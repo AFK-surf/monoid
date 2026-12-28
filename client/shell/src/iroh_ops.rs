@@ -29,6 +29,15 @@ fn dht() -> n0_mainline::DhtBuilder {
     dht
 }
 
+/// Whether `STILLFAIL_NO_DHT` as it is set forbids the Mainline DHT to this program: "1" alone, as a station reads it.
+fn dht_forbidden(said: Option<&str>) -> bool {
+    said == Some("1")
+}
+
+fn no_dht_said() -> bool {
+    dht_forbidden(std::env::var("STILLFAIL_NO_DHT").ok().as_deref())
+}
+
 /// The connections coming to an endpoint whose handshakes are done, as each finishes (`iroh.accept`), once one was
 /// first asked for.
 pub(crate) type Accepted = Arc<tokio::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Connection>>>>;
@@ -55,6 +64,11 @@ pub(crate) struct Kept {
     pub(crate) held: Mutex<(u32, Vec<iroh::endpoint::Incoming>)>,
     /// Relay URLs permitted in DHT/mDNS address lookup responses for `lookup: true` client endpoints.
     pub(crate) lookup_relays: Option<Arc<RwLock<BTreeSet<RelayUrl>>>>,
+    /// Whether relays configured on this endpoint enable QUIC address discovery (`true` for stations, `false` for `lookup: true` clients).
+    pub(crate) qad: bool,
+    /// The DHT of a station's endpoint (`iroh.setDht`); none where it finds no stations itself (bound without `discovery`)
+    /// or is a client's (`lookup`).
+    pub(crate) dht: Option<Arc<DhtSwitch>>,
     /// Closed (`iroh.close`, set as its close starts): no accepting, keeper, connection or other operation is started
     /// on it any more.
     pub(crate) closed: AtomicBool,
@@ -95,6 +109,9 @@ impl Kept {
         // `endpoint.accept()` answers None from here, ending the accepting task, which ends its handshakes.
         endpoint.close().await;
         drop(endpoint);
+        if let Some(dht) = &self.dht {
+            dht.off();
+        }
         if let Some(task) = accepting {
             let _ = task.await;
         }
@@ -283,13 +300,20 @@ fn chosen_way(ways: &[(bool, bool, u64)]) -> Option<usize> {
     (ways.len() == 1 || (!ways.is_empty() && ways.iter().all(|w| !w.1))).then_some(0)
 }
 
+/// How often each primary (`Available`) path is kept alive and how long it may stay silent before being given up
+/// (matching `station/native/mesh/src/lib.rs` `PATH_KEEP_ALIVE` / `PATH_IDLE`). 2 s / 6 s cuts primary idle PING+ACK
+/// traffic 2x vs 1 s / 6 s while preserving the ~6 s blackhole failover latency and tolerating two consecutive lost
+/// keep-alives; Backup paths slow further via `backup_path_timing` (15 s / 45 s).
+const PATH_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(2);
+const PATH_IDLE: std::time::Duration = std::time::Duration::from_secs(6);
+
 /// The connections' transport (the station's addon's `transport`): the congestion controller named, Cubic or BBR (opt
 /// in; noq-proto includes fixes for n0-computer/noq#852 idle max_bw collapse and n0-computer/noq#802 initial startup
 /// pacing rate, and BBR uses `loss_thresh(0.30)` + `gate_lower_bounds_on_loss_thresh(true)` so cross-border 10–25%
 /// random loss does not collapse long-lived connections to `min_pipe_cwnd` while keeping steady-state zero
 /// retransmissions under shallow-buffer congestion), each with a 256 KiB initial window; a 4 MiB per-stream receive
-/// window matching 4 MiB transfer chunks; each path kept alive each second and given up after 3 s of silence, so one
-/// connection goes on through another relay as one goes; a link kept 10 minutes in silence (an app frozen in the
+/// window matching 4 MiB transfer chunks; primary paths kept alive per `PATH_KEEP_ALIVE` / `PATH_IDLE` (2 s / 6 s)
+/// with optional slower `backup_path_timing` on Backup paths; a link kept 10 minutes in silence (an app frozen in the
 /// background past iroh's 30 s came back to every link timed out).
 fn transport(congestion: &str) -> Result<QuicTransportConfig, String> {
     let controller: Arc<dyn noq_proto::congestion::ControllerFactory + Send + Sync> = match congestion {
@@ -313,8 +337,8 @@ fn transport(congestion: &str) -> Result<QuicTransportConfig, String> {
         .stream_receive_window(iroh::endpoint::VarInt::from_u32(4 * 1024 * 1024))
         .datagram_send_buffer_size(4 * 1024 * 1024)
         .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
-        .default_path_keep_alive_interval(std::time::Duration::from_secs(1))
-        .default_path_max_idle_timeout(std::time::Duration::from_secs(6))
+        .default_path_keep_alive_interval(PATH_KEEP_ALIVE)
+        .default_path_max_idle_timeout(PATH_IDLE)
         .max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(10 * 60_000).into()))
         .build())
 }
@@ -375,6 +399,127 @@ impl<L: iroh::address_lookup::AddressLookup> iroh::address_lookup::AddressLookup
 
     fn resolve(&self, endpoint_id: EndpointId) -> Option<n0_future::boxed::BoxStream<Result<iroh::address_lookup::Item, iroh::address_lookup::Error>>> {
         self.0.as_ref().and_then(|lookup| lookup.resolve(endpoint_id))
+    }
+}
+
+/// Makes the lookup a `DhtSwitch` holds while it is on, for the endpoint of this key. It is given no endpoint: made for
+/// `iroh.setDht` it may still be at it once the endpoint is closed, whose sockets a clone would keep open.
+pub(crate) type MakeDht = Arc<dyn Fn(SecretKey) -> Result<Box<dyn iroh::address_lookup::AddressLookup>, iroh::address_lookup::AddressLookupBuilderError> + Send + Sync>;
+
+/// The DHT of a station's endpoint (bound with `discovery`), put on and off with the endpoint and its connections kept
+/// (`iroh.setDht`): iroh takes one lookup out only with all of them, mDNS's too, so this one stays among them and holds
+/// the DHT's while it is on. Off, nothing is announced or looked up there, and the DHT's socket is let go.
+pub(crate) struct DhtSwitch {
+    make: MakeDht,
+    /// Held through each `turn`, so that they go one after another; never by what the endpoint calls.
+    turning: tokio::sync::Mutex<()>,
+    now: Mutex<DhtNow>,
+}
+
+/// The DHT's lookup while it is on, and what the endpoint last announced, which one put on later announces at once.
+#[derive(Default)]
+struct DhtNow {
+    lookup: Option<Box<dyn iroh::address_lookup::AddressLookup>>,
+    data: Option<iroh::address_lookup::EndpointData>,
+    /// Its endpoint is closed: nothing is put on any more.
+    over: bool,
+}
+
+impl DhtNow {
+    /// `lookup` put on, told what the endpoint last announced; let go where the endpoint closed meanwhile.
+    fn put(&mut self, lookup: Box<dyn iroh::address_lookup::AddressLookup>) {
+        if self.over {
+            return;
+        }
+        if let Some(data) = &self.data {
+            lookup.publish(data);
+        }
+        self.lookup = Some(lookup);
+    }
+}
+
+impl std::fmt::Debug for DhtSwitch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DhtSwitch").field("on", &self.is_on()).finish()
+    }
+}
+
+impl DhtSwitch {
+    pub(crate) fn new(make: MakeDht) -> Arc<Self> {
+        Arc::new(Self { make, turning: tokio::sync::Mutex::default(), now: Mutex::default() })
+    }
+
+    /// A station's, starting from the nodes `dht` names: it announces the endpoint too.
+    pub(crate) fn of(dht: n0_mainline::DhtBuilder) -> Arc<Self> {
+        Self::new(Arc::new(move |key| {
+            let lookup = iroh_mainline_address_lookup::DhtAddressLookup::builder().dht_builder(dht.clone()).secret_key(key).build()?;
+            Ok(Box::new(Filtered(None, lookup)))
+        }))
+    }
+
+    /// On as the endpoint of `key` is bound, made there and then; on already (the bind tried again), nothing.
+    fn bound_on(&self, key: SecretKey) -> Result<(), iroh::address_lookup::AddressLookupBuilderError> {
+        if !self.is_on() {
+            let lookup = (self.make)(key)?;
+            self.now.lock().unwrap().put(lookup);
+        }
+        Ok(())
+    }
+
+    /// Puts it on or off under the endpoint of `key`; as it is already, nothing. One that cannot be made leaves it off.
+    /// Making one asks the DNS for the DHT's first nodes: on a thread of its own, with `now` free, which the endpoint
+    /// announcing its addresses and dialing wait for. Dropped meanwhile (the endpoint closing), what is made is let go.
+    pub(crate) async fn turn(&self, on: bool, key: SecretKey) -> Result<(), String> {
+        let _turning = self.turning.lock().await;
+        if on == self.is_on() {
+            return Ok(());
+        }
+        if on {
+            let make = self.make.clone();
+            let lookup = tokio::task::spawn_blocking(move || make(key)).await.map_err(err)?.map_err(|e| format!("{e:#}"))?;
+            self.now.lock().unwrap().put(lookup);
+        } else {
+            self.now.lock().unwrap().lookup = None;
+        }
+        Ok(())
+    }
+
+    fn is_on(&self) -> bool {
+        self.now.lock().unwrap().lookup.is_some()
+    }
+
+    /// Off for good, its endpoint closed.
+    pub(crate) fn off(&self) {
+        let mut now = self.now.lock().unwrap();
+        now.over = true;
+        now.lookup = None;
+    }
+}
+
+impl iroh::address_lookup::AddressLookup for DhtSwitch {
+    fn publish(&self, data: &iroh::address_lookup::EndpointData) {
+        let mut now = self.now.lock().unwrap();
+        now.data = Some(data.clone());
+        if let Some(lookup) = &now.lookup {
+            lookup.publish(data);
+        }
+    }
+
+    fn resolve(&self, endpoint_id: EndpointId) -> Option<n0_future::boxed::BoxStream<Result<iroh::address_lookup::Item, iroh::address_lookup::Error>>> {
+        self.now.lock().unwrap().lookup.as_ref().and_then(|lookup| lookup.resolve(endpoint_id))
+    }
+}
+
+/// A `DhtSwitch` among an endpoint's lookups as it is bound, on or off; one that cannot be made is said (`Optional`).
+#[derive(Debug)]
+pub(crate) struct SwitchedDht(pub(crate) Arc<DhtSwitch>, pub(crate) bool);
+
+impl iroh::address_lookup::AddressLookupBuilder for SwitchedDht {
+    fn into_address_lookup(self, endpoint: &Endpoint) -> Result<impl iroh::address_lookup::AddressLookup, iroh::address_lookup::AddressLookupBuilderError> {
+        if self.1 && let Err(error) = self.0.bound_on(endpoint.secret_key().clone()) {
+            crate::log::info(&format!("mesh: stations not found through the DHT: {error:#}"));
+        }
+        Ok(self.0)
     }
 }
 
@@ -458,12 +603,28 @@ fn mark_with_dscp(dscp: Option<&Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// A relay's config as still.fail inserts it: its forwarding entrances and, when there is one, the endpoint's relay token.
-pub(crate) fn relay_config(url: &RelayUrl, entries: impl IntoIterator<Item = RelayUrl>, token: Option<&str>) -> iroh::RelayConfig {
-    let config = iroh::RelayConfig::from(url.clone()).with_entries(entries);
+/// A relay's config as still.fail inserts it: its forwarding entrances, QAD setting, and, when there is one, the endpoint's relay token.
+pub(crate) fn relay_config(url: &RelayUrl, entries: impl IntoIterator<Item = RelayUrl>, token: Option<&str>, qad: bool) -> iroh::RelayConfig {
+    let base = if qad {
+        iroh::RelayConfig::from(url.clone())
+    } else {
+        iroh::RelayConfig::new(url.clone(), None)
+    };
+    let config = base.with_entries(entries);
     match token {
         Some(token) => config.with_auth_token(token),
         None => config,
+    }
+}
+
+/// A default public relay's config, stripping QAD on `lookup: true` client endpoints (`qad == false`).
+pub(crate) fn public_relay_config(config: Arc<iroh::RelayConfig>, qad: bool) -> Arc<iroh::RelayConfig> {
+    if qad {
+        config
+    } else {
+        let mut stripped = (*config).clone();
+        stripped.quic = None;
+        Arc::new(stripped)
     }
 }
 
@@ -663,17 +824,7 @@ impl Inner {
             _ => return,
         };
         handles.insert(id, gone);
-        Self::release_streams(&mut handles, id);
-    }
-
-    /// Lets go of the streams of connection `id`, each reset for whoever still reads or writes it.
-    fn release_streams(handles: &mut HashMap<u64, Handle>, id: u64) {
-        let streams: Vec<u64> = handles.iter().filter_map(|(k, h)| matches!(h, Handle::IStream(halves) if halves.conn == id).then_some(*k)).collect();
-        for k in streams {
-            if let Some(Handle::IStream(halves)) = handles.remove(&k) {
-                halves.reset.send_replace(Some(0));
-            }
-        }
+        handles.release_streams(id);
     }
 
     async fn bind(self: &Arc<Self>, a: &Value, key: Vec<u8>) -> Done {
@@ -688,6 +839,7 @@ impl Inner {
             .transpose()?;
         let allow_public = a.get("allowPublicRelays").and_then(Value::as_bool).unwrap_or(false);
         let lookup = a.get("lookup").and_then(Value::as_bool).unwrap_or(false);
+        let qad = !lookup;
         let lookup_active = lookup && !relays.is_empty();
         let allowlist = build_relay_allowlist(explicit_allowlist, lookup, allow_public, &relays, &entries);
         let lookup_relays = if lookup_active {
@@ -697,12 +849,14 @@ impl Inner {
         };
         let relay_token = token_of(a, "relayToken");
         let relay_map = iroh::RelayMap::from_iter(relays.iter().map(|relay| {
-            relay_config(relay, entries.iter().filter(|(_, target)| target == relay).map(|(entry, _)| entry.clone()), relay_token.as_deref())
+            relay_config(relay, entries.iter().filter(|(_, target)| target == relay).map(|(entry, _)| entry.clone()), relay_token.as_deref(), qad)
         }));
         let alpns: Vec<Vec<u8>> = a.get("alpns").and_then(Value::as_array).into_iter().flatten().map(|x| hex::decode(x.as_str().unwrap_or_default()).map_err(err)).collect::<Result<_, _>>()?;
         mark_with_dscp(a.get("dscp"))?;
         let bind_addr = a.get("bindAddr").and_then(Value::as_str).map(|addr| addr.parse::<std::net::SocketAddr>().map_err(err)).transpose()?;
-        let kept = Arc::new(Kept { homes: Mutex::new(relays.clone()), bound: relays.clone(), entries: tokio::sync::Mutex::new(entries.clone()), relay_token: Mutex::new(relay_token.clone()), lookup_relays: lookup_relays.clone(), ..Kept::default() });
+        // (off where not asked for, for an `iroh.setDht` to put on; without `discovery` there is none to put on)
+        let dht_switch = (!lookup_active && a.get("discovery").and_then(Value::as_bool).unwrap_or(false)).then(|| DhtSwitch::of(dht()));
+        let kept = Arc::new(Kept { dht: dht_switch.clone(), homes: Mutex::new(relays.clone()), bound: relays.clone(), entries: tokio::sync::Mutex::new(entries.clone()), relay_token: Mutex::new(relay_token.clone()), lookup_relays: lookup_relays.clone(), qad, ..Kept::default() });
         // (its mesh scopes' endpoints carry it too, handed on to their own keys)
         kept.mesh.set_relay_token(&key, relay_token.clone()).await;
         let congestion = a.get("congestion").and_then(Value::as_str).unwrap_or("bbr");
@@ -711,7 +865,6 @@ impl Inner {
         // (made again for each try: a bind consumes it)
         let builder = || -> Result<iroh::endpoint::Builder, String> {
             let key = key.clone();
-            let key_again = key.clone();
             let lookup_relays = lookup_relays.clone();
             let mut builder = mesh_transport::pq_endpoint_builder()
                 .add_custom_transport(kept.mesh.hub.clone())
@@ -719,7 +872,8 @@ impl Inner {
                 .secret_key(key)
                 .alpns(alpns.clone())
                 .relay_mode(if relays.is_empty() { RelayMode::Disabled } else { RelayMode::Custom(relay_map.clone()) })
-                // Home on every relay at once, each path kept alive each second and given up after 3 s of silence: one
+                // Home on every relay at once, primary paths kept alive per `PATH_KEEP_ALIVE` / `PATH_IDLE` (2 s / 6 s)
+                // with optional slower `backup_path_timing` on Backup paths: one
                 // connection to a station goes through every relay it is on, and on through another as one goes (the
                 // station's mesh addon: PATH_KEEP_ALIVE, PATH_IDLE). Every relay has its own home transport, so
                 // net_report's HTTPS `/ping` and captive-portal probes are redundant (matching `client/iroh-wasm`).
@@ -746,7 +900,8 @@ impl Inner {
             }
             // The DHT unless `dht: false` (a company's filter marking the Mainline DHT as risky), mDNS either way: the
             // station's addon's `dht`.
-            let with_dht = a.get("dht").and_then(Value::as_bool).unwrap_or(true);
+            // `STILLFAIL_NO_DHT=1` in this program's environment has the last word, as in a station's.
+            let with_dht = a.get("dht").and_then(Value::as_bool).unwrap_or(true) && !no_dht_said();
             // Stations on the LAN (mDNS, never announced itself) and which relay they are on (the DHT), as client/core-ts's.
             if lookup_active {
                 let mdns = iroh_mdns_address_lookup::MdnsAddressLookup::builder().service_name(MDNS_SERVICE).advertise(false);
@@ -755,13 +910,11 @@ impl Inner {
                 if let Some(dht_lookup) = dht_lookup {
                     builder = builder.address_lookup(FilteredLookup(lookup_relays, dht_lookup));
                 }
-            } else if a.get("discovery").and_then(Value::as_bool).unwrap_or(false) {
+            } else if let Some(dht_switch) = dht_switch.clone() {
                 // A station's: found on the LAN by mDNS and by its relay through the DHT, both announced (the station's
                 // addon's `bind`), each left out, said, where it cannot be made (mDNS's port held, no network yet).
                 builder = builder.address_lookup(Optional("mDNS", FilteredLookup(None, iroh_mdns_address_lookup::MdnsAddressLookup::builder().service_name(MDNS_SERVICE))));
-                if with_dht {
-                    builder = builder.address_lookup(Optional("the DHT", FilteredLookup(None, iroh_mainline_address_lookup::DhtAddressLookup::builder().dht_builder(dht()).secret_key(key_again))));
-                }
+                builder = builder.address_lookup(SwitchedDht(dht_switch, with_dht));
             }
             Ok(builder)
         };
@@ -996,6 +1149,7 @@ impl Inner {
                     ack_dgram: Mutex::default(),
                     ack_in: Default::default(),
                     ack_ready: tokio::sync::watch::channel(false).0,
+                    send_order: Arc::default(),
                 };
                 // (kept only while its connection is: one closed meanwhile let its streams go, `release_conn`)
                 match self.keep_stream_of(on, Arc::new(halves)) {
@@ -1019,12 +1173,12 @@ impl Inner {
                         None => return Err(format!("no handle {id}")),
                         Some(Handle::Conn(_)) => {
                             let Some(Handle::Conn(conn)) = handles.remove(&id) else { unreachable!() };
-                            Self::release_streams(&mut handles, id);
+                            handles.release_streams(id);
                             conn
                         }
                         Some(Handle::Gone { .. }) => {
                             handles.remove(&id);
-                            Self::release_streams(&mut handles, id);
+                            handles.release_streams(id);
                             return Ok(Answer::json(json!({})));
                         }
                         Some(_) => return Err("not a connection".into()),
@@ -1082,7 +1236,7 @@ impl Inner {
                 };
                 Ok(Answer::json(said))
             }
-            "iroh.online" | "iroh.insertRelay" | "iroh.removeRelay" | "iroh.publicRelays" | "iroh.keep" | "iroh.setCongestion" | "iroh.setAlpns" | "iroh.holdIncoming" => {
+            "iroh.online" | "iroh.insertRelay" | "iroh.removeRelay" | "iroh.publicRelays" | "iroh.keep" | "iroh.setCongestion" | "iroh.setAlpns" | "iroh.setDht" | "iroh.holdIncoming" => {
                 let Some((endpoint, guard, permit)) = self.endpoint_op(id_of(a)?)? else { return Err(ENDPOINT_CLOSED.into()) };
                 let kept = guard.clone();
                 guard.guarded_with(permit, async move {
@@ -1106,7 +1260,7 @@ impl Inner {
                                 }
                                 kept_token.clone()
                             };
-                            let config = relay_config(&url, matching, token.as_deref());
+                            let config = relay_config(&url, matching, token.as_deref(), kept.qad);
                             endpoint.insert_relay(url.clone(), Arc::new(config)).await;
                             token
                         };
@@ -1123,6 +1277,14 @@ impl Inner {
                         let alpns: Vec<Vec<u8>> = a.get("alpns").and_then(Value::as_array).into_iter().flatten().map(|x| hex::decode(x.as_str().unwrap_or_default()).map_err(err)).collect::<Result<_, _>>()?;
                         endpoint.set_alpns(alpns);
                     }
+                    // The DHT put `on` or off, the endpoint and its connections kept: whether a station is found through it
+                    // follows its workspaces' other stations, which come and go. Nothing without `discovery`.
+                    "iroh.setDht" => {
+                        let on = a.get("on").and_then(Value::as_bool).ok_or("missing on")?;
+                        if let Some(dht) = &kept.dht {
+                            dht.turn(on && !no_dht_said(), endpoint.secret_key().clone()).await?;
+                        }
+                    }
                     // Off every relay transport: its connection there ended, no longer home there nor in its address.
                     "iroh.removeRelay" => {
                         let url = relay_url(str_of(a, "url")?)?;
@@ -1134,7 +1296,7 @@ impl Inner {
                         let on = a.get("on").and_then(Value::as_bool).unwrap_or(false);
                         for config in iroh::defaults::prod::default_relay_map().relays::<Vec<_>>() {
                             if on {
-                                endpoint.insert_relay(config.url.clone(), config.clone()).await;
+                                endpoint.insert_relay(config.url.clone(), public_relay_config(config, kept.qad)).await;
                             } else {
                                 endpoint.remove_relay(&config.url).await;
                             }
@@ -1316,6 +1478,13 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `STILLFAIL_NO_DHT` forbids the DHT as "1" alone, as a station reads it.
+    #[test]
+    fn no_dht_said_by_the_environment() {
+        assert!(super::dht_forbidden(Some("1")));
+        assert!(!super::dht_forbidden(None) && !super::dht_forbidden(Some("")) && !super::dht_forbidden(Some("0")));
+    }
 
     /// The way a connection goes by where iroh marked none: the busiest direct one, a relay's only where no direct one
     /// carried anything, the only way or the first of direct ways before anything was sent, and none where a relay's may

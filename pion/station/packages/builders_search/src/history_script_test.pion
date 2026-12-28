@@ -1,0 +1,132 @@
+// `script_calls` / `strip_wrapping`'s byte scan against the code-point reference
+// (`script_calls_points`, `strip_wrapping_points`) it must answer the same as.
+
+import "js_json"
+
+fn expect_sc(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+// The number writer of these pure tests: no SQLite C library is linked here, and these numbers all print the same
+// as `sqlite_ffi::format_js_double`.
+fn script_test_num(d : Double) -> String {
+  if d == 0.0 {
+    "0"
+  } else if d >= -9007199254740992.0 && d <= 9007199254740992.0 {
+    let iv = d.to_int64()
+    if iv.to_double() == d { iv.to_string() } else { d.to_string() }
+  } else {
+    d.to_string()
+  }
+}
+
+fn calls_text(r : (Array[(String, js_json::JValue)], Bool)) -> String {
+  let (calls, only) = r
+  let sb = StringBuilder::new()
+  for c in calls {
+    let (name, v) = c
+    sb.write_string(name)
+    sb.write_string("=")
+    sb.write_string(js_json::stringify_with_num(v, script_test_num))
+    sb.write_string("\n")
+  }
+  sb.write_string(if only { "only" } else { "more" })
+  sb.to_string()
+}
+
+/// The byte scan's answer, checked against the reference's.
+fn scan_same(script : String) -> String {
+  let fast = calls_text(script_calls(script))
+  let slow = calls_text(script_calls_points(script))
+  if fast != slow {
+    panic("script_calls differs on " + script + ": " + fast + " vs " + slow)
+  }
+  // `strip_wrapping` is handed UTF-8 alone.
+  if script_utf8_ok(script) && strip_wrapping(script) != strip_wrapping_points(script) {
+    panic("strip_wrapping differs on " + script)
+  }
+  fast
+}
+
+fn bytes_str(parts : Array[Int]) -> String {
+  let sb = StringBuilder::new()
+  for b in parts {
+    sb.write_byte(b as Byte)
+  }
+  sb.to_string()
+}
+
+test "script_calls: no tools., no literal call, or no paren answers nothing" {
+  expect_sc(scan_same("") == "more", "empty")
+  expect_sc(scan_same("console.log(1)") == "more", "no tools.")
+  expect_sc(scan_same("tools.") == "more", "bare tools.")
+  expect_sc(scan_same("tools.web_search") == "more", "no paren")
+  expect_sc(scan_same("tools.web_search(query)") == "more", "not a literal")
+  expect_sc(scan_same("tools.1a({})") == "more", "name starts with a digit")
+  expect_sc(scan_same("tools.a({x: 1}") == "more", "unclosed call")
+  expect_sc(scan_same("text(await tools.a(`${x}`))") == "more", "template with a hole")
+}
+
+test "script_calls: calls without text( or await, several calls, other code" {
+  expect_sc(scan_same("tools.a({x: 1})") == "a={\"x\":1}\nonly", "one call")
+  expect_sc(scan_same("tools.a({x: 1}); tools.b([1, 'z', null, false]);\n") == "a={\"x\":1}\nb=[1,\"z\",null,false]\nonly", "two calls")
+  expect_sc(scan_same("const r = tools.a({}); log(r)") == "a={}\nmore", "other code")
+  expect_sc(scan_same("tools.a({x: 1}) tools.a({x: 1})") == "a={\"x\":1}\na={\"x\":1}\nonly", "same call twice")
+  expect_sc(scan_same("tools.a  \t(\n{k: 'v', k: \"w\"}  )") == "a={\"k\":\"w\"}\nonly", "spaces and a repeated key")
+}
+
+test "strip_wrapping: nested text(await text()) and await go round after round" {
+  expect_sc(scan_same("text(await text(await tools.a({q: \"x\"})))") == "a={\"q\":\"x\"}\nonly", "nested")
+  expect_sc(scan_same("await tools.a({}); text( await  tools.b({}) );") == "a={}\nb={}\nonly", "await and spaced text")
+  expect_sc(strip_wrapping("texttext(()await)") == strip_wrapping_points("texttext(()await)"), "glued")
+  expect_sc(strip_wrapping("tetext()xt()") == "", "a round makes a new text()")
+  let plain = "no wrapping here"
+  expect_sc(strip_wrapping(plain) == plain, "nothing to take out")
+}
+
+test "script_calls: Chinese comments and strings stay on the byte scan's answer" {
+  let s = "// 先搜索一下部署文档\ntext(await tools.web_search({query: \"部署 \\u00e9\", 说明: '中文'})) /* 完成 */"
+  expect_sc(scan_same(s) == "web_search={\"query\":\"部署 é\",\"说明\":\"中文\"}\nmore", "comments remain")
+  expect_sc(scan_same("tools.搜索({键: 1, ключ: 2})") == "搜索={\"键\":1,\"ключ\":2}\nonly", "non-ASCII names")
+  expect_sc(scan_same("tools.a({s: '😀\\😀'})\u{3000};") == "a={\"s\":\"😀😀\"}\nonly", "supplementary code points and ideographic space")
+  expect_sc(scan_same("tools.😀({})") == "more", "emoji is no identifier")
+  expect_sc(scan_same("tools.a({x: 1})\u{2028}\u{FEFF}").length() > 0, "line separator")
+}
+
+test "strip_wrapping: non-ASCII White_Space inside a text() keeps the reference's skip" {
+  let a = scan_same("tools.a({x: 1}); text(\u{00A0}) tail")
+  expect_sc(a.ends_with("more"), "nbsp text() " + a)
+  let b = scan_same("tools.a({x: 1});text(\u{3000}await\u{3000})x;")
+  expect_sc(b.ends_with("more") || b.ends_with("only"), "ideographic spaces")
+  let c = scan_same("tools.a({x: 1});text(\u{2003})abcdef")
+  expect_sc(c.length() > 0, "em space")
+  expect_sc(strip_wrapping("text(\u{00A0})xyz") == strip_wrapping_points("text(\u{00A0})xyz"), "quirk kept")
+  expect_sc(strip_wrapping("text(\u{00A0}x)") == "text(\u{00A0}x)", "no match, no skip")
+}
+
+test "script_calls: escapes, numbers and literals" {
+  expect_sc(scan_same("tools.a({s: \"\\u+abc\\é\\n\\t\\b\\f\\v\\0\\q\"})").starts_with("a="), "escapes")
+  expect_sc(scan_same("tools.a({s: \"\\u12\"})") == "more", "short \\u")
+  expect_sc(scan_same("tools.a({s: \"\\u12é4\"})") == "more", "non-ASCII in \\u")
+  expect_sc(scan_same("tools.a({s: \"\\ud800\"})") == "more", "surrogate \\u")
+  expect_sc(scan_same("tools.a({s: \"x\\") == "more", "trailing backslash")
+  expect_sc(scan_same("tools.a({s: `a$b`, n: -1.5e+3, m: 1e, t: true, f: falsey})") == "more", "falsey")
+  expect_sc(scan_same("tools.a({s: `a$b`, n: -1.5e+3, m: 2E2, o: 0.25})") == "a={\"s\":\"a$b\",\"n\":-1500,\"m\":200,\"o\":0.25}\nonly", "numbers")
+  let mut digits = ""
+  for _ in 0..<70 {
+    digits = digits + "7"
+  }
+  expect_sc(scan_same("tools.a({n: " + digits + "})").length() > 0, "long number")
+  expect_sc(scan_same("tools.a({n: 12é})") == "more", "number then non-ASCII")
+  expect_sc(scan_same("tools.a({m: 1e})") == "more", "exponent without digits")
+  expect_sc(scan_same("tools.a([tru])") == "more", "short literal")
+}
+
+test "script_calls: malformed UTF-8 answers the reference's" {
+  let bad = "tools.a({q: '" + bytes_str([0xFF, 0xC3]) + "'}) " + bytes_str([0xED, 0xA0, 0x80])
+  let _ = scan_same(bad)
+  let _ = scan_same(bytes_str([0xE4, 0xB8]) + "tools.a({})")
+  let _ = scan_same("tools.a({})text(" + bytes_str([0xC2]) + ")")
+}

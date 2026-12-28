@@ -1,0 +1,62 @@
+import "json"
+
+fn jl_run(text : String, fg : String = "", bg : String = "", bold : Bool = false, dim : Bool = false, italic : Bool = false, underline : Bool = false) -> TypedJobLogRun {
+  TypedJobLogRun::{ text, fg, bg, bold, dim, italic, underline }
+}
+
+fn jl_view(lines : Option[Rows[TypedJobLogLine]], output_at : Option[Int64] = None, state : Option[String] = None, last : Option[String] = None, said : Option[String] = None) -> TypedJobLogView {
+  TypedJobLogView::{ lines, output_at, state, last, said }
+}
+
+test "jobLog view_text and view_read roundtrip, accept omitted defaults, and roundtrip on the bus" {
+  let v = jl_view(
+    Some(Rows::of([
+      TypedJobLogLine::{ n: 7, runs: Rows::of([jl_run("plain"), jl_run("ok", fg="2", bold=true, dim=true, italic=true, underline=true, bg="#112233")]) },
+    ])),
+    output_at=Some(12L),
+    last=Some("tail"),
+    said=Some("1 min"),
+  )
+  let text = view_text(TypedView::JobLog(v)).1
+  match view_read("jobLog", text) {
+    Some(TypedView::JobLog(got)) => if !typed_job_log_same(got, v) { panic("roundtrip differs: " + text) }
+    _ => panic("roundtrip failed: " + text)
+  }
+  // Omitted defaults and unknown fields are accepted.
+  match view_read("jobLog", "{\"lines\":[{\"n\":0,\"runs\":[{\"text\":\"a\",\"extra\":1}],\"extra\":2}],\"extra\":3}") {
+    Some(TypedView::JobLog(got)) => {
+      if got.output_at.is_some() || got.state.is_some() { panic("omitted opts") }
+      match got.lines { Some(ls) if ls.items.length() == 1 && ls.items[0].runs.items[0].fg == "" && !ls.items[0].runs.items[0].bold => (); _ => panic("default run opts") }
+    }
+    _ => panic("omitted defaults failed")
+  }
+  // Explicit nulls on optional run style fields decode as their defaults.
+  match view_read("jobLog", "{\"lines\":[{\"n\":0,\"runs\":[{\"text\":\"ok\",\"fg\":null,\"bg\":null,\"bold\":null,\"dim\":null,\"italic\":null,\"underline\":null}]}]}") {
+    Some(TypedView::JobLog(got)) => {
+      let want = jl_view(Some(Rows::of([TypedJobLogLine::{ n: 0, runs: Rows::of([jl_run("ok")]) }])))
+      if !typed_job_log_same(got, want) { panic("explicit null style fields failed") }
+    }
+    _ => panic("explicit null style fields rejected")
+  }
+  for bad in [
+    "{\"lines\":[{\"runs\":[]}]}",
+    "{\"lines\":[{\"n\":0,\"runs\":[{\"fg\":\"2\"}]}]}",
+  ] {
+    if view_read("jobLog", bad) is Some(_) { panic("accepted invalid jobLog: " + bad) }
+  }
+  // Native bus roundtrip preserves physical identity and releases cleanly.
+  let gen = enable(typed=true)
+  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(9L, TypedView::JobLog(v)), conn: Some(1L), auth_gen: None, vault_gen: None })
+  let seq = match parse_marker(mark) { Some(m) => m.1; None => panic("marker") }
+  match take(gen, seq) {
+    Some(f) => match f.kind {
+      CoreFrameKind::Typed(9L, TypedView::JobLog(s)) => if !physical_equal(s, v) { panic("another view") }
+      _ => panic("kind")
+    }
+    None => panic("not taken")
+  }
+  release_view(TypedView::JobLog(v))
+  if released() != 1 { panic("not released") }
+  drain_trash()
+  disable()
+}

@@ -1,0 +1,39 @@
+// The phones lent here as the members' list of devices reads them (station/src/adb/module.ts `sources.phones.shown`).
+
+import "base_codec"
+import "host_upkeep"
+import "station_sys"
+
+test "phones shown: whose phone each is, whether it answers, and the chats of the workspace that hold it" (w : World) {
+  station_sys::set_world(w)
+  let (store, path) = pnt_setup_store("shown")
+  let t0 = 1800000000000L
+  pnt_seed_session(store, "s1", "ws-a", 1L, "Fix the login page")
+  let phones : Map[String, ActivePhone] = Map::new()
+  phones.set("a", ActivePhone::{ ..pnt_active_phone("a", "Lin@Example.com", "ws-a", "connected"), offer_id: 7L, owner_name: "Lin" })
+  phones.set("b", ActivePhone::{ ..pnt_active_phone("b", "mei@example.com", "ws-a", "unauthorized"), offer_id: 8L, device_name: "", owner_name: "" })
+  phones.set("c", pnt_active_phone("c", "lin@example.com", "ws-b", "connected"))
+  let shown = fn(lang : String, now : Int64) -> Array[base_codec::Json] {
+    match phones_shown_json(store, phones, "ws-a", now) {
+      Ok(text) => match base_codec::json_parse(text) { Ok(Arr(xs)) => phones_worded(xs, host_upkeep::words_for(lang)); _ => panic(text) }
+      Err(e) => panic(e)
+    }
+  }
+  let field = fn(j : base_codec::Json, key : String) -> String { match base_codec::json_get(j, key) { Some(Str(s)) => s; Some(v) => base_codec::json_stringify(v); None => "none" } }
+  let first = shown("en", t0)
+  debug_assert(first.length() == 2, "the other workspace's is not listed")
+  let lins = first[0]
+  debug_assert(field(lins, "name") == "Lin's Pixel" && field(lins, "target") == "127.0.0.1:5555" && field(lins, "ownerEmail") == "lin@example.com" && field(lins, "online") == "true", base_codec::json_stringify(lins))
+  debug_assert(field(lins, "id") == phone_shown_id("lin@example.com", "127.0.0.1:5555") && field(lins, "id").length() == 16, "one id, whichever station it is lent to")
+  debug_assert(field(lins, "open") == "true" && field(lins, "grants") == "[]", "free while no chat has it")
+  debug_assert(field(first[1], "name") == "mei@example.com's phone" && field(first[1], "online") == "false", base_codec::json_stringify(first[1]))
+
+  pnt_create_card(store, pnt_make_req("p-1", "s1", "lin@example.com", t0 / 1000L), t0)
+  debug_assert(pnt_control_decide(store, [], "p-1", "lin@example.com", "ws-a", "\"hour\"", t0 + 1000L).status == 200, "lent to the chat")
+  let held = shown("zh", t0 + 2000L)[0]
+  let grant = match base_codec::json_get(held, "grants") { Some(Arr(gs)) if gs.length() == 1 => gs[0]; _ => panic(base_codec::json_stringify(held)) }
+  debug_assert(field(held, "open") == "false", "no longer free")
+  debug_assert(field(grant, "request") == "p-1" && field(grant, "session") == "s1" && field(grant, "title") == "Fix the login page" && field(grant, "timeoutKind") == "fixed" && field(grant, "timeoutSeconds") == "3600", base_codec::json_stringify(grant))
+  store.close()
+  let _ = station_sys::unlink(path)
+}

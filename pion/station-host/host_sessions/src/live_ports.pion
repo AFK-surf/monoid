@@ -29,7 +29,7 @@ fn live_session_identity(db : sql_db::Db, key : String) -> Option[base_codec::Js
 /// `outputTokens`, `cost`, `unpricedCalls`, plus `model`/`contextWindow` from `session_usage` when saved.
 fn live_session_usage(db : sql_db::Db, reader : readops_core::ReaderState, key : String) -> Option[base_codec::Json] {
   let rows = match db.all(
-    "SELECT model, fast, calls, input, cache_read, cache_write, cache_write_long, output FROM usage_totals WHERE session=?1",
+    "SELECT * FROM usage_totals WHERE session=?1",
     [base_codec::json_str(key)],
   ) {
     Ok(rs) => rs
@@ -41,6 +41,7 @@ fn live_session_usage(db : sql_db::Db, reader : readops_core::ReaderState, key :
   let mut output = 0.0
   let mut cost = 0.0
   let mut unpriced = 0.0
+  let mut unattr_tokens = 0.0
   let mut last_model : Option[String] = None
   for r in rows {
     let rc = count_number(r, "calls")
@@ -49,11 +50,14 @@ fn live_session_usage(db : sql_db::Db, reader : readops_core::ReaderState, key :
     let rcw = count_number(r, "cache_write")
     let rcwl = count_number(r, "cache_write_long")
     let ro = count_number(r, "output")
+    let ru_tok = count_number(r, "unattributed_tokens")
+    let ru_calls = count_number(r, "unattributed_calls")
     let is_fast = count_number(r, "fast") != 0.0
     calls += rc
     input += ri + rcr + rcw + rcwl
     cached += rcr
     output += ro
+    unattr_tokens += ru_tok
     match sql_db::row_val(r, "model") {
       Str(m) if m != "" => {
         last_model = Some(m)
@@ -61,6 +65,7 @@ fn live_session_usage(db : sql_db::Db, reader : readops_core::ReaderState, key :
           Some(p) => {
             let base = (ri * p.input + rcw * readops_local::cache_write_price(p) + rcwl * p.input * 2.0 + rcr * p.cache_read + ro * p.output) / 1000000.0
             cost += if is_fast { base * 2.0 } else { base }
+            if ru_calls > 0.0 { unpriced += ru_calls }
           }
           None => unpriced += rc
         }
@@ -100,6 +105,11 @@ fn live_session_usage(db : sql_db::Db, reader : readops_core::ReaderState, key :
     ("model", model_j),
     ("contextWindow", window_j),
   ]
+  if unattr_tokens > 0.0 {
+    fields.push(("unattributedTokens", base_codec::json_num(unattr_tokens)))
+    fields.push(("totalTokens", base_codec::json_num(input + output + unattr_tokens)))
+    fields.push(("breakdownKnown", base_codec::json_bool(false)))
+  }
   match saved {
     Some(s) => {
       for extra in ["contextTokens", "lastCallAt", "cacheMs", "rereadCost"] {
@@ -115,10 +125,7 @@ fn live_session_usage(db : sql_db::Db, reader : readops_core::ReaderState, key :
 }
 
 fn live_write_transcript_length(db : sql_db::Db, key : String, n : Int) -> Unit {
-  let _ = db.run(
-    "INSERT INTO transcript_lengths(session, n) VALUES(?1, ?2) ON CONFLICT(session) DO UPDATE SET n = excluded.n",
-    [base_codec::json_str(key), sql_db::int64_to_json(n.to_int64())],
-  )
+  let _ = write_transcript_lengths(db, [(key, n.to_int64())], false)
 }
 
 fn live_ports_for(
@@ -129,7 +136,6 @@ fn live_ports_for(
   on_count_cb : (String) -> Unit = fn(_ : String) -> Unit { () },
 ) -> station_sessions_host::LiveHostPorts {
   let reader = live_reader_state()
-  load_catalog_into_reader_state(reader, data)
   station_sessions_host::LiveHostPorts::{
     locate: fn(key : String, _following : Bool, reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit) -> Unit {
       match readops_local::transcripts_of_with_current(db, reader, data, base_codec::json_str(key)) {
@@ -176,7 +182,7 @@ fn live_ports_for(
     },
     tail_read: fn(runtime : String, st : base_codec::Json, reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit) -> Unit {
       let args = base_codec::json_obj([("runtime", base_codec::json_str(runtime)), ("state", st)])
-      match readops_local::tail_read(reader, args) {
+      match readops_local::tail_read(reader, args, data=Some(data)) {
         Ok(res) => reply(Ok(res))
         Err(e) => reply(Err(rpc_err(readops_core::read_error_message(e))))
       }
@@ -191,7 +197,11 @@ fn live_ports_for(
     on_log: fn(lvl : String, msg : String, _fields : base_codec::Json) -> Unit {
       if lvl == "error" || lvl == "warn" { on_log_line("live(" + lvl + "): " + msg) }
     },
-    usage_of: fn(key : String) -> Option[base_codec::Json] { live_session_usage(db, reader, key) },
+    usage_of: fn(key : String) -> Option[base_codec::Json] {
+      let pricing = live_reader_state()
+      let _ = load_catalog_prices_into_reader_state(pricing, data)
+      live_session_usage(db, pricing, key)
+    },
     identity_of: fn(key : String) -> Option[base_codec::Json] { live_session_identity(db, key) },
   }
 }
@@ -204,6 +214,20 @@ fn Remoting::live_ports(self : Remoting) -> station_sessions_host::LiveHostPorts
     fn(line : String) -> Unit { io_eprintln(self.world(), line) },
     on_count_cb=fn(key : String) -> Unit { (self.on_usage_count)(key) },
   )
+}
+
+// What `#live` is told of session `key` beside its steps (live.ts `event`): the work in its agent's background, its
+// checklist. It tells those who follow the session, those who come to it later too.
+fn Remoting::tell_work(self : Remoting, key : String, event : base_codec::Json) -> Unit {
+  match self.hosts {
+    Some(h) => { let _ = h.live.event(key, event, fn(_ : Result[base_codec::Json, String]) -> Unit { () }) }
+    None => ()
+  }
+}
+
+// A step as the agent said it to those who follow the session; its checklist is no step (`checklist_of`).
+fn Remoting::tell_step(self : Remoting, key : String, payload : String) -> Unit {
+  match checklist_of(payload) { Some(plan) => self.tell_work(key, plan); None => self.events.tell_live(key, payload) }
 }
 
 fn Remoting::notify_usage_counted(self : Remoting, key : String) -> Unit {
@@ -295,6 +319,7 @@ fn attach_member_live_subs(
 }
 
 fn tell_live_to_member(ev : MemberEvents, token : Int64, key : String, msg : base_codec::Json) -> Unit {
+  ev.flush_live_deltas(key)
   let client = match ev.clients.get(token) { Some(c) => c; None => return }
   if !ev.sees(client.ask.viewer, base_codec::json_obj([("session", base_codec::json_str(key))])) { return }
   let payload = match msg {
@@ -306,5 +331,5 @@ fn tell_live_to_member(ev : MemberEvents, token : Int64, key : String, msg : bas
     }
     _ => base_codec::json_stringify(msg)
   }
-  let _ = client.ask.more("event: live\ndata: " + payload + "\n\n", false)
+  let _ = client.ask.try_more("event: live\ndata: " + payload + "\n\n", false)
 }

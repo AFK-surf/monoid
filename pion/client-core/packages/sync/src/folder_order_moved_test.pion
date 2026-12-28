@@ -1,0 +1,158 @@
+// A chat put in order by hand in a personal folder, or in the sidebar's top, keeps its place as it goes to another station.
+import "base_codec" as b
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let FOM_ST2 : String = OPS_WS + "/st2"
+
+fn fom_k(station : String,id : String) -> String { station + "/" + id }
+
+/// A core on two stations that keep folders, `one`'s chats on the first (`project`: the personal folder each is in).
+fn fom_core(one : Array[b::Json]) -> ClientCore {
+  let rt = effect::Runtime::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell,"acct-folder-moved")
+  let db = match store::open_account_db(shell.sh,"acct-folder-moved") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)
+  }
+  let st = FileStation::new()
+  let core = ClientCore::new(OPS_WS,DL_ST,rt,db,st.transport(),fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = store::upsert_workspace(db,OPS_WS,"{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true},{\"id\":\"st2\",\"name\":\"Oslo\",\"online\":true}]}",confirmed=Some(1000L))
+  core.drive_kept = KeptSim::new(rt).drive_kept(rt)
+  for at in [DL_ST,FOM_ST2] {
+    core.attach_station_transport(at,st.transport(),workspace=OPS_WS)
+    let _ = core.db.run(sql_station_overview_upsert(),params=[b::json_str(at),b::json_str("{\"features\":[\"folders\"]}")])
+  }
+  fom_rows(core,DL_ST,one)
+  personal_seed(core,one)
+  core
+}
+
+fn fom_rows(core : ClientCore,station : String,rows : Array[b::Json]) -> Unit {
+  match core.station_events(station) {
+    Some(ev) => { let _ = ev.apply_snapshot(b::json_obj([("chats",b::json_arr(personal_rows(rows)))])) }
+    None => panic("no stream bound: " + station)
+  }
+}
+
+fn fom_chat(id : String,thread : Int) -> b::Json { gp_chat(id,thread,"blue",1790000000000L - thread.to_int64()) }
+
+fn fom_move(core : ClientCore,from : String,id : String,to : String) -> Unit {
+  let dest = if to == "" { None } else { Some(store::MovedTo::{station:to,thread:None,there:None,at:None,came:false}) }
+  gp_must(core.keep_chat_move(from,id,dest),"move " + id + " to " + to)
+}
+
+/// The order's keys written as they are, as another device's.
+fn fom_order(core : ClientCore,id : Int,top : Array[String],blue : Array[String]) -> Unit {
+  let arr = fn(ks : Array[String]) -> b::Json {
+    let out : Array[b::Json] = []
+    for k in ks { out.push(b::json_str(k)) }
+    b::json_arr(out)
+  }
+  let asked = b::json_obj([("scope",b::json_str(OPS_WS)),("top",arr(top)),("byFolder",b::json_obj([("blue",arr(blue))]))])
+  let r = gp_call(core,id,"folder.reorder",b::json_stringify(asked))
+  gp_must(j_has(r,"ok"),b::json_stringify(r))
+}
+
+fn fom_now(core : ClientCore,folder : String) -> Array[String] { pfd_keys(shared_field(core.folder_doc_now(OPS_WS),"order"),folder) }
+
+fn fom_same(got : Array[String],want : Array[String],why : String) -> Unit {
+  gp_must(got == want,why + ": " + got.join(" ") + " want " + want.join(" "))
+}
+
+test "a chat put in order in a folder keeps its place on another station, and is dragged beside there" {
+  let core = fom_core([fom_chat("f0",1),fom_chat("f1",2),fom_chat("f2",3),fom_chat("f3",4)])
+  fom_order(core,1,[],[fom_k(DL_ST,"f2"),fom_k(DL_ST,"f0"),fom_k(DL_ST,"f1")])
+  fom_same(fo_ids(arc_groups_of(core,2,40),"folder:blue"),["f2","f0","f1","f3"],"before")
+  gp_must(physical_equal(core.folder_doc(OPS_WS),core.folder_doc_now(OPS_WS)),"none moved: the record itself")
+  let written = b::json_stringify(core.folder_doc(OPS_WS))
+  fom_move(core,DL_ST,"f2",FOM_ST2)
+  fom_rows(core,DL_ST,[fom_chat("f0",1),fom_chat("f1",2),fom_chat("f3",4)])
+  fom_rows(core,FOM_ST2,[fom_chat("f2",9)])
+  fom_same(fo_ids(arc_groups_of(core,4,40),"folder:blue"),["f2","f0","f1","f3"],"after the move")
+  gp_must(b::json_stringify(core.folder_doc(OPS_WS)) == written,"the kept record is not rewritten")
+  gp_must(physical_equal(core.folder_doc_now(OPS_WS),core.folder_doc_now(OPS_WS)),"made once")
+  let shown = match core.handle_wire("{\"id\":6,\"subscribe\":{\"topic\":\"folder\",\"scope\":\"" + OPS_WS + "\",\"id\":\"blue\"}}") {
+    Some((txt,_)) => txt
+    None => panic("folder answered later")
+  }
+  let first = shown.index_of(fom_k(FOM_ST2,"f2"))
+  gp_must(first >= 0 && first < shown.index_of(fom_k(DL_ST,"f0")),"the folder's page: " + shown)
+  let r = gp_call(core,7,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"folder\":\"blue\",\"move\":\"" + fom_k(DL_ST,"f1") + "\",\"after\":\"" + fom_k(FOM_ST2,"f2") + "\"}")
+  gp_must(j_has(r,"ok"),b::json_stringify(r))
+  fom_same(fo_ids(arc_groups_of(core,8,40),"folder:blue"),["f2","f1","f0","f3"],"dropped after it")
+  fom_same(pfd_keys(pfd_order(core),"blue"),[fom_k(FOM_ST2,"f2"),fom_k(DL_ST,"f1"),fom_k(DL_ST,"f0")],"written where they are")
+}
+
+test "a pinned chat keeps its place in the sidebar's top on another station" {
+  let pin = fn(id : String,thread : Int) -> b::Json { gp_chat(id,thread,"",1790000000000L,pinned=Some(thread.to_int64())) }
+  let core = fom_core([fom_chat("f0",1),pin("p0",5),pin("p1",6)])
+  fom_order(core,1,[fom_k(DL_ST,"p0"),"folder:blue",fom_k(DL_ST,"p1")],[])
+  fom_same(pfd_groups(core,2),[arc_k("p0"),"folder:blue",arc_k("p1")],"before")
+  fom_move(core,DL_ST,"p0",FOM_ST2)
+  fom_rows(core,DL_ST,[fom_chat("f0",1),pin("p1",6)])
+  fom_rows(core,FOM_ST2,[pin("p0",9)])
+  fom_same(pfd_groups(core,4),["pin:" + fom_k(FOM_ST2,"p0"),"folder:blue",arc_k("p1")],"after the move")
+}
+
+test "the order follows many moves, a return, and what was put by hand since" {
+  let core = fom_core([fom_chat("f0",1),fom_chat("f1",2)])
+  let st3 = OPS_WS + "/st3"
+  let a = fom_k(DL_ST,"f0")
+  let other = fom_k(DL_ST,"f1")
+  fom_order(core,1,[],[a,other])
+  fom_move(core,DL_ST,"f0",FOM_ST2)
+  fom_same(fom_now(core,"blue"),[fom_k(FOM_ST2,"f0"),other],"one move")
+  fom_move(core,FOM_ST2,"f0",st3)
+  fom_same(fom_now(core,"blue"),[fom_k(st3,"f0"),other],"two moves")
+  // (put by hand on the second station, before the chat went on to the third: that place is the latest)
+  fom_order(core,2,[],[a,other,fom_k(FOM_ST2,"f0")])
+  fom_same(fom_now(core,"blue"),[other,fom_k(st3,"f0")],"put again between moves")
+  fom_order(core,3,[],[a,other,fom_k(st3,"f0")])
+  fom_same(fom_now(core,"blue"),[other,fom_k(st3,"f0")],"put again where it is")
+  // (put to the top since: its older place in the folder is let go of)
+  fom_order(core,4,[fom_k(st3,"f0")],[a,other])
+  fom_same(fom_now(core,"blue"),[other],"put elsewhere since")
+  fom_same(fom_now(core,""),[fom_k(st3,"f0")],"at the top")
+  fom_order(core,5,[],[a,other])
+  // Back on the first station: its own key again, and one kept of the second follows it.
+  fom_move(core,DL_ST,"f0","")
+  fom_same(fom_now(core,"blue"),[a,other],"returned")
+  fom_move(core,FOM_ST2,"f0",DL_ST)
+  fom_order(core,6,[],[other,fom_k(FOM_ST2,"f0")])
+  fom_same(fom_now(core,"blue"),[other,a],"kept of the second")
+  // Moves that name each other end nowhere: the order stands as written.
+  fom_move(core,DL_ST,"f0",FOM_ST2)
+  gp_must(physical_equal(core.folder_doc(OPS_WS),core.folder_doc_now(OPS_WS)),"a cycle changes nothing")
+}
+
+test "a folder's page left open is put in order as a move is told alone" {
+  let core = fom_core([fom_chat("f1",2)])
+  fom_rows(core,FOM_ST2,[fom_chat("f0",9)])
+  fom_order(core,1,[],[fom_k(DL_ST,"f0"),fom_k(DL_ST,"f1")])
+  let first = match core.handle_wire("{\"id\":6,\"subscribe\":{\"topic\":\"folder\",\"scope\":\"" + OPS_WS + "\",\"id\":\"blue\"}}") {
+    Some((txt,_)) => txt
+    None => panic("folder answered later")
+  }
+  let moved = fom_k(FOM_ST2,"f0")
+  let beside = fom_k(DL_ST,"f1")
+  gp_must(first.index_of(beside) >= 0 && first.index_of(beside) < first.index_of(moved),"its key names the first station: " + first)
+  // (as `GET /moved` read again says it: the route kept, then the pages told)
+  fom_move(core,DL_ST,"f0",FOM_ST2)
+  let _ = core.rt.run_ready()
+  let _ = ops_frames(core)
+  core.refresh_chat_moves(DL_ST,destinations=[FOM_ST2])
+  let _ = core.rt.run_ready()
+  let told = frame_of(ops_frames(core),6)
+  gp_must(told.is_some(),"the page is told")
+  let again = match core.handle_wire("{\"id\":7,\"subscribe\":{\"topic\":\"folder\",\"scope\":\"" + OPS_WS + "\",\"id\":\"blue\"}}") {
+    Some((txt,_)) => txt
+    None => panic("folder answered later")
+  }
+  gp_must(again.index_of(moved) >= 0 && again.index_of(moved) < again.index_of(beside),"in its place: " + again)
+}

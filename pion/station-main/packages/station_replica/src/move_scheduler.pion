@@ -19,7 +19,6 @@ pub struct MoveWaits {
 
 pub enum MoveItemStateKind {
   Here
-  Moving
   There
   Failed(String)
   Stopped(MoveWaits)
@@ -663,6 +662,129 @@ fn enqueue_move_item(
   order.push(p)
 }
 
+struct LateOrderState {
+  inside : Map[String, PlannedItem]
+  stoppers : Map[String, Bool]
+  needing : Map[String, Array[PlannedItem]]
+  behind : Map[String, Bool]
+  done : Map[String, Bool]
+  busy : Map[String, Bool]
+  out : Array[PlannedItem]
+}
+
+fn late_needs_stopper(st : LateOrderState, x : PlannedItem, path : Map[String, Bool]) -> Bool {
+  let k = x.item.module_id + " " + x.item.id
+  match st.behind.get(k) {
+    Some(r) => return r
+    None => ()
+  }
+  if path.get(k) == Some(true) {
+    return false
+  }
+  path.set(k, true)
+  let mut r = false
+  for i in 0..<x.item.needs.length() {
+    let nk = need_name(x.item.needs[i])
+    match st.inside.get(nk) {
+      Some(y) => if st.stoppers.get(nk) == Some(true) || late_needs_stopper(st, y, path) {
+        r = true
+        break
+      }
+      None => ()
+    }
+  }
+  path.remove(k)
+  st.behind.set(k, r)
+  r
+}
+
+fn late_emit(st : LateOrderState, x : PlannedItem) -> Unit {
+  let k = x.item.module_id + " " + x.item.id
+  if st.done.get(k) == Some(true) || st.busy.get(k) == Some(true) {
+    return
+  }
+  st.busy.set(k, true)
+  for i in 0..<x.item.needs.length() {
+    let nk = need_name(x.item.needs[i])
+    match st.inside.get(nk) {
+      Some(y) => if st.stoppers.get(nk) == Some(true) { late_emit_stopper(st, y) } else { late_emit(st, y) }
+      None => ()
+    }
+  }
+  st.busy.remove(k)
+  if st.done.get(k) == Some(true) {
+    return
+  }
+  st.done.set(k, true)
+  st.out.push(x)
+}
+
+fn late_emit_stopper(st : LateOrderState, s : PlannedItem) -> Unit {
+  let sk = s.item.module_id + " " + s.item.id
+  if st.done.get(sk) == Some(true) {
+    return
+  }
+  late_emit(st, s)
+  match st.needing.get(sk) {
+    Some(deps) => {
+      for i in 0..<deps.length() {
+        late_emit(st, deps[i])
+      }
+    }
+    None => ()
+  }
+}
+
+/// Orders `order` so stoppers move as late as possible, immediately before their dependents,
+/// while preserving topological dependency order across multi-stopper graphs (`scheduler.ts` `lateOrder`).
+fn late_order_items(order : Array[PlannedItem], stoppers : Map[String, Bool]) -> Array[PlannedItem] {
+  let inside : Map[String, PlannedItem] = Map::new()
+  let needing : Map[String, Array[PlannedItem]] = Map::new()
+  for i in 0..<order.length() {
+    let p = order[i]
+    inside.set(p.item.module_id + " " + p.item.id, p)
+  }
+  for i in 0..<order.length() {
+    let p = order[i]
+    for j in 0..<p.item.needs.length() {
+      let nk = need_name(p.item.needs[j])
+      if inside.contains(nk) {
+        match needing.get(nk) {
+          Some(xs) => xs.push(p)
+          None => needing.set(nk, [p])
+        }
+      }
+    }
+  }
+  let st = LateOrderState::{
+    inside: inside,
+    stoppers: stoppers,
+    needing: needing,
+    behind: Map::new(),
+    done: Map::new(),
+    busy: Map::new(),
+    out: [],
+  }
+  for i in 0..<order.length() {
+    let x = order[i]
+    let k = x.item.module_id + " " + x.item.id
+    if st.stoppers.get(k) != Some(true) && !late_needs_stopper(st, x, Map::new()) {
+      late_emit(st, x)
+    }
+  }
+  for i in 0..<order.length() {
+    let x = order[i]
+    let k = x.item.module_id + " " + x.item.id
+    if st.stoppers.get(k) == Some(true) {
+      late_emit_stopper(st, x)
+    }
+  }
+  for i in 0..<order.length() {
+    late_emit(st, order[i])
+  }
+  st.out
+}
+
 /// Executes a forward move turn honoring dependency order, `with_needs`, lending (`can_lend`),
 /// stopping dependents on this station, and `arrive_stopped`.
 pub fn MoveScheduler::move_forward(
@@ -685,16 +807,7 @@ pub fn MoveScheduler::move_forward(
   let chosen : Array[PlannedItem] = []
   for i in 0..<plan.items.length() {
     let p = plan.items[i]
-    let matched = if sel.all {
-      true
-    } else {
-      match (sel.module_id, sel.item) {
-        (Some(mid), Some(iid)) => p.item.module_id == mid && p.item.id == iid
-        (Some(mid), None) => p.item.module_id == mid
-        _ => false
-      }
-    }
-    if matched {
+    if sel.names(p.item) {
       chosen.push(p)
     }
   }
@@ -737,9 +850,10 @@ pub fn MoveScheduler::move_forward(
     }
   }
 
-  // In a whole move (`sel.all`), items that would stop local dependents (e.g. unshareable accounts)
-  // go as late as possible, immediately before their dependents (`lateOrder`, Node `scheduler.ts`).
-  let ordered : Array[PlannedItem] = if sel.all {
+  // In a whole or dependency-following move (`sel.all` or `sel.with_needs`), items that would stop
+  // local dependents (e.g. unshareable accounts) go as late as possible, immediately before their
+  // dependents (`lateOrder`, Node `scheduler.ts`).
+  let ordered : Array[PlannedItem] = if sel.all || sel.with_needs {
     let stoppers : Map[String, Bool] = Map::new()
     for i in 0..<order.length() {
       let p = order[i]
@@ -752,48 +866,7 @@ pub fn MoveScheduler::move_forward(
     if stoppers.length() == 0 {
       order
     } else {
-      // Partition: items not transitively depending on any stopper go first; then each stopper followed immediately by its dependents.
-      let dep_of_stopper : Map[String, String] = Map::new()
-      for i in 0..<order.length() {
-        let p = order[i]
-        let k = p.item.module_id + " " + p.item.id
-        if stoppers.get(k) == Some(true) { continue }
-        for ni in 0..<p.item.needs.length() {
-          let nk = need_name(p.item.needs[ni])
-          if stoppers.get(nk) == Some(true) {
-            dep_of_stopper.set(k, nk)
-            break
-          }
-          match dep_of_stopper.get(nk) {
-            Some(sk) => { dep_of_stopper.set(k, sk); break }
-            None => ()
-          }
-        }
-      }
-      let early : Array[PlannedItem] = []
-      let late_stoppers : Array[PlannedItem] = []
-      for i in 0..<order.length() {
-        let p = order[i]
-        let k = p.item.module_id + " " + p.item.id
-        if stoppers.get(k) == Some(true) {
-          late_stoppers.push(p)
-        } else if dep_of_stopper.get(k).is_none() {
-          early.push(p)
-        }
-      }
-      for si in 0..<late_stoppers.length() {
-        let sp = late_stoppers[si]
-        let sk = sp.item.module_id + " " + sp.item.id
-        early.push(sp)
-        for i in 0..<order.length() {
-          let p = order[i]
-          let k = p.item.module_id + " " + p.item.id
-          if dep_of_stopper.get(k) == Some(sk) {
-            early.push(p)
-          }
-        }
-      }
-      early
+      late_order_items(order, stoppers)
     }
   } else {
     order
@@ -1104,155 +1177,6 @@ pub fn MoveScheduler::move_forward(
       }
     }
     idx = idx - 1
-  }
-  Ok(
-    MoveOutcome::{
-      done: done,
-      refused: refused,
-      stopped: stopped,
-      resumed: resumed,
-      failures: failures,
-      returned: returned,
-      lent: lent,
-    },
-  )
-}
-
-/// Executes a move-back (rollback) in reverse dependency order, resuming any stopped items here
-/// whose dependency returned and notifying modules via `left()` to reclaim lent logins.
-pub fn MoveScheduler::move_back(
-  self : MoveScheduler,
-  ws : String,
-  from : String,
-  sel : MoveSelection,
-) -> Result[MoveOutcome, String] {
-  if !self.move_on {
-    return Err("station move is disabled on this station")
-  }
-  self.stopping = false
-  let plan = self.plan(ws, from)?
-  let done : Array[MoveNeed] = []
-  let refused : Array[MoveRefused] = []
-  let stopped : Array[MoveStoppedEntry] = []
-  let resumed : Array[MoveNeed] = []
-  let failures : Array[MoveFailure] = []
-  let returned : Array[MoveNeed] = []
-  let lent : Array[MoveNeed] = []
-
-  // Collect items currently on `from` matching selection, in reverse order (dependents before needs).
-  let targets : Array[PlannedItem] = []
-  let mut idx = plan.items.length() - 1
-  while idx >= 0 {
-    let p = plan.items[idx]
-    let is_there = p.state is MoveItemStateKind::There
-    if is_there {
-      let matched = if sel.all {
-        true
-      } else {
-        match (sel.module_id, sel.item) {
-          (Some(mid), Some(iid)) => p.item.module_id == mid && p.item.id == iid
-          (Some(mid), None) => p.item.module_id == mid
-          _ => false
-        }
-      }
-      if matched {
-        targets.push(p)
-      }
-    }
-    idx = idx - 1
-  }
-  if targets.length() == 0 {
-    return Err("nothing selected to move back")
-  }
-  let back_set : Map[String, Bool] = Map::new()
-  for i in 0..<targets.length() {
-    if self.stopping {
-      break
-    }
-    let p = targets[i]
-    let k = p.item.module_id + " " + p.item.id
-    let need_ref = MoveNeed::{ module_id: p.item.module_id, id: p.item.id }
-    // Refuse if another item still on `from` needs `p` and hasn't moved back yet.
-    let mut still_needed_by : Option[String] = None
-    for j in 0..<plan.items.length() {
-      let other = plan.items[j]
-      let ok = other.item.module_id + " " + other.item.id
-      let other_there = other.state is MoveItemStateKind::There
-      let other_back = back_set.get(ok) is Some(true)
-      if other_there && !other_back {
-        for d in 0..<other.item.needs.length() {
-          if need_name(other.item.needs[d]) == k {
-            still_needed_by = Some(ok)
-            break
-          }
-        }
-      }
-      match still_needed_by {
-        Some(_) => break
-        None => ()
-      }
-    }
-    match still_needed_by {
-      Some(dep_name) => {
-        if !sel.arrive_stopped {
-          refused.push(MoveRefused::{ item: need_ref, why: "still needed on remote station by " + dep_name })
-          continue
-        }
-      }
-      None => ()
-    }
-    match self.modules.get(p.item.module_id) {
-      Some(m) => {
-        match (m.back_item)(p.item, from, None) {
-          Ok(()) => {
-            back_set.set(k, true)
-            done.push(need_ref)
-            // Resume any local items that were stopped waiting for `p`.
-            let skeys = self.stopped.keys()
-            for s in 0..<skeys.length() {
-              let sk = skeys[s]
-              match self.stopped.get(sk) {
-                Some(rec) => {
-                  if rec.waits_for.module_id == p.item.module_id && rec.waits_for.id == p.item.id {
-                    match self.modules.get(rec.item.module_id) {
-                      Some(rm) => {
-                        let _ = (rm.resume_item)(
-                          MoveItem::{
-                            module_id: rec.item.module_id,
-                            id: rec.item.id,
-                            label: rec.item.id,
-                            needs: [],
-                            cannot: None,
-                            again: false,
-                            size: None,
-                            leaves: None,
-                          },
-                        )
-                      }
-                      None => ()
-                    }
-                    self.stopped.remove(sk)
-                    resumed.push(rec.item)
-                  }
-                }
-                None => ()
-              }
-            }
-          }
-          Err(e) => failures.push(MoveFailure::{ item: need_ref, error: e })
-        }
-      }
-      None => ()
-    }
-  }
-  // Notify all modules of returned items so lent logins can be reclaimed.
-  for i in 0..<self.module_order.length() {
-    match self.modules.get(self.module_order[i]) {
-      Some(m) => {
-        let _ = (m.left)(done)
-      }
-      None => ()
-    }
   }
   Ok(
     MoveOutcome::{

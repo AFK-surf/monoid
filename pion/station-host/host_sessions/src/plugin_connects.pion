@@ -23,6 +23,7 @@ import "host_runtime"
 import "host_upkeep"
 import "host_vault"
 import "plugin_proto" as proto
+import "station_store"
 
 // A connect running here: what its driver is told through, and the tokens that end it (`stop` drains it, `hard` ends
 // whatever socket step it is in).
@@ -55,13 +56,15 @@ fn plugin_connect_key(ws : String, id : String, sha : String) -> String {
 }
 
 /// The message an external user wrote, as the sessions actor takes a connect's.
-pub fn plugin_inbound_event(msg : host_plugins::ConnectMessage) -> host_connects::ConnectInboundEvent {
+pub fn plugin_inbound_event(msg : host_plugins::ConnectMessage, trusted~ : Bool = false) -> host_connects::ConnectInboundEvent {
   host_connects::ConnectInboundEvent::{
     kind: "plugin", connect_id: "plugin:" + msg.plugin, workspace: msg.ws, surface: "plugin:" + msg.plugin, channel: msg.channel,
-    thread_ts: msg.channel, message_ts: msg.ts, author: msg.author, text: msg.text, attachments: None, is_mention: true,
-    // (Claude Code alone runs an external user's chat with no shell or file tool: station_drivers `no_local_tools`)
-    bind_runtime: "claude", bind_profile: "", explicit_runtime: "claude", explicit_model: "", ack: None, files_json: "", quoted: "",
+    thread_ts: if trusted { station_store::WORKSPACE_THREAD } else { msg.channel }, message_ts: msg.ts, author: msg.author, text: msg.text, attachments: None, is_mention: true,
+    // Keep the existing Claude binding for external and claimed messages.
+    bind_runtime: if trusted { "" } else { "claude" }, bind_profile: "", explicit_runtime: if trusted { "" } else { "claude" }, explicit_model: "", ack: None, files_json: "", quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
 }
 
@@ -72,13 +75,13 @@ fn serve_plugin_connects(w : World, data : String, tools : host_plugins::PluginT
     // through a claim that holds goes on over a restart, one whose claim went meanwhile does not)
     host_plugins::settle_all_gates(w, data, tools.signals)
     host_plugins::claims_changed()
-    spawn(s, fn() -> Unit {
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_claims", fn(s : Scope) -> Unit {
       while !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
         host_plugins::claims_wait()
         // (waited for where the actor is behind, never dropped: plugin_identity_door.pion)
         if !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) && box.send(Request::PluginClaimsChanged) { wake() }
       }
-    })
+    }) })
     // (what the connects no claim of which was known here wait for: this thread's alone)
     let waits : Map[String, PluginClaimWait] = Map::new()
     while !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
@@ -176,23 +179,23 @@ fn plugin_claimed(w : World, s : Scope, plane : host_mesh::PlaneInbox, here : St
         None => ()
       }
       // (looked at again once its time is past, if nothing else told this thread to before)
-      if fresh { spawn(s, fn() -> Unit { plugin_claim_due(until) }) }
+      if fresh { spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_claim_due", fn(s : Scope) -> Unit { plugin_claim_due(until) }) }) }
     }
   }
 }
 
 // The connects running in this process (one told to stop, not yet ended, among them), by key.
 fn plugin_connects_running() -> Array[String] {
-  let running = PLUGIN_CONNECTS.lock()
-  let keys = running.keys()
-  PLUGIN_CONNECTS.unlock()
+  let keys = PLUGIN_CONNECTS.with_lock(fn(running) {
+    running.keys()
+  })
   keys
 }
 
 fn plugin_connects_paused() -> Array[String] {
-  let held = PLUGIN_CONNECTS_PAUSED.lock()
-  let paused = held.keys()
-  PLUGIN_CONNECTS_PAUSED.unlock()
+  let paused = PLUGIN_CONNECTS_PAUSED.with_lock(fn(held) {
+    held.keys()
+  })
   paused
 }
 
@@ -214,33 +217,34 @@ fn plugin_connects_apply(w : World, s : Scope, data : String, tools : host_plugi
     let (ws, id, signals) = want[k]
     may.set(k, plugin_connect_may_run(data, here, ws, id, signals, paused))
   }
-  let running = PLUGIN_CONNECTS.lock()
-  let gone : Array[PluginConnectRun] = []
-  for k in running.keys() {
-    let drop = match may.get(k) {
-      Some(ok) => !ok
-      None => all
-    }
-    // (kept among those running until it has truly ended: whoever asks meanwhile waits for that very end)
-    if drop {
-      match running.get(k) {
-        Some(r) => gone.push(r)
-        None => ()
+  let (gone, start) = PLUGIN_CONNECTS.with_lock(fn(running) {
+    let gone : Array[PluginConnectRun] = []
+    for k in running.keys() {
+      let drop = match may.get(k) {
+        Some(ok) => !ok
+        None => all
+      }
+      // (kept among those running until it has truly ended: whoever asks meanwhile waits for that very end)
+      if drop {
+        match running.get(k) {
+          Some(r) => gone.push(r)
+          None => ()
+        }
       }
     }
-  }
-  let start : Array[(String, String, String, Bool, PluginConnectRun)] = []
-  for k in want.keys() {
-    let (ws, id, signals) = want[k]
-    // (one still draining under the same key is waited for: its end asks again)
-    if running.contains(k) || host_runtime::cancelled(PLUGIN_CONNECTS_STOP) || !may.get(k).unwrap_or(false) {
-      continue
+    let start : Array[(String, String, String, Bool, PluginConnectRun)] = []
+    for k in want.keys() {
+      let (ws, id, signals) = want[k]
+      // (one still draining under the same key is waited for: its end asks again)
+      if running.contains(k) || host_runtime::cancelled(PLUGIN_CONNECTS_STOP) || !may.get(k).unwrap_or(false) {
+        continue
+      }
+      let r = PluginConnectRun::{ serial: PLUGIN_CONNECT_SERIAL.fetch_add(1), inbox: host_plugins::ConnectInbox::new(), stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) }
+      running.set(k, r)
+      start.push((k, ws, id, signals, r))
     }
-    let r = PluginConnectRun::{ serial: PLUGIN_CONNECT_SERIAL.fetch_add(1), inbox: host_plugins::ConnectInbox::new(), stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) }
-    running.set(k, r)
-    start.push((k, ws, id, signals, r))
-  }
-  PLUGIN_CONNECTS.unlock()
+    (gone, start)
+  })
   // (one let go is drained before any is started, so a plugin upgraded or yielded never runs twice at once)
   drained_within(w, gone)
   for x in start {
@@ -250,14 +254,14 @@ fn plugin_connects_apply(w : World, s : Scope, data : String, tools : host_plugi
       plugin_connect_ended(k, r)
       continue
     }
-    spawn(s, fn() -> Unit { run_plugin_connect(w, tools, k, ws, id, r, inbound, vault, fn() { plugin_connect_may_run(data, here, ws, id, signals, plugin_connects_paused()) }) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connect", fn(s : Scope) -> Unit { run_plugin_connect(w, tools, k, ws, id, r, inbound, vault, fn() { plugin_connect_may_run(data, here, ws, id, signals, plugin_connects_paused()) }) }) })
   }
   PLUGIN_CONNECTS_SETTLING.unlock()
 }
 
-// Runs `runs` told to stop and waited for, `STOP_BUDGET_MS` for all; one not done by then is ended.
-fn drained_within(w : World, runs : Array[PluginConnectRun]) -> Unit {
-  if !drained_in(runs, host_plugins::STOP_BUDGET_MS) { io_eprintln(w, "plugins: a connect not drained in time: ended") }
+// Runs `runs` told to stop and waited for, `budget_ms` for all; one not done by then is ended.
+fn drained_within(w : World, runs : Array[PluginConnectRun], budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Unit {
+  if !drained_in(runs, budget_ms) { io_eprintln(w, "plugins: a connect not drained in time: ended") }
 }
 
 // Runs `runs` told to stop and waited for, `ms` for all, then ended whatever socket step each is in: whether every one
@@ -288,9 +292,9 @@ fn drained_in(runs : Array[PluginConnectRun], ms : Int64) -> Bool {
 pub fn yield_plugin_connects(data : String, here : String, ws : String, ms : Int64) -> Result[Unit, String] {
   if here == "" { return Err("station identity unavailable") }
   if ws == "" { return Ok(()) }
-  let running = PLUGIN_CONNECTS.lock()
-  let keys = running.keys()
-  PLUGIN_CONNECTS.unlock()
+  let keys = PLUGIN_CONNECTS.with_lock(fn(running) {
+    running.keys()
+  })
   // (the directory read with nothing locked)
   let lost : Array[String] = []
   for k in keys {
@@ -302,14 +306,14 @@ pub fn yield_plugin_connects(data : String, here : String, ws : String, ms : Int
   }
   if lost.length() == 0 { return Ok(()) }
   let gone : Array[PluginConnectRun] = []
-  let running = PLUGIN_CONNECTS.lock()
-  for k in lost {
-    match running.get(k) {
-      Some(r) => gone.push(r)
-      None => ()
+  PLUGIN_CONNECTS.with_lock(fn(running) {
+    for k in lost {
+      match running.get(k) {
+        Some(r) => gone.push(r)
+        None => ()
+      }
     }
-  }
-  PLUGIN_CONNECTS.unlock()
+  })
   if drained_in(gone, ms) { Ok(()) } else { Err("a connect plugin held elsewhere now is still draining here") }
 }
 
@@ -317,14 +321,14 @@ pub fn yield_plugin_connects(data : String, here : String, ws : String, ms : Int
 // under the same key since), every waiter for its end told, and the connects looked at again.
 fn plugin_connect_ended(key : String, r : PluginConnectRun) -> Unit {
   r.inbox.close()
-  let running = PLUGIN_CONNECTS.lock()
-  match running.get(key) {
-    Some(x) if x.serial == r.serial => {
-      let _ = running.remove(key)
+  PLUGIN_CONNECTS.with_lock(fn(running) {
+    match running.get(key) {
+      Some(x) if x.serial == r.serial => {
+        let _ = running.remove(key)
+      }
+      _ => ()
     }
-    _ => ()
-  }
-  PLUGIN_CONNECTS.unlock()
+  })
   r.ended.close()
   if plugin_connect_end_wakes(r) { host_plugins::connects_changed() }
 }
@@ -353,31 +357,14 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
     return
   }
   let wake = host_runtime::subscribe(r.hard)
-  scope(w, fn(ls : Scope) -> Unit {
-    let inbox = r.inbox
-    // (its HTTP requests as a tool's are made: the station's network, ended by the same wake)
-    let net = match host_plugins::system_net(wake) {
-      Ok(n) => n
-      Err(e) => host_plugins::Net::{ resolve: fn(_h, _ms) { Err(e) }, dial: fn(_i, _p, _n, _c, _ms) { Err(e) } }
-    }
-    let secret = fn(key : String, host : String) { tools.connect_secret(w, ws, id, key, host, fn(item, h) { connect_vault(w, vault, ws, item, h) }, net, r.hard, fn(words) { io_eprintln(w, "plugins: " + words) }) }
-    let dialing = host_plugins::station_wire(wake, secret, host_plugins::wall_clock, fn(conn : Int64, h : Int64, first : String) -> Unit {
-      spawn(ls, fn() -> Unit { host_plugins::read_link(inbox, conn, h, wake, first) })
-    })
+  host_plugins::with_link_readers(w, host_plugins::LinkInbox::Connect(r.inbox), wake, fn(readers : host_plugins::LinkReaders) -> Unit {
     // (every dial, a redial too, only while this station still holds it and nothing stops it)
-    let wire = host_plugins::Wire::{
-      open: fn(mm, url, secret_ref, given, dl) {
-        if !may_run() || host_runtime::cancelled(r.stop) || host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
-          return Err(proto::policy_err("stopped", "this connect is held elsewhere now, or the station is stopping"))
-        }
-        (dialing.open)(mm, url, secret_ref, given, dl)
-      },
-      send: dialing.send,
-      close: dialing.close,
-    }
-    let env = host_plugins::CallEnv::{ secret: fn(_p, k, h) { secret(k, h) }, net, stop: r.hard, now_ms: clock_now_ms(w), clock: host_plugins::wall_clock }
+    let (wire, env) = plugin_driver_ways(w, tools, ws, id, vault, r.hard, wake, fn() { may_run() && !host_runtime::cancelled(r.stop) && !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) }, fn(conn : Int64, h : Int64, first : String) -> Unit {
+      readers.hand(conn, h, first)
+    })
     let d = host_plugins::ConnectDriver::new(tools, ws, id, m, sha, wasm, wire, env, fn(msg) {
-      let _ = inbound.send(plugin_inbound_event(msg))
+      let trusted = m.contributes.connect is Some(cc) && cc.identity_mode == "workspace"
+      let _ = inbound.send(plugin_inbound_event(msg, trusted~))
     })
     d.said = fn(words) { io_eprintln(w, "plugins: " + words) }
     let ended : Channel[String] = Channel::new(1)
@@ -389,6 +376,27 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
   if wake >= 0 {
     host_runtime::unsubscribe(w, r.hard, wake)
   }
+}
+
+// What a plugin's driver on a thread of its own goes out through: its sockets (dialed only while `may_dial`, each read
+// as `reader` begins), its HTTP requests as a tool's are made, its secrets the workspace's own, all ended by `hard`
+// (`wake` its subscription).
+fn plugin_driver_ways(w : World, tools : host_plugins::PluginTools, ws : String, id : String, vault : Option[host_vault::VaultDoor], hard : host_runtime::CancelToken, wake : Int, may_dial : () -> Bool, reader : (Int64, Int64, String) -> Unit) -> (host_plugins::Wire, host_plugins::CallEnv) {
+  let net = match host_plugins::system_net(wake, plugin_way_out) {
+    Ok(n) => n
+    Err(e) => host_plugins::Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Err(e) }, send: fn(_a, _ms) { Err(e) } }
+  }
+  let secret = fn(key : String, host : String) { tools.connect_secret(w, ws, id, key, host, fn(item, h) { connect_vault(w, vault, ws, item, h) }, net, hard, fn(words) { io_eprintln(w, "plugins: " + words) }) }
+  let dialing = host_plugins::station_wire(wake, plugin_way_out, secret, host_plugins::wall_clock, reader)
+  let wire = host_plugins::Wire::{
+    open: fn(mm, url, secret_ref, given, dl) {
+      if !may_dial() { return Err(proto::policy_err("stopped", "this plugin runs elsewhere now, or the station is stopping")) }
+      (dialing.open)(mm, url, secret_ref, given, dl)
+    },
+    send: dialing.send,
+    close: dialing.close,
+  }
+  (wire, host_plugins::CallEnv::{ secret: fn(_p, k, h) { secret(k, h) }, net, stop: hard, now_ms: clock_now_ms(w), clock: host_plugins::wall_clock })
 }
 
 // The vault's word on item `name` opened to workspace `ws`, for `host`.
@@ -408,58 +416,62 @@ fn connect_vault(w : World, vault : Option[host_vault::VaultDoor], ws : String, 
 fn pause_plugin_connect(w : World, ws : String, id : String) -> Unit {
   let key = plugin_connect_key(ws, id, "")
   let _ = PLUGIN_CONNECTS_SETTLING.lock()
-  PLUGIN_CONNECTS_PAUSED.lock().set(key, true)
-  PLUGIN_CONNECTS_PAUSED.unlock()
+  PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) {
+    items.set(key, true)
+  })
   let gone : Array[PluginConnectRun] = []
-  let running = PLUGIN_CONNECTS.lock()
-  for k in running.keys() {
-    match running.get(k) {
-      Some(r) if k.starts_with(key) => gone.push(r)
-      _ => ()
+  PLUGIN_CONNECTS.with_lock(fn(running) {
+    for k in running.keys() {
+      match running.get(k) {
+        Some(r) if k.starts_with(key) => gone.push(r)
+        _ => ()
+      }
     }
-  }
-  PLUGIN_CONNECTS.unlock()
+  })
   PLUGIN_CONNECTS_SETTLING.unlock()
   drained_within(w, gone)
 }
 
 fn resume_plugin_connect(ws : String, id : String) -> Unit {
-  let _ = PLUGIN_CONNECTS_PAUSED.lock().remove(plugin_connect_key(ws, id, ""))
-  PLUGIN_CONNECTS_PAUSED.unlock()
+  PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) {
+    let _ = items.remove(plugin_connect_key(ws, id, ""))
+  })
   host_plugins::connects_changed()
 }
 
 /// Drains every connect running here within `STOP_BUDGET_MS` (the station stopping or handing over) and runs none
 /// again: each told to stop at once, its STOP run and its sockets closed; one not done by then is ended.
-pub fn drain_plugin_connects(w : World) -> Unit {
+pub fn drain_plugin_connects(w : World, budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Unit {
   host_runtime::cancel(PLUGIN_CONNECTS_STOP)
   plugin_claims_stop()
-  let running = PLUGIN_CONNECTS.lock()
-  let all : Array[PluginConnectRun] = []
-  for k in running.keys() {
-    match running.get(k) {
-      Some(r) => all.push(r)
-      None => ()
+  let all = PLUGIN_CONNECTS.with_lock(fn(running) {
+    let all : Array[PluginConnectRun] = []
+    for k in running.keys() {
+      match running.get(k) {
+        Some(r) => all.push(r)
+        None => ()
+      }
     }
-  }
-  PLUGIN_CONNECTS.unlock()
-  drained_within(w, all)
+    all
+  })
+  drained_within(w, all, budget_ms=budget_ms)
   host_plugins::connects_changed()
   host_plugins::claims_changed()
 }
 
 // What the driver of plugin `id`'s connect of `ws` running here is told through.
 fn plugin_connect_inbox(ws : String, id : String) -> Option[host_plugins::ConnectInbox] {
-  let running = PLUGIN_CONNECTS.lock()
-  let mut found : Option[host_plugins::ConnectInbox] = None
-  for k in running.keys() {
-    match running.get(k) {
-      // (one told to stop takes nothing more)
-      Some(r) if k.starts_with(plugin_connect_key(ws, id, "")) && !host_runtime::cancelled(r.stop) => found = Some(r.inbox)
-      _ => ()
+  let found = PLUGIN_CONNECTS.with_lock(fn(running) {
+    let mut found : Option[host_plugins::ConnectInbox] = None
+    for k in running.keys() {
+      match running.get(k) {
+        // (one told to stop takes nothing more)
+        Some(r) if k.starts_with(plugin_connect_key(ws, id, "")) && !host_runtime::cancelled(r.stop) => found = Some(r.inbox)
+        _ => ()
+      }
     }
-  }
-  PLUGIN_CONNECTS.unlock()
+    found
+  })
   found
 }
 

@@ -1,0 +1,131 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+test "station profiles and projected alerts read the indexes before any overview fallback" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = pcc_open(s, "pc-plans")
+  pcc_put(db)
+  let start = s.ran.length()
+  let rows = ur_ok(store::pc_profiles_of_station(db, "st0"))
+  let profile = pcc_texts(db, "EXPLAIN QUERY PLAN " + s.ran[start], col=3, params=[base_codec::json_str("st0")]).join(" / ")
+  pcc_must(rows.length() == 24 && profile.contains("USING COVERING INDEX pc_profile_station"), profile)
+
+  pcc_run(db, "INSERT INTO station (address, kind, json) VALUES ('ws/p','overview','{}'), ('ws/f','overview','{}'), ('ws/bad','overview','not json'), ('ws2/p','overview','{}')")
+  pcc_run(db, "DELETE FROM station_part WHERE address = 'ws/f'")
+  pcc_run(db, "UPDATE station_part SET alerts = '[]' WHERE address = 'ws/p'")
+  pcc_run(db, "INSERT INTO station_part (address, part, alerts) VALUES ('ws/orphan', '{}', '[1]')")
+  let at = s.ran.length()
+  let alerts = ur_ok(store::station_part_alerts_for_ws(db, "ws"))
+  pcc_must(s.ran.length() == at + 1, "one statement including fallback")
+  let explain = "EXPLAIN QUERY PLAN " + s.ran[at]
+  let bounds = [base_codec::json_str("ws/"), base_codec::json_str("ws0")]
+  let plan = pcc_texts(db, explain, col=3, params=bounds).join(" / ")
+  pcc_must(plan.contains("MATERIALIZE miss") && plan.contains("USING COVERING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)"), plan)
+  pcc_run(db, "DROP INDEX station_kind_addr_confirmed")
+  let secondary = pcc_texts(db, explain, col=3, params=bounds).join(" / ")
+  pcc_must(secondary.contains("MATERIALIZE miss") && secondary.contains("USING COVERING INDEX station_kind_address (kind=? AND address>? AND address<?)"), secondary)
+  pcc_run(db, "DROP INDEX station_kind_address")
+  let fallback = pcc_texts(db, explain, col=3, params=bounds).join(" / ")
+  pcc_must(fallback.contains("MATERIALIZE miss") && fallback.contains("USING COVERING INDEX sqlite_autoindex_station_1"), fallback)
+  pcc_must(alerts.length() == 3 && alerts.get("ws/p") == Some("[]") && alerts.get("ws/orphan") == Some("[1]") && !alerts.contains("ws2/p"), "only this workspace")
+  for addr in ["ws/p", "ws/f", "ws/orphan", "ws/bad"] {
+    let (value, projected) = ur_ok(store::station_part_source(db, addr, "alerts"))
+    pcc_must(alerts.get(addr) == value && projected == (addr == "ws/p" || addr == "ws/orphan"), addr)
+  }
+  db.close()
+  s.dispose()
+}
+
+test "making 11 is rebuilt once and every overview is dirty" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = pcc_open(s, "pc-upgrade")
+  for q in [
+    "INSERT INTO station (address, kind, json) VALUES ('a/s','overview','{}'), ('b/s','overview','{}'), ('c/s','other','{}')",
+    "DELETE FROM pc_dirty",
+    "INSERT INTO pc_dirty VALUES ('gone/s')",
+    "DROP TABLE pc_profile",
+    "DROP TABLE pc_machine_login",
+    "DROP TABLE pc_connect",
+    "CREATE TABLE pc_profile (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, at INTEGER NOT NULL, raw TEXT NOT NULL, sum TEXT NOT NULL, share_id TEXT, share_host TEXT, PRIMARY KEY (address, pid)) WITHOUT ROWID",
+    "CREATE TABLE pc_connect (address TEXT NOT NULL, cid TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, cid)) WITHOUT ROWID",
+    "CREATE TABLE pc_machine_login (address TEXT PRIMARY KEY, ws TEXT NOT NULL, ord INTEGER NOT NULL, logins TEXT NOT NULL) WITHOUT ROWID",
+    "INSERT INTO pc_profile VALUES ('a/s','p','a',1,'{}','sum',NULL,NULL)",
+    "INSERT INTO pc_connect VALUES ('a/s','c','{}')",
+    "INSERT INTO pc_machine_login VALUES ('a/s','a',1,'[]')",
+    "UPDATE meta SET value = '11' WHERE key = 'kept pc_accounts'",
+  ] { pcc_run(db, q) }
+  db.close()
+  let next = pcc_open(s, "pc-upgrade")
+  for name in ["pc_profile", "pc_connect", "pc_machine_login"] {
+    let ddl = pcc_texts(next, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", params=[base_codec::json_str(name)])
+    pcc_must(ddl.length() == 1 && !ddl[0].contains("WITHOUT ROWID") && spr_int(next, "SELECT count(*) FROM " + name) == 0, name)
+  }
+  pcc_must(pcc_index_sql(next, "pc_profile_station") != "", "station index")
+  pcc_must(pcc_texts(next, "SELECT value FROM meta WHERE key = 'kept pc_accounts'").join("") == "12", "making")
+  pcc_must(pcc_texts(next, "SELECT address FROM pc_dirty ORDER BY address").join(",") == "a/s,b/s,gone/s", "overview and existing marks")
+  pcc_run(next, "DELETE FROM pc_dirty")
+  next.close()
+  let again = pcc_open(s, "pc-upgrade")
+  pcc_must(spr_int(again, "SELECT count(*) FROM pc_dirty") == 0, "no second rebuild")
+  again.close()
+  s.dispose()
+}
+
+test "making 11 alone is rebuilt though every table and index already stands" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = pcc_open(s, "pc-making-only")
+  pcc_put(db)
+  for name in ["pc_profile_station", "pc_profile_share", "pc_profile_host"] {
+    pcc_must(pcc_index_sql(db, name) != "", name)
+  }
+  pcc_must(spr_int(db, "SELECT count(*) FROM pc_profile") == 48, "profiles put")
+  pcc_run(db, "UPDATE meta SET value = '11' WHERE key = 'kept pc_accounts'")
+  db.close()
+  let next = pcc_open(s, "pc-making-only")
+  pcc_must(spr_int(next, "SELECT count(*) FROM pc_profile") == 0, "profiles made again")
+  pcc_must(pcc_texts(next, "SELECT value FROM meta WHERE key = 'kept pc_accounts'").join("") == "12", "making")
+  next.close()
+  s.dispose()
+}
+
+test "account puts and batches skip identical rows and update nullable fields in both directions" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = pcc_open(s, "pc-puts")
+  ur_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let batch = store::PcBatch::new()
+    for i in [0, 1, 0] {
+      let text = i.to_string()
+      let share = if i == 0 { None } else { Some("share") }
+      let host = if i == 0 { None } else { Some(("w/s", "p")) }
+      let row = store::PcProfileRow::{ address: "w/s", pid: "p", at: 2, raw: None, sum: "sum", share_id: share, share_host: share }
+      let member = store::PcMember::{ address: "w/s", pid: "p", ord: i, owns: true, twin: 1 }
+      let order = store::PcOrder::{ rank: 1, mid: 1.0, title16: "", first: 0, key: "k" }
+      let account = store::PcAccount::{ key: "k", members: 1, owners: 1, rep_address: "w/s", rep_pid: "p", host, order, look: true, seed: "{}" }
+      for n in [1, 0] {
+        let check = fn(result : sql::SqlResult[Int], name : String) -> Unit {
+          pcc_must(ur_ok(result) == n && spr_int(db, "SELECT changes()") == n, name + " expected " + n.to_string())
+        }
+        check(store::pc_put_profile(b, "w", row, "raw"), "profile")
+        check(store::pc_put_head(b, "w", "w/s", text), "head")
+        check(store::pc_put_machine_login(b, "w", "w/s", i, "[]"), "login")
+        check(store::pc_put_unread(b, "w", "w/s", i, true), "unread")
+        check(store::pc_put_connect(b, "w/s", "c", text), "connect")
+        check(store::pc_put_member(b, "w", "k", member), "member")
+        check(store::pc_put_account(b, "w", account), "account")
+        check(store::pc_put_view(b, "w", 1L, text), "view")
+        pcc_must(ur_ok(store::pc_put_rank(b, "w", "k", "w/s", "p", i, 0, batch=Some(batch))) == 0, "queued")
+        pcc_must(store::pc_put_member(b, "w", "k", member, batch=Some(batch)) is sql::SqlResult::Err(_), "mixed batch refused")
+        let _ = ur_ok(store::pc_put_rank(b, "w", "k", "w/s", "p", i, 0, batch=Some(batch)))
+        check(batch.flush(b), "rank batch")
+      }
+      let kept = ur_ok(store::pc_profiles_of_station(db, "w/s"))[0]
+      pcc_must(kept.sum == "sum" && kept.share_id == share && kept.share_host == share && ur_ok(store::pc_profile_raw(db, "w/s", "p")) == Some("raw"), "profile columns")
+      pcc_must(spr_int(db, "SELECT count(*) FROM pc_account WHERE " + (if i == 0 { "host_address IS NULL AND host_pid IS NULL" } else { "host_address = 'w/s' AND host_pid = 'p'" })) == 1, "account host")
+    }
+    sql::SqlResult::Ok(())
+  }))
+  db.close()
+  s.dispose()
+}

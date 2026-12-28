@@ -8,7 +8,7 @@
 
 import "form"
 
-pub let selector_operators : Array[String] = ["In", "NotIn", "Exists", "DoesNotExist"]
+pub let selector_operators : ImmArray[String] = ["In", "NotIn", "Exists", "DoesNotExist"]
 
 fn label_of(labels : form::Json, key : String) -> Option[String] {
   match jget(labels, key) {
@@ -18,12 +18,12 @@ fn label_of(labels : form::Json, key : String) -> Option[String] {
 }
 
 ///| Whether an object has no key but `allowed` (what is not an object has none).
-fn only_keys(v : form::Json, allowed : Array[String]) -> Bool {
+fn only_keys(v : form::Json, allowed : ImmArray[String]) -> Bool {
   match v {
     form::Json::Obj(e) => {
       let mut i = 0
       while i < e.length() {
-        if !has_str(allowed, e[i].0) {
+        if !has_choice(allowed, e[i].0) {
           return false
         }
         i = i + 1
@@ -34,12 +34,12 @@ fn only_keys(v : form::Json, allowed : Array[String]) -> Bool {
   }
 }
 
-pub let selector_keys : Array[String] = ["matchLabels", "matchExpressions", "egressGroup"]
+pub let selector_keys : ImmArray[String] = ["matchLabels", "matchExpressions", "egressGroup"]
 
-let expression_keys : Array[String] = ["key", "operator", "values"]
+let expression_keys : ImmArray[String] = ["key", "operator", "values"]
 
 ///| The keys a `shareScope` with a share selector may have (an `invalid` one `share_selector_of` gave back stays so).
-let share_scope_selector_keys : Array[String] = [
+let share_scope_selector_keys : ImmArray[String] = [
   "all", "auto", "stations", "selector", "matchLabels", "matchExpressions", "egressGroup",
 ]
 

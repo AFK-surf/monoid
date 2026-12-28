@@ -222,7 +222,7 @@ pub fn work_mark_node(parent : view::View, src : sfbase::Source, station : Strin
     }
   }
   let spokes = fn(x : view::View) {
-    x.show(running, fn(s) { sf::spokes_node(s, 10.0, sf::mark_yellow, box=12.0, loc="src/sfpages/agent_work.pion@stillfail") |> ignore }, loc="src/sfpages/agent_work.pion@stillfail")
+    x.show(running, fn(s) { task_busy_mark_node(s, 12.0, 10.0, box=12.0, loc="src/sfpages/agent_work.pion@stillfail") }, loc="src/sfpages/agent_work.pion@stillfail")
   }
   // (each form its separator and what is pressed, left out of the row whole: the separator goes with it)
   let form = fn(r : view::View, drop : Int, shown : () -> Bool, body : (view::View) -> Unit) {

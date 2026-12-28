@@ -36,7 +36,8 @@ test "station_task auto: what it asks of the machine is checked as the station t
   }
 }
 
-test "station_task auto: a memory ceiling asks its whole GiB of a station and the screen goes to pion/sched" {
+test "station_task auto: a memory ceiling asks its whole GiB of a station and the screen goes to pion/sched" (w : World) {
+  station_sys::set_world(w)
   sched_must(obs_request("\"require\":{\"memoryMaxBytes\":17179869184}") == "{\"kind\":\"compute_task\",\"key\":\"chat:c1/k1\",\"require\":{\"memoryMaxBytes\":17179869184,\"minMemGiB\":16}}", obs_request("\"require\":{\"memoryMaxBytes\":17179869184}"))
   sched_must(obs_request("\"require\":{\"memoryMaxBytes\":17179869185}").contains("\"minMemGiB\":17"), "rounded up")
   sched_must(obs_request("\"require\":{\"memoryMaxBytes\":17179869184,\"minMemGiB\":4}").contains("\"minMemGiB\":4}"), "a least memory named stands")
@@ -57,7 +58,8 @@ test "station_task auto: a memory ceiling asks its whole GiB of a station and th
   sched_must(task_left_out(screen, "node-linux-a") == "REQUIRE_SCREEN" && task_left_out(screen, "node-linux-s") == "REQUIRE_SCREEN", "no screen said: " + base_codec::json_stringify(screen))
 }
 
-test "station_task auto: a small task is placed where no slot is given, as the station's queue runs it" {
+test "station_task auto: a small task is placed where no slot is given, as the station's queue runs it" (w : World) {
+  station_sys::set_world(w)
   let rows = [task_row("node-linux-a", "linux", "x64", "{\"taskCpuSlots\":0,\"busyCpuSlots\":0,\"freeCpuSlots\":0,\"queuedTasks\":3}")]
   let sync = SchedSync::new()
   let plain = task_refused(task_placed_by(default_policy(), "builtin", sync.held_rows(rows, TASK_T_NOW, false), task_call("")))
@@ -71,7 +73,8 @@ test "station_task auto: a small task is placed where no slot is given, as the s
   sched_must(base_codec::json_stringify(prop(held[0], "scheduling")) == "{}" && base_codec::json_stringify(prop(rows[0], "scheduling")).contains("taskCpuSlots"), "its slots out of the small task's row alone")
 }
 
-test "station_task auto: a task placed is held on its station until its word counts it, once, and let go of as it fails" {
+test "station_task auto: a task placed is held on its station until its word counts it, once, and let go of as it fails" (w : World) {
+  station_sys::set_world(w)
   let sync = SchedSync::new()
   let rows = [task_rows()[0], task_rows()[2]]
   sync.hold_task("c1\u{0}k1", "node-linux-a", task_call("\"require\":{\"cpus\":2,\"memoryMaxBytes\":17179869184}"), TASK_T_NOW, 0.0)
@@ -102,7 +105,8 @@ test "station_task auto: a task placed is held on its station until its word cou
   sched_must(sync.holds.length() == TASK_HOLDS_MOST && sync.holds[0].id == "c1\u{0}n5", "bounded, the newest kept")
 }
 
-test "station_task auto: what the station's word counts of a held task is not taken twice" {
+test "station_task auto: what the station's word counts of a held task is not taken twice" (w : World) {
+  station_sys::set_world(w)
   let sync = SchedSync::new()
   let row = fn(busy : String) -> Array[base_codec::Json] { [task_row("node-linux-a", "linux", "x64", "{\"taskCpuSlots\":2" + busy + "}")] }
   sync.hold_task("c1\u{0}k1", "node-linux-a", task_call("\"require\":{\"memoryMaxBytes\":17179869184}"), TASK_T_NOW, 0.0)
@@ -121,7 +125,7 @@ test "station_task auto: what the station's word counts of a held task is not ta
 test "station_task auto: the queue's slots held and the tasks waiting for them, as describe says them" {
   let rows = [
     sched_j("{\"id\":\"r1\",\"queued\":false,\"small\":false,\"screen\":false,\"cpus\":2}"),
-    sched_j("{\"id\":\"r2\",\"queued\":false,\"small\":true,\"screen\":false,\"cpus\":1}"),
+    sched_j("{\"id\":\"r2\",\"queued\":false,\"small\":true,\"screen\":false,\"cpus\":1,\"startedAt\":1000,\"ranAt\":995000}"),
     sched_j("{\"id\":\"r3\",\"queued\":false,\"small\":false,\"screen\":true,\"cpus\":1}"),
     sched_j("{\"id\":\"q1\",\"queued\":true,\"small\":false,\"screen\":false,\"cpus\":4}"),
     sched_j("{\"id\":\"q2\",\"queued\":true,\"small\":true,\"screen\":false,\"cpus\":1}"),
@@ -129,8 +133,10 @@ test "station_task auto: the queue's slots held and the tasks waiting for them, 
     sched_j("{\"id\":\"r4\",\"queued\":false,\"small\":false,\"screen\":false,\"cpus\":0}"),
     sched_j("{\"id\":\"q4\",\"queued\":true,\"small\":false,\"screen\":false,\"cpus\":0}"),
   ]
-  let (busy, queued) = task_slots_held(rows)
+  let (busy, queued) = task_slots_held(rows, 1000000L)
   sched_must(busy == 3 && queued == 1, "held " + busy.to_string() + ", waiting " + queued.to_string())
+  // (the small one, once past its slot, takes one as the queue counts it)
+  sched_must(task_slots_held(rows, 1100000L) == (4, 1), "a small task past its slot is said to hold one")
   let inbox = host_mesh::PlaneInbox::new()
   inbox.set_host_scheduling(sched_j("{\"taskCpuSlots\":2,\"hasScreen\":true}"))
   sched_must(inbox.set_host_task_slots(busy, queued) && !inbox.set_host_task_slots(busy, queued), "said once")
@@ -148,7 +154,8 @@ test "station_task auto: the queue's slots held and the tasks waiting for them, 
   sched_must(host_upkeep::validate_station_scheduling(sched_j("{\"hasScreen\":\"yes\"}")) is Err(_), "a screen is true or false")
 }
 
-test "shadow: judged beside each placement, nothing placed otherwise, the last divergences kept" {
+test "shadow: judged beside each placement, nothing placed otherwise, the last divergences kept" (w : World) {
+  station_sys::set_world(w)
   let shadow_policy = TASK_T_POLICY.replace("\"mode\":\"enforce\"", "\"mode\":\"shadow\"")
   let book = SchedShadow::new()
   let run = fn(more : String, shadow : String) -> TaskPlaced {
@@ -156,7 +163,7 @@ test "shadow: judged beside each placement, nothing placed otherwise, the last d
     let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
     let call = task_call(more)
     let input = sched_task_live_input(sched_task_rows(task_rows()))
-    let job = SchedTaskJob::{ box: box, plugins: None, ws: "w1", session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(Channel::new(1)), shadow_policy: shadow, shadow_mark: "1:shadow", shadow: book }
+    let job = SchedTaskJob::{ box: box, plugins: None, ws: "w1", session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", "")), now_ms: TASK_T_NOW, done: host_http::Pending::waiting(Channel::new(1)), call: 0L, shadow_policy: shadow, shadow_mark: "1:shadow", shadow: book }
     job.run_with(None)
     match box.try_recv() { Ok(Some(TaskPlaced(p))) => p; _ => panic("no placement") }
   }
@@ -187,7 +194,8 @@ test "shadow: judged beside each placement, nothing placed otherwise, the last d
   sched_must(base_codec::json_stringify(book.stats("w1", "1:shadow")) == "{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}" && base_codec::json_stringify(book.stats("w1", "0:")) == "{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}", "not the policy kept now")
 }
 
-test "shadow: a chat placed in shadow is kept beside where the core makes it, the station asked" {
+test "shadow: a chat placed in shadow is kept beside where the core makes it, the station asked" (w : World) {
+  station_sys::set_world(w)
   let book = SchedShadow::new()
   let rows = [
     sched_j("{\"id\":\"node-a\",\"here\":true,\"os\":\"linux\",\"arch\":\"x64\",\"load\":{\"cpus\":8,\"loadAvg\":[1,2,3],\"memory\":{\"totalBytes\":17179869184},\"disk\":{\"freeBytes\":1073741824},\"running\":{\"turns\":2}},\"scheduling\":{}}"),
@@ -199,6 +207,8 @@ test "shadow: a chat placed in shadow is kept beside where the core makes it, th
     job.run_with(sched_j(job.request), None)
     field(prop(prop(sched_j(sched_place_answer(kept, sched_projected(input, runtime="claude"), sched_j(job.request), TASK_T_NOW).body), "decision"), "selected"), "targetId")
   }
+  let sample = book.sample_request(sched_j("{\"kind\":\"chat_placement\",\"speed\":\"ultrafast\"}"))
+  sched_must(field(sample, "speed") == "ultrafast", "replay keeps the requested speed")
   let would = place("node-z", sched_kept(SCHED_T_SHADOW))
   sched_must(would == "node-a", "the policy's own station: " + would)
   let _ = place("node-a", sched_kept(SCHED_T_SHADOW))
@@ -210,20 +220,8 @@ test "shadow: a chat placed in shadow is kept beside where the core makes it, th
   sched_must(sched_num(prop(stats, "evaluated")) == 2.0 && last.length() == 1 && field(last[0], "kind") == "chat" && field(last[0], "actualStation") == "node-z" && field(last[0], "shadowStation") == "node-a", "in shadow alone: " + base_codec::json_stringify(stats))
 }
 
-test "the scheduler's clock: placements and explanations read the sessions actor's, never the process's" {
-  let root = match txg_repo_root() { Some(r) => r; None => panic("no checkout") }
-  for f in ["scheduling_door", "scheduling_place", "scheduling_task"] {
-    let path = root + "/pion/station-host/host_sessions/src/" + f + ".pion"
-    let text = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => panic("read " + path) }
-    sched_must(!text.contains("host_shim::wall_ms") && !text.contains("import \"host_shim\"") && text.contains("owner.wall_ms(w)"), f + ": the actor's clock alone")
-  }
-  let connect = match station_sys::read_file_strict(root + "/pion/station-host/host_sessions/src/connect_peer_sched.pion") { Ok(b) => b.to_string(); Err(_) => panic("read") }
-  sched_must(!connect.contains("host_shim::wall_ms") && connect.contains("clock_now_ms(w)"), "a connect's placement: the world's clock")
-  let task = match station_sys::read_file_strict(root + "/pion/station-host/host_sessions/src/scheduling_task.pion") { Ok(b) => b.to_string(); Err(_) => panic("read") }
-  sched_must(!task.contains("sched_live_input(") && !task.contains("usable_accounts(") && !task.contains("read_config_obj("), "a task's world reads no disk and counts no account on the actor")
-}
-
-test "station_task auto: a call placed while the one before it holds the last slot goes where one is free, as pion/sched reads the holds" {
+test "station_task auto: a call placed while the one before it holds the last slot goes where one is free, as pion/sched reads the holds" (w : World) {
+  station_sys::set_world(w)
   let rows = [
     task_row("node-linux-a", "linux", "x64", "{\"taskCpuSlots\":1,\"busyCpuSlots\":0,\"freeCpuSlots\":1,\"queuedTasks\":0}", load5m="0"),
     task_row("node-linux-b", "linux", "x64", "{\"taskCpuSlots\":4,\"busyCpuSlots\":2,\"freeCpuSlots\":2,\"queuedTasks\":0}", load5m="3"),

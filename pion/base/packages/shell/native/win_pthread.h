@@ -1,5 +1,5 @@
-// The subset of POSIX threads and clocks that `shell_pion.c`, `core_pion.c`, `core_runtime_bridge.c` and `core_secure.h`
-// use, over Win32 SRW locks, condition variables and one-time init, for MSVC-ABI builds
+// The subset of POSIX threads and clocks that `shell_pion.c`, `core_pion.c`, `core_runtime_bridge.c`, `core_secure.h`
+// and `sql_native_wal_worker.c` use, over Win32 SRW locks, condition variables and one-time init, for MSVC-ABI builds
 // (`clang --target=x86_64-pc-windows-msvc`, `cl`), whose C runtime has neither `<pthread.h>` nor
 // `clock_gettime`. MinGW ships both and never includes this header.
 //

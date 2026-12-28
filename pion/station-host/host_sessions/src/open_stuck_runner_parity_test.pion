@@ -28,7 +28,7 @@ fn osr_make_warm(key : String, stamp : String) -> WarmRunner {
     leave: host_runtime::CancelToken::new(),
     joined: Channel::new(1),
     told: Channel::new(1),
-    idle_at: -1L,
+    idle_at: -1L, holding_background: false,
     no_local_tools: false,
     lease: None,
   }
@@ -38,6 +38,7 @@ fn osr_make_running(turn : String, opening : Bool) -> Running {
   let ib_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let ib = match ib_r { Ok(m) => m; Err(e) => panic(e) }
   Running::{
+    queue: steer_queue(),
     progress_post: false,
     progress_seq: 0L,
     pending: None,
@@ -55,6 +56,8 @@ fn osr_make_running(turn : String, opening : Bool) -> Running {
     thread_id: 1L,
     trigger_ts: "1.1",
     opening: opening,
+    direct_ack: 0,
+    compact: false,
   }
 }
 
@@ -105,7 +108,8 @@ fn osr_pending_count(db : sql_db::Db) -> Int {
   }
 }
 
-test "parity(open-stuck): stop aborts opening runner on 1st stop, cancels stuck warm, keeps failed A alone, and drops A+B when B arrives" {
+test "parity(open-stuck): stop aborts opening runner on 1st stop, cancels stuck warm, keeps failed A alone, and drops A+B when B arrives" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-open-stuck-stop-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
   let db = osr_seed_db(dir)
@@ -216,10 +220,9 @@ test "parity(open-stuck): stop aborts opening runner on 1st stop, cancels stuck 
   osr_insert_pending(db, 5, "cap-queued-msg")
   let mark_cap = match pending_newest_for(db, owner, "s-open") { Ok(Some(m)) => m; _ => panic("expected mark_cap") }
   owner.failed_input.set("s-open", mark_cap)
-  let cq = owner.failover.cap_queue.state.lock()
+  let cq = owner.failover.cap_queue
   cq.order.push("s-open")
-  cq.queued.set("s-open", CapPausedInfo::{ profile_id: "cc", profile_name: "Sub A", active: 1, cap: 1, protection: false, newest: mark_cap })
-  owner.failover.cap_queue.state.unlock()
+  cq.queued.set("s-open", CapPausedInfo::{ queued_auto: None, profile_id: "cc", profile_name: "Sub A", active: 1, cap: 1, protection: false, newest: mark_cap, turn: "", offered: false, choice: None, switch_wanted: None })
   debug_assert(owner.failover.cap_queue.is_queued("s-open"), "cap_queue holds s-open before stop")
   notices[0] = 0
   debug_assert(stop_session_at(db, owner, "s-open", jobs, 2850L, post).is_ok(), "stop cap-queued session")
@@ -231,7 +234,7 @@ test "parity(open-stuck): stop aborts opening runner on 1st stop, cancels stuck 
   //     (not `b.trigger_ts`), so when an auto-resume start fails and writes `failed_input`, a subsequent
   //     `stop_session_at` preserves the pending message (`== 1`) instead of mistaking it for newer input!
   osr_insert_pending(db, 7, "auto-resume-msg")
-  let (_, auto_pending) = auto_resume_prompt_for(db, owner, "s-open")
+  let (_, auto_pending) = match auto_resume_prompt_for(db, owner, "s-open") { Some(p) => p; None => panic("not now") }
   let auto_mark = match auto_pending {
     Some(p) => p.newest
     None => panic("expected auto_resume_prompt_for PendingInput")
@@ -261,8 +264,11 @@ test "parity(open-stuck): stop aborts opening runner on 1st stop, cancels stuck 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_at discards late process and next turn resumes original session" {
-  let tmp_root = if station_sys::os_name() == "win32" { station_sys::tmpdir() } else { "/tmp" }
+test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_at discards late process and next turn resumes original session" (w : World) {
+  station_sys::set_world(w)
+  // Leave 53 bytes for /sf-osr-<pid>-<stamp>/run/runners/claude-s-open.sock below the 96-byte direct socket limit.
+  let tmp = station_sys::tmpdir()
+  let tmp_root = if station_sys::os_name() == "win32" || tmp.to_bytes().length() <= 42 { tmp } else { "/tmp" }
   let dir = tmp_root + "/sf-osr-" + host_shim::pid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
   let db = osr_seed_db(dir)
@@ -291,6 +297,7 @@ test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_a
     silent_subagents_enabled: false,
     pty_mode: false,
     no_local_tools: false,
+    codex_turn_tier: None
   }
   let orig_sid = "11111111-1111-4111-8111-111111111111"
   debug_assert(db.run("UPDATE sessions SET runtime_session_id=?1 WHERE key='s-open'", [base_codec::json_str(orig_sid)]).is_ok(), "seed runtime_session_id in SQLite")
@@ -308,8 +315,9 @@ test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_a
     let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
     let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
     RunnerInput::{
+      mark: "",
       compact: false,
-      data: dir,
+      data: dir, mid_turn_waits: None,
       profile_home: dir,
       mcp_url: "http://127.0.0.1:0/mcp",
       credential: "tok",
@@ -317,6 +325,8 @@ test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_a
       effort: "",
       instructions: "",
       skills_dir: None,
+      ws: "",
+      share: None,
       resume: resume_sid,
       sessions: req_box,
       inbox: ib,
@@ -400,6 +410,7 @@ test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_a
       Ok(Out("{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"protocolVersion\":1}}\n".to_bytes()))
     },
     consumed: fn(_n : Int64) -> Unit {},
+    has_pending: fn() -> Bool { false },
   }
   let p1 = AcpProcess::new(io1, spec, input1, AgyState::unwatched())
   let res1 = acp_exchange(None, p1, spec, user_line("again"), input1, warm_open.stop)
@@ -417,7 +428,7 @@ test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_a
     None => panic("expected WarmClosed on sessions mailbox")
   }
   debug_assert(!owner.warm.contains("s-open"), "actor WarmClosed removed stuck warm runner from owner.warm")
-  let _ = host_reap_nohang(late_pid)
+  let _ = unsafe { host_reap_nohang(late_pid) }
   let _ = late_child.close()
   debug_assert(wait_pid_exited(late_pid, 3000L).is_ok(), "production actor WarmClosed dispatch killed real late OS process")
   debug_assert(!owner.left.contains(warm_open.id), "disposed late runner removed from owner.left")
@@ -432,7 +443,7 @@ test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_a
     spec,
     dir,
     "s-open",
-    WarmTurn::{ input: input1, prompt: "again", warm_only: false },
+    WarmTurn::{mar: None, input: input1, prompt: "again", warm_only: false },
     fn() -> Bool { host_runtime::cancelled(retry_stop) },
     fn() -> Bool { false },
     fn() -> String { "run-1" },
@@ -488,6 +499,7 @@ test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_a
       }
     },
     consumed: fn(_n : Int64) -> Unit {},
+    has_pending: fn() -> Bool { false },
   }
   let input2 = make_input("t-next", host_runtime::CancelToken::new(), db_resume)
   let p2 = AcpProcess::new(io2, spec, input2, AgyState::unwatched())

@@ -7,7 +7,8 @@ import "station_rules_bridge"
 // The policy a workspace that keeps none is placed by now (`sched_core::compile_default_policy_json`): the stations
 // that take chats assigned automatically as they say it now, and the connects this station keeps for the workspace,
 // so `GET /scheduling/policy` shows what happens and `/scheduling/explain` over the stations as they are decides by
-// it. It is said, never kept: nothing is written, and with a policy kept (epoch above 0) it is not read.
+// it. It stands for one turned off too (`SchedPolicy::by_default`). It is said, never kept: nothing is written, and
+// with a policy in force or in shadow it is not read.
 
 // The station ids a connect names (`<workspace>/<station>` addresses made bare), each once, as host_connects'
 // `normalize_station_list` reads them.
@@ -112,10 +113,12 @@ fn sched_default_connects(w : World, data : String, cfg : base_codec::Json, ws :
 }
 
 // `GET /scheduling/policy`'s answer: `{ok, epoch, policyHash, policy}`, the compiled default (`defaultPolicy`) where
-// none is kept and one is given, then `shadowStats`.
-fn sched_policy_fields(p : SchedPolicy, stats : base_codec::Json, default : Option[base_codec::Json]) -> Array[(String,base_codec::Json)] {
+// it stands (none kept, or the one kept off) and one is given, then `canEdit` (whether who asks may change it, by the
+// one rule every write is held to: `sched_manager`) and `shadowStats`.
+fn sched_policy_fields(p : SchedPolicy, stats : base_codec::Json, default : Option[base_codec::Json], can_edit : Bool) -> Array[(String,base_codec::Json)] {
   let fields = p.fields(before=[("ok",base_codec::json_bool(true))])
-  match default { Some(d) if p.epoch <= 0L => fields.push(("defaultPolicy",d)); _ => () }
+  match default { Some(d) if p.by_default() => fields.push(("defaultPolicy",d)); _ => () }
+  fields.push(("canEdit",base_codec::json_bool(can_edit)))
   fields.push(("shadowStats",stats))
   fields
 }

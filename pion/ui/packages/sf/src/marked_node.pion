@@ -14,9 +14,10 @@ import "view"
 /// found (`marks()`) in `ink()` and bold, a hand-drawn stroke in the accent under each, where its words are drawn on
 /// their one line (by the room the line is given, View::by_room: their widths as drawn, nothing read back of the
 /// layout), drawn in from the left one after another as the line is made (strokes_ms: 520 ms each, one 180 ms after the
-/// other). A mark past where the line is cut has none. The node that holds them.
+/// other). A mark past the cut or with strokes disabled has none. The node that holds them.
 
-pub fn found_words_node(parent : view::View, text : () -> String, marks : () -> Array[(Int, Int)], style : () -> ui::TextStyle, ink : () -> Int64, loc~ : String = "") -> view::View {
+pub fn found_words_node(parent : view::View, text : () -> String, marks : () -> Array[(Int, Int)], style : () -> ui::TextStyle, ink : () -> Int64, strokes? : () -> Bool, loc~ : String = "") -> view::View {
+  let strokes = strokes.unwrap_or(fn() { true })
   // (the marks that lie in the text, in order, none over another)
   let kept = fn() {
     let t = text()
@@ -62,10 +63,10 @@ pub fn found_words_node(parent : view::View, text : () -> String, marks : () -> 
         |> ignore
       }, loc="src/controls/marked_node.pion@ui")
       // (again as what it marks changes: its strokes drawn in anew)
-      w.reacts(fn() { (text(), kept()) }, fn(now) {
+      w.reacts(fn() { (text(), kept(), strokes()) }, fn(now) {
         let total = strokes_ms(now.1.length())
         drawn.put(0.0, loc="src/controls/marked_node.pion@ui")
-        if now.1.length() > 0 {
+        if now.2 && now.1.length() > 0 {
           drawn.go_ms(w, total, total, ease=.Linear, loc="src/controls/marked_node.pion@ui")
         }
       })
@@ -97,7 +98,7 @@ pub fn found_words_node(parent : view::View, text : () -> String, marks : () -> 
       // a stroke under each mark, where its words are drawn on their line (none past where the line is cut short):
       // its top left `stroke_corner` up and left of where it starts, 3 under the baseline, 2 past either end of the words
       let (cx, cy) = stroke_corner(line_stroke)
-      held.each(fn() { collections::arr_makei(kept().length(), fn(i) { i }) }, fn(i) { i }, at_once=true, fn(s, i) {
+      held.each(fn() { if strokes() { collections::arr_makei(kept().length(), fn(i) { i }) } else { [] } }, fn(i) { i }, at_once=true, fn(s, i) {
         let i = i.untracked()
         let range = fn() { collections::arr_get(kept(), i).unwrap_or((0, 0)) }
         let start = fn() { across(0, range().0) }

@@ -1,0 +1,172 @@
+// Compact `#derive(Json)` text by dropping object entries whose value is literal `null`, keeping
+// top-level `keepNone` keys (`keep_null_keys`) and direct entries inside objects named in
+// `keep_null_objects`. When `keep_md_in_content` is true, `"md"` values are copied verbatim (and
+// kept even when `null` inside `content` of `thought`/`text`/`post`). Copies non-null spans
+// verbatim so Int64/Double spellings stay untouched. Fails open by returning `raw` unchanged on
+// malformed or deeply nested input.
+import "json"
+
+fn jc_ws(s : String, i : Int, n : Int) -> Int {
+  let mut p = i
+  while p < n { let c = s.code_unit_at(p); if c == 32 || c == 9 || c == 10 || c == 13 { p += 1 } else { break } }
+  p
+}
+
+fn jc_str(s : String, i : Int, n : Int) -> (Int, Bool) {
+  if i >= n || s.code_unit_at(i) != 34 { return (-1, false) }
+  let mut p = i + 1; let mut esc = false
+  while p < n {
+    let c = s.code_unit_at(p)
+    if c == 34 { return (p + 1, esc) }
+    if c == 92 { esc = true; p += 2; if p > n { return (-1, false) } } else if c < 32 { return (-1, false) } else { p += 1 }
+  }
+  (-1, false)
+}
+
+fn jc_num(s : String, i : Int, n : Int) -> Int {
+  let mut p = if s.code_unit_at(i) == 45 { i + 1 } else { i }
+  if p >= n { return -1 }
+  let d = s.code_unit_at(p)
+  if d == 48 { p += 1 } else if d >= 49 && d <= 57 {
+    while p < n && s.code_unit_at(p) >= 48 && s.code_unit_at(p) <= 57 { p += 1 }
+  } else { return -1 }
+  if p < n && s.code_unit_at(p) == 46 {
+    let f = p + 1; p = f
+    while p < n && s.code_unit_at(p) >= 48 && s.code_unit_at(p) <= 57 { p += 1 }
+    if p == f { return -1 }
+  }
+  if p < n && (s.code_unit_at(p) == 101 || s.code_unit_at(p) == 69) {
+    p += 1
+    if p < n && (s.code_unit_at(p) == 43 || s.code_unit_at(p) == 45) { p += 1 }
+    let e = p
+    while p < n && s.code_unit_at(p) >= 48 && s.code_unit_at(p) <= 57 { p += 1 }
+    if p == e { return -1 }
+  }
+  p
+}
+
+fn jc_has(s : String, ks : Int, ke : Int, esc : Bool, names : Array[String]) -> Bool {
+  if names.length() == 0 { return false }
+  let k = if !esc { s.slice(ks + 1, ke - 1) } else { match json::reader(s.slice(ks, ke)).read_string() { Ok(v) => v; Err(_) => s.slice(ks + 1, ke - 1) } }
+  names.contains(k)
+}
+
+fn jc_lit(s : String, p : Int, n : Int, lit : String) -> Bool {
+  p + lit.length() <= n && s.slice(p, p + lit.length()) == lit
+}
+
+fn jc_skip(s : String, i : Int, n : Int, depth : Int) -> Int {
+  if depth > 128 { return -1 }
+  let mut p = jc_ws(s, i, n)
+  if p >= n { return -1 }
+  let c = s.code_unit_at(p)
+  if c == 123 || c == 91 {
+    let (is_obj, close) = (c == 123, if c == 123 { 125 } else { 93 })
+    p = jc_ws(s, p + 1, n)
+    if p >= n { return -1 }
+    if s.code_unit_at(p) == close { return p + 1 }
+    while true {
+      if is_obj {
+        let ke = jc_str(s, p, n).0
+        if ke < 0 { return -1 }
+        let vp = jc_ws(s, ke, n)
+        if vp >= n || s.code_unit_at(vp) != 58 { return -1 }
+        p = vp + 1
+      }
+      p = jc_skip(s, p, n, depth + 1)
+      if p < 0 { return -1 }
+      p = jc_ws(s, p, n)
+      if p >= n { return -1 }
+      let sep = s.code_unit_at(p)
+      if sep == close { return p + 1 }
+      if sep != 44 { return -1 }
+      p = jc_ws(s, p + 1, n)
+    }
+    return -1
+  }
+  if c == 34 { jc_str(s, p, n).0 } else if jc_lit(s, p, n, "true") || jc_lit(s, p, n, "null") { p + 4 } else if jc_lit(s, p, n, "false") { p + 5 } else if c == 45 || (c >= 48 && c <= 57) { jc_num(s, p, n) } else { -1 }
+}
+
+fn jc_emit(s : String, i : Int, n : Int, sb : StringBuilder, depth : Int, keep_all : Bool, keep_objs : Array[String], keep_keys : Array[String], md_mode : Bool, md_req : Bool) -> Int {
+  if depth > 128 { return -1 }
+  let mut p = jc_ws(s, i, n)
+  if p >= n { return -1 }
+  let c = s.code_unit_at(p)
+  if c == 123 || c == 91 {
+    let (is_obj, close) = (c == 123, if c == 123 { 125 } else { 93 })
+    sb.write_char(if is_obj { '{' } else { '[' })
+    p = jc_ws(s, p + 1, n)
+    if p >= n { return -1 }
+    if s.code_unit_at(p) == close { sb.write_char(if is_obj { '}' } else { ']' }); return p + 1 }
+    let mut wrote = false
+    let mut content_keeps_md = false
+    while true {
+      if is_obj {
+        let (ke, esc) = jc_str(s, p, n)
+        let vp = if ke >= 0 { jc_ws(s, ke, n) } else { n }
+        if vp >= n || s.code_unit_at(vp) != 58 { return -1 }
+        let vs = jc_ws(s, vp + 1, n)
+        if vs >= n { return -1 }
+        let klen = ke - p
+        let is_md = md_mode && klen == 4 && s.slice(p, ke) == "\"md\""
+        let is_null = jc_lit(s, vs, n, "null")
+        if !is_null || keep_all || (is_md && md_req) || (depth == 0 && jc_has(s, p, ke, esc, keep_keys)) {
+          if wrote { sb.write_char(',') }; wrote = true
+          sb.write_substring(s, p, ke); sb.write_char(':')
+          if is_md {
+            let vend = jc_skip(s, vs, n, depth + 1)
+            if vend < 0 { return -1 }
+            sb.write_substring(s, vs, vend)
+            p = vend
+          } else if is_null {
+            sb.write_string("null")
+            p = vs + 4
+          } else {
+            let is_kind = md_mode && klen == 6 && s.slice(p, ke) == "\"kind\""
+            let is_content = md_mode && klen == 9 && s.slice(p, ke) == "\"content\""
+            p = jc_emit(s, vs, n, sb, depth + 1, s.code_unit_at(vs) == 123 && jc_has(s, p, ke, esc, keep_objs), keep_objs, keep_keys, md_mode, is_content && content_keeps_md)
+            if is_kind && p >= 0 {
+              let kv = s.slice(vs, p)
+              content_keeps_md = kv == "\"thought\"" || kv == "\"text\"" || kv == "\"post\""
+            }
+          }
+        } else { p = vs + 4 }
+      } else {
+        if wrote { sb.write_char(',') }; wrote = true
+        p = jc_emit(s, p, n, sb, depth + 1, false, keep_objs, keep_keys, md_mode, false)
+      }
+      if p < 0 { return -1 }
+      p = jc_ws(s, p, n)
+      if p >= n { return -1 }
+      let sep = s.code_unit_at(p)
+      if sep == close { sb.write_char(if is_obj { '}' } else { ']' }); return p + 1 }
+      if sep != 44 { return -1 }
+      p = jc_ws(s, p + 1, n)
+    }
+    return -1
+  }
+  let end = if c == 34 { jc_str(s, p, n).0 } else if jc_lit(s, p, n, "true") || jc_lit(s, p, n, "null") { p + 4 } else if jc_lit(s, p, n, "false") { p + 5 } else if c == 45 || (c >= 48 && c <= 57) { jc_num(s, p, n) } else { -1 }
+  if end < 0 { return -1 }
+  sb.write_substring(s, p, end)
+  end
+}
+
+/// Remove object fields whose value is literal `null`, preserving `keep_null_keys` at top level and
+/// direct entries of objects named in `keep_null_objects` (plus array `null` elements). When
+/// `keep_md_in_content` is true, `"md"` values are copied verbatim (and kept even when `null`
+/// inside `content` of `thought`/`text`/`post`).
+pub fn strip_null_fields_keeping(
+  raw : String,
+  keep_null_objects : Array[String],
+  keep_null_keys : Array[String],
+  keep_md_in_content : Bool = false,
+) -> String {
+  let (n, sb) = (raw.length(), StringBuilder::new())
+  let end = jc_emit(raw, 0, n, sb, 0, false, keep_null_objects, keep_null_keys, keep_md_in_content, false)
+  if end < 0 || jc_ws(raw, end, n) != n { raw } else { sb.to_string() }
+}
+
+/// Default `strip_null_fields_keeping` preserving `"makers"` map values (`TypedMakerEntry`).
+pub fn strip_null_fields(raw : String, keep_md_in_content : Bool = false) -> String {
+  strip_null_fields_keeping(raw, ["makers"], [], keep_md_in_content=keep_md_in_content)
+}

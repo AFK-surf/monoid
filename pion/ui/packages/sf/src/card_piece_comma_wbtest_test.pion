@@ -1,0 +1,165 @@
+import "collections"
+import "ui"
+
+// A list cut into card pieces (card_piece_node) in Comma's look, wide in a panel of its own and narrow: each piece
+// raised and drawn with no line of its own, one rim round the whole card (piece_rim_node), so where two pieces meet there is
+// no thick line; a button on a piece still pressed. Out of Comma's look the pieces stand as they did: the card's ground,
+// no rim. Each test says what failed only after it has put the look back.
+
+///|
+fn cp_fail(fails : Array[String], ok : Bool, what : String) -> Unit {
+  if !ok {
+    fails.push(what)
+  }
+}
+
+///|
+/// Three pieces of one card on a page `w` wide (in a panel of its own where `pane`), a button on each; the Tester and
+/// how many times each was pressed.
+fn cp_pieces(comma : Bool, dark : Bool, w : Double, pane : Bool) -> (ui::Tester, Array[Int]) {
+  set_comma_look(comma)
+  set_dark(Some(dark))
+  let pressed = [0, 0, 0]
+  let platform = if w < 600.0 { 2 } else { 0 }
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=700.0, dark=dark, platform=platform, loc="src/controls/card_piece_comma_wbtest_test.pion:1@ui")
+  ui::set_view_app(fn(root) {
+    // (the look set as the tree is made: a Tester puts it back as it starts)
+    set_comma_look(comma)
+    set_dark(Some(dark))
+    page_node(root, fn() { "Station" }, fn() { ["a", "b", "c"] }, fn(room, key) {
+      let (piece, i) = match key {
+        "a" => (CardTop, 0)
+        "b" => (CardBetween, 1)
+        _ => (CardFoot, 2)
+      }
+      room.grow(.Is(1.0), loc="src/controls/card_piece_comma_wbtest_test.pion@ui") |> ignore
+      if pane {
+        room.lends(pane_lent, true) |> ignore
+      }
+      card_piece_node(room, fn() { piece }, wide_group=true, fn(card) {
+        card.box(fn(row) {
+          let side = if list_row_flush(card) { text_in } else { 0.0 }
+          row.padding(.Is((side, 10.0, side, 10.0)), loc="src/controls/card_piece_comma_wbtest_test.pion@ui") |> ignore
+          button_node(row, fn() { "按钮 " + key }, fn() { pressed[i] = pressed[i] + 1 }, loc="src/controls/card_piece_comma_wbtest_test.pion@ui") |> ignore
+        }, loc="src/controls/card_piece_comma_wbtest_test.pion@ui")
+        |> ignore
+      }, loc="src/controls/card_piece_comma_wbtest_test.pion@ui")
+    }, on_back=fn() { }, width=fn() { w })
+  }, theme=ui_theme_now)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  (t, pressed)
+}
+
+///|
+/// What a case says is wrong of its pieces: three on `ground`, none with a line of its own; in Comma's look a rim (a
+/// hairline, no ground) as wide as they are, out of it none; audits and corners clean; each button pressed once.
+fn cp_check(fails : Array[String], at : String, t : ui::Tester, pressed : Array[Int], comma : Bool, ground : Int64) -> Unit {
+  let held = t.boxes_held()
+  let said = collections::arr_map(collections::arr_filter(held, fn(b) { b.w > 200.0 && (b.bg != 0L || b.border_w > 0.0) }), fn(b) { "\{b.x},\{b.y} \{b.w}x\{b.h} bg \{b.bg} line \{b.border_w}" }).join(" / ")
+  // (the rims: a hairline with no ground, as wide as the list; a piece: the card's ground, where a rim stands, no line)
+  let rims = collections::arr_filter(held, fn(b) { b.bg == 0L && b.border_w > 0.0 && b.w > 200.0 })
+  let on_rim = fn(b : ui::Laid) { collections::arr_iter(rims).any(fn(r) { (r.x - b.x).abs() < 0.5 && (r.w - b.w).abs() < 0.5 }) }
+  let pieces = collections::arr_filter(held, fn(b) { b.bg == ground && b.w > 200.0 && b.border_w == 0.0 && on_rim(b) })
+  let lined = collections::arr_filter(held, fn(b) { b.bg == ground && b.border_w > 0.0 && on_rim(b) })
+  if comma {
+    cp_fail(fails, rims.length() == 3 && collections::arr_filter(rims, fn(r) { r.border_w != comma_surface_edge_w }).is_empty(), "\{at}: \{rims.length()} rims of a hairline [\{said}]")
+    cp_fail(fails, pieces.length() == 3, "\{at}: \{pieces.length()} pieces raised under their rims [\{said}]")
+    cp_fail(fails, lined.is_empty(), "\{at}: a piece with a line of its own [\{said}]")
+  } else {
+    cp_fail(fails, rims.is_empty(), "\{at}: a rim out of Comma's look [\{said}]")
+    let own = collections::arr_filter(held, fn(b) { b.bg == ground && b.w > 300.0 && b.border_w == 0.0 })
+    cp_fail(fails, own.length() >= 3, "\{at}: \{own.length()} pieces on the card's ground [\{said}]")
+  }
+  let faults = t.audit()
+  cp_fail(fails, faults.is_empty(), "\{at}: " + faults.join(" | "))
+  let corners = t.corner_faults()
+  cp_fail(fails, corners == [], "\{at}: corners " + corners.join(" | "))
+  for key in ["a", "b", "c"] {
+    t.click(.Button, label="按钮 " + key)
+    t.run_for(ui::move_most_ms)
+  }
+  cp_fail(fails, pressed == [1, 1, 1], "\{at}: pressed \{pressed[0]} \{pressed[1]} \{pressed[2]}")
+}
+
+///|
+test "card pieces in Comma's look, wide in a panel and narrow, light and dark: raised, one rim round the card and none between, buttons pressed, audits clean" {
+  let fails : Array[String] = []
+  for dark in [false, true] {
+    for case in [(900.0, true), (390.0, false)] {
+      let (w, pane) = case
+      let (t, pressed) = cp_pieces(true, dark, w, pane)
+      cp_check(fails, "comma dark \{dark} \{w}", t, pressed, true, theme().p.raised)
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  if fails.length() > 0 {
+    panic("card pieces: " + fails.join("; "))
+  }
+}
+
+///|
+test "card pieces out of Comma's look, wide in a panel and narrow: the card's ground, no rim, as before" {
+  let fails : Array[String] = []
+  for case in [(900.0, true), (390.0, false)] {
+    let (w, pane) = case
+    let (t, pressed) = cp_pieces(false, false, w, pane)
+    cp_check(fails, "own \{w}", t, pressed, false, ui::tree_theme().color(ui::Color::Card))
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  if fails.length() > 0 {
+    panic("card pieces: " + fails.join("; "))
+  }
+}
+
+///|
+test "panel card pieces clip a single rim and rule only the joins in Comma" {
+  let fails : Array[String] = []
+  for comma in [false, true] {
+    for dark in [false, true] {
+      for piece in [CardTop, CardBetween, CardFoot, CardWhole] {
+        let top = piece == CardTop || piece == CardWhole
+        let foot = piece == CardFoot || piece == CardWhole
+        let at = "comma \{comma} dark \{dark} top \{top} foot \{foot}"
+        let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=390.0, h=200.0, dark=dark, platform=2)
+        ui::set_view_app(fn(root) {
+          set_comma_look(comma)
+          set_dark(Some(dark))
+          panel_in_lend(root, .Narrow, sheet_panel_sides, sides=0.0)
+          card_piece_node(root, fn() { piece }, fn(row) {
+            cp_fail(fails, row.lent(rows_ruled_lent).unwrap_or(false) == comma, at + " rule ownership")
+            row.height(.Is(Some(48.0))) |> ignore
+          })
+        }, theme=ui_theme_now)
+        t.draw()
+        let boxes = t.boxes_held()
+        let cards = collections::arr_filter(boxes, fn(b) { b.w > 300.0 && b.w < 390.0 && b.bg != 0L && b.h > 30.0 })
+        let rims = collections::arr_filter(boxes, fn(b) { b.w > 300.0 && b.border_w > 0.0 })
+        let lines = collections::arr_filter(boxes, fn(b) { b.w > 300.0 && b.h == 0.5 && b.bg != 0L })
+        cp_fail(fails, cards.length() == 1 && cards[0].border_w == 0.0, at + " card ground")
+        cp_fail(fails, rims.length() == (if comma { 1 } else { 0 }), at + " rim count")
+        cp_fail(fails, lines.length() == (if comma && !top { 1 } else { 0 }), at + " rule count")
+        for card in cards {
+          for r in rims {
+            let past = look_corner(dialog_card_corner) + 1.0
+            cp_fail(fails, r.border_w == 0.5 && r.x == card.x && r.w == card.w, at + " rim")
+            cp_fail(fails, card.y - r.y == (if top { 0.0 } else { past }), at + " rim top")
+            cp_fail(fails, r.y + r.h - card.y - card.h == (if foot { 0.0 } else { past }), at + " rim foot")
+          }
+          for line in lines {
+            cp_fail(fails, line.x == card.x && line.w == card.w && line.y == card.y && line.bg == rule_color(), at + " rule")
+          }
+        }
+        for faults in [t.corner_faults(), t.lit_all_faults(), t.audit()] {
+          cp_fail(fails, faults.is_empty(), at + faults.join(" | "))
+        }
+      }
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  if !fails.is_empty() { panic(fails.join("; ")) }
+}

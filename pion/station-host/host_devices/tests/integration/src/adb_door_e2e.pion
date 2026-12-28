@@ -43,7 +43,7 @@ fn test_adb_door_half_close_cwd_and_gone_server(w : World) -> Unit {
     Ok(s) => s
     Err(e) => { debug_assert(false, e); return }
   }
-  debug_assert(store.upsert_session("sess-door", own_dir, Some("ws-door"), None).is_ok(), "upsert sess-door")
+  debug_assert(seed_session(store, "sess-door", own_dir, Some("ws-door"), None).is_ok(), "upsert sess-door")
   let now_ms = clock_now_ms(w)
   let now_secs = now_ms / 1000L
   for gid in ["g-door-hc", "g-door-cwd", "g-door-gone"] {
@@ -133,7 +133,7 @@ fn test_adb_door_half_close_cwd_and_gone_server(w : World) -> Unit {
       let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd }
       let child = match proc::child_spawn(w, ["node", "-e", js], opts) {
         Ok(c) => c
-        Err(e) => panic("spawn node child: " + e)
+        Err(e) => panic("spawn node child: " + e.to_string())
       }
       proc::child_close_stdin(w, child)
       let out = StringBuilder()
@@ -181,8 +181,8 @@ fn test_adb_door_half_close_cwd_and_gone_server(w : World) -> Unit {
     "fi\n" +
     "exit 0\n"
     debug_assert(fs_write(w, fake_adb, adb_script).is_ok(), "write fake door adb")
-    let _ = chmod(fake_adb.as_cstr(), 493)
-    let _ = setenv("STILLFAIL_ADB".as_cstr(), fake_adb.as_cstr(), 1)
+    let _ = unsafe { chmod(fake_adb.as_cstr(), 493) }
+    let _ = unsafe { setenv("STILLFAIL_ADB".as_cstr(), fake_adb.as_cstr(), 1) }
     let (p_cli, p_srv) = loopback_pair(w)
     let share_line = adb_proto::AdbHeadEnvelope::{
       adb: adb_proto::AdbShareAsk::{
@@ -228,7 +228,7 @@ fn test_adb_door_half_close_cwd_and_gone_server(w : World) -> Unit {
       let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd }
       let child = match proc::child_spawn(w, ["node", "-e", js], opts) {
         Ok(c) => c
-        Err(e) => panic("spawn mcp node child: " + e)
+        Err(e) => panic("spawn mcp node child: " + e.to_string())
       }
       proc::child_close_stdin(w, child)
       let out = StringBuilder()
@@ -260,7 +260,7 @@ fn test_adb_door_half_close_cwd_and_gone_server(w : World) -> Unit {
       "MCP unix-backend gone frame got: " + gone_got,
     )
     tcp_close(w, p_cli)
-    let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+    let _ = unsafe { unsetenv("STILLFAIL_ADB".as_cstr()) }
     let _ = fs_remove(w, fake_adb)
     let _ = fs_remove(w, sock_file)
 

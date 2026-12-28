@@ -1,0 +1,139 @@
+// `project_borrow_overview_memo` against `project_borrow_overview`, byte for byte, over overviews told one after another:
+// profiles whose quota alone moved put in their places with nothing sorted again (the order kept, the others' projections
+// kept by reference), and those whose priority, trouble, kind or name moved, ties, profiles added or taken off, items that
+// are no objects and keys named twice sorted again as the whole sorts them.
+import "base_codec"
+
+fn bmp_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("borrow memo in place: unreadable: " + text)
+  }
+}
+
+/// A profile: a key (`kind` not `subscription`) of priority `prio` (none where negative), its quota `quota` (`blocked`
+/// is trouble) at `used`, named `name`.
+fn bmp_profile(id : String, name : String, kind : String, prio : Int, quota : String, used : Int) -> base_codec::Json {
+  let p = if prio >= 0 { ",\"priority\":" + prio.to_string() } else { "" }
+  bmp_json(
+    "{\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"runtime\":\"claude\",\"access\":{\"kind\":\"" + kind + "\"}" + p +
+    ",\"enabled\":true,\"quota\":{\"state\":\"" + quota + "\",\"checkedAt\":" + used.to_string() + ",\"windows\":[{\"label\":\"5h\",\"usedPercent\":" +
+    (used % 100).to_string() + "}]}}",
+  )
+}
+
+fn bmp_raw(ps : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([("sharing", base_codec::json_bool(true)), ("profiles", base_codec::json_arr(ps))])
+}
+
+/// The memo brought to `ps`: its projection the whole's, byte for byte.
+fn bmp_step(ps : Array[base_codec::Json], memo : Option[BorrowMemo], what : String) -> BorrowMemo {
+  let raw = bmp_raw(ps)
+  let (got, next) = project_borrow_overview_memo(raw, memo)
+  let want = base_codec::json_stringify(project_borrow_overview(raw))
+  if base_codec::json_stringify(got) != want {
+    let a = present::cj_arr(got, "profiles")
+    let b = present::cj_arr(project_borrow_overview(raw), "profiles")
+    let mut at = 0
+    while at < a.length() && at < b.length() && base_codec::json_stringify(a[at]) == base_codec::json_stringify(b[at]) { at += 1 }
+    let ga = if at < a.length() { base_codec::json_stringify(a[at]) } else { "-" }
+    let wb = if at < b.length() { base_codec::json_stringify(b[at]) } else { "-" }
+    panic("borrow memo in place: " + what + ": not as the whole projects it at " + at.to_string() + " of " + a.length().to_string() + "/" + b.length().to_string() + "\nGOT  " + ga + "\nWANT " + wb)
+  }
+  match next {
+    Some(m) => m
+    None => panic("borrow memo in place: " + what + ": no memo")
+  }
+}
+
+fn bmp_mixed(n : Int) -> Array[base_codec::Json] {
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<n {
+    let kind = if i % 3 == 0 { "api-key" } else { "subscription" }
+    // (ties: names and priorities repeat)
+    ps.push(bmp_profile("p" + i.to_string(), "Name " + (i % 7).to_string(), kind, if i % 5 == 0 { -1 } else { i % 4 }, if i % 11 == 0 { "blocked" } else { "ok" }, i))
+  }
+  ps
+}
+
+test "borrowing's projection: quota moved puts profiles in their places, nothing sorted again" {
+  let ps = bmp_mixed(300)
+  let mut memo = bmp_step(ps, None, "first")
+  for r in 0..<6 {
+    let moved : Array[Int] = []
+    for m in 0..<3 {
+      let at = (r * 37 + m * 101 + 5) % ps.length()
+      let p = ps[at]
+      // (the same key: only the quota's numbers moved)
+      ps[at] = bmp_profile(
+        present::cj_string(p, "id").unwrap_or(""),
+        present::cj_string(p, "name").unwrap_or(""),
+        present::cj_string(present::cj_at(p, "access"), "kind").unwrap_or(""),
+        if present::cj_get(p, "priority").is_some() { present::cj_num(p, "priority").unwrap_or(0.0).to_int() } else { -1 },
+        present::cj_string(present::cj_at(p, "quota"), "state").unwrap_or(""),
+        1000 + r * 10 + m,
+      )
+      moved.push(at)
+    }
+    let next = bmp_step(ps, Some(memo), "quota round " + r.to_string())
+    if !physical_equal(next.order, memo.order) { panic("borrow memo in place: round " + r.to_string() + ": sorted again") }
+    let mut again = 0
+    for at in 0..<next.projected.length() {
+      if !physical_equal(next.projected[at], memo.projected[at]) { again += 1 }
+    }
+    if again != moved.length() { panic("borrow memo in place: round " + r.to_string() + ": " + again.to_string() + " projected again, not " + moved.length().to_string()) }
+    memo = next
+  }
+  // (told again as it is: the memo as it was)
+  let same = bmp_step(ps, Some(memo), "told again")
+  if !physical_equal(same.projected, memo.projected) { panic("borrow memo in place: told again: projected again") }
+}
+
+test "borrowing's projection: what moves a profile's place sorts again as the whole does" {
+  let ps = bmp_mixed(40)
+  let mut memo = bmp_step(ps, None, "first")
+  let steps : Array[(String, (Array[base_codec::Json]) -> Unit)] = [
+    ("priority", fn(xs) { xs[3] = bmp_profile("p3", "Name 3", "api-key", 0, "ok", 3) }),
+    ("trouble", fn(xs) { xs[6] = bmp_profile("p6", "Name 6", "api-key", 1, "blocked", 6) }),
+    ("kind", fn(xs) { xs[1] = bmp_profile("p1", "Name 1", "api-key", 2, "ok", 1) }),
+    ("name", fn(xs) { xs[9] = bmp_profile("p9", "A first", "api-key", -1, "ok", 9) }),
+    ("a tie made", fn(xs) { xs[12] = bmp_profile("p12", "Name 0", "api-key", 0, "ok", 12) }),
+    ("two swapped", fn(xs) { let t = xs[2]; xs[2] = xs[4]; xs[4] = t }),
+    ("swapped as made again", fn(xs) { xs[2] = bmp_profile("p4", "Name 4", "subscription", 0, "ok", 4); xs[4] = bmp_profile("p2", "Name 2", "subscription", 2, "ok", 2) }),
+    ("one added", fn(xs) { xs.push(bmp_profile("p40", "Name 2", "api-key", 1, "ok", 40)) }),
+    ("one taken off", fn(xs) { xs.remove(0) }),
+    ("a number among them", fn(xs) { xs[5] = base_codec::json_int(5) }),
+    ("a string among them", fn(xs) { xs[7] = base_codec::json_str("x") }),
+    ("a key named twice", fn(xs) { xs[8] = bmp_json("{\"id\":\"p8\",\"name\":\"Zed\",\"name\":\"Abe\",\"access\":{\"kind\":\"api-key\"},\"priority\":1,\"priority\":0}") }),
+    ("all made again", fn(xs) { for i in 0..<xs.length() { xs[i] = bmp_json(base_codec::json_stringify(xs[i])) } }),
+    ("empty", fn(xs) { xs.clear() }),
+    ("one", fn(xs) { xs.push(bmp_profile("p0", "Name 0", "api-key", 1, "ok", 0)) }),
+  ]
+  for s in steps {
+    (s.1)(ps)
+    memo = bmp_step(ps, Some(memo), s.0)
+  }
+}
+
+test "borrowing's projection: a long run of moves, as the whole projects each" {
+  let ps = bmp_mixed(60)
+  let mut memo = bmp_step(ps, None, "first")
+  let mut seed = 11
+  for round in 0..<300 {
+    seed = (seed * 75 + 74) % 65537
+    let at = seed % ps.length()
+    let p = ps[at]
+    let id = present::cj_string(p, "id").unwrap_or("q")
+    match seed % 5 {
+      0 | 1 | 2 => ps[at] = bmp_profile(id, present::cj_string(p, "name").unwrap_or(""), present::cj_string(present::cj_at(p, "access"), "kind").unwrap_or("api-key"), if present::cj_get(p, "priority").is_some() { present::cj_num(p, "priority").unwrap_or(0.0).to_int() } else { -1 }, present::cj_string(present::cj_at(p, "quota"), "state").unwrap_or("ok"), round)
+      3 => ps[at] = bmp_profile(id, "Name " + (seed % 9).to_string(), if seed % 2 == 0 { "api-key" } else { "subscription" }, seed % 4 - 1, if seed % 3 == 0 { "blocked" } else { "ok" }, round)
+      _ => {
+        let b = (at + 1) % ps.length()
+        let t = ps[at]
+        ps[at] = ps[b]
+        ps[b] = t
+      }
+    }
+    memo = bmp_step(ps, Some(memo), "round " + round.to_string())
+  }
+}

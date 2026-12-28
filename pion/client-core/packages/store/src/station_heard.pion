@@ -1,0 +1,149 @@
+// Where this device is in each station's events (`event_cursor.pion`), a row a station in a table of its own: the rows
+// move with nearly every commit, so they stand together on a page and not among a workspace's large preferences. Made
+// as a position is first written, never as the database opens (no schema version).
+// A station's key in `workspace_pref` (`heard_pref_key`), where its position was kept before, says whether the row
+// counts:
+// - `HEARD_MARK`: the row is where the device is.
+// - A JSON string: a position from before the table, or one an older app wrote since. It counts, never the row.
+// - Nothing: the station is being read afresh, or an older app began to and did not finish. No position counts.
+// An older app reads the mark as no position, so it reads the station afresh, and it deletes the key before it takes
+// anything of that read (`heard_forget`): a row older than what it wrote is never gone on from.
+
+import "base_codec"
+import "sql"
+
+pub let STATION_HEARD_TABLE : String = "station_heard"
+
+pub let STATION_HEARD_DDL : String = "CREATE TABLE IF NOT EXISTS station_heard (ws TEXT NOT NULL, station TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (ws, station)) WITHOUT ROWID"
+
+pub let STATION_HEARD_MADE : String = "SELECT 1 FROM pragma_table_info('station_heard') LIMIT 1"
+
+pub let STATION_HEARD_GET : String = "SELECT id FROM station_heard WHERE ws = ? AND station = ?"
+
+/// What stands under a station's key in `workspace_pref` while its position is the table's: never a JSON string.
+pub let HEARD_MARK : String = "{\"table\":\"station_heard\"}"
+
+/// Added to a preload of a workspace's preferences (`?2`), and to one of several (`?1` an object by workspace): each
+/// workspace's positions as one more row, an object by station.
+let HEARD_OF_WS : String = " UNION ALL SELECT 'station_heard', (SELECT json_group_object(h.station, h.id) FROM station_heard AS h WHERE h.ws = ?2)"
+
+let HEARD_OF_WORKSPACES : String = " UNION ALL SELECT w.key, 'station_heard', (SELECT json_group_object(h.station, h.id) FROM station_heard AS h WHERE h.ws = w.key) FROM json_each(?1) AS w"
+
+pub let PREF_MANY_WITH_HEARD : String = PREF_MANY_NUMBERED + HEARD_OF_WS
+pub let PREF_MANY_WITH_INBOX_HEARD : String = PREF_MANY_WITH_INBOX + HEARD_OF_WS
+pub let PREF_MANY_WORKSPACES_WITH_HEARD : String = PREF_MANY_WORKSPACES_NUMBERED + HEARD_OF_WORKSPACES
+pub let PREF_MANY_WORKSPACES_WITH_INBOX_HEARD : String = PREF_MANY_WORKSPACES_WITH_INBOX + HEARD_OF_WORKSPACES
+
+/// The key a station's position was kept by in its workspace's `workspace_pref` (`data.ts` `#recordAt`'s `heard`), and
+/// its mark is.
+pub fn heard_pref_key(address : String) -> String {
+  "heard:" + address
+}
+
+fn station_heard_put_sql(rows : Int) -> String {
+  sql_guarded_upsert(STATION_HEARD_TABLE, ["ws", "station"], ["id"], rows=rows)
+}
+
+/// Whether the table stands, known as the inbox's is (`inbox_items_made`).
+fn station_heard_made(db : sql::Sql) -> sql::SqlResult[Bool] {
+  if db.verified_tables.contains(STATION_HEARD_TABLE) { return sql::SqlResult::Ok(true) }
+  match db.all(STATION_HEARD_MADE) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if !rows.is_empty() && db.confirmed_autocommit() { db.verified_tables.set(STATION_HEARD_TABLE, true) }
+      sql::SqlResult::Ok(!rows.is_empty())
+    }
+  }
+}
+
+/// The id a core before this one wrote down of station `address`, or the one held for the open batch.
+pub fn heard_read(db : sql::Sql, workspace : String, address : String) -> Option[String] {
+  if heard_pending_get(db, workspace, heard_pref_key(address)) is Some(id) { return Some(id) }
+  guard get_workspace_pref(db, workspace, heard_pref_key(address)) is sql::SqlResult::Ok(Some(raw)) else { return None }
+  if raw != HEARD_MARK {
+    return match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Str(s)) => Some(s)
+      _ => None
+    }
+  }
+  if row_cache_get_opt_str(db, HEARD_PRELOADED, STATION_HEARD_TABLE, row_cache_pref_key(workspace, address)) is Some(hit) { return hit }
+  guard station_heard_made(db) is sql::SqlResult::Ok(true) else { return None }
+  match row_typed(db, STATION_HEARD_GET, [sql::SqlParam::Text(workspace), sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Ok(id) => id
+    sql::SqlResult::Err(_) => None
+  }
+}
+
+/// Write positions (workspace, address, id) in `b`'s transaction, `HEARD_BATCH_ROWS` a statement, each station's mark
+/// with them where it does not stand: the first of a station here, one an older app wrote since, one read afresh. The
+/// marks go last: a row whose mark is refused counts for nothing.
+fn station_heard_write(b : sql::Burst, rows : Array[(String, String, String)]) -> sql::SqlResult[Unit] {
+  if rows.length() == 0 { return sql::SqlResult::Ok(()) }
+  let db = b.db
+  let marks : Array[(String, String, String)] = []
+  for row in rows {
+    let key = heard_pref_key(row.1)
+    match get_workspace_pref(db, row.0, key) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(kept) => if kept != Some(HEARD_MARK) { marks.push((row.0, key, HEARD_MARK)) }
+    }
+  }
+  // (asked whatever the marks say: one may stand without the table, as an older app's rebuild leaves it)
+  match station_heard_made(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(true) => ()
+    sql::SqlResult::Ok(false) => if b.exec_table(STATION_HEARD_TABLE, STATION_HEARD_DDL) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  if heard_rows_run(b, rows, station_heard_put_sql, note_station_heard_write) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  if marks.length() == 0 { return sql::SqlResult::Ok(()) }
+  let before_gen = pref_table_gen(db)
+  if heard_rows_run(b, marks, pref_put_many_sql, note_pref_write) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  // (neither a vault, lock nor usual-choice key: the preference rows kept in memory stand but these)
+  logical_pref_cache_preserved(db, "vault_pref_gen", before_gen)
+  logical_pref_cache_preserved(db, "choice_usual_pref_gen", before_gen)
+  row_cache_on_workspace_pref_writes(db, before_gen, marks)
+  sql::SqlResult::Ok(())
+}
+
+// Rows of three texts by `stmt` (of how many), those of each statement that wrote any counted by `note`: also where a
+// later one or the commit fails, as `sql_native`'s `write_top` counts them.
+fn heard_rows_run(b : sql::Burst, rows : Array[(String, String, String)], stmt : (Int) -> String, note : (sql::Sql, String, String, String) -> Unit) -> sql::SqlResult[Unit] {
+  let mut at = 0
+  while at < rows.length() {
+    let end = if at + HEARD_BATCH_ROWS < rows.length() { at + HEARD_BATCH_ROWS } else { rows.length() }
+    let params : Array[sql::SqlParam] = []
+    for i in at..<end {
+      for t in [rows[i].0, rows[i].1, rows[i].2] { params.push(sql::SqlParam::Text(t)) }
+    }
+    match b.run_typed(stmt(end - at), params) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => if n > 0 {
+        for i in at..<end { note(b.db, rows[i].0, rows[i].1, rows[i].2) }
+      }
+    }
+    at = end
+  }
+  sql::SqlResult::Ok(())
+}
+
+// The positions a preload read beside the prefs, by workspace and station, while nothing wrote the table since.
+let HEARD_PRELOADED : String = "station_heard_preloaded"
+
+/// Whether a preload of `keys` reads the positions too: where it asks a station's and the table is known to stand.
+fn heard_preload_wanted(db : sql::Sql, keys : Array[String]) -> Bool {
+  if !db.verified_tables.contains(STATION_HEARD_TABLE) { return false }
+  for k in keys { if k.starts_with("heard:") { return true } }
+  false
+}
+
+/// The table's generation as a preload begins (`heard_preload_put`).
+fn heard_preload_gen(db : sql::Sql) -> Int64 {
+  row_cache_lookup_opt_str(db, HEARD_PRELOADED, STATION_HEARD_TABLE, "").0
+}
+
+fn heard_preload_put(db : sql::Sql, gen : Int64, ws : String, raw : String) -> Unit {
+  guard base_codec::json_parse(raw) is base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) else { return }
+  for f in fields {
+    if f.1 is base_codec::Json::Str(id) { row_cache_put_opt_str_read(db, HEARD_PRELOADED, STATION_HEARD_TABLE, gen, row_cache_pref_key(ws, f.0), Some(id)) }
+  }
+}

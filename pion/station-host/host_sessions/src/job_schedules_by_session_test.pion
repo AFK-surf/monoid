@@ -1,0 +1,268 @@
+import "base_codec"
+import "builders_requested"
+import "host_runtime"
+import "job_runs"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn jbs_open_db(path : String = ":memory:") -> sql_db::Db {
+  let db = da_ok(sql_db::Db::create(path, wait_ms=0), "open")
+  da_ok(station_store::init_schema(db, 1), "init_schema")
+  db
+}
+
+fn jbs_plan_text(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> String {
+  let parts : Array[String] = []
+  for row in da_ok(db.all("EXPLAIN QUERY PLAN " + sql, args), "plan") {
+    parts.push(jp_str(row, "detail"))
+  }
+  parts.join(" ")
+}
+
+fn jbs_assert_indexed_plan(db : sql_db::Db, sql : String, args : Array[base_codec::Json], label : String) -> Unit {
+  let plan = jbs_plan_text(db, sql, args)
+  js_must(plan.contains("USING INDEX jobs_schedule_by_session"), label + " missing index: " + plan)
+  js_must(!plan.contains("SCAN jobs"), label + " unexpected SCAN jobs: " + plan)
+  js_must(!plan.contains("TEMP B-TREE"), label + " unexpected TEMP B-TREE: " + plan)
+}
+
+test "jobs_schedule_by_session EQP and low VM steps before and after ANALYZE" (w : World) {
+  station_sys::set_world(w)
+  let db = jbs_open_db()
+  occ_run(
+    db,
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<5000) " +
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) " +
+    "SELECT 'ord_'||i,'s1','job_'||i,'echo hi','/tmp','tok_ord_'||i,'exited',1000+i,0,'/tmp/j.log',0 FROM n",
+  )
+  occ_run(
+    db,
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch,kind,schedule_json,prompt,paused) VALUES " +
+    "('sch_1','s1','s1','echo 1','/tmp','tok_s1','running',9001,0,'/tmp/1.log',1,'schedule','{\"type\":\"every\",\"ms\":60000}','p1',0)," +
+    "('sch_2','s1','s2','','/tmp','tok_s2','paused',9002,0,'/tmp/2.log',0,'schedule','{\"type\":\"every\",\"ms\":60000}','p2',1)," +
+    "('sch_3','s1','s3','echo 3','/tmp','tok_s3','stopped',9003,0,'/tmp/3.log',0,'schedule','{\"type\":\"every\",\"ms\":60000}','p3',0)",
+  )
+  let list_sql = "SELECT " + SCHEDULE_VIEW_COLUMNS + " FROM jobs WHERE session_key = ?1 AND kind = 'schedule' ORDER BY started_at DESC LIMIT 500"
+  let carried_sql = "SELECT " + SCHEDULE_CARRIED_COLUMNS + " FROM jobs WHERE session_key = ?1 AND kind = 'schedule' AND state IN ('running', 'paused') LIMIT 100"
+  let stop_sql = "UPDATE jobs SET state = 'stopped', ended_at = ?2, paused = 0, next_run_at = NULL WHERE session_key = ?1 AND kind = 'schedule' AND state IN ('running', 'paused') RETURNING id"
+  for analyze in [false, true] {
+    if analyze { occ_run(db, "ANALYZE") }
+    jbs_assert_indexed_plan(db, list_sql, [base_codec::json_str("s1")], "schedule_jobs_of")
+    jbs_assert_indexed_plan(db, carried_sql, [base_codec::json_str("s1")], "schedule_carried_of")
+    jbs_assert_indexed_plan(db, stop_sql, [base_codec::json_str("s1"), base_codec::json_int(9999)], "schedules_stop_of_session_in_tx")
+    let list_steps = plq_steps(db, fn() -> Unit {
+      let rows = schedule_jobs_of(db, "s1")
+      js_must(rows.length() == 3, "expected 3 schedules")
+    })
+    let empty_steps = plq_steps(db, fn() -> Unit {
+      let rows = schedule_jobs_of(db, "empty_session")
+      js_must(rows.length() == 0, "expected 0 schedules")
+    })
+    let carried_steps = plq_steps(db, fn() -> Unit {
+      let rows = match schedule_carried_of(db, "s1") { Ok(r) => r; Err(e) => panic(e) }
+      js_must(rows.length() == 2, "expected 2 carried schedules")
+    })
+    js_must(list_steps > 0 && list_steps < 100, "list_steps too high: " + list_steps.to_string())
+    js_must(empty_steps > 0 && empty_steps < 100, "empty_steps too high: " + empty_steps.to_string())
+    js_must(carried_steps > 0 && carried_steps < 200, "carried_steps too high: " + carried_steps.to_string())
+  }
+  let stop_steps = plq_steps(db, fn() -> Unit {
+    let stopped = da_ok(job_runs::schedules_stop_of_session_in_tx(db, "s1", 9999L), "stop")
+    js_must(stopped.length() == 2 && stopped.contains("sch_1") && stopped.contains("sch_2"), "stopped running+paused")
+  })
+  // UPDATE triggers fire for the 2 updated schedule rows (~1400 steps), still O(1) vs >25000 steps scanning 5000 jobs.
+  js_must(stop_steps > 0 && stop_steps < 3000, "stop_steps too high: " + stop_steps.to_string())
+  let noop_stop_steps = plq_steps(db, fn() -> Unit {
+    let stopped = da_ok(job_runs::schedules_stop_of_session_in_tx(db, "s1", 9999L), "noop stop")
+    js_must(stopped.length() == 0, "no running/paused schedules left")
+  })
+  js_must(noop_stop_steps > 0 && noop_stop_steps < 100, "noop_stop_steps too high: " + noop_stop_steps.to_string())
+  db.close()
+}
+
+test "jobs_schedule_by_session 512-row inline cap and zero-write-lock handover" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("schedule-by-session-cap")
+  let path = dir + "/stillfail.db"
+  let db = jbs_open_db(path)
+  let other = da_ok(sql_db::Db::attach(path), "other")
+  occ_run(db, "PRAGMA user_version=13")
+  js_must(da_ok(db.has_schema("index", "jobs_schedule_by_session"), "fresh"), "fresh db has index")
+  occ_run(db, "DROP INDEX jobs_schedule_by_session")
+  occ_run(
+    db,
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<513) " +
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) " +
+    "SELECT 'j_'||i,'s1','n','c','/tmp','tok_j_'||i,'exited',i,0,'/tmp/l',0 FROM n",
+  )
+  // 513 rows: ensure_job_runs takes 0 write locks even while another connection holds a write lock.
+  restart_read_only(db, other)
+  js_must(!da_ok(db.has_schema("index", "jobs_schedule_by_session"), "513"), "skip at 513 rows")
+  // Also skip inside an active transaction at 513 rows.
+  da_ok(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { job_runs::install_job_runs(t) }), "tx 513")
+  js_must(!da_ok(db.has_schema("index", "jobs_schedule_by_session"), "tx 513 check"), "still skip at 513 rows")
+  // Drop to 512 rows: ensure_job_runs installs inline immediately.
+  occ_run(db, "DELETE FROM jobs WHERE id = 'j_513'")
+  da_ok(station_store::ensure_job_runs(db), "upgrade at 512")
+  js_must(da_ok(db.has_schema("index", "jobs_schedule_by_session"), "512"), "installed at 512 rows")
+  // Once present, ensure_job_runs again takes 0 write locks.
+  restart_read_only(db, other)
+  // Also test install_job_runs inside an active tx at 512 rows.
+  occ_run(db, "DROP INDEX jobs_schedule_by_session")
+  da_ok(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { job_runs::install_job_runs(t) }), "tx 512")
+  js_must(da_ok(db.has_schema("index", "jobs_schedule_by_session"), "tx 512 check"), "installed in tx at 512 rows")
+  other.close()
+  db.close()
+  occ_rm(dir)
+}
+
+test "ReadIndexBuilder backfills jobs_schedule_by_session for large DBs, yields to fg_writes, and handles legacy tables" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("schedule-by-session-bg")
+  let path = dir + "/stillfail.db"
+  let db = jbs_open_db(path)
+  occ_run(db, "DROP INDEX jobs_schedule_by_session")
+  occ_run(
+    db,
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<520) " +
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) " +
+    "SELECT 'bg_'||i,'s1','n','c','/tmp','tok_bg_'||i,'exited',i,0,'/tmp/l',0 FROM n",
+  )
+  js_must(startup_preenqueue_keys().contains(KEY_SCHEDULE_SESSION_INDEX), "preenqueue includes KEY_SCHEDULE_SESSION_INDEX")
+
+  let parent_stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(path, parent_stop, handover_open=false)
+  b.enqueue_keys([KEY_SCHEDULE_SESSION_INDEX])
+  // Handover closed: no work starts.
+  js_must(match b.next_work() { NoneWork => true; _ => false }, "blocked before handover")
+  js_must(b.step_one(db) is Ok(false), "step_one noop before handover")
+  js_must(!da_ok(db.has_schema("index", "jobs_schedule_by_session"), "pre-handover"), "not built before handover")
+
+  // Handover open, but fg_writes > 0: background lane yields.
+  b.release_handover()
+  b.begin_fg_write()
+  js_must(match b.next_work() { NoneWork => true; _ => false }, "yields to fg_writes in next_work")
+  js_must(
+    match b.run_work_with(db, ReadIndexWork::ScheduleSessionIndex, builders_requested::Cc::new()) {
+      Ok(false) => true
+      _ => false
+    },
+    "yields to fg_writes in run_work_with",
+  )
+  js_must(!da_ok(db.has_schema("index", "jobs_schedule_by_session"), "during fg_writes"), "not built while fg_writes > 0")
+
+  // fg_writes == 0: builds index in one step and finishes permanently.
+  b.end_fg_write()
+  js_must(match b.next_work() { ScheduleSessionIndex => true; _ => false }, "selects ScheduleSessionIndex first")
+  js_must(b.step_one(db) is Ok(true), "step_one builds index")
+  js_must(da_ok(db.has_schema("index", "jobs_schedule_by_session"), "built"), "index built by ReadIndexBuilder")
+  js_must(match b.next_work() { ScheduleSessionIndex => false; _ => true }, "ScheduleSessionIndex finished")
+  b.stop()
+  db.close()
+
+  // Legacy DB whose jobs table lacks `kind` column: safe no-op.
+  let legacy_db = da_ok(sql_db::Db::create(":memory:", wait_ms=0), "legacy open")
+  occ_run(legacy_db, "CREATE TABLE jobs(id TEXT PRIMARY KEY, session_key TEXT, started_at INTEGER)")
+  da_ok(job_runs::install_schedule_by_session_index(legacy_db), "legacy no kind")
+  js_must(!da_ok(legacy_db.has_schema("index", "jobs_schedule_by_session"), "legacy check"), "legacy skipped safely")
+  legacy_db.close()
+
+  // Empty DB without jobs table: safe no-op.
+  let empty_db = da_ok(sql_db::Db::create(":memory:", wait_ms=0), "empty open")
+  da_ok(job_runs::install_schedule_by_session_index(empty_db), "no jobs table")
+  empty_db.close()
+
+  occ_rm(dir)
+}
+
+test "single-SQL schedule_jobs_of, schedule_carried_of, and schedule_stop_for_move match schedule_job_json byte-for-byte" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("schedule-by-session-eq")
+  let db = jbs_open_db(dir + "/stillfail.db")
+  occ_run(
+    db,
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,exit_code,started_at,ended_at,restarts,log,watch,kind,schedule_json,prompt,paused,last_slot,summary,run_count,move_lease) VALUES " +
+    "('s_run','s1','run-job','echo 1','/w1','tok_1','running',NULL,1000,NULL,0,'/l/1.log',1,'schedule','{\"type\":\"every\",\"ms\":60000}','wake 1',0,'1000','sum 1',3,'op-1')," +
+    "('s_pau','s1','pause-job','','/w2','tok_2','paused',NULL,3000,NULL,2,'/l/2.log',0,'schedule','{\"type\":\"every\",\"ms\":120000}','wake 2',1,NULL,'sum 2',5,'')," +
+    "('s_exi','s1','exit-job','echo 3','/w3','tok_3','exited',0,2000,2500,1,'/l/3.log',0,'schedule','{\"type\":\"once\",\"atMs\":2000}','wake 3',0,'2000','sum 3',1,'')," +
+    "('s_stp','s1','stop-job','echo 4','/w4','tok_4','stopped',137,4000,4500,4,'/l/4.log',0,'schedule','{\"type\":\"every\",\"ms\":60000}','wake 4',0,'4000','',0,'')," +
+    "('o_1','s1','ordinary','sleep 1','/w0','tok_0','running',NULL,9000,NULL,0,'/l/0.log',1,NULL,NULL,NULL,0,NULL,NULL,0,NULL)," +
+    "('other_s','s2','other-sess','echo x','/wx','tok_x','running',NULL,8000,NULL,0,'/l/x.log',1,'schedule','{\"type\":\"every\",\"ms\":60000}','px',0,NULL,'sx',0,'')",
+  )
+  // 1. schedule_jobs_of runs exactly 1 SQL statement and matches schedule_job_json byte-for-byte in started_at DESC order.
+  let mark = db.meter_mark()
+  let listed = schedule_jobs_of(db, "s1")
+  let (ran, whole) = db.ran_since(mark)
+  js_must(whole && ran.length() == 1, "schedule_jobs_of must run 1 SQL, ran=" + ran.length().to_string())
+  js_must(listed.length() == 4, "4 schedules in s1")
+  let expect_ids = ["s_stp", "s_pau", "s_exi", "s_run"]
+  let expect_ts = [4000L, 3000L, 2000L, 1000L]
+  for i in 0..<4 {
+    let (ts, item) = listed[i]
+    js_must(ts == expect_ts[i], "order ts mismatch at " + i.to_string())
+    let single = match schedule_job_json(db, expect_ids[i]) { Some(v) => v; None => panic("missing " + expect_ids[i]) }
+    js_must(
+      base_codec::json_stringify(item) == base_codec::json_stringify(single),
+      "json mismatch for " + expect_ids[i] + ": " + base_codec::json_stringify(item) + " vs " + base_codec::json_stringify(single),
+    )
+  }
+  // Verify watch=true only for running, exitCode/endedAt preserved.
+  js_must(base_codec::json_stringify(listed[3].1).contains("\"watch\":true"), "running watch=true")
+  js_must(base_codec::json_stringify(listed[1].1).contains("\"watch\":false"), "paused watch=false")
+  js_must(base_codec::json_stringify(listed[0].1).contains("\"exitCode\":137"), "stopped exitCode=137")
+  js_must(base_codec::json_stringify(listed[0].1).contains("\"endedAt\":4500"), "stopped endedAt=4500")
+  js_must(base_codec::json_stringify(listed[3].1).contains("\"exitCode\":null"), "running exitCode=null")
+
+  // 2. schedule_carried_of returns only running & paused schedules and never re-queries jobs by id.
+  let cmark = db.meter_mark()
+  let carried = match schedule_carried_of(db, "s1") { Ok(xs) => xs; Err(e) => panic(e) }
+  let (cran, cwhole) = db.ran_since(cmark)
+  js_must(cwhole, "carried meter whole")
+  js_must(carried.length() == 2, "carried has 2 (running+paused)")
+  let mut jobs_queries = 0
+  for q in cran {
+    if q.text.contains("FROM jobs") { jobs_queries = jobs_queries + 1 }
+  }
+  js_must(jobs_queries == 1, "schedule_carried_of must query jobs once, got " + jobs_queries.to_string())
+  let c0 = base_codec::json_stringify(carried[0])
+  let c1 = base_codec::json_stringify(carried[1])
+  js_must(c0.contains("\"id\":\"s_run\"") || c1.contains("\"id\":\"s_run\""), "carried includes s_run")
+  js_must(c0.contains("\"id\":\"s_pau\"") || c1.contains("\"id\":\"s_pau\""), "carried includes s_pau")
+  js_must((c0 + c1).contains("\"paused\":true") && (c0 + c1).contains("\"runCount\":5"), "carried schedule metadata")
+
+  // 3. schedule_stop_for_move uses single-row read (no N+1 schedule_job_json) and replays identically.
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let mmark = db.meter_mark()
+  let stopped_snap = match schedule_stop_for_move(db, jobs, "s1", "s_run", "op-1", 5000L) {
+    Ok(MoveStop::Stopped(snap)) => snap
+    _ => panic("expected MoveStop::Stopped")
+  }
+  let (mran, mwhole) = db.ran_since(mmark)
+  js_must(mwhole, "move stop meter whole")
+  let mut move_select_jobs = 0
+  for q in mran {
+    if q.text.contains("SELECT") && q.text.contains("FROM jobs") { move_select_jobs = move_select_jobs + 1 }
+  }
+  js_must(move_select_jobs == 1, "schedule_stop_for_move must SELECT jobs once, got " + move_select_jobs.to_string())
+  let replayed_snap = match schedule_stop_for_move(db, jobs, "s1", "s_run", "op-1", 5001L) {
+    Ok(MoveStop::Replayed(snap)) => snap
+    _ => panic("expected MoveStop::Replayed")
+  }
+  js_must(base_codec::json_stringify(stopped_snap) == base_codec::json_stringify(replayed_snap), "replay matches stopped snapshot")
+
+  // 4. LIMIT 500 check: 505 schedules in s3 returns newest 500 in descending started_at order.
+  occ_run(
+    db,
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<505) " +
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch,kind) " +
+    "SELECT 'lim_'||i,'s3','n'||i,'','/tmp','tok_lim_'||i,'running',10000+i,0,'/tmp/l',1,'schedule' FROM n",
+  )
+  let lim = schedule_jobs_of(db, "s3")
+  js_must(lim.length() == 500, "LIMIT 500 enforced, got " + lim.length().to_string())
+  js_must(lim[0].0 == 10505L && lim[499].0 == 10006L, "newest 500 in DESC order")
+
+  db.close()
+  occ_rm(dir)
+}

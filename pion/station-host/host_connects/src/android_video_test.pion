@@ -54,3 +54,25 @@ test "Android scrcpy video rejects invalid metadata and oversized frame lengths"
   screen_put_be(bad_size,8,4,16777217L)
   debug_assert(video.feed(bad_size).is_err(),"bound allocation before reading a frame")
 }
+
+test "Android scrcpy video skips a config without its SPS or PPS and goes on" {
+  let video = AndroidVideo::new()
+  let full = android_test_sample(64,0L,"\x00\x00\x00\x01\x67\x42\xc0\x1f\xda\x01\x00\x00\x01\x68\xce\x3c\x80".to_bytes())
+  let no_pps = android_test_sample(64,0L,"\x00\x00\x00\x01\x67\x42\xc0\x1f\xda\x01".to_bytes())
+  let no_sps = android_test_sample(64,0L,"\x00\x00\x00\x01\x68\xce\x3c\x80".to_bytes())
+  let key = android_test_sample(32,41L,"\x00\x00\x01\x65\x66".to_bytes())
+  let description = "\x01\x42\xc0\x1f\xff\xe1\x00\x06\x67\x42\xc0\x1f\xda\x01\x01\x00\x04\x68\xce\x3c\x80".to_bytes()
+  let _ = video.feed(android_test_hello())
+  let _ = video.feed(android_test_session(1080L,1920L))
+  // A first config that is not whole: nothing to show with yet, and nothing wrong.
+  debug_assert(video.feed(no_pps).unwrap_or([ScreenVideo::{config:"x",payload:"x"}]).length() == 0,"no PPS: skipped, the stream goes on")
+  debug_assert(video.feed(key).unwrap_or([]).length() == 0,"no frame before a whole config")
+  let whole = video.feed(full).unwrap_or([])
+  let frames = video.feed(key).unwrap_or([])
+  debug_assert(whole.length() == 0 && frames.length() == 1,"the whole config then a key frame: one frame")
+  debug_assert(frames[0].config == screen_video_config("h264",1080,1920,description),"with the whole config")
+  // A config without its SPS after a good one: the good one stays.
+  debug_assert(video.feed(no_sps).is_ok(),"no SPS: skipped")
+  let later = video.feed(android_test_sample(32,50L,"\x00\x00\x01\x65\x67".to_bytes())).unwrap_or([])
+  debug_assert(later.length() == 1 && later[0].config == screen_video_config("h264",1080,1920,description),"the next key frame still has the config it had")
+}

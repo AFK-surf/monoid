@@ -1,15 +1,19 @@
 import "codec"
 import "collections"
+import "core"
+import "hostapi"
+import "settings"
 import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
+import "sfpages"
 import "signals"
 import "ui"
 
 // A workspace in a window of its own (sfbase's window_workspace.pion, this package's window_workspace.pion): sent there
-// from the rail's menu, one live view of it (the first window goes on with the other workspace, its rail marking it,
-// its key, a switch, a link or a chat of it opened anywhere bringing that window to the front and doing it there),
+// from the rail's menu, one live view of it (the first window goes on with the other workspace, its list of workspaces marking it,
+// its row, a switch, a link or a chat of it opened anywhere bringing that window to the front and doing it there),
 // taken back by 移回主窗口 (the window's own buttons' on Windows, its row's on a Mac) or let go of by closing its window,
 // every workspace in one leaving the first window its card, kept in the prefs and opened again as the app starts; the
 // first window closed while one is open hidden, its loops handed to that one and back as it is shown again; and what a
@@ -116,9 +120,12 @@ test "大屏, at 60 and 120 frames a second: the workspace in view sent to a win
     if ws_seen(t, src, 0).1.contains(.Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-title", title: "整理发布清单", station_name: "" })) { panic("\{at}: its chat opened in the first") }
     // the prefs keep it
     if !wsw_kept(calls).contains("\"" + first + "\"") { panic("\{at}: not kept: \{wsw_kept(calls)}") }
-    // the first's rail marks it; its key pressed brings that window to the front, nothing switched in the first
+    // the first's list of workspaces (its rail's key pressed) marks it; its row pressed brings that window to the
+    // front, nothing switched in the first
     let marked = first_name + " · " + sf::t("web-pages.chatWindow.inWindow")
-    if !wsw_has(t, 0, marked) { panic("\{at}: the first's rail does not mark it") }
+    t.in_window(0, fn() { sfpages::open_workspaces(src, .Unanchored) })
+    t.run_for(ui::move_most_ms)
+    if !wsw_has(t, 0, marked) { panic("\{at}: the first's list does not mark it") }
     let fronted = t.window_ids_fronted().length()
     if !wsw_press(t, 0, marked) { panic("\{at}: its key not pressed") }
     t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
@@ -275,7 +282,7 @@ test "大屏, at 60 and 120 frames a second: a notice's chat, a link's and one o
 test "大屏: the first window closed while a workspace's own window is open is hidden, its loops handed to that one; shown again from the Dock, its own again; closed alone, the run ends" {
   new_run()
   let calls : Array[(String, String)] = []
-  let said = codec::Json::Object(collections::ordered_map_from_array([("counted", codec::Json::True), ("traced", codec::Json::True)]))
+  let said = codec::Json::Object(collections::ordered_map_from_array([("traced", codec::Json::True)]))
   let src = ws_calls(sffixture::fixture("home"), calls, said=said)
   let t = wsw_tester(src, 60.0)
   let first = ws_seen(t, src, 0).0
@@ -291,10 +298,11 @@ test "大屏: the first window closed while a workspace's own window is open is 
   t.run_for(ui::move_most_ms)
   if !t.window_lifecycle().contains("window_hide:0") { panic("the first not hidden: \{t.window_lifecycle().join(",")}") }
   if !sfbase::process_host_is(wid) || sfbase::process_host_is(0) { panic("the loops not handed to the workspace's window") }
-  let shown = collections::arr_filter(calls, fn(c) { c.0 == "client.shown" }).length()
-  t.in_window(wid, fn() { sfbase::open_setting("about") })
+  let reports = collections::arr_filter(calls, fn(c) { c.0 == "client.reports" }).length()
+  t.in_window(wid, fn() { sfbase::reporting_host.set(Some(sfbase::ReportingHost::{ get: fn() { false }, set: fn(_) { } })) })
   t.run_for(ui::move_most_ms)
-  if collections::arr_filter(calls, fn(c) { c.0 == "client.shown" }).length() == shown { panic("the workspace's window, the host now, tells nothing of what it shows") }
+  if collections::arr_filter(calls, fn(c) { c.0 == "client.reports" }).length() == reports { panic("new host did not tell the core to stop tracing") }
+  sfbase::reporting_host.set(Option::None)
   // the Dock's icon: the first back, its loops its own
   t.reopen_app()
   t.run_for(ui::move_most_ms)
@@ -717,4 +725,214 @@ test "大屏 in a browser's tab (no windows of this run): a workspace's key's me
   if !(t.windows_beside().is_empty()) { panic("a window of the page's opened beside its tab") }
   // (the tab goes on showing what it showed)
   if ws_seen(t, src, 0).0 != first { panic("the tab moved") }
+}
+
+///|
+test "大屏: workspace_window_open omits restoreScreen for interactive opens and sets it true for startup restore" {
+  // Interactive direct open and rail menu open must omit restoreScreen.
+  new_run()
+  let src = ws_calls(sffixture::fixture("home"), [])
+  let t = wsw_tester(src, 60.0)
+  let first = ws_seen(t, src, 0).0
+  let other = match collections::arr_iter(wsw_all(src)).find_first(fn(w) { w.0 != first }) {
+    Some(w) => w.0
+    None => panic("no other workspace")
+  }
+  let host = hostapi::host()
+  let captured : Array[String] = []
+  hostapi::set_host(hostapi::Host::{ ..host,
+    window_open_id: fn(spec) {
+      captured.push(spec)
+      (host.window_open_id)(spec)
+    },
+  })
+  let direct_ok = sfbase::workspace_window_open(other)
+  t.run_for(ui::move_most_ms)
+  sfdesk::wide.rail_menu.set(Some(("\u{5}" + first, None)))
+  t.run_for(ui::move_most_ms)
+  let menu_ok = wsw_press(t, 0, sf::t("web-pages.screen.window"))
+  t.run_for(ui::move_most_ms)
+  hostapi::set_host(host)
+  if !direct_ok || !menu_ok { panic("interactive workspace window did not open") }
+  if captured.length() != 2 { panic("expected 2 interactive specs, got \{captured.length()}") }
+  for raw in captured {
+    guard codec::parse_json(raw) is Ok(spec) else { panic("invalid spec json: \{raw}") }
+    if settings::text(Some(spec), "role") != "workspace" { panic("wrong role: \{raw}") }
+    if !(settings::field(Some(spec), "restoreScreen") is None) { panic("interactive open set restoreScreen: \{raw}") }
+  }
+  // Startup restore from prefs.workspaceWindows must set restoreScreen: true.
+  new_run()
+  let ready = signals::signal(false)
+  let said = codec::Json::Object(collections::ordered_map_from_array([("workspaceWindows", codec::Json::Array([codec::Json::String(other)]))]))
+  let base = ws_calls(sffixture::fixture("home"), [], said=said)
+  let restore_src = sfbase::Source::{ ..base,
+    topic_read: fn(name, params) {
+      if name == "prefs" && !ready.get() {
+        return sfbase::Topic::{ value: None, error: None, version: 0 }
+      }
+      (base.topic_read)(name, params)
+    },
+  }
+  let rt = wsw_tester(restore_src, 60.0)
+  let rhost = hostapi::host()
+  let restored_specs : Array[String] = []
+  hostapi::set_host(hostapi::Host::{ ..rhost,
+    window_open_id: fn(spec) {
+      restored_specs.push(spec)
+      (rhost.window_open_id)(spec)
+    },
+  })
+  rt.in_window(0, fn() { ready.set(true) })
+  rt.run_for(ui::move_most_ms)
+  hostapi::set_host(rhost)
+  if restored_specs.length() != 1 { panic("expected 1 restored spec, got \{restored_specs.length()}") }
+  let raw = restored_specs[0]
+  guard codec::parse_json(raw) is Ok(spec) else { panic("invalid restored spec json: \{raw}") }
+  if settings::text(Some(spec), "role") != "workspace" { panic("wrong restored role: \{raw}") }
+  if !(settings::field(Some(spec), "restoreScreen") is Some(codec::Json::True)) { panic("startup restore missing restoreScreen: true: \{raw}") }
+}
+
+///|
+fn wsw_account_change(action : String, succeeds : Bool, keep_open? : Bool) -> Unit {
+  let stays = keep_open.unwrap_or(false)
+  new_run()
+  let base = sffixture::fixture("home-accounts")
+  let sent : Array[String] = []
+  let client = core::Client::new(fn(s) { sent.push(s) })
+  let receive = fn(s : String) {
+    if !client.receive(s) { panic("unexpected reply " + s) }
+  }
+  receive("{\"id\":0,\"auth\":{\"conn\":1,\"global\":1,\"aggregate\":1,\"scopes\":{\"ws1\":1,\"ws2\":1}}}")
+  let accounts = client.subscribe("accounts")
+  let spaces = client.subscribe("workspaces")
+  let ask_accounts = sent[0]
+  let ask_workspaces = sent[1]
+  let a = "{\"sub\":\"u1\",\"email\":\"lin@example.com\"}"
+  let b = "{\"sub\":\"u2\",\"email\":\"lin@work.example\"}"
+  let work = fn(account : String, id : String) {
+    "{\"account\":" + account + ",\"loaded\":true,\"workspaces\":[{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"role\":\"owner\",\"stations\":1}],\"invitations\":[]}"
+  }
+  let tell = fn(id : Int, rows : String, gen : Int) {
+    receive("{\"id\":" + id.to_string() + ",\"value\":[" + rows + "],\"conn\":1,\"authGen\":" + gen.to_string() + "}")
+  }
+  let both = a + "," + b
+  tell(accounts.id, both, 1)
+  tell(spaces.id, work(a, "ws1") + "," + work(b, "ws2"), 1)
+  let logout = signals::ref_new(0)
+  let src = sfbase::shell_answers(sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "accounts" || name == "workspaces" {
+        let sub = client.follow_topic(name, params=params)
+        sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+    call: fn(name, params, done) {
+      if name == action {
+        if settings::text(Some(params), "account") != "u2" || logout.v != 0 { panic("unexpected account change") }
+        logout.v = client.call(name, params=params, on_done=done)
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  })
+  let t = wsw_tester(src, 60.0)
+  if ws_seen(t, src, 0).0 != "ws1" { panic("missing first workspace") }
+  sfbase::workspace_window_open("ws2") |> ignore
+  t.run_for(ui::move_most_ms)
+  let wid = t.windows_beside()[0].0
+  if ws_seen(t, src, wid).0 != "ws2" { panic("missing second workspace") }
+  t.in_window(wid, fn() { sfbase::open_setting("me") })
+  t.run_for(ui::move_most_ms)
+  let was = sfbase::mask_global.v
+  let process = settings::answer_process.v
+  sfbase::mask_global.v = fn() { client.mask_scope(.Global) }
+  if action == "auth.deleteAccount" {
+    t.in_window(wid, fn() { t.scroll_to_end() })
+    t.run_for(ui::move_most_ms)
+    t.in_window(wid, fn() { t.tap_text(sf::t("android-settings.me.delete")) })
+    t.run_for(ui::move_most_ms)
+    t.in_window(wid, fn() { t.click(.Button, label=sf::t("web-pages.settings.account.deleteAction")) })
+  } else {
+    t.in_window(wid, fn() {
+      let buttons = t.all(.Button, label=sf::t("android-settings.me.signOut"))
+      guard !buttons.is_empty() else { panic("no sign-out button") }
+      let (x, y, w, h) = buttons[0].rect
+      t.tap(x + w / 2.0, y + h / 2.0)
+    })
+    t.run_for(ui::move_most_ms)
+    t.in_window(wid, fn() { t.tap_text(sf::t("web-pages.settings.account.signOutAction")) })
+  }
+  t.frame()
+  sfbase::mask_global.v = was
+  if settings::answer_process.v != process { panic("account change altered the next call's reply routing") }
+  guard t.windows_beside().length() == 1 && logout.v != 0 && app_is(src) is .Starting && accounts.value.is_none() else { panic("expected masked accounts") }
+  let update_workspaces = fn() {
+    receive("{\"id\":0,\"auth\":{\"conn\":1,\"global\":1,\"aggregate\":2,\"scopes\":{\"ws1\":1,\"ws2\":2}}}")
+    tell(spaces.id, work(a, "ws1"), 2)
+  }
+  // The membership update can close the window before the reply.
+  if succeeds && !stays {
+    update_workspaces()
+  } else if !stays {
+    t.close_window_beside(wid)
+  }
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().is_empty() == stays { panic("unexpected window state before reply") }
+  if accounts.value.is_some() { panic("accounts visible before reply") }
+  sent.clear()
+  let answer = if succeeds { "\"ok\":null" } else { "\"error\":{\"code\":\"offline\",\"message\":\"offline\"}" }
+  let before = t.haptics().length()
+  receive("{\"id\":" + logout.v.to_string() + "," + answer + ",\"conn\":1,\"authGen\":1}")
+  let feedback = t.haptics()
+  if stays {
+    let expected = if succeeds { ui::Haptic::Confirm } else { ui::Haptic::Reject }
+    if feedback.length() != before + 1 || feedback[before] != expected { panic("missing feedback in the open window") }
+  } else if feedback.length() != before {
+    panic("feedback from a closed window")
+  }
+  if accounts.value.is_some() { panic("old accounts visible before the fresh reply") }
+  if !sent.contains(ask_accounts) { panic("main window did not ask for fresh accounts") }
+  if !succeeds {
+    if !sent.contains(ask_workspaces) { panic("missing workspace read after failure") }
+    tell(spaces.id, work(a, "ws1") + "," + work(b, "ws2"), 1)
+  }
+  if succeeds && stays { update_workspaces() }
+  let rows = if succeeds { a } else { both }
+  tell(accounts.id, rows, 1)
+  t.run_for(ui::move_most_ms)
+  guard accounts.value is Some(value) && value.stringify() == "[" + rows + "]" else { panic("wrong accounts after reply") }
+  guard app_is(src) is .SignedIn && ws_seen(t, src, 0).0 == "ws1" else { panic("main window stuck") }
+}
+
+///|
+test "signing out in a workspace window that closes on the workspace update before success" {
+  wsw_account_change("auth.signOut", true)
+}
+
+///|
+test "signing out in a workspace window closed by hand before failure" {
+  wsw_account_change("auth.signOut", false)
+}
+
+///|
+test "deleting the account in a workspace window that closes on the workspace update before success" {
+  wsw_account_change("auth.deleteAccount", true)
+}
+
+///|
+test "deleting the account in a workspace window closed by hand before failure" {
+  wsw_account_change("auth.deleteAccount", false)
+}
+
+///|
+test "deleting the account in a workspace window still open at failure" {
+  wsw_account_change("auth.deleteAccount", false, keep_open=true)
+}
+
+///|
+test "signing out in a workspace window still open at success" {
+  wsw_account_change("auth.signOut", true, keep_open=true)
 }

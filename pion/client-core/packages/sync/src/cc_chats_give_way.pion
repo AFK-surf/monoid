@@ -1,0 +1,35 @@
+// A chat list said again gives way to a chat being opened (`core_runtime`'s `emit_topic_refresh_sliced`). What a list
+// takes as it is made (the rows and stations marked since the last one, `take_dirty_rows`) is noted before it, so one
+// that gave way part way through leaves nothing taken: its next making reads all it was to read and what was marked
+// meanwhile. The reads it stopped in are let go of by `views::RowsMemo::pause_end`.
+
+/// What was marked as a list that may give way began.
+pub struct ChatsTurn {
+  rows : Array[(String, String)]
+  stations : Array[String]
+}
+
+/// What a list that gave way is still to read of the rows it was told of: these too, or every row (`all`).
+pub struct ChatsOwed {
+  pub rows : Array[(String, String)]
+  pub all : Bool
+}
+
+/// The `chats` topic answered next stops as soon as `waits` says so; `chats_gave_way` ends it, whatever it answered.
+pub fn ClientCore::chats_may_give_way(self : ClientCore, waits : () -> Bool) -> ChatsTurn {
+  self.rows_memo.pause_begin(waits)
+  ChatsTurn::{ rows: self.pending_dirty_rows.copy(), stations: self.pending_dirty_stations.keys() }
+}
+
+/// Whether the list made since `turn` gave way: what it answered is then no list, and all it took is owed again.
+pub fn ClientCore::chats_gave_way(self : ClientCore, turn : ChatsTurn) -> Option[ChatsOwed] {
+  if !self.rows_memo.pause_end() { return None }
+  // (put back as they were marked, never by `mark_row_dirty`: the marks they were read with stand)
+  let index = dirty_row_index(self.pending_dirty_rows)
+  for row in turn.rows {
+    if add_dirty_key(index, row.0, row.1) { self.pending_dirty_rows.push(row) }
+  }
+  self.pending_dirty_index = Some(index)
+  for st in turn.stations { self.pending_dirty_stations.set(st, true) }
+  Some(ChatsOwed::{ rows: self.pending_dirty_rows.copy(), all: self.pending_dirty_stations.length() > 0 })
+}

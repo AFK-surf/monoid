@@ -1,0 +1,109 @@
+import "base_codec"
+import "station_drivers"
+import "station_sys"
+
+// What config.json says of a profile, as what runs on it reads it (station/test/accounts-config.test.ts): the pool's pick,
+// a session's spelling of its model, a chat's title and what an intent is read with.
+
+fn cu_profile(entry : String, found : Array[String]) -> station_drivers::Profile {
+  let cfg = lc_json("{\"profiles\":[" + entry + "]}")
+  let id = match prop(cfg, "profiles") { Arr(xs) => field(xs[0], "id"); _ => "" }
+  let models : Array[base_codec::Json] = []
+  for m in found { models.push(base_codec::json_str(m)) }
+  let check = if found.length() == 0 { base_codec::json_null() } else {
+    base_codec::json_obj([("state", base_codec::json_str("ok")), ("models", base_codec::json_arr(models))])
+  }
+  let first = resolved_profile_runtimes(match prop(cfg, "profiles") { Arr(xs) => xs[0]; _ => base_codec::json_null() })
+  match parse_profile_config(cfg, "/data", id, first[0]) { Ok(p) => live_catalog_of(p, check); Err(e) => panic(e) }
+}
+
+fn cu_env(p : station_drivers::Profile, rt : station_drivers::RuntimeKind, name : String) -> String {
+  for e in station_drivers::profile_env(p, rt, "/") { if e.0 == name { return e.1 } }
+  ""
+}
+
+fn cu_infer(p : station_drivers::Profile) -> InferProfile {
+  let runtimes : Array[String] = []
+  for k in station_drivers::profile_runtimes(p) { runtimes.push(station_drivers::runtime_kind_to_str(k)) }
+  InferProfile::{ p: p, runtimes: runtimes, billed: false, health: station_drivers::ProfileHealth::ok([]) }
+}
+
+fn cu_pick(ps : Array[station_drivers::Profile], model : Option[String], strict : Bool) -> String {
+  let signals = station_drivers::PoolSignals::{
+    now_ms: 1000L,
+    health_fn: fn(_ : String) -> station_drivers::ProfileHealth { station_drivers::ProfileHealth::ok([]) },
+    load_fn: fn(_ : String) -> Int { 0 },
+    local_active_fn: fn(_ : String) -> Int { 0 },
+    remote_active_fn: fn(_ : String) -> Int { 0 },
+    last_picked_fn: fn(_ : String) -> Int64 { 0L },
+    max_sessions_fn: fn(_ : String) -> Option[Int] { None },
+  }
+  match station_drivers::pick_profile(ps, model, signals, strict) { Ok(p) => p.id; Err(e) => e }
+}
+
+test "parity(accounts-config): a profile is filled in from what config.json says of it" (w : World) {
+  station_sys::set_world(w)
+  let cc = cu_profile("{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"access\":{\"kind\":\"subscription\"}}", [])
+  lc_must(cc.home == "/data/homes/cc", "a home beside the station's data: " + cc.home)
+  let og = cu_profile("{\"id\":\"og\",\"home\":\"/abs/og\",\"access\":{\"kind\":\"opencode-go\",\"key\":\" k \"},\"models\":[\"a\",\" a\",\"b\",\"\"],\"env\":{\"X\":\"1\"}}", [])
+  lc_must(og.home == "/abs/og", "a home written whole: " + og.home)
+  lc_must(og.models == ["a", "b"], "each model once, trimmed: " + og.models.join(","))
+  lc_must(cu_env(og, station_drivers::RuntimeKind::Codex, "X") == "1", "its own variables")
+  lc_must(cu_env(og, station_drivers::RuntimeKind::Codex, "OPENCODE_GO_KEY") == "k", "its key, trimmed")
+  let dir = fo_temp("cu-warm")
+  lc_must(station_sys::write_file_atomic(dir + "/config.json", "{\"warmMinutes\":5}".to_bytes(), 384), "config")
+  lc_must(warm_policy(w, dir).1 == 300000L, "kept warm five minutes")
+}
+
+test "parity(accounts-config): an allowlist keeps providers and dates apart, and takes a Claude version's other spelling only where one is approved" {
+  let own = "openai/gpt-oss-120b"
+  let other = "groq/gpt-oss-120b"
+  let dated = "openai/gpt-oss-120b-20261210"
+  let entry = fn(allowed : String) -> String { "{\"id\":\"router\",\"runtime\":\"claude\",\"home\":\"homes/r\",\"models\":[\"" + own + "\",\"" + other + "\",\"" + dated + "\"],\"modelPolicy\":\"allowlist\",\"allowedModels\":[" + allowed + "]}" }
+  let found = [own, other, dated, "openai/new-model"]
+  let p = cu_profile(entry("\"" + own + "\""), found)
+  lc_must(p.models == [own] && p.disabled_models == [other, dated, "openai/new-model"] && p.model == Some(own), "what is approved alone: " + p.models.join(",") + " / " + p.disabled_models.join(","))
+  lc_must(profile_spelling(p, "gpt-oss-120b") == Some(own), "said without its provider")
+  lc_must(station_drivers::profile_refuses_model(p, Some("gpt-oss-120b")), "a name with no provider is refused as it stands")
+  lc_must(!station_drivers::profile_refuses_model(p, Some(" OPENAI/GPT-OSS-120B[1M] ")), "however its letters and window are written")
+  for m in [other, dated, "gpt-oss-120b-20261210"] { lc_must(profile_spelling(p, m) is None, "not approved: " + m) }
+  let empty = cu_profile(entry(""), found)
+  lc_must(station_drivers::profile_all_models_disabled(empty) && station_drivers::profile_refuses_model(empty, None) && empty.model is None, "none approved, nothing runs")
+  let claude = fn(allowed : String) -> station_drivers::Profile { cu_profile("{\"id\":\"router\",\"runtime\":\"claude\",\"home\":\"homes/r\",\"models\":[\"anthropic/claude-opus-5.5\",\"other/claude-opus-5-5\"],\"modelPolicy\":\"allowlist\",\"allowedModels\":[" + allowed + "]}", []) }
+  let one = claude("\"anthropic/claude-opus-5.5\"")
+  lc_must(profile_spelling(one, "claude-opus-5-5") == Some("anthropic/claude-opus-5.5"), "the one approved")
+  lc_must(profile_spelling(one, "other/claude-opus-5-5") is None && profile_spelling(one, "claude-opus-5-5-20261210") is None, "another provider's or a dated one is not")
+  let two = claude("\"anthropic/claude-opus-5.5\",\"other/claude-opus-5-5\"")
+  lc_must(profile_spelling(two, "claude-opus-5-5") is None, "two approved: neither is guessed")
+}
+
+test "parity(accounts-config): a model turned off is never picked, not even where a chat was bound to it before" {
+  let sub = fn(id : String, off : String, found : Array[String]) -> station_drivers::Profile { cu_profile("{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"}" + (if off == "" { "" } else { ",\"disabledModels\":[" + off + "]" }) + "}", found) }
+  let both = ["claude-opus-5-5", "claude-sonnet-5"]
+  let off = sub("off", "\"claude-opus-5-5\",\"claude-sonnet-5\"", both)
+  let on = sub("on", "\"claude-sonnet-5\"", both)
+  let unchecked = sub("u", "", [])
+  for strict in [true, false] {
+    lc_must(cu_pick([off, on], None, strict) == "on", "the one with a model left")
+    lc_must(cu_pick([off], None, strict).starts_with("no profile has any model enabled"), "all turned off: " + cu_pick([off], None, strict))
+  }
+  lc_must(cu_pick([off, on], Some("claude-sonnet-5"), false).starts_with("no profile has claude-sonnet-5 enabled"), "turned off on both: " + cu_pick([off, on], Some("claude-sonnet-5"), false))
+  lc_must(cu_pick([on, unchecked], Some("claude-sonnet-5"), false) == "u", "one never checked still takes a chat bound before")
+}
+
+test "parity(accounts-config): a model turned off names no chat and reads no intent, and a decision found before it was is asked again" {
+  let entry = fn(off : String) -> String { "{\"id\":\"ds\",\"home\":\"homes/ds\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"k\"},\"models\":[\"deepseek-v4-flash\"]" + off + "}" }
+  let turned = entry(",\"disabledModels\":[\"deepseek-v4-flash\"]")
+  let after = cu_infer(cu_profile(turned, ["deepseek-v4-flash", "deepseek-v4"]))
+  lc_must(title_completion(after, None, "s1") is None && title_completion(after, Some("deepseek-v4-flash"), "s1") is None, "no title by the one turned off, asked for or by default")
+  lc_must(title_completion(after, Some("deepseek-v4"), "s1") is Some(c) && c.model == "deepseek-v4", "the other still names it")
+  let haiku = fn(off : String) -> Option[String] { pick_haiku(cu_infer(cu_profile("{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"access\":{\"kind\":\"subscription\"}" + off + "}", ["claude-opus-5-5", "claude-haiku-5"]))) }
+  lc_must(haiku("") == Some("claude-haiku-5"), "Haiku where it is on")
+  lc_must(haiku(",\"disabledModels\":[\"claude-haiku-5\"]") is None && haiku(",\"disabledModels\":[\"claude-haiku-5\",\"claude-opus-5-5\"]") is None, "none where it, or every model, is off")
+  let before_print = decision_fingerprint_fs("/data", lc_json(entry("")))
+  let check = fn(print : String) -> base_codec::Json { base_codec::json_obj([("decision", capability_json("ready", "ok", "found", Some("deepseek-v4-flash"), Some("chat_logprobs"), ["deepseek-v4-flash"], print))]) }
+  lc_must(resolved_decision_model_fs("/data", lc_json(entry("")), check(before_print), "deepseek-v4-flash") is Some(_), "decides while it is on")
+  let after_print = decision_fingerprint_fs("/data", lc_json(turned))
+  lc_must(before_print != after_print, "turning it off asks what the account decides with again")
+  for print in [before_print, after_print] { lc_must(resolved_decision_model_fs("/data", lc_json(turned), check(print), "deepseek-v4-flash") is None, "turned off, it decides nothing") }
+}

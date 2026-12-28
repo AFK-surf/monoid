@@ -1,0 +1,117 @@
+// Whose each backup target is (backup_owners.pion), as station/test/backup-owners.test.ts holds the Node station to.
+
+import "base_codec"
+
+let bo_key : String = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+
+fn bo_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic(e + ": " + text) }
+}
+
+fn bo_target(id : String, bucket : String, name : String = "") -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"" + (if name == "" { id } else { name }) + "\",\"endpoint\":\"https://r2.example.com\",\"bucket\":\"" + bucket +
+  "\",\"accessKeyId\":\"AK\",\"secretAccessKey\":\"SK\",\"encryptionKey\":\"" + bo_key + "\"}"
+}
+
+struct BoRig {
+  mut raw : Array[(String, base_codec::Json)]
+}
+
+fn BoRig::new(text : String) -> BoRig {
+  match bo_json(text) { Obj(fs) => BoRig::{ raw: fs }; _ => panic("a config") }
+}
+
+fn BoRig::json(self : BoRig) -> base_codec::Json { base_codec::json_obj(self.raw) }
+
+fn BoRig::settle(self : BoRig, home : String = "home", joined : Array[String] = ["home", "other"], now : Int64 = 100L,
+  wrote : Array[String] = [], holds : String = "", owed : Bool = false) -> Bool {
+  settle_backups(self.raw, BackupStanding::{
+    home: home, joined: joined, now: now,
+    wrote: fn(_ : NormalizedS3Target) -> Array[String] { wrote },
+    holds: fn(ws : String) -> Bool { ws == holds },
+    owed: fn(_ : NormalizedS3Target) -> Bool { owed },
+  })
+}
+
+fn BoRig::save(self : BoRig, targets : Array[String], ws : String) -> Result[Unit, String] {
+  let r = apply_backup_update(self.json(), bo_json("{\"s3\":[" + targets.join(",") + "]}"), fn(_ : Int) -> String { bo_key }, ws, "home")?
+  let next : Array[(String, base_codec::Json)] = []
+  for kv in self.raw { if kv.0 != "backup" && kv.0 != "workspaceBackups" { next.push(kv) } }
+  next.push(("backup", r.raw))
+  match r.workspace_backups { Some(own) => next.push(("workspaceBackups", own)); None => () }
+  self.raw = next
+  Ok(())
+}
+
+// Each target as "id:workspace", one of `backup.s3` with a "*", in order of their ids.
+fn BoRig::whose(self : BoRig, home : String = "home") -> String {
+  let out : Array[String] = []
+  for t in read_backup_config(self.json(), home=home).s3 { out.push(t.id + ":" + t.ws + (if t.legacy { "*" } else { "" })) }
+  out.sort()
+  out.join(" ")
+}
+
+fn BoRig::says(self : BoRig, key : String) -> String {
+  match base_codec::json_get(self.json(), key) { Some(j) => base_codec::json_stringify(j); None => "" }
+}
+
+test "a target from before is the home workspace's, and stays its when another becomes the home one" {
+  let r = BoRig::new("{\"backup\":{\"s3\":[" + bo_target("r2", "first") + ",{\"id\":\"later\",\"kind\":\"another\"}]}}")
+  debug_assert(r.whose() == "r2:home*", r.whose())
+  debug_assert(r.settle(), "written down")
+  let owners = r.says("workspaceBackups")
+  debug_assert(owners == "{\"owners\":{\"r2\":\"home\",\"later\":\"home\"}}", owners)
+  debug_assert(!r.settle(now=200L), "written once")
+  debug_assert(r.whose(home="other") == "r2:home*" && !r.settle(home="other") && r.whose(home="other") == "r2:home*", "another home one takes nothing")
+}
+
+test "a workspace's own targets are kept where a station from before does not read them, and every save keeps the others'" {
+  let r = BoRig::new("{\"backup\":{\"s3\":[" + bo_target("r2", "first") + "]}}")
+  let _ = r.settle()
+  debug_assert(r.save([bo_target("theirs", "second")], "other").is_ok(), "save theirs")
+  debug_assert(!r.says("backup").contains("theirs") && r.whose() == "r2:home* theirs:other", r.whose())
+  // (what a station from before writes: `backup` alone, the rest left as it is)
+  let old : Array[(String, base_codec::Json)] = []
+  for kv in r.raw { old.push(if kv.0 == "backup" { ("backup", bo_json("{\"s3\":[" + bo_target("r2", "first") + "],\"uploadMbps\":3}")) } else { kv }) }
+  r.raw = old
+  debug_assert(r.whose() == "r2:home* theirs:other", r.whose())
+  debug_assert(r.save([bo_target("r2", "first", name="Renamed"), bo_target("mine", "third")], "home").is_ok(), "save the home one's")
+  debug_assert(r.whose() == "mine:home r2:home* theirs:other", r.whose())
+  debug_assert(r.save([], "other").is_ok() && r.whose() == "mine:home r2:home*", "theirs alone go")
+  match r.save([bo_target("r2", "second")], "other") {
+    Ok(_) => panic("another workspace's id was taken")
+    Err(e) => debug_assert(e.contains("duplicate"), e)
+  }
+  debug_assert(r.save([], "home").is_ok() && r.whose() == "" && r.says("workspaceBackups") == "", "nothing is left of either")
+}
+
+test "when a workspace's chats stopped going to another's target is written once, and not for one with its own" {
+  let r = BoRig::new("{\"backup\":{\"s3\":[" + bo_target("r2", "first") + "]}}")
+  let wrote = ["home", "other"]
+  debug_assert(r.settle(joined=["home", "other", "never"], wrote=wrote), "written")
+  debug_assert(s3_stopped_at(r.json(), "home").is_none() && s3_stopped_at(r.json(), "other") == Some(100L) && s3_stopped_at(r.json(), "never").is_none(), "the one that stopped")
+  debug_assert(!r.settle(now=900L, wrote=wrote) && s3_stopped_at(r.json(), "other") == Some(100L), "never again")
+  debug_assert(r.save([bo_target("theirs", "second")], "other").is_ok() && s3_stopped_at(r.json(), "other") == Some(100L), "a save keeps it, so it is not told again")
+  let fresh = BoRig::new("{\"backup\":{\"s3\":[" + bo_target("r2", "first") + "]},\"workspaceBackups\":{\"s3\":{\"other\":[" + bo_target("theirs", "second") + "]}}}")
+  let _ = fresh.settle(wrote=wrote)
+  debug_assert(s3_stopped_at(fresh.json(), "other").is_none(), "one with a target of its own")
+}
+
+test "the targets of a workspace this station left stay while its chats are here or something of others is in them, then go with their keys" {
+  let r = BoRig::new("{\"backup\":{\"s3\":[" + bo_target("r2", "first") + ",{\"id\":\"later\",\"kind\":\"another\"}]},\"workspaceBackups\":{\"s3\":{\"left\":[" +
+    bo_target("theirs", "second") + "]}}}")
+  let _ = r.settle(home="left", joined=["left", "other"])
+  let _ = r.settle(home="other", joined=["other"], holds="left")
+  debug_assert(r.whose(home="other") == "r2:left* theirs:left", r.whose(home="other"))
+  let _ = r.settle(home="other", joined=["other"], owed=true)
+  debug_assert(r.whose(home="other") == "r2:left*", "something of another workspace is there yet: " + r.whose(home="other"))
+  let _ = r.settle(home="other", joined=["other"])
+  debug_assert(r.says("backup") == "{\"s3\":[{\"id\":\"later\",\"kind\":\"another\"}]}", "one this build does not read is left alone: " + r.says("backup"))
+  debug_assert(!base_codec::json_stringify(r.json()).contains(bo_key), "their keys went")
+}
+
+test "a target is sent its saved key again only at the endpoint it was saved for" {
+  let t = match normalize_s3_target(bo_json(bo_target("r2", "first")), 0) { Ok(t) => t; Err(e) => panic(e) }
+  debug_assert(kept_signer(Some(t), "https://r2.example.com").is_some(), "the same endpoint")
+  debug_assert(kept_signer(Some(t), "https://elsewhere.example.com").is_none() && kept_signer(None, "https://r2.example.com").is_none(), "another one")
+}

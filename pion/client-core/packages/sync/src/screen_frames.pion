@@ -15,6 +15,7 @@ pub let SCREEN_AUDIO_CONFIG : Int = 5
 pub let SCREEN_AUDIO : Int = 6
 pub let SCREEN_CURSOR : Int = 7
 pub let SCREEN_CURSOR_IMAGE : Int = 8
+pub let SCREEN_PREVIEW : Int = 10
 pub let SCREEN_PRIVATE_CLIPBOARD : Int = 9
 pub let SCREEN_INPUT : Int = 16
 pub let SCREEN_ACK : Int = 17
@@ -69,6 +70,7 @@ pub enum StationFrame {
   Cursor(Option[(Double, Double, Option[String])])
   /// shape (`custom:<id>`), w, h, hx, hy, PNG.
   CursorImage(String, Int, Int, Int, Int, Bytes)
+  Preview(Int64, Bool, Int64, Bytes)
   Other(Int)
 }
 
@@ -341,6 +343,19 @@ pub fn ScreenFrames::next(self : ScreenFrames) -> Result[Option[StationFrame], S
     let at = fn(hi : Int) -> Double { round_js((b[hi].to_int() * 256 + b[hi + 1].to_int()).to_double() / 65535.0 * 10000.0) / 10000.0 }
     let shape = if length > 4 { Some(bytes_to_str(b.slice(4, length))) } else { None }
     return Ok(Some(StationFrame::Cursor(Some((at(0), at(2), shape)))))
+  }
+  if kind == SCREEN_PREVIEW {
+    if length < 13 || length > 9 + 24 * 1024 {
+      self.skip(length)
+      return Ok(Some(StationFrame::Other(kind)))
+    }
+    let b = self.take(length)
+    let request = be32(b, 0)
+    let id = be32(b, 5)
+    if request == 0L || id == 0L || b[4].to_int() > 1 || b[9].to_int() != 255 || b[10].to_int() != 216 {
+      return Ok(Some(StationFrame::Other(kind)))
+    }
+    return Ok(Some(StationFrame::Preview(request, b[4].to_int() == 1, id, b.slice(9, length))))
   }
   if kind == SCREEN_CURSOR_IMAGE {
     if length < 28 || length > 20 + SCREEN_CURSOR_PNG_MAX {

@@ -1,0 +1,153 @@
+import "codec"
+import "collections"
+import "settings"
+import "signals"
+
+///|
+fn parse_json_ok(s : String) -> codec::Json {
+  match codec::parse_json(s) {
+    Ok(v) => v
+    Err(_) => panic("invalid test json: " + s)
+  }
+}
+
+///|
+/// What is on its way from here before the core has it, each of chat `v`'s outbox's rows as if so.
+fn hotpath_still(v : ChatView) -> Array[LocalSent] {
+  collections::arr_map(v.outbox, fn(o) { LocalSent::{ row: o, before: collections::ordered_map_new(), newest: 1000.0 } })
+}
+
+///|
+test "F84 answered_at: whose cards what is on its way from here answers, of many messages, each once, none at work already or held back" {
+  let msgs : Array[Message] = []
+  let said = fn(j : String) { msgs.push(message_read(parse_json_ok(j))) }
+  let card = fn(seq : Int, ts : String, by : String, more : String) {
+    said("{\"seq\":\{seq},\"ts\":\"\{ts}\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"\{by}\",\"name\":\"A\"},\"text\":\"ask\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"ok\"}]}\{more}}")
+  }
+  for i in 0..<120 {
+    said("{\"seq\":\{i + 1},\"ts\":\"ts-\{i}\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a0\",\"name\":\"A0\"},\"text\":\"m\{i}\"}")
+  }
+  // (one ts of three: the last card of it, as the core reads it)
+  said("{\"seq\":200,\"ts\":\"dup\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a0\",\"name\":\"A0\"},\"text\":\"plain\"}")
+  card(201, "dup", "a1", "")
+  card(202, "dup", "a2", "")
+  // (one that asked again since, one at work, one held back)
+  card(203, "asked", "a5", "")
+  card(204, "again", "a5", "")
+  card(205, "busy", "a4", "")
+  card(206, "held", "a6", "")
+  // (the chat's last word a card answered)
+  card(207, "last", "a3", ",\"decision\":{\"resolved\":true,\"dismissed\":false}")
+  let quoting = fn(state : String, quoted : Array[String]) -> String {
+    let quotes = collections::arr_map(quoted, fn(ts) { "{\"role\":\"agent\",\"ts\":\"" + ts + "\"}" }).join(",")
+    "{\"id\":\"o\",\"text\":\"hi\",\"state\":\"" + state + "\",\"quotes\":[" + quotes + "]}"
+  }
+  let of = fn(outbox : Array[String], messages : Array[Message]) -> ChatView {
+    chat_view_from_head(chat_head_raw_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("title", codec::Json::String("t")),
+      ("agents", parse_json_ok("[{\"session\":{\"key\":\"a0\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a1\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a2\"},\"status\":\"failed\"},{\"session\":{\"key\":\"a3\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a4\"},\"status\":\"running\"},{\"session\":{\"key\":\"a5\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a6\"},\"status\":\"failed\",\"held\":true}]")),
+      ("outbox", parse_json_ok("[" + outbox.join(",") + "]")),
+    ])), Option::None), messages, Option::None)
+  }
+  let set_going = fn(outbox : Array[String], messages : Array[Message]) -> String {
+    let v = of(outbox, messages)
+    // (of what the core has, its outbox's, it says itself whom it sets at work)
+    if !(answered_at(v, []) == []) { panic("the core's own outbox read here") }
+    collections::arr_map(answered_at(v, hotpath_still(v)), fn(a) { a.key + " " + a.status }).join(", ")
+  }
+  for case in [
+    ([quoting("failed", ["again"]), quoting("sending", ["missing", "dup", "dup"])], "a2 queued, a3 queued"),
+    ([quoting("sending", ["asked", "busy", "held", "ts-3"])], "a3 queued"),
+    ([quoting("sending", ["again"]), quoting("sending", ["dup", "again"])], "a5 queued, a3 queued, a2 queued"),
+    ([quoting("failed", ["dup"])], ""),
+  ] {
+    let got = set_going(case.0, msgs)
+    if !(got == case.1) { panic("set going " + got + " for " + case.1) }
+  }
+  // (one held back whose card is the chat's last word is set going by nothing either)
+  card(208, "held-last", "a6", ",\"decision\":{\"resolved\":true,\"dismissed\":false}")
+  let held = set_going([quoting("sending", []), quoting("sending", ["held-last"])], msgs)
+  if !(held == "") { panic("held back, yet set going: " + held) }
+}
+
+///|
+test "F83/F84 ChatMessages ts index: first_seq_by_ts, last_key_by_ts, duplicates, deletion, zero message_read" {
+  let list : signals::KeyedList[String, codec::Json] = signals::keyed_list(same=fn(a, b) { a == b })
+  let keys : Array[String] = []
+  let vals : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for i in 0..<80 {
+    let k = "k\{i}"
+    keys.push(k)
+    vals.set(k, parse_json_ok("{\"seq\":\{i + 1},\"ts\":\"t\{i}\",\"text\":\"m\{i}\"}"))
+  }
+  keys.push("dup-1")
+  vals.set("dup-1", parse_json_ok("{\"seq\":100,\"ts\":\"dup\",\"text\":\"first\"}"))
+  keys.push("dup-2")
+  vals.set("dup-2", parse_json_ok("{\"seq\":101,\"ts\":\"dup\",\"text\":\"second\"}"))
+  list.reset(keys, vals)
+
+  let ms = chat_messages_of(list)
+  let before_reads = chat_messages_read.v
+  if !(ms.first_seq_by_ts("dup") == Some(100.0)) { panic("expected first dup seq 100") }
+  if !(ms.last_key_by_ts(ms.peek_keys(), "dup") == Some("dup-2")) { panic("expected last dup key dup-2") }
+  if !(ms.first_seq_by_ts("t42") == Some(43.0)) { panic("expected t42 -> 43") }
+  if !(ms.first_seq_by_ts("missing") is Option::None) { panic("expected None for missing ts") }
+  if !(chat_messages_read.v == before_reads) { panic("ts index lookup must not deserialize messages via message_read") }
+
+  // Drop dup-1 and dup-2 -> index rebuilds on new keys snapshot.
+  list.drop("dup-1")
+  if !(ms.first_seq_by_ts("dup") == Some(101.0)) { panic("expected dup -> 101 after dropping dup-1") }
+  list.drop("dup-2")
+  if !(ms.first_seq_by_ts("dup") is Option::None) { panic("expected None after dropping all dup") }
+  if !(ms.last_key_by_ts(ms.peek_keys(), "dup") is Option::None) { panic("expected None last_key after dropping all dup") }
+}
+
+///|
+test "F87 downloads index: drive/file/keeping first-match, key collision safety, signal reactivity, 2-slot cache and reset" {
+  downloads_reset()
+  let sig1 : signals::Signal[Option[codec::Json]] = signals::signal(Some(parse_json_ok(
+    "{\"downloads\":[{\"id\":\"d1\",\"state\":\"going\",\"title\":\"\",\"size\":0,\"loaded\":0,\"progress\":0,\"active\":true,\"statusText\":\"\",\"startedAt\":0,\"station\":\"ws/s:1\",\"root\":\"/r\",\"path\":\"a:b\",\"key\":\"k1\",\"name\":\"n1\"},{\"id\":\"d2\",\"state\":\"going\",\"title\":\"\",\"size\":0,\"loaded\":0,\"progress\":0,\"active\":true,\"statusText\":\"\",\"startedAt\":0,\"station\":\"ws/s:1\",\"root\":\"/r\",\"path\":\"a:b\",\"key\":\"k1\",\"name\":\"n1\"},{\"id\":\"d3\",\"state\":\"going\",\"title\":\"\",\"size\":0,\"loaded\":0,\"progress\":0,\"active\":true,\"statusText\":\"\",\"startedAt\":0,\"station\":\"ws/s\",\"root\":\"1:/r\",\"path\":\"a:b\",\"key\":\"k2\",\"name\":\"n2\"},{\"id\":\"d4\",\"state\":\"going\",\"title\":\"\",\"size\":0,\"loaded\":0,\"progress\":0,\"active\":true,\"statusText\":\"\",\"startedAt\":0,\"station\":\"ws/s1\",\"key\":\"chat1\",\"name\":\"doc.pdf\"}],\"keeping\":[{\"id\":\"kp1\",\"title\":\"\",\"size\":0,\"loaded\":0,\"progress\":0,\"active\":true,\"statusText\":\"\",\"startedAt\":0,\"station\":\"ws/s1\",\"key\":\"chat1\",\"name\":\"vid.mp4\",\"state\":\"going\"},{\"id\":\"kp2\",\"title\":\"\",\"size\":0,\"loaded\":0,\"progress\":0,\"active\":true,\"statusText\":\"\",\"startedAt\":0,\"station\":\"ws/s1\",\"key\":\"chat1\",\"name\":\"vid.mp4\",\"state\":\"queued\"}]}",
+  )))
+  let base = made_source()
+  let src1 = Source::{ ..base, topic_read: fn(name, _) {
+    if name == "downloads" {
+      Topic::{ value: sig1.get(), error: Option::None, version: 1 }
+    } else {
+      Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  } }
+
+  // First match wins for duplicate drive and chat entries.
+  guard download_of_drive(src1, "ws/s:1", "/r", "a:b") is Some(g1) && g1.id == "d1" else { panic("expected d1") }
+  // Colon-containing keys must not collide across field boundaries.
+  guard download_of_drive(src1, "ws/s", "1:/r", "a:b") is Some(g3) && g3.id == "d3" else { panic("expected d3") }
+  // Entry without `root` field must NOT match download_of_drive, but MUST match download_of.
+  if !(download_of_drive(src1, "ws/s1", "", "") is Option::None) { panic("entry without root must not match drive") }
+  guard download_of(src1, "ws/s1", "chat1", "doc.pdf") is Some(g4) && g4.id == "d4" else { panic("expected d4") }
+  // Keeping first match wins.
+  guard keeping_of(src1, "ws/s1", "chat1", "vid.mp4") is Some(kp) && kp.id == "kp1" else { panic("expected kp1") }
+
+  // Reactive dependency: updating sig1 must recompute a computed reading download_of_drive.
+  let c = signals::computed(fn(_) {
+    match download_of_drive(src1, "ws/s:1", "/r", "a:b") {
+      Some(d) => d.id
+      Option::None => ""
+    }
+  })
+  if !(c.get() == "d1") { panic("expected d1 initially") }
+  sig1.set(Some(parse_json_ok("{\"downloads\":[{\"id\":\"d9\",\"state\":\"going\",\"title\":\"\",\"size\":0,\"loaded\":0,\"progress\":0,\"active\":true,\"statusText\":\"\",\"startedAt\":0,\"station\":\"ws/s:1\",\"root\":\"/r\",\"path\":\"a:b\",\"name\":\"n1\"}],\"keeping\":[]}")))
+  if !(c.get() == "d9") { panic("expected d9 after signal update") }
+
+  // Second source alternating with first must keep 2-slot cache accurate.
+  let sig2 : signals::Signal[Option[codec::Json]] = signals::signal(Some(parse_json_ok("{\"downloads\":[{\"id\":\"other\",\"state\":\"going\",\"title\":\"\",\"size\":0,\"loaded\":0,\"progress\":0,\"active\":true,\"statusText\":\"\",\"startedAt\":0,\"station\":\"ws/s:1\",\"root\":\"/r\",\"path\":\"a:b\",\"name\":\"n1\"}],\"keeping\":[]}")))
+  let src2 = Source::{ ..base, topic_read: fn(name, _) {
+    if name == "downloads" {
+      Topic::{ value: sig2.get(), error: Option::None, version: 1 }
+    } else {
+      Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  } }
+  guard download_of_drive(src2, "ws/s:1", "/r", "a:b") is Some(go2) && go2.id == "other" else { panic("expected other from src2") }
+  guard download_of_drive(src1, "ws/s:1", "/r", "a:b") is Some(go1) && go1.id == "d9" else { panic("expected d9 from src1") }
+  downloads_reset()
+}

@@ -146,7 +146,13 @@ const preferredRoutes = new Map();
 
 function usualRequest(at, init, usualMs) {
   const { signal, cleanup } = timeoutSignal(usualMs, init.signal, true);
-  return fetch(at, { ...init, redirect: "error", signal }).catch((err) => { cleanup(); throw err; });
+  return fetch(at, { ...init, redirect: "error", signal }).then(
+    (response) => {
+      if ([204, 205, 304].includes(response.status)) cleanup();
+      return response;
+    },
+    (err) => { cleanup(); throw err; },
+  );
 }
 
 /**
@@ -226,6 +232,8 @@ const getTimeoutsMs = [20_000, 30_000, 45_000, 60_000];
 // instead of aborting healthy streams at 20 s and 30 s (#45632883823, #8703).
 const directGetTimeoutsMs = [60_000, 60_000, 90_000];
 const writeTimeoutsMs = [60_000, 60_000, 60_000];
+const defaultGetIdleMs = 8_000;
+const defaultRestoreDeadlineMs = 180_000;
 const r2UploadTimeoutsMs = [35_000, 35_000, 35_000];
 // Presigned R2 PUT URLs expire after 120 s (NATIVE_UPLOAD_TTL_SECONDS): stop retrying before expiry.
 const r2UploadDeadlineMs = 95_000;
@@ -281,44 +289,122 @@ export function resolveTargets(spec, host = `${process.platform}-${process.arch}
   return allowed.size ? allowed : null;
 }
 
+/** Read a Response body while enforcing a per-chunk idle timeout and caller abort signal. */
+async function readBodyWithIdle(response, idleMs, signal) {
+  if (!response.body?.getReader) {
+    const bodyTimeout = timeoutSignal(idleMs, signal, true);
+    try {
+      return await raceAbort(response.arrayBuffer(), bodyTimeout.signal);
+    } finally {
+      bodyTimeout.cleanup();
+    }
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let cancelled = false;
+  let stallError = null;
+  const cancelReader = (err) => {
+    if (cancelled) return;
+    cancelled = true;
+    reader.cancel(err).catch(() => {});
+  };
+  const onAbort = () => cancelReader(signal.reason);
+  if (signal?.aborted) {
+    cancelReader(signal.reason);
+    try { reader.releaseLock(); } catch {}
+    throw signal.reason;
+  }
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    while (true) {
+      signal?.throwIfAborted();
+      let timer;
+      let onReadAbort;
+      const stalled = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error("no bytes moved in " + idleMs + " ms");
+          stallError = err;
+          reject(err);
+          cancelReader(err);
+        }, idleMs);
+        timer.unref?.();
+        onReadAbort = () => {
+          clearTimeout(timer);
+          reject(signal.reason);
+        };
+        signal?.addEventListener("abort", onReadAbort, { once: true });
+      });
+      const read = reader.read();
+      read.catch(() => {});
+      let step;
+      try {
+        step = await Promise.race([read, stalled]);
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onReadAbort);
+      }
+      if (stallError) throw stallError;
+      signal?.throwIfAborted();
+      if (step.done) break;
+      if (step.value?.byteLength) chunks.push(step.value);
+    }
+    return Buffer.concat(chunks);
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    try { reader.releaseLock(); } catch {}
+  }
+}
+
 async function transfer(url, options, consume, policy = {}) {
   const direct = directDns(new URL(url));
   const method = options.method ?? "GET";
   const timeouts = policy.timeoutsMs ?? (method === "GET" ? (direct ? directGetTimeoutsMs : getTimeoutsMs) : writeTimeoutsMs);
   const maxAttempts = timeouts.length;
   const backoffMs = policy.backoffMs ?? ((attempt) => attempt * 1000);
+  const now = policy.now ?? Date.now;
+  const deadlineAt = policy.deadlineAt ?? Infinity;
   const callerSignal = options.signal;
   for (let attempt = 1; ; attempt++) {
     callerSignal?.throwIfAborted();
+    const remaining = deadlineAt - now();
+    if (remaining <= 0) throw new Error("Native restore deadline exceeded");
     try {
-      const timeoutMs = timeouts[Math.min(attempt - 1, timeouts.length - 1)];
-      const attemptTimeout = direct ? null : timeoutSignal(timeoutMs, callerSignal);
-      const signal = direct ? callerSignal : attemptTimeout.signal;
+      const attemptCap = timeouts[Math.min(attempt - 1, timeouts.length - 1)];
+      const timeoutMs = Number.isFinite(deadlineAt) ? Math.min(attemptCap, Math.max(1, remaining)) : attemptCap;
+      const attemptTimeout = timeoutSignal(timeoutMs, callerSignal);
+      const signal = attemptTimeout.signal;
+      const fetchOpts = direct
+        ? {
+            routeMs: timeoutMs,
+            usualMs: timeoutMs,
+            idleMs: Math.min(policy.idleMs ?? defaultGetIdleMs, timeoutMs),
+          }
+        : undefined;
       try {
-        // Directly, pass the escalating attempt deadline to fetchHandoff's routeMs so retries do not stay pinned at 15 s;
-        // otherwise GETs cut stalls fast via an explicit AbortController timer (and raceAbort in case fetch ignores abort).
+        // Cut stalls on both direct and usual routes via an explicit AbortController timer (and raceAbort in case
+        // fetch or a body read ignores abort), and pass escalating routeMs/usualMs/idleMs caps on direct routes.
         const fetcher = policy.fetcher ?? fetchHandoff;
         const attemptWork = (async () => {
           const response = await fetcher(
             url,
-            { ...options, redirect: "error", ...(signal ? { signal } : {}) },
-            direct ? { routeMs: timeoutMs } : undefined,
+            { ...options, redirect: "error", signal },
+            fetchOpts,
           );
-          if (response.ok) return await consume(response);
+          if (response.ok) return await consume(response, signal);
           const text = (await response.text().catch(() => "")).trim().slice(0, 200);
           throw Object.assign(new Error("HTTP " + response.status + (text ? ": " + text : "")), { status: response.status });
         })();
         return await raceAbort(attemptWork, signal);
       } finally {
-        attemptTimeout?.cleanup();
+        attemptTimeout.cleanup();
       }
     } catch (error) {
       const status = error?.status;
       if (direct && !callerSignal?.aborted && !(status && status < 500 && status !== 429)) {
         preferredRoutes.delete(direct + "\0" + new URL(url).origin);
       }
-      if (callerSignal?.aborted || attempt >= maxAttempts || (status && status < 500 && status !== 429)) throw error;
       const delay = backoffMs(attempt);
+      if (callerSignal?.aborted || attempt >= maxAttempts || now() + delay >= deadlineAt || (status && status < 500 && status !== 429)) throw error;
       log(method + " " + new URL(url).pathname + " attempt " + attempt + " failed (" + reason(error) + "); again in " + (delay / 1000) + " s");
       await new Promise((resolve, reject) => {
         const timer = setTimeout(() => { callerSignal?.removeEventListener("abort", stop); resolve(); }, delay);
@@ -544,14 +630,21 @@ export async function restore(dir, sha, options = {}) {
   const cacheDir = options.cacheDir !== undefined ? String(options.cacheDir) : defaultNativeCache();
   const rawConcurrency = options.concurrency ?? 4;
   const concurrency = Number.isFinite(rawConcurrency) ? Math.max(1, Math.floor(rawConcurrency)) : 4;
+  const now = options.now ?? Date.now;
+  const deadlineMs = options.deadlineMs ?? defaultRestoreDeadlineMs;
+  const deadlineAt = now() + deadlineMs;
+  const getIdleMs = options.idleMs ?? defaultGetIdleMs;
   const policy = {
     ...(options.getTimeoutsMs ? { timeoutsMs: options.getTimeoutsMs } : {}),
     ...(options.backoffMs ? { backoffMs: options.backoffMs } : {}),
     ...(options.fetcher ? { fetcher: options.fetcher } : {}),
+    idleMs: getIdleMs,
+    now,
+    deadlineAt,
   };
   const restored = new Set();
   const files = await readdir(dir).catch((error) => { if (error.code === "ENOENT") return []; throw error; });
-  for (const manifest of files.filter((f) => /^natives(?:-mac(?:-reader|-shell-station|-station-pion)?|-win-reader|-harness|-(?:linux-x64|linux-arm64|win32-x64|win32-arm64|android-arm64|wasm32)(?:-(?:shell|mesh|rescue|other|readers))?)?\.r2\.json$/.test(f))) {
+  for (const manifest of files.filter((f) => /^natives(?:-mac(?:-reader|-shell-station|-station-pion|-(?:shell|mesh|rescue)-(?:darwin-arm64|ios-arm64|ios-sim-arm64))?|-win-reader|-(?:linux-x64|linux-arm64|win32-x64|win32-arm64|android-arm64|wasm32)(?:-(?:shell|mesh|rescue|other|readers))?)?\.r2\.json$/.test(f))) {
     const entries = JSON.parse(await readFile(join(dir, manifest), "utf8"));
     for (const { name, sha256, chunks } of entries) {
       if (!asset.test(name) || !/^[a-f0-9]{64}$/.test(sha256) || !Array.isArray(chunks) || !chunks.length ||
@@ -578,6 +671,7 @@ export async function restore(dir, sha, options = {}) {
           }
         }
       }
+      if (now() >= deadlineAt) throw new Error("Native restore deadline exceeded");
       const results = new Array(chunks.length);
       let next = 0;
       let firstError = null;
@@ -586,9 +680,24 @@ export async function restore(dir, sha, options = {}) {
         while (firstError === null) {
           const index = next++;
           if (index >= chunks.length) break;
+          if (now() >= deadlineAt) {
+            const err = new Error("Native restore deadline exceeded");
+            if (firstError === null) {
+              firstError = err;
+              abort.abort(err);
+            }
+            break;
+          }
           const { endpoint: host, receipt: key } = receiptLocation(chunks[index]);
           try {
-            results[index] = Buffer.from(await transfer(host + "/" + key, { signal: abort.signal }, (r) => r.arrayBuffer(), policy));
+            results[index] = Buffer.from(
+              await transfer(
+                host + "/" + key,
+                { signal: abort.signal },
+                (r, signal) => readBodyWithIdle(r, Math.min(getIdleMs, Math.max(1, deadlineAt - now())), signal),
+                policy,
+              ),
+            );
           } catch (error) {
             if (firstError === null) {
               firstError = error;

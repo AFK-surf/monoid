@@ -1,7 +1,7 @@
 ///|
 test "the code face the app carries: JetBrains Mono's file whole (a TrueType font, its size)" {
   let b = code_face()
-  // the file as the Android app has it: 300144 bytes, a TrueType font's first four
-  if !(b.length() == 300144) { panic("assert_eq failed at faces_wbtest.mbt:5") }
+  // the file as the Android app has it: 304208 bytes, a TrueType font's first four
+  if !(b.length() == 304208) { panic("assert_eq failed at faces_wbtest.mbt:5") }
   if !((b[0], b[1], b[2], b[3]) == (0.to_byte(), 1.to_byte(), 0.to_byte(), 0.to_byte())) { panic("assert_eq failed at faces_wbtest.mbt:6") }
 }

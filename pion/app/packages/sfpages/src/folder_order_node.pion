@@ -1,0 +1,201 @@
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+///|
+fn folder_top_keys(days : Array[sfbase::ChatDay]) -> Array[String] {
+  collections::arr_filter_map(days, fn(d) {
+    if (d.group_kind == "folder" && d.group_folder.unwrap_or("") != "") || (d.group_kind == "pin" && !d.items.is_empty()) { Some(d.key) } else { None }
+  })
+}
+
+///|
+fn folder_top_offered(src : sfbase::Source, ws : String, key : String) -> Bool {
+  guard !sf::pointer_rests() && folders_writable(src, ws) else { return false }
+  let (view, _) = sfbase::chats_of_query(src, ws, sfbase::pane_list_query(src, ws, sfbase::filter_of(src, ws)))
+  guard view is Some(v) && v.grouped else { return false }
+  let keys = folder_top_keys(v.days)
+  keys.length() > 1 && keys.contains(key)
+}
+
+///|
+fn folder_order_sheet(src : sfbase::Source, item : sfbase::ChatItem, begin : () -> (String) -> Unit) -> Unit {
+  let ws = settings::workspace_of(item.station)
+  let folder = item.pin_folder.unwrap_or("")
+  folder_sort(src, ws, folder, if folder == "" { sfbase::arc_pin_key(item) } else { sfbase::row_name(item) }, begin)
+}
+
+///|
+/// An empty folder denotes the sidebar's top. The sheet follows the same grouped query in either case.
+fn folder_sort(src : sfbase::Source, ws : String, folder : String, initial : String, begin : () -> (String) -> Unit) -> Unit {
+  guard folders_writable(src, ws) else { return }
+  let top = folder == ""
+  let reveal = begin()
+  let query = fn() { sfbase::pane_list_query(src, ws, sfbase::filter_of(src, ws)) }
+  let read = fn() { sfbase::chats_of_query(src, ws, query()).0 }
+  let days = fn() { match read() { Some(v) if v.grouped => v.days, _ => [] } }
+  let heading = fn(id : String) { collections::arr_iter(days()).find_first(fn(d) { d.key == id }) }
+  let group = signals::computed(fn(_) {
+    if top { None } else { heading("folder:" + folder) }
+  }, loc="src/sfpages/folder_order_node.pion@stillfail")
+  let rows = fn() { match group.get() { Some(day) => day.items, None => [] } }
+  let order = signals::computed(fn(_) { if top { folder_top_keys(days()) } else { collections::arr_map(rows(), sfbase::row_name) } }, loc="src/sfpages/folder_order_node.pion@stillfail")
+  let keys = fn() { order.get() }
+  let count = fn() { match group.get() { Some(day) => day.chat_count, None => keys().length() } }
+  let name = fn(id : String) {
+    if top {
+      match heading(id) {
+        Some(d) if d.group_kind == "folder" => d.label
+        Some(d) if !d.items.is_empty() => d.items[0].title
+        _ => ""
+      }
+    } else {
+      match collections::arr_search(keys(), id) { Some(i) => rows()[i].title, None => "" }
+    }
+  }
+  let line_key = fn(id : String) {
+    if !top { return "r/" + id }
+    match heading(id) {
+      Some(d) if d.group_kind == "folder" => "h/" + id
+      Some(d) if !d.items.is_empty() => "r/" + sfbase::row_name(d.items[0])
+      _ => ""
+    }
+  }
+  let retry = signals::ref_new(false)
+  let expand = fn() {
+    if group.get() is Some(day) {
+      sfbase::chats_expand_group_query(src, ws, query(), day.key, day.items.length(), sfbase::chats_held(read()), day.chat_count - day.items.length(), retry=retry.v)
+      retry.v = false
+    }
+  }
+  let selected = signals::signal(initial)
+  let index = fn() { collections::arr_search(keys(), selected.get()).unwrap_or(-1) }
+  let lifted = signals::signal("")
+  let aimed = signals::signal(0)
+  let position = fn() { if lifted.get() != "" { aimed.get() } else { index() } }
+  let landing = signals::ref_new(-1)
+  let queued = signals::signal("")
+  let waiting = fn() { queued.get() != "" }
+  let save = fn(id : String, to : Int, done : (Bool) -> Unit) {
+    guard folders_writable(src, ws) && collections::arr_search(keys(), id) is Some(at) else { return done(false) }
+    if top {
+      guard to != at && collections::arr_get(keys(), to) is Some(anchor) else { return done(false) }
+      sfbase::folder_reorder(src, ws, id, before?=if to < at { Some(anchor) } else { None }, after?=if to > at { Some(anchor) } else { None }, on_done=fn(res) { done(res is Ok(_)) })
+    } else {
+      folder_move_to(src, rows(), at, to, done)
+    }
+  }
+  let place : view::ListPlace[String] = view::ListPlace::new()
+  place.centre(selected.untracked())
+  let owner = signals::ref_new(0)
+  let dismiss = fn() {
+    queued.set("")
+    sf::close_presented_of(owner.v)
+  }
+  sf::panel_nodes(if top { sf::t("web-main.folders.view_top") } else { folder_shown(src, ws, folder) }, from=.Unanchored, tall=0.72, ruled=true, even_foot=true, focus=false, gone=fn() {
+    queued.set("")
+    reveal(if signals::untracked(index) >= 0 { line_key(selected.untracked()) } else { "" })
+    order.dispose()
+    group.dispose()
+  }, fn(body, _) {
+    body.box(fn(room) {
+      room.grow(.Is(1.0), loc="src/sfpages/folder_order_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/folder_order_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
+      let scroll = view::Scroll::new()
+      let pitch = folder_order_pitch
+      let drag = ListReorder::new(room, room, scroll, keys, pitch=pitch, side=pitch, edge_speed=pitch / 160.0, lifted_by=lifted, aimed=aimed, save=fn(id, to, done) { landing.v = to; save(id, to, done) })
+      let covered = sf::presenting_over_of(room)
+      room.reacts(fn() {
+        let at = index()
+        if at < 0 { return if covered() { -1 } else { -2 } }
+        if !waiting() { return 0 }
+        if selected.get() != queued.get() || at + 1 >= count() || sfbase::chats_of_query(src, ws, query()).1 is Some(_) { return -1 }
+        if at + 1 < keys().length() { at + 1 } else { 0 }
+      }, fn(to) {
+        if to == 0 { return }
+        let id = queued.untracked()
+        queued.set("")
+        if to == -2 { dismiss() }
+        else if to < 0 { retry.v = true }
+        else { save(id, to, fn(_) { }) }
+      })
+      let may = fn() { !waiting() && folders_writable(src, ws) }
+      room.reacts(fn() { lifted.get() }, fn(id) { if id != "" { selected.set(id) } })
+      room.scrolls_window(scroll, keys, est=pitch, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place=place, holds=fn(_) { false }, reorders=fn(_) { false }, keep_alive=fn() { [selected.get()] }, near_foot=(2.0, fn() { count() > keys().length() }, expand), fn(slot, id) {
+        slot.box(fn(line) {
+          let chosen = fn() { selected.get() == id }
+          let title = fn() { name(id) }
+          sf::style_node(line, fn() { folder_order_line }, loc="src/sfpages/folder_order_node.pion@stillfail")
+          line.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/folder_order_node.pion@stillfail").ground(.By(fn() {
+            let base = if drag.solid(id) { sf::panel_ground() } else { 0L }
+            if chosen() { sf::over(base, sf::theme().p.selected) } else { base }
+          }), loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
+          let button = sf::action_box_node(line, title, fn(_) { selected.set(id) }, selected=chosen, fn(b) {
+            sf::style_node(b, fn() { folder_order_name }, loc="src/sfpages/folder_order_node.pion@stillfail")
+            b.grow(.Is(1.0), loc="src/sfpages/folder_order_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
+            if top {
+              b.gap(.Is(10.0), loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
+              sf::icon_node(b, if id.starts_with("folder:") { "folder" } else { "pin" }, 16.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
+            }
+            sf::words_node(b, title, fn() { ui::text_style(size=.Ui, color=if chosen() { .AccentText } else { .Fg }, wrap=false, w=.Cut) }, loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/folder_order_node.pion@stillfail")
+          let grip = line.box(fn(g) {
+            sf::style_node(g, fn() { folder_order_grip }, loc="src/sfpages/folder_order_node.pion@stillfail")
+            for _ in 0..<3 {
+              g.box(fn(bar) {
+                bar.width(.Is(Some(16.0)), loc="src/sfpages/folder_order_node.pion@stillfail").height(.Is(Some(1.5)), loc="src/sfpages/folder_order_node.pion@stillfail").radius(.Is(0.75), loc="src/sfpages/folder_order_node.pion@stillfail").ground(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
+              }, loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
+            }
+          }, loc="src/sfpages/folder_order_node.pion@stillfail")
+          drag.row(id, line, button, grip, may, at_once=fn() { true })
+        }, loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
+      }) |> ignore
+      drag.follow_order()
+      room.reacts(index, at_start=false, fn(i) {
+        if i < 0 || lifted.untracked() != "" { return }
+        let key = selected.untracked()
+        let drop = landing.v == i
+        landing.v = -1
+        if place.sight_live() is Some(s) {
+          let top = i.to_double() * pitch - s.from_top
+          if drop && top >= 0.0 && top + pitch <= s.shows { return }
+          if top < pitch { place.bring(key, offset=-pitch, glide=true) }
+          else if top + pitch * 2.0 > s.shows { place.bring(key, offset=pitch * 2.0 - s.shows, glide=true) }
+        }
+      })
+    }, loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
+  }, foot=fn(f, _) {
+    let cancel = signals::ref_new(fn() { })
+    f.reacts(fn() { queued.get() }, fn(id) {
+      (cancel.v)()
+      if id != "" {
+        // A group window can be acknowledged without a new snapshot. Never apply a late step.
+        cancel.v = f.at_moment(f.cause_at() + 5000.0, fn() {
+          if queued.untracked() == id {
+            retry.v = true
+            queued.set("")
+            sfbase::toast_later(sf::t("web-main.projects.save_failed"))
+          }
+        }, loc="src/sfpages/folder_order_node.pion@stillfail")
+      }
+    })
+    let (pad,icons) = sf::foot_button_fit(f,[(sf::t("web-main.folders.move_up"),"arrow-up"),(sf::t("web-main.folders.move_down"),"arrow-down"),(sf::t("web-pages.profiles.priority.done"),"")])
+    let step = fn(by : Int) {
+      let disabled = fn() { waiting() || lifted.get() != "" || index() < 0 || index() + by < 0 || index() + by >= count() || !folders_writable(src, ws) }
+      sf::button_node(f, fn() { sf::t(if by < 0 { "web-main.folders.move_up" } else { "web-main.folders.move_down" }) }, fn() {
+        let to = index() + by
+        if to >= keys().length() { queued.set(selected.untracked()); expand() } else { save(selected.untracked(), to, fn(_) { }) }
+      }, busy=fn() { by > 0 && waiting() }, disabled=disabled, pad_x=pad, icon=if !icons { "" } else if by < 0 { "arrow-up" } else { "arrow-down" }, loc="src/sfpages/folder_order_node.pion@stillfail").min_width(.Is(Some(44.0)),loc="src/sfpages/folder_order_node.pion@stillfail").height(.Is(Some(44.0)), loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
+    }
+    step(-1)
+    step(1)
+    sf::foot_spacer_node(f, loc="src/sfpages/folder_order_node.pion@stillfail")
+    sf::button_node(f, fn() { sf::t("web-pages.profiles.priority.done") }, dismiss, pad_x=pad, tone=.Primary, loc="src/sfpages/folder_order_node.pion@stillfail").min_width(.Is(Some(44.0)),loc="src/sfpages/folder_order_node.pion@stillfail").height(.Is(Some(44.0)), loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
+  }, head_end=fn(h) {
+    sf::words_node(h, fn() { if index() < 0 { "" } else { (position() + 1).to_string() + " / " + count().to_string() } }, fn() { sf::theme().rows.note }, loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
+  })
+  owner.v = sf::last_presented()
+}

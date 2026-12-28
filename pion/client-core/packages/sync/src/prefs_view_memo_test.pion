@@ -1,0 +1,195 @@
+// The `prefs` view's memo as the core holds it, on real SQLite (`sqlite_shell`): a change of a field no dear part is
+// made of (`openChat` as `client.focus` writes it, `sidebars` as `prefs.set` does) asks the font storage nothing and makes neither
+// `faces`, `keymap` nor `railView` again; what the storage keeps moving makes `faces` again; every value said as one
+// made whole; the marks and the inbox read prefs held over SQLite as they read SQLite's.
+
+import "base_codec"
+import "i18n"
+import "present"
+import "sql"
+import "store"
+import "views"
+
+fn pvs_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("prefs_view_memo_test: " + msg)
+  }
+}
+
+/// `prefs_view` made whole, with no memo.
+fn pvs_whole(core : ClientCore) -> String {
+  let beta = cloud_channel_is_beta()
+  let product = i18n_product(core)
+  match views::project_prefs(
+    core.db,
+    default_workspace=core.workspace,
+    device_app=core.device_app,
+    device_locale=core.device_locale,
+    device_phone=core.device_phone,
+    font_origin_of=core.cloud_origin,
+    font_path=fn(sha256 : String) -> Option[String] {
+      match core.device_pages.fonts.storage {
+        Some(storage) => (storage.path)(present::font_file_key(sha256))
+        None => None
+      }
+    },
+    test_channel=beta,
+    product_name=brand_name(product, beta, core.asks.own_app),
+    product=product.name,
+    now_ms=core.rt.now(),
+    own_built_at=core.own_built_at,
+    traced=core.client_reports.enabled,
+    stored_override=core.prefs_override,
+    experimental_override=core.effective_experimental_json(),
+    classic_override=core.classic_sync.override_doc,
+    classic_by_account=core.classic_by_account_json(),
+    newcomer=core.is_newcomer(),
+  ) {
+    sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+    sql::SqlResult::Err(e) => panic("prefs_view_memo_test: whole: " + e.to_string())
+  }
+}
+
+fn i18n_product(core : ClientCore) -> i18n::Product {
+  i18n::product_of(core.cloud_origin)
+}
+
+fn pvs_view(core : ClientCore) -> base_codec::Json {
+  match core.prefs_view() {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic("prefs_view_memo_test: view: " + e.to_string())
+  }
+}
+
+fn pvs_get(j : base_codec::Json, k : String) -> base_codec::Json {
+  match base_codec::json_get(j, k) {
+    Some(x) => x
+    None => panic("prefs_view_memo_test: no " + k)
+  }
+}
+
+/// A rig whose font storage keeps `files` (by key), counting each path asked of it.
+fn pvs_rig(name : String, files : Map[String, Bool], asked : Array[Int]) -> FstRig {
+  let r = psr_rig(name)
+  r.core.set_font_storage(FontStorage::{
+    fetch_parts_k: fn(_u : String, _l : Option[Int64], _p : (Int64) -> Unit, k : (Result[AskReply, String]) -> Unit) -> Unit { k(Err("none")) },
+    path: fn(key : String) -> Option[String] {
+      asked[0] = asked[0] + 1
+      if files.contains(key) { Some("/kept/" + key) } else { None }
+    },
+    read_verified_k: fn(_key : String, _sha : String, k : (Result[FontRead, String]) -> Unit) -> Unit { k(Ok(FontRead::Missing)) },
+  })
+  pvs_must(psr_set(r.core, 3, "{\"fonts\":{\"ui\":\"inter\",\"uiCjk\":\"lxgw-wenkai\"},\"rail\":[\"chats\",\"files\"]}").contains("\"ok\""), "fonts set")
+  fst_ok(r.core.db.flush_soon(), "settle")
+  r
+}
+
+/// The prefs as they stand with `openChat` moved to chat `k<i>`, as `client.focus` writes it.
+fn pvs_open_chat(core : ClientCore, i : Int) -> base_codec::Json {
+  let cur = match store::get_device_prefs(core.db) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic("prefs_view_memo_test: prefs: " + e.to_string())
+  }
+  let place = base_codec::json_obj([("station", base_codec::json_str(OPS_WS + "/st1")), ("key", base_codec::json_str("k" + i.to_string()))])
+  j_set_field(cur, "openChat", base_codec::json_obj([(OPS_WS, place)]))
+}
+
+test "prefs: a place moved asks the font storage nothing and makes no dear part again; the storage moving makes faces again" {
+  let files : Map[String, Bool] = Map::new()
+  for e in store::font_faces() {
+    for f in e.files { files.set(present::font_file_key(f.sha256), true) }
+  }
+  let asked = [0]
+  let r = pvs_rig("pvs-focus", files, asked)
+  let core = r.core
+  let memo = core.device_pages.prefs_memo
+  let v0 = pvs_view(core)
+  pvs_must(base_codec::json_stringify(v0) == pvs_whole(core), "first view as made whole")
+  let s0 = core.prefs_shaped(v0)
+  let made = [memo.faces.made, memo.keymap.made, memo.rail.made, memo.features.made]
+  // (asked again as it stands: the very view and its shape)
+  asked[0] = 0
+  let again = pvs_view(core)
+  pvs_must(physical_equal(again, v0) && asked[0] == 0, "the same view again")
+  pvs_must(physical_equal(core.prefs_shaped(again), s0), "the same shape again")
+  // (the chat in place moved, as `client.focus` writes it)
+  for i in 0..<5 {
+    if i % 2 == 0 {
+      pvs_must(psr_set(core, 10 + i, "{\"sidebars\":{\"" + OPS_WS + "\":\"" + (240 + i).to_string() + ",closed\"}}").contains("\"ok\""), "sidebars set")
+    } else {
+      fst_ok(store::put_device_prefs_doc(core.db, pvs_open_chat(core, i)), "openChat written")
+    }
+    asked[0] = 0
+    let v = pvs_view(core)
+    pvs_must(asked[0] == 0, "a place moved asks the storage " + asked[0].to_string() + " paths")
+    pvs_must(memo.faces.made == made[0] && memo.keymap.made == made[1] && memo.rail.made == made[2] && memo.features.made == made[3], "a place moved makes a dear part again")
+    pvs_must(base_codec::json_stringify(v) == pvs_whole(core), "a place moved: as made whole")
+    let s = core.prefs_shaped(v)
+    pvs_must(base_codec::json_stringify(s) == base_codec::json_stringify(present::as_shaped("PrefsView", v, tolerant=true)), "shaped as as_shaped")
+    for k in ["faces", "keymap", "railView", "experimentalItems"] {
+      pvs_must(physical_equal(pvs_get(s, k), pvs_get(s0, k)), k + " is shaped again though it did not move")
+    }
+  }
+  // (a file the storage kept let go of: `faces` made again only once the core is told, then as made whole)
+  let cjk = match store::font_entry("lxgw-wenkai") { Some(e) => e; None => panic("WenKai missing") }
+  files.remove(present::font_file_key(cjk.files[0].sha256))
+  core.fonts_changed()
+  asked[0] = 0
+  let v = pvs_view(core)
+  pvs_must(asked[0] > 0 && memo.faces.made == made[0] + 1, "the storage moved makes faces again")
+  pvs_must(memo.keymap.made == made[1] && memo.rail.made == made[2], "the storage moved makes only faces again")
+  pvs_must(base_codec::json_stringify(v) == pvs_whole(core), "the storage moved: as made whole")
+  pvs_must(!base_codec::json_stringify(pvs_get(v, "faces")).contains(cjk.files[0].sha256 + "\":\"/kept"), "a file let go of has no path")
+  // (each way the storage moves tells the view: a file kept again, the storage set again)
+  files.set(present::font_file_key(cjk.files[0].sha256), true)
+  let _ = core.fonts_bump(cjk.files[0].sha256)
+  pvs_must(base_codec::json_stringify(pvs_view(core)) == pvs_whole(core), "a file written: as made whole")
+  pvs_must(memo.faces.made == made[0] + 2, "a file written makes faces again")
+  core.set_font_storage(match core.device_pages.fonts.storage { Some(s) => s; None => panic("storage") })
+  let _ = pvs_view(core)
+  pvs_must(memo.faces.made == made[0] + 3, "the storage set again makes faces again")
+  // (the language moved: every part of it made again, as made whole)
+  pvs_must(psr_set(core, 30, "{\"language\":\"ja\"}").contains("\"ok\""), "language set")
+  let lv = pvs_view(core)
+  pvs_must(base_codec::json_stringify(lv) == pvs_whole(core), "language: as made whole")
+  pvs_must(memo.keymap.made == made[1] + 1 && memo.rail.made == made[2] + 1, "language makes keymap and railView again")
+}
+
+test "marks and the inbox read prefs held over SQLite as they read SQLite's, never the whole view" {
+  let docs = [
+    "{\"badge\":false,\"experimental\":{\"inbox\":true},\"failsGone\":{\"" + OPS_WS + "\":[\"" + OPS_WS + "/st1/k7\"]}}",
+    "{\"badge\":\"attention\",\"badgeKinds\":{\"failed\":false},\"openChat\":{\"" + OPS_WS + "\":{\"station\":\"" + OPS_WS + "/st1\",\"key\":\"k8\"}}}",
+    "{\"experimental\":{\"inbox\":false,\"board\":true},\"fonts\":{\"ui\":\"inter\"}}",
+    "{}",
+  ]
+  for spec in docs {
+    let r = fst_rig("pvs-marks")
+    let core = r.core
+    let doc = match base_codec::json_parse(spec) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+    fst_ok(store::put_device_prefs_doc(core.db, doc), "prefs written")
+    let kept = match core.own_workspace_marks() {
+      Ok(j) => base_codec::json_stringify(j)
+      Err(e) => panic("prefs_view_memo_test: marks: " + e)
+    }
+    let kept_sum = match core.own_workspace_marks(summary=true) {
+      Ok(j) => base_codec::json_stringify(j)
+      Err(e) => panic("prefs_view_memo_test: summary: " + e)
+    }
+    let kept_inbox = core.inbox_feature_enabled()
+    core.set_prefs_override(Some(doc))
+    let held = match core.own_workspace_marks() {
+      Ok(j) => base_codec::json_stringify(j)
+      Err(e) => panic("prefs_view_memo_test: marks held: " + e)
+    }
+    let held_sum = match core.own_workspace_marks(summary=true) {
+      Ok(j) => base_codec::json_stringify(j)
+      Err(e) => panic("prefs_view_memo_test: summary held: " + e)
+    }
+    pvs_must(held == kept, spec + ": marks of prefs held\n" + held + "\n" + kept)
+    pvs_must(held_sum == kept_sum, spec + ": summary of prefs held")
+    pvs_must(core.inbox_feature_enabled() == kept_inbox, spec + ": the inbox of prefs held")
+  }
+}

@@ -21,7 +21,7 @@ fn w7_ds_err(msg : String) -> effect::EffectError {
 }
 
 fn w7_ds_git(client : builders_core::ShellClient, cwd : String, args : Array[String], allow_fail : Bool = false) -> Unit {
-  let jargs : Array[base_codec::Json] = [base_codec::json_str("-C"), base_codec::json_str(cwd)]
+  let jargs : Array[base_codec::Json] = [base_codec::json_str("-c"), base_codec::json_str("core.fsync=none"), base_codec::json_str("-C"), base_codec::json_str(cwd)]
   for a in args { jargs.push(base_codec::json_str(a)) }
   let res = client.shell_call_wait(
     "proc.run",
@@ -131,7 +131,8 @@ fn w7_ds_has_skip(skipped : Array[(String, String)], path : String, why : String
   false
 }
 
-test "w7-dirsync: real git repo listing (clean/modified/untracked/ignored/exec/symlinks/nested/submodule/prefix/conflict)" {
+test "w7-dirsync: real git repo listing (clean/modified/untracked/ignored/exec/symlinks/nested/submodule/prefix/conflict)" (w : World) {
+  host_shim::set_world(w)
   let root = station_sys::tmpdir() + "/sf-w7-dirsync-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root), "mkdir root")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")
@@ -142,16 +143,16 @@ test "w7-dirsync: real git repo listing (clean/modified/untracked/ignored/exec/s
   // 1. Build real git repo matching mb-dirsync.test.ts:100-153.
   let repo = root + "/repo"
   debug_assert(station_sys::mkdir_p(repo + "/src/deep"), "mkdir src/deep")
-  debug_assert(station_sys::write_file_atomic(repo + "/.gitignore", "node_modules/\ndist/\n*.log\n".to_bytes()), "write .gitignore")
-  debug_assert(station_sys::write_file_atomic(repo + "/.gitattributes", "*.bat text eol=crlf\n".to_bytes()), "write .gitattributes")
-  debug_assert(station_sys::write_file_atomic(repo + "/src/a.txt", "alpha\n".to_bytes()), "write a.txt")
-  debug_assert(station_sys::write_file_atomic(repo + "/src/deep/b.txt", "beta\n".to_bytes()), "write b.txt")
-  debug_assert(station_sys::write_file_atomic(repo + "/w.bat", "@echo off\r\necho hi\r\n".to_bytes()), "write w.bat")
-  debug_assert(station_sys::write_file_atomic(repo + "/run.sh", "#!/bin/sh\necho run\n".to_bytes()), "write run.sh")
+  debug_assert(station_sys::write_file_mode(repo + "/.gitignore", "node_modules/\ndist/\n*.log\n".to_bytes(), 420, false), "write .gitignore")
+  debug_assert(station_sys::write_file_mode(repo + "/.gitattributes", "*.bat text eol=crlf\n".to_bytes(), 420, false), "write .gitattributes")
+  debug_assert(station_sys::write_file_mode(repo + "/src/a.txt", "alpha\n".to_bytes(), 420, false), "write a.txt")
+  debug_assert(station_sys::write_file_mode(repo + "/src/deep/b.txt", "beta\n".to_bytes(), 420, false), "write b.txt")
+  debug_assert(station_sys::write_file_mode(repo + "/w.bat", "@echo off\r\necho hi\r\n".to_bytes(), 420, false), "write w.bat")
+  debug_assert(station_sys::write_file_mode(repo + "/run.sh", "#!/bin/sh\necho run\n".to_bytes(), 420, false), "write run.sh")
   let _ = client.shell_call_wait("proc.run", base_codec::json_obj([("command", base_codec::json_str("chmod")), ("args", base_codec::json_arr([base_codec::json_str("755"), base_codec::json_str(repo + "/run.sh")])), ("timeoutMs", base_codec::json_num(10000.0))]), None)
-  debug_assert(station_sys::write_file_atomic(repo + "/empty", Bytes::new(0)), "write empty")
+  debug_assert(station_sys::write_file_mode(repo + "/empty", Bytes::new(0), 420, false), "write empty")
   for nm in ["B", "a", "é", "😀"] {
-    debug_assert(station_sys::write_file_atomic(repo + "/" + nm, (nm + "\n").to_bytes()), "write " + nm)
+    debug_assert(station_sys::write_file_mode(repo + "/" + nm, (nm + "\n").to_bytes(), 420, false), "write " + nm)
   }
   debug_assert(station_sys::symlink("src/a.txt", repo + "/inside", is_dir=false), "symlink inside")
   debug_assert(station_sys::symlink("/etc/hosts", repo + "/outside", is_dir=false), "symlink outside")
@@ -163,14 +164,14 @@ test "w7-dirsync: real git repo listing (clean/modified/untracked/ignored/exec/s
   w7_ds_git(client, repo, ["commit", "-q", "-m", "first"])
 
   // Dirty modifications, untracked, ignored, nested repo.
-  debug_assert(station_sys::write_file_atomic(repo + "/src/a.txt", "alpha changed\n".to_bytes()), "modify a.txt")
-  debug_assert(station_sys::write_file_atomic(repo + "/notes.txt", "untracked\n".to_bytes()), "write notes.txt")
-  debug_assert(station_sys::write_file_atomic(repo + "/run.log", "ignored\n".to_bytes()), "write run.log")
+  debug_assert(station_sys::write_file_mode(repo + "/src/a.txt", "alpha changed\n".to_bytes(), 420, false), "modify a.txt")
+  debug_assert(station_sys::write_file_mode(repo + "/notes.txt", "untracked\n".to_bytes(), 420, false), "write notes.txt")
+  debug_assert(station_sys::write_file_mode(repo + "/run.log", "ignored\n".to_bytes(), 420, false), "write run.log")
   debug_assert(station_sys::mkdir_p(repo + "/node_modules/dep"), "mkdir node_modules")
-  debug_assert(station_sys::write_file_atomic(repo + "/node_modules/dep/index.js", "ignored\n".to_bytes()), "write dep")
+  debug_assert(station_sys::write_file_mode(repo + "/node_modules/dep/index.js", "ignored\n".to_bytes(), 420, false), "write dep")
   debug_assert(station_sys::mkdir_p(repo + "/nested"), "mkdir nested")
   w7_ds_git(client, repo + "/nested", ["init", "-q"])
-  debug_assert(station_sys::write_file_atomic(repo + "/nested/x", "x\n".to_bytes()), "write nested/x")
+  debug_assert(station_sys::write_file_mode(repo + "/nested/x", "x\n".to_bytes(), 420, false), "write nested/x")
 
   let listed = w7_ds_list(port, host, repo)
   debug_assert(listed.git, "repo listed as git")
@@ -202,7 +203,7 @@ test "w7-dirsync: real git repo listing (clean/modified/untracked/ignored/exec/s
   let _ = station_sys::unlink(repo + "/empty")
   let _ = station_sys::unlink(repo + "/B")
   debug_assert(station_sys::mkdir_p(repo + "/B"), "mkdir B")
-  debug_assert(station_sys::write_file_atomic(repo + "/B/in", "in\n".to_bytes()), "write B/in")
+  debug_assert(station_sys::write_file_mode(repo + "/B/in", "in\n".to_bytes(), 420, false), "write B/in")
   let listed2 = w7_ds_list(port, host, repo)
   debug_assert(w7_ds_find(listed2.files, "empty").is_none(), "deleted empty excluded")
   debug_assert(w7_ds_find(listed2.files, "B").is_none(), "dir-replaced B excluded")
@@ -212,7 +213,7 @@ test "w7-dirsync: real git repo listing (clean/modified/untracked/ignored/exec/s
   let src_listed = w7_ds_list(port, host, repo + "/src")
   debug_assert(src_listed.git && src_listed.prefix == "src/", "src subfolder prefix: " + src_listed.prefix)
   debug_assert(station_sys::mkdir_p(repo + "/dist/x"), "mkdir dist/x")
-  debug_assert(station_sys::write_file_atomic(repo + "/dist/x/out.js", "built\n".to_bytes()), "write dist/x/out.js")
+  debug_assert(station_sys::write_file_mode(repo + "/dist/x/out.js", "built\n".to_bytes(), 420, false), "write dist/x/out.js")
   let dist_listed = w7_ds_list(port, host, repo + "/dist")
   debug_assert(!dist_listed.git, "ignored dist falls back to non-git walk")
   debug_assert(w7_ds_find(dist_listed.files, "x/out.js").is_some(), "dist/x/out.js listed")
@@ -221,14 +222,14 @@ test "w7-dirsync: real git repo listing (clean/modified/untracked/ignored/exec/s
   let crepo = root + "/conflict"
   debug_assert(station_sys::mkdir_p(crepo), "mkdir conflict")
   w7_ds_git(client, crepo, ["init", "-q"])
-  debug_assert(station_sys::write_file_atomic(crepo + "/f", "base\n".to_bytes()), "write base")
+  debug_assert(station_sys::write_file_mode(crepo + "/f", "base\n".to_bytes(), 420, false), "write base")
   w7_ds_git(client, crepo, ["add", "f"])
   w7_ds_git(client, crepo, ["commit", "-q", "-m", "base"])
   w7_ds_git(client, crepo, ["checkout", "-q", "-b", "side"])
-  debug_assert(station_sys::write_file_atomic(crepo + "/f", "side\n".to_bytes()), "write side")
+  debug_assert(station_sys::write_file_mode(crepo + "/f", "side\n".to_bytes(), 420, false), "write side")
   w7_ds_git(client, crepo, ["commit", "-q", "-am", "side"])
   w7_ds_git(client, crepo, ["checkout", "-q", "-"])
-  debug_assert(station_sys::write_file_atomic(crepo + "/f", "ours\n".to_bytes()), "write ours")
+  debug_assert(station_sys::write_file_mode(crepo + "/f", "ours\n".to_bytes(), 420, false), "write ours")
   w7_ds_git(client, crepo, ["commit", "-q", "-am", "ours"])
   w7_ds_git(client, crepo, ["merge", "side"], allow_fail=true)
 

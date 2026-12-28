@@ -9,9 +9,9 @@ import "station_sessions"
 let MODEL_CHOICE_USED_WITHIN_MS : Int64 = 2592000000L
 let MODEL_CHOICE_FEW_MOST : Int = 12
 
-struct ModelCandidate {
-  runtime : String
-  model : Option[String]
+pub struct ModelCandidate {
+  pub runtime : String
+  pub model : Option[String]
 }
 
 struct ModelUsed {
@@ -67,17 +67,19 @@ fn model_candidates(
       explicit_model,
       station_sessions::check_listed_models(check),
       station_sessions::check_allowed_models(check),
-      runtimes=Some(resolved_profile_runtimes(p)),
+      runtimes=Some(effective_profile_runtimes(p)),
     )
+    let allowlist = field(p,"modelPolicy") == "allowlist"
+    if allowlist && resolved.models.length() == 0 { continue }
     let runs : Array[String] = if leads {
-      match explicit_model {
+      match (if allowlist { resolved.model } else { explicit_model }) {
         Some(m) => [m]
         None => if resolved.models.length() > 0 { [resolved.models[0]] } else { [] }
       }
     } else {
       resolved.models
     }
-    for r in resolved_profile_runtimes(p) {
+    for r in effective_profile_runtimes(p) {
       if disabled.contains(r) { continue }
       match runtime {
         Some(want) if want != "" && r != want => continue
@@ -123,11 +125,12 @@ fn model_named_candidates(
       optional(field(p, "model")),
       station_sessions::check_listed_models(check),
       station_sessions::check_allowed_models(check),
-      runtimes=Some(resolved_profile_runtimes(p)),
+      runtimes=Some(effective_profile_runtimes(p)),
     )
-    for r in resolved_profile_runtimes(p) {
+    for r in effective_profile_runtimes(p) {
       if disabled.contains(r) { continue }
       for m in resolved.named {
+        if field(p, "modelPolicy") == "allowlist" && !resolved.models.contains(m) { continue }
         let key = candidate_key(r, Some(m))
         if seen.contains(key) { continue }
         seen.set(key, true)
@@ -339,7 +342,10 @@ fn chosen_here(
   runtime : Option[String],
   now : Int64,
 ) -> Result[ModelCandidate, sql_db::SqlError] {
-  let cands = model_candidates(cfg, ws, home, statuses, runtime, leads=false)
+  let cands : Array[ModelCandidate] = []
+  for candidate in model_candidates(cfg, ws, home, statuses, runtime, leads=false) {
+    if candidate.runtime != "acp" || runtime == Some("acp") { cands.push(candidate) }
+  }
   if cands.length() == 0 {
     let msg = match runtime {
       Some(r) if r != "" => "no " + r + " profile on the station it is opened on"
@@ -348,7 +354,10 @@ fn chosen_here(
     return Err(reject(msg))
   }
   let used = models_used_by(db, created_by, now - MODEL_CHOICE_USED_WITHIN_MS)?
-  let leads = model_candidates(cfg, ws, home, statuses, runtime, leads=true)
+  let leads : Array[ModelCandidate] = []
+  for candidate in model_candidates(cfg, ws, home, statuses, runtime, leads=true) {
+    if candidate.runtime != "acp" || runtime == Some("acp") { leads.push(candidate) }
+  }
   match choose_model(cands, used, leads) {
     Pick(c) => Ok(c)
     Ask(ask) => Err(reject(ask_which_model(ask, "the station it is opened on")))
@@ -422,4 +431,21 @@ fn connect_models_first(
   }
   let named = model_named_candidates(cfg, connect_ws, home, statuses)
   few_models(all, used, named)
+}
+
+// Keep the bind, history and local order. The Slack shortlist has a fixed cap.
+fn merge_models(local : Array[ModelCandidate], peers : Array[ModelCandidate], first : Bool, allow_local_acp~ : Bool = true) -> Array[ModelCandidate] {
+  let out : Array[ModelCandidate] = []
+  let seen : Map[String,Bool] = Map::new()
+  for i, group in [local,peers] {
+    let allow_acp = i == 0 && allow_local_acp
+    for c in group {
+      if first && out.length() >= MODEL_CHOICE_FEW_MOST { return out }
+      let k = candidate_key(c.runtime,c.model)
+      if (!allow_acp && c.runtime == "acp") || seen.contains(k) { continue }
+      seen.set(k,true)
+      out.push(c)
+    }
+  }
+  out
 }

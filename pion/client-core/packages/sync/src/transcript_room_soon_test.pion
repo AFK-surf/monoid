@@ -1,0 +1,133 @@
+// Transcript use is visible on the account handle before the deferred commit.
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn room_recent(db : sql::Sql, at : Int64) -> Int64 {
+  rk_int(db, "SELECT count(*) FROM log_use WHERE kind = 'transcript' AND station = ? AND opened = ? AND evicted = 0", params=[base_codec::json_str(DL_ST), base_codec::json_int64(at)])
+}
+
+test "transcript use: opening and hiding five chat reads share one commit at the deadline or explicit flush" {
+  for due in [true, false] {
+    let rt = effect::Runtime::new()
+    rt.advance(10000)
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = rk_core(rt, s)
+    let db = core.db
+    let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(DL_ST)), ("thread", base_codec::json_int(42))] }
+    rk_run(db, "INSERT INTO log_use (kind, station, id, opened, evicted) VALUES ('transcript', ?, 'one', 1, 1)", params=[base_codec::json_str(DL_ST)])
+    rk_must(core.transcript_evicted(DL_ST, "one"), "initially evicted")
+    let from = s.ran.length()
+    core.transcript_room_opened(DL_ST, "one", true)
+    rk_must(!core.transcript_evicted(DL_ST, "one") && room_recent(db, rt.now()) == 1L, "kept again")
+    rt.advance(1)
+    core.transcript_room_opened(DL_ST, "one", false)
+    rk_must(room_recent(db, rt.now()) == 1L, "close updates the same row")
+    core.chat_reads_now(chat_ident(topic), [(DL_ST, "a"), (DL_ST, "b"), (DL_ST, "c"), (DL_ST, "d"), (DL_ST, "e")])
+    rk_must(room_recent(db, rt.now()) == 6L, "all five opened")
+    rt.advance(1)
+    core.chat_reads_hidden(topic)
+    let at = rt.now()
+    rk_must(room_recent(db, at) == 5L, "all five hidden")
+    fst_ok(db.flush_due_soon(), "not due yet")
+    rk_must(db.has_soon_open() && fst_commits(s, from, false) == 0, "no foreground commit")
+    if due {
+      rt.advance(HISTORY_FLUSH_MS)
+      let _ = rt.run_ready()
+      fst_ok(db.flush_due_soon(), "deadline")
+    } else {
+      fst_ok(db.flush_soon(), "explicit flush")
+    }
+    rk_must(!db.has_soon_open() && fst_commits(s, from, false) == 1, "one commit")
+    db.close()
+    let reopened = rk_core(rt, s)
+    rk_must(room_recent(reopened.db, at) == 5L && room_recent(reopened.db, at - 1L) == 1L, "latest uses survive reopen")
+    s.dispose()
+  }
+}
+
+test "transcript use: a read-only or closed handle leaves no pending write" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = rk_core(rt, s)
+  core.db.set_read_only(true)
+  core.transcript_room_opened(DL_ST, "a", true)
+  rk_must(!core.db.has_soon_open() && rk_int(core.db, "SELECT count(*) FROM log_use") == 0L, "read-only")
+  core.db.set_read_only(false)
+  core.db.close()
+  core.transcript_room_opened(DL_ST, "a", false)
+  rk_must(!core.db.has_soon_open(), "closed")
+  s.dispose()
+}
+
+test "transcript use: budgeted and forced eviction see the new order and settle the batch" {
+  for force in [false, true] {
+    let rt = effect::Runtime::new()
+    rt.advance(10000)
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = rk_past_room(rt, s)
+    let db = core.db
+    rk_run(db, "INSERT INTO transcript (station, session, i, json) VALUES (?, 'other', 0, '{}')", params=[base_codec::json_str(DL_ST)])
+    store::transcript_note_opened(db, DL_ST, "other", 1L)
+    rk_must(store::transcripts_by_use(db, 2)[0].1 == RK_SESSION, "big was oldest")
+    core.transcript_room_opened(DL_ST, RK_SESSION, false)
+    rk_must(db.has_soon_open(), "use pending at maintenance")
+    let b = if force { None } else { Some(sql::budget(steps=Some(100000L))) }
+    rk_must(core.transcript_keep_part(b) is store::MaintStepped::More(true), "eviction succeeded")
+    rk_must(!db.has_soon_open() && rk_left(db) == RK_ROWS, "recent transcript kept intact")
+    rk_must(core.transcripts_let_go() == [tk(DL_ST, "other")], "other evicted first")
+    s.dispose()
+  }
+}
+
+// The old path and the deferred path each hide five transcripts per turn on a WAL file.
+// Measure the final flush separately. Only the commit counts are timing-independent.
+test "transcript use bench: fifty five-transcript turns on disk" {
+  for sync in ["FULL", "NORMAL"] {
+    for soon in [false, true] {
+      let rt = effect::Runtime::new()
+      rt.advance(10000)
+      let s = wci_shell(rt)
+      let core = wci_core(rt, s)
+      let db = core.db
+      fst_ok(db.flush_soon(), "settle")
+      fst_ok(db.exec("PRAGMA synchronous = " + sync), "set synchronous")
+      rk_must(rk_int(db, "PRAGMA synchronous") == (if sync == "FULL" { 2L } else { 1L }), "sync mode")
+      rk_must(rk_int(db, "SELECT count(*) FROM pragma_journal_mode WHERE journal_mode = 'wal'") == 1L, "disk WAL")
+      let from = s.ran.length()
+      let times : Array[Int64] = []
+      let mut total = 0L
+      let keys = ["a", "b", "c", "d", "e"]
+      for i in 0..<50 {
+        rt.advance(1)
+        let start = clock_monotonic_us()
+        for key in keys {
+          if soon {
+            core.transcript_room_opened(DL_ST, key, false)
+          } else {
+            store::transcript_note_opened(db, DL_ST, key, core.choose_now())
+          }
+        }
+        let elapsed = clock_monotonic_us() - start
+        times.push(elapsed)
+        total += elapsed
+      }
+      let commits = fsb_commits(s.ran, from, false)
+      let start = clock_monotonic_us()
+      fst_ok(db.flush_soon(), "final flush")
+      let flush = clock_monotonic_us() - start
+      let all = fsb_commits(s.ran, from, false)
+      db.close()
+      let reopened = wci_core(rt, s)
+      let kept = room_recent(reopened.db, rt.now())
+      s.dispose()
+      let sorted = pts_sorted(times)
+      fsb_say("ROOM sync=" + sync + " soon=" + soon.to_string() + " fg_commits=" + commits.to_string() + " p50_us=" + sorted[25].to_string() + " p90_us=" + sorted[45].to_string() + " total_us=" + total.to_string() + " flush_us=" + flush.to_string())
+      rk_must(kept == 5L, "latest uses on disk")
+      rk_must(commits == (if soon { 0 } else { 250 }) && all == (if soon { 1 } else { 250 }), "foreground and total commits")
+    }
+  }
+}

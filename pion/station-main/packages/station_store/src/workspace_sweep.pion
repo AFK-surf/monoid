@@ -25,6 +25,18 @@ pub let SESSIONS_AT_WORK_BEFORE_UPGRADE_SQL : String = sessions_at_work_sql(
   "EXISTS (SELECT 1 FROM jobs INDEXED BY jobs_by_session WHERE session_key = s.key AND state = 'running')",
 )
 
+/// Whether `SESSIONS_AT_WORK_CANDIDATES_SQL` answers as `SESSIONS_AT_WORK_SQL` does, and cheaply (workspace-size.ts
+/// `SESSIONS_AT_WORK_FAST_READY`): both waits' lookups filled, few running jobs, running sessions and open turns.
+pub let SESSIONS_AT_WORK_FAST_READY_SQL : String = "SELECT\n  (SELECT complete FROM session_recover_wait_meta WHERE id = 1) = 1 AS rw_ready,\n  (SELECT complete FROM session_awake_wait_meta WHERE id = 1) = 1 AS aw_ready,\n  NOT EXISTS (SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session LIMIT 1 OFFSET 32) AS watch_small,\n  NOT EXISTS (SELECT 1 FROM active_other_jobs LIMIT 1 OFFSET 32) AS other_small,\n  NOT EXISTS (SELECT 1 FROM sessions INDEXED BY sessions_running WHERE running = 1 LIMIT 1 OFFSET 64) AS run_small,\n  NOT EXISTS (SELECT 1 FROM turns INDEXED BY turns_ended WHERE ended_at IS NULL LIMIT 1 OFFSET 64) AS open_small"
+
+/// The marks `SESSIONS_AT_WORK_FAST_READY_SQL` says, each 1 where the candidates may be read.
+let SESSIONS_AT_WORK_FAST_MARKS : Array[String] = ["rw_ready", "aw_ready", "watch_small", "other_small", "run_small", "open_small"]
+
+/// `SESSIONS_AT_WORK_SQL` read from the sessions that may be at work (workspace-size.ts `SESSIONS_AT_WORK_CANDIDATES`):
+/// those running, `?1`, those with a running job, those waiting (an ended turn's by `session_awake_deadlines`, an open
+/// one's by `turns_ended`), each checked as `SESSIONS_AT_WORK_SQL` checks it, among the latest `?2 + 1` shown.
+pub let SESSIONS_AT_WORK_CANDIDATES_SQL : String = "WITH cand(key) AS (\n  SELECT key FROM sessions INDEXED BY sessions_running WHERE running = 1\n  UNION SELECT value FROM json_each(?1)\n  UNION SELECT session FROM active_watch_jobs INDEXED BY active_watch_jobs_session\n  UNION SELECT session FROM active_other_jobs\n  UNION SELECT session FROM session_awake_deadlines\n  UNION SELECT t.session_key FROM turns t INDEXED BY turns_ended\n    WHERE t.ended_at IS NULL AND t.declared = 'waiting'\n      AND t.rowid = (SELECT t2.rowid FROM turns t2 INDEXED BY turns_by_session\n        WHERE t2.session_key = t.session_key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1)\n), hit AS MATERIALIZED (\n  SELECT s.rowid AS rid, s.key, s.workspace, s.last_active_at AS at FROM cand c CROSS JOIN sessions s ON s.key = c.key\n  WHERE s.archived_at IS NULL AND (s.running = 1 OR s.key IN (SELECT value FROM json_each(?1))\n    OR EXISTS (SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = s.key)\n    OR EXISTS (SELECT 1 FROM active_other_jobs WHERE session = s.key)\n    OR (SELECT declared FROM turns INDEXED BY turns_by_session WHERE session_key = s.key ORDER BY started_at DESC, rowid DESC LIMIT 1) = 'waiting')\n), edge AS MATERIALIZED (SELECT at, rid FROM hit ORDER BY at, rid LIMIT 1\n), bound AS MATERIALIZED (\n  SELECT last_active_at AS at, rowid AS rid FROM sessions INDEXED BY sessions_live\n  WHERE archived_at IS NULL AND (last_active_at, rowid) >= (SELECT at, rid FROM edge)\n  ORDER BY last_active_at DESC, rowid DESC LIMIT 1 OFFSET ?2\n)\nSELECT h.key, h.workspace FROM hit h WHERE NOT EXISTS (SELECT 1 FROM bound b WHERE (h.at, h.rid) < (b.at, b.rid))\nORDER BY h.at DESC, h.rid DESC"
+
 pub let RUNNING_JOBS_AT_LEAST_SQL : String =
 "SELECT 1 FROM (SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = ?1 UNION ALL SELECT 1 FROM active_other_jobs WHERE session = ?1) LIMIT ?2"
 
@@ -48,24 +60,59 @@ fn is_missing_active_jobs_table(e : sql_db::SqlError) -> Bool {
   e.message.contains("no such table: active_other_jobs")
 }
 
+fn is_missing_schema(e : sql_db::SqlError) -> Bool {
+  e.message.contains("no such table: ") || e.message.contains("no such index: ")
+}
+
+/// The sessions at work by `SESSIONS_AT_WORK_CANDIDATES_SQL` where `SESSIONS_AT_WORK_FAST_READY_SQL` says all its
+/// marks, else `None` (as on a store missing what either reads: read as before).
+fn sessions_at_work_fast(
+  db : sql_db::Db,
+  asked : base_codec::Json,
+  most : Int,
+) -> Result[Option[Array[Map[String, base_codec::Json]]], sql_db::SqlError] {
+  let ready = match db.first(SESSIONS_AT_WORK_FAST_READY_SQL, []) {
+    Ok(Some(r)) => r
+    Ok(None) => return Ok(None)
+    Err(e) if is_missing_schema(e) => return Ok(None)
+    Err(e) => return Err(e)
+  }
+  for mark in SESSIONS_AT_WORK_FAST_MARKS {
+    if row_i64_opt(ready, mark) != Some(1L) {
+      return Ok(None)
+    }
+  }
+  match db.all(SESSIONS_AT_WORK_CANDIDATES_SQL, [asked, base_codec::json_int(most - 1)]) {
+    Ok(rs) => Ok(Some(rs))
+    Err(e) if is_missing_schema(e) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
 /// Sessions at work to measure in a workspace-size sweep, bounded to `most` latest-active live sessions.
 pub fn workspace_sessions_to_measure(
   db : sql_db::Db,
   processes : Array[String],
   most : Int = MEASURED_MOST,
 ) -> Result[Array[(String, String)], sql_db::SqlError] {
+  if most <= 0 {
+    return Ok([])
+  }
   let procs : Array[base_codec::Json] = []
   for p in processes {
     procs.push(base_codec::json_str(p))
   }
-  let args = [
-    base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(procs))),
-    base_codec::json_int(most),
-  ]
-  let rows = match db.all(SESSIONS_AT_WORK_SQL, args) {
-    Ok(rs) => rs
-    Err(e) if is_missing_active_jobs_table(e) => db.all(SESSIONS_AT_WORK_BEFORE_UPGRADE_SQL, args)?
-    Err(e) => return Err(e)
+  let asked = base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(procs)))
+  let rows = match sessions_at_work_fast(db, asked, most)? {
+    Some(rs) => rs
+    None => {
+      let args = [asked, base_codec::json_int(most)]
+      match db.all(SESSIONS_AT_WORK_SQL, args) {
+        Ok(rs) => rs
+        Err(e) if is_missing_active_jobs_table(e) => db.all(SESSIONS_AT_WORK_BEFORE_UPGRADE_SQL, args)?
+        Err(e) => return Err(e)
+      }
+    }
   }
   let out : Array[(String, String)] = []
   for r in rows {

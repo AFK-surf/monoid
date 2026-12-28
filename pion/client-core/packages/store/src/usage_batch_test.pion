@@ -1,0 +1,23 @@
+import "sql"
+
+test "summary ranges require the complete workspace prefix on every address" {
+  sdet_must(ws_prefix_bounds("ws", ["ws/aaa", "ws/zzz"]) == Some(("ws/", "ws0")), "workspace bounds")
+  for addresses in [[], ["ws0/a"], ["ws-2/a"], ["ws/a", "other/b"]] {
+    sdet_must(ws_prefix_bounds("ws", addresses).is_none(), "no range")
+  }
+  sdet_must(ws_prefix_bounds("", ["/a"]).is_none(), "no scope")
+}
+
+test "empty rollup batches and unverified rollups without a local check do not read" {
+  let fake = FakeDb::new()
+  let db = match open_account_db(fake.shell, "usage-batch") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  db.verified_tables.remove("usage_rollup")
+  let before = fake.ran.length()
+  let _ = usage_rollups_with_local_batch(db, ["ws/a"], "7:0", false)
+  let _ = usage_rollups_with_local_batch(db, [], "30:0", true)
+  sdet_must(fake.ran.length() == before, "no reads")
+  db.close()
+}

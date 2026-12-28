@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "mesh_door"
 import "station_cloud"
 import "station_common"
@@ -15,14 +16,15 @@ let RESCUE_CONNECT_MOST_MS : Int64 = 10000L
 let RESCUE_UNPROTECTED : String = "that station is in this workspace but not protected by its safe mode (安全模式): it was offline or too old when safe mode was turned on. It is not a bug: stations safe mode protects run no remote tasks for an unprotected one, nor share with it, and it cannot be called from here. An owner or admin of the workspace protects it in the app's Settings → Security (设置 → 安全) with Protect (保护), updating it first if it is too old."
 
 // `{stationId, name, rescueId, addr: {id, relays, disabledRelays, ips}}` of `station` in `ws`, or why there is none.
-pub fn PlaneInbox::rescue_target(self : PlaneInbox, ws : String, station : String) -> Result[String, String] {
+pub fn PlaneInbox::rescue_target(self : PlaneInbox, ws : String, station : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[String, String] {
   let queue = ReplyQueue::new(1)
   let message = PlaneMessage::RescueTarget(ws, station, Reply::{ queue, token: 0L, wake: 0L })
   if !self.input.send(move message) { return Err("station mesh stopped") }
-  match queue.recv_timeout(15000L) {
-    Ok(Some(r)) => match r.result { Ok(a) => Ok(a.result); Err(e) => Err(e) }
-    Ok(None) => Err("station mesh stopped")
-    Err(_) => Err("the station mesh did not answer")
+  match queue.recv_until(stop, 15000L) {
+    Got(r) => match r.result { Ok(a) => Ok(a.result); Err(e) => Err(e) }
+    Closed => Err("station mesh stopped")
+    Late => Err("the station mesh did not answer")
+    Stopped => Err(ASK_STOPPED)
   }
 }
 
@@ -49,7 +51,7 @@ fn Plane::rescue_target(self : Plane, ws : String, station : String, secs : Int6
   let named = station.trim()
   if named == "" { return Err("station is required (station_list lists them)") }
   let store = self.client.store
-  let m = match store.membership(ws, secs.to_double()) { Some(m) if store.state.is_some() && !store.removed() => m; _ => return Err("station is not in this chat's workspace") }
+  let m = match store.membership(ws, secs.to_double()) { Some(m) if !m.is_restricted() && store.state.is_some() && !store.removed() => m; _ => return Err("station is not in this chat's workspace") }
   let self_id = self.client.key.id
   if named == self_id || station_common::ascii_lower(named) == station_common::ascii_lower(m.name) { return Err("station_rescue cannot target this station itself") }
   for r in store.rigs_named(ws=Some(ws)) {
@@ -102,8 +104,16 @@ fn Plane::rescue_target(self : Plane, ws : String, station : String, secs : Int6
   } else { [] }
   Ok(base_codec::json_obj([
     ("stationId", base_codec::json_str(station_id)), ("name", base_codec::json_str(station_name)), ("rescueId", base_codec::json_str(entry.rescue_id)),
-    ("addr", base_codec::json_obj([("id", base_codec::json_str(entry.rescue_id)), ("relays", strs_json(relays)), ("disabledRelays", strs_json(off)), ("ips", strs_json(ips))])),
+    ("addr", self.rescue_addr(ws, station_id, entry.rescue_id, relays, off, ips)),
   ]))
+}
+
+fn Plane::rescue_addr(self : Plane, ws : String, station : String, id : String, relays : Array[String], off : Array[String], ips : Array[String]) -> base_codec::Json {
+  let fields = [("id", base_codec::json_str(id)), ("relays", strs_json(relays)), ("disabledRelays", strs_json(off)), ("ips", strs_json(ips))]
+  if let Some(scope_id) = self.mesh_scope_for(ws, station) {
+    fields.push(("meshScope", base_codec::json_str(scope_id)))
+  }
+  base_codec::json_obj(fields)
 }
 
 fn rescue_read_prefix4(chunks : Array[Bytes]) -> Int64 {
@@ -135,7 +145,7 @@ fn Plane::rescue_dial(self : Plane, addr : base_codec::Json, frame : Bytes, time
   let total_deadline = now + max_total_ms
   let connect_deadline = if now + connect_ms < total_deadline { now + connect_ms } else { total_deadline }
   let d = RescueDial::{ reply: to, rescue_id: id, frame, stage: 0, conn: -1L, stream: -1L, got: [], total: 0, head_len: -1, expected: -1, deadline: connect_deadline, total_deadline, exec_ms }
-  self.rescue_step(d, mesh_door::direct_iroh_connect(self.net.endpoint, id, station_cloud::RESCUE_ALPN, [], strs_of(addr, "relays"), ips=strs_of(addr, "ips"), disabled_relays=strs_of(addr, "disabledRelays")))
+  self.rescue_step(d, mesh_door::direct_iroh_connect(self.net.endpoint, id, station_cloud::RESCUE_ALPN, [], strs_of(addr, "relays"), ips=strs_of(addr, "ips"), disabled_relays=strs_of(addr, "disabledRelays"), mesh_scope=station_common::json_str_field(addr, "meshScope")))
 }
 
 fn Plane::rescue_step(self : Plane, d : RescueDial, op : mesh_door::ShellEnvelope) -> Unit {

@@ -1,0 +1,15 @@
+import "base_codec"
+import "station_ops"
+import "station_sys"
+
+// Every member's request is said in one language (station_ops `core_lang`, api/request.ts `langOfCore`): its
+// `stillfail-lang`, else Chinese. No route reads the header itself.
+
+test "a member's request is said in its stillfail-lang, any case of the name, else Chinese" {
+  debug_assert(station_ops::core_lang_of("{\"stillfail-lang\":\"en\"}") == "en", "said")
+  debug_assert(station_ops::core_lang_of("{\"Stillfail-Lang\":\"ja\"}") == "ja", "any case")
+  debug_assert(station_ops::core_lang_of("{}") == "zh", "none: a core from before languages")
+  debug_assert(station_ops::core_lang_of("{\"stillfail-lang\":\"  \"}") == "zh", "empty: as none (langOf)")
+  debug_assert(station_ops::core_lang_of("not json") == "zh", "unreadable: as none")
+  debug_assert(station_ops::core_lang(base_codec::json_null()) == "zh", "no headers")
+}

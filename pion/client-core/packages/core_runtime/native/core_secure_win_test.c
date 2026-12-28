@@ -1,5 +1,5 @@
 // core_secure_win.c's own test on Windows (MSVC ABI: `clang --target=x86_64-pc-windows-msvc`, run in pion-ui.yml's
-// pion-app-host-windows), the file included whole:
+// pion-app-host-windows-arm64), the file included whole:
 //   1. secure.set → get (the same bytes, DPAPI-sealed in <data>\secure) → getMany ({sizes:[n,-1]}) → delete → get
 //      ({none}); no data directory, keys with line breaks, and a call made before a close all refused or dropped;
 //   2. still.fail's desktop app's sealed file beside the data directory (Electron's safeStorage on Windows: "SFS1",
@@ -9,7 +9,9 @@
 //   3. a sealed file there that does not open (no sealed file at all, cut short, changed, its outer `user` byte
 //      changed, a directory, its key not had from `Local State`) fails the call, never none; one kept with the other
 //      `user` is none.
-// clang -O2 -Wall -Wextra -Werror -I apps/mbui/src/host -I pion/base/packages/shell/native core_secure_win_test.c
+//   4. a person asked with none of this process's windows in front: no prompt where Windows says Hello is surely not
+//      set up (DPAPI alone), not_in_front where it is or Windows could not be asked; asked strictly, refused either way.
+// clang -O2 -Wall -Wextra -Werror -I host -I pion/base/packages/shell/native core_secure_win_test.c
 //   -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject
 static void (*before_write_back)(void);
 #define CORE_SECURE_BEFORE_WRITE_BACK(sdir, key, user) \
@@ -18,6 +20,12 @@ static void (*before_write_back)(void);
     before_write_back = NULL;                          \
     if (f) f();                                        \
   } while (0)
+// (person_ask with no window of this process in front, Hello surely absent or not: `front_none`, `absent_said`, -1
+// what Windows says)
+static int front_none;
+static int absent_said = -1;
+#define CORE_SECURE_FRONT_WINDOW() (front_none ? NULL : own_window())
+#define CORE_SECURE_HELLO_ABSENT() (absent_said >= 0 ? absent_said : win_hello_definitely_no_lock())
 #include "core_secure_win.c"
 
 #include <shellapi.h>
@@ -183,6 +191,7 @@ int main(void) {
   taken t = take_one(100);
   CHECK(t.kind == 2 && !strcmp(t.text, CS_NO_DIR), "get before open: %s", t.text);
   CHECK(pion_core_secure_open(KEY(data)) == 1, "open");
+  pion_core_secure_legacy_allow(2);
 
   const uint8_t value[] = {1, 2, 3, 250, 0, 7};
   pion_core_secure_set(1, KEY("secure-test"), 0, value, sizeof value);
@@ -231,6 +240,7 @@ int main(void) {
   t = take_one(10);
   CHECK(t.kind == 0 && !strcmp(t.text, "{\"none\":true}"), "deleted, brought back: %s", t.text);
   CHECK(pion_core_secure_open(KEY(data)) == 1, "open again");
+  pion_core_secure_legacy_allow(2);
   pion_core_secure_get(11, KEY("lock-seed"), 0, KEY(""));
   t = take_one(11);
   CHECK(t.kind == 0 && !strcmp(t.text, "{\"none\":true}"), "deleted, brought back after another open: %s", t.text);
@@ -246,6 +256,7 @@ int main(void) {
   snprintf(p, sizeof p, "%s\\secure\\6c6f636b2d6f7665726c6170", data);
   CHECK(!file_there(p), "a migration overlapped by a delete kept the key");
   CHECK(pion_core_secure_open(KEY(data)) == 1, "open again");
+  pion_core_secure_legacy_allow(2);
   pion_core_secure_get(14, KEY("lock-overlap"), 0, KEY(""));
   t = take_one(14);
   CHECK(t.kind == 0 && !strcmp(t.text, "{\"none\":true}"), "the overlapped key came back after another open: %s", t.text);
@@ -320,6 +331,21 @@ int main(void) {
   snprintf(p, sizeof p, "%s\\secure\\6c6f636b2d62726f6b656e", data);
   CHECK(!file_there(p), "a sealed file that does not open was kept here");
 
+  // legacy_allow(0) strictly blocks parent Electron sealed\ resurrection on a fresh/reopened data directory
+  // (`Local State`, deleted above, put back: without its key no sealed file opens)
+  desktop_app(udir);
+  seal_file(udir, "lock-fresh", 0, seed, sizeof seed);
+  pion_core_secure_legacy_allow(0);
+  pion_core_secure_get(40, KEY("lock-fresh"), 0, KEY(""));
+  t = take_one(40);
+  CHECK(t.kind == 0 && !strcmp(t.text, "{\"none\":true}"), "legacy_allow(0) resurrected Electron sealed file: %d %s", t.kind, t.text);
+  snprintf(p, sizeof p, "%s\\secure\\6c6f636b2d6672657368", data);
+  CHECK(!file_there(p), "legacy_allow(0) materialized Electron sealed file");
+  pion_core_secure_legacy_allow(1);
+  pion_core_secure_get(41, KEY("lock-fresh"), 0, KEY(""));
+  t = take_one(41);
+  CHECK(t.kind == 1 && t.blen == sizeof seed && !memcmp(t.bytes, seed, sizeof seed), "legacy_allow(1) failed to read Electron sealed file: %d %s", t.kind, t.text);
+
   // a call made before a close is dropped
   uint64_t old = cs_now_gen();
   pion_core_secure_close();
@@ -336,6 +362,28 @@ int main(void) {
   op.pFrom = from;
   op.fFlags = FOF_NO_UI;
   SHFileOperationA(&op);
+#ifdef CORE_SECURE_HELLO
+  // 4. none of this process's windows in front: Hello surely not set up, DPAPI alone, nothing to ask (never
+  //    not_in_front); set up, or Windows not to be asked (both 0), not_in_front, never a prompt over another's window
+  front_none = 1;
+  absent_said = 1;
+  CHECK(person_ask("test", 0) == NULL, "no Hello set up, no window in front: not refused");
+  const char *strict = person_ask("test", 1);
+  CHECK(strict && strcmp(strict, "not_in_front") == 0, "strict, no Hello set up: never let through unasked: %s", strict ? strict : "(none)");
+  absent_said = 0;
+  const char *away = person_ask("test", 0);
+  CHECK(away && strcmp(away, "not_in_front") == 0, "Hello set up or not known, no window in front: %s", away ? away : "(none)");
+  // (the runner's own answer: an absent Hello asks nothing; any other is not_in_front)
+  absent_said = -1;
+  const char *own = person_ask("test", 0);
+  CHECK(win_hello_definitely_no_lock() ? own == NULL : (own && strcmp(own, "not_in_front") == 0), "as Windows says: %s", own ? own : "(none)");
+  front_none = 0;
+  const char *can = win_hello_check(), *can_strict = person_cannot(1);
+  CHECK(can ? can_strict && strcmp(can_strict, can) == 0 : can_strict == NULL, "strict: whether they can be asked is what Hello says: %s", can_strict ? can_strict : "(none)");
+#else
+  (void)front_none;
+  (void)absent_said;
+#endif
   printf("core_secure_win_test: %s\n", bad ? "FAILED" : "ok");
   return bad;
 }

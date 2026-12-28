@@ -1,0 +1,44 @@
+import "base_codec"
+import "host_runtime"
+
+// What a job on a pool's thread (a project's rename, merge, info, proposal) has to tell members' streams, kept until it
+// is done and has let go of every lock, then handed to the sessions actor, whose `MemberEvents` it is: the actor's
+// events are never touched from another thread, and a lock is never held while the actor's mailbox is waited on.
+struct EventsLater {
+  // (`Request::Told`'s name, data, to and key, as JSON text)
+  tells : Array[(String, String, String, String)]
+  rows : Array[base_codec::Json]
+}
+
+fn EventsLater::new() -> EventsLater {
+  EventsLater::{ tells: [], rows: [] }
+}
+
+// An event told now on the actor (`events`), or kept in `later` for the actor once the job is done (a job off the
+// actor has no `events`: they are the actor's alone).
+fn events_tell(events : Option[MemberEvents], later : Option[EventsLater], name : String, data : base_codec::Json, to : base_codec::Json, key : Option[String]) -> Unit {
+  match later {
+    Some(l) => l.tells.push((name, base_codec::json_stringify(data), base_codec::json_stringify(to), key.unwrap_or("")))
+    None => match events { Some(e) => e.tell(name, data, to, key); None => () }
+  }
+}
+
+// The store's changes told now on the actor (`events`), or kept in `later` for the actor once the job is done.
+fn events_changed(events : Option[MemberEvents], later : Option[EventsLater], rows : Array[base_codec::Json]) -> Unit {
+  if rows.length() == 0 { return }
+  match later {
+    Some(l) => { for r in rows { l.rows.push(r) } }
+    None => match events { Some(e) => e.changed(rows); None => () }
+  }
+}
+
+// What was kept, handed to the actor (each its own request and wake), in the order it was kept: events, then changes.
+fn EventsLater::hand(self : EventsLater, box : host_runtime::Mailbox[Request]) -> Unit {
+  for t in self.tells {
+    let (name, data, to, key) = t
+    if box.send(Request::Told(name, data, to, key)) { wake() }
+  }
+  self.tells.clear()
+  rows_to_actor(Some(box), self.rows)
+  self.rows.clear()
+}

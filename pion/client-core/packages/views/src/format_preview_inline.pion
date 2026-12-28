@@ -1,0 +1,237 @@
+// Preserve the order of the replacements. A label can expose a later mark.
+// Copy unchanged spans only on a match.
+fn fv_finish(s : String, sb : StringBuilder, last : Int) -> String {
+  if last == 0 { return s }
+  sb.write_substring(s, last, s.length())
+  sb.to_string()
+}
+
+// The only non-ASCII simple fold in the URL schemes is long s.
+fn fv_scheme_end(s : String, i : Int, fold : Bool, www : Bool) -> Int {
+  if fold {
+    if fv_ci_at(s, i, "mailto:") { return i + 7 }
+    if fv_ci_at(s, i, "https:") { return i + 6 }
+    if fv_ci_at(s, i, "http:") { return i + 5 }
+    if fv_ci_at(s, i, "http") && fv_bytes_at(s, i + 4, "\u{17F}:") { return i + 7 }
+    if www && fv_ci_at(s, i, "www.") { return i + 4 }
+  } else {
+    if fv_bytes_at(s, i, "mailto:") { return i + 7 }
+    if fv_bytes_at(s, i, "https:") { return i + 6 }
+    if fv_bytes_at(s, i, "http:") { return i + 5 }
+  }
+  -1
+}
+
+fn fv_markdown_links(s : String, image : Bool, cut : Bool, link : String, picture : String, file : String) -> String {
+  let n = s.length()
+  let sb = StringBuilder::new()
+  let mut last = 0
+  let mut i = 0
+  let mut tail = 0
+  if cut {
+    for j in 0..<n {
+      if s_code(s, j) == 41 || s_code(s, j) == 10 { tail = j + 1 }
+    }
+  }
+  while i < n {
+    let start = fv_index_of_from(s, if image { "![" } else { "[" }, i)
+    if start < 0 { break }
+    let label = if image { start + 2 } else { start + 1 }
+    i = label
+    while i < n && s_code(s, i) != 93 && s_code(s, i) != 10 { i += 1 }
+    // All nested openers share this same closing bracket.
+    let close = i
+    i += 1
+    if fv_byte(s, close) != 93 || fv_byte(s, i) != 40 { continue }
+    let mut url = fv_spaces(s, i + 1)
+    if fv_byte(s, url) == 60 { url += 1 }
+    if cut && (url < tail || fv_scheme_end(s, url, true, true) < 0) { continue }
+    let end = if cut { n } else { fv_index_of_from(s, ")", url) }
+    if end < 0 { break }
+    let mut stop = url
+    while stop < end && s_code(s, stop) != 62 && fv_space_len_at(s, stop, n) == 0 { stop += 1 }
+    let target = s.slice(url, stop)
+    sb.write_substring(s, last, start)
+    if image {
+      sb.write_string(if fv_starts_with_http_or_mailto(target) || fv_is_image_url(target) { picture } else { file })
+    } else if s.slice(label, close).trim().length() > 0 {
+      sb.write_substring(s, label, close)
+    } else {
+      sb.write_string(if fv_starts_with_scheme(target) { link } else if fv_is_image_url(target) { picture } else { file })
+    }
+    i = if cut { end } else { end + 1 }
+    last = i
+  }
+  fv_finish(s, sb, last)
+}
+
+fn fv_bare_urls(s : String, link : String) -> String {
+  let n = s.length()
+  let sb = StringBuilder::new()
+  let mut last = 0
+  let mut i = 0
+  while i < n {
+    let c = s_code(s, i)
+    let start = i
+    i += 1
+    if c != 104 && c != 72 { continue }
+    let colon = fv_scheme_end(s, start, true, false)
+    if colon < 0 || !fv_bytes_at(s, colon, "//") { continue }
+    let mut end = colon + 2
+    while end < n {
+      let (cp, next) = fv_decode_at(s, end, n)
+      if cp == 60 || cp == 62 || cp == 40 || cp == 41 || fv_is_space_point(cp) || (cp >= 0xE000 && cp <= 0xF8FF) { break }
+      end = next
+    }
+    if end > colon + 2 {
+      sb.write_substring(s, last, start)
+      sb.write_string(link)
+      last = end
+      i = end
+    }
+  }
+  fv_finish(s, sb, last)
+}
+
+#derive(Eq)
+enum FvSlack {
+  Label
+  Bare
+  CutLabel
+  CutBare
+  Channel
+  User
+  Special
+  Mention
+}
+
+fn fv_slack(s : String, kind : FvSlack, link : String) -> String {
+  let cut = kind == FvSlack::CutLabel || kind == FvSlack::CutBare
+  let bare = kind == FvSlack::Bare || kind == FvSlack::CutBare
+  let n = s.length()
+  let sb = StringBuilder::new()
+  let mut last = 0
+  let mut i = 0
+  let mut close = 0
+  let mut stop = 0
+  while i < n {
+    let start = fv_index_of_from(s, "<", i)
+    if start < 0 { break }
+    i = start + 1
+    // A nested '<' can start another candidate. Both cursors only move forward.
+    if close < i {
+      close = i
+      while close < n && s_code(s, close) != 62 && (!cut || s_code(s, close) != 10) { close += 1 }
+    }
+    if cut && close < n { i = close + 1; continue }
+    if !cut && close == n { break }
+    let mut label = close
+    let mut end = close
+    let mut prefix = ""
+    if kind == FvSlack::Special {
+      if fv_byte(s, i) != 33 { continue }
+      label = i + 1
+      end = label
+      while end < close && s_code(s, end) != 124 && end - label <= 8 { end += 1 }
+      if end - label > 8 { continue }
+      let name = s.slice(label, end)
+      if name != "here" && name != "channel" && name != "everyone" { continue }
+      prefix = "@"
+    } else if kind == FvSlack::Channel || kind == FvSlack::User || kind == FvSlack::Mention {
+      let channel = kind == FvSlack::Channel
+      let marker = if channel { 35 } else { 64 }
+      if fv_byte(s, i) != marker { continue }
+      let mut j = i + 1
+      while j < close {
+        let c = s_code(s, j)
+        if !fv_is_digit(c) && (c < 65 || c > 90) { break }
+        j += 1
+      }
+      if j == i + 1 { continue }
+      if kind == FvSlack::Mention {
+        if j != close { continue }
+      } else {
+        if j + 1 >= close || s_code(s, j) != 124 { continue }
+        prefix = if channel { "#" } else { "@" }
+        label = j + 1
+      }
+    } else {
+      let url = fv_scheme_end(s, i, cut, false)
+      if url < 0 { continue }
+      if stop < url { stop = url }
+      while stop < close && s_code(s, stop) != 124 && fv_space_len_at(s, stop, n) == 0 { stop += 1 }
+      if stop == url { continue }
+      if bare {
+        if stop != close && !(cut && stop + 1 == close && s_code(s, stop) == 124) { continue }
+        prefix = link
+      } else {
+        if stop + 1 >= close || s_code(s, stop) != 124 { continue }
+        label = stop + 1
+      }
+    }
+    sb.write_substring(s, last, start)
+    sb.write_string(prefix)
+    sb.write_substring(s, label, end)
+    i = if cut { close } else { close + 1 }
+    last = i
+  }
+  fv_finish(s, sb, last)
+}
+
+fn fv_italic_boundary(c : Int) -> Bool {
+  !fv_is_word_byte(c) && c != 42
+}
+
+fn fv_emphasis(s : String, mark : String) -> String {
+  let width = mark.length()
+  let italic = width == 1
+  let sb = StringBuilder::new()
+  let n = s.length()
+  let mut i = 0
+  let mut last = 0
+  // The two-or-more alternative has priority over a single scalar. Keep
+  // the nearest eligible close across attempts, even after a short match.
+  let mut close = 0
+  let mut eligible = false
+  while i < n {
+    let start = fv_index_of_from(s, mark, i)
+    if start < 0 { break }
+    i = start + 1
+    let inner = start + width
+    if inner >= n { break }
+    let (first, next) = fv_decode_at(s, inner, n)
+    if fv_is_space_point(first) || (italic && (first == 42 || first == 95)) { continue }
+    if close < next { close = next }
+    let mut found = false
+    while close < n {
+      if s_code(s, close) == 10 { break }
+      if eligible && close > next && fv_bytes_at(s, close, mark) { found = true; break }
+      let (cp, after) = fv_decode_at(s, close, n)
+      close = after
+      eligible = !fv_is_space_point(cp) && (!italic || (cp != 42 && cp != 95))
+    }
+    if !found && !fv_bytes_at(s, next, mark) { continue }
+    let end = if found { close } else { next }
+    i = end + width
+    if italic && ((start > 0 && !fv_italic_boundary(s_code(s, start - 1))) || !fv_italic_boundary(fv_byte(s, i))) { continue }
+    sb.write_substring(s, last, start)
+    sb.write_substring(s, inner, end)
+    last = i
+  }
+  fv_finish(s, sb, last)
+}
+
+fn fv_unescape(s : String) -> String {
+  let sb = StringBuilder::new()
+  let mut last = 0
+  let mut i = 0
+  while i + 1 < s.length() {
+    if s_code(s, i) == 92 && fv_index_of("\\`*_{}[]()#+-.!|~>", s.slice(i + 1, i + 2)) >= 0 {
+      sb.write_substring(s, last, i)
+      last = i + 1
+      i += 1
+    }
+    i += 1
+  }
+  fv_finish(s, sb, last)
+}

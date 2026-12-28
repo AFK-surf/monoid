@@ -1,0 +1,29 @@
+test "ADB OpenSSL lookup searches quoted Windows directories and skips POSIX defaults" {
+  let exe = "D:\\Program Files\\bin\\openssl.exe"
+  let exists = fn(path : String) -> Bool { path == exe || path == "/usr/bin/openssl" }
+  let path = Some("C:\\tools;\"D:\\Program Files\\bin\"")
+  debug_assert(find_openssl_bin_for("win32", path, exists) == Some(exe), "quoted second entry")
+  debug_assert(find_openssl_bin_for("win32", None, exists).is_none(), "missing PATH")
+  debug_assert(find_openssl_bin_for("win32", Some("C:\\tools"), exists).is_none(), "no POSIX fallback")
+}
+
+test "ADB OpenSSL lookup searches POSIX PATH before fixed locations" {
+  let exists = fn(path : String) -> Bool { path == "/tools/openssl" || path == "/opt/homebrew/bin/openssl" }
+  debug_assert(find_openssl_bin_for("linux", Some("/bin:/tools"), exists) == Some("/tools/openssl"), "second entry")
+  debug_assert(find_openssl_bin_for("darwin", None, exists) == Some("/opt/homebrew/bin/openssl"), "fixed fallback")
+}
+
+test "Windows ADB vendor keys preserve drive letters, spaces and Unicode" {
+  let first = "C:\\Users\\小明\\Phone Keys\\adbkey"
+  let second = "D:\\设备"
+  let vendor = " \"" + first + "\" ;; " + second + ";" + first
+  let exists = fn(p : String) -> Bool { p == first || p == second + "/adbkey" }
+  let keys = find_adb_private_keys_for("win32", None, None, "", Some(vendor), exists)
+  debug_assert(keys.length() == 2 && keys[0] == first && keys[1] == second + "/adbkey", "ordered unique files")
+}
+
+test "POSIX ADB vendor keys split at colons after the configured key" {
+  let exists = fn(p : String) -> Bool { p == "/first" || p == "/a;b" || p == "/last" }
+  let keys = find_adb_private_keys_for("linux", Some("/first"), None, "", Some("/a;b:/missing:/last"), exists)
+  debug_assert(keys.length() == 3 && keys[0] == "/first" && keys[1] == "/a;b" && keys[2] == "/last", "POSIX paths")
+}

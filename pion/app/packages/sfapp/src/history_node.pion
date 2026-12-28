@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -21,8 +22,9 @@ import "view"
 /// else at its newest; under the status bar and over the navigation bar as `frame` says.
 fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, entry : Option[Int], frame : () -> sf::PageFrame, _serial : Int) -> Unit {
   let src = src.owned_by(v)
-  let chat = fn() { src.topic("chat", sfbase::chat_params(r)).get() }
-  let agent = fn() { sfbase::agent_json(chat().value, key) }
+  let th_st = history_station_of(src, r, key)
+  let chat = fn() { sfbase::chat_head_raw(src, r) }
+  let agent = fn() { sfbase::chat_agent_raw(chat(), key) }
   v
   .grow(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail")
   .min_height(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail")
@@ -30,9 +32,9 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
   .padding(.By(fn() { (0.0, 0.0, 0.0, frame().foot) }), loc="src/sfapp/history_node.pion@stillfail")
   |> ignore
   // its bar: back, its title, its link copied at its end (where the chat has one)
-  let title = fn() { settings::text(chat().value, "title") }
+  let title = fn() { match chat() { Some(s) => s.title; _ => "" } }
   let link = fn() {
-    match sfbase::chat_link(r.station, key) {
+    match sfbase::chat_link(th_st, key) {
       "" => ""
       l => l + "?history=" + codec::encode_uri_component(key)
     }
@@ -43,7 +45,7 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
     e.reacts(filter_shown, fn(on) { view::transition(within=e, fn() { filter_on.set(on) }) }, at_start=false)
     e.show(along_row=true, fn() { filter_on.get() }, fn(f) {
       let on = fn() { sfpages::history_only_io() }
-      sf::round_key_node(f, "filter", fn() { sf::t("web-main.history.onlyIo") }, fn() { sfpages::history_only_io_flip() }, icon_size=18.0, ink=fn() { if on() { sf::theme().p.accent } else { sf::theme().p.text } }, loc="src/sfapp/history_node.pion@stillfail")
+      sf::round_key_node(f, "filter", fn() { sf::t("web-main.history.onlyIo") }, fn() { sfpages::history_only_io_flip() }, icon_size=sf::nav_icon_size(touch_size=18.0), ink=fn() { if on() { sf::theme().p.accent } else { sf::theme().p.text } }, loc="src/sfapp/history_node.pion@stillfail")
     }, loc="src/sfapp/history_node.pion@stillfail")
     let copy_shown = fn() { title() != "" && link() != "" }
     let copy_on = signals::signal(signals::untracked(copy_shown))
@@ -51,7 +53,7 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
     e.show(along_row=true, fn() { copy_on.get() }, fn(k) {
       sf::round_key_node(k, "copy", fn() { sfbase::tr("web-mobile.history.copyLink") }, fn() {
         sfbase::copy_chat_link(signals::untracked(title), signals::untracked(link))
-      }, icon_size=18.0, loc="src/sfapp/history_node.pion@stillfail")
+      }, icon_size=sf::nav_icon_size(touch_size=18.0), loc="src/sfapp/history_node.pion@stillfail")
     }, loc="src/sfapp/history_node.pion@stillfail")
   }, loc="src/sfapp/history_node.pion@stillfail")
   // its head, once the chat says what the agent is
@@ -61,7 +63,7 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
   let held : signals::Ref[Option[sfbase::TopicLease]] = signals::ref_new(Option::None)
   v.reacts(fn() { agent() is Some(_) }, fn(known) {
     if known && held.v is Option::None {
-      held.v = Some(src.lease_topic("history", history_params(r, key)))
+      held.v = Some(src.lease_topic("history", history_params(th_st, key)))
     }
   })
   // under it, what is worth a look (its quota's chips), as tall as it is; on the details' tab its details under it,
@@ -70,8 +72,8 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
   let tips = sf::TipLayer::new(fn() { Some(v) })
   v.show(at_once=true, fn() { agent() is Option::None }, fn(w) {
     w.grow(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail") |> ignore
-    sf::waiting_node(w, fn(s) { sfpages::steps_sample_node(s, r.station, key, tips) }, error=fn() {
-      match chat().error {
+    sf::waiting_node(w, fn(s) { sfpages::steps_sample_node(s, th_st, key, tips) }, error=fn() {
+      match src.topic("chat", sfbase::chat_params(r)).get().error {
         Some(e) => sfbase::error_words(e)
         None => ""
       }
@@ -86,15 +88,15 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
       if tab.untracked() == 1 {
         history_details_node(slot, src, r, key, agent, tips)
       } else {
-        let lkey = "history/" + r.station + "/" + key
+        let lkey = "history/" + th_st + "/" + key
         match entry {
           Some(e) if !collections::ordered_map_contains_mapkey(history_placed, lkey) => {
             history_placed.set(lkey, true)
-            sfpages::history_focus(r.station, key, e)
+            sfpages::history_focus(th_st, key, e)
           }
           _ => ()
         }
-        sfpages::history_steps_node(slot, src, r.station, key, tips)
+        sfpages::history_steps_node(slot, src, th_st, key, tips)
       }
     }, loc="src/sfapp/history_node.pion@stillfail")
     |> ignore
@@ -108,8 +110,7 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
 /// first and the page stays as it is, the tab shown pressed, till it is answered (in the press's frame where it is
 /// already): then they open as they did at the press (sfpages' history_details_open). 步骤 pressed meanwhile gives that
 /// up; 步骤 itself asks nothing.
-fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, agent : () -> Option[codec::Json]) -> Unit {
-  let s = fn() { settings::field(agent(), "session") }
+fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, agent : () -> Option[core_bus::TypedChatAgent]) -> Unit {
   // (the tab pressed while what it shows is asked, and what waits for it)
   let pressed : signals::Signal[Option[Int]] = signals::signal(Option::None)
   let waiting : signals::Ref[Option[sfbase::PressWait]] = signals::ref_new(Option::None)
@@ -129,7 +130,8 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         return
       }
       pressed.set(Some(i))
-      waiting.v = Some(sfpages::history_details_open(src, sfpages::history_details_asks(r.station, key), sfpages::history_details_at(r.station, key), fn() {
+      let th_st = history_station_of(src, r, key)
+      waiting.v = Some(sfpages::history_details_open(src, sfpages::history_details_asks(th_st, key), sfpages::history_details_at(th_st, key), fn() {
         history_tab.set(i)
         pressed.set(Option::None)
       }, let_go=fn() { pressed.set(Option::None) }),)
@@ -137,7 +139,7 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
   }
   v.box(fn(h) {
     h.row(.Is(true), loc="src/sfapp/history_node.pion@stillfail").padding(.Is((18.0, 4.0, 18.0, 0.0)), loc="src/sfapp/history_node.pion@stillfail").gap(.Is(6.0), loc="src/sfapp/history_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/history_node.pion@stillfail") |> ignore
-    model_mark_big_node(h, fn() { settings::text(settings::field(s(), "maker"), "id") }, fn() { settings::text(s(), "runtime") }, 20.0, fn() { state_of_badge(sfbase::agent_json_badge(agent())) })
+    model_mark_big_node(h, fn() { match agent() { Some(x) => match x.session.maker { Some(mk) => mk.id; _ => "" }; _ => "" } }, fn() { match agent() { Some(x) => x.session.runtime; _ => "" } }, 20.0, fn() { state_of_badge(sfbase::agent_raw_badge(agent())) })
     h.box(fn(n) {
       n
       .row(.Is(true), loc="src/sfapp/history_node.pion@stillfail")
@@ -148,7 +150,7 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
       .shrink(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail")
       .min_width(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail")
       |> ignore
-      sfpages::model_agent_segments_node(n, fn() { settings::text(s(), "modelName") }, fn() { settings::text(s(), "modelShort") }, fn() { settings::text(s(), "effort") }, fn() { settings::text(s(), "agentText") }, fn() { history_name_words }, drop_short=1, drop_effort=2, drop_hide=0, cuts_last=true)
+      sfpages::model_agent_segments_node(n, fn() { match agent() { Some(x) => x.session.model_name.unwrap_or(""); _ => "" } }, fn() { match agent() { Some(x) => x.session.model_short.unwrap_or(""); _ => "" } }, fn() { match agent() { Some(x) => x.session.effort.unwrap_or(""); _ => "" } }, fn() { match agent() { Some(x) => x.session.agent_text; _ => "" } }, fn() { history_name_words }, nth=fn() { match agent() { Some(x) => x.nth.unwrap_or(0L).to_int(); _ => 0 } }, drop_short=1, drop_effort=2, drop_hide=0, cuts_last=true)
     }, loc="src/sfapp/history_node.pion@stillfail")
     |> ignore
     h.box(fn(e) {
@@ -170,12 +172,11 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 ///|
 /// What can be done to the agent now: stop a turn while it runs or waits, let an idle process go; each a 28 disc, a
 /// spinner while it is asked.
-fn history_actions_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, agent : () -> Option[codec::Json]) -> Unit {
-  let s = fn() { settings::field(agent(), "session") }
-  let key = fn() { settings::text(s(), "key") }
+fn history_actions_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, agent : () -> Option[core_bus::TypedChatAgent]) -> Unit {
+  let key = fn() { match agent() { Some(x) => x.session.key; _ => "" } }
   let has_stop = fn() { sfpages::history_working(agent()) }
-  let has_evict = fn() { settings::text(s(), "process") == "warm" }
-  v.show(at_once=true, fn() { has_stop() || has_evict() }, fn(row) {
+  let has_evict = fn() { match agent() { Some(x) => x.session.process == "warm"; _ => false } }
+  v.show(at_once=true, fn() { (has_stop() || has_evict()) && !sfbase::chat_moving(src, r) }, fn(row) {
     sf::style_node(row, fn() { sf::keys_row(size=28.0) }, loc="src/sfapp/history_node.pion@stillfail")
     row.shrink(.Is(0.0), loc="src/sfapp/history_node.pion@stillfail") |> ignore
     let one = fn(when : () -> Bool, icon : String, done : String, call : String) {
@@ -183,8 +184,9 @@ fn history_actions_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
         let dkey = fn() { call + "/" + r.station + "/" + key() }
         sf::disc_key_node(o, fn() { done }, fn() {
           let dkey = signals::untracked(dkey)
-          if !sfbase::doing(dkey) {
-            sfbase::act(src, done, dkey, call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(key()))])), done=done)
+          if !sfbase::doing(dkey) && !sfbase::chat_moving_refused(src, r) {
+            let st = sfbase::chat_live_station(src, r)
+            sfbase::act(src, done, dkey, call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(st)), ("key", codec::Json::String(key()))])), done=done)
           }
         }, side=28.0, ground=fn() { sf::theme().p.chip }, fn(k) {
           k.pick(at_once=true, fn() { sfbase::doing(dkey()) }, fn(i, busy) {
@@ -205,7 +207,7 @@ fn history_actions_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
 ///|
 /// A model's mark as the history's head has it (model_mark_big's, as nodes): its maker's mark on a tile with a
 /// hairline, `size` across, and its state's badge over the corner (solid accent waiting on someone, an accent ring at
-/// work, red failed, a breathing yellow ring waiting on work it started: sfpages' waiting_ring_node) ringed in the page's
+/// work, red failed, a breathing yellow ring (a still hourglass in Comma look) waiting on work it started: sfpages' waiting_ring_node) ringed in the page's
 /// ground (or `around`: what it stands on, a sheet's); `plain`: no tile, the
 /// maker's mark alone (an agent's card's head), as wide and tall as that mark, with a smaller badge on its corner.
 fn model_mark_big_node(v : view::View, maker : () -> String, runtime : () -> String, size : Double, state : () -> String, around? : () -> Int64, plain? : Bool, corner? : Double) -> Unit {
@@ -250,10 +252,15 @@ fn model_mark_big_node(v : view::View, maker : () -> String, runtime : () -> Str
         .lines_up(.Is(Some(.Middle)), loc="src/sfapp/history_node.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfapp/history_node.pion@stillfail")
         |> ignore
-        // (waiting: its ring made apart, its breath bound only while it waits)
-        g.pick(at_once=true, fn() { state() == "waiting" }, fn(d, waiting) {
+        // (waiting: a still hourglass in Comma look; otherwise a breathing yellow ring bound only while it waits)
+        g.pick(at_once=true, fn() { (sf::comma_look(), state() == "waiting") }, fn(d, st) {
+          let (is_comma, waiting) = st
           if waiting {
-            sfpages::waiting_ring_node(d, inner, sf::dmin(2.5, inner / 2.0))
+            if is_comma {
+              sf::comma_task_status_node(d, "waiting", b)
+            } else {
+              sfpages::waiting_ring_node(d, inner, sf::dmin(2.5, inner / 2.0))
+            }
             return
           }
           d

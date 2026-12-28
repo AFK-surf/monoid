@@ -1,0 +1,272 @@
+import "station_sys"
+
+fn mesh_test_dir() -> String {
+  let suffix = match station_sys::random_hex(12) {
+    Ok(s) => s
+    Err(_) => panic("random path")
+  }
+  station_sys::tmpdir() + "/mesh-cache-" + suffix
+}
+
+test "mesh cache: is_mesh_state_file covers all mesh state and lock paths on POSIX and Windows" {
+  debug_assert(is_mesh_state_file("/data/mesh/cloud.json"), "posix cloud.json")
+  debug_assert(is_mesh_state_file("/data/mesh/lock.json"), "posix lock.json")
+  debug_assert(is_mesh_state_file("/data/mesh/lock.json.off"), "posix lock.json.off")
+  debug_assert(is_mesh_state_file("/data/mesh/lock-pending.json"), "posix lock-pending.json")
+  debug_assert(is_mesh_state_file("/data/mesh/person-chains.json"), "posix person-chains.json")
+  debug_assert(is_mesh_state_file("/data/mesh/locks/w1.json"), "posix joined lock")
+  debug_assert(is_mesh_state_file("/data/mesh/locks/w1.json.off"), "posix joined lock off")
+  debug_assert(is_mesh_state_file("/data/mesh/locks/w1.pending.json"), "posix joined pending")
+  debug_assert(is_mesh_state_file("/data/mesh/locks/w1.bodies.json"), "posix joined bodies")
+
+  debug_assert(is_mesh_state_file("C:\\data\\mesh\\cloud.json"), "win cloud.json")
+  debug_assert(is_mesh_state_file("C:\\data\\mesh\\lock.json.off"), "win lock.json.off")
+  debug_assert(is_mesh_state_file("C:\\data\\mesh\\locks\\w2.bodies.json"), "win joined bodies")
+
+  debug_assert(is_mesh_state_file("/data/rig/grants.json"), "posix rig grants")
+  debug_assert(is_mesh_state_file("C:\\data\\rig\\grants.json"), "win rig grants")
+  debug_assert(!is_mesh_state_file("/data/rig/grants.json.tmp"), "rig grants temp excluded")
+  debug_assert(!is_mesh_state_file("/data/config.json"), "config.json is not mesh state")
+  debug_assert(!is_mesh_state_file("/data/mesh/relay-token.json"), "unrelated mesh json excluded")
+  debug_assert(!is_mesh_state_file("/data/mesh/locks/w1.tmp"), "temp file excluded")
+}
+
+test "mesh cache: optional_mesh_text_with caches hits, skips disk on ENOENT, and invalidates on cloud_changed" (w : World) {
+  station_sys::set_world(w)
+  let root = mesh_test_dir()
+  let mesh_dir = root + "/mesh"
+  let locks_dir = mesh_dir + "/locks"
+  debug_assert(station_sys::mkdir_p(locks_dir), "mkdir locks")
+
+  let paths = [
+    mesh_dir + "/cloud.json",
+    mesh_dir + "/lock.json",
+    locks_dir + "/w1.json",
+    locks_dir + "/w1.bodies.json",
+    mesh_dir + "/person-chains.json",
+  ]
+  for i in 0..<paths.length() {
+    let body = "{\"v\":" + i.to_string() + "}"
+    debug_assert(station_sys::write_file_atomic(paths[i], body.to_bytes()), "write " + paths[i])
+    let calls = AtomicInt::new(0)
+    let reader = fn(p : String) -> Result[Option[String], String] {
+      let _ = calls.fetch_add(1)
+      read_text_strict(p)
+    }
+    for _ in 0..<6 {
+      match optional_mesh_text_with(paths[i], reader, probe=fixed_snapshot_stamp) {
+        Ok(Some(text)) => debug_assert(text == body, "cached body matches")
+        _ => panic("expected Ok(Some)")
+      }
+    }
+    debug_assert(calls.load() == 1, "hit skipped underlying disk read for " + paths[i])
+  }
+
+  // Missing files (ENOENT) return Ok(None) with zero underlying open/read calls.
+  let missing_calls = AtomicInt::new(0)
+  let missing_reader = fn(p : String) -> Result[Option[String], String] {
+    let _ = missing_calls.fetch_add(1)
+    read_text_strict(p)
+  }
+  for missing in [mesh_dir + "/lock-pending.json", mesh_dir + "/lock.json.off"] {
+    match optional_mesh_text_with(missing, missing_reader) {
+      Ok(None) => ()
+      _ => panic("expected Ok(None) for missing " + missing)
+    }
+  }
+  debug_assert(missing_calls.load() == 0, "ENOENT path must not call underlying reader")
+
+  // cloud_changed increments mesh_generation() and invalidates cached mesh entries.
+  let target = locks_dir + "/w1.json"
+  let gen_before = mesh_generation()
+  cloud_changed(target)
+  debug_assert(mesh_generation() == gen_before + 1, "mesh_generation incremented")
+  let inv_calls = AtomicInt::new(0)
+  let inv_reader = fn(p : String) -> Result[Option[String], String] {
+    let _ = inv_calls.fetch_add(1)
+    read_text_strict(p)
+  }
+  let _ = optional_mesh_text_with(target, inv_reader, probe=fixed_snapshot_stamp)
+  let _ = optional_mesh_text_with(target, inv_reader, probe=fixed_snapshot_stamp)
+  debug_assert(inv_calls.load() == 1, "re-cached after invalidation")
+  cloud_changed(mesh_dir + "/other-mesh-file.json")
+  debug_assert(mesh_generation() == gen_before + 2, "any /mesh/ write increments mesh_generation")
+  let _ = optional_mesh_text_with(target, inv_reader, probe=fixed_snapshot_stamp)
+  debug_assert(inv_calls.load() == 2, "subsequent mesh_generation bump invalidated cache")
+
+  for p in paths { let _ = station_sys::unlink(p) }
+  let _ = station_sys::rmdir(locks_dir)
+  let _ = station_sys::rmdir(mesh_dir)
+  let _ = station_sys::rmdir(root)
+}
+
+test "mesh cache: cloud_files preserves immediate visibility on write/delete/rename and fail-closed on symlink/EACCES" (w : World) {
+  station_sys::set_world(w)
+  let root = mesh_test_dir()
+  let mesh_dir = root + "/mesh"
+  debug_assert(station_sys::mkdir_p(mesh_dir), "mkdir mesh")
+  let fs = cloud_files(w)
+
+  let p = mesh_dir + "/lock.json"
+  let p2 = mesh_dir + "/lock.json.off"
+  debug_assert((fs.write_private_text)(p, "{\"step\":1}").is_ok(), "write step 1")
+  debug_assert((fs.exists)(p), "exists after write")
+  match (fs.read_text)(p) {
+    Ok(Some(t)) => debug_assert(t == "{\"step\":1}", "read step 1")
+    _ => panic("expected step 1")
+  }
+
+  // Same-path overwrite is immediately visible.
+  debug_assert((fs.write_private_text)(p, "{\"step\":2}").is_ok(), "write step 2")
+  match (fs.read_text)(p) {
+    Ok(Some(t)) => debug_assert(t == "{\"step\":2}", "read step 2")
+    _ => panic("expected step 2")
+  }
+
+  // Rename immediately updates both src (Ok(None)) and dest (Ok(Some)).
+  debug_assert((fs.rename_file)(p, p2).is_ok(), "rename")
+  debug_assert(!(fs.exists)(p), "src gone after rename")
+  debug_assert((fs.exists)(p2), "dest exists after rename")
+  match (fs.read_text)(p) {
+    Ok(None) => ()
+    _ => panic("src must be Ok(None) after rename")
+  }
+  match (fs.read_text)(p2) {
+    Ok(Some(t)) => debug_assert(t == "{\"step\":2}", "dest has renamed content")
+    _ => panic("dest must have content")
+  }
+
+  // Remove immediately returns Ok(None).
+  debug_assert((fs.remove_file)(p2).is_ok(), "remove")
+  debug_assert(!(fs.exists)(p2), "gone after remove")
+  match (fs.read_text)(p2) {
+    Ok(None) => ()
+    _ => panic("must be Ok(None) after remove")
+  }
+
+  // Directory at a mesh state path stays fail-closed (Err, never Ok(None)).
+  let dir_as_file = mesh_dir + "/lock.json.off"
+  debug_assert(station_sys::mkdir_p(dir_as_file), "mkdir at lock.json.off")
+  match (fs.read_text)(dir_as_file) {
+    Err(_) => ()
+    _ => panic("directory at mesh state path must fail closed with Err")
+  }
+  let _ = station_sys::rmdir(dir_as_file)
+
+  // Symlink never hits cache and preserves read_text_strict semantics; chmod 000 stays fail-closed.
+  if station_sys::os_name() != "win32" {
+    let real = root + "/real.json"
+    let link = mesh_dir + "/person-chains.json"
+    debug_assert(station_sys::write_file_atomic(real, "{\"chains\":{}}".to_bytes()), "write real")
+    debug_assert(station_sys::symlink(real, link, false), "create symlink")
+    match file_fingerprint(link) {
+      Err(e) => debug_assert(e == "invalid_file", "symlink fingerprint rejected")
+      _ => panic("symlink must fail fingerprint")
+    }
+    let link_calls = AtomicInt::new(0)
+    for _ in 0..<3 {
+      match optional_mesh_text_with(link, fn(path : String) -> Result[Option[String], String] {
+        let _ = link_calls.fetch_add(1)
+        read_text_strict(path)
+      }) {
+        Ok(Some(t)) => debug_assert(t == "{\"chains\":{}}", "symlink preserves read_text_strict")
+        _ => panic("symlink fallback failed")
+      }
+    }
+    debug_assert(link_calls.load() == 3, "symlink never hits cache")
+    let _ = station_sys::unlink(link)
+    let _ = station_sys::unlink(real)
+
+    // Unreadable file (chmod 000): verify fail-closed when not running as root.
+    let priv_file = mesh_dir + "/lock-pending.json"
+    debug_assert((fs.write_private_text)(priv_file, "{\"pending\":true}").is_ok(), "write pending")
+    match (fs.read_text)(priv_file) {
+      Ok(Some(t)) => debug_assert(t == "{\"pending\":true}", "readable before chmod")
+      _ => panic("expected readable")
+    }
+    if station_sys::chmod(priv_file, 0) {
+      // Only assert EACCES if the process is actually denied by OS (i.e. non-root).
+      match read_text_strict(priv_file) {
+        Err(_) => {
+          match (fs.read_text)(priv_file) {
+            Err(_) => ()
+            _ => panic("chmod 000 mesh file must fail closed, never return stale cache or Ok(None)")
+          }
+        }
+        Ok(_) => ()
+      }
+      let _ = station_sys::chmod(priv_file, 384)
+    }
+    let _ = station_sys::unlink(priv_file)
+  }
+
+  let _ = station_sys::rmdir(mesh_dir)
+  let _ = station_sys::rmdir(root)
+}
+
+test "mesh cache: cloud_station_id and cloud_home_workspace project snapshot and respect removed_at" (w : World) {
+  station_sys::set_world(w)
+  let root = mesh_test_dir()
+  let mesh_dir = root + "/mesh"
+  debug_assert(station_sys::mkdir_p(mesh_dir), "mkdir mesh")
+  let cp = mesh_dir + "/cloud.json"
+  let fs = cloud_files(w)
+
+  debug_assert(cloud_station_id(root) == "", "missing cloud.json -> empty station id")
+  debug_assert(cloud_home_workspace(root).is_none(), "missing cloud.json -> None home")
+
+  debug_assert((fs.write_private_text)(cp, "{\"station\":\"st-1\",\"workspace\":\"w1\"}").is_ok(), "write active")
+  debug_assert(cloud_station_id(root) == "st-1", "station id projected")
+  debug_assert(cloud_home_workspace(root) == Some("w1"), "home workspace projected")
+
+  debug_assert((fs.write_private_text)(cp, "{\"station\":\"st-1\",\"workspace\":\"w1\",\"removed_at\":1.5}").is_ok(), "write fractional removed_at")
+  debug_assert(cloud_home_workspace(root) == Some("w1"), "non-integer removed_at ignored like json_int64_opt")
+
+  debug_assert((fs.write_private_text)(cp, "{\"station\":\"st-1\",\"workspace\":\"w1\",\"removed_at\":1700000000}").is_ok(), "write removed")
+  debug_assert(cloud_station_id(root) == "st-1", "station id still projected when removed")
+  debug_assert(cloud_home_workspace(root).is_none(), "removed_at clears home workspace")
+
+  let _ = station_sys::unlink(cp)
+  let _ = station_sys::rmdir(mesh_dir)
+  let _ = station_sys::rmdir(root)
+}
+
+test "mesh cache: cloud_exists_strict says none only for a missing file and fails closed otherwise" (w : World) {
+  station_sys::set_world(w)
+  let dir = mesh_test_dir() + "/mesh"
+  debug_assert(station_sys::mkdir_p(dir + "/locks"), "mkdir")
+  let p = dir + "/lock.json"
+  debug_assert(!cloud_exists_strict(p), "ENOENT: none")
+  debug_assert(station_sys::write_file_atomic(p, "{}".to_bytes()), "write")
+  debug_assert(cloud_exists_strict(p), "a regular file is there")
+  debug_assert(cloud_exists_strict(dir + "/locks"), "a directory is something there")
+  if station_sys::os_name() != "win32" {
+    let link = dir + "/cloud.json"
+    debug_assert(station_sys::symlink(p, link, false), "link")
+    debug_assert(cloud_exists_strict(link), "a link is something there")
+    // An unlookable parent (EACCES on lstat) is never taken for none, but for root, who looks anyway.
+    debug_assert(station_sys::chmod(dir + "/locks", 0), "chmod 0")
+    let denied = station_sys::lstat_raw_err(dir + "/locks/w1.json").is_err() && station_sys::lstat_raw_err(dir + "/locks").is_ok()
+    if denied && file_fingerprint(dir + "/locks/w1.json").is_err() { debug_assert(cloud_exists_strict(dir + "/locks/w1.json"), "EACCES fails closed") }
+    debug_assert(station_sys::chmod(dir + "/locks", 448), "chmod back")
+    let _ = station_sys::unlink(link)
+  }
+  debug_assert(!cloud_exists_strict(p + "x"), "another missing file: none")
+}
+
+test "mesh cache: station_text and station_disk_text serve rig grants from the cache, a missing one without an open" (w : World) {
+  station_sys::set_world(w)
+  let root = mesh_test_dir()
+  let p = root + "/rig/grants.json"
+  debug_assert(station_sys::mkdir_p(root + "/rig"), "mkdir")
+  debug_assert(station_text(w, p).is_err() && station_disk_text(p).is_err(), "missing: an error, as before")
+  debug_assert(station_sys::write_file_atomic(p, "{\"devices\":{}}".to_bytes()), "write")
+  match station_text(w, p) { Ok(t) => debug_assert(t == "{\"devices\":{}}", "text"); Err(_) => panic("read") }
+  match station_disk_text(p) { Ok(t) => debug_assert(t == "{\"devices\":{}}", "disk text"); Err(_) => panic("disk read") }
+  let gen = mesh_generation()
+  cloud_changed(p)
+  debug_assert(mesh_generation() != gen, "a grants write moves the mesh generation")
+  debug_assert(station_sys::write_file_atomic(p, "{\"devices\":{\"d\":1}}".to_bytes()), "rewrite")
+  cloud_changed(p)
+  match station_text(w, p) { Ok(t) => debug_assert(t == "{\"devices\":{\"d\":1}}", "new text after a write"); Err(_) => panic("reread") }
+}

@@ -1,3 +1,4 @@
+import "station_sys"
 // Full parity tests for `station/test/mesh-lines.test.ts` (both tests) against
 // production `Plane::member_line`, `Plane::member_actions`, and `Plane::member_close`
 // (`host_mesh/src/member.pion` + `mesh_door::DoorConn`).
@@ -6,13 +7,15 @@ import "base_codec"
 import "crypto"
 import "mesh_door"
 import "station_cloud"
+import "station_common"
 
 fn ml_jwk(seed : Bytes, kid : String) -> base_codec::Json {
   let x = base_codec::base64url_encode(match crypto::ed25519_public_key(seed) { Ok(p) => p; Err(_) => Bytes::new(32) })
   base_codec::json_obj([("kid", base_codec::json_str(kid)), ("x", base_codec::json_str(x))])
 }
 
-test "parity(mesh-lines): admitted member connection logs connect and end with device and traceparent trace" {
+test "parity(mesh-lines): admitted member connection logs connect and end with device and traceparent trace" (w : World) {
+  station_sys::set_world(w)
   let sk = seed_of(31)
   let jwk = ml_jwk(sk, "k1")
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
@@ -24,7 +27,7 @@ test "parity(mesh-lines): admitted member connection logs connect and end with d
   let st = match p.client.store.state { Some(s) => s; None => panic("no state") }
   p.client.store.state = Some(station_cloud::CloudState::{ ..st, workspace: ws, grant_keys: base_codec::json_obj([("keys", base_codec::json_arr([jwk]))]), revocations: [] })
   let conn = 77L
-  let door = Door::{ conn: conn, device: dev, state: mesh_door::DoorConn::new(conn), control: 1L, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  let door = Door::{ conn: conn, device: dev, state: mesh_door::DoorConn::new(conn), control: 1L, writing: false, queue: station_common::FifoQueue::new(), viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
   p.members.doors.set(conn, door)
 
   let now = 1700000000L
@@ -63,7 +66,7 @@ test "parity(mesh-lines): admitted member connection logs connect and end with d
   f.asks.set(1L, Asked::{ serial: 99L, op: "accept", conn: 0L })
   let p_relay = Plane::{ ..p, front: Some(f), said: [] }
   p_relay.front_line("{\"id\":1,\"ok\":{\"conn\":78,\"remote\":\"" + dev + "\",\"alpn\":\"stillfail/member/1\",\"via\":\"relay\"}}")
-  let relay_door = Door::{ conn: 78L, device: dev, state: mesh_door::DoorConn::new(78L), control: 2L, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  let relay_door = Door::{ conn: 78L, device: dev, state: mesh_door::DoorConn::new(78L), control: 2L, writing: false, queue: station_common::FifoQueue::new(), viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
   p_relay.members.doors.set(78L, relay_door)
   match p_relay.member_line(relay_door, hello, true, now) {
     Ok(_) => ()
@@ -104,7 +107,8 @@ test "parity(mesh-lines): admitted member connection logs connect and end with d
   debug_assert(saw_email, "expected client connected with email=a@x and without bogus ways=")
 }
 
-test "parity(mesh-lines): refused member credential writes refusal reason, closes with credential_refused, and logs once" {
+test "parity(mesh-lines): refused member credential writes refusal reason, closes with credential_refused, and logs once" (w : World) {
+  station_sys::set_world(w)
   let sk1 = seed_of(41)
   let sk2 = seed_of(81)
   let jwk1 = ml_jwk(sk1, "k1")
@@ -115,7 +119,7 @@ test "parity(mesh-lines): refused member credential writes refusal reason, close
   let st = match p.client.store.state { Some(s) => s; None => panic("no state") }
   p.client.store.state = Some(station_cloud::CloudState::{ ..st, workspace: ws, grant_keys: base_codec::json_obj([("keys", base_codec::json_arr([jwk1]))]), revocations: [] })
   let conn = 88L
-  let door = Door::{ conn: conn, device: dev, state: mesh_door::DoorConn::new(conn), control: 2L, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  let door = Door::{ conn: conn, device: dev, state: mesh_door::DoorConn::new(conn), control: 2L, writing: false, queue: station_common::FifoQueue::new(), viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
   p.members.doors.set(conn, door)
 
   let now = 1700000000L
@@ -198,10 +202,11 @@ test "parity(mesh-lines): refused member credential writes refusal reason, close
     debug_assert(!line.contains("station stopping"), "refused device must not log station stopping")
     if line.contains("connection ended") { ended_lines.push(line) }
   }
-  debug_assert(ended_lines.length() == 1 && ended_lines[0] == "connection ended error=credential_refused", "expected exact 'connection ended error=credential_refused', got " + ended_lines.join(", "))
+  debug_assert(ended_lines.length() == 1 && ended_lines[0] == "connection ended error=credential_refused device=fedcba987654 lasted=0", "expected the refused device named, got " + ended_lines.join(", "))
 }
 
-test "parity(mesh-lines): front accept via (direct vs relay) propagates to member_line client connected log" {
+test "parity(mesh-lines): front accept via (direct vs relay) propagates to member_line client connected log" (w : World) {
+  station_sys::set_world(w)
   let sk = seed_of(51)
   let jwk = ml_jwk(sk, "k1")
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
@@ -218,7 +223,7 @@ test "parity(mesh-lines): front accept via (direct vs relay) propagates to membe
   p.front_line("{\"id\":1,\"ok\":{\"conn\":91,\"remote\":\"" + dev + "\",\"alpn\":\"7374696c6c6661696c2f61646d696e2f31\",\"via\":\"direct\"}}")
   debug_assert(front.vias.get(91L) == Some("direct"), "front_line records via=direct")
 
-  let door = Door::{ conn: 91L, device: dev, state: mesh_door::DoorConn::new(91L), control: 1L, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  let door = Door::{ conn: 91L, device: dev, state: mesh_door::DoorConn::new(91L), control: 1L, writing: false, queue: station_common::FifoQueue::new(), viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
   p.members.doors.set(91L, door)
   let now = 1700000000L
   let jwt = credential_by(sk, "k1", [

@@ -55,7 +55,7 @@ pub fn pressed_box_node(v : view::View, press : () -> Unit, corner : view::Live[
 ///|
 /// A press's ripple and sink over node `v`, as big as the press says it is laid out as it goes down (Drag's `w`, `h`:
 /// nothing read back of its layout), its corners
-/// `corner`, the disc in `ink` as it is now (black at .1 by default, @motion.ripple_ink; a theme's, followed as it changes); sunk while pressed where `grounded` (a
+/// `corner`, the disc in `ink` as it is now (press_ink by default: black at .1 in a light theme, @motion.ripple_ink; the words' ink in a dark one; a theme's, followed as it changes); sunk while pressed where `grounded` (a
 /// ground of its own). Told the press's where, when and how big it is then; its letting go is the node's
 /// (View::pressed). A finger's press in what scrolls shows once it has stayed tap_indication_ms (Ctx::pressed's, Compose's
 /// clickable in a scrollable container): one that goes on to scroll shows nothing; a tap quicker than that shows
@@ -63,7 +63,7 @@ pub fn pressed_box_node(v : view::View, press : () -> Unit, corner : view::Live[
 /// false (a row whose ground a pointer's press lights itself: the old view's press_ripple), shows nothing of its own.
 
 fn press_look(v : view::View, corner : view::Live[Double], grounded : () -> Bool, ink? : () -> Int64, pointer? : Bool, loc~ : String = "") -> PressLook {
-  let ink = match ink { Some(v2) => v2, None => fn() { motion::ripple_ink } }
+  let ink = match ink { Some(v2) => v2, None => fn() { press_ink() } }
   let pointer = match pointer { Some(v2) => v2, None => true }
 
   // (the ripples' places, by their numbers, in the order they were made: each holds the ripple it shows now and
@@ -140,7 +140,9 @@ fn press_look(v : view::View, corner : view::Live[Double], grounded : () -> Bool
   // a key that is never pressed holds none; over what it holds, no room of the column's to come into: at once)
   let pressed_once : signals::Signal[Bool] = signals::signal(false)
   v.show(fn() { pressed_once.get() }, at_once=true, fn(over) {
-    over.made_for(loc).over(.Is(true), loc="src/controls/press_look_node.pion@ui").radius(corner, loc="src/controls/press_look_node.pion@ui").clips(.Is(true), loc="src/controls/press_look_node.pion@ui") |> ignore
+    // (cut by its key's own shape where the key is round itself: what it is at rest and pressed one shape, whatever
+    // corner it was told; `corner` where the key is square, its ground drawn by what it holds)
+    over.made_for(loc).over(.Is(true), loc="src/controls/press_look_node.pion@ui").radius(corner, loc="src/controls/press_look_node.pion@ui").corners(.By(fn() { press_key_corners(v) }), loc="src/controls/press_look_node.pion@ui").clips(.Is(true), loc="src/controls/press_look_node.pion@ui") |> ignore
     // (a pointer's veil over all of it, evenly: made as its first pointer's press shows)
     over.show(fn() { pointer_once.get() }, at_once=true, fn(ink_over) {
       ink_over
@@ -335,9 +337,19 @@ pub fn row_presses_node(v : view::View, corner : view::Live[Double], key_press :
 }
 
 ///|
-/// A press's look on a button over mbui's headless button, handed it by that button's Hold (its press going down, a tap
+/// A press's look on a button over Invar's headless button, handed it by that button's Hold (its press going down, a tap
 /// a finger let go before it showed), never by a gesture of the look's own (headless.mbt: a look takes no press):
 /// `kept` the look's, made as it draws; told only while `live`. A press held however long is still its press.
 fn ripple_hold(kept : signals::Ref[Option[PressLook]], live : () -> Bool) -> headless::Hold {
   headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { false }, down=fn(d) { if live() && kept.v is Some(r) { (r.down)(d) } }, tapped=fn(d) { if live() && kept.v is Some(r) { (r.tapped)(d) } })
+}
+
+///|
+/// The corners key `v` is drawn round by, each, where it is round at all, in Comma's look: what its press is cut by.
+/// None where it is square (its ground, if any, drawn by what it holds), and in still.fail's look (its presses cut
+/// as each says, some concentric with a group round them rather than with the key).
+fn press_key_corners(v : view::View) -> Option[(Double, Double, Double, Double)] {
+  guard comma_look_set.untracked() else { return Option::None }
+  let k = v.corners_said()
+  if k.0 > 0.0 || k.1 > 0.0 || k.2 > 0.0 || k.3 > 0.0 { Some(k) } else { Option::None }
 }

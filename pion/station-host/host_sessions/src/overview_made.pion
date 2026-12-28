@@ -1,0 +1,46 @@
+import "base_codec"
+
+// What one publication's member overviews cost, for the lines of a stall it is in (actor_watch.pion): whether many were
+// made or one was slow. Counted on the sessions actor, read by the watch's thread as it goes. Numbers alone: never whose.
+struct OverviewMade {
+  // The actor's step count (`ActorWatch.rounds`), and which it was as this publication began: another step's stall says
+  // nothing of it.
+  rounds : AtomicInt
+  round : AtomicInt
+  // The devices' streams it is made for.
+  streams : AtomicInt
+  // The views made so far (viewers who see the same share one), the longest one and all of them, in milliseconds.
+  views : AtomicInt
+  longest_ms : AtomicInt
+  total_ms : AtomicInt
+}
+
+fn OverviewMade::new(rounds : AtomicInt) -> OverviewMade {
+  OverviewMade::{ rounds, round: AtomicInt::new(-1), streams: AtomicInt::new(0), views: AtomicInt::new(0), longest_ms: AtomicInt::new(0), total_ms: AtomicInt::new(0) }
+}
+
+fn OverviewMade::begin(self : OverviewMade, streams : Int) -> Unit {
+  self.streams.store(streams)
+  self.views.store(0)
+  self.longest_ms.store(0)
+  self.total_ms.store(0)
+  self.round.store(self.rounds.load())
+}
+
+fn OverviewMade::view(self : OverviewMade, ms : Int64) -> Unit {
+  let took = ms.to_int()
+  let _ = self.views.fetch_add(1)
+  let _ = self.total_ms.fetch_add(took)
+  if took > self.longest_ms.load() { self.longest_ms.store(took) }
+}
+
+// Said of a stall in the actor's step `round`: none where that step made no member overviews.
+fn OverviewMade::fields(self : OverviewMade, round : Int) -> Array[(String, base_codec::Json)] {
+  if self.round.load() != round { return [] }
+  [
+    ("overviewStreams", base_codec::json_int(self.streams.load())),
+    ("overviewViews", base_codec::json_int(self.views.load())),
+    ("overviewLongestMs", base_codec::json_int(self.longest_ms.load())),
+    ("overviewTotalMs", base_codec::json_int(self.total_ms.load())),
+  ]
+}

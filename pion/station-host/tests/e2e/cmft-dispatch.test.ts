@@ -6,13 +6,14 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { endRunners } from "./end-runners.ts";
 
 type Json = any;
 
@@ -192,10 +193,14 @@ function appendUsage(turnNum) {
   };
   fs.appendFileSync(path.join(dir, "rs_1.jsonl"), JSON.stringify(rec) + "\\n");
 }
-async function runTurn(srv, auth, turnNum) {
-  const listed = (await rpcRaw(srv, auth, "tools/list", {})).result;
-  const names = listed.tools.map((t) => t.name);
-  const called = (await rpcRaw(srv, auth, "tools/call", { name: "cft__reply_to_user", arguments: { text: turnNum === 1 ? "hi Ada" : "hi again" } })).result;
+async function runTurn(srv, cftSrv, auth, turnNum) {
+  const coreListed = (await rpcRaw(srv, auth, "tools/list", {})).result;
+  const cftListed = cftSrv ? (await rpcRaw(cftSrv, auth, "tools/list", {})).result : { tools: [] };
+  const names = [
+    ...coreListed.tools.map((t) => t.name),
+    ...(cftListed && cftListed.tools ? cftListed.tools.map((t) => "cft__" + t.name) : []),
+  ];
+  const called = (await rpcRaw(cftSrv || srv, auth, "tools/call", { name: cftSrv ? "reply_to_user" : "cft__reply_to_user", arguments: { text: turnNum === 1 ? "hi Ada" : "hi again" } })).result;
   const indirectChatPost = await rpcRaw(srv, auth, "tools/call", { name: "station_tool", arguments: { name: "chat_post" } });
   const indirectChatState = await rpcRaw(srv, auth, "tools/call", { name: "station_tool", arguments: { name: "chat_state" } });
   appendUsage(turnNum);
@@ -209,6 +214,7 @@ async function runTurn(srv, auth, turnNum) {
 async function main() {
   const c = cfg.trim().startsWith("{") ? JSON.parse(cfg) : JSON.parse(fs.readFileSync(cfg, "utf8"));
   const srv = c.mcpServers.stillfail;
+  const cftSrv = c.mcpServers["sf-cft"] || null;
   const auth = String(srv.headers.Authorization || srv.headers.authorization).replace(/\\$\\{([^}]+)\\}/g, (_, k) => process.env[k] || "");
   const hasStreamIn = process.argv.includes("--input-format");
   let turnNum = 0;
@@ -216,7 +222,7 @@ async function main() {
   if (!hasStreamIn) {
     turnNum += 1;
     fs.writeFileSync(${JSON.stringify(turnFile)}, String(turnNum));
-    await runTurn(srv, auth, turnNum);
+    await runTurn(srv, cftSrv, auth, turnNum);
     process.exit(0);
   }
   const rl = readline.createInterface({ input: process.stdin });
@@ -227,7 +233,7 @@ async function main() {
     if (msg && msg.type === "control_request") continue;
     turnNum += 1;
     fs.writeFileSync(${JSON.stringify(turnFile)}, String(turnNum));
-    await runTurn(srv, auth, turnNum);
+    await runTurn(srv, cftSrv, auth, turnNum);
   }
   process.exit(0);
 }
@@ -377,14 +383,7 @@ test("Cue's cmft.dispatch runs a host-isolated session on the connect's bind wit
     comma.server.closeAllConnections();
     comma.server.close();
     // (a stopping host leaves its agents' runners for the next to take up: what it left ended by what their files say)
-    const runners = join(data, "run", "runners");
-    for (const f of existsSync(runners) ? readdirSync(runners).filter((n) => n.endsWith(".json")) : []) {
-      try {
-        const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
-        if (typeof info.pgid === "number") try { process.kill(-info.pgid, "SIGKILL"); } catch {}
-        if (typeof info.runner === "number") try { process.kill(info.runner, "SIGKILL"); } catch {}
-      } catch {}
-    }
+    await endRunners(data);
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -395,14 +394,7 @@ async function stopHostAndRunners(host: ChildProcess, data: string) {
     host.kill("SIGTERM");
     await new Promise((r) => host.once("exit", r));
   }
-  const runners = join(data, "run", "runners");
-  for (const f of existsSync(runners) ? readdirSync(runners).filter((n) => n.endsWith(".json")) : []) {
-    try {
-      const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
-      if (typeof info.pgid === "number") try { process.kill(-info.pgid, "SIGKILL"); } catch {}
-      if (typeof info.runner === "number") try { process.kill(info.runner, "SIGKILL"); } catch {}
-    } catch {}
-  }
+  await endRunners(data);
 }
 
 const SHADOW_AND_HANDOVER_AGENT = (logFile: string) => `#!/usr/bin/env node
@@ -415,12 +407,16 @@ async function rpcRaw(srv, auth, method, params) {
   const r = await fetch(srv.url, { method: "POST", headers: { "content-type": "application/json", authorization: auth }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
   return await r.json();
 }
-async function runTurn(srv, auth) {
-  const listed = (await rpcRaw(srv, auth, "tools/list", {})).result;
-  const names = (listed && listed.tools ? listed.tools : []).map((t) => t.name);
-  const legacyCall = await rpcRaw(srv, auth, "tools/call", { name: "cft__legacy_only", arguments: {} });
+async function runTurn(srv, cftSrv, auth) {
+  const coreListed = (await rpcRaw(srv, auth, "tools/list", {})).result;
+  const cftListed = cftSrv ? (await rpcRaw(cftSrv, auth, "tools/list", {})).result : { tools: [] };
+  const names = [
+    ...(coreListed && coreListed.tools ? coreListed.tools.map((t) => t.name) : []),
+    ...(cftListed && cftListed.tools ? cftListed.tools.map((t) => "cft__" + t.name) : []),
+  ];
+  const legacyCall = await rpcRaw(cftSrv || srv, auth, "tools/call", { name: cftSrv ? "legacy_only" : "cft__legacy_only", arguments: {} });
   const replyCall = names.includes("cft__reply_to_user")
-    ? await rpcRaw(srv, auth, "tools/call", { name: "cft__reply_to_user", arguments: { text: "ok" } })
+    ? await rpcRaw(cftSrv || srv, auth, "tools/call", { name: cftSrv ? "reply_to_user" : "cft__reply_to_user", arguments: { text: "ok" } })
     : null;
   fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ cwd: process.cwd(), names, legacyCall, replyCall }) + "\\n");
   await rpcRaw(srv, auth, "tools/call", { name: "chat_state", arguments: { kind: "all_done", done: "turn done" } });
@@ -430,9 +426,10 @@ async function runTurn(srv, auth) {
 async function main() {
   const c = cfg.trim().startsWith("{") ? JSON.parse(cfg) : JSON.parse(fs.readFileSync(cfg, "utf8"));
   const srv = c.mcpServers.stillfail;
+  const cftSrv = c.mcpServers["sf-cft"] || null;
   const auth = String(srv.headers.Authorization || srv.headers.authorization).replace(/\\$\\{([^}]+)\\}/g, (_, k) => process.env[k] || "");
   if (!process.argv.includes("--input-format")) {
-    await runTurn(srv, auth);
+    await runTurn(srv, cftSrv, auth);
     process.exit(0);
   }
   const rl = readline.createInterface({ input: process.stdin });
@@ -441,7 +438,7 @@ async function main() {
     let msg = null;
     try { msg = JSON.parse(line); } catch {}
     if (msg && msg.type === "control_request") continue;
-    await runTurn(srv, auth);
+    await runTurn(srv, cftSrv, auth);
   }
   process.exit(0);
 }

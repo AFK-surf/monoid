@@ -1,0 +1,283 @@
+// What `--smoke-shell` asks of the station's file ops (`host_shim` answering them over `station_fs_ops`) with the
+// real shell: zstd through the shell's libzstd, an answer off the asking thread, and a stop settling what is under way.
+
+import "base_codec"
+import "builders_core"
+import "fs"
+import "host_shim"
+
+fn shell_value_of(op : String, args : String) -> base_codec::Json {
+  match base_codec::json_parse(host_shim::shell_sync(op, args)) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "value") {
+      Some(v) => v
+      None => {
+        host_shim::stop()
+        panic(op + " failed: " + base_codec::json_stringify(j))
+      }
+    }
+    base_codec::JsonParseResult::Err(e) => {
+      host_shim::stop()
+      panic(op + " answered malformed json: " + e)
+    }
+  }
+}
+
+fn station_fs_round(dir : String, round : Int) -> Unit {
+  let text = "pion-fs-ops-" + round.to_string() + "\n"
+  let sb = StringBuilder::new()
+  for _i in 0..<2000 {
+    sb.write_string(text)
+  }
+  let whole = sb.to_string()
+  let path = dir + "/fs-ops-r" + round.to_string() + "/t"
+  let path_json = base_codec::json_stringify(base_codec::json_str(path + ".zst"))
+  let written = shell_value_of("fs.write", "{\"path\":" + path_json + ",\"text\":" + base_codec::json_stringify(base_codec::json_str(whole)) + ",\"zstd\":true}")
+  match base_codec::json_get(written, "size") {
+    Some(base_codec::Json::Num(n, _)) => if n <= 0.0 || n >= 2000.0 {
+      host_shim::stop()
+      panic("fs.write zstd wrote " + n.to_string() + " bytes")
+    }
+    _ => {
+      host_shim::stop()
+      panic("fs.write answered no size")
+    }
+  }
+  let back = shell_value_of("fs.read", "{\"path\":" + path_json + ",\"zstd\":true}")
+  if base_codec::json_stringify(back) != base_codec::json_stringify(base_codec::json_str(whole)) {
+    host_shim::stop()
+    panic("fs.read zstd did not give back what was written")
+  }
+  let opened = shell_value_of("text.open", "{\"path\":" + base_codec::json_stringify(base_codec::json_str(path)) + ",\"lines\":true}")
+  let id = base_codec::json_stringify(base_codec::json_get(opened, "id").unwrap_or(base_codec::Json::Null))
+  let parts = StringBuilder::new()
+  while true {
+    match shell_value_of("text.next", "{\"id\":" + id + "}") {
+      base_codec::Json::Str(part) => parts.write_string(part)
+      _ => break
+    }
+  }
+  let _ = shell_value_of("text.close", "{\"id\":" + id + "}")
+  if parts.to_string() != whole {
+    host_shim::stop()
+    panic("text.* over a .zst did not read it whole")
+  }
+  let call_id = (round * 10 + 3).to_int64()
+  host_shim::shell_call(call_id, "fs.hash", "{\"path\":" + path_json + "}", None)
+  let t0 = host_shim::now_ms()
+  let mut hashed = ""
+  while hashed.length() == 0 && host_shim::now_ms() - t0 < 5000L {
+    match host_shim::wait(200L) {
+      Some(host_shim::HostEvent::ShellDone(done)) => if done.id == call_id {
+        if done.error.length() > 0 {
+          host_shim::stop()
+          panic("async fs.hash failed: " + done.error)
+        }
+        hashed = done.json
+      }
+      _ => ()
+    }
+  }
+  if hashed != base_codec::json_stringify(base_codec::json_get(written, "sha256").unwrap_or(base_codec::Json::Null)) {
+    host_shim::stop()
+    panic("async fs.hash answered " + hashed)
+  }
+  // A frame holding more than a part is read a part at a time (the shell's `zstd.push` `more`), and its bytes whole.
+  if round == 1 {
+    let big = StringBuilder::new()
+    let line = "{\"n\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n"
+    let mut big_len = 0
+    while big_len < 9437184 {
+      big.write_string(line)
+      big_len = big_len + line.length()
+    }
+    let whole_big = big.to_string()
+    let big_path = dir + "/fs-ops-big"
+    let big_zst = base_codec::json_stringify(base_codec::json_str(big_path + ".zst"))
+    let _ = shell_value_of("fs.write", "{\"path\":" + big_zst + ",\"text\":" + base_codec::json_stringify(base_codec::json_str(whole_big)) + ",\"zstd\":true}")
+    let opened_big = shell_value_of("text.open", "{\"path\":" + base_codec::json_stringify(base_codec::json_str(big_path)) + ",\"lines\":true}")
+    let big_id = base_codec::json_stringify(base_codec::json_get(opened_big, "id").unwrap_or(base_codec::Json::Null))
+    let mut got_len = 0
+    let mut part_count = 0
+    while true {
+      match shell_value_of("text.next", "{\"id\":" + big_id + "}") {
+        base_codec::Json::Str(part) => {
+          got_len = got_len + part.to_bytes().length()
+          part_count = part_count + 1
+        }
+        _ => break
+      }
+    }
+    let _ = shell_value_of("text.close", "{\"id\":" + big_id + "}")
+    if got_len != whole_big.to_bytes().length() || part_count < 2 {
+      host_shim::stop()
+      panic("text.* over a big .zst read " + got_len.to_string() + " bytes in " + part_count.to_string() + " parts")
+    }
+    match shell_value_of("fs.bytes", "{\"path\":" + big_zst + ",\"zstd\":true}") {
+      base_codec::Json::Str(h) => if h.to_bytes().length() != 2 * whole_big.to_bytes().length() {
+        host_shim::stop()
+        panic("fs.bytes zstd gave " + h.to_bytes().length().to_string() + " hex digits")
+      }
+      _ => {
+        host_shim::stop()
+        panic("fs.bytes zstd gave nothing")
+      }
+    }
+  }
+}
+
+/// The answer to `id`, waited for at most a minute (a check never hangs).
+fn wait_for(id : Int64) -> host_shim::ShellDone {
+  let until = host_shim::now_ms() + 60000L
+  while host_shim::now_ms() < until {
+    match host_shim::wait(1000L) {
+      Some(host_shim::HostEvent::ShellDone(d)) => if d.id == id {
+        return d
+      }
+      _ => ()
+    }
+  }
+  host_shim::stop()
+  panic("no answer to " + id.to_string() + " in a minute")
+}
+
+fn stat_args(path : String) -> String {
+  "{\"path\":" + base_codec::json_stringify(base_codec::json_str(path)) + "}"
+}
+
+/// An op asked on the side lane is answered there; a start that replaces the shell lets the old run's text readers
+/// go and answers the new run's calls; a start with no shell's directory keeps them.
+fn fs_lanes_check(dir : String) -> Unit {
+  if !host_shim::start(dir, false) {
+    panic("shell start failed for the lane check")
+  }
+  host_shim::set_side_range(-100L, -1L)
+  host_shim::shell_call(-7L, "fs.stat", stat_args(dir), None)
+  let until = host_shim::now_ms() + 60000L
+  let mut side = ""
+  while side.length() == 0 && host_shim::now_ms() < until {
+    match host_shim::wait_side(1000L) {
+      Some(host_shim::HostEvent::ShellDone(d)) => if d.id == -7L {
+        side = if d.error.length() > 0 { "error: " + d.error } else { d.json }
+      }
+      _ => ()
+    }
+  }
+  host_shim::set_side_range(1L, 0L)
+  if side != "\"dir\"" {
+    host_shim::stop()
+    panic("the side lane's fs.stat answered " + side)
+  }
+  let text_path = dir + "/fs-ops-lanes.txt"
+  let _ = shell_value_of("fs.write", "{\"path\":" + base_codec::json_stringify(base_codec::json_str(text_path)) + ",\"text\":\"a\\nb\\n\"}")
+  let opened = shell_value_of("text.open", "{\"path\":" + base_codec::json_stringify(base_codec::json_str(text_path)) + "}")
+  let id = base_codec::json_stringify(base_codec::json_get(opened, "id").unwrap_or(base_codec::Json::Null))
+  let _ = host_shim::start("", false)
+  if base_codec::json_stringify(shell_value_of("text.next", "{\"id\":" + id + "}")) != "\"a\\nb\\n\"" {
+    host_shim::stop()
+    panic("a start with no shell's directory let a reader go")
+  }
+  if !host_shim::start(dir, false) {
+    panic("shell restart failed for the lane check")
+  }
+  if !host_shim::shell_sync("text.next", "{\"id\":" + id + "}").contains("no reader") {
+    host_shim::stop()
+    panic("a reader outlived the shell a start replaced")
+  }
+  host_shim::shell_call(9L, "fs.stat", stat_args(dir), None)
+  let d = wait_for(9L)
+  if d.json != "\"dir\"" {
+    host_shim::stop()
+    panic("the replacing start's run answered " + d.json + " / " + d.error)
+  }
+  host_shim::stop()
+}
+
+/// A program blocked on a FIFO holds a stop until it ends (the ops under way settle first, whatever time that
+/// takes: no clock in it); meanwhile no op is taken on either lane, and once the shell is started again a call of
+/// the new run with the old call's id gets its own answer. Where no `mkfifo` runs (Windows) there is nothing to do.
+fn fs_lifecycle_check(w : World, dir : String) -> Unit {
+  fs_lanes_check(dir)
+  if !host_shim::start(dir, false) {
+    panic("shell start failed for the stop check")
+  }
+  let fifo = dir + "/fs-ops-fifo"
+  let _ = fs::remove_file(w, fifo)
+  let made = shell_value_of("proc.run", "{\"command\":\"mkfifo\",\"args\":[" + base_codec::json_stringify(base_codec::json_str(fifo)) + "],\"code\":true}")
+  if base_codec::json_stringify(made) != "{\"code\":0,\"out\":\"\"}" {
+    host_shim::stop()
+    return
+  }
+  let id = 4242L
+  host_shim::shell_call(id, "proc.run", "{\"command\":\"sh\",\"args\":[\"-c\",\"read x < \\\"$F\\\"\"],\"timeoutMs\":120000,\"env\":{\"F\":" + base_codec::json_stringify(base_codec::json_str(fifo)) + "},\"code\":true}", None)
+  // (here already: the call returned while its program waits on the FIFO, which nothing has opened to write)
+  let stopped = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      host_shim::stop()
+      let _ = host_shim::start(dir, false)
+      stopped.store(1)
+    })
+    // the stop takes no op while it waits, on either lane, till the one under way ends
+    let mut refused = false
+    let until = host_shim::now_ms() + 60000L
+    while !refused {
+      if host_shim::now_ms() > until {
+        panic("the stop never began")
+      }
+      let r = host_shim::shell_sync("fs.stat", "{\"path\":" + base_codec::json_stringify(base_codec::json_str(dir)) + "}")
+      refused = r.contains("stopped")
+    }
+    let blocking = host_shim::shell_call_blocking("fs.stat", "{\"path\":" + base_codec::json_stringify(base_codec::json_str(dir)) + "}", None)
+    if !blocking.error.contains("stopped") {
+      panic("shell_call_blocking taken while the shell stops: " + blocking.json)
+    }
+    // a reader asked for while it stops is refused, never put in the table the stop is letting go
+    if !host_shim::shell_sync("text.open", "{\"path\":" + base_codec::json_stringify(base_codec::json_str(fifo)) + "}").contains("stopped") {
+      panic("text.open taken while the shell stops")
+    }
+    // a client asking while it stops is refused at once
+    match builders_core::ShellClient::new().shell_call_wait("fs.stat", base_codec::json_obj([("path", base_codec::json_str(dir))]), None) {
+      Err(e) => if !e.message.contains("stopped") {
+        panic("shell_call_wait refused otherwise: " + e.message)
+      }
+      Ok(_) => panic("shell_call_wait taken while the shell stops")
+    }
+    if stopped.load() != 0 {
+      panic("the shell stopped with an op still under way")
+    }
+    // the FIFO opened to write and closed: its reader ends, and the stop goes on
+    // (opened without waiting: none reading it yet is ENXIO, asked again for a minute at most, so a program that
+    // ended early never leaves this open waiting for good)
+    let pause : Channel[Int] = Channel::new(1)
+    let opened_until = host_shim::now_ms() + 60000L
+    let mut opened = false
+    while !opened {
+      match fs::open(w, fifo, fs::OpenOptions::{ ..fs::open_options(), read: false, write: true, nonblock: true }) {
+        Ok(f) => {
+          let _ = fs::close(w, f)
+          opened = true
+        }
+        Err(e) => {
+          // (only ENXIO, none reading it yet, is asked again)
+          if e.code != 6 || host_shim::now_ms() > opened_until {
+            panic("cannot open the FIFO: " + e.message)
+          }
+          let _ = pause.recv_timeout(10L)
+        }
+      }
+    }
+  })
+  if stopped.load() != 1 {
+    panic("the stop did not end")
+  }
+  // a call of the new run with the old call's id: its own answer, never the old run's
+  host_shim::shell_call(id, "fs.stat", "{\"path\":" + base_codec::json_stringify(base_codec::json_str(dir)) + "}", None)
+  let d = wait_for(id)
+  if d.json != "\"dir\"" {
+    host_shim::stop()
+    panic("the new run's call " + id.to_string() + " was answered " + d.json + " / " + d.error)
+  }
+  host_shim::stop()
+  let _ = fs::remove_file(w, fifo)
+}

@@ -71,7 +71,7 @@ pub fn build_kiro_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
     runtime: RuntimeKind::Kiro,
     program: "kiro-cli",
     args: ["acp", "--trust-all-tools"],
-    env: env,
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: None,
     mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
@@ -83,5 +83,6 @@ pub fn build_kiro_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
     silent_subagents_enabled: false,
     pty_mode: false,
     no_local_tools: false,
+    codex_turn_tier: None
   })
 }

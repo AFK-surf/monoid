@@ -1,0 +1,54 @@
+import "base_codec"
+
+fn xsv_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("xshare_linked_starter views check failed: " + msg)
+  }
+}
+
+test "fb248 views: is_xshare_starter_person recognizes linked Feishu/Slack IDs and case-insensitive emails, rejects email-only and plugin IDs" {
+  let feishu_creator = base_codec::json_obj([
+    ("id", base_codec::json_str("slack:fs1:ou_lin")),
+    ("via", base_codec::json_str("feishu")),
+  ])
+  let slack_creator = base_codec::json_obj([
+    ("id", base_codec::json_str("slack:sl1:U_LIN")),
+    ("via", base_codec::json_str("slack")),
+  ])
+  let email_creator = base_codec::json_obj([
+    ("id", base_codec::json_str("Lin@Example.com")),
+    ("via", base_codec::json_str("cloud")),
+  ])
+  let email_only = base_codec::json_obj([
+    ("id", base_codec::json_str("person-id")),
+    ("email", base_codec::json_str("lin@example.com")),
+  ])
+  let plugin_creator = base_codec::json_obj([
+    ("id", base_codec::json_str("plugin:p1:ou_lin")),
+    ("via", base_codec::json_str("plugin")),
+  ])
+  let other_feishu = base_codec::json_obj([
+    ("id", base_codec::json_str("slack:fs1:ou_other")),
+    ("via", base_codec::json_str("feishu")),
+  ])
+
+  xsv_must(is_xshare_starter_person(feishu_creator, "lin@example.com", ["ou_lin"]), "bare Feishu open_id matches")
+  xsv_must(is_xshare_starter_person(feishu_creator, "lin@example.com", ["slack:fs1:ou_lin"]), "full slack:<connect>:<id> matches")
+  xsv_must(is_xshare_starter_person(slack_creator, "lin@example.com", ["U_LIN"]), "bare Slack user_id matches")
+  xsv_must(is_xshare_starter_person(email_creator, "lin@example.com", []), "case-insensitive email matches")
+  xsv_must(!is_xshare_starter_person(email_only, "lin@example.com", ["ou_lin"]), "email-only match rejected for share")
+  xsv_must(!is_xshare_starter_person(plugin_creator, "lin@example.com", ["ou_lin"]), "plugin starter rejected")
+  xsv_must(!is_xshare_starter_person(other_feishu, "lin@example.com", ["ou_lin"]), "other Feishu user rejected")
+
+  // `is_viewer_person` also handles Feishu `via: "feishu"` (`slack:<connect>:<id>`) and case-insensitive `id`,
+  // without stripping non-`slack:` team prefixes on `via: "feishu"`.
+  let feishu_team_prefixed = base_codec::json_obj([
+    ("id", base_codec::json_str("T012345:ou_lin")),
+    ("via", base_codec::json_str("feishu")),
+  ])
+  let marks = ViewerMarks::{ ..ViewerMarks::new("lin@example.com"), selves: ["ou_lin"] }
+  xsv_must(is_viewer_person(feishu_creator, marks), "is_viewer_person matches Feishu creator via selves")
+  xsv_must(is_viewer_person(email_creator, marks), "is_viewer_person matches case-insensitive id")
+  xsv_must(!is_viewer_person(other_feishu, marks), "is_viewer_person rejects other Feishu user")
+  xsv_must(!is_viewer_person(feishu_team_prefixed, marks), "is_viewer_person must not strip non-slack: prefix on feishu")
+}

@@ -1,0 +1,51 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_ops"
+import "station_store"
+
+// What a chat stopped by a move says as a person next speaks in it (hub.ts `stoppedNotice`, move/chats.ts `stop`): what
+// it waits for and where that is, once a stop. The stop itself says nothing: an account moved away never posts into
+// every chat that used it.
+
+// Whether chat `key` is stopped and has not said so in this stop: true once.
+fn RoomUses::tell_stopped(self : RoomUses, key : String) -> Bool {
+  self.stopped.with_lock(fn(stopped) {
+    let untold = stopped.get(key) == Some(true)
+    if untold { stopped.set(key, false) }
+    untold
+  })
+}
+
+fn stopped_words(w : World, data : String, key : String) -> Option[(String, Array[(String, String)])] {
+  for kv in host_upkeep::arrived_stopped(data) {
+    if kv.0 != key { continue }
+    let waits = prop(kv.1, "waitsFor")
+    let label = field(waits, "label")
+    let item = if label != "" { label } else { field(waits, "module") + " " + field(waits, "id") }
+    let here = here_name(w, data)
+    let at = field(waits, "at")
+    if at == "" { return Some(("station.move.stoppedChatHere", [("here", here), ("item", item)])) }
+    return Some(("station.move.stoppedChat", [("here", here), ("item", item), ("there", host_upkeep::peer_name_in(w, data, field(kv.1, "ws"), at, short=12))]))
+  }
+  None
+}
+
+// A held chat was given something a person said at `human_at`: it says why it does not answer. One said since then
+// already (by the process before this one, which kept the message waiting) is not said again.
+fn say_stopped(w : World, db : sql_db::Db, owner : TurnOwner, key : String, human_at : Int64, now_ms : Int64) -> Unit {
+  if !owner.rooms.tell_stopped(key) { return }
+  let (words_key, args) = match stopped_words(w, owner.data, key) { Some(x) => x; None => return }
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let thread = match session_notice_thread(t, key)? { Some(id) => id; None => return Ok(()) }
+    if human_at > 0L {
+      let since = t.all("SELECT notice FROM entries WHERE thread=?1 AND n > (SELECT COALESCE(MAX(n),0)-50 FROM entries WHERE thread=?1) AND author_kind='station' AND at>=?2", [sql_db::int64_to_json(thread), sql_db::int64_to_json(human_at)])?
+      for r in since { if failure_notice_key(text_column(r, "notice")).starts_with("station.move.stoppedChat") { return Ok(()) } }
+    }
+    let values : Array[(String, base_codec::Json)] = []
+    for a in args { values.push((a.0, base_codec::json_str(a.1))) }
+    let said = "⚠️ " + host_upkeep::config_lang(w, owner.data).tr(words_key, args)
+    let _ = station_says_in_tx(t, key, thread, said, now_ms, notice=Some(station_store::EntryNotice::coded(station_ops::notice_code(words_key, args=values))))?
+    Ok(())
+  })
+}

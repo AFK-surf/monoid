@@ -37,7 +37,8 @@ fn open_policy() -> () -> reg::SafeModePolicy {
   fn() { reg::SafeModePolicy::Open }
 }
 
-test "install: taken at expectedEpoch + 1 with its modules; a stale epoch or a copy as good is 409 and nothing changes" {
+test "install: taken at expectedEpoch + 1 with its modules; a stale epoch or a copy as good is 409 and nothing changes" (w : World) {
+  station_sys::set_world(w)
   let d = temp_data("ia")
   let w = plugin_module("vn", 300000)
   let r1 = next_registry(d, vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, 0, "")
@@ -61,7 +62,8 @@ test "install: taken at expectedEpoch + 1 with its modules; a stale epoch or a c
   remove_tree(d)
 }
 
-test "install: in safe mode no head signature, another member's name or a key no owner's is 403 with nothing kept; a stale head signed again is taken" {
+test "install: in safe mode no head signature, another member's name or a key no owner's is 403 with nothing kept; a stale head signed again is taken" (w : World) {
+  station_sys::set_world(w)
   let d = temp_data("ib")
   let w = plugin_module("vn", 64)
   let m = vn_manifest(crypto::sha256_hex(w), "0.1.0")
@@ -76,14 +78,23 @@ test "install: in safe mode no head signature, another member's name or a key no
   ck(status_of(install_here(d, WS, reg::canonical_json(r1), blobs_of([w]), 0L, policy_is(locked()), admitted(), BlobCache::new())) == 200, "owner's install")
   // device 1 removed: the head here is no longer taken; owner 2 signs the same body again at the same epoch
   let after = reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: key_id_of(2), sub: sub_of(2) }])
-  ck(must(read_here(d, WS, after), "read").contains(("headOk", base_codec::json_bool(false))), "head stale")
+  ck(head_ok_of(must(read_here(d, WS, after), "read")) == Some(false), "head stale")
   let r2 = must(reg::sign_registry_head(seed(2), sub_of(2), r1), "re-sign")
   ck(status_of(install_here(d, WS, reg::canonical_json(r2), "{}", 1L, policy_is(locked()), admitted(), BlobCache::new())) == 409, "both heads good: a copy as good")
   ck(status_of(install_here(d, WS, reg::canonical_json(r2), "{}", 1L, policy_is(after), admitted(), BlobCache::new())) == 200, "signed again")
   let disk = must(load_registry(d, WS), "disk")
   ck(disk.epoch == 1L && reg::canonical_json(disk) == reg::canonical_json(r2), "no epoch spent")
-  ck(must(read_here(d, WS, after), "read").contains(("headOk", base_codec::json_bool(true))), "head good again")
+  ck(head_ok_of(must(read_here(d, WS, after), "read")) == Some(true), "head good again")
   remove_tree(d)
+}
+
+/// What a read says of `headOk`, by its value (`Json` has no `Eq`: `Array::contains` matched any `Bool`).
+fn head_ok_of(fields : Array[(String, base_codec::Json)]) -> Option[Bool] {
+  for f in fields {
+    let (k, v) = f
+    if k == "headOk" { match v { base_codec::Json::Bool(b) => return Some(b); _ => return None } }
+  }
+  None
 }
 
 /// A file of the repository, wherever the test runs in it.
@@ -116,7 +127,8 @@ fn vn_input() -> form::Json {
   ])
 }
 
-test "sched: the workspace's schedule plugin runs in the decision and lets its memory go; a changed module is left out as a trap" {
+test "sched: the workspace's schedule plugin runs in the decision and lets its memory go; a changed module is left out as a trap" (w : World) {
+  station_sys::set_world(w)
   let d = temp_data("sp")
   let w = repo_file("pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm")
   let m = repo_file("pion/plugin_sdk/examples/sched_vn_affinity/manifest.json").to_string()
@@ -176,23 +188,25 @@ fn wide_input(n : Int) -> form::Json {
   ])
 }
 
-test "sched: whatever a member's world makes a sound plugin do as it runs, it is said in the answer, never a trap" {
+test "sched: whatever a member's world makes a sound plugin do as it runs, it is said in the answer, never a trap" (w : World) {
+  station_sys::set_world(w)
   let d = temp_data("sw")
   let w = repo_file("pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm")
   let m = repo_file("pion/plugin_sdk/examples/sched_vn_affinity/manifest.json").to_string()
   ck(status_of(install_here(d, WS, reg::canonical_json(next_registry(d, m, w, 0, "")), blobs_of([w]), 0L, open_policy(), admitted(), BlobCache::new())) == 200, "installed")
   let before = reg::local_json(must(load_local(d, WS), "local"))
   let traps : Array[String] = []
+  let wide = wide_input(200)
   // three explains over 200 stations, and a simulation of three requests in one evaluation
   for _ in 0..<3 {
     let sp = sched_plugins_with(d, WS, reg::SafeModePolicy::Open, fn(id, _sha, why) { traps.push(id + why) })
-    let _ = sp.decide(wide_input(200))
+    let _ = sp.decide(wide)
     let _ = sp.done()
   }
   let sp = sched_plugins_with(d, WS, reg::SafeModePolicy::Open, fn(id, _sha, why) { traps.push(id + why) })
   let mut faults = 0
   for _ in 0..<3 {
-    match sched_core::jfield(sp.decide(wide_input(200)), "pluginFaults") {
+    match sched_core::jfield(sp.decide(wide), "pluginFaults") {
       form::Json::Arr(fs) => faults = faults + fs.length()
       _ => ()
     }
@@ -205,7 +219,7 @@ test "sched: whatever a member's world makes a sound plugin do as it runs, it is
 }
 
 fn an_ask(body : String) -> host_mesh::MemberAsk {
-  let v = host_mesh::Viewer::{ sub: "u", email: "u@example.com", name: "", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u", email: "u@example.com", name: "", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
   host_mesh::MemberAsk::new(v, "POST", "/plugins/install", "{\"x\":\"" + body + "\"}", body, 1L, host_mesh::PlaneInbox::new())
 }
 
@@ -221,7 +235,8 @@ test "mailbox: members' reads have room of their own, never crowding a write out
   ck(box.pending().1 == (MAX_READS + 2) * 256 + 4 + 1, "reads, the install's text and the id counted")
 }
 
-test "install: safe mode changing before the write is 403, the disk as it was" {
+test "install: safe mode changing before the write is 403, the disk as it was" (w : World) {
+  station_sys::set_world(w)
   let d = temp_data("ic")
   let w = plugin_module("vn", 64)
   let r1 = next_registry(d, vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, 1, sub_of(1))
@@ -263,7 +278,8 @@ test "mailbox: Locals wait in order per workspace, bounded, and are claimed off 
   ck(!box.local("w4", Local::Clear("t", a)), "closed")
 }
 
-test "sched: a plugin installed without its sched.hooks grant takes no part in a decision, and is no trap" {
+test "sched: a plugin installed without its sched.hooks grant takes no part in a decision, and is no trap" (w : World) {
+  station_sys::set_world(w)
   let d = temp_data("sg")
   let w = repo_file("pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm")
   let m = repo_file("pion/plugin_sdk/examples/sched_vn_affinity/manifest.json").to_string()

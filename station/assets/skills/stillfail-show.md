@@ -27,6 +27,9 @@ Images plus a service or `.mbui` widget often work together: quick visual review
   Use device scale 2 for sharpness.
 - Use distinct filenames per post. PNG for UI/text; JPEG for photos or size constraints. Limit: 10 files, 50 MB each.
 - Slack uploads below the text; omit Markdown image syntax and describe what the evidence shows.
+- In a Markdown file people open from the chat (a report, a doc), name each image by its path from the file's own
+  folder (`![](img/shot.png)` beside `report.md`) and keep the images there: the app's preview reads them from that
+  folder (png, jpg, gif, webp, svg; up to 8 MB each). Web addresses are not loaded there.
 
 ## Video
 
@@ -45,12 +48,12 @@ Images plus a service or `.mbui` widget often work together: quick visual review
 
 ## A person on the station's screen
 
-When a person has to act on this machine's display or a browser tab of the station (log in, solve a captcha,
-approve a prompt, judge something live), the `screen` tool gives the link that opens it in their still.fail app,
-where they see and drive it. Post the link with `chat_post kind=need_human` saying what to do there, and end the
+When a person needs to act on this machine's display or a browser tab of the station (for example, to log in, approve
+a prompt, handle a captcha, or judge something live), the `screen` tool gives the link that opens it in their still.fail
+app, where they see and drive it. Post the link with `chat_post kind=need_human` saying what to do there, and end the
 turn; `screen` later says whether someone is viewing or controlling it. Not for evidence: show that as above.
 The `computer` tool lets you see and operate a screen yourself (screenshots, clicks, keys); for web pages prefer the
-browser's DevTools (stillfail-browser), and when you are stuck hand the screen to a person with its link.
+browser's DevTools (stillfail-browser), and when a person needs to interact with it, share the screen's link.
 
 ## Evidence
 

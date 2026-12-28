@@ -1,0 +1,18 @@
+import "host_connects"
+import "host_runtime"
+
+test "slack hooks: an ask queued before they close is refused as they close, one sent after is refused at once" {
+  let to = slack_hooks_open()
+  // (a worker took the hooks' queues, then stopped before asking: they close meanwhile)
+  let held = to
+  let early : Channel[ImmArray[(String, Option[String])]] = Channel::new(1)
+  debug_assert(held.models.try_send(host_connects::SlackModelsAsk::{ data: "/d", connect_id: "sl", user: "U1", first_only: false, reply: early }), "queued before they close")
+  slack_hooks_close(to)
+  match early.try_recv() {
+    Ok(Some(pairs)) => debug_assert(pairs.length() == 0, "refused with no models")
+    _ => panic("an ask queued before they closed is answered as they close")
+  }
+  let late : Channel[Result[Bool, String]] = Channel::new(1)
+  debug_assert(!held.upgrades.try_send(host_connects::SlackUpgradeAsk::{ data: "/d", connect_id: "sl", stop: host_runtime::CancelToken::new(), reply: late }), "an ask after they closed is refused at once")
+  debug_assert(!held.models.try_send(host_connects::SlackModelsAsk::{ data: "/d", connect_id: "sl", user: "U1", first_only: true, reply: early }), "a models ask too")
+}

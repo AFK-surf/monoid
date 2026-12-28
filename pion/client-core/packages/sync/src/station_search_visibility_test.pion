@@ -1,0 +1,197 @@
+// `stationSearch` background suppression: while hidden, station changes do not re-search;
+// returning to foreground refreshes once if anything changed, and stays silent if not.
+// Desktop unfocused-but-visible windows are not background.
+
+import "effect"
+
+fn ssv_focus(core : ClientCore, id : Int, params_json : String) -> Unit {
+  let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"client.focus\",\"params\":" + params_json + "}")
+}
+
+test "stationSearch visibility: background suppresses re-search and foreground refreshes once" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  let station = OPS_WS + "/st1"
+
+  // Initial foreground search completes.
+  ssv_focus(core, 1, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = ss_sub(core, 2, "needle")
+  rt.advance(200)
+  ss_must(ss_gets(st).length() == 1, "initial search sent")
+  st.answer(200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+
+  // App moves to background; multiple station changes occur.
+  ssv_focus(core, 3, "{\"window\":1,\"visible\":false,\"focused\":false}")
+  core.search_station_changed(station)
+  rt.advance(3000)
+  core.search_station_changed(station)
+  rt.advance(3000)
+  ss_must(ss_gets(st).length() == 1, "no re-search while app is in background: " + ss_gets(st).join(" | "))
+
+  // Returning to foreground triggers exactly one refresh with again=1.
+  ssv_focus(core, 4, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  rt.advance(200)
+  let gets = ss_gets(st)
+  ss_must(gets.length() == 2, "one refresh on foreground return: " + gets.join(" | "))
+  ss_must(gets[1].contains("again=1"), "foreground refresh carries again=1: " + gets[1])
+  st.answer(200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+
+  // Another background/foreground cycle with no station change sends nothing.
+  ssv_focus(core, 5, "{\"window\":1,\"visible\":false,\"focused\":false}")
+  rt.advance(3000)
+  ssv_focus(core, 6, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  rt.advance(3000)
+  ss_must(ss_gets(st).length() == 2, "no request when nothing changed in background: " + ss_gets(st).join(" | "))
+}
+
+test "stationSearch visibility: desktop unfocused but visible window still re-searches" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  let station = OPS_WS + "/st1"
+
+  ssv_focus(core, 1, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = ss_sub(core, 2, "needle")
+  rt.advance(200)
+  ss_must(ss_gets(st).length() == 1, "initial search sent")
+  st.answer(200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+
+  // Desktop window loses focus but remains visible.
+  ssv_focus(core, 3, "{\"window\":1,\"visible\":true,\"focused\":false}")
+  core.search_station_changed(station)
+  rt.advance(2500)
+  let gets = ss_gets(st)
+  ss_must(gets.length() == 2, "unfocused visible window still re-searches: " + gets.join(" | "))
+  ss_must(gets[1].contains("again=1"), "re-search carries again=1: " + gets[1])
+  st.answer(200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+
+  // Multi-window: window 1 hidden, window 2 visible (unfocused) -> still foreground.
+  ssv_focus(core, 4, "{\"window\":2,\"visible\":true,\"focused\":false}")
+  ssv_focus(core, 5, "{\"window\":1,\"visible\":false,\"focused\":false}")
+  core.search_station_changed(station)
+  rt.advance(2500)
+  ss_must(ss_gets(st).length() == 3, "any visible window keeps re-search active: " + ss_gets(st).join(" | "))
+  st.answer(200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+
+  // Now window 2 also hides -> both hidden -> suppressed until either returns.
+  ssv_focus(core, 6, "{\"window\":2,\"visible\":false,\"focused\":false}")
+  core.search_station_changed(station)
+  rt.advance(3000)
+  ss_must(ss_gets(st).length() == 3, "suppressed once all windows are hidden")
+  ssv_focus(core, 7, "{\"window\":2,\"visible\":true,\"focused\":false}")
+  rt.advance(200)
+  ss_must(ss_gets(st).length() == 4, "refreshed once a window becomes visible again")
+}
+
+test "stationSearch visibility: hiding mid-coalesce or mid-refresh defers until foreground" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  let station = OPS_WS + "/st1"
+
+  ssv_focus(core, 1, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = ss_sub(core, 2, "needle")
+  rt.advance(200)
+  ss_must(ss_gets(st).length() == 1, "initial search sent")
+  st.answer(200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+
+  // Station changes while visible, then app hides before SEARCH_STALE_MS elapses.
+  core.search_station_changed(station)
+  rt.advance(500)
+  ssv_focus(core, 3, "{\"window\":1,\"visible\":false,\"focused\":false}")
+  rt.advance(3000)
+  ss_must(ss_gets(st).length() == 1, "coalesce timer firing while hidden does not send")
+
+  // Returning to foreground fires the deferred refresh.
+  ssv_focus(core, 4, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  rt.advance(200)
+  ss_must(ss_gets(st).length() == 2, "deferred coalesce refresh sent on foreground")
+
+  // While request #2 is in flight, station changes (queues refresh_after), then app hides before reply arrives.
+  core.search_station_changed(station)
+  rt.advance(2100)
+  ssv_focus(core, 5, "{\"window\":1,\"visible\":false,\"focused\":false}")
+  st.answer(200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+  rt.advance(3000)
+  ss_must(ss_gets(st).length() == 2, "refresh_after deferred while hidden")
+
+  // Returning to foreground sends the deferred refresh_after once.
+  ssv_focus(core, 6, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  rt.advance(200)
+  ss_must(ss_gets(st).length() == 3, "deferred refresh_after sent on foreground")
+}
+
+test "stationSearch visibility: unsubscribing while hidden drops deferred refresh" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  let station = OPS_WS + "/st1"
+
+  ssv_focus(core, 1, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = ss_sub(core, 2, "needle")
+  rt.advance(200)
+  ss_must(ss_gets(st).length() == 1, "initial search sent")
+  st.answer(200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+
+  ssv_focus(core, 3, "{\"window\":1,\"visible\":false,\"focused\":false}")
+  core.search_station_changed(station)
+  rt.advance(500)
+  ss_unsub(core, 2)
+  ssv_focus(core, 4, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  rt.advance(3000)
+  ss_must(ss_gets(st).length() == 1, "unsubscribed search does not refresh on foreground")
+}
+
+test "stationSearch visibility: re-subscribing while in-flight keeps pending background refresh" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  let station = OPS_WS + "/st1"
+
+  // Initial search is in flight (not yet answered).
+  ssv_focus(core, 1, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  let _ = ss_sub(core, 2, "needle")
+  rt.advance(200)
+  ss_must(ss_gets(st).length() == 1, "initial search in flight")
+
+  // App hides, station changes, and a second subscriber opens the same search (again=false) while #1 is still in flight.
+  ssv_focus(core, 3, "{\"window\":1,\"visible\":false,\"focused\":false}")
+  core.search_station_changed(station)
+  let _ = ss_sub(core, 4, "needle")
+
+  // #1 finishes while still hidden; no refresh sent yet.
+  st.answer(200, "{\"groups\":[]}")
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+  rt.advance(3000)
+  ss_must(ss_gets(st).length() == 1, "no refresh sent while still hidden")
+
+  // Returning to foreground must still send the deferred refresh.
+  ssv_focus(core, 5, "{\"window\":1,\"visible\":true,\"focused\":true}")
+  rt.advance(200)
+  let gets = ss_gets(st)
+  ss_must(gets.length() == 2, "pending refresh preserved across in-flight re-subscribe: " + gets.join(" | "))
+  ss_must(gets[1].contains("again=1"), "foreground refresh carries again=1: " + gets[1])
+}

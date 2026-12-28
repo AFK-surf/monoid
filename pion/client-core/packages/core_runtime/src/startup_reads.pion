@@ -11,18 +11,19 @@ struct BootReads {
   mut personal : Option[base_codec::Json]
   mut notify_late : Option[(base_codec::Json) -> Unit]
   mut prefs_late : Option[(sync::HostStorageRead) -> Unit]
+  mut handover_late : Option[(sync::HostStorageRead) -> Unit]
   device_docs : Map[String, sync::HostStorageRead]
 }
 
 fn start_boot_reads(sh : shell::Shell, sub : String) -> BootReads {
-  let device_keys = ["device/prefs", "device/conn_seq_floor", "device/auth", "conn_seq", "device/conn_seq", "device/choice", "device/drive_place", vault_verified_storage_key, vault_keys_shown_storage]
+  let device_keys = ["device/prefs", "device/conn_seq_floor", "device/auth", "conn_seq", "device/conn_seq", "device/choice", "device/drive_place", vault_verified_storage_key, vault_keys_shown_storage, HANDOVER_TAKE_KEY]
   if sub != "" {
     device_keys.push(sync::host_pending_purges_key_for_sub(sub))
     device_keys.push(sync::HOST_PENDING_PURGES_KEY)
   }
   let reads = BootReads::{
     pending: device_keys.length() + (if sub == "" { 1 } else { 2 }),
-    prefs: None, notice: None, personal: None, notify_late: None, prefs_late: None, device_docs: Map::new(),
+    prefs: None, notice: None, personal: None, notify_late: None, prefs_late: None, handover_late: None, device_docs: Map::new(),
   }
   for key in device_keys {
     let _ = sh.rt.fork_quiet_named("boot:device-storage", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -35,6 +36,14 @@ fn start_boot_reads(sh : shell::Shell, sub : String) -> BootReads {
           }
           let late = reads.prefs_late
           reads.prefs_late = None
+          match late {
+            Some(install) => install(got)
+            None => ()
+          }
+        }
+        if key == HANDOVER_TAKE_KEY {
+          let late = reads.handover_late
+          reads.handover_late = None
           match late {
             Some(install) => install(got)
             None => ()

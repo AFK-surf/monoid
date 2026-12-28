@@ -1,0 +1,183 @@
+// List changes while a station catches up, pending writes and project grouping.
+import "base_codec"
+import "sql"
+
+fn ba_syncing(frames : Array[base_codec::Json],id : Int) -> Result[Array[base_codec::Json],String] {
+  let values : Array[base_codec::Json] = []
+  for f in frames {
+    if j_i(f,"id") == id {
+      for op in ba_arr(f,"delta") {
+        ba_eq(ba_arr(op,"path")[0],js("syncing"),"list delta")?
+        values.push(j_get(op,"set"))
+      }
+    }
+  }
+  Ok(values)
+}
+/// a resumed stream catching up forty threads leaves six stations' list rows alone
+fn budget_catch_up(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(60,30,places=ba_places())?
+  for i in 1..<41 {
+    let row = jobj([("id", ji(i)), ("last", ji(1)), ("unread", ji(1))])
+    d.put("INSERT INTO thread(station,id,listed,last,unread,json) VALUES (?,?,1,1,1,?)",[js(BA_ST),ji(i),js(encoded(row))])?
+  }
+  let first = d.value(41,jobj([("topic", js("chats")), ("scope", js("ws"))]),keyed=true)?
+  ensure(ba_items(first).length() == 30 && j_i(first,"more") > 0,"first list")?
+  ensure(ba_items(d.value(42,jobj([("topic", js("chats")), ("scope", js("ws")), ("mine", jb(true))]),keyed=true)?).length() == 0,"mine")?
+  let core = d.core
+  for k in 0..<21 {
+    let i = k*2-1
+    d.begin("catch")
+    core.rows_memo.reset_counters()
+    if k == 0 {
+      core.history_stream_resumed(BA_ST,restored=true)
+      let _ = core.rt.run_ready_while(fn() -> Bool { core.history_catching(BA_ST) == Some(-1) })
+    } else {
+      core.history_caught_up(BA_ST,i,true)
+      core.history_caught_up(BA_ST,i+1,true)
+    }
+    let frames : Array[base_codec::Json] = []
+    for item in core.drain_pending_wire_events() { frames.push(decoded(item.0)?) }
+    d.finish()
+    let said = ba_syncing(frames,41)?
+    if k == 0 {
+      ensure(said.length() > 0 && as_text(said[said.length()-1]).contains("40"),"catch start")?
+      d.log.clear()
+    } else {
+      ensure(said.length() == 2,"syncing updates")?
+      ba_eq(jarr(ba_syncing(frames,42)?),jarr(said),"mine syncing")?
+      if i < 39 { ensure(as_text(said[1]).contains((39-i).to_string()),"threads remaining")? }
+      else { ba_eq(said[1],base_codec::Json::Null,"caught up")? }
+      ensure(core.rows_memo.rows_made == 0,"list rows rebuilt")?
+    }
+  }
+  for q in d.log {
+    if q.op == "sql.all" {
+      for table in ["chat","chat_row","chat_tag"] { ensure(!ba_table(q.sql,table),q.sql)? }
+    }
+  }
+  Ok(())
+}
+
+fn ba_saved_outbox(d : BudgetDb) -> Result[Array[base_codec::Json],String] {
+  let rows = d.gs.all("SELECT json FROM outbox WHERE station=? AND thread=?",[js(BA_ST),ji(41)])?
+  Ok(as_arr(ba_json(as_text(as_arr(rows[0])[0]))))
+}
+/// opening the chat persists only acknowledgments from the viewer across a restart
+fn budget_outbox_ack(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.fresh()?
+  d.put("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,3,?)",[js(BA_ST),ji(41),js(encoded(jobj([("id", ji(41)), ("last", ji(3))])))])?
+  for n in 1..<4 {
+    let author = if n == 3 { BA_EMAIL } else { "other@example.com" }
+    let text = if n == 2 { "theirs" } else { "identical" }
+    let row = jobj([("thread", ji(41)), ("n", ji(n)), ("kind", js("message")), ("authorKind", js("person")), ("author", js(author)), ("text", js(text)), ("ts", js(n.to_string())), ("at", ji(n))])
+    d.entry(41,n,if n == 3 { patch(row,[("clientKey",js("mine"))]) } else { row })?
+  }
+  let outgoing = jarr([jobj([("id", js("mine")), ("text", js("identical")), ("after", ji(0)), ("attachments", jarr([])), ("quotes", jarr([])), ("state", js("sending"))]),jobj([("id", js("still-here")), ("text", js("theirs")), ("after", ji(0)), ("attachments", jarr([])), ("quotes", jarr([])), ("state", js("sending"))])])
+  d.put("INSERT INTO outbox(station,thread,json) VALUES (?,?,?)",[js(BA_ST),ji(41),js(encoded(outgoing))])?
+  let fifo = d.core.local_outbox
+  d.begin("load")
+  match fifo.load_from_db() { sql::SqlResult::Err(e) => return Err(e.to_string()); _ => () }
+  d.finish()
+  ensure(fifo.total_outbox_count() == 2,"load outbox")?
+  d.exec("CREATE TABLE pressure (payload BLOB)")?
+  d.exec("CREATE TRIGGER full_outbox BEFORE INSERT ON outbox BEGIN INSERT INTO pressure VALUES (zeroblob(1048576)); END")?
+  let max = encoded(as_arr(d.gs.all("PRAGMA max_page_count",[])?[0])[0])
+  d.exec("PRAGMA max_page_count="+encoded(as_arr(d.gs.all("PRAGMA page_count",[])?[0])[0]))?
+  let errors : Array[(Int,String)] = []
+  d.gs.run_errors = Some(errors)
+  let topic = jobj([("topic", js("chat")), ("station", js(BA_ST)), ("thread", ji(41))])
+  let during = d.value(700,topic)?
+  d.gs.run_errors = None
+  ensure(errors.length() == 1 && errors[0].0 == 13 && ba_lower(errors[0].1).contains("into outbox"),"expected SQLITE_FULL writing outbox")?
+  d.exec("PRAGMA max_page_count="+max)?
+  d.exec("DROP TRIGGER full_outbox")?
+  ensure(fifo.total_outbox_count() == 2,"lost pending writes")?
+  ba_eq(ba_column(ba_arr(during,"messages"),"text"),ba_ids(["identical","theirs","identical"]),"texts")?
+  ensure(ba_saved_outbox(d)?.length() == 2,"lost saved writes")?
+  let first = d.value(701,topic)?
+  ensure(fifo.total_outbox_count() == 1,"viewer acknowledgement")?
+  let messages = ba_arr(first,"messages")
+  ensure(j_s(messages[2],"outgoing") == "mine","outgoing")?
+  ensure(j_s(ba_arr(d.value(703,topic)?,"messages")[2],"outgoing") == "mine","repeat outgoing")?
+  let mine : Array[base_codec::Json] = []
+  for m in messages { mine.push(jb(j_b(m,"mine"))) }
+  ba_eq(jarr(mine),jarr([jb(false),jb(false),jb(true)]),"mine")?
+  ba_eq(ba_column(ba_arr(first,"outbox"),"id"),ba_ids(["still-here"]),"pending")?
+  let saved = ba_saved_outbox(d)?
+  ensure(saved.length() == 1 && j_s(saved[0],"id") == "still-here" && j_i(saved[0],"after") == 3,"saved cursor")?
+  d.restart(account=true)?
+  ba_eq(ba_column(ba_arr(d.value(702,topic)?,"outbox"),"id"),ba_ids(["still-here"]),"pending after restart")?
+  Ok(())
+}
+
+fn ba_marker(d : BudgetDb,r : base_codec::Json,archived : Int,agents : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
+  let _ = d.snapshot([patch(r,[("agents",jarr(agents))])])?
+  let rows = d.gs.all("SELECT rowid, made, state, watched, waiting FROM chat WHERE station=? AND archived=? AND id=?",[js(BA_ST),ji(archived),ba_get(r,"id")])?
+  Ok(as_arr(rows[0]))
+}
+/// station writes keep the rowid, derive state and watch, and alternate the current marker
+fn budget_row_markers(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(0,10)?
+  for a in [0,1] {
+    let r = if a == 0 { d.row(0) } else { patch(d.row(1),[("archived",jobj([("at", ji64(BA_NOW))]))]) }
+    let key = ba_get(r,"id")
+    let first = ba_marker(d,r,a,[jobj([("key", key), ("process", js("running")), ("watch", jobj([("names", jarr([js("CI")]))]))])])?
+    let id = first[0]
+    ba_eq(jarr(first),jarr([id,ji(8),js("run"),ji(1),ji(0)]),"watch")?
+    ba_eq(jarr(ba_marker(d,r,a,[])?),jarr([id,ji(-8),base_codec::Json::Null,ji(0),ji(0)]),"idle")?
+    let waiting = jobj([("key", key), ("process", js("cold")), ("lastTurn", jobj([("endedAt", ji64(BA_NOW)), ("outcome", js("ok")), ("ending", js("waiting")), ("waitFor", js("CI"))]))])
+    ba_eq(jarr(ba_marker(d,r,a,[waiting])?),jarr([id,ji(8),js("run"),ji(0),ji(1)]),"waiting")?
+    ba_eq(jarr(ba_marker(d,r,a,[jobj([("key", key), ("process", js("running"))])])?),jarr([id,ji(-8),js("run"),ji(0),ji(0)]),"running")?
+  }
+  Ok(())
+}
+
+/// project and tag search find an item beyond the first page through the wire
+fn budget_project_search(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(0,30)?
+  let chats : Array[base_codec::Json] = []
+  for i in 0..<1000 {
+    let name = if i == 995 { "needle-page2" } else { "item-"+ba_pad(i,4) }
+    chats.push(patch(d.row(i),[("project",js(name+"-project")),("tags",ba_ids([name+"-tag-abcdefghijklmnopqrstuvwxyz"]))]))
+  }
+  ensure(d.snapshot(chats)? == chats.length(),"project snapshot")?
+  for i,topic in ["projects","tags"] {
+    let name = if i == 0 { "needle-page2-project" } else { "needle-page2-tag-abcdefghijklmnopqrstuvwxyz" }
+    let first = d.value(900+2*i,jobj([("topic", js(topic)), ("scope", js("ws"))]))?
+    ensure(j_i(first,"total") == chats.length() && j_s(first,"nextCursor") != "","first page")?
+    for item in ba_arr(first,"items") { ensure(j_s(item,"name") != name,"unexpected first page hit")? }
+    let found = d.value(901+2*i,jobj([("topic", js(topic)), ("scope", js("ws")), ("q", js("NEEDLE-PAGE2"))]))?
+    ensure(j_i(found,"total") == 1,"search total")?
+    ba_eq(ba_column(ba_arr(found,"items"),"name"),ba_ids([name]),topic)?
+  }
+  Ok(())
+}
+
+fn ba_named(items : Array[base_codec::Json],key : String,name : String) -> Result[base_codec::Json,String] {
+  for item in items { if j_s(item,key) == name { return Ok(item) } }
+  Err("missing "+name)
+}
+fn ba_counts(item : base_codec::Json) -> Result[Unit,String] {
+  let alert = match j_get(item,"alertCount") { base_codec::Json::Null => ji(0); v => v }
+  ba_eq(jarr([ba_get(item,"runningCount"),alert,ba_get(item,"unreadCount")]),ba_json("[1,0,1]"),"project counts")
+}
+/// a failed chat by a colleague counts in no project, nor through a pending pin
+fn budget_failed_colleague(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(0,30)?
+  let rows : Array[base_codec::Json] = []
+  let extras = [
+    jobj([("agents", jarr([jobj([("key", js("failed")), ("runtime", js("claude")), ("process", js("cold")), ("lastTurn", jobj([("endedAt", ji64(BA_NOW)), ("outcome", js("failed"))]))])]))]),
+    jobj([("mine", jb(true)), ("agents", jarr([jobj([("key", js("running")), ("runtime", js("claude")), ("process", js("running"))])]))]),
+    jobj([("mine", jb(true)), ("unread", jb(true)), ("agents", jarr([]))])
+  ]
+  for i,x in extras {
+    let r = patch(d.row(i),[("project",js("monoid")),("tags",ba_ids(["ops"]))])
+    rows.push(patch(r,fields(x)))
+  }
+  ensure(d.snapshot(rows)? == 3,"group snapshot")?
+  ba_counts(ba_named(ba_arr(d.value(912,jobj([("scope", js("ws")), ("topic", js("projects"))]))?,"items"),"name","monoid")?)?
+  let _ = d.wire(jobj([("id", ji(913)), ("call", js("chat.pin")), ("params", jobj([("station", js(BA_ST)), ("session", ba_get(rows[0],"session")), ("pinned", jb(true))]))]))?
+  ba_counts(ba_named(ba_arr(d.value(914,jobj([("scope", js("ws")), ("topic", js("projects"))]))?,"items"),"name","monoid")?)?
+  Ok(())
+}

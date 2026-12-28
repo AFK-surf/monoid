@@ -4,7 +4,7 @@ import "settings"
 import "sfbase"
 import "utf16"
 
-// A service's page over the fixture (APP=sffix MBUI_FIXTURE=service | service-sized | service-restart |
+// A service's page over the fixture (APP=sffix STILLFAIL_FIXTURE=service | service-sized | service-restart |
 // service-stopped; scripts/shots.sh service, web-service): the first row's chat's web service (slice 8's j-web), its page
 // answered as a station would (`station.preview`: a made-up page, its stylesheet; the rest not found), its resources'
 // ring, laid out as a phone's on the canvas, being started again, stopped. Every word in it is made up.
@@ -29,7 +29,7 @@ pub fn fixture_service_topic(f : Fixture, name : String, params : collections::O
         m.set("tone", codec::Json::String("restart"))
         m.set("restarts", codec::Json::Number(2.0, Option::None))
       }
-      if f.mode == "service-stopped" || f.mode == "chat-service-link-stopped" {
+      if f.mode == "service-stopped" || f.mode == "chat-service-side-stopped" || f.mode == "chat-service-link-stopped" {
         m.set("state", codec::Json::String("stopped"))
         m.set("tone", codec::Json::String("off"))
         m.set("open", codec::Json::False)

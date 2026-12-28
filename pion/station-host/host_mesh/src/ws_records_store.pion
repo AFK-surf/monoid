@@ -1,0 +1,295 @@
+// A workspace's structured records kept in `<data>/mesh/ws-records.db` (station/src/mesh/ws-records.ts `WsRecords`,
+// 1:1): the same statements, WAL, `user_version` 1, so either engine opens what the other wrote
+// across a handover (a busy wait of 1 s here, not Node's 5 s: it is the plane's thread that waits). Opened by the plane on first use; every write is one `BEGIN IMMEDIATE` transaction, the rules
+// pion/rules' `ws_records` (shared/ws-records.ts).
+import "base_codec"
+import "sql_db"
+import "ws_records"
+
+let WS_RECORDS_SCHEMA_TABLE : String = "CREATE TABLE IF NOT EXISTS ws_records (\n  ws TEXT NOT NULL,\n  kind TEXT NOT NULL,\n  scope TEXT NOT NULL,\n  owner TEXT NOT NULL,\n  id TEXT NOT NULL,\n  rank TEXT NOT NULL DEFAULT '',\n  body_json TEXT NOT NULL,\n  updated_at INTEGER NOT NULL,\n  updated_by TEXT NOT NULL,\n  rev INTEGER NOT NULL,\n  deleted_at INTEGER,\n  PRIMARY KEY (ws, kind, scope, owner, id)\n) WITHOUT ROWID"
+let WS_RECORDS_SCHEMA_REV : String = "CREATE INDEX IF NOT EXISTS ws_records_ws_rev ON ws_records(ws, rev)"
+let WS_RECORDS_SCHEMA_LOOKUP : String = "CREATE INDEX IF NOT EXISTS ws_records_ws_lookup ON ws_records(ws, kind, scope, owner, deleted_at, rank)"
+let WS_RECORDS_COLUMNS : String = "kind, scope, owner, id, rank, body_json, updated_at, updated_by, rev, deleted_at"
+
+let WS_RECORDS_DIGEST_COLUMNS : String = "kind, scope, owner, id, updated_at, updated_by, deleted_at"
+
+struct WsRecordDigest {
+  kind : String
+  realm : String
+  owner : String
+  id : String
+  updated_at : Int64
+  updated_by : String
+  deleted : Bool
+}
+
+struct WsRecordsStore {
+  path : String
+  mut db : Option[sql_db::Db]
+}
+
+fn WsRecordsStore::new(data : String) -> WsRecordsStore { WsRecordsStore::{ path: data + "/mesh/ws-records.db", db: None } }
+
+fn wsr_err(e : sql_db::SqlError) -> String { e.message }
+
+fn ws_records_ensure(db : sql_db::Db) -> Result[Unit, String] {
+  let _ = db.set_journal_wal()
+  let _ = db.set_synchronous_normal()
+  let _ = db.set_busy_timeout_ms(1000)
+  let version = match db.all("PRAGMA user_version", []) {
+    Ok(rows) if rows.length() > 0 => sql_db::row_int(rows[0], "user_version")
+    Ok(_) => 0
+    Err(e) => return Err(e.message)
+  }
+  if version >= 1 { return Ok(()) }
+  db.tx_err(fn(tx : sql_db::Db) -> Result[Unit, String] {
+    for s in [WS_RECORDS_SCHEMA_TABLE, WS_RECORDS_SCHEMA_REV, WS_RECORDS_SCHEMA_LOOKUP, "PRAGMA user_version = 1"] {
+      match tx.exec(s) { Ok(_) => (); Err(e) => return Err(e.message) }
+    }
+    Ok(())
+  }, wsr_err)
+}
+
+/// The file, open (made where it is not yet).
+fn WsRecordsStore::open(self : WsRecordsStore) -> Result[sql_db::Db, String] {
+  match self.db { Some(db) => return Ok(db); None => () }
+  let opened = match sql_db::Db::attach_isolated(self.path, wait_ms=1000) {
+    Err(e) if !sql_db::is_busy(e) && e.code == 14 => sql_db::Db::create_isolated(self.path, wait_ms=1000)
+    other => other
+  }
+  let db = match opened { Ok(d) => d; Err(e) => return Err(e.message) }
+  match ws_records_ensure(db) {
+    Ok(_) => { self.db = Some(db); Ok(db) }
+    Err(e) => { db.close(); Err(e) }
+  }
+}
+
+fn WsRecordsStore::close(self : WsRecordsStore) -> Unit {
+  match self.db { Some(db) => db.close(); None => () }
+  self.db = None
+}
+
+fn wsr_text(row : Map[String, base_codec::Json], name : String) -> String {
+  match sql_db::row_val(row, name) { Str(s) => s; _ => "" }
+}
+
+fn wsr_int(row : Map[String, base_codec::Json], name : String) -> Option[Int64] {
+  match sql_db::row_val(row, name) { Num(n, _) => Some(n.to_int64()); _ => None }
+}
+
+fn wsr_row(row : Map[String, base_codec::Json]) -> ws_records::WireRow {
+  ws_records::WireRow::{
+    kind: wsr_text(row, "kind"), realm: wsr_text(row, "scope"), owner: wsr_text(row, "owner"), id: wsr_text(row, "id"),
+    rank: wsr_text(row, "rank"), body_json: wsr_text(row, "body_json"), updated_at: wsr_int(row, "updated_at").unwrap_or(0L),
+    updated_by: wsr_text(row, "updated_by"), deleted_at: wsr_int(row, "deleted_at"),
+  }
+}
+
+fn wsr_rev(db : sql_db::Db, ws : String) -> Result[Int64, String] {
+  match db.all("SELECT MAX(rev) AS rev FROM ws_records WHERE ws = ?", [base_codec::json_str(ws)]) {
+    Ok(rows) if rows.length() > 0 => Ok(wsr_int(rows[0], "rev").unwrap_or(0L))
+    Ok(_) => Ok(0L)
+    Err(e) => Err(e.message)
+  }
+}
+
+fn wsr_get(db : sql_db::Db, ws : String, kind : String, realm : String, owner : String, id : String) -> Result[Option[ws_records::WireRow], String] {
+  match db.all(
+    "SELECT " + WS_RECORDS_COLUMNS + " FROM ws_records WHERE ws = ? AND kind = ? AND scope = ? AND owner = ? AND id = ?",
+    [base_codec::json_str(ws), base_codec::json_str(kind), base_codec::json_str(realm), base_codec::json_str(owner), base_codec::json_str(id)],
+  ) {
+    Ok(rows) if rows.length() > 0 => Ok(Some(wsr_row(rows[0])))
+    Ok(_) => Ok(None)
+    Err(e) => Err(e.message)
+  }
+}
+
+fn wsr_put(db : sql_db::Db, ws : String, r : ws_records::WireRow, rev : Int64) -> Result[Unit, String] {
+  match db.run(
+    "INSERT INTO ws_records (ws, kind, scope, owner, id, rank, body_json, updated_at, updated_by, rev, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+    "ON CONFLICT (ws, kind, scope, owner, id) DO UPDATE SET rank = excluded.rank, body_json = excluded.body_json, updated_at = excluded.updated_at, updated_by = excluded.updated_by, rev = excluded.rev, deleted_at = excluded.deleted_at",
+    [
+      base_codec::json_str(ws), base_codec::json_str(r.kind), base_codec::json_str(r.realm), base_codec::json_str(r.owner),
+      base_codec::json_str(r.id), base_codec::json_str(r.rank), base_codec::json_str(r.body_json), base_codec::json_int64(r.updated_at),
+      base_codec::json_str(r.updated_by), base_codec::json_int64(rev),
+      match r.deleted_at { Some(d) => base_codec::json_int64(d); None => base_codec::json_null() },
+    ],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+/// The workspace's rev.
+fn WsRecordsStore::rev(self : WsRecordsStore, ws : String) -> Int64 {
+  match self.open() { Ok(db) => wsr_rev(db, ws).unwrap_or(0L); Err(_) => 0L }
+}
+
+/// Rows another station gave, each kept where it wins, in one transaction: how many changed and the rev after.
+fn WsRecordsStore::merge(self : WsRecordsStore, ws : String, rows : Array[base_codec::Json]) -> Result[(Int, Int64), String] {
+  let taken : Array[ws_records::WireRow] = []
+  for raw in rows {
+    if taken.length() >= ws_records::WS_RECORDS_READ_MOST { break }
+    match ws_records::record_from_wire(raw) { Some(w) => taken.push(w); None => () }
+  }
+  if taken.length() == 0 { return Ok((0, self.rev(ws))) }
+  let db = match self.open() { Ok(d) => d; Err(e) => return Err(e) }
+  db.tx_err(fn(tx : sql_db::Db) -> Result[(Int, Int64), String] {
+    let mut rev = match wsr_rev(tx, ws) { Ok(r) => r; Err(e) => return Err(e) }
+    let mut changed = 0
+    for w in taken {
+      let cur = match wsr_get(tx, ws, w.kind, w.realm, w.owner, w.id) { Ok(c) => c; Err(e) => return Err(e) }
+      let kept = match cur { Some(c) => Some((c.updated_at, c.updated_by)); None => None }
+      if !ws_records::record_wins(w.updated_at, w.updated_by, kept) { continue }
+      rev += 1L
+      match wsr_put(tx, ws, w, rev) { Ok(_) => (); Err(e) => return Err(e) }
+      changed += 1
+    }
+    Ok((changed, rev))
+  }, wsr_err)
+}
+
+/// A member's batch (`POST /ws-records/batch`), checked whole first, one transaction, each row the newest whatever the
+/// clock says: `{rev, rows}`, or a refusal (its words and code) or a failure.
+fn WsRecordsStore::batch(self : WsRecordsStore, ws : String, owner : String, me : String, now : Int64, body : base_codec::Json) -> Result[(Int64, Array[ws_records::WireRow]), Result[ws_records::Refusal, String]] {
+  let ops = match ws_records::record_ops(body, owner) { Ok(o) => o; Err(r) => return Err(Ok(r)) }
+  let db = match self.open() { Ok(d) => d; Err(e) => return Err(Err(e)) }
+  match db.tx_err(fn(tx : sql_db::Db) -> Result[(Int64, Array[ws_records::WireRow]), String] {
+    let mut rev = match wsr_rev(tx, ws) { Ok(r) => r; Err(e) => return Err(e) }
+    let out : Array[ws_records::WireRow] = []
+    for op in ops {
+      let cur = match wsr_get(tx, ws, op.kind, op.realm, op.owner, op.id) { Ok(c) => c; Err(e) => return Err(e) }
+      let floor = match cur { Some(c) => c.updated_at + 1L; None => 0L }
+      let at = if now > floor { now } else { floor }
+      let w = match op.body_json {
+        None => ws_records::WireRow::{ kind: op.kind, realm: op.realm, owner: op.owner, id: op.id, rank: "", body_json: "{}", updated_at: at, updated_by: me, deleted_at: Some(at) }
+        Some(b) => ws_records::WireRow::{ kind: op.kind, realm: op.realm, owner: op.owner, id: op.id, rank: op.rank, body_json: b, updated_at: at, updated_by: me, deleted_at: None }
+      }
+      rev += 1L
+      match wsr_put(tx, ws, w, rev) { Ok(_) => (); Err(e) => return Err(e) }
+      out.push(w)
+    }
+    Ok((rev, out))
+  }, wsr_err) {
+    Ok(v) => Ok(v)
+    Err(e) => Err(Err(e))
+  }
+}
+
+/// What a person reads of `ws` (`GET /ws-records`): `{rev, viewer, rows, more}`, `more` true where a page was cut at
+/// its limit (ws-records.ts `read`: one row more asked to know), false on the last page.
+fn WsRecordsStore::read(self : WsRecordsStore, ws : String, viewer : String, kinds : Array[String], since : Option[Int64]) -> Result[base_codec::Json, String] {
+  let db = match self.open() { Ok(d) => d; Err(e) => return Err(e) }
+  let mut rev = match wsr_rev(db, ws) { Ok(r) => r; Err(e) => return Err(e) }
+  let rows : Array[base_codec::Json] = []
+  let mut more = false
+  if kinds.length() > 0 {
+    let marks : Array[String] = []
+    let params : Array[base_codec::Json] = [base_codec::json_str(ws)]
+    let asked = (ws_records::WS_RECORDS_READ_MOST + 1).to_string()
+    let got = match since {
+      None => {
+        for k in kinds { marks.push("?"); params.push(base_codec::json_str(k)) }
+        params.push(base_codec::json_str(viewer))
+        db.all(
+          "SELECT " + WS_RECORDS_COLUMNS + " FROM ws_records WHERE ws = ? AND kind IN (" + marks.join(", ") +
+          ") AND ((scope = 'team' AND owner = '') OR (scope = 'personal' AND owner = ?)) AND deleted_at IS NULL ORDER BY kind, scope, rank, id LIMIT " +
+          asked,
+          params,
+        )
+      }
+      Some(s) => {
+        params.push(base_codec::json_int64(s))
+        db.all("SELECT " + WS_RECORDS_COLUMNS + " FROM ws_records WHERE ws = ? AND rev > ? ORDER BY rev LIMIT " + asked, params)
+      }
+    }
+    match got {
+      Ok(all) => {
+        let list = if all.length() > ws_records::WS_RECORDS_READ_MOST {
+          more = true
+          let cut : Array[Map[String, base_codec::Json]] = []
+          for i in 0..<ws_records::WS_RECORDS_READ_MOST { cut.push(all[i]) }
+          cut
+        } else {
+          all
+        }
+        // (a page of changes cut at the limit: read on from its last, never from the workspace's rev)
+        if more && since.is_some() {
+          rev = wsr_int(list[list.length() - 1], "rev").unwrap_or(rev)
+        }
+        for raw in list {
+          let r = wsr_row(raw)
+          if !kinds.contains(r.kind) || !ws_records::record_seen(r.realm, r.owner, viewer) { continue }
+          rows.push(ws_records::row_json(r))
+        }
+      }
+      Err(e) => return Err(e.message)
+    }
+  }
+  let out : Array[(String, base_codec::Json)] = [("rev", base_codec::json_int64(rev)), ("viewer", base_codec::json_str(viewer)), ("rows", base_codec::json_arr(rows))]
+  out.push(("more", base_codec::json_bool(more)))
+  Ok(base_codec::json_obj(out))
+}
+
+fn WsRecordsStore::get_row(self : WsRecordsStore, ws : String, kind : String, realm : String, owner : String, id : String) -> Result[Option[ws_records::WireRow], String] {
+  let db = match self.open() { Ok(d) => d; Err(e) => return Err(e) }
+  wsr_get(db, ws, kind, realm, owner, id)
+}
+
+/// Every row of `ws` said in short (`wsRecords.digest`).
+fn WsRecordsStore::digest(self : WsRecordsStore, ws : String) -> Result[Array[WsRecordDigest], String] {
+  let db = match self.open() { Ok(d) => d; Err(e) => return Err(e) }
+  match db.all(
+    "SELECT " + WS_RECORDS_DIGEST_COLUMNS + " FROM ws_records WHERE ws = ? ORDER BY kind, scope, owner, id LIMIT " + (ws_records::WS_RECORDS_READ_MOST * 4).to_string(),
+    [base_codec::json_str(ws)],
+  ) {
+    Ok(list) => {
+      let out : Array[WsRecordDigest] = []
+      for raw in list {
+        out.push(WsRecordDigest::{
+          kind: wsr_text(raw, "kind"), realm: wsr_text(raw, "scope"), owner: wsr_text(raw, "owner"), id: wsr_text(raw, "id"),
+          updated_at: wsr_int(raw, "updated_at").unwrap_or(0L), updated_by: wsr_text(raw, "updated_by"), deleted: wsr_int(raw, "deleted_at").is_some(),
+        })
+      }
+      Ok(out)
+    }
+    Err(e) => Err(e.message)
+  }
+}
+
+fn wsr_digest_line(r : WsRecordDigest) -> base_codec::Json {
+  base_codec::json_arr([
+    base_codec::json_str(r.kind), base_codec::json_str(r.realm), base_codec::json_str(r.owner), base_codec::json_str(r.id),
+    base_codec::json_int64(r.updated_at), base_codec::json_str(r.updated_by), base_codec::json_bool(r.deleted),
+  ])
+}
+
+/// The rows of `ws` asked by key (`wsRecords.get`), at most 200 KiB of them.
+fn WsRecordsStore::rows(self : WsRecordsStore, ws : String, keys : Array[base_codec::Json]) -> Result[Array[ws_records::WireRow], String] {
+  let db = match self.open() { Ok(d) => d; Err(e) => return Err(e) }
+  let out : Array[ws_records::WireRow] = []
+  let mut bytes = 0
+  let mut n = 0
+  for k in keys {
+    n += 1
+    if n > ws_records::WS_RECORDS_READ_MOST { break }
+    let parts = match k {
+      Arr(p) if p.length() == 4 => p
+      _ => continue
+    }
+    let strs : Array[String] = []
+    for p in parts { match p { Str(s) => strs.push(s); _ => () } }
+    if strs.length() != 4 { continue }
+    match wsr_get(db, ws, strs[0], strs[1], strs[2], strs[3]) {
+      Ok(Some(r)) => {
+        // (as JavaScript counts a body's length: near enough for a bound)
+        bytes += r.body_json.length() + 256
+        if bytes > 200 * 1024 { break }
+        out.push(r)
+      }
+      Ok(None) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(out)
+}

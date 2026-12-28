@@ -313,3 +313,27 @@ test "preset project carry records debt for a linked offline station and rolls b
   ch_must(ch_text(kept, ["pr-1", "project"]) == "Existing", "the optimistic edit was rolled back")
   ch_must(!owed("st1") && owed("st2"), "only the refused carry's debt was cleared")
 }
+
+test "preset.setProject stores personal folder ids, rejects unknown folders and clears explicitly" {
+  let core = pr_core(effect::Runtime::new(), ChStation::new())
+  let ov = ch_ov1()
+  ch_overview(core, "st1", "{\"features\":[\"folders\"]," + ov.slice(1, ov.length()))
+  let ws = "{\"scope\":\"" + CH_WS + "\""
+  let _ = ch_call(core, 1, "folder.create", ws + ",\"id\":\"blue\",\"name\":\"Blue\"}")
+  let pref = ws + ",\"presetId\":\"pr-1\",\"folder\":"
+  let set = fn(id : Int, raw : String) {
+    let r = ch_call(core, id, "preset.setProject", pref + raw + "}")
+    present::cj_at(r.unwrap_or(base_codec::json_null()), "ok")
+  }
+  let reply = set(2, "\"blue\"")
+  ch_must(j_str(reply, "folder") == "blue" && shared_field(reply, "project") is Null && !pr_s(reply).contains("Blue"), pr_s(reply))
+  let (code, _) = ch_refused(core, 3, "preset.setProject", pref + "\"missing\"}")
+  ch_must(code == "invalid_params", code)
+  let row = core.choose_preset_binding(CH_WS, "pr-1").unwrap_or(base_codec::json_null())
+  ch_must(j_str(row, "folder") == "blue" && shared_field(row, "project") is Null && !pr_s(row).contains("Blue"), pr_s(row))
+  let cleared = set(4, "null")
+  ch_must(j_has(cleared, "ok") && !j_has(cleared, "folder") && shared_field(cleared, "project") is Null, pr_s(cleared))
+  let _ = set(5, "\"blue\"")
+  let empty = set(6, "\"\"")
+  ch_must(j_has(empty, "ok") && !j_has(empty, "folder") && shared_field(empty, "project") is Null, pr_s(empty))
+}

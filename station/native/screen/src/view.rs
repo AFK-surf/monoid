@@ -1,6 +1,7 @@
 // One view of the main display (main.rs says the messages): the capture and the encoder on a thread of their own, a
 // picture encoded only once one is asked for and only a new one (the screen changed) unless a key frame is asked for;
 // the input and the clipboard on this one, in the order they come.
+use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -37,6 +38,8 @@ pub enum Msg {
     Keyframe,
     /// The capture has a new picture.
     Frame,
+    /// An asynchronous Media Foundation encoder signaled input credit or encoded output.
+    EncoderEvent,
     /// The display captured went.
     Closed,
     /// Bits a second to encode at from the next frame on (the link carries no more).
@@ -161,6 +164,7 @@ pub fn run(request: &Value, input: &mut impl std::io::Read, out: Out) {
     mic.end();
     pads.release();
     lock.stop();
+    drop(keys);
     drop(tx);
     drop(worker);
     std::process::exit(0);
@@ -346,7 +350,7 @@ struct View {
     /// shows, those of the pictures in the encoder by their time, and the last said (message 7).
     region: Option<Region>,
     pushed_region: Option<Region>,
-    regions: Vec<(i64, Option<Region>)>,
+    regions: VecDeque<(i64, Option<Region>)>,
     told_region: Option<Region>,
     /// When the picture in the encoder went in.
     pushed_at: Instant,
@@ -428,7 +432,7 @@ impl View {
             staging: None,
             region: None,
             pushed_region: None,
-            regions: Vec::new(),
+            regions: VecDeque::new(),
             told_region: None,
             pushed_at: Instant::now(),
             looked: Instant::now(),
@@ -459,7 +463,7 @@ impl View {
         let committed_hevc = self.encoder_hevc == Some(true);
         let hevc = self.options.hevc && self.encoder_hevc.unwrap_or(true);
         let fps = pace::encoder_fps(self.options.fps);
-        let encoder = if hevc {
+        let mut encoder = if hevc {
             match H264::hevc(&self.gpu, width, height, bitrate, fps)
                 .or_else(|e| if bitrate > 40_000_000 { H264::hevc(&self.gpu, width, height, 40_000_000, fps) } else { Err(e) })
                 .or_else(|e| if bitrate > 25_000_000 { H264::hevc(&self.gpu, width, height, 25_000_000, fps) } else { Err(e) })
@@ -471,6 +475,10 @@ impl View {
         } else {
             H264::new(&self.gpu, width, height, bitrate, fps, self.options.software)?
         };
+        let wake_tx = self.tx.clone();
+        encoder.start_event_pump(move || {
+            let _ = wake_tx.send(Msg::EncoderEvent);
+        });
         self.encoder_hevc = Some(encoder.hevc);
         let name = encoder.name.clone();
         // The parameter sets the output type names, for an encoder that puts none in band.
@@ -493,14 +501,32 @@ impl View {
     }
 
     fn run(&mut self, rx: Receiver<Msg>, out: &Out) {
+        let mut last_pump_progress = false;
         loop {
             // Waiting on the async encoder, waiting for the frame-rate gate slot, or reopening WGC after Winlogon.
             let need_reopen = self.capture.is_none() && !self.service_secure;
             let msg = if self.busy() {
-                match rx.recv_timeout(Duration::from_millis(1)) {
-                    Ok(m) => Some(m),
-                    Err(RecvTimeoutError::Timeout) => None,
-                    Err(RecvTimeoutError::Disconnected) => return,
+                if self.busy_async_driven() {
+                    let left = STUCK.saturating_sub(self.pushed_at.elapsed()).max(Duration::from_millis(1));
+                    match rx.recv_timeout(left) {
+                        Ok(m) => Some(m),
+                        Err(RecvTimeoutError::Timeout) => None,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                } else if self.busy_is_sync() && last_pump_progress {
+                    match rx.try_recv() {
+                        Ok(m) => Some(m),
+                        Err(TryRecvError::Empty) => None,
+                        Err(TryRecvError::Disconnected) => return,
+                    }
+                } else {
+                    // Back off 1 ms when a synchronous encoder made no progress (NEED_MORE_INPUT)
+                    // or for async MFTs that do not implement `IMFShutdown`.
+                    match rx.recv_timeout(Duration::from_millis(1)) {
+                        Ok(m) => Some(m),
+                        Err(RecvTimeoutError::Timeout) => None,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
                 }
             } else if self.wanted > 0 && self.fresh {
                 let wait = self.gate.wait_ms(self.ms());
@@ -556,6 +582,7 @@ impl View {
                         self.fresh = true;
                     }
                 }
+                Some(Msg::EncoderEvent) => {}
                 Some(Msg::Closed) => {
                     if self.service_capture.is_some() {
                         self.capture = None;
@@ -661,10 +688,13 @@ impl View {
                     return;
                 }
             }
-            if let Err(e) = self.pump(out) {
-                out.json(4, json!({ "stopped": e.message() }));
-                return;
-            }
+            last_pump_progress = match self.pump(out) {
+                Ok(progressed) => progressed,
+                Err(e) => {
+                    out.json(4, json!({ "stopped": e.message() }));
+                    return;
+                }
+            };
             if self.service_secure && self.wanted > 0 && !self.fresh && !self.service_req_inflight {
                 if let Some(sc) = self.service_capture.as_ref() {
                     if sc.request_frame(self.options.max.0, self.options.max.1) {
@@ -741,19 +771,40 @@ impl View {
         self.encoder.as_ref().is_some_and(|e| e.busy()) || self.sharp.as_ref().is_some_and(|e| e.busy())
     }
 
+    /// Whether the currently busy encoder is driven by the blocking MFT event thread.
+    fn busy_async_driven(&self) -> bool {
+        let enc_busy = self.encoder.as_ref().is_some_and(|e| e.busy());
+        let sharp_busy = self.sharp.as_ref().is_some_and(|e| e.busy());
+        (!enc_busy || self.encoder.as_ref().is_some_and(|e| e.is_async_event_driven()))
+            && (!sharp_busy || self.sharp.as_ref().is_some_and(|e| e.is_async_event_driven()))
+    }
+
+    /// Whether the currently busy encoder is synchronous (no async event generator).
+    fn busy_is_sync(&self) -> bool {
+        let enc_busy = self.encoder.as_ref().is_some_and(|e| e.busy());
+        let sharp_busy = self.sharp.as_ref().is_some_and(|e| e.busy());
+        (!enc_busy || self.encoder.as_ref().is_some_and(|e| e.is_synchronous()))
+            && (!sharp_busy || self.sharp.as_ref().is_some_and(|e| e.is_synchronous()))
+    }
+
     fn timestamp(&mut self) -> i64 {
         let ts = (self.last_ts + 1).max(self.latest_at);
         self.last_ts = ts;
         ts
     }
 
-    fn pump(&mut self, out: &Out) -> windows::core::Result<()> {
+    fn pump(&mut self, out: &Out) -> windows::core::Result<bool> {
         if self.options.jpeg {
-            return self.pump_jpeg(out);
+            self.pump_jpeg(out)?;
+            return Ok(false);
         }
+        let mut progressed = false;
         let mut done = Vec::new();
         if let Some(encoder) = self.encoder.as_mut() {
             done = encoder.poll()?;
+        }
+        if !done.is_empty() {
+            progressed = true;
         }
         for encoded in done {
             self.sent(encoded, false, out);
@@ -763,6 +814,9 @@ impl View {
             done = sharp.poll()?;
         }
         let came = !done.is_empty();
+        if came {
+            progressed = true;
+        }
         for encoded in done {
             self.sent(encoded, true, out);
         }
@@ -782,7 +836,7 @@ impl View {
             self.fresh = self.latest.is_some();
         }
         if self.wanted == 0 || !self.fresh || self.latest.is_none() || self.busy() || !self.gate.open(self.ms()) {
-            return Ok(());
+            return Ok(progressed);
         }
         let (crop, size, part) = self.framing();
         let remake = self.encoder.as_ref().is_none_or(|e| (e.width, e.height) != size) || (self.force_key && self.force_unheeded);
@@ -811,7 +865,13 @@ impl View {
         }
         if still && self.sharp.is_none() {
             match self.encoder.as_ref().unwrap().still(&self.gpu) {
-                Ok(sharp) => self.sharp = Some(sharp),
+                Ok(mut sharp) => {
+                    let wake_tx = self.tx.clone();
+                    sharp.start_event_pump(move || {
+                        let _ = wake_tx.send(Msg::EncoderEvent);
+                    });
+                    self.sharp = Some(sharp);
+                }
                 Err(e) => {
                     out.json(4, json!({ "encoder": format!("no still picture's encoder ({}): its key frame as the others", e.message()) }));
                     self.no_still = true;
@@ -829,21 +889,21 @@ impl View {
             self.sent(encoded, still, out);
         }
         if !ready {
-            return Ok(());
+            return Ok(progressed);
         }
         let texture = self.scaled(crop, size, DXGI_FORMAT_NV12)?;
         let ts = self.timestamp();
         if still { self.sharp.as_mut() } else { self.encoder.as_mut() }.unwrap().push(&self.gpu, &texture, ts, key)?;
         self.still = false;
         self.pushed_region = part;
-        self.regions.push((ts, part));
+        self.regions.push_back((ts, part));
         self.pushed_at = Instant::now();
         self.gate.went(self.ms());
         self.wanted -= 1;
         self.fresh = false;
         // After a still picture's key frame, the next of the moving ones is one too.
         self.force_key = still;
-        Ok(())
+        Ok(true)
     }
 
     /// One picture out (of the still picture's encoder: `still`): its config first when it changed.
@@ -870,11 +930,11 @@ impl View {
         }
         // The part this picture shows, as it was pushed (those before it gone with it).
         let mut part = self.told_region;
-        while let Some(&(ts, p)) = self.regions.first() {
+        while let Some(&(ts, p)) = self.regions.front() {
             if ts > encoded.ts {
                 break;
             }
-            self.regions.remove(0);
+            self.regions.pop_front();
             if ts == encoded.ts {
                 part = p;
             }

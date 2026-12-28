@@ -215,7 +215,8 @@ fn uc_actual_summary(db : sql_db::Db, ws : Option[String], home : Bool) -> (Stri
   (ps, archived, cards, picked)
 }
 
-test "usage-card-index: answering new cards seeks past old answered cards and upgrades legacy trigger" {
+test "usage-card-index: answering new cards seeks past old answered cards and upgrades legacy trigger" (w : World) {
+  station_sys::set_world(w)
   let dir = uc_tmp_dir("usage-card-scale")
   let path = dir + "/stillfail.db"
   let db = uc_open(path)
@@ -231,12 +232,11 @@ test "usage-card-index: answering new cards seeks past old answered cards and up
   let db2 = uc_open(path)
   let thread = uc_open_thread(db2, "chat", "CHAT", "scale")
   let _ = db2.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 1..<2001 {
-      let _ = t.run(
-        "INSERT INTO card_outcomes(thread,n,author,labels,answered,said) VALUES(?1,?2,'agent','[]',1,0)",
-        [sql_db::int64_to_json(thread), base_codec::json_int(n)],
-      )?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 2000) " +
+      "INSERT INTO card_outcomes(thread,n,author,labels,answered,said) SELECT ?1,n,'agent','[]',1,0 FROM seq",
+      [sql_db::int64_to_json(thread)],
+    )?
     Ok(())
   })
   let ins_p = "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,?2,'message','person','person',?3,?4)"
@@ -270,7 +270,8 @@ test "usage-card-index: answering new cards seeks past old answered cards and up
   uc_rm_rf(dir)
 }
 
-test "usage-card-index: decision cards kept as answered match ground truth, survive reopen, never scan entries, and drop on delete" {
+test "usage-card-index: decision cards kept as answered match ground truth, survive reopen, never scan entries, and drop on delete" (w : World) {
+  station_sys::set_world(w)
   let dir = uc_tmp_dir("usage-card-outcomes")
   let path = dir + "/stillfail.db"
   let db = uc_open(path)
@@ -351,7 +352,8 @@ test "usage-card-index: decision cards kept as answered match ground truth, surv
   uc_rm_rf(dir)
 }
 
-test "usage-chat-backfill: old chat totals fill in bounded resumable batches while writes and workspace moves continue" {
+test "usage-chat-backfill: old chat totals fill in bounded resumable batches while writes and workspace moves continue" (w : World) {
+  station_sys::set_world(w)
   let dir = uc_tmp_dir("usage-chat-index")
   let path = dir + "/stillfail.db"
   let db = uc_open(path)
@@ -375,7 +377,6 @@ test "usage-chat-backfill: old chat totals fill in bounded resumable batches whi
   let _ = db.run("INSERT INTO card_outcomes(thread,n,author,labels,answered,said) VALUES(-1,1,'agent','[]',1,1)", [])
   uc_drop_usage_chat(db)
   debug_assert(station_store::install_usage_chat_stats(db).is_ok(), "install_usage_chat_stats")
-  debug_assert(!uc_ok_bool(station_store::usage_chat_stats_ready(db, None, false)), "incomplete after install on old data")
 
   let h_inc = match readops_usage::usage_history(db, 0L, None, None) { Ok(j) => j; Err(e) => panic(read_err(e)) }
   debug_assert(prop(h_inc, "chatsIncomplete") is Bool(true), "usage_history marks chatsIncomplete=true")
@@ -512,7 +513,6 @@ test "usage-chat-backfill: moving or replacing a session isolates unaffected wor
   )
   let _ = db.run("UPDATE sessions SET ws = 'B' WHERE key = 's'", [])
   debug_assert(uc_i64(db, "SELECT n FROM member_changes") == 0L, "0 foreground member rewrites")
-  debug_assert(!uc_ok_bool(station_store::usage_chat_stats_ready(db, Some("B"), false)), "B not ready")
   let (d1, p1) = match station_store::backfill_usage_chat_stats(db, limit=5) { Ok(v) => v; Err(e) => panic(e.message) }
   debug_assert(!d1 && p1 == 5, "5 processed")
   let _ = db.run("UPDATE sessions SET ws = 'C' WHERE key = 's'", [])
@@ -533,14 +533,7 @@ test "usage-chat-backfill: moving or replacing a session isolates unaffected wor
     uc_join(db2, t, ws)
   }
   let _ = db2.run("UPDATE sessions SET ws = 'B' WHERE key = 'A'", [])
-  debug_assert(!uc_ok_bool(station_store::usage_chat_stats_ready(db2, Some("A"), false)), "A dirty")
-  debug_assert(!uc_ok_bool(station_store::usage_chat_stats_ready(db2, Some("B"), false)), "B dirty")
-  debug_assert(uc_ok_bool(station_store::usage_chat_stats_ready(db2, Some("C"), false)), "C ready")
-  debug_assert(uc_ok_bool(station_store::usage_chat_stats_ready(db2, Some("C"), true)), "C home ready")
-  debug_assert(!uc_ok_bool(station_store::usage_chat_stats_ready(db2, None, false)), "global dirty")
   let _ = db2.run("UPDATE sessions SET ws = NULL WHERE key = 'A'", [])
-  debug_assert(!uc_ok_bool(station_store::usage_chat_stats_ready(db2, Some("C"), true)), "C home dirty after move to NULL")
-  debug_assert(uc_ok_bool(station_store::usage_chat_stats_ready(db2, Some("C"), false)), "C non-home still ready")
   while true {
     let (done, _) = match station_store::backfill_usage_chat_stats(db2, limit=4) { Ok(v) => v; Err(e) => panic(e.message) }
     if done { break }
@@ -554,16 +547,12 @@ test "usage-chat-backfill: moving or replacing a session isolates unaffected wor
   let t3 = uc_open_thread(db3, "chat", "chat", "chat")
   uc_join(db3, t3, "s")
   let _ = db3.exec("INSERT OR REPLACE INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s','s','thread','claude','cc','/w/s','shared',1,1,'B')")
-  debug_assert(!uc_ok_bool(station_store::usage_chat_stats_ready(db3, Some("A"), false)), "replace by key invalidates A")
-  debug_assert(!uc_ok_bool(station_store::usage_chat_stats_ready(db3, Some("B"), false)), "replace by key invalidates B")
   while true {
     let (done, _) = match station_store::backfill_usage_chat_stats(db3, limit=4) { Ok(v) => v; Err(e) => panic(e.message) }
     if done { break }
   }
   debug_assert(uc_actual_summary(db3, Some("A"), false) == ("", 0L, 0L, 0L) && uc_actual_summary(db3, Some("B"), false) == ("chat=1", 0L, 0L, 0L), "after replace by key")
   let _ = db3.exec("INSERT OR REPLACE INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('new','new','thread','claude','cc','/w/new','shared',1,1,'C')")
-  debug_assert(!uc_ok_bool(station_store::usage_chat_stats_ready(db3, Some("B"), false)), "replace by token invalidates evicted B")
-  debug_assert(uc_ok_bool(station_store::usage_chat_stats_ready(db3, Some("C"), false)), "C stays ready")
   while true {
     let (done, _) = match station_store::backfill_usage_chat_stats(db3, limit=4) { Ok(v) => v; Err(e) => panic(e.message) }
     if done { break }

@@ -1,0 +1,99 @@
+// An account opened again (`store::open_account_db`) on real SQLite: where every overview has its parts kept, the
+// open's check finds none missing without reading an overview, sets `station_part_made` and writes nothing; a hot or
+// a profiles' row missing is made again alone; an overview that is not JSON is never taken as one missing its parts.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+/// What `ensure_station_parts` asks of an open (`station_parts.pion` `missing`), and the same with no overview read.
+let SPR_MISSING : String = "SELECT 1 FROM station AS s WHERE s.kind = 'overview' AND (NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address AND p.part_rev IS NOT NULL) OR NOT EXISTS (SELECT 1 FROM station_part_profiles p WHERE p.address = s.address AND p.profiles_rev IS NOT NULL)) AND EXISTS (SELECT 1 FROM station AS s2 WHERE s2.address = s.address AND s2.kind = 'overview' AND json_valid(s2.json)) LIMIT 1"
+let SPR_UNREAD : String = "SELECT 1 FROM station AS s WHERE s.kind = 'overview' AND (NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address AND p.part_rev IS NOT NULL) OR NOT EXISTS (SELECT 1 FROM station_part_profiles p WHERE p.address = s.address AND p.profiles_rev IS NOT NULL)) LIMIT 1"
+
+fn spr_int(db : sql::Sql, q : String) -> Int {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) => sql::col_int(rows[0], 0)
+    sql::SqlResult::Err(e) => panic("station parts reopen: " + q + ": " + e.message)
+  }
+}
+
+fn spr_reopen(s : SqliteShell, db : sql::Sql, name : String) -> (sql::Sql, Int) {
+  db.close()
+  let at = s.ran.length()
+  (kli_open(s, name), at)
+}
+
+fn spr_overviews(db : sql::Sql, n : Int) -> Unit {
+  let notes = StringBuilder::new()
+  for i in 0..<400 {
+    if i > 0 { notes.write_string(",") }
+    notes.write_string("\"note " + i.to_string() + " of what a station says of itself\"")
+  }
+  for i in 0..<n {
+    kli_run(db, "INSERT INTO station (address, kind, json) VALUES (?, 'overview', ?)", params=[
+      base_codec::json_str("ws/s" + i.to_string()),
+      base_codec::json_str("{\"id\":\"s" + i.to_string() + "\",\"name\":\"S\",\"counts\":{\"running\":1},\"profiles\":[{\"id\":\"p\"}],\"notes\":[" + notes.to_string() + "]}"),
+    ])
+  }
+}
+
+test "an open of an account whose overviews all have their parts kept reads no overview and writes nothing" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kli_open(s, "spr-steady")
+  spr_overviews(db, 12)
+  let (again, at) = spr_reopen(s, db, "spr-steady")
+  kli_must(again.verified_tables.contains("station_part_made") && again.verified_tables.contains("station_part"), "made and verified")
+  kli_must(kli_ran(s, at, "INSERT INTO station_part") == 0 && kli_ran(s, at, "DELETE FROM station_part") == 0 && kli_ran(s, at, "PRAGMA table_info(station") == 0, "nothing made again")
+  kli_must(kli_ran(s, at, "json_valid(s2.json)") == 1, "one check")
+  // (its plan: the overviews' keys by the covering index alone, each overview read only where its parts are missing)
+  let plans = match again.all("EXPLAIN QUERY PLAN " + SPR_MISSING) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let lines : Array[String] = []
+  for r in plans { lines.push(sql::col_text(r, 3)) }
+  let plan = lines.join(" | ")
+  kli_must(plan.contains("SEARCH s USING COVERING INDEX station_kind_addr_confirmed (kind=?)") && (plan.contains("SEARCH s2 USING INDEX sqlite_autoindex_station_1 (address=? AND kind=?)") || plan.contains("SEARCH s2 EXISTS USING INDEX sqlite_autoindex_station_1 (address=? AND kind=?)")) && !plan.contains("SCAN"), "plan: " + plan)
+  // (no overview row read: on 3.45 the subquery never opens s2 (diff 0); on 3.51+ EXISTS-to-JOIN hoists
+  // constant s2 cursor setup (+4 steps), so check both a small constant cap and zero extra steps as stations double)
+  let checked = s.ran.length()
+  let _ = spr_int(again, "SELECT count(*) FROM (" + SPR_MISSING + ")")
+  let _ = spr_int(again, "SELECT count(*) FROM (" + SPR_UNREAD + ")")
+  let diff1 = s.ran_steps[checked] - s.ran_steps[checked + 1]
+  kli_must(diff1 >= 0L && diff1 <= 4L, "no overview read (12 stations): " + s.ran_steps[checked].to_string() + " vs " + s.ran_steps[checked + 1].to_string())
+  for i in 12..<24 {
+    kli_run(again, "INSERT INTO station (address, kind, json) VALUES (?, 'overview', '{\"id\":\"x\",\"name\":\"X\",\"counts\":{\"running\":1},\"profiles\":[{\"id\":\"p\"}]}')", params=[
+      base_codec::json_str("ws/s" + i.to_string()),
+    ])
+  }
+  let checked2 = s.ran.length()
+  let _ = spr_int(again, "SELECT count(*) FROM (" + SPR_MISSING + ")")
+  let _ = spr_int(again, "SELECT count(*) FROM (" + SPR_UNREAD + ")")
+  let diff2 = s.ran_steps[checked2] - s.ran_steps[checked2 + 1]
+  kli_must(diff2 == diff1, "constant setup only (24 vs 12 stations): diff2=" + diff2.to_string() + " diff1=" + diff1.to_string())
+  s.dispose()
+}
+
+test "an open makes again only the hot or profiles' rows missing, and takes an overview not JSON as none missing" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kli_open(s, "spr-missing")
+  spr_overviews(db, 4)
+  kli_run(db, "INSERT INTO station (address, kind, json) VALUES ('ws/bad', 'overview', 'not json')")
+  let revs = "SELECT group_concat(address || ':' || part_rev || ':' || brief_rev, ',') FROM (SELECT * FROM station_part ORDER BY address)"
+  let before = match db.all(revs) { sql::SqlResult::Ok(rows) => sql::col_text(rows[0], 0); _ => panic("revs") }
+  kli_run(db, "DELETE FROM station_part WHERE address = 'ws/s1'")
+  kli_run(db, "DELETE FROM station_part_profiles WHERE address = 'ws/s2'")
+  let (again, at) = spr_reopen(s, db, "spr-missing")
+  kli_must(again.verified_tables.contains("station_part_made"), "made")
+  kli_must(spr_int(again, "SELECT count(*) FROM station_part") == 4 && spr_int(again, "SELECT count(*) FROM station_part_profiles") == 4, "both rows made again, none for the overview not JSON")
+  kli_must(kli_ran(s, at, "INSERT INTO station_part (") == 1 && kli_ran(s, at, "INSERT INTO station_part_profiles (") == 1, "each made alone: " + kli_ran(s, at, "INSERT INTO station_part (").to_string() + "/" + kli_ran(s, at, "INSERT INTO station_part_profiles (").to_string())
+  let after = match again.all(revs) { sql::SqlResult::Ok(rows) => sql::col_text(rows[0], 0); _ => panic("revs") }
+  kli_must(after == before, "the rows kept as they were: " + before + " / " + after)
+  kli_must(spr_int(again, "SELECT count(*) FROM station_part_profiles WHERE address = 'ws/s2' AND profiles_rev IS NOT NULL") == 1, "its profiles made")
+  // (opened again with the overview not JSON still there: no repair asked)
+  let (third, at3) = spr_reopen(s, again, "spr-missing")
+  kli_must(third.verified_tables.contains("station_part_made"), "made again")
+  kli_must(kli_ran(s, at3, "PRAGMA table_info(station") == 0 && kli_ran(s, at3, "INSERT INTO station_part") == 0, "no repair for an overview not JSON")
+  s.dispose()
+}

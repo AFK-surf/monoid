@@ -1,0 +1,156 @@
+// Kept 5-field model-overview head (`station_model_head`, normal rowid table) + `station_profile` join and
+// write-lock `INSERT OR IGNORE ... SELECT` deferred backfill.
+import "base_codec"
+import "sql"
+
+fn model_overview_raw_jb(fields : Bool, batch : Bool) -> String {
+  if fields {
+    let f_addr = if batch { "station.address" } else { "?1" }
+    let ov_expr = "coalesce((SELECT CASE WHEN f.present=0 THEN jsonb_remove(station.json,'$.updates') WHEN f.present=1 AND json_valid(f.json) THEN jsonb_set(station.json,'$.updates',jsonb(f.json)) END FROM station_overview_field AS f WHERE f.address=" + f_addr + " AND f.field='updates'),jsonb(station.json))"
+    if batch { ov_expr } else { "CASE WHEN ?2='overview' THEN " + ov_expr + " ELSE jsonb(station.json) END" }
+  } else { "jsonb(json)" }
+}
+
+let MODEL_DUP_CHECK : String = "coalesce(sum(o.key = 'profiles'), 0) <= 1 AND coalesce(sum(o.key = 'sharing'), 0) <= 1 AND coalesce(sum(o.key = 'modelMakers'), 0) <= 1 AND coalesce(sum(o.key = 'contextCaps'), 0) <= 1 AND coalesce(sum(o.key = 'updates'), 0) <= 1 AND coalesce(sum(o.key = 'schedulingEnforced'), 0) <= 1"
+
+fn model_overview_sql(split : Bool, legacy : Bool = false, fields : Bool = false, batch : Bool = false) -> String {
+  let value = if split { "CASE WHEN o.key='profiles' THEN json(coalesce(" + profile_array_sql("raw", legacy, col="jb", binary=true) + ",raw.jb -> o.fullkey)) ELSE raw.jb -> o.fullkey END" } else { "raw.jb -> o.fullkey" }
+  let raw_cols = if split { "address, kind, made, " } else { "address, " }
+  let from_where = if batch { "FROM station WHERE address IN (SELECT value FROM json_each(?1)) AND kind = 'overview'" } else { "FROM station WHERE address = ?1 AND kind = ?2" }
+  let cut = "WITH raw AS MATERIALIZED (SELECT " + raw_cols + "CASE WHEN json_valid(json) THEN " + model_overview_raw_jb(fields, batch) + " END AS jb " + from_where + "), base AS MATERIALIZED (SELECT raw.address, CASE WHEN raw.jb IS NOT NULL AND json_type(raw.jb) = 'object' THEN (SELECT CASE WHEN " + MODEL_DUP_CHECK + " THEN json_group_object(o.key, " + value + ") ELSE '' END FROM json_each(raw.jb) AS o WHERE o.key IN ('profiles', 'sharing', 'modelMakers', 'contextCaps', 'updates', 'schedulingEnforced')) END AS cut FROM raw) "
+  if batch { cut + "SELECT base.address, base.cut FROM base" } else { cut + "SELECT base.cut FROM base" }
+}
+
+fn model_head_fill_sql(fields : Bool) -> String {
+  "INSERT OR IGNORE INTO station_model_head (address, json, profiles_n) WITH raw AS MATERIALIZED (SELECT address, made, CASE WHEN json_valid(json) THEN " + model_overview_raw_jb(fields, true) + " END AS jb FROM station WHERE address IN (SELECT value FROM json_each(?1)) AND kind = 'overview' AND NOT EXISTS (SELECT 1 FROM station_model_head h WHERE h.address = station.address)), sliced AS MATERIALIZED (SELECT raw.address, CASE WHEN raw.jb IS NOT NULL AND json_type(raw.jb) = 'object' THEN (SELECT CASE WHEN " + MODEL_DUP_CHECK + " THEN coalesce(json_group_object(o.key, CASE WHEN o.key = 'profiles' THEN o.value ELSE raw.jb -> o.fullkey END), '{}') ELSE '' END FROM json_each(raw.jb) AS o WHERE o.key IN ('profiles', 'sharing', 'modelMakers', 'contextCaps', 'updates', 'schedulingEnforced')) END AS head_json, CASE WHEN raw.jb IS NOT NULL AND json_type(raw.jb) = 'object' THEN (SELECT CASE WHEN coalesce(sum(o.key = 'profiles'), 0) = 0 THEN -1 WHEN count(*) = 1 AND raw.made IN (2, -2) AND max(CASE WHEN o.key = 'profiles' THEN o.type END) = 'integer' AND max(CASE WHEN o.key = 'profiles' THEN o.value END) >= 0 THEN CAST(max(CASE WHEN o.key = 'profiles' THEN o.value END) AS INTEGER) END FROM json_each(raw.jb) AS o WHERE o.key = 'profiles' OR instr(o.key, 'profiles' || char(0)) = 1) END AS profiles_n FROM raw) SELECT address, head_json, profiles_n FROM sliced WHERE head_json IS NOT NULL AND head_json <> '' AND profiles_n IS NOT NULL"
+}
+
+let MODEL_HEAD_PROF_SQL : String = "CASE WHEN h.profiles_n >= 0 THEN (SELECT CASE WHEN count(*) = h.profiles_n AND coalesce(sum(json_valid(sp.json)), 0) = count(*) THEN json('[' || coalesce(group_concat(sp.json, ','), '') || ']') END FROM (SELECT json FROM station_profile WHERE address = h.address ORDER BY ord) AS sp) END"
+pub let STATION_MODEL_OVERVIEW_SQL : String = model_overview_sql(true, fields=true)
+pub let STATION_MODEL_OVERVIEW_BATCH_SQL : String = model_overview_sql(true, fields=true, batch=true)
+pub let STATION_MODEL_HEAD_ONE_SQL : String = "SELECT h.json, h.profiles_n, " + MODEL_HEAD_PROF_SQL + " FROM station_model_head h WHERE h.address = ?1"
+pub let STATION_MODEL_HEAD_BATCH_SQL : String = "SELECT h.address, h.json, h.profiles_n, " + MODEL_HEAD_PROF_SQL + " FROM station_model_head h WHERE h.address IN (SELECT value FROM json_each(?1))"
+let MODEL_HEAD_FILL_FIELDS_SQL : String = model_head_fill_sql(true)
+let MODEL_HEAD_FILL_RAW_SQL : String = model_head_fill_sql(false)
+let MODEL_INLINE_SQL : String = model_overview_sql(false)
+let MODEL_INLINE_BATCH_SQL : String = model_overview_sql(false, batch=true)
+
+fn can_use_model_head(db : sql::Sql) -> Bool {
+  db.verified_tables.contains("station_model_head") && db.verified_tables.contains("station_profile") && !db.verified_tables.contains("station_overview_profiles")
+}
+
+fn stitch_model_head(head_json : String, profiles_n : Int, profiles_json : Option[String]) -> Option[String] {
+  if profiles_n == -1 { return Some(head_json) }
+  if profiles_n >= 0 && profiles_json is Some(ps) {
+    return match overview_profiles_marker(head_json) {
+      Some((first, last)) => Some(head_json.slice(0, first) + ps + head_json.slice(last, head_json.length()))
+      None => None
+    }
+  }
+  None
+}
+
+pub struct ModelRowFills { pending : Map[String, Bool] }
+pub fn ModelRowFills::new() -> ModelRowFills { ModelRowFills::{ pending: Map::new() } }
+pub fn ModelRowFills::held(self : ModelRowFills) -> Bool { self.pending.length() > 0 }
+pub fn ModelRowFills::clear(self : ModelRowFills) -> Unit { self.pending.clear() }
+
+fn model_head_stage(db : sql::Sql, fills : Option[ModelRowFills], address : String, text : String) -> Unit {
+  if fills is Some(f) && !db.is_read_only() && can_use_model_head(db) && text.length() > 0 && text.starts_with("{") { f.pending.set(address, true) }
+}
+
+pub fn ModelRowFills::flush_turn(self : ModelRowFills, db : sql::Sql, in_soon : Option[((sql::Burst) -> sql::SqlResult[Int]) -> sql::SqlResult[Int]] = None) -> Bool {
+  if self.pending.length() == 0 { return false }
+  if !can_use_model_head(db) || db.is_read_only() { self.pending.clear(); return false }
+  let addrs : Array[String] = []
+  for st in self.pending.keys() {
+    if addrs.length() >= sql::chunk_most() { break }
+    addrs.push(st)
+    self.pending.remove(st)
+  }
+  let stmt = if has_overview_fields(db) { MODEL_HEAD_FILL_FIELDS_SQL } else { MODEL_HEAD_FILL_RAW_SQL }
+  let param = [sql::SqlParam::Text(json_str_array(addrs))]
+  let write = fn(b : sql::Burst) -> sql::SqlResult[Int] { b.run_typed(stmt, params=param) }
+  let _ = match in_soon { Some(defer_write) => defer_write(write); None => sql::Burst::new(db).in_tx(write) }
+  self.pending.length() > 0
+}
+
+fn model_overview_stmt(db : sql::Sql, batch : Bool) -> String {
+  let fields = has_overview_fields(db)
+  if fields && db.verified_tables.contains("station_profile") && !db.verified_tables.contains("station_overview_profiles") {
+    if batch { STATION_MODEL_OVERVIEW_BATCH_SQL } else { STATION_MODEL_OVERVIEW_SQL }
+  } else if fields || has_overview_profiles(db) {
+    model_overview_sql(has_overview_profiles(db), legacy=db.verified_tables.contains("station_overview_profiles"), fields~, batch~)
+  } else if batch { MODEL_INLINE_BATCH_SQL } else { MODEL_INLINE_SQL }
+}
+
+fn model_overview_one_miss(db : sql::Sql, address : String, head_bad : Bool, fills : Option[ModelRowFills]) -> sql::SqlResult[Option[String]] {
+  match row_typed(db, model_overview_stmt(db, false), [sql::SqlParam::Text(address), sql::SqlParam::Text("overview")], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(found) => {
+      let res = found.unwrap_or(None)
+      if !head_bad && res is Some(text) { model_head_stage(db, fills, address, text) }
+      sql::SqlResult::Ok(res)
+    }
+  }
+}
+
+pub fn get_station_model_overview(db : sql::Sql, address : String, fills : Option[ModelRowFills] = None) -> sql::SqlResult[Option[String]] {
+  let mut head_bad = false
+  if can_use_model_head(db) {
+    match row_typed(db, STATION_MODEL_HEAD_ONE_SQL, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> Option[String] {
+      stitch_model_head(r.col_text(0), r.col_int(1), r.col_opt_text(2))
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(Some(text))) => return sql::SqlResult::Ok(Some(text))
+      sql::SqlResult::Ok(Some(None)) => head_bad = true
+      sql::SqlResult::Ok(None) => ()
+    }
+  }
+  model_overview_one_miss(db, address, head_bad, fills)
+}
+
+pub fn get_station_model_overviews_batch(db : sql::Sql, addresses : Array[String], fills : Option[ModelRowFills] = None) -> sql::SqlResult[Map[String, Option[String]]] {
+  let out : Map[String, Option[String]] = Map::new()
+  let seen : Map[String, Bool] = Map::new()
+  for a in addresses { seen.set(a, true) }
+  let uniq = seen.keys()
+  if uniq.length() == 0 { return sql::SqlResult::Ok(out) }
+  let missing : Array[String] = []
+  let head_bad : Map[String, Bool] = Map::new()
+  if can_use_model_head(db) {
+    match db.query_each(STATION_MODEL_HEAD_BATCH_SQL, [sql::SqlParam::Text(json_str_array(uniq))], fn(r : sql::SqlRow) -> Bool {
+      let a = r.col_text(0)
+      match stitch_model_head(r.col_text(1), r.col_int(2), r.col_opt_text(3)) {
+        Some(text) => out.set(a, Some(text))
+        None => head_bad.set(a, true)
+      }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    for a in uniq { if !out.contains(a) { missing.push(a) } }
+  } else {
+    for a in uniq { missing.push(a) }
+  }
+  if missing.length() == 0 { return sql::SqlResult::Ok(out) }
+  if missing.length() == 1 {
+    let a = missing[0]
+    return match model_overview_one_miss(db, a, head_bad.contains(a), fills) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(res) => { out.set(a, res); sql::SqlResult::Ok(out) }
+    }
+  }
+  match db.query_each(model_overview_stmt(db, true), [sql::SqlParam::Text(json_str_array(missing))], fn(r : sql::SqlRow) -> Bool {
+    let a = r.col_text(0)
+    let res = r.col_opt_text(1)
+    if !head_bad.contains(a) && res is Some(text) { model_head_stage(db, fills, a, text) }
+    out.set(a, res); true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  for a in missing { if !out.contains(a) { out.set(a, None) } }
+  sql::SqlResult::Ok(out)
+}

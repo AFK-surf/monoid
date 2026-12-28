@@ -33,6 +33,45 @@ test "vault B6b-3b: a station ahead of the device clock accepts a signed preregi
   vt_must(st.count("PUT /lock/device-keys") == 2, "an accepted retry is not published again")
 }
 
+test "vault B6b-3b: the signing key replaced while the pre-registration goes out: no station after is sent a record of the one before" {
+  let (rt, st) = tb_station()
+  let second = tb_station().1
+  let device = tb_world("b6b3b-prereg-replaced", rt, st, VtHost::new(), PlHost::new(lw_seed(852)))
+  let core = device.core
+  let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"locked\":false,\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"One\"},{\"id\":\"" + LW_ST2 + "\",\"name\":\"Two\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1001L)])
+  core.attach_station_transport(LW_WS + "/" + LW_ST2, second.transport(), workspace=LW_WS)
+  device.shown()
+  st.hold_request = Some("PUT /lock/device-keys")
+  second.hold_request = Some("PUT /lock/device-keys")
+  // (both known to keep them before the look begins: one look for the two)
+  core.vault.prereg.serves.set(LW_WS + "/" + LW_ST, true)
+  core.prereg_serves(LW_WS, LW_ST2, true)
+  device.pump()
+  let put = "PUT /lock/device-keys"
+  vt_must(st.count(put) + second.count(put) == 1, "one station at a time")
+  let (first, other) = if st.count(put) == 1 { (st, second) } else { (second, st) }
+  let k2 = lw_seed(853)
+  let id2 = ed25519_key_id(k2)
+  // (the one before kept as the retired key, which signs still)
+  core.set_lock_signer(Some(sh_sign_with(k2)))
+  core.set_lock_signer_with(Some(fn(key : String, bytes : Bytes) -> Option[Bytes] {
+    if key == id2 { (sh_sign_with(k2))(bytes) } else { (sh_sign_with(tb_sign()))(bytes) }
+  }))
+  let _ = core.set_device_identity(core.device_id, Some(id2), next_sign_key=Some(None), prev_sign_key=Some(core.device_sign_key))
+  first.hold_request = None
+  other.hold_request = None
+  vr_release(rt, first.held)
+  device.pump()
+  vt_must(first.count(put) == 1 && vj_text(tb_body(first, put), "sign_key") != id2, "the first was sent the one before")
+  vt_must(other.count(put) == 0, "never the one before to the other")
+  for s in [LW_ST, LW_ST2] {
+    core.prereg_serves(LW_WS, s, true)
+    device.pump()
+  }
+  vt_must(vj_text(tb_body(first, put), "sign_key") == id2 && vj_text(tb_body(other, put), "sign_key") == id2, "both told the present one at the next look")
+}
+
 test "vault B6b-3b: a first setup trusting another device waits for every personal-lock station to answer empty" {
   let (rt, primary, h, ph) = tf_new()
   let w = tf_world("b6b3b-tofu-every-station", rt, primary, h, ph)

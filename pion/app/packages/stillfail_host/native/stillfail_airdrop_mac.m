@@ -89,9 +89,9 @@ static NSString *ad_fill(NSString *s, NSDictionary<NSString *, NSString *> *args
 // ---- where things are ----
 
 static NSString *ad_app_id(void) { return NSBundle.mainBundle.bundleIdentifier ?: @"fail.still.mbui"; }
-// (MBUI_AIRDROP_DIR: all of it in another folder, a test's)
+// (STILLFAIL_AIRDROP_DIR: all of it in another folder, a test's)
 static NSString *ad_dir(NSSearchPathDirectory where, NSString *leaf) {
-  const char *env = getenv("MBUI_AIRDROP_DIR");
+  const char *env = getenv("STILLFAIL_AIRDROP_DIR");
   NSString *base = NSSearchPathForDirectoriesInDomains(where, NSUserDomainMask, YES).firstObject ?: NSTemporaryDirectory();
   NSString *d = env && *env ? [@(env) stringByAppendingPathComponent:leaf]
                             : [[[base stringByAppendingPathComponent:ad_app_id()] stringByAppendingPathComponent:@"AirDrop"] stringByAppendingPathComponent:leaf];
@@ -101,9 +101,9 @@ static NSString *ad_dir(NSSearchPathDirectory where, NSString *leaf) {
 static NSString *ad_inbox(void) { return ad_dir(NSCachesDirectory, @"inbox"); }
 static NSString *ad_identity(void) { return ad_dir(NSApplicationSupportDirectory, @"identity"); }
 
-// `opendropkit` in the app (MBUI_OPENDROPKIT: another, for a run from a build's tree); nil where there is none.
+// `opendropkit` in the app (STILLFAIL_OPENDROPKIT: another, for a run from a build's tree); nil where there is none.
 static NSString *ad_tool(void) {
-  const char *env = getenv("MBUI_OPENDROPKIT");
+  const char *env = getenv("STILLFAIL_OPENDROPKIT");
   NSString *p = env && *env ? @(env) : [NSBundle.mainBundle pathForResource:@"opendropkit" ofType:nil];
   return p && [NSFileManager.defaultManager isExecutableFileAtPath:p] ? p : nil;
 }

@@ -106,22 +106,77 @@ test "a chat with no agent in it: its station's tag in the bar opens the station
 }
 
 ///|
+/// Where the chat's agent stands, as the core says it of a turn that stopped.
+fn stopped_standing() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("s-c1")), ("state", codec::Json::String("stopped"))]))
+}
+
+///|
+/// `words` in the middle of 小屏's chat, scrolled there as a hand does.
+fn words_to_middle(t : ui::Tester, words : String) -> Unit {
+  match t.find(words) {
+    Some((_, y)) => t.wheel(195.0, 400.0, y - 400.0)
+    None => panic("not in the chat: " + words)
+  }
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+fn report_tester(calls : Array[Made], epoch : signals::Signal[Int]) -> ui::Tester {
+  let t = edited_core(calls, "chat", fn(name, v) {
+    if name == "chat" {
+      let chat = with_chat_message(v, 9.0, [("text", codec::Json::String("⚠️ 这一轮没跑完。")), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("这一轮没跑完")), ("standing", stopped_standing())]))), ("reportable", codec::Json::True)])
+      if epoch.get() == 1 {
+        with_fields(chat, [("moving", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("Cedar")), ("held", codec::Json::False)])))])
+      } else {
+        chat
+      }
+    } else {
+      v
+    }
+  }, epoch=epoch, answer=fn(name) { if name == "chat.report" { codec::Json::Object(collections::ordered_map_from_array([("number", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("duplicate", codec::Json::False)])) } else { codec::Json::Object(collections::ordered_map_new()) } })
+  for _ in 0..<6 {
+    if t.find("这一轮没跑完") is Some(_) {
+      break
+    }
+    t.wheel(195.0, 400.0, -300.0)
+  }
+  t
+}
+
+///|
+test "a failure the viewer may report stays readable during a move, even with a confirmation open" {
+  both_pages(fn() {
+    let calls : Array[Made] = []
+    let epoch = signals::signal(0)
+    let t = report_tester(calls, epoch)
+    t.tap_text("上报")
+    t.run_for(motion::presence_in_ms)
+    if !sf::presenting() { panic("expected a report confirmation") }
+    // Move after the prompt opened but before the station accepted the request.
+    let key = sfbase::chat_move_key("ws1/st1", "s-c1")
+    sfbase::acting.doing.put(key, true)
+    t.frame()
+    let reports = t.all(.Button, label="上报")
+    let (x, y, w, h) = reports[reports.length() - 1].rect
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !named(calls, "chat.report").is_empty() || sf::presenting() { panic("reported through a stale confirmation") }
+    epoch.set(1)
+    sfbase::acting.doing.remove(key)
+    t.run_for(ui::move_most_ms)
+    if t.find("这一轮没跑完") is None { panic("lost the failure notice") }
+    t.tap_text("上报")
+    t.frame()
+    if sf::presenting() || !named(calls, "chat.report").is_empty() { panic("offered to report while moving") }
+  })
+}
+
+///|
 test "a failure the viewer may report: 上报 asks first, then reports it and says what it was filed as" {
   both_pages(fn() {
     let calls : Array[Made] = []
-    let t = edited_core(calls, "chat", fn(name, v) {
-      if name == "chat" {
-        with_chat_message(v, 9.0, [("text", codec::Json::String("⚠️ 这一轮没跑完。")), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("这一轮没跑完"))]))), ("reportable", codec::Json::True)])
-      } else {
-        v
-      }
-    }, answer=fn(name) { if name == "chat.report" { codec::Json::Object(collections::ordered_map_from_array([("number", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("duplicate", codec::Json::False)])) } else { codec::Json::Object(collections::ordered_map_new()) } })
-    for _ in 0..<6 {
-      if t.find("这一轮没跑完") is Some(_) {
-        break
-      }
-      t.wheel(195.0, 400.0, -300.0)
-    }
+    let t = report_tester(calls, signals::signal(0))
     t.tap_text("上报")
     t.frame()
     if !(sf::presenting()) { panic("assertion failed at chat_parity_wbtest.mbt:135: asked first") }
@@ -148,7 +203,7 @@ test "a failure the viewer may report: 上报 asks first, then reports it and sa
 }
 
 ///|
-test "an overload notice offers to cancel its retry at the notice" {
+test "an overload notice offers to stop its retries at the notice" {
   both_pages(fn() {
     let calls : Array[Made] = []
     let retrying = signals::ref_new(true)
@@ -156,9 +211,10 @@ test "an overload notice offers to cancel its retry at the notice" {
     let t = edited_core(calls, "chat", fn(name, v) {
       if name == "chat" {
         let notice : codec::Json = if retrying.v {
-          codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("模型满载，自动重试，与额度无关")), ("retrySession", codec::Json::String("agent-a"))]))
+          let standing = codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("agent-a")), ("state", codec::Json::String("retry")), ("then", codec::Json::String("稍后自动重试"))]))
+          codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("模型满载了")), ("standing", standing), ("retrySession", codec::Json::String("agent-a"))]))
         } else {
-          codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("模型满载，自动重试，与额度无关"))]))
+          codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("模型满载了"))]))
         }
         with_chat_message(v, 9.0, [("notice", notice), ("reportable", codec::Json::False)])
       } else {
@@ -166,12 +222,13 @@ test "an overload notice offers to cancel its retry at the notice" {
       }
     }, epoch=epoch)
     for _ in 0..<6 {
-      if t.find("模型满载") is Some(_) {
+      if t.find("模型满载了") is Some(_) {
         break
       }
       t.wheel(195.0, 400.0, -300.0)
     }
-    t.tap_text("取消")
+    if !(t.find("稍后自动重试") is Some(_)) { panic("what comes next is not said") }
+    t.tap_text("停止重试")
     let sent = named(calls, "session.cancelRetry")
     if !(sent.length() == 1) { panic("assert_eq failed at chat_parity_wbtest.mbt:189") }
     if !(settings::text(Some(sent[0].params), "station") == "ws1/st1") { panic("assert_eq failed at chat_parity_wbtest.mbt:190") }
@@ -182,7 +239,7 @@ test "an overload notice offers to cancel its retry at the notice" {
     epoch.set(epoch.get() + 1)
     t.frame()
     t.run_for(ui::row_size_ms)
-    if !(t.find("取消") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:198: the action leaves once the retry is over") }
+    if !(t.find("停止重试") is Option::None && t.find("模型满载了") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:198: the action leaves once the retry is over") }
   })
 }
 
@@ -192,17 +249,18 @@ test "a notice that a runtime is missing: its word installs it (software.update)
     let calls : Array[Made] = []
     let t = edited_core(calls, "chat", fn(name, v) {
       if name == "chat" {
-        with_chat_message(v, 9.0, [("text", codec::Json::String("Willow 上没有 codex。")), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String("Willow 上没有 codex"))]))), ("install", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("state", codec::Json::String("missing")), ("title", codec::Json::String("codex")), ("action", codec::Json::String("安装"))])))])
+        with_chat_message(v, 9.0, [("text", codec::Json::String("Willow 上没有 codex。")), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String("这台 station 还没装 Codex")), ("standing", stopped_standing())]))), ("install", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("state", codec::Json::String("missing")), ("title", codec::Json::String("这台 station 还没装 Codex")), ("action", codec::Json::String("安装"))])))])
       } else {
         v
       }
     })
     for _ in 0..<6 {
-      if t.find("Willow 上没有 codex") is Some(_) {
+      if t.find("这台 station 还没装 Codex") is Some(_) {
         break
       }
       t.wheel(195.0, 400.0, -300.0)
     }
+    words_to_middle(t, "这台 station 还没装 Codex")
     t.tap_text("安装")
     let sent = named(calls, "software.update")
     if !(sent.length() == 1) { panic("assert_eq failed at chat_parity_wbtest.mbt:225") }
@@ -326,7 +384,7 @@ test "a notice that a chat was opened: its line is its Markdown drawn, the chat'
       }
       t.wheel(195.0, 400.0, -300.0)
     }
-    if !(t.find("已创建对话：@共享调试：配对后连不上") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:381: the chat's chip in its line") }
+    if !(t.find("已创建对话：共享调试：配对后连不上") is Some(_) && t.find("@共享调试：配对后连不上") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:381: the chat's chip in its line, led by its marks, not an @") }
     if !(t.find("](") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:382: none of its Markdown") }
     t.tap_run("共享调试：配对后连不上")
     if !(named(calls, "link.parse").length() == 1) { panic("assert_eq failed at chat_parity_wbtest.mbt:384") }
@@ -351,7 +409,7 @@ test "an agent's link to an archived chat written bare: its title as the core sa
         v
       }
     }, platform=0)
-    if !(t.find("看 @旧的对话") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:416: its title, not its link") }
+    if !(t.find("看 旧的对话") is Some(_) && t.find("@旧的对话") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:416: its title, not its link, led by its marks") }
     if !(t.find(link) is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:417: expected true") }
     if !(t.find("已归档") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:418: expected true") }
     let (x, y, w, h) = t.run_rects("旧的对话")[0]
@@ -374,7 +432,7 @@ test "a link to one message of a chat written bare: the chat's title, not its ad
         v
       }
     })
-    if !(t.find("看 @旧的对话") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:443: its title, not its link") }
+    if !(t.find("看 旧的对话") is Some(_) && t.find("@旧的对话") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:443: its title, not its link, led by its marks") }
     if !(t.find(link) is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:444: expected true") }
   })
 }
@@ -511,12 +569,12 @@ fn dump_number(s : String) -> Double {
 }
 
 ///|
-/// A failure the viewer may report, its words `words`: how wide its 上报 and the dot before it are drawn.
-fn report_drawn(words : String) -> (Double, Double) {
+/// A failure the viewer may report, its words `words`: how many lines they take and how wide its 上报 is drawn.
+fn report_drawn(words : String) -> (Int, Double) {
   let calls : Array[Made] = []
   let t = edited_core(calls, "chat", fn(name, v) {
     if name == "chat" {
-      with_chat_message(v, 9.0, [("text", codec::Json::String("⚠️ " + words)), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words))]))), ("reportable", codec::Json::True)])
+      with_chat_message(v, 9.0, [("text", codec::Json::String("⚠️ " + words)), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words)), ("standing", stopped_standing())]))), ("reportable", codec::Json::True)])
     } else {
       v
     }
@@ -527,29 +585,26 @@ fn report_drawn(words : String) -> (Double, Double) {
     }
     t.wheel(195.0, 400.0, -300.0)
   }
-  let w = fn(s : String) -> Double {
-    let found = collections::arr_filter(t.words(), fn(x) { x.0 == s })
-    if found.length() > 0 {
-      found[0].3
-    } else {
-      -1.0
-    }
+  let lines = t.lines_of(words)
+  if lines.join("") != words { panic("not whole: " + lines.join(" / ")) }
+  match collections::arr_iter(t.words()).find_first(fn(x) { x.0 == "上报" }) {
+    Some(w) => (lines.length(), w.3)
+    None => panic("no 上报")
   }
-  (w("上报"), w("·"))
 }
 
 ///|
-test "a failure the viewer may report, its words too long for the line: they are cut short before 上报, which is whole" {
+test "a failure the viewer may report, its words too long for a line: they are whole on as many as they take, 上报 as wide as beside a short one" {
   both_pages(fn() {
     let short = report_drawn("这一轮没跑完")
     let long = report_drawn("本轮 agent 未在对话中回复，以下是它最后输出的文字，由 station 代为转发（并非它发出的消息），请留意")
-    if !(short.0 > 0.0 && short.1 > 0.0) { panic("assertion failed at chat_parity_wbtest.mbt:636: \{repr_tuple([dmath::format_double_shortest(short.0), dmath::format_double_shortest(short.1)])}") }
-    if !(long == short) { panic("assert_eq failed at chat_parity_wbtest.mbt:637") }
+    if !(short.0 == 1 && long.0 >= 2) { panic("on \{short.0} and \{long.0} lines") }
+    if !(short.1 > 0.0 && long.1 == short.1) { panic("上报 \{short.1} and \{long.1} wide") }
   })
 }
 
 ///|
-test "right-clicking links in a message offers per-type menus for service, chat, and external web links" {
+test "right-clicking links in a message offers per-type menus for service, chat, and external web links; a chat's copied with its title as HTML" {
   let calls : Array[Made] = []
   let chat_url = "https://app.still.fail/o/ws1/st1/s-c2"
   let svc_url = "https://app.still.fail/o/ws1/st1/s-c1?service=j-web"
@@ -558,7 +613,7 @@ test "right-clicking links in a message offers per-type menus for service, chat,
   let words = "参考 [目标对话](\{chat_url})，打开 [集群监控](\{svc_url})，见 [外部文档](\{ext_url})"
   let t = edited_core(calls, "chat", fn(name, v) {
     if name == "chat" {
-      let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-links")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("outgoing", codec::Json::False), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
+      let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-links")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
       with_fields(v, [("messages", codec::Json::Array([msg]))])
     } else if name == "job" {
       codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("j-web")), ("session", codec::Json::String("s-c1")), ("name", codec::Json::String("集群监控")), ("port", codec::Json::Number(Double::from_bits(0x40BF900000000000UL.reinterpret_as_int64()), Option::None)), ("open", codec::Json::True), ("word", codec::Json::String("在线"))]))
@@ -576,8 +631,9 @@ test "right-clicking links in a message offers per-type menus for service, chat,
   if !(t.find("在浏览器中打开链接") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:693: service menu offers 在浏览器中打开链接") }
   if !(t.find("复制链接") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:694: service menu offers 复制链接") }
   if !(t.find("打开对话") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:695: service menu must not offer 打开对话") }
-  t.key_told(ui::key_escape, 0, t.time())
+  t.tap_text("复制链接")
   t.run_for(sf::presented_rest() - t.time())
+  if t.clipboard() != svc_url || t.clipboard_html() != "" { panic("a service's link copied alone: " + t.clipboard() + " | " + t.clipboard_html()) }
   // 2. Right-click chat link: offers 打开对话, 在浏览器中打开链接, 复制链接 (not 打开服务).
   let (cx, cy, cw, ch) = t.run_rects("目标对话")[0]
   t.right_click(cx + cw / 2.0, cy + ch / 2.0)
@@ -586,8 +642,10 @@ test "right-clicking links in a message offers per-type menus for service, chat,
   if !(t.find("在浏览器中打开链接") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:703: chat menu offers 在浏览器中打开链接") }
   if !(t.find("复制链接") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:704: chat menu offers 复制链接") }
   if !(t.find("打开服务") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:705: chat menu must not offer 打开服务") }
-  t.key_told(ui::key_escape, 0, t.time())
+  t.tap_text("复制链接")
   t.run_for(sf::presented_rest() - t.time())
+  if t.clipboard() != chat_url { panic("a chat's link copied as it is: " + t.clipboard()) }
+  if t.clipboard_html() != "<a href=\"" + chat_url + "\">目标对话</a>" { panic("a chat's link copied with its title as HTML: " + t.clipboard_html()) }
   // 3. Right-click external web link: offers 打开链接 (the app's browser), 在系统浏览器中打开, 复制链接; nothing of a chat or a service.
   let (ex, ey, ew, eh) = t.run_rects("外部文档")[0]
   t.right_click(ex + ew / 2.0, ey + eh / 2.0)
@@ -595,8 +653,9 @@ test "right-clicking links in a message offers per-type menus for service, chat,
   if !(t.find("在系统浏览器中打开") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:712: external menu offers 在系统浏览器中打开") }
   if !(t.find("复制链接") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:713: external menu offers 复制链接") }
   if !(t.find("打开服务") is Option::None && t.find("打开对话") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:714: external menu has no in-app open items") }
-  t.key_told(ui::key_escape, 0, t.time())
+  t.tap_text("复制链接")
   t.run_for(sf::presented_rest() - t.time())
+  if t.clipboard() != ext_url || t.clipboard_html() != "" { panic("a web page's link copied alone: " + t.clipboard() + " | " + t.clipboard_html()) }
   // 4. Hovering the web service capsule shows its title once (never repeating the `:8080` status tag in the title).
   t.move_to(sx + sw / 2.0, sy + sh / 2.0)
   t.run_for(sfpages::hover_open_ms * 2.0)
@@ -618,7 +677,7 @@ test "service link new-window menu is gated on the job topic's own session and e
     if name == "chat" {
       match t.value {
         Some(v) => {
-          let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-err")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("outgoing", codec::Json::False), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
+          let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-err")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
           sfbase::Topic::{ ..t, value: Some(with_fields(v, [("messages", codec::Json::Array([msg]))])) }
         }
         Option::None => t
@@ -646,7 +705,7 @@ test "service link new-window menu is gated on the job topic's own session and e
   let calls_b : Array[Made] = []
   let tb = edited_core(calls_b, "chat", fn(name, v) {
     if name == "chat" {
-      let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-ok")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("outgoing", codec::Json::False), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
+      let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-ok")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
       with_fields(v, [("messages", codec::Json::Array([msg]))])
     } else if name == "job" {
       codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("j-remote")), ("session", codec::Json::String("s-other")), ("name", codec::Json::String("远端监控")), ("port", codec::Json::Number(Double::from_bits(0x40C1C10000000000UL.reinterpret_as_int64()), Option::None)), ("open", codec::Json::True), ("word", codec::Json::String("在线"))]))
@@ -669,7 +728,7 @@ test "service link new-window menu is gated on the job topic's own session and e
     if name == "chat" {
       match t.value {
         Some(v) => {
-          let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-stale-err")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("outgoing", codec::Json::False), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
+          let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-stale-err")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
           sfbase::Topic::{ ..t, value: Some(with_fields(v, [("messages", codec::Json::Array([msg]))])) }
         }
         Option::None => t
@@ -703,7 +762,7 @@ test "touch long-pressing links in a message offers per-type menus for service, 
   let words = "参考 [目标对话](\{chat_url})，打开 [集群监控](\{svc_url})，见 [外部文档](\{ext_url})"
   let t = edited_core(calls, "chat", fn(name, v) {
     if name == "chat" {
-      let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-touch")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("outgoing", codec::Json::False), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
+      let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-touch")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
       with_fields(v, [("messages", codec::Json::Array([msg]))])
     } else if name == "job" {
       codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("j-web")), ("session", codec::Json::String("s-c1")), ("name", codec::Json::String("集群监控")), ("port", codec::Json::Number(Double::from_bits(0x40BF900000000000UL.reinterpret_as_int64()), Option::None)), ("open", codec::Json::True), ("word", codec::Json::String("在线"))]))
@@ -731,7 +790,7 @@ test "touch long-pressing links in a message offers per-type menus for service, 
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(sf::presented_rest() - t.time())
   hold_at("外部文档")
-  if !(t.find(sf::t("common.link.open")) is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:928: touch hold external offers common.link.open") }
+  if !(t.find("在系统浏览器中打开") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:928: touch hold external offers 在系统浏览器中打开") }
   if !(t.find(sf::t("common.link.copy")) is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:929: touch hold external offers common.link.copy") }
   if !(t.find("打开服务") is Option::None && t.find("打开对话") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:930: touch hold external has no in-app items") }
 }
@@ -744,7 +803,7 @@ test "a web service capsule wider than a phone's line: its title cut with an ell
   let md : codec::Json = codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("服务名很长时："), codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::String(name)]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String(svc_url)), ("to", codec::Json::Object(collections::ordered_map_from_array([("card", codec::Json::String("service")), ("station", codec::Json::String("ws1/st1")), ("job", codec::Json::String("j-web"))])))]))]), codec::Json::String(" 已经起来了。")])])])
   let t = edited_core(calls, "chat", fn(topic, v) {
     if topic == "chat" {
-      let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-long")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("outgoing", codec::Json::False), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String("服务名很长时：[\{name}](\{svc_url}) 已经起来了。")), ("md", md), ("attachments", codec::Json::Array([]))]))
+      let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-long")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String("服务名很长时：[\{name}](\{svc_url}) 已经起来了。")), ("md", md), ("attachments", codec::Json::Array([]))]))
       with_fields(v, [("messages", codec::Json::Array([msg]))])
     } else if topic == "job" {
       codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("j-web")), ("session", codec::Json::String("s-c1")), ("name", codec::Json::String("x")), ("port", codec::Json::Number(Double::from_bits(0x40C07D8000000000UL.reinterpret_as_int64()), Option::None)), ("open", codec::Json::True), ("word", codec::Json::String("在线"))]))
@@ -757,8 +816,8 @@ test "a web service capsule wider than a phone's line: its title cut with an ell
   // (the capsule's runs: its globe, its title, the divider, the dot and the status, after the words before it)
   let k_title = {
     let mut k = -1
-    for j in 0..<rl.run_c0.length() {
-      if rl.run_c1[j] - rl.run_c0[j] == utf16::len(name) {
+    for j in 0..<rl.run_count() {
+      if rl.run_c1_at(j) - rl.run_c0_at(j) == utf16::len(name) {
         k = j
       }
     }
@@ -766,22 +825,22 @@ test "a web service capsule wider than a phone's line: its title cut with an ell
   }
   if !(k_title > 0) { panic("assertion failed at chat_parity_wbtest.mbt:984: the title's run") }
   let mut cut = 0
-  for c in rl.run_c0[k_title]..<rl.run_c1[k_title] {
-    if rl.keys[c] < 0 {
+  for c in rl.run_c0_at(k_title)..<rl.run_c1_at(k_title) {
+    if rl.cluster_key_at(c) < 0 {
       cut += 1
     }
   }
   if !(cut > 0) { panic("assertion failed at chat_parity_wbtest.mbt:991: its title cut") }
-  let c0 = rl.run_c0[k_title - 1]
-  let c1 = rl.run_c1[k_title + 3]
-  if !(rl.line_of[c0] == rl.line_of[c1 - 1]) { panic("assert_eq failed at chat_parity_wbtest.mbt:994: the capsule on one line") }
-  for c in rl.run_c0[k_title + 3]..<c1 {
-    if !(rl.keys[c] >= 0 && rl.adv[c] > 0.0) { panic("assertion failed at chat_parity_wbtest.mbt:996: status cluster \{c} drawn") }
+  let c0 = rl.run_c0_at(k_title - 1)
+  let c1 = rl.run_c1_at(k_title + 3)
+  if !(rl.cluster_line_of(c0) == rl.cluster_line_of(c1 - 1)) { panic("assert_eq failed at chat_parity_wbtest.mbt:994: the capsule on one line") }
+  for c in rl.run_c0_at(k_title + 3)..<c1 {
+    if !(rl.cluster_key_at(c) >= 0 && rl.cluster_adv_at(c) > 0.0) { panic("assertion failed at chat_parity_wbtest.mbt:996: status cluster \{c} drawn") }
   }
   // (the capsule no wider than the phone's line it is on: its words' column, inside the 390 window)
   let mut w = 0.0
   for c in c0..<c1 {
-    w = w + rl.adv[c]
+    w = w + rl.cluster_adv_at(c)
   }
   if !(w <= rl.w + 0.01 && rl.w < 390.0) { panic("assertion failed at chat_parity_wbtest.mbt:1003: capsule \{dmath::format_double_shortest(w)} in a line of \{dmath::format_double_shortest(rl.w)}") }
 }
@@ -817,9 +876,9 @@ test "right-click open link in browser on beta desktop rewrites still.fail servi
   ])
   let words = "打开 [集群监控](\{svc_url}) 或 [目标对话](\{chat_url})"
   let cases : Array[(String, Array[(String, String)], Bool, String, String, String)] = [
-    ("youdid.wtf", [("MBUI_OWN", "1"), ("MBUI_BETA", "1")], true, "still.fail", "https://app.youdid.wtf/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.youdid.wtf/o/ws1/st1/s-c2?web=1"),
-    ("monoid.zone", [("MBUI_OWN", "1"), ("MBUI_BETA", "1"), ("MBUI_CLOUD", "https://app.monoid.build"), ("MBUI_PRODUCT", "monoid")], true, "monoid", "https://app.monoid.zone/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.monoid.zone/o/ws1/st1/s-c2?web=1"),
-    ("still.fail", [("MBUI_OWN", "1")], false, "still.fail", "https://app.still.fail/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.still.fail/o/ws1/st1/s-c2?web=1"),
+    ("youdid.wtf", [("INVAR_OWN", "1"), ("STILLFAIL_APP_BETA", "1")], true, "still.fail", "https://app.youdid.wtf/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.youdid.wtf/o/ws1/st1/s-c2?web=1"),
+    ("monoid.zone", [("INVAR_OWN", "1"), ("STILLFAIL_APP_BETA", "1"), ("STILLFAIL_APP_CLOUD", "https://app.monoid.build"), ("STILLFAIL_PRODUCT", "monoid")], true, "monoid", "https://app.monoid.zone/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.monoid.zone/o/ws1/st1/s-c2?web=1"),
+    ("still.fail", [("INVAR_OWN", "1")], false, "still.fail", "https://app.still.fail/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.still.fail/o/ws1/st1/s-c2?web=1"),
   ]
   for c in cases {
     let (label, env, beta, product, want_svc, want_chat) = c
@@ -830,7 +889,6 @@ test "right-click open link in browser on beta desktop rewrites still.fail servi
           ("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)),
           ("ts", codec::Json::String("t-beta-links")),
           ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)),
-          ("outgoing", codec::Json::False),
           ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude"))]))),
           ("text", codec::Json::String(words)),
           ("md", md),

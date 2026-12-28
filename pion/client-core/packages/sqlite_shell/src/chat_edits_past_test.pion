@@ -1,0 +1,58 @@
+// The edits past a page's end of what it shows (`store::chat_edits_past`), on real SQLite: each read by `entry_edit`, the
+// work the same however long the thread.
+
+import "base_codec"
+import "sql"
+import "store"
+
+/// Thread 7 of entries `1..count` in `ws/a`, those of `edits` (number, target) edits.
+fn cep_seed(db : sql::Sql, count : Int, edits : Array[(Int, Int)]) -> Unit {
+  let _ = w204_ok(db.run(
+    "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < ?1) INSERT INTO entry (station, thread, n, json) SELECT 'ws/a', 7, n, json_object('n', n, 'kind', 'message', 'authorKind', 'agent', 'author', 'ag', 'text', 'reply ' || n) FROM c",
+    params=[base_codec::json_int(count)],
+  ), "seed")
+  for e in edits {
+    let _ = w204_ok(db.run(
+      "UPDATE entry SET json = json_object('n', n, 'kind', 'edit', 'target', ?2, 'authorKind', 'agent', 'author', 'ag', 'text', 'edit ' || n) WHERE station = 'ws/a' AND thread = 7 AND n = ?1",
+      params=[base_codec::json_int(e.0), base_codec::json_int(e.1)],
+    ), "edit")
+  }
+}
+
+fn cep_window(first : Int, last : Int) -> Array[(Int, base_codec::Json)] {
+  let raw : Array[(Int, base_codec::Json)] = []
+  for n in first..<(last + 1) { raw.push((n, base_codec::json_obj([("kind", base_codec::json_str("message"))]))) }
+  raw
+}
+
+fn cep_read(db : sql::Sql, first : Int, last : Int) -> String {
+  let out : Array[String] = []
+  match w204_ok(store::chat_edits_past(store::MdStore::new(db, "ws/a"), 7, cep_window(first, last)), "past") {
+    Some(edits) => { for e in edits { out.push(e.0.to_string()) } }
+    None => return "not looked for"
+  }
+  out.join(" ")
+}
+
+test "the edits past a page are searched by entry_edit, at one cost however long the thread" {
+  let steps : Array[Int64] = []
+  for count in [400, 4000] {
+    let (s, db, dir, path) = w204_wal_open("cep")
+    // (in the page, past it, of others before and after it)
+    cep_seed(db, count, [(140, 120), (350, 120), (360, 101), (370, 120), (380, 99), (390, 151)])
+    let _ = w204_steps(db)
+    w204_must(cep_read(db, 100, 150) == "360 350 370", "those of the page, one message's ascending: " + cep_read(db, 100, 150))
+    let _ = w204_steps(db)
+    w204_must(cep_read(db, 200, 299) == "", "none of a page not edited")
+    steps.push(w204_steps(db))
+    let params = [base_codec::json_str("ws/a"), base_codec::json_int(7), base_codec::json_int(100), base_codec::json_int(150), base_codec::json_int(150)]
+    let plan : Array[String] = []
+    for r in w204_ok(db.all("EXPLAIN QUERY PLAN " + store::SQL_EDITS_PAST, params~), "plan") { plan.push(sql::col_text(r, 3)) }
+    w204_must(plan.length() == 1 && plan[0].contains("USING INDEX entry_edit (station=? AND thread=? AND <expr>>? AND <expr><?)"), "plan: " + plan.join(" | "))
+    // (`entry_edit` not made yet: nothing read rather than the whole log)
+    db.indexes_later.set("entry_edit", true)
+    w204_must(cep_read(db, 100, 150) == "not looked for", "no index, no search")
+    w204_wal_close(s, db, dir, path)
+  }
+  w204_must(steps[0] == steps[1] && steps[0] < 40L, "steps: " + steps[0].to_string() + " " + steps[1].to_string())
+}

@@ -1,0 +1,90 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_store"
+
+fn publication_slot() -> host_runtime::Mailbox[host_http::Publication] {
+  let result : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(1)
+  match result { Ok(box) => box; Err(e) => panic(e) }
+}
+
+fn fill_publications(box : host_runtime::Mailbox[host_http::Publication]) -> Unit {
+  debug_assert(box.try_send(host_http::Publication::{name:"sentinel",data:""}), "fill publication slot")
+}
+
+fn take_publication(box : host_runtime::Mailbox[host_http::Publication]) -> String {
+  match box.receive() { Some(p) => p.name; None => "" }
+}
+
+fn publication_db(data : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "schema")
+  db
+}
+
+test "overview skips a full event mailbox and publishes again after a drain" (w : World) {
+  let data = lw_temp_dir(w, "overview-full")
+  let db = publication_db(data)
+  debug_assert(session_counts_worker_step(db) is Ok(true), "empty index")
+  let owner = wt_test_owner(data)
+  let events = publication_slot()
+  fill_publications(events)
+  publish_overview(w, db, data, None, owner, owner.events, events)
+  let first = take_publication(events)
+  publish_overview(w, db, data, None, owner, owner.events, events)
+  let second = take_publication(events)
+  events.release(w)
+  owner.events.release(w)
+  owner.box.release(w)
+  db.close()
+  lw_rm(data)
+  debug_assert(first == "sentinel" && second == "overview", "overview after drain")
+}
+
+test "store changes reach local readers even when admin is full" (w : World) {
+  let data = lw_temp_dir(w, "store-full")
+  let st = ds_open_station("station-A", data + "/a", [host_shim::wall_ms()], 0L, 1L)
+  let admin = publication_slot()
+  let heard : Array[base_codec::Json] = []
+  st.remoting.events.on_rows = Some(fn(rows : Array[base_codec::Json]) -> Unit {
+    for row in rows { heard.push(row) }
+  })
+  fill_publications(admin)
+  st.remoting.store_told([comma_session_row("a")], admin, None)
+  let count = heard.length()
+  let first = take_publication(admin)
+  st.remoting.store_told([comma_session_row("b")], admin, None)
+  let second = take_publication(admin)
+  st.close()
+  st.db.close()
+  st.requests.release(w)
+  st.admin.release(w)
+  admin.release(w)
+  lw_rm(data)
+  debug_assert(count == 1 && heard.length() == 2, "readers heard both writes")
+  debug_assert(first == "sentinel" && second == "changes", "store changes after drain")
+}
+
+test "attached sessions drain changes even when admin is full" (w : World) {
+  let data = lw_temp_dir(w, "attach-full")
+  let db = publication_db(data)
+  lw_insert_session(db, "s", "claude", "ws", data, "sid")
+  db.close()
+  let admin = publication_slot()
+  let engine = match attach(data, admin) { Ok(e) => e; Err(e) => panic(e) }
+  let write = fn(running : Bool) -> Unit {
+    debug_assert(engine.store("setRunning", [base_codec::json_str("s"), base_codec::json_bool(running)]).is_ok(), "setRunning")
+    engine.tr.drain()
+  }
+  fill_publications(admin)
+  write(true)
+  let first = take_publication(admin)
+  write(false)
+  let second = take_publication(admin)
+  engine.close()
+  admin.release(w)
+  lw_rm(data)
+  debug_assert(first == "sentinel" && second == "changes", "session changes after drain")
+}

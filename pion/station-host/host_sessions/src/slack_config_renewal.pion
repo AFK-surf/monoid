@@ -1,0 +1,29 @@
+import "base_codec"
+import "host_runtime"
+
+// A Slack configuration token's renewal (slack/apps.ts `rotateConfigToken`): the one way a refresh token is spent here,
+// whoever asks (slack_apps.pion `config_token_core`, connects_calls.pion `add_config_token`).
+
+// Slack's app API as slack_apps.pion's cores ask it; the call that spends a refresh token gives the renewal it is.
+fn slack_app_api(w : World) -> (String,String,Array[(String,String)],Option[Renewal]) -> Result[base_codec::Json,SlackFail] {
+  fn(m : String, tok : String, ps : Array[(String,String)], renewal : Option[Renewal]) -> Result[base_codec::Json,SlackFail] {
+    match renewal { Some(r) => slack_app(w,m,tok,ps,stop=Some(r.token()),again=Some(r.before)); None => slack_app(w,m,tok,ps) }
+  }
+}
+
+// A refresh token's next pair (`rotateConfigToken`): access, refresh, its end (ms) and its workspace, given to `keep`
+// before anything else is done. The token is good once, so a station's stop leaves this its time (renewal_stop.pion).
+fn rotate_config_token[T](
+  w : World,
+  refresh : String,
+  call_api : (String,String,Array[(String,String)],Option[Renewal]) -> Result[base_codec::Json,SlackFail],
+  keep : (String,String,Int64,String) -> T,
+  leaving~ : RenewalStop = STATION_RENEWALS,
+) -> Result[T,SlackFail] {
+  renewal_through(w,"slack",host_runtime::CancelToken::new(),fn(r : Renewal) -> Result[T,SlackFail] {
+    if !r.goes_out() { return Err(Unreached("HTTP request cancelled")) }
+    let data = call_api("tooling.tokens.rotate","",[("refresh_token",refresh.trim())],Some(r))?
+    let exp = match prop(data,"exp") { Num(n,_) if n >= 0.0 && n < 9007199254740991.0 && n == n.floor() => n.to_int64(); _ => 0L }
+    Ok(keep(jtext(prop(data,"token")),jtext(prop(data,"refresh_token")),exp * 1000L,jtext(prop(data,"team_id"))))
+  },leaving~)
+}

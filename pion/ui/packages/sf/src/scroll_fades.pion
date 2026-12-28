@@ -1,0 +1,24 @@
+import "view"
+
+// What scrolls across a strip of pictures faded out towards its ends where it goes on past them, past the room it keeps
+// at them alone and further than a list fades (View::scrolls' own: at most 24), so a picture cut at the edge goes soft
+// over room enough and one not cut yet is never faded.
+
+///|
+/// Node `v`, scrolling across by `scroll`, faded towards an end it goes on past as far as it does, at most `length`
+/// (`panel_list_fade` where none is said): past the room it keeps at its start (`start_in`) and its end (`end_in`)
+/// only, so nothing that is not cut yet is faded. Its start at the right right to left. Bound after `View::scrolls`, so
+/// it stands in for the fade that binds.
+pub fn scroll_fades_across(v : view::View, scroll : view::Scroll, length? : Double, start_in? : () -> Double, end_in? : () -> Double, loc~ : String = "") -> Unit {
+  let length = length.unwrap_or(panel_list_fade)
+  let start_in = match start_in { Some(f) => f, None => fn() { 0.0 } }
+  let end_in = match end_in { Some(f) => f, None => fn() { 0.0 } }
+
+  v.fades(.By(fn() {
+    let at = scroll.drawn(v.tree)
+    let a = dclamp(at - start_in(), 0.0, length)
+    let b = dclamp(scroll.reach() - at - end_in(), 0.0, length)
+    if v.dir_is_rtl() { (b, 0.0, a, 0.0) } else { (a, 0.0, b, 0.0) }
+  }), loc=loc)
+  |> ignore
+}

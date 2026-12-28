@@ -2,12 +2,17 @@ import Foundation
 import Testing
 @testable import StillfailHelper
 
+/// 440 Hz at 48 kHz, both channels alike: 1200 frames are 11 whole turns, and 512 more let a buffer start at any of them.
+private let tone: [Int16] = (0..<1200 + 512).flatMap { i -> [Int16] in
+  let v = Int16(sin(Double(i) * 2 * .pi * 440 / 48_000) * 8000)
+  return [v, v]
+}
+
 /// 512 frames (as ScreenCaptureKit's buffers often are) of a tone, the n-th of them.
 private func buffer(_ n: Int, silent: Bool = false) -> [Int16] {
-  (0..<512).flatMap { i -> [Int16] in
-    let v = silent ? 0 : Int16(sin(Double(n * 512 + i) * 2 * .pi * 440 / 48_000) * 8000)
-    return [v, v]
-  }
+  if silent { return [Int16](repeating: 0, count: 1024) }
+  let start = n * 512 % 1200 * 2
+  return Array(tone[start..<start + 1024])
 }
 
 /// The said time of buffer n, jittered as a capture's clock may say it (±3 ms, now and then ±8).

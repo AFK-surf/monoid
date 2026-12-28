@@ -1,0 +1,23 @@
+import "base_codec"
+
+fn vi_base(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("invalid fixture")
+  }
+}
+
+test "a vault's items are read as their text says, and tell a change of any of it" {
+  let texts = "\"kindText\":\"K\",\"agentText\":\"G\",\"lineText\":\"L\",\"howText\":\"H\",\"lastsText\":\"T\""
+  let shut = "\"shut\":[{\"key\":\"u\",\"label\":\"U\",\"value\":\"**\"}]"
+  let row = "{\"id\":\"a\",\"name\":\"A\",\"kind\":\"login\",\"about\":\"ab\",\"listed\":true,\"modes\":[\"proxy\",\"env\"],\"hosts\":[\"h\"],\"env\":\"E\",\"lasts\":\"hour\",\"mine\":true," + texts + "," + shut + "}"
+  let _ = tv_whole("vaultItems", "{\"open\":false,\"items\":[" + row + "]}", [
+    ("\"open\":false", "\"open\":true"), ("\"id\":\"a\"", "\"id\":\"b\""), ("\"A\"", "\"\""), ("\"A\"", "null"), ("login", "token"), ("\"ab\"", "\"\""), ("\"listed\":true", "\"listed\":false"),
+    ("\"mine\":true", "\"mine\":false"), ("\"E\"", "\"F\""), ("hour", "day"), ("\"proxy\",\"env\"", "\"env\",\"proxy\""), ("[\"h\"]", "[]"), ("\"K\"", "\"k\""), ("\"G\"", "\"g\""), ("\"L\"", "\"l\""),
+    ("\"H\"", "\"h\""), ("\"T\"", "\"t\""), ("\"u\"", "\"v\""), ("\"U\"", "\"V\""), ("**", "*"), (row, row + "," + row),
+  ], [("\"open\":false,", ""), ("\"listed\":true,", ""), ("," + shut, "")])
+  // (as a locked vault says one: no name to read, nothing it may leave out)
+  guard view_read("vaultItems", "{\"open\":false,\"items\":[{\"id\":\"b\",\"listed\":false,\"modes\":[],\"hosts\":[]," + texts + ",\"shut\":[]}]}") is Some(TypedView::VaultItems(v)) else { panic("locked") }
+  let x = v.items.items[0]
+  if x.name is Some(_) || x.kind != "" || x.about != "" || x.mine || x.env != "" || x.lasts != "" { panic("defaults") }
+}

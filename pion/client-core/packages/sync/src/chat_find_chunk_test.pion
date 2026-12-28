@@ -1,0 +1,510 @@
+// `chat.find`'s steps on a row whose writes do not fit a step's budget whole (`cc_chat_find.pion`
+// `chat_find_maint_step`, `store::chat_find_apply_plan_chunk`), on real SQLite: such a row is written a part a step, its
+// part halved as a step runs out, never stuck; a row in parts is never found and leaves no gram behind and misses none
+// whatever comes between its parts (its record changed or gone, the app stopped, a search making it whole); and a step
+// reads and plans its rows before its transaction, so what it spends of its budget is its writes alone.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn ck_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chat_find_chunk_test: " + msg)
+  }
+}
+
+/// `count` CJK letters from `from` on: as many 1-grams and one fewer 2-grams, none of them another's.
+fn ck_letters(from : Int, count : Int) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<count {
+    sb.write_char((from + i).unsafe_to_char())
+  }
+  sb.to_string()
+}
+
+/// Chat `n` written (put, or changed) with `title` and `project` (`rest`'s), its row marked by the triggers.
+fn ck_put(core : ClientCore, n : Int, title : String, project : String) -> Unit {
+  let id = "c-" + n.to_string()
+  let json = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + n.to_string() + ",\"title\":\"" + title +
+  "\",\"project\":\"" + project + "\",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}],\"lastActiveAt\":" + (1000 + n).to_string() + "}"
+  match core.db.run(SIM_CHAT_UPSERT, params=[
+    base_codec::json_str(CB_STATION), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(n),
+    base_codec::json_int(n), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(1000 + n),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
+    base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str(json),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
+  ]) {
+    sql::SqlResult::Err(e) => panic("chat_find_chunk_test: put: " + e.message)
+    _ => ()
+  }
+  if core.db.verified_tables.contains("chat_find") {
+    if store::chat_find_mark_one(sql::Burst::in_step(core.db), CB_STATION, id, (1000 + n).to_int64()) is sql::SqlResult::Err(e) {
+      panic("chat_find_chunk_test: mark: " + e.message)
+    }
+  }
+}
+
+/// A big chat's title and project: 700 letters and 400 others, about 2,200 grams.
+fn ck_big_title(n : Int) -> String { ck_letters(0x4E00 + n * 1200, 700) }
+
+fn ck_big_project(n : Int) -> String { ck_letters(0x4E00 + n * 1200 + 700, 400) }
+
+/// `big` big chats and `small` small ones after them, written in one transaction.
+fn ck_fill(core : ClientCore, big : Int, small : Int) -> Unit {
+  let _ = core.db.exec("BEGIN")
+  for n in 0..<big {
+    ck_put(core, n, ck_big_title(n), ck_big_project(n))
+  }
+  for n in big..<(big + small) {
+    ck_put(core, n, cb_title(n), "proj " + n.to_string())
+  }
+  let _ = core.db.exec("COMMIT")
+}
+
+/// A core on database `name` as it stands (none seeded): the app started again.
+fn ck_reopen(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  let h = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("chat_find_chunk_test: reopen: " + e.message)
+  }
+  let core = ClientCore::new(CB_WS, CB_STATION, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  core.set_maint_web(true)
+  core
+}
+
+/// Every row's grams as its `title` and `rest` say: exactly those where made whole (`_MADE`), among them where in parts,
+/// none where none; no gram of a row not there. How many rows are in parts.
+fn ck_check(db : sql::Sql, what : String) -> Int {
+  let rows : Array[(Int64, Int, String, String)] = []
+  match db.query_each("SELECT rowid, gram_made, title, rest FROM chat_find", [], fn(r : sql::SqlRow) -> Bool {
+    rows.push((r.col_int64(0), r.col_int(1), r.col_opt_text(2).unwrap_or(""), r.col_opt_text(3).unwrap_or("")))
+    true
+  }) {
+    sql::SqlResult::Err(e) => panic("chat_find_chunk_test: rows: " + e.message)
+    _ => ()
+  }
+  let mut parts = 0
+  for row in rows {
+    let got = cfb_grams_of(db, row.0)
+    if row.1 == store::CHAT_FIND_GRAMS_MADE {
+      let want = cfb_expected(row.2, row.3)
+      ck_must(got.join("|") == want.join("|"), what + ": row " + row.0.to_string() + " grams " + got.length().to_string() + " want " + want.length().to_string())
+    } else if row.1 == store::CHAT_FIND_GRAMS_PARTS {
+      parts += 1
+      let want : Map[String, Bool] = Map::new()
+      for g in cfb_expected(row.2, row.3) { want.set(g, true) }
+      for g in got { ck_must(want.contains(g), what + ": row " + row.0.to_string() + " in parts holds " + g + " its title and rest do not say") }
+    } else {
+      ck_must(got.length() == 0, what + ": row " + row.0.to_string() + " with no grams holds " + got.length().to_string())
+    }
+  }
+  ck_must(cb_count(db, "SELECT count(*) FROM chat_find_gram WHERE cid NOT IN (SELECT rowid FROM chat_find)") == 0, what + ": orphan grams")
+  parts
+}
+
+/// How a run of steps went: steps out of budget, steps stuck at their least (what `maint_turn` backs off and tells as
+/// `stuck`), steps taken, the least gram part seen.
+struct CkRun {
+  mut outs : Int
+  mut stuck : Int
+  mut steps : Int
+  mut least_chunk : Int
+}
+
+/// Steps of `chat.find` under `budget` as the register takes them (its size halved as one runs out, and stuck only where
+/// the step says it is at its least: `maint_turn`), till none are left or `most` were taken.
+fn ck_steps(core : ClientCore, budget : sql::Budget, most : Int) -> (CkRun, Bool) {
+  let spec = match store::maint_spec_of("chat.find") { Some(sp) => sp; None => panic("chat_find_chunk_test: no chat.find") }
+  let size = store::MaintSize::new(spec)
+  let run = CkRun::{ outs: 0, stuck: 0, steps: 0, least_chunk: core.station_searches.find_gram_chunk }
+  while run.steps < most {
+    run.steps += 1
+    match core.chat_find_maint_step(Some(budget), size.n) {
+      store::MaintStepped::More(more) => {
+        size.held()
+        if !more {
+          return (run, true)
+        }
+      }
+      store::MaintStepped::Out => {
+        run.outs += 1
+        if size.ran_out() && core.chat_find_at_least() {
+          run.stuck += 1
+        }
+      }
+      store::MaintStepped::Refused(why) => panic("chat_find_chunk_test: refused " + why)
+      store::MaintStepped::Failed(kind) => panic("chat_find_chunk_test: failed " + kind)
+    }
+    if core.station_searches.find_gram_chunk < run.least_chunk {
+      run.least_chunk = core.station_searches.find_gram_chunk
+    }
+  }
+  (run, false)
+}
+
+/// The VM steps writing big chat 0 whole costs, its plan worked out first (what one step of the row-at-a-time code
+/// that came before spent at least: it could not be cut), in a database of its own; and its plan's grams.
+fn ck_row_cost(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> (Int64, Int) {
+  let twin = cb_core(rt, s, name)
+  ck_fill(twin, 1, 0)
+  let key = twin.chat_find_key()
+  let records = match store::chat_find_unmade(twin.db, key, 1) { sql::SqlResult::Ok(r) => r; sql::SqlResult::Err(e) => panic(e.message) }
+  let (plans, _) = twin.chat_find_plans(records, None)
+  ck_must(plans.length() == 1, "one plan")
+  let from = s.ran.length()
+  match store::maint_within(twin.db, None, fn(d : sql::Sql) -> sql::SqlResult[Unit] { store::chat_find_apply_plan_one(d, key, plans[0]) }) {
+    sql::Within::Done(_) => ()
+    _ => panic("chat_find_chunk_test: unbudgeted row")
+  }
+  let cost = cb_steps(s, from)
+  twin.stop()
+  (cost, plans[0].grams())
+}
+
+/// The grams of a database whose chats were all made without a budget, `fill` writing them.
+fn ck_whole(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, fill : (ClientCore) -> Unit) -> String {
+  let whole = cb_core(rt, s, name)
+  fill(whole)
+  let mut turns = 0
+  while whole.chat_find_turn() {
+    turns += 1
+    ck_must(turns < 1000, "whole ends")
+  }
+  let grams = cb_grams(whole.db)
+  whole.stop()
+  grams
+}
+
+/// The `gram_made` and `key` of chat `n`'s row.
+fn ck_row(db : sql::Sql, n : Int) -> (Int, String) {
+  let out = [(-1, "?")]
+  match db.query_each("SELECT gram_made, key FROM chat_find WHERE station = ?1 AND id = ?2", [sql::SqlParam::Text(CB_STATION), sql::SqlParam::Text("c-" + n.to_string())], fn(r : sql::SqlRow) -> Bool {
+    out[0] = (r.col_int(0), r.col_text(1))
+    false
+  }) {
+    sql::SqlResult::Err(e) => panic("chat_find_chunk_test: row: " + e.message)
+    _ => ()
+  }
+  out[0]
+}
+
+/// Steps under `budget` until chat 0's row stands in parts with some of its grams written and a step after it is
+/// still in parts (the chunk run in memory): a row caught halfway.
+fn ck_halfway(core : ClientCore, budget : sql::Budget) -> Unit {
+  let spec = match store::maint_spec_of("chat.find") { Some(sp) => sp; None => panic("chat_find_chunk_test: no chat.find") }
+  let size = store::MaintSize::new(spec)
+  let mut steps = 0
+  while true {
+    steps += 1
+    ck_must(steps < 200, "caught halfway")
+    match core.chat_find_maint_step(Some(budget), size.n) {
+      store::MaintStepped::More(_) => size.held()
+      store::MaintStepped::Out => { let _ = size.ran_out() }
+      _ => panic("chat_find_chunk_test: halfway step")
+    }
+    let (state, key) = ck_row(core.db, 0)
+    let wrote = cb_count(core.db, "SELECT count(*) FROM chat_find_gram AS g JOIN chat_find AS f ON f.rowid = g.cid WHERE f.id = 'c-0'")
+    if state == store::CHAT_FIND_GRAMS_PARTS && wrote > 0 {
+      ck_must(key == "", "a row in parts is keyed ''")
+      match core.station_searches.find_chunk_run {
+        Some(run) => ck_must(run.at > 0 && run.at < run.plan.grams(), "the run halfway: " + run.at.to_string())
+        None => panic("chat_find_chunk_test: no run in memory")
+      }
+      return
+    }
+  }
+}
+
+/// Steps with no budget till none are left.
+fn ck_finish(core : ClientCore) -> Unit {
+  let mut steps = 0
+  while true {
+    steps += 1
+    ck_must(steps < 500, "finishes")
+    match core.chat_find_maint_step(None, 64) {
+      store::MaintStepped::More(more) => if !more { return }
+      _ => panic("chat_find_chunk_test: unbudgeted step")
+    }
+  }
+}
+
+/// A budget a step of the row-at-a-time code could never meet for big chat 0 (a sixth of what writing it whole costs).
+fn ck_tight(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> sql::Budget {
+  let (cost, grams) = ck_row_cost(rt, s, name)
+  ck_must(grams > 2000, "a big chat is over 2,000 grams: " + grams.to_string())
+  cb_budget(cost / 6L)
+}
+
+test "chat.find: a row too big for its step's budget is written a part a step, halved as it runs out, never stuck, as made whole" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (cost, grams) = ck_row_cost(rt, s, "acct-ck-cost")
+  ck_must(grams > 2000 && cost > 0L, "a big chat: " + grams.to_string() + " grams, " + cost.to_string() + " steps")
+  let budget = cb_budget(cost / 6L)
+  let core = cb_core(rt, s, "acct-ck-steps")
+  ck_fill(core, 3, 40)
+  let (run, done) = ck_steps(core, budget, 2000)
+  ck_must(done, "all made in " + run.steps.to_string() + " steps")
+  ck_must(run.stuck == 0, "never stuck: " + run.stuck.to_string())
+  ck_must(run.outs >= 1 && run.least_chunk < CHAT_FIND_GRAM_CHUNK, "its part cut: " + run.outs.to_string() + " outs, part " + run.least_chunk.to_string())
+  ck_must(core.station_searches.find_chunk_run.is_none() && core.station_searches.find_gram_chunk == CHAT_FIND_GRAM_CHUNK, "the part back to its first")
+  ck_must(!core.chat_find_left(), "none left")
+  ck_must(cb_count(core.db, "SELECT count(*) FROM chat_find WHERE key <> '" + core.chat_find_key() + "'") == 0, "every row made under its key")
+  ck_must(ck_check(core.db, "made in parts") == 0, "no row in parts")
+  let made = cb_grams(core.db)
+  ck_must(made != "" && made == ck_whole(rt, s, "acct-ck-whole", fn(c : ClientCore) { ck_fill(c, 3, 40) }), "grams as made whole")
+  core.stop()
+  s.dispose()
+}
+
+test "chat.find: a row in parts is never found, and the app stopped halfway makes it whole as it starts again" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let budget = ck_tight(rt, s, "acct-ck-cost2")
+  let core = cb_core(rt, s, "acct-ck-crash")
+  ck_fill(core, 1, 5)
+  ck_halfway(core, budget)
+  let key = core.chat_find_key()
+  ck_must(!store::chat_find_all_made(core.db, key), "not all made while a row is in parts")
+  ck_must(core.chat_find_left() && core.chat_find_reading(), "a search says it is reading")
+  let word = ck_letters(0x4E00 + 3, 2)
+  let found = match store::chat_find_walk(core.db, store::ChatFindWhich::Titled, key, [CB_STATION], [word], "", 0, 10) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("chat_find_chunk_test: walk: " + e.message)
+  }
+  ck_must(found.length() == 0, "the row in parts is not found: " + found.length().to_string())
+  ck_must(ck_check(core.db, "halfway") == 1, "one row in parts, its grams among its own")
+  // (the app stops: what it held of the row goes; the database keeps the row in parts)
+  core.stop()
+  let again = ck_reopen(rt, s, "acct-ck-crash")
+  ck_must(again.station_searches.find_chunk_run.is_none(), "nothing held across a start")
+  ck_finish(again)
+  ck_must(ck_row(again.db, 0) == (store::CHAT_FIND_GRAMS_MADE, again.chat_find_key()), "made whole under its key")
+  ck_must(ck_check(again.db, "after a start") == 0, "no row in parts")
+  let made = cb_grams(again.db)
+  ck_must(made == ck_whole(rt, s, "acct-ck-crash-whole", fn(c : ClientCore) { ck_fill(c, 1, 5) }), "grams as made whole")
+  let found2 = match store::chat_find_walk(again.db, store::ChatFindWhich::Titled, again.chat_find_key(), [CB_STATION], [word], "", 0, 10) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("chat_find_chunk_test: walk: " + e.message)
+  }
+  ck_must(found2.length() == 1 && found2[0].id == "c-0", "found once made")
+  again.stop()
+  s.dispose()
+}
+
+test "chat.find: a row in parts whose chat changes or goes halfway is planned again, no gram left behind, none missed" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let budget = ck_tight(rt, s, "acct-ck-cost3")
+  // (changed: half its title kept, the other half and its project new)
+  let changed = cb_core(rt, s, "acct-ck-changed")
+  ck_fill(changed, 1, 3)
+  ck_halfway(changed, budget)
+  let title2 = ck_letters(0x4E00, 350) + ck_letters(0x6000, 500)
+  let project2 = ck_letters(0x7000, 300)
+  ck_put(changed, 0, title2, project2)
+  let (run, done) = ck_steps(changed, budget, 2000)
+  ck_must(done && run.stuck == 0, "made after the change, never stuck: " + run.steps.to_string() + " / " + run.stuck.to_string())
+  ck_must(ck_check(changed.db, "changed") == 0, "no row in parts")
+  ck_must(cb_grams(changed.db) == ck_whole(rt, s, "acct-ck-changed-whole", fn(c : ClientCore) {
+    ck_fill(c, 1, 3)
+    ck_put(c, 0, title2, project2)
+  }), "grams as made whole of the chat changed")
+  changed.stop()
+  // (gone)
+  let gone = cb_core(rt, s, "acct-ck-gone")
+  ck_fill(gone, 1, 3)
+  ck_halfway(gone, budget)
+  let _ = gone.db.run("DELETE FROM chat WHERE station = ? AND id = ?", params=[base_codec::json_str(CB_STATION), base_codec::json_str("c-0")])
+  let (run2, done2) = ck_steps(gone, budget, 2000)
+  ck_must(done2 && run2.stuck == 0, "dropped, never stuck")
+  ck_must(ck_row(gone.db, 0).0 == -1, "its row gone")
+  ck_must(ck_check(gone.db, "gone") == 0, "no row in parts")
+  ck_must(cb_grams(gone.db) == ck_whole(rt, s, "acct-ck-gone-whole", fn(c : ClientCore) {
+    ck_fill(c, 1, 3)
+    let _ = c.db.run("DELETE FROM chat WHERE station = ? AND id = ?", params=[base_codec::json_str(CB_STATION), base_codec::json_str("c-0")])
+  }), "grams as made whole without it")
+  gone.stop()
+  s.dispose()
+}
+
+test "chat.find: a big chat gone is dropped a part a step under a budget too small for it whole" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let budget = ck_tight(rt, s, "acct-ck-cost4")
+  let core = cb_core(rt, s, "acct-ck-drop")
+  ck_fill(core, 2, 3)
+  ck_finish(core)
+  ck_must(cb_count(core.db, "SELECT count(*) FROM chat_find_gram") > 4000, "two big chats' grams")
+  let _ = core.db.run("DELETE FROM chat WHERE station = ? AND id IN (?, ?)", params=[base_codec::json_str(CB_STATION), base_codec::json_str("c-0"), base_codec::json_str("c-1")])
+  let (run, done) = ck_steps(core, budget, 2000)
+  ck_must(done && run.stuck == 0, "dropped, never stuck: " + run.steps.to_string())
+  ck_must(run.outs >= 1, "out of its budget dropped whole: " + run.outs.to_string())
+  ck_must(ck_row(core.db, 0).0 == -1 && ck_row(core.db, 1).0 == -1, "their rows gone")
+  ck_must(ck_check(core.db, "dropped") == 0, "no row in parts")
+  ck_must(cb_grams(core.db) == ck_whole(rt, s, "acct-ck-drop-whole", fn(c : ClientCore) {
+    ck_fill(c, 2, 3)
+    let _ = c.db.run("DELETE FROM chat WHERE station = ? AND id IN (?, ?)", params=[base_codec::json_str(CB_STATION), base_codec::json_str("c-0"), base_codec::json_str("c-1")])
+  }), "grams as made whole without them")
+  core.stop()
+  s.dispose()
+}
+
+test "chat.find: a search making a row in parts makes it whole and lets go of the run" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let budget = ck_tight(rt, s, "acct-ck-cost5")
+  let core = cb_core(rt, s, "acct-ck-inline")
+  ck_fill(core, 1, 3)
+  ck_halfway(core, budget)
+  // (the rows a search makes first: its own transaction, no budget)
+  let mut turns = 0
+  while core.chat_find_step(64) {
+    turns += 1
+    ck_must(turns < 50, "inline ends")
+  }
+  ck_must(core.station_searches.find_chunk_run.is_none(), "the run let go of")
+  ck_must(ck_row(core.db, 0) == (store::CHAT_FIND_GRAMS_MADE, core.chat_find_key()), "made whole")
+  ck_must(ck_check(core.db, "inline") == 0, "no row in parts")
+  ck_must(cb_grams(core.db) == ck_whole(rt, s, "acct-ck-inline-whole", fn(c : ClientCore) { ck_fill(c, 1, 3) }), "grams as made whole")
+  // (and the register finds none left)
+  let (run, done) = ck_steps(core, budget, 10)
+  ck_must(done && run.steps == 1, "none left")
+  core.stop()
+  s.dispose()
+}
+
+test "chat.find: a step's transaction reads no record and parses none: its rows read and planned before it" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cb_core(rt, s, "acct-ck-reads")
+  ck_fill(core, 0, 8)
+  let from = s.ran.length()
+  match core.chat_find_maint_step(Some(cb_budget(100000000L)), 8) {
+    store::MaintStepped::More(_) => ()
+    _ => panic("chat_find_chunk_test: step")
+  }
+  let mut began = -1
+  let mut ended = -1
+  for i in from..<s.ran.length() {
+    if s.ran[i].starts_with("BEGIN") { began = i }
+    if began >= 0 && ended < 0 && (s.ran[i].starts_with("COMMIT") || s.ran[i].starts_with("END")) { ended = i }
+  }
+  let mut unmade_before = false
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains("LEFT JOIN chat AS c") {
+      ck_must(began < 0 || i < began || (ended >= 0 && i > ended), "the records read outside the step's transaction")
+      unmade_before = true
+    }
+  }
+  ck_must(unmade_before, "the records read")
+  if began >= 0 {
+    let last = if ended >= 0 { ended } else { s.ran.length() }
+    for i in began..<last {
+      ck_must(!s.ran[i].starts_with("SELECT"), "no read in the step's transaction: " + s.ran[i])
+    }
+  }
+  ck_must(cb_count(core.db, "SELECT count(*) FROM chat_find WHERE key = ''") == 0, "all made")
+  core.stop()
+  s.dispose()
+}
+
+/// Chat `n` of about 200 KB of JSON (a field no search reads) with a title of 400 letters (about 800 grams).
+fn ck_put_heavy(core : ClientCore, n : Int) -> Unit {
+  let id = "c-" + n.to_string()
+  let pad = StringBuilder::new()
+  for k in 0..<200000 {
+    pad.write_byte((97 + (k + n) % 26).to_byte())
+  }
+  let json = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + n.to_string() + ",\"notes\":\"" + pad.to_string() +
+  "\",\"title\":\"" + ck_letters(0x4E00 + n * 400, 400) + "\",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}],\"lastActiveAt\":" + (1000 + n).to_string() + "}"
+  match core.db.run(SIM_CHAT_UPSERT, params=[
+    base_codec::json_str(CB_STATION), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(n),
+    base_codec::json_int(n), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(1000 + n),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
+    base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str(json),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
+  ]) {
+    sql::SqlResult::Err(e) => panic("chat_find_chunk_test: put: " + e.message)
+    _ => ()
+  }
+}
+
+fn ck_median(xs : Array[Int64]) -> Int64 {
+  xs.sort()
+  xs[xs.length() / 2]
+}
+
+test "chat.find bench (CHAT_FIND_BENCH=1): a 200 KB chat of 800 grams, its step's transaction with and without its read and plan" {
+  if !cw_bench_on() {
+    return
+  }
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let rows = 21
+  // (as the code before did: the record read, parsed and its grams worked out inside the transaction)
+  let inside = cb_core(rt, s, "acct-ck-bench-inside")
+  let _ = inside.db.exec("BEGIN")
+  for n in 0..<rows { ck_put_heavy(inside, n) }
+  let _ = inside.db.exec("COMMIT")
+  let key = inside.chat_find_key()
+  let in_us : Array[Int64] = []
+  let in_steps : Array[Int64] = []
+  for _ in 0..<rows {
+    let from = s.ran.length()
+    let t = clock_monotonic_us()
+    match store::maint_within(inside.db, None, fn(d : sql::Sql) -> sql::SqlResult[Unit] {
+      let records = match store::chat_find_unmade(d, key, 1) { sql::SqlResult::Ok(r) => r; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+      let (plans, _) = inside.chat_find_plans(records, None)
+      store::chat_find_apply_plan_one(d, key, plans[0])
+    }) {
+      sql::Within::Done(_) => ()
+      _ => panic("chat_find_chunk_test: bench inside")
+    }
+    in_us.push(clock_monotonic_us() - t)
+    in_steps.push(cb_steps(s, from))
+  }
+  inside.stop()
+  // (as now: read and planned first, the transaction writing alone)
+  let before = cb_core(rt, s, "acct-ck-bench-before")
+  let _ = before.db.exec("BEGIN")
+  for n in 0..<rows { ck_put_heavy(before, n) }
+  let _ = before.db.exec("COMMIT")
+  let pre_us : Array[Int64] = []
+  let tx_us : Array[Int64] = []
+  let tx_steps : Array[Int64] = []
+  for _ in 0..<rows {
+    let t0 = clock_monotonic_us()
+    let records = match store::chat_find_unmade(before.db, key, 1) { sql::SqlResult::Ok(r) => r; sql::SqlResult::Err(e) => panic(e.message) }
+    let (plans, _) = before.chat_find_plans(records, None)
+    ck_must(plans[0].grams() >= 790, "about 800 grams: " + plans[0].grams().to_string())
+    let from = s.ran.length()
+    let t = clock_monotonic_us()
+    match store::maint_within(before.db, None, fn(d : sql::Sql) -> sql::SqlResult[Unit] { store::chat_find_apply_plan_one(d, key, plans[0]) }) {
+      sql::Within::Done(_) => ()
+      _ => panic("chat_find_chunk_test: bench before")
+    }
+    tx_us.push(clock_monotonic_us() - t)
+    pre_us.push(t - t0)
+    tx_steps.push(cb_steps(s, from))
+  }
+  ck_must(cb_grams(before.db) == ck_whole(rt, s, "acct-ck-bench-whole", fn(c : ClientCore) {
+    let _ = c.db.exec("BEGIN")
+    for n in 0..<rows { ck_put_heavy(c, n) }
+    let _ = c.db.exec("COMMIT")
+  }), "the same grams")
+  before.stop()
+  let a = ck_median(in_us)
+  let b = ck_median(tx_us)
+  let sa = ck_median(in_steps)
+  let sb = ck_median(tx_steps)
+  cw_say("chat_find chunk bench rows=" + rows.to_string() + " json=200KB grams~800")
+  cw_say("  read+plan inside tx: tx_us_median=" + a.to_string() + " tx_vm_steps_median=" + sa.to_string())
+  cw_say("  read+plan before tx: prep_us_median=" + ck_median(pre_us).to_string() + " tx_us_median=" + b.to_string() + " tx_vm_steps_median=" + sb.to_string())
+  cw_say("  tx time " + (if a > 0L { ((a - b) * 1000L / a).to_string() } else { "?" }) + "/1000 less, tx steps " + (if sa > 0L { ((sa - sb) * 1000L / sa).to_string() } else { "?" }) + "/1000 less")
+  s.dispose()
+}

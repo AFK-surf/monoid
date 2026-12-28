@@ -33,6 +33,7 @@ public final class LiveWatchService extends Service {
     private static volatile LiveWatchService active;
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final LiveWatchSnapshot projection = new LiveWatchSnapshot(LiveWatchGraphemes::atOrBefore);
     private LiveWatchSnapshot.Target target;
     private LiveWatchSnapshot.WatchSnap snap = LiveWatchSnapshot.WatchSnap.PENDING;
     private long subWatch = -1;
@@ -262,7 +263,7 @@ public final class LiveWatchService extends Service {
     }
 
     private LiveWatchSnapshot.CardModel computeModel() {
-        return LiveWatchSnapshot.build(
+        return projection.build(
                 target, snap, runningFallbackSince, baselineSeq,
                 LiveWatch.isBackground(), LiveWatch.textsCopy());
     }

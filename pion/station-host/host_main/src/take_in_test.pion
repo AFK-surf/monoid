@@ -1,0 +1,99 @@
+// What the station before handed over, taken in while the thread of the launcher's heartbeats goes on.
+import "base_codec"
+import "json"
+
+// (`debug_assert` is left out of a release build)
+fn ti_must(ok : Bool, what : String) -> Unit { if !ok { panic(what) } }
+
+fn ti_name(job : TakeInJob) -> String {
+  match job {
+    Passwords(text) => "passwords " + text
+    Vault(text) => "vault " + text
+    Finish(handed) => "finish " + handed.to_string()
+  }
+}
+
+test "take in: a disk that does not answer holds neither the heartbeats nor what a handover carries on" (w : World) {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  let launcher = tcp_connect(w, "127.0.0.1", tcp_local_port(w, listener))
+  let control = Launcher::{ ..vhl_launcher(), fd: tcp_accept(w, listener), heartbeats: true, took_over: AtomicInt::new(1) }
+  let did : Mutex[Array[String]] = Mutex::new([])
+  let entered : Channel[Unit] = Channel::new(1)
+  let release : Channel[Unit] = Channel::new(1)
+  let carry : Channel[String] = Channel::new(1)
+  control.attach_vault_hooks(control.take_in.vault_hooks(
+    control.handed_over,
+    fn() -> Option[base_codec::Json] { did.with_lock(fn(xs) { xs.push("export") }); None },
+    fn(_ : base_codec::Json) -> Unit { panic("taken in on the heartbeats' thread") },
+    fn(_ : Bool) -> Unit { panic("finished on the heartbeats' thread") },
+  ))
+  let jobs = control.take_in
+  jobs.begin()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let mut first = true
+      jobs.run(fn(job : TakeInJob) -> Unit {
+        if first {
+          first = false
+          let _ = entered.send(())
+          let _ = release.recv()
+        }
+        did.with_lock(fn(xs) { xs.push(ti_name(job)) })
+      })
+    })
+    let _ = tcp_write(w, launcher, "{\"op\":\"carried\",\"carried\":{\"live.plans\":[],\"vault\":{\"unsaved\":[]}}}\n")
+    ti_must(control.read(w, "", "") is Ok(true), "the supervision goes on")
+    let _ = entered.recv()
+    ti_must(did.with_lock(fn(xs) { xs.length() }) == 0, "back at the heartbeats while the disk holds the vault")
+    ti_must(!control.expecting_carried(), "the handover came")
+    spawn(s, fn() -> Unit {
+      let mut said = ""
+      let mut beats = 0
+      while !said.contains("\"carry\"") || !said.ends_with("\n") {
+        let more = tcp_read(w, launcher, 8192)
+        if more == "" { break }
+        said = said + more
+        // (the disk answers once a heartbeat came during the wait)
+        if beats == 0 && said.contains("{\"heartbeat\":true}\n") { beats = 1; release.close() }
+      }
+      release.close()
+      let _ = carry.send(said)
+    })
+    let _ = tcp_write(w, launcher, "{\"op\":\"handover\"}\n")
+    ti_must(control.read(w, "", "") is Ok(false), "the handover ends the supervision")
+    jobs.end()
+  })
+  let said = carry.recv().unwrap_or("")
+  ti_must(said.starts_with("{\"heartbeat\":true}\n") && said.contains("\"carry\""), "a heartbeat, then what is carried on: " + said)
+  let order = did.with_lock(fn(xs) { xs.join("; ") })
+  ti_must(order == "vault {\"unsaved\":[]}; finish true; export", order)
+  for fd in [launcher, control.fd, listener] { tcp_close(w, fd) }
+}
+
+test "take in: done where it comes up before the station serves, in the order given after, and nothing left at a stop" (w : World) {
+  let jobs = TakeIn::new()
+  let did : Mutex[Array[String]] = Mutex::new([])
+  let say = fn(x : String) -> Unit { did.with_lock(fn(xs) { xs.push(x) }) }
+  let carried = carried_value("{\"passwords\":{\"boxes\":[]}}")
+  let hooks = jobs.vault_hooks(
+    AtomicInt::new(0),
+    fn() -> Option[base_codec::Json] { None },
+    fn(bj : base_codec::Json) -> Unit { say("now vault " + base_codec::json_stringify(bj)) },
+    fn(handed : Bool) -> Unit { say("now finish " + handed.to_string()) },
+  )
+  let give = fn() -> Unit {
+    jobs.passwords(carried, fn(bj : base_codec::Json) -> Unit { say("now passwords " + base_codec::json_stringify(bj)) })
+    (hooks.import_carried)(base_codec::json_obj([]))
+    (hooks.finish)()
+  }
+  give()
+  jobs.begin()
+  give()
+  jobs.passwords(carried_value("{\"passwords\":null}"), fn(_ : base_codec::Json) -> Unit { panic("none carried") })
+  jobs.end()
+  // (ended before the thread came to any of it)
+  scope(w, fn(s : Scope) -> Unit { spawn(s, fn() -> Unit { jobs.run(fn(job : TakeInJob) -> Unit { did.with_lock(fn(xs) { xs.push(ti_name(job)) }) }) }) })
+  let all = did.with_lock(fn(xs) { xs.join("; ") })
+  ti_must(all == "now passwords {\"boxes\":[]}; now vault {}; now finish false; passwords {\"boxes\":[]}; vault {}; finish false", all)
+  jobs.wait_done(1000L, fn() -> Bool { panic("nothing is left") })
+}

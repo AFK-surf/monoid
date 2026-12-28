@@ -174,3 +174,48 @@ test "a row said in parts: pressed, it does what it is given; busy, nothing unti
   if !(t.query(view::Role::Link, label="更新日志") is Some(_)) { panic("assertion failed at row_compound_node_wbtest.mbt:168: expected true") }
   if !(t.query(view::Role::Link, label="still.fail 1.0.42") is Option::None) { panic("assertion failed at row_compound_node_wbtest.mbt:169: expected true") }
 }
+
+///|
+test "row_box_node tail separates adjacent text from a ghost button hover box and still allows callers to override gap" {
+  for case in [(390.0, 2, false), (900.0, 0, true)] {
+    let (w, platform, wide) = case
+    let at = "wide=\{wide}"
+    presenters_reset()
+    let t = ui::Tester::new(fn(_c) { }, w=w, h=360.0, platform=platform, loc="src/controls/row_compound_node_wbtest_test.pion:181@ui")
+    ui::set_view_app(fn(root) {
+      root.box(fn(b) {
+        page_block(b, fn(room) {
+          group_node(room, fn(g) {
+            row_box_node(g, fn() { "默认间距" }, fn(row) {
+              row.tail(fn(tl) {
+                words_node(tl, fn() { "3 天" }, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false) }, loc="src/controls/row_compound_node_wbtest_test.pion@ui") |> ignore
+                button_node(tl, fn() { "停止" }, fn() { }, tone=.Ghost, loc="src/controls/row_compound_node_wbtest_test.pion@ui") |> ignore
+              })
+            }, loc="src/controls/row_compound_node_wbtest_test.pion@ui")
+            row_box_node(g, fn() { "自定义间距" }, fn(row) {
+              row.tail(fn(tl) {
+                tl.gap(.Is(16.0), loc="src/controls/row_compound_node_wbtest_test.pion@ui") |> ignore
+                words_node(tl, fn() { "5 天" }, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false) }, loc="src/controls/row_compound_node_wbtest_test.pion@ui") |> ignore
+                button_node(tl, fn() { "取消" }, fn() { }, tone=.Ghost, loc="src/controls/row_compound_node_wbtest_test.pion@ui") |> ignore
+              })
+            }, loc="src/controls/row_compound_node_wbtest_test.pion@ui")
+          }, loc="src/controls/row_compound_node_wbtest_test.pion@ui")
+        }, loc="src/controls/row_compound_node_wbtest_test.pion@ui")
+      }, loc="src/controls/row_compound_node_wbtest_test.pion@ui")
+      |> ignore
+    })
+    t.draw()
+    let (ax, _, aw, _) = collections::opt_unwrap(t.rect_of("3 天"))
+    let stop_btn = collections::opt_unwrap(t.query(view::Role::Button, label="停止"))
+    let gap_default = stop_btn.rect.0 - (ax + aw)
+    if !(gap_default >= 7.5 && gap_default <= 8.5) {
+      panic("\{at}: default tail gap expected ~8pt between age and ghost button box, got \{dmath::format_double_shortest(gap_default)}")
+    }
+    let (bx, _, bw, _) = collections::opt_unwrap(t.rect_of("5 天"))
+    let cancel_btn = collections::opt_unwrap(t.query(view::Role::Button, label="取消"))
+    let gap_custom = cancel_btn.rect.0 - (bx + bw)
+    if !(gap_custom >= 15.5 && gap_custom <= 16.5) {
+      panic("\{at}: custom tail gap expected ~16pt, got \{dmath::format_double_shortest(gap_custom)}")
+    }
+  }
+}

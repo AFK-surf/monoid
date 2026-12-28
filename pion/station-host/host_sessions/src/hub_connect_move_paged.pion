@@ -1,0 +1,379 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+
+fn hub_move_paged_token_check(token : String, input : base_codec::Json) -> Result[Unit, Refusal] {
+  if token == "" || token != field(input, "token") {
+    return Err(refusal(409, "Prepare this connector move again"))
+  }
+  Ok(())
+}
+
+fn hub_move_int_param(input : base_codec::Json, key : String, default_val : Int, min_val : Int, max_val : Int) -> Int {
+  let raw = match prop(input, key) {
+    Num(n, _) if n - n == 0.0 => n.to_int()
+    _ => default_val
+  }
+  if raw < min_val { min_val } else if raw > max_val { max_val } else { raw }
+}
+
+fn hub_move_route_peers(data : String, id : String) -> Result[Array[String], Refusal] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(refusal(503, e.message))
+  }
+  let rows = db.all("SELECT DISTINCT station FROM connect_threads WHERE connect=?1", [base_codec::json_str(id)])
+  db.close()
+  match rows {
+    Ok(rs) => {
+      let out : Array[String] = []
+      for r in rs {
+        let st = match sql_db::row_val(r, "station") { Str(s) => hub_bare_station_id(s); _ => "" }
+        if st != "" && !out.contains(st) { out.push(st) }
+      }
+      Ok(out)
+    }
+    Err(e) => Err(refusal(503, e.message))
+  }
+}
+
+fn hub_move_routes_page(
+  data : String,
+  id : String,
+  here : String,
+  mode : String,
+  after_channel : String,
+  after_thread_ts : String,
+  limit : Int,
+) -> Result[(Array[base_codec::Json], base_codec::Json), Refusal] {
+  let clamped = if limit < 1 { 1 } else if limit > 1000 { 1000 } else { limit }
+  let bare_here = hub_bare_station_id(here)
+  if mode == "single-session" {
+    if after_channel != "" || after_thread_ts != "" {
+      return Ok(([], base_codec::json_null()))
+    }
+    let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+      Ok(d) => d
+      Err(e) => return Err(refusal(503, e.message))
+    }
+    let single_sql =
+    "SELECT channel, thread_ts, "
+    + "MAX(peer_station) AS peer_station, "
+    + "MAX(has_local) AS has_local "
+    + "FROM ("
+    + "SELECT COALESCE(t.channel, '') AS channel, COALESCE(t.thread_ts, '') AS thread_ts, '' AS peer_station, 1 AS has_local "
+    + "FROM thread_sessions s JOIN threads t ON t.id = s.thread "
+    + "WHERE s.connect = ?1 "
+    + "UNION ALL "
+    + "SELECT COALESCE(c.channel, '') AS channel, COALESCE(c.thread_ts, '') AS thread_ts, COALESCE(c.station, '') AS peer_station, 0 AS has_local "
+    + "FROM connect_threads c "
+    + "WHERE c.connect = ?1"
+    + ") "
+    + "GROUP BY channel, thread_ts "
+    + "ORDER BY channel ASC, thread_ts ASC"
+    let rows = db.all(single_sql, [base_codec::json_str(id)])
+    db.close()
+    match rows {
+      Ok(rs) => {
+        let here_valid = is_hub_connect_id(bare_here)
+        let mut pick : Option[base_codec::Json] = None
+        for r in rs {
+          let ch = match sql_db::row_val(r, "channel") { Str(s) => s; _ => "" }
+          let ts = match sql_db::row_val(r, "thread_ts") { Str(s) => s; _ => "" }
+          let peer_st = match sql_db::row_val(r, "peer_station") { Str(s) => hub_bare_station_id(s); _ => "" }
+          let has_local = match sql_db::row_val(r, "has_local") { Num(n, _) => n.to_int() != 0; _ => false }
+          let st = if peer_st != "" && is_hub_connect_id(peer_st) {
+            peer_st
+          } else if has_local && here_valid {
+            bare_here
+          } else {
+            ""
+          }
+          if st == "" { continue }
+          let item = base_codec::json_obj([
+            ("channel", base_codec::json_str(ch)),
+            ("threadTs", base_codec::json_str(ts)),
+            ("station", base_codec::json_str(st)),
+          ])
+          if st == bare_here {
+            return Ok(([item], base_codec::json_null()))
+          }
+          if pick.is_none() { pick = Some(item) }
+        }
+        let routes = match pick { Some(item) => [item]; None => [] }
+        return Ok((routes, base_codec::json_null()))
+      }
+      Err(e) => return Err(refusal(503, e.message))
+    }
+  }
+
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(refusal(503, e.message))
+  }
+  let first_page = after_channel == ""
+  let (sql, params) = if first_page {
+    let q =
+    "SELECT channel, thread_ts, "
+    + "MAX(peer_station) AS peer_station, "
+    + "MAX(has_local) AS has_local "
+    + "FROM ("
+    + "SELECT channel, thread_ts, '' AS peer_station, 1 AS has_local "
+    + "FROM ("
+    + "SELECT t.channel AS channel, t.thread_ts AS thread_ts "
+    + "FROM thread_sessions s CROSS JOIN threads t ON t.id = s.thread "
+    + "WHERE s.connect = ?1 "
+    + "AND t.channel IS NOT NULL AND t.channel != '' "
+    + "AND t.thread_ts IS NOT NULL AND t.thread_ts != '' "
+    + "GROUP BY t.channel, t.thread_ts "
+    + "ORDER BY t.channel ASC, t.thread_ts ASC "
+    + "LIMIT ?2"
+    + ") "
+    + "UNION ALL "
+    + "SELECT channel, thread_ts, peer_station, 0 AS has_local "
+    + "FROM ("
+    + "SELECT c.channel AS channel, c.thread_ts AS thread_ts, MAX(COALESCE(c.station, '')) AS peer_station "
+    + "FROM connect_threads c "
+    + "WHERE c.connect = ?1 "
+    + "AND c.channel IS NOT NULL AND c.channel != '' "
+    + "AND c.thread_ts IS NOT NULL AND c.thread_ts != '' "
+    + "GROUP BY c.channel, c.thread_ts "
+    + "ORDER BY c.channel ASC, c.thread_ts ASC "
+    + "LIMIT ?2"
+    + ")"
+    + ") "
+    + "GROUP BY channel, thread_ts "
+    + "ORDER BY channel ASC, thread_ts ASC "
+    + "LIMIT ?2"
+    (q, [base_codec::json_str(id), base_codec::json_int(clamped + 1)])
+  } else {
+    let q =
+    "SELECT channel, thread_ts, "
+    + "MAX(peer_station) AS peer_station, "
+    + "MAX(has_local) AS has_local "
+    + "FROM ("
+    + "SELECT channel, thread_ts, '' AS peer_station, 1 AS has_local "
+    + "FROM ("
+    + "SELECT t.channel AS channel, t.thread_ts AS thread_ts "
+    + "FROM thread_sessions s CROSS JOIN threads t ON t.id = s.thread "
+    + "WHERE s.connect = ?1 "
+    + "AND t.channel IS NOT NULL AND t.channel != '' "
+    + "AND t.thread_ts IS NOT NULL AND t.thread_ts != '' "
+    + "AND (t.channel, t.thread_ts) > (?2, ?3) "
+    + "GROUP BY t.channel, t.thread_ts "
+    + "ORDER BY t.channel ASC, t.thread_ts ASC "
+    + "LIMIT ?4"
+    + ") "
+    + "UNION ALL "
+    + "SELECT channel, thread_ts, peer_station, 0 AS has_local "
+    + "FROM ("
+    + "SELECT c.channel AS channel, c.thread_ts AS thread_ts, MAX(COALESCE(c.station, '')) AS peer_station "
+    + "FROM connect_threads c "
+    + "WHERE c.connect = ?1 "
+    + "AND c.channel IS NOT NULL AND c.channel != '' "
+    + "AND c.thread_ts IS NOT NULL AND c.thread_ts != '' "
+    + "AND (c.channel, c.thread_ts) > (?2, ?3) "
+    + "GROUP BY c.channel, c.thread_ts "
+    + "ORDER BY c.channel ASC, c.thread_ts ASC "
+    + "LIMIT ?4"
+    + ")"
+    + ") "
+    + "GROUP BY channel, thread_ts "
+    + "ORDER BY channel ASC, thread_ts ASC "
+    + "LIMIT ?4"
+    (q, [
+      base_codec::json_str(id),
+      base_codec::json_str(after_channel),
+      base_codec::json_str(after_thread_ts),
+      base_codec::json_int(clamped + 1),
+    ])
+  }
+  let rows = db.all(sql, params)
+  db.close()
+  match rows {
+    Ok(rs) => {
+      let has_more = rs.length() > clamped
+      let page_len = if has_more { clamped } else { rs.length() }
+      let threads : Array[base_codec::Json] = []
+      let here_valid = is_hub_connect_id(bare_here)
+      for i in 0..<page_len {
+        let r = rs[i]
+        let ch = match sql_db::row_val(r, "channel") { Str(s) => s; _ => "" }
+        let ts = match sql_db::row_val(r, "thread_ts") { Str(s) => s; _ => "" }
+        let peer_st = match sql_db::row_val(r, "peer_station") { Str(s) => hub_bare_station_id(s); _ => "" }
+        let has_local = match sql_db::row_val(r, "has_local") { Num(n, _) => n.to_int() != 0; _ => false }
+        let st = if peer_st != "" && is_hub_connect_id(peer_st) {
+          peer_st
+        } else if has_local && here_valid {
+          bare_here
+        } else {
+          ""
+        }
+        if st == "" { continue }
+        threads.push(base_codec::json_obj([
+          ("channel", base_codec::json_str(ch)),
+          ("threadTs", base_codec::json_str(ts)),
+          ("station", base_codec::json_str(st)),
+        ]))
+      }
+      let next = if has_more {
+        let last = rs[page_len - 1]
+        let last_ch = match sql_db::row_val(last, "channel") { Str(s) => s; _ => "" }
+        let last_ts = match sql_db::row_val(last, "thread_ts") { Str(s) => s; _ => "" }
+        base_codec::json_obj([
+          ("channel", base_codec::json_str(last_ch)),
+          ("threadTs", base_codec::json_str(last_ts)),
+        ])
+      } else {
+        base_codec::json_null()
+      }
+      Ok((threads, next))
+    }
+    Err(e) => Err(refusal(503, e.message))
+  }
+}
+
+fn hub_move_routes_page_answer(
+  data : String,
+  id : String,
+  hub_id : String,
+  here : String,
+  mode : String,
+  input : base_codec::Json,
+) -> Result[Answered, Refusal] {
+  let after_channel = field(input, "afterChannel")
+  let after_thread_ts = field(input, "afterThreadTs")
+  let limit = hub_move_int_param(input, "limit", 500, 1, 1000)
+  let (threads, next) = hub_move_routes_page(data, id, here, mode, after_channel, after_thread_ts, limit)?
+  Ok(route_answer(base_codec::json_obj([
+    ("id", base_codec::json_str(hub_id)),
+    ("localId", base_codec::json_str(id)),
+    ("threads", base_codec::json_arr(threads)),
+    ("next", next),
+  ]), "", false))
+}
+
+fn hub_feishu_lane_index(lane : String) -> Int {
+  if lane == "" || lane == "chats" { 0 }
+  else if lane == "topics" { 1 }
+  else if lane == "seen" { 2 }
+  else { -1 }
+}
+
+fn hub_feishu_sorted_fields(obj : base_codec::Json) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  match obj {
+    Obj(fs) => {
+      for kv in fs { out.push(kv) }
+      sched_core::stable_sort(out, fn(a : (String, base_codec::Json), b : (String, base_codec::Json)) -> Int {
+        sched_core::str_cmp(a.0, b.0)
+      })
+    }
+    _ => ()
+  }
+  out
+}
+
+fn hub_feishu_threads_page_from_snapshot(
+  snap : base_codec::Json,
+  lane : String,
+  after : String,
+  max_bytes : Int,
+  max_entries : Int,
+) -> Result[(base_codec::Json, base_codec::Json), Refusal] {
+  let start_lane = hub_feishu_lane_index(lane)
+  if start_lane < 0 { return Err(refusal(400, "Invalid feishuThreads cursor lane")) }
+  let budget_bytes = if max_bytes < 8192 { 8192 } else if max_bytes > 196608 { 196608 } else { max_bytes }
+  let budget_entries = if max_entries < 1 { 1 } else if max_entries > 1000 { 1000 } else { max_entries }
+  let lanes = ["chats", "topics", "seen"]
+  let chats_out : Array[(String, base_codec::Json)] = []
+  let topics_out : Array[(String, base_codec::Json)] = []
+  let seen_out : Array[(String, base_codec::Json)] = []
+  // Base empty JSON object: {"chats":{},"topics":{},"seen":{}} = 34 UTF-8 bytes.
+  let mut used_bytes = 34
+  let mut count = 0
+  let mut has_more = false
+  let mut last_lane = ""
+  let mut last_key = ""
+  for li in start_lane..<3 {
+    let lname = lanes[li]
+    let entries = hub_feishu_sorted_fields(prop(snap, lname))
+    for kv in entries {
+      let (k, v) = kv
+      if lane != "" && li == start_lane && sched_core::str_cmp(k, after) <= 0 { continue }
+      let lane_nonempty = if li == 0 { chats_out.length() > 0 } else if li == 1 { topics_out.length() > 0 } else { seen_out.length() > 0 }
+      let key_bytes = base_codec::json_stringify(base_codec::json_str(k)).to_bytes().length()
+      let val_bytes = base_codec::json_stringify(v).to_bytes().length()
+      let add_bytes = key_bytes + 1 + val_bytes + (if lane_nonempty { 1 } else { 0 })
+      if count >= budget_entries || (count > 0 && used_bytes + add_bytes > budget_bytes) {
+        has_more = true
+        break
+      }
+      if li == 0 { chats_out.push((k, v)) }
+      else if li == 1 { topics_out.push((k, v)) }
+      else { seen_out.push((k, v)) }
+      used_bytes += add_bytes
+      count += 1
+      last_lane = lname
+      last_key = k
+    }
+    if has_more { break }
+  }
+  if count == 0 {
+    return Ok((base_codec::json_null(), base_codec::json_null()))
+  }
+  let page = base_codec::json_obj([
+    ("chats", base_codec::json_obj(chats_out)),
+    ("topics", base_codec::json_obj(topics_out)),
+    ("seen", base_codec::json_obj(seen_out)),
+  ])
+  let next = if has_more {
+    base_codec::json_obj([
+      ("lane", base_codec::json_str(last_lane)),
+      ("after", base_codec::json_str(last_key)),
+    ])
+  } else {
+    base_codec::json_null()
+  }
+  Ok((page, next))
+}
+
+fn hub_move_feishu_threads_page_answer(
+  data : String,
+  id : String,
+  hub_id : String,
+  kind : String,
+  input : base_codec::Json,
+) -> Result[Answered, Refusal] {
+  if kind != "feishu" {
+    return Ok(route_answer(base_codec::json_obj([
+      ("id", base_codec::json_str(hub_id)),
+      ("localId", base_codec::json_str(id)),
+      ("feishuThreads", base_codec::json_null()),
+      ("next", base_codec::json_null()),
+    ]), "", false))
+  }
+  let lane = field(input, "lane")
+  let after = field(input, "after")
+  let max_bytes = hub_move_int_param(input, "maxBytes", 163840, 8192, 196608)
+  let max_entries = hub_move_int_param(input, "maxEntries", 500, 1, 1000)
+  let snap = match host_upkeep::feishu_threads_snapshot(data, id) {
+    Ok(Some(s)) => s
+    Ok(None) => {
+      return Ok(route_answer(base_codec::json_obj([
+        ("id", base_codec::json_str(hub_id)),
+        ("localId", base_codec::json_str(id)),
+        ("feishuThreads", base_codec::json_null()),
+        ("next", base_codec::json_null()),
+      ]), "", false))
+    }
+    Err(e) => return Err(refusal(503, e))
+  }
+  let (page, next) = hub_feishu_threads_page_from_snapshot(snap, lane, after, max_bytes, max_entries)?
+  Ok(route_answer(base_codec::json_obj([
+    ("id", base_codec::json_str(hub_id)),
+    ("localId", base_codec::json_str(id)),
+    ("feishuThreads", page),
+    ("next", next),
+  ]), "", false))
+}

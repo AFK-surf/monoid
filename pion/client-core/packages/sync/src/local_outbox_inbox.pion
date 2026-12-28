@@ -1,0 +1,147 @@
+// Inbox handoff helpers on `LocalOutbox`: O(1) lookup of pending ops by made session
+// and atomic/transactional persistence of `PendingChatOp.inbox_done`.
+
+import "sql"
+
+/// O(1) lookup of an in-memory `PendingChatOp` by `(station, made_session)` using the `made_sessions` index.
+pub fn LocalOutbox::pending_of_made_session(self : LocalOutbox, station : String, session : String) -> Option[PendingChatOp] {
+  match self.made_sessions.first(outbox_pair(station, session)) {
+    Some(slot) => Some(slot.value)
+    None => None
+  }
+}
+
+/// Atomically set `op.inbox_done = done` and persist to SQLite `pending` (rolling back `op.inbox_done` on SQL error).
+/// Returns `Ok(true)` if the value changed, `Ok(false)` if it was already `done`.
+pub fn LocalOutbox::set_pending_inbox_done(self : LocalOutbox, op : PendingChatOp, done : Bool) -> sql::SqlResult[Bool] {
+  if op.inbox_done == done {
+    return sql::SqlResult::Ok(false)
+  }
+  let was = op.inbox_done
+  op.inbox_done = done
+  if self.pending_of(op.client_key).is_some() {
+    match self.keep_pending(op) {
+      sql::SqlResult::Err(e) => {
+        op.inbox_done = was
+        return sql::SqlResult::Err(e)
+      }
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(true)
+}
+
+/// Write `inboxDone = done` for a batch of `PendingChatOp`s inside the caller's existing SQLite `Burst` transaction,
+/// without mutating in-memory `op.inbox_done` until the caller's transaction commits.
+/// Returns the deduplicated list of `(op, old_done)` pairs that changed so the caller can commit `op.inbox_done = done`
+/// only after the enclosing transaction returns `Ok`.
+pub fn LocalOutbox::put_pending_inbox_done_in_burst(
+  self : LocalOutbox,
+  b : sql::Burst,
+  ops : Array[PendingChatOp],
+  done : Bool,
+) -> sql::SqlResult[Array[(PendingChatOp, Bool)]] {
+  let to_write : Array[(PendingChatOp, Bool)] = []
+  let seen : Map[String, Bool] = Map::new()
+  for op in ops {
+    if op.inbox_done == done {
+      continue
+    }
+    let k = outbox_pair(op.station, op.client_key)
+    if seen.contains(k) {
+      continue
+    }
+    seen.set(k, true)
+    to_write.push((op, op.inbox_done))
+  }
+  if to_write.length() == 0 {
+    return sql::SqlResult::Ok(to_write)
+  }
+  let in_db : Array[(PendingChatOp, Bool)] = []
+  for pair in to_write {
+    if self.pending_of(pair.0.client_key).is_some() {
+      in_db.push(pair)
+    }
+  }
+  if in_db.length() > 0 {
+    match self.keep_refused() {
+      Some(e) => return sql::SqlResult::Err(e)
+      None => ()
+    }
+    for pair in in_db {
+      let (op, old_done) = pair
+      op.inbox_done = done
+      let raw = pending_row_json(op)
+      op.inbox_done = old_done
+      match b.run_typed(sql_pending_put(), params=[sql::SqlParam::Text(op.client_key), sql::SqlParam::Text(op.station), sql::SqlParam::Text(raw)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+  }
+  sql::SqlResult::Ok(to_write)
+}
+
+/// Atomically set `inbox_done = done` on a batch of `PendingChatOp`s in a single SQLite `Burst` transaction,
+/// rolling back every in-memory `op.inbox_done` if any write fails.
+pub fn LocalOutbox::set_pending_inbox_done_batch(self : LocalOutbox, ops : Array[PendingChatOp], done : Bool) -> sql::SqlResult[Bool] {
+  let to_write : Array[(PendingChatOp, Bool)] = []
+  let seen : Map[String, Bool] = Map::new()
+  for op in ops {
+    if op.inbox_done == done {
+      continue
+    }
+    let k = outbox_pair(op.station, op.client_key)
+    if seen.contains(k) {
+      continue
+    }
+    seen.set(k, true)
+    to_write.push((op, op.inbox_done))
+  }
+  if to_write.length() == 0 {
+    return sql::SqlResult::Ok(false)
+  }
+  let in_db : Array[PendingChatOp] = []
+  for pair in to_write {
+    if self.pending_of(pair.0.client_key).is_some() {
+      in_db.push(pair.0)
+    }
+  }
+  if in_db.length() > 0 {
+    match self.keep_refused() {
+      Some(e) => return sql::SqlResult::Err(e)
+      None => ()
+    }
+  }
+  for pair in to_write {
+    pair.0.inbox_done = done
+  }
+  if in_db.length() > 0 {
+    let burst = sql::Burst::new(self.db)
+    match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      for op in in_db {
+        match b.run_typed(sql_pending_put(), params=[sql::SqlParam::Text(op.client_key), sql::SqlParam::Text(op.station), sql::SqlParam::Text(pending_row_json(op))]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+      sql::SqlResult::Ok(())
+    }) {
+      sql::SqlResult::Err(e) => {
+        for pair in to_write {
+          pair.0.inbox_done = pair.1
+        }
+        return sql::SqlResult::Err(e)
+      }
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(true)
+}
+
+fn LocalOutbox::note_reconciled_inbox_done(self : LocalOutbox) -> Unit {
+  match self.reconciling_pending_inbox {
+    Some((_, _, _, _, Some(op))) => op.inbox_done = true
+    _ => ()
+  }
+}

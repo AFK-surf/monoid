@@ -1,9 +1,11 @@
-// Text as JavaScript cases and splits it, 1:1 aligned with `station/mb/src/jscase/jscase.mbt`:
-// V8's `String.prototype.toLowerCase()` (U+0130 -> i + U+0307, U+03A3 -> final sigma by context),
-// JS RegExp `\s` whitespace, Unicode White_Space, and `\p{L}\p{N}` words.
+// Text as JavaScript cases and splits it, 1:1 aligned with `station/mb/src/jscase/jscase.mbt`: `toLowerCase()`, `trim()`
+// and RegExp `\s` are `ecma_string`'s (Unicode 17.0, as the station's V8); Unicode White_Space, splitting by UTF-16 unit
+// and `\p{L}\p{N}` words are made here.
 // Note: Pion `String` is UTF-8; all code-point operations decode UTF-8 (WHATWG lossy).
 
-pub fn in_ranges(ranges : Array[Int], c : Int) -> Bool {
+import "ecma_string"
+
+pub fn in_ranges(ranges : ImmArray[Int], c : Int) -> Bool {
   let mut lo = 0
   let mut hi = ranges.length() / 2
   while lo < hi {
@@ -17,24 +19,6 @@ pub fn in_ranges(ranges : Array[Int], c : Int) -> Bool {
     }
   }
   false
-}
-
-fn lowered(c : Int) -> Int {
-  let mut lo = 0
-  let mut hi = lower_from.length()
-  while lo < hi {
-    let mid = (lo + hi) / 2
-    if lower_from[mid] < c {
-      lo = mid + 1
-    } else {
-      hi = mid
-    }
-  }
-  if lo < lower_from.length() && lower_from[lo] == c {
-    lower_to[lo]
-  } else {
-    c
-  }
 }
 
 fn is_utf8_cont(b : Int) -> Bool {
@@ -142,130 +126,46 @@ fn slice_bytes_str(raw : Bytes, start : Int, end : Int) -> String {
   sb.to_string()
 }
 
-fn is_cased(c : Int) -> Bool {
-  in_ranges(cased_ranges, c)
-}
-
-fn is_ignorable(c : Int) -> Bool {
-  in_ranges(ignorable_ranges, c)
-}
-
-/// Unicode's Final_Sigma: a cased letter before (case-ignorables between), none after.
-fn final_sigma(cs : Array[Int], at : Int) -> Bool {
-  let mut i = at - 1
-  while i >= 0 && is_ignorable(cs[i]) {
-    i = i - 1
+/// `s` with each maximal malformed part of it as one U+FFFD (WHATWG), itself where it is whole: `ecma_string` keeps
+/// malformed bytes as they are, and a JavaScript string holds none.
+fn well_formed(s : String) -> String {
+  let n = s.length()
+  let mut i = 0
+  while i < n && s.code_unit_at(i) < 0x80 {
+    i += 1
   }
-  if i < 0 || !is_cased(cs[i]) {
-    return false
+  if i == n {
+    return s
   }
-  let mut j = at + 1
-  while j < cs.length() && is_ignorable(cs[j]) {
-    j = j + 1
+  let raw = s.to_bytes()
+  let mut whole = true
+  while i < n && whole {
+    let (cp, next) = decode_utf8_at(raw, i, n)
+    // (U+FFFD itself is three bytes from 0xEF; no malformed part from 0xEF is as long)
+    whole = cp != 0xFFFD || (next - i == 3 && (raw[i].to_int() & 0xFF) == 0xEF)
+    i = next
   }
-  j >= cs.length() || !is_cased(cs[j])
+  if whole {
+    return s
+  }
+  let out = StringBuilder::with_capacity(n + 16)
+  let mut at = 0
+  while at < n {
+    let (cp, next) = decode_utf8_at(raw, at, n)
+    write_point(out, cp)
+    at = next
+  }
+  out.to_string()
 }
 
 /// `s.toLowerCase()` as V8 makes it.
 pub fn lower(s : String) -> String {
-  let raw = s.to_bytes()
-  let n = raw.length()
-  let mut plain = true
-  let mut ascii_only = true
-  for i in 0..<n {
-    let c = raw[i].to_int() & 0xFF
-    if c >= 0x80 {
-      plain = false
-      ascii_only = false
-      break
-    }
-    if c >= 0x41 && c <= 0x5A {
-      plain = false
-    }
-  }
-  if plain {
-    return s
-  }
-  if ascii_only {
-    let out = StringBuilder::new()
-    for i in 0..<n {
-      let c = raw[i].to_int() & 0xFF
-      if c >= 0x41 && c <= 0x5A {
-        out.write_byte((c | 0x20) as Byte)
-      } else {
-        out.write_byte(c as Byte)
-      }
-    }
-    return out.to_string()
-  }
-  // Stream directly without allocating `Array[Int]` unless context-sensitive Final_Sigma (U+03A3) appears.
-  let out = StringBuilder::new()
-  let mut i = 0
-  let mut has_sigma = false
-  while i < n {
-    let b0 = raw[i].to_int() & 0xFF
-    if b0 < 0x80 {
-      if b0 >= 0x41 && b0 <= 0x5A {
-        out.write_byte((b0 | 0x20) as Byte)
-      } else {
-        out.write_byte(b0 as Byte)
-      }
-      i = i + 1
-    } else {
-      let (c, next) = decode_utf8_at(raw, i, n)
-      if c == 0x3A3 {
-        has_sigma = true
-        break
-      } else if c == 0x130 {
-        out.write_byte(0x69 as Byte) // 'i'
-        write_point(out, 0x0307)
-      } else if c >= 0x3000 && c <= 0xA4CF {
-        // CJK / Kana / Yi block has no entries in `lower_from`; copy original UTF-8 bytes verbatim.
-        for k in i..<next {
-          out.write_byte(raw[k])
-        }
-      } else {
-        write_point(out, lowered(c))
-      }
-      i = next
-    }
-  }
-  if !has_sigma {
-    return out.to_string()
-  }
-  let cs = points(s)
-  let fallback = StringBuilder::new()
-  for idx in 0..<cs.length() {
-    let c = cs[idx]
-    if c == 0x130 {
-      fallback.write_byte(0x69 as Byte) // 'i'
-      write_point(fallback, 0x0307)
-    } else if c == 0x3A3 {
-      write_point(fallback, if final_sigma(cs, idx) { 0x03C2 } else { 0x03C3 })
-    } else {
-      write_point(fallback, lowered(c))
-    }
-  }
-  fallback.to_string()
+  well_formed(ecma_string::to_lower_case(s))
 }
 
 /// Whether a code point is white space as JS RegExp `\s` has it (WhiteSpace and LineTerminator).
 pub fn is_space(c : Int) -> Bool {
-  c == 0x09 ||
-  c == 0x0A ||
-  c == 0x0B ||
-  c == 0x0C ||
-  c == 0x0D ||
-  c == 0x20 ||
-  c == 0xA0 ||
-  c == 0x1680 ||
-  (c >= 0x2000 && c <= 0x200A) ||
-  c == 0x2028 ||
-  c == 0x2029 ||
-  c == 0x202F ||
-  c == 0x205F ||
-  c == 0x3000 ||
-  c == 0xFEFF
+  ecma_string::is_white_space(c)
 }
 
 /// Whether a code point is Unicode's White_Space (`\p{White_Space}`, Rust's `char::is_whitespace`).
@@ -326,34 +226,14 @@ fn trim_start_by(s : String, space : (Int) -> Bool) -> String {
   slice_bytes_str(raw, start, n)
 }
 
-fn trim_end_by(s : String, space : (Int) -> Bool) -> String {
-  let raw = s.to_bytes()
-  let n = raw.length()
-  let mut last_non_space_end = 0
-  let mut cur = 0
-  while cur < n {
-    let (cp, next) = decode_utf8_at(raw, cur, n)
-    if !space(cp) {
-      last_non_space_end = next
-    }
-    cur = next
-  }
-  slice_bytes_str(raw, 0, last_non_space_end)
-}
-
 /// String.prototype.trim.
 pub fn trim(s : String) -> String {
-  trim_by(s, is_space)
+  ecma_string::trim(s)
 }
 
 /// String.prototype.trimStart.
 pub fn trim_start(s : String) -> String {
-  trim_start_by(s, is_space)
-}
-
-/// String.prototype.trimEnd.
-pub fn trim_end(s : String) -> String {
-  trim_end_by(s, is_space)
+  ecma_string::trim_start(s)
 }
 
 /// core-ts whitespace.ts `trim` (Rust's: White_Space).
@@ -364,11 +244,6 @@ pub fn trim_white(s : String) -> String {
 /// Leading White_Space trimmed off.
 pub fn trim_start_white(s : String) -> String {
   trim_start_by(s, is_white_space)
-}
-
-/// Trailing White_Space trimmed off.
-pub fn trim_end_white(s : String) -> String {
-  trim_end_by(s, is_white_space)
 }
 
 fn to_utf16_units(s : String) -> Array[Int] {

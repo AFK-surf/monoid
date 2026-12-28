@@ -1,0 +1,7 @@
+import "station_sys"
+
+test "share places profile homes under data only when relative" {
+  debug_assert(station_sys::resolve_under_for(true, "C:/data", "D:\\home") == "D:\\home", "drive")
+  debug_assert(station_sys::resolve_under_for(false, "/data", "/home") == "/home", "POSIX")
+  debug_assert(station_sys::resolve_under("/data", "profiles/home") == "/data/profiles/home", "relative")
+}

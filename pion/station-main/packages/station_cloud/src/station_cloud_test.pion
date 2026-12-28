@@ -182,8 +182,9 @@ fn make_disable_entry(ws : String, seq : Double, prev : String, at : Double) -> 
 }
 
 fn sample_cloud_state(ws : String) -> CloudState {
-  CloudState::{
+  CloudState::{ org: None, access: "full", vault_allow: false,
     hub: None,
+    garden: None,
     provider: None,
     origin: "https://app.still.fail",
     station: test_station_pub,
@@ -212,6 +213,9 @@ fn sample_cloud_state(ws : String) -> CloudState {
     rig_due: [],
     full_pending: Map::new(),
     home_gen: 0L,
+    home_move: None,
+    controlled_workspaces: [],
+    inbound_controllers: [],
   }
 }
 
@@ -562,7 +566,8 @@ test "presence state machine: heartbeat, Replaced conflict, backoff, state/revok
   match pc.prepare_connect("0.1.0", 1700000000.to_int64(), 1000.to_int64()) {
     Ok((url, hdrs, _)) => {
       assert_true(url == "wss://app.still.fail/v1/stations/connect")
-      assert_true(hdrs.length() == 4)
+      assert_true(hdrs.length() == 5)
+      assert_true(hdrs[4].0 == "x-stillfail-caps" && hdrs[4].1 == "org-oneway,org-rpc,org-oneway-ctrl")
     }
     Err(_) => assert_true(false)
   }
@@ -634,7 +639,7 @@ test "presence state machine: heartbeat, Replaced conflict, backoff, state/revok
   assert_true(store.removed())
 }
 
-test "P1-2 & P1-4: PresenceClient::mark_removed clears reached/Removed and CloudStore split reload deduplicates writes" {
+test "P1-2 & P1-4: CloudStore split reload deduplicates writes" {
   let mem = MemCloudFs::new()
   let fs = mem.as_fs()
   let mut verify_calls = 0
@@ -675,19 +680,6 @@ test "P1-2 & P1-4: PresenceClient::mark_removed clears reached/Removed and Cloud
   assert_true(store.removed())
   assert_true(!store.reload_state_if_changed())
 
-  // `PresenceClient::mark_removed` clears `reached` and transitions phase to `Removed`.
-  let key = StationKey::{ id: "st1", seed: Bytes::new(32) }
-  let pc = PresenceClient::new(store, key)
-  store.reached = true
-  store.peers_current = true
-  pc.mark_removed(1700000100L)
-  assert_true(!store.reached)
-  assert_true(!store.peers_current)
-  match pc.phase {
-    PresencePhase::Removed => ()
-    _ => assert_true(false)
-  }
-  assert_true(pc.last_presence_json.contains("\"online\":false"))
 }
 
 // ── R2 Regression Tests (P0 / P1 / P2) ──
@@ -874,7 +866,7 @@ test "R2 #3: presence rig two-signal gate + replay and tool lock/provider gate" 
   // Once local RigSelf is recorded in cloud.json, replay_skipped_rig_frame admits it as a rig
   match store.state {
     Some(s) => {
-      s.joined.push(Joined::{
+      s.joined.push(Joined::{ access: "full", vault_allow: false,
         workspace: "ws_rig_x",
         workspace_name: "RigX",
         workspace_emoji: None,
@@ -886,6 +878,7 @@ test "R2 #3: presence rig two-signal gate + replay and tool lock/provider gate" 
         rigs: None,
         ways: None,
         rig: Some(RigSelf::{ owner: "u2", owner_email: "b@e", owner_name: "B", person: test_owner_pub }),
+        garden: None,
       })
     }
     None => assert_true(false)
@@ -1620,7 +1613,7 @@ test "R4 #2: verify_fn threaded through join_workspace/name_joined_lock and pers
     member_roles: Map::new(),
     vaults: [],
     boxes: [],
-    cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let mut vault_vf_calls = 0
   let vault_vf = fn(alg : String, key : Bytes, sig : Bytes, msg : Bytes) -> Bool {
@@ -1706,88 +1699,6 @@ test "R5 #1: state_at / make_now_cb fails closed on missing parent and cycle (ne
   match now_cb(ha, dummy_entry, cyclic_find) {
     Some(msg) => assert_true(msg.contains("cycle"))
     None => assert_true(false)
-  }
-}
-
-test "R5 #2: untraversable parent dir (chmod 0000: bytes=null, lstat(path)=null, lstat(dir)!=null, readdir(dir)=null) fails closed" {
-  let dir_stat = base_codec::json_obj([("kind", base_codec::json_str("dir"))])
-  // Simulate chmod 0000 on /d/mesh:
-  // - fs.lstat("/d/mesh/lock.json") -> null (EACCES)
-  // - fs.lstat("/d/mesh") -> dir_stat (exists!)
-  // - fs.readdir("/d/mesh") -> null (EACCES!)
-  let lstat_chmod0 = fn(p : String) -> Result[base_codec::Json, String] {
-    if p == "/d/mesh" || p == "/d" {
-      Ok(dir_stat)
-    } else {
-      Ok(base_codec::json_null())
-    }
-  }
-  let readdir_chmod0 = fn(_d : String) -> Result[base_codec::Json, String] {
-    Ok(base_codec::json_null())
-  }
-
-  // CloudFs::read_text & read_lock fail closed
-  let cloud_fs_chmod0 = CloudFs::{
-    read_text: fn(p : String) -> Result[Option[String], String] {
-      match classify_read_none_with_ancestors(p, "/", lstat_chmod0, readdir_chmod0) {
-        Ok(None) => Ok(None)
-        Ok(Some(_)) => Ok(Some(""))
-        Err(e) => Err(e)
-      }
-    },
-    write_private_text: fn(_p : String, _t : String) -> Result[Unit, String] { Ok(()) },
-    remove_file: fn(_p : String) -> Result[Unit, String] { Ok(()) },
-    rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
-    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
-    exists: fn(_p : String) -> Bool { false },
-    with_lock: None,
-  }
-  match (cloud_fs_chmod0.read_text)("/d/mesh/lock.json") {
-    Err(msg) => assert_true(msg.contains("cannot read existing file or directory"))
-    _ => assert_true(false)
-  }
-  match read_lock("/d", cloud_fs_chmod0) {
-    Some(kl) => match kl.state {
-      None => ()
-      Some(_) => assert_true(false)
-    }
-    None => assert_true(false)
-  }
-
-  // KeyFs::read_bytes & load_key fail closed (never regenerate identity!)
-  let mut wrote_key = false
-  let key_fs_chmod0 = KeyFs::{
-    read_bytes: fn(p : String) -> Result[Option[Bytes], String] {
-      classify_read_none_with_ancestors(p, "/", lstat_chmod0, readdir_chmod0)
-    },
-    write_private: fn(_p : String, _b : Bytes) -> Result[Unit, String] {
-      wrote_key = true
-      Ok(())
-    },
-    random_bytes: fn(_n : Int) -> Result[Bytes, String] { Ok(must_hex(test_station_seed)) },
-  }
-  match load_key("/d", key_fs_chmod0) {
-    Ok(_) => assert_true(false)
-    Err(msg) => assert_true(msg.contains("cannot read existing file or directory"))
-  }
-  assert_true(!wrote_key)
-
-  // Genuine ENOENT: ancestor /d/mesh exists & readdir succeeds without "lock.json" -> Ok(None)
-  let readdir_ok_missing = fn(_d : String) -> Result[base_codec::Json, String] {
-    Ok(base_codec::json_arr([base_codec::json_str("cloud.json")]))
-  }
-  match classify_read_none_with_ancestors("/d/mesh/lock.json", "/", lstat_chmod0, readdir_ok_missing) {
-    Ok(None) => ()
-    _ => assert_true(false)
-  }
-
-  // Parent readdir lists "lock.json" even though lstat returned null -> fail closed!
-  let readdir_has_lock = fn(_d : String) -> Result[base_codec::Json, String] {
-    Ok(base_codec::json_arr([base_codec::json_str("lock.json")]))
-  }
-  match classify_read_none_with_ancestors("/d/mesh/lock.json", "/", lstat_chmod0, readdir_has_lock) {
-    Err(msg) => assert_true(msg.contains("cannot read existing file or directory"))
-    _ => assert_true(false)
   }
 }
 
@@ -1958,7 +1869,7 @@ test "FB-85: personal_vault_lock preserves sign_key for same-sub duplicate devic
       member_roles: Map::new(),
       vaults: [],
       boxes: [],
-      cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+      resets: [], cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
     },
     verify_fn=vf,
   )
@@ -2009,7 +1920,7 @@ test "FB-85: personal_vault_lock preserves sign_key for same-sub duplicate devic
       member_roles: Map::new(),
       vaults: [],
       boxes: [],
-      cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+      resets: [], cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
     },
     verify_fn=vf,
   )
@@ -2042,7 +1953,7 @@ test "FB-85: personal_vault_lock preserves sign_key for same-sub duplicate devic
       member_roles: Map::new(),
       vaults: [],
       boxes: [],
-      cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+      resets: [], cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
     },
     verify_fn=vf,
   )
@@ -2066,7 +1977,7 @@ test "apply_frame with wrong_home preserves home metadata, skips rig_due, and sk
   st.name = "host-a"
   st.ways = Some(WaysSaid::{ relays: ["https://own.example"], off: [] })
   st.revocations = [Revocation::{ kind: "sub", id: "old-rev", at: 1700000000L }]
-  st.rigs = [Rig::{ id: test_station3_pub, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", version: None }]
+  st.rigs = [Rig::{ managed: None, pool_id: None, pool_name: None, isolation_mode: None, vault_allow: false, id: test_station3_pub, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", version: None }]
   st.rig_pending.set(
     "ws_locked_a",
     RigPendingEntry::{
@@ -2190,8 +2101,6 @@ test "r5_p1_5_presence_leaving_rig_does_not_delete_grants_file" {
   })
   st.full_pending.set("ws-rig-leave", 1796000490L)
   assert_true(write_state("/data-r5-p15", st, fs) is Ok(_))
-  let gp = rig_grants_path("/data-r5-p15", sep="/")
-  assert_true((fs.write_private_text)(gp, "{\"v\":2,\"revoked\":{\"req-1\":1899999999}}") is Ok(_))
 
   let store = CloudStore::open("/data-r5-p15", fs)
   assert_true(store.rig_memberships(1796000500.0).length() == 1)
@@ -2207,8 +2116,6 @@ test "r5_p1_5_presence_leaving_rig_does_not_delete_grants_file" {
   ])
   let _ = apply_frame(store, frame, 1796000500L)
   assert_true(store.rig_memberships(1796000500.0).length() == 0)
-  // Unexpired revocation file MUST NOT be deleted by presence.pion!
-  assert_true((fs.exists)(gp))
 }
 
 test "CloudStore::switch_to_monoid_origin validates target, provider, removed, legacy origins, persists, and is idempotent" {
@@ -2504,4 +2411,155 @@ test "R2 #1 & #5: force_word caches moved state (including off) with zero repeat
   assert_true(w_off2 == w_off1)
   assert_true(eff_off.is_none())
   assert_true(vf_calls == after_off)
+}
+
+test "organization policy and directional access survive restart" {
+  let st = sample_cloud_state("home")
+  let legacy = match parse_cloud_state(serialize_cloud_state(st)) { Ok(s) => s; Err(e) => panic(e) }
+  assert_true(legacy.org.is_none() && legacy.access == "full" && !legacy.vault_allow)
+  assert_true(!serialize_cloud_state(st).contains("vault_allow") && !serialize_cloud_state(st).contains("\"mode\""))
+  st.org = Some(OrgPolicy::{ id: "org", name: "Team", managed: true, mode: "compute", allow_external_xshare: false, workspaces: ["home", "client"] })
+  st.rigs = [Rig::{ managed: Some("org"), pool_id: Some("p1"), pool_name: Some("GPU"), isolation_mode: Some("sandboxed"), vault_allow: true,
+    id: test_station3_pub, name: "remote", owner: "org:org", owner_email: "", owner_name: "Team", version: None }]
+  st.joined.push(Joined::{ workspace: "client", workspace_name: "Client", workspace_emoji: None, workspace_icon: None,
+    name: "target", peers: [], revocations: [], locked: false, rigs: None, ways: None, rig: None, garden: None, access: "oneway", vault_allow: true })
+  let text = serialize_cloud_state(st)
+  assert_true(!text.contains("\"caps\""))
+  let saved = match parse_cloud_state(text) { Ok(s) => s; Err(e) => panic(e) }
+  let r = saved.rigs[0]
+  assert_true(r.managed == Some("org") && r.pool_id == Some("p1") && r.pool_name == Some("GPU") && r.isolation_mode == Some("sandboxed") && r.vault_allow)
+  assert_true(saved.joined[0].access == "oneway" && saved.joined[0].vault_allow)
+  assert_true(match saved.org { Some(o) => o.managed && o.mode == "compute" && o.workspaces.contains("client") && !o.allow_external_xshare; None => false })
+}
+
+test "state membership changes clear organization policy and restricted home access" {
+  let fs = MemCloudFs::new().as_fs()
+  let st = sample_cloud_state("w")
+  let _ = write_state("/org", st, fs)
+  let store = CloudStore::open("/org", fs)
+  let frame = fn(raw : String) -> Unit {
+    let body = match base_codec::json_parse(raw) { Ok(v) => v; _ => panic("invalid frame") }
+    let _ = apply_frame(store, body, 100L)
+  }
+  frame("{\"type\":\"state\",\"workspace\":\"w\",\"peers\":[],\"org\":{\"id\":\"o\",\"managed\":true,\"workspaces\":[\"w\"]},\"access\":\"oneway\",\"vault_allow\":true,\"workspaces\":[]}")
+  assert_true(store.managed_by_org() && store.org_mode() == "" && store.full_memberships(100.0).length() == 0)
+  assert_true(match store.membership("w", 100.0) { Some(m) => m.is_oneway() && m.vault_allow; None => false })
+  frame("{\"type\":\"state\",\"workspace\":\"w\",\"peers\":[],\"workspaces\":[]}")
+  assert_true(!store.managed_by_org() && store.full_memberships(100.0).length() == 1)
+}
+
+test "a pinned personal workspace rejects organization ownership in a state frame" {
+  let fs = MemCloudFs::new().as_fs()
+  let _ = write_state("/pin", sample_cloud_state("ws_test_1"), fs)
+  let store = CloudStore::open("/pin", fs)
+  assert_true(store.take_lock([make_genesis_entry("ws_test_1")], Some(1700000050.0)) is Ok(_))
+  let raw = "{\"type\":\"state\",\"workspace\":\"ws_test_1\",\"peers\":[],\"org\":{\"id\":\"o\",\"managed\":true,\"workspaces\":[\"ws_test_1\"]},\"workspaces\":[]}"
+  let frame = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => panic("invalid frame") }
+  let _ = apply_frame(store, frame, 1700000050L)
+  assert_true(!store.managed_by_org() && store.chain(ws=None).is_some())
+}
+
+test "organization management rejects workspace locks before any pin or pending write" {
+  let fs = MemCloudFs::new().as_fs()
+  let st = sample_cloud_state("ws_test_1")
+  st.org = enrolled_org("team")
+  let _ = write_state("/org-lock", st, fs)
+  let store = CloudStore::open("/org-lock", fs)
+  let genesis = make_genesis_entry("ws_test_1")
+  let entries = [genesis]
+  assert_true(store.keep_lock(entries, Some(1700000050.0)) is Err(_))
+  assert_true(store.take_lock(entries, Some(1700000050.0), fork=true) is Err(_))
+  assert_true(store.accept_moved_return(entries, 1700000050.0) is Err(_))
+  assert_true(store.keep_lock(entries, None, ws=Some("joined")) is Err(_))
+  assert_true(name_joined_lock("/org-lock", fs, "joined", hash_of_entry(genesis), true, 1700000050L) is Err(_))
+  assert_true(!(fs.exists)(lock_path("/org-lock")) && !(fs.exists)(joined_lock_path("/org-lock", "joined")))
+  assert_true(!(fs.exists)(joined_pending_path("/org-lock", "joined")))
+  assert_true(store.chain(ws=None).is_none() && store.managed_by_org())
+}
+
+fn org_mode_store(dir : String, raw : String) -> CloudStore {
+  let fs = MemCloudFs::new().as_fs()
+  let _ = write_state(dir, sample_cloud_state("w"), fs)
+  let store = CloudStore::open(dir, fs)
+  let body = match base_codec::json_parse(raw) { Ok(v) => v; _ => panic("invalid frame") }
+  let _ = apply_frame(store, body, 100L)
+  store
+}
+
+fn org_ws_of(ms : Array[Membership]) -> Array[String] {
+  let out : Array[String] = []
+  for m in ms { out.push(m.workspace) }
+  out
+}
+
+test "an organization's agent station serves its one home workspace alone, whatever a frame says" {
+  let raw = "{\"type\":\"state\",\"workspace\":\"w\",\"peers\":[],\"org\":{\"id\":\"o\",\"managed\":true,\"mode\":\"agent\",\"workspaces\":[\"w\",\"w2\",\"w3\"]}," +
+  "\"workspaces\":[{\"workspace\":\"w2\",\"peers\":[]},{\"workspace\":\"w3\",\"access\":\"oneway\",\"vault_allow\":true,\"peers\":[]}]}"
+  let store = org_mode_store("/agent", raw)
+  assert_true(store.org_mode() == "agent")
+  assert_true(org_ws_of(store.memberships(100.0)) == ["w"] && org_ws_of(store.full_memberships(100.0)) == ["w"])
+  assert_true(store.membership("w2", 100.0).is_none() && store.membership("w3", 100.0).is_none())
+  assert_true(match store.state { Some(st) => st.joined.length() == 0; None => false })
+  // A home it is told to serve one way is none an agent station takes.
+  let oneway_home = org_mode_store("/agent-oneway", "{\"type\":\"state\",\"workspace\":\"w\",\"peers\":[],\"org\":{\"id\":\"o\",\"managed\":true,\"mode\":\"agent\",\"workspaces\":[\"w\"]},\"access\":\"oneway\",\"workspaces\":[]}")
+  assert_true(oneway_home.memberships(100.0).length() == 0 && oneway_home.full_memberships(100.0).length() == 0)
+}
+
+test "an organization's compute node is no workspace's full station and serves only one-way workspaces" {
+  let raw = "{\"type\":\"state\",\"workspace\":\"w\",\"peers\":[],\"org\":{\"id\":\"o\",\"managed\":true,\"mode\":\"compute\",\"workspaces\":[\"w\",\"w2\",\"w3\"]}," +
+  "\"access\":\"oneway\",\"vault_allow\":false,\"membership_excluded\":true," +
+  "\"workspaces\":[{\"workspace\":\"w2\",\"access\":\"oneway\",\"vault_allow\":true,\"membership_excluded\":true,\"peers\":[]},{\"workspace\":\"w3\",\"peers\":[]}]}"
+  let store = org_mode_store("/compute", raw)
+  assert_true(store.org_mode() == "compute" && store.full_memberships(100.0).length() == 0)
+  assert_true(org_ws_of(store.memberships(100.0)) == ["w", "w2"])
+  assert_true(match store.membership("w", 100.0) { Some(m) => m.is_oneway() && !m.vault_allow; None => false })
+  assert_true(match store.membership("w2", 100.0) { Some(m) => m.is_oneway() && m.vault_allow; None => false })
+  assert_true(store.membership("w3", 100.0).is_none())
+  // A home it is told to serve in full is none a compute node takes either.
+  let full_home = org_mode_store("/compute-full", "{\"type\":\"state\",\"workspace\":\"w\",\"peers\":[],\"org\":{\"id\":\"o\",\"managed\":true,\"mode\":\"compute\",\"workspaces\":[\"w\"]},\"workspaces\":[]}")
+  assert_true(full_home.memberships(100.0).length() == 0 && full_home.full_memberships(100.0).length() == 0)
+}
+
+test "an organization frame without a mode keeps full and one-way workspaces apart as before" {
+  let raw = "{\"type\":\"state\",\"workspace\":\"w\",\"peers\":[],\"org\":{\"id\":\"o\",\"managed\":true,\"workspaces\":[\"w\",\"w2\"]}," +
+  "\"workspaces\":[{\"workspace\":\"w2\",\"access\":\"oneway\",\"peers\":[]}]}"
+  let store = org_mode_store("/nomode", raw)
+  assert_true(store.org_mode() == "" && org_ws_of(store.memberships(100.0)) == ["w", "w2"])
+  assert_true(org_ws_of(store.full_memberships(100.0)) == ["w"])
+  assert_true(match store.membership("w2", 100.0) { Some(m) => m.is_oneway() && !m.vault_allow; None => false })
+  // A mode this station does not know keeps nothing.
+  let unknown = org_mode_store("/unknown", "{\"type\":\"state\",\"workspace\":\"w\",\"peers\":[],\"org\":{\"id\":\"o\",\"managed\":true,\"mode\":\"later\",\"workspaces\":[\"w\"]},\"workspaces\":[]}")
+  assert_true(unknown.memberships(100.0).length() == 0)
+}
+
+test "rig_in and rigs_named say nothing of a workspace an organization's mode does not let the station serve" {
+  let store = org_mode_store("/org-rigs", "{\"type\":\"state\",\"workspace\":\"w\",\"peers\":[],\"org\":{\"id\":\"o\",\"managed\":true,\"workspaces\":[\"w\",\"w2\"]},\"workspaces\":[]}")
+  let st = match store.state { Some(x) => x; None => panic("state") }
+  let rig = Rig::{ managed: None, pool_id: None, pool_name: None, isolation_mode: None, vault_allow: false,
+    id: test_station3_pub, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", version: None }
+  let me = RigSelf::{ owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: pl_repeat("aa", 32) }
+  st.rigs = [rig]
+  st.joined = [Joined::{ workspace: "w2", workspace_name: "w2", workspace_emoji: None, workspace_icon: None, name: "here", peers: [],
+    revocations: [], locked: false, rigs: Some([rig]), ways: None, access: "full", vault_allow: false, rig: None, garden: None },
+  Joined::{ workspace: "w3", workspace_name: "w3", workspace_emoji: None, workspace_icon: None, name: "here", peers: [],
+    revocations: [], locked: false, rigs: None, ways: None, access: "full", vault_allow: false, rig: Some(me), garden: None }]
+  let org = match st.org { Some(o) => o; None => panic("org") }
+  assert_true(store.rigs_named().length() == 1 && store.rigs_named(ws=Some("w2")).length() == 1 && store.rig_in("w3").is_some())
+  st.org = Some(OrgPolicy::{ ..org, mode: "agent" })
+  assert_true(store.rigs_named().length() == 1 && store.rigs_named(ws=Some("w2")).length() == 0 && store.rig_in("w3").is_none())
+  for mode in ["compute", "later"] {
+    st.org = Some(OrgPolicy::{ ..org, mode })
+    assert_true(store.rigs_named().length() == 0 && store.rigs_named(ws=Some("w2")).length() == 0 && store.rig_in("w3").is_none())
+  }
+}
+
+test "a workspace a mode no longer lets the station serve is left as one that left" {
+  let store = org_mode_store("/org-left", "{\"type\":\"state\",\"workspace\":\"w\",\"peers\":[],\"org\":{\"id\":\"o\",\"managed\":true,\"workspaces\":[\"w\",\"w2\"]},\"workspaces\":[{\"workspace\":\"w2\",\"peers\":[]}]}")
+  assert_true(match store.state { Some(st) => st.joined.length() == 1; None => false })
+  store.plane_lock_seqs.set("w2", None)
+  store.moved_offered.set("w2", [])
+  let body = match base_codec::json_parse("{\"type\":\"state\",\"workspace\":\"w\",\"peers\":[],\"org\":{\"id\":\"o\",\"managed\":true,\"mode\":\"agent\",\"workspaces\":[\"w\",\"w2\"]},\"workspaces\":[{\"workspace\":\"w2\",\"peers\":[]}]}") { Ok(v) => v; _ => panic("frame") }
+  let _ = apply_frame(store, body, 101L)
+  assert_true(match store.state { Some(st) => st.joined.length() == 0; None => false })
+  assert_true(!store.plane_lock_seqs.contains("w2") && !store.moved_offered.contains("w2"))
 }

@@ -1,7 +1,8 @@
 import "base_codec"
 import "station_sys"
 
-test "stillfail-job screen: take or give a pid, nothing else; the held claims kept in Node's screen.json" {
+test "stillfail-job screen: take or give a pid, nothing else; the held claims kept in Node's screen.json" (w : World) {
+  station_sys::set_world(w)
   debug_assert(screen_ask_of("take 123") == Some(("take",123)) && screen_ask_of("give 7 \n") == Some(("give",7)),"read")
   for bad in ["take","take x1","take 12345678901","grab 1"," take 1","take -1"] { debug_assert(screen_ask_of(bad).is_none(),"refused: " + bad) }
   let dir = scratch("screen-claims")

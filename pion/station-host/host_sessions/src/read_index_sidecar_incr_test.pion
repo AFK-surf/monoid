@@ -1,0 +1,344 @@
+// Deterministic zero-sleep tests for Wave P4v PR1 runner hooks:
+// - active_is_new == false with staged incremental progress flushes on `flush_and_close_db` (keeping ready == 1).
+// - `fg_writes > 0` yield preserves open writer and incremental stage on both jobs and search sidecar workers.
+
+import "base_codec"
+import "builders_requested"
+import "builders_search"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn risi_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-risi-" + tag + "-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = host_upkeep::remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn risi_cleanup(dir : String) -> Unit {
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn risi_init_db(dir : String) -> (String, sql_db::Db) {
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.set_journal_wal().is_ok(), "wal")
+  debug_assert(db.set_synchronous_normal().is_ok(), "sync")
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s1','ember','thread','claude','cc','/w','tok','Main',1,1,'mine');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','','1','General',1,'s1');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);",
+    ).is_ok(),
+    "seed session/thread",
+  )
+  (db_path, db)
+}
+
+test "read_index_jobs_sidecar: active_is_new==false flushes staged incremental progress and preserves on fg_writes yield" (w : World) {
+  station_sys::set_world(w)
+  let dir = risi_tmp("jobs-incr-flush")
+  let (db_path, db) = risi_init_db(dir)
+  debug_assert(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 1..<11 {
+        let _ = tx.run(
+          "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,'s1',?2,'seedcmd commonjob','/w',?3,'running',100,'')",
+          [base_codec::json_str("j-" + i.to_string()), base_codec::json_str("job-" + i.to_string()), base_codec::json_str("t-" + i.to_string())],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 10 jobs",
+  )
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st = JobsSidecarWorkerState::new()
+  for _ in 0..<20 {
+    if b.step_jobs_search_sidecar(db, st) is Ok(true) { break }
+  }
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  debug_assert(read_jobs_sidecar_current_gen(sc_dir) == Some(1L), "gen 1 published")
+
+  // Append 600 jobs (> 512 batch) so incremental step enters multi-batch staging with active_is_new == false.
+  debug_assert(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 11..<611 {
+        let _ = tx.run(
+          "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,'s1',?2,'inccmd commonjob','/w',?3,'running',200,'')",
+          [base_codec::json_str("j-" + i.to_string()), base_codec::json_str("job-" + i.to_string()), base_codec::json_str("t-" + i.to_string())],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "append 600 jobs",
+  )
+  debug_assert(b.step_jobs_search_sidecar(db, st) is Ok(false), "first incr batch returns false")
+  debug_assert(!st.active_is_new && st.db.is_some() && st.builder.has_staged(), "incremental stage active on existing gen")
+
+  // fg_writes yield preserves open writer and staged incremental progress.
+  b.enqueue_keys([KEY_JOBS_SEARCH_SIDECAR])
+  b.begin_fg_write()
+  let slot : Array[Option[sql_db::Db]] = [None]
+  match b.step_worker_session(Some(w), slot, builders_requested::Cc::new(), Map::new(), Map::new(), None, jobs_sidecar_state=Some(st)) {
+    WorkerStepOutcome::Idle => {
+      if !b.jobs_sidecar_keep_open_on_idle() { st.flush_and_close_db() }
+    }
+    _ => panic("expected Idle during fg_write")
+  }
+  debug_assert(st.db.is_some() && !st.active_is_new && st.builder.has_staged(), "fg_writes yield keeps jobs writer and incremental stage")
+  b.end_fg_write()
+
+  // Graceful flush_and_close_db must commit the staged 512 rows even when active_is_new == false.
+  st.flush_and_close_db()
+  debug_assert(st.db.is_none() && !st.builder.has_staged(), "closed and cleared")
+  let gen1_path = builders_search::jobs_sidecar_gen_path(sc_dir, 1L)
+  let r = match builders_search::open_jobs_sidecar_reader(gen1_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let snap = match builders_search::read_jobs_sidecar_meta_snapshot(r) { Ok(m) => m; Err(e) => panic(e) }
+  r.close()
+  debug_assert(snap.ready && snap.last_rowid == 522L, "expected ready=1 and last_rowid=522 after flush_and_close_db, got " + snap.last_rowid.to_string())
+
+  // Reopen worker and drain remaining 88 jobs on same gen 1.
+  let st2 = JobsSidecarWorkerState::new()
+  let mut done = false
+  for _ in 0..<20 {
+    if b.step_jobs_search_sidecar(db, st2) is Ok(true) { done = true; break }
+  }
+  debug_assert(done, "drain completed")
+  debug_assert(read_jobs_sidecar_current_gen(sc_dir) == Some(1L), "stayed on gen 1")
+  let r2 = match builders_search::open_jobs_sidecar_reader(gen1_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let snap2 = match builders_search::read_jobs_sidecar_meta_snapshot(r2) { Ok(m) => m; Err(e) => panic(e) }
+  r2.close()
+  debug_assert(snap2.ready && snap2.last_rowid == 610L, "all 610 jobs flushed")
+
+  b.stop()
+  db.close()
+  risi_cleanup(dir)
+}
+
+test "read_index_search_sidecar: active_is_new==false flushes staged incremental progress and preserves on fg_writes yield" (w : World) {
+  station_sys::set_world(w)
+  let dir = risi_tmp("search-incr-flush")
+  let (db_path, db) = risi_init_db(dir)
+  debug_assert(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 1..<11 {
+        let _ = tx.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,?1,'message','person','lin@example.com',?2,'[]',?3)",
+          [sql_db::int64_to_json(i.to_int64()), base_codec::json_str("seedentry commonmsg " + i.to_string()), sql_db::int64_to_json((1000 + i).to_int64())],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 10 entries",
+  )
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st = SearchSidecarWorkerState::new()
+  for _ in 0..<20 {
+    if b.step_search_sidecar(db, st) is Ok(true) { break }
+  }
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  debug_assert(read_sidecar_current_gen(sc_dir) == Some(1L), "gen 1 published")
+
+  // Append 320 entries (> 256 batch) so incremental step enters multi-batch staging with active_is_new == false.
+  debug_assert(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 11..<331 {
+        let _ = tx.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,?1,'message','person','lin@example.com',?2,'[]',?3)",
+          [sql_db::int64_to_json(i.to_int64()), base_codec::json_str("incentry commonmsg " + i.to_string()), sql_db::int64_to_json((1000 + i).to_int64())],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "append 320 entries",
+  )
+  debug_assert(b.step_search_sidecar(db, st) is Ok(false), "first incr batch returns false")
+  debug_assert(!st.active_is_new && st.db.is_some() && st.builder.has_staged(), "incremental stage active on existing gen")
+
+  // fg_writes yield preserves open writer and staged incremental progress.
+  b.enqueue_keys([KEY_SEARCH_SIDECAR])
+  b.begin_fg_write()
+  let slot : Array[Option[sql_db::Db]] = [None]
+  match b.step_worker_session(Some(w), slot, builders_requested::Cc::new(), Map::new(), Map::new(), None, sidecar_state=Some(st)) {
+    WorkerStepOutcome::Idle => {
+      if !b.sidecar_keep_open_on_idle() { st.flush_and_close_db() }
+    }
+    _ => panic("expected Idle during fg_write")
+  }
+  debug_assert(st.db.is_some() && !st.active_is_new && st.builder.has_staged(), "fg_writes yield keeps search writer and incremental stage")
+  b.end_fg_write()
+
+  // Graceful flush_and_close_db must commit the staged 256 rows even when active_is_new == false.
+  st.flush_and_close_db()
+  debug_assert(st.db.is_none() && !st.builder.has_staged(), "closed and cleared")
+  let gen1_path = builders_search::sidecar_gen_path(sc_dir, 1L)
+  let r = match builders_search::open_sidecar_reader(gen1_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let snap = match builders_search::read_sidecar_meta_snapshot(r) { Ok(m) => m; Err(e) => panic(e) }
+  r.close()
+  debug_assert(snap.ready && snap.last_rowid == 266L, "expected ready=1 and last_rowid=266 after flush_and_close_db, got " + snap.last_rowid.to_string())
+
+  // Reopen worker and drain remaining 64 entries on same gen 1.
+  let st2 = SearchSidecarWorkerState::new()
+  let mut done = false
+  for _ in 0..<20 {
+    if b.step_search_sidecar(db, st2) is Ok(true) { done = true; break }
+  }
+  debug_assert(done, "drain completed")
+  debug_assert(read_sidecar_current_gen(sc_dir) == Some(1L), "stayed on gen 1")
+  let r2 = match builders_search::open_sidecar_reader(gen1_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let snap2 = match builders_search::read_sidecar_meta_snapshot(r2) { Ok(m) => m; Err(e) => panic(e) }
+  r2.close()
+  debug_assert(snap2.ready && snap2.last_rowid == 330L, "all 330 entries flushed")
+
+  b.stop()
+  db.close()
+  risi_cleanup(dir)
+}
+
+test "read_index_sidecar: active_is_new==false BUSY on flush_and_close_db keeps base_meta, reopens, seals, and hits Layer B" (w : World) {
+  station_sys::set_world(w)
+  let dir = risi_tmp("busy-drop")
+  let (db_path, db) = risi_init_db(dir)
+  debug_assert(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 1..<11 {
+        let _ = tx.run(
+          "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,'s1',?2,'seedcmd commonjob','/w',?3,'running',100,'')",
+          [base_codec::json_str("j-" + i.to_string()), base_codec::json_str("job-" + i.to_string()), base_codec::json_str("t-" + i.to_string())],
+        )?
+        let _ = tx.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,?1,'message','person','lin@example.com',?2,'[]',?3)",
+          [sql_db::int64_to_json(i.to_int64()), base_codec::json_str("seedentry commonmsg " + i.to_string()), sql_db::int64_to_json((1000 + i).to_int64())],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 10 jobs and 10 entries",
+  )
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+
+  // --- Jobs sidecar BUSY on flush_and_close_db ---
+  let jst = JobsSidecarWorkerState::new()
+  for _ in 0..<20 {
+    if b.step_jobs_search_sidecar(db, jst) is Ok(true) { break }
+  }
+  let jpath = builders_search::jobs_sidecar_gen_path(sc_dir, 1L)
+  let jr0 = match builders_search::open_jobs_sidecar_reader(jpath, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let jbase = match builders_search::read_jobs_sidecar_meta_snapshot(jr0) { Ok(m) => m; Err(e) => panic(e) }
+  jr0.close()
+  debug_assert(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 11..<611 {
+        let _ = tx.run(
+          "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,'s1',?2,'busycmd commonjob','/w',?3,'running',200,'')",
+          [base_codec::json_str("j-" + i.to_string()), base_codec::json_str("job-" + i.to_string()), base_codec::json_str("t-" + i.to_string())],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "append 600 jobs",
+  )
+  debug_assert(b.step_jobs_search_sidecar(db, jst) is Ok(false), "jobs enter staged incremental")
+  debug_assert(!jst.active_is_new && jst.db.is_some() && jst.builder.has_staged(), "jobs incremental stage active")
+  match jst.db {
+    Some(d) => debug_assert(d.set_busy_timeout_ms(0).is_ok(), "jobs busy_timeout=0")
+    None => panic("jobs db missing")
+  }
+  let jlock = match sql_db::Db::create_isolated(jpath, 0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(jlock.exec("BEGIN IMMEDIATE").is_ok(), "jobs hold BEGIN IMMEDIATE")
+  jst.flush_and_close_db()
+  debug_assert(jst.db.is_none() && !jst.builder.has_staged(), "jobs writer closed and stage cleared on BUSY")
+  let _ = jlock.exec("ROLLBACK")
+  jlock.close()
+  let jr1 = match builders_search::open_jobs_sidecar_reader(jpath, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let jsnap1 = match builders_search::read_jobs_sidecar_meta_snapshot(jr1) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(jsnap1.ready && jsnap1.last_rowid == jbase.last_rowid && jsnap1.meta_crc == jbase.meta_crc, "jobs BUSY left base_meta intact")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(jr1) is Ok(true), "jobs integrity after BUSY")
+  jr1.close()
+
+  let jst2 = JobsSidecarWorkerState::new()
+  let mut jdone = false
+  for _ in 0..<20 {
+    if b.step_jobs_search_sidecar(db, jst2) is Ok(true) { jdone = true; break }
+  }
+  debug_assert(jdone, "jobs reopen drained to Done")
+  let jr2 = match builders_search::open_jobs_sidecar_reader(jpath, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let jsnap2 = match builders_search::read_jobs_sidecar_meta_snapshot(jr2) { Ok(m) => m; Err(e) => panic(e) }
+  jr2.close()
+  debug_assert(jsnap2.ready && jsnap2.last_rowid == 610L, "jobs all 610 synced after reopen")
+  let jfid = match sql_db::file_id_of(jpath) { Some(f) => f; None => panic("jobs fid missing") }
+  debug_assert(builders_search::try_verify_jobs_sidecar_seal(jpath, jfid), "jobs seal valid after reopen")
+  let j_open_before = jst2.open_writer_count
+  let j_fp_before = jst2.fast_path_hit_count
+  debug_assert(b.step_jobs_search_sidecar(db, jst2) is Ok(true), "jobs second empty wake ok")
+  debug_assert(jst2.fast_path_hit_count >= 1 && jst2.fast_path_hit_count == j_fp_before + 1, "jobs hit Layer B fast path")
+  debug_assert(jst2.open_writer_count == j_open_before, "jobs Layer B did not reopen writer")
+
+  // --- Search sidecar BUSY on flush_and_close_db ---
+  let sst = SearchSidecarWorkerState::new()
+  for _ in 0..<20 {
+    if b.step_search_sidecar(db, sst) is Ok(true) { break }
+  }
+  let spath = builders_search::sidecar_gen_path(sc_dir, 1L)
+  let sr0 = match builders_search::open_sidecar_reader(spath, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let sbase = match builders_search::read_sidecar_meta_snapshot(sr0) { Ok(m) => m; Err(e) => panic(e) }
+  sr0.close()
+  debug_assert(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 11..<331 {
+        let _ = tx.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,?1,'message','person','lin@example.com',?2,'[]',?3)",
+          [sql_db::int64_to_json(i.to_int64()), base_codec::json_str("busyentry commonmsg " + i.to_string()), sql_db::int64_to_json((1000 + i).to_int64())],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "append 320 entries",
+  )
+  debug_assert(b.step_search_sidecar(db, sst) is Ok(false), "search enter staged incremental")
+  debug_assert(!sst.active_is_new && sst.db.is_some() && sst.builder.has_staged(), "search incremental stage active")
+  match sst.db {
+    Some(d) => debug_assert(d.set_busy_timeout_ms(0).is_ok(), "search busy_timeout=0")
+    None => panic("search db missing")
+  }
+  let slock = match sql_db::Db::create_isolated(spath, 0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(slock.exec("BEGIN IMMEDIATE").is_ok(), "search hold BEGIN IMMEDIATE")
+  sst.flush_and_close_db()
+  debug_assert(sst.db.is_none() && !sst.builder.has_staged(), "search writer closed and stage cleared on BUSY")
+  let _ = slock.exec("ROLLBACK")
+  slock.close()
+  let sr1 = match builders_search::open_sidecar_reader(spath, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let ssnap1 = match builders_search::read_sidecar_meta_snapshot(sr1) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(ssnap1.ready && ssnap1.last_rowid == sbase.last_rowid && ssnap1.meta_crc == sbase.meta_crc, "search BUSY left base_meta intact")
+  debug_assert(builders_search::verify_sidecar_integrity(sr1) is Ok(true), "search integrity after BUSY")
+  sr1.close()
+
+  let sst2 = SearchSidecarWorkerState::new()
+  let mut sdone = false
+  for _ in 0..<20 {
+    if b.step_search_sidecar(db, sst2) is Ok(true) { sdone = true; break }
+  }
+  debug_assert(sdone, "search reopen drained to Done")
+  let sr2 = match builders_search::open_sidecar_reader(spath, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let ssnap2 = match builders_search::read_sidecar_meta_snapshot(sr2) { Ok(m) => m; Err(e) => panic(e) }
+  sr2.close()
+  debug_assert(ssnap2.ready && ssnap2.last_rowid == 330L, "search all 330 synced after reopen")
+  let sfid = match sql_db::file_id_of(spath) { Some(f) => f; None => panic("search fid missing") }
+  debug_assert(builders_search::try_verify_sidecar_seal(spath, sfid), "search seal valid after reopen")
+  let s_open_before = sst2.open_writer_count
+  let s_fp_before = sst2.fast_path_hit_count
+  debug_assert(b.step_search_sidecar(db, sst2) is Ok(true), "search second empty wake ok")
+  debug_assert(sst2.fast_path_hit_count >= 1 && sst2.fast_path_hit_count == s_fp_before + 1, "search hit Layer B fast path")
+  debug_assert(sst2.open_writer_count == s_open_before, "search Layer B did not reopen writer")
+
+  b.stop()
+  db.close()
+  risi_cleanup(dir)
+}

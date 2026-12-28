@@ -1,0 +1,163 @@
+// Wave 19 tests of the replica export's replay (real SQLite + real builders_replica + libstillfail_shell):
+// - a thread replayed over many passes (a member gone from it) keeps its generation's batches as they were each pass
+//   of the replay, folding only their tail, and folds them whole once, as the replay ends, its messages recounted;
+// - a file of another workspace's session met in the replay goes from the copy at once (a fold whole in that pass);
+// - a replay stopped half way goes on after a restart, and a pass that stopped after its heads were written but before
+//   `replaying` was emptied folds whole again with nothing to say.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "js_json"
+import "sql_db"
+import "station_sys"
+import "host_shim"
+
+fn rw19_exporter(client : builders_core::ShellClient, db_path : String, replica : String, data : String) -> builders_replica::Exporter {
+  let exp = match builders_replica::Exporter::new(client, "/", db_path, replica, data, RW3_ORIGIN, fn() -> Double { 1000.0 }, batch_bytes=32768) {
+    Ok(e) => e
+    Err(e) => panic("Exporter::new: " + e)
+  }
+  exp.set_places(rw3_places([(RW3_HOME, "laptop"), (RW3_OTHER, "laptop there")]))
+  exp
+}
+
+fn rw19_pass(exp : builders_replica::Exporter, told : js_json::JValue) -> js_json::JValue {
+  match exp.pass(told) {
+    Ok(v) => v
+    Err(e) => panic("export pass failed: " + e)
+  }
+}
+
+fn rw19_first_batch(p : js_json::JValue) -> String {
+  let bs = rw3_jarr(rw7_head(p, RW3_HOME), "batches")
+  debug_assert(bs.length() > 0, "a batch")
+  match bs[0] {
+    js_json::JValue::Str(u) => js_json::text(u)
+    _ => panic("batch name")
+  }
+}
+
+fn rw19_messages(p : js_json::JValue) -> Double {
+  rw3_jnum(rw7_head(p, RW3_HOME), "messages")
+}
+
+fn rw19_replaying(replica : String) -> Int {
+  rw7_count_rows(replica + "/export.db", "SELECT COUNT(*) AS n FROM replaying")
+}
+
+fn rw19_told_thread(thread : Int64) -> js_json::JValue {
+  rw3_jobj([
+    ("sessions", js_json::JValue::Arr([])),
+    ("threads", js_json::JValue::Arr([js_json::JValue::Num(thread.to_double())])),
+    ("removedSessions", js_json::JValue::Arr([])),
+    ("removedThreads", js_json::JValue::Arr([])),
+    ("marks", js_json::JValue::Arr([])),
+  ])
+}
+
+test "w19 builders-replica: a replay over many passes folds whole once as it ends; another workspace's file at once" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w19-replay")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let a = rw3_insert_chat(db, data, "chat:a", None, 0)
+  let _ = rw3_insert_chat(db, data, "chat:b", None, 0)
+  let _ = rw3_insert_chat(db, data, "chat:o", Some(RW3_OTHER), 0)
+  // chat:a's thread has members of both workspaces; one of its entries holds a file of chat:o's room, another
+  // workspace's to the home one.
+  let far = data + "/sessions/chat/chat:o/workspace/far.txt"
+  debug_assert(station_sys::mkdir_p(data + "/sessions/chat/chat:o/workspace"), "mkdir room")
+  debug_assert(station_sys::write_file_mode(far, "far away".to_bytes()), "write far")
+  let entries = 2501
+  let far_n = 1700
+  let far_attachments = "[{\"path\":" + js_json::stringify(js_json::JValue::Str(js_json::utf16_units(far))) + ",\"name\":\"far.txt\"}]"
+  let pad = ""
+  debug_assert(
+    db.tx(fn(d : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for member in ["chat:b", "chat:o"] {
+        let _ = d.run(
+          "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'chat',1)",
+          [base_codec::json_int64(a), base_codec::json_str(member)],
+        )?
+      }
+      let _ = d.run(
+        "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < ?1) " +
+        "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) " +
+        "SELECT ?2, i, 'many.' || i, 'message', 'person', 'lin@example.com', 'entry ' || i || ' ' || ?3, " +
+        "CASE WHEN i = ?4 THEN ?5 ELSE '[]' END, i FROM seq",
+        [base_codec::json_int(entries), base_codec::json_int64(a), base_codec::json_str(pad), base_codec::json_int(far_n), base_codec::json_str(far_attachments)],
+      )?
+      Ok(())
+    }).is_ok(),
+    "seed",
+  )
+
+  let client = builders_core::ShellClient::new()
+  let replica = data + "/replica"
+  let mut exp = rw19_exporter(client, db_path, replica, data)
+  let first = rw3_drain(exp, rw3_nothing_told())
+  debug_assert(!rw3_jbool(first, "more"), "drained")
+  let history = rw19_first_batch(first)
+  let messages = rw19_messages(first)
+  debug_assert(messages == entries.to_double(), "every message counted once: " + messages.to_string())
+  debug_assert(rw3_jarr(rw7_head(first, RW3_HOME), "batches").length() > 4, "a history of batches")
+
+  // chat:b leaves the thread: it is replayed from its first entry, a page a pass.
+  debug_assert(db.run("DELETE FROM thread_sessions WHERE thread = ?1 AND session = 'chat:b'", [base_codec::json_int64(a)]).is_ok(), "leave")
+  let mut p = rw19_pass(exp, rw19_told_thread(a))
+  let mut passes = 1
+  let mut kept = history
+  let mut folded_at_once = 0
+  while rw3_jbool(p, "more") {
+    debug_assert(rw19_replaying(replica) > 0, "pass " + passes.to_string() + ": replaying")
+    let now_first = rw19_first_batch(p)
+    if now_first != kept {
+      // Only the pass that met the other workspace's file folds whole before the replay ends.
+      folded_at_once = folded_at_once + 1
+      kept = now_first
+    } else {
+      debug_assert(rw19_messages(p) > messages, "pass " + passes.to_string() + ": not recounted yet")
+    }
+    if passes == 2 {
+      // Stopped half way (a station restarted): the replay goes on where it was.
+      exp.close()
+      exp = rw19_exporter(client, db_path, replica, data)
+      debug_assert(rw19_replaying(replica) > 0, "kept across a restart")
+      debug_assert(rw7_count_rows(replica + "/export.db", "SELECT COUNT(*) AS n FROM meta WHERE k LIKE 'replay_defer:%'") == 0, "a member gone: none to defer, across a restart")
+    }
+    p = rw19_pass(exp, rw3_nothing_told())
+    passes = passes + 1
+  }
+  debug_assert(passes >= 6, passes.to_string() + " passes of the replay")
+  debug_assert(folded_at_once == 1, "the other workspace's file folded at once: " + folded_at_once.to_string())
+  debug_assert(rw19_first_batch(p) != kept, "the replay's end folded whole")
+  debug_assert(rw19_messages(p) == messages, "recounted once: " + rw19_messages(p).to_string())
+  debug_assert(rw19_replaying(replica) == 0, "replay done")
+  debug_assert(rw7_count_rows(replica + "/export.db", "SELECT COUNT(*) AS n FROM meta WHERE k LIKE 'replay_defer:%'") == 0, "its fold done")
+  debug_assert(rw7_count_rows(replica + "/export.db", "SELECT COUNT(*) AS n FROM sent WHERE ws = '" + RW3_HOME + "' AND path = '" + far + "'") == 0, "far's file not the home copy's")
+
+  // A pass stopped after its heads were written and before `replaying` was emptied, or a replay left by an exporter
+  // from before (no `replay_defer:<ws>` either way): the next folds whole again.
+  exp.close()
+  let state = match sql_db::Db::attach(replica + "/export.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  debug_assert(
+    state.run("INSERT INTO replaying (ws, thread) VALUES (?1, ?2)", [base_codec::json_str(RW3_HOME), base_codec::json_int64(a)]).is_ok(),
+    "replaying again",
+  )
+  state.close()
+  exp = rw19_exporter(client, db_path, replica, data)
+  let again = rw3_drain(exp, rw3_nothing_told())
+  debug_assert(rw3_jnum(again, "wrote") == 1.0, "folded whole with nothing to say: " + rw3_jnum(again, "wrote").to_string())
+  debug_assert(rw19_messages(again) == messages, "the same count")
+  debug_assert(rw19_replaying(replica) == 0, "replay done again")
+  debug_assert(rw3_jnum(rw19_pass(exp, rw3_nothing_told()), "wrote") == 0.0, "then nothing")
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}

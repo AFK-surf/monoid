@@ -1,0 +1,100 @@
+// Closing lets go of every callback, so the hosts and their transport, holding each other, are freed (Pion RC frees no
+// cycle): once, after what closing tells was told.
+
+import "base_codec"
+
+test "in-process close lets go of on_frame and on_exit after its last frames, again a no-op" {
+  let mem_tr = InProcessMemTransport::new()
+  let tr = mem_tr.as_transport()
+  let frames : Array[Int] = [0]
+  let exits : Array[Int] = []
+  (tr.set_on_frame)(fn(_f : SaidFrame) -> Unit { frames[0] = frames[0] + 1 })
+  (tr.set_on_exit)(fn(code : Int) -> Unit { exits.push(code) })
+  mem_tr.start()
+  let before = frames[0]
+  expect(before > 0, "ready told")
+  mem_tr.close()
+  expect(mem_tr.inner.on_frame is None && mem_tr.inner.on_exit is None, "callbacks let go")
+  expect(mem_tr.inner.pending_in.length() == 0 && mem_tr.inner.pending_out.length() == 0, "queues emptied")
+  mem_tr.close()
+  mem_tr.kill()
+  (tr.set_on_frame)(fn(_f : SaidFrame) -> Unit { frames[0] = frames[0] + 100 })
+  expect(mem_tr.inner.on_frame is None, "a callback given after close is not kept")
+  expect(exits.length() == 0, "a close is no exit")
+  expect(!(tr.post_actor)(base_codec::json_obj([])), "nothing posted after close")
+}
+
+test "in-process kill tells on_exit once, then lets go" {
+  let mem_tr = InProcessMemTransport::new()
+  let tr = mem_tr.as_transport()
+  let exits : Array[Int] = []
+  (tr.set_on_frame)(fn(_f : SaidFrame) -> Unit { () })
+  (tr.set_on_exit)(fn(code : Int) -> Unit { exits.push(code) })
+  mem_tr.start()
+  mem_tr.kill()
+  mem_tr.kill()
+  mem_tr.close()
+  expect(exits.length() == 1 && exits[0] == 1, "on_exit(1) once")
+  expect(mem_tr.inner.on_frame is None && mem_tr.inner.on_exit is None, "callbacks let go")
+}
+
+test "in-process close from inside on_frame lets go only once the drain under way has told its frames" {
+  let mem_tr = InProcessMemTransport::new()
+  let tr = mem_tr.as_transport()
+  let seen : Array[Int] = []
+  (tr.set_on_frame)(fn(f : SaidFrame) -> Unit {
+    seen.push(station_common::json_int_field(f.head, "n").unwrap_or(-1))
+    if seen.length() == 1 { mem_tr.close() }
+  })
+  mem_tr.inner.pending_out.push(SaidFrame::{ head: base_codec::json_obj([("n", base_codec::json_int(1))]), body: None })
+  mem_tr.inner.pending_out.push(SaidFrame::{ head: base_codec::json_obj([("n", base_codec::json_int(2))]), body: None })
+  mem_tr.inner.drain()
+  expect(seen.length() == 2 && seen[0] == 1 && seen[1] == 2, "both frames of the drain told: " + seen.length().to_string())
+  expect(mem_tr.inner.closed && mem_tr.inner.on_frame is None && mem_tr.inner.on_exit is None, "then let go")
+}
+
+test "ActorsHost close tells its exit listeners once, then lets go of every callback and its transport's" {
+  let mem_tr = InProcessMemTransport::new()
+  let actors = ActorsHost::new(mem_tr.as_transport(), fn() -> Int64 { mem_tr.mem.now })
+  actors.attach_transport()
+  let exits : Array[Int] = []
+  actors.add_worker_exit_listener(fn(code : Int) -> Unit { exits.push(code) })
+  mem_tr.start()
+  actors.close()
+  expect(exits.length() == 1 && exits[0] == 0, "told once, first")
+  expect(actors.worker_exit_listeners.length() == 0, "listeners let go")
+  expect(mem_tr.inner.closed && mem_tr.inner.on_frame is None && mem_tr.inner.on_exit is None, "its transport let go of it")
+  actors.close()
+  expect(exits.length() == 1, "closing again tells nobody")
+}
+
+test "ActorsHost on an unexpected worker exit tells its listeners once, then lets go" {
+  let mem_tr = InProcessMemTransport::new()
+  let actors = ActorsHost::new(mem_tr.as_transport(), fn() -> Int64 { mem_tr.mem.now })
+  actors.attach_transport()
+  let exits : Array[Int] = []
+  actors.add_worker_exit_listener(fn(code : Int) -> Unit { exits.push(code) })
+  mem_tr.start()
+  mem_tr.kill()
+  expect(exits.length() == 1 && exits[0] == 1, "listeners told the exit once")
+  expect(actors.worker_exit_listeners.length() == 0, "then let go")
+  actors.close()
+  mem_tr.kill()
+  expect(exits.length() == 1, "nothing told again")
+}
+
+test "ActorsHost exit listener killing the worker still tells every listener once" {
+  let mem_tr = InProcessMemTransport::new()
+  let actors = ActorsHost::new(mem_tr.as_transport(), fn() -> Int64 { mem_tr.mem.now })
+  actors.attach_transport()
+  let told : Array[Int] = []
+  actors.add_worker_exit_listener(fn(code : Int) -> Unit {
+    told.push(code)
+    mem_tr.kill()
+  })
+  actors.add_worker_exit_listener(fn(code : Int) -> Unit { told.push(100 + code) })
+  mem_tr.start()
+  actors.close()
+  expect(told.length() == 2 && told[0] == 0 && told[1] == 100, "both told once: " + told.length().to_string())
+  expect(actors.worker_exit_listeners.length() == 0 && actors.shells.length() == 0, "then let go")
+}

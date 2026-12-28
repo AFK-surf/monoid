@@ -5,16 +5,16 @@
 // one key and refuses another, a saved target's secrets used where the body leaves them out; the backup history read
 // from `<data>/replica/history.json` as Node keeps it; nothing retiring here (called off at once, tried again refused
 // in words); no move to stop; a folder followed as events (`changed` as a file is written there, the watch let go as
-// the stream goes) and asked again and again by a device from before (`id`, a change between askings told at the
-// next); a transfer that is not the member's refused. Under scripts/native.ts run (mesh runner), as drive-members.test.ts.
+// the stream goes) and refused without SSE; a transfer that is not the member's refused. Under scripts/native.ts run (mesh runner), as drive-members.test.ts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
 import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from "node:fs";
-import { createServer, request as httpRequest } from "node:http";
+import { memoryS3 } from "./copies-s3.ts";
+import { request as httpRequest } from "node:http";
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { LineReader, adminRaw, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip, closers } from "./fault-replica-retire-harness.ts";
 
@@ -24,22 +24,15 @@ const json = (b: Buffer) => JSON.parse(b.toString("utf8"));
 const body = (o: unknown) => Buffer.from(JSON.stringify(o));
 const JSON_TYPE = { "content-type": "application/json" };
 
-/// A local S3 answering ListObjectsV2: one access key taken, any other refused as S3 refuses it.
-async function fakeS3(): Promise<{ endpoint: string; asked: string[] }> {
+async function fakeS3() {
   const asked: string[] = [];
-  const server = createServer((req, res) => {
-    asked.push(`${req.method} ${req.url} ${req.headers.authorization ?? ""}`);
-    if ((req.headers.authorization ?? "").includes("Credential=AKGOOD/")) {
-      res.writeHead(200, { "content-type": "application/xml" });
-      res.end("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>");
-    } else {
-      res.writeHead(403, { "content-type": "application/xml" });
-      res.end("<Error><Code>AccessDenied</Code><Message>Denied here</Message></Error>");
-    }
+  const server = await memoryS3(req => {
+    const auth = req.headers.authorization ?? "";
+    asked.push(`${req.method} ${req.url} ${auth}`);
+    return auth.includes("Credential=AKGOOD/") || (auth.includes("Credential=AKREAD/") && req.method === "GET");
   });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  closers.push(() => server.close());
-  return { endpoint: `http://127.0.0.1:${(server.address() as any).port}`, asked };
+  closers.push(server.close);
+  return { ...server, asked };
 }
 
 /// An agent's tool through the agents' door, as the session the bearer names: its text and whether it is an error.
@@ -116,8 +109,11 @@ test("members' copies, retire, move stop and drive watch over the member door; s
     const refused = await put(member.conn, { s3: [target] });
     assert.equal(refused.status, 403, refused.body.toString());
     assert.equal(json(refused.body).error, "only the workspace's owners and admins manage backup settings");
+    assert.equal(json(refused.body).errorCode.key, "station.refused.copies.settingsManagersOnly");
     assert.equal((await put(owner.conn, "{not json")).status, 400);
     const badMode = await put(owner.conn, { mode: "sometimes" });
+    // (words no table knows say text alone)
+    assert.equal(json(badMode.body).errorCode, undefined, badMode.body.toString());
     assert.equal(badMode.status, 400);
     assert.equal(json(badMode.body).error, 'mode must be "auto" or "manual"');
     const saved = await put(owner.conn, { s3: [target], acceptOthers: false, uploadMbps: 4 });
@@ -129,18 +125,23 @@ test("members' copies, retire, move stop and drive watch over the member door; s
     assert.ok(!saved.body.toString().includes("very-secret"), "the secret never answered back");
     const cfg = JSON.parse(readFileSync(join(a.data, "config.json"), "utf8"));
     assert.equal(cfg.language, "en", "the rest of config.json kept");
+    // (what nobody set is left out, `stations` here)
     assert.deepEqual(cfg.backup, {
-      stations: "auto", acceptOthers: false,
-      s3: [{ id: "r2", name: "Bucket", endpoint: s3.endpoint, region: "auto", bucket: "my-bucket", prefix: "stillfail-backup", forcePathStyle: true, accessKeyId: "AKGOOD", secretAccessKey: "very-secret", encryptionKey: view.generatedKeys.r2, includeTranscripts: true }],
+      acceptOthers: false,
+      s3: [],
       uploadMbps: 4,
+    });
+    // (the target is the workspace's own, apart from those of before)
+    assert.deepEqual(cfg.workspaceBackups, {
+      s3: { w1: [{ id: "r2", name: "Bucket", endpoint: s3.endpoint, region: "auto", bucket: "my-bucket", prefix: "stillfail-backup", forcePathStyle: true, accessKeyId: "AKGOOD", secretAccessKey: "very-secret", encryptionKey: view.generatedKeys.r2, includeTranscripts: true }] },
     });
     // (changed again with the secrets left out: the ones kept stay, no key made twice)
     const again = await put(owner.conn, { s3: [{ ...target, secretAccessKey: "" }], stations: [] });
     assert.equal(again.status, 200, again.body.toString());
     assert.deepEqual(json(again.body).generatedKeys, {});
     const cfg2 = JSON.parse(readFileSync(join(a.data, "config.json"), "utf8"));
-    assert.equal(cfg2.backup.s3[0].secretAccessKey, "very-secret");
-    assert.equal(cfg2.backup.s3[0].encryptionKey, view.generatedKeys.r2);
+    assert.equal(cfg2.workspaceBackups.s3.w1[0].secretAccessKey, "very-secret");
+    assert.equal(cfg2.workspaceBackups.s3.w1[0].encryptionKey, view.generatedKeys.r2);
     assert.deepEqual(cfg2.backup.stations, [], "stations named: manual");
     const read = json((await adminRaw(owner.conn, "GET", "/copies/settings")).body);
     assert.equal(read.mode, "manual");
@@ -151,10 +152,17 @@ test("members' copies, retire, move stop and drive watch over the member door; s
     const notTested = await test(member.conn, { id: "r2" });
     assert.equal(notTested.status, 403);
     assert.equal(json(notTested.body).error, "only the workspace's owners and admins test backup targets");
+    assert.equal(json(notTested.body).errorCode.key, "station.refused.copies.testManagersOnly");
     const ok = await test(owner.conn, { id: "r2" });
     assert.equal(ok.status, 200, ok.body.toString());
     assert.deepEqual(json(ok.body), { ok: true });
     assert.ok(s3.asked.some((x) => x.startsWith("GET /my-bucket?") && x.includes("list-type=2") && x.includes("max-keys=1") && x.includes("prefix=stillfail-backup%2F")), JSON.stringify(s3.asked));
+    assert.ok(s3.asked.some(x => x.startsWith("PUT /my-bucket/stillfail-backup/.stillfail-test/") && x.includes("if-match")));
+    assert.equal(s3.objects.size, 0);
+    const readOnly = await test(owner.conn, { id: "r2", accessKeyId: "AKREAD" });
+    assert.equal(readOnly.status, 200);
+    assert.equal(json(readOnly.body).reason, "conditional-write");
+    assert.equal(json(readOnly.body).ok, false);
     const denied = await test(owner.conn, { id: "r2", accessKeyId: "AKBAD" });
     assert.equal(denied.status, 200);
     assert.deepEqual(json(denied.body), { ok: false, error: "S3 403: AccessDenied Denied here" });
@@ -165,12 +173,14 @@ test("members' copies, retire, move stop and drive watch over the member door; s
     const notOff = await adminRaw(member.conn, "DELETE", "/retire");
     assert.equal(notOff.status, 403);
     assert.equal(json(notOff.body).error, "only the workspace's owners and admins retire a station");
+    assert.equal(json(notOff.body).errorCode.key, "station.refused.retire.managersOnly");
     const off = await adminRaw(owner.conn, "DELETE", "/retire");
     assert.equal(off.status, 200, off.body.toString());
     assert.deepEqual(json(off.body), { ok: true });
     const tried = await adminRaw(owner.conn, "POST", "/retire/again");
     assert.equal(tried.status, 409);
     assert.equal(json(tried.body).error, "this station is not being retired from this workspace");
+    assert.equal(json(tried.body).errorCode.key, "station.refused.retire.notUnderway");
     assert.equal((await adminRaw(member.conn, "POST", "/retire/again")).status, 403);
 
     // ── no move to stop ──
@@ -231,20 +241,11 @@ test("members' copies, retire, move stop and drive watch over the member door; s
     follower.conn.close(0, "gone");
     if (counted) await given("the watch let go with its stream", () => watching() === before || null, station.err);
 
-    // ── asked again and again by a device from before ──
-    const ask = () => adminRaw(viewer.conn, "GET", "/drive/watch" + q({ root: homeRoot, path: "", id: "dev-1" }));
-    const first = ask();
-    await new Promise((r) => setTimeout(r, 300));
-    writeFileSync(join(homeRoot, "polled.txt"), "z");
-    const answered = await first;
-    assert.equal(answered.status, 200, answered.body.toString());
-    assert.deepEqual(json(answered.body), { changed: true });
-    // (a change between askings, told at the next at once)
-    writeFileSync(join(homeRoot, "between.txt"), "w");
-    await new Promise((r) => setTimeout(r, 400));
-    const t0 = Date.now();
-    assert.deepEqual(json((await ask()).body), { changed: true });
-    assert.ok(Date.now() - t0 < 5000, "told at once, not held");
+    // A device asking for JSON cannot leave another descriptor behind.
+    const legacy = await adminRaw(viewer.conn, "GET", "/drive/watch" + q({ root: homeRoot, path: "", id: "dev-1" }), { accept: "application/json" });
+    assert.equal(legacy.status, 400, legacy.body.toString());
+    assert.equal(json(legacy.body).code, "invalid_request");
+    if (counted) assert.equal(watching(), before);
 
     // ── station_retire and station_move's stop, through the agents' door ──
     const opened = await adminRaw(owner.conn, "POST", "/sessions", JSON_TYPE, body({ runtime: "claude", profile: "p" }));

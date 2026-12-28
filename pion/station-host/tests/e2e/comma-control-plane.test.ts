@@ -7,15 +7,16 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, verify, type KeyObject } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadAddon, type Connection, type Stream } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon, type Connection, type Stream } from "../../../../station/test/support/mesh/endpoint.ts";
 import { LineReader, writeLine } from "./member-door.ts";
+import { endRunners } from "./end-runners.ts";
 
 const ADMIN_ALPN = Buffer.from("stillfail/admin/1");
 const TOOLS_ALPN = Buffer.from("comma/tools/1");
@@ -313,6 +314,7 @@ test("Comma control-plane E2E: enroll --provider comma, comma-member+jwt isolati
 
   let host: ChildProcess | null = null;
   let stderr = "";
+  let ended = "";
   try {
     // 1. Real CLI `enroll --provider comma` against FakeCommaPlane (async spawn so event loop serves HTTP).
     const enrolled = await new Promise<{ status: number | null; out: string }>((resolve) => {
@@ -505,17 +507,15 @@ test("Comma control-plane E2E: enroll --provider comma, comma-member+jwt isolati
       host.kill("SIGTERM");
       await new Promise((r) => host!.once("exit", r));
     }
-    const runners = join(data, "run", "runners");
-    for (const f of existsSync(runners) ? readdirSync(runners).filter((n) => n.endsWith(".json")) : []) {
-      try {
-        const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
-        if (typeof info.pgid === "number") try { process.kill(-info.pgid, "SIGKILL"); } catch {}
-        if (typeof info.runner === "number") try { process.kill(info.runner, "SIGKILL"); } catch {}
-      } catch {}
+    // (a station that ended otherwise than by its stop said why on stderr, the one place it is kept)
+    if (host && (host.exitCode !== 0 || host.signalCode !== null)) {
+      ended = `the station ended ${host.signalCode ?? `with ${host.exitCode}`}, not by its stop; its stderr's end:\n${stderr.slice(-6000)}`;
     }
+    await endRunners(data);
     await Promise.all([gateway, stranger, client, viewerDevice].map((e) => e.close()));
     await comma.close();
     rmSync(root, { recursive: true, force: true });
     if (stderr && process.env.DEBUG_COMMA_E2E) console.error(stderr);
   }
+  assert.equal(ended, "");
 });

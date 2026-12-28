@@ -1,12 +1,13 @@
-/* host_seed on Windows, first starts racing: 128 new directories, four threads each asking at once (as four `id`s of
+/* host_write_private_atomic on Windows says the error a write failed with, and host_seed, first starts racing: 128 new directories, four threads each asking at once (as four `id`s of
    a new station do), every one given the same seed and none refused. Built and run on Windows (pipeline.yml's
    ui-windows), or under Wine:
    x86_64-w64-mingw32-gcc -std=c11 -O1 -o identity_win_test.exe identity_win_test.c -lws2_32 -ladvapi32 -lbcrypt */
+#define HOST_STANDALONE_TEST
 #include "../../host_runtime/native/sock_fin.c"
 #include "identity.c"
 
 /* (std/proc's, which host_tree_kill calls: none started here) */
-int32_t pion_proc_signal_tree(void *h, int32_t force, char *err_buf, int32_t err_cap) {
+int32_t pion_proc_signal_tree(int64_t h, int32_t force, char *err_buf, int32_t err_cap) {
     (void)h; (void)force; (void)err_buf; (void)err_cap;
     return 0;
 }
@@ -30,6 +31,10 @@ int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     char base[MAX_PATH];
     GetTempPathA(MAX_PATH, base);
+    snprintf(dir, sizeof dir, "%sno-such-%lu\\profile.json", base, (unsigned long)GetCurrentProcessId());
+    int told = host_write_private_atomic(dir, "{}", 2);
+    printf("%s a private file in no directory is refused with %d\n", told == -ERROR_PATH_NOT_FOUND ? "ok" : "FAIL", told);
+    if (told != -ERROR_PATH_NOT_FOUND) return 1;
     int refused = 0, differ = 0;
     for (int n = 0; n < DIRS; ++n) {
         snprintf(dir, sizeof dir, "%sseed-race-%lu-%d", base, (unsigned long)GetCurrentProcessId(), n);

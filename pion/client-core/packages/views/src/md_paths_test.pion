@@ -1,0 +1,13 @@
+test "bare addresses and trailing marks accept the same bytes as the literal sets" {
+  for c in 0..<256 {
+    let ch = c.unsafe_to_char().to_string()
+    let mark = "-._~:/?#[]@!$&'()*+,;=%".contains(ch)
+    let tail = ".,:;!?'*_~".contains(ch)
+    if mp_address(c) != (mp_alnum(c) || mark) || mp_tail_mark(c) != tail { panic("byte " + c.to_string()) }
+    if mark {
+      let url = "https://x/" + ch + "z"
+      let spans = md_bare_spans(url + ".,:;!?'*_~")
+      if spans.length() != 1 || spans[0].0 != 0 || spans[0].1 != url.length() { panic(url) }
+    }
+  }
+}

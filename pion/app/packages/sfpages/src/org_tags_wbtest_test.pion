@@ -1,0 +1,50 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+
+// Tags where the workspace's org hid them from the person (`ui_config.hidden` naming `tags`): no chat's tags shown or
+// set (its bar's, its info's, a row's menu and the pickers), no list filtered by one, nor its filter offered.
+
+///|
+/// The fixture's account told of workspace `ws1` as an org's, hiding `hidden` from the person.
+fn org_tags_hide(hidden : Array[String]) -> Unit {
+  let w : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W")), ("role", codec::Json::String("member"))])
+  w.set("org", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("acme")), ("name", codec::Json::String("Acme"))])))
+  w.set("ui_config", codec::Json::Object(collections::ordered_map_from_array([("hidden", codec::Json::Array(collections::arr_map(hidden, fn(k) { codec::Json::String(k) })))])))
+  let account : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("loaded", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(w)]))])
+  sfbase::workspaces_of(Some(codec::Json::Array([codec::Json::Object(account)]))) |> ignore
+}
+
+///|
+test "a chat's tags in a workspace whose org hid them: not shown, not set from its row, its bar or its pickers" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sf::presenters_reset()
+  let chats = codec::Json::Object(collections::ordered_map_from_array([("projects", codec::Json::True), ("projectsWritable", codec::Json::True)]))
+  let src = sfbase::Source::{ ..sfbase::made_source(topic=fn(name, _) { if name == "chats" { Some(chats) } else { Option::None } }), read_only: false }
+  let item = sfbase::ChatItem::{ ..sample_chat(0), station: "ws1/st-a", session: "s-1", thread: Some(7.0) }
+  let organize = sf::t("web-main.chat.organize")
+  let offered = fn() {
+    collections::arr_iter(chat_menu_items(src, item, share_from=fn() { sf::at_point(0.0, 0.0) })).any(fn(i) {
+      match i {
+        Some(m) => m.label == organize
+        Option::None => false
+      }
+    })
+  }
+  org_tags_hide([])
+  sfbase::set_tag_filter("ws1", Some("plan"))
+  let before = (chat_tags_shown(item.station), offered(), class_of_row(src, item).can_edit(), sfbase::tag_filter_of("ws1"))
+  org_tags_hide(["tags"])
+  let after = (chat_tags_shown(item.station), offered(), class_of_row(src, item).can_edit(), sfbase::tag_filter_of("ws1"))
+  // (shown again with them, the filter kept as it was)
+  org_tags_hide([])
+  let again = sfbase::tag_filter_of("ws1")
+  sf::presenters_reset()
+  sfbase::reset()
+  if !(before == (true, true, true, Some("plan"))) { panic("as before: " + before.0.to_string() + " " + before.1.to_string() + " " + before.2.to_string()) }
+  if !(after == (false, false, false, Option::None)) { panic("hidden: " + after.0.to_string() + " " + after.1.to_string() + " " + after.2.to_string()) }
+  if !(again == Some("plan")) { panic("the filter kept for when tags come back") }
+}

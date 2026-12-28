@@ -1,6 +1,6 @@
-# The prebuilt native parts (scripts/native.ts `msvc`: the app's shell and engine, Android's, Windows' and Linux'), which
-# CI's other jobs only fetch, built when asked: for a branch whose change makes a new one (client/hermes-host/engine,
-# client/shell, …), the jobs that fetch it fail saying to run this:
+# The prebuilt native parts (scripts/native.ts `apart`: every part made of Rust), which CI's other jobs only fetch,
+# built when asked: for a branch whose change makes a new one (client/shell, station/native/mesh, …), the jobs that
+# fetch it fail saying to run this:
 #
 #     gh workflow run prebuild.yml -R AFK-surf/monoid --ref <branch>
 #
@@ -28,23 +28,25 @@ jobs:
     outputs:
       builds: ${{ steps.what.outputs.builds }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/node
       # One job a Windows part (each its own build, minutes): x64's on windows-2025, ARM64's on windows-11-arm (its
       # MSVC, Rust and LLVM for arm64, natively), but ghostty-vt's, which zig cross-builds from x64 Windows (its zig is
-      # for x64 Windows or an Apple Silicon Mac: scripts/native.ts); Android's in one, the shell first (the engine links it);
-      # one job a Linux part too (the engine leaves the shell's symbols to the loader: not linked to it), on its own
-      # architecture's Ubuntu (built there: Hermes and its hermesc for that machine).
+      # for x64 Windows or an Apple Silicon Mac: scripts/native.ts); Android's in one; one job a Linux part too, on its
+      # own architecture's Ubuntu (built there, for that machine). The rest one job each: the stations' and the web's
+      # crossed from x64 Ubuntu (`cross`), Apple's on a Mac.
       - id: what
         run: |
           missing=$(node scripts/native.ts missing --prebuilt)
           echo "${missing:-nothing missing}"
           builds=$(printf '%s\n' $missing | jq -R . | jq -sc '
-            (map(select(endswith(":win32-x64") or (endswith(":win32-arm64") and startswith("ghostty-vt:")))) | map({name: ., os: "windows-2025", parts: .}))
+            map(select(test("^(shell|shell-tests-win|ghostty-vt):") | not)) as $rest
+            | ($rest | map(test(":(darwin|ios)-") as $apple | {name: ., os: (if $apple then "macos-26" else "ubuntu-24.04" end), parts: ., cross: ($apple | not)}))
+            + (. - $rest | (map(select(endswith(":win32-x64") or (endswith(":win32-arm64") and startswith("ghostty-vt:")))) | map({name: ., os: "windows-2025", parts: .}))
             + (map(select(endswith(":win32-arm64") and (startswith("ghostty-vt:") | not))) | map({name: ., os: "windows-11-arm", parts: .}))
             + (map(select(endswith(":android-arm64"))) | if length > 0 then [{name: "android-arm64", os: "ubuntu-24.04", parts: join(" ")}] else [] end)
             + (map(select(endswith(":linux-x64"))) | map({name: ., os: "ubuntu-24.04", parts: .}))
-            + (map(select(endswith(":linux-arm64"))) | map({name: ., os: "ubuntu-24.04-arm", parts: .}))')
+            + (map(select(endswith(":linux-arm64"))) | map({name: ., os: "ubuntu-24.04-arm", parts: .})))')
           echo "builds=$builds" >> "$GITHUB_OUTPUT"
 
   build:
@@ -66,8 +68,38 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-target
     steps:
       # the keys are git's blobs: the checkout as git has it
+      - name: Disable Defender real-time scan on GitHub-hosted Windows
+        if: runner.os == 'Windows' && runner.arch != 'ARM64' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            $t = Get-Date
+            $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", "$env:USERPROFILE\.cargo", $env:LOCALAPPDATA) | Where-Object { $_ }
+            if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
+            $ps = [powershell]::Create()
+            $null = $ps.AddScript({
+              param($p)
+              $rt = "exclusions-only"
+              try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop } catch { $rt = "unavailable" }
+              if ($rt -ne "unavailable") {
+                try {
+                  Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+                  if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+                } catch {}
+              }
+              $rt
+            }).AddArgument($paths)
+            $ar = $ps.BeginInvoke()
+            if ($ar.AsyncWaitHandle.WaitOne(12000)) {
+              $rt = ($ps.EndInvoke($ar) | Select-Object -Last 1)
+              "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+            } else {
+              $ps.BeginStop($null, $null) | Out-Null
+              "Defender real-time scan timed out after 12000 ms; continuing"
+            }
+          }
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/node
       - if: runner.os == 'Windows'
         uses: ./.github/actions/msvc
@@ -81,7 +113,7 @@ jobs:
       # The NDK from the Actions cache the setup action keeps it in (a gigabyte from Google's servers otherwise)
       - if: matrix.name == 'android-arm64'
         id: ndk
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: /usr/local/lib/android/sdk/ndk/28.2.13676358
           key: android-ndk-28.2.13676358-${{ runner.os }}-${{ runner.arch }}
@@ -90,10 +122,41 @@ jobs:
           sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
           if [ "${{ steps.ndk.outputs.cache-hit }}" != true ]; then "$sdkmanager" 'ndk;28.2.13676358' > /dev/null; fi
           ls "$ANDROID_HOME/cmake" 2>/dev/null | grep -q . || "$sdkmanager" 'cmake;3.31.6' > /dev/null
-      # Linux's engine: Hermes built with clang, CMake and Ninja, ICU's shared libraries beside it (scripts/native.ts
-      # HERMES_LINUX_CMAKE)
-      - if: contains(matrix.name, ':linux-')
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends clang cmake ninja-build libicu-dev
+      # (Linux's shell: clang, CMake and Ninja for the C its crates build)
+      - if: contains(matrix.name, ':linux-') && !matrix.cross
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends clang cmake ninja-build
+      - if: matrix.cross
+        uses: ./.github/actions/setup-native-linux
+        with: { parts: "${{ matrix.parts }}" }
+      - if: runner.os == 'macOS'
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # Read-only Cargo dependency cache warmed on main by native-cargo-cache.yml (branches never save).
+      - name: Shell Apple Cargo cache key
+        id: apple-cache-key
+        if: startsWith(matrix.name, 'shell-apple')
+        run: node scripts/native.ts apple-cache-key "${{ matrix.parts }}" >> "$GITHUB_OUTPUT"
+      - name: Restore shared Cargo registry cache
+        if: startsWith(matrix.name, 'shell-apple')
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+          key: ${{ steps.apple-cache-key.outputs.reg_key }}
+          restore-keys: prebuild-cargo-reg-v1-
+          enableCrossOsArchive: true
+      - name: Restore Apple shell Cargo target cache
+        id: apple-cargo-target
+        if: startsWith(matrix.name, 'shell-apple')
+        uses: actions/cache/restore@v6
+        with:
+          path: .ci-target/native/${{ steps.apple-cache-key.outputs.slot }}
+          key: ${{ steps.apple-cache-key.outputs.key }}
+          restore-keys: ${{ steps.apple-cache-key.outputs.prefix }}-
+      - name: Restore cached source mtimes
+        if: startsWith(matrix.name, 'shell-apple') && steps.apple-cargo-target.outputs.cache-matched-key != ''
+        run: python3 .github/cargo_mtime.py crate-restore ".ci-target/native/${{ steps.apple-cache-key.outputs.slot }}"
       - name: Build ${{ matrix.parts }}, put it in the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -113,8 +176,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ids=
-          for wf in pipeline.yml preview.yml; do
-            id=$(gh run list -R "$GITHUB_REPOSITORY" -w "$wf" --commit "$GITHUB_SHA" --event push -L 1 --json databaseId --jq '.[0].databaseId // empty')
+          for wf in pipeline.yml preview.yml pion-station-main.yml pion-ui.yml; do
+            id=$(gh run list -R "$GITHUB_REPOSITORY" -w "$wf" --commit "$GITHUB_SHA" -L 10 --json databaseId,event --jq '[.[] | select(.event == "pull_request" or .event == "push")][0].databaseId // empty')
             if [ -n "$id" ]; then ids="$ids $id"; else echo "$wf: no run of $GITHUB_SHA"; fi
           done
           # (up to 8 minutes for the last to end)

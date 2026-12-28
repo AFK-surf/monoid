@@ -1,0 +1,21 @@
+// The signing key a pairing says for this device, in its hello and in the box certificates beside it.
+
+import "protocol"
+
+/// The key a new pairing asks with: the next key once a lock names it (the approval may land after it took the present
+/// one's place), else the present one, made where none is kept.
+fn ClientCore::pair_signer_made_k(self : ClientCore, k : (Result[String, protocol::CoreError]) -> Unit) -> Unit {
+  match self.device_next_sign_key {
+    Some(next) if self.device_kind == "app" && self.any_lock_uses_key(next) => k(Ok(next))
+    _ => self.lock_signer_made_k(k)
+  }
+}
+
+/// Whether `y`'s key is still one this device has, the retired one too (the lock it lands in is put on the present one
+/// after, `cc_lock_self_heal_retired.pion`): another is never confirmed.
+fn ClientCore::pair_key_stands(self : ClientCore, y : PairTry) -> Bool {
+  match y.sign_key {
+    Some(_) => y.sign_key == self.device_sign_key || y.sign_key == self.device_next_sign_key || y.sign_key == self.device_prev_sign_key
+    None => true
+  }
+}

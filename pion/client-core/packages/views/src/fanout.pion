@@ -66,7 +66,7 @@ pub fn owed_scope_reads_of(topic : String) -> Array[String] {
 /// Whether a station's link is taken for down (`link.ts` `down`): found offline, being opened again after it was, or
 /// not up while it said it was updating itself.
 pub fn link_down(state : String, last : Option[String], cause : Option[String]) -> Bool {
-  if state != "online" && cause == Some("updating") {
+  if state != "online" && (cause == Some("updating") || cause == Some("update_late")) {
     return true
   }
   state == "offline" || (state == "connecting" && last == Some("offline"))

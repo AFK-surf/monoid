@@ -1,3 +1,4 @@
+import "comma_ui"
 import "collections"
 import "dmath"
 import "glass"
@@ -154,6 +155,10 @@ fn hue_slider_node(parent : view::View, now : () -> Int, label : () -> String, s
   let wide = fn() {
     let side = dot_side(theme())
     n * side + (n - 1.0) * 8.0
+  }
+  if comma_look_set.untracked() {
+    comma_ui::slider_control_node(parent, fn() { now().to_double() }, fn(h) { step_to(dmath::round_half_up(h).to_int()) }, label, least=0.0, most=custom_hue_most, step=custom_hue_step, height=hue_slider_h, fill_color=fn() { 0L }, handle_bg=fn() { let a = custom_tone(now()); if theme().dark { a.dark } else { a.light } }, handle_border=fn() { comma_ui::colors().fg_white }, track_image=fn() { Some((hue_strip(theme().dark, wide(), comma_ui::thumb_size / 2.0), "", hue_strip_most)) }, loc=loc).width(.By(fn() { Some(wide()) })) |> ignore
+    return
   }
   let dd = glass::DampedDrag::new(signals::untracked(fn() { now().to_double() }), lo=0.0, hi=custom_hue_most, held_scale=glass::slider_thumb_held_scale)
   let drag = fn(d : view::Drag) {

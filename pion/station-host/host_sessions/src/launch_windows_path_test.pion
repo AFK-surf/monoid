@@ -1,0 +1,73 @@
+import "host_upkeep"
+import "station_drivers"
+import "station_sys"
+
+test "launch: Windows finds agy installed after startup and passes the same PATH to the child" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-launch-path-" + station_sys::random_hex(4).unwrap_or("0000")
+  let inherited = root + "/system/"
+  let bin = root + "/new tools \u{5de5}\u{5177}/"
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(inherited) && station_sys::mkdir_p(bin), "create test directories")
+  debug_assert(station_sys::write_file_atomic(bin + "agy.exe", "agy".to_bytes()), "install agy")
+  let mut reads = 0
+  let saved = fn() -> Option[Array[String]] {
+    reads = reads + 1
+    Some([inherited, bin, bin])
+  }
+  let launch = fn(env : Array[(String, String)]) -> Result[station_drivers::DriverLaunchSpec, String] {
+    let spec = make_test_launch_spec(station_drivers::RuntimeKind::Agy, "agy", env)
+    apply_own_node_path_to_launch(spec, "agy", inherited, data, "win32", "x64", host_upkeep::words_for("en"), saved~)
+  }
+  for env in [[("Path", inherited)], []] {
+    match launch(env) {
+      Ok(child) => {
+        debug_assert(child.program == "agy" && child.env.length() == 1, "one PATH for the original command")
+        debug_assert(spec_env_path(child.env, "", "win32") == inherited + ";" + bin, "child sees the saved directory once")
+      }
+      Err(e) => panic(e)
+    }
+  }
+  debug_assert(runtime_program_here_with_env(w, data, "agy", None, "win32", inherited, true, saved~), "account offers agy")
+  debug_assert(!runtime_program_here_with_env(w, data, "agy", None, "win32", inherited, false, saved~), "account respects a configured PATH")
+  let profile = station_drivers::Profile::default("test", Some(station_drivers::RuntimeKind::Agy), root)
+  let base = station_drivers::OpenOptions::new("test", profile, root, "", "", root, fn(_ : String) -> Bool { false }, fresh_id)
+  let opts = station_drivers::OpenOptions::{ ..base, os_name: "win32", data_dir: data }
+  let spec = make_test_launch_spec(station_drivers::RuntimeKind::Agy, "agy", [("Path", inherited)])
+  let check = catalog_launch_env(spec, opts, saved~)
+  debug_assert(check.length() == 1 && check[0].1 == inherited + ";" + bin, "model check uses the same PATH once")
+  let before = reads
+  let fixed = station_drivers::OpenOptions::{ ..opts, agent_env: [("PATH", inherited)] }
+  debug_assert(catalog_launch_env(spec, fixed, saved~)[0].1 == inherited, "even a matching agent PATH is an override")
+  let use_saved = inherits_windows_path("win32", [], [("Path", inherited)])
+  debug_assert(apply_own_node_path_to_launch(spec, "agy", inherited, data, "win32", "x64", host_upkeep::words_for("en"), inherited=use_saved, saved~).is_err(), "a matching profile PATH is an override")
+  debug_assert(launch([("PATH", "")]).is_err(), "an explicit empty PATH stays empty")
+  debug_assert(launch([("Path", root + "/other/")]).is_err(), "a profile can restrict PATH")
+  debug_assert(station_sys::write_file_atomic(inherited + "agy.exe", "first".to_bytes()), "install on inherited PATH")
+  match launch([("Path", inherited)]) {
+    Ok(child) => debug_assert(spec_env_path(child.env, "", "win32") == inherited, "inherited CLI wins")
+    Err(e) => panic(e)
+  }
+  debug_assert(reads == before, "no saved PATH for an override or an installed command")
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "launch: Windows checks the CLI behind the TUI bridge before looking in desktop apps" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-bridge-path-" + station_sys::random_hex(4).unwrap_or("0000")
+  let bin = root + "/"
+  let bridge = bin + "host.exe"
+  debug_assert(station_sys::mkdir_p(root) && station_sys::write_file_atomic(bridge, "bridge".to_bytes()), "write bridge")
+  debug_assert(station_sys::write_file_atomic(bin + "claude.cmd", "cli".to_bytes()), "write CLI")
+  let saved = fn() -> Option[Array[String]] { Some([bin]) }
+  let base = make_test_launch_spec(station_drivers::RuntimeKind::Claude, bridge, [])
+  let tui = station_drivers::DriverLaunchSpec::{ ..base, pty_mode: true, args: ["claude-tui", bridge, "runner", "claude"].to_imm() }
+  let desktop = Some(fn(_cli : String) -> Option[String] { panic("saved PATH wins") })
+  match apply_own_node_path_to_launch(tui, "claude", "", root, "win32", "x64", host_upkeep::words_for("en"), desktop~, saved~) {
+    Ok(child) => debug_assert(child.program == bridge && claude_tui_command(child) == "claude" && child.env_var("PATH") == Some(bin), "bridge sees CLI")
+    Err(e) => panic(e)
+  }
+  debug_assert(launch_command_path("", "agy", "win32", true, saved~).is_none(), "missing on both paths")
+  debug_assert(launch_command_path("", "agy", "linux", true, saved~).is_none(), "Linux ignores Windows PATH")
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+}

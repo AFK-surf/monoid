@@ -13,9 +13,9 @@ import "utf16"
 
 ///|
 /// The fixture's chat with `e` (the core's Message `elsewhere`) after its last message.
-fn elsewhere_chat(e : codec::Json) -> ui::Tester {
+fn elsewhere_chat(e : codec::Json, platform? : Int) -> ui::Tester {
   let calls : Array[Made] = []
-  fake_core(calls, over=fn(name, tp) {
+  fake_core(calls, platform?=platform, over=fn(name, tp) {
     guard name == "chat" && tp.value is Some(codec::Json::Object(m)) else { return tp }
     let all = settings::items(tp.value, "messages").copy()
     let last = all.length() - 1
@@ -146,19 +146,30 @@ test "its time pressed says when it was, and pressed again how long ago" {
 }
 
 ///|
-test "a Comma Task named after 发送到 pressed opens its app link on macOS/iOS/Android/Windows" {
+test "a Comma Task named after 发送到 pressed opens its app link on macOS/iOS/Windows and its web link on Android" {
   let web = "https://app.comma.surf/#/tasks/wsp_1/grp1_2/cnv_3"
   let app = "comma://task?workspace=wsp_1&group=grp1_2&task=cnv_3"
   let said : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("e10")), ("text", codec::Json::String("安装包签名已经核对完了")), ("place", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Comma")), ("surface", codec::Json::String("comma")), ("url", codec::Json::String(web)), ("app", codec::Json::String(app))]))), ("failed", codec::Json::False), ("received", codec::Json::False), ("by", sffixture::by_agent("anthropic", "claude", "s-c1"))]))
-  let t = elsewhere_chat(said)
+  for p in [0, 1, 3] {
+    let t = elsewhere_chat(said, platform=p)
+    t.run_for(ui::move_most_ms)
+    match t.find("Comma") {
+      Some(_) => {
+        t.tap_text("Comma")
+        t.draw()
+        if !(t.opened().contains(app)) { panic("platform \{p}: expected app link, got \{repr_array(collections::arr_map(t.opened(), fn(x) { utf16::debug_quote(x) }))}") }
+      }
+      _ => panic("platform \{p}: no Comma place: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}")
+    }
+  }
+  let t = elsewhere_chat(said, platform=2)
   t.run_for(ui::move_most_ms)
   match t.find("Comma") {
     Some(_) => {
-
       t.tap_text("Comma")
       t.draw()
-      if !(t.opened().contains(app)) { panic("assertion failed at elsewhere_wbtest.mbt:129: \{repr_array(collections::arr_map(t.opened(), fn(x) { utf16::debug_quote(x) }))}") }
+      if !(t.opened() == [web]) { panic("android: expected web link, got \{repr_array(collections::arr_map(t.opened(), fn(x) { utf16::debug_quote(x) }))}") }
     }
-    _ => { { panic("abort: fail at elsewhere_wbtest.mbt:126: no Comma place: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") } }
+    _ => panic("android: no Comma place: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}")
   }
 }

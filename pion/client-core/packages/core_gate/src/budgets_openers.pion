@@ -1,0 +1,275 @@
+import "base_codec"
+import "protocol"
+
+/// a growing chat list is a prefix of the complete list and wider search still returns titles
+fn budget_growing_list(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(84,50,places=["maple","b","c","d","e"])?
+  let read_page = fn(id : base_codec::Json,subscribe : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.value(ba_int(id),subscribe)
+  }
+  let size = fn(rows : base_codec::Json) -> Result[Unit,String] {
+    ba_eq(ba_prop(d.wire(jobj([("id", ji(450)),("call", js("chats.window")),("params", jobj([("scope", js("ws")),("rows", rows)]))]))?,"ok"),base_codec::Json::Null,"resize chat window")?
+    Ok(())
+  }
+  let first = read_page(ji(451),ba_chats_topic())?
+  ba_eq(jarr([ji(ba_len(jarr(ba_items(first)))),ba_prop(first,"more")]),jarr([ji(50),ji(370)]),"[listItems(first).length, first.more]")?
+  size(ji(100))?
+  let page = read_page(ji(452),ba_chats_topic())?
+  ba_eq(jarr([ji(ba_len(jarr(ba_items(page)))),ba_prop(page,"more")]),jarr([ji(100),ji(320)]),"[listItems(page).length, page.more]")?
+  ba_eq(jarr(ba_items(first)),ba_range(jarr(ba_items(page)),0,stop=50),"listItems(first)")?
+  let menu = read_page(ji(453),jobj([("topic", js("chatSearch")),("scope", js("ws")),("query", js("Chat")),("limit", ji(500))]))?
+  ensure((ba_len(ba_prop(menu,"items")) > 100 && ba_truth(ba_every(ba_prop(menu,"items"),fn(r : base_codec::Json) -> Bool { (ba_prop(r,"title") is base_codec::Json::Str(_)) }))),"wider search titles")?
+  size(ji(420))?
+  let whole = read_page(ji(454),ba_chats_topic())?
+  ba_eq(jarr([ji(ba_len(jarr(ba_items(whole)))),ba_default(ba_prop(whole,"more"),ji(0))]),jarr([ji(420),ji(0)]),"[listItems(whole).length, whole.more ?? 0]")?
+  ba_eq(jarr(ba_items(page)),ba_range(jarr(ba_items(whole)),0,stop=100),"listItems(page)")?
+  ba_eq(ba_column(ba_arr(page,"days"),"daysAgo"),ba_column(ba_array(ba_range(ba_prop(whole,"days"),0,stop=ba_len(ba_prop(page,"days")))),"daysAgo"),"visible days")?
+  Ok(())
+}
+
+/// compact chat rows link back to the listed or archived opener across stations
+fn budget_compact_opener(g : Budgets,world : World) -> Result[Unit,String] {
+  let places = jarr([js("maple"),js("cedar")])
+  let d = g.list(0,10,places=ba_strings(places))?
+  let parent = patch(d.row(3),[("title", js("Renamed parent"))])
+  let archive = patch(d.row(4),[("title", js("Archived parent")),("archived", jobj([("at", ji64(BA_NOW)),("by", js("auto"))]))])
+  let here = patch(d.row(0),[("opener", jobj([("session", ba_prop(parent,"session")),("title", js("Earlier title"))]))])
+  let there = patch(d.row(0,place=ba_text(ba_at(places,1))),[("lastActiveAt", ji64(BA_NOW - 2000L)),("opener", jobj([("station", ba_at(places,0)),("session", ba_prop(parent,"session")),("title", js("Earlier title"))]))])
+  let orphan = patch(d.row(1),[("lastActiveAt", ji64(BA_NOW - 1000L)),("opener", jobj([("session", ba_prop(archive,"session")),("title", js("Earlier title"))]))])
+  let put = "INSERT INTO chat(station,archived,archived_mark,id,ord,thread,session,title,last_active,json) VALUES (?,?,?,?,?,?,?,?,?,?)"
+  for item_value in [jarr([js(BA_ST),here,ji(0)]),jarr([js(BA_ST),orphan,ji(0)]),jarr([js("ws/cedar"),there,ji(0)]),jarr([js(BA_ST),parent,ji(0)]),jarr([js(BA_ST),archive,ji(1)])] {
+    let tuple1 = item_value
+    let address = ba_at(tuple1,0)
+    let item = ba_at(tuple1,1)
+    let archived = ba_at(tuple1,2)
+    d.put(put,[address,archived,archived,ba_prop(item,"id"),ba_prop(item,"lastActiveAt"),ba_prop(item,"thread"),ba_prop(item,"session"),ba_prop(item,"title"),ba_prop(item,"lastActiveAt"),js(encoded(item))])?
+  }
+  let ok = d.sub(455,ba_chats_topic())?
+  let items = jarr(ba_items(ba_prop(ok,"value")))
+  ba_eq(ba_column(ba_array(items),"id"),jarr([ba_prop(here,"id"),ba_prop(orphan,"id"),ba_prop(there,"id"),ba_prop(parent,"id")]),"opener row order")?
+  let op = jobj([("station", js(BA_ST)),("session", ba_prop(parent,"session")),("title", js("Renamed parent")),("text", js("由「Renamed parent」创建"))]) // non-ui: wire fixture
+  ba_eq(ba_prop(ba_at(items,0),"opener"),op,"the compact list uses the current opener title")?
+  ba_eq(ba_prop(ba_at(items,2),"opener"),op,"items[2].opener")?
+  ba_eq(ba_prop(ba_at(items,1),"opener"),jobj([("station", js(BA_ST)),("session", ba_prop(archive,"session")),("title", js("Archived parent")),("text", js("由「Archived parent」创建")),("archived", jb(true)),("note", js("已归档"))]),"items[1].opener")? // non-ui: wire fixture
+  ba_eq(ba_prop(ba_at(items,3),"opener"),ba_absent(),"items[3].opener")?
+  Ok(())
+}
+
+/// openers follow led ancestors across stations and stop at cycles and eight parents
+fn budget_led_ancestors(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(0,50,places=["maple","cedar"])?
+  let cedar = js("ws/cedar")
+  let root = jobj([("id", js("root")),("session", js("root")),("title", js("Root")),("thread", ji(91)),("agents", jarr([]))])
+  let parent = jobj([("id", js("mid")),("session", js("mid")),("title", js("Parent")),("thread", ji(92)),("agents", jarr([]))])
+  let child = jobj([("id", js("child")),("session", js("child")),("title", js("Child")),("thread", ji(93)),("agents", jarr([]))])
+  let put = fn(st : base_codec::Json,row : base_codec::Json,archived : base_codec::Json) -> Result[Unit,String] {
+    d.put("INSERT OR REPLACE INTO chat(station,archived,archived_mark,id,session,thread,title,json,ord) VALUES (?,?,?,?,?,?,?,?,0)",[st,ji(if ba_truth(archived) { 1 } else { 0 }),ji(if ba_truth(archived) { 1 } else { 0 }),ba_prop(row,"id"),ba_prop(row,"session"),ba_prop(row,"thread"),ba_prop(row,"title"),js(encoded(row))])?
+    Ok(())
+  }
+  d.put("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,0,?)",[js(BA_ST),ba_prop(child,"thread"),js(encoded(jobj([("id", ba_prop(child,"thread")),("title", ba_prop(child,"title")),("sessions", jarr([jobj([("session", ba_prop(child,"session"))])]))])))])?
+  let open_page = fn(id : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.restart(account=true)?
+    return d.value(ba_int(id),jobj([("topic", js("chat")),("station", js(BA_ST)),("thread", ba_prop(child,"thread"))]))
+  }
+  let led = fn(session : base_codec::Json,other : base_codec::Json,title : base_codec::Json) -> base_codec::Json {
+    patch(patch(jobj([("session", session),("led", jb(true))]),fields(if ba_truth(other) { jobj([("station", other)]) } else { jobj([]) })),fields(if ba_truth(title) { jobj([("title", title)]) } else { jobj([]) }))
+  }
+  put(js(BA_ST),child,jb(false))?
+  ba_eq(ba_prop(open_page(ji(201))?,"opener"),ba_absent(),"(open(201)).opener")?
+  ba_eq(ba_default(ba_prop(open_page(ji(202))?,"openers"),jarr([])),jarr([]),"(open(202)).openers ?? []")?
+  put(js(BA_ST),root,jb(true))?
+  put(cedar,patch(parent,[("opener", led(js("root"),js("maple"),ba_absent()))]),jb(false))?
+  put(js(BA_ST),patch(child,[("opener", led(js("mid"),js("cedar"),ba_absent()))]),jb(false))?
+  let cross = open_page(ji(203))?
+  ba_eq(ba_project(ba_prop(cross,"openers"),["station","session","title","archived","led"]),jarr([jarr([js(BA_ST),js("root"),js("Root"),jb(true),jb(true)]),jarr([cedar,js("mid"),js("Parent"),ba_absent(),jb(true)])]),"cross-station ancestors")?
+  ba_eq(ba_prop(cross,"opener"),ba_at(ba_prop(cross,"openers"),1),"cross.opener")?
+  put(cedar,patch(parent,[("opener", led(js("child"),js("maple"),ba_absent()))]),jb(false))?
+  ba_eq(ba_column(ba_array(ba_prop(open_page(ji(204))?,"openers")),"session"),jarr([js("mid")]),"cycle ends at parent")?
+  put(js(BA_ST),patch(child,[("opener", led(js("n1"),ba_absent(),ba_absent()))]),jb(false))?
+  for index in 1..<(10+1) {
+    let n = ji(index)
+    put(js(BA_ST),jobj([("id", js("n" + ba_text(n))),("session", js("n" + ba_text(n))),("title", js("Parent " + ba_text(n))),("thread", ji64(200L + ba_long(n))),("agents", jarr([])),("opener", led(js("n" + ba_text(ji64(ba_long(n) + 1L))),ba_absent(),ba_absent()))]),jb(false))?
+  }
+  ba_eq(ba_column(ba_array(ba_prop(open_page(ji(205))?,"openers")),"session"),jarr([js("n8"),js("n7"),js("n6"),js("n5"),js("n4"),js("n3"),js("n2"),js("n1")]),"eight ancestors")?
+  put(js(BA_ST),patch(root,[("title", js("Current title"))]),jb(false))?
+  put(js(BA_ST),patch(child,[("opener", jobj([("session", js("root")),("title", js("At creation"))]))]),jb(false))?
+  let current = open_page(ji(206))?
+  ba_eq(ba_prop(current,"opener"),jobj([("station", js(BA_ST)),("session", js("root")),("title", js("Current title")),("text", js("由「Current title」创建"))]),"current.opener")? // non-ui: wire fixture
+  ba_eq(ba_prop(current,"openers"),jarr([]),"current.openers")?
+  put(js(BA_ST),patch(child,[("opener", jobj([("session", js("gone")),("title", js("At creation"))]))]),jb(false))?
+  let ordinary = open_page(ji(207))?
+  ba_eq(jarr([ba_prop(ba_prop(ordinary,"opener"),"station"),ba_prop(ba_prop(ordinary,"opener"),"session"),ba_prop(ba_prop(ordinary,"opener"),"title"),ba_prop(ba_prop(ordinary,"opener"),"led")]),jarr([js(BA_ST),js("gone"),js("At creation"),ba_absent()]),"ordinary opener fields")?
+  ba_eq(ba_default(ba_prop(ordinary,"openers"),jarr([])),jarr([]),"ordinary.openers ?? []")?
+  Ok(())
+}
+
+/// stations reuse fit verdicts and recover when an older writer leaves the projections behind
+fn budget_station_fit(g : Budgets,world : World) -> Result[Unit,String] {
+  let places = jarr([js("maple"),js("cedar"),js("tamarack")])
+  let d = g.list(0,50,places=ba_strings(places))?
+  d.put("UPDATE workspace SET json=json_set(json, '$.stations[2].online', json('true')) WHERE id=?",[js("ws")])?
+  let secret = js("whole-overview-" + repeat_str("x",9000))
+  let raw = fn(running : base_codec::Json,viewer : base_codec::Json) -> base_codec::Json {
+    jobj([("viewer", viewer),("online", jb(true)),("connects", jarr([])),("profiles", jarr([])),("processes", jarr([])),("counts", jobj([("sessions", ji(9)),("running", running),("warm", ji(0))])),("slackUsers", jarr([])),("slackTeams", jarr([])),("logins", jarr([])),("archiving", jobj([("days", ji(7)),("slackDays", ji(0)),("reviewed", jb(false)),("canEdit", jb(true))])),("payload", secret)])
+  }
+  let address = ba_map(places,fn(p : base_codec::Json) -> base_codec::Json { js("ws/" + ba_text(p)) })
+  for index in 0..<ba_len(address) {
+    let i = ji(index)
+    d.put("INSERT INTO station(address,kind,json) VALUES (?,'overview',?)",[ba_at(address,ba_int(i)),js(encoded(raw(ji64(ba_long(i) + 1L),if protocol::json_equal(i,ji(2)) { js("invalid viewer") } else { jobj([("via", js("mesh"))]) })))])?
+  }
+  let topic = jobj([("topic", js("stations")),("scope", js("ws"))])
+  d.log.clear()
+  let restart = fn() -> Result[Unit,String] {
+    d.restart(account=true)?
+    Ok(())
+  }
+  let list = fn(id : base_codec::Json) -> Result[base_codec::Json,String] {
+    let ok = d.sub(ba_int(id),topic)?
+    ba_eq(ji(ba_len(ba_prop(ok,"value"))),ji(3),"ok.value?.length")?
+    return Ok(ba_map(ba_prop(ok,"value"),fn(st : base_codec::Json) -> base_codec::Json { jobj([("station", ba_prop(st,"station")),("counts", ba_optional(ba_prop(st,"overview"),"counts")),("problems", ba_optional_map(ba_prop(st,"problems"),fn(p : base_codec::Json) -> base_codec::Json { ba_prop(p,"key") }))]) }))
+  }
+  let read_verdicts = fn() -> Result[base_codec::Json,String] {
+    Ok(jarr(d.gs.all("SELECT address, readable FROM station_fit WHERE shapes GLOB 'pion/*' ORDER BY address",[])?))
+  }
+  let first = list(ji(210))?
+  let expected = jarr([jarr([ba_at(address,1),ji(1)]),jarr([ba_at(address,0),ji(1)]),jarr([ba_at(address,2),ji(0)])])
+  ba_eq(read_verdicts()?,expected,"the first read keeps a verdict for each station")?
+  ba_eq(ba_optional(ba_find(first,fn(row : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(row,"station"),ba_at(address,2)) }),"problems"),jarr([js("incompatible")]),"incompatible station")?
+  ba_eq(ba_optional(ba_optional(ba_find(first,fn(row : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(row,"station"),ba_at(address,1)) }),"counts"),"running"),ji(2),"running count before restart")?
+  d.log.clear()
+  restart()?
+  ba_eq(list(ji(211))?,first,"list(211)")?
+  ba_eq(d.overview_reads(secret,false),jarr([]),"the list does not return a whole overview on a cold reopen with verdicts")?
+  d.put("DELETE FROM station_fit WHERE address=?",[ba_at(address,0)])?
+  d.put("INSERT INTO station_fit(address,shapes,readable) VALUES (?,'other/fixture',0)",[ba_at(address,0)])?
+  restart()?
+  ba_eq(list(ji(212))?,first,"list(212)")?
+  ba_eq(read_verdicts()?,expected,"readVerdicts()")?
+  ba_eq(ba_at(ba_at(jarr(d.gs.all("SELECT readable FROM station_fit WHERE shapes='other/fixture'",[])?),0),0),ji(0),"other verdict preserved")?
+  d.exec("DROP TRIGGER station_part_put; DROP TRIGGER station_part_set; DROP TRIGGER station_part_drop; DROP TABLE station_part;")?
+  d.exec("DROP TABLE station_fit")?
+  restart()?
+  ba_eq(list(ji(213))?,first,"list(213)")?
+  ba_eq(read_verdicts()?,expected,"readVerdicts()")?
+  ba_eq(ba_flat(jarr(d.gs.all("SELECT address FROM station_part ORDER BY address",[])?)),ba_map(expected,fn(r : base_codec::Json) -> base_codec::Json { ba_at(r,0) }),"sql.all(\"SELECT address FROM station_part ORDER BY address\").flat()")?
+  ba_eq(ba_at(ba_at(jarr(d.gs.all("PRAGMA user_version",[])?),0),0),ji(1),"sql.all(\"PRAGMA user_version\")[0][0]")?
+  d.put("UPDATE station SET json=? WHERE address=? AND kind='overview'",[js(encoded(raw(ji(6),jobj([("via", js("mesh"))])))),ba_at(address,1)])?
+  ba_eq(ba_some(read_verdicts()?,fn(r : base_codec::Json) -> Bool { protocol::json_equal(ba_at(r,0),ba_at(address,1)) }),jb(false),"an older writer invalidates the changed verdict")?
+  restart()?
+  ba_eq(ba_optional(ba_optional(ba_find(list(ji(214))?,fn(row : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(row,"station"),ba_at(address,1)) }),"counts"),"running"),ji(6),"running count after restart")?
+  ba_eq(read_verdicts()?,expected,"readVerdicts()")?
+  d.put("UPDATE station SET json=? WHERE address=? AND kind='overview'",[js(encoded(patch(raw(ji(3),jobj([("via", js("mesh"))])),[("processes", js("invalid"))]))),ba_at(address,2)])?
+  restart()?
+  let read_page = fn(id : base_codec::Json,subscribe : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.value(ba_int(id),subscribe)
+  }
+  let page = jobj([("topic", js("station")),("scope", js("ws")),("station", ba_at(address,2))])
+  let row = ba_find(read_page(ji(215),topic)?,fn(s : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(s,"station"),ba_at(address,2)) })
+  let detail = read_page(ji(216),page)?
+  ba_eq(ba_column(ba_arr(row,"problems"),"key"),jarr([js("incompatible")]),"incompatible overview")?
+  ba_eq(jarr([ba_prop(row,"summary"),ba_prop(row,"line"),ba_prop(row,"problems")]),jarr([ba_prop(detail,"summary"),ba_prop(detail,"summary"),ba_prop(detail,"problems")]),"[row.summary, row.line, row.problems]")?
+  ba_eq(ba_prop(row,"overview"),ba_absent(),"an unreadable overview is withheld from the station list")?
+  ba_eq(ba_prop(detail,"line"),ba_absent(),"detail.line")?
+  d.put("UPDATE station SET json=? WHERE address=? AND kind='overview'",[js(encoded(raw(ji(3),jobj([("via", js("mesh"))])))),ba_at(address,2)])?
+  restart()?
+  let fixed = ba_find(read_page(ji(217),topic)?,fn(s : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(s,"station"),ba_at(address,2)) })
+  ba_eq(ba_prop(fixed,"problems"),jarr([]),"fixed.problems")?
+  ba_eq(ba_prop(ba_prop(ba_prop(fixed,"overview"),"counts"),"running"),ji(3),"fixed.overview.counts.running")?
+  Ok(())
+}
+
+/// an archived chat keeps its openers from the thread or its archived chat record
+fn budget_archived_openers(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(0,50)?
+  let root = jobj([("id", js("root")),("session", js("root")),("title", js("Root")),("thread", ji(91)),("agents", jarr([]))])
+  let parent = jobj([("id", js("mid")),("session", js("mid")),("title", js("Parent")),("thread", ji(92)),("agents", jarr([])),("opener", jobj([("session", js("root")),("led", jb(true))]))])
+  let child = jobj([("id", js("child")),("session", js("child")),("title", js("Child")),("thread", ji(93)),("agents", jarr([])),("opener", jobj([("session", js("mid")),("led", jb(true))]))])
+  let put = fn(row : base_codec::Json,archived : base_codec::Json) -> Result[Unit,String] {
+    d.put("INSERT OR REPLACE INTO chat(station,archived,archived_mark,id,session,thread,title,json,ord) VALUES (?,?,?,?,?,?,?,?,0)",[js(BA_ST),ji(if ba_truth(archived) { 1 } else { 0 }),ji(if ba_truth(archived) { 1 } else { 0 }),ba_prop(row,"id"),ba_prop(row,"session"),ba_prop(row,"thread"),ba_prop(row,"title"),js(encoded(row))])?
+    Ok(())
+  }
+  put(root,jb(false))?
+  put(parent,jb(false))?
+  let summary = jobj([("id", ba_prop(child,"thread")),("title", ba_prop(child,"title")),("hiddenAt", ji64(BA_NOW)),("home", ba_prop(child,"session")),("sessions", jarr([jobj([("session", ba_prop(child,"session"))])]))])
+  d.put("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,0,?)",[js(BA_ST),ba_prop(child,"thread"),js(encoded(patch(summary,[("opener", ba_prop(child,"opener"))])))])?
+  let open_page = fn(id : base_codec::Json,target : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.value(ba_int(id),patch(jobj([("topic", js("chat")),("station", js(BA_ST))]),fields(target)))
+  }
+  let chain = fn(value : base_codec::Json) -> base_codec::Json {
+    ba_column(ba_arr(value,"openers"),"session")
+  }
+  let first = open_page(ji(220),jobj([("thread", ba_prop(child,"thread"))]))?
+  ba_eq(ba_prop(first,"archived"),jb(true),"first.archived")?
+  ba_eq(chain(first),jarr([js("root"),js("mid")]),"chain(first)")?
+  ba_eq(ba_prop(first,"opener"),ba_at(ba_prop(first,"openers"),1),"first.opener")?
+  ba_eq(jarr([ba_prop(first,"stateText"),ba_prop(first,"archivable"),ba_prop(first,"asks")]),jarr([ba_absent(),ba_absent(),jarr([])]),"[first.stateText, first.archivable, first.asks]")?
+  put(patch(child,[("opened", jarr([jobj([("session", js("kid")),("title", js("Subchat"))])]))]),jb(true))?
+  d.put("UPDATE thread SET json=? WHERE station=? AND id=?",[js(encoded(summary)),js(BA_ST),ba_prop(child,"thread")])?
+  let second = open_page(ji(221),jobj([("thread", ba_prop(child,"thread"))]))?
+  ba_eq(ba_prop(second,"archived"),jb(true),"second.archived")?
+  ba_eq(chain(second),jarr([js("root"),js("mid")]),"chain(second)")?
+  ba_eq(ba_column(ba_arr(second,"opened"),"session"),jarr([js("kid")]),"archived children")?
+  ba_eq(jarr([ba_prop(second,"stateText"),ba_prop(second,"archivable"),ba_prop(second,"asks")]),jarr([ba_absent(),ba_absent(),jarr([])]),"[second.stateText, second.archivable, second.asks]")?
+  let unchatted = jobj([("id", js("unchatted")),("session", js("unchatted")),("title", js("Only an agent")),("thread", base_codec::Json::Null),("agents", jarr([])),("opener", ba_prop(child,"opener"))])
+  put(unchatted,jb(true))?
+  let third = open_page(ji(222),jobj([("session", ba_prop(unchatted,"session"))]))?
+  ba_eq(ba_default(ba_prop(third,"thread"),base_codec::Json::Null),base_codec::Json::Null,"third.thread ?? null")?
+  ba_eq(ba_prop(third,"archived"),jb(true),"third.archived")?
+  ba_eq(chain(third),jarr([js("root"),js("mid")]),"chain(third)")?
+  Ok(())
+}
+
+/// archive hints only reproject the chat list when the hint itself changes
+fn budget_archive_hints(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(2,50)?
+  let done = patch(d.row(0),[("agents", jarr([jobj([("key", ba_prop(d.row(0),"session")),("runtime", js("claude")),("process", js("cold")),("pending", ji(0)),("lastTurn", jobj([("kind", js("message")),("declared", js("final")),("ending", js("all_done")),("outcome", js("completed")),("startedAt", ji(1)),("endedAt", ji(2))]))])]))])
+  let put = fn(chat : base_codec::Json) -> Result[Unit,String] {
+    d.put("UPDATE chat SET json=? WHERE station=? AND id=?",[js(encoded(chat)),js(BA_ST),ba_prop(chat,"id")])?
+    Ok(())
+  }
+  put(done)?
+  d.restart(account=true,at_now=true)?
+  d.log.clear()
+  let send = fn(msg : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.wire(msg)
+  }
+  let id = [300]
+  let fresh = fn() -> Result[base_codec::Json,String] {
+    Ok(ba_prop(send(jobj([("id", ba_next(id)),("subscribe", ba_chats_topic())]))?,"value"))
+  }
+  let first = fresh()?
+  ba_eq(ba_project(jarr(ba_items(first)),["id","settled"]),jarr([jarr([ba_prop(done,"id"),jb(true)]),jarr([ba_prop(d.row(1),"id"),ba_absent()])]),"a completed recent chat is offered by default")?
+  ba_eq(ji(ba_len(d.window_reads())),ji(1),"the observer counted the indexed list read")?
+  ensure(ba_text(ba_at(d.window_reads(),0)).contains("INDEXED BY chat_visible"),"reads[0]")?
+  d.log.clear()
+  ba_eq(ba_prop(send(jobj([("id", ba_next(id)),("call", js("prefs.set")),("params", jobj([("workspace", js("ws"))]))]))?,"ok"),base_codec::Json::Null,"workspace preference")?
+  let unrelated = d.advance_frames(0)?
+  ba_eq(ji(ba_len(unrelated)),ji(0),"a workspace preference does not change the existing list")?
+  ba_eq(d.window_reads(),jarr([]),"the unrelated pref did not read the listed rows")?
+  for item_value in [jarr([js("off"),ba_absent()]),jarr([js("reviewed"),jb(true)]),jarr([js("done"),jb(true)])] {
+    let tuple1 = item_value
+    let archive_hint = ba_at(tuple1,0)
+    let offered = ba_at(tuple1,1)
+    ba_eq(ba_prop(send(jobj([("id", ba_next(id)),("call", js("prefs.set")),("params", jobj([("archiveHint", archive_hint)]))]))?,"ok"),base_codec::Json::Null,"archive hint preference")?
+    if protocol::json_equal(archive_hint,js("off")) {
+      let changed = d.advance_frames(0)?
+      ensure(ba_truth(ba_some(changed,fn(frame : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(frame,"id"),ji(300)) })),"an open subscriber is told when its hint changes")?
+    }
+    let value = fresh()?
+    let list = jarr(ba_items(value))
+    ba_eq(ba_project(list,["id","settled","archivable"]),jarr([jarr([ba_prop(done,"id"),offered,ba_absent()]),jarr([ba_prop(d.row(1),"id"),ba_absent(),ba_absent()])]),"list archive flags")?
+    let chat = ba_prop(send(jobj([("id", ba_next(id)),("subscribe", jobj([("topic", js("chat")),("station", js(BA_ST)),("thread", ba_prop(done,"thread"))]))]))?,"value")
+    ba_eq(ba_prop(chat,"archivable"),jb(true),"the one-tap action is independent of the hint")?
+  }
+  put(patch(done,[("archiveReminderDismissed", jb(true)),("ownsSession", jb(true)),("opened", jarr([jobj([("session", js("child"))])]))]))?
+  d.restart(account=true,at_now=true)?
+  let kept = jarr(ba_items(fresh()?))
+  ba_eq(ba_project(kept,["id","settled","kept"]),jarr([jarr([ba_prop(done,"id"),ba_absent(),ba_absent()]),jarr([ba_prop(d.row(1),"id"),ba_absent(),ba_absent()])]),"kept chat flags")?
+  let whole_row = ba_prop(send(jobj([("id", ba_next(id)),("subscribe", jobj([("topic", js("chatRow")),("station", js(BA_ST)),("session", ba_prop(done,"session"))]))]))?,"value")
+  ba_eq(ba_prop(whole_row,"kept"),jb(true),"wholeRow.kept")?
+  ba_eq(ba_prop(whole_row,"deletable"),jb(true),"wholeRow.deletable")?
+  ba_eq(ba_prop(whole_row,"hasOpened"),jb(true),"wholeRow.hasOpened")?
+  ba_eq(ba_prop(ba_at(kept,0),"deletable"),ba_absent(),"kept[0].deletable")?
+  ba_eq(ba_prop(ba_at(kept,0),"hasOpened"),ba_absent(),"kept[0].hasOpened")?
+  Ok(())
+}

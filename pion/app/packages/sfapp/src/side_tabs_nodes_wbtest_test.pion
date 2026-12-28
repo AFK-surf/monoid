@@ -30,7 +30,7 @@ import "view"
 /// The fixture's chat in `mode` open in window `win`, its side panel the one in use (on the tape, what shows of it at the
 /// window's right tapped till it comes over: from the sidebar the page, then the panel).
 fn side_tab_at(mode : String, win : (String, Double, Double, Int, String)) -> ui::Tester {
-  let t = screen_in(mode, win, "zh", loc="src/sfapp/side_tabs_nodes_wbtest.mbt:21:11-21:37@stillfail")
+  let t = screen_in(mode, win, "zh", keeps_sources=true, loc="src/sfapp/side_tabs_nodes_wbtest.mbt:21:11-21:37@stillfail")
   if sf::layout(win.1) is sf::Layout::Medium {
     for _ in 0..<2 {
       if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel {
@@ -55,24 +55,137 @@ fn side_tab_faults(t : ui::Tester) -> Array[String] {
 }
 
 ///|
-test "中屏, 大屏: 任务 beside the chat, nodes: its services and jobs, the job picked's notices; 输出 its output; a service pressed opens its own tab" {
+test "中屏, 大屏: 任务 beside the chat, nodes: its services and jobs, the job picked's notices; 配置与日志 its command and output; a service pressed opens its own tab" {
   for win in side_tab_windows {
     let t = side_tab_at("chat-jobs-side", win)
     if !(side_tab_faults(t) == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:49: " + win.0) }
-    for w in ["服务", "web", "后台任务", "在盯着 · 第 3 步通过", "gh run watch 4821 --exit-status", "第 3 步通过：单元测试全部通过", "… waiting for deploy"] {
+    for w in ["网页服务", "web", "定时与监控", "在盯着  第 3 步通过", "第 3 步通过：单元测试全部通过", "… waiting for deploy"] {
       if !(t.find(w) is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:51: \{win.0}: \{w}") }
     }
-    t.tap_text("输出")
+    // (a watch's command in its second view, not over what it said)
+    if t.find("gh run watch 4821 --exit-status") is Some(_) { panic("\{win.0}: a watch's command over its runs") }
+    t.tap_text("配置与日志")
     t.run_for(ui::move_most_ms)
+    if !(t.find("gh run watch 4821 --exit-status") is Some(_)) { panic("\{win.0}: its command in its second view") }
     if !(t.find("第 3 步通过：单元测试全部通过") is Option::None) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:55: \{win.0}: its notices gone") }
     if !(side_tab_faults(t) == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:56: \{win.0}: its output") }
-    t.tap_text("通知")
+    t.tap_text("执行记录")
     t.run_for(ui::move_most_ms)
     if !(t.find("第 3 步通过：单元测试全部通过") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:59: \{win.0}: its notices again") }
+    // pressed: over the whole window alone, the panel's tabs as they were
     t.tap_text("web")
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::tab_full_lone() && (match sfbase::tab_full.get() { Some(f) => f.tab, None => "" }) == "service:j-web") { panic("assertion failed: \{win.0}: over the whole window alone") }
+    if side_now(side_tab_chat).0.contains("service:j-web") { panic("assertion failed: \{win.0}: never put in the panel") }
+    t.back()
+    t.run_for(ui::move_most_ms)
+    // with ⌘ held: its own tab
+    t.hold_mods(ui::mod_cmd)
+    t.tap_text("web")
+    t.hold_mods(0)
     t.run_for(ui::move_most_ms)
     if !(side_now(side_tab_chat).0.contains("service:j-web")) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:62: \{win.0}: \{{ let tup = side_now(side_tab_chat); repr_tuple([repr_array(collections::arr_map(tup.0, fn(x) { utf16::debug_quote(x) })), utf16::debug_quote(tup.1)]) }}") }
   }
+}
+
+///|
+/// What is drawn in the 任务 tab (right of `x0`): each run of words and where it stands.
+fn jobs_tab_words(t : ui::Tester, x0 : Double) -> Array[(String, Double, Double, Double, Double, Double)] {
+  collections::arr_filter(t.words(), fn(w) { w.1 >= x0 })
+}
+
+///|
+test "中屏, 大屏: 任务 beside the chat, a watch alone: its card the whole tab, what it is for and its runs, a stretch with nothing new folded, a run pressed to its post; its command copied in its second view" {
+  for win in side_tab_windows {
+    let t = side_tab_at("chat-jobs-reflect-side", win)
+    if !(side_tab_faults(t) == []) { panic("faults: " + win.0 + ": " + t.audit().join("; ")) }
+    // (its one job's card the whole tab: no list naming it again over it)
+    if t.find("后台任务") is Some(_) { panic("\{win.0}: a list over its one job") }
+    // (the tab's words: what is drawn right of the tab's own edge, the chat's left of it)
+    let x0 = collections::opt_unwrap(t.find("任务")).0 - 40.0
+    for w in jobs_tab_words(t, x0) {
+      if w.0.contains(" · ") || w.0 == "·" { panic("\{win.0}: a · between its words: \{w.0}") }
+    }
+    for w in ["执行记录", "配置与日志", "监控中", "1 天", "13 次运行", "今天", "12:05", "5 次检查无新进展", "00:05 – 10:05", "3\u{a0}分\u{a0}12\u{a0}秒"] {
+      if !(t.find(w) is Some(_)) { panic("\{win.0}: \{w} not shown") }
+    }
+    // (its choice of views under what it says of itself, its name whole beside its stop)
+    if !(collections::opt_unwrap(t.find("执行记录")).1 > collections::opt_unwrap(t.find("13 次运行")).1) { panic("\{win.0}: the choice over what it says of itself") }
+    if collections::arr_iter(jobs_tab_words(t, x0)).find_first(fn(w) { w.0.starts_with("first-princip") && w.0.contains("\u{2026}") }) is Some(_) { panic("\{win.0}: its name cut") }
+    // (what it is for over its runs, its prompt nowhere on its first view)
+    if !(t.find("每 2 小时对照 ledger") is Some(_)) { panic("\{win.0}: its summary") }
+    if t.find("sh /Users/alex") is Some(_) || t.find("定时反思 (2026-12-17-12)") is Some(_) { panic("\{win.0}: its command or its prompts on its first view") }
+    // (a stretch that brought nothing new, opened in place and folded back)
+    let fold = fn() { collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == "5 次检查无新进展" }) }
+    if !(fold().length() == 1 && fold()[0].expanded == Some(false)) { panic("\{win.0}: the stretch folded") }
+    let quiet = fn() { collections::arr_filter(jobs_tab_words(t, x0), fn(w) { w.0.starts_with("无新进展") }).length() }
+    if quiet() != 0 { panic("\{win.0}: its runs shown folded") }
+    t.click(.Button, label="5 次检查无新进展")
+    t.run_for(ui::move_most_ms)
+    if !(fold()[0].expanded == Some(true)) || quiet() == 0 { panic("\{win.0}: the stretch opened in place: \{quiet()}") }
+    // (its time left to the runs under it: 10:05 said once)
+    if collections::arr_filter(t.words(), fn(w) { w.0 == "10:05" }).length() != 1 { panic("\{win.0}: 10:05 said twice") }
+    t.click(.Button, label="5 次检查无新进展")
+    t.run_for(ui::move_most_ms)
+    if quiet() != 0 { panic("\{win.0}: folded back") }
+    // (a run pressed: its post in the chat)
+    let went = sfbase::go_tos_said.untracked()
+    t.click(.Button, has="更新 ledger.md 3 项")
+    if !(sfbase::go_tos_said.untracked() == went + 1) { panic("\{win.0}: the run pressed went to its post") }
+    t.run_for(ui::move_most_ms)
+    // (its last output at the card's foot, in the window)
+    let last = collections::opt_unwrap(t.find("最后输出"))
+    if !(last.1 < win.2) { panic("\{win.0}: its last output past the window's foot: \{last.1}") }
+    // (its second view: its command, copied, and its output)
+    t.tap_text("配置与日志")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("✓ unit tests (48s)") is Some(_)) { panic("\{win.0}: its output") }
+    t.click(.Button, label="复制")
+    t.run_for(ui::move_most_ms)
+    if !(t.clipboard().starts_with("sh /Users/alex/.stillfail/")) { panic("\{win.0}: its command not copied: \{t.clipboard()}") }
+    t.tap_text("执行记录")
+    t.run_for(ui::move_most_ms)
+  }
+}
+
+///|
+test "中屏, 大屏: 任务 beside the chat, a task alone: its output first, its command over it, no views to choose" {
+  for win in side_tab_windows {
+    let t = side_tab_at("chat-jobs-task-side", win)
+    if !(side_tab_faults(t) == []) { panic("faults: " + win.0 + ": " + t.audit().join("; ")) }
+    for w in ["编译安装包", "运行中", "12 分钟", "✓ unit tests (48s)"] {
+      if !(t.find(w) is Some(_)) { panic("\{win.0}: \{w} not shown") }
+    }
+    if !(t.find("sh pion/app/scripts/film.sh") is Some(_)) { panic("\{win.0}: its command") }
+    if t.find("执行记录") is Some(_) || t.find("通知") is Some(_) || t.find("进度") is Some(_) { panic("\{win.0}: views to choose with nothing said") }
+  }
+}
+
+///|
+test "大屏: 任务 beside the chat, a watch among a service and jobs: the list over the card the job picked, never pushed away by its notices" {
+  let win = side_tab_windows[0]
+  let t = side_tab_at("chat-jobs-many-side", win)
+  if !(side_tab_faults(t) == []) { panic("faults: " + t.audit().join("; ")) }
+  for w in ["网页服务", "web", "定时与监控", "后台任务", "盯 CI", "构建安装包", "今天", "12:05", "最后输出"] {
+    match t.find(w) {
+      Some(at) => if !(at.1 > 0.0 && at.1 < win.2) { panic("\{w} out of the window: \{at.1}") }
+      Option::None => panic("\{w} not shown")
+    }
+  }
+}
+
+///|
+test "大屏: a watch's second view chosen never opens a task's: each kind keeps its own" {
+  let t = side_tab_at("chat-jobs-many-side", side_tab_windows[0])
+  t.tap_text("配置与日志")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("构建安装包") is Some(_)) { panic("the build listed") }
+  t.tap_text("构建安装包")
+  t.run_for(ui::move_most_ms)
+  if t.find("签名完成，开始上传") is Some(_) { panic("a task opened on its progress for a watch's choice") }
+  t.tap_text("进度")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("签名完成，开始上传") is Some(_)) { panic("its progress chosen: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
 }
 
 ///|
@@ -80,17 +193,17 @@ test "中屏, 大屏: agent 往来 beside the chat, nodes: the chats written wit
   for win in side_tab_windows {
     let t = side_tab_at("chat-letters-side", win)
     if !(side_tab_faults(t) == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:70: " + win.0) }
-    if !(t.find("接手监督 mbui") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:71: " + win.0) }
+    if !(t.find("接手监督 Pion") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:71: " + win.0) }
     if !(t.find("3 条 · 5 分钟前") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:72: " + win.0) }
     t.tap_text("BFT 备份尺寸分析")
     t.run_for(ui::move_most_ms)
-    if !(t.find("接手监督 mbui") is Option::None) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:75: \{win.0}: the list gone") }
+    if !(t.find("接手监督 Pion") is Option::None) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:75: \{win.0}: the list gone") }
     if !(t.find("BFT 备份尺寸分析") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:76: \{win.0}: its title") }
     if !(t.find("补充一点：系统自带的 tar 能直接解 zstd") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:77: \{win.0}: its letters") }
     if !(side_tab_faults(t) == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:78: \{win.0}: opened") }
     t.click(.Button, label=sf::t("web-main.letters.back"))
     t.run_for(ui::move_most_ms)
-    if !(t.find("接手监督 mbui") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:81: \{win.0}: the list again") }
+    if !(t.find("接手监督 Pion") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:81: \{win.0}: the list again") }
   }
 }
 
@@ -340,7 +453,7 @@ fn side_kept_tester(mode? : String, a11y? : Bool, live_ready? : signals::Signal[
   new_run()
   let src = with_local_side_tabs(sffixture::fixture(mode), (["s-c1", "jobs"], "jobs"), live_ready?=live_ready)
   sfbase::open_chat(side_tab_chat)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp/side_tabs_nodes_wbtest.mbt:342:11-342:130@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp/side_tabs_nodes_wbtest.mbt:342:11-342:130@stillfail")
   if a11y {
     t.set_a11y(true)
   }
@@ -376,11 +489,11 @@ test "大屏: side_panel_node parks passive tabs (history/jobs/files/letters/thi
   if !(t.at_rest()) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:373: at rest after cold opens") }
   if !(tree.due_count() == t.subtree_timeline_count(tree.root())) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:374: 0 parked timers after cold opens") }
   // Hot-switch across all 5 passive tabs via side_front_pressed: body builds 0 nodes (at most tab_strip × toggle <= 6 nodes).
-  let checks : Array[(String, String, String)] = [("s-c1", "读了 src/ui/list.mbt 等 2 个文件，跑了测试", "后台任务"), ("files", "整个文件夹", "读了 src/ui/list.mbt 等 2 个文件，跑了测试"), ("letters", "接手监督 mbui", "整个文件夹"), ("things", "build.log", "接手监督 mbui"), ("jobs", "后台任务", "build.log")]
+  let checks : Array[(String, String, String)] = [("s-c1", "读了 src/ui/list.mbt 等 2 个文件，跑了测试", "后台任务"), ("files", "整个文件夹", "读了 src/ui/list.mbt 等 2 个文件，跑了测试"), ("letters", "接手监督 Pion", "整个文件夹"), ("things", "build.log", "接手监督 Pion"), ("jobs", "后台任务", "build.log")]
   for entry in checks {
     let (tab, visible_word, parked_word) = entry
     let (made, let_go) = side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, tab) })
-    halt::println(("side_panel_kept hot \{tab}: made=\{made} let_go=\{let_go}").to_string())
+    ui::log(("side_panel_kept hot \{tab}: made=\{made} let_go=\{let_go}").to_string())
     // Only tab_strip_node's active × button mounts/unmounts (<= 6 nodes); the tab body itself builds 0 nodes.
     if !(made <= 6 && let_go <= 6) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:388: hot return to passive tab \{tab} must not rebuild body (made=\{made}, let_go=\{let_go})") }
     if !(t.find(visible_word) is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:389: active tab \{tab} shows \{visible_word}") }
@@ -671,7 +784,7 @@ test "大屏: side-tab image load failure shows Retry button and recovers cleanl
     }
   } }
   sfbase::open_chat(side_tab_chat)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp/side_tabs_nodes_wbtest_test.pion@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp/side_tabs_nodes_wbtest_test.pion@stillfail")
   nav_rested(t)
   t.run_for(ui::move_most_ms)
   let a = sfbase::Attachment::{

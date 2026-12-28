@@ -14,16 +14,100 @@ import "shell"
 
 pub let LEAF_LIMIT : Int = 1048576
 pub let ATTACH_TIMEOUT_MS : Int = 2500
-pub let FOLLOW_INIT_TIMEOUT_MS : Int = 2500
+/// The first `GET /events` runs on an already open, authenticated link and is answered from memory, so it is bounded
+/// well below `ATTACH_TIMEOUT_MS`: a dial can wait out one or two stalled successors and still get the next one's config and POST.
+pub let FOLLOW_INIT_TIMEOUT_MS : Int = 800
+/// How long one ingress's attach POST is waited for before it is taken for stalled: aborted at once where another link
+/// waits to take over, so a dial's budget holds a handover and the successor's first config and POST. Well above an
+/// in-memory POST's round trip, and half of `ATTACH_TIMEOUT_MS`, so a POST cut short by the time a dial spent on the
+/// lock and the endpoint's configure still reaches it.
+pub let POST_FAILOVER_TIMEOUT_MS : Int = 1250
 pub let MAX_FOLLOW_INIT_FAILURES : Int = 2
 /// How long a failed policy stream waits before it is opened again on the same link (`Schedule.spaced("2 seconds")`).
 pub let LEAF_RETRY_MS : Int = 2000
 
-fn leaf_error(message : String) -> effect::EffectError {
-  mesh::MeshError::new("mesh", message, "").to_effect_error()
+pub let FOLLOW_INIT_MAX_MS : Int = 4000
+pub let POST_FAILOVER_MAX_MS : Int = 6000
+pub let ATTACH_TIMEOUT_MAX_MS : Int = 12000
+
+fn leaf_clamp(v : Int, lo : Int, hi : Int) -> Int {
+  if v < lo { lo } else if v > hi { hi } else { v }
 }
 
-/// A link owning a workspace's ingress (`State`).
+// Bound the input before multiplication so a large hint cannot overflow.
+fn leaf_scaled_ms(rtt_ms : Int, factor : Int, floor_ms : Int, cap_ms : Int) -> Int {
+  if rtt_ms <= 200 {
+    return floor_ms
+  }
+  if rtt_ms >= cap_ms / factor {
+    return cap_ms
+  }
+  leaf_clamp(rtt_ms * factor, floor_ms, cap_ms)
+}
+
+fn leaf_follow_init_ms(rtt_ms : Int) -> Int {
+  leaf_scaled_ms(rtt_ms, 4, FOLLOW_INIT_TIMEOUT_MS, FOLLOW_INIT_MAX_MS)
+}
+
+fn leaf_post_failover_ms(rtt_ms : Int) -> Int {
+  leaf_scaled_ms(rtt_ms, 6, POST_FAILOVER_TIMEOUT_MS, POST_FAILOVER_MAX_MS)
+}
+
+fn leaf_attach_timeout_ms(rtt_ms : Int) -> Int {
+  leaf_scaled_ms(rtt_ms, 12, ATTACH_TIMEOUT_MS, ATTACH_TIMEOUT_MAX_MS)
+}
+
+fn leaf_link_rtt_ms(link : mesh::Link) -> Int {
+  // Only answered pings measure a round trip. A missed ping can inflate the smoothed estimate.
+  let ping = link.pings().answered_ms.unwrap_or(0)
+  let path = match link.net().rtt_ms {
+    Some(ms) if ms > 0.0 && !ms.is_nan() && !ms.is_inf() => if ms > 60000.0 { 60000 } else { ms.to_int() }
+    _ => 0
+  }
+  if ping > path { ping } else { path }
+}
+
+pub fn LeafLinks::note_rtt_hint(self : LeafLinks, rtt_ms : Int) -> Unit {
+  self.rtt_hint_ms = if rtt_ms > 0 { rtt_ms } else { 0 }
+}
+
+// Keep the last measurement across a handover, but only on the same network.
+fn LeafLinks::slot_rtt_or_hint(self : LeafLinks, slot : LeafSlot) -> Int {
+  if slot.last_link_rtt_gen == self.net_gen && slot.last_link_rtt_ms > self.rtt_hint_ms {
+    slot.last_link_rtt_ms
+  } else {
+    self.rtt_hint_ms
+  }
+}
+
+fn LeafLinks::effective_state_rtt_ms(self : LeafLinks, slot : LeafSlot, state : LeafState) -> Int {
+  if state.aborted || leaf_ended(state) || state.net_gen < self.net_gen {
+    return self.rtt_hint_ms
+  }
+  let rtt = leaf_link_rtt_ms(state.link)
+  if rtt > 0 {
+    slot.last_link_rtt_ms = rtt
+    slot.last_link_rtt_gen = self.net_gen
+  }
+  self.slot_rtt_or_hint(slot)
+}
+
+fn LeafLinks::effective_slot_rtt_ms(self : LeafLinks, slot : LeafSlot) -> Int {
+  match slot.owner {
+    Some(st) if st.net_gen < self.net_gen => self.rtt_hint_ms
+    Some(st) if !st.aborted && !leaf_ended(st) => self.effective_state_rtt_ms(slot, st)
+    _ => self.slot_rtt_or_hint(slot)
+  }
+}
+
+/// A leaf failure: its words for people, and the bounded cause a `mesh.connect` span says of it (`client_allowed_mesh_cause`).
+fn leaf_error(message : String, cause : String = "") -> effect::EffectError {
+  mesh::MeshError::new("mesh", message, cause).to_effect_error()
+}
+
+/// A link owning a workspace's ingress (`State`). `net_gen`: the network generation (`note_network_change`) it is known
+/// alive in: its link's as it took over, the current one once it answers a config or a POST after a wake; an owner
+/// behind it is suspected dead.
 struct LeafState {
   link : mesh::Link
   endpoint : base_codec::Json
@@ -34,6 +118,7 @@ struct LeafState {
   mut stalled : Bool
   started_at : Int64
   gen : Int
+  mut net_gen : Int
 }
 
 /// What a POST of a target came to: its scope attached, or to be asked again (`"retry"`).
@@ -75,6 +160,8 @@ struct LeafSlot {
   lock : effect::Semaphore
   mut lock_holder : String
   mut owner : Option[LeafState]
+  mut last_link_rtt_ms : Int
+  mut last_link_rtt_gen : Int
   mut owner_gen : Int
   mut config_epoch : Int
   mut epoch_abort : effect::Deferred[Unit]
@@ -90,6 +177,10 @@ struct LeafSlot {
   attachments : Map[String, base_codec::Json]
   pending_detach : Map[String, PendingDetach]
   mut handover_policy : Option[HandoverPolicy]
+  // links of a network generation below this are proven dead after a wake (an owner of theirs failed since): they leave
+  mut dead_gen : Int
+  // each waiting turn's link generation, by the turn
+  waiter_gens : Map[Int, Int]
 }
 
 /// The leaf links of the session's mesh, by endpoint and workspace.
@@ -99,10 +190,35 @@ pub struct LeafLinks {
   /// The build every request says (`BUILD_HEADER`, `ownBuild()` else `0.1.0`).
   mut build : String
   mut uids : Int
+  mut rtt_hint_ms : Int
+  /// The network generation: moved on by a wake that takes the connections for gone (another network, a retry, a long
+  /// sleep). Links from before it may be half-open and silent, so they are suspected until they answer.
+  mut net_gen : Int
+  mut wake_gen : Int
 }
 
 pub fn LeafLinks::new(sh : shell::Shell) -> LeafLinks {
-  LeafLinks::{ sh, slots: Map::new(), build: "", uids: 0 }
+  LeafLinks::{ sh, slots: Map::new(), build: "", uids: 0, net_gen: 0, wake_gen: 0, rtt_hint_ms: 0 }
+}
+
+/// A wake that reconnects every relay (`noteNetworkChange`, `StationMesh::wake`): links from before it are suspected dead.
+pub fn LeafLinks::note_network_change(self : LeafLinks) -> Unit {
+  self.net_gen += 1
+}
+
+/// An expired timer spanning a wake or serviced a whole attach budget late says
+/// nothing about the peer. The clock may advance before the host sends its wake.
+fn LeafLinks::stale_wait(self : LeafLinks, generation : Int, deadline : Int64) -> Bool {
+  self.wake_gen != generation || self.sh.rt.now() - deadline >= ATTACH_TIMEOUT_MS.to_int64()
+}
+
+fn leaf_wake_error() -> effect::EffectError {
+  leaf_error("leaf wait interrupted by wake", cause="leaf_wake")
+}
+
+/// The network generation (tests).
+pub fn LeafLinks::net_gen(self : LeafLinks) -> Int {
+  self.net_gen
 }
 
 pub fn LeafLinks::set_build(self : LeafLinks, build : String) -> Unit {
@@ -163,6 +279,8 @@ fn LeafLinks::slot_of(self : LeafLinks, endpoint : base_codec::Json, workspace :
         lock: effect::Semaphore::new(1),
         lock_holder: "",
         owner: None,
+        last_link_rtt_ms: 0,
+        last_link_rtt_gen: 0,
         owner_gen: 0,
         config_epoch: 0,
         epoch_abort: effect::Deferred::new(),
@@ -177,6 +295,8 @@ fn LeafLinks::slot_of(self : LeafLinks, endpoint : base_codec::Json, workspace :
         attachments: Map::new(),
         pending_detach: Map::new(),
         handover_policy: None,
+        dead_gen: 0,
+        waiter_gens: Map::new(),
       }
       by_ws.set(workspace, s)
       Some(s)
@@ -415,6 +535,17 @@ fn abort_state(state : LeafState) -> Unit {
   let _ = state.abort.succeed(())
 }
 
+/// Whether a turn of a link come after `gen` waits (`hasNewerWaiter`).
+fn has_newer_waiter(slot : LeafSlot, gen : Int) -> Bool {
+  for turn in slot.waiter_gens.keys() {
+    match slot.waiter_gens.get(turn) {
+      Some(g) => if g > gen { return true }
+      None => ()
+    }
+  }
+  false
+}
+
 fn notify_slot(slot : LeafSlot) -> Unit {
   let prev = slot.owner_changed
   slot.owner_changed = effect::Deferred::new()
@@ -591,13 +722,13 @@ fn leaf_json_k(reply : mesh::Reply, k : (effect::Exit[base_codec::Json]) -> Unit
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
         effect::Exit::Failed(e) =>
         if mesh::code_of(e) == "too_long" {
-          k(effect::Exit::Failed(leaf_error("leaf response exceeds bound")))
+          k(effect::Exit::Failed(leaf_error("leaf response exceeds bound", cause="leaf_response_too_large")))
         } else {
           k(effect::Exit::Failed(leaf_error(effect_error_text(e))))
         }
         effect::Exit::Succeeded(bytes) => {
           if reply.status != 200 {
-            k(effect::Exit::Failed(leaf_error("leaf admission refused (" + reply.status.to_string() + ")")))
+            k(effect::Exit::Failed(leaf_error("leaf admission refused (" + reply.status.to_string() + ")", cause="leaf_refused")))
             return
           }
           match base_codec::json_parse(bytes_to_str(bytes)) {

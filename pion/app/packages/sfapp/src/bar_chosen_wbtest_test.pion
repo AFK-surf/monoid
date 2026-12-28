@@ -1,0 +1,93 @@
+import "collections"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+// A place's icon on the bottom bar acts as a finger chooses it, once; the one shown is still, however often it is
+// pressed.
+
+///|
+/// What is drawn of outlines in the 32 square over the bar's name at (`x`, `y`): that place's icon.
+fn bar_chosen_seen(t : ui::Tester, x : Double, y : Double) -> String {
+  let out : Array[String] = []
+  for s in t.drawn_shapes() {
+    let mx = s.0 + s.2 / 2.0
+    let my = s.1 + s.3 / 2.0
+    if (mx - x).abs() < 16.0 && my < y - 6.0 && my > y - 38.0 { out.push("\{s.0} \{s.1} \{s.2} \{s.3}") }
+  }
+  out.join("; ")
+}
+
+///|
+/// The looks that icon takes over the next second.
+fn bar_chosen_looks(t : ui::Tester, x : Double, y : Double) -> Array[String] {
+  let out : Array[String] = []
+  for _ in 0..<20 {
+    t.run_for(50.0)
+    let now = bar_chosen_seen(t, x, y)
+    if !out.contains(now) { out.push(now) }
+  }
+  out
+}
+
+///|
+test "bottom bar: the icon of the place a finger chooses acts once, and pressed again it is still" {
+  new_run()
+  let src = sffixture::fixture("home-foot-unified")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/bar_chosen_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let (x, y) = collections::opt_unwrap(t.find("Profile"))
+  let rest = bar_chosen_seen(t, x, y)
+  if rest == "" { panic("no icon over the name") }
+  if bar.chosen.get() != "" || bar_chosen_looks(t, x, y) != [rest] { panic("it acts before it is pressed") }
+  t.press_at(x, y)
+  t.release(x, y)
+  let acted = bar_chosen_looks(t, x, y)
+  if acted.length() < 2 { panic("it does not act as it is chosen: " + acted.join(" | ")) }
+  t.run_for(3000.0)
+  let there = bar_chosen_seen(t, x, y)
+  for _ in 0..<3 {
+    t.press_at(x, y)
+    t.release(x, y)
+    let again = bar_chosen_looks(t, x, y)
+    if again != [there] { panic("it acts as it is pressed again: " + again.join(" | ")) }
+  }
+}
+
+///|
+test "bottom bar: the icon of a place picked in the menu acts once as the tabs are back, and the menu opened again it is still" {
+  let (t, _) = bar_at_rest()
+  let places = menu_places()
+  // (the last slot's middle: the bar is longer where the page has no action beside it)
+  let slot = fn() { (22.0 + bar_centre(390.0 - 44.0, bar.k_end(), 4, 3), bar_places_at().1) }
+  let pick = fn() {
+    let (x, y) = slot()
+    t.tap(x, y)
+    t.run_shown(ui::move_most_ms)
+    let row = t.reachable("=" + place_label(places[1]))
+    if row.length() == 0 { panic("no row of the menu") }
+    t.tap(row[0].0, row[0].1)
+  }
+  // (the outlines' boxes round the last slot's icon once the tabs are all there again, by their sizes: the slot may still slide)
+  let looks = fn() {
+    let out : Array[String] = []
+    for _ in 0..<80 {
+      t.run_for(25.0)
+      if bar_menu.tabs_shown_at(t.time()) < 1.0 || t.time() < bar.more_chosen.ends_at() { continue }
+      let (x, y) = slot()
+      let boxes = bar_chosen_seen(t, x - sf::bar_more_icon_shift, y + 22.0).split("; ")
+      let now = collections::arr_map(boxes, fn(b) { collections::array_slice_clamp(b.split(" "), 2, 4).join(" ") }).join("; ")
+      if !out.contains(now) { out.push(now) }
+    }
+    out
+  }
+  pick()
+  let acted = looks()
+  if !(place_of(sfbase::app.nav.top()) == Some(places[1])) { panic("the place is not shown") }
+  if acted.contains("") || acted.length() < 2 { panic("it does not act as it is picked: " + acted.join(" | ")) }
+  t.run_for(2000.0)
+  pick()
+  let again = looks()
+  if again.contains("") || again.length() != 1 { panic("it acts as it is picked again: " + again.join(" | ")) }
+}

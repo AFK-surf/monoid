@@ -1,0 +1,610 @@
+import "base_codec"
+import "host_mesh"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "host_vault"
+import "nodepath"
+import "plugin_proto" as proto
+import "plugin_registry" as reg
+import "proc"
+import "station_common"
+import "station_drivers"
+import "station_sys"
+
+fn acp_current_model(result : base_codec::Json) -> String {
+  match station_drivers::kiro_option(prop(result,"configOptions"),"model") {
+    Some(p) => field(p,"currentValue")
+    None => field(prop(result,"models"),"currentModelId")
+  }
+}
+
+fn generic_catalog(result : base_codec::Json, caps : base_codec::Json = base_codec::Json::Null) -> (Array[String],base_codec::Json) {
+  let options = prop(result,"configOptions")
+  let models = prop(result,"models")
+  let picker = station_drivers::kiro_option(options,"model")
+  let current = acp_current_model(result)
+  let ids : Array[String] = []
+  match picker {
+    Some(p) => { for id in station_drivers::kiro_choices(p) { if id.trim() != "" && !ids.contains(id) { ids.push(id) } } }
+    None => {
+      match prop(models,"availableModels") {
+        Arr(ms) => { for m in ms { let id = field(m,"modelId"); if id.trim() != "" && !ids.contains(id) { ids.push(id) } } }
+        _ => ()
+      }
+      for id in string_items(prop(models,"availableModelIds")) { if id.trim() != "" && !ids.contains(id) { ids.push(id) } }
+    }
+  }
+  // Qoder can report "auto" before the first model selection without accepting it for a prompt.
+  let unlisted_auto = !(prop(prop(caps,"_meta"),"qoder") is Null) && current == "auto" && ids.length() > 0 && !ids.contains(current)
+  let ordered : Array[String] = if unlisted_auto || current.trim() == "" { [] } else { [current] }
+  for id in ids { if id != current { ordered.push(id) } }
+  let levels : Array[(String,base_codec::Json)] = []
+  match generic_thought(options) {
+    Some(o) if current != "" => levels.push((current,station_common::json_str_arr(station_drivers::kiro_choices(o))))
+    _ => ()
+  }
+  (ordered,base_codec::json_obj([("acp",base_codec::json_obj(levels))]))
+}
+
+fn generic_probe(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  profile : base_codec::Json,
+  prev_check~ : Option[base_codec::Json] = None,
+  refresh~ : Bool = false,
+  plugins~ : Option[host_plugins::PluginTools] = None,
+  vault~ : Option[host_vault::VaultDoor] = None,
+  ws~ : String = "",
+) -> Result[(String,base_codec::Json),String] {
+  let words = host_upkeep::config_lang(w,data)
+  let failed = words.tr("station.profile.acpInvalidCommand",[])
+  match station_drivers::acp_profile_problem(profile) { Some(key) => return Err(words.tr(key,[])); None => () }
+  let p0 = driver_profile_of_json(profile)
+  let home = home_of_profile(data,profile)
+  let env : Array[(String,String)] = []
+  match prop(profile,"env") {
+    Obj(kvs) => { for kv in kvs { match kv.1 { Str(v) => env.push((kv.0,v)); _ => () } } }
+    _ => ()
+  }
+  let p = station_drivers::Profile::{..p0,home:home,env:env}
+  if make_acp_dir(home + "/acp").is_err() { return Err(failed) }
+  let os = station_sys::os_name()
+  let base = station_drivers::OpenOptions::new("probe-" + p.id,p,home,"","",station_sys::homedir(),fn(path) { fs_exists(w,path) },fn() { new_id(w) })
+  let opts = station_drivers::OpenOptions::{
+    ..base,probe:true,os_name:os,sep:path_sep(os),data_dir:data,station_env:station_environment(),
+    agent_env:agent_env_of(disk_json(w,data + "/config.json").unwrap_or(base_codec::json_null())),
+  }
+  let spec = match station_drivers::build_generic_acp_launch(opts) { Ok(s) => s; Err(_) => return Err(failed) }
+  let deadline = clock_monotonic_us() / 1000L + 20000L
+  match generic_runtime_plugin(spec) {
+    Some(plugin_id) => {
+      let label = {
+        let n = field(profile, "name").trim()
+        if n != "" { n } else { plugin_id }
+      }
+      return plugin_runtime_probe(w, stop, data, home, plugin_id, label, spec, plugins, vault, ws, deadline, words, failed)
+    }
+    None => ()
+  }
+  if is_direct_runtime_v1(spec) {
+    let label = {
+      let n = field(profile, "name").trim()
+      if n != "" { n } else { "monoid-runtime-v1" }
+    }
+    return direct_runtime_probe(w, stop, data, home, label, spec, vault, ws, deadline, words, failed)
+  }
+  let argv = [spec.program]
+  for a in spec.args { argv.push(a) }
+  let launch_env : Map[String,String] = Map::new()
+  for kv in spec.env { launch_env.set(kv.0,kv.1) }
+  let (name,opened,caps) = match read_acp_probe(w,stop,home,argv,launch_env,deadline,failed) {
+    Ok(v) => v
+    Err(e) => return Err(if e == ACP_SIGNED_OUT { words.tr("station.profile.signedOut",[]) } else { e })
+  }
+  let (models,efforts) = generic_catalog(opened,caps=caps)
+  let fields = match check_result(w,"ok",words.tr("station.profile.works",[("n",models.length().to_string())]),Some(models),None) { Obj(fs) => fs; _ => [] }
+  if station_drivers::qoder_command(field(prop(profile,"acp"),"builtin")).is_some() {
+    qoder_profile_catalog(fields,models,opened,prev_check.unwrap_or(base_codec::json_null()),refresh,fn(id : String) -> Option[base_codec::Json] {
+      if host_runtime::cancelled(stop) || clock_monotonic_us() / 1000L >= deadline { return None }
+      let args = argv.copy()
+      args.push("--model")
+      args.push(id)
+      match read_acp_probe(w,stop,home,args,launch_env,deadline,failed) {
+        Ok((_,res,_)) => Some(res)
+        Err(_) => None
+      }
+    })
+  } else {
+    fields.push(("modelEfforts",efforts))
+  }
+  Ok((name,base_codec::json_obj(fields)))
+}
+
+fn qoder_names(opened : base_codec::Json, models : Array[String]) -> base_codec::Json {
+  let names : Array[(String,base_codec::Json)] = []
+  let add = fn(id : String, name : String) -> Unit {
+    if models.contains(id) && name.trim() != "" { base_codec::json_obj_set(names,id,base_codec::json_str(name.trim())) }
+  }
+  match prop(prop(opened,"models"),"availableModels") {
+    Arr(items) => { for item in items { add(field(item,"modelId"),field(item,"name")) } }
+    _ => ()
+  }
+  match station_drivers::kiro_option(prop(opened,"configOptions"),"model") {
+    Some(p) => { for item in station_drivers::kiro_choice_items(p) { add(field(item,"value"),field(item,"name")) } }
+    None => ()
+  }
+  base_codec::json_obj(names)
+}
+
+// Only the active model reports its levels. Start Qoder with --model for each missing
+// entry. Changing the model on the open session can also change the user's default.
+fn qoder_profile_catalog(
+  fields : Array[(String,base_codec::Json)], models : Array[String], opened : base_codec::Json,
+  previous : base_codec::Json, refresh : Bool, read : (String) -> Option[base_codec::Json],
+) -> Unit {
+  let names = qoder_names(opened,models)
+  let prior_names = prop(previous,"acpModelNames")
+  let current = acp_current_model(opened)
+  let efforts : Array[(String,base_codec::Json)] = []
+  let defaults : Array[(String,base_codec::Json)] = []
+  let mut remaining = 16
+  for id in models {
+    let same = prior_names is Obj(_) && field(prior_names,id) == field(names,id)
+    let mut levels = if same { prop(prop(prop(previous,"modelEfforts"),"acp"),id) } else { base_codec::json_null() }
+    let mut selected = field(prop(prop(previous,"modelEffortDefaults"),"acp"),id)
+    let result = if id == current {
+      Some(opened)
+    } else if (refresh || !(levels is Arr(_))) && remaining > 0 && id.length() <= 256 &&
+    !id.starts_with("-") && !id.contains("\u{0}") && !id.contains("\r") && !id.contains("\n") {
+      remaining = remaining - 1
+      read(id)
+    } else { None }
+    match result {
+      Some(r) if acp_current_model(r) == id => {
+        let option = generic_thought(prop(r,"configOptions")).unwrap_or(base_codec::json_null())
+        levels = station_common::json_str_arr(station_drivers::kiro_choices(option))
+        selected = field(option,"currentValue")
+      }
+      _ => ()
+    }
+    if levels is Arr(_) {
+      efforts.push((id,levels))
+      if string_items(levels).contains(selected) { defaults.push((id,base_codec::json_str(selected))) }
+    }
+  }
+  fields.push(("acpModelNames",names))
+  fields.push(("modelEfforts",base_codec::json_obj([("acp",base_codec::json_obj(efforts))])))
+  fields.push(("modelEffortDefaults",base_codec::json_obj([("acp",base_codec::json_obj(defaults))])))
+}
+
+// What `read_acp_probe` answers for an agent that asks to be signed in first.
+let ACP_SIGNED_OUT : String = "acp: signed out"
+
+fn read_acp_probe(
+  w : World, stop : host_runtime::CancelToken, home : String, argv : Array[String],
+  launch_env : Map[String,String], deadline : Int64, failed : String,
+) -> Result[(String,base_codec::Json,base_codec::Json),String] {
+  let signed_out : Array[Bool] = [false]
+  let mut answer : Option[(String,base_codec::Json,base_codec::Json)] = None
+  let result = host_runtime::with_child(w,argv,proc::SpawnOptions::{..proc::spawn_options(),cwd: home,env_set:launch_env,clear_env:true},fn(child : proc::Child) -> Result[Unit,String] {
+    let init = base_codec::json_obj([
+      ("protocolVersion",base_codec::json_int(1)),("clientCapabilities",base_codec::json_obj([])),
+      ("clientInfo",base_codec::json_obj([("name",base_codec::json_str("still.fail")),("version",base_codec::json_str("1"))])),
+    ])
+    write_line(w,child,fx_walk_ask("init","initialize",init))?
+    let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
+    let mut caps = base_codec::Json::Null
+    let mut opened = false
+    let mut name = ""
+    while !host_runtime::cancelled(stop) && clock_monotonic_us() / 1000L < deadline {
+      let _ = proc::child_read_stderr_timeout(w,child,65536,0)
+      match proc::child_read_stdout_timeout(w,child,65536,50)? {
+        Data(bytes) => {
+          let (lines, _) = scanner.push(bytes)
+          for item in lines {
+            let raw = match item {
+              Whole(b) => b
+              Skipped(_,head,_) => {
+                let waiting = if opened { "open" } else { "init" }
+                if extract_json_rpc_str_id(head) == Some(waiting) && field(rpc_head(head),"method") == "" { return Err(failed) }
+                continue
+              }
+            }
+            let frame = match base_codec::json_parse(raw.to_string()) { Ok(v) => v; Err(_) => continue }
+            if field(frame,"method") != "" { continue }
+            let id = field(frame,"id")
+            let res = prop(frame,"result")
+            if id == "init" && !opened {
+              if !(prop(frame,"error") is Null) || !generic_protocol_v1(res) { return Err(failed) }
+              caps = prop(res,"agentCapabilities")
+              let agent = prop(res,"agentInfo")
+              name = field(agent,"title")
+              if name.trim() == "" { name = field(agent,"name") }
+              if name.trim() == "" { name = nodepath::basename(path_sep(station_sys::os_name()),argv[0]) }
+              write_line(w,child,fx_walk_ask("open","session/new",base_codec::json_obj([("cwd",base_codec::json_str(home)),("mcpServers",base_codec::json_arr([]))])))?
+              opened = true
+            } else if id == "open" && opened {
+              // (-32000 is ACP's "authentication required")
+              if prop(prop(frame,"error"),"code") is Num(n,_) && n == -32000.0 { signed_out[0] = true }
+              if !(prop(frame,"error") is Null) || field(res,"sessionId") == "" { return Err(failed) }
+              answer = Some((name,res,caps))
+              return Ok(())
+            }
+          }
+        }
+        Eof => return Err(failed)
+        Timeout => ()
+      }
+    }
+    Err(failed)
+  })
+  match (result,answer) { (Ok(_),Some(value)) => Ok(value); _ => Err(if signed_out[0] { ACP_SIGNED_OUT } else { failed }) }
+}
+
+fn plugin_runtime_probe(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  home : String,
+  plugin_id : String,
+  label : String,
+  spec : station_drivers::DriverLaunchSpec,
+  plugins : Option[host_plugins::PluginTools],
+  vault : Option[host_vault::VaultDoor],
+  ws : String,
+  deadline : Int64,
+  words : host_upkeep::Words,
+  failed : String,
+) -> Result[(String, base_codec::Json), String] {
+  let tools = match plugins {
+    Some(t) => t
+    None => return Err("runtime plugin `" + plugin_id + "` is unavailable")
+  }
+  if !host_plugins::station_alpha_enabled() {
+    return Err("runtime plugin `" + plugin_id + "` requires plugin alpha mode")
+  }
+  let eff_ws = plugin_runtime_workspace(Some(w), data, ws)
+  let transport = match station_drivers::acp_runtime_transport(spec.program, Some(plugin_id)) {
+    Some(t) => t
+    None => return Err("runtime plugin (" + "unsupported_transport" + "): missing runtime transport")
+  }
+  let policy_check = match tools.policy(w, eff_ws) {
+    Some(p) => p
+    None => reg::SafeModePolicy::Locked([])
+  }
+  let driver = host_plugins::RuntimeDriver::new(tools)
+  if driver.fingerprint(eff_ws, plugin_id, policy=Some(policy_check)) != "" && !driver.has_transport(eff_ws, plugin_id, transport, policy=Some(policy_check)) {
+    return Err("runtime plugin (unsupported_transport): plugin `" + plugin_id + "` does not declare `" + transport + "`")
+  }
+  let extract_models = fn(ev : proto::Json) -> Array[String] {
+    let out : Array[String] = []
+    for item in proto::jarr(ev, "models") {
+      let mid = match item {
+        proto::Json::Str(s) => s
+        _ => proto::jstr_or(item, "id", "")
+      }
+      if mid.trim() != "" && !out.contains(mid) {
+        out.push(mid)
+      }
+    }
+    out
+  }
+  if transport == "http_sse" {
+    let hard_stop = host_runtime::CancelToken::new()
+    let wake = host_runtime::subscribe(hard_stop)
+    let events_buf : Array[proto::Json] = []
+    let net = match host_plugins::system_net(wake, plugin_way_out) {
+      Ok(n) => n
+      Err(e) => host_plugins::Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Err(e) }, send: fn(_a, _ms) { Err(e) } }
+    }
+    let secret = fn(key : String, host : String) {
+      tools.connect_secret(w, eff_ws, plugin_id, key, host, fn(item, h) { connect_vault(w, vault, eff_ws, item, h) }, net, hard_stop, fn(msg) { io_eprintln(w, "plugins: " + msg) })
+    }
+    let wire = host_plugins::station_wire(wake, plugin_way_out, secret, host_plugins::wall_clock, fn(_conn : Int64, _h : Int64, _first : String) -> Unit { () })
+    let env = host_plugins::CallEnv::{
+      secret: fn(_p, k, h) { secret(k, h) },
+      net,
+      stop,
+      now_ms: clock_now_ms(w),
+      clock: host_plugins::wall_clock,
+    }
+    let policy_now = fn() -> reg::SafeModePolicy {
+      match tools.policy(w, eff_ws) {
+        Some(p) => p
+        None => reg::SafeModePolicy::Locked([])
+      }
+    }
+    let hooks = host_plugins::RuntimeHooks::{
+      io_write: fn(_line : String) -> Result[Unit, String] { Err("no subprocess stdin for http_sse transport") },
+      emit: fn(ev : proto::Json) -> Unit { events_buf.push(ev) },
+    }
+    let cleanup_wake = fn() -> Unit {
+      host_runtime::cancel(hard_stop)
+      if wake >= 0 { host_runtime::unsubscribe(w, hard_stop, wake) }
+    }
+    let session = match driver.open_session(
+      eff_ws,
+      policy_now,
+      plugin_id,
+      "probe-" + plugin_id,
+      home,
+      "",
+      wire,
+      env,
+      hooks,
+      plugin_config=generic_runtime_plugin_config(spec),
+      transport=Some(transport),
+      hard_stop=Some(hard_stop),
+      via=Some(plugin_way_out),
+      probe=true,
+    ) {
+      Ok(s) => s
+      Err((code, msg)) => {
+        cleanup_wake()
+        return Err("runtime plugin (" + code + "): " + msg)
+      }
+    }
+    let mut answer_http : Option[(String, base_codec::Json)] = None
+    let mut http_err = ""
+    let check_http_events = fn() -> Result[Bool, String] {
+      if events_buf.length() == 0 { return Ok(false) }
+      let batch = events_buf.copy()
+      events_buf.clear()
+      for ev in batch {
+        let typ = proto::jstr_or(ev, "type", "")
+        if typ == "session.ready" {
+          let models = extract_models(ev)
+          let verified = proto::jbool(ev, "verified") == Some(true) && session.open_network_verified()
+          let check = if verified {
+            check_result(w, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
+          } else {
+            check_result(w, "unknown", words.tr("station.profile.unverified", []), if models.length() > 0 { Some(models) } else { None }, None)
+          }
+          answer_http = Some((label, check))
+          return Ok(true)
+        }
+        if typ == "error" {
+          let code = proto::jstr_or(ev, "code", "error")
+          let msg = proto::jstr_or(ev, "message", failed)
+          http_err = "runtime plugin (" + code + "): " + msg
+          return Err(http_err)
+        }
+      }
+      Ok(false)
+    }
+    let finish_http = fn(res : Result[Unit, String]) -> Result[(String, base_codec::Json), String] {
+      let _ = session.close(reason="probe_end")
+      session.release()
+      cleanup_wake()
+      match (res, answer_http) {
+        (Ok(_), Some(v)) => Ok(v)
+        (Err(e), _) => Err(if http_err != "" { http_err } else { e })
+        _ => Err(if http_err != "" { http_err } else { failed })
+      }
+    }
+    match check_http_events() {
+      Ok(true) => return finish_http(Ok(()))
+      Err(e) => return finish_http(Err(e))
+      Ok(false) => ()
+    }
+    while !host_runtime::cancelled(stop) && clock_monotonic_us() / 1000L < deadline {
+      let due = session.next_due()
+      if due >= 0L && host_plugins::wall_clock() >= due {
+        let _ = session.fire_due()
+        match check_http_events() {
+          Ok(true) => return finish_http(Ok(()))
+          Err(e) => return finish_http(Err(e))
+          Ok(false) => ()
+        }
+        if session.is_closed() {
+          return finish_http(Err(if http_err != "" { http_err } else { failed }))
+        }
+      }
+      let mut wait_ms : Int64 = deadline - clock_monotonic_us() / 1000L
+      let due2 = session.next_due()
+      if due2 >= 0L {
+        let t_rem = due2 - host_plugins::wall_clock()
+        if t_rem < wait_ms {
+          wait_ms = t_rem
+        }
+      }
+      if wait_ms <= 0L {
+        continue
+      }
+      if !session.has_active_stream() {
+        let _ = stop.wait_ms(wait_ms)
+        continue
+      }
+      match session.poll_stream(wait_ms.to_int()) {
+        Ok(_) =>
+        match check_http_events() {
+          Ok(true) => return finish_http(Ok(()))
+          Err(e) => return finish_http(Err(e))
+          Ok(false) => ()
+        }
+        Err(e) => return finish_http(Err(e))
+      }
+    }
+    let why = if http_err != "" { http_err } else if host_runtime::cancelled(stop) { "probe cancelled" } else { failed }
+    return finish_http(Err(why))
+  }
+  let argv = [spec.program]
+  for a in spec.args { argv.push(a) }
+  let launch_env : Map[String, String] = Map::new()
+  for kv in spec.env { launch_env.set(kv.0, kv.1) }
+  let mut answer : Option[(String, base_codec::Json)] = None
+  let mut probe_err = ""
+  let child_res = host_runtime::with_child(
+    w,
+    argv,
+    proc::SpawnOptions::{ ..proc::spawn_options(), cwd: home, env_set: launch_env, clear_env: true },
+    fn(child : proc::Child) -> Result[Unit, String] {
+      let hard_stop = host_runtime::CancelToken::new()
+      let wake = host_runtime::subscribe(hard_stop)
+      let events_buf : Array[proto::Json] = []
+      let net = match host_plugins::system_net(wake, plugin_way_out) {
+        Ok(n) => n
+        Err(e) => host_plugins::Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Err(e) }, send: fn(_a, _ms) { Err(e) } }
+      }
+      let secret = fn(key : String, host : String) {
+        tools.connect_secret(w, eff_ws, plugin_id, key, host, fn(item, h) { connect_vault(w, vault, eff_ws, item, h) }, net, hard_stop, fn(msg) { io_eprintln(w, "plugins: " + msg) })
+      }
+      let wire = host_plugins::station_wire(wake, plugin_way_out, secret, host_plugins::wall_clock, fn(_conn : Int64, _h : Int64, _first : String) -> Unit { () })
+      let env = host_plugins::CallEnv::{
+        secret: fn(_p, k, h) { secret(k, h) },
+        net,
+        stop,
+        now_ms: clock_now_ms(w),
+        clock: host_plugins::wall_clock,
+      }
+      let policy_now = fn() -> reg::SafeModePolicy {
+        match tools.policy(w, eff_ws) {
+          Some(p) => p
+          None => reg::SafeModePolicy::Locked([])
+        }
+      }
+      let hooks = host_plugins::RuntimeHooks::{
+        io_write: fn(line : String) -> Result[Unit, String] { write_line(w, child, line) },
+        emit: fn(ev : proto::Json) -> Unit { events_buf.push(ev) },
+      }
+      let cleanup_wake = fn() -> Unit {
+        host_runtime::cancel(hard_stop)
+        if wake >= 0 { host_runtime::unsubscribe(w, hard_stop, wake) }
+      }
+      let session = match host_plugins::RuntimeDriver::new(tools).open_session(
+        eff_ws,
+        policy_now,
+        plugin_id,
+        "probe-" + plugin_id,
+        home,
+        "",
+        wire,
+        env,
+        hooks,
+        plugin_config=generic_runtime_plugin_config(spec),
+        transport=Some(transport),
+        hard_stop=Some(hard_stop),
+        via=Some(plugin_way_out),
+        probe=true,
+      ) {
+        Ok(s) => s
+        Err((code, msg)) => {
+          cleanup_wake()
+          probe_err = "runtime plugin (" + code + "): " + msg
+          return Err(probe_err)
+        }
+      }
+      let finish = fn(res : Result[Unit, String]) -> Result[Unit, String] {
+        let _ = session.close(reason="probe_end")
+        session.release()
+        cleanup_wake()
+        res
+      }
+      let check_events = fn() -> Result[Bool, String] {
+        if events_buf.length() == 0 { return Ok(false) }
+        let batch = events_buf.copy()
+        events_buf.clear()
+        for ev in batch {
+          let typ = proto::jstr_or(ev, "type", "")
+          if typ == "session.ready" {
+            let models = extract_models(ev)
+            let verified = proto::jbool(ev, "verified").unwrap_or(true)
+            let check = if verified {
+              check_result(w, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
+            } else {
+              check_result(w, "unknown", words.tr("station.profile.unverified", []), if models.length() > 0 { Some(models) } else { None }, None)
+            }
+            answer = Some((label, check))
+            return Ok(true)
+          }
+          if typ == "error" {
+            let code = proto::jstr_or(ev, "code", "error")
+            let msg = proto::jstr_or(ev, "message", failed)
+            probe_err = "runtime plugin (" + code + "): " + msg
+            return Err(probe_err)
+          }
+        }
+        Ok(false)
+      }
+      match check_events() {
+        Ok(true) => return finish(Ok(()))
+        Err(e) => return finish(Err(e))
+        Ok(false) => ()
+      }
+      let scanner = BoundedLineScanner::new(host_plugins::MAX_RUNTIME_RAW_LINE_BYTES)
+      while !host_runtime::cancelled(stop) && clock_monotonic_us() / 1000L < deadline {
+        let due = session.next_due()
+        if due >= 0L && host_plugins::wall_clock() >= due {
+          let _ = session.fire_due()
+          match check_events() {
+            Ok(true) => return finish(Ok(()))
+            Err(e) => return finish(Err(e))
+            Ok(false) => ()
+          }
+          if session.is_closed() {
+            if probe_err == "" { probe_err = failed }
+            return finish(Err(probe_err))
+          }
+        }
+        let _ = proc::child_read_stderr_timeout(w, child, 65536, 0)
+        let rem_ms = deadline - clock_monotonic_us() / 1000L
+        let mut wait_ms = if rem_ms < 50L { if rem_ms < 1L { 1 } else { rem_ms.to_int() } } else { 50 }
+        let due2 = session.next_due()
+        if due2 >= 0L {
+          let t_rem = due2 - host_plugins::wall_clock()
+          if t_rem <= 0L {
+            wait_ms = 0
+          } else if t_rem < wait_ms.to_int64() {
+            wait_ms = t_rem.to_int()
+          }
+        }
+        match proc::child_read_stdout_timeout(w, child, 65536, wait_ms) {
+          Ok(Data(bytes)) => {
+            let (lines, _) = scanner.push(bytes)
+            for item in lines {
+              match item {
+                Whole(b) => {
+                  let r = session.feed_lines([b.to_string()])
+                  match check_events() {
+                    Ok(true) => return finish(Ok(()))
+                    Err(e) => return finish(Err(e))
+                    Ok(false) => ()
+                  }
+                  match r {
+                    Err(e) if session.is_closed() => {
+                      probe_err = e
+                      return finish(Err(e))
+                    }
+                    _ => ()
+                  }
+                }
+                Skipped(_, _, _) => {
+                  probe_err = "runtime line exceeds " + host_plugins::MAX_RUNTIME_RAW_LINE_BYTES.to_string() + " bytes"
+                  return finish(Err(probe_err))
+                }
+              }
+            }
+          }
+          Ok(Eof) => {
+            if probe_err == "" { probe_err = failed }
+            return finish(Err(probe_err))
+          }
+          Ok(Timeout) => ()
+          Err(e) => {
+            probe_err = e.to_string()
+            return finish(Err(probe_err))
+          }
+        }
+      }
+      if probe_err == "" { probe_err = if host_runtime::cancelled(stop) { "probe cancelled" } else { failed } }
+      finish(Err(probe_err))
+    },
+  )
+  match (child_res, answer) {
+    (Ok(_), Some(v)) => Ok(v)
+    (Err(e), _) => Err(if probe_err != "" { probe_err } else { e })
+    _ => Err(if probe_err != "" { probe_err } else { failed })
+  }
+}

@@ -76,9 +76,4 @@ test "parity(multi-account): pick_profile subset selection rotates on cap/spent,
   }
   expect(full.id == "cc3", "full pool selects healthy cc3 over spent cc/cc2")
 
-  // 4) AccountCooldowns records and updates per-profile cooldown entries cleanly.
-  let cd = AccountCooldowns::new()
-  cd.mark("cc", now + 60_000L, FailureReason::RateLimit)
-  cd.mark("cc", now + 90_000L, FailureReason::RateLimit)
-  expect(cd.entries.length() == 1 && cd.entries[0].profile_id == "cc" && cd.entries[0].until_ms == now + 90_000L, "cc cooldown updated in place")
 }

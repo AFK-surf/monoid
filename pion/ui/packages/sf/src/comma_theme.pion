@@ -1,0 +1,141 @@
+import "comma_tokens"
+import "comma_ui"
+
+#derive(Eq)
+pub enum CommaThemeChoice {
+  Default
+  Light
+  SignalLight
+  Dark
+  SignalDark
+  Custom
+}
+
+#derive(Eq)
+pub enum CommaScheme {
+  System
+  Light
+  Dark
+}
+
+#derive(Eq)
+pub struct CommaStudio {
+  hue : Double
+  chroma : Double
+  lightness : Double
+  scheme : CommaScheme
+}
+
+pub let comma_studio_default : CommaStudio = CommaStudio::{
+  hue: comma_tokens::default_theme.h,
+  chroma: comma_tokens::default_theme.c,
+  lightness: comma_tokens::default_theme.l,
+  scheme: .System,
+}
+
+pub fn comma_theme_choice_of(id : String) -> Option[CommaThemeChoice] {
+  match id {
+    "default" => Some(.Default)
+    "light" => Some(.Light)
+    "signal-light" => Some(.SignalLight)
+    "dark" => Some(.Dark)
+    "signal-dark" => Some(.SignalDark)
+    "custom" => Some(.Custom)
+    _ => None
+  }
+}
+
+pub fn CommaThemeChoice::pref_id(self : CommaThemeChoice) -> String {
+  match self {
+    .Default => "default"
+    .Light => "light"
+    .SignalLight => "signal-light"
+    .Dark => "dark"
+    .SignalDark => "signal-dark"
+    .Custom => "custom"
+  }
+}
+
+pub fn comma_scheme_of(id : String) -> CommaScheme {
+  match id {
+    "light" => .Light
+    "dark" => .Dark
+    _ => .System
+  }
+}
+
+pub fn CommaScheme::pref_id(self : CommaScheme) -> String {
+  match self {
+    .System => "system"
+    .Light => "light"
+    .Dark => "dark"
+  }
+}
+
+pub fn CommaStudio::theme(self : CommaStudio) -> comma_tokens::Theme {
+  comma_tokens::Theme::{ h: self.hue, c: self.chroma, l: self.lightness }
+}
+
+pub fn comma_theme_sample_of(choice : CommaThemeChoice, st : CommaStudio) -> comma_tokens::Theme {
+  match choice {
+    .Default => comma_tokens::Theme::{ ..comma_ui::soft_light_theme(), c: 0.0 }
+    .Light => comma_ui::soft_light_theme()
+    .SignalLight => comma_ui::signal_light_theme()
+    .Dark => comma_ui::dark_theme()
+    .SignalDark => comma_ui::signal_dark_theme()
+    .Custom => st.theme()
+  }
+}
+
+pub fn comma_theme_is_dark(choice : CommaThemeChoice, st : CommaStudio, system_dark : Bool) -> Bool {
+  match choice {
+    .Dark | .SignalDark => true
+    .Custom => match st.scheme { .Dark => true; .Light => false; .System => system_dark }
+    _ => false
+  }
+}
+
+pub fn set_comma_theme(sample : Option[comma_tokens::Theme]) -> Unit {
+  comma_ui::set_theme(sample)
+  comma_theme_set.set(sample)
+}
+
+// Reveal reads the installed sample between frames, even after the picker has gone.
+pub fn comma_theme_tag() -> String {
+  match comma_theme_set.untracked() {
+    Some(t) => "\{t.h}/\{t.c}/\{t.l}"
+    None => ""
+  }
+}
+
+fn comma_palette_for(dark : Bool, sample : Option[comma_tokens::Theme]) -> Palette {
+  let base = comma_palette(dark)
+  guard sample is Some(t) else { return base }
+  let c = comma_tokens::colors_for(dark, t)
+  let list = if dark { c.bg_secondary } else { c.bg_tertiary }
+  let ink = c.text_primary & 0xFFFFFF00L
+  let selection = if dark { c.bg_tertiary } else { comma_tokens::retint(t, base.selected, comma_tokens::rgb_oklch(base.selected).0) }
+  Palette::{
+    ..base,
+    bg: c.bg_primary,
+    canvas: c.bg_popup_primary,
+    raised: c.bg_popup_secondary,
+    sidebar: if dark { c.bg_secondary } else { c.bg_window },
+    list,
+    text: c.text_primary,
+    muted: c.text_secondary,
+    subtle: c.text_tertiary,
+    line: c.border_primary,
+    line_strong: c.border_menu_primary,
+    paper: c.bg_secondary,
+    card: list,
+    card2: if dark { c.bg_tertiary } else { c.bg_quaternary },
+    code_ink: c.text_primary,
+    code_ground: list,
+    hover: if dark { base.hover } else { ink | 0x0FL },
+    selected: selection,
+    chip: if dark { c.border_primary } else { selection },
+    neutral_bg: ink | (if dark { 0x18L } else { 0x13L }),
+    secondary_bg: ink | (if dark { 0x1EL } else { 0x17L }),
+  }
+}

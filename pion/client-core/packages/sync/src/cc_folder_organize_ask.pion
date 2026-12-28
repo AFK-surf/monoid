@@ -1,0 +1,406 @@
+// In-chat personal folder organization proposal decision (`folders.decideOrganize`):
+// - deny (`allow: false`): posts `{ allow: false }` to the station's `POST /folders/proposals/:id/decide`.
+// - allow (`allow: true`):
+//   1. Preflights `GET /folders/proposals/:id/check` on the chat's station to verify ownership and retrieve the
+//      authoritative validated plan (`{ create, update, delete, moves }`).
+//   2. Applies folder deletes, updates, and creates into this account's workspace folder record (`folder_take` +
+//      `folders_carry_all`).
+//   3. Resolves move targets (folder id, created/updated/existing folder name, top-level pin, or unpin) and
+//      executes `POST /sessions/batch-pin` sequentially across each target station in the workspace, collecting
+//      counts and `undo` items.
+//   4. Reports outcome stats to `POST /folders/proposals/:id/decide` and marks the card answered via `ask_answered`.
+
+import "base_codec" as b
+import "i18n"
+import "present"
+import "protocol"
+import "ws_records"
+
+struct FolderOrganizeApplyRun {
+  id : Int64
+  st : String
+  ws : String
+  request : String
+  session : String
+  fence : RigFence
+  decide_path : String
+  created : Int
+  updated : Int
+  deleted : Int
+  stations : Array[String]
+  items : Map[String, Array[b::Json]]
+  undo : Array[b::Json]
+  mut skipped : Int
+  mut failed : Int
+}
+
+fn ClientCore::folder_organize_finish_decide(self : ClientCore, run : FolderOrganizeApplyRun) -> Unit {
+  match self.rig_fence_err(run.fence) {
+    Some(e) => {
+      self.rig_reply(run.id, Err((e, 0)))
+      return
+    }
+    None => ()
+  }
+  let applied = run.undo.length()
+  let body = b::json_obj([
+    ("allow", b::json_bool(true)),
+    ("created", b::json_int(run.created)),
+    ("updated", b::json_int(run.updated)),
+    ("deleted", b::json_int(run.deleted)),
+    ("applied", b::json_int(applied)),
+    ("skipped", b::json_int(run.skipped)),
+    ("failed", b::json_int(run.failed)),
+  ])
+  self.rig_call_k(
+    run.st,
+    "POST",
+    run.decide_path,
+    body,
+    "folder-organize-decide",
+    fn(r : Result[b::Json, (protocol::CoreError, Int)]) -> Unit {
+      match r {
+        Ok(_) => {
+          self.ask_answered(run.st, "folderOrganize:" + run.request, session=run.session)
+          let answer = b::json_obj([
+            ("ok", b::json_bool(true)),
+            ("created", b::json_int(run.created)),
+            ("updated", b::json_int(run.updated)),
+            ("deleted", b::json_int(run.deleted)),
+            ("applied", b::json_int(applied)),
+            ("skipped", b::json_int(run.skipped)),
+            ("failed", b::json_int(run.failed)),
+            ("undo", b::json_arr(run.undo)),
+          ])
+          self.reply_later(protocol::CoreEvent::Ok(run.id, answer, None))
+        }
+        Err(e) => self.rig_reply(run.id, Err(e))
+      }
+    },
+    may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(run.fence) },
+  )
+}
+
+fn ClientCore::folder_organize_batch_step(self : ClientCore, run : FolderOrganizeApplyRun, i : Int) -> Unit {
+  match self.rig_fence_err(run.fence) {
+    Some(e) => {
+      self.rig_reply(run.id, Err((e, 0)))
+      return
+    }
+    None => ()
+  }
+  if i >= run.stations.length() {
+    self.folder_organize_finish_decide(run)
+    return
+  }
+  let target_st = run.stations[i]
+  let items = run.items.get(target_st).unwrap_or([])
+  let failed = fn() {
+    run.failed += items.length()
+    self.folder_organize_batch_step(run, i + 1)
+  }
+  let sent = self.station_send_k(
+    target_st,
+    "POST",
+    "/sessions/batch-pin",
+    b::json_obj([("items", b::json_arr(items))]),
+    "folder-organize-batch",
+    fn(got) {
+      guard got is StationGot::Answered(200, result) && b::json_get(result, "previous") is Some(Arr(previous)) && previous.length() == items.length() else {
+        failed()
+        return
+      }
+      for n in 0..<items.length() {
+        if j_bool(previous[n], "skipped") {
+          run.skipped += 1
+          continue
+        }
+        let old = j_set_field(previous[n], "station", b::json_str(target_st))
+        run.undo.push(j_set_field(j_set_field(old, "expectPinned", shared_field(items[n], "pinned")), "expectFolder", shared_field(items[n], "folder")))
+      }
+      self.folder_organize_batch_step(run, i + 1)
+    },
+    on_drop=failed,
+    reads=true,
+    require_json=true,
+  )
+  if !sent {
+    failed()
+  }
+}
+
+fn folder_organize_checked_plan(chk : b::Json) -> Result[b::Json, protocol::CoreError] {
+  let prop = match b::json_get(chk, "proposal") {
+    Some(o) => match o {
+      Obj(_) => o
+      _ => return Err(protocol::CoreError::{ code: "bad_response", message: "folder organize preflight returned no proposal object" })
+    }
+    None => return Err(protocol::CoreError::{ code: "bad_response", message: "folder organize preflight returned no proposal object" })
+  }
+  match b::json_get(prop, "plan") {
+    Some(p) => match p {
+      Obj(_) => Ok(p)
+      _ => Err(protocol::CoreError::{ code: "bad_response", message: "folder organize preflight returned no plan object" })
+    }
+    None => Err(protocol::CoreError::{ code: "bad_response", message: "folder organize preflight returned no plan object" })
+  }
+}
+
+/// Apply validated folder deletes, updates, and creates locally and prepare cross-station pin batches.
+fn ClientCore::folder_organize_apply_plan(
+  self : ClientCore,
+  id : Int64,
+  st : String,
+  ws : String,
+  request : String,
+  session : String,
+  fence : RigFence,
+  decide_path : String,
+  plan : b::Json,
+) -> Unit {
+  let doc = self.folder_doc(ws)
+  let rows = shared_field(doc, "folders")
+  let now = self.choose_now()
+  let patch : Array[(String, b::Json)] = []
+  let deleted_ids : Map[String, Bool] = Map::new()
+  let mut live_count = 0
+  if rows is Obj(existing_pairs) {
+    for pair in existing_pairs {
+      if j_has(pair.1, "name") && !j_bool(pair.1, "gone") {
+        live_count += 1
+      }
+    }
+  }
+
+  let mut deleted_count = 0
+  for item in present::cj_arr(plan, "delete") {
+    guard item is Str(raw_fid) else { continue }
+    let fid = present::js_trim(raw_fid)
+    if !ws_records::folder_id(fid) || deleted_ids.contains(fid) || !live_folder(doc, fid) {
+      continue
+    }
+    let old = shared_field(rows, fid)
+    let gone = b::json_obj([("id", b::json_str(fid)), ("gone", b::json_bool(true))])
+    patch.push((fid, folder_versioned(gone, old, now)))
+    deleted_ids.set(fid, true)
+    deleted_count += 1
+    if live_count > 0 { live_count -= 1 }
+  }
+
+  let name_to_id : Map[String, String] = Map::new()
+  if rows is Obj(existing_pairs) {
+    for pair in existing_pairs {
+      let (fid, rec) = pair
+      if deleted_ids.contains(fid) || !j_has(rec, "name") || j_bool(rec, "gone") { continue }
+      let low = ascii_lower_trim(j_str(rec, "name"))
+      if low != "" && !name_to_id.contains(low) {
+        name_to_id.set(low, fid)
+      }
+    }
+  }
+
+  let mut updated_count = 0
+  for u in present::cj_arr(plan, "update") {
+    let fid = present::js_trim(j_str(u, "id"))
+    if !ws_records::folder_id(fid) || deleted_ids.contains(fid) || !live_folder(doc, fid) {
+      continue
+    }
+    let old = shared_field(rows, fid)
+    let mut row = old
+    let mut changed = false
+    if b::json_get(u, "name") is Some(Str(raw_name)) {
+      let next_name = present::js_trim(raw_name)
+      if ws_records::folder_name(next_name) {
+        let old_low = ascii_lower_trim(j_str(old, "name"))
+        if name_to_id.get(old_low) == Some(fid) {
+          let _ = name_to_id.remove(old_low)
+        }
+        row = j_set_field(row, "name", b::json_str(next_name))
+        name_to_id.set(ascii_lower(next_name), fid)
+        changed = true
+      }
+    }
+    if b::json_get(u, "prompt") is Some(Str(pr)) {
+      row = if pr == "" { present::cj_without(row, "prompt") } else { j_set_field(row, "prompt", b::json_str(pr)) }
+      changed = true
+    }
+    if b::json_get(u, "icon") is Some(Str(ic)) {
+      let t = present::js_trim(ic)
+      row = if t == "" { present::cj_without(row, "icon") } else { j_set_field(row, "icon", b::json_str(t)) }
+      changed = true
+    }
+    if changed {
+      patch.push((fid, folder_versioned(row, old, now)))
+      updated_count += 1
+    }
+  }
+
+  let mut created_count = 0
+  for c in present::cj_arr(plan, "create") {
+    let label = present::js_trim(j_str(c, "name"))
+    if !ws_records::folder_name(label) { continue }
+    let low = ascii_lower(label)
+    if name_to_id.contains(low) { continue }
+    if live_count >= 200 { continue }
+    let fid = "f_" + b::hex_encode(self.db.shell.random(12)) + "_" + created_count.to_string()
+    let mut row = b::json_obj([("id", b::json_str(fid)), ("name", b::json_str(label))])
+    if b::json_get(c, "prompt") is Some(Str(pr)) && pr != "" {
+      row = j_set_field(row, "prompt", b::json_str(pr))
+    }
+    if b::json_get(c, "icon") is Some(Str(ic)) && present::js_trim(ic) != "" {
+      row = j_set_field(row, "icon", b::json_str(present::js_trim(ic)))
+    }
+    patch.push((fid, folder_versioned(row, b::json_null(), now)))
+    name_to_id.set(low, fid)
+    created_count += 1
+    live_count += 1
+  }
+
+  if patch.length() > 0 {
+    if self.folder_take(ws, b::json_obj([("folders", b::json_obj(patch))])).is_none() {
+      self.reply_later(protocol::CoreEvent::Err(id, folder_refused(self.lang, "folders")))
+      return
+    }
+    self.folders_carry_all(ws, None)
+  }
+
+  let doc_after = self.folder_doc(ws)
+  let run = FolderOrganizeApplyRun::{
+    id,
+    st,
+    ws,
+    request,
+    session,
+    fence,
+    decide_path,
+    created: created_count,
+    updated: updated_count,
+    deleted: deleted_count,
+    stations: [],
+    items: Map::new(),
+    undo: [],
+    skipped: 0,
+    failed: 0,
+  }
+  for m in present::cj_arr(plan, "moves") {
+    let target_st = present::js_trim(j_str(m, "station"))
+    let target_session = present::js_trim(j_str(m, "session"))
+    if target_session == "" || choose_scope_of(target_st) != ws || !self.can_read_station(target_st) || !self.folders_enabled(target_st) {
+      run.failed += 1
+      continue
+    }
+    let pinned = match b::json_get(m, "pinned") {
+      Some(Bool(v)) => v
+      _ => true
+    }
+    let raw_folder = present::js_trim(j_str(m, "folder"))
+    let folder_val = if !pinned || raw_folder == "" {
+      b::json_null()
+    } else if live_folder(doc_after, raw_folder) {
+      b::json_str(raw_folder)
+    } else {
+      match name_to_id.get(ascii_lower(raw_folder)) {
+        Some(fid) if live_folder(doc_after, fid) => b::json_str(fid)
+        _ => {
+          run.failed += 1
+          continue
+        }
+      }
+    }
+    let item = b::json_obj([
+      ("session", b::json_str(target_session)),
+      ("pinned", b::json_bool(pinned)),
+      ("folder", folder_val),
+    ])
+    if !run.items.contains(target_st) {
+      run.items.set(target_st, [])
+      run.stations.push(target_st)
+    }
+    run.items.get(target_st).unwrap_or([]).push(item)
+  }
+  self.folder_organize_batch_step(run, 0)
+}
+
+/// Handle `folders.decideOrganize`.
+/// Params: `{ station: "ws/sid", request: "fo_...", allow: Bool, session?: String }`.
+fn ClientCore::call_folders_decide_organize(self : ClientCore, id : Int64, params : b::Json) -> Option[protocol::CoreEvent] {
+  let refused = fn(e : protocol::CoreError) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Err(id, e)) }
+  let st = match self.rig_need(params, "station", false) { Ok(v) => v; Err(e) => return refused(e) }
+  let (ws, _sid) = match rig_addr(st) {
+    Some(p) => p
+    None => return refused(protocol::CoreError::{ code: "bad_params", message: "station must be workspace/station" })
+  }
+  let request = match self.rig_need(params, "request", false) { Ok(v) => v; Err(e) => return refused(e) }
+  let allow = match b::json_get(params, "allow") {
+    Some(b::Json::Bool(v)) => v
+    _ => return refused(self.rig_missing("allow"))
+  }
+  let session = rig_text(params, "session", false)
+  let base_path = "/folders/proposals/" + present::encode_uri_component(request)
+  let check_path = base_path + "/check"
+  let decide_path = base_path + "/decide"
+
+  if !allow {
+    let f0 = self.rig_fence_unsigned(ws)
+    let body = b::json_obj([("allow", b::json_bool(false))])
+    self.rig_call_k(
+      st,
+      "POST",
+      decide_path,
+      body,
+      "folder-organize-decide",
+      fn(r : Result[b::Json, (protocol::CoreError, Int)]) -> Unit {
+        match r {
+          Ok(_) => self.ask_answered(st, "folderOrganize:" + request, session=session)
+          Err(_) => ()
+        }
+        self.rig_reply(id, r)
+      },
+      may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f0) },
+    )
+    return None
+  }
+
+  let role = self.ws_view_role(ws, false)
+  if role == "viewer" {
+    return refused(protocol::CoreError::{ code: "forbidden", message: i18n::tr(self.lang, "core-misc.foldersOrganize.viewersCannot") })
+  }
+  let f = self.rig_fence_unsigned(ws)
+  match self.rig_fence_err(f) {
+    Some(e) => return refused(e)
+    None => ()
+  }
+  self.activate_folders(ws)
+  self.rig_call_k(
+    st,
+    "GET",
+    check_path,
+    b::json_null(),
+    "folder-organize-check",
+    fn(chk : Result[b::Json, (protocol::CoreError, Int)]) -> Unit {
+      match self.rig_fence_err(f) {
+        Some(e) => {
+          self.rig_reply(id, Err((e, 0)))
+          return
+        }
+        None => ()
+      }
+      let plan = match chk {
+        Err(e) => {
+          self.rig_reply(id, Err(e))
+          return
+        }
+        Ok(doc) => match folder_organize_checked_plan(doc) {
+          Ok(p) => p
+          Err(e) => {
+            self.rig_reply(id, Err((e, 0)))
+            return
+          }
+        }
+      }
+      self.folder_organize_apply_plan(id, st, ws, request, session, f, decide_path, plan)
+    },
+    may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f) },
+  )
+  None
+}

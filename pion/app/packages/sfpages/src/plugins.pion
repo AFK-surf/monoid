@@ -8,8 +8,12 @@ import "ui"
 import "utf16"
 import "view"
 
-// 设置 › 插件 (native apps only): the built-in plugins, Bitwarden alone (off by default, external vault credentials kept
-// here), and under them the workspace's own plugins (plugin_workspace.pion), each with its page.
+// 设置 › 插件: the built-in plugins (Bitwarden on native apps, off by default, external vault credentials kept here; those
+// with a view of their own, plugin_builtin_view.pion), the ways of hearing speech built in under 语音转文字 (the system's
+// dictation where the device has one; on native apps the cloud speech-to-text providers run on this device,
+// plugin_builtin_speech.pion; each off by default), each with its page.
+// The workspace's own plugins have a page of theirs, under Workspace (plugin_workspace.pion's ws_plugins_node, a
+// speech-to-text one's voice input plugin_workspace_speech.pion).
 
 ///|
 /// Concise status label for the Bitwarden plugin from the `passwords` topic value.
@@ -67,14 +71,11 @@ fn bw_display_host(url : String) -> String {
 }
 
 ///|
-/// The plugins' page (`设置 › 插件`): the built-in ones, and the workspace's own under them while 实验性功能's
-/// `plugins` is on (off by default: then this page is the built-in ones alone, as it was, and reads nothing of the
-/// workspace's plugins).
+/// The plugins' page (`设置 › 插件`): the built-in ones, this device's own (Bitwarden on a machine, the system's dictation
+/// where the device has one); nothing of the workspace's plugins, which are on a page of theirs (ws_plugins_node).
 pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   let ws = fn() { here().workspace }
   let view = fn() { (core.topic)("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value }
-  let theirs = workspace_plugins(core, here)
-  let on = fn() { settings::experimental_on(core, "plugins") }
   let bitwarden_row = fn(g : view::View) {
     sf::row_box_node(g, fn() { sf::t("web-pages.plugins.bitwarden.name") }, press=fn() { (core.push)(.Plugin("bitwarden")) }, fn(r) {
       r.icon("shield-check")
@@ -84,36 +85,178 @@ pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings
       r.chevron()
     }, loc="src/sfpages/plugins.pion@stillfail")
   }
-  sf::page_node(v, fn() { sf::t("web-pages.plugins.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() {
-    if on() {
-      sf::t("web-pages.plugins.leadWorkspace")
-    } else {
-      sf::t("web-pages.plugins.lead")
+  // (the system's dictation, where this device has one: voice input's built-in way, off till turned on)
+  let dictation = sfbase::speech_can().native
+  let dictation_row = fn(g : view::View) {
+    sf::row_box_node(g, fn() { sf::t("web-pages.plugins.speechDictation.name") }, press=fn() { (core.push)(.Plugin(speech_dictation_route)) }, fn(r) {
+      r.icon("mic")
+      r.title()
+      r.note(fn() { sf::t("web-pages.plugins.speechDictation.summary") })
+      r.value(fn() {
+        if settings::pref(core, "speechMode") == "system" {
+          sf::t("web-pages.plugins.speechDictation.on")
+        } else {
+          sf::t("web-pages.plugins.speechDictation.off")
+        }
+      })
+      r.chevron()
+    }, loc="src/sfpages/plugins.pion@stillfail")
+  }
+  // (the cloud providers built in, where this device's core runs a plugin: never a browser's)
+  let cloud = sfbase::speech_can().device
+  let monoid_link_row = fn(g : view::View) {
+    sf::row_box_node(g, fn() { sf::t("web-pages.plugins.monoidLink.name") }, press=fn() { (core.push)(.Plugin(monoid_link_route)) }, fn(r) {
+      r.icon(sfbase::place_icon("monoid-link"))
+      r.title()
+      r.note(fn() { sf::t("web-pages.plugins.monoidLink.summary") })
+      r.value(fn() {
+        if settings::experimental_on(core, "monoidLink") {
+          sf::t("web-pages.plugins.monoidLink.on")
+        } else {
+          sf::t("web-pages.plugins.monoidLink.off")
+        }
+      })
+      r.chevron()
+    }, loc="src/sfpages/plugins.pion@stillfail")
+  }
+  let builtin_rows = fn(g : view::View) {
+    if ui::platform() != 4 {
+      bitwarden_row(g)
+      g.show(fn() { monoid_link_offered(core) }, fn(m) {
+        if sf::look_node(m) is .Narrow {
+          sf::card_rule_node(m)
+        }
+        monoid_link_row(m)
+      }, loc="src/sfpages/plugins.pion@stillfail")
+      g.show(fn() { builtin_views_offered(ws()) }, fn(m) {
+        if sf::look_node(m) is .Narrow {
+          sf::card_rule_node(m)
+        }
+        builtin_view_rows(m, core)
+      }, loc="src/sfpages/plugins.pion@stillfail")
     }
-  }, fn() {
-    // (a browser's: the workspace's own alone, Bitwarden's CLI being a machine's)
-    // (and with workspace plugins off, a browser has none: said where they are turned on)
-    if ui::platform() == 4 { if on() { ["ws-group"] } else { ["web-off"] } } else if on() { ["builtin", "ws-group"] } else { ["bitwarden"] }
+  }
+  let speech_rows = fn(g : view::View) {
+    if dictation {
+      dictation_row(g)
+    }
+    if cloud {
+      speech_builtin_rows(g, core)
+    }
+  }
+  let speech_any = dictation || cloud
+  sf::page_node(v, fn() { sf::t("web-pages.plugins.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.plugins.lead") }, fn() {
+    // (a browser's: the system's dictation where it has one, Bitwarden's CLI being a machine's; with none, it is said
+    // where the workspace's are)
+    let out : Array[String] = []
+    if ui::platform() != 4 {
+      // (Bitwarden alone: its row with no section of its own over it)
+      if speech_any {
+        out.push("builtin")
+      } else {
+        out.push("builtin-bare")
+      }
+    }
+    if speech_any {
+      out.push("speech")
+    }
+    if out.is_empty() {
+      out.push("web-off")
+    }
+    out
   }, fn(b, key) {
     match key {
-      // (the built-in ones alone, the switch off)
-      "bitwarden" => sf::group_node(b, bitwarden_row, loc="src/sfpages/plugins.pion@stillfail")
+      "builtin-bare" => sf::group_node(b, builtin_rows, loc="src/sfpages/plugins.pion@stillfail")
       "web-off" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.webOff") }, loc="src/sfpages/plugins.pion@stillfail")
       "builtin" =>
-      sf::section_node(b, fn() { sf::t("web-pages.plugins.section.builtin") }, fn(s) { sf::group_node(s, bitwarden_row, loc="src/sfpages/plugins.pion@stillfail") }, loc="src/sfpages/plugins.pion@stillfail")
-      _ => workspace_plugins_block_node(b, core, here, theirs, key)
+      sf::section_node(b, fn() { sf::t("web-pages.plugins.section.builtin") }, fn(s) { sf::group_node(s, builtin_rows, loc="src/sfpages/plugins.pion@stillfail") }, loc="src/sfpages/plugins.pion@stillfail")
+      _ =>
+      sf::section_node(b, fn() { sf::t("web-pages.plugins.section.speech") }, fn(s) { sf::group_node(s, speech_rows, loc="src/sfpages/plugins.pion@stillfail") }, loc="src/sfpages/plugins.pion@stillfail")
     }
   })
 }
 
 ///|
 /// A plugin's page (`设置 › 插件 › …`) by its route's argument: a workspace's plugin (`<station>#<id>`,
-/// sfbase's plugin_route_of) or the built-in Bitwarden's.
+/// sfbase's plugin_route_of), the system's dictation's (`speech_dictation_route`), a speech-to-text provider built in's
+/// (`speech_builtin_of_route`) or the built-in Bitwarden's.
 pub fn plugin_detail_node(v : view::View, core : settings::Core, here : () -> settings::Here, plugin_id : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   match sfbase::plugin_route_of(plugin_id) {
     Some((station, id)) => workspace_plugin_node(v, core, here, station, id, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips)
+    Option::None if plugin_id == monoid_link_route => monoid_link_detail_node(v, core, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips)
+    Option::None if plugin_id == speech_dictation_route => speech_dictation_detail_node(v, core, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips)
+    Option::None if speech_builtin_of_route(plugin_id) is Some(_) =>
+    match speech_builtin_of_route(plugin_id) {
+      Some(b) => speech_builtin_detail_node(v, core, here, b, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips)
+      Option::None => ()
+    }
     Option::None => bitwarden_detail_node(v, core, here, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips)
   }
+}
+
+///|
+/// The built-in `monoid.link` plugin's page route argument (`设置 › 插件 › monoid.link`).
+let monoid_link_route : String = "monoid-link"
+
+///|
+/// Whether the built-in `monoid.link` plugin row is offered here (beta native only; never Web, never release).
+fn monoid_link_offered(core : settings::Core) -> Bool {
+  if ui::platform() == 4 {
+    return false
+  }
+  for e in settings::experimental_items(core) {
+    if e.0 == "monoidLink" {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// The built-in `monoid.link` plugin's page (`设置 › 插件 › monoid.link`): shares the exact `monoidLink` toggle with
+/// `设置 › 实验性功能`.
+fn monoid_link_detail_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+  sf::page_node(v, fn() { sf::t("web-pages.plugins.monoidLink.name") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.plugins.monoidLink.lead") }, fn() {
+    if monoid_link_offered(core) { ["toggle", "note"] } else { ["none"] }
+  }, fn(b, key) {
+    match key {
+      "toggle" =>
+      sf::group_node(b, fn(g) {
+        sf::switch_row_node(g, fn() { sf::t("web-pages.plugins.monoidLink.enableLabel") }, fn() { settings::experimental_on(core, "monoidLink") }, fn(on) {
+          settings::set_experimental(core, "monoidLink", on)
+        }, loc="src/sfpages/plugins.pion@stillfail")
+      }, loc="src/sfpages/plugins.pion@stillfail")
+      "note" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.monoidLink.offNote") }, loc="src/sfpages/plugins.pion@stillfail")
+      "none" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.monoidLink.unavailable") }, loc="src/sfpages/plugins.pion@stillfail")
+      _ => ()
+    }
+  })
+}
+
+///|
+/// The system's dictation's page's route argument (`设置 › 插件 › 系统听写`).
+let speech_dictation_route : String = "speech-dictation"
+
+///|
+/// The system's dictation's page (`设置 › 插件 › 系统听写`): its one switch, which makes it voice input's way (the prefs'
+/// `speechMode` `system`) or turns voice input off; where this device has none, said so.
+fn speech_dictation_detail_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+  let has = sfbase::speech_can().native
+  sf::page_node(v, fn() { sf::t("web-pages.plugins.speechDictation.name") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.plugins.speechDictation.lead") }, fn() {
+    if has { ["toggle", "note"] } else { ["none"] }
+  }, fn(b, key) {
+    match key {
+      "toggle" =>
+      sf::group_node(b, fn(g) {
+        sf::switch_row_node(g, fn() { sf::t("web-pages.plugins.speechDictation.enableLabel") }, fn() { settings::pref(core, "speechMode") == "system" }, fn(on) {
+          settings::set_pref(core, "speechMode", if on { "system" } else { "" })
+        }, loc="src/sfpages/plugins.pion@stillfail")
+      }, loc="src/sfpages/plugins.pion@stillfail")
+      "note" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.speechDictation.note") }, loc="src/sfpages/plugins.pion@stillfail")
+      "none" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.speechDictation.unavailable") }, loc="src/sfpages/plugins.pion@stillfail")
+      _ => ()
+    }
+  })
 }
 
 ///|
@@ -148,7 +291,7 @@ fn bitwarden_detail_node(v : view::View, core : settings::Core, here : () -> set
       sf::group_node(b, fn(g) {
         sf::switch_row_node(g, fn() { sf::t("web-pages.plugins.bitwarden.enableLabel") }, fn() { settings::flag(view(), "enabled") }, fn(on) {
           bw_act(core, signals::untracked(ws), "setEnabled", [("enabled", (if on { codec::Json::True } else { codec::Json::False }))], sf::t("web-pages.plugins.bitwarden.enableLabel"))
-        }, loc="src/sfpages/plugins.pion@stillfail")
+        }, busy=fn() { settings::is_doing(core, ["password.setEnabled"], [("workspace", ws())]) }, refused=fn() { settings::refused_of(core, ["password.setEnabled"], [("workspace", ws())]) }, loc="src/sfpages/plugins.pion@stillfail")
       }, loc="src/sfpages/plugins.pion@stillfail")
       "off-note" =>
       sf::page_note_node(b, fn() { sf::t("web-pages.plugins.bitwarden.offNote") }, loc="src/sfpages/plugins.pion@stillfail")
@@ -191,7 +334,7 @@ fn bw_connect_card_node(b : view::View, core : settings::Core, ws : () -> String
   let bw_client_id_field : ui::Field = ui::Field::new()
   let bw_client_secret_field : ui::Field = ui::Field::new()
   let bw_2fa_field : ui::Field = ui::Field::new()
-  let pill_out = sf::card_foot_in(sf::button_height()) - sf::card_pad
+  let pill_out = sf::card_foot_in(sf::button_height()) - sf::card_pad_now()
   let pill_wrap = fn(parent : view::View, make : (view::View) -> Unit) {
     parent.box(fn(w) {
       w.margin(.Is((pill_out, 0.0, pill_out, 0.0)), loc="src/sfpages/plugins.pion@stillfail") |> ignore
@@ -347,7 +490,7 @@ fn bw_connect_card_node(b : view::View, core : settings::Core, ws : () -> String
         } else {
           sf::t("web-pages.plugins.bitwarden.authApiKey")
         }
-      }, fn() { bw_use_apikey.set(!bw_use_apikey.untracked()) }, tone=.Ghost, card_words=true, loc="src/sfpages/plugins.pion@stillfail")
+      }, fn() { bw_use_apikey.set(!bw_use_apikey.untracked()) }, tone=.Ghost, card_words=true, in_turn=fn() { [sf::t("web-pages.plugins.bitwarden.authPassword"), sf::t("web-pages.plugins.bitwarden.authApiKey")] }, in_turn_at=.Start, loc="src/sfpages/plugins.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/plugins.pion@stillfail")
   }, loc="src/sfpages/plugins.pion@stillfail")
@@ -372,7 +515,7 @@ fn bw_status_card_node(b : view::View, core : settings::Core, ws : () -> String,
 fn bw_unlock_card_node(b : view::View, core : settings::Core, ws : () -> String, view : () -> Option[codec::Json]) -> Unit {
   let bw_unlock_pin_field : ui::Field = ui::Field::new()
   let bw_unlock_master_field : ui::Field = ui::Field::new()
-  let pill_out = sf::card_foot_in(sf::button_height()) - sf::card_pad
+  let pill_out = sf::card_foot_in(sf::button_height()) - sf::card_pad_now()
   sf::page_card_node(b, footed=true, fn(k) {
     sf::card_lines_node(k, fn() { sf::t("web-pages.plugins.bitwarden.unlock") }, note=fn() { sf::t("web-pages.plugins.bitwarden.ask.lockedHint") }, loc="src/sfpages/plugins.pion@stillfail")
     k.show(fn() { settings::text(view(), "unlockMethod") == "pin" && !settings::flag(view(), "pinLockedOut") }, fn(s) {
@@ -415,11 +558,20 @@ fn bw_settings_group_node(b : view::View, core : settings::Core, ws : () -> Stri
   let timeout_label = fn(n : String) {
     sf::t("web-pages.plugins.bitwarden.timeoutMinutes", args=[("n", n)])
   }
+  // (one call saves any of them)
+  let asker = fn(setting : String) { core.asker(setting, "password.setSettings", fn() { [("workspace", ws())] }) }
+  let set = fn(setting : String, to : codec::Json, words : String) {
+    bw_act(asker(setting).core, signals::untracked(ws), "setSettings", [(setting, to)], words)
+  }
+  let locked = asker("indexWhileLocked")
   // Single cohesive settings group: Enable switch + Auto-lock picker + Disconnect
   sf::group_node(b, fn(g) {
     sf::switch_row_node(g, fn() { sf::t("web-pages.plugins.bitwarden.enableLabel") }, fn() { settings::flag(view(), "enabled") }, fn(on) {
       bw_act(core, signals::untracked(ws), "setEnabled", [("enabled", (if on { codec::Json::True } else { codec::Json::False }))], sf::t("web-pages.plugins.bitwarden.enableLabel"))
-    }, loc="src/sfpages/plugins.pion@stillfail")
+    }, busy=fn() { settings::is_doing(core, ["password.setEnabled"], [("workspace", ws())]) }, refused=fn() { settings::refused_of(core, ["password.setEnabled"], [("workspace", ws())]) }, loc="src/sfpages/plugins.pion@stillfail")
+    sf::switch_row_node(g, fn() { sf::t("web-pages.plugins.bitwarden.indexWhileLocked") }, fn() { settings::flag(view(), "indexWhileLocked") }, fn(on) {
+      set("indexWhileLocked", if on { codec::Json::True } else { codec::Json::False }, sf::t("web-pages.plugins.bitwarden.indexWhileLocked"))
+    }, note=fn() { sf::t("web-pages.plugins.bitwarden.indexWhileLockedNote") }, busy=locked.busy, refused=locked.refused, loc="src/sfpages/plugins.pion@stillfail")
     sf::row_box_node(g, fn() { sf::t("web-pages.plugins.bitwarden.timeout") }, opener=fn(at) {
       sf::menu_drag_button(at, count=fn() { 4 }) |> ignore
       fn() {
@@ -434,10 +586,10 @@ fn bw_settings_group_node(b : view::View, core : settings::Core, ws : () -> Stri
             "60" => 60.0
             _ => 15.0
           }
-          bw_act(core, signals::untracked(ws), "setSettings", [("timeoutMinutes", codec::Json::Number(n, Option::None))], sf::t("web-pages.plugins.bitwarden.timeout"))
+          set("timeoutMinutes", codec::Json::Number(n, Option::None), sf::t("web-pages.plugins.bitwarden.timeout"))
         }, from=.Node(at), search=false)
       }
-    }, fn(s) {
+    }, busy=asker("timeoutMinutes").busy, fn(s) {
       s.value(fn() { timeout_label(timeout_val()) })
       s.chevron()
     }, loc="src/sfpages/plugins.pion@stillfail")
@@ -479,10 +631,10 @@ fn bw_settings_group_node(b : view::View, core : settings::Core, ws : () -> Stri
           opts.push(sf::choice(cur, cur))
         }
         sf::pick(sf::t("web-pages.plugins.bitwarden.folder"), opts, cur, fn(picked) {
-          bw_act(core, signals::untracked(ws), "setSettings", [("folderName", settings::str(picked))], sf::t("web-pages.plugins.bitwarden.folder"))
+          set("folderName", settings::str(picked), sf::t("web-pages.plugins.bitwarden.folder"))
         }, from=.Node(at), search=opts.length() > 6)
       }
-    }, fn(s) {
+    }, busy=asker("folderName").busy, fn(s) {
       s.value(fn() { folder_label(folder_val()) })
       s.chevron()
     }, loc="src/sfpages/plugins.pion@stillfail")
@@ -513,10 +665,10 @@ fn bw_settings_group_node(b : view::View, core : settings::Core, ws : () -> Stri
             "5" => 5.0
             _ => 0.0
           }
-          bw_act(core, signals::untracked(ws), "setSettings", [("defaultMatch", codec::Json::Number(n, Option::None))], sf::t("web-pages.plugins.bitwarden.defaultMatch"))
+          set("defaultMatch", codec::Json::Number(n, Option::None), sf::t("web-pages.plugins.bitwarden.defaultMatch"))
         }, from=.Node(at), search=false)
       }
-    }, fn(s) {
+    }, busy=asker("defaultMatch").busy, fn(s) {
       s.value(fn() { match_label(match_val()) })
       s.chevron()
     }, loc="src/sfpages/plugins.pion@stillfail")

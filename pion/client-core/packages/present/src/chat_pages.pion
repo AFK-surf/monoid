@@ -7,7 +7,9 @@
 // `messageOf`) and `client/core-ts/src/format.ts` `dayLabel` / `clock` as the outline reads them.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
+import "json"
 import "views"
 
 /// Who a chat's page shows its messages for and by (`views.ts` `#peopleOf`): the viewer, the Slack people who are the
@@ -15,7 +17,7 @@ import "views"
 pub struct PagePeople {
   viewer : base_codec::Json
   slack_users : Array[String]
-  members : Array[base_codec::Json]
+  members : views::Members
   bots : Array[(String, String)]
   creator : base_codec::Json
 }
@@ -47,6 +49,22 @@ fn cp_field(entry : base_codec::Json, k : String) -> base_codec::Json {
     Some(v) => v
     None => base_codec::json_null()
   }
+}
+
+/// Thread summaries, secondary pages and a published picture only need attachment metadata.
+pub fn public_entry(e : base_codec::Json) -> base_codec::Json {
+  let files = match cj_get(e, "attachments") { Some(base_codec::Json::Arr(xs)) => xs; _ => return e }
+  let mut out = files
+  let mut changed = false
+  for i in 0..<files.length() {
+    let source = cj_get(files[i], "inlinePreview").is_some()
+    let version = cj_get(files[i], "pv").is_some()
+    if !source && !version { continue }
+    if !changed { out = files.copy(); changed = true }
+    if source { out[i] = cj_without(out[i], "inlinePreview") }
+    if version { out[i] = cj_without(out[i], "pv") }
+  }
+  if changed { cj_with(e, "attachments", base_codec::json_arr(out)) } else { e }
 }
 
 /// The message entry `n` makes (`entries.ts` `messageOf`).
@@ -99,7 +117,7 @@ fn cp_message_of(n : Int, entry : base_codec::Json, lang : String) -> base_codec
 
 /// A chat's messages of its entries (`entries.ts` `merge`): each message's entry and the edits put on it after it, in
 /// order of their seqs.
-pub fn merge_messages(entries : Array[(Int, base_codec::Json)], lang : String) -> Array[base_codec::Json] {
+pub fn merge_messages(entries : Array[(Int, base_codec::Json)], lang : String, media : Bool = false) -> Array[base_codec::Json] {
   let order : Array[Int] = []
   let runs : Map[Int, (base_codec::Json, Array[base_codec::Json])] = Map::new()
   for e in entries {
@@ -109,11 +127,11 @@ pub fn merge_messages(entries : Array[(Int, base_codec::Json)], lang : String) -
         if runs.get(n).is_none() {
           order.push(n)
         }
-        runs.set(n, (entry, []))
+        runs.set(n, (public_entry(entry), []))
       }
       Some("edit") => match cj_get(entry, "target") {
         Some(base_codec::Json::Num(t, _)) => match runs.get(t.to_int()) {
-          Some((_, edits)) => edits.push(entry)
+          Some((_, edits)) => edits.push(public_entry(entry))
           None => ()
         }
         _ => ()
@@ -129,6 +147,7 @@ pub fn merge_messages(entries : Array[(Int, base_codec::Json)], lang : String) -
       None => continue
     }
     let mut m = cp_message_of(n, entry, lang)
+    if media && cj_get(entry, "placed").is_some() { m = cj_with(m, "placed", cj_at(entry, "placed")) }
     for edit in edits {
       if cj_is_obj(cj_at(edit, "card")) {
         m = cj_with(m, "card", cj_at(edit, "card"))
@@ -146,6 +165,12 @@ pub fn merge_messages(entries : Array[(Int, base_codec::Json)], lang : String) -
       m = cj_with(m, "text", text)
       m = cj_with(m, "attachments", match cj_get(edit, "attachments") { Some(a) => a; None => base_codec::json_arr([]) })
       m = cj_with(m, "quotes", match cj_get(edit, "quotes") { Some(q) => q; None => base_codec::json_arr([]) })
+      if media {
+        match cj_get(edit, "placed") {
+          Some(names) => m = cj_with(m, "placed", names)
+          None => if cj_get(m, "placed").is_some() { m = cj_without(m, "placed") }
+        }
+      }
       if changed {
         m = cj_with(m, "editedAt", match cj_get(edit, "at") { Some(a) => a; None => base_codec::json_null() })
       }
@@ -232,7 +257,7 @@ pub fn letter_words(text : String) -> String {
 
 /// Another chat's title as a letter names it: without the mentions its first words began with, else those named
 /// (`cleanLetterTitle`).
-pub fn clean_letter_title(raw : String, bots : Array[(String, String)], members : Array[base_codec::Json]) -> String {
+pub fn clean_letter_title(raw : String, bots : Array[(String, String)], members : views::Members) -> String {
   let bare = one_line(without_mentions(raw))
   if bare.length() > 0 {
     return bare
@@ -297,24 +322,45 @@ fn cp_trimmed(v : base_codec::Json, k : String) -> Option[String] {
   }
 }
 
-/// Who decides a card, in words (`decisions.ts` `labelAssignee`, `decider`).
-pub fn label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> base_codec::Json {
-  cp_label_assignee(card, p, lang)
+/// Decode a small `base_codec::Json` sub-object into a `#derive(Json)` `core_bus` struct.
+pub fn typed_from_json[T : json::FromJson](j : base_codec::Json) -> Option[T] {
+  views::tv_decode(j)
 }
 
-fn cp_label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> base_codec::Json {
-  let who = match cp_trimmed(card, "assignee") {
+/// Convert a `#derive(Json)` `core_bus` struct to `base_codec::Json` (only for rare legacy sub-object bridges).
+pub fn typed_to_json[T : json::WriteJson](v : T) -> base_codec::Json {
+  match base_codec::json_parse(core_bus::strip_null_fields(json::to_string(v), keep_md_in_content=true)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => base_codec::Json::Null
+  }
+}
+
+/// Convert a raw job JSON into its presented, stamped, shaped `TypedJob`.
+pub fn typed_job_shown(j : base_codec::Json, c : PresentClock) -> Option[core_bus::TypedJob] {
+  views::tv_job(as_shaped("Job", present_times(job_shown(j, c), c)))
+}
+
+/// Who decides a card, in words (`decisions.ts` `labelAssignee`, `decider`).
+pub fn label_assignee_text(assignee : Option[String], p : PagePeople, lang : String) -> String {
+  let trimmed = match assignee {
+    Some(s) => {
+      let t = js_trim(s)
+      if t.length() > 0 { Some(t) } else { None }
+    }
+    None => None
+  }
+  let who = match trimmed {
     Some(w) => Some(w)
     None => match cp_trimmed(p.creator, "email") {
       Some(w) => Some(w)
       None => cp_trimmed(p.creator, "id")
     }
   }
-  let text = match who {
+  match who {
     Some(w) => if page_is_viewer(p.viewer, w, []) {
       i18n::tr(lang, "core-logic.decisions.assignee.you")
     } else {
-      let started = if cj_is_obj(p.creator) && cj_text(card, "assignee").is_none() {
+      let started = if cj_is_obj(p.creator) && assignee.is_none() {
         match cj_text(p.creator, "name") { Some(n) => if n.length() > 0 { Some(n) } else { None }; None => None }
       } else {
         None
@@ -327,11 +373,19 @@ fn cp_label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> 
     }
     None => i18n::tr(lang, "core-logic.decisions.assignee.none")
   }
-  cj_with(card, "assigneeText", base_codec::json_str(text))
+}
+
+/// Who decides a card, in words (`decisions.ts` `labelAssignee`, `decider`).
+pub fn label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> base_codec::Json {
+  cp_label_assignee(card, p, lang)
+}
+
+fn cp_label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> base_codec::Json {
+  cj_with(card, "assigneeText", base_codec::json_str(label_assignee_text(cj_text(card, "assignee"), p, lang)))
 }
 
 /// The name and source chat of a letter sent by an agent outside the chat.
-pub fn sent_message_by(message : base_codec::Json, text : String, bots : () -> Array[(String, String)], members : () -> Array[base_codec::Json], lang : String) -> Option[(String, base_codec::Json, Bool)] {
+pub fn sent_message_by(message : base_codec::Json, text : String, bots : () -> Array[(String, String)], members : () -> views::Members, lang : String) -> Option[(String, base_codec::Json, Bool)] {
   match sent_head(text) {
     Some((raw, link, rest, opened)) => Some((rest, base_codec::json_obj([
       ("name", base_codec::json_str(clean_letter_title(raw, bots(), members()))),
@@ -343,7 +397,7 @@ pub fn sent_message_by(message : base_codec::Json, text : String, bots : () -> A
 }
 
 /// A person's workspace name and their Slack picture, falling back to their workspace picture.
-pub fn person_message_by(message : base_codec::Json, members : Array[base_codec::Json], lang : String) -> base_codec::Json {
+pub fn person_message_by(message : base_codec::Json, members : views::Members, lang : String) -> base_codec::Json {
   let author = cj_text(message, "author").unwrap_or("")
   let said_name = match cj_text(message, "authorName") { Some(s) if s.length() > 0 => Some(s); _ => None }
   let name = match member_name(members, author) {
@@ -361,19 +415,9 @@ pub fn person_message_by(message : base_codec::Json, members : Array[base_codec:
     None => ()
   }
   if picture.is_none() {
-    for x in members {
-      match cj_text(x, "email") {
-        Some(e) => if mn_lower(e) == mn_lower(author) {
-          match cj_text(x, "picture") {
-            Some(pic) => if pic.length() > 0 {
-              picture = Some(pic)
-            }
-            None => ()
-          }
-          break
-        }
-        None => ()
-      }
+    match cj_text(members.of_email(author), "picture") {
+      Some(pic) => if pic.length() > 0 { picture = Some(pic) }
+      None => ()
     }
   }
   let by = [("name", base_codec::json_str(name))]
@@ -472,29 +516,38 @@ pub fn page_shown(message : base_codec::Json, agents : Array[base_codec::Json], 
   m
 }
 
-pub fn attachment_owner(agents : Array[base_codec::Json], path : Option[String], author : Option[String]) -> Option[String] {
-  match path {
-    Some(pth) => {
-      for a in agents {
-        let ws = match cj_text(cj_at(a, "session"), "workspace") {
-          Some(w) => w
-          None => "\u{0}"
-        }
-        if pth.starts_with(ws + "/") {
-          return cj_text(cj_at(a, "session"), "key")
-        }
-      }
+pub fn attachment_owner(agents : Array[base_codec::Json]) -> (Option[String], Option[String]) -> Option[String] {
+  let agent_keys = fn() -> Array[String] {
+    let keys : Array[String] = []
+    for a in agents {
+      if cj_text(cj_at(a, "session"), "key") is Some(k) { keys.push(k) }
     }
-    None => ()
+    keys
   }
-  match author {
-    Some(a) => Some(a)
-    None => if agents.length() > 0 { cj_text(cj_at(agents[0], "session"), "key") } else { None }
+  let upload_owner = managed_upload_owner(agent_keys)
+  let room_owner = session_room_owner(agent_keys)
+  fn(path : Option[String], author : Option[String]) -> Option[String] {
+    match path {
+      Some(pth) => {
+        if upload_owner(pth) is Some(k) { return Some(k) }
+        for a in agents {
+          let ws = cj_text(cj_at(a, "session"), "workspace").unwrap_or("\u{0}")
+          if pth.starts_with(ws + "/") || pth.starts_with(ws + "\\") {
+            return cj_text(cj_at(a, "session"), "key")
+          }
+        }
+        if room_owner(pth, author) is Some(k) { return Some(k) }
+      }
+      None => ()
+    }
+    match author {
+      Some(a) => Some(a)
+      None => if agents.length() > 0 { cj_text(cj_at(agents[0], "session"), "key") } else { None }
+    }
   }
 }
 
-/// What a page draws each message with (`drawn`): whose session keeps each of its files (`owner`, the agent whose
-/// workspace its path is in, else an agent's message's own, else the chat's first agent's), whether its agent is one of
+/// What a page draws each message with (`drawn`): whose session keeps each of its files (`owner`), whether its agent is one of
 /// the chat's (`by.here`), its words read as Markdown (`md`, of `md_of`: an agent's and still.fail's, never a person's)
 /// and which of an agent's files its text places (`placed`).
 pub fn page_drawn(messages : Array[base_codec::Json], agents : Array[base_codec::Json], md_of : (String) -> base_codec::Json) -> Array[base_codec::Json] {
@@ -506,6 +559,7 @@ pub fn page_drawn(messages : Array[base_codec::Json], agents : Array[base_codec:
     }
   }
   let out : Array[base_codec::Json] = []
+  let owner_of = attachment_owner(agents)
   for m in messages {
     if !cj_is_obj(m) {
       out.push(m)
@@ -521,7 +575,7 @@ pub fn page_drawn(messages : Array[base_codec::Json], agents : Array[base_codec:
             owned.push(f)
             continue
           }
-          match attachment_owner(agents, cj_text(f, "path"), author) {
+          match owner_of(cj_text(f, "path"), author) {
             Some(k) => owned.push(cj_with(f, "owner", base_codec::json_str(k)))
             None => owned.push(f)
           }
@@ -587,31 +641,12 @@ pub fn letters_by_chat(letters : Array[(base_codec::Json, String, String, Option
       }
     }
   }
-  // (the one written with last first; as JavaScript's stable sort leaves those of the same time)
-  let order : Array[String] = []
-  for k in keys {
-    let (_, _, _, at) = match chats.get(k) { Some(c) => c; None => continue }
-    let mut i = order.length()
-    while i > 0 {
-      let (_, _, _, pat) = match chats.get(order[i - 1]) { Some(c) => c; None => break }
-      if pat >= at {
-        break
-      }
-      i -= 1
-    }
-    let next : Array[String] = []
-    for j in 0..<i {
-      next.push(order[j])
-    }
-    next.push(k)
-    for j in i..<order.length() {
-      next.push(order[j])
-    }
-    order.clear()
-    for x in next {
-      order.push(x)
-    }
-  }
+  // Equal times keep the first appearance of each chat.
+  let order = views::js_sort(keys, fn(a : String, b : String) -> Int {
+    let x = match chats.get(a) { Some(c) => c.3; None => 0.0 }
+    let y = match chats.get(b) { Some(c) => c.3; None => 0.0 }
+    if x > y { -1 } else if x < y { 1 } else { 0 }
+  })
   let out : Array[base_codec::Json] = []
   for k in order {
     let (title, link, ls, _) = match chats.get(k) { Some(c) => c; None => continue }
@@ -634,10 +669,77 @@ pub fn letters_by_chat(letters : Array[(base_codec::Json, String, String, Option
   out
 }
 
+fn page_drawn_md_texts(messages : Array[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  for m in messages {
+    if cj_is_obj(cj_at(m, "notice")) || cj_text(m, "authorKind") == Some("person") { continue }
+    if cj_text(m, "text") is Some(t) && t.length() > 0 { out.push(t) }
+  }
+  out
+}
+
+fn cp_typed_letter_msg(m : base_codec::Json, lang : String) -> Option[core_bus::TypedChatMessage] {
+  let (card, opts_from_card) = match cj_get(m, "card") {
+    Some(base_codec::Json::Obj(fs)) => {
+      let (c, o) = views::project_card(base_codec::Json::Obj(fs), lang=lang)
+      (Some(c), o)
+    }
+    _ => (None, None)
+  }
+  let mut stripped = cj_with(cj_with(cj_with(m, "card", base_codec::json_null()), "notice", base_codec::json_null()), "decision", base_codec::json_null())
+  if !(cj_get(stripped, "thread") is Some(base_codec::Json::Num(_, _))) { stripped = cj_with(stripped, "thread", base_codec::json_int(0)) }
+  if !(cj_get(stripped, "ts") is Some(base_codec::Json::Str(_))) { stripped = cj_with(stripped, "ts", base_codec::json_str("")) }
+  if !(cj_get(stripped, "authorKind") is Some(base_codec::Json::Str(_))) { stripped = cj_with(stripped, "authorKind", base_codec::json_str("")) }
+  if !(cj_get(stripped, "author") is Some(base_codec::Json::Str(_))) { stripped = cj_with(stripped, "author", base_codec::json_str("")) }
+  if !(cj_get(stripped, "createdAt") is Some(base_codec::Json::Num(_, _))) { stripped = cj_with(stripped, "createdAt", base_codec::json_int(0)) }
+  let base : core_bus::TypedChatMessage = views::tv_decode(stripped)?
+  let options = match opts_from_card { Some(o) => Some(o); None => base.options }
+  Some(core_bus::TypedChatMessage::{ ..base, notice: None, decision: None, card, options })
+}
+
+/// Populate `time` fields on a `TypedChatLettersView` directly (matching `present_times` for `ChatLettersView`).
+pub fn stamp_chat_letters(v : core_bus::TypedChatLettersView, c : PresentClock) -> core_bus::TypedChatLettersView {
+  let chats : Array[core_bus::TypedLetterChat] = []
+  for ch in v.chats.items {
+    let letters : Array[core_bus::TypedChatMessage] = []
+    for m in ch.letters.items {
+      let time = if m.created_at > 0L {
+        Some(views::tv_said_at_one(
+          "createdAt",
+          views::format_relative_time(m.created_at, c.now, c.offset_min, c.lang),
+          views::format_absolute_time(m.created_at, c.offset_min),
+        ))
+      } else {
+        m.time
+      }
+      letters.push(core_bus::TypedChatMessage::{ ..m, time })
+    }
+    let ch_time = if ch.last_active_at > 0L {
+      let ms = ch.last_active_at.to_double()
+      Some(core_bus::Fields::of([
+        core_bus::TypedStampEntry::{
+          key: "lastActiveAt",
+          stamp: core_bus::TypedStamp::{
+            at: ms,
+            ago: views::format_relative_time(ch.last_active_at, c.now, c.offset_min, c.lang),
+            full: views::format_absolute_time(ch.last_active_at, c.offset_min),
+            until: time_until(ms, c.now, c.lang),
+            past: ch.last_active_at <= c.now,
+          },
+        },
+      ]))
+    } else {
+      ch.time
+    }
+    chats.push(core_bus::TypedLetterChat::{ ..ch, time: ch_time, letters: core_bus::Rows::of(letters) })
+  }
+  core_bus::TypedChatLettersView::{ ..v, chats: core_bus::Rows::of(chats) }
+}
+
 /// What a chat's agents and other chats' wrote each other (`#chatLetters`): `entries` and `letters` all of its held, in
 /// any order; `title` and `agents` its page's; `whole` once all is here.
 pub fn chat_letters_value(
-  title : base_codec::Json,
+  title : String,
   thread : base_codec::Json,
   agents : Array[base_codec::Json],
   entries : Array[(Int, base_codec::Json)],
@@ -647,7 +749,8 @@ pub fn chat_letters_value(
   md_of : (String) -> base_codec::Json,
   lang : String,
   brand : String,
-) -> base_codec::Json {
+  preload_md~ : Option[(Array[String]) -> Unit] = None,
+) -> core_bus::TypedChatLettersView {
   let keys = thread_members(thread)
   let written : Array[base_codec::Json] = []
   for m in merge_messages(entries, lang) {
@@ -660,23 +763,11 @@ pub fn chat_letters_value(
   }
   // (by when written, as JavaScript's stable sort leaves those of the same time)
   let at = fn(m : base_codec::Json) -> Double { match cj_num(m, "createdAt") { Some(n) => n; None => 0.0 } }
-  let mut sorted : Array[base_codec::Json] = []
-  for m in written {
-    let a = at(m)
-    let mut i = sorted.length()
-    while i > 0 && at(sorted[i - 1]) > a {
-      i -= 1
-    }
-    let next : Array[base_codec::Json] = []
-    for j in 0..<i {
-      next.push(sorted[j])
-    }
-    next.push(m)
-    for j in i..<sorted.length() {
-      next.push(sorted[j])
-    }
-    sorted = next
-  }
+  let sorted = views::js_sort(written, fn(a : base_codec::Json, b : base_codec::Json) -> Int {
+    let x = at(a)
+    let y = at(b)
+    if x < y { -1 } else if x > y { 1 } else { 0 }
+  })
   let shown : Array[(base_codec::Json, String, String, Option[String])] = []
   for m in sorted {
     if !is_letter(m, keys) {
@@ -695,27 +786,37 @@ pub fn chat_letters_value(
     }
     shown.push((s, way, ltitle, link))
   }
-  let chats : Array[base_codec::Json] = []
-  for c in letters_by_chat(shown, lang) {
-    chats.push(cj_with(c, "letters", base_codec::json_arr(page_drawn(cj_arr(c, "letters"), agents, md_of))))
+  if preload_md is Some(pre) {
+    let msgs : Array[base_codec::Json] = []; for item in shown { msgs.push(item.0) }
+    let texts = page_drawn_md_texts(msgs); if texts.length() > 1 { pre(texts) }
   }
-  base_codec::json_obj([("title", title), ("chats", base_codec::json_arr(chats)), ("whole", base_codec::json_bool(whole))])
+  let chats : Array[core_bus::TypedLetterChat] = []
+  for c in letters_by_chat(shown, lang) {
+    let drawn = page_drawn(cj_arr(c, "letters"), agents, md_of)
+    let letters_t : Array[core_bus::TypedChatMessage] = []
+    for d in drawn {
+      if cp_typed_letter_msg(d, lang) is Some(lm) { letters_t.push(lm) }
+    }
+    chats.push(core_bus::TypedLetterChat::{
+      key: cj_text(c, "key").unwrap_or(""),
+      title: cj_text(c, "title").unwrap_or(""),
+      link: views::tv_str(c, "link"),
+      last: cj_text(c, "last").unwrap_or(""),
+      last_active_at: views::tv_i64(c, "lastActiveAt").unwrap_or(0L),
+      time: None,
+      letters: core_bus::Rows::of(letters_t),
+    })
+  }
+  core_bus::TypedChatLettersView::{ title, chats: core_bus::Rows::of(chats), whole }
 }
 
-/// A chat's messages that say something besides words, as its page draws them (`#thingsMade`): not letters, not
-/// still.fail's, those with files or a web address.
-pub fn things_messages(
-  thread : base_codec::Json,
-  agents : Array[base_codec::Json],
-  entries : Array[(Int, base_codec::Json)],
-  p : PagePeople,
-  md_of : (String) -> base_codec::Json,
-  lang : String,
-  brand : String,
-) -> Array[base_codec::Json] {
+/// The messages of `entries` merged with their edits (`merge`) that say something besides words: not letters, not
+/// still.fail's, those with files or a web address; not yet drawn. Of the same entries, or of only those that may
+/// (`entry_things_rows` and the messages their edits change), it comes out the same.
+pub fn things_merged(thread : base_codec::Json, entries : Array[(Int, base_codec::Json)], lang : String, media : Bool = false) -> Array[base_codec::Json] {
   let keys = thread_members(thread)
-  let shown : Array[base_codec::Json] = []
-  for m in merge_messages(entries, lang) {
+  let some : Array[base_codec::Json] = []
+  for m in merge_messages(entries, lang, media~) {
     if is_letter(m, keys) || is_station_author(cj_text(m, "authorKind")) {
       continue
     }
@@ -724,49 +825,27 @@ pub fn things_messages(
     if !has_files && !text.contains("://") {
       continue
     }
-    shown.push(page_shown(m, agents, PagePeople::{ viewer: p.viewer, slack_users: [], members: p.members, bots: [], creator: p.creator }, lang, brand))
+    some.push(m)
   }
-  page_drawn(shown, agents, md_of)
+  some
 }
 
-/// What was said in a chat besides words (`#chatThings`): `pulls_shown` puts on each pull request what its card says.
-pub fn chat_things_value(
-  title : base_codec::Json,
-  whole : Bool,
-  messages : Array[base_codec::Json],
-  q : String,
-  pulls_shown : (base_codec::Json) -> base_codec::Json,
-  now_ms : Int64,
-  offset_min : Int,
+/// `things_merged`'s messages as the chat's page draws them (`shownMessage`, `drawn`).
+pub fn things_shown(
+  some : Array[base_codec::Json],
+  agents : Array[base_codec::Json],
+  p : PagePeople,
+  md_of : (String) -> base_codec::Json,
   lang : String,
-) -> base_codec::Json {
-  let (media, files, links, pulls0) = things_of(messages)
-  let pulls : Array[base_codec::Json] = []
-  for pr in pulls0 {
-    pulls.push(pulls_shown(pr))
+  brand : String,
+  preload_md~ : Option[(Array[String]) -> Unit] = None,
+) -> Array[base_codec::Json] {
+  let shown : Array[base_codec::Json] = []
+  for m in some {
+    shown.push(page_shown(m, agents, PagePeople::{ viewer: p.viewer, slack_users: [], members: p.members, bots: [], creator: p.creator }, lang, brand))
   }
-  let words = search_terms(q)
-  let found_media = things_having(media, words)
-  let days = media_days(
-    found_media,
-    fn(ms : Double) -> String { views::format_day_label(ms.floor().to_int64(), now_ms, offset_min, lang) },
-    fn(ms : Double) -> String { views::format_clock(ms.floor().to_int64(), offset_min) },
-  )
-  base_codec::json_obj([
-    ("title", title),
-    ("whole", base_codec::json_bool(whole)),
-    ("counts", base_codec::json_obj([
-      ("media", base_codec::json_int(media.length())),
-      ("files", base_codec::json_int(files.length())),
-      ("links", base_codec::json_int(links.length())),
-      ("pulls", base_codec::json_int(pulls.length())),
-    ])),
-    ("media", base_codec::json_arr(found_media)),
-    ("files", base_codec::json_arr(things_having(files, words))),
-    ("links", base_codec::json_arr(things_having(links, words))),
-    ("pulls", base_codec::json_arr(things_having(pulls, words))),
-    ("mediaDays", base_codec::json_arr(days)),
-  ])
+  if preload_md is Some(pre) { let texts = page_drawn_md_texts(shown); if texts.length() > 1 { pre(texts) } }
+  page_drawn(shown, agents, md_of)
 }
 
 /// Lightweight per-message metadata for a chat's outline (`people_outline`): read solely from covering `entry_person`.
@@ -789,12 +868,12 @@ pub fn chat_outline_value_meta(
   offset_min : Int,
   lang : String,
   elsewhere : Array[(String, Int, Double, String)] = [],
-) -> base_codec::Json {
+) -> core_bus::TypedChatOutlineView {
   let dates : Array[String] = []
-  let days : Map[String, (String, Array[base_codec::Json], Array[base_codec::Json])] = Map::new()
+  let days : Map[String, (String, Array[Int64], Array[core_bus::TypedOutlineElsewhere])] = Map::new()
   let mut others = false
   let count = people.length() + elsewhere.length()
-  let get_day = fn(at : Option[Double]) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+  let get_day = fn(at : Option[Double]) -> (Array[Int64], Array[core_bus::TypedOutlineElsewhere]) {
     let date = match at {
       Some(t) if t > 0.0 => {
         let (y, mo, d, _, _, _) = views::local_parts(t.floor().to_int64(), offset_min)
@@ -810,8 +889,8 @@ pub fn chat_outline_value_meta(
           Some(t) if t > 0.0 => views::format_day_label(t.floor().to_int64(), now_ms, offset_min, lang)
           _ => ""
         }
-        let seqs : Array[base_codec::Json] = []
-        let exts : Array[base_codec::Json] = []
+        let seqs : Array[Int64] = []
+        let exts : Array[core_bus::TypedOutlineElsewhere] = []
         days.set(date, (label, seqs, exts))
         (seqs, exts)
       }
@@ -822,19 +901,16 @@ pub fn chat_outline_value_meta(
       others = true
     }
     let (seqs, _) = get_day(m.at)
-    seqs.push(base_codec::json_int(m.seq))
+    seqs.push(m.seq.to_int64())
   }
   for e in elsewhere {
     let (ekey, eafter, eat, euser) = e
     if !others && !page_is_viewer(viewer, euser, slack_users) {
       others = true
     }
-    let (_, exts) = get_day(if eat > 0.0 { Some(eat) } else { None })
-    exts.push(base_codec::json_obj([
-      ("key", base_codec::json_str(ekey)),
-      ("after", base_codec::json_int(eafter)),
-      ("at", base_codec::json_int64(eat.floor().to_int64())),
-    ]))
+    let at_ok = eat > 0.0 && eat.is_finite()
+    let (_, exts) = get_day(if at_ok { Some(eat) } else { None })
+    exts.push(core_bus::TypedOutlineElsewhere::{ key: ekey, after: eafter.to_int64(), at: if eat.is_finite() { eat.floor().to_int64() } else { 0L } })
   }
   if elsewhere.length() > 0 && dates.length() > 1 {
     for i in 1..<dates.length() {
@@ -847,52 +923,12 @@ pub fn chat_outline_value_meta(
       dates[j] = cur
     }
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedOutlineDay] = []
   for d in dates {
     let (label, seqs, exts) = match days.get(d) { Some(x) => x; None => continue }
-    let fs : Array[(String, base_codec::Json)] = [
-      ("date", base_codec::json_str(d)),
-      ("day", base_codec::json_str(label)),
-      ("seqs", base_codec::json_arr(seqs)),
-    ]
-    if exts.length() > 0 {
-      fs.push(("elsewhere", base_codec::json_arr(exts)))
-    }
-    out.push(base_codec::json_obj(fs))
+    out.push(core_bus::TypedOutlineDay::{ date: d, day: label, seqs: core_bus::Rows::of(seqs), elsewhere: if exts.length() > 0 { Some(core_bus::Rows::of(exts)) } else { None } })
   }
-  base_codec::json_obj([
-    ("days", base_codec::json_arr(out)),
-    ("count", base_codec::json_int(count)),
-    ("others", base_codec::json_bool(others)),
-    ("held", base_codec::json_int(held)),
-    ("of", base_codec::json_int(of)),
-    ("whole", base_codec::json_bool(whole)),
-  ])
-}
-
-/// A chat's outline (`#chatOutline`): which messages people said, by the local day oldest first, `count` of them,
-/// whether anyone but the viewer said any (`others`), and how much of the chat is held (`held`, `of`, `whole`).
-pub fn chat_outline_value(
-  people : Array[base_codec::Json],
-  viewer : base_codec::Json,
-  slack_users : Array[String],
-  held : Int,
-  of : Int,
-  whole : Bool,
-  now_ms : Int64,
-  offset_min : Int,
-  lang : String,
-) -> base_codec::Json {
-  let metas : Array[PersonMeta] = []
-  for m in people {
-    if cj_text(m, "authorKind") != Some("person") {
-      continue
-    }
-    let seq = match cj_num(m, "seq") { Some(s) => s.to_int(); None => continue }
-    let author = match cj_text(m, "author") { Some(a) => a; None => "" }
-    metas.push(PersonMeta::{ seq, at: cj_num(m, "createdAt"), author })
-  }
-  chat_outline_value_meta(metas, viewer, slack_users, held, of, whole, now_ms, offset_min, lang)
+  core_bus::TypedChatOutlineView::{ days: core_bus::Rows::of(out), count, others, held, of, whole }
 }
 
 fn cp_two(n : Int) -> String {

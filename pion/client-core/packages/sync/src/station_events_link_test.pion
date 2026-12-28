@@ -1,6 +1,7 @@
 // A station's link as its `/events` stream says it (`station_events_link.pion`), after `client/core-ts/src/station/
 // link.ts` `setLink` and `#retrying`, on the runtime's virtual clock (`station_events_wake_test.pion`'s stream): up as
-// it opens, coming back as it ends or fails while reached, down past `LINK_MISSES`, refused for a lock down with its
+// it opens, coming back as it ends or fails while reached, still being opened as it fails while never reached, down past
+// `LINK_MISSES` (at the first miss of one never reached that the cloud says is offline), refused for a lock down with its
 // words, answered no `error`, tried again by a wake, and nothing said once let go of.
 
 import "effect"
@@ -58,16 +59,55 @@ test "link: up as it opens; ended, coming back with why; failing again down past
   lk_must(lk_said(env) == "reconnecting|连接已断开|-|-|-", "ended by the station: " + lk_said(env))
 }
 
-test "link: never reached, down at the first miss; silent before it opens, down with the silence's words" {
+test "link: never reached, still being opened while it misses fewer than LINK_MISSES times, down at the last; silent, with the silence's words" {
   let env = wk_env()
   wk_end(env, 0, None)
-  // (as a link never opened: a stream that never opened misses at once)
+  // (as a link never opened: a workspace switched to, its stream let go of and followed again)
   env.ev.link.forget()
+  // a blip of the way (a leaf without ingress for a few milliseconds): still being opened, not down
+  wk_end(env, lk_next(env), Some("leaf ingress unavailable"))
+  lk_must(lk_said(env) == "connecting|leaf ingress unavailable|-|-|-", "never reached, one miss: being opened: " + lk_said(env))
   wk_end(env, lk_next(env), Some("dial failed"))
-  lk_must(lk_said(env) == "offline|dial failed|-|-|-", "never reached: down at once: " + lk_said(env))
+  lk_must(lk_said(env) == "connecting|dial failed|-|-|-", "two misses: being opened: " + lk_said(env))
+  // the third: down
+  wk_end(env, lk_next(env), Some("dial failed"))
+  lk_must(lk_said(env) == "offline|dial failed|-|-|-", "LINK_MISSES: down: " + lk_said(env))
   let _ = lk_next(env)
   env.rt.advance(STREAM_IDLE_MS + 100)
-  lk_must(lk_said(env) == "offline|与 station 的连接无响应|-|-|-", "silent before it said anything: " + lk_said(env))
+  lk_must(lk_said(env) == "offline|与 station 的连接无响应|-|-|-", "silent: " + lk_said(env))
+  // never reached and opened at last within the grace: up, nothing it missed said
+  let env2 = wk_env()
+  wk_end(env2, 0, None)
+  env2.ev.link.forget()
+  wk_end(env2, lk_next(env2), Some("leaf ingress unavailable"))
+  let i = lk_next(env2)
+  wk_ping(env2, i)
+  lk_must(lk_said(env2) == "online|-|-|-|-", "opened after a miss: " + lk_said(env2))
+}
+
+test "link: never reached, the cloud saying it is offline, down at the first miss; a lock or a status at once whatever the grace" {
+  let env = wk_env()
+  wk_end(env, 0, None)
+  env.ev.link.forget()
+  env.ev.set_cloud_online(false)
+  wk_end(env, lk_next(env), Some("dial failed"))
+  lk_must(lk_said(env) == "offline|dial failed|-|-|-", "the cloud says offline: down at once: " + lk_said(env))
+  // (reached before, the cloud's word lags: coming back as ever)
+  let env2 = wk_env()
+  env2.ev.set_cloud_online(false)
+  wk_end(env2, 0, Some("mesh: way gone"))
+  lk_must(lk_said(env2) == "reconnecting|mesh: way gone|-|-|-", "reached before: coming back: " + lk_said(env2))
+  // never reached, refused for its lock: down at once; answered with a status: error at once
+  let env3 = wk_env()
+  wk_end(env3, 0, None)
+  env3.ev.link.forget()
+  wk_end(env3, lk_next(env3), Some("lock_unconfirmed:设备未获批\n{\"code\":\"lock_unconfirmed\"}"))
+  lk_must(lk_said(env3).starts_with("offline|") && lk_said(env3).contains("|lock|"), "lock: down at once: " + lk_said(env3))
+  let env4 = wk_env()
+  wk_end(env4, 0, None)
+  env4.ev.link.forget()
+  wk_end(env4, lk_next(env4), Some("events stream status 426: station_too_old"))
+  lk_must(lk_said(env4).starts_with("error|"), "426: error at once: " + lk_said(env4))
 }
 
 test "link: refused for a lock, down with the refusal's words; answered no, error, a wake bringing it back" {

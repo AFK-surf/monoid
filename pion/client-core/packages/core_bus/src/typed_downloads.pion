@@ -1,0 +1,92 @@
+// What comes to this device (`downloads`): the files it downloads and those opened and let go being brought after
+// everything else, as the core makes them and the app reads them, whole (`view_pipe.pion`). The names are
+// `shared/shapes/drive.ts`' own, and so is what each field says.
+
+import "json"
+
+/// A chat's file as its message has it (`Attachment`): what opening it again needs.
+#derive(Eq, Json)
+pub struct TypedKeptFile {
+  pub name : String
+  pub path : String
+  pub size : Int64
+  #json(default = 0L)
+  pub width : Int64
+  #json(default = 0L)
+  pub height : Int64
+  #json(default = "")
+  pub thumbhash : String
+  #json(default = 0L)
+  pub duration : Int64
+  #json(default = 0)
+  pub frames : Int
+  #json(default = "")
+  pub owner : String
+  #json(default = "")
+  pub upload : String
+  #json(default = false)
+  pub held : Bool
+}
+
+/// Where a file was opened, as what opened it said (`KeptFrom`), also as it is written down.
+#derive(Eq, Json)
+pub struct TypedKeptFrom {
+  pub thread : Option[Int64]
+  pub session : Option[String]
+  pub file : Option[TypedKeptFile]
+  pub root : Option[String]
+  pub path : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedDownload {
+  pub id : String
+  pub station : String
+  pub purpose : Option[String]
+  pub key : Option[String]
+  pub root : Option[String]
+  pub path : Option[String]
+  #json(default = false)
+  pub zip : Bool
+  pub name : String
+  pub title : String
+  pub size : Int64
+  pub loaded : Int64
+  pub progress : Double
+  pub state : String
+  pub active : Bool
+  pub rate : Option[Int64]
+  pub status_text : String
+  pub error : Option[String]
+  pub started_at : Int64
+  pub from : Option[TypedKeptFrom]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedKeeping {
+  pub id : String
+  pub station : String
+  pub key : Option[String]
+  pub root : Option[String]
+  pub path : Option[String]
+  pub name : String
+  pub title : String
+  pub size : Int64
+  pub loaded : Int64
+  pub progress : Double
+  pub state : String
+  pub rate : Option[Int64]
+  #json(default = false)
+  pub wanted : Bool
+  pub from : Option[TypedKeptFrom]
+  pub status_text : String
+}
+
+#derive(Eq, Json)
+pub struct TypedDownloadsView {
+  pub downloads : Rows[TypedDownload]
+  #json(default = Rows::of([]))
+  pub keeping : Rows[TypedKeeping]
+}

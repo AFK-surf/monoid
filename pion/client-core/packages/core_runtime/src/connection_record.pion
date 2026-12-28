@@ -10,10 +10,10 @@ extern "C" fn pion_core_perf_note(line : Ptr, len : Int64) -> Unit
 
 fn runtime_connection_recorder() -> mesh::Recorder {
   mesh::Recorder::{
-    on_fn: fn() -> Bool { pion_core_perf_on() != 0 },
+    on_fn: fn() -> Bool { unsafe { pion_core_perf_on() } != 0 },
     line_fn: fn(line : String) -> Unit {
       let bytes = line.to_bytes()
-      pion_core_perf_note(bytes_data_ptr(bytes), bytes.length().to_int64())
+      unsafe { pion_core_perf_note(bytes_data_ptr(bytes), bytes.length().to_int64()) }
       let _ = bytes.length()
     },
   }
@@ -56,8 +56,8 @@ fn record_station_events(stream : sync::StationEventStream, station : String, tr
       (stream.open_k)(path, headers, head, record_sse_chunk(station, traffic, chunk), done)
     },
     open_live_k: match stream.open_live_k {
-      Some(open) => Some(fn(path, headers, head, chunk, live, done) {
-        open(path, headers, head, record_sse_chunk(station, traffic, chunk), live, done)
+      Some(open) => Some(fn(path, headers, head, chunk, live, fallback, done) {
+        open(path, headers, head, record_sse_chunk(station, traffic, chunk), live, fallback, done)
       })
       None => None
     },

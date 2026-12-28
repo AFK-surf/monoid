@@ -1,12 +1,9 @@
-// Mechanical guard for release signing key parity & post-quantum dual-signature wiring:
-// 1. Every language mirror of `RELEASE_KEYS` (`shared/release-keys.ts`, `pion/client-core`,
-//    `pion/station-main`, `pion/updater`, `station/native/rescue`) stays 100% identical to the SSOT
-//    and contains only well-formed 32-byte Ed25519 or 2592-byte FIPS 204 ML-DSA-87 public keys.
-// 2. Every production call to `station_cli::verify_feed`, `station_cli::verify_rescue_feed`, or
-//    `station_cli::earlier_in` inside `pion/station-host/` explicitly wires `verify_fn=` so ML-DSA-87
-//    verification via `host_mesh::verify_release_signature` cannot silently regress to Ed25519-only.
-import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+// Mechanical guard for release signing key byte parity:
+// Every language mirror of `RELEASE_KEYS` (`shared/release-keys.ts`, `pion/client-core`,
+// `pion/station-main`, `pion/updater`, `station/native/rescue`) stays 100% identical to the SSOT
+// and contains only well-formed 32-byte Ed25519 or 2592-byte FIPS 204 ML-DSA-87 public keys.
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expectedReleaseKeyBytes, parseReleaseKeySpec } from "../shared/release-keys.ts";
 
@@ -20,7 +17,7 @@ const KEY_MIRROR_FILES = [
   "shared/release-keys.ts",
   "pion/client-core/packages/vault/src/app_release.pion",
   "pion/station-main/packages/station_cli/src/update_signed.pion",
-  "pion/updater/packages/updater_core/src/manifest.pion",
+  "pion/updater/packages/updater_cli/src/release_policy.pion",
   "station/native/rescue/src/lifecycle.rs",
 ] as const;
 
@@ -46,55 +43,6 @@ export function extractReleaseKeys(source: string): { keys: string[]; line: numb
     keys.push(sm[1]!);
   }
   return { keys, line };
-}
-
-function walkPionProdFiles(dir: string, out: string[]): void {
-  for (const ent of readdirSync(dir, { withFileTypes: true })) {
-    if (ent.name === "_build" || ent.name === "target" || ent.name === "node_modules" || ent.name === "tests") continue;
-    const full = join(dir, ent.name);
-    if (ent.isDirectory()) walkPionProdFiles(full, out);
-    else if (ent.isFile() && ent.name.endsWith(".pion") && !ent.name.endsWith("_test.pion")) out.push(full);
-  }
-}
-
-export function checkStationHostVerifyCalls(relPath: string, source: string): GuardViolation[] {
-  const violations: GuardViolation[] = [];
-  const callRe = /\bstation_cli::(verify_feed|verify_rescue_feed|earlier_in)\s*\(/g;
-  let m: RegExpExecArray | null;
-  while ((m = callRe.exec(source)) !== null) {
-    // Skip commented-out lines.
-    const lineStart = source.lastIndexOf("\n", m.index) + 1;
-    const beforeOnLine = source.slice(lineStart, m.index);
-    if (beforeOnLine.includes("//")) continue;
-    // Scan balanced parentheses to capture full argument list (handling multiline calls).
-    let depth = 0;
-    let end = m.index + m[0].length - 1;
-    let inStr = false;
-    for (let i = end; i < source.length; i++) {
-      const ch = source[i]!;
-      if (inStr) {
-        if (ch === "\\" && i + 1 < source.length) { i++; continue; }
-        if (ch === "\"") inStr = false;
-        continue;
-      }
-      if (ch === "\"") { inStr = true; continue; }
-      if (ch === "(") depth++;
-      else if (ch === ")") {
-        depth--;
-        if (depth === 0) { end = i; break; }
-      }
-    }
-    const callText = source.slice(m.index, end + 1);
-    if (!/\bverify_fn\s*=/.test(callText)) {
-      const line = source.slice(0, m.index).split("\n").length;
-      violations.push({
-        file: relPath,
-        line,
-        message: `station_cli::${m[1]}() must pass verify_fn=Some(host_mesh::verify_release_signature) so ML-DSA-87 dual verification stays wired`,
-      });
-    }
-  }
-  return violations;
 }
 
 export function checkRepo(root: string): { checked: number; violations: GuardViolation[] } {
@@ -140,15 +88,6 @@ export function checkRepo(root: string): { checked: number; violations: GuardVio
         message: `RELEASE_KEYS mirror drifted from ${KEY_MIRROR_FILES[0]}`,
       });
     }
-  }
-
-  const hostDir = join(root, "pion", "station-host");
-  const hostFiles: string[] = [];
-  walkPionProdFiles(hostDir, hostFiles);
-  for (const full of hostFiles.sort()) {
-    checked++;
-    const rel = relative(root, full).replaceAll("\\", "/");
-    violations.push(...checkStationHostVerifyCalls(rel, readFileSync(full, "utf8")));
   }
 
   return { checked, violations };

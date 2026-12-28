@@ -1,0 +1,1126 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// 待处理 on a phone (attention_page_node_v3) a block a row: each row made only as it comes into view and given to
+// another of its kind as one goes and another comes, every part of it the row it holds now; a row changed tells that row
+// alone; no row holds a menu of its own until one is opened on it. What 120 rows cost against 10, each row reached and
+// pressed opening its own chat, each section's last row with no line under it.
+
+///|
+fn apv_s(x : String) -> codec::Json {
+  codec::Json::String(x)
+}
+
+///|
+fn apv_n(x : Double) -> codec::Json {
+  codec::Json::Number(x, Option::None)
+}
+
+///|
+/// A notice with `pairs`, the rest it always says empty.
+fn apv_notice(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  let all : Array[(String, codec::Json)] = []
+  for k in ["workspace", "stationId", "tag", "url"] { all.push((k, apv_s(""))) }
+  for p in pairs { all.push(p) }
+  apv_obj(all)
+}
+
+///|
+fn apv_obj(fields : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(fields))
+}
+
+///|
+/// The `i`th row's title: 对话 001, 对话 002, …
+fn apv_title(i : Int) -> String {
+  let n = (i + 1).to_string()
+  "对话 " + (if i < 9 { "00" } else if i < 99 { "0" } else { "" }) + n
+}
+
+///|
+/// The `i`th of workspace ws1's 待处理: one in four gone wrong, one in four a card waiting, the rest unread; newest
+/// first; `title` its title, `ends` when a login of it runs out (0: none).
+fn apv_item(i : Int, title : String, ends? : Double) -> codec::Json {
+  let kind = match i % 4 {
+    0 => "alert"
+    1 => "wait"
+    _ => "done"
+  }
+  let fields : Array[(String, codec::Json)] = [
+    ("kind", apv_s(kind)),
+    ("workspace", apv_s("ws1")),
+    ("station", apv_s("ws1/st1")),
+    ("stationName", apv_s("st1")),
+    ("session", apv_s("s-\{i}")),
+    ("thread", apv_n((i + 1).to_double())),
+    ("title", apv_s(title)),
+    ("what", apv_s("第 \{i + 1} 条要看的")),
+    ("seq", apv_n((10 + i).to_double())),
+    ("at", apv_n(-((i + 1).to_double() * 60000.0))),
+  ]
+  match ends {
+    Some(e) if e > 0.0 => fields.push(("loginEnds", apv_n(e)))
+    _ => ()
+  }
+  apv_obj(fields)
+}
+
+///|
+/// The core's marks of ws1 listing `items`, and `snoozed` let wait.
+fn apv_marks(items : Array[codec::Json], snoozed? : Array[codec::Json]) -> codec::Json {
+  let snoozed = snoozed.unwrap_or([])
+  // (copies: a test changing its array after leaves what was said as it was, as the core's values are)
+  apv_obj([("workspaces", apv_obj([("ws1", apv_obj([("workspaceName", apv_s("家")), ("items", codec::Json::Array(items.copy())), ("snoozedItems", codec::Json::Array(snoozed.copy()))]))]))])
+}
+
+///|
+fn apv_items(n : Int) -> Array[codec::Json] {
+  collections::arr_makei(n, fn(i) { apv_item(i, apv_title(i)) })
+}
+
+///|
+/// What 待处理 reads: its marks (`marks`), the inbox on, the notices of `记录` (`notices`); each call kept in `calls`.
+struct ApvSource {
+  marks : signals::Signal[codec::Json]
+  notices : signals::Signal[codec::Json]
+  calls : Array[(String, codec::Json)]
+  src : sfbase::Source
+}
+
+///|
+fn apv_source(items : Array[codec::Json]) -> ApvSource {
+  let marks = signals::signal(apv_marks(items))
+  let notices = signals::signal(apv_obj([("items", codec::Json::Array([]))]))
+  let calls : Array[(String, codec::Json)] = []
+  let prefs = apv_obj([("workspace", apv_s("ws1")), ("features", apv_obj([("inbox", codec::Json::True)]))])
+  let spaces = codec::Json::Array([apv_obj([("loaded", codec::Json::True), ("account", apv_obj([("email", apv_s("lin@example.com"))])), ("workspaces", codec::Json::Array([apv_obj([("id", apv_s("ws1")), ("name", apv_s("家"))])]))])])
+  let base = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "workspaceMarks" => Some(marks.get())
+      "prefs" => Some(prefs)
+      "notices" => Some(notices.get())
+      "workspaces" => Some(spaces)
+      _ => Option::None
+    }
+  }, call=fn(name, params, done) {
+    calls.push((name, params))
+    done(Ok(codec::Json::Null))
+  })
+  // (the time of day the Tester's: on as its frames' clock goes, so a login's minutes count down)
+  let src = sfbase::Source::{ ..base, now: fn() { ui::wall_ms() } }
+  ApvSource::{ marks, notices, calls, src }
+}
+
+///|
+fn apv_ws() -> sfbase::Workspace {
+  sfbase::Workspace::{ id: "ws1", name: "家", emoji: "", icon: "", email: "" }
+}
+
+///|
+/// What a test of 待处理 leaves for those after it in its batch: nothing. Its window let go (no page of it still
+/// following the globals it reads, letting go what another test let go), the app's and 待处理's globals as at the start.
+fn apv_done() -> Unit {
+  sf::presenters_reset()
+  ui::run_let_go()
+  ui::host_let_go()
+  sfbase::reset()
+  attention_reset()
+  wide.attention_tab.set("all")
+  wide.attention_ws.set("")
+  wide.attention_snoozed_open.set(false)
+}
+
+///|
+/// 待处理 as a phone's page (390 by 844) over `s`, settled.
+fn apv_open(s : ApvSource, w? : Double, h? : Double) -> ui::Tester {
+  sfbase::reset()
+  attention_reset()
+  sf::set_words(sfbase::fill)
+  wide.attention_tab.set("all")
+  wide.attention_ws.set("")
+  wide.attention_snoozed_open.set(false)
+  let w = w.unwrap_or(390.0)
+  let h = h.unwrap_or(844.0)
+  // (the page made only once the frames are counted: what it makes as it opens counted with them)
+  let shown = signals::signal(false)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.show(at_once=true, fn() { shown.get() }, fn(p) {
+      p.grow(.Is(1.0), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore
+      attention_page_node(p, s.src, apv_ws(), on_back=fn() { }, frame=fn() { sf::no_frame })
+    }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    // (its filter panel's room)
+    sf::presented_nodes(root, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+  }, w=w, h=h, platform=2, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion:1@stillfail")
+  t.frame()
+  t.tree_frames_from_now()
+  shown.set(true)
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// What the frames since the counting began did: made, laid out, bindings run, each summed and at its most in a frame.
+struct ApvCost {
+  made : Int
+  made_most : Int
+  laid : Int
+  laid_most : Int
+  bindings : Int
+  bindings_most : Int
+}
+
+///|
+fn apv_cost(t : ui::Tester) -> ApvCost {
+  let mut c = ApvCost::{ made: 0, made_most: 0, laid: 0, laid_most: 0, bindings: 0, bindings_most: 0 }
+  for f in t.tree_frames() {
+    c = ApvCost::{
+      made: c.made + f.made,
+      made_most: collections::cmp_maximum(c.made_most, f.made),
+      laid: c.laid + f.laid,
+      laid_most: collections::cmp_maximum(c.laid_most, f.laid),
+      bindings: c.bindings + f.bindings,
+      bindings_most: collections::cmp_maximum(c.bindings_most, f.bindings),
+    }
+  }
+  c
+}
+
+///|
+fn apv_cost_line(c : ApvCost) -> String {
+  "made=\{c.made} made_most=\{c.made_most} laid=\{c.laid} laid_most=\{c.laid_most} bindings=\{c.bindings} bindings_most=\{c.bindings_most}"
+}
+
+///|
+/// How many nodes live under `v`, it with them.
+fn apv_nodes(v : view::View) -> Int {
+  collections::arr_fold(v.kids(), 1, fn(n, k) { n + apv_nodes(k) })
+}
+
+///|
+/// The tree as it stands: its nodes, those over all of it at its root (a menu's holder each), the bindings it holds.
+fn apv_held() -> (Int, Int, Int) {
+  let tree = collections::opt_unwrap(ui::view_tree())
+  (apv_nodes(tree.root()), tree.root().kids().length(), tree.bindings_held())
+}
+
+///|
+/// How many of the `n` rows' titles the tree holds now (made, shown or not).
+fn apv_rows_held(t : ui::Tester, n : Int) -> Int {
+  let names : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for x in t.words() {
+    names.set(x.0, true)
+  }
+  collections::arr_fold(collections::arr_makei(n, fn(i) { i }), 0, fn(k, i) { if names.contains(apv_title(i)) { k + 1 } else { k } })
+}
+
+///|
+/// What `n` rows cost: as the page opens (its frames; then the nodes, root overlays and bindings it holds), wheeled
+/// down 60 frames (its frames; the most rows held at once), and one row's title changed (its frame).
+struct ApvRun {
+  open : ApvCost
+  held : (Int, Int, Int)
+  rows_open : Int
+  scroll : ApvCost
+  rows_most : Int
+  one : ApvCost
+}
+
+///|
+fn apv_run(n : Int) -> ApvRun {
+  let s = apv_source(apv_items(n))
+  let t = apv_open(s)
+  let open = apv_cost(t)
+  let held = apv_held()
+  let rows_open = apv_rows_held(t, n)
+  let (scroll, rows_most) = apv_scroll(t, n)
+  // (back at its top, one row's title said anew by the core: the whole marks again, one item of them otherwise)
+  for _ in 0..<12 {
+    t.wheel(195.0, 422.0, -3000.0)
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  let one = apv_one(t, s, n)
+  ApvRun::{ open, held, rows_open, scroll, rows_most, one }
+}
+
+///|
+/// The page wheeled down 60 frames, 90 a frame: what its frames did, and the most of the `n` rows held at once (read
+/// every fourth frame).
+fn apv_scroll(t : ui::Tester, n : Int) -> (ApvCost, Int) {
+  t.move_to(195.0, 422.0)
+  t.tree_frames_from_now()
+  let mut rows_most = 0
+  for k in 0..<60 {
+    t.wheel(195.0, 422.0, 90.0)
+    t.frame()
+    if k % 4 == 3 {
+      rows_most = collections::cmp_maximum(rows_most, apv_rows_held(t, n))
+    }
+  }
+  let cost = apv_cost(t)
+  t.run_for(ui::move_most_ms)
+  (cost, rows_most)
+}
+
+///|
+/// The fifth row's title (a card's, in view) said anew by the core, the rest as they were: what the frame did.
+fn apv_one(t : ui::Tester, s : ApvSource, n : Int) -> ApvCost {
+  let items = apv_items(n)
+  items[4] = apv_item(4, "对话 005 改")
+  t.tree_frames_from_now()
+  apv_one_step(t, s, items)
+  if t.find("对话 005 改") is Option::None {
+    panic("\{n}: the changed row not drawn as it changed")
+  }
+  apv_cost(t)
+}
+
+///|
+/// The core's marks said anew with `items` and the frame after drawn (apv_one's).
+fn apv_one_step(t : ui::Tester, s : ApvSource, items : Array[codec::Json]) -> Unit {
+  s.marks.set(apv_marks(items))
+  t.frame()
+}
+
+///|
+fn apv_run_line(n : Int, r : ApvRun) -> String {
+  "N=\{n} open[\{apv_cost_line(r.open)}] nodes=\{r.held.0} root_overlays=\{r.held.1} bindings_held=\{r.held.2} rows_open=\{r.rows_open} scroll60[\{apv_cost_line(r.scroll)}] rows_most=\{r.rows_most} one_update[\{apv_cost_line(r.one)}]"
+}
+
+///|
+/// Where `words` are drawn (the first shown), none where they are not.
+fn apv_at(t : ui::Tester, words : String) -> Option[(Double, Double, Double, Double)] {
+  match collections::arr_iter(t.words()).find_first(fn(x) { x.0 == words && x.5 > 0.5 }) {
+    Some(x) => Some((x.1, x.2, x.3, x.4))
+    Option::None => Option::None
+  }
+}
+
+///|
+/// The page wheeled (over its middle) until `words` stand in it clear of its edges.
+fn apv_to(t : ui::Tester, words : String) -> Unit {
+  t.move_to(195.0, 422.0)
+  // (from its top, down)
+  if apv_at(t, words) is Option::None {
+    for _ in 0..<12 {
+      t.wheel(195.0, 422.0, -3000.0)
+      t.frame()
+    }
+    t.run_for(ui::move_most_ms)
+  }
+  for _ in 0..<120 {
+    match apv_at(t, words) {
+      Some((_, y, _, _)) if y < 140.0 => t.wheel(195.0, 422.0, -200.0)
+      Some((_, y, _, _)) if y < 700.0 => break
+      _ => t.wheel(195.0, 422.0, 300.0)
+    }
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, words) is Option::None { panic(words + " never came into view") }
+}
+
+///|
+/// The hairlines drawn under rows (half a point high, wider than half the screen), by where they are down the screen.
+fn apv_lines(t : ui::Tester) -> Array[Double] {
+  let out = collections::arr_map(collections::arr_filter(t.drawn_rects(), fn(r) { (r.3 - 0.5).abs() < 0.01 && r.2 > 195.0 && (r.4 & 0xFFL) != 0L }), fn(r) { r.1 })
+  collections::arr_sort_by(out, fn(a, b) { a.compare(b) })
+  out
+}
+
+///|
+/// Whether a hairline is drawn between where the words `a` and `b` are drawn down the screen.
+fn apv_line_between(t : ui::Tester, a : String, b : String) -> Bool {
+  match (apv_at(t, a), apv_at(t, b)) {
+    (Some((_, ya, _, _)), Some((_, yb, _, _))) => collections::arr_iter(apv_lines(t)).find_first(fn(y) { y > ya && y < yb }) is Some(_)
+    _ => panic("no " + a + " or " + b + " drawn")
+  }
+}
+
+///|
+test "待处理 of 120 rows on a phone opens, scrolls and takes a change as a screenful does: its frames, nodes, overlays and bindings" {
+  // (20: more than the screen holds, so both open as many rows as it shows)
+  let a = apv_run(20)
+  let b = apv_run(120)
+  let both = apv_run_line(20, a) + " / " + apv_run_line(120, b)
+  // (opened: the screen's rows alone, no menu over the window for any of them)
+  if !(b.open.made <= a.open.made + 60 && b.open.bindings <= a.open.bindings + 60) { panic("opening grew with the rows: " + both) }
+  // (the bar's own: 免打扰's menu, the page's; the presenters' four layers its window gives it (sf::presented_nodes,
+  // where 筛选's panel opens); none of a row's)
+  if !(b.held.1 == a.held.1 && b.held.1 <= 6) { panic("overlays at the root grew with the rows: " + both) }
+  if !(b.held.2 <= a.held.2 + 60) { panic("bindings held grew with the rows: " + both) }
+  if !(b.rows_open <= 16) { panic("rows held as it opens: " + both) }
+  // (scrolled: a row's block taken again for the next, never a row's whole made each frame)
+  if !(b.scroll.made_most <= 60 && b.scroll.made <= 400) { panic("scrolling made rows anew: " + both) }
+  if !(b.rows_most <= 18) { panic("rows held at once scrolling: " + both) }
+  // (one row changed: that row woken, as many bindings at 120 as at 20)
+  if !(b.one.bindings == a.one.bindings && b.one.made == 0) { panic("one row changed woke more at 120: " + both) }
+  apv_done()
+}
+
+///|
+test "待处理 of 120: a row reached far down through blocks given to others opens its own chat, its line under it its own" {
+  let s = apv_source(apv_items(120))
+  let t = apv_open(s)
+  // (one stream, newest first: a card far down (对话 089), an unread under a card (对话 003 under 对话 002), the list's
+  // last (对话 120)); every row with a line under it but the list's last
+  for case in [(88, "对话 089"), (2, "对话 003"), (119, "对话 120")] {
+    let (i, title) = case
+    apv_to(t, title)
+    match i {
+      2 => if !apv_line_between(t, "对话 002", "对话 003") { panic("no line between a card and the unread under it") }
+      119 => {
+        if !apv_line_between(t, "对话 119", "对话 120") { panic("no line between two rows") }
+        let (_, y_last, _, h_last) = collections::opt_unwrap(apv_at(t, "对话 120"))
+        if collections::arr_iter(apv_lines(t)).find_first(fn(y) { y > y_last + h_last }) is Some(_) { panic("a line under the list's last row") }
+      }
+      _ => ()
+    }
+    t.tap_text(title)
+    t.run_for(ui::move_most_ms)
+    match sfbase::app.nav.top() {
+      .Chat(r) => if r.session != "s-\{i}" { panic(title + " pressed opened " + r.session) }
+      _ => panic(title + " pressed opened no chat")
+    }
+    sfbase::app.nav.pop()
+    t.frame()
+  }
+  let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
+  if !(faults.is_empty()) { panic(faults.join(" | ")) }
+  apv_done()
+}
+
+///|
+test "待处理's plan: each row says whether a row comes next, worked out once; one stream, no headings" {
+  let flat = collections::arr_map(apv_items(6), fn(i) { ("ws1", "家", i) })
+  // (sorted as attention_flat_items sorts: newest first, the cards and the unread mixed)
+  let sorted = flat
+  // (unfiltered: no block of filters at all, the stream straight from the top)
+  let p = attention_page_plan("all", sorted, [], [], false, false, false)
+  let nexts = collections::arr_map(p.rows, fn(r) { r.has_next })
+  if !(nexts == [true, true, true, true, true, false]) { panic("its lines: " + collections::arr_map(nexts, fn(b) { if b { "1" } else { "0" } }).join("")) }
+  if !(p.keys[0].starts_with("item/") && p.keys[p.keys.length() - 1] == "spacer" && !p.keys.contains("filter")) { panic("its blocks: " + p.keys.join(",")) }
+  if collections::arr_iter(p.keys).any(fn(k) { k.starts_with("sec/") }) { panic("a heading in the stream: " + p.keys.join(",")) }
+  // (仅未读: its filters first, then the stream as it is)
+  let u = attention_page_plan("unread", sorted, [], [], false, false, true)
+  if !(u.keys[0] == "filter" && u.keys[1].starts_with("item/") && u.keys.length() == 8) { panic("仅未读's blocks: " + u.keys.join(",")) }
+  let snoozed = [("ws1", "家", apv_item(7, "等等")), ("ws1", "家", apv_item(8, "再等等"))]
+  let q = attention_page_plan("all", [sorted[0]], [], snoozed, true, true, true)
+  if !(collections::arr_map(q.rows, fn(r) { r.has_next }) == [false, true, false]) { panic("snoozed rows' lines") }
+  if !(q.keys.contains("sn/head") && q.keys.contains("jobs") && q.snoozed == "2") { panic("its snoozed and jobs: " + q.keys.join(",")) }
+  let none = attention_page_plan("history", [], [], [], false, false, true)
+  if !(none.keys == ["filter", "empty", "spacer"]) { panic("an empty 最近通知记录: " + none.keys.join(",")) }
+  let bare = attention_page_plan("all", [], [], [], false, false, false)
+  if !(bare.keys == ["empty", "spacer"]) { panic("an empty inbox: " + bare.keys.join(",")) }
+  // (snoozed alone is something listed: no 暂无 over 已延后)
+  let only_snoozed = attention_page_plan("all", [], [], snoozed, false, false, false)
+  if !(only_snoozed.keys == ["sn/head", "spacer"]) { panic("snoozed alone: " + only_snoozed.keys.join(",")) }
+  apv_done()
+}
+
+///|
+test "收件箱 on a phone: its filters, 最近通知记录 and 已延后 opened and closed, each listing its own" {
+  let s = apv_source(apv_items(40))
+  let snoozed = [apv_item(41, "延后的一个"), apv_item(42, "延后的两个")]
+  s.marks.set(apv_marks(apv_items(40), snoozed=snoozed))
+  s.notices.set(apv_obj([("items", codec::Json::Array([
+    apv_notice([("id", apv_s("n1")), ("kind", apv_s("done")), ("title", apv_s("记录里的一条")), ("body", apv_s("说了什么")), ("station", apv_s("ws1/st1")), ("session", apv_s("s-n1")), ("seq", apv_n(3.0)), ("at", apv_n(-60000.0))]),
+  ]))]))
+  let t = apv_open(s)
+  wide.attention_tab.set("action")
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, "对话 001") is Option::None || apv_at(t, "对话 003") is Some(_) { panic("仅需处理 lists the unread or not its cards") }
+  wide.attention_tab.set("unread")
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, "对话 001") is Option::None { panic("仅未读 lists not its cards") }
+  apv_to(t, "对话 003")
+  if apv_at(t, "对话 003") is Option::None { panic("仅未读 lists not its unread") }
+  wide.attention_tab.set("history")
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, "记录里的一条") is Option::None || apv_at(t, "对话 003") is Some(_) { panic("记录 lists the inbox or not its notices") }
+  s.notices.set(apv_obj([("items", codec::Json::Array([
+    apv_notice([("id", apv_s("n1")), ("kind", apv_s("wait")), ("title", apv_s("更新的一条")), ("body", apv_s("新的内容")), ("station", apv_s("ws1/st1")), ("session", apv_s("s-n2")), ("seq", apv_n(4.0)), ("at", apv_n(-90000.0))]),
+  ]))]))
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, "更新的一条") is Option::None || apv_at(t, "记录里的一条") is Some(_) { panic("stale notice") }
+  t.tap_text("更新的一条")
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) => if r.session != "s-n2" { panic("a notice pressed opened " + r.session) }
+    _ => panic("a notice pressed opened no chat")
+  }
+  sfbase::app.nav.pop()
+  wide.attention_tab.set("all")
+  t.run_for(ui::move_most_ms)
+  let head = sf::t("web-main.attention.snoozedHeader", args=[("n", "2")])
+  apv_to(t, head)
+  if apv_at(t, "延后的一个") is Some(_) { panic("已延后 open as it came") }
+  t.tap_text(head)
+  t.run_for(ui::move_most_ms)
+  apv_to(t, "延后的两个")
+  if apv_at(t, "延后的一个") is Option::None { panic("已延后 opened without its rows") }
+  if !apv_line_between(t, "延后的一个", "延后的两个") { panic("no line between two snoozed rows") }
+  // (a snoozed row pressed woken)
+  t.tap_text("延后的两个")
+  t.run_for(ui::move_most_ms)
+  if !(s.calls.length() >= 1 && s.calls[s.calls.length() - 1].0 == "inbox.snooze") { panic("a snoozed row pressed not woken") }
+  apv_to(t, head)
+  t.tap_text(head)
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, "延后的一个") is Some(_) { panic("已延后 closed with its rows still drawn") }
+  apv_done()
+}
+
+///|
+test "待处理 on a phone: a row held opens its menu then alone, over all of the window, and it closes as one of it is chosen" {
+  let s = apv_source(apv_items(60))
+  let t = apv_open(s)
+  let roots = fn() { collections::opt_unwrap(ui::view_tree()).root().kids().length() }
+  // (far down, a block given to another row first)
+  apv_to(t, "对话 049")
+  let before = roots()
+  let (x, y, w, h) = collections::opt_unwrap(apv_at(t, "对话 049"))
+  t.press_at(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::long_press_ms)
+  t.release(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if roots() != before + 1 { panic("held, \{roots() - before} menus over the window") }
+  let archive = sf::t("web-main.attention.archive")
+  let one_h = sf::t("web-main.attention.snooze.1h")
+  if apv_at(t, one_h) is Option::None { panic("its menu not drawn as it was held") }
+  t.tap_text(one_h)
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, one_h) is Some(_) || apv_at(t, archive) is Some(_) { panic("its menu still drawn once chosen") }
+  match collections::arr_iter(s.calls).find_first(fn(c) { c.0 == "inbox.snooze" }) {
+    Some((_, p)) => if apv_key(p) != "chat:ws1/st1/s-48" { panic("snoozed another row: " + apv_key(p)) }
+    Option::None => panic("its snooze not said")
+  }
+  // (the row snoozed gone at once, its menu let go with it; another held: its own menu, put over the window then)
+  if roots() != before { panic("the snoozed row's menu left over the window: \{roots() - before}") }
+  let (x2, y2, w2, h2) = collections::opt_unwrap(apv_at(t, "对话 053"))
+  t.press_at(x2 + w2 / 2.0, y2 + h2 / 2.0)
+  t.run_for(ui::long_press_ms)
+  t.release(x2 + w2 / 2.0, y2 + h2 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if roots() != before + 1 || apv_at(t, one_h) is Option::None { panic("another row held: its own menu not there alone") }
+  // (let go: closed, nothing said)
+  let said = s.calls.length()
+  t.key_told(ui::key_escape, 0, t.time())
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, one_h) is Some(_) || s.calls.length() != said { panic("its menu let go still drawn, or something said") }
+  apv_done()
+}
+
+///|
+fn apv_key(p : codec::Json) -> String {
+  match p {
+    codec::Json::Object(m) => match m.get("key") { Some(codec::Json::String(k)) => k; _ => "" }
+    _ => ""
+  }
+}
+
+///|
+/// Whether the line of the row whose line is `line` says `left` (how long its login has left), drawn.
+fn apv_says(t : ui::Tester, line : String, left : String) -> Bool {
+  collections::arr_iter(t.words()).find_first(fn(x) { x.5 > 0.5 && x.0.contains(line) && x.0.contains(left) }) is Some(_)
+}
+
+///|
+test "待处理 on a phone: a login's minutes count down, one said in place on a row shown and one in a block given it far down" {
+  let s = apv_source(apv_items(60))
+  let t = apv_open(s)
+  let now = ui::wall_ms()
+  let items = apv_items(60)
+  // (对话 001 gone wrong, shown at the top as it comes to have a login; 对话 051 unread, far down: each's out in five
+  // and a half minutes)
+  items[0] = apv_item(0, apv_title(0), ends=now + 330000.0)
+  items[50] = apv_item(50, apv_title(50), ends=now + 330000.0)
+  s.marks.set(apv_marks(items))
+  t.run_for(ui::move_most_ms)
+  let six = sf::t("web-main.attention.loginLeft", args=[("minutes", "6")])
+  let five = sf::t("web-main.attention.loginLeft", args=[("minutes", "5")])
+  let four = sf::t("web-main.attention.loginLeft", args=[("minutes", "4")])
+  if !apv_says(t, "第 1 条", six) { panic("the row shown not said 6 minutes as its login came") }
+  t.run_for(60000.0)
+  if !apv_says(t, "第 1 条", five) { panic("the row shown not said 5 minutes a minute on") }
+  // (its login said anew, five more minutes: counted from its new end)
+  items[0] = apv_item(0, apv_title(0), ends=now + 60000.0 + 630000.0)
+  s.marks.set(apv_marks(items))
+  t.run_for(ui::move_most_ms)
+  let eleven = sf::t("web-main.attention.loginLeft", args=[("minutes", "11")])
+  if !apv_says(t, "第 1 条", eleven) { panic("its login said anew, not counted from its new end") }
+  apv_to(t, "对话 051")
+  if !apv_says(t, "第 51 条", five) { panic("far down, its login not said 5 minutes") }
+  t.run_for(60000.0)
+  if !apv_says(t, "第 51 条", four) { panic("far down, its login not said 4 minutes a minute on") }
+  // (its login gone: its line without it)
+  items[50] = apv_item(50, apv_title(50))
+  s.marks.set(apv_marks(items))
+  t.run_for(ui::move_most_ms)
+  if apv_says(t, "第 51 条", four) || !apv_says(t, "第 51 条", "第 51 条要看的") { panic("its login gone, still said") }
+  apv_done()
+}
+
+///|
+/// Three rows of 待处理 as a pointer's sidebar has them (attention_item_node, not a phone's) over `s`, 360 by 400: the
+/// first a card, the second unread, the third snoozed.
+fn apv_side(s : ApvSource) -> ui::Tester {
+  sfbase::reset()
+  attention_reset()
+  sf::set_words(sfbase::fill)
+  let items = [apv_item(1, "卡片一条"), apv_item(2, "未读一条"), apv_item(3, "延后一条")]
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    root.box(fn(col) {
+      col.width(.Is(Some(360.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore
+      for k, it in items {
+        attention_item_node(col, s.src, fn() { it }, snoozed=k == 2, tips=tips, fn() { })
+      }
+    }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    |> ignore
+  }, w=360.0, h=400.0, platform=0, pointing=.Mouse, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion:2@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "待处理's rows to a pointer: hover's snooze done at once with no menu, the right click's menu put over the window as first opened, chosen and closed" {
+  let s = apv_source([])
+  let t = apv_side(s)
+  let roots = fn() { collections::opt_unwrap(ui::view_tree()).root().kids().length() }
+  let before = roots()
+  let one_h = sf::t("web-main.attention.snooze.1h")
+  // (the card's hover: its clock puts it off at once, an hour where no time was chosen before)
+  let (x, y, w, h) = collections::opt_unwrap(apv_at(t, "卡片一条"))
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if roots() != before { panic("hovered: a menu put over the window before one was opened") }
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label=attention_snooze_words("1h"))).rect
+  t.move_to(bx + bw / 2.0, by + bh / 2.0)
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+  if roots() != before { panic("its clock put a menu over the window") }
+  match collections::arr_iter(s.calls).find_first(fn(c) { c.0 == "inbox.snooze" }) {
+    Some((_, p)) => if apv_key(p) != "chat:ws1/st1/s-1" { panic("snoozed another: " + apv_key(p)) }
+    Option::None => panic("its snooze not said")
+  }
+  // (the unread's right click: its menu, read among what it offers)
+  let (ux, uy, uw, uh) = collections::opt_unwrap(apv_at(t, "未读一条"))
+  t.right_click(ux + uw / 2.0, uy + uh / 2.0)
+  t.run_for(ui::move_most_ms)
+  let archive = sf::t("web-main.attention.archive")
+  if roots() != before + 1 || apv_at(t, one_h) is Option::None { panic("its context menu not opened over the window alone") }
+  t.key_told(ui::key_escape, 0, t.time())
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, one_h) is Some(_) || apv_at(t, archive) is Some(_) { panic("its context menu still drawn once let go") }
+  // (opened again: the same menu, made once)
+  t.right_click(ux + uw / 2.0, uy + uh / 2.0)
+  t.run_for(ui::move_most_ms)
+  if roots() != before + 1 || apv_at(t, one_h) is Option::None { panic("opened again, not the menu it had") }
+  t.tap_text(one_h)
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, one_h) is Some(_) { panic("its context menu still drawn once chosen") }
+  // (the snoozed row's right click: woken alone, no clock on its hover)
+  let (sx, sy, sw, sh) = collections::opt_unwrap(apv_at(t, "延后一条"))
+  t.move_to(sx + sw / 2.0, sy + sh / 2.0)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=attention_snooze_words("1h")) is Some(_) { panic("a snoozed row offers its snooze") }
+  t.right_click(sx + sw / 2.0, sy + sh / 2.0)
+  t.run_for(ui::move_most_ms)
+  let wake = sf::t("web-main.attention.unsnooze")
+  if roots() != before + 2 || t.query(.MenuItem, label=wake) is Option::None && apv_at(t, wake) is Option::None { panic("a snoozed row's menu not its wake") }
+  let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
+  if !(faults.is_empty()) { panic(faults.join(" | ")) }
+  apv_done()
+}
+
+///|
+test "待处理's 记录 on a phone: a notice held opens nothing and puts no menu over the window, as it never did" {
+  let s = apv_source(apv_items(3))
+  s.notices.set(apv_obj([("items", codec::Json::Array([apv_notice([("id", apv_s("n1")), ("kind", apv_s("done")), ("title", apv_s("记录里的一条")), ("body", apv_s("说了什么")), ("station", apv_s("ws1/st1")), ("session", apv_s("s-n1")), ("seq", apv_n(3.0)), ("at", apv_n(-60000.0))])]))]))
+  let t = apv_open(s)
+  wide.attention_tab.set("history")
+  t.run_for(ui::move_most_ms)
+  let roots = collections::opt_unwrap(ui::view_tree()).root().kids().length()
+  let (x, y, w, h) = collections::opt_unwrap(apv_at(t, "记录里的一条"))
+  t.press_at(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::long_press_ms)
+  t.release(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() is .Chat(_) { panic("a notice held opened its chat as if pressed") }
+  if collections::opt_unwrap(ui::view_tree()).root().kids().length() != roots { panic("a notice held put a menu over the window") }
+  apv_done()
+}
+
+///|
+/// 待处理's sidebar (attention_side_node, a pointer's: 中屏 and 大屏) over `s`, 320 by 700, settled; in a window `win_w`
+/// wide (320 by default: where a panel opened beside it has room to stand as a popover, wider).
+fn apv_side_open(s : ApvSource, win_w? : Double) -> ui::Tester {
+  sfbase::reset()
+  attention_reset()
+  sf::set_words(sfbase::fill)
+  wide.attention_tab.set("all")
+  wide.attention_ws.set("")
+  wide.attention_snoozed_open.set(false)
+  let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=win_w.unwrap_or(320.0), h=700.0, platform=0, pointing=.Mouse, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion:3@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    root.box(fn(b) {
+      b.width(.Is(Some(320.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail").height(.Is(Some(700.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore
+      attention_side_node(b, s.src, tips, fn() { test_side_at(320.0, false) })
+    }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+  })
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// The sidebar wheeled (over its middle) until `words` stand in it clear of its edges, from its top.
+fn apv_side_to(t : ui::Tester, words : String) -> Unit {
+  t.move_to(160.0, 350.0)
+  if apv_at(t, words) is Option::None {
+    for _ in 0..<12 {
+      t.wheel(160.0, 350.0, -3000.0)
+      t.frame()
+    }
+    t.run_for(ui::move_most_ms)
+  }
+  for _ in 0..<120 {
+    match apv_at(t, words) {
+      Some((_, y, _, _)) if y < 160.0 => t.wheel(160.0, 350.0, -150.0)
+      Some((_, y, _, _)) if y < 600.0 => break
+      _ => t.wheel(160.0, 350.0, 250.0)
+    }
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, words) is Option::None { panic(words + " never came into the sidebar's view") }
+}
+
+///|
+test "待处理's sidebar: a login's minutes count down in a block given it far down, and one said in place" {
+  let s = apv_source(apv_items(60))
+  let t = apv_side_open(s)
+  let now = ui::wall_ms()
+  let items = apv_items(60)
+  items[50] = apv_item(50, apv_title(50), ends=now + 330000.0)
+  items[0] = apv_item(0, apv_title(0), ends=now + 330000.0)
+  s.marks.set(apv_marks(items))
+  t.run_for(ui::move_most_ms)
+  let six = sf::t("web-main.attention.loginLeft", args=[("minutes", "6")])
+  let five = sf::t("web-main.attention.loginLeft", args=[("minutes", "5")])
+  let four = sf::t("web-main.attention.loginLeft", args=[("minutes", "4")])
+  if !apv_says(t, "第 1 条", six) { panic("the row shown not said 6 minutes as its login came") }
+  apv_side_to(t, "对话 051")
+  if !apv_says(t, "第 51 条", six) { panic("far down, its login not said 6 minutes") }
+  t.run_for(60000.0)
+  if !apv_says(t, "第 51 条", five) { panic("far down, a block given it: not said 5 minutes a minute on") }
+  apv_side_to(t, "对话 001")
+  t.run_for(60000.0)
+  if !apv_says(t, "第 1 条", four) { panic("back at the top, not said 4 minutes two minutes on") }
+  apv_done()
+}
+
+///|
+/// `n` rows, the `k`th (a card gone wrong, keeping its key) said again as the oldest of its kind: down past what shows.
+fn apv_moved_down(n : Int, k : Int) -> Array[codec::Json] {
+  let items = apv_items(n)
+  let old = match items[k] {
+    codec::Json::Object(m) => m.copy()
+    _ => collections::ordered_map_new()
+  }
+  old.set("at", apv_n(-1.0e9))
+  items[k] = codec::Json::Object(old)
+  items
+}
+
+///|
+/// Whether `words` are drawn at all, shown or going.
+fn apv_drawn(t : ui::Tester, words : String) -> Bool {
+  collections::arr_iter(t.words()).find_first(fn(x) { x.0 == words && x.5 > 0.0 }) is Some(_)
+}
+
+///|
+test "待处理 on a phone: a row's menu open as its row goes down out of view, its block given another: nothing of it left, the next menu the next row's" {
+  let s = apv_source(apv_items(60))
+  let t = apv_open(s)
+  let one_h = sf::t("web-main.attention.snooze.1h")
+  let (x, y, w, h) = collections::opt_unwrap(apv_at(t, "对话 005"))
+  t.press_at(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::long_press_ms)
+  t.release(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !apv_drawn(t, one_h) { panic("its menu not opened") }
+  // (the core says it again as the oldest card: down past what shows, its key kept, the rows under it come up)
+  s.marks.set(apv_marks(apv_moved_down(60, 4)))
+  for f in 0..<8 {
+    t.frame()
+    if apv_drawn(t, one_h) { panic("frame \{f}: its menu still drawn over another row") }
+  }
+  t.run_for(ui::move_most_ms)
+  // (nothing of it takes a press: a row pressed opens its own chat)
+  t.tap_text("对话 009")
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) => if r.session != "s-8" { panic("对话 009 pressed opened " + r.session) }
+    _ => panic("a press after the menu went was taken by it")
+  }
+  sfbase::app.nav.pop()
+  t.run_for(ui::move_most_ms)
+  // (another row held: its own menu, snoozing it)
+  let (x2, y2, w2, h2) = collections::opt_unwrap(apv_at(t, "对话 013"))
+  t.press_at(x2 + w2 / 2.0, y2 + h2 / 2.0)
+  t.run_for(ui::long_press_ms)
+  t.release(x2 + w2 / 2.0, y2 + h2 / 2.0)
+  t.run_for(ui::move_most_ms)
+  t.tap_text(one_h)
+  t.run_for(ui::move_most_ms)
+  match collections::arr_iter(s.calls).find_first(fn(c) { c.0 == "inbox.snooze" }) {
+    Some((_, p)) => if apv_key(p) != "chat:ws1/st1/s-12" { panic("snoozed another row: " + apv_key(p)) }
+    Option::None => panic("its snooze not said")
+  }
+  // (the row gone down, held where it is now: its own menu again)
+  apv_to(t, "对话 005")
+  let (x3, y3, w3, h3) = collections::opt_unwrap(apv_at(t, "对话 005"))
+  t.press_at(x3 + w3 / 2.0, y3 + h3 / 2.0)
+  t.run_for(ui::long_press_ms)
+  t.release(x3 + w3 / 2.0, y3 + h3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !apv_drawn(t, one_h) { panic("the row gone down: its menu not opened again") }
+  apv_done()
+}
+
+///|
+test "待处理's sidebar: a row's right click menu open as its row goes down out of view, its block given another: nothing of it left, the next menu the next row's" {
+  let s = apv_source(apv_items(60))
+  let t = apv_side_open(s)
+  let one_h = sf::t("web-main.attention.snooze.1h")
+  let (x, y, w, h) = collections::opt_unwrap(apv_at(t, "对话 005"))
+  t.right_click(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !apv_drawn(t, one_h) { panic("its menu not opened") }
+  s.marks.set(apv_marks(apv_moved_down(60, 4)))
+  for f in 0..<8 {
+    t.frame()
+    if apv_drawn(t, one_h) { panic("frame \{f}: its menu still drawn over another row") }
+  }
+  t.run_for(ui::move_most_ms)
+  // (its rows 2 apart (sf::list_more): 对话 013 brought into view, under the list's foot as it begins)
+  apv_side_to(t, "对话 013")
+  let (x2, y2, w2, h2) = collections::opt_unwrap(apv_at(t, "对话 013"))
+  t.right_click(x2 + w2 / 2.0, y2 + h2 / 2.0)
+  t.run_for(ui::move_most_ms)
+  t.tap_text(one_h)
+  t.run_for(ui::move_most_ms)
+  match collections::arr_iter(s.calls).find_first(fn(c) { c.0 == "inbox.snooze" }) {
+    Some((_, p)) => if apv_key(p) != "chat:ws1/st1/s-12" { panic("snoozed another row: " + apv_key(p)) }
+    Option::None => panic("its snooze not said")
+  }
+  apv_side_to(t, "对话 005")
+  let (x3, y3, w3, h3) = collections::opt_unwrap(apv_at(t, "对话 005"))
+  t.right_click(x3 + w3 / 2.0, y3 + h3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !apv_drawn(t, one_h) { panic("the row gone down: its menu not opened again") }
+  let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
+  if !(faults.is_empty()) { panic(faults.join(" | ")) }
+  apv_done()
+}
+
+///|
+test "待处理's sidebar: 最近通知记录 shows its notices the frame it opens, and a notice changed in place says and opens its new chat" {
+  let s = apv_source(apv_items(3))
+  let note = fn(title : String, body : String, session : String, seq : Double) {
+    apv_obj([("items", codec::Json::Array([apv_notice([("id", apv_s("n1")), ("kind", apv_s("done")), ("title", apv_s(title)), ("body", apv_s(body)), ("station", apv_s("ws1/st1")), ("session", apv_s(session)), ("seq", apv_n(seq)), ("at", apv_n(-60000.0))])]))])
+  }
+  s.notices.set(note("记录里的一条", "说了什么", "s-n1", 3.0))
+  let t = apv_side_open(s)
+  let empty = sf::t("web-main.attention.emptyHistory")
+  // (the frame it is chosen in: its notices, never the empty history said a frame first)
+  wide.attention_tab.set("history")
+  t.frame()
+  if apv_drawn(t, empty) { panic("最近通知记录 said empty the frame it opened") }
+  for f in 0..<8 {
+    t.frame()
+    if apv_drawn(t, empty) { panic("frame \{f}: 最近通知记录 said empty with a notice in it") }
+  }
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, "记录里的一条") is Option::None || apv_at(t, "说了什么") is Option::None { panic("记录 lists not its notice") }
+  s.notices.set(note("更新的一条", "新的内容", "s-n2", 4.0))
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, "更新的一条") is Option::None || apv_at(t, "新的内容") is Option::None || apv_drawn(t, "记录里的一条") || apv_drawn(t, "说了什么") { panic("stale notice in the sidebar") }
+  if apv_drawn(t, empty) { panic("said empty as its notice changed") }
+  t.tap_text("更新的一条")
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) => if r.session != "s-n2" { panic("a notice pressed opened " + r.session) }
+    _ => panic("a notice pressed opened no chat")
+  }
+  // (and with none, the empty history is what it says)
+  sfbase::app.nav.pop()
+  s.notices.set(apv_obj([("items", codec::Json::Array([]))]))
+  t.run_for(ui::move_most_ms)
+  if !apv_drawn(t, empty) { panic("an empty 最近通知记录 not said so") }
+  apv_done()
+}
+
+///|
+test "attention inbox: a reused row changes icon size without moving its center" {
+  apv_done()
+  sf::set_words(sfbase::fill)
+  let s = apv_source([])
+  let wait = apv_item(1, "待确认")
+  let item = signals::signal(wait)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    attention_item_node(root, s.src, fn() { item.get() }, mobile=true, fn() { })
+  }, w=390.0, h=160.0, platform=2, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+  let key = apv_obj([("kind", apv_s("wait")), ("source", apv_s("vault_ask")), ("title", apv_s("密钥"))])
+  let shield = apv_obj([("kind", apv_s("wait")), ("source", apv_s("lock_pending")), ("title", apv_s("批准"))])
+  for row in [(wait, "bubble-alert", 20.0), (key, "key-2", 19.0), (shield, "shield-check", 20.0), (apv_item(2, "完成"), "check-circle", 18.0), (apv_item(0, "异常"), "exclamation-triangle", 18.0), (wait, "bubble-alert", 20.0)] {
+    item.set(row.0)
+    t.run_for(ui::move_most_ms)
+    guard ui::view_tree() is Some(tree) else { panic("missing tree") }
+    guard collections::arr_iter(tree.drawn()).find_first(fn(d) {
+      tree.drawn_name(d.id) == "/icon/" + row.1 + "/"
+    }) is Some(icon) else { panic("missing " + row.1) }
+    let center = if row.1 == "key-2" { 24.5 } else { 25.0 }
+    if icon.w != row.2 || icon.x + icon.w / 2.0 != center {
+      panic("misplaced \{row.1} at \{icon.x} width \{icon.w}")
+    }
+  }
+  apv_done()
+}
+
+///|
+test "attention inbox: hovering desktop row keeps subtitle, icon, and next row steady across scales" {
+  let was_comma = sf::comma_look_now()
+  let was_web = ui::web_lines_on()
+  let icon_y = fn(row_y : Double) -> Option[Double] {
+    guard ui::view_tree() is Some(tree) else { return Option::None }
+    for d in tree.drawn() {
+      if tree.drawn_name(d.id).starts_with("/icon/") && d.y >= row_y - 4.0 && d.y <= row_y + 12.0 && d.x < 40.0 {
+        return Some(d.y)
+      }
+    }
+    Option::None
+  }
+  let run_base = fn(t : ui::Tester, text : String) -> Option[Double] {
+    for r in t.text_runs() {
+      if r.text.starts_with(text) {
+        return Some(r.base)
+      }
+    }
+    Option::None
+  }
+  let meta_time_base = fn(t : ui::Tester, tb : Double) -> Option[Double] {
+    for r in t.text_runs() {
+      if r.text.ends_with("天") && (r.base - tb).abs() < 6.0 {
+        return Some(r.base)
+      }
+    }
+    Option::None
+  }
+  let has_row_snooze = fn(t : ui::Tester, row_y : Double) -> Bool {
+    match t.query(.Button, label=attention_snooze_words("1h")) {
+      Some(b) => (b.rect.1 - row_y).abs() <= 4.0
+      Option::None => false
+    }
+  }
+  let assert_steady = fn(tag : String, t : ui::Tester, x1 : Double, y1 : Double, ys1b : Double, yt2b : Double, iy_b : Double) {
+    let (xt1, yt1, _, _) = match apv_at(t, "对话 001") { Some(v) => v, Option::None => panic("\{tag}: missing 对话 001") }
+    let (_, ys1, _, _) = match apv_at(t, "第 1 条要看的") { Some(v) => v, Option::None => panic("\{tag}: missing sub 1") }
+    let (_, yt2, _, _) = match apv_at(t, "对话 002") { Some(v) => v, Option::None => panic("\{tag}: missing 对话 002") }
+    let iy = match icon_y(yt1) { Some(v) => v, Option::None => panic("\{tag}: missing icon") }
+    if (xt1 - x1).abs() > 0.001 || (yt1 - y1).abs() > 0.001 || (ys1 - ys1b).abs() > 0.001 || (yt2 - yt2b).abs() > 0.001 || (iy - iy_b).abs() > 0.001 {
+      panic("\{tag}: dx1=\{xt1 - x1} dt1=\{yt1 - y1} ds1=\{ys1 - ys1b} dt2=\{yt2 - yt2b} di=\{iy - iy_b}")
+    }
+  }
+  let check_case = fn(comma : Bool, web : Bool, sc : Double, fscale : Double, fps : Double) {
+    apv_done()
+    sf::set_comma_look(comma)
+    let s = apv_source(apv_items(5))
+    sfbase::reset()
+    attention_reset()
+    sf::set_words(sfbase::fill)
+    wide.attention_tab.set("all")
+    wide.attention_ws.set("")
+    wide.attention_snoozed_open.set(false)
+    let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=320.0, h=700.0, scale=sc, platform=0, pointing=.Mouse, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    t.set_frame_period(1000.0 / fps)
+    if fscale != 1.0 {
+      t.set_font_scale(fscale)
+    }
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      root.box(fn(b) {
+        b.width(.Is(Some(320.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail").height(.Is(Some(700.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore
+        attention_side_node(b, s.src, tips, fn() { test_side_at(320.0, false) })
+      }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+      |> ignore
+      sf::presented_nodes(root, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    })
+    ui::set_web_lines(web)
+    t.run_for(ui::move_most_ms)
+    let ctx_s = "comma=\{comma} web=\{web} sc=\{sc} fscale=\{fscale} fps=\{fps}"
+    let faults_before = t.audit()
+    if !faults_before.is_empty() {
+      panic("audit before failed (\{ctx_s}): " + faults_before.join("; "))
+    }
+    let (x1, y1, w1, h1) = collections::opt_unwrap(apv_at(t, "对话 001"))
+    let (_, ys1b, _, _) = collections::opt_unwrap(apv_at(t, "第 1 条要看的"))
+    let (_, yt2b, _, _) = collections::opt_unwrap(apv_at(t, "对话 002"))
+    let iy_b = collections::opt_unwrap(icon_y(y1))
+    let tb = collections::opt_unwrap(run_base(t, "对话 001"))
+    if has_row_snooze(t, y1) {
+      panic("snooze button unexpectedly visible before hover (\{ctx_s})")
+    }
+    let mb_v = collections::opt_unwrap(meta_time_base(t, tb))
+    if (tb - mb_v).abs() > 0.01 {
+      panic("baseline mismatch before hover (\{ctx_s}): title=\{tb} meta=\{mb_v}")
+    }
+    // Hover row 1: hover actions replace meta on the first frame and settled frame with zero shift
+    t.move_to(x1 + w1 / 2.0, y1 + h1 / 2.0)
+    t.draw()
+    if !has_row_snooze(t, y1) || meta_time_base(t, tb) is Some(_) {
+      panic("hover did not swap meta for action bar on first frame (\{ctx_s})")
+    }
+    assert_steady("hover shifted row on first frame (\{ctx_s})", t, x1, y1, ys1b, yt2b, iy_b)
+    t.run_for(ui::move_most_ms)
+    let faults_hover = t.audit()
+    if !faults_hover.is_empty() {
+      panic("audit hover failed (\{ctx_s}): " + faults_hover.join("; "))
+    }
+    if !has_row_snooze(t, y1) || meta_time_base(t, tb) is Some(_) {
+      panic("hover did not keep action bar after settle (\{ctx_s})")
+    }
+    assert_steady("hover shifted row (\{ctx_s})", t, x1, y1, ys1b, yt2b, iy_b)
+    // Move pointer away and confirm unhover restores meta and baseline without moving the row
+    t.move_to(5.0, 5.0)
+    t.draw()
+    if has_row_snooze(t, y1) || meta_time_base(t, tb) is Option::None {
+      panic("unhover did not restore meta on first frame (\{ctx_s})")
+    }
+    assert_steady("unhover shifted row on first frame (\{ctx_s})", t, x1, y1, ys1b, yt2b, iy_b)
+    t.run_for(ui::move_most_ms)
+    if has_row_snooze(t, y1) {
+      panic("snooze button still visible after unhover (\{ctx_s})")
+    }
+    let tb_u = collections::opt_unwrap(run_base(t, "对话 001"))
+    let mb_u = collections::opt_unwrap(meta_time_base(t, tb_u))
+    if (tb_u - mb_u).abs() > 0.01 {
+      panic("baseline mismatch after unhover (\{ctx_s}): title=\{tb_u} meta=\{mb_u}")
+    }
+    assert_steady("unhover shifted row (\{ctx_s})", t, x1, y1, ys1b, yt2b, iy_b)
+  }
+  for comma in [true, false] {
+    for web in [true, false] {
+      for sc in [1.0, 1.25, 1.5, 2.0] {
+        for fscale in [0.9, 1.0, 1.15, 1.3] {
+          check_case(comma, web, sc, fscale, 60.0)
+        }
+      }
+    }
+  }
+  for fps in [120.0, 24.0, 7.0] {
+    check_case(true, true, 1.5, 1.3, fps)
+  }
+  // Cross-workspace row (ws_name + timestamp) + live web_lines toggle on the same mounted tree
+  apv_done()
+  sf::set_comma_look(true)
+  let ws2_item = apv_obj([
+    ("kind", apv_s("wait")),
+    ("workspace", apv_s("ws2")),
+    ("station", apv_s("ws2/st2")),
+    ("stationName", apv_s("st2")),
+    ("session", apv_s("s-ws2")),
+    ("thread", apv_n(1.0)),
+    ("title", apv_s("跨区长标题 Mixed Title")),
+    ("what", apv_s("跨区副标题")),
+    ("seq", apv_n(20.0)),
+    ("at", apv_n(-60000.0)),
+  ])
+  let marks = signals::signal(apv_obj([
+    ("workspaces", apv_obj([
+      ("ws1", apv_obj([("workspaceName", apv_s("家")), ("items", codec::Json::Array([apv_item(1, "对话 002")])), ("snoozedItems", codec::Json::Array([]))])),
+      ("ws2", apv_obj([("workspaceName", apv_s("公司")), ("items", codec::Json::Array([ws2_item])), ("snoozedItems", codec::Json::Array([]))])),
+    ])),
+  ]))
+  let notices = signals::signal(apv_obj([("items", codec::Json::Array([]))]))
+  let prefs = apv_obj([("workspace", apv_s("ws1")), ("features", apv_obj([("inbox", codec::Json::True)]))])
+  let spaces = codec::Json::Array([apv_obj([("loaded", codec::Json::True), ("account", apv_obj([("email", apv_s("lin@example.com"))])), ("workspaces", codec::Json::Array([apv_obj([("id", apv_s("ws1")), ("name", apv_s("家"))]), apv_obj([("id", apv_s("ws2")), ("name", apv_s("公司"))])]))])])
+  let base = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "workspaceMarks" => Some(marks.get())
+      "prefs" => Some(prefs)
+      "notices" => Some(notices.get())
+      "workspaces" => Some(spaces)
+      _ => Option::None
+    }
+  }, call=fn(_, _, done) { done(Ok(codec::Json::Null)) })
+  let src = sfbase::Source::{ ..base, now: fn() { ui::wall_ms() } }
+  sfbase::reset()
+  attention_reset()
+  sf::set_words(sfbase::fill)
+  wide.attention_tab.set("all")
+  wide.attention_ws.set("")
+  wide.attention_snoozed_open.set(false)
+  let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=320.0, h=700.0, scale=1.5, platform=0, pointing=.Mouse, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+  t.set_font_scale(1.3)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    root.box(fn(b) {
+      b.width(.Is(Some(320.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail").height(.Is(Some(700.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore
+      attention_side_node(b, src, tips, fn() { test_side_at(320.0, false) })
+    }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+  })
+  for live_web in [true, false, true] {
+    ui::set_web_lines(live_web)
+    t.run_for(ui::move_most_ms)
+    let (xw, yw, ww, hw) = match apv_at(t, "跨区长标题 Mixed Title") { Some(v) => v, Option::None => panic("missing cross-ws title (live_web=\{live_web})") }
+    let (_, ysw, _, _) = match apv_at(t, "跨区副标题") { Some(v) => v, Option::None => panic("missing cross-ws sub (live_web=\{live_web})") }
+    let (_, y2b, _, _) = match apv_at(t, "对话 002") { Some(v) => v, Option::None => panic("missing cross-ws row2 (live_web=\{live_web})") }
+    let tbw = match run_base(t, "跨区") { Some(v) => v, Option::None => panic("missing cross-ws run_base (live_web=\{live_web})") }
+    let wtag_b = match run_base(t, "公司") { Some(v) => v, Option::None => panic("missing cross-ws wtag (live_web=\{live_web})") }
+    let time_b = match meta_time_base(t, tbw) { Some(v) => v, Option::None => panic("missing cross-ws time (live_web=\{live_web})") }
+    if (tbw - wtag_b).abs() > 0.01 || (tbw - time_b).abs() > 0.01 {
+      panic("cross-ws baseline mismatch (live_web=\{live_web}): title=\{tbw} wtag=\{wtag_b} time=\{time_b}")
+    }
+    t.move_to(xw + ww / 2.0, yw + hw / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !has_row_snooze(t, yw) || run_base(t, "公司") is Some(_) {
+      panic("cross-ws hover did not swap wtag/time for action bar (live_web=\{live_web})")
+    }
+    let (_, ywa, _, _) = collections::opt_unwrap(apv_at(t, "跨区长标题 Mixed Title"))
+    let (_, yswa, _, _) = collections::opt_unwrap(apv_at(t, "跨区副标题"))
+    let (_, y2a, _, _) = collections::opt_unwrap(apv_at(t, "对话 002"))
+    if (ywa - yw).abs() > 0.001 || (yswa - ysw).abs() > 0.001 || (y2a - y2b).abs() > 0.001 {
+      panic("cross-ws hover shifted row (live_web=\{live_web}): dy=\{ywa - yw} dsub=\{yswa - ysw} d2=\{y2a - y2b}")
+    }
+    t.move_to(5.0, 5.0)
+    t.run_for(ui::move_most_ms)
+    if has_row_snooze(t, yw) || run_base(t, "公司") is Option::None {
+      panic("cross-ws unhover did not restore wtag (live_web=\{live_web})")
+    }
+  }
+  apv_done()
+  sf::set_comma_look(was_comma)
+  ui::set_web_lines(was_web)
+}

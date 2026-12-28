@@ -1,0 +1,97 @@
+import "base_codec"
+import "effect"
+import "protocol"
+import "sqlite_shell"
+import "store"
+
+test "workspace preferences: pick.save and later choices are visible immediately and commit once at the deadline" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("pref-pick")
+  let db = css_real_db(sh, "pref-pick")
+  let core = ch_core_db(rt, ChStation::new(), db)
+  let _ = ch_pick(core, 1, ch_st("st1"), "new")
+  let _ = ch_ok(core, 2, "pick.set", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"model\":\"gpt-6-astra\"}")
+  fst_ok(db.flush_soon(), "setup")
+  let start = sh.ran.length()
+  let saved = ch_ok(core, 3, "pick.save", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\"}")
+  ch_must(ch_s(saved, "saved") == "true" && db.has_soon_open() && fst_commits(sh, start, false) == 0, "saved in the batch")
+  let key = "ws:" + CH_WS + ":last"
+  core.choose_put(key, Some(base_codec::json_str("st2")))
+  core.choose_put(key, None)
+  ch_must(ch_pref(core, "choice:last") == "none", "deleted")
+  core.choose_put(key, Some(base_codec::json_str("st1")))
+  let station = ch_pref(core, "choice:station:st1")
+  ch_must(station.contains("gpt-6-astra") && ch_pref(core, "choice:last") == "\"st1\"", "latest choices")
+  ch_must(rk_int(db, "SELECT count(*) FROM workspace_pref WHERE key = 'choice:last' AND json = '\"st1\"'") == 1L, "visible in SQLite")
+  rt.advance(HISTORY_FLUSH_MS - 1)
+  let _ = rt.run_ready()
+  fst_ok(db.flush_due_soon(), "before deadline")
+  ch_must(db.has_soon_open() && fst_commits(sh, start, false) == 0, "no foreground commit")
+  rt.advance(1)
+  let _ = rt.run_ready()
+  fst_ok(db.flush_due_soon(), "deadline")
+  ch_must(!db.has_soon_open() && fst_commits(sh, start, false) == 1, "one commit")
+  let warm = sh.ran.length()
+  ch_must(core.keep_missing_overview_fits(CH_WS) && !db.has_soon_open() && wpk_count(sh, warm, "BEGIN") == 0, "no empty transaction for known fits")
+  db.close()
+  let reopened = css_real_db(sh, "pref-pick")
+  ch_must(wpk_ok(store::get_workspace_pref(reopened, CH_WS, "choice:station:st1"), "station") == Some(station), "pick persisted")
+  ch_must(wpk_ok(store::get_workspace_pref(reopened, CH_WS, "choice:last"), "last") == Some("\"st1\""), "last persisted")
+  sh.dispose()
+}
+
+test "workspace preferences: station marks and both feedback deletions share a batch until stop" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("pref-pairs")
+  let db = css_real_db(sh, "pref-pairs")
+  let core = ch_core_db(rt, ChStation::new(), db)
+  core.set_cloud_lock_exec_with_dispatch(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _may : () -> Bool, _sent : () -> Unit, k : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    k(Ok(CloudReply::{ status: 403, body: base_codec::json_obj([]), retry_after_ms: None }))
+  })
+  fst_ok(db.flush_soon(), "setup")
+  let start = sh.ran.length()
+  for key in ["feedback", "feedbackDismissed"] {
+    fst_ok(core.put_workspace_pref_soon(CH_WS, key, "{}"), key)
+  }
+  core.keep_station_marks(CH_WS, [("st1", bgs_json("{\"name\":\"Maple\",\"at\":1}"))])
+  core.feedback_changed(CH_WS, force=true)
+  core.keep_station_marks(CH_WS, [("st1", bgs_json("{\"name\":\"Oak\",\"at\":2}"))])
+  let marks = ch_pref(core, "stationMarks")
+  ch_must(marks.contains("Oak") && !marks.contains("Maple"), "latest mark")
+  ch_must(ch_pref(core, "feedback") == "none" && ch_pref(core, "feedbackDismissed") == "none", "both removed")
+  ch_must(db.has_soon_open() && fst_commits(sh, start, false) == 0, "one open batch")
+  core.stop()
+  ch_must(!db.has_soon_open() && fps_count(sh, start, "COMMIT") == 1, "stop commits once")
+  db.close()
+  let reopened = css_real_db(sh, "pref-pairs")
+  ch_must(rk_int(reopened, "SELECT count(*) FROM workspace_pref WHERE key IN ('feedback','feedbackDismissed')") == 0L, "deletions persisted")
+  ch_must(wpk_ok(store::get_workspace_pref(reopened, CH_WS, "stationMarks"), "marks") == Some(marks), "station marks persisted")
+  sh.dispose()
+}
+
+test "workspace preferences: ordinary writes, lock and vault writes still commit immediately" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("pref-immediate")
+  let core = ch_core_db(rt, ChStation::new(), css_real_db(sh, "pref-immediate"))
+  let db = core.db
+  fst_ok(db.flush_soon(), "setup")
+  for key in ["ordinary", "lockServes", "vaultItems:v"] {
+    fst_ok(core.put_workspace_pref_soon(CH_WS, "choice:last", key), "pending")
+    ch_must(db.has_soon_open(), "batch before " + key)
+    let start = sh.ran.length()
+    match key {
+      "lockServes" => match core.put_lock_serves(CH_WS, base_codec::json_obj([])) {
+        Ok(_) => ()
+        Err(e) => panic(e)
+      }
+      "vaultItems:v" => ch_must(core.vault_change_items(CH_WS, "v", fn(_items : Array[(String, base_codec::Json)]) -> Bool { true }), "vault write")
+      _ => fst_ok(store::put_workspace_pref(db, CH_WS, key, "{}"), "ordinary write")
+    }
+    ch_must(!db.has_soon_open() && fps_count(sh, start, "COMMIT") == 1, "early commit for " + key)
+    ch_must(ch_pref(core, key) == "{}", "written " + key)
+  }
+  sh.dispose()
+}

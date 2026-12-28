@@ -1,0 +1,107 @@
+import "base_codec"
+import "host_mesh"
+import "station_common"
+import "station_replica"
+
+// What a place answers it holds of a copy, read, and two copies' lists compared. A copy's lists run to a hundred
+// thousand names and more, so each is looked up by name in a map made of it once, never gone through once a name.
+
+// How many steps of a comparison pass between two looks at whether the station stops.
+let COMPARE_STEPS : Int = 1024
+
+/// A comparison under way: each name put in a map or looked up in one is a step. Told to stop it is over, and says of
+/// nothing more that it is held: a copy is let go only on a comparison that came to its end.
+struct Comparing {
+  stopped : () -> Bool
+  mut steps : Int
+  mut ended : Bool
+}
+
+fn Comparing::new(stopped~ : () -> Bool = fn() { false }) -> Comparing { Comparing::{ stopped: stopped, steps: 0, ended: false } }
+
+// Whether it was told to stop, looked at now.
+fn Comparing::over(self : Comparing) -> Bool {
+  if !self.ended && (self.stopped)() { self.ended = true }
+  self.ended
+}
+
+// One step more; false once it is over.
+fn Comparing::step(self : Comparing) -> Bool {
+  if self.steps % COMPARE_STEPS == 0 { let _ = self.over() }
+  self.steps += 1
+  !self.ended
+}
+
+// `xs` by name (no more of them once it is over).
+fn Comparing::names(self : Comparing, xs : Array[String]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for x in xs { if !self.step() { break }; out.set(x, true) }
+  out
+}
+
+// Whether every one of `xs` is in `there`: never said once it is over.
+fn Comparing::all_in(self : Comparing, xs : Array[String], there : Map[String, Bool]) -> Bool {
+  for x in xs { if !self.step() || !there.contains(x) { return false } }
+  !self.ended
+}
+
+// Those of `xs` not in `there`, in their order (cut short once it is over: `over` is asked before they are used).
+fn Comparing::lacking(self : Comparing, xs : Array[String], there : Map[String, Bool]) -> Array[String] {
+  let out : Array[String] = []
+  for x in xs { if !self.step() { break }; if !there.contains(x) { out.push(x) } }
+  out
+}
+
+// Whether generation `g` holds every batch its head `h` names.
+fn Comparing::whole(self : Comparing, h : station_replica::Head, g : station_replica::Holding) -> Bool {
+  self.all_in(h.batches, self.names(g.batches))
+}
+
+/// What a place holds, by name: its files, and each generation (the first of a name) with its batches.
+struct HeldNames {
+  files : Map[String, Bool]
+  gens : Map[String, (station_replica::Holding, Map[String, Bool])]
+}
+
+fn Comparing::held(self : Comparing, h : station_replica::Held) -> HeldNames {
+  let gens : Map[String, (station_replica::Holding, Map[String, Bool])] = Map::new()
+  for g in h.gens { if !gens.contains(g.gen) { gens.set(g.gen, (g, self.names(g.batches))) } }
+  HeldNames::{ files: self.names(h.files), gens: gens }
+}
+
+// A place's answer to `replica.held` (`place_held_with`): `raw_bytes` unpacked and read.
+fn held_answered(got : host_mesh::PeerAnswer, raw_bytes : Bytes, ws : String, origin : String, on_zstd : (Bool) -> Unit) -> Result[station_replica::Held, Failed] {
+  let enc = jstr(got.json(), "encoding")
+  let advertised_zstd = station_common::str_array_contains(json_strings(jget(got.json(), "encodings")), "zstd")
+  let bytes = if enc == "" {
+    if raw_bytes.length() > PLACE_MOST { return Err(Failed::{refused: false, why:"too large",unreached:false}) }
+    on_zstd(advertised_zstd)
+    raw_bytes
+  } else if enc == "zstd" {
+    match replica_zstd_decompress_bounded(raw_bytes, PLACE_MOST) {
+      Ok(plain) => { on_zstd(true); plain }
+      Err(e) => return Err(Failed::{refused: false, why:"invalid compressed holdings: " + e,unreached:false})
+    }
+  } else {
+    return Err(Failed::{refused: false, why:"unsupported replica encoding: " + enc,unreached:false})
+  }
+  let held = match base_codec::json_parse(bytes.to_string()) { Ok(j) => j; Err(_) => return Err(Failed::{refused: false, why:"unreadable holdings",unreached:false}) }
+  let gens : Array[station_replica::Holding] = []
+  match jget(held, "gens") {
+    Arr(items) => { for g in items {
+      let gen = jstr(g, "gen")
+      if !station_replica::is_gen(gen) { continue }
+      let batches : Array[String] = []
+      for b in json_strings(jget(g, "batches")) { if station_replica::is_batch(b) { batches.push(b) } }
+      let head = match station_replica::as_head(jget(g, "head")) {
+        Some(h) if h.workspace == ws && h.origin == origin && h.gen == gen => Some(h)
+        _ => None
+      }
+      gens.push(station_replica::Holding::{gen:gen,head:head,batches:batches})
+    } }
+    _ => ()
+  }
+  let files : Array[String] = []
+  for f in json_strings(jget(held, "files")) { if station_replica::is_hash(f) { files.push(f) } }
+  Ok(station_replica::Held::{gens:gens,files:files,has_unverified_head:jtrue(held,"hasUnverifiedHead"),unverified_gens:json_strings(jget(held,"unverifiedGens"))})
+}

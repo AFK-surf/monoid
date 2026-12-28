@@ -3,244 +3,407 @@
 
 import "base_codec"
 import "sql_db"
+import "station_common"
+
+fn usage_15m_quarter_sql(r : String) -> String {
+  "(CASE WHEN " + r + ".at >= 0 THEN " + r + ".at / 900000 ELSE (" + r + ".at - 899999) / 900000 END)"
+}
+
+fn usage_15m_tokens_sql(r : String) -> String {
+  "(" + r + ".input + " + r + ".cache_read + " + r + ".cache_write + " + r + ".cache_write_long + " + r + ".output + " + r + ".unattributed_tokens)"
+}
+
+fn usage_15m_unattr_calls_sql(r : String) -> String {
+  "(CASE WHEN " + r + ".breakdown_known = 0 THEN " + r + ".calls ELSE 0 END)"
+}
+
+fn usage_15m_scope_sql(sess : String) -> String {
+  "COALESCE((SELECT COALESCE(ws, '') FROM sessions WHERE key = " +
+  sess +
+  "), " +
+  "(SELECT scope FROM usage_15m INDEXED BY usage_15m_session WHERE session = " +
+  sess +
+  " LIMIT 1), " +
+  "(SELECT scope FROM usage_15m_replace WHERE session = " +
+  sess +
+  " LIMIT 1), '')"
+}
+
+fn usage_15m_vals_sql(r : String) -> String {
+  usage_15m_scope_sql(r + ".session") +
+  ", " +
+  usage_15m_quarter_sql(r) +
+  ", " +
+  r +
+  ".session, COALESCE(" +
+  r +
+  ".thread, 0), " +
+  "COALESCE(" +
+  r +
+  ".person, ''), COALESCE(" +
+  r +
+  ".profile, ''), " +
+  r +
+  ".runtime, COALESCE(" +
+  r +
+  ".model, ''), " +
+  "(CASE WHEN " +
+  r +
+  ".fast != 0 THEN 1 ELSE 0 END)"
+}
+
+fn usage_15m_key_sql(r : String) -> String {
+  "scope = " +
+  usage_15m_scope_sql(r + ".session") +
+  " AND quarter = " +
+  usage_15m_quarter_sql(r) +
+  " AND session = " +
+  r +
+  ".session" +
+  " AND thread = COALESCE(" +
+  r +
+  ".thread, 0)" +
+  " AND person = COALESCE(" +
+  r +
+  ".person, '')" +
+  " AND profile = COALESCE(" +
+  r +
+  ".profile, '')" +
+  " AND runtime = " +
+  r +
+  ".runtime" +
+  " AND model = COALESCE(" +
+  r +
+  ".model, '')" +
+  " AND fast = (CASE WHEN " +
+  r +
+  ".fast != 0 THEN 1 ELSE 0 END)"
+}
+
+fn usage_15m_add_sql(r : String, when : String) -> String {
+  "INSERT INTO usage_15m (scope, quarter, session, thread, person, profile, runtime, model, fast, records, calls, input, cache_read, cache_write, cache_write_long, output, gen_ms, gen_output, unattributed_tokens, unattributed_calls) " +
+  "SELECT " +
+  usage_15m_vals_sql(r) +
+  ", 1, " +
+  r +
+  ".calls, " +
+  r +
+  ".input, " +
+  r +
+  ".cache_read, " +
+  r +
+  ".cache_write, " +
+  r +
+  ".cache_write_long, " +
+  r +
+  ".output, " +
+  r +
+  ".gen_ms, " +
+  r +
+  ".gen_output, " +
+  r +
+  ".unattributed_tokens, " +
+  usage_15m_unattr_calls_sql(r) +
+  " WHERE " +
+  when +
+  " " +
+  "ON CONFLICT (scope, quarter, session, thread, person, profile, runtime, model, fast) DO UPDATE SET " +
+  "records = records + 1, calls = calls + excluded.calls, input = input + excluded.input, cache_read = cache_read + excluded.cache_read, " +
+  "cache_write = cache_write + excluded.cache_write, cache_write_long = cache_write_long + excluded.cache_write_long, output = output + excluded.output, " +
+  "gen_ms = gen_ms + excluded.gen_ms, gen_output = gen_output + excluded.gen_output, " +
+  "unattributed_tokens = unattributed_tokens + excluded.unattributed_tokens, unattributed_calls = unattributed_calls + excluded.unattributed_calls;"
+}
+
+fn usage_15m_rem_sql(r : String, when : String) -> String {
+  "UPDATE usage_15m SET records = records - 1, calls = calls - " +
+  r +
+  ".calls, input = input - " +
+  r +
+  ".input, " +
+  "cache_read = cache_read - " +
+  r +
+  ".cache_read, cache_write = cache_write - " +
+  r +
+  ".cache_write, " +
+  "cache_write_long = cache_write_long - " +
+  r +
+  ".cache_write_long, output = output - " +
+  r +
+  ".output, " +
+  "gen_ms = gen_ms - " +
+  r +
+  ".gen_ms, gen_output = gen_output - " +
+  r +
+  ".gen_output, " +
+  "unattributed_tokens = unattributed_tokens - " +
+  r +
+  ".unattributed_tokens, unattributed_calls = unattributed_calls - " +
+  usage_15m_unattr_calls_sql(r) +
+  " WHERE (" +
+  when +
+  ") AND " +
+  usage_15m_key_sql(r) +
+  ";" +
+  "DELETE FROM usage_15m WHERE (" +
+  when +
+  ") AND " +
+  usage_15m_key_sql(r) +
+  " AND records = 0;"
+}
+
+/// DDL for the `usage_15m_replace` staging table and the 6 `usage` triggers that maintain `usage_15m`,
+/// matching `USAGE_KEPT` in `station/src/store/usage-15m.ts`.
+fn usage_15m_kept_ddl() -> String {
+  let staged = "(SELECT * FROM usage_15m_replace WHERE id = NEW.id AND counted = 1)"
+  let remove_staged = "UPDATE usage_15m SET records = usage_15m.records - 1, " +
+  "calls = usage_15m.calls - x.calls, input = usage_15m.input - x.input, " +
+  "cache_read = usage_15m.cache_read - x.cache_read, cache_write = usage_15m.cache_write - x.cache_write, " +
+  "cache_write_long = usage_15m.cache_write_long - x.cache_write_long, output = usage_15m.output - x.output, " +
+  "gen_ms = usage_15m.gen_ms - x.gen_ms, gen_output = usage_15m.gen_output - x.gen_output, " +
+  "unattributed_tokens = usage_15m.unattributed_tokens - x.unattributed_tokens, unattributed_calls = usage_15m.unattributed_calls - x.unattributed_calls " +
+  "FROM " +
+  staged +
+  " x WHERE " +
+  "usage_15m.scope = " +
+  usage_15m_scope_sql("x.session") +
+  " AND usage_15m.quarter = " +
+  usage_15m_quarter_sql("x") +
+  " AND usage_15m.session = x.session" +
+  " AND usage_15m.thread = COALESCE(x.thread, 0)" +
+  " AND usage_15m.person = COALESCE(x.person, '')" +
+  " AND usage_15m.profile = COALESCE(x.profile, '')" +
+  " AND usage_15m.runtime = x.runtime" +
+  " AND usage_15m.model = COALESCE(x.model, '')" +
+  " AND usage_15m.fast = (CASE WHEN x.fast != 0 THEN 1 ELSE 0 END);" +
+  "DELETE FROM usage_15m WHERE records = 0 AND (scope, quarter, session, thread, person, profile, runtime, model, fast) IN (SELECT " +
+  usage_15m_vals_sql("x") +
+  " FROM " +
+  staged +
+  " x);"
+  let place_changed = "OLD.at IS NOT NEW.at OR OLD.session IS NOT NEW.session OR OLD.thread IS NOT NEW.thread OR OLD.person IS NOT NEW.person OR OLD.profile IS NOT NEW.profile OR OLD.runtime IS NOT NEW.runtime OR OLD.model IS NOT NEW.model OR OLD.fast IS NOT NEW.fast"
+  let vals_changed = "OLD.calls IS NOT NEW.calls OR OLD.input IS NOT NEW.input OR OLD.cache_read IS NOT NEW.cache_read OR OLD.cache_write IS NOT NEW.cache_write OR OLD.cache_write_long IS NOT NEW.cache_write_long OR OLD.output IS NOT NEW.output OR OLD.gen_ms IS NOT NEW.gen_ms OR OLD.gen_output IS NOT NEW.gen_output OR OLD.unattributed_tokens IS NOT NEW.unattributed_tokens OR OLD.breakdown_known IS NOT NEW.breakdown_known"
+  "CREATE TABLE IF NOT EXISTS usage_15m_replace (id TEXT PRIMARY KEY, at, session, thread, person, profile, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, gen_ms, gen_output, unattributed_tokens INTEGER NOT NULL DEFAULT 0, unattributed_calls INTEGER NOT NULL DEFAULT 0, counted INTEGER NOT NULL, scope TEXT NOT NULL) WITHOUT ROWID;" +
+  "CREATE TRIGGER IF NOT EXISTS usage_15m_before_add BEFORE INSERT ON usage WHEN EXISTS (SELECT 1 FROM usage_15m_replace) OR EXISTS (SELECT 1 FROM usage WHERE id = NEW.id) BEGIN " +
+  "DELETE FROM usage_15m_replace;" +
+  "INSERT INTO usage_15m_replace (id, at, session, thread, person, profile, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, gen_ms, gen_output, unattributed_tokens, unattributed_calls, counted, scope) SELECT id, at, session, thread, person, profile, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, gen_ms, gen_output, unattributed_tokens, " +
+  usage_15m_unattr_calls_sql("usage") +
+  ", rollup_counted, " +
+  usage_15m_scope_sql("usage.session") +
+  " FROM usage WHERE id = NEW.id; /* trigger */ END;" +
+  "CREATE TRIGGER IF NOT EXISTS usage_15m_add AFTER INSERT ON usage BEGIN " +
+  usage_15m_add_sql("NEW", "NEW.rollup_counted = 1") +
+  remove_staged +
+  "DELETE FROM usage_15m_replace;" +
+  "UPDATE usage SET rollup_counted = 1 WHERE id = NEW.id AND NEW.rollup_counted = 0; /* trigger */ END;" +
+  "CREATE TRIGGER IF NOT EXISTS usage_15m_change AFTER UPDATE ON usage WHEN (OLD.rollup_counted = 1 OR NEW.rollup_counted = 1) AND (OLD.rollup_counted IS NOT NEW.rollup_counted OR " +
+  place_changed +
+  ") BEGIN " +
+  usage_15m_add_sql("NEW", "NEW.rollup_counted = 1") +
+  usage_15m_rem_sql("OLD", "OLD.rollup_counted = 1") +
+  " /* trigger */ END;" +
+  "CREATE TRIGGER IF NOT EXISTS usage_15m_grow AFTER UPDATE ON usage WHEN OLD.rollup_counted = 1 AND NEW.rollup_counted = 1 AND NOT (" +
+  place_changed +
+  ") AND (" +
+  vals_changed +
+  ") BEGIN " +
+  "UPDATE usage_15m SET calls = calls + NEW.calls - OLD.calls, input = input + NEW.input - OLD.input, cache_read = cache_read + NEW.cache_read - OLD.cache_read, cache_write = cache_write + NEW.cache_write - OLD.cache_write, cache_write_long = cache_write_long + NEW.cache_write_long - OLD.cache_write_long, output = output + NEW.output - OLD.output, gen_ms = gen_ms + NEW.gen_ms - OLD.gen_ms, gen_output = gen_output + NEW.gen_output - OLD.gen_output, unattributed_tokens = unattributed_tokens + NEW.unattributed_tokens - OLD.unattributed_tokens, unattributed_calls = unattributed_calls + " +
+  usage_15m_unattr_calls_sql("NEW") +
+  " - " +
+  usage_15m_unattr_calls_sql("OLD") +
+  " WHERE " +
+  usage_15m_key_sql("NEW") +
+  "; /* trigger */ END;" +
+  "CREATE TRIGGER IF NOT EXISTS usage_15m_updated AFTER UPDATE ON usage WHEN EXISTS (SELECT 1 FROM usage_15m_replace) BEGIN DELETE FROM usage_15m_replace; END;" +
+  "CREATE TRIGGER IF NOT EXISTS usage_15m_drop AFTER DELETE ON usage BEGIN " +
+  usage_15m_rem_sql("OLD", "OLD.rollup_counted = 1") +
+  " UPDATE usage_15m_replace SET counted = 0 WHERE id = OLD.id; /* trigger */ END;"
+}
+
+fn usage_15m_totals_triggers_ddl() -> String {
+  let totals_add = fn(r : String, sign : String) -> String {
+    "INSERT INTO usage_quarter_totals (scope, quarter, calls, tokens) VALUES (" +
+    r +
+    ".scope, " +
+    r +
+    ".quarter, " +
+    sign +
+    r +
+    ".calls, " +
+    sign +
+    usage_15m_tokens_sql(r) +
+    ") " +
+    "ON CONFLICT (scope, quarter) DO UPDATE SET calls = calls + excluded.calls, tokens = tokens + excluded.tokens;" +
+    "INSERT INTO usage_scope_totals (scope, calls, tokens) VALUES (" +
+    r +
+    ".scope, " +
+    sign +
+    r +
+    ".calls, " +
+    sign +
+    usage_15m_tokens_sql(r) +
+    ") " +
+    "ON CONFLICT (scope) DO UPDATE SET calls = calls + excluded.calls, tokens = tokens + excluded.tokens;"
+  }
+  let totals_clean = fn(r : String) -> String {
+    "DELETE FROM usage_quarter_totals WHERE scope = " +
+    r +
+    ".scope AND quarter = " +
+    r +
+    ".quarter AND NOT EXISTS (SELECT 1 FROM usage_15m WHERE scope = " +
+    r +
+    ".scope AND quarter = " +
+    r +
+    ".quarter);" +
+    "DELETE FROM usage_scope_totals WHERE scope = " +
+    r +
+    ".scope AND NOT EXISTS (SELECT 1 FROM usage_15m WHERE scope = " +
+    r +
+    ".scope);"
+  }
+  "CREATE TRIGGER IF NOT EXISTS usage_15m_totals_add AFTER INSERT ON usage_15m BEGIN " +
+  totals_add("NEW", "") +
+  " /* trigger */ END;" +
+  "CREATE TRIGGER IF NOT EXISTS usage_15m_totals_grow AFTER UPDATE ON usage_15m WHEN OLD.scope = NEW.scope AND OLD.quarter = NEW.quarter BEGIN " +
+  "UPDATE usage_quarter_totals SET calls = calls + NEW.calls - OLD.calls, tokens = tokens + " +
+  usage_15m_tokens_sql("NEW") +
+  " - " +
+  usage_15m_tokens_sql("OLD") +
+  " WHERE scope = NEW.scope AND quarter = NEW.quarter;" +
+  "UPDATE usage_scope_totals SET calls = calls + NEW.calls - OLD.calls, tokens = tokens + " +
+  usage_15m_tokens_sql("NEW") +
+  " - " +
+  usage_15m_tokens_sql("OLD") +
+  " WHERE scope = NEW.scope; /* trigger */ END;" +
+  "CREATE TRIGGER IF NOT EXISTS usage_15m_totals_move AFTER UPDATE ON usage_15m WHEN OLD.scope <> NEW.scope OR OLD.quarter <> NEW.quarter BEGIN " +
+  totals_add("OLD", "-") +
+  totals_add("NEW", "") +
+  totals_clean("OLD") +
+  " /* trigger */ END;" +
+  "CREATE TRIGGER IF NOT EXISTS usage_15m_totals_drop AFTER DELETE ON usage_15m BEGIN " +
+  totals_add("OLD", "-") +
+  totals_clean("OLD") +
+  " /* trigger */ END;"
+}
+
+/// Drop and recreate `usage_15m_replace`, all 6 `usage` triggers, and the 4 `usage_15m_totals_*`
+/// triggers so pre-`gen_ms`, pre-`unattributed`, and poisoned databases match a fresh install.
+fn usage_15m_upgrade_ddl() -> String {
+  "DROP TRIGGER IF EXISTS usage_15m_before_add;" +
+  "DROP TRIGGER IF EXISTS usage_15m_add;" +
+  "DROP TRIGGER IF EXISTS usage_15m_change;" +
+  "DROP TRIGGER IF EXISTS usage_15m_grow;" +
+  "DROP TRIGGER IF EXISTS usage_15m_updated;" +
+  "DROP TRIGGER IF EXISTS usage_15m_drop;" +
+  "DROP TRIGGER IF EXISTS usage_15m_totals_add;" +
+  "DROP TRIGGER IF EXISTS usage_15m_totals_grow;" +
+  "DROP TRIGGER IF EXISTS usage_15m_totals_move;" +
+  "DROP TRIGGER IF EXISTS usage_15m_totals_drop;" +
+  "DROP TABLE IF EXISTS usage_15m_replace;" +
+  usage_15m_totals_triggers_ddl() +
+  usage_15m_kept_ddl()
+}
+
+/// Floor `usage_15m_meta.since` past the latest pre-existing `usage.at` so clock-skewed rows
+/// ahead of `now_ms` are still covered by `usage_retire_fill_step` (matching `usage-15m.ts`).
+fn usage_15m_since_floor(now_ms : Int64, latest : Option[Int64]) -> Int64 {
+  match latest {
+    Some(at) => {
+      let floor = if at == 9223372036854775807L { at } else { at + 1L }
+      if floor > now_ms { floor } else { now_ms }
+    }
+    None => now_ms
+  }
+}
+
+/// Whether `usage_15m` is installed and upgraded to track `gen_ms` and `gen_output`
+/// across `usage`, `usage_15m`, `usage_15m_replace`, and all 6 `usage_15m_*` triggers.
+pub fn has_usage_15m_gen(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  if !db.has_schema("table", "usage_15m_meta")? {
+    return Ok(false)
+  }
+  let cols = db.has_columns([
+    ("usage", "rollup_counted"),
+    ("usage", "gen_ms"),
+    ("usage", "gen_output"),
+    ("usage", "unattributed_tokens"),
+    ("usage", "breakdown_known"),
+    ("usage_15m", "gen_ms"),
+    ("usage_15m", "gen_output"),
+    ("usage_15m", "unattributed_tokens"),
+    ("usage_15m", "unattributed_calls"),
+    ("usage_15m_replace", "gen_ms"),
+    ("usage_15m_replace", "gen_output"),
+    ("usage_15m_replace", "unattributed_tokens"),
+    ("usage_15m_replace", "unattributed_calls"),
+  ])?
+  for ok in cols {
+    if !ok {
+      return Ok(false)
+    }
+  }
+  for name in [
+    "usage_15m_before_add",
+    "usage_15m_add",
+    "usage_15m_change",
+    "usage_15m_grow",
+    "usage_15m_drop",
+  ] {
+    match db.sqlite_master_sql("trigger", name)? {
+      Some(sql) =>
+      if !station_common::str_contains(sql, "gen_ms") ||
+      !station_common::str_contains(sql, "gen_output") ||
+      !station_common::str_contains(sql, "unattributed_tokens") ||
+      !station_common::str_contains(sql, "unattributed_calls") {
+        return Ok(false)
+      }
+      None => return Ok(false)
+    }
+  }
+  for name in ["usage_15m_totals_add", "usage_15m_totals_grow", "usage_15m_totals_move", "usage_15m_totals_drop"] {
+    match db.sqlite_master_sql("trigger", name)? {
+      Some(sql) =>
+      if !station_common::str_contains(sql, "unattributed_tokens") {
+        return Ok(false)
+      }
+      None => return Ok(false)
+    }
+  }
+  db.has_schema("trigger", "usage_15m_updated")
+}
 
 /// Install 15-minute usage aggregation tables and triggers (`usage_15m`, `usage_quarter_totals`,
 /// `usage_scope_totals`, `usage_15m_meta`, `usage_15m_replace`) 1:1 with `station/src/store/usage-15m.ts`
 /// so `GET /profiles/pace` reads real spend and generation speed directly from indexed aggregates.
 pub fn install_usage_15m(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
-  match add_column_if_missing(db, "usage", "rollup_counted", "INTEGER NOT NULL DEFAULT 0") {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
-  match add_column_if_missing(db, "usage", "gen_ms", "INTEGER NOT NULL DEFAULT 0") {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
-  match add_column_if_missing(db, "usage", "gen_output", "INTEGER NOT NULL DEFAULT 0") {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
-  let has_meta = match db.has_schema("table", "usage_15m_meta") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if has_meta {
-    // Ensure gen_ms/gen_output columns exist on existing usage_15m tables from older builds.
-    let _ = add_column_if_missing(db, "usage_15m", "gen_ms", "INTEGER NOT NULL DEFAULT 0")
-    let _ = add_column_if_missing(db, "usage_15m", "gen_output", "INTEGER NOT NULL DEFAULT 0")
+  if has_usage_15m_gen(db)? {
     return Ok(())
   }
   with_write_tx(db, "st_schema_mig", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let already = match t.has_schema("table", "usage_15m_meta") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    if already {
+    if has_usage_15m_gen(t)? {
       return Ok(())
     }
-    let has_old = match t.first("SELECT 1 FROM usage LIMIT 1", []) {
-      Ok(Some(_)) => true
-      Ok(None) => false
-      Err(e) => return Err(e)
+    let _ = add_column_if_missing(t, "usage", "rollup_counted", "INTEGER NOT NULL DEFAULT 0")?
+    let _ = add_column_if_missing(t, "usage", "gen_ms", "INTEGER NOT NULL DEFAULT 0")?
+    let _ = add_column_if_missing(t, "usage", "gen_output", "INTEGER NOT NULL DEFAULT 0")?
+    let _ = add_column_if_missing(t, "usage", "unattributed_tokens", "INTEGER NOT NULL DEFAULT 0")?
+    let _ = add_column_if_missing(t, "usage", "breakdown_known", "INTEGER NOT NULL DEFAULT 1")?
+    let already = t.has_schema("table", "usage_15m_meta")?
+    if already {
+      // Upgrade pre-gen_ms, pre-unattributed, or poisoned usage_15m stores atomically in place.
+      let _ = add_column_if_missing(t, "usage_15m", "gen_ms", "INTEGER NOT NULL DEFAULT 0")?
+      let _ = add_column_if_missing(t, "usage_15m", "gen_output", "INTEGER NOT NULL DEFAULT 0")?
+      let _ = add_column_if_missing(t, "usage_15m", "unattributed_tokens", "INTEGER NOT NULL DEFAULT 0")?
+      let _ = add_column_if_missing(t, "usage_15m", "unattributed_calls", "INTEGER NOT NULL DEFAULT 0")?
+      return t.exec(usage_15m_upgrade_ddl())
     }
-    let q_of = fn(r : String) -> String {
-      "(CASE WHEN " + r + ".at >= 0 THEN " + r + ".at / 900000 ELSE (" + r + ".at - 899999) / 900000 END)"
-    }
-    let tok_of = fn(r : String) -> String {
-      "(" + r + ".input + " + r + ".cache_read + " + r + ".cache_write + " + r + ".cache_write_long + " + r + ".output)"
-    }
-    let scope_of = fn(sess : String) -> String {
-      "COALESCE((SELECT COALESCE(ws, '') FROM sessions WHERE key = " +
-      sess +
-      "), " +
-      "(SELECT scope FROM usage_15m INDEXED BY usage_15m_session WHERE session = " +
-      sess +
-      " LIMIT 1), " +
-      "(SELECT scope FROM usage_15m_replace WHERE session = " +
-      sess +
-      " LIMIT 1), '')"
-    }
-    let vals = fn(r : String) -> String {
-      scope_of(r + ".session") +
-      ", " +
-      q_of(r) +
-      ", " +
-      r +
-      ".session, COALESCE(" +
-      r +
-      ".thread, 0), " +
-      "COALESCE(" +
-      r +
-      ".person, ''), COALESCE(" +
-      r +
-      ".profile, ''), " +
-      r +
-      ".runtime, COALESCE(" +
-      r +
-      ".model, ''), " +
-      "(CASE WHEN " +
-      r +
-      ".fast != 0 THEN 1 ELSE 0 END)"
-    }
-    let key_of = fn(r : String) -> String {
-      "scope = " +
-      scope_of(r + ".session") +
-      " AND quarter = " +
-      q_of(r) +
-      " AND session = " +
-      r +
-      ".session" +
-      " AND thread = COALESCE(" +
-      r +
-      ".thread, 0)" +
-      " AND person = COALESCE(" +
-      r +
-      ".person, '')" +
-      " AND profile = COALESCE(" +
-      r +
-      ".profile, '')" +
-      " AND runtime = " +
-      r +
-      ".runtime" +
-      " AND model = COALESCE(" +
-      r +
-      ".model, '')" +
-      " AND fast = (CASE WHEN " +
-      r +
-      ".fast != 0 THEN 1 ELSE 0 END)"
-    }
-    let add_sql = fn(r : String, when : String) -> String {
-      "INSERT INTO usage_15m (scope, quarter, session, thread, person, profile, runtime, model, fast, records, calls, input, cache_read, cache_write, cache_write_long, output, gen_ms, gen_output) " +
-      "SELECT " +
-      vals(r) +
-      ", 1, " +
-      r +
-      ".calls, " +
-      r +
-      ".input, " +
-      r +
-      ".cache_read, " +
-      r +
-      ".cache_write, " +
-      r +
-      ".cache_write_long, " +
-      r +
-      ".output, " +
-      r +
-      ".gen_ms, " +
-      r +
-      ".gen_output WHERE " +
-      when +
-      " " +
-      "ON CONFLICT (scope, quarter, session, thread, person, profile, runtime, model, fast) DO UPDATE SET " +
-      "records = records + 1, calls = calls + excluded.calls, input = input + excluded.input, cache_read = cache_read + excluded.cache_read, " +
-      "cache_write = cache_write + excluded.cache_write, cache_write_long = cache_write_long + excluded.cache_write_long, output = output + excluded.output, " +
-      "gen_ms = gen_ms + excluded.gen_ms, gen_output = gen_output + excluded.gen_output;"
-    }
-    let rem_sql = fn(r : String, when : String) -> String {
-      "UPDATE usage_15m SET records = records - 1, calls = calls - " +
-      r +
-      ".calls, input = input - " +
-      r +
-      ".input, " +
-      "cache_read = cache_read - " +
-      r +
-      ".cache_read, cache_write = cache_write - " +
-      r +
-      ".cache_write, " +
-      "cache_write_long = cache_write_long - " +
-      r +
-      ".cache_write_long, output = output - " +
-      r +
-      ".output, " +
-      "gen_ms = gen_ms - " +
-      r +
-      ".gen_ms, gen_output = gen_output - " +
-      r +
-      ".gen_output WHERE (" +
-      when +
-      ") AND " +
-      key_of(r) +
-      ";" +
-      "DELETE FROM usage_15m WHERE (" +
-      when +
-      ") AND " +
-      key_of(r) +
-      " AND records = 0;"
-    }
-    let totals_add = fn(r : String, sign : String) -> String {
-      "INSERT INTO usage_quarter_totals (scope, quarter, calls, tokens) VALUES (" +
-      r +
-      ".scope, " +
-      r +
-      ".quarter, " +
-      sign +
-      r +
-      ".calls, " +
-      sign +
-      tok_of(r) +
-      ") " +
-      "ON CONFLICT (scope, quarter) DO UPDATE SET calls = calls + excluded.calls, tokens = tokens + excluded.tokens;" +
-      "INSERT INTO usage_scope_totals (scope, calls, tokens) VALUES (" +
-      r +
-      ".scope, " +
-      sign +
-      r +
-      ".calls, " +
-      sign +
-      tok_of(r) +
-      ") " +
-      "ON CONFLICT (scope) DO UPDATE SET calls = calls + excluded.calls, tokens = tokens + excluded.tokens;"
-    }
-    let totals_clean = fn(r : String) -> String {
-      "DELETE FROM usage_quarter_totals WHERE scope = " +
-      r +
-      ".scope AND quarter = " +
-      r +
-      ".quarter AND NOT EXISTS (SELECT 1 FROM usage_15m WHERE scope = " +
-      r +
-      ".scope AND quarter = " +
-      r +
-      ".quarter);" +
-      "DELETE FROM usage_scope_totals WHERE scope = " +
-      r +
-      ".scope AND NOT EXISTS (SELECT 1 FROM usage_15m WHERE scope = " +
-      r +
-      ".scope);"
-    }
-    let staged = "(SELECT * FROM usage_15m_replace WHERE id = NEW.id AND counted = 1)"
-    let remove_staged = "UPDATE usage_15m SET records = usage_15m.records - 1, " +
-    "calls = usage_15m.calls - x.calls, input = usage_15m.input - x.input, " +
-    "cache_read = usage_15m.cache_read - x.cache_read, cache_write = usage_15m.cache_write - x.cache_write, " +
-    "cache_write_long = usage_15m.cache_write_long - x.cache_write_long, output = usage_15m.output - x.output, " +
-    "gen_ms = usage_15m.gen_ms - x.gen_ms, gen_output = usage_15m.gen_output - x.gen_output " +
-    "FROM " +
-    staged +
-    " x WHERE " +
-    "usage_15m.scope = " +
-    scope_of("x.session") +
-    " AND usage_15m.quarter = " +
-    q_of("x") +
-    " AND usage_15m.session = x.session" +
-    " AND usage_15m.thread = COALESCE(x.thread, 0)" +
-    " AND usage_15m.person = COALESCE(x.person, '')" +
-    " AND usage_15m.profile = COALESCE(x.profile, '')" +
-    " AND usage_15m.runtime = x.runtime" +
-    " AND usage_15m.model = COALESCE(x.model, '')" +
-    " AND usage_15m.fast = (CASE WHEN x.fast != 0 THEN 1 ELSE 0 END);" +
-    "DELETE FROM usage_15m WHERE records = 0 AND (scope, quarter, session, thread, person, profile, runtime, model, fast) IN (SELECT " +
-    vals("x") +
-    " FROM " +
-    staged +
-    " x);"
-    let place_changed = "OLD.at IS NOT NEW.at OR OLD.session IS NOT NEW.session OR OLD.thread IS NOT NEW.thread OR OLD.person IS NOT NEW.person OR OLD.profile IS NOT NEW.profile OR OLD.runtime IS NOT NEW.runtime OR OLD.model IS NOT NEW.model OR OLD.fast IS NOT NEW.fast"
-    let vals_changed = "OLD.calls IS NOT NEW.calls OR OLD.input IS NOT NEW.input OR OLD.cache_read IS NOT NEW.cache_read OR OLD.cache_write IS NOT NEW.cache_write OR OLD.cache_write_long IS NOT NEW.cache_write_long OR OLD.output IS NOT NEW.output OR OLD.gen_ms IS NOT NEW.gen_ms OR OLD.gen_output IS NOT NEW.gen_output"
+    let has_old = t.first("SELECT 1 FROM usage LIMIT 1", [])?.is_some()
     let ddl = "CREATE TABLE IF NOT EXISTS usage_15m (" +
     "  scope TEXT NOT NULL, quarter INTEGER NOT NULL, session TEXT NOT NULL, thread INTEGER NOT NULL," +
     "  person TEXT NOT NULL, profile TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL, fast INTEGER NOT NULL," +
     "  records INTEGER NOT NULL, calls INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL," +
     "  cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL," +
     "  gen_ms INTEGER NOT NULL DEFAULT 0, gen_output INTEGER NOT NULL DEFAULT 0," +
+    "  unattributed_tokens INTEGER NOT NULL DEFAULT 0, unattributed_calls INTEGER NOT NULL DEFAULT 0," +
     "  PRIMARY KEY (scope, quarter, session, thread, person, profile, runtime, model, fast)" +
     ") WITHOUT ROWID;" +
     "CREATE INDEX IF NOT EXISTS usage_15m_session ON usage_15m (session, scope, quarter);" +
@@ -248,74 +411,25 @@ pub fn install_usage_15m(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db
     "CREATE TABLE IF NOT EXISTS usage_quarter_totals (scope TEXT NOT NULL, quarter INTEGER NOT NULL, calls INTEGER NOT NULL, tokens INTEGER NOT NULL, PRIMARY KEY (scope, quarter)) WITHOUT ROWID;" +
     "CREATE TABLE IF NOT EXISTS usage_scope_totals (scope TEXT PRIMARY KEY, calls INTEGER NOT NULL, tokens INTEGER NOT NULL) WITHOUT ROWID;" +
     "CREATE TABLE IF NOT EXISTS usage_15m_meta (id INTEGER PRIMARY KEY CHECK (id = 1), since INTEGER);" +
-    "CREATE TABLE IF NOT EXISTS usage_15m_replace (id TEXT PRIMARY KEY, at, session, thread, person, profile, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, gen_ms, gen_output, counted INTEGER NOT NULL, scope TEXT NOT NULL) WITHOUT ROWID;" +
-    "CREATE TRIGGER IF NOT EXISTS usage_15m_totals_add AFTER INSERT ON usage_15m BEGIN " +
-    totals_add("NEW", "") +
-    " /* trigger */ END;" +
-    "CREATE TRIGGER IF NOT EXISTS usage_15m_totals_grow AFTER UPDATE ON usage_15m WHEN OLD.scope = NEW.scope AND OLD.quarter = NEW.quarter BEGIN " +
-    "UPDATE usage_quarter_totals SET calls = calls + NEW.calls - OLD.calls, tokens = tokens + " +
-    tok_of("NEW") +
-    " - " +
-    tok_of("OLD") +
-    " WHERE scope = NEW.scope AND quarter = NEW.quarter;" +
-    "UPDATE usage_scope_totals SET calls = calls + NEW.calls - OLD.calls, tokens = tokens + " +
-    tok_of("NEW") +
-    " - " +
-    tok_of("OLD") +
-    " WHERE scope = NEW.scope; /* trigger */ END;" +
-    "CREATE TRIGGER IF NOT EXISTS usage_15m_totals_move AFTER UPDATE ON usage_15m WHEN OLD.scope <> NEW.scope OR OLD.quarter <> NEW.quarter BEGIN " +
-    totals_add("OLD", "-") +
-    totals_add("NEW", "") +
-    totals_clean("OLD") +
-    " /* trigger */ END;" +
-    "CREATE TRIGGER IF NOT EXISTS usage_15m_totals_drop AFTER DELETE ON usage_15m BEGIN " +
-    totals_add("OLD", "-") +
-    totals_clean("OLD") +
-    " /* trigger */ END;" +
-    "CREATE TRIGGER IF NOT EXISTS usage_15m_before_add BEFORE INSERT ON usage WHEN EXISTS (SELECT 1 FROM usage_15m_replace) OR EXISTS (SELECT 1 FROM usage WHERE id = NEW.id) BEGIN " +
-    "DELETE FROM usage_15m_replace;" +
-    "INSERT INTO usage_15m_replace SELECT id, at, session, thread, person, profile, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, gen_ms, gen_output, rollup_counted, " +
-    scope_of("usage.session") +
-    " FROM usage WHERE id = NEW.id; /* trigger */ END;" +
-    "CREATE TRIGGER IF NOT EXISTS usage_15m_add AFTER INSERT ON usage BEGIN " +
-    add_sql("NEW", "NEW.rollup_counted = 1") +
-    remove_staged +
-    "DELETE FROM usage_15m_replace;" +
-    "UPDATE usage SET rollup_counted = 1 WHERE id = NEW.id AND NEW.rollup_counted = 0; /* trigger */ END;" +
-    "CREATE TRIGGER IF NOT EXISTS usage_15m_change AFTER UPDATE ON usage WHEN (OLD.rollup_counted = 1 OR NEW.rollup_counted = 1) AND (OLD.rollup_counted IS NOT NEW.rollup_counted OR " +
-    place_changed +
-    ") BEGIN " +
-    add_sql("NEW", "NEW.rollup_counted = 1") +
-    rem_sql("OLD", "OLD.rollup_counted = 1") +
-    " /* trigger */ END;" +
-    "CREATE TRIGGER IF NOT EXISTS usage_15m_grow AFTER UPDATE ON usage WHEN OLD.rollup_counted = 1 AND NEW.rollup_counted = 1 AND NOT (" +
-    place_changed +
-    ") AND (" +
-    vals_changed +
-    ") BEGIN " +
-    "UPDATE usage_15m SET calls = calls + NEW.calls - OLD.calls, input = input + NEW.input - OLD.input, cache_read = cache_read + NEW.cache_read - OLD.cache_read, cache_write = cache_write + NEW.cache_write - OLD.cache_write, cache_write_long = cache_write_long + NEW.cache_write_long - OLD.cache_write_long, output = output + NEW.output - OLD.output, gen_ms = gen_ms + NEW.gen_ms - OLD.gen_ms, gen_output = gen_output + NEW.gen_output - OLD.gen_output WHERE " +
-    key_of("NEW") +
-    "; /* trigger */ END;" +
-    "CREATE TRIGGER IF NOT EXISTS usage_15m_updated AFTER UPDATE ON usage WHEN EXISTS (SELECT 1 FROM usage_15m_replace) BEGIN DELETE FROM usage_15m_replace; END;" +
-    "CREATE TRIGGER IF NOT EXISTS usage_15m_drop AFTER DELETE ON usage BEGIN " +
-    rem_sql("OLD", "OLD.rollup_counted = 1") +
-    " UPDATE usage_15m_replace SET counted = 0 WHERE id = OLD.id; /* trigger */ END;" +
+    usage_15m_totals_triggers_ddl() +
+    usage_15m_kept_ddl() +
     "CREATE TRIGGER IF NOT EXISTS usage_15m_session_add AFTER INSERT ON sessions BEGIN UPDATE usage_15m SET scope = COALESCE(NEW.ws, '') WHERE session = NEW.key AND scope <> COALESCE(NEW.ws, ''); END;" +
     "CREATE TRIGGER IF NOT EXISTS usage_15m_session_move AFTER UPDATE OF key, ws ON sessions WHEN OLD.key IS NOT NEW.key OR OLD.ws IS NOT NEW.ws BEGIN UPDATE usage_15m SET scope = COALESCE(NEW.ws, '') WHERE session = NEW.key AND scope <> COALESCE(NEW.ws, ''); END;"
-    match t.exec(ddl) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+    t.exec(ddl)?
     if has_old {
-      match t.run("INSERT OR IGNORE INTO usage_15m_meta (id, since) VALUES (1, ?1)", [base_codec::json_int64(now_ms)]) {
-        Ok(_) => Ok(())
-        Err(e) => Err(e)
+      let latest = match t.first("SELECT MAX(at) AS at FROM usage INDEXED BY usage_at", [])? {
+        Some(r) => row_i64_opt(r, "at")
+        None => None
       }
+      let since = usage_15m_since_floor(now_ms, latest)
+      let _ = t.run(
+        "INSERT OR IGNORE INTO usage_15m_meta (id, since) VALUES (1, ?1)",
+        [base_codec::json_int64(since)],
+      )?
+      Ok(())
     } else {
-      match t.run("INSERT OR IGNORE INTO usage_15m_meta (id, since) VALUES (1, NULL)", []) {
-        Ok(_) => Ok(())
-        Err(e) => Err(e)
-      }
+      let _ = t.run("INSERT OR IGNORE INTO usage_15m_meta (id, since) VALUES (1, NULL)", [])?
+      Ok(())
     }
   })
 }
@@ -378,4 +492,181 @@ pub fn set_sessions_ws(
     )?
   }
   Ok(keys)
+}
+
+/// Atomically reconciles `station_home_ws` and rewrites `sessions.ws` on home workspace transitions.
+/// Authoritative fail-closed rule:
+/// - Missing initial row + explicit `promote` (`move_from -> curr_home`): pins old NULL sessions to `move_from`
+///   before recording `curr_home` so a first-boot busy-retry across a promotion never leaks old chats.
+/// - Workspace switch (`prev_home != curr_home`): only explicit local re-enrollment (`move_kind == "enroll"` and
+///   `move_from == prev_home`) carries old home sessions (`ws = prev_home -> NULL`); any promotion or unknown switch
+///   fails closed by pinning `ws IS NULL -> prev_home`.
+/// - Late explicit `enroll` (`prev_home == curr_home`, `move_kind == "enroll"`, `last_move != move_tag`):
+///   recovers sessions pinned by a raced presence `promote` frame back to NULL (`ws = move_from -> NULL`).
+pub fn reconcile_home_workspace(
+  db : sql_db::Db,
+  curr_home : String,
+  move_from : String,
+  move_kind : String,
+) -> Result[Bool, sql_db::SqlError] {
+  if curr_home == "" { return Ok(false) }
+  let move_tag = if move_kind != "" && move_from != "" && move_from != curr_home {
+    move_kind + ":" + move_from + "->" + curr_home
+  } else {
+    ""
+  }
+  if db.has_schema("table", "station_home_ws")? {
+    if let Some(row) = db.first("SELECT home, last_move FROM station_home_ws WHERE id = 1", [])? {
+      let prev_home = match sql_db::row_val(row, "home") { Str(s) => s; _ => "" }
+      let last_move = match sql_db::row_val(row, "last_move") { Str(s) => s; _ => "" }
+      let pending_enroll = move_kind == "enroll" && move_from != "" && move_from != curr_home && last_move != move_tag
+      if prev_home == curr_home && !pending_enroll {
+        return Ok(false)
+      }
+    }
+  }
+  db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    if !t.has_schema("table", "station_home_ws")? {
+      let _ = t.exec(STATION_HOME_WS_DDL)?
+    }
+    match t.first("SELECT home, last_move FROM station_home_ws WHERE id = 1", [])? {
+      None => {
+        let mut changed = false
+        if move_kind == "promote" && move_from != "" && move_from != curr_home {
+          let _ = set_sessions_ws(t, None, Some(move_from))?
+          changed = true
+        }
+        let _ = t.run(
+          "INSERT INTO station_home_ws (id, home, last_move) VALUES (1, ?1, ?2)",
+          [base_codec::json_str(curr_home), base_codec::json_str(move_tag)],
+        )?
+        Ok(changed)
+      }
+      Some(row) => {
+        let prev_home = match sql_db::row_val(row, "home") { Str(s) => s; _ => "" }
+        let last_move = match sql_db::row_val(row, "last_move") { Str(s) => s; _ => "" }
+        if prev_home != "" && prev_home != curr_home {
+          if move_kind == "enroll" && move_from == prev_home {
+            let _ = set_sessions_ws(t, Some(prev_home), None)?
+          } else {
+            let _ = set_sessions_ws(t, None, Some(prev_home))?
+          }
+          let _ = t.run(
+            "UPDATE station_home_ws SET home = ?1, last_move = ?2 WHERE id = 1",
+            [base_codec::json_str(curr_home), base_codec::json_str(move_tag)],
+          )?
+          Ok(true)
+        } else if prev_home != curr_home {
+          let _ = t.run(
+            "UPDATE station_home_ws SET home = ?1, last_move = ?2 WHERE id = 1",
+            [base_codec::json_str(curr_home), base_codec::json_str(move_tag)],
+          )?
+          Ok(false)
+        } else if move_kind == "enroll" && move_from != "" && move_from != curr_home && last_move != move_tag {
+          let _ = set_sessions_ws(t, Some(move_from), None)?
+          let _ = t.run(
+            "UPDATE station_home_ws SET last_move = ?1 WHERE id = 1",
+            [base_codec::json_str(move_tag)],
+          )?
+          Ok(true)
+        } else {
+          Ok(false)
+        }
+      }
+    }
+  })
+}
+
+fn all_schemas_present(flags : Array[Bool]) -> Bool {
+  for ok in flags {
+    if !ok { return false }
+  }
+  true
+}
+
+/// Lazily installs `turn_sync_seq` (if missing) and advances historical `turns` backfill by at most
+/// `batch_size` rows in a single short write transaction. Returns `Ok(true)` once `complete = 1`.
+pub fn step_turn_sync_seq_backfill(
+  db : sql_db::Db,
+  batch_size : Int = 1000,
+) -> Result[Bool, sql_db::SqlError] {
+  let cap = if batch_size < 1 { 1 } else { batch_size }
+  let fast_ready = db.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+    fn() -> Result[Bool, sql_db::SqlError] {
+      let has_all = all_schemas_present(db.has_schemas(schema_objects_to_array(TURN_SYNC_SEQ_SCHEMA_OBJECTS))?)
+      if !has_all {
+        return Ok(false)
+      }
+      match db.first("SELECT complete FROM turn_sync_seq_meta WHERE id = 1", [])? {
+        Some(r) => Ok(json_i64(sql_db::row_val(r, "complete")).unwrap_or(0L) != 0L)
+        None => Ok(false)
+      }
+    },
+  )
+  match fast_ready {
+    Ok(true) => return Ok(true)
+    _ => ()
+  }
+  db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let flags = t.has_schemas(schema_objects_to_array(TURN_SYNC_SEQ_SCHEMA_OBJECTS))?
+    let has_all = all_schemas_present(flags)
+    let table_missing = flags.length() == 0 || !flags[0]
+    if table_missing && flags.length() >= 2 && flags[1] {
+      let _ = t.run("DELETE FROM turn_sync_seq_meta WHERE id = 1", [])?
+    }
+    if !has_all {
+      let _ = t.exec(TURN_SYNC_SEQ_DDL)?
+    }
+    let row = match t.first("SELECT complete, last_rowid, end_rowid FROM turn_sync_seq_meta WHERE id = 1", [])? {
+      Some(r) => r
+      None => {
+        if has_all {
+          let _ = t.exec(TURN_SYNC_SEQ_DDL)?
+        }
+        match t.first("SELECT complete, last_rowid, end_rowid FROM turn_sync_seq_meta WHERE id = 1", [])? {
+          Some(r) => r
+          None => return Ok(false)
+        }
+      }
+    }
+    let complete = json_i64(sql_db::row_val(row, "complete")).unwrap_or(0L)
+    let last_rowid = json_i64(sql_db::row_val(row, "last_rowid")).unwrap_or(0L)
+    let end_rowid = json_i64(sql_db::row_val(row, "end_rowid")).unwrap_or(0L)
+    if complete != 0L { return Ok(true) }
+    let bounds = match t.first(
+      "SELECT COALESCE(MAX(rowid), 0) AS hi, COUNT(*) AS cnt FROM (SELECT rowid FROM turns WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid ASC LIMIT ?3)",
+      [sql_db::int64_to_json(last_rowid), sql_db::int64_to_json(end_rowid), sql_db::int64_to_json(cap.to_int64())],
+    )? {
+      Some(r) => r
+      None => return Ok(true)
+    }
+    let hi = json_i64(sql_db::row_val(bounds, "hi")).unwrap_or(0L)
+    let cnt = json_i64(sql_db::row_val(bounds, "cnt")).unwrap_or(0L)
+    if cnt == 0L || hi <= last_rowid {
+      let _ = t.run(
+        "UPDATE turn_sync_seq_meta SET complete = 1, last_rowid = ?1 WHERE id = 1",
+        [sql_db::int64_to_json(end_rowid)],
+      )?
+      return Ok(true)
+    }
+    let _ = t.run(
+      "INSERT INTO turn_sync_seq (seq, turn_id, thread_id, session_key, ended_at) " +
+      "SELECT t.rowid, t.id, COALESCE(" +
+      "(SELECT th.id FROM threads th WHERE th.id = t.thread AND (th.home = t.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = th.id AND ts.session = t.session_key))), " +
+      "(SELECT th.id FROM threads th WHERE th.id = t.about_thread AND (th.home = t.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = th.id AND ts.session = t.session_key))), " +
+      "(SELECT id FROM threads WHERE home = t.session_key LIMIT 1), " +
+      "(SELECT thread FROM thread_sessions WHERE session = t.session_key ORDER BY joined_at ASC LIMIT 1), 0), " +
+      "t.session_key, t.ended_at FROM turns t " +
+      "WHERE t.rowid > ?1 AND t.rowid <= ?2 AND t.declared IS NOT NULL AND t.ended_at IS NOT NULL " +
+      "AND NOT EXISTS (SELECT 1 FROM turn_sync_seq WHERE turn_id = t.id) ORDER BY t.rowid ASC",
+      [sql_db::int64_to_json(last_rowid), sql_db::int64_to_json(hi)],
+    )?
+    let done = hi >= end_rowid || cnt < cap.to_int64()
+    let _ = t.run(
+      "UPDATE turn_sync_seq_meta SET last_rowid = ?1, complete = ?2 WHERE id = 1",
+      [sql_db::int64_to_json(hi), sql_db::int64_to_json(if done { 1L } else { 0L })],
+    )?
+    Ok(done)
+  })
 }

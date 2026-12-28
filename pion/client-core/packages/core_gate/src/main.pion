@@ -1,0 +1,52 @@
+// `core_gate`: the client core's gates that run the core on a real SQLite database, one binary of subcommands (not
+// shipped; `pion-ui.yml` builds and runs it):
+//
+//   core_gate perf [<repo root>]   the reads a page asks and the writes the core makes, held to their budgets and plans
+//   core_gate budgets [<repo root>]   wire, view, schema and SQL budgets on SQLite
+//   core_gate view-work [<repo root>]   topic reads and emitted frames at three sizes
+//   core_gate pc-scale [<repo root>]    account and station scaling, with pc_alloc_gate <spec.json> workers
+//   core_gate scale-rpc            build scale corpora and replay them with host-metered SQLite
+//   core_gate math-drawing         draw each formula supplied on stdin
+//   core_gate sfreplay-rpc         the protocol functions `test/sfreplay-audit.test.mjs` holds to the TypeScript ones
+
+fn usage(world : World) -> Int {
+  io_eprintln(world, "usage: core_gate (perf|budgets|view-work|pc-scale) [<repo root>] | core_gate (sfreplay-rpc|scale-rpc|math-drawing)")
+  2
+}
+
+pub fn main(world : World) -> Int {
+  let args = world_args(world)
+  if args.length() < 2 {
+    return usage(world)
+  }
+  let cmd = args[1]
+  if cmd == "view-work" || cmd == "pc-scale" {
+    return scale_main(world, cmd, if args.length() > 2 { args[2] } else { "." })
+  }
+  if cmd == "view-work-scale" && args.length() == 5 {
+    let idx = if args[3] == "0" { 0 } else if args[3] == "1" { 1 } else if args[3] == "2" { 2 } else { -1 }
+    return view_work_scale_one(world, args[2], idx, args[4])
+  }
+  if cmd == "view-work-tail" {
+    return view_work_tail_only(world, if args.length() > 2 { args[2] } else { "." })
+  }
+  if cmd == "view-work-compare" && args.length() == 5 {
+    return view_work_compare_files(world, args[2], args[3], args[4])
+  }
+  if cmd == "budgets" {
+    return budgets(world, if args.length() > 2 { args[2] } else { "." })
+  }
+  if cmd == "perf" {
+    return perf_main(world, if args.length() > 2 { args[2] } else { "." })
+  }
+  if cmd == "sfreplay-rpc" {
+    return gate_rpc(world, sfreplay_op)
+  }
+  if cmd == "math-drawing" {
+    return gate_rpc(world, math_drawing_op)
+  }
+  if cmd == "scale-rpc" {
+    return scale_rpc(world)
+  }
+  usage(world)
+}

@@ -1,0 +1,82 @@
+/// What was asked of a room's thread and not taken by it yet as the station lets go of it. The room and its server are
+/// room_test.pion's; the thread itself is let go of with one of its own words, so no run depends on who is faster.
+
+/// What waits for the thread as it is let go of with `word`, for a life that ends at `last`; none where it goes on.
+fn left_at(last : String, word : RoomWord) -> Array[RoomAsk] {
+  match word {
+    Tool(id, _, _) if last == "a reading" && id == 2L => [RoomAsk::Send(3L, "Too late", ""), RoomAsk::TurnOver, RoomAsk::Read(4L)]
+    Wake(text) if last == "a wake" => [RoomAsk::NotTaken(text)]
+    Stands(Out(_)) if last == "out" => [RoomAsk::TurnOver, RoomAsk::NotTaken("A first word")]
+    _ => []
+  }
+}
+
+test "a turn that ended as the station stops was read: the next one neither wakes for it nor shows it again" (w : World) {
+  let data = a_dir(w)
+  let (room, token, served) = both_in()
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
+  with_server(w, served, fn(server : String) -> Unit {
+    let first = a_life(w, data, server, fn(st : Station) -> Unit {
+      st.enters(token)
+      served.says(room, room.lin, "Later")
+      served.dirty(w)
+      let _ = st.hears("wake ")
+      debug_assert(st.line.ask(RoomAsk::Read(2L)), "asked")
+      debug_assert(st.hears("tool 2 ").contains("Later"), st.heard.join(" | "))
+    }, last="a reading")
+    let stopping = answer_words("en", Answer::Stopping)
+    debug_assert(first.contains("refused 3 " + stopping) && first.contains("refused 4 " + stopping), first.join(" | "))
+    debug_assert(served.count() == 1, "nothing is sent as it stops")
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      let _ = st.hears("stands connected")
+      debug_assert(!st.reads(5L).contains("Later") && st.wakes() == 0, st.heard.join(" | "))
+      served.says(room, room.lin, "Still here")
+      served.dirty(w)
+      let _ = st.hears("wake ")
+      let read = st.reads(6L)
+      debug_assert(read.contains("Still here") && !read.contains("Later"), read)
+    })
+  })
+}
+
+test "a first word given back as the station stops is said by the next one" (w : World) {
+  let data = a_dir(w)
+  let task = "Line up the export's fields"
+  let room = new_room()
+  let token = room.token(LIN_LINK)
+  room.admit(room.lin, LIN_LINK)
+  room.admit(room.maya, MAYA_LINK)
+  let served = Served::new()
+  served.shows(room, LIN_LINK)
+  debug_assert(made(clock_now_ms(w), LIN_LINK, true, false, task).keep(data), "kept")
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+      let _ = st.hears("wake ")
+    }, last="a wake")
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      debug_assert(st.hears("wake ") == "wake " + opening_words("en", task), st.heard.join(" | "))
+    })
+  })
+}
+
+test "a room that is out is not written again as its thread ends: no key comes back" (w : World) {
+  let data = a_dir(w)
+  let (room, token, served) = both_in()
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      st.enters(token)
+      served.says(room, room.lin, "Read and gone")
+      served.dirty(w)
+      let _ = st.hears("wake ")
+      debug_assert(st.line.ask(RoomAsk::Read(2L)), "asked")
+      let _ = st.hears("tool 2 ")
+      room.kick(room.maya, MAYA_LINK)
+      served.shows(room, MAYA_LINK)
+      served.dirty(w)
+      let _ = st.hears("out ")
+    }, last="out")
+    debug_assert(match saved_of(data, SESSION) { Some(s) => s.out == "removed" && s.sign_seed.length() == 0 && s.box_secret.length() == 0 && s.keys.length() == 0 && s.token == "" && s.read.is_none(); None => false }, "out, and no key")
+  })
+}

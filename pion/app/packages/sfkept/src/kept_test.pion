@@ -1,0 +1,61 @@
+import "codec"
+import "collections"
+
+///|
+test "each kept answer is found by its call and key alone, as reading every line finds it" {
+  let calls : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let mut lines = 0
+  for line in kept_answers.split("\n") {
+    let xs = match codec::parse_json(line) {
+      Ok(codec::Json::Array(xs)) if xs.length() == 3 => xs
+      _ => panic("not [call, key, answer]: \{line}")
+    }
+    let answer = xs[2]
+    let (call, key) = match (xs[0], xs[1]) {
+      (codec::Json::String(call), codec::Json::String(key)) => (call, key)
+      _ => panic("a call or a key not in words: \{line}")
+    }
+    match kept(call, key) {
+      Some(found) =>
+      if found.stringify() != answer.stringify() {
+        panic("\{call} \{key}: another line's answer, or the key is kept twice")
+      }
+      Option::None => panic("\{call} \{key}: not found by its line's beginning")
+    }
+    calls.set(call, collections::ordered_map_get_mapkey(calls, call).unwrap_or(0) + 1)
+    lines += 1
+  }
+  if !(lines > 5000) {
+    panic("not so: lines > 5000")
+  }
+  for call in ["markdown", "commands.find", "browse", "words", "reader.book"] {
+    if !(collections::ordered_map_contains_mapkey(calls, call)) {
+      panic("not so: collections::ordered_map_contains_mapkey(calls, call)")
+    }
+  }
+}
+
+///|
+test "an answer not kept is none: a key's beginning, its end, another call's key, a line's own middle" {
+  if !(kept("markdown", " · 0 秒") is Some(_)) {
+    panic("not so: kept(\"markdown\", \" · 0 秒\") is Some(_)")
+  }
+  if !(kept("markdown", " · 0") is None) {
+    panic("not so: kept(\"markdown\", \" · 0\") is None")
+  }
+  if !(kept("markdown", "0 秒") is None) {
+    panic("not so: kept(\"markdown\", \"0 秒\") is None")
+  }
+  if !(kept("words", " · 0 秒") is None) {
+    panic("not so: kept(\"words\", \" · 0 秒\") is None")
+  }
+  if !(kept("markdown", "\",[]]") is None) {
+    panic("not so: kept(\"markdown\", \"\\\",[]]\") is None")
+  }
+  if !(kept("", "") is None) {
+    panic("not so: kept(\"\", \"\") is None")
+  }
+  if !(kept("markdown", "") is Some(_)) {
+    panic("not so: kept(\"markdown\", \"\") is Some(_)")
+  }
+}

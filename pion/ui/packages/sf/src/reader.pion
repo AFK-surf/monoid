@@ -145,6 +145,13 @@ pub enum ReaderPanel {
 }
 
 ///|
+/// One request, including its retry. Enter can join it while the core is looking.
+struct ReaderSearch {
+  query : String
+  mut first : Option[() -> Unit]
+}
+
+///|
 /// A text being read: how it comes (how much so far), then the book and where it starts; where the reader is (a block
 /// and how far down it the top of the screen is, a share of it), a phone's bars, a panel, the search, a jump on its way
 /// (what its block marks for its list to bring: reader_jump), where it was last kept; a desktop's bar on its scroll.
@@ -165,6 +172,7 @@ pub struct Reading {
   pub panel : signals::Signal[ReaderPanel]
   pub query : signals::Signal[String]
   pub search : ui::Field
+  priv mut finding : Option[ReaderSearch]
   pub searched : signals::Signal[String]
   pub search_error : signals::Signal[Option[String]]
   pub matches : signals::Signal[Array[TextMatch]]
@@ -211,6 +219,7 @@ pub fn reading_for(key : String) -> Reading {
         panel: signals::signal(.NoPanel),
         query: signals::signal(""),
         search: ui::Field::new(),
+        finding: Option::None,
         searched: signals::signal(""),
         search_error: signals::signal(Option::None),
         matches: signals::signal([]),
@@ -256,10 +265,26 @@ pub fn reader_let_go(key : String) -> Unit {
 }
 
 ///|
+/// Drop the pending jump as well as the request. Its callback can hold the reader and its view.
+fn reader_cancel_search(r : Reading) -> Unit {
+  if r.finding is Some(request) {
+    request.first = Option::None
+    r.finding = Option::None
+  }
+}
+
+///|
 /// Every text read let go of (the app begun again).
 fn readings_reset() -> Unit {
+  readings.each(fn(_, r) { reader_cancel_search(r) })
   readings.clear()
+  panels_told.set(0)
+  panels_told.dispose()
+  layout_open_pending.v = Option::None
   layout_open.set(Option::None)
+  layout_open.dispose()
+  layout_stack.set(0)
+  layout_stack.dispose()
 }
 
 ///|
@@ -280,17 +305,26 @@ fn reader_to_end(r : Reading) -> Unit {
 }
 
 ///|
+/// A closed search may keep its results, but must not move the reader when they arrive.
+fn reader_change_panel(r : Reading, panel : ReaderPanel) -> Unit {
+  if panel != .Find && r.finding is Some(request) {
+    request.first = Option::None
+  }
+  r.panel.set(panel)
+}
+
+///|
 /// The text read as `key` in a tab (reader_node's `beside`): `panel` opened from the tab's tools, or closed again by
 /// the same tool (or the layout's own close), at the press's moment; the search's field given the keys as it opens. The
 /// layout's is the tab's own (its stage lays it, reader_layout_docked), never the window's: layout_open is not told.
 pub fn reader_panel_toggle(key : String, panel : ReaderPanel) -> Unit {
   let r = reading_for(key)
   if r.panel.untracked() == panel {
-    r.panel.set(.NoPanel)
+    reader_change_panel(r, .NoPanel)
     r.search.let_go()
     return
   }
-  r.panel.set(panel)
+  reader_change_panel(r, panel)
   if panel == .Find {
     r.search.focus()
   }
@@ -313,14 +347,22 @@ pub fn reader_panel_toggle(key : String, panel : ReaderPanel) -> Unit {
 /// panel closed, told that), at a cause: as a tool opens it, Escape or its close closes it, or what opens a reader at
 /// a panel (sffix's reader-layout) does.
 pub fn reader_panel_set(r : Reading, panel : ReaderPanel) -> Unit {
-  r.panel.set(panel)
+  reader_change_panel(r, panel)
   let open = layout_open.untracked()
   if panel == .Layout {
     if open != Some(r.key) {
+      layout_stack.set(claim_layer_stack())
       layout_open.set(Some(r.key))
     }
   } else if open == Some(r.key) {
     layout_open.set(Option::None)
+  }
+  if ui::current_window_id() == 0 && ui::view_tree() is Option::None {
+    if panel == .Layout {
+      layout_open_pending.v = Some(r.key)
+    } else if layout_open_pending.v == Some(r.key) {
+      layout_open_pending.v = Option::None
+    }
   }
 }
 
@@ -359,6 +401,7 @@ fn reader_load(r : Reading, file : ViewerFile, markdown : Bool) -> Unit {
 /// prior failure and progress, and starts a fresh load.
 pub fn reader_retry(r : Reading, file : ViewerFile, markdown : Bool) -> Unit {
   r.load_gen += 1
+  reader_cancel_search(r)
   r.source_text = ""
   r.failed.set(Option::None)
   r.got.set(Option::None)
@@ -543,10 +586,17 @@ fn reader_held_place(r : Reading, first : Int, into : Double, within : Double) -
 /// `query` looked for in the text (searchBook): the places it is, kept as long as it is still what was asked. If the
 /// core evicted the book from its cache (`invalid_params`), rebuild it once from `r.source_text` and retry while
 /// preserving the reading state; surface any other search error explicitly instead of reporting "not found".
-fn reader_search_once(r : Reading, book : Book, query : String, can_rebuild : Bool) -> Unit {
+fn reader_search_once(r : Reading, book : Book, request : ReaderSearch, can_rebuild : Bool) -> Unit {
   let gen = r.load_gen
+  let query = request.query
+  // The same word may have been typed again since this search started.
+  let current = fn() { r.load_gen == gen && r.finding is Some(active) && physical_equal(active, request) }
+  let finish = fn() {
+    r.finding = Option::None
+    r.searched.set(query)
+  }
   (viewer_host().search_book)(book.id, query, fn(res) {
-    if r.load_gen != gen || r.searched.untracked() != query {
+    if !current() {
       return
     }
     match res {
@@ -556,27 +606,33 @@ fn reader_search_once(r : Reading, book : Book, query : String, can_rebuild : Bo
           let (k, o) = book.at(at)
           TextMatch::{ chunk: k, start: o, length: utf16::len(query) }
         }))
+        finish()
+        if request.first is Some(first) {
+          first()
+        }
       }
       Err((code, msg)) => {
         if can_rebuild && code == "invalid_params" && r.source_text != "" {
           (viewer_host().read_book)(r.source_text, book.markdown, fn(rb) {
-            if r.load_gen != gen || r.searched.untracked() != query {
+            if !current() {
               return
             }
             match rb {
               Ok(rebuilt) => {
                 book.id = rebuilt.id
-                reader_search_once(r, book, query, false)
+                reader_search_once(r, book, request, false)
               }
               Err(err) => {
                 r.matches.set([])
                 r.search_error.set(Some(if err != "" { err } else if msg != "" { msg } else { t("web-pages.drive.reader.failed", args=[("error", code)]) }))
+                finish()
               }
             }
           })
         } else {
           r.matches.set([])
           r.search_error.set(Some(if msg != "" { msg } else { t("web-pages.drive.reader.failed", args=[("error", code)]) }))
+          finish()
         }
       }
     }
@@ -584,11 +640,14 @@ fn reader_search_once(r : Reading, book : Book, query : String, can_rebuild : Bo
 }
 
 ///|
-fn reader_search(r : Reading, book : Book, query : String) -> Unit {
-  r.searched.set(query)
+fn reader_search(r : Reading, book : Book, query : String, first? : () -> Unit) -> Unit {
+  let request = ReaderSearch::{ query: query, first: first }
+  r.finding = Some(request)
+  r.matches.set([])
+  r.searched.set("")
   r.hit.set(-1)
   r.search_error.set(Option::None)
-  reader_search_once(r, book, query, true)
+  reader_search_once(r, book, request, true)
 }
 
 ///|
@@ -612,46 +671,167 @@ fn reader_drawn_offset(book : Book, k : Int, raw : Int, indent : Bool) -> Int {
 }
 
 ///|
+fn reader_heap_push(heap : Array[Int], v : Int) -> Unit {
+  heap.push(v)
+  let mut i = heap.length() - 1
+  while i > 0 {
+    let p = (i - 1) / 2
+    if heap[p] >= heap[i] {
+      break
+    }
+    let tmp = heap[p]
+    heap[p] = heap[i]
+    heap[i] = tmp
+    i = p
+  }
+}
+
+///|
+fn reader_heap_pop(heap : Array[Int]) -> Unit {
+  let last = heap.length() - 1
+  if last <= 0 {
+    heap.pop() |> ignore
+    return
+  }
+  heap[0] = heap[last]
+  heap.pop() |> ignore
+  let n = heap.length()
+  let mut i = 0
+  while true {
+    let l = i * 2 + 1
+    if l >= n {
+      break
+    }
+    let r = l + 1
+    let mut best = l
+    if r < n && heap[r] > heap[l] {
+      best = r
+    }
+    if heap[i] >= heap[best] {
+      break
+    }
+    let tmp = heap[i]
+    heap[i] = heap[best]
+    heap[best] = tmp
+    i = best
+  }
+}
+
+///|
+/// Flatten overlapping or out-of-order `(start, end, hue)` ranges into strictly increasing
+/// disjoint segments where later ranges override earlier ranges' `bg`.
+fn reader_marked_flatten(ranges : Array[(Int, Int, Int64)]) -> Array[(Int, Int, Int64)] {
+  let n = ranges.length()
+  let events : Array[(Int, Int, Bool)] = []
+  for i in 0..<n {
+    let g = ranges[i]
+    events.push((g.0, i, true))
+    events.push((g.1, i, false))
+  }
+  collections::arr_sort_by(events, fn(a, b) { collections::int_compare(a.0, b.0) })
+  let active : Array[Bool] = Array::make(n, false)
+  let heap : Array[Int] = []
+  let out : Array[(Int, Int, Int64)] = []
+  let elen = events.length()
+  let mut ei = 0
+  let mut prev = events[0].0
+  while ei < elen {
+    let x = events[ei].0
+    if x > prev {
+      while heap.length() > 0 && !active[heap[0]] {
+        reader_heap_pop(heap)
+      }
+      if heap.length() > 0 {
+        out.push((prev, x, ranges[heap[0]].2))
+      }
+      prev = x
+    }
+    while ei < elen && events[ei].0 == x {
+      let ev = events[ei]
+      if ev.2 {
+        active[ev.1] = true
+        reader_heap_push(heap, ev.1)
+      } else {
+        active[ev.1] = false
+      }
+      ei = ei + 1
+    }
+  }
+  out
+}
+
+///|
 /// Runs with the places found's grounds put on (each one's drawn range).
 fn reader_marked(runs : Array[text::Run], drawn : (Int) -> Int, marks : Array[TextMatch], now : Option[TextMatch], mark : Int64, mark_now : Int64) -> Array[text::Run] {
   // each drawn character's ground
-  let ranges : Array[(Int, Int, Int64)] = collections::arr_map(marks, fn(m) {
+  let valid : Array[(Int, Int, Int64)] = []
+  let mut ordered = true
+  let mut prev_end = -1
+  for m in marks {
     let hue = match now {
       Some(x) if x == m => mark_now
       _ => mark
     }
-    (drawn(m.start), drawn(m.start + m.length), hue)
-  })
-  let out = []
+    let a = drawn(m.start)
+    let b = drawn(m.start + m.length)
+    if b <= a {
+      continue
+    }
+    if valid.length() > 0 && a < prev_end {
+      ordered = false
+    }
+    prev_end = b
+    valid.push((a, b, hue))
+  }
+  if valid.is_empty() {
+    let mut has_empty = false
+    for run in runs {
+      if utf16::len(run.text) <= 0 {
+        has_empty = true
+        break
+      }
+    }
+    if !has_empty {
+      return runs
+    }
+    return collections::arr_filter(runs, fn(r) { utf16::len(r.text) > 0 })
+  }
+  let segments = if ordered { valid } else { reader_marked_flatten(valid) }
+  let slen = segments.length()
+  let out : Array[text::Run] = []
   let mut at = 0
+  let mut gi = 0
   for run in runs {
     let len = utf16::len(run.text)
-    // cut where a range starts or ends inside it
-    let cuts = [0, len]
-    for g in ranges {
-      if g.0 > at && g.0 < at + len {
-        cuts.push(g.0 - at)
+    if len <= 0 {
+      continue
+    }
+    let end = at + len
+    while gi < slen && segments[gi].1 <= at {
+      gi = gi + 1
+    }
+    let mut cur = 0
+    while gi < slen && segments[gi].0 < end {
+      let g = segments[gi]
+      let a = if g.0 > at { g.0 - at } else { 0 }
+      let b = if g.1 < end { g.1 - at } else { len }
+      if a > cur {
+        out.push(text::Run::{ ..run, text: utf16::clamped_view(run.text, start=cur, end=a) })
       }
-      if g.1 > at && g.1 < at + len {
-        cuts.push(g.1 - at)
+      if b > a {
+        out.push(text::Run::{ ..run, text: utf16::clamped_view(run.text, start=a, end=b), bg: g.2 })
+      }
+      cur = b
+      if g.1 <= end {
+        gi = gi + 1
+      } else {
+        break
       }
     }
-    cuts.sort()
-    for i in 0..<(cuts.length() - 1) {
-      let a = cuts[i]
-      let b = cuts[i + 1]
-      if b <= a {
-        continue
-      }
-      let mut bg = run.bg
-      for g in ranges {
-        if at + a >= g.0 && at + a < g.1 {
-          bg = g.2
-        }
-      }
-      out.push(text::Run::{ ..run, text: utf16::clamped_view(run.text, start=a, end=b), bg: bg })
+    if cur < len {
+      out.push(text::Run::{ ..run, text: utf16::clamped_view(run.text, start=cur, end=len) })
     }
-    at += len
+    at = end
   }
   out
 }
@@ -683,31 +863,41 @@ fn reader_headings(runs : Array[text::Run], raw : String, start : Int, heads : c
   if ranges.length() == 0 {
     return runs
   }
-  let out = []
+  let rlen = ranges.length()
+  let out : Array[text::Run] = []
   let mut at = 0
+  let mut gi = 0
   for run in runs {
     let len = utf16::len(run.text)
-    let cuts = [0, len]
-    for g in ranges {
-      if g.0 > at && g.0 < at + len {
-        cuts.push(g.0 - at)
+    if len <= 0 {
+      continue
+    }
+    let end = at + len
+    while gi < rlen && ranges[gi].1 <= at {
+      gi = gi + 1
+    }
+    let mut cur = 0
+    while gi < rlen && ranges[gi].0 < end {
+      let g = ranges[gi]
+      let a = if g.0 > at { g.0 - at } else { 0 }
+      let b = if g.1 < end { g.1 - at } else { len }
+      if a > cur {
+        out.push(text::Run::{ ..run, text: utf16::clamped_view(run.text, start=cur, end=a) })
       }
-      if g.1 > at && g.1 < at + len {
-        cuts.push(g.1 - at)
+      if b > a {
+        out.push(text::Run::{ ..run, text: utf16::clamped_view(run.text, start=a, end=b), weight: reader_heading_weight, scale: reader_heading_scale })
+      }
+      cur = b
+      if g.1 <= end {
+        gi = gi + 1
+      } else {
+        break
       }
     }
-    cuts.sort()
-    for i in 0..<(cuts.length() - 1) {
-      let a = cuts[i]
-      let b = cuts[i + 1]
-      if b <= a {
-        continue
-      }
-      let heading = collections::arr_iter(ranges).any(fn(g) { at + a >= g.0 && at + a < g.1 })
-      let text = utf16::clamped_view(run.text, start=a, end=b)
-      out.push(if heading { text::Run::{ ..run, text, weight: reader_heading_weight, scale: reader_heading_scale } } else { text::Run::{ ..run, text } })
+    if cur < len {
+      out.push(text::Run::{ ..run, text: utf16::clamped_view(run.text, start=cur, end=len) })
     }
-    at += len
+    at = end
   }
   out
 }

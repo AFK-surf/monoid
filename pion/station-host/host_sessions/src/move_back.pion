@@ -1,0 +1,280 @@
+// A turn back uses the same plan as the page that offered it. The scheduler decides which
+// items come and in what order. A forward turn undoing one step asks for just that step.
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_replica"
+
+fn MoveHandle::plan_turn(
+  self : MoveHandle, w : World, data : String, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox,
+  ws : String, peer : String, repo_dirs~ : Map[String, String] = Map::new(),
+) -> (Result[host_upkeep::MoveSnapshot, String], Option[base_codec::Json], String, Map[String, base_codec::Json], String) {
+  let (here, home) = here_of(plane)
+  let (accounts, accounts_err) = fetch_peer_accounts(w, data, plane, here, ws, peer)
+  let (settings, settings_err) = fetch_peer_settings(w, data, plane, ws, peer)
+  let snap = self.publish_held_plan_with(ws, peer, fn() -> Result[host_upkeep::MoveSnapshot, String] {
+    let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+    let name = fn(id : String) -> String { match station_of(plane, ws, id) { Some(p) => p.1; None => id.slice(0, 12) } }
+    let plan = host_upkeep::build_move_snapshot(w, data, db, lang, here, home, peer, ws, base_codec::json_null(), self.get("last:" + ws), name,
+      peer_settings=settings, peer_settings_err=settings_err, sizes=Some(self.sizes), peer_accounts=accounts, peer_accounts_err=accounts_err, repo_dirs=repo_dirs)
+    db.close()
+    plan
+  })
+  (snap, accounts, accounts_err, settings, settings_err)
+}
+
+fn MoveHandle::back_plugin_connect(
+  self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request],
+  ws : String, to : String, key : String,
+) -> Result[Unit, String] {
+  let id = key.slice(0, key.length() - "@plugin".length())
+  if id == "" { return Err("no plugin connect named") }
+  if host_upkeep::plugin_connect_holder(data, ws, id) == to { return Ok(()) }
+  let (went, stayed) = self.move_plugin_connects(w, data, plane, box, ws, to, only=id)
+  if went.contains(key) { return Ok(()) }
+  Err(if stayed.length() > 0 { stayed[0].1 } else { "connect " + key + " is not running on this station" })
+}
+
+fn back_request(ws : String, here : String, module : String, id : String, told : String) -> Array[(String, base_codec::Json)] {
+  [
+    ("method", base_codec::json_str("move.back")),
+    ("workspace", base_codec::json_str(ws)),
+    ("module", base_codec::json_str(module)),
+    ("id", base_codec::json_str(id)),
+    ("to", base_codec::json_str(here)),
+    ("told", base_codec::json_str(told)),
+  ]
+}
+
+fn MoveHandle::back_account(
+  self : MoveHandle, w : World, data : String, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox,
+  box : host_runtime::Mailbox[Request], here : String, home : String, ws : String, from : String, id : String,
+  resumed : Array[base_codec::Json],
+) -> Result[Unit, String] {
+  let peer_resumed : Array[String] = []
+  let came = self.back_account_with_cleanup(w, data, home, here, ws, from, id, box, fn() -> Result[Unit, String] {
+    let (wire, pid) = resolve_account_back_id(w, data, ws, here, from, id)?
+    let told = "back:accounts:" + wire + ":" + host_upkeep::random_hex(6)
+    let fields = back_request(ws, here, "accounts", wire, told)
+    if pid != "" { fields.push(("restoreId", base_codec::json_str(pid))) }
+    let inflight = acct_back_inflight_key(ws, from, wire)
+    self.state.with_lock(fn(m) { m.set(inflight, "[]") })
+    let asked = self.ask_step(lang, plane, ws, from, base_codec::json_obj(fields), told)
+    let local = self.take_back_arrived(inflight)
+    let said = asked?
+    for group in [local, strs_of(prop(said, "resumed"))] {
+      for key in group { if key != "" && !peer_resumed.contains(key) { peer_resumed.push(key) } }
+    }
+    Ok(())
+  }, peer_resumed=peer_resumed)?
+  merge_extra_done(resumed, came)
+  Ok(())
+}
+
+// The vault step itself knows nothing of the other chats. Selecting dependents belongs
+// to a requested move back, never to the undo of a failed forward move.
+fn back_vault(data : String, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, from : String, id : String) -> Result[Unit, String] {
+  let (owner, item_ws) = match parse_vault_item(id) { Some(p) => p; None => return Err("invalid vault item " + id) }
+  if item_ws != ws { return Err("vault item belongs to another workspace") }
+  let req = base_codec::json_obj([("method", base_codec::json_str("move.vault.back")), ("workspace", base_codec::json_str(ws)), ("ws", base_codec::json_str(ws)), ("owner", base_codec::json_str(owner))])
+  let _ = ask_station(lang, plane, ws, from, req, None)?
+  host_upkeep::move_vault_moved_set(data, id, false)
+}
+
+fn MoveHandle::back_one(
+  self : MoveHandle, w : World, data : String, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox,
+  box : host_runtime::Mailbox[Request], here : String, home : String, ws : String, from : String,
+  it : station_replica::MoveItem, ask_history : Bool, history : String,
+  notes : Array[base_codec::Json], resumed : Array[base_codec::Json],
+  repo_dir~ : String = "", undo~ : Bool = false,
+) -> Result[Unit, String] {
+  let (module, id) = (it.module_id, it.id)
+  match module {
+    "accounts" => return self.back_account(w, data, lang, plane, box, here, home, ws, from, id, resumed)
+    "repos" => return self.back_single_repo(w, data, plane, from, ws, id, repo_dir)
+    "settings" => return self.back_single_setting(w, data, plane, from, ws, id)
+    "jobs" => return self.back_single_job(w, data, plane, box, from, ws, id)
+    "vault" => return back_vault(data, lang, plane, ws, from, id)
+    "chats" | "connects" => ()
+    _ => return Err("unknown move module " + module)
+  }
+  let told = "back:" + module + ":" + id + ":" + host_upkeep::random_hex(6)
+  let fields = back_request(ws, here, module, id, told)
+  if module == "chats" {
+    if ask_history { fields.push(("askHistory", base_codec::json_bool(true))) }
+    if history == "with" || history == "without" { fields.push(("history", base_codec::json_str(history))) }
+    if let Some(need) = host_upkeep::back_chat_stopped_for(data, here, ws, from, id, home=home) { fields.push(("stoppedFor", need)) }
+  }
+  let said = match self.ask_step(lang, plane, ws, from, base_codec::json_obj(fields), told) {
+    Ok(a) => a
+    Err(e) => return Err(if module == "chats" { self.back_refused(lang, plane, ws, from, e) } else { e })
+  }
+  if module == "connects" && id.ends_with("@plugin") { host_upkeep::move_plugin_moved_set(data, ws, id, false)? }
+  if module == "chats" {
+    back_noted(notes, id, said)
+    chat_back_shown(data, lang, plane, ws, from, id)?
+    self.finish_chat_back_with(data, id,
+      fn(key : String) -> Unit { self.lent_back(w, data, plane, ws, key, []) },
+      // The scheduler brought the jobs back before the chat. Resume those kept here.
+      // Only a forward turn undoing a chat has to ask for the jobs itself.
+      fn(keys : Array[String]) -> Unit { self.follow_jobs_back(w, data, plane, box, from, ws, keys, [], resume_only=!undo) },
+    )
+  }
+  Ok(())
+}
+
+fn back_why(lang : host_upkeep::Words, why : station_replica::BackWhy) -> String {
+  let called = fn(x : station_replica::MoveItem) -> String {
+    lang.tr("station.move.called", [("what", lang.tr("station.move.module." + x.module_id, [])), ("label", x.label)])
+  }
+  match why {
+    NothingThere => lang.tr("station.move.sched.nothingThere", [])
+    NotThere(x) => lang.tr("station.move.sched.notThere", [("item", called(x))])
+    Needed(x) => lang.tr("station.move.sched.backNeeds", [("item", called(x))])
+    NeedFailed(x, e) => lang.tr("station.move.sched.backNeedsFailed", [("item", called(x)), ("why", e)])
+  }
+}
+
+fn back_need(raw : base_codec::Json) -> station_replica::MoveNeed {
+  let obj = outcome_need_obj(raw)
+  station_replica::MoveNeed::{ module_id: field(obj, "module"), id: field(obj, "id") }
+}
+
+fn back_stopped(need : station_replica::MoveNeed) -> station_replica::MoveItemStateKind {
+  station_replica::MoveItemStateKind::Stopped(station_replica::MoveWaits::{ module_id: need.module_id, id: need.id, label: None, at: None })
+}
+
+// After a hand-over or the arrival of a dependency the persisted state is authoritative.
+// In particular an account may have resumed a chat already while the peer was answering.
+fn back_local_state(data : String, ws : String, it : station_replica::MoveItem) -> station_replica::MoveItemStateKind {
+  if it.module_id == "chats" {
+    for entry in host_upkeep::arrived_stopped(data) {
+      if entry.0 == it.id && field(entry.1, "ws") == ws { return back_stopped(back_need(prop(entry.1, "waitsFor"))) }
+    }
+  } else if it.module_id == "jobs" && it.needs.length() > 0 {
+    if let Some(rec) = host_upkeep::move_jobs_get(data, it.id) {
+      if prop(rec, "kept") is Obj(_) { return back_stopped(it.needs[0]) }
+    }
+  }
+  station_replica::MoveItemStateKind::Here
+}
+
+fn back_scheduler(
+  w : World, data : String, here : String, ws : String, from : String, snap : host_upkeep::MoveSnapshot,
+  take : (station_replica::MoveItem) -> Result[Unit, String],
+) -> Result[station_replica::MoveScheduler, String] {
+  let modules : Array[station_replica::MoveModule] = []
+  let dependents : Array[station_replica::MoveModule] = []
+  let initial : Map[String, station_replica::MoveItemStateKind] = Map::new()
+  let mut started = false
+  let state = fn(it : station_replica::MoveItem) -> station_replica::MoveItemStateKind {
+    let key = it.module_id + " " + it.id
+    let was = initial.get(key).unwrap_or(station_replica::MoveItemStateKind::Here)
+    if started && !(was is There) { return back_local_state(data, ws, it) }
+    was
+  }
+  let back = fn(it : station_replica::MoveItem, _src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+    started = true
+    take(it)?
+    let _ = initial.remove(it.module_id + " " + it.id)
+    Ok(())
+  }
+  let given = host_upkeep::given_account_pids(w, data, here, ws, from)?
+  for m in snap.modules {
+    let items : Array[station_replica::MoveItem] = []
+    for entry in m.items {
+      let id = field(entry, "id")
+      let key = m.id + " " + id
+      let needs : Array[station_replica::MoveNeed] = []
+      // A routed connect follows its chats on the way out. On return the chat
+      // can wait here for its login even if the connect is still on the peer.
+      for n in json_arr_or_empty(prop(entry, "needs")) {
+        let need = back_need(n)
+        if m.id != "connects" || need.module_id != "chats" { needs.push(need) }
+      }
+      if field(entry, "state") == "there" && field(entry, "at") == "" {
+        // The same login can exist independently at both stations. The page shows
+        // it there, but only a local move record entitles us to bring it back.
+        if m.id != "accounts" || given.contains(id) {
+          initial.set(key, station_replica::MoveItemStateKind::There)
+        }
+      } else if field(entry, "state") == "stopped" {
+        if field(entry, "waitsFor") != "" { initial.set(key, back_stopped(back_need(prop(entry, "waitsFor")))) }
+        else if m.id == "jobs" && needs.length() > 0 { initial.set(key, back_stopped(needs[0])) }
+      }
+      items.push(station_replica::MoveItem::{
+        module_id: m.id, id: id, label: field(entry, "label"), needs: needs, cannot: None, again: false, size: None, leaves: None,
+      })
+    }
+    let module = noop_move_module(m.id, if m.id == "connects" { [] } else { m.needs },
+      fn(_ws : String, _peer : String) -> Result[Array[station_replica::MoveItem], String] { Ok(items) },
+      fn(_it : station_replica::MoveItem, _peer : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] { Err("back only") },
+      back, state,
+    )
+    // move_back walks this order backwards. Jobs and chats can arrive stopped.
+    // A bound connect cannot, so the login must already be home when it arrives.
+    match m.id {
+      "connects" => modules.insert(0, module)
+      "chats" => dependents.insert(0, module)
+      "jobs" => dependents.push(module)
+      _ => modules.push(module)
+    }
+  }
+  for m in dependents { modules.push(m) }
+  station_replica::MoveScheduler::new(modules)
+}
+
+fn MoveHandle::back_moving(self : MoveHandle, ws : String, module : String, id : String, label : String) -> Unit {
+  self.set("moving", base_codec::json_obj([
+    ("module", base_codec::json_str(module)), ("id", base_codec::json_str(id)), ("label", base_codec::json_str(label)),
+    ("progress", base_codec::json_null()), ("waits", base_codec::json_str("station")), ("ws", base_codec::json_str(ws)),
+  ]))
+}
+
+fn MoveHandle::run_back(
+  self : MoveHandle, w : World, data : String, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox,
+  box : host_runtime::Mailbox[Request], from : String, ws : String, module : String, id : String, by : String,
+  with_needs : Bool, wait_done : Option[host_runtime::WaitChan[String]], ask_history : Bool, history : String,
+) -> Unit {
+  if let Err(e) = turn_begun(data, ws, "back", from, by, id) { io_eprintln(w, "move: " + e) }
+  self.back_moving(ws, module, id, id)
+  let notes : Array[base_codec::Json] = []
+  let extra_resumed : Array[base_codec::Json] = []
+  let run = fn() -> Result[station_replica::MoveOutcome, String] {
+    self.going(lang)?
+    let dirs : Map[String, String] = Map::new()
+    let (plan, accounts, accounts_err, _, _) = self.plan_turn(w, data, lang, plane, ws, from, repo_dirs=dirs)
+    let (here, home) = here_of(plane)
+    let snap = plan?
+    if accounts_err == "" {
+      if let Some(answer) = accounts { host_upkeep::recover_given_shares(w, data, snap.last, ws, from, answer)? }
+    }
+    let sched = back_scheduler(w, data, here, ws, from, snap, fn(it : station_replica::MoveItem) -> Result[Unit, String] {
+      self.going(lang)?
+      self.back_moving(ws, it.module_id, it.id, it.label)
+      self.back_one(w, data, lang, plane, box, here, home, ws, from, it, ask_history, history, notes, extra_resumed, repo_dir=dirs.get(it.id).unwrap_or(""))
+    })?
+    let sel = station_replica::MoveSelection::{
+      module_id: if module == "" { None } else { Some(module) },
+      item: if id == "" { None } else { Some(id) },
+      all: module == "", with_needs: with_needs,
+      follow: if module == "" || module == "chats" { ["jobs"] } else { [] },
+      arrive_stopped: true, history: Some(history), ask_history: ask_history,
+    }
+    sched.move_back(ws, from, sel, fn(why : station_replica::BackWhy) -> String { back_why(lang, why) }, should_stop=fn() -> Bool { self.going(lang).is_err() })
+  }
+  match run() {
+    Ok(out) => {
+      let (done, refused, stopped, resumed, failures, failed) = sched_outcome_to_json_lists(out)
+      merge_extra_done(resumed, extra_resumed)
+      self.ended(w, data, ws, "back", from, by, id, done, failed, [], wait_done=wait_done, asked_module=module, refused=refused,
+        stopped=stopped, resumed=resumed, failures=failures, notes=notes)
+    }
+    Err(e) => {
+      let failed = base_codec::json_obj([("item", base_codec::json_null()), ("error", base_codec::json_str(e))])
+      self.ended(w, data, ws, "back", from, by, id, [], failed, [], wait_done=wait_done, asked_module=module)
+    }
+  }
+}

@@ -12,16 +12,16 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { type Entry, entryHash, genesis, signedBytes as lockBytes } from "../../../../shared/lock.ts";
-import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon, type Connection } from "../../../../station/test/support/mesh/endpoint.ts";
 import {
   PASSWORD_SEAL_INFO,
   PASSWORD_TAG,
   passwordGrantContext,
   seal,
   signedBytes,
-} from "../../../../station/src/passwords/crypto.ts";
+} from "../../../../station/test/support/passwords/crypto.ts";
 import { LineReader, openAdminConn, writeLine } from "./member-door.ts";
 import { binOf, fresh, given, launch, plane, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 
@@ -126,6 +126,8 @@ function mcpCall(port: number, token: string, id: number, method: string, params
   });
 }
 
+// Each case owns its station, data, grant keys and loopback ports.
+describe("passwords E2E", { concurrency: 2 }, () => {
 test("host_passwords E2E: password_use -> SSE event -> /passwords/requests -> grant/deny/cancel/archive -> password_run", { skip, timeout: 60000 }, async () => {
   const { grantKeys, signJwt } = makeJwtSigner();
   const alice = makeDevice("u_alice", "alice@example.com", "Alice Mac");
@@ -884,4 +886,5 @@ test("host_passwords E2E (#2/#3/#4/#5/#6/#7): real once-grant SSE approval, Ed25
     await aliceEp.close();
     await station.stop();
   }
+});
 });

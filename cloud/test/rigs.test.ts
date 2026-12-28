@@ -83,7 +83,8 @@ test("a member adds a rig of their own: listed apart from the stations, told to 
     const seen = await view(alice, home);
     assert.deepEqual(seen.stations.map((s: any) => s.id), [station.id]);
     assert.deepEqual(seen.rigs.map((r: any) => [r.id, r.name, r.owner, r.owner_email, r.version]), [[rig.id, "build-box", bobSub, "bob@example.test", "0.5.0"]]);
-    assert.equal((((await (await alice("GET", "/v1/me")).json()) as any).workspaces as any[]).find((w) => w.id === home).stations, 1);
+    const listedHome = async () => (((await (await alice("GET", "/v1/me")).json()) as any).workspaces as any[]).find((w) => w.id === home);
+    assert.deepEqual([(await listedHome()).stations, (await listedHome()).rigs], [1, 1]);
 
     // A station is told the rigs beside its peers; a rig the stations, and whose it is.
     const s = await connect(h, station);
@@ -109,6 +110,7 @@ test("a member adds a rig of their own: listed apart from the stations, told to 
     assert.equal(await r.closed, 4004);
     assert.equal((await view(alice, home)).rigs, undefined);
     assert.equal((await s.state()).rigs, undefined, "nothing said with none, as before there were any");
+    assert.deepEqual([(await listedHome()).stations, (await listedHome()).rigs], [1, 0]);
   } finally {
     await h.close();
   }

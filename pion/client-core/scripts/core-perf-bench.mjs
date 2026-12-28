@@ -1,12 +1,11 @@
-// The two cores measured head to head, each a real process of its own: the TypeScript core (`client/core-ts` on Node,
-// real `NodeSql` SQLite WAL; `core-perf-ts-host.mjs`) and the Pion core built `--release` (`core_runtime_stdio`:
-// `core_runtime` + the real Rust `libstillfail_shell`, rusqlite WAL), against one loopback cloud and station
-// (`core-perf-station.mjs`) holding the same workspace, made of one seed. Wall clock and RSS are this machine's and
-// Node's V8 (not a phone's Hermes); the bytes each core sends its UI, what it asks of the station and what it keeps on
-// the disk are the core's own and hold anywhere.
+// The Pion core measured, a real process of its own: built `--release` (`core_runtime_stdio`: `core_runtime` + the
+// real Rust `libstillfail_shell`, SQLite WAL), against one loopback cloud and station (`core-perf-station.mjs`)
+// holding a workspace made of one seed. Wall clock and RSS are this machine's; the bytes the core sends its UI, what it
+// asks of the station and what it keeps on the disk are the core's own and hold anywhere. (A `--json` report from
+// before the TypeScript core was deleted may hold a `ts` side too; `--from` still reads it.)
 //
-//   node pion/client-core/scripts/core-perf-bench.mjs [--mode=both|ts|pion] [--runs=5] [--json] [--big]
-//        [--out=<dir>] [--pion-bin=<core_runtime_stdio>] [--keep] [--small] [--st]
+//   node pion/client-core/scripts/core-perf-bench.mjs [--runs=5] [--json] [--big]
+//        [--out=<dir>] [--pion-bin=<core_runtime_stdio>] [--keep] [--small] [--st] [--sqlite=direct]
 //   node pion/client-core/scripts/core-perf-bench.mjs --from=<report.json>   (a `--json` report as Markdown)
 //   node pion/client-core/scripts/core-perf-bench.mjs --self-test           (its own checks; no core is run)
 //
@@ -14,13 +13,15 @@
 // reference counts, the shared slab); `--st` runs it single-threaded instead, to set the two side by side. Every
 // report says which.
 //
+// Like the apps, the benchmark links sql_native. Check the driver mode even with a supplied --pion-bin.
+//
 // A figure that could not be measured is never left out quietly: a wait that ran out, an `error` where a value was
 // waited for, a line of the core's that is not JSON, a delta that does not apply, a value with no rows or messages
 // where they were waited for. Each is listed under the report and the bench exits 1, whatever the medians say.
 //
-// Each core first syncs the workspace from cold once (its data directory then the template every run starts from, so
+// The core first syncs the workspace from cold once (its data directory then the template every run starts from, so
 // every run opens a database already holding the workspace: what a phone opening the app again has). Then `--runs`
-// rounds, the two cores taking turns (ts, pion, then pion, ts, ...), each run a fresh copy of its template, measure:
+// rounds, each run a fresh copy of its template, measure:
 //   app.first_page   process start → `chats` with rows; and from the subscription alone
 //   chat.open cold   the big chat (long Markdown, code, formulas, edits, links): first value with messages, its bytes
 //   chat.open hot    ten other chats one after another, then back to the big one
@@ -39,8 +40,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
-import { applyKeyed, keyOf } from "../../../client/core-ts/src/collections.ts";
-// (the loopback cloud and station, taken as a bench runs: `--self-test` reads only the TypeScript core's `collections`)
+import { applyKeyed, keyOf } from "../../../client/delta-apply.ts";
+// (the loopback cloud and station, taken as a bench runs: `--self-test` reads only `client/delta-apply.ts`)
 let BIG, ST, WS, makeWorkspace, overviewOf, startLoopback;
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -49,13 +50,19 @@ const arg = (name, dflt) => {
   if (!hit) return dflt;
   return hit.includes("=") ? hit.slice(hit.indexOf("=") + 1) : true;
 };
-const MODE = arg("mode", "both");
+const MODE = arg("mode", "pion");
+if (MODE !== "pion") {
+  console.error(`core-perf-bench: --mode=${MODE}: only the Pion core is left to measure`);
+  process.exit(2);
+}
 const RUNS = Number(arg("runs", 5));
 const BIG_SIZE = arg("big", false) === true;
 const JSON_OUT = arg("json", false) === true;
 const KEEP = arg("keep", false) === true;
 const OUT = arg("out", null);
 const PION_MT = arg("st", false) !== true;
+const PION_SQLITE = arg("sqlite", "direct");
+if (PION_SQLITE !== "direct") throw new Error("Only --sqlite=direct is supported");
 const SIZE = arg("small", false) === true ? { chats: 60, per: 10, big: 300, transcript: 300 } : BIG_SIZE ? { chats: 1200, per: 30, big: 6000, transcript: 6000 } : { chats: 400, per: 25, big: 3000, transcript: 3000 };
 const TOKEN = "acc-pion-bench";
 const log = (...a) => process.stderr.write(`${a.join(" ")}\n`);
@@ -78,22 +85,22 @@ function shellLib() {
   return lib;
 }
 
-/// `core_runtime_stdio` linked as `test/sfreplay-core-traces.test.mjs` links it, but `--release`.
+/// The same standalone driver as test/sfreplay-core-traces.test.mjs, built in release mode.
 function buildPion(dir) {
   const bin = path.join(dir, "core_runtime_stdio");
   const pc = pionc();
   const rt = path.join(path.dirname(path.dirname(pc)), "share/pion/runtime");
   const lib = shellLib();
-  const H = [`-I${path.join(repoRoot, "client/hermes-host")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
+  const H = [`-I${path.join(repoRoot, "pion/client-core/packages/core_abi/native")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
   const cc = (src, out, flags = []) => execFileSync("cc", ["-O2", ...flags, "-c", path.join(repoRoot, src), "-o", path.join(dir, out)], { cwd: repoRoot, stdio: "pipe" });
-  execFileSync(pc, ["build", "--release", "--no-main", "--emit-staticlib", path.join(dir, "libcore_runtime.a"), "pion/client-core/packages/core_runtime"], { cwd: repoRoot, stdio: "pipe" });
-  execFileSync("cc", ["-O2", `-I${rt}`, "-c", path.join(rt, "pion_rt.c"), "-o", path.join(dir, "pion_rt.o")], { stdio: "pipe" });
+  execFileSync(pc, ["build", "--release", "--no-main", "--emit-staticlib", path.join(dir, "libcore_runtime.a"), "pion/client-core/packages/core_runtime_direct"], { cwd: repoRoot, stdio: "pipe" });
+  execFileSync("cc", ["-O2", `-I${rt}`, "-DPION_RT_WITH_MATH", "-c", path.join(rt, "pion_rt.c"), "-o", path.join(dir, "pion_rt.o")], { stdio: "pipe" });
   cc("pion/base/packages/shell/native/shell_pion.c", "shell_pion.o");
   cc("pion/client-core/packages/core_abi/native/core_pion.c", "core_pion.o", [...H, `-I${rt}`]);
   cc("pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", "bridge.o", H);
   cc(`pion/client-core/packages/core_runtime/native/${process.platform === "darwin" ? "core_secure_apple.m" : "core_secure_posix.c"}`, "secure.o", process.platform === "darwin" ? [...H, "-fobjc-arc"] : []);
   cc("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c", "stdio.o", H);
-  const apple = process.platform === "darwin" ? ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication", "-framework", "CoreFoundation", "-framework", "SystemConfiguration", "-liconv", "-lresolv"] : [];
+  const apple = process.platform === "darwin" ? ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication", "-framework", "CoreFoundation", "-framework", "SystemConfiguration", "-liconv", "-lresolv", "-Wl,-U,_mb_perf_on", "-Wl,-U,_mb_perf_note"] : [];
   execFileSync("cc", ["-O2", ...["stdio.o", "bridge.o", "secure.o", "core_pion.o", "shell_pion.o", "libcore_runtime.a", "pion_rt.o"].map((f) => path.join(dir, f)), lib, ...apple, "-lpthread", "-lm", "-ldl", "-o", bin], { stdio: "pipe" });
   return { bin, libDir: path.dirname(lib) };
 }
@@ -106,8 +113,8 @@ const now = () => performance.now();
 /// (`--mt` / `--st` and `PION_CORE_MT`), so a `PION_CORE_MT` this bench was started under never changes it.
 function spawnOf(kind, dir, origin, pion, base = process.env) {
   const env = { ...base, LD_LIBRARY_PATH: `${pion?.libDir ?? ""}:${base.LD_LIBRARY_PATH ?? ""}`, DYLD_LIBRARY_PATH: `${pion?.libDir ?? ""}:${base.DYLD_LIBRARY_PATH ?? ""}` };
-  if (kind !== "pion") return { cmd: process.execPath, args: [path.join(repoRoot, "pion/client-core/scripts/core-perf-ts-host.mjs"), dir, origin], env };
-  return { cmd: pion.bin, args: [pion.mt ? "--mt" : "--st", dir, origin], env: { ...env, PION_CORE_MT: pion.mt ? "1" : "0" } };
+  if (kind !== "pion") throw new Error(`core-perf-bench: no core ${kind}`);
+  return { cmd: pion.bin, args: [pion.mt ? "--mt" : "--st", dir, origin], env: { ...env, PION_CORE_MT: pion.mt ? "1" : "0", PION_DIRECT_SQLITE: "1" } };
 }
 
 class CoreProc {
@@ -117,6 +124,8 @@ class CoreProc {
     const { cmd, args, env } = spawnOf(kind, dir, origin, pion);
     /// The mode the Pion runtime said it runs in (`core_runtime_stdio: runtime MT|ST` on stderr), none before it said.
     this.runtimeMode = null;
+    /// How its SQLite runs, as it said (`core_runtime_stdio: sqlite direct|shell`).
+    this.sqliteMode = null;
     this.t0 = now();
     this.proc = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"], env });
     this.messages = [];
@@ -133,6 +142,7 @@ class CoreProc {
     this.proc.stderr.on("data", (d) => {
       this.stderr = (this.stderr + d).slice(-4000);
       this.runtimeMode ??= /core_runtime_stdio: runtime (MT|ST)/.exec(this.stderr)?.[1] ?? null;
+      this.sqliteMode ??= /core_runtime_stdio: sqlite (direct|shell)/.exec(this.stderr)?.[1] ?? null;
     });
     // (a core that dies or cannot start fails every wait on it, now and later, with its exit and what it said)
     const die = (why) => {
@@ -196,7 +206,14 @@ class CoreProc {
       const kb = (k) => Number((new RegExp(`^${k}:\\s+(\\d+)`, "m").exec(s) ?? [])[1] ?? NaN);
       return { rssMb: kb("VmRSS") / 1024, hwmMb: kb("VmHWM") / 1024 };
     } catch {
-      return { rssMb: NaN, hwmMb: NaN };
+      // (no `/proc`: macOS says the resident set alone, `ps`'s; its peak is not measured there)
+      if (process.platform !== "darwin") return { rssMb: NaN, hwmMb: NaN };
+      try {
+        const kb = Number(execFileSync("ps", ["-o", "rss=", "-p", String(this.pid)], { encoding: "utf8" }).trim());
+        return { rssMb: kb > 0 ? kb / 1024 : NaN, hwmMb: NaN };
+      } catch {
+        return { rssMb: NaN, hwmMb: NaN };
+      }
     }
   }
 
@@ -256,7 +273,9 @@ function checkDeltaOp(value, op) {
       throw new Error("unknown keyed delta op");
     }
   } else if ("append" in op) {
-    if (!Array.isArray(node) || !Array.isArray(op.append)) throw new Error("append target or payload is not an array");
+    const arrays = Array.isArray(node) && Array.isArray(op.append);
+    const strings = typeof node === "string" && typeof op.append === "string";
+    if (!arrays && !strings) throw new Error("append target and payload are not both arrays or both strings");
   } else if (!("set" in op)) {
     throw new Error("unknown delta op");
   }
@@ -586,6 +605,8 @@ async function run(kind, template_data, pion, root, template, r) {
   out.timedOut = (core.timedOut ?? []).slice();
   if (kind === "pion") out.runtimeMode = core.runtimeMode;
   out.runtimeAsked = kind === "pion" ? (pion.mt ? "MT" : "ST") : undefined;
+  if (kind === "pion") out.sqliteMode = core.sqliteMode;
+  out.sqliteAsked = kind === "pion" ? pion.sqlite : undefined;
   await core.stop();
   await lb.close();
   if (!KEEP) fs.rmSync(dir, { recursive: true, force: true });
@@ -625,6 +646,7 @@ function failuresOf(out, platform = process.platform, written = false) {
   for (const u of out.unreadable ?? []) fails.push(`unreadable: ${u}`);
   for (const t of out.timedOut ?? []) fails.push(`timed out: ${t}`);
   if (out.runtimeAsked && out.runtimeMode !== out.runtimeAsked) fails.push(`the Pion runtime ran ${out.runtimeMode ?? "in a mode it never said"}, asked ${out.runtimeAsked}`);
+  if (out.sqliteAsked && out.sqliteMode !== out.sqliteAsked) fails.push(`the Pion core's SQLite ran ${out.sqliteMode ?? "in a way it never said"}, asked ${out.sqliteAsked}`);
   return fails;
 }
 
@@ -699,12 +721,12 @@ function markdown(report) {
   const lines = [];
   lines.push(`### TS core vs Pion core (${report.runs} runs each, alternating; P50 / P90 / Max)`);
   lines.push("");
-  if (report.pion) lines.push(`Pion runtime: **${report.pionMode ?? "ST"}** (${report.pionMode === "MT" ? "multi-threaded, as the Android app runs it: `--mt`" : "single-threaded: `--st`"}).`);
+  if (report.pion) lines.push(`Pion runtime: **${report.pionMode ?? "ST"}** (${report.pionMode === "MT" ? "multi-threaded, as the Android app runs it: `--mt`" : "single-threaded: `--st`"}). SQLite: **${report.pionSqlite ?? "unknown"}**.`);
   if (report.pion) lines.push("");
   lines.push(`Workspace: ${report.size.chats} chats, ${report.entries} entries (big chat ${report.size.big}), transcript ${report.size.transcript} items. Machine: ${report.machine}.`);
   lines.push("");
   const both = report.ts && report.pion;
-  const pionHead = `Pion (--release, ${report.pionMode ?? "ST"})`;
+  const pionHead = `Pion (--release, ${report.pionMode ?? "ST"}, ${report.pionSqlite ?? "shell"})`;
   lines.push(both ? `| Measure | TS (Node V8) | ${pionHead} | Pion / TS (P50) |` : `| Measure | ${report.pion ? pionHead : "Result"} |`);
   lines.push(both ? "| --- | --- | --- | --- |" : "| --- | --- |");
   for (const [label, key] of ROWS) {
@@ -782,7 +804,7 @@ async function main() {
   ({ BIG, ST, WS, makeWorkspace, overviewOf, startLoopback } = await import("./core-perf-station.mjs"));
   const root = OUT ? path.resolve(OUT) : fs.mkdtempSync(path.join(os.tmpdir(), "core-perf-bench-"));
   fs.mkdirSync(root, { recursive: true });
-  const kinds = MODE === "both" ? ["ts", "pion"] : [MODE];
+  const kinds = [MODE];
   const data = makeWorkspace(SIZE);
   log(`workspace: ${data.threads.length} chats, ${data.entriesTotal} entries; out ${root}`);
   let pion = null;
@@ -794,9 +816,10 @@ async function main() {
       pion = buildPion(root);
     }
     pion.mt = PION_MT;
-    log(`pion runtime: ${PION_MT ? "MT (--mt)" : "ST (--st)"}`);
+    pion.sqlite = PION_SQLITE;
+    log(`pion runtime: ${PION_MT ? "MT (--mt)" : "ST (--st)"}, sqlite ${PION_SQLITE}`);
   }
-  const report = { runs: RUNS, size: SIZE, entries: data.entriesTotal, pionMode: kinds.includes("pion") ? (PION_MT ? "MT" : "ST") : undefined, machine: `${os.cpus()[0]?.model ?? "?"} ×${os.cpus().length}, ${(os.totalmem() / 2 ** 30).toFixed(0)} GB, ${process.platform}-${process.arch}, Node ${process.version}` };
+  const report = { runs: RUNS, size: SIZE, entries: data.entriesTotal, pionMode: kinds.includes("pion") ? (PION_MT ? "MT" : "ST") : undefined, pionSqlite: kinds.includes("pion") ? PION_SQLITE : undefined, machine: `${os.cpus()[0]?.model ?? "?"} ×${os.cpus().length}, ${(os.totalmem() / 2 ** 30).toFixed(0)} GB, ${process.platform}-${process.arch}, Node ${process.version}` };
   const seeds = {};
   for (const k of kinds) {
     log(`seeding ${k} (cold sync) …`);
@@ -824,7 +847,7 @@ async function selfTest() {
     run: 1, bootMs: 30, firstPageMs: 40, firstPageFromSubMs: 40, firstPageFromBootMs: 6, coldOpenMs: 6, coldOpenKb: 45, coldOpenMessages: 46,
     hotSwitchMs: [4, 4, 5], backToBigMs: 4, moreOpenMs: [4, 5], replyOpenMs: 4, burstOpenMs: 4, burstDigestMs: 4, historyMs: 10, historyKb: 64, liveMs: 0.3, replyMs: [3, 4],
     stormMs: NaN, stormWalKb: 0, chatsBytes: 22000, historyError: null, liveError: null, unreadable: [], timedOut: [],
-    runtimeAsked: "ST", runtimeMode: "ST",
+    runtimeAsked: "ST", runtimeMode: "ST", sqliteAsked: "direct", sqliteMode: "direct",
     memFirst: { rssMb: 50, hwmMb: 50 }, memOpened: { rssMb: 55, hwmMb: 55 }, memAfter: { rssMb: 57, hwmMb: 57 }, memEnd: { rssMb: 57, hwmMb: 57 },
   };
   assert(failuresOf(good, "linux").length === 0, `a whole run fails: ${failuresOf(good, "linux")}`);
@@ -885,7 +908,7 @@ async function selfTest() {
   const calm = { lastAt: -1000, dead: null };
   assert(await CoreProc.prototype.quiet.call(calm, 30, 1000, "calm", clockOf(calm, false)) === -1000 && !calm.timedOut, "a quiet core is not quiet");
   // (a report an older bench wrote, `--from`: judged by the figures it took, those it never took not missing)
-  const { moreOpenMs, replyOpenMs, timedOut, runtimeAsked, runtimeMode, ...older } = good;
+  const { moreOpenMs, replyOpenMs, timedOut, runtimeAsked, runtimeMode, sqliteAsked, sqliteMode, ...older } = good;
   assert(reportFailures({ pion: { runs: [older] } }).length === 0, `an older report fails: ${reportFailures({ pion: { runs: [older] } })}`);
   assert(reportFailures({ pion: { runs: [{ ...older, coldOpenMs: NaN }] } }).length === 1, "an older report's missing figure passes");
   assert(failuresOf(older, "linux").length === 2, "a run of this bench without its figures passes");
@@ -902,6 +925,10 @@ async function selfTest() {
   assert(mt.args[0] === "--mt" && mt.env.PION_CORE_MT === "1", "--mt not asked");
   assert(failuresOf({ ...good, runtimeMode: "MT" }, "linux").length === 1, "a runtime in another mode passes");
   assert(failuresOf({ ...good, runtimeMode: null }, "linux").length === 1, "a runtime that never said its mode passes");
+  // Older external drivers need an explicit request for direct SQLite.
+  const direct = spawnOf("pion", "d", "o", { bin: "b", mt: false, libDir: "l", sqlite: "direct" }, { PION_DIRECT_SQLITE: "0" });
+  assert(direct.env.PION_DIRECT_SQLITE === "1", `--sqlite=direct under PION_DIRECT_SQLITE=0: ${direct.env.PION_DIRECT_SQLITE}`);
+  assert(failuresOf({ ...good, sqliteMode: "shell" }, "linux").length === 1, "a core whose SQLite ran another way passes");
   // (`--from` exits non-zero when the loaded report has failures and 0 when clean)
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "core-perf-bench-selftest-"));
   try {

@@ -1,0 +1,310 @@
+// Regression tests for FB-242: chat_configure (local `configured_chat` and cross-station `peer_configure_at`)
+// resolving `handoff:` / external-surface sessions (`threads.home IS NULL`) and multi-agent external threads.
+
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+fn fb242_store() -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,title,runtime,profile,profile_pinned,workspace,token,created_at,last_active_at,ws,model,effort) VALUES" +
+      "('s-caller','ember','s-caller','Caller Chat','claude','p-claude',0,'.','t0',10,100,'ws-syn','opus','high')," +
+      "('handoff:syn001:aaa111','feishu','oc_syn','Handoff Feishu','claude','pinned-old',1,'.','t1',20,100,'ws-syn','opus','medium')," +
+      "('feishu:syn001:single','feishu','oc_syn','Single External','claude','p-claude',0,'.','t2',25,100,'ws-syn','sonnet','low')," +
+      "('handoff:syn001:m1','feishu','oc_syn','Multi Agent 1','claude','p-claude',0,'.','t3',30,100,'ws-syn','opus','medium')," +
+      "('handoff:syn001:m2','feishu','oc_syn','Multi Agent 2','claude','p-claude',0,'.','t4',31,100,'ws-syn','sonnet','high')," +
+      "('handoff:syn002:other','feishu','oc_other','Other WS Handoff','claude','p-claude',0,'.','t5',35,100,'ws-other','opus','high')," +
+      "('handoff:syn001:handed','feishu','oc_syn','Handed External','claude','p-claude',0,'.','t6',40,100,'handed:ws-syn','sonnet','medium')",
+      [],
+    ).is_ok(),
+    "insert sessions",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES" +
+      "(1,'chat','CHAT','1','Caller Chat',10,'s-caller')," +
+      "(2,'feishu','oc_syn','om_handoff','Feishu Handoff Thread',20,NULL)," +
+      "(3,'feishu','oc_syn','om_single','Feishu Single Thread',25,NULL)," +
+      "(4,'feishu','oc_syn','om_multi','Feishu Multi Thread',30,NULL)," +
+      "(5,'feishu','oc_other','om_other','Other WS Thread',35,NULL)," +
+      "(6,'feishu','oc_syn','om_empty','Empty External Thread',36,NULL)," +
+      "(7,'feishu','oc_syn','om_handed','Handed External Thread',40,NULL)",
+      [],
+    ).is_ok(),
+    "insert threads",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES" +
+      "(1,'s-caller','ember',10,NULL)," +
+      "(2,'handoff:syn001:aaa111','feishu',20,NULL)," +
+      "(3,'feishu:syn001:single','feishu',25,NULL)," +
+      "(4,'handoff:syn001:m1','feishu',30,NULL)," +
+      "(4,'handoff:syn001:m2','feishu',31,NULL)," +
+      "(5,'handoff:syn002:other','feishu',35,NULL)," +
+      "(6,'feishu:syn001:single','feishu',36,37)," +
+      "(7,'handoff:syn001:handed','feishu',40,NULL)",
+      [],
+    ).is_ok(),
+    "insert thread_sessions",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('handoff:syn001:handed','st-next','ws-syn',7,'handoff:syn001:handed',50)",
+      [],
+    ).is_ok(),
+    "insert handed_over",
+  )
+  db
+}
+
+fn fb242_cloud() -> base_codec::Json {
+  base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-syn")),
+    ("station", base_codec::json_str("st-target")),
+    ("origin", base_codec::json_str("https://still.fail")),
+  ])
+}
+
+fn fb242_picker(picked : Array[String]) -> (String) -> Picker {
+  fn(ws : String) -> Picker {
+    Picker::{
+      run: fn(runtime : String, _model : Option[String], named : String, _speed : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
+        picked.push(ws + ":" + runtime + ":" + named)
+        Ok(station_drivers::Profile::default("p-" + runtime, station_drivers::runtime_kind_from_str(runtime), "/h"))
+      },
+      repick_in: fn(_r : String, _m : Option[String], _p : Array[String], _speed : String) -> Result[station_drivers::Profile,sql_db::SqlError] { Err(reject("fallback")) },
+      runtimes: fn(_m : String) -> Array[String] { ["claude"] },
+      check_runtime_models: fn(_r : String, _m : Option[String]) -> Result[Unit,sql_db::SqlError] { Ok(()) },
+    }
+  }
+}
+
+fn fb242_args(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+test "fb242: peer_configure_at resolves handoff session URL and bare key on threads.home IS NULL for read and repick/model change" (w : World) {
+  station_sys::set_world(w)
+  let db = fb242_store()
+  let cloud = fb242_cloud()
+  let owner = wt_test_owner("/tmp")
+  let picked : Array[String] = []
+  let picker = fb242_picker(picked)("ws-syn")
+  let no_lead = fn(_k : String, _m : String, _w : Option[LeadWas]) -> Unit { () }
+
+  let link = "https://still.fail/o/ws-syn/st-target/handoff%3Asyn001%3Aaaa111"
+  // 1) Read-only inspect by encoded link succeeds (no "that conversation has no chat to configure").
+  match peer_configure_at(db, owner, cloud, "ws-syn", "st-peer", fb242_args("{\"chat\":\"" + link + "\",\"session\":\"s-remote\"}"), 1000L, picker, no_lead) {
+    Ok(res) => {
+      debug_assert(field(res, "target") == "handoff:syn001:aaa111", "target: " + field(res, "target"))
+      debug_assert(field(res, "link") == link, "encoded link: " + field(res, "link"))
+      let parsed = fb242_args(field(res, "text"))
+      debug_assert(field(parsed, "session") == "handoff:syn001:aaa111", "described session")
+      debug_assert(field(parsed, "profile") == "pinned-old", "described profile")
+    }
+    Err(e) => panic("peer_configure_at read on handoff link failed: " + e.message)
+  }
+
+  // 2) Cross-station repick + effort change on encoded handoff link succeeds and unpins profile.
+  match peer_configure_at(
+    db,
+    owner,
+    cloud,
+    "ws-syn",
+    "st-peer",
+    fb242_args("{\"chat\":\"" + link + "\",\"session\":\"s-remote\",\"change\":{\"repick\":true,\"effort\":\"high\"}}"),
+    1001L,
+    picker,
+    no_lead,
+  ) {
+    Ok(res) => {
+      debug_assert(field(res, "target") == "handoff:syn001:aaa111", "target after write")
+      let parsed = fb242_args(field(res, "text"))
+      debug_assert(prop(parsed, "updated") is Bool(true), "updated=true")
+      debug_assert(field(prop(parsed, "after"), "profile") == "p-claude", "repicked profile")
+      debug_assert(field(prop(parsed, "after"), "effort") == "high", "updated effort")
+    }
+    Err(e) => panic("peer_configure_at repick on handoff link failed: " + e.message)
+  }
+  debug_assert(
+    db.first("SELECT 1 FROM sessions WHERE key='handoff:syn001:aaa111' AND profile='p-claude' AND profile_pinned=0 AND effort='high'", []) is Ok(Some(_)),
+    "handoff session persisted",
+  )
+
+  // 3) Cross-station lead on non-chat external session still refuses cleanly.
+  match peer_configure_at(
+    db,
+    owner,
+    cloud,
+    "ws-syn",
+    "st-peer",
+    fb242_args("{\"chat\":\"" + link + "\",\"session\":\"s-remote\",\"lead\":{\"mode\":\"me\",\"parent\":\"s-remote\"}}"),
+    1002L,
+    picker,
+    no_lead,
+  ) {
+    Err(e) => debug_assert(e.message == "lead.parent and a still.fail chat are required", "lead refusal: " + e.message)
+    Ok(_) => panic("lead on external feishu session must be refused")
+  }
+
+  db.close()
+}
+
+test "fb242: peer_configure_at resolves single-agent external thread address and rejects empty external thread" (w : World) {
+  station_sys::set_world(w)
+  let db = fb242_store()
+  let cloud = fb242_cloud()
+  let owner = wt_test_owner("/tmp")
+  let picked : Array[String] = []
+  let picker = fb242_picker(picked)("ws-syn")
+  let no_lead = fn(_k : String, _m : String, _w : Option[LeadWas]) -> Unit { () }
+
+  // 1) Single-agent external thread address resolves and configures that agent.
+  match peer_configure_at(
+    db,
+    owner,
+    cloud,
+    "ws-syn",
+    "st-peer",
+    fb242_args("{\"chat\":\"oc_syn/om_single\",\"session\":\"s-remote\",\"change\":{\"effort\":\"high\"}}"),
+    1000L,
+    picker,
+    no_lead,
+  ) {
+    Ok(res) => {
+      debug_assert(field(res, "target") == "feishu:syn001:single", "single external target: " + field(res, "target"))
+      debug_assert(
+        db.first("SELECT 1 FROM sessions WHERE key='feishu:syn001:single' AND effort='high'", []) is Ok(Some(_)),
+        "single external updated",
+      )
+    }
+    Err(e) => panic("peer_configure_at on single-agent external thread failed: " + e.message)
+  }
+
+  // 2) External thread with no active agents fails cleanly.
+  match peer_configure_at(
+    db,
+    owner,
+    cloud,
+    "ws-syn",
+    "st-peer",
+    fb242_args("{\"chat\":\"oc_syn/om_empty\",\"session\":\"s-remote\"}"),
+    1001L,
+    picker,
+    no_lead,
+  ) {
+    Err(e) => debug_assert(e.message == "oc_syn/om_empty has no agent session to configure", "empty thread error: " + e.message)
+    Ok(_) => panic("empty external thread must fail")
+  }
+
+  db.close()
+}
+
+test "fb242: local and cross-station configure handle multi-agent external threads without dead-looping on explicit session key or link" (w : World) {
+  station_sys::set_world(w)
+  let db = fb242_store()
+  let cloud = fb242_cloud()
+  let owner = wt_test_owner("/tmp")
+  let picked : Array[String] = []
+  let picker_fn = fb242_picker(picked)
+  let picker = picker_fn("ws-syn")
+  let no_lead = fn(_k : String, _m : String, _w : Option[LeadWas]) -> Unit { () }
+
+  // 1) Passing multi-agent thread address refuses with "has several agents; pass one session key as chat: ..."
+  match configure_here(db, cloud, Some("ws-syn"), "s-caller", fb242_args("{\"chat\":\"oc_syn/om_multi\"}"), 1000L, fn() { [] }, picker_fn) {
+    Err(e) => {
+      debug_assert(e.message.contains("has several agents; pass one session key as chat:"), "local multi error: " + e.message)
+      debug_assert(e.message.contains("handoff:syn001:m1") && e.message.contains("handoff:syn001:m2"), "lists both agents: " + e.message)
+    }
+    Ok(_) => panic("local multi-agent thread address must refuse")
+  }
+  match peer_configure_at(db, owner, cloud, "ws-syn", "st-peer", fb242_args("{\"chat\":\"oc_syn/om_multi\",\"session\":\"s-remote\"}"), 1000L, picker, no_lead) {
+    Err(e) => {
+      debug_assert(e.message.contains("has several agents; pass one session key as chat:"), "peer multi error: " + e.message)
+      debug_assert(e.message.contains("handoff:syn001:m1") && e.message.contains("handoff:syn001:m2"), "peer lists both agents: " + e.message)
+    }
+    Ok(_) => panic("peer multi-agent thread address must refuse")
+  }
+
+  // 2) Passing explicit session key or link resolves directly to that session in BOTH local and cross-station paths.
+  let m1_link = "https://still.fail/o/ws-syn/st-target/handoff%3Asyn001%3Am1"
+  let m2_link = "https://still.fail/o/ws-syn/st-target/handoff%3Asyn001%3Am2"
+  for ref in ["handoff:syn001:m1", m1_link] {
+    match configure_here(db, cloud, Some("ws-syn"), "s-caller", fb242_args("{\"chat\":\"" + ref + "\",\"effort\":\"high\"}"), 1001L, fn() { [] }, picker_fn) {
+      Ok((target, out, _)) => {
+        debug_assert(target == "handoff:syn001:m1", "local resolved m1 for " + ref + ": " + target)
+        debug_assert(field(prop(out, "after"), "effort") == "high", "local updated m1")
+      }
+      Err(e) => panic("local configure failed for " + ref + ": " + e.message)
+    }
+  }
+  for ref in ["handoff:syn001:m2", m2_link] {
+    match peer_configure_at(db, owner, cloud, "ws-syn", "st-peer", fb242_args("{\"chat\":\"" + ref + "\",\"session\":\"s-remote\",\"change\":{\"effort\":\"low\"}}"), 1002L, picker, no_lead) {
+      Ok(res) => {
+        debug_assert(field(res, "target") == "handoff:syn001:m2", "peer resolved m2 for " + ref + ": " + field(res, "target"))
+        let parsed = fb242_args(field(res, "text"))
+        debug_assert(field(prop(parsed, "after"), "effort") == "low", "peer updated m2")
+      }
+      Err(e) => panic("peer configure failed for " + ref + ": " + e.message)
+    }
+  }
+
+  db.close()
+}
+
+test "fb242: cross-workspace isolation and handed:<ws> boundary stay intact for handoff external sessions" (w : World) {
+  station_sys::set_world(w)
+  let db = fb242_store()
+  let cloud = fb242_cloud()
+  let owner = wt_test_owner("/tmp")
+  let picked : Array[String] = []
+  let picker_fn = fb242_picker(picked)
+  let picker = picker_fn("ws-syn")
+  let no_lead = fn(_k : String, _m : String, _w : Option[LeadWas]) -> Unit { () }
+
+  // 1) Another workspace's handoff session is strictly refused with "another workspace".
+  let other_link = "https://still.fail/o/ws-other/st-target/handoff%3Asyn002%3Aother"
+  for ref in ["handoff:syn002:other", other_link] {
+    match configure_here(db, cloud, Some("ws-syn"), "s-caller", fb242_args("{\"chat\":\"" + ref + "\"}"), 1000L, fn() { [] }, picker_fn) {
+      Err(e) => debug_assert(e.message.contains("another workspace"), "local cross-ws refusal for " + ref + ": " + e.message)
+      Ok(_) => panic("local cross-ws handoff read must fail for " + ref)
+    }
+    match peer_configure_at(db, owner, cloud, "ws-syn", "st-peer", fb242_args("{\"chat\":\"" + ref + "\",\"session\":\"s-remote\"}"), 1000L, picker, no_lead) {
+      Err(e) => debug_assert(e.message.contains("another workspace"), "peer cross-ws refusal for " + ref + ": " + e.message)
+      Ok(_) => panic("peer cross-ws handoff read must fail for " + ref)
+    }
+  }
+
+  // 2) handed:<ws> external session reads with handedOver=true and refuses writes with handover message.
+  let handed_link = "https://still.fail/o/ws-syn/st-target/handoff%3Asyn001%3Ahanded"
+  match configure_here(db, cloud, Some("ws-syn"), "s-caller", fb242_args("{\"chat\":\"" + handed_link + "\"}"), 1000L, fn() { [] }, picker_fn) {
+    Ok((target, out, _)) => {
+      debug_assert(target == "handoff:syn001:handed", "local handed target")
+      debug_assert(prop(out, "handedOver") is Bool(true), "local handedOver=true")
+    }
+    Err(e) => panic("local handed external read failed: " + e.message)
+  }
+  match peer_configure_at(db, owner, cloud, "ws-syn", "st-peer", fb242_args("{\"chat\":\"" + handed_link + "\",\"session\":\"s-remote\"}"), 1000L, picker, no_lead) {
+    Ok(res) => {
+      let parsed = fb242_args(field(res, "text"))
+      debug_assert(field(res, "target") == "handoff:syn001:handed", "peer handed target")
+      debug_assert(prop(parsed, "handedOver") is Bool(true), "peer handedOver=true")
+    }
+    Err(e) => panic("peer handed external read failed: " + e.message)
+  }
+  match peer_configure_at(db, owner, cloud, "ws-syn", "st-peer", fb242_args("{\"chat\":\"" + handed_link + "\",\"session\":\"s-remote\",\"change\":{\"effort\":\"high\"}}"), 1001L, picker, no_lead) {
+    Err(e) => {
+      debug_assert(!e.message.contains("another workspace"), "handed write must not say another workspace: " + e.message)
+      debug_assert(e.message.contains("handed over") && e.message.contains("st-next"), "handed write refusal: " + e.message)
+    }
+    Ok(_) => panic("peer handed external write must fail")
+  }
+
+  db.close()
+}

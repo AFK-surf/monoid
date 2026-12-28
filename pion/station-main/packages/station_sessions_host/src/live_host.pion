@@ -1,11 +1,11 @@
-// `LiveHost` (`#live` `ProgramShell`, `uncounted: true`, `station/src/sessions/live.ts` equivalent):
+// `LiveHost` (`#live` `ProgramShell`, `station/src/sessions/live.ts` equivalent):
 // - All 13 `#live` `call` methods (`carried`, `event`, `forget`, `moved`, `now`, `running`, `soon`,
 //   `subscribe`, `takePlans`, `takeTails`, `turnEnded`, `unsubscribe`, `usage`).
 // - All 4 bare RPCs (no `node.` prefix) with async callback reply signatures: `locate`, `page`, `state`, `tailRead`.
 // - All 11 `#live` `tell` ops: `arm`, `begun`, `count`, `disarm`, `held`, `length`, `log`,
 //   `pending`, `told`, `unfollow`, `watching`.
 // - `LiveFsWatchHub` + `FsWatchPort` wiring `station_sys::fs_watch_open` `event_id`s to real
-//   `dispatch_fs_event(event_id, kind)` callbacks (supporting `Rename` re-arming & `.zst` fallback).
+//   `dispatch_fs_event(event_id, kind)` callbacks (supporting `Rename`/`Error`/`Overflow` re-arming & `.zst` fallback).
 
 import "base_codec"
 import "station_common"
@@ -60,11 +60,11 @@ pub fn LiveFsWatchHub::new_with(
 }
 
 pub fn LiveFsWatchHub::active_count(self : LiveFsWatchHub) -> Int {
-  self.by_event_id.keys().length()
+  self.by_event_id.length()
 }
 
 /// Route an incoming `station_sys::SysEvent::FsChange(kind, _name)` for `event_id` into the
-/// registered `LiveHost` watch callback (triggering `rename` re-arming + `soon(key)`).
+/// registered `LiveHost` watch callback (triggering re-arming on `Rename`/`Error`/`Overflow` + `soon(key)`).
 /// Returns `true` if `event_id` matched an active watch.
 pub fn LiveFsWatchHub::dispatch_fs_event(
   self : LiveFsWatchHub,
@@ -75,11 +75,13 @@ pub fn LiveFsWatchHub::dispatch_fs_event(
     Some(s) => s
     None => return false
   }
-  let is_rename = match kind {
+  let should_rearm = match kind {
     station_sys::FsChangeKind::Rename => true
-    _ => false
+    station_sys::FsChangeKind::Error => true
+    station_sys::FsChangeKind::Overflow => true
+    station_sys::FsChangeKind::Change => false
   }
-  (slot.on_change)(is_rename)
+  (slot.on_change)(should_rearm)
   true
 }
 
@@ -195,12 +197,11 @@ pub fn LiveHost::new(
   }
 }
 
-/// Register `#live` as an `uncounted: true` `ProgramShell` on `ActorsHost`.
-pub fn LiveHost::register(self : LiveHost) -> Int {
+/// Register `#live` as a `ProgramShell` on `ActorsHost`.
+pub fn LiveHost::register(self : LiveHost) -> Unit {
   self.actors.register_shell(ProgramShell::{
     key: LIVE_KEY,
     runtime: "claude",
-    uncounted: true,
     clock_now: self.clock_now,
     asked: fn(
       f : String,
@@ -229,34 +230,12 @@ fn LiveHost::call_live(
     on_done(Ok(base_codec::json_null()))
     return 0
   }
-  self.actors.call_raw(LIVE_KEY, method, args, None, on_done)
+  self.actors.call_raw(LIVE_KEY, method, args, on_done)
 }
 
 /// 2. `event`
 pub fn LiveHost::event(self : LiveHost, key : String, ev : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
   self.call_live("event", [base_codec::json_str(key), ev], on_done)
-}
-
-/// 3. `forget`
-pub fn LiveHost::forget(self : LiveHost, key : String, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  let drop_ids : Array[Int] = []
-  let sub_ids = self.subs.keys()
-  for i in 0..<sub_ids.length() {
-    let id = sub_ids[i]
-    match self.subs.get(id) {
-      Some(sub) => {
-        if sub.key == key {
-          drop_ids.push(id)
-        }
-      }
-      None => ()
-    }
-  }
-  for i in 0..<drop_ids.length() {
-    let _ = self.subs.remove(drop_ids[i])
-  }
-  self.disarm(key)
-  self.call_live("forget", [base_codec::json_str(key)], on_done)
 }
 
 /// 4. `moved`

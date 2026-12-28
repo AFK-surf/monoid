@@ -118,8 +118,12 @@ test "parity(search): CJK/Unicode case-insensitive matching, skill ranking, bigr
   debug_assert(builders_search::sees(None, None, home), "home sees null ws")
   debug_assert(!builders_search::sees(None, None, other), "non-home does not see null ws")
   debug_assert(builders_search::sees(Some("W2"), None, other), "W2 sees W2")
-  debug_assert(!builders_search::sees(Some("handed:W2"), None, other), "handed:W2 hidden from W2")
-  debug_assert(!builders_search::sees(Some("handed:W1"), None, home), "handed:W1 hidden from home")
+  debug_assert(builders_search::sees(Some("handed:W2"), None, other), "handed:W2 visible to W2")
+  debug_assert(!builders_search::sees(Some("handed:W2"), None, home), "handed:W2 hidden from W1")
+  debug_assert(builders_search::sees(Some("handed:W1"), None, home), "handed:W1 visible to home")
+  debug_assert(!builders_search::sees(Some("handed:W1"), None, other), "handed:W1 hidden from W2")
+  debug_assert(!builders_search::sees(Some("coming:W1"), None, home), "coming:W1 hidden from home")
+  debug_assert(!builders_search::sees(Some("retired:W1"), None, home), "retired:W1 hidden from home")
   debug_assert(builders_search::sees(Some("*"), Some("write"), home), "writer sees write-scoped doc")
   debug_assert(!builders_search::sees(Some("*"), Some("write"), ro), "read-only cannot see write-scoped doc")
 
@@ -149,29 +153,30 @@ test "parity(search): CJK/Unicode case-insensitive matching, skill ranking, bigr
   debug_assert(noise.length() == 0, "single-letter ASCII noise does not match skills")
 }
 
-test "parity(search-tools): local skill_read workspace catalog isolation, case-insensitive/extensionless lookup, and path traversal refusal" {
+test "parity(search-tools): local skill_read workspace catalog isolation, case-insensitive/extensionless lookup, and path traversal refusal" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("skill-read-parity")
-  debug_assert(station_sys::mkdir_p(root + "/agent/skills/mbui"), "mkdir home skill")
+  debug_assert(station_sys::mkdir_p(root + "/agent/skills/uikit"), "mkdir home skill")
   let write_pub = fn(p : String, s : String) -> Unit {
     debug_assert(station_sys::write_file_atomic(p, s.to_bytes()), "write " + p)
     debug_assert(station_sys::chmod(p, 420), "chmod 0644 " + p)
   }
-  write_pub(root + "/agent/skills/mbui/SKILL.md", "home instructions")
-  write_pub(root + "/agent/skills/mbui/render.md", "home instructions: offscreen reference")
-  debug_assert(station_sys::mkdir_p(root + "/agent/workspaces/W2/skills/mbui"), "mkdir W2 skill")
-  write_pub(root + "/agent/workspaces/W2/skills/mbui/SKILL.md", "joined instructions")
-  write_pub(root + "/agent/workspaces/W2/skills/mbui/render.md", "joined instructions: offscreen reference")
+  write_pub(root + "/agent/skills/uikit/SKILL.md", "home instructions")
+  write_pub(root + "/agent/skills/uikit/render.md", "home instructions: offscreen reference")
+  debug_assert(station_sys::mkdir_p(root + "/agent/workspaces/W2/skills/uikit"), "mkdir W2 skill")
+  write_pub(root + "/agent/workspaces/W2/skills/uikit/SKILL.md", "joined instructions")
+  write_pub(root + "/agent/workspaces/W2/skills/uikit/render.md", "joined instructions: offscreen reference")
 
   // Workspace skills directory isolation: W1 -> home, W2 -> workspaces/W2, W3 -> workspaces/W3.
   let p_w1 = match station_sessions::workspace_skills_dir("", Some("W1"), Some("W1")) { Ok(p) => p; Err(e) => panic(e) }
   let p_w2 = match station_sessions::workspace_skills_dir("", Some("W2"), Some("W1")) { Ok(p) => p; Err(e) => panic(e) }
   let p_w3 = match station_sessions::workspace_skills_dir("", Some("W3"), Some("W1")) { Ok(p) => p; Err(e) => panic(e) }
   let trim_lead = fn(s : String) -> String { if s.starts_with("/") { s.slice(1, s.length()) } else { s } }
-  let r_w1 = skill_file(root + "/agent", trim_lead(p_w1) + "/mbui/SKILL.md", true)
+  let r_w1 = skill_file(root + "/agent", trim_lead(p_w1) + "/uikit/SKILL.md", true)
   debug_assert(r_w1 == Some("home instructions"), "W1 reads home (p_w1=" + p_w1 + ", got=" + r_w1.unwrap_or("<none>") + ")")
-  debug_assert(skill_file(root + "/agent", trim_lead(p_w2) + "/mbui/SKILL.md", true) == Some("joined instructions"), "W2 reads joined")
-  debug_assert(skill_file(root + "/agent", trim_lead(p_w2) + "/mbui/render.md", true) == Some("joined instructions: offscreen reference"), "W2 reads render.md")
-  debug_assert(skill_file(root + "/agent", trim_lead(p_w3) + "/mbui/SKILL.md", true) is None, "W3 has no mbui skill")
+  debug_assert(skill_file(root + "/agent", trim_lead(p_w2) + "/uikit/SKILL.md", true) == Some("joined instructions"), "W2 reads joined")
+  debug_assert(skill_file(root + "/agent", trim_lead(p_w2) + "/uikit/render.md", true) == Some("joined instructions: offscreen reference"), "W2 reads render.md")
+  debug_assert(skill_file(root + "/agent", trim_lead(p_w3) + "/uikit/SKILL.md", true) is None, "W3 has no uikit skill")
 
   // Case-insensitive and extensionless file lookup via pick_skill_file.
   let names = ["SKILL.md", "office-host-2.md", "pvg-office-2.md"]
@@ -182,7 +187,7 @@ test "parity(search-tools): local skill_read workspace catalog isolation, case-i
   debug_assert(pick_skill_file(names, "zuo@x.com.md") is None, "missing file returns None")
 
   // Path traversal & invalid component rejections.
-  debug_assert(!skill_component("../mbui"), "../mbui refused")
+  debug_assert(!skill_component("../uikit"), "../uikit refused")
   debug_assert(!skill_component("../MEMORY.md"), "../MEMORY.md refused")
   debug_assert(!skill_component("/etc/passwd"), "/etc/passwd refused")
   debug_assert(!skill_component(""), "empty refused")

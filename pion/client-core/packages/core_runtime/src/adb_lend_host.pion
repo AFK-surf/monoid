@@ -115,6 +115,7 @@ fn adb_mesh_offer_k(run : AdbLendRun, gen : Int, transport : sync::MeshStationTr
   if run.offer_gen == gen {
     run.offered = false
   }
+  // (an offer lost is made again by its own backoff, `adb_keep_offer_k`: once more here too, its dials would queue)
   transport.connect_k(fn(ex : effect::Exit[mesh::Link]) -> Unit {
     match ex {
       effect::Exit::Succeeded(link) => match transport.device_id() {
@@ -124,7 +125,7 @@ fn adb_mesh_offer_k(run : AdbLendRun, gen : Int, transport : sync::MeshStationTr
       effect::Exit::Interrupted => done(effect::Exit::Interrupted)
       effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
     }
-  })
+  }, own_time=false)
 }
 
 fn adb_lend_on_link_k(run : AdbLendRun, gen : Int, transport : sync::MeshStationTransport, link : mesh::Link, id : String, done : (effect::Exit[sync::AdbOfferEnd]) -> Unit) -> Unit {

@@ -1,0 +1,103 @@
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+fn rth_view(last : String, more : Bool, phase : String, live : Int) -> core_bus::TypedHistoryView {
+  let item = fn(key : String, text : String) -> core_bus::TypedHistoryItem {
+    core_bus::TypedHistoryItem::{
+      key,
+      entries: core_bus::Rows::of([1L, 2L]),
+      body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{ text, md: core_bus::TypedMd::{ raw: "" }, line: text, subagent: false }),
+      turn: None,
+      work: None,
+    }
+  }
+  let lives : Array[core_bus::TypedHistoryLive] = []
+  for i in 0..<live { lives.push(core_bus::TypedHistoryLive::{ text: "t" + i.to_string() }) }
+  core_bus::TypedHistoryView::{
+    items: core_bus::Rows::of([item("k1", "one"), item("k2", "two"), item("k3", last)]),
+    live: core_bus::Rows::of(lives),
+    phase: Some(core_bus::TypedHistoryPhase::{ phase, text: phase, since: 1L }),
+    usage: None,
+    usage_line: None,
+    edge: "",
+    empty: false,
+    loaded: true,
+    more: Some(more),
+    failed: None,
+    older: None,
+  }
+}
+
+fn rth_frames(whole : core_bus::TypedHistoryView, views : Array[core_bus::TypedHistoryView]) -> String {
+  let out = StringBuilder::new()
+  let (_, text) = core_bus::view_text(core_bus::TypedView::History(whole))
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) != 49L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::History(v)) => {
+        if !core_bus::typed_history_same(v, whole) { panic("wrong history") }
+        views.push(v)
+        out.write_string("typed")
+      }
+      core_bus::CoreFrameKind::Value(_, v) => {
+        let want = match base_codec::json_parse(text) { base_codec::JsonParseResult::Ok(j) => core_bus::from_base(j); _ => panic("bad text") }
+        if !core_bus::bus_json_equal(v, want) { panic("partial value") }
+        out.write_string("whole")
+      }
+      _ => panic("unexpected history frame")
+    }
+  }
+  out.to_string()
+}
+
+test "runtime: an agent's history goes typed via CoreEvent::View and resets on subscription changes" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let now = [rth_view("three", true, "p", 1)]
+  let views : Array[core_bus::TypedHistoryView] = []
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name == "history" { Some(protocol::CoreEvent::View(id, core_bus::TypedView::History(now[0]))) } else { None }
+  })
+  let ask = fn() {
+    unsafe { pion_rt_test_emitted_clear() }
+    send(h, sess, "{\"id\":49,\"subscribe\":{\"topic\":\"history\",\"station\":\"" + IT_WS1 + "/st\",\"key\":\"k\"},\"keyed\":true}")
+    let _ = drain_and_emit(sess)
+  }
+  let refresh = fn(v : core_bus::TypedHistoryView) {
+    now[0] = v
+    unsafe { pion_rt_test_emitted_clear() }
+    emit_topic_refresh(sess, "history")
+    let _ = h.rt.run_ready()
+    h.rt.advance(50)
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+    rth_frames(v, views)
+  }
+  let last = fn() { views[views.length() - 1] }
+  let _ = core_bus::enable(typed=true)
+  ask()
+  if rth_frames(now[0], views) != "typed" { panic("first value: " + emitted_text()) }
+  let first = last()
+  if !first.loaded || first.more != Some(true) || first.live.items.length() != 1 { panic("head") }
+  if refresh(rth_view("three", true, "p", 1)) != "" { panic("unchanged") }
+  if refresh(rth_view("THREE", true, "p", 1)) != "typed" { panic("an item's body") }
+  let b = last()
+  if b.items.items.length() != 3 || b.items.items[2].key != "k3" { panic("updated items") }
+  if refresh(rth_view("THREE", false, "p", 1)) != "typed" { panic("more") }
+  if refresh(rth_view("THREE", false, "q", 1)) != "typed" { panic("phase") }
+  if refresh(rth_view("THREE", false, "q", 2)) != "typed" { panic("live") }
+  let _ = core_bus::enable(typed=false)
+  if refresh(rth_view("four", false, "q", 2)) != "whole" { panic("typed off") }
+  let _ = core_bus::enable(typed=true)
+  if refresh(rth_view("five", false, "q", 2)) != "typed" { panic("typed on") }
+  send(h, sess, "{\"id\":49,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  ask()
+  if rth_frames(now[0], views) != "typed" { panic("resubscribe") }
+  sess.core.router.switch_db(sess.core.db)
+  if refresh(rth_view("six", false, "q", 2)) != "typed" { panic("refill") }
+  core_bus::disable()
+  let _ = refresh(rth_view("seven", false, "q", 2))
+  if emitted("\"items\":[") != 1 || emitted("\"seven\"") < 1 { panic("bus off: " + emitted_text()) }
+}

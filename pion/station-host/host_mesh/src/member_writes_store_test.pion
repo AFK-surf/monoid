@@ -1,0 +1,192 @@
+import "base_codec"
+import "host_http"
+import "sql_db"
+import "station_sys"
+
+// Keyed writes kept in the store across processes (member_writes_store.pion): a second book over one store is the next
+// process. The helpers are member_once_store_test.pion's.
+
+fn wr_book(db : sql_db::Db, now : Int64) -> OnceBook {
+  let book = OnceBook::new()
+  debug_assert(book.recover(db, now).is_none(), "recovered")
+  book
+}
+
+// A taken ask and its receipt, or a panic where the book answered it.
+fn wr_take(book : OnceBook, inbox : PlaneInbox, token : Int64, path : String, key : String) -> (MemberAsk, WriteReceipt) {
+  let a = match book.take(st_ask(inbox, token, path, key), path) { Some(a) => a; None => panic("taken: " + path + " " + key) }
+  match a.write_receipt() { Some(r) => (a, r); None => panic("a receipt: " + path) }
+}
+
+fn wr_rows(db : sql_db::Db) -> Int64 { st_count(db, "SELECT COUNT(*) AS c FROM kept_writes") }
+
+test "which writes are kept: by their route, POST alone" {
+  let kept = ["/jobs/j1/trigger", "/threads/7/relay", "/slack/apps", "/connects/c1/slack-app", "/slack/config-tokens", "/station/restart", "/drive/remove"]
+  for p in kept { debug_assert(kept_write_kind("POST", p).is_some() && kept_write_kind("PUT", p).is_none(), p) }
+  for p in ["/jobs//trigger", "/jobs/j1/pause", "/threads/7/messages", "/drive/rename", "/slack/apps/x", "/x/drive/remove", "/sessions"] {
+    debug_assert(kept_write_kind("POST", p).is_none(), p)
+  }
+}
+
+test "a write begun and never answered: the next process knows it under its key alone; a new key is a new write" (w : World) {
+  station_sys::set_world(w)
+  let db = st_db(st_dir("writes-begun"))
+  let now = clock_now_ms_host()
+  let inbox = PlaneInbox::new()
+  let (_, r) = wr_take(wr_book(db, now), inbox, 1L, "/drive/remove", "k1")
+  debug_assert(r.begin(db, now).is_ok() && wr_rows(db) == 1L, "begun")
+  // (the process ends here)
+  let next = wr_book(db, now)
+  let (again, _) = wr_take(next, inbox, 2L, "/drive/remove", "k1")
+  debug_assert(again.begun_before(), "known as begun")
+  let (other, _) = wr_take(next, inbox, 3L, "/drive/remove", "k2")
+  debug_assert(!other.begun_before(), "a new key: not begun")
+  let (route, _) = wr_take(next, inbox, 4L, "/slack/apps", "k1")
+  debug_assert(!route.begun_before(), "nor the key on another route")
+  db.close()
+}
+
+test "a write begun in this process is not taken for one begun before it" (w : World) {
+  station_sys::set_world(w)
+  let db = st_db(st_dir("writes-same"))
+  let now = clock_now_ms_host()
+  let (a, r) = wr_take(wr_book(db, now), PlaneInbox::new(), 1L, "/slack/apps", "k1")
+  debug_assert(r.begin(db, now).is_ok() && !a.begun_before(), "its own")
+  db.close()
+}
+
+test "an answered write: the next process gives the same answer, and it is not done again" (w : World) {
+  station_sys::set_world(w)
+  let db = st_db(st_dir("writes-answered"))
+  let now = clock_now_ms_host()
+  let (_, r) = wr_take(wr_book(db, now), PlaneInbox::new(), 1L, "/threads/7/relay", "k1")
+  debug_assert(r.begin(db, now).is_ok() && r.put(db, now, 200, "{\"thread\":9}").is_ok(), "begun, answered")
+  let inbox = PlaneInbox::new()
+  debug_assert(wr_book(db, now).take(st_ask(inbox, 2L, "/threads/7/relay", "k1"), "/threads/7/relay").is_none(), "not taken")
+  let told = st_told(inbox)
+  debug_assert(told.length() == 1 && told[0].0 == 2L && told[0].1 == 200 && told[0].2 == "{\"thread\":9}", "the first answer")
+  debug_assert(wr_rows(db) == 1L, "one row")
+  db.close()
+}
+
+test "an answer put in a transaction that rolls back is not kept" (w : World) {
+  station_sys::set_world(w)
+  let db = st_db(st_dir("writes-rollback"))
+  let now = clock_now_ms_host()
+  let (_, r) = wr_take(wr_book(db, now), PlaneInbox::new(), 1L, "/jobs/j1/trigger", "k1")
+  let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    r.put(t, now, 200, "{}")?
+    let _ = t.run("INSERT INTO no_such_table VALUES(1)", [])?
+    Ok(())
+  })
+  debug_assert(done.is_err() && wr_rows(db) == 0L, "rolled back")
+  let (again, _) = wr_take(wr_book(db, now), PlaneInbox::new(), 2L, "/jobs/j1/trigger", "k1")
+  debug_assert(!again.begun_before(), "a retry is a first ask")
+  db.close()
+}
+
+test "what a write came to: a success kept, a refusal forgotten, an unknown left begun" (w : World) {
+  station_sys::set_world(w)
+  let db = st_db(st_dir("writes-settle"))
+  let now = clock_now_ms_host()
+  let book = wr_book(db, now)
+  let inbox = PlaneInbox::new()
+  // (the answer's status and body, and the row's status after it: -1 none)
+  for c in [
+    (200, "{\"ok\":true}", 200L), (202, "{}", 202L), (400, "{\"error\":\"no\"}", -1L), (404, "not json", -1L),
+    (409, "{\"code\":\"outcome_unknown\"}", 0L), (500, "{}", 0L), (504, "{\"code\":\"outcome_unknown\"}", 0L),
+  ] {
+    let key = "s" + c.0.to_string()
+    let (_, r) = wr_take(book, inbox, c.0.to_int64(), "/slack/config-tokens", key)
+    debug_assert(r.begin(db, now).is_ok() && r.settle(db, now, c.0, c.1).is_ok(), key)
+    let row = st_count(db, "SELECT COALESCE(MAX(status), -1) AS c FROM kept_writes WHERE key = '" + key + "'")
+    debug_assert(row == c.2, key + ": " + row.to_string())
+  }
+  db.close()
+}
+
+test "a write left unknown is known so to a retry in this process; one refused before it began, answered or dropped is not" (w : World) {
+  station_sys::set_world(w)
+  let db = st_db(st_dir("writes-same-retry"))
+  let now = clock_now_ms_host()
+  let book = wr_book(db, now)
+  let inbox = PlaneInbox::new()
+  let retried = fn(key : String, token : Int64) -> Bool { let (a, _) = wr_take(book, inbox, token, "/drive/remove", key); a.begun_before() }
+  for c in [(500, "{}"), (504, "{}"), (409, "{\"code\":\"outcome_unknown\"}")] {
+    let key = "u" + c.0.to_string()
+    let (a, r) = wr_take(book, inbox, c.0.to_int64(), "/drive/remove", key)
+    debug_assert(r.begin(db, now - 60000L).is_ok() && r.settle(db, now, c.0, c.1).is_ok(), key)
+    debug_assert(a.begun_before(), key + ": known")
+    let at = book.begun.with_lock(fn(m) { m.get(r.slot) })
+    debug_assert(at == Some(now - 60000L), key + ": from when it began")
+  }
+  // (the first's asker answered: a 5xx is not kept, so its retry is taken)
+  let (a5, r5) = wr_take(book, inbox, 20L, "/drive/remove", "k5")
+  debug_assert(r5.begin(db, now).is_ok() && r5.settle(db, now, 500, "{}").is_ok(), "failed")
+  a5.answer(500, "application/json", "{}")
+  debug_assert(retried("k5", 21L), "its retry is told")
+  let (a6, r6) = wr_take(book, inbox, 22L, "/drive/remove", "k6")
+  debug_assert(r6.settle(db, now, 503, "{}").is_ok(), "never begun")
+  a6.answer(503, "application/json", "{}")
+  debug_assert(!retried("k6", 23L), "its retry is done")
+  let (a7, r7) = wr_take(book, inbox, 24L, "/drive/remove", "k7")
+  debug_assert(r7.begin(db, now).is_ok() && r7.settle(db, now, 500, "{}").is_ok() && a7.begun_before(), "unknown")
+  debug_assert(r7.settle(db, now, 200, "{}").is_ok() && !a7.begun_before(), "then answered")
+  let (a8, r8) = wr_take(book, inbox, 25L, "/drive/remove", "k8")
+  debug_assert(r8.begin(db, now).is_ok() && r8.settle(db, now, 500, "{}").is_ok() && a8.begun_before(), "unknown")
+  debug_assert(r8.drop(db).is_ok() && !a8.begun_before(), "then dropped")
+  db.close()
+}
+
+test "before the store is read a kept write's key is refused, to be asked again; one with no key goes on" (w : World) {
+  station_sys::set_world(w)
+  let dir = st_dir("writes-unread")
+  let db = st_db(dir)
+  match db.exec("CREATE VIEW kept_writes AS SELECT 1 AS at") { Ok(_) => (); Err(e) => panic(e.message) }
+  let book = OnceBook::new(data=dir)
+  let now = clock_now_ms_host()
+  debug_assert(book.recover(db, now).is_some(), "said")
+  let inbox = PlaneInbox::new()
+  debug_assert(book.take(st_ask(inbox, 1L, "/drive/remove", "k1"), "/drive/remove").is_none(), "refused")
+  let told = st_told(inbox)
+  debug_assert(told.length() == 1 && told[0].1 == 503 && told[0].2.contains("station.refused.station.starting"), "told to ask again")
+  match book.take(st_ask(inbox, 2L, "/drive/remove", ""), "/drive/remove") {
+    Some(a) => debug_assert(a.write_receipt().is_none(), "no key, no receipt")
+    None => panic("no key: served")
+  }
+  match db.exec("DROP VIEW kept_writes") { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = book.sweep(db, now + KEPT_SENDS_SWEEP_BACKOFF_MS)
+  let _ = wr_take(book, inbox, 3L, "/drive/remove", "k1")
+  db.close()
+}
+
+test "past ten minutes a write begun or answered is forgotten by the store and the book" (w : World) {
+  station_sys::set_world(w)
+  let db = st_db(st_dir("writes-sweep"))
+  let now = clock_now_ms_host()
+  let inbox = PlaneInbox::new()
+  let first = wr_book(db, now)
+  let (_, a) = wr_take(first, inbox, 1L, "/drive/remove", "old")
+  let (_, b) = wr_take(first, inbox, 2L, "/drive/remove", "live")
+  debug_assert(a.begin(db, now - ONCE_KEEP_MS + 5000L).is_ok() && b.put(db, now, 200, "{}").is_ok(), "both kept")
+  let next = wr_book(db, now)
+  let held = next.begun.with_lock(fn(m) { m.length() })
+  debug_assert(held == 1, "the one begun, in its time still")
+  let due = next.sweep(db, now + 5000L)
+  let left = next.begun.with_lock(fn(m) { m.length() })
+  debug_assert(left == 0 && wr_rows(db) == 1L, "the old one gone from both")
+  debug_assert(due == ONCE_KEEP_MS - 5000L, "the next at the live one's end: " + due.to_string())
+  debug_assert(next.sweep(db, now + ONCE_KEEP_MS) == -1L && wr_rows(db) == 0L, "none left, none due")
+  db.close()
+}
+
+test "the kept writes' page and sweep go by the at index" (w : World) {
+  station_sys::set_world(w)
+  let db = st_db(st_dir("writes-plans"))
+  debug_assert(kept_writes_ensure(db).is_ok() && kept_writes_ensure(db).is_ok(), "made once, asked twice")
+  let page = st_plan(db, KEPT_WRITES_PAGE, [sql_db::int64_to_json(1L), sql_db::int64_to_json(-1L), base_codec::json_int(5)])
+  debug_assert(page.contains("USING INDEX kept_writes_at") && !page.contains("SCAN kept_writes"), "the page: " + page)
+  let sweep = st_plan(db, KEPT_WRITES_SWEEP, [sql_db::int64_to_json(1L), base_codec::json_int(5)])
+  debug_assert(sweep.contains("kept_writes_at") && !sweep.contains("SCAN kept_writes"), "the sweep: " + sweep)
+  db.close()
+}

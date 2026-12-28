@@ -1,0 +1,177 @@
+// Tests for sliced `apply_delta_patch` and `take_delta_with_report`.
+
+import "crypto"
+
+fn dp_concat_files(files : Array[(String, Bytes)]) -> Bytes {
+  let parts : Array[Byte] = []
+  for f in files {
+    for i in 0..<f.1.length() { parts.push(f.1[i]) }
+  }
+  arr_to_bytes(parts)
+}
+
+fn dp_make_plan(old_bytes : Bytes, new_bytes : Bytes, raw_sha_override : Option[String] = None) -> (UpdatePlan, Bytes) {
+  let delta_bytes = sf_make_simple_delta(old_bytes, new_bytes)
+  let delta_sha = crypto::sha256_hex(delta_bytes)
+  let raw_sha = raw_sha_override.unwrap_or(crypto::sha256_hex(new_bytes))
+  let rel = SignedRelease::{
+    version: "0.1.18318",
+    build: 18318L,
+    commit: sf_rep("c", 40),
+    node: "",
+    builds: Map::new(),
+    included: None,
+  }
+  let plan = UpdatePlan::{
+    release: rel,
+    script: "/app/bin/install.sh",
+    env: [],
+    delta: Some(DeltaSpec::{
+      from: 18271L,
+      url: "https://releases.test/station/next.delta",
+      sha256: delta_sha,
+      size: delta_bytes.length().to_int64(),
+      raw_sha256: raw_sha,
+      raw_size: new_bytes.length().to_int64(),
+    }),
+  }
+  (plan, delta_bytes)
+}
+
+test "delta perf: sliced loop matches reference across io sizes, boundaries, negative z, and min safe z" {
+  let files = [
+    ("f0.bin", ds_pattern(19, 1)),
+    ("empty.bin", Bytes::new(0)),
+    ("sub/f1.bin", ds_pattern(41, 2)),
+    ("f2.bin", ds_pattern(73, 3)),
+  ]
+  let old = dp_concat_files(files)
+  // Cover: cross-file x, negative z back into f0, x crossing old.size into zero-pad,
+  // jump to -5 then x crossing 0 into old, and the minimum accepted z (-2^53).
+  let recs = [
+    DsRecord::{ x: 30, y: 7, z: -20L },
+    DsRecord::{ x: 120, y: 3, z: -138L },
+    DsRecord::{ x: 15, y: 4, z: -9007199254740992L },
+    DsRecord::{ x: 12, y: 2, z: 0L },
+  ]
+  let mut nd = 0
+  let mut ne = 0
+  for r in recs {
+    nd = nd + r.x
+    ne = ne + r.y
+  }
+  let diff = ds_pattern(nd, 17)
+  let extra = ds_pattern(ne, 23)
+  let want = ds_reference(old, recs, diff, extra)
+  let (delta, made) = ds_delta(files, recs, diff, extra, 29)
+  assert_true(made == want.length().to_int64())
+
+  for io in [1L, 7L, 8L, 64L, 1048576L] {
+    let mem = MemFs::new()
+    for f in files { let _ = mem.put_file("/app/" + f.0, f.1) }
+    let _ = mem.put_file("/tmp/d", delta)
+    match apply_delta_file(mem.ops(), "/app", "/tmp/d", "/tmp/out", expected_raw_size=Some(made), io_bytes=io) {
+      Ok(m) => {
+        assert_true(m.size == want.length().to_int64())
+        assert_eq(m.sha256, crypto::sha256_hex(want))
+      }
+      Err(e) => panic("io=" + io.to_string() + ": " + e)
+    }
+    match (mem.ops().read_bytes)("/tmp/out") {
+      Ok(got) => assert_true(got == want)
+      Err(_) => panic("missing /tmp/out for io=" + io.to_string())
+    }
+  }
+}
+
+test "delta report: classifies none, hit, mkdir, download, timeout, apply, and verify" {
+  let old_bytes = "hello world!".to_bytes()
+  let new_bytes = "hello pion!!".to_bytes()
+  let (plan, delta_bytes) = dp_make_plan(old_bytes, new_bytes)
+
+  // 1. No delta
+  let no_delta_plan = UpdatePlan::{ ..plan, delta: None }
+  let mem0 = MemFs::new()
+  let p0 = make_test_ports(mem0, fn(_req : CliHttpRequest) -> Result[CliHttpResponse, String] { Err("unused") }, fn() -> Int64 { 1000L })
+  let r0 = take_delta_with_report(no_delta_plan, "/app", p0)
+  assert_true(!r0.used && r0.env.length() == 0 && r0.reason == "none" && r0.from is None && r0.ms == 0L)
+
+  // 2. Hit with deterministic clock split
+  let mem1 = MemFs::new()
+  let _ = mem1.put_file("/app/bin.txt", old_bytes)
+  let mut clock1 = 1000L
+  let p1 = make_test_ports(
+    mem1,
+    fn(_req : CliHttpRequest) -> Result[CliHttpResponse, String] {
+      clock1 = clock1 + 250L
+      Ok(CliHttpResponse::{ status: 200, headers: [("content-length", delta_bytes.length().to_string())], body: delta_bytes })
+    },
+    fn() -> Int64 { clock1 },
+  )
+  let r1 = take_delta_with_report(plan, "/app", p1)
+  assert_true(r1.used && r1.env.length() == 2 && r1.from == Some(18271L))
+  assert_true(r1.delta_bytes == delta_bytes.length().to_int64())
+  assert_true(r1.archive_bytes == new_bytes.length().to_int64())
+  assert_true(r1.download_ms == 250L)
+  assert_true(r1.ms == r1.download_ms + r1.apply_ms)
+
+  // 3. Mkdir failure
+  let p2 = CliPorts::{ ..p1, mkdir_exclusive: Some(fn(_d : String, _m : Int) -> Result[Unit, String] { Err("permission denied") }) }
+  let r2 = take_delta_with_report(plan, "/app", p2)
+  assert_true(!r2.used && r2.reason == "mkdir" && r2.why.contains("permission"))
+
+  // 4. Download failure (404)
+  let mem3 = MemFs::new()
+  let _ = mem3.put_file("/app/bin.txt", old_bytes)
+  let p3 = make_test_ports(
+    mem3,
+    fn(_req : CliHttpRequest) -> Result[CliHttpResponse, String] {
+      Ok(CliHttpResponse::{ status: 404, headers: [], body: "nope".to_bytes() })
+    },
+    fn() -> Int64 { 2000L },
+  )
+  let r3 = take_delta_with_report(plan, "/app", p3)
+  assert_true(!r3.used && r3.reason == "download" && r3.from == Some(18271L) && r3.why.contains("404"))
+
+  // 5. Timeout during download
+  let mem4 = MemFs::new()
+  let _ = mem4.put_file("/app/bin.txt", old_bytes)
+  let mut clock4 = 5000L
+  let p4 = make_test_ports(
+    mem4,
+    fn(_req : CliHttpRequest) -> Result[CliHttpResponse, String] {
+      clock4 = clock4 + 2000L
+      Ok(CliHttpResponse::{ status: 200, headers: [("content-length", delta_bytes.length().to_string())], body: delta_bytes })
+    },
+    fn() -> Int64 { clock4 },
+  )
+  let r4 = take_delta_with_report(plan, "/app", p4, deadline_ms=Some(5500L))
+  assert_true(!r4.used && r4.reason == "timeout" && r4.why.contains("deadline"))
+
+  // 6. Apply failure (wrong old blob)
+  let mem5 = MemFs::new()
+  let _ = mem5.put_file("/app/bin.txt", "wrong bytes!".to_bytes())
+  let p5 = make_test_ports(
+    mem5,
+    fn(_req : CliHttpRequest) -> Result[CliHttpResponse, String] {
+      Ok(CliHttpResponse::{ status: 200, headers: [("content-length", delta_bytes.length().to_string())], body: delta_bytes })
+    },
+    fn() -> Int64 { 6000L },
+  )
+  let r5 = take_delta_with_report(plan, "/app", p5)
+  assert_true(!r5.used && r5.reason == "apply" && r5.why.contains("sha256"))
+
+  // 7. Verify failure (mismatched raw_sha256)
+  let (bad_plan, bad_delta) = dp_make_plan(old_bytes, new_bytes, raw_sha_override=Some(sf_rep("0", 64)))
+  let mem6 = MemFs::new()
+  let _ = mem6.put_file("/app/bin.txt", old_bytes)
+  let p6 = make_test_ports(
+    mem6,
+    fn(_req : CliHttpRequest) -> Result[CliHttpResponse, String] {
+      Ok(CliHttpResponse::{ status: 200, headers: [("content-length", bad_delta.length().to_string())], body: bad_delta })
+    },
+    fn() -> Int64 { 7000L },
+  )
+  let r6 = take_delta_with_report(bad_plan, "/app", p6)
+  assert_true(!r6.used && r6.reason == "verify" && r6.why.contains("mismatch"))
+}

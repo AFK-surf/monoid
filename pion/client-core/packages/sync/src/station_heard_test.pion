@@ -1,0 +1,368 @@
+// The stations' positions in their own table (store's station_heard.pion), on real SQLite: what a write writes, what an
+// app from before the table does to the mark it left, and what a position costs the log.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn sht_open(sh : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  batch_ok(store::open_account_db(sh.sh, name)).db
+}
+
+fn sht_shell(name : String) -> sqlite_shell::SqliteShell {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account(name)
+  sh
+}
+
+/// What stands under the station's key in `workspace_pref`, of SQLite itself.
+fn sht_key(db : sql::Sql, address : String) -> Option[String] {
+  let rows = mt_rows_p(db, "SELECT json FROM workspace_pref WHERE workspace = 'ws' AND key = ?", [base_codec::json_str("heard:" + address)])
+  if rows.is_empty() { None } else { Some(sql::col_text(rows[0], 0)) }
+}
+
+fn sht_made(db : sql::Sql) -> Bool {
+  mt_rows(db, store::STATION_HEARD_MADE).length() > 0
+}
+
+/// An app from before the table: it lets go of a position as it begins to read the station afresh, and writes one down
+/// as that read is done.
+fn sht_older_begins(db : sql::Sql, address : String) -> Unit {
+  mt_run(db, "DELETE FROM workspace_pref WHERE workspace = ? AND key = ?", params=[base_codec::json_str("ws"), base_codec::json_str("heard:" + address)])
+}
+
+fn sht_older_ends(db : sql::Sql, address : String, id : String) -> Unit {
+  mt_run(db, "INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES ('ws', ?, ?)", params=[base_codec::json_str("heard:" + address), base_codec::json_str("\"" + id + "\"")])
+}
+
+fn sht_writes(sh : sqlite_shell::SqliteShell, from : Int, table : String) -> Int {
+  hb_count(sh, from, "INSERT INTO " + table + " ")
+}
+
+struct ShtRun {
+  rt : effect::Runtime
+  st : ResumedStation
+  core : ClientCore
+}
+
+/// The app started on `db`, its stream's request made.
+fn sht_app(db : sql::Sql, set_up : (ResumedStation) -> Unit) -> ShtRun {
+  let rt = effect::Runtime::new()
+  let st = ResumedStation::new()
+  set_up(st)
+  let core = ClientCore::new("ws", "ws/b", rt, db, st.transport(), fn() -> Unit {})
+  core.attach_station_transport("ws/b", st.transport(), workspace="ws", event_stream=Some(st.event_stream()))
+  core.start()
+  let _ = rt.run_ready()
+  ShtRun::{ rt, st, core }
+}
+
+fn ShtRun::opened(self : ShtRun, resumed : Bool) -> Unit {
+  let s = self.st.streams[0]
+  (s.on_headers)(if resumed { [("stillfail-resumed", "1")] } else { [] })
+  (s.on_chunk)(("id: b.1\nevent: thread\ndata: " + heard_thread_one().data + "\n\n").to_bytes())
+  let _ = self.rt.run_ready()
+  batch_ok(self.core.db.flush_soon())
+}
+
+test "station_heard: the first position makes the table and the mark, one after it writes its row alone" {
+  let sh = sht_shell("sht-first")
+  let db = sht_open(sh, "sht-first")
+  heard_check(!sht_made(db) && store::heard_read(db, "ws", "ws/b") is None && !sht_made(db), "a read makes nothing")
+  batch_ok(store::heard_put(db, "ws", "ws/b", "b.1"))
+  heard_check(sht_made(db) && sht_key(db, "ws/b") == Some(store::HEARD_MARK), "table and mark")
+  let from = sh.ran.length()
+  batch_ok(store::heard_put(db, "ws", "ws/b", "b.2"))
+  heard_check(sht_writes(sh, from, "station_heard") == 1 && sht_writes(sh, from, "workspace_pref") == 0, "its row alone")
+  heard_check(store::heard_read(db, "ws", "ws/b") == Some("b.2"), "read back")
+  heard_check(store::heard_read(db, "ws2", "ws/b") is None && store::heard_read(db, "ws", "ws/c") is None, "no other's")
+  // (read afresh: neither the mark nor the row left behind says a position; the next written counts, the same one too)
+  batch_ok(store::heard_forget(db, "ws", "ws/b"))
+  heard_check(store::heard_read(db, "ws", "ws/b") is None && sht_key(db, "ws/b") is None, "let go of")
+  batch_ok(store::heard_put(db, "ws", "ws/b", "b.2"))
+  heard_check(store::heard_read(db, "ws", "ws/b") == Some("b.2"), "the same id written again counts")
+  sh.dispose()
+}
+
+test "station_heard: a position from before the table counts till one is written, also in a database only read" {
+  let sh = sht_shell("sht-former")
+  let db = sht_open(sh, "sht-former")
+  sht_older_ends(db, "ws/b", "b.7")
+  db.set_read_only(true)
+  heard_check(store::heard_read(db, "ws", "ws/b") == Some("b.7"), "read only")
+  db.set_read_only(false)
+  heard_check(!sht_made(db) && sht_key(db, "ws/b") == Some("\"b.7\""), "a read moved nothing")
+  // (what fails goes back whole: no table, no mark, the position as it stood)
+  sh.fail_commits = 1
+  heard_check(store::heard_put(db, "ws", "ws/b", "b.8") is sql::SqlResult::Err(_), "a commit refused")
+  heard_check(!sht_made(db) && sht_key(db, "ws/b") == Some("\"b.7\"") && store::heard_read(db, "ws", "ws/b") == Some("b.7"), "as it stood")
+  batch_ok(store::heard_put(db, "ws", "ws/b", "b.8"))
+  heard_check(sht_key(db, "ws/b") == Some(store::HEARD_MARK) && store::heard_read(db, "ws", "ws/b") == Some("b.8"), "moved")
+  sh.dispose()
+}
+
+test "station_heard: an older app stopped in the middle of its read leaves no position to go on from" {
+  let sh = sht_shell("sht-half")
+  let db = sht_open(sh, "sht-half")
+  batch_ok(store::heard_put(db, "ws", "ws/b", "b.0"))
+  db.close()
+  // (the older app takes an entry of its read and stops: the table's row is older than what is kept now)
+  let older = sht_open(sh, "sht-half")
+  sht_older_begins(older, "ws/b")
+  mt_run(older, "INSERT INTO entry (station, thread, n, json) VALUES ('ws/b', 88, 5, '{\"n\":5}')")
+  older.close()
+  let again = sht_open(sh, "sht-half")
+  heard_check(mt_rows(again, "SELECT id FROM station_heard").length() == 1, "the row still stands")
+  heard_check(store::heard_read(again, "ws", "ws/b") is None, "and says nothing")
+  let r = sht_app(again, fn(_) {})
+  heard_check(!r.st.streams[0].path.contains("since="), "read afresh: " + r.st.streams[0].path)
+  r.opened(false)
+  heard_check(rs_count(r.st, "GET /threads?archived=0&page=") == 1 && rs_count(r.st, "GET /sessions") == 1, "its lists read")
+  heard_check(store::heard_read(again, "ws", "ws/b") == Some("b.1") && sht_key(again, "ws/b") == Some(store::HEARD_MARK), "a position again")
+  r.core.stop()
+  sh.dispose()
+}
+
+test "station_heard: a read of this app's own stopped in the middle leaves no position either" {
+  let sh = sht_shell("sht-own-half")
+  let db = sht_open(sh, "sht-own-half")
+  batch_ok(store::heard_put(db, "ws", "ws/b", "b.0"))
+  let r = sht_app(db, fn(st) { st.hold_shared = true })
+  heard_check(r.st.streams[0].path.contains("since=b.0"), "goes on from its position")
+  r.opened(false)
+  heard_check(store::history_entry_numbers(db, "ws/b", 88) == [1] && sht_key(db, "ws/b") is None, "an entry kept, no mark")
+  r.core.stop()
+  db.close()
+  heard_check(store::heard_read(sht_open(sh, "sht-own-half"), "ws", "ws/b") is None, "none after a restart")
+  sh.dispose()
+}
+
+test "station_heard: an older app's position counts over the table's, and is moved in by the next" {
+  let sh = sht_shell("sht-older")
+  let db = sht_open(sh, "sht-older")
+  for a in ["ws/b", "ws/c"] { batch_ok(store::heard_put(db, "ws", a, "b.3")) }
+  db.close()
+  let older = sht_open(sh, "sht-older")
+  sht_older_begins(older, "ws/b")
+  sht_older_ends(older, "ws/b", "b.9")
+  older.close()
+  let again = sht_open(sh, "sht-older")
+  heard_check(store::heard_read(again, "ws", "ws/b") == Some("b.9"), "the older app's")
+  heard_check(store::heard_read(again, "ws", "ws/c") == Some("b.3"), "a station it never reached: the table's")
+  batch_ok(store::heard_put(again, "ws", "ws/b", "b.10"))
+  heard_check(sht_key(again, "ws/b") == Some(store::HEARD_MARK) && store::heard_read(again, "ws", "ws/b") == Some("b.10"), "moved in")
+  sh.dispose()
+}
+
+test "station_heard: marks without their table, as a rebuild by an older app leaves them, say no position" {
+  let sh = sht_shell("sht-bare")
+  let db = sht_open(sh, "sht-bare")
+  mt_run(db, "INSERT INTO workspace_pref (workspace, key, json) VALUES ('ws', 'heard:ws/b', ?)", params=[base_codec::json_str(store::HEARD_MARK)])
+  heard_check(store::heard_read(db, "ws", "ws/b") is None, "no position")
+  let r = sht_app(db, fn(_) {})
+  heard_check(!r.st.streams[0].path.contains("since="), "read afresh")
+  r.opened(false)
+  heard_check(store::heard_read(db, "ws", "ws/b") == Some("b.1"), "and kept again")
+  r.core.stop()
+  sh.dispose()
+}
+
+test "station_heard: a mark without its table reads as no position, and any write makes the table" {
+  let writes : Array[(String, (sql::Sql) -> sql::SqlResult[Unit])] = [
+    ("alone", fn(db) { store::heard_put(db, "ws", "ws/b", "b.4") }),
+    ("in a burst", fn(db) { sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::heard_put_in_burst(b, "ws", "ws/b", "b.4") }) }),
+    ("held for a batch", fn(db) {
+      batch_ok(store::heard_put_soon(db, "ws", "ws/b", "b.4", fn(_) { fn() -> Unit {} }))
+      db.flush_soon()
+    }),
+  ]
+  for w in writes {
+    let sh = sht_shell("sht-no-table")
+    let db = sht_open(sh, "sht-no-table")
+    for a in ["ws/b", "ws/c"] {
+      mt_run(db, "INSERT INTO workspace_pref (workspace, key, json) VALUES ('ws', ?, ?)", params=[base_codec::json_str("heard:" + a), base_codec::json_str(store::HEARD_MARK)])
+    }
+    heard_check(store::heard_read(db, "ws", "ws/b") is None && !sht_made(db), w.0 + ": no position, nothing made")
+    batch_ok((w.1)(db))
+    heard_check(sht_made(db) && store::heard_read(db, "ws", "ws/b") == Some("b.4"), w.0 + ": written")
+    heard_check(store::heard_read(db, "ws", "ws/c") is None, w.0 + ": the other station's mark says none still")
+    sh.dispose()
+  }
+}
+
+test "station_heard: a position refused leaves the one held for the open batch, and one written takes its place" {
+  let sh = sht_shell("sht-refused")
+  let db = sht_open(sh, "sht-refused")
+  batch_ok(store::heard_put(db, "ws", "ws/b", "b.1"))
+  let hold = fn(id : String) -> Unit { batch_ok(store::heard_put_soon(db, "ws", "ws/b", id, fn(_) { fn() -> Unit {} })) }
+  // (refused at its row, the batch staying open)
+  batch_ok(db.exec("CREATE TEMP TRIGGER sht_stop BEFORE UPDATE ON station_heard WHEN NEW.id = 'b.9' BEGIN SELECT RAISE(ABORT, 'stopped'); END"))
+  hold("b.2")
+  heard_check(store::heard_put(db, "ws", "ws/b", "b.9") is sql::SqlResult::Err(_), "refused")
+  heard_check(db.has_soon_open() && store::heard_pending_count(db) == 1 && store::heard_read(db, "ws", "ws/b") == Some("b.2"), "still held")
+  batch_ok(db.flush_soon())
+  heard_check(store::heard_read(db, "ws", "ws/b") == Some("b.2"), "and committed")
+  hold("b.3")
+  let outer = sql::Burst::new(db)
+  batch_ok(outer.begin())
+  batch_ok(store::heard_put(db, "ws", "ws/b", "b.5"))
+  heard_check(store::heard_pending_count(db) == 0 && store::heard_read(db, "ws", "ws/b") == Some("b.5"), "written in its place")
+  outer.rollback()
+  heard_check(store::heard_pending_count(db) == 1 && store::heard_read(db, "ws", "ws/b") == Some("b.3"), "held again once rolled back")
+  batch_ok(store::heard_put(db, "ws", "ws/b", "b.6"))
+  heard_check(!db.has_soon_open() && store::heard_pending_count(db) == 0, "committed with the batch")
+  db.close()
+  heard_check(store::heard_read(sht_open(sh, "sht-refused"), "ws", "ws/b") == Some("b.6"), "the last after a restart")
+  sh.dispose()
+}
+
+test "station_heard: a start reads the positions in the statement of the preferences" {
+  let sh = sht_shell("sht-start")
+  let seeded = sht_open(sh, "sht-start")
+  for ws in ["ws", "w2"] {
+    for i in 0..<19 { batch_ok(store::heard_put(seeded, ws, ws + "/s" + i.to_string(), "a." + i.to_string())) }
+  }
+  sht_older_ends(seeded, "ws/s3", "a.99")
+  seeded.close()
+  let db = sht_open(sh, "sht-start")
+  let keys = fn(ws : String) -> Array[String] {
+    let out = workspace_start_keys()
+    for i in 0..<19 { out.push(store::heard_pref_key(ws + "/s" + i.to_string())) }
+    out
+  }
+  for many in [true, false] {
+    db.invalidate_caches()
+    let from = sh.ran.length()
+    if many {
+      let groups : Map[String, Array[String]] = Map::new()
+      for ws in ["ws", "w2"] { groups.set(ws, keys(ws)) }
+      batch_ok(store::preload_workspace_prefs_many(db, groups))
+    } else {
+      batch_ok(store::preload_workspace_prefs(db, "ws", keys("ws")))
+    }
+    for ws in if many { ["ws", "w2"] } else { ["ws"] } {
+      for i in 0..<19 {
+        let want = if ws == "ws" && i == 3 { "a.99" } else { "a." + i.to_string() }
+        heard_check(store::heard_read(db, ws, ws + "/s" + i.to_string()) == Some(want), ws + " " + i.to_string())
+      }
+    }
+    heard_check(sh.ran.length() == from + 1, "one statement: " + (sh.ran.length() - from).to_string())
+  }
+  batch_ok(store::heard_put(db, "ws", "ws/s0", "a.50"))
+  heard_check(store::heard_read(db, "ws", "ws/s0") == Some("a.50"), "a write since is read anew")
+  sh.dispose()
+}
+
+test "station_heard: any order of writes, reads afresh, rollbacks, older apps and restarts says what was last kept" {
+  let sh = sht_shell("sht-any")
+  let mut db = sht_open(sh, "sht-any")
+  let want : Map[String, String] = Map::new()
+  let mut seed = 20261225L
+  let next = fn(n : Int) -> Int {
+    seed = (seed * 1103515245L + 12345L) % 2147483648L
+    ((seed / 65536L) % n.to_int64()).to_int()
+  }
+  for step in 0..<1500 {
+    let a = "ws/s" + next(5).to_string()
+    let id = "f." + step.to_string()
+    match next(8) {
+      0 => { batch_ok(store::heard_put(db, "ws", a, id)); want.set(a, id) }
+      1 => { batch_ok(store::heard_forget(db, "ws", a)); want.remove(a) }
+      2 => {
+        batch_ok(store::heard_put_soon(db, "ws", a, id, fn(_) { fn() -> Unit {} }))
+        heard_check(store::heard_read(db, "ws", a) == Some(id), "held")
+        batch_ok(db.flush_soon())
+        want.set(a, id)
+      }
+      3 => {
+        let b = sql::Burst::new(db)
+        batch_ok(store::heard_put_in_burst(b, "ws", a, id))
+        if next(2) == 0 { b.rollback() } else { batch_ok(b.commit()); want.set(a, id) }
+      }
+      4 => {
+        batch_ok(store::heard_put_soon(db, "ws", a, id, fn(_) { fn() -> Unit {} }))
+        db.rollback_soon()
+      }
+      5 => { sht_older_begins(db, a); want.remove(a); if next(2) == 0 { sht_older_ends(db, a, id); want.set(a, id) } }
+      6 => { db.close(); db = sht_open(sh, "sht-any") }
+      _ => {
+        sh.fail_commits = 1
+        heard_check(store::heard_put(db, "ws", a, id) is sql::SqlResult::Err(_), "a commit refused")
+      }
+    }
+    for i in 0..<5 {
+      let s = "ws/s" + i.to_string()
+      heard_check(store::heard_read(db, "ws", s) == want.get(s), "step " + step.to_string() + " " + s)
+    }
+  }
+  sh.dispose()
+}
+
+test "station_heard: 19 stations' positions add at most two pages to a commit" {
+  let (core, s, _, path) = irt_wal_open(effect::Runtime::new(), 1, 1)
+  let db = core.db
+  let address = fn(i : Int) -> String { "ws/station-" + i.to_string() }
+  // (a workspace's preferences of a real size between the stations' keys)
+  for i in 0..<19 {
+    batch_ok(store::put_workspace_pref(db, "ws", store::heard_pref_key(address(i)), "\"0123456789abcdef.1\""))
+    for j in 0..<6 { batch_ok(store::put_workspace_pref(db, "ws", "heard:ws/station-" + i.to_string() + "/x" + j.to_string(), "\"" + w174_text(1200) + "\"")) }
+  }
+  let cost = fn(what : String, step : (sql::Burst, Int) -> Unit) -> Int {
+    let run = fn(i : Int) -> Unit {
+      batch_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        batch_ok(b.run("INSERT OR REPLACE INTO account_doc (name, json) VALUES ('sht', ?)", params=[base_codec::json_str(i.to_string())]))
+        step(b, i)
+        sql::SqlResult::Ok(())
+      }))
+    }
+    run(0)
+    irt_zero(db)
+    for i in 1..<21 { run(i) }
+    let n = irt_frames(db)
+    ob_say("station_heard " + what + ": frames=" + n.to_string() + " of 20 commits")
+    n
+  }
+  let id = fn(i : Int) -> String { "0123456789abcdef." + (100 + i).to_string() }
+  let bare = cost("none", fn(_, _) {})
+  let was = cost("in workspace_pref", fn(b, i) {
+    for j in 0..<19 { batch_ok(b.run(store::sql_pref_put(), params=[base_codec::json_str("ws"), base_codec::json_str(store::heard_pref_key(address(j))), base_codec::json_str("\"" + id(i) + "\"")])) }
+  })
+  let now = cost("in station_heard", fn(b, i) { for j in 0..<19 { batch_ok(store::heard_put_in_burst(b, "ws", address(j), id(i))) } })
+  heard_check(now - bare <= 2 * 20, "added " + (now - bare).to_string() + " frames in 20 commits")
+  heard_check(was > now, "fewer than among the preferences: " + was.to_string())
+  irt_wal_end(s, path)
+}
+
+test "station_heard: a position written alone goes in a transaction the host opened, and the table is asked for no more once committed" {
+  let sh = sht_shell("heard-host")
+  let db = sht_open(sh, "heard-host")
+  for ends in ["ROLLBACK", "COMMIT"] {
+    batch_ok(db.exec("BEGIN IMMEDIATE"))
+    for id in ["ab.1", "ab.2"] {
+      batch_ok(store::heard_put(db, "ws", "ws/b", id))
+      heard_check(store::heard_read(db, "ws", "ws/b") == Some(id), "read in it")
+    }
+    heard_check(batch_ok(db.in_transaction()), "the host's transaction still open")
+    batch_ok(db.exec(ends))
+    let kept = ends == "COMMIT"
+    heard_check(sht_made(db) == kept && store::heard_read(db, "ws", "ws/b") == (if kept { Some("ab.2") } else { None }), ends)
+  }
+  // (one refused past its row leaves the host's transaction as it was)
+  batch_ok(db.exec("CREATE TEMP TRIGGER sht_stop BEFORE INSERT ON workspace_pref WHEN NEW.key = 'heard:ws/c' BEGIN SELECT RAISE(ABORT, 'stopped'); END"))
+  batch_ok(db.exec("BEGIN IMMEDIATE"))
+  heard_check(store::heard_put(db, "ws", "ws/c", "cd.1") is sql::SqlResult::Err(_), "refused")
+  batch_ok(db.exec("COMMIT"))
+  batch_ok(db.exec("DROP TRIGGER sht_stop"))
+  heard_check(mt_rows(db, "SELECT 1 FROM station_heard WHERE station = 'ws/c'").is_empty() && store::heard_read(db, "ws", "ws/c").is_none(), "nothing of it kept")
+  let from = sh.ran.length()
+  for i in 0..<10 {
+    let at = "ws/n" + i.to_string()
+    batch_ok(store::heard_put(db, "ws", at, "ef.1"))
+    heard_check(store::heard_read(db, "ws", at) == Some("ef.1"), "read")
+  }
+  heard_check(hb_count(sh, from, store::STATION_HEARD_MADE) == 0, "never asked again")
+  sh.dispose()
+}

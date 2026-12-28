@@ -1,0 +1,258 @@
+// A window opened at a place by its weight (`chat_window_at_weighted`): held to a reference walking the held rows one by
+// one over every shape of log (holes before and after the place, edits, letters, notices, a missing place, the log's
+// first and last), and the rows it takes beside the 51 to 100 of the window read whole.
+
+import "base_codec"
+
+fn aw_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("at weighted: " + what)
+  }
+}
+
+fn aw_msg(n : Int, long : Bool) -> base_codec::Json {
+  let text = if long { "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl" } else { "reply " + n.to_string() }
+  base_codec::json_obj([
+    ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")), ("text", base_codec::json_str(text)),
+  ])
+}
+
+/// A thread of messages `1..count` (`holes` left out), every `tool_every`th an edit no one sees (0: none).
+fn aw_db(count : Int, holes : Array[Int], long : Bool, tool_every : Int) -> MdStore {
+  let db = FakeDb::new()
+  for n in 1..<(count + 1) {
+    if holes.contains(n) { continue }
+    let item = if tool_every > 0 && n % tool_every == 0 {
+      base_codec::json_obj([("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(n - 1))])
+    } else {
+      aw_msg(n, long)
+    }
+    db.put_entry("s1", 5, n, item)
+  }
+  es_store(db)
+}
+
+fn aw_read(store : MdStore, n : Int, rows : Int, from : Int, to : Int) -> WeightedAtWindow {
+  es_ok(chat_window_at_weighted(store, 5, n, rows, from, to))
+}
+
+fn aw_nums(w : WeightedAtWindow) -> String {
+  if w.raw.length() == 0 { return "[]" }
+  "[" + w.raw[0].0.to_string() + ".." + w.raw[w.raw.length() - 1].0.to_string() + "] " + w.raw.length().to_string()
+}
+
+/// The reference: the held rows of `[from, to]` walked one by one, as the rule says.
+fn aw_ref(held : Array[(Int, String)], n : Int, rows : Int, from : Int, to : Int) -> (Array[Int], Int, Bool, Bool, Bool) {
+  let items : Map[Int, Entry] = Map::new()
+  for h in held {
+    let j = match base_codec::json_parse(h.1) { base_codec::JsonParseResult::Ok(j) => j; _ => base_codec::json_null() }
+    items.set(h.0, Entry::of_json(h.0, j))
+  }
+  if !items.contains(n) || n > to { return ([], n - 1, false, false, false) }
+  let fwd : Array[Int] = []
+  let mut sf = 0
+  let mut wf = 0
+  let mut complete = false
+  let mut fgap = false
+  let mut x = n
+  while x <= to {
+    match items.get(x) {
+      None => {
+        for h in held { if h.0 > x && h.0 <= to { fgap = true } }
+        break
+      }
+      Some(e) => {
+        fwd.push(x)
+        if e.shown() {
+          sf += 1
+          wf += entry_min_rows(e)
+          if first_shown_reached(rows, sf, wf) { complete = true; break }
+        }
+      }
+    }
+    x += 1
+  }
+  let back : Array[Int] = []
+  let mut sb = 0
+  let mut wb = 0
+  let mut bgap = false
+  let mut y = n - 1
+  while y >= from {
+    match items.get(y) {
+      None => { bgap = true; break }
+      Some(e) => {
+        back.push(y)
+        if e.shown() {
+          sb += 1
+          wb += entry_min_rows(e)
+          if first_shown_reached(rows, sb, wb) || (sb >= 3 && wb >= 6 && first_shown_reached(rows, sf + sb, wf + wb)) { break }
+        }
+      }
+    }
+    y -= 1
+  }
+  // (whole before `to`: on to the last edit of what it shows, and of what that brings)
+  let targets : Map[Int, Int] = Map::new()
+  for h in held {
+    match base_codec::json_parse(h.1) {
+      base_codec::JsonParseResult::Ok(j) => match (base_codec::json_get(j, "kind"), base_codec::json_get(j, "target")) {
+        (Some(base_codec::Json::Str("edit")), Some(base_codec::Json::Num(t, _))) => targets.set(h.0, t.to_int())
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  let mut lo = from
+  while complete && fwd[fwd.length() - 1] < to {
+    let hi = fwd[fwd.length() - 1]
+    let mut top = 0
+    for h in held { if h.0 > hi && h.0 <= to && targets.get(h.0) is Some(t) && t >= lo && t <= hi { top = h.0 } }
+    if top <= hi { break }
+    for m in (hi + 1)..<(top + 1) {
+      if !items.contains(m) { fgap = true; complete = false; break }
+      fwd.push(m)
+    }
+    lo = hi + 1
+  }
+  let out : Array[Int] = []
+  for i in 0..<back.length() { out.push(back[back.length() - 1 - i]) }
+  for v in fwd { out.push(v) }
+  (out, fwd[fwd.length() - 1], complete, fgap, bgap)
+}
+
+test "a weighted window at a place is the reference's walk: every hole, kind, size and bound" {
+  let mut cases = 0
+  for count in [1, 2, 7, 60, 200] {
+    for holes in [[], [3], [count / 2 - 1], [count / 2 + 2], [count / 2], [count - 1], [1, count / 2 + 1]] {
+      for long in [false, true] {
+        for tool_every in [0, 3] {
+          let db = FakeDb::new()
+          for n in 1..<(count + 1) {
+            if holes.contains(n) { continue }
+            db.put_entry("s1", 5, n, if tool_every > 0 && n % tool_every == 0 {
+              base_codec::json_obj([("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(n - 1))])
+            } else {
+              aw_msg(n, long)
+            })
+          }
+          let held = db.entries.get("s1 5").unwrap_or([])
+          let store = es_store(db)
+          for n in [1, 2, count / 2, count - 3, count] {
+            if n < 1 { continue }
+            for rows in [1, 6, 30, 60] {
+              let from = if n > 50 { n - 50 } else { 1 }
+              let to = if count - n < 50 { count } else { n + 49 }
+              let w = aw_read(store, n, rows, from, to)
+              let (want, last, complete, fgap, bgap) = aw_ref(held, n, rows, from, to)
+              let got : Array[Int] = []
+              for r in w.raw { got.push(r.0) }
+              let tag = "count " + count.to_string() + " n " + n.to_string() + " rows " + rows.to_string() + " long " + long.to_string() + " tools " + tool_every.to_string()
+              aw_must(got == want, tag + ": rows " + aw_nums(w))
+              aw_must(w.entries.length() == w.raw.length(), tag + ": entries")
+              if want.length() > 0 {
+                aw_must(w.fwd_last == last && w.fwd_complete == complete && w.fwd_gap == fgap && w.back_gap == bgap, tag + ": flags " +
+                  w.fwd_last.to_string() + " " + w.fwd_complete.to_string() + " " + w.fwd_gap.to_string() + " " + w.back_gap.to_string())
+              }
+              cases += 1
+            }
+          }
+        }
+      }
+    }
+  }
+  aw_must(cases > 1000, "cases " + cases.to_string())
+}
+
+test "a few unread at the end read a screen, not the window: the rest above, the unread line among them" {
+  // (4 unread one-line replies of 200: the window read whole is 54 rows)
+  let w = aw_read(aw_db(200, [], false, 0), 197, 30, 147, 200)
+  aw_must(aw_nums(w) == "[171..200] 30", "a screen of 30: " + aw_nums(w))
+  aw_must(!w.fwd_complete && w.fwd_last == 200 && !w.fwd_gap && !w.back_gap, "to the end, whole")
+  // (long replies, six rows each: the screen whole at six shown, three of them above the place)
+  let l = aw_read(aw_db(200, [], true, 0), 197, 30, 147, 200)
+  aw_must(aw_nums(l) == "[194..200] 7", "three above, four from the place: " + aw_nums(l))
+}
+
+test "many unread read a screen from the place and a few above it, its end before the chat's" {
+  let w = aw_read(aw_db(200, [], false, 0), 100, 30, 50, 149)
+  aw_must(aw_nums(w) == "[94..129] 36", "30 from the place, 6 above: " + aw_nums(w))
+  aw_must(w.fwd_complete && w.fwd_last == 129, "the screen whole at 129")
+  let l = aw_read(aw_db(200, [], true, 0), 100, 30, 50, 149)
+  aw_must(aw_nums(l) == "[97..105] 9" && l.fwd_complete && l.fwd_last == 105, "six long from the place, three above: " + aw_nums(l))
+  // (edits no one sees count for nothing: read past, kept for the view to fold)
+  let e = aw_read(aw_db(200, [], true, 2), 101, 30, 50, 150)
+  aw_must(aw_nums(e) == "[95..112] 18" && e.fwd_complete && e.fwd_last == 112, "edits between, the last one past the screen read on to: " + aw_nums(e))
+}
+
+test "a place not held, a hole after it or before it, the log's first and last" {
+  let missing = aw_read(aw_db(200, [100], false, 0), 100, 30, 50, 149)
+  aw_must(missing.raw.length() == 0 && missing.fwd_last == 99, "the place not held reads nothing")
+  let after = aw_read(aw_db(200, [104], false, 0), 100, 30, 50, 149)
+  aw_must(after.fwd_gap && after.fwd_last == 103 && !after.fwd_complete, "a hole after the place, held past it: " + aw_nums(after))
+  let before = aw_read(aw_db(200, [97], false, 0), 100, 30, 50, 149)
+  aw_must(aw_nums(before) == "[98..129] 32" && before.back_gap && !before.fwd_gap, "a hole above it: " + aw_nums(before))
+  let first = aw_read(aw_db(200, [], false, 0), 1, 30, 1, 50)
+  aw_must(aw_nums(first) == "[1..30] 30" && !first.back_gap, "the first: " + aw_nums(first))
+  let last = aw_read(aw_db(20, [], false, 0), 20, 30, 1, 20)
+  aw_must(aw_nums(last) == "[1..20] 20" && !last.back_gap && !last.fwd_complete && last.fwd_last == 20, "the last, a short chat: " + aw_nums(last))
+  let short = aw_read(aw_db(120, [], false, 0), 115, 30, 65, 125)
+  aw_must(short.fwd_last == 120 && !short.fwd_gap && !short.fwd_complete, "held short of `to`: " + aw_nums(short))
+  // (a place above the window asked: nothing above it read)
+  let none_above = aw_read(aw_db(0, [], false, 0), 5, 30, 1, 10)
+  aw_must(none_above.raw.length() == 0, "an empty chat")
+}
+
+test "its two reads are each one statement, rows stopped where they end" {
+  let db = FakeDb::new()
+  for n in 1..<201 { db.put_entry("s1", 5, n, aw_msg(n, false)) }
+  let store = es_store(db)
+  let from = db.ran.length()
+  let w = aw_read(store, 197, 30, 147, 200)
+  aw_must(db.ran.length() - from == 2, "two statements: " + es_ran(db, from))
+  aw_must(w.raw.length() == 30 && w.raw.length() < 54, "30 rows taken of the 54 the window holds")
+}
+
+/// Messages `1..count` but `holes`, the numbers of `edits` edits of their targets.
+fn aw_edits(count : Int, edits : Array[(Int, Int)], holes : Array[Int]) -> MdStore {
+  let db = FakeDb::new()
+  for n in 1..<(count + 1) {
+    if holes.contains(n) { continue }
+    let mut item = aw_msg(n, false)
+    for e in edits {
+      if e.0 == n { item = base_codec::json_obj([("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(e.1)), ("text", base_codec::json_str("edited"))]) }
+    }
+    db.put_entry("s1", 5, n, item)
+  }
+  es_store(db)
+}
+
+test "edits held past a whole screen of what it shows are read on to, each span's own too, never past a hole" {
+  // (no edit past it: one look at `entry_edit`'s keys, nothing more read)
+  let plain = aw_read(aw_edits(200, [], []), 100, 30, 50, 149)
+  aw_must(plain.fwd_last == 129, "none: " + aw_nums(plain))
+  // (an edit of the place at the chat's end)
+  let one = aw_read(aw_edits(140, [(140, 100)], []), 100, 30, 50, 140)
+  aw_must(one.fwd_last == 140 && one.fwd_complete && aw_nums(one) == "[94..140] 47", "read on to it: " + aw_nums(one))
+  // (an edit past a message past the screen; then a chain: one of a message that edit brought)
+  let past = aw_read(aw_edits(140, [(131, 100)], []), 100, 30, 50, 140)
+  aw_must(past.fwd_last == 131, "on to 131: " + aw_nums(past))
+  let chain = aw_read(aw_edits(140, [(131, 100), (135, 130)], []), 100, 30, 50, 140)
+  aw_must(chain.fwd_last == 135 && chain.fwd_complete, "the chain: " + aw_nums(chain))
+  // (an edit of a message above the place)
+  let above = aw_read(aw_edits(140, [(133, 96)], []), 100, 30, 50, 140)
+  aw_must(above.fwd_last == 133, "above too: " + aw_nums(above))
+  // (and of one of the window's above what it shows, which an older page or a hole mended shows later)
+  let window = aw_read(aw_edits(140, [(131, 60)], []), 100, 30, 50, 140)
+  aw_must(window.fwd_last == 131 && window.raw[0].0 > 60, "the window's: " + aw_nums(window))
+  // (an edit past a hole: stopped at the hole, the window not whole)
+  let hole = aw_read(aw_edits(140, [(131, 100)], [130]), 100, 30, 50, 140)
+  aw_must(hole.fwd_last == 129 && hole.fwd_gap && !hole.fwd_complete, "the hole: " + aw_nums(hole))
+  // (an edit past `to`: not read, as the window read whole would not)
+  let beyond = aw_read(aw_edits(200, [(160, 100)], []), 100, 30, 50, 149)
+  aw_must(beyond.fwd_last == 129, "past to: " + aw_nums(beyond))
+  // (`entry_edit` not made yet: nothing read this way, the opening reads as before)
+  let later = aw_edits(200, [], [])
+  later.db.indexes_later.set("entry_edit", true)
+  aw_must(aw_read(later, 100, 30, 50, 149).raw.length() == 0, "read as before")
+  aw_must(aw_read(later, 197, 30, 147, 200).raw.length() == 30, "a screen to the end needs no edits read")
+}

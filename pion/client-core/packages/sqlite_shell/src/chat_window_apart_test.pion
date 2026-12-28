@@ -1,0 +1,144 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+// Twelve stations of one workspace, two in five rows a sub-chat, one in thirteen hidden, a few pinned, every
+// `last_active` shared by three rows (so most boundaries are tied), each row its own thread and session.
+fn apart_db(s : SqliteShell, name : String) -> sql::Sql {
+  s.seed_empty_account(name)
+  let db = window_ok(store::open_account_db(s.sh, name)).db
+  // (the covering `chat_recent` an app's runtime makes: `core_runtime`'s `account_db.pion`)
+  window_ok(db.exec(store::sql_ensure_chat_window_indexes()))
+  window_ok(db.exec(
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<6000) " +
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,json) " +
+    "SELECT 'ws/s' || (i % 12), printf('%05d',i), 0, (i*37%71)/3.0, i, 's' || i, CASE WHEN i%97=0 THEN 100 END, " +
+    "1000 + i / 3, i%3, CASE WHEN i%5 < 2 THEN '{\"opener\":{\"led\":true}}' WHEN i%13=0 THEN '{\"hidden\":true}' " +
+    "ELSE '{}' END FROM seq"
+  ))
+  db
+}
+
+fn apart_stations() -> Array[String] {
+  ["ws/s3","ws/s0","ws/s11","ws/s7","ws/s1","ws/s10","ws/s5","ws/s2","ws/s9","ws/s4","ws/s8","ws/s6"]
+}
+
+fn apart_query(mine : Bool, apart : Bool, n : Int) -> store::ChatWindowQuery {
+  store::ChatWindowQuery::{
+    stations: apart_stations(), mine: mine, hidden: 0, watching: false, limit: n,
+    apart_threads: if apart { ["ws/s11\u{1}5999", "ws/s5\u{1}5993", "ws/s3\u{1}3"] } else { [] },
+    apart_sessions: if apart { ["ws/s10\u{1}s5998", "ws/s9\u{1}s5997"] } else { [] },
+  }
+}
+
+// How many of the statements run since `from` read the list's prefix, and how many read a station's visible rows.
+fn apart_reads(s : SqliteShell, from : Int) -> (Int, Int) {
+  let mut prefixes = 0
+  let mut stations = 0
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    if q.contains("FROM (SELECT ") && (q.contains("INDEXED BY chat_recent") || q.contains("INDEXED BY chat_mine")) {
+      prefixes += 1
+    } else if q.contains("INDEXED BY chat_visible") {
+      stations += 1
+    }
+  }
+  (prefixes, stations)
+}
+
+test "visible windows read a thinned prefix again once, kept-apart rows too, and match the full SQL order" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = apart_db(s, "apart")
+  for mine in [false,true] {
+    for apart in [false,true] {
+      for counts in [false,true] {
+        for n in [1,7,50,200] {
+          let from = s.ran.length()
+          check_visible(db, apart_query(mine, apart, n), counts)
+          let (prefixes, stations) = apart_reads(s, from)
+          must(prefixes >= 1 && prefixes <= 2, "prefixes " + prefixes.to_string())
+          if n == 50 {
+            // (twelve stations' reads before, or a tied boundary's)
+            must(stations == 0, "no station read: " + stations.to_string())
+          }
+        }
+      }
+    }
+  }
+  db.close()
+  s.dispose()
+}
+
+test "visible windows with rows kept apart fall back to the stations at a tied boundary" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = apart_db(s, "apart-ties")
+  // Every row one key: the prefix's boundary is tied whatever it reads, and `resume_tie` keeps nothing apart.
+  window_ok(db.exec("UPDATE chat SET last_active = 7, pinned_at = NULL"))
+  for mine in [false,true] {
+    for apart in [false,true] {
+      for n in [7,50] {
+        let from = s.ran.length()
+        check_visible(db, apart_query(mine, apart, n), true)
+        let (prefixes, stations) = apart_reads(s, from)
+        must(prefixes >= 1 && prefixes <= 2 && (!apart || stations > 0), "tied " + stations.to_string())
+      }
+    }
+  }
+  db.close()
+  s.dispose()
+}
+
+test "visible windows read no prefix again where another workspace holds the newest rows" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = apart_db(s, "elsewhere")
+  window_ok(db.exec(
+    "UPDATE chat SET pinned_at = NULL; " +
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<3000) " +
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,json) " +
+    "SELECT 'other/x', printf('%05d',i), 0, i, i, 'o' || i, NULL, 1000000 + i, 1, '{}' FROM seq"
+  ))
+  for mine in [false,true] {
+    for apart in [false,true] {
+      let from = s.ran.length()
+      check_visible(db, apart_query(mine, apart, 50), true)
+      let (prefixes, stations) = apart_reads(s, from)
+      must(prefixes == 1 && stations > 0, "one prefix then the stations: " + prefixes.to_string())
+    }
+  }
+  db.close()
+  s.dispose()
+}
+
+test "a prefix keeping rows apart reads only a covering index, its limit before the test" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = apart_db(s, "plan")
+  for mine in [false,true] {
+    let from = s.ran.length()
+    let q = apart_query(mine, true, 50)
+    check_visible(db, q, true)
+    let mut stmt = ""
+    for i in from..<s.ran.length() {
+      if s.ran[i].contains("FROM (SELECT ") && s.ran[i].contains(", thread, session FROM chat INDEXED BY") { stmt = s.ran[i] }
+    }
+    must(stmt.length() > 0, "apart prefix ran")
+    let params = [
+      base_codec::json_str(store::in_order(q.stations)), base_codec::json_int(51),
+      base_codec::json_str(store::keyed_apart(q.apart_threads)), base_codec::json_str(store::keyed_apart(q.apart_sessions)),
+    ]
+    if stmt.contains("LIMIT ?5") { params.push(base_codec::json_int(52)) }
+    let plan = window_ok(db.all("EXPLAIN QUERY PLAN " + stmt, params=params))
+    let index = if mine { "chat_mine" } else { "chat_recent" }
+    let mut covered = false
+    let details : Array[String] = []
+    for r in plan {
+      let detail = sql::col_text(r, 3)
+      details.push(detail)
+      if detail.contains("USING COVERING INDEX " + index) { covered = true }
+      must(!detail.contains("USE TEMP B-TREE") && !(detail.contains("INDEX " + index) && !detail.contains("COVERING")), detail + " ## " + base_codec::json_stringify(base_codec::json_arr(window_ok(db.all("SELECT sql FROM sqlite_master WHERE name = '" + index + "'", params=[]))[0])) + " ## " + stmt)
+    }
+    must(covered, "covering " + index + ": " + details.join(" | "))
+  }
+  db.close()
+  s.dispose()
+}

@@ -1,0 +1,117 @@
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_ops"
+
+// The models that may decide for a workspace's chats, and the profiles to ask them of (station/src/sessions/decision.ts
+// `decisionModels`, `resolvedModel`): read by a connect's automatic run (model_tiers), its default visibility, the
+// projects' organizing job and the admin overview (`connect.autoModels`).
+
+/// Whether profile `p` may decide for chats of workspace `ws` (`Some(None)`: the home one's): allowed there
+/// (config.ts `allowedIn`) and usable now (pool.ts `usable`: not asking for a sign-in, failed or over its allowance;
+/// an endpoint with no allowance told is usable). `None` asks for none of it (every profile, as before).
+fn dec_profile_usable_health(prof : station_drivers::Profile, health : station_drivers::ProfileHealth, at : Option[String], home : Option[String], now_ms : Int64) -> Bool {
+  if !station_drivers::allowed_in(prof, at, home) { return false }
+  match health.check { Some(c) if c.state == "login" || c.state == "failed" => return false; _ => () }
+  !station_drivers::quota_unavailable(health) && station_drivers::quota_used_max(health.quota, now_ms) < 100
+}
+
+// Keep the config, its index, and the preloaded status snapshot local to one enumeration.
+fn each_decision_profile(
+  db : sql_db::Db,
+  data : String,
+  cfg : base_codec::Json,
+  ws : Option[Option[String]],
+  home : Option[String],
+  now : () -> Int64,
+  visit : (String, base_codec::Json, base_codec::Json) -> Unit,
+  statuses~ : Option[Map[String, (base_codec::Json, base_codec::Json)]] = None,
+) -> Unit {
+  let profiles = match prop(cfg, "profiles") { Arr(xs) => xs; _ => return }
+  let statuses = match statuses { Some(s) => s; None => statuses_kept(db) }
+  let positions = if ws.is_some() { Some(first_profile_positions(profiles)) } else { None }
+  for p in profiles {
+    let id = field(p, "id")
+    if id == "" || prop(p, "enabled") is Bool(false) { continue }
+    let (check, quota) = statuses.get(id).unwrap_or((base_codec::json_null(), base_codec::json_null()))
+    match ws {
+      Some(at) => {
+        let now_ms = now()
+        let prof = match parse_profile_config(cfg, data, id, field(p, "runtime"), positions~) { Ok(x) => x; Err(_) => continue }
+        if !dec_profile_usable_health(prof, profile_health_from_kept(check, quota), at, home, now_ms) { continue }
+      }
+      None => ()
+    }
+    visit(id, p, check)
+  }
+}
+
+fn format_dec_models(by_model : Map[String, Array[String]], cfg : base_codec::Json) -> Array[base_codec::Json] {
+  let ids : Array[String] = []
+  for k in by_model.keys() { ids.push(k) }
+  ids.sort()
+  let lang_raw = field(cfg, "language")
+  let lang_opt = if lang_raw != "" { Some(station_ops::lang_of(Some(lang_raw))) } else { None }
+  let out : Array[base_codec::Json] = []
+  for m in ids {
+    let ps : Array[base_codec::Json] = []
+    for pid in by_model.get(m).unwrap_or([]) { ps.push(base_codec::json_str(pid)) }
+    out.push(base_codec::json_obj([("id", base_codec::json_str(m)), ("name", base_codec::json_str(station_ops::model_name(m, lang=lang_opt))), ("profiles", base_codec::json_arr(ps))]))
+  }
+  out
+}
+
+fn dec_models_list(w : World, db : sql_db::Db, data : String, ws : Option[Option[String]] = None) -> Array[base_codec::Json] {
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  let home = if ws.is_some() { home_workspace(w, data) } else { None }
+  dec_models_in(db, data, cfg, ws, home, fn() -> Int64 { clock_now_ms(w) })
+}
+
+fn dec_models_in(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : Option[Option[String]], home : Option[String], now : () -> Int64, statuses~ : Option[Map[String, (base_codec::Json, base_codec::Json)]] = None) -> Array[base_codec::Json] {
+  let by_model : Map[String, Array[String]] = Map::new()
+  let seen : Map[String, Map[String, Bool]] = Map::new()
+  each_decision_profile(db, data, cfg, ws, home, now, fn(id : String, p : base_codec::Json, check : base_codec::Json) -> Unit {
+    let cap = prop(check, "decision")
+    if field(cap, "state") != "ready" { return }
+    if field(cap, "fingerprint") != decision_fingerprint_fs(data, p) { return }
+    let models = string_items(prop(cap, "models"))
+    if models.length() == 0 {
+      let one = field(cap, "model")
+      if one != "" { models.push(one) }
+    }
+    for m in models {
+      if dec_model_disabled(p, m) { continue }
+      let members = match seen.get(m) {
+        Some(ids) => ids
+        None => {
+          let ids : Map[String, Bool] = Map::new()
+          seen.set(m, ids)
+          by_model.set(m, [])
+          ids
+        }
+      }
+      if !members.contains(id) {
+        members.set(id, true)
+        by_model[m].push(id)
+      }
+    }
+  }, statuses~)
+  format_dec_models(by_model, cfg)
+}
+
+fn dec_candidates(w : World, db : sql_db::Db, data : String, chosen_model : String, ws : Option[Option[String]] = None) -> Array[(String, DecisionConfig)] {
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  let home = if ws.is_some() { home_workspace(w, data) } else { None }
+  dec_candidates_in(db, data, cfg, chosen_model, ws, home, fn() -> Int64 { clock_now_ms(w) })
+}
+
+fn dec_candidates_in(db : sql_db::Db, data : String, cfg : base_codec::Json, chosen_model : String, ws : Option[Option[String]], home : Option[String], now : () -> Int64, statuses~ : Option[Map[String, (base_codec::Json, base_codec::Json)]] = None) -> Array[(String, DecisionConfig)] {
+  let out : Array[(String, DecisionConfig)] = []
+  each_decision_profile(db, data, cfg, ws, home, now, fn(id : String, p : base_codec::Json, check : base_codec::Json) -> Unit {
+    match resolved_decision_model_fs(data, p, check, chosen_model) {
+      Some(dc) => out.push((id, dc))
+      None => ()
+    }
+  }, statuses~)
+  out
+}

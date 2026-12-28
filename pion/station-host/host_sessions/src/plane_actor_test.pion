@@ -1,0 +1,417 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_vault"
+import "station_jobs"
+import "station_store"
+import "station_sessions_host"
+import "station_sys"
+
+fn fill_sessions_plane(plane : host_mesh::PlaneInbox) -> Unit {
+  for _ in 0..<256 { ds_must(plane.input.try_send(host_mesh::PlaneMessage::Own("")), "fill plane") }
+  ds_must(!plane.input.try_send(host_mesh::PlaneMessage::ProbeWake), "plane full")
+}
+
+test "member events open, single, batch and keepalive schedule cuts on a full plane" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("events-full-plane")
+  let db = events_db(dir)
+  let home = viewer_of("w1", true, "member")
+  for mode in ["open", "single", "batch", "ping"] {
+    let ev = open_member_events(dir, db, None)
+    let plane = host_mesh::PlaneInbox::new()
+    let ask = host_mesh::MemberAsk::new(home, "GET", "/events", "{}", "", 1L, plane)
+    if mode != "open" {
+      let second = host_mesh::MemberAsk::new(home, "GET", "/events", "{}", "", 2L, plane)
+      ds_must(ev.open_ready(ask, false, fn(_) { None }), "first stream")
+      ds_must(ev.open_ready(second, false, fn(_) { None }), "second stream")
+      for _ in 0..<2 { ds_must(plane.input.try_recv() is Ok(Some(Streamed(_, _, _, _, _))), "head") }
+    }
+    fill_sessions_plane(plane)
+    match mode {
+      "open" => {
+        ds_must(!ev.open_ready(ask, false, fn(_) { None }), "head refused")
+        ds_must(!ev.clients.contains(1L), "no stale client")
+      }
+      "single" => ev.to_members([1L], "B")
+      "batch" => ev.to_members([1L, 2L], "B")
+      _ => ev.tick(ev.next_ping)
+    }
+    ds_must(plane.recv_next(0L) is Ok(Some(ProbeWake)), "cut pending for " + mode)
+    plane.stop(0L)
+  }
+  db.close()
+}
+
+test "roster retries double to the limit and share a deadline with peer retries" (w : World) {
+  station_sys::set_world(w)
+  let sync = SchedSync::new()
+  let mut now = 0L
+  for wait in [SCHED_RETRY_MS, 2000L, 4000L, 8000L, 16000L, 32000L, 64000L, 128000L, 256000L, SCHED_RETRY_MOST_MS, SCHED_RETRY_MOST_MS] {
+    sync.roster_failed("ws", now)
+    ds_must(sync.delay(now) == wait && sync.due(now + wait - 1L).is_empty(), "backoff")
+    now += wait
+    let due = sync.due(now)
+    ds_must(due.length() == 1 && due[0] == "ws" && sync.delay(now) == -1L, "take once")
+  }
+  sync.roster_ok("ws")
+  ds_must(!sync.roster_retry.contains("ws"), "reset wait")
+  sync.roster_failed("ws", now)
+  sync.failed(sched_key("ws", "peer"), now)
+  ds_must(sync.due(now + SCHED_RETRY_MS).length() == 1, "same workspace once")
+}
+
+test "scheduling retries busy rosters and peers and answers a policy on the same full plane" (w : World) {
+  host_shim::set_world(w)
+  let root = ds_tmp("sched-full")
+  ds_must(host_native::acquire_shell(root), "acquire shell")
+  let st = ds_open_station("station-A", root + "/a", [host_shim::wall_ms()], 0L, 1L)
+  ds_must(sched_policy_ensure(st.db).is_ok(), "policy table")
+  let r = st.remoting
+  let plane = st.plane
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  fill_sessions_plane(plane)
+  r.sched_sync(Some("ws1"))
+  ds_must(DsHarness::pump_replies(st), "busy roster")
+  let (wait, at) = r.sched.roster_retry["ws1"]
+  ds_must(wait == SCHED_RETRY_MS && r.sched.delay(at - wait) == wait, "retry roster")
+  r.sched_sync(None)
+  ds_must(!DsHarness::pump_replies(st), "roster change respects backoff")
+  let request = sched_request("ws1", SchedPolicy::none())
+  let req = host_mesh::PeerRequest::local("ws1", "station-B", base_codec::json_stringify(request), plane)
+  r.sched_policy_heard(req, request)
+  ds_must(DsHarness::pump_replies(st), "policy callback")
+  match plane.recv_next(0L) {
+    Ok(Some(Answered(0L, Err("station mesh busy"), _))) => ()
+    _ => panic("missing busy answer")
+  }
+  for _ in 0..<256 { ds_must(plane.input.try_recv() is Ok(Some(Own(_))), "original work intact") }
+  ds_must(r.sched.due(at).contains("ws1"), "roster due")
+  r.sched_sync(Some("ws1"))
+  let reply = match plane.input.try_recv() { Ok(Some(Roster(_, to))) => to; _ => panic("expected roster") }
+  fill_sessions_plane(plane)
+  let roster = base_codec::json_obj([("stations", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("station-B"))])]))])
+  reply.tell(Ok(host_mesh::PeerAnswer::of(roster, None)))
+  ds_must(DsHarness::pump_replies(st), "roster and busy peer")
+  let key = sched_key("ws1", "station-B")
+  ds_must(!r.sched.roster_retry.contains("ws1") && !r.sched.flying.contains(key), "roster cleared, peer released")
+  ds_must(r.sched.retry[key].0 == SCHED_RETRY_MS, "retry peer")
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  st.close()
+  host_native::release_shell()
+  ds_rm_rf(root)
+}
+
+test "batch reads release their state when the plane fills before a frame or its read request" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("batch-full-plane")
+  let db = events_db(dir)
+  let hand = inline_hand(db, 1000L, fn() { "" })
+  for mode in ["open", "open-ready", "eof", "line", "line-ready", "refused"] {
+    let plane = host_mesh::PlaneInbox::new()
+    let notes = host_mesh::MemberQueue::new()
+    let batches : Map[Int64, MemberBatch] = Map::new()
+    let body = if mode == "eof" { "{\"gets\":[]}" } else if mode == "refused" { "{\"gets\":[\"/a\"]}" } else { "{\"gets\":[\"/a\",\"/b\"]}" }
+    let ask = host_mesh::MemberAsk::new(viewer_of("w1", true, "member"), "POST", "/batch", "{\"accept\":\"application/x-ndjson\"}", body, 1L, plane)
+    let opening = mode == "open" || mode == "open-ready"
+    if opening {
+      fill_sessions_plane(plane)
+      if mode == "open-ready" { let _ = plane.input.try_recv() }
+    }
+    ds_must(batch_open_at(batches, dir, Map::new(), ask, hand, notes=Some(notes)).is_none(), "streaming batch")
+    if !opening {
+      ds_must(plane.input.try_recv() is Ok(Some(Streamed(_, _, _, _, _))), "opened")
+      ds_must(plane.input.try_recv() is Ok(Some(ReadyForMore(_))), "asked for first line")
+      let batch = batches[1L]
+      fill_sessions_plane(plane)
+      if mode == "line-ready" { let _ = plane.input.try_recv() }
+      if mode == "refused" {
+        batch_next_at(batches, dir, Map::new(), 1L, fn(job) { job.refuse(lane_stopping()) })
+        ds_must(host_runtime::cancelled(batch.cancel), "refused line cancelled")
+      } else {
+        batch_next_at(batches, dir, Map::new(), 1L, hand)
+        if mode != "eof" {
+          ds_must(host_runtime::cancelled(batch.cancel), "line cancelled")
+          match notes.try_take() {
+            Some(Gone(token)) => batch_gone(batches, token)
+            _ => panic("missing batch cancellation")
+          }
+        }
+      }
+    }
+    ds_must(!batches.contains(1L), "released " + mode)
+    ds_must(plane.recv_next(0L) is Ok(Some(ProbeWake)), "cut " + mode)
+    if mode == "open-ready" || mode == "line-ready" {
+      for _ in 0..<255 { ds_must(plane.input.try_recv() is Ok(Some(Own(_))), "old work") }
+      if opening { ds_must(plane.input.try_recv() is Ok(Some(Streamed(_, _, _, _, _))), "head fit") }
+      else { ds_must(plane.input.try_recv() is Ok(Some(More(_, _, false))), "line fit") }
+    }
+    plane.stop(0L)
+  }
+  db.close()
+}
+
+test "remote asks fail fast and roster revocation retries a busy mesh on the actor clock" (w : World) {
+  host_shim::set_world(w)
+  let root = ds_tmp("revoke-full")
+  ds_must(host_native::acquire_shell(root), "acquire shell")
+  let clock = [host_shim::wall_ms()]
+  let st = ds_open_station("station-A", root + "/a", clock, 0L, 1L)
+  let r = st.remoting
+  let plane = st.plane
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  fill_sessions_plane(plane)
+  let errors : Array[String] = []
+  r.ask(Some("ws1"), "station-B", base_codec::json_obj([]), None, fn(result) {
+    match result { Err(e) => errors.push(e); Ok(_) => panic("unexpected answer") }
+  })
+  ds_must(DsHarness::pump_replies(st) && errors == ["station mesh busy"], "busy callback once")
+  // Isolate the roster deadline from the first cleanup and the hosts' own timers.
+  r.back_tidy.next_at = Some(clock[0] + 3600000L)
+  let hosts = r.hosts
+  r.hosts = None
+  r.revoke_from_rosters()
+  let delays = [1000L, 2000L, 4000L, 8000L, 16000L, 32000L, 64000L, 128000L, 256000L, 300000L, 300000L]
+  for i in 0..<delays.length() {
+    let wait = delays[i]
+    ds_must(DsHarness::pump_replies(st), "busy roster")
+    ds_must(r.delay(clock[0]) == wait && r.revoke_retry_at == clock[0] + wait, "exponential delay")
+    r.revoke_from_rosters()
+    r.fire(clock[0] + wait - 1L)
+    ds_must(!DsHarness::pump_replies(st), "no early retry")
+    clock[0] = clock[0] + wait
+    if i + 1 == delays.length() {
+      for _ in 0..<256 { ds_must(plane.input.try_recv() is Ok(Some(Own(_))), "original work") }
+    }
+    ds_must(r.delay(clock[0]) == 0L, "due")
+    r.fire(clock[0])
+  }
+  r.hosts = hosts
+  let to = match plane.input.try_recv() { Ok(Some(Rosters(reply))) => reply; _ => panic("missing retry") }
+  to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
+  ds_must(DsHarness::pump_replies(st) && r.revoke_retry_wait == 0L && r.revoke_retry_at == -1L, "success resets retry")
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  st.close()
+  host_native::release_shell()
+  ds_rm_rf(root)
+}
+
+test "a full plane answers directory, roster, notice, file and forward requests once" (w : World) {
+  host_shim::set_world(w)
+  let root = ds_tmp("requests-full")
+  ds_must(host_native::acquire_shell(root), "acquire shell")
+  let st = ds_open_station("station-A", root + "/a", [host_shim::wall_ms()], 0L, 1L, world=Some(w))
+  let r = st.remoting
+  let plane = st.plane
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  fill_sessions_plane(plane)
+  let ws = Some("ws1")
+  let busy = "station mesh busy"
+  let errors : Array[String] = []
+  r.station_directory(ws, fn(result) {
+    match result { Err(e) => errors.push(e); _ => panic("unexpected directory") }
+  })
+  r.list_one(ws, "station-B", fn(result) {
+    match result { Err(e) => errors.push(e); _ => panic("unexpected station") }
+  })
+  let roster = fn(result : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+    match result { Err(e) => errors.push(e.message); _ => panic("unexpected roster") }
+  }
+  let peers = base_codec::json_obj([("method", base_codec::json_str("peers"))])
+  r.remote_node("ask", [base_codec::json_str(""), peers], roster)
+  r.remote_node("listStations", [base_codec::json_str("ws1")], roster)
+  r.forward("parent", ws, base_codec::json_obj([]), fn(result) {
+    match result { Err(e) => errors.push(e); _ => panic("unexpected forward") }
+  })
+  ds_must(DsHarness::pump_replies(st) && errors == [busy, busy, busy, busy, busy], "busy once per request")
+  let rows : Array[base_codec::Json] = []
+  for id in ["station-B", "station-C"] { rows.push(base_codec::json_obj([("id", base_codec::json_str(id))])) }
+  let unanswered : Array[String] = []
+  r.describe_rows(plane, ws, rows, base_codec::json_null(), fn(result) {
+    match result {
+      Ok(items) => { for item in items { unanswered.push(field(item, "unanswered")) } }
+      Err(e) => panic(e)
+    }
+  })
+  ds_must(DsHarness::pump_replies(st) && unanswered == [busy, busy], "completed both rows")
+  r.clear_lead_mirror("ws1", "station-B", "parent", "child")
+  r.unbind_remote_children("ws1", "parent", [("station-B", "child")])
+  let note = OpenerNotice::{ child: "child", parent: "parent", workspace: "ws1", own: "station-A", title: "", link: "", state: "all_done", words: "", led: true }
+  r.tell_opener_on("turn", note, "station-B", 0)
+  ds_must(r.asks.length() == 3 && DsHarness::pump_replies(st) && r.asks.length() == 0, "notice callbacks released")
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let args = base_codec::json_obj([("chat", base_codec::json_str("/o/ws1/station-B/child")), ("title", base_codec::json_str("New title"))])
+  let refusal = r.retitle_remote(wt_test_owner(st.data), ws, "parent", base_codec::json_null(), args, host_http::Pending::waiting(ch))
+  let expected = text_result("rename request to station station-B failed: the station is busy; ask again shortly", true)
+  ds_must(base_codec::json_stringify(refusal.unwrap_or(base_codec::json_null())) == base_codec::json_stringify(expected), "synchronous refusal")
+  ds_must(r.asks.length() == 0 && DsHarness::pump_replies(st), "removed before reply")
+  ds_must(!DsHarness::pump_replies(st) && ch.try_recv() is Err(_), "no duplicate rename reply")
+  let path = root + "/source"
+  ds_write(path, "x")
+  for keep in [false, true] {
+    let ro = match station_sys::file_open_ro(path) { Ok(f) => f; Err(_) => panic("open source") }
+    let replies : Array[String] = []
+    r.ask_file(ws, "station-B", peers, ro, fn(result) {
+      match result { Err(e) => replies.push(e); _ => panic("unexpected file answer") }
+    }, no_bytes=Some(fn(_ : String) -> Unit { panic("unexpected fallback") }), keep_on_no_bytes=keep)
+    ds_must(ro.pread(0L, 1L).is_err(), "file closed before callback")
+    ds_must(DsHarness::pump_replies(st) && replies == [busy] && r.asks.length() == 0, "file callback once")
+  }
+  for _ in 0..<256 { ds_must(plane.input.try_recv() is Ok(Some(Own(_))), "original work") }
+  st.close()
+  host_native::release_shell()
+  ds_rm_rf(root)
+}
+
+test "archive retries a full plane and closes forwards before the next open" (w : World) {
+  host_shim::set_world(w)
+  let root = ds_tmp("archive-full")
+  ds_must(host_native::acquire_shell(root), "acquire shell")
+  let clock = [host_shim::wall_ms()]
+  let st = ds_open_station("station-A", root + "/a", clock, 0L, 1L)
+  let r = st.remoting
+  let plane = st.plane
+  let hosts = r.hosts
+  r.hosts = None
+  r.back_tidy.next_at = Some(clock[0] + 3600000L)
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  fill_sessions_plane(plane)
+  r.archived("s")
+  r.archived("s")
+  let errors : Array[String] = []
+  let args = base_codec::json_obj([])
+  r.forward("s", None, args, fn(result) { match result { Err(e) => errors.push(e); _ => panic("passed close") } })
+  ds_must(errors == ["station mesh busy"] && r.asks.length() == 1, "block immediately and coalesce")
+  ds_must(DsHarness::pump_replies(st) && r.delay(clock[0]) == 1000L, "first retry")
+  clock[0] = clock[0] + 1000L
+  r.fire(clock[0])
+  ds_must(DsHarness::pump_replies(st) && r.delay(clock[0]) == 2000L, "double delay")
+  for _ in 0..<256 { ds_must(plane.input.try_recv() is Ok(Some(Own(_))), "original work") }
+  clock[0] = clock[0] + 2000L
+  r.fire(clock[0] - 1L)
+  ds_must(plane.input.try_recv() is Err(_), "no early retry")
+  r.fire(clock[0])
+  ds_must(r.close_retry_at == -1L && r.close_retry_wait == 0L && r.pending_cleanup.length() == 0, "admission resets retry")
+  r.forward("s", None, args, fn(result) { ds_must(result.is_ok(), "admitted after close") })
+  for archived in [true, false] {
+    match plane.input.try_recv() {
+      Ok(Some(Forward(raw, to))) => {
+        let req = match base_codec::json_parse(raw) { Ok(j) => j; _ => panic("bad forward") }
+        ds_must(field(req, "session") == "s" && (prop(req, "archived") is Bool(true)) == archived, "FIFO")
+        to.tell(Ok(host_mesh::PeerAnswer::of(args, None)))
+      }
+      _ => panic("missing forward")
+    }
+  }
+  ds_must(DsHarness::pump_replies(st) && r.asks.length() == 0, "both answered")
+  plane.stop(0L)
+  r.archived("s")
+  ds_must(DsHarness::pump_replies(st) && r.close_retry_at == -1L && r.pending_cleanup.length() == 0, "stop cancels retry")
+  r.hosts = hosts
+  st.close()
+  host_native::release_shell()
+  ds_rm_rf(root)
+}
+
+test "job ends and archived vault runs retry once per target on the same deadline" (w : World) {
+  host_shim::set_world(w)
+  let root = ds_tmp("cleanup-full")
+  ds_must(host_native::acquire_shell(root), "acquire shell")
+  let clock = [host_shim::wall_ms()]
+  let st = ds_open_station("station-A", root + "/a", clock, 0L, 1L)
+  let r = st.remoting
+  let plane = st.plane
+  let hosts = r.hosts
+  r.hosts = None
+  r.back_tidy.next_at = Some(clock[0] + 3600000L)
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  fill_sessions_plane(plane)
+  let job = rjc_job("job-1", station_jobs::JobState::Running, None)
+  ds_must(station_store::insert_job(st.db, saved_job(job)).is_ok(), "save job")
+  let _ = r.jobs.load_from_store(job)
+  let ran = host_vault::with_vault(w, st.data + "/stillfail.db", fn(actor) {
+    let door = host_vault::VaultDoor::{ actor, station: "station-A", data: st.data, stop: r.stop_tok }
+    let runs = VaultRuns::{ door, plane: Some(plane), box: st.requests, rooms: RoomUses::new(), away: Mutex::new(Map::new()), sent: Mutex::new(Map::new()), stops: VaultStopBook::new(), stopped: AtomicInt::new(0) }
+    runs.away.with_lock(fn(held) {
+      held.set("run-1", Away::{ station: "station-B", ws: "ws1", session: "s1", done: host_mesh::Reply::{ queue: host_mesh::ReplyQueue::new(1), token: 0L, wake: 0L }, remote: None })
+    })
+    for _ in 0..<2 {
+      r.jobs_store("jobEnded", [base_codec::json_str(job.id), base_codec::json_str("exited")], fn(result) { ds_must(result.is_ok(), "end job") })
+      let _ = runs.archived("s1", r)
+    }
+  })
+  ds_must(ran.is_ok() && r.pending_cleanup.length() == 2 && r.asks.length() == 2, "two distinct targets")
+  let errors : Array[String] = []
+  r.forward("s1", None, base_codec::json_obj([("job", base_codec::json_str(job.id))]), fn(result) {
+    match result { Err(e) => errors.push(e); _ => panic("passed job close") }
+  })
+  ds_must(errors == ["station mesh busy"] && DsHarness::pump_replies(st), "job close blocks new forward")
+  ds_must(r.delay(clock[0]) == 1000L, "one deadline")
+  clock[0] = clock[0] + 1000L
+  r.fire(clock[0])
+  ds_must(DsHarness::pump_replies(st) && r.delay(clock[0]) == 2000L && r.pending_cleanup.length() == 2, "still full")
+  for _ in 0..<256 { ds_must(plane.input.try_recv() is Ok(Some(Own(_))), "original work") }
+  clock[0] = clock[0] + 2000L
+  r.fire(clock[0])
+  let mut ended = false
+  let mut revoked = false
+  for _ in 0..<2 {
+    match plane.input.try_recv() {
+      Ok(Some(Forward(raw, to))) => {
+        ended = raw == "{\"job_ended\":\"job-1\"}"
+        to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_null(), None)))
+      }
+      Ok(Some(Ask(Some("ws1"), "station-B", raw, None, true, to))) => {
+        let request = match base_codec::json_parse(raw) { Ok(v) => v; _ => panic("bad revoke") }
+        revoked = field(request, "method") == "vault.revoke" && field(request, "id") == "run-1" && field(request, "workspace") == "ws1"
+        to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_null(), None)))
+      }
+      _ => panic("missing cleanup")
+    }
+  }
+  ds_must(ended && revoked && r.pending_cleanup.length() == 0 && r.close_retry_wait == 0L, "both admitted")
+  ds_must(DsHarness::pump_replies(st) && r.asks.length() == 0, "callbacks released")
+  r.hosts = hosts
+  st.close()
+  host_native::release_shell()
+  ds_rm_rf(root)
+}
+
+test "rig.add queues on a full plane and answers immediately when the wait pool is full or stopped" (w : World) {
+  host_shim::set_world(w)
+  let root = ds_tmp("rig-add-full")
+  ds_must(host_native::acquire_shell(root), "acquire shell")
+  let st = ds_open_station("station-A", root + "/a", [host_shim::wall_ms()], 0L, 1L)
+  let plane = st.plane
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  fill_sessions_plane(plane)
+  let owner = wt_test_owner(st.data)
+  // Leave the worker stopped so the first job holds the only slot.
+  let waits = WaitPool::new(1, 1)
+  let body = "{\"method\":\"rig.add\",\"rig\":\"rig-1\",\"signed\":{\"value\":1}}"
+  scope(w, fn(s : Scope) -> Unit {
+    let request = fn() -> host_mesh::PeerRequest { host_mesh::PeerRequest::local("ws1", "station-B", body, plane) }
+    st.remoting.serve(w, s, st.engine, owner, waits, waits, request())
+    ds_must(waits.held.load() == 1, "queued without waiting for the plane")
+    st.remoting.serve(w, s, st.engine, owner, waits, waits, request())
+    ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err("station is busy; retry shortly"), _))), "busy")
+    waits.stop()
+    st.remoting.serve(w, s, st.engine, owner, waits, waits, request())
+    ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err("station stopping"), _))), "stopping")
+  })
+  match waits.queue.try_recv() {
+    Ok(Some(Job::RigAdd(job))) => {
+      ds_must(job.rig_id == "rig-1" && job.signed_json == "{\"value\":1}", "queued payload")
+      refuse_wait_job(Job::RigAdd(job))
+    }
+    _ => panic("missing rig.add job")
+  }
+  ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err("station stopping"), _))), "queued request refused")
+  for _ in 0..<256 { ds_must(plane.input.try_recv() is Ok(Some(Own(_))), "original work intact") }
+  st.close()
+  host_native::release_shell()
+  ds_rm_rf(root)
+}

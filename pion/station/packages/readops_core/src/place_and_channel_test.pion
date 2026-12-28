@@ -1,0 +1,43 @@
+// How a path in the station's clones is named from its clone (station/test/mb-reader-session-place.test.ts), and whom a
+// Comma for Teams message is from where it names nobody (station/test/mb-reader-threads.test.ts).
+
+import "builders_core"
+
+fn pc_env(sep : String) -> PlaceEnv {
+  PlaceEnv::{ client: builders_core::ShellClient::new(), cache: PlaceCache::new(), sep: sep, home: "", homedir: "", mac: false, now: 0.0 }
+}
+
+test "session place: a path under a directory is named from it, and nothing beside or above it is" {
+  let env = pc_env("/")
+  let rel = fn(path : String) -> String { rel_under_dir(env, path, "/data/repos/a").unwrap_or("none") }
+  assert(rel("/data/repos/a/src/main.ts") == "src/main.ts")
+  assert(rel("/data/repos/a//src/./x/../main.ts") == "src/main.ts")
+  assert(rel("/data/repos/a") == "none" && rel("/data/repos/a/") == "none")
+  assert(rel("/data/repos/ab/src/main.ts") == "none" && rel("/data/repos") == "none")
+  assert(rel("/data/repos/a/../../..") == "none")
+}
+
+test "session place: on Windows a directory is the same whatever its case, and the name keeps the path's own" {
+  let env = pc_env("\\")
+  let rel = fn(path : String) -> String { rel_under_dir(env, path, "C:\\Repos\\A").unwrap_or("none") }
+  assert(rel("c:\\repos\\a\\Src\\Main.ts") == "Src/Main.ts")
+  assert(rel("c:\\repos\\ab\\main.ts") == "none" && rel("C:\\REPOS\\A") == "none")
+}
+
+test "comma channel: a message that names nobody is from its channel, one of no known channel from Comma" {
+  let of = fn(channel : String) -> String { cmft_channel_display_name(channel).unwrap_or("none") }
+  assert(of("slack") == "Slack" && of(" FEISHU ") == "Feishu" && of("wechat") == "WeChat" && of("imessage") == "iMessage")
+  assert(of("cft") == "Comma" && of("comma") == "Comma" && of("") == "none" && of("slack2") == "none")
+  let said = fn(attrs : String, origin : String) -> String {
+    match cmft_display_from_legacy(
+      "<cmft-event id=\"b1\"" + attrs + ">\ntrusted_origin: " + origin + "\n</cmft-event id=\"b1\">\n--- cmft-body-b1 ---\nhello\n--- /cmft-body-b1 ---",
+    ) {
+      Some((text, sender)) => text + " / " + sender
+      None => "none"
+    }
+  }
+  assert(said(" event_kind=\"user_message\" channel=\"telegram\"", "{}") == "hello / Telegram")
+  assert(said(" event_kind=\"user_message\"", "{\"provider\":\"lark\"}") == "hello / Lark")
+  assert(said(" event_kind=\"user_message\" channel=\"carrier-pigeon\"", "{\"provider\":\"lark\"}") == "hello / Comma")
+  assert(said(" event_kind=\"user_message\" channel=\"slack\"", "{\"provider_context\":{\"sender_name\":\"Lin\"}}") == "hello / Lin")
+}

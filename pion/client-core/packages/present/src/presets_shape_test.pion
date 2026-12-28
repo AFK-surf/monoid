@@ -1,0 +1,82 @@
+// What a browser's page and the terminal are sent of the presets' topics (`core_bus::view_text`) is the shape the
+// contract declares of them (`shared/shapes/presets.ts`, `as_shaped`), and holds what a station's record says.
+
+import "base_codec"
+import "core_bus"
+
+fn psh_names() -> Map[String, String] {
+  let names : Map[String, String] = Map::new()
+  names.set("w/st1", "Willow")
+  names.set("st1", "Willow")
+  names
+}
+
+/// A record with every field a page reads, its model's among them.
+fn psh_full(runtime : String) -> base_codec::Json {
+  ov_test_json("{\"id\":\"p\",\"home\":\"st1\",\"name\":\"Daily\",\"instructions\":\"be brief\",\"autoStation\":true,\"station\":\"w/st1\",\"stations\":[\"st1\",7,\"st2\"]," +
+    "\"dirs\":[{\"path\":\"/w/app\",\"repo\":\"github.com/acme/app\",\"station\":\"w/st1\"},{\"path\":\"/w/b\",\"station\":\"w/st9\"}]," +
+    "\"model\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"" + runtime + "\",\"effort\":\"high\",\"fast\":false,\"tui\":true,\"speed\":\"fast\",\"context\":200000,\"profile\":\"a\",\"profiles\":[\"a\",\"b\"]}}")
+}
+
+test "a preset whole as it is sent is the shape the contract declares: nothing said, every field, and what it holds" {
+  let bare = preset_one_view(ov_test_json("{}"), "", Map::new(), "en", None)
+  pos_is("PresetOne", core_bus::TypedView::Preset(bare), "nothing said")
+  for m in ["\"opus\"", "7", "false", "null", "[]"] {
+    if preset_one_view(ov_test_json("{\"model\":" + m + "}"), "", Map::new(), "en", None).model is Some(_) { panic("no model: " + m) }
+  }
+  let one = preset_one_view(psh_full("claude"), "Bo", psh_names(), "en", Some("f1"))
+  pos_is("PresetOne", core_bus::TypedView::Preset(one), "every field", full=true)
+  if one.name != "Daily" || !one.auto_station || one.station != "w/st1" || one.whose != "Bo" || one.stations.items.to_array() != ["st1", "st2"] { panic("its own") }
+  if one.dirs.items[0].station_name != "Willow" || one.dirs.items[1].station_name != "st9" || one.dirs.items[1].repo != "" { panic("its folders") }
+  match one.model {
+    Some(m) if m.context == Some(200000) && m.fast == Some(false) && m.tui == Some(true) => ()
+    _ => panic("its model")
+  }
+  // (saved again, the runtime a newer station named stays)
+  match preset_one_view(psh_full("newer"), "", psh_names(), "en", None).model {
+    Some(m) if m.runtime == Some("newer") => ()
+    _ => panic("an unknown runtime")
+  }
+}
+
+test "others' presets as they are sent are the shape the contract declares: none, a bare one, every field, a runtime not known" {
+  let sent = fn(rows : Array[core_bus::TypedOtherPreset]) -> core_bus::TypedView {
+    core_bus::TypedView::OtherPresets(core_bus::TypedOtherPresetsView::{ reading: true, presets: core_bus::Rows::of(rows) })
+  }
+  pos_is("OtherPresetsView", sent([]), "none", full=true)
+  let row = fn(r : base_codec::Json) -> core_bus::TypedOtherPreset { other_preset_row(r, "p", "Bo", "w/st1", psh_names(), "en") }
+  let full = row(psh_full("claude"))
+  pos_is("OtherPresetsView", sent([full]), "every field", full=true)
+  if full.station_name != "Willow" || full.runtime != Some("claude") || full.dir_name != Some("app") || full.dir_repo != Some("github.com/acme/app") { panic("what it holds") }
+  pos_is("OtherPresetsView", sent([row(ov_test_json("{}")), row(psh_full("newer"))]), "a bare one, a runtime not known")
+  if row(psh_full("newer")).runtime is Some(_) { panic("a runtime not known is left out") }
+}
+
+test "what a station offers as it is sent is the shape the contract declares, whatever the station said" {
+  let view = fn(said : String) -> core_bus::TypedPresetsView { station_presets_view(ov_test_json(said)) }
+  for said in ["null", "{}", "{\"candidates\":7,\"clones\":{}}", "{\"candidates\":[7,\"x\"],\"clones\":[null]}"] {
+    let v = view(said)
+    if v.candidates.items.length() != 0 || v.clones.items.length() != 0 { panic("nothing in " + said) }
+    pos_is("StationPresets", core_bus::TypedView::Presets(v), said, full=true)
+  }
+  let full = view("{\"presets\":[{\"instructions\":\"mine\"}],\"candidates\":[{\"path\":\"/w/app\",\"name\":\"app\",\"repo\":\"github.com/acme/app\",\"chats\":2,\"lastAt\":7,\"where\":\"~/app\",\"cached\":true,\"icon\":\"data:,x\"}]," +
+    "\"clones\":[{\"id\":\"c\",\"url\":\"u\",\"repo\":\"r\",\"name\":\"n\",\"state\":\"failed\",\"error\":\"no\",\"startedAt\":5}]}")
+  pos_is("StationPresets", core_bus::TypedView::Presets(full), "every field", full=true)
+  if core_bus::view_text(core_bus::TypedView::Presets(full)).1.contains("mine") { panic("its presets are not told") }
+  let odd = view("{\"candidates\":[{\"path\":3,\"repo\":false,\"chats\":\"x\"}],\"clones\":[{\"id\":\"c\"}]}")
+  pos_is("StationPresets", core_bus::TypedView::Presets(odd), "fields of another type")
+  if odd.candidates.items[0].path != "" || odd.candidates.items[0].repo is Some(_) || odd.candidates.items[0].chats != 0 || odd.clones.items[0].error != "" { panic("their type's default") }
+}
+
+test "a count below none, past an Int or not finite is none: a model's context, a folder's chats" {
+  for n in [-5.0, 2147483648.0, 1.0e300, 0.0 / 0.0, 1.0 / 0.0] {
+    let context = preset_one_view(base_codec::json_obj([("model", base_codec::json_obj([("context", base_codec::json_num(n))]))]), "", Map::new(), "en", None)
+    match context.model { Some(m) if m.context is None => (); _ => panic("context " + n.to_string()) }
+    let v = station_presets_view(base_codec::json_obj([("candidates", base_codec::json_arr([base_codec::json_obj([("chats", base_codec::json_num(n))])]))]))
+    if v.candidates.items[0].chats != 0 { panic("chats " + n.to_string()) }
+  }
+  match preset_one_view(ov_test_json("{\"model\":{\"context\":2147483647}}"), "", Map::new(), "en", None).model {
+    Some(m) if m.context == Some(2147483647) => ()
+    _ => panic("the most an Int holds")
+  }
+}

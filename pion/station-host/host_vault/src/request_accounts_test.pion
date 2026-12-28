@@ -1,0 +1,311 @@
+import "base_codec"
+import "form"
+import "lock"
+import "station_cloud"
+import "station_sys"
+import "station_vault"
+
+// Whose a request of an encrypted vault is, by account and never by email (request_accounts.pion). Lin (`alice`, the
+// lock's owner) had lin@example.com and has lin.new@example.com now; Mei (`bob`) was given lin@example.com after that
+// and is in the lock too. Every member's step goes through the member door, as a device's request does.
+
+let RA_NOW : Int64 = 1700001000000L
+
+struct RaWorld {
+  p : PaWorld
+  st : lock::LockState
+  lin_seed : Bytes
+  mei_seed : Bytes
+}
+
+// `lin`, `mei`: the email the lock's roster has for each, the one of the day they joined it.
+fn ra_world(lin : String, mei : String) -> RaWorld {
+  let p = pa_world()
+  match station_vault::VaultStore::new(p.db) { Ok(_) => (); Err(e) => panic(e) }
+  let lin_seed = test_seed32(81)
+  let mei_seed = test_seed32(82)
+  let (base, _, _) = cg_make_lock_two_members("w1", VM_ALICE_DEV, lin_seed, VM_BOB_DEV, mei_seed)
+  let members = base.members
+  members.set("alice", lock::Member::{ sub: "alice", email: lin, role: "owner" })
+  members.set("bob", lock::Member::{ sub: "bob", email: mei, role: "member" })
+  RaWorld::{ p, st: lock::LockState::{ ..base, members }, lin_seed, mei_seed }
+}
+
+fn ra_member(sub : String, email : String) -> Member {
+  Member::{ sub, email, workspace: "w1", role: "member", device: if sub == "alice" { VM_ALICE_DEV } else { VM_BOB_DEV }, lock_base: None, lock_proof: None }
+}
+
+fn RaWorld::ask(self : RaWorld, m : Member, method : String, rest : String, raw : String) -> (Int, String) {
+  let st = self.st
+  let told = self.p.told
+  self.p.door.member_with(m, method, rest, "", raw, RA_NOW, "w1", fn() -> Bool { false }, fn(_ws : String) -> Option[lock::LockState] { Some(st) },
+    told=Some(fn(t : VaultTold) -> Unit { told.push(t) }), prepare_pending_fn=Some(fn(_w : String, _l : Bool, _t : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) }))
+}
+
+fn ra_box_seed(sub : String) -> Bytes { test_seed32(if sub == "alice" { 83 } else { 84 }) }
+
+// The device of `sub` says the key it is sealed to, as it turns the vault on.
+fn RaWorld::boxes(self : RaWorld, sub : String, email : String) -> Unit {
+  let (dev, seed) = if sub == "alice" { (VM_ALICE_DEV, self.lin_seed) } else { (VM_BOB_DEV, self.mei_seed) }
+  let cert = test_sign_vault_record(form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("w1")), ("device", form::Json::Str(dev)),
+    ("box", form::Json::Str(deep_x25519_pub(ra_box_seed(sub)))), ("at", form::Json::Num(1000.0)),
+  ]), station_vault::TAG_BOX, seed)
+  let (s, b) = self.ask(ra_member(sub, email), "PUT", "/boxes", base_codec::json_stringify(cert))
+  pa_must(s == 200, "box key: " + b)
+}
+
+fn RaWorld::save(self : RaWorld, caller : Caller) -> Result[MutationCard, GrantError] {
+  request_save_in_db(self.p.db, caller, "w1", pa_save_args("API", PA_SECRET), RA_NOW, false, Some(self.p.door.actor.unsaved), lock_state=Some(self.st), held=Some(self.p.door.actor.held))
+}
+
+fn ra_saved(r : Result[MutationCard, GrantError]) -> String { match r { Ok(c) => c.request_id; Err(e) => panic(grant_error(e)) } }
+
+fn RaWorld::body(self : RaWorld, id : String) -> base_codec::Json {
+  match pa_ok(self.p.db.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?1", [text(id)]), "row") { Some(r) => pa_json(row_text(r, "body")); None => panic("no request " + id) }
+}
+
+// The devices request `id`'s secret is sealed to.
+fn RaWorld::sealed_to(self : RaWorld, id : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(self.body(id), "sealed") { Some(Arr(xs)) => { for x in xs { out.push(field(x, "device")) } }; _ => () }
+  out
+}
+
+fn RaWorld::sees(self : RaWorld, m : Member, id : String) -> Bool {
+  let (s, b) = self.ask(m, "GET", "/requests", "")
+  pa_must(s == 200, "requests: " + b)
+  b.contains(id)
+}
+
+fn RaWorld::denies(self : RaWorld, m : Member, id : String) -> (Int, String) {
+  let d = test_sign_vault_record(form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("w1")), ("request", form::Json::Str(id)), ("at", form::Json::Num((RA_NOW / 1000L).to_double())),
+  ]), "stillfail-vault-deny/1", if m.sub == "alice" { self.lin_seed } else { self.mei_seed })
+  self.ask(m, "POST", "/denials", base_codec::json_stringify(d))
+}
+
+// As a station from before asked it: by the owner's email alone.
+fn RaWorld::from_before(self : RaWorld, id : String) -> Unit {
+  let _ = pa_ok(self.p.db.run("UPDATE vault_requests SET body=json_remove(body,'$.ownerSub') WHERE ws='w1' AND id=?1", [text(id)]), "from before")
+}
+
+test "encrypted vault: who changed their email decides what is kept for them, whichever email the lock and the chat say" (world : World) {
+  station_sys::set_world(world)
+  for emails in [(PA_OLD, PA_NEW), (PA_NEW, PA_OLD), (PA_OLD, PA_OLD)] {
+    let w = ra_world(emails.0, "mei@example.com")
+    let (lin, mei) = (ra_member("alice", PA_NEW), ra_member("bob", "mei@example.com"))
+    w.boxes("alice", PA_NEW)
+    let id = ra_saved(w.save(w.p.chat("s1", emails.1, "alice")))
+    pa_must(field(w.body(id), "ownerSub") == "alice" && field(w.body(id), "owner") == emails.1, "the account is said, the email kept for people")
+    pa_must(w.sealed_to(id) == [VM_ALICE_DEV], "sealed to their device")
+    pa_must(w.sees(lin, id) && !w.sees(mei, id), "asked of them alone")
+    let to = match vault_request_target("w1", w.body(id), db=Some(w.p.db)) { Some(t) => base_codec::json_stringify(t); None => "" }
+    pa_must(to == "{\"workspace\":\"w1\",\"subs\":[\"alice\"]}", "told to their devices: " + to)
+    let (ms, mb) = w.denies(mei, id)
+    pa_must(ms == 409 && mb.contains("only the person it is kept for"), "nobody else decides it: " + mb)
+    let (s, b) = w.denies(lin, id)
+    pa_must(s == 200, "they decide it: " + b)
+    w.p.done()
+  }
+}
+
+test "encrypted vault: found by its index under an email its account came with no more, which neither the lock nor the plain library says" (world : World) {
+  station_sys::set_world(world)
+  let w = ra_world(PA_NEW, "mei@example.com")
+  let (lin, mei) = (ra_member("alice", PA_NEW), ra_member("bob", "mei@example.com"))
+  w.boxes("alice", PA_NEW)
+  let id = ra_saved(w.save(w.p.chat("s1", PA_OLD, "alice")))
+  let browsed = match browse_request_in_db(w.p.db, w.p.chat("s2", PA_OLD, "alice"), "w1", base_codec::json_obj([("reason", text("deploy"))]), RA_NOW, lock_state=Some(w.st)) { Ok(a) => a.request; Err(e) => panic(grant_error(e)) }
+  pa_must(account_emails(w.p.db, "w1", "alice", PA_NEW, PA_NEW, Some(w.st)) == [PA_NEW, PA_OLD], "looked for under both")
+  pa_must(account_emails(w.p.db, "w1", "bob", "mei@example.com", "mei@example.com", Some(w.st)) == ["mei@example.com"], "and for nobody else under it")
+  pa_must(w.sees(lin, id) && w.sees(lin, browsed) && !w.sees(mei, id) && !w.sees(mei, browsed), "asked of them alone")
+  // The plain library takes nothing from it: a request says nothing of who came here with the email.
+  pa_must(pa_ok(rows_or_none(w.p.db, "SELECT 1 FROM vault_plain_emails WHERE ws='w1' AND sub='alice' AND email=?1", [text(PA_OLD)]), "emails").length() == 0, "not noted as an email they came with")
+  w.p.done()
+}
+
+test "encrypted vault: an email two members have had: each one's own chat keeps for them alone" (world : World) {
+  station_sys::set_world(world)
+  for whose in ["alice", "bob"] {
+    let w = ra_world(PA_OLD, PA_OLD)
+    let (lin, mei) = (ra_member("alice", PA_NEW), ra_member("bob", PA_OLD))
+    w.boxes("alice", PA_NEW)
+    w.boxes("bob", PA_OLD)
+    let id = ra_saved(w.save(w.p.chat("s1", PA_OLD, whose)))
+    let (theirs, other) = if whose == "alice" { (lin, mei) } else { (mei, lin) }
+    pa_must(w.sealed_to(id) == [theirs.device], "sealed to " + whose + " alone")
+    pa_must(w.sees(theirs, id) && !w.sees(other, id), "asked of " + whose + " alone")
+    let (os, ob) = w.denies(other, id)
+    pa_must(os == 409 && ob.contains("only the person it is kept for"), "the other decides nothing: " + ob)
+    let (s, b) = w.denies(theirs, id)
+    pa_must(s == 200, b)
+    w.p.done()
+  }
+}
+
+test "encrypted vault: a chat whose account is not known, under an email two have had: refused, and said what to do" (world : World) {
+  station_sys::set_world(world)
+  let w = ra_world(PA_OLD, PA_OLD)
+  let caller = w.p.chat("s1", PA_OLD, "")
+  let refused = fn(why : String) -> Unit { pa_must(why.contains("More than one account has used " + PA_OLD) && why.contains("start a new chat"), why) }
+  match w.save(caller) { Err(Refused(403, why)) => refused(why); _ => panic("a save is refused") }
+  match browse_request_in_db(w.p.db, caller, "w1", base_codec::json_obj([("reason", text("deploy"))]), RA_NOW, lock_state=Some(w.st)) { Err(Refused(403, why)) => refused(why); _ => panic("a browse is refused") }
+  let st = w.st
+  match w.p.door.ask_with(caller, "w1", base_codec::json_obj([("item", text("API")), ("reason", text("deploy"))]), RA_NOW, fn() -> Bool { false }, fn() -> Option[lock::LockState] { Some(st) }) { Err(why) => refused(why); Ok(_) => panic("a use is refused") }
+  w.p.done()
+  // (one member with it alone is who is meant)
+  let one = ra_world(PA_OLD, "mei@example.com")
+  one.boxes("alice", PA_OLD)
+  pa_must(field(one.body(ra_saved(one.save(one.p.chat("s1", PA_OLD, "")))), "ownerSub") == "alice", "the only one known")
+  one.p.done()
+}
+
+test "encrypted vault: who changed their email answers a listing their own chat asks for" (world : World) {
+  station_sys::set_world(world)
+  let w = ra_world(PA_OLD, "mei@example.com")
+  let (lin, mei) = (ra_member("alice", PA_NEW), ra_member("bob", "mei@example.com"))
+  let id = match browse_request_in_db(w.p.db, w.p.chat("s1", PA_NEW, "alice"), "w1", base_codec::json_obj([("reason", text("deploy"))]), RA_NOW, lock_state=Some(w.st)) { Ok(a) => a.request; Err(e) => panic(grant_error(e)) }
+  pa_must(w.sees(lin, id) && !w.sees(mei, id), "asked of them alone")
+  pa_must(w.denies(mei, id).0 != 200, "nobody else decides it")
+  let (s, b) = w.denies(lin, id)
+  pa_must(s == 200, "they decide it: " + b)
+  w.p.done()
+}
+
+test "encrypted vault: another account known by its device alone, or a record of the devices that is damaged or cannot be read: refused" (world : World) {
+  station_sys::set_world(world)
+  let refusal = fn(w : RaWorld) -> String { match w.save(w.p.chat("s1", PA_OLD, "")) { Err(Refused(_, why)) => why; Err(_) => panic("why it is refused is said"); Ok(_) => "" } }
+  let two = ra_world(PA_OLD, "mei@example.com")
+  two.boxes("alice", PA_OLD)
+  two.p.seen([("bob", PA_OLD)])
+  pa_must(refusal(two).contains("More than one account has used " + PA_OLD), "another one had it")
+  two.p.done()
+  let damaged = ra_world(PA_OLD, "mei@example.com")
+  damaged.boxes("alice", PA_OLD)
+  damaged.p.seen_raw("{")
+  let why = refusal(damaged)
+  pa_must(why.contains("was damaged") && why.contains("start a new chat"), "others may have had it: " + why)
+  // (a chat that says its account asks nothing of that record)
+  pa_must(field(damaged.body(ra_saved(damaged.save(damaged.p.chat("s2", PA_OLD, "alice")))), "ownerSub") == "alice", "its own account")
+  damaged.p.done()
+  let unread = ra_world(PA_OLD, "mei@example.com")
+  unread.boxes("alice", PA_OLD)
+  let path = unread.p.dir + "/mesh/seen-devices.json"
+  pa_must(station_sys::mkdir_p(path), "a record that is no file")
+  pa_must(refusal(unread) == SEEN_UNREAD, "asked again later")
+  let _ = station_sys::rmdir(path)
+  unread.p.done()
+}
+
+test "encrypted vault: a request of a station from before, which says an email alone" (world : World) {
+  station_sys::set_world(world)
+  // Under an email one account alone has: theirs. (the plain library's record says so once they came with it)
+  let w = ra_world(PA_OLD, "mei@example.com")
+  let (lin, mei) = (ra_member("alice", PA_NEW), ra_member("bob", "mei@example.com"))
+  w.boxes("alice", PA_NEW)
+  let id = ra_saved(w.save(w.p.chat("s1", PA_OLD, "alice")))
+  w.from_before(id)
+  pa_must(w.sees(lin, id) && !w.sees(mei, id), "found under the email the lock has")
+  let (ms, _) = w.denies(mei, id)
+  let (s, b) = w.denies(lin, id)
+  pa_must(ms == 409 && s == 200, b)
+  w.p.done()
+
+  // Under one two members have, and nothing here says whose: nobody's.
+  let two = ra_world(PA_OLD, PA_OLD)
+  two.boxes("alice", PA_NEW)
+  let shared = ra_saved(two.save(two.p.chat("s1", PA_OLD, "alice")))
+  two.from_before(shared)
+  let r = two.body(shared)
+  let owners = request_owners(two.p.db, "w1", Some(two.st))
+  for sub in ["alice", "bob"] { pa_must(!owners.is_of(r, sub), "not " + sub + "'s: which is not known") }
+  pa_must(owners.member(r) == "", "sealed for nobody")
+  two.p.done()
+}
+
+test "encrypted vault: a request of a station from before, decided before anything was read: by the account that comes with its email now" (world : World) {
+  station_sys::set_world(world)
+  let w = ra_world(PA_NEW, "mei@example.com")
+  w.boxes("alice", PA_NEW)
+  let id = ra_saved(w.save(w.p.chat("s1", PA_OLD, "alice")))
+  w.from_before(id)
+  pa_must(w.denies(ra_member("bob", "mei@example.com"), id).0 != 200, "nobody else")
+  let (s, b) = w.denies(ra_member("alice", PA_OLD), id)
+  pa_must(s == 200, "theirs: " + b)
+  w.p.done()
+}
+
+test "encrypted vault: a secret kept before its owner had a device for it is sealed to theirs alone as it comes" (world : World) {
+  station_sys::set_world(world)
+  let w = ra_world(PA_OLD, PA_OLD)
+  let id = ra_saved(w.save(w.p.chat("s1", PA_OLD, "alice")))
+  pa_must(w.sealed_to(id).length() == 0, "to nobody yet")
+  w.boxes("bob", PA_OLD)
+  pa_must(w.sealed_to(id).length() == 0, "not to Mei's, whose email the request says")
+  w.boxes("alice", PA_NEW)
+  pa_must(w.sealed_to(id) == [VM_ALICE_DEV], "sealed to Lin's device alone")
+  w.p.done()
+}
+
+test "encrypted vault: the uses of other workspaces' secrets, under every email the account came with" (world : World) {
+  station_sys::set_world(world)
+  let w = ra_world(PA_OLD, PA_OLD)
+  let put = fn(id : String, owner : String, sub : String, at : Int) -> Unit {
+    let body = "{\"id\":\"" + id + "\",\"ws\":\"w1\",\"session\":\"s1\",\"vault\":\"v_p\",\"item\":\"i_1\",\"mode\":\"proxy\",\"hosts\":[],\"at\":" + at.to_string() + ",\"status\":\"granted\",\"owner\":\"" + owner + "\",\"ownerSub\":\"" + sub + "\",\"cross\":{\"workspace\":\"w2\"}}"
+    let _ = pa_ok(w.p.db.run("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w1',?1,'s1','granted',?2)", [text(id), text(body)]), "put")
+  }
+  put("r_1", PA_OLD, "alice", 10)
+  put("r_2", PA_OLD, "bob", 20)
+  put("r_3", PA_NEW, "alice", 30)
+  let ids = fn(m : Member) -> String {
+    let (s, b) = w.ask(m, "GET", "/cross-uses", "")
+    pa_must(s == 200, b)
+    let out : Array[String] = []
+    match base_codec::json_get(pa_json(b), "uses") { Some(Arr(xs)) => { for x in xs { out.push(field(x, "request")) } }; _ => () }
+    out.join(",")
+  }
+  pa_must(ids(ra_member("alice", PA_NEW)) == "r_3,r_1", "Lin's, latest first: " + ids(ra_member("alice", PA_NEW)))
+  pa_must(ids(ra_member("bob", PA_OLD)) == "r_2", "Mei's alone: " + ids(ra_member("bob", PA_OLD)))
+  w.p.done()
+}
+
+test "encrypted vault: a secret waiting for its owner's device is handed over with whose it is, and never sealed to another's" (world : World) {
+  station_sys::set_world(world)
+  let w = ra_world(PA_OLD, PA_OLD)
+  w.boxes("alice", PA_NEW)
+  let id = ra_saved(w.save(w.p.chat("s1", PA_OLD, "alice")))
+  let carried = match w.p.door.actor.carried_json() { Some(j) => j; None => panic("carried") }
+  pa_must(base_codec::json_stringify(carried).contains("{\"ws\":\"w1\",\"owner\":\"" + PA_OLD + "\",\"sub\":\"alice\"}"), base_codec::json_stringify(carried))
+  let st = w.st
+  let lock_fn = fn(_ws : String) -> Option[lock::LockState] { Some(st) }
+  let next = e2e_actor(w.p.door.actor.path)
+  next.carry_json(carried, lock_fn, RA_NOW / 1000L)
+  let after = RaWorld::{ ..w, p: PaWorld::{ ..w.p, door: VaultDoor::{ actor: next, station: "st1", stop: next.stop, data: w.p.dir } } }
+  after.boxes("bob", PA_OLD)
+  let _ = next.reconcile_carried_saves_in_db(w.p.db, lock_fn)
+  pa_must(after.sealed_to(id) == [VM_ALICE_DEV], "not to Mei's device, whose email the request says")
+  // (one written without its devices, both of them known since: the process that takes it up seals it to its account's)
+  let _ = pa_ok(w.p.db.run("UPDATE vault_requests SET body=json_remove(body,'$.sealed') WHERE ws='w1' AND id=?1", [text(id)]), "unsealed")
+  let third = e2e_actor(w.p.door.actor.path)
+  third.carry_json(carried, lock_fn, RA_NOW / 1000L)
+  let _ = third.reconcile_carried_saves_in_db(w.p.db, lock_fn)
+  pa_must(w.sealed_to(id) == [VM_ALICE_DEV], "sealed to Lin's device alone")
+  w.p.done()
+}
+
+test "encrypted vault: a vault started over takes back what waits for its account alone" (world : World) {
+  station_sys::set_world(world)
+  let w = ra_world(PA_OLD, PA_OLD)
+  w.boxes("alice", PA_NEW)
+  w.boxes("bob", PA_OLD)
+  let hers = ra_saved(w.save(w.p.chat("s1", PA_NEW, "alice")))
+  let mine = ra_saved(request_save_in_db(w.p.db, w.p.chat("s2", PA_OLD, "bob"), "w1", pa_save_args("API", PA_SECRET), RA_NOW + 5L, false, Some(w.p.door.actor.unsaved), lock_state=Some(w.st), held=Some(w.p.door.actor.held)))
+  let win = station_cloud::VaultResetSummary::{ ws: "w1", sub: "alice", gen: 1L, prev: "", from_root: "a", to_root: "b", device: VM_ALICE_DEV, at: 1L, hash: "h", sig_key: "", body: form::Json::Null }
+  let ids = pa_ok(w.p.db.tx_err(fn(tx : sql_db::Db) -> Result[Array[String], String] { zero_leak_cleanup_in_tx(tx, "w1", "alice", request_owners(tx, "w1", Some(w.st)), win, RA_NOW) }, fn(_e : sql_db::SqlError) -> String { "db" }), "reset")
+  pa_must(ids == [hers], "Lin's alone: " + ids.join(","))
+  w.p.door.actor.post_commit_reset_cleanup(w.p.db, "w1", "alice", request_owners(w.p.db, "w1", Some(w.st)), [], [], win, 1L, None, None)
+  let left = w.p.door.actor.unsaved.with_lock(fn(staged) { staged.keys() })
+  pa_must(left == [unsaved_key("w1", mine)], "Mei's staged secret waits on")
+  w.p.done()
+}

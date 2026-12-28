@@ -26,6 +26,8 @@ fn nc_notice(id : String, ws : String) -> views::NoticeItemInput {
     tag: "t",
     url: "",
     at: 1000L,
+    station_name: None,
+    target: None,
   }
 }
 
@@ -72,6 +74,30 @@ test "notice.pushed: shown while no page is in view, its kind wanted and its wor
   ch_must(pushed(18, "{\"kind\":\"wait\"}") == "{\"show\":false}", "notifications off")
   let (c, m) = ch_refused(core, 19, "notice.pushed", "{\"kind\":3}")
   ch_must(c == "invalid_params" && m.contains("expected a string"), "a kind not a string: " + m)
+}
+
+test "notice.pushed: a block or failed push's station code said in this reader's language as its body; none where it cannot be said or is not shown" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let pushed = fn(id : Int, params : String) -> String { base_codec::json_stringify(ch_ok(core, id, "notice.pushed", params)) }
+  let login = "{\\\"key\\\":\\\"station.notice.profileLogin\\\",\\\"args\\\":{\\\"profile\\\":\\\"work\\\",\\\"runtime\\\":\\\"claude\\\",\\\"station\\\":\\\"mac-1\\\"}}"
+  let said = "需要你处理 · 账号 work（claude · mac-1）登录已失效，请重新登录"
+  ch_must(pushed(1, "{\"kind\":\"block\",\"noticeCode\":\"" + login + "\"}") == "{\"show\":true,\"body\":\"" + said + "\"}", "block said: " + pushed(2, "{\"kind\":\"block\",\"noticeCode\":\"" + login + "\"}"))
+  let failed = "{\\\"key\\\":\\\"station.failure.auth\\\"}"
+  ch_must(pushed(3, "{\"kind\":\"failed\",\"noticeCode\":\"" + failed + "\"}") == "{\"show\":true,\"body\":\"" + i18n::tr("zh", "cloud.notice.failed", [("text", i18n::tr("zh", "station.failure.auth"))]) + "\"}", "failed said")
+  // the title and the body come together
+  ch_must(pushed(4, "{\"workspace\":\"" + CH_WS + "\",\"kind\":\"failed\",\"title\":\"Maple\",\"noticeCode\":\"" + failed + "\"}").contains("\"title\":\"Maple\",\"body\":"), "title then body")
+  // nothing said of a code that is not valid, a kind that carries none, or no code: the push's own text stands
+  ch_must(pushed(5, "{\"kind\":\"block\",\"noticeCode\":\"{\\\"key\\\":\\\"station.notice.noSuchKey\\\"}\"}") == "{\"show\":true}", "unknown key")
+  ch_must(pushed(6, "{\"kind\":\"block\",\"noticeCode\":\"not json\"}") == "{\"show\":true}", "not JSON")
+  ch_must(pushed(7, "{\"kind\":\"message\",\"noticeCode\":\"" + failed + "\"}") == "{\"show\":true}", "a kind with no code")
+  ch_must(pushed(8, "{\"kind\":\"block\",\"noticeCode\":\"{\\\"key\\\":\\\"station.failure.auth\\\",\\\"failed\\\":true}\"}") == "{\"show\":true}", "a member a push does not carry")
+  ch_must(pushed(9, "{\"kind\":\"block\"}") == "{\"show\":true}", "no code")
+  // not shown: nothing is said
+  let _ = ch_ok(core, 10, "notify.set", "{\"on\":false}")
+  ch_must(pushed(11, "{\"kind\":\"block\",\"noticeCode\":\"" + login + "\"}") == "{\"show\":false}", "notifications off")
+  let (c, m) = ch_refused(core, 12, "notice.pushed", "{\"kind\":\"block\",\"noticeCode\":3}")
+  ch_must(c == "invalid_params" && m.contains("expected a string"), "a code not a string: " + m)
 }
 
 /// Thread 7 of Maple held up to `n` of `last`, chat `s-1` naming it.
@@ -224,4 +250,255 @@ test "B1a #pushing: with the push registration given, no notice is shown while n
   core.push_pushing = false
   core.attend_visible = false
   ch_must(core.notice_noticed([nc_notice("p2", CH_WS)], true), "not pushing: shown")
+}
+
+fn nc_span_attr(span : base_codec::Json, key : String) -> Option[base_codec::Json] {
+  match base_codec::json_get(span, "attrs") {
+    Some(obj) => base_codec::json_get(obj, key)
+    None => None
+  }
+}
+
+test "notice.pushed emits push.received with delivery_ms, clock_skew_ms, core_acquire_ms, reason, and stays backward compatible" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let _ = core.take_client_spans()
+
+  // Backward-compat: no provider -> no push.received span emitted.
+  ch_must(base_codec::json_stringify(ch_ok(core, 1, "notice.pushed", "{\"kind\":\"done\"}")) == "{\"show\":true}", "compat ok")
+  ch_must(sp_named(core.take_client_spans(), "push.received").length() == 0, "no span without provider")
+
+  // Normal delivery: delivery_ms + core_acquire_ms + reason=shown.
+  let p1 = "{\"workspace\":\"" + CH_WS + "\",\"kind\":\"done\",\"provider\":\"fcm\",\"at\":100000,\"received_at\":101250,\"core_acquire_ms\":45}"
+  ch_must(base_codec::json_stringify(ch_ok(core, 2, "notice.pushed", p1)) == "{\"show\":true}", "shown")
+  let s1 = sp_named(core.take_client_spans(), "push.received")
+  ch_must(s1.length() == 1, "one push.received span")
+  ch_must(base_codec::json_stringify(nc_span_attr(s1[0], "stillfail.push.provider").unwrap_or(base_codec::json_null())) == "\"fcm\"", "provider")
+  ch_must(base_codec::json_stringify(nc_span_attr(s1[0], "stillfail.push.reason").unwrap_or(base_codec::json_null())) == "\"shown\"", "reason shown")
+  ch_must(base_codec::json_stringify(nc_span_attr(s1[0], "stillfail.push.show").unwrap_or(base_codec::json_null())) == "true", "show true")
+  ch_must(base_codec::json_stringify(nc_span_attr(s1[0], "stillfail.push.delivery_ms").unwrap_or(base_codec::json_null())) == "1250", "delivery_ms=1250")
+  ch_must(base_codec::json_stringify(nc_span_attr(s1[0], "stillfail.push.core_acquire_ms").unwrap_or(base_codec::json_null())) == "45", "core_acquire_ms=45")
+  ch_must(nc_span_attr(s1[0], "stillfail.push.clock_skew_ms").is_none(), "no clock_skew_ms")
+
+  // Negative clock skew + suppressed reason=visible.
+  let _ = ch_ok(core, 3, "client.focus", "{\"visible\":true,\"focused\":true}")
+  let p2 = "{\"workspace\":\"" + CH_WS + "\",\"kind\":\"wait\",\"provider\":\"apns\",\"at\":200500,\"received_at\":200000,\"core_acquire_ms\":12}"
+  ch_must(base_codec::json_stringify(ch_ok(core, 4, "notice.pushed", p2)) == "{\"show\":false}", "suppressed visible")
+  let s2 = sp_named(core.take_client_spans(), "push.received")
+  ch_must(s2.length() == 1, "one suppressed push.received span")
+  ch_must(base_codec::json_stringify(nc_span_attr(s2[0], "stillfail.push.reason").unwrap_or(base_codec::json_null())) == "\"visible\"", "reason visible")
+  ch_must(base_codec::json_stringify(nc_span_attr(s2[0], "stillfail.push.show").unwrap_or(base_codec::json_null())) == "false", "show false")
+  ch_must(nc_span_attr(s2[0], "stillfail.push.delivery_ms").is_none(), "no delivery_ms on negative delta")
+  ch_must(base_codec::json_stringify(nc_span_attr(s2[0], "stillfail.push.clock_skew_ms").unwrap_or(base_codec::json_null())) == "-500", "clock_skew_ms=-500")
+
+  // Observed APNs delivery while attend_visible == true: span forces show=true and reason="os_delivered".
+  let p3 = "{\"workspace\":\"" + CH_WS + "\",\"kind\":\"done\",\"provider\":\"apns\",\"observed\":true,\"at\":300000,\"received_at\":300420,\"core_acquire_ms\":18}"
+  let _ = ch_ok(core, 5, "notice.pushed", p3)
+  let s3 = sp_named(core.take_client_spans(), "push.received")
+  ch_must(s3.length() == 1, "one observed apns push.received span")
+  ch_must(base_codec::json_stringify(nc_span_attr(s3[0], "stillfail.push.provider").unwrap_or(base_codec::json_null())) == "\"apns\"", "observed provider=apns")
+  ch_must(base_codec::json_stringify(nc_span_attr(s3[0], "stillfail.push.show").unwrap_or(base_codec::json_null())) == "true", "observed forces show=true")
+  ch_must(base_codec::json_stringify(nc_span_attr(s3[0], "stillfail.push.reason").unwrap_or(base_codec::json_null())) == "\"os_delivered\"", "observed forces reason=os_delivered")
+  ch_must(base_codec::json_stringify(nc_span_attr(s3[0], "stillfail.push.delivery_ms").unwrap_or(base_codec::json_null())) == "420", "observed delivery_ms=420")
+  ch_must(base_codec::json_stringify(nc_span_attr(s3[0], "stillfail.push.core_acquire_ms").unwrap_or(base_codec::json_null())) == "18", "observed core_acquire_ms=18")
+}
+
+test "notice.bring: Cancel(id) cancels in-flight /sessions, /threads, and entries reads immediately and emits push.bring cancelled" {
+  let st = ch_st("st1")
+
+  // 1) Cancel during /sessions/<session>
+  let rt1 = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core1 = ch_core(rt1, st1)
+  let _ = core1.take_client_spans()
+  ch_must(ch_call(core1, 101, "notice.bring", "{\"station\":\"" + st + "\",\"session\":\"s-cancel-1\",\"provider\":\"fcm\"}").is_none(), "pending session")
+  let _ = rt1.run_ready()
+  ch_must(pt_unanswered(st1) == "/sessions/s-cancel-1?turns=0&jobs=now", "session in flight")
+  ch_must(core1.has_open_call(101L), "registered in open_calls")
+  let _ = core1.handle_request(protocol::CoreRequest::Cancel(101L, true))
+  let _ = rt1.run_ready()
+  ch_must(!core1.has_open_call(101L), "removed from open_calls")
+  ch_must(ch_s(ch_at(ch_later(core1, 101), ["error"]), "code") == "cancelled", "cancelled at session stage")
+  let sp1 = sp_named(core1.take_client_spans(), "push.bring")
+  ch_must(sp1.length() == 1 && base_codec::json_stringify(nc_span_attr(sp1[0], "stillfail.push.outcome").unwrap_or(base_codec::json_null())) == "\"cancelled\"", "push.bring cancelled (session)")
+
+  // 2) Cancel during /threads/<id>
+  let rt2 = effect::Runtime::new()
+  let st2 = ChStation::new()
+  let core2 = ch_core(rt2, st2)
+  let _ = core2.take_client_spans()
+  ch_session(core2)
+  ch_must(ch_call(core2, 102, "notice.bring", "{\"station\":\"" + st + "\",\"session\":\"s-1\",\"seq\":3,\"provider\":\"apns\"}").is_none(), "pending thread")
+  let _ = rt2.run_ready()
+  ch_must(pt_unanswered(st2) == "/threads/7", "thread summary in flight")
+  let _ = core2.handle_request(protocol::CoreRequest::Cancel(102L, true))
+  let _ = rt2.run_ready()
+  ch_must(!core2.has_open_call(102L), "removed from open_calls (thread)")
+  ch_must(ch_s(ch_at(ch_later(core2, 102), ["error"]), "code") == "cancelled", "cancelled at thread stage")
+  let sp2 = sp_named(core2.take_client_spans(), "push.bring")
+  ch_must(sp2.length() == 1 && base_codec::json_stringify(nc_span_attr(sp2[0], "stillfail.push.outcome").unwrap_or(base_codec::json_null())) == "\"cancelled\"", "push.bring cancelled (thread)")
+
+  // 3) Cancel during read_entries_page_k
+  let rt3 = effect::Runtime::new()
+  let st3 = ChStation::new()
+  let core3 = ch_core(rt3, st3)
+  let _ = core3.take_client_spans()
+  nc_held(core3, 5, 8)
+  ch_must(ch_call(core3, 103, "notice.bring", "{\"station\":\"" + st + "\",\"session\":\"s-1\",\"seq\":12,\"provider\":\"fcm\"}").is_none(), "pending entries")
+  let _ = rt3.run_ready()
+  ch_must(pt_unanswered(st3).starts_with("/threads/7/entries?"), "entries read in flight")
+  let _ = core3.handle_request(protocol::CoreRequest::Cancel(103L, true))
+  let _ = rt3.run_ready()
+  ch_must(!core3.has_open_call(103L), "removed from open_calls (entries)")
+  ch_must(ch_s(ch_at(ch_later(core3, 103), ["error"]), "code") == "cancelled", "cancelled at entries stage")
+  let sp3 = sp_named(core3.take_client_spans(), "push.bring")
+  ch_must(sp3.length() == 1 && base_codec::json_stringify(nc_span_attr(sp3[0], "stillfail.push.outcome").unwrap_or(base_codec::json_null())) == "\"cancelled\"", "push.bring cancelled (entries)")
+}
+
+test "notice.bring: times out at NOTICE_BRING_TIMEOUT_MS, cancels active request, answers Err(timeout), and emits push.bring timeout" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let st = ch_st("st1")
+  nc_held(core, 5, 8)
+  let _ = core.take_client_spans()
+
+  ch_must(ch_call(core, 201, "notice.bring", "{\"station\":\"" + st + "\",\"session\":\"s-1\",\"seq\":12,\"provider\":\"apns\",\"core_acquire_ms\":33}").is_none(), "pending")
+  let _ = rt.run_ready()
+  ch_must(pt_unanswered(st1).starts_with("/threads/7/entries?"), "entries in flight")
+  ch_must(core.has_open_call(201L), "open before timeout")
+
+  let _ = rt.advance(NOTICE_BRING_TIMEOUT_MS)
+  let _ = rt.run_ready()
+  ch_must(!core.has_open_call(201L), "closed after timeout")
+  ch_must(ch_s(ch_at(ch_later(core, 201), ["error"]), "code") == "timeout", "answers Err(timeout) on timeout")
+  let sp = sp_named(core.take_client_spans(), "push.bring")
+  ch_must(sp.length() == 1, "one push.bring timeout span")
+  ch_must(base_codec::json_stringify(nc_span_attr(sp[0], "stillfail.push.outcome").unwrap_or(base_codec::json_null())) == "\"timeout\"", "outcome=timeout")
+  ch_must(base_codec::json_stringify(nc_span_attr(sp[0], "stillfail.push.provider").unwrap_or(base_codec::json_null())) == "\"apns\"", "provider=apns")
+  ch_must(base_codec::json_stringify(nc_span_attr(sp[0], "stillfail.push.core_acquire_ms").unwrap_or(base_codec::json_null())) == "33", "core_acquire_ms=33")
+}
+
+test "notice.bring Bug A: Cancel(id) before station_get_k dispatches intercepts queued /sessions and /threads requests with zero leak" {
+  let st = ch_st("st1")
+
+  // 1) /sessions/<session>: cancel immediately before rt.run_ready() dispatches station_get_k
+  let rt1 = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core1 = ch_core(rt1, st1)
+  let _ = core1.take_client_spans()
+  ch_must(ch_call(core1, 301, "notice.bring", "{\"station\":\"" + st + "\",\"session\":\"s-early-cancel\",\"provider\":\"fcm\"}").is_none(), "queued session")
+  ch_must(core1.has_open_call(301L), "registered before cancel")
+  let _ = core1.handle_request(protocol::CoreRequest::Cancel(301L, true))
+  let _ = rt1.run_ready()
+  ch_must(!core1.has_open_call(301L), "closed after cancel")
+  ch_must(st1.asked.length() == 0, "no /sessions request leaked after pre-dispatch cancel")
+  ch_must(ch_s(ch_at(ch_later(core1, 301), ["error"]), "code") == "cancelled", "cancelled reply (session)")
+  let sp1 = sp_named(core1.take_client_spans(), "push.bring")
+  ch_must(sp1.length() == 1 && base_codec::json_stringify(nc_span_attr(sp1[0], "stillfail.push.outcome").unwrap_or(base_codec::json_null())) == "\"cancelled\"", "exactly one cancelled span (session)")
+
+  // 2) /threads/<id>: cancel immediately before rt.run_ready() dispatches station_get_k
+  let rt2 = effect::Runtime::new()
+  let st2 = ChStation::new()
+  let core2 = ch_core(rt2, st2)
+  let _ = core2.take_client_spans()
+  ch_session(core2)
+  ch_must(ch_call(core2, 302, "notice.bring", "{\"station\":\"" + st + "\",\"session\":\"s-1\",\"seq\":3,\"provider\":\"apns\"}").is_none(), "queued thread")
+  ch_must(core2.has_open_call(302L), "registered before cancel (thread)")
+  let _ = core2.handle_request(protocol::CoreRequest::Cancel(302L, true))
+  let _ = rt2.run_ready()
+  ch_must(!core2.has_open_call(302L), "closed after cancel (thread)")
+  ch_must(st2.asked.length() == 0, "no /threads request leaked after pre-dispatch cancel")
+  ch_must(ch_s(ch_at(ch_later(core2, 302), ["error"]), "code") == "cancelled", "cancelled reply (thread)")
+  let sp2 = sp_named(core2.take_client_spans(), "push.bring")
+  ch_must(sp2.length() == 1 && base_codec::json_stringify(nc_span_attr(sp2[0], "stillfail.push.outcome").unwrap_or(base_codec::json_null())) == "\"cancelled\"", "exactly one cancelled span (thread)")
+}
+
+test "notice.bring Bug B: synchronous read_entries_page_k completion leaves no orphan 15s timeout timer or extra span/reply" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let st2 = ch_st("st2")
+  core.attach_station_transport(st2, st1.transport(), workspace=CH_WS)
+  core.note_station_link(st2, ConnectionState::Connected)
+  // Seed a chat row for st2 without thread summary so notice.bring fetches /threads/7 first.
+  sc_put_chat(core, st2, "s-sync", 1.0, "s-sync", "{\"id\":\"s-sync\",\"session\":\"s-sync\",\"thread\":7,\"title\":\"Sync\"}")
+  let _ = core.take_client_spans()
+
+  ch_must(ch_call(core, 401, "notice.bring", "{\"station\":\"" + st2 + "\",\"session\":\"s-sync\",\"seq\":12,\"provider\":\"fcm\"}").is_none(), "pending /threads/7")
+  let _ = rt.run_ready()
+  ch_must(pt_unanswered(st1) == "/threads/7", "thread summary in flight")
+  // Detach st2 transport before /threads/7 replies so read_entries_page_k hits its synchronous Err(offline) callback.
+  core.local_outbox.station_transports.remove(st2)
+  st1.answer("GET", "/threads/7", 200, "{\"id\":7,\"last\":8}")
+  let _ = rt.run_ready()
+  ch_must(!core.has_open_call(401L), "closed synchronously on Err(offline)")
+  ch_must(base_codec::json_stringify(ch_later(core, 401)) == "{\"id\":401,\"ok\":null}", "single Ok(null) reply")
+  let sp1 = sp_named(core.take_client_spans(), "push.bring")
+  ch_must(sp1.length() == 1 && base_codec::json_stringify(nc_span_attr(sp1[0], "stillfail.push.outcome").unwrap_or(base_codec::json_null())) == "\"ok\"", "single ok span")
+
+  // Advance well past NOTICE_BRING_TIMEOUT_MS: no orphan timer may fire any reply or timeout span.
+  let _ = rt.advance(NOTICE_BRING_TIMEOUT_MS + 5000)
+  let _ = rt.run_ready()
+  ch_must(core.drain_pending_wire_events().length() == 0, "no duplicate reply after 15s")
+  ch_must(sp_named(core.take_client_spans(), "push.bring").length() == 0, "no orphan timeout span after 15s")
+}
+
+test "notice.bring Bug C: EntryGap::More finishes via notice_bring_finish on resume and respects Cancel while queued" {
+  // 1) EntryGap::More resumes via entry_later and finishes cleanly with Ok(null) + single ok span + no 15s timeout
+  let rt1 = effect::Runtime::new()
+  let remote1 = ChStation::new()
+  let (core1, sh1, _) = gap_core(rt1, remote1)
+  let st = ch_st("st1")
+  let _ = core1.db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, first_member, surface, json) VALUES (?, 7, 1, 1000, 's-1', 'chat', ?)", params=[base_codec::json_str(st), base_codec::json_str("{\"id\":7,\"last\":1000}")])
+  gap_seed(core1, 1, 1000)
+  let _ = core1.db.exec("DELETE FROM entry WHERE n = 10")
+  let _ = core1.take_client_spans()
+
+  ch_must(ch_call(core1, 501, "notice.bring", "{\"station\":\"" + st + "\",\"session\":\"s-1\",\"seq\":10,\"provider\":\"fcm\"}").is_none(), "EntryGap::More queued")
+  ch_must(core1.has_open_call(501L), "open while EntryGap::More queued")
+  // Restore entry 10 before entry_later runs so scanning finishes with EntryGap::Done -> Some(Ok(null)).
+  gap_seed(core1, 10, 10)
+  for _ in 0..<8 {
+    if !core1.has_open_call(501L) {
+      break
+    }
+    let _ = rt1.advance(1)
+    let _ = rt1.run_ready()
+  }
+  ch_must(!core1.has_open_call(501L), "closed after EntryGap::More resumed to Ok(null), asked=" + pt_unanswered(remote1))
+  ch_must(remote1.asked.length() == 0, "EntryGap::More completed locally without HTTP")
+  ch_must(base_codec::json_stringify(ch_later(core1, 501)) == "{\"id\":501,\"ok\":null}", "Ok(null) after resume")
+  let sp1 = sp_named(core1.take_client_spans(), "push.bring")
+  ch_must(sp1.length() == 1 && base_codec::json_stringify(nc_span_attr(sp1[0], "stillfail.push.outcome").unwrap_or(base_codec::json_null())) == "\"ok\"", "exactly one ok span after EntryGap::More")
+  let _ = rt1.advance(NOTICE_BRING_TIMEOUT_MS + 5000)
+  let _ = rt1.run_ready()
+  ch_must(core1.drain_pending_wire_events().length() == 0, "no duplicate reply at 15s after EntryGap::More")
+  ch_must(sp_named(core1.take_client_spans(), "push.bring").length() == 0, "no spurious timeout span at 15s")
+  sh1.dispose()
+
+  // 2) Cancel(id) while EntryGap::More is queued in entry_later
+  let rt2 = effect::Runtime::new()
+  let remote2 = ChStation::new()
+  let (core2, sh2, _) = gap_core(rt2, remote2)
+  let _ = core2.db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, first_member, surface, json) VALUES (?, 7, 1, 1000, 's-1', 'chat', ?)", params=[base_codec::json_str(st), base_codec::json_str("{\"id\":7,\"last\":1000}")])
+  gap_seed(core2, 1, 1000)
+  let _ = core2.db.exec("DELETE FROM entry WHERE n = 10")
+  let _ = core2.take_client_spans()
+
+  ch_must(ch_call(core2, 502, "notice.bring", "{\"station\":\"" + st + "\",\"session\":\"s-1\",\"seq\":10,\"provider\":\"apns\"}").is_none(), "EntryGap::More queued (cancel)")
+  ch_must(core2.has_open_call(502L), "open before cancel")
+  let _ = core2.handle_request(protocol::CoreRequest::Cancel(502L, true))
+  let _ = rt2.advance(1)
+  let _ = rt2.run_ready()
+  ch_must(!core2.has_open_call(502L), "closed after cancel")
+  ch_must(remote2.asked.length() == 0, "no HTTP after cancel during EntryGap::More")
+  ch_must(ch_s(ch_at(ch_later(core2, 502), ["error"]), "code") == "cancelled", "cancelled reply while EntryGap::More queued")
+  let sp2 = sp_named(core2.take_client_spans(), "push.bring")
+  ch_must(sp2.length() == 1 && base_codec::json_stringify(nc_span_attr(sp2[0], "stillfail.push.outcome").unwrap_or(base_codec::json_null())) == "\"cancelled\"", "exactly one cancelled span")
+  let _ = rt2.advance(NOTICE_BRING_TIMEOUT_MS + 5000)
+  let _ = rt2.run_ready()
+  ch_must(core2.drain_pending_wire_events().length() == 0, "no extra reply after cancel")
+  ch_must(sp_named(core2.take_client_spans(), "push.bring").length() == 0, "no extra span after cancel")
+  sh2.dispose()
 }

@@ -1,0 +1,146 @@
+// Structured diagnostic logging helpers for Codex turns in `host_sessions`.
+// Mirrors `station/src/agents/codex.ts` turn diagnostics without altering
+// retry, timeout, or turn state-machine behavior.
+
+import "base_codec"
+
+let CODEX_DIAG_ERROR_MAX : Int = 300
+let CODEX_LONG_TURN_LOG_MS : Int64 = 60000L
+
+fn codex_diag_now_ms() -> Int64 {
+  clock_monotonic_us() / 1000L
+}
+
+fn codex_diag_noop(_msg : String) -> Unit {
+  ()
+}
+
+fn codex_diag_truncate(text : String, max~ : Int = CODEX_DIAG_ERROR_MAX) -> String {
+  if text.length() <= max {
+    return text
+  }
+  let keep = if max > 3 { max - 3 } else { 0 }
+  let mut cut = if keep < text.length() { keep } else { text.length() }
+  // Avoid splitting a multi-byte UTF-8 sequence (continuation bytes are 10xxxxxx).
+  while cut > 0 && (text.code_unit_at(cut) & 0xC0) == 0x80 {
+    cut = cut - 1
+  }
+  text.slice(0, cut) + "..."
+}
+
+fn codex_diag_error_summary(err : base_codec::Json) -> String {
+  let msg = field(err, "message")
+  let info = prop(err, "codexErrorInfo")
+  let raw = if msg != "" && !(info is Null) {
+    msg + " (" + base_codec::json_stringify(info) + ")"
+  } else if msg != "" {
+    msg
+  } else if !(info is Null) {
+    base_codec::json_stringify(info)
+  } else {
+    base_codec::json_stringify(err)
+  }
+  codex_diag_truncate(raw)
+}
+
+fn codex_diag_service_tier(raw : String) -> String {
+  match base_codec::json_parse(raw) {
+    Ok(Str(v)) if v != "" => v
+    _ => "null"
+  }
+}
+
+fn codex_diag_elapsed_ms(started_ms : Int64, now_ms : Int64) -> Int64 {
+  if started_ms <= 0L {
+    return -1L
+  }
+  if now_ms >= started_ms { now_ms - started_ms } else { 0L }
+}
+
+fn codex_diag_opt_ms(v : Int64) -> String {
+  if v < 0L { "null" } else { v.to_string() }
+}
+
+fn codex_diag_metrics(turn : ThreadTurn, now_ms : Int64) -> String {
+  let elapsed = codex_diag_elapsed_ms(turn.started_ms, now_ms)
+  let first_out = if turn.started_ms > 0L && turn.first_output_ms >= turn.started_ms {
+    turn.first_output_ms - turn.started_ms
+  } else {
+    -1L
+  }
+  let last_age = if turn.last_event_ms > 0L {
+    if now_ms >= turn.last_event_ms { now_ms - turn.last_event_ms } else { 0L }
+  } else {
+    -1L
+  }
+  let last_err = if turn.last_retry_error == "" {
+    "null"
+  } else {
+    base_codec::json_stringify(base_codec::json_str(turn.last_retry_error))
+  }
+  "elapsedMs=" + codex_diag_opt_ms(elapsed) +
+  " firstOutputMs=" + codex_diag_opt_ms(first_out) +
+  " lastEventAgeMs=" + codex_diag_opt_ms(last_age) +
+  " retryCount=" + turn.retry_count.to_string() +
+  " lastRetryError=" + last_err +
+  " serviceTier=" + codex_diag_service_tier(turn.request.service_tier)
+}
+
+fn codex_diag_format_retrying_error(profile : String, thread_id : String, turn_id : String, error : String) -> String {
+  "agents::codex: codex retrying turn error profile=" + profile +
+  " thread=" + thread_id +
+  " turnId=" + turn_id +
+  " willRetry=true error=" + base_codec::json_stringify(base_codec::json_str(error))
+}
+
+fn codex_diag_format_turn_error(profile : String, thread_id : String, turn_id : String, error : String) -> String {
+  "agents::codex: codex turn error profile=" + profile +
+  " thread=" + thread_id +
+  " turnId=" + turn_id +
+  " willRetry=false error=" + base_codec::json_stringify(base_codec::json_str(error))
+}
+
+fn codex_diag_format_started(profile : String, turn : ThreadTurn) -> String {
+  "agents::codex: codex turn started profile=" + profile +
+  " thread=" + turn.thread_id +
+  " turnId=" + turn.turn_id +
+  " model=" + turn.request.input.model +
+  " effort=" + turn.request.input.effort +
+  " serviceTier=" + codex_diag_service_tier(turn.request.service_tier)
+}
+
+fn codex_diag_format_interrupted(profile : String, turn : ThreadTurn, now_ms : Int64) -> String {
+  "agents::codex: codex turn interrupted profile=" + profile +
+  " thread=" + turn.thread_id +
+  " turnId=" + turn.turn_id +
+  " " + codex_diag_metrics(turn, now_ms)
+}
+
+fn codex_diag_format_ended(profile : String, turn : ThreadTurn, outcome : String, now_ms : Int64) -> String {
+  "agents::codex: codex turn ended profile=" + profile +
+  " thread=" + turn.thread_id +
+  " turnId=" + turn.turn_id +
+  " outcome=" + outcome +
+  " " + codex_diag_metrics(turn, now_ms)
+}
+
+fn codex_diag_should_log_end(turn : ThreadTurn, outcome : String, now_ms : Int64) -> Bool {
+  if turn.retry_count > 0 || outcome != "completed" {
+    return true
+  }
+  let elapsed = codex_diag_elapsed_ms(turn.started_ms, now_ms)
+  elapsed >= CODEX_LONG_TURN_LOG_MS
+}
+
+fn codex_diag_is_output_notification(method : String, params : base_codec::Json) -> Bool {
+  if !method.starts_with("item/") {
+    return false
+  }
+  if method == "item/started" || method == "item/completed" {
+    let item_type = field(prop(params, "item"), "type")
+    if item_type == "userMessage" || item_type == "contextCompaction" {
+      return false
+    }
+  }
+  true
+}

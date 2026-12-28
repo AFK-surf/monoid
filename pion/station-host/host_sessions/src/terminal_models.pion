@@ -1,0 +1,51 @@
+import "base_codec"
+import "host_upkeep"
+import "station_drivers"
+
+// The models a profile on its terminal's key (host_upkeep terminal_keys.pion) lists: a new chat starts only on one that
+// lists some. What the terminal names comes first, as it runs there. An endpoint of the person's own is never asked:
+// it may list what its agent cannot run, or nothing.
+
+// The names Claude Code itself takes for its newest of each family, and the variable saying which model one is.
+let CLAUDE_ALIASES : ImmArray[(String, String)] = [
+  ("sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL"), ("opus", "ANTHROPIC_DEFAULT_OPUS_MODEL"), ("haiku", "ANTHROPIC_DEFAULT_HAIKU_MODEL"),
+]
+
+// Variables that send Claude Code elsewhere than Anthropic's own API.
+let CLAUDE_ELSEWHERE : ImmArray[String] = ["ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]
+
+fn terminal_var(k : host_upkeep::TerminalKey, name : String) -> String {
+  for kv in k.env { if kv.0 == name { return kv.1.trim() } }
+  ""
+}
+
+/// Claude Code's: those named; else, on Anthropic's own API, those it lists for the key (`ask`, its headers given); else
+/// Claude Code's own names.
+fn claude_terminal_models(k : host_upkeep::TerminalKey, ask : (Array[(String, String)]) -> Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  let main = terminal_var(k, "ANTHROPIC_MODEL")
+  if main != "" { out.push(main) }
+  for a in CLAUDE_ALIASES { if terminal_var(k, a.1) != "" && !out.contains(a.0) { out.push(a.0) } }
+  if out.length() > 0 { return out }
+  let mut elsewhere = false
+  for name in CLAUDE_ELSEWHERE { let v = terminal_var(k, name); if v != "" && v != "0" && v != "false" { elsewhere = true } }
+  if !elsewhere {
+    let key = terminal_var(k, "ANTHROPIC_API_KEY")
+    let token = terminal_var(k, "ANTHROPIC_AUTH_TOKEN")
+    let login = if token != "" { ("authorization", "Bearer " + token) } else { ("x-api-key", key) }
+    if login.1 != "" { for m in ask([login, ("anthropic-version", "2023-06-01")]) { out.push(m) } }
+  }
+  if out.length() == 0 { for a in CLAUDE_ALIASES { out.push(a.0) } }
+  out
+}
+
+/// Codex's named model, alone on a provider of the person's own; None: what its app-server lists (`codex_catalog`).
+fn codex_terminal_models(k : host_upkeep::TerminalKey) -> Option[Array[String]] {
+  let mut model = ""
+  let mut own = false
+  for kv in k.overrides {
+    if kv.0 == "model" { match base_codec::json_parse(kv.1) { Ok(Str(s)) => model = s.trim(); _ => () } }
+    if kv.0 == "model_provider" { own = true }
+  }
+  if own && model != "" { Some([model]) } else { None }
+}

@@ -26,7 +26,7 @@ fn locked_contract(w : World, path : String, public_key : String) -> Unit {
   let c = caller("active")
   let now = 1000L
   need(host_vault::with_vault(w, path, fn(actor : host_vault::VaultActor) -> Unit {
-    for id in ["locked-fixed", "locked-idle", "locked-once", "locked-deny", "locked-revoke"] {
+    for id in ["locked-fixed", "locked-idle", "locked-once", "locked-deny"] {
       let pk = need(actor.request_locked(c, "team", "shared", ask(id, "env"), now, fn(session : String, v : String, item : String) -> Bool {
         session == "s" && v == "shared" && item == "api"
       }), "open box")
@@ -43,14 +43,6 @@ fn locked_contract(w : World, path : String, public_key : String) -> Unit {
         debug_assert(!actor.approve_locked("team", "team", "alice", lock, g, now).is_ok(), "duplicate approval")
       }
     }
-    let id = "locked-revoke"
-    let active = need(actor.claim_locked(c, "team", id, "env", now), "claim before member revocation")
-    debug_assert(!actor.revoke_locked("team", "bob", lock, id).is_ok(), "workspace member outside the vault")
-    debug_assert(!actor.revoke_locked("other", "alice", lock, id).is_ok(), "workspace mismatch")
-    debug_assert(actor.locked_active(c, "team", active, now), "refused revocations preserve the grant")
-    debug_assert(need(actor.revoke_locked("team", "alice", lock, id), "member revocation"), "grant removed")
-    debug_assert(!actor.locked_active(c, "team", active, now), "active run revoked")
-    debug_assert(!actor.claim_locked(c, "team", id, "env", now).is_ok(), "revoked grant cannot be claimed")
     let wins = AtomicInt::new(0)
     scope(w, fn(s : Scope) -> Unit {
       for i in 0..<4 {
@@ -66,7 +58,6 @@ fn locked_contract(w : World, path : String, public_key : String) -> Unit {
     debug_assert(!actor.claim_locked(c, "team", "locked-fixed", "env", 1003L).is_ok(), "fixed expired")
     debug_assert(!actor.locked_active(c, "team", run, 1005L), "idle expired")
     debug_assert(!actor.claim_locked(c, "team", "locked-deny", "env", now).is_ok(), "denied")
-    debug_assert(need(actor.release_locked(c, "team", "locked-once"), "release once"), "released")
   }), "locked contract")
   need(host_vault::with_vault(w, path, fn(actor : host_vault::VaultActor) -> Unit {
     debug_assert(!actor.claim_locked(c, "team", "locked-once", "env", now).is_ok(), "cold restart drops boxes")

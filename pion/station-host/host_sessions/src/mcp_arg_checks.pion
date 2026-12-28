@@ -40,7 +40,34 @@ fn mcp_val_str_arr_opt(v : Option[base_codec::Json], key : String) -> Result[Uni
   }
 }
 
+fn is_known_chat_post_key(k : String) -> Bool {
+  k == "to" || k == "send" || k == "reply_to" || k == "withdraw" || k == "text" || k == "kind" || k == "need" || k == "for" || k == "seconds" || k == "watch" || k == "about" || k == "done" || k == "files" || k == "title" || k == "card" || k == "edit" || k == "options"
+}
+
 fn validate_chat_post_args(args : base_codec::Json) -> Result[Unit, String] {
+  match args {
+    Obj(fields) => {
+      let unknown : Array[String] = []
+      for i in 0..<fields.length() {
+        let (k, _) = fields[i]
+        if !is_known_chat_post_key(k) && unknown.length() < 8 {
+          unknown.push(k)
+        }
+      }
+      if unknown.length() > 0 {
+        let errs : Array[String] = []
+        if field(args, "to").trim() == "" {
+          errs.push("missing required parameter \"to\"")
+        }
+        for i in 0..<unknown.length() {
+          errs.push("unknown parameter \"" + unknown[i] + "\"")
+        }
+        return Err("invalid arguments for chat_post: " + errs.join("; "))
+      }
+    }
+    _ => ()
+  }
+  mcp_val_str_opt(base_codec::json_get(args, "to"), "to")?
   mcp_val_str_opt(base_codec::json_get(args, "text"), "text")?
   mcp_val_str_opt(base_codec::json_get(args, "title"), "title")?
   mcp_val_str_opt(base_codec::json_get(args, "kind"), "kind")?
@@ -58,9 +85,35 @@ fn validate_chat_post_args(args : base_codec::Json) -> Result[Unit, String] {
   }
 }
 
+// Arguments agents often name otherwise, read as the declared name where that is left out (tools/chat.ts `aliased`):
+// never declared, so the tool lists keep their weight.
+fn aliased_tool_args(tool : String, args : base_codec::Json) -> base_codec::Json {
+  let pairs = match tool {
+    "session_send" => [("to", "chat"), ("text", "message")]
+    "session_history" => [("chat", "session")]
+    _ => return args
+  }
+  let mut fields = match args { Obj(fs) => fs; _ => return args }
+  for pair in pairs {
+    let (name, alias) = pair
+    if base_codec::json_get(args, name).is_some() { continue }
+    match base_codec::json_get(args, alias) {
+      Some(Str(s)) => {
+        let next : Array[(String, base_codec::Json)] = []
+        for f in fields { next.push(f) }
+        next.push((name, base_codec::json_str(s)))
+        fields = next
+      }
+      _ => ()
+    }
+  }
+  base_codec::json_obj(fields)
+}
+
 fn validate_chat_create_args(args : base_codec::Json) -> Result[Unit, String] {
   mcp_val_str_opt(base_codec::json_get(args, "station"), "station")?
-  mcp_val_str_arr_opt(base_codec::json_get(args, "files"), "files")
+  mcp_val_str_arr_opt(base_codec::json_get(args, "files"), "files")?
+  match chat_create_refusal(args) { Some(why) => Err(why); None => Ok(()) }
 }
 
 fn validate_chat_list_args(args : base_codec::Json) -> Result[Unit, String] {

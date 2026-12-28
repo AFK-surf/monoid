@@ -1,8 +1,8 @@
 // Where the Pion core keeps its files on Windows (`STILLFAIL_CORE=pion`): the place `client/hermes-host/win_core.c`
 // `mb_core_data_dir` keeps the TypeScript core's, so a switch between the two cores carries everything over in place
 // and `core_secure_win.c` finds the desktop app's sealed keys beside it:
-//   - `$MBUI_CORE_DATA` (the process's own environment, as `_wgetenv` reads it), else
-//   - built in still.fail's desktop app's place (`MBUI_OWN=1` in the app's own environment: `scripts/win.sh`'s stable,
+//   - `$STILLFAIL_CORE_DATA` (the process's own environment, as `_wgetenv` reads it), else
+//   - built in still.fail's desktop app's place (`INVAR_OWN=1` in the app's own environment: `scripts/win.sh`'s stable,
 //     beta, monoid and monoid-beta), that app's userData's `core` (`%APPDATA%\<its name>\core`: still.fail,
 //     youdid.wtf, monoid, monoid.zone), else
 //   - `%LOCALAPPDATA%\<the app's id>\core`, the id `fail.still.mbui` where it has none (the preview's).
@@ -16,10 +16,10 @@
 #include <string.h>
 
 typedef struct {
-  const char *core_data; // $MBUI_CORE_DATA
-  const char *own;       // the app's MBUI_OWN
-  const char *app_name;  // the app's name (MBUI_APP_NAME)
-  const char *app_id;    // the app's id (MBUI_APP_ID)
+  const char *core_data; // $STILLFAIL_CORE_DATA
+  const char *own;       // the app's INVAR_OWN
+  const char *app_name;  // the app's name (INVAR_APP_NAME)
+  const char *app_id;    // the app's id (INVAR_APP_ID)
   const char *roaming;   // FOLDERID_RoamingAppData (%APPDATA%)
   const char *local;     // FOLDERID_LocalAppData (%LOCALAPPDATA%)
 } sf_win_dir_parts;

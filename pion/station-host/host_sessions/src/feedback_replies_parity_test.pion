@@ -10,7 +10,8 @@ import "station_store"
 import "station_sys"
 import "station_tools"
 
-test "parity(feedback-replies): feedback_reply sends trimmed answer, validates args, formats 404/offline, and exposes no team-reply tool" {
+test "parity(feedback-replies): feedback_reply sends trimmed answer, validates args, formats 404/offline, and exposes no team-reply tool" (w : World) {
+  station_sys::set_world(w)
   // 1. Real SQLite feedback_session check (known vs unknown session).
   let dir = "pion-fbr-" + host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir feedback dir")

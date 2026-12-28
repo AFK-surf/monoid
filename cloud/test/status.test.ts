@@ -3,6 +3,8 @@ import test from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { harness, NOW_MS } from "./harness.ts";
 
+let actionsKeys: ReturnType<typeof generateKeyPair> | undefined;
+
 // A cron at a minute that is only the every-minute one's (not the hourly models' at :07, not a probe's): the real
 // clock's minute made the hourly catalog's fetch of models.dev run in the test at :07 (2026-11-08, run 42469996303).
 const EVERY_MINUTE_ONLY = new Date(Date.UTC(2026, 0, 1, 0, 1));
@@ -79,7 +81,7 @@ test("the status page's numbers: what the cron found of each service, a failure 
 });
 
 test("incidents come from the repository's workflow alone, and show as its issues say: opened, then closed", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const h = await harness({
     statusRepoId: "42",
@@ -122,7 +124,7 @@ test("incidents come from the repository's workflow alone, and show as its issue
 });
 
 test("a branch pipeline hands an R2 chunk to its readers by a receipt", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const h = await harness({ statusRepoId: "42", push: () => ({ status: 200, body: JSON.stringify({ keys: [jwk] }) }) });
   try {
@@ -136,31 +138,55 @@ test("a branch pipeline hands an R2 chunk to its readers by a receipt", async ()
     for (const wrong of [{ repository_id: "41" }, { event_name: "pull_request" }, { workflow_ref: "o/r/.github/workflows/other.yml@" + ref }]) {
       assert.equal((await put(wrong)).status, 401);
     }
-    // mbui-check.yml may stage on main (push, schedule, workflow_dispatch, with or without job_workflow_ref)
-    // and when called from mbui-testflight.yml or pipeline.yml at the same ref, while direct
-    // pipeline.yml@refs/heads/main, cross-ref callers, mismatched job_workflow_ref, or workflow_run stay refused.
-    const mainRef = "refs/heads/main";
-    for (const allowed of [
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "schedule", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "schedule", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: `o/r/.github/workflows/mbui-testflight.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/pipeline.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-    ]) {
-      assert.equal((await put(allowed)).status, 201);
+    const pull = "refs/pull/42/merge";
+    const queue = "refs/heads/gh-readonly-queue/main/pr-42-abc";
+    for (const file of ["pipeline.yml", "ci.yml"]) {
+      const stage = (event_name: string, ref: string, workflowRef = ref) => ({
+        event_name, ref, workflow_ref: `o/r/.github/workflows/${file}@${workflowRef}`,
+      });
+      for (const allowed of [
+        stage("push", ref),
+        stage("workflow_dispatch", ref),
+        stage("pull_request", pull),
+        stage("merge_group", queue),
+      ]) {
+        assert.equal((await put(allowed)).status, 201, JSON.stringify(allowed));
+      }
+      for (const denied of [
+        stage("push", "refs/heads/main"),
+        stage("workflow_dispatch", "refs/heads/main"),
+        stage("pull_request", "refs/heads/main"),
+        stage("pull_request", "refs/pull/42/head"),
+        stage("pull_request", "refs/pull/foo/merge"),
+        stage("pull_request", pull, ref),
+        stage("pull_request_target", pull),
+        stage("merge_group", ref),
+        stage("merge_group", "refs/heads/gh-readonly-queue/"),
+        stage("merge_group", "refs/heads/gh-readonly-queue/main/"),
+        stage("merge_group", "refs/heads/gh-readonly-queue//pr-42-abc"),
+        stage("merge_group", "refs/heads/gh-readonly-queue-other/main"),
+        stage("push", pull),
+        { ...stage("pull_request", pull), repository_id: "41" },
+        { ...stage("merge_group", queue), workflow_ref: `o/r/.github/workflows/other.yml@${queue}` },
+      ]) {
+        assert.equal((await put(denied)).status, 401, JSON.stringify(denied));
+      }
     }
+    // Only pipeline.yml and ci.yml stage. The retired mbui-check.yml (deleted with the MoonBit app in #10203) staged on
+    // main, directly or called from pipeline.yml or the TestFlight workflow: its tokens are refused now, whatever calls it.
+    const mainRef = "refs/heads/main";
+    const retired = `o/r/.github/workflows/mbui-check.yml@${mainRef}`;
     for (const wrongMain of [
       { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/pipeline.yml@${mainRef}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/other.yml@${mainRef}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${ref}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/pipeline.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${ref}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/other.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "pull_request", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "workflow_run", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: `o/r/.github/workflows/mbui-testflight.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-testflight.yml@${mainRef}` },
+      { ref: mainRef, event_name: "push", workflow_ref: retired },
+      { ref: mainRef, event_name: "schedule", workflow_ref: retired },
+      { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: retired },
+      { ref: mainRef, event_name: "push", workflow_ref: retired, job_workflow_ref: retired },
+      { ref: ref, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${ref}` },
+      { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: `o/r/.github/workflows/testflight.yml@${mainRef}`, job_workflow_ref: retired },
+      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/pipeline.yml@${mainRef}`, job_workflow_ref: retired },
     ]) {
-      assert.equal((await put(wrongMain)).status, 401);
+      assert.equal((await put(wrongMain)).status, 401, JSON.stringify(wrongMain));
     }
     const sent = await put({});
     assert.equal(sent.status, 201);
@@ -182,7 +208,7 @@ test("a branch pipeline hands an R2 chunk to its readers by a receipt", async ()
 });
 
 test("the branch pipeline gets a short PUT link for a single immutable CI object", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const signer = { accessKeyId: "b".repeat(32), secretAccessKey: "c".repeat(64), sessionToken: "test-session-token" };
   const fixture = (seconds: number) => harness({
@@ -207,6 +233,15 @@ test("the branch pipeline gets a short PUT link for a single immutable CI object
       { ref: "refs/heads/main", workflow_ref: "o/r/.github/workflows/pipeline.yml@refs/heads/main" },
       { workflow_ref: `o/r/.github/workflows/other.yml@${ref}` }]) {
       assert.equal((await ticket(4, wrong)).status, 401);
+    }
+    for (const [event_name, ref] of [
+      ["pull_request", "refs/pull/42/merge"],
+      ["merge_group", "refs/heads/gh-readonly-queue/main/pr-42-abc"],
+    ] as const) {
+      const response = await ticket(4, { event_name, ref, workflow_ref: `o/r/.github/workflows/ci.yml@${ref}` });
+      assert.equal(response.status, 201, event_name);
+      const { upload } = await response.json() as { upload: string };
+      assert.match(new URL(upload).pathname, /^\/stillfail-releases\/staged\/ci-natives\//);
     }
     for (const invalid of [0, 32 * 1024 * 1024 + 1, 1.5, "4"]) {
       assert.equal((await ticket(invalid)).status, 400);
@@ -245,7 +280,7 @@ test("the branch pipeline gets a short PUT link for a single immutable CI object
 });
 
 test("a pipeline's token stands with GitHub's clock a little ahead, and GitHub's keys not had are a 503, not a refusal", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const ref = "refs/heads/branch";
   const claims = { repository: "o/r", repository_id: "42", ref, event_name: "push", sha: "a".repeat(40), workflow_ref: `o/r/.github/workflows/pipeline.yml@${ref}` };
@@ -275,5 +310,120 @@ test("a pipeline's token stands with GitHub's clock a little ahead, and GitHub's
     assert.equal((await put(down, "not-a-token")).status, 401);
   } finally {
     await down.close();
+  }
+});
+
+test("status checks survive RelayLoad errors, isolate degraded from consecutive down failures, bound day windows, and ignore malformed incident entries", async () => {
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
+  const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
+  const beijing = "https://203.0.113.7";
+  const h = await harness({
+    statusRepoId: "42",
+    relayUrls: beijing,
+    relayNames: { [beijing]: "北京" },
+    statusPages: { site: "https://site.test/", share: "https://share.test/" },
+    push: (request) => {
+      if (request.url === "https://token.actions.githubusercontent.com/.well-known/jwks") {
+        return { status: 200, body: JSON.stringify({ keys: [jwk] }) };
+      }
+      return { status: 200 };
+    },
+  });
+  try {
+    const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+    await bucket.put("station.json", "{}");
+    const api = (await h.mf.getWorker("api")) as unknown as { scheduled(options: { cron: string; scheduledTime: Date }): Promise<{ outcome: string }> };
+    const cron = async () => assert.equal((await api.scheduled({ cron: "* * * * *", scheduledTime: EVERY_MINUTE_ONLY })).outcome, "ok");
+    const status = async () => (await (await h.fetch("/v1/status")).json()) as Status & { incidents: unknown[] };
+    const states = (s: Status) => Object.fromEntries(s.services.map((v) => [v.name ?? v.id, v.state]));
+    const own = new URL(h.origin).host;
+
+    // 1. RelayLoad.lastSampled throwing must not abort checkServices or drop page/API/releases checks.
+    const loads = await h.object("RELAY_LOAD", "primary");
+    await loads.sqlRows("ALTER TABLE samples RENAME TO samples_bak");
+    await cron();
+    assert.deepEqual(states(await status()), { site: "up", share: "up", api: "up", releases: "up", [own]: "unknown", 北京: "unknown" });
+
+    // Once RelayLoad recovers, relays are checked and recorded normally again.
+    await loads.sqlRows("ALTER TABLE samples_bak RENAME TO samples");
+    await cron();
+    assert.deepEqual(states(await status()), { site: "up", share: "up", api: "up", releases: "up", [own]: "up", 北京: "up" });
+
+    // 2. A degraded check must stay degraded on the first failure, flip to down on the 2nd consecutive failure,
+    //    and return to up only on an actual up sample.
+    const statusNs = (await h.mf.getDurableObjectNamespace("SERVICE_STATUS", "api")) as unknown as {
+      idFromName(name: string): unknown;
+      get(id: unknown): {
+        record(checks: { id: string; found: "up" | "degraded" | "down" }[]): Promise<void>;
+        view(ids: string[]): Promise<{ id: string; state: string; days: (number | null)[] }[]>;
+      };
+    };
+    const statusDo = statusNs.get(statusNs.idFromName("primary"));
+    const relayId = "relay:https://budget-test.example";
+    await statusDo.record([{ id: relayId, found: "degraded" }]);
+    const degradedView = (await statusDo.view([relayId]))[0]!;
+    assert.equal(degradedView.state, "degraded");
+    assert.equal(degradedView.days.at(-1), 0);
+    await statusDo.record([{ id: relayId, found: "down" }]);
+    assert.equal((await statusDo.view([relayId]))[0]!.state, "degraded");
+    // A subsequent degraded check resets the consecutive failure count without claiming up.
+    await statusDo.record([{ id: relayId, found: "degraded" }]);
+    assert.equal((await statusDo.view([relayId]))[0]!.state, "degraded");
+    await statusDo.record([{ id: relayId, found: "down" }]);
+    assert.equal((await statusDo.view([relayId]))[0]!.state, "degraded");
+    await statusDo.record([{ id: relayId, found: "down" }]);
+    assert.equal((await statusDo.view([relayId]))[0]!.state, "down");
+    await statusDo.record([{ id: relayId, found: "degraded" }]);
+    assert.equal((await statusDo.view([relayId]))[0]!.state, "degraded");
+    await statusDo.record([{ id: relayId, found: "up" }]);
+    assert.equal((await statusDo.view([relayId]))[0]!.state, "up");
+
+    // 3. Future-dated rows (e.g., clock stepped backward) must never expand days past DAYS (30).
+    assert.equal((await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 2 * 86_400 }) })).status, 200);
+    await statusDo.record([{ id: "api", found: "up" }]);
+    assert.equal((await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: -2 * 86_400 }) })).status, 200);
+    const bounded = (await statusDo.view(["api"]))[0]!;
+    assert.equal(bounded.days.length, 30);
+
+    // 4. Null/non-object entries in incidents or labels, or non-integer issue numbers, are ignored instead of returning 500.
+    const token = await new SignJWT({
+      repository: "o/r",
+      repository_id: "42",
+      workflow_ref: "o/r/.github/workflows/status-incidents.yml@refs/heads/main",
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "actions" })
+      .setIssuer("https://token.actions.githubusercontent.com")
+      .setAudience(h.origin)
+      .setIssuedAt()
+      .setExpirationTime("10 years")
+      .sign(privateKey);
+    const validIssue = {
+      number: 9,
+      html_url: "https://github.com/o/r/issues/9",
+      title: "Relay degraded",
+      body: "Checking routes.",
+      created_at: "2030-01-01T11:00:00Z",
+      closed_at: null,
+      labels: [null, "not-an-object", { name: "P1" }],
+    };
+    const sent = await h.fetch("/v1/status/incidents", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      body: JSON.stringify([null, "not-an-object", { ...validIssue, number: 1.5 }, validIssue]),
+    });
+    assert.equal(sent.status, 200);
+    assert.deepEqual((await status()).incidents, [
+      {
+        number: 9,
+        url: validIssue.html_url,
+        level: "P1",
+        title: validIssue.title,
+        body: validIssue.body,
+        start: validIssue.created_at,
+        end: null,
+      },
+    ]);
+  } finally {
+    await h.close();
   }
 });

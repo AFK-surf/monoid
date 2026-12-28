@@ -1,0 +1,100 @@
+let usage : String = "usage: stillfail-runner --dir <run/runners> --id <id> [--cwd <dir>] [--pty <cols>x<rows>] -- <program> <args…>\n       (Windows) stillfail-runner --job -- <program> <args…>\n       (Windows) stillfail-runner --ps | --suspend <pid>… | --resume <pid>…"
+
+struct Args {
+  mode : String
+  dir : String
+  id : String
+  cwd : Option[String]
+  cols : Int
+  rows : Int
+  linger : UInt64
+  settle : UInt64
+  cmd : Array[String]
+}
+
+fn tail(a : Array[String], i : Int) -> Array[String] {
+  let r : Array[String] = []
+  for k in i..<a.length() { r.push(a[k]) }
+  r
+}
+
+fn size(s : String) -> (Int, Int) {
+  let parts = s.split("x")
+  if parts.length() != 2 { return (0, 0) }
+  let c = unsigned(parts[0]).unwrap_or(0UL)
+  let r = unsigned(parts[1]).unwrap_or(0UL)
+  if c > 65535UL || r > 65535UL || c == 0UL || r == 0UL { (0, 0) } else { (c.to_int(), r.to_int()) }
+}
+
+fn cli(a : Array[String], win : Bool) -> Result[Args, String] {
+  let mut i = 1
+  let flag = if a.length() > 1 { a[1] } else { "" }
+  let mut dir : Option[String] = None
+  let mut id : Option[String] = None
+  let mut cwd : Option[String] = None
+  let mut cols = 0
+  let mut rows = 0
+  let mut linger = 86400000UL
+  let mut settle = 1000UL
+  let mut mode = ""
+  if flag == "--relay-pty" {
+    mode = flag
+    i = 2
+    cols = 120
+    rows = 36
+    if a.length() > 3 && a[2] == "--size" {
+      let (c, r) = size(a[3])
+      cols = c
+      rows = r
+      i = 4
+    }
+    if cols == 0 || i >= a.length() { return Err("--relay-pty [--size <cols>x<rows>] <program> [args...]") }
+  } else if win && flag == "--job" {
+    if a.length() < 4 || a[2] != "--" { return Err("usage: stillfail-runner --job -- <program> <args…>") }
+    mode = flag
+    i = 3
+  } else if win && (flag == "--ps" || flag == "--suspend" || flag == "--resume") {
+    mode = flag
+    i = 2
+    let mut ok = (flag == "--ps") == (a.length() == 2)
+    for k in 2..<a.length() { if unsigned(a[k]).unwrap_or(4294967296UL) > 4294967295UL { ok = false } }
+    if !ok { return Err("usage: stillfail-runner --ps | --suspend <pid>… | --resume <pid>…") }
+  } else {
+    while i < a.length() {
+      let key = a[i]
+      i = i + 1
+      if key == "--" { break }
+      if !["--id", "--dir", "--cwd", "--pty", "--linger-ms", "--settle-ms"].contains(key) { return Err("unknown argument " + key) }
+      if i == a.length() { return Err(key + " needs a value") }
+      let v = a[i]
+      i = i + 1
+      match key {
+        "--dir" => dir = Some(v)
+        "--id" => id = Some(v)
+        "--cwd" => cwd = Some(v)
+        "--pty" => {
+          let (c, r) = size(v)
+          if c == 0 { return Err("--pty needs <cols>x<rows>, not " + quote(v)) }
+          cols = c
+          rows = r
+        }
+        _ => match unsigned(v) {
+          None => return Err(key + " needs a number of ms")
+          Some(ms) => if key == "--linger-ms" { linger = ms } else { settle = ms }
+        }
+      }
+    }
+    if dir.is_none() { return Err("--dir is required") }
+    if id.is_none() { return Err("--id is required") }
+    let name = id.unwrap_or("")
+    if name == "" || name.starts_with(".") || name.contains("/") || name.contains("\\") { return Err("bad id " + quote(name)) }
+    if i >= a.length() { return Err("no program given after --") }
+  }
+  Ok(Args::{mode, dir: dir.unwrap_or(""), id: id.unwrap_or(""), cwd, cols, rows, linger, settle, cmd: tail(a, i) })
+}
+
+test "CLI sizes and modes" {
+  debug_assert(size("65536x1") == (0, 0) && size("1x65535") == (1, 65535), "size")
+  debug_assert(cli(["r", "--ps"], true).is_ok() && cli(["r", "--suspend"], true).is_err(), "windows")
+  debug_assert(cli(["r", "--dir", "d", "--id", ".hidden", "--", "x"], false).is_err(), "id")
+}

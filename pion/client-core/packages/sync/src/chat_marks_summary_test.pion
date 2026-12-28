@@ -1,0 +1,224 @@
+// A persisted station count must have the same lifetime and answer as the rows it replaces.
+import "base_codec"
+import "sql"
+import "store"
+import "views"
+
+fn cms_project(db : sql::Sql, memo : views::MarksMemo, keys : Array[String] = [], email : String = "lin@example.com", viewer : String = "u-lin") -> String {
+  match views::project_workspace_marks(db, email, viewer_id=viewer, memo=Some(memo), summary=true,
+    summary_keys=Some(fn(_ : String) -> Array[String] { keys })) {
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn cms_fill(db : sql::Sql) -> String {
+  let m = views::MarksMemo::new()
+  let out = cms_project(db, m)
+  match m.flush_marks_rows(db) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => out
+  }
+}
+
+fn cms_count(db : sql::Sql) -> Int {
+  sql::col_int(mt_rows(db, "SELECT count(*) FROM chat_marks_sum")[0], 0)
+}
+
+test "marks counts upgrade only on flush, preserving all rows and invalidating in the chat transaction" {
+  let name = "marks-count-upgrade"
+  let (db, s) = mbb_open(name)
+  cmr_index(db)
+  mbb_roster(db, OPS_WS, "Core", 2)
+  let st = OPS_WS + "/st1"
+  let other = OPS_WS + "/st2"
+  mbb_chat(db, st, 2, 1002)
+  mbb_chat(db, st, 0, 1001)
+  // Raw fixtures start unmade. Finish their normal derivation before seeding the old cache.
+  mt_must(store::derive_chat_step_in(db, 256) is sql::SqlResult::Ok(_), "derive fixture")
+  let full = cmr_fill(db)
+  let kept = mt_rows(db, "SELECT * FROM chat_marks_row ORDER BY id")
+  mt_must(kept.length() == 2, "legacy rows")
+  db.close()
+  let d = css_real_db(s, name)
+  mt_must(cmr_count(d) == 2, "reopened legacy has " + cmr_count(d).to_string())
+  mt_must(d.verified_tables.contains("chat_marks") && d.verified_tables.contains(store::CHAT_MARKS_ROW) && !d.indexes_later.contains("chat_marks"), "legacy schema ready")
+  let m = views::MarksMemo::new()
+  let start = s.ran.length()
+  let expected = cms_project(d, m)
+  mt_must(om_writes(s, start).length() == 0 && mt_rows(d, "SELECT name FROM sqlite_master WHERE name='chat_marks_sum'").length() == 0, "no install on open or read")
+  s.fail_commits = 1
+  mt_must(m.flush_marks_rows(d) is sql::SqlResult::Err(_), "install commit refused")
+  mt_must(mt_rows(d, "SELECT name FROM sqlite_master WHERE name='chat_marks_sum' OR (name LIKE 'chat_marks_row_drop_%' AND instr(sql,'chat_marks_sum')>0)").length() == 0 &&
+    cmr_count(d) == 2 && d.verified_tables.get("chat_marks_sum") == Some(false), "failed migration restores legacy schema")
+  let retry = views::MarksMemo::new()
+  mt_must(cms_project(d, retry) == expected, "retry reads legacy rows")
+  match retry.flush_marks_rows(d) {
+    sql::SqlResult::Ok(n) => mt_must(n == 0 && cms_count(d) == 2, "rows " + n.to_string() + " counts " + cms_count(d).to_string())
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let after = mt_rows(d, "SELECT * FROM chat_marks_row ORDER BY id")
+  mt_must(after.length() == kept.length(), "legacy row count")
+  for i, row in kept {
+    mt_must(base_codec::json_stringify(base_codec::json_arr(after[i])) == base_codec::json_stringify(base_codec::json_arr(row)), "preserve old row")
+  }
+  d.close()
+  let next = css_real_db(s, name)
+  mt_must(!next.verified_tables.contains("chat_marks_sum"), "lazy verification")
+  let warm = views::MarksMemo::new()
+  let at = s.ran.length()
+  mt_must(cms_project(next, warm) == expected && next.verified_tables.get("chat_marks_sum") == Some(true), "reopen verifies")
+  mt_must(pcs_asked(s, at, s.ran.length(), views::MARKS_MANY) == 0 && pcs_asked(s, at, s.ran.length(), views::MARKS_ONE) == 0, "counts without rows")
+  let hydrate = s.ran.length()
+  mt_must(mbb_marks(next, warm, false) == full && pcs_asked(s, hydrate, s.ran.length(), views::MARKS_MANY) == 1, "batch on full")
+  mt_exec(next, "PRAGMA recursive_triggers=OFF")
+  let replace = "INSERT OR REPLACE INTO chat(station,id,archived,ord,json) VALUES ('" + st + "','k1002',"
+  for pair in [(replace + "0,0,'{}')", 1), (replace + "1,0,'{}')", 2),
+    ("UPDATE chat SET station='" + other + "'", 0), ("UPDATE chat SET archived=1", 1), ("DELETE FROM chat", 1)] {
+    mt_exec(next, "BEGIN")
+    mt_run(next, pair.0)
+    mt_must(cms_count(next) == pair.1, pair.0)
+    mt_exec(next, "ROLLBACK")
+    mt_must(cms_count(next) == 2, "rollback restores counts")
+  }
+  mt_run(next, "UPDATE chat SET archived=1")
+  let _ = cms_fill(next)
+  mt_run(next, "UPDATE chat SET archived=0")
+  mt_must(cms_count(next) == 1, "restore invalidates")
+  s.dispose()
+}
+
+test "marks counts keep waits apart, refresh sparse keys, and discard stale snapshots" {
+  let (db, s) = mbb_open("marks-count-keys")
+  cmr_index(db)
+  mbb_roster(db, OPS_WS, "Core", 2)
+  let st = OPS_WS + "/st1"
+  let other = OPS_WS + "/st2"
+  mbb_chat(db, st, 2, 1002)
+  mbb_chat(db, other, 1, 2001)
+  let m = views::MarksMemo::new()
+  m.outbox_resolved(other, 2001, 6)
+  let _ = cms_project(db, m)
+  // (a wait settled by words taken is kept apart, its counts left out: version 2 names it)
+  mt_must(m.flush_marks_rows(db) is sql::SqlResult::Ok(_) && cms_count(db) == 2, "resolved wait named apart")
+  let other_sum = "SELECT ver, base FROM chat_marks_sum WHERE station='" + other + "'"
+  mt_must(sql::col_int(mt_rows(db, other_sum)[0], 0) == 2 && sql::col_text(mt_rows(db, other_sum)[0], 1).ends_with(";[\"k2001\"]"), "wait named")
+  let waiting = cms_fill(db)
+  mt_must(cms_count(db) == 2, "waiting station kept with its wait named")
+  mt_run(db, "INSERT INTO thread(station,id,surface,json,last,read,unread) VALUES (?,2001,'chat','{}',6,0,0)", params=[base_codec::json_str(other)])
+  mt_run(db, "INSERT INTO entry(station,thread,n,json) VALUES (?,2001,6,json_object('kind','message','authorKind','person'))", params=[base_codec::json_str(other)])
+  let settled_at = s.ran.length()
+  mt_must(cms_fill(db) != waiting && cms_count(db) == 2, "entry settles the wait each read, the counts kept")
+  mt_must(pcs_asked(s, settled_at, s.ran.length(), views::MARKS_MANY) == 0 && pcs_asked(s, settled_at, s.ran.length(), views::MARKS_POINTS) == 1, "read by key")
+  mt_run(db, "DELETE FROM entry")
+  mt_must(cms_fill(db) == waiting, "wait returns")
+  mt_run(db, "UPDATE chat SET json=json_set(json,'$.card.card.type','login','$.card.card.login','id') WHERE asks=1")
+  let _ = cms_fill(db)
+  mt_must(cms_count(db) == 2 && sql::col_text(mt_rows(db, other_sum)[0], 1).ends_with(";[\"k2001\"]"), "login named as a wait")
+  mt_run(db, "DELETE FROM chat WHERE asks=1")
+  let expected = cms_fill(db)
+  mt_must(cms_count(db) == 2, "empty station cached")
+  // (a chat named by id is read by its key; a failure named, where nothing alerts, of the counts alone)
+  for pair in [("chat:" + st + "/k1002", 1), ("fail:" + st + "/k1002@1", 0), (st + "/k1002@1", 0)] {
+    let (key, points) = pair
+    let memo = views::MarksMemo::new()
+    let _ = cms_project(db, memo)
+    let at = s.ran.length()
+    mt_must(cms_project(db, memo, keys=[key]) == expected && pcs_asked(s, at, s.ran.length(), views::MARKS_ONE) == 0 &&
+      pcs_asked(s, at, s.ran.length(), views::MARKS_MANY) == 0 && pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS) == points, key)
+    let whole = views::MarksMemo::new()
+    let _ = mbb_marks(db, whole, true)
+    let found = memo.summary_inbox_items(OPS_WS, None, [key], [])
+    mt_must(found.length() == whole.summary_inbox_items(OPS_WS, None, [key], []).length(), "items as the rows read whole find")
+  }
+  let named = views::MarksMemo::new()
+  let _ = cms_project(db, named, keys=["chat:" + st + "/k1002"])
+  mt_must(named.summary_inbox_items(OPS_WS, None, ["chat:" + st + "/k1002"], []).length() == 1, "hydrated indexes")
+  for tracked in [true, false] {
+    let memo = views::MarksMemo::new()
+    let _ = cms_project(db, memo)
+    mt_run(db, "UPDATE chat SET unread=0")
+    if tracked { memo.changed(st, ["k1002"]) }
+    let fresh = cms_project(db, memo)
+    mt_must(fresh != expected && fresh == cms_fill(db), "changed station")
+    mt_run(db, "UPDATE chat SET unread=1")
+    let _ = cms_fill(db)
+  }
+  for q in ["UPDATE chat_marks_sum SET base='broken'", "UPDATE chat_marks_sum SET ver=2", "UPDATE chat_marks_sum SET viewer='other'"] {
+    mt_run(db, q)
+    let at = s.ran.length()
+    mt_must(cms_fill(db) == expected && pcs_asked(s, at, s.ran.length(), views::MARKS_MANY) == 1, q)
+  }
+  mt_run(db, "DELETE FROM chat_marks_sum")
+  for q in ["UPDATE chat SET unread=1", "BEGIN; ROLLBACK"] {
+    let memo = views::MarksMemo::new()
+    let _ = cms_project(db, memo)
+    mt_exec(db, q)
+    mt_must(memo.flush_marks_rows(db) is sql::SqlResult::Ok(0) && cms_count(db) == 0, "stale counts refused")
+  }
+  s.dispose()
+}
+
+test "marks counts validate the viewer, schema, read-only handle and overlay transitions on one station" {
+  let name = "marks-count-single"
+  let (db, s) = mbb_open(name)
+  cmr_index(db)
+  mbb_roster(db, OPS_WS, "Core", 1)
+  let st = OPS_WS + "/st1"
+  mbb_chat(db, st, 2, 1002)
+  mt_must(store::derive_chat_step_in(db, 256) is sql::SqlResult::Ok(_), "derive")
+  let expected = cms_fill(db)
+  let start = s.ran.length()
+  let _ = cms_project(db, views::MarksMemo::new(), email="LIN@EXAMPLE.COM")
+  mt_must(pcs_asked(s, start, s.ran.length(), views::MARKS_ONE) == 0, "case folded email")
+  let _ = cms_project(db, views::MarksMemo::new(), email="jo@example.com")
+  let _ = cms_project(db, views::MarksMemo::new(), viewer="other")
+  mt_must(pcs_asked(s, start, s.ran.length(), views::MARKS_ONE) == 2, "both identity fields matter")
+  for settled in [true, false] {
+    let memo = views::MarksMemo::new()
+    let _ = cms_project(db, memo)
+    if settled { let _ = memo.note_ask_settled("settled") } else { memo.outbox_resolved(st, 1002, 6) }
+    let at = s.ran.length()
+    mt_must(cms_project(db, memo) == expected && pcs_asked(s, at, s.ran.length(), views::MARKS_ONE) == 1, "hydrate overlay")
+  }
+  mt_exec(db, "DROP TRIGGER chat_marks_row_drop_upd; CREATE TRIGGER chat_marks_row_drop_upd AFTER UPDATE ON chat BEGIN SELECT 1; END")
+  mt_run(db, "UPDATE chat_marks_sum SET base='0,0,0,0,0,0,0,0,0,0,0,0,0,0,0'")
+  db.close()
+  let reopened = css_real_db(s, name)
+  let at = s.ran.length()
+  mt_must(cms_fill(reopened) == expected && pcs_asked(s, at, s.ran.length(), views::MARKS_ONE) == 1, "drift bypasses stale counts")
+  mt_must(cms_count(reopened) == 1 && reopened.verified_tables.get("chat_marks_sum") == Some(true), "flush repaired trigger")
+  mt_exec(reopened, "PRAGMA user_version=1000")
+  reopened.close()
+  let ro = css_real_db(s, name)
+  let from = s.ran.length()
+  mt_must(ro.read_only && cms_fill(ro) == expected && pcs_asked(s, from, s.ran.length(), views::MARKS_ONE) == 1 && om_writes(s, from).length() == 0, "read-only bypass")
+  ro.close()
+  s.dispose()
+}
+
+test "marks counts installed inside a deferred transaction do not survive an outer rollback" {
+  let (db, s) = mbb_open("marks-count-outer-rollback")
+  cmr_index(db)
+  mbb_roster(db, OPS_WS, "Core", 1)
+  let st = OPS_WS + "/st1"
+  mbb_chat(db, st, 2, 1002)
+  // Old triggers leave this stale count untouched.
+  mt_exec(db, store::MARKS_SUM_TABLE)
+  mt_run(db, "INSERT INTO chat_marks_sum VALUES (?, ?, 1, '0,0,0,0,0,0,0,0,0,0,0,0,0,0,0')",
+    params=[base_codec::json_str(st), base_codec::json_str("[\"u-lin\",\"lin@example.com\"]")])
+  let memo = views::MarksMemo::new()
+  let expected = cms_project(db, memo)
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  // A top-level Burst releases its savepoint and commits. Nest it so only the savepoint closes.
+  let saved = db.in_soon_tx(schedule, fn(_ : sql::Burst) -> sql::SqlResult[Int] { memo.flush_marks_rows(db) })
+  mt_must(saved is sql::SqlResult::Ok(1) && db.has_soon_open() && cmr_count(db) == 1, "savepoint released")
+  mt_must(db.verified_tables.get("chat_marks_sum").is_none(), "installation is provisional")
+  mt_must(store::marks_sum_ready(db) == Some(true), "the batch can see the new schema")
+  s.fail_commits = 1
+  mt_must(db.flush_soon() is sql::SqlResult::Err(_) && !db.has_soon_open(), "outer commit failed")
+  mt_must(db.verified_tables.get("chat_marks_sum") != Some(true) && store::marks_sum_ready(db) == Some(false), "verify restored triggers")
+  mt_must(cmr_count(db) == 0 && cms_fill(db) == expected && cmr_count(db) == 1, "ignore stale counts and refill rows")
+  mt_must(db.verified_tables.get("chat_marks_sum") == Some(true) && cms_project(db, views::MarksMemo::new()) == expected, "committed retry")
+  s.dispose()
+}

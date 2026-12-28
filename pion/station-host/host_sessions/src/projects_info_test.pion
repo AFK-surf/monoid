@@ -22,7 +22,8 @@ fn projects_said(home : String, step : String, file : String, said : String) -> 
 
 fn done[T](step : String, r : Result[T,String]) -> Unit { match r { Ok(_) => (); Err(e) => panic(step + ": " + e) } }
 
-test "PROJECTS.jsonl as Node keeps it: set, refs replaced, an index-named project, cleared, deleted, renamed, merged, a proposal, pruned, a line that does not read" {
+test "PROJECTS.jsonl as Node keeps it: set, refs replaced, an index-named project, cleared, deleted, renamed, merged, a proposal, pruned, a line that does not read" (w : World) {
+  station_sys::set_world(w)
   let home = scratch("projects-info")
   done("1",update_project_info(home," Pion ",Some(pj("\" a note \"")),Some(pj("[\"https://b\",\"https://a\",\"https://b\"]")),false,1000.0,None))
   projects_said(home,"1","{\"name\":\"Pion\",\"note\":\"a note\",\"noteAt\":1000,\"refs\":[\"https://a\",\"https://b\"],\"refsAt\":1000,\"refAts\":{\"https://a\":1000,\"https://b\":1000},\"updatedAt\":1000}\n","{\"projects\":{\"Pion\":{\"note\":\"a note\",\"noteAt\":1000,\"refs\":[\"https://a\",\"https://b\"],\"refAts\":{\"https://a\":1000,\"https://b\":1000},\"refsAt\":1000,\"updatedAt\":1000}},\"corruptLines\":0}")
@@ -58,7 +59,8 @@ test "PROJECTS.jsonl as Node keeps it: set, refs replaced, an index-named projec
   match update_project_info(home,"a,b",None,None,false,2100.0,None) { Err(e) => debug_assert(e.contains("commas"),e); Ok(_) => panic("a comma") }
 }
 
-test "members' projects routes: PROJECTS.jsonl read and set, a chat classified by a person locked and its project registered" {
+test "members' projects routes: PROJECTS.jsonl read and set, a chat classified by a person locked and its project registered" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("projects-routes")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db,1).is_ok(),"schema")

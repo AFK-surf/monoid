@@ -1,0 +1,182 @@
+// A station's shared chat row as the device keeps and shows it (`data.ts` `inWords`, `chat-row.ts` `worded`): the one
+// place a row a station said is put in words. What it names (`named`) becomes its title, `""` where it names nothing (a
+// chat no one named is called a new chat only as it is shown: `titles_view.pion`), its last line in words (one only
+// quoting, the local page's admin, a channel's event or author), and `named` let go of. A `NormalizedChatRow` is made
+// here alone, so a row a station said cannot reach a page unworded.
+
+import "base_codec"
+import "i18n"
+
+/// A chat row in words: made only by `normalize_station_chat_row`, `normalize_archived_station_row` or, for a row the
+/// device keeps (worded as it was written), `NormalizedChatRow::kept`.
+pub struct NormalizedChatRow {
+  raw : NormalizedJson
+}
+
+/// What a `NormalizedChatRow` holds, of a type no other package can name: pionc lets another package write a public
+/// struct's fields, never make a private struct, so no row is made a `NormalizedChatRow` but here.
+struct NormalizedJson {
+  json : base_codec::Json
+}
+
+/// The row as JSON, as a page reads it.
+pub fn NormalizedChatRow::as_json(self : NormalizedChatRow) -> base_codec::Json {
+  self.raw.json
+}
+
+/// A row as the device keeps it (`chat.json`): worded as it was written, the language's change wording it again
+/// (`reword_shared_rows`).
+fn NormalizedChatRow::kept(raw : base_codec::Json) -> NormalizedChatRow {
+  NormalizedChatRow::{ raw: NormalizedJson::{ json: raw } }
+}
+
+fn srn_field(j : base_codec::Json, k : String) -> base_codec::Json {
+  base_codec::json_get(j, k).unwrap_or(base_codec::json_null())
+}
+
+fn srn_str(j : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn srn_has(j : base_codec::Json, k : String) -> Bool {
+  base_codec::json_get(j, k).is_some()
+}
+
+/// `j` with field `k` set to `v` (in its place where it stands, else last).
+fn srn_set(j : base_codec::Json, k : String, v : base_codec::Json) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      let mut replaced = false
+      for f in fs {
+        if f.0 == k {
+          out.push((k, v))
+          replaced = true
+        } else {
+          out.push(f)
+        }
+      }
+      if !replaced {
+        out.push((k, v))
+      }
+      base_codec::json_obj(out)
+    }
+    _ => j
+  }
+}
+
+/// `j` without field `k`; `j` itself where it has none.
+fn srn_without(j : base_codec::Json, k : String) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      if !srn_has(j, k) {
+        return j
+      }
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if f.0 != k {
+          out.push(f)
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    _ => j
+  }
+}
+
+/// A shared row in words (`chat-row.ts` `worded`) as it first comes: `named` its title (`""` where it names nothing,
+/// never a new chat's words), its last line only quoting or the local page's admin in words, a channel's event or
+/// author as a person reads them, and `named` let go of.
+pub fn normalize_station_chat_row(
+  row : base_codec::Json,
+  named : base_codec::Json,
+  quoted_only : Bool,
+  local_admin : Bool,
+  lang : String,
+) -> NormalizedChatRow {
+  NormalizedChatRow::{ raw: NormalizedJson::{ json: srn_without(srn_legacy_preview(srn_words(row, named, quoted_only, local_admin, lang)), "named") } }
+}
+
+/// A row kept in words put in words again (the language changed, an older core's kept row): its title of its sidecar's
+/// `named`, its quoting and admin in words, and nothing else, its last line's event already read once as it came (a
+/// line that is itself an event's words is never read again).
+pub fn reword_station_chat_row(
+  row : base_codec::Json,
+  named : base_codec::Json,
+  quoted_only : Bool,
+  local_admin : Bool,
+  lang : String,
+) -> NormalizedChatRow {
+  NormalizedChatRow::{ raw: NormalizedJson::{ json: srn_without(srn_words(row, named, quoted_only, local_admin, lang), "named") } }
+}
+
+/// What a row's sidecar says put in words: its title of what it names, its quoting and the local page's admin.
+fn srn_words(
+  row : base_codec::Json,
+  named : base_codec::Json,
+  quoted_only : Bool,
+  local_admin : Bool,
+  lang : String,
+) -> base_codec::Json {
+  let titled = match named {
+    base_codec::Json::Obj(_) => srn_set(row, "title", base_codec::json_str(chat_title_of_named_opt(named, lang).unwrap_or("")))
+    _ => row
+  }
+  match srn_field(titled, "last") {
+    base_codec::Json::Obj(fields) => {
+      if !quoted_only && !local_admin {
+        return titled
+      }
+      let mut last = base_codec::json_obj(fields)
+      if quoted_only {
+        last = srn_set(srn_without(last, "quotedOnly"), "text", base_codec::json_str(i18n::tr(lang, "station.chat.quotedOnly")))
+      }
+      if local_admin {
+        last = srn_set(last, "authorName", base_codec::json_str(i18n::tr(lang, "station.author.admin")))
+      }
+      srn_set(titled, "last", last)
+    }
+    _ => titled
+  }
+}
+
+/// A row a station's archive page or peek gives (it says what it names beside it): `normalize_station_chat_row` of
+/// what it names, its last line's quoting and the local page's admin read of it.
+pub fn normalize_archived_station_row(row : base_codec::Json, lang : String) -> NormalizedChatRow {
+  let named = srn_field(row, "named")
+  let last = srn_field(row, "last")
+  let quoted_only = base_codec::json_get(last, "quotedOnly") is Some(base_codec::Json::Bool(true))
+  let local_admin = last is base_codec::Json::Obj(_) && !(base_codec::json_get(last, "authorName") is Some(base_codec::Json::Str(_))) &&
+  srn_str(last, "authorKind") == "person" && srn_str(last, "author") == "local"
+  normalize_station_chat_row(srn_without(row, "named"), named, quoted_only, local_admin, lang)
+}
+
+/// A person's last line as an older station said it: a channel's event read of it (its words, and its sender where the
+/// channel wrote it), a channel's author named as a person reads it.
+fn srn_legacy_preview(row : base_codec::Json) -> base_codec::Json {
+  let last = srn_field(row, "last")
+  if srn_str(last, "authorKind") != "person" {
+    return row
+  }
+  let text = srn_str(last, "text")
+  let author = srn_str(last, "author")
+  let name = srn_field(last, "authorName")
+  let preview = if text.starts_with("<cmft-event ") { cmft_view_extract_preview(text) } else { None }
+  let mut worded = last
+  match preview {
+    Some((clean, sender)) => {
+      worded = srn_set(worded, "text", base_codec::json_str(clean))
+      if cmft_view_is_generic_channel_author(author) {
+        return srn_set(row, "last", srn_set(worded, "authorName", base_codec::json_str(sender)))
+      }
+    }
+    None => ()
+  }
+  if author.starts_with("channel:") && (name is base_codec::Json::Null || srn_str(last, "authorName") == author) {
+    worded = srn_set(worded, "authorName", base_codec::json_str(cmft_view_channel_author_name(author)))
+  }
+  srn_set(row, "last", worded)
+}

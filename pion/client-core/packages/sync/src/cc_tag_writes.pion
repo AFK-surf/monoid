@@ -1,0 +1,284 @@
+// A workspace's tag put another way or taken off (`tag.rename`, `tag.delete`: cc_calls_tags.pion) shown at once on the
+// `tags` page, as `cc_project_writes.pion` shows a folder's: over what is kept of the stations it was asked of alone (a
+// station not reached keeps its tags as they are, never said changed), in the order asked, one write of a workspace's
+// tags out at a time so its stations take them in that order. A station that refused it, or a write fenced (the
+// account, the workspace's authorization), shows what it kept again at once. One a station took stays shown over it
+// till its chats' rows here have it (its `from` gone from what is kept of that station), or `TAG_SETTLE_MS` after its
+// answer, whichever is first, so the old name never comes back between its answer and the rows' events; one a station
+// took only in part (`failed`) is let go of at its answer.
+
+import "base_codec"
+import "protocol"
+import "views"
+import "sql"
+import "store"
+
+/// The most a station's answered tag change is shown over what is kept of it while its chats' rows come (a deadline).
+let TAG_SETTLE_MS : Int = 30000
+
+/// One station a tag write was asked of, and whether it answered.
+struct TagStation {
+  station : String
+  mut answered : Bool
+  mut rows_seen : Bool
+}
+
+/// One `tag.rename` / `tag.delete` of a workspace, shown on the stations it is asked of that have not let it go.
+struct TagWrite {
+  run : TagFanout
+  stations : Array[TagStation]
+  mut sent : Bool
+}
+
+/// `name` as the `writes` asked of station `st` have it now, in their order: None where it is taken off.
+fn tag_name_shown(writes : Array[TagWrite], st : String, name : String) -> Option[String] {
+  let mut now = name
+  for w in writes {
+    if !w.on(st) { continue }
+    if now == w.run.from {
+      match w.run.to {
+        Some(t) => now = t
+        None => return None
+      }
+    }
+  }
+  Some(now)
+}
+
+fn TagWrite::on(self : TagWrite, st : String) -> Bool {
+  for s in self.stations {
+    if s.station == st { return true }
+  }
+  false
+}
+
+/// Station `st` let go of: what it keeps shown again.
+fn TagWrite::let_go_of(self : TagWrite, st : String) -> Bool {
+  for i in 0..<self.stations.length() {
+    if self.stations[i].station == st {
+      let _ = self.stations.remove(i)
+      return true
+    }
+  }
+  false
+}
+
+/// Whether a station it was asked of has not answered yet: a later write of the workspace's tags waits for it.
+fn TagWrite::asking(self : TagWrite) -> Bool {
+  if !self.sent { return true }
+  for s in self.stations {
+    if !s.answered { return true }
+  }
+  false
+}
+
+/// The write whose fanout is `run`, in `ws`'s lane.
+fn ClientCore::tag_write_of(self : ClientCore, run : TagFanout) -> Option[(ProjectLane, TagWrite)] {
+  match self.project_lanes.get(run.ws) {
+    Some(lane) => {
+      for w in lane.tag_writes {
+        if physical_equal(w.run, run) { return Some((lane, w)) }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+/// A write asked of `online`, shown on them at once, sent once the writes asked before it were answered.
+fn ClientCore::tag_write_begin(self : ClientCore, run : TagFanout, online : Array[String]) -> Unit {
+  let stations : Array[TagStation] = []
+  for st in online { stations.push(TagStation::{ station: st, answered: false, rows_seen: false }) }
+  let lane = self.project_lane(run.ws)
+  lane.tag_writes.push(TagWrite::{ run, stations, sent: false })
+  self.tags_refresh(run.ws)
+  self.tag_send_next(lane)
+}
+
+/// The first write of `lane` not sent, where none before it is still asked.
+fn ClientCore::tag_send_next(self : ClientCore, lane : ProjectLane) -> Unit {
+  for w in lane.tag_writes {
+    if w.sent {
+      if w.asking() { return }
+      continue
+    }
+    // A later write may introduce an earlier source name. Wait until the earlier mapping has left those stations.
+    for prev in lane.tag_writes {
+      if !prev.sent { break }
+      if w.run.from == prev.run.from || w.run.to == Some(prev.run.from) {
+        for target in w.stations {
+          if prev.on(target.station) { return }
+        }
+      }
+    }
+    w.sent = true
+    let online : Array[String] = []
+    for s in w.stations { online.push(s.station) }
+    self.tag_fanout_send(w.run, online)
+    return
+  }
+}
+
+/// Station `st` answered `run`: shown over what it keeps till its rows have it (`settled`: let go of now, as one it
+/// took in part, refused or failed is).
+fn ClientCore::tag_station_answered(self : ClientCore, run : TagFanout, st : String, settled : Bool, changed~ : Int = 0, refused~ : Option[String] = None) -> Unit {
+  match refused { Some(why) => run.refused = Some(why); None => () }
+  let (lane, w) = match self.tag_write_of(run) { Some(p) => p; None => return }
+  if settled {
+    let _ = w.let_go_of(st)
+  } else {
+    if changed > 0 && self.archive_listed(st) { self.local_outbox.on_archive_changed(st) }
+    for s in w.stations {
+      if s.station == st { s.answered = true; if changed == 0 { s.rows_seen = true } }
+    }
+    // timer: a deadline for the station's chats' rows to bring what it answered (TAG_SETTLE_MS).
+    self.rt.after(TAG_SETTLE_MS, fn() -> Unit {
+      match self.tag_write_of(run) {
+        Some((current, now)) => if now.let_go_of(st) {
+          let _ = self.release_tag_rows(current, st)
+          self.tag_write_settled(run.ws)
+          self.tag_send_next(current)
+        }
+        None => ()
+      }
+    })
+  }
+  let _ = self.release_tag_rows(lane, st)
+  self.tag_write_settled(run.ws)
+  self.tag_send_next(lane)
+}
+
+/// `run` fenced (its account or the workspace's authorization moved): shown on none of its stations.
+fn ClientCore::tag_write_dropped(self : ClientCore, run : TagFanout) -> Unit {
+  let (lane, w) = match self.tag_write_of(run) { Some(p) => p; None => return }
+  w.stations.clear()
+  self.tag_write_settled(run.ws)
+  self.tag_send_next(lane)
+}
+
+/// Writes shown on no station let go of, the `tags` pages of `ws` told.
+fn ClientCore::tag_write_settled(self : ClientCore, ws : String) -> Unit {
+  match self.project_lanes.get(ws) {
+    Some(lane) => {
+      let kept : Array[TagWrite] = []
+      for w in lane.tag_writes {
+        if w.stations.length() > 0 || !w.sent { kept.push(w) }
+      }
+      lane.tag_writes = kept
+    }
+    None => ()
+  }
+  self.tags_refresh(ws)
+}
+
+/// The `tags` pages of `ws` made again.
+fn ClientCore::tags_refresh(self : ClientCore, ws : String) -> Unit {
+  self.outbox.tell(CoreEvent::OverlayApplied(ws, "", "tags"))
+  let archives = self.archives_moved()
+  let changed = self.router.refresh_names_matching(["tags", "chats", "chat", "archive"], fn(t : protocol::Topic) -> Bool {
+    let ws_scope = topic_text(t, "scope")
+    if t.name == "archive" { archives(t) } else if t.name == "chat" { self.membership.station_workspace(topic_text(t, "station")) == ws } else { ws_scope == ws || (ws_scope == "" && self.workspace == ws) }
+  })
+  for pair in changed {
+    self.emit_sub_out(pair.0, pair.1)
+  }
+}
+
+/// Rows can arrive before the HTTP reply. Remember that commit and check again when the reply arrives.
+fn ClientCore::tag_rows_committed(self : ClientCore, st : String) -> Unit {
+  if self.project_lanes.length() == 0 { return }
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let lane = match self.project_lanes.get(ws) { Some(l) => l; None => return }
+  for w in lane.tag_writes {
+    if !w.sent { break }
+    for target in w.stations {
+      if target.station == st { target.rows_seen = true }
+    }
+  }
+  if self.release_tag_rows(lane, st) {
+    self.tag_write_settled(ws)
+    self.tag_send_next(lane)
+  }
+}
+
+/// Only a successful read of all local rows (including archived and hidden chats) can retire an answered change.
+fn ClientCore::release_tag_rows(self : ClientCore, lane : ProjectLane, st : String) -> Bool {
+  let mut released = false
+  for w in lane.tag_writes {
+    if !w.sent { break }
+    if !w.on(st) { continue }
+    for target in w.stations {
+      if target.station == st && (!target.answered || !target.rows_seen) { return released }
+    }
+    match store::row_typed(self.db, "SELECT 1 FROM chat_tag WHERE station = ?1 AND tag = ?2 LIMIT 1", [sql::SqlParam::Text(st), sql::SqlParam::Text(w.run.from)], fn(_r : sql::SqlRow) -> Bool { true }) {
+      sql::SqlResult::Ok(None) => if w.let_go_of(st) { released = true }
+      _ => break
+    }
+  }
+  released
+}
+
+/// Sum each station's tags after the changes that apply to that station.
+fn ClientCore::tags_shown(self : ClientCore, ws : String, each : Array[(String, Map[String, Int])]) -> Map[String, Int] {
+  let counts : Map[String, Int] = Map::new()
+  let lane = match self.project_lanes.get(ws) {
+    Some(l) if l.tag_writes.length() > 0 => l
+    _ => {
+      for pair in each { views::add_tag_counts(counts, pair.1) }
+      return counts
+    }
+  }
+  for pair in each {
+    let (st, kept) = pair
+    let sources : Map[String, Array[base_codec::Json]] = Map::new()
+    for tag in kept.keys() {
+      match tag_name_shown(lane.tag_writes, st, tag) {
+        Some(name) => {
+          let names = sources.get(name).unwrap_or([])
+          names.push(base_codec::json_str(tag))
+          sources.set(name, names)
+          counts.set(name, counts.get(name).unwrap_or(0) + kept.get(tag).unwrap_or(0))
+        }
+        None => ()
+      }
+    }
+    // A chat with both names belongs to the merged tag once.
+    for name in sources.keys() {
+      let names = sources.get(name).unwrap_or([])
+      if names.length() < 2 { continue }
+      let _ = self.db.query_each("SELECT count(*) - count(DISTINCT id) FROM chat_tag WHERE station = ?1 AND archived = 0 AND hidden = 0 AND led = 0 AND tag IN (SELECT value FROM json_each(?2))", [sql::SqlParam::Text(st), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(names)))], fn(r : sql::SqlRow) -> Bool {
+        counts.set(name, counts.get(name).unwrap_or(0) - r.col_int(0))
+        true
+      })
+    }
+  }
+  counts
+}
+
+/// The calls of `lane`'s tag writes not answered yet, let go of with it (`drop_project_lanes`).
+fn ProjectLane::tag_calls_waiting(self : ProjectLane) -> Array[Int64] {
+  let ids : Array[Int64] = []
+  for w in self.tag_writes {
+    if !w.run.aborted && w.run.remaining > 0 {
+      w.run.aborted = true
+      ids.push(w.run.id)
+    }
+  }
+  self.tag_writes = []
+  ids
+}
+
+/// What a write refused by a station says of it on `doing` as its call is answered.
+fn tag_doing_params(run : TagFanout) -> base_codec::Json {
+  base_codec::json_obj([("scope", base_codec::json_str(run.ws)), ("tag", base_codec::json_str(run.from))])
+}
+
+fn ClientCore::tag_changes(self : ClientCore, ws : String) -> Array[views::TagChange] {
+  let out : Array[views::TagChange] = []
+  if self.project_lanes.get(ws) is Some(lane) {
+    for w in lane.tag_writes {
+      for s in w.stations { out.push(views::TagChange::{ station: s.station, from: w.run.from, to: w.run.to }) }
+    }
+  }
+  out
+}

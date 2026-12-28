@@ -32,7 +32,7 @@ test "a station's terminals are rows among its screens, 打开终端 after them;
 test "a terminal typed into by someone else: who, and 接管, on a wide window's bar and on a phone's" {
   for win in terminal_windows {
     let t = sfapptest::screen_in("terminal-taken", win, "zh", loc="src/sfapp_pages_test/terminal_test.mbt:29:13-29:51@stillfail")
-    if !(t.find("左子健 正在控制") is Some(_)) { panic("assertion failed at terminal_test.mbt:30: \{win.0}: who types not said") }
+    if !(t.find("周知远 正在控制") is Some(_)) { panic("assertion failed at terminal_test.mbt:30: \{win.0}: who types not said") }
     t.get(.Button, label=sfbase::tr("android-misc.screen.takeOver")) |> ignore
     // (its screen: what the station gave, drawn)
     if !(t.find("import { Effect }") is Some(_)) { panic("assertion failed at terminal_test.mbt:33: \{win.0}: the screen not drawn") }
@@ -117,5 +117,58 @@ test "小屏: a terminal's 控制中心, running (结束终端 its last) and end
     { let f = t.audit(); if !(f == []) { panic(mode + " audit: " + f.join("; ")) } }
     { let f = t.corner_faults(); if !(f == []) { panic(mode + " corners: " + f.join("; ")) } }
     { let f = t.lit_all_faults(); if !(f == []) { panic(mode + " lit: " + f.join("; ")) } }
+  }
+}
+
+///|
+test "wide fullscreen terminal clears status bar top inset on tablets without shifting desktop" {
+  let top = 59.0
+  let t = sfapptest::screen_in("terminal", ("tablet", 768.0, 1024.0, 1, "regular"), "zh", loc="src/sfapp_pages_test/terminal_test.pion:tablet-top")
+  ui::set_system_bars(top, 20.0, 0.0, 0.0)
+  t.run_for(ui::move_most_ms)
+  let panel_btn = t.get(.Button, label=sfbase::tr("web-pages.screen.panel"))
+  if !(panel_btn.rect.1 >= top) {
+    ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    panic("tablet terminal header overlapped status bar: panel button y=\{panel_btn.rect.1}, expected >= \{top}")
+  }
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+  t.run_for(ui::move_most_ms)
+  let panel_after = t.get(.Button, label=sfbase::tr("web-pages.screen.panel"))
+  if !(panel_after.rect.1 < 24.0) {
+    panic("desktop-like zero top bar inset shifted terminal header: panel button y=\{panel_after.rect.1}")
+  }
+}
+
+///|
+test "小屏: a terminal's keys at every size of words, in Chinese and in English, on the narrowest phone too: each one's words whole in it" {
+  let (name, _, _, platform, width) = terminal_windows[0]
+  for size in [(320.0, 568.0), (390.0, 844.0)] {
+    let win = (name, size.0, size.1, platform, width)
+    for lang in ["zh", "en"] {
+      for scale in [1.0, 1.3, 2.0, 3.1] {
+        for mode in ["terminal", "terminal-kb", "terminal-keys"] {
+          let t = sfapptest::screen_in(mode, win, lang, font_scale=scale, loc="src/sfapp_pages_test/terminal_test.pion:keys-large")
+          let at = "\{mode} \{lang} \{size.0} at \{scale}"
+          // (the keys: the buttons under its head's)
+          let (_, head_y, _, head_h) = t.get(.Button, label=sfbase::tr("web-pages.screen.panel")).rect
+          let drawn = collections::arr_filter(t.drawn(), fn(d) { d.words != "" && d.y >= head_y + head_h })
+          let mut keys = 0
+          for s in t.semantics() {
+            let (x, y, w, h) = s.rect
+            if s.hidden || !(s.role is .Button) || y < head_y + head_h { continue }
+            for d in drawn {
+              let (mx, my) = (d.x + d.w / 2.0, d.y + d.h / 2.0)
+              if mx > x && mx < x + w && my > y && my < y + h {
+                keys += 1
+                let said = "\{at} \{d.words}: \{d.x}, \{d.y} \{d.w}×\{d.h} in \{x}, \{y} \{w}×\{h}"
+                { let l = t.lines_of(d.words).join("|"); if l.contains("…") { panic(said + ", drawn " + l) } }
+                { if !(d.x >= x && d.x + d.w <= x + w && d.y >= y && d.y + d.h <= y + h) { panic(said) } }
+              }
+            }
+          }
+          { if keys < 9 { panic("\{at}: \{keys} keys with words") } }
+        }
+      }
+    }
   }
 }

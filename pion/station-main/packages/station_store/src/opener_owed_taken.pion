@@ -1,0 +1,86 @@
+// What a chat's leader is owed (job_runs `opener_owed.pion`), as another station asks this one to take it over: whether it
+// was here before, and what became of it. Who asks may not have heard the answer, or ask by another way than one that
+// asked already, so only what this station did with it counts.
+import "base_codec"
+import "job_runs"
+import "sql_db"
+
+/// What a leader's station answers one that asks it to take a notice over.
+pub enum OpenerOwedHere {
+  // (not known here: its leader is to be told it)
+  OwedNew
+  // (owed here, or gone on from here: the leader is told it without who asks)
+  OwedTold
+  // (the leader read it, or is never to be told it)
+  OwedRead
+}
+
+/// What this station knows of `owed`, which `over` stations had before who asks. One it owes still is that one, come back
+/// or not: only how many had it is written down. One gone on from here comes back only from where it went, by more than had
+/// it then.
+pub fn opener_owed_seen(t : sql_db::Db, ws : String, parent : String, child : String, owed : base_codec::Json, over : Int) -> Result[OpenerOwedHere, sql_db::SqlError] {
+  let on = job_runs::RunsDb::of(t)
+  let id = job_runs::opener_owed_id_of(owed)
+  match job_runs::opener_owed_stage(on, parent, child, id)? {
+    Some(("owed", had)) => {
+      if over >= had { let _ = job_runs::opener_owed_raised(on, parent, child, owed)? }
+      Ok(OwedTold)
+    }
+    Some(("read", _)) => Ok(OwedRead)
+    Some((_, had)) => Ok(if over > had { OwedNew } else { OwedTold })
+    None => Ok(if opener_owed_told_before(t, ws, parent, child, id, over)? { OwedTold } else { OwedNew })
+  }
+}
+
+/// The same, owed here from then on where it is new.
+pub fn opener_owed_accept(t : sql_db::Db, ws : String, parent : String, child : String, owed : base_codec::Json, over : Int) -> Result[OpenerOwedHere, sql_db::SqlError] {
+  let here = opener_owed_seen(t, ws, parent, child, owed, over)?
+  if here is OwedNew { let _ = job_runs::opener_owed_put(job_runs::RunsDb::of(t), parent, child, owed)? }
+  Ok(here)
+}
+
+// One taken by this station before it had `opener_owed`: that wrote down that it was told (`hub_relay_dedup`), and by `.over`
+// how many had it each time it came back.
+fn opener_owed_told_before(t : sql_db::Db, ws : String, parent : String, child : String, id : String, over : Int) -> Result[Bool, sql_db::SqlError] {
+  if !t.has_schema("table", "hub_relay_dedup")? { return Ok(false) }
+  let key = HubRelayDedupKey::{ source_peer: "", workspace_id: ws, method: "session.notice", target: parent, relay_key: child + "\n" + id }
+  if !hub_relay_lookup(t, key)? { return Ok(false) }
+  let row = t.first("SELECT CAST(substr(MAX(relay_key),-6) AS INTEGER) AS n FROM hub_relay_dedup WHERE source_peer = '' AND workspace_id = ?1 AND method = 'session.notice.over' AND target = ?2 AND relay_key >= ?3 AND relay_key < ?4", [
+    base_codec::json_str(ws), base_codec::json_str(parent), base_codec::json_str(key.relay_key + "\n"), base_codec::json_str(key.relay_key + "\n:"),
+  ])?
+  let most = match row { Some(r) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => 0 }; None => 0 }
+  Ok(over <= most)
+}
+
+/// Makes `opener_owed` where the store lacks it, and moves to it what a station from before kept in the rows of
+/// `opened_chats` (`owed`). Only as the sessions actor starts, or once it runs: a station that knows the column alone may
+/// write it until then. What is known here already stays as it is, read or gone on, for such a station may have run since;
+/// but one gone on from here that it took back (`over`: by more than had it then) is owed again.
+pub fn opener_owed_ready(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  ensure_opener_owed(db)?
+  if !db.has_schema("table", "opened_chats")? || !db.has_column("opened_chats", "owed")? { return Ok(()) }
+  if db.first("SELECT 1 FROM opened_chats WHERE owed IS NOT NULL LIMIT 1", [])?.is_none() { return Ok(()) }
+  let has = fn(name : String) -> String { "COALESCE(json_extract(j.one,'$." + name + "'),0)" }
+  let to = fn(name : String) -> String { "COALESCE(json_extract(j.one,'$.given." + name + "'),json_extract(j.one,'$.written." + name + "')" }
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO opener_owed(parent,child,id,stage,state,words,at,more,over,tries,again,turn,name,given_at,written)" +
+      " SELECT j.parent,j.child,json_extract(j.one,'$.id'),'owed',COALESCE(json_extract(j.one,'$.state'),''),COALESCE(json_extract(j.one,'$.words'),'')," +
+      has("at") + "," + has("more") + "," + has("over") + "," + has("tries") + "," + has("again") + "," +
+      to("turn") + ",'')," + to("name") + ",'')," + to("at") + ",0)," +
+      "json_type(j.one,'$.given') IS NULL AND json_type(j.one,'$.written') IS NOT NULL" +
+      // (what is no list of objects is let go of: it would end the whole statement)
+      " FROM (SELECT o.parent,o.child,o.rowid AS row,e.key AS nth,CASE e.type WHEN 'object' THEN e.value ELSE '{}' END AS one" +
+      " FROM opened_chats o, json_each(CASE WHEN json_valid(o.owed) THEN o.owed ELSE '[]' END) e" +
+      " WHERE o.owed IS NOT NULL AND (o.led IS NULL OR o.led!=0)) j" +
+      " WHERE COALESCE(json_extract(j.one,'$.id'),'')!='' AND COALESCE(json_extract(j.one,'$.parent'),j.parent)=j.parent" +
+      " ORDER BY j.row,j.nth" +
+      " ON CONFLICT(parent,child,id) DO UPDATE SET stage='owed',state=excluded.state,words=excluded.words,at=excluded.at,more=excluded.more,over=excluded.over," +
+      "tries=MAX(opener_owed.tries,excluded.tries),again=MAX(opener_owed.again,excluded.again),turn=excluded.turn,name=excluded.name,given_at=excluded.given_at,written=excluded.written" +
+      " WHERE opener_owed.stage='passed' AND excluded.over>opener_owed.over",
+      [],
+    )?
+    let _ = t.run("UPDATE opened_chats SET owed=NULL WHERE owed IS NOT NULL", [])?
+    Ok(())
+  })
+}

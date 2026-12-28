@@ -1,0 +1,118 @@
+// `chats.archived` (`shared/ops.ts`): a station's archived chats, read a page at a time (`GET /chats?archived=1&page=`,
+// as the archive's own reads go: `cc_archive.pion`) and answered as one list of rows, as the whole archive read once was.
+// A station never again asked for its archive whole (`GET /chats?archived=1` without `page`: a full scan of most of it).
+
+import "base_codec"
+import "effect"
+import "present"
+
+/// The most pages one `chats.archived` reads before it answers `bad_response` (a station saying a `next` for ever).
+let ARCHIVED_PAGES_MOST : Int = 10000
+
+/// The first page's path of a station's archive (`chats.archived`).
+pub let ARCHIVED_FIRST_PAGE : String = "/chats?archived=1&page="
+
+/// What is read of the pages so far: their rows in order as the list's text (`out`, between its brackets), each chat
+/// once (`seen`: a thread's members a station unfolds after paging can stand on two pages), how many and how many bytes
+/// the list holds (its brackets counted), and the cursors asked (a page naming one again is refused).
+struct ArchivedPages {
+  out : StringBuilder
+  seen : Map[String, Bool]
+  mut count : Int
+  mut bytes : Int
+  asked : Map[String, Bool]
+  mut pages : Int
+}
+
+/// `row` put in the list, where it is no chat already in it (by its `id`; one with none is kept as it is), within
+/// `max_bytes` of the list's text whole; false where it would pass them.
+fn ArchivedPages::take(self : ArchivedPages, row : base_codec::Json, max_bytes : Int) -> Bool {
+  match present::cj_get(row, "id") {
+    Some(base_codec::Json::Str(id)) if id != "" => {
+      if self.seen.contains(id) { return true }
+      self.seen.set(id, true)
+    }
+    _ => ()
+  }
+  let text = base_codec::json_stringify(row)
+  let add = text.to_bytes().length() + (if self.count > 0 { 1 } else { 0 })
+  if add > max_bytes - self.bytes { return false }
+  if self.count > 0 { self.out.write_string(",") }
+  self.out.write_string(text)
+  self.count += 1
+  self.bytes += add
+  true
+}
+
+/// Read the page at `cursor` and those after it of `streams`, each with a cap of its own (`fresh_cap`), then `k` with
+/// one answer: the first refusal or failure as it came, `TOO_LONG` as the list would pass `max_bytes` (no page more
+/// asked), or a 200 whose body is the rows of every page as one list.
+fn archived_pages_k(
+  streams : StationStreams,
+  headers : Array[(String, String)],
+  cursor : String,
+  acc : ArchivedPages,
+  fresh_cap : () -> ReadCap,
+  k : (effect::Exit[HttpReply]) -> Unit,
+  may : () -> Bool,
+  max_bytes : Int,
+) -> Unit {
+  acc.asked.set(cursor, true)
+  acc.pages += 1
+  read_json_reply_k(streams, "GET", ARCHIVED_FIRST_PAGE + encode_uri_component(cursor), headers, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+    let reply = match ex {
+      effect::Exit::Succeeded(r) => r
+      _ => { k(ex); return }
+    }
+    if reply.status < 200 || reply.status >= 300 {
+      k(ex)
+      return
+    }
+    let bad = fn() -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("bad_station_response"))) }
+    let body = match base_codec::json_parse(bytes_to_str(reply.body)) {
+      base_codec::JsonParseResult::Ok(v) => v
+      base_codec::JsonParseResult::Err(_) => { bad(); return }
+    }
+    let next = match present::cj_get(body, "rows") {
+      Some(base_codec::Json::Arr(rows)) => {
+        for row in rows {
+          if !acc.take(row, max_bytes) {
+            k(effect::Exit::Failed(effect::EffectError::Custom(TOO_LONG)))
+            return
+          }
+        }
+        match present::cj_get(body, "next") {
+          None | Some(base_codec::Json::Null) => None
+          Some(base_codec::Json::Str(n)) if n != "" => Some(n)
+          _ => { bad(); return }
+        }
+      }
+      _ => { bad(); return }
+    }
+    match next {
+      None => k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ("[" + acc.out.to_string() + "]").to_bytes() }))
+      Some(n) =>
+      if acc.asked.contains(n) || acc.pages >= ARCHIVED_PAGES_MOST {
+        bad()
+      } else if !may() {
+        k(effect::Exit::Interrupted)
+      } else {
+        archived_pages_k(streams, headers, n, acc, fresh_cap, k, may, max_bytes)
+      }
+    }
+  }, may, cap=fresh_cap())
+}
+
+/// `archived_pages_k` from the archive's first page, the list held to what one answer may be decoded to
+/// (`STATION_DECODE_MOST`) unless told less.
+fn archived_all_k(
+  streams : StationStreams,
+  headers : Array[(String, String)],
+  fresh_cap : () -> ReadCap,
+  k : (effect::Exit[HttpReply]) -> Unit,
+  may : () -> Bool,
+  max_bytes~ : Int = STATION_DECODE_MOST,
+) -> Unit {
+  let acc = ArchivedPages::{ out: StringBuilder::new(), seen: Map::new(), count: 0, bytes: 2, asked: Map::new(), pages: 0 }
+  archived_pages_k(streams, headers, "", acc, fresh_cap, k, may, max_bytes)
+}

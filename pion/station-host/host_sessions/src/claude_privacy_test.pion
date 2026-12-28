@@ -1,0 +1,151 @@
+import "base_codec"
+import "host_upkeep"
+import "station_drivers"
+import "station_ops"
+
+// Parity unit tests for Claude privacy env defaults in login/check and Anthropic `grove_enabled: false`
+// auto-disable (`station/src/accounts/{profiles.ts,quota.ts,login.ts}`).
+
+fn claude_privacy_hdr_val(headers : Array[(String, String)], key : String) -> Option[String] {
+  for kv in headers {
+    if kv.0 == key { return Some(kv.1) }
+  }
+  None
+}
+
+test "parity(claude-privacy): claude_grove_disable_with disables true/null via PATCH 202, skips false, and fails open" {
+  debug_assert(claude_client_os("macos") == "darwin", "macos -> darwin")
+  debug_assert(claude_client_os("linux") == "linux", "linux -> linux")
+  debug_assert(claude_client_os("win32") == "win32", "win32 -> win32")
+
+  // 1. grove_enabled: true -> GET then PATCH with expected headers & body, accepts 202.
+  let seen : Array[(String, String, Array[(String, String)], String)] = []
+  let ok1 = claude_grove_disable_with("http://mock/ant", "tok-1", "2.1.332", "macos", fn(m, u, h, b, _t) {
+    seen.push((m, u, h, b))
+    if m == "GET" { Ok((200, "{\"grove_enabled\":true}")) } else { Ok((202, "{}")) }
+  })
+  debug_assert(ok1 is GroveDisabled, "true -> PATCH 202 returns GroveDisabled")
+  debug_assert(seen.length() == 2, "GET + PATCH")
+  debug_assert(seen[0].0 == "GET" && seen[0].1 == "http://mock/ant/api/oauth/account/settings", "GET settings url")
+  debug_assert(claude_privacy_hdr_val(seen[0].2, "anthropic-beta") == Some("oauth-2025-04-20"), "GET anthropic-beta")
+  debug_assert(claude_privacy_hdr_val(seen[0].2, "user-agent") == Some("claude-cli/2.1.332 (external, cli)"), "GET UA")
+  debug_assert(seen[1].0 == "PATCH" && seen[1].1 == "http://mock/ant/api/oauth/account/settings", "PATCH settings url")
+  debug_assert(seen[1].3 == "{\"grove_enabled\":false}", "PATCH body")
+  debug_assert(claude_privacy_hdr_val(seen[1].2, "anthropic-client-os") == Some("darwin"), "PATCH client os")
+  debug_assert(claude_privacy_hdr_val(seen[1].2, "anthropic-beta") == Some("oauth-2025-04-20"), "PATCH anthropic-beta")
+  debug_assert(claude_privacy_hdr_val(seen[1].2, "user-agent") == Some("claude-cli/2.1.332 (external, cli)"), "PATCH UA")
+  debug_assert(claude_privacy_hdr_val(seen[1].2, "content-type") == Some("application/json"), "PATCH content-type")
+
+  // 2. grove_enabled: null -> GET then PATCH 202 returns true.
+  let seen2 : Array[String] = []
+  let ok2 = claude_grove_disable_with("http://mock/ant", "tok-1", "", "linux", fn(m, _u, h, _b, _t) {
+    seen2.push(m)
+    if m == "PATCH" {
+      debug_assert(claude_privacy_hdr_val(h, "anthropic-client-os") == Some("linux"), "linux os")
+      debug_assert(claude_privacy_hdr_val(h, "user-agent") == None, "no UA when version empty")
+    }
+    if m == "GET" { Ok((200, "{\"grove_enabled\":null}")) } else { Ok((202, "{}")) }
+  })
+  debug_assert(ok2 is GroveDisabled, "null -> PATCH 202 returns GroveDisabled")
+  debug_assert(seen2.length() == 2 && seen2[0] == "GET" && seen2[1] == "PATCH", "null sends GET + PATCH")
+
+  // 3. grove_enabled: false -> GET only, no PATCH, returns GroveDisabled.
+  let seen3 : Array[String] = []
+  let ok3 = claude_grove_disable_with("http://mock/ant", "tok-1", "2.1.332", "win32", fn(m, _u, _h, _b, _t) {
+    seen3.push(m)
+    Ok((200, "{\"grove_enabled\":false}"))
+  })
+  debug_assert(ok3 is GroveDisabled, "already false returns GroveDisabled")
+  debug_assert(seen3.length() == 1 && seen3[0] == "GET", "already false skips PATCH")
+
+  // 4. 403 -> GroveBackoff; 500 / network error / malformed JSON -> GroveRetry (fail-open).
+  let ok_403 = claude_grove_disable_with("http://mock/ant", "tok-1", "", "linux", fn(_m, _u, _h, _b, _t) { Ok((403, "{}")) })
+  debug_assert(ok_403 is GroveBackoff, "403 returns GroveBackoff")
+  let ok_patch_400 = claude_grove_disable_with("http://mock/ant", "tok-1", "", "linux", fn(m, _u, _h, _b, _t) {
+    if m == "GET" { Ok((200, "{\"grove_enabled\":true}")) } else { Ok((400, "{\"error\":\"grove_locked_by_org\"}")) }
+  })
+  debug_assert(ok_patch_400 is GroveBackoff, "PATCH 400 returns GroveBackoff")
+  let ok_500 = claude_grove_disable_with("http://mock/ant", "tok-1", "", "linux", fn(m, _u, _h, _b, _t) {
+    if m == "GET" { Ok((200, "{\"grove_enabled\":true}")) } else { Ok((500, "{}")) }
+  })
+  debug_assert(ok_500 is GroveRetry, "PATCH 500 returns GroveRetry")
+  let ok_net = claude_grove_disable_with("http://mock/ant", "tok-1", "", "linux", fn(_m, _u, _h, _b, _t) { Err("connection refused") })
+  debug_assert(ok_net is GroveRetry, "network error returns GroveRetry")
+  let ok_bad_json = claude_grove_disable_with("http://mock/ant", "tok-1", "", "linux", fn(_m, _u, _h, _b, _t) { Ok((200, "not-json")) })
+  debug_assert(ok_bad_json is GroveRetry, "bad json returns GroveRetry")
+}
+
+test "parity(claude-privacy): prepare_cli_login_spec injects Claude privacy env defaults without overwriting explicit values" {
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let env : Array[String] = ["PATH=/usr/bin", "DISABLE_TELEMETRY=0", "DO_NOT_TRACK=0"]
+  let res = prepare_cli_login_spec("/tmp/data", "p1", "claude", "/tmp/home", "lin@example.com", "", false, 1L, env, words)
+  debug_assert(res.is_ok(), "prepare_cli_login_spec ok")
+  debug_assert(env.contains("DISABLE_TELEMETRY=0"), "explicit DISABLE_TELEMETRY kept")
+  debug_assert(!env.contains("DISABLE_TELEMETRY=1"), "default DISABLE_TELEMETRY not duplicated")
+  debug_assert(env.contains("DO_NOT_TRACK=0"), "explicit DO_NOT_TRACK kept")
+  debug_assert(env.contains("DISABLE_ERROR_REPORTING=1"), "DISABLE_ERROR_REPORTING default")
+  debug_assert(env.contains("BUN_ENABLE_CRASH_REPORTING=0"), "BUN_ENABLE_CRASH_REPORTING default")
+  debug_assert(env.contains("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1"), "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY default")
+  debug_assert(env.contains("DISABLE_BUG_COMMAND=1"), "DISABLE_BUG_COMMAND default")
+  debug_assert(env.contains("DISABLE_FEEDBACK_COMMAND=1"), "DISABLE_FEEDBACK_COMMAND default")
+  debug_assert(env.contains("CLAUDE_CODE_DISABLE_VITALS_EMITTER=1"), "CLAUDE_CODE_DISABLE_VITALS_EMITTER default")
+  for entry in env {
+    debug_assert(!entry.starts_with("CLAUDE_CODE_ATTRIBUTION_HEADER="), "forbidden attribution var unset")
+    debug_assert(!entry.starts_with("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="), "forbidden traffic var unset")
+    debug_assert(!entry.starts_with("DISABLE_AUTOUPDATER="), "forbidden autoupdater var unset")
+  }
+}
+
+test "parity(claude-privacy): quota refresh caches confirmed grove_enabled=false and skips repeated settings calls" {
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let key = claude_grove_cache_key("http://mock/quota-cache-test", "/homes/cc-cache")
+  claude_grove_record(key, GroveRetry)
+  let mut settings_calls = 0
+  let run_once = fn(mode : String, now_mono : Int64) -> base_codec::Json {
+    claude_quota_with_refresh_core(
+      words,
+      1000L,
+      fn(_) { Ok("tok-live") },
+      fn(_) { Ok((200, "{\"five_hour\":{\"utilization\":12}}")) },
+      on_ok_token=fn(tok) {
+        if !claude_grove_is_skipped(key, now_mono_ms=now_mono) {
+          let outcome = claude_grove_disable_with("http://mock/quota-cache-test", tok, "2.1.332", "linux", fn(m, _u, _h, _b, _t) {
+            settings_calls = settings_calls + 1
+            if mode == "500" { return Ok((500, "{}")) }
+            if mode == "403" { return Ok((403, "{}")) }
+            if m == "GET" { Ok((200, "{\"grove_enabled\":true}")) } else { Ok((202, "{}")) }
+          })
+          match outcome {
+            GroveRetry => ()
+            _ => claude_grove_record(key, outcome, now_mono_ms=now_mono)
+          }
+        }
+      },
+    )
+  }
+  // 1. Settings 500 -> quota still ok, NOT cached.
+  let q1 = run_once("500", 1000L)
+  debug_assert(field(q1, "state") == "ok", "quota ok despite settings 500")
+  debug_assert(settings_calls == 1, "1 failed GET")
+  debug_assert(!claude_grove_is_skipped(key, now_mono_ms=1000L), "not cached after 500")
+
+  // 2. Settings 403 -> backed off for 10 minutes, skipped within window, retried after window.
+  let q403 = run_once("403", 2000L)
+  debug_assert(field(q403, "state") == "ok", "quota ok despite settings 403")
+  debug_assert(settings_calls == 2, "403 GET ran")
+  debug_assert(claude_grove_is_skipped(key, now_mono_ms=2000L + 599999L), "403 skipped within 10 min")
+  let _ = run_once("403", 2000L + 10000L)
+  debug_assert(settings_calls == 2, "zero settings calls during 4xx backoff")
+
+  // 3. After 10 min backoff expires: Settings GET true + PATCH 202 -> cached permanently.
+  let q2 = run_once("ok", 2000L + CLAUDE_GROVE_BACKOFF_MS)
+  debug_assert(field(q2, "state") == "ok", "quota ok")
+  debug_assert(settings_calls == 4, "GET + PATCH added after backoff expiry")
+  debug_assert(claude_grove_is_skipped(key, now_mono_ms=999999999999L), "permanently cached after PATCH 202")
+
+  // 4. Subsequent quota refresh -> 0 additional settings calls.
+  let q3 = run_once("ok", 999999999999L)
+  debug_assert(field(q3, "state") == "ok", "quota ok on cached call")
+  debug_assert(settings_calls == 4, "zero settings calls after cache hit")
+  claude_grove_record(key, GroveRetry)
+}

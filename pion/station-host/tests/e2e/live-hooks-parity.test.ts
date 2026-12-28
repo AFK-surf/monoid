@@ -28,11 +28,12 @@ import { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
 import type { WebSocket } from "../../../../station/node_modules/ws/index.d.ts";
 import { mbStationBinary, NO_STATION, readerEnv } from "../../../../station/test/mb-harness.ts";
-import { Store } from "../../../../station/src/store/store.ts";
-import { keepUsage } from "../../../../station/src/usage/module.ts";
+import { emptyStore, setupRetireHarness } from "./fault-replica-retire-harness.ts";
 
 const requireFromStation = createRequire(new URL("../../../../station/package.json", import.meta.url));
 const { WebSocketServer } = requireFromStation("ws") as typeof import("../../../../station/node_modules/ws/index.d.ts");
+
+setupRetireHarness();
 
 const binary = mbStationBinary();
 const skip = binary === null ? NO_STATION : process.platform === "win32" ? "the launcher's descriptors are Unix's" : false;
@@ -169,7 +170,7 @@ async function launch(data: string, app: string, env: Record<string, string>): P
   const fd = (s: Server) => (s as any)._handle.fd as number;
   const child = spawn(binary!, ["run", "--app", app, "--data", data, "--launcher-fds", "3,4,5", "--launcher-carries", "--launcher-heartbeat"], {
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
-    env: noNode({ STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_RELEASE_KEYS: RAW, ...env }),
+    env: noNode({ STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_RELEASE_KEYS: RAW, ...env }),
   });
   children.push(child);
   mcp.close();
@@ -222,7 +223,7 @@ const count = (xs: string[], x: string) => xs.filter((y) => y === x).length;
 test("a whole station: the plane's models read at once, config.json and cloud.json told on the event streams, health.json's relayConflict, the readers counted and trimmed, an owner's secrets planned to move", { skip }, async () => {
   const plane = await controlPlane();
   const peer = "b".repeat(64);
-  const { data, app, id } = station(plane.origin, { updateChannel: "stable", language: "en" });
+  const { data, app, id } = station(plane.origin, { updateChannel: "stable", language: "en", backup: { stations: "auto" } });
   // (another station of the workspace, for what it asks of the moves)
   const cloudFile = join(data, "mesh", "cloud.json");
   plane.peers.push({ id, name: "mac" }, { id: peer, name: "other" });
@@ -230,14 +231,20 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   // A session in two chats: which is its chat is the copy index's to say, not prepared on a store new to it.
   // Also seed a Gemini call whose session_usage starts unpriced (no catalog yet), so the main process's catalog load
   // and refresh are verified end to end through GET /admin-api/sessions/s1.
-  const seed = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
-  seed.insertSession({ key: "s1", connect: "local", runtime: "claude", profile: "cc", workspace: data, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
-  for (const ts of ["t1", "t2"]) seed.joinThread(seed.openThread("ember", "local", ts, `chat ${ts}`, null).id, "s1", "local");
-  seed.recordUsage("/s1", { session: "s1", offset: 1, model: "gemini-4-carbon" }, "agy", [[{
-    id: "c-gem-1", at: Date.now(), model: "gemini-4-carbon", subagent: false, fast: false,
-    input: 1_000_000, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0, calls: 1, context: null, window: null,
-  }, { turn: null, thread: null, person: "p", profile: "agy" }]]);
-  keepUsage(seed, "s1", true);
+  await emptyStore(data);
+  const seed = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
+  const at = Date.now();
+  seed.prepare("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at) VALUES ('s1', 'local', 'thread', 'claude', 'cc', ?, 't1', ?, ?)").run(data, at, at);
+  for (const ts of ["t1", "t2"]) {
+    const { lastInsertRowid } = seed.prepare("INSERT INTO threads (surface, channel, thread_ts, title, created_at) VALUES ('chat', 'local', ?, ?, ?)").run(ts, `chat ${ts}`, at);
+    seed.prepare("INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, 's1', 'local', ?)").run(lastInsertRowid, at);
+  }
+  // (the call as the usage counter records it, and what the session's summary says of it: what a station wrote)
+  seed.prepare(`INSERT INTO usage (id, at, session, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls, rollup_counted, compact_counted)
+    VALUES ('c-gem-1', ?, 's1', 'p', 'agy', 'agy', 'unpriced-test-model', 0, 0, 1000000, 0, 0, 0, 0, 1, 1, 1)`).run(at);
+  seed.exec("INSERT INTO usage_files (path, session, offset, model) VALUES ('/s1', 's1', 1, 'unpriced-test-model')");
+  seed.prepare("INSERT INTO session_usage (session, usage) VALUES ('s1', ?)")
+    .run('{"modelCalls":1,"inputTokens":1000000,"cachedTokens":0,"outputTokens":0,"cost":0,"unpricedCalls":1,"model":"unpriced-test-model","contextWindow":null}');
   seed.close();
   const a = await launch(data, app, { STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_PARTS_DOOR: "1" });
   await a.next("ready", (m) => m.ready === true);
@@ -267,7 +274,7 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   plane.catalog.etag = '"m-3"';
   plane.catalog.models = {
     "claude-opus-5-5": { name: "Opus", cost: { input: 7, output: 35, cacheRead: 0.7 } },
-    "gemini-4-carbon": { name: "Gemini 4 Carbon", cost: { input: 2, output: 10, cacheRead: 0.1 } },
+    "unpriced-test-model": { name: "Unpriced Test Model", cost: { input: 2, output: 10, cacheRead: 0.1 } },
   };
   plane.push({ type: "models", etag: '"m-3"' });
   await given("model-catalog.json written with a price", () => readJson(join(data, "model-catalog.json"))?.etag === '"m-3"', a.err);
@@ -279,10 +286,10 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   // ── the event streams told the overview again as config.json and cloud.json change ──
   const stream = events(door, "/admin-api/events");
   assert.equal(await stream.opened, 200);
-  const overviews = () => stream.text().split("event: overview\n").length - 1;
+  const overviews = () => stream.text().match(/^event: overview(?:-patch)?\n/gm)?.length ?? 0;
   const seen = { n: overviews() + 1 };
   // config.json edited by another program: a connect added (the overview's `connects`)
-  writeFileSync(join(data, "config.json"), `${JSON.stringify({ updateChannel: "stable", language: "en", connects: [{ id: "s9", kind: "slack", enabled: false, bind: { runtime: "claude" }, slack: { appToken: "xapp-9", botToken: "xoxb-9" } }] })}\n`);
+  writeFileSync(join(data, "config.json"), `${JSON.stringify({ updateChannel: "stable", language: "en", backup: { stations: "auto" }, connects: [{ id: "s9", kind: "slack", enabled: false, bind: { runtime: "claude" }, slack: { appToken: "xapp-9", botToken: "xoxb-9" } }] })}\n`);
   await given("the overview told as config.json changed", () => overviews() >= seen.n && stream.text().includes('"s9"'), () => `${stream.text().slice(-2000)}; ${a.err()}`);
   // cloud.json as the plane's state frame changes it: the workspace's name
   const before = overviews();
@@ -362,7 +369,7 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   const plain = { ws: "w1", id: "p2", owner: "u2", version: 1, kind: "token", name: "theirs", fields: {}, notes: "" };
   const kept = { ws: "w1", id: "v2", owner: "u2", seq: 1, name: "their vault" };
   const item = { ws: "w1", vault: "v2", id: "i2", version: 1 };
-  const put = await ask(door, `/parts/peer/move.vault.put?from=${peer}`, { body: { method: "move.vault.put", workspace: "w1", ws: "w1", owner: "u2", plain: [plain], vault: kept, items: [item] } });
+  const put = await ask(door, `/parts/peer/move.vault.put?from=${peer}`, { body: { method: "move.vault.put", workspace: "w1", ws: "w1", owner: "u2", plainNone: true, plain: [plain], vault: kept, items: [item] } });
   assert.equal(put.status, 200, put.body);
   const counted = () => {
     const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });

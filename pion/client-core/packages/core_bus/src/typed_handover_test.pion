@@ -1,0 +1,9 @@
+test "an account handed over is read as its text says, each side none where there is none, and tells a change of any of it" {
+  let give = "\"give\":{\"step\":\"signed\",\"going\":true,\"id\":\"r1\",\"account\":\"u1\",\"email\":\"lin@example.com\",\"exp\":1796000000,\"end\":\"signed\",\"intent\":\"{}\"}"
+  let take = "\"take\":{\"step\":\"joined\",\"going\":false,\"id\":\"r2\",\"account\":\"u2\",\"email\":\"mei@example.com\",\"end\":null,\"standing\":\"member\"}"
+  let _ = tv_whole("handover", "{" + give + "," + take + ",\"shut\":true,\"said\":\"join\"}", [
+    ("\"signed\",\"going\"", "\"asked\",\"going\""), ("true,\"id\"", "false,\"id\""), ("r1", "r3"), ("u1", "u3"), ("lin@", "bo@"), ("1796000000", "1796000001"), ("\"end\":\"signed\"", "\"end\":null"),
+    ("\"intent\":\"{}\"", "\"intent\":null"), ("joined", "signed_in"), ("false,\"id\"", "true,\"id\""), ("r2", "r3"), ("u2", "u3"), ("mei@", "bo@"), ("\"end\":null", "\"end\":\"fallback\""),
+    ("member", "outside"), ("\"shut\":true", "\"shut\":false"), ("\"said\":\"join\"", "\"said\":\"\""), (give, "\"give\":null"), (take, "\"take\":null"),
+  ], [("\"exp\":1796000000,", ""), (",\"standing\":\"member\"", ""), (",\"said\":\"join\"", "")])
+}

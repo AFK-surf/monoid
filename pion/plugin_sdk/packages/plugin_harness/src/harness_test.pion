@@ -70,7 +70,7 @@ fn codes_of(o : Outcome) -> Array[String] {
 }
 
 fn get(id : Int64, url : String, secret : String) -> proto::Effect {
-  proto::Effect::HttpRequest(id, "GET", url, [], "", secret)
+  proto::Effect::HttpRequest(id, "GET", url, [], "", secret, proto::BODY_UTF8)
 }
 
 test "harness: schedule hooks may not ask for effects" {
@@ -207,7 +207,7 @@ test "harness: WebSockets open only to allowed URLs and carry the injected token
   let h = Harness::of_text(manifest_text(), one_batch([
     proto::Effect::WsConnect(1L, "wss://rt.example.com/ws", "tok"),
     proto::Effect::WsConnect(2L, "wss://evil.example.com/ws", ""),
-    proto::Effect::WsSend(3L, 99L, "x"),
+    proto::Effect::WsSend(3L, 99L, "x", false, ""),
   ]))
   ck(h.set_secret("tok", SECRET).is_ok(), "secret stored")
   let cs = codes_of(h.call(proto::OP_CONNECT_START, proto::obj([])))
@@ -216,6 +216,58 @@ test "harness: WebSockets open only to allowed URLs and carry the injected token
     Some(c) => ck(c.handshake.length() == 1 && c.handshake[0].value == "Bearer " + SECRET, "token in the handshake only")
     None => ck(false, "connection expected")
   }
+  ck(h.assert_no_secret_leak().is_ok(), "no leak")
+}
+
+test "harness: ws_send secretRef substitutes JSON-escaped secret, checks host and blocks escaped echo" {
+  let tricky = "sk-live\"quote\\slash\t99"
+  let escaped = "sk-live\\\"quote\\\\slash\\t99"
+  let h = Harness::of_text(manifest_text(), fn(op : Int, raw : String) -> String {
+    if op == proto::OP_CONNECT_START {
+      return pending([
+        proto::Effect::WsConnect(1L, "wss://rt.example.com/ws", ""),
+      ], "opened")
+    }
+    if op == proto::OP_ASYNC_COMPLETE {
+      let req = req_of(raw)
+      if proto::jstr_or(req, "state", "") == "opened" {
+        return pending([
+          proto::Effect::WsSend(2L, 1L, "{\"op\":2,\"d\":{\"token\":\"{{MONOID_SECRET}}\"}}", false, "tok"),
+          proto::Effect::WsSend(3L, 1L, "{\"op\":2}", false, "tok"),
+          proto::Effect::WsSend(4L, 1L, "AAEC", true, "tok"),
+        ], "sent")
+      }
+      let out : Array[proto::Json] = []
+      match proto::async_results_of(req) {
+        Ok(rs) => {
+          for r in rs {
+            match r {
+              proto::AsyncResult::Failed(_, code, _) => out.push(proto::js(code))
+              _ => out.push(proto::js("ack"))
+            }
+          }
+        }
+        Err(e) => panic(e)
+      }
+      return done(proto::Json::Arr(out))
+    }
+    done(proto::Json::Null)
+  })
+  ck(h.set_secret("tok", tricky).is_ok(), "tricky secret stored")
+  let cs = codes_of(h.call(proto::OP_CONNECT_START, proto::obj([])))
+  ck(cs.length() == 3 && cs[0] == "ack" && cs[1] == "ws_secret_placeholder" && cs[2] == "ws_secret_binary", "ws_send secret codes")
+  match h.conn(1L) {
+    Some(c) => {
+      ck(c.handshake.length() == 0, "no handshake header when ws_connect omitted secretRef")
+      ck(c.sent.length() == 1 && c.sent[0] == "{\"op\":2,\"d\":{\"token\":\"" + escaped + "\"}}", "JSON-escaped secret without prefix")
+    }
+    None => ck(false, "connection expected")
+  }
+  // Inbound frame echoing either raw or JSON-escaped secret is blocked.
+  let echoed_raw = h.server_frame(1L, "echo:" + tricky)
+  let echoed_esc = h.server_frame(1L, "{\"echo\":\"" + escaped + "\"}")
+  ck(echoed_raw.error_code() == "secret_echo_blocked", "raw echo blocked")
+  ck(echoed_esc.error_code() == "secret_echo_blocked", "escaped echo blocked")
   ck(h.assert_no_secret_leak().is_ok(), "no leak")
 }
 
@@ -230,7 +282,7 @@ test "harness: broken answers are refused" {
 }
 
 test "harness: 303 turns into GET without a body, 307 keeps both" {
-  let post = proto::Effect::HttpRequest(1L, "POST", "https://api.example.com/form", [], "a=1", "")
+  let post = proto::Effect::HttpRequest(1L, "POST", "https://api.example.com/form", [], "a=1", "", proto::BODY_UTF8)
   let h = Harness::of_text(manifest_text(), one_batch([post]))
   h.redirect("POST", "https://api.example.com/form", 303, "/done")
   h.route("GET", "https://api.example.com/done", 200, "ok")

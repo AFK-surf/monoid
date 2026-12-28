@@ -1,0 +1,140 @@
+// Unit tests for `entry` write-size telemetry buckets (`store::entry_write_bucket`, `note_entry_write`, `take_entry_writes`).
+
+import "sql"
+
+fn ews_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("entry_write_stats check failed: " + msg)
+  }
+}
+
+fn ews_text(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_char('x') }
+  sb.to_string()
+}
+
+test "entry_write_bucket covers all 12 disjoint buckets at exact byte boundaries" {
+  ews_must(entry_write_bucket(0, 1) == "1:lt512", "0 single")
+  ews_must(entry_write_bucket(511, 1) == "1:lt512", "511 single")
+  ews_must(entry_write_bucket(512, 1) == "1:b512", "512 single")
+  ews_must(entry_write_bucket(1023, 1) == "1:b512", "1023 single")
+  ews_must(entry_write_bucket(1024, 1) == "1:b1024", "1024 single")
+  ews_must(entry_write_bucket(1535, 1) == "1:b1024", "1535 single")
+  ews_must(entry_write_bucket(1536, 1) == "1:b1536", "1536 single")
+  ews_must(entry_write_bucket(2047, 1) == "1:b1536", "2047 single")
+  ews_must(entry_write_bucket(2048, 1) == "1:b2048", "2048 single")
+  ews_must(entry_write_bucket(4095, 1) == "1:b2048", "4095 single")
+  ews_must(entry_write_bucket(4096, 1) == "1:ge4096", "4096 single")
+  ews_must(entry_write_bucket(10000, 1) == "1:ge4096", "10000 single")
+
+  ews_must(entry_write_bucket(511, 2) == "n:lt512", "511 batch")
+  ews_must(entry_write_bucket(512, 5) == "n:b512", "512 batch")
+  ews_must(entry_write_bucket(1024, 5) == "n:b1024", "1024 batch")
+  ews_must(entry_write_bucket(1536, 5) == "n:b1536", "1536 batch")
+  ews_must(entry_write_bucket(2048, 5) == "n:b2048", "2048 batch")
+  ews_must(entry_write_bucket(4096, 5) == "n:ge4096", "4096 batch")
+}
+
+test "note_entry_write preserves logical batch size across chunk split and respects guards" {
+  let mock = RowCacheMockDb::new()
+  let db = rc_open(mock)
+  // 5 rows split into chunks of 4 + 1 must all count under n:*, never 1:*.
+  let body = ews_text(600)
+  let rows = [
+    ("ws/s", 1, 1, body),
+    ("ws/s", 1, 2, body),
+    ("ws/s", 1, 3, body),
+    ("ws/s", 1, 4, body),
+    ("ws/s", 1, 5, body),
+  ]
+  let b = sql::Burst::new(db)
+  ews_must(log_put_rows_in_burst(b, "entry", rows) is sql::SqlResult::Ok(_), "batch put")
+  ews_must(b.commit() is sql::SqlResult::Ok(_), "commit")
+  let batch_out = take_entry_writes(db)
+  ews_must(batch_out == "n:b512=5/3000", "split batch kept under n: " + batch_out)
+
+  // Single row write via log_put records under 1:*.
+  ews_must(log_put(db, "entry", "ws/s", 1, [(6, ews_text(1600))]) is sql::SqlResult::Ok(_), "single put")
+  // Letter writes are never counted as entry writes.
+  ews_must(log_put(db, "letter", "ws/s", 1, [(7, ews_text(1600))]) is sql::SqlResult::Ok(_), "letter put")
+  let single_out = take_entry_writes(db)
+  ews_must(single_out == "1:b1536=1/1600", "single put: " + single_out)
+
+  // All 12 buckets fit without eviction or folding into other, while unknown names fold to other.
+  for sz in [100, 600, 1200, 1600, 2200, 5000] {
+    note_entry_write(db, sz, 1)
+    note_entry_write(db, sz, 3)
+  }
+  let all_out = take_entry_writes(db)
+  let mut count = 0
+  for _ in all_out.split(",") { count += 1 }
+  ews_must(count == 12 && !all_out.contains("other"), "all 12 kept: " + all_out)
+  db.pref_writes.set("entry:secret-id", (1, 9L))
+  let bad = take_entry_writes(db)
+  ews_must(bad == "other=1/9", "unknown folded: " + bad)
+
+  // SQL error, write_stats=false, read-only, and closed handles record nothing.
+  mock.fail_writes = true
+  ews_must(log_put(db, "entry", "ws/s", 1, [(8, ews_text(600))]) is sql::SqlResult::Err(_), "sql err")
+  ews_must(take_entry_writes(db) == "", "sql err excluded")
+  mock.fail_writes = false
+
+  db.write_stats = false
+  note_entry_write(db, 1600, 1)
+  ews_must(db.pref_writes.length() == 0, "write_stats off excluded")
+  db.write_stats = true
+
+  db.set_read_only(true)
+  note_entry_write(db, 1600, 1)
+  ews_must(db.pref_writes.length() == 0, "read-only excluded")
+  db.set_read_only(false)
+
+  db.close()
+  note_entry_write(db, 1600, 1)
+  ews_must(db.pref_writes.length() == 0, "closed excluded")
+}
+
+test "entry: and pref_writes partitions on db.pref_writes do not evict or drain each other" {
+  let mock = RowCacheMockDb::new()
+  let db = rc_open(mock)
+  // Fill pref partition to its 64-bucket cap first; all 12 entry buckets must still record cleanly.
+  for i in 0..<64 {
+    db.pref_writes.set("pref_slot_" + i.to_string(), (1, 10L))
+  }
+  for sz in [100, 600, 1200, 1600, 2200, 5000] {
+    note_entry_write(db, sz, 1)
+    note_entry_write(db, sz, 3)
+  }
+  ews_must(db.pref_writes.length() == 76, "64 pref + 12 entry coexist: " + db.pref_writes.length().to_string())
+
+  // Draining prefs clears only non-entry keys and leaves all 12 entry buckets intact.
+  let pw_out = take_pref_writes(db)
+  ews_must(pw_out.contains("other=64/640") && !pw_out.contains("entry:"), "pref drain isolated: " + pw_out)
+  ews_must(db.pref_writes.length() == 12, "12 entry buckets left after pref drain")
+  // Calling take_pref_writes again when only entry keys remain returns empty without deleting them.
+  ews_must(take_pref_writes(db) == "" && db.pref_writes.length() == 12, "empty pref drain preserves entry keys")
+
+  // Adding a pref key while 12 entry keys exist must not affect entry keys, and draining entry leaves pref intact.
+  note_pref_write(db, "ws", "opened", "[]")
+  note_pref_write(db, "ws", "links", "[]")
+  let e_out = take_entry_writes(db)
+  let mut e_count = 0
+  for _ in e_out.split(",") { e_count += 1 }
+  ews_must(e_count == 12 && !e_out.contains("opened") && !e_out.contains("other"), "entry drain isolated: " + e_out)
+  ews_must(db.pref_writes.length() == 2 && db.pref_writes.contains("opened") && db.pref_writes.contains("links"), "pref keys preserved after entry drain")
+
+  // Adding 64 more synthetic pref keys while 12 entry keys exist still enforces the 64-bucket pref cap without evicting entry keys.
+  for sz in [100, 600, 1200, 1600, 2200, 5000] {
+    note_entry_write(db, sz, 1)
+    note_entry_write(db, sz, 3)
+  }
+  for i in 0..<62 {
+    db.pref_writes.set("b" + i.to_string(), (1, 1L))
+  }
+  note_pref_write(db, "ws", "ways", "{}")
+  ews_must(db.pref_writes.length() == 76 && !db.pref_writes.contains("ways"), "pref cap counts only non-entry keys: " + db.pref_writes.length().to_string())
+  ews_must(take_entry_writes(db).split(",").length() == 12 && db.pref_writes.length() == 64, "entry drain leaves 64 pref keys")
+  ews_must(take_pref_writes(db) != "" && db.pref_writes.length() == 0, "final pref drain empties map")
+  db.close()
+}

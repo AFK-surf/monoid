@@ -853,3 +853,152 @@ test "bar ios27: holding any non-active slot of a 4-slot bar past long-press and
     to_bar_rest(t)
   }
 }
+
+///|
+fn assert_non_liquid_pill_visible(t : ui::Tester, label : String) -> Double {
+  let now = t.time()
+  let pa = bar.pill_alpha_at(now)
+  if !((pa - 1.0).abs() <= 0.0001) {
+    sf::set_comma_look(false)
+    ui::set_glass_material(.Liquid)
+    panic("\{label}: expected pill_alpha_at == 1.0 when lens is off, got \{dmath::format_double_shortest(pa)}")
+  }
+  let lift = bar.lift_at(now)
+  if !(lift == 0.0) {
+    sf::set_comma_look(false)
+    ui::set_glass_material(.Liquid)
+    panic("\{label}: expected lift_at == 0.0 when lens is off, got \{dmath::format_double_shortest(lift)}")
+  }
+  let fl = bar.flex_at(now)
+  if !(fl == 0.0) {
+    sf::set_comma_look(false)
+    ui::set_glass_material(.Liquid)
+    panic("\{label}: expected flex_at == 0.0 when lens is off, got \{dmath::format_double_shortest(fl)}")
+  }
+  if bar_mirror_armed.untracked() {
+    sf::set_comma_look(false)
+    ui::set_glass_material(.Liquid)
+    panic("\{label}: bar_mirror_armed must stay false when lens is off")
+  }
+  let laid = bar_laid_now()
+  let a = bar_ball_at(now)
+  let iw = bar_item_w(laid.w, a.k, laid.items.length())
+  let pw = iw + 2.0 * (tab_edge - pill_inset)
+  let (cx, _, sw, sh) = bar_ball_frame(a, laid)
+  let expected_pill_h = bar_pill_h(laid.track)
+  if !((sw - pw).abs() <= 0.01 && (sh - expected_pill_h).abs() <= 0.01) {
+    sf::set_comma_look(false)
+    ui::set_glass_material(.Liquid)
+    panic("\{label}: non-liquid pill deformed: got (\{dmath::format_double_shortest(sw)}, \{dmath::format_double_shortest(sh)}), expected (\{dmath::format_double_shortest(pw)}, \{dmath::format_double_shortest(expected_pill_h)})")
+  }
+  let sel = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == sf::tab_selection() && r.1 > 700.0 && r.2 > 40.0 })
+  if !(sel.length() >= 1) {
+    sf::set_comma_look(false)
+    ui::set_glass_material(.Liquid)
+    panic("\{label}: solid selection pill vanished from drawn_rects (expected visible tab_selection rect)")
+  }
+  let saw_lens = collections::arr_iter(t.drawn_instances()).any(fn(inst) { inst[5] == 6.0 && inst[7] <= -63.99 && inst[7] >= -64.5 })
+  if saw_lens {
+    sf::set_comma_look(false)
+    ui::set_glass_material(.Liquid)
+    panic("\{label}: non-liquid bar must not emit clear lens glass instance")
+  }
+  cx
+}
+
+///|
+test "bar ios27: Comma look and non-liquid glass keep solid selection pill visible without jelly on hold, drag, and tap switch" {
+  // 1. Comma look (dark, solid material): tap switch, hold in place, drag across tabs, and release
+  new_run()
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.length() == 0 {
+      kept.push(sffixture::fixture("home"))
+    }
+    kept[0]
+  }
+  let t = ui::Tester::new(
+    fn(c) { view(c, made()) },
+    tree=fn(root) { app_tree(made())(root) },
+    w=390.0,
+    h=844.0,
+    platform=2,
+    dark=true,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/bar_ios27_motion_wbtest.mbt:915@stillfail",
+  )
+  to_bar_rest(t)
+  if !sf::comma_look_now() || ui::glass_material() != .Solid {
+    sf::set_comma_look(false)
+    ui::set_glass_material(.Liquid)
+    panic("expected Comma look with Solid glass material")
+  }
+  let (xs, y) = bar_places_at()
+  // Cross-tab tap 0 -> 2: pill must stay alpha 1.0 and undistorted throughout flight
+  t.tap(xs[2], y)
+  let mut tap_min_x = 1.0e9
+  let mut tap_max_x = -1.0e9
+  for step in ios27_drag_steps {
+    t.run_for(ios27_step_ms)
+    let cx = assert_non_liquid_pill_visible(t, "comma tap 0->2 step \{step}")
+    if cx < tap_min_x { tap_min_x = cx }
+    if cx > tap_max_x { tap_max_x = cx }
+  }
+  to_bar_rest(t)
+  let cx_at_2 = assert_non_liquid_pill_visible(t, "comma tap 0->2 rest")
+  if !(tap_max_x - tap_min_x > 25.0) {
+    sf::set_comma_look(false)
+    ui::set_glass_material(.Liquid)
+    panic("comma tap 0->2 did not slide pill smoothly across bar: range \{dmath::format_double_shortest(tap_max_x - tap_min_x)}")
+  }
+  // Hold in place on slot 2 past bar_hold_ms, then drag smoothly back to slot 0, then release
+  t.press_at(xs[2], y)
+  t.run_for(bar_hold_ms)
+  t.frame()
+  assert_non_liquid_pill_visible(t, "comma hold in place on slot 2") |> ignore
+  t.run_for(ios27_probe_ms)
+  assert_non_liquid_pill_visible(t, "comma sustained hold on slot 2") |> ignore
+  let mut drag_min_x = cx_at_2
+  for step in ios27_drag_steps {
+    let frac = step.to_double() / 12.0
+    t.move_to(xs[2] + (xs[0] - xs[2]) * frac, y)
+    t.run_for(ios27_step_ms)
+    let cx = assert_non_liquid_pill_visible(t, "comma drag 2->0 step \{step}")
+    if cx < drag_min_x { drag_min_x = cx }
+  }
+  if !(cx_at_2 - drag_min_x > 40.0) {
+    sf::set_comma_look(false)
+    ui::set_glass_material(.Liquid)
+    panic("comma drag 2->0 did not track finger smoothly: delta \{dmath::format_double_shortest(cx_at_2 - drag_min_x)}")
+  }
+  t.release(xs[0], y)
+  for step in ios27_flick_steps {
+    t.run_for(ios27_step_ms)
+    assert_non_liquid_pill_visible(t, "comma release settle step \{step}") |> ignore
+  }
+  to_bar_rest(t)
+  assert_non_liquid_pill_visible(t, "comma drag 2->0 rest") |> ignore
+  sf::set_comma_look(false)
+  ui::set_glass_material(.Liquid)
+  // 2. Frosted material: tap switch and hold also keep pill visible with zero lens/jelly
+  new_run()
+  let fsrc = sffixture::fixture("home")
+  (fsrc.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("glass", codec::Json::String("frosted"))]; collections::ordered_map_from_array(pairs) })), sfbase::answer_unread)
+  let tf = ui::Tester::new(fn(c) { view(c, fsrc) }, tree=app_tree(fsrc), w=390.0, h=844.0, platform=2, loc="src/sfapp/bar_ios27_motion_wbtest.mbt:970@stillfail")
+  to_bar_rest(tf)
+  let (xsf, yf) = bar_places_at()
+  tf.tap(xsf[2], yf)
+  for step in ios27_flick_steps {
+    tf.run_for(ios27_step_ms)
+    assert_non_liquid_pill_visible(tf, "frosted tap 0->2 step \{step}") |> ignore
+  }
+  to_bar_rest(tf)
+  tf.press_at(xsf[2], yf)
+  tf.run_for(bar_hold_ms)
+  tf.frame()
+  assert_non_liquid_pill_visible(tf, "frosted hold on slot 2") |> ignore
+  tf.release(xsf[2], yf)
+  to_bar_rest(tf)
+  ui::set_glass_material(.Liquid)
+}

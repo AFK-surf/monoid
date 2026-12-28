@@ -33,7 +33,6 @@ fn ls_is_null_field(j : base_codec::Json, key : String) -> Bool {
 }
 
 test "parity(load-slow): slow GPU command never stalls sample; cached reading stands in and refreshes single-flight" {
-  ls_assert(GPU_SAMPLE_MS < LOAD_WAIT_MS && INFO_WAIT_MS < LOAD_WAIT_MS, "deadlines < LOAD_WAIT_MS")
 
   let gpus = GpuSampleCache::new()
   let host = HostSampleCache::new(gpus)

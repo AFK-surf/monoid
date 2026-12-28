@@ -1,0 +1,275 @@
+// Fast on MAR as a chat's station is chosen: only among those that say an account of theirs runs it (`marFast`), a
+// station from before never being taken for one because it is idle.
+import "base_codec"
+import "host_mesh"
+import "station_sys"
+
+// What a station says of the accounts it runs `runtime` on: `billing`, sessions under way, `more` of the bucket.
+fn mfp_bucket(runtime : String, billing : String, active : Int, more~ : String = "", model~ : String = MFC_MODEL) -> String {
+  "{\"runtime\":\"" + runtime + "\",\"billing\":\"" + billing + "\",\"models\":[\"" + model + "\"],\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":" + active.to_string() + more + "}"
+}
+
+// This station with an idle provider's key, another with an idle subscription on a MAR from before, and one with a
+// subscription at work that runs Fast, on `model`.
+fn mfp_stations(model : String) -> Array[base_codec::Json] {
+  [
+    scc_station_row("node-a", true, true, "", 0, "[" + mfp_bucket("mar", "metered", 0, more=",\"marFast\":false") + "," + mfp_bucket("codex", "prepaid", 0) + "]"),
+    scc_station_row("node-b", false, true, "", 0, "[" + mfp_bucket("mar", "prepaid", 0) + "]"),
+    scc_station_row("node-c", false, true, "", 5, "[" + mfp_bucket("mar", "prepaid", 5, more=",\"marFast\":true", model~) + "," + mfp_bucket("codex", "prepaid", 5) + "]"),
+  ]
+}
+
+test "mar fast: a new chat at Fast is placed where an account runs it, busier or not, and a chat at none where it is idle" (w : World) {
+  station_sys::set_world(w)
+  let any = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"any\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"any\"}]}]}"
+  // (the policy that stands with none kept, and one kept in force)
+  for enforced in [false, true] {
+    let place = fn(rows : Array[base_codec::Json], runtime : String, speed : String) -> String {
+      let args = "{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\"}"
+      let policy = if enforced { match sched_kept(any).enforced() { Some(p) => p; None => panic("enforce") } } else { sched_default_policy_of(rows, sched_j("{\"acceptAutoChats\":true}"), []) }
+      let placed = scc_job_place(policy, if enforced { "workspace" } else { "default" }, rows, mfc_config(false), sched_chat_request("chat:parent", "k1", "lin@example.com", runtime, MFC_MODEL, speed, ""), sched_j(args)).placed
+      match placed { Ok("") => "nowhere"; Ok(id) => id; Err(_) => "refused" }
+    }
+    let said = if enforced { "in force, " } else { "by default, " }
+    let rows = mfp_stations(MFC_MODEL)
+    sched_must(place(rows, "mar", "fast") == "node-c", said + "Fast: " + place(rows, "mar", "fast"))
+    sched_must(place(rows, "mar", "") == "node-a" || place(rows, "mar", "") == "node-b", said + "at unset: " + place(rows, "mar", ""))
+    // Explicit MAR Standard excludes legacy node-b (omits marFast) and picks modern node-a or node-c.
+    sched_must(place(rows, "mar", "standard") == "node-a" || place(rows, "mar", "standard") == "node-c", said + "at standard: " + place(rows, "mar", "standard"))
+    // Every other runtime's Fast is asked of any station, as it was.
+    sched_must(place(rows, "codex", "fast") == "node-a", said + "Codex: " + place(rows, "codex", "fast"))
+    // With none that runs it on the model, no other is taken for one: this station says why, or the policy does.
+    for rows in [[rows[0], rows[1]], mfp_stations("gpt-6-astra")] {
+      sched_must(place(rows, "mar", "fast") == (if enforced { "refused" } else { "nowhere" }), said + "none runs it: " + place(rows, "mar", "fast"))
+    }
+  }
+}
+
+test "mar fast: a station is read to run Fast by what it says of its accounts, and one that says nothing of it does not" {
+  let of = fn(summary : String, more : String) -> base_codec::Json { sched_j("{\"id\":\"node-b\"," + more + "\"scheduling\":{" + (if summary == "" { "" } else { "\"accountSummary\":" + summary }) + "}}") }
+  let fast = ",\"marFast\":true"
+  // (what it says, its runtimes; whether it runs MAR at Fast, and at no speed)
+  for item in [
+    ("[" + mfp_bucket("mar", "prepaid", 0, more=fast) + "]", "", true, true), ("[" + mfp_bucket("mar", "prepaid", 0) + "]", "", false, true),
+    ("[" + mfp_bucket("mar", "prepaid", 0, more=",\"marFast\":false") + "]", "", false, true), ("[" + mfp_bucket("mar", "metered", 0) + "," + mfp_bucket("mar", "prepaid", 0, more=fast) + "]", "", true, true),
+    ("[" + mfp_bucket("mar", "prepaid", 0, more=fast, model="gpt-6-astra") + "," + mfp_bucket("mar", "metered", 0) + "]", "", false, true), ("[]", "", false, false),
+    // One from before that says no accounts, only its runtimes.
+    ("", "\"runtimes\":[\"codex\",\"mar\"],", false, true), ("", "", false, true),
+  ] {
+    let (summary, runtimes, at_fast, at_none) = item
+    let row = of(summary, runtimes)
+    for speed in [("fast", at_fast), ("", at_none), ("standard", at_none)] {
+      let fits = station_fit_rank(station_account_fit(row, "mar", MFC_MODEL, speed=speed.0)) >= 0
+      sched_must(fits == speed.1, "at " + speed.0 + " " + base_codec::json_stringify(row))
+      // (as another station's room is read for a chat that is handed on)
+      let room = peer_summary_capacity(row, "mar", Some(MFC_MODEL), speed=speed.0)
+      sched_must((room != "none") == speed.1, "room at " + speed.0 + " " + base_codec::json_stringify(row) + ": " + room)
+    }
+    // The model a chat of no model takes with it goes only where it runs at that speed too.
+    let kept = sched_chat_remote_model([row], "node-b", "mar", MFC_MODEL, speed="fast")
+    sched_must((kept == ("mar", MFC_MODEL)) == at_fast, "the model kept: " + kept.0 + " " + kept.1)
+  }
+  sched_must(station_account_fit(of("[" + mfp_bucket("codex", "prepaid", 0) + "]", ""), "codex", MFC_MODEL, speed="fast") is Available, "Codex's Fast is of no bucket's")
+}
+
+test "mar fast: an agent's new chat is placed by the speed its Fast says, its own or its preset's" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_setup_db("mar-fast")
+  let src = match db.first("SELECT * FROM sessions WHERE key='chat:parent' LIMIT 1", []) { Ok(Some(r)) => r; _ => panic("no chat") }
+  let mar = "\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\""
+  // (what is asked, the preset's model where it names one; the runtime and speed it is placed by)
+  for item in [
+    ("{" + mar + ",\"fast\":true}", "", "mar fast"), ("{" + mar + ",\"speed\":\"fast\",\"fast\":false}", "", "mar fast"), ("{" + mar + ",\"speed\":\"standard\",\"fast\":true}", "", "mar standard"),
+    ("{" + mar + ",\"fast\":false}", "", "mar standard"), ("{" + mar + "}", "", "mar "), ("{\"runtime\":\"codex\",\"model\":\"" + MFC_MODEL + "\",\"fast\":true}", "", "codex "),
+    ("{\"preset\":\"Deep\"}", "{" + mar + ",\"fast\":true}", "mar fast"), ("{\"preset\":\"Deep\"}", "{" + mar + ",\"speed\":\"standard\",\"fast\":true}", "mar standard"),
+    ("{\"preset\":\"Deep\"}", "{" + mar + ",\"fast\":false}", "mar standard"), ("{\"preset\":\"Deep\",\"fast\":true}", "{" + mar + "}", "mar "),
+    ("{\"preset\":\"Deep\"," + mar + ",\"fast\":true}", "null", "mar fast"),
+    ("{\"preset\":\"Deep\"}", "{\"runtime\":\"codex\",\"model\":\"" + MFC_MODEL + "\",\"fast\":true}", "codex "),
+  ] {
+    let (args, model, expected) = item
+    let preset = fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { if model == "" { None } else { Some(sched_j("{\"id\":\"p-1\",\"name\":\"Deep\",\"model\":" + model + "}")) } }
+    let (_, runtime, _, speed, _, _, _) = sched_chat_resolve_target(db, mfc_config(false), Map::new(), "w1", "w1", "chat:parent", src, sched_j(args), preset, SCCHAT_NOW)
+    sched_must(runtime + " " + speed == expected, args + " " + model + ": " + runtime + " " + speed)
+    // (as the policy is asked)
+    sched_must(field(sched_chat_request("chat:parent", "k1", "", runtime, MFC_MODEL, speed, ""), "speed") == speed, "the request's speed")
+  }
+  db.close()
+}
+
+test "mar fast: auto chat_create and /scheduling/place filter legacy and non-Fast MAR stations across default, stationOnly, and account policies" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_setup_db("mar-delivery-policy")
+  let src = match db.first("SELECT * FROM sessions WHERE key='chat:parent' LIMIT 1", []) { Ok(Some(v)) => v; _ => panic("no chat") }
+  let cfg = mfc_config(false)
+
+  // 1) account_summary_of & sched_world_input local usable accounts emit explicit bool marFast on MAR alone.
+  {
+    let (db_s, owner_s) = mfc_station("mar-summary-bool")
+    let cfg_s = mfc_config(false)
+    sched_must(station_sys::write_file_mode(owner_s.data + "/config.json", base_codec::json_stringify(cfg_s).to_bytes(), 384), "config.json")
+    for ver in [("0.1.17", true), ("0.1.16", false)] {
+      mfc_versions(owner_s.data, ver.0, ver.0, fn() -> Unit {
+        let sum = summary_in(db_s, owner_s, cfg_s, "w1", "w1", Map::new())
+        let mut mar_true = 0
+        let mut mar_false = 0
+        for b in values(sum) {
+          if field(b, "runtime") == "mar" {
+            match prop(b, "marFast") {
+              Bool(true) => mar_true += 1
+              Bool(false) => mar_false += 1
+              _ => panic("MAR summary bucket must emit explicit bool marFast (" + ver.0 + "): " + base_codec::json_stringify(b))
+            }
+          } else {
+            sched_must(base_codec::json_get(b, "marFast").is_none(), "non-MAR summary bucket must omit marFast: " + base_codec::json_stringify(b))
+          }
+        }
+        sched_must(mar_true == (if ver.1 { 1 } else { 0 }) && mar_false == (if ver.1 { 1 } else { 2 }), ver.0 + " summary marFast counts: " + base_codec::json_stringify(sum))
+        let usable = usable_accounts(db_s, owner_s, cfg_s, Some("w1"), "w1", Map::new(), 1800000000000L)
+        let own = values(prop(sched_world_input([sched_j("{\"id\":\"node-a\",\"here\":true}")], cfg_s, "node-a", "w1", Some("w1"), usable=Some(usable)), "accounts"))
+        let mut loc_true = 0
+        let mut loc_false = 0
+        for a in own {
+          if field(a, "runtime") == "mar" {
+            match prop(a, "marFast") {
+              Bool(true) => loc_true += 1
+              Bool(false) => loc_false += 1
+              _ => panic("local MAR account must emit explicit bool marFast (" + ver.0 + "): " + base_codec::json_stringify(a))
+            }
+          } else {
+            sched_must(base_codec::json_get(a, "marFast").is_none(), "local non-MAR account must omit marFast: " + base_codec::json_stringify(a))
+          }
+        }
+        sched_must(loc_true == (if ver.1 { 2 } else { 0 }) && loc_false == (if ver.1 { 1 } else { 3 }), ver.0 + " local marFast counts")
+      })
+    }
+    db_s.close()
+  }
+
+  let run_place_job = fn(kept : SchedPolicy, input : base_codec::Json, req : base_codec::Json) -> String {
+    let inbox = host_mesh::PlaneInbox::new()
+    let ask = host_mesh::MemberAsk::new(viewer_of("w1", true, "member"), "POST", "/scheduling/place", "{}", "{}", 1L, inbox)
+    let job = SchedPlaceJob::{ ask: ask, plugins: None, ws: "w1", kept: kept, input: base_codec::json_stringify(input), request: base_codec::json_stringify(req), now_ms: SCCHAT_NOW, shadow: SchedShadow::new(), here: "node-a" }
+    job.run_with(req, None)
+    match inbox.input.try_recv() {
+      Ok(Some(Told(_, status, _, body))) => {
+        sched_must(status == 200, "place status " + status.to_string() + ": " + body)
+        let dec = prop(sched_j(body), "decision")
+        if field(dec, "action") == "reject" { "refused" } else { field(prop(dec, "selected"), "targetId") }
+      }
+      _ => panic("no place answer")
+    }
+  }
+
+  // 2) Mixed legacy idle node-b (no marFast) vs busy modern node-c (marFast:true prepaid & marFast:false metered):
+  //    both SchedChatJob::run_with and SchedPlaceJob::run_with across default, stationOnly, and account policies.
+  let legacy = scc_sized_row("node-b", 4, "{}", 0, "[" + mfp_bucket("mar", "prepaid", 0) + "]")
+  for marker in ["true", "false"] {
+    let modern = scc_sized_row("node-c", 4, "{}", 4, "[" + mfp_bucket("mar", if marker == "true" { "prepaid" } else { "metered" }, 4, more=",\"marFast\":" + marker) + "]")
+    let nodes = [legacy, modern]
+    for mode in ["default", "station", "account"] {
+      let any = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"any\",\"match\":{\"kind\":\"chat_placement\"}," + (if mode == "station" { "\"stationOnly\":true," } else { "" }) + "\"tiers\":[{\"name\":\"any\"}]}]}"
+      let policy = if mode != "default" { match sched_kept(any).enforced() { Some(p) => p; None => panic("enforce") } } else { sched_default_policy_of(nodes, sched_j("{\"acceptAutoChats\":true}"), []) }
+      for style in [("none", "", ""), ("off", ",\"fast\":false", "standard"), ("std", ",\"speed\":\"standard\"", "standard"), ("on", ",\"fast\":true", "fast"), ("fast", ",\"speed\":\"fast\"", "fast")] {
+        let args = sched_j("{\"for\":\"me\",\"text\":\"hi\",\"key\":\"k1\",\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\"" + style.1 + "}")
+        let (_, runtime, model, speed, _, _, _) = sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, args, fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None }, SCCHAT_NOW)
+        let desc = marker + "~" + mode + "~" + style.0
+        sched_must(runtime == "mar" && speed == style.2, desc + " resolved speed=" + speed)
+        let req = sched_chat_request("chat:parent", "k1", "lin@example.com", runtime, model, speed, "")
+        sched_must(field(req, "speed") == style.2, desc + " req speed=" + field(req, "speed"))
+        let got_chat = match scc_job_place(policy, if mode == "default" { "default" } else { "workspace" }, nodes, cfg, req, args).placed {
+          Ok("") => "empty"
+          Ok(id) => id
+          Err(_) => "refused"
+        }
+        let want_chat = if style.2 == "" {
+          "node-b"
+        } else if style.2 == "standard" {
+          "node-c"
+        } else if marker == "true" {
+          "node-c"
+        } else if mode == "default" {
+          "empty"
+        } else {
+          "refused"
+        }
+        sched_must(got_chat == want_chat, desc + " chat got=" + got_chat + " want=" + want_chat)
+        if mode != "default" {
+          let kept = sched_kept(any)
+          let p_input = sched_world_input(nodes, cfg, "node-a", "w1", Some("w1"))
+          let got_place = run_place_job(kept, p_input, req)
+          sched_must(got_place == want_chat, desc + " place got=" + got_place + " want=" + want_chat)
+        }
+      }
+    }
+  }
+
+  // 3) All-legacy pool: unset still picks legacy node-b; explicit MAR standard & fast refuse under enforce and return empty under default.
+  {
+    let nodes = [legacy]
+    for mode in ["default", "station", "account"] {
+      let any = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"any\",\"match\":{\"kind\":\"chat_placement\"}," + (if mode == "station" { "\"stationOnly\":true," } else { "" }) + "\"tiers\":[{\"name\":\"any\"}]}]}"
+      let policy = if mode != "default" { match sched_kept(any).enforced() { Some(p) => p; None => panic("enforce") } } else { sched_default_policy_of(nodes, sched_j("{\"acceptAutoChats\":true}"), []) }
+      for sp in [("", "node-b"), ("standard", if mode == "default" { "empty" } else { "refused" }), ("fast", if mode == "default" { "empty" } else { "refused" })] {
+        let req = sched_chat_request("chat:parent", "k1", "lin@example.com", "mar", MFC_MODEL, sp.0, "")
+        let got_chat = match scc_job_place(policy, if mode == "default" { "default" } else { "workspace" }, nodes, cfg, req, sched_j("{\"for\":\"me\",\"text\":\"hi\",\"key\":\"k1\"}")).placed {
+          Ok("") => "empty"
+          Ok(id) => id
+          Err(_) => "refused"
+        }
+        sched_must(got_chat == sp.1, "all-legacy " + mode + " sp=" + sp.0 + " chat got=" + got_chat)
+        if mode != "default" {
+          let got_place = run_place_job(sched_kept(any), sched_world_input(nodes, cfg, "node-a", "w1", Some("w1")), req)
+          sched_must(got_place == sp.1, "all-legacy " + mode + " sp=" + sp.0 + " place got=" + got_place)
+        }
+      }
+    }
+  }
+
+  // 4) Local fullAccountStations consistency under SchedPlaceJob (stationOnly:true):
+  //    here=node-a with live usable MAR accounts (.16 marFast:false vs .17 marFast:true) and no accountSummary on its row.
+  {
+    let (db_l, owner_l) = mfc_station("mar-place-local")
+    let cfg_l = mfc_config(false)
+    sched_must(station_sys::write_file_mode(owner_l.data + "/config.json", base_codec::json_stringify(cfg_l).to_bytes(), 384), "config.json")
+    let st_only = sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"any\",\"match\":{\"kind\":\"chat_placement\"},\"stationOnly\":true,\"tiers\":[{\"name\":\"any\"}]}]}")
+    let here_row = sched_j("{\"id\":\"node-a\",\"here\":true,\"acceptAutoChats\":true,\"os\":\"linux\",\"arch\":\"x64\",\"load\":{\"cpus\":8,\"memory\":{\"totalBytes\":17179869184,\"availableBytes\":8589934592},\"disk\":{\"freeBytes\":107374182400},\"loadAvg\":[0,0,0],\"running\":{\"turns\":4}}}")
+    for ver in [("0.1.17", "node-a"), ("0.1.16", "refused")] {
+      mfc_versions(owner_l.data, ver.0, ver.0, fn() -> Unit {
+        let usable = usable_accounts(db_l, owner_l, cfg_l, Some("w1"), "w1", Map::new(), 1800000000000L)
+        let input = sched_world_input([legacy, here_row], cfg_l, "node-a", "w1", Some("w1"), usable=Some(usable))
+        let std_req = sched_chat_request("chat:parent", "k1", "lin@example.com", "mar", MFC_MODEL, "standard", "")
+        let fast_req = sched_chat_request("chat:parent", "k1", "lin@example.com", "mar", MFC_MODEL, "fast", "")
+        sched_must(run_place_job(st_only, input, std_req) == "node-a", "local " + ver.0 + " std picks node-a over legacy node-b")
+        sched_must(run_place_job(st_only, input, fast_req) == ver.1, "local " + ver.0 + " fast -> " + ver.1)
+      })
+    }
+    db_l.close()
+  }
+
+  // 5) Negative controls: Codex standard/fast still allowed on legacy; handoff station_account_fit default keeps legacy standard.
+  {
+    let st_only = sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"any\",\"match\":{\"kind\":\"chat_placement\"},\"stationOnly\":true,\"tiers\":[{\"name\":\"any\"}]}]}")
+    let codex_legacy = scc_sized_row("node-b", 4, "{}", 0, "[" + mfp_bucket("codex", "prepaid", 0) + "]")
+    for sp in ["standard", "fast"] {
+      let req = sched_chat_request("chat:parent", "k1", "lin@example.com", "codex", MFC_MODEL, sp, "")
+      sched_must(run_place_job(st_only, sched_world_input([codex_legacy], cfg, "node-a", "w1", Some("w1")), req) == "node-b", "codex " + sp + " keeps legacy")
+    }
+    sched_must(!(station_account_fit(legacy, "mar", MFC_MODEL, speed="standard") is NoMatch), "handoff default station_account_fit keeps legacy standard")
+    sched_must(station_account_fit(legacy, "mar", MFC_MODEL, speed="standard", strict_mar_standard=true) is NoMatch, "strict_mar_standard rejects legacy standard")
+    // Default policy for non-MAR (Codex unset & fast): local fullAccountStations station with runtimes:["mar"]
+    // and no accountSummary must NOT get rank 0 and displace an AtCap Codex node-c.
+    let mar_only_here = sched_j("{\"id\":\"node-a\",\"here\":true,\"acceptAutoChats\":true,\"runtimes\":[\"mar\"],\"os\":\"linux\",\"arch\":\"x64\",\"load\":{\"cpus\":8,\"memory\":{\"totalBytes\":17179869184,\"availableBytes\":8589934592},\"disk\":{\"freeBytes\":107374182400},\"loadAvg\":[0,0,0],\"running\":{\"turns\":0}}}")
+    let codex_at_cap = scc_sized_row("node-c", 4, "{}", 4, "[" + mfp_bucket("codex", "prepaid", 8) + "]")
+    let rows_cx = [mar_only_here, codex_at_cap]
+    let def_cx = sched_default_policy_of(rows_cx, sched_j("{\"acceptAutoChats\":true}"), [])
+    for sp in ["", "fast"] {
+      let req = sched_chat_request("chat:parent", "k1", "lin@example.com", "codex", MFC_MODEL, sp, "")
+      let got = match scc_job_place(def_cx, "default", rows_cx, cfg, req, sched_j("{\"for\":\"me\",\"text\":\"hi\",\"key\":\"k1\"}")).placed {
+        Ok(id) => id
+        Err(e) => "err:" + e
+      }
+      sched_must(got == "node-c", "default codex sp=" + sp + " keeps AtCap node-c over non-matching mar-only node-a: " + got)
+    }
+  }
+  db.close()
+}

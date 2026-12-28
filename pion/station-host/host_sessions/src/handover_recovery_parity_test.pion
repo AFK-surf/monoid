@@ -22,6 +22,7 @@ import "station_sys"
 fn hr_open_db(dir : String) -> sql_db::Db {
   debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   db
 }
@@ -37,6 +38,7 @@ fn hr_mk_running(turn : String, thread_id : Int64, pending : Option[PendingInput
   let in_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let inbox = match in_r { Ok(m) => m; Err(e) => panic(e) }
   Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L,
     pending: pending,
     tried: [],
@@ -52,10 +54,13 @@ fn hr_mk_running(turn : String, thread_id : Int64, pending : Option[PendingInput
     thread_id: thread_id,
     trigger_ts: "1000.1",
     opening: opening,
+    direct_ack: 0,
+    compact: false,
   }
 }
 
-test "parity(handover-recovery): settle_for_handover preserves aborted non-input resume/nudge opens into successor adopt_left_turns RESUME_AFTER_RESTART without misclassifying running resume turns" {
+test "parity(handover-recovery): settle_for_handover preserves aborted non-input resume/nudge opens into successor adopt_left_turns RESUME_AFTER_RESTART without misclassifying running resume turns" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("hr-recovery-opens")
   let db = hr_open_db(dir)
   let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
@@ -75,7 +80,7 @@ test "parity(handover-recovery): settle_for_handover preserves aborted non-input
   debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1000.1','message','person','lin@example.com','open during handover',1000)").is_ok(), "entry")
   debug_assert(db.exec("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s-msg',NULL)").is_ok(), "delivery")
   debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-msg','s-msg',1,'message',1000)").is_ok(), "turn msg")
-  owner.active.set("s-msg", hr_mk_running("t-msg", 1L, Some(PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }], notices_upto: 0L, choices: [], widgets: [], newest: "1000.1" }), opening=true))
+  owner.active.set("s-msg", hr_mk_running("t-msg", 1L, Some(PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1000.1", deferred_marks: [] }), opening=true))
 
   // 2) In-flight non-input recovery open (`kind='resume'`, opening=true).
   debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-rec','s-rec',2,'resume',1000)").is_ok(), "turn rec")
@@ -99,7 +104,7 @@ test "parity(handover-recovery): settle_for_handover preserves aborted non-input
   let _ = wjoined.send(true)
   let wleave = host_runtime::CancelToken::new()
   let wstop = host_runtime::CancelToken::new()
-  owner.warm.set("s-idle", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-idle"), stamp: "st-idle", signature: "sig", box: wbox, stop: wstop, leave: wleave, joined: wjoined, told: Channel::new(1), idle_at: 0L, no_local_tools: false, lease: None })
+  owner.warm.set("s-idle", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-idle"), stamp: "st-idle", signature: "sig", box: wbox, stop: wstop, leave: wleave, joined: wjoined, told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
 
   let ticks = [2000L]
   let (handed, _) = settle_for_handover_at(None, engine, db, owner, box, fn() -> Int64 { ticks[0] = ticks[0] + 10L; ticks[0] }, wait_ms=20L)
@@ -118,7 +123,7 @@ test "parity(handover-recovery): settle_for_handover preserves aborted non-input
   let next_owner = wt_test_owner(dir)
   let resumed : Array[(String, String)] = []
   let ended_manual : Array[String] = []
-  adopt_cut_off_turns_with(
+  adopt_cut_off_turns_with_bare(w,
     engine,
     db,
     next_owner,
@@ -126,7 +131,7 @@ test "parity(handover-recovery): settle_for_handover preserves aborted non-input
     true,
     3000L,
     fn(key : String, _turn : String, _tid : Int64) -> Unit {
-      let (words, _) = auto_resume_prompt_for(db, next_owner, key)
+      let (words, _) = match auto_resume_prompt_for(db, next_owner, key) { Some(p) => p; None => panic("not now") }
       resumed.push((key, words))
     },
     fn(key : String, _turn : String) -> Unit { ended_manual.push(key) },
@@ -149,7 +154,8 @@ test "parity(handover-recovery): settle_for_handover preserves aborted non-input
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(handover-recovery & kept-sends): abandoned/failed handover detaches live warm runners without killing, preserves active & recovery running=1, and keeps kept-sends.json for cold successor" {
+test "parity(handover-recovery & kept-sends): abandoned/failed handover detaches live warm runners without killing, preserves active & recovery running=1, and keeps kept-sends.json for cold successor" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("hr-abandon-kept")
   let run = dir + "/run"
   let db = hr_open_db(dir)
@@ -176,7 +182,7 @@ test "parity(handover-recovery & kept-sends): abandoned/failed handover detaches
   let wleave = host_runtime::CancelToken::new()
   let wstop = host_runtime::CancelToken::new()
   let wjoined : Channel[Bool] = Channel::new(1)
-  owner.warm.set("s-live", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-live"), stamp: "st-live", signature: "sig", box: wbox, stop: wstop, leave: wleave, joined: wjoined, told: Channel::new(1), idle_at: 0L, no_local_tools: false, lease: None })
+  owner.warm.set("s-live", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-live"), stamp: "st-live", signature: "sig", box: wbox, stop: wstop, leave: wleave, joined: wjoined, told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
 
   let (handed, _) = settle_for_handover_at(None, engine, db, owner, box, fn() -> Int64 { 2000L }, wait_ms=20L)
   // Live warm runner was detached (`leave` cancelled) without killing the active turn; running=1 preserved for both.
@@ -201,7 +207,8 @@ test "parity(handover-recovery & kept-sends): abandoned/failed handover detaches
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(handover-recovery): warm runner with unstarted resume turn B after completed turn A closes on handover so successor resumes B with RESUME_AFTER_RESTART instead of following stale idle runner" {
+test "parity(handover-recovery): warm runner with unstarted resume turn B after completed turn A closes on handover so successor resumes B with RESUME_AFTER_RESTART instead of following stale idle runner" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("hr-warm-unstarted-b")
   let db = hr_open_db(dir)
   let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
@@ -229,10 +236,11 @@ test "parity(handover-recovery): warm runner with unstarted resume turn B after 
   let wjoined : Channel[Bool] = Channel::new(1)
   let wtold : Channel[String] = Channel::new(1)
   let mk_wt = fn(skey : String, tid : String) -> WarmTurn {
-    WarmTurn::{
+    WarmTurn::{mar: None,
       input: RunnerInput::{
-        compact: false, data: dir, profile_home: dir, mcp_url: "http://127.0.0.1:0/mcp", credential: "tok",
-        model: "", effort: "", instructions: "", skills_dir: None, resume: "",
+        mark: "",
+        compact: false, data: dir, mid_turn_waits: None, profile_home: dir, mcp_url: "http://127.0.0.1:0/mcp", credential: "tok",
+        model: "", effort: "", instructions: "", skills_dir: None, ws: "", share: None, resume: "",
         key: skey, turn: tid, inbox: inbox, sessions: box, events: admin, stop: host_runtime::CancelToken::new(),
       },
       prompt: "resume",
@@ -246,7 +254,7 @@ test "parity(handover-recovery): warm runner with unstarted resume turn B after 
   let mut ran_turns = 0
   let mut left_calls = 0
   let mut close_calls = 0
-  let agent = WarmAgent::{
+  let agent = WarmAgent::{ idle: None, bg: None,
     turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { ran_turns = ran_turns + 1; Ok(()) },
     leavable: fn() -> Bool { true },
     close: fn(l : Bool) -> String { if l { "stale-idle-snap" } else { "" } },
@@ -272,7 +280,7 @@ test "parity(handover-recovery): warm runner with unstarted resume turn B after 
   debug_assert(ran_turns == 1 && left_calls == 0 && close_calls == 1, "only turn A ran and link closed cleanly")
   let _ = wjoined.send(ws_exited)
   let rid = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-warm-b")
-  owner.warm.set("s-warm-b", WarmRunner::{ id: rid, stamp: "st-warm-b", signature: "sig", box: wbox, stop: wstop, leave: wleave, joined: wjoined, told: wtold, idle_at: 0L, no_local_tools: false, lease: None })
+  owner.warm.set("s-warm-b", WarmRunner::{ id: rid, stamp: "st-warm-b", signature: "sig", box: wbox, stop: wstop, leave: wleave, joined: wjoined, told: wtold, idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
 
   // Case 2 (post-dequeue): Turn A2 finishes; `recv_next` pops nudge Turn B2 right as handover cancels `wleave2`+`wstop2`.
   let wbox2_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(4)
@@ -304,7 +312,7 @@ test "parity(handover-recovery): warm runner with unstarted resume turn B after 
   debug_assert(ran_turns == 2 && left_calls == 0 && close_calls == 2, "only turn A2 ran and link closed cleanly")
   let _ = wjoined2.send(ws_exited2)
   let rid2 = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-warm-pop")
-  owner.warm.set("s-warm-pop", WarmRunner::{ id: rid2, stamp: "st-warm-pop", signature: "sig", box: wbox2, stop: wstop2, leave: wleave2, joined: wjoined2, told: wtold2, idle_at: 0L, no_local_tools: false, lease: None })
+  owner.warm.set("s-warm-pop", WarmRunner::{ id: rid2, stamp: "st-warm-pop", signature: "sig", box: wbox2, stop: wstop2, leave: wleave2, joined: wjoined2, told: wtold2, idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
 
   let (handed, told_map) = settle_for_handover_at(None, engine, db, owner, box, fn() -> Int64 { 2000L }, wait_ms=20L)
   debug_assert(handed.length() == 0, "unstarted turns B/B2 are not handed over as running on left runners")
@@ -319,7 +327,7 @@ test "parity(handover-recovery): warm runner with unstarted resume turn B after 
   debug_assert(next_owner.left.length() == 0, "successor has no stale idle left runners")
   let resumed : Array[(String, String, String)] = []
   let ended_manual : Array[String] = []
-  adopt_cut_off_turns_with(
+  adopt_cut_off_turns_with_bare(w,
     engine,
     db,
     next_owner,
@@ -327,7 +335,7 @@ test "parity(handover-recovery): warm runner with unstarted resume turn B after 
     true,
     3000L,
     fn(key : String, turn : String, _tid : Int64) -> Unit {
-      let (words, _) = auto_resume_prompt_for(db, next_owner, key)
+      let (words, _) = match auto_resume_prompt_for(db, next_owner, key) { Some(p) => p; None => panic("not now") }
       resumed.push((key, turn, words))
     },
     fn(key : String, _turn : String) -> Unit { ended_manual.push(key) },

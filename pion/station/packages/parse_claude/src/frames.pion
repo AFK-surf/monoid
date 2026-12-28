@@ -20,12 +20,6 @@ fn integer(v : Option[js_json::JValue]) -> Option[Double] {
   }
 }
 
-/// At most `n` characters (live.ts `chars`: Array.from, a lone surrogate one).
-/// Lossy convenience wrapper (sanitizes lone surrogates to U+FFFD); production lossless paths MUST use `chars_u16`.
-pub fn chars(text : String, n : Int) -> String {
-  js_json::sanitize_str(js_json::chars(js_json::utf16_units(text), n))
-}
-
 /// Lossless UTF-16 `chars`: preserves lone surrogates verbatim.
 pub fn chars_u16(units : Array[Int], n : Int) -> Array[Int] {
   js_json::chars(units, n)
@@ -516,7 +510,7 @@ pub struct Block {
   pub subagent : Option[Array[Int]]
 }
 
-/// Claude Code's partial messages as live steps (live.ts `LiveFromClaude`, lossless UTF-16).
+/// Claude Code's partial messages and subagent tool calls as live steps (lossless UTF-16).
 pub struct Live {
   pub mut message : Array[Int]
   /// by index, as a Map keeps them
@@ -585,7 +579,12 @@ pub fn Live::feed_with(
     Some(s) => s
     None => ""
   }
-  if kind == "system" &&
+  let parent = live_wire::non_empty_u16(live_wire::field(f, "parent_tool_use_id"))
+  let has_parent = match parent {
+    Some(_) => true
+    None => false
+  }
+  if kind == "system" && !has_parent &&
   live_wire::is_str(live_wire::field(f, "subtype"), "status") &&
   live_wire::is_str(live_wire::field(f, "status"), "requesting") {
     out.push(phase_event("requesting"))
@@ -594,11 +593,6 @@ pub fn Live::feed_with(
       None => None
       Some(js_json::JValue::Null) => None
       some => some
-    }
-    let parent = live_wire::non_empty_u16(live_wire::field(f, "parent_tool_use_id"))
-    let has_parent = match parent {
-      Some(_) => true
-      None => false
     }
     let event = match live_wire::str(live_wire::field(e, "type")) {
       Some(s) => s
@@ -615,6 +609,13 @@ pub fn Live::feed_with(
       self.message = match live_wire::str_u16(live_wire::field(live_wire::field(e, "message"), "id")) {
         Some(id) => id
         None => js_json::utf16_units(number_text_with(now(), fmt_num))
+      }
+      // The stream can start a message without a stop for the previous block.
+      for entry in self.blocks {
+        let (_, block) = entry
+        if block.step != "tool" {
+          out.push(live_wire::end_event_u16(block.id))
+        }
       }
       self.blocks = []
       if !has_parent {
@@ -724,6 +725,11 @@ pub fn Live::feed_with(
         Some(block) => {
           if block.step != "tool" {
             out.push(live_wire::end_event_u16(block.id))
+            let kept : Array[(Int, Block)] = []
+            for entry in self.blocks {
+              if entry.0 != index { kept.push(entry) }
+            }
+            self.blocks = kept
           } else {
             match block.input {
               Some(inp) => {
@@ -738,13 +744,35 @@ pub fn Live::feed_with(
         None => ()
       }
     }
-  } else if kind == "user" {
+  } else if kind == "user" || (kind == "assistant" && has_parent) {
     let content = match live_wire::field(live_wire::field(f, "message"), "content") {
       Some(js_json::JValue::Arr(c)) => c
       _ => []
     }
     for i in 0..<content.length() {
       let cc = Some(content[i])
+      // Claude Code sends subagent tool calls as complete messages without stream events.
+      if kind == "assistant" {
+        if !live_wire::is_str(live_wire::field(cc, "type"), "tool_use") {
+          continue
+        }
+        let id = match live_wire::non_empty_u16(live_wire::field(cc, "id")) {
+          Some(u) => u
+          None => continue
+        }
+        if live_wire::u16_contains(self.tools, id) {
+          continue
+        }
+        let tool = match live_wire::non_empty_u16(live_wire::field(cc, "name")) {
+          Some(u) => u
+          None => continue
+        }
+        let args = live_wire::or_else(live_wire::field(cc, "input"), live_wire::obj([]))
+        let input = chars_u16(js_json::utf16_units(js_json::stringify_with_num(args, fmt_num)), live_wire::INPUT_MOST)
+        self.tools.push(id)
+        out.push(start_claude(id, "tool", Some(tool), Some(input), parent))
+        continue
+      }
       let id = match live_wire::str_u16(live_wire::field(cc, "tool_use_id")) {
         Some(u) => u
         None => []

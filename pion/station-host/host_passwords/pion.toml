@@ -21,3 +21,9 @@ station_vault = { path = "../../station-main/packages/station_vault" }
 host_native = { path = "../host_native" }
 host_runtime = { path = "../host_runtime" }
 host_vault = { path = "../host_vault" }
+
+[link.test.linux]
+c_sources = ["../tmpdir_guard_test.c"]
+
+[link.test.macos]
+c_sources = ["../tmpdir_guard_test.c"]

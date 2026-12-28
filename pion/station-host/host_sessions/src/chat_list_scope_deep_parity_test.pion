@@ -1,3 +1,4 @@
+import "station_sys"
 // Deep parity tests for Cluster A scope/source/order/journal/build:
 // - station/test/chat-list-home-source.test.ts
 // - station/test/chat-list-scope-source.test.ts
@@ -37,7 +38,7 @@ test "parity(chat-list-home-source): exact visits==131, per-step visited<=3, and
   let mut visiting_steps = 0
   let mut vm_steps_total = 0
   db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, vm_steps : Int) -> Unit {
-    if sql.contains("SELECT session FROM thread_sessions WHERE thread =") {
+    if sql.contains("FROM thread_sessions ts LEFT JOIN sessions s ON s.key = ts.session WHERE ts.thread =") {
       total_member_visits += rows
       step_member_visits += rows
       vm_steps_total += vm_steps
@@ -70,7 +71,7 @@ test "parity(chat-list-home-source): exact visits==131, per-step visited<=3, and
   debug_assert(db.run("INSERT OR IGNORE INTO recent_home_dirty(thread) VALUES(999999)", []).is_ok(), "queue missing thread")
   let mut miss_visits = 0
   db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
-    if sql.contains("SELECT session FROM thread_sessions WHERE thread =") { miss_visits += rows }
+    if sql.contains("FROM thread_sessions ts LEFT JOIN sessions s ON s.key = ts.session WHERE ts.thread =") { miss_visits += rows }
   }))
   let _ = prep_all(prep, Some("home"), Some("home"), max_steps=16)
   db.set_query_observer(None)
@@ -203,7 +204,8 @@ test "parity(chat-list-scope-source): zero-batch rejection, per-batch<=3, cursor
   db.close()
 }
 
-test "parity(chat-list-scope-order): dispatch turn rollback NULL, reopen next-chat continuation, and delete visited<=2" {
+test "parity(chat-list-scope-order): dispatch turn rollback NULL, reopen next-chat continuation, and delete visited<=2" (w : World) {
+  station_sys::set_world(w)
   // 1) Rollback preserves after_thread=NULL, through_thread=NULL; reopen continues with thread 2 (ws='c').
   let dir = br_tmp_dir("order-turn")
   let path = dir + "/station.db"
@@ -351,7 +353,8 @@ test "parity(chat-list-scope-journal): exact dirty set, revision bump, UPDATE OR
   }
 }
 
-test "parity(chat-list-scope-build): cursor/candidates rollback+retry, 80-chat reopen resume, behind-cursor move, and session_work==0" {
+test "parity(chat-list-scope-build): cursor/candidates rollback+retry, 80-chat reopen resume, behind-cursor move, and session_work==0" (w : World) {
+  station_sys::set_world(w)
   // 1) Cursor/meta + candidates rollback on failed second source, then retry succeeds.
   let db = recent_db()
   br_sess(db, "first", Some("here"))
@@ -448,7 +451,8 @@ test "parity(chat-list-scope-build): cursor/candidates rollback+retry, 80-chat r
   }
 }
 
-test "parity(chat-list-scope-visibility): bounded hidden-member cap, rollback/reopen turn, thread replacement, and temporary gap safety" {
+test "parity(chat-list-scope-visibility): bounded hidden-member cap, rollback/reopen turn, thread replacement, and temporary gap safety" (w : World) {
+  station_sys::set_world(w)
   // 1) 65 hidden members + 65 visibility_dirty rows -> bounded check refuses; deleting 1 dirty row makes ready.
   let db1 = recent_db()
   br_sess(db1, "owner", Some("away"))

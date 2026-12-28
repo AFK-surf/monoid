@@ -95,6 +95,16 @@ pub fn file_mark(name : String) -> String {
 // moved to 00_init_order.pion: tile_h
 
 ///|
+/// What a file's card holds, for what carries a card into another of another shape (a card sent from a composer going
+/// to its pill in its message): its mark, its name, what it says beside or under it.
+#derive(Eq)
+pub enum FileCardPart {
+  Mark
+  Name
+  Meta
+}
+
+///|
 /// What of a file's card a press was on: its ✕, its ↻ or its ✎, or (one that opens) the card itself.
 
 #derive(Eq)
@@ -272,11 +282,6 @@ fn pin_of(author : String, role : String) -> String {
 // moved to 00_init_order.pion: quote_corner
 
 ///|
-fn quote_box_composer() -> ui::Style {
-  quote_box().then(ui::style(radius=composer_inner_radius()))
-}
-
-///|
 /// What sits in the composer's corners is rounded concentric with it, its padding in (composer_corner: alone a card's,
 /// so the ladder's next step, a row's; at the tape's foot 24.8, so 16.8): what waits in it (a quote, a file's card, a
 /// picture), every one alike. Never rounder than alone (a row's): a composer rounder than a card (an iPhone Duo's screen
@@ -290,11 +295,6 @@ pub fn composer_inner() -> Double {
 /// composer_inner: none where that is concentric at the padding.
 pub fn composer_waiting_in() -> Double {
   dmax(composer_corner() - composer_pad - composer_inner(), 0.0)
-}
-
-///|
-pub fn composer_inner_radius() -> ui::Radius {
-  rounded(composer_inner())
 }
 
 ///|
@@ -431,9 +431,6 @@ pub fn composer_files_end() -> Double {
 
 ///|
 // moved to 00_init_order.pion: embedded_hover_light
-
-///|
-// moved to 00_init_order.pion: embedded_hover_dark
 
 ///|
 // moved to 00_init_order.pion: file_embedded_px

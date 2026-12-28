@@ -1,3 +1,4 @@
+import "station_sys"
 // Regression tests for production `apply_slack_stop_in_db` (`host_sessions/src/slack_stop_live.pion`)
 // on real SQLite (`slack_stops` table): bot isolation, failed-interrupt unacked retry, and cross-turn dedup.
 
@@ -12,6 +13,7 @@ fn ssl_mk_running(turn : String, thread_id : Int64, trigger_ts : String) -> Runn
   let inp = match inp_r { Ok(m) => m; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
   Running::{
+    queue: steer_queue(),
     progress_post: false, progress_seq: 0L,
     pending: None,
     tried: [],
@@ -27,6 +29,8 @@ fn ssl_mk_running(turn : String, thread_id : Int64, trigger_ts : String) -> Runn
     thread_id,
     trigger_ts,
     opening: false,
+    direct_ack: 0,
+    compact: false,
   }
 }
 
@@ -51,6 +55,8 @@ fn ssl_mk_stop_ev(connect_id : String, ts : String) -> host_connects::ConnectInb
     files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
 }
 
@@ -173,7 +179,8 @@ test "parity(slack-stop): cross-station forward defers ACK to peer RPC and recei
   db.close()
 }
 
-test "parity(slack-stop): startup queued stop interrupts starting turn immediately and clock-ahead stop uses Slack clock" {
+test "parity(slack-stop): startup queued stop interrupts starting turn immediately and clock-ahead stop uses Slack clock" (w : World) {
+  station_sys::set_world(w)
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
   debug_assert(db.exec(
@@ -253,6 +260,7 @@ fn ssl_mk_runner_input(key : String, turn : String, inbox : host_runtime::Mailbo
   let ev_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
   let ev = match ev_r { Ok(m) => m; Err(e) => panic(e) }
   RunnerInput::{
+    mark: "",
     compact: false,
     resume: "",
     mcp_url: "",
@@ -260,8 +268,8 @@ fn ssl_mk_runner_input(key : String, turn : String, inbox : host_runtime::Mailbo
     profile_home: "",
     model: "",
     effort: "",
-    instructions: "", skills_dir: None,
-    data: "",
+    instructions: "", skills_dir: None, ws: "", share: None,
+    data: "", mid_turn_waits: None,
     key,
     turn,
     inbox,
@@ -271,7 +279,8 @@ fn ssl_mk_runner_input(key : String, turn : String, inbox : host_runtime::Mailbo
   }
 }
 
-test "parity(slack-stop): runner stream_turn_with delivers interrupt_request before queued steer and propagates write failure" {
+test "parity(slack-stop): runner stream_turn_with delivers interrupt_request before queued steer and propagates write failure" (w : World) {
+  station_sys::set_world(w)
   // 1) Stop already cancelled at startup + queued steer in inbox:
   //    runner.pion:173-180 MUST write interrupt_request strictly BEFORE the steer line, and only ONCE.
   let inbox1_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
@@ -300,7 +309,7 @@ test "parity(slack-stop): runner stream_turn_with delivers interrupt_request bef
         Ok(AgentOutput::Out("{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":false}\n".to_bytes()))
       }
     },
-    pieces::Pieces::new(),
+    BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
     fn(_n : Int64) -> Unit {},
   )
   debug_assert(res1.is_ok(), "stream_turn_with completes cleanly after interrupt")
@@ -338,7 +347,7 @@ test "parity(slack-stop): runner stream_turn_with delivers interrupt_request bef
         Ok(AgentOutput::Out("{\"type\":\"result\",\"subtype\":\"success\"}\n".to_bytes()))
       }
     },
-    pieces::Pieces::new(),
+    BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
     fn(_n : Int64) -> Unit {},
   )
   debug_assert(res2.is_ok(), "mid-turn steer then stop completes")
@@ -362,7 +371,7 @@ test "parity(slack-stop): runner stream_turn_with delivers interrupt_request bef
       if line.contains("\"subtype\":\"interrupt\"") { Err("interrupt pipe broken") } else { Ok(()) }
     },
     fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Out("".to_bytes())) },
-    pieces::Pieces::new(),
+    BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
     fn(_n : Int64) -> Unit {},
   )
   debug_assert(res3 == Err("interrupt pipe broken"), "failed interrupt write propagates Err")

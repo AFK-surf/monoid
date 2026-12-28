@@ -14,7 +14,8 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-test "parity(search-job-bounded): production SQL EXPLAIN, <=256 batch bound, seek/lookup bounds, exact pagination ties, move abort, and cancel" {
+test "parity(search-job-bounded): production SQL EXPLAIN, <=256 batch bound, seek/lookup bounds, exact pagination ties, move abort, and cancel" (w : World) {
+  station_sys::set_world(w)
   let dir = spd_tmp("job-bounded")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let db = spd_open_mem()
@@ -53,10 +54,10 @@ test "parity(search-job-bounded): production SQL EXPLAIN, <=256 batch bound, see
   let job_read_sessions : Array[String] = []
   db.set_query_observer(
     Some(fn(sql : String, params : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
-      if sql == "SELECT * FROM sessions WHERE key = ?" && params.length() > 0 {
-        match params[0] { Str(k) => session_lookups.set(k, true); _ => () }
+      if sql == builders_search::job_session_sql() || sql.starts_with("SELECT key, ws, conv FROM sessions WHERE key IN (") {
+        for param in params { match param { Str(k) => session_lookups.set(k, true); _ => () } }
       }
-      if sql.contains("SELECT session_key, CAST(session_key AS BLOB)") && sql.contains("WHERE session_key") {
+      if sql.starts_with("WITH RECURSIVE ks(") || (sql.contains("SELECT session_key, CAST(session_key AS BLOB)") && sql.contains("WHERE session_key")) {
         candidates[0] = candidates[0] + 1
       }
       if sql.contains("FROM jobs WHERE session_key = ?") {
@@ -84,7 +85,7 @@ test "parity(search-job-bounded): production SQL EXPLAIN, <=256 batch bound, see
   db.set_query_observer(None)
   debug_assert(largest_jobs[0] <= 256, "max job batch <= 256")
   debug_assert(session_lookups.length() == 2 && session_lookups.get("a") == Some(true) && session_lookups.get("other-0") == Some(true), "only sessions with jobs looked up")
-  debug_assert(candidates[0] <= 3, "a session's 1024 jobs skipped in <=3 seeks, got " + candidates[0].to_string())
+  debug_assert(candidates[0] > 0 && candidates[0] <= 3, "a session's 1024 jobs skipped in <=3 seeks, got " + candidates[0].to_string())
   for k in job_read_sessions { debug_assert(k == "a", "other workspace jobs must never be read, got " + k) }
   let inflight_raw = st.pages.result_raw().join(",")
   debug_assert(!inflight_raw.contains("j:later"), "in-flight excludes post-snapshot later job")
@@ -161,7 +162,8 @@ test "parity(search-job-bounded): production SQL EXPLAIN, <=256 batch bound, see
   host_native::release_shell()
 }
 
-test "parity(search-job-workspace): smallJobScope 64-session bound, EXPLAIN, NUL ws suffixes, old NUL audit recovery, two-conn move, X'FF' cursor, and run_local_search_with multi-batch audit" {
+test "parity(search-job-workspace): smallJobScope 64-session bound, EXPLAIN, NUL ws suffixes, old NUL audit recovery, two-conn move, X'FF' cursor, and run_local_search_with multi-batch audit" (w : World) {
+  station_sys::set_world(w)
   let dir = spd_tmp("job-workspace")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
 
@@ -193,8 +195,8 @@ test "parity(search-job-workspace): smallJobScope 64-session bound, EXPLAIN, NUL
   db.set_query_observer(
     Some(fn(sql : String, params : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
       unprep_vm += vm
-      if sql == "SELECT * FROM sessions WHERE key = ?" && params.length() > 0 {
-        match params[0] { Str(k) => unprep_visited.set(k, true); _ => () }
+      if sql == builders_search::job_session_sql() || sql.starts_with("SELECT key, ws, conv FROM sessions WHERE key IN (") {
+        for param in params { match param { Str(k) => unprep_visited.set(k, true); _ => () } }
       }
     }),
   )
@@ -211,8 +213,8 @@ test "parity(search-job-workspace): smallJobScope 64-session bound, EXPLAIN, NUL
     db.set_query_observer(
       Some(fn(sql : String, params : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
         total_vm += vm
-        if sql == "SELECT * FROM sessions WHERE key = ?" && params.length() > 0 {
-          match params[0] { Str(k) => visited.set(k, true); _ => () }
+        if sql == builders_search::job_session_sql() || sql.starts_with("SELECT key, ws, conv FROM sessions WHERE key IN (") {
+          for param in params { match param { Str(k) => visited.set(k, true); _ => () } }
         }
       }),
     )
@@ -367,4 +369,113 @@ test "parity(search-job-workspace): smallJobScope 64-session bound, EXPLAIN, NUL
   debug_assert(r1.contains("\"job\":\"job\""), "call 1 finds job: " + r1)
   debug_assert(r1.contains("\"building\":true"), "call 1 must report building:true when session_list_audit returns Ok(false): " + r1)
   db5.close()
+}
+
+test "parity(search-job-window): skip orphan sessions and preserve mixed keys and ties across pauses" (w : World) {
+  station_sys::set_world(w)
+  let dir = spd_tmp("job-window")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let path = dir + "/mixed-" + clock_monotonic_us().to_string() + ".db"
+  let disk = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(disk.set_journal_wal().is_ok(), "WAL")
+  debug_assert(station_store::init_schema(disk, 1).is_ok() && station_store::install_session_list_index(disk).is_ok(), "schema")
+  let end = base_codec::json_str("z")
+  for plan in [
+    spd_plan(disk, builders_search::search_job_sessions_first_sql("CAST(?1 AS TEXT)"), [end]),
+    spd_plan(disk, builders_search::search_job_sessions_next_sql("CAST(?1 AS TEXT)", "CAST(?2 AS TEXT)"), [base_codec::json_str("a"), end]),
+  ] {
+    debug_assert(plan.contains("SEARCH jobs USING COVERING INDEX jobs_by_session (session_key>? AND session_key<?)") &&
+      !plan.contains("SCAN jobs") && !plan.contains("USE TEMP B-TREE"), plan)
+  }
+  let last_plan = spd_plan(disk, builders_search::jobs_window_ends_sql("?, ?", true), [end, end])
+  debug_assert(last_plan.contains("SEARCH jobs USING COVERING INDEX jobs_by_session (session_key=?)") && !last_plan.contains("SCAN jobs"), last_plan)
+  let insert = "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,?2,'needle','run','/w',?1,'exited',1,'')"
+  let expected : Array[String] = []
+  let seeded = disk.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<600 {
+      let key = (if i < 500 { "remote:" } else { "away-" }) + i.to_string()
+      if i >= 500 { spd_add_session(t, key, Some("away")) }
+      let _ = t.run(insert, [base_codec::json_str(key), base_codec::json_str(key)])?
+    }
+    for key in ["v", "v\u{0}x", "w", "z"] {
+      spd_add_session(t, key, Some("mine"))
+      let count = if key == "v" { 257 } else { 1 }
+      for _ in 0..<count {
+        let id = "hit-" + expected.length().to_string()
+        expected.push(id)
+        let _ = t.run(insert, [base_codec::json_str(id), base_codec::json_str(key)])?
+      }
+    }
+    let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(X'FF','ember','t','claude','cc','/w','blob',1,1,'mine')", [])?
+    let _ = t.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('blob',X'FF','needle','run','/w','blob','exited',1,'')", [])?
+    expected.push("blob")
+    Ok(())
+  }, fn(e) { e })
+  match seeded { Err(e) => panic(e.message); Ok(_) => () }
+  let reader = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let words = builders_search::terms("needle")
+  let client = builders_core::ShellClient::new()
+  let mut calls = 0
+  let mut seeks = 0
+  let mut sessions = 0
+  let mut ends = 0
+  let mut chats = 0
+  let mut special = 0
+  reader.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
+    calls += 1
+    if sql.starts_with("WITH RECURSIVE ks(") {
+      seeks += 1
+      debug_assert(seeks <= 20, "skip-scan SQL budget")
+      debug_assert(rows <= 32, "window bound")
+    }
+    if sql.starts_with("SELECT key, ws, conv FROM sessions WHERE key IN (") { sessions += 1 }
+    if sql.starts_with("WITH keys(k) AS (VALUES") || sql.starts_with("SELECT session_key, MAX(rowid)") { ends += 1 }
+    if sql.starts_with("SELECT ts.session AS _sk") { chats += 1 }
+    if sql == builders_search::job_session_sql() {
+      match params[0] { Str("v\u{0}x") | Arr(_) => special += 1; _ => () }
+    }
+  }))
+  let st = builders_search::ReadingStepper::new(dir, "/", Some(["job"]), asker, false, words, 500, 0)
+  let mut yields = 0
+  while true {
+    match st.step(reader, client) {
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Failed(e) => panic(e)
+      builders_search::ReadStepResult::Yielded => {
+        yields += 1
+        debug_assert(yields <= 60, "yield budget")
+        if yields <= 18 { debug_assert(ends == 0 && chats == 0, "no ends or chats for invisible keys") }
+      }
+    }
+  }
+  reader.set_query_observer(None)
+  // The old walk needed at least 1,210 queries and 605 pauses.
+  debug_assert(calls <= 121 && seeks == 20 && sessions == 19, "SQL or pause budget: " + calls.to_string() + "/" + seeks.to_string() + "/" + sessions.to_string() + "/" + yields.to_string())
+  debug_assert(ends == 1 && chats == 1, "only the last window needs job ends and chats")
+  let group = match base_codec::json_parse(st.pages.result_raw()[0]) { Ok(g) => g; Err(e) => panic(e) }
+  debug_assert(spd_hit_field([group], "job").join(",") == expected.join(","), "mixed key hit order")
+  debug_assert(yields == 26, "19 windows, six job batches and the final pause")
+  debug_assert(special == 4, "NUL and blob keys each use a point lookup and a resume check")
+  let page = spd_run_reading(reader, dir, Some(["job"]), asker, false, words, 5, 256)
+  debug_assert(spd_hit_field(page, "job").join(",") == "hit-256,hit-257,hit-258,hit-259,blob", "mixed key page")
+
+  // Move a later session while the first one is paused. The reader must discard its prefetched state.
+  let moving = builders_search::ReadingStepper::new(dir, "/", Some(["job"]), asker, false, words, 500, 0)
+  for _ in 0..<19 {
+    match moving.step(reader, client) { builders_search::ReadStepResult::Yielded => (); _ => panic("expected pause") }
+  }
+  debug_assert(disk.exec("UPDATE sessions SET ws='away' WHERE key='w'").is_ok(), "move w")
+  for _ in 0..<20 {
+    match moving.step(reader, client) {
+      builders_search::ReadStepResult::Failed(e) => panic(e)
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Yielded => ()
+    }
+  }
+  let raw = moving.pages.result_raw().join(",")
+  debug_assert(!raw.contains("j:hit-258") && raw.contains("j:hit-259"), "discard moved session and keep its neighbor")
+  reader.close()
+  disk.close()
+  host_native::release_shell()
 }

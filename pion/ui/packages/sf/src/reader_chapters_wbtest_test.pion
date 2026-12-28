@@ -77,7 +77,8 @@ test "on 小屏 a chapter gone to from the contents is the one read, and 下一�
   if !(collections::arr_any(t.words(), fn(w) { w.0 == "第四章 回程" })) { panic("assertion failed at reader_chapters_wbtest.mbt:72: the bar says the fourth chapter") }
   // (its heading in sight under the top bar, which still shows: not under it, nor far below it)
   let under = narrow_bar_off + narrow_found_down
-  let heading = collections::arr_filter(t.text_runs(), fn(l) { l.text == "第四章 回程" && l.top < 400.0 })
+  // Skip the split top-bar chapter subtitle (12pt), keep the paper heading (19.2pt) even if scrolled under the bar.
+  let heading = collections::arr_filter(t.text_runs(), fn(l) { l.text == "第四章 回程" && l.top < 400.0 && l.bottom - l.top > 20.0 })
   if !(heading.length() == 1 && heading[0].top >= under - 1.0 && heading[0].top < under + 24.0) { panic("assertion failed at reader_chapters_wbtest.mbt:76: its heading under the bar: \{repr_array(collections::arr_map(collections::arr_map(heading, fn(l) { l.top }), fn(x) { dmath::format_double_shortest(x) }))}") }
   t.click(.Button, label=next)
   t.run_for(ui::move_most_ms)

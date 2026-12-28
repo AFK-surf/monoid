@@ -31,23 +31,24 @@ const digest = `sha256:${createHash("sha256").update(tgz).digest("hex")}`;
 // Each case is a release of its own name (STILLFAIL_NATIVE_RELEASE), and an asset id of its own in the API:
 //   flaky: the download 504 twice, then the archive
 //   api: the download always 504; the API's release 502 once, then the release, its asset a 302 to the signed URL
+//   apitimeout: the download always 504; the API's asset stalls past STILLFAIL_NATIVE_STALLED_MS once (TimeoutError), then 302s to the signed URL
 //   paged: the download always 504; /releases/tags/paged truncates assets[] (omitting NAME), while /releases/42/assets paginates 2 pages
 //   prune: /releases/tags/prune returns id=99 with empty assets[]; /releases/99/assets paginates 2 pages and prune deletes older assets
 //   absent: the download 404
-const CASES = { flaky: 1, api: 2, absent: 3, paged: 4 };
+const CASES = { flaky: 1, api: 2, absent: 3, paged: 4, apitimeout: 5 };
 const served = []; // [case, what, n, extra]
 const deletedIds = [];
 const counts = new Map();
 const count = (k) => { const n = (counts.get(k) ?? 0) + 1; counts.set(k, n); return n; };
 const PRUNE_PAGES = {
   1: [
-    { id: 101, name: "mbui-film-darwin-arm64-aaaaaaaaaaaaaaaaaaaaaaaa.tar.gz", created_at: "2026-11-20T00:00:00Z" },
-    { id: 102, name: "mbui-film-darwin-arm64-bbbbbbbbbbbbbbbbbbbbbbbb.tar.gz", created_at: "2026-11-21T00:00:00Z" },
+    { id: 101, name: "app-film-darwin-arm64-aaaaaaaaaaaaaaaaaaaaaaaa.tar.gz", created_at: "2026-11-20T00:00:00Z" },
+    { id: 102, name: "app-film-darwin-arm64-bbbbbbbbbbbbbbbbbbbbbbbb.tar.gz", created_at: "2026-11-21T00:00:00Z" },
   ],
   2: [
-    { id: 102, name: "mbui-film-darwin-arm64-bbbbbbbbbbbbbbbbbbbbbbbb.tar.gz", created_at: "2026-11-21T00:00:00Z" }, // duplicate across page boundary
-    { id: 103, name: "mbui-film-darwin-arm64-cccccccccccccccccccccccc.tar.gz", created_at: "2026-11-22T00:00:00Z" },
-    { id: 104, name: "mbui-film-darwin-arm64-dddddddddddddddddddddddd.tar.gz", created_at: "2026-11-23T00:00:00Z" },
+    { id: 102, name: "app-film-darwin-arm64-bbbbbbbbbbbbbbbbbbbbbbbb.tar.gz", created_at: "2026-11-21T00:00:00Z" }, // duplicate across page boundary
+    { id: 103, name: "app-film-darwin-arm64-cccccccccccccccccccccccc.tar.gz", created_at: "2026-11-22T00:00:00Z" },
+    { id: 104, name: "app-film-darwin-arm64-dddddddddddddddddddddddd.tar.gz", created_at: "2026-11-23T00:00:00Z" },
   ],
 };
 const server = http.createServer((req, res) => {
@@ -71,6 +72,11 @@ const server = http.createServer((req, res) => {
     }
     if (c === "prune") {
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: 99, assets: [] }));
+      return;
+    }
+    if (c === "apitimeout") {
+      res.writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ assets: [{ name: NAME, id: CASES.apitimeout, digest }] }));
       return;
     }
     if (c !== "api") { res.writeHead(404).end(); return; }
@@ -117,13 +123,21 @@ const server = http.createServer((req, res) => {
       return;
     }
     const id = Number(m[1]);
-    served.push([id === CASES.paged ? "paged" : "api", "asset", count("asset"), auth]);
+    const label = id === CASES.paged ? "paged" : id === CASES.apitimeout ? "apitimeout" : "api";
+    const attempt = count(`${label} asset`);
+    served.push([label, "asset", attempt, auth]);
+    if (id === CASES.apitimeout && attempt === 1) {
+      // Hold open past STILLFAIL_NATIVE_STALLED_MS so releaseThroughApiOnce hits TimeoutError and must retry.
+      setTimeout(() => { if (!res.writableEnded) res.destroy(); }, 250).unref();
+      return;
+    }
     res.writeHead(302, { location: `http://127.0.0.1:${server.address().port}/signed/${m[1]}?sig=x` }).end();
     return;
   }
   if ((m = u.pathname.match(/^\/signed\/(\d+)$/))) {
     const id = Number(m[1]);
-    served.push([id === CASES.paged ? "paged" : "api", "signed", count("signed"), auth]);
+    const label = id === CASES.paged ? "paged" : id === CASES.apitimeout ? "apitimeout" : "api";
+    served.push([label, "signed", count("signed"), auth]);
     res.writeHead(200, { "content-type": "application/octet-stream" }).end(tgz);
     return;
   }
@@ -242,11 +256,27 @@ process.exit(1);
   check("gh-fallback", ghDeleted.join(",") === "101,102", `gh-fallback deleted [${ghDeleted.join(",")}], expected [101,102]`, got);
 }
 {
+  const got = await runNative("apitimeout", ["file-key", PART, TARGET, KEY], { STILLFAIL_NATIVE_STALLED_MS: "80" });
+  check("apitimeout", unpacked(got), "not taken whole from the API after a TimeoutError on asset fetch", got);
+  check("apitimeout", of("apitimeout", "asset").length === 2, `the API asset asked ${of("apitimeout", "asset").length} times, not 2`, got);
+  check("apitimeout", of("apitimeout", "signed").length === 1 && of("apitimeout", "signed").every((s) => s[3] === ""), "the token sent on to the signed URL", got);
+}
+{
+  // Unpublished parts (`publish: []`, like iroh-relay) must skip store, release download, and release API probes even with STILLFAIL_NATIVE_INBOX set.
+  const beforeCount = served.length;
+  const emptyInbox = join(t, "empty-inbox");
+  mkdirSync(emptyInbox, { recursive: true });
+  const got = await runNative("unpublished", ["fetch-many", "iroh-relay:linux-x64"], { STILLFAIL_NATIVE_INBOX: emptyInbox });
+  const added = served.slice(beforeCount);
+  check("unpublished", got.status !== 0 && /is not prebuilt/.test(got.err), `ended ${got.status}, expected not-prebuilt failure`, got);
+  check("unpublished", added.length === 0, `unpublished part hit ${added.length} remote endpoint(s): ${JSON.stringify(added)}`, got);
+}
+{
   // selectPruneTargets unit checks: dedup, only scoping under cap, global cap sweep across unmentioned groups, and min-keep floor.
   const mk = (id, group, day) => ({ id, name: `${group}-${String(id).padStart(24, "0")}.tar.gz`, created_at: `2026-11-${String(day).padStart(2, "0")}T00:00:00Z` });
   const assets = [
     mk(1, "reader-linux-x64", 1), mk(2, "reader-linux-x64", 2), mk(3, "reader-linux-x64", 3), mk(3, "reader-linux-x64", 3),
-    mk(10, "mbui-film-darwin-arm64", 1), mk(11, "mbui-film-darwin-arm64", 2), mk(12, "mbui-film-darwin-arm64", 3), mk(13, "mbui-film-darwin-arm64", 4),
+    mk(10, "app-film-darwin-arm64", 1), mk(11, "app-film-darwin-arm64", 2), mk(12, "app-film-darwin-arm64", 3), mk(13, "app-film-darwin-arm64", 4),
   ];
   const scoped = selectPruneTargets(assets, 2, new Set(["reader-linux-x64"]), 100).map((a) => a.id).sort((a, b) => a - b);
   check("selectPruneTargets", scoped.join(",") === "1", `under-cap scoped deleted [${scoped.join(",")}], expected [1]`, { err: "" });
@@ -259,4 +289,4 @@ process.exit(1);
 server.close();
 rmSync(t, { recursive: true, force: true });
 if (fails) process.exit(1);
-console.log(`native-download-test: 7 cases (${Date.now() - started} ms)`);
+console.log(`native-download-test: 9 cases (${Date.now() - started} ms)`);

@@ -1,0 +1,65 @@
+import "base_codec"
+import "host_upkeep"
+
+test "parity(accounts-quota): command-code origin normalization, windows, plan, extra credits, and refusals" {
+  let words = parity_words()
+  let now = 1800000000000L
+
+  debug_assert(command_code_api_origin(None) == "https://api.commandcode.ai", "default origin")
+  debug_assert(command_code_api_origin(Some("http://127.0.0.1:9999/provider/v1/")) == "http://127.0.0.1:9999", "strips /provider/v1/")
+  debug_assert(command_code_api_origin(Some("http://127.0.0.1:9999/provider")) == "http://127.0.0.1:9999", "strips /provider")
+  debug_assert(command_code_api_origin(Some("http://127.0.0.1:9999/")) == "http://127.0.0.1:9999", "strips trailing slash")
+
+  let asked : Array[String] = []
+  let full_q = check_command_code_quota_core(now, "cc-key", "http://127.0.0.1:9999", words, fn(_m : String, u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] {
+    asked.push(u)
+    if u == "http://127.0.0.1:9999/v1/whoami?limits=1" {
+      Ok((200, "{\"org\":{\"id\":\"org_123\"}}"))
+    } else if u == "http://127.0.0.1:9999/v1/billing/credits?orgId=org_123" {
+      Ok((200, "{\"credits\":{\"planId\":\"individual-pro-v1\",\"monthlyCredits\":60,\"purchasedCredits\":10,\"freeCredits\":5},\"windowLimits\":{\"limited\":true,\"fiveHour\":{\"used\":1.5,\"cap\":5,\"resetAt\":1800018000000},\"weekly\":{\"used\":12,\"cap\":40,\"resetAt\":1800600000000}}}"))
+    } else if u == "http://127.0.0.1:9999/v1/billing/subscriptions?orgId=org_123" {
+      Ok((200, "{\"data\":{\"planId\":\"individual-pro-v1\",\"status\":\"active\",\"currentPeriodStart\":\"2026-12-01T00:00:00Z\",\"currentPeriodEnd\":\"2027-01-01T00:00:00Z\"}}"))
+    } else {
+      Ok((404, "{}"))
+    }
+  })
+  let full_s = base_codec::json_stringify(full_q)
+  debug_assert(asked.length() == 3, "three endpoints queried")
+  debug_assert(full_s.contains("\"state\":\"ok\""), "full ok: " + full_s)
+  debug_assert(full_s.contains("\"plan\":\"Pro\""), "plan Pro: " + full_s)
+  debug_assert(full_s.contains("\"balance\":\"$15.00\""), "extra credits $15.00: " + full_s)
+  debug_assert(full_s.contains("\"kind\":\"rolling\",\"usedPercent\":30"), "5h window 30%: " + full_s)
+  debug_assert(full_s.contains("\"kind\":\"weekly\",\"usedPercent\":30"), "weekly window 30%: " + full_s)
+  debug_assert(full_s.contains("\"kind\":\"monthly\",\"usedPercent\":25"), "monthly window 25%: " + full_s)
+
+  // windowLimits.limited == false skips 5h/weekly windows but keeps monthly window.
+  let unw_credits = match base_codec::json_parse("{\"credits\":{\"monthlyCredits\":15},\"windowLimits\":{\"limited\":false,\"fiveHour\":{\"used\":5,\"cap\":5}}}") { Ok(j) => j; Err(_) => panic("parse") }
+  let unw_sub = match base_codec::json_parse("{\"data\":{\"planId\":\"individual-pro\",\"status\":\"active\",\"currentPeriodEnd\":\"2027-01-01T00:00:00Z\"}}") { Ok(j) => j; Err(_) => panic("parse") }
+  let unw_s = base_codec::json_stringify(command_code_quota_of(unw_credits, unw_sub, words, now))
+  debug_assert(unw_s.contains("\"state\":\"ok\"") && !unw_s.contains("\"kind\":\"rolling\"") && unw_s.contains("\"kind\":\"monthly\",\"usedPercent\":50"), "limited=false keeps monthly only: " + unw_s)
+
+  // Pay-as-you-go with extra credits only returns ok with empty windows and $ balance.
+  let co_credits = match base_codec::json_parse("{\"credits\":{\"purchasedCredits\":12.5,\"freeCredits\":2.5}}") { Ok(j) => j; Err(_) => panic("parse") }
+  let co_s = base_codec::json_stringify(command_code_quota_of(co_credits, base_codec::json_null(), words, now))
+  debug_assert(co_s.contains("\"state\":\"ok\"") && co_s.contains("\"windows\":[]") && co_s.contains("\"balance\":\"$15.00\""), "credits-only ok: " + co_s)
+
+  // Pay-as-you-go with no subscription and 0 credits returns unsupported.
+  let empty_credits = match base_codec::json_parse("{\"credits\":{\"monthlyCredits\":0,\"purchasedCredits\":0,\"freeCredits\":0}}") { Ok(j) => j; Err(_) => panic("parse") }
+  let empty_s = base_codec::json_stringify(command_code_quota_of(empty_credits, base_codec::json_null(), words, now))
+  debug_assert(empty_s.contains("\"state\":\"unsupported\""), "empty payg unsupported: " + empty_s)
+
+  // Nested credits.windowLimits and trialing subscription status are accepted.
+  let nested_credits = match base_codec::json_parse("{\"credits\":{\"monthlyCredits\":67.79,\"windowLimits\":{\"limited\":true,\"fiveHour\":{\"used\":2.21,\"cap\":14},\"weekly\":{\"used\":2.21,\"cap\":35}}}}") { Ok(j) => j; Err(_) => panic("parse") }
+  let trialing_sub = match base_codec::json_parse("{\"data\":{\"planId\":\"individual-goat\",\"status\":\"trialing\",\"currentPeriodEnd\":\"2027-01-20T00:00:00Z\"}}") { Ok(j) => j; Err(_) => panic("parse") }
+  let nested_s = base_codec::json_stringify(command_code_quota_of(nested_credits, trialing_sub, words, now))
+  debug_assert(nested_s.contains("\"kind\":\"rolling\",\"usedPercent\":16") && nested_s.contains("\"kind\":\"weekly\",\"usedPercent\":6") && nested_s.contains("\"kind\":\"monthly\",\"usedPercent\":3"), "nested windowLimits + trialing: " + nested_s)
+
+  // Refusals: 401 -> unavailable, 403 -> blocked, 503 -> unavailable + unanswered.
+  let r401 = check_command_code_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, _u, _h, _b, _t) { Ok((401, "{\"error\":\"unauthorized\"}")) })
+  debug_assert(base_codec::json_stringify(r401).contains("\"state\":\"unavailable\""), "401 unavailable")
+  let r403 = check_command_code_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, _u, _h, _b, _t) { Ok((403, "{\"error\":{\"message\":\"suspended\"}}")) })
+  debug_assert(base_codec::json_stringify(r403).contains("\"state\":\"blocked\""), "403 blocked")
+  let r503 = check_command_code_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, _u, _h, _b, _t) { Ok((503, "down")) })
+  let r503_s = base_codec::json_stringify(r503)
+  debug_assert(r503_s.contains("\"state\":\"unavailable\"") && r503_s.contains("\"unanswered\":true"), "503 unanswered: " + r503_s)
+}

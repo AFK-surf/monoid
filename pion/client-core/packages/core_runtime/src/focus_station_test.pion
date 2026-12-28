@@ -1,0 +1,38 @@
+// With `otherWorkspaces` off, the station a page shown is about (`client.focus`'s `station`: 关于's, this machine's) is
+// linked in whichever workspace it is, that one alone, and let go of as the page is left.
+
+import "store"
+
+fn fst_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("focus_station_test: " + msg) }
+}
+
+test "the station a page is about is linked alone while shown, though the device follows only the workspace in view" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST1, IT_ST2])
+  let _ = store::put_account_doc(sess.db, "prefs", "{\"workspace\":\"" + IT_WS1 + "\",\"otherWorkspaces\":\"off\"}")
+  send(h, sess, "{\"id\":31,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\"}}")
+  let _ = reconcile_station_autodial(sess)
+  fst_must(linked(sess, IT_WS1, IT_ST1) && !linked(sess, IT_WS2, IT_ST2), "only the workspace in view is linked")
+
+  send(h, sess, "{\"id\":32,\"call\":\"client.focus\",\"params\":{\"station\":\"" + IT_WS2 + "/" + IT_ST2 + "\"}}")
+  fst_must(linked(sess, IT_WS2, IT_ST2), "the station shown is linked")
+  fst_must(!linked(sess, IT_WS2, IT_ST1), "no other station of its workspace is")
+  fst_must(linked(sess, IT_WS1, IT_ST1), "the workspace in view stays linked")
+  fst_must(sess.core.focus_workspaces() == [IT_WS1] && !sess.core.workspace_in_view(IT_WS2), "its workspace is not in view")
+
+  // What else the window says leaves it, hidden and shown again too.
+  send(h, sess, "{\"id\":33,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false,\"workspace\":\"" + IT_WS1 + "\"}}")
+  send(h, sess, "{\"id\":34,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\"}}")
+  fst_must(linked(sess, IT_WS2, IT_ST2), "still linked")
+
+  send(h, sess, "{\"id\":35,\"call\":\"client.focus\",\"params\":{\"station\":\"\"}}")
+  fst_must(!linked(sess, IT_WS2, IT_ST2) && linked(sess, IT_WS1, IT_ST1), "let go of as its page is left")
+
+  send(h, sess, "{\"id\":36,\"call\":\"client.focus\",\"params\":{\"station\":\"ws-not-mine/" + IT_ST2 + "\"}}")
+  fst_must(sess.core.linked_workspaces() == [IT_WS1], "a workspace not the account's is not linked")
+}

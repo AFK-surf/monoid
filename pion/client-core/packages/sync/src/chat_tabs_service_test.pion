@@ -1,0 +1,161 @@
+// Service tabs (`service:<job>`) live in `session_detail.jobs` rather than inline on `chat.json`: `chat.tabs.*`
+// must resolve the chat's thread members and `session_detail` jobs just as the `chat` topic does so closing,
+// reordering, reopening, and opening sibling tabs never treat active service tabs as unknown.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn cts_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chat tabs service check failed: " + msg)
+  }
+}
+
+fn cts_str(j : base_codec::Json) -> String {
+  base_codec::json_stringify(j)
+}
+
+fn cts_chat_tabs_pref(core : ClientCore, key : String) -> String {
+  match store::get_device_prefs(core.db) {
+    sql::SqlResult::Ok(p) => match base_codec::json_get(p, "chatTabs") {
+      Some(m) => match base_codec::json_get(m, key) { Some(v) => cts_str(v); None => "none" }
+      None => "none"
+    }
+    _ => "unread"
+  }
+}
+
+fn cts_put_thread_with_sessions(core : ClientCore, station : String, id : Int, sessions : Array[String]) -> Unit {
+  let ss : Array[base_codec::Json] = []
+  for s in sessions {
+    ss.push(base_codec::json_obj([("session", base_codec::json_str(s))]))
+  }
+  let t = base_codec::json_obj([
+    ("id", base_codec::json_int(id)),
+    ("surface", base_codec::json_str("slack")),
+    ("channel", base_codec::json_str("C1")),
+    ("threadTs", base_codec::json_str(id.to_string() + ".0")),
+    ("title", base_codec::json_str("Service Chat")),
+    ("createdAt", base_codec::json_int64(1_789_000_000_000L)),
+    ("last", base_codec::json_int(1)),
+    ("sessions", base_codec::json_arr(ss)),
+  ])
+  let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { put_thread_in_burst(b, station, t, None) })
+}
+
+fn cts_put_service_detail(core : ClientCore, station : String, session_key : String, job_id : String) -> Unit {
+  let detail = base_codec::json_obj([
+    ("session", base_codec::json_obj([("key", base_codec::json_str(session_key)), ("runtime", base_codec::json_str("codex"))])),
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str(job_id)),
+        ("name", base_codec::json_str("Preview " + job_id)),
+        ("state", base_codec::json_str("running")),
+        ("port", base_codec::json_int(3000)),
+        ("open", base_codec::json_bool(true)),
+      ]),
+    ])),
+  ])
+  let _ = store::session_detail_put(core.db, station, session_key, detail)
+}
+
+test "chat.tabs.close, move, reopen and sibling open keep and close service tabs from session_detail" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-tabs-service", 0)
+  // Thread 7 has `parent-0` (listed in `chat.json` without inline `jobs`) plus joined agent `helper-2`.
+  cts_put_thread_with_sessions(core, CO_ST, 7, ["parent-0", "helper-2"])
+  cts_put_service_detail(core, CO_ST, "parent-0", "svc-1")
+  cts_put_service_detail(core, CO_ST, "helper-2", "svc-2")
+
+  let key = CO_ST + ":parent-0"
+  let svc1 = "service:svc-1"
+  let svc2 = "service:svc-2"
+
+  // Subscribe to the chat topic so we verify the topic and prefs agree on every step.
+  let _ = ch_ok(core, 1, "chat.tabs.open", "{\"chat\":\"" + key + "\",\"tab\":\"" + svc1 + "\"}")
+  let v1 = ch_topic(core, 2, "{\"topic\":\"chat\",\"station\":\"" + CO_ST + "\",\"session\":\"parent-0\"}")
+  cts_must(cts_str(ch_at(v1, ["tabs"])) == "{\"open\":[\"service:svc-1\"],\"shown\":\"service:svc-1\"}", "chat topic shows service tab: " + cts_str(ch_at(v1, ["tabs"])))
+
+  // Closing the service tab must remove it from prefs and from the chat topic.
+  let _ = ch_ok(core, 3, "chat.tabs.close", "{\"chat\":\"" + key + "\",\"tab\":\"" + svc1 + "\"}")
+  cts_must(cts_chat_tabs_pref(core, key).starts_with("{\"tabs\":[],\"closed\":[{\"tabs\":[\"service:svc-1\"]"), "prefs cleared service tab: " + cts_chat_tabs_pref(core, key))
+  let v2 = ch_topic(core, 4, "{\"topic\":\"chat\",\"station\":\"" + CO_ST + "\",\"session\":\"parent-0\"}")
+  cts_must(cts_str(ch_at(v2, ["tabs"])) == "{\"open\":[],\"canReopen\":true}", "chat topic hides closed service tab: " + cts_str(ch_at(v2, ["tabs"])))
+
+  // Reopen must restore the service tab.
+  let _ = ch_ok(core, 5, "chat.tabs.reopen", "{\"chat\":\"" + key + "\"}")
+  cts_must(cts_chat_tabs_pref(core, key).starts_with("{\"tabs\":[\"service:svc-1\"],\"active\":\"service:svc-1\""), "reopen restored service tab: " + cts_chat_tabs_pref(core, key))
+
+  // Opening a second service tab from a thread member (`helper-2`) and a sibling tab must keep `svc-1`,
+  // and `move` / `closeOthers` / `close` must all work on both service tabs.
+  let _ = ch_ok(core, 6, "chat.tabs.open", "{\"chat\":\"" + key + "\",\"tab\":\"" + svc2 + "\"}")
+  let _ = ch_ok(core, 7, "chat.tabs.open", "{\"chat\":\"" + key + "\",\"tab\":\"jobs\"}")
+  cts_must(cts_chat_tabs_pref(core, key).starts_with("{\"tabs\":[\"service:svc-1\",\"service:svc-2\",\"jobs\"],\"active\":\"jobs\""), "sibling open kept service tabs: " + cts_chat_tabs_pref(core, key))
+
+  let _ = ch_ok(core, 8, "chat.tabs.move", "{\"chat\":\"" + key + "\",\"tab\":\"" + svc2 + "\",\"to\":0}")
+  cts_must(cts_chat_tabs_pref(core, key).starts_with("{\"tabs\":[\"service:svc-2\",\"service:svc-1\",\"jobs\"]"), "move reordered service tab: " + cts_chat_tabs_pref(core, key))
+
+  let _ = ch_ok(core, 9, "chat.tabs.closeRight", "{\"chat\":\"" + key + "\",\"tab\":\"" + svc1 + "\"}")
+  cts_must(cts_chat_tabs_pref(core, key).starts_with("{\"tabs\":[\"service:svc-2\",\"service:svc-1\"]"), "closeRight kept service tabs: " + cts_chat_tabs_pref(core, key))
+
+  let _ = ch_ok(core, 10, "chat.tabs.closeOthers", "{\"chat\":\"" + key + "\",\"tab\":\"" + svc2 + "\"}")
+  cts_must(cts_chat_tabs_pref(core, key).starts_with("{\"tabs\":[\"service:svc-2\"],\"active\":\"service:svc-2\""), "closeOthers kept service tab: " + cts_chat_tabs_pref(core, key))
+
+  let _ = ch_ok(core, 11, "chat.tabs.close", "{\"chat\":\"" + key + "\",\"tab\":\"" + svc2 + "\"}")
+  cts_must(cts_chat_tabs_pref(core, key).starts_with("{\"tabs\":[]"), "close removed thread member service tab: " + cts_chat_tabs_pref(core, key))
+
+  // Keyed by thread number (`ws/a:7`): opening and closing `svc-1` works too.
+  let th_key = CO_ST + ":7"
+  let _ = ch_ok(core, 12, "chat.tabs.open", "{\"chat\":\"" + th_key + "\",\"tab\":\"" + svc1 + "\"}")
+  let _ = ch_ok(core, 13, "chat.tabs.close", "{\"chat\":\"" + th_key + "\",\"tab\":\"" + svc1 + "\"}")
+  cts_must(cts_chat_tabs_pref(core, th_key).starts_with("{\"tabs\":[]"), "thread key closed service tab: " + cts_chat_tabs_pref(core, th_key))
+
+  s.dispose()
+}
+
+test "chat.tabs.close resolves unchatted and moved chats' session_detail service tabs" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-tabs-service-edge", 0)
+
+  // Unchatted session (only in `session` / `session_detail`, no `chat` row): `auto` opens its own history tab,
+  // opening a service tab replaces the auto view with `service:svc-u`, and closing removes it.
+  cts_put_service_detail(core, CO_ST, "slack-only", "svc-u")
+  let u_key = CO_ST + ":slack-only"
+  let _ = ch_ok(core, 1, "chat.tabs.open", "{\"chat\":\"" + u_key + "\",\"tab\":\"service:svc-u\"}")
+  let vu = ch_topic(core, 11, "{\"topic\":\"chat\",\"station\":\"" + CO_ST + "\",\"session\":\"slack-only\"}")
+  cts_must(cts_str(ch_at(vu, ["tabs"])).contains("\"service:svc-u\""), "unchatted chat topic shows service tab: " + cts_str(ch_at(vu, ["tabs"])))
+  let _ = ch_ok(core, 2, "chat.tabs.close", "{\"chat\":\"" + u_key + "\",\"tab\":\"service:svc-u\"}")
+  cts_must(cts_chat_tabs_pref(core, u_key).starts_with("{\"tabs\":[\"slack-only\"],\"active\":\"slack-only\""), "unchatted close removed service tab: " + cts_chat_tabs_pref(core, u_key))
+  let vu2 = ch_topic(core, 12, "{\"topic\":\"chat\",\"station\":\"" + CO_ST + "\",\"session\":\"slack-only\"}")
+  cts_must(!cts_str(ch_at(vu2, ["tabs"])).contains("service:svc-u"), "unchatted chat topic hides closed service tab: " + cts_str(ch_at(vu2, ["tabs"])))
+
+  // Moved chat (`ws/a:moved-1` -> `ws/b`, thread 88, with `session_detail` on `ws/b`).
+  let dest = "ws/b"
+  let _ = store::put_moved(core.db, CO_ST, "moved-1", Some(store::MovedTo::{
+    station: dest,
+    thread: Some(12),
+    there: Some(88),
+    at: Some(200L),
+    came: true,
+  }))
+  match core.db.run(
+    "INSERT OR REPLACE INTO chat (station, archived, id, ord, thread, session, unread, json) VALUES (?, 0, 'moved-1', 1.0, 88, 'moved-1', 0, ?)",
+    params=[base_codec::json_str(dest), base_codec::json_str("{\"id\":\"moved-1\",\"thread\":88,\"title\":\"Moved\",\"agents\":[{\"key\":\"moved-1\"}]}")],
+  ) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("insert moved chat: " + e.to_string())
+  }
+  cts_put_thread_with_sessions(core, dest, 88, ["moved-1"])
+  cts_put_service_detail(core, dest, "moved-1", "svc-m")
+  let m_key = CO_ST + ":moved-1"
+  let _ = ch_ok(core, 3, "chat.tabs.open", "{\"chat\":\"" + m_key + "\",\"tab\":\"service:svc-m\"}")
+  let _ = ch_ok(core, 4, "chat.tabs.close", "{\"chat\":\"" + m_key + "\",\"tab\":\"service:svc-m\"}")
+  cts_must(cts_chat_tabs_pref(core, m_key).starts_with("{\"tabs\":[]"), "moved chat close removed service tab: " + cts_chat_tabs_pref(core, m_key))
+
+  s.dispose()
+}

@@ -255,22 +255,36 @@ pub fn choose_scope_of(address : String) -> String {
   }
 }
 
-/// `presetMeta`: a preset's summary, model mark and first folder, for the preset picker's rows.
-pub fn preset_meta(out : Array[(String, base_codec::Json)], p : base_codec::Json, station_names : Map[String, String], lang : String) -> Unit {
+/// `presetMeta`: a preset's summary, model mark (its maker's id) and first folder, for the preset picker's rows.
+pub struct PresetMeta {
+  pub summary : Option[String]
+  pub maker : Option[String]
+  pub runtime : Option[String]
+  pub dir_name : Option[String]
+  pub dir_repo : Option[String]
+}
+
+pub fn preset_meta(p : base_codec::Json, station_names : Map[String, String], lang : String, title : Option[String] = None) -> PresetMeta {
   let parts : Array[String] = []
   let pm = cj_at(p, "model")
   let model_id = if cj_is_obj(pm) { cj_text(pm, "model") } else { None }
   match model_id {
     Some(mid) => {
-      let m_parts : Array[String] = [model_name(mid, lang)]
+      let m_parts : Array[String] = [match title { Some(n) => n; None => model_name(mid, lang) }]
       match cj_text(pm, "effort") {
         Some(e) => m_parts.push(effort_label(e, lang))
         None => ()
       }
       let speed = model_speed_of(cj_get(pm, "speed"))
+      let rt = cj_text(pm, "runtime")
+      let is_fast = if rt == Some("mar") || (rt.is_none() && speed.is_some()) {
+        chosen_speed(pm) == Some("fast")
+      } else {
+        speed == Some("fast") || cj_true(pm, "fast")
+      }
       if speed == Some("ultrafast") {
         m_parts.push("Ultrafast")
-      } else if speed == Some("fast") || cj_true(pm, "fast") {
+      } else if is_fast {
         m_parts.push("Fast")
       }
       parts.push(mn_join(m_parts, " "))
@@ -324,32 +338,17 @@ pub fn preset_meta(out : Array[(String, base_codec::Json)], p : base_codec::Json
     None => ()
   }
   let summary = mn_join(parts, " · ")
-  if summary.length() > 0 {
-    out.push(("summary", base_codec::json_str(summary)))
-  }
-  match model_id {
-    Some(mid) => {
-      let maker = model_maker_said(Some(mid), base_codec::Json::Null, lang)
-      if !cj_none(maker) {
-        out.push(("maker", maker))
-      }
-      match cj_text(pm, "runtime") {
-        Some(r) => out.push(("runtime", base_codec::json_str(r)))
-        None => ()
-      }
-    }
-    None => ()
-  }
-  if dirs.length() > 0 {
-    let first = dirs[0]
-    let n = dir_basename(match cj_text(first, "path") { Some(x) => x; None => "" })
-    if n.length() > 0 {
-      out.push(("dirName", base_codec::json_str(n)))
-    }
-    match cj_text(first, "repo") {
-      Some(r) => out.push(("dirRepo", base_codec::json_str(r)))
-      None => ()
-    }
+  let first = if dirs.length() > 0 { dirs[0] } else { base_codec::Json::Null }
+  let dir_name = dir_basename(cj_text(first, "path").unwrap_or(""))
+  PresetMeta::{
+    summary: if summary.length() > 0 { Some(summary) } else { None },
+    maker: match model_id {
+      Some(mid) => match views::maker_of_model(mid, lang~) { Some((id, _)) => Some(id); None => None }
+      None => None
+    },
+    runtime: if model_id is Some(_) { cj_text(pm, "runtime") } else { None },
+    dir_name: if dir_name.length() > 0 { Some(dir_name) } else { None },
+    dir_repo: cj_text(first, "repo"),
   }
 }
 
@@ -535,11 +534,16 @@ fn option_model(o : base_codec::Json) -> Option[String] {
   cj_string(o, "model")
 }
 
-/// `optionOf`: the option of model `m` (by its spelling, its key, or a Devin Fusion pairing of a lead it lists).
-pub fn option_of(options : Array[base_codec::Json], m : Option[String], lang : String) -> Option[base_codec::Json] {
+/// `optionOf`: the option of model `m` (by its spelling, its key, a Devin Fusion pairing of a lead it lists,
+/// or an empty-catalog custom ACP profile default when `runtime == Some("acp")`).
+pub fn option_of(options : Array[base_codec::Json], m : Option[String], lang : String, runtime : Option[String] = None, profile : Option[String] = None) -> Option[base_codec::Json] {
   let id = match m {
-    Some(x) => if x.length() > 0 { x } else { return None }
-    None => return None
+    Some(x) if x.length() > 0 => x
+    _ => return option_of_acp_default(options, runtime, profile)
+  }
+  match option_of_by_runtime(options, id, runtime) {
+    Some(hit) => return Some(hit)
+    None => ()
   }
   for i in 0..<options.length() {
     if option_model(options[i]) == Some(id) {
@@ -550,6 +554,9 @@ pub fn option_of(options : Array[base_codec::Json], m : Option[String], lang : S
     if ch_has(ch_strings(cj_arr(options[i], "ids")), id) {
       return Some(options[i])
     }
+  }
+  if runtime == Some("acp") {
+    return None
   }
   let k = model_key(id)
   for i in 0..<options.length() {
@@ -663,9 +670,9 @@ pub fn normalize_tiered_value(options : Array[base_codec::Json], value : base_co
   }
 }
 
-/// `fastRuntime`: the runtimes a chat can be set to Fast on.
+/// `fastRuntime`: the runtimes a chat can be set to Fast on (on MAR, only where an account takes it: `option_mar_fast`).
 pub fn fast_runtime(runtime : Option[String]) -> Bool {
-  runtime == Some("codex") || runtime == Some("claude")
+  runtime == Some("codex") || runtime == Some("claude") || runtime == Some("mar")
 }
 
 /// `choiceAccounts`: the accounts a choice asks for, and whether as several.
@@ -775,7 +782,7 @@ pub fn resolve_choice_entry(
   let accounts = at("accounts")
   let (asked, multi) = choice_accounts(choice)
   let (p0, ps0, _) = resolve_accounts(accounts, asked, multi)
-  let (profile, profiles) = if !subsets && ps0.is_some() {
+  let (p1, ps1) = if !subsets && ps0.is_some() {
     match ps0 {
       Some(ps) => (if ps.length() > 0 { Some(ps[0]) } else { None }, None)
       None => (p0, ps0)
@@ -783,6 +790,7 @@ pub fn resolve_choice_entry(
   } else {
     (p0, ps0)
   }
+  let (profile, profiles) = lock_acp_account(runtime, entry, accounts, p1, ps1)
   match profile {
     Some(pid) => {
       for i in 0..<accounts.length() {
@@ -820,14 +828,21 @@ pub fn resolve_choice_entry(
     Some(x) => if ch_has(efforts, x) { Some(x) } else { None }
     None => None
   }
-  let speed = if fast_runtime(runtime) { model_speed_of(cj_get(choice, "speed")) } else { None }
+  // (what MAR cannot run here is let go of, as a level or a window is: kept, a chat could not start for it;
+  // an explicit Standard choice still keeps `fast: false` without a `speed` string so upgrading MAR never flips it to Fast)
+  let takes_speed = fast_runtime(runtime) && (runtime != Some("mar") || match entry { Some(o) => option_mar_fast(o, profile, profiles); None => false })
+  let speed = if takes_speed { model_speed_of(cj_get(choice, "speed")) } else { None }
+  let explicit_mar_standard = runtime == Some("mar") && !takes_speed && (model_speed_of(cj_get(choice, "speed")) == Some("standard") || cj_bool(choice, "fast") == Some(false))
   let fast = match speed {
     Some(s) => Some(s != "standard")
-    None => if fast_runtime(runtime) { cj_bool(choice, "fast") } else { None }
+    None => if explicit_mar_standard { Some(false) } else if takes_speed { cj_bool(choice, "fast") } else { None }
   }
   let contexts = ch_numbers(at("contexts"))
   let context = match context_of(cj_get(choice, "context")) {
-    Some(c) => if ch_has_num(contexts, c) { Some(c) } else { None }
+    Some(c) => match (entry, runtime) {
+      (Some(e), Some(r)) if option_takes_context(e, r, c) => Some(c)
+      _ => None
+    }
     None => None
   }
   Resolved::{
@@ -860,6 +875,7 @@ pub fn resolve_choice(options : Array[base_codec::Json], choice : base_codec::Js
     Some(base_codec::Json::Str(s)) => Some(s)
     _ => None
   }
+  let raw_profile = cj_text(choice, "profile")
   let tiered = if raw_rt_s == Some("agy") || raw_rt_s == Some("devin") || rt_unsaid { match_tiered(options, raw_model, lang) } else { None }
   let use_tiered = match tiered {
     Some((_, _, trt)) => raw_rt_s == Some(trt) || rt_unsaid
@@ -868,7 +884,7 @@ pub fn resolve_choice(options : Array[base_codec::Json], choice : base_codec::Js
   let entry = match (use_tiered, tiered) {
     (true, Some((e, _, _))) => Some(e)
     _ =>
-    match option_of(options, raw_model, lang) {
+    match option_of(options, raw_model, lang, runtime=raw_rt_s, profile=raw_profile) {
       Some(e) => Some(e)
       None => if options.length() > 0 { Some(options[0]) } else { None }
     }
@@ -891,7 +907,7 @@ pub fn resolve_choice(options : Array[base_codec::Json], choice : base_codec::Js
 /// `picked`: what a resolved choice runs on, as a control's `value`.
 pub fn picked_value(r : Resolved) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = [
-    ("model", match r.entry { Some(e) => cj_at(e, "model"); None => base_codec::Json::Null }),
+    ("model", match r.entry { Some(e) => if cj_true(e, "acpDefault") { base_codec::Json::Null } else { cj_at(e, "model") }; None => base_codec::Json::Null }),
     ("runtime", base_codec::json_str(match r.runtime { Some(x) => x; None => "claude" })),
     ("effort", cj_opt_str(r.effort)),
     ("fast", cj_opt_bool(r.fast)),
@@ -919,8 +935,8 @@ pub fn with_account_plan(label : String, profile : base_codec::Json) -> String {
 
 /// `quotaLine(get(a, "quota"))`'s `level`.
 pub fn account_low_level(a : base_codec::Json, lang : String) -> base_codec::Json {
-  match cj_get(quota_line(cj_at(a, "quota"), lang), "level") {
-    Some(l) => l
+  match quota_line_typed(cj_at(a, "quota"), lang) {
+    Some(ql) => cj_opt_str(ql.level)
     None => base_codec::Json::Null
   }
 }
@@ -1065,7 +1081,8 @@ pub fn speed_mark_text(value : base_codec::Json, current : base_codec::Json, pro
       Some(f) => f
       None => return None
     }
-    if cj_string(profile, "runtime") != runtime {
+    // (an account's own runtime is Codex where MAR runs on it too)
+    if !(if runtime == Some("mar") { cj_true(profile, "marFast") } else { cj_string(profile, "runtime") == runtime }) {
       return None
     }
     if speed == Some("ultrafast") {
@@ -1081,19 +1098,13 @@ pub fn speed_mark_text(value : base_codec::Json, current : base_codec::Json, pro
       None
     }
   }
-  // An explicit speed can use any eligible account in the chosen subset; an inherited one uses one account only.
+  // An explicit speed can use any eligible account in the chosen subset; an inherited one reflects the pinned/current
+  // account, or an unanimous candidate pool (never promising Fast when candidates disagree).
   let only = match pinned {
     Some(p) => Some(p)
     None =>
     if speed.is_none() || v_profiles.is_none() {
-      match v_current {
-        Some(c) => Some(c)
-        None =>
-        match v_profiles {
-          Some(ps) => if ps.length() > 0 { Some(ps[0]) } else { None }
-          None => None
-        }
-      }
+      v_current
     } else {
       None
     }
@@ -1101,9 +1112,6 @@ pub fn speed_mark_text(value : base_codec::Json, current : base_codec::Json, pro
   match only {
     Some(id) => return mark(profile_by_id(id))
     None => ()
-  }
-  if speed.is_none() {
-    return None
   }
   let ids = match v_profiles {
     Some(ps) => ps
@@ -1114,6 +1122,19 @@ pub fn speed_mark_text(value : base_codec::Json, current : base_codec::Json, pro
       }
       xs
     }
+  }
+  if speed.is_none() {
+    if runtime != Some("mar") || ids.length() == 0 {
+      return None
+    }
+    let mut unanimous : Option[String] = None
+    for i in 0..<ids.length() {
+      match mark(profile_by_id(ids[i])) {
+        Some(s) => unanimous = Some(s)
+        None => return None
+      }
+    }
+    return unanimous
   }
   for i in 0..<ids.length() {
     match mark(profile_by_id(ids[i])) {
@@ -1206,7 +1227,7 @@ pub fn record_combo(history : Array[base_codec::Json], choice : base_codec::Json
   base_codec::json_arr(kept)
 }
 
-/// `frequentCombos`: the combinations used most here, the most first, then the most recent, at most `CHOOSE_NEAR`,
+/// `frequentCombos`: the combinations used most here, the most first, then the most recent, at most `most`,
 /// only those still runnable; `fixed` the runtime the control cannot leave.
 pub fn frequent_combos(
   history : Array[base_codec::Json],
@@ -1215,8 +1236,9 @@ pub fn frequent_combos(
   fixed : Option[String],
   show_runtime : Bool,
   ultrafast_available : (String) -> Bool,
-  claude_tui : Bool,
+  overview_known : Bool,
   lang : String,
+  most~ : Int = CHOOSE_NEAR,
 ) -> Array[base_codec::Json] {
   let count_of = fn(v : base_codec::Json) -> Double {
     match cj_num(v, "count") {
@@ -1254,7 +1276,7 @@ pub fn frequent_combos(
   let seen : Array[String] = []
   let out : Array[base_codec::Json] = []
   for i in 0..<sorted.length() {
-    if out.length() >= CHOOSE_NEAR {
+    if out.length() >= most {
       break
     }
     let v = sorted[i]
@@ -1288,7 +1310,7 @@ pub fn frequent_combos(
       Some(f) => if runtime != f { continue }
       None => ()
     }
-    if cj_true(v, "tui") && (runtime != "claude" || !claude_tui) {
+    if cj_true(v, "tui") && (runtime != "claude" || !overview_known) {
       continue
     }
     let effort = match cj_text(v, "effort") {
@@ -1324,7 +1346,7 @@ pub fn frequent_combos(
     probe.push(("profile", cj_opt_str(current.profile)))
     probe.push(("profiles", match current.profiles { Some(ps) => ch_str_arr(ps); None => base_codec::Json::Null }))
     let r = resolve_choice(options, base_codec::json_obj(probe), lang)
-    if r.effort != effort || r.context != context {
+    if r.effort != effort || r.context != context || (runtime == "mar" && fast == Some(true) && r.fast != fast) {
       continue
     }
     let key = m + "\u{1}" + runtime + "\u{1}" + (match effort { Some(e) => e; None => "\u{2}" }) + "\u{1}" + (match chosen_speed(v) { Some(s) => s; None => "\u{2}" }) + "\u{1}" + (if cj_true(v, "tui") { "t" } else { "f" }) + "\u{1}" + (match context { Some(c) => ch_num_text(c); None => "\u{2}" })
@@ -1417,36 +1439,33 @@ pub fn frequent_combos(
 }
 
 /// `offersUltrafast`: whether one of `accounts` (those `allowed`) is a Codex subscription that reported Ultrafast for
-/// model `model_id`, on a station that tells model speeds. Per account: an empty list reported means none.
+/// model `model_id`. Per account: an empty list reported means none.
 pub fn offers_ultrafast(overview : base_codec::Json, model_id : Option[String], accounts : Array[base_codec::Json], allowed : Option[Array[String]] = None) -> Bool {
-  if !cj_true(overview, "modelSpeeds") {
+  if accounts.length() == 0 {
     return false
+  }
+  let account_ids : Map[String, Bool] = Map::new()
+  for j in 0..<accounts.length() {
+    match cj_string(accounts[j], "id") {
+      Some(x) => account_ids.set(x, true)
+      None => ()
+    }
+  }
+  let allowed_set : Option[Map[String, Bool]] = match allowed {
+    Some(a) => {
+      let m : Map[String, Bool] = Map::new()
+      for k in 0..<a.length() { m.set(a[k], true) }
+      Some(m)
+    }
+    None => None
   }
   let profiles = cj_arr(overview, "profiles")
   for i in 0..<profiles.length() {
     let p = profiles[i]
-    let pid = cj_string(p, "id")
-    if cj_string(cj_at(p, "access"), "kind") != Some("subscription") {
-      continue
-    }
-    match allowed {
-      Some(a) =>
-      match pid {
-        Some(id) => if !ch_has(a, id) { continue }
-        None => continue
-      }
-      None => ()
-    }
-    let mut on = false
-    for j in 0..<accounts.length() {
-      match (cj_string(accounts[j], "id"), pid) {
-        (Some(x), Some(y)) => if x == y { on = true }
-        _ => ()
-      }
-    }
-    if on && ultrafast_model(model_id, cj_get(cj_at(p, "check"), "codexUltrafastModels")) {
-      return true
-    }
+    if cj_string(cj_at(p, "access"), "kind") != Some("subscription") { continue }
+    let id = match cj_string(p, "id") { Some(x) => x; None => continue }
+    match allowed_set { Some(m) => if !m.contains(id) { continue }; None => () }
+    if account_ids.contains(id) && ultrafast_model(model_id, cj_get(cj_at(p, "check"), "codexUltrafastModels")) { return true }
   }
   false
 }
@@ -1469,15 +1488,4 @@ pub fn busy_of(s : base_codec::Json) -> (Double, Option[Double]) {
     }
   }
   (running, cpu)
-}
-
-/// A profile of a station's overview by its id (null where none).
-pub fn overview_profile(overview : base_codec::Json, id : String) -> base_codec::Json {
-  let ps = cj_arr(overview, "profiles")
-  for i in 0..<ps.length() {
-    if cj_string(ps[i], "id") == Some(id) {
-      return ps[i]
-    }
-  }
-  base_codec::Json::Null
 }

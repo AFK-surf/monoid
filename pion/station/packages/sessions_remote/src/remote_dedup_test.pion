@@ -169,6 +169,7 @@ test "sessions_remote: volume-unsupported ws-a still runs ws-b; platform-unsuppo
   let by_ws : Map[String, Array[String]] = Map::new()
   by_ws.set("ws-a", ["/tmpfs/m1", "/tmpfs/m2"])
   by_ws.set("ws-b", ["/btrfs/m1", "/btrfs/m2"])
+  by_ws.set("ws-c", ["/alias", "/alias/"])
 
   let dedup_keys : Array[String] = []
   let mut pass1_done = false
@@ -196,6 +197,9 @@ test "sessions_remote: volume-unsupported ws-a still runs ws-b; platform-unsuppo
     if op == "fs.dedup" {
       let key = sessions_core::text_of(args, "sessionKey")
       dedup_keys.push(key)
+      if key == "ws:ws-c" {
+        return Some(("{\"supported\":true,\"phase\":\"error\",\"reason\":\"probe root failed: errno=40\",\"done\":true}", ""))
+      }
       if key == "ws:ws-a" {
         return Some(("{\"supported\":false,\"reason\":\"fs-reflink-unsupported\",\"done\":true}", ""))
       }
@@ -207,7 +211,7 @@ test "sessions_remote: volume-unsupported ws-a still runs ws-b; platform-unsuppo
   pump_dedup_test(host, gen, mem, fs, cur, rpc, on_shell_pass1)
   assert(pass1_done)
   assert(!state.dedup_unsupported)
-  assert(dedup_keys.length() == 2)
+  assert(dedup_keys.length() == 3)
 
   // Platform-level apfs-inplace-unsupported DOES lock global `dedup_unsupported = true`.
   let mut pass2_done = false

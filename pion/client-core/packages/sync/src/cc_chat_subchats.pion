@@ -8,6 +8,7 @@
 // its made session's once its station made it (`core/routing.ts` `OF_A_SESSION` `#madeTo`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -18,7 +19,8 @@ import "store"
 /// session its station made it under (`SESSION_FOLLOWS_KEY`, `views.ts` `pendingThread`): its station, thread and
 /// session, none while it is not made, does not resolve or either station may not be read.
 fn ClientCore::subchats_parent(self : ClientCore, topic : protocol::Topic) -> Option[(String, Option[Int], Option[String])] {
-  let st = topic_text(topic, "station")
+  let raw_st = topic_text(topic, "station")
+  let mut st = raw_st
   let mut th : Option[Int] = match topic.param("thread") {
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
     _ => None
@@ -29,6 +31,10 @@ fn ClientCore::subchats_parent(self : ClientCore, topic : protocol::Topic) -> Op
   }
   match sess {
     Some(key) => if key.starts_with("new:") {
+      st = match self.resolve_pending_station(raw_st, key) {
+        Some(s) => s
+        None => return None
+      }
       match self.local_outbox.pending_of(key) {
         Some(op) => if self.membership.canonicalize(op.station, fallback_ws=self.workspace) != self.membership.canonicalize(st, fallback_ws=self.workspace) {
           return None
@@ -51,7 +57,7 @@ fn ClientCore::subchats_parent(self : ClientCore, topic : protocol::Topic) -> Op
     Ok(t) => t
     Err(_) => return None
   }
-  if !self.can_read_station(st) || !self.can_read_station(fst) {
+  if !self.can_read_station(raw_st) || !self.can_read_station(st) || !self.can_read_station(fst) {
     return None
   }
   Some((fst, fth, fsess))
@@ -74,8 +80,7 @@ pub fn ClientCore::subchats_searches(self : ClientCore, topic : protocol::Topic)
     None => return out
   }
   let seen : Array[String] = []
-  for e in self.chat_opened_entries(st, row, self.lang, false) {
-    let (_, at, _, _, _) = e
+  for at in self.chat_opened_stations(st, row) {
     // (of a station this account may read alone)
     if seen.contains(at) || !self.can_read_station(at) {
       continue
@@ -153,7 +158,7 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
       ("items", base_codec::json_arr(items)),
       ("words", base_codec::json_arr(ws)),
       ("reading", base_codec::json_bool(reading)),
-    ])), None))
+    ]), tolerant=true), None))
   }
   let (pst, th, sess) = match self.subchats_parent(topic) {
     Some(p) => p
@@ -172,7 +177,30 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
     }
   }
   let named_ids : Array[(String, String)] = []
-  let entries = self.chat_opened_entries(pst, parent, self.lang, words.length() > 0, found_ids=Some(named_ids))
+  let pending = self.ensure_chat_opened(pst, parent)
+  let raw_opened = self.chat_opened_raw(pst, parent)
+  let loading = pending && raw_opened.length() == 0
+  let places = topic.param("places") is Some(base_codec::Json::Bool(true))
+  let all_places = places && words.length() == 0
+  let opened = if all_places {
+    self.subchats_placed(pst, parent, named_ids)
+  } else {
+    self.chat_opened_entries(pst, parent, self.lang, words.length() > 0, places~, found_ids=Some(named_ids), source=Some(raw_opened))
+  }
+  let entries : Array[(core_bus::TypedOpenedChat, String, Option[base_codec::Json], Option[Int], Int, Bool)] = []
+  for e in opened {
+    let at = self.membership.canonicalize(e.1, fallback_ws=self.workspace)
+    let session = e.0.session
+    let id = match e.2 { Some(row) => j_str(row, "id"); None => "" }
+    let mut deleted = false
+    for ov in self.local_outbox.overlays_at.values(at) {
+      if is_delete_overlay(ov) && (ov.chat_id == session || ov.chat_id == id || ov.resolved_session == Some(session) || (e.3.is_some() && e.3 == ov.resolved_thread)) {
+        deleted = true
+        break
+      }
+    }
+    if !deleted { entries.push(e) }
+  }
   let canon_pst = self.membership.canonicalize(pst, fallback_ws=self.workspace)
   let pst_ws = self.membership.station_workspace(pst, fallback_ws=self.workspace)
   let pth : Option[Int] = match th {
@@ -195,7 +223,7 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
   let children : Array[(String, String)] = []
   for e in entries {
     let cur_ost = self.membership.canonicalize(e.1, fallback_ws=self.workspace)
-    let osk = j_str(e.0, "session")
+    let osk = e.0.session
     if osk.length() > 0 {
       children.push((cur_ost, osk))
     }
@@ -215,7 +243,7 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
       children.push(pair)
     }
   }
-  for item in present::cj_arr(parent, "opened") {
+  for item in raw_opened {
     let osk = j_str(item, "session")
     if osk.length() > 0 {
       let raw_ost = j_str(item, "station")
@@ -227,19 +255,34 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
       children.push((named_ost, osk))
     }
   }
-  self.subchats_deps.set(tkey, SubchatsDeps::{ canon_pst, pst_ws, pth, psess, children })
+  let before : Map[String, (core_bus::TypedOpenedChat, base_codec::Json)] = match self.subchats_deps.get(tkey) { Some(d) => d.shown; None => Map::new() }
+  let shown : Map[String, (core_bus::TypedOpenedChat, base_codec::Json)] = Map::new()
+  self.subchats_deps.set(tkey, SubchatsDeps::{ canon_pst, pst_ws, pth, psess, children, shown })
   if words.length() == 0 {
     self.subchats_watch(topic, [])
-    let items : Array[base_codec::Json] = []
-    for e in entries {
-      items.push(e.0)
+    let items : Array[core_bus::TypedOpenedChat] = []
+    for e in entries { items.push(e.0) }
+    let ordered = if all_places { items } else { present::opened_ordered(items) }
+    let json_items : Array[base_codec::Json] = []
+    for item in ordered {
+      // (an item kept as the very one it was keeps the very JSON made of it: a change of one child makes one)
+      let k = item.station + "\u{1}" + item.session
+      let made = match before.get(k) { Some((was, j)) if physical_equal(was, item) => j; _ => present::typed_to_json(item) }
+      shown.set(k, (item, made))
+      json_items.push(made)
     }
-    return value(present::opened_ordered(items), [], false)
+    if all_places {
+      // Already shaped and ordered as OpenedChat. Keep that field order on the wire.
+      return Some(protocol::CoreEvent::Value(id, base_codec::json_obj([
+        ("items", base_codec::json_arr(json_items)), ("words", base_codec::json_arr([])), ("reading", base_codec::json_bool(loading)),
+      ]), None))
+    }
+    return value(json_items, [], loading)
   }
   let targets : Array[(String, Int)] = []
   let stations : Array[String] = []
   for e in entries {
-    let (_, at, _, thread, _) = e
+    let (_, at, _, thread, _, _) = e
     if !self.can_read_station(at) {
       continue
     }
@@ -262,7 +305,7 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
   self.subchats_watch(topic, searches)
   let by_thread : Map[String, (String, Bool)] = Map::new()
   let by_session : Map[String, (String, Bool)] = Map::new()
-  let mut reading = false
+  let mut reading = loading
   for t in searches {
     let at = topic_text(t, "station")
     if !self.link_up(at) || !self.can_read_station(at) {
@@ -338,19 +381,20 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
     }
     true
   }
-  // (each matched: its item, whether its title has the words, its place among them)
-  let matched : Array[(base_codec::Json, Bool, Int)] = []
+  // (each matched: its typed item, JSON, whether its title has the words, its place among them)
+  let matched : Array[(core_bus::TypedOpenedChat, base_codec::Json, Bool, Int)] = []
   for e in entries {
-    let (item, at, row, thread, idx) = e
-    let title_hit = has_all(match present::cj_text(item, "title") { Some(t) => t; None => "" })
-    let state_text = present::cj_text(item, "stateText")
+    let (item, at, row, thread, idx, titled) = e
+    // (a chat no one named is shown a new chat's words, which no search finds it by)
+    let title_hit = titled && has_all(item.title)
+    let state_text = item.state_text
     let state_hit = match state_text { Some(s) => has_all(s); None => false }
     let last_text = match row { Some(r) => present::cj_text(present::cj_at(r, "last"), "text"); None => None }
     let last_hit = match last_text { Some(s) => has_all(s); None => false }
     let local = match thread { Some(t) => local_hits.get(at + "\u{1}" + t.to_string()); None => None }
     let remote = match match thread { Some(t) => by_thread.get(at + "\u{1}" + t.to_string()); None => None } {
       Some(r) => Some(r)
-      None => by_session.get(at + "\u{1}" + (match present::cj_text(item, "session") { Some(s) => s; None => "" }))
+      None => by_session.get(at + "\u{1}" + item.session)
     }
     let body : Option[String] = match local {
       Some((_, _, text)) => Some(text)
@@ -362,10 +406,10 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
     if !title_hit && !state_hit && body.is_none() {
       continue
     }
-    let mut out = item
+    let mut out = present::typed_to_json(item)
     let explain : Option[String] = if title_hit {
       None
-    } else if state_hit && !present::cj_true(item, "archived") {
+    } else if state_hit && item.archived != Some(true) {
       None
     } else {
       match body {
@@ -383,14 +427,14 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
       }
       None => ()
     }
-    matched.push((out, title_hit, idx))
+    matched.push((item, out, title_hit, idx))
   }
   // (the titles' first, then by how each stands, the newest opened first: stable)
-  let rank = fn(m : (base_codec::Json, Bool, Int)) -> (Int, Int, Int) {
-    let (item, title_hit, idx) = m
+  let rank = fn(m : (core_bus::TypedOpenedChat, base_codec::Json, Bool, Int)) -> (Int, Int, Int) {
+    let (item, _, title_hit, idx) = m
     (if title_hit { 0 } else { 1 }, present::opened_rank(item), 0 - idx)
   }
-  let mut sorted : Array[(base_codec::Json, Bool, Int)] = []
+  let mut sorted : Array[(core_bus::TypedOpenedChat, base_codec::Json, Bool, Int)] = []
   for m in matched {
     let (a0, a1, a2) = rank(m)
     let mut i = sorted.length()
@@ -401,7 +445,7 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
       }
       i -= 1
     }
-    let next : Array[(base_codec::Json, Bool, Int)] = []
+    let next : Array[(core_bus::TypedOpenedChat, base_codec::Json, Bool, Int)] = []
     for j in 0..<i {
       next.push(sorted[j])
     }
@@ -413,7 +457,7 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
   }
   let items : Array[base_codec::Json] = []
   for m in sorted {
-    items.push(m.0)
+    items.push(m.1)
   }
   value(items, words_json, reading)
 }
@@ -434,16 +478,21 @@ fn ClientCore::feedback_record(self : ClientCore, ws : String, key : String) -> 
 /// The `chatFeedback` topic (`FeedbackReplies.compute`): of a chat asked for here by `new:…`, its made session's once
 /// its station made it; said only of a workspace this account may read.
 fn ClientCore::evaluate_chat_feedback_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let st = topic_text(topic, "station")
+  let raw_st = topic_text(topic, "station")
+  let mut st = raw_st
   let mut session = topic_text(topic, "session")
   if session.starts_with("new:") {
+    st = match self.resolve_pending_station(raw_st, session) {
+      Some(s) => s
+      None => return Some(protocol::CoreEvent::Waiting(id))
+    }
     match self.resolve_made_pending_session(st, session) {
       Some((made, _)) => session = made
       None => ()
     }
   }
   let ws = present::choose_scope_of(st)
-  if !self.can_read_workspace(ws) || !self.can_read_station(st) {
+  if !self.can_read_workspace(ws) || !self.can_read_station(raw_st) || !self.can_read_station(st) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
   let v = present::chat_feedback(
@@ -457,7 +506,7 @@ fn ClientCore::evaluate_chat_feedback_topic(self : ClientCore, id : Int64, topic
     self.lang,
     self.cloud_origin,
   )
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatFeedbackView", v), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatFeedback(v)))
 }
 
 /// `feedback.dismiss {workspace, id, reply}`: report `id`'s notice dismissed here up to the team's reply `reply`.
@@ -474,13 +523,73 @@ fn ClientCore::call_feedback_dismiss(self : ClientCore, id : Int64, params : bas
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
   match present::feedback_dismissed_after(self.feedback_record(ws, present::FEEDBACK_DISMISSED), report, reply) {
-    Some(next) => match store::put_workspace_pref(self.db, ws, present::FEEDBACK_DISMISSED, base_codec::json_stringify(next)) {
+    Some(next) => match self.put_workspace_pref_soon(ws, present::FEEDBACK_DISMISSED, base_codec::json_stringify(next)) {
       sql::SqlResult::Ok(_) => self.feedback_touched = true
       sql::SqlResult::Err(_) => ()
     }
     None => ()
   }
   Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+}
+
+fn ClientCore::me_feedback_latest(self : ClientCore) -> Option[base_codec::Json] {
+  match store::get_account_doc(self.db, "me") {
+    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(doc) => match base_codec::json_get(doc, "feedback_latest") {
+        Some(base_codec::Json::Obj(fs)) => Some(base_codec::json_obj(fs))
+        _ => None
+      }
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    _ => None
+  }
+}
+
+/// Whether workspace `ws` needs a `GET /v1/workspaces/<ws>/feedback` read based on `/v1/me` `feedback_latest` and
+/// cached local feedback. Returns `true` for older clouds omitting `feedback_latest` or after an unlinked live event.
+/// Clears stale cached feedback locally with 0 HTTP when the cloud confirms no team-replied reports remain, while
+/// refusing to clobber a newer in-flight or completed live feedback fetch.
+fn ClientCore::feedback_needs_fetch(self : ClientCore, ws : String, allow_clear : Bool = true) -> Bool {
+  if self.feedback_dirty.get(ws) == Some(true) {
+    return true
+  }
+  let latest_map = match self.me_feedback_latest() {
+    Some(m) => m
+    None => return true
+  }
+  let expected : Option[String] = match base_codec::json_get(latest_map, ws) {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+    _ => None
+  }
+  let cached = present::feedback_revision(self.feedback_record(ws, present::FEEDBACK_RECORD))
+  match expected {
+    None => {
+      if !allow_clear {
+        return false
+      }
+      // Only guard cache clearing against a stale /v1/me racing with an in-flight or newer live feedback fetch;
+      // a non-null mismatch still fetches so an update missed by an earlier in-flight GET is never dropped.
+      if self.feedback_inflight.get(ws).is_some() {
+        return false
+      }
+      if self.feedback_me_seq > 0L {
+        match self.feedback_live_seq.get(ws) {
+          Some(live_seq) => if live_seq > self.feedback_me_seq {
+            return false
+          }
+          None => ()
+        }
+      }
+      if cached.is_some() {
+        match self.put_workspace_pref_soon(ws, present::FEEDBACK_RECORD, "{\"feedback\":[]}") {
+          sql::SqlResult::Ok(_) => self.feedback_touched = true
+          sql::SqlResult::Err(_) => ()
+        }
+      }
+      false
+    }
+    Some(exp) => cached != Some(exp)
+  }
 }
 
 /// The team's replies on a workspace's bug reports changed (its event, its socket opening, an answer from here): read
@@ -493,6 +602,19 @@ pub fn ClientCore::feedback_changed(self : ClientCore, ws : String, force : Bool
   }
   if !force && !self.links_workspace_now(ws) {
     self.feedback_synced.remove(ws)
+    self.feedback_dirty.set(ws, true)
+    return
+  }
+  if self.feedback_inflight.get(ws).is_some() {
+    // Coalesce concurrent events/forced re-reads behind the active GET so no update is dropped and
+    // responses for the same workspace can never overtake each other out of order.
+    let prev = self.feedback_again.get(ws).unwrap_or(false)
+    self.feedback_again.set(ws, prev || force)
+    return
+  }
+  // (the account turned away for too many asks: waits for its gate, `cc_account_limited.pion`)
+  if !force && self.limited_closed() {
+    self.limited_later("feedback/" + ws)
     return
   }
   let exec = match self.lock_writes.cloud_exec {
@@ -501,55 +623,139 @@ pub fn ClientCore::feedback_changed(self : ClientCore, ws : String, force : Bool
   }
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
+  let req_seq = self.membership.next_cloud_seq()
   let may = fn() -> Bool { self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen }
   self.feedback_synced.set(ws, true)
+  self.feedback_dirty.remove(ws)
+  self.feedback_inflight.set(ws, req_seq)
   exec(sub, "GET", "/v1/workspaces/" + encode_uri_component(ws) + "/feedback", None, may, fn() -> Unit { () }, fn(r : Result[CloudReply, protocol::CoreError]) -> Unit {
+    let is_current = self.account_epoch == epoch && self.feedback_inflight.get(ws) == Some(req_seq)
+    if is_current {
+      self.feedback_inflight.remove(ws)
+    }
     if !may() || !self.can_read_workspace(ws) {
       if self.account_epoch == epoch {
         self.feedback_synced.remove(ws)
+        self.feedback_again.remove(ws)
       }
       return
     }
-    match r {
-      Ok(reply) => if reply.status >= 200 && reply.status < 300 {
-        let kept = if present::cj_is_obj(reply.body) { reply.body } else { base_codec::json_obj([("feedback", base_codec::json_arr([]))]) }
-        match store::put_workspace_pref(self.db, ws, present::FEEDBACK_RECORD, base_codec::json_stringify(kept)) {
-          sql::SqlResult::Ok(_) => self.feedback_touched = true
-          sql::SqlResult::Err(_) => ()
+    if is_current {
+      match r {
+        Ok(reply) => if reply.status >= 200 && reply.status < 300 {
+          self.feedback_dirty.remove(ws)
+          self.limited_done("feedback/" + ws)
+          self.feedback_live_seq.set(ws, self.membership.next_cloud_seq())
+          let kept = if present::cj_is_obj(reply.body) { reply.body } else { base_codec::json_obj([("feedback", base_codec::json_arr([]))]) }
+          match self.put_workspace_pref_soon(ws, present::FEEDBACK_RECORD, base_codec::json_stringify(kept)) {
+            sql::SqlResult::Ok(_) => self.feedback_touched = true
+            sql::SqlResult::Err(_) => ()
+          }
+        } else if reply.status == 404 || reply.status == 403 {
+          self.feedback_dirty.remove(ws)
+          self.limited_done("feedback/" + ws)
+          self.feedback_live_seq.set(ws, self.membership.next_cloud_seq())
+          let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+            match store::delete_workspace_pref_in_burst(b, ws, present::FEEDBACK_RECORD) {
+              sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+              _ => store::delete_workspace_pref_in_burst(b, ws, present::FEEDBACK_DISMISSED)
+            }
+          })
+          self.feedback_touched = true
+        } else if reply.status == 429 {
+          self.feedback_synced.remove(ws)
+          self.limited(reply.retry_after_ms)
+          self.limited_later("feedback/" + ws)
+        } else {
+          self.feedback_synced.remove(ws)
         }
-      } else if reply.status == 404 || reply.status == 403 {
-        let _ = store::delete_workspace_pref(self.db, ws, present::FEEDBACK_RECORD)
-        let _ = store::delete_workspace_pref(self.db, ws, present::FEEDBACK_DISMISSED)
-        self.feedback_touched = true
-      } else {
-        self.feedback_synced.remove(ws)
+        Err(_) => self.feedback_synced.remove(ws)
       }
-      Err(_) => self.feedback_synced.remove(ws)
+    }
+    match self.feedback_again.get(ws) {
+      Some(again_force) => {
+        self.feedback_again.remove(ws)
+        if again_force || self.links_workspace_now(ws) {
+          self.feedback_changed(ws, force=again_force)
+        } else {
+          self.feedback_synced.remove(ws)
+          self.feedback_dirty.set(ws, true)
+        }
+      }
+      None => ()
     }
   })
 }
 
-/// The account's events socket opened (`cloudSync.onOpen`): each linked workspace read again (what changed while it
-/// was closed); unlinked workspaces are left unsynced until switched to (`feedback_sync_linked`).
+/// The account's events socket opened (`cloudSync.onOpen`): when a fresh `/v1/me` has already landed in this session
+/// (or on older clouds omitting `feedback_latest`), reconcile linked workspaces now; otherwise wait for the fresh
+/// `on_me_fetched -> feedback_me_updated` so we never clear or re-fetch against a stale `/v1/me` persisted on disk.
 pub fn ClientCore::feedback_cloud_opened(self : ClientCore) -> Unit {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return
   }
   self.feedback_cloud_ready = true
   self.feedback_synced.clear()
+  self.feedback_dirty.clear()
+  if self.me_feedback_latest().is_some() && !self.feedback_me_fresh {
+    self.feedback_awaiting_me = true
+    return
+  }
+  self.feedback_me_fresh = false
+  self.feedback_awaiting_me = false
   for ws in self.linked_workspaces() {
-    self.feedback_changed(ws)
+    if self.feedback_needs_fetch(ws) {
+      self.feedback_changed(ws)
+    } else {
+      self.feedback_synced.set(ws, true)
+      self.limited_done("feedback/" + ws)
+    }
+  }
+}
+
+/// Fresh `/v1/me` committed from the network: record its freshness/sequence and reconcile linked workspaces against
+/// `feedback_latest` once the events socket is open (falling back to `feedback_sync_linked` for older clouds).
+pub fn ClientCore::feedback_me_updated(self : ClientCore, req_seq : Int64 = 0L) -> Unit {
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
+    return
+  }
+  self.feedback_me_seq = if req_seq > 0L { req_seq } else { self.membership.next_cloud_seq() }
+  self.feedback_me_fresh = true
+  self.feedback_awaiting_me = false
+  if !self.feedback_cloud_ready {
+    return
+  }
+  self.feedback_me_fresh = false
+  if self.me_feedback_latest().is_none() {
+    self.feedback_sync_linked()
+    return
+  }
+  for ws in self.linked_workspaces() {
+    if self.feedback_needs_fetch(ws) {
+      self.feedback_changed(ws)
+    } else {
+      self.feedback_synced.set(ws, true)
+      self.limited_done("feedback/" + ws)
+    }
   }
 }
 
 /// Lazily reads feedback for any linked workspace not yet synced since the last socket open or feedback event.
+/// While awaiting a fresh `/v1/me` after reconnect, skips cache clearing on stale disk `me` so cached replies are
+/// preserved, while still fetching dirty workspaces or workspaces whose disk token mismatches cache.
 pub fn ClientCore::feedback_sync_linked(self : ClientCore) -> Unit {
   if !self.feedback_cloud_ready || self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return
   }
   for ws in self.linked_workspaces() {
     if self.feedback_synced.get(ws).is_none() {
-      self.feedback_changed(ws)
+      let awaiting = self.feedback_awaiting_me
+      if self.feedback_needs_fetch(ws, allow_clear=!awaiting) {
+        self.feedback_changed(ws)
+      } else if !awaiting {
+        self.feedback_synced.set(ws, true)
+        self.limited_done("feedback/" + ws)
+      }
     }
   }
 }
@@ -564,4 +770,57 @@ pub fn ClientCore::take_feedback_touched(self : ClientCore) -> Bool {
 /// A station's link opened: the sub-chats of chats shown read again, their searches of it asked (`LINKED`'s `link`).
 pub fn ClientCore::subchats_link_moved(self : ClientCore) -> Unit {
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chatSubchats" })
+}
+
+// A pack keeps the resolved id but not the thread. Read missing thread bindings only where
+// a pending local delete needs them. Keep both the requested and resolved ids live.
+fn ClientCore::subchats_placed(
+  self : ClientCore, station : String, row : base_codec::Json, ids : Array[(String, String)],
+) -> Array[(core_bus::TypedOpenedChat, String, Option[base_codec::Json], Option[Int], Int, Bool)] {
+  let items = self.chat_opened_cached(station, row, self.lang)
+  let (_, _, _, key) = self.opened_parent_keys(station, row, self.lang)
+  let kept = self.opened_kept.entries.get(key)
+  let entries : Array[(core_bus::TypedOpenedChat, String, Option[base_codec::Json], Option[Int], Int, Bool)] = []
+  let mut read = false
+  for i in 0..<items.items.length() {
+    let item = items.items[i]
+    let at = item.station
+    let session = item.session
+    let hit = match kept {
+      Some(e) if physical_equal(e.items, items) => e.dep_targets.get(at + "\u{1}" + session).unwrap_or(None)
+      _ => { read = true; None }
+    }
+    let mut doc : Option[base_codec::Json] = None
+    let mut thread : Option[Int] = None
+    match hit {
+      Some(h) => {
+        thread = h.thread
+        if h.id != session {
+          ids.push((at, h.id))
+          doc = Some(base_codec::json_obj([("id", base_codec::json_str(h.id))]))
+        }
+        if thread.is_none() && self.local_outbox.overlays_at.length() > 0 {
+          for ov in self.local_outbox.overlays_at.values(self.membership.canonicalize(at, fallback_ws=self.workspace)) {
+            if is_delete_overlay(ov) && ov.resolved_thread.is_some() { read = true; break }
+          }
+        }
+      }
+      None => ()
+    }
+    entries.push((item, at, doc, thread, i, false))
+  }
+  if read {
+    let facts : Map[String, (Option[base_codec::Json], Option[Int])] = Map::new()
+    for e in self.chat_opened_entries(station, row, self.lang, false, found_ids=Some(ids)) {
+      facts.set(e.1 + "\u{1}" + e.0.session, (e.2, e.3))
+    }
+    for i in 0..<entries.length() {
+      let e = entries[i]
+      match facts.get(e.1 + "\u{1}" + e.0.session) {
+        Some(f) => entries[i] = (e.0, e.1, f.0, f.1, i, false)
+        None => ()
+      }
+    }
+  }
+  entries
 }

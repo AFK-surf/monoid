@@ -7,13 +7,25 @@ import "host_shim"
 import "locate"
 import "sql_db"
 
+/// A query under way and the thread CPU its steps took so far (`cpuMs` in its answer, for the station's
+/// `engine summary`): queries take turns, so each one's own steps are what it is charged.
+struct Running {
+  query : ActiveQuery
+  mut cpu_ns : Int64
+}
+
+/// The `,"cpuMs":<ms>` an answer ends with.
+fn cpu_ms_field(cpu_ns : Int64) -> String {
+  ",\"cpuMs\":" + sql_db::cpu_ms_text_of_ns(cpu_ns)
+}
+
 fn dispatch_search_line(
   line : String,
   data : String,
   sep : String,
   client : builders_core::ShellClient,
   cancelled : Map[String, Bool],
-  active : Array[ActiveQuery],
+  active : Array[Running],
 ) -> Unit {
   if line.length() == 0 || host_shim::has_lone_surrogate(line) {
     return
@@ -39,10 +51,10 @@ fn dispatch_search_line(
       let words = terms(query_str)
       if words.length() == 0 {
         cancelled.remove(key)
-        let _ = client.say_line("{\"id\":" + key + ",\"groups\":[]}")
+        let _ = client.say_line("{\"id\":" + key + ",\"groups\":[]" + cpu_ms_field(0L) + "}")
         return
       }
-      active.push(ActiveQuery::new(id, data, sep, told, words))
+      active.push(Running::{ query: ActiveQuery::new(id, data, sep, told, words), cpu_ns: 0L })
     }
     _ => ()
   }
@@ -78,7 +90,7 @@ pub fn run_search(db_path : String, data : String, sep : String) -> Int {
   let client = builders_core::ShellClient::from_queue(queue)
   let finder = locate::Finder::new(client, sep)
   let cancelled : Map[String, Bool] = Map::new()
-  let mut active : Array[ActiveQuery] = []
+  let mut active : Array[Running] = []
 
   while true {
     if active.length() == 0 {
@@ -132,37 +144,44 @@ pub fn run_search(db_path : String, data : String, sep : String) -> Int {
         }
       }
       if queue.stdin_eof {
-        dispatch_eof(active, fn(q : ActiveQuery) -> Unit { q.cleanup(client) })
+        dispatch_eof(active, fn(r : Running) -> Unit { r.query.cleanup(client) })
         break
       }
     }
 
     if active.length() > 0 {
-      let q = active[0]
-      let next_active : Array[ActiveQuery] = []
+      let r = active[0]
+      let q = r.query
+      let next_active : Array[Running] = []
       for i in 1..<active.length() {
         next_active.push(active[i])
       }
       active = next_active
-      match q.step(db, client, finder, cancelled) {
-        QueryStepResult::Yielded => active.push(q)
+      let cpu0 = sql_db::thread_cpu_ns()
+      let stepped = q.step(db, client, finder, cancelled)
+      let spent = sql_db::thread_cpu_ns() - cpu0
+      if spent > 0L {
+        r.cpu_ns = r.cpu_ns + spent
+      }
+      match stepped {
+        QueryStepResult::Yielded => active.push(r)
         QueryStepResult::Done(groups_json) => {
           q.cleanup(client)
           cancelled.remove(q.key)
-          let _ = client.say_line("{\"id\":" + q.id_json + ",\"groups\":" + groups_json + "}")
+          let _ = client.say_line("{\"id\":" + q.id_json + ",\"groups\":" + groups_json + cpu_ms_field(r.cpu_ns) + "}")
         }
         QueryStepResult::Failed(err_msg) => {
           q.cleanup(client)
           cancelled.remove(q.key)
           let _ = client.say_line(
-            "{\"id\":" + q.id_json + ",\"error\":" + sql_db::stringify_json(base_codec::json_str(err_msg)) + "}",
+            "{\"id\":" + q.id_json + ",\"error\":" + sql_db::stringify_json(base_codec::json_str(err_msg)) + cpu_ms_field(r.cpu_ns) + "}",
           )
         }
       }
     }
   }
 
-  dispatch_eof(active, fn(q : ActiveQuery) -> Unit { q.cleanup(client) })
+  dispatch_eof(active, fn(r : Running) -> Unit { r.query.cleanup(client) })
   db.close()
   host_shim::stop()
   0

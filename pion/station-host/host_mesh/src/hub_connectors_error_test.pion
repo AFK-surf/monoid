@@ -1,0 +1,75 @@
+// Unit tests for Hub connector error code classification in `Plane::hub_connector_answered`.
+
+import "base_codec"
+
+test "fb215: hub_connector_answered preserves unavailable code without tagging definitive rejections" {
+  let p = wr_plane(wr_cloud(""))
+  p.hub.machine.welcomed = true
+  p.hub.machine.connectors = true
+  p.hub.announced.push("ws-demo")
+
+  // 1) code == "unavailable" with error message -> prefixed with "hub unavailable: "
+  let q1 = ReplyQueue::new(1)
+  p.hub.connector_asks.set("c-unavail-1", HubConnectorAsk::{
+    ws: "ws-demo",
+    expected: "connect.call.ok",
+    reply: Reply::{ queue: q1, token: 1L, wake: 0L },
+    deadline: 99999L,
+  })
+  let ok1 = p.hub_connector_answered(base_codec::json_obj([
+    ("id", base_codec::json_str("c-unavail-1")),
+    ("code", base_codec::json_str("unavailable")),
+    ("error", base_codec::json_str("hub restarting")),
+  ]), "error", WR_SECS)
+  debug_assert(ok1, "matched c-unavail-1")
+  match q1.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Err(e) => debug_assert(e == "hub unavailable: hub restarting", "unavailable preserves tag: " + e)
+      Ok(_) => panic("expected Err for c-unavail-1")
+    }
+    _ => panic("missing reply for c-unavail-1")
+  }
+
+  // 2) code == "unavailable" without error message -> "unavailable"
+  let q2 = ReplyQueue::new(1)
+  p.hub.connector_asks.set("c-unavail-2", HubConnectorAsk::{
+    ws: "ws-demo",
+    expected: "connect.call.ok",
+    reply: Reply::{ queue: q2, token: 2L, wake: 0L },
+    deadline: 99999L,
+  })
+  let ok2 = p.hub_connector_answered(base_codec::json_obj([
+    ("id", base_codec::json_str("c-unavail-2")),
+    ("code", base_codec::json_str("unavailable")),
+  ]), "error", WR_SECS)
+  debug_assert(ok2, "matched c-unavail-2")
+  match q2.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Err(e) => debug_assert(e == "unavailable", "bare unavailable stays unavailable: " + e)
+      Ok(_) => panic("expected Err for c-unavail-2")
+    }
+    _ => panic("missing reply for c-unavail-2")
+  }
+
+  // 3) code == "provider_error" -> NOT tagged with "hub unavailable:"
+  let q3 = ReplyQueue::new(1)
+  p.hub.connector_asks.set("c-prov-1", HubConnectorAsk::{
+    ws: "ws-demo",
+    expected: "connect.call.ok",
+    reply: Reply::{ queue: q3, token: 3L, wake: 0L },
+    deadline: 99999L,
+  })
+  let ok3 = p.hub_connector_answered(base_codec::json_obj([
+    ("id", base_codec::json_str("c-prov-1")),
+    ("code", base_codec::json_str("provider_error")),
+    ("error", base_codec::json_str("feishu rejected")),
+  ]), "error", WR_SECS)
+  debug_assert(ok3, "matched c-prov-1")
+  match q3.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Err(e) => debug_assert(e == "feishu rejected", "provider_error keeps plain error: " + e)
+      Ok(_) => panic("expected Err for c-prov-1")
+    }
+    _ => panic("missing reply for c-prov-1")
+  }
+}

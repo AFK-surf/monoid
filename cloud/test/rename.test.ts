@@ -33,7 +33,10 @@ test("each host's old name serves the same: static sites, the API, the relay, th
     assert.deepEqual(await text(await h.fetchOld("preview", "/_stillfail/frame")), [200, "<title>still.fail preview</title>"]);
     assert.equal(((await (await h.fetchOld("main", "/healthz")).json()) as { service: string }).service, "stillfail-cloud");
     assert.equal(((await (await h.fetchOld("main", "/ping")).json()) as { service: string }).service, "stillfail-relay");
-    assert.match((await h.fetchOld("main", "/install.sh")).headers.get("content-type") ?? "", /shellscript/);
+    // (its body read: the installer is past 64 KiB, and a body left unread holds workerd's stream open, so close() waits)
+    const installer = await h.fetchOld("main", "/install.sh");
+    assert.match(installer.headers.get("content-type") ?? "", /shellscript/);
+    await installer.text();
 
     // A signed-in account's calls, on the old host and the old console host.
     const tokens = await h.login("alice");
@@ -171,6 +174,9 @@ test("the preview host's files are under /_stillfail/ alone, on either host", as
   assert.match(files["_stillfail/frame.html"]!, /<script src="annotate\.js"><\/script>/);
   assert.match(files["_stillfail/frame.html"]!, /register\("sw\.js", \{ scope: "\/" \}\)/);
   assert.match(files._headers!, /\/_stillfail\/sw\.js\n  Service-Worker-Allowed: \/\n/);
+  // Every file says HSTS and no sniffing, and none says a frame rule: the web app frames this host.
+  assert.match(files._headers!, /\n\/\*\n  Strict-Transport-Security: max-age=31536000\n  X-Content-Type-Options: nosniff\n$/);
+  assert.doesNotMatch(files._headers!, /X-Frame-Options|frame-ancestors|includeSubDomains/i);
   assert.match(files["_stillfail/sw.js"]!, /const FRAMES = \["\/_stillfail\/frame"\];/);
   assert.equal(files["_ember/frame.html"], undefined);
   // The service worker leaves the host's own files alone.

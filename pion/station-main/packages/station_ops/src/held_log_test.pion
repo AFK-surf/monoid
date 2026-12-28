@@ -5,26 +5,3 @@ fn assert_true(cond : Bool, msg : String) -> Unit {
     panic("assertion failed: " + msg)
   }
 }
-
-test "held: HELD exit code 3 and held_by pid detection" {
-  assert_true(HELD == 3, "HELD exit code is 3")
-  let mem = MemFs::new()
-  let _ = mem.put_text("/data/run/station.json", "{\"pid\":9001}\n")
-  let _ = mem.put_text("/data/run/hub.json", "{\"pid\":9002}\n")
-
-  // Live station.json pid wins
-  match held_by(mem.ops(), "/data", 9999, fn(p : Int) -> Bool { p == 9001 }) {
-    Some(p) => assert_true(p == 9001, "station.json pid")
-    None => panic("expected held_by 9001")
-  }
-  // Own pid is ignored
-  match held_by(mem.ops(), "/data", 9001, fn(p : Int) -> Bool { p == 9001 }) {
-    None => ()
-    Some(_) => panic("self pid must be ignored")
-  }
-  // Dead station.json falls through to live hub.json
-  match held_by(mem.ops(), "/data", 9999, fn(p : Int) -> Bool { p == 9002 }) {
-    Some(p) => assert_true(p == 9002, "hub.json pid")
-    None => panic("expected held_by 9002")
-  }
-}

@@ -1,0 +1,100 @@
+// A cold start's kept digests (`load_persisted_thread_held`) read of `thread_listed_id` alone where it stands, never
+// of `thread`'s rows, and as they were read without it before the index is made: the same listed threads either way.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let TDC_COVERED : String = "SELECT d.id, d.digest FROM thread_digest d JOIN thread t INDEXED BY thread_listed_id"
+let TDC_PLAIN : String = "SELECT d.id, d.digest FROM thread_digest d JOIN thread t ON"
+
+/// What a cold core says it holds of `DL_ST` as it asks the changes, and the digest reads it ran.
+fn tdc_cold_held(sh : sqlite_shell::SqliteShell, seen : Bool) -> (Array[String], Array[String], Array[String]) {
+  let rt = effect::Runtime::new()
+  let fs = FileStation::new()
+  let core = tdc_open(rt, sh, fs, seen)
+  let reqs = td_capture(core, fs)
+  sh.ran.clear()
+  let ans = tl_read_at(core, DL_ST, fs, "af.c", "POST /changed/threads?archived=0")
+  hrb_must(reqs.length() == 1, "the changes asked alone")
+  let ran : Array[String] = []
+  for stmt in sh.ran {
+    if stmt.starts_with("SELECT d.id, d.digest FROM thread_digest") { ran.push(stmt) }
+  }
+  let held : Array[String] = []
+  match base_codec::json_get(nr_json(bytes_to_str(reqs[0])), "held") {
+    Some(base_codec::Json::Obj(fields)) => {
+      for f in fields { held.push(f.0 + "=" + base_codec::json_stringify(f.1)) }
+    }
+    _ => ()
+  }
+  let plan : Array[String] = []
+  if ran.length() > 0 {
+    let rows = pcb_ok(core.db.all("EXPLAIN QUERY PLAN " + ran[0], params=[base_codec::json_str(DL_ST)]))
+    for r in rows { plan.push(sql::col_text(r, 3)) }
+  }
+  // (left unanswered: what it held is what was asked of, the database as it was for the next open)
+  let _ = ans
+  core.stop()
+  core.db.close()
+  (held, ran, plan)
+}
+
+/// `dk_open`, the index's mark as `seen` says (as an open before the register made it leaves it).
+fn tdc_open(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, fs : FileStation, seen : Bool) -> ClientCore {
+  let core = dk_open(rt, sh, fs)
+  hrb_must(core.db.verified_tables.contains(store::THREAD_LISTED_ID_SEEN) == seen, "the index's mark as the database has it")
+  core
+}
+
+test "a cold start's kept digests read of thread_listed_id alone, and the same without it" {
+  let rt0 = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt0)
+  let note = StringBuilder::new()
+  for _ in 0..<2000 { note.write_string("x") }
+  let rows : Array[base_codec::Json] = []
+  for i in 1..<7 {
+    rows.push(nr_json("{\"id\":" + i.to_string() + ",\"surface\":\"chat\",\"last\":1,\"read\":1,\"unread\":0,\"note\":\"" + note.to_string() + "\"}"))
+  }
+  // (seeded as a list read whole: the index made on the empty table's open)
+  let fs0 = FileStation::new()
+  let core0 = dk_open(rt0, sh, fs0)
+  let ans0 = tl_read_at(core0, DL_ST, fs0, "af.0", "GET /threads?archived=0&page=")
+  fs0.reply(200, [], base_codec::json_stringify(base_codec::json_arr(rows)).to_bytes())
+  let _ = rt0.run_ready()
+  let _ = pcb_ok(core0.db.flush_soon())
+  hrb_must(ans0 == [true] && td_count(core0.db, DL_ST) == 6, "seeded 6 digests")
+  // (thread 5 unlisted with a digest left beside it, and a digest of no thread: neither is held)
+  let st = base_codec::json_str(DL_ST)
+  let _ = pcb_ok(core0.db.run("UPDATE thread SET listed = 0 WHERE station = ? AND id = 5", params=[st]))
+  let _ = pcb_ok(core0.db.run("INSERT INTO thread_digest(station, id, digest) VALUES (?, 5, 'd-unlisted'), (?, 99, 'd-orphan')", params=[st, st]))
+  hrb_must(td_count(core0.db, DL_ST) == 7, "an unlisted thread's and an orphan's digests planted")
+  core0.stop()
+  core0.db.close()
+
+  let (held, ran, plan) = tdc_cold_held(sh, true)
+  hrb_must(ran.length() == 1 && ran[0].starts_with(TDC_COVERED), "read by the index: " + ran.join(","))
+  let mut covered = false
+  for d in plan {
+    if d.contains("SEARCH t USING COVERING INDEX thread_listed_id") { covered = true }
+  }
+  hrb_must(covered, "no thread row read: " + plan.join(","))
+  hrb_must(held.length() == 5, "the listed threads alone held: " + held.join(","))
+  for h in held {
+    hrb_must(!h.starts_with("5=") && !h.starts_with("99="), "neither the unlisted nor the orphan held: " + h)
+  }
+
+  // (the index not made yet: read as before, the same threads held)
+  let rt2 = effect::Runtime::new()
+  let fs2 = FileStation::new()
+  let core2 = dk_open(rt2, sh, fs2)
+  hrb_must(core2.db.exec("DROP INDEX thread_listed_id") is sql::SqlResult::Ok(_), "index dropped")
+  core2.stop()
+  core2.db.close()
+  let (held_plain, ran_plain, _) = tdc_cold_held(sh, false)
+  hrb_must(ran_plain.length() == 1 && ran_plain[0].starts_with(TDC_PLAIN), "read without the index: " + ran_plain.join(","))
+  hrb_must(held_plain == held, "the same held either way: " + held_plain.join(",") + " vs " + held.join(","))
+  sh.dispose()
+}

@@ -1,0 +1,35 @@
+// What an agent posts reaches the other sessions of its thread, as a person's message does: agents work together there
+// (hub.ts `shared`, `deliver`). One that left the thread or was archived by hand hears nothing.
+import "base_codec"
+import "sql_db"
+
+// The sessions of thread `?1` that hear what session `?2` posts there.
+let HEARING_FROM : String = " FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.left_at IS NULL AND m.session<>?2 AND COALESCE(s.archived_by,'')<>'manual'"
+
+// For a package with a connection of its own that keeps a card as a session's post: entry `?3` of thread `?1`, session
+// `?2`'s, given to the others.
+pub let AGENT_POST_GIVEN_SQL : String = "INSERT OR IGNORE INTO deliveries (thread,n,session) SELECT ?1,?3,m.session" + HEARING_FROM
+
+// Keeps `msg`, an agent's post by session `msg.author`, and gives it to the other sessions of its thread in the same
+// transaction. The caller tells the sessions actor of the entry once committed, which wakes them.
+pub fn insert_agent_message_in_tx(t : sql_db::Db, msg : NewMessage, mentioned_out : Option[Array[String]] = None) -> Result[(Int64, Bool), sql_db::SqlError] {
+  let others : Array[String] = []
+  let rows = t.all(
+    "SELECT m.session AS session" + HEARING_FROM + " ORDER BY m.joined_at,m.rowid",
+    [sql_db::int64_to_json(msg.thread), base_codec::json_str(msg.author)],
+  )?
+  for r in rows {
+    match sql_db::row_val(r, "session") { Str(key) => others.push(key); _ => () }
+  }
+  insert_message_in_tx(t, msg, deliver_to=others, mentioned_out=mentioned_out)
+}
+
+// The sessions entry `n` of `thread` still waits for.
+pub fn sessions_waiting_for(db : sql_db::Db, thread : Int64, n : Int64) -> Array[String] {
+  let keys : Array[String] = []
+  match db.all("SELECT session FROM deliveries WHERE thread=?1 AND n=?2 AND delivered_at IS NULL", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)]) {
+    Ok(rows) => { for r in rows { match sql_db::row_val(r, "session") { Str(key) => keys.push(key); _ => () } } }
+    Err(_) => ()
+  }
+  keys
+}

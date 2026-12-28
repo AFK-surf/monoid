@@ -1,6 +1,5 @@
 import "collections"
 import "dmath"
-import "halt"
 import "paint"
 import "sf"
 import "sfbase"
@@ -21,9 +20,15 @@ fn corner_cover(a : Array[Double], px : Double, py : Double, scale : Double) -> 
   let cut = fn(k : Int) {
     cover(paint::sd_clip(px, py, a[k], a[k + 1], a[k + 2], a[k + 3], (a[k + 4], a[k + 5], a[k + 6], a[k + 7]), (a[k + 8], a[k + 9], a[k + 10], a[k + 11])))
   }
-  // (the clip: 16-19, its corners 24-27, how smooth 28-31; the outer: 40-43, 44-47, 48-51)
+  // (the square clip: 16-19; the first rounded shape: 60-63, its corners 24-27, how smooth 28-31, cut apart from the
+  // square one, which is grown 1pt round it (invar f2c5cf78); the outer: 40-43, 44-47, 48-51)
   let clip = fn() {
-    cover(paint::sd_clip(px, py, a[16], a[17], a[18], a[19], (a[24], a[25], a[26], a[27]), (a[28], a[29], a[30], a[31])))
+    let square = cover(paint::sd_clip(px, py, a[16], a[17], a[18], a[19], (0.0, 0.0, 0.0, 0.0), (1.0, 1.0, 1.0, 1.0)))
+    if a[24] > 0.0 || a[25] > 0.0 || a[26] > 0.0 || a[27] > 0.0 {
+      square * cover(paint::sd_clip(px, py, a[60], a[61], a[62], a[63], (a[24], a[25], a[26], a[27]), (a[28], a[29], a[30], a[31])))
+    } else {
+      square
+    }
   }
   let outer = if sf::dmax(sf::dmax(a[44], a[45]), sf::dmax(a[46], a[47])) > 0.0 { cut(40) } else { 1.0 }
   own * clip() * outer
@@ -71,6 +76,38 @@ fn chat_corners(w : Double, h : Double, scale : Double) -> Int {
   if !(pictures.length() > 0) { panic("assertion failed at image_corners_chat_wbtest.mbt:82: no picture whole in its frame") }
   let side = 16.0
   let n = (side * scale).to_int()
+  // Precompute each picture's 4 corners' outside-mask pixels (want < 0.5) once:
+  // when want >= 0.5, have - want <= 1.0 - 0.5 = 0.5 can never exceed 0.5.
+  let pic_corners : Array[(Double, Double, Double, Double, Array[(Double, Double, Array[(Double, Double, Double)])])] = []
+  for p in pictures {
+    let frame = p.copy()
+    for j in 0..<4 {
+      frame[j] = p[16 + j]
+    }
+    frame[2] = p[18] - p[16]
+    frame[3] = p[19] - p[17]
+    frame[4] = 0.0
+    let (x0, y0, x1, y1) = (p[16], p[17], p[18], p[19])
+    let cs : Array[(Double, Double, Array[(Double, Double, Double)])] = []
+    for corner in [(x0, y0), (x1 - side, y0), (x1 - side, y1 - side), (x0, y1 - side)] {
+      let pts : Array[(Double, Double, Double)] = []
+      for i in 0..<n {
+        for k in 0..<n {
+          let px = corner.0 + (i.to_double() + 0.5) / scale
+          let py = corner.1 + (k.to_double() + 0.5) / scale
+          let want = corner_cover(frame, px, py, scale)
+          if want < 0.5 {
+            pts.push((px, py, want))
+          }
+        }
+      }
+      if !pts.is_empty() {
+        cs.push((corner.0, corner.1, pts))
+      }
+    }
+    pic_corners.push((x0, y0, x1, y1, cs))
+  }
+  let pad = 1.0 / scale
   let mut bad = 0
   for f in frames {
     let (at, insts) = f
@@ -78,33 +115,30 @@ fn chat_corners(w : Double, h : Double, scale : Double) -> Int {
       if a[5] != 0.0 && a[5] != 4.0 && a[5] != 5.0 {
         continue
       }
-      for p in pictures {
-        let frame = p.copy()
-        for j in 0..<4 {
-          frame[j] = p[16 + j]
-        }
-        frame[2] = p[18] - p[16]
-        frame[3] = p[19] - p[17]
-        frame[4] = 0.0
-        let (x0, y0, x1, y1) = (p[16], p[17], p[18], p[19])
+      let ax0 = a[0] - pad
+      let ay0 = a[1] - pad
+      let ax1 = a[0] + a[2] + pad
+      let ay1 = a[1] + a[3] + pad
+      for pc in pic_corners {
+        let (x0, y0, x1, y1, cs) = pc
         // (what is drawn in the frame: cut to within it; the page under it is not)
         if a[16] < x0 - 0.5 || a[17] < y0 - 0.5 || a[18] > x1 + 0.5 || a[19] > y1 + 0.5 {
           continue
         }
-        for corner in [(x0, y0), (x1 - side, y0), (x1 - side, y1 - side), (x0, y1 - side)] {
-          for i in 0..<n {
-            for k in 0..<n {
-              let px = corner.0 + (i.to_double() + 0.5) / scale
-              let py = corner.1 + (k.to_double() + 0.5) / scale
-              let have = corner_cover(a, px, py, scale)
-              let want = corner_cover(frame, px, py, scale)
-              if have - want > 0.5 {
-                bad = bad + 1
-                if bad < 30 {
-                  halt::println(("CORNER \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)} \{dmath::format_double_shortest(at)} ms: kind \{dmath::format_double_shortest(a[5])} rect (\{dmath::format_double_shortest(a[0])}, \{dmath::format_double_shortest(a[1])}, \{dmath::format_double_shortest(a[2])}, \{dmath::format_double_shortest(a[3])}) r \{dmath::format_double_shortest(a[4])} covers (\{dmath::format_double_shortest(px)}, \{dmath::format_double_shortest(py)}) past the frame (\{dmath::format_double_shortest(x0)}, \{dmath::format_double_shortest(y0)}, \{dmath::format_double_shortest(x1)}, \{dmath::format_double_shortest(y1)}): clip \{utf16::debug_quote((repr_array(collections::arr_map(collections::array_slice_clamp(a, 16, 20), fn(x) { dmath::format_double_shortest(x) }))))} \{utf16::debug_quote((repr_array(collections::arr_map(collections::array_slice_clamp(a, 24, 28), fn(x) { dmath::format_double_shortest(x) }))))}, outer \{utf16::debug_quote((repr_array(collections::arr_map(collections::array_slice_clamp(a, 40, 44), fn(x) { dmath::format_double_shortest(x) }))))} \{utf16::debug_quote((repr_array(collections::arr_map(collections::array_slice_clamp(a, 44, 48), fn(x) { dmath::format_double_shortest(x) }))))}").to_string())
-                }
-                break
+        for c in cs {
+          let (cx, cy, pts) = c
+          if ax1 < cx || ax0 > cx + side || ay1 < cy || ay0 > cy + side {
+            continue
+          }
+          for pt in pts {
+            let (px, py, want) = pt
+            let have = corner_cover(a, px, py, scale)
+            if have - want > 0.5 {
+              bad = bad + 1
+              if bad < 30 {
+                ui::log(("CORNER \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)} \{dmath::format_double_shortest(at)} ms: kind \{dmath::format_double_shortest(a[5])} rect (\{dmath::format_double_shortest(a[0])}, \{dmath::format_double_shortest(a[1])}, \{dmath::format_double_shortest(a[2])}, \{dmath::format_double_shortest(a[3])}) r \{dmath::format_double_shortest(a[4])} covers (\{dmath::format_double_shortest(px)}, \{dmath::format_double_shortest(py)}) past the frame (\{dmath::format_double_shortest(x0)}, \{dmath::format_double_shortest(y0)}, \{dmath::format_double_shortest(x1)}, \{dmath::format_double_shortest(y1)}): clip \{utf16::debug_quote((repr_array(collections::arr_map(collections::array_slice_clamp(a, 16, 20), fn(x) { dmath::format_double_shortest(x) }))))} \{utf16::debug_quote((repr_array(collections::arr_map(collections::array_slice_clamp(a, 24, 28), fn(x) { dmath::format_double_shortest(x) }))))}, outer \{utf16::debug_quote((repr_array(collections::arr_map(collections::array_slice_clamp(a, 40, 44), fn(x) { dmath::format_double_shortest(x) }))))} \{utf16::debug_quote((repr_array(collections::arr_map(collections::array_slice_clamp(a, 44, 48), fn(x) { dmath::format_double_shortest(x) }))))}").to_string())
               }
+              break
             }
           }
         }

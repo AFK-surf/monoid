@@ -78,6 +78,12 @@ enum Files {
     return out
   }
 
+  /// The microphone's grant as the still.fail app words its own (its `permissions`): `default` where macOS never asked.
+  static func microphone() -> String {
+    let value = preflight("kTCCServiceMicrophone")
+    return value == 2 ? "default" : word(value)
+  }
+
   private static func word(_ value: Int32) -> String {
     value == 0 ? "granted" : value == 1 ? "denied" : "unknown"
   }
@@ -163,6 +169,41 @@ enum Files {
 
   // MARK: where macOS protects
 
+  struct VolumeFlags: Equatable {
+    let isInternal: Bool?
+    let isRemovable: Bool?
+    let isEjectable: Bool?
+
+    /// True only when macOS reports an internal, non-removable, non-ejectable volume (such as a secondary APFS volume
+    /// on the built-in SSD). Missing or unknown attributes fail safe to removable so TCC protection stays intact.
+    var isFixedInternal: Bool {
+      isInternal == true && isRemovable == false && isEjectable == false
+    }
+
+    /// True only when macOS returned all three attributes, so transient partial lookups are not cached.
+    var isComplete: Bool {
+      isInternal != nil && isRemovable != nil && isEjectable != nil
+    }
+  }
+
+  enum VolumeInfo: Equatable {
+    /// Mounted locally; `flags` describes internal/removable/ejectable (`nil` when unavailable).
+    case local(VolumeFlags?)
+    /// Non-local mount (SMB, AFP, NFS, etc.).
+    case network
+  }
+
+  private struct VolumeCacheEntry {
+    let fsid0: Int32
+    let fsid1: Int32
+    let from: String
+    let flags: VolumeFlags
+  }
+
+  private static let volumeFlagsLock = NSLock()
+  private static var volumeFlagsCache: [String: VolumeCacheEntry] = [:]
+  private static let volumeFlagsCacheLimit = 64
+
   static let home = NSHomeDirectory()
 
   /// Compared as macOS's disks do by default: case aside.
@@ -173,10 +214,70 @@ enum Files {
     return d == "/" || p == d || p.hasPrefix(d.hasSuffix("/") ? d : d + "/")
   }
 
+  /// Reads macOS volume flags for a local mount point without touching its directory entries.
+  static func readVolumeFlags(_ path: String) -> VolumeFlags? {
+    let url = URL(fileURLWithPath: path, isDirectory: true)
+    guard let values = try? url.resourceValues(forKeys: [.volumeIsInternalKey, .volumeIsRemovableKey, .volumeIsEjectableKey]) else {
+      return nil
+    }
+    return VolumeFlags(
+      isInternal: values.volumeIsInternal,
+      isRemovable: values.volumeIsRemovable,
+      isEjectable: values.volumeIsEjectable
+    )
+  }
+
+  private static func mountIdentity(_ fs: statfs) -> (fsid0: Int32, fsid1: Int32, from: String) {
+    let from = withUnsafeBytes(of: fs.f_mntfromname) { raw in
+      String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
+    }
+    return (fs.f_fsid.val.0, fs.f_fsid.val.1, from)
+  }
+
+  private static func cachedVolumeFlags(_ top: String, fs: statfs) -> VolumeFlags? {
+    let cacheKey = key(top)
+    let id = mountIdentity(fs)
+    volumeFlagsLock.lock()
+    if let cached = volumeFlagsCache[cacheKey], cached.fsid0 == id.fsid0, cached.fsid1 == id.fsid1, cached.from == id.from {
+      volumeFlagsLock.unlock()
+      return cached.flags
+    }
+    volumeFlagsLock.unlock()
+    guard let flags = readVolumeFlags(top) else { return nil }
+    // Re-check mount identity after reading resource values so an unmount/remount race cannot poison the cache or
+    // apply the underlying volume's flags to the mount we probed.
+    var fsAfter = statfs()
+    guard statfs(top, &fsAfter) == 0, mountIdentity(fsAfter) == id else { return nil }
+    guard flags.isComplete else { return flags }
+    volumeFlagsLock.lock()
+    if volumeFlagsCache.count >= volumeFlagsCacheLimit { volumeFlagsCache.removeAll(keepingCapacity: true) }
+    volumeFlagsCache[cacheKey] = VolumeCacheEntry(fsid0: id.fsid0, fsid1: id.fsid1, from: id.from, flags: flags)
+    volumeFlagsLock.unlock()
+    return flags
+  }
+
+  private static func probeVolume(_ top: String) -> VolumeInfo? {
+    var st = stat()
+    // The system's own disk is a link to / there.
+    if lstat(top, &st) != 0 || (st.st_mode & S_IFMT) == S_IFLNK { return nil }
+    var fs = statfs()
+    guard statfs(top, &fs) == 0 else { return .local(nil) }
+    guard (fs.f_flags & UInt32(MNT_LOCAL)) != 0 else { return .network }
+    return .local(cachedVolumeFlags(top, fs: fs))
+  }
+
   /// The protected folder `path` is (or is under), by its name (nothing touched), and the grant that opens it: the
-  /// home's Documents, Desktop, Downloads; a disk mounted in /Volumes other than the system's own (removable, or network
-  /// where the disk is not local).
+  /// home's Documents, Desktop, Downloads; a disk mounted in /Volumes other than the system's own or a fixed internal
+  /// volume (removable, or network where the disk is not local).
   static func location(_ path: String) -> (top: String, grant: FileGrant)? {
+    location(path, home: home, volumeInfo: probeVolume)
+  }
+
+  static func location(
+    _ path: String,
+    home: String,
+    volumeInfo: (String) -> VolumeInfo?
+  ) -> (top: String, grant: FileGrant)? {
     for (name, grant) in [("Documents", FileGrant.documents), ("Desktop", .desktop), ("Downloads", .downloads)] {
       let top = (home as NSString).appendingPathComponent(name)
       if within(path, top) { return (top, grant) }
@@ -184,12 +285,14 @@ enum Files {
     let parts = components(path)
     guard parts.count >= 2, key(parts[0]) == "volumes" else { return nil }
     let top = "/Volumes/" + parts[1]
-    var st = stat()
-    // The system's own disk is a link to / there.
-    if lstat(top, &st) != 0 || (st.st_mode & S_IFMT) == S_IFLNK { return nil }
-    var fs = statfs()
-    let local = statfs(top, &fs) != 0 || (fs.f_flags & UInt32(MNT_LOCAL)) != 0
-    return (top, local ? .removable : .network)
+    guard let info = volumeInfo(top) else { return nil }
+    switch info {
+    case .network:
+      return (top, .network)
+    case .local(let flags):
+      if flags?.isFixedInternal == true { return nil }
+      return (top, .removable)
+    }
   }
 
   /// Refused unless this process may open what keeps `path` (nothing touched when it may not).
@@ -197,7 +300,7 @@ enum Files {
     guard let at = location(path) else { return }
     let state = state(at.grant)
     if state != "granted" {
-      throw FileRefusal(code: "grant", message: "macOS has not let still.fail Helper open \(at.top)", fields: ["grant": at.grant.rawValue, "state": state, "top": at.top])
+      throw FileRefusal(code: "grant", message: "macOS has not let \(Product.name) Helper open \(at.top)", fields: ["grant": at.grant.rawValue, "state": state, "top": at.top])
     }
   }
 
@@ -320,17 +423,20 @@ enum Files {
   // MARK: Spotlight
 
   /// What Spotlight finds under `dir` for `query`, as this app asks it (mdfind, its child: the folders' grants this app
-  /// holds are its own): at most `most`, whatever it has found by 3 s.
-  static func spotlight(_ query: String, within dir: String, most: Int) -> [String] {
+  /// holds are its own): at most `most`, whatever it has found by `limit`.
+  static func spotlight(
+    _ query: String, within dir: String, most: Int, finder: [String] = ["/usr/bin/mdfind"], limit: TimeInterval = 3
+  ) -> [String] {
+    guard let program = finder.first else { return [] }
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
-    process.arguments = ["-0", "-onlyin", dir, query]
+    process.executableURL = URL(fileURLWithPath: program)
+    process.arguments = finder.dropFirst() + ["-0", "-onlyin", dir, query]
     let out = Pipe()
     process.standardOutput = out
     process.standardError = FileHandle.nullDevice
     do { try process.run() } catch { return [] }
     let stop = DispatchWorkItem { if process.isRunning { process.terminate() } }
-    DispatchQueue.global().asyncAfter(deadline: .now() + 3, execute: stop)
+    Deadlines.queue.asyncAfter(deadline: .now() + limit, execute: stop)
     var paths: [String] = []
     var carry = Data()
     let handle = out.fileHandleForReading
@@ -381,6 +487,10 @@ enum Files {
           liveState: state,
           freshFiles: { Status.fresh()?["files"] as? [String: String] }
         )
+        if since && !daemon.startsAgainAtOnce {
+          daemon.whenIdle(grant: true)
+          throw FileRefusal(code: "EBUSY", message: Daemon.afterQcc)
+        }
         if since { throw FileRefusal(code: "restart", message: "starting again to have the grant", fields: ["pid": Int(getpid())]) }
         throw refusal
       }
@@ -388,7 +498,7 @@ enum Files {
       var answer: [String: Any] = ["error": refusal.message, "code": refusal.code]
       for (k, v) in refusal.fields { answer[k] = v }
       channel.line(answer)
-      if refusal.code == "restart" { DispatchQueue.main.async { daemon.restart() } }
+      if refusal.code == "restart" { daemon.whenIdle(grant: true) }
     } catch {
       channel.line(["error": "\(error)", "code": "EIO"])
     }
@@ -612,28 +722,85 @@ enum Files {
     }
   }
 
+  /// Opens System Settings › Privacy & Security › Files and Folders, logging to stderr on failure.
+  static func openFilesAndFoldersSettings() {
+    NSApp.yieldActivation(toApplicationWithBundleIdentifier: "com.apple.systempreferences")
+    guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") else {
+      FileHandle.standardError.write(Data("stillfail-helper: invalid Privacy_FilesAndFolders settings URL\n".utf8))
+      return
+    }
+    if !NSWorkspace.shared.open(url) {
+      FileHandle.standardError.write(Data("stillfail-helper: failed to open System Settings Privacy_FilesAndFolders\n".utf8))
+    }
+  }
+
+  /// The directory `ask` opens to trigger macOS's TCC prompt for `grant`, or `nil` when `path` does not map to a
+  /// volume protected by `grant` (for example `nil`, `/Volumes`, or a fixed internal volume).
+  static func askTarget(
+    for grant: FileGrant,
+    path: String?,
+    home: String = Files.home,
+    locate: (String) -> (top: String, grant: FileGrant)? = Files.location
+  ) -> String? {
+    switch grant {
+    case .documents: return (home as NSString).appendingPathComponent("Documents")
+    case .desktop: return (home as NSString).appendingPathComponent("Desktop")
+    case .downloads: return (home as NSString).appendingPathComponent("Downloads")
+    case .removable, .network:
+      guard let path, let found = locate(path), found.grant == grant else { return nil }
+      return found.top
+    }
+  }
+
+  /// Runs the folder-grant Allow flow synchronously (called off the main thread by `ask(_:path:)`). Returns `true`
+  /// when it fell back to System Settings (already denied, no matching protected volume path, or still unknown after
+  /// opening the folder). An explicit denial during the prompt (`unknown -> denied`) stays in the window so a second
+  /// Allow click opens System Settings. Callers must pass `openSettings` explicitly so AppKit work stays on the main
+  /// thread.
+  @discardableResult
+  static func performAsk(
+    _ grant: FileGrant,
+    path: String?,
+    home: String = Files.home,
+    locate: (String) -> (top: String, grant: FileGrant)? = Files.location,
+    liveState: (FileGrant) -> String = Files.state,
+    freshFiles: () -> [String: String]? = { Status.fresh()?["files"] as? [String: String] },
+    openFolder: (String) -> Void = { top in
+      if let dir = opendir(top) { closedir(dir) }
+    },
+    openSettings: () -> Void
+  ) -> Bool {
+    let current = accessState(for: grant, liveState: liveState, freshFiles: freshFiles())
+    if current == "granted" { return false }
+    if current == "denied" {
+      openSettings()
+      return true
+    }
+    guard let top = askTarget(for: grant, path: path, home: home, locate: locate) else {
+      openSettings()
+      return true
+    }
+    openFolder(top)
+    let after = accessState(for: grant, liveState: liveState, freshFiles: freshFiles())
+    if after == "unknown" {
+      openSettings()
+      return true
+    }
+    return false
+  }
+
   /// The window's Allow for a folder grant: never asked, this app opens the folder, and macOS asks (its own prompt, the
-  /// only way a folder is granted; Full Disk Access is the other); refused before, System Settings' Files and Folders,
-  /// where this app is listed with a switch for it.
+  /// only way a folder is granted; Full Disk Access is the other). When already refused, when there is no matching
+  /// protected volume path to open, or when opening leaves the grant unknown, falls back to System Settings' Files and
+  /// Folders, where this app is listed with a switch for it.
   static func ask(_ grant: FileGrant, path: String?) {
     // Checked and opened off the main thread: `Status.fresh()` spawns a child and `opendir` holds until answered.
     DispatchQueue.global().async {
-      let current = accessState(for: grant, liveState: state, freshFiles: Status.fresh()?["files"] as? [String: String])
-      if current == "denied" {
-        DispatchQueue.main.async {
-          NSApp.yieldActivation(toApplicationWithBundleIdentifier: "com.apple.systempreferences")
-          if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") { NSWorkspace.shared.open(url) }
-        }
-        return
-      }
-      let top: String
-      switch grant {
-      case .documents: top = (home as NSString).appendingPathComponent("Documents")
-      case .desktop: top = (home as NSString).appendingPathComponent("Desktop")
-      case .downloads: top = (home as NSString).appendingPathComponent("Downloads")
-      case .removable, .network: top = path.flatMap { location($0)?.top } ?? "/Volumes"
-      }
-      if let dir = opendir(top) { closedir(dir) }
+      performAsk(
+        grant,
+        path: path,
+        openSettings: { DispatchQueue.main.async { openFilesAndFoldersSettings() } }
+      )
     }
   }
 }

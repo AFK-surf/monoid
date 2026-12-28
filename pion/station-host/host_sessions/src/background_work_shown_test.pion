@@ -1,0 +1,52 @@
+import "base_codec"
+import "host_shim"
+import "station_sys"
+
+// What those who follow a session see of what its agent does beside its steps.
+test "background work: those who follow the chat see what runs, for how long, its end, and the agent's checklist" (w : World) {
+  station_sys::set_world(w)
+  let dir = ds_tmp("work-shown")
+  let _ = host_shim::start(dir, false)
+  let clock = [1000L]
+  let st = ds_open_station("station-A", dir, clock, 0L, 0L)
+  let key = "chat:shown"
+  st.register_session(key, dir + "/workspace", 1L)
+  let owner = mbw_make_owner(dir)
+  let remoting = st.remoting
+  owner.failover.tell_work = Some(fn(k : String, event : base_codec::Json) -> Unit { remoting.tell_work(k, event) })
+  let live = match remoting.hosts { Some(h) => h.live; None => panic("hosts") }
+  let seen : Array[String] = []
+  let follow = fn() -> Unit {
+    let _ = live.subscribe(key, 0, None, false, fn(msg : base_codec::Json) -> Unit { if field(msg, "type") != "timeline" { seen.push(base_codec::json_stringify(msg)) } })
+    st.engine.tr.drain()
+  }
+  let shown = fn() -> String {
+    st.engine.tr.drain()
+    let last = if seen.length() == 0 { "" } else { seen[seen.length() - 1] }
+    seen.clear()
+    last
+  }
+  follow()
+  seen.clear()
+  owner.failover.going_tasks.set(key, GoingTasks::{ stamp: "s1", tasks: "[]", left: false, tried: false })
+  tell_tasks(owner, key, "[{\"id\":\"b1\",\"kind\":\"command\",\"description\":\"watch CI\",\"startedAt\":1000}]")
+  let one = shown()
+  debug_assert(one.contains("\"type\":\"work\"") && one.contains("\"description\":\"watch CI\"") && one.contains("\"elapsedMs\":"), "runs: " + one)
+  // (its process ended, and what it ran with it)
+  debug_assert(background_ended(owner, key, Some("s1")), "ended")
+  let none = shown()
+  debug_assert(none.contains("\"type\":\"work\"") && none.contains("\"tasks\":[]"), "over: " + none)
+  // (the checklist a runtime says whole, as its bridge or ACP hands it on)
+  let input = RunnerInput::{ ..warm_input(""), data: dir, mid_turn_waits: Some(owner.retries.mid_waits), key, turn: "t1", sessions: owner.box, events: owner.events }
+  bridge_emit_live(input, "{\"kind\":\"plan\",\"plan\":[{\"text\":\"read the log\",\"status\":\"active\"}]}", [])
+  match owner.box.try_recv() { Ok(Some(LiveEvent(k, payload))) => remoting.tell_step(k, payload); _ => panic("no step told") }
+  let list = shown()
+  debug_assert(list.contains("\"type\":\"work\"") && list.contains("read the log"), "checklist: " + list)
+  // (one who comes to the chat later sees it too)
+  follow()
+  debug_assert(seen.join("|").contains("read the log"), "later: " + seen.join("|"))
+  owner.box.release(w)
+  owner.events.release(w)
+  st.close()
+  ds_rm_rf(dir)
+}

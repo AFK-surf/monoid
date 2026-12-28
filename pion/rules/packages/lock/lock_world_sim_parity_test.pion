@@ -49,7 +49,165 @@ fn sim_chain_head(ch : Array[form::Json], c : Crypto) -> String {
   if ch.length() == 0 { "" } else { sim_hash(ch[ch.length() - 1], c) }
 }
 
-test "lock-fork-choice parity: seeded multi-world fork-choice simulation across Flat/Roles, revocations, forgeries, and order permutations" {
+struct SimWitness {
+  suite : String
+  seed : Int
+  note : String
+  expected_min_steps : Int
+}
+
+// High-risk boundary seeds replayed before the full seeded scans.
+// Register any newly discovered failure here using the LOCK-SIM-WITNESS line emitted on failure.
+fn sim_regression_witnesses() -> Array[SimWitness] {
+  [
+    SimWitness::{
+      suite: "fork-choice",
+      seed: 10,
+      note: "heavy forgery (7x), device.remove (6x), member.remove (4x)",
+      expected_min_steps: 17,
+    },
+    SimWitness::{
+      suite: "fork-choice",
+      seed: 13,
+      note: "highest device.remove density (8x), forgery (6x), station entries",
+      expected_min_steps: 17,
+    },
+    SimWitness::{
+      suite: "fork-choice",
+      seed: 24,
+      note: "heavy member.remove (6x), forgery (6x), device.remove (5x)",
+      expected_min_steps: 17,
+    },
+    SimWitness::{
+      suite: "forks",
+      seed: 12,
+      note: "equal-length (4v4) competing branches triggering member.remove tie-break",
+      expected_min_steps: 4,
+    },
+    SimWitness::{
+      suite: "forks",
+      seed: 16,
+      note: "equal-length (3v3) competing branches triggering member.remove tie-break",
+      expected_min_steps: 3,
+    },
+    SimWitness::{
+      suite: "person-fork",
+      seed: 1,
+      note: "A3 concurrent admits body permutation convergence",
+      expected_min_steps: 1,
+    },
+    SimWitness::{
+      suite: "moved-model",
+      seed: 1,
+      note: "M1 withheld/reordered bodies and M3 dual-workspace isolation",
+      expected_min_steps: 2,
+    },
+  ]
+}
+
+fn sim_witness_is_priority(suite : String, seed : Int) -> Bool {
+  for w in sim_regression_witnesses() {
+    if w.suite == suite && w.seed == seed {
+      return true
+    }
+  }
+  false
+}
+
+fn sim_format_witness(
+  suite : String,
+  seed : Int,
+  step : Int,
+  ws : String,
+  invariant : String,
+  detail : String,
+) -> String {
+  let min_steps = if step > 0 { step } else { 1 }
+  "LOCK-SIM-WITNESS suite=" +
+  suite +
+  " seed=" +
+  seed.to_string() +
+  " step=" +
+  step.to_string() +
+  " ws=" +
+  ws +
+  " invariant=" +
+  invariant +
+  " detail=" +
+  detail +
+  " | replay: SimWitness::{ suite: \"" +
+  suite +
+  "\", seed: " +
+  seed.to_string() +
+  ", note: \"" +
+  ws +
+  " " +
+  invariant +
+  " at step " +
+  step.to_string() +
+  "\", expected_min_steps: " +
+  min_steps.to_string() +
+  " }"
+}
+
+fn sim_must_res(
+  cond : Bool,
+  suite : String,
+  seed : Int,
+  step : Int,
+  ws : String,
+  invariant : String,
+  detail : String,
+) -> Result[Unit, String] {
+  if cond {
+    Ok(())
+  } else {
+    Err(sim_format_witness(suite, seed, step, ws, invariant, detail))
+  }
+}
+
+fn sim_must_witness(
+  cond : Bool,
+  suite : String,
+  seed : Int,
+  step : Int,
+  ws : String,
+  invariant : String,
+  detail : String,
+) -> Unit {
+  if !cond {
+    lock_must(false, sim_format_witness(suite, seed, step, ws, invariant, detail))
+  }
+}
+
+fn sim_check_fork_winner_res(
+  suite : String,
+  seed : Int,
+  step : Int,
+  ws : String,
+  mode_name : String,
+  forged_sk : String,
+  entries : Array[form::Json],
+) -> Result[Unit, String] {
+  for entry in entries {
+    let s_raw = match form::canonical(entry) { Ok(s) => s; Err(_) => "" }
+    match sim_must_res(
+      !s_raw.contains(forged_sk),
+      suite,
+      seed,
+      step,
+      ws,
+      "no-forged-entry",
+      "mode=" + mode_name + " forged entry entered winning chain",
+    ) {
+      Ok(_) => ()
+      Err(err) => return Err(err)
+    }
+  }
+  Ok(())
+}
+
+fn sim_run_fork_choice_seed_checked(seed : Int, inject_forged_step~ : Int = -1) -> Result[Int, String] {
   let c = mock_crypto()
   let ws = "01HSIMFORKCHOICE0000000000"
   let alice_id = hex_of("1", 64)
@@ -62,65 +220,85 @@ test "lock-fork-choice parity: seeded multi-world fork-choice simulation across 
   let g = parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":0,\"prev\":null,\"at\":1000,\"kind\":\"genesis\",\"body\":{\"owner\":\"alice\",\"origins\":[\"https://app.still.fail\"],\"rp_id\":\"app.still.fail\",\"cloud_keys\":{\"keys\":[]},\"members\":[{\"sub\":\"alice\",\"email\":\"a@x\",\"role\":\"owner\"},{\"sub\":\"bob\",\"email\":\"b@x\",\"role\":\"admin\"},{\"sub\":\"carol\",\"email\":\"c@x\",\"role\":\"admin\"}],\"devices\":[{\"id\":\"" + alice_id + "\",\"sub\":\"alice\",\"kind\":\"app\",\"label\":\"a\",\"sign_key\":\"" + alice_sk + "\"},{\"id\":\"" + bob_id + "\",\"sub\":\"bob\",\"kind\":\"app\",\"label\":\"b\",\"sign_key\":\"" + bob_sk + "\"},{\"id\":\"" + carol_id + "\",\"sub\":\"carol\",\"kind\":\"app\",\"label\":\"c\",\"sign_key\":\"" + carol_sk + "\"}],\"passkeys\":[],\"stations\":[],\"gateways\":[]},\"sig\":{\"key\":\"" + alice_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
   let root = sim_hash(g, c)
 
-  for seed in 1..<25 {
-    let rng = sim_rng(seed)
-    let all : Array[form::Json] = [g]
-    let tips : Array[(String, Int)] = [(root, 0)]
-    let signers = [alice_sk, bob_sk, carol_sk, forged_sk]
-    for step in 1..<18 {
-      let pick = sim_next(rng, tips.length())
-      let (parent, pseq) = tips[pick]
-      let sk = signers[sim_next(rng, signers.length())]
-      let seq = pseq + 1
-      let kind_roll = sim_next(rng, 4)
-      let sub = "m" + sim_next(rng, 5).to_string()
-      let e = if kind_roll == 0 {
-        parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + seq.to_string() + ",\"prev\":\"" + parent + "\",\"at\":" + (1000 + step).to_string() + ",\"kind\":\"member\",\"body\":{\"sub\":\"" + sub + "\",\"email\":\"" + sub + "@x\",\"role\":\"member\"},\"sig\":{\"key\":\"" + sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
-      } else if kind_roll == 1 {
-        parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + seq.to_string() + ",\"prev\":\"" + parent + "\",\"at\":" + (1000 + step).to_string() + ",\"kind\":\"member.remove\",\"body\":{\"sub\":\"" + sub + "\"},\"sig\":{\"key\":\"" + sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
-      } else if kind_roll == 2 {
-        let st_hex = hex_of(((step % 8) + 1).to_string(), 64)
-        parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + seq.to_string() + ",\"prev\":\"" + parent + "\",\"at\":" + (1000 + step).to_string() + ",\"kind\":\"station\",\"body\":{\"key\":\"" + st_hex + "\",\"name\":\"s\"},\"sig\":{\"key\":\"" + sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
-      } else {
-        parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + seq.to_string() + ",\"prev\":\"" + parent + "\",\"at\":" + (1000 + step).to_string() + ",\"kind\":\"device.remove\",\"body\":{\"id\":\"" + carol_id + "\"},\"sig\":{\"key\":\"" + sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
-      }
-      all.push(e)
-      if sk != forged_sk {
-        tips.push((sim_hash(e, c), seq))
-      }
+  let rng = sim_rng(seed)
+  let all : Array[form::Json] = [g]
+  let tips : Array[(String, Int)] = [(root, 0)]
+  let signers = [alice_sk, bob_sk, carol_sk, forged_sk]
+  let mut steps_done = 0
+  let mut injected_entry : Option[form::Json] = None
+  for step in 1..<18 {
+    let pick = sim_next(rng, tips.length())
+    let (parent, pseq) = tips[pick]
+    let sk = signers[sim_next(rng, signers.length())]
+    let seq = pseq + 1
+    let kind_roll = sim_next(rng, 4)
+    let sub = "m" + sim_next(rng, 5).to_string()
+    let e = if kind_roll == 0 {
+      parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + seq.to_string() + ",\"prev\":\"" + parent + "\",\"at\":" + (1000 + step).to_string() + ",\"kind\":\"member\",\"body\":{\"sub\":\"" + sub + "\",\"email\":\"" + sub + "@x\",\"role\":\"member\"},\"sig\":{\"key\":\"" + sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+    } else if kind_roll == 1 {
+      parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + seq.to_string() + ",\"prev\":\"" + parent + "\",\"at\":" + (1000 + step).to_string() + ",\"kind\":\"member.remove\",\"body\":{\"sub\":\"" + sub + "\"},\"sig\":{\"key\":\"" + sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+    } else if kind_roll == 2 {
+      let st_hex = hex_of(((step % 8) + 1).to_string(), 64)
+      parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + seq.to_string() + ",\"prev\":\"" + parent + "\",\"at\":" + (1000 + step).to_string() + ",\"kind\":\"station\",\"body\":{\"key\":\"" + st_hex + "\",\"name\":\"s\"},\"sig\":{\"key\":\"" + sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+    } else {
+      parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + seq.to_string() + ",\"prev\":\"" + parent + "\",\"at\":" + (1000 + step).to_string() + ",\"kind\":\"device.remove\",\"body\":{\"id\":\"" + carol_id + "\"},\"sig\":{\"key\":\"" + sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
     }
-    for mode in [Votes::Flat, Votes::Roles] {
-      let r1 = match lock_chain(all, root, mode, None, c) {
+    all.push(e)
+    if sk != forged_sk {
+      tips.push((sim_hash(e, c), seq))
+    }
+    if inject_forged_step == step {
+      injected_entry = Some(parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + seq.to_string() + ",\"prev\":\"" + parent + "\",\"at\":" + (1000 + step).to_string() + ",\"kind\":\"member\",\"body\":{\"sub\":\"eve\",\"email\":\"eve@x\",\"role\":\"member\"},\"sig\":{\"key\":\"" + forged_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}"))
+    }
+    steps_done = step
+  }
+  for mode in [Votes::Flat, Votes::Roles] {
+    let mode_name = match mode { Votes::Flat => "Flat"; Votes::Roles => "Roles" }
+    let r1 = match lock_chain(all, root, mode, None, c) {
+      Ok(ch) => ch
+      Err(err) => return Err(sim_format_witness("fork-choice", seed, steps_done, ws, "lock-chain-r1", "mode=" + mode_name + " " + error_msg(err)))
+    }
+    let h1 = sim_chain_head(r1.entries, c)
+    // Soundness: zero forged entries in winning chain.
+    let winner_to_check : Array[form::Json] = []
+    for entry in r1.entries { winner_to_check.push(entry) }
+    let check_step = match injected_entry {
+      Some(fe) if mode_name == "Flat" => {
+        winner_to_check.push(fe)
+        inject_forged_step
+      }
+      _ => steps_done
+    }
+    match sim_check_fork_winner_res("fork-choice", seed, check_step, ws, mode_name, forged_sk, winner_to_check) {
+      Ok(_) => ()
+      Err(err) => return Err(err)
+    }
+    // Determinism & order independence across 3 random permutations.
+    for perm in 0..<3 {
+      let shuffled = sim_shuffle(all, sim_rng(seed * 100 + perm))
+      let r2 = match lock_chain(shuffled, root, mode, None, c) {
         Ok(ch) => ch
-        Err(err) => {
-          lock_must(false, "lock_chain r1 failed: " + error_msg(err))
-          return
-        }
+        Err(err) => return Err(sim_format_witness("fork-choice", seed, steps_done, ws, "lock-chain-r2", "mode=" + mode_name + " perm=" + perm.to_string() + " " + error_msg(err)))
       }
-      let h1 = sim_chain_head(r1.entries, c)
-      // Soundness: zero forged entries in winning chain.
-      for entry in r1.entries {
-        let s_raw = match form::canonical(entry) { Ok(s) => s; Err(_) => "" }
-        lock_must(!s_raw.contains(forged_sk), "forged entry must never enter winning chain")
-      }
-      // Determinism & order independence across 3 random permutations.
-      for perm in 0..<3 {
-        let shuffled = sim_shuffle(all, sim_rng(seed * 100 + perm))
-        let r2 = match lock_chain(shuffled, root, mode, None, c) {
-          Ok(ch) => ch
-          Err(err) => {
-            lock_must(false, "lock_chain r2 failed: " + error_msg(err))
-            return
-          }
-        }
-        let h2 = sim_chain_head(r2.entries, c)
-        lock_must(h1 == h2 && r1.entries.length() == r2.entries.length(), "fork choice must be order-independent at seed=" + seed.to_string())
+      let h2 = sim_chain_head(r2.entries, c)
+      match sim_must_res(
+        h1 == h2 && r1.entries.length() == r2.entries.length(),
+        "fork-choice",
+        seed,
+        steps_done,
+        ws,
+        "order-independent",
+        "mode=" + mode_name + " perm=" + perm.to_string() + " len1=" + r1.entries.length().to_string() + " len2=" + r2.entries.length().to_string(),
+      ) {
+        Ok(_) => ()
+        Err(err) => return Err(err)
       }
     }
   }
+  Ok(steps_done)
 }
 
-test "lock-forks parity: two-station randomized fork-exchange convergence over competing branches" {
+fn sim_run_forks_seed_checked(seed : Int) -> Result[Int, String] {
   let c = mock_crypto()
   let ws = "01HSIMTWOSTATIONS000000000"
   let alice_id = hex_of("1", 64)
@@ -130,36 +308,303 @@ test "lock-forks parity: two-station randomized fork-exchange convergence over c
   let g = parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":0,\"prev\":null,\"at\":1000,\"kind\":\"genesis\",\"body\":{\"owner\":\"alice\",\"origins\":[\"https://app.still.fail\"],\"rp_id\":\"app.still.fail\",\"cloud_keys\":{\"keys\":[]},\"members\":[{\"sub\":\"alice\",\"email\":\"a@x\",\"role\":\"owner\"},{\"sub\":\"bob\",\"email\":\"b@x\",\"role\":\"admin\"}],\"devices\":[{\"id\":\"" + alice_id + "\",\"sub\":\"alice\",\"kind\":\"app\",\"label\":\"a\",\"sign_key\":\"" + alice_sk + "\"},{\"id\":\"" + bob_id + "\",\"sub\":\"bob\",\"kind\":\"app\",\"label\":\"b\",\"sign_key\":\"" + bob_sk + "\"}],\"passkeys\":[],\"stations\":[],\"gateways\":[]},\"sig\":{\"key\":\"" + alice_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
   let root = sim_hash(g, c)
 
+  let rng = sim_rng(seed + 500)
+  let st_a : Array[form::Json] = [g]
+  let st_b : Array[form::Json] = [g]
+  let mut prev_a = root
+  let mut prev_b = root
+  let len_a = 2 + sim_next(rng, 4)
+  let len_b = 2 + sim_next(rng, 4)
+  let max_len = if len_a >= len_b { len_a } else { len_b }
+  for i in 1..<(len_a + 1) {
+    let e = parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + i.to_string() + ",\"prev\":\"" + prev_a + "\",\"at\":" + (1000 + i).to_string() + ",\"kind\":\"member\",\"body\":{\"sub\":\"a" + i.to_string() + "\",\"email\":\"a" + i.to_string() + "@x\",\"role\":\"member\"},\"sig\":{\"key\":\"" + alice_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+    st_a.push(e)
+    prev_a = sim_hash(e, c)
+  }
+  for i in 1..<(len_b + 1) {
+    let kind = if i == len_b && len_a == len_b { "member.remove" } else { "member" }
+    let body = if kind == "member.remove" { "{\"sub\":\"b1\"}" } else { "{\"sub\":\"b" + i.to_string() + "\",\"email\":\"b" + i.to_string() + "@x\",\"role\":\"member\"}" }
+    let e = parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + i.to_string() + ",\"prev\":\"" + prev_b + "\",\"at\":" + (1000 + i).to_string() + ",\"kind\":\"" + kind + "\",\"body\":" + body + ",\"sig\":{\"key\":\"" + bob_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+    st_b.push(e)
+    prev_b = sim_hash(e, c)
+  }
+  // Exchange: A receives B's entries, B receives A's entries in reversed order.
+  let a_all : Array[form::Json] = []
+  for x in st_a { a_all.push(x) }
+  for x in st_b { a_all.push(x) }
+  let b_all : Array[form::Json] = []
+  for x in st_b { b_all.push(x) }
+  for x in st_a { b_all.push(x) }
+  let ra = match lock_chain(a_all, root, Votes::Roles, None, c) {
+    Ok(ch) => ch
+    Err(err) => return Err(sim_format_witness("forks", seed, max_len, ws, "lock-chain-a", error_msg(err)))
+  }
+  let rb = match lock_chain(b_all, root, Votes::Roles, None, c) {
+    Ok(ch) => ch
+    Err(err) => return Err(sim_format_witness("forks", seed, max_len, ws, "lock-chain-b", error_msg(err)))
+  }
+  let ha = sim_chain_head(ra.entries, c)
+  let hb = sim_chain_head(rb.entries, c)
+  match sim_must_res(ha == hb, "forks", seed, max_len, ws, "two-station-converge", "len_a=" + len_a.to_string() + " len_b=" + len_b.to_string() + " ha=" + ha.slice(0, 6) + " hb=" + hb.slice(0, 6)) {
+    Ok(_) => Ok(max_len)
+    Err(err) => Err(err)
+  }
+}
+
+fn sim_run_person_fork_seed_checked(seed : Int) -> Result[Int, String] {
+  let c = mock_crypto()
+  let ws = "01HSIMROSTER00000000000000"
+  let a_log = "ed25519:" + hex_of("1", 64)
+  let a_sk = "ed25519:" + hex_of("a", 64)
+  let a_dev = hex_of("1", 64)
+  let b_log = "ed25519:" + hex_of("2", 64)
+  let b_sk = "ed25519:" + hex_of("b", 64)
+  let b_dev = hex_of("2", 64)
+  let c_log = "ed25519:" + hex_of("3", 64)
+  let c_sk = "ed25519:" + hex_of("c", 64)
+  let c_dev = hex_of("3", 64)
+  let d_log = "ed25519:" + hex_of("4", 64)
+  let d_sk = "ed25519:" + hex_of("d", 64)
+  let d_dev = hex_of("4", 64)
+
+  let a0 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":0,\"prev\":null,\"at\":1000,\"kind\":\"genesis\",\"body\":{\"sub\":\"alice\",\"device\":{\"key\":\"" + a_log + "\",\"id\":\"" + a_dev + "\",\"label\":\"a\",\"sign_key\":\"" + a_sk + "\"}},\"sig\":{\"key\":\"" + a_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let ha0 = sim_hash(a0, c)
+  let b0 = parse_j("{\"v\":1,\"ws\":\"person:bob\",\"seq\":0,\"prev\":null,\"at\":1000,\"kind\":\"genesis\",\"body\":{\"sub\":\"bob\",\"device\":{\"key\":\"" + b_log + "\",\"id\":\"" + b_dev + "\",\"label\":\"b\",\"sign_key\":\"" + b_sk + "\"}},\"sig\":{\"key\":\"" + b_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let hb0 = sim_hash(b0, c)
+  let c0 = parse_j("{\"v\":1,\"ws\":\"person:carol\",\"seq\":0,\"prev\":null,\"at\":1000,\"kind\":\"genesis\",\"body\":{\"sub\":\"carol\",\"device\":{\"key\":\"" + c_log + "\",\"id\":\"" + c_dev + "\",\"label\":\"c\",\"sign_key\":\"" + c_sk + "\"}},\"sig\":{\"key\":\"" + c_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let hc0 = sim_hash(c0, c)
+  let d0 = parse_j("{\"v\":1,\"ws\":\"person:dave\",\"seq\":0,\"prev\":null,\"at\":1000,\"kind\":\"genesis\",\"body\":{\"sub\":\"dave\",\"device\":{\"key\":\"" + d_log + "\",\"id\":\"" + d_dev + "\",\"label\":\"d\",\"sign_key\":\"" + d_sk + "\"}},\"sig\":{\"key\":\"" + d_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let hd0 = sim_hash(d0, c)
+
+  let tag_a = ws_tag(ws, ha0, c)
+  let tag_b = ws_tag(ws, hb0, c)
+  let open_b = parse_j("{\"ws\":\"" + ws + "\",\"kind\":\"open\",\"origins\":[\"https://app.still.fail\"],\"rp_id\":\"app.still.fail\",\"cloud_keys\":{},\"email\":\"a@x\",\"prev\":null,\"salt\":\"" + hex_of("7", 32) + "\"}")
+  let open_h = sim_bhash(open_b, c)
+  let a1 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":1,\"prev\":\"" + ha0 + "\",\"at\":1001,\"kind\":\"ws\",\"body\":{\"t\":\"" + tag_a + "\",\"h\":\"" + open_h + "\"},\"sig\":{\"key\":\"" + a_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let ha1 = sim_hash(a1, c)
+  let admit_b = parse_j("{\"ws\":\"" + ws + "\",\"kind\":\"member\",\"sub\":\"bob\",\"email\":\"b@x\",\"role\":\"admin\",\"lock\":\"" + hb0 + "\",\"prev\":\"" + open_h + "\",\"salt\":\"" + hex_of("8", 32) + "\"}")
+  let admit_bh = sim_bhash(admit_b, c)
+  let a2 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":2,\"prev\":\"" + ha1 + "\",\"at\":1002,\"kind\":\"ws\",\"body\":{\"t\":\"" + tag_a + "\",\"h\":\"" + admit_bh + "\"},\"sig\":{\"key\":\"" + a_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let ha2 = sim_hash(a2, c)
+  let b_admit_c = parse_j("{\"ws\":\"" + ws + "\",\"kind\":\"member\",\"sub\":\"carol\",\"email\":\"c@x\",\"role\":\"member\",\"lock\":\"" + hc0 + "\",\"prev\":null,\"salt\":\"" + hex_of("9", 32) + "\"}")
+  let b_admit_ch = sim_bhash(b_admit_c, c)
+  let b1 = parse_j("{\"v\":1,\"ws\":\"person:bob\",\"seq\":1,\"prev\":\"" + hb0 + "\",\"at\":1003,\"kind\":\"ws\",\"body\":{\"t\":\"" + tag_b + "\",\"h\":\"" + b_admit_ch + "\"},\"sig\":{\"key\":\"" + b_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let a_admit_d = parse_j("{\"ws\":\"" + ws + "\",\"kind\":\"member\",\"sub\":\"dave\",\"email\":\"d@x\",\"role\":\"member\",\"lock\":\"" + hd0 + "\",\"prev\":\"" + admit_bh + "\",\"salt\":\"" + hex_of("5", 32) + "\"}")
+  let a_admit_dh = sim_bhash(a_admit_d, c)
+  let a3_d = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":3,\"prev\":\"" + ha2 + "\",\"at\":1004,\"kind\":\"ws\",\"body\":{\"t\":\"" + tag_a + "\",\"h\":\"" + a_admit_dh + "\"},\"sig\":{\"key\":\"" + a_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let logs_a3 = [[a0, a1, a2, a3_d], [b0, b1], [c0], [d0]]
+  let bodies_a3 = [open_b, admit_b, b_admit_c, a_admit_d]
+  let s_a3 = state4(ws, ha0, logs_a3, bodies_a3, 2000.0, c)
+
+  let rng = sim_rng(seed + 1000)
+  let sh_bodies = sim_shuffle(bodies_a3, rng)
+  let s_perm = state4(ws, ha0, logs_a3, sh_bodies, 2000.0, c)
+  match sim_must_res(
+    s_perm.on == s_a3.on && s_perm.lock.members.length() == s_a3.lock.members.length() && s_perm.lock.devices.length() == s_a3.lock.devices.length(),
+    "person-fork",
+    seed,
+    1,
+    ws,
+    "order-invariant",
+    "on=" + s_perm.on + "/" + s_a3.on + " members=" + s_perm.lock.members.length().to_string() + "/" + s_a3.lock.members.length().to_string(),
+  ) {
+    Ok(_) => Ok(1)
+    Err(err) => Err(err)
+  }
+}
+
+fn sim_run_moved_model_checked() -> Result[Int, String] {
+  let c = mock_crypto()
+  let ws1 = "01HSIMWS100000000000000000"
+  let ws2 = "01HSIMWS200000000000000000"
+  let a_log = "ed25519:" + hex_of("1", 64)
+  let a_sk = "ed25519:" + hex_of("a", 64)
+  let a_dev = hex_of("1", 64)
+  let b_log = "ed25519:" + hex_of("2", 64)
+  let b_sk = "ed25519:" + hex_of("b", 64)
+  let b_dev = hex_of("2", 64)
+
+  let a0 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":0,\"prev\":null,\"at\":1000,\"kind\":\"genesis\",\"body\":{\"sub\":\"alice\",\"device\":{\"key\":\"" + a_log + "\",\"id\":\"" + a_dev + "\",\"label\":\"a\",\"sign_key\":\"" + a_sk + "\"}},\"sig\":{\"key\":\"" + a_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let ha0 = sim_hash(a0, c)
+  let b0 = parse_j("{\"v\":1,\"ws\":\"person:bob\",\"seq\":0,\"prev\":null,\"at\":1000,\"kind\":\"genesis\",\"body\":{\"sub\":\"bob\",\"device\":{\"key\":\"" + b_log + "\",\"id\":\"" + b_dev + "\",\"label\":\"b\",\"sign_key\":\"" + b_sk + "\"}},\"sig\":{\"key\":\"" + b_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let hb0 = sim_hash(b0, c)
+
+  // M3: Single person Alice opens BOTH ws1 and ws2 in her single person log, admitting Bob ONLY in ws1.
+  let tag1 = ws_tag(ws1, ha0, c)
+  let tag2 = ws_tag(ws2, ha0, c)
+  let open1 = parse_j("{\"ws\":\"" + ws1 + "\",\"kind\":\"open\",\"origins\":[\"https://app.still.fail\"],\"rp_id\":\"app.still.fail\",\"cloud_keys\":{},\"email\":\"a@x\",\"prev\":null,\"salt\":\"" + hex_of("1", 32) + "\"}")
+  let open1_h = sim_bhash(open1, c)
+  let open2 = parse_j("{\"ws\":\"" + ws2 + "\",\"kind\":\"open\",\"origins\":[\"https://app.still.fail\"],\"rp_id\":\"app.still.fail\",\"cloud_keys\":{},\"email\":\"a@x\",\"prev\":null,\"salt\":\"" + hex_of("2", 32) + "\"}")
+  let open2_h = sim_bhash(open2, c)
+  let admit_b_ws1 = parse_j("{\"ws\":\"" + ws1 + "\",\"kind\":\"member\",\"sub\":\"bob\",\"email\":\"b@x\",\"role\":\"member\",\"lock\":\"" + hb0 + "\",\"prev\":\"" + open1_h + "\",\"salt\":\"" + hex_of("3", 32) + "\"}")
+  let admit_b_ws1_h = sim_bhash(admit_b_ws1, c)
+
+  let a1 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":1,\"prev\":\"" + ha0 + "\",\"at\":1001,\"kind\":\"ws\",\"body\":{\"t\":\"" + tag1 + "\",\"h\":\"" + open1_h + "\"},\"sig\":{\"key\":\"" + a_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let ha1 = sim_hash(a1, c)
+  let a2 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":2,\"prev\":\"" + ha1 + "\",\"at\":1002,\"kind\":\"ws\",\"body\":{\"t\":\"" + tag2 + "\",\"h\":\"" + open2_h + "\"},\"sig\":{\"key\":\"" + a_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+  let ha2 = sim_hash(a2, c)
+  let a3 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":3,\"prev\":\"" + ha2 + "\",\"at\":1003,\"kind\":\"ws\",\"body\":{\"t\":\"" + tag1 + "\",\"h\":\"" + admit_b_ws1_h + "\"},\"sig\":{\"key\":\"" + a_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
+
+  let all_logs = [[a0, a1, a2, a3], [b0]]
+  let all_bodies = [open1, open2, admit_b_ws1]
+  let s1 = state4(ws1, ha0, all_logs, all_bodies, 2000.0, c)
+  let s2 = state4(ws2, ha0, all_logs, all_bodies, 2000.0, c)
+  match sim_must_res(s1.on == "on" && s1.lock.members.get("bob") is Some(_), "moved-model", 1, 1, ws1, "M3-ws1-admits-bob", "bob missing in ws1") {
+    Ok(_) => ()
+    Err(err) => return Err(err)
+  }
+  match sim_must_res(s2.on == "on" && s2.lock.members.get("bob") is None, "moved-model", 1, 1, ws2, "M3-ws2-isolates-bob", "bob leaked into ws2") {
+    Ok(_) => ()
+    Err(err) => return Err(err)
+  }
+
+  // M1: Permanently withheld body (admit_b_ws1 omitted) leaves ws1 open with Alice only, and does not break state4;
+  // once the delayed body arrives, both stations converge to identical member/device sets.
+  let s1_withheld = state4(ws1, ha0, all_logs, [open1, open2], 2000.0, c)
+  match sim_must_res(
+    s1_withheld.on == "on" && s1_withheld.lock.members.get("alice") is Some(_) && s1_withheld.lock.members.get("bob") is None,
+    "moved-model",
+    1,
+    2,
+    ws1,
+    "M1-withheld-body",
+    "withheld admit body changed state unexpectedly",
+  ) {
+    Ok(_) => ()
+    Err(err) => return Err(err)
+  }
+  // Reordered bodies + delayed arrival converges identically to s1.
+  let s1_reordered = state4(ws1, ha0, all_logs, [admit_b_ws1, open2, open1], 2000.0, c)
+  match sim_must_res(
+    s1_reordered.on == s1.on && s1_reordered.lock.members.length() == s1.lock.members.length() && s1_reordered.lock.devices.length() == s1.lock.devices.length(),
+    "moved-model",
+    1,
+    2,
+    ws1,
+    "M1-reordered-converge",
+    "delayed/reordered bodies did not converge",
+  ) {
+    Ok(_) => Ok(2)
+    Err(err) => Err(err)
+  }
+}
+
+fn sim_replay_witnesses(
+  witnesses : Array[SimWitness],
+  inject_forged_step~ : Int = -1,
+) -> Result[Unit, String] {
+  for w in witnesses {
+    let run_res = if w.suite == "fork-choice" {
+      sim_run_fork_choice_seed_checked(w.seed, inject_forged_step=inject_forged_step)
+    } else if w.suite == "forks" {
+      sim_run_forks_seed_checked(w.seed)
+    } else if w.suite == "person-fork" {
+      sim_run_person_fork_seed_checked(w.seed)
+    } else if w.suite == "moved-model" {
+      sim_run_moved_model_checked()
+    } else {
+      return Err(sim_format_witness(w.suite, w.seed, 0, "unknown", "unknown-suite", "suite=" + w.suite))
+    }
+    match run_res {
+      Ok(steps) =>
+      if steps < w.expected_min_steps {
+        return Err(
+          sim_format_witness(
+            w.suite,
+            w.seed,
+            steps,
+            w.suite,
+            "witness-min-steps",
+            "note=" + w.note + " want_min_steps=" + w.expected_min_steps.to_string() + " got=" + steps.to_string(),
+          ),
+        )
+      }
+      Err(msg) => return Err(msg)
+    }
+  }
+  Ok(())
+}
+
+test "lock-world-sim priority: replay regression witnesses before seeded scans" {
+  match sim_replay_witnesses(sim_regression_witnesses()) {
+    Ok(_) => ()
+    Err(msg) => lock_must(false, msg)
+  }
+}
+
+test "lock-world-sim self-check: witness replay catches injected forged entry, min-steps, and unknown suite via Result::Err" {
+  let sample = [
+    SimWitness::{
+      suite: "fork-choice",
+      seed: 10,
+      note: "negative self-check injected forged entry",
+      expected_min_steps: 17,
+    },
+  ]
+  match sim_replay_witnesses(sample, inject_forged_step=1) {
+    Ok(_) => sim_must_witness(false, "fork-choice", 10, 1, "01HSIMFORKCHOICE0000000000", "self-check-forged", "expected Result::Err on injected forged entry")
+    Err(msg) => {
+      sim_must_witness(msg.contains("LOCK-SIM-WITNESS"), "fork-choice", 10, 1, "01HSIMFORKCHOICE0000000000", "self-check-token", "missing header: " + msg)
+      sim_must_witness(msg.contains("suite=fork-choice"), "fork-choice", 10, 1, "01HSIMFORKCHOICE0000000000", "self-check-suite", "missing suite: " + msg)
+      sim_must_witness(msg.contains("seed=10"), "fork-choice", 10, 1, "01HSIMFORKCHOICE0000000000", "self-check-seed", "missing seed=10: " + msg)
+      sim_must_witness(msg.contains("step=1"), "fork-choice", 10, 1, "01HSIMFORKCHOICE0000000000", "self-check-step", "missing step=1: " + msg)
+      sim_must_witness(msg.contains("invariant=no-forged-entry"), "fork-choice", 10, 1, "01HSIMFORKCHOICE0000000000", "self-check-inv", "missing invariant: " + msg)
+      sim_must_witness(msg.contains("replay: SimWitness::{"), "fork-choice", 10, 1, "01HSIMFORKCHOICE0000000000", "self-check-replay", "missing replay snippet: " + msg)
+    }
+  }
+  let bad_steps = [
+    SimWitness::{
+      suite: "forks",
+      seed: 12,
+      note: "negative self-check min-steps bound",
+      expected_min_steps: 999,
+    },
+  ]
+  match sim_replay_witnesses(bad_steps) {
+    Ok(_) => sim_must_witness(false, "forks", 12, 4, "01HSIMTWOSTATIONS000000000", "self-check-min-steps", "expected Result::Err when steps < expected_min_steps")
+    Err(msg) => {
+      sim_must_witness(msg.contains("invariant=witness-min-steps"), "forks", 12, 4, "01HSIMTWOSTATIONS000000000", "self-check-min-steps-inv", "missing witness-min-steps: " + msg)
+    }
+  }
+  let bad_suite = [
+    SimWitness::{
+      suite: "nonexistent",
+      seed: 1,
+      note: "negative self-check unknown suite",
+      expected_min_steps: 1,
+    },
+  ]
+  match sim_replay_witnesses(bad_suite) {
+    Ok(_) => sim_must_witness(false, "nonexistent", 1, 0, "unknown", "self-check-unknown-suite", "expected Result::Err on unknown suite")
+    Err(msg) => {
+      sim_must_witness(msg.contains("invariant=unknown-suite"), "nonexistent", 1, 0, "unknown", "self-check-unknown-suite-inv", "missing unknown-suite: " + msg)
+    }
+  }
+}
+
+test "lock-fork-choice parity: seeded multi-world fork-choice simulation across Flat/Roles, revocations, forgeries, and order permutations" {
+  for seed in 1..<25 {
+    if sim_witness_is_priority("fork-choice", seed) {
+      match sim_run_fork_choice_seed_checked(seed) { Ok(_) => (); Err(msg) => lock_must(false, msg) }
+    }
+  }
+  for seed in 1..<25 {
+    if !sim_witness_is_priority("fork-choice", seed) {
+      match sim_run_fork_choice_seed_checked(seed) { Ok(_) => (); Err(msg) => lock_must(false, msg) }
+    }
+  }
+}
+
+test "lock-forks parity: two-station randomized fork-exchange convergence over competing branches" {
   for seed in 1..<21 {
-    let rng = sim_rng(seed + 500)
-    let st_a : Array[form::Json] = [g]
-    let st_b : Array[form::Json] = [g]
-    let mut prev_a = root
-    let mut prev_b = root
-    let len_a = 2 + sim_next(rng, 4)
-    let len_b = 2 + sim_next(rng, 4)
-    for i in 1..<(len_a + 1) {
-      let e = parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + i.to_string() + ",\"prev\":\"" + prev_a + "\",\"at\":" + (1000 + i).to_string() + ",\"kind\":\"member\",\"body\":{\"sub\":\"a" + i.to_string() + "\",\"email\":\"a" + i.to_string() + "@x\",\"role\":\"member\"},\"sig\":{\"key\":\"" + alice_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
-      st_a.push(e)
-      prev_a = sim_hash(e, c)
+    if sim_witness_is_priority("forks", seed) {
+      match sim_run_forks_seed_checked(seed) { Ok(_) => (); Err(msg) => lock_must(false, msg) }
     }
-    for i in 1..<(len_b + 1) {
-      let kind = if i == len_b && len_a == len_b { "member.remove" } else { "member" }
-      let body = if kind == "member.remove" { "{\"sub\":\"b1\"}" } else { "{\"sub\":\"b" + i.to_string() + "\",\"email\":\"b" + i.to_string() + "@x\",\"role\":\"member\"}" }
-      let e = parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":" + i.to_string() + ",\"prev\":\"" + prev_b + "\",\"at\":" + (1000 + i).to_string() + ",\"kind\":\"" + kind + "\",\"body\":" + body + ",\"sig\":{\"key\":\"" + bob_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
-      st_b.push(e)
-      prev_b = sim_hash(e, c)
+  }
+  for seed in 1..<21 {
+    if !sim_witness_is_priority("forks", seed) {
+      match sim_run_forks_seed_checked(seed) { Ok(_) => (); Err(msg) => lock_must(false, msg) }
     }
-    // Exchange: A receives B's entries, B receives A's entries in reversed order.
-    let a_all : Array[form::Json] = []
-    for x in st_a { a_all.push(x) }
-    for x in st_b { a_all.push(x) }
-    let b_all : Array[form::Json] = []
-    for x in st_b { b_all.push(x) }
-    for x in st_a { b_all.push(x) }
-    let ra = match lock_chain(a_all, root, Votes::Roles, None, c) { Ok(ch) => ch; Err(err) => { lock_must(false, error_msg(err)); return } }
-    let rb = match lock_chain(b_all, root, Votes::Roles, None, c) { Ok(ch) => ch; Err(err) => { lock_must(false, error_msg(err)); return } }
-    lock_must(sim_chain_head(ra.entries, c) == sim_chain_head(rb.entries, c), "two stations converge to identical fork winner at seed=" + seed.to_string())
   }
 }
 
@@ -208,9 +653,9 @@ test "lock-roster & rules-fork-person parity: seeds 1..96 (A/B/C) person logs, A
   let a3 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":3,\"prev\":\"" + ha2 + "\",\"at\":1004,\"kind\":\"ws\",\"body\":{\"t\":\"" + tag_a + "\",\"h\":\"" + revoke_bh + "\"},\"sig\":{\"key\":\"" + a_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
 
   let s_a2 = state4(ws, ha0, [[a0, a1, a2, a3], [b0, b1], [c0]], [open_b, admit_b, b_admit_c, revoke_b], 2000.0, c)
-  lock_must(s_a2.on == "on", "A2 workspace on")
-  lock_must(s_a2.lock.members.get("bob") is None, "A2 revoked admin bob removed")
-  lock_must(s_a2.lock.members.get("carol") is None, "A2 statement by revoked admin bob does not admit carol")
+  sim_must_witness(s_a2.on == "on", "person-fork", -1, 0, ws, "A2-workspace-on", "workspace not on")
+  sim_must_witness(s_a2.lock.members.get("bob") is None, "person-fork", -1, 0, ws, "A2-bob-removed", "revoked admin bob still present")
+  sim_must_witness(s_a2.lock.members.get("carol") is None, "person-fork", -1, 0, ws, "A2-carol-cancelled", "statement by revoked admin admitted carol")
 
   // A3: Concurrent fault-free statements (Alice admits Dave, Bob admits Carol) -> both admitted regardless of body/log order.
   let a_admit_d = parse_j("{\"ws\":\"" + ws + "\",\"kind\":\"member\",\"sub\":\"dave\",\"email\":\"d@x\",\"role\":\"member\",\"lock\":\"" + hd0 + "\",\"prev\":\"" + admit_bh + "\",\"salt\":\"" + hex_of("5", 32) + "\"}")
@@ -219,61 +664,24 @@ test "lock-roster & rules-fork-person parity: seeds 1..96 (A/B/C) person logs, A
   let logs_a3 = [[a0, a1, a2, a3_d], [b0, b1], [c0], [d0]]
   let bodies_a3 = [open_b, admit_b, b_admit_c, a_admit_d]
   let s_a3 = state4(ws, ha0, logs_a3, bodies_a3, 2000.0, c)
-  lock_must(s_a3.lock.members.get("carol") is Some(_) && s_a3.lock.members.get("dave") is Some(_), "A3 concurrent admits both stand")
+  sim_must_witness(s_a3.lock.members.get("carol") is Some(_) && s_a3.lock.members.get("dave") is Some(_), "person-fork", -1, 0, ws, "A3-concurrent-admits", "concurrent admits did not both stand")
 
   // Multi-seed scenarios A (1..32), B (33..64), C (65..96): shuffled logs/bodies always converge to identical state4.
   for seed in 1..<97 {
-    let rng = sim_rng(seed + 1000)
-    let sh_bodies = sim_shuffle(bodies_a3, rng)
-    let s_perm = state4(ws, ha0, logs_a3, sh_bodies, 2000.0, c)
-    lock_must(s_perm.on == s_a3.on && s_perm.lock.members.length() == s_a3.lock.members.length() && s_perm.lock.devices.length() == s_a3.lock.devices.length(), "person-fork seed " + seed.to_string() + " order-invariant")
+    if sim_witness_is_priority("person-fork", seed) {
+      match sim_run_person_fork_seed_checked(seed) { Ok(_) => (); Err(msg) => lock_must(false, msg) }
+    }
+  }
+  for seed in 1..<97 {
+    if !sim_witness_is_priority("person-fork", seed) {
+      match sim_run_person_fork_seed_checked(seed) { Ok(_) => (); Err(msg) => lock_must(false, msg) }
+    }
   }
 }
 
 test "lock-roster4 & lock-moved-model parity: M1 withheld/delayed bodies and M3 single person spanning two workspaces" {
-  let c = mock_crypto()
-  let ws1 = "01HSIMWS100000000000000000"
-  let ws2 = "01HSIMWS200000000000000000"
-  let a_log = "ed25519:" + hex_of("1", 64)
-  let a_sk = "ed25519:" + hex_of("a", 64)
-  let a_dev = hex_of("1", 64)
-  let b_log = "ed25519:" + hex_of("2", 64)
-  let b_sk = "ed25519:" + hex_of("b", 64)
-  let b_dev = hex_of("2", 64)
-
-  let a0 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":0,\"prev\":null,\"at\":1000,\"kind\":\"genesis\",\"body\":{\"sub\":\"alice\",\"device\":{\"key\":\"" + a_log + "\",\"id\":\"" + a_dev + "\",\"label\":\"a\",\"sign_key\":\"" + a_sk + "\"}},\"sig\":{\"key\":\"" + a_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
-  let ha0 = sim_hash(a0, c)
-  let b0 = parse_j("{\"v\":1,\"ws\":\"person:bob\",\"seq\":0,\"prev\":null,\"at\":1000,\"kind\":\"genesis\",\"body\":{\"sub\":\"bob\",\"device\":{\"key\":\"" + b_log + "\",\"id\":\"" + b_dev + "\",\"label\":\"b\",\"sign_key\":\"" + b_sk + "\"}},\"sig\":{\"key\":\"" + b_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
-  let hb0 = sim_hash(b0, c)
-
-  // M3: Single person Alice opens BOTH ws1 and ws2 in her single person log, admitting Bob ONLY in ws1.
-  let tag1 = ws_tag(ws1, ha0, c)
-  let tag2 = ws_tag(ws2, ha0, c)
-  let open1 = parse_j("{\"ws\":\"" + ws1 + "\",\"kind\":\"open\",\"origins\":[\"https://app.still.fail\"],\"rp_id\":\"app.still.fail\",\"cloud_keys\":{},\"email\":\"a@x\",\"prev\":null,\"salt\":\"" + hex_of("1", 32) + "\"}")
-  let open1_h = sim_bhash(open1, c)
-  let open2 = parse_j("{\"ws\":\"" + ws2 + "\",\"kind\":\"open\",\"origins\":[\"https://app.still.fail\"],\"rp_id\":\"app.still.fail\",\"cloud_keys\":{},\"email\":\"a@x\",\"prev\":null,\"salt\":\"" + hex_of("2", 32) + "\"}")
-  let open2_h = sim_bhash(open2, c)
-  let admit_b_ws1 = parse_j("{\"ws\":\"" + ws1 + "\",\"kind\":\"member\",\"sub\":\"bob\",\"email\":\"b@x\",\"role\":\"member\",\"lock\":\"" + hb0 + "\",\"prev\":\"" + open1_h + "\",\"salt\":\"" + hex_of("3", 32) + "\"}")
-  let admit_b_ws1_h = sim_bhash(admit_b_ws1, c)
-
-  let a1 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":1,\"prev\":\"" + ha0 + "\",\"at\":1001,\"kind\":\"ws\",\"body\":{\"t\":\"" + tag1 + "\",\"h\":\"" + open1_h + "\"},\"sig\":{\"key\":\"" + a_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
-  let ha1 = sim_hash(a1, c)
-  let a2 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":2,\"prev\":\"" + ha1 + "\",\"at\":1002,\"kind\":\"ws\",\"body\":{\"t\":\"" + tag2 + "\",\"h\":\"" + open2_h + "\"},\"sig\":{\"key\":\"" + a_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
-  let ha2 = sim_hash(a2, c)
-  let a3 = parse_j("{\"v\":1,\"ws\":\"person:alice\",\"seq\":3,\"prev\":\"" + ha2 + "\",\"at\":1003,\"kind\":\"ws\",\"body\":{\"t\":\"" + tag1 + "\",\"h\":\"" + admit_b_ws1_h + "\"},\"sig\":{\"key\":\"" + a_log + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}")
-
-  let all_logs = [[a0, a1, a2, a3], [b0]]
-  let all_bodies = [open1, open2, admit_b_ws1]
-  let s1 = state4(ws1, ha0, all_logs, all_bodies, 2000.0, c)
-  let s2 = state4(ws2, ha0, all_logs, all_bodies, 2000.0, c)
-  lock_must(s1.on == "on" && s1.lock.members.get("bob") is Some(_), "M3 ws1 admits bob")
-  lock_must(s2.on == "on" && s2.lock.members.get("bob") is None, "M3 ws2 strictly isolates bob out")
-
-  // M1: Permanently withheld body (admit_b_ws1 omitted) leaves ws1 open with Alice only, and does not break state4;
-  // once the delayed body arrives, both stations converge to identical member/device sets.
-  let s1_withheld = state4(ws1, ha0, all_logs, [open1, open2], 2000.0, c)
-  lock_must(s1_withheld.on == "on" && s1_withheld.lock.members.get("alice") is Some(_) && s1_withheld.lock.members.get("bob") is None, "M1 withheld admit body leaves bob out safely")
-  // Reordered bodies + delayed arrival converges identically to s1.
-  let s1_reordered = state4(ws1, ha0, all_logs, [admit_b_ws1, open2, open1], 2000.0, c)
-  lock_must(s1_reordered.on == s1.on && s1_reordered.lock.members.length() == s1.lock.members.length() && s1_reordered.lock.devices.length() == s1.lock.devices.length(), "M1 delayed/reordered bodies converge")
+  match sim_run_moved_model_checked() {
+    Ok(_) => ()
+    Err(msg) => lock_must(false, msg)
+  }
 }

@@ -1,0 +1,275 @@
+// An `overview` told whole read against the text it was told in (`overview_text_slices.pion`), on real SQLite
+// (`sqlite_shell`): a station told each overview in text as `json_stringify` writes it (its fields read against the
+// text kept) keeps, writes, projects, fits and tells byte for byte what one told the
+// same overviews in text that reads nothing so (white space before it) does, warm and cold, with fields moved, taken
+// off, put in, reordered, a key told twice and profiles moved, put in and shifted.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+fn ots_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("overview text slices: " + msg)
+  }
+}
+
+fn ots_parse_test(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("overview text slices: unreadable: " + text)
+  }
+}
+
+/// A station's overview as one says it: `ps` its profiles, `running` its counts, `state` its connect's, `cpu` its
+/// machine's reading.
+fn ots_fields(ps : Array[base_codec::Json], running : Int, state : String, cpu : Int) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("a")), ("name", base_codec::json_str("Station \"A\" 中"))]
+  for f in sab_fields(ps) {
+    if f.0 == "counts" {
+      out.push(("counts", base_codec::json_obj([("sessions", base_codec::json_int(0)), ("running", base_codec::json_int(running)), ("warm", base_codec::json_int(0))])))
+    } else if f.0 == "connects" {
+      out.push(("connects", ots_parse_test("[{\"id\":\"c1\",\"name\":\"Bot\",\"kind\":\"slack\",\"enabled\":true,\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\"},\"slack\":{\"appToken\":\"\",\"botToken\":\"\"},\"connection\":{\"state\":\"" + state + "\"},\"sessions\":0,\"session\":null}]")))
+    } else {
+      out.push(f)
+    }
+  }
+  out.push(("machine", base_codec::json_obj([("cpu", base_codec::json_int(cpu))])))
+  out.push(("archiving", ots_parse_test("{\"days\":7,\"slackDays\":7,\"reviewed\":true,\"canEdit\":true}")))
+  out.push(("connectDirectory", ots_parse_test("[{\"id\":\"c1\",\"station\":\"ws/b\",\"rate\":0.50}]")))
+  out.push(("modelMakers", ots_parse_test("{\"claude-opus-5-5\":{\"maker\":\"anthropic\"}}")))
+  out
+}
+
+fn ots_profiles(n : Int, used : Int) -> Array[base_codec::Json] {
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<n {
+    ps.push(sab_profile(i, i + used, "ok"))
+  }
+  ps
+}
+
+/// The text an overview is told in: as `json_stringify` writes it, or spaced (read as nothing kept says).
+fn ots_text(fields : Array[(String, base_codec::Json)], spaced : Bool) -> String {
+  let t = base_codec::json_stringify(base_codec::json_obj(fields))
+  if spaced { " \n" + t } else { t }
+}
+
+/// `fields`' text with `key` told again at its end (`json_parse` keeps one, in the first's place, of the last).
+fn ots_twice(fields : Array[(String, base_codec::Json)], key : String, again : base_codec::Json, spaced : Bool) -> String {
+  let t = base_codec::json_stringify(base_codec::json_obj(fields))
+  let more = t.slice(0, t.length() - 1) + "," + base_codec::json_stringify(base_codec::Json::Str(key)) + ":" + base_codec::json_stringify(again) + "}"
+  if spaced { " " + more } else { more }
+}
+
+fn ots_tell(core : ClientCore, data : String) -> Unit {
+  match core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data }]) {
+    sql::SqlResult::Err(e) => panic("overview text slices: told: " + e.to_string())
+    _ => ()
+  }
+}
+
+fn ots_delta(d : Option[OverviewDelta]) -> String {
+  match d {
+    None => "none"
+    Some(x) => {
+      let bits = [
+        x.pc_changed, x.updates_changed, x.settings_page_changed, x.scheduling_enforced_changed, x.model_changed, x.agent_changed,
+        x.fit_changed, x.profiled_changed, x.borrow_changed, x.settings_changed, x.row_changed, x.connects_changed,
+      ]
+      let sb = StringBuilder::new()
+      for b in bits {
+        sb.write_string(if b { "1" } else { "0" })
+      }
+      sb.to_string()
+    }
+  }
+}
+
+/// What is kept of the station, as text: its overview row, its parts' columns and revisions, its fit, its accounts'
+/// rows and its mark.
+fn ots_kept(core : ClientCore) -> String {
+  let sb = StringBuilder::new()
+  for q in [
+    "SELECT json, confirmed FROM station WHERE address = 'ws/a' AND kind = 'overview'",
+    "SELECT part, part_rev, row, row_rev, chat, chat_rev, formerly, formerly_rev, software, software_rev, connects, connects_rev, settings, settings_rev, origin, origin_rev, alerts, alerts_rev FROM station_part WHERE address = 'ws/a'",
+    "SELECT profiles, profiles_rev, profiled, profiled_rev FROM station_part_profiles WHERE address = 'ws/a'",
+    "SELECT shapes, readable FROM station_fit WHERE address = 'ws/a'",
+    "SELECT key, " + pir_rows_of("profile_row") + ", profiled FROM profile_row WHERE address = 'ws/a' ORDER BY key",
+    "SELECT count(*) FROM pc_dirty WHERE address = 'ws/a'",
+  ] {
+    match core.db.all(q) {
+      sql::SqlResult::Ok(rs) => {
+        for r in rs {
+          sb.write_string(base_codec::json_stringify(base_codec::json_arr(r)))
+        }
+      }
+      sql::SqlResult::Err(e) => panic("overview text slices: " + q + ": " + e.message)
+    }
+    sb.write_string("\n")
+  }
+  sb.to_string()
+}
+
+/// Both stations told the same overview, `told` in text read against what is kept, `other` in text that reads nothing
+/// so: what each keeps, tells and holds the same.
+fn ots_both(told : ClientCore, other : ClientCore, compact : String, spaced : String, step : String) -> Unit {
+  ots_tell(told, compact)
+  ots_tell(other, spaced)
+  ots_must(ots_kept(told) == ots_kept(other), step + ": kept\n" + ots_kept(told) + "\n!=\n" + ots_kept(other))
+  ots_must(ots_delta(told.events.pending_overview_delta) == ots_delta(other.events.pending_overview_delta), step + ": told " + ots_delta(told.events.pending_overview_delta) + " != " + ots_delta(other.events.pending_overview_delta))
+  told.events.pending_overview_delta = None
+  other.events.pending_overview_delta = None
+  // (what is held as kept reads as the row: the text made of it is the row's)
+  match told.events.rd.kept {
+    Some((_, _, fs)) => ots_must(base_codec::json_stringify(base_codec::Json::Obj(fs)) == owf_kept_text(told), step + ": what is held is the row")
+    None => ()
+  }
+  let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  ots_must(sab_fits(told) == present::overview_fits(or_kept(told), clock, OR_ST), step + ": the fit as the whole reads it")
+}
+
+fn ots_station(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  let core = owf_core(rt, sh, name)
+  core
+}
+
+/// The pairs told in each step (compact, spaced), and its name.
+fn ots_steps() -> Array[(String, String, String)] {
+  let base = ots_fields(ots_profiles(6, 0), 1, "connected", 3)
+  let steps : Array[(String, String, String)] = []
+  let add = fn(name : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    steps.push((ots_text(fields, false), ots_text(fields, true), name))
+  }
+  add("first", base)
+  add("the same", base)
+  add("counts", ots_fields(ots_profiles(6, 0), 2, "connected", 3))
+  add("a connect's state", ots_fields(ots_profiles(6, 0), 2, "reconnecting", 3))
+  add("readings alone", ots_fields(ots_profiles(6, 0), 2, "reconnecting", 9))
+  let quota = ots_profiles(6, 0)
+  quota[3] = sab_profile(3, 77, "ok")
+  add("one profile's quota", ots_fields(quota, 2, "reconnecting", 9))
+  let shifted : Array[base_codec::Json] = [sab_profile(9, 1, "login")]
+  for p in quota { shifted.push(p) }
+  add("a profile put first", ots_fields(shifted, 2, "reconnecting", 9))
+  add("a profile let go", ots_fields(quota, 2, "reconnecting", 9))
+  let reordered = ots_fields(quota, 3, "reconnecting", 9)
+  let last = reordered[0]
+  reordered[0] = reordered[reordered.length() - 1]
+  reordered[reordered.length() - 1] = last
+  add("keys reordered", reordered)
+  let fewer : Array[(String, base_codec::Json)] = []
+  for f in reordered { if f.0 != "archiving" { fewer.push(f) } }
+  add("a field taken off", fewer)
+  let more = fewer.copy()
+  more.push(("feishuRegistrations", base_codec::json_arr([])))
+  add("a field put in", more)
+  add("back as first", base)
+  steps.push((ots_twice(base, "counts", ots_parse_test("{\"sessions\":5,\"running\":5,\"warm\":0}"), false), ots_twice(base, "counts", ots_parse_test("{\"sessions\":5,\"running\":5,\"warm\":0}"), true), "counts told twice"))
+  steps.push((ots_twice(base, "profiles", base_codec::json_arr(quota), false), ots_twice(base, "profiles", base_codec::json_arr(quota), true), "profiles told twice"))
+  add("back once more", base)
+  // (a value told otherwise than `json_stringify` writes it: read by its tree, not its text)
+  let t = ots_text(base, false)
+  steps.push((t.replace("\"running\":1", "\"running\" : 1"), ots_text(base, true), "white space within a field"))
+  add("profiles unmoved, the rest moved", ots_fields(ots_profiles(6, 0), 4, "error", 1))
+  steps
+}
+
+test "overview text slices: told whole in its text, kept, written, projected, fit and told as told otherwise, warm" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let told = ots_station(rt, sh, "ots-told")
+  let other = ots_station(rt, sh, "ots-other")
+  for s in ots_steps() {
+    ots_both(told, other, s.0, s.1, s.2)
+  }
+  sh.dispose()
+}
+
+test "overview text slices: told whole with nothing kept in memory, as told otherwise" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let told0 = ots_station(rt, sh, "ots-cold-told")
+  let other0 = ots_station(rt, sh, "ots-cold-other")
+  let steps = ots_steps()
+  for i in 0..<steps.length() {
+    // (the app run again before each: what it holds of the station let go of, the database as it was)
+    let told = if i == 0 { told0 } else { ClientCore::new("ws", OR_ST, rt, told0.db, SimStation::new(rt).transport(), fn() -> Unit {}) }
+    let other = if i == 0 { other0 } else { ClientCore::new("ws", OR_ST, rt, other0.db, SimStation::new(rt).transport(), fn() -> Unit {}) }
+    if i == 1 {
+      // (accounts' rows kept, as a run's first overviews leave them)
+      let _ = kept_profile_rows_made(told.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
+      let _ = kept_profile_rows_made(other.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
+    }
+    ots_both(told, other, steps[i].0, steps[i].1, "cold " + steps[i].2)
+  }
+  sh.dispose()
+}
+
+test "overview text slices: a value's text found where the one before ended" {
+  // (values as their text ends them: by `,`, `}` or `]`, never a prefix of another)
+  ots_must(ots_value_end("{\"a\":12,\"b\":1}", 5) == 7, "a number ends at its comma")
+  ots_must(ots_value_end("{\"a\":\"x,}]\\\"\",\"b\":1}", 5) == 13, "a string's end is its closing quote, escapes and brackets within read past")
+  ots_must(ots_value_end("{\"a\":[{\"b\":\"]\"}],\"c\":1}", 5) == 16, "a list's end is its own bracket")
+  ots_must(ots_value_is("{\"a\":12}", 5, "1", 125) == false, "a text the value only begins with is not the value")
+  ots_must(ots_value_is("{\"a\":1}", 5, "1", 125), "the value told in its text")
+  ots_must(ots_value_is("{\"a\":\"x\",", 5, "\"x\"", 125), "followed by a comma")
+  ots_must(ots_value_end("{\"a\": 1}", 5) == -1, "white space before a value: no end guessed")
+  ots_must(ots_value_end("{\"a\":1 }", 5) == -1, "white space after a number: no end guessed")
+}
+
+fn ots_obj(text : String) -> Array[(String, base_codec::Json)] {
+  match ots_parse_test(text) {
+    base_codec::Json::Obj(fs) => fs
+    _ => panic("overview text slices: not an object: " + text)
+  }
+}
+
+test "overview text slices: each field and profile told in the text kept taken as the one kept, the rest walked" {
+  let prev = ots_obj("{\"a\":1,\"profiles\":[{\"id\":\"p1\",\"q\":1},{\"id\":\"p2\",\"q\":2}],\"c\":{\"d\":[1,2]},\"e\":\"x\"}")
+  let (_, fields, index, profiles) = serialize_overview_fields(prev, None, None)
+  let kept = OverviewJsonKept::{ db_id: 0, gen: 0L, fields, index, profiles }
+  let shared = fn(next : Array[(String, base_codec::Json)]) -> String {
+    let sb = StringBuilder::new()
+    for i in 0..<next.length() {
+      sb.write_string(if i < prev.length() && physical_equal(next[i].1, prev[i].1) { "=" } else { "." })
+    }
+    sb.to_string()
+  }
+  // (one field moved, one profile of the list moved: the rest taken as kept, the profile unmoved too)
+  let raw = "{\"a\":1,\"profiles\":[{\"id\":\"p1\",\"q\":1},{\"id\":\"p2\",\"q\":3}],\"c\":{\"d\":[1,2]},\"e\":\"y\"}"
+  let next = ots_obj(raw)
+  ots_share_told(raw, prev, next, kept)
+  ots_must(shared(next) == "=.=.", "fields taken as kept: " + shared(next))
+  match (prev[1].1, next[1].1) {
+    (base_codec::Json::Arr(ps), base_codec::Json::Arr(qs)) => ots_must(physical_equal(ps[0], qs[0]) && !physical_equal(ps[1], qs[1]), "the unmoved profile taken as kept")
+    _ => panic("overview text slices: profiles")
+  }
+  ots_must(base_codec::json_stringify(base_codec::Json::Obj(next)) == raw, "what is taken is what was told")
+  // (a key told twice: more told than parsed, nothing taken)
+  let twice = "{\"a\":1,\"profiles\":[],\"c\":{\"d\":[1,2]},\"e\":\"x\",\"a\":2}"
+  let next2 = ots_obj(twice)
+  ots_share_told(twice, prev, next2, kept)
+  ots_must(shared(next2) == "....", "a key told twice: nothing taken: " + shared(next2))
+  ots_must(base_codec::json_stringify(base_codec::json_get(base_codec::Json::Obj(next2), "a").unwrap_or(base_codec::Json::Null)) == "2", "its last told")
+  // (white space between tokens: nothing taken, all walked)
+  let spaced = "{\"a\": 1,\"profiles\":[{\"id\":\"p1\",\"q\":1},{\"id\":\"p2\",\"q\":2}],\"c\":{\"d\":[1,2]},\"e\":\"x\"}"
+  let next3 = ots_obj(spaced)
+  ots_share_told(spaced, prev, next3, kept)
+  ots_must(shared(next3) == "....", "white space: nothing taken: " + shared(next3))
+  // (all told as kept)
+  let same = base_codec::json_stringify(base_codec::Json::Obj(prev))
+  let next4 = ots_obj(same)
+  ots_share_told(same, prev, next4, kept)
+  ots_must(shared(next4) == "====", "all taken as kept: " + shared(next4))
+  // (a value whose kept text it only begins with: walked)
+  let longer = "{\"a\":12,\"profiles\":[{\"id\":\"p1\",\"q\":1},{\"id\":\"p2\",\"q\":2}],\"c\":{\"d\":[1,2]},\"e\":\"x\"}"
+  let next5 = ots_obj(longer)
+  ots_share_told(longer, prev, next5, kept)
+  ots_must(shared(next5) == ".===", "a number longer than kept walked: " + shared(next5))
+}

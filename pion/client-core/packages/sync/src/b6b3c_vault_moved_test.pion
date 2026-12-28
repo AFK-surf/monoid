@@ -371,11 +371,13 @@ test "vault B6b-3c: the carried workspace still works before the root log says i
 
 test "vault B6b-3c: a vault survives actual handover and rekeys after the existing teammate leaves" {
   b6b3c_vault_actual_handover("waiting-for-cert")
+  ho_reset()
 }
 
 test "vault B6b-3c R4: a compatible admission keeps a queued or in-flight grant" {
   b6b3c_vault_actual_handover("queued")
   b6b3c_vault_actual_handover("in-flight")
+  ho_reset()
 }
 
 test "vault B6b-3c R5: recheck a grant at its own station after rekey failover" {

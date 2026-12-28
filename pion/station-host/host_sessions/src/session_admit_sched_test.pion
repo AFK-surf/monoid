@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "form"
 import "station_drivers"
@@ -5,7 +6,8 @@ import "station_rules_bridge"
 
 // A new chat's admission (session_admit_sched.pion) where the policy it was read of is in force no more by the pick;
 // what it admits under one in force is tests/hub_rig's `session-admit`. Made-up accounts.
-test "a policy turned off between a chat's admission and its pick leaves the full accounts out, as with no policy" {
+test "a policy turned off between a chat's admission and its pick leaves the full accounts out, as with no policy" (w : World) {
+  station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("session-admit-off")
   let cfg = wire_cfg(wire_profile("acct-sub", "subscription", ",\"maxConcurrentSessions\":8") + "," + wire_profile("acct-payg", "anthropic-api", ""), "")
@@ -25,7 +27,8 @@ test "a policy turned off between a chat's admission and its pick leaves the ful
 
 // A `stationOnly` rule (as a policy kept from the compiled default's `default:chat` says) admits this station with no
 // account: the chat is made, its account the station's own pick; held to the pool and the station's cap all the same.
-test "a stationOnly rule admits this station with its own pick of account, and still refuses it full or tainted" {
+test "a stationOnly rule admits this station with its own pick of account, and still refuses it full or tainted" (w : World) {
+  station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("session-admit-station-only")
   let cfg = wire_cfg(wire_profile("acct-1", "subscription", "") + "," + wire_profile("acct-2", "subscription", ""), "")
@@ -55,5 +58,29 @@ test "a stationOnly rule admits this station with its own pick of account, and s
     Ok(_) => panic("a station tainted NoSchedule admitted")
     Err(e) => sched_must(e.starts_with(SCHED_REFUSED), "tainted: refused, " + e)
   }
+  db.close()
+}
+
+test "a speed rule admits only profiles serving Ultrafast for the requested model" (w : World) {
+  station_sys::set_world(w)
+  let cfg = speed_cfg()
+  let (db, owner) = summary_station("admit-speed", cfg)
+  speed_checks(db)
+  sched_must(db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES('plain','{\"state\":\"ok\",\"codexUltrafastModels\":[]}',1)", []) is Ok(_), "plain subscription")
+  let policy = sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"quick\",\"match\":{\"speed\":[\"ultrafast\"]},\"tiers\":[{\"name\":\"quick\"}]}]}")
+  sched_must(sched_policy_merge(db, "w1", policy) is Ok(_), "speed policy")
+  let model = Some("gpt-6-astra")
+  let admit = match session_admit(w, db, owner, None, Some("w1"), "lin@example.com", "codex", model, sched_j("{\"speed\":\" ultrafast \"}")) {
+    Ok(Some(a)) => Some(a)
+    _ => panic("speed rule did not match")
+  }
+  let pick = fn(ids : Array[String]) -> Result[String, String] {
+    match select_profile_with_config(Some(w), db, owner, cfg, Some("w1"), SCHED_PLACE_T_NOW, "codex", model, Some("w1"), ids, [], false, admit~, speed="ultrafast", serving_first=true) {
+      Ok(p) => Ok(p.id)
+      Err(e) => Err(e)
+    }
+  }
+  sched_must(pick(["plain", "quick"]) == Ok("quick"), "select the compatible subscription")
+  sched_must(pick(["plain"]) is Err(_), "no compatible subscription")
   db.close()
 }

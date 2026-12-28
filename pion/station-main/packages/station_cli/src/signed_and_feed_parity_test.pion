@@ -219,95 +219,7 @@ test "parity(signed): 64-zero no-Node build, rawSha256/rawSize paired validation
   assert_true(release_allowed(r1300, None, "stable", Some("stable")))
 }
 
-test "parity(release-feed-again): feed retries, 3-retry exhaustion, 403/404/500 refusal, and delta retry/rejection cleanup" {
-  // 1. Feed retries on broken / 503 / broken and succeeds on 4th try with FEED_AGAIN_MS pauses.
-  let mem = MemFs::new()
-  let asked1 : Array[String] = []
-  let waited1 : Array[Int64] = []
-  let ports1 = make_test_ports(
-    mem,
-    fn(req : CliHttpRequest) -> Result[CliHttpResponse, String] {
-      asked1.push(req.url)
-      let n = asked1.length()
-      if n == 1 || n == 3 { return Err("fetch failed") }
-      if n == 2 { return Ok(CliHttpResponse::{ status: 503, headers: [], body: "no".to_bytes() }) }
-      ok_json_resp("{\"version\":\"0.1.9300\"}")
-    },
-    fn() -> Int64 { 1800000000000L },
-    sleep_ms_fn=fn(ms : Int64) -> Unit { waited1.push(ms) },
-  )
-  match fetch_feed_json("beta", "https://releases.test", ports1) {
-    Ok(j) => assert_eq(cli_json_str(base_codec::json_get(j, "version"), ""), "0.1.9300")
-    Err(e) => panic("expected feed retry success: " + e)
-  }
-  assert_eq(asked1.length(), 4)
-  assert_eq(asked1[0], "https://releases.test/releases/station-beta.json")
-  assert_eq(waited1.length(), 3)
-  assert_true(waited1[0] == FEED_AGAIN_MS[0] && waited1[1] == FEED_AGAIN_MS[1] && waited1[2] == FEED_AGAIN_MS[2])
-
-  // 2. 3-retry exhaustion preserves exact final error and never makes a 5th request.
-  let asked2 : Array[String] = []
-  let waited2 : Array[Int64] = []
-  let ports2 = make_test_ports(
-    mem,
-    fn(req : CliHttpRequest) -> Result[CliHttpResponse, String] {
-      asked2.push(req.url)
-      let n = asked2.length()
-      if n == 1 || n == 4 { return Err("fetch failed") }
-      if n == 2 { return Ok(CliHttpResponse::{ status: 502, headers: [], body: "no".to_bytes() }) }
-      if n == 3 { return Ok(CliHttpResponse::{ status: 504, headers: [], body: "no".to_bytes() }) }
-      ok_json_resp("{\"version\":\"0.1.9300\"}")
-    },
-    fn() -> Int64 { 1800000000000L },
-    sleep_ms_fn=fn(ms : Int64) -> Unit { waited2.push(ms) },
-  )
-  match fetch_feed_json("beta", "https://releases.test", ports2) {
-    Err(e) => assert_true(e.contains("fetch failed"))
-    Ok(_) => panic("expected exhaustion error")
-  }
-  assert_eq(asked2.length(), 4)
-  assert_eq(waited2.length(), 3)
-
-  // 3. Non-retryable refusals (404, 403, 500) fail immediately with zero waits.
-  for status in [404, 403, 500] {
-    let asked_ref : Array[String] = []
-    let waited_ref : Array[Int64] = []
-    let ports_ref = make_test_ports(
-      mem,
-      fn(req : CliHttpRequest) -> Result[CliHttpResponse, String] {
-        asked_ref.push(req.url)
-        Ok(CliHttpResponse::{ status: status, headers: [], body: "no".to_bytes() })
-      },
-      fn() -> Int64 { 1800000000000L },
-      sleep_ms_fn=fn(ms : Int64) -> Unit { waited_ref.push(ms) },
-    )
-    match fetch_feed_json("stable", "https://releases.test", ports_ref) {
-      Err(e) => assert_true(e.contains("station.json: " + status.to_string()))
-      Ok(_) => panic("expected refusal")
-    }
-    assert_eq(asked_ref.length(), 1)
-    assert_eq(waited_ref.length(), 0)
-  }
-
-  // 3b. Without a way to wait (retry=false), a broken feed read fails at once (release-feed-again.test.ts:55-59).
-  let asked_nw : Array[String] = []
-  let waited_nw : Array[Int64] = []
-  let ports_nw = make_test_ports(
-    mem,
-    fn(req : CliHttpRequest) -> Result[CliHttpResponse, String] {
-      asked_nw.push(req.url)
-      Err("fetch failed")
-    },
-    fn() -> Int64 { 1800000000000L },
-    sleep_ms_fn=fn(ms : Int64) -> Unit { waited_nw.push(ms) },
-  )
-  match fetch_feed_json("beta", "https://releases.test", ports_nw, retry=false) {
-    Err(e) => assert_true(e.contains("fetch failed"))
-    Ok(_) => panic("expected immediate failure without wait")
-  }
-  assert_eq(asked_nw.length(), 1)
-  assert_eq(waited_nw.length(), 0)
-
+test "parity(release-feed-again): delta retry/rejection cleanup" {
   // 4. Delta download retries on broken / 503 / short truncation and succeeds cleanly.
   let old_bytes = "hello world!".to_bytes()
   let new_bytes = "hello pion!!".to_bytes()
@@ -517,15 +429,22 @@ test "parity(release-feed-again): feed retries, 3-retry exhaustion, 403/404/500 
   )
   let base_fs8 = p8_base.fs
   let wrapped_fs8 = station_ops::OpsFs::{
-    read_bytes: fn(path : String) -> Result[Bytes, station_ops::FsErr] {
-      if path == "/app/bin.txt" { clock8 = clock8 + 2000L }
-      (base_fs8.read_bytes)(path)
-    },
+    read_bytes: base_fs8.read_bytes,
     write_bytes: fn(path : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
       if path.ends_with("stillfail.tar.gz") || path.ends_with("stillfail.zip") {
         archive_writes8 = archive_writes8 + 1
       }
       (base_fs8.write_bytes)(path, data, mode)
+    },
+    read_range: fn(path : String, at : Int64, len : Int64) -> Result[Bytes, station_ops::FsErr] {
+      if path == "/app/bin.txt" { clock8 = clock8 + 2000L }
+      (base_fs8.read_range)(path, at, len)
+    },
+    append_bytes: fn(path : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
+      if path.ends_with("stillfail.tar.gz") || path.ends_with("stillfail.zip") {
+        archive_writes8 = archive_writes8 + 1
+      }
+      (base_fs8.append_bytes)(path, data, mode)
     },
     stat: base_fs8.stat,
     lstat: base_fs8.lstat,
@@ -624,4 +543,58 @@ test "hybrid Ed25519 + ML-DSA-87 verify_signed enforces dual verification and bl
     if alg == "Ed25519" { crypto::ed25519_verify(pk, msg, sig) } else { false }
   }
   assert_true(verify_signed(dual_env, hybrid_trusted, verify_fn=Some(reject_pq_vf)).is_err())
+
+  // 5. ML-DSA-87 alone: verifies under a trust set of only ML-DSA-87 keys, and is refused under a hybrid one, which
+  //    requires an Ed25519 signature too.
+  let pq_only_env = base_codec::json_obj([
+    ("release", base_codec::json_str(base64::encode(words_bytes))),
+    ("signatures", base_codec::json_arr([
+      base_codec::json_obj([("alg", base_codec::json_str("ml-dsa-87")), ("key", base_codec::json_str(pq_id)), ("sig", base_codec::json_str(pq_sig_b64))]),
+    ])),
+  ])
+  let pq_trusted : Map[String, String] = Map::new()
+  pq_trusted.set(pq_id, pq_entry)
+  assert_true(verify_signed(pq_only_env, pq_trusted, verify_fn=Some(ok_vf)).is_ok())
+  match verify_signed(pq_only_env, hybrid_trusted, verify_fn=Some(ok_vf)) {
+    Err(e) => assert_true(e.contains("missing a required Ed25519 signature"))
+    Ok(_) => panic("expected a pure ML-DSA-87 release refused under a hybrid trust set")
+  }
+}
+
+test "feed_fail_is_by_what_failed: a feed read's failure is coded by its kind, and the words of any other have no code" {
+  let mem = MemFs::new()
+  let url = "https://releases.test/releases/station-beta.json"
+  let code_of = fn(f : FeedFail) -> String {
+    match f.code() { Some(c) => base_codec::json_stringify(c); None => "none" }
+  }
+  let failed = fn(http : (CliHttpRequest) -> Result[CliHttpResponse, String]) -> FeedFail {
+    let ports = make_test_ports(mem, http, fn() -> Int64 { 1800000000000L })
+    match fetch_feed_typed("beta", "https://releases.test", ports, retry=false) {
+      Err(f) => f
+      Ok(_) => panic("expected a failed feed read")
+    }
+  }
+  // An answer that is no 2xx: its status, the words as they always were.
+  let st = failed(fn(_ : CliHttpRequest) -> Result[CliHttpResponse, String] { Ok(CliHttpResponse::{ status: 404, headers: [], body: "no".to_bytes() }) })
+  assert_eq(st.text(), url + ": 404")
+  assert_eq(code_of(st), "{\"key\":\"station.refused.update.feedStatus\",\"args\":{\"status\":404}}")
+  // A gateway's answer read once is as a refusal's (the retry is off here).
+  let gw = failed(fn(_ : CliHttpRequest) -> Result[CliHttpResponse, String] { Ok(CliHttpResponse::{ status: 503, headers: [], body: "no".to_bytes() }) })
+  assert_eq(code_of(gw), "{\"key\":\"station.refused.update.feedStatus\",\"args\":{\"status\":503}}")
+  // A body that is no JSON.
+  let bad = failed(fn(_ : CliHttpRequest) -> Result[CliHttpResponse, String] { ok_json_resp("<html>") })
+  assert_true(bad.text().starts_with("invalid feed JSON: "))
+  assert_eq(code_of(bad), "{\"key\":\"station.refused.update.feedInvalid\"}")
+  // The host's fetch says `<url>: network error` where the network gave no answer (host_main `cli_http_via_curl`
+  // builds it from this suffix): pinned here, as a change of it would leave the feed uncoded.
+  assert_eq(FEED_NETWORK_ERROR, ": network error")
+  let net = failed(fn(req : CliHttpRequest) -> Result[CliHttpResponse, String] { Err(req.url + FEED_NETWORK_ERROR) })
+  assert_eq(net.text(), url + ": network error")
+  assert_eq(code_of(net), "{\"key\":\"station.refused.update.feedUnreachable\"}")
+  // Words of no kind have no code: a transport closed, a cancelled read, a feed over its bound.
+  assert_eq(code_of(failed(fn(_ : CliHttpRequest) -> Result[CliHttpResponse, String] { Err("cloud transport closed") })), "none")
+  assert_eq(code_of(failed(fn(req : CliHttpRequest) -> Result[CliHttpResponse, String] { Err(req.url + ": cancelled") })), "none")
+  let big = failed(fn(_ : CliHttpRequest) -> Result[CliHttpResponse, String] { Ok(CliHttpResponse::{ status: 200, headers: [("content-length", "16777217")], body: "{}".to_bytes() }) })
+  assert_true(big.text().ends_with("feed exceeds maximum size"))
+  assert_eq(code_of(big), "none")
 }

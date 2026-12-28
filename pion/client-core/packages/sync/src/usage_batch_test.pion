@@ -1,0 +1,139 @@
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+test "usage batches return requested stations only, including daily-only and local-only stations" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "usage-batches")
+  let db = match store::open_account_db(sh.sh, "usage-batches") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  for a in ["ws/aaa", "ws/hidden", "ws0/aaa", "ws-2/aaa"] {
+    let _ = store::upsert_station_doc(db, a, "usage", "{}")
+    let _ = store::upsert_station_doc(db, a, "usage_summary", a)
+    for key in ["7:0", "30:0"] {
+      let _ = store::put_usage_rollup(db, a, key, key + a)
+    }
+  }
+  let _ = store::upsert_station_doc(db, "ws/daily", "usage_summary", "daily")
+  let _ = store::upsert_station_doc(db, "ws/zzz", "usage", "{}")
+  let addresses = ["ws/aaa", "ws/daily", "ws/zzz", "ws/missing"]
+  for ws_name in ["ws", ""] {
+    match store::usage_summaries(db, addresses, ws=ws_name) {
+      sql::SqlResult::Ok(m) => urs_must(m.length() == 2 && m.get("ws/daily") == Some("daily") && m.get("ws/aaa") == Some("ws/aaa"), "only allowed summaries")
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  match store::usage_summaries(db, ["ws/aaa", "ws0/aaa"], ws="ws") {
+    sql::SqlResult::Ok(m) => urs_must(m.length() == 2 && m.contains("ws0/aaa") && m.contains("ws/aaa"), "mixed scopes")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  for key in ["7:0", "30:0"] {
+    match store::usage_rollups_with_local_batch(db, addresses, key, true) {
+      sql::SqlResult::Ok((r, local)) => {
+        urs_must(r.length() == 1 && r.get("ws/aaa") == Some(key + "ws/aaa"), "matching window only")
+        urs_must(local.length() == 1 && local.contains("ws/zzz"), "local without rollup")
+      }
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    db.verified_tables.remove(store::usage_rollup_table(key))
+    match store::usage_rollups_with_local_batch(db, addresses, key, true) {
+      sql::SqlResult::Ok((r, local)) => urs_must(r.length() == 0 && local.length() == 2 && local.contains("ws/aaa") && local.contains("ws/zzz"), "unverified table")
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  db.close()
+}
+
+test "absent usage is bounded, promoted on hit and dropped with the owning stations" {
+  let memo = UsageMemoState::new()
+  for i in 0..<256 { memo.remember_absent("ws/" + i.to_string()) }
+  memo.remember_absent("ws/0")
+  memo.remember_absent("ws0/new")
+  urs_must(memo.absent_usage.length() == 256 && memo.absent_usage.contains("ws/0") && !memo.absent_usage.contains("ws/1"), "least recently used")
+  memo.drop_workspace("ws", [])
+  urs_must(memo.absent_usage.length() == 1 && memo.absent_lru == ["ws0/new"], "workspace boundary")
+  memo.drop_stations(["ws0/new"])
+  urs_must(memo.absent_usage.length() == 0 && memo.absent_lru.length() == 0, "station drop")
+}
+
+test "absent usage skips repeat reads until a live or external write supplies a source" {
+  let now = 1796990400000L
+  for mode in ["live", "daily", "external", "rollup"] {
+    let rt = effect::Runtime::new_at(None, now)
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let core = udk_core(rt, sh, "absence-" + mode, now, [("empty", "Empty")])
+    let addr = OPS_WS + "/empty"
+    let briefs = core.briefs_or_overview_fallback(OPS_WS, true)
+    let day = present::usage_local_day(now, core.utc_offset_min)
+    let read = fn() -> Unit {
+      let _ = core.collect_usage_sources(OPS_WS, briefs, true, false, rollup_day=Some((day, core.utc_offset_min)))
+    }
+    let reads : Array[String] = []
+    core.db.trace_reads = Some(fn(q : String) -> Unit { reads.push(q) })
+    read()
+    urs_must(core.usage_memo.absent_usage.contains(addr), "confirmed missing")
+    reads.clear()
+    read()
+    urs_must(reads.length() == 0, "repeat read: " + reads.join(","))
+    let doc = udk_doc(core, now, 2)
+    let rollup = match present::build_usage_rollup(doc, core.utc_offset_min, days=7) { Some(v) => v; None => panic("rollup") }
+    let summary = base_codec::json_obj([("tz", base_codec::json_int(core.utc_offset_min)), ("rollup", rollup)])
+    let key = present::usage_rollup_key(core.utc_offset_min)
+    if mode == "live" {
+      let _ = core.write_held_station_usage_json(addr, doc)
+    } else if mode == "daily" {
+      let _ = store::upsert_station_doc(core.db, addr, "usage_summary", base_codec::json_stringify(summary))
+    } else if mode == "external" {
+      let _ = core.db.run_typed("INSERT INTO station(address,kind,json) VALUES (?, 'usage_summary', ?)", [sql::SqlParam::Text(addr), sql::SqlParam::Text(base_codec::json_stringify(summary))])
+    } else {
+      let _ = core.memo_daily_summary(addr, rollup, core.utc_offset_min)
+    }
+    reads.clear()
+    read()
+    urs_must(!core.usage_memo.absent_usage.contains(addr) && core.usage_memo.get_rollup(addr, key).is_some(), mode + " replaces absence")
+    if mode == "daily" || mode == "external" {
+      for q in reads { urs_must(!q.contains("LEFT JOIN usage_rollup"), "daily-only hit skips rollups") }
+    }
+    core.db.trace_reads = None
+  }
+}
+
+test "usage plans search station and both rollup windows without a temporary tree" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  seed_empty_account(sh, "usage-plans")
+  let db = match store::open_account_db(sh.sh, "usage-plans") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let statements : Array[String] = []
+  db.trace_reads = Some(fn(q : String) -> Unit { statements.push(q) })
+  let addresses = ["ws/aaa", "ws/zzz"]
+  let _ = store::usage_summaries(db, addresses, ws="ws")
+  for key in ["7:0", "30:0"] {
+    let _ = store::usage_rollups_with_local_batch(db, addresses, key, true)
+  }
+  db.verified_tables.remove("usage_rollup")
+  let _ = store::usage_rollups_with_local_batch(db, addresses, "7:0", true)
+  db.trace_reads = None
+  urs_must(statements.length() == 4, "one read per batch")
+  for q in statements {
+    let summary = q.contains("usage_summary")
+    let joined = q.contains("LEFT JOIN")
+    let params = if summary { [base_codec::json_str("ws/"), base_codec::json_str("ws0")] } else { [base_codec::json_str("[\"ws/aaa\",\"ws/zzz\"]")] }
+    if joined { params.push(base_codec::json_str("7:0")) }
+    let plan = sci_plan(db, q, params)
+    urs_must(!q.contains("INDEXED BY") && !plan.contains("TEMP B-TREE") && !plan.contains("SCAN s") && !plan.contains("SCAN r"), plan)
+    if summary {
+      urs_must(plan.contains("SEARCH station") && plan.contains("address>? AND address<?"), plan)
+    } else {
+      urs_must(plan.contains("SEARCH s USING COVERING INDEX") && (!joined || plan.contains("SEARCH r USING INDEX")), plan)
+    }
+  }
+  db.close()
+}

@@ -1,0 +1,794 @@
+// Pure `garden.chat.v1` record encoding, cursor/hash helpers, streaming `/raw` adopt folder,
+// and dirty-row extraction for automatic Monoid Garden chat syncing.
+// Record formats match `AFK-surf/monoid-garden/cli/monoid.pion` 1:1.
+
+import "base_codec"
+import "crypto"
+import "js_json"
+import "sql_db"
+import "station_common"
+
+pub let GARDEN_SEGMENT_MAX_BYTES : Int = 2097152
+pub let GARDEN_RECORD_MAX_BYTES : Int = 12582912
+pub let GARDEN_OUTBOX_MAX_BYTES : Int64 = 33554432L
+pub let GARDEN_TRUNCATED_SUFFIX : String = "...[truncated]"
+pub let GARDEN_DEFAULT_HTTP_TIMEOUT_MS : Int = 30000
+pub let GARDEN_RAW_MAX_RESPONSE_BYTES : Int = 25165824
+pub let GARDEN_RAW_PAGE_LIMIT : Int = 100
+pub let GARDEN_CHAT_SYNC_DEBOUNCE_MS : Int64 = 2000L
+pub let GARDEN_RETRY_BASE_MS : Int64 = 2000L
+pub let GARDEN_RETRY_MAX_MS : Int64 = 300000L
+pub let GARDEN_AUTH_MIN_PAUSE_MS : Int64 = 60000L
+pub let GARDEN_QUARANTINE_MS : Int64 = 3600000L
+pub let GARDEN_BACKFILL_BATCH : Int = 64
+pub let GARDEN_DIRTY_FAIR_LIMIT : Int = 8
+
+pub struct GardenCursorState {
+  pub entry_n : Int64
+  pub letter_n : Int64
+  pub turn_at : Int64
+  pub turn_seq : Int64
+  pub turn_hist_ceiling : Int64
+  pub turn_hist_at : Int64
+  pub turn_hist_id : String
+  pub meta_hash : String
+  pub links_hash : String
+  pub meta_seq : Int64
+}
+
+pub fn GardenCursorState::empty() -> GardenCursorState {
+  GardenCursorState::{
+    entry_n: 0L,
+    letter_n: 0L,
+    turn_at: 0L,
+    turn_seq: 0L,
+    turn_hist_ceiling: 0L,
+    turn_hist_at: 0L,
+    turn_hist_id: "",
+    meta_hash: "",
+    links_hash: "",
+    meta_seq: 0L,
+  }
+}
+
+pub fn GardenCursorState::to_json(self : GardenCursorState) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("entry_n", base_codec::json_int64(self.entry_n)),
+    ("letter_n", base_codec::json_int64(self.letter_n)),
+    ("turn_at", base_codec::json_int64(self.turn_at)),
+    ("turn_seq", base_codec::json_int64(self.turn_seq)),
+    ("turn_hist_ceiling", base_codec::json_int64(self.turn_hist_ceiling)),
+    ("turn_hist_at", base_codec::json_int64(self.turn_hist_at)),
+    ("turn_hist_id", base_codec::json_str(self.turn_hist_id)),
+    ("meta_hash", base_codec::json_str(self.meta_hash)),
+    ("links_hash", base_codec::json_str(self.links_hash)),
+    ("meta_seq", base_codec::json_int64(self.meta_seq)),
+  ]))
+}
+
+pub fn gc_parse_json(raw : String) -> Option[base_codec::Json] {
+  if raw == "" { return None }
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => Some(v)
+    base_codec::JsonParseResult::Err(_) => None
+  }
+}
+
+pub fn garden_cursor_from_json(raw : String) -> Option[GardenCursorState] {
+  let v = match gc_parse_json(raw) { Some(j) => j; None => return None }
+  if !(v is base_codec::Json::Obj(_)) { return None }
+  Some(GardenCursorState::{
+    entry_n: gc_i64(v, "entry_n"),
+    letter_n: gc_i64(v, "letter_n"),
+    turn_at: gc_i64(v, "turn_at"),
+    turn_seq: gc_i64(v, "turn_seq"),
+    turn_hist_ceiling: gc_i64(v, "turn_hist_ceiling"),
+    turn_hist_at: gc_i64(v, "turn_hist_at"),
+    turn_hist_id: gc_str(v, "turn_hist_id"),
+    meta_hash: gc_str(v, "meta_hash"),
+    links_hash: gc_str(v, "links_hash"),
+    meta_seq: gc_i64(v, "meta_seq"),
+  })
+}
+
+pub fn gc_row_to_json(row : Map[String, base_codec::Json]) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = []
+  for k in row.keys() {
+    match row.get(k) {
+      Some(v) => fields.push((k, v))
+      None => ()
+    }
+  }
+  base_codec::json_obj(fields)
+}
+
+pub fn gc_str(v : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(v, k) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+pub fn gc_bool(v : base_codec::Json, k : String) -> Bool {
+  match base_codec::json_get(v, k) {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+}
+
+pub fn gc_i64(v : base_codec::Json, k : String) -> Int64 {
+  match station_common::json_int64_field(v, k) {
+    Some(n) => n
+    None => 0L
+  }
+}
+
+pub fn gc_clean(s : String) -> String {
+  let b = s.to_bytes()
+  let mut has_nul = false
+  for i in 0..<b.length() {
+    if b[i].to_int() == 0 {
+      has_nul = true
+      break
+    }
+  }
+  if !has_nul { return s }
+  let sb = StringBuilder::new()
+  for i in 0..<b.length() {
+    if b[i].to_int() != 0 {
+      sb.write_byte(b[i])
+    }
+  }
+  sb.to_string()
+}
+
+pub fn gc_clean_or(s : String, fallback : String) -> String {
+  let c = gc_clean(s)
+  if c != "" { c } else { fallback }
+}
+
+pub fn gc_sha256_str(s : String) -> String {
+  crypto::sha256_hex(s.to_bytes())
+}
+
+pub fn garden_target_key(ws : String, origin : String, tenant_slug : String, handle : String) -> String {
+  gc_sha256_str(ws + "\0" + origin + "\0" + tenant_slug + "\0" + handle)
+}
+
+pub fn garden_idempotency_key(
+  address : String,
+  payload : String,
+  old_e : Int64,
+  new_e : Int64,
+  old_l : Int64,
+  new_l : Int64,
+  new_turn_at : Int64,
+  next_meta_seq : Int64,
+) -> String {
+  gc_sha256_str("monoid-chat-v1:" + address + ":" + payload) +
+  ":e" + old_e.to_string() + "-" + new_e.to_string() +
+  "_l" + old_l.to_string() + "-" + new_l.to_string() +
+  "_t" + new_turn_at.to_string() +
+  "_m" + next_meta_seq.to_string()
+}
+
+pub fn garden_eligible_ws(ws : String) -> Bool {
+  ws != "" && !ws.starts_with("handed:") && !ws.starts_with("coming:") && !ws.starts_with("retired:")
+}
+
+pub fn gc_rfc3339_ms(ms : Int64) -> String {
+  js_json::format_iso_ms(ms)
+}
+
+pub fn gc_monoid_chat_id(workspace : String, surface : String, channel : String, thread_ts : String) -> String {
+  let ws = if workspace.starts_with("handed:") { workspace.slice(7, workspace.length()) } else { workspace }
+  gc_clean(ws + "/" + surface + "/" + channel + "/" + thread_ts)
+}
+
+pub fn gc_thread_address(thread : base_codec::Json) -> String {
+  gc_monoid_chat_id(gc_str(thread, "ws"), gc_str(thread, "surface"), gc_str(thread, "channel"), gc_str(thread, "thread_ts"))
+}
+
+fn gc_author_kind(kind : String) -> String {
+  match kind {
+    "person" => "human"
+    "agent" => "agent"
+    _ => "system"
+  }
+}
+
+fn gc_garden_runtime(runtime : String) -> String {
+  if runtime == "claude" { "claude_code" } else { runtime }
+}
+
+fn gc_status_kind(declared : String) -> String {
+  match declared {
+    "all_done" | "final" => "done"
+    "need_human" | "need_help" => "need_human"
+    "waiting" => "waiting"
+    _ => ""
+  }
+}
+
+fn gc_text_or_null(v : base_codec::Json, k : String) -> base_codec::Json {
+  match base_codec::json_get(v, k) {
+    Some(base_codec::Json::Str(s)) => base_codec::Json::Str(s)
+    _ => base_codec::Json::Null
+  }
+}
+
+fn gc_session_field(session : Option[(String, String)]) -> Option[(String, base_codec::Json)] {
+  match session {
+    Some((runtime, id)) => {
+      let rt = gc_clean(runtime)
+      let sid = gc_clean(id)
+      if rt != "" && sid != "" {
+        Some(("session", base_codec::json_obj([
+          ("runtime", base_codec::json_str(gc_garden_runtime(rt))),
+          ("external_session_id", base_codec::json_str(sid)),
+        ])))
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+}
+
+/// Encodes one `entries` row into 1 or 2 `garden.chat.v1` JSONL record strings.
+pub fn gc_monoid_entry(v : base_codec::Json, session : Option[(String, String)]) -> Array[String] {
+  let out : Array[String] = []
+  let id = gc_i64(v, "n").to_string()
+  let kind = gc_clean_or(gc_str(v, "author_kind"), "station")
+  let who = base_codec::json_obj([
+    ("kind", base_codec::json_str(gc_author_kind(kind))),
+    ("id", base_codec::json_str(gc_clean_or(gc_str(v, "author"), kind))),
+  ])
+  let is_edit = gc_str(v, "kind") == "edit"
+  let fields : Array[(String, base_codec::Json)] = [
+    ("type", base_codec::json_str(if is_edit { "edit" } else { "message" })),
+    ("id", base_codec::json_str(id)),
+    ("at", base_codec::json_str(gc_rfc3339_ms(gc_i64(v, "at")))),
+    ("author", who),
+  ]
+  if is_edit {
+    fields.push(("target", base_codec::json_str(gc_i64(v, "target").to_string())))
+    fields.push(("text", gc_text_or_null(v, "text")))
+    // A message's files come later than it does where they are fetched on demand: the edit that brings them says them all.
+    match gc_attachments(v) { Some(base_codec::Json::Arr(a)) if a.length() > 0 => fields.push(("attachments", base_codec::Json::Arr(a))); _ => () }
+  } else {
+    fields.push(("text", base_codec::json_str(gc_str(v, "text"))))
+    match gc_attachments(v) { Some(a) => fields.push(("attachments", a)); None => () }
+    match gc_parse_json(gc_str(v, "card")) {
+      Some(card) => match base_codec::json_get(card, "options") {
+        Some(base_codec::Json::Arr(o)) => fields.push(("options", base_codec::Json::Arr(o)))
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  match gc_session_field(session) { Some(f) => fields.push(f); None => () }
+  out.push(base_codec::json_stringify(base_codec::json_obj(fields)))
+  if kind == "person" && !is_edit {
+    out.push(base_codec::json_stringify(base_codec::json_obj([
+      ("type", base_codec::json_str("meta")),
+      ("at", base_codec::json_str(gc_rfc3339_ms(gc_i64(v, "at")))),
+      ("status", base_codec::json_obj([("kind", base_codec::json_str("active"))])),
+    ])))
+  }
+  out
+}
+
+/// Encodes one `letters` row into a `garden.chat.v1` JSONL record string (or "" if `letter` JSON invalid).
+pub fn gc_monoid_letter(v : base_codec::Json, session : Option[(String, String)], peer : String) -> String {
+  let letter = match gc_parse_json(gc_str(v, "letter")) { Some(j) => j; None => return "" }
+  let way = if gc_str(letter, "way") == "in" { "in" } else { "out" }
+  let kind = gc_clean_or(gc_str(v, "author_kind"), "agent")
+  let peer_fields : Array[(String, base_codec::Json)] = [("source", base_codec::json_str("monoid"))]
+  let clean_peer = gc_clean(peer)
+  if clean_peer != "" { peer_fields.push(("external_chat_id", base_codec::json_str(clean_peer))) }
+  let ltitle = gc_clean(gc_str(letter, "title"))
+  if ltitle != "" { peer_fields.push(("title", base_codec::json_str(ltitle))) }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("type", base_codec::json_str("message")),
+    ("id", base_codec::json_str("letter:" + gc_i64(v, "n").to_string())),
+    ("at", base_codec::json_str(gc_rfc3339_ms(gc_i64(v, "at")))),
+    ("author", base_codec::json_obj([
+      ("kind", base_codec::json_str(gc_author_kind(kind))),
+      ("id", base_codec::json_str(gc_clean_or(gc_str(v, "author"), kind))),
+    ])),
+    ("text", base_codec::json_str(gc_str(v, "text"))),
+    ("via", base_codec::json_obj([
+      ("kind", base_codec::json_str("letter")),
+      ("way", base_codec::json_str(way)),
+      ("peer", base_codec::json_obj(peer_fields)),
+    ])),
+  ]
+  match gc_attachments(v) { Some(a) => fields.push(("attachments", a)); None => () }
+  match gc_session_field(session) { Some(f) => fields.push(f); None => () }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+/// Encodes one declared ended `turns` row into a `garden.chat.v1` status `meta` record string (or "").
+pub fn gc_monoid_turn(v : base_codec::Json, session : Option[(String, String)]) -> String {
+  let kind = gc_status_kind(gc_str(v, "declared"))
+  if kind == "" { return "" }
+  let raw_text = if gc_str(v, "need") != "" {
+    gc_str(v, "need")
+  } else if gc_str(v, "wait_for") != "" {
+    gc_str(v, "wait_for")
+  } else {
+    gc_str(v, "detail")
+  }
+  let text = gc_clean(raw_text)
+  let status : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str(kind))]
+  if text != "" { status.push(("text", base_codec::json_str(text))) }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("type", base_codec::json_str("meta")),
+    ("at", base_codec::json_str(gc_rfc3339_ms(gc_i64(v, "ended_at")))),
+    ("author", base_codec::json_obj([
+      ("kind", base_codec::json_str("agent")),
+      ("id", base_codec::json_str(gc_clean_or(gc_str(v, "session_key"), "agent"))),
+    ])),
+    ("status", base_codec::json_obj(status)),
+  ]
+  match gc_session_field(session) { Some(f) => fields.push(f); None => () }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+pub struct GcWatchRow {
+  pub id : String
+  pub participant_id : String
+  pub name : String
+  pub kind : String
+  pub started_at : Int64
+}
+
+/// Encodes active watch jobs in `garden.chat.v1` field order (input is already unique and ordered by `jobs.id`).
+pub fn gc_encode_watches(watches : Array[GcWatchRow]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for w in watches {
+    let id = gc_clean(w.id)
+    let participant_id = gc_clean(w.participant_id)
+    if id == "" || participant_id == "" { continue }
+    let kind = if w.kind == "schedule" { "schedule" } else { "process" }
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("participant_id", base_codec::json_str(participant_id)),
+      ("name", base_codec::json_str(gc_clean_or(w.name, id))),
+      ("kind", base_codec::json_str(kind)),
+      ("started_at", base_codec::json_str(gc_rfc3339_ms(w.started_at))),
+    ]))
+  }
+  out
+}
+
+fn gc_build_meta_line(
+  thread : base_codec::Json,
+  parent : String,
+  encoded_watches : Option[Array[base_codec::Json]],
+  page_base : String,
+) -> String {
+  let raw_title = gc_clean(gc_str(thread, "title"))
+  let title = if raw_title != "" { raw_title } else { gc_clean(gc_str(thread, "auto_title")) }
+  let labels : Array[base_codec::Json] = []
+  let proj = gc_clean(gc_str(thread, "project"))
+  if proj != "" { labels.push(base_codec::json_str("project:" + proj)) }
+  match gc_parse_json(gc_str(thread, "tags")) {
+    Some(base_codec::Json::Arr(tags)) => {
+      for t in tags {
+        match t {
+          base_codec::Json::Str(s) => {
+            let tag = gc_clean(s)
+            if tag != "" { labels.push(base_codec::json_str("tag:" + tag)) }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  if gc_i64(thread, "archived_at") != 0L {
+    labels.push(base_codec::json_str("archived"))
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("type", base_codec::json_str("meta")),
+    ("labels", base_codec::json_arr(labels)),
+  ]
+  if title != "" {
+    fields.push(("title", base_codec::json_str(title)))
+  } else {
+    fields.push(("title", base_codec::json_null()))
+  }
+  let home = gc_clean(gc_str(thread, "home"))
+  if home != "" {
+    fields.push(("key", base_codec::json_str(home)))
+    if page_base != "" { fields.push(("url", base_codec::json_str(page_base + station_common::encode_uri_component(home)))) }
+  }
+  let p = gc_clean(parent)
+  if p != "" {
+    fields.push(("parent", base_codec::json_obj([
+      ("source", base_codec::json_str("monoid")),
+      ("external_chat_id", base_codec::json_str(p)),
+    ])))
+  }
+  match encoded_watches {
+    Some(ws) => fields.push(("watches", base_codec::json_arr(ws)))
+    None => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+/// Encodes thread metadata (title, labels, home key, its page under `page_base` where there is one, parent, optional watches) into a `garden.chat.v1` `meta` record string.
+pub fn gc_monoid_meta(
+  thread : base_codec::Json,
+  parent : String,
+  watches~ : Option[Array[GcWatchRow]] = None,
+  page_base~ : String = "",
+) -> String {
+  let encoded = match watches { Some(ws) => Some(gc_encode_watches(ws)); None => None }
+  gc_build_meta_line(thread, parent, encoded, page_base)
+}
+
+/// Builds the wire `meta` line (always carrying `watches` at the end, including `[]` when empty)
+/// and its canonical semantic hash (identical to pre-watches `gc_monoid_meta(thread, parent)` when
+/// `watches` is empty so a chat without any is not uploaded again).
+pub fn gc_monoid_meta_wire_and_hash(
+  thread : base_codec::Json,
+  parent : String,
+  watches : Array[GcWatchRow],
+  page_base~ : String = "",
+) -> (String, String) {
+  let encoded = gc_encode_watches(watches)
+  let wire_line = garden_truncate_record(gc_build_meta_line(thread, parent, Some(encoded), page_base))
+  let semantic_line = if encoded.length() > 0 {
+    wire_line
+  } else {
+    garden_truncate_record(gc_build_meta_line(thread, parent, None, page_base))
+  }
+  (wire_line, gc_sha256_str(semantic_line))
+}
+
+/// Encodes one `runtime_sessions` link into a `garden.chat.v1` `link` record string (or "").
+pub fn gc_monoid_link(agent : String, runtime : String, id : String) -> String {
+  let rt = gc_clean(runtime)
+  let sid = gc_clean(id)
+  if rt == "" || sid == "" { return "" }
+  let session = base_codec::json_obj([
+    ("runtime", base_codec::json_str(gc_garden_runtime(rt))),
+    ("external_session_id", base_codec::json_str(sid)),
+  ])
+  base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("link")),
+    ("session", session),
+    ("author", base_codec::json_obj([
+      ("kind", base_codec::json_str("agent")),
+      ("id", base_codec::json_str(gc_clean_or(agent, "agent"))),
+    ])),
+  ]))
+}
+
+/// Truncates a single serialized JSONL record line safely (valid UTF-8, valid JSON) to <= `max_bytes`.
+pub fn garden_truncate_record(line : String, max_bytes : Int = GARDEN_RECORD_MAX_BYTES) -> String {
+  if line.to_bytes().length() <= max_bytes { return line }
+  let parsed = match gc_parse_json(line) {
+    Some(base_codec::Json::Obj(fs)) => fs
+    _ => return line
+  }
+  let mut text_idx = -1
+  let mut orig_text = ""
+  for i in 0..<parsed.length() {
+    let (k, v) = parsed[i]
+    if k == "text" {
+      match v {
+        base_codec::Json::Str(s) => {
+          text_idx = i
+          orig_text = s
+        }
+        _ => ()
+      }
+      break
+    }
+  }
+  if text_idx >= 0 {
+    let suffix_len = GARDEN_TRUNCATED_SUFFIX.to_bytes().length()
+    let mut lo = 0
+    let mut hi = orig_text.to_bytes().length()
+    if hi > max_bytes - suffix_len && max_bytes > suffix_len {
+      hi = max_bytes - suffix_len
+    }
+    let mut best = ""
+    let mut found = false
+    while lo <= hi {
+      let mid = lo + (hi - lo) / 2
+      let candidate_text = station_common::truncate_utf8(orig_text, mid) + GARDEN_TRUNCATED_SUFFIX
+      parsed[text_idx] = ("text", base_codec::json_str(candidate_text))
+      let encoded = base_codec::json_stringify(base_codec::Json::Obj(parsed))
+      if encoded.to_bytes().length() <= max_bytes {
+        best = encoded
+        found = true
+        lo = mid + 1
+      } else {
+        if mid == 0 { break }
+        hi = mid - 1
+      }
+    }
+    if found { return best }
+    parsed[text_idx] = ("text", base_codec::json_str(GARDEN_TRUNCATED_SUFFIX))
+  }
+  let stripped : Array[(String, base_codec::Json)] = []
+  for kv in parsed {
+    if kv.0 == "attachments" || kv.0 == "options" { continue }
+    stripped.push(kv)
+  }
+  base_codec::json_stringify(base_codec::Json::Obj(stripped))
+}
+
+/// Extracts the last path segment (percent-decoded, query/fragment stripped) of a letter link.
+pub fn gc_letter_link_session_key(link : String) -> String {
+  if link == "" { return "" }
+  let no_q = station_common::split_by_byte(link, 63)[0]
+  let no_hash = station_common::split_by_byte(no_q, 35)[0]
+  let parts = station_common::split_by_byte(no_hash, 47)
+  let last = parts[parts.length() - 1]
+  match station_common::decode_uri_component(last) {
+    Some(decoded) => decoded
+    None => last
+  }
+}
+
+/// Exponential backoff in milliseconds: 2s, 4s, 8s, ..., capped at 300s.
+pub fn garden_backoff_ms(retries : Int) -> Int64 {
+  let shift = if retries <= 0 { 0 } else if retries >= 8 { 8 } else { retries }
+  let mut ms = GARDEN_RETRY_BASE_MS
+  for _ in 0..<shift {
+    if ms >= GARDEN_RETRY_MAX_MS { return GARDEN_RETRY_MAX_MS }
+    ms = ms * 2L
+  }
+  if ms > GARDEN_RETRY_MAX_MS { GARDEN_RETRY_MAX_MS } else { ms }
+}
+
+/// Parses an integer `Retry-After` response header value (in seconds) into milliseconds.
+/// Honors server-requested delays (bounded only at 24h to guard against overflow; local backoff keeps its 300s cap).
+pub fn garden_parse_retry_after_ms(head : String) -> Option[Int64] {
+  for raw_line in head.split("\n") {
+    let colon = raw_line.index_of(":")
+    if colon <= 0 { continue }
+    let name = station_common::ascii_lower(station_common::trim_ascii(raw_line.slice(0, colon)))
+    if name != "retry-after" { continue }
+    let header_val = station_common::trim_ascii(raw_line.slice(colon + 1, raw_line.length()))
+    match sql_db::parse_int64_strict(header_val) {
+      Some(secs) if secs >= 0L => {
+        let clamped = if secs > 86400L { 86400L } else { secs }
+        return Some(clamped * 1000L)
+      }
+      _ => return None
+    }
+  }
+  None
+}
+
+fn gc_is_declared_status_kind(k : String) -> Bool {
+  k == "done" || k == "need_human" || k == "waiting"
+}
+
+fn gc_is_thread_meta_obj(v : base_codec::Json) -> Bool {
+  base_codec::json_get(v, "title").is_some() ||
+  base_codec::json_get(v, "labels").is_some() ||
+  base_codec::json_get(v, "key").is_some() ||
+  base_codec::json_get(v, "parent").is_some()
+}
+
+/// Canonical content signature of a declared agent status record for verified prefix adoption.
+pub fn gc_turn_status_sig(at_ms : Int64, author_id : String, status_kind : String, status_text : String) -> String {
+  gc_sha256_str(at_ms.to_string() + "\0" + author_id + "\0" + status_kind + "\0" + status_text)
+}
+
+/// Computes the canonical status signature of a local `turns` row (or `""` if not a declared status).
+pub fn gc_turn_row_status_sig(v : base_codec::Json) -> String {
+  let kind = gc_status_kind(gc_str(v, "declared"))
+  if kind == "" { return "" }
+  let raw_text = if gc_str(v, "need") != "" {
+    gc_str(v, "need")
+  } else if gc_str(v, "wait_for") != "" {
+    gc_str(v, "wait_for")
+  } else {
+    gc_str(v, "detail")
+  }
+  gc_turn_status_sig(gc_i64(v, "ended_at"), gc_clean_or(gc_str(v, "session_key"), "agent"), kind, gc_clean(raw_text))
+}
+
+/// Streaming accumulator for folding paginated Garden `/raw` NDJSON across pages.
+/// Tracks watermarks, confirmed declared agent status signatures (`turn_sigs`), and `last_seq`.
+pub struct GardenAdoptAcc {
+  pub entry_n : Int64
+  pub letter_n : Int64
+  pub turn_at : Int64
+  pub meta_hash : String
+  pub last_watches : Option[base_codec::Json]
+  pub last_seq : Int64
+  pub turn_sigs : Map[String, Int]
+}
+
+pub fn GardenAdoptAcc::from_state(base : GardenCursorState) -> GardenAdoptAcc {
+  GardenAdoptAcc::{
+    entry_n: base.entry_n,
+    letter_n: base.letter_n,
+    turn_at: base.turn_at,
+    meta_hash: base.meta_hash,
+    last_watches: None,
+    last_seq: base.meta_seq,
+    turn_sigs: Map::new(),
+  }
+}
+
+pub fn garden_adopt_fold_lines(acc : GardenAdoptAcc, raw_ndjson : String, page_last_seq : Int64) -> GardenAdoptAcc {
+  let mut entry_n = acc.entry_n
+  let mut letter_n = acc.letter_n
+  let mut turn_at = acc.turn_at
+  let mut meta_hash = acc.meta_hash
+  let mut last_watches = acc.last_watches
+  let last_seq = if page_last_seq > acc.last_seq { page_last_seq } else { acc.last_seq }
+  let turn_sigs = acc.turn_sigs
+  for raw_line in raw_ndjson.split("\n") {
+    let line = if raw_line.ends_with("\r") { raw_line.slice(0, raw_line.length() - 1) } else { raw_line }
+    let trimmed = station_common::trim_ascii(line)
+    if trimmed == "" { continue }
+    let (obj, obj_fields) = match gc_parse_json(trimmed) {
+      Some(base_codec::Json::Obj(fs)) => (base_codec::Json::Obj(fs), fs)
+      _ => continue
+    }
+    let rec_type = gc_str(obj, "type")
+    if rec_type == "message" || rec_type == "edit" {
+      let id = gc_str(obj, "id")
+      if id.starts_with("letter:") {
+        match sql_db::parse_int64_strict(id.slice(7, id.length())) {
+          Some(n) if n > letter_n => letter_n = n
+          _ => ()
+        }
+      } else {
+        match sql_db::parse_int64_strict(id) {
+          Some(n) if n > entry_n => entry_n = n
+          _ => ()
+        }
+      }
+    } else if rec_type == "meta" {
+      let watches_opt = base_codec::json_get(obj, "watches")
+      let has_watches = watches_opt.is_some()
+      match watches_opt {
+        Some(base_codec::Json::Arr(ws)) if ws.length() > 0 => {
+          last_watches = Some(base_codec::Json::Arr(ws))
+        }
+        Some(_) => {
+          last_watches = None
+        }
+        None => ()
+      }
+      if gc_is_thread_meta_obj(obj) {
+        if has_watches && last_watches.is_none() {
+          let filtered : Array[(String, base_codec::Json)] = []
+          for kv in obj_fields {
+            if kv.0 != "watches" { filtered.push(kv) }
+          }
+          meta_hash = gc_sha256_str(base_codec::json_stringify(base_codec::Json::Obj(filtered)))
+        } else if !has_watches && last_watches.is_some() {
+          let merged : Array[(String, base_codec::Json)] = []
+          for kv in obj_fields { merged.push(kv) }
+          match last_watches {
+            Some(lw) => merged.push(("watches", lw))
+            None => ()
+          }
+          meta_hash = gc_sha256_str(base_codec::json_stringify(base_codec::Json::Obj(merged)))
+        } else {
+          meta_hash = gc_sha256_str(base_codec::json_stringify(obj))
+        }
+      } else if has_watches {
+        meta_hash = ""
+      }
+      let author_obj = base_codec::json_get(obj, "author")
+      let status_obj = base_codec::json_get(obj, "status")
+      let author_k = match author_obj { Some(a) => gc_str(a, "kind"); None => "" }
+      let status_k = match status_obj { Some(s) => gc_str(s, "kind"); None => "" }
+      if author_k == "agent" && gc_is_declared_status_kind(status_k) {
+        match js_json::js_parse_iso(gc_str(obj, "at")) {
+          Some(ms_d) => {
+            let ms = ms_d.to_int64()
+            if ms > turn_at { turn_at = ms }
+            let author_id = match author_obj { Some(a) => gc_clean_or(gc_str(a, "id"), "agent"); None => "agent" }
+            let status_text = match status_obj { Some(s) => gc_clean(gc_str(s, "text")); None => "" }
+            let sig = gc_turn_status_sig(ms, author_id, status_k, status_text)
+            turn_sigs.set(sig, turn_sigs.get(sig).unwrap_or(0) + 1)
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  GardenAdoptAcc::{
+    entry_n: entry_n,
+    letter_n: letter_n,
+    turn_at: turn_at,
+    meta_hash: meta_hash,
+    last_watches: last_watches,
+    last_seq: last_seq,
+    turn_sigs: turn_sigs,
+  }
+}
+
+pub fn garden_adopt_finalize(acc : GardenAdoptAcc, seg_count : Int64) -> GardenCursorState {
+  let meta_seq = if seg_count > acc.last_seq { seg_count } else { acc.last_seq }
+  GardenCursorState::{
+    entry_n: acc.entry_n,
+    letter_n: acc.letter_n,
+    turn_at: acc.turn_at,
+    turn_seq: 0L,
+    turn_hist_ceiling: 0L,
+    turn_hist_at: 0L,
+    turn_hist_id: "",
+    meta_hash: acc.meta_hash,
+    links_hash: "",
+    meta_seq: meta_seq,
+  }
+}
+
+pub struct GcDirtyBatch {
+  pub threads : Array[Int64]
+  pub sessions : Array[String]
+  pub moved_threads : Array[Int64]
+  pub moved_sessions : Array[String]
+}
+
+/// Extracts dirty and cross-station `moved` thread/session keys from `remoting.events.on_rows`.
+pub fn garden_extract_dirty_rows(rows : Array[base_codec::Json]) -> GcDirtyBatch {
+  let threads : Array[Int64] = []
+  let sessions : Array[String] = []
+  let moved_threads : Array[Int64] = []
+  let moved_sessions : Array[String] = []
+  let push_tid = fn(obj : base_codec::Json, key : String, dst : Array[Int64]) -> Bool {
+    match station_common::json_int64_field(obj, key) {
+      Some(tid) if tid > 0L => { dst.push(tid); true }
+      _ => false
+    }
+  }
+  let push_sid = fn(obj : base_codec::Json, key : String, dst : Array[String]) -> Bool {
+    match station_common::json_str_field(obj, key) {
+      Some(s) if s != "" => { dst.push(s); true }
+      _ => false
+    }
+  }
+  for c in rows {
+    let kind = gc_str(c, "type")
+    if kind == "thread" || kind == "threadRemoved" || kind == "letters" {
+      let _ = push_tid(c, "id", threads)
+    } else if kind == "read" || kind == "entry" || kind == "letter" || kind == "turn" {
+      if !push_tid(c, "thread", threads) {
+        let _ = push_sid(c, "session_key", sessions) || push_sid(c, "key", sessions)
+      }
+    } else if kind == "chatMark" {
+      if !push_tid(c, "thread", threads) {
+        let _ = push_sid(c, "session", sessions) || push_sid(c, "key", sessions)
+      }
+    } else if kind == "session" || kind == "sessionRemoved" {
+      let _ = push_sid(c, "key", sessions)
+    } else if kind == "moved" {
+      let mt = match station_common::json_int64_field(c, "thread") {
+        Some(tid) if tid > 0L => { moved_threads.push(tid); threads.push(tid); true }
+        _ => false
+      }
+      let ms = match station_common::json_str_field(c, "key") {
+        Some(s) if s != "" => { moved_sessions.push(s); sessions.push(s); true }
+        _ => false
+      }
+      let _ = mt || ms
+    } else if kind != "resync" && kind != "all" && kind != "*" {
+      let _ = push_tid(c, "thread", threads) || push_tid(c, "id", threads)
+      let _ = push_sid(c, "session_key", sessions) || push_sid(c, "key", sessions) || push_sid(c, "session", sessions)
+    }
+  }
+  GcDirtyBatch::{
+    threads: threads,
+    sessions: sessions,
+    moved_threads: moved_threads,
+    moved_sessions: moved_sessions,
+  }
+}

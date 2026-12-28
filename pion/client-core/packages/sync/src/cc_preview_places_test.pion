@@ -1,0 +1,130 @@
+// Previews of one station wait for a place once `PREVIEW_AT_ONCE` go (`cc_preview_places.pion`): begun in the order
+// asked, let go of where cancelled, answered as timed out after `PREVIEW_WAIT_MS`.
+
+fn pvp_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("preview places: " + what) }
+}
+
+fn pvp_ask(core : ClientCore, id : Int, port : Int = 8080) -> Unit {
+  let _ = dl_call(core, id, "station.preview", "{\"station\":\"" + DL_ST + "\",\"port\":" + port.to_string() + ",\"method\":\"GET\",\"path\":\"/a" + id.to_string() + "\",\"stream\":true}")
+}
+
+fn pvp_cancel(core : ClientCore, rt : effect::Runtime, id : Int) -> Unit {
+  let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"cancel\":true}")
+  let _ = rt.run_ready()
+}
+
+struct PvpWorld {
+  rt : effect::Runtime
+  sx : SxStation
+  core : ClientCore
+}
+
+fn pvp_world() -> PvpWorld {
+  let rt = effect::Runtime::new()
+  let sx = SxStation::new()
+  PvpWorld::{ rt, sx, core: sx_core(rt, FileStation::new(), sx) }
+}
+
+test "preview places: a page's burst sends 24 at once and the rest in order as each ends, none lost" {
+  let w = pvp_world()
+  for i in 1..=300 { pvp_ask(w.core, i) }
+  let _ = w.rt.run_ready()
+  pvp_must(w.sx.reads.length() == PREVIEW_AT_ONCE, "24 on their way: " + w.sx.reads.length().to_string())
+  for i in 0..<300 {
+    pvp_must(w.sx.reads[i].path == "/preview/8080/a" + (i + 1).to_string(), "in the order asked")
+    (w.sx.reads[i].on_head)(200, [])
+    // (an event stream or a slow file keeps its place after its head)
+    let _ = w.rt.run_ready()
+    let going = if i + PREVIEW_AT_ONCE < 300 { i + PREVIEW_AT_ONCE } else { 300 }
+    pvp_must(w.sx.reads.length() == going, "one in only as one ends")
+    (w.sx.reads[i].k)(effect::Exit::Succeeded(()))
+    let _ = w.rt.run_ready()
+    // (read as it goes: what is said is kept 256 at most)
+    let said = sx_said(w.core)
+    let of = sx_of(said, i + 1)
+    pvp_must(said.length() == 2 && of.length() == 2 && of[1].0.contains("\"ok\":null"), "each answered once, and it alone")
+  }
+  pvp_must(w.core.station_cards.preview_places.length() == 0, "nothing left of it")
+  w.core.stop()
+}
+
+test "preview places: a page closed lets go of what goes and what waits, and another page goes at once" {
+  let w = pvp_world()
+  for i in 1..=60 { pvp_ask(w.core, i) }
+  let _ = w.rt.run_ready()
+  // (those that wait first, so none is begun as a place is given back)
+  let mut id = 60
+  while id >= 1 {
+    pvp_cancel(w.core, w.rt, id)
+    id -= 1
+  }
+  pvp_must(w.sx.reads.length() == PREVIEW_AT_ONCE, "none of those that waited was ever sent")
+  pvp_must(w.core.station_cards.preview_places.length() == 0, "every place given back")
+  pvp_ask(w.core, 100, port=9090)
+  let _ = w.rt.run_ready()
+  pvp_must(w.sx.reads.length() == PREVIEW_AT_ONCE + 1, "the next page goes at once")
+  w.rt.advance(PREVIEW_WAIT_MS * 2)
+  let said = sx_said(w.core)
+  for i in 1..=60 {
+    for e in sx_of(said, i) { pvp_must(!e.0.contains("timeout"), "no deadline left behind") }
+  }
+  w.core.stop()
+}
+
+test "preview places: one that waited 30 s is answered as timed out, the others kept" {
+  let w = pvp_world()
+  for i in 1..=25 { pvp_ask(w.core, i) }
+  let _ = w.rt.run_ready()
+  w.rt.advance(PREVIEW_WAIT_MS - 1)
+  pvp_must(sx_of(sx_said(w.core), 25).length() == 0, "still waiting")
+  w.rt.advance(1)
+  let late = sx_of(sx_said(w.core), 25)
+  pvp_must(late.length() == 1 && late[0].0.contains("\"timeout\""), "said why")
+  (w.sx.reads[0].k)(effect::Exit::Succeeded(()))
+  let _ = w.rt.run_ready()
+  pvp_must(w.sx.reads.length() == PREVIEW_AT_ONCE, "never sent after")
+  pvp_ask(w.core, 26)
+  let _ = w.rt.run_ready()
+  pvp_must(w.sx.reads.length() == PREVIEW_AT_ONCE + 1, "its place is the next one's")
+  w.core.stop()
+}
+
+test "preview places: a long queue whose previews end as they begin is begun one after another, never one inside another" {
+  let w = pvp_world()
+  let first : Array[PreviewPlace] = []
+  for _ in 0..<PREVIEW_AT_ONCE { first.push(w.core.preview_place(DL_ST, fn() -> Unit { () }, fn() -> Unit { () })) }
+  let begun : Array[Int] = []
+  let queued : Array[PreviewPlace] = []
+  let mut inside = 0
+  let mut deepest = 0
+  for i in 0..<1000 {
+    queued.push(w.core.preview_place(DL_ST, fn() -> Unit {
+      inside += 1
+      if inside > deepest { deepest = inside }
+      begun.push(i)
+      w.core.preview_place_end(DL_ST, queued[i])
+      inside -= 1
+    }, fn() -> Unit { () }))
+  }
+  w.core.preview_place_end(DL_ST, first[0])
+  pvp_must(begun.length() == 1000 && deepest == 1, "begun " + begun.length().to_string() + ", " + deepest.to_string() + " deep")
+  for i in 0..<1000 { pvp_must(begun[i] == i, "in the order asked") }
+  for i in 1..<PREVIEW_AT_ONCE { w.core.preview_place_end(DL_ST, first[i]) }
+  pvp_must(w.core.station_cards.preview_places.length() == 0, "nothing left of it")
+  w.core.stop()
+}
+
+test "preview places: the core stopped begins none that waits, and says nothing of them later" {
+  let w = pvp_world()
+  for i in 1..=26 { pvp_ask(w.core, i) }
+  let _ = w.rt.run_ready()
+  w.core.stop()
+  pvp_must(w.core.station_cards.preview_places.length() == 0, "all let go of")
+  let _ = sx_said(w.core)
+  (w.sx.reads[0].k)(effect::Exit::Succeeded(()))
+  w.rt.advance(PREVIEW_WAIT_MS * 2)
+  let said = sx_said(w.core)
+  pvp_must(w.sx.reads.length() == PREVIEW_AT_ONCE, "none sent after")
+  pvp_must(sx_of(said, 25).length() == 0 && sx_of(said, 26).length() == 0, "nothing said after")
+}

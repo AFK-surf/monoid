@@ -3,6 +3,7 @@ import "collections"
 import "settings"
 import "sf"
 import "sfbase"
+import "signals"
 import "utf16"
 
 // Station destinations beside the current chat. The shell chooses this placement;
@@ -45,7 +46,7 @@ fn station_tab(tab : String) -> Option[(String, String, String)] {
 }
 
 ///|
-fn station_terminal_at(r : sfbase::ChatRef, tab : String) -> Option[sfbase::TerminalAt] {
+fn station_terminal_at(r : sfbase::ChatRef, tab : String, chat_ref? : sfbase::ChatRef) -> Option[sfbase::TerminalAt] {
   guard station_tab(tab) is Some(("terminal", station, terminal)) else { return Option::None }
   if collections::ordered_map_get_mapkey(panel_terminal_pages, tabs_key(r) + "/" + tab) is Some(kept) {
     return Some(kept)
@@ -57,32 +58,14 @@ fn station_terminal_at(r : sfbase::ChatRef, tab : String) -> Option[sfbase::Term
       cwd = c
     }
   }
-  let chat = if station == r.station && sfbase::terminal_is_new(terminal) && cwd == "" { r.session } else { "" }
+  let th_r = chat_ref.unwrap_or(r)
+  let chat = if station == th_r.station && sfbase::terminal_is_new(terminal) && cwd == "" { th_r.session } else { "" }
   Some(sfbase::TerminalAt::{ station: station, terminal: sfbase::terminal_with_chat(terminal, chat), watch: false, cwd: cwd })
 }
 
 ///|
 fn station_files_scope(r : sfbase::ChatRef, station : String) -> String {
   tabs_key(r) + "/" + station_tab_key("drive", station)
-}
-
-///|
-/// Route `Screen` or `Terminal` into the `Place("remote")` multi-tab workbench when `Place("remote")` is active.
-pub fn remote_page_in_workbench(src : sfbase::Source, p : sfbase::Page) -> Bool {
-  guard sfbase::workspace_in_view(src).0 is Some(w) else { return false }
-  match p {
-    sfbase::Page::Screen(at) => {
-      sfbase::remote_tab_open(src, w.id, .Screen(at)) |> ignore
-      show_page()
-      true
-    }
-    sfbase::Page::Terminal(at) => {
-      sfbase::remote_tab_open(src, w.id, .Terminal(at)) |> ignore
-      show_page()
-      true
-    }
-    _ => false
-  }
 }
 
 ///|
@@ -113,10 +96,14 @@ pub fn station_page_beside(src : sfbase::Source, r : sfbase::ChatRef, p : sfbase
           tab = station_tab_key("terminal", at.station, screen=term_id, cwd=at.cwd)
         }
       }
+      let th_r = match signals::untracked(fn() { sfbase::chat_view_now(src, r) }) {
+        Some(cv) => sfbase::chat_remote_ref(r, cv)
+        Option::None => r
+      }
       let chat = if sfbase::terminal_open_chat(at.terminal) != "" {
         sfbase::terminal_open_chat(at.terminal)
-      } else if at.station == r.station && sfbase::terminal_is_new(term_id) && at.cwd == "" {
-        r.session
+      } else if at.station == th_r.station && sfbase::terminal_is_new(term_id) && at.cwd == "" {
+        th_r.session
       } else {
         ""
       }
@@ -128,10 +115,7 @@ pub fn station_page_beside(src : sfbase::Source, r : sfbase::ChatRef, p : sfbase
       station_tab_key("drive", at.station)
     }
     .Setting(.Station(station)) => station_tab_key("station", station)
-    // 共享调试 with a station's step first (a chat's link to it, a request's 查看步骤): beside the chat too,
-    // not the settings' place in its place (the sidebar and the page swapped, and swapped back after)
-    // 共享调试 with a station's step first (a chat's link to it, a request's 查看步骤): beside the chat too,
-    // not the settings' place in its place (the sidebar and the page swapped, and swapped back after)
+    // A chat link to a station's 共享调试 opens beside it. Requests that need this device approved open 安全.
     .Setting(.AdbShare(station)) => station_tab_key("adb", station)
     _ => return false
   }
@@ -166,7 +150,20 @@ fn station_tab_name(src : sfbase::Source, tab : String) -> Option[String] {
   if kind == "screen" {
     let card = src.topic("screenCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("screen", codec::Json::String(screen))]; collections::ordered_map_from_array(pairs) })).get().value
     let name = settings::text(card, "title")
-    return Some(if name == "" { sf::t("web-pages.screen.section") } else { name })
+    if name != "" {
+      return Some(name)
+    }
+    // (untitled: named by its kind, as the station's screens list has it: sfpages' remote_node, side_mark_of's icon)
+    let sk = settings::text(card, "kind")
+    return Some(if sk == "browser" || screen.starts_with("browser:") {
+      sf::t("core-views.screen.kind.browser")
+    } else if screen.starts_with("android:") {
+      sf::t("core-views.screen.kind.android")
+    } else if sk == "simulator" {
+      sf::t("core-views.screen.kind.simulator")
+    } else {
+      sf::t("web-pages.screen.section")
+    })
   }
   if kind == "terminal" {
     if screen.starts_with("new") {
@@ -212,3 +209,23 @@ fn station_tab_page(r : sfbase::ChatRef, tab : String) -> Option[sfbase::Page] {
 
 ///|
 // moved to 00_init_order.pion: panel_terminal_pages
+
+///|
+/// Route `Screen` or `Terminal` into the `Place("remote")` multi-tab workbench when `Place("remote")` is active (实验性功能's
+/// remoteWorkspace off: its workbench as it was).
+pub fn remote_page_in_workbench(src : sfbase::Source, p : sfbase::Page) -> Bool {
+  guard sfbase::workspace_in_view(src).0 is Some(w) else { return false }
+  match p {
+    sfbase::Page::Screen(at) => {
+      sfbase::remote_tab_open(src, w.id, .Screen(at)) |> ignore
+      show_page()
+      true
+    }
+    sfbase::Page::Terminal(at) => {
+      sfbase::remote_tab_open(src, w.id, .Terminal(at)) |> ignore
+      show_page()
+      true
+    }
+    _ => false
+  }
+}

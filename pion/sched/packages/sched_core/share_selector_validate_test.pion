@@ -1,0 +1,59 @@
+///| `validate_share_selector_json`: a shared profile's `share.selector` checked before a station writes it.
+
+import "form"
+
+fn sel_errors(s : String) -> Int {
+  match validate_share_selector_json(parse(s)) {
+    form::Json::Arr(xs) => xs.length()
+    _ => -1
+  }
+}
+
+test "a share selector given alone is refused for what matching would refuse, and taken where it names something" {
+  for good in [
+    "{\"matchLabels\":{\"工作区白名单\":\"true\"}}", "{\"egressGroup\":\"egress-east\"}",
+    "{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"In\",\"values\":[\"east\"]}],\"egressGroup\":\"egress-east\"}",
+    "{\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"DoesNotExist\"}]}",
+  ] {
+    sched_must(sel_errors(good) == 0, "good: " + good)
+    sched_must(matches_share_selector_json(parse(good), parse("{\"工作区白名单\":\"true\",\"zone\":\"east\"}"), "egress-east") || good.contains("DoesNotExist"), "matching takes it: " + good)
+  }
+  for bad in [
+    "{}", "{\"matchLabels\":{}}", "{\"matchLabels\":null}", "{\"egressGroup\":\"\"}", "{\"matchLabels\":{\"zone\":7}}",
+    "{\"matchLabels\":\"east\"}", "{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"Like\",\"values\":[\"east\"]}]}",
+    "{\"matchExpressions\":[{\"operator\":\"Exists\"}]}", "{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"In\"}]}",
+    "{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"Exists\",\"values\":[\"x\"]}]}",
+    "{\"matchLabels\":{\"zone\":\"east\"},\"matchLabel\":{}}", "{\"selector\":{\"matchLabels\":{\"zone\":\"east\"}}}",
+    "{\"stations\":[\"east-1\"]}", "\"all\"", "[\"east-1\"]", "true", "null",
+  ] {
+    sched_must(sel_errors(bad) > 0, "refused: " + bad)
+  }
+}
+
+test "a share selector is refused with an empty label key or past its bounds" {
+  sched_must(sel_errors("{\"matchLabels\":{\"\":\"x\"}}") > 0, "empty label key")
+  let many : Array[String] = []
+  for i in 0..<65 {
+    many.push("\"k" + i.to_string() + "\":\"v\"")
+  }
+  sched_must(sel_errors("{\"matchLabels\":{" + many.join(",") + "}}") > 0, "65 labels")
+  let _ = many.pop()
+  sched_must(sel_errors("{\"matchLabels\":{" + many.join(",") + "}}") == 0, "64 labels")
+  let exprs : Array[String] = []
+  for i in 0..<65 {
+    exprs.push("{\"key\":\"k" + i.to_string() + "\",\"operator\":\"Exists\"}")
+  }
+  sched_must(sel_errors("{\"matchExpressions\":[" + exprs.join(",") + "]}") > 0, "65 expressions")
+  let values : Array[String] = []
+  for i in 0..<65 {
+    values.push("\"v" + i.to_string() + "\"")
+  }
+  sched_must(sel_errors("{\"matchExpressions\":[{\"key\":\"k\",\"operator\":\"In\",\"values\":[" + values.join(",") + "]}]}") > 0, "65 values")
+  let mut long = ""
+  for _ in 0..<257 {
+    long = long + "x"
+  }
+  sched_must(sel_errors("{\"matchLabels\":{\"" + long + "\":\"v\"}}") > 0, "long key")
+  sched_must(sel_errors("{\"matchLabels\":{\"k\":\"" + long + "\"}}") > 0, "long value")
+  sched_must(sel_errors("{\"matchExpressions\":[{\"key\":\"k\",\"operator\":\"In\",\"values\":[\"" + long + "\"]}]}") > 0, "long expression value")
+}

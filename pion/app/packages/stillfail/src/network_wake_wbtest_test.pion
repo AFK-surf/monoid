@@ -1,0 +1,104 @@
+import "codec"
+import "collections"
+import "core"
+import "hostapi"
+import "sfbase"
+import "signals"
+import "ui"
+
+///|
+test "Network wake defers a synchronous update before client.wake returns" {
+  sfbase::reset()
+  let t = ui::Tester::new(fn(_) { }, w=390.0, h=844.0, platform=2, loc="src/stillfail/network_wake_wbtest_test.pion:1@stillfail")
+  let now = signals::ref_new(1000.0)
+  core::serve(fn(_) { }, clock=fn() { now.v }) |> ignore
+  core::set_drag_flush_scheduler(Some(fn(_, _) { }))
+  core::receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}", None)
+  let sub = core::subscribe("chats")
+  let id = core::sub_id("chats")
+  let send = fn(n : Int) {
+    core::receive("{\"id\":\{id},\"value\":{\"n\":\{n}},\"conn\":7,\"authGen\":2}", None)
+  }
+  send(1)
+  let woke = signals::ref_new(false)
+  let src = sfbase::made_source(call=fn(name, params, _) {
+    if name == "client.wake" && params.stringify().contains("\"network\":true") {
+      send(2)
+      woke.v = core::has_drag_deferred()
+    }
+  })
+  sfbase::attend(src, "", false)
+  reports_wake_hooks()
+  t.post(hostapi::system_channel, "{\"network\":true}")
+  t.frame()
+  if !woke.v { panic("wake applied its reply immediately") }
+  now.v = 1350.0
+  core::drag_flush_tick()
+  if !core::has_drag_deferred() { panic("short quiet window") }
+  now.v = 1351.0
+  core::drag_flush_tick()
+  if core::has_drag_deferred() { panic("long quiet window") }
+  core::unsubscribe(sub)
+  core::set_drag_flush_scheduler(None)
+  core::serve_end()
+  sfbase::set_on_network(None)
+  sfbase::set_on_shown(None)
+  sfbase::set_on_memory_warning(None)
+  t.dispose()
+  sfbase::reset()
+}
+
+///|
+test "memory warning via reports_wake_hooks trims idle chat_images and pictures while keeping watched ones" {
+  sfbase::reset()
+  let t = ui::Tester::new(fn(_) { }, w=390.0, h=844.0, platform=2, loc="src/stillfail/network_wake_wbtest_test.pion:52@stillfail")
+  let pic_ids : Array[Int] = []
+  core::serve(fn(msg) {
+    if (match codec::parse_json(msg) { Ok(x) => x, Err(_) => codec::Json::Null }) is codec::Json::Object(m) {
+      if collections::ordered_map_get_mapkey(m, "call") == Some(codec::Json::String("picture")) {
+        match collections::ordered_map_get_mapkey(m, "id") {
+          Some(codec::Json::Number(n, _)) => pic_ids.push(n.to_int())
+          _ => ()
+        }
+      }
+    }
+  })
+  |> ignore
+  core::receive("{\"auth\":{\"conn\":1,\"global\":1,\"aggregate\":1,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}", None)
+  let idle_pic_url = "https://pictures.example/mw-idle.jpg"
+  let watched_pic_url = "https://pictures.example/mw-watched.jpg"
+  (pictures.shown)(idle_pic_url, 1) |> ignore
+  (pictures.shown)(watched_pic_url, 1) |> ignore
+  for id in pic_ids {
+    core::receive("{\"id\":\{id},\"ok\":{}}", Some("\x89PNG".to_bytes()))
+  }
+  let idle_pic_key = (pictures.shown)(idle_pic_url, 1)
+  let watched_pic_key = (pictures.shown)(watched_pic_url, 1)
+  let stop_pic = signals::effect(fn() { (pictures.shown)(watched_pic_url, 1) |> ignore }, loc="src/stillfail/network_wake_wbtest_test.pion:76@stillfail")
+  let done : collections::OrderedMap[String, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = collections::ordered_map_new()
+  chat_images.get("st", "mw-idle", "mem:ci-sf/idle", fn(_, d) { done.set("mw-idle", d) }) |> ignore
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "mw-idle")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(collections::bytes_make(40, 1.to_byte())))))
+  chat_images.get("st", "mw-watched", "mem:ci-sf/watched", fn(_, d) { done.set("mw-watched", d) }) |> ignore
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "mw-watched")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(collections::bytes_make(40, 1.to_byte())))))
+  let stop_ci = signals::effect(fn() { chat_images.held_told("mw-watched") |> ignore }, loc="src/stillfail/network_wake_wbtest_test.pion:82@stillfail")
+  if !(ui::has_image(idle_pic_key) && ui::has_image(watched_pic_key) && ui::has_image("mem:ci-sf/idle") && ui::has_image("mem:ci-sf/watched")) {
+    panic("expected all images loaded before memory warning")
+  }
+  reports_wake_hooks()
+  t.post(hostapi::system_channel, "{\"memory_warning\":true}")
+  t.frame()
+  if ui::has_image("mem:ci-sf/idle") { panic("idle chat image evicted") }
+  if !(ui::has_image("mem:ci-sf/watched")) { panic("watched chat image kept") }
+  if ui::has_image(idle_pic_key) { panic("idle picture evicted") }
+  if !(ui::has_image(watched_pic_key)) { panic("watched picture kept") }
+  stop_pic()
+  stop_ci()
+  chat_images.clear()
+  (pictures.trim_idle)()
+  core::serve_end()
+  sfbase::set_on_network(None)
+  sfbase::set_on_shown(None)
+  sfbase::set_on_memory_warning(None)
+  t.dispose()
+  sfbase::reset()
+}

@@ -1,0 +1,44 @@
+// A vault's items (`vaultItems`), as the core makes them and the app reads them, whole (`view_pipe.pion`). The names are
+// `shared/shapes/vault.ts`' own, and so is what each field says.
+
+import "json"
+
+/// A field of an item not opened.
+#derive(Eq, Json)
+pub struct TypedVaultField {
+  pub key : String
+  pub label : String
+  pub value : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedVaultItem {
+  pub id : String
+  pub name : Option[String]
+  #json(default = "")
+  pub kind : String
+  #json(default = "")
+  pub about : String
+  pub listed : Bool
+  pub modes : Rows[String]
+  pub hosts : Rows[String]
+  #json(default = "")
+  pub env : String
+  #json(default = "")
+  pub lasts : String
+  #json(default = false)
+  pub mine : Bool
+  pub kind_text : String
+  pub agent_text : String
+  pub line_text : String
+  pub how_text : String
+  pub lasts_text : String
+  pub shut : Rows[TypedVaultField]
+}
+
+#derive(Eq, Json)
+pub struct TypedVaultItemsView {
+  pub open : Bool
+  pub items : Rows[TypedVaultItem]
+}

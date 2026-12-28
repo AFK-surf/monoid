@@ -9,6 +9,16 @@ fn FarviewInstall::from_dir(dir : String) -> FarviewInstall {
   FarviewInstall::{host:dir+"/bin/host.exe",agent:dir+"/bin/agent.exe",dir,release:None}
 }
 
+fn farview_legacy_agent_path(legacy_bin : String) -> String {
+  let mut end = legacy_bin.length()
+  while end > 0 {
+    let c = legacy_bin.code_unit_at(end - 1)
+    if c == 47 || c == 92 { return legacy_bin.slice(0, end) + "agent.exe" }
+    end = end - 1
+  }
+  "agent.exe"
+}
+
 fn farview_install(w : World, browser : base_codec::Json, legacy_bin : String) -> Option[FarviewInstall] {
   match base_codec::json_get(browser,"farview") {
     Some(Bool(false)) => return None
@@ -16,16 +26,15 @@ fn farview_install(w : World, browser : base_codec::Json, legacy_bin : String) -
     _ => ()
   }
   if legacy_bin != "" {
-    let parts = legacy_bin.split("/")
-    let agent = legacy_bin.slice(0,legacy_bin.length()-parts[parts.length()-1].length())+"agent.exe"
+    let agent = farview_legacy_agent_path(legacy_bin)
     return Some(FarviewInstall::{host:legacy_bin,agent,dir:"",release:None})
   }
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
   let release = match farview_release(os+"-"+arch) { Some(release) => release; None => return None }
-  let home = env_get(w,"HOME").unwrap_or("")
-  let fallback_cache = if os == "darwin" { home+"/Library/Caches" } else { env_get(w,"XDG_CACHE_HOME").unwrap_or(home+"/.cache") }
-  let cache = env_get(w,"STILLFAIL_NATIVE_CACHE").unwrap_or(fallback_cache+"/stillfail-native")
+  let home = station_sys::env_homedir()
+  let fallback_cache = if os == "darwin" { home+"/Library/Caches" } else { connects_env_get(w,"XDG_CACHE_HOME").unwrap_or(home+"/.cache") }
+  let cache = connects_env_get(w,"STILLFAIL_NATIVE_CACHE").unwrap_or(fallback_cache+"/stillfail-native")
   let install = FarviewInstall::from_dir(cache+"/farview/"+FARVIEW_REV+"-"+release.target)
   Some(FarviewInstall::{ ..install, release:Some(release) })
 }

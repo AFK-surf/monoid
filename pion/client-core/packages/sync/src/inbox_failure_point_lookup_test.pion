@@ -1,0 +1,507 @@
+// Differential and scale tests for `ClientCore::inbox_failure_dismissed` vs
+// `inbox_is_dismissed(inbox_state_shown(ws), "fail:" + key, key)`.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "store"
+
+fn ifp_count(s : sqlite_shell::SqliteShell, from : Int, stmt : String) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i] == stmt { n += 1 }
+  }
+  n
+}
+
+fn ifp_steps(s : sqlite_shell::SqliteShell, from : Int, stmt : String) -> Int64 {
+  let mut total = 0L
+  for i in from..<s.ran.length() {
+    if s.ran[i] == stmt { total += s.ran_steps[i] }
+  }
+  total
+}
+
+fn ifp_clear_memos(core : ClientCore) -> Unit {
+  core.inbox_memo.records.clear()
+  core.inbox_memo.dismissed_keys.clear()
+  core.inbox_memo.shown.clear()
+}
+
+fn ifp_assert_eq(core : ClientCore, ws : String, key : String, expected : Bool, label : String) -> Unit {
+  ifp_clear_memos(core)
+  let fast = core.inbox_failure_dismissed(ws, key)
+  ifp_clear_memos(core)
+  let ref_val = inbox_is_dismissed(core.inbox_state_shown(ws), "fail:" + key, key)
+  imt_must(fast == ref_val && fast == expected, label + ": fast=" + fast.to_string() + " ref=" + ref_val.to_string() + " exp=" + expected.to_string())
+}
+
+fn ifp_put_row(db : sql::Sql, ws : String, sub : String, key : String, json : String) -> Unit {
+  let _ = dns_ok(db.run(
+    "INSERT OR REPLACE INTO inbox_item(ws, sub, kind, key, json) VALUES (?, ?, 'dismissed', ?, ?)",
+    params=[base_codec::json_str(ws), base_codec::json_str(sub), base_codec::json_str(key), base_codec::json_str(json)],
+  ))
+}
+
+fn ifp_seed_distractors(db : sql::Sql, ws : String, sub : String, count : Int) -> Unit {
+  dns_ok(db.exec(store::INBOX_ITEM_DDL))
+  dns_ok(db.exec("BEGIN"))
+  for i in 0..<count {
+    ifp_put_row(db, ws, sub, "fail:" + DL_ST + "/hist-" + i.to_string() + "@1000", "{\"at\":1000}")
+  }
+  dns_ok(db.exec("COMMIT"))
+}
+
+test "inbox_failure_dismissed: missing table, 240-distractor differential matrix, former pref, and who=None" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "ifp-matrix", 0)
+  core.set_viewer("lin@example.com", sub="u-alice")
+  let ws = CO_WS
+
+  // 1. Table missing: absent and failsGone match inbox_state_shown without creating inbox_item.
+  let k_pref = DL_ST + "/p1@100"
+  let k_miss = DL_ST + "/miss@100"
+  imt_ok(core, 1, "prefs.set", "{\"failsGone\":{\"" + ws + "\":[\"" + k_pref + "\"]}}")
+  ifp_assert_eq(core, ws, k_pref, true, "missing-table-pref")
+  ifp_assert_eq(core, ws, k_miss, false, "missing-table-miss")
+  let made = dns_ok(core.db.all("SELECT name FROM sqlite_master WHERE type='table' AND name='inbox_item'", params=[]))
+  imt_must(made.length() == 0, "missing table must not be created")
+
+  // 2. Differential matrix (<= 256 rows so `inbox_trim` in `inbox_state_of` keeps `tier: 1` tombstones)
+  // covering precedence, tombstone, failsGone, corrupt, and empty-key cases.
+  let k_canon = DL_ST + "/canon@1"
+  let k_ctomb = DL_ST + "/ctomb@1"
+  let k_leg = DL_ST + "/leg@1"
+  let k_ltomb = DL_ST + "/ltomb@1"
+  let k_fg = DL_ST + "/fg@1"
+  let k_rare = DL_ST + "/rare@1"
+  let k_raretomb = DL_ST + "/raretomb@1"
+  let k_bad = DL_ST + "/bad@1"
+  ifp_seed_distractors(core.db, ws, "u-alice", 240)
+  // Scale at 1,012 rows is tested below in `chat.open cold with 1012 inbox_item rows`;
+  // above `INBOX_ENTRIES_MOST` (256), `inbox_trim_items` drops `tier: 1` tombstones before `tier: 2` active rows.
+  ifp_put_row(core.db, ws, "u-alice", "fail:" + k_canon, "{\"at\":2010}")
+  ifp_put_row(core.db, ws, "u-alice", "fail:" + k_ctomb, "{\"at\":2020,\"deleted\":true}")
+  ifp_put_row(core.db, ws, "u-alice", k_ctomb, "{\"at\":2015}")
+  ifp_put_row(core.db, ws, "u-alice", k_leg, "{\"at\":2010}")
+  ifp_put_row(core.db, ws, "u-alice", k_ltomb, "{\"at\":2020,\"deleted\":true}")
+  ifp_put_row(core.db, ws, "u-alice", "fail:fail:" + k_raretomb, "{\"at\":2020,\"deleted\":true}")
+  ifp_put_row(core.db, ws, "u-alice", "fail:", "{\"at\":2010}")
+  imt_ok(core, 2, "prefs.set", "{\"failsGone\":{\"" + ws + "\":[\"" + k_ctomb + "\",\"" + k_ltomb + "\",\"" + k_fg + "\",\"fail:" + k_rare + "\",\"fail:" + k_raretomb + "\",\"" + k_bad + "\"]}}")
+
+  ifp_assert_eq(core, ws, k_canon, true, "canonical-dismissed")
+  ifp_assert_eq(core, ws, k_ctomb, false, "canonical-tombstone-beats-legacy-and-pref")
+  ifp_assert_eq(core, ws, k_leg, true, "legacy-dismissed")
+  ifp_assert_eq(core, ws, k_ltomb, false, "legacy-tombstone-beats-pref")
+  ifp_assert_eq(core, ws, k_fg, true, "absent-in-pref")
+  ifp_assert_eq(core, ws, k_miss, false, "absent-not-in-pref")
+  ifp_assert_eq(core, ws, k_rare, true, "rare-pref-with-fail-prefix")
+  ifp_assert_eq(core, ws, k_raretomb, false, "rare-pref-blocked-by-double-fail-tombstone")
+  ifp_assert_eq(core, ws, "", true, "empty-key-canonical-fail-colon")
+
+  // Corrupt entry on the queried key must not be cached and falls back to failsGone.
+  ifp_put_row(core.db, ws, "u-alice", "fail:" + k_bad, "{\"at\":-1}")
+  ifp_assert_eq(core, ws, k_bad, true, "corrupt-entry-falls-back-to-pref")
+  ifp_clear_memos(core)
+  imt_must(core.inbox_failure_dismissed(ws, k_bad), "corrupt-entry-repeat")
+  imt_must(core.inbox_memo.dismissed_keys.length() == 0, "corrupt entry must not be cached")
+  let _ = dns_ok(core.db.run("DELETE FROM inbox_item WHERE ws = ? AND key = ?", params=[base_codec::json_str(ws), base_codec::json_str("fail:" + k_bad)]))
+
+  // 3. Unmigrated INBOX_FORMER_PREF falls back to LWW merge in inbox_state_shown.
+  let k_lww_win = DL_ST + "/lww-win@1"
+  let k_lww_lose = DL_ST + "/lww-lose@1"
+  ifp_put_row(core.db, ws, "u-alice", "fail:" + k_lww_win, "{\"at\":100}")
+  ifp_put_row(core.db, ws, "u-alice", "fail:" + k_lww_lose, "{\"at\":50,\"deleted\":true}")
+  let former = "{\"sub\":\"u-alice\",\"state\":{\"v\":1,\"dismissed\":{\"fail:" + k_lww_win + "\":{\"at\":50,\"deleted\":true},\"fail:" + k_lww_lose + "\":{\"at\":100}},\"snoozed\":{}},\"owed\":[],\"met\":[]}"
+  dns_ok(store::put_workspace_pref(core.db, ws, store::INBOX_FORMER_PREF, former))
+  ifp_assert_eq(core, ws, k_lww_win, true, "former-pref-lww-row-wins")
+  ifp_assert_eq(core, ws, k_lww_lose, true, "former-pref-lww-doc-wins")
+  dns_ok(store::delete_workspace_pref(core.db, ws, store::INBOX_FORMER_PREF))
+
+  // 4. who == None skips workspace_pref and inbox_item entirely and reads failsGone.
+  core.membership.account_sub = ""
+  imt_must(core.progress_who(ws).is_none(), "expected progress_who=None")
+  ifp_clear_memos(core)
+  let from_none = sh.ran.length()
+  imt_must(core.inbox_failure_dismissed(ws, k_fg), "who-none-in-pref")
+  imt_must(!core.inbox_failure_dismissed(ws, k_canon), "who-none-ignores-inbox-item")
+  imt_must(ifp_count(sh, from_none, store::INBOX_ITEMS_BY_KEYS) == 0 && ifp_count(sh, from_none, store::INBOX_ITEMS_OF_WS) == 0, "who-none must not query inbox_item")
+  imt_must(ifp_count(sh, from_none, store::sql_pref_get()) == 0, "who-none must not query workspace_pref")
+  sh.dispose()
+}
+
+test "inbox_failure_dismissed: read-only, invalidation, db/sub switch, and preload preservation" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "ifp-inv-a", 0)
+  let other = co_open(rt, sh, "ifp-inv-b", 0)
+  core.set_viewer("lin@example.com", sub="u-alice")
+  let ws = CO_WS
+  let k = DL_ST + "/inv@1"
+  dns_ok(core.db.exec(store::INBOX_ITEM_DDL))
+  dns_ok(other.db.exec(store::INBOX_ITEM_DDL))
+
+  // Cold miss queries INBOX_ITEMS_BY_KEYS once; warm repeat queries 0 times.
+  let f0 = sh.ran.length()
+  imt_must(!core.inbox_failure_dismissed(ws, k), "initial false")
+  imt_must(ifp_count(sh, f0, store::INBOX_ITEMS_BY_KEYS) == 1, "cold point query")
+  let f1 = sh.ran.length()
+  imt_must(!core.inbox_failure_dismissed(ws, k), "warm repeat false")
+  imt_must(ifp_count(sh, f1, store::INBOX_ITEMS_BY_KEYS) == 0 && ifp_count(sh, f1, store::INBOX_ITEMS_OF_WS) == 0, "warm repeat 0 inbox SQL")
+
+  // Dismiss and undo invalidate dismissed_keys (and records).
+  imt_ok(core, 1, "inbox.dismiss", "{\"workspace\":\"" + ws + "\",\"key\":\"fail:" + k + "\"}")
+  imt_must(core.inbox_failure_dismissed(ws, k), "after dismiss true")
+  imt_ok(core, 2, "inbox.dismiss", "{\"workspace\":\"" + ws + "\",\"key\":\"fail:" + k + "\",\"undo\":true}")
+  imt_must(!core.inbox_failure_dismissed(ws, k), "after undo false")
+
+  // ROLLBACK invalidates cleanly.
+  ifp_clear_memos(core)
+  dns_ok(core.db.exec("BEGIN"))
+  ifp_put_row(core.db, ws, "u-alice", "fail:" + k, "{\"at\":50}")
+  dns_ok(core.db.exec("ROLLBACK"))
+  imt_must(!core.inbox_failure_dismissed(ws, k), "after rollback false")
+
+  // prefs_override and account_doc failsGone updates take effect immediately.
+  let k_over = DL_ST + "/over@1"
+  core.prefs_override = Some(base_codec::json_obj([("failsGone", base_codec::json_obj([(ws, base_codec::json_arr([base_codec::json_str(k_over)]))]))]))
+  imt_must(core.inbox_failure_dismissed(ws, k_over), "prefs_override true")
+  core.prefs_override = None
+  imt_must(!core.inbox_failure_dismissed(ws, k_over), "prefs_override cleared false")
+  imt_ok(core, 3, "prefs.set", "{\"failsGone\":{\"" + ws + "\":[\"" + k_over + "\"]}}")
+  imt_must(core.inbox_failure_dismissed(ws, k_over), "account_doc failsGone true")
+
+  // Switching viewer sub (keyed cache isolation without clearing memos) and db handle do not leak cached decisions.
+  ifp_put_row(core.db, ws, "u-alice", "fail:" + k, "{\"at\":60}")
+  ifp_put_row(core.db, ws, "u-bob", "fail:" + k, "{\"at\":60,\"deleted\":true}")
+  ifp_clear_memos(core)
+  imt_must(core.inbox_failure_dismissed(ws, k), "alice true")
+  core.membership.account_sub = "u-bob"
+  imt_must(!core.inbox_failure_dismissed(ws, k), "bob false")
+  core.membership.account_sub = "u-alice"
+  let saved_db = core.db
+  core.db = other.db
+  imt_must(!core.inbox_failure_dismissed(ws, k), "switched db false")
+  core.db = saved_db
+
+  // Read-only handle never populates dismissed_keys and sees external writes immediately.
+  let k_ro = DL_ST + "/ro@1"
+  ifp_clear_memos(core)
+  core.db.set_read_only(true)
+  imt_must(!core.inbox_failure_dismissed(ws, k_ro), "read-only initial false")
+  imt_must(core.inbox_memo.dismissed_keys.length() == 0, "read-only must not cache")
+  core.db.set_read_only(false)
+  ifp_put_row(core.db, ws, "u-alice", "fail:" + k_ro, "{\"at\":70}")
+  core.db.set_read_only(true)
+  imt_must(core.inbox_failure_dismissed(ws, k_ro), "read-only sees external write")
+  imt_must(core.inbox_memo.dismissed_keys.length() == 0, "read-only still empty")
+  core.db.set_read_only(false)
+
+  // Does not consume preloaded inbox rows.
+  ifp_clear_memos(core)
+  imt_must(dns_ok(store::inbox_items_made(core.db)), "made")
+  dns_ok(store::preload_workspace_prefs(core.db, ws, [store::INBOX_FORMER_PREF]))
+  let k_pre = DL_ST + "/pre@1"
+  let f2 = sh.ran.length()
+  imt_must(!core.inbox_failure_dismissed(ws, k_pre), "point during preload")
+  imt_must(ifp_count(sh, f2, store::INBOX_ITEMS_BY_KEYS) == 1 && ifp_count(sh, f2, store::INBOX_ITEMS_OF_WS) == 0, "used point lookup")
+  let f3 = sh.ran.length()
+  let pre_rows = dns_ok(store::inbox_items_read(core.db, ws))
+  imt_must(pre_rows.length() >= 2 && ifp_count(sh, f3, store::INBOX_ITEMS_OF_WS) == 0, "preload stayed intact")
+  other.stop()
+  sh.dispose()
+}
+
+test "chat.open cold with 1012 inbox_item rows uses primary key point lookup and warm repeat issues 0 inbox SQL" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  core.set_viewer("lin@example.com", sub="u-alice")
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("W")), ("rev", base_codec::json_int(1)), ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])),
+    ("stations", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("S1")), ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true))])])),
+  ])
+  let _ = store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(1000L))
+  cfn_seed(core, 1, cfn_agent("k", 1, 5000))
+  let key = DL_ST + "/c8@5000"
+  ifp_seed_distractors(core.db, OPS_WS, "u-alice", 1011)
+  ifp_put_row(core.db, OPS_WS, "u-alice", "fail:" + key, "{\"at\":5000}")
+  ifp_clear_memos(core)
+  core.db.invalidate_caches()
+
+  let from_cold = sh.ran.length()
+  let page = cfn_open(core, 1)
+  cfn_check(page, key, true)
+  let cold_full = ifp_count(sh, from_cold, store::INBOX_ITEMS_OF_WS)
+  let cold_pt = ifp_count(sh, from_cold, store::INBOX_ITEMS_BY_KEYS)
+  let cold_steps = ifp_steps(sh, from_cold, store::INBOX_ITEMS_BY_KEYS)
+  imt_must(cold_full == 0, "cold chat.open scanned inbox_item: " + cold_full.to_string())
+  imt_must(cold_pt == 1, "cold chat.open expected 1 point lookup, got " + cold_pt.to_string())
+  imt_must(cold_steps > 0L && cold_steps < 100L, "cold point lookup VM steps too high: " + cold_steps.to_string())
+  let _ = psr_wire(core, "{\"id\":1,\"unsubscribe\":true}")
+
+  // Warm repeat open hits dismissed_keys with 0 inbox SQL.
+  let from_warm = sh.ran.length()
+  cfn_check(cfn_open(core, 2), key, true)
+  imt_must(ifp_count(sh, from_warm, store::INBOX_ITEMS_OF_WS) == 0 && ifp_count(sh, from_warm, store::INBOX_ITEMS_BY_KEYS) == 0, "warm repeat must issue 0 inbox SQL")
+  sh.dispose()
+}
+
+fn ifp_set_row_state(db : sql::Sql, ws : String, sub : String, key : String, state : Int) -> Unit {
+  if state == 0 {
+    let _ = dns_ok(db.run(
+      "DELETE FROM inbox_item WHERE ws = ? AND sub = ? AND kind = 'dismissed' AND key = ?",
+      params=[base_codec::json_str(ws), base_codec::json_str(sub), base_codec::json_str(key)],
+    ))
+  } else if state == 1 {
+    ifp_put_row(db, ws, sub, key, "{\"at\":100}")
+  } else {
+    ifp_put_row(db, ws, sub, key, "{\"at\":100,\"deleted\":true}")
+  }
+}
+
+fn ifp_prefs_json(ws : String, keys : Array[String]) -> base_codec::Json {
+  let arr : Array[base_codec::Json] = []
+  for k in keys { arr.push(base_codec::json_str(k)) }
+  base_codec::json_obj([("failsGone", base_codec::json_obj([(ws, base_codec::json_arr(arr))]))])
+}
+
+test "R2 P1: legacy tombstone with failsGone canonical agrees across cold chat.open, list, and warm chat.open" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  core.set_viewer("lin@example.com", sub="u-alice")
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("W")), ("rev", base_codec::json_int(1)), ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])),
+    ("stations", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("S1")), ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true))])])),
+  ])
+  let _ = store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(1000L))
+  cfn_seed(core, 1, cfn_agent("k", 1, 5000))
+  let key = DL_ST + "/c8@5000"
+  imt_ok(core, 1, "inbox.dismiss", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\",\"undo\":true}")
+  imt_ok(core, 2, "prefs.set", "{\"failsGone\":{\"" + OPS_WS + "\":[\"fail:" + key + "\"]}}")
+  ifp_clear_memos(core)
+  core.db.invalidate_caches()
+
+  let from_cold = sh.ran.length()
+  let cold_page = cfn_open(core, 1)
+  cfn_check(cold_page, key, true)
+  imt_must(ifp_count(sh, from_cold, store::INBOX_ITEMS_OF_WS) == 0, "cold chat.open must not full-scan inbox_item")
+  let _ = psr_wire(core, "{\"id\":1,\"unsubscribe\":true}")
+
+  let list_keys = core.current_fails_gone_for_station(DL_ST)
+  imt_must(list_keys.contains(key), "list current_fails_gone_for_station must agree: true")
+
+  let from_warm = sh.ran.length()
+  let warm_page = cfn_open(core, 2)
+  cfn_check(warm_page, key, true)
+  imt_must(ifp_count(sh, from_warm, store::INBOX_ITEMS_OF_WS) == 0 && ifp_count(sh, from_warm, store::INBOX_ITEMS_BY_KEYS) == 0, "warm chat.open must issue 0 inbox SQL")
+  sh.dispose()
+}
+
+test "R2 P1: 216-case (3^3 x 8) differential matrix and fail:-prefixed key match inbox_state_shown" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "ifp-216", 0)
+  core.set_viewer("lin@example.com", sub="u-alice")
+  let ws = CO_WS
+  dns_ok(core.db.exec(store::INBOX_ITEM_DDL))
+  let k = DL_ST + "/m@1"
+  let c = "fail:" + k
+  let d = "fail:fail:" + k
+  let combos : Array[Array[String]] = [
+    [], [k], [c], [d], [k, c], [c, k], [d, c], [c, d],
+  ]
+  let mut checked = 0
+  for sk in 0..<3 {
+    ifp_set_row_state(core.db, ws, "u-alice", k, sk)
+    for sc in 0..<3 {
+      ifp_set_row_state(core.db, ws, "u-alice", c, sc)
+      for sd in 0..<3 {
+        ifp_set_row_state(core.db, ws, "u-alice", d, sd)
+        for ci in 0..<combos.length() {
+          core.prefs_override = Some(ifp_prefs_json(ws, combos[ci]))
+          ifp_clear_memos(core)
+          let fast = core.inbox_failure_dismissed(ws, k)
+          ifp_clear_memos(core)
+          let ref_val = inbox_is_dismissed(core.inbox_state_shown(ws), c, k)
+          imt_must(
+            fast == ref_val,
+            "matrix mismatch sk=" + sk.to_string() + " sc=" + sc.to_string() + " sd=" + sd.to_string() +
+            " ci=" + ci.to_string() + " fast=" + fast.to_string() + " ref=" + ref_val.to_string(),
+          )
+          checked += 1
+        }
+      }
+    }
+  }
+  imt_must(checked == 216, "expected 216 cases, got " + checked.to_string())
+
+  // Key already prefixed with `fail:` still interacts with unprefixed `k` sharing the same root.
+  let kf = "fail:" + k
+  let cf = "fail:" + kf
+  for sk in 0..<3 {
+    ifp_set_row_state(core.db, ws, "u-alice", k, sk)
+    for skf in 0..<3 {
+      ifp_set_row_state(core.db, ws, "u-alice", kf, skf)
+      ifp_set_row_state(core.db, ws, "u-alice", cf, 0)
+      core.prefs_override = Some(ifp_prefs_json(ws, [k]))
+      ifp_clear_memos(core)
+      let fast = core.inbox_failure_dismissed(ws, kf)
+      ifp_clear_memos(core)
+      let ref_val = inbox_is_dismissed(core.inbox_state_shown(ws), cf, kf)
+      imt_must(fast == ref_val, "fail-prefixed key mismatch sk=" + sk.to_string() + " skf=" + skf.to_string())
+    }
+  }
+  sh.dispose()
+}
+
+test "R2 P2: one-shot read errors match inbox_state_shown without full scan and overlap path keeps preload" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fail_former : Array[Bool] = [false]
+  let fail_pt : Array[Bool] = [false]
+  let fail_full : Array[Bool] = [false]
+  let former_tries : Array[Int] = [0]
+  let pt_tries : Array[Int] = [0]
+  let guarded = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" {
+        let (text, ps) = b10k_stmt(args)
+        if text == store::sql_pref_get() && ps.length() >= 2 && b10k_param(ps, 1) == store::INBOX_FORMER_PREF {
+          former_tries[0] += 1
+          if fail_former[0] {
+            fail_former[0] = false
+            return shell::AskResult::Err(shell::ShellError::{ message: "injected former read failure" })
+          }
+        }
+        if text == store::INBOX_ITEMS_BY_KEYS {
+          pt_tries[0] += 1
+          if fail_pt[0] {
+            fail_pt[0] = false
+            return shell::AskResult::Err(shell::ShellError::{ message: "injected point read failure" })
+          }
+        }
+        if fail_full[0] && text == store::INBOX_ITEMS_OF_WS {
+          fail_full[0] = false
+          return shell::AskResult::Err(shell::ShellError::{ message: "injected full read failure" })
+        }
+      }
+      sh.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let core = co_open(rt, sh, "ifp-err", 0)
+  core.db = match store::open_account_db(guarded, "ifp-err") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  core.set_viewer("lin@example.com", sub="u-alice")
+  let ws = CO_WS
+  let k = DL_ST + "/err@1"
+  dns_ok(core.db.exec(store::INBOX_ITEM_DDL))
+  ifp_put_row(core.db, ws, "u-alice", "fail:" + k, "{\"at\":100,\"deleted\":true}")
+  imt_ok(core, 1, "prefs.set", "{\"failsGone\":{\"" + ws + "\":[\"fail:" + k + "\"]}}")
+
+  // 1. One-shot INBOX_FORMER_PREF read error matches inbox_state_shown with 0 full scans and empty records.
+  ifp_clear_memos(core)
+  core.db.invalidate_caches()
+  former_tries[0] = 0
+  let f0 = sh.ran.length()
+  fail_former[0] = true
+  let fast_former = core.inbox_failure_dismissed(ws, k)
+  imt_must(fast_former && !fail_former[0], "former err must fall back to prefs=true")
+  imt_must(former_tries[0] == 1, "expected 1 former pref read attempt, got " + former_tries[0].to_string())
+  imt_must(ifp_count(sh, f0, store::INBOX_ITEMS_OF_WS) == 0, "former err must not full-scan inbox_item")
+  imt_must(core.inbox_memo.records.length() == 0, "former err must leave records empty")
+  ifp_clear_memos(core)
+  core.db.invalidate_caches()
+  fail_former[0] = true
+  let ref_former = inbox_is_dismissed(core.inbox_state_shown(ws), "fail:" + k, k)
+  imt_must(fast_former == ref_former, "former err mismatch vs ref")
+
+  // 2. One-shot INBOX_ITEMS_BY_KEYS read error matches inbox_state_shown, reads once, caches nothing.
+  ifp_clear_memos(core)
+  pt_tries[0] = 0
+  let f1 = sh.ran.length()
+  fail_pt[0] = true
+  let fast_pt = core.inbox_failure_dismissed(ws, k)
+  imt_must(fast_pt && !fail_pt[0], "point err must fall back to prefs=true")
+  imt_must(pt_tries[0] == 1, "expected 1 point read attempt, got " + pt_tries[0].to_string())
+  imt_must(ifp_count(sh, f1, store::INBOX_ITEMS_OF_WS) == 0, "point err must not full-scan inbox_item")
+  imt_must(core.inbox_memo.records.length() == 0 && core.inbox_memo.dismissed_keys.length() == 0, "point err must not populate caches")
+  ifp_clear_memos(core)
+  fail_full[0] = true
+  let ref_pt = inbox_is_dismissed(core.inbox_state_shown(ws), "fail:" + k, k)
+  imt_must(fast_pt == ref_pt, "point err mismatch vs ref")
+
+  // 3. Same-root overlap path (`prefs=[fail:k]`, legacy `k` tombstone, `fail:k` & `fail:fail:k` absent) keeps preload intact.
+  let ko = DL_ST + "/overlap@1"
+  ifp_put_row(core.db, ws, "u-alice", ko, "{\"at\":100,\"deleted\":true}")
+  imt_ok(core, 2, "prefs.set", "{\"failsGone\":{\"" + ws + "\":[\"fail:" + ko + "\"]}}")
+  ifp_clear_memos(core)
+  dns_ok(core.db.flush_soon())
+  core.db.invalidate_caches()
+  imt_must(dns_ok(store::inbox_items_made(core.db)), "made")
+  imt_must(core.db.verified_tables.contains(store::INBOX_ITEM_TABLE), "inbox_item must be verified for preload")
+  dns_ok(store::preload_workspace_prefs(core.db, ws, [store::INBOX_FORMER_PREF]))
+  pt_tries[0] = 0
+  let f2 = sh.ran.length()
+  imt_must(core.inbox_failure_dismissed(ws, ko), "overlap path must return true")
+  imt_must(ifp_count(sh, f2, store::INBOX_ITEMS_OF_WS) == 0, "overlap path must not full-scan inbox_item")
+  imt_must(pt_tries[0] == 2, "overlap path expected 2 point queries, got " + pt_tries[0].to_string())
+  let f3 = sh.ran.length()
+  let pre_rows = dns_ok(store::inbox_items_read(core.db, ws))
+  imt_must(pre_rows.length() >= 2 && ifp_count(sh, f3, store::INBOX_ITEMS_OF_WS) == 0, "preload must stay intact after overlap path")
+  sh.dispose()
+}
+
+test "R2 P2/P3: length-prefixed cache keys avoid collisions and reset/drop clear dismissed_keys" {
+  imt_must(inbox_dismissed_ws_prefix("a") != inbox_dismissed_ws_prefix("a\u{0}b"), "ws prefix differs")
+  imt_must(!inbox_dismissed_cache_prefix("a\u{0}b", "u").starts_with(inbox_dismissed_ws_prefix("a")), "ws prefix cannot match longer ws")
+  imt_must(inbox_dismissed_cache_prefix("a|b", "c") != inbox_dismissed_cache_prefix("a", "b|c"), "pipe collision free")
+  imt_must(inbox_dismissed_cache_prefix("a\u{0}b", "c") != inbox_dismissed_cache_prefix("a", "b\u{0}c"), "nul collision free")
+  imt_must(inbox_dismissed_cache_prefix("1:a", "b") != inbox_dismissed_cache_prefix("a", "1:b"), "colon collision free")
+
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "ifp-keys", 0)
+  core.set_viewer("lin@example.com", sub="u\u{0}1")
+  dns_ok(core.db.exec(store::INBOX_ITEM_DDL))
+  let ws1 = "a"
+  let ws2 = "a\u{0}b"
+  let ws3 = "a|b"
+  for w in [ws1, ws2, ws3] {
+    let doc = base_codec::json_obj([
+      ("id", base_codec::json_str(w)), ("name", base_codec::json_str("W")), ("rev", base_codec::json_int(1)), ("role", base_codec::json_str("owner")),
+      ("members", base_codec::json_arr([])), ("stations", base_codec::json_arr([])),
+    ])
+    let _ = store::upsert_workspace(core.db, w, base_codec::json_stringify(doc), confirmed=Some(1000L))
+  }
+  let k = DL_ST + "/ck@1"
+  ifp_put_row(core.db, ws1, "u\u{0}1", "fail:" + k, "{\"at\":100}")
+  ifp_put_row(core.db, ws2, "u\u{0}1", "fail:" + k, "{\"at\":100,\"deleted\":true}")
+  ifp_put_row(core.db, ws3, "u\u{0}1", "fail:" + k, "{\"at\":100}")
+  imt_must(core.inbox_failure_dismissed(ws1, k), "ws1 active")
+  imt_must(!core.inbox_failure_dismissed(ws2, k), "ws2 tombstone")
+  imt_must(core.inbox_failure_dismissed(ws3, k), "ws3 active")
+
+  core.inbox_memo_drop_workspace(ws1)
+  let f0 = sh.ran.length()
+  imt_must(!core.inbox_failure_dismissed(ws2, k), "ws2 stays cached")
+  imt_must(core.inbox_failure_dismissed(ws3, k), "ws3 stays cached")
+  imt_must(ifp_count(sh, f0, store::INBOX_ITEMS_BY_KEYS) == 0, "unrelated workspaces kept cached")
+  let f1 = sh.ran.length()
+  imt_must(core.inbox_failure_dismissed(ws1, k), "ws1 reloaded after drop")
+  imt_must(ifp_count(sh, f1, store::INBOX_ITEMS_BY_KEYS) == 1, "dropped workspace re-queried")
+
+  core.inbox_memo_reset_account()
+  imt_must(core.inbox_memo.dismissed_keys.length() == 0, "reset account clears dismissed_keys")
+  sh.dispose()
+}

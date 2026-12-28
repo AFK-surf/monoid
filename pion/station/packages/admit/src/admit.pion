@@ -6,10 +6,14 @@ pub let PERSON_IDLE_MS : Double = 60000.0
 /// A command that has held the screen this long while another waits for it: its agent is told (once).
 pub let HELD_LONG_MS : Double = 600000.0
 
-/// How long a small task keeps the small-work slot to itself. A small task is brief; one still running after this
-/// (a `find ~` hung on a macOS station for 29 h, an agent's CI wait loop marked small) runs on, but no longer holds
-/// every later small task back while plain tasks pass it by.
-pub let SMALL_SLOT_MS : Double = 600000.0
+/// How long a small task keeps the small-work slot to itself. A small task takes seconds; one still running after this
+/// (a `find ~` hung for 29 h, a push and its CI wait marked small) runs on, but no longer holds every later small task
+/// back. From then on it takes task CPU slots as a plain task does (`Started::of`).
+pub let SMALL_SLOT_MS : Double = 30000.0
+
+/// How many small tasks may run at once while the memory is under pressure (`"high"`), those past their slot counted:
+/// a short slot must not let long ones pile up just then.
+pub let MAX_SMALL_UNDER_PRESSURE : Int = 3
 
 /// Consecutive `"normal"` pressure readings required after `"high"` or `"critical"` before the task queue treats the
 /// machine's memory as eased (matching `MemoryWatch`'s `EASED_LOOKS`).
@@ -139,6 +143,11 @@ pub fn holds_small_slot(small : Bool, ran_at : Double, now : Double) -> Bool {
   small && now - ran_at < SMALL_SLOT_MS
 }
 
+/// The task CPU slots a running task takes, of the `cpus` its spec says: none while it holds the small-work slot.
+pub fn slots_taken(small : Bool, cpus : Int, ran_at : Double, now : Double) -> Int {
+  if holds_small_slot(small, ran_at, now) || cpus < 0 { 0 } else { cpus }
+}
+
 /// How long a task the free task CPU slots cannot hold may wait while tasks behind it start in what is free
 /// (backfill) before it is held for: then nothing else starts until it has.
 pub let BACKFILL_HOLD_MS : Double = 300000.0
@@ -162,10 +171,26 @@ pub struct Started {
   pub screen : Bool
   /// Holds the small-work slot (`holds_small_slot`), not merely started as small.
   pub small : Bool
-  /// The task CPU slots it takes: 0 for a small task, or one that runs elsewhere (a sandbox's).
+  /// Started as small, and past its time in the small-work slot.
+  pub outstayed : Bool
+  /// The task CPU slots it takes (`slots_taken`): 0 for one holding the small-work slot, or one that runs elsewhere (a
+  /// sandbox's).
   pub cpus : Int
   /// When it started.
   pub ran_at : Double
+}
+
+/// A running task as the queue counts it at `now`: `small` as it was started, `cpus` as its spec says.
+pub fn Started::of(id : String, screen : Bool, small : Bool, cpus : Int, ran_at : Double, now : Double) -> Started {
+  let holds = holds_small_slot(small, ran_at, now)
+  Started::{
+    id: id,
+    screen: screen,
+    small: holds,
+    outstayed: small && !holds,
+    cpus: slots_taken(small, cpus, ran_at, now),
+    ran_at: ran_at,
+  }
 }
 
 pub struct Claim {
@@ -268,50 +293,95 @@ fn compare_double(a : Double, b : Double) -> Int {
   }
 }
 
-fn waiting_before(a : Waiting, b : Waiting, last_of : (String) -> Option[Double]) -> Int {
-  let by = match last_of(a.session) {
-    None => {
-      match last_of(b.session) {
-        None => 0
-        Some(_) => -1
-      }
-    }
-    Some(x) => {
-      match last_of(b.session) {
-        None => 1
-        Some(y) => compare_double(x, y)
-      }
-    }
+fn compare_opt_double(a : Option[Double], b : Option[Double]) -> Int {
+  match (a, b) {
+    (None, None) => 0
+    (None, Some(_)) => -1
+    (Some(_), None) => 1
+    (Some(x), Some(y)) => compare_double(x, y)
   }
+}
+
+fn compare_waiting_key(
+  a_last : Option[Double],
+  a_queued : Double,
+  b_last : Option[Double],
+  b_queued : Double,
+) -> Int {
+  let by = compare_opt_double(a_last, b_last)
   if by != 0 {
     by
   } else {
-    compare_double(a.queued_at, b.queued_at)
+    compare_double(a_queued, b_queued)
   }
 }
 
 fn in_line(waiting : Array[Waiting], last_of : (String) -> Option[Double]) -> Array[Waiting] {
-  let sorted : Array[Waiting] = []
-  for i in 0..<waiting.length() {
-    sorted.push(waiting[i])
+  let n = waiting.length()
+  if n == 0 {
+    return []
   }
-  // Stable insertion sort matching MoonBit Array::sort_by stability.
-  for i in 1..<sorted.length() {
-    let cur = sorted[i]
-    let mut j = i - 1
-    while j >= 0 && waiting_before(cur, sorted[j], last_of) < 0 {
-      sorted[j + 1] = sorted[j]
-      j = j - 1
+  if n == 1 {
+    return [waiting[0]]
+  }
+  let lasts : Array[Option[Double]] = []
+  let order : Array[Int] = []
+  let tmp : Array[Int] = []
+  for i in 0..<n {
+    lasts.push(last_of(waiting[i].session))
+    order.push(i)
+    tmp.push(i)
+  }
+  // Bottom-up stable merge sort matching MoonBit Array::sort_by stability.
+  let mut width = 1
+  while width < n {
+    let mut left = 0
+    while left < n {
+      let mid = if left + width < n { left + width } else { n }
+      let right = if left + width * 2 < n { left + width * 2 } else { n }
+      let mut li = left
+      let mut ri = mid
+      let mut out = left
+      while li < mid && ri < right {
+        let lo = order[li]
+        let ro = order[ri]
+        if compare_waiting_key(lasts[ro], waiting[ro].queued_at, lasts[lo], waiting[lo].queued_at) < 0 {
+          tmp[out] = ro
+          ri = ri + 1
+        } else {
+          tmp[out] = lo
+          li = li + 1
+        }
+        out = out + 1
+      }
+      while li < mid {
+        tmp[out] = order[li]
+        li = li + 1
+        out = out + 1
+      }
+      while ri < right {
+        tmp[out] = order[ri]
+        ri = ri + 1
+        out = out + 1
+      }
+      for p in left..<right {
+        order[p] = tmp[p]
+      }
+      left = left + width * 2
     }
-    sorted[j + 1] = cur
+    width = width * 2
+  }
+  let sorted : Array[Waiting] = []
+  for i in 0..<n {
+    sorted.push(waiting[order[i]])
   }
   sorted
 }
 
 /// The next task to start, or why none does. `slots`: the task CPU slots the station gives (config.json
 /// `scheduling.taskCpuSlots`; 0 gives none), -1 where it says none: then tasks start as they did before slots were
-/// counted. A small task takes no slot (it has the small-work slot, and its scope one core). `now`: the clock the waits
-/// are timed by (`BACKFILL_HOLD_MS`).
+/// counted. A small task waits for no slot (it has the small-work slot, and its scope one core), and takes one only once
+/// past `SMALL_SLOT_MS`. `now`: the clock the waits are timed by (`BACKFILL_HOLD_MS`).
 pub fn pick(
   waiting : Array[Waiting],
   running : Array[Started],
@@ -390,10 +460,31 @@ pub fn pick(
   if ready.length() == 0 {
     return Some(Picked::Wait("small"))
   }
-  let line = in_line(ready, last_of)
-  if slots < 0 {
-    return Some(Picked::Start(line[0]))
+  if !roomy {
+    // (all ready are small, and none that runs holds the slot; one that runs elsewhere takes none of this memory)
+    let mut long = 0
+    for r in running {
+      if r.outstayed && r.cpus > 0 {
+        long = long + 1
+      }
+    }
+    if long >= MAX_SMALL_UNDER_PRESSURE {
+      return Some(Picked::Wait("memory"))
+    }
   }
+  if slots < 0 {
+    let mut best_idx = 0
+    let mut best_last = last_of(ready[0].session)
+    for i in 1..<ready.length() {
+      let l = last_of(ready[i].session)
+      if compare_waiting_key(l, ready[i].queued_at, best_last, ready[best_idx].queued_at) < 0 {
+        best_idx = i
+        best_last = l
+      }
+    }
+    return Some(Picked::Start(ready[best_idx]))
+  }
+  let line = in_line(ready, last_of)
   Some(within_slots(line, running, slots, now))
 }
 
@@ -414,17 +505,26 @@ fn slots_of(w : Waiting, slots : Int) -> Int {
 // Of `line`, in its order, the first whose slots are free starts; one behind a task they cannot hold starts in what is
 // free (backfill), never one taking the screen ahead of a task in line waiting for it. A task waiting since
 // `BACKFILL_HOLD_MS`, or behind `MAX_BACKFILL_AHEAD` running tasks that take slots and started since it was queued, is
-// held for: the longest waiting of those alone may take slots, as soon as what runs leaves it room. Small tasks take
-// none and wait for no slot. Where the station gives none, a task that takes some waits for good, and is told so
+// held for: the longest waiting of those alone may take slots, as soon as what runs leaves it room, small tasks past
+// their slot not counted: they start whatever is held for, so waiting for them could last for good. A waiting small task
+// takes none and waits for no slot. Where the station gives none, a task that takes some waits for good, and is told so
 // ("no_cpu_slots").
 fn within_slots(line : Array[Waiting], running : Array[Started], slots : Int, now : Double) -> Picked {
   let mut free = slots
+  let mut free_for_held = slots
   for r in running {
-    free = free - (if r.cpus > 0 { r.cpus } else { 0 })
+    let takes = if r.cpus > 0 { r.cpus } else { 0 }
+    free = free - takes
+    if !r.outstayed {
+      free_for_held = free_for_held - takes
+    }
   }
   // (none left, never fewer, where what runs takes more than the slots: they were cut, or a task asked more)
   if free < 0 {
     free = 0
+  }
+  if free_for_held < 0 {
+    free_for_held = 0
   }
   let mut held : Option[Waiting] = None
   for w in line {
@@ -448,14 +548,14 @@ fn within_slots(line : Array[Waiting], running : Array[Started], slots : Int, no
   for w in line {
     let takes = slots_of(w, slots)
     // (while one is held for, the others that take slots are not in line before anything)
-    let may = match held {
-      Some(h) => takes == 0 || h.id == w.id
-      None => true
+    let (may, room) = match held {
+      Some(h) => (takes == 0 || h.id == w.id, free_for_held)
+      None => (true, free)
     }
     if !may {
       continue
     }
-    if takes > 0 && takes > free {
+    if takes > 0 && takes > room {
       screen_waited = screen_waited || w.screen
     } else if !(w.screen && screen_waited) {
       return Picked::Start(w)
@@ -465,13 +565,38 @@ fn within_slots(line : Array[Waiting], running : Array[Started], slots : Int, no
 }
 
 pub fn place(waiting : Array[Waiting], id : String, last_of : (String) -> Option[Double]) -> Option[Int] {
-  let sorted = in_line(waiting, last_of)
-  for i in 0..<sorted.length() {
-    if sorted[i].id == id {
-      return Some(i + 1)
+  let n = waiting.length()
+  if n == 0 {
+    return None
+  }
+  let lasts : Array[Option[Double]] = []
+  let mut target_idx = -1
+  for i in 0..<n {
+    let w = waiting[i]
+    let l = last_of(w.session)
+    lasts.push(l)
+    if w.id == id {
+      if target_idx < 0 || compare_waiting_key(l, w.queued_at, lasts[target_idx], waiting[target_idx].queued_at) < 0 {
+        target_idx = i
+      }
     }
   }
-  None
+  if target_idx < 0 {
+    return None
+  }
+  let target_last = lasts[target_idx]
+  let target_queued = waiting[target_idx].queued_at
+  let mut before = 0
+  for i in 0..<n {
+    if i == target_idx {
+      continue
+    }
+    let cmp = compare_waiting_key(lasts[i], waiting[i].queued_at, target_last, target_queued)
+    if cmp < 0 || (cmp == 0 && i < target_idx) {
+      before = before + 1
+    }
+  }
+  Some(before + 1)
 }
 
 let STEADY_MS : Double = 60000.0

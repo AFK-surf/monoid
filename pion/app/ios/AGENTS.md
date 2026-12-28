@@ -1,0 +1,3 @@
+# Working in `pion/app/ios` (for agents)
+
+- The notification service extension (`notify/`, `Notify.appex`) starts no core and opens no SQLite, and refers to no NSUserDefaults, Keychain or network (`pion/app/scripts/ios-notify-gate.sh`: `ios-product-test.sh` holds its objects to it and `ios.sh` its binary). It says a push in the language the app writes as `push-lang.json` in the app group's container (`pion/app/native/push_lang.h`, `sfbase::push_lang_sync`), from its bundle's `words/` (`pion/app/scripts/gen-carried.mjs`), never from words kept by hand; where anything is missing it leaves the cloud's text.

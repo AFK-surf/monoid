@@ -2,6 +2,7 @@ import "cellbuf"
 import "input"
 import "codec"
 import "richtext"
+import "tui_words"
 import "widgets"
 
 struct NewChatForm {
@@ -32,6 +33,29 @@ fn station_items(value : codec::Json) -> Array[codec::Json] {
 
 fn choice(id : String, label : String, value : codec::Json) -> Choice { Choice::{id, label, value} }
 fn simple(id : String, label : String) -> Choice { choice(id, label, str(id)) }
+
+/// The speed tiers' words; the id sent to Core stays the raw one.
+fn speed_label(id : String) -> String {
+  match id {
+    "standard" => tui_words::tr("tui.ui.newChat.speedStandard")
+    "fast" => tui_words::tr("tui.ui.newChat.speedFast")
+    "ultrafast" => tui_words::tr("tui.ui.newChat.speedUltrafast")
+    _ => id
+  }
+}
+
+/// The effort levels' words; an id this does not know is shown as Core gave it.
+fn effort_label(id : String) -> String {
+  match id {
+    "minimal" => tui_words::tr("tui.ui.newChat.effortMinimal")
+    "low" => tui_words::tr("tui.ui.newChat.effortLow")
+    "medium" => tui_words::tr("tui.ui.newChat.effortMedium")
+    "high" => tui_words::tr("tui.ui.newChat.effortHigh")
+    "xhigh" => tui_words::tr("tui.ui.newChat.effortXhigh")
+    "max" => tui_words::tr("tui.ui.newChat.effortMax")
+    _ => id
+  }
+}
 
 fn Workbench::begin_new_chat(self : Workbench) -> Array[Action] {
   self.overlay = Overlay::NewChat
@@ -79,7 +103,7 @@ fn Workbench::new_options(self : Workbench) -> Array[Choice] {
         let station = words(row, "station")
         let counts = field(field(row, "overview"), "counts")
         let running = number(counts, "running")
-        choices.push(choice(station, words(row, "name") + (if online { "  * 在线 · " + running.to_string() + " 运行" } else { "  - " + first(words(row, "summary"), "离线") }), row))
+        choices.push(choice(station, words(row, "name") + (if online { "  * " + tui_words::fill("tui.ui.newChat.stationOnline", [("running", running.to_string())]) } else { "  - " + first(words(row, "summary"), tui_words::tr("tui.ui.newChat.stationOffline")) }), row))
       }
     }
     1 => {
@@ -99,27 +123,27 @@ fn Workbench::new_options(self : Workbench) -> Array[Choice] {
       }
     }
     3 => {
-      choices.push(simple("", "默认"))
+      choices.push(simple("", tui_words::tr("tui.ui.newChat.effortDefault")))
       for effort in list(self.pick, "efforts") {
         let id = richtext::string(effort)
-        choices.push(simple(id, id))
+        choices.push(simple(id, effort_label(id)))
       }
     }
     4 => {
-      choices.push(simple("", "跟随账户"))
-      choices.push(simple("standard", "Standard"))
-      if flag(self.pick, "fastAvailable") { choices.push(simple("fast", "Fast")) }
-      if flag(self.pick, "ultrafastAvailable") { choices.push(simple("ultrafast", "Ultrafast")) }
+      choices.push(simple("", tui_words::tr("tui.ui.newChat.speedFollowAccount")))
+      choices.push(simple("standard", speed_label("standard")))
+      if flag(self.pick, "fastAvailable") { choices.push(simple("fast", speed_label("fast"))) }
+      if flag(self.pick, "ultrafastAvailable") { choices.push(simple("ultrafast", speed_label("ultrafast"))) }
     }
     5 => {
-      choices.push(choice("", "完整上下文", int(0L)))
+      choices.push(choice("", tui_words::tr("tui.ui.newChat.contextFull"), int(0L)))
       for level in list(self.pick, "contexts") {
         let tokens = positive_number(words(level, "id"))
         if tokens > 0L { choices.push(choice(tokens.to_string(), first(words(level, "text"), tokens.to_string()), int(tokens))) }
       }
     }
     6 => {
-      choices.push(simple("", "无预设"))
+      choices.push(simple("", tui_words::tr("tui.ui.newChat.presetNone")))
       for row in list(self.new_chat, "presets") { choices.push(choice(words(row, "id"), words(row, "name"), row)) }
     }
     7 => {
@@ -157,7 +181,7 @@ fn Workbench::new_key(self : Workbench, key : Int) -> Array[Action] {
     match form.field_index {
       0 => if flag(picked.value, "online") {
         actions = self.select_station(picked.id)
-      } else { self.result = "请选择在线的 Station。"; return [] }
+      } else { self.result = tui_words::tr("tui.ui.newChat.pickOnline"); return [] }
       1 => {
         form.runtime = picked.id
         form.model = ""
@@ -205,7 +229,7 @@ fn Workbench::new_key(self : Workbench, key : Int) -> Array[Action] {
 
 fn Workbench::create_chat(self : Workbench) -> Array[Action] {
   let form = self.create
-  if form.station == "" { self.result = "先选择一个在线 Station。"; return [] }
+  if form.station == "" { self.result = tui_words::tr("tui.ui.newChat.pickStationFirst"); return [] }
   let params = [("station", str(form.station))]
   for pair in zip_pairs(["runtime", "model", "effort", "speed", "preset"], [form.runtime, form.model, form.effort, form.speed, form.preset]) {
     let (key, value) = pair
@@ -213,7 +237,7 @@ fn Workbench::create_chat(self : Workbench) -> Array[Action] {
   }
   if form.context > 0L { params.push(("context", int(form.context))) }
   form.creating = true
-  self.result = "正在创建…"
+  self.result = tui_words::tr("tui.ui.newChat.creating")
   [call("session.new", params)]
 }
 
@@ -233,9 +257,19 @@ fn Workbench::close_new(self : Workbench) -> Array[Action] {
 fn Workbench::draw_new(self : Workbench, screen : cellbuf::ScreenBuf, root : cellbuf::Rect) -> Unit {
   let theme = self.theme
   let form = self.create
-  let area = widgets::modal(screen, root, theme, "新建对话", 82, 20)
-  let labels = ["Station", "Runtime", "Model", "Effort", "Speed", "Context", "Preset", "Skills", "创建"]
-  let values = [form.station, form.runtime, form.model, form.effort, form.speed, if form.context > 0L { form.context.to_string() } else { "" }, form.preset, form.skills.length().to_string(), ""]
+  let area = widgets::modal(screen, root, theme, tui_words::tr("tui.ui.cmd.newChat"), 82, 20)
+  let labels = [
+    tui_words::tr("tui.ui.newChat.fieldStation"),
+    tui_words::tr("tui.ui.newChat.fieldRuntime"),
+    tui_words::tr("tui.ui.newChat.fieldModel"),
+    tui_words::tr("tui.ui.newChat.fieldEffort"),
+    tui_words::tr("tui.ui.newChat.fieldSpeed"),
+    tui_words::tr("tui.ui.newChat.fieldContext"),
+    tui_words::tr("tui.ui.newChat.fieldPreset"),
+    tui_words::tr("tui.ui.newChat.fieldSkills"),
+    tui_words::tr("tui.ui.newChat.fieldCreate"),
+  ]
+  let values = [form.station, form.runtime, form.model, effort_label(form.effort), speed_label(form.speed), if form.context > 0L { form.context.to_string() } else { "" }, form.preset, form.skills.length().to_string(), ""]
   let (fields, options) = area.split_h(area.w / 3)
   let (list_box, footer) = options.split_v(options.h - 2)
   for i in 0..<labels.length() {
@@ -248,10 +282,10 @@ fn Workbench::draw_new(self : Workbench, screen : cellbuf::ScreenBuf, root : cel
     names.push((if on { "✓ " } else { "" }) + item.label)
   }
   if names.length() == 0 {
-    widgets::label(screen, list_box, 0, if form.field_index == 8 { "Enter 创建对话" } else { first(words(self.new_chat, "problem"), "使用默认值，Tab 继续") }, widgets::style(theme.muted, theme.panel, 0))
+    widgets::label(screen, list_box, 0, if form.field_index == 8 { tui_words::tr("tui.ui.newChat.createHint") } else { first(words(self.new_chat, "problem"), tui_words::tr("tui.ui.newChat.defaultsHint")) }, widgets::style(theme.muted, theme.panel, 0))
   } else { widgets::picker(screen, list_box, theme, names, self.selection) }
-  widgets::label(screen, footer, 0, self.result, widgets::style(theme.need_human_amber, theme.panel, 0))
-  widgets::label(screen, footer, 1, "↑↓  选择   Tab  下一项   Esc  返回", widgets::style(theme.muted, theme.panel, 0))
+  widgets::label(screen, footer, 0, self.result, widgets::style(theme.warning_amber, theme.panel, 0))
+  widgets::label(screen, footer, 1, tui_words::tr("tui.ui.newChat.footer"), widgets::style(theme.muted, theme.panel, 0))
 }
 
 fn positive_number(value : String) -> Int64 {

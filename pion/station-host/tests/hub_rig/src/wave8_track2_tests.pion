@@ -15,8 +15,8 @@ import "station_sys"
 
 fn w8_restore_env(name : String, prev : Option[String]) -> Unit {
   match prev {
-    Some(v) => { let _ = setenv(name.as_cstr(), v.as_cstr(), 1) }
-    None => { let _ = unsetenv(name.as_cstr()) }
+    Some(v) => { let _ = unsafe { setenv(name.as_cstr(), v.as_cstr(), 1) } }
+    None => { let _ = unsafe { unsetenv(name.as_cstr()) } }
   }
 }
 
@@ -82,6 +82,8 @@ fn w8_seed_usage_at(rig : HubTestRig, key : String, tid : String, at_ms : Double
     context: context_tokens,
     window: None,
     gen_ms: 0.0,
+    unattributed_tokens: 0.0,
+    breakdown_known: true,
   }
   let ufor = builders_usage::For::{
     turn: base_codec::json_null(),
@@ -218,7 +220,7 @@ fn suite_wave8_agent_env_tls_tunnel(w : World) -> Unit {
   rig_assert(station_sys::write_file_atomic(data + "/config.json", cfg_body.to_bytes()), "write config.json")
 
   let prev_ssl = env_get(w, "SSL_CERT_FILE")
-  let _ = setenv("SSL_CERT_FILE".as_cstr(), ca_pem.as_cstr(), 1)
+  let _ = unsafe { setenv("SSL_CERT_FILE".as_cstr(), ca_pem.as_cstr(), 1) }
   let stop = host_runtime::CancelToken::new()
 
   let r1 = host_sessions::profile_http_request(
@@ -290,7 +292,7 @@ fn suite_wave8_context_parity(w : World) -> Unit {
     rig.wait_idle(k1)
 
     cc_seed_held_tokens(rig, k1, tid1, 627800.0, "w8-idle")
-    let rep1 = rig.http(host_sessions::Command::Settings(k1, "{\"context\":300000}"))
+    let rep1 = rig.http(host_sessions::Command::Settings(k1, "{\"context\":300000}", ""))
     rig_assert(rep1.status == 200, "lower idle cap 200")
     rig_assert(rig.session_field(k1, "context_before") == "0", "idle context_before=0")
     let tc1 = rig.wait_turn()
@@ -331,7 +333,7 @@ fn suite_wave8_context_parity(w : World) -> Unit {
     let (busy_clr_st, _) = rig.member_post("/sessions/" + k2 + "/clear", "{}")
     rig_assert(busy_clr_st == 409, "clear while running must be refused 409, got " + busy_clr_st.to_string())
 
-    let rep2 = rig.http(host_sessions::Command::Settings(k2, "{\"context\":300000}"))
+    let rep2 = rig.http(host_sessions::Command::Settings(k2, "{\"context\":300000}", ""))
     rig_assert(rep2.status == 200, "lower running cap 200")
     rig_assert(!host_runtime::cancelled(t2.stop), "running turn not interrupted")
     rig_assert(rig.session_field(k2, "context_before") == "0", "first-time running cap lowering sets context_before=0: " + rig.session_field(k2, "context_before"))
@@ -377,7 +379,7 @@ fn suite_wave8_context_parity(w : World) -> Unit {
 
     let expired_at = (rig.clock.now_wall() - 3L * 3600000L).to_double()
     w8_seed_usage_at(rig, k3, tid3, expired_at, Some(200000.0), "cold-override")
-    rig_assert(rig.http(host_sessions::Command::Settings(k3, "{\"afresh\":false}")).status == 200, "set afresh=false")
+    rig_assert(rig.http(host_sessions::Command::Settings(k3, "{\"afresh\":false}", "")).status == 200, "set afresh=false")
     rig_assert(rig.send_message(tid3, "continue despite cold").status == 200, "send continue")
     let t3_cont = rig.wait_turn()
     rig_assert(t3_cont.key == k3 && t3_cont.resume == "ctx-afresh-1", "afresh=false overrides afreshWhenCold=true, got resume=" + t3_cont.resume)
@@ -387,7 +389,7 @@ fn suite_wave8_context_parity(w : World) -> Unit {
     rig.wait_idle(k3)
 
     // Reset afresh=null and record unknown context (NULL) with afreshAbove=0 -> must start afresh (L420).
-    rig_assert(rig.http(host_sessions::Command::Settings(k3, "{\"afresh\":null}")).status == 200, "reset afresh=null")
+    rig_assert(rig.http(host_sessions::Command::Settings(k3, "{\"afresh\":null}", "")).status == 200, "reset afresh=null")
     rig_assert(rig.session_field(k3, "afresh") == "", "afresh reset to NULL")
     w8_seed_usage_at(rig, k3, tid3, expired_at + 1000.0, None, "cold-unknown-ctx")
     rig_assert(rig.send_message(tid3, "go afresh unknown ctx").status == 200, "send unknown ctx")
@@ -489,7 +491,7 @@ fn suite_wave8_colab_actor_waitpool(w : World) -> Unit {
 
     let prev_origin = env_get(w, "STILLFAIL_COLAB_ORIGIN")
     let origin = "http://127.0.0.1:" + port.to_string()
-    let _ = setenv("STILLFAIL_COLAB_ORIGIN".as_cstr(), origin.as_cstr(), 1)
+    let _ = unsafe { setenv("STILLFAIL_COLAB_ORIGIN".as_cstr(), origin.as_cstr(), 1) }
 
     let rig = HubTestRig::start(w, s)
     let sc_db = rig.db()

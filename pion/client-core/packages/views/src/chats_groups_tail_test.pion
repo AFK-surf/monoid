@@ -1,0 +1,55 @@
+// The grouped window's priority rows read in one statement (`group_reads_of`, views.ts `#window`): the groups whole in
+// the window merged to the most any takes, the one the window cuts apart to its own take (a negative bucket).
+
+test "the group the window cuts is read apart to its own take, the others merged to the most any takes" {
+  let totals : Map[String, GroupCounts] = Map::new()
+  let put = fn(k : String, count : Int, active : Int) -> Unit {
+    let c = group_counts_zero()
+    c.chat_count = count
+    c.active_count = active
+    totals.set(k, c)
+  }
+  put("project:a", 10, 4)
+  put("project:b", 10, 6)
+  put("project:c", 20, 9)
+  let pg = group_paging_of("", None, Map::new())
+  // (a: 4 of its 4, b: 6 of its 6, c: the 3 left of its 9)
+  let (active, take_active_of, _, _) = group_reads_of(totals, pg, 13)
+  let mut merged = ""
+  let mut tail = ""
+  for b in active {
+    if b.0 < 0 { tail = b.1.join(",") + "@" + (0 - b.0).to_string() } else { merged = b.1.join(",") + "@" + b.0.to_string() }
+  }
+  if merged != "project:a,project:b@6" { panic("merged: " + merged) }
+  if tail != "project:c@3" { panic("tail: " + tail) }
+  if take_active_of.get("project:c") != Some(3) { panic("its own take") }
+}
+
+test "Arc order puts a newly opened folder before the window cutoff, keeping its manual order" {
+  let rows : Map[String, Int] = Map::new()
+  rows.set("project:a", 4)
+  rows.set("project:z", 2)
+  let pg = group_paging_of("", None, rows, basis=collapsed_text(false, ["project:z"]), folder_order="{\"z\":[\"st/second\",\"st/first\"]}")
+  let totals : Map[String, GroupCounts] = Map::new()
+  for k in ["project:a", "project:z"] {
+    let count = group_counts_zero()
+    count.chat_count = 4
+    totals.set(k, count)
+  }
+  if group_first_of(pg, totals, 2) != 2 { panic("alphabetical order cuts off before z") }
+  pg.top = ["project:z"]
+  pg.first_made = group_first_of(pg, totals, 2)
+  if pg.first_made != 4 || !pg.opened("project:z") { panic("the reopened folder adds its two rows") }
+  let take : Map[String, Int] = Map::new()
+  ignore(group_reads_of(totals, pg, pg.first_made, manual_take_of=take))
+  if take.get("project:z") != Some(2) || pg.manual_of("project:z").join(",") != "st/second,st/first" { panic("read the reopened folder in manual order") }
+}
+
+test "unclassified follows collapse all and per-group preferences and reports reopening" {
+  for saved in [collapsed_text(true, []), collapsed_text(false, ["unclassified", "project:board"])] {
+    let pg = group_paging_of(saved, None, Map::new(), basis=saved)
+    if !pg.collapsed("unclassified") || pg.opened("unclassified") || !pg.collapsed("project:board") { panic("section paging") }
+  }
+  let reopened = group_paging_of(collapsed_text(false, ["project:board"]), None, Map::new(), basis=collapsed_text(false, ["unclassified", "project:board"]))
+  if reopened.collapsed("unclassified") || !reopened.opened("unclassified") || !reopened.collapsed("project:board") { panic("reopen unclassified") }
+}

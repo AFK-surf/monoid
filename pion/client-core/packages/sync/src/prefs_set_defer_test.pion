@@ -1,0 +1,161 @@
+// `prefs.set` / `keys.set` deferred push and `put_prefs_doc_soon` on real SQLite WAL (`sqlite_shell`):
+// default `defer_prefs_push=false` keeps synchronous router pushes for direct `ClientCore` callers;
+// `defer_prefs_push=true` performs 0 synchronous `push_topic_changes` while recording `device_touch` for
+// `prefs`, `chats`, `chatRow`, `workspaceMarks`, `longJobs` and `stationUpdates`; `put_prefs_doc_soon`
+// writes inside `soon_tx` with 0 synchronous WAL COMMIT and persists durably on `flush_soon`.
+
+import "base_codec"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn psd_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("prefs_set_defer_test: " + msg)
+  }
+}
+
+fn psd_parse_call(id : Int64, call_name : String, params_json : String) -> protocol::CoreRequest {
+  match base_codec::json_parse(params_json) {
+    Ok(p) => protocol::CoreRequest::Call(id, call_name, p, None)
+    Err(e) => panic("prefs_set_defer_test: json_parse: " + e)
+  }
+}
+
+fn psd_commits_since(s : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    let q = s.ran[i].trim()
+    if q == "COMMIT" || q.starts_with("COMMIT ") {
+      n += 1
+    }
+  }
+  n
+}
+
+fn psd_rig(name : String) -> FstRig {
+  let r = fst_rig(name)
+  let subs = [
+    "{\"id\":1,\"subscribe\":{\"topic\":\"prefs\"}}",
+    "{\"id\":2,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\"}}",
+    "{\"id\":3,\"subscribe\":{\"topic\":\"workspaceMarks\"}}",
+    "{\"id\":4,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + OPS_WS + "\"}}",
+    "{\"id\":5,\"subscribe\":{\"topic\":\"stationUpdates\",\"scope\":\"" + OPS_WS + "\"}}",
+  ]
+  for sub in subs {
+    let reply = psr_wire(r.core, sub)
+    psd_must(reply.contains("\"value\"") || reply.contains("\"ok\""), "sub failed: " + sub + " => " + reply)
+  }
+  let _ = psr_set(r.core, 6, "{\"workspace\":\"" + OPS_WS + "\"}")
+  fst_ok(r.core.db.flush_soon(), "settle")
+  let _ = r.core.drain_pending_wire_events()
+  let _ = r.core.take_device_touched()
+  r
+}
+
+test "prefs.set and keys.set keep synchronous push when defer_prefs_push=false (default)" {
+  let r = psd_rig("psd-sync-default")
+  let core = r.core
+  let req1 = psd_parse_call(10L, "prefs.set", "{\"appearance\":\"dark\"}")
+  let ev1 = core.handle_request(req1)
+  psd_must(ev1 is Some(protocol::CoreEvent::Ok(10L, _, _)), "prefs.set ok")
+  let pushed1 = core.drain_pending_wire_events()
+  let mut prefs_pushed = 0
+  for ev in pushed1 {
+    if ev.0.contains("\"id\":1,") || ev.0.contains("\"id\":1}") {
+      prefs_pushed += 1
+    }
+  }
+  psd_must(prefs_pushed >= 1, "default prefs.set pushes prefs synchronously")
+  let touched1 = core.take_device_touched()
+  psd_must(touched1.contains("prefs"), "default prefs.set still marks device_touch(prefs)")
+
+  let req2 = psd_parse_call(11L, "keys.set", "{\"action\":\"composer.recall.older\",\"keys\":[\"Alt+Up\"]}")
+  let ev2 = core.handle_request(req2)
+  psd_must(ev2 is Some(protocol::CoreEvent::Ok(11L, _, _)), "keys.set ok")
+  let pushed2 = core.drain_pending_wire_events()
+  let mut keys_pushed = 0
+  for ev in pushed2 {
+    if ev.0.contains("\"id\":1,") || ev.0.contains("\"id\":1}") {
+      keys_pushed += 1
+    }
+  }
+  psd_must(keys_pushed >= 1, "default keys.set pushes prefs synchronously")
+}
+
+test "prefs.set and keys.set with defer_prefs_push=true skip synchronous pushes and record device_touch" {
+  let r = psd_rig("psd-defer-true")
+  let core = r.core
+
+  // 1. Ordinary key
+  let ev1 = core.handle_request(psd_parse_call(20L, "prefs.set", "{\"appearance\":\"dark\"}"), defer_prefs_push=true)
+  psd_must(ev1 is Some(protocol::CoreEvent::Ok(20L, _, _)), "ordinary prefs.set ok")
+  let p1 = core.drain_pending_wire_events()
+  psd_must(p1.length() == 0, "ordinary prefs.set deferred 0 sync pushes, got " + p1.length().to_string())
+  let t1 = core.take_device_touched()
+  psd_must(t1.contains("prefs"), "ordinary touched prefs")
+
+  // 2. archiveHint + failsGone
+  let ev2 = core.handle_request(psd_parse_call(21L, "prefs.set", "{\"archiveHint\":\"off\",\"failsGone\":{\"" + OPS_WS + "\":[\"" + OPS_WS + "/st1/k7\"]}}"), defer_prefs_push=true)
+  psd_must(ev2 is Some(protocol::CoreEvent::Ok(21L, _, _)), "archiveHint/failsGone ok")
+  let p2 = core.drain_pending_wire_events()
+  psd_must(p2.length() == 0, "archiveHint/failsGone deferred 0 sync pushes, got " + p2.length().to_string())
+  let t2 = core.take_device_touched()
+  psd_must(t2.contains("prefs") && t2.contains("chats") && t2.contains("chatRow") && t2.contains("workspaceMarks"), "archiveHint/failsGone touched expected topics: " + t2.join(","))
+
+  // 3. badge + badgeKinds + jobsSeen
+  let ev3 = core.handle_request(
+    psd_parse_call(22L, "prefs.set", "{\"badge\":\"decisions\",\"badgeKinds\":{\"services\":false},\"jobsSeen\":{\"" + OPS_WS + "\":[\"" + DL_ST + "/j1\"]}}"),
+    defer_prefs_push=true,
+  )
+  match ev3 {
+    Some(protocol::CoreEvent::Ok(22L, _, _)) => ()
+    Some(protocol::CoreEvent::Err(_, err)) => panic("prefs_set_defer_test: badge/jobs err: " + err.code + " " + err.message)
+    _ => panic("prefs_set_defer_test: badge/jobs unexpected reply")
+  }
+  let p3 = core.drain_pending_wire_events()
+  psd_must(p3.length() == 0, "badge/jobs deferred 0 sync pushes, got " + p3.length().to_string())
+  let t3 = core.take_device_touched()
+  psd_must(
+    t3.contains("prefs") && t3.contains("workspaceMarks") && t3.contains("longJobs"),
+    "badge/jobs touched expected topics: " + t3.join(","),
+  )
+
+  // 4. keys.set
+  let ev4 = core.handle_request(psd_parse_call(23L, "keys.set", "{\"action\":\"composer.recall.older\",\"keys\":[\"Alt+Down\"]}"), defer_prefs_push=true)
+  psd_must(ev4 is Some(protocol::CoreEvent::Ok(23L, _, _)), "keys.set ok")
+  let p4 = core.drain_pending_wire_events()
+  psd_must(p4.length() == 0, "keys.set deferred 0 sync pushes, got " + p4.length().to_string())
+  let t4 = core.take_device_touched()
+  psd_must(t4.contains("prefs"), "keys.set touched prefs")
+}
+
+test "put_prefs_doc_soon writes in soon_tx with 0 sync WAL COMMIT and persists on flush_soon" {
+  let r = psd_rig("psd-soon-commit")
+  let core = r.core
+  fst_ok(core.db.flush_soon(), "clean before")
+  let before_sql = r.s.ran.length()
+  let doc = base_codec::json_obj([
+    ("workspace", base_codec::json_str(OPS_WS)),
+    ("appearance", base_codec::json_str("dark")),
+  ])
+  fst_ok(core.put_prefs_doc_soon(doc), "put_prefs_doc_soon")
+  psd_must(core.db.has_soon_open(), "put_prefs_doc_soon keeps write in soon_tx")
+  psd_must(psd_commits_since(r.s, before_sql) == 0, "0 synchronous WAL COMMIT on put_prefs_doc_soon")
+  // Readable immediately on same connection
+  match store::get_device_prefs(core.db) {
+    sql::SqlResult::Ok(j) => psd_must(proto_str(j, "appearance") == Some("dark"), "readable immediately")
+    sql::SqlResult::Err(e) => panic("prefs_set_defer_test: read: " + e.to_string())
+  }
+  // Flush commits durably
+  let before_flush = r.s.ran.length()
+  fst_ok(core.db.flush_soon(), "flush_soon")
+  psd_must(!core.db.has_soon_open(), "soon_tx settled after flush_soon")
+  psd_must(psd_commits_since(r.s, before_flush) >= 1, "WAL COMMIT ran on flush_soon")
+  core.db.invalidate_caches()
+  match store::get_device_prefs(core.db) {
+    sql::SqlResult::Ok(j) => psd_must(proto_str(j, "appearance") == Some("dark"), "durable after cache clear")
+    sql::SqlResult::Err(e) => panic("prefs_set_defer_test: cold read: " + e.to_string())
+  }
+}

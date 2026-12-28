@@ -14,7 +14,8 @@ fn vcw_new_box() -> host_runtime::Mailbox[Request] {
   }
 }
 
-test "vault_cards reask_in retries under busy lock and cancels without touching host_shim::wait" {
+test "vault_cards reask_in retries under busy lock and cancels without touching host_shim::wait" (w : World) {
+  station_sys::set_world(w)
   let path = "pion-vcw-" + host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   let db = match sql_db::Db::create(path) {
     Ok(d) => d

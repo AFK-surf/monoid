@@ -54,7 +54,8 @@ fn xhub_exec_work(node : XNode) -> Option[Result[base_codec::Json, String]] {
   }
 }
 
-test "parity(xshare-hub): two-station read, write, session.put, reply-grant, 6h lapse, and re-share recovery" {
+test "parity(xshare-hub): two-station read, write, session.put, reply-grant, 6h lapse, and re-share recovery" (w : World) {
+  station_sys::set_world(w)
   let m = XMesh::new()
   let a = m.add_node("hub-a", "st-a", "w1", [("w1", "Alpha", [("st-a", "A")])])
   let b = m.add_node("hub-b", "st-b", "w2", [("w2", "Beta", [("st-b", "B")])])
@@ -123,7 +124,8 @@ test "parity(xshare-hub): two-station read, write, session.put, reply-grant, 6h 
   m.close_all()
 }
 
-test "parity(xshare-hub): target workspace enforcement after W3->W1 move, handover movedError before/after shownThere with zero leak, and reply-back movedError" {
+test "parity(xshare-hub): target workspace enforcement after W3->W1 move, handover movedError before/after shownThere with zero leak, and reply-back movedError" (w : World) {
+  station_sys::set_world(w)
   let m = XMesh::new()
   // Host A in w1 (home) and w3 (joined); Guest B in w2.
   let a = m.add_node("hub2-a", "st-a", "w1", [

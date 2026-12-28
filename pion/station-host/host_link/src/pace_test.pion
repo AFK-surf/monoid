@@ -1,0 +1,85 @@
+/// When a room's socket is opened again: soon after the network is back however long it was away, and not before a
+/// server that asked for time gets it.
+
+import "link_agent"
+import "station_sys"
+import "host_runtime"
+
+test "however long the network was away, the next try is never more than fifteen seconds off" {
+  for roll in [0L, 1L, 334L, 5000L, 65535L, -7L] {
+    let mut wait = WAIT_FIRST_MS
+    let mut away = 0L
+    let mut tries = 0
+    // (an hour away)
+    while away < 3600000L {
+      let w = spread(wait, roll)
+      debug_assert(w <= wait && w >= wait - wait / 3L && w <= 15000L && w > 0L, wait.to_string() + " as " + w.to_string())
+      if away > 60000L { debug_assert(w >= 10000L, "no oftener than every ten seconds: " + w.to_string()) }
+      away += w
+      wait = next_wait(wait)
+      tries += 1
+    }
+    debug_assert(tries < 370, tries.to_string())
+  }
+  debug_assert(spread(15000L, 5000L) == 10000L && spread(15000L, 0L) == 15000L, "from ten to fifteen")
+}
+
+test "how long a server asks for is read from its answer's headers, in seconds" {
+  debug_assert(told_wait("HTTP/1.1 429 X\r\nContent-Type: a\r\nRetry-After: 40\r\n") == 40000L, "forty")
+  debug_assert(told_wait("retry-after:7\n") == 7000L, "its name in any case")
+  debug_assert(told_wait("Retry-After: 999999\r\n") == TOLD_MOST_MS, "an hour at most")
+  for none in ["", "Content-Type: a\r\n", "Retry-After: soon\r\n", "Retry-After: Fri, 25 Dec 2026 12:00:00 GMT\r\n", "Retry-After: -4\r\n", "Retry-After:\r\n", "X-Retry-After: 4\r\n"] {
+    debug_assert(told_wait(none) == 0L, none)
+  }
+}
+
+test "a server that says how long to wait is left alone for as long, and one that does not is not" (w : World) {
+  station_sys::set_world(w)
+  let served = Served::new()
+  with_server(w, served, fn(server : String) -> Unit {
+    let wire = Wire::{ w, server, stop: host_runtime::CancelToken::new(), not_before: 0L }
+    let ask = good(link_agent::signed_ask(LIN_LINK, agent_of(LIN_LINK), "GET", "/v1/any", Bytes::new(0), clock_now_ms(w), good(random(16))))
+    let left = fn(status : String, waits : String) -> Int64 {
+      served.fails_with(status)
+      served.waits.update(fn(_ : String) -> String { waits })
+      wire.not_before = 0L
+      match wire.send(ask) { Ok((s, _)) => debug_assert(s.to_string() == status, status); Err(e) => panic(e) }
+      if wire.not_before == 0L { 0L } else { wire.not_before - clock_monotonic_us() / 1000L }
+    }
+    for status in ["429", "503"] {
+      let l = left(status, "40")
+      debug_assert(l > 15000L && l <= 40000L, status + ": " + l.to_string())
+      debug_assert(left(status, "") == 0L, status)
+    }
+    debug_assert(left("401", "40") == 0L, "no limit")
+    wire.told(40000L)
+    let before = wire.not_before
+    wire.told(1000L)
+    debug_assert(wire.not_before == before, "never shortened")
+  })
+}
+
+test "what was said while the socket was gone wakes the agent once, as the next one is let in" (w : World) {
+  let data = a_dir(w)
+  let room = new_room()
+  let token = room.token(LIN_LINK)
+  room.admit(room.lin, LIN_LINK)
+  room.admit(room.maya, MAYA_LINK)
+  let served = Served::new()
+  served.shows(room, LIN_LINK)
+  debug_assert(made(clock_now_ms(w), LIN_LINK, false, false, "Fields").keep(data), "kept")
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+      let _ = st.hears("stands connected")
+      served.says(room, room.maya, "Are you there?")
+      // Nobody tells it: only a new socket reads it.
+      served.cuts(w)
+      let _ = st.hears("wake ")
+      debug_assert(st.reads(2L).contains("Are you there?"), "read")
+      served.dirty(w)
+      let _ = st.reads(3L)
+      debug_assert(st.wakes() == 1, "once: " + st.heard.join(" | "))
+    })
+  })
+}

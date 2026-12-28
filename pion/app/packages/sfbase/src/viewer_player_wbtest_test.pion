@@ -1,0 +1,80 @@
+import "codec"
+import "collections"
+import "sf"
+import "ui"
+
+test "chat video metadata never offers the uploaded file's internal path" {
+  let t = ui::Tester::new(fn(_) { }, w=1280.0, h=800.0, platform=0)
+  let path = "/workspace/uploads/clip.mp4"
+  let attachment = attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("clip.mp4")), ("path", codec::Json::String(path)), ("mime", codec::Json::String("video/mp4"))])))
+  let viewer = new_viewer("ws/st", "s", attachment, None, .NoSteps)
+  let file = viewer.player_file()
+  if file.title != "" || file.kind != "video" { panic("unexpected video title or kind") }
+  let facts = "1920 × 1080 · 30 fps · 4 MB"
+  ui::set_view_app(fn(root) {
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    sf::viewer_bar_node(root, fn() { "Back" }, fn() { file.name }, fn() { facts }, fn() { file.title }, fn() { false }, fn(_) { 1.0 }, fn() { 0.0 }, fn() { 1280.0 }, sf::page_viewer_ink, fn(_, _) { }, fn() { }, tips) |> ignore
+  }, theme=sf::ui_theme_now)
+  t.draw()
+  let (x, y) = collections::opt_unwrap(t.find(facts))
+  t.move_to(x, y)
+  t.run_for(1000.0)
+  if t.find(path) is Some(_) { panic("metadata exposed the upload path") }
+  viewer.let_go()
+}
+
+test "a missing 280 KiB original falls back once and the thumbnail stays usable in a tab" {
+  bounds_run()
+  for available in [true, false] {
+    let a = Attachment::{ ..bounds_attachment("shot.png"), size: 286720.0 }
+    let viewer = new_viewer("st", "k", a, None, .NoSteps)
+    let calls : Array[codec::Json] = []
+    let error = codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("http_404"))]))
+    let src = Source::{ ..made_source(), read_going: fn(op, p, _, finish) {
+      calls.push(p)
+      if op != "station.file" || calls.length() > 2 { panic("unexpected retry") }
+      if calls.length() == 1 { finish(Err(error)); return }
+      if available {
+        finish(Ok((codec::Json::Object(collections::ordered_map_from_array([("thumbOnly", codec::Json::True), ("preview", codec::Json::True)])), bounds_bytes(20))))
+      } else { finish(Err(codec::Json::Null)) }
+    } }
+    let responses : Array[Bool] = []
+    viewer.read_whole(src, fn(r) {
+      match r {
+        Ok(b) => { viewer.bytes.set(Some(b)); responses.push(true) }
+        Err(e) => { if e != error { panic("lost original error") }; responses.push(false) }
+      }
+    })
+    if calls.length() != 2 || responses != [available] { panic("fallback") }
+    guard calls[0] is codec::Json::Object(first) && calls[1] is codec::Json::Object(second) else { panic("params") }
+    if first.get("preview") is Some(_) || second.get("preview") != Some(codec::Json::True) || second.get("previewOnly") != Some(codec::Json::True) { panic("preview flags") }
+    if available {
+      let tab = new_viewer("st", "k", a, None, .NoSteps)
+      viewer.zoomed_in.set(true)
+      viewer.whole_failed.set(true)
+      if !viewer.thumb_only.get() || viewer.whole_offered() || viewer.whole_due() || viewer.whole_here() is None { panic("thumbnail actions") }
+      viewer.hand_to(tab)
+      if !tab.thumb_only.get() || tab.whole_here() is None { panic("lost thumbnail in tab") }
+      if tab.export_file() != ("shot-thumb.jpg", "image/jpeg") { panic("fallback JPEG export") }
+      tab.let_go()
+    }
+    viewer.let_go()
+  }
+}
+
+test "thumbnail export keeps the returned MIME across tab handoff" {
+  bounds_run()
+  for pair in [("image/webp", "shot.v2-thumb.webp"), ("image/png", "shot.v2-thumb.png"), ("image/jpeg", "shot.v2-thumb.jpg")] {
+    let a = bounds_attachment("shot.v2.png")
+    let viewer = new_viewer("st", "k", a, None, .NoSteps)
+    let tab = new_viewer("st", "k", a, None, .NoSteps)
+    let src = Source::{ ..made_source(), read_going: fn(_, _, _, finish) {
+      finish(Ok((codec::Json::Object(collections::ordered_map_from_array([("thumbOnly", codec::Json::True), ("type", codec::Json::String(pair.0))])), bounds_bytes(20))))
+    } }
+    viewer.read_whole(src, fn(_) { })
+    viewer.hand_to(tab)
+    if tab.export_file() != (pair.1, pair.0) { panic("thumbnail name or MIME") }
+    tab.let_go()
+    viewer.let_go()
+  }
+}

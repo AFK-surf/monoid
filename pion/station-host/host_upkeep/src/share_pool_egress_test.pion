@@ -1,0 +1,287 @@
+import "base_codec"
+import "station_sys"
+
+// Unit tests for pool account_egress, egress_strict, login egress validation, and egress_bind_supported in pool_state.
+
+test "pool_is_ip_literal accepts strict IPv4/IPv6 and rejects malformed/injection inputs" {
+  for ok in ["127.0.0.1", "10.0.0.1", "203.0.113.42", "::1", "2001:db8::1", "fe80::1", "::ffff:192.0.2.1"] {
+    debug_assert(pool_is_ip_literal(ok), "expected valid IP: " + ok)
+  }
+  for bad in [
+    "", "localhost", "127.0.0.1/24", "127.0.0.1:8080", "[::1]", "fe80::1%eth0",
+    " 127.0.0.1", "127.0.0.1 ", "127.0.0.1; id", "127.0.0.1 --bad", "$(whoami)",
+    "999.1.1.1", "01.2.3.4", ":::1", "1::2::3",
+  ] {
+    debug_assert(!pool_is_ip_literal(bad), "expected invalid IP: " + bad)
+  }
+}
+
+test "parse_pool_config validates account_egress, egress_strict, and login egress fields" {
+  // Backwards-compatible default without new fields.
+  match parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[]}") {
+    Ok(cfg) => {
+      debug_assert(jget(cfg, "account_egress") is Null, "omitted account_egress")
+      debug_assert(jget(cfg, "egress_strict") is Null, "omitted egress_strict")
+    }
+    Err(e) => panic("compat config failed: " + e)
+  }
+
+  // Valid account_egress + egress_strict + login egress fields.
+  let valid = "{\"revision\":2,\"role\":\"pool\",\"leases\":[],\"egress_strict\":true,\"account_egress\":{\"claude-1\":{\"source_ip\":\"127.0.0.1\",\"dns_server\":\"1.1.1.1\"},\"codex-2\":{\"source_ip\":\"2001:db8::10\"}},\"login\":{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"egress_source_ip\":\"127.0.0.1\",\"egress_dns\":\"8.8.8.8\"}}"
+  match parse_pool_config(valid) {
+    Ok(cfg) => {
+      debug_assert(jtrue(cfg, "egress_strict"), "egress_strict true")
+      debug_assert(jstr(jget(jget(cfg, "account_egress"), "claude-1"), "source_ip") == "127.0.0.1", "source_ip")
+      debug_assert(jstr(jget(jget(cfg, "account_egress"), "claude-1"), "dns_server") == "1.1.1.1", "dns_server")
+      debug_assert(jstr(jget(cfg, "login"), "egress_source_ip") == "127.0.0.1", "login egress_source_ip")
+      debug_assert(jstr(jget(cfg, "login"), "egress_dns") == "8.8.8.8", "login egress_dns")
+    }
+    Err(e) => panic("valid config failed: " + e)
+  }
+
+  // Consumer and none roles may carry account_egress with optional hosts filter.
+  let consumer_valid = "{\"revision\":3,\"role\":\"none\",\"egress_strict\":false,\"account_egress\":{\"sh-abc1234567890\":{\"source_ip\":\"127.0.0.1\",\"hosts\":[\"api.example.test\",\"sub.example.org\",\"api.example.test\"]}}}"
+  match parse_pool_config(consumer_valid) {
+    Ok(cfg) => {
+      let entry = jget(jget(cfg, "account_egress"), "sh-abc1234567890")
+      debug_assert(jstr(entry, "source_ip") == "127.0.0.1", "consumer source_ip")
+      match jget(entry, "hosts") {
+        Arr(hs) => {
+          debug_assert(hs.length() == 2, "deduplicated hosts")
+          debug_assert(base_codec::json_eq(hs[0], base_codec::json_str("api.example.test")), "host 0")
+          debug_assert(base_codec::json_eq(hs[1], base_codec::json_str("sub.example.org")), "host 1")
+        }
+        _ => panic("expected hosts array")
+      }
+    }
+    Err(e) => panic("consumer config failed: " + e)
+  }
+
+  // Invalid inputs must be rejected.
+  let bads = [
+    "{\"revision\":1,\"role\":\"pool\",\"egress_strict\":\"yes\"}",
+    "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1; id\"}}}",
+    "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"dns_server\":\"bad\"}}}",
+    "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"dns_server\":\"2001:db8::1\"}}}",
+    "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{\"p1\":{\"source_ip\":\"2001:db8::1\",\"dns_server\":\"1.1.1.1\"}}}",
+    "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"extra\":1}}}",
+    "{\"revision\":1,\"role\":\"none\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"hosts\":[\"UPPER.example.test\"]}}}",
+    "{\"revision\":1,\"role\":\"none\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"hosts\":[\"https://api.example.test\"]}}}",
+    "{\"revision\":1,\"role\":\"none\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"hosts\":[\"bad host\"]}}}",
+    "{\"revision\":1,\"role\":\"none\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"hosts\":[\"\"]}}}",
+    "{\"revision\":1,\"role\":\"none\",\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"hosts\":[\"a..b.test\"]}}}",
+    "{\"revision\":1,\"role\":\"pool\",\"login\":{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"egress_source_ip\":\"bad;ip\"}}",
+    "{\"revision\":1,\"role\":\"pool\",\"login\":{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"egress_dns\":\"1.1.1.1\"}}",
+    "{\"revision\":1,\"role\":\"pool\",\"login\":{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"egress_source_ip\":\"127.0.0.1\",\"egress_dns\":\"::1\"}}",
+  ]
+  for bad in bads {
+    debug_assert(parse_pool_config(bad).is_err(), "expected error for: " + bad)
+  }
+}
+
+test "pool_egress_for resolves Bind, Refused under egress_strict, and Default; pool_state exposes egress_bind_supported" (w : World) {
+  station_sys::set_world(w)
+  let dir = "/tmp/sf-pool-egress-test-" + station_sys::random_hex(6).unwrap_or("000000")
+  let _ = station_sys::mkdir_p(dir + "/share")
+  let pool_json = "{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\",\"dns_server\":\"1.1.1.1\"}}}"
+  let _ = write_private(dir + "/share/pool.json", pool_json)
+
+  match pool_egress_for(Some(w), dir, "p1") {
+    PoolEgressRoute::EgressBind(ip, dns, hosts) => {
+      debug_assert(ip == "127.0.0.1", "bound ip")
+      debug_assert(dns == Some("1.1.1.1"), "bound dns")
+      debug_assert(hosts.length() == 0, "empty hosts")
+    }
+    _ => panic("expected EgressBind for p1")
+  }
+  match pool_egress_for(Some(w), dir, "unmapped") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "strict refusal: " + why)
+    _ => panic("expected EgressRefused for unmapped under egress_strict")
+  }
+
+  let pool_non_strict = "{\"revision\":2,\"role\":\"pool\",\"egress_strict\":false,\"account_egress\":{\"p1\":{\"source_ip\":\"127.0.0.1\"}}}"
+  let _ = write_private(dir + "/share/pool.json", pool_non_strict)
+  match pool_egress_for(Some(w), dir, "unmapped") {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault when egress_strict is false")
+  }
+
+  // Consumer (role: none) + borrowed profile resolves via share_id fallback; unbound local profile returns EgressDefault.
+  let consumer_json = "{\"revision\":3,\"role\":\"none\",\"egress_strict\":false,\"account_egress\":{\"sh-abc1234567890\":{\"source_ip\":\"127.0.0.1\",\"hosts\":[\"api.example.test\"]}}}"
+  let _ = write_private(dir + "/share/pool.json", consumer_json)
+  match pool_egress_for(Some(w), dir, "pool-sh-abc1234567890", share_id="sh-abc1234567890") {
+    PoolEgressRoute::EgressBind(ip, None, hosts) => {
+      debug_assert(ip == "127.0.0.1", "consumer bound ip via share_id")
+      debug_assert(hosts.length() == 1 && hosts[0] == "api.example.test", "consumer bound hosts")
+    }
+    _ => panic("expected EgressBind via share_id on role=none")
+  }
+  match pool_egress_for(Some(w), dir, "local-own-profile") {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for unbound local profile on role=none")
+  }
+
+  let sharing = sp_sharing(dir)
+  let st = sharing.pool_state(Some(w))
+  debug_assert(jtrue(st, "egress_bind_supported"), "pool_state must expose egress_bind_supported: true")
+  debug_assert(jtrue(st, "consumer_egress_bind_supported"), "pool_state must expose consumer_egress_bind_supported: true")
+
+  // In-memory published state (e.g. pool_meet recovery) takes precedence over stale disk pool.json.
+  let mem_pool = match base_codec::json_parse("{\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"mem-only\":{\"source_ip\":\"127.0.0.1\"}}}") { Ok(j) => j; Err(e) => panic(e) }
+  pool_egress_publish(dir, mem_pool)
+  match pool_egress_for(Some(w), dir, "mem-only") {
+    PoolEgressRoute::EgressBind(ip, None, _) => debug_assert(ip == "127.0.0.1", "in-memory ip")
+    _ => panic("expected EgressBind from in-memory snapshot")
+  }
+  match pool_egress_for(Some(w), dir, "p1") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "revoked slot refused in memory: " + why)
+    _ => panic("expected EgressRefused for slot dropped in memory")
+  }
+  pool_egress_unpublish(dir)
+
+  // Corrupted pool.json on disk fails closed (EgressRefused) instead of EgressDefault.
+  let _ = write_private(dir + "/share/pool.json", "{not-valid-json")
+  match pool_egress_for(Some(w), dir, "p1") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("corrupted") || why.contains("unreadable") || why.contains("invalid"), "corrupted refusal: " + why)
+    _ => panic("expected EgressRefused on corrupted pool.json")
+  }
+
+  let _ = fs_remove(w, dir + "/share/pool.json")
+  let _ = fs_remove(w, dir + "/share")
+  let _ = fs_remove(w, dir)
+}
+
+test "pool_egress_for scopes egress_strict on consumer role to pool-borrowed profiles only" (w : World) {
+  station_sys::set_world(w)
+  let dir = "/tmp/sf-pool-consumer-strict-" + station_sys::random_hex(6).unwrap_or("000000")
+  let _ = station_sys::mkdir_p(dir + "/share")
+  let cfg_json = "{\"profiles\":[{\"id\":\"local-p1\"},{\"id\":\"pool-local\"},{\"id\":\"own-lent\",\"share\":{\"id\":\"sh_own\",\"allow\":[\"s1\"]}},{\"id\":\"ws-borrowed\",\"share\":{\"id\":\"sh_ws\",\"borrowed\":true,\"host\":\"peer-1\"}},{\"id\":\"pool-sh_pool\",\"share\":{\"id\":\"sh_pool\",\"borrowed\":true,\"origin\":\"pool\"}}]}"
+  let _ = write_private(dir + "/config.json", cfg_json)
+  let consumer_strict = "{\"revision\":1,\"role\":\"consumer\",\"egress_strict\":true,\"account_egress\":{}}"
+  let _ = write_private(dir + "/share/pool.json", consumer_strict)
+
+  // Local normal profile, own lent-out profile, workspace teammate borrowed profile, and local "pool-local" -> EgressDefault.
+  match pool_egress_for(Some(w), dir, "local-p1") {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for local-p1 on consumer strict")
+  }
+  match pool_egress_for(Some(w), dir, "own-lent") {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for own-lent on consumer strict")
+  }
+  match pool_egress_for(Some(w), dir, "ws-borrowed") {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for ws-borrowed on consumer strict")
+  }
+  match pool_egress_for(Some(w), dir, "pool-local") {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for local pool-local on consumer strict")
+  }
+  // True pool-borrowed profile (share.borrowed == true && share.origin == "pool") -> EgressRefused.
+  match pool_egress_for(Some(w), dir, "pool-sh_pool") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "consumer pool-borrowed refused: " + why)
+    _ => panic("expected EgressRefused for pool-sh_pool on consumer strict")
+  }
+  // Explicit pool_borrowed override avoids disk lookup.
+  match pool_egress_for(Some(w), dir, "unlisted-pool", share_id="sh_x", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "explicit pool_borrowed=true refused: " + why)
+    _ => panic("expected EgressRefused for pool_borrowed=Some(true)")
+  }
+  match pool_egress_for(Some(w), dir, "pool-sh_pool", pool_borrowed=Some(false)) {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for pool_borrowed=Some(false)")
+  }
+
+  // Same behavior via in-memory published snapshot (verifies role is preserved in pool_egress_snapshot).
+  let mem_consumer = match base_codec::json_parse(consumer_strict) { Ok(j) => j; Err(e) => panic(e) }
+  pool_egress_publish(dir, mem_consumer)
+  match pool_egress_for(Some(w), dir, "pool-sh_pool") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "snapshot pool-borrowed refused: " + why)
+    _ => panic("expected EgressRefused from consumer snapshot for pool-sh_pool")
+  }
+  match pool_egress_for(Some(w), dir, "local-p1") {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault from consumer snapshot for local-p1")
+  }
+  pool_egress_unpublish(dir)
+
+  // Corrupted config.json when pool_borrowed is None must fail closed on consumer strict.
+  let _ = write_private(dir + "/config.json", "{bad-json")
+  match pool_egress_for(Some(w), dir, "local-p1") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "corrupt config.json refused: " + why)
+    _ => panic("expected EgressRefused on corrupt config.json under consumer strict")
+  }
+
+  // Pool role + egress_strict refuses any unmapped profile.
+  let pool_strict = "{\"revision\":2,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{}}"
+  let _ = write_private(dir + "/share/pool.json", pool_strict)
+  match pool_egress_for(Some(w), dir, "local-p1") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "pool strict refuses local-p1: " + why)
+    _ => panic("expected EgressRefused for local-p1 on pool strict")
+  }
+
+  let _ = fs_remove(w, dir + "/config.json")
+  let _ = fs_remove(w, dir + "/share/pool.json")
+  let _ = fs_remove(w, dir + "/share")
+  let _ = fs_remove(w, dir)
+}
+
+test "pool_meet intersects account_egress, ORs egress_strict, and clears on non-pool role" {
+  let before = match base_codec::json_parse("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"hosts\":[],\"told\":{},\"owed\":{},\"heard\":{},\"records\":{},\"local\":[],\"owned\":{},\"paused\":false,\"applied_profile_ops\":[],\"account_egress\":{\"keep\":{\"source_ip\":\"127.0.0.1\",\"dns_server\":\"1.1.1.1\"},\"changed\":{\"source_ip\":\"10.0.0.1\"},\"removed\":{\"source_ip\":\"10.0.0.2\"}}}") { Ok(j) => j; Err(e) => panic(e) }
+  let next = match base_codec::json_parse("{\"revision\":2,\"role\":\"pool\",\"leases\":[],\"hosts\":[],\"told\":{},\"owed\":{},\"heard\":{},\"records\":{},\"local\":[],\"owned\":{},\"paused\":false,\"applied_profile_ops\":[],\"egress_strict\":true,\"account_egress\":{\"keep\":{\"source_ip\":\"127.0.0.1\",\"dns_server\":\"1.1.1.1\"},\"changed\":{\"source_ip\":\"10.0.0.9\"},\"added\":{\"source_ip\":\"10.0.0.3\"}}}") { Ok(j) => j; Err(e) => panic(e) }
+  let met = pool_meet(before, next)
+  debug_assert(jtrue(met, "egress_strict"), "egress_strict ORd")
+  let eg = jget(met, "account_egress")
+  debug_assert(jstr(jget(eg, "keep"), "source_ip") == "127.0.0.1", "matching entry kept")
+  debug_assert(jget(eg, "changed") is Null, "changed IP dropped")
+  debug_assert(jget(eg, "removed") is Null, "removed entry dropped")
+  debug_assert(jget(eg, "added") is Null, "unwritten added entry dropped")
+
+  let none_next = pool_empty()
+  let left = pool_meet(before, none_next)
+  debug_assert(!jtrue(left, "egress_strict"), "egress_strict cleared on non-pool role")
+  debug_assert(jget(left, "account_egress") is Null, "account_egress cleared on non-pool role")
+}
+
+test "corrupted pool.json stays fail-closed across ShareHandle::start, pool_reach, and save_pool" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-pool-egress-corrupt-start-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = sh_mkdir_p(Some(w), dir + "/share")
+  let corrupt_raw = "{corrupt-pool-json"
+  let _ = write_private(dir + "/share/pool.json", corrupt_raw)
+  let _ = write_private(dir + "/config.json", "{\"profiles\":[]}\n")
+  let plane = host_mesh::PlaneInbox::new()
+  // Real ShareHandle::start runs load_pool_checked -> publish_pool_egress -> pool_reach.
+  scope(w, fn(s : Scope) -> Unit {
+    let h = ShareHandle::start(w, s, dir, plane)
+    match pool_egress_for(Some(w), dir, "any-profile") {
+      PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("corrupted"), "expected corrupted refusal after ShareHandle::start, got: " + why)
+      _ => panic("expected EgressRefused after ShareHandle::start + pool_reach on corrupted pool.json")
+    }
+    h.stop()
+  })
+  // Direct Sharing calls (pool_reach, save_pool, put_pool_host, delete_pool_host) must neither clear corrupt egress nor overwrite disk.
+  let (loaded_pool, pool_err) = load_pool_checked(Some(w), dir)
+  debug_assert(pool_err.is_some(), "expected load_pool_checked to report error")
+  let sharing = Sharing::{ ..sp_sharing(dir), pool: loaded_pool, pool_read_error: pool_err }
+  sharing.pool_reach()
+  sharing.save_pool(Some(w))
+  let put_rep = sharing.put_pool_host(Some(w), "pool-ws", base_codec::json_stringify(base_codec::json_obj([
+    ("station", base_codec::json_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")),
+    ("workspace", base_codec::json_str("other-ws")),
+  ])))
+  debug_assert(put_rep.status == 500, "put_pool_host must fail with 500 on corrupted pool.json")
+  let del_rep = sharing.delete_pool_host(Some(w), "pool-ws", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+  debug_assert(del_rep.status == 500, "delete_pool_host must fail with 500 on corrupted pool.json")
+  match pool_egress_for(Some(w), dir, "any-profile") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("corrupted"), "expected corrupted refusal after save_pool/pool_reach, got: " + why)
+    _ => panic("expected EgressRefused to persist after save_pool/pool_reach")
+  }
+  let on_disk = match fs_read(w, dir + "/share/pool.json") { Ok(t) => t; Err(e) => panic("expected corrupt file preserved on disk: " + e) }
+  debug_assert(on_disk == corrupt_raw, "corrupted pool.json must not be overwritten, got: " + on_disk)
+  pool_egress_unpublish(dir)
+  let _ = fs_remove(w, dir + "/config.json")
+  let _ = fs_remove(w, dir + "/share/pool.json")
+  let _ = fs_remove(w, dir + "/share")
+  let _ = fs_remove(w, dir)
+}

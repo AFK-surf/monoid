@@ -1,0 +1,243 @@
+// The accounts' lists (`profiles` whole, `profilesOverview`) made a slice a turn: a subscription first asked, or taken
+// up again by a wake, stops between two slices while the app's messages wait (`profiles_yield_now`), and goes on from
+// there. What is made so far is held apart, by workspace (`PcState.partial`, `ProfilesResume`), under the stamp of what
+// it is made of: never where a list made whole is read from (`PcState.whole`, `profile_rows_memo`), so nothing reads a
+// part as the whole.
+//
+// Held only while a subscription waits for it: let go of as that is answered, or dropped, and with what it was made of
+// (the workspace's memory, the account's). One taken up again makes a slice before it may stop, and one whose list was
+// begun again `PROFILES_RESTARTS_MOST` times is made to its end, so a list that keeps moving is still answered.
+
+import "base_codec"
+import "present"
+import "protocol"
+import "store"
+
+/// How many accounts are made, or shaped, or stations' logins said, between two looks at what waits.
+let PROFILES_SLICE : Int = 16
+
+/// How many times a waiting list may be begun again, what it is made of having moved, before it no longer gives way.
+let PROFILES_RESTARTS_MOST : Int = 3
+
+/// How many workspaces' lists are held part made.
+let PROFILES_PARTIAL_MOST : Int = 8
+
+/// A subscription that gave way: the list it asked, the stamp it was being made under, whether a part of it was held,
+/// and how many times it was begun again.
+struct ProfilesWait {
+  name : String
+  ws : String
+  mut stamp : String
+  mut held : Bool
+  mut restarts : Int
+}
+
+/// The list of what is kept (`pw_whole`) part made: the page being read and how far, its items, and what the stations
+/// offer as far as it is read.
+struct PwPartial {
+  stamp : String
+  reuse : Option[(Map[String, base_codec::Json], Map[String, Bool], Map[String, (Array[String], base_codec::Json)])]
+  items : Array[(String, base_codec::Json)]
+  mut begun : Bool
+  mut page : Array[store::PcListedAccount]
+  mut at : Int
+  mut paged : Bool
+  offers : Array[(String, String, base_codec::Json)]
+  mut offers_begun : Bool
+  mut offers_page : Array[(Int, String, String)]
+  mut offers_at : Int
+}
+
+fn PwPartial::new(stamp : String, reuse : Option[(Map[String, base_codec::Json], Map[String, Bool], Map[String, (Array[String], base_codec::Json)])]) -> PwPartial {
+  PwPartial::{ stamp, reuse, items: [], begun: false, page: [], at: 0, paged: false, offers: [], offers_begun: false, offers_page: [], offers_at: 0 }
+}
+
+/// The list made of every station's part (`profile_rows_cached`) part made: the parts read, and what of them is merged
+/// (`present::WorkspaceProfilesMemo`).
+struct PrPartial {
+  stamp : String
+  parts : Array[(String, base_codec::Json, Array[base_codec::Json])]
+  built : Map[String, (base_codec::Json, Array[base_codec::Json], base_codec::Json)]
+  memo : present::WorkspaceProfilesMemo
+}
+
+/// The machines' logins said so far, of one minute's words.
+struct PrSaid {
+  stamp : String
+  minute : Int64
+  rows : Array[base_codec::Json]
+  mut next : Int
+}
+
+pub struct ProfilesResume {
+  /// By the list's name and workspace (`pr_list_key`), as `said` is.
+  rows : Map[String, PrPartial]
+  said : Map[String, PrSaid]
+  waiting : Map[Int64, ProfilesWait]
+  /// The subscription being answered, whether it is taken up again, and whether it made a slice this turn.
+  mut asking : Option[(Int64, String, String)]
+  mut resumed : Bool
+  mut advanced : Bool
+}
+
+fn ProfilesResume::new() -> ProfilesResume {
+  ProfilesResume::{ rows: Map::new(), said: Map::new(), waiting: Map::new(), asking: None, resumed: false, advanced: false }
+}
+
+/// Every workspace's list of what is kept, whole or part made, let go of.
+fn PcState::forget_lists(self : PcState) -> Unit {
+  self.whole.clear()
+  self.partial.clear()
+}
+
+fn pr_list_key(name : String, ws : String) -> String {
+  name + "\u{1}" + ws
+}
+
+/// `m` with room for one more of `key`: every other let go of where it is full.
+fn pr_partial_room[T](m : Map[String, T], key : String) -> Unit {
+  if m.length() >= PROFILES_PARTIAL_MOST && !m.contains(key) { m.clear() }
+}
+
+/// Workspace `ws`'s lists of every station's part, part made, let go of; who waits for one begins it again.
+fn ProfilesResume::forget(self : ProfilesResume, ws : String) -> Unit {
+  for name in ["profiles", "profilesOverview"] {
+    self.rows.remove(pr_list_key(name, ws))
+    self.said.remove(pr_list_key(name, ws))
+  }
+}
+
+fn ProfilesResume::forget_all(self : ProfilesResume) -> Unit {
+  self.rows.clear()
+  self.said.clear()
+}
+
+/// Whether the lists asked from here give way (`f`: something waits, or the turn is spent), none of them where none;
+/// `resumed`: the one asked gave way before, so it makes a slice before `f` is asked.
+pub fn ClientCore::set_profiles_yield(self : ClientCore, f : Option[() -> Bool], resumed : Bool = false) -> Unit {
+  self.profiles_yield_now = f
+  self.profiles_resume.resumed = resumed
+  self.profiles_resume.advanced = false
+}
+
+pub fn ClientCore::take_profiles_yielded(self : ClientCore) -> Bool {
+  let y = self.profiles_yielded
+  self.profiles_yielded = false
+  y
+}
+
+/// Between two slices: whether to stop here.
+fn ClientCore::profiles_give_way(self : ClientCore) -> Bool {
+  match self.profiles_yield_now {
+    Some(f) => if self.profiles_resume.resumed && !self.profiles_resume.advanced { false } else { f() }
+    None => false
+  }
+}
+
+/// `profiles_give_way` for a reader that makes a slice after each time it is told to go on (`views`' `items_made`).
+fn ClientCore::profiles_give_way_before(self : ClientCore) -> Option[() -> Bool] {
+  match self.profiles_yield_now {
+    Some(_) => Some(fn() {
+      let stop = self.profiles_give_way()
+      if !stop { self.profiles_resume.advanced = true }
+      stop
+    })
+    None => None
+  }
+}
+
+/// `profiles_give_way` for a maker that asks after each slice it made.
+fn ClientCore::profiles_give_way_after(self : ClientCore) -> Bool {
+  self.profiles_resume.advanced = true
+  self.profiles_give_way()
+}
+
+/// The list being answered is made under `stamp` (`held`: what was made of it before stands): one that waited under
+/// another, or whose part was let go of, is begun again, and gives way no more once it was too many times.
+fn ClientCore::profiles_making(self : ClientCore, stamp : String, held : Bool) -> Unit {
+  let r = self.profiles_resume
+  match (self.profiles_yield_now, r.asking) {
+    (Some(_), Some((id, _, _))) =>
+    match r.waiting.get(id) {
+      Some(w) => {
+        if w.stamp != stamp || (w.held && !held) { w.restarts += 1 }
+        w.stamp = stamp
+        w.held = held
+        if w.restarts >= PROFILES_RESTARTS_MOST { self.profiles_yield_now = None }
+      }
+      None => ()
+    }
+    _ => ()
+  }
+}
+
+/// The list being answered gave way, made as far as is held (`held`) under `stamp`.
+fn ClientCore::profiles_gave_way(self : ClientCore, stamp : String, held : Bool) -> Unit {
+  self.profiles_yielded = true
+  let r = self.profiles_resume
+  match r.asking {
+    Some((id, name, ws)) =>
+    match r.waiting.get(id) {
+      Some(w) if w.name == name && w.ws == ws => {
+        w.stamp = stamp
+        w.held = held
+      }
+      _ => r.waiting.set(id, ProfilesWait::{ name, ws, stamp, held, restarts: 0 })
+    }
+    None => ()
+  }
+}
+
+/// Whether subscription `id` gave way, and waits for the rest of its list.
+pub fn ClientCore::profiles_waits(self : ClientCore, id : Int64) -> Bool {
+  self.profiles_resume.waiting.contains(id)
+}
+
+/// Subscription `id` waits for its list no more (answered, dropped, asked something else): what was made of it let go
+/// of where no other waits for the same.
+pub fn ClientCore::profiles_let_go(self : ClientCore, id : Int64) -> Unit {
+  let r = self.profiles_resume
+  let was = match r.waiting.get(id) {
+    Some(w) => w
+    None => return
+  }
+  r.waiting.remove(id)
+  for other in r.waiting.keys() {
+    if r.waiting.get(other) is Some(w) && w.ws == was.ws { return }
+  }
+  r.forget(was.ws)
+  self.pc.partial.remove(was.ws)
+}
+
+pub fn ClientCore::profiles_let_go_all(self : ClientCore) -> Unit {
+  self.profiles_resume.waiting.clear()
+  self.profiles_resume.forget_all()
+  self.pc.partial.clear()
+}
+
+/// The machines' logins of `n` stations as list `name` of `ws` says them (`say`: a station's, none where it offers
+/// none), a slice of stations a turn: none where it gave way.
+fn ClientCore::profiles_logins_said(self : ClientCore, name : String, ws : String, stamp : String, n : Int, say : (Int) -> Option[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+  let key = pr_list_key(name, ws)
+  // (their times are of the minute they are said in: a part of another minute's is said again)
+  let minute = self.rt.now() / 60000L
+  let s = match self.profiles_resume.said.get(key) {
+    Some(s) if s.stamp == stamp && s.minute == minute => s
+    _ => PrSaid::{ stamp, minute, rows: [], next: 0 }
+  }
+  self.profiles_resume.said.remove(key)
+  while s.next < n {
+    match say(s.next) {
+      Some(row) => s.rows.push(row)
+      None => ()
+    }
+    s.next += 1
+    if s.next % PROFILES_SLICE == 0 && s.next < n && self.profiles_give_way_after() {
+      pr_partial_room(self.profiles_resume.said, key)
+      self.profiles_resume.said.set(key, s)
+      self.profiles_gave_way(stamp, true)
+      return None
+    }
+  }
+  Some(s.rows)
+}

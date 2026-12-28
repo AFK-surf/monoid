@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "halt"
 import "motion"
@@ -320,34 +321,281 @@ test "码率 chosen in 控制中心 is kept on the device and asked of the open 
 }
 
 ///|
-test "4:4:4 色彩 switch shows for Apple H.265 -> macOS host, toggles chroma444 independently, and hides on Windows host" {
+test "4:4:4 色彩 switch shows for Apple H.265 -> macOS host, defaults on at high bandwidth, persists manual off, and hides on Windows host" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0, os="macOS 26")
   r.t.set_h265(true)
   r.live()
   open_center(r)
   let sw = tr("web-pages.screen.chroma444")
   if !(r.t.find(sw) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:341: expected true") }
-  if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:342") }
+  // Unset pref on Apple H.265 with auto bitrate/quality defaults to ON.
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected 4:4:4 switch to default On on Apple H.265") }
+  // Manually turning it off persists "off" so auto logic cannot force it back on.
   r.tap_label(sw)
   r.t.run_for(ui::move_most_ms)
-  if !(r.chroma444.untracked() == true) { panic("assert_eq failed at screen_panel_wbtest.mbt:345") }
-  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:346") }
-  if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") == Some(codec::Json::True)) { panic("assert_eq failed at screen_panel_wbtest.mbt:347") }
+  let set_off = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenChroma444") is Some(_) })
+  if !(set_off.length() == 1) { panic("expected 1 prefs.set for screenChroma444 off") }
+  if !(settings::field(Some(set_off[0]), "screenChroma444") == Some(codec::Json::String("off"))) { panic("expected screenChroma444 prefs.set to be \"off\"") }
+  if !(r.chroma444.untracked() == "off") { panic("expected chroma444 pref to be \"off\"") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("expected 4:4:4 switch to be Off after manual toggle") }
+  if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") is Option::None) { panic("expected screen.bounds to omit chroma444 after manual off") }
+  // Raising bitrate to 50 Mbps must not override the user's explicit "off".
+  r.bitrate.set(50)
+  r.t.run_for(ui::move_most_ms)
+  if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("expected manual off to stay Off at 50 Mbps") }
+  if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") is Option::None) { panic("expected screen.bounds to keep chroma444 off at 50 Mbps") }
+  // Tapping again persists "on" and re-enables chroma444.
   r.tap_label(sw)
   r.t.run_for(ui::move_most_ms)
-  if !(r.chroma444.untracked() == false) { panic("assert_eq failed at screen_panel_wbtest.mbt:350") }
-  if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:351: expected true") }
+  let set_all = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenChroma444") is Some(_) })
+  if !(set_all.length() == 2) { panic("expected 2 prefs.set for screenChroma444") }
+  if !(settings::field(Some(set_all[1]), "screenChroma444") == Some(codec::Json::String("on"))) { panic("expected screenChroma444 prefs.set to be \"on\"") }
+  if !(r.chroma444.untracked() == "on") { panic("expected chroma444 pref to be \"on\"") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected 4:4:4 switch back On") }
+  if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") == Some(codec::Json::True)) { panic("expected screen.bounds to send chroma444: true") }
   shut(r)
   screen_done(r.t)
 
-  // Windows host: 4:4:4 switch stays hidden
+  // Windows host: 4:4:4 switch stays hidden AND screen.view / screen.bounds never request chroma444
   let win = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
   win.t.set_h265(true)
+  let ws = win.sess()
+  ws.pause(ws.src)
+  ws.open(ws.src)
+  if !(settings::field(collections::arr_last(win.told("screen.view")), "chroma444") is Option::None) { panic("expected Windows host screen.view to omit chroma444") }
   win.live()
   open_center(win)
   if !(win.t.find(sw) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:360: expected true") }
   shut(win)
   screen_done(win.t)
+}
+
+///|
+test "HEVC 4:2:0-only Apple decoder breaking on 4:4:4 falls back once to 4:2:0 without changing user pref" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="macOS 26", h264=true)
+  r.t.set_h265(true)
+  let s = r.sess()
+  s.own_stream()
+  let st = collections::opt_unwrap(s.stream)
+  s.pause(s.src)
+  s.open(s.src)
+  // Server negotiates H.265 config; no frame has been decoded yet.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  if !(settings::field(collections::arr_last(r.told("screen.view")), "chroma444") == Some(codec::Json::True)) { panic("expected initial screen.view to ask chroma444: true") }
+  if !(s.asked_chroma444 && s.codec == Some("h265") && !s.decoded_for_config && !s.chroma444_fallback && !s.h265_fallback) { panic("expected active 4:4:4 + h265 before first frame") }
+  // Decoder reports broken before any frame is decoded -> falls back once to 4:2:0 via screen.bounds, keeping user pref intact.
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  if !s.chroma444_fallback { panic("expected chroma444_fallback to latch true") }
+  if s.asked_chroma444 { panic("expected asked_chroma444 to clear after fallback") }
+  if s.h265_fallback { panic("expected h265_fallback to stay false on level-1 4:4:4 fallback") }
+  if !(r.told("prefs.set").length() == 0) { panic("expected fallback not to mutate user prefs") }
+  let bounds = r.told("screen.bounds")
+  if !(bounds.length() == 1) { panic("expected 1 screen.bounds renegotiation on 4:4:4 fallback") }
+  if !(settings::field(Some(bounds[0]), "chroma444") is Option::None) { panic("expected fallback screen.bounds to omit chroma444") }
+  if !(r.told("screen.keyframe").length() == 0) { panic("expected fallback to renegotiate instead of requesting keyframe") }
+  if !(collections::arr_last(r.t.stream_fed(st.id())) == Some("flush drain=false")) { panic("expected stream flush on 4:4:4 fallback") }
+  // 1st broken after level-1 fallback requests a normal keyframe (below level-2 threshold of 2).
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  if !(r.told("screen.bounds").length() == 1) { panic("expected no second screen.bounds after fallback") }
+  if !(r.told("screen.keyframe").length() == 1) { panic("expected normal screen.keyframe after fallback") }
+  s.pause(s.src)
+  screen_done(r.t)
+}
+
+///|
+test "HEVC 4:4:4 pure drops (after prior 4:2:0 playback) request keyframes, pause direct route, ignore stale callbacks, and fall back to 4:2:0" {
+  // Simulates Apple VideoToolbox rejecting 4:4:4 by dropping frames without emitting `b`, even on a static desktop after 4:2:0 already showed frames.
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="macOS 26", h264=true)
+  r.t.set_h265(true)
+  r.bitrate.set(5)
+  let h = hostapi::host()
+  let orig_layers = h.st_layers
+  let orig_direct = h.st_direct
+  let routed_video_true = signals::ref_new(0)
+  let routed_video_false = signals::ref_new(0)
+  h.st_layers = fn() { 1 }
+  h.st_direct = fn(id, route, after, what) {
+    if (what & 1) != 0 {
+      routed_video_true.v += 1
+    } else {
+      routed_video_false.v += 1
+    }
+    orig_direct(id, route, after, what)
+  }
+  let s = r.sess()
+  s.own_stream()
+  let st = collections::opt_unwrap(s.stream)
+  s.pause(s.src)
+  s.open(s.src)
+  r.state("live")
+  // 1) Initial 4:2:0 HEVC playback succeeds, mounts on the video layer, and enables direct video routing.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(1000.0, Option::None)), ("n", codec::Json::Number(41.0, Option::None))])))] )), bytes="\x00\x00\x00\x01".to_bytes())
+  r.t.stream_shows(st.id(), 1000.0, 1920, 1080)
+  r.t.draw()
+  r.t.draw()
+  if !(s.shown_any && s.decoded_for_config && !s.asked_chroma444) { panic("expected 4:2:0 frame decoded") }
+  // 2) Raising bitrate to 10 Mbps auto-enables 4:4:4 and server sends same-size H.265 4:4:4 config + keyframe.
+  routed_video_true.v = 0
+  routed_video_false.v = 0
+  r.bitrate.set(10)
+  s.asked_again(s.src)
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(2000.0, Option::None)), ("n", codec::Json::Number(42.0, Option::None))])))] )), bytes="\x00\x00\x00\x01".to_bytes())
+  if !(s.asked_chroma444 && !s.decoded_for_config) { panic("expected decoded_for_config to reset on 4:4:4 config") }
+  // Direct video routing MUST stay paused while awaiting first real decoded frame for the new HEVC config.
+  if !(routed_video_true.v == 0) { panic("expected direct video routing paused before first real decoded 4:4:4 frame") }
+  let bounds_before = r.told("screen.bounds").length()
+  let kf_before = r.told("screen.keyframe").length()
+  // 3) Static desktop drops 1st & 2nd frames -> each drop requests a keyframe so retries keep flowing without stalling.
+  r.t.stream_drops(st.id(), 2000.0)
+  r.t.draw()
+  if !(r.told("screen.keyframe").length() == kf_before + 1) { panic("expected 1st undecoded drop to request a keyframe on static desktop") }
+  r.t.stream_drops(st.id(), 2016.0)
+  r.t.draw()
+  if !(r.told("screen.keyframe").length() == kf_before + 2) { panic("expected 2nd undecoded drop to request a keyframe on static desktop") }
+  if s.chroma444_fallback { panic("expected chroma444_fallback to wait for 3rd drop") }
+  // 3rd drop triggers level-1 fallback to 4:2:0 and sets waiting_fallback_config = true.
+  r.t.stream_drops(st.id(), 2032.0)
+  r.t.draw()
+  if !s.chroma444_fallback { panic("expected 3 undecoded drops to trigger 4:4:4 fallback") }
+  if !s.waiting_fallback_config { panic("expected waiting_fallback_config after level-1 fallback") }
+  if s.asked_chroma444 { panic("expected asked_chroma444 to clear after drop fallback") }
+  if !(r.told("screen.bounds").length() == bounds_before + 1) { panic("expected screen.bounds renegotiation on drop fallback") }
+  if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") is Option::None) { panic("expected fallback screen.bounds to omit chroma444") }
+  if !(r.told("prefs.set").length() == 0) { panic("expected drop fallback not to mutate user prefs") }
+  // 4) Stale queued 4:4:4 drops / broken callbacks before the new 4:2:0 config arrives must NOT skip 4:2:0 into h265_fallback.
+  r.t.stream_drops(st.id(), 2048.0)
+  r.t.draw()
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  if s.h265_fallback { panic("expected stale callbacks during waiting_fallback_config not to latch h265_fallback") }
+  // 5) Once the new 4:2:0 config arrives, waiting_fallback_config clears and decoding a frame restores direct video routing.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(3000.0, Option::None)), ("n", codec::Json::Number(43.0, Option::None))])))] )), bytes="\x00\x00\x00\x01".to_bytes())
+  if s.waiting_fallback_config { panic("expected new config to clear waiting_fallback_config") }
+  if !(routed_video_true.v == 0) { panic("expected direct video routing still paused before fallback frame decodes") }
+  r.t.stream_shows(st.id(), 3000.0, 1920, 1080)
+  r.t.draw()
+  if !s.decoded_for_config { panic("expected 4:2:0 fallback stream to decode successfully") }
+  if !(routed_video_true.v >= 1) { panic("expected direct video routing to resume once fallback frame decodes") }
+  h.st_layers = orig_layers
+  h.st_direct = orig_direct
+  s.pause(s.src)
+  screen_done(r.t)
+}
+
+///|
+test "HEVC part stream isolates stale whole-stream callbacks and falls back on part drops" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="macOS 26", h264=true)
+  r.t.set_h265(true)
+  let s = r.sess()
+  s.own_stream()
+  let st = collections::opt_unwrap(s.stream)
+  s.pause(s.src)
+  s.open(s.src)
+  // 1) Whole stream decodes a frame first.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  r.t.stream_shows(st.id(), 1000.0, 1920, 1080)
+  r.t.draw()
+  if !s.decoded_for_config { panic("expected whole stream frame decoded") }
+  // 2) Server switches to a zoomed part stream with HEVC 4:4:4 config.
+  let region = codec::Json::Object(collections::ordered_map_from_array([("x", codec::Json::Number(0.0, Option::None)), ("y", codec::Json::Number(0.0, Option::None)), ("w", codec::Json::Number(0.5, Option::None)), ("h", codec::Json::Number(0.5, Option::None))]))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(960.0, Option::None)), ("height", codec::Json::Number(540.0, Option::None)), ("region", region)])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  let pst = collections::opt_unwrap(s.part)
+  if !(s.parting && !s.decoded_for_config) { panic("expected parting active and decoded_for_config reset") }
+  // 3) A late decoded frame from the inactive whole stream must NOT mark the active part config as decoded.
+  r.t.stream_shows(st.id(), 1016.0, 1920, 1080)
+  r.t.draw()
+  if s.decoded_for_config { panic("expected late whole-stream show not to set part decoded_for_config") }
+  // 4) Part stream drops 3 frames -> requests keyframes on drops 1-2 and falls back 4:4:4 -> 4:2:0 on drop 3.
+  let kf_before = r.told("screen.keyframe").length()
+  let bounds_before = r.told("screen.bounds").length()
+  r.t.stream_drops(pst.id(), 2000.0)
+  r.t.draw()
+  r.t.stream_drops(pst.id(), 2016.0)
+  r.t.draw()
+  if !(r.told("screen.keyframe").length() == kf_before + 2) { panic("expected part drops 1-2 to request keyframes") }
+  r.t.stream_drops(pst.id(), 2032.0)
+  r.t.draw()
+  if !s.chroma444_fallback { panic("expected 3 part drops to trigger 4:4:4 fallback") }
+  if !(r.told("screen.bounds").length() == bounds_before + 1) { panic("expected part fallback to send screen.bounds") }
+  s.pause(s.src)
+  screen_done(r.t)
+}
+
+///|
+test "HEVC Web decoder breaking or dropping with 0 frames excludes h265, reopens h264/jpeg, and ignores non-HEVC config" {
+  // Web platform (platform=4) where chroma444 is off and h265 is negotiated.
+  let r = screen_rig(w=1280.0, h=800.0, platform=4, os="macOS 26", h264=true)
+  r.t.set_h265(true)
+  let s = r.sess()
+  s.own_stream()
+  let st = collections::opt_unwrap(s.stream)
+  s.pause(s.src)
+  s.open(s.src)
+  let views_before = r.told("screen.view").length()
+  // Case A: Server actually chose H.264 despite client advertising h265 -> broken must NOT trigger h265_fallback.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h264")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x42\xc0\x1f\xff\xe1\x00\x06\x67\x42\xc0\x1f\xda\x01\x01\x00\x04\x68\xce\x3c\x80".to_bytes())
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  if s.h265_fallback { panic("expected h264 config broken never to latch h265_fallback") }
+  if !(r.told("screen.view").length() == views_before) { panic("expected no reopen when active codec is h264") }
+
+  // Case B: Server sends H.265 config; 2 broken events with 0 decoded frames latch h265_fallback and reopen as [h264, jpeg].
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  let kf_before = r.told("screen.keyframe").length()
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  if s.h265_fallback { panic("expected h265_fallback to stay false after 1st broken") }
+  if !(r.told("screen.keyframe").length() == kf_before + 1) { panic("expected 1st broken to request keyframe") }
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  if !s.h265_fallback { panic("expected h265_fallback to latch true on 2nd broken") }
+  if !(r.told("prefs.set").length() == 0) { panic("expected h265 fallback not to mutate user prefs") }
+  if !(r.told("screen.view").length() == views_before + 1) { panic("expected screen.view reopen on h265 fallback") }
+  let codecs = settings::items(collections::arr_last(r.told("screen.view")), "codecs")
+  if !(codecs == [codec::Json::String("h264"), codec::Json::String("jpeg")]) { panic("expected fallback codecs to exclude h265 and keep [h264, jpeg]") }
+  // Fallback H.264 stream decodes successfully; further broken requests normal keyframe without reopening.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h264")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x42\xc0\x1f\xff\xe1\x00\x06\x67\x42\xc0\x1f\xda\x01\x01\x00\x04\x68\xce\x3c\x80".to_bytes())
+  r.t.stream_shows(st.id(), 3000.0, 1920, 1080)
+  r.t.draw()
+  if !s.decoded_for_config { panic("expected fallback H.264 stream to decode successfully") }
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  if !(r.told("screen.view").length() == views_before + 1) { panic("expected no second reopen after h265 fallback") }
+  s.pause(s.src)
+  screen_done(r.t)
+
+  // Case C: Mixed drop + broken (2 drops + 1 broken = 3) with 0 decoded frames triggers h265_fallback on Web.
+  let mix = screen_rig(w=1280.0, h=800.0, platform=4, os="macOS 26", h264=true)
+  mix.t.set_h265(true)
+  let ms = mix.sess()
+  ms.own_stream()
+  let mst = collections::opt_unwrap(ms.stream)
+  ms.pause(ms.src)
+  ms.open(ms.src)
+  mix.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  let mix_views = mix.told("screen.view").length()
+  mix.t.stream_drops(mst.id(), 100.0)
+  mix.t.draw()
+  mix.t.stream_drops(mst.id(), 116.0)
+  mix.t.draw()
+  if ms.h265_fallback || ms.shown_any { panic("expected 2 drops alone neither to set shown_any nor latch fallback") }
+  mix.t.stream_broken(mst.id())
+  mix.t.draw()
+  if !ms.h265_fallback { panic("expected 2 drops + 1 broken to latch h265_fallback") }
+  if !(mix.told("screen.view").length() == mix_views + 1) { panic("expected mixed drop+broken to reopen screen.view") }
+  let mix_codecs = settings::items(collections::arr_last(mix.told("screen.view")), "codecs")
+  if !(mix_codecs == [codec::Json::String("h264"), codec::Json::String("jpeg")]) { panic("expected mixed drop+broken fallback codecs [h264, jpeg]") }
+  ms.pause(ms.src)
+  screen_done(mix.t)
 }
 
 ///|
@@ -365,11 +613,24 @@ test "手柄 sub-panel shows host driver status and toggles live gamepadMode mou
   if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:377") }
   r.tap_label(sw)
   r.t.run_for(ui::move_most_ms)
+  let set_on = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenGamepadMouse") is Some(_) })
+  if !(set_on.length() == 1) { panic("expected 1 prefs.set for screenGamepadMouse on") }
+  if !(settings::field(Some(set_on[0]), "screenGamepadMouse") == Some(codec::Json::String("on"))) { panic("expected screenGamepadMouse prefs.set to be \"on\"") }
   if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:380") }
   if !(r.gamepad_mouse.untracked() == true) { panic("assert_eq failed at screen_panel_wbtest.mbt:381") }
   let ins = collections::arr_filter(r.inputs(), fn(j) { settings::text(Some(j), "t") == "gamepadMode" })
   if !(ins.length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:383") }
   if !(settings::field(Some(ins[0]), "mouse") == Some(codec::Json::True)) { panic("assert_eq failed at screen_panel_wbtest.mbt:384") }
+  r.tap_label(sw)
+  r.t.run_for(ui::move_most_ms)
+  let set_all = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenGamepadMouse") is Some(_) })
+  if !(set_all.length() == 2) { panic("expected 2 prefs.set for screenGamepadMouse") }
+  if !(settings::field(Some(set_all[1]), "screenGamepadMouse") == Some(codec::Json::Null)) { panic("expected screenGamepadMouse prefs.set to be null") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch back to off") }
+  if !(r.gamepad_mouse.untracked() == false) { panic("expected gamepad_mouse pref back to false") }
+  let ins2 = collections::arr_filter(r.inputs(), fn(j) { settings::text(Some(j), "t") == "gamepadMode" })
+  if !(ins2.length() == 2) { panic("expected 2 gamepadMode inputs") }
+  if !(settings::field(Some(ins2[1]), "mouse") == Some(codec::Json::False)) { panic("expected second gamepadMode input mouse to be false") }
   shut(r)
   screen_done(r.t)
 }
@@ -510,8 +771,10 @@ test "控制中心 says how long it has been seen; its 连接 row pressed, the v
   if !(r.t.find("JPEG") is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:542: expected true") }
   if !(r.t.find("ScreenCaptureKit") is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:543: expected true") }
   if !(r.t.find(tr("web-pages.screen.stat.hardware")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:544: expected true") }
+  let key = r.t.get(.Button, label=tr("web-pages.screen.stat.copy")).rect
   r.tap_label(tr("web-pages.screen.stat.copy"))
   r.t.draw()
+  if r.t.get(.Button, label=tr("web-pages.screen.stat.copied")).rect != key { panic("said to be copied, its key elsewhere or of another width") }
   let said = match codec::parse_json(r.t.clipboard()) { Ok(v) => v, Err(_) => halt::saying("not JSON", loc="src/sfpages/screen_panel_wbtest.mbt:547:110-547:134@stillfail") }
   if !(settings::text(Some(said), "picture") == "1280x720") { panic("assert_eq failed at screen_panel_wbtest.mbt:548") }
   if !(settings::text(Some(said), "codec") == "jpeg") { panic("assert_eq failed at screen_panel_wbtest.mbt:549") }
@@ -525,7 +788,7 @@ test "控制中心 says how long it has been seen; its 连接 row pressed, the v
 }
 
 ///|
-/// A live view on a link of 57 ms through 北京中继, as pengxiao's (2026-11-17: 「明明丢包很严重，结果显示数据都正常」): its
+/// A live view on a link of 57 ms through 北京中继, as a person's (2026-11-17: 「明明丢包很严重，结果显示数据都正常」): its
 /// station saying it lost `loss` of what went to this device (None: a station before it says none), this device's own
 /// count of its connection `net_loss` (stationNet's, as the core words it); a phone's, or with keyboard and mouse.
 fn lossy_rig(loss : Option[Double], net_loss? : codec::Json, mouse? : Bool) -> ScreenRig {
@@ -661,15 +924,19 @@ test "丢包率's words: to a tenth, its level by the share; the most of the sta
   if !(loss_pct_of_words("丢包 12.5%") == Some(12.5)) { panic("assert_eq failed at screen_panel_wbtest.mbt:691") }
   if !(loss_pct_of_words("12.5% loss") == Some(12.5)) { panic("assert_eq failed at screen_panel_wbtest.mbt:692") }
   if !(loss_pct_of_words("丢包") == Option::None) { panic("assert_eq failed at screen_panel_wbtest.mbt:693") }
-  let net : Option[codec::Json] = Some(codec::Json::Object(collections::ordered_map_from_array([("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("57 ms")), ("level", codec::Json::String("ok"))]))), ("loss", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("丢包 2.0%")), ("level", codec::Json::String("amber"))])))])))
+  let figure = fn(text : String, level : String) { Some(core_bus::TypedNetFigure::{ text, level }) }
+  let link = fn(rtt : Option[core_bus::TypedNetFigure], loss : Option[core_bus::TypedNetFigure]) {
+    Some(core_bus::TypedNetP2p::{ standby: Option::None, path: "", via: Option::None, rtt, loss })
+  }
+  let net = link(figure("57 ms", "ok"), figure("丢包 2.0%", "amber"))
   if !(screen_loss(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x403C99999999999AUL.reinterpret_as_int64()), Option::None))]))), net) == ("28.6%", "red")) { panic("assert_eq failed at screen_panel_wbtest.mbt:695") }
   if !(screen_loss(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), net) == ("2.0%", "amber")) { panic("assert_eq failed at screen_panel_wbtest.mbt:696") }
-  if !(screen_loss(Option::None, Some(codec::Json::Object(collections::ordered_map_from_array([("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("57 ms")), ("level", codec::Json::String("ok"))])))])))) == ("0%", "")) { panic("assert_eq failed at screen_panel_wbtest.mbt:697") }
+  if !(screen_loss(Option::None, link(figure("57 ms", "ok"), Option::None)) == ("0%", "")) { panic("assert_eq failed at screen_panel_wbtest.mbt:697") }
   if !(screen_loss(Option::None, Option::None) == ("—", "")) { panic("assert_eq failed at screen_panel_wbtest.mbt:698") }
   // what was lost only makes it worse: before the round trip is known, none
   if !(screen_link_level(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), Option::None) == "") { panic("assert_eq failed at screen_panel_wbtest.mbt:700") }
   if !(screen_link_level(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), net) == "amber") { panic("assert_eq failed at screen_panel_wbtest.mbt:701") }
-  if !(screen_link_level(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), Some(codec::Json::Object(collections::ordered_map_from_array([("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("400 ms")), ("level", codec::Json::String("red"))])))])))) == "red") { panic("assert_eq failed at screen_panel_wbtest.mbt:702") }
+  if !(screen_link_level(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), link(figure("400 ms", "red"), Option::None)) == "red") { panic("assert_eq failed at screen_panel_wbtest.mbt:702") }
 }
 
 ///|
@@ -891,49 +1158,21 @@ test "a device's body has the corners of the panel its picture is of" {
 }
 
 ///|
-test "日志 asks for what came since while it shows; a member who may not debug has neither it nor 重启 App" {
+test "日志 asks for what came since while it shows; a member who may not debug has neither 调试 nor 重启 App" {
   let r = screen_rig()
   r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator"))]; collections::ordered_map_from_array(pairs) }))
   r.config()
   r.frame(1.0)
   r.t.draw()
-  if !(r.labelled(tr("web-pages.screen.debug.logs")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:862: expected true") }
+  if !(r.labelled(tr("web-pages.screen.debug.pane")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:862: expected true") }
   if !(r.labelled(tr("web-pages.screen.debug.relaunch")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:863: expected true") }
   simulator_live(r)
   if !(r.labelled(tr("web-pages.screen.debug.relaunch")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:865: expected true") }
-  r.ui().logs.tab.set(debug_tab_logs)
-  r.tap_label(tr("web-pages.screen.debug.logs"))
-  r.t.run_for(sf::later_ms)
-  to_sheet_rest(r.t)
-  r.t.draw()
+  rs_press(r, rs_word("pane"))
+  rs_press(r, rs_word("logs"))
   r.t.run_for(debug_logs_ms)
   if !(r.told("screen.logs").length() >= 1) { panic("assertion failed at screen_panel_wbtest.mbt:872: expected true") }
   if !(settings::text(Some(r.told("screen.logs")[0]), "screen") == r.sess().screen) { panic("assert_eq failed at screen_panel_wbtest.mbt:873") }
-  screen_done(r.t)
-}
-
-///|
-test "App and 设备: what Device Hub does there, each told with what it is given" {
-  let r = screen_rig()
-  simulator_live(r)
-  r.tap_label(tr("web-pages.screen.debug.logs"))
-  r.t.run_for(sf::later_ms)
-  to_sheet_rest(r.t)
-  r.t.draw()
-  for word in ["openUrlGo", "pushGo"] {
-    if !(r.t.find(tr("web-pages.screen.debug." + word)) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:886: expected true") }
-  }
-  r.tap_label(tr("web-pages.screen.debug.device"))
-  // (a choice's thumb gone to the one chosen: a cover's slide, @ui.cover_slide_ms)
-  r.t.run_for(ui::cover_slide_ms)
-  r.t.draw()
-  for word in ["locationSet", "locationClear", "statusTidy"] {
-    if !(r.t.find(tr("web-pages.screen.debug." + word)) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:893: expected true") }
-  }
-  let (s, d) = (r.sess(), r.ui().logs)
-  debug_act(s, d, "screen.statusBar", ({ let pairs : Array[(String, codec::Json)] = [("tidy", codec::Json::True)]; collections::ordered_map_from_array(pairs) }), "done")
-  if !(settings::flag(Some(r.told("screen.statusBar")[0]), "tidy") == true) { panic("assert_eq failed at screen_panel_wbtest.mbt:897") }
-  if !(settings::text(Some(r.told("screen.statusBar")[0]), "screen") == s.screen) { panic("assert_eq failed at screen_panel_wbtest.mbt:898") }
   screen_done(r.t)
 }
 
@@ -944,12 +1183,7 @@ test "安装 App: offered where the state says; a file gone up asked to be insta
   r.config()
   r.frame(1.0)
   r.t.draw()
-  r.tap_label(tr("web-pages.screen.debug.logs"))
-  r.t.run_for(sf::later_ms)
-  to_sheet_rest(r.t)
-  // (a choice's thumb gone to the one chosen: a cover's slide, @ui.cover_slide_ms)
-  r.t.run_for(ui::cover_slide_ms)
-  r.t.draw()
+  rs_more(r)
   if !(r.t.find(tr("web-pages.screen.debug.install")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:915: expected true") }
   let s = r.sess()
   let d : ScreenDropItem = ScreenDropItem::{
@@ -967,7 +1201,7 @@ test "安装 App: offered where the state says; a file gone up asked to be insta
 }
 
 ///|
-test "a device wider than tall: what it has itself in a row under it, App first; put away for it to have the room" {
+test "a device wider than tall: what it has itself in a row under it, 调试 beside it with its log; that put away for it to have the room" {
   let r = screen_rig()
   r.t.resize(1280.0, 600.0)
   simulator_live(r)
@@ -1001,9 +1235,9 @@ test "a device wider than tall: what it has itself in a row under it, App first;
   if !(by > shown.y + shown.h) { panic("assertion failed at screen_panel_wbtest.mbt:963: expected true") }
   // in the room kept for it, in the window
   if !(by + 44.0 <= 600.0) { panic("assertion failed at screen_panel_wbtest.mbt:965: expected true") }
-  // App first, its log asked for only once it is looked at
-  if !(r.told("screen.logs").is_empty()) { panic("assertion failed at screen_panel_wbtest.mbt:967: expected true") }
-  if !(r.t.rect_of(tr("web-pages.screen.debug.install")) is Some(_) || r.t.rect_of(tr("web-pages.screen.debug.relaunch")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:968: expected true") }
+  // 调试 beside it, its log asked for as it shows there
+  if !(r.told("screen.logs").length() == 1) { panic("assertion failed at screen_panel_wbtest.mbt:967: expected true") }
+  if !(r.t.rect_of(tr("web-pages.screen.debug.relaunch")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:968: expected true") }
   let wide = shown.w
   r.tap_label(tr("web-pages.screen.debug.paneHide"))
   r.t.draw()
@@ -1011,7 +1245,6 @@ test "a device wider than tall: what it has itself in a row under it, App first;
   if !(r.t.rect_of(tr("web-pages.screen.debug.relaunch")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:973: expected true") }
   if !(r.ui().shown(r.t.ctx()).w >= wide) { panic("assertion failed at screen_panel_wbtest.mbt:974: expected true") }
   r.t.resize(390.0, 844.0)
-  r.ui().logs.tab.set(0)
   r.t.run_for(sf::toast_ms)
   screen_done(r.t)
 }
@@ -1028,7 +1261,6 @@ test "旋转 by the device: told to the device, whose picture says what it did" 
   if !(settings::text(Some(ins[ins.length() - 1]), "t") == "device") { panic("assert_eq failed at screen_panel_wbtest.mbt:990") }
   if !(settings::text(Some(ins[ins.length() - 1]), "name") == "rotate") { panic("assert_eq failed at screen_panel_wbtest.mbt:991") }
   r.t.resize(390.0, 844.0)
-  r.ui().logs.tab.set(0)
   r.t.run_for(sf::toast_ms)
   screen_done(r.t)
 }
@@ -1080,7 +1312,7 @@ test "a device taller than wide: as large as the window's height leaves it, what
   // right by the device's body, a button's width away
   // (where the picture's right edge is in the window: the stage has its own place in it)
   let (edge, _) = r.at(1.0, 0.5)
-  if !(rx > edge && rx - edge < sim_bezel + debug_rail_gap + debug_rail_w) { panic("assertion failed at screen_panel_wbtest.mbt:1045: \{dmath::format_double_shortest(rx)} \{dmath::format_double_shortest(edge)}") }
+  if !(rx > edge && rx - edge < debug_rail_gap + debug_rail_w) { panic("assertion failed at screen_panel_wbtest.mbt:1045: \{dmath::format_double_shortest(rx)} \{dmath::format_double_shortest(edge)}") }
   r.t.run_for(sf::toast_ms)
   screen_done(r.t)
 }
@@ -1105,16 +1337,45 @@ test "an Android device: its back and its volume by it, nothing it has not" {
 }
 
 ///|
+test "an Android device with touch: this device's keyboard among its keys (its unlock page's picture is black), what is typed sent to it; every key within a small phone" {
+  for w in [390.0, 320.0] {
+    let r = screen_rig(w=w, h=if w < 390.0 { 568.0 } else { 844.0 }, screen="android:R5CT0001")
+    r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("simulator"))]))
+    r.config()
+    r.frame(1.0)
+    r.t.draw()
+    let names = ["web-pages.screen.device.back", "web-pages.screen.device.home", "web-pages.screen.device.appSwitcher", "web-pages.screen.device.lock", "android-misc.screen.keyboard", "web-pages.screen.device.rotate", "web-pages.screen.debug.volume"]
+    let mut before = 0.0
+    for name in names {
+      let keys = collections::arr_filter(r.t.all(.Button), fn(b) { b.label == tr(name) && !b.hidden })
+      if keys.length() != 1 { panic("\{w}: \{name} once, not \{keys.length()}") }
+      let (x, _, kw, _) = keys[0].rect
+      if x < before || x + kw > w { panic("\{w}: \{name} at \{x}, \{kw} wide, after \{before}") }
+      before = x + kw
+    }
+    r.tap_label(tr("android-misc.screen.keyboard"))
+    if !r.t.key_catching() { panic("the keyboard here") }
+    r.t.type_text("1234")
+    r.t.draw()
+    let typed = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "text" })
+    let mut words = ""
+    for i in typed { words = words + settings::text(Some(i), "text") }
+    if words != "1234" { panic("typed into the device: " + words) }
+    screen_done(r.t)
+  }
+}
+
+///|
 test "wide desktop simulator: unified top bar with model metadata, glass tool pill above pure stage, and collapsible 调试 drawer" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0)
-  r.state("live", others=[], more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("title", codec::Json::String("ios-mbui-sf · iOS 27.2")), ("model", codec::Json::String("iPhone 11 Pro")), ("debug", codec::Json::True), ("poses", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
+  r.state("live", others=[], more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("title", codec::Json::String("ios-stillfail-sf · iOS 27.2")), ("model", codec::Json::String("iPhone 11 Pro")), ("debug", codec::Json::True), ("poses", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
   r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(Double::from_bits(0x4091940000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x40A3080000000000UL.reinterpret_as_int64()), Option::None))])))])))
   r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
   r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 1.0, 1125, 2436)
   r.t.draw()
   r.t.draw()
   // title, status pill, and non-duplicated model · runtime · size meta in top bar
-  if !(r.t.find("ios-mbui-sf") is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1085: expected true") }
+  if !(r.t.find("ios-stillfail-sf") is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1085: expected true") }
   if !(r.t.find("iPhone 11 Pro · iOS 27.2 · 1125×2436") is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1086: " + collections::arr_map(r.t.words(), fn(w) { w.0 }).join(" | ")) }
   // all device, pose, and quick-debug actions sit in the top bar above the pure stage
   let shown = r.ui().shown(r.t.ctx())
@@ -1127,17 +1388,17 @@ test "wide desktop simulator: unified top bar with model metadata, glass tool pi
     if !(by < stage_top) { panic("assertion failed at screen_panel_wbtest.mbt:1095: \{word} expected in top bar (\{dmath::format_double_shortest(by)} < \{dmath::format_double_shortest(stage_top)})") }
   }
   // pure canvas by default: right debug drawer starts collapsed
-  if !(r.t.rect_of(tr("web-pages.screen.debug.openUrlGo")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:1098: expected true") }
+  if !(r.t.rect_of(tr("web-pages.screen.debug.darkMode")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:1098: expected true") }
   let wide_h = shown.h
   // clicking 调试 opens the right debug drawer; clicking again collapses it back to pure canvas
   r.tap_label(tr("web-pages.screen.debug.paneShow"))
   r.t.draw()
   r.t.draw()
-  if !(r.t.rect_of(tr("web-pages.screen.debug.openUrlGo")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1104: expected true") }
+  if !(r.t.rect_of(tr("web-pages.screen.debug.darkMode")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1104: expected true") }
   r.tap_label(tr("web-pages.screen.debug.paneHide"))
   r.t.draw()
   r.t.draw()
-  if !(r.t.rect_of(tr("web-pages.screen.debug.openUrlGo")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:1108: expected true") }
+  if !(r.t.rect_of(tr("web-pages.screen.debug.darkMode")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:1108: expected true") }
   if !(r.ui().shown(r.t.ctx()).h >= wide_h - 1.0) { panic("assertion failed at screen_panel_wbtest.mbt:1109: expected true") }
   screen_done(r.t)
 }
@@ -1149,39 +1410,15 @@ test "录屏: started, with the panel in use, and ended" {
   r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(Double::from_bits(0x4096480000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x408F600000000000UL.reinterpret_as_int64()), Option::None))])))])))
   r.frame(1.0)
   r.t.draw()
-  r.tap_label(tr("web-pages.screen.debug.logs"))
-  r.t.run_for(sf::later_ms)
-  to_sheet_rest(r.t)
-  // (a choice's thumb gone to the one chosen: a cover's slide, @ui.cover_slide_ms)
-  r.t.run_for(ui::cover_slide_ms)
-  r.t.draw()
+  rs_press(r, rs_word("pane"))
   if !(r.t.find(tr("web-pages.screen.debug.recordStart")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1126: expected true") }
   let (sess, d) = (r.sess(), r.ui().logs)
-  debug_record_pressed(sess, d, false)
+  debug_record(sess, d, true)
   if !(settings::text(Some(r.told("screen.recordStart")[0]), "panel") == "inner") { panic("assert_eq failed at screen_panel_wbtest.mbt:1129") }
-  if !(d.recording.get()) { panic("assertion failed at screen_panel_wbtest.mbt:1130: expected true") }
-  debug_record_pressed(sess, d, true)
+  if !(debug_recording(d)) { panic("assertion failed at screen_panel_wbtest.mbt:1130: expected true") }
+  debug_record(sess, d, false)
   if !(r.told("screen.recordStop").length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:1132") }
-  if !(!d.recording.get()) { panic("assertion failed at screen_panel_wbtest.mbt:1133: expected true") }
-  screen_done(r.t)
-}
-
-///|
-test "设备: the rest of Device Hub's are there" {
-  let r = screen_rig()
-  simulator_live(r)
-  r.tap_label(tr("web-pages.screen.debug.logs"))
-  r.t.run_for(sf::later_ms)
-  to_sheet_rest(r.t)
-  r.t.draw()
-  if !(r.t.find(tr("web-pages.screen.debug.uninstall")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1145: expected true") }
-  r.tap_label(tr("web-pages.screen.debug.device"))
-  // (a choice's thumb gone to the one chosen: a cover's slide, @ui.cover_slide_ms)
-  r.t.run_for(ui::cover_slide_ms)
-  r.t.draw()
-  for word in ["notEnrolled", "volumeUp", "volumeDown", "memoryWarning"] {
-    if !(r.t.find(tr("web-pages.screen.debug." + word)) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1151: expected true") }
-  }
+  if !(!debug_recording(d)) { panic("assertion failed at screen_panel_wbtest.mbt:1133: expected true") }
   screen_done(r.t)
 }
 
@@ -1190,10 +1427,10 @@ test "重启 App: the list the first time, and the app chosen at one press after
   let r = screen_rig()
   simulator_live(r)
   r.sess().src |> ignore
-  r.ui().logs.last_app.set(Some(("fail.still.demo", "Demo")))
+  r.ui().logs.last_app.set(Some(rs_app("Demo")))
   r.tap_label(tr("web-pages.screen.debug.relaunch"))
   r.t.draw()
-  if !(settings::text(Some(r.told("screen.relaunch")[0]), "app") == "fail.still.demo") { panic("assert_eq failed at screen_panel_wbtest.mbt:1164") }
+  if !(settings::text(Some(r.told("screen.relaunch")[0]), "app") == "app.Demo") { panic("assert_eq failed at screen_panel_wbtest.mbt:1164") }
   if !(r.told("screen.apps").is_empty()) { panic("assertion failed at screen_panel_wbtest.mbt:1165: expected true") }
   screen_done(r.t)
 }
@@ -1268,6 +1505,46 @@ test "＋ opens a new tab at once, by an id made here, before its station answer
     sfbase::Page::Screen(at) => { if !(at.screen == ("browser:" + id)) { panic("assert_eq failed at screen_panel_wbtest.mbt:1292") } }
     _ => { panic("abort: fail at screen_panel_wbtest.mbt:1293: expected the new tab shown at once") }
   }
+  screen_done(r.t)
+}
+
+///|
+/// `v` (a station's screens, its terminals) as the station said it in a run before, its answer not here in this one yet.
+fn said_last(v : codec::Json) -> codec::Json {
+  guard v is codec::Json::Object(m) else { return v }
+  let said = m.copy()
+  said.set("confirmed", codec::Json::False)
+  codec::Json::Object(said)
+}
+
+///|
+test "a browser's tabs before its station answers in this run: the one pressed is shown at once; the ＋ and each × are there as it said last, and they, ⌘T and ⌘W say what they wait for, none made or closed till it answers" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:u_mail", screens=said_last(browser_screens()))
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("userTab", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
+  r.config()
+  r.frame(1000.0)
+  let tabs = view_tabs(r.sess())
+  if !tabs.1 || !collections::arr_any(tabs.0, fn(t) { t.current && t.close is Some(_) }) { panic("its ＋ and the shown one's × as it said last") }
+  let key = fn(k : String, code : String) {
+    r.key_in(true, k, code, mod_meta)
+    r.key_in(false, k, code, mod_meta)
+  }
+  for x in [
+    ("＋", fn() { r.tap_label(tr("web-pages.screen.newTab")) }),
+    ("×", fn() { r.tap_label(tr("web-pages.screen.closeTab")) }),
+    ("⌘T", fn() { key("t", "KeyT") }),
+    ("⌘W", fn() { key("w", "KeyW") }),
+  ] {
+    let (what, press) = x
+    sfbase::toast_later("")
+    press()
+    r.t.run_for(ui::move_most_ms)
+    if sfbase::toast_words() != sf::t("web-pages.remote.connectWaiting", args=[("name", "st-1")]) { panic(what + " says what it waits for: " + sfbase::toast_words()) }
+    if !r.told("screen.openBrowser").is_empty() || !r.told("screen.close").is_empty() { panic(what + ": none made, none closed") }
+  }
+  r.tap_label("GitHub")
+  r.t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .Screen(at) && at.screen == "browser:u_gh") { panic("the tab pressed is shown") }
   screen_done(r.t)
 }
 
@@ -1462,13 +1739,24 @@ test "driving a browser page follows a child OAuth popup and returns when the po
 }
 
 ///|
-test "a desktop's windows as its tabs: the whole screen and each window; pressed, that window shown alone, looking or driving" {
+fn open_desktop_picker(r : ScreenRig, label : String) -> Unit {
+  r.tap_label(label)
+  r.t.run_for(sf::later_ms)
+  to_sheet_rest(r.t)
+  if r.t.corner_faults() != [] { panic("picker corners " + r.t.corner_faults().join(", ")) }
+  let requests = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "previews" && settings::number(Some(i), "request") > 0.0 })
+  if requests.is_empty() { panic("missing picker request") }
+}
+
+test "a desktop without display ids keeps the whole screen and each window in one picker" {
   let windows : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x4059400000000000UL.reinterpret_as_int64()), Option::None)), ("app", codec::Json::String("访达")), ("title", codec::Json::String("下载"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x406AC00000000000UL.reinterpret_as_int64()), Option::None)), ("app", codec::Json::String("Google Chrome")), ("title", codec::Json::String("发布清单"))]))])
-  // with keyboard and mouse: in the bar's middle
+  // A wide desktop keeps the windows out of the bar.
   let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="desktop")
   r.state("live", control=false, more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("windows", windows)]; collections::ordered_map_from_array(pairs) }))
   r.config()
   r.frame(1000.0)
+  if r.labelled("Google Chrome – 发布清单") is Some(_) { panic("window in toolbar") }
+  open_desktop_picker(r, tr("web-pages.screen.windows"))
   if !(r.labelled(tr("web-pages.screen.wholeScreen")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1572: expected true") }
   if !(r.labelled("Google Chrome – 发布清单") is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1573: expected true") }
   if !(r.t.audit() == []) { panic("assert_eq failed at screen_panel_wbtest.mbt:1574") }
@@ -1477,40 +1765,216 @@ test "a desktop's windows as its tabs: the whole screen and each window; pressed
   let picks = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "window" })
   if !(picks.length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:1578") }
   if !(settings::number(Some(picks[0]), "id") == 214.0) { panic("assert_eq failed at screen_panel_wbtest.mbt:1579") }
-  // shown alone: its tab pressed; the whole screen again
+  to_sheet_rest(r.t)
+  // Show the whole screen again.
   r.state("live", control=false, more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("windows", windows), ("window", codec::Json::Number(214.0, Option::None))]; collections::ordered_map_from_array(pairs) }))
+  open_desktop_picker(r, tr("web-pages.screen.windows"))
   r.tap_label(tr("web-pages.screen.wholeScreen"))
   r.t.draw()
   let again = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "window" })
   if !(again.length() == 2) { panic("assert_eq failed at screen_panel_wbtest.mbt:1585") }
   if !(settings::field(Some(again[1]), "id") is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:1586: expected true") }
   screen_done(r.t)
-  // upright: folded into the button counting them
+  // The same picker on a phone.
   let p = screen_rig(screen="desktop")
   p.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("windows", windows)]; collections::ordered_map_from_array(pairs) }))
   p.config()
   p.frame(1000.0)
-  if !(p.labelled(tr("web-pages.screen.windows") + " 3") is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1593: expected true") }
+  open_desktop_picker(p, tr("web-pages.screen.windows"))
+  if p.labelled("Google Chrome – 发布清单") is Option::None { panic("window missing on phone") }
   if !(p.t.audit() == []) { panic("assert_eq failed at screen_panel_wbtest.mbt:1594") }
+  shut(p)
+  if p.sess().previews is Some(_) { panic("dismissed picker kept its batch") }
   screen_done(p.t)
 }
 
 ///|
-test "a Mac that decodes H.265 asks for 4:4:4 only when screenChroma444 is enabled" {
+test "screen_chroma444_effective auto-enables on high bandwidth and respects manual overrides" {
+  // Unsupported decoder never enables 4:4:4.
+  if screen_chroma444_effective(false, "", "", 0) { panic("expected false without 4:4:4 decoder") }
+  if screen_chroma444_effective(false, "on", "uhd", 50) { panic("expected false without 4:4:4 decoder even when on") }
+  // Unset pref: auto-enables on auto bitrate (except smooth) and explicit >= 6 Mbps, disables on low bitrate or smooth.
+  if !screen_chroma444_effective(true, "", "", 0) { panic("expected auto 4:4:4 on for auto quality/bitrate") }
+  if !screen_chroma444_effective(true, "", "qhd", 0) { panic("expected auto 4:4:4 on for qhd auto bitrate") }
+  if screen_chroma444_effective(true, "", "smooth", 0) { panic("expected auto 4:4:4 off for smooth auto bitrate") }
+  if screen_chroma444_effective(true, "", "", 5) { panic("expected auto 4:4:4 off at 5 Mbps") }
+  if !screen_chroma444_effective(true, "", "", 6) { panic("expected auto 4:4:4 on at 6 Mbps") }
+  if !screen_chroma444_effective(true, "", "smooth", 10) { panic("expected auto 4:4:4 on at 10 Mbps") }
+  // Explicit overrides always win when decoder supports 4:4:4.
+  if screen_chroma444_effective(true, "off", "uhd", 50) { panic("expected explicit off to stay off at 50 Mbps") }
+  if screen_chroma444_effective(true, "off", "", 0) { panic("expected explicit off to stay off in auto mode") }
+  if !screen_chroma444_effective(true, "on", "smooth", 5) { panic("expected explicit on to stay on at 5 Mbps") }
+}
+
+///|
+test "a Mac that decodes H.265 auto-enables 4:4:4 at high bandwidth and honors low-bitrate and manual off" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0)
   r.t.set_h265(true)
   let s = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
+  // Default unset pref + auto bitrate/quality -> auto-enables 4:4:4.
   s.pause(s.src)
   s.open(s.src)
   let asked = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
   if !(settings::items(Some(asked), "codecs") == [codec::Json::String("h265"), codec::Json::String("jpeg")]) { panic("assert_eq failed at screen_panel_wbtest.mbt:1606") }
-  if !(settings::field(Some(asked), "chroma444") is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:1607: expected true") }
-  r.chroma444.set(true)
+  if !(settings::field(Some(asked), "chroma444") == Some(codec::Json::True)) { panic("expected auto chroma444: true on Apple H.265") }
+  // Low bitrate cap (5 Mbps < 6 Mbps) with unset pref -> disables auto 4:4:4.
+  r.bitrate.set(5)
+  s.pause(s.src)
+  s.open(s.src)
+  let asked_low = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
+  if !(settings::field(Some(asked_low), "chroma444") is Option::None) { panic("expected auto chroma444 off at 5 Mbps") }
+  // Explicit "on" overrides low bitrate cap.
+  r.chroma444.set("on")
+  s.pause(s.src)
+  s.open(s.src)
+  let asked_on = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
+  if !(settings::field(Some(asked_on), "chroma444") == Some(codec::Json::True)) { panic("expected explicit on to override 5 Mbps") }
+  // Explicit "off" overrides high bitrate (20 Mbps).
+  r.bitrate.set(20)
+  r.chroma444.set("off")
+  s.pause(s.src)
+  s.open(s.src)
+  let asked_off = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
+  if !(settings::field(Some(asked_off), "chroma444") is Option::None) { panic("expected explicit off to stay off at 20 Mbps") }
+  s.pause(s.src)
+  screen_done(r.t)
+}
+
+///|
+test "screen.view reads gamepad pref \"on\" on cold start and 手柄 sub-panel follows host mouse" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
+  let s = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
+  s.pause(s.src)
+  s.open(s.src)
+  let asked = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
+  if !(settings::field(Some(asked), "gamepadMouse") is Option::None) { panic("expected screen.view without gamepadMouse when pref unset") }
+  r.gamepad_mouse.set(true)
   s.pause(s.src)
   s.open(s.src)
   let asked2 = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
-  if !(settings::field(Some(asked2), "chroma444") == Some(codec::Json::True)) { panic("assert_eq failed at screen_panel_wbtest.mbt:1612") }
+  if !(settings::field(Some(asked2), "gamepadMouse") == Some(codec::Json::True)) { panic("expected screen.view gamepadMouse=true when pref is \"on\"") }
+  r.live()
+  if !(s.gamepad() is Option::None) { panic("expected no host gamepad state before host reports one") }
+  if !(gamepad_mouse_now(s, s.src) == true) { panic("expected gamepad_mouse_now to fall back to pref when host gamepad state is absent") }
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::True)])))]; collections::ordered_map_from_array(pairs) }))
+  open_center(r)
+  let row = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.mouse")
+  if !(r.labelled(row) is Some(_)) { panic("expected gamepad row to show mouse status from host") }
+  r.tap_label(row)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  let sw = tr("web-pages.screen.gamepadMouse")
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch initially on from host") }
+  shut(r)
+  screen_done(r.t)
+}
+
+///|
+test "手柄 status follows host gamepad.mouse when device pref changes on another screen" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
+  r.live()
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  r.gamepad_mouse.set(true)
+  r.t.draw()
+  open_center(r)
+  let row_missing = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.missing")
+  let row_mouse = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.mouse")
+  if !(r.labelled(row_missing) is Some(_)) { panic("expected gamepad row to stay missing when host mouse is false") }
+  if !(r.labelled(row_mouse) is Option::None) { panic("expected gamepad row not to show mouse when host mouse is false") }
+  r.tap_label(row_missing)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  let sw = tr("web-pages.screen.gamepadMouse")
+  if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch to stay off when host mouse is false") }
+  shut(r)
+  screen_done(r.t)
+}
+
+///|
+test "pause and reopen clears stale gamepad_mouse_set so reopened screen.view and host mouse win" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
+  let s = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
+  r.live()
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  open_center(r)
+  let row_missing = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.missing")
+  let row_mouse = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.mouse")
+  r.tap_label(row_missing)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  let sw = tr("web-pages.screen.gamepadMouse")
+  r.tap_label(sw)
+  r.t.run_for(ui::move_most_ms)
+  r.tap_label(sw)
+  r.t.run_for(ui::move_most_ms)
+  if !(s.gamepad_mouse_set.untracked() == Some(false)) { panic("expected stale local toggle Some(false) after toggling on then off") }
+  shut(r)
+  r.gamepad_mouse.set(true)
   s.pause(s.src)
+  s.open(s.src)
+  if !(s.gamepad_mouse_set.untracked() is Option::None) { panic("expected ScreenSess::open to clear gamepad_mouse_set") }
+  let asked = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
+  if !(settings::field(Some(asked), "gamepadMouse") == Some(codec::Json::True)) { panic("expected reopened screen.view gamepadMouse=true when pref is \"on\"") }
+  r.state("live", others=["李雷"], more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::True)])))]; collections::ordered_map_from_array(pairs) }))
+  r.config()
+  r.frame(1000.0)
+  open_center(r)
+  if !(r.labelled(row_mouse) is Some(_)) { panic("expected gamepad row to show mouse after reopen") }
+  r.tap_label(row_mouse)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch on after reopen") }
+  shut(r)
+  screen_done(r.t)
+}
+
+///|
+test "手柄 optimistic gamepad_mouse_set reconciles with host state and clears on losing control" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
+  let s = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
+  r.live()
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  open_center(r)
+  let row_missing = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.missing")
+  r.tap_label(row_missing)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  let sw = tr("web-pages.screen.gamepadMouse")
+  r.tap_label(sw)
+  r.t.run_for(ui::move_most_ms)
+  if !(s.gamepad_mouse_set.untracked() == Some(true)) { panic("expected optimistic gamepad_mouse_set Some(true) after toggle on") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch on after toggle on") }
+  // In-flight stale host state must not clear optimistic toggle or flicker the switch off.
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  if !(s.gamepad_mouse_set.untracked() == Some(true)) { panic("expected stale host mouse=false to keep optimistic Some(true)") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch to stay on during stale host state") }
+  // Matching host confirmation clears optimistic override.
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::True)])))]; collections::ordered_map_from_array(pairs) }))
+  if !(s.gamepad_mouse_set.untracked() is Option::None) { panic("expected confirming host mouse=true to clear gamepad_mouse_set") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch to stay on after host confirmation") }
+  // Subsequent host-initiated change to mouse=false must update both switch and control center row.
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch to follow host mouse=false") }
+  shut(r)
+  open_center(r)
+  if !(r.labelled(row_missing) is Some(_)) { panic("expected gamepad row to follow host mouse=false") }
+  r.tap_label(row_missing)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  // Losing control (gamepad state becomes None) clears any pending optimistic override.
+  r.tap_label(sw)
+  r.t.run_for(ui::move_most_ms)
+  if !(s.gamepad_mouse_set.untracked() == Some(true)) { panic("expected optimistic gamepad_mouse_set Some(true) before losing control") }
+  r.state("live", control=false)
+  if !(s.gamepad() is Option::None) { panic("expected gamepad() to be None when control is lost") }
+  if !(s.gamepad_mouse_set.untracked() is Option::None) { panic("expected losing control to clear gamepad_mouse_set") }
+  // Reconnecting after device goes away calls forget_device() and must clear any residual gamepad_mouse_set.
+  r.state("away")
+  s.gamepad_mouse_set.set(Some(true))
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  if !(s.gamepad_mouse_set.untracked() is Option::None) { panic("expected forget_device to clear gamepad_mouse_set") }
+  if !(gamepad_mouse_now(s, s.src) == false) { panic("expected gamepad_mouse_now to follow host mouse=false after forget_device") }
+  shut(r)
   screen_done(r.t)
 }
 
@@ -1518,7 +1982,7 @@ test "a Mac that decodes H.265 asks for 4:4:4 only when screenChroma444 is enabl
 fn switch_terminals(open : Bool, cwd? : String) -> codec::Json {
   let cwd = match cwd { Some(v) => v, None => "~/still.fail/station" }
 
-  codec::Json::Object(collections::ordered_map_from_array([("open", (if open { codec::Json::True } else { codec::Json::False })), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("by", codec::Json::String("左子健")), ("at", codec::Json::Number(Double::from_bits(0x427A1D979CA80000UL.reinterpret_as_int64()), Option::None)), ("cwd", codec::Json::String(cwd)), ("looking", codec::Json::Array([]))]))]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("open", (if open { codec::Json::True } else { codec::Json::False })), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("by", codec::Json::String("周知远")), ("at", codec::Json::Number(Double::from_bits(0x427A1D979CA80000UL.reinterpret_as_int64()), Option::None)), ("cwd", codec::Json::String(cwd)), ("looking", codec::Json::Array([]))]))]))]))
 }
 
 ///|
@@ -1634,18 +2098,260 @@ test "切换远程会话: terminal only shows 新建终端 directly; browser onl
 }
 
 ///|
-test "terminal 控制中心: 切换远程会话 shows 新建 submenu with 新建终端 and 新建浏览器" {
+/// 切换远程会话 of a browser's tab on a Mac, its station not heard in this run yet (what it said last: its display, the
+/// tab shown, terminal term-1), `words` chosen in its menus one after the other: the page shown after them, what was
+/// said, and how many new tabs the station was asked for.
+fn switch_said_last(words : Array[String]) -> (sfbase::Page, String, Int) {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:u_mail", screens=said_last(switch_screens(true, true)), terminals=said_last(switch_terminals(true)))
+  sfbase::toast_later("")
+  r.state("live", more=collections::ordered_map_from_array([("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("userTab", codec::Json::True)]))
+  r.config()
+  r.frame(1000.0)
+  r.tap_label(tr("web-pages.remote.switchSession"))
+  for w in words {
+    r.t.run_for(ui::move_most_ms)
+    to_sheet_rest(r.t)
+    r.t.tap_text(w)
+  }
+  r.t.run_for(ui::move_most_ms)
+  let out = (sfbase::app.nav.top(), sfbase::toast_words(), r.told("screen.openBrowser").length())
+  screen_done(r.t)
+  out
+}
+
+///|
+test "切换远程会话 before its station answers in this run: what it said last is there at one press and opens at the next, a new terminal too; a new browser tab says what it waits for" {
+  let shown = switch_said_last(["Willow 的屏幕"])
+  if !(shown.0 is .Screen(at) && at.screen == "desktop" && at.title == "Willow 的屏幕" && !at.until_gone) { panic("the display opens at once") }
+  let term = switch_said_last(["station"])
+  if !(term.0 is .Terminal(at) && at.terminal == "term-1" && !at.watch) { panic("its terminal opens at once") }
+  let new_term = switch_said_last([tr("web-pages.remote.newSession"), tr("web-pages.terminal.new")])
+  if !(new_term.0 is .Terminal(at) && at.terminal == "new") { panic("a new terminal opens at once") }
+  let new_tab = switch_said_last([tr("web-pages.remote.newSession"), tr("web-pages.remote.newBrowser")])
+  if !(new_tab.0 is .Screen(at) && at.screen == "browser:u_mail") { panic("the tab shown stays") }
+  if new_tab.2 != 0 { panic("no new tab is asked for before its station answers") }
+  if new_tab.1 != sf::t("web-pages.remote.connectWaiting", args=[("name", "st-1")]) { panic("said what it waits for: " + new_tab.1) }
+}
+
+///|
+/// What the core says of station capability `name` (`screens`, `terminals`) where the station has said nothing (`denied`:
+/// where it lets the person in to none of it): an empty list, and what the person's role lets them do all the same.
+fn switch_nothing(name : String, denied : Bool) -> codec::Json {
+  let role = if name == "terminals" { "open" } else { "control" }
+  codec::Json::Object(collections::ordered_map_from_array([(name, codec::Json::Array([])), (role, codec::Json::True), ("known", codec::Json::False), ("confirmed", codec::Json::False), ("outdated", codec::Json::False), ("denied", if denied { codec::Json::True } else { codec::Json::False })]))
+}
+
+///|
+/// A browser's tab on a Mac whose station says `terms` and `screens` as they change, 切换远程会话 not pressed yet.
+fn switch_saying(terms : signals::Signal[codec::Json], screens : signals::Signal[codec::Json]) -> ScreenRig {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:u_mail", said=fn(name) { Some(if name == "terminals" { terms.get() } else { screens.get() }) })
+  sfbase::toast_later("")
+  r.state("live", more=collections::ordered_map_from_array([("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("userTab", codec::Json::True)]))
+  r.config()
+  r.frame(1000.0)
+  r
+}
+
+///|
+/// The station's next word `v` of one of its lists (switch_saying's `terms`, `screens`), what it brings (the tab's ×)
+/// there at once: as in the app's window, which moves only for a cause said (View::transitions_only), and this rig's
+/// does not say so.
+fn switch_told(list : signals::Signal[codec::Json], v : codec::Json) -> Unit {
+  view::answering(fn() { list.set(v) })
+}
+
+///|
+/// `said`, what a station says of its `name` (`screens`, `terminals`), with those of its list alone that `keep` keeps.
+fn switch_only(said : codec::Json, name : String, keep : (codec::Json) -> Bool) -> codec::Json {
+  guard said is codec::Json::Object(m) else { panic("what its station says of its " + name) }
+  m.set(name, codec::Json::Array(collections::arr_filter(settings::items(Some(said), name), keep)))
+  said
+}
+
+///|
+/// Whether a station's screen `sc` is a tab of its browser.
+fn switch_tab(sc : codec::Json) -> Bool {
+  settings::text(Some(sc), "kind") == "browser"
+}
+
+///|
+/// 切换远程会话 pressed in `r`, `ms` later: which of a display, a terminal, a new terminal and a new tab its menu offers, or
+/// that there is none.
+fn switch_offers(r : ScreenRig, ms : Double) -> String {
+  r.tap_label(tr("web-pages.remote.switchSession"))
+  r.t.run_for(ms)
+  switch_shown(r)
+}
+
+///|
+/// What switch_offers says, of the menu as it is now.
+fn switch_shown(r : ScreenRig) -> String {
+  to_sheet_rest(r.t)
+  if !sf::presenting() { return "none" }
+  let drawn = collections::arr_map(r.t.text_runs(), fn(x) { x.text })
+  collections::arr_filter(["Willow 的屏幕", "station", tr("web-pages.remote.openBrowser"), tr("web-pages.remote.newSession"), tr("web-pages.terminal.new"), tr("web-pages.remote.newBrowser")], fn(w) { drawn.contains(w) }).join(", ")
+}
+
+///|
+test "切换远程会话 where the station lets the person in to none of its terminals: its screens and its browser are there and stay, no terminal among them; refused as it is open, it closes and opens again with the rest" {
+  let terms = signals::signal(switch_nothing("terminals", true))
+  let screens = signals::signal(switch_screens(true, true))
+  let r = switch_saying(terms, screens)
+  let rest = "Willow 的屏幕, 浏览器, 新建浏览器"
+  let now = switch_offers(r, 1000.0)
+  if now != rest { panic("terminals refused: " + now) }
+  r.t.tap_text("Willow 的屏幕")
+  r.t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .Screen(at) && at.screen == "desktop") { panic("its display opens") }
+  screen_done(r.t)
+  let terms = signals::signal(said_last(switch_terminals(true)))
+  let screens = signals::signal(said_last(switch_screens(true, true)))
+  let r = switch_saying(terms, screens)
+  let now = switch_offers(r, 1000.0)
+  if now != "Willow 的屏幕, station, 浏览器, 新建" { panic("what it said last: " + now) }
+  switch_told(screens, switch_screens(true, true))
+  switch_told(terms, switch_nothing("terminals", true))
+  r.t.run_for(ui::move_most_ms)
+  let now = switch_shown(r)
+  if now != "none" { panic("refused as it is open: " + now) }
+  let now = switch_offers(r, 1000.0)
+  if now != rest { panic("pressed again: " + now) }
+  screen_done(r.t)
+}
+
+///|
+test "切换远程会话 of a station that has said nothing yet: its menu waits for the answers and opens with them; none in 5 s, or let in to nothing, or too old, or with only what is shown: said so, no menu then nor later" {
+  let terms = signals::signal(switch_nothing("terminals", false))
+  let screens = signals::signal(switch_nothing("screens", false))
+  let r = switch_saying(terms, screens)
+  let now = switch_offers(r, 1000.0)
+  if now != "none" || sfbase::toast_words() != "" { panic("not answered yet: " + now + ", said: " + sfbase::toast_words()) }
+  switch_told(terms, switch_terminals(true))
+  switch_told(screens, switch_screens(true, true))
+  r.t.run_for(ui::move_most_ms)
+  let now = switch_shown(r)
+  if now != "Willow 的屏幕, station, 浏览器, 新建" { panic("answered: " + now) }
+  screen_done(r.t)
+  let old = codec::Json::Object(collections::ordered_map_from_array([("screens", codec::Json::Array([])), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::True), ("note", codec::Json::String("此 station 需要更新才能远程查看屏幕"))]))
+  for x in [
+    (switch_nothing("terminals", false), switch_nothing("screens", false), 5000.0, "正在连接 st-1，稍等片刻再点"),
+    (switch_nothing("terminals", true), switch_nothing("screens", true), 0.0, "你没有 st-1 的远程权限，请联系工作区管理员"),
+    (switch_nothing("terminals", true), old, 0.0, "此 station 需要更新才能远程查看屏幕"),
+    // (the tab shown is all there is: ticked in a menu of its own it would be nothing to choose)
+    (switch_nothing("terminals", false), switch_only(switch_screens(false, true), "screens", switch_tab), 5000.0, "正在连接 st-1，稍等片刻再点"),
+    (switch_nothing("terminals", true), switch_only(switch_screens(false, true), "screens", switch_tab), 0.0, "没有其他远程会话"),
+    (switch_only(switch_terminals(false), "terminals", fn(_) { false }), switch_only(switch_screens(true, false), "screens", switch_tab), 0.0, "没有其他远程会话"),
+  ] {
+    let (terms_first, screens, ms, words) = x
+    let terms = signals::signal(terms_first)
+    let r = switch_saying(terms, signals::signal(screens))
+    let now = switch_offers(r, ms + 50.0)
+    if now != "none" || sfbase::toast_words() != words { panic(words + ": " + now + ", said: " + sfbase::toast_words()) }
+    // (its terminals told a moment after: the press is over)
+    switch_told(terms, switch_terminals(true))
+    r.t.run_for(ui::move_most_ms)
+    let now = switch_shown(r)
+    if now != "none" { panic(words + ", its terminals told after: " + now) }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "切换远程会话 of a station that has said one of its lists and not the other: what that one has is there at one press, not held up by the other; 新建终端 stands in its place, quiet until its terminals are told" {
+  let terms = signals::signal(switch_nothing("terminals", false))
+  let r = switch_saying(terms, signals::signal(said_last(switch_screens(true, true))))
+  let now = switch_offers(r, 1000.0)
+  if now != "Willow 的屏幕, 浏览器, 新建" { panic("its screens alone: " + now) }
+  let pick = fn(words : String) {
+    r.t.tap_text(tr(words))
+    r.t.run_for(ui::move_most_ms)
+    to_sheet_rest(r.t)
+  }
+  pick("web-pages.remote.newSession")
+  pick("web-pages.terminal.new")
+  if !(sfbase::app.nav.top() is .Screen(at) && at.screen == "browser:u_mail") { panic("no terminal before its station lets one be made") }
+  switch_told(terms, switch_terminals(true))
+  pick("web-pages.terminal.new")
+  if !(sfbase::app.nav.top() is .Terminal(at) && at.terminal == "new") { panic("told, a new terminal opens, in the menu opened before") }
+  screen_done(r.t)
+  let r = switch_saying(signals::signal(said_last(switch_terminals(true))), signals::signal(switch_nothing("screens", false)))
+  let now = switch_offers(r, 1000.0)
+  if now != "station, 新建终端" { panic("its terminals alone: " + now) }
+  r.t.tap_text("station")
+  r.t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .Terminal(at) && at.terminal == "term-1") { panic("its terminal opens") }
+  screen_done(r.t)
+}
+
+///|
+test "切换远程会话 waiting for somewhere to go: the first of its station's lists with somewhere opens its menu, the other in it too where it is told a moment after; one refused, empty or with only what is shown is waited past" {
+  for x in [
+    ("its screens", switch_nothing("terminals", false), switch_nothing("screens", false), Option::None, Some(switch_screens(true, true)), "Willow 的屏幕, 浏览器, 新建"),
+    ("its terminals", switch_nothing("terminals", false), switch_nothing("screens", false), Some(switch_terminals(true)), Option::None, "station, 新建终端"),
+    ("one a moment after the other", switch_nothing("terminals", false), switch_nothing("screens", false), Some(switch_terminals(true)), Some(switch_screens(true, true)), "Willow 的屏幕, station, 浏览器, 新建"),
+    ("its terminals refused", switch_nothing("terminals", true), switch_nothing("screens", false), Option::None, Some(switch_screens(true, true)), "Willow 的屏幕, 浏览器, 新建浏览器"),
+    ("no terminal, none to be made", switch_only(switch_terminals(false), "terminals", fn(_) { false }), switch_nothing("screens", false), Option::None, Some(switch_screens(true, true)), "Willow 的屏幕, 浏览器, 新建浏览器"),
+    ("the tab shown alone", switch_nothing("terminals", false), switch_only(switch_screens(false, true), "screens", switch_tab), Some(switch_terminals(true)), Option::None, "station, 浏览器, 新建终端"),
+  ] {
+    let (what, terms_first, screens_first, terms_then, screens_then, offers) = x
+    let terms = signals::signal(terms_first)
+    let screens = signals::signal(screens_first)
+    let r = switch_saying(terms, screens)
+    let now = switch_offers(r, 1000.0)
+    if now != "none" || sfbase::toast_words() != "" { panic(what + ", nowhere to go yet: " + now + ", said: " + sfbase::toast_words()) }
+    match terms_then { Some(v) => switch_told(terms, v); Option::None => () }
+    r.t.run_for(sf::open_hold_ms / 2.0)
+    match screens_then { Some(v) => switch_told(screens, v); Option::None => () }
+    r.t.run_for(ui::move_most_ms)
+    let now = switch_shown(r)
+    if now != offers { panic(what + ": " + now) }
+    screen_done(r.t)
+  }
+  // (what it said last of its terminals taken back as its screens are waited for)
+  let terms = signals::signal(said_last(switch_terminals(true)))
+  let screens = signals::signal(switch_nothing("screens", false))
+  let r = switch_saying(terms, screens)
+  r.tap_label(tr("web-pages.remote.switchSession"))
+  r.t.run_for(sf::open_hold_ms / 4.0)
+  switch_told(terms, switch_nothing("terminals", true))
+  r.t.run_for(sf::open_hold_ms / 4.0)
+  switch_told(screens, switch_screens(true, true))
+  r.t.run_for(ui::move_most_ms)
+  let now = switch_shown(r)
+  if now != "Willow 的屏幕, 浏览器, 新建浏览器" { panic("its terminals taken back, its screens told after: " + now + ", said: " + sfbase::toast_words()) }
+  screen_done(r.t)
+}
+
+///|
+/// Terminal term-1 of a station that says `terminals` and `screens` in a Mac's window, its 控制中心 (a dialog there) open:
+/// what the station is asked in `calls`.
+fn terminal_center(terminals : codec::Json, screens : codec::Json, calls : Array[(String, codec::Json)]) -> ui::Tester {
+  terminal_center_saying(signals::signal(terminals), screens, calls)
+}
+
+///|
+/// terminal_center of a station whose word of its terminals, `terms`, changes.
+fn terminal_center_saying(terms : signals::Signal[codec::Json], screens : codec::Json, calls : Array[(String, codec::Json)]) -> ui::Tester {
+  let t = terminal_saying(terms, screens, calls)
+  terminal_center_up(t)
+  t
+}
+
+///|
+/// Terminal term-1 of a station that says `terms` (its terminals, as they change) and `screens`, in a Mac's window or a
+/// `phone`'s, typed into and `shown` on its first line where given (in `folder`): what the station is asked in `calls`.
+fn terminal_saying(terms : signals::Signal[codec::Json], screens : codec::Json, calls : Array[(String, codec::Json)], shown? : String, folder? : String, phone? : Bool) -> ui::Tester {
+  let (w, h, platform) = if phone is Some(true) { (390.0, 844.0, 2) } else { (1280.0, 800.0, 0) }
   sfbase::reset()
   reset()
   sf::presenters_reset()
   sf::set_words(sfbase::fill)
   sf::set_dark(Some(false))
-  let calls : Array[(String, codec::Json)] = []
   let base = sfbase::made_source(topic=fn(name, _) {
     if name == "terminals" {
-      Some(switch_terminals(true, cwd=""))
+      Some(terms.get())
     } else if name == "screens" {
-      Some(switch_screens(true, true))
+      Some(screens)
     } else if name == "prefs" {
       Some(codec::Json::Object(collections::ordered_map_new()))
     } else {
@@ -1655,7 +2361,12 @@ test "terminal 控制中心: 切换远程会话 shows 新建 submenu with 新建
     calls.push((name, params))
     done(Ok(codec::Json::Null))
   })
-  let src : sfbase::Source = sfbase::Source::{ ..base, asks_terminals: fn() { true } }
+  let src : sfbase::Source = sfbase::Source::{ ..base, asks_terminals: fn() { true }, stream: fn(name, params, bytes, value, done) {
+    guard name == "terminal.view" && shown is Some(line) else { return (base.stream)(name, params, bytes, value, done) }
+    value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(collections::ordered_map_from_array([("id", settings::str("term-1")), ("phase", settings::str("live")), ("types", codec::Json::True), ("cwd", settings::str(folder.unwrap_or("")))])))])), Option::None)
+    value(codec::Json::Object(collections::ordered_map_from_array([("screen", codec::Json::True)])), Some(utf16::encode_utf8(line)))
+    1
+  } }
   let t = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
     c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
@@ -1677,14 +2388,25 @@ test "terminal 控制中心: 切换远程会话 shows 新建 submenu with 新建
     ui::old(root, fn(c) { sf::presented(c) }, loc="src/sfpages/screen_panel_wbtest.mbt:1845:7-1845:48@stillfail").over(.Is(true), loc="src/sfpages/screen_panel_wbtest.mbt:1845:7-1845:63@stillfail") |> ui::old_takes_own |> ignore
     sf::presented_nodes(root, loc="src/sfpages/screen_panel_wbtest.mbt:1846:7-1846:32@stillfail")
     sfbase::toasts_node(root, fn() { sf::toast_bottom }) |> ignore
-  }, w=1280.0, h=800.0, platform=0, loc="src/sfpages/screen_panel_wbtest.mbt:1818:11-1852:4@stillfail")
+  }, w=w, h=h, platform=platform, loc="src/sfpages/screen_panel_wbtest.mbt:1818:11-1852:4@stillfail")
   t.draw()
   sfbase::app.nav.push(.Terminal({ station: "ws-1/st-1", terminal: "term-1", watch: false, cwd: "" }))
   nav_rested(t)
-  // open 控制中心
+  t
+}
+
+///|
+/// The terminal page's 控制中心 pressed open, at rest.
+fn terminal_center_up(t : ui::Tester) -> Unit {
   t.click(.Button, label=tr("web-pages.screen.panel"))
   t.run_for(sf::later_ms + ui::move_most_ms)
   to_sheet_rest(t)
+}
+
+///|
+test "terminal 控制中心: 切换远程会话 shows 新建 submenu with 新建终端 and 新建浏览器" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = terminal_center(switch_terminals(true, cwd=""), switch_screens(true, true), calls)
   if !(t.find(tr("web-pages.remote.switchSession")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1860: expected true") }
   if !(t.find(tr("web-pages.remote.newSession")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1861: expected true") }
   if !(t.find(tr("web-pages.terminal.new")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:1862: expected true") }
@@ -1707,9 +2429,7 @@ test "terminal 控制中心: 切换远程会话 shows 新建 submenu with 新建
     _ => { panic("abort: fail at screen_panel_wbtest.mbt:1879: expected new terminal page") }
   }
   // reopen 控制中心 -> 新建 -> 新建浏览器
-  t.click(.Button, label=tr("web-pages.screen.panel"))
-  t.run_for(sf::later_ms + ui::move_most_ms)
-  to_sheet_rest(t)
+  terminal_center_up(t)
   t.tap_text(tr("web-pages.remote.newSession"))
   t.run_for(ui::move_most_ms)
   to_sheet_rest(t)
@@ -1731,10 +2451,247 @@ test "terminal 控制中心: 切换远程会话 shows 新建 submenu with 新建
 }
 
 ///|
+test "terminal 控制中心 before its station answers in this run: what it said last opens as it is pressed, a new terminal too; a new tab of its browser and 结束会话 make and end nothing and say what they wait for" {
+  sf::set_words(sfbase::fill)
+  let calls : Array[(String, codec::Json)] = []
+  let waits = sf::t("web-pages.remote.connectWaiting", args=[("name", "st-1")])
+  // what is chosen in it (the two 新建 opens under it), its page then
+  let chosen = fn(words : String) {
+    let t = terminal_center(said_last(switch_terminals(true, cwd="")), said_last(switch_screens(true, true)), calls)
+    sfbase::toast_later("")
+    if words == tr("web-pages.terminal.new") || words == tr("web-pages.remote.newBrowser") {
+      t.tap_text(tr("web-pages.remote.newSession"))
+      t.run_for(ui::move_most_ms)
+      to_sheet_rest(t)
+    }
+    t.tap_text(words)
+    t.run_for(motion::presence_out_ms + ui::move_most_ms)
+    let page = sfbase::app.nav.top()
+    screen_done(t)
+    page
+  }
+  if !(chosen("Willow 的屏幕") is .Screen(at) && at.screen == "desktop") { panic("the display opens at once") }
+  if !(chosen(tr("web-pages.remote.openBrowser")) is .Screen(at) && at.screen == "browser:u_mail") { panic("its browser opens at once on the tab it has") }
+  if !(chosen(tr("web-pages.terminal.new")) is .Terminal(at) && at.terminal == "new") { panic("a new terminal opens at once") }
+  if !(chosen(tr("web-pages.remote.newBrowser")) is .Terminal(at) && at.terminal == "term-1") || sfbase::toast_words() != waits { panic("a new tab, what it waits for: " + sfbase::toast_words()) }
+  let t = terminal_center(said_last(switch_terminals(true, cwd="")), said_last(switch_screens(true, true)), calls)
+  sfbase::toast_later("")
+  t.tap_text(tr("web-pages.terminal.end"))
+  t.run_for(ui::move_most_ms)
+  if collections::arr_any(calls, fn(c) { c.0 == "terminal.end" || c.0 == "screen.openBrowser" }) { panic("nothing ended, no tab made") }
+  if sfbase::toast_words() != waits { panic("said what it waits for: " + sfbase::toast_words()) }
+  t.press("Escape")
+  t.run_for(motion::presence_out_ms + sf::later_ms)
+  screen_done(t)
+}
+
+///|
+test "terminal 控制中心 offers a new terminal by its station's word, never by the person's role alone: where they are refused or it is too old, none, the rest there all the same; where it has not answered yet, a quiet row that opens one once it has" {
+  sf::set_words(sfbase::fill)
+  let calls : Array[(String, codec::Json)] = []
+  let new_term = tr("web-pages.terminal.new")
+  let old = codec::Json::Object(collections::ordered_map_from_array([("terminals", codec::Json::Array([])), ("open", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::True)]))
+  for x in [("refused", switch_nothing("terminals", true)), ("too old", old)] {
+    let t = terminal_center(x.1, switch_screens(true, true), calls)
+    let drawn = collections::arr_map(t.text_runs(), fn(r) { r.text })
+    // (新建 opens on both: with a terminal to make it stands in the place of 新建浏览器)
+    if drawn.contains(new_term) || drawn.contains(tr("web-pages.remote.newSession")) { panic(x.0 + ", a new terminal offered: " + drawn.join(" | ")) }
+    if !drawn.contains("Willow 的屏幕") || !drawn.contains(tr("web-pages.remote.newBrowser")) { panic(x.0 + ", its display and a new tab: " + drawn.join(" | ")) }
+    t.press("Escape")
+    t.run_for(motion::presence_out_ms + sf::later_ms)
+    screen_done(t)
+  }
+  let terms = signals::signal(switch_nothing("terminals", false))
+  let t = terminal_center_saying(terms, switch_screens(false, true), calls)
+  let pressed = fn() {
+    t.tap_text(new_term)
+    t.run_for(motion::presence_out_ms + ui::move_most_ms)
+    if sfbase::app.nav.top() is .Terminal(at) { at.terminal } else { "" }
+  }
+  let before = pressed()
+  if before != "term-1" { panic("not answered yet: " + before) }
+  terms.set(switch_terminals(true, cwd=""))
+  t.run_for(ui::move_most_ms)
+  let after = pressed()
+  if after != "new" { panic("answered: " + after) }
+  screen_done(t)
+}
+
+///|
+test "an address on a terminal's screen: 在远程浏览器中打开 is offered by its station's word, said now or last, never by the person's role alone, in a right click's menu and over the words a finger holds; pressed, it opens a tab on the address once the station has answered, and says what it waits for before" {
+  sf::set_words(sfbase::fill)
+  let calls : Array[(String, codec::Json)] = []
+  let open_there = tr("web-pages.remote.openInRemoteBrowser")
+  let url = "http://localhost:3000"
+  // what can be done with it asked for: a right click on it, or a finger held on its start and drawn to its end
+  let asked_of = fn(screens : codec::Json, phone : Bool) {
+    let t = terminal_saying(signals::signal(switch_terminals(true)), screens, calls, shown=url + " ready", phone=phone)
+    let y = sf::viewer_bar_h_now() + terminal_over + terminal_line / 2.0
+    let x = fn(cell : Int) { terminal_in + terminal_cell() * (cell.to_double() + 0.5) }
+    if phone {
+      let last = url.length() - 1
+      t.touch(0, x(0), y)
+      t.run_for(ui::long_press_ms)
+      t.touch(1, x(last / 2), y)
+      t.touch(1, x(last), y)
+      t.touch(2, x(last), y)
+    } else {
+      t.right_click(x(3), y)
+    }
+    t.run_for(ui::move_most_ms)
+    sfbase::toast_later("")
+    t
+  }
+  let words = fn(t : ui::Tester) { collections::arr_map(t.text_runs(), fn(r) { r.text }) }
+  for phone in [false, true] {
+    // (what is there all the same: the menu's, the pills')
+    let beside = tr(if phone { "web-pages.terminal.copySelection" } else { "web-pages.terminal.copyScreen" })
+    for x in [
+      ("refused, the role told all the same", switch_nothing("screens", true)),
+      ("nothing said yet", switch_nothing("screens", false)),
+      ("no browser there, as it said last", said_last(switch_screens(false, true))),
+      ("no control, as it said last", said_last(switch_screens(true, false))),
+    ] {
+      let t = asked_of(x.1, phone)
+      let drawn = words(t)
+      if !drawn.contains(beside) || drawn.contains(open_there) { panic((if phone { "held, " } else { "right-clicked, " }) + x.0 + ": " + drawn.join(" | ")) }
+      screen_done(t)
+    }
+    let t = asked_of(said_last(switch_screens(true, true)), phone)
+    t.tap_text(open_there)
+    t.run_for(ui::move_most_ms)
+    if sfbase::toast_words() != sf::t("web-pages.remote.connectWaiting", args=[("name", "st-1")]) || !calls.is_empty() { panic("not answered in this run: " + sfbase::toast_words()) }
+    screen_done(t)
+    let t = asked_of(switch_screens(true, true), phone)
+    t.tap_text(open_there)
+    t.run_for(ui::move_most_ms)
+    if !(calls.length() == 1 && calls[0].0 == "screen.openBrowser" && settings::text(Some(calls[0].1), "url") == url) { panic("a tab on the address: " + collections::arr_map(calls, fn(c) { c.0 }).join(", ")) }
+    if !(sfbase::app.nav.top() is .Screen(at) && at.screen == "browser:" + settings::text(Some(calls[0].1), "id")) { panic("it is shown") }
+    calls.clear()
+    screen_done(t)
+  }
+}
+
+///|
+test "what a menu's item, a row of 控制中心 or a phone's button copies off a terminal is said, a copy refused too, and that there is nothing on it to copy; no folder to copy where the terminal says none" {
+  sf::set_words(sfbase::fill)
+  let (screen, folder) = (tr("web-pages.terminal.copyScreen"), tr("web-pages.terminal.copyCwd"))
+  let made = fn(shown : String, folder : String, phone : Bool) {
+    terminal_saying(signals::signal(switch_terminals(true)), switch_screens(true, true), [], shown=shown, folder=folder, phone=phone)
+  }
+  // what is on the clipboard once `words` is pressed, and what is said of it
+  let copied = fn(t : ui::Tester, words : String) {
+    sfbase::toast_later("")
+    t.tap_text(words)
+    t.run_for(motion::presence_out_ms + ui::move_most_ms)
+    (t.clipboard(), sfbase::toast_words())
+  }
+  let (done, path, refused) = (tr("common.copied"), tr("web-pages.drive.pathCopied"), tr("common.copyFailed"))
+  let t = made("ready", "~/code", false)
+  terminal_center_up(t)
+  if copied(t, folder) != ("~/code", path) { panic("its folder: " + t.clipboard() + ", said: " + sfbase::toast_words()) }
+  terminal_center_up(t)
+  if copied(t, screen) != ("ready", done) { panic("its screen: " + t.clipboard() + ", said: " + sfbase::toast_words()) }
+  t.clipboard_refuses(true)
+  t.right_click(640.0, 400.0)
+  t.run_for(ui::move_most_ms)
+  if copied(t, screen).1 != refused { panic("refused, said: " + sfbase::toast_words()) }
+  screen_done(t)
+  // (nothing on it yet)
+  let t = made("", "", false)
+  let none = ("", tr("web-pages.terminal.copyNone"))
+  terminal_center_up(t)
+  if copied(t, screen) != none { panic("a blank screen, from 控制中心: " + t.clipboard() + ", said: " + sfbase::toast_words()) }
+  t.right_click(640.0, 400.0)
+  t.run_for(ui::move_most_ms)
+  if copied(t, screen) != none { panic("a blank screen, from the menu: " + t.clipboard() + ", said: " + sfbase::toast_words()) }
+  screen_done(t)
+  let t = made("ready", "", true)
+  terminal_center_up(t)
+  if t.find(folder) is Some(_) || t.find(screen) is None { panic("no folder said: its screen alone to copy") }
+  t.press("Escape")
+  t.run_for(motion::presence_out_ms + sf::later_ms)
+  to_sheet_rest(t)
+  let (x, y) = (terminal_in + terminal_cell() * 1.5, sf::viewer_bar_h_now() + terminal_over + terminal_line / 2.0)
+  t.touch(0, x, y)
+  t.run_for(ui::long_press_ms)
+  t.touch(2, x, y)
+  t.run_for(ui::move_most_ms)
+  if copied(t, tr("web-pages.terminal.copySelection")) != ("ready", done) { panic("the word held: " + t.clipboard() + ", said: " + sfbase::toast_words()) }
+  screen_done(t)
+}
+
+///|
+test "terminal 控制中心's 字号 is a row as 适应 80 列 under it is, on a computer and a phone: its words begin where that one's do, its ＋ ends where that one's switch ends; what it is now stands between − and ＋, a press moves neither, so the next steps again, and what it is now goes back to 100%; with 80 columns fitted it is never larger than chosen, a step is from what that made it, and lets go of it" {
+  sf::set_words(sfbase::fill)
+  let fit = tr("web-pages.terminal.fit80")
+  for x in [(false, 1.0), (true, 1.0), (true, 3.0)] {
+    let (phone, words_scale) = x
+    let on = (if phone { "a phone" } else { "a computer" }) + ", words at \{words_scale}: "
+    let t = terminal_saying(signals::signal(switch_terminals(true)), switch_screens(true, true), [], shown="ready", phone=phone)
+    t.set_font_scale(words_scale)
+    // (as tall as all of it takes in words this large)
+    if phone { t.resize(390.0, 844.0 * words_scale) }
+    terminal_center_up(t)
+    // (its first line's, where words this large take more than one)
+    let begins = fn(words : String) {
+      match collections::arr_find_first(t.text_runs(), fn(r) { r.text != "" && words.starts_with(r.text.trim()) }) {
+        Some(r) => r.x0
+        None => panic(on + words + " is not there")
+      }
+    }
+    let (words, under) = (begins(tr("web-pages.remote.fontSize")), begins(fit))
+    if (words - under).abs() > 0.5 { panic(on + "its words at \{words}, the switch's at \{under}") }
+    let ends = fn(r : (Double, Double, Double, Double)) { r.0 + r.2 }
+    let (plus, switch) = (ends(t.get(.Button, label="+").rect), ends(t.get(.Switch, label=fit).rect))
+    if (plus - switch).abs() > 0.5 { panic(on + "its ＋ ends at \{plus}, the switch at \{switch}") }
+    // (pressed where it was at first, whatever stands there now)
+    let step = fn(label : String, times : Int, to : String) {
+      let (x, y, w, h) = t.get(.Button, label=label).rect
+      for _ in 0..<times {
+        t.tap(x + w / 2.0, y + h / 2.0)
+        t.run_for(ui::move_most_ms)
+      }
+      if t.query(.Button, label=to) is None { panic(on + label + " pressed \{times} times: not " + to + "\n" + t.semantics_dump()) }
+      if t.get(.Button, label=label).rect != (x, y, w, h) { panic(on + label + " moved at " + to) }
+    }
+    t.get(.Button, label="100%", disabled=true) |> ignore
+    step("−", 2, "80%")
+    step("−", 2, "60%")
+    t.click(.Switch, label=fit)
+    t.run_for(ui::move_most_ms)
+    t.get(.Switch, label=fit, checked=.On) |> ignore
+    t.get(.Button, label="−", disabled=true) |> ignore
+    t.click(.Button, label="60%")
+    t.run_for(ui::move_most_ms)
+    t.get(.Switch, label=fit, checked=.Off) |> ignore
+    step("+", 10, "200%")
+    t.get(.Button, label="+", disabled=true) |> ignore
+    // (80 columns take all but the least of it on a phone, nothing on a computer this wide)
+    t.click(.Switch, label=fit)
+    t.run_for(ui::move_most_ms)
+    t.get(.Button, label=if phone { "68%" } else { "200%" }) |> ignore
+    if phone { step("+", 1, "78%") } else { step("−", 1, "190%") }
+    t.get(.Switch, label=fit, checked=.Off) |> ignore
+    // (in words of the usual size: larger ones, a phone's keys under the panel take more room than they have)
+    if words_scale == 1.0 && (t.audit() != [] || t.corner_faults() != []) { panic(on + t.audit().join("; ") + t.corner_faults().join("; ")) }
+    t.press("Escape")
+    t.run_for(motion::presence_out_ms + sf::later_ms)
+    screen_done(t)
+  }
+}
+
+///|
 /// A tab of the station's browser (GitHub, between Proton Mail and the agent's) on a Mac, given key `code` with `mods`:
 /// the screen shown after it and what was asked of the station to go back or on.
 fn browser_key_rig(code : String, mods : Int) -> (String, Int, Int) {
-  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:u_gh", screens=browser_screens())
+  let result = browser_shortcut_rig(code, mods, 0)
+  (result.0, result.1, result.2)
+}
+
+///|
+fn browser_shortcut_rig(code : String, mods : Int, platform : Int) -> (String, Int, Int, Int) {
+  let r = screen_rig(w=1280.0, h=800.0, platform=platform, screen="browser:u_gh", screens=browser_screens())
   r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("userTab", codec::Json::True), ("title", codec::Json::String("GitHub"))]; collections::ordered_map_from_array(pairs) }))
   r.config()
   r.frame(1000.0)
@@ -1745,9 +2702,19 @@ fn browser_key_rig(code : String, mods : Int) -> (String, Int, Int) {
     sfbase::Page::Screen(at) => at.screen
     _ => ""
   }
-  let out = (shown, r.told("screen.back").length(), r.told("screen.forward").length())
+  let out = (shown, r.told("screen.back").length(), r.told("screen.forward").length(), r.told("screen.reload").length())
   screen_done(r.t)
   out
+}
+
+///|
+test "surface shortcuts: RemoteBrowser F5 and Alt arrows" {
+  for platform in [0, 3, 5] {
+    let expected = if platform == 0 { 0 } else { 1 }
+    if browser_shortcut_rig("F5", 0, platform).3 != expected { panic("remote F5") }
+    if browser_shortcut_rig("ArrowLeft", mod_alt, platform).1 != expected { panic("remote back") }
+    if browser_shortcut_rig("ArrowRight", mod_alt, platform).2 != expected { panic("remote forward") }
+  }
 }
 
 ///|
@@ -1795,4 +2762,76 @@ test "a browser's address bar written in (as ⌘L and a new tab give it the keys
   if !(browser_field_key_rig(ui::key_tab, ui::mod_ctrl) == ("browser:tab-1", true)) { panic("⌃Tab: the tab after") }
   if !(browser_field_key_rig(ui::key_tab, ui::mod_ctrl | ui::mod_shift_key) == ("browser:u_mail", true)) { panic("⌃⇧Tab: the tab before") }
   if !(browser_field_key_rig(ui::key_of_char('['), ui::mod_shift_key) == ("browser:u_gh", true)) { panic("⇧[ alone: the field's") }
+}
+
+test "the desktop picker shows whole displays even without windows or control" {
+  let displays = codec::Json::Array(collections::arr_map([1.0, 2.0], fn(id) {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::Number(id, Option::None)),
+      ("name", codec::Json::String(if id == 1.0 { "Built-in" } else { "External" })),
+    ]))
+  }))
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="desktop")
+  let say = fn(id : Double) {
+    r.state("live", control=false, more=collections::ordered_map_from_array([
+      ("kind", codec::Json::String("desktop")), ("displays", displays), ("displayId", codec::Json::Number(id, Option::None)),
+    ]))
+  }
+  say(1.0)
+  r.config()
+  r.frame(1000.0)
+  if r.labelled(tr("web-pages.screen.wholeScreen")) is Some(_) { panic("whole screen is ambiguous") }
+  if r.inputs().length() != 0 || r.sess().previews is Some(_) { panic("previews before opening") }
+  open_desktop_picker(r, tr("web-pages.screen.section") + " · " + tr("web-pages.screen.windows"))
+  guard r.sess().previews is Some(batch) else { panic("no batch") }
+  let send = fn(request : Int, jpeg : Bytes) {
+    let preview = codec::Json::Object(collections::ordered_map_from_array([
+      ("request", codec::Json::Number(request.to_double(), Option::None)), ("id", codec::Json::Number(2.0, Option::None)),
+    ]))
+    r.say(codec::Json::Object(collections::ordered_map_from_array([("preview", preview)])), bytes=jpeg)
+  }
+  let jpeg = "\xFF\xD8\xFF\xD9".to_bytes()
+  send(batch.request + 1, jpeg)
+  send(batch.request, collections::bytes_make(24577, 0.to_byte()))
+  if batch.pictures.length() != 0 { panic("accepted stale or oversized image") }
+  send(batch.request, jpeg)
+  if batch.pictures.length() != 1 { panic("missing image") }
+  let whole = collections::arr_filter(r.t.semantics(), fn(x) { !x.hidden && x.label == tr("web-pages.screen.wholeScreen") })
+  if whole.length() != 2 { panic("missing display") }
+  if r.t.audit() != [] { panic("inaccessible desktop picker") }
+  let (x, y, w, h) = whole[1].rect
+  r.t.tap(x + w / 2.0, y + h / 2.0)
+  r.t.draw()
+  let picks = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "display" })
+  if picks.length() != 1 || settings::number(Some(picks[0]), "id") != 2.0 { panic("wrong display") }
+  to_sheet_rest(r.t)
+  if r.sess().previews is Some(_) || batch.pictures.length() != 0 { panic("picker retained images") }
+  send(batch.request, jpeg)
+  if batch.pictures.length() != 0 { panic("late preview after close") }
+  say(2.0)
+  r.t.draw()
+  let tabs = desktop_groups(r.sess().state)
+  if tabs.length() != 2 || tabs[0].current || !tabs[1].current { panic("wrong display selection") }
+  if r.t.audit() != [] { panic("inaccessible display picker") }
+  screen_done(r.t)
+}
+
+test "the desktop picker groups windows once and keeps unassigned windows on the main display" {
+  let display = fn(id : Double, name : String) {
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(id, Option::None)), ("name", codec::Json::String(name))]))
+  }
+  let window = fn(id : Double, display : Double) {
+    let fields = collections::ordered_map_from_array([("id", codec::Json::Number(id, Option::None)), ("app", codec::Json::String("App"))])
+    if display > 0.0 { fields.set("displayId", codec::Json::Number(display, Option::None)) }
+    codec::Json::Object(fields)
+  }
+  let groups = desktop_groups(Some(codec::Json::Object(collections::ordered_map_from_array([
+    ("displays", codec::Json::Array([display(8.0, "Main"), display(3.0, "Left")])),
+    ("displayId", codec::Json::Number(8.0, Option::None)),
+    ("windows", codec::Json::Array([window(1.0, 0.0), window(2.0, 3.0), window(3.0, 8.0), window(4.0, 999.0)])),
+    ("window", codec::Json::Number(2.0, Option::None)),
+  ]))))
+  if groups.length() != 2 || groups[0].name != "Main" || groups[1].name != "Left" { panic("display order") }
+  if collections::arr_map(groups[0].windows, fn(w) { w.id }) != [1.0, 3.0, 4.0] { panic("missing fallback windows") }
+  if groups[0].current || groups[1].current || groups[1].windows.length() != 1 || !groups[1].windows[0].current { panic("window selection") }
 }

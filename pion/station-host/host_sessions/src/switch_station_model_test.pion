@@ -1,0 +1,113 @@
+// A member's handoff with `settings` (`switch_station.pion`): the chat goes to the station that has the model picked,
+// runs it there, and stays whole where it was when that station has not got it.
+
+import "station_jobs"
+
+test "switch_station: a handoff with settings runs the picked model on the target or leaves the source as it was" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = sw_dir("mo-a")
+  let dir_b = sw_dir("mo-b")
+  csh_write_config(dir_a, true)
+  csh_write_config(dir_b, true)
+  sw_seed_cloud(dir_a, "willow", "Willow", "ws-1")
+  sw_seed_cloud(dir_b, "maple", "Maple", "ws-1")
+  let db_a = sw_db(dir_a)
+  let db_b = sw_db(dir_b)
+  csh_chat_seed_profile_ok(db_a)
+  csh_chat_seed_profile_ok(db_b)
+  let pool = WaitPool::new(1, 16)
+  let plane = host_mesh::PlaneInbox::new()
+  let owner_a = sw_owner(dir_a, pool, plane)
+  let owner_b = csh_chat_owner(dir_b)
+  let cloud_b = base_codec::json_obj([("station", base_codec::json_str("maple")), ("origin", base_codec::json_str("https://still.example")), ("workspace", base_codec::json_str("ws-1"))])
+  let model_of = fn(db : sql_db::Db, key : String) -> String {
+    match db.first("SELECT model, effort FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => text_column(r, "model") + "/" + text_column(r, "effort")
+      _ => "none"
+    }
+  }
+  let mut n = 200L
+  for picked in [("chat:sw-has", "claude-sonnet-4-6", true), ("chat:sw-lacks", "claude-opus-4-8", false)] {
+    let (key, model, has) = picked
+    let _ = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 1)
+    debug_assert(db_a.exec("UPDATE sessions SET model='claude-haiku-4-5' WHERE key='" + key + "';").is_ok(), "runs another model here")
+    let before = model_of(db_a, key)
+    n = n + 1L
+    let body = "{\"to\":\"maple\",\"settings\":{\"runtime\":\"claude\",\"model\":\"" + model + "\",\"effort\":\"high\"}}"
+    let rep = handle_member_handoff(w, db_a, owner_a, sw_member_ask(plane, n, "ws-1", "POST", "/sessions/" + key + "/handoff", body=body), key)
+    debug_assert(is_later(rep), "asks the target: " + rep.body)
+    let job = match pool.queue.try_recv() {
+      Ok(Some(Job::HandoffWork(HandoffPoolJob::StartChat(j)))) => j
+      _ => panic("expected StartChat job")
+    }
+    debug_assert(job.reason == "manual" && job.exact_model, "a person's move for one model")
+    let older = execute_native_chat_handoff_with(
+      NativeChatHandoffJob::{ ..job, candidates: ImmArray::from_array([("maple", "Maple")]) },
+      fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        debug_assert(field(req, "method") == CONNECT_DESCRIBE_METHOD, "nothing staged on an older target")
+        Ok(cso_describe(true))
+      },
+    )
+    debug_assert(!older.ok && older.error.contains(HANDOFF_CHAT_MODEL_FLAG), "an older target would drop settings: " + older.error)
+    let staged = execute_native_chat_handoff_with(
+      NativeChatHandoffJob::{ ..job, candidates: ImmArray::from_array([("maple", "Maple")]) },
+      fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        let m = field(req, "method")
+        if m == CONNECT_DESCRIBE_METHOD { return Ok(with_key(cso_describe(true), HANDOFF_CHAT_MODEL_FLAG, base_codec::json_bool(true))) }
+        if m == HANDOFF_CHAT_PREPARE {
+          debug_assert(field(req, "reason") == "model_change", "said as a model change")
+          return handoff_handle_chat_prepare(Some(w), db_b, owner_b, dir_b, cloud_b, "maple", "Maple", "willow", "ws-1", req, 1700000000000L)
+        }
+        if m == HANDOFF_CHAT_ROWS { return handoff_handle_chat_rows(db_b, owner_b, dir_b, "willow", "ws-1", req, 1700000000000L) }
+        Err("unexpected " + m)
+      },
+    )
+    debug_assert(staged.ok == has, key + ": " + staged.error)
+    debug_assert(model_of(db_a, key) == before, "source unchanged before commit")
+    if has {
+      debug_assert(model_of(db_b, key) == model + "/high", "the target runs it: " + model_of(db_b, key))
+    } else {
+      debug_assert(model_of(db_b, key) == "none", "nothing on a target that has not got it")
+    }
+  }
+  db_a.close()
+  db_b.close()
+}
+
+test "switch_station: a handoff with settings names its station and no account" (w : World) {
+  station_sys::set_world(w)
+  let dir = sw_dir("mo-guards")
+  csh_write_config(dir, true)
+  sw_seed_cloud(dir, "willow", "Willow", "ws-1")
+  let db = sw_db(dir)
+  csh_chat_seed_profile_ok(db)
+  let key = "chat:sw-set"
+  let _ = csh_chat_seed_native(db, dir, key, "ws-1", 1)
+  let pool = WaitPool::new(1, 16)
+  let plane = host_mesh::PlaneInbox::new()
+  let owner = sw_owner(dir, pool, plane)
+  let mut n = 300L
+  for body in [
+    "{\"settings\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\"}}",
+    "{\"to\":\"maple\",\"settings\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"profile\":\"prof-1\"}}",
+    "{\"to\":\"maple\",\"settings\":{\"runtime\":\"acp\",\"model\":\"claude-sonnet-4-6\"}}",
+  ] {
+    n = n + 1L
+    let r = handle_member_handoff(w, db, owner, sw_member_ask(plane, n, "ws-1", "POST", "/sessions/" + key + "/handoff", body=body), key)
+    debug_assert(r.status == 400, body + ": " + r.body)
+  }
+  let good = "{\"to\":\"maple\",\"settings\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\"}}"
+  // (what the route counts: a schedule set here, read of the store as a whole move reads it)
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", jobs_tell(db, InboxNotices::new(), fn(_ : String) -> Unit {}), fn(_ : station_jobs::JobRecord) -> Unit {})
+  debug_assert(jobs_up_count(db, jobs, key) == Ok(0), "none up")
+  debug_assert(db.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,watch,kind,schedule_json,prompt) VALUES('sch-1','" + key + "','daily','','/','sch-1','running',1,'',0,'schedule','{}','x');").is_ok(), "a schedule")
+  debug_assert(jobs_up_count(db, jobs, key) == Ok(1), "its schedule")
+  let up = handle_member_handoff(w, db, owner, sw_member_ask(plane, 320L, "ws-1", "POST", "/sessions/" + key + "/handoff", body=good), key, jobs=Some(jobs))
+  debug_assert(up.status == 409 && up.body.contains("station.refused.chat.modelJobs") && up.body.contains("\"n\":\"1\""), "its jobs stay with their files: " + up.body)
+  let _ = csh_chat_seed_native(db, dir, "chat:sw-other", "ws-1", 1)
+  debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT id,'chat:sw-other','chat',1 FROM threads WHERE home='" + key + "';").is_ok(), "linked")
+  let linked = handle_member_handoff(w, db, owner, sw_member_ask(plane, 321L, "ws-1", "POST", "/sessions/" + key + "/handoff", body=good), key)
+  debug_assert(linked.status == 409 && linked.body.contains("station.refused.chat.modelLinked"), "linked with another: " + linked.body)
+  debug_assert(!(pool.queue.try_recv() is Ok(Some(_))), "nothing asked of another station")
+  db.close()
+}

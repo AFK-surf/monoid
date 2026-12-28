@@ -1,0 +1,134 @@
+import "station_sys"
+// `profile_status` kept by connection (profile_status_kept.pion): read once while nothing may change it, for snapshots,
+// one profile's judgment and the overview's statuses alike; read again as this connection writes the table, rolls a
+// transaction back, or another connection commits; never read from or kept inside a transaction.
+
+import "base_codec"
+import "sql_db"
+
+fn psc_count(db : sql_db::Db, body : () -> Unit) -> (Int, Int) {
+  let mut whole = 0
+  let mut one = 0
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains("FROM profile_status") {
+      if sql.contains("WHERE profile") { one += 1 } else { whole += 1 }
+    }
+  }))
+  body()
+  db.set_query_observer(None)
+  (whole, one)
+}
+
+fn psc_put(db : sql_db::Db, id : String, state : String) -> Unit {
+  jno_must_run(db, "INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES(?1,?2,1,?3,1)", [
+    base_codec::json_str(id),
+    base_codec::json_str("{\"state\":\"" + state + "\"}"),
+    base_codec::json_str("{\"state\":\"ok\"}"),
+  ])
+}
+
+fn psc_state_of(s : ProfileStatusSnapshot, id : String) -> String {
+  field(s.check_json(id), "state")
+}
+
+fn psc_kept_state(db : sql_db::Db, id : String) -> String {
+  match statuses_kept(db).get(id) { Some((c, _)) => field(c, "state"); None => "" }
+}
+
+/// What every way of reading says of `id`: a snapshot, one profile's, the overview's statuses.
+fn psc_all_say(db : sql_db::Db, id : String) -> (String, String, String) {
+  (psc_state_of(ProfileStatusSnapshot::load(db), id), psc_state_of(ProfileStatusSnapshot::load_one(db, id), id), psc_kept_state(db, id))
+}
+
+fn psc_file_db(name : String) -> (sql_db::Db, String) {
+  let file = sched_scratch(name) + "/store.db"
+  let db = match sql_db::Db::create(file) { Ok(d) => d; Err(e) => panic(e.message) }
+  sched_must(db.exec("PRAGMA journal_mode=WAL").is_ok(), "wal")
+  sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  (db, file)
+}
+
+test "profile_status cache: read once, shared by snapshots, one profile and statuses_kept; other tables leave it" {
+  let db = sched_db()
+  psc_put(db, "a", "ok")
+  psc_put(db, "b", "login")
+  sched_must(db.exec("CREATE TABLE psc_other (k TEXT PRIMARY KEY, n INTEGER)").is_ok(), "another table")
+  let mut said = ("", "", "")
+  sched_must(psc_count(db, fn() { let _ = ProfileStatusSnapshot::load(db) }) == (1, 0), "cold load reads the table once")
+  sched_must(psc_count(db, fn() { said = psc_all_say(db, "b") }) == (0, 0), "warm: no profile_status SQL")
+  sched_must(said == ("login", "login", "login"), "warm values")
+  sched_must(psc_count(db, fn() { let _ = ProfileStatusSnapshot::load_one(db, "missing") }) == (0, 0), "absent one from memory")
+  sched_must(ProfileStatusSnapshot::load_one(db, "missing").rows.length() == 0, "absent one is none")
+  let _ = psc_count(db, fn() {
+    jno_must_run(db, "INSERT INTO psc_other(k, n) VALUES('k1', 1)", [])
+    jno_must_run(db, "UPDATE psc_other SET n = 2 WHERE k = 'k1'", [])
+    jno_must_run(db, "DELETE FROM psc_other WHERE k = 'none'", [])
+  })
+  sched_must(psc_count(db, fn() { said = psc_all_say(db, "a") }) == (0, 0), "another table's writes keep it")
+  sched_must(said == ("ok", "ok", "ok"), "same values after other writes")
+  db.close()
+}
+
+test "profile_status cache: this connection's writes to the table are read at once" {
+  let db = sched_db()
+  psc_put(db, "a", "ok")
+  let _ = ProfileStatusSnapshot::load(db)
+  let mut said = ("", "", "")
+  psc_put(db, "a", "failed")
+  sched_must(psc_count(db, fn() { said = psc_all_say(db, "a") }) == (1, 0), "insert: read again once")
+  sched_must(said == ("failed", "failed", "failed"), "insert seen")
+  jno_must_run(db, "UPDATE profile_status SET check_json='{\"state\":\"login\"}' WHERE profile='a'", [])
+  sched_must(psc_count(db, fn() { said = psc_all_say(db, "a") }) == (1, 0), "update: read again once")
+  sched_must(said == ("login", "login", "login"), "update seen")
+  jno_must_run(db, "DELETE FROM profile_status WHERE profile='a'", [])
+  sched_must(psc_count(db, fn() { said = psc_all_say(db, "a") }) == (1, 0), "delete: read again once")
+  sched_must(said == ("", "", ""), "delete seen")
+  db.close()
+}
+
+test "profile_status cache: another connection's commit is read at once" (w : World) {
+  station_sys::set_world(w)
+  let (db, file) = psc_file_db("psc-other")
+  psc_put(db, "a", "ok")
+  let mut said = ("", "", "")
+  let _ = ProfileStatusSnapshot::load(db)
+  sched_must(psc_count(db, fn() { said = psc_all_say(db, "a") }) == (0, 0) && said.0 == "ok", "kept")
+  let db2 = match sql_db::Db::attach(file) { Ok(d) => d; Err(e) => panic(e.message) }
+  psc_put(db2, "a", "spent")
+  sched_must(psc_count(db, fn() { said = psc_all_say(db, "a") }) == (1, 0), "read again after another's commit")
+  sched_must(said == ("spent", "spent", "spent"), "another's value")
+  db2.close()
+  db.close()
+}
+
+test "profile_status cache: a transaction reads its own writes, keeps nothing, and its rollback is not seen after" {
+  let db = sched_db()
+  psc_put(db, "a", "ok")
+  let _ = ProfileStatusSnapshot::load(db)
+  let mut inside = ("", "")
+  let mut counts = (0, 0)
+  let r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    psc_put(t, "a", "failed")
+    counts = psc_count(t, fn() {
+      inside = (psc_state_of(ProfileStatusSnapshot::load(t), "a"), psc_state_of(ProfileStatusSnapshot::load_one(t, "a"), "a"))
+    })
+    Err(sql_db::sql_error(1, "roll back"))
+  })
+  sched_must(r.is_err() && db.autocommit(), "rolled back")
+  sched_must(inside == ("failed", "failed") && counts == (1, 1), "in the transaction: read as it stands, no cache")
+  let mut said = ("", "", "")
+  sched_must(psc_count(db, fn() { said = psc_all_say(db, "a") }) == (1, 0), "read again after the rollback")
+  sched_must(said == ("ok", "ok", "ok"), "no dirty read after the rollback")
+  sched_must(psc_count(db, fn() { said = psc_all_say(db, "a") }) == (0, 0), "kept again after it")
+  db.close()
+}
+
+test "profile_status cache: a cold connection's one-profile judgment reads its row alone" {
+  let db = sched_db()
+  psc_put(db, "a", "ok")
+  psc_put(db, "b", "ok")
+  let mut st = ""
+  sched_must(psc_count(db, fn() { st = psc_state_of(ProfileStatusSnapshot::load_one(db, "a"), "a") }) == (0, 1), "one row, no scan")
+  sched_must(st == "ok", "its value")
+  db.close()
+}

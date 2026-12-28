@@ -8,13 +8,11 @@ import "view"
 // so the button's words align instead, while the button itself follows the card's corner.
 
 ///|
-/// The edge-aligned example deliberately leaves the button off the card's bottom-left corner. No other faults belong
-/// in the picture, including on the surrounding white panels or on the text-aligned example.
+/// The edge-aligned example leaves the button off the card's bottom-left corner, a round button the corner rule lets
+/// follow the card's corner on its own (invar#699's concentric floor for capsules): no fault belongs in the picture,
+/// on the surrounding white panels, the edge-aligned example or the text-aligned one.
 pub fn alignment_corner_faults_ok(faults : Array[String]) -> Bool {
-  faults.length() == 1 &&
-  faults[0].contains("「Try again」") &&
-  faults[0].contains("bottom left") &&
-  faults[0].contains("Quota check failed")
+  faults.is_empty()
 }
 
 ///|
@@ -40,10 +38,11 @@ fn alignment_example(parent : view::View, width : Double, text_aligned : Bool) -
 }
 
 ///|
-// A fine dashed reference ends exactly at the text's start, just to its left, so it does not cover the letters.
+// A fine dashed reference ends exactly at the text's start, just to its left, so it does not cover the letters. It is a
+// whole point wide: a thinner line is laid out in whole pixels, and would end short of the start it is placed by.
 fn alignment_guide(parent : view::View, text_aligned : Bool) -> Unit {
   let anchor = sf::corner_inset + sf::card_pad
-  let guide_width = 0.8
+  let guide_width = 1.0
   let colour : Int64 = if text_aligned { 0x2863E9A6L } else { 0xF0502CA6L }
   for i in 0..<28 {
     figure::panel_node(parent, anchor - guide_width, 74.0 + i.to_double() * 4.0, guide_width, 2.0, colour, 0.0, fn(_) { }, loc="src/sfgraphic/alignment.mbt:48:5-48:123@stillfail")

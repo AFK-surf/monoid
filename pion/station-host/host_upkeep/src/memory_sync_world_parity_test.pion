@@ -181,6 +181,8 @@ fn MemWorld::level_one(self : MemWorld, id : String) -> Unit {
     let ws = m.workspace
     match src.mem.look(ws) {
       Ok(_) => ()
+      // (told to stop: its round ends there, as the actor's does)
+      Err(e) if e == MEMORY_STOPPED => return
       Err(e) => panic("look failed on " + src.name + " ws=" + ws + ": " + e)
     }
     let peers : Array[String] = []
@@ -314,7 +316,8 @@ fn mw_unmark(line : String) -> String {
   line
 }
 
-test "wave2 memory-sync: multi-station convergence, offline merge, apart skills, 0600 rules, old peer skip, and IPC cache" {
+test "wave2 memory-sync: multi-station convergence, offline merge, apart skills, 0600 rules, old peer skip, and IPC cache" (w : World) {
+  host_shim::set_world(w)
   let a_id = mp_hex("a", 64)
   let b_id = mp_hex("b", 64)
   let c_id = mp_hex("c", 64)
@@ -329,6 +332,7 @@ test "wave2 memory-sync: multi-station convergence, offline merge, apart skills,
   mw_put(a.home, "MEMORY.md", "# Team\n- shared\n- only-a\n", mode=384) // 0600 MEMORY.md must still sync & become 0644!
   mw_put(b.home, "MEMORY.md", "# Team\n- shared\n- only-b\n")
   mw_put(a.home, "skills/stillfail-chats/SKILL.md", "---\nname: stillfail-chats\n---\nbuiltin\n")
+  mw_put(a.home, "skills/stillfail-projects/SKILL.md", "---\nname: stillfail-projects\n---\nbuiltin\n")
   mw_put(a.home, "skills/deploy/SKILL.md", "---\nname: deploy\ndescription: A deploy\n---\n" + mw_repeat("- deploy step A\n", 12))
   mw_put(a.home, "skills/deploy/secret.key", "top-secret\n", mode=384)
   mw_put(b.home, "skills/deploy/SKILL.md", "---\nname: deploy\ndescription: B local\n---\nonly b local\n")
@@ -346,6 +350,7 @@ test "wave2 memory-sync: multi-station convergence, offline merge, apart skills,
     None => panic("missing MEMORY.md on B")
   }
   debug_assert(mw_read(b.home, "skills/stillfail-chats/SKILL.md").is_none(), "builtin skill stays local")
+  debug_assert(mw_read(b.home, "skills/stillfail-projects/SKILL.md").is_none(), "builtin skill stays local")
   debug_assert(mw_read(b.home, "skills/deploy/secret.key").is_none(), "0600 secret.key stays on A")
   debug_assert(mw_read(a.home, "skills/deploy/local.key").is_none(), "0600 local.key stays on B")
   // B's smaller unrelated deploy skill moved aside as deploy-station-b and its private local.key copied beside it.
@@ -381,7 +386,8 @@ test "wave2 memory-sync: multi-station convergence, offline merge, apart skills,
   w.close()
 }
 
-test "wave2 memory-sync-history: delete->recreate, undo, and 12-skill backup restore + restart persistence" {
+test "wave2 memory-sync-history: delete->recreate, undo, and 12-skill backup restore + restart persistence" (w : World) {
+  host_shim::set_world(w)
   let a_id = mp_hex("a", 64)
   let b_id = mp_hex("b", 64)
   let c_id = mp_hex("c", 64)
@@ -446,7 +452,8 @@ test "wave2 memory-sync-history: delete->recreate, undo, and 12-skill backup res
   w.close()
 }
 
-test "wave2 memory-sync-upgrade: 3-station 0.1.9133 duplicate aside mend and 0.1.9162 private file restore" {
+test "wave2 memory-sync-upgrade: 3-station 0.1.9133 duplicate aside mend and 0.1.9162 private file restore" (w : World) {
+  host_shim::set_world(w)
   let ccvm_id = mp_hex("a", 64)
   let mini_id = mp_hex("c", 64)
   let mba_id = mp_hex("d", 64)
@@ -491,7 +498,8 @@ test "wave2 memory-sync-upgrade: 3-station 0.1.9133 duplicate aside mend and 0.1
   w.close()
 }
 
-test "wave2 memory-home-switch: joined workspace takeover preserves both workspaces and re-enroll isolates old home aside" {
+test "wave2 memory-home-switch: joined workspace takeover preserves both workspaces and re-enroll isolates old home aside" (w : World) {
+  host_shim::set_world(w)
   let s_id = mp_hex("a", 64)
   let t_id = mp_hex("b", 64)
   let u_id = mp_hex("c", 64)
@@ -553,7 +561,8 @@ test "wave2 memory-home-switch: joined workspace takeover preserves both workspa
   w2.close()
 }
 
-test "wave2 memory-sync-random: 24 seeded random 2..5-station worlds converge with zero line loss and unique apart skills" {
+test "wave2 memory-sync-random: 24 seeded random 2..5-station worlds converge with zero line loss and unique apart skills" (w : World) {
+  host_shim::set_world(w)
   let mut seed_state : Int64 = 123456789L
   let next_rng = fn() -> Int {
     seed_state = (seed_state * 1103515245L + 12345L) & 2147483647L

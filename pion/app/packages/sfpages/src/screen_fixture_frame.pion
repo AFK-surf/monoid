@@ -29,7 +29,7 @@ fn screen_fix_jpeg() -> Bytes {
 
 ///|
 /// The fixture's screen streams `jpeg` (`w` × `h`) in its bundled frame's place from now on (an offscreen film's own
-/// picture of a screen: sffilm's MBUI_SCREEN_JPEG), till the app begins anew.
+/// picture of a screen: sffilm's STILLFAIL_SCREEN_JPEG), till the app begins anew.
 pub fn screen_fix_frame_given(jpeg : Bytes, w : Int, h : Int) -> Unit {
   screen_fix_given.v = Some((jpeg, w, h))
 }

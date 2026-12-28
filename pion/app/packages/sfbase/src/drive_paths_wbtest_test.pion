@@ -27,9 +27,39 @@ test "drive_local_path joins absolute roots and rejects relative roots" {
 
 ///|
 test "saved_key_drive distinguishes different mtimes for the same file" {
-  let k1 = saved_key_drive("ws1/st1", "/data", "sub/a.zip", 1000.0)
-  let k2 = saved_key_drive("ws1/st1", "/data", "sub/a.zip", 2000.0)
+  let k1 = saved_key_drive("ws1/st1", "/data", "sub/a.zip", 4.0, 1000.0)
+  let k2 = saved_key_drive("ws1/st1", "/data", "sub/a.zip", 4.0, 2000.0)
   if !(k1 != k2) { panic("assertion failed at drive_paths_wbtest.mbt:27: mtime change must produce a distinct saved key: \{k1} vs \{k2}") }
+}
+
+///|
+test "a reopened drive preview ignores a saved copy of a different size with the same mtime" {
+  downloads_reset()
+  let t = ui::Tester::new(fn(_) { }, platform=0, loc="src/sfbase/drive_paths_wbtest_test.pion:38@stillfail")
+  t.set_reveals(true)
+  let file = DriveFile::{ station: "ws1/remote-drive", root: "/data", path: "reports/a.csv", name: "a.csv", size: 4.0, mtime: 77.0, kind: "csv", mime: "text/csv" }
+  let preview = fn(d : DriveFile) { new_viewer(d.station, "", drive_attachment(d), Some(d), .NoSteps) }
+  let first = preview(file)
+  first.note_saved("/Downloads/a.csv")
+  first.let_go()
+  // A direct preview save is known only to this run.
+  let src = made_source(call=fn(name, _, done) {
+    if name != "download.saved" { panic("unexpected call") }
+    done(Ok(codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::String(""))]))))
+  })
+  let same = preview(file)
+  same.check_saved(src)
+  if same.saved_path() != "/Downloads/a.csv" { panic("lost the saved path for the same version") }
+  same.let_go()
+  let newer = preview(DriveFile::{ ..file, mtime: 78.0 })
+  newer.check_saved(src)
+  if newer.saved_path() != "" { panic("revealed the previous version after the mtime changed") }
+  newer.let_go()
+  let changed = preview(DriveFile::{ ..file, size: 5.0 })
+  changed.check_saved(src)
+  if changed.saved_path() != "" { panic("revealed the previous version after the file size changed") }
+  changed.let_go()
+  downloads_reset()
 }
 
 ///|

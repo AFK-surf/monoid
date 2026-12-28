@@ -1,0 +1,16 @@
+import "base_codec"
+import "host_devices"
+import "sql_db"
+
+// A session row seeded for a test of the grants (what they read of a session: its workspace, ws and archive), upserted.
+fn seed_session(store : host_devices::DevicesStore, key : String, workspace_dir : String, ws : Option[String], archived_at : Option[Int64]) -> Result[Unit, String] {
+  let ws_val = match ws { Some(v) => base_codec::json_str(v); None => base_codec::json_null() }
+  let arch_val = match archived_at { Some(v) => sql_db::int64_to_json(v); None => base_codec::json_null() }
+  match store.db.run(
+    "INSERT INTO sessions (key, workspace, ws, archived_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(key) DO UPDATE SET workspace = excluded.workspace, ws = excluded.ws, archived_at = excluded.archived_at",
+    [base_codec::json_str(key), base_codec::json_str(workspace_dir), ws_val, arch_val],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err("upsert_session failed: " + e.message)
+  }
+}

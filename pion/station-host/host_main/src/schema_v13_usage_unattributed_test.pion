@@ -1,0 +1,75 @@
+// Regression tests for upgrading existing v13 stores across plain, incremental, and no-summary
+// shapes via `open_schema_db` (both unlocked and under `BEGIN IMMEDIATE` hot-handover lock).
+
+import "host_sessions"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn uun_seed_v13(path : String, shape : String) -> Unit {
+  let db = match sql_db::Db::create(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, now_ms=1000L).is_ok(), "init_schema")
+  debug_assert(db.exec(
+    "DROP TRIGGER IF EXISTS usage_15m_before_add; DROP TRIGGER IF EXISTS usage_15m_add; DROP TRIGGER IF EXISTS usage_15m_change; DROP TRIGGER IF EXISTS usage_15m_grow; DROP TRIGGER IF EXISTS usage_15m_updated; DROP TRIGGER IF EXISTS usage_15m_drop;" +
+    " DROP TRIGGER IF EXISTS usage_15m_totals_add; DROP TRIGGER IF EXISTS usage_15m_totals_grow; DROP TRIGGER IF EXISTS usage_15m_totals_move; DROP TRIGGER IF EXISTS usage_15m_totals_drop;" +
+    " DROP TABLE IF EXISTS usage_15m; DROP TABLE IF EXISTS usage_15m_replace; DROP TABLE IF EXISTS usage_15m_meta; DROP TABLE IF EXISTS usage_quarter_totals; DROP TABLE IF EXISTS usage_scope_totals;" +
+    " DROP TRIGGER IF EXISTS usage_totals_source_before_add; DROP TRIGGER IF EXISTS usage_totals_source_add; DROP TRIGGER IF EXISTS usage_totals_source_drop; DROP TRIGGER IF EXISTS usage_totals_source_change; DROP TRIGGER IF EXISTS usage_totals_source_changed; DROP TRIGGER IF EXISTS usage_totals_source_unchanged; DROP TRIGGER IF EXISTS usage_totals_source_aggregate_add; DROP TRIGGER IF EXISTS usage_totals_source_aggregate_change; DROP TRIGGER IF EXISTS usage_totals_source_aggregate_drop;" +
+    " DROP TABLE IF EXISTS usage_totals_source; DROP TABLE IF EXISTS usage_totals_source_replace; DROP TABLE IF EXISTS usage_totals_source_all; DROP TABLE IF EXISTS usage_totals_incremental;" +
+    " DROP TRIGGER IF EXISTS usage_totals_add; DROP TRIGGER IF EXISTS usage_totals_drop; DROP TRIGGER IF EXISTS usage_totals_grow; DROP TABLE IF EXISTS usage_totals;" +
+    " DROP TABLE IF EXISTS usage_unattributed_meta; DROP TABLE IF EXISTS usage;" +
+    " CREATE TABLE usage (id TEXT PRIMARY KEY, at INTEGER NOT NULL, session TEXT NOT NULL, turn TEXT, thread INTEGER, person TEXT, profile TEXT, runtime TEXT NOT NULL, model TEXT, subagent INTEGER NOT NULL DEFAULT 0, fast INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL, calls INTEGER NOT NULL DEFAULT 1, context INTEGER, context_window INTEGER, rollup_counted INTEGER NOT NULL DEFAULT 0, gen_ms INTEGER NOT NULL DEFAULT 0, gen_output INTEGER NOT NULL DEFAULT 0, compact_counted INTEGER NOT NULL DEFAULT 0);" +
+    " CREATE INDEX usage_at ON usage (at); CREATE INDEX usage_session ON usage (session, at);"
+  ).is_ok(), shape + " reset legacy usage")
+  if shape == "plain" {
+    debug_assert(db.exec(
+      "CREATE TABLE usage_totals (session TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL, fast INTEGER NOT NULL, calls INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL, compact_context TEXT, PRIMARY KEY (session, runtime, model, fast)) WITHOUT ROWID;" +
+      " CREATE TRIGGER usage_totals_add AFTER INSERT ON usage BEGIN INSERT INTO usage_totals (session, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output) VALUES (NEW.session, NEW.runtime, COALESCE(NEW.model, ''), NEW.fast, NEW.calls, NEW.input, NEW.cache_read, NEW.cache_write, NEW.cache_write_long, NEW.output) ON CONFLICT (session, runtime, model, fast) DO UPDATE SET calls=calls+excluded.calls, input=input+excluded.input, cache_read=cache_read+excluded.cache_read, cache_write=cache_write+excluded.cache_write, cache_write_long=cache_write_long+excluded.cache_write_long, output=output+excluded.output; END;"
+    ).is_ok(), "seed plain")
+  } else if shape == "incremental" {
+    debug_assert(db.exec(
+      "INSERT INTO usage(id,at,session,runtime,model,fast,input,cache_read,cache_write,cache_write_long,output,calls) VALUES('old-1',1,'s-old','acp','m0',0,10,0,0,0,5,1);" +
+      " CREATE TABLE usage_totals_incremental (id INTEGER PRIMARY KEY CHECK (id = 1)); INSERT INTO usage_totals_incremental VALUES (1);" +
+      " CREATE TABLE usage_totals (session TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL, fast INTEGER NOT NULL, calls INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL, compact_context TEXT, PRIMARY KEY (session, runtime, model, fast)) WITHOUT ROWID;"
+    ).is_ok(), "seed incremental")
+  }
+  debug_assert(db.exec("PRAGMA user_version = 13").is_ok(), "v13")
+  db.close()
+}
+
+test "usage-unattributed-v13-open: unlocked & locked hot-handover convergence across plain/incremental/nosummary" (w : World) {
+  station_sys::set_world(w)
+  let ts = host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
+  let t0 = 1795860000000L
+  for shape in ["plain", "incremental", "nosummary"] {
+    // 1. Unlocked open_schema_db upgrades cleanly.
+    let p1 = station_sys::tmpdir() + "/sf-v13-uua-cold-" + shape + "-" + ts + ".sqlite"
+    v13_cleanup_db(p1)
+    uun_seed_v13(p1, shape)
+    debug_assert(open_schema_db(p1, t0).is_ok(), shape + " unlocked open")
+    let db1 = match sql_db::Db::attach(p1, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(station_store::has_usage_unattributed(db1).unwrap_or(false), shape + " unlocked has_usage_unattributed")
+    debug_assert(station_store::has_usage_15m_gen(db1).unwrap_or(false), shape + " unlocked has_usage_15m_gen")
+    db1.close()
+    v13_cleanup_db(p1)
+
+    // 2. Locked BEGIN IMMEDIATE open_schema_db(nonfatal_busy_ms=8) yields non-blockingly, then usage_maintenance_loop converges after unlock.
+    let p2 = station_sys::tmpdir() + "/sf-v13-uua-hot-" + shape + "-" + ts + ".sqlite"
+    v13_cleanup_db(p2)
+    uun_seed_v13(p2, shape)
+    let lock2 = match sql_db::Db::attach(p2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(lock2.exec("BEGIN IMMEDIATE").is_ok(), shape + " BEGIN IMMEDIATE")
+    debug_assert(open_schema_db(p2, t0, nonfatal_busy_ms=8).is_ok(), shape + " locked open yielded")
+    debug_assert(!station_store::has_usage_unattributed(lock2).unwrap_or(true), shape + " not upgraded while locked")
+    let _ = lock2.exec("ROLLBACK")
+    lock2.close()
+    let db2 = match sql_db::Db::attach(p2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+    host_sessions::usage_maintenance_loop(db2, host_runtime::CancelToken::new(), fn() { () }, fn() { () }, now_ms=t0)
+    debug_assert(station_store::has_usage_unattributed(db2).unwrap_or(false), shape + " converged via usage_maintenance_loop")
+    debug_assert(station_store::has_usage_15m_gen(db2).unwrap_or(false), shape + " usage_15m_gen converged")
+    db2.close()
+    debug_assert(open_schema_db(p2, t0).is_ok(), shape + " reopen clean")
+    v13_cleanup_db(p2)
+  }
+}

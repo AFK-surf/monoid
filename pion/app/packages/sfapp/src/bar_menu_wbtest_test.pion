@@ -1,6 +1,5 @@
 import "collections"
 import "dmath"
-import "halt"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -631,7 +630,7 @@ test "bar menu: the menu's rows are made in the frame it opens; no frame of its 
   let said = fn(ws : Array[(Double, Int, Int, String)]) {
     collections::arr_map(collections::arr_filter(ws, fn(w) { w.1 > 0 || w.2 > 0 }), fn(w) { "+\{(w.0 - opened_at).to_int()} ms: \{w.1} built, \{w.2} laid (\{w.3})" }).join("; ")
   }
-  halt::println(("bar menu frames: opening \{opening.length()}, closing \{closing.length()}; built or laid in: \{said(work)}").to_string())
+  ui::log(("bar menu frames: opening \{opening.length()}, closing \{closing.length()}; built or laid in: \{said(work)}").to_string())
   if !(opening.length() > 20 && closing.length() > 10) { panic("assertion failed at bar_menu_wbtest.mbt:649: \{opening.length()} \{closing.length()}") }
   // (the frames of the press and of the finger's lifting make the rows and tell the tree what is read out; every frame
   // after them, the glass growing, the rows rising, the indicator flying: drawn alone, nothing laid out. A frame built
@@ -809,4 +808,49 @@ test "bar menu: 4th More slot shows standalone chevrons-up-down when unselected 
   t.run_shown(ui::move_most_ms * 2.0)
   if !(place_of(sfbase::app.nav.top()) == Some("chats")) { panic("assert_eq failed at bar_menu_wbtest.mbt:851") }
   if !(bar.more_chosen.value_at(t.time()).abs() < 0.001) { panic("assertion failed at bar_menu_wbtest.mbt:852: returned to primary tab: more_chosen should settle at 0.0") }
+}
+
+///|
+test "bar menu: Comma solid glass keeps tab captions clear of menu rows at 120 FPS" {
+  new_run()
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.is_empty() {
+      kept.push(sffixture::fixture("home"))
+    }
+    kept[0]
+  }
+  let t = ui::Tester::new(
+    fn(c) { view(c, made()) },
+    tree=fn(root) { app_tree(made())(root) },
+    w=390.0,
+    h=844.0,
+    platform=2,
+    dark=true,
+    corners_held=false,
+    words_over_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/bar_menu_wbtest_test.pion:comma@stillfail",
+  )
+  t.set_frame_period(1000.0 / 120.0)
+  to_bar_rest(t)
+  let solid = sf::comma_look_now() && ui::glass_material() == .Solid
+  let (xs, y) = bar_places_at()
+  let places = menu_places()
+  t.tap(xs[3], y)
+  for _ in 0..<80 { t.run_for(8.0) }
+  let opened = menu_read(t, places)
+  let row = t.reachable("=" + place_label(places[0]))
+  if !row.is_empty() {
+    t.tap(row[0].0, row[0].1)
+    for _ in 0..<80 { t.run_for(8.0) }
+  }
+  let faults = t.words_over_frames()
+  let active = place_of(sfbase::app.nav.top())
+  sf::set_comma_look(false)
+  ui::set_glass_material(.Liquid)
+  if !solid { panic("expected Comma with solid glass") }
+  if !opened || row.is_empty() { panic("expected an open menu with a reachable first row") }
+  if !faults.is_empty() { panic("overlapping words during the menu transition") }
+  if active != Some(places[0]) { panic("the first menu item did not open") }
 }

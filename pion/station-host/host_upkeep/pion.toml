@@ -16,11 +16,14 @@ builders_core = { path = "../../station/packages/builders_core" }
 transcript_io = { path = "../../station/packages/transcript_io" }
 locate = { path = "../../station/packages/locate" }
 base_codec = { path = "../../base/packages/base_codec" }
+codecgen_rt = { path = "../../tools/codecgen/packages/codecgen_rt" }
 base64 = { workspace = true }
+toml = { workspace = true }
 sql_db = { path = "../../station/packages/sql_db" }
 sqlite_ffi = { workspace = true }
 station_jobs = { path = "../../station-main/packages/station_jobs" }
-proc = { git = "https://github.com/AFK-surf/pion.git", rev = "bec1de0f2d339506bc37bad778c25e523b38447b", subdir = "std/proc" }
+fs = { workspace = true }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "924997c0ce5a013dd70c4ade44af41bcb9ac74bf", subdir = "std/proc" }
 station_cli = { path = "../../station-main/packages/station_cli" }
 station_drivers = { path = "../../station-main/packages/station_drivers" }
 station_common = { path = "../../station-main/packages/station_common" }
@@ -29,12 +32,17 @@ station_store = { path = "../../station-main/packages/station_store" }
 builders_replica = { path = "../../station/packages/builders_replica" }
 station_conv = { path = "../../station/packages/station_conv" }
 station_ops = { path = "../../station-main/packages/station_ops" }
+station_mesh = { path = "../../station-main/packages/station_mesh" }
 js_json = { path = "../../station/packages/js_json" }
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.0", subdir = "packages/crypto" }
+jscase = { path = "../../station/packages/jscase" }
+url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.4", subdir = "packages/url" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
 host_mesh = { path = "../host_mesh" }
+host_shim = { path = "../../station/packages/host_shim" }
 host_http = { path = "../host_http" }
 station_replica = { path = "../../station-main/packages/station_replica" }
 memory = { path = "../../station/packages/memory" }
+pieces = { path = "../../station/packages/pieces" }
 station_sys = { path = "../../station-main/packages/station_sys" }
 station_drivers = { path = "../../station-main/packages/station_drivers" }
 station_cloud = { path = "../../station-main/packages/station_cloud" }
@@ -43,14 +51,27 @@ nodepath = { workspace = true }
 sched_core = { workspace = true }
 station_rules_bridge = { path = "../../station-main/packages/station_rules_bridge" }
 
+[dev-dependencies]
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.17", subdir = "packages/flate" }
+# fs moved to [dependencies] (pionc rejects cross-table duplicates).
+
 [link.linux]
-c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/command.c", "native/files.c", "native/share_files.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
+c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/sensors.c", "native/command.c", "native/spawn_detached.c", "native/own_processes.c", "native/files.c", "native/share_files.c", "native/runner_proc.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
 libs = ["pthread", "dl"]
 
 [link.macos]
-c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/command.c", "native/files.c", "native/share_files.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
+c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/sensors.c", "native/command.c", "native/spawn_detached.c", "native/own_processes.c", "native/files.c", "native/share_files.c", "native/runner_proc.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
 libs = ["pthread"]
 
 [link.windows]
-c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/command.c", "native/files.c", "native/share_files.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
+c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/sensors.c", "native/command.c", "native/spawn_detached.c", "native/own_processes.c", "native/files.c", "native/share_files.c", "native/runner_proc.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
 libs = ["ws2_32", "iphlpapi"]
+
+[link.test.linux]
+c_sources = ["../tmpdir_guard_test.c", "native/sensors_test.c"]
+
+[link.test.macos]
+c_sources = ["../tmpdir_guard_test.c", "native/sensors_test.c"]
+
+[link.test.windows]
+c_sources = ["native/sensors_test.c"]

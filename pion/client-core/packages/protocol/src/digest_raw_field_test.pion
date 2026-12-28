@@ -1,0 +1,22 @@
+import "base_codec"
+
+test "digest with a canonical field agrees with whole JSON" {
+  let field = "opened"
+  let real = base_codec::json_arr([
+    base_codec::json_obj([("中", base_codec::json_str("文😀")), ("a", base_codec::json_int(8))]),
+    base_codec::json_str("ASCII"),
+  ])
+  let raw = digest_canonical(real)
+  let row = fn(value : base_codec::Json) -> base_codec::Json {
+    base_codec::json_obj([
+      ("z", base_codec::json_str("first")), ("😀", real), ("", base_codec::json_bool(false)),
+      (field, value), ("z", base_codec::json_null()), ("a\"\n", real), (field, base_codec::json_int(3)),
+    ])
+  }
+  if digest_with_raw_field(row(base_codec::json_null()), field, raw) != digest(row(real)) {
+    panic("canonical field, repeated keys and UTF-16 order")
+  }
+  for v in [real, base_codec::json_obj([]), row(real), base_codec::json_str("text")] {
+    if digest_with_raw_field(v, "missing", raw) != digest(v) { panic("no substitution") }
+  }
+}

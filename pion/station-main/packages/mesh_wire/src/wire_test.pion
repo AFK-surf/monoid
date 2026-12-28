@@ -1,11 +1,5 @@
 import "base_codec"
 
-fn assert(cond : Bool) -> Unit {
-  if !cond {
-    panic("assertion failed")
-  }
-}
-
 fn one_byte(b : Bytes, i : Int) -> Bytes {
   let out = Bytes::new(1)
   out[0] = b[i]
@@ -74,19 +68,4 @@ test "line stream reader rejects head too large and mid-line eof" {
     Ok(None) => ()
     _ => panic("expected clean EOF None")
   }
-}
-
-test "filter_hop_headers strips hop-by-hop and Connection-named headers" {
-  let kept = filter_hop_headers(
-    [
-      ("Host", "example.com"),
-      ("Connection", "keep-alive, X-Secret-Hop"),
-      ("X-Secret-Hop", "drop"),
-      ("X-Custom", "keep"),
-    ],
-    ["expect"],
-  )
-  assert(kept.length() == 1)
-  assert(kept[0].0 == "x-custom")
-  assert(kept[0].1 == "keep")
 }

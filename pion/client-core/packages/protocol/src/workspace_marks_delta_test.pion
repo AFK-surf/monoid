@@ -1,0 +1,62 @@
+import "base_codec"
+
+fn wm_delta_view(turn : Int, systems : Int, snooze : Int, inbox : Bool) -> base_codec::Json {
+  let items : Array[base_codec::Json] = []
+  let notice = fn(i : Int, at : Int) -> base_codec::Json {
+    base_codec::json_obj([("station", ft_str("")), ("title", ft_str("A pending system notice with enough content to retain a compact keyed patch on a two item list")), ("dismissKey", ft_str("lock_pair:" + i.to_string())), ("at", base_codec::json_int(at))])
+  }
+  for i in 0..<150 {
+    let id = if i == 0 { 149 } else { i - 1 }
+    let n = if turn % 2 == 0 { i } else { id }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("station", ft_str("s")), ("thread", base_codec::json_int(n)), ("session", ft_str(n.to_string())),
+      ("title", ft_str("Example chat with a waiting card")), ("at", base_codec::json_int(if n == 149 { turn } else { n })),
+    ]
+    if inbox { fields.push(("dismissKey", ft_str("chat:s/" + n.to_string()))) }
+    items.push(base_codec::json_obj(fields))
+  }
+  for i in 0..<systems { items.push(notice(i, i)) }
+  let slept = if inbox { [notice(5, snooze), notice(6, 6)] } else { [] }
+  let ws = base_codec::json_obj([("items", base_codec::json_arr(items)), ("snoozedItems", base_codec::json_arr(slept))])
+  base_codec::json_obj([("workspaces", base_codec::json_obj([("w", ws)]))])
+}
+
+test "workspace marks keep keyed changes over repeated moves, snoozes and changes of key width" {
+  let spec = spec_for_topic("workspaceMarks")
+  let work = DiffWork::new()
+  let check = fn(old : base_codec::Json, next : base_codec::Json, width : Int) -> Unit {
+    let ops = work.changes(old, next, spec)
+    ft_must(ops.length() > 0 && !heavier(ops, next), "compact change")
+    for op in ops {
+      match base_codec::json_get(op, "key") {
+        Some(base_codec::Json::Arr(keys)) => ft_must(keys.length() == width, "key width")
+        _ => panic("expected a keyed operation")
+      }
+    }
+    ft_must(base_codec::json_stringify(base_codec::json_arr(ops)).length() * 20 < base_codec::json_stringify(next).length(), "wire reduction")
+    ft_must(json_equal(apply_keyed(old, ops), next), "persistent index")
+    ft_must(json_equal(apply_keyed(old, diff_keyed(old, next, spec)), next), "fresh index")
+  }
+  let a = wm_delta_view(0, 4, 0, true)
+  let b = wm_delta_view(1, 4, 0, true)
+  let c = wm_delta_view(2, 4, 0, true)
+  let d = wm_delta_view(2, 4, 1, true)
+  let e = wm_delta_view(2, 1, 1, true)
+  check(a, b, 4)
+  check(b, c, 4)
+  ft_must(work.indexed == 0, "second move keeps the notice index")
+  check(c, d, 4)
+  check(d, e, 4)
+  let f = wm_delta_view(3, 1, 1, true)
+  check(e, f, 4)
+  ft_must(work.indexed == 0, "keep the expanded index after notices leave")
+  let cold = diff_keyed(e, f, spec)
+  ft_must(cold.length() > 0, "fresh change")
+  for op in cold {
+    match base_codec::json_get(op, "key") {
+      Some(base_codec::Json::Arr(keys)) => ft_must(keys.length() == 3, "fresh minimal key")
+      _ => panic("expected a fresh keyed operation")
+    }
+  }
+  check(wm_delta_view(0, 0, 0, false), wm_delta_view(1, 0, 0, false), 3)
+}

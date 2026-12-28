@@ -43,7 +43,7 @@ test "jobLog: read once as shown, its lines numbered on as its stream tells, its
   let _ = rt.run_ready()
   scd_must(rdc_asked(st, "GET /jobs/j%201/log?lines=20") == 1, "once a run")
   // its stream asks for it while shown (`job=&lines=`)
-  scd_must(events_path(false, None, None, logs=core.job_logs_shown(station)) == "/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&profilePatch=1&job=j%201&lines=20", "asked of the stream: " + events_path(false, None, None, logs=core.job_logs_shown(station)))
+  scd_must(events_path(false, None, None, logs=core.job_logs_shown(station)) == "/events?running=1&overviewPatch=1&profilePatch=1&job=j%201&lines=20", "asked of the stream: " + events_path(false, None, None, logs=core.job_logs_shown(station)))
   // its stream tells it grew: the lines it said before keep their numbers
   core.station_memory_told(station, "job-log", scd_json("{\"id\":\"j 1\",\"lines\":20,\"text\":\"b\\nc\\n\",\"outputAt\":9}"))
   let grown = scd_sub(core, 3, "jobLog", ",\"job\":\"j 1\",\"lines\":20")
@@ -117,6 +117,18 @@ test "previewLoad: each resource counted as it begins, heads and ends; a page's 
   scd_must(core.station_cards.pages.length() == 0, "let go of")
 }
 
+/// The round trips sampled of `station`, oldest first.
+fn scd_rtts(core : ClientCore, station : String) -> String {
+  let out : Array[String] = []
+  match core.station_cards.nets.get(station) {
+    Some(v) => {
+      for s in present::cj_arr(v, "samples") { out.push(present::ch_num_text(present::cj_num(s, "rttMs").unwrap_or(0.0))) }
+    }
+    None => ()
+  }
+  out.join(",")
+}
+
 test "stationNet: sampled while shown, its rates of two readings, null where sampled with none" {
   let rt = effect::Runtime::new()
   let st = HeldStation::new()
@@ -133,12 +145,12 @@ test "stationNet: sampled while shown, its rates of two readings, null where sam
   core.way_sample(station)
   let v = scd_sub(core, 2, "stationNet", "")
   // (sampled as it was shown, and again now: a sample of the two, nothing moved)
-  scd_must(v.contains("\"rtt\":{\"text\":\"42 ms\",\"level\":\"ok\"}") && v.contains("\"downTotal\":\"4.9 KB\"") && v.contains("\"down\":\"0 B/s\"") && v.contains("\"path\":\"中继 r1.example\""), "a first reading: " + v)
+  scd_must(v.contains("\"rtt\":{\"text\":\"42 ms\",\"level\":\"ok\"}") && v.contains("↓ 4.9 KB") && v.contains("\"down\":\"0 B/s\"") && v.contains("\"path\":\"中继 r1.example\""), "a first reading: " + v)
   readings.push(scd_json("{\"path\":\"relay\",\"relay\":\"r1.example\",\"rttMs\":40.0,\"rxBytes\":3048,\"txBytes\":10,\"packets\":{\"path\":\"p\",\"sent\":200,\"lost\":10},\"today\":[7048,60]}"))
   // (sampled again by itself every NET_EVERY_MS while shown)
   rt.advance(2000)
   let rated = scd_sub(core, 3, "stationNet", "")
-  scd_must(rated.contains("\"down\":\"1.0 KB/s\"") && rated.contains("\"rttHistory\":[42,40]") && rated.contains("\"loss\":{\"text\""), "rates and loss: " + rated)
+  scd_must(rated.contains("\"down\":\"1.0 KB/s\"") && scd_rtts(core, station) == "42,40" && rated.contains("\"loss\":{\"text\""), "rates and loss: " + rated)
   core.clear_account_scoped_runtime_state()
   scd_must(core.station_cards.nets.length() == 0, "let go of with the account")
 }
@@ -359,8 +371,6 @@ test "stationNet: what the mesh measured of the other ways and the station's LAN
   let kept = match core.station_cards.nets.get(station) { Some(v) => base_codec::json_stringify(v); None => "none" }
   scd_must(kept.contains("\"measured\":{\"measuring\":false,\"relays\":[{\"relay\":\"direct\",\"rttMs\":23},{\"relay\":\"relay.example.com\",\"rttMs\":61},{\"relay\":\"relay-2.example.com\",\"rttMs\":null}],\"moved\":null}"), "measured as `#sampleNet` keeps it: " + kept)
   scd_must(kept.contains("\"lan\":[\"192.168.1.20:52001\",\"10.8.0.3:52001\"]"), "its LAN addresses: " + kept)
-  let shown = scd_sub(core, 2, "stationNet", "")
-  scd_must(shown.contains("\"lan\":[\"192.168.1.20:52001\",\"10.8.0.3:52001\"]") && shown.contains("\"current\":true") && shown.contains("61 ms"), "shown: " + shown)
   // a reading with neither: none measured, no addresses
   let bare = scd_json("{\"path\":\"direct\",\"rttMs\":20.0,\"rxBytes\":200,\"txBytes\":2,\"packets\":null,\"today\":null}")
   core.set_station_net_reader(station, fn() -> Option[base_codec::Json] { Some(bare) })
@@ -383,14 +393,13 @@ test "hub: the workspace's Hub on its own row, null with no Hub, its figures as 
   let none = scd_hub_sub(core, 1)
   scd_must(none.contains("\"value\":null"), "no Hub pool: no Hub row: " + none)
   scd_must(core.hub_connects.hub_samplers.get(OPS_WS).is_some(), "sampled while shown")
-  core.hub_connects.hub_values.set(OPS_WS, scd_json("{\"host\":\"hub.example.com\",\"online\":true,\"reconnecting\":false,\"routedStations\":3,\"routedStationIds\":[\"ws/st1\"],\"net\":{\"path\":\"hub\",\"relay\":\"hub.example.com\",\"rttMs\":120.0,\"rxBytes\":4096,\"txBytes\":1024,\"samples\":[{\"at\":1,\"rttMs\":120.0,\"rxBps\":2048,\"txBps\":0}]}}"))
+  core.hub_connects.hub_values.set(OPS_WS, scd_json("{\"host\":\"hub.example.com\",\"online\":true,\"reconnecting\":false,\"routedStations\":1,\"routedStationIds\":[\"ws/st1\"],\"net\":{\"path\":\"hub\",\"relay\":\"hub.example.com\",\"rttMs\":120.0,\"rxBytes\":4096,\"txBytes\":1024,\"samples\":[{\"at\":1,\"rttMs\":120.0,\"rxBps\":2048,\"txBps\":0}]}}"))
   let v = scd_hub_sub(core, 2)
-  scd_must(v.contains("\"host\":\"hub.example.com\"") && v.contains("\"online\":true") && v.contains("\"routedStations\":3") && v.contains("\"routedStationIds\":[\"ws/st1\"]") &&
-    v.contains("\"connectorsAvailable\":false") && v.contains("\"connectsCount\":0"), "the row: " + v)
+  scd_must(v.contains("\"host\":\"hub.example.com\"") && v.contains("\"online\":true") && v.contains("\"routedStations\":1") && v.contains("\"routedStationIds\":[\"ws/st1\"]"), "the row: " + v)
   scd_must(v.contains("\"rtt\":{\"text\":\"120 ms\",\"level\":\"ok\"}") && v.contains("\"path\":\"Hub hub.example.com\"") && v.contains("\"down\":\"2.0 KB/s\""), "its figures: " + v)
   core.hub_connects.hub_values.set(OPS_WS, scd_json("{\"host\":\"hub.example.com\",\"online\":false,\"reconnecting\":true,\"routedStations\":0,\"net\":null}"))
   let down = scd_hub_sub(core, 3)
-  scd_must(down.contains("\"online\":false") && down.contains("\"reconnecting\":true") && !down.contains("\"rtt\""), "on its way back: " + down)
+  scd_must(down.contains("\"online\":false") && down.contains("\"reconnecting\":true") && down.contains("\"net\":null"), "on its way back: " + down)
   // (let go of once nothing shows it)
   let _ = core.handle_wire("{\"id\":1,\"unsubscribe\":true}")
   let _ = core.handle_wire("{\"id\":2,\"unsubscribe\":true}")
@@ -422,8 +431,7 @@ test "hub: real HubClientPool sampler ticks rates only while shown, preserves sa
   scd_must(first.contains("\"host\":\"hub.example.com\"") && first.contains("\"online\":true") &&
     first.contains("\"reconnecting\":false") && first.contains("\"routedStations\":1") &&
     first.contains("\"routedStationIds\":[\"" + OPS_WS + "/station\"]") &&
-    first.contains("\"path\":\"Hub hub.example.com\"") &&
-    first.contains("\"connectorsAvailable\":false") && first.contains("\"connectsCount\":0"),
+    first.contains("\"path\":\"Hub hub.example.com\""),
     "initial live Hub sample: " + first)
 
   // A presence re-sample at the exact same timestamp keeps the last reading without spurious rate samples.
@@ -432,12 +440,12 @@ test "hub: real HubClientPool sampler ticks rates only while shown, preserves sa
   let samples_same_ms = match core.hub_connects.hub_samples.get(OPS_WS) { Some(xs) => xs.length(); None => 0 }
   scd_must(samples_same_ms == samples_before, "same-moment re-sample adds no rate sample")
 
-  // Deliver payload bytes over the Hub link and advance by NET_EVERY_MS -> real sampler computes rxBps & rttHistory.
+  // Deliver payload bytes over the Hub link and advance by NET_EVERY_MS -> real sampler computes rxBps and keeps the sample.
   h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(4096)))
   h.rt.advance(NET_EVERY_MS)
   let after_tick = scd_hub_sub(core, 11)
   scd_must(after_tick.contains("KB/s\"") || after_tick.contains("B/s\""), "real sampler computes down rate: " + after_tick)
-  scd_must(after_tick.contains("\"rttHistory\":["), "real sampler keeps rttHistory: " + after_tick)
+  scd_must(match core.hub_connects.hub_samples.get(OPS_WS) { Some(xs) => xs.length() == samples_before + 1; None => false }, "real sampler keeps the sample: " + after_tick)
 
   // Hub WebSocket drops -> transitions immediately via watcher to reconnecting with no net figures.
   let gone = h.receive
@@ -511,7 +519,7 @@ test "stationNet: subscribing before way/net readers attach samples immediately 
   core.set_station_net_reader(station, fn() -> Option[base_codec::Json] { Some(reading) })
   core.host_wants_again_all()
   let after = scd_sub(core, 31, "stationNet", "")
-  scd_must(after.contains("\"rtt\":{\"text\":\"18 ms\",\"level\":\"ok\"}") && after.contains("\"downTotal\":\"2.0 KB\""),
+  scd_must(after.contains("\"rtt\":{\"text\":\"18 ms\",\"level\":\"ok\"}") && after.contains("↓ 2.0 KB"),
     "sampled immediately on reader attach without waiting 2s: " + after)
 }
 
@@ -529,7 +537,7 @@ test "stationNet: leaving network card clears baseline and sparkline history bef
   rx[0] = 3000
   rt.advance(2000)
   let before_leave = scd_sub(core, 41, "stationNet", "")
-  scd_must(before_leave.contains("\"rttHistory\":[20]"), "recorded first history point: " + before_leave)
+  scd_must(scd_rtts(core, station) == "20", "recorded first history point: " + before_leave)
   // Unsubscribe every way/net viewer and let 60s pass with traffic while away.
   let _ = core.handle_wire("{\"id\":40,\"unsubscribe\":true}")
   let _ = core.handle_wire("{\"id\":41,\"unsubscribe\":true}")
@@ -538,15 +546,15 @@ test "stationNet: leaving network card clears baseline and sparkline history bef
     "baseline and sparkline cleared immediately on unsubscribe")
   rx[0] = 9000
   rt.advance(60000)
-  // Reopen network card: first sample establishes a clean baseline (em-dash rate, empty rttHistory) instead of averaging 60s.
+  // Reopen network card: first sample establishes a clean baseline (em-dash rate, no sample) instead of averaging 60s.
   let _ = scd_sub(core, 42, "stationNet", "")
   let reopened = scd_sub(core, 43, "stationNet", "")
-  scd_must(reopened.contains("\"downTotal\":\"8.8 KB\"") && reopened.contains("\"down\":\"—\"") && reopened.contains("\"rttHistory\":[]"),
+  scd_must(reopened.contains("↓ 8.8 KB") && reopened.contains("\"down\":\"—\"") && scd_rtts(core, station) == "",
     "reopening starts fresh without stale 60s rate or old history: " + reopened)
   // After one 2s interval with zero new traffic, rate stays 0 B/s and sparkline has only the single fresh point.
   rt.advance(2000)
   let after_tick = scd_sub(core, 44, "stationNet", "")
-  scd_must(after_tick.contains("\"down\":\"0 B/s\"") && after_tick.contains("\"rttHistory\":[20]"),
+  scd_must(after_tick.contains("\"down\":\"0 B/s\"") && scd_rtts(core, station) == "20",
     "fresh 2s tick after reopen computes exact 0 B/s: " + after_tick)
 }
 
@@ -611,4 +619,175 @@ test "longJobs: prefs.set jobsSeen and badgeKinds.services immediately push upda
   scd_must(pushed_disabled, "prefs.set badgeKinds.services=false immediately pushed longJobs with lit=false")
   let after_off = match core.handle_wire("{\"id\":65,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + OPS_WS + "\"}}") { Some((t, _)) => t; None => "" }
   scd_must(after_off.contains("\"lit\":false"), "longJobs value after badgeKinds.services=false has lit=false: " + after_off)
+}
+
+test "feedback_latest skips empty/unchanged workspaces on open/me update and clears removed feedback locally" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let ws2 = "01ARZ3NDEKTSV4RRFFQ69G5F22"
+  core.membership.set_role(ws2, "member")
+  let _ = core.handle_wire("{\"id\":70,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"on\"}}")
+  let asked : Array[String] = []
+  let mut w1_body = "{\"feedback\":[{\"id\":\"FB12\",\"number\":12,\"station\":\"st1\",\"session\":\"s1\",\"title\":\"T\",\"replies\":[{\"id\":\"r1\",\"from\":\"team\",\"text\":\"First\",\"created_at\":1790000000}]}]}"
+  core.set_cloud_lock_exec_with_dispatch(fn(_sub : String, _m : String, path : String, _body : Option[base_codec::Json], _may : () -> Bool, _on_sent : () -> Unit, k : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    asked.push(path)
+    if path.contains(OPS_WS) {
+      k(Ok(CloudReply::{ status: 200, body: scd_json(w1_body), retry_after_ms: None }))
+    } else {
+      k(Ok(CloudReply::{ status: 200, body: scd_json("{\"feedback\":[]}"), retry_after_ms: None }))
+    }
+  })
+  let set_me = fn(latest_json : String) -> Unit {
+    let me = "{\"sub\":\"u-a\",\"workspaces\":[{\"id\":\"" + OPS_WS + "\",\"name\":\"W1\",\"role\":\"member\",\"created_at\":1,\"stations\":1,\"members\":1},{\"id\":\"" + ws2 + "\",\"name\":\"W2\",\"role\":\"member\",\"created_at\":1,\"stations\":0,\"members\":1}],\"feedback_latest\":" + latest_json + "}"
+    let _ = store::put_account_doc(core.db, "me", me)
+  }
+  // 1. Fresh /v1/me arrives before socket open: only OPS_WS has feedback_latest -> ws2 makes 0 HTTP requests.
+  set_me("{\"" + OPS_WS + "\":\"1:12:1:r1\"}")
+  core.feedback_me_updated()
+  core.feedback_cloud_opened()
+  scd_must(asked == ["/v1/workspaces/" + OPS_WS + "/feedback"], "only OPS_WS fetched: " + asked.join(","))
+  let _ = core.take_feedback_touched()
+  // 2. Reconnect while disk still has a stale /v1/me omitting OPS_WS: feedback_cloud_opened must NOT wipe cache
+  //    or issue HTTP until the new /v1/me arrives via feedback_me_updated.
+  asked.clear()
+  set_me("{}")
+  core.feedback_cloud_opened()
+  scd_must(asked.length() == 0, "reconnect waits for fresh /v1/me instead of reading stale disk me: " + asked.join(","))
+  scd_must(!core.take_feedback_touched(), "stale disk me must not clear cached feedback on reconnect")
+  let still_kept = scd_sub(core, 71, "chatFeedback", ",\"session\":\"s1\"")
+  scd_must(still_kept.contains("\"latestId\":\"r1\""), "cached reply preserved across reconnect before fresh /v1/me: " + still_kept)
+  // Fresh /v1/me arrives confirming OPS_WS is unchanged -> 0 HTTP requests.
+  set_me("{\"" + OPS_WS + "\":\"1:12:1:r1\"}")
+  core.feedback_me_updated()
+  scd_must(asked.length() == 0, "unchanged fresh /v1/me makes 0 HTTP: " + asked.join(","))
+  // 3. Fresh /v1/me with new reply in feedback_latest -> fetches ONLY OPS_WS once.
+  w1_body = "{\"feedback\":[{\"id\":\"FB12\",\"number\":12,\"station\":\"st1\",\"session\":\"s1\",\"title\":\"T\",\"replies\":[{\"id\":\"r1\",\"from\":\"team\",\"text\":\"First\",\"created_at\":1790000000},{\"id\":\"r2\",\"from\":\"team\",\"text\":\"Second\",\"created_at\":1790000100}]}]}"
+  set_me("{\"" + OPS_WS + "\":\"1:12:2:r2\"}")
+  core.feedback_me_updated()
+  scd_must(asked == ["/v1/workspaces/" + OPS_WS + "/feedback"], "changed /v1/me fetches OPS_WS: " + asked.join(","))
+  let v2 = scd_sub(core, 72, "chatFeedback", ",\"session\":\"s1\"")
+  scd_must(v2.contains("\"latestId\":\"r2\""), "updated reply cached: " + v2)
+  let _ = core.take_feedback_touched()
+  // 4. A stale /v1/me (req_seq older than the live feedback fetch) must NOT clear r2 even if it omits OPS_WS.
+  asked.clear()
+  let stale_seq = 1L
+  set_me("{}")
+  core.feedback_me_updated(req_seq=stale_seq)
+  scd_must(asked.length() == 0 && !core.take_feedback_touched(), "stale req_seq /v1/me must not wipe newer live feedback")
+  let v2_after_stale = scd_sub(core, 73, "chatFeedback", ",\"session\":\"s1\"")
+  scd_must(v2_after_stale.contains("\"latestId\":\"r2\""), "r2 preserved against stale /v1/me: " + v2_after_stale)
+  // 5. Fresh /v1/me (newer req_seq) omits OPS_WS from feedback_latest -> clears locally with 0 HTTP.
+  asked.clear()
+  set_me("{}")
+  core.feedback_me_updated()
+  scd_must(asked.length() == 0, "removed feedback clears locally with 0 HTTP: " + asked.join(","))
+  scd_must(core.take_feedback_touched(), "local clear marks feedback_touched")
+  let v3 = scd_sub(core, 74, "chatFeedback", ",\"session\":\"s1\"")
+  scd_must(v3.contains("\"reports\":[]"), "cached feedback cleared: " + v3)
+}
+
+test "feedback 429 closes the account's gate: remaining workspace feedback reads wait, a forced self-reply goes, and each is read once as long after as the cloud said" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let ws2 = "01ARZ3NDEKTSV4RRFFQ69G5F23"
+  core.membership.set_role(ws2, "member")
+  let _ = core.handle_wire("{\"id\":75,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"on\"}}")
+  // Omit feedback_latest (older cloud) so both linked workspaces attempt /feedback.
+  let me = "{\"sub\":\"u-a\",\"workspaces\":[{\"id\":\"" + OPS_WS + "\",\"name\":\"W1\",\"role\":\"member\",\"created_at\":1,\"stations\":1,\"members\":1},{\"id\":\"" + ws2 + "\",\"name\":\"W2\",\"role\":\"member\",\"created_at\":1,\"stations\":0,\"members\":1}]}"
+  let _ = store::put_account_doc(core.db, "me", me)
+  let asked : Array[String] = []
+  let mut rate_limit = true
+  core.set_cloud_lock_exec_with_dispatch(fn(_sub : String, _m : String, path : String, _body : Option[base_codec::Json], _may : () -> Bool, _on_sent : () -> Unit, k : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    asked.push(path)
+    if rate_limit {
+      // (the cloud says to wait to its minute's end, `Retry-After`)
+      k(Ok(CloudReply::{ status: 429, body: scd_json("{\"error\":\"rate_limited\"}"), retry_after_ms: Some(60000) }))
+    } else {
+      k(Ok(CloudReply::{ status: 200, body: scd_json("{\"feedback\":[{\"id\":\"FB12\",\"number\":12,\"station\":\"st1\",\"session\":\"s1\",\"title\":\"T\",\"replies\":[{\"id\":\"r1\",\"from\":\"team\",\"text\":\"Ok\",\"created_at\":1790000000}]}]}"), retry_after_ms: None }))
+    }
+  })
+  core.feedback_cloud_opened()
+  // First workspace returned 429 synchronously -> second workspace deferred without hitting cloud.
+  scd_must(asked.length() == 1, "expected 1 request before 429 cooldown, got " + asked.length().to_string())
+  // A forced read (user's own reply) bypasses the background 429 cooldown immediately.
+  rate_limit = false
+  asked.clear()
+  core.feedback_changed(OPS_WS, force=true)
+  scd_must(asked == ["/v1/workspaces/" + OPS_WS + "/feedback"], "force=true must bypass 429 cooldown: " + asked.join(","))
+  asked.clear()
+  rt.advance(59999)
+  scd_must(asked.length() == 0, "nothing before the gate opens: " + asked.join(","))
+  rt.advance(1)
+  scd_must(asked == ["/v1/workspaces/" + ws2 + "/feedback"], "only remaining deferred ws2 retried after 60s (OPS_WS already succeeded): " + asked.join(","))
+  let v = scd_sub(core, 76, "chatFeedback", ",\"session\":\"s1\"")
+  scd_must(v.contains("\"latest\":\"Ok\""), "retried feedback populated: " + v)
+}
+
+test "feedback in-flight coalesces live events and forced self-replies without drops or out-of-order overwrites" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let ws2 = "01ARZ3NDEKTSV4RRFFQ69G5F24"
+  core.membership.set_role(ws2, "member")
+  let _ = core.handle_wire("{\"id\":80,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\",\"workspace\":\"" + OPS_WS + "\"}}")
+  let me_with = fn(latest_json : String) -> Unit {
+    let me = "{\"sub\":\"u-a\",\"workspaces\":[{\"id\":\"" + OPS_WS + "\",\"name\":\"W1\",\"role\":\"member\",\"created_at\":1,\"stations\":1,\"members\":1},{\"id\":\"" + ws2 + "\",\"name\":\"W2\",\"role\":\"member\",\"created_at\":1,\"stations\":0,\"members\":1}],\"feedback_latest\":" + latest_json + "}"
+    let _ = store::put_account_doc(core.db, "me", me)
+  }
+  let pending : Array[(String, (Result[CloudReply, protocol::CoreError]) -> Unit)] = []
+  let asked : Array[String] = []
+  core.set_cloud_lock_exec_with_dispatch(fn(_sub : String, _m : String, path : String, _body : Option[base_codec::Json], _may : () -> Bool, _on_sent : () -> Unit, k : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    asked.push(path)
+    pending.push((path, k))
+  })
+  me_with("{\"" + OPS_WS + "\":\"1:12:1:r1\",\"" + ws2 + "\":\"1:20:1:w2r1\"}")
+  core.feedback_me_updated()
+  core.feedback_cloud_opened()
+  // 1. First GET for OPS_WS is held in flight; a live feedback event arrives mid-flight -> coalesced (still 1 in-flight).
+  scd_must(asked.length() == 1 && pending.length() == 1, "first GET in flight")
+  core.feedback_changed(OPS_WS)
+  scd_must(asked.length() == 1, "live event during in-flight does not launch concurrent GET")
+  // Complete GET #1 with r1 -> triggers follow-up GET #2 automatically; GET #2 returns r2.
+  let (_, k1) = pending[0]
+  pending.clear()
+  k1(Ok(CloudReply::{ status: 200, body: scd_json("{\"feedback\":[{\"id\":\"FB12\",\"number\":12,\"station\":\"st1\",\"session\":\"s1\",\"title\":\"T\",\"replies\":[{\"id\":\"r1\",\"from\":\"team\",\"text\":\"First\",\"created_at\":1790000000}]}]}"), retry_after_ms: None }))
+  scd_must(asked.length() == 2 && pending.length() == 1, "follow-up GET #2 fired after GET #1 completed")
+  // While GET #2 is in flight, a forced self-reply also coalesces behind it (no concurrent GET / out-of-order overwrite).
+  core.feedback_changed(OPS_WS, force=true)
+  scd_must(asked.length() == 2, "forced self-reply serializes behind active GET")
+  // Even if GET #2 returns 429 (arming background cooldown), the coalesced forced self-reply still fires immediately!
+  let (_, k2) = pending[0]
+  pending.clear()
+  k2(Ok(CloudReply::{ status: 429, body: scd_json("{\"error\":\"rate_limited\"}"), retry_after_ms: None }))
+  scd_must(asked.length() == 3 && pending.length() == 1, "coalesced forced self-reply bypasses 429 cooldown")
+  let (_, k3) = pending[0]
+  pending.clear()
+  k3(Ok(CloudReply::{ status: 200, body: scd_json("{\"feedback\":[{\"id\":\"FB12\",\"number\":12,\"station\":\"st1\",\"session\":\"s1\",\"title\":\"T\",\"replies\":[{\"id\":\"r1\",\"from\":\"team\",\"text\":\"First\",\"created_at\":1790000000},{\"id\":\"r2\",\"from\":\"team\",\"text\":\"Second\",\"created_at\":1790000100}]}]}"), retry_after_ms: None }))
+  let v2 = scd_sub(core, 81, "chatFeedback", ",\"session\":\"s1\"")
+  scd_must(v2.contains("\"latestId\":\"r2\""), "coalesced follow-up updated cache to r2: " + v2)
+  // 2. Stale /v1/me (req_seq older than live_seq) with a NON-NULL mismatching token still triggers a fetch.
+  asked.clear()
+  me_with("{\"" + OPS_WS + "\":\"1:12:3:r3\",\"" + ws2 + "\":\"1:20:1:w2r1\"}")
+  rt.advance(60000)
+  asked.clear()
+  pending.clear()
+  core.feedback_me_updated(req_seq=1L)
+  scd_must(asked == ["/v1/workspaces/" + OPS_WS + "/feedback"], "non-null mismatching token fetches even if req_seq < live_seq: " + asked.join(","))
+  let (_, k4) = pending[0]
+  pending.clear()
+  k4(Ok(CloudReply::{ status: 200, body: scd_json("{\"feedback\":[{\"id\":\"FB12\",\"number\":12,\"station\":\"st1\",\"session\":\"s1\",\"title\":\"T\",\"replies\":[{\"id\":\"r1\",\"from\":\"team\",\"text\":\"First\",\"created_at\":1790000000},{\"id\":\"r2\",\"from\":\"team\",\"text\":\"Second\",\"created_at\":1790000100},{\"id\":\"r3\",\"from\":\"team\",\"text\":\"Third\",\"created_at\":1790000200}]}]}"), retry_after_ms: None }))
+  // 3. Reconnect puts feedback_awaiting_me=true (e.g. /v1/me fails/429); switching to unsynced ws2 still fetches ws2
+  //    when disk me has a mismatching non-null token, without wiping cached OPS_WS.
+  asked.clear()
+  pending.clear()
+  me_with("{\"" + ws2 + "\":\"1:20:1:w2r1\"}")
+  core.feedback_cloud_opened()
+  scd_must(asked.length() == 0, "reconnect waits without clearing OPS_WS")
+  let _ = core.handle_wire("{\"id\":82,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + ws2 + "\"}}")
+  core.feedback_sync_linked()
+  scd_must(asked == ["/v1/workspaces/" + ws2 + "/feedback"], "switching to ws2 while awaiting_me still fetches mismatching ws2: " + asked.join(","))
+  let v3 = scd_sub(core, 83, "chatFeedback", ",\"session\":\"s1\"")
+  scd_must(v3.contains("\"latestId\":\"r3\""), "OPS_WS cache preserved while awaiting_me: " + v3)
 }

@@ -25,24 +25,27 @@ fn ro_chats(h : Harness, held : Map[String, (Int, String, String, String)]) -> U
   h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
     if stmt == store::sql_chat_named_many() {
       let rows : Array[base_codec::Json] = []
-      for pair in ro_parsed(param_text(p, 0)) {
-        let st = param_text(ro_arr(pair), 0)
-        let id = param_text(ro_arr(pair), 1)
-        // (s-two found twice: an archived copy put before it, which its listed row goes before: `namedBefore`)
-        if id == "s-two" {
-          rows.push(base_codec::json_arr([
-            base_codec::json_str(st), base_codec::json_int(1), base_codec::json_str("s-two-old"), base_codec::json_str(id),
-            base_codec::json_int(0), base_codec::json_str("Old copy"), base_codec::Json::Null,
-          ]))
-        }
-        match held.get(st + "\n" + id) {
-          Some((arch, cid, title, _)) => {
+      guard base_codec::json_parse(param_text(p, 0)) is base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) else { panic("expected grouped station keys") }
+      for pair in fields {
+        let (st, keys) = pair
+        for key in ro_arr(keys) {
+          guard key is base_codec::Json::Str(id) else { panic("expected chat id") }
+          // (s-two found twice: an archived copy put before it, which its listed row goes before: `namedBefore`)
+          if id == "s-two" {
             rows.push(base_codec::json_arr([
-              base_codec::json_str(st), base_codec::json_int(arch), base_codec::json_str(cid), base_codec::json_str(id),
-              base_codec::json_int(1), base_codec::json_str(title), base_codec::Json::Null,
+              base_codec::json_str(st), base_codec::json_int(1), base_codec::json_str("s-two-old"), base_codec::json_str(id),
+              base_codec::json_int(0), base_codec::json_str("Old copy"), base_codec::Json::Null,
             ]))
           }
-          None => ()
+          match held.get(st + "\n" + id) {
+            Some((arch, cid, title, _)) => {
+              rows.push(base_codec::json_arr([
+                base_codec::json_str(st), base_codec::json_int(arch), base_codec::json_str(cid), base_codec::json_str(id),
+                base_codec::json_int(1), base_codec::json_str(title), base_codec::Json::Null,
+              ]))
+            }
+            None => ()
+          }
         }
       }
       return Some(rows)
@@ -109,7 +112,7 @@ test "runtime: a chat's opened chats, each where it stands, in their order, told
   held.set(station + "\ns-run", (0, "s-run", "Running one", ro_row("s-run", "Running one", RO_RUN)))
   held.set(station + "\ns-two", (0, "s-two", "", ro_row("s-two", "", "[]")))
   held.set(station + "\ns-old", (1, "s-old", "Archived one", ro_row("s-old", "Archived one", RO_FAILED)))
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   send(h, sess, "{\"id\":50,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
   let _ = drain_and_emit(sess)
   let first = emitted_text()
@@ -124,13 +127,13 @@ test "runtime: a chat's opened chats, each where it stands, in their order, told
   let initial = emitted_view(50L)
   // one of them failed on its station: told again, first
   held.set(station + "\ns-two", (0, "s-two", "", ro_row("s-two", "", RO_FAILED)))
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(station, ["s-two"]))
   let _ = drain_and_emit(sess)
   let again = base_codec::json_stringify(emitted_view(50L, previous=initial))
   ro_must(emitted("\"id\":50,") >= 1 && again.contains("\"mark\":\"failed\"") && again.contains("\"tone\":\"alert\""), "told again as it failed: " + again)
   // the workspace taken away: the chat's page says its error, none of its opened chats with it
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   read_me(h, sess)
   answer_me(h, [])
   let _ = h.rt.run_ready()
@@ -148,7 +151,7 @@ test "runtime: chat #opened stays memoized across parent streaming and invalidat
   h.extra_sql.push(fn(stmt : String, _p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
     if stmt == store::sql_chat_named_many() {
       named_calls[0] += 1
-    } else if stmt.contains("WITH RECURSIVE opened_path(") {
+    } else if stmt.contains("WITH RECURSIVE opened_path(") || stmt == store::sql_moved_all_bounded() {
       moved_calls[0] += 1
     }
     None
@@ -172,7 +175,7 @@ test "runtime: chat #opened stays memoized across parent streaming and invalidat
   ])
   held.set(station + "\ns-run", (0, "s-run", "Running one", ro_row("s-run", "Running one", RO_RUN)))
   held.set(station + "\ns-two", (0, "s-two", "Child two", ro_row("s-two", "Child two", "[]")))
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   send(h, sess, "{\"id\":51,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
   let _ = drain_and_emit(sess)
   let initial = emitted_view(51L)
@@ -197,7 +200,7 @@ test "runtime: chat #opened stays memoized across parent streaming and invalidat
   ro_must(moved_calls[0] == moved0, "streaming parent entries must not re-run moved_stations_for: " + moved_calls[0].to_string() + " vs " + moved0.to_string())
   // Child row changes: invalidates `#opened` and updates the subscribed view.
   held.set(station + "\ns-two", (0, "s-two", "Child two failed", ro_row("s-two", "Child two failed", RO_FAILED)))
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(station, ["s-two"]))
   let _ = drain_and_emit(sess)
   let after = base_codec::json_stringify(emitted_view(51L, previous=initial))

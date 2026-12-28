@@ -1,0 +1,64 @@
+import "base_codec"
+import "station_common"
+
+// Node: station/test/browser.test.ts, the browser's small readers: a session's address, a fill, a kept sign-in, a tab's use.
+
+test "parity(browser): a session's address of the browser is its key, and nothing else is one" {
+  for key in ["CHAT/1792746112.235000","slack:C1/1.2","中文"] {
+    debug_assert(chrome_session_from_path(chrome_session_path(key)) == Some(key),key)
+  }
+  debug_assert(chrome_session_from_path(chrome_session_path("k")+"/") == Some("k"),"a slash after it")
+  for other in ["/browser/","/browser/a+b","/browser/a/devtools/browser/1","/other/aw"] {
+    debug_assert(chrome_session_from_path(other).is_none(),other)
+  }
+}
+
+test "parity(browser): a fill names a host and an account or a password, each bounded" {
+  let read = fn(raw : String) -> String {
+    let doc = match base_codec::json_parse(raw) { Ok(doc) => doc; Err(e) => panic(e) }
+    match chrome_login_fill_words(doc) { Some((host,user,pass)) => host+" "+base_codec::json_stringify(user)+" "+base_codec::json_stringify(pass); None => "" }
+  }
+  debug_assert(read("{\"t\":\"fill\",\"host\":\"github.com\",\"username\":\"a\",\"password\":\"p\"}") == "github.com \"a\" \"p\"","both")
+  debug_assert(read("{\"t\":\"fill\",\"host\":\"github.com\",\"password\":\"p\"}") == "github.com null \"p\"","a password alone")
+  debug_assert(read("{\"t\":\"fill\",\"host\":\"github.com\"}") == "","nothing to fill")
+  debug_assert(read("{\"t\":\"fill\",\"host\":\"\",\"password\":\"p\"}") == "","no host")
+  debug_assert(read("{\"t\":\"fill\",\"host\":\"github.com\",\"password\":\""+fmp_repeat("x",1025)+"\"}") == "","too long")
+}
+
+test "parity(browser): a kept sign-in is its cookies alone, or with its sites' passkeys, and a damaged one is none" {
+  let cookie = "{\"name\":\"a\",\"value\":\"1\",\"domain\":\"github.com\",\"path\":\"/\"}"
+  let key = "{\"credentialId\":\"AQID\",\"rpId\":\"github.com\",\"privateKey\":\"MIGHAgEA\",\"signCount\":3,\"userHandle\":\"BQ\"}"
+  let alone = chrome_login_state("["+cookie+"]")
+  debug_assert(alone.browser_json() == "["+cookie+"]" && alone.passkeys.length() == 0,"cookies alone, as before passkeys")
+  let both = chrome_login_state("{\"cookies\":["+cookie+"],\"passkeys\":["+key+"]}")
+  debug_assert(chrome_login_state(both.browser_json()).browser_json() == both.browser_json() && both.cookies.length() == 1,"both, read as written")
+  debug_assert(tab_string(both.passkeys[0],"userHandle") == "BQ" && station_common::json_int_field(both.passkeys[0],"signCount") == Some(3),"the passkey whole")
+  let odd = chrome_login_state("{\"cookies\":[],\"passkeys\":[{\"rpId\":\"x\"},{\"credentialId\":\"AQID\",\"rpId\":\"github.com\",\"privateKey\":\"MIGHAgEA\",\"signCount\":-1,\"userHandle\":\"\"}]}")
+  debug_assert(odd.passkeys.length() == 1 && station_common::json_int_field(odd.passkeys[0],"signCount") == Some(0) && base_codec::json_get(odd.passkeys[0],"userHandle").is_none(),"one with no id is none; a count below none is none")
+  let none = chrome_login_state("not json")
+  debug_assert(none.cookies.length() == 0 && none.passkeys.length() == 0,"not JSON")
+  let rows = match base_codec::json_parse("[{\"name\":\"a\",\"value\":\"1\",\"domain\":\".github.com\",\"path\":\"/\",\"size\":2,\"session\":true,\"expires\":-1,\"sameSite\":\"Lax\"},{\"nope\":1}]") { Ok(Arr(rows)) => rows; _ => panic("rows") }
+  debug_assert(base_codec::json_stringify(base_codec::json_arr(chrome_login_cookies(rows))) == "[{\"name\":\"a\",\"value\":\"1\",\"domain\":\".github.com\",\"path\":\"/\",\"sameSite\":\"Lax\"}]","as DevTools takes it again")
+  let sites = ["github.com"].to_imm()
+  debug_assert(browser_grant_site("github.com",sites) && browser_grant_site("api.github.com",sites) && !browser_grant_site("notgithub.com",sites),"a site's own and its subdomains'")
+}
+
+test "parity(browser): an agent's use is told of its own tab once done, a moved pointer and another chat's tab never" {
+  let used : Array[String] = []
+  let gate = Gate::new("C1",GateHooks::{
+    context_of:fn(id : String) -> Option[String] { Some(if id == "A" { "C1" } else { "C2" }) },
+    on_opened:fn(_ : String) -> Unit { () },
+    on_used:fn(id : String,url : Option[String]) -> Unit { used.push(id+" "+url.unwrap_or("-")) },
+    on_act:fn(_ : String,_ : String) -> Option[String] { None },
+  })
+  let _ = gate.from_chrome("{\"method\":\"Target.attachedToTarget\",\"params\":{\"sessionId\":\"SA\",\"targetInfo\":{\"targetId\":\"A\",\"browserContextId\":\"C1\"}}}")
+  let _ = gate.from_client("{\"id\":1,\"sessionId\":\"SA\",\"method\":\"Page.navigate\",\"params\":{\"url\":\"https://github.com/\"}}")
+  debug_assert(used.length() == 0,"not before Chrome did it")
+  let _ = gate.from_chrome("{\"id\":1,\"sessionId\":\"SA\",\"result\":{}}")
+  let _ = gate.from_client("{\"id\":2,\"sessionId\":\"SA\",\"method\":\"Input.dispatchMouseEvent\",\"params\":{\"type\":\"mouseMoved\"}}")
+  let _ = gate.from_chrome("{\"id\":2,\"sessionId\":\"SA\",\"result\":{}}")
+  let _ = gate.from_client("{\"id\":3,\"sessionId\":\"SA\",\"method\":\"Input.dispatchMouseEvent\",\"params\":{\"type\":\"mousePressed\"}}")
+  let _ = gate.from_chrome("{\"id\":3,\"sessionId\":\"SA\",\"result\":{}}")
+  let _ = gate.from_client("{\"id\":4,\"sessionId\":\"SX\",\"method\":\"Page.navigate\",\"params\":{\"url\":\"https://other/\"}}")
+  debug_assert(used.join("|") == "A https://github.com/|A -",used.join("|"))
+}

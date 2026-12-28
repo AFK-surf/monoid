@@ -13,8 +13,8 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { SEARCH_NEXT_MESSAGES } from "../../../../station/test/reference/search-sources.ts";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { SEARCH_NEXT_MESSAGES } from "../../../../station/test/support/search/messages.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip, binary } from "./fault-replica-retire-harness.ts";
 
@@ -182,7 +182,9 @@ test("blackbox HTTP: GET /search pages bounded by ?limit=/?offset= with excerpts
         await given("both answered", () => said.length >= 2, () => `${JSON.stringify(said)} ${err}`);
         const first = said.find((m) => m.id === 1);
         const second = said.find((m) => m.id === 2);
-        assert.deepEqual(first, { id: 1, error: "the search took too long" });
+        const { cpuMs, ...firstBody } = first;
+        assert.deepEqual(firstBody, { id: 1, error: "the search took too long" });
+        assert.equal(typeof cpuMs === "number" && Number.isFinite(cpuMs) && cpuMs >= 0, true, `expected finite non-negative cpuMs: ${JSON.stringify(first)}`);
         assert.deepEqual(second.groups.find((g: any) => g.kind === "message").hits.map((h: any) => h.text), ["bexcerptneedle 999", "bexcerptneedle 998"]);
       } finally {
         child.stdin!.end();

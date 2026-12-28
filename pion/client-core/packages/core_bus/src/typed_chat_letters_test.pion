@@ -1,0 +1,50 @@
+fn tcl_sample() -> TypedChatLettersView {
+  let msg = tch_sample_msg(1L, "a")
+  let msg1 = TypedChatMessage::{ ..msg, way: Some("in") }
+  let msg2 = TypedChatMessage::{ ..tch_sample_msg(2L, "b"), way: Some("out") }
+  let c1 = TypedLetterChat::{
+    key: "k1",
+    title: "A",
+    link: Some("https://x/k1"),
+    last: "hi",
+    last_active_at: 100L,
+    time: Some(Fields::of([TypedStampEntry::{ key: "lastActiveAt", stamp: TypedStamp::{ at: 100.0, ago: "1m", full: "10/6", until: "1m", past: true } }])),
+    letters: Rows::of([msg1, msg2]),
+  }
+  let c2 = TypedLetterChat::{ key: "k2", title: "B", link: None, last: "", last_active_at: 0L, time: None, letters: Rows::of([]) }
+  TypedChatLettersView::{ title: "T", chats: Rows::of([c1, c2]), whole: true }
+}
+
+test "chat letters round-trip via view_text/view_read_or, enforce I54, and cross the bus" {
+  let snap = tcl_sample()
+  let (name, text) = view_text(TypedView::ChatLetters(snap))
+  if name != "chatLetters" { panic("name: " + name) }
+  if text.contains("\"link\":null") { panic("null optional not stripped") }
+  let mut err = ""
+  match view_read_or("chatLetters", text, fn(e) { err = e }) {
+    Some(TypedView::ChatLetters(back)) => if !typed_chat_letters_same(snap, back) { panic("round-trip mismatch") }
+    _ => panic("decode failed: " + err)
+  }
+  let bad = TypedChatLettersView::{
+    ..snap,
+    chats: Rows::of([TypedLetterChat::{ ..snap.chats.items[0], last_active_at: 9007199254740992L }]),
+  }
+  if validate_chat_letters(bad) is Ok(_) { panic("I54 not rejected") }
+  let other = TypedChatLettersView::{ ..snap, whole: false }
+  if typed_chat_letters_same(snap, other) { panic("whole difference ignored") }
+  let gen = enable(typed=true)
+  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(9L, TypedView::ChatLetters(snap)), conn: Some(1L), auth_gen: None, vault_gen: None })
+  let seq = match parse_marker(mark) { Some(m) => m.1; None => panic("marker") }
+  match take(gen, seq) {
+    Some(f) =>
+    match f.kind {
+      CoreFrameKind::Typed(9L, TypedView::ChatLetters(s)) => if !physical_equal(s, snap) { panic("another view") }
+      _ => panic("kind")
+    }
+    None => panic("not taken")
+  }
+  release_view(TypedView::ChatLetters(snap))
+  if released() != 1 { panic("not released") }
+  drain_trash()
+  disable()
+}

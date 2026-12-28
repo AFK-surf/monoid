@@ -34,3 +34,21 @@ test "worktree warm CLI parses flags and delegates to WarmOsOps" {
   assert_eq(r3.exit_code, 2)
   assert_true(r3.stderr.length() > 0)
 }
+
+test "warm globs count Unicode scalars and only consume complete directories before a slash" {
+  let rules = warm_rules("# ignore\n/cache/**/item\n!/cache/private/\ncache/private/item\n?.bin\n!bad*/\n", 4)
+  assert_eq(rules.depth, 4)
+  assert_eq(rules.inherited("cache/item", false), 1)
+  assert_eq(rules.inherited("cache/a/b/item", false), 1)
+  assert_eq(rules.inherited("cache/a/myitem", false), 0)
+  assert_eq(rules.inherited("cache/private/item", false), -1)
+  assert_eq(rules.inherited("x/cache/item", false), 0)
+  assert_eq(rules.inherited("x/🦀.bin", false), 1)
+  assert_eq(rules.inherited("x/🦀a.bin", false), 0)
+  assert_eq(rules.inherited("bad/y.bin", false), -1)
+  assert_eq(warm_rules("a/b/c/d/e/f/g", 6).depth, 6)
+  assert_eq(warm_rules("a/\n!a/x\na/x", 4).inherited("a/x", false), 1)
+  for rel in ["", "/abs", ".git/x", "x/../a", "a//b", "a/./x", "a\\b", "x\x00a"] { assert_true(!warm_safe(rel)) }
+  assert_true(warm_link_inside("a/b", "../c"))
+  assert_true(!warm_link_inside("a/b", "../../c"))
+}

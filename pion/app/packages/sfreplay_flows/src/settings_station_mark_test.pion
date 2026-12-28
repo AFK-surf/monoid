@@ -11,6 +11,8 @@ test "81-station-mark" {
     let f = sfreplay::Flow::start(sfreplay::trace("settings-station-mark"), seed=seed, loc="src/sfreplay/flows/settings_station_mark_test.mbt:7:13-7:83@stillfail")
     f.tap("icon:settings", loc="src/sfreplay/flows/settings_station_mark_test.mbt:8:5-8:27@stillfail")
     f.run_to(ui::nav_rest, loc="src/sfreplay/flows/settings_station_mark_test.mbt:9:5-9:27@stillfail")
+    // (the settings open on the person's own: the workspace's are the segment beside it)
+    f.tap("=Workspace")
     f.tap("=Station", loc="src/sfreplay/flows/settings_station_mark_test.mbt:10:5-10:22@stillfail")
     f.run_to(ui::nav_rest, loc="src/sfreplay/flows/settings_station_mark_test.mbt:11:5-11:27@stillfail")
     f.tap("=willow", loc="src/sfreplay/flows/settings_station_mark_test.mbt:12:5-12:21@stillfail")

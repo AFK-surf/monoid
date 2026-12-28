@@ -34,8 +34,6 @@ struct VtStation {
   // (one from before the plain library: `GET /vault/plain` answers 404)
   mut plain_gone : Bool
   mut unknown_member : String
-  // (its refusal carries the code, with words no matcher of English knows)
-  mut unknown_coded : Bool
   held : Array[() -> Unit]
   mut hold : Bool
   mut hold_request : Option[String]
@@ -81,7 +79,6 @@ fn VtStation::new() -> VtStation {
     no_vaults: false,
     plain_gone: false,
     unknown_member: "",
-    unknown_coded: false,
     held: [],
     hold: false,
     hold_request: None,
@@ -251,7 +248,11 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
     ("POST", "/vault/grants") | ("POST", "/vault/denials") | ("POST", "/vault/saves") | ("POST", "/vault/described") | ("POST", "/vault/removed") |
     ("POST", "/vault/browses") =>
     if self.gone {
-      vt_reply(409, base_codec::json_obj([("error", base_codec::json_str("no such request")), ("code", base_codec::json_str("vault_refused"))]))
+      vt_reply(409, base_codec::json_obj([
+        ("error", base_codec::json_str("words of the station")),
+        ("errorCode", base_codec::json_obj([("key", base_codec::json_str("station.refused.request.gone"))])),
+        ("code", base_codec::json_str("vault_refused")),
+      ]))
     } else {
       vt_reply(200, base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     }
@@ -260,16 +261,10 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
     ("POST", "/vault/vaults/latest") => vt_reply(200, base_codec::json_obj([("vaults", base_codec::json_arr([]))]))
     ("PUT", "/vault/vaults") => {
       if self.unknown_member.length() > 0 && vault_members(body).contains(self.unknown_member) {
-        if self.unknown_coded {
-          return vt_reply(400, base_codec::json_obj([
-            ("error", base_codec::json_str("words of the station")),
-            ("errorCode", base_codec::json_obj([("key", base_codec::json_str("station.refused.vault.memberNotInLock"))])),
-            ("code", base_codec::json_str("vault_invalid")),
-          ]))
-        }
         return vt_reply(400, base_codec::json_obj([
+          ("error", base_codec::json_str("words of the station")),
+          ("errorCode", base_codec::json_obj([("key", base_codec::json_str("station.refused.vault.memberNotInLock"))])),
           ("code", base_codec::json_str("vault_invalid")),
-          ("error", base_codec::json_str("member " + self.unknown_member + " is not in the lock")),
         ]))
       }
       let id = vj_text(body, "id")
@@ -288,12 +283,20 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
         return vt_reply(500, base_codec::json_obj([("error", base_codec::json_str("disk full"))]))
       }
       let key = vj_text(body, "vault") + "/" + vj_text(body, "id")
-      let next_ok = match self.items.get(key) {
-        None => copy || vj_num(body, "version") == 0L
-        Some(had) => if copy { vj_num(body, "version") > vj_num(had, "version") } else { vj_num(body, "version") == vj_num(had, "version") + 1L }
-      }
-      if !next_ok {
-        return vt_reply(409, base_codec::json_obj([("error", base_codec::json_str("not the next")), ("code", base_codec::json_str("vault_conflict"))]))
+      match self.items.get(key) {
+        Some(had) => {
+          if copy && vj_num(body, "version") <= vj_num(had, "version") && !(vj_num(body, "version") == vj_num(had, "version") && views::item_supersedes(codec_to_form(body), codec_to_form(had))) {
+            return vt_reply(200, base_codec::json_obj([("item", had)]))
+          }
+          if !copy && vj_num(body, "version") != vj_num(had, "version") + 1L {
+            return vt_reply(409, base_codec::json_obj([("error", base_codec::json_str("not the next")), ("code", base_codec::json_str("vault_conflict"))]))
+          }
+        }
+        None => {
+          if !copy && vj_num(body, "version") != 0L {
+            return vt_reply(409, base_codec::json_obj([("error", base_codec::json_str("not the next")), ("code", base_codec::json_str("vault_conflict"))]))
+          }
+        }
       }
       if self.items_no_receipt {
         return vt_reply(200, base_codec::json_obj([]))
@@ -1137,8 +1140,8 @@ test "vault: a chat's vault card answered as this device can, nothing else of th
     }
   }
   // a secret to keep with no vault made yet, set up here: approve
-  let save = base_codec::json_stringify(core.with_vault_cards(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[],\"save\":{\"kind\":\"token\"}}"), vt_addr()))
-  vt_must(save.contains("\"answer\":\"approve\"") && save.contains("{\"id\":1,\"text\":\"hi\"}"), "kept here: " + save)
+  let save = base_codec::json_stringify(st_view_json(core.with_vault_cards(st_view_of(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[],\"save\":{\"kind\":\"token\"}}")), vt_addr())))
+  vt_must(save.contains("\"answer\":\"approve\"") && save.contains("\"text\":\"hi\""), "kept here: " + save)
   // a use of an item of a vault this device holds no key to: noKey
   let id = vt_made(core, st)
   let req = base_codec::json_obj([
@@ -1148,14 +1151,14 @@ test "vault: a chat's vault card answered as this device can, nothing else of th
   st.requests.push(req)
   core.station_memory_told(vt_addr(), "vault-request", req)
   let _ = rt.run_ready()
-  let usage = base_codec::json_stringify(core.with_vault_cards(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[]}"), vt_addr()))
+  let usage = base_codec::json_stringify(st_view_json(core.with_vault_cards(st_view_of(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[]}")), vt_addr())))
   vt_must(usage.contains("\"answer\":\"approve\"") && usage.contains("\"lasts\":\"chat\""), "keyed here, its longest grant: " + usage)
   // another device's key alone in the vault: noKey
   let _ = core.set_device_identity(lw_pub_hex(lw_seed(29)), Some(ed25519_key_id(lw_keys().a2_sign)))
-  let other = base_codec::json_stringify(core.with_vault_cards(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[]}"), vt_addr()))
+  let other = base_codec::json_stringify(st_view_json(core.with_vault_cards(st_view_of(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[]}")), vt_addr())))
   vt_must(other.contains("\"answer\":\"noKey\""), "no key on this device: " + other)
   // a browse with nothing in other workspaces: empty
-  let browse = base_codec::json_stringify(core.with_vault_cards(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[],\"browse\":{}}"), vt_addr()))
+  let browse = base_codec::json_stringify(st_view_json(core.with_vault_cards(st_view_of(card("{\"name\":\"T\",\"reason\":\"r\",\"mode\":\"env\",\"hosts\":[],\"browse\":{}}")), vt_addr())))
   vt_must(browse.contains("\"browseItems\":0"), "nothing to browse: " + browse)
 }
 

@@ -14,7 +14,7 @@ import "view"
 fn row_client_source(client : core::Client) -> sfbase::Source {
   let base = sfbase::made_source()
   let params_for = fn(name : String, p : collections::OrderedMap[String, codec::Json]) { sfbase::core_topic_params(name, p) }
-  sfbase::Source::{ ..base, topic_key: fn(name, params) { sfbase::wire_topic_key(name, params_for(name, params)) }, topic_keyed: fn(_, _, _, _) { Option::None }, topic_read: fn(name, params) {
+  sfbase::Source::{ ..base, topic_ahead: fn(read) { client.reading_ahead(read) }, topic_key: fn(name, params) { sfbase::wire_topic_key(name, params_for(name, params)) }, topic_keyed: fn(_, _, _, _) { Option::None }, topic_read: fn(name, params) {
     if name != "chat" { return (base.topic_read)(name, params) }
     let sub = client.follow_topic(name, params=params_for(name, params))
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
@@ -23,6 +23,11 @@ fn row_client_source(client : core::Client) -> sfbase::Source {
   }, leave: fn(name, params, __reason) {
     if __reason is sfbase::TopicLeave::Owned(__stop) { __stop(); return }
     if name == "chat" { client.leave_topic(name, params=params_for(name, params)) } }, release: fn(name, params) { if name == "chat" { client.release_topic(name, params=params_for(name, params)) } } }
+}
+
+///|
+fn sent_with(sent : Array[String], part : String) -> Int {
+  collections::arr_filter(sent, fn(s) { s.contains(part) }).length()
 }
 
 ///|
@@ -66,11 +71,80 @@ test "a retained chat row releases its cancelled prefetch" {
   if !(client.peek_topic("chat", params=params) is Option::None) { panic("assertion failed at chat_owner_wbtest.mbt:64: the retained row waits for its press to show") }
   t.run_for(ui::tap_indication_ms)
   if !(client.peek_topic("chat", params=params) is Some(_)) { panic("assertion failed at chat_owner_wbtest.mbt:66: the row prefetched") }
+  if !(sent_with(sent, "\"ahead\":true") == 1) { panic("the chat is asked as read ahead") }
   t.touch(3, x, y)
   t.draw()
+  if !(sent_with(sent, "\"shown\":true") == 0) { panic("a press that opens nothing shows no chat") }
   if !(client.peek_topic("chat", params=params) is Option::None) { panic("assertion failed at chat_owner_wbtest.mbt:69: cancel released") }
   if !(collections::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length() == 1) { panic("assert_eq failed at chat_owner_wbtest.mbt:70") }
   if !(collections::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length() == 1) { panic("assert_eq failed at chat_owner_wbtest.mbt:71") }
+  ui::run_let_go()
+}
+
+///|
+/// The row pressed till it reads its chat ahead, then `reads` on the page's source, and the press cancelled.
+fn press_beside(reads : (sfbase::Source, collections::OrderedMap[String, codec::Json]) -> Unit) -> (core::Client, Array[String], collections::OrderedMap[String, codec::Json], signals::Signal[Bool]) {
+  let (t, client, sent, item, page_source, page_shows, _, _, _) = owned_row_test()
+  let raw = sfbase::chat_params(row_ref(item))
+  let params = sfbase::core_topic_params("chat", raw)
+  let (x, y) = collections::opt_unwrap(t.find(item.title))
+  t.press_at(x, y)
+  t.run_for(ui::tap_indication_ms)
+  if !(sent_with(sent, "\"ahead\":true") == 1 && sent_with(sent, "\"shown\":true") == 0) { panic("the row reads its chat ahead") }
+  reads(collections::opt_unwrap(page_source.v), raw)
+  t.touch(3, x, y)
+  t.draw()
+  (client, sent, params, page_shows)
+}
+
+///|
+test "a chat read ahead shows as any page reads it, whichever way, told once" {
+  // (a page reading it plainly, as a history page does; one holding it by a lease; both, and twice)
+  let plain = fn(src : sfbase::Source, raw : collections::OrderedMap[String, codec::Json]) { src.topic("chat", raw).get() |> ignore }
+  let leased = fn(src : sfbase::Source, raw : collections::OrderedMap[String, codec::Json]) { src.lease_topic("chat", raw) |> ignore }
+  for ways in [[plain], [leased], [plain, leased, plain, leased]] {
+    let (client, sent, params, page_shows) = press_beside(fn(src, raw) { for way in ways { way(src, raw) } })
+    let sub = match client.peek_topic("chat", params=params) { Some(s) => s, None => panic("the page reads it still") }
+    let shown = "{\"id\":" + sub.id.to_string() + ",\"shown\":true}"
+    if !(sent_with(sent, "\"shown\":true") == 1 && sent_with(sent, shown) == 1) { panic("the core is told once that it shows: " + sent.join(" ")) }
+    if !(sent_with(sent, "\"subscribe\":") == 1 && sent_with(sent, "\"unsubscribe\":true") == 0) { panic("read once, by the subscription the press made") }
+    page_shows.set(false)
+    ui::run_let_go()
+  }
+}
+
+///|
+test "what a chat read ahead is told as its press lasts shows nothing" {
+  let (client, sent, params, _) = press_beside(fn(_, _) { })
+  if !(sent_with(sent, "\"shown\":true") == 0 && client.peek_topic("chat", params=params) is Option::None) { panic("let go of, never shown") }
+  let (t, client, sent, item, _, _, _, _, _) = owned_row_test()
+  let (x, y) = collections::opt_unwrap(t.find(item.title))
+  t.press_at(x, y)
+  t.run_for(ui::tap_indication_ms)
+  let sub = collections::opt_unwrap(client.peek_topic("chat", params=sfbase::core_topic_params("chat", sfbase::chat_params(row_ref(item)))))
+  // (its value come, and a change of it: the row's reader reads it again each time)
+  for title in ["one", "two"] {
+    client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String(title))])))])))
+    t.draw()
+  }
+  if !(sub.version == 2) { panic("its value came") }
+  t.touch(3, x, y)
+  t.draw()
+  if !(sent_with(sent, "\"shown\":true") == 0 && sent_with(sent, "\"unsubscribe\":true") == 1) { panic("read again as it changed, it is ahead still: " + sent.join(" ")) }
+  ui::run_let_go()
+}
+
+///|
+test "a chat read ahead is told shown as its press opens it, not a frame later with its page" {
+  let (t, client, sent, item, _, page_shows, _, _, _) = owned_row_test()
+  let (x, y) = collections::opt_unwrap(t.find(item.title))
+  t.press_at(x, y)
+  t.run_for(ui::tap_indication_ms)
+  if !(sent_with(sent, "\"ahead\":true") == 1 && sent_with(sent, "\"shown\":true") == 0) { panic("the row reads its chat ahead") }
+  t.release(x, y)
+  if !(sent_with(sent, "\"shown\":true") == 1) { panic("told as the hand lets go: " + sent.join(" ")) }
+  if !(sent_with(sent, "\"unsubscribe\":true") == 0 && client.peek_topic("chat", params=sfbase::core_topic_params("chat", sfbase::chat_params(row_ref(item)))) is Some(_)) { panic("held till its page reads it") }
+  page_shows.set(false)
   ui::run_let_go()
 }
 
@@ -84,6 +158,7 @@ fn opening_owned_row(release_row : Bool) -> Unit {
   if !(client.peek_topic("chat", params=params) is Option::None) { panic("assertion failed at chat_owner_wbtest.mbt:82: the retained row waits for its press to show") }
   t.run_for(ui::tap_indication_ms)
   let sub = collections::opt_unwrap(client.peek_topic("chat", params=params))
+  if !(sent_with(sent, "\"ahead\":true") == 1 && sent_with(sent, "\"shown\":true") == 0) { panic("read ahead till anything else reads it") }
   collections::opt_unwrap(page_source.v).topic("chat", raw).get() |> ignore
   if !(physical_equal(sub, collections::opt_unwrap(client.peek_topic("chat", params=params)))) { panic("assertion failed at chat_owner_wbtest.mbt:86: expected true") }
   t.release(x, y)
@@ -92,6 +167,9 @@ fn opening_owned_row(release_row : Bool) -> Unit {
   let (serial, _) = sfbase::app.nav.top_stay()
   let page_reads = sfbase::page_chat_reader(collections::opt_unwrap(page_source.v), collections::opt_unwrap(page_entry.v), serial)
   page_reads(sfbase::Page::Chat(row_ref(item)))
+  page_reads(sfbase::Page::Chat(row_ref(item)))
+  let shown = "{\"id\":" + sub.id.to_string() + ",\"shown\":true}"
+  if !(sent_with(sent, "\"shown\":true") == 1 && sent_with(sent, shown) == 1) { panic("its page showing is told once") }
   if sfbase::chat_open_is_pending(serial) { panic("assertion failed at chat_owner_wbtest.mbt:93: the page has taken over the row's prefetch") }
   if release_row {
     // An independent read by the row continues after the prefetch has moved to the page.
@@ -143,10 +221,264 @@ test "a quick tap keeps a chat read until the page takes over" {
   let (serial, _) = sfbase::app.nav.top_stay()
   let page_reads = sfbase::page_chat_reader(collections::opt_unwrap(page_source.v), collections::opt_unwrap(page_entry.v), serial)
   page_reads(sfbase::Page::Chat(row_ref(item)))
+  if !(sent_with(sent, "\"ahead\"") == 0 && sent_with(sent, "\"shown\"") == 0) { panic("a quick tap reads nothing ahead") }
   if !(physical_equal(collections::opt_unwrap(client.peek_topic("chat", params=params)), original)) { panic("assertion failed at chat_owner_wbtest.mbt:144: expected true") }
   if !(collections::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length() == 0) { panic("assert_eq failed at chat_owner_wbtest.mbt:145") }
   page_shows.set(false)
   if !(client.peek_topic("chat", params=params) is Option::None) { panic("assertion failed at chat_owner_wbtest.mbt:147: the last page reader releases the subscription") }
   if !(collections::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length() == 1) { panic("assert_eq failed at chat_owner_wbtest.mbt:148") }
   ui::run_let_go()
+}
+
+///|
+/// Two chats' rows, one under the other, over one Client that keeps `kept` chats let go of.
+fn ahead_rows_test(kept : Int) -> (ui::Tester, core::Client, Array[String], Array[sfbase::ChatItem]) {
+  sfbase::reset()
+  chat_rows_reset()
+  sf::set_words(sfbase::fill)
+  let sent : Array[String] = []
+  let client = core::Client::new(fn(s) { sent.push(s) })
+  client.keep(fn(name, _) { if name == "chat" { kept } else { 0 } })
+  let src = row_client_source(client)
+  let items = [
+    sfbase::ChatItem::{ ..sample_chat(0), title: "First row", station: "ws1/st1" },
+    sfbase::ChatItem::{ ..sample_chat(1), title: "Second row", station: "ws1/st1" },
+  ]
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=400.0, platform=2, pointing=.Finger, native=.Finger, loc="src/sfpages/chat_owner_wbtest.mbt:39:11-39:122@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let row_src = src.owned_by(root)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_owner_wbtest.mbt:44:34-44:50@stillfail") |> ignore }, loc="src/sfpages/chat_owner_wbtest.mbt:44:17-44:63@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    for item in items {
+      chat_row_node(root, row_src, tips, fn() { item }, "agents", fn() { false }, .Whole, fn() { 0 }) |> ignore
+    }
+  })
+  t.draw()
+  (t, client, sent, items)
+}
+
+///|
+fn ahead_must(ok : Bool, why : String) -> Unit {
+  if !ok { panic("chat read ahead: " + why) }
+}
+
+///|
+/// The chats asked and not let go of yet.
+fn ahead_live(sent : Array[String]) -> Int {
+  sent_with(sent, "\"subscribe\":") - sent_with(sent, "\"unsubscribe\":true")
+}
+
+///|
+test "a chat's row reads its chat ahead once a finger stayed chat_ahead_ms, before it shows pressed" {
+  let (t, _, sent, items) = ahead_rows_test(8)
+  let (x, y) = collections::opt_unwrap(t.find(items[0].title))
+  t.press_at(x, y)
+  t.run_for(chat_ahead_ms - 10.0)
+  ahead_must(sent_with(sent, "\"subscribe\":") == 0, "nothing before its moment")
+  t.run_for(20.0)
+  ahead_must(sent_with(sent, "\"ahead\":true") == 1, "read at its moment")
+  t.run_for(ui::tap_indication_ms)
+  ahead_must(sent_with(sent, "\"subscribe\":") == 1, "read once, not again as it shows pressed")
+  t.touch(3, x, y)
+  ahead_must(ahead_live(sent) == 0, "called off, let go of at once, no frame waited for")
+  ui::run_let_go()
+}
+
+///|
+test "a finger let go before chat_ahead_ms reads nothing ahead and opens its chat" {
+  let (t, _, sent, items) = ahead_rows_test(8)
+  let (x, y) = collections::opt_unwrap(t.find(items[0].title))
+  t.press_at(x, y)
+  t.run_for(chat_ahead_ms - 10.0)
+  t.touch(2, x, y)
+  ahead_must(sfbase::app.nav.top() is sfbase::Page::Chat(_), "the chat opened")
+  t.run_for(ui::tap_indication_ms)
+  ahead_must(sent_with(sent, "\"ahead\"") == 0, "nothing ahead, then or after")
+  ahead_must(sent_with(sent, "\"subscribe\":") == 1, "its chat asked as any page's")
+  ui::run_let_go()
+}
+
+///|
+test "a finger moving on a chat's row by chat_ahead_ms reads nothing till it shows pressed" {
+  let (t, _, sent, items) = ahead_rows_test(8)
+  let (x, y) = collections::opt_unwrap(t.find(items[0].title))
+  t.press_at(x, y)
+  t.run_for(20.0)
+  t.touch(1, x, y - chat_ahead_still - 1.0)
+  t.run_for(chat_ahead_ms)
+  ahead_must(sent_with(sent, "\"subscribe\":") == 0, "a finger on its way reads nothing")
+  t.run_for(ui::tap_indication_ms - chat_ahead_ms)
+  ahead_must(sent_with(sent, "\"ahead\":true") == 1, "one that stayed on the row after all does")
+  t.touch(3, x, y)
+  ahead_must(ahead_live(sent) == 0, "let go of")
+  ui::run_let_go()
+}
+
+///|
+test "one chat at a time is read ahead, whichever rows are pressed" {
+  let (t, client, sent, items) = ahead_rows_test(8)
+  let (x, y) = collections::opt_unwrap(t.find(items[0].title))
+  let (x2, y2) = collections::opt_unwrap(t.find(items[1].title))
+  // (each held long enough to read ahead, then called off: never two at once)
+  for _ in 0..<3 {
+    for at in [(x, y), (x2, y2)] {
+      t.press_at(at.0, at.1)
+      t.run_for(chat_ahead_ms + 10.0)
+      ahead_must(ahead_live(sent) == 1, "one alone")
+      t.touch(3, at.0, at.1)
+      ahead_must(ahead_live(sent) == 0, "none once called off")
+    }
+  }
+  ahead_must(sent_with(sent, "\"ahead\":true") == 6, "each press read its own")
+  // (a press whose end never came: the next one's lets go of it)
+  let first = signals::ref_new(0)
+  chat_ahead_now.v = fn() { first.v += 1 }
+  t.press_at(x2, y2)
+  ahead_must(first.v == 1, "what the press before read is let go of as the next goes down")
+  t.run_for(chat_ahead_ms + 10.0)
+  ahead_must(client.peek_topic("chat", params=sfbase::core_topic_params("chat", sfbase::chat_params(row_ref(items[1])))) is Some(_), "the next one's own is read")
+  // (let go of under the finger: at once, and nothing more of that press)
+  chat_ahead_let_go()
+  ahead_must(ahead_live(sent) == 0, "let go of at once")
+  t.run_for(ui::tap_indication_ms)
+  ahead_must(ahead_live(sent) == 0, "not read again as it shows pressed")
+  t.touch(3, x2, y2)
+  ahead_must(sent_with(sent, "\"shown\"") == 0, "none was ever shown")
+  ui::run_let_go()
+}
+
+///|
+test "a chat's menu held open lets go of what the press read ahead" {
+  let (t, _, sent, items) = ahead_rows_test(8)
+  let (x, y) = collections::opt_unwrap(t.find(items[0].title))
+  t.press_at(x, y)
+  t.run_for(ui::long_press_ms - 20.0)
+  ahead_must(ahead_live(sent) == 1, "read while it is a tap still")
+  t.run_for(40.0)
+  ahead_must(sent_with(sent, "\"ahead\":true") == 1, "read once")
+  let asked = collections::arr_filter(sent, fn(s) { s.contains("\"ahead\":true") })[0]
+  let id = settings::number(match codec::parse_json(asked) { Ok(v) => Some(v), Err(_) => Option::None }, "id")
+  let ended = collections::arr_filter(sent, fn(s) {
+    let m = match codec::parse_json(s) { Ok(v) => Some(v), Err(_) => Option::None }
+    settings::flag(m, "unsubscribe") && settings::number(m, "id") == id
+  })
+  ahead_must(ended.length() == 1, "let go of as the menu opens, the finger down still")
+  t.touch(2, x, y)
+  ahead_must(!(sfbase::app.nav.top() is sfbase::Page::Chat(_)), "a hold opens no chat")
+  ui::run_let_go()
+}
+
+///|
+test "a chat read ahead and not opened is not kept" {
+  let (t, _, sent, items) = ahead_rows_test(8)
+  let (x, y) = collections::opt_unwrap(t.find(items[0].title))
+  t.press_at(x, y)
+  t.run_for(chat_ahead_ms + 10.0)
+  t.touch(3, x, y)
+  ahead_must(ahead_live(sent) == 0 && sent_with(sent, "\"keep\":true") == 0, "let go of with no place kept")
+  ui::run_let_go()
+}
+
+///|
+test "a finger that drags off a chat's row where nothing scrolls ends the press there" {
+  for by in [(0.0, -25.0), (-25.0, 0.0), (25.0, 0.0)] {
+    let (dx, dy) = by
+    // (before it is read ahead, once it is, and once it shows pressed)
+    for ms in [20.0, chat_ahead_ms + 10.0, ui::tap_indication_ms + 10.0] {
+      let why = dx.to_string() + ", " + dy.to_string() + " at " + ms.to_string() + ": "
+      let (t, _, sent, items) = ahead_rows_test(8)
+      let (x, y) = collections::opt_unwrap(t.find(items[0].title))
+      t.press_at(x, y)
+      t.run_for(ms)
+      let read = if ms > chat_ahead_ms { 1 } else { 0 }
+      ahead_must(sent_with(sent, "\"ahead\":true") == read && ahead_live(sent) == read, why + "read by then")
+      t.touch(1, x + dx, y + dy)
+      ahead_must(ahead_live(sent) == 0, why + "let go of as it drags")
+      t.run_for(ui::tap_indication_ms + 20.0)
+      ahead_must(sent_with(sent, "\"ahead\":true") == read, why + "nothing read after")
+      // (back where it went down and let go: no tap)
+      t.touch(1, x, y)
+      t.touch(2, x, y)
+      t.run_for(ui::tap_indication_ms)
+      ahead_must(!(sfbase::app.nav.top() is sfbase::Page::Chat(_)) && sent_with(sent, "\"subscribe\":") == read, why + "no chat opened")
+      ui::run_let_go()
+    }
+  }
+}
+
+///|
+/// One chat's row, made another chat's by the signal, over a Client whose requests are kept.
+fn ahead_taken_row() -> (ui::Tester, Array[String], signals::Signal[Bool]) {
+  sfbase::reset()
+  chat_rows_reset()
+  sf::set_words(sfbase::fill)
+  let sent : Array[String] = []
+  let client = core::Client::new(fn(s) { sent.push(s) })
+  client.keep(fn(name, _) { if name == "chat" { 8 } else { 0 } })
+  let src = row_client_source(client)
+  let first = sfbase::ChatItem::{ ..sample_chat(0), title: "First row", station: "ws1/st1" }
+  let other = sfbase::ChatItem::{ ..sample_chat(1), title: "Other chat", station: "ws1/st1" }
+  let taken = signals::signal(false)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=400.0, platform=2, pointing=.Finger, native=.Finger)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let row_src = src.owned_by(root)
+    let popup = root.box(fn(v) { v.over(.Is(true)) |> ignore })
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    chat_row_node(root, row_src, tips, fn() { if taken.get() { other } else { first } }, "agents", fn() { false }, .Whole, fn() { 0 }) |> ignore
+  })
+  t.draw()
+  (t, sent, taken)
+}
+
+///|
+test "a row taken for another chat under a finger lets go of what its press read ahead, or was about to" {
+  // (before it is read ahead, once it is, and once it shows pressed)
+  for ms in [chat_ahead_ms - 20.0, chat_ahead_ms + 20.0, ui::tap_indication_ms + 50.0] {
+    let why = "taken at " + ms.to_string() + ": "
+    let (t, sent, taken) = ahead_taken_row()
+    let (x, y) = collections::opt_unwrap(t.find("First row"))
+    t.press_at(x, y)
+    t.run_for(ms)
+    let read = if ms > chat_ahead_ms { 1 } else { 0 }
+    ahead_must(sent_with(sent, "\"ahead\":true") == read && ahead_live(sent) == read, why + "read by then")
+    taken.set(true)
+    t.draw()
+    ahead_must(ahead_live(sent) == 0, why + "let go of at once")
+    t.run_for(200.0)
+    ahead_must(sent_with(sent, "\"ahead\":true") == read, why + "neither chat read after")
+    t.touch(3, x, y)
+    // (pressed again: its new chat's, opened as it is let go)
+    t.run_for(400.0)
+    t.press_at(x, y)
+    t.run_for(chat_ahead_ms + 20.0)
+    ahead_must(sent_with(sent, "\"ahead\":true") == read + 1 && ahead_live(sent) == 1, why + "its new chat read")
+    t.touch(2, x, y)
+    ahead_must(sfbase::app.nav.top() is sfbase::Page::Chat(_) && ahead_live(sent) == 1, why + "opened, its chat held")
+    ui::run_let_go()
+  }
+}
+
+///|
+test "a row taken for another chat under a finger tells nothing of the press before it" {
+  for ms in [chat_ahead_ms - 20.0, ui::tap_indication_ms + 50.0] {
+    let (t, _, taken) = ahead_taken_row()
+    let (x, y) = collections::opt_unwrap(t.find("First row"))
+    chat_open_timing.v = Some(fn(_) { })
+    t.press_at(x, y)
+    t.run_for(ms)
+    taken.set(true)
+    t.draw()
+    t.run_for(60.0)
+    t.touch(2, x, y)
+    let press = chat_pressed.v
+    chat_open_timing.v = Option::None
+    chat_pressed.v = Option::None
+    ui::run_let_go()
+    match press {
+      Some(p) => ahead_must(p.press_ms < 0.0 && p.ahead_ms < 0.0, "taken at " + ms.to_string() + ": told pressed " + p.press_ms.to_string() + ", ahead " + p.ahead_ms.to_string())
+      None => ahead_must(false, "taken at " + ms.to_string() + ": let go on it, it opens")
+    }
+  }
 }

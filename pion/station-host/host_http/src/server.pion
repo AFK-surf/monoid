@@ -1,6 +1,5 @@
 import "http1"
 import "http"
-import "json"
 import "host_runtime"
 import "net"
 
@@ -9,13 +8,16 @@ pub enum Door { Admin; Agents; LocalStatus }
 enum Source { Listen; Client(Int); Inbox; Answers }
 
 struct Client {
-  mut live : Option[String]
   mut buf : StringBuilder
   mut body : Option[Body]
   mut stream_close : Option[() -> Unit]
   out : host_runtime::Stream
   mut cursor : Int64
-  deadline : Int64
+  // When the connection is dropped: its request not whole by then, or its answer having sent nothing since. Not
+  // counted while a `Later` handler holds the request or a stream is open.
+  mut deadline : Int64
+  // What of the answer was still to be sent when the deadline was last set, -1 before one was staged.
+  mut unsent : Int
   mut streaming : Bool
   mut status_watch : Bool
   mut next_status : String
@@ -30,9 +32,32 @@ struct Client {
   mut gone : Option[AtomicInt]
   // Cancelled when the client disconnects or drain grace elapses while a `Later` request is pending.
   mut cancel : Option[host_runtime::CancelToken]
+  // The route its request matched, as registered ("" before one), when that was, and its handler's word for it.
+  mut route : String
+  mut asked_us : Int64
+  mut named : Option[Mutex[String]]
+}
+
+// The route starts its worker with concrete captures. Run the body there so
+// early returns always release the descriptor and the admission slot together.
+pub struct HijackConn {
+  w : World
+  fd : Int
+  initial : ImmArray[Byte]
+  token : host_runtime::CancelToken
+  active : AtomicInt
+}
+
+pub fn HijackConn::serve(self : HijackConn, body : (World, Int, Bytes, host_runtime::CancelToken) -> Unit) -> Unit {
+  body(self.w, self.fd, host_runtime::local_bytes(self.initial), self.token)
+  tcp_close(self.w, self.fd)
+  let _ = self.active.fetch_add(-1)
 }
 
 let max_hijacks : Int = 64
+// How long a client has to send its request, and an answer to send anything more (Node keeps no limit on a reply's
+// writes, only on a request's headers: an answer given late by a `Later` handler is sent whole however late it came).
+let client_idle_us : Int64 = 15000000L
 let status_settle_us : Int64 = 500000L
 
 fn reply(c : Client, status : String, body : String) -> Unit {
@@ -70,7 +95,6 @@ struct Server {
   shown : Int
   token : host_runtime::CancelToken
   active_hijacks : AtomicInt
-  mut last_overview : Option[String]
   mut status_dirty : Bool
   mut status_due_us : Int64
   mut last_status_sent : String
@@ -79,6 +103,12 @@ struct Server {
   // request is held cancels `Pending::cancel_token()`. Admin/LocalStatus keep TCP half-open
   // (`SHUT_WR`) alive for `Handler::Later` per `tests/streams/src/http.pion`.
   close_on_eof : Bool
+  // The monotonic clock in µs (`clock_monotonic_us`; a test's own clock).
+  now : () -> Int64
+  // How long an answer may send nothing before its client is dropped; 0: the client's one deadline holds throughout.
+  write_idle_us : Int64
+  // When the status was last asked for, none since `on_idle` last ran.
+  mut status_at_us : Option[Int64]
 }
 
 fn Server::detach_client(self : Server, w : World, fd : Int) -> Unit {
@@ -86,18 +116,25 @@ fn Server::detach_client(self : Server, w : World, fd : Int) -> Unit {
   let _ = self.clients.remove(fd)
 }
 
+// Whether a request's authority is this door's (a Unix socket's is not asked).
+fn Server::admits(self : Server, req : http1::Request) -> Bool {
+  self.port <= 0 || allowed(req, self.port) || (self.shown > 0 && allowed(req, self.shown))
+}
+
 fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Client, req : http1::Request, leftover : Bytes, status : () -> String) -> Bool {
   if self.closing {
-    write_reply(c, "503 Service Unavailable", [("Content-Type", "application/json")], "{\"error\":\"station is closing; retry on the new process\"}")
+    let own = match self.routes.closing { Some(f) if req.method == "POST" && self.admits(req) => f(request(req)); _ => None }
+    match own { Some(h) => { c.json_reply = true; begin_body(c, req, h); return false }; None => () }
+    write_reply(c, "503 Service Unavailable", [("Content-Type", "application/json")], CLOSING_SAID)
     return false
   }
   let is_preview = req.path.starts_with("/preview/") || req.path.starts_with("/admin-api/preview/")
-  if self.port > 0 && !allowed(req, self.port) && !(self.shown > 0 && allowed(req, self.shown)) && !(is_preview && local_host_only(req)) { reply(c, "403 Forbidden", "local requests only\n"); return false }
+  if !self.admits(req) && !(is_preview && local_host_only(req)) { reply(c, "403 Forbidden", "local requests only\n"); return false }
   let target = request(req)
   let route = match self.routes.lookup_method(target.path, req.method) {
     Missing => { reply(c,"404 Not Found","unknown path\n"); return false }
     WrongMethod => { reply(c,"405 Method Not Allowed",""); return false }
-    Matched(r) => r
+    Matched(r, template) => { c.routed(template, (self.now)()); r }
   }
   match route {
     Handle(f) => begin_body(c,req,f(target))
@@ -111,13 +148,7 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
           return false
         }
         self.detach_client(w, fd)
-        let tok = self.token
-        let active = self.active_hijacks
-        spawn(workers, fn() -> Unit {
-          (move handler)(w, fd, move leftover, tok)
-          tcp_close(w, fd)
-          let _ = active.fetch_add(-1)
-        })
+        handler(workers, HijackConn::{ w, fd, initial: host_runtime::shared_bytes(leftover), token: self.token, active: self.active_hijacks })
         return true
       }
     }
@@ -139,23 +170,12 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
         write_reply(c, "200 OK", [("Content-Type", "application/json"), ("Cache-Control", "no-store")], text + "\n")
       }
     }
-    Events | SessionEvents => {
-      let is_session = match route {
-        SessionEvents => {
-          c.live = target.params.get("live")
-          true
-        }
-        _ => false
-      }
+    Events => {
       c.answered = true
       c.streaming = true
       let last_id = req.header("last-event-id")
       c.cursor = self.history.cursor(last_id)
-      let initial = match (is_session, last_id, c.live, self.last_overview) {
-        (true, None, None, Some(ov)) => "event: overview\ndata: " + ov + "\n\n"
-        _ => ""
-      }
-      c.response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: connected\n\n" + initial
+      c.response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: connected\n\n"
     }
   }
   false
@@ -164,8 +184,7 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
 fn Server::drop_client(self : Server, w : World, fd : Int) -> Unit {
   self.reactor.remove(w, fd)
   if self.clients.get(fd) is Some(c) {
-    if let Some(g) = c.gone { g.store(1) }
-    if let Some(tok) = c.cancel { host_runtime::cancel(tok) }
+    client_left(c.gone, c.cancel)
     match c.stream_close { Some(f) => f(); None => () }
     if (c.body is Some(body)) && (body.handler is Consume(sink)) { sink.close() }
   }
@@ -242,21 +261,26 @@ fn Server::update(self : Server, w : World, fd : Int, c : Client) -> Unit {
       match self.history.next(c.cursor) {
         None => break
         Some(e) => {
-          match c.live {
-            Some(key) => {
-              let session = match json::parse(e.data) { Ok(j) => match json::obj_get(j,"session") { Some(JStr(s)) => s; _ => "" }; _ => "" }
-              if e.name != "live" || session != key { c.cursor = e.seq; continue }
-            }
-            None => ()
-          }
           if !c.out.enqueue(frame(e).unwrap_or("")) { break }
           c.cursor = e.seq
         }
       }
     }
   }
-  if !c.out.drain(w) || (c.answered && !c.streaming && !has_suffix && c.out.pending() == 0) ||
+  let drained = c.out.drain(w)
+  if c.answered && !c.streaming {
+    let unsent = c.response.length() - c.offset + c.out.pending()
+    c.deadline = answer_deadline(c.deadline, c.unsent, unsent, (self.now)(), self.write_idle_us)
+    c.unsent = unsent
+  }
+  if !drained || (c.answered && !c.streaming && !has_suffix && c.out.pending() == 0) ||
   !self.reactor.interest(w, fd, !c.read_eof && ((!c.answered && !has_suffix && c.out.pending() == 0) || c.streaming), has_suffix || c.out.pending() > 0 || (c.streaming && !c.status_watch && c.cursor != self.history.last) || (c.status_watch && c.next_status != "")) { self.drop_client(w, fd) }
+}
+
+// A client's deadline as its answer is sent: from `now` again each time more of it went (`unsent` fell, or it was just
+// staged), as it stood while nothing did; `idle_us` 0 keeps it as it stood.
+fn answer_deadline(deadline : Int64, unsent_before : Int, unsent : Int, now : Int64, idle_us : Int64) -> Int64 {
+  if idle_us <= 0L || unsent == unsent_before { deadline } else { now + idle_us }
 }
 
 fn Server::client_ready(self : Server, w : World, workers : Scope, fd : Int, mask : Int, status : () -> String) -> Unit {
@@ -298,13 +322,13 @@ fn Server::accept(self : Server, w : World, listener : Int) -> Unit {
     let fd = tcp_accept_nb(w, listener)
     if fd < 0 { break }
     let _ = host_runtime::keep_from_children(fd)
-    if self.clients.length() >= 128 || !self.watch_client(w, fd, 15000000L) { tcp_close(w, fd) }
+    if self.clients.length() >= 128 || !self.watch_client(w, fd, client_idle_us) { tcp_close(w, fd) }
   }
 }
 
 fn Server::watch_client(self : Server, w : World, fd : Int, until_us : Int64) -> Bool {
   if !self.reactor.add(w, fd, Client(fd), net::EV_READ) { return false }
-  self.clients.set(fd, Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + until_us, answered: false, json_reply: false, streaming: false, status_watch: false, next_status: "", response: "", offset: 0, read_eof: false, held: 0L, gone: None, cancel: None})
+  self.clients.set(fd, Client::{body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: (self.now)() + until_us, unsent: -1, answered: false, json_reply: false, streaming: false, status_watch: false, next_status: "", response: "", offset: 0, read_eof: false, held: 0L, gone: None, cancel: None, route: "", asked_us: 0L, named: None})
   true
 }
 
@@ -331,10 +355,15 @@ fn Server::answered(self : Server, w : World) -> Unit {
   }
 }
 
-fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool]) -> Result[Unit, String] {
+fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox : host_runtime::Mailbox[Publication], status : () -> String, on_idle : () -> Unit, ready : Channel[Bool]) -> Result[Unit, String] {
   if !tcp_set_nonblock(w, listener, true) || !self.reactor.add(w, listener, Listen, net::EV_READ) || !self.reactor.add(w, inbox.fd, Inbox, net::EV_READ) || !self.reactor.add(w, self.answers.fd, Answers, net::EV_READ) { let _ = ready.send(false); return Err("cannot start HTTP actor") }
   let _ = ready.send(true)
   while true {
+    // (the wait below never lasts past 30 s, so this needs none of its own)
+    match self.status_at_us {
+      Some(at) if (self.now)() - at >= host_runtime::IDLE_TRIM_WAIT_MS * 1000L => { self.status_at_us = None; on_idle() }
+      _ => ()
+    }
     let mut timeout = -1
     if self.status_dirty {
       let left = ((self.status_due_us - clock_monotonic_us()) / 1000L).to_int()
@@ -347,11 +376,12 @@ fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox 
     for fd in self.clients.keys() {
       let c = self.clients[fd]
       if !c.streaming && c.stream_close.is_none() && c.held == 0L {
-        let left = ((c.deadline - clock_monotonic_us()) / 1000L).to_int()
+        let left = ((c.deadline - (self.now)()) / 1000L).to_int()
         if left <= 0 { self.drop_client(w, fd) } else if timeout < 0 || left < timeout { timeout = left }
       }
     }
-    for event in self.reactor.wait(w, timeout)? {
+    let wait_ms = if timeout < 0 || timeout > 30000 { 30000 } else { timeout }
+    for event in self.reactor.wait(w, wait_ms)? {
       match event {
         Cancelled => return Ok(())
         Timeout => if self.status_dirty && clock_monotonic_us() >= self.status_due_us { self.flush_status_watch(w, status) }
@@ -362,7 +392,6 @@ fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox 
         Source(Inbox, _) => match inbox.receive() {
           None => return Ok(())
           Some(p) => {
-            if p.name == "overview" { self.last_overview = Some(p.data) }
             if self.has_status_watchers() && !self.status_dirty {
               self.status_dirty = true
               self.status_due_us = clock_monotonic_us() + status_settle_us
@@ -400,7 +429,7 @@ fn Server::has_flushing(self : Server) -> Bool {
   false
 }
 
-fn Server::drain(self : Server, w : World, workers : Scope, status : () -> String, drain_ms : Int64) -> Unit {
+fn Server::drain(self : Server, w : World, workers : Scope, status : () -> String, grace_deadline_us : Int64, hard_deadline_us : Int64, on_left : (ImmArray[DrainLeft]) -> Unit) -> Unit {
   self.closing = true
   if !self.has_held() { return }
   let drain_token = host_runtime::CancelToken::new()
@@ -444,7 +473,12 @@ fn Server::drain(self : Server, w : World, workers : Scope, status : () -> Strin
             c.buf = StringBuilder()
             let leftover = raw.slice(used, raw.length()).to_bytes()
             if !self.answer(w, workers, fd, c, req, leftover, status) {
-              self.update(w, fd, c)
+              self.serial = self.serial + 1L
+              if !consume(c, leftover, self.answers, self.serial) {
+                self.drop_client(w, fd)
+              } else {
+                self.update(w, fd, c)
+              }
             }
           }
           Ok(Partial) => ()
@@ -456,9 +490,8 @@ fn Server::drain(self : Server, w : World, workers : Scope, status : () -> Strin
       }
     }
   }
-  let deadline_us = clock_monotonic_us() + drain_ms * 1000L
   while self.has_held() || self.has_flushing() {
-    let left_ms = ((deadline_us - clock_monotonic_us() + 999L) / 1000L).to_int()
+    let left_ms = ((grace_deadline_us - (self.now)() + 999L) / 1000L).to_int()
     if left_ms <= 0 { break }
     match self.reactor.wait(w, left_ms) {
       Err(_) => break
@@ -473,25 +506,27 @@ fn Server::drain(self : Server, w : World, workers : Scope, status : () -> Strin
       }
     }
   }
+  let left = drain_left(self.clients, (self.now)())
+  if left.length() > 0 { on_left(left) }
   // Grace elapsed: cancel any still-wedged held requests and answer them with 503 + Connection: close.
   let mut any_503 = false
   for fd in self.clients.keys() {
     let c = self.clients[fd]
     if c.held != 0L {
-      if let Some(g) = c.gone { g.store(1) }
-      if let Some(tok) = c.cancel { host_runtime::cancel(tok) }
+      client_left(c.gone, c.cancel)
       c.held = 0L
       c.gone = None
       c.cancel = None
-      write_reply(c, "503 Service Unavailable", [("Content-Type", "application/json")], "{\"error\":\"station is closing; retry on the new process\"}")
+      write_reply(c, "503 Service Unavailable", [("Content-Type", "application/json")], CLOSING_SAID)
       self.update(w, fd, c)
       any_503 = true
     }
   }
   if any_503 {
-    let flush_deadline_us = clock_monotonic_us() + 500000L
+    let cap_us = (self.now)() + 500_000L
+    let flush_deadline_us = if hard_deadline_us > 0L && hard_deadline_us < cap_us { hard_deadline_us } else { cap_us }
     while self.clients.length() > 0 {
-      let left_ms = ((flush_deadline_us - clock_monotonic_us() + 999L) / 1000L).to_int()
+      let left_ms = ((flush_deadline_us - (self.now)() + 999L) / 1000L).to_int()
       if left_ms <= 0 { break }
       match self.reactor.wait(w, left_ms) {
         Err(_) => break
@@ -519,7 +554,9 @@ pub fn serve(w : World, carry : Option[String], token : host_runtime::CancelToke
 // connections here), taken as this door's authority too.
 // `unix_socket`: when true, `listener` is a station-owned `0600` AF_UNIX socket (such as `<data>/run/mcp.sock`) so
 // TCP loopback port checks are skipped and only the caller's explicitly registered routes are served.
-pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes, shown : Int = -1, unix_socket : Bool = false, drain_ms : Int64 = 0L) -> Result[Unit, String] {
+// `on_left`: told, on this thread, what a stop had waited its whole grace for (never called where nothing was left).
+// `on_idle`: run once on this thread when `status` was not asked for `IDLE_TRIM_WAIT_MS`, for what it reads with to rest.
+pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes, shown : Int = -1, unix_socket : Bool = false, drain_ms : Int64 = 0L, drain_deadlines : Option[Mutex[(Int64, Int64)]] = None, clock : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }, write_carry : (String, Bytes) -> Result[Unit, String] = fn(path : String, bytes : Bytes) -> Result[Unit, String] { fs_write_atomic_bytes(path, bytes) }, on_left : (ImmArray[DrainLeft]) -> Unit = fn(_left : ImmArray[DrainLeft]) -> Unit { () }, on_idle : () -> Unit = fn() -> Unit { () }) -> Result[Unit, String] {
   let history = match carry {
     Some(path) => if fs_exists(w,path) {
       let loaded = match fs_read(w,path) { Ok(text) => from_snapshot(text); Err(_) => Err("cannot read event snapshot") }
@@ -557,9 +594,24 @@ pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::Can
   let answers = match opened_answers { Ok(b) => b; Err(e) => { reactor.close(w); let _ = ready.send(false); return Err(e) } }
   let mut result : Result[Unit, String] = Ok(())
   scope(w, fn(workers : Scope) -> Unit {
-    let s = Server::{ reactor: reactor, answers: answers, serial: 0L, clients: Map::new(), routes: routes, history: history, port: port, shown: shown, token: token, active_hijacks: AtomicInt::new(0), last_overview: None, status_dirty: false, status_due_us: 0L, last_status_sent: "", closing: false, close_on_eof: door is Agents }
-    result = s.run(w, workers, listener, inbox, status, ready)
-    if drain_ms > 0L { s.drain(w, workers, status, drain_ms) }
+    let s = Server::{ reactor: reactor, answers: answers, serial: 0L, clients: Map::new(), routes: routes, history: history, port: port, shown: shown, token: token, active_hijacks: AtomicInt::new(0), status_dirty: false, status_due_us: 0L, last_status_sent: "", closing: false, close_on_eof: door is Agents, now: clock, write_idle_us: client_idle_us, status_at_us: None }
+    let said = fn() -> String { s.status_at_us = Some(clock()); status() }
+    result = s.run(w, workers, listener, inbox, said, on_idle, ready)
+    let (grace_us, hard_us) = match drain_deadlines {
+      Some(cell) => {
+        let pair = cell.lock()
+        cell.unlock()
+        pair
+      }
+      None => if drain_ms > 0L {
+        let now = (s.now)()
+        let g = now + drain_ms * 1000L
+        (g, g + 500_000L)
+      } else {
+        (0L, 0L)
+      }
+    }
+    if grace_us > 0L || hard_us > 0L { s.drain(w, workers, said, grace_us, hard_us, on_left) }
     for fd in s.clients.keys() { s.drop_client(w, fd) }
     answers.stop()
     host_runtime::cancel(token)
@@ -567,7 +619,7 @@ pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::Can
   reactor.close(w)
   answers.release(w)
   match (result, carry) {
-    (Ok(_), Some(path)) => fs_write_atomic_bytes(path, history.snapshot().to_bytes())
+    (Ok(_), Some(path)) => write_carry(path, history.snapshot().to_bytes())
     _ => result
   }
 }

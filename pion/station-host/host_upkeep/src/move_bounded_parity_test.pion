@@ -205,7 +205,8 @@ fn mpb_run_plan_observed(unrelated : Int) -> (Int, Int, Int) {
   (stmts, total_steps, observed.length())
 }
 
-test "move-plan-bounded parity: chat_items stays bounded in SQL statements and VM steps across 40 vs 400 unrelated sessions with 0 table SCAN" {
+test "move-plan-bounded parity: chat_items stays bounded in SQL statements and VM steps across 40 vs 400 unrelated sessions with 0 table SCAN" (w : World) {
+  station_sys::set_world(w)
   let (stmts40, steps40, _) = mpb_run_plan_observed(40)
   let (stmts400, steps400, _) = mpb_run_plan_observed(400)
   debug_assert(stmts40 <= 16, "stmts40 <= 16, got " + stmts40.to_string())
@@ -213,7 +214,8 @@ test "move-plan-bounded parity: chat_items stays bounded in SQL statements and V
   debug_assert(steps400 <= steps40 + 400, "VM steps bounded across 40 vs 400 unrelated sessions: " + steps40.to_string() + " vs " + steps400.to_string())
 }
 
-test "move-plan-bounded parity: 450 home sessions interleaved across 3 pages (NULL/home/handed:home) return exact sorted set with <= 16 stmts/page and 0 table SCAN" {
+test "move-plan-bounded parity: 450 home sessions interleaved across 3 pages (NULL/home/handed:home) return exact sorted set with <= 16 stmts/page and 0 table SCAN" (w : World) {
+  station_sys::set_world(w)
   let db = mpb_create_base_db()
   let expected : Array[String] = []
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -301,7 +303,8 @@ test "move-plan-bounded parity: 450 home sessions interleaved across 3 pages (NU
   db.close()
 }
 
-test "move-plan-bounded parity: non-home workspace uses 2-branch pagination (ws + handed:ws) across pages without reading NULL/home or other ws" {
+test "move-plan-bounded parity: non-home workspace uses 2-branch pagination (ws + handed:ws) across pages without reading NULL/home or other ws" (w : World) {
+  station_sys::set_world(w)
   let db = mpb_create_base_db()
   let expected : Array[String] = []
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -425,7 +428,8 @@ fn seed_jobs_log(dir : String, db : sql_db::Db, count : Int) -> Unit {
   let _ = write_private(dir + "/move/jobs.log", lines.join("\n") + "\n")
 }
 
-test "move-plan-bounded parity: job_items batches session ws lookup into 1 indexed SQL query across 30 vs 300 jobs" {
+test "move-plan-bounded parity: job_items batches session ws lookup into 1 indexed SQL query across 30 vs 300 jobs" (w : World) {
+  station_sys::set_world(w)
   let measure = fn(n : Int) -> (Int, Int, Int, Int) {
     let dir = move_bounded_tmp("jobs-" + n.to_string())
     let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -480,7 +484,8 @@ test "move-plan-bounded parity: job_items batches session ws lookup into 1 index
   debug_assert(vm30 > 0 && vm300 > 0 && vm300 < vm30 * 15, "vm_steps scales linearly with PK lookups, not quadratically: " + vm30.to_string() + " vs " + vm300.to_string())
 }
 
-test "move-plan-bounded parity: 300 and 2384 chats stay within <=16 stmts/page + 64 and <=2*N + 200 rows with 0 table SCAN" {
+test "move-plan-bounded parity: 300 and 2384 chats stay within <=16 stmts/page + 64 and <=2*N + 200 rows with 0 table SCAN" (w : World) {
+  station_sys::set_world(w)
   for n in [300, 2384] {
     let db = mpb_create_base_db()
     match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {

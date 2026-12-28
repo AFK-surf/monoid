@@ -1,6 +1,58 @@
+// A draft's edits saved in the account's deferred batch (`in_soon_tx`, committed by its deadline, the app hidden or the
+// core stopping), each as it is made or, put by the composer's debounce (`draft.put` without `value`), a little after
+// they stop (`DRAFT_SAVE_MS`) and with `client.focus`: a bare write would commit that batch and then itself, two syncs
+// of the device's storage for each. What no draft keeps (where the composer's focus is, its error, a message starting, a
+// file's bytes sent so far) writes nothing. What a lost batch held is saved again (`draft_soon`); a switch of database
+// and the core stopping write what is pending at once.
 import "effect"
+import "shell"
+import "sql"
 
 let DRAFT_SAVE_MS : Int = 300
+
+/// A composer's state changed: counted, its pages told, and saved (`defer`: by the debounce; else in the deferred batch,
+/// `soon` or the manager's own; with neither, a bare write). `persist: false` for what `draft_json` keeps none of: no
+/// statement, nothing opened or committed of the batch.
+fn ComposerManager::changed(
+  self : ComposerManager,
+  key : String,
+  s : ComposerState,
+  count : Bool = true,
+  edited : Bool = true,
+  content : Bool = true,
+  defer : Option[effect::Runtime] = None,
+  soon : Option[effect::Runtime] = None,
+  persist : Bool = true,
+) -> Int {
+  if edited {
+    self.edits += 1
+    s.edited = self.edits
+    if content {
+      s.content_rev += 1
+    }
+  }
+  if count {
+    s.version += 1
+  }
+  let keys = self.alias_keys(key)
+  if persist {
+    let batch = match soon {
+      Some(rt) => Some(rt)
+      None => self.soon
+    }
+    match (defer, batch) {
+      (Some(rt), _) => self.schedule_draft_save(keys[0], s, rt)
+      (None, Some(rt)) => self.save_soon(keys[0], s, rt)
+      (None, None) => self.save(keys[0], s)
+    }
+  }
+  if !self.telling {
+    self.telling = true
+    (self.on_tell)(keys)
+    self.telling = false
+  }
+  s.version
+}
 
 fn ComposerManager::schedule_draft_save(self : ComposerManager, key : String, state : ComposerState, rt : effect::Runtime) -> Unit {
   self.draft_saves.set(key, state)
@@ -9,7 +61,7 @@ fn ComposerManager::schedule_draft_save(self : ComposerManager, key : String, st
   let turn = self.draft_save_generation
   // timer: combine edits into one local draft write per key
   rt.after(DRAFT_SAVE_MS, fn() -> Unit {
-    if self.draft_save_generation == turn { self.flush_draft_saves() }
+    if self.draft_save_generation == turn { self.flush_draft_saves_soon(rt) }
   })
 }
 
@@ -20,8 +72,90 @@ fn ComposerManager::flush_draft_save(self : ComposerManager, key : String) -> Un
   }
 }
 
+/// Write every pending draft now, each committed (a switch of database, the core stopping): what the deferred batch
+/// holds of them is committed first.
 pub fn ComposerManager::flush_draft_saves(self : ComposerManager) -> Unit {
   self.draft_save_scheduled = false
   self.draft_save_generation += 1
+  self.draft_soon_settle()
+  if self.draft_soon.length() > 0 {
+    match self.db.flush_soon() {
+      sql::SqlResult::Ok(_) => self.draft_soon.clear()
+      sql::SqlResult::Err(_) => self.draft_soon_settle()
+    }
+  }
   for key in self.draft_saves.keys() { self.flush_draft_save(key) }
+}
+
+/// Write every pending draft in the account's deferred batch (`in_soon_tx`, `HISTORY_FLUSH_MS`): no commit of its own,
+/// none opened where nothing is pending. One that fails rolls the batch back, as a bare write that fails does, and
+/// what the batch held of the drafts is saved again.
+pub fn ComposerManager::flush_draft_saves_soon(self : ComposerManager, rt : effect::Runtime) -> Unit {
+  self.draft_soon_settle()
+  if self.draft_saves.length() == 0 {
+    self.draft_save_scheduled = false
+    self.draft_save_generation += 1
+    return ()
+  }
+  if self.db.is_read_only() || self.db.is_closed() { return self.flush_draft_saves() }
+  self.draft_save_scheduled = false
+  self.draft_save_generation += 1
+  self.draft_soon_losses = self.db.soon_rollback_count()
+  self.draft_soon_commits = self.db.soon_commit_count()
+  let deadline = Some(rt.now() + HISTORY_FLUSH_MS.to_int64())
+  let _ = self.db.in_soon_tx(history_commit_timer(rt), fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    for key in self.draft_saves.keys() {
+      let s = match self.draft_saves.get(key) {
+        Some(s) => s
+        None => continue
+      }
+      self.flush_draft_save(key)
+      // (`save` keeps one it could not write)
+      if self.draft_saves.get(key).is_some() {
+        return sql::SqlResult::Err(shell::ShellError::{ message: "draft not written" })
+      }
+      self.draft_soon.set(key, s)
+    }
+    sql::SqlResult::Ok(())
+  }, deadline_ms=deadline)
+  self.draft_soon_settle()
+}
+
+/// A draft's edit (`composer.*`, `draft.put` with its `value`) saved at once in the account's deferred batch (`in_soon_tx`, `HISTORY_FLUSH_MS`):
+/// read at once on the core's own handle, at its current place (`resolve_at`), with no commit of its own. One not
+/// written rolls the batch back, as a bare write that fails does, and stays pending; what the batch held is saved again.
+fn ComposerManager::save_soon(self : ComposerManager, key : String, s : ComposerState, rt : effect::Runtime) -> Unit {
+  self.draft_soon_settle()
+  if self.db.is_read_only() || self.db.is_closed() { return self.save(key, s) }
+  self.draft_soon_losses = self.db.soon_rollback_count()
+  self.draft_soon_commits = self.db.soon_commit_count()
+  let deadline = Some(rt.now() + HISTORY_FLUSH_MS.to_int64())
+  let _ = self.db.in_soon_tx(history_commit_timer(rt), fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    self.save(key, s)
+    if self.draft_saves.get(key).is_some() {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "draft not written" })
+    }
+    self.draft_soon.set(key, s)
+    sql::SqlResult::Ok(())
+  }, deadline_ms=deadline)
+  self.draft_soon_settle()
+}
+
+// The drafts the deferred batch holds let go of as it commits, or pending again (unless a newer edit took their place)
+// as it is lost; where it closed neither way they are written again, which writes the same.
+fn ComposerManager::draft_soon_settle(self : ComposerManager) -> Unit {
+  if self.draft_soon.length() == 0 { return () }
+  let lost = self.db.soon_rollback_count() != self.draft_soon_losses
+  if !lost && self.db.soon_commit_count() != self.draft_soon_commits {
+    self.draft_soon.clear()
+    return ()
+  }
+  if !lost && self.db.has_soon_open() { return () }
+  for key in self.draft_soon.keys() {
+    match self.draft_soon.get(key) {
+      Some(s) => if self.draft_saves.get(key).is_none() { self.draft_saves.set(key, s) }
+      None => ()
+    }
+  }
+  self.draft_soon.clear()
 }

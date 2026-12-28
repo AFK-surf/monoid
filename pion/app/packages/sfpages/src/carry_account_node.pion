@@ -1,0 +1,55 @@
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// monoid opened by still.fail's 现在换 (sfbase's handover.pion): the way in's page (sf::way_in_page_node) with the account
+// still.fail keeps for it, taken by one press, or another signed in as ever. monoid opened by itself is the sign-in
+// page. 继续 has still.fail's app ask the system to verify the person, no dialog of its own. The same page says 没换成,
+// and 还差一步没存好 where the account is signed in and its lock's root is not written down.
+
+///|
+/// The page in `parent`: the sign-in page's picture over what sfbase's handover_page says. The node.
+pub fn carry_account_node(parent : view::View, src : sfbase::Source) -> view::View {
+  let desk = sf::native_input() is .Mouse
+  let leaving = signals::signal(false)
+  sf::way_in_page_node(parent, fn() { if sf::theme().dark { "illus_sign_in_dark" } else { "illus_sign_in" } }, fn(col) {
+    col.pick(fn() { sfbase::handover_page(src) }, fn(v, page) {
+      sf::style_node(v, fn() { ui::css("w=Full gap=S3 align=ACenter") }, loc="src/sfpages/carry_account_node.pion@stillfail")
+      let other = fn() {
+        sf::button_node(v, fn() { sf::t("web-main.monoidHint.carryOther") }, fn() { sfbase::handover_pass(src) }, tone=.Ghost, busy=fn() { (src.signing_in)() }, loc="src/sfpages/carry_account_node.pion@stillfail") |> ignore
+      }
+      match page {
+        .Carry(email) => {
+          sf::way_in_title_node(v, fn() { sf::t("web-main.monoidHint.carryTitle", args=sfbase::handover_legacy()) }, loc="src/sfpages/carry_account_node.pion@stillfail") |> ignore
+          v.box(fn(who) {
+            sf::style_node(who, fn() { ui::css("row w=Full gap=S2_5 pt=S2 pb=S4 align=ACenter justify=JCenter") }, loc="src/sfpages/carry_account_node.pion@stillfail")
+            sf::avatar_node(who, fn() { email }, fn() { email }, fn() { "" }, 32.0, loc="src/sfpages/carry_account_node.pion@stillfail")
+            // (a long address: all of it, on the lines it needs, or which account it is cannot be told)
+            sf::words_node(who, fn() { email }, fn() { ui::text_style(size=.Body, weight=.Medium, color=.Fg) }, loc="src/sfpages/carry_account_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/carry_account_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/carry_account_node.pion@stillfail")
+          |> ignore
+          sf::way_in_button_node(v, fn() { sf::t("web-main.monoidHint.carryContinue") }, fn() { sfbase::handover_go_on(src) }, busy=fn() { sfbase::handover_busy(src) }, loc="src/sfpages/carry_account_node.pion@stillfail") |> ignore
+          other()
+        }
+        .Refused => {
+          sf::way_in_title_node(v, fn() { sf::t("web-main.monoidHint.refusedTitle") }, loc="src/sfpages/carry_account_node.pion@stillfail") |> ignore
+          sf::way_in_note_node(v, fn() { sf::t("web-main.monoidHint.refusedBody", args=sfbase::handover_legacy()) }, loc="src/sfpages/carry_account_node.pion@stillfail").padding(.Is((0.0, 0.0, 0.0, ui::Space::px(.S4))), loc="src/sfpages/carry_account_node.pion@stillfail") |> ignore
+          sf::way_in_button_node(v, fn() { sf::t("web-main.monoidHint.refusedOpen", args=sfbase::handover_legacy()) }, fn() { sfbase::handover_back() }, loc="src/sfpages/carry_account_node.pion@stillfail") |> ignore
+          other()
+        }
+        .Unkept => {
+          sf::way_in_title_node(v, fn() { sf::t("web-main.monoidHint.unkeptTitle") }, loc="src/sfpages/carry_account_node.pion@stillfail") |> ignore
+          sf::way_in_note_node(v, fn() { sf::t("web-main.monoidHint.unkeptBody") }, loc="src/sfpages/carry_account_node.pion@stillfail").padding(.Is((0.0, 0.0, 0.0, ui::Space::px(.S4))), loc="src/sfpages/carry_account_node.pion@stillfail") |> ignore
+          sf::way_in_button_node(v, fn() { sf::t("web-main.monoidHint.unkeptRetry") }, fn() { sfbase::handover_go_on(src) }, busy=fn() { sfbase::handover_busy(src) }, loc="src/sfpages/carry_account_node.pion@stillfail") |> ignore
+          sf::button_node(v, fn() { sf::t("web-main.monoidHint.unkeptOut") }, fn() {
+            leaving.set(true)
+            sfbase::handover_sign_out(src, fn() { leaving.set(false) })
+          }, tone=.Ghost, busy=fn() { leaving.get() }, loc="src/sfpages/carry_account_node.pion@stillfail") |> ignore
+        }
+        .Hidden => ()
+      }
+    }, loc="src/sfpages/carry_account_node.pion@stillfail")
+  }, middle=desk, loc="src/sfpages/carry_account_node.pion@stillfail")
+}

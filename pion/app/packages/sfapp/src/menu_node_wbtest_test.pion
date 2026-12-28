@@ -3,6 +3,7 @@ import "dmath"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 import "utf16"
 import "view"
@@ -30,7 +31,7 @@ fn menu_items_counting(labels : Array[String], chosen : Array[Int], off? : Array
   let off = match off { Some(v) => v, None => [] }
 
   collections::arr_mapi(labels, fn(i, l) {
-    Some({ label: l, icon: "", danger: false, disabled: off.contains(i), chosen: None, checkbox: false, heading: false, further: false, select: fn() { chosen.push(i) } })
+    Some(sf::menu_item_of(l, disabled=off.contains(i), fn() { chosen.push(i) }))
   })
 }
 
@@ -141,7 +142,7 @@ test "大屏, keyboard and mouse, a short window: a menu taller than it, the poi
 test "大屏, keyboard and mouse: a menu with a heading, a line and an item not to be chosen: a press on its heading, on that item and on its padding, nothing chosen, the menu open; a press outside it: closed as it goes down" {
   let t = menu_tester(1280.0, 800.0, 0)
   let chosen = []
-  let items : Array[Option[sf::MenuItem]] = [Some(sf::MenuItem::{ label: "一组", icon: "", danger: false, disabled: false, chosen: Option::None, checkbox: false, heading: true, further: false, select: fn() { chosen.push(-1) } }), Some(sf::MenuItem::{ label: "复制", icon: "", danger: false, disabled: false, chosen: Option::None, checkbox: false, heading: false, further: false, select: fn() { chosen.push(0) } }), Option::None, Some(sf::MenuItem::{ label: "删除", icon: "", danger: true, disabled: true, chosen: Option::None, checkbox: false, heading: false, further: false, select: fn() { chosen.push(1) } })]
+  let items : Array[Option[sf::MenuItem]] = [Some(sf::MenuItem::{ label: "一组", icon: "", mark: Option::None, danger: false, disabled: false, disabled_by: Option::None, stays_open: false, chosen: Option::None, checkbox: false, heading: true, further: false, quick: false, select: fn() { chosen.push(-1) }, submenu: Option::None, submenu_panel: Option::None }), Some(sf::MenuItem::{ label: "复制", icon: "", mark: Option::None, danger: false, disabled: false, disabled_by: Option::None, stays_open: false, chosen: Option::None, checkbox: false, heading: false, further: false, quick: false, select: fn() { chosen.push(0) }, submenu: Option::None, submenu_panel: Option::None }), Option::None, Some(sf::MenuItem::{ label: "删除", icon: "", mark: Option::None, danger: true, disabled: true, disabled_by: Option::None, stays_open: false, chosen: Option::None, checkbox: false, heading: false, further: false, quick: false, select: fn() { chosen.push(1) }, submenu: Option::None, submenu_panel: Option::None })]
   sf::menu(items, from=sf::at_point(600.0, 300.0))
   t.run_for(ui::move_most_ms)
   let press = fn(r : (Double, Double, Double, Double)) {
@@ -501,7 +502,7 @@ fn menu_item_doing(label : String, done : Array[String], off? : Bool, heading? :
   let off = match off { Some(v) => v, None => false }
   let heading = match heading { Some(v) => v, None => false }
 
-  Some(sf::MenuItem::{ label: label, icon: "", danger: false, disabled: off, chosen: Option::None, checkbox: false, heading: heading, further: false, select: fn() { done.push(label) } })
+  Some(sf::MenuItem::{ label: label, icon: "", mark: Option::None, danger: false, disabled: off, disabled_by: Option::None, stays_open: false, chosen: Option::None, checkbox: false, heading: heading, further: false, quick: false, select: fn() { done.push(label) }, submenu: Option::None, submenu_panel: Option::None })
 }
 
 ///|
@@ -536,4 +537,405 @@ test "大屏, keyboard and mouse: an item that asks more first (further): its ch
   if !(!end_of_long.contains("tool_node.pion")) { panic("assertion failed at menu_node_wbtest.mbt:547: " + end_of_long) }
   // (its words where they were: the chevron is not right after them)
   if !(sx + sw - 24.0 > wx + ww + 40.0) { panic("assertion failed at menu_node_wbtest.mbt:549: \{dmath::format_double_shortest(wx)} \{dmath::format_double_shortest(ww)} \{dmath::format_double_shortest(sx)} \{dmath::format_double_shortest(sw)}") }
+}
+
+///|
+test "comma wide chat move submenu draws each target station's mark instead of a missing icon" {
+  new_run()
+  let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let get_src = fn() {
+    match src.v {
+      Some(s) => s
+      Option::None => {
+        let s = sffixture::fixture("home-move")
+        src.v = Some(s)
+        s
+      }
+    }
+  }
+  let t = ui::Tester::new(fn(c) { view(c, get_src()) }, tree=fn(root) {
+    app_tree(get_src())(root)
+  }, w=1280.0, h=800.0, platform=0, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/menu_node_wbtest_test.pion:556@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let (x, y) = collections::opt_unwrap(t.find("整理发布清单"))
+  t.right_click(x, y)
+  t.run_for(ui::move_most_ms)
+  let (mx, my) = collections::opt_unwrap(t.find(sf::t("web-pages.stations.move.menu")))
+  t.move_to(mx, my)
+  t.run_for(sf::submenu_open_ms + ui::move_most_ms)
+  let check = fn(prefix : String, expected : String) {
+    let row = match collections::arr_iter(t.semantics()).find_first(fn(g) { g.role == .MenuItem && !g.hidden && g.label.starts_with(prefix) }) {
+      Some(r) => r
+      Option::None => panic("missing move target " + prefix + ": " + move_all_words(t))
+    }
+    let (rx, ry, rw, rh) = row.rect
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let mut found = ""
+    for d in tree.drawn() {
+      let name = tree.drawn_name(d.id)
+      if (name.starts_with("/icon/") || name.starts_with("sf/pic/glyph/")) && d.x >= rx && d.y >= ry && d.x + d.w <= rx + rw && d.y + d.h <= ry + rh {
+        found = name
+        break
+      }
+    }
+    if found != expected {
+      panic("move submenu row " + row.label + " expected mark " + expected + ", got " + found)
+    }
+  }
+  check("Maple", "sf/pic/glyph/laptop")
+  check("Cedar", "/icon/server/")
+  check("Birch", "/icon/server/")
+  sf::set_comma_look(false)
+}
+
+///|
+fn comma_menu_tester() -> ui::Tester {
+  new_run()
+  // (made as the window is, so it reads the look the window's run says)
+  let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let made = fn() {
+    match src.v {
+      Some(s) => s
+      Option::None => {
+        let s = sffixture::fixture("chat")
+        src.v = Some(s)
+        s
+      }
+    }
+  }
+  sfbase::open_chat(chat_a)
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/menu_node_wbtest_test.pion:608@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "Comma, a wide window, by the keyboard: an item's own menu beside it closed by Left or Escape alone, the focus back on that item, the arrows on from there" {
+  let t = comma_menu_tester()
+  let done = []
+  let sub = fn() -> Array[Option[sf::MenuItem]] { [menu_item_doing("子一", done), menu_item_doing("子二", done)] }
+  let panel = fn(v : view::View, _ : () -> Unit) -> Unit { sf::words_node(v, fn() { "面板的字" }, fn() { sf::meta }, loc="src/sfapp/menu_node_wbtest_test.pion:612@stillfail") |> ignore }
+  for kind in ["items", "panel"] {
+    let more = if kind == "items" { sf::menu_item_of("更多", fn() { }, submenu=sub) } else { sf::menu_item_of("更多", fn() { }, submenu_panel=panel) }
+    for key in [ui::key_code_left, ui::key_escape] {
+      // (its panel is not a menu: Left is what it holds)
+      if kind == "panel" && key == ui::key_code_left { continue }
+      sf::menu([menu_item_doing("一项", done), Some(more), menu_item_doing("三项", done)], from=sf::at_point(600.0, 300.0))
+      t.run_for(ui::move_most_ms)
+      let at = fn() { collections::opt_map(t.focused(), fn(s) { s.label }).unwrap_or("none") }
+      let shown = fn() { t.rect_of(if kind == "items" { "子一" } else { "面板的字" }) is Some(_) }
+      t.key(ui::key_code_down)
+      t.key(ui::key_code_down)
+      if at() != "更多" { panic("\{kind} \{key}: on \{at()} before") }
+      t.key(ui::key_code_right)
+      t.run_for(ui::move_most_ms)
+      if !shown() || at() == "更多" { panic("\{kind} \{key}: open \{shown()} on \{at()}") }
+      t.key(key)
+      t.run_for(ui::move_most_ms)
+      if shown() || !sf::presenting() || at() != "更多" { panic("\{kind} \{key}: closed \{!shown()}, the menu open \{sf::presenting()}, on \{at()}") }
+      t.key(ui::key_code_down)
+      if at() != "三项" { panic("\{kind} \{key}: Down went to \{at()}") }
+      t.key(ui::key_escape)
+      t.run_for(ui::move_most_ms)
+      if sf::presenting() { panic("\{kind} \{key}: the menu still open") }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "Comma cascade menu keeps one short pick on repeated presses, before and after a reply" {
+  for delayed in [false, true] {
+    for key in ["click", "enter", "space", "right"] {
+      let t = comma_menu_tester()
+      let from = sf::at_point(980.0, 300.0)
+      let ready = signals::signal(!delayed)
+      let calls = signals::ref_new(0)
+      sf::menu([Some(sf::menu_item_of("Switch station", further=true, fn() {
+        calls.v += 1
+        sfbase::press_wait(fn() { ready.get() }, fn() {
+          sf::pick("Stations", [sf::choice("a", "Cedar"), sf::choice("b", "Maple")], "", fn(_) { }, from=from, search=false)
+        }) |> ignore
+      }))], from=from)
+      t.run_for(ui::move_most_ms)
+      let row = tree_said(.MenuItem, "Switch station")
+      let press = fn() {
+        if key == "click" {
+          t.tap_text("Switch station")
+        } else {
+          // The child takes focus when it opens. Send each key to the same parent row.
+          collections::opt_unwrap(ui::view_tree()).focus_to(row, visible=true) |> ignore
+          if !t.key_named(key) { panic("unknown menu key " + key) }
+        }
+        t.run_for(ui::move_most_ms)
+      }
+      press()
+      if delayed {
+        press()
+        if calls.v != 1 || t.all(.Menu).length() != 1 { panic("a pending pick opened twice") }
+        ready.set(true)
+        t.run_for(ui::move_most_ms)
+      }
+      press()
+      press()
+      let children = t.all(.Menu).length() - 1
+      if children != 1 || t.all(.MenuItem, label="Cedar").length() != 1 || calls.v != 1 {
+        panic("\{key} delayed=\{delayed}: \{children} open submenus, \{calls.v} selections")
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+fn menu_branch(label : String, rows : Array[Option[sf::MenuItem]], gone : Array[String]) -> Option[sf::MenuItem] {
+  Some(sf::menu_item_of(label, further=true, fn() {
+    sf::menu(rows, from=sf::at_point(980.0, 300.0), gone=fn() { gone.push(label) })
+  }))
+}
+
+///|
+fn menu_press_branch(t : ui::Tester, label : String) -> Unit {
+  t.tap_text(label)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "Comma cascade menu replaces siblings at either depth and accepts another choice after replacement" {
+  for pair in [(false, false), (true, false), (false, true), (true, true)] {
+    let (nested, by_key) = pair
+    let t = comma_menu_tester()
+    let gone : Array[String] = []
+    let rows = collections::arr_map(["First", "Second", "Third"], fn(label) {
+      menu_branch(label, [Some(sf::menu_item_of("Child " + label, fn() { }))], gone)
+    })
+    sf::menu(if nested { [menu_branch("Parent", rows, gone)] } else { rows }, from=sf::at_point(980.0, 300.0))
+    t.run_for(ui::move_most_ms)
+    if nested { menu_press_branch(t, "Parent") }
+    let children = if nested { 2 } else { 1 }
+    let expected : Array[String] = []
+    for name in ["First", "Second", "Third"] {
+      if by_key {
+        // Keep the old branch open through the choice. Pointer down can dismiss it first.
+        collections::opt_unwrap(ui::view_tree()).focus_to(tree_said(.MenuItem, name), visible=true) |> ignore
+        t.key(ui::key_code_right)
+        t.run_for(ui::move_most_ms)
+      } else {
+        menu_press_branch(t, name)
+      }
+      if t.all(.Menu).length() - 1 != children || t.find("Child " + name) is Option::None || gone != expected {
+        panic("\{name} nested=\{nested} key=\{by_key}: \{t.all(.Menu).length() - 1} child panels, closed " + gone.join(", "))
+      }
+      expected.push(name)
+    }
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+    if t.all(.Menu).length() != children || gone != expected { panic("Escape must close one level") }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "Comma cascade menu clears all descendants on hover and lights only the active parent" {
+  for target in ["Plain", "Inline", "Panel"] {
+    let t = comma_menu_tester()
+    let gone : Array[String] = []
+    let leaf = Some(sf::menu_item_of("Leaf", fn() { }))
+    sf::menu([
+      menu_branch("Parent", [menu_branch("Nested", [leaf], gone)], gone),
+      Some(sf::menu_item_of("Plain", fn() { })),
+      Some(sf::menu_item_of("Inline", fn() { }, submenu=fn() { [Some(sf::menu_item_of("Inline choice", fn() { }))] })),
+      Some(sf::menu_item_of("Panel", fn() { }, submenu_panel=fn(v, _) {
+        sf::words_node(v, fn() { "Panel text" }, fn() { sf::meta }, loc="src/sfapp/menu_node_wbtest_test.pion@stillfail") |> ignore
+      })),
+    ], from=sf::at_point(980.0, 300.0))
+    t.run_for(ui::move_most_ms)
+    let parent = collections::opt_unwrap(tree_said(.MenuItem, "Parent"))
+    let lit = fn() { collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).any(fn(d) { d.id == parent && d.ground != 0L }) }
+    menu_press_branch(t, "Parent")
+    menu_press_branch(t, "Nested")
+    if !lit() || t.all(.Menu).length() != 3 { panic("parent or nested menu missing") }
+    let (x, y) = collections::opt_unwrap(t.find(target))
+    t.move_to(x, y)
+    t.run_for(sf::submenu_open_ms + ui::move_most_ms)
+    if lit() || gone != ["Nested", "Parent"] || t.find("Leaf") is Some(_) { panic(target + ": old branch still active") }
+    let menus = if target == "Inline" { 2 } else { 1 }
+    if t.all(.Menu).length() != menus || (t.find("Inline choice") is Some(_)) != (target == "Inline") ||
+    (t.find("Panel text") is Some(_)) != (target == "Panel") {
+      panic("wrong submenu after hovering " + target)
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "Comma cascade menu drops a late reply after the parent chooses a different row" {
+  for other in ["Immediate", "Pending", "Inline"] {
+    let t = comma_menu_tester()
+    let ready = signals::signal(false)
+    let next = signals::signal(other == "Immediate")
+    let released = signals::ref_new(0)
+    let from = sf::at_point(980.0, 300.0)
+    let results = fn() { [Some(sf::menu_item_of("Result", fn() { }))] }
+    let sibling = if other == "Inline" {
+      sf::menu_item_of(other, fn() { }, submenu=results)
+    } else {
+      sf::menu_item_of(other, further=true, fn() {
+        sfbase::press_wait(fn() { next.get() }, fn() { sf::menu(results(), from=from) }) |> ignore
+      })
+    }
+    sf::menu([
+      Some(sf::menu_item_of("Waiting", further=true, fn() {
+        sfbase::press_wait(fn() { ready.get() }, fn() { panic("stale reply opened a submenu") }, let_go=fn() { released.v += 1 }) |> ignore
+      })),
+      Some(sibling),
+    ], from=from)
+    t.run_for(ui::move_most_ms)
+    menu_press_branch(t, "Waiting")
+    menu_press_branch(t, other)
+    if (t.find("Result") is Some(_)) != (other != "Pending") { panic("wrong branch on choosing " + other) }
+    ready.set(true)
+    t.run_for(ui::move_most_ms)
+    if other == "Pending" {
+      if t.all(.Menu).length() != 1 { panic("stale reply closed the pending menu") }
+      next.set(true)
+      t.run_for(ui::move_most_ms)
+    }
+    if released.v != 1 || t.find("Result") is Option::None || t.all(.Menu).length() != 2 {
+      panic("late reply changed the active branch: " + other)
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+/// Use Right so a pointer down outside a submenu does not dismiss it before the choice.
+fn menu_waiting_sibling(action : String) -> Unit {
+  let t = comma_menu_tester()
+  let from = sf::at_point(980.0, 300.0)
+  let gone : Array[String] = []
+  let ready = signals::signal(false)
+  let requests = signals::ref_new(0)
+  let released = signals::ref_new(0)
+  let leaf = Some(sf::menu_item_of("Leaf", fn() { }))
+  sf::menu([
+    menu_branch("Parent", [menu_branch("Nested", [leaf], gone)], gone),
+    Some(sf::menu_item_of("Waiting B", further=true, fn() {
+      requests.v += 1
+      sfbase::press_wait(fn() { ready.get() }, fn() {
+        sf::menu([Some(sf::menu_item_of("Result", fn() { }))], from=from)
+      }, let_go=fn() { released.v += 1 }) |> ignore
+    })),
+  ], from=from)
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let row = fn(label : String) {
+    guard tree_said(.MenuItem, label) is Some(id) else { panic("missing menu row " + label) }
+    id
+  }
+  let parent = row("Parent")
+  let waiting = row("Waiting B")
+  let press = fn(label : String) {
+    tree.focus_to(Some(row(label)), visible=true) |> ignore
+    t.key(ui::key_code_right)
+    t.run_for(ui::move_most_ms)
+  }
+  let lit = fn(id : view::NodeId) {
+    collections::arr_iter(tree.drawn()).any(fn(d) { d.id == id && d.ground != 0L })
+  }
+  press("Parent")
+  let nested = row("Nested")
+  if action == "Escape" { press("Nested") }
+  press("Waiting B")
+  // Test the submenu highlight alone, without keyboard focus on either root row.
+  tree.focus_to(Some(row(if action == "Escape" { "Leaf" } else { "Nested" })), visible=true) |> ignore
+  t.run_for(ui::move_most_ms)
+  let kept = lit(parent) && !lit(waiting)
+  if requests.v != 1 || released.v != 0 || !gone.is_empty() { panic("expected a pending choice") }
+  if action == "Escape" {
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+  } else if action == "Nested" {
+    menu_press_branch(t, "Nested")
+  } else {
+    press("Parent")
+    tree.focus_to(Some(row("Nested")), visible=true) |> ignore
+  }
+  // Deliver the first reply after its choice has been superseded.
+  ready.set(true)
+  t.run_for(ui::move_most_ms)
+  let expected = if action == "Escape" { ["Nested"] } else { [] }
+  let panels = if action == "Nested" { 3 } else { 2 }
+  if gone != expected || tree_said(.MenuItem, "Nested") != Some(nested) || t.all(.Menu).length() != panels ||
+  released.v != 1 || t.find("Result") is Some(_) {
+    panic("\{action}: branch changed, released=\{released.v}, gone=" + gone.join(", "))
+  }
+  let still_lit = lit(parent) && !lit(waiting)
+  ready.set(false)
+  press("Waiting B")
+  ready.set(true)
+  t.run_for(ui::move_most_ms)
+  if !kept || !still_lit || requests.v != 2 || released.v != 1 || t.find("Result") is Option::None ||
+  t.all(.Menu).length() != 2 || !lit(waiting) || lit(parent) {
+    panic("\{action}: parent lit while waiting=\{kept}, after=\{still_lit}, requests=\{requests.v}")
+  }
+  let closed = if action == "Parent" { ["Parent"] } else { ["Nested", "Parent"] }
+  if gone != closed { panic("wrong branch closed on reply") }
+  sf::set_comma_look(false)
+}
+
+///|
+test "Comma cascade menu keeps its parent while a sibling waits and Escape pops a child" {
+  menu_waiting_sibling("Escape")
+}
+
+///|
+test "Comma cascade menu keeps its parent while a sibling waits and a child opens" {
+  menu_waiting_sibling("Nested")
+}
+
+///|
+test "Comma cascade menu keeps its parent while a sibling waits and the parent is pressed again" {
+  menu_waiting_sibling("Parent")
+}
+
+///|
+test "Comma cascade menu accepts only one closing choice in an event" {
+  let t = comma_menu_tester()
+  let chosen : Array[Int] = []
+  sf::menu(menu_items_counting(["First", "Second"], chosen), from=sf::at_point(980.0, 300.0))
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let first = collections::opt_unwrap(tree_said(.MenuItem, "First"))
+  let second = collections::opt_unwrap(tree_said(.MenuItem, "Second"))
+  tree.event(t.time(), fn() {
+    tree.run_press(first) |> ignore
+    tree.run_press(second) |> ignore
+  })
+  t.run_for(ui::move_most_ms)
+  if chosen != [0] || sf::presenting() { panic("a closing menu accepted another choice") }
+  sf::set_comma_look(false)
+}
+
+///|
+test "menu drill-down on a desktop without Comma and a small sheet returns one level at a time" {
+  for small in [false, true] {
+    let t = if small { menu_tester(390.0, 844.0, 2) } else { menu_tester(1280.0, 800.0, 0) }
+    sf::set_comma_look(small)
+    let gone : Array[String] = []
+    let leaf = Some(sf::menu_item_of("Leaf", fn() { }))
+    sf::menu([menu_branch("Parent", [menu_branch("Nested", [leaf], gone)], gone)], from=sf::at_point(180.0, 700.0))
+    t.run_for(ui::move_most_ms)
+    menu_press_branch(t, "Parent")
+    menu_press_branch(t, "Nested")
+    if t.find("Leaf") is Option::None || !gone.is_empty() { panic("expected two levels") }
+    for label in ["Nested", "Parent"] {
+      t.back()
+      t.run_for(ui::move_most_ms)
+      if t.find(label) is Option::None || collections::arr_last(gone) != Some(label) { panic("Back skipped " + label) }
+    }
+    if gone != ["Nested", "Parent"] { panic("a level closed twice") }
+    sf::set_comma_look(false)
+  }
 }

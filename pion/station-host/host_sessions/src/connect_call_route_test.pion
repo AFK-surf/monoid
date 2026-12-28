@@ -1,0 +1,32 @@
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+// Whose a thread is that another station's chat posts in through a connect of this station (connects/workspace.ts, the
+// `connect.call` api): `connect_threads` alone says it, and what follows in the thread goes where it says.
+
+fn ccr_station(db : sql_db::Db, channel : String, thread_ts : String) -> String {
+  match db.first("SELECT station FROM connect_threads WHERE connect='c1' AND channel=?1 AND thread_ts=?2",[base_codec::json_str(channel),base_codec::json_str(thread_ts)]) {
+    Ok(Some(r)) => text_column(r,"station")
+    Ok(None) => ""
+    Err(e) => panic(e.message)
+  }
+}
+
+test "a thread another station's chat posts in comes back to it; one a third station has, and one a chat here has, stay theirs" (w : World) {
+  station_sys::set_world(w)
+  let dir = tws_dir()
+  let db = match sql_db::Db::attach(dir+"/stillfail.db",wait_ms=5000) { Ok(db) => db; Err(e) => panic(e.message) }
+  let run = fn(sql : String) -> Unit { match db.run(sql,[]) { Ok(_) => (); Err(e) => panic(sql+": "+e.message) } }
+  run("INSERT INTO connect_threads(connect, channel, thread_ts, station) VALUES('c1','C4','7781.1','st-c')")
+  run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(901,'slack:T1','C1','1700.1',1)")
+  run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(901,'s1','c1',1)")
+  for at in [("C2","7777.1"),("D5","7780.1"),("C4","7781.1"),("C1","1700.1")] {
+    debug_assert(record_connect_call_route(dir,"st-a","c1",at.0,at.1,"st-b",true) == Ok(()), at.0)
+  }
+  debug_assert(ccr_station(db,"C2","7777.1") == "st-b" && ccr_station(db,"D5","7780.1") == "st-b", "what it starts or posts in comes back to it")
+  debug_assert(ccr_station(db,"C4","7781.1") == "st-c", "a third station's stays there")
+  debug_assert(ccr_station(db,"C1","1700.1") == "", "one of a chat here stays here")
+  db.close()
+  uc_rm_rf(dir)
+}

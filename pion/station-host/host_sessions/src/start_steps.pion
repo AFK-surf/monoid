@@ -1,0 +1,43 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+
+// What the actor's start is on, named for a stall there (`ActorWatch::at_sub`), and how long each part of it took, said
+// in one line as its first round begins: a start waits on files and the store before it serves anyone, and which of them
+// it waited on is known by this alone.
+struct StartSteps {
+  watch : ActorWatch
+  // The part it is on and since when (the monotonic clock, in milliseconds); 0: none yet.
+  mut sub : Int
+  mut since : Int64
+  took : Array[(String, Int64)]
+}
+
+fn StartSteps::new(watch : ActorWatch) -> StartSteps { StartSteps::{ watch, sub: 0, since: 0L, took: [] } }
+
+// The start goes on to part `sub` (`SUB_START_*`; 0: past the last) at `now`.
+fn StartSteps::next(self : StartSteps, sub : Int, now : Int64) -> Unit {
+  if self.sub != 0 { self.took.push((sub_step_name(STEP_STARTING, self.sub), now - self.since)) }
+  self.sub = sub
+  self.since = now
+  self.watch.at_sub(sub)
+}
+
+fn StartSteps::to(self : StartSteps, sub : Int) -> Unit { self.next(sub, clock_monotonic_us() / 1000L) }
+
+fn StartSteps::fields(self : StartSteps) -> Array[(String, base_codec::Json)] {
+  let mut total = 0L
+  let parts : Array[(String, base_codec::Json)] = []
+  for part in self.took {
+    let (name, ms) = part
+    total += ms
+    parts.push((name, sql_db::int64_to_json(ms)))
+  }
+  [("totalMs", sql_db::int64_to_json(total)), ("partsMs", base_codec::json_obj(parts))]
+}
+
+// The start is done: how long each part took said once.
+fn StartSteps::say(self : StartSteps, w : World) -> Unit {
+  self.to(0)
+  host_upkeep::station_log_info(w, "sessions", "sessions actor started", self.fields())
+}

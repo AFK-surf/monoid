@@ -1,0 +1,168 @@
+import "base_codec"
+import "crypto"
+import "protocol"
+import "views"
+import "present"
+
+fn pace_filter_tuples(list : Option[base_codec::Json], lo : Int, hi : Int) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  match list {
+    Some(base_codec::Json::Arr(xs)) => {
+      for r in xs {
+        match r {
+          base_codec::Json::Arr(rx) if rx.length() >= 1 => {
+            match pace_int_opt(rx[0]) {
+              Some(v) if v >= lo && v < hi => out.push(r)
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Computes the 16-hex prefix SHA-256 over the canonical compact prefix `[from_hour, since_hour)` and
+/// `[(from_hour + 184) * 4, since_quarter)` (spec § 1.4). Identical to TS `pacePrefixSha`.
+fn pace_reference_sha(compact : base_codec::Json, from_hour : Int, since_hour : Int, since_quarter : Int) -> String {
+  let from_quarter = (from_hour + 184) * 4
+  let ids : Array[base_codec::Json] = []
+  let profiles : Array[(String, base_codec::Json)] = []
+  match base_codec::json_get(compact, "profiles") {
+    Some(base_codec::Json::Obj(fields)) => {
+      let sorted = views::js_sort(fields, fn(a : (String, base_codec::Json), b : (String, base_codec::Json)) -> Int {
+        protocol::compare_utf16(a.0, b.0)
+      })
+      for f in sorted {
+        ids.push(base_codec::json_str(f.0))
+        match f.1 {
+          base_codec::Json::Arr(pair) if pair.length() == 2 => {
+            let qs = pace_filter_tuples(Some(pair[0]), from_hour, since_hour)
+            let sp = pace_filter_tuples(Some(pair[1]), from_hour, since_hour)
+            if qs.length() > 0 || sp.length() > 0 {
+              profiles.push((f.0, base_codec::json_arr([base_codec::json_arr(qs), base_codec::json_arr(sp)])))
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let prefix_obj = base_codec::json_obj([
+    ("fromHour", base_codec::json_int(from_hour)),
+    ("sinceHour", base_codec::json_int(since_hour)),
+    ("sinceQuarter", base_codec::json_int(since_quarter)),
+    ("ids", base_codec::json_arr(ids)),
+    ("profiles", base_codec::json_obj(profiles)),
+    ("speedHours", base_codec::json_arr(pace_filter_tuples(base_codec::json_get(compact, "speedHours"), from_hour, since_hour))),
+    ("speedQuarters", base_codec::json_arr(pace_filter_tuples(base_codec::json_get(compact, "speedQuarters"), from_quarter, since_quarter))),
+    ("cacheHours", base_codec::json_arr(pace_filter_tuples(base_codec::json_get(compact, "cacheHours"), from_hour, since_hour))),
+    ("cacheQuarters", base_codec::json_arr(pace_filter_tuples(base_codec::json_get(compact, "cacheQuarters"), from_quarter, since_quarter))),
+  ])
+  crypto::sha256_hex(base_codec::json_stringify(prefix_obj).to_bytes()).slice(0, 16)
+}
+
+test "pace bytes: raw and written slices match the codec, streamed prefixes match the old tree" {
+  let slices = pace_empty_slices()
+  for raw in [
+    "{\"compact\":1,\"fromHour\":1,\"profiles\":{},\"speedHours\":[],\"speedQuarters\":[],\"cacheHours\":[],\"cacheQuarters\":[]}",
+    "{\"compact\":1,\"fromHour\":1,\"profiles\":{\"b\":[[],[[1,\"a b\",-0.0]]],\"z\":[[[2,1.2,[]]],[]]},\"speedHours\":[[2,\"s\",0,1]],\"speedQuarters\":[[740,\"s\",1,2]],\"cacheHours\":[],\"cacheQuarters\":[],\"nowAt\":3}",
+    "{\"compact\":1,\"fromHour\":1,\"profiles\":{\"b\":[[],[[1,\"a\\u0020b\",1]]],\"z\":[[], [[2,\"\\/\",0]]]},\"speedHours\":[],\"speedQuarters\":[],\"cacheHours\":[[3,\"m\",\"r\",1,2,3,4,5,6,7,8,9]],\"cacheQuarters\":[]}",
+    "{\"compact\":1,\"fromHour\":1,\"profiles\":{\"z\":[[],[]],\"a\\\"b\":[[],[[3,\"\\\\\",2]]]},\"extra\":1}",
+    "{\"compact\":1,\"fromHour\":1,\"profiles\":{\"z\":[[],[]],\"z\":[[],[[2,\"\",1]]]},\"speedHours\":[],\"speedQuarters\":[],\"cacheHours\":[],\"cacheQuarters\":[]}",
+    "{\"compact\":1,\"fromHour\":1,\"profiles\":{\"x\":[[],[[4,\"\",1],[1,\"\",2]]]},\"speedHours\":[],\"speedQuarters\":[],\"cacheHours\":[],\"cacheQuarters\":[]}",
+  ] {
+    let c = pcm_json(raw)
+    let seeded = pace_seed_raw_slices(raw, c)
+    if raw.contains("-0.0") { pcm_must(seeded.profiles.length() == 2 && seeded.speed_h.is_some(), "seed") }
+    if raw.contains("\\") || raw.contains("\"z\":[[],[]]") { pcm_must(seeded.profiles.length() == 0, "unsafe seed") }
+    pcm_must(pace_stringify_compact(c, seeded) == pcm_text(c), "seeded")
+    pcm_must(pace_stringify_compact(c, slices) == pcm_text(c), "next")
+    pcm_must(pace_stringify_compact(c, slices) == pcm_text(c), "meta")
+    for h in 1..<6 {
+      let want = pace_reference_sha(c, 1, h, 739 + h)
+      pcm_must(pace_prefix_sha(c, 1, h, 739 + h) == want, "plain prefix")
+      pcm_must(pace_prefix_sha_with_slices(c, 1, h, 739 + h, Some(seeded)) == want, "cached prefix")
+    }
+  }
+  for n in [0, 1, 5, 2] {
+    let c = pcm_wire(encode_pace_compact(pcm_view(n, PCM_FROM, 12, n)))
+    pcm_must(pace_stringify_compact(c, slices) == pcm_text(c) && slices.profiles.length() == n, "prune")
+    pcm_must(pace_bounds_canonical(c) == pace_bounds(c), "bounds")
+  }
+  for raw in ["{}", "{\"profiles\":{\"a\":[[],[[3,\"\",2]]]}}", "{\"speedHours\":[[5,\"\",0,0]]}", "{\"cacheQuarters\":[[800,\"m\",\"r\",1,2,3,4,5,6,7,8,9]]}"] {
+    let c = pcm_json(raw)
+    pcm_must(pace_bounds_canonical(c) == pace_bounds(c), "one list")
+  }
+}
+
+test "pace bytes: invalid full input refuses even a shadowed profile" {
+  let good = pcm_json("{\"compact\":1,\"fromHour\":1,\"profiles\":{}}")
+  let bad = base_codec::Json::Null
+  for key in ["compact", "fromHour", "profiles", "speedHours", "cacheHours", "speedQuarters", "cacheQuarters"] {
+    pcm_must(merge_pace_full_compact(None, present::cj_with(good, key, bad)) is PaceMerge::Refetch, key)
+  }
+  let valid = pcm_json("[[],[]]")
+  for ps in [base_codec::json_obj([("a", bad), ("a", valid)]), base_codec::json_obj([("a", valid), ("a", bad)])] {
+    pcm_must(merge_pace_full_compact(None, present::cj_with(good, "profiles", ps)) is PaceMerge::Refetch, "duplicate")
+  }
+}
+
+test "pace bytes: a changed tail keeps only a proven prefix" {
+  let view = pcm_view(3, PCM_FROM, 12, 0)
+  let prev = encode_pace_compact(view)
+  let (req, said) = pcm_tail(prev, pcm_view(3, PCM_FROM, 12, 1), PCM_FROM)
+  let held = pace_held_of(view, 0)
+  pcm_must(pace_take_said(held, true, said, "", Some(req)).is_some() && held.prefix_key.length() > 0 && held.prefix_sha == req.prefix, "prefix held")
+  let c = held.compact.unwrap_or(base_codec::Json::Null)
+  pcm_must(pace_reference_sha(c, req.from_hour, req.since_hour, req.since_quarter) == req.prefix, "unchanged bytes")
+  pcm_must(pace_stringify_compact(c, held.text_slices) == pcm_text(c), "tail write")
+  for key in ["speedHours", "cacheHours", "speedQuarters", "cacheQuarters", "profiles"] {
+    let early = present::cj_with(said, key, base_codec::json_get(prev, key).unwrap_or(base_codec::Json::Null))
+    let kept = [false]
+    match merge_pace_tail_compact(prev, early, Some(req), prefix_kept=kept) {
+      PaceMerge::Kept(_, _, _) => pcm_must(!kept[0], key)
+      _ => panic("valid early tuple")
+    }
+  }
+}
+
+test "pace bytes: old numeric spelling and a partial full update keep the right bytes" {
+  let raw = "{\"compact\":1,\"fromHour\":1,\"profiles\":{\"a\":[[],[[1,\"\",1.0]]],\"b\":[[],[[3,\"\",1]]]},\"speedHours\":[],\"speedQuarters\":[],\"cacheHours\":[],\"cacheQuarters\":[]}"
+  let prev = pcm_json(raw)
+  let old = pace_seed_raw_slices(raw, prev)
+  let text = raw.replace("1.0", "1").replace("[3,", "[4,")
+  let said = pcm_json(text)
+  match merge_pace_full_compact(Some(prev), said) {
+    PaceMerge::Kept(c, _, true) => {
+      let slices = pace_seed_raw_slices(text, said, merged=Some(c), previous=Some(old))
+      let expected = raw.replace("[3,", "[4,")
+      let prefix = pace_reference_sha(pcm_json(expected), 1, 5, 741)
+      // The new b shares its empty quota array with the old b. Its merged node
+      // cannot use the raw text until the writer has encoded that node itself.
+      pcm_must(slices.profiles.length() == 1 && slices.profiles.contains("a"), "only the old a")
+      pcm_must(pcm_text(c) == expected, "keep old spelling")
+      pcm_must(pace_prefix_sha_with_slices(c, 1, 5, 741, Some(slices)) == prefix, "before refill")
+      pcm_must(pace_stringify_compact(c, slices) == expected, "encode b")
+      pcm_must(slices.profiles.length() == 2 && slices.profiles.contains("b"), "refill b")
+      pcm_must(pace_stringify_compact(c, slices) == expected, "reuse both")
+      pcm_must(pace_prefix_sha_with_slices(c, 1, 5, 741, Some(slices)) == prefix, "after refill")
+    }
+    _ => panic("partial full change")
+  }
+}
+
+test "pace bytes: a new id or a new bound invalidates the prefix" {
+  let view = pcm_view(3, PCM_FROM, 12, 0)
+  let prev = encode_pace_compact(view)
+  for next in [pcm_view(4, PCM_FROM, 12, 1), pcm_view(3, PCM_FROM, 14, 1), pcm_view(3, PCM_FROM + 1, 12, 1)] {
+    let (req, said) = pcm_tail(prev, next, PCM_FROM)
+    let held = pace_held_of(view, 0)
+    held.prefix_key = "old"
+    pcm_must(pace_take_said(held, true, said, "", Some(req)).is_some() && held.prefix_key == "", "invalidate")
+  }
+}

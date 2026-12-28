@@ -12,10 +12,12 @@ struct ScreenResolution {
   ask : (Array[(String,base_codec::Json)]) -> Option[base_codec::Json]
   views : ScreenViews
   screen : String
+  /// Its scale, read or set to a percent (Windows alone: screen_scale.pion); none: a display whose scale is not changed.
+  scale : Option[(Option[Int]) -> Option[base_codec::Json]]
 }
 
 fn helper_screen_resolution(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, views : ScreenViews, screen : String) -> ScreenResolution {
-  ScreenResolution::{views,screen,ask:fn(more : Array[(String,base_codec::Json)]) -> Option[base_codec::Json] {
+  ScreenResolution::{views,screen,scale:None,ask:fn(more : Array[(String,base_codec::Json)]) -> Option[base_codec::Json] {
     let fields = [("op",base_codec::json_str("resolution"))]
     for f in more { fields.push(f) }
     // (the display a view captures: the helper's own where it made one)
@@ -84,11 +86,12 @@ fn screen_resolution_state(told : base_codec::Json) -> String {
   screen_packet(3,base_codec::json_stringify(base_codec::json_obj([("resolution",base_codec::json_obj(now))])))
 }
 
-/// As it is now, as the state that tells it ("" where none).
+/// As it is now, its scale too, as the states that tell them ("" where none).
 fn ScreenResolution::read(self : ScreenResolution) -> String {
+  let scale = self.read_scale()
   match (self.ask)([]) {
-    Some(told) => screen_resolution_state(told)
-    None => ""
+    Some(told) => scale+screen_resolution_state(told)
+    None => scale
   }
 }
 
@@ -113,7 +116,7 @@ fn ScreenResolution::set(self : ScreenResolution, width : Int, height : Int, hz 
 }
 
 /// A view ended (after it left the screen's views; any view, one that only watched too): where it was the last, the
-/// mode the screen was in before a view changed it.
+/// mode the screen was in before a view changed it, then its scale.
 fn ScreenResolution::put_back(self : ScreenResolution) -> Unit {
   if let Some(kept) = self.views.take_mode_if_last(self.screen) {
     if let Ok(Obj(fields)) = base_codec::json_parse(kept) {
@@ -121,4 +124,5 @@ fn ScreenResolution::put_back(self : ScreenResolution) -> Unit {
       if (self.ask)(fields) is None { self.views.keep_mode(self.screen,kept) }
     }
   }
+  self.put_scale_back()
 }

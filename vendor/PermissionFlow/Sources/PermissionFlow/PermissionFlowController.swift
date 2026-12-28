@@ -13,7 +13,15 @@ public final class PermissionFlowController: ObservableObject {
     private let systemSettingsBundleIdentifier = "com.apple.systempreferences"
 
     /// Apps currently represented in the floating panel.
-    @Published public private(set) var droppedApps: [URL]
+    @Published public private(set) var droppedApps: [URL] {
+        didSet {
+            // A different app name can rewrap the guide or add the copy button.
+            guard oldValue.first != droppedApps.first,
+                  let panel, panel.isVisible, !isAwaitingSettingsWindow,
+                  pickerGuide != nil, let frame = tracker.currentFrame else { return }
+            panel.snap(to: frame)
+        }
+    }
 
     /// The permission pane currently being guided.
     /// stillfail: internal(set) so unit tests can exercise panel views for a pane without launching System Settings.
@@ -25,16 +33,87 @@ public final class PermissionFlowController: ObservableObject {
     /// Read-only permission results supplied by the owning authorization window.
     @Published public var guidanceSteps: [(pane: PermissionFlowPane, granted: Bool)] = []
 
+    /// stillfail: how far the 27.3 steps are.
+    @Published private(set) var progress = GuideProgress(pane: .accessibility)
+    /// stillfail: the app is in the control list for the apps a person chose alone. macOS offers every app only as one is
+    /// added to it: the first step has it taken out before.
+    @Published public var hasChosenAppsOnly = false
+    /// stillfail: the time the steps are followed by; a test's own.
+    var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+
     /// Drives the header icon animation while the app card is being dragged.
     @Published var isDraggingApp = false
 
     /// stillfail: edge of System Settings where the floating panel sits, so the header arrow points at the window.
     @Published var panelPlacementEdge: FloatingDropPanel.PlacementEdge = .below
 
+    /// True while System Settings has been asked to open but its window is
+    /// not on screen yet. The floating panel shows a loading state instead of
+    /// the drag guide.
+    @Published var isAwaitingSettingsWindow = false
+
+    /// stillfail: the macOS the guide is for: this one's, or a test's.
+    let operatingSystemVersion: OperatingSystemVersion
+
+    /// How macOS 27.3 and later adds an app (its list takes no drop); nil where the app is dragged into the list.
+    var pickerGuide: PermissionFlowPane.PickerGuide? {
+        currentPane?.pickerGuide(operatingSystemVersion: operatingSystemVersion)
+    }
+
+    /// stillfail: whether the panel says those steps now, some of them answers to System Settings' own dialogs.
+    public var saysSteps: Bool { isFlowActive && pickerGuide != nil }
+
+    /// stillfail: whether the guide is up (or about to be, System Settings still opening): not once the person closed it.
+    public var isGuiding: Bool { isFlowActive }
+
+    /// stillfail: whether the grant of the pane guided is had, and its steps are not shown done for a beat yet.
+    public var isFinishing: Bool { saysSteps && progress.isFinishing(at: now()) }
+
+    /// stillfail: the host looked at the grants as a new process has them: whether the pane guided has its own, by a look
+    /// that began `ago` seconds ago.
+    public func grantsLooked(at granted: [PermissionFlowPane: Bool], began ago: TimeInterval) {
+        guard let currentPane, let granted = granted[currentPane] else { return }
+        advance { $0.looked(granted: granted, began: now() - ago) }
+    }
+
+    /// stillfail: the steps from the start, System Settings and the panel left alone.
+    func guideForTest() {
+        isFlowActive = true
+        if let currentPane { progress = GuideProgress(pane: currentPane) }
+    }
+
+    /// stillfail: the person goes to a step by hand.
+    func chooseStep(_ step: Int) {
+        advance { $0.choose(step) }
+    }
+
+    /// stillfail: what is on screen, each time it is looked at.
+    func follow(_ windows: [GuideWindow]) {
+        guard saysSteps else { return }
+        advance { $0.follow(windows, at: now()) }
+    }
+
+    /// (told only of a change: the windows are looked at 30 times a second)
+    private func advance(_ change: (inout GuideProgress) -> Void) {
+        var next = progress
+        change(&next)
+        if next != progress { progress = next }
+    }
+
     /// Drives the locale environment used by the floating SwiftUI panel.
     @Published public private(set) var localeIdentifier: String?
 
     public var onDrop: ((URL) -> Void)?
+
+    /// stillfail: asks macOS for the pane's grant, which puts this app in the list, its switch off: nobody then looks for
+    /// it with the +. Asked on macOS 27.3 and later for Screen Recording, while its steps are shown.
+    public var requestAccess: ((PermissionFlowPane) -> Void)?
+    /// stillfail: macOS's message is an ordinary window: put up before System Settings has come forward, it stays behind it.
+    /// Counted from when the panel is first shown, so the steps that say what to answer are up before it.
+    static let requestDelay: TimeInterval = 1.5
+    private var cancelRequest: (() -> Void)?
+    /// The panel was not shown yet since its pane was asked for.
+    private var requestAwaitsPanel = false
 
     private let configuration: PermissionFlowConfiguration
     private let tracker = SettingsWindowTracker()
@@ -58,7 +137,8 @@ public final class PermissionFlowController: ObservableObject {
         self.init(
             configuration: configuration,
             scheduleFallback: { delay, action in
-                // stillfail: timer: deadline fallback if System Settings frame tracking does not report a window.
+                // stillfail: timer: deadline fallback if System Settings frame tracking does not report a window, and the
+                // wait for System Settings to come forward before macOS is asked for a grant.
                 let timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { _ in
                     Task { @MainActor in action() }
                 }
@@ -70,10 +150,12 @@ public final class PermissionFlowController: ObservableObject {
 
     init(
         configuration: PermissionFlowConfiguration = .init(),
+        operatingSystemVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
         scheduleFallback: @escaping (TimeInterval, @escaping @MainActor () -> Void) -> () -> Void,
         presentFallback: @escaping (PermissionFlowController) -> Void = { $0.ensurePanel().showAtScreenBottom() }
     ) {
         self.configuration = configuration
+        self.operatingSystemVersion = operatingSystemVersion
         self.scheduleFallback = scheduleFallback
         self.presentFallback = presentFallback
         self.droppedApps = configuration.requiredAppURLs.uniqueAppURLs()
@@ -106,9 +188,12 @@ public final class PermissionFlowController: ObservableObject {
 
         rememberPreviousFrontmostApplication()
         currentPane = pane
+        progress = GuideProgress(pane: pane)
         pendingLaunchSourceFrame = sourceFrameInScreen
         mergeDroppedApps(with: suggestedAppURLs)
         SystemSettings.open(url: pane.settingsURL)
+
+        guard pane.supportsFloatingAuthorizationPanel else { return }
 
         Self.activeController = self
         // stillfail: start tracking before showing so an already-open System Settings frame is known immediately,
@@ -117,10 +202,15 @@ public final class PermissionFlowController: ObservableObject {
         showPanel()
     }
 
-    /// Shows the panel immediately. If the target System Settings frame is
-    /// already known, the panel is positioned or animated into place at once.
+    /// Shows the floating guide.
+    ///
+    /// When System Settings is already on screen, the panel flies to that
+    /// window. When it is still launching, the panel appears at the click
+    /// anchor with a loading state instead of waiting invisibly.
     public func showPanel() {
         isFlowActive = true
+        letRequestGo()
+        requestAwaitsPanel = true
 
         if let settingsFrame = tracker.currentFrame {
             presentPanel(for: settingsFrame)
@@ -129,7 +219,10 @@ public final class PermissionFlowController: ObservableObject {
 
         if let sourceFrame = pendingLaunchSourceFrame {
             cancelTrackingFallback()
-            ensurePanel().show(at: sourceFrame)
+            isAwaitingSettingsWindow = true
+            let panel = ensurePanel()
+            panel.rebuildContent()
+            panel.showWaiting(anchoredAt: sourceFrame)
             return
         }
         // stillfail: without a tracked System Settings frame or source frame, keep the panel hidden until
@@ -142,7 +235,9 @@ public final class PermissionFlowController: ObservableObject {
     public func closePanel(returnToPreviousApp: Bool = false) {
         isFlowActive = false
         cancelTrackingFallback()
+        letRequestGo()
         tracker.stopTracking()
+        isAwaitingSettingsWindow = false
         panel?.close()
         panel = nil
         pendingLaunchSourceFrame = nil
@@ -222,6 +317,7 @@ public final class PermissionFlowController: ObservableObject {
                 self.presentPanel(for: frame)
             }
         }
+        tracker.onWindows = { [weak self] in self?.follow($0) }
         tracker.onTrackingEnded = { [weak self] in
             Task { @MainActor [weak self] in
                 self?.closePanel()
@@ -277,9 +373,15 @@ public final class PermissionFlowController: ObservableObject {
         return created
     }
 
-    private func presentPanel(for settingsFrame: CGRect) {
+    /// stillfail: internal so that tests can say where System Settings is.
+    func presentPanel(for settingsFrame: CGRect) {
         cancelTrackingFallback()
         let panel = ensurePanel()
+
+        if isAwaitingSettingsWindow {
+            isAwaitingSettingsWindow = false
+            panel.rebuildContent()
+        }
 
         if let sourceFrame = pendingLaunchSourceFrame {
             panel.present(from: sourceFrame, to: settingsFrame)
@@ -287,14 +389,36 @@ public final class PermissionFlowController: ObservableObject {
         } else {
             panel.snap(to: settingsFrame)
         }
+        armRequest()
+    }
+
+    /// stillfail: one request at a time, let go with the panel or as another pane is asked for.
+    private func letRequestGo() {
+        cancelRequest?()
+        cancelRequest = nil
+        requestAwaitsPanel = false
+    }
+
+    /// stillfail: the panel is shown: the request's wait begins, once for each time its pane is asked for.
+    private func armRequest() {
+        guard requestAwaitsPanel else { return }
+        requestAwaitsPanel = false
+        guard let pane = currentPane, pane == .screenRecording, pickerGuide != nil, requestAccess != nil else { return }
+        cancelRequest = scheduleFallback(Self.requestDelay) { [weak self] in
+            guard let self, self.isFlowActive, self.currentPane == pane else { return }
+            self.cancelRequest = nil
+            self.advance { $0.asked(at: self.now()) }
+            self.requestAccess?(pane)
+        }
     }
 
     private func armTrackingFallback() {
         cancelTrackingFallback()
         cancelFallback = scheduleFallback(Self.trackingFallbackDelay) { [weak self] in
-            guard let self, self.isFlowActive, !self.isPanelVisible else { return }
+            guard let self, self.isFlowActive else { return }
             self.cancelFallback = nil
-            self.presentFallback(self)
+            if !self.isPanelVisible { self.presentFallback(self) }
+            self.armRequest()
         }
     }
 

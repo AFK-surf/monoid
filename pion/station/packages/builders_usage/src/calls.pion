@@ -22,6 +22,8 @@ pub struct Call {
   pub context : Option[Double]
   pub window : Option[Double]
   pub mut gen_ms : Double
+  pub unattributed_tokens : Double
+  pub breakdown_known : Bool
 }
 
 pub struct CallState {
@@ -37,7 +39,7 @@ pub struct CallState {
 
 /// The `service_tier`s Codex is asked for Fast by (`station/src/agents/codex.ts` `serviceTier`), as its transcripts
 /// say them: "priority" for "fast" (Codex 0.171), and the tiers themselves.
-let CODEX_FAST_TIERS : Array[String] = ["priority", "fast", "ultrafast"]
+let CODEX_FAST_TIERS : ImmArray[String] = ["priority", "fast", "ultrafast"]
 
 pub fn opt_d_eq(a : Option[Double], b : Double) -> Bool {
   match a {
@@ -191,7 +193,7 @@ pub fn bytes_begins(b : Bytes, p : Bytes) -> Bool {
 
 fn wanted(runtime : String, line : Bytes) -> Bool {
   let usage_word = "\"usage\"".to_bytes()
-  if runtime == "claude" {
+  if runtime == "mar" || runtime == "claude" {
     bytes_holds(line, usage_word)
   } else if runtime == "dsh" {
     (bytes_begins(line, "{\"type\":\"assistant/message\"".to_bytes()) && bytes_holds(line, usage_word)) ||
@@ -200,7 +202,7 @@ fn wanted(runtime : String, line : Bytes) -> Bool {
     bytes_begins(line, "{\"type\":\"stillfail/usage\"".to_bytes())
   } else if runtime == "pi" {
     bytes_begins(line, "{\"type\":\"message\"".to_bytes()) && bytes_holds(line, usage_word)
-  } else if runtime == "cursor" || runtime == "devin" || runtime == "hermes" || runtime == "copilot" || runtime == "kiro" {
+  } else if runtime == "cursor" || runtime == "devin" || runtime == "hermes" || runtime == "copilot" || runtime == "kiro" || runtime == "fx" || runtime == "vibe" || runtime == "acp" {
     bytes_holds(line, "\"type\":\"usage\"".to_bytes())
   } else if runtime == "agy" {
     bytes_holds(line, "\"type\":\"usage\"".to_bytes()) ||
@@ -255,6 +257,8 @@ fn handle_grok(
       context: told(jget(rec, "context")),
       window: told(jget(rec, "window")),
       gen_ms: 0.0,
+      unattributed_tokens: 0.0,
+      breakdown_known: true,
     },
   )
 }
@@ -277,6 +281,31 @@ fn handle_run_usage(
   if !is_non_null_some(usage) {
     return
   }
+  let in_opt = jget(usage, "inputTokens")
+  let cr_opt = jget(usage, "cacheReadTokens")
+  let cw_opt = jget(usage, "cacheWriteTokens")
+  let out_opt = jget(usage, "outputTokens")
+  let in_v = jint_n(in_opt)
+  let cr_v = jint_n(cr_opt)
+  let cw_v = jint_n(cw_opt)
+  let out_v = jint_n(out_opt)
+  let known_parts = in_v + cr_v + cw_v + out_v
+  let has_any_part = is_non_null_some(in_opt) || is_non_null_some(cr_opt) || is_non_null_some(cw_opt) || is_non_null_some(out_opt)
+  let explicit_unknown = match jget(usage, "breakdownKnown") {
+    Some(base_codec::Json::Bool(false)) => true
+    _ => false
+  }
+  let total_opt = jget(usage, "totalTokens")
+  let total_tok = max_d(0.0, jint_n(total_opt))
+  let remainder = if is_non_null_some(total_opt) && total_tok > known_parts { total_tok - known_parts } else { 0.0 }
+  let unattributed = explicit_unknown || remainder > 0.0 || (!has_any_part && total_tok > 0.0)
+  let unattr_tok = if remainder > 0.0 {
+    remainder
+  } else if explicit_unknown && !has_any_part {
+    total_tok
+  } else {
+    0.0
+  }
   out.push(
     Call::{
       id: runtime + ":" + id,
@@ -287,15 +316,17 @@ fn handle_run_usage(
       model: jstr(jget(rec, "model")),
       subagent: subagent,
       fast: false,
-      input: jint_n(jget(usage, "inputTokens")),
-      cache_read: jint_n(jget(usage, "cacheReadTokens")),
-      cache_write: jint_n(jget(usage, "cacheWriteTokens")),
+      input: in_v,
+      cache_read: cr_v,
+      cache_write: cw_v,
       cache_write_long: 0.0,
-      output: jint_n(jget(usage, "outputTokens")),
+      output: out_v,
       calls: max_d(1.0, jint_n(jget(rec, "calls"))),
       context: told(jget(rec, "context")),
       window: told(jget(rec, "window")),
       gen_ms: 0.0,
+      unattributed_tokens: unattr_tok,
+      breakdown_known: !unattributed,
     },
   )
 }
@@ -356,6 +387,8 @@ fn handle_agy_end(
                               context: None,
                               window: None,
                               gen_ms: net,
+                              unattributed_tokens: 0.0,
+                              breakdown_known: true,
                             },
                           )
                         }
@@ -459,6 +492,8 @@ fn handle_agy(
         context: told(jget(rec, "context")),
         window: told(jget(rec, "window")),
         gen_ms: 0.0,
+        unattributed_tokens: 0.0,
+        breakdown_known: true,
       },
     )
     match state.speed.agy {
@@ -537,6 +572,8 @@ fn handle_pi(
       context: if subagent { None } else { Some(input + cache_read + cache_write) },
       window: state.window,
       gen_ms: 0.0,
+      unattributed_tokens: 0.0,
+      breakdown_known: true,
     },
   )
 }
@@ -586,6 +623,8 @@ fn handle_dsh(
       context: if subagent { None } else { Some(input + cache_read + cache_write) },
       window: state.window,
       gen_ms: 0.0,
+      unattributed_tokens: 0.0,
+      breakdown_known: true,
     },
   )
 }
@@ -664,6 +703,8 @@ fn handle_claude(
     context: if side { None } else { Some(input + cache_read + written) },
     window: None,
     gen_ms: if side { 0.0 } else { gen_of(state.speed.open_start, Some(at)) },
+    unattributed_tokens: 0.0,
+    breakdown_known: true,
   }
   match at_index.get(id) {
     Some(idx) => {
@@ -699,7 +740,7 @@ fn handle_codex(
   } else if host_shim::opt_str_eq(kind, Some("event_msg")) &&
   host_shim::opt_str_eq(jstr(jget(p, "type")), Some("thread_settings_applied")) {
     match jstr(jget(jget(p, "thread_settings"), "service_tier")) {
-      Some(tier) => state.codex_fast = CODEX_FAST_TIERS.contains(tier)
+      Some(tier) => state.codex_fast = base_codec::string_in(CODEX_FAST_TIERS, tier)
       None => ()
     }
   } else if host_shim::opt_str_eq(kind, Some("event_msg")) && host_shim::opt_str_eq(jstr(jget(p, "type")), Some("token_count")) {
@@ -743,6 +784,8 @@ fn handle_codex(
         context: if subagent { None } else { Some(sent) },
         window: told(jget(info, "model_context_window")),
         gen_ms: gen_ms,
+        unattributed_tokens: 0.0,
+        breakdown_known: true,
       },
     )
   }
@@ -780,9 +823,11 @@ pub fn calls_of(runtime : String, text : Bytes, subagent : Bool, state : CallSta
       }
       None => 0.0
     }
-    if runtime == "grok" {
+    if runtime == "mar" {
+      handle_mar(rec,subagent,out)
+    } else if runtime == "grok" {
       handle_grok(rec, subagent, out)
-    } else if runtime == "cursor" || runtime == "devin" || runtime == "hermes" || runtime == "copilot" || runtime == "kiro" {
+    } else if runtime == "cursor" || runtime == "devin" || runtime == "hermes" || runtime == "copilot" || runtime == "kiro" || runtime == "fx" || runtime == "vibe" || runtime == "acp" {
       handle_run_usage(runtime, rec, subagent, out)
     } else if runtime == "agy" {
       handle_agy(rec, subagent, state, at_index, out)

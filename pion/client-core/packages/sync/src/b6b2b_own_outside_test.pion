@@ -12,7 +12,6 @@ test "b6b2b own outside: a workspace signer can join their personal lock from Se
   let (w, trusted_host, _) = pp_world("b6b2b-own-outside", [person], trusted_seed, fresh_seed)
   let genesis = pt_genesis(keys, PT_WS, [])
   let device = lw_pub_hex(keys.n_base)
-  pl_pin(w.fresh, [person])
   let ws = pt_ws_param(PT_WS)
   pt_call(w.fresh, 909, "lock.pair", ws)
   pt_settle(w.rt)
@@ -37,6 +36,8 @@ test "b6b2b own outside: a workspace signer can join their personal lock from Se
   w.t_station.reply(200, "{\"head\":{\"seq\":1,\"hash\":\"" + station_state.head + "\"}}")
   pt_new_reads(w)
   lw_must(pt_ok(pt_answer(w.fresh, 910)), "workspace approval completes on the public code call")
+  // Personal approval became necessary only after workspace admission.
+  pl_pin(w.fresh, [person])
   lw_must(w.fresh.personal_standing() == "outside", "workspace approval leaves personal standing outside")
   lw_must(pair_jtrue(pt_topic(w.fresh, "vaults", PT_WS), "canSign"), "Vault can sign while the device is outside its personal lock")
   let workspace_chain = w.trusted.lock_kept_entries()

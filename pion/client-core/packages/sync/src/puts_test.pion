@@ -99,6 +99,19 @@ test "profile.put of its name A, then B, then A again: what the station says bet
   ppt_event(core, "A")
   st1.answer("PUT", "/profiles/p1", 200, "{}")
   let _ = rt.run_ready()
+  // (asked after others of it not yet known: what is held saying A may say the first, so a read begun after lets it go)
+  ch_must(ppt_name(core) == "A" && core.profile_puts_shown(), "held till a read begun after: " + ppt_name(core))
+  for _ in 0..<4 {
+    let mut open = false
+    for i in 0..<st1.asked.length() {
+      let (m, p, _, _) = st1.asked[i]
+      if !st1.answered[i] && m == "GET" && p == "/overview" { open = true }
+    }
+    if open {
+      st1.answer("GET", "/overview", 200, ppt_overview("A"))
+      let _ = rt.run_ready()
+    }
+  }
   ch_must(ppt_name(core) == "A" && !core.profile_puts_shown(), "the last answered and said: let go of: " + ppt_name(core))
 }
 

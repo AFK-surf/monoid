@@ -1,0 +1,334 @@
+// Read cold stations together. The shell can use stored counts while it needs only the rows it names by key (the
+// inbox's chats, those waiting on a card), each read by its key.
+// Read the other stations by the chat_marks index, as of_station_state reads one alone.
+
+import "base_codec"
+import "sql"
+import "store"
+
+/// Whether workspace `ws_id` of a `workspaceMarks` read is made in its summary's shape, without its items
+/// (`marks.ts` `needDetails`: a summary's workspaces `summary_need_items` names are made whole).
+fn marks_ws_summary(summary : Bool, summary_need_items : Option[(String) -> Bool], ws_id : String) -> Bool {
+  if !summary { return false }
+  match summary_need_items {
+    Some(need) => !need(ws_id)
+    None => true
+  }
+}
+
+struct MarksTopology {
+  workspace_gen : Int64
+  station_gen : Int64
+  rows : Array[MarksWorkspaceInfo]
+}
+
+struct MarksWorkspaceInfo {
+  id : String
+  name : String
+  emoji : Option[String]
+  icon : Option[String]
+  stations : Array[MarksStationInfo]
+}
+
+struct MarksStationInfo {
+  address : String
+  name : String
+}
+
+/// What `marks_topology` last read of each workspace's and station's record, by its id and address: the record's text
+/// and what it read of it, so a record told again as it was is not read again. Only what the last topology named is kept.
+struct MarksTopologyParsed {
+  mut workspaces : Map[String, (String, String, Option[String], Option[String])]
+  mut stations : Map[String, (String, String)]
+}
+
+fn MarksTopologyParsed::new() -> MarksTopologyParsed {
+  MarksTopologyParsed::{ workspaces: Map::new(), stations: Map::new() }
+}
+
+fn MarksTopologyParsed::clear(self : MarksTopologyParsed) -> Unit {
+  self.workspaces = Map::new()
+  self.stations = Map::new()
+}
+
+/// A workspace's name, emoji and icon as its record (`json`) says them, read again only where its text moved.
+fn marks_topology_workspace(prior : Map[String, (String, String, Option[String], Option[String])], next : Map[String, (String, String, Option[String], Option[String])],
+  id : String, json : String) -> (String, String, Option[String], Option[String]) {
+  match prior.get(id) {
+    Some(was) if physical_equal(was.0, json) || was.0 == json => {
+      next.set(id, was)
+      return was
+    }
+    _ => ()
+  }
+  // (its fields alone: the rest only checked, as a whole parse would refuse it)
+  let wj = base_codec::json_parse_fields(json, ["name", "emoji", "icon"]).unwrap_or(base_codec::json_null())
+  let got = (json, j_opt_str(wj, "name").unwrap_or(id), j_opt_str(wj, "emoji"), j_opt_str(wj, "icon"))
+  next.set(id, got)
+  got
+}
+
+/// A station's name as its record (`json`) says it (its id, else its address, where it says none), read again only
+/// where its text moved.
+fn marks_topology_station(prior : Map[String, (String, String)], next : Map[String, (String, String)], address : String, json : String) -> String {
+  match prior.get(address) {
+    Some(was) if physical_equal(was.0, json) || was.0 == json => {
+      next.set(address, was)
+      return was.1
+    }
+    _ => ()
+  }
+  let sj = base_codec::json_parse_fields(json, ["name", "id"]).unwrap_or(base_codec::json_null())
+  let sname = match j_opt_str(sj, "name") {
+    Some(nm) => if nm.length() > 0 { nm } else { address }
+    None => match j_opt_str(sj, "id") {
+      Some(sid) => if sid.length() > 0 { sid } else { address }
+      None => address
+    }
+  }
+  next.set(address, (json, sname))
+  sname
+}
+
+/// Keep only the fields that marks use. The caller selects the database and viewer first.
+/// Apply access checks and summary preferences on each read, including a cache hit.
+fn MarksMemo::marks_topology(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[MarksTopology] {
+  self.sync_rollback_losses(db)
+  let workspace_gen = db.table_generation("workspace")
+  let station_gen = db.table_generation("station")
+  match self.topology {
+    Some(t) if t.workspace_gen == workspace_gen && t.station_gen == station_gen => return sql::SqlResult::Ok(t)
+    _ => ()
+  }
+  let ws_rows = match store::list_workspaces(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  let all_ov_rows = match store::station_page_documents(db, "", "marks") {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  let rows : Array[MarksWorkspaceInfo] = []
+  let kept = self.topology_parsed
+  let ws_next : Map[String, (String, String, Option[String], Option[String])] = Map::new()
+  let st_next : Map[String, (String, String)] = Map::new()
+  for wr in ws_rows {
+    let (_, name, emoji, icon) = marks_topology_workspace(kept.workspaces, ws_next, wr.id, wr.json)
+    let stations : Array[MarksStationInfo] = []
+    for sr in store::merge_workspace_stations_rows(wr.id, Some(wr), all_ov_rows) {
+      stations.push(MarksStationInfo::{ address: sr.address, name: marks_topology_station(kept.stations, st_next, sr.address, sr.json) })
+    }
+    rows.push(MarksWorkspaceInfo::{ id: wr.id, name, emoji, icon, stations })
+  }
+  let t = MarksTopology::{ workspace_gen, station_gen, rows }
+  if !db.is_read_only() {
+    self.topology = Some(t)
+    kept.workspaces = ws_next
+    kept.stations = st_next
+  }
+  sql::SqlResult::Ok(t)
+}
+
+/// Select visible workspaces and read their cold stations together. Leave a single cold station to of_station_state.
+fn MarksMemo::preload_cold(
+  self : MarksMemo,
+  db : sql::Sql,
+  ws_rows : Array[MarksWorkspaceInfo],
+  allow_workspace : Option[(String) -> Bool],
+  allow_station : Option[(String) -> Bool],
+  summary : Bool,
+  summary_need_items : Option[(String) -> Bool],
+  me : base_codec::Json,
+  lang : String,
+  prefs : Option[base_codec::Json],
+  summary_keys : Option[(String) -> Array[String]],
+) -> sql::SqlResult[Array[MarksWorkspaceInfo]] {
+  let merged : Array[MarksWorkspaceInfo] = []
+  let cold : Array[String] = []
+  let rows_needed : Map[String, Bool] = Map::new()
+  // (what each station kept as counts must read of its rows besides, where its counts may serve)
+  let wants : Map[String, MarksSumWant] = Map::new()
+  let sparse = summary && summary_keys.is_some() && !db.is_read_only() && self.ask_settled.length() == 0 &&
+  db.verified_tables.contains(store::CHAT_MARKS_ROW) && db.verified_tables.contains("chat_marks") && !db.indexes_later.contains("chat_marks")
+  // (whether a workspace made whole names it: its rows' state lines made as they are read, and its order kept)
+  let need : Map[String, Bool] = Map::new()
+  for wr in ws_rows {
+    match allow_workspace {
+      Some(pred) => if !pred(wr.id) {
+        continue
+      }
+      None => ()
+    }
+    merged.push(wr)
+    let whole = !marks_ws_summary(summary, summary_need_items, wr.id)
+    let mut keys : Option[Array[String]] = None
+    for sr in wr.stations {
+      match allow_station {
+        Some(pred) => if !pred(sr.address) { continue }
+        None => ()
+      }
+      let st = sr.address
+      let prior = self.stations.get(st)
+      let snapshot = match prior { Some(old) => old.sum_snapshot; None => None }
+      if prior.is_some() && snapshot.is_none() { continue }
+      // Only a cold or counts-only station can need the inbox's keys.
+      if sparse && !whole && keys.is_none() {
+        if let Some(find) = summary_keys {
+          let ks = parse_fails_gone(prefs, wr.id).keys()
+          for k in find(wr.id) { ks.push(k) }
+          keys = Some(ks)
+        }
+      }
+      let want = match keys { Some(ks) => self.sum_want(st, ks); None => None }
+      match want {
+        Some(w) => wants.set(st, w)
+        None => rows_needed.set(st, true)
+      }
+      if let Some(kept) = snapshot {
+        // (kept as counts while nothing it was read of moved and every chat the inbox names by id was read with it)
+        let holds = match want {
+          Some(w) => kept.holds(db, st, w)
+          None => false
+        }
+        if holds { continue }
+        self.stations.remove(st)
+      }
+      match need.get(sr.address) {
+        Some(was) => if whole && !was { need.set(sr.address, true) }
+        None => {
+          cold.push(sr.address)
+          need.set(sr.address, whole)
+        }
+      }
+    }
+  }
+  if cold.length() == 0 { return sql::SqlResult::Ok(merged) }
+  let candidates : Array[String] = []
+  for st in cold { if !rows_needed.contains(st) { candidates.push(st) } }
+  if candidates.length() == 0 && cold.length() == 1 { return sql::SqlResult::Ok(merged) }
+  let viewer = if candidates.length() > 0 {
+    let key = self.marks_sum_viewer_key()
+    match store::marks_sum_ready(db) {
+      Some(true) => { self.read_sums(db, candidates, key, wants, me, lang); Some(key) }
+      Some(false) => Some(key)
+      None => None
+    }
+  } else if store::marks_sum_ready(db) == Some(true) {
+    // (a station read whole keeps its counts too, where the counts' table is made: never made by a read that keeps none)
+    Some(self.marks_sum_viewer_key())
+  } else { None }
+  let missing : Array[String] = []
+  for st in cold { if !self.stations.contains(st) { missing.push(st) } }
+  if missing.length() == 0 { return sql::SqlResult::Ok(merged) }
+  match self.read_cold_stations(db, missing, need, me, lang, viewer) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(merged)
+  }
+}
+
+/// The marked chats of `cold` (stations none of which `self` keeps), read in one statement by the `chat_marks` index
+/// (each station's in the order its own read gives them), each station kept as `of_station_state` keeps one read
+/// alone, those with no marked chat too; nothing kept where the statement fails.
+fn MarksMemo::read_cold_stations(self : MarksMemo, db : sql::Sql, cold : Array[String], need : Map[String, Bool],
+  me : base_codec::Json, lang : String, viewer : Option[String]) -> sql::SqlResult[Unit] {
+  let addrs : Array[base_codec::Json] = []
+  for st in cold { addrs.push(base_codec::json_str(st)) }
+  let arg = base_codec::json_stringify(base_codec::json_arr(addrs))
+  let many = cold.length() > 1
+  let cached = self.cold_rows(db, if many { arg } else { cold[0] }, many)
+  let held = match cached {
+    Some(rows) => rows
+    None => match store::rows_typed(db,
+      "SELECT c.station, c.id, c.last_active, c.json, c.unread FROM json_each(?) AS s CROSS JOIN chat c ON c.station = s.value WHERE c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)",
+      [sql::SqlParam::Text(arg)],
+      fn(r : sql::SqlRow) -> ColdMarkRow {
+        ColdMarkRow::{ station: r.col_text(0), id: r.col_text(1), last_active: r.col_int64(2), text: r.col_text(3), parsed: None, unread: r.col_opt_int64(4) }
+    }) {
+      sql::SqlResult::Ok(rows) => rows
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  let made : Map[String, MarksStation] = Map::new()
+  for st in cold { made.set(st, MarksStation::new()) }
+  let read : Array[(MarkedRow, ColdMarkRow)] = []
+  for r in held {
+    if !made.contains(r.station) { continue }
+    match cold_marked_row(r, me, lang, need.get(r.station).unwrap_or(false)) {
+      Some(row) => read.push((row, r))
+      None => ()
+    }
+  }
+  // (what they ask answered, read together: `answered_here.pion`)
+  let asked : Array[(String, Int, Int)] = []
+  for pair in read {
+    let (row, r) = pair
+    match marked_asks(row) { Some((th, seq)) => asked.push((r.station, th, seq)); None => () }
+  }
+  answered_ahead(db, self, asked)
+  // (what is kept as counts: those of the rows that wait on no card, and the ids of those that do, told apart before
+  // `answered_ahead` settled any, as an entry or a message sent can settle a card for this read alone)
+  for pair in read {
+    let (row, r) = pair
+    match made.get(r.station) {
+      Some(st) => {
+        let settled_opt = self.cold_marked_answered(db, r, row, me, lang, need.get(r.station).unwrap_or(false))
+        st.unsettled_put(row.waits, r.id, settled_opt)
+        match settled_opt {
+          Some(settled) => st.put_row(settled)
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  for station in cold {
+    match made.get(station) {
+      Some(st) => {
+        self.next_rev += 1
+        st.rev = self.next_rev
+        st.ordered_dirty = true
+        if need.get(station).unwrap_or(false) {
+          st.ensure_ordered(self)
+        }
+        st.dirty.clear()
+        self.stations.set(station, st)
+        if let Some(key) = viewer {
+          if cached.is_some() {
+            self.hold_station_sum(db, station, st, key)
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// What a summary of station `st` kept as counts must read besides, given the inbox's `keys` (`MarksSumWant`); none where
+/// it must be read whole: words on their way or taken, changes asked from here, or a chat the inbox names by its thread.
+/// A station address can itself contain slashes: every complete prefix matches, failures saved by clients before the
+/// `fail:` prefix too (a chat named of another station so is read and found of none).
+fn MarksMemo::sum_want(self : MarksMemo, st : String, keys : Array[String]) -> Option[MarksSumWant] {
+  if self.outbox_by_station.get(st).unwrap_or(self.empty_unsent).length() > 0 ||
+  self.active_outbox_by_station.get(st).unwrap_or(self.empty_active_outbox).length() > 0 ||
+  self.sent_in_by_station.get(st).unwrap_or(self.empty_sent_in).length() > 0 ||
+  self.changing_by_station.get(st).unwrap_or(self.empty_changing).rows_by_op.length() > 0 { return None }
+  let prefix = st + "/"
+  let chat = "chat:" + prefix
+  let ids : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let mut fails = false
+  for k in keys {
+    if k.starts_with(chat) {
+      let tail = k.slice(chat.length(), k.length())
+      if tail.starts_with("thread:") { return None }
+      if !seen.contains(tail) {
+        seen.set(tail, true)
+        ids.push(tail)
+      }
+    } else if k.starts_with(prefix) || k.starts_with("fail:" + prefix) {
+      fails = true
+    }
+  }
+  Some(MarksSumWant::{ ids, fails })
+}

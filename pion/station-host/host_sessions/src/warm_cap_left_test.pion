@@ -1,0 +1,66 @@
+// A context cap changed while Claude Code works in the background and its station restarts: the process left is taken
+// up and its work goes on; only the chat's next turn runs in another, told what stopped (background_work.pion).
+
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+fn wcl_plan(w : World, db : sql_db::Db, owner : TurnOwner, key : String) -> (station_drivers::DriverLaunchSpec, String, Array[String], Map[String, base_codec::Json]) {
+  let row = ctm_row(db, key)
+  let (lent, renews) = match owner.borrow.take_login(w, owner, "cc", "claude", "W1") { Ok(v) => v; Err(e) => panic(e) }
+  let mounts = claude_mcp_servers_for(w, db, owner, row)
+  let (spec, home, _) = match plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, row, lent, mcp_servers=mounts, lent_renews=renews, plugin_tools=claude_plugins_mounted(db, owner, row), console_only=is_console_only_mode(owner.borrow.share)) { Ok(v) => v; Err(e) => panic(e) }
+  // (what the station would start it with, its program aside)
+  let args = ["-c", bgw_claude(owner.data), "claude"]
+  for a in spec.args { args.push(a) }
+  (station_drivers::DriverLaunchSpec::{ ..spec, program: "/bin/sh", args: args.to_imm() }, home, mounts, row)
+}
+
+fn wcl_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, bin : String, key : String, id : String, said : String) -> Unit {
+  let (spec, home, mounts, row) = wcl_plan(w, db, owner, key)
+  let turn = bgw_turn(owner, key, id, said)
+  let first = WarmTurn::{ ..turn, input: RunnerInput::{ ..turn.input, profile_home: home } }
+  match warm_start(w, s, owner, row, bin, spec, false, first, mcp_mounts=mounts) { Err(e) => panic(e); Ok(_) => () }
+  bgw_pump(owner, owner.box, false)
+}
+
+test "a context cap changed before the station restarts: Claude Code's background work goes on till the next turn" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let bin = match rl_runner_bin() { Some(b) => b; None => return }
+  let (dir, engine, db) = ctm_setup(w, "cap-left", clock_now_ms(w) + 28800000L)
+  let key = "print"
+  debug_assert(station_sys::mkdir_p(host_upkeep::own_node_global_bin_for(dir, station_sys::os_name())), "bin")
+  debug_assert(station_sys::write_atomic_under_nofollow(host_upkeep::own_node_global_bin_for(dir, station_sys::os_name()), "claude", "#!/bin/sh\n".to_bytes(), 493).is_ok(), "claude")
+  debug_assert(db.exec("UPDATE sessions SET context=200000 WHERE key='print'").is_ok(), "a cap")
+  let mut left = ""
+  let before = TurnOwner::{ ..mbw_make_owner(dir), port: 39999 }
+  scope(w, fn(s : Scope) -> Unit {
+    let (spec, _, _, _) = wcl_plan(w, db, before, key)
+    debug_assert(claude_tuned(spec).contains("200000"), "started with the cap: " + claude_tuned(spec))
+    wcl_turn(w, s, db, before, bin, key, "t1", "watch-it")
+    let r = before.warm[key]
+    host_runtime::cancel(r.leave)
+    host_runtime::cancel(r.stop)
+    left = match r.told.recv_timeout(10000L) { Ok(Some(t)) => t; _ => panic("nothing said of it") }
+    debug_assert(r.joined.recv_timeout(10000L) is Ok(Some(false)), "left running")
+  })
+  debug_assert(db.exec("UPDATE sessions SET context=300000 WHERE key='print'").is_ok(), "another cap")
+  let after = TurnOwner::{ ..mbw_make_owner(dir), port: 39999 }
+  scope(w, fn(s : Scope) -> Unit {
+    let agents : Map[String, String] = Map::new()
+    agents.set(key, left)
+    match take_up_left(w, db, after, 60000L, agents) { Err(e) => panic(e); Ok(_) => () }
+    settle_background(w, s, db, after)
+    debug_assert(after.warm.contains(key) && after.left.length() == 0, "the process left is taken up")
+    debug_assert(bgw_file(dir, "pids").length() == 1 && !after.failover.stopped_tasks.contains(key), "its work goes on")
+    wcl_turn(w, s, db, after, bin, key, "t2", "go on")
+    let got = bgw_file(dir, "in")
+    debug_assert(bgw_file(dir, "pids").length() == 2 && got[got.length() - 1].contains("watch CI"), "the next turn starts one with the new cap, told what stopped: " + got.join("|"))
+    bgw_end(after, key)
+  })
+  engine.close()
+}

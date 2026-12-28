@@ -1,0 +1,182 @@
+import "ui"
+import "view"
+
+// Words centred by their glyphs' own ink (View::words_optical_ink): a count's figures, a face's or a tile's initial and
+// a step's number in the middle of their mark both ways, and a button's, a chip's, a filter's, a tag's and a count in a
+// line's words in the middle of what holds them up and down, all within half a pixel at 3 pixels a point, each as tall
+// as before; no mark outgrown by its words at any size of words, nor by words trimmed to their cap height in it
+// (View::words_trim, which marks do not take: its fractional height puts its box's middle off the mark's).
+
+///|
+/// What `make` makes in a column at 3 pixels a point (the system's size of words `font`), each node kept in the order made, its looks checked whole each
+/// frame (Tester::check_looks).
+fn optical_case(make : (view::View, Array[view::View]) -> Unit, font? : Double) -> (ui::Tester, Array[view::View]) {
+  let font = font.unwrap_or(1.0)
+  let nodes : Array[view::View] = []
+  presenters_reset()
+  let t = ui::Tester::new(fn(_c) { }, w=400.0, h=900.0, platform=0, scale=3.0, loc="src/controls/optical_alignment_wbtest_test.pion@ui")
+  t.check_looks(true)
+  if font != 1.0 {
+    t.set_font_scale(font)
+  }
+  ui::set_view_app(fn(root) {
+    root.box(fn(r) {
+      r.padding(.Is((20.0, 20.0, 20.0, 20.0)), loc="src/controls/optical_alignment_wbtest_test.pion@ui").gap(.Is(24.0), loc="src/controls/optical_alignment_wbtest_test.pion@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/optical_alignment_wbtest_test.pion@ui") |> ignore
+      make(r, nodes)
+    }, loc="src/controls/optical_alignment_wbtest_test.pion@ui")
+    |> ignore
+  })
+  t.draw()
+  (t, nodes)
+}
+
+///|
+/// The box the glyphs drawn inside `v`'s box make together (x0, y0, x1, y1).
+fn ink_in(t : ui::Tester, v : view::View) -> (Double, Double, Double, Double) {
+  let (x, y, w, h) = v.rect()
+  let mut a = 1.0e18
+  let mut b = 1.0e18
+  let mut c = -1.0e18
+  let mut d = -1.0e18
+  for g in t.glyphs_shown() {
+    let (gx0, gy0, gx1, gy1) = g
+    if gx0 >= x - 2.0 && gx1 <= x + w + 2.0 && gy0 >= y - 4.0 && gy1 <= y + h + 4.0 {
+      a = if gx0 < a { gx0 } else { a }
+      b = if gy0 < b { gy0 } else { b }
+      c = if gx1 > c { gx1 } else { c }
+      d = if gy1 > d { gy1 } else { d }
+    }
+  }
+  if a > c {
+    panic("no glyph drawn in \{x}, \{y}, \{w}, \{h}")
+  }
+  (a, b, c, d)
+}
+
+///|
+/// How far the ink in `v` stands off its box's middle (across, up and down), in points.
+fn ink_off(t : ui::Tester, v : view::View) -> (Double, Double) {
+  let (a, b, c, d) = ink_in(t, v)
+  let (x, y, w, h) = v.rect()
+  ((a + c) / 2.0 - (x + w / 2.0), (b + d) / 2.0 - (y + h / 2.0))
+}
+
+///|
+let half_px : Double = 0.5 / 3.0 + 1.0e-6
+
+///|
+test "optical: a count's figures in the middle of its mark both ways, every tone, within half a pixel" {
+  let tones : Array[CountTone] = [.CountWarn, .CountRed, .CountBlue, .CountAccent]
+  let counts = [1, 4, 120]
+  let (t, nodes) = optical_case(fn(r, nodes) {
+    for tone in tones {
+      for n in counts {
+        nodes.push(count_badge_node(r, count=fn() { n }, max=99, tone=tone, loc="src/controls/optical_alignment_wbtest_test.pion@ui"))
+      }
+    }
+  })
+  if !(t.fixed_outgrown() == []) { panic("outgrown: " + t.fixed_outgrown().join(" | ")) }
+  if !(t.audit() == []) { panic("audit: " + t.audit().join(" | ")) }
+  for i, v in nodes {
+    let (ex, ey) = ink_off(t, v)
+    let (_, _, _, h) = v.rect()
+    if !(h == 12.0) { panic("mark \{i}: \{h} high") }
+    if !(ex.abs() <= half_px && ey.abs() <= half_px) { panic("mark \{i} (\{counts[i % 3]}): ink off its middle by \{ex}, \{ey}") }
+  }
+  t.dispose()
+}
+
+///|
+test "optical: a face's, a tile's and a step's one letter or figure in the middle of its mark both ways" {
+  let (t, nodes) = optical_case(fn(r, nodes) {
+    for name in ["Lin", "j", "1", "通知"] {
+      r.box(fn(h) {
+        nodes.push(h)
+        avatar_node(h, fn() { name }, fn() { name }, fn() { "" }, 32.0, loc="src/controls/optical_alignment_wbtest_test.pion@ui")
+      }, loc="src/controls/optical_alignment_wbtest_test.pion@ui")
+      |> ignore
+      r.box(fn(h) {
+        nodes.push(h)
+        tile_avatar_node(h, fn() { name }, fn() { name }, fn() { "" }, 28.0, loc="src/controls/optical_alignment_wbtest_test.pion@ui")
+      }, loc="src/controls/optical_alignment_wbtest_test.pion@ui")
+      |> ignore
+    }
+    for n in ["1", "4", "7"] {
+      nodes.push(step_circle_node(r, fn() { n }, loc="src/controls/optical_alignment_wbtest_test.pion@ui"))
+    }
+  })
+  if !(t.fixed_outgrown() == []) { panic("outgrown: " + t.fixed_outgrown().join(" | ")) }
+  if !(t.audit() == []) { panic("audit: " + t.audit().join(" | ")) }
+  for i, v in nodes {
+    let (ex, ey) = ink_off(t, v)
+    if !(ex.abs() <= half_px && ey.abs() <= half_px) { panic("mark \{i}: ink off its middle by \{ex}, \{ey}") }
+  }
+  t.dispose()
+}
+
+///|
+test "optical: one line in a button, a filter, a chip, a tag and a count in a line, in the middle up and down, as tall as before" {
+  let (t, nodes) = optical_case(fn(r, nodes) {
+    nodes.push(button_node(r, fn() { "Open" }, fn() { }, loc="src/controls/optical_alignment_wbtest_test.pion@ui"))
+    nodes.push(button_node(r, fn() { "确定" }, fn() { }, tone=Tone::Primary, loc="src/controls/optical_alignment_wbtest_test.pion@ui"))
+    nodes.push(filter_pill_node(r, fn() { "Status" }, fn(_) { }, loc="src/controls/optical_alignment_wbtest_test.pion@ui"))
+    nodes.push(count_chip_node(r, fn() { "Inbox" }, fn(_) { }, count=fn() { "3" }, loc="src/controls/optical_alignment_wbtest_test.pion@ui"))
+    nodes.push(chip_node(r, fn() { "Tag" }, fn() { }, loc="src/controls/optical_alignment_wbtest_test.pion@ui"))
+    r.box(fn(h) {
+      nodes.push(h)
+      tag_node(h, fn() { "beta" }, loc="src/controls/optical_alignment_wbtest_test.pion@ui")
+    }, loc="src/controls/optical_alignment_wbtest_test.pion@ui")
+    |> ignore
+    nodes.push(count_badge_node(r, count=fn() { 7 }, look=.Inline, tone=.CountAccent, loc="src/controls/optical_alignment_wbtest_test.pion@ui"))
+  })
+  if !(t.fixed_outgrown() == []) { panic("outgrown: " + t.fixed_outgrown().join(" | ")) }
+  if !(t.audit() == []) { panic("audit: " + t.audit().join(" | ")) }
+  // (the heights they had before: paint only, nothing laid out otherwise)
+  let heights = [32.0, 32.0, 28.0, 38.0, 30.0, 18.0, 20.0]
+  for i, v in nodes {
+    let (_, ey) = ink_off(t, v)
+    let (_, _, _, h) = v.rect()
+    if !(ey.abs() <= half_px) { panic("node \{i}: ink off its middle up and down by \{ey} (\{h} high)") }
+    if !((h - heights[i]).abs() <= 1.0e-6) { panic("node \{i}: \{h} high, \{heights[i]} before") }
+  }
+  t.dispose()
+}
+
+///|
+test "optical: a mark's words held by their 12 high mark at any size of words, trimmed to their cap height or not" {
+  for font in [1.0, 1.3] {
+    let trimmed : Array[view::View] = []
+    let (t, nodes) = optical_case(fn(r, nodes) {
+      for c in [(1, "1"), (4, "4"), (120, "99+")] {
+        let (n, s) = c
+        nodes.push(count_badge_node(r, count=fn() { n }, max=99, tone=.CountWarn, loc="src/controls/optical_alignment_wbtest_test.pion@ui"))
+        r.box(fn(m) {
+          // (a count's mark as count_badge_node draws one, its words trimmed to their cap height)
+          style_node(m, fn() { count_mark_look(.CountRed) }, loc="src/controls/optical_alignment_wbtest_test.pion@ui")
+          m.resizes(across=true, loc="src/controls/optical_alignment_wbtest_test.pion@ui") |> ignore
+          let w = mark_words_node(m, fn() { s }, fn() { count_mark_words(.CountRed) }, loc="src/controls/optical_alignment_wbtest_test.pion@ui")
+          w.words_trim(.Is(true), loc="src/controls/optical_alignment_wbtest_test.pion@ui") |> ignore
+          trimmed.push(m)
+          trimmed.push(w)
+        }, loc="src/controls/optical_alignment_wbtest_test.pion@ui")
+        |> ignore
+      }
+    }, font=font)
+    if !(t.fixed_outgrown() == []) { panic("font \{font}: outgrown: " + t.fixed_outgrown().join(" | ")) }
+    if !(t.audit() == []) { panic("font \{font}: audit: " + t.audit().join(" | ")) }
+    for i, v in nodes {
+      let (_, _, _, h) = v.rect()
+      let (ex, ey) = ink_off(t, v)
+      if !(h == 12.0) { panic("font \{font}: mark \{i}: \{h} high") }
+      if !(ex.abs() <= half_px && ey.abs() <= half_px) { panic("font \{font}: mark \{i}: ink off its middle by \{ex}, \{ey}") }
+    }
+    for k in 0..<(trimmed.length() / 2) {
+      let (_, _, _, mh) = trimmed[2 * k].rect()
+      let w = trimmed[2 * k + 1]
+      let (_, _, _, h) = w.rect()
+      // (trimmed: as tall as its cap height, well under its line, its mark still 12 high)
+      if !(mh == 12.0 && w.words_trim_now() && h < 9.0) { panic("font \{font}: trimmed \{k}: words \{h} high in a mark \{mh} high") }
+    }
+    t.dispose()
+  }
+}

@@ -38,7 +38,26 @@ fn linux_x11_open_error(env : Map[String,String], has_tools : Bool, words : host
   }
 }
 
-fn[T] with_linux_frames(w : World, stop : host_runtime::CancelToken, data : String, assets : String, options : DesktopVideoOptions, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
+/// Parse optional `codecs` array from `stillfail-screen-linux status`, intersecting with
+/// `["h265", "h264", "jpeg"]` in preference order; defaults to `["h264", "jpeg"]` when missing or empty.
+fn linux_native_codecs(doc : base_codec::Json) -> Array[String] {
+  match base_codec::json_get(doc, "codecs") {
+    Some(Arr(items)) => {
+      let offered : Array[String] = []
+      for item in items {
+        if item is Str(s) { offered.push(s) }
+      }
+      let out : Array[String] = []
+      for allowed in ["h265", "h264", "jpeg"] {
+        if offered.contains(allowed) { out.push(allowed) }
+      }
+      if out.length() > 0 { out } else { ["h264", "jpeg"] }
+    }
+    _ => ["h264", "jpeg"]
+  }
+}
+
+fn[T] with_linux_frames(w : World, stop : host_runtime::CancelToken, data : String, assets : String, options : DesktopVideoOptions, agent_view : Bool, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
   let env = linux_display_environment(w,stop)
   let display = env.get("DISPLAY").unwrap_or("")
   let wayland = env.get("WAYLAND_DISPLAY").unwrap_or("") != "" || env.get("XDG_SESSION_TYPE").unwrap_or("") == "wayland"
@@ -52,17 +71,14 @@ fn[T] with_linux_frames(w : World, stop : host_runtime::CancelToken, data : Stri
     let status = host_upkeep::command(w,stop,linux_desktop_command(env,[binary,"status"]),3000).unwrap_or("")
     if base_codec::json_parse(status) is Ok(doc) {
       if (base_codec::json_get(doc,"ok") is Some(Bool(true))) && (base_codec::json_get(doc,"capture") is Some(Bool(true))) {
-        let codec = options.choose(["h264","jpeg"])?
-        return run_linux_frames(w,stop,[binary,"view"],env,LinuxNative,options,codec,assets,use)
+        let codecs = linux_native_codecs(doc)
+        let codec = options.choose(codecs)?
+        return run_linux_frames(w,stop,[binary,"view"],env,LinuxNative,options,codec,assets,agent_view,use)
       }
     }
   }
   if !wayland {
-    let x11_env : Map[String,String] = Map::new()
-    for key in ["PATH","HOME","LD_LIBRARY_PATH"] {
-      if env_get(w,key) is Some(v) { x11_env.set(key,v) }
-    }
-    for key in env.keys() { x11_env.set(key,env[key]) }
+    let x11_env = linux_x11_env(w,env)
     let tools = linux_screen_tools_for(data)
     let has_pair = (linux_executable("ffmpeg",x11_env).is_some() && linux_executable("xdotool",x11_env).is_some()) || tools.prepared(x11_env).is_some()
     let has_fallback = fs_exists(w,assets+"/linux-x11.py")
@@ -81,7 +97,13 @@ fn[T] with_linux_frames(w : World, stop : host_runtime::CancelToken, data : Stri
   run_linux_portal_frames(w,stop,data,path,wayland,env,options,codec,assets,words,use)
 }
 
-fn[T] run_linux_frames(w : World, stop : host_runtime::CancelToken, args : Array[String], env : Map[String,String], kind : DesktopWire, options : DesktopVideoOptions, codec : String, assets : String, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
+fn linux_native_ask(options : DesktopVideoOptions, codec : String, agent_view : Bool = false) -> base_codec::Json {
+  let fields = options.fields(codec)
+  if options.peek || agent_view { fields.push(("overlayCursor", base_codec::json_bool(true))) }
+  base_codec::json_obj(fields)
+}
+
+fn[T] run_linux_frames(w : World, stop : host_runtime::CancelToken, args : Array[String], env : Map[String,String], kind : DesktopWire, options : DesktopVideoOptions, codec : String, assets : String, agent_view : Bool, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
   let mut answer : Result[T,String] = Err("the desktop helper did not start")
   let run = host_runtime::with_child(w,args,linux_desktop_options(env),fn(child : proc::Child) -> Result[Unit,String] {
     let write = fn(text : String) -> Result[Unit,String] {
@@ -103,8 +125,8 @@ fn[T] run_linux_frames(w : World, stop : host_runtime::CancelToken, args : Array
       }
       Err("station stopping")
     }
-    if kind is LinuxNative { write(base_codec::json_stringify(base_codec::json_obj(options.fields(codec)))+"\n")? }
-    let frames = linux_desktop_pads(w,assets,env,desktop_pipe(stop,kind,options,codec,read,write))
+    if kind is LinuxNative { write(base_codec::json_stringify(linux_native_ask(options, codec, agent_view)) + "\n")? }
+    let frames = linux_desktop_pads(w,assets,env,desktop_pipe(stop,kind,options,codec,read,write,made=if kind is LinuxNative && env.get("WAYLAND_DISPLAY").unwrap_or("") != "" { Some(ScreenMade::new("Wayland (wlr-screencopy)")) } else { None }))
     frames.on_close = Some(fn() -> Unit {
       if kind is LinuxPortal { let _ = proc::child_write_stdin_str(w,child,"{\"op\":\"close\"}\n") }
       proc::child_close_stdin(w,child)

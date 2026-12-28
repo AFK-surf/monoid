@@ -1,0 +1,108 @@
+// What one workspace is told of another's backups, and what becomes of them as this station leaves it.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+// Target `id` as config.json names it, called `name`.
+fn cw_target(id : String, name : String) -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"endpoint\":\"https://s3.example\",\"bucket\":\"b-" + id + "\",\"accessKeyId\":\"AK\",\"secretAccessKey\":\"cw-secret\",\"encryptionKey\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}"
+}
+
+fn cw_write(path : String, text : String) -> Unit { debug_assert(station_sys::write_file_atomic(path, text.to_bytes()), "write " + path) }
+
+test "the last restore is told to the workspace it was of alone, a target it does not read by its id" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("restored-of")
+  debug_assert(station_sys::mkdir_p(data + "/mesh") && station_sys::mkdir_p(data + "/replica"), "mkdir")
+  cw_write(data + "/mesh/cloud.json", "{\"station\":\"here\",\"workspace\":\"w1\",\"joined\":[{\"workspace\":\"w2\"}]}")
+  cw_write(data + "/config.json", "{\"backup\":{\"s3\":[" + cw_target("r2", "Everyone's") + "]},\"workspaceBackups\":{\"owners\":{\"r2\":\"w1\"},\"s3\":{\"w2\":[" + cw_target("own2", "Theirs") + "]}}}")
+  let station = "9999999999999999999999999999999999999999999999999999999999999999"
+  // (where it came from, what else its record says, whose it is, what its target is called)
+  let cases = [
+    ("s3:own2", ",\"workspace\":\"w2\"", "w2", "Theirs"),
+    (station, ",\"workspace\":\"w2\"", "w2", "99999999"),
+    ("s3:own2", ",\"workspace\":\"w1\"", "w1", "own2"),
+    // (from a station from before, which said no workspace: by its Live copy, by a target one alone reads, else the home's)
+    (station, ",\"liveSource\":{\"workspace\":\"w2\",\"key\":\"where-it-lies\"}", "w2", "99999999"),
+    ("s3:own2", "", "w2", "Theirs"),
+    ("s3:r2", "", "w1", "Everyone's"),
+    ("s3:gone", ",\"workspace\":null", "w1", "gone"),
+    (station, "", "w1", "99999999"),
+  ]
+  for c in cases {
+    let (from, more, of, name) = c
+    cw_write(data + "/replica/restored.json", "{\"origin\":\"" + station + "\",\"name\":\"Old\",\"from\":\"" + from + "\"" + more + ",\"at\":5,\"rows\":{\"sessions\":7,\"entries\":90},\"files\":0,\"missing\":0,\"error\":null,\"reason\":null,\"pending\":false,\"left\":0}")
+    let handle = rw3_make_handle(data)
+    for ws in ["w1", "w2"] {
+      let why = from + more + " in " + ws
+      let history = handle.history_json(w, data, ws, 30)
+      let restored = jget(handle.overview_json(w, data, ws, true), "restored")
+      if ws == of {
+        match history {
+          Arr(rs) => debug_assert(rs.length() == 1 && jstr(rs[0], "targetName") == name, why + ": " + base_codec::json_stringify(history))
+          _ => panic(why)
+        }
+        debug_assert(jstr(restored, "origin") == station, why + ": the overview")
+        debug_assert(!base_codec::json_stringify(restored).contains("where-it-lies"), why + ": where its Live copy lies is not told")
+      } else {
+        debug_assert(base_codec::json_stringify(history) == "[]", why + ": another's " + base_codec::json_stringify(history))
+        debug_assert(restored is Null, why + ": another's in the overview")
+      }
+    }
+    handle.stop()
+  }
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "a workspace left takes its backup's keys with it as cloud.json says so, whatever the mesh or the export answers" (w : World) {
+  station_sys::set_world(w)
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  // (the rosters known, or not said)
+  for told in [false, true] {
+    let r = HaRig::new()
+    let data = r.rig.root
+    debug_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir")
+    cw_write(data + "/config.json", "{\"backup\":{\"s3\":[]},\"workspaceBackups\":{\"s3\":{\"ws\":[" + cw_target("own", "Theirs") + "]}}}")
+    let cloud = fn(joined : String) -> Unit { cw_write(data + "/mesh/cloud.json", "{\"station\":\"" + here + "\",\"workspace\":\"other\",\"joined\":[" + joined + "]}") }
+    let kept = fn() -> Bool { station_sys::read_file_strict(data + "/config.json").unwrap_or(Bytes::new(0)).to_string().contains("cw-secret") }
+    let handle = rw3_make_handle(data)
+    let plane = host_mesh::PlaneInbox::new()
+    // (the export takes nothing any more)
+    let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+    exports.close()
+    if !told { plane.input.close() }
+    let c = cof_make_copies(data, plane, handle, exports)
+    let changed = fn(ins : Array[String]) -> Unit { if told { cof_told(w, c, plane, here, "other", ins, "") } else { c.rosters_changed(w) } }
+    cloud("{\"workspace\":\"ws\"}")
+    changed(["other", "ws"])
+    debug_assert(kept(), "kept while in it, told=" + told.to_string())
+    cloud("")
+    changed(["other"])
+    debug_assert(!kept(), "gone with it, told=" + told.to_string())
+    handle.stop()
+    r.close()
+  }
+}
+
+test "a target of one workspace alone, left with another's Live copy in the same place, is not asked to let go of that one" (w : World) {
+  station_sys::set_world(w)
+  let r = HaRig::new()
+  let _ = r.add("t1", 1L, "other")
+  r.let_go("t1", "other")
+  let cloud = r.cloud()
+  debug_assert(r.round(cloud).returned == 1, "back")
+  r.deleted("t1")
+  debug_assert(live_ok(cloud.drain_delete_queue(r.rig.db)) == 1, "deleted there")
+  let at = station_replica::NormalizedS3Target::{ ..r.backup().s3[0], legacy: false }
+  debug_assert(live_ok(catalog_sql(station_store::cloud_pinned_ws(r.rig.db, delete_target_scope(at)))).contains("other"), "its Live copy is there yet")
+  // (what is asked there for the other is refused, each time it is tried)
+  let client = station_replica::S3Client::new(at, fn() { r.rig.now_ref[0] }, r.rig.bucket.send("kept"))
+  let backup = fn() -> station_replica::NormalizedBackupConfig { station_replica::NormalizedBackupConfig::{ ..r.backup(), s3: [at] } }
+  debug_assert(retire_stale_live(r.rig.db, r.rig.root, client, "other", CA_ORIGIN, backup).is_err(), "not the other's to change")
+  debug_assert(left_there(r.rig.root, at, [at], CloudStoreStop::new()).length() == 0, "so it is not asked")
+  r.close()
+}

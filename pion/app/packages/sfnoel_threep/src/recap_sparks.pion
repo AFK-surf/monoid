@@ -1,0 +1,756 @@
+// Gold stars shaken off the tree at the bell (`rx` physics baked at 60 Hz with `p2`/`Wf`
+// and the fir collider `eu`), drawn by `Iu`; every glowing spark of the film (`ax`), its
+// fireworks (`dx`) and the per-frame spark choreography (`Uu`).
+
+import "threep"
+
+///| A falling star while it is simulated (`rx`'s `P`).
+struct Faller {
+  mut x : Double
+  mut y : Double
+  mut z : Double
+  mut vx : Double
+  mut vy : Double
+  mut vz : Double
+  mut roll : Double
+  mut tilt : Double
+  mut spin : Double
+  mut tumble : Double
+  drag : Double
+  size : Double
+  solid : Bool
+  mut bounces : Int
+  mut landed : Bool
+  mut rest : Double
+  mut impact : Double
+  mut snow : Bool
+}
+
+///| `Kf(p, nx, ny, nz, friction, restitution)`: a bounce off a surface normal.
+fn kf(i : Faller, e : Double, t : Double, n : Double, s : Double, r : Double) -> Unit {
+  let a = (e * i.vx + t * i.vy + n * i.vz) / (e * e + t * t + n * n)
+  if a >= 0.0 {
+    return
+  }
+  let o = (r + s) * a
+  i.vx = i.vx * r - o * e
+  i.vy = i.vy * r - o * t
+  i.vz = i.vz * r - o * n
+}
+
+///| The tree's sway and turn the collider reads (`t` with its `angle`).
+struct Sway {
+  mut v : threep::Vector3
+  mut angle : Double
+}
+
+///| `eu(measure, sway)`: the fir as a collider for falling stars.
+struct FirCollider {
+  a : FixedArray[Float]
+  sway : Sway
+}
+
+fn eu(i : (Double, Double) -> Double, e : Sway) -> FirCollider {
+  let r = 2.0 * mt
+  let a = FixedArray::make(20736, (0.0).to_float())
+  for l in 0..<144 {
+    let c = r * l.to_double() / 144.0
+    let mut h = 0.0
+    for u in 10..<144 {
+      h = (h - 0.138).max(i(u.to_double() * 0.08, c)).max(0.0)
+      a[u * 144 + l] = h.to_float()
+    }
+    let mut u = 142
+    while u >= 10 {
+      let d = u * 144 + l
+      a[d] = a[d].to_double().max(a[d + 144].to_double() - 0.077).to_float()
+      u -= 1
+    }
+  }
+  FirCollider::{ a, sway: e }
+}
+
+fn FirCollider::o(self : FirCollider, l : Double, c : Double) -> Double {
+  let h = 142.min(0.max(c.floor().to_int()))
+  let u = l.floor().to_int()
+  let d = (u % 144 + 144) % 144
+  let f = (d + 1) % 144
+  let p = h * 144
+  let b = p + 144
+  let g = l - u.to_double()
+  let m = c - h.to_double()
+  let a = self.a
+  (a[p + d].to_double() * (1.0 - g) + a[p + f].to_double() * g) * (1.0 - m) + (a[b + d].to_double() * (1.0 - g) + a[b + f].to_double() * g) * m
+}
+
+fn FirCollider::collide(self : FirCollider, l : Faller) -> Unit {
+  let r = 2.0 * mt
+  let e = self.sway.v
+  let c = l.y / 11.4
+  let h = (0.5 + 0.5 * c) * c
+  let u = l.x - e.x * h
+  let d = l.z - e.z * h
+  let f = hypot2(u, d)
+  if f > 5.7 || f < 0.002 {
+    return
+  }
+  let p = (u.atan2(d) - self.sway.angle) * 144.0 / r
+  let b = (l.y - e.y * (0.41 + 0.59 * c) * u * 0.13) / 0.08
+  let g = self.o(p, b) + l.size * 0.78
+  if f >= g {
+    return
+  }
+  let m = u / f
+  let pp = d / f
+  let a = (self.o(p, b - 1.0) - self.o(p, b + 1.0)) / (2.0 * 0.08)
+  let mm = (self.o(p - 1.0, b) - self.o(p + 1.0, b)) * 144.0 / (2.0 * r * 0.35.max(f))
+  let s = l.vx
+  let ll = l.vy
+  let t = l.vz
+  l.x = l.x + m * (g - f)
+  l.z = l.z + pp * (g - f)
+  kf(l, m + mm * pp, a, pp - mm * m, 0.146, 0.954)
+  if s != l.vx || ll != l.vy || t != l.vz {
+    l.spin = l.spin * 0.88
+  }
+}
+
+///| `ix`, `sx`: the snow ground and whether a point lies on the snow bank.
+fn ground(_x : Double, _z : Double) -> Double {
+  -0.012
+}
+
+fn on_snow(i : Double, e : Double) -> Bool {
+  hypot2(i, e) < 5.22
+}
+
+///| `p2(p, dt, ...)`: one airborne step; true when it touched down.
+fn p2(i : Faller, e : Double, s : FirCollider) -> Bool {
+  let r = i.drag
+  let a = (-r * e).exp()
+  let o = if r > 1.0e-6 { (1.0 - a) / r } else { e }
+  let l = if r > 1.0e-6 { (e - o) / r } else { e * e * 0.5 }
+  i.x = i.x + i.vx * o
+  i.y = i.y + (i.vy * o - 9.81 * l)
+  i.z = i.z + i.vz * o
+  i.vx = i.vx * a
+  i.vz = i.vz * a
+  i.vy = i.vy * a - 9.81 * o
+  i.roll = i.roll + i.spin * e
+  i.tilt = i.tilt + i.tumble * e
+  if i.y > 0.89 && i.y < 11.34 {
+    s.collide(i)
+  }
+  if i.y > 1.7 {
+    return false
+  }
+  let c = i.x
+  let h = i.z
+  let u = ground(c, h) + i.size * (if i.solid { 0.62 } else { 0.34 })
+  if i.y > u || i.vy > 0.0 {
+    return false
+  }
+  let d = on_snow(c, h)
+  let f = -i.vy
+  i.y = u
+  if d {
+    i.vx = i.vx * 0.024
+    i.vy = 0.0
+    i.vz = i.vz * 0.024
+  } else {
+    let p = ground(c - 0.06, h) - ground(c + 0.06, h)
+    let b = ground(c, h - 0.06) - ground(c, h + 0.06)
+    kf(i, p, 0.12, b, 0.322, 0.62)
+  }
+  i.tumble = i.tumble * -0.56
+  i.spin = i.spin * 0.72
+  if i.solid && i.bounces == 0 && f > 1.5 {
+    i.impact = f
+    i.snow = d
+  }
+  i.bounces += 1
+  if f < 1.14 || i.vy < 0.235 || i.bounces >= 3 || d {
+    i.vy = 0.0
+    i.landed = true
+    i.tumble = 0.0
+    i.tilt = mt * 0.5
+  }
+  true
+}
+
+///| `Wf(p, dt, ...)`: `dt` in 1/120 s substeps.
+fn wf(i : Faller, e0 : Double, s : FirCollider) -> Unit {
+  let mut e = e0
+  while e > 1.0e-8 {
+    let r = 0.008333333333333333.min(e)
+    if i.landed {
+      let a = (-r * 10.0).exp()
+      i.x = i.x + i.vx * (1.0 - a) * 0.1
+      i.z = i.z + i.vz * (1.0 - a) * 0.1
+      i.y = ground(i.x, i.z) + 0.34 * i.size
+      i.vx = i.vx * a
+      i.vz = i.vz * a
+      i.roll = i.roll + i.spin * r
+      i.spin = i.spin * a
+      i.rest = i.rest + r
+    } else {
+      p2(i, r, s) |> ignore
+    }
+    e -= r
+  }
+}
+
+///| One baked fall (`rx` entry).
+struct Fall {
+  start : Double
+  hit : Double
+  size : Double
+  spark : Double
+  data : FixedArray[Float]
+  duration : Double
+}
+
+let fall_hz : Double = 60.0
+
+///| `rx(string)`: every star that falls, baked.
+fn bake_falls(i : LightString) -> Array[Fall] {
+  let e = ft(481215)
+  let t = Sway::{ v: threep::Vector3::zero(), angle: 0.0 }
+  let n = eu(i.measure, t)
+  let s : Array[Fall] = []
+  let taken : Array[Int] = []
+  let a = fn(c : Double) {
+    t.v = oi(oe_ + c)
+    t.angle = rr(oe_ + c)
+  }
+  let o = fn(c : Double, h : threep::Vector3, u : Double, d : Double, f : Double, p : Double, branch : Bool) {
+    let g = e.next(lo=-0.32, hi=0.32) + (if branch { 0.26 } else { 0.0 })
+    let m = u.sin() * d + u.cos() * g
+    let roll = e.next(lo=0.0, hi=je)
+    let tilt = e.next(lo=-0.37, hi=0.37)
+    let spin0 = e.next(lo=1.25, hi=4.42)
+    let spin = spin0 * js_sign(e.next(lo=-1.0, hi=1.0))
+    let tumble = e.next(lo=-1.37, hi=1.37)
+    let drag = e.next(lo=0.236, hi=0.521)
+    let pp = Faller::{
+      x: h.x,
+      y: h.y,
+      z: h.z,
+      vx: m,
+      vy: f,
+      vz: u.cos() * d - u.sin() * g,
+      roll,
+      tilt,
+      spin,
+      tumble,
+      drag,
+      size: p,
+      solid: true,
+      bounces: 0,
+      landed: false,
+      rest: 0.0,
+      impact: 0.0,
+      snow: false,
+    }
+    let aa : Array[Double] = []
+    let mut mm = 1.0 / 0.0
+    let mut ss = 0
+    while ss.to_double() < 3.3 * fall_hz {
+      aa.push(pp.x)
+      aa.push(pp.y)
+      aa.push(pp.z)
+      aa.push(pp.roll)
+      aa.push(pp.tilt)
+      if pp.rest > 0.512 {
+        break
+      }
+      a(c + (ss.to_double() + 0.5) / fall_hz)
+      wf(pp, 1.0 / fall_hz, n)
+      if pp.impact != 0.0 && mm == 1.0 / 0.0 {
+        mm = (ss + 1).to_double() / fall_hz
+      }
+      ss += 1
+    }
+    let data = FixedArray::make(aa.length(), (0.0).to_float())
+    for k, v in aa {
+      data[k] = v.to_float()
+    }
+    let spark = e.next(lo=0.0, hi=je)
+    s.push(Fall::{ start: c, hit: mm, size: p, spark, data, duration: ((aa.length() / 5 - 1).to_double() / fall_hz).min(mm + 0.56) })
+  }
+  for c in 0..<13 {
+    let h = if c % 2 == 0 { -1.0 } else { 1.0 }
+    let u = 0.121 + c.to_double() * 0.051 + e.next(lo=0.0, hi=0.047)
+    let mut d = oi(oe_ + u)
+    d = ge(d.x + h * 0.66, ri - 0.44 + e.next(lo=-0.06, hi=0.085), d.z + 0.017)
+    let a1 = h * e.next(lo=0.233, hi=1.672)
+    let a2 = e.next(lo=1.88, hi=4.29)
+    let a3 = e.next(lo=-0.76, hi=1.287)
+    let a4 = e.next(lo=0.073, hi=0.136)
+    o(u, d, a1, a2, a3, a4, false)
+  }
+  let l = fn(c : Double, h : Double, u : Double) {
+    a(c)
+    let mut di = 0
+    let mut f = 1.0 / 0.0
+    for gi, g in i.stars {
+      let m = g.a + t.angle
+      let pp = (h - g.p[1]).abs() + 0.86 * (m.sin() - u).abs() + 8.0 * (-m.cos()).max(0.0) + (if taken.contains(gi) { 3.0 } else { 0.0 })
+      if pp < f {
+        di = gi
+        f = pp
+      }
+    }
+    if !taken.contains(di) {
+      taken.push(di)
+    }
+    let d = i.stars[di]
+    let p = ua(nc(ge(d.p[0], d.p[1], d.p[2]), t.angle), oe_ + c, t.v)
+    let b = d.a + t.angle
+    let a1 = b + e.next(lo=-0.11, hi=0.11)
+    let a2 = e.next(lo=1.14, hi=2.72)
+    let a3 = e.next(lo=0.23, hi=1.64)
+    let a4 = 0.136.min(d.radius * e.next(lo=0.31, hi=0.49))
+    o(c, p, a1, a2, a3, a4, true)
+  }
+  for c in 0..<14 {
+    let h = 0.29 + 0.082 * c.to_double() + e.next(lo=0.0, hi=0.049)
+    let a1 = 9.921 - c.to_double() * 0.514 + e.next(lo=-0.53, hi=0.51)
+    let a2 = (if c % 2 == 1 { 1.0 } else { -1.0 }) * e.next(lo=0.39, hi=1.0)
+    l(h, a1, a2)
+  }
+  let mut c = 1.63
+  while c < 13.11 {
+    let a1 = e.next(lo=3.67, hi=10.32)
+    let a2 = e.next(lo=-1.0, hi=1.0)
+    l(c, a1, a2)
+    c += e.next(lo=0.44, hi=0.884)
+  }
+  // `sort((a, b) => a.start - b.start)` (stable).
+  let sorted : Array[Fall] = []
+  for f in s {
+    let mut k = sorted.length()
+    while k > 0 && sorted[k - 1].start > f.start {
+      k -= 1
+    }
+    sorted.insert(k, f)
+  }
+  sorted
+}
+
+///| `Cu(fall, t, out)`: the fall's (x, y, z, roll, tilt) at `t`, as float32 like the page.
+fn cu_at(i : Fall, e : Double, t : Array[Double]) -> Bool {
+  if e < 0.0 || e >= i.duration {
+    return false
+  }
+  let n = e * fall_hz
+  let s = n.floor().to_int()
+  let r = s * 5
+  for o in 0..<5 {
+    t[o] = ct(i.data[r + o].to_double(), i.data[r + 5 + o].to_double(), n - s.to_double()).to_float().to_double()
+  }
+  true
+}
+
+let bu_ : Array[Double] = [1.0, 0.586, 0.168]
+
+let fu_ : Array[Double] = [1.0, 0.912, 0.511]
+
+///| `Iu(scene, string)`: the falling gold stars as an instanced mesh.
+struct GoldStars {
+  falls : Array[Fall]
+  mesh : threep::Object3D
+}
+
+fn gold_stars(i : threep::Object3D, e : LightString) -> GoldStars {
+  let t = bake_falls(e)
+  let n = threep::InstancedMesh::new(wc(), shader(GOLD_STAR_VS, GOLD_STAR_FS, Map::new(), double_side=true), t.length())
+  n.frustum_culled = false
+  instances_of(n).count = 0
+  i.add(n)
+  GoldStars::{ falls: t, mesh: n }
+}
+
+fn GoldStars::update(self : GoldStars, l : Double, c : (Double, Double, Double, Double, Array[Double], Double, Double) -> Unit) -> Int {
+  let ins = instances_of(self.mesh)
+  let r : Array[Double] = [0.0, 0.0, 0.0, 0.0, 0.0]
+  let a : Array[Double] = [0.0, 0.0, 0.0, 0.0, 0.0]
+  let mut h = 0
+  for u in self.falls {
+    let d = l - u.start
+    if d < 0.0 {
+      break
+    }
+    if !cu_at(u, d, r) {
+      continue
+    }
+    let f = kk(0.0, 0.123, d) * (1.0 - kk(u.duration - 0.43, u.duration, d))
+    let p = (d * 3.4 + u.spark).sin().pow(8.0)
+    let b = u.size * f
+    if b < 0.003 {
+      continue
+    }
+    let g = r[0]
+    let m = r[1]
+    let pp = r[2]
+    let aa = r[3]
+    let mm = r[4]
+    let q = threep::Quaternion::from_euler(threep::Euler::new(0.382 * mm.sin(), 0.64 * (1.62 * mm).sin(), aa, order=threep::EulerOrder::YXZ))
+    ins.set_matrix_at(h, threep::Matrix4::compose(ge(g, m, pp), q, ge(b, b, b)))
+    h += 1
+    c(g, m, pp + 0.048, b * 4.24, bu_, 0.45 * f, -1.0)
+    c(g, m + 0.21 * b, pp + 0.072, b * 1.93, fu_, f * (0.184 + 0.471 * p), 0.41)
+    if d < u.hit {
+      let mut s = 1
+      while s <= 4 && cu_at(u, d - 0.027 * s.to_double(), a) {
+        let ll = 1.0 - s.to_double() / 5.0
+        c(a[0] + 0.022 * (s.to_double() + aa).sin(), a[1], a[2], b * (0.173 + 0.785 * ll), fu_, f * ll * 0.537, 0.09)
+        s += 1
+      }
+    } else {
+      let s = (1.0 - kk(0.0, 0.284, d - u.hit)) * f
+      c(g, 0.036, pp, 0.532, bu_, s * 0.622, 0.414)
+    }
+  }
+  ins.count = h
+  self.mesh.visible = h > 0
+  if h > 0 {
+    ins.instance_matrix.needs_update()
+  }
+  h
+}
+
+///| `ax(scene, uniforms)`: up to 6500 additive spark sprites a frame.
+struct Sparks {
+  geo : threep::BufferGeometry
+  origin : threep::BufferAttribute
+  lamp : threep::BufferAttribute
+  mut l : Int
+}
+
+let spark_cap : Int = 6500
+
+fn sparks(i : threep::Object3D, e : Map[String, threep::Uniform]) -> Sparks {
+  let t = threep::InstancedBufferGeometry::new()
+  t.copy(threep::PlaneGeometry::new(width=2.0, height=2.0)) |> ignore
+  t.is_instanced = true
+  let s = threep::InstancedBufferAttribute::new(Array::make(spark_cap * 4, 0.0), 4)
+  let r = threep::InstancedBufferAttribute::new(Array::make(spark_cap * 4, 0.0), 4)
+  t.set_attribute("origin", s)
+  t.set_attribute("lamp", r)
+  let o = gt(i, t, shader(SPARK_VS, SPARK_FS, e, additive=true, transparent=true, depth_write=false))
+  o.frustum_culled = false
+  o.render_order = 9
+  Sparks::{ geo: t, origin: s, lamp: r, l: 0 }
+}
+
+fn Sparks::add(self : Sparks, c : Double, h : Double, u : Double, d : Double, f : Array[Double], p : Double, b : Double) -> Unit {
+  if p < 0.003 || d < 0.002 {
+    return
+  }
+  if self.l >= spark_cap {
+    // `end()` throws "Spark capacity exceeded" past the cap; never reached by the film.
+    return
+  }
+  let l = self.l
+  self.origin.set(l, 0, c)
+  self.origin.set(l, 1, h)
+  self.origin.set(l, 2, u)
+  self.origin.set(l, 3, d)
+  self.lamp.set(l, 0, f[0] * p)
+  self.lamp.set(l, 1, f[1] * p)
+  self.lamp.set(l, 2, f[2] * p)
+  self.lamp.set(l, 3, b)
+  self.l = l + 1
+}
+
+fn Sparks::finish(self : Sparks) -> Unit {
+  self.geo.instance_count = Some(self.l)
+  self.origin.needs_update()
+  self.lamp.needs_update()
+}
+
+let ox_ : Array[Double] = [1.0, 0.533, 0.127]
+
+let xn_ : Array[Double] = [1.0, 0.735, 0.34]
+
+let zi_ : Array[Double] = [1.0, 0.908, 0.711]
+
+let hu_ : Array[Double] = [1.0, 0.39, 0.279]
+
+let cx_ : Array[Double] = [0.253, 0.719, 1.0]
+
+///| `lx`: firework launches (time, x, y, z, radius, color).
+let fireworks_at : Array[(Double, Double, Double, Double, Double, Array[Double])] = [
+  (1.41, 9.46, 11.81, -8.0, 3.04, xn_),
+  (2.54, -8.31, 11.86, -6.89, 2.81, zi_),
+  (3.32, 15.03, 9.02, -11.0, 2.67, hu_),
+  (4.72, 6.82, 14.21, -9.85, 2.385, cx_),
+  (5.41, -13.01, 9.52, -8.46, 2.53, xn_),
+  (6.76, 11.06, 12.32, -10.5, 3.58, zi_),
+  (7.16, -8.62, 13.29, -9.26, 2.42, hu_),
+  (8.13, 4.65, 14.02, -11.2, 1.82, xn_),
+]
+
+///| `dx(add, bell, aspect, motion, table)`: the fireworks.
+fn fireworks(i : (Double, Double, Double, Double, Array[Double], Double, Double) -> Unit, e : Double, t : Double, n : Double, s : Array[Array[Double]]) -> Unit {
+  if n < 0.5 {
+    return
+  }
+  let r = kk(1.55, 0.54, t)
+  for fw in fireworks_at {
+    let (a, o, l, c, h, u) = fw
+    let d = e - a
+    if d < -0.75 || d > 3.28 {
+      continue
+    }
+    let f = o * (1.0 - 0.43 * r)
+    let p = l + 0.36 * r
+    if d < 0.0 {
+      for m in 0..<23 {
+        let pp = d - m.to_double() * 0.009
+        i(f + js_sign(f) * pp * 1.9, p + 14.0 * pp - 3.0 * pp * pp, c, if m == 0 { 0.49 } else { 0.096 }, u, 1.3 * (1.0 - m.to_double() / 23.0), if m == 0 { 0.88 } else { 0.0 })
+      }
+      continue
+    }
+    let b = 1.0 - kk(0.46, 2.835, d)
+    i(f, p, c, 4.94, u, 1.04 * (-4.86 * d).exp(), -1.0)
+    let g = h * (1.0 - 0.25 * r)
+    for m in 0..<92 {
+      let row = s[m + js_round(39.0 * a).to_int()]
+      let pp = row[0]
+      let aa = row[1]
+      let mm = row[2]
+      let ss = row[3]
+      let ll = row[4]
+      let tt = pp * je
+      let x = 0.37 + 0.72 * aa
+      let dd = tt.cos() * x
+      let cc = tt.sin() * x
+      let w8 = (8.6 * d + ll * 32.0).sin()
+      let ee = b * (0.46 + 0.74 * ss) * (0.43 + 0.57 * w8 * w8) * kk(2.41, 1.02, d - 0.56 * ss)
+      let rr_ = if d < 1.78 { 7 } else { 4 }
+      for uu_ in 0..<rr_ {
+        let ud = uu_.to_double()
+        let dl = (d - ud * 0.018 * (1.0 + d * 1.48)).max(0.0)
+        let ii = (1.0 - (-1.83 * dl).exp()) * g
+        let jx = f + cc * ii + 0.16 * dl * dl
+        let wy = p + dd * ii - 0.64 * dl * dl
+        i(
+          jx,
+          wy,
+          c + (mm - 0.5) * ii * 1.25,
+          (if uu_ > 0 { 0.179 } else { 0.226 + 0.213 * mm }) * (1.0 - 0.062 * ud),
+          u,
+          ee * (if uu_ > 0 { 1.03 - 0.121 * ud } else { 1.724 }),
+          if uu_ == 0 && m % 11 == 0 { 0.76 } else { 0.04 },
+        )
+      }
+    }
+  }
+}
+
+///| `Uu`'s pieces.
+struct SparkShow {
+  first : Array[Double]
+  stars : GoldStars
+  sparks : Sparks
+  h : Array[Array[Double]]
+}
+
+///| `Uu(scene, uniforms, camera, string)`.
+fn spark_show(i : threep::Object3D, e : Map[String, threep::Uniform], n : LightString) -> SparkShow {
+  let s = n.bulbs_at[0].p
+  let r = gold_stars(i, n)
+  let sp = sparks(i, e)
+  let c = ft(1314)
+  let h : Array[Array[Double]] = []
+  for _k in 0..<1000 {
+    let a = c.next()
+    let b = c.next()
+    let d = c.next()
+    let f = c.next()
+    let g = c.next()
+    h.push([a, b, d, f, g])
+  }
+  SparkShow::{ first: s, stars: r, sparks: sp, h }
+}
+
+///| `Uu`'s frame `(t, pose, cover)`; returns how many stars are falling.
+fn SparkShow::update(self : SparkShow, e : Map[String, threep::Uniform], cam : threep::Object3D, n : LightString, d : Double, f : Pose, p : Bool) -> Int {
+  let b = uf(uni(e, "uBell"))
+  let g = uf(uni(e, "uMotion"))
+  let sp = self.sparks
+  sp.l = 0
+  let a : (Double, Double, Double, Double, Array[Double], Double, Double) -> Unit = fn(c, h, u, dd, ff, pp, bb) { sp.add(c, h, u, dd, ff, pp, bb) }
+  let m = self.stars.update(if p || g < 0.5 { -1.0 } else { b }, a)
+  let pa_ = cam_of(cam).aspect
+  let h = self.h
+  if !p && d > 1.48 && d < oe_ + 0.8 {
+    let l = (d * 62.0).floor().to_int()
+    for t in 0..<56 {
+      let x = (l - t).to_double() / 62.0
+      let dd = d - x
+      let before_entry = match f.entry {
+        Some(en) => x <= en.start
+        None => false
+      }
+      if x > oe_ - 0.15 || x < 1.57 || before_entry {
+        continue
+      }
+      let row = h[(l - t) % 512]
+      let c = row[0]
+      let ee = row[1]
+      let r = row[2]
+      let u = row[3]
+      let dl = row[4]
+      let ii = rn(x, pa_, g, n, f.entry)
+      let j_ = ii.pos.distance_to(rn(x - 0.08, pa_, g, n, f.entry).pos) / 0.08
+      let w = kk(1.85, 6.4, j_) * kk(0.0, 0.086, dd) * (1.0 - kk(0.112, 0.847, dd)) * (0.42 + 0.58 * u)
+      if w < 0.02 || r < 0.21 {
+        continue
+      }
+      let j = 0.29 + 0.95 * dd
+      a(
+        ii.pos.x + (c - 0.5) * j - 0.22 * dd,
+        ii.pos.y - ii.size * 0.33 + (ee - 0.5) * j - 0.36 * dd * dd,
+        ii.pos.z - 0.37 + (dl - 0.5) * j,
+        0.037 + 0.087 * dl,
+        if dl > 0.72 { zi_ } else { xn_ },
+        w * 0.68 * g,
+        0.015,
+      )
+    }
+  }
+  match f.seam {
+    Some(ll) => {
+      for t in 0..<ll.length() {
+        let x = ll[t]
+        let dd = t.to_double() / (ll.length() - 1).to_double()
+        let c = f.hem_glow * (0.85 + 0.15 * (16.0 * dd - 6.0 * d).cos())
+        a(x.x, x.y - 0.025, x.z + 0.034, 0.56 - 0.144 * dd, xn_, c * (0.25 + 0.22 * (1.0 - dd)), -1.0)
+        if t % 3 == 1 {
+          a(x.x, x.y - 0.064, x.z + 0.012, 0.162, zi_, c * 0.64, 0.033)
+        }
+        for ei in 0..<3 {
+          let row = h[740 + t * 3 + ei]
+          let r = row[0]
+          let u = row[1]
+          let dl = row[2]
+          let ii = row[3]
+          let j_ = row[4]
+          let w = js_mod(d * (0.83 + 0.45 * ii) + r, 1.0)
+          let sw = (mt * w).sin()
+          let j = sw * sw
+          let ww = w * (0.26 + 0.536 * ei.to_double() / 2.0)
+          let ne = c * j * (0.22 + 0.71 * j_) * g
+          a(
+            x.x + ww * (u - 0.6),
+            x.y - 0.045 - ww * (0.27 + dl),
+            x.z + 0.06 + 0.2 * w,
+            0.055 + 0.092 * j_,
+            if ei == 2 { zi_ } else { xn_ },
+            ne,
+            if ei == 2 { 0.14 } else { 0.025 },
+          )
+        }
+      }
+    }
+    None => ()
+  }
+  let aa = d - yt
+  if !p && aa > 0.0 && aa < 1.34 {
+    let l = self.first[0]
+    let t = self.first[1]
+    let x = self.first[2]
+    let dd = kk(0.0, 0.079, aa) * (1.0 - kk(0.085, 0.387, aa))
+    a(l, t, x + 0.12, 1.73, xn_, dd * 0.731, 0.388)
+    a(l, t, x + 0.11, 3.36, xn_, dd * 0.391, -1.0)
+    for c in 0..<31 {
+      let row = h[c + 455]
+      let ee = row[0]
+      let r = row[1]
+      let u = row[2]
+      let dl = row[3]
+      let ii = row[4]
+      let j_ = aa - 0.126 * ee
+      if j_ <= 0.0 {
+        continue
+      }
+      let w = (1.0 - (-3.24 * j_).exp()) * (0.15 + 0.92 * u)
+      let j = g * kk(0.0, 0.086, j_) * (1.0 - kk(0.11, 0.52 + 0.52 * ii, j_))
+      a(
+        l + w * (je * r).cos(),
+        t + j_ * (0.91 + 2.37 * dl) - 2.94 * j_ * j_,
+        x + w * (je * r).sin() + j_ * 0.53,
+        0.048 + 0.123 * ee,
+        if u > 0.38 { xn_ } else { zi_ },
+        j * (0.36 + 0.61 * u),
+        0.226,
+      )
+    }
+  }
+  let mm = f.pos
+  let s = if p {
+    1.0
+  } else {
+    (if f.entry is Some(_) { 1.0 } else { kk(1.15, 1.81, d) }) * (1.0 - kk(-0.29, 0.05, d - oe_))
+  }
+  a(mm.x, mm.y, mm.z - 0.617, f.size * 3.23, xn_, s * 0.71, -1.0)
+  if !p && b >= 0.0 {
+    fireworks(a, b, pa_, g, h)
+    if b < 2.52 {
+      for l in 0..<161 {
+        let row = h[l + 320]
+        let t = row[0]
+        let x = row[1]
+        let dd = row[2]
+        let c = row[3]
+        let ee = row[4]
+        let r = (b - 0.11 * x).max(0.0)
+        let u = (1.0 - (-r * 1.91).exp()) * (1.21 + 4.1 * dd)
+        let dl = kk(0.0, 0.113, r) * (1.0 - kk(0.24, 1.76 + 0.58 * ee, r))
+        let ii = (t * je).sin() * u + 1.92 * r - 1.89 * r * r
+        a(
+          u * (t * je).cos(),
+          ri + ii,
+          -1.1 + (c - 0.56) * u,
+          (0.079 + 0.239 * x) * (if l % 11 == 0 { 1.89 } else { 1.0 }),
+          if l % 3 != 0 { ox_ } else { zi_ },
+          dl * (0.591 + 0.53 * c) * g,
+          if l % 11 == 0 { 0.92 } else { 0.08 },
+        )
+      }
+    }
+  }
+  if b > 0.0 {
+    for l in 0..<352 {
+      let row = h[l]
+      let t = row[0]
+      let x = row[1]
+      let dd = row[2]
+      let c = row[3]
+      let ee = row[4]
+      let r = js_mod(x + d * 0.07 * (c + 0.696), 1.0)
+      let u = 15.67 * r
+      let dl = t * je + 0.28 * d + 0.31 * u
+      if !p && u > b * 15.91 {
+        continue
+      }
+      let ii = 1.52 + 5.39 * dd
+      let w = (c * 31.0 + d * (4.1 + 2.0 * dd)).sin()
+      let j = (r * mt).sin() * (0.25 + 0.68 * w * w)
+      a(
+        dl.sin() * ii,
+        u,
+        dl.cos() * ii - 0.66,
+        if l % 13 == 0 { 0.298 + 0.41 * ee } else { 0.042 + 0.147 * ee },
+        if l % 3 != 0 { xn_ } else { zi_ },
+        j * (if p { 0.49 } else { 0.83 }),
+        if l % 13 == 0 { 1.21 } else { 0.029 },
+      )
+    }
+  }
+  sp.finish()
+  m
+}

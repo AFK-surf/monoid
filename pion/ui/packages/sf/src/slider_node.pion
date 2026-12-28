@@ -1,3 +1,4 @@
+import "comma_ui"
 import "dmath"
 import "glass"
 import "signals"
@@ -23,7 +24,9 @@ pub fn value_slider_node(parent : view::View, label : () -> String, value : () -
   let format = match format { Some(v2) => v2, None => fn(n) { n.to_string() } }
   let bubble = match bubble { Some(v2) => v2, None => true }
 
-  let dd = glass::DampedDrag::new(signals::untracked(value), lo=min, hi=max, held_scale=glass::slider_thumb_held_scale)
+  let comma = comma_look_set.untracked()
+  let down = signals::signal(false)
+  let dd = if comma { None } else { Some(glass::DampedDrag::new(signals::untracked(value), lo=min, hi=max, held_scale=glass::slider_thumb_held_scale)) }
   parent.box(made_for=loc, fn(wrap) {
     wrap
     .height(.Is(Some(vslider_h)), loc="src/controls/slider_node.pion@ui")
@@ -35,13 +38,18 @@ pub fn value_slider_node(parent : view::View, label : () -> String, value : () -
       .height(.Is(Some(vslider_h)), loc="src/controls/slider_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/slider_node.pion@ui")
       |> ignore
-      let sl = glass::liquid_slider_node(inner, value, change, label, least=min, most=max, step=step, disabled=disabled, track_h=glass::slider_track_h, thumb_w_px=glass::slider_thumb_w, thumb_h_px=glass::slider_thumb_h, track_color=fn() { theme().p.line_strong }, fill_color=fn() { theme().p.accent }, value_text=fn(x) { format(dmath::round_half_up(x).to_int()) }, flush=true, drag=dd, on_commit?=on_commit, loc=loc)
+      let pressed = fn() { match dd { Some(d) => d.pressing(), None => down.get() } }
+      let sl = match dd {
+        None =>
+        comma_ui::slider_control_node(inner, value, change, label, least=min, most=max, step=step, height=vslider_h, fill_color=fn() { theme().p.accent }, handle_bg=fn() { if theme().dark { theme().p.accent } else { comma_ui::colors().slider_handle_bg } }, handle_border=fn() { if theme().dark { comma_ui::colors().slider_handle_border } else { theme().p.accent } }, disabled=disabled, on_commit?=on_commit, value_text=fn(x) { format(dmath::round_half_up(x).to_int()) }, on_press_change=fn(b) { down.set(b) }, loc=loc)
+        Some(d) => glass::liquid_slider_node(inner, value, change, label, least=min, most=max, step=step, disabled=disabled, track_h=glass::slider_track_h, thumb_w_px=glass::slider_thumb_w, thumb_h_px=glass::slider_thumb_h, track_color=fn() { theme().p.line_strong }, fill_color=fn() { theme().p.accent }, value_text=fn(x) { format(dmath::round_half_up(x).to_int()) }, flush=true, drag=d, on_commit?=on_commit, loc=loc) }
       sl.grow(.Is(1.0), loc="src/controls/slider_node.pion@ui") |> ignore
-      let hold = fn(n : view::View) { dclamp(dd.pressed(n), 0.0, 1.0) }
-      let active = fn(n : view::View) { !disabled() && (dd.pressing() || dd.pressed(n) > 0.001) }
+      let hold = fn(n : view::View) { if dd is Some(d) { dclamp(d.pressed(n), 0.0, 1.0) } else if pressed() { 1.0 } else { 0.0 } }
+      let active = fn(n : view::View) { !disabled() && (pressed() || hold(n) > 0.001) }
+      let thumb_w = if comma { comma_ui::thumb_size } else { glass::slider_thumb_w }
       let thumb_x = fn(n : view::View) {
-        let span_px = dmax(0.0, room.width() - glass::slider_thumb_w)
-        dclamp(dd.progress(n), 0.0, 1.0) * span_px
+        let span_px = dmax(0.0, room.width() - thumb_w)
+        dclamp(match dd { Some(d) => d.progress(n), None => if max > min { (value() - min) / (max - min) } else { 0.0 } }, 0.0, 1.0) * span_px
       }
       let bubble_in = fn(o : view::View) {
         o
@@ -52,7 +60,7 @@ pub fn value_slider_node(parent : view::View, label : () -> String, value : () -
         .alpha(.By(fn() { seen_at(hold(o)) }), loc="src/controls/slider_node.pion@ui")
         |> ignore
         rolling_number_node(o, fn() { dmath::round_half_up(value()).to_int() }, format=format, style=fn() { vslider_bubble_words }, rolls=fn() {
-          !dd.pressing()
+          !pressed()
         }, loc="src/controls/slider_node.pion@ui")
         |> ignore
       }
@@ -64,7 +72,7 @@ pub fn value_slider_node(parent : view::View, label : () -> String, value : () -
             .over(.Is(true), loc="src/controls/slider_node.pion@ui")
             .points(.Is(false))
             .offset(.Is((0.0, 0.0)), loc="src/controls/slider_node.pion@ui")
-            .width(.Is(Some(glass::slider_thumb_w)), loc="src/controls/slider_node.pion@ui")
+            .width(.Is(Some(thumb_w)), loc="src/controls/slider_node.pion@ui")
             .height(.Is(Some(vslider_h)), loc="src/controls/slider_node.pion@ui")
             .moved_by(fn(_w, _h, _at) { (thumb_x(a), 0.0) }, fn(_w, _h) { 0.0 }, loc="src/controls/slider_node.pion@ui")
             |> ignore
@@ -83,7 +91,7 @@ pub fn value_slider_node(parent : view::View, label : () -> String, value : () -
             }, loc="src/controls/slider_node.pion@ui")
           }
           make()
-          inner.reacts(fn() { dd.pressing() }, at_start=false, fn(down) { if down { make() } })
+          inner.reacts(pressed, at_start=false, fn(down) { if down { make() } })
         }
         (true, None) =>
         inner.show(fn() { active(inner) }, at_once=true, fn(o) {
@@ -91,7 +99,7 @@ pub fn value_slider_node(parent : view::View, label : () -> String, value : () -
           .over(.Is(true), edges=(Option::None, Some(-vslider_bubble_gap), Option::None, Option::None), loc="src/controls/slider_node.pion@ui")
           .points(.Is(false))
           .scale(.By(fn() { dmin(1.0, slider_bubble_scale_from + (1.0 - slider_bubble_scale_from) * hold(o)) }), about=view::Pivot::At(0.5, 1.0), loc="src/controls/slider_node.pion@ui")
-          .moved_by(fn(w, h, _at) { (thumb_x(o) + glass::slider_thumb_w / 2.0 - w / 2.0, -h) }, fn(_w, _h) { 0.0 }, loc="src/controls/slider_node.pion@ui")
+          .moved_by(fn(w, h, _at) { (thumb_x(o) + thumb_w / 2.0 - w / 2.0, -h) }, fn(_w, _h) { 0.0 }, loc="src/controls/slider_node.pion@ui")
           |> ignore
           bubble_in(o)
         }, loc="src/controls/slider_node.pion@ui")

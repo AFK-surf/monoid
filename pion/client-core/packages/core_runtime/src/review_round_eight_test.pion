@@ -1,11 +1,13 @@
-// The eighth review's case (an independent reviewer's, kept as it was written): a raw Hub page's samples stop while
+// The eighth review's case (an independent reviewer's, kept as it was written): a Hub page's samples stop while
 // every page is hidden and go on, on the same page, as one is shown again.
 
 import "base_codec"
 
-fn r8_times(raw : McSub) -> Array[Int64] {
+/// When each sample the Hub row was made of was taken (`hub_sample`), as the core holds them: the row says only the
+/// newest one's figures.
+fn r8_times(x : Mcx) -> Array[Int64] {
   let out : Array[Int64] = []
-  let net = base_codec::json_get(raw.view, "net").unwrap_or(base_codec::Json::Null)
+  let net = base_codec::json_get(x.dev().core.hub_connects.hub_values.get(MC_WA1).unwrap_or(base_codec::Json::Null), "net").unwrap_or(base_codec::Json::Null)
   match base_codec::json_get(net, "samples") {
     Some(base_codec::Json::Arr(a)) => {
       for sample in a {
@@ -17,11 +19,11 @@ fn r8_times(raw : McSub) -> Array[Int64] {
   out
 }
 
-test "main chain review R8: one raw Hub page streams visible samples and resumes without samples from hidden intervals" {
+test "main chain review R8: one Hub page streams visible samples and resumes without samples from hidden intervals" {
   let x = Mcx::new()
   x.step(Mc::ReadMe)
   x.settle_all(4)
-  let s = x.subscribe(r6_hub_ask("hubNet"))
+  let s = x.subscribe(r6_hub_ask())
   let _ = x.take_frames()
   let tick = fn() -> Unit {
     for _ in 0..<32 {
@@ -44,7 +46,7 @@ test "main chain review R8: one raw Hub page streams visible samples and resumes
   tick()
   tick()
   let mut visible = false
-  for t in r8_times(s) { if t > start { visible = true } }
+  for t in r8_times(x) { if t > start { visible = true } }
   if !visible { panic("original open page never received a visible sample: " + mc_shown(s)) }
   x.step(Mc::Focus(false))
   tick()
@@ -57,7 +59,7 @@ test "main chain review R8: one raw Hub page streams visible samples and resumes
   tick()
   let mut resumed = false
   let interior : Array[String] = []
-  for t in r8_times(s) {
+  for t in r8_times(x) {
     if t > shown { resumed = true }
     if t > hidden && t < shown { interior.push(t.to_string()) }
   }

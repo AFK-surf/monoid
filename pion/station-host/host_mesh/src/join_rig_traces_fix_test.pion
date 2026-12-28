@@ -1,0 +1,72 @@
+// Regression tests for B7 in `host_mesh`:
+// - F-08: `POST /workspaces/join` with `rig: true` validates `person` (64-hex), prepares a rig join request
+//   via `station_cloud::prepare_join_workspace`, and `join_completed` persists rig membership.
+// - F-25: `post_cloud_traces_json` preserves underlying `hn_http_full_err` transport error details
+//   instead of overwriting with bare `"still.fail cloud unreachable"`.
+
+import "base_codec"
+import "host_shim"
+import "station_cloud"
+import "station_sys"
+
+fn jrt_check(ok : Bool, why : String) -> Unit {
+  if !ok { panic(why) }
+}
+
+test "B7 F-08: POST /workspaces/join allows rig:true with valid person hash and rejects missing/invalid person" (w : World) {
+  station_sys::set_world(w)
+  let p = hub_test_plane()
+  let v = Viewer::{ ..hub_test_member(p, 1L, 1000L, "POST").viewer, role: "owner" }
+  let door = org_test_door(v)
+
+  // 1) rig: true without valid 64-hex person returns 400 (NOT 409 refusal).
+  match p.workspaces_route(door, 10L, v, "POST", "/workspaces/join", "{\"token\":\"tok-1\",\"rig\":true}", 1000L) {
+    Some((400, body)) => jrt_check(body.contains("person"), "missing person error: " + body)
+    Some((st, body)) => panic("expected 400 for missing person, got " + st.to_string() + " " + body)
+    None => panic("expected 400 for missing person, got None")
+  }
+  match p.workspaces_route(door, 11L, v, "POST", "/workspaces/join", "{\"token\":\"tok-1\",\"rig\":true,\"person\":\"NOTHEX\"}", 1000L) {
+    Some((400, body)) => jrt_check(body.contains("person"), "bad person error: " + body)
+    Some((st, body)) => panic("expected 400 for invalid person, got " + st.to_string() + " " + body)
+    None => panic("expected 400 for invalid person, got None")
+  }
+
+  // 2) rig: true with valid 64-hex person prepares join with rig=true and queues async join_ask (returns None).
+  let person_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let body = "{\"token\":\"tok-rig\",\"rig\":true,\"person\":\"" + person_hash + "\"}"
+  match p.workspaces_route(door, 12L, v, "POST", "/workspaces/join", body, 1000L) {
+    None => ()
+    Some((status, err)) => panic("expected async join (None) for valid rig join, got " + status.to_string() + " " + err)
+  }
+
+  // Verify the queued Joining entry carries `person` and `prep.body` includes `"rig":true`.
+  let mut found = false
+  for id in p.members.joins.keys() {
+    match p.members.joins.get(id) {
+      Some(j) if j.stream == 12L => {
+        found = true
+        jrt_check(j.person == Some(person_hash), "Joining.person preserved")
+        jrt_check(j.prep.bodies.length() > 0 && j.prep.bodies[0].contains("\"rig\":true"), "PreparedJoinRequest body includes rig:true: " + j.prep.bodies.join(","))
+      }
+      _ => ()
+    }
+  }
+  jrt_check(found, "Joining entry queued in plane.members.joins")
+}
+
+test "B7 F-25: post_cloud_traces_json preserves underlying transport error details" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/b7-traces-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  jrt_check(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  jrt_check(station_sys::write_file_atomic(dir + "/mesh/secret.key", test_seed(42)), "secret.key")
+  let cloud_doc = "{\"station\":\"st-test\",\"origin\":\"http://127.0.0.1:1\",\"provider\":\"stillfail\"}"
+  jrt_check(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud_doc.to_bytes()), "mesh/cloud.json")
+  let res = post_cloud_traces_json(dir, "[{\"name\":\"GET /health\"}]", "0.1.0", 1_700_000_000_000L)
+  match res {
+    Ok(_) => panic("expected transport failure on closed loopback port")
+    Err(e) => {
+      jrt_check(e.starts_with("still.fail cloud unreachable: "), "must preserve transport error detail after prefix, got: " + e)
+      jrt_check(e.length() > "still.fail cloud unreachable: ".length(), "detail must be non-empty: " + e)
+    }
+  }
+}

@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
@@ -58,8 +58,9 @@ test("blackbox HTTP: GET /jobs and /jobs/:id/log isolate remote:<ws>:<st>:<sess>
     const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
     try {
       db.exec("PRAGMA busy_timeout = 5000");
-      db.prepare("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES (?, 'ember', 'thread', 'claude', 'cc', '/w', ?, 1, 1, ?)").run("local-w1", "tok-w1", null);
-      db.prepare("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES (?, 'ember', 'thread', 'claude', 'cc', '/w', ?, 1, 1, ?)").run("local-w2", "tok-w2", "w2");
+      const now = Date.now();
+      db.prepare("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES (?, 'ember', 'thread', 'claude', 'cc', '/w', ?, ?, ?, ?)").run("local-w1", "tok-w1", now, now, null);
+      db.prepare("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES (?, 'ember', 'thread', 'claude', 'cc', '/w', ?, ?, ?, ?)").run("local-w2", "tok-w2", now, now, "w2");
 
       const ins = db.prepare(`INSERT INTO jobs (id, session_key, name, command, cwd, port, token, state, pgid, exit_code, started_at, ended_at, restarts, log, watch, queued, screen)
         VALUES (?, ?, ?, 'true', '/', NULL, ?, 'running', NULL, NULL, ?, NULL, 0, '/dev/null', 0, ?, 0)`);

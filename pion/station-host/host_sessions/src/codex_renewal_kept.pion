@@ -1,0 +1,46 @@
+import "base_codec"
+import "host_runtime"
+
+// An app-server let go for the station's stop with none of its turns left on it is ended (codex_runner.pion
+// `codex_hosted`), and Codex keeps a login's new token itself before it answers. So one asked to renew its login that
+// did not answer yet is waited for first (renewal_stop.pion). One kept for its turns goes on renewing by itself.
+
+// The longest it waits where no stop of the station's limits it.
+let CODEX_RENEWAL_WAIT_US : Int64 = 30000000L
+
+// Whether it waited, `account` told before that how it ended (`codex_actor_cleanup`, once alone): the stop goes on with
+// the other sessions meanwhile. `read_under`: its output, read until the token given is cancelled (None: it cannot be).
+fn codex_renewal_kept(
+  w : World,
+  account : AccountRunner,
+  state : CodexState,
+  run : CodexRun,
+  result : Result[Unit,String],
+  read_under : (World, host_runtime::CancelToken) -> Option[AgentIo],
+  leaving~ : RenewalStop = STATION_RENEWALS,
+) -> Bool {
+  if !host_runtime::cancelled(account.leave) || result.is_err() || !codex_renewing(state) { return false }
+  let asked : Array[Int] = []
+  for id in state.pending.keys() { match state.pending[id] { Renew => asked.push(id); _ => () } }
+  codex_actor_cleanup(account, state, result=result)
+  renewal_through(w, "codex", account.stop, fn(r : Renewal) -> Unit {
+    // (sent before the stop: the time logged is what the stop waited)
+    r.went_out()
+    let io = match read_under(w, r.token()) { Some(io) => io; None => return }
+    let until = clock_monotonic_us() + CODEX_RENEWAL_WAIT_US
+    while !host_runtime::cancelled(r.token()) && clock_monotonic_us() < until {
+      match (io.read)() {
+        Ok(Out(bytes)) => {
+          let (lines, _) = run.scanner.push(bytes)
+          for line in lines {
+            let (frame, _) = match line.rpc_frame() { Some(pair) => pair; None => continue }
+            if field(frame, "method") == "" && asked.contains(rpc_int_id(frame).unwrap_or(-1)) { return }
+          }
+        }
+        Ok(ErrorStream(_)) | Ok(Idle) => ()
+        Ok(Exited(_)) | Ok(Closed) | Err(_) => return
+      }
+    }
+  }, leaving~)
+  true
+}

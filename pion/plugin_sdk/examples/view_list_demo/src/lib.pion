@@ -1,0 +1,189 @@
+// View example: a page (`contributes.views`, slot `main_page`) of two pages, a list and what a row of it opens. Its tree
+// is a `pages`: one page while the list is shown, two once a row was pressed (`open/<n>`): the app puts the second over
+// the first, draws the way back itself and says `back` once it was taken, which needs no answer but the list again. The
+// second page is a list too, of files that fold (`file/<n>`), each holding its changes (`patch`). Which draft and which
+// files are open is all the state there is, and the app keeps it. `卡住` never answers, as a plugin that hangs does not,
+// and `出错` fails: the way back works all the same, being none of the plugin's.
+
+import "plugin_proto" as proto
+import "plugin_sdk" as sdk
+
+struct Draft {
+  title : String
+  detail : String
+  added : Int
+  removed : Int
+  ready : Bool
+}
+
+let DRAFTS : Array[Draft] = [
+  Draft::{ title: "周报模板", detail: "lin/notes", added: 4, removed: 2, ready: true },
+  Draft::{ title: "发布清单：先核对版本号，再发给内测的人，最后写更新说明", detail: "lin/release-checklist", added: 128, removed: 6, ready: false },
+  Draft::{ title: "把 {name} 换成真名", detail: "alice/letters", added: 1, removed: 1, ready: true },
+]
+
+let NOTES_PATCH : String = "@@ -1,5 +1,6 @@\n # 周报\n-本周：\n+## 本周做完的\n+- \n \n-下周：\n+## 下周要做的\n ---\n"
+let CODE_PATCH : String = "@@ -10,4 +10,5 @@ fn greet\n let name = \"alice\"\n-print(\"hello, \" + name)\n+let line = \"hello, {name}\"\n+print(line)\n return\n }\n"
+
+fn s(v : String) -> proto::Json {
+  proto::js(v)
+}
+
+fn part(kind : String, more : Array[(String, proto::Json)]) -> proto::Json {
+  let o : Array[(String, proto::Json)] = [("type", s(kind))]
+  for x in more {
+    o.push(x)
+  }
+  proto::obj(o)
+}
+
+fn toned(text : String, tone : String) -> proto::Json {
+  proto::obj([("text", s(text)), ("tone", s(tone))])
+}
+
+fn stats(d : Draft) -> proto::Json {
+  proto::Json::Arr([toned("+" + d.added.to_string(), "green"), toned("-" + d.removed.to_string(), "red")])
+}
+
+fn button(label : String, id : String) -> proto::Json {
+  part("button", [("label", s(label)), ("id", s(id)), ("variant", s("secondary"))])
+}
+
+fn list_page() -> proto::Json {
+  let rows : Array[proto::Json] = []
+  for i in 0..<DRAFTS.length() {
+    let d = DRAFTS[i]
+    let ready = if d.ready { ("写好了", "check", "green") } else { ("还在写", "clock", "amber") }
+    rows.push(proto::obj([
+      ("id", s("open/" + i.to_string())),
+      ("title", s(d.title)),
+      ("meta", proto::Json::Arr([
+        proto::obj([("text", s(d.detail))]),
+        proto::obj([("icon", s(ready.1)), ("tone", s(ready.2)), ("text", s(ready.0))]),
+      ])),
+      ("stats", stats(d)),
+      ("note", s("12-2" + (i + 1).to_string())),
+    ]))
+  }
+  proto::obj([("title", s("草稿")), ("width", s("list")), ("children", proto::Json::Arr([part("rows", [("items", proto::Json::Arr(rows))])]))])
+}
+
+/// Draft `d` on a page of its own, file `file` of it unfolded (-1: none).
+fn draft_page(d : Draft, file : Int) -> proto::Json {
+  let files = [("notes/weekly.md", NOTES_PATCH), ("src/greet.pion", CODE_PATCH)]
+  let rows : Array[proto::Json] = []
+  for i in 0..<files.length() {
+    let open = i == file
+    let row : Array[(String, proto::Json)] = [("id", s("file/" + i.to_string())), ("title", s(files[i].0)), ("open", proto::Json::Bool(open))]
+    if open {
+      row.push(("children", proto::Json::Arr([part("patch", [("patch", s(files[i].1))])])))
+    }
+    rows.push(proto::obj(row))
+  }
+  proto::obj([
+    ("title", s(d.title)),
+    ("children", proto::Json::Arr([
+      part("text", [("text", s(d.detail)), ("muted", proto::Json::Bool(true))]),
+      part("rows", [("items", proto::Json::Arr(rows))]),
+      part("row", [("children", proto::Json::Arr([button("卡住", "hang"), button("出错", "fail")]))]),
+    ])),
+  ])
+}
+
+/// The tree with draft `at` open (none where it is no draft's place), file `file` of it unfolded.
+pub fn tree(at : Int, file : Int) -> proto::Json {
+  let pages = [list_page()]
+  if at >= 0 && at < DRAFTS.length() {
+    pages.push(draft_page(DRAFTS[at], file))
+  }
+  part("pages", [("items", proto::Json::Arr(pages))])
+}
+
+fn shown(at : Int, file : Int) -> proto::InvokeResult {
+  let fx = sdk::effects()
+  fx.ui_tree(tree(at, file))
+  fx.ui_patch(proto::obj([("at", s(at.to_string())), ("file", s(file.to_string()))]))
+  fx.finish()
+}
+
+/// A number the state keeps, -1 where it keeps none.
+fn kept(state : proto::Json, key : String) -> Int {
+  match proto::jstr_or(state, key, "") {
+    "0" => 0
+    "1" => 1
+    "2" => 2
+    _ => -1
+  }
+}
+
+/// The number an event's id ends in after `kind`, or None.
+fn after(id : String, kind : String) -> Option[Int] {
+  for i in 0..<10 {
+    if id == kind + i.to_string() {
+      return Some(i)
+    }
+  }
+  None
+}
+
+fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
+  ignore(ctx)
+  shown(-1, -1)
+}
+
+fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  let id = proto::jstr_or(ev, "id", "")
+  let state = match proto::jget(ev, "state") {
+    Some(j) => j
+    None => proto::obj([])
+  }
+  if after(id, "open/") is Some(i) {
+    return shown(i, -1)
+  }
+  if after(id, "file/") is Some(i) {
+    // (pressed again, it folds)
+    return shown(kept(state, "at"), if kept(state, "file") == i { -1 } else { i })
+  }
+  match id {
+    "back" => shown(-1, -1)
+    "hang" => {
+      let mut n = 1
+      while n != 0 {
+        n = n % 1000003 + 1
+      }
+      sdk::fail("unreached", "a loop that ends")
+    }
+    "fail" => sdk::fail("demo_failed", "failed as it was asked to")
+    _ => sdk::fail("unknown_event", "no event `" + id + "`")
+  }
+}
+
+fn rpc_reply(ctx : sdk::Ctx, reply : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(reply)
+  sdk::fail("unsupported", "this view asks its station nothing")
+}
+
+fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(state)
+  ignore(results)
+  sdk::fail("unsupported", "this view waits for nothing")
+}
+
+pub fn plugin() -> sdk::Plugin {
+  sdk::Plugin::new().with_ui(sdk::UiPlugin::{ init, event, rpc_reply, resume })
+}
+
+pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
+  sdk::ABI_VERSION
+}
+
+pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
+  sdk::serve_init(p, n, plugin())
+}
+
+pub extern "C" fn monoid_plugin_invoke(op : Int, p : Int, n : Int) -> Int64 = "monoid_plugin_invoke" {
+  sdk::serve(plugin(), op, p, n)
+}

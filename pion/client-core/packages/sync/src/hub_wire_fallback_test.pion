@@ -64,13 +64,14 @@ test "hub wire fallback: a GET in flight when the Hub kicks the client falls bac
 }
 
 /// A wrapping that says what its P2P link was told (`mesh_on_demand`) and holds the `/events` streams opened on it.
-fn repro_watched(h : FakeHub, on_demand : Array[Bool], p2p_events : Array[(effect::Exit[Unit]) -> Unit]) -> HubWrappedStation {
-  HubWrappedStation::new(h.pool, "a", "station", fn() -> Bool { true },
+fn repro_watched(h : FakeHub, on_demand : Array[Bool], p2p_events : Array[(effect::Exit[Unit]) -> Unit]) -> Transport {
+  Transport::new(h.pool, "a", "station", fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
     h.station.mesh_transport, h.station.mesh_streams, StationEventStream::{
       open_live_k: None,
-      open_k: fn(_p : String, _h : Array[(String, String)], _head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-        // (a stream on the P2P link: open until it is let go of, as the mesh's stream is)
+      open_k: fn(_p : String, _h : Array[(String, String)], head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        // (a stream on the P2P link: its head at once, then open until it is let go of, as the mesh's stream is)
+        head([])
         p2p_events.push(k)
         let open : effect::Deferred[Unit] = effect::Deferred::new()
         open.wait_k(k)
@@ -253,37 +254,50 @@ test "hub wire fallback: another stream's RST failing after the remote end keeps
 /// socket is up and answers each probe while `pongs`.
 struct FbRig {
   h : FakeHub
-  station : HubWrappedStation
+  station : Transport
   // why the Hub handed each `/events` stream to the P2P link (`HUB_FALLBACK_HEADER`), and each one's end to give
   codes : Array[String]
   p2p : Array[effect::Deferred[Unit]]
   // how each stream the test opened ended (on the Hub or on the P2P link)
   ended : Array[effect::Exit[Unit]]
+  // whether a stream on the P2P link gives its head at once (`heads[0]`), and each one's head where it does not yet
+  heads : Array[Bool]
+  p2p_heads : Array[(Array[(String, String)]) -> Unit]
+  // each way the wrapping said a stream went (`on_path`: "hub", or the P2P link's, "" here)
+  paths : Array[String]
   mut pinged : Int
   mut pongs : Bool
 }
 
-fn FbRig::new() -> FbRig {
+fn FbRig::new(tell : (Array[(String, String)], String) -> Unit = fn(_, _) {}) -> FbRig {
   let h = FakeHub::new()
   let codes : Array[String] = []
+  let paths : Array[String] = []
   let p2p : Array[effect::Deferred[Unit]] = []
-  let station = HubWrappedStation::new(h.pool, "a", "station", fn() -> Bool { true },
+  let heads = [true]
+  let p2p_heads : Array[(Array[(String, String)]) -> Unit] = []
+  let station = Transport::new(h.pool, "a", "station", fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
     h.station.mesh_transport, h.station.mesh_streams, StationEventStream::{
       open_live_k: None,
-      open_k: fn(_p : String, hs : Array[(String, String)], _head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      open_k: fn(_p : String, hs : Array[(String, String)], head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
         codes.push(header_said(hs, HUB_FALLBACK_HEADER).unwrap_or(""))
         let open : effect::Deferred[Unit] = effect::Deferred::new()
         p2p.push(open)
+        // (its head at once, as `MeshStationTransport::event_reply_k` tells it, or held for the test to give)
+        if heads[0] { head([]) } else { p2p_heads.push(head) }
         open.wait_k(k)
       },
-  })
+    }, on_path=Some(fn(hs : Array[(String, String)], path : String) -> Unit {
+      paths.push(path)
+      tell(hs, path)
+  }))
   let warm : Array[effect::Exit[HttpReply]] = []
   h.get("/warm", warm)
   h.welcome()
   h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
   hub_must(hub_test_status(warm, 0) == 200, "the socket is up and serving")
-  FbRig::{ h, station, codes, p2p, ended: [], pinged: 0, pongs: true }
+  FbRig::{ h, station, codes, p2p, ended: [], heads, p2p_heads, paths, pinged: 0, pongs: true }
 }
 
 /// An `/events` stream opened through the wrapping, as `StationEvents` opens one.
@@ -511,9 +525,9 @@ test "hub return R7: the socket lost and back hands the stream back once, its ba
   r.h.drain()
   hub_must(!r.station.hub_alive() && r.station.hub_return.is_none(), "the Hub gone: no backoff left, only its coming back hands the stream back")
   hub_must(r.ended.length() == 1, "the stream stays on the P2P link meanwhile")
-  // It comes back (a request dials it).
-  let out : Array[effect::Exit[HttpReply]] = []
-  r.h.get("/again", out)
+  // It comes back (its probe dials it as its backoff runs out: a request never dials a Hub that failed).
+  r.h.rt.advance(2000)
+  r.h.drain()
   r.h.welcome()
   hub_must(r.ended.length() == 2, "the edge hands the stream back")
   hub_must(r.station.hub_return.is_none() && r.station.hub_return_attempt == 0, "nothing armed, the backoff begun anew")
@@ -559,4 +573,229 @@ test "hub return: the backoff's waits" {
     hub_must(hub_return_delay_ms(i) == want[i], "attempt " + i.to_string() + " waits " + hub_return_delay_ms(i).to_string())
   }
   hub_must(hub_return_delay_ms(1000) == HUB_RETURN_MOST_MS, "capped however many")
+}
+
+// ── A read fallen back with the Hub down races its dial against the Hub coming back (`hub_race_k`) ──
+//
+// G1–G3, 1:1 with the TypeScript core's `hub-fallback-race.test.ts`: a read (a GET, a `stillfail-reads` POST) handed to
+// the P2P link while no link to the station is up goes on the Hub as it serves the station again, its hung dial let go
+// of; a write keeps its dial; a Hub that loses each read as it comes back is asked again `HUB_REGAIN_MOST` times at most.
+
+/// A wrapping whose P2P link is not up and whose every request dials and hangs until let go of (`dials`: each one's
+/// path, `ends`: how it ended), on a FakeHub whose socket served once and is gone, its next dials refused.
+struct GrRig {
+  h : FakeHub
+  station : Transport
+  dials : Array[String]
+  ends : Array[effect::Exit[HttpReply]]
+}
+
+fn GrRig::new() -> GrRig {
+  let h = FakeHub::new()
+  let dials : Array[String] = []
+  let ends : Array[effect::Exit[HttpReply]] = []
+  let tr = StationTransport::{
+    request_k: fn(_m : String, path : String, _hs : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      dials.push(path)
+      let open : effect::Deferred[HttpReply] = effect::Deferred::new()
+      open.wait_k(fn(ex : effect::Exit[HttpReply]) -> Unit {
+        ends.push(ex)
+        k(ex)
+      })
+    },
+    stream_k: h.station.mesh_transport.stream_k,
+  }
+  let station = Transport::new(h.pool, "a", "station", fn() -> Bool { true },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
+    tr, streams_over(tr), h.station.mesh_events)
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  hub_must(hub_test_status(warm, 0) == 200, "the socket is up and serving")
+  h.end_socket()
+  GrRig::{ h, station, dials, ends }
+}
+
+/// The Hub ends the socket, and refuses it again for now.
+fn FakeHub::end_socket(self : FakeHub) -> Unit {
+  let receive = self.receive
+  self.receive = 0L
+  self.refuse_open = true
+  self.sh.answer(receive, base_codec::json_obj([("end", base_codec::json_bool(true))]))
+  self.drain()
+}
+
+fn GrRig::ask(self : GrRig, method : String, path : String, headers : Array[(String, String)], out : Array[effect::Exit[HttpReply]]) -> Unit {
+  let tr = self.station.transport()
+  let _ = self.h.rt.fork_quiet_named("read", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)(method, path, headers, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      out.push(ex)
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  self.h.drain()
+}
+
+fn GrRig::opens(self : GrRig) -> Int {
+  let mut n = 0
+  for f in self.h.sent {
+    if f.kind == HUB_OPEN { n += 1 }
+  }
+  n
+}
+
+/// The Hub let back in: its probe's retry dials it (within its longest backoff), and it serves the station.
+fn GrRig::hub_back(self : GrRig) -> Unit {
+  self.h.refuse_open = false
+  let opened = self.h.opened
+  let mut waited = 0
+  while self.h.opened == opened && waited < 31000 {
+    self.h.rt.advance(500)
+    self.h.drain()
+    waited += 500
+  }
+  hub_must(self.h.opened == opened + 1, "the Hub's probe dials it again")
+  self.h.welcome()
+}
+
+test "hub regain G1: a read fallen back with the Hub down goes on the Hub as it comes back, its dial let go of" {
+  let reads : Array[(String, Array[(String, String)])] = [("GET", []), ("POST", [("stillfail-reads", "1")])]
+  for read in reads {
+    let r = GrRig::new()
+    let out : Array[effect::Exit[HttpReply]] = []
+    r.ask(read.0, "/changed/shared", read.1, out)
+    hub_must(r.dials.length() == 1 && out.length() == 0, read.0 + ": fell back to the P2P link, its dial hung")
+    let opens = r.opens()
+    r.hub_back()
+    hub_must(r.ends.length() == 1 && r.ends[0] is effect::Exit::Interrupted, read.0 + ": its dial let go of as the Hub came back")
+    hub_must(r.opens() == opens + 1 && j_str(r.h.meta(r.h.sent.length() - 1), "path") == "/admin/api/changed/shared", read.0 + ": asked of the Hub again")
+    r.h.frame(hub_test_res(r.h.sent[r.h.sent.length() - 1].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "hub".to_bytes()))
+    hub_must(out.length() == 1 && hub_test_status(out, 0) == 200 && r.dials.length() == 1, read.0 + ": answered by the Hub, dialed once")
+    match out[0] {
+      effect::Exit::Succeeded(reply) => hub_must(reply.body == "hub".to_bytes(), read.0 + ": the Hub's answer")
+      _ => panic("answered")
+    }
+    r.h.stop()
+  }
+}
+
+test "hub regain G2: a write fallen back keeps its dial however soon the Hub comes back" {
+  let r = GrRig::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  r.ask("POST", "/threads/x/send", [("idempotency-key", "k")], out)
+  hub_must(r.dials.length() == 1, "fell back to the P2P link")
+  let opens = r.opens()
+  r.hub_back()
+  r.h.rt.advance(60000)
+  r.h.drain()
+  hub_must(r.opens() == opens && r.ends.length() == 0 && out.length() == 0, "never asked of the Hub again, its dial still waited on")
+  r.h.stop()
+}
+
+test "hub regain G2b: refused station_offline after the station's newer life came, a read or a keyed write is asked of the Hub again, one without a key never" {
+  let asks : Array[(String, Array[(String, String)], Bool)] = [
+    ("GET", [], true),
+    ("POST", [("idempotency-key", "k")], true),
+    ("POST", [], false),
+  ]
+  for ask in asks {
+    let r = GrRig::new()
+    r.hub_back()
+    let life = fn(at : Int) -> Unit {
+      r.h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"online\",\"at\":" + at.to_string() + "}")
+    }
+    life(10)
+    let out : Array[effect::Exit[HttpReply]] = []
+    r.ask(ask.0, "/threads/x/send", ask.1, out)
+    let opens = r.opens()
+    life(11)
+    let refuse = fn() -> Unit {
+      r.h.frame(hub_test_frame(HUB_RST, r.h.sent[r.h.sent.length() - 1].sid, 0, hub_number(1L, 2)))
+    }
+    refuse()
+    if ask.2 {
+      hub_must(r.opens() == opens + 1 && r.dials.length() == 0 && out.length() == 0, ask.0 + ": asked of the Hub again, never dialed")
+      r.h.frame(hub_test_res(r.h.sent[r.h.sent.length() - 1].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+      hub_must(out.length() == 1 && hub_test_status(out, 0) == 200, ask.0 + ": answered by the Hub")
+    } else {
+      hub_must(r.opens() == opens && r.dials.length() == 0, "a write that may have been done is never sent again")
+      hub_must(out.length() == 1 && out[0] is effect::Exit::Failed(_), "it fails")
+    }
+    r.h.stop()
+  }
+}
+
+test "hub regain G3: a Hub that loses each read as it comes back is asked again HUB_REGAIN_MOST times, then the dial alone answers" {
+  let r = GrRig::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  r.ask("GET", "/overview", [], out)
+  let opens = r.opens()
+  for _ in 0..<(HUB_REGAIN_MOST + 2) {
+    let before = r.opens()
+    r.hub_back()
+    if r.opens() == before {
+      break
+    }
+    // (the Hub ends the socket as the read comes, refused again for now: the read goes on the P2P link again)
+    r.h.end_socket()
+  }
+  hub_must(r.opens() - opens == HUB_REGAIN_MOST, "asked of the Hub again " + (r.opens() - opens).to_string() + " times, not HUB_REGAIN_MOST")
+  hub_must(r.dials.length() == HUB_REGAIN_MOST + 1, "dialed " + r.dials.length().to_string() + " times")
+  hub_must(r.ends.length() == HUB_REGAIN_MOST && out.length() == 0, "each dial but the last let go of, the last waited on alone")
+  r.h.stop()
+}
+
+test "hub request within: given up at JSON_IDLE_MS on the Hub and on the P2P link it fell back to, both let go of" {
+  let within = fn(h : FakeHub, station : Transport, out : Array[effect::Exit[HttpReply]]) -> Unit {
+    let tr = station.transport()
+    let _ = h.rt.fork_quiet_named("within", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      tr.request_within_k("GET", "/inbox-state", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+        out.push(ex)
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+    h.drain()
+  }
+  let given_up = fn(out : Array[effect::Exit[HttpReply]]) -> Bool {
+    out.length() == 1 && (match out[0] { effect::Exit::Failed(e) => effect_error_text(e).contains(IDLE_TIMEOUT); _ => false })
+  }
+  // (the Hub down: on the P2P link, its dial hung)
+  let r = GrRig::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  within(r.h, r.station, out)
+  hub_must(r.dials.length() == 1, "on the P2P link")
+  r.h.rt.advance(JSON_IDLE_MS)
+  r.h.drain()
+  hub_must(given_up(out) && r.ends.length() == 1 && r.ends[0] is effect::Exit::Interrupted, "its dial let go of")
+  r.h.stop()
+  // (the Hub serving: its head come late, its body never)
+  let h = FakeHub::new()
+  let out2 : Array[effect::Exit[HttpReply]] = []
+  within(h, h.station, out2)
+  h.welcome()
+  let sid = h.sent[h.sent.length() - 1].sid
+  h.rt.advance(20000)
+  h.drain()
+  h.frame(hub_test_res(sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  // (its keepalive answered, so the Hub itself stays up)
+  let mut pong = ""
+  for _ in 0..<((JSON_IDLE_MS - 20000) / 5000) {
+    hub_must(out2.length() == 0, "waited for till its deadline")
+    h.rt.advance(5000)
+    h.drain()
+    let last = h.text[h.text.length() - 1]
+    let id = j_str(last, "id")
+    if j_str(last, "type") == "ping" && id != pong {
+      h.control("{\"type\":\"pong\",\"id\":\"" + id + "\"}")
+      h.drain()
+      pong = id
+    }
+  }
+  hub_must(given_up(out2), "given up on the Hub")
+  let mut resets = 0
+  for f in h.sent { if f.kind == HUB_RST && f.sid == sid { resets += 1 } }
+  hub_must(resets == 1, "its stream on the Hub reset")
+  hub_must(h.fallback.length() == 0, "asked no other way after")
+  h.stop()
 }

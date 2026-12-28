@@ -1,6 +1,6 @@
 // still.fail's `secure.*` for the Pion core on Android (core_secure.h): the Android Keystore, through the app's own
-// dev.mbui.CoreHost (apps/mbui/android/app/src/main/java/dev/mbui/CoreHost.java), the very code that answers the
-// Hermes core's calls there (apps/mbui/src/host/android_core.c `engine_app_call`), unchanged:
+// dev.mbui.CoreHost (the MoonBit app's android/app/src/main/java/dev/mbui/CoreHost.java), the very code that answers the
+// Hermes core's calls there (host/android_core.c `engine_app_call`), unchanged:
 //   `user: false`: each value a file of <data>/secure (the key's UTF-8 in hex) sealed with AES-GCM under one Keystore
 //     key (StrongBox where the phone has one), its name the cipher's associated data; still.fail's former Android
 //     app's key of the workspace's lock taken over on first read;
@@ -33,6 +33,60 @@
 JavaVM *mb_android_vm(void);
 
 int32_t pion_core_secure_open(const char *dir, int64_t dir_len) { return cs_open(dir, dir_len); }
+int32_t pion_core_secure_v2_mode(void) { return 0; }
+void *pion_core_secure_kek_backend(int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  return NULL;
+}
+int32_t pion_core_secure_kek_get(
+    const char *install_id, int64_t id_len,
+    const char *backend, int64_t backend_len,
+    uint8_t *out, int64_t out_cap, int64_t *out_len) {
+  (void)install_id; (void)id_len; (void)backend; (void)backend_len; (void)out; (void)out_cap;
+  if (out_len) *out_len = 0;
+  return -1;
+}
+int32_t pion_core_secure_kek_set(
+    const char *install_id, int64_t id_len,
+    const char *backend, int64_t backend_len,
+    const uint8_t *bytes, int64_t len) {
+  (void)install_id; (void)id_len; (void)backend; (void)backend_len; (void)bytes; (void)len;
+  return -1;
+}
+void *pion_core_secure_v2_canon(const char *path, int64_t path_len, int64_t *out_len) {
+  (void)path; (void)path_len;
+  if (out_len) *out_len = -1;
+  return NULL;
+}
+void *pion_core_secure_v2_read(const char *path, int64_t path_len, int64_t *out_status_or_len) {
+  (void)path; (void)path_len;
+  if (out_status_or_len) *out_status_or_len = -1;
+  return NULL;
+}
+int32_t pion_core_secure_v2_write(const char *path, int64_t path_len, const uint8_t *bytes, int64_t len) {
+  (void)path; (void)path_len; (void)bytes; (void)len;
+  return -1;
+}
+int32_t pion_core_secure_v2_remove(const char *path, int64_t path_len) {
+  (void)path; (void)path_len;
+  return -1;
+}
+int32_t pion_core_secure_v2_dir_nonempty(const char *path, int64_t path_len) {
+  (void)path; (void)path_len;
+  return 0;
+}
+int32_t pion_core_secure_v2_same_file(const char *a, int64_t a_len, const char *b, int64_t b_len) {
+  (void)a; (void)a_len; (void)b; (void)b_len;
+  return 0;
+}
+int32_t pion_core_secure_v2_secure_scan(const char *dir, int64_t dir_len) {
+  (void)dir; (void)dir_len;
+  return 0;
+}
+void *pion_core_secure_check_user(int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  return NULL;
+}
 
 // ── the VM ──
 
@@ -594,16 +648,21 @@ void pion_core_secure_past(int64_t id, const char *key, int64_t key_len) {
   free(dir);
 }
 
-void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) {
+static void sa_ask(int64_t id, const char *op, const char *reason, int64_t reason_len) {
   uint64_t gen = 0;
-  char *dir = sa_ready_call(&gen, id, "secure.ask", NULL, 0, 0);
+  char *dir = sa_ready_call(&gen, id, op, NULL, 0, 0);
   if (!dir) return;
   size_t jn = 0;
   char *json = sa_args(NULL, 0, NULL, 0, -1, reason ? reason : "", reason && reason_len > 0 ? (size_t)reason_len : 0, &jn);
-  sa_hand(gen, dir, id, "secure.ask", json, jn, NULL, 0, 0);
+  sa_hand(gen, dir, id, op, json, jn, NULL, 0, 0);
   free(json);
   free(dir);
 }
+
+void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) { sa_ask(id, "secure.ask", reason, reason_len); }
+// (CoreHost lets nothing through unasked, a `user` read neither: with no screen lock it refuses)
+void pion_core_secure_ask_strict(int64_t id, const char *reason, int64_t reason_len) { sa_ask(id, "secure.ask", reason, reason_len); }
+void pion_core_secure_strict_can(int64_t id) { sa_ask(id, "secure.canAsk", "", 0); }
 
 // What closes with the core: every call on its way forgotten and the CoreHost let go, then core_secure.h's own close
 // (the generation moved on: what is queued dropped, later answers too, and no call of the generation before makes a

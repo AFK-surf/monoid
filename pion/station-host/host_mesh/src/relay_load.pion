@@ -11,6 +11,8 @@ import "station_sys"
 let RELAY_LOAD_PROBE_MS : Int64 = 600000L
 /// Retry backoff after a failed `iroh.probeRelay` sample for the same home relay (2 min).
 let RELAY_LOAD_PROBE_RETRY_MS : Int64 = 120000L
+/// Deadline for an unanswered `iroh.probeRelay` (`relays.ts` `PROBE_DEADLINE`, 60 s).
+let RELAY_PROBE_DEADLINE_MS : Int64 = 60000L
 
 struct RelaySample {
   mut endpoint : Int64
@@ -22,9 +24,12 @@ struct RelaySample {
   mut probe : Int64
   mut probe_at : Int64
   mut probe_url : String
+  mut probe_from_watch : Bool
   mut home : String
   mut ping_relay : String
   mut round_trip : Int64
+  mut probe_rtt_relay : String
+  mut probe_rtt_ms : Int64
   ranker : station_mesh::RelayRanker
   mut watch : station_mesh::ProbeWatch
   mut watch_loaded : Bool
@@ -49,9 +54,12 @@ fn RelaySample::new() -> RelaySample {
     probe: 0L,
     probe_at: 0L,
     probe_url: "",
+    probe_from_watch: false,
     home: "",
     ping_relay: "",
     round_trip: 0L,
+    probe_rtt_relay: "",
+    probe_rtt_ms: 0L,
     ranker: station_mesh::RelayRanker::new(),
     watch: station_mesh::ProbeWatch::new(0L),
     watch_loaded: false,
@@ -135,6 +143,7 @@ fn Plane::issue_next_relay_probe(self : Plane, now : Int64) -> Unit {
   relay.probe_queue = next_q
   relay.probe_url = url
   relay.probe_at = now
+  relay.probe_from_watch = true
   relay.probe = self.issue(mesh_door::ShellEnvelope::{
     op: "iroh.probeRelay",
     args: base_codec::json_obj([("id", base_codec::json_int64(relay.endpoint)), ("url", base_codec::json_str(url))]),
@@ -155,6 +164,20 @@ fn Plane::all_ours_off(self : Plane, secs : Int64) -> Bool {
   true
 }
 
+fn relay_status_partition(rows : Array[station_mesh::RelayStatusRow]) -> (Array[String], Array[String]) {
+  let connected : Array[String] = []
+  let disconnected : Array[String] = []
+  for row in rows {
+    if row.url == "" { continue }
+    if row.connected {
+      connected.push(row.url)
+    } else {
+      disconnected.push(row.url)
+    }
+  }
+  (connected, disconnected)
+}
+
 /// Runs one 30 s relay rank + end-to-end probe tick wired into `Plane` (`relays.ts` `keepRelays`).
 fn Plane::relay_watch_check(
   self : Plane,
@@ -170,6 +193,7 @@ fn Plane::relay_watch_check(
   let home = if relay.home != "" { Some(relay.home) } else if ours.length() > 0 { Some(ours[0]) } else { None }
   let all_off = self.all_ours_off(secs)
   let ep = self.net.endpoint
+  let (connected_relays, disconnected_relays) = relay_status_partition(relay.last_status)
   let outcome = relay.ranker.check_tick(
     now_ms,
     ours,
@@ -186,14 +210,35 @@ fn Plane::relay_watch_check(
       })
       true
     },
+    connected_relays=connected_relays,
+    disconnected_relays=disconnected_relays,
   )
+  let mut load_changed = false
+  let next_home = relay.ranker.pick_connected_home(relay.last_status)
+  if next_home != relay.home {
+    relay.home = next_home
+    load_changed = true
+    if relay.ping_relay != "" && station_mesh::same_url(relay.ping_relay) != station_mesh::same_url(relay.home) {
+      relay.ping_relay = ""
+      relay.round_trip = 0L
+    }
+    if relay.probe_rtt_relay != "" && station_mesh::same_url(relay.probe_rtt_relay) != station_mesh::same_url(relay.home) {
+      relay.probe_rtt_relay = ""
+      relay.probe_rtt_ms = 0L
+    }
+  }
   match outcome.pinged {
     Some((r, ms)) => {
-      relay.ping_relay = r
-      relay.round_trip = ms
-      self.publish_relay_load()
+      if relay.home == "" || station_mesh::same_url(r) == station_mesh::same_url(relay.home) {
+        relay.ping_relay = r
+        relay.round_trip = ms
+        load_changed = true
+      }
     }
     None => ()
+  }
+  if load_changed {
+    self.publish_relay_load()
   }
   if relay.probe != 0L { return }
   match relay.watch.begin_tick(now_ms, outcome.up, outcome.reachable, outcome.rest, ours, relay.last_status, relay.last_relay_reach_at) {
@@ -208,14 +253,23 @@ fn Plane::relay_watch_check(
 /// Non-blocking 30 s production tick driven by `Plane::mesh_tick` (`relays.ts` `keepRelays`):
 /// issues real `GET <relay>/generate_204` HTTP pings via shell `fetch` so `RelayRanker` ranks by
 /// measured RTT and detects all-relays-unreachable (never fabricating 1 ms readings).
-fn Plane::relay_watch_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
+fn Plane::relay_watch_tick(self : Plane, now : Int64, secs : Int64, w_opt : Option[World] = None) -> Unit {
   let relay = self.net.relay_sample
-  if self.net.endpoint < 0L || now < relay.next_watch { return }
+  if self.net.endpoint < 0L { return }
+  self.expire_stuck_relay_probe(now, w_opt)
+  if now < relay.next_watch { return }
   if relay.ping_inflight.length() > 0 { return }
   // timer: 30 s relay ranker and end-to-end probe watch tick
   relay.next_watch = now + 30000L
   let ours = self.bind_relays(secs)
-  if ours.length() == 0 {
+  let (connected_relays, disconnected_relays) = relay_status_partition(relay.last_status)
+  if !relay.ranker.needs_http_ping(
+    now,
+    ours,
+    true,
+    connected_relays=connected_relays,
+    disconnected_relays=disconnected_relays,
+  ) {
     self.relay_watch_check(
       now,
       secs,
@@ -226,22 +280,24 @@ fn Plane::relay_watch_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   }
   relay.ping_results.clear()
   relay.ping_secs = secs
+  let fields = [
+    ("method", base_codec::json_str("GET")),
+    ("headers", base_codec::json_arr([])),
+    ("timeoutMs", base_codec::json_int(5000)),
+  ]
+  if add_env_ca(fields).is_err() { return }
   for u in ours {
     let url = if u.ends_with("/") { u + "generate_204" } else { u + "/generate_204" }
     self.serial -= 1L
     let id = self.serial
-    let args = base_codec::json_obj([
-      ("url", base_codec::json_str(url)),
-      ("method", base_codec::json_str("GET")),
-      ("headers", base_codec::json_arr([])),
-      ("timeoutMs", base_codec::json_int(5000)),
-    ])
+    base_codec::json_obj_set(fields, "url", base_codec::json_str(url))
+    let args = base_codec::json_obj(fields)
     host_shim::shell_call(id, "fetch", base_codec::json_stringify(args), None)
     relay.ping_inflight.set(id, (u, now))
   }
 }
 
-fn Plane::relay_sample_tick(self : Plane, now : Int64) -> Unit {
+fn Plane::sync_relay_endpoint(self : Plane, now : Int64) -> Unit {
   let relay = self.net.relay_sample
   if relay.endpoint != self.net.endpoint {
     relay.endpoint = self.net.endpoint
@@ -251,20 +307,51 @@ fn Plane::relay_sample_tick(self : Plane, now : Int64) -> Unit {
     relay.probed_home = ""
     relay.status = 0L
     relay.probe = 0L
+    relay.probe_at = 0L
     relay.probe_url = ""
+    relay.probe_from_watch = false
     relay.probe_queue = []
     relay.ping_inflight.clear()
     relay.ping_results.clear()
     relay.home = ""
     relay.ping_relay = ""
+    relay.round_trip = 0L
+    relay.probe_rtt_relay = ""
+    relay.probe_rtt_ms = 0L
     relay.last_status = []
     self.inbox.relay_conflict.store(0)
     self.publish_relay_load()
   }
+}
+
+fn Plane::expire_stuck_relay_probe(self : Plane, now : Int64, w_opt : Option[World] = None) -> Unit {
+  let relay = self.net.relay_sample
+  // timer: deadline for an unanswered iroh.probeRelay (relays.ts PROBE_DEADLINE).
+  if relay.probe == 0L || now - relay.probe_at < RELAY_PROBE_DEADLINE_MS { return }
+  let probed_url = relay.probe_url
+  let from_watch = relay.probe_from_watch
+  let started_at = relay.probe_at
+  relay.probe = 0L
+  relay.probe_at = 0L
+  relay.probe_url = ""
+  relay.probe_from_watch = false
+  self.finish_relay_probe(
+    now,
+    probed_url,
+    station_mesh::ProbeResult::Failed("no answer in 60 seconds"),
+    from_watch,
+    w_opt,
+    started_at=started_at,
+  )
+}
+
+fn Plane::relay_sample_tick(self : Plane, now : Int64, w_opt : Option[World] = None) -> Unit {
+  self.sync_relay_endpoint(now)
+  self.expire_stuck_relay_probe(now, w_opt)
+  let relay = self.net.relay_sample
   if relay.endpoint < 0L || relay.next > now { return }
   // timer: sample this endpoint's relay and its round trip without waiting in the plane.
   relay.next = now + 60000L
-  relay.probe = 0L
   relay.status = self.issue(mesh_door::ShellEnvelope::{
     op: "iroh.relayStatus",
     args: base_codec::json_obj([("id", base_codec::json_int64(relay.endpoint))]),
@@ -332,7 +419,6 @@ fn Plane::relay_sample_done(self : Plane, result : host_shim::ShellDone, now : I
     if result.error != "" { return true }
     let value = decoded(result.json)
     let rows = match value { Arr(a) => a; _ => match base_codec::json_get(value, "value") { Some(Arr(a)) => a; _ => [] } }
-    relay.home = ""
     let mut conflict = false
     let parsed_rows : Array[station_mesh::RelayStatusRow] = []
     for row in rows {
@@ -343,16 +429,25 @@ fn Plane::relay_sample_done(self : Plane, result : host_shim::ShellDone, now : I
         parsed_rows.push(station_mesh::RelayStatusRow::{ url: url, connected: conn, conflict: conf })
       }
       if conf { conflict = true }
-      if relay.home == "" && conn { relay.home = url }
     }
     relay.last_status = parsed_rows
+    relay.home = relay.ranker.pick_connected_home(parsed_rows)
+    if relay.home != "" && relay.ping_relay != "" && station_mesh::same_url(relay.ping_relay) != station_mesh::same_url(relay.home) {
+      relay.ping_relay = ""
+      relay.round_trip = 0L
+    }
+    if relay.home != "" && relay.probe_rtt_relay != "" && station_mesh::same_url(relay.probe_rtt_relay) != station_mesh::same_url(relay.home) {
+      relay.probe_rtt_relay = ""
+      relay.probe_rtt_ms = 0L
+    }
     self.inbox.relay_conflict.store(if conflict { 1 } else { 0 })
     self.publish_relay_load()
-    if relay.home != "" && (relay.probed_home != relay.home || relay.next_probe <= now) {
+    if relay.probe == 0L && relay.home != "" && (station_mesh::same_url(relay.probed_home) != station_mesh::same_url(relay.home) || relay.next_probe <= now) {
       relay.probed_home = relay.home
       relay.next_probe = now + RELAY_LOAD_PROBE_RETRY_MS
       relay.probe_url = relay.home
       relay.probe_at = now
+      relay.probe_from_watch = false
       relay.probe = self.issue(mesh_door::ShellEnvelope::{
         op: "iroh.probeRelay",
         args: base_codec::json_obj([("id", base_codec::json_int64(relay.endpoint)), ("url", base_codec::json_str(relay.home))]),
@@ -362,55 +457,81 @@ fn Plane::relay_sample_done(self : Plane, result : host_shim::ShellDone, now : I
     return true
   }
   if relay.probe != 0L && result.id == relay.probe {
-    relay.probe = 0L
     let probed_url = relay.probe_url
+    let from_watch = relay.probe_from_watch
+    let started_at = relay.probe_at
+    relay.probe = 0L
+    relay.probe_at = 0L
     relay.probe_url = ""
+    relay.probe_from_watch = false
     let pres = parse_probe_result(result)
-    if pres is Ok && probed_url != "" {
-      relay.ping_relay = probed_url
-      relay.round_trip = now - relay.probe_at
-      if probed_url == relay.home {
-        relay.next_probe = now + RELAY_LOAD_PROBE_MS
-      }
-      self.publish_relay_load()
-    } else if probed_url == relay.home {
-      relay.next_probe = now + RELAY_LOAD_PROBE_RETRY_MS
-    }
-    if relay.watch_loaded {
-      match relay.watch.record_probe(now, probed_url, pres, relay.probe_queue) {
-        Next => self.issue_next_relay_probe(now)
-        Done(cleared) => {
-          relay.probe_queue = []
-          if cleared { save_relay_recover_file(self.ways_sync.relay.data, None) }
-        }
-        Recover(st) => {
-          relay.probe_queue = []
-          save_relay_recover_file(self.ways_sync.relay.data, Some(st))
-          relay.recover_count += 1
-          self.said.push("the endpoint failed its end-to-end probes through a relay that answers; recovering it")
-          if self.front.is_some() {
-            let rfd = self.inbox.restart_front_fd.load()
-            if rfd >= 0 {
-              match w_opt {
-                Some(w) => { let _ = tcp_write(w, rfd, "{\"restartFront\":true}\n") }
-                None => ()
-              }
-              relay.restart_front_requested += 1
-            } else {
-              // Front without a launcher control channel: close the front's wedged endpoint so it rebinds cleanly.
-              self.front_ask(0L, "close", [])
-            }
-          } else if self.net.endpoint >= 0L {
-            let _ = self.issue(mesh_door::direct_iroh_close(self.net.endpoint))
-            self.net.endpoint = -1L
-            self.net.accepting = 0L
-            self.inbox.listening.store(0)
-            self.net.retry = now
-          }
-        }
-      }
-    }
+    self.finish_relay_probe(now, probed_url, pres, from_watch, w_opt, started_at=started_at)
     return true
   }
   false
+}
+
+fn Plane::finish_relay_probe(
+  self : Plane,
+  now : Int64,
+  probed_url : String,
+  pres : station_mesh::ProbeResult,
+  from_watch : Bool,
+  w_opt : Option[World],
+  started_at~ : Int64 = 0L,
+) -> Unit {
+  let relay = self.net.relay_sample
+  if pres is Ok && probed_url != "" {
+    if relay.home == "" || station_mesh::same_url(probed_url) == station_mesh::same_url(relay.home) {
+      relay.probe_rtt_relay = probed_url
+      relay.probe_rtt_ms = if now > started_at { now - started_at } else { 0L }
+      if station_mesh::same_url(probed_url) == station_mesh::same_url(relay.home) {
+        relay.next_probe = now + RELAY_LOAD_PROBE_MS
+      }
+    }
+  } else if probed_url != "" && station_mesh::same_url(probed_url) == station_mesh::same_url(relay.home) {
+    relay.next_probe = now + RELAY_LOAD_PROBE_RETRY_MS
+  }
+  if from_watch && relay.watch_loaded {
+    match relay.watch.record_probe(now, probed_url, pres, relay.probe_queue) {
+      Next => self.issue_next_relay_probe(now)
+      Done(cleared) => {
+        relay.probe_queue = []
+        if cleared { save_relay_recover_file(self.ways_sync.relay.data, None) }
+      }
+      Recover(st) => {
+        relay.probe_queue = []
+        save_relay_recover_file(self.ways_sync.relay.data, Some(st))
+        relay.recover_count += 1
+        self.said.push("the endpoint failed its end-to-end probes through a relay that answers; recovering it")
+        if self.front.is_some() {
+          let rfd = self.inbox.restart_front_fd.load()
+          let msg = "{\"restartFront\":true}\n"
+          let wrote = if rfd >= 0 {
+            match w_opt {
+              Some(w) => tcp_write(w, rfd, msg) == msg.length()
+              None => false
+            }
+          } else {
+            false
+          }
+          if wrote {
+            relay.restart_front_requested += 1
+          } else {
+            if rfd >= 0 {
+              self.said.push("launcher channel write failed for restartFront; closing front endpoint")
+            }
+            // Front without a usable launcher control channel: close the front's wedged endpoint so it rebinds cleanly.
+            self.front_ask(0L, "close", [])
+          }
+        } else if self.net.endpoint >= 0L {
+          let _ = self.issue(mesh_door::direct_iroh_close(self.net.endpoint))
+          self.net.endpoint = -1L
+          self.net.accepting = 0L
+          self.inbox.listening.store(0)
+          self.net.retry = now
+        }
+      }
+    }
+  }
 }

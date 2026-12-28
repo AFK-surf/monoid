@@ -147,6 +147,66 @@ test "one of two agents under the pointer: its words in the text's ink, its stop
 }
 
 ///|
+/// The fixture's agents of Claude's for each of `names` (`s-c1`, then `s-c2`), then one of codex's.
+fn work_named(names : Array[String]) -> sfbase::ChatView {
+  let agents : Array[codec::Json] = []
+  for i, who in names { agents.push(work_agent_json(key="s-c\{i + 1}", who=who)) }
+  let v = work_view(agents)
+  if v.agents.is_empty() { return v }
+  v.agents.push(sfbase::Agent::{ ..v.agents[0], key: "s-other", who: "GPT-6.3 Astra · high", maker: "openai", runtime: "codex" })
+  v
+}
+
+///|
+test "an agent at work whose picture another of its chat has too is named over what it does, whole at every width and size of words; one its picture tells is not" {
+  let words = "读 chat_rows.mbt"
+  let long = "Antigravity CLI · Gemini 4 Hydrogen Preview · 超高 · Fast"
+  for names in [["Opus 5.6 · high #1", "Opus 5.6 · high #2"], [long + " #1", long + " #2"]] {
+    for room in nt_rooms() {
+      let (w, scale, comma) = room
+      let at = names[0] + " at \{w}, \{scale}, comma \{comma}"
+      sf::set_comma_look(comma)
+      let two = signals::signal(false)
+      let t = work_new(w, work_src(signals::signal(Some(work_live(words))), []), fn() { work_named(if two.get() { names } else { [names[0]] }) }, platform=if w < 700.0 { 2 } else { 0 })
+      if scale != 1.0 { t.set_font_scale(scale) }
+      t.run_for(ui::move_most_ms)
+      if t.find(names[0]) is Some(_) { panic(at + ": named where its picture is its alone") }
+      let (x, _, _, _) = collections::opt_unwrap(t.rect_of(words))
+      two.set(true)
+      t.run_for(ui::move_most_ms)
+      match (t.rect_of(names[0]), t.rect_of(words)) {
+        (Some((nx, ny, _, nh)), Some((wx, wy, _, _))) =>
+        if (nx - x).abs() > 0.5 || (wx - x).abs() > 0.5 || wy < ny + nh - 0.5 { panic(at + ": its name at \{nx}, \{ny} (\{nh} high), what it does at \{wx}, \{wy}, before at \{x}") }
+        _ => panic(at + ": not named: " + nt_drawn(t))
+      }
+      for r in t.text_runs() {
+        if r.text.contains("…") { panic(at + ": cut short to " + r.text) }
+      }
+      if t.query(.Button, label=sf::t("web-main.activity.whoSays", args=[("who", names[0]), ("words", words)])) is Option::None { panic(at + ": read out as another") }
+      let faults = nt_faults(t, w)
+      if !faults.is_empty() { panic(at + ": " + faults.join("; ")) }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "an agent's name on its line folds into its picture with what it does, as a message of its comes out of it" {
+  let view = work_named(["Opus 5.6 · high #1", "Opus 5.6 · high #2"])
+  let faces : collections::OrderedMap[String, AgentFace] = collections::ordered_map_new()
+  let t = dec_new(390.0, fn() { view }, platform=2, fn(f, here) {
+    working_said_node(f, work_src(signals::signal(Some(work_live("读 chat_rows.mbt"))), []), here, "act:s-c1", fn() { row_side(390.0) }, fn() { 0.0 }, fn() { view.agents[0] }, fn() { Option::None }, ActivitySteadies::new(), faces=faces)
+    |> ignore
+  })
+  t.run_for(ui::move_most_ms)
+  let seen = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.5 > 0.0 }), fn(w) { w.0 }).join(" | ") }
+  if !seen().contains("Opus 5.6 · high #1") { panic("not named: " + seen()) }
+  collections::opt_unwrap(faces.get("s-c1")).fold.put(0.0, loc="src/sfpages/message_working_node_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  if seen() != "" { panic("left as its line folds: " + seen()) }
+}
+
+///|
 test "an agent at work's segments as nodes: eight arcs in their strengths over the ground" {
   let t = dec_new(390.0, fn() { dec_view() }, fn(f, _) {
     sf::segments_node(f, ring_side, ring_stroke, fn() { sf::theme().p.accent }, fn() { sf::theme().p.bg }, loc="src/sfpages/message_working_node_wbtest.mbt:154:5-154:107@stillfail") |> ignore
@@ -290,4 +350,173 @@ test "an agent paused at its account concurrency cap shows its queued status ins
   if !(t.find("排队中") is Some(_)) { panic("assertion failed at message_working_node_wbtest.mbt:262: expected queued status text on cap-paused activity row") }
   if !(t.find("处理中") is Option::None) { panic("assertion failed at message_working_node_wbtest.mbt:263: cap-paused activity row must not show busy fallback text") }
   if !(t.audit() == []) { panic("assert_eq failed at message_working_node_wbtest.mbt:264") }
+}
+
+///|
+test "a turn's clock: the turn's alone, the step's beside it once the step began a minute in, may-be-stuck past what its step may take" {
+  let m = 60000.0
+  let now = 200.0 * m
+  // (a step begun with the turn: the turn's time alone)
+  let (w0, s0) = working_turn_clock(now - 3.0 * m, Some(now - 3.0 * m), Some(now - m), false, now)
+  if w0 != sfbase::elapsed(3.0 * m) || s0 { panic("turn alone: " + w0) }
+  // (a step begun 98 minutes into the turn, moving on a minute ago)
+  let (w1, s1) = working_turn_clock(now - 100.0 * m, Some(now - 2.0 * m), Some(now - m), false, now)
+  let want = sf::t("web-main.activity.stepClock", args=[("step", sfbase::elapsed(2.0 * m)), ("turn", sfbase::elapsed(100.0 * m))])
+  if w1 != want || s1 { panic("step beside turn: " + w1) }
+  // (a model's step with nothing new for 6 minutes: may be stuck; a call's, not till 15)
+  let (w2, s2) = working_turn_clock(now - 100.0 * m, Some(now - 6.0 * m), Some(now - 6.0 * m), false, now)
+  if !s2 || w2 != sf::t("web-main.activity.stuck", args=[("minutes", "6")]) { panic("model stuck: " + w2) }
+  let (_, s3) = working_turn_clock(now - 100.0 * m, Some(now - 6.0 * m), Some(now - 6.0 * m), true, now)
+  if s3 { panic("a call 6 minutes in is not stuck") }
+  let (_, s4) = working_turn_clock(now - 100.0 * m, Some(now - 16.0 * m), Some(now - 16.0 * m), true, now)
+  if !s4 { panic("a call 16 minutes with nothing new may be stuck") }
+  // (offline: when it last moved on, by its time of day, else nothing)
+  if working_offline_words("14:20") != sf::t("web-main.activity.lastAt", args=[("time", "14:20")]) { panic("offline at") }
+  if working_offline_words("") != "" { panic("offline none") }
+}
+
+///|
+test "an agent at work whose station is offline: no clock going, a still ring, when it last moved on" {
+  let view = sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("发布")), ("offline", codec::Json::True), ("messages", codec::Json::Array([])), ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(7.0, Option::None))]))), ("agents", codec::Json::Array([work_agent_json()]))])))
+  let live = codec::Json::Object(collections::ordered_map_from_array([("activity", codec::Json::Object(collections::ordered_map_from_array([("now", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("读 chat_rows.mbt")), ("key", codec::Json::String("read")), ("lastProgressAt", codec::Json::Number(work_now - 120000.0, Option::None)), ("lastProgressClock", codec::Json::String("14:20"))])))])))]))
+  let t = work_new(760.0, work_src(signals::signal(Some(live)), []), fn() { view })
+  t.run_for(ui::move_most_ms)
+  if !(t.find(sf::t("web-main.activity.lastAt", args=[("time", "14:20")])) is Some(_)) { panic("offline clock missing: " + head_drawn(t)) }
+  if !(t.find(sf::t("web-main.activity.offline")) is Some(_)) { panic("offline words missing: " + head_drawn(t)) }
+  if t.find("读 chat_rows.mbt") is Some(_) { panic("a step said while its station is offline") }
+  if t.find(sfbase::elapsed(65000.0)) is Some(_) { panic("the turn's clock still shows while offline") }
+  if !(t.audit() == []) { panic("audit") }
+}
+
+///|
+test "an agent put off for its account is said to queue, at its sessions as at its calls of the hour" {
+  let given = fn(detail : String) {
+    match codec::parse_json("{\"agents\":[{\"status\":\"queued\",\"session\":{\"key\":\"a1\",\"statusText\":\"排队中\",\"lastTurn\":{\"detail\":\"" + detail + "\"}}}]}") {
+      Ok(v) => sfbase::chat_view_made(v).agents[0]
+      Err(e) => panic(e)
+    }
+  }
+  for detail in ["other: session_cap", "other: rate_cap", "other: rate_cap_unavailable"] {
+    let said = working_said(given(detail), Option::None)
+    if said.key != "queued" || said.words != "排队中" { panic(detail + ": " + said.key + " " + said.words) }
+  }
+  // (one only given words goes on to work on them)
+  if working_said(given("other: it stopped"), Option::None).key != "busy" { panic("at work on what it was given") }
+}
+
+///|
+test "working status words use monospace for model, tool and fallback states" {
+  let agent = work_view([work_agent_json()]).agents[0]
+  let requesting = Some(work_live("Requesting", key="requesting"))
+  let queued = sfbase::Agent::{ ..agent, cap_queued: true }
+  let waiting = sfbase::Agent::{ ..agent, wait: Some((work_now, Some(60.0), "Waiting")) }
+  for entry in [
+    (working_said(agent, requesting), "requesting"),
+    (working_said(agent, Some(work_live("Running", key="running", mono=true))), "running"),
+    (working_said(agent, Option::None), "busy"),
+    (working_said(waiting, requesting), "wait"),
+    (working_said(queued, requesting), "queued"),
+    (working_said(agent, requesting, offline=true), "offline"),
+  ] {
+    let (said, key) = entry
+    if said.key != key || !said.mono { panic("expected monospace for " + key) }
+  }
+}
+
+///|
+test "working words keep both rendered runs monospaced through a model to tool morph" {
+  let live = signals::signal(Some(work_live("Requesting", key="requesting")))
+  let steadies = ActivitySteadies::new()
+  let t = work_unclocked(work_src(live, []), steadies, signals::signal(Option::None))
+  let check_run = fn(words : String) {
+    let tree = collections::opt_unwrap(ui::view_tree())
+    for node in tree.drawn() {
+      for run in node.runs {
+        if run.text == words {
+          if !run.mono { panic("proportional run: " + words) }
+          return
+        }
+      }
+    }
+    panic("missing run: " + words)
+  }
+  t.run_for(steady_dwell_ms * 2.0)
+  check_run("Requesting")
+  live.set(Some(work_live("Running", key="running", mono=true)))
+  t.run_for(glyphs_step_ms)
+  t.run_for(glyphs_new_due(steadies) - t.time() + glyphs_step_ms)
+  let shown = collections::opt_unwrap(collections::ordered_map_get_mapkey(steadies.rows, "act:s-c1")).shown.untracked()
+  if shown.was != "Requesting" || !shown.was_mono || shown.said.words != "Running" || !shown.said.mono {
+    panic("expected monospaced Requesting and Running during the morph")
+  }
+  check_run("Requesting")
+  check_run("Running")
+  t.run_for(ui::move_most_ms)
+  check_run("Running")
+  let faults = t.audit()
+  if faults != [] { panic("settled working row: " + faults.join(" | ")) }
+}
+
+///|
+test "working clock marks model and tool steps stuck only past their respective limits" {
+  for step in [(false, 5.0), (true, 15.0)] {
+    let (call, minutes) = step
+    let limit = minutes * 60000.0
+    for boundary in [(limit, false), (limit + 1.0, true)] {
+      let (elapsed, stuck) = boundary
+      let (_, actual) = working_turn_clock(work_now, Some(work_now), Some(work_now), call, work_now + elapsed)
+      if actual != stuck { panic("wrong stuck threshold") }
+    }
+  }
+}
+
+///|
+test "working clock clamps stale progress timestamps to the current turn start" {
+  let m = 60000.0
+  let now = work_now
+  // A new turn starting before the new user entry or phase arrives still sees the previous turn's lastProgressAt.
+  let (w0, s0) = working_turn_clock(now - 5000.0, Option::None, Some(now - 465.0 * m), false, now)
+  if s0 || w0 != sfbase::elapsed(5000.0) { panic("new turn with stale lastProgressAt: " + w0) }
+  // Stale step and lastProgressAt both older than the turn start stay bounded by the turn start.
+  for call in [false, true] {
+    let (w1, s1) = working_turn_clock(now - 10000.0, Some(now - 465.0 * m), Some(now - 465.0 * m), call, now)
+    if s1 || w1 != sfbase::elapsed(10000.0) { panic("stale step and moved: " + w1) }
+  }
+  // Minute-floored lastProgressAt slightly earlier than turn start does not trigger stuck early.
+  let (w2, s2) = working_turn_clock(now - 270000.0, Option::None, Some(now - 320000.0), false, now)
+  if s2 || w2 != sfbase::elapsed(270000.0) { panic("floored lastProgressAt: " + w2) }
+  // A turn that genuinely ran past the limit clamps stuck minutes to the turn duration, never the prior turn.
+  let (w3, s3) = working_turn_clock(now - 100.0 * m, Option::None, Some(now - 465.0 * m), false, now)
+  if !s3 || w3 != sf::t("web-main.activity.stuck", args=[("minutes", "100")]) { panic("clamped stuck minutes: " + w3) }
+}
+
+///|
+test "working_said_node keeps indeterminate wait calm past 5 minutes instead of marking stuck" {
+  let m = 60000.0
+  let wait_obj = codec::Json::Object(collections::ordered_map_from_array([
+    ("since", codec::Json::Number(work_now - 10.0 * m, Option::None)),
+    ("seconds", codec::Json::Null),
+    ("text", codec::Json::String("等待：office-mac-01 重连")),
+  ]))
+  let view = work_view([work_agent_json(wait=Some(wait_obj))])
+  let live_now = codec::Json::Object(collections::ordered_map_from_array([
+    ("activity", codec::Json::Object(collections::ordered_map_from_array([
+      ("now", codec::Json::Object(collections::ordered_map_from_array([
+        ("text", codec::Json::String("读 chat_rows.mbt")),
+        ("key", codec::Json::String("read")),
+        ("since", codec::Json::Number(work_now - 10.0 * m, Option::None)),
+        ("lastProgressAt", codec::Json::Number(work_now - 10.0 * m, Option::None)),
+        ("mono", codec::Json::False),
+      ]))),
+    ]))),
+  ]))
+  let live = signals::signal(Some(live_now))
+  let t = work_new(390.0, work_src(live, []), fn() { view })
+  t.run_for(ui::move_most_ms)
+  let drawn = head_drawn(t)
+  let expected = sfbase::elapsed(10.0 * m)
+  if !drawn.contains(expected) { panic("expected calm elapsed clock " + expected + ", got: " + drawn) }
+  let stuck_words = sf::t("web-main.activity.stuck", args=[("minutes", "10")])
+  if drawn.contains(stuck_words) { panic("indeterminate wait must not show stuck warning: " + drawn) }
+  if t.audit() != [] { panic("indeterminate wait audit failed: " + t.audit().join(" | ")) }
 }

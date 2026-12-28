@@ -25,7 +25,7 @@ const keptWith = (data: string, origin: string, hashes: string[]) => {
 
 test("a station's chat and its file kept by the other where both stations' data directories are named through links", { skip, timeout: 120_000 }, async () => {
   const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-named-test" }, models: ["claude-opus-5-5"] }];
-  const config = { language: "en", updateChannel: "beta", profiles, maxNudges: 0 };
+  const config = { language: "en", updateChannel: "beta", profiles, maxNudges: 0, backup: { stations: "auto", acceptOthers: true } };
   const { a, b, stations, store } = await pair(["alpha", "beta"], [config, config], [{}, {}], [true, true]);
   const [alpha, beta] = stations;
   const both = () => `alpha: ${alpha.err()}\nbeta: ${beta.err()}`;
@@ -43,7 +43,7 @@ test("a station's chat and its file kept by the other where both stations' data 
 
 test("a chat's files kept by the other station where its room is outside the data directory, and where its uploads are a link to another disk", { skip, timeout: 120_000 }, async () => {
   const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-rooms-test" }, models: ["claude-opus-5-5"] }];
-  const config = { language: "en", updateChannel: "beta", profiles, maxNudges: 0 };
+  const config = { language: "en", updateChannel: "beta", profiles, maxNudges: 0, backup: { stations: "auto", acceptOthers: true } };
   const { a, b, stations, store } = await pair(["alpha", "beta"], [config, config]);
   const [alpha, beta] = stations;
   const both = () => `alpha: ${alpha.err()}\nbeta: ${beta.err()}`;

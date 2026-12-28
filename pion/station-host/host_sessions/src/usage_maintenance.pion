@@ -9,36 +9,55 @@
 //   retired usage tables, backfills historical 15-minute quarters, and notifies readers.
 
 import "builders_core"
+import "builders_usage"
 import "host_runtime"
 import "sql_db"
 import "station_store"
 
 struct UsageMaintSlot {
+  ch : Channel[Bool]
   woken : AtomicInt
   stop : host_runtime::CancelToken
 }
 
+fn UsageMaintSlot::new() -> UsageMaintSlot {
+  UsageMaintSlot::{ ch: Channel::new(1), woken: AtomicInt::new(0), stop: host_runtime::CancelToken::new() }
+}
+
+struct UsageMaintDiag {
+  phase : AtomicInt
+  iter : AtomicInt
+  last_ch : AtomicInt
+  stop_seen : AtomicInt
+  token_seen : AtomicInt
+  woken_seen : AtomicInt
+  db_present : AtomicInt
+}
+
+let USAGE_MAINT_IDLE_MS : Int64 = 30000L
+
 let USAGE_MAINT_SLOT : Mutex[Array[UsageMaintSlot]] = Mutex::new([])
 
 fn set_usage_maint_slot(slot : Option[UsageMaintSlot]) -> Unit {
-  let cur = USAGE_MAINT_SLOT.lock()
-  cur.clear()
-  match slot {
-    Some(s) => cur.push(s)
-    None => ()
-  }
-  USAGE_MAINT_SLOT.unlock()
+  USAGE_MAINT_SLOT.with_lock(fn(cur) {
+    cur.clear()
+    match slot {
+      Some(s) => cur.push(s)
+      None => ()
+    }
+  })
 }
 
 /// Wake the background usage maintenance worker (e.g. after workspace/session moves dirty chat stats).
-/// Strictly lock-free (`AtomicInt`), so callers can never block or deadlock.
+/// Only the first caller sends. The channel is empty whenever the count is zero.
 pub fn enqueue_usage_maintenance() -> Unit {
-  let cur = USAGE_MAINT_SLOT.lock()
-  let slot = if cur.length() > 0 { Some(cur[0]) } else { None }
-  USAGE_MAINT_SLOT.unlock()
+  let slot = USAGE_MAINT_SLOT.with_lock(fn(cur) {
+    let slot = if cur.length() > 0 { Some(cur[0]) } else { None }
+    slot
+  })
   match slot {
     Some(s) => {
-      let _ = s.woken.fetch_add(1)
+      if s.woken.fetch_add(1) == 0 { let _ = s.ch.send(true) }
     }
     None => ()
   }
@@ -46,12 +65,16 @@ pub fn enqueue_usage_maintenance() -> Unit {
 
 /// Stop the active usage maintenance worker on station shutdown.
 pub fn stop_usage_maintenance() -> Unit {
-  let cur = USAGE_MAINT_SLOT.lock()
-  let slot = if cur.length() > 0 { Some(cur[0]) } else { None }
-  cur.clear()
-  USAGE_MAINT_SLOT.unlock()
+  let slot = USAGE_MAINT_SLOT.with_lock(fn(cur) {
+    let slot = if cur.length() > 0 { Some(cur[0]) } else { None }
+    cur.clear()
+    slot
+  })
   match slot {
-    Some(s) => host_runtime::cancel(s.stop)
+    Some(s) => {
+      host_runtime::cancel(s.stop)
+      s.ch.close()
+    }
     None => ()
   }
 }
@@ -69,15 +92,20 @@ fn usage_maint_install_all(db : sql_db::Db, now_ms : Int64) -> Result[Bool, sql_
   db.has_schema("table", "usage_chat_progress")? &&
   db.has_schema("table", "usage_contexts")? &&
   db.has_schema("table", "usage_totals")? &&
-  db.has_schema("table", "usage_15m_meta")? &&
+  station_store::has_usage_15m_gen(db)? &&
+  station_store::has_usage_unattributed(db)? &&
   db.has_schema("table", "usage_files_session_meta")? &&
   db.has_schema("table", "agent_writers_letters_meta")? &&
   station_store::has_compact_usage(db)? &&
+  builders_usage::has_usage_cache(db)? &&
+  builders_usage::has_usage_cache_dirty_meta(db)? &&
   !has_retired_triggers
   if had_all {
     return Ok(false)
   }
+  station_store::install_usage_unattributed(db)?
   station_store::install_usage_15m(db, now_ms)?
+  station_store::install_usage_cache(db, now_ms)?
   station_store::install_usage_files_session(db)?
   station_store::install_agent_writers(db)?
   station_store::install_card_outcomes(db)?
@@ -252,25 +280,71 @@ pub fn run_usage_maintenance(
   db_path : String,
   token : host_runtime::CancelToken,
   on_ready : () -> Unit,
+  fresh_schema~ : Bool = false,
 ) -> Unit {
+  run_usage_maintenance_with_idle(w, db_path, token, on_ready, fresh_schema=fresh_schema)
+}
+
+fn run_usage_maintenance_with_idle(
+  w : World,
+  db_path : String,
+  token : host_runtime::CancelToken,
+  on_ready : () -> Unit,
+  idle_ms~ : Int64 = USAGE_MAINT_IDLE_MS,
+  observe~ : Option[(sql_db::Db) -> Unit] = None,
+  fresh_schema~ : Bool = false,
+  diag~ : Option[UsageMaintDiag] = None,
+) -> Unit {
+  if diag is Some(d) { d.phase.store(1) }
   if host_runtime::cancelled(token) { return }
-  let db = match sql_db::Db::attach(db_path, wait_ms=250) {
-    Ok(d) => d
-    Err(_) => return
-  }
-  let slot = UsageMaintSlot::{
-    woken: AtomicInt::new(0),
-    stop: host_runtime::CancelToken::new(),
-  }
+  let slot = UsageMaintSlot::new()
   set_usage_maint_slot(Some(slot))
-  let on_busy = fn() -> Unit { sleep_ms(w, 100) }
-  usage_maintenance_loop(db, token, on_busy, on_ready, now_ms=clock_now_ms(w))
-  // Watch for subsequent runtime dirty writes (both in-process `enqueue_usage_maintenance`
-  // wakes and external SQLite `sessions.ws` updates) without holding write locks when idle.
-  // Always consume pending wake signals on every cycle.
+  if diag is Some(d) { d.phase.store(2) }
+  let mut db_opt : Option[sql_db::Db] = None
+  let ensure_db = fn() -> Option[sql_db::Db] {
+    match db_opt {
+      Some(d) => Some(d)
+      None => match sql_db::Db::attach(db_path, wait_ms=250) {
+        Ok(d) => {
+          let _ = d.set_writer_wal_pragmas()
+          db_opt = Some(d)
+          Some(d)
+        }
+        Err(_) => None
+      }
+    }
+  }
+  let on_busy = fn() -> Unit { sleep_watch_ms(w, token, 100) }
+  if !fresh_schema || observe.is_some() {
+    match ensure_db() {
+      Some(db) => {
+        usage_maintenance_loop(db, token, on_busy, on_ready, now_ms=clock_now_ms(w))
+        if observe is Some(f) { f(db) }
+        if diag is Some(d) { d.phase.store(3) }
+      }
+      None => {
+        slot.ch.close()
+        set_usage_maint_slot(None)
+        return
+      }
+    }
+  }
   while !host_runtime::cancelled(token) && !host_runtime::cancelled(slot.stop) {
-    slot.woken.store(0)
-    if has_usage_chat_dirty(db) {
+    if diag is Some(d) {
+      d.phase.store(4)
+      let _ = d.iter.fetch_add(1)
+      d.stop_seen.store(if host_runtime::cancelled(slot.stop) { 1 } else { 0 })
+      d.token_seen.store(if host_runtime::cancelled(token) { 1 } else { 0 })
+      d.woken_seen.store(slot.woken.load())
+      d.db_present.store(if db_opt.is_some() { 1 } else { 0 })
+    }
+    let check_dirty = match db_opt {
+      Some(db) => has_usage_chat_dirty(db)
+      None => false
+    }
+    if check_dirty {
+      if diag is Some(d) { d.phase.store(5) }
+      let db = match ensure_db() { Some(d) => d; None => break }
       let mut drained = false
       while !host_runtime::cancelled(token) && !host_runtime::cancelled(slot.stop) {
         match station_store::drain_usage_chat_dirty(db, limit=32) {
@@ -285,12 +359,49 @@ pub fn run_usage_maintenance(
         }
       }
       if drained && !host_runtime::cancelled(token) {
+        if diag is Some(d) { d.phase.store(6) }
         on_ready()
+        if diag is Some(d) { d.phase.store(7) }
       }
     } else {
-      sleep_ms(w, 200)
+      // Clear the count only after taking the token and before checking the table
+      // again so a concurrent commit cannot be missed.
+      // timer: external SQLite writers cannot send a wake.
+      if diag is Some(d) { d.phase.store(8) }
+      match slot.ch.recv_timeout(idle_ms) {
+        Ok(Some(_)) => {
+          if diag is Some(d) {
+            d.last_ch.store(1)
+            d.phase.store(9)
+          }
+          slot.woken.store(0)
+          if db_opt.is_none() && !host_runtime::cancelled(token) && !host_runtime::cancelled(slot.stop) {
+            let _ = ensure_db()
+          }
+        }
+        Ok(None) => {
+          if diag is Some(d) {
+            d.last_ch.store(2)
+            d.phase.store(10)
+          }
+          break
+        }
+        Err(_) => {
+          if diag is Some(d) {
+            d.last_ch.store(3)
+            d.phase.store(11)
+          }
+          if db_opt.is_none() && !host_runtime::cancelled(token) && !host_runtime::cancelled(slot.stop) {
+            let _ = ensure_db()
+          }
+        }
+      }
     }
   }
+  if diag is Some(d) { d.phase.store(12) }
+  slot.ch.close()
   set_usage_maint_slot(None)
-  db.close()
+  if diag is Some(d) { d.phase.store(13) }
+  match db_opt { Some(d) => d.close(); None => () }
+  if diag is Some(d) { d.phase.store(14) }
 }

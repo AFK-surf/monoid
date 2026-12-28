@@ -1,0 +1,220 @@
+// What `RemoteJobsEndsDesk` keeps across the deletes of `jobs` a station makes all day: a chat deleted drops its own
+// jobs alone, a prune of thousands says each job once and stays within the log, a delete under way keeps any read
+// from answering or keeping what may be gone, and an answer asked in any order is a read's byte for byte.
+
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn rjp_store(rig : RjcRig) -> station_store::Store {
+  match station_store::Store::open(rig.dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic("store: " + e.message)
+  }
+}
+
+// The answer `ids` gets from the desk, said as JSON text, and the ids its read on the lane asked in that order (none:
+// answered from memory).
+fn rjp_ask_text(rig : RjcRig, ids : Array[String], with_notices : Bool) -> (String, Array[String]) {
+  let mut replied : Option[base_codec::Json] = None
+  rig.desk.start(rig.dir, rig.db, rig.jobs, rig.box, [rjc_ids_json(ids), base_codec::json_bool(false), base_codec::json_bool(with_notices)], fn(res) {
+    match res {
+      Ok(v) => replied = Some(v)
+      Err(e) => panic("jobsEnds: " + e.message)
+    }
+  })
+  let read : Array[String] = []
+  if replied is None {
+    let job = rig.take_job()
+    for id in job.ids { read.push(id) }
+    job.run()
+    match rig.box.receive() {
+      Some(Request::RemoteJobsEndsDone(req_id, res)) => rig.desk.finish(rig.jobs, req_id, res)
+      _ => panic("done")
+    }
+  }
+  match replied {
+    Some(v) => (base_codec::json_stringify(v), read)
+    None => panic("no answer")
+  }
+}
+
+fn rjp_direct_text(rig : RjcRig, ids : Array[String], with_notices : Bool) -> String {
+  base_codec::json_stringify(rig.direct(ids, with_notices))
+}
+
+test "remote_jobs_ends preserve: a chat deleted drops its 20 jobs alone; 2000 of another chat stay kept" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("pres-delete")
+  jp_add_session(rig.db, "s1", None)
+  jp_add_session(rig.db, "s2", None)
+  jp_add_session(rig.db, "s3", None)
+  let mine = rjs_ids("a", 20)
+  let theirs = rjs_ids("b", 2000)
+  rjs_fill(rig, mine, "s1", 1L)
+  rjs_fill(rig, theirs, "s2", 1L)
+  let all = mine.copy()
+  for id in theirs { all.push(id) }
+  rjs_warm(rig, all)
+  let store = rjp_store(rig)
+  // (a chat with no job says nothing)
+  let g0 = station_store::jobs_deleted_gen()
+  debug_assert(store.delete_session("s3").unwrap_or(false), "s3 deleted")
+  debug_assert(station_store::jobs_deleted_gen() == g0, "no job: nothing said")
+  debug_assert(store.delete_session("s1").unwrap_or(false), "s1 deleted")
+  debug_assert(!station_store::jobs_deleted_committing(), "no delete left under way")
+  debug_assert(station_store::jobs_deleted_gen() == g0 + 20, "its 20 jobs named, once each")
+  match station_store::jobs_deleted_since(g0) {
+    Some((_, named)) => debug_assert(named.length() == 20, "the 20 named")
+    None => panic("the 20 are in the log")
+  }
+  debug_assert(rjs_ask(rig, all, false, "ends after delete") == 20, "only the deleted chat's 20 read")
+  debug_assert(rig.desk.terminal_ends.length() == 2000 && rig.desk.terminal_notices.length() == 2000, "the other chat's 2000 kept")
+  debug_assert(rjs_ask(rig, all, true, "notices after delete") == -1, "the 20 gone kept as absent")
+  for id in mine { debug_assert(rjc_state(rig.direct([id], false), id) == "", "deleted " + id + " not answered") }
+  store.db.close()
+  rig.done()
+}
+
+test "remote_jobs_ends preserve: a prune of 2000 of 4000 in 32 steps says each once and keeps the 2000 left" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("pres-prune")
+  let old = rjs_ids("o", 2000)
+  let young = rjs_ids("y", 2000)
+  rjs_fill(rig, old, "s1", 40L)
+  rjs_fill(rig, young, "s1", 1L)
+  let all = old.copy()
+  for id in young { all.push(id) }
+  rjs_warm(rig, all)
+  let before = station_store::jobs_deleted_gen()
+  let mut pruned = 0
+  let mut steps = 0
+  while true {
+    let n = rjs_prune(rig, 64)
+    if n == 0 { break }
+    pruned += n
+    steps += 1
+  }
+  debug_assert(pruned == 2000 && steps == 32, "2000 pruned in 32 steps, got " + pruned.to_string() + " in " + steps.to_string())
+  debug_assert(!station_store::jobs_deleted_committing(), "no delete left under way")
+  debug_assert(station_store::jobs_deleted_gen() - before == 2000, "one entry a job, got " + (station_store::jobs_deleted_gen() - before).to_string())
+  match station_store::jobs_deleted_since(before) {
+    Some((_, named)) => debug_assert(named.length() == 2000, "all 2000 named")
+    None => panic("the log names all 2000")
+  }
+  debug_assert(rjs_ask(rig, all, false, "ends after prune") == 2000, "only the 2000 pruned read")
+  debug_assert(rig.desk.terminal_ends.length() == 2000 && rig.desk.terminal_notices.length() == 2000, "the 2000 left kept")
+  debug_assert(rjs_ask(rig, young, true, "notices of those left") == -1, "those left answered from memory")
+  rig.done()
+}
+
+test "remote_jobs_ends preserve: while a delete of jobs is under way nothing kept is answered and nothing read is kept" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("pres-barrier")
+  let warm = rjs_ids("w", 10)
+  let cold = rjs_ids("c", 10)
+  rjs_fill(rig, warm, "s1", 1L)
+  rjs_fill(rig, cold, "s1", 1L)
+  rjs_warm(rig, warm)
+  station_store::begin_jobs_deleted_commit()
+  debug_assert(station_store::jobs_deleted_committing(), "under way")
+  debug_assert(rjs_ask(rig, warm, false, "kept ends under a delete") == 10, "kept ends read again")
+  debug_assert(rjs_ask(rig, warm, true, "kept notices under a delete") == 10, "kept notices read again")
+  debug_assert(rjs_ask(rig, cold, false, "cold under a delete") == 10, "cold read")
+  for id in cold { debug_assert(!rig.desk.terminal_ends.contains(id) && !rig.desk.terminal_notices.contains(id), "read under a delete not kept") }
+  station_store::end_jobs_deleted_commit()
+  debug_assert(!station_store::jobs_deleted_committing(), "over")
+  debug_assert(rjs_ask(rig, warm, false, "kept ends after") == -1, "kept ends answered again")
+  debug_assert(rjs_ask(rig, cold, false, "cold after") == 10, "cold read once more")
+  debug_assert(rjs_ask(rig, cold, false, "cold kept") == -1, "and kept")
+  // (a delete begun after the read was asked, before its answer: not kept)
+  let late = rjs_ids("l", 5)
+  rjs_fill(rig, late, "s1", 1L)
+  rig.desk.start(rig.dir, rig.db, rig.jobs, rig.box, [rjc_ids_json(late)], fn(_res) { () })
+  let job = rig.take_job()
+  job.run()
+  station_store::begin_jobs_deleted_commit()
+  match rig.box.receive() {
+    Some(Request::RemoteJobsEndsDone(req_id, res)) => rig.desk.finish(rig.jobs, req_id, res)
+    _ => panic("done")
+  }
+  station_store::end_jobs_deleted_commit()
+  for id in late { debug_assert(!rig.desk.terminal_ends.contains(id), "read across a delete's start not kept") }
+  rig.done()
+}
+
+test "remote_jobs_ends preserve: every delete of jobs ends what it began, failed or not" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("pres-pairs")
+  jp_add_session(rig.db, "s1", None)
+  jp_add_session(rig.db, "s2", None)
+  rjs_fill(rig, rjs_ids("a", 5), "s1", 1L)
+  rjs_fill(rig, rjs_ids("b", 5), "s2", 40L)
+  let store = rjp_store(rig)
+  let failed = store.delete_session("s1", apply_uploads=Some(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { Err(sql_db::SqlError::{ code: 1, message: "refused" }) }))
+  debug_assert(failed.is_err(), "the delete failed")
+  debug_assert(!station_store::jobs_deleted_committing(), "a failed delete ends")
+  debug_assert(rjc_state(rig.direct(["a10000"], false), "a10000") == "exited", "its jobs still there")
+  debug_assert(store.delete_session("s1").unwrap_or(false), "deleted")
+  debug_assert(!station_store::jobs_deleted_committing(), "a delete ends")
+  debug_assert(!station_store::jobs_deleted_committing(), "a clear ends")
+  let _ = rjs_prune(rig, 64)
+  debug_assert(!station_store::jobs_deleted_committing(), "a prune ends")
+  store.db.close()
+  rig.done()
+}
+
+test "remote_jobs_ends preserve: asked out of order, cold or half kept, the answer is a read's byte for byte" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("pres-order")
+  let ids = rjs_ids("q", 60)
+  rjs_fill(rig, ids, "s1", 1L)
+  // (asked backwards, a running one and an absent one among them)
+  rig.insert("q-run", "running", None)
+  let asked : Array[String] = ["zz-absent", "q-run"]
+  for i in 0..<ids.length() { asked.push(ids[ids.length() - 1 - i]) }
+  let (cold, read) = rjp_ask_text(rig, asked, false)
+  debug_assert(read.length() == asked.length(), "cold: all read")
+  debug_assert(cold == rjp_direct_text(rig, asked, false), "cold: the same bytes as a read with no memory")
+  // (with notices: the ends kept have none kept, so all but the absent one are read again)
+  let (noticed, read_n) = rjp_ask_text(rig, asked, true)
+  debug_assert(read_n.length() == asked.length() - 1, "with notices: all but the absent one read")
+  debug_assert(noticed == rjp_direct_text(rig, asked, true), "with notices: the same bytes as a read with no memory")
+  // (half kept: the other half and the running one read)
+  let fresh = rjs_ids("h", 40)
+  rjs_fill(rig, fresh, "s1", 1L)
+  let half : Array[String] = []
+  for i in 0..<fresh.length() { if i % 2 == 0 { half.push(fresh[i]) } }
+  let _ = rjp_ask_text(rig, half, false)
+  let mixed : Array[String] = ["q-run"]
+  for i in 0..<fresh.length() { mixed.push(fresh[fresh.length() - 1 - i]) }
+  let (part, read_p) = rjp_ask_text(rig, mixed, false)
+  debug_assert(read_p.length() == 21, "partly kept: the 20 not kept and the running one read")
+  debug_assert(part == rjp_direct_text(rig, mixed, false), "partly kept: the same bytes as a read with no memory")
+  rig.done()
+}
+
+test "remote_jobs_ends preserve: more deleted than the log holds is a wipe at once; a job with no id deleted drops all" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("pres-wipe")
+  let before = station_store::jobs_deleted_gen()
+  let many : Array[String] = []
+  for i in 0..<(station_store::JOB_CACHE_LOG_CAP + 1) { many.push("m" + i.to_string()) }
+  station_store::note_jobs_deleted_ids(many)
+  debug_assert(station_store::jobs_deleted_gen() == before + 1, "one wipe, not the ring pushed through")
+  debug_assert(station_store::jobs_deleted_since(before).is_none(), "none can be named")
+  // (a row of `jobs` whose id is empty, deleted with its chat)
+  jp_add_session(rig.db, "s1", None)
+  let ids = rjs_ids("k", 30)
+  rjs_fill(rig, ids, "s2", 1L)
+  rjs_fill(rig, [""], "s1", 1L)
+  rjs_warm(rig, ids)
+  let store = rjp_store(rig)
+  let g0 = station_store::jobs_deleted_gen()
+  debug_assert(store.delete_session("s1").unwrap_or(false), "deleted")
+  debug_assert(station_store::jobs_deleted_since(g0).is_none(), "said as a wipe")
+  debug_assert(rjs_ask(rig, ids, false, "after a nameless delete") == 30, "all read again")
+  store.db.close()
+  rig.done()
+}

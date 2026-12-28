@@ -1,0 +1,62 @@
+import "ui"
+
+///| A sidebar's lists in either look, with a mouse and under a finger: how far in their lines stand from the column's
+///| sides (list_line_in), their rows' words from the rows' (band_pad_in), the room between two rows (list_more), and
+///| how round a row is: in Comma's look its sidebar items' rounded-xl (side_item_corner, a chat's row of two lines),
+///| one of a single line its sidebar's lists' rounded-lg (side_compact_corner: a settings, files or remote row,
+///| side_row); still.fail's own row_corner for all of them.
+
+fn side_corner_of(st : ui::Style) -> Double {
+  match st.base.radius {
+    Some(ui::Radius::Exact(r)) => r
+    _ => -1.0
+  }
+}
+
+fn side_pb_of(st : ui::Style) -> Double {
+  match st.base.pb {
+    Some(s) => s.px()
+    Option::None => 0.0
+  }
+}
+
+fn side_corners_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("side corners: " + what)
+  }
+}
+
+///|
+test "side corners: a sidebar's rows round as Comma's sidebar items (12) and lists of one line (10) in its look, still.fail's row_corner in its own, 2 apart and 8 in from the column with a mouse" {
+  for platform in [0, 2] {
+    let t = ui::Tester::new(fn(ctx) { begin(ctx) |> ignore }, w=320.0, h=200.0, platform=platform, loc="src/controls/side_corners_wbtest_test.pion:1@ui")
+    t.frame()
+    let touch = platform == 2
+    for comma in [true, false] {
+      set_comma_look(comma)
+      let at = if touch { "touch" } else { "mouse" }
+      let two = if comma { comma_float_corner } else { row_corner }
+      let one = if comma { comma_group_corner } else { row_corner }
+      side_corners_must(side_item_corner() == two, "side_item_corner \{at} comma=\{comma}: \{side_item_corner()}")
+      side_corners_must(side_compact_corner() == one, "side_compact_corner \{at} comma=\{comma}: \{side_compact_corner()}")
+      if comma {
+        side_corners_must(comma_float_corner == 12.0 && comma_group_corner == 10.0, "Comma's radius_xl 12 and radius_lg 10")
+      }
+      for place in [ListAt::Side, ListAt::Tape] {
+        side_corners_must(side_corner_of(list_row_in(place)) == two, "list_row_in \{at} comma=\{comma}: \{side_corner_of(list_row_in(place))}")
+        side_corners_must(side_corner_of(list_row_in(place, one_line=true)) == one, "list_row_in one line \{at} comma=\{comma}")
+        side_corners_must(side_corner_of(list_row_slot(place)) == two, "list_row_slot \{at} comma=\{comma}: \{side_corner_of(list_row_slot(place))}")
+        side_corners_must(side_corner_of(list_row_slot(place, one_line=true)) == one, "list_row_slot one line \{at} comma=\{comma}")
+        side_corners_must(side_corner_of(side_row_at(place)) == one, "side_row_at \{at} comma=\{comma}: \{side_corner_of(side_row_at(place))}")
+        side_corners_must(side_corner_of(theme().chat_list.side_drop) == one, "side_drop \{at} comma=\{comma}")
+        side_corners_must(side_pb_of(list_more(place)) == lit_apart && lit_apart == 2.0, "list_more \{at} comma=\{comma}: \{side_pb_of(list_more(place))}")
+        side_corners_must(list_line_in(place) == (if touch { 16.0 } else { 8.0 }), "list_line_in \{at}: \{list_line_in(place)}")
+      }
+      side_corners_must(band_pad_in(ListAt::Side) == 10.0, "band_pad_in \{at}: \{band_pad_in(ListAt::Side)}")
+      // (across the whole screen a row is square and its whole width)
+      side_corners_must(side_corner_of(list_row_slot(ListAt::Whole, one_line=true)) <= 0.0, "a whole screen's row square")
+    }
+    set_comma_look(false)
+    t.dispose()
+  }
+}

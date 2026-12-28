@@ -1,3 +1,5 @@
+import "builders_core"
+
 fn expect_tio(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic(msg)
@@ -60,5 +62,21 @@ test "seek-table parse_footer and parse_frames" {
   match parse_frames(334.to_int64(), table, 8.to_int64()) {
     None => ()
     Some(_) => panic("mismatched file size must return None")
+  }
+}
+
+test "transcript slices keep missing files distinct from empty files" {
+  match slice_result(Ok(None)) {
+    Ok(None) => ()
+    _ => panic("missing transcript")
+  }
+  match slice_result(Ok(Some(Bytes::new(0)))) {
+    Ok(Some(b)) => expect_tio(b.length() == 0, "empty transcript")
+    _ => panic("empty slice")
+  }
+  let msg = "a put-away transcript ended early"
+  match slice_result(Err(builders_core::shell_error(msg))) {
+    Err(e) => expect_tio(e == msg, "short read")
+    _ => panic("short read")
   }
 }

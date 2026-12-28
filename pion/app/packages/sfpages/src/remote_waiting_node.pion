@@ -1,0 +1,83 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// The phones plugged into a machine that nothing can open yet (its `screens` topic's `phones`: debugging not allowed on
+// it, or no answer from it), as 远程's lists say them: a grey line where the phone's own would stand, its name over what to
+// do about it. It is no control: nothing opens it, and it is no row of the list's (remote_station_rows), so no key steps
+// to it and no tab shows it. It goes, or becomes the phone's own line, as the station says so.
+
+///|
+/// One of them: its key among its machine's, its name, what to do about it.
+#derive(Eq)
+struct RemoteWaiting {
+  key : String
+  name : String
+  line : String
+}
+
+///|
+/// Those of station `address` now. Followed.
+fn remote_waiting_phones(src : sfbase::Source, address : String) -> Array[RemoteWaiting] {
+  let phones = settings::items(src.topic("screens", collections::ordered_map_from_array([("station", settings::str(address))])).get().value, "phones")
+  let out : Array[RemoteWaiting] = []
+  for i, p in phones {
+    out.push(RemoteWaiting::{ key: "w/" + address + "/" + i.to_string(), name: settings::text(Some(p), "name"), line: settings::text(Some(p), "line") })
+  }
+  out
+}
+
+///|
+/// `item`'s line of the list of machines and what runs on them, standing `at` (a row's makings: sf's list_row_node), its
+/// words whole on as many lines as they take. `last`: its machine's last.
+fn remote_waiting_row_node(parent : view::View, at : sf::ListAt, item : () -> RemoteWaiting, last : () -> Bool) -> Unit {
+  parent.box(fn(slot) {
+    sf::style_node(slot, fn() {
+      if last() { sf::list_row_slot(at) } else { sf::list_row_slot(at).then(ui::style(mb?=sf::list_more(at).base.pb)) }
+    }, loc="src/sfpages/remote_waiting_node.pion@stillfail")
+    let row = slot.box(fn(_) { }, loc="src/sfpages/remote_waiting_node.pion@stillfail")
+    sf::list_row_node(row, at, slotted=true, mark=fn(k) {
+      sf::icon_node(k, "phone", remote_row_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/remote_waiting_node.pion@stillfail") |> ignore
+    }, fn(h) {
+      sf::words_node(h, fn() { item().name }, fn() { sf::theme().chat_list.title.then(ui::text_style(color=.Muted)) }, loc="src/sfpages/remote_waiting_node.pion@stillfail") |> ignore
+    }, fn(u) {
+      sf::words_node(u, fn() { item().line }, fn() { sf::theme().chat_list.last.then(ui::text_style(wrap=true)) }, loc="src/sfpages/remote_waiting_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/remote_waiting_node.pion@stillfail")
+  }, loc="src/sfpages/remote_waiting_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// `item`'s line under its machine's line of 连接远程 (remote_connect_items_node), in `l`, its icon beside its first line.
+fn remote_waiting_item_node(l : view::View, item : () -> RemoteWaiting, inset : Double, finger : Bool) -> Unit {
+  let least = if finger { remote_key_reach() } else { remote_connect_item_h }
+  let over = (least - remote_waiting_first_h) / 2.0
+  l
+  .row(.Is(true), loc="src/sfpages/remote_waiting_node.pion@stillfail")
+  .lines_up(.Is(Some(.Start)), loc="src/sfpages/remote_waiting_node.pion@stillfail")
+  .gap(.Is(remote_connect_item_gap), loc="src/sfpages/remote_waiting_node.pion@stillfail")
+  .min_height(.Is(Some(least)), loc="src/sfpages/remote_waiting_node.pion@stillfail")
+  // (its first line where a line's one line stands)
+  .padding(.Is((inset + remote_sheet_mark + remote_sheet_mark_gap, over, inset, over)), loc="src/sfpages/remote_waiting_node.pion@stillfail")
+  |> ignore
+  l.box(fn(k) {
+    k.height(.Is(Some(remote_waiting_first_h)), loc="src/sfpages/remote_waiting_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/remote_waiting_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/remote_waiting_node.pion@stillfail") |> ignore
+    sf::icon_node(k, "phone", remote_connect_item_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/remote_waiting_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/remote_waiting_node.pion@stillfail")
+  |> ignore
+  l.box(fn(w) {
+    w.grow(.Is(1.0), loc="src/sfpages/remote_waiting_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_waiting_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/remote_waiting_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_waiting_node.pion@stillfail") |> ignore
+    sf::words_node(w, fn() { item().name }, fn() { ui::text_style(size=.Ui, color=.Muted, w=.Cut, wrap=false) }, loc="src/sfpages/remote_waiting_node.pion@stillfail").min_height(.Is(Some(remote_waiting_first_h)), loc="src/sfpages/remote_waiting_node.pion@stillfail").cuts(.Is(true), loc="src/sfpages/remote_waiting_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/remote_waiting_node.pion@stillfail") |> ignore
+    sf::words_node(w, fn() { item().line }, fn() { ui::text_style(size=.Caption, color=.Muted, w=.Full, wrap=true) }, loc="src/sfpages/remote_waiting_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/remote_waiting_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// How high the first line of a phone's under its machine is: its icon's middle and its name's are this line's.
+let remote_waiting_first_h : Double = 20.0

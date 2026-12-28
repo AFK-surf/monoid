@@ -1,0 +1,60 @@
+// The Profile overview's two topics as the core makes them and the app and the terminal read them, whole
+// (`view_pipe.pion`): `profilesOverview`, each model's pool, and `modelCache`, how well each model's calls read their
+// prompts from the cache. Every number is finite (JSON says no other). The names are `shared/shapes/profiles.ts`' own,
+// and so is what each field says.
+
+import "json"
+
+/// How fast a pool's models wrote, tokens a second (-1: none timed in the window), over each span shown.
+#derive(Eq, Json)
+pub struct TypedPoolSpeed {
+  pub quarters : Rows[Double]
+  pub hours : Rows[Double]
+  pub days : Rows[Double]
+}
+
+/// A model's pool.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedOverviewPool {
+  pub title : String
+  pub ready : Int
+  pub total : Int
+  pub now_pct : Int
+  pub exhaust_hours : Option[Int]
+  pub short_full_hours : Option[Int]
+  pub short_back_hours : Option[Int]
+  pub net_per_hour : Double
+  pub over_pace : Bool
+  pub traj : Rows[Int]
+  pub starve_spans : Rows[Int]
+  pub hourly_net : Rows[Double]
+  pub needed_accounts : Option[Int]
+  pub needed_plan : Option[String]
+  pub speed : Option[TypedPoolSpeed]
+}
+
+#derive(Eq, Json)
+pub struct TypedProfilesOverviewView {
+  pub pools : Rows[TypedOverviewPool]
+}
+
+/// A model's caching on one runtime over the span asked.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedModelCacheRow {
+  pub key : String
+  pub model : String
+  pub runtime : String
+  pub runtime_text : String
+  pub n : Rows[Double]
+  pub trend : String
+  pub drops : String
+}
+
+#derive(Eq, Json)
+pub struct TypedModelCacheView {
+  pub rows : Rows[TypedModelCacheRow]
+  #json(default = 0)
+  pub hidden : Int
+}

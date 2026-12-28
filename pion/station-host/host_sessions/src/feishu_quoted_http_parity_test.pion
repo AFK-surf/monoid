@@ -51,10 +51,13 @@ fn fqh_ev(thread_ts : String, msg_ts : String, text : String, is_mention : Bool,
     files_json: "",
     quoted: parsed.parent_id.unwrap_or(""),
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
 }
 
-test "parity(feishu-quoted): handle_connect_inbound persists ev.quoted from parent_id and cross-station forward preserves quoted" {
+test "parity(feishu-quoted): handle_connect_inbound persists ev.quoted from parent_id and cross-station forward preserves quoted" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("sf-fqh")
   let _ = station_sys::mkdir_p(dir + "/mesh")
   let _ = station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"ws-1\",\"name\":\"gt1\"}".to_bytes(), mode=420)

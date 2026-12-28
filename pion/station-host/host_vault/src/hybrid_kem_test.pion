@@ -31,7 +31,6 @@ test "hybrid X25519 + ML-KEM-768 host_vault seal_to_box and open_sealed_bytes ma
   hkt_assert(pub_str.starts_with("x25519-mlkem768:YFpyXSpK3-6xop4X7dYhwbdZPujNvESs"), "hybrid pub prefix mismatch")
   hkt_assert(pub_str.ends_with("sc_POhjBKBlOpkng"), "hybrid pub suffix mismatch")
   hkt_assert(station_vault::usable_box_key(pub_str), "station_vault must accept valid hybrid box key")
-  hkt_assert(host_native::mlkem768_validate_public(kem_ek), "Rust ML-KEM-768 must validate EK")
 
   // Cross-runtime vector sealed by client/core-ts (@noble/post-quantum)
   let aad = "stillfail-vault-key/1\x00ws1\x00v_01HZZZZZZZZZZZZZZZZZZZZZZZ\x000"

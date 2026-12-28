@@ -346,12 +346,12 @@ test "preset: the person's own whole, mine; the one picked of someone else's; no
   let rec = "{\"id\":\"p1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":1,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Daily\",\"instructions\":\"do it\",\"dirs\":[{\"path\":\"/w/app\",\"station\":\"" + OPS_WS + "/st1\"}]}"
   let _ = store::put_workspace_pref(core.db, OPS_WS, "presetRecords", "{\"records\":{\"p1\":" + rec + "}}")
   let own = dp_value(dp_sub(core, 1, "preset", ",\"scope\":\"" + OPS_WS + "\",\"id\":\"p1\""))
-  dp_must(dp_s(own).contains("\"mine\":true") && dp_s(own).contains("\"name\":\"Daily\"") && dp_s(own).contains("\"home\":\"" + OPS_WS + "/st1\""), "own: " + dp_s(own))
-  dp_must(dp_s(own).contains("\"stationName\":\"Maple\"") && dp_s(own).contains("\"homeName\":\"Maple\""), "its stations by name: " + dp_s(own))
+  dp_must(dp_s(own).contains("\"name\":\"Daily\"") && dp_s(own).contains("\"instructions\":\"do it\"") && dp_s(own).contains("\"station\":\"" + OPS_WS + "/st1\""), "own: " + dp_s(own))
+  dp_must(dp_s(own).contains("\"stationName\":\"Maple\""), "its stations by name: " + dp_s(own))
   let other = "{\"id\":\"p9\",\"owner\":\"u-bo\",\"createdBy\":\"bo@example.com\",\"home\":\"st1\",\"name\":\"Theirs\",\"instructions\":\"\",\"dirs\":[]}"
   let _ = store::put_workspace_pref(core.db, OPS_WS, "choice:preset", "{\"id\":\"p9\",\"station\":\"" + OPS_WS + "/st1\",\"record\":" + other + "}")
   let picked = dp_value(dp_sub(core, 2, "preset", ",\"scope\":\"" + OPS_WS + "\",\"id\":\"p9\""))
-  dp_must(dp_s(picked).contains("\"mine\":false") && dp_s(picked).contains("\"whose\":\"bo@example.com\""), "the one picked: " + dp_s(picked))
+  dp_must(dp_s(picked).contains("\"name\":\"Theirs\"") && dp_s(picked).contains("\"whose\":\"bo@example.com\""), "the one picked: " + dp_s(picked))
   let none = dp_sub(core, 3, "preset", ",\"scope\":\"" + OPS_WS + "\",\"id\":\"zz\"")
   dp_must(dp_s(none).contains("http_404"), "not found: " + dp_s(none))
   let elsewhere = dp_sub(core, 4, "preset", ",\"scope\":\"other\",\"id\":\"p1\"")

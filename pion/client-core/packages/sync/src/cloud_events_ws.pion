@@ -1,0 +1,903 @@
+// Cloud `/v1/events` WebSocket lifecycle: level-triggered two-tier wake probing (RTT-adaptive
+// 5-15s short-wake ping probe, 5s on fast networks + suspect replacement dial with fallback probe),
+// handshake wake interruption, first-open failure callback, and exponential reconnect backoff
+// (`1000ms..60000ms`).
+
+import "effect"
+import "shell"
+
+/// Idle silence deadline (60s = `2 * 25000 + 10000`) on an open cloud `/v1/events` WebSocket,
+/// including before its first heartbeat (`client/core-ts/src/sync/cloud.ts` `SOCKET_IDLE_MS`).
+pub let CLOUD_SOCKET_IDLE_MS : Int = 60000
+
+/// Short-wake liveness probe baseline deadline (5s; scales with measured ping/pong RTT up to 15s):
+/// after a check wake (`away ∈ [3s, 30s)`) or a failed suspect replacement dial, an immediate
+/// `"ping"` must observe an inbound frame within the adaptive deadline or the socket is closed and
+/// reconnected immediately.
+pub let CLOUD_SOCKET_PROBE_MS : Int = 5000
+
+/// Level-triggered wake state shared between `CloudSync` and its active `/v1/events` WebSocket loop.
+pub struct CloudWsWake {
+  mut run : Int64
+  mut backoff_waiting : Option[effect::Deferred[Unit]]
+  mut open_waiting : Option[effect::Deferred[Unit]]
+  mut suspect_waiting : Option[effect::Deferred[Unit]]
+  mut check_waiting : Option[effect::Deferred[Unit]]
+  mut pending_suspect : Bool
+  mut pending_check : Bool
+  mut auth_fast_retry_used : Bool
+}
+
+pub fn CloudWsWake::new() -> CloudWsWake {
+  CloudWsWake::{
+    run: 0L,
+    backoff_waiting: None,
+    open_waiting: None,
+    suspect_waiting: None,
+    check_waiting: None,
+    pending_suspect: false,
+    pending_check: false,
+    auth_fast_retry_used: false,
+  }
+}
+
+pub fn CloudWsWake::clear(self : CloudWsWake) -> Unit {
+  self.run += 1L
+  self.backoff_waiting = None
+  self.open_waiting = None
+  self.suspect_waiting = None
+  self.check_waiting = None
+  self.pending_suspect = false
+  self.pending_check = false
+  self.auth_fast_retry_used = false
+}
+
+pub fn CloudWsWake::clear_open_pending(self : CloudWsWake) -> Unit {
+  self.pending_suspect = false
+  self.pending_check = false
+  self.auth_fast_retry_used = false
+}
+
+/// Cut reconnect backoff at most once per consecutive-failure streak after an access token rotation,
+/// so continuous proxy-level WS 401s with healthy HTTPS token refresh still obey exponential backoff.
+pub fn CloudWsWake::wake_for_token_rotation(self : CloudWsWake) -> Unit {
+  if self.auth_fast_retry_used {
+    return
+  }
+  self.auth_fast_retry_used = true
+  match self.backoff_waiting {
+    Some(d) => {
+      self.backoff_waiting = None
+      let _ = d.succeed(())
+    }
+    None => ()
+  }
+}
+
+pub fn CloudWsWake::wake(self : CloudWsWake, suspect : Bool, checks : Bool = false) -> Unit {
+  match self.backoff_waiting {
+    Some(d) => {
+      self.backoff_waiting = None
+      let _ = d.succeed(())
+    }
+    None => ()
+  }
+  if suspect {
+    match self.open_waiting {
+      Some(d) => {
+        self.open_waiting = None
+        let _ = d.succeed(())
+      }
+      None => ()
+    }
+    self.pending_suspect = true
+    match self.suspect_waiting {
+      Some(d) => {
+        self.suspect_waiting = None
+        self.pending_suspect = false
+        let _ = d.succeed(())
+      }
+      None => ()
+    }
+  } else if checks {
+    self.request_check()
+  }
+}
+
+fn CloudWsWake::request_check(self : CloudWsWake) -> Unit {
+  self.pending_check = true
+  match self.check_waiting {
+    Some(d) => {
+      self.check_waiting = None
+      self.pending_check = false
+      let _ = d.succeed(())
+    }
+    None => ()
+  }
+}
+
+fn CloudWsWake::arm_suspect(self : CloudWsWake) -> effect::Deferred[Unit] {
+  let d : effect::Deferred[Unit] = effect::Deferred::new()
+  if self.pending_suspect {
+    self.pending_suspect = false
+    let _ = d.succeed(())
+  } else {
+    self.suspect_waiting = Some(d)
+  }
+  d
+}
+
+fn CloudWsWake::arm_check(self : CloudWsWake) -> effect::Deferred[Unit] {
+  let d : effect::Deferred[Unit] = effect::Deferred::new()
+  if self.pending_check {
+    self.pending_check = false
+    let _ = d.succeed(())
+  } else {
+    self.check_waiting = Some(d)
+  }
+  d
+}
+
+fn cloud_ws_effective_probe_ms(rtt_ms : Int64) -> Int {
+  let base = CLOUD_SOCKET_PROBE_MS.to_int64()
+  let scaled = rtt_ms * 4L
+  let v = if scaled > base { scaled } else { base }
+  if v > 15000L { 15000 } else { v.to_int() }
+}
+
+fn ws_read_loop_k(
+  sh : shell::Shell,
+  ws_id : Int64,
+  last_heard_ms : Array[Int64],
+  heard_seq : Array[Int64],
+  heard_notify : Array[Option[effect::Deferred[Unit]]],
+  ping_sent_ms : Array[Int64],
+  last_rtt_ms : Array[Int64],
+  on_event : (CloudEvent) -> Unit,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if effect::is_interrupted() {
+    sh.ws_close(ws_id)
+    k(effect::Exit::Interrupted)
+    return
+  }
+  sh.ws_next_k(ws_id, fn(ex : effect::Exit[shell::WsMessage]) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => {
+        sh.ws_close(ws_id)
+        k(effect::Exit::Interrupted)
+      }
+      effect::Exit::Failed(e) => {
+        sh.ws_close(ws_id)
+        k(effect::Exit::Failed(e))
+      }
+      effect::Exit::Succeeded(msg) => {
+        let now = sh.rt.now()
+        last_heard_ms[0] = now
+        heard_seq[0] += 1L
+        match heard_notify[0] {
+          Some(d) => {
+            heard_notify[0] = None
+            let _ = d.succeed(())
+          }
+          None => ()
+        }
+        match msg {
+          shell::WsMessage::Text(txt) => {
+            if txt == "pong" && ping_sent_ms[0] >= 0L {
+              let dt = now - ping_sent_ms[0]
+              if dt >= 1L && dt <= 10000L {
+                last_rtt_ms[0] = dt
+              }
+              ping_sent_ms[0] = -1L
+            }
+            match parse_cloud_event(txt) {
+              Some(ev) => on_event(ev)
+              None => ()
+            }
+            ws_read_loop_k(sh, ws_id, last_heard_ms, heard_seq, heard_notify, ping_sent_ms, last_rtt_ms, on_event, k)
+          }
+          shell::WsMessage::Pong => {
+            if ping_sent_ms[0] >= 0L {
+              let dt = now - ping_sent_ms[0]
+              if dt >= 1L && dt <= 10000L {
+                last_rtt_ms[0] = dt
+              }
+              ping_sent_ms[0] = -1L
+            }
+            ws_read_loop_k(sh, ws_id, last_heard_ms, heard_seq, heard_notify, ping_sent_ms, last_rtt_ms, on_event, k)
+          }
+          shell::WsMessage::Ping | shell::WsMessage::Binary(_) => {
+            ws_read_loop_k(sh, ws_id, last_heard_ms, heard_seq, heard_notify, ping_sent_ms, last_rtt_ms, on_event, k)
+          }
+          shell::WsMessage::Close(_, _) => {
+            sh.ws_close(ws_id)
+            k(effect::Exit::Succeeded(()))
+          }
+        }
+      }
+    }
+  })
+}
+
+fn cloud_ws_idle_wait_k(
+  sh : shell::Shell,
+  last_heard_ms : Array[Int64],
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  let due = last_heard_ms[0] + CLOUD_SOCKET_IDLE_MS.to_int64()
+  let now = sh.rt.now()
+  if now < due {
+    // timer: idle heartbeat deadline (`SOCKET_IDLE_MS`, including before the first heartbeat, `cloud.ts:2611`).
+    effect::sleep_k((due - now).to_int(), fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        _ => cloud_ws_idle_wait_k(sh, last_heard_ms, k)
+      }
+    })
+    return
+  }
+  k(effect::Exit::Succeeded(()))
+}
+
+fn resolve_ws_token_k(
+  token_getter : () -> String,
+  token_async_k : Option[((Option[String]) -> Unit) -> Unit],
+  k : (effect::Exit[Option[String]]) -> Unit,
+) -> Unit {
+  match token_async_k {
+    None => k(effect::Exit::Succeeded(Some(token_getter())))
+    Some(get_async) => {
+      let def : effect::Deferred[Option[String]] = effect::Deferred::new()
+      get_async(fn(tok : Option[String]) -> Unit { let _ = def.succeed(tok) })
+      def.wait_k(k)
+    }
+  }
+}
+
+/// Short-wake (or failed-replacement) 5s liveness probe: races `ws_send_text_k("ping")`,
+/// any inbound frame (`heard_seq` advancing / `heard_notify`), and a parallel 5s deadline timer
+/// (`CLOUD_SOCKET_PROBE_MS`) anchored to wake time. Bounds wedged sends, completes immediately on
+/// the first inbound frame so subsequent short wakes probe immediately, and never extends the
+/// deadline on repeated wakes.
+fn cloud_ws_probe_watch_k(
+  sh : shell::Shell,
+  ws_id : Int64,
+  ws_wake : CloudWsWake,
+  run : Int64,
+  socket_done : Array[Bool],
+  heard_seq : Array[Int64],
+  heard_notify : Array[Option[effect::Deferred[Unit]]],
+  ping_sent_ms : Array[Int64],
+  last_rtt_ms : Array[Int64],
+  on_dead : (String) -> Unit,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if socket_done[0] || ws_wake.run != run || effect::is_interrupted() {
+    k(effect::Exit::Succeeded(()))
+    return
+  }
+  let check_def = ws_wake.arm_check()
+  check_def.wait_k(fn(wex : effect::Exit[Unit]) -> Unit {
+    if socket_done[0] || ws_wake.run != run || effect::is_interrupted() {
+      k(effect::Exit::Interrupted)
+      return
+    }
+    match wex {
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      _ => {
+        let seq_before = heard_seq[0]
+        let probe_ms = cloud_ws_effective_probe_ms(last_rtt_ms[0])
+        // 0 = alive (heard inbound), 1 = send_failed, 2 = timeout
+        let outcome : effect::Deferred[Int] = effect::Deferred::new()
+        let heard_def : effect::Deferred[Unit] = effect::Deferred::new()
+        heard_notify[0] = Some(heard_def)
+        let send_fiber = sh.rt.fork_quiet_named("cloud-ws-probe-send", fn(sfk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          if ping_sent_ms[0] < 0L {
+            ping_sent_ms[0] = sh.rt.now()
+          }
+          sh.ws_send_text_k(ws_id, "ping", fn(sent : effect::Exit[Unit]) -> Unit {
+            match sent {
+              effect::Exit::Failed(_) => { let _ = outcome.succeed(1) }
+              effect::Exit::Succeeded(_) => if heard_seq[0] != seq_before { let _ = outcome.succeed(0) }
+              _ => ()
+            }
+            sfk(effect::Exit::Succeeded(()))
+          })
+        })
+        let heard_fiber = sh.rt.fork_quiet_named("cloud-ws-probe-heard", fn(hfk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          heard_def.wait_k(fn(hex : effect::Exit[Unit]) -> Unit {
+            match hex {
+              effect::Exit::Succeeded(_) => { let _ = outcome.succeed(0) }
+              _ => ()
+            }
+            hfk(effect::Exit::Succeeded(()))
+          })
+        })
+        let timer_fiber = sh.rt.fork_quiet_named("cloud-ws-probe-timer", fn(tfk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          // timer: RTT-adaptive short-wake liveness probe deadline (5 s on fast net, up to 15 s on high RTT).
+          effect::sleep_k(probe_ms, fn(sex : effect::Exit[Unit]) -> Unit {
+            match sex {
+              effect::Exit::Succeeded(_) => if heard_seq[0] != seq_before {
+                let _ = outcome.succeed(0)
+              } else {
+                let _ = outcome.succeed(2)
+              }
+              _ => ()
+            }
+            tfk(effect::Exit::Succeeded(()))
+          })
+        })
+        outcome.wait_k(fn(oex : effect::Exit[Int]) -> Unit {
+          heard_notify[0] = None
+          send_fiber.interrupt()
+          heard_fiber.interrupt()
+          timer_fiber.interrupt()
+          if socket_done[0] || ws_wake.run != run || effect::is_interrupted() {
+            k(effect::Exit::Interrupted)
+            return
+          }
+          match oex {
+            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+            effect::Exit::Succeeded(0) => {
+              cloud_ws_probe_watch_k(sh, ws_id, ws_wake, run, socket_done, heard_seq, heard_notify, ping_sent_ms, last_rtt_ms, on_dead, k)
+            }
+            effect::Exit::Succeeded(1) => {
+              on_dead("probe_send_failed")
+              k(effect::Exit::Succeeded(()))
+            }
+            _ => {
+              on_dead("probe_timeout")
+              k(effect::Exit::Succeeded(()))
+            }
+          }
+        })
+      }
+    }
+  })
+}
+
+fn cloud_ws_suspect_watch_k(
+  sh : shell::Shell,
+  origin_getter : () -> String,
+  token_getter : () -> String,
+  token_async_k : Option[((Option[String]) -> Unit) -> Unit],
+  ws_wake : CloudWsWake,
+  socket_done : Array[Bool],
+  open_call_id : Array[Int64],
+  on_unauthorized : Option[() -> Unit],
+  on_replaced : (Int64) -> Unit,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if socket_done[0] || effect::is_interrupted() {
+    k(effect::Exit::Succeeded(()))
+    return
+  }
+  let suspect_def = ws_wake.arm_suspect()
+  suspect_def.wait_k(fn(wex : effect::Exit[Unit]) -> Unit {
+    if socket_done[0] || effect::is_interrupted() {
+      k(effect::Exit::Interrupted)
+      return
+    }
+    match wex {
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      _ => resolve_ws_token_k(token_getter, token_async_k, fn(tex : effect::Exit[Option[String]]) -> Unit {
+        if socket_done[0] || effect::is_interrupted() {
+          k(effect::Exit::Interrupted)
+          return
+        }
+        let cur_token = match tex {
+          effect::Exit::Interrupted => { k(effect::Exit::Interrupted); return }
+          effect::Exit::Succeeded(Some(t)) => t
+          _ => { k(effect::Exit::Succeeded(())); return }
+        }
+        let cur_origin = origin_getter()
+        if cur_origin.length() == 0 {
+          k(effect::Exit::Succeeded(()))
+          return
+        }
+        let url = cloud_events_ws_url(cur_origin)
+        let protocols : Array[String] = if cur_token.length() > 0 {
+          ["stillfail-events", "stillfail-token." + cur_token]
+        } else {
+          ["stillfail-events"]
+        }
+        open_call_id[0] = 0L
+        sh.ws_open_k(
+          url,
+          [],
+          protocols,
+          fn(oex : effect::Exit[Int64]) -> Unit {
+            open_call_id[0] = 0L
+            match oex {
+              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+              effect::Exit::Failed(e) => {
+                if is_ws_unauthorized_err(e) {
+                  match on_unauthorized {
+                    Some(cb) => cb()
+                    None => ()
+                  }
+                }
+                if !socket_done[0] {
+                  // Replacement dial failed (network or 401): keep original socket open right now,
+                  // but trigger a 5s liveness probe on it so a half-open old socket closes in 5s.
+                  ws_wake.request_check()
+                }
+                cloud_ws_suspect_watch_k(sh, origin_getter, token_getter, token_async_k, ws_wake, socket_done, open_call_id, on_unauthorized, on_replaced, k)
+              }
+              effect::Exit::Succeeded(new_ws_id) => {
+                if socket_done[0] || effect::is_interrupted() {
+                  sh.ws_close(new_ws_id)
+                  k(effect::Exit::Succeeded(()))
+                } else {
+                  on_replaced(new_ws_id)
+                  k(effect::Exit::Succeeded(()))
+                }
+              }
+            }
+          },
+          called=fn(id : Int64) -> Unit { open_call_id[0] = id },
+        )
+      })
+    }
+  })
+}
+
+fn cloud_ws_sleep_or_wake_k(
+  delay : Int,
+  ws_wake : Option[CloudWsWake],
+  k : (effect::Exit[Bool]) -> Unit,
+) -> Unit {
+  match ws_wake {
+    None =>
+    // timer: exponential backoff on cloud `/v1/events` WebSocket connect/drop (1000ms..60000ms).
+    effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
+      match sex {
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        _ => k(effect::Exit::Succeeded(false))
+      }
+    })
+    Some(ww) => {
+      let woken : effect::Deferred[Unit] = effect::Deferred::new()
+      ww.backoff_waiting = Some(woken)
+      effect::race_first_k(
+        fn(rk : (effect::Exit[Bool]) -> Unit) -> Unit {
+          // timer: exponential backoff on cloud `/v1/events` WebSocket connect/drop (1000ms..60000ms).
+          effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
+            match sex {
+              effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+              _ => rk(effect::Exit::Succeeded(false))
+            }
+          })
+        },
+        fn(rk : (effect::Exit[Bool]) -> Unit) -> Unit {
+          woken.wait_k(fn(wex : effect::Exit[Unit]) -> Unit {
+            match wex {
+              effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+              _ => rk(effect::Exit::Succeeded(true))
+            }
+          })
+        },
+        fn(ex : effect::Exit[Bool]) -> Unit {
+          ww.backoff_waiting = None
+          k(ex)
+        },
+      )
+    }
+  }
+}
+
+fn is_ws_unauthorized_err(e : effect::EffectError) -> Bool {
+  match e {
+    effect::EffectError::Custom(m) => {
+      let low = ascii_lower(m)
+      low.contains("401") || low.contains("unauthorized")
+    }
+    _ => false
+  }
+}
+
+fn is_ws_wake_err(e : effect::EffectError) -> Bool {
+  match e {
+    effect::EffectError::Custom(m) => m == "gone" || m == "network" || m.contains("network")
+    _ => false
+  }
+}
+
+fn watch_open_cloud_ws_k(
+  sh : shell::Shell,
+  origin_getter : () -> String,
+  token_getter : () -> String,
+  token_async_k : Option[((Option[String]) -> Unit) -> Unit],
+  ws_id : Int64,
+  attempt : Int,
+  on_event : (CloudEvent) -> Unit,
+  on_open : Option[() -> Unit],
+  on_first_open_fail : Option[() -> Unit],
+  on_unauthorized : Option[() -> Unit],
+  on_socket_down : Option[(String, Int64) -> Unit],
+  ws_wake : Option[CloudWsWake],
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if effect::is_interrupted() {
+    sh.ws_close(ws_id)
+    k(effect::Exit::Interrupted)
+    return
+  }
+  match ws_wake {
+    Some(ww) => ww.clear_open_pending()
+    None => ()
+  }
+  match on_open {
+    Some(cb) => cb()
+    None => ()
+  }
+  let opened_at = sh.rt.now()
+  let last_heard_ms : Array[Int64] = [opened_at]
+  let heard_seq : Array[Int64] = [0L]
+  let heard_notify : Array[Option[effect::Deferred[Unit]]] = [None]
+  let ping_sent_ms : Array[Int64] = [-1L]
+  let last_rtt_ms : Array[Int64] = [0L]
+  let socket_done : Array[Bool] = [false]
+  let ended_again : Array[Bool] = [false]
+  let ended_msg : Array[String] = ["dropped"]
+  let replaced_ws_id : Array[Option[Int64]] = [None]
+  let wake_open_call_id : Array[Int64] = [0L]
+  let done_sig : effect::Deferred[Unit] = effect::Deferred::new()
+  // A stop can run after the timer is ready but before this watcher handles its interrupt.
+  let run = match ws_wake { Some(ww) => ww.run; None => 0L }
+  let ping_fiber = sh.rt.fork_quiet_named("cloud-ws-ping", fn(pk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    loop_unit(fn(again : () -> Unit) -> Unit {
+      // timer: scoped text heartbeat on /v1/events (bridge.ts websocket, SOCKET_PING_MS).
+      effect::sleep_later_k(25000, true, fn(slept : effect::Exit[Unit]) -> Unit {
+        let stopped = match ws_wake { Some(ww) => ww.run != run; None => false }
+        if effect::exit_is_interrupted(slept) || socket_done[0] || stopped {
+          pk(effect::Exit::Interrupted)
+          return
+        }
+        if ping_sent_ms[0] < 0L {
+          ping_sent_ms[0] = sh.rt.now()
+        }
+        sh.ws_send_text_k(ws_id, "ping", fn(sent : effect::Exit[Unit]) -> Unit {
+          match sent {
+            effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
+            _ => again()
+          }
+        })
+      })
+    })
+  })
+  let read_fiber = sh.rt.fork_quiet_named("cloud-ws-read", fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ws_read_loop_k(sh, ws_id, last_heard_ms, heard_seq, heard_notify, ping_sent_ms, last_rtt_ms, on_event, fn(rex : effect::Exit[Unit]) -> Unit {
+      if !socket_done[0] {
+        socket_done[0] = true
+        match rex {
+          effect::Exit::Failed(e) => {
+            if is_ws_wake_err(e) {
+              ended_again[0] = true
+            }
+            ended_msg[0] = effect_error_text(e)
+          }
+          _ => ()
+        }
+        let _ = done_sig.succeed(())
+      }
+      match rex {
+        effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+        _ => rk(effect::Exit::Succeeded(()))
+      }
+    })
+  })
+  let idle_fiber = sh.rt.fork_quiet_named("cloud-ws-idle", fn(ik : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cloud_ws_idle_wait_k(sh, last_heard_ms, fn(iex : effect::Exit[Unit]) -> Unit {
+      match iex {
+        effect::Exit::Succeeded(_) => if !socket_done[0] {
+          socket_done[0] = true
+          ended_again[0] = true
+          ended_msg[0] = "silent"
+          sh.ws_close(ws_id)
+          let _ = done_sig.succeed(())
+        }
+        _ => ()
+      }
+      match iex {
+        effect::Exit::Interrupted => ik(effect::Exit::Interrupted)
+        _ => ik(effect::Exit::Succeeded(()))
+      }
+    })
+  })
+  let probe_fiber : Option[effect::Fiber[Unit]] = match ws_wake {
+    Some(ww) => Some(sh.rt.fork_quiet_named("cloud-ws-probe", fn(prk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      cloud_ws_probe_watch_k(
+        sh,
+        ws_id,
+        ww,
+        run,
+        socket_done,
+        heard_seq,
+        heard_notify,
+        ping_sent_ms,
+        last_rtt_ms,
+        fn(reason : String) -> Unit {
+          if !socket_done[0] {
+            socket_done[0] = true
+            ended_again[0] = true
+            ended_msg[0] = reason
+            sh.ws_close(ws_id)
+            let _ = done_sig.succeed(())
+          }
+        },
+        prk,
+      )
+    }))
+    None => None
+  }
+  let wake_fiber : Option[effect::Fiber[Unit]] = match ws_wake {
+    Some(ww) => Some(sh.rt.fork_quiet_named("cloud-ws-wake", fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      cloud_ws_suspect_watch_k(
+        sh,
+        origin_getter,
+        token_getter,
+        token_async_k,
+        ww,
+        socket_done,
+        wake_open_call_id,
+        on_unauthorized,
+        fn(new_ws_id : Int64) -> Unit {
+          if !socket_done[0] {
+            socket_done[0] = true
+            replaced_ws_id[0] = Some(new_ws_id)
+            sh.ws_close(ws_id)
+            let _ = done_sig.succeed(())
+          } else {
+            sh.ws_close(new_ws_id)
+          }
+        },
+        wk,
+      )
+    }))
+    None => None
+  }
+  done_sig.wait_k(fn(wex : effect::Exit[Unit]) -> Unit {
+    socket_done[0] = true
+    match ws_wake {
+      Some(ww) if ww.run == run => {
+        ww.suspect_waiting = None
+        ww.check_waiting = None
+      }
+      _ => ()
+    }
+    if wake_open_call_id[0] > 0L {
+      sh.give_up(wake_open_call_id[0])
+      wake_open_call_id[0] = 0L
+    }
+    ping_fiber.interrupt()
+    read_fiber.interrupt()
+    idle_fiber.interrupt()
+    match probe_fiber {
+      Some(pf) => pf.interrupt()
+      None => ()
+    }
+    match wake_fiber {
+      Some(wf) => wf.interrupt()
+      None => ()
+    }
+    match wex {
+      effect::Exit::Interrupted => {
+        sh.ws_close(ws_id)
+        match replaced_ws_id[0] {
+          Some(nw) => sh.ws_close(nw)
+          None => ()
+        }
+        k(effect::Exit::Interrupted)
+      }
+      _ => match replaced_ws_id[0] {
+        Some(next_ws_id) => {
+          watch_open_cloud_ws_k(
+            sh, origin_getter, token_getter, token_async_k, next_ws_id, 0,
+            on_event, on_open, on_first_open_fail, on_unauthorized, on_socket_down, ws_wake, k,
+          )
+        }
+        None => {
+          if ended_again[0] {
+            events_ws_loop_k(sh, origin_getter, token_getter, token_async_k, on_event, 0, false, on_open, on_first_open_fail, on_unauthorized, on_socket_down, ws_wake, k)
+            return
+          }
+          let held_ms = sh.rt.now() - opened_at
+          let next_attempt = if held_ms >= CLOUD_SOCKET_IDLE_MS.to_int64() { 0 } else { attempt }
+          let delay = cloud_ws_backoff_ms(next_attempt)
+          match on_socket_down {
+            Some(cb) => cb(ended_msg[0], sh.rt.now() + delay.to_int64())
+            None => ()
+          }
+          cloud_ws_sleep_or_wake_k(delay, ws_wake, fn(sex : effect::Exit[Bool]) -> Unit {
+            match sex {
+              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+              effect::Exit::Succeeded(true) => events_ws_loop_k(sh, origin_getter, token_getter, token_async_k, on_event, 0, false, on_open, on_first_open_fail, on_unauthorized, on_socket_down, ws_wake, k)
+              _ => events_ws_loop_k(sh, origin_getter, token_getter, token_async_k, on_event, next_attempt + 1, false, on_open, on_first_open_fail, on_unauthorized, on_socket_down, ws_wake, k)
+            }
+          })
+        }
+      }
+    }
+  })
+}
+
+fn events_ws_loop_k(
+  sh : shell::Shell,
+  origin_getter : () -> String,
+  token_getter : () -> String,
+  token_async_k : Option[((Option[String]) -> Unit) -> Unit],
+  on_event : (CloudEvent) -> Unit,
+  attempt : Int,
+  first : Bool,
+  on_open : Option[() -> Unit],
+  on_first_open_fail : Option[() -> Unit],
+  on_unauthorized : Option[() -> Unit],
+  on_socket_down : Option[(String, Int64) -> Unit],
+  ws_wake : Option[CloudWsWake],
+  k : (effect::Exit[Unit]) -> Unit,
+  unauth_streak : Int = 0,
+) -> Unit {
+  if effect::is_interrupted() {
+    k(effect::Exit::Interrupted)
+    return
+  }
+  if origin_getter().length() == 0 {
+    k(effect::Exit::Succeeded(()))
+    return
+  }
+  resolve_ws_token_k(token_getter, token_async_k, fn(tex : effect::Exit[Option[String]]) -> Unit {
+    if effect::is_interrupted() {
+      k(effect::Exit::Interrupted)
+      return
+    }
+    let cur_token = match tex {
+      effect::Exit::Interrupted => { k(effect::Exit::Interrupted); return }
+      effect::Exit::Succeeded(Some(t)) => t
+      _ => { k(effect::Exit::Succeeded(())); return }
+    }
+    let cur_origin = origin_getter()
+    if cur_origin.length() == 0 {
+      k(effect::Exit::Succeeded(()))
+      return
+    }
+    let url = cloud_events_ws_url(cur_origin)
+    let protocols : Array[String] = if cur_token.length() > 0 {
+      ["stillfail-events", "stillfail-token." + cur_token]
+    } else {
+      ["stillfail-events"]
+    }
+    let open_call_id : Array[Int64] = [0L]
+    let open_done : Array[Bool] = [false]
+    let aborted_by_wake : Array[Bool] = [false]
+    let open_run = match ws_wake { Some(ww) => ww.run; None => 0L }
+    let open_wake_fiber : Option[effect::Fiber[Unit]] = match ws_wake {
+      Some(ww) => {
+        let wd : effect::Deferred[Unit] = effect::Deferred::new()
+        ww.open_waiting = Some(wd)
+        Some(sh.rt.fork_quiet_named("cloud-ws-open-wake", fn(owk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          wd.wait_k(fn(wex : effect::Exit[Unit]) -> Unit {
+            match wex {
+              effect::Exit::Succeeded(_) => if !open_done[0] && open_call_id[0] > 0L {
+                aborted_by_wake[0] = true
+                sh.give_up(open_call_id[0])
+              }
+              _ => ()
+            }
+            owk(effect::Exit::Succeeded(()))
+          })
+        }))
+      }
+      None => None
+    }
+    sh.ws_open_k(
+      url,
+      [],
+      protocols,
+      fn(ex : effect::Exit[Int64]) -> Unit {
+        open_done[0] = true
+        match ws_wake {
+          Some(ww) if ww.run == open_run => ww.open_waiting = None
+          _ => ()
+        }
+        match open_wake_fiber {
+          Some(f) => f.interrupt()
+          None => ()
+        }
+        match ex {
+          effect::Exit::Interrupted => {
+            if open_call_id[0] > 0.to_int64() {
+              sh.give_up(open_call_id[0])
+            }
+            k(effect::Exit::Interrupted)
+          }
+          effect::Exit::Failed(e) => {
+            if aborted_by_wake[0] {
+              events_ws_loop_k(sh, origin_getter, token_getter, token_async_k, on_event, 0, first, on_open, on_first_open_fail, on_unauthorized, on_socket_down, ws_wake, k, unauth_streak=unauth_streak)
+              return
+            }
+            let is_unauth = is_ws_unauthorized_err(e)
+            let next_unauth_streak = if is_unauth { unauth_streak + 1 } else { 0 }
+            if is_unauth {
+              match on_unauthorized {
+                Some(cb) => cb()
+                None => ()
+              }
+            }
+            // Decouple cold-start HTTP `/v1/me` fallback from token-rotation backoff budget:
+            // trigger fallback immediately on non-401 failure, or on the 2nd consecutive WS 401
+            // even if OAuth refresh itself temporarily failed with 503.
+            let next_first = if first && (!is_unauth || unauth_streak >= 1) {
+              match on_first_open_fail {
+                Some(cb) => cb()
+                None => ()
+              }
+              false
+            } else {
+              first
+            }
+            let delay = cloud_ws_backoff_ms(attempt)
+            if !is_unauth {
+              match on_socket_down {
+                Some(cb) => cb(effect_error_text(e), sh.rt.now() + delay.to_int64())
+                None => ()
+              }
+            }
+            cloud_ws_sleep_or_wake_k(delay, ws_wake, fn(sex : effect::Exit[Bool]) -> Unit {
+              match sex {
+                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                effect::Exit::Succeeded(true) => events_ws_loop_k(sh, origin_getter, token_getter, token_async_k, on_event, 0, next_first, on_open, on_first_open_fail, on_unauthorized, on_socket_down, ws_wake, k, unauth_streak=next_unauth_streak)
+                _ => events_ws_loop_k(sh, origin_getter, token_getter, token_async_k, on_event, attempt + 1, next_first, on_open, on_first_open_fail, on_unauthorized, on_socket_down, ws_wake, k, unauth_streak=next_unauth_streak)
+              }
+            })
+          }
+          effect::Exit::Succeeded(ws_id) => {
+            watch_open_cloud_ws_k(
+              sh, origin_getter, token_getter, token_async_k, ws_id, attempt,
+              on_event, on_open, on_first_open_fail, on_unauthorized, on_socket_down, ws_wake, k,
+            )
+          }
+        }
+      },
+      called=fn(id : Int64) -> Unit { open_call_id[0] = id },
+    )
+  })
+}
+
+/// Start consuming `/v1/events` WebSocket with dynamic origin/token getters evaluated on EVERY
+/// connect and reconnect, invoking `on_open` on initial connect and every reconnect,
+/// `on_first_open_fail` when the initial connect fails (non-401), and `on_unauthorized` on 401.
+pub fn start_events_ws_dynamic(
+  sh : shell::Shell,
+  origin_getter : () -> String,
+  token_getter : () -> String,
+  on_event : (CloudEvent) -> Unit,
+  on_open : Option[() -> Unit] = None,
+  on_first_open_fail : Option[() -> Unit] = None,
+  on_unauthorized : Option[() -> Unit] = None,
+  on_socket_down : Option[(String, Int64) -> Unit] = None,
+  ws_wake : Option[CloudWsWake] = None,
+  token_async_k : Option[((Option[String]) -> Unit) -> Unit] = None,
+) -> effect::Fiber[Unit] {
+  sh.rt.fork_quiet_named("cloud-events-ws", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    events_ws_loop_k(sh, origin_getter, token_getter, token_async_k, on_event, 0, true, on_open, on_first_open_fail, on_unauthorized, on_socket_down, ws_wake, k)
+  })
+}
+
+/// Start consuming `/v1/events` WebSocket on a scoped fiber of `sh.rt` with exponential backoff (`1000ms..60000ms`).
+pub fn start_events_ws(
+  sh : shell::Shell,
+  origin : String,
+  token : String,
+  on_event : (CloudEvent) -> Unit,
+  on_reconnect : Option[() -> Unit] = None,
+) -> effect::Fiber[Unit] {
+  start_events_ws_dynamic(
+    sh,
+    fn() -> String { origin },
+    fn() -> String { token },
+    on_event,
+    on_open=on_reconnect,
+  )
+}

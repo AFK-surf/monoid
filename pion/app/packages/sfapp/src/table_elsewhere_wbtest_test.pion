@@ -14,7 +14,7 @@ import "ui"
 // moved to 00_init_order_test.pion: elsewhere_table
 
 ///|
-fn elsewhere_table_source(with_chat : Bool) -> sfbase::Source {
+fn elsewhere_table_source() -> sfbase::Source {
   let base = sffixture::fixture("chat-feishu")
   sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
@@ -23,19 +23,11 @@ fn elsewhere_table_source(with_chat : Bool) -> sfbase::Source {
       match collections::ordered_map_get_mapkey(m, "elsewhere") {
         Some(.Array(es)) => {
           let v = m.copy()
-          if with_chat {
-            guard codec::parse_json("{\"id\":7,\"unread\":0}") is Ok(thread) else { panic("invalid test thread") }
-            v.set("thread", thread)
-            let message = sffixture::msg(1, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"),
-              "高度先按 90 估", "刚刚", collections::ordered_map_new())
-            v.set("messages", codec::Json::Array([message]))
-          }
           v.set("elsewhere", codec::Json::Array(collections::arr_map(es, fn(e) {
             match e {
               codec::Json::Object(o) if collections::ordered_map_get_mapkey(o, "key") == Some(codec::Json::String("out-1")) => {
                 let o2 = o.copy()
                 o2.set("text", codec::Json::String(elsewhere_table))
-                if with_chat { o2.set("after", codec::Json::Number(1.0, None)) }
                 codec::Json::Object(o2)
               }
               _ => e
@@ -53,7 +45,7 @@ fn elsewhere_table_source(with_chat : Bool) -> sfbase::Source {
 ///|
 test "a table in an agent's reply sent elsewhere, slid sideways on a wide list: out over the margin, not cut at the words' column" {
   new_run()
-  let src = elsewhere_table_source(false)
+  let src = elsewhere_table_source()
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=2, loc="src/sfapp/table_elsewhere_wbtest.mbt:48:11-48:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -69,22 +61,4 @@ test "a table in an agent's reply sent elsewhere, slid sideways on a wide list: 
   t.release(x + 200.0, y)
   let (shown, _, _, _) = collections::opt_unwrap(t.shown_of(cell))
   if !(shown < column - 1.0) { panic("assertion failed at table_elsewhere_wbtest.mbt:61: \{{ let tup = (shown, column); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1)]) }}") }
-}
-
-///|
-test "a wide table in a reply sent elsewhere leaves room for Poke in the same chat" {
-  new_run()
-  let src = elsewhere_table_source(true)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "飞书群消息排查", station_name: "Willow" })
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform=0, loc="src/sfapp/table_elsewhere_wbtest_test.pion:80:11@stillfail")
-  t.run_for(ui::move_most_ms)
-  let cell = "甲机制名称写长一些"
-  let full = poke_table_right(cell)
-  sfbase::intent_note_ask(src, "ws1/st1:s-c1", "m:ts1", None, (0, [], 0), "ws1/st1", 7.0,
-    "高度先按 90 估", "ts1", "Claude") |> ignore
-  t.run_for(ui::move_most_ms)
-  if poke_table_right(cell) >= poke_note_left(t) { panic("the external reply's table must stay clear of Poke") }
-  t.click(.Button, label="关闭")
-  t.run_for(ui::move_most_ms)
-  if poke_table_right(cell) != full { panic("closing Poke must restore the external reply's scroll area") }
 }

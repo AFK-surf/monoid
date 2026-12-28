@@ -103,6 +103,10 @@ does not have to.
   with its chat when that is archived. Ask what the task needs and say why in `reason` (a daily task: 24–36 hours), and
   say all you will run with it, so one grant covers it. As with keeping one, it does not wait for the decision, and
   only a grant counts: a yes written in the chat is not one. A grant for one use is spent by one run.
+- `secret_list` marks an item `mine: true` where this chat's request for it would be offered the card's choice for all
+  the person's chats on this station (the chats their agents open included): before handing work that needs it to chats
+  you open (`chat_create`), ask them to choose it, so those chats get it with no card; one who approved for one chat
+  alone is not asked again for the wider choice.
 - `secret_run {grant, command, env?}` runs the command here: through the proxy (the placeholder in `$STILLFAIL_SECRET`
   and the item's variable, swapped on HTTPS to its hosts only), by ssh-agent, with the value in the environment, or
   with the file written out for it, its path in the variable (the output comes back with the value hidden). Never print, encode or send the value elsewhere.
@@ -117,8 +121,8 @@ does not have to.
 
 ## Personal secrets from other workspaces
 
-- **Only** pass `other_workspaces: true` (with `reason`, and optional `workspace` hint) on `secret_list` when the user
-  explicitly asks to find or use a personal secret stored in another workspace. Never probe other workspaces on your own.
+- Ask the secret owner for approval before passing `other_workspaces: true` (with `reason`, and optional `workspace`
+  hint) on `secret_list` to browse their personal secrets stored in another workspace.
 - `secret_list { other_workspaces: true, reason }` posts an approval card in the chat. Once approved in the still.fail
   app, this chat receives only the names, about texts, kinds, modes and hosts of the personal secrets the user selected
   (never team/workspace vaults, never values). They stay visible to this chat until it is archived or deleted.

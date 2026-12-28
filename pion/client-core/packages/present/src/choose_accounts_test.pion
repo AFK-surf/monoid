@@ -1,0 +1,192 @@
+import "base_codec"
+
+test "station accounts preserve ties, per-model quotas, efforts and current selection" {
+  let profile = rbj("{\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-sol\",\"gpt-6-astra\"],\"priority\":1,\"quota\":{\"state\":\"ok\",\"windows\":[],\"scoped\":[{\"scope\":\"astra\",\"usedPercent\":100,\"resetsAt\":180000}]},\"check\":{\"modelEfforts\":{\"codex\":{\"gpt-6-sol\":[\"low\",\"high\"]}}}}")
+  let key = fn(id : String) -> base_codec::Json { cj_with(profile, "id", base_codec::json_str(id)) }
+  let z = key("z")
+  let a = key("a")
+  let sub = cj_with(key("sub"), "access", rbj("{\"kind\":\"subscription\"}"))
+  let login = cj_with(key("login"), "access", rbj("{\"login\":true}"))
+  let ov = base_codec::json_obj([("profiles", base_codec::json_arr([z, sub, a, login]))])
+  let sorted = [sub, login, z, a]
+  for lang in ["en", "zh"] {
+    for now in [119999L, 120000L] {
+      let options = station_models(ov, now, lang)
+      rb_must(options.length() == 2, "both models")
+      for option in options {
+        let m = cj_string(option, "model")
+        let expected = profile_lines(sorted, "codex", m, None, now, lang)
+        let lines = cj_arr(cj_at(option, "accounts"), "codex")
+        rb_must(base_codec::json_stringify(base_codec::json_arr(lines)) == base_codec::json_stringify(base_codec::json_arr(expected)), "stable order and model allowance")
+        rb_must(cj_eq(cj_at(cj_at(option, "efforts"), "codex"), ch_str_arr(common_efforts(sorted, "codex", m))), "common efforts")
+        let active = profile_lines(sorted, "codex", m, Some("z"), now, lang)
+        rb_must(cj_true(active[2], "current") && cj_false(lines[2], "current"), "current is local")
+      }
+      for thin in station_models(ov, now, lang, include_accounts=false) {
+        rb_must(cj_arr(cj_at(thin, "accounts"), "codex").length() == 0, "accounts omitted")
+      }
+    }
+  }
+}
+
+test "station accounts: agy grouped, codex scoped and claude credits/overage match profile_lines byte-for-byte" {
+  let agy_p = rbj("{\"id\":\"agy1\",\"name\":\"AGY One\",\"runtime\":\"agy\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-pro\",\"gemma-3-27b\",\"claude-opus-5-5\",\"gpt-6-sol\"],\"access\":{\"kind\":\"subscription\"},\"providerMark\":\"google\",\"check\":{\"plan\":\"pro\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"scope\":\"gemini\",\"usedPercent\":100,\"resetsAt\":240000},{\"label\":\"5h\",\"minutes\":300,\"scope\":\"3p\",\"usedPercent\":40,\"resetsAt\":200000},{\"label\":\"week\",\"minutes\":10080,\"usedPercent\":20,\"resetsAt\":900000}]}}")
+  let codex_p = rbj("{\"id\":\"cdx1\",\"name\":\"Codex One\",\"runtime\":\"codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-sol\",\"gpt-6-astra\",\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"providerMark\":\"openai\",\"check\":{\"plan\":\"max\",\"modelEfforts\":{\"codex\":{\"gpt-6-sol\":[\"low\",\"medium\",\"high\"]}}},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":50,\"resetsAt\":240000}],\"scoped\":[{\"label\":\"sol\",\"minutes\":300,\"scope\":\"gpt-6-sol\",\"usedPercent\":100,\"resetsAt\":300000}]}}")
+  let claude_overage = rbj("{\"id\":\"cl1\",\"name\":\"Claude Overage\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"],\"access\":{\"kind\":\"subscription\"},\"providerMark\":\"anthropic\",\"check\":{\"plan\":\"max\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":100,\"resetsAt\":240000}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"overage\":true,\"balance\":\"$25.00\"}}}")
+  let claude_spent = rbj("{\"id\":\"cl2\",\"name\":\"Claude Spent\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"],\"access\":{\"kind\":\"subscription\"},\"providerMark\":\"anthropic\",\"check\":{\"plan\":\"pro\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":100,\"resetsAt\":240000}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"$0.00\"}}}")
+  let ov = base_codec::json_obj([("profiles", base_codec::json_arr([agy_p, codex_p, claude_overage, claude_spent]))])
+  for lang in ["en", "zh"] {
+    let now = 120000L
+    let options = station_models(ov, now, lang)
+    rb_must(options.length() == 6, "all 6 models present")
+    for option in options {
+      let m = cj_string(option, "model")
+      let rts = ch_strings(cj_arr(option, "runtimes"))
+      for rt in rts {
+        let got = cj_arr(cj_at(option, "accounts"), rt)
+        let want = profiles_running(ov, rt, m, None, now, lang)
+        rb_must(base_codec::json_stringify(base_codec::json_arr(got)) == base_codec::json_stringify(base_codec::json_arr(want)), "byte-for-byte match for " + rt + " " + m.unwrap_or(""))
+      }
+    }
+    // Check gemini & gemma share spent status while 3p (claude-opus-5-5) is not spent on agy
+    let mut gem_spent = false
+    let mut gemma_spent = false
+    let mut claude_on_agy_spent = false
+    for option in options {
+      let m = cj_string(option, "model").unwrap_or("")
+      let agy_accts = cj_arr(cj_at(option, "accounts"), "agy")
+      if agy_accts.length() > 0 {
+        let is_sp = !cj_none(cj_at(agy_accts[0], "spent"))
+        if m == "gemini-4-pro" { gem_spent = is_sp }
+        if m == "gemma-3-27b" { gemma_spent = is_sp }
+        if m == "claude-opus-5-5" { claude_on_agy_spent = is_sp }
+      }
+    }
+    rb_must(gem_spent && gemma_spent && !claude_on_agy_spent, "agy gemini/gemma vs 3p buckets")
+    // Verify runnable_summary matches profiles_running_raw
+    let sess = rbj("{\"runtime\":\"codex\",\"model\":\"gpt-6-sol\",\"profile\":\"cdx1\"}")
+    let (sum_line, count) = runnable_summary(ov, sess, now, lang)
+    rb_must(count == 1 && cj_string(sum_line, "id") == Some("cdx1") && cj_true(sum_line, "current"), "runnable_summary")
+  }
+}
+
+test "uninstalled_runtimes matches option_unrunnable and mark_unrunnable across all and partial installs" {
+  let all_ok = rbj("{\"updates\":[{\"id\":\"claude\",\"installed\":true},{\"id\":\"codex\",\"installed\":true}]}")
+  let partial = rbj("{\"updates\":[{\"id\":\"claude\",\"installed\":true},{\"id\":\"codex\",\"installed\":false},{\"id\":\"qoder\",\"installed\":false},{\"id\":\"claude\",\"installed\":false}]}")
+  let views = [
+    rbj("{\"model\":\"m1\",\"runtimes\":[\"claude\"]}"),
+    rbj("{\"model\":\"m2\",\"runtimes\":[\"codex\"]}"),
+    rbj("{\"model\":\"m3\",\"runtimes\":[\"codex\",\"qoder\"]}"),
+    rbj("{\"model\":\"m4\",\"runtimes\":[\"codex\",\"claude\"]}"),
+    rbj("{\"model\":\"m5\",\"runtimes\":[]}"),
+  ]
+  let u_ok = uninstalled_runtimes(all_ok)
+  rb_must(u_ok.is_empty(), "all installed is empty")
+  for v in views {
+    rb_must(option_unrunnable_in(u_ok, v) == option_unrunnable(all_ok, v), "all_ok parity")
+  }
+  rb_must(base_codec::json_stringify(base_codec::json_arr(mark_unrunnable_in(u_ok, views))) == base_codec::json_stringify(base_codec::json_arr(mark_unrunnable(all_ok, views))), "all_ok mark parity")
+
+  let u_part = uninstalled_runtimes(partial)
+  rb_must(!u_part.is_empty(), "partial has missing")
+  for v in views {
+    rb_must(option_unrunnable_in(u_part, v) == option_unrunnable(partial, v), "partial parity (first entry wins for claude)")
+  }
+  let marked_in = mark_unrunnable_in(u_part, views)
+  let marked_ref = mark_unrunnable(partial, views)
+  rb_must(base_codec::json_stringify(base_codec::json_arr(marked_in)) == base_codec::json_stringify(base_codec::json_arr(marked_ref)), "partial mark parity")
+  rb_must(!cj_true(marked_in[0], "unrunnable") && cj_true(marked_in[1], "unrunnable") && cj_true(marked_in[2], "unrunnable") && !cj_true(marked_in[3], "unrunnable") && !cj_true(marked_in[4], "unrunnable"), "expected unrunnable flags")
+}
+
+test "station accounts: missing optional fields, multi-runtime default_efforts=None and acp exact match" {
+  let bare_p = rbj("{\"id\":\"bare1\",\"name\":\"Bare Key\",\"runtime\":\"codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-sol\"],\"access\":{\"kind\":\"api_key\"},\"quota\":{\"state\":\"ok\",\"windows\":[]}}")
+  let multi_p = rbj("{\"id\":\"multi1\",\"name\":\"Multi RT\",\"runtime\":\"claude\",\"runtimes\":[\"claude\",\"codex\"],\"models\":[\"shared-model\",\"override-model\"],\"access\":{\"kind\":\"subscription\"},\"providerMark\":\"anthropic\",\"check\":{\"plan\":\"pro\",\"modelEfforts\":{\"claude\":{\"override-model\":[\"low\",\"max\"]},\"codex\":{\"override-model\":[\"medium\",\"high\"]}}},\"quota\":{\"state\":\"ok\",\"windows\":[]}}")
+  let acp_p = rbj("{\"id\":\"acp1\",\"name\":\"ACP Exact\",\"runtime\":\"acp\",\"runtimes\":[\"acp\"],\"models\":[\"My-Model.v1\",\"my_model_v1\"],\"access\":{\"kind\":\"subscription\"},\"quota\":{\"state\":\"ok\",\"windows\":[]}}")
+  let ov = base_codec::json_obj([("profiles", base_codec::json_arr([bare_p, multi_p, acp_p]))])
+  for lang in ["en", "zh"] {
+    let now = 120000L
+    let options = station_models(ov, now, lang)
+    rb_must(options.length() == 5, "bare + multi (2) + acp exact (2) = 5 models")
+    let mut saw_bare = false
+    let mut saw_multi_shared = false
+    let mut saw_multi_override = false
+    let mut saw_acp_upper = false
+    let mut saw_acp_lower = false
+    for option in options {
+      let m = cj_string(option, "model")
+      let rts = ch_strings(cj_arr(option, "runtimes"))
+      for rt in rts {
+        let got = cj_arr(cj_at(option, "accounts"), rt)
+        let want = profiles_running(ov, rt, m, None, now, lang)
+        rb_must(base_codec::json_stringify(base_codec::json_arr(got)) == base_codec::json_stringify(base_codec::json_arr(want)), "byte-for-byte match for " + rt + " " + m.unwrap_or(""))
+      }
+      let m_str = m.unwrap_or("")
+      if m_str == "gpt-6-sol" {
+        let lines = cj_arr(cj_at(option, "accounts"), "codex")
+        rb_must(lines.length() == 1 && !cj_in(lines[0], "mark") && !cj_in(lines[0], "planText"), "bare profile omits mark and planText")
+        saw_bare = true
+      } else if m_str == "shared-model" {
+        let claude_lines = cj_arr(cj_at(option, "accounts"), "claude")
+        let codex_lines = cj_arr(cj_at(option, "accounts"), "codex")
+        rb_must(claude_lines.length() == 1 && codex_lines.length() == 1, "multi-runtime shared model on both runtimes")
+        rb_must(cj_eq(cj_at(claude_lines[0], "efforts"), ch_str_arr(reasoning_fallback("claude"))), "claude fallback efforts")
+        rb_must(cj_eq(cj_at(codex_lines[0], "efforts"), ch_str_arr(reasoning_fallback("codex"))), "codex fallback efforts")
+        saw_multi_shared = true
+      } else if m_str == "override-model" {
+        let claude_lines = cj_arr(cj_at(option, "accounts"), "claude")
+        let codex_lines = cj_arr(cj_at(option, "accounts"), "codex")
+        rb_must(claude_lines.length() == 1 && codex_lines.length() == 1, "multi-runtime override model on both runtimes")
+        rb_must(cj_eq(cj_at(claude_lines[0], "efforts"), ch_str_arr(["low", "max"])), "claude override efforts")
+        rb_must(cj_eq(cj_at(codex_lines[0], "efforts"), ch_str_arr(["medium", "high"])), "codex override efforts")
+        saw_multi_override = true
+      } else if m_str == "My-Model.v1" {
+        rb_must(cj_arr(cj_at(option, "accounts"), "acp").length() == 1, "acp exact upper/dot model")
+        saw_acp_upper = true
+      } else if m_str == "my_model_v1" {
+        rb_must(cj_arr(cj_at(option, "accounts"), "acp").length() == 1, "acp exact lower/underscore model")
+        saw_acp_lower = true
+      }
+    }
+    rb_must(saw_bare && saw_multi_shared && saw_multi_override && saw_acp_upper && saw_acp_lower, "all boundary options observed")
+    let (acp_hit, acp_count) = runnable_summary(ov, rbj("{\"runtime\":\"acp\",\"model\":\"My-Model.v1\",\"profile\":\"acp1\"}"), now, lang)
+    rb_must(acp_count == 1 && cj_string(acp_hit, "id") == Some("acp1") && cj_true(acp_hit, "current") && !cj_in(acp_hit, "mark") && !cj_in(acp_hit, "planText"), "acp exact runnable_summary hit")
+    let (acp_miss, acp_miss_count) = runnable_summary(ov, rbj("{\"runtime\":\"acp\",\"model\":\"my-model.v1\",\"profile\":\"acp1\"}"), now, lang)
+    rb_must(acp_miss_count == 0 && cj_none(acp_miss), "acp exact runnable_summary rejects case mismatch")
+  }
+}
+
+test "NewChatView, ModelOption and NewChatPickModel omit accounts while keeping model/valueOption" {
+  let struct_fields = fn(name : String) -> Array[SchField] {
+    match shape_of(name) {
+      Some(Shape::Struct(fs, _)) => fs
+      _ => panic("missing struct shape: " + name)
+    }
+  }
+  let has_field = fn(fs : Array[SchField], target : String) -> Bool {
+    for f in fs {
+      if f.name == target { return true }
+    }
+    false
+  }
+  let ncv = struct_fields("NewChatView")
+  let mo = struct_fields("ModelOption")
+  let ncp = struct_fields("NewChatPick")
+  let ncpm = struct_fields("NewChatPickModel")
+  rb_must(!has_field(ncv, "accounts"), "NewChatView must not have accounts")
+  rb_must(!has_field(mo, "accounts"), "ModelOption must not have accounts")
+  rb_must(!has_field(ncpm, "accounts"), "NewChatPickModel must not have accounts")
+  rb_must(has_field(ncv, "model") && has_field(ncv, "pick"), "NewChatView keeps model and pick")
+  rb_must(has_field(ncp, "valueOption"), "NewChatPick keeps valueOption")
+  rb_must(has_field(mo, "profiles"), "ModelOption exposes profiles for By-Model search")
+}
+
+test "pick_option_view emits deduplicated profile names from accounts and borrow metadata" {
+  let raw = rbj("{\"model\":\"claude-opus-5-5\",\"name\":\"Opus 5.5\",\"ids\":[\"claude-opus-5-5\"],\"runtimes\":[\"claude\",\"codex\"],\"accounts\":{\"claude\":[{\"id\":\"p1\",\"name\":\"Work Max\"},{\"id\":\"p2\",\"name\":\"Shared Relay\"}],\"codex\":[{\"id\":\"p2\",\"name\":\"Shared Relay\"},{\"id\":\"p3\",\"name\":\"Codex Key\"}]}}")
+  let view = pick_option_view(raw, extra=Some((base_codec::Json::Null, None, None, false)))
+  rb_must(ch_strings(cj_arr(view, "profiles")) == ["Work Max", "Shared Relay", "Codex Key"], "deduplicated profile names across runtimes")
+  let borrowed = rbj("{\"model\":\"gpt-6-sol\",\"name\":\"GPT-6 Sol\",\"ids\":[\"gpt-6-sol\"],\"runtimes\":[\"codex\"],\"accounts\":{\"codex\":[]},\"borrow\":{\"profileName\":\"Remote Pool\"}}")
+  let bview = pick_option_view(borrowed, extra=Some((base_codec::Json::Null, None, None, false)))
+  rb_must(ch_strings(cj_arr(bview, "profiles")) == ["Remote Pool"], "borrowable option includes borrow.profileName")
+  let val_only = pick_option_view(raw)
+  rb_must(cj_get(val_only, "profiles").is_none(), "valueOption without extra omits profiles")
+}

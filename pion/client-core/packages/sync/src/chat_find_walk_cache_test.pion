@@ -1,0 +1,251 @@
+// Real SQLite tests for `store::chat_find_has_any`'s O(1) first-station fast path and `find_walk_kept`
+// (`cc_chat_find_walk_cache.pion`): changing `opened` hits the walk cache with 0 `chat_find_recent` scans, matches
+// a cold read row for row across `ranked`, `recent` and `outside`, and invalidates when `find_gen` moves.
+
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+fn cfwc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chat_find_walk_cache_test: " + msg)
+  }
+}
+
+fn cfwc_trace(core : ClientCore, f : () -> Unit) -> Array[String] {
+  let out : Array[String] = []
+  core.db.with_read_trace(fn(q : String) -> Unit { out.push(q) }, f)
+  out
+}
+
+fn cfwc_walk_count(qs : Array[String]) -> Int {
+  let mut n = 0
+  for q in qs {
+    if q.contains("INDEXED BY chat_find_recent") {
+      n += 1
+    }
+  }
+  n
+}
+
+fn cfwc_setup() -> (ClientCore, sqlite_shell::SqliteShell) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "walk-cache")
+  core.attach_station_transport(CFN_OUT, SimStation::new(rt).transport(), workspace=CF_OTHER)
+  cfn_fill(core, 48)
+  let _ = core.db.exec("UPDATE chat SET json = replace(json, '\"thread\":', '\"sharedWith\":[\"" + CF_WS + "\"],\"thread\":') WHERE id IN ('c-2', 'c-5', 'c-8', 'c-11', 'c-14')")
+  let _ = cf_made(core)
+  cfwc_must(!core.chat_find_left(), "all rows indexed in chat_find")
+  (core, sh)
+}
+
+test "chat_find_has_any probes first station in O(1) and falls back to IN only when empty" {
+  let (core, _sh) = cfwc_setup()
+  // Empty list -> false, 0 SQL.
+  let q_empty = cfwc_trace(core, fn() -> Unit {
+    cfwc_must(store::chat_find_has_any(core.db, []) is sql::SqlResult::Ok(false), "empty stations false")
+  })
+  cfwc_must(q_empty.length() == 0, "empty stations runs 0 SQL")
+
+  // Single hit & single miss.
+  let q_one_hit = cfwc_trace(core, fn() -> Unit {
+    cfwc_must(store::chat_find_has_any(core.db, [CFN_A]) is sql::SqlResult::Ok(true), "single hit")
+  })
+  cfwc_must(q_one_hit.length() == 1 && !q_one_hit[0].contains(" IN "), "single hit uses = probe")
+
+  let q_one_miss = cfwc_trace(core, fn() -> Unit {
+    cfwc_must(store::chat_find_has_any(core.db, [CF_WS + "/empty-a"]) is sql::SqlResult::Ok(false), "single miss")
+  })
+  cfwc_must(q_one_miss.length() == 1, "single miss runs 1 SQL")
+
+  // Multi-station with first station non-empty -> 1 SQL, no IN list.
+  let q_first_hit = cfwc_trace(core, fn() -> Unit {
+    cfwc_must(store::chat_find_has_any(core.db, [CFN_A, CF_WS + "/empty-b", CFN_B, CFN_OUT]) is sql::SqlResult::Ok(true), "first station hit")
+  })
+  cfwc_must(q_first_hit.length() == 1 && !q_first_hit[0].contains(" IN "), "first station hit avoids IN list")
+
+  // Multi-station with first empty and later hit -> 2 SQL fallback returning true.
+  let q_fallback_hit = cfwc_trace(core, fn() -> Unit {
+    cfwc_must(store::chat_find_has_any(core.db, [CF_WS + "/empty-a", CF_WS + "/empty-b", CFN_B]) is sql::SqlResult::Ok(true), "fallback hit")
+  })
+  cfwc_must(q_fallback_hit.length() == 2 && q_fallback_hit[1].contains(" IN "), "fallback hit runs 2 SQL")
+
+  // Multi-station all empty -> 2 SQL returning false.
+  let q_all_empty = cfwc_trace(core, fn() -> Unit {
+    cfwc_must(store::chat_find_has_any(core.db, [CF_WS + "/empty-a", CF_WS + "/empty-b", CF_WS + "/empty-c"]) is sql::SqlResult::Ok(false), "all empty")
+  })
+  cfwc_must(q_all_empty.length() == 2, "all empty runs 2 SQL")
+}
+
+test "chat_find walk cache serves opened changes with 0 walks and matches cold reads" {
+  let (core, _sh) = cfwc_setup()
+  let briefs = cfn_briefs()
+  let out_briefs = [cf_brief(CFN_OUT, "Birch")]
+  let opened1 = [(CFN_A, "c-0")]
+  let opened2 = [(CFN_B, "c-1"), (CFN_A, "c-3")]
+  let opened_out2 = [(CFN_OUT, "c-5")]
+
+  // --- ranked ---
+  let r1 = match core.chat_find_ranked(briefs, ["chat"], "", 6, false, opened1) {
+    Some(sql::SqlResult::Ok(h)) => cf_ids(h)
+    _ => panic("ranked 1")
+  }
+  cfwc_must(r1.length() > 0, "ranked 1 non-empty")
+  let mut r2_cached = ""
+  let q_r2 = cfwc_trace(core, fn() -> Unit {
+    r2_cached = match core.chat_find_ranked(briefs, ["chat"], "", 6, false, opened2) {
+      Some(sql::SqlResult::Ok(h)) => cf_ids(h)
+      _ => panic("ranked 2 cached")
+    }
+  })
+  cfwc_must(cfwc_walk_count(q_r2) == 0, "ranked opened change ran 0 chat_find_recent walks")
+  core.station_searches.clear()
+  core.chat_find_settle()
+  let r2_cold = match core.chat_find_ranked(briefs, ["chat"], "", 6, false, opened2) {
+    Some(sql::SqlResult::Ok(h)) => cf_ids(h)
+    _ => panic("ranked 2 cold")
+  }
+  cfwc_must(r2_cached == r2_cold, "ranked cached matches cold: " + r2_cached + " vs " + r2_cold)
+
+  // --- recent ---
+  let _ = core.chat_find_recent(briefs, store::CHAT_FIND_PENDING, 6, opened=opened1, fallback_if_incomplete=true)
+  let mut rec2_cached = ""
+  let q_rec2 = cfwc_trace(core, fn() -> Unit {
+    rec2_cached = match core.chat_find_recent(briefs, store::CHAT_FIND_PENDING, 6, opened=opened2, fallback_if_incomplete=true) {
+      Some(sql::SqlResult::Ok(h)) => cf_ids(h)
+      _ => panic("recent 2 cached")
+    }
+  })
+  cfwc_must(cfwc_walk_count(q_rec2) == 0, "recent opened change ran 0 chat_find_recent walks")
+  core.station_searches.clear()
+  core.chat_find_settle()
+  let rec2_cold = match core.chat_find_recent(briefs, store::CHAT_FIND_PENDING, 6, opened=opened2, fallback_if_incomplete=true) {
+    Some(sql::SqlResult::Ok(h)) => cf_ids(h)
+    _ => panic("recent 2 cold")
+  }
+  cfwc_must(rec2_cached == rec2_cold, "recent cached matches cold: " + rec2_cached + " vs " + rec2_cold)
+
+  // --- outside ---
+  let _ = core.chat_find_outside(out_briefs, ["chat"], 5, CF_WS, [(CFN_OUT, "c-2")])
+  let mut o2_cached = ""
+  let q_o2 = cfwc_trace(core, fn() -> Unit {
+    o2_cached = match core.chat_find_outside(out_briefs, ["chat"], 5, CF_WS, opened_out2) {
+      Some(sql::SqlResult::Ok((sh, re))) => cf_ids(sh) + "|" + cf_ids(re)
+      _ => panic("outside 2 cached")
+    }
+  })
+  cfwc_must(cfwc_walk_count(q_o2) == 0, "outside opened change ran 0 chat_find_recent walks")
+  core.station_searches.clear()
+  core.chat_find_settle()
+  let o2_cold = match core.chat_find_outside(out_briefs, ["chat"], 5, CF_WS, opened_out2) {
+    Some(sql::SqlResult::Ok((sh, re))) => cf_ids(sh) + "|" + cf_ids(re)
+    _ => panic("outside 2 cold")
+  }
+  cfwc_must(o2_cached == o2_cold, "outside cached matches cold: " + o2_cached + " vs " + o2_cold)
+
+  // --- invalidation after chat write moves find_gen ---
+  cfn_put(core, CFN_A, 999, 999999, None, doc=Some("{\"id\":\"c-999\",\"session\":\"c-999\",\"thread\":999,\"title\":\"chat fresh-invalid\",\"agents\":[{\"key\":\"c-999\",\"runtime\":\"claude\"}]}"))
+  let _ = cf_made(core)
+  let after = match core.chat_find_recent(briefs, store::CHAT_FIND_PENDING, 6, opened=opened2, fallback_if_incomplete=true) {
+    Some(sql::SqlResult::Ok(h)) => cf_ids(h)
+    _ => panic("recent after write")
+  }
+  cfwc_must(after.contains("c-999"), "new row appears after chat write invalidates walk cache: " + after)
+}
+
+test "chat_find walk cache invalidates on lastActiveAt-only SSE update and handles limit growth and empty->hit opened" {
+  let (core, _sh) = cfwc_setup()
+  let briefs = cfn_briefs()
+  let out_briefs = [cf_brief(CFN_OUT, "Birch")]
+  let opened1 = [(CFN_A, "c-0")]
+  let opened2 = [(CFN_B, "c-1")]
+
+  // 1) Seed walk cache at limit 6 with empty opened, then query with opened hitting a cached row.
+  let _ = core.chat_find_recent(briefs, store::CHAT_FIND_PENDING, 6, opened=[], fallback_if_incomplete=true)
+  let mut rec_hit_cached = ""
+  let q_hit = cfwc_trace(core, fn() -> Unit {
+    rec_hit_cached = match core.chat_find_recent(briefs, store::CHAT_FIND_PENDING, 6, opened=[(CFN_A, "c-3")], fallback_if_incomplete=true) {
+      Some(sql::SqlResult::Ok(h)) => cf_ids(h)
+      _ => panic("recent empty->hit cached")
+    }
+  })
+  cfwc_must(cfwc_walk_count(q_hit) == 0, "empty->hit opened uses walk cache")
+  core.station_searches.clear()
+  let _ = cf_made(core)
+  let rec_hit_cold = match core.chat_find_recent(briefs, store::CHAT_FIND_PENDING, 6, opened=[(CFN_A, "c-3")], fallback_if_incomplete=true) {
+    Some(sql::SqlResult::Ok(h)) => cf_ids(h)
+    _ => panic("recent empty->hit cold")
+  }
+  cfwc_must(rec_hit_cached == rec_hit_cold, "empty->hit matches cold: " + rec_hit_cached + " vs " + rec_hit_cold)
+
+  // 2) Increasing limit from 6 to 12 misses the walk cache and re-walks.
+  let mut rec_grow_count = 0
+  let q_grow = cfwc_trace(core, fn() -> Unit {
+    match core.chat_find_recent(briefs, store::CHAT_FIND_PENDING, 12, opened=[(CFN_A, "c-3")], fallback_if_incomplete=true) {
+      Some(sql::SqlResult::Ok(h)) => rec_grow_count = h.length()
+      _ => panic("recent limit 12")
+    }
+  })
+  cfwc_must(cfwc_walk_count(q_grow) > 0, "increasing limit misses walk cache and re-walks")
+  cfwc_must(rec_grow_count == 12, "limit 12 returned 12 rows, got " + rec_grow_count.to_string())
+
+  // 3) Warm recent, ranked, and outside caches, then push a real SSE batch that updates ONLY lastActiveAt
+  //    of out-of-window chats (`c-30` on CFN_A, `c-14` on CFN_OUT) with identical searchable fields.
+  let _ = core.chat_find_recent(briefs, store::CHAT_FIND_PENDING, 6, opened=opened1, fallback_if_incomplete=true)
+  let _ = core.chat_find_ranked(briefs, ["chat"], "", 6, false, opened1)
+  let _ = core.chat_find_outside(out_briefs, ["chat"], 5, CF_WS, [(CFN_OUT, "c-2")])
+
+  let ev_a = match core.station_events(CFN_A) {
+    Some(e) => e
+    None => panic("chat_find_walk_cache_test: missing CFN_A events")
+  }
+  let bumped_a = cfn_doc(30, "c-30").replace("\"thread\":", "\"lastActiveAt\":9999999,\"thread\":")
+  let r_a = ev_a.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: bumped_a }])
+  cfwc_must(r_a is sql::SqlResult::Ok(_), "apply_sse_batch CFN_A ok")
+
+  let ev_out = match core.station_events(CFN_OUT) {
+    Some(e) => e
+    None => panic("chat_find_walk_cache_test: missing CFN_OUT events")
+  }
+  let bumped_out = cfn_doc(14, "c-14").replace("\"thread\":", "\"sharedWith\":[\"" + CF_WS + "\"],\"lastActiveAt\":9999999,\"thread\":")
+  let r_out = ev_out.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: bumped_out }])
+  cfwc_must(r_out is sql::SqlResult::Ok(_), "apply_sse_batch CFN_OUT ok")
+
+  let rec_after = match core.chat_find_recent(briefs, store::CHAT_FIND_PENDING, 6, opened=opened2, fallback_if_incomplete=true) {
+    Some(sql::SqlResult::Ok(h)) => cf_ids(h)
+    _ => panic("recent after lastActiveAt SSE")
+  }
+  let rnk_after = match core.chat_find_ranked(briefs, ["chat"], "", 6, false, opened2) {
+    Some(sql::SqlResult::Ok(h)) => cf_ids(h)
+    _ => panic("ranked after lastActiveAt SSE")
+  }
+  let out_after = match core.chat_find_outside(out_briefs, ["chat"], 5, CF_WS, [(CFN_OUT, "c-5")]) {
+    Some(sql::SqlResult::Ok((sh, re))) => cf_ids(sh) + "|" + cf_ids(re)
+    _ => panic("outside after lastActiveAt SSE")
+  }
+  cfwc_must(rec_after.contains("c-30"), "recent includes promoted c-30: " + rec_after)
+  cfwc_must(rnk_after.contains("c-30"), "ranked includes promoted c-30: " + rnk_after)
+  cfwc_must(out_after.contains("c-14"), "outside includes promoted c-14: " + out_after)
+
+  core.station_searches.clear()
+  let _ = cf_made(core)
+  let rec_cold = match core.chat_find_recent(briefs, store::CHAT_FIND_PENDING, 6, opened=opened2, fallback_if_incomplete=true) {
+    Some(sql::SqlResult::Ok(h)) => cf_ids(h)
+    _ => panic("recent cold after SSE")
+  }
+  let rnk_cold = match core.chat_find_ranked(briefs, ["chat"], "", 6, false, opened2) {
+    Some(sql::SqlResult::Ok(h)) => cf_ids(h)
+    _ => panic("ranked cold after SSE")
+  }
+  let out_cold = match core.chat_find_outside(out_briefs, ["chat"], 5, CF_WS, [(CFN_OUT, "c-5")]) {
+    Some(sql::SqlResult::Ok((sh, re))) => cf_ids(sh) + "|" + cf_ids(re)
+    _ => panic("outside cold after SSE")
+  }
+  cfwc_must(rec_after == rec_cold, "recent matches cold after SSE: " + rec_after + " vs " + rec_cold)
+  cfwc_must(rnk_after == rnk_cold, "ranked matches cold after SSE: " + rnk_after + " vs " + rnk_cold)
+  cfwc_must(out_after == out_cold, "outside matches cold after SSE: " + out_after + " vs " + out_cold)
+}

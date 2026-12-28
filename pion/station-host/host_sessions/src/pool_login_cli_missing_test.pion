@@ -1,0 +1,119 @@
+import "base_codec"
+import "host_upkeep"
+import "station_jobs"
+import "station_sys"
+
+// Pool sign-in classification when a runtime CLI is missing:
+// Scenario A (direct spawn ENOENT), Scenario B (PTY/shell wrapper exit 127 before URL/code), and anti-false-positive cases.
+
+fn plcm_stderr_frame(msg : String) -> Bytes {
+  let b = msg.to_bytes()
+  let out = Bytes::new(1 + b.length())
+  out[0] = (11).to_byte()
+  for i in 0..<b.length() { out[1 + i] = b[i] }
+  out
+}
+
+fn plcm_eof_frame(tag : Int) -> Bytes {
+  let out = Bytes::new(1)
+  out[0] = tag.to_byte()
+  out
+}
+
+fn plcm_exit_frame(code : Int) -> Bytes {
+  let out = Bytes::new(9)
+  out[0] = (14).to_byte()
+  out[1] = (code & 0xFF).to_byte()
+  out[2] = ((code >> 8) & 0xFF).to_byte()
+  out[3] = ((code >> 16) & 0xFF).to_byte()
+  out[4] = ((code >> 24) & 0xFF).to_byte()
+  out
+}
+
+test "pool logins classify missing runtime CLI (spawn ENOENT and exit 127) without false positives" (w : World) {
+  station_sys::set_world(w)
+  let golden = "runtime CLI is not installed on this station"
+  debug_assert(host_upkeep::POOL_WORD_CLI_MISSING == golden, "golden phrase matches")
+  debug_assert(host_upkeep::pool_login_word(Some(golden)) == Some(golden), "whitelist accepts golden phrase")
+
+  // Spawn error matcher: POSIX & Windows ENOENT match; non-ENOENT errors do not.
+  debug_assert(is_spawn_cli_missing_error("No such file or directory"), "posix strerror ENOENT")
+  debug_assert(is_spawn_cli_missing_error("ENOENT: no such file or directory"), "ENOENT prefix")
+  debug_assert(is_spawn_cli_missing_error("The system cannot find the file specified."), "win32 file not found")
+  debug_assert(is_spawn_cli_missing_error("The system cannot find the path specified."), "win32 path not found")
+  debug_assert(!is_spawn_cli_missing_error("Permission denied"), "EACCES is not cli_missing")
+  debug_assert(!is_spawn_cli_missing_error("spawn failed"), "generic spawn failure is not cli_missing")
+
+  let root = plt_root("cli-missing")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+
+  // Scenario A: direct spawn ENOENT -> cli_missing=true, pool snapshot reports golden phrase,
+  // member-facing JSON still preserves station.login.cannotRun and omits internal cli_missing.
+  let p_enoent = plt_login("login-enoent", true, root + "/homes/login-enoent", "failed", PROFILE_LOGIN_EVENTS + 101L)
+  p_enoent.url = None
+  p_enoent.cli_missing = is_spawn_cli_missing_error("No such file or directory")
+  p_enoent.error = Some(words.tr("station.login.cannotRun", [("error", "No such file or directory")]))
+  let member_j = base_codec::json_stringify(profile_login_job_json(p_enoent))
+  debug_assert(!member_j.contains("cli_missing") && !member_j.contains("cliMissing"), "internal cli_missing not serialized: " + member_j)
+  debug_assert(member_j.contains("No such file or directory"), "non-pool cannotRun preserved")
+  door.logins.pending.set(p_enoent.id, p_enoent)
+  door.logins.pool_logins.set("plg_enoent", plt_entry("plg_enoent", p_enoent))
+  let snap_enoent = plt_body(door.pool_login_route(words, q, "get", "plg_enoent", "", false))
+  debug_assert(field(snap_enoent, "state") == "failed", base_codec::json_stringify(snap_enoent))
+  debug_assert(field(snap_enoent, "error") == golden, base_codec::json_stringify(snap_enoent))
+
+  // Scenario B: PTY/shell wrapper exits 127 while starting with no URL/code -> cli_missing=true, golden phrase, raw stderr not leaked.
+  let ev_127 = PROFILE_LOGIN_EVENTS + 102L
+  let p_127 = plt_login("login-127", true, root + "/homes/login-127", "starting", ev_127)
+  p_127.url = None
+  p_127.user_code = None
+  door.logins.pending.set(p_127.id, p_127)
+  door.logins.events.set(ev_127, p_127.id)
+  door.logins.pool_logins.set("plg_127", plt_entry("plg_127", p_127))
+  let _ = door.logins.on_sys_with(fn(_) { () }, ev_127, plcm_stderr_frame("/bin/sh: 1: exec: agy: not found\n"))
+  let _ = door.logins.on_sys_with(fn(_) { () }, ev_127, plcm_eof_frame(12))
+  let _ = door.logins.on_sys_with(fn(_) { () }, ev_127, plcm_eof_frame(13))
+  let _ = door.logins.on_sys_with(fn(_) { () }, ev_127, plcm_exit_frame(127))
+  debug_assert(p_127.state == "failed" && p_127.cli_missing, "exit 127 in starting sets cli_missing")
+  let snap_127 = plt_body(door.pool_login_route(words, q, "get", "plg_127", "", false))
+  debug_assert(field(snap_127, "state") == "failed", base_codec::json_stringify(snap_127))
+  debug_assert(field(snap_127, "error") == golden, base_codec::json_stringify(snap_127))
+
+  // Anti-false-positive 1: normal exit 1 -> "sign-in failed", raw stderr not leaked.
+  let ev_1 = PROFILE_LOGIN_EVENTS + 103L
+  let p_1 = plt_login("login-exit1", true, root + "/homes/login-exit1", "starting", ev_1)
+  p_1.url = None
+  door.logins.pending.set(p_1.id, p_1)
+  door.logins.events.set(ev_1, p_1.id)
+  door.logins.pool_logins.set("plg_exit1", plt_entry("plg_exit1", p_1))
+  let _ = door.logins.on_sys_with(fn(_) { () }, ev_1, plcm_stderr_frame("secret-internal-stderr: auth failed\n"))
+  let _ = door.logins.on_sys_with(fn(_) { () }, ev_1, plcm_eof_frame(12))
+  let _ = door.logins.on_sys_with(fn(_) { () }, ev_1, plcm_eof_frame(13))
+  let _ = door.logins.on_sys_with(fn(_) { () }, ev_1, plcm_exit_frame(1))
+  debug_assert(p_1.state == "failed" && !p_1.cli_missing, "exit 1 must not set cli_missing")
+  let snap_1 = plt_body(door.pool_login_route(words, q, "get", "plg_exit1", "", false))
+  debug_assert(field(snap_1, "state") == "failed", base_codec::json_stringify(snap_1))
+  debug_assert(field(snap_1, "error") == host_upkeep::POOL_WORD_FAILED, base_codec::json_stringify(snap_1))
+
+  // Anti-false-positive 2: exit 127 after already emitting a login URL / reaching needs_code -> "sign-in failed".
+  let ev_url127 = PROFILE_LOGIN_EVENTS + 104L
+  let p_url127 = plt_login("login-url127", true, root + "/homes/login-url127", "needs_code", ev_url127)
+  door.logins.pending.set(p_url127.id, p_url127)
+  door.logins.events.set(ev_url127, p_url127.id)
+  door.logins.pool_logins.set("plg_url127", plt_entry("plg_url127", p_url127))
+  let _ = door.logins.on_sys_with(fn(_) { () }, ev_url127, plcm_eof_frame(12))
+  let _ = door.logins.on_sys_with(fn(_) { () }, ev_url127, plcm_eof_frame(13))
+  let _ = door.logins.on_sys_with(fn(_) { () }, ev_url127, plcm_exit_frame(127))
+  debug_assert(p_url127.state == "failed" && !p_url127.cli_missing, "exit 127 after needs_code must not set cli_missing")
+  let snap_url127 = plt_body(door.pool_login_route(words, q, "get", "plg_url127", "", false))
+  debug_assert(field(snap_url127, "state") == "failed", base_codec::json_stringify(snap_url127))
+  debug_assert(field(snap_url127, "error") == host_upkeep::POOL_WORD_FAILED, base_codec::json_stringify(snap_url127))
+
+  for p in [p_enoent, p_127, p_1, p_url127] {
+    match p.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

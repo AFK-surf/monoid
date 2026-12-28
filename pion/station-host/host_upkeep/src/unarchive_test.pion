@@ -4,6 +4,7 @@ import "host_native"
 import "host_runtime"
 import "station_sys"
 import "transcript_io"
+import "host_shim"
 
 test "a transcript's lock, restoring and packed names are archive.ts's (Path::with_extension)" {
   debug_assert(with_extension("/d/p/abc.jsonl","jsonl.archive-lock") == "/d/p/abc.jsonl.archive-lock", "lock")
@@ -60,7 +61,8 @@ fn unarchive_zstd_compress(client : builders_core::ShellClient, raw : Bytes) -> 
 
 // Mirrors `station/test/packed-stream.test.ts:43-104` (truncated checksum in segmentsFrom & restoreFile,
 // multi-frame offset slicing, early stop, and wrong-size frame rejection).
-test "parity(packed-stream): restore_transcript and packed_read_segments enforce checksum, offsets, and frame size" {
+test "parity(packed-stream): restore_transcript and packed_read_segments enforce checksum, offsets, and frame size" (w : World) {
+  host_shim::set_world(w)
   let dir = station_sys::tmpdir() + "/packed-stream-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
@@ -242,7 +244,8 @@ test "parity(packed-stream): restore_transcript and packed_read_segments enforce
 // Mirrors `station/test/packed-stream.test.ts:12-41` for incompressible 4 MiB frames:
 // stopping after the first decompressed piece returns a bounded (<= 1 MiB) prefix
 // matching the original byte-for-byte without unpacking the full 4 MiB frame.
-test "parity(packed-stream): 4 MiB single-frame early stop returns bounded prefix" {
+test "parity(packed-stream): 4 MiB single-frame early stop returns bounded prefix" (w : World) {
+  host_shim::set_world(w)
   let dir = station_sys::tmpdir() + "/packed-stream-4m-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
@@ -327,7 +330,8 @@ test "parity(packed-stream): 4 MiB single-frame early stop returns bounded prefi
 // Mirrors `station/test/packed-stream.test.ts:12-41` for exact 128 KiB-multiple single frames
 // (128 KiB, 256 KiB, 4 MiB random) and high-compression-ratio 4 MiB all-zero single frames
 // (~147 B compressed) through real `transcript_io::packed_read_segments` -> `libstillfail_shell.a`.
-test "parity(packed-stream): exact 128 KiB multiples and 4 MiB high-ratio pause-and-drain stream cleanly" {
+test "parity(packed-stream): exact 128 KiB multiples and 4 MiB high-ratio pause-and-drain stream cleanly" (w : World) {
+  host_shim::set_world(w)
   let dir = station_sys::tmpdir() + "/packed-stream-128k-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")

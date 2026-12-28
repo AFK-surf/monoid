@@ -1,0 +1,113 @@
+// The shell materializes its rows. Exercise the native reader on a real account file.
+import "base_codec"
+import "sql"
+import "store"
+
+test "a native chat window reads one descending range through hidden rows and stops at a gap" {
+  let r = rig(under="-window")
+  let db = sn_open(r)
+  must(db.use_native, "native streaming driver")
+  let held : Array[(Int, String)] = []
+  for n in 6..=120 {
+    let kind = if n <= 35 { "message" } else if n == 119 { "delete" } else { "edit" }
+    let row = "{\"n\":" + n.to_string() + ",\"kind\":\"" + kind + "\",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"row " + n.to_string() + "\",\"target\":35}"
+    held.push((n, row))
+  }
+  let _ = ok(store::log_put(db, "entry", "s", 7, held))
+  let read = fn(rows : Int, weighted : Bool, start : Int) -> Unit {
+    let md = store::MdStore::new(db, "s")
+    let reads : Array[String] = []
+    let got = db.with_read_trace(fn(q : String) -> Unit {
+      if q == store::sql_window_end() || q == store::sql_window_at() { reads.push(q) }
+    }, fn() { ok(store::read_chat_entries(md, 7, 1000L, rows=rows, weighted=weighted)) })
+    must(reads == [store::sql_window_end()], "one statement: " + reads.join(" | "))
+    must(got.length() == 121 - start, "window length " + got.length().to_string())
+    for i in 0..<got.length() {
+      let expected = held[start - 6 + i]
+      must(got[i].0 == expected.0 && base_codec::json_stringify(got[i].1) == expected.1, "row " + i.to_string())
+    }
+    if start == 6 {
+      must(md.key_preloaded("row 34", false), "visible words")
+      must(!md.key_preloaded("row 35", false) && !md.key_preloaded("row 120", false), "deleted message and edit")
+    }
+  }
+  read(0, true, 121)
+  read(30, false, 91)
+  read(30, true, 6)
+  read(45, true, 6)
+  let _ = ok(db.run("DELETE FROM entry WHERE n=80"))
+  read(30, true, 81)
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "a native older chat window streams one descending query, stops at gaps, and matches non-native" {
+  let r = rig(under="-older-window")
+  let db = sn_open(r)
+  must(db.use_native, "native streaming driver")
+  let held : Array[(Int, String)] = []
+  for n in 1..=220 {
+    let kind = if n <= 50 || n % 4 == 0 { "message" } else if n % 7 == 0 { "delete" } else { "edit" }
+    let row = "{\"n\":" + n.to_string() + ",\"kind\":\"" + kind + "\",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"msg " + n.to_string() + "\",\"target\":10}"
+    held.push((n, row))
+  }
+  let _ = ok(store::log_put(db, "entry", "s", 7, held))
+  // Non-native wrapper over the exact same SQLite database so `use_native == false` runs the multi-chunk path.
+  let non_native_sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+      }
+      if op == "sql.all" {
+        let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        let ps = match base_codec::json_get(args, "params") { Some(base_codec::Json::Arr(a)) => a; _ => [] }
+        return match db.all(q, params=ps) {
+          sql::SqlResult::Ok(rows) => {
+            let out : Array[base_codec::Json] = []
+            for row in rows { out.push(base_codec::json_arr(row)) }
+            shell::AskResult::Ok(base_codec::json_arr(out))
+          }
+          sql::SqlResult::Err(e) => shell::AskResult::Err(shell::ShellError::{ message: e.message })
+        }
+      }
+      shell::AskResult::Ok(base_codec::json_null())
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let non_native_db = ok(sql::Sql::open(non_native_sh, "ref"))
+  must(!non_native_db.use_native, "non-native reference driver")
+  let check_older = fn(before : Int, rows : Option[Int], expect_len : Int, expect_more : Bool, label : String) -> Unit {
+    let md_nat = store::MdStore::new(db, "s")
+    let md_ref = store::MdStore::new(non_native_db, "s")
+    let reads : Array[String] = []
+    let (got_raw, got_more) = db.with_read_trace(fn(q : String) -> Unit {
+      if q == store::SQL_WINDOW_AT_DESC || q == store::sql_window_at() { reads.push(q) }
+    }, fn() { ok(store::older_chat_entries(md_nat, 7, before, rows)) })
+    let (ref_raw, ref_more) = ok(store::older_chat_entries(md_ref, 7, before, rows))
+    must(reads == [store::SQL_WINDOW_AT_DESC], label + " single SQL_WINDOW_AT_DESC: " + reads.join(" | "))
+    must(got_raw.length() == expect_len && got_more == expect_more, label + " len/more: " + got_raw.length().to_string() + "/" + got_more.to_string())
+    must(got_raw.length() == ref_raw.length() && got_more == ref_more, label + " matches non-native len/more")
+    for i in 0..<got_raw.length() {
+      must(got_raw[i].0 == ref_raw[i].0 && base_codec::json_stringify(got_raw[i].1) == base_codec::json_stringify(ref_raw[i].1), label + " row " + i.to_string())
+    }
+  }
+  // Dense edit/delete mix before 200: 30 shown messages span 4 chunks (120 rows: 80..199).
+  check_older(200, Some(30), 120, true, "dense Some(30)")
+  check_older(200, None, 50, true, "dense None")
+  check_older(200, Some(0), 0, true, "Some(0)")
+  check_older(1, Some(30), 0, true, "before=1")
+  check_older(0, Some(30), 0, false, "before=0")
+  check_older(15, Some(30), 14, true, "near-start Some(30)")
+  // Gap in the middle stops early without crossing row 185.
+  let _ = ok(db.run("DELETE FROM entry WHERE n=185"))
+  check_older(200, Some(30), 14, false, "mid-gap stops at 186")
+  // Gap right at before-1 stops immediately without reading row 198's text.
+  let _ = ok(db.run("DELETE FROM entry WHERE n=199"))
+  check_older(200, Some(30), 0, false, "boundary-gap stops immediately")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}

@@ -198,6 +198,13 @@ test "domain7 accounts-refill-spin: refills_at_for_candidates skips session-capp
   let t_capped = refills_at_for_candidates(full_h, "claude", Some("gemini-4-argon"), now, now, [cc2], [cx], sig_capped, [], no_tools_out, rts_of)
   debug_assert(t_capped > now, "session-capped cross-runtime candidate must not return now")
 
+  let early = ProfileHealth::{ ..full_h, quota: parse_stored_profile_quota("{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":100,\"resetsAt\":" + (now + hour).to_string() + "}]}") }
+  let spent = PoolSignals::{ ..sig_capped, health_fn: fn(_ : String) -> ProfileHealth { early } }
+  let notes : Array[String] = []
+  for across in [true, false] {
+    let at = refills_at_for_candidates(full_h, "claude", Some("gemini-4-argon"), now, now, if across { [] } else { [cx] }, if across { [cx] } else { [] }, spent, [], no_tools_out, rts_of, on_capped=Some(fn(id : String) -> Unit { notes.push(id) }))
+    debug_assert(at == now + hour && notes.length() == 0, "spent and full contributes its earlier reset, not a slot wake")
+  }
   // Case 2: cx uncapped (load=0) but codex is in disabled_runtimes -> refills_at MUST be > now
   let sig_uncapped = PoolSignals::{ ..sig_capped, load_fn: fn(_id : String) -> Int { 0 }, local_active_fn: fn(_id : String) -> Int { 0 } }
   let t_disabled = refills_at_for_candidates(full_h, "claude", Some("gemini-4-argon"), now, now, [cc2], [cx], sig_uncapped, ["codex"], no_tools_out, rts_of)

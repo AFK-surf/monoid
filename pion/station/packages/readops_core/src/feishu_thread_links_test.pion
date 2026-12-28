@@ -1,0 +1,34 @@
+import "base_codec"
+
+test "readops_core: parsed_thread_links keeps web, app, openThreadId, messagePosition and strips unknown keys" {
+  let raw = base_codec::json_str("{\"web\":\"https://w.example\",\"app\":\"comma://t1\",\"openThreadId\":\"omt_123\",\"messagePosition\":\"12\",\"extra\":1}")
+  match parsed_thread_links(raw) {
+    Some(l) => {
+      assert(base_codec::json_stringify(l) == "{\"web\":\"https://w.example\",\"app\":\"comma://t1\",\"openThreadId\":\"omt_123\",\"messagePosition\":\"12\"}")
+    }
+    None => panic("expected parsed links with Feishu fields")
+  }
+
+  let only_feishu = base_codec::json_str("{\"openThreadId\":\"omt_only\",\"messagePosition\":\"\",\"extra\":true}")
+  match parsed_thread_links(only_feishu) {
+    Some(l) => assert(base_codec::json_stringify(l) == "{\"openThreadId\":\"omt_only\"}")
+    None => panic("expected openThreadId to survive without web/app")
+  }
+
+  let only_pos = base_codec::json_str("{\"messagePosition\":\"0\"}")
+  match parsed_thread_links(only_pos) {
+    Some(l) => assert(base_codec::json_stringify(l) == "{\"messagePosition\":\"0\"}")
+    None => panic("expected messagePosition 0 string to survive")
+  }
+
+  assert(parsed_thread_links(base_codec::json_str("{\"openThreadId\":\"\",\"messagePosition\":\"\",\"extra\":1}")) is None)
+  assert(parsed_thread_links(base_codec::json_str("{}")) is None)
+
+  // R2 P2-3 parity with Node parseThreadLinks: trim and safe non-negative integer messagePosition
+  match parsed_thread_links(base_codec::json_str("{\"openThreadId\":\"  omt_t  \",\"messagePosition\":7}")) {
+    Some(l) => assert(base_codec::json_stringify(l) == "{\"openThreadId\":\"omt_t\",\"messagePosition\":\"7\"}")
+    None => panic("expected trimmed openThreadId and numeric messagePosition")
+  }
+  assert(parsed_thread_links(base_codec::json_str("{\"openThreadId\":\"   \",\"messagePosition\":-1}")) is None)
+  assert(parsed_thread_links(base_codec::json_str("{\"messagePosition\":1.5}")) is None)
+}

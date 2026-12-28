@@ -70,6 +70,45 @@ char *hc_http_request_hdr_proxy(const char *method, const char *url, const char 
   return answer(&rs, ok, out_status, out_len);
 }
 
+// A request with an explicit local source IP bind (and optional DNS server); never falls back to proxy or default NIC.
+char *hc_http_request_hdr_bound(const char *method, const char *url, const char *headers_nl, const char *body,
+                                int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int32_t max_bytes,
+                                const char *want_hdr, const char *local_addr, const char *dns_server,
+                                int32_t *out_status, int32_t *out_len, char *out_hdr, int32_t out_hdr_cap) {
+  if (out_status) *out_status = 0;
+  if (out_len) *out_len = 0;
+  if (out_hdr && out_hdr_cap > 0) out_hdr[0] = '\0';
+  if (!url || !url[0] || !local_addr || !local_addr[0]) return NULL;
+  hn_request rq = {
+    .method = method && method[0] ? method : "GET", .url = url, .headers = headers_nl, .body = body,
+    .body_len = body && body_len > 0 ? (size_t)body_len : 0, .timeout_ms = timeout_ms > 0 ? timeout_ms : 30000,
+    .wake = cancel_fd, .most = max_bytes > 0 ? (int64_t)max_bytes : 16 * 1024 * 1024,
+    .direct = 1,
+    .local_addr = local_addr,
+    .dns_server = (dns_server && dns_server[0]) ? dns_server : NULL,
+  };
+  hn_response rs;
+  int ok = hn_http(&rq, &rs);
+  size_t wlen = (want_hdr && want_hdr[0]) ? strlen(want_hdr) : 0;
+  if (ok && wlen > 0 && out_hdr && out_hdr_cap > 1) {
+    for (const char *p = rs.head; p && *p;) {
+      const char *e = strchr(p, '\n');
+      size_t l = e ? (size_t)(e - p) : strlen(p);
+      if (l > wlen + 1 && strncasecmp(p, want_hdr, wlen) == 0 && p[wlen] == ':') {
+        const char *v = p + wlen + 1, *end = p + l;
+        while (v < end && (*v == ' ' || *v == '\t')) ++v;
+        while (end > v && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r')) --end;
+        size_t n = (size_t)(end - v) < (size_t)out_hdr_cap - 1 ? (size_t)(end - v) : (size_t)out_hdr_cap - 1;
+        memcpy(out_hdr, v, n);
+        out_hdr[n] = '\0';
+      }
+      if (!e) break;
+      p = e + 1;
+    }
+  }
+  return answer(&rs, ok, out_status, out_len);
+}
+
 // A request; malloc'd body (caller frees), or NULL on a transport error, cancellation or a body over max_bytes.
 // `want_hdr` (if non-empty) names a response header (case-insensitive, without ':') copied into `out_hdr`.
 char *hc_http_request_hdr(const char *method, const char *url, const char *headers_nl, const char *body,
@@ -120,6 +159,48 @@ char *hc_http_request_head(const char *method, const char *url, const char *head
   return answer(&rs, ok, out_status, out_len);
 }
 
+// A request with configurable size limit, optional response headers (`out_head`) and transport error detail (`out_err`).
+// Strictly keeps `.follow = 0` so redirects are never followed.
+char *hc_http_request_head_most_err(const char *method, const char *url, const char *headers_nl, const char *body,
+                                    int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int32_t max_bytes,
+                                    int32_t *out_status, int32_t *out_len, char *out_head, int32_t out_head_cap,
+                                    char *out_err, int32_t out_err_cap) {
+  if (out_status) *out_status = 0;
+  if (out_len) *out_len = 0;
+  if (out_head && out_head_cap > 0) out_head[0] = '\0';
+  if (out_err && out_err_cap > 0) out_err[0] = '\0';
+  if (!url || !url[0]) {
+    if (out_err && out_err_cap > 1) snprintf(out_err, (size_t)out_err_cap, "%s", "empty URL");
+    return NULL;
+  }
+  hn_request rq = {
+    .method = method && method[0] ? method : "GET",
+    .url = url,
+    .headers = headers_nl,
+    .body = body,
+    .body_len = body && body_len > 0 ? (size_t)body_len : 0,
+    .timeout_ms = timeout_ms > 0 ? timeout_ms : 30000,
+    .wake = cancel_fd,
+    .most = max_bytes > 0 ? (int64_t)max_bytes : 16 * 1024 * 1024,
+    .follow = 0,
+  };
+  hn_response rs;
+  int ok = hn_http(&rq, &rs);
+  if (!ok) {
+    if (out_err && out_err_cap > 1 && rs.error && rs.error[0]) {
+      snprintf(out_err, (size_t)out_err_cap, "%s", rs.error);
+    }
+    hn_response_free(&rs);
+    return NULL;
+  }
+  if (out_head && out_head_cap > 1 && rs.head) {
+    size_t n = rs.head_len < (size_t)out_head_cap - 1 ? rs.head_len : (size_t)out_head_cap - 1;
+    memcpy(out_head, rs.head, n);
+    out_head[n] = '\0';
+  }
+  return answer(&rs, ok, out_status, out_len);
+}
+
 typedef struct {
   hn_response *rs;
   hn_buf body;
@@ -150,7 +231,12 @@ static void hc_mcp_sse_line(hc_mcp_sse_ctx *ctx, const char *s, size_t n) {
   if (n > 0 && s[n - 1] == '\r') --n;
   if (n == 0) {
     if (ctx->ev.len > 0) {
-      if (hn_int(ctx->ev.p, ctx->ev.len, "id", INT64_MIN) == ctx->want_id) ctx->found = 1;
+      size_t mlen = 0;
+      const char *mv = hn_find(ctx->ev.p, ctx->ev.len, "method", &mlen);
+      if (!(mv && mlen > 0 && mv[0] == '"') &&
+          hn_int(ctx->ev.p, ctx->ev.len, "id", INT64_MIN) == ctx->want_id) {
+        ctx->found = 1;
+      }
       ctx->ev.len = 0;
     }
     return;
@@ -371,7 +457,7 @@ static int is_loopback_ws(const char *url) {
 }
 
 int64_t hc_ws_connect_ex(const char *url, const char *headers_nl, int32_t timeout_ms, int32_t *out_status,
-                         char *out_err, int32_t out_err_cap) {
+                         char *out_err, int32_t out_err_cap, int32_t cancel_fd) {
   if (out_status) *out_status = 0;
   if (out_err && out_err_cap > 0) out_err[0] = '\0';
   if (!url) return 0;
@@ -408,7 +494,7 @@ int64_t hc_ws_connect_ex(const char *url, const char *headers_nl, int32_t timeou
   hn_puts(&j, "]}");
   if (j.oom) { hn_buf_free(&j); return 0; }
   int status;
-  hn_call *c = hn_run("ws.open", j.p, j.len, NULL, 0, 0, -1, (timeout_ms > 0 ? timeout_ms : 15000) + 1000, &status);
+  hn_call *c = hn_run("ws.open", j.p, j.len, NULL, 0, 0, cancel_fd, (timeout_ms > 0 ? timeout_ms : 15000) + 1000, &status);
   hn_buf_free(&j);
   if (!c) return 0;
   const char *err = hn_error(c);
@@ -441,11 +527,12 @@ int64_t hc_ws_connect_ex(const char *url, const char *headers_nl, int32_t timeou
 }
 
 int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
-  return hc_ws_connect_ex(url, NULL, timeout_ms, NULL, NULL, 0);
+  return hc_ws_connect_ex(url, NULL, timeout_ms, NULL, NULL, 0, -1);
 }
 
 // opcode 1 sends text, 2 binary, 9 a ping; 0 when the frame is on its way.
-int32_t hc_ws_write_frame(int64_t handle, int32_t opcode, const char *data, int32_t len) {
+int32_t hc_ws_write_frame_ex(int64_t handle, int32_t opcode, const char *data, int32_t len, int32_t cancel_fd,
+                             int32_t timeout_ms) {
   hc_ws_t *ws = (hc_ws_t *)(uintptr_t)handle;
   if (!ws || len < 0) return -1;
   hn_buf j = { 0 };
@@ -455,16 +542,21 @@ int32_t hc_ws_write_frame(int64_t handle, int32_t opcode, const char *data, int3
   hn_puts(&j, "}");
   if (j.oom || (opcode != 1 && opcode != 2 && opcode != 9)) { hn_buf_free(&j); return -1; }
   int status;
-  hn_call *c = hn_run(opcode == 9 ? "ws.ping" : "ws.send", j.p, j.len, data, (size_t)len, opcode == 2, -1, 30000, &status);
+  hn_call *c = hn_run(opcode == 9 ? "ws.ping" : "ws.send", j.p, j.len, data, (size_t)len, opcode == 2, cancel_fd,
+                      timeout_ms > 0 ? timeout_ms : 30000, &status);
   hn_buf_free(&j);
   int rc = c && !hn_error(c) ? 0 : -1;
   hn_release(c);
   return rc;
 }
 
-// Reads one whole message. out_opcode: 1 text, 2 binary, 8 closed by the peer, -1 timed out, -2 failed or cancelled.
+int32_t hc_ws_write_frame(int64_t handle, int32_t opcode, const char *data, int32_t len) {
+  return hc_ws_write_frame_ex(handle, opcode, data, len, -1, 30000);
+}
+
+// Reads one whole message. out_opcode: 1 text, 2 binary, 8 closed by the peer, -1 timed out, -2 woken by cancel_fd, -3 failed or ended without a close code.
 char *hc_ws_read_frame(int64_t handle, int32_t cancel_fd, int32_t timeout_ms, int32_t *out_opcode, int32_t *out_len) {
-  if (out_opcode) *out_opcode = -2;
+  if (out_opcode) *out_opcode = -3;
   if (out_len) *out_len = 0;
   hc_ws_t *ws = (hc_ws_t *)(uintptr_t)handle;
   if (!ws) return NULL;
@@ -478,6 +570,7 @@ char *hc_ws_read_frame(int64_t handle, int32_t cancel_fd, int32_t timeout_ms, in
     }
     int rc = hn_wait(&ws->next, 1, cancel_fd, deadline);
     if (rc == HN_TIMEOUT) { if (out_opcode) *out_opcode = -1; return NULL; }
+    if (rc == HN_WOKEN) { if (out_opcode) *out_opcode = -2; return NULL; }
     if (rc != 0) return NULL;
     hn_call *c = ws->next;
     ws->next = NULL;
@@ -502,7 +595,7 @@ char *hc_ws_read_frame(int64_t handle, int32_t cancel_fd, int32_t timeout_ms, in
     } else if (hn_true(a, n, "ping")) {
       op = 9;
     } else if (hn_true(a, n, "end")) {
-      op = hn_find(a, n, "code", &vl) ? 8 : -2;
+      op = hn_find(a, n, "code", &vl) ? 8 : -3;
     }
     hn_release(c);
     if (op == 0) continue;

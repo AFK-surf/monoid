@@ -1,0 +1,382 @@
+// What the accounts' overview reads of one station's pace, packed: each account's hours and the pools' speeds, as the
+// numbers they are, small enough to be read of every station as the page opens (`store`'s `profile_pace_part`, kind
+// `ov`). It is made of the kept `compact=1` body (`pace_pack`) and read back as a `PaceRaw` whose lists are taken from
+// it (`pace_packed_raw`), each number to its last bit, so the page says the same of either.
+//
+// It keeps what `ov_norm_scope`, `ov_speed_pool` and `ov_clamp` made of the body: a change of what those say, or of
+// this layout, moves `PACE_PACK_HEAD`, and one written before is then read as none.
+//
+// The text is `PACE_PACK_HEAD`, the kinds of window, the accounts (each its id, its length, its hours) and the speeds.
+// A number is written five bits a character (`o`..`0`, 48 and up; 32 more where another follows); a text as its length,
+// then itself.
+
+import "base_codec"
+
+let PACE_PACK_HEAD : String = "ov1"
+
+/// The most a whole number may be to be kept as one (`Number.MAX_SAFE_INTEGER` + 1, exclusive).
+let PACE_PACK_WHOLE : Double = 9007199254740992.0
+
+// How a number is written: a whole one as its step from the one before it, one of 1 to 6 decimals as that many
+// places, any other as its bits; none; or the same as the one before it.
+let PACE_PACK_BITS : Int = 7
+let PACE_PACK_NONE : Int = 8
+let PACE_PACK_SAME : Int = 9
+
+fn pack_scale(k : Int) -> Double {
+  match k { 1 => 10.0; 2 => 100.0; 3 => 1000.0; 4 => 10000.0; 5 => 100000.0; _ => 1000000.0 }
+}
+
+fn pack_put(sb : StringBuilder, v : Int64) -> Unit {
+  let mut x = v
+  while x >= 32L {
+    sb.write_byte((48 + 32 + (x & 31L).to_int()) as Byte)
+    x = x >> 5
+  }
+  sb.write_byte((48 + x.to_int()) as Byte)
+}
+
+fn pack_text(sb : StringBuilder, s : String) -> Unit {
+  pack_put(sb, s.length().to_int64())
+  sb.write_string(s)
+}
+
+/// `v` where it is a whole number a step is counted from, else 0: read the same by both sides.
+fn pack_whole_of(v : Option[Double]) -> Double {
+  match v { Some(b) if b == b.floor() && b.abs() < PACE_PACK_WHOLE => b; _ => 0.0 }
+}
+
+fn pack_num(sb : StringBuilder, was : Option[Double], now : Option[Double]) -> Unit {
+  let tagged = fn(m : Double, tag : Int) -> Unit {
+    let n = m.to_int64()
+    pack_put(sb, (if n < 0L { -n * 2L - 1L } else { n * 2L }) * 10L + tag.to_int64())
+  }
+  let v = match now {
+    Some(x) => x
+    None => {
+      pack_put(sb, (if was.is_none() { PACE_PACK_SAME } else { PACE_PACK_NONE }).to_int64())
+      return
+    }
+  }
+  let bits = v.to_bits()
+  if was is Some(b) && b.to_bits() == bits {
+    pack_put(sb, PACE_PACK_SAME.to_int64())
+    return
+  }
+  let base = pack_whole_of(was)
+  if v == v.floor() && v.abs() < PACE_PACK_WHOLE && (base + (v - base)).to_bits() == bits && (v - base).abs() < PACE_PACK_WHOLE {
+    tagged(v - base, 0)
+    return
+  }
+  for k in 1..<7 {
+    let m = ov_math_round(v * pack_scale(k))
+    if m.abs() < PACE_PACK_WHOLE && (m.to_int64().to_double() / pack_scale(k)).to_bits() == bits {
+      tagged(m, k)
+      return
+    }
+  }
+  pack_put(sb, PACE_PACK_BITS.to_int64())
+  pack_put(sb, (bits >> 32) & 4294967295L)
+  pack_put(sb, bits & 4294967295L)
+}
+
+/// One packed, as it was found whole: its kinds of window, where each account's hours end (`PaceRaw::profiles` says
+/// where they begin), and its speeds, its quarters then its hours.
+struct PacePacked {
+  kinds : Array[OvWin]
+  ends : Map[String, Int]
+  q : Array[(String, OvTook)]
+  h : Array[(String, OvTook)]
+}
+
+/// Reads `s` up to `end`, never past it.
+struct PackCursor {
+  s : String
+  mut pos : Int
+  end : Int
+  mut ok : Bool
+}
+
+fn pack_cursor(s : String, pos : Int, end : Int) -> PackCursor {
+  PackCursor::{ s, pos, end, ok: true }
+}
+
+fn PackCursor::get(self : PackCursor) -> Int64 {
+  let s = self.s
+  let mut i = self.pos
+  let mut x = 0L
+  let mut shift = 0
+  while i < self.end && shift < 65 {
+    let c = s.code_unit_at(i) - 48
+    i += 1
+    // (no number is written below 0: one of 64 bits is none of them)
+    if c < 0 || c > 63 || (shift == 60 && (c & 31) > 7) { break }
+    x = x | ((c & 31).to_int64() << shift)
+    if c < 32 {
+      self.pos = i
+      return x
+    }
+    shift += 5
+  }
+  self.ok = false
+  0L
+}
+
+/// How many of something follow: never more than what is left could hold.
+fn PackCursor::count(self : PackCursor) -> Int {
+  let n = self.get()
+  if n < 0L || n > (self.end - self.pos).to_int64() {
+    self.ok = false
+    return 0
+  }
+  n.to_int()
+}
+
+fn PackCursor::text(self : PackCursor) -> String {
+  let n = self.count()
+  let from = self.pos
+  self.pos = from + n
+  self.s.slice(from, from + n)
+}
+
+fn PackCursor::num(self : PackCursor, was : Option[Double]) -> Option[Double] {
+  let v = self.get()
+  let tag = (v % 10L).to_int()
+  if tag == PACE_PACK_SAME { return was }
+  if tag == PACE_PACK_NONE { return None }
+  if tag == PACE_PACK_BITS {
+    let hi = self.get()
+    let lo = self.get()
+    let x = Double::from_bits((hi << 32) | lo)
+    if hi > 4294967295L || lo > 4294967295L || !x.is_finite() { self.ok = false }
+    return Some(x)
+  }
+  let z = v / 10L
+  let m = (if (z & 1L) == 1L { -((z + 1L) >> 1) } else { z >> 1 }).to_double()
+  Some(if tag == 0 { pack_whole_of(was) + m } else { m / pack_scale(tag) })
+}
+
+/// A number that stands (`self.ok` false where none does).
+fn PackCursor::some(self : PackCursor, was : Double) -> Double {
+  match self.num(Some(was)) { Some(v) => v; None => { self.ok = false; 0.0 } }
+}
+
+fn pack_same_kind(a : OvWin, b : OvWin) -> Bool {
+  a.sco == b.sco && a.label == b.label && a.raw_kind == b.raw_kind && a.minutes == b.minutes
+}
+
+fn pack_hours(sb : StringBuilder, kinds : Array[OvWin], snaps : Array[OvSnap], spend : Map[String, OvSpend]) -> Unit {
+  let used : Array[Option[Double]] = []
+  let resets : Array[Option[Double]] = []
+  let mut last : Array[Int] = []
+  let mut at = 0.0
+  pack_put(sb, snaps.length().to_int64())
+  for s in snaps {
+    pack_num(sb, Some(at), Some(s.at))
+    at = s.at
+    let named : Array[Int] = []
+    for i, w in s.windows {
+      // (most hours name the windows the hour before did, in its order)
+      let mut k = if i < last.length() && pack_same_kind(kinds[last[i]], w) { last[i] } else { 0 }
+      while k < kinds.length() && !pack_same_kind(kinds[k], w) {
+        k += 1
+      }
+      if k == kinds.length() { kinds.push(w) }
+      named.push(k)
+    }
+    while used.length() < kinds.length() {
+      used.push(None)
+      resets.push(None)
+    }
+    if named == last {
+      pack_put(sb, 0L)
+    } else {
+      pack_put(sb, (named.length() + 1).to_int64())
+      for k in named { pack_put(sb, k.to_int64()) }
+      last = named
+    }
+    for i, w in s.windows {
+      let k = named[i]
+      pack_num(sb, used[k], Some(w.used))
+      pack_num(sb, resets[k], w.resets_at)
+      used[k] = Some(w.used)
+      resets[k] = w.resets_at
+    }
+  }
+  let scopes = spend.keys()
+  pack_put(sb, scopes.length().to_int64())
+  for sco in scopes {
+    let part = match spend.get(sco) { Some(p) => p; None => continue }
+    pack_text(sb, sco)
+    pack_put(sb, part.keys.length().to_int64())
+    let mut hour = 0.0
+    let mut weight = 0.0
+    for h in part.keys {
+      let w = part.by.get(ov_key(h)).unwrap_or(0.0)
+      pack_num(sb, Some(hour), Some(h))
+      pack_num(sb, Some(weight), Some(w))
+      hour = h
+      weight = w
+    }
+  }
+}
+
+fn pack_speeds(sb : StringBuilder, pools : Array[(String, OvTook)]) -> Unit {
+  pack_put(sb, pools.length().to_int64())
+  for p in pools {
+    pack_text(sb, p.0)
+    let ks = p.1.by.keys()
+    pack_put(sb, ks.length().to_int64())
+    let mut at = 0.0
+    for k in ks {
+      let (o, ms) = p.1.by.get(k).unwrap_or((0.0, 0.0))
+      let when = Double::from_bits(k)
+      pack_num(sb, Some(at), Some(when))
+      pack_num(sb, None, Some(o))
+      pack_num(sb, None, Some(ms))
+      at = when
+    }
+  }
+}
+
+/// Station `st`'s kept body (`pace_raw`) packed: `None` where any of it is not as the compact writer spells it, or it
+/// is packed already.
+pub fn pace_pack(raw : PaceRaw, st : String) -> Option[String] {
+  if raw.packed.is_some() { return None }
+  let speeds = match raw.speeds(st, None) { Some(v) => v; None => return None }
+  let kinds : Array[OvWin] = []
+  let accounts = StringBuilder::new()
+  for pid in raw.profiles.keys() {
+    if !raw.prepare(pid, None) { return None }
+    let (snaps, spend) = match raw.parsed.get(pid) { Some(v) => v; None => return None }
+    let hours = StringBuilder::new()
+    pack_hours(hours, kinds, snaps, spend)
+    pack_text(accounts, pid)
+    pack_text(accounts, hours.to_string())
+  }
+  let sb = StringBuilder::new()
+  sb.write_string(PACE_PACK_HEAD)
+  pack_put(sb, kinds.length().to_int64())
+  for k in kinds {
+    pack_text(sb, k.sco)
+    pack_text(sb, k.label)
+    pack_text(sb, k.raw_kind)
+    pack_num(sb, None, k.minutes)
+  }
+  pack_put(sb, raw.profiles.length().to_int64())
+  sb.write_string(accounts.to_string())
+  pack_speeds(sb, speeds.q)
+  pack_speeds(sb, speeds.h)
+  Some(sb.to_string())
+}
+
+/// What `pace_pack` made, its accounts found and none read yet, its speeds read: `None` where it is not one this core
+/// reads, or does not end as it says.
+pub fn pace_packed_raw(text : String) -> Option[PaceRaw] {
+  if !text.starts_with(PACE_PACK_HEAD) { return None }
+  let c = pack_cursor(text, PACE_PACK_HEAD.length(), text.length())
+  let kinds : Array[OvWin] = []
+  let most = c.count()
+  while c.ok && kinds.length() < most {
+    let sco = c.text()
+    let label = c.text()
+    let raw_kind = c.text()
+    let minutes = c.num(None)
+    kinds.push(OvWin::{ label, sco, used: 0.0, resets_at: None, minutes, mark: "", raw_kind, long: ov_long_of(raw_kind, minutes, "", label) })
+  }
+  let profiles : Map[String, Int] = Map::new()
+  let ends : Map[String, Int] = Map::new()
+  let accounts = c.count()
+  while c.ok && profiles.length() < accounts {
+    let pid = c.text()
+    if profiles.contains(pid) { return None }
+    let hours = c.count()
+    profiles.set(pid, c.pos)
+    c.pos += hours
+    ends.set(pid, c.pos)
+  }
+  let speed = c.pos
+  let q = c.speeds()
+  let h = c.speeds()
+  if !c.ok || c.pos != text.length() { return None }
+  Some(PaceRaw::{ text, split: 0, token: base_codec::json_str(text), scopes: Map::new(), profiles, parsed: Map::new(), speed, cache: text.length(), input: None, packed: Some(PacePacked::{ kinds, ends, q, h }) })
+}
+
+/// Whether it is what `pace_pack` made, which says nothing of the caches.
+pub fn PaceRaw::is_packed(self : PaceRaw) -> Bool {
+  self.packed.is_some()
+}
+
+/// `PaceRaw::prepare` of one packed: account `pid`'s hours, at `start`, which end where they were said to.
+fn PaceRaw::unpack(self : PaceRaw, pid : String, start : Int, packed : PacePacked) -> Bool {
+  let kinds = packed.kinds
+  let c = pack_cursor(self.text, start, packed.ends.get(pid).unwrap_or(start))
+  let used : Array[Option[Double]] = Array::make(kinds.length(), None)
+  let resets : Array[Option[Double]] = Array::make(kinds.length(), None)
+  let snaps : Array[OvSnap] = []
+  let mut last : Array[Int] = []
+  let mut at = 0.0
+  let hours = c.count()
+  while c.ok && snaps.length() < hours {
+    at = c.some(at)
+    let named = c.count()
+    if named > 0 {
+      last = []
+      while c.ok && last.length() < named - 1 {
+        let k = c.get()
+        if k < 0L || k >= kinds.length().to_int64() { return false }
+        last.push(k.to_int())
+      }
+    }
+    if !c.ok { return false }
+    let windows : Array[OvWin] = []
+    for k in last {
+      let u = c.num(used[k])
+      let r = c.num(resets[k])
+      used[k] = u
+      resets[k] = r
+      match u { Some(x) => windows.push(OvWin::{ ..kinds[k], used: x, resets_at: r }); None => return false }
+    }
+    snaps.push(OvSnap::{ at, windows })
+  }
+  let spend : Map[String, OvSpend] = Map::new()
+  let scopes = c.count()
+  while c.ok && spend.length() < scopes {
+    let sco = c.text()
+    if spend.contains(sco) { return false }
+    let part = OvSpend::{ by: Map::new(), keys: [] }
+    spend.set(sco, part)
+    let mut hour = 0.0
+    let mut weight = 0.0
+    let n = c.count()
+    while c.ok && part.keys.length() < n {
+      hour = c.some(hour)
+      weight = c.some(weight)
+      part.by.set(ov_key(hour), weight)
+      part.keys.push(hour)
+    }
+  }
+  if !c.ok || c.pos != c.end { return false }
+  self.parsed.set(pid, (snaps, spend))
+  true
+}
+
+fn PackCursor::speeds(self : PackCursor) -> Array[(String, OvTook)] {
+  let out : Array[(String, OvTook)] = []
+  let pools = self.count()
+  while self.ok && out.length() < pools {
+    let took = OvTook::{ by: Map::new() }
+    out.push((self.text(), took))
+    let mut at = 0.0
+    let mut left = self.count()
+    while self.ok && left > 0 {
+      at = self.some(at)
+      match (self.num(None), self.num(None)) {
+        (Some(o), Some(ms)) => took.by.set(ov_key(at), (o, ms))
+        _ => self.ok = false
+      }
+      left -= 1
+    }
+  }
+  out
+}

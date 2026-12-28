@@ -1,0 +1,726 @@
+// Holds non-person inputs (child letters, background notices) during an active `rate_limit` or
+// `borrow_not_lent` retry wait so they accumulate instead of breaking the wait or spinning on an
+// exhausted account. New non-bot human messages, commands, manual retries, and valid `profiles_came`
+// wakes break the hold immediately.
+//
+// Authoritative ownership lives on `deliveries.held_turn` / `letter_deliveries.held_turn` (the turn
+// that failed/cancelled and held that row) plus `turns.held_stamped = 1`, replacing `entries.rowid`
+// and `cancel_notice_rowid` guesses. Unstamped legacy/synthetic rows fall back to `e.at > ended_at`.
+import "base_codec"
+import "sql_db"
+import "station_connects"
+
+// Lightweight hold reference read directly from a `turns` row (zero extra SQL queries).
+struct TurnHoldRef {
+  turn_id : String
+  ended_at : Int64
+  stamped : Bool
+}
+
+struct PendingHeldStamp {
+  turn : String
+  marks : Array[InputMark]
+}
+
+fn turn_hold_ref_of(row : Map[String, base_codec::Json]) -> TurnHoldRef {
+  TurnHoldRef::{
+    turn_id: text_column(row, "id"),
+    ended_at: int_column(row, "ended_at"),
+    stamped: int_column(row, "held_stamped") == 1L,
+  }
+}
+
+fn delivery_clear_held_sql(db : sql_db::Db, table : String) -> Result[String, sql_db::SqlError] {
+  Ok(if db.has_column(table, "held_turn")? { ", held_turn=NULL" } else { "" })
+}
+
+fn held_stamp_columns_ready_in_tx(
+  t : sql_db::Db,
+  need_letters~ : Bool = false,
+  need_notices~ : Bool = false,
+) -> Result[Bool, sql_db::SqlError] {
+  if !(t.has_column("deliveries", "held_turn")?) || !(t.has_column("turns", "held_stamped")?) {
+    return Ok(false)
+  }
+  if need_letters || t.has_schema("table", "letter_deliveries")? {
+    if !(t.has_column("letter_deliveries", "held_turn")?) { return Ok(false) }
+  }
+  if need_notices && t.has_schema("table", "station_notices")? {
+    if !(t.has_column("station_notices", "held_turn")?) { return Ok(false) }
+  }
+  Ok(true)
+}
+
+fn stamp_turn_held_in_tx(t : sql_db::Db, key : String, turn : String) -> Result[Unit, sql_db::SqlError] {
+  if turn == "" || !(t.has_column("turns", "held_stamped")?) { return Ok(()) }
+  let _ = t.run("UPDATE turns SET held_stamped=1 WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)])?
+  Ok(())
+}
+
+fn ensure_held_columns_ready(db : sql_db::Db, owner : Option[TurnOwner]) -> Bool {
+  match owner {
+    Some(o) if o.failover.held_columns_ready => return true
+    _ => ()
+  }
+  match station_store::ensure_held_columns(db) {
+    Ok(true) => {
+      match owner {
+        Some(o) => o.failover.held_columns_ready = true
+        None => ()
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn dedup_input_marks(marks : Array[InputMark]) -> Array[InputMark] {
+  let out : Array[InputMark] = []
+  let seen : Map[String, Bool] = Map::new()
+  for m in marks {
+    let k = input_mark_key(m)
+    if !seen.contains(k) { seen.set(k, true); out.push(m) }
+  }
+  out
+}
+
+fn pending_held_mark_set(marks : Array[InputMark]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for m in marks { out.set(input_mark_key(m), true) }
+  out
+}
+
+fn pending_held_input_arrived(
+  db : sql_db::Db,
+  key : String,
+  held_turn : String,
+  p : PendingHeldStamp,
+  has_letters : Bool,
+) -> Result[Bool, sql_db::SqlError] {
+  let held_set = pending_held_mark_set(p.marks)
+  let has_d_held = db.has_column("deliveries", "held_turn")?
+  let d_sel = if has_d_held { "COALESCE(d.held_turn,'') AS held_turn" } else { "'' AS held_turn" }
+  let d_sql = station_store::pending_read_sql(
+    db,
+    "SELECT d.thread, d.n, " + d_sel + " FROM deliveries d INDEXED BY deliveries_pending" +
+    " JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual'" +
+    " JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL" +
+    " WHERE d.session=?1 AND d.delivered_at IS NULL",
+  )?
+  for r in db.all(d_sql, [base_codec::json_str(key)])? {
+    let mk = input_mark_key(InputMark::{ letter: false, thread: sql_db::row_val(r, "thread"), n: sql_db::row_val(r, "n") })
+    if text_column(r, "held_turn") != held_turn && !held_set.contains(mk) { return Ok(true) }
+  }
+  if has_letters {
+    let has_l_held = db.has_column("letter_deliveries", "held_turn")?
+    let l_sel = if has_l_held { "COALESCE(ld.held_turn,'') AS held_turn" } else { "'' AS held_turn" }
+    let l_sql = station_store::pending_read_sql(
+      db,
+      "SELECT ld.thread, ld.n, " + l_sel + " FROM letter_deliveries ld INDEXED BY letter_deliveries_pending" +
+      " JOIN threads t ON t.id=ld.thread AND COALESCE(t.hidden_by,'')!='manual'" +
+      " JOIN thread_sessions ts ON ts.thread=ld.thread AND ts.session=ld.session AND ts.left_at IS NULL" +
+      " WHERE ld.session=?1 AND ld.delivered_at IS NULL",
+    )?
+    for r in db.all(l_sql, [base_codec::json_str(key)])? {
+      let mk = input_mark_key(InputMark::{ letter: true, thread: sql_db::row_val(r, "thread"), n: sql_db::row_val(r, "n") })
+      if text_column(r, "held_turn") != held_turn && !held_set.contains(mk) { return Ok(true) }
+    }
+  }
+  Ok(false)
+}
+
+fn pending_held_stamp_eq(a : PendingHeldStamp, b : PendingHeldStamp) -> Bool {
+  if a.turn != b.turn { return false }
+  let sa = pending_held_mark_set(a.marks)
+  let sb = pending_held_mark_set(b.marks)
+  if sa.length() != sb.length() { return false }
+  for k in sb.keys() {
+    if !sa.contains(k) { return false }
+  }
+  true
+}
+
+fn pending_held_stamps_map_eq(a : Map[String, PendingHeldStamp], b : Map[String, PendingHeldStamp]) -> Bool {
+  if a.length() != b.length() { return false }
+  for k in a.keys() {
+    match b.get(k) {
+      Some(item) if pending_held_stamp_eq(a[k], item) => ()
+      _ => return false
+    }
+  }
+  true
+}
+
+let PENDING_HELD_STAMPS_FILE : String = "pending_held_stamps.json"
+
+fn sync_pending_held_stamps_file(owner : TurnOwner) -> Unit {
+  if owner.data == "" || host_shim::world().is_none() { return }
+  let run = owner.data + "/run"
+  if owner.failover.pending_held_stamps.is_empty() {
+    let _ = station_sys::unlink_under_nofollow(run, PENDING_HELD_STAMPS_FILE)
+    return
+  }
+  if !station_sys::mkdir_p(run) { return }
+  let entries : Array[base_codec::Json] = []
+  for k in owner.failover.pending_held_stamps.keys() {
+    let item = owner.failover.pending_held_stamps[k]
+    if item.turn == "" { continue }
+    let marks : Array[base_codec::Json] = []
+    for m in item.marks {
+      marks.push(base_codec::json_arr([base_codec::json_bool(m.letter), m.thread, m.n]))
+    }
+    entries.push(base_codec::json_obj([
+      ("key", base_codec::json_str(k)),
+      ("turn", base_codec::json_str(item.turn)),
+      ("marks", base_codec::json_arr(marks)),
+    ]))
+  }
+  if entries.length() == 0 {
+    let _ = station_sys::unlink_under_nofollow(run, PENDING_HELD_STAMPS_FILE)
+    return
+  }
+  let text = base_codec::json_stringify(base_codec::json_obj([("sessions", base_codec::json_arr(entries))]))
+  let _ = station_sys::write_atomic_under_nofollow(run, PENDING_HELD_STAMPS_FILE, text.to_bytes(), 384, sync=false)
+}
+
+fn load_pending_held_stamps_file(data : String) -> Map[String, PendingHeldStamp] {
+  let out : Map[String, PendingHeldStamp] = Map::new()
+  if data == "" || host_shim::world().is_none() { return out }
+  let raw = match station_sys::read_file_under_nofollow_capped(data + "/run", PENDING_HELD_STAMPS_FILE, station_sessions_host::HANDOVER_MAX_BYTES) {
+    Ok(bytes) => bytes.to_string()
+    Err(_) => return out
+  }
+  let parsed = match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(_) => return out
+  }
+  let sessions = match base_codec::json_get(parsed, "sessions") {
+    Some(Arr(xs)) => xs
+    _ => return out
+  }
+  for snap in sessions {
+    let key = match base_codec::json_get(snap, "key") { Some(Str(k)) => k; _ => "" }
+    let turn = match base_codec::json_get(snap, "turn") { Some(Str(t)) => t; _ => "" }
+    if key == "" || turn == "" { continue }
+    let marks : Array[InputMark] = []
+    match base_codec::json_get(snap, "marks") {
+      Some(Arr(xs)) => {
+        for entry in xs {
+          match entry {
+            Arr(parts) if parts.length() == 3 => {
+              let letter = parts[0] is Bool(true)
+              marks.push(InputMark::{ letter, thread: parts[1], n: parts[2] })
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    out.set(key, PendingHeldStamp::{ turn, marks: dedup_input_marks(marks) })
+  }
+  out
+}
+
+fn record_pending_held_stamp(owner : TurnOwner, key : String, item : PendingHeldStamp) -> Unit {
+  match owner.failover.pending_held_stamps.get(key) {
+    Some(prev) if pending_held_stamp_eq(prev, item) => return
+    _ => ()
+  }
+  owner.failover.pending_held_stamps.set(key, item)
+  sync_pending_held_stamps_file(owner)
+}
+
+fn clear_pending_held_stamp(owner : TurnOwner, key : String) -> Unit {
+  if !owner.failover.pending_held_stamps.contains(key) { return }
+  let _ = owner.failover.pending_held_stamps.remove(key)
+  sync_pending_held_stamps_file(owner)
+}
+
+fn mark_cap_queue_turn_stamped(owner : TurnOwner, key : String, turn : String) -> Unit {
+  if turn == "" { return }
+  match owner.failover.cap_queue.get(key) {
+    Some(info) => match info.queued_auto {
+      Some(WaitingWake(row, secs)) if text_column(row, "id") == turn && int_column(row, "held_stamped") != 1L => {
+        let updated : Map[String, base_codec::Json] = Map::new()
+        for col in row.keys() { updated.set(col, row[col]) }
+        updated.set("held_stamped", base_codec::json_int(1))
+        info.queued_auto = Some(WaitingWake(updated, secs))
+      }
+      _ => ()
+    }
+    None => ()
+  }
+}
+
+fn merge_pending_held_marks(owner : Option[TurnOwner], key : String, turn : String, marks : Array[InputMark]) -> Array[InputMark] {
+  let combined : Array[InputMark] = []
+  match owner {
+    Some(o) => match o.failover.pending_held_stamps.get(key) {
+      Some(prev) if prev.turn == turn => { for m in prev.marks { combined.push(m) } }
+      _ => ()
+    }
+    None => ()
+  }
+  for m in marks { combined.push(m) }
+  dedup_input_marks(combined)
+}
+
+// Unified second-phase atomic stamp entry: merges any queued same-turn marks before checking all
+// required columns inside `db.tx` so an empty follow-up call can never publish `held_stamped=1`
+// with unstamped deliveries. Returns `(succeeded, should_backoff)`.
+fn stamp_turn_and_marks_mode(
+  db : sql_db::Db,
+  owner : Option[TurnOwner],
+  key : String,
+  turn : String,
+  marks : Array[InputMark],
+  non_blocking~ : Bool = false,
+) -> (Bool, Bool) {
+  if turn == "" { return (true, false) }
+  let deduped = merge_pending_held_marks(owner, key, turn, marks)
+  let mut need_letters = false
+  for m in deduped { if m.letter { need_letters = true; break } }
+  let run_once = fn() -> Result[Bool, sql_db::SqlError] {
+    if !(ensure_held_columns_ready(db, owner)) {
+      return Ok(false)
+    }
+    db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+      if !(held_stamp_columns_ready_in_tx(t, need_letters~)?) {
+        return Ok(false)
+      }
+      for m in deduped { stamp_mark_held_in_tx(t, key, m, turn)? }
+      stamp_turn_held_in_tx(t, key, turn)?
+      Ok(true)
+    })
+  }
+  let res = if non_blocking { station_store::try_now_db(db, run_once, wait_ms=0) } else { run_once() }
+  match res {
+    Ok(true) => {
+      match owner {
+        Some(o) => {
+          clear_pending_held_stamp(o, key)
+          mark_cap_queue_turn_stamped(o, key, turn)
+        }
+        None => ()
+      }
+      (true, false)
+    }
+    Ok(false) => {
+      match owner {
+        Some(o) => {
+          o.failover.held_columns_ready = false
+          record_pending_held_stamp(o, key, PendingHeldStamp::{ turn, marks: deduped })
+        }
+        None => ()
+      }
+      (false, true)
+    }
+    Err(_) => {
+      match owner {
+        Some(o) => record_pending_held_stamp(o, key, PendingHeldStamp::{ turn, marks: deduped })
+        None => ()
+      }
+      (false, true)
+    }
+  }
+}
+
+fn stamp_turn_and_marks(
+  db : sql_db::Db,
+  owner : Option[TurnOwner],
+  key : String,
+  turn : String,
+  marks : Array[InputMark],
+) -> Bool {
+  stamp_turn_and_marks_mode(db, owner, key, turn, marks, non_blocking=false).0
+}
+
+fn flush_pending_held_stamps(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  only_keys~ : Option[Array[String]] = None,
+  respect_backoff~ : Bool = false,
+) -> Unit {
+  if owner.failover.pending_held_stamps.is_empty() { return }
+  let start_ms = owner.mono_ms()
+  if respect_backoff && owner.failover.pending_held_stamp_due_ms > 0L && start_ms < owner.failover.pending_held_stamp_due_ms {
+    return
+  }
+  let keys : Array[String] = []
+  match only_keys {
+    Some(ks) => {
+      for k in ks {
+        if owner.failover.pending_held_stamps.contains(k) && !keys.contains(k) { keys.push(k) }
+      }
+    }
+    None => { for k in owner.failover.pending_held_stamps.keys() { keys.push(k) } }
+  }
+  if keys.length() == 0 { return }
+  let mut tried = 0
+  for key in keys {
+    if respect_backoff && (tried >= 8 || owner.mono_ms() - start_ms >= 25L) { break }
+    let item = match owner.failover.pending_held_stamps.get(key) { Some(v) => v; None => continue }
+    let looked = station_store::try_now_db(db, fn() -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
+      before_pause(db, key)
+    }, wait_ms=0)
+    match looked {
+      Ok(Some(last)) if text_column(last, "id") == item.turn && (is_rate_limit_refill(last) || is_borrow_retry_wait(last)) => {
+        tried += 1
+        let (_, failed) = stamp_turn_and_marks_mode(db, Some(owner), key, item.turn, item.marks, non_blocking=true)
+        if failed {
+          owner.failover.pending_held_stamp_due_ms = owner.mono_ms() + 1000L
+          look_failed(owner)
+          break
+        }
+      }
+      Ok(_) => clear_pending_held_stamp(owner, key)
+      Err(_) => {
+        owner.failover.pending_held_stamp_due_ms = owner.mono_ms() + 1000L
+        look_failed(owner)
+        break
+      }
+    }
+  }
+  if owner.failover.pending_held_stamps.is_empty() {
+    owner.failover.pending_held_stamp_due_ms = 0L
+  }
+}
+
+fn stamp_pending_held_for_turn(db : sql_db::Db, key : String, turn : String, pending : Option[PendingInput], owner~ : Option[TurnOwner] = None) -> Unit {
+  if turn == "" { return }
+  let marks : Array[InputMark] = []
+  match pending {
+    Some(p) => {
+      for m in p.deliveries { marks.push(m) }
+      for m in p.deferred_marks { marks.push(m) }
+    }
+    None => ()
+  }
+  let _ = stamp_turn_and_marks(db, owner, key, turn, marks)
+}
+
+fn stamp_mark_held_in_tx(t : sql_db::Db, key : String, item : InputMark, turn : String) -> Result[Unit, sql_db::SqlError] {
+  let table = if item.letter { "letter_deliveries" } else { "deliveries" }
+  if turn == "" || !(t.has_column(table, "held_turn")?) { return Ok(()) }
+  let sql = "UPDATE " + table + " SET held_turn=?4 WHERE session=?1 AND thread=?2 AND n=?3 AND delivered_at IS NULL"
+  let params = [base_codec::json_str(key), item.thread, item.n, base_codec::json_str(turn)]
+  let _ = if item.letter { t.run(sql, params)? } else { t.run_thread_entry_json(sql, params, item.thread)? }
+  Ok(())
+}
+
+fn stamp_pending_letters_in_tx(t : sql_db::Db, key : String, turn : String) -> Result[Unit, sql_db::SqlError] {
+  if turn == "" || !(t.has_schema("table", "letter_deliveries")?) || !(t.has_column("letter_deliveries", "held_turn")?) {
+    return Ok(())
+  }
+  let sql = station_store::pending_read_sql(t, "UPDATE letter_deliveries INDEXED BY letter_deliveries_pending SET held_turn=?2 WHERE session=?1 AND delivered_at IS NULL")?
+  let _ = t.run(sql, [base_codec::json_str(key), base_codec::json_str(turn)])?
+  Ok(())
+}
+
+fn stamp_pending_notices_in_tx(t : sql_db::Db, key : String, turn : String, ended_at : Int64) -> Result[Unit, sql_db::SqlError] {
+  if turn == "" || ended_at <= 0L || !(t.has_schema("table", "station_notices")?) || !(t.has_column("station_notices", "held_turn")?) {
+    return Ok(())
+  }
+  let _ = t.run("UPDATE station_notices SET held_turn=?1 WHERE session=?2 AND turn IS NULL AND at > 0 AND at <= ?3", [base_codec::json_str(turn), base_codec::json_str(key), sql_db::int64_to_json(ended_at)])?
+  Ok(())
+}
+
+fn is_borrow_retry_wait(row : Map[String, base_codec::Json]) -> Bool {
+  is_retrying_wait(row) && text_column(row, "detail").starts_with("borrow_not_lent:")
+}
+
+// Checks whether a non-bot human message arrived that is not owned by the holding turn.
+// Uses `deliveries_pending` when present and matches `PENDING_SAID_SQL`'s live-thread predicates.
+fn person_input_arrived_after(
+  db : sql_db::Db,
+  key : String,
+  ended_at : Int64,
+  held_turn~ : String = "",
+  stamped~ : Bool = false,
+  pending_held~ : Option[PendingHeldStamp] = None,
+) -> Result[Bool, sql_db::SqlError] {
+  if key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) { return Ok(false) }
+  let use_held = stamped && held_turn != "" && db.has_column("deliveries", "held_turn")?
+  if !use_held && !stamped && held_turn != "" {
+    if let Some(p) = pending_held && p.turn == held_turn {
+      let held_set = pending_held_mark_set(p.marks)
+      let has_held_col = db.has_column("deliveries", "held_turn")?
+      let held_sel = if has_held_col { "COALESCE(d.held_turn,'') AS held_turn" } else { "'' AS held_turn" }
+      let raw_sql = "SELECT d.thread, d.n, " + held_sel +
+      " FROM deliveries d INDEXED BY deliveries_pending" +
+      " JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual'" +
+      " JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL" +
+      " JOIN entries e ON e.thread=d.thread AND e.n=d.n" +
+      " WHERE d.session=?1 AND d.delivered_at IS NULL AND e.author_kind='person' AND COALESCE(e.from_bot,0)=0"
+      let sql = station_store::pending_read_sql(db, raw_sql)?
+      let rows = db.all(sql, [base_codec::json_str(key)])?
+      for r in rows {
+        let mk = input_mark_key(InputMark::{ letter: false, thread: sql_db::row_val(r, "thread"), n: sql_db::row_val(r, "n") })
+        if text_column(r, "held_turn") != held_turn && !held_set.contains(mk) {
+          return Ok(true)
+        }
+      }
+      return Ok(false)
+    }
+  }
+  let raw_sql = "SELECT 1 FROM deliveries d INDEXED BY deliveries_pending" +
+  " JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual'" +
+  " JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL" +
+  " JOIN entries e ON e.thread=d.thread AND e.n=d.n" +
+  " WHERE d.session=?1 AND d.delivered_at IS NULL AND e.author_kind='person' AND COALESCE(e.from_bot,0)=0 AND " +
+  (if use_held { "COALESCE(d.held_turn,'')!=?2" } else { "e.at>?2" }) +
+  " LIMIT 1"
+  let sql = station_store::pending_read_sql(db, raw_sql)?
+  let param2 = if use_held { base_codec::json_str(held_turn) } else { sql_db::int64_to_json(ended_at) }
+  Ok(db.first(sql, [base_codec::json_str(key), param2])?.is_some())
+}
+
+// Lazily hydrates `failed_input` for a `rate_limit:` or `borrow_not_lent:` waiting timer restored
+// across a station restart/handover without querying `deliveries`/`entries` during `restore_handed`.
+// Returns `false` on DB errors, keeping `restored_retry_waits` intact so `look_again` retries.
+fn hydrate_restored_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String, newest : String, batch~ : Option[InputBatch] = None) -> Bool {
+  if !owner.failover.restored_retry_waits.contains(key) { return true }
+  if owner.failed_input.contains(key) {
+    let _ = owner.failover.restored_retry_waits.remove(key)
+    return true
+  }
+  let ref_ = match active_retry_wait_turn(db, owner, key) {
+    Ok(Some(last)) => turn_hold_ref_of(last)
+    Ok(None) => { let _ = owner.failover.restored_retry_waits.remove(key); return true }
+    Err(_) => { look_failed(owner); return false }
+  }
+  let pending_held = match owner.failover.pending_held_stamps.get(key) {
+    Some(p) if p.turn == ref_.turn_id => Some(p)
+    _ => None
+  }
+  // When a thread command sits behind a held prefix (`batch.behind`), hold the prefix first so
+  // `deliver_pending_with` dispatches the command via `stays()` instead of starting the old turn ahead of it.
+  let prefix_only_held = match batch {
+    Some(b) if b.behind.length() > 0 && ((ref_.stamped && ref_.turn_id != "") || pending_held.is_some()) => {
+      let held_set = match pending_held {
+        Some(p) => pending_held_mark_set(p.marks)
+        None => Map::new()
+      }
+      let mut all_held = true
+      for m in b.person_marks {
+        if b.held_turn_of(m) != ref_.turn_id && !held_set.contains(input_mark_key(m)) {
+          all_held = false
+          break
+        }
+      }
+      all_held
+    }
+    _ => false
+  }
+  if prefix_only_held {
+    let _ = owner.failover.restored_retry_waits.remove(key)
+    if owner.failed_input.get(key) != Some(newest) {
+      fail_input(owner, key, newest)
+    }
+    return true
+  }
+  match person_input_arrived_after(db, key, ref_.ended_at, held_turn=ref_.turn_id, stamped=ref_.stamped, pending_held=pending_held) {
+    Ok(true) => { let _ = owner.failover.restored_retry_waits.remove(key); true }
+    Ok(false) => {
+      let _ = owner.failover.restored_retry_waits.remove(key)
+      if owner.failed_input.get(key) != Some(newest) {
+        fail_input(owner, key, newest)
+      }
+      true
+    }
+    Err(_) => { look_failed(owner); false }
+  }
+}
+
+// Returns the active `rate_limit` / `borrow_not_lent` wait turn row (queued `WaitingWake`,
+// armed `owner.waiting` timer, or active `BorrowQueueKind::Redeliver` entry). Never holds solely
+// on an orphaned `failed_input` mark. Propagates DB read errors so callers fail closed.
+fn active_retry_wait_turn(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
+  if held_unanswered(owner, key) || owner.failover.held_said.contains(key) {
+    return Ok(None)
+  }
+  match owner.failover.cap_queue.get(key) {
+    Some(info) => match info.queued_auto {
+      Some(WaitingWake(turn, _)) if is_rate_limit_refill(turn) || is_borrow_retry_wait(turn) => return Ok(Some(turn))
+      _ => ()
+    }
+    None => ()
+  }
+  if owner.waiting.contains(key) || owner.retries.borrow_queue_contains(BorrowQueueKind::Redeliver, key) {
+    match before_pause(db, key)? {
+      Some(last) if is_rate_limit_refill(last) || is_borrow_retry_wait(last) => return Ok(Some(last))
+      _ => ()
+    }
+  }
+  Ok(None)
+}
+
+// Whether `key`'s pending inbox is held by `failed_input` (or an unhydrated restored retry wait)
+// for a rate-limit or borrow retry wait (as opposed to a permanently failed or unanswered turn).
+fn held_for_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  if held_unanswered(owner, key) || owner.failover.held_said.contains(key) {
+    return false
+  }
+  if !owner.failed_input.contains(key) {
+    if !owner.failover.restored_retry_waits.contains(key) { return false }
+    return match before_pause(db, key) {
+      Ok(Some(last)) if is_rate_limit_refill(last) || is_borrow_retry_wait(last) => {
+        let ref_ = turn_hold_ref_of(last)
+        match person_input_arrived_after(db, key, ref_.ended_at, held_turn=ref_.turn_id, stamped=ref_.stamped, pending_held=owner.failover.pending_held_stamps.get(key)) {
+          Ok(arrived) => !arrived
+          Err(_) => true
+        }
+      }
+      Ok(_) => false
+      Err(_) => true
+    }
+  }
+  match active_retry_wait_turn(db, owner, key) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(_) => true
+  }
+}
+
+// Like `held_for_retry_wait`, for `run_waiting_wake` after it has already popped its own timer/queue entry.
+fn held_for_due_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  if held_unanswered(owner, key) || owner.failover.held_said.contains(key) {
+    return false
+  }
+  if owner.failed_input.contains(key) {
+    return match before_pause(db, key) {
+      Ok(Some(last)) => is_rate_limit_refill(last) || is_borrow_retry_wait(last)
+      Ok(None) => false
+      Err(_) => true
+    }
+  }
+  if !owner.failover.restored_retry_waits.contains(key) { return false }
+  match before_pause(db, key) {
+    Ok(Some(last)) if is_rate_limit_refill(last) || is_borrow_retry_wait(last) => {
+      let ref_ = turn_hold_ref_of(last)
+      match person_input_arrived_after(db, key, ref_.ended_at, held_turn=ref_.turn_id, stamped=ref_.stamped, pending_held=owner.failover.pending_held_stamps.get(key)) {
+        Ok(arrived) => !arrived
+        Err(_) => true
+      }
+    }
+    Ok(_) => false
+    Err(_) => true
+  }
+}
+
+fn input_mark_key(item : InputMark) -> String {
+  let tid = match item.thread {
+    base_codec::Json::Num(d, _) => d.to_int64().to_string()
+    base_codec::Json::Str(s) => s
+    _ => base_codec::json_stringify(item.thread)
+  }
+  let n = match item.n {
+    base_codec::Json::Num(d, _) => d.to_int64().to_string()
+    base_codec::Json::Str(s) => s
+    _ => base_codec::json_stringify(item.n)
+  }
+  (if item.letter { "1:" } else { "0:" }) + tid + ":" + n
+}
+
+fn held_delivery_marks(raw : String) -> Option[Map[String, Bool]] {
+  let parsed = match base_codec::json_parse(raw) {
+    Ok(base_codec::Json::Arr(top)) if top.length() >= 1 => top[0]
+    _ => return None
+  }
+  let marks : Array[base_codec::Json] = match parsed {
+    base_codec::Json::Arr(xs) => xs
+    _ => return None
+  }
+  let out : Map[String, Bool] = Map::new()
+  for entry in marks {
+    match entry {
+      base_codec::Json::Arr(parts) if parts.length() == 3 => {
+        let letter = parts[0] is base_codec::Json::Bool(true)
+        out.set(input_mark_key(InputMark::{ letter, thread: parts[1], n: parts[2] }), true)
+      }
+      _ => ()
+    }
+  }
+  Some(out)
+}
+
+fn batch_has_new_person_input(owner : TurnOwner, key : String, b : InputBatch, hold_ref~ : Option[TurnHoldRef] = None) -> Bool {
+  if key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) || b.person_marks.length() == 0 {
+    return false
+  }
+  if let Some(ref_) = hold_ref && ref_.stamped && ref_.turn_id != "" {
+    for m in b.person_marks {
+      if b.held_turn_of(m) != ref_.turn_id { return true }
+    }
+    return false
+  }
+  if let Some(ref_) = hold_ref && ref_.turn_id != "" {
+    if let Some(phs) = owner.failover.pending_held_stamps.get(key) && phs.turn == ref_.turn_id {
+      let held = pending_held_mark_set(phs.marks)
+      for m in b.person_marks {
+        if b.held_turn_of(m) != ref_.turn_id && !held.contains(input_mark_key(m)) { return true }
+      }
+      return false
+    }
+  }
+  match owner.failed_input.get(key) {
+    Some(held_newest) => match held_delivery_marks(held_newest) {
+      Some(held) => {
+        for m in b.person_marks {
+          if !held.contains(input_mark_key(m)) { return true }
+        }
+        false
+      }
+      None => true
+    }
+    None => true
+  }
+}
+
+// Only lets deferred `-clear`/human messages break a retry wait when one is not owned by the
+// latest retry-wait turn (falling back to `e.at > ended_at` for unstamped legacy turns).
+fn deferred_human_wakes(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Bool, sql_db::SqlError] {
+  match before_pause(db, key)? {
+    Some(last) => {
+      let ref_ = turn_hold_ref_of(last)
+      person_input_arrived_after(db, key, ref_.ended_at, held_turn=ref_.turn_id, stamped=ref_.stamped, pending_held=owner.failover.pending_held_stamps.get(key))
+    }
+    None => Ok(true)
+  }
+}
+
+// Holds non-person inputs while `key` is in an active `rate_limit` or `borrow_not_lent` retry wait.
+// Avoids rewriting `failed_input` when `newest` is unchanged so `StatusProcesses` is not invalidated.
+fn retry_wait_holds_batch(db : sql_db::Db, owner : TurnOwner, key : String, b : InputBatch, pressed~ : String = "") -> Bool {
+  let newest = b.newest()
+  if !hydrate_restored_retry_wait(db, owner, key, newest, batch=Some(b)) { return true }
+  if owner.active.contains(key) || b.commands.length() > 0 || b.behind.length() > 0 { return false }
+  if b.has_deferred_human {
+    match deferred_human_wakes(db, owner, key) {
+      Ok(true) => return false
+      Ok(false) => ()
+      Err(_) => { look_failed(owner); return true }
+    }
+  }
+  let slot_in_flight = !owner.failed_input.contains(key) && !owner.failover.cap_queue.is_queued(key) && !owner.failover.restored_retry_waits.contains(key) && (owner.borrow.slot_asking.contains(key) || owner.borrow.slot_ready.contains(key))
+  let is_asked = key == pressed || slot_in_flight || (match owner.retries.sessions.get(key) { Some(st) => st.asked_now; None => false })
+  if is_asked { return false }
+  match profiles_wake_check(db, owner, key) {
+    Some(true) => return false
+    Some(false) => ()
+    None => { look_failed(owner); return true }
+  }
+  let wait_turn = match active_retry_wait_turn(db, owner, key) {
+    Ok(Some(t)) => t
+    Ok(None) => return false
+    Err(_) => { look_failed(owner); return true }
+  }
+  if batch_has_new_person_input(owner, key, b, hold_ref=Some(turn_hold_ref_of(wait_turn))) {
+    return false
+  }
+  if owner.failed_input.get(key) != Some(newest) {
+    fail_input(owner, key, newest)
+  }
+  true
+}

@@ -1,0 +1,61 @@
+// What a turn or a probe on a Claude setup token tells of its allowance (claude-setup-token.test.ts "what a turn tells
+// of the allowance is read as /usage reads it").
+import "base_codec"
+
+let UR_TOLD : String = "{\"status\":\"allowed\",\"resetsAt\":1795960200,\"rateLimitType\":\"five_hour\",\"overageStatus\":\"rejected\",\"overageDisabledReason\":\"org_level_disabled\",\"isUsingOverage\":false,\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.08,\"resetsAt\":1795960200,\"status\":\"allowed\"},\"seven_day\":{\"utilization\":0.17,\"resetsAt\":1796313600,\"status\":\"allowed\"}}}"
+
+fn urd_read(raw : String, before : Option[ProfileReading]) -> Option[ProfileReading] {
+  match RateLimitInfo::from_json(raw) { Ok(info) => usage_reading(info, before, 7L, false); Err(e) => panic(e) }
+}
+
+fn urd_must(raw : String, before : Option[ProfileReading]) -> ProfileReading {
+  match urd_read(raw, before) { Some(r) => r; None => panic("nothing read of " + raw) }
+}
+
+// Each window as `<label>/<kind>/<group>/<used>/<resets>/<minutes>`.
+fn urd_said(r : ProfileReading) -> String {
+  let out : Array[String] = []
+  for q in r.windows {
+    out.push(q.label + "/" + q.kind.unwrap_or("?") + "/" + q.group.unwrap_or("") + "/" + q.used_percent.to_string() + "/" + (match q.resets_at { Some(n) => n.to_string(); None => "-" }) + "/" + q.minutes.to_string())
+  }
+  out.join(" ")
+}
+
+fn urd_is(got : String, want : String) -> Unit { if got != want { panic("got " + got + ", want " + want) } }
+
+test "usage reading: fractions as percents, seconds as ms, each window said by what it is and whose" {
+  let told = urd_must(UR_TOLD, None)
+  urd_is(urd_said(told), "5 小时/rolling//8/1795960200000/300 每周/weekly//17/1796313600000/10080")
+  debug_assert(told.extra_usage == Some(false), "extra usage refused, as it says")
+  urd_is(urd_said(urd_must("{\"unifiedWindows\":{\"seven_day_sonnet\":{\"utilization\":0.3},\"seven_day_opus\":{\"utilization\":0.1}}}", None)), "每周 · Opus/weekly/Opus/10/-/10080 每周 · Sonnet/weekly/Sonnet/30/-/10080")
+  // (an app names a window by its kind in the reader's language: written without one, everybody read 5 小时)
+  let wire = base_codec::json_stringify(told.windows[0].to_json_value())
+  debug_assert(wire.contains("\"kind\":\"rolling\"") && !wire.contains("\"group\""), wire)
+}
+
+test "usage reading: one window told leaves the other as told before, clamped, with what it was of" {
+  let told = urd_must(UR_TOLD, None)
+  let one = urd_must("{\"status\":\"allowed\",\"rateLimitType\":\"five_hour\",\"isUsingOverage\":true,\"unifiedWindows\":{\"five_hour\":{\"utilization\":1.3,\"resetsAt\":1795970000,\"status\":\"allowed\"}}}", Some(told))
+  urd_is(urd_said(one), "5 小时/rolling//100/1795970000000/300 每周/weekly//17/1796313600000/10080")
+  debug_assert(one.extra_usage == Some(true), "extra usage in use")
+  let next = urd_must("{\"status\":\"allowed\",\"rateLimitType\":\"five_hour\",\"utilization\":0.2}", Some(told))
+  debug_assert(next.extra_usage == Some(false), "nothing said of extra usage: as told before")
+  // (one kept by a station from before says no kind)
+  let kept = ProfileReading::{ ..told, windows: [QuotaWindow::{ ..told.windows[1], kind: None }] }
+  urd_is(urd_said(urd_must("{\"status\":\"allowed\",\"rateLimitType\":\"five_hour\",\"utilization\":0.2}", Some(kept))), "5 小时/rolling//20/-/300 每周/weekly//17/1796313600000/10080")
+}
+
+test "usage reading: a Claude Code from before unifiedWindows names its window, a refused window is used up" {
+  let old = urd_must("{\"status\":\"allowed_warning\",\"rateLimitType\":\"seven_day\",\"utilization\":0.915,\"resetsAt\":1796313600}", None)
+  urd_is(urd_said(old), "每周/weekly//92/1796313600000/10080")
+  debug_assert(old.extra_usage.is_none(), "nothing said of extra usage: none made up")
+  urd_is(urd_said(urd_must(UR_TOLD.replace("{\"status\":\"allowed\",\"resetsAt\":1795960200,\"rateLimitType\"", "{\"status\":\"rejected\",\"resetsAt\":1795960200,\"rateLimitType\""), None)), "5 小时/rolling//100/1795960200000/300 每周/weekly//17/1796313600000/10080")
+  urd_is(urd_said(urd_must("{\"status\":\"rejected\",\"rateLimitType\":\"five_hour\",\"resetsAt\":1795960200}", None)), "5 小时/rolling//100/1795960200000/300")
+}
+
+test "usage reading: what tells no allowance changes nothing" {
+  let told = Some(urd_must(UR_TOLD, None))
+  for raw in ["{}", "{\"status\":\"allowed\"}", "{\"unifiedWindows\":{\"five_hour\":{\"resetsAt\":1}}}", "{\"unifiedWindows\":{\"constructor\":{\"utilization\":0.5},\"toString\":{\"utilization\":0.5}}}", "{\"rateLimitType\":\"overage\",\"utilization\":0.5}"] {
+    debug_assert(urd_read(raw, told).is_none(), raw)
+  }
+}

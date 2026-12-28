@@ -247,18 +247,12 @@ test "mb2-session-up-jobs: session_up_jobs (900 rows + invalid), workspace_up_jo
   let wdb = mb_c_db()
   mb2_drop_triggers_like(wdb, "workspace_up_%")
   mb2_exec(wdb, "DROP TABLE IF EXISTS workspace_up_session_replaced; DROP TABLE IF EXISTS workspace_up_sessions; DROP TABLE IF EXISTS workspace_up_meta; DELETE FROM session_up_job_rows; UPDATE session_up_job_meta SET fresh=0;")
-  let sess_list = ["a", "b", "home", "oddé", "gone"]
   mb2_tx(wdb, fn(tx : sql_db::Db) -> Unit {
     mb2_run(tx, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('a','ember','thread','claude','cc','/w','a',1,1,'WA'),('b','ember','thread','claude','cc','/w','b',1,1,'WB'),('home','ember','thread','claude','cc','/w','home',1,1,NULL),('oddé','ember','thread','claude','cc','/w','oddé',1,1,'WA')", [])
-    for i in 0..<600 {
-      mb2_run(tx, "INSERT INTO jobs(id,token,session_key,state,port,name,command,cwd,started_at,log) VALUES(?1,?1,?2,'running',NULL,'','','',?3,'')", [base_codec::json_str("run-" + i.to_string()), base_codec::json_str(sess_list[i % 5]), base_codec::json_int(i)])
-    }
-    for i in 0..<2500 {
-      mb2_run(tx, "INSERT INTO jobs(id,token,session_key,state,port,name,command,cwd,started_at,log) VALUES(?1,?1,?2,'exited',?3,'','','',?4,'')", [base_codec::json_str("svc-" + i.to_string()), base_codec::json_str(sess_list[i % 5]), base_codec::json_int(9000 + (i % 700)), base_codec::json_int(i)])
-    }
-    for i in 0..<300 {
-      mb2_run(tx, "INSERT INTO jobs(id,token,session_key,state,port,name,command,cwd,started_at,log) VALUES(?1,?1,?2,'exited',NULL,'','','',?3,'')", [base_codec::json_str("done-" + i.to_string()), base_codec::json_str(sess_list[i % 5]), base_codec::json_int(i)])
-    }
+    let sess_case = "CASE i % 5 WHEN 0 THEN 'a' WHEN 1 THEN 'b' WHEN 2 THEN 'home' WHEN 3 THEN 'oddé' ELSE 'gone' END"
+    mb2_run(tx, "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 600) INSERT INTO jobs(id,token,session_key,state,port,name,command,cwd,started_at,log) SELECT 'run-' || i,'run-' || i," + sess_case + ",'running',NULL,'','','',i,'' FROM seq", [])
+    mb2_run(tx, "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 2500) INSERT INTO jobs(id,token,session_key,state,port,name,command,cwd,started_at,log) SELECT 'svc-' || i,'svc-' || i," + sess_case + ",'exited',9000 + (i % 700),'','','',i,'' FROM seq", [])
+    mb2_run(tx, "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 300) INSERT INTO jobs(id,token,session_key,state,port,name,command,cwd,started_at,log) SELECT 'done-' || i,'done-' || i," + sess_case + ",'exited',NULL,'','','',i,'' FROM seq", [])
   })
   match read_indexes(wdb) { Ok(_) => (); Err(e) => panic("read_indexes: " + e) }
   let mut wsteps = 0

@@ -1,0 +1,92 @@
+// Regression tests for bounded multi-line stderr tail retention in sessions_agents (Addresses FB-161 / FB-162).
+
+test "sessions_agents: multi-line JSON/Zod stderr error is preserved instead of truncated to last 3 closing braces" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let a = Agents::new_with(host, test_fmt_num)
+  a.told("{\"attach\":1,\"socket\":\"/x\"}")
+  let h = match a.state.sessions.get(1) {
+    Some(x) => x
+    None => panic("no session")
+  }
+  let zod_lines = [
+    "ZodError: Invalid configuration",
+    "{",
+    "  \"issues\": [",
+    "    {",
+    "      \"code\": \"invalid_type\",",
+    "      \"expected\": \"string\",",
+    "      \"received\": \"undefined\",",
+    "      \"path\": [",
+    "        \"providers\",",
+    "        \"deepseek\",",
+    "        \"apiKey\"",
+    "      ],",
+    "      \"message\": \"Required\"",
+    "    }",
+    "  ]",
+    "}",
+    "}",
+  ]
+  for i in 0..<zod_lines.length() {
+    said_on_stderr(h, zod_lines[i].to_bytes())
+  }
+  a.state.message(h, match js_json::parse("{\"op\":\"exit\",\"code\":1}") { Ok(v) => v; Err(_) => panic("parse") })
+  let exit_line = mem.stdout_lines[mem.stdout_lines.length() - 1]
+  assert(exit_line.contains("ZodError: Invalid configuration"))
+  assert(exit_line.contains("invalid_type"))
+  assert(exit_line.contains("apiKey"))
+  assert(exit_line.contains("Required"))
+  assert(exit_line.contains("]\\n}\\n}"))
+
+  a.close()
+  host.tick()
+  assert_holding_zero(host)
+}
+
+test "sessions_agents: stderr tail enforces 24-line and 1200 UTF-16 unit caps while keeping at least the latest line" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let a = Agents::new_with(host, test_fmt_num)
+  a.told("{\"attach\":1,\"socket\":\"/x\"}")
+  let h = match a.state.sessions.get(1) {
+    Some(x) => x
+    None => panic("no session")
+  }
+
+  // Case 1: 30 short lines -> capped to last 24 lines (line07..line30).
+  for i in 1..=30 {
+    let tag = if i < 10 { "line0" + i.to_string() } else { "line" + i.to_string() }
+    said_on_stderr(h, tag.to_bytes())
+  }
+  assert(h.stderr.length() == 24)
+  let joined_24 = join_u16_lines(h.stderr)
+  let s24 = js_json::sanitize_str(joined_24)
+  assert(!s24.contains("line06"))
+  assert(s24.contains("line07"))
+  assert(s24.contains("line30"))
+
+  // Case 2: lines exceeding 1200 UTF-16 code units -> oldest popped until joined length <= 1200.
+  h.stderr.clear()
+  let sb = StringBuilder::new()
+  for _ in 0..<250 {
+    sb.write_string("x")
+  }
+  let chunk250 = sb.to_string()
+  for i in 1..=6 {
+    let line = "L" + i.to_string() + ":" + chunk250
+    said_on_stderr(h, line.to_bytes())
+  }
+  // Each line is 253 units; 4 lines + 3 newlines = 1015 <= 1200; 5 lines + 4 newlines = 1269 > 1200.
+  assert(h.stderr.length() == 4)
+  let joined_cap = join_u16_lines(h.stderr)
+  assert(joined_cap.length() <= 1200)
+  let scap = js_json::sanitize_str(joined_cap)
+  assert(!scap.contains("L2:"))
+  assert(scap.contains("L3:"))
+  assert(scap.contains("L6:"))
+
+  a.close()
+  host.tick()
+  assert_holding_zero(host)
+}

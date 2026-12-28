@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "station_common"
 import "station_drivers"
@@ -103,7 +104,7 @@ test "parity(subagent-hook): real Claude driver hook command enforces all 15 sla
       Some(base_codec::Json::Arr(hs)) => {
         for h in hs {
           match base_codec::json_get(h, "command") {
-            Some(base_codec::Json::Str(c)) if c.contains("subagent-hook.mjs") => subagent_cmd = c
+            Some(base_codec::Json::Str(c)) if c.contains("'subagent-hook'") => subagent_cmd = c
             _ => ()
           }
         }
@@ -111,10 +112,14 @@ test "parity(subagent-hook): real Claude driver hook command enforces all 15 sla
       _ => ()
     }
   }
-  debug_assert(subagent_cmd != "", "PreToolUse includes subagent-hook.mjs command")
-  let argv = sh_extract_single_quoted(subagent_cmd)
-  debug_assert(argv.length() == 3, "driver hook command has [node, script, writes_csv]")
-  debug_assert(station_hooks_tui::is_subagent_hook_arg(argv[1]), "script path recognized by is_subagent_hook_arg")
+  debug_assert(subagent_cmd != "", "PreToolUse includes native subagent-hook command")
+  debug_assert(!subagent_cmd.contains(".mjs"), "PreToolUse omits .mjs script path")
+  let words = sh_extract_single_quoted(subagent_cmd)
+  debug_assert(words.length() == 3, "driver hook command has [native, subcommand, writes_csv]: " + subagent_cmd)
+  debug_assert(words[0] == "/opt/stillfail/assets/agents/stillfail-station-pion", "the native program first: " + words[0])
+  debug_assert(words[1] == "subagent-hook", "native subcommand: " + words[1])
+  let argv = [words[0], words[1], words[2]]
+  debug_assert(station_hooks_tui::is_subagent_hook_arg(argv[1]), "subcommand recognized by is_subagent_hook_arg")
 
   let spoken = station_drivers::slack_spoken()
   debug_assert(spoken.length() == 15, "production slack_spoken() has all 15 entries")
@@ -124,7 +129,7 @@ test "parity(subagent-hook): real Claude driver hook command enforces all 15 sla
   // 2. Cross-check SPEAKS against real station_tools() catalog (subagent-hook.test.ts:124-128).
   let all_tools = station_tools::station_tools()
   let speaks = station_tools::speaks_tools()
-  let expected_speaks = ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure", "project_manage"]
+  let expected_speaks = ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure"]
   debug_assert(speaks.length() == expected_speaks.length(), "SPEAKS length matches Node")
   for idx in 0..<speaks.length() {
     let t = speaks[idx]
@@ -174,8 +179,9 @@ test "parity(subagent-hook): real Claude driver hook command enforces all 15 sla
   debug_assert(sh_run(old_argv, "{\"agent_id\":\"a1\",\"tool_name\":\"mcp__stillfail__slack_api\",\"tool_input\":{\"method\":\"chat.postMessage\"}}") == "", "old argv allows slack_api")
 }
 
-test "parity(tools-reach): standalone http.port 0 overrides remembered port and out-of-range fails" {
-  let root = station_sys::tmpdir() + "/stillfail-mcp-port-" + getpid().to_string()
+test "parity(tools-reach): standalone http.port 0 overrides remembered port and out-of-range fails" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-mcp-port-" + unsafe { getpid() }.to_string()
   let data = root + "/.stillfail"
   let _ = station_sys::mkdir_p(data + "/run")
   let _ = station_sys::write_file_atomic(station_ops::mcp_port_file(data), "{\"port\":49123}\n".to_bytes(), 384)

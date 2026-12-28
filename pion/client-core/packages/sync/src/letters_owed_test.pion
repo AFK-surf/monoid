@@ -1,0 +1,497 @@
+// A single summary read that failed is asked for again as the station is reached again, on its idle lane.
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "views"
+import "wire"
+
+fn owed_id(path : String) -> Int {
+  for id in 11..<200 { if path == "/threads/" + id.to_string() { return id } }
+  -1
+}
+
+/// The threads whose summary is on its way.
+fn GapRig::out(self : GapRig) -> Array[Int] {
+  let ids : Array[Int] = []
+  for i in 0..<self.remote.asked.length() {
+    let id = owed_id(self.remote.asked[i].1)
+    if id > 0 && !self.remote.answered[i] { ids.push(id) }
+  }
+  ids
+}
+
+fn GapRig::ready(self : GapRig) -> Unit {
+  let _ = self.core.rt.run_ready()
+  self.core.rt.advance(0)
+  let _ = self.core.rt.run_ready()
+}
+
+/// Refuse every other read, so only summary reads can hold the lane.
+fn GapRig::settle(self : GapRig) -> Unit {
+  for _ in 0..<20 {
+    self.ready()
+    let mut more = false
+    for i in 0..<self.remote.asked.length() {
+      let (_, path, _, k) = self.remote.asked[i]
+      if !self.remote.answered[i] && owed_id(path) < 0 {
+        self.remote.answered[i] = true
+        more = true
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+      }
+    }
+    if !more { return }
+  }
+  panic("the station's other reads do not end")
+}
+
+fn GapRig::open_stream(self : GapRig, resumed : Bool) -> Unit {
+  let ev = self.core.events
+  ev.stream_numbered()
+  ev.set_state(ConnectionState::Connected)
+  self.core.station_stream_opened(OR_ST, resumed~)
+}
+
+fn GapRig::reopen(self : GapRig, resumed : Bool) -> Unit {
+  self.core.events.set_state(ConnectionState::Disconnected("lost"))
+  self.open_stream(resumed)
+  self.settle()
+}
+
+/// End the oldest summary read of thread `id`: a status, or 0 for a connection lost.
+fn GapRig::fail(self : GapRig, id : Int, status : Int) -> Unit {
+  let path = "/threads/" + id.to_string()
+  if status > 0 {
+    self.remote.answer("GET", path, status, "{}")
+  } else {
+    for i in 0..<self.remote.asked.length() {
+      let (_, p, _, k) = self.remote.asked[i]
+      if p == path && !self.remote.answered[i] {
+        self.remote.answered[i] = true
+        k(effect::Exit::Failed(effect::EffectError::Custom("connection lost")))
+        break
+      }
+    }
+  }
+  self.ready()
+}
+
+fn GapRig::reads(self : GapRig, count : Int, why : String) -> Unit {
+  let sent = self.remote.count("GET", "/threads/11")
+  cws_must(sent == count, why + ": expected " + count.to_string() + " summary requests, got " + sent.to_string())
+}
+
+/// Thread 11 holds 10 letters, the station has 12, and the one read of it ended with `status`.
+fn owed_rig(status : Int) -> GapRig {
+  let t = gap_rig(10)
+  t.open_stream(true)
+  t.settle()
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 12, 12))
+  t.tick(1)
+  t.fail(11, status)
+  t.check(10, 10)
+  t
+}
+
+test "letters owed: a lost or refused-for-now read is repaired once by either kind of reconnect" {
+  for status in [0, 408, 429, 500, 503] {
+    for resumed in [true, false] {
+      let t = owed_rig(status)
+      t.core.rt.advance(1000)
+      t.settle()
+      t.reads(1, "no retry while the stream stays open")
+      t.reopen(resumed)
+      t.reads(2, "status " + status.to_string())
+      let head = t.remote.heads[t.remote.heads.length() - 1]
+      cws_must(header_said(head, WAKE_HEADER).is_none() && header_said(head, P2P_DIAL_HEADER).is_none(), "a passive read")
+      t.answer(12, 12)
+      t.check(12, 12)
+      t.reopen(resumed)
+      t.reads(2, "repaired, nothing owed")
+      t.close()
+    }
+  }
+}
+
+test "letters owed: a final refusal is not asked again" {
+  for status in [400, 401, 403, 404] {
+    let t = owed_rig(status)
+    t.reopen(true)
+    t.reads(1, "status " + status.to_string())
+    t.close()
+  }
+}
+
+test "letters owed: a read that keeps failing is asked once each time the stream opens" {
+  let t = owed_rig(503)
+  for i in 0..<4 {
+    t.reopen(i % 2 == 0)
+    t.reads(i + 2, "one round")
+    t.fail(11, 503)
+    t.settle()
+    t.reads(i + 2, "no second round")
+  }
+  t.close()
+}
+
+test "letters owed: a failed repair waits, and the next ordinary reply repairs it" {
+  let t = gap_rig(10)
+  t.detail("s", [race_row(11, 9, 9)])
+  t.tick(1)
+  t.fail(11, 503)
+  for _ in 0..<5 { t.core.rt.advance(1000); t.ready() }
+  t.reads(1, "no retry of its own")
+  t.check(10, 10)
+  t.detail("s", [race_row(11, 12, 12)])
+  t.tick(1)
+  t.check(12, 12)
+  t.close()
+}
+
+test "letters owed: a new letter does not wait behind the owed read" {
+  let t = owed_rig(503)
+  let sync = t.core.station_sync(OR_ST)
+  guard sync is Some(sy) else { panic("no sync") }
+  let busy = sy.lane.foreground_begin()
+  t.reopen(true)
+  t.reads(1, "the lane is busy")
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 13, 13))
+  t.tick(2)
+  t.answer(13, 13)
+  t.check(13, 13)
+  busy()
+  t.settle()
+  t.reads(2, "the owed read is let go")
+  t.close()
+}
+
+test "letters owed: streams opening in quick succession queue one read" {
+  let t = owed_rig(503)
+  guard t.core.station_sync(OR_ST) is Some(sy) else { panic("no sync") }
+  let busy = sy.lane.foreground_begin()
+  for i in 0..<5 { t.reopen(i % 2 == 0) }
+  t.open_stream(true)
+  t.open_stream(true)
+  t.settle()
+  t.reads(1, "waits for the lane")
+  busy()
+  t.settle()
+  t.reads(2, "one read of six openings")
+  t.fail(11, 503)
+  t.settle()
+  t.reads(2, "no other opening's read was left waiting")
+  t.reopen(true)
+  t.reads(3, "the next opening")
+  t.reopen(true)
+  t.reads(3, "none beside the one on its way")
+  t.answer(12, 12)
+  t.settle()
+  t.reads(3, "a success ends it")
+  t.check(12, 12)
+  t.close()
+}
+
+test "letters owed: a read sent before the stream opened again and failing after it gets that turn" {
+  let t = gap_rig(10)
+  t.open_stream(true)
+  t.settle()
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 12, 12))
+  t.tick(1)
+  t.reopen(true)
+  t.reads(1, "still on its way")
+  t.fail(11, 0)
+  t.settle()
+  t.reads(2, "the turn it missed")
+  // The same for a read the lane itself has out.
+  t.reopen(true)
+  t.fail(11, 503)
+  t.settle()
+  t.reads(3, "the lane's own read")
+  t.fail(11, 503)
+  t.settle()
+  t.reads(3, "sent on this stream: no more")
+  t.reopen(true)
+  t.answer(12, 12)
+  t.reads(4, "the next stream")
+  t.check(12, 12)
+  t.close()
+}
+
+test "letters owed: nothing is asked of a station whose stream is down" {
+  let t = owed_rig(503)
+  guard t.core.station_sync(OR_ST) is Some(sy) else { panic("no sync") }
+  let busy = sy.lane.foreground_begin()
+  t.reopen(true)
+  t.core.events.set_state(ConnectionState::Disconnected("asleep"))
+  busy()
+  t.settle()
+  t.reads(1, "asleep")
+  t.reopen(true)
+  t.reads(2, "awake again")
+  t.close()
+}
+
+test "letters owed: 64 a station, one on its way, after an opened chat's reads" {
+  let t = gap_rig(10)
+  t.open_stream(true)
+  t.settle()
+  for id in 100..<165 {
+    prb_exec(t.core.db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/a'," + id.to_string() + ",1,1,'" + race_row(id, 10, 10) + "')")
+    t.core.schedule_read_summary(OR_ST, id, t.core.rt.now())
+  }
+  t.ready()
+  t.core.rt.advance(views::EVENTS_COALESCE_MS)
+  t.ready()
+  cws_must(t.out().length() == 65, "65 reads out")
+  for id in 100..<165 { t.fail(id, 503) }
+  cws_must(t.core.summaries_owed(OR_ST).length() == 64 && !t.core.read_recovery.summary_due.contains(rr_thread_key(OR_ST, 164)), "the last one is let go")
+  t.core.events.set_state(ConnectionState::Disconnected("lost"))
+  let from = t.remote.asked.length()
+  t.open_stream(true)
+  // The app's next message, waiting while the stream's opening is handled, opens a cold chat.
+  let _ = t.core.rt.run_ready()
+  t.core.schedule_chat_open_cold(OR_ST, 190, true, None)
+  t.ready()
+  let mut chat = -1
+  let mut owed = -1
+  let mut sent = ""
+  for i in from..<t.remote.asked.length() {
+    let (m, path, body, _) = t.remote.asked[i]
+    sent = sent + "\n" + m + " " + path + " " + body
+    if chat < 0 && (path + body).contains("/threads/190") { chat = i }
+    if owed < 0 && owed_id(path) >= 100 && owed_id(path) < 165 { owed = i }
+  }
+  cws_must(chat >= 0 && owed > chat, "the opened chat goes first:" + sent)
+  let mut done = 0
+  for _ in 0..<80 {
+    t.settle()
+    let ids : Array[Int] = []
+    for id in t.out() { if id != 190 { ids.push(id) } }
+    cws_must(ids.length() <= 1, "one at a time, got " + ids.length().to_string())
+    if ids.length() == 0 { break }
+    t.remote.answer("GET", "/threads/" + ids[0].to_string(), 200, race_row(ids[0], 12, 12))
+    done += 1
+  }
+  cws_must(done == 64 && t.core.summaries_owed(OR_ST).length() == 0, "all repaired, got " + done.to_string())
+  t.close()
+}
+
+test "letters owed: the account, access, station or thread gone lets go of it" {
+  for mode in ["account", "auth", "station", "removed", "deleted"] {
+    let t = owed_rig(503)
+    let core = t.core
+    if mode == "account" { core.read_recovery.clear() }
+    if mode == "auth" { let _ = core.auth.bump_workspace("ws") }
+    if mode == "station" { core.read_recovery.drop_stations([OR_ST]) }
+    if mode == "removed" {
+      let _ = batch_ok(core.events.apply_sse_batch([wire::Event::{ id: None, name: "thread-removed", data: "{\"id\":11}" }]))
+      cws_must(core.summaries_owed(OR_ST).length() == 0, "let go with the thread")
+    }
+    if mode == "deleted" {
+      batch_ok(core.db.flush_soon())
+      prb_exec(core.db, "DELETE FROM thread WHERE id = 11")
+    }
+    t.reopen(true)
+    t.reads(1, mode)
+    cws_must(core.summaries_owed(OR_ST).length() == 0, "nothing owed: " + mode)
+    t.close()
+  }
+}
+
+test "letters owed: a late reply never brings a removed thread back" {
+  for lane in [true, false] {
+    let t = if lane { owed_rig(503) } else { gap_rig(10) }
+    if lane { t.reopen(true) } else {
+      t.core.letters_told(OR_ST, cws_letters_payload(11, 12, 12))
+      t.tick(1)
+    }
+    cws_must(t.out().length() == 1, "on its way")
+    let _ = batch_ok(t.core.events.apply_sse_batch([wire::Event::{ id: None, name: "thread-removed", data: "{\"id\":11}" }]))
+    t.answer(12, 12)
+    cws_must(batch_ok(store::get_thread(t.core.db, OR_ST, 11)).is_none(), "removed thread revived")
+    // The lane goes on after a read whose thread is gone.
+    guard t.core.station_sync(OR_ST) is Some(sy) else { panic("no sync") }
+    t.settle()
+    cws_must(!sy.lane.busy(), "lane released")
+    t.close()
+  }
+}
+
+test "letters owed: nothing owed asks nothing and reads nothing" {
+  let t = gap_rig(10)
+  batch_ok(t.core.db.flush_soon())
+  let start = t.sh.ran.length()
+  for th in t.core.summaries_owed(OR_ST) { t.core.reread_owed_summary(OR_ST, th) }
+  t.ready()
+  cws_must(t.sh.ran.length() == start && t.remote.count("GET", "/threads/11") == 0, "no statement and no request")
+  t.close()
+}
+
+// Only what comes out is held here: two asks of one thread are made one before they are sent.
+test "letters owed: a detail whose batch is lost ends in one read" {
+  let t = gap_rig(10)
+  batch_ok(t.core.db.flush_soon())
+  prb_exec(t.core.db, "CREATE TRIGGER lose_batch BEFORE INSERT ON session_detail BEGIN SELECT RAISE(ROLLBACK,'lost'); END")
+  let losses = t.core.db.soon_losses
+  t.detail("s", [race_row(11, 9, 9)])
+  cws_must(t.core.db.soon_losses > losses, "the batch was lost")
+  t.check(10, 10)
+  t.tick(1)
+  t.answer(10, 10)
+  t.tick(1)
+  t.close()
+}
+
+/// The link's health as the mesh tells it under one stream: down, then back, without the stream opening again.
+fn GapRig::health(self : GapRig) -> (Bool) -> Unit {
+  let ev = self.core.events
+  let held : Array[(effect::Exit[Bool]) -> Unit] = []
+  ev.link.opened()
+  ev.run_health_watch_k(self.core.rt, fn(_up : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit { held.push(k) }, ev.stream_epoch, true, fn(_ : effect::Exit[Unit]) -> Unit {})
+  fn(up : Bool) -> Unit {
+    let k = held[held.length() - 1]
+    k(effect::Exit::Succeeded(up))
+    cws_must((ev.connection_state() is ConnectionState::Connected) == up, "the link follows its health")
+  }
+}
+
+test "letters owed: a link back under the same stream asks once each time" {
+  let t = owed_rig(503)
+  let up = t.health()
+  let epoch = t.core.events.live_epoch()
+  for i in 0..<3 {
+    up(false)
+    t.settle()
+    t.reads(i + 1, "down")
+    up(true)
+    t.settle()
+    t.reads(i + 2, "back")
+    t.fail(11, 503)
+    t.settle()
+    t.reads(i + 2, "no second round")
+  }
+  // The stream opens in the turn its link came back: still one read.
+  up(false)
+  up(true)
+  t.open_stream(true)
+  t.settle()
+  t.reads(5, "both at once")
+  t.fail(11, 503)
+  t.settle()
+  t.reads(5, "neither left a round over")
+  up(false)
+  up(true)
+  t.settle()
+  t.answer(12, 12)
+  t.check(12, 12)
+  cws_must(t.core.events.live_epoch() == epoch + 1L, "only the stream's opening counts there")
+  t.close()
+}
+
+test "letters owed: a read out while the link went and came back gets that turn" {
+  let t = gap_rig(10)
+  t.open_stream(true)
+  t.settle()
+  let up = t.health()
+  t.core.letters_told(OR_ST, cws_letters_payload(11, 12, 12))
+  t.tick(1)
+  up(false)
+  up(true)
+  t.settle()
+  t.reads(1, "still on its way")
+  t.fail(11, 0)
+  t.settle()
+  t.reads(2, "the turn it missed")
+  t.fail(11, 503)
+  t.settle()
+  t.reads(2, "sent on the link as it is now: no more")
+  t.close()
+}
+
+test "letters owed: a read whose place comes while the link is away is asked for as it is back" {
+  let t = owed_rig(503)
+  guard t.core.station_sync(OR_ST) is Some(sy) else { panic("no sync") }
+  let busy = sy.lane.foreground_begin()
+  t.reopen(true)
+  let up = t.health()
+  up(false)
+  busy()
+  t.settle()
+  t.reads(1, "away")
+  up(true)
+  t.settle()
+  t.reads(2, "back")
+  t.answer(12, 12)
+  t.check(12, 12)
+  t.close()
+}
+
+test "letters owed: records from before an authorization boundary take no place" {
+  for whole in [false, true] {
+    let t = gap_rig(10)
+    let core = t.core
+    let me = fn(role : String, seq : Int64) -> Unit {
+      guard core.commit_cloud_me(mt_make_me("s1", "a@example.com", [("ws", "W", role)]), req_seq=seq) is Ok(_) else { panic("me refused") }
+    }
+    me("admin", 1L)
+    t.open_stream(true)
+    t.settle()
+    for id in 100..<164 {
+      prb_exec(core.db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/a'," + id.to_string() + ",1,1,'" + race_row(id, 10, 10) + "')")
+      core.schedule_read_summary(OR_ST, id, core.rt.now())
+    }
+    t.ready()
+    core.rt.advance(views::EVENTS_COALESCE_MS)
+    t.ready()
+    for id in 100..<164 { t.fail(id, 503) }
+    cws_must(core.summaries_owed(OR_ST).length() == 64, "64 owed")
+    let gen = core.auth.workspace_auth_gen("ws")
+    // The person's role moves, or every workspace's authorization at once.
+    if whole { let _ = core.auth.bump_all() } else { me("owner", 2L) }
+    cws_must(core.auth.workspace_auth_gen("ws") != gen, "the authorization moved")
+    cws_must(core.summaries_owed(OR_ST).length() == 0, "none owed under the new one")
+    if !whole {
+      for key in core.read_recovery.summary_due.keys() { cws_must(!key.starts_with(OR_ST), "still held: " + key) }
+    }
+    core.letters_told(OR_ST, cws_letters_payload(11, 12, 12))
+    t.tick(1)
+    t.fail(11, 503)
+    cws_must(core.summaries_owed(OR_ST) == [11], "the new failure is kept")
+    t.reopen(true)
+    t.reads(2, "and repaired")
+    cws_must(t.out() == [11], "nothing from before is asked for")
+    t.answer(12, 12)
+    t.check(12, 12)
+    t.close()
+  }
+}
+
+test "letters owed: a thread deleted, itself or with its last session, is let go of at any step" {
+  for name in ["thread-removed", "session-removed"] {
+    for step in ["waiting", "out", "owed"] {
+      let what = name + " " + step
+      let t = if step == "owed" { owed_rig(503) } else { gap_rig(10) }
+      let core = t.core
+      prb_exec(core.db, "INSERT INTO thread_member(station,thread,session) VALUES ('ws/a',11,'gone')")
+      if step != "owed" {
+        t.open_stream(true)
+        t.settle()
+        core.letters_told(OR_ST, cws_letters_payload(11, 12, 12))
+        t.ready()
+        if step == "out" { t.tick(1) }
+      }
+      cws_must(core.read_recovery.summary_due.contains(rr_thread_key(OR_ST, 11)), "held before: " + what)
+      let data = if name == "thread-removed" { "{\"id\":11}" } else { "{\"key\":\"gone\"}" }
+      let _ = batch_ok(core.events.apply_sse_batch([wire::Event::{ id: None, name, data }]))
+      cws_must(batch_ok(store::get_thread(core.db, OR_ST, 11)).is_none(), "deleted: " + what)
+      cws_must(!core.read_recovery.summary_due.contains(rr_thread_key(OR_ST, 11)), "still held: " + what)
+      core.rt.advance(views::EVENTS_COALESCE_MS)
+      t.settle()
+      t.reopen(true)
+      t.reads(if step == "waiting" { 0 } else { 1 }, what)
+      if step == "out" { t.answer(12, 12) }
+      cws_must(batch_ok(store::get_thread(core.db, OR_ST, 11)).is_none(), "brought back: " + what)
+      t.close()
+    }
+  }
+}

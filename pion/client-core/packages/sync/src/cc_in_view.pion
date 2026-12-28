@@ -236,14 +236,14 @@ pub fn ClientCore::set_dials_later(self : ClientCore, f : (String) -> Bool) -> U
 
 /// A station waiting to be dialed was dialed or waits no more (`#dialedChanged`): those waiting for it look again.
 pub fn ClientCore::dialed_changed(self : ClientCore) -> Unit {
-  if self.in_view.dial_waits.length() == 0 {
-    return
+  if self.in_view.dial_waits.length() > 0 {
+    let waits = self.in_view.dial_waits.copy()
+    self.in_view.dial_waits.clear()
+    for w in waits {
+      (w.0)()
+    }
   }
-  let waits = self.in_view.dial_waits.copy()
-  self.in_view.dial_waits.clear()
-  for w in waits {
-    (w.0)()
-  }
+  self.jobs_dialed_changed()
 }
 
 /// `go` once no station of `ws` (of any, `""`) waits to be dialed behind the workspace in view (`link.ts` `dialed`):

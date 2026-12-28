@@ -1,0 +1,450 @@
+// A station added by a code (`cc_station_pair.pion`), the machine's end and the cloud's mailbox played here: in safe
+// mode the person's one yes joins the machine and signs it in, a wrong code is found out and counted, and nothing the
+// cloud says of the machine is believed without the key the code makes.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "form"
+import "pair"
+import "protocol"
+
+let SP_STATION : String = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+
+fn sp_random(seed : Int) -> (Int) -> Bytes {
+  let at = [seed]
+  fn(n : Int) -> Bytes {
+    let b = Bytes::new(n)
+    for i in 0..<n {
+      b[i] = ((at[0] * 41 + i * 13 + 7) & 255).to_byte()
+    }
+    at[0] = at[0] + 1
+    b
+  }
+}
+
+/// The world a pairing goes on in, and the machine's end.
+struct SpWorld {
+  rt : effect::Runtime
+  core : ClientCore
+  cloud : RoCloud
+  mut n : Int
+  mut at : Int
+  mut conn : Int
+  mut key : Bytes
+  /// The mailbox what the machine says comes by.
+  mut pairing : String
+}
+
+fn sp_pairing(core : ClientCore) -> Option[core_bus::TypedStationPairing] {
+  core.joinable_value(LW_WS).pairing
+}
+
+fn sp_pair_str(core : ClientCore, f : (core_bus::TypedStationPairing) -> Option[String]) -> String {
+  match sp_pairing(core) { Some(p) => f(p).unwrap_or(""); None => "" }
+}
+
+fn sp_stage(w : SpWorld) -> String {
+  match sp_pairing(w.core) { Some(p) => p.stage; None => "" }
+}
+
+/// The next call of the cloud's not answered yet whose line holds `what`, answered.
+fn SpWorld::answer(self : SpWorld, what : String, said : String) -> String {
+  while self.at < self.cloud.asked.length() {
+    let i = self.at
+    self.at = i + 1
+    if self.cloud.asked[i].contains(what) {
+      self.cloud.answer(self.rt, i, Ok(rg_json(said)))
+      return self.cloud.asked[i]
+    }
+  }
+  panic("the cloud was not asked " + what + ": " + self.cloud.asked.join(" | "))
+}
+
+fn SpWorld::refuses(self : SpWorld, what : String) -> Unit {
+  while self.at < self.cloud.asked.length() {
+    let i = self.at
+    self.at = i + 1
+    if self.cloud.asked[i].contains(what) {
+      self.cloud.answer(self.rt, i, Err(protocol::CoreError::{ code: "forbidden", message: "no" }))
+      return
+    }
+  }
+  panic("the cloud was not asked " + what)
+}
+
+fn SpWorld::tell(self : SpWorld, fields : String) -> Unit {
+  self.n = self.n + 1
+  self.core.on_cloud_event("u-alice", CloudEvent::Other("station_pairing", rg_json("{\"type\":\"station_pairing\",\"id\":\"" + self.pairing + "\",\"n\":" + self.n.to_string() + "," + fields + "}")))
+  let _ = self.rt.run_ready()
+}
+
+fn SpWorld::says(self : SpWorld, data : String) -> Unit {
+  self.tell("\"event\":\"said\",\"conn\":" + self.conn.to_string() + ",\"data\":" + data)
+}
+
+fn sp_begun(rt : effect::Runtime, core : ClientCore, tasks : Bool) -> SpWorld {
+  let cloud = ro_cloud(core)
+  core.set_pair_random(sp_random(3))
+  let w = SpWorld::{ rt, core, cloud, n: 0, at: 0, conn: 0, key: Bytes::new(64), pairing: "p1" }
+  rg_must(lw_call(core, 1, "station.pair", "{\"workspace\":\"" + LW_WS + "\"" + (if tasks { ",\"tasks\":true" } else { "" }) + "}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  rg_must(sp_stage(w) == "making", "a code is being made")
+  let _ = w.answer("POST /v1/workspaces/" + LW_WS + "/pairings ", "{\"id\":\"p1\",\"slot\":\"K7\",\"install\":\"curl -fsSL https://c/i | sh -s {code}\",\"installWindows\":\"& ([scriptblock]::Create((irm https://c/ps))) {code}\",\"installDocker\":\"docker run x {code}\"}")
+  rg_must(sp_stage(w) == "waiting", "the code is shown")
+  w
+}
+
+/// The machine comes with `secret` (the app's own where None): its start said, and the app's answer to it.
+fn SpWorld::comes(self : SpWorld, secret : Option[String]) -> Bool {
+  self.conn = self.conn + 1
+  let mine = match secret {
+    Some(s) => s
+    None => {
+      let code = sp_pair_str(self.core, fn(p) { p.code })
+      match pair::typed_station_code(code) { Some((_, s)) => s; None => panic("no code shown: " + code) }
+    }
+  }
+  let p = pair::pake_start(mine, pair::station_pair_session(SP_STATION, "K7"), sp_random(80 + self.conn))
+  self.says("{\"t\":\"start\",\"station\":\"" + SP_STATION + "\",\"share\":\"" + pair::share_hex(p.share()) + "\",\"host\":\"studio\",\"os\":\"macOS 26.1\",\"about\":\"Apple M4, 16 GB\",\"user\":\"lin\",\"version\":\"9\"}")
+  let line = self.answer("\"t\":\"share\"", "{\"sent\":true}")
+  let said = rg_at(rg_json(line.slice(line.index_of("{\"conn\""), line.length())), "data")
+  self.key = match pair::pake_key_v2(p, pair::share_of_hex(rg_str(said, "share")).unwrap_or(Bytes::new(0)), pair::Side::New) { Some(k) => k; None => panic("no key") }
+  pair::station_pair_said(self.key, "share", [], rg_str(said, "mac"))
+}
+
+fn SpWorld::proves(self : SpWorld) -> Unit {
+  self.says("{\"t\":\"proof\",\"mac\":\"" + pair::station_pair_mac(self.key, "proof", ["studio", "macOS 26.1", "Apple M4, 16 GB", "lin", "9"]) + "\"}")
+}
+
+fn SpWorld::joined(self : SpWorld) -> Unit {
+  self.says("{\"t\":\"done\",\"mac\":\"" + pair::station_pair_mac(self.key, "done", []) + "\"}")
+}
+
+/// What the machine was given, checked as it checks it: (token, lock, rig).
+fn SpWorld::granted(self : SpWorld) -> (String, String, String) {
+  let line = self.answer("\"t\":\"grant\"", "{\"sent\":true}")
+  let g = rg_at(rg_json(line.slice(line.index_of("{\"conn\""), line.length())), "data")
+  let (token, lock, rig) = (rg_str(g, "token"), rg_str(g, "lock"), rg_str(g, "rig"))
+  rg_must(pair::station_pair_said(self.key, "grant", [token, lock, rig], rg_str(g, "mac")), "the grant is under the key")
+  (token, lock, rig)
+}
+
+test "station pairing: a cloud from before codes ends it by its code, its own words not shown" {
+  let rt = effect::Runtime::new()
+  let (core, _, _) = rg_core(rt, "sp-old", lw_seed(247), LwStation::new(rt))
+  let cloud = ro_cloud(core)
+  core.set_pair_random(sp_random(3))
+  rg_must(lw_call(core, 1, "station.pair", "{\"workspace\":\"" + LW_WS + "\"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  let mut at = 0
+  while at < cloud.asked.length() && !cloud.asked[at].contains("/pairings ") { at = at + 1 }
+  rg_must(at < cloud.asked.length(), "the cloud was asked")
+  cloud.answer(rt, at, Err(protocol::CoreError::{ code: "not_found", message: "not found" }))
+  let _ = rt.run_ready()
+  rg_must(sp_pair_str(core, fn(p) { Some(p.stage) }) == "failed", "over")
+  rg_must(sp_pair_str(core, fn(p) { p.error }) == "", "no words of the cloud's: " + sp_pair_str(core, fn(p) { p.error }))
+}
+
+fn sp_asked(w : SpWorld, what : String) -> Bool {
+  for a in w.cloud.asked {
+    if a.contains(what) { return true }
+  }
+  false
+}
+
+test "station pairing: in safe mode one yes gives the machine its token and lock, and signs it in as it joined" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "sp-safe", lw_seed(241), st)
+  let asked : Array[String] = []
+  core.set_lock_ask_person(fn(reason : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+    asked.push(reason)
+    k(Ok(()))
+  })
+  let locks = LwCloud::new(rt)
+  locks.wire(core)
+  let w = sp_begun(rt, core, false)
+  let shown = match sp_pairing(core) { Some(p) => p; None => panic("no pairing") }
+  let code = shown.code.unwrap_or("")
+  rg_must(code.starts_with("K7") && code.length() == 7, "the code: " + code)
+  rg_must(shown.install.unwrap_or("") == "curl -fsSL https://c/i | sh -s " + code, "the command holds the code: " + shown.install.unwrap_or(""))
+  rg_must(shown.install_windows.unwrap_or("") == "& ([scriptblock]::Create((irm https://c/ps))) " + code, "the Windows command holds the code: " + shown.install_windows.unwrap_or(""))
+  rg_must(shown.install_docker.unwrap_or("") == "docker run x " + code, "the container's too")
+  rg_must(shown.unsigned != Some(true), "this device signs")
+  // the cloud was told the slot's workspace alone, never the secret
+  for a in w.cloud.asked { rg_must(!a.contains(code.slice(3, 7)) && !a.contains(code), "the code told the cloud: " + a) }
+
+  w.tell("\"event\":\"arrived\",\"host\":\"studio\",\"os\":\"macOS\"")
+  rg_must(sp_stage(w) == "arrived" && sp_pair_str(core, fn(p) { p.host }) == "studio" && sp_pair_str(core, fn(p) { p.station }) == "", "installing, no station before proved")
+  rg_must(w.comes(None), "the app proves the code first")
+  w.proves()
+  rg_must(sp_stage(w) == "asking", "waiting for the person: " + sp_stage(w))
+  rg_must(!sp_asked(w, "/enrollments ") && asked.length() == 0, "no token before the yes, nobody asked yet")
+  let _ = w.answer("\"t\":\"wait\"", "{\"sent\":true}")
+
+  let seen = match sp_pairing(core) { Some(p) => p; None => panic("no pairing") }
+  rg_must(seen.os == Some("macOS 26.1") && seen.about == Some("Apple M4, 16 GB") && seen.user == Some("lin") && seen.name == Some("studio"), "what it says of itself: " + seen.os.unwrap_or("") + " " + seen.name.unwrap_or(""))
+  // the person calls it something else
+  rg_must(lw_call(core, 2, "station.pairConfirm", "{\"workspace\":\"" + LW_WS + "\",\"name\":\" den \"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  rg_must(asked.length() == 1, "the person asked once: " + asked.length().to_string())
+  let minted = w.answer("/enrollments ", "{\"token\":\"tok\",\"install\":\"i\",\"command\":\"c\"}")
+  rg_must(minted.contains("\"name\":\"den\""), "called as the person said: " + minted)
+  // (the lock read again for its head: the workspace's other station is away, the cloud answers none newer)
+  rg_unreached(st, "GET /lock?after=0 ")
+  while locks.waiting() > 0 { locks.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([]))])) }
+  let reads = locks.asked.length()
+  let (token, lock, rig) = w.granted()
+  rg_must(token == "tok" && is_hex64(lock) && rig == "", "token and lock: " + token + " " + lock)
+  rg_must(sp_stage(w) == "joining", "joining")
+
+  w.joined()
+  let _ = rt.run_ready()
+  rg_must(locks.waiting() == 1, "signed into the lock, by the yes already given: " + sp_stage(w))
+  let (_, _, path, entry) = locks.asked[reads]
+  rg_must(path == "/v1/workspaces/" + LW_WS + "/lock" && entry.contains("\"kind\":\"station\"") && entry.contains(SP_STATION), "the machine's own key: " + entry)
+  rg_must(asked.length() == 1, "asked no second time")
+  rg_must(sp_stage(w) == "joining", "not said joined before it is signed in")
+  locks.reply(200, base_codec::json_obj([]))
+  st.reply(200, "{\"head\":{\"seq\":1}}")
+  rg_must(sp_stage(w) == "joined" && sp_pair_str(core, fn(p) { p.station }) == SP_STATION, "joined: " + sp_stage(w))
+}
+
+test "station pairing: a mistyped code is counted, three end it, and a proof not made of the key is one of them" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "sp-wrong", lw_seed(242), st)
+  let w = sp_begun(rt, core, false)
+  rg_must(!w.comes(Some("2222")), "another code believes nothing")
+  w.says("{\"t\":\"wrong\"}")
+  rg_must(sp_stage(w) == "waiting" && (match sp_pairing(core) { Some(p) => p.wrong == Some(true); None => false }), "the code waits on, said wrong")
+  // (the cloud, or anyone between, making up the machine's proof)
+  rg_must(w.comes(None), "the right code")
+  w.says("{\"t\":\"proof\",\"mac\":\"" + "0".to_string() + "\"}")
+  rg_must(sp_stage(w) == "waiting" && !sp_asked(w, "/enrollments "), "no proof, no token")
+  rg_must(!w.comes(Some("3333")), "another code again")
+  w.says("{\"t\":\"wrong\"}")
+  rg_must(sp_stage(w) == "over", "the third ends it: " + sp_stage(w))
+  rg_must(sp_asked(w, "DELETE /v1/workspaces/" + LW_WS + "/pairings/K7/p1"), "the mailbox given back")
+  rg_must(sp_pair_str(core, fn(p) { p.code }) == "", "no code shown any more")
+}
+
+test "station pairing: a machine gone before it joined leaves the code waiting, and closing the panel tells it no" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "sp-gone", lw_seed(243), st)
+  let w = sp_begun(rt, core, false)
+  let _ = w.comes(None)
+  w.proves()
+  rg_must(sp_stage(w) == "asking", "asking")
+  w.tell("\"event\":\"left\",\"conn\":1")
+  rg_must(sp_stage(w) == "waiting", "the code waits again")
+  let _ = w.comes(None)
+  w.proves()
+  let _ = lw_call(core, 3, "station.pairEnd", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  let _ = w.answer("\"t\":\"refused\"", "{\"sent\":true}")
+  rg_must(sp_asked(w, "DELETE /v1/workspaces/" + LW_WS + "/pairings/K7/p1"), "the mailbox given back")
+  rg_must(sp_pairing(core).is_none(), "nothing is being added")
+}
+
+test "station pairing: what was told while the events socket was closed is read as it opens, in order and once" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "sp-away", lw_seed(244), st)
+  let w = sp_begun(rt, core, false)
+  core.station_pair_opened()
+  let _ = rt.run_ready()
+  let line = w.answer("GET /v1/workspaces/" + LW_WS + "/pairings/K7/p1 ", "{\"expires_at\":1,\"events\":[{\"n\":1,\"event\":\"arrived\",\"host\":\"studio\",\"os\":\"Linux\"}]}")
+  rg_must(line.ends_with("/pairings/K7/p1 "), "a read says nothing: " + line)
+  rg_must(sp_stage(w) == "arrived", "caught up: " + sp_stage(w))
+  // the same told again changes nothing; one ahead has all read
+  w.tell("\"event\":\"arrived\",\"host\":\"other\",\"os\":\"x\"")
+  rg_must(sp_pair_str(core, fn(p) { p.host }) == "studio", "taken once")
+  w.n = 4
+  w.tell("\"event\":\"expired\"")
+  rg_must(sp_stage(w) == "arrived", "one missed: read first")
+  let _ = w.answer("/pairings/K7/p1 ", "{\"expires_at\":1,\"events\":[{\"n\":5,\"event\":\"expired\"}]}")
+  rg_must(sp_stage(w) == "over", "then too old")
+}
+
+test "station pairing: this machine is asked about as it is pressed, joins with nothing more, and another's code shown meanwhile leaves it be" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "sp-here", lw_seed(245), st)
+  let held : Array[(Result[Unit, String]) -> Unit] = []
+  core.set_lock_ask_person(fn(_ : String, k : (Result[Unit, String]) -> Unit) -> Unit { held.push(k) })
+  let cloud = ro_cloud(core)
+  core.set_pair_random(sp_random(5))
+  let w = SpWorld::{ rt, core, cloud, n: 0, at: 0, conn: 0, key: Bytes::new(64), pairing: "p1" }
+  let _ = lw_call(core, 1, "station.pair", "{\"workspace\":\"" + LW_WS + "\",\"here\":true,\"name\":\"Studio\"}")
+  let _ = rt.run_ready()
+  rg_must(held.length() == 1 && cloud.asked.length() == 0, "asked before anything else")
+  (held[0])(Ok(()))
+  let _ = rt.run_ready()
+  let _ = w.answer("/pairings ", "{\"id\":\"p1\",\"slot\":\"K7\",\"install\":\"i -s -- {code}\",\"installWindows\":\"\"}")
+  let code = rg_str(rg_at(rg_frame(core, 1), "ok"), "code")
+  rg_must(code.starts_with("K7") && code.length() == 7, "answered with its code: " + code)
+  rg_must(sp_pairing(core).is_none(), "shown nowhere")
+  // 添加 station opened and closed meanwhile
+  let _ = lw_call(core, 2, "station.pair", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  let _ = w.answer("/pairings ", "{\"id\":\"p2\",\"slot\":\"M9\",\"install\":\"i -s -- {code}\",\"installWindows\":\"\"}")
+  let _ = lw_call(core, 3, "station.pairEnd", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  rg_must(sp_asked(w, "/pairings/M9/p2") && !sp_asked(w, "DELETE /v1/workspaces/" + LW_WS + "/pairings/K7/p1"), "only the one shown let go of")
+  let secret = match pair::typed_station_code(code) { Some((_, s)) => s; None => panic("the code") }
+  rg_must(w.comes(Some(secret)), "the app proves the code")
+  w.proves()
+  rg_must(sp_asked(w, "/enrollments ") && held.length() == 1, "its token made with nothing pressed, nobody asked again")
+}
+
+test "station pairing: this machine not said yes to is not added" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "sp-here-no", lw_seed(246), st)
+  core.set_lock_ask_person(fn(_ : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Err("cancelled")) })
+  let cloud = ro_cloud(core)
+  core.set_pair_random(sp_random(5))
+  let _ = lw_call(core, 1, "station.pair", "{\"workspace\":\"" + LW_WS + "\",\"here\":true,\"name\":\"Studio\"}")
+  let _ = rt.run_ready()
+  rg_must(base_codec::json_get(rg_frame(core, 1), "error").is_some() && cloud.asked.length() == 0, "refused, no code asked for")
+}
+
+test "station pairing: two windows show one code, the last to close ends it; another workspace's is its own" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "sp-windows", lw_seed(247), st)
+  let w = sp_begun(rt, core, false)
+  let code = sp_pair_str(core, fn(p) { p.code })
+  let _ = lw_call(core, 2, "station.pair", "{\"workspace\":\"" + LW_WS + "\",\"holder\":\"b\"}")
+  let _ = rt.run_ready()
+  rg_must(rg_str(rg_at(rg_frame(core, 2), "ok"), "code") == code, "the second window is given the same code")
+  let _ = lw_call(core, 3, "station.pairEnd", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  rg_must(sp_pair_str(core, fn(p) { p.code }) == code && !sp_asked(w, "DELETE "), "the first window closed, the second goes on")
+  let _ = lw_call(core, 4, "station.pairEnd", "{\"workspace\":\"" + LW_WS + "\",\"holder\":\"b\"}")
+  let _ = rt.run_ready()
+  rg_must(sp_pairing(core).is_none() && sp_asked(w, "DELETE "), "the last closed")
+}
+
+test "station pairing: with safe mode off too the person says yes, to one that only runs tasks if they say so; a token refused leaves it waiting" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "sp-open", lw_seed(248), st)
+  let w = sp_begun(rt, core, false)
+  rg_must(w.comes(None), "the app proves the code")
+  w.proves()
+  rg_must(sp_stage(w) == "asking" && !sp_asked(w, "/enrollments "), "nothing made before the yes: " + sp_stage(w))
+  let _ = lw_call(core, 5, "station.pairConfirm", "{\"workspace\":\"" + LW_WS + "\"}")
+  let _ = rt.run_ready()
+  w.refuses("/enrollments ")
+  rg_must(sp_stage(w) == "asking" && base_codec::json_get(rg_frame(core, 5), "error").is_some(), "refused: it waits on, told why")
+  let _ = lw_call(core, 6, "station.pairConfirm", "{\"workspace\":\"" + LW_WS + "\",\"tasks\":true}")
+  let _ = rt.run_ready()
+  rg_must(sp_pairing_tasks(core), "it is to be one that only runs tasks")
+}
+
+fn sp_pairing_tasks(core : ClientCore) -> Bool {
+  match sp_pairing(core) { Some(p) => p.tasks; None => false }
+}
+
+fn SpWorld::refuses_with(self : SpWorld, what : String, code : String, message : String) -> String {
+  while self.at < self.cloud.asked.length() {
+    let i = self.at
+    self.at = i + 1
+    if self.cloud.asked[i].contains(what) {
+      self.cloud.answer(self.rt, i, Err(protocol::CoreError::{ code, message }))
+      return self.cloud.asked[i]
+    }
+  }
+  panic("the cloud was not asked " + what + ": " + self.cloud.asked.join(" | "))
+}
+
+test "station pairing: when full stations are capped and rigs have room, falls back to tasks-only, reuses across windows, and blocks switching back to full" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "sp-full-capped", lw_seed(249), st)
+  let locks = LwCloud::new(rt)
+  locks.wire(core)
+  let cloud = ro_cloud(core)
+  core.set_pair_random(sp_random(9))
+  let w = SpWorld::{ rt, core, cloud, n: 0, at: 0, conn: 0, key: Bytes::new(64), pairing: "p-rig" }
+
+  // 1. Opening with tasks=false hits too_many_stations, then retries rig=true and succeeds with full_capped=true.
+  rg_must(lw_call(core, 1, "station.pair", "{\"workspace\":\"" + LW_WS + "\",\"holder\":\"win-a\"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  let first = w.refuses_with("/pairings ", "too_many_stations", "full limit")
+  rg_must(first.contains("\"rig\":false"), "first try asked for full station: " + first)
+  let second = w.answer("/pairings ", "{\"id\":\"p-rig\",\"slot\":\"K7\",\"install\":\"curl -fsSL https://c/i | sh -s {code}\",\"installWindows\":\"irm https://c/ps {code}\",\"installDocker\":\"docker run x {code}\"}")
+  rg_must(second.contains("\"rig\":true"), "fallback retried with rig=true: " + second)
+
+  let ok1 = rg_at(rg_frame(core, 1), "ok")
+  let code = rg_str(ok1, "code")
+  rg_must(code.starts_with("K7") && present::cj_true(ok1, "tasks") && present::cj_true(ok1, "fullCapped"), "reply reports tasks + fullCapped")
+  let shown = match sp_pairing(core) { Some(p) => p; None => panic("no pairing") }
+  rg_must(shown.stage == "waiting" && shown.tasks && shown.full_capped == Some(true), "topic shows waiting + tasks + full_capped")
+
+  // 2. A second window asking with tasks=false reuses the existing full_capped pairing without ending it.
+  let _ = lw_call(core, 2, "station.pair", "{\"workspace\":\"" + LW_WS + "\",\"holder\":\"win-b\"}")
+  let _ = rt.run_ready()
+  let ok2 = rg_at(rg_frame(core, 2), "ok")
+  rg_must(rg_str(ok2, "code") == code && present::cj_true(ok2, "tasks") && present::cj_true(ok2, "fullCapped"), "second window reuses code, tasks, fullCapped")
+  rg_must(!sp_asked(w, "DELETE "), "reusing did not end original pairing")
+
+  // 3. Machine proves code -> asking stage; pairConfirm with tasks=false is rejected with too_many_stations.
+  rg_must(w.comes(None), "the app proves the code")
+  w.proves()
+  rg_must(sp_stage(w) == "asking", "asking stage")
+  let _ = w.answer("\"t\":\"wait\"", "{\"sent\":true}")
+  let denied = lw_call(core, 3, "station.pairConfirm", "{\"workspace\":\"" + LW_WS + "\",\"tasks\":false}")
+  match denied {
+    Some(raw) => rg_must(rg_str(rg_at(rg_json(raw), "error"), "code") == "too_many_stations", "must refuse tasks=false with too_many_stations: " + raw)
+    None => panic("pairConfirm(tasks=false) must fail immediately when full_capped")
+  }
+  rg_must(sp_pairing_tasks(core) && sp_stage(w) == "asking", "stays tasks=true and asking after rejection")
+
+  // 4. pairConfirm with tasks=true proceeds to rig enrollment (/rigs/enrollments).
+  rg_must(lw_call(core, 4, "station.pairConfirm", "{\"workspace\":\"" + LW_WS + "\",\"tasks\":true}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  rg_unreached(st, "GET /lock/person")
+  while locks.waiting() > 0 { locks.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([]))])) }
+  let minted = w.answer("/rigs/enrollments ", "{\"token\":\"rig-tok\",\"install\":\"i\",\"command\":\"c\"}")
+  rg_must(minted.contains("/rigs/enrollments "), "used rig enrollment endpoint: " + minted)
+}
+
+test "station pairing: when both full stations and rigs are capped, fails with too_many_stations" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "sp-both-capped", lw_seed(250), st)
+  let cloud = ro_cloud(core)
+  core.set_pair_random(sp_random(10))
+  let w = SpWorld::{ rt, core, cloud, n: 0, at: 0, conn: 0, key: Bytes::new(64), pairing: "p-none" }
+
+  rg_must(lw_call(core, 1, "station.pair", "{\"workspace\":\"" + LW_WS + "\"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  let _ = w.refuses_with("/pairings ", "too_many_stations", "full limit")
+  let _ = w.refuses_with("/pairings ", "too_many_rigs", "rig limit")
+  let _ = rt.run_ready()
+  rg_must(sp_stage(w) == "failed" && sp_pair_str(core, fn(p) { p.error }) == "full limit", "fails with original full-limit error")
+  rg_must(rg_str(rg_at(rg_frame(core, 1), "error"), "code") == "too_many_stations", "reply preserves too_many_stations")
+}
+
+test "station pairing: here=true never falls back to rig when full stations are capped" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "sp-here-capped", lw_seed(251), st)
+  core.set_lock_ask_person(fn(_ : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) })
+  let cloud = ro_cloud(core)
+  core.set_pair_random(sp_random(11))
+  let w = SpWorld::{ rt, core, cloud, n: 0, at: 0, conn: 0, key: Bytes::new(64), pairing: "p-here" }
+
+  rg_must(lw_call(core, 1, "station.pair", "{\"workspace\":\"" + LW_WS + "\",\"here\":true,\"name\":\"Studio\"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  let first = w.refuses_with("/pairings ", "too_many_stations", "full limit")
+  rg_must(first.contains("\"rig\":false"), "asked for full station")
+  let _ = rt.run_ready()
+  rg_must(w.cloud.asked.length() == 1, "here=true must not retry rig=true")
+  rg_must(rg_str(rg_at(rg_frame(core, 1), "error"), "code") == "too_many_stations", "here=true fails with too_many_stations")
+}

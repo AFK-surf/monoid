@@ -1,0 +1,59 @@
+// The batch routes beside the sessions and threads (`POST /sessions/batch-pin`, `POST /threads/batch-classify`) are no
+// session's or thread's id: the member gate lets them through to their routes, which check each item they name.
+import "base_codec" as b
+import "host_http"
+import "host_mesh"
+import "sql_db"
+import "station_sys"
+
+fn batch_gate(w : World, data : String, db : sql_db::Db, method : String, path : String, body : String = "{}") -> Option[host_http::Reply] {
+  member_refused(w,data,db,host_mesh::MemberAsk::new(pft_viewer("owner","ws1"),method,path,"{}",body,1L,host_mesh::PlaneInbox::new()))
+}
+
+test "member gate: batch-pin and batch-classify reach their routes, only as POST and only themselves" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("batch-routes")
+  let db = events_db(data)
+  let viewer = pft_viewer("owner","ws1")
+  let moved = fn() -> String { "moved" }
+  for path in ["/sessions/batch-pin","/threads/batch-classify","/sessions/future-action","/threads/future-action"] {
+    debug_assert(unseen_path(db,viewer,"POST",path,moved).is_none(),"POST " + path + " is no id")
+    debug_assert(batch_gate(w,data,db,"POST",path).is_none(),"member gate lets POST " + path + " through")
+    for asked in [("GET",path),("DELETE",path),("POST",path + "/pin"),("POST",path + "/classification")] {
+      let (method,p) = asked
+      match batch_gate(w,data,db,method,p) {
+        Some(r) => debug_assert(r.status == 404,method + " " + p + " was " + r.status.to_string())
+        None => panic(method + " " + p + " passed the gate")
+      }
+    }
+  }
+  for route in [("POST","/sessions/there"),("POST","/threads/999"),("PUT","/sessions/missing/pin")] {
+    guard batch_gate(w,data,db,route.0,route.1) is Some(r) && r.status == 404 else { panic(route.1) }
+  }
+  db.close()
+}
+
+test "member gate: batch-pin through the gate pins the member's own chat and refuses another workspace's" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("batch-pin-gate")
+  let db = events_db(data)
+  let inbox = host_mesh::PlaneInbox::new()
+  let own = move_ask(inbox,1L,"/sessions/batch-pin",body="{\"items\":[{\"session\":\"home\",\"pinned\":true,\"folder\":\"p_a\"}]}")
+  debug_assert(member_refused(w,data,db,own).is_none(),"own batch passes the gate")
+  let applied = match db.tx(fn(t : sql_db::Db) -> Result[b::Json,sql_db::SqlError] { batch_pin(t,own,[]) }) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(json_count(prop(applied,"applied"),0L) == Some(1L),b::json_stringify(applied))
+  match db.first("SELECT folder FROM pins WHERE viewer=?1 AND session='home'",[b::json_str(own.viewer.email)]) {
+    Ok(Some(row)) => debug_assert(text_column(row,"folder") == "p_a","folder kept")
+    _ => panic("pin not written")
+  }
+  for session in ["there","nowhere"] {
+    let other = move_ask(inbox,2L,"/sessions/batch-pin",body="{\"items\":[{\"session\":\"" + session + "\",\"pinned\":true}]}")
+    debug_assert(member_refused(w,data,db,other).is_none(),"the gate leaves items to the route")
+    guard db.tx(fn(t : sql_db::Db) -> Result[b::Json,sql_db::SqlError] { batch_pin(t,other,[]) }) is Err(e) && e.code == -404 else { panic(session + " was pinned") }
+  }
+  match db.first("SELECT COUNT(*) AS n FROM pins",[]) {
+    Ok(Some(row)) => debug_assert(json_count(sql_db::row_val(row,"n"),0L) == Some(1L),"no pin beside the member's own")
+    _ => panic("count pins")
+  }
+  db.close()
+}

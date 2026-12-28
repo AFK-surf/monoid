@@ -1,0 +1,209 @@
+// A chat its station let go to the cloud archive (`"cloudEvicted": true` in its summary, kept in `thread.json`): the
+// history and the attachment corrections leave it there, asking nothing of it, until it is opened or a summary without
+// the mark comes; what is held of it stays as it is. Real SQLite.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let CE_EVICTED : String = "{\"cloudEvicted\":true}"
+
+fn ce_thread(core : ClientCore, id : Int, last : Int, json : String) -> Unit {
+  hrb_must(core.db.run("INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, 1, ?, 0, 0, 1000, 1000, 'chat', 's1', ?)", params=[
+    base_codec::json_str(DL_ST),
+    base_codec::json_int(id),
+    base_codec::json_int(last),
+    base_codec::json_str(json),
+  ]) is sql::SqlResult::Ok(_), "insert thread")
+}
+
+fn ce_entries(core : ClientCore, id : Int, from : Int, to : Int) -> Unit {
+  hrb_must(core.db.run("WITH RECURSIVE ns(n) AS (VALUES(?) UNION ALL SELECT n + 1 FROM ns WHERE n < ?) INSERT INTO entry (station, thread, n, json) SELECT ?, ?, n, '{}' FROM ns", params=[
+    base_codec::json_int(from),
+    base_codec::json_int(to),
+    base_codec::json_str(DL_ST),
+    base_codec::json_int(id),
+  ]) is sql::SqlResult::Ok(_), "insert entries")
+}
+
+fn ce_count(core : ClientCore, q : String) -> Int {
+  match core.db.all(q, params=[base_codec::json_str(DL_ST)]) {
+    sql::SqlResult::Ok(rows) => sql::col_int(rows[0], 0)
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+/// 1 behind and held in part; 2 let go with none held; 3 let go held in part; 4 let go with a hole; 5 let go and long
+/// (past `HISTORY_COUNTED_MOST`, with a hole); 6 marked false and 7 naming the word only in its title, both behind.
+fn ce_seed(core : ClientCore) -> Array[Int] {
+  ce_thread(core, 1, 40, "{}")
+  ce_entries(core, 1, 1, 30)
+  ce_thread(core, 2, 40, CE_EVICTED)
+  ce_thread(core, 3, 40, CE_EVICTED)
+  ce_entries(core, 3, 1, 30)
+  ce_thread(core, 4, 40, CE_EVICTED)
+  ce_entries(core, 4, 1, 10)
+  ce_entries(core, 4, 20, 40)
+  ce_thread(core, 5, 700, "{\"title\":\"x\",\"cloudEvicted\":true}")
+  ce_entries(core, 5, 1, 300)
+  ce_entries(core, 5, 310, 600)
+  ce_thread(core, 6, 40, "{\"cloudEvicted\":false}")
+  ce_entries(core, 6, 1, 30)
+  ce_thread(core, 7, 40, "{\"title\":\"cloudEvicted\"}")
+  ce_entries(core, 7, 1, 30)
+  [1, 2, 3, 4, 5, 6, 7]
+}
+
+let CE_HELD : String = "SELECT COUNT(*) FROM entry WHERE station = ? AND thread IN (3, 4, 5)"
+
+test "cloud evicted: the history plans, tallies and probes nothing of a chat let go, cold and warm alike" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  let ids = ce_seed(core)
+  let held = ce_count(core, CE_HELD)
+  hrb_must(held == 30 + 31 + 591, "held: " + held.to_string())
+  let want = ["/threads/1/entries?after=30&limit=50", "/threads/6/entries?after=30&limit=50", "/threads/7/entries?after=30&limit=50"]
+  // Cold: one batch, which says which are let go.
+  sh.ran.clear()
+  let cold = hs_paths(core, ids)
+  hrb_must(cold == want, "cold plan: " + cold.join(","))
+  hrb_must(hrb_count_batch_queries(sh.ran) == 1, "one cold aggregate")
+  match store::history_entries_batch(core.db, DL_ST, ids) {
+    sql::SqlResult::Ok(sums) => {
+      let marked : Array[Int] = []
+      for s in sums { if s.cloud_evicted { marked.push(s.id) } }
+      hrb_must(marked == [2, 3, 4, 5], "marked by the batch")
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  // Warm: spans and positions held, the mark with them: no statement, the same plan.
+  sh.ran.clear()
+  hrb_must(hs_paths(core, ids) == want && sh.ran.length() == 0, "warm plan costs no statement")
+  // Positions let go of by a write of `thread`: the last-only batch says the mark again.
+  hrb_must(core.db.run("UPDATE thread SET read = read WHERE station = ? AND id = 1", params=[base_codec::json_str(DL_ST)]) is sql::SqlResult::Ok(1), "thread write")
+  sh.ran.clear()
+  hrb_must(hs_paths(core, ids) == want, "positions read again, same plan")
+  hrb_must(hrb_count_batch_queries(sh.ran) == 0 && sh.ran.length() == 1, "one last-only read")
+  // A thread's next page and a probe of a long one: none of one let go.
+  for id in [2, 3, 4, 5] {
+    hrb_must(core.history_entries_read(DL_ST, id).is_none(), "next page of " + id.to_string())
+    hrb_must(!core.history_thread_behind(DL_ST, id), "not behind: " + id.to_string())
+    let probes = HoleProbes::new()
+    probes.push(id)
+    hrb_must(core.history_probe_step(DL_ST, probes).is_none() && !probes.failed && probes.length() == 0, "probe of " + id.to_string())
+  }
+  hrb_must(core.history_entries_read(DL_ST, 1).is_some() && core.history_thread_behind(DL_ST, 1), "a chat on the disk is read")
+  // The tally waits on those on the disk alone.
+  let behind : Map[Int, Bool] = Map::new()
+  hrb_must(core.history_tally_slice(DL_ST, ids, behind), "tally")
+  hrb_must(behind.length() == 3 && behind.contains(1) && behind.contains(6) && behind.contains(7), "behind: 1, 6, 7")
+  hrb_must(ce_count(core, CE_HELD) == held, "nothing held let go of")
+  // Back on the disk (a summary without the mark put over it): read as any other, cold and warm.
+  hrb_must(core.db.run("UPDATE thread SET json = '{}' WHERE station = ? AND id IN (3, 4)", params=[base_codec::json_str(DL_ST)]) is sql::SqlResult::Ok(2), "restored")
+  let back = hs_paths(core, ids)
+  hrb_must(back == ["/threads/1/entries?after=30&limit=50", "/threads/3/entries?after=30&limit=50", "/threads/4/entries?from=11&to=19", "/threads/6/entries?after=30&limit=50", "/threads/7/entries?after=30&limit=50"], "restored plan: " + back.join(","))
+  hrb_must(hs_paths(core, ids) == back, "restored warm plan")
+  hrb_must(core.history_thread_behind(DL_ST, 3) && !core.history_thread_behind(DL_ST, 2), "behind again")
+  core.stop()
+}
+
+test "cloud evicted: a raise held keeps the mark, a summary written lets go of it" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  ce_thread(core, 3, 40, CE_EVICTED)
+  ce_entries(core, 3, 1, 30)
+  hrb_must(core.thread_position_read(DL_ST, 3) == Some((40, true)), "cold position")
+  hrb_must(core.thread_position_cached(DL_ST, 3) == Some((40, true)), "held")
+  core.history_raise_last(DL_ST, 3, 45)
+  hrb_must(core.thread_position_read(DL_ST, 3) == Some((45, true)), "raised, still let go")
+  hrb_must(store::history_thread_position_read(core.db, DL_ST, 3) == Some((45, true)), "as the database says")
+  hrb_must(store::thread_cloud_evicted(core.db, DL_ST, 3) is sql::SqlResult::Ok(true), "the key's look")
+  hrb_must(store::thread_cloud_evicted(core.db, DL_ST, 99) is sql::SqlResult::Ok(false), "none held: not let go")
+  hrb_must(store::history_thread_position_read(core.db, DL_ST, 99) == Some((0, false)), "none held")
+  hrb_must(core.db.run("UPDATE thread SET json = '{}' WHERE station = ? AND id = 3", params=[base_codec::json_str(DL_ST)]) is sql::SqlResult::Ok(1), "restored")
+  hrb_must(core.thread_position_read(DL_ST, 3) == Some((45, false)), "the write let go of what was held")
+  core.stop()
+}
+
+fn ce_evicted_listed(core : ClientCore, rt : effect::Runtime, evicted : Bool) -> Unit {
+  let mark = if evicted { ",\"cloudEvicted\":true" } else { "" }
+  ch_must(core.events.put_threads_listed([dk_parse("{\"id\":7,\"last\":9,\"entryRevision\":10" + mark + "}")]), "listed")
+  rt.tick()
+}
+
+fn ce_asked_entries(remote : ChStation) -> Int {
+  let mut n = 0
+  for a in remote.asked {
+    if a.1.starts_with("/threads/7/entries") || a.1.starts_with("/threads/7/letters") { n += 1 }
+  }
+  n
+}
+
+test "cloud evicted: corrections of a chat let go wait, unasked and kept, till it is back on the disk" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (core, sh, _) = gap_core(rt, remote)
+  let st = ch_st("st1")
+  let _ = core.events.apply_thread_entries(7, dk_parse("{\"last\":9,\"entries\":[" + revised_file(1, "old", "abc") + "," + revised_file(9, "tail", "abc") + "]}"), quiet=true)
+  ce_evicted_listed(core, rt, true)
+  ce_evicted_listed(core, rt, true)
+  rt.advance(200)
+  ch_must(remote.asked.length() == 0, "nothing asked of a chat let go")
+  ch_must(store::thread_cloud_evicted(core.db, st, 7) is sql::SqlResult::Ok(true), "the mark kept as listed")
+  ch_must(revision_lookup(core, "SELECT json FROM station WHERE kind='memory' || char(10) || 'attachmentPending/7'") == "[10,0]", "still pending")
+  ch_must(revision_lookup(core, "SELECT json FROM entry WHERE n=1").contains("\"path\":\"old\""), "held as it was")
+  // A reconnect looks again, and leaves it.
+  core.resume_revisions(st)
+  rt.advance(200)
+  ch_must(remote.asked.length() == 0, "a resume asks nothing either")
+  // Back on the disk: its list says no mark, and a resume reads its corrections.
+  ce_evicted_listed(core, rt, false)
+  ch_must(store::thread_cloud_evicted(core.db, st, 7) is sql::SqlResult::Ok(false), "the mark gone with it")
+  core.resume_revisions(st)
+  rt.advance(200)
+  let ep = "/threads/7/entries?revisedAfter=0&limit=8"
+  ch_must(remote.count("GET", ep) == 1, "corrections read once back")
+  sh.dispose()
+}
+
+test "cloud evicted: an open chat let go has its corrections read" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (core, sh, _) = gap_core(rt, remote)
+  let st = ch_st("st1")
+  let _ = core.events.apply_thread_entries(7, dk_parse("{\"last\":9,\"entries\":[" + revised_file(1, "old", "abc") + "]}"), quiet=true)
+  core.note_chat_sub_target(1L, st, Some(7))
+  ch_must(core.has_open_chat_sub_for_thread(st, 7), "open")
+  ce_evicted_listed(core, rt, true)
+  rt.advance(200)
+  ch_must(remote.count("GET", "/threads/7/entries?revisedAfter=0&limit=8") == 1, "read as it is open")
+  sh.dispose()
+}
+
+test "cloud evicted: a summary that says a chat is let go starts no read of what is behind but where it is open" {
+  for open in [false, true] {
+    for evicted in [false, true] {
+      let rt = effect::Runtime::new()
+      let remote = ChStation::new()
+      let (core, sh, _) = gap_core(rt, remote)
+      let st = ch_st("st1")
+      let _ = core.events.apply_thread_entries(7, dk_parse("{\"last\":1,\"entries\":[" + revised_file(1, "old", "abc") + "]}"), quiet=true)
+      if open { core.note_chat_sub_target(1L, st, Some(7)) }
+      revision_changed(core)
+      rt.advance(200)
+      ch_must(remote.count("GET", "/threads/7") == 1, "the summary asked")
+      let mark = if evicted { ",\"cloudEvicted\":true" } else { "" }
+      remote.answer("GET", "/threads/7", 200, "{\"id\":7,\"last\":20" + mark + "}")
+      rt.advance(200)
+      let asked = ce_asked_entries(remote)
+      let label = "open=" + open.to_string() + " evicted=" + evicted.to_string() + " asked=" + asked.to_string()
+      ch_must((asked > 0) == (open || !evicted), label)
+      ch_must(store::thread_cloud_evicted(core.db, st, 7) is sql::SqlResult::Ok(evicted), "the summary's mark kept: " + label)
+      ch_must(revision_lookup(core, "SELECT json FROM entry WHERE n=1").contains("\"path\":\"old\""), "held: " + label)
+      sh.dispose()
+    }
+  }
+}

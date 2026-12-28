@@ -1,67 +1,20 @@
-import "base_codec"
 import "station_cli"
 import "station_sys"
 
-fn wtw_call_warm(repo : String, from : String, clear : Bool) -> (Int, String, String) {
-  let req = base_codec::json_stringify(base_codec::json_obj([
-    ("repo", base_codec::json_str(repo)),
-    ("from", if from == "" { base_codec::json_null() } else { base_codec::json_str(from) }),
-    ("clear", base_codec::json_bool(clear)),
-  ]))
-  match station_sys::worktree_warm_json(req) {
-    Some(s) => match base_codec::json_parse(s) {
-      Ok(j) => {
-        let code = match j {
-          base_codec::Json::Obj(fs) => {
-            let mut c = 1
-            for f in fs { if f.0 == "code" { match f.1 { base_codec::Json::Num(n, _) => c = n.to_int(); _ => () } } }
-            c
-          }
-          _ => 1
-        }
-        let get_s = fn(k : String) -> String {
-          match j {
-            base_codec::Json::Obj(fs) => {
-              let mut v = ""
-              for f in fs { if f.0 == k { match f.1 { base_codec::Json::Str(sv) => v = sv; _ => () } } }
-              v
-            }
-            _ => ""
-          }
-        }
-        (code, get_s("stdout"), get_s("stderr"))
-      }
-      Err(_) => (1, "", "invalid json")
-    }
-    None => (1, "", "native warm call failed")
+fn warm_fixture(repo : String) -> Unit {
+  debug_assert(station_sys::mkdir_p(repo + "/target/a/private"), "create donor")
+  let _ = wt_live_git(repo, ["init", "-b", "main"])
+  for pair in [(".gitignore", "target/\n"), (".worktreeinclude", "target/\n!target/**/private/\ntarget/a/private/leak\n!target/**/*.secret\n"), ("Cargo.lock", "v1"), ("target/a/private/leak", "private"), ("target/a/token.secret", "secret"), ("target/a/file", "payload")] {
+    debug_assert(station_sys::write_file_mode(repo + "/" + pair.0, pair.1.to_bytes(), 420), pair.0)
   }
+  let _ = wt_live_git(repo, ["add", "."])
+  let _ = wt_live_git(repo, ["commit", "-m", "fixture"])
 }
 
-fn wtw_call_apply(common_dir : String, abs_path : String) -> (Int, String) {
-  let req = base_codec::json_stringify(base_codec::json_obj([
-    ("commonGitDir", base_codec::json_str(common_dir)),
-    ("absPath", base_codec::json_str(abs_path)),
-  ]))
-  match station_sys::worktree_warm_apply_json(req) {
-    Some(s) => match base_codec::json_parse(s) {
-      Ok(base_codec::Json::Obj(fs)) => {
-        let mut c = 1
-        let mut msg = ""
-        for f in fs {
-          if f.0 == "code" { match f.1 { base_codec::Json::Num(n, _) => c = n.to_int(); _ => () } }
-          if f.0 == "message" { match f.1 { base_codec::Json::Str(sv) => msg = sv; _ => () } }
-        }
-        (c, msg)
-      }
-      _ => (1, "invalid json")
-    }
-    None => (1, "native apply failed")
-  }
-}
-
-test "parity(worktree-warm): strict clone_file/clone_tree fail closed on non-regular/cross-volume/non-CoW and warm snapshot enforces .worktreeinclude exclusions and --clear" {
+test "parity(worktree-warm): strict clone_file/clone_tree fail closed on non-regular/cross-volume/non-CoW and warm snapshot enforces .worktreeinclude exclusions and --clear" (w : World) {
+  station_sys::set_world(w)
   // 1. Strict clone_file & clone_tree fail closed on non-regular/cross-volume without publishing files
-  let base = "/tmp/sf-wtw-parity-" + station_sys::random_hex(4).unwrap_or("0000")
+  let base = station_sys::tmpdir() + "/sf-wtw-parity-" + station_sys::random_hex(4).unwrap_or("0000")
   debug_assert(station_sys::mkdir_p(base), "mkdir base")
   let dst_cross = base + "/cross.bin"
   debug_assert(station_sys::clone_file("/dev/null", dst_cross, false).is_err(), "clone_file /dev/null must fail")
@@ -70,39 +23,22 @@ test "parity(worktree-warm): strict clone_file/clone_tree fail closed on non-reg
   debug_assert(station_sys::clone_tree("/dev", dst_tree).is_err(), "clone_tree /dev must fail")
   debug_assert(station_sys::lstat_raw(dst_tree).is_none(), "failed clone_tree must not publish dst")
 
-  // 2. Non-CoW tmpfs (/dev/shm) fail-closed: run_worktree_warm rejects without byte-copy fallback
+  let os = station_cli::worktree_warm_ops(wt_live_ports(base, true))
+  let (bad, _, _) = (os.run_warm)(base, "", true)
+  debug_assert(bad != 0, "non-repo clear")
   if station_sys::stat_raw("/dev/shm").is_some() {
-    let nc = "/dev/shm/sf-wtw-nc-" + station_sys::random_hex(4).unwrap_or("0000")
-    if station_sys::mkdir_p(nc) {
-      let src_f = nc + "/f.bin"
-      let dst_f = nc + "/f2.bin"
-      debug_assert(station_sys::write_file_atomic(src_f, "no-cow".to_bytes()), "write nc file")
-      let same_cow = station_sys::same_cloneable_volume(nc, nc)
-      if !same_cow {
-        debug_assert(match station_sys::clone_file(src_f, dst_f, true) { Ok(true) => false; _ => true }, "clone_file on non-CoW /dev/shm must not report CoW clone")
-        let _ = station_sys::unlink(dst_f)
-        let nc_d1 = nc + "/d1"
-        let nc_d2 = nc + "/d2"
-        debug_assert(station_sys::mkdir_p(nc_d1), "mkdir nc d1")
-        debug_assert(station_sys::write_file_atomic(nc_d1 + "/a.txt", "no-cow-dir".to_bytes()), "write nc d1/a.txt")
-        debug_assert(station_sys::clone_tree(nc_d1, nc_d2).is_err(), "clone_tree on non-CoW /dev/shm must fail")
-        debug_assert(station_sys::lstat_raw(nc_d2).is_none(), "non-CoW clone_tree publishes nothing")
-        let _ = station_sys::unlink(nc_d1 + "/a.txt")
-        let _ = station_sys::rmdir(nc_d1)
-        let repo_nc = nc + "/repo"
-        debug_assert(station_sys::mkdir_p(repo_nc + "/.git"), "mkdir fake repo")
-        debug_assert(station_sys::write_file_atomic(repo_nc + "/.worktreeinclude", "target/\n".to_bytes()), "write .worktreeinclude")
-        debug_assert(station_sys::mkdir_p(repo_nc + "/target/debug"), "mkdir target")
-        debug_assert(station_sys::write_file_atomic(repo_nc + "/target/debug/out.bin", "payload".to_bytes()), "write out.bin")
-        let (code_nc, _, err_nc) = wtw_call_warm(repo_nc, "", false)
-        debug_assert(code_nc != 0, "worktree warm must fail closed on non-CoW /dev/shm")
-        debug_assert(err_nc.length() > 0, "non-CoW failure reports error")
+    let nc = "/dev/shm/sf-wtw-nc-" + station_sys::random_hex(8).unwrap_or("")
+    if station_sys::mkdir_exclusive(nc) {
+      if !station_sys::same_cloneable_volume(nc, nc) {
+        warm_fixture(nc)
+        let (code, _, err) = (os.run_warm)(nc, "", false)
+        debug_assert(code == 1 && err.contains("copy-on-write"), "non-CoW repo rejected")
+        debug_assert(station_sys::stage_clone(nc + "/Cargo.lock", nc + "/out") < 0 && station_sys::entry_info(nc + "/out").kind == 0, "strict clone refuses physical copies")
+        debug_assert(station_sys::clone_tree(nc + "/target", nc + "/other").is_err(), "no fallback for trees")
       }
-      let _ = station_sys::unlink(src_f)
-      let _ = station_sys::unlink(repo_nc_path(nc))
+      let _ = wt_live_remove_tree(nc)
     }
   }
-
   // 3. Real CoW volume (if current workspace supports reflink/clonefile): full snapshot + .worktreeinclude exclusions + apply + --clear
   let cwd = station_sys::getcwd().unwrap_or(base)
   if station_sys::same_cloneable_volume(cwd, cwd) {
@@ -110,33 +46,59 @@ test "parity(worktree-warm): strict clone_file/clone_tree fail closed on non-reg
     debug_assert(station_sys::mkdir_p(cow_dir), "mkdir cow_dir")
     let src_f = cow_dir + "/src.bin"
     let dst_f = cow_dir + "/dst.bin"
-    debug_assert(station_sys::write_file_atomic(src_f, "strict-cow-file".to_bytes()), "write src.bin")
+    debug_assert(station_sys::write_file_mode(src_f, "strict-cow-file".to_bytes(), 420), "write src.bin")
     debug_assert(station_sys::clone_file(src_f, dst_f, false).is_ok(), "clone_file succeeds on CoW volume")
     debug_assert(station_sys::read_file_strict(dst_f).unwrap_or(Bytes::new(0)).to_string() == "strict-cow-file", "cloned content matches")
     let src_d = cow_dir + "/src-dir"
     let dst_d = cow_dir + "/dst-dir"
     debug_assert(station_sys::mkdir_p(src_d), "mkdir src-dir")
-    debug_assert(station_sys::write_file_atomic(src_d + "/a.txt", "strict-cow-dir".to_bytes()), "write a.txt")
+    debug_assert(station_sys::write_file_mode(src_d + "/a.txt", "strict-cow-dir".to_bytes(), 420), "write a.txt")
     debug_assert(station_sys::clone_tree(src_d, dst_d).is_ok(), "clone_tree succeeds on CoW volume")
     debug_assert(station_sys::read_file_strict(dst_d + "/a.txt").unwrap_or(Bytes::new(0)).to_string() == "strict-cow-dir", "cloned tree content matches")
-    // Verify apply on missing snapshot fails cleanly (non-zero)
-    let (app_code, _) = wtw_call_apply(cow_dir, dst_d)
-    debug_assert(app_code != 0, "apply_warm without snapshot returns non-zero")
-    // Verify warm --clear on a directory outside any git repo (in /tmp) fails cleanly
-    let (clear_code, _, _) = wtw_call_warm(base, "", true)
-    debug_assert(clear_code != 0, "warm --clear on non-git /tmp dir fails cleanly")
-    let _ = station_sys::unlink(src_f)
-    let _ = station_sys::unlink(dst_f)
-    let _ = station_sys::unlink(src_d + "/a.txt")
-    let _ = station_sys::unlink(dst_d + "/a.txt")
-    let _ = station_sys::rmdir(src_d)
-    let _ = station_sys::rmdir(dst_d)
-    let _ = station_sys::rmdir(cow_dir)
+    let repo = cow_dir + "/repo"
+    let target = cow_dir + "/checkout"
+    warm_fixture(repo)
+    let _ = wt_live_git(repo, ["worktree", "add", "--detach", target])
+    let common_dir = repo + "/.git"
+    let root = common_dir + "/cow/warm"
+    // Typed apply takes commonDir and absPath and returns (applied, stderr).
+    let (missing, note) = (os.apply_warm)(common_dir, target)
+    debug_assert(missing == 0 && note == "", "missing generation is a no-op")
+    for _ in 0..<3 {
+      let (code, msg, err) = (os.run_warm)(repo, repo, false)
+      debug_assert(code == 0 && msg.contains("1 entry/entries (1 files)"), "warm: " + msg + err)
+    }
+    let gens = station_sys::read_dir(root).unwrap_or([])
+    debug_assert(gens.length() == 2, "keep two generations")
+    let (applied, stderr) = (os.apply_warm)(common_dir, target)
+    debug_assert(applied == 1 && stderr == "", "apply: " + stderr)
+    let output = target + "/target/a"
+    debug_assert(station_sys::read_file_strict(output + "/file").unwrap_or(Bytes::new(0)).to_string() == "payload", "payload")
+    debug_assert(station_sys::entry_info(output + "/private").kind == 0 && station_sys::entry_info(output + "/token.secret").kind == 0, "nested exclusions")
+    debug_assert(station_sys::write_file_mode(output + "/file", "mine".to_bytes(), 420), "change target")
+    let (again, _) = (os.apply_warm)(common_dir, target)
+    debug_assert(again == 0 && station_sys::read_file_strict(output + "/file").unwrap_or(Bytes::new(0)).to_string() == "mine", "no overwrite")
+    let _ = wt_live_remove_tree(target + "/target")
+    debug_assert(station_sys::write_file_mode(target + "/Cargo.lock", "v2".to_bytes(), 420), "change lock")
+    let (stale, why) = (os.apply_warm)(common_dir, target)
+    debug_assert(stale == 0 && why.contains("digest changed") && station_sys::entry_info(output).kind == 0, "lockfile invalidates both generations")
+    debug_assert(station_sys::write_file_mode(target + "/Cargo.lock", "v1".to_bytes(), 420), "restore lock")
+    debug_assert(station_sys::write_file_mode(target + "/.worktreeinclude", "/target/a/file\n".to_bytes(), 420), "narrow inclusion")
+    let (narrow, _) = (os.apply_warm)(common_dir, target)
+    debug_assert(narrow == 1 && station_sys::entry_info(output + "/file").kind == 1, "narrow to file")
+    let _ = wt_live_remove_tree(target + "/target")
+    let locked = root + "/" + gens[0]
+    let reader = match station_sys::flock_shared_nofollow(locked + "/lock") { Some(h) => h; None => panic("reader lock") }
+    let (clear, report, _) = (os.run_warm)(repo, "", true)
+    debug_assert(clear == 0 && report.contains("1 busy, deferred") && station_sys::entry_info(locked + "/data").kind == 2, "reader blocks eviction")
+    let _ = reader.unlock()
+    let cleaner = match station_sys::flock_try_nofollow(locked + "/lock", false) { Acquired(h) => h; _ => panic("cleaner lock") }
+    let (blocked, _) = (os.apply_warm)(common_dir, target)
+    debug_assert(blocked == 0 && station_sys::entry_info(output).kind == 0, "cleaner blocks reader")
+    let _ = cleaner.unlock()
+    let (_, final_report, _) = (os.run_warm)(repo, "", true)
+    debug_assert(final_report.contains("cleared 1") && station_sys::read_dir(root).unwrap_or(["missing"]).length() == 0, "clear after unlock")
+    let _ = wt_live_remove_tree(cow_dir)
   }
-
-  let _ = station_sys::rmdir(base)
-}
-
-fn repo_nc_path(nc : String) -> String {
-  nc + "/repo/target/debug/out.bin"
+  let _ = wt_live_remove_tree(base)
 }

@@ -64,7 +64,11 @@ fn SocketStream::read_up_to(self : SocketStream, w : World, budget : Int) -> Res
   while left > 0 {
     let n = tcp_read_nb(w,self.fd,chunk,if left < 32768 { left } else { 32768 })
     if n == net::IO_AGAIN { break }
-    if n < 0 { return Err("cannot read from the connected socket") }
+    if n < 0 {
+      // (a socket that cannot be read is as over as one at its end: who asks only of `eof` whose fault an end is sees so)
+      self.eof = true
+      return Err("cannot read from the connected socket")
+    }
     if n == 0 {
       self.eof = true
       break
@@ -90,16 +94,28 @@ fn SocketStream::try_read_nb(self : SocketStream, w : World, max_received : Int 
   self.read_up_to(w,budget)
 }
 
-fn SocketStream::wait_screen_input(self : SocketStream, w : World, ms : Int) -> Result[Unit,String] {
+struct ScreenWaitResult {
+  source_ready : Bool
+  timed_out : Bool
+}
+
+/// Waits for client input (tag 0), optionally attached source fd (tag 1), and optional `pipe.gone` wake fd (tag 2).
+/// Only tag 0 calls `try_read_screen_nb`; tag 1 increments `source_wakes` and wakes the loop to read on demand;
+/// tag 2 wakes the loop immediately to re-check `pipe.gone` without incrementing `source_wakes`.
+fn SocketStream::wait_screen_events(self : SocketStream, w : World, ms : Int) -> Result[ScreenWaitResult,String] {
   if !self.reactor.interest(w,self.fd,true,false) { return Err("cannot watch the connected socket") }
+  let mut source_ready = false
+  let mut timed_out = false
   for event in self.reactor.wait(w,ms)? {
     match event {
-      Source(_,_) => self.try_read_screen_nb(w)?
+      Source(0,_) => self.try_read_screen_nb(w)?
+      Source(1,_) => source_ready = true
+      Source(_,_) => ()
       Cancelled => return Err("station stopping")
-      Timeout => ()
+      Timeout => timed_out = true
     }
   }
-  Ok(())
+  Ok(ScreenWaitResult::{source_ready,timed_out})
 }
 
 fn SocketStream::wait_input(self : SocketStream, w : World, ms : Int, max_received : Int = 0) -> Result[Unit,String] {
@@ -112,4 +128,12 @@ fn SocketStream::wait_input(self : SocketStream, w : World, ms : Int, max_receiv
     }
   }
   Ok(())
+}
+
+// The stream's result, or the writer's error where the client's link broke: which is also noted (`failed`), so whoever asked
+// never takes the end for the capture's.
+fn screen_writer_result(result : Result[Unit,String], werr : String, failed : Option[AtomicInt]) -> Result[Unit,String] {
+  if werr == "" { return result }
+  if let Some(flag) = failed { flag.store(1) }
+  if result.is_ok() { Err(werr) } else { result }
 }

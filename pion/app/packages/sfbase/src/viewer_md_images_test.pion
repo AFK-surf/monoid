@@ -1,0 +1,93 @@
+///|
+test "md_image_path finds a Markdown file's image from its folder" {
+  let at = fn(dir : String, src : String, within : Bool) -> String { md_image_path(dir, src, within=within).unwrap_or("<none>") }
+  let cases : Array[(String, String, Bool, String)] = [
+    ("/w/docs", "./a.png", false, "/w/docs/a.png"),
+    ("/w/docs", "a.png", false, "/w/docs/a.png"),
+    ("/w/docs", "../img/a.png", false, "/w/img/a.png"),
+    ("/w/docs", "/abs/path/a.png", false, "/abs/path/a.png"),
+    ("/w/docs", "file:///abs/a.png", false, "/abs/a.png"),
+    ("/w/docs", "file://localhost/abs/a.png", false, "/abs/a.png"),
+    ("/w/docs", "~/shots/a.png", false, "~/shots/a.png"),
+    ("/w/docs", "图片/截 图.PNG", false, "/w/docs/图片/截 图.PNG"),
+    ("/w/docs", "%E5%9B%BE%E7%89%87/a%20b.jpg", false, "/w/docs/图片/a b.jpg"),
+    ("/w/docs", "<img/a b.webp>", false, "/w/docs/img/a b.webp"),
+    ("/w/docs", "img\\a.gif", false, "/w/docs/img/a.gif"),
+    ("/w/docs", "a.svg?v=2#top", false, "/w/docs/a.svg"),
+    ("C:\\w\\docs", "..\\img\\a.jpeg", false, "C:/w/img/a.jpeg"),
+    ("/w/docs", "file:///C:/w/a.png", false, "C:/w/a.png"),
+    ("/", "a.png", false, "/a.png"),
+    ("/w", "../../../a.png", false, "/a.png"),
+    // (a session's own folder: relative, read against its folder by the station)
+    ("docs", "../a.png", false, "a.png"),
+    ("", "../a.png", false, "../a.png"),
+    // (a drive's: within its root alone)
+    ("notes", "img/a.png", true, "notes/img/a.png"),
+    ("notes", "../a.png", true, "a.png"),
+    ("notes", "../../a.png", true, "<none>"),
+    ("notes", "/etc/a.png", true, "<none>"),
+    ("notes", "~/a.png", true, "<none>"),
+    // (no picture's, or not a file's: its words)
+    ("/w", "a.pdf", false, "<none>"),
+    ("/w", "a", false, "<none>"),
+    ("/w", "https://example.com/a.png", false, "<none>"),
+    ("/w", "data:image/png;base64,AAAA", false, "<none>"),
+    ("/w", "", false, "<none>"),
+  ]
+  for c in cases {
+    let got = at(c.0, c.1, c.2)
+    if got != c.3 {
+      panic("md_image_path(" + c.0 + ", " + c.1 + ") = " + got + ", expected " + c.3)
+    }
+  }
+}
+
+///|
+test "md_image_band holds one height for a column, 400 at most" {
+  if md_image_band(320.0) != 240.0 || md_image_band(800.0) != 400.0 || md_image_band(0.0) != 0.0 {
+    panic("unexpected band heights")
+  }
+}
+
+///|
+test "md_image_box draws a picture a pixel a point, never grown, at most the column's width" {
+  let same = fn(got : (Double, Double), w : Double, h : Double, what : String) {
+    if (got.0 - w).abs() > 0.001 || (got.1 - h).abs() > 0.001 {
+      panic(what + ": got " + got.0.to_string() + "x" + got.1.to_string() + ", expected " + w.to_string() + "x" + h.to_string())
+    }
+  }
+  // (a small one: its pixels as points)
+  same(md_image_box(800.0, Some((64.0, 64.0)), true), 64.0, 64.0, "64px")
+  // (a wide one: the column's width, as high as its proportions make it)
+  same(md_image_box(800.0, Some((4000.0, 1000.0)), true), 800.0, 200.0, "wide")
+  // (a tall one: narrower than the column, its own height)
+  same(md_image_box(800.0, Some((600.0, 2400.0)), true), 600.0, 2400.0, "tall")
+  // (while it comes a low line; come of no size, the band)
+  same(md_image_box(800.0, Option::None, false), 800.0, 24.0, "waiting")
+  same(md_image_box(320.0, Option::None, true), 320.0, 240.0, "no size")
+}
+
+///|
+test "md_svg_size reads an SVG's width and height, else its viewBox" {
+  let at = fn(s : String) -> String {
+    match md_svg_size(s.to_bytes()) {
+      Some((w, h)) => w.to_string() + "x" + h.to_string()
+      Option::None => "<none>"
+    }
+  }
+  let cases : Array[(String, String)] = [
+    ("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"60\"></svg>", "120x60"),
+    ("<?xml version=\"1.0\"?>\n<svg\n  width='64px'\n  height='32px'>", "64x32"),
+    ("<svg viewBox=\"0 0 200 100\"/>", "200x100"),
+    ("<svg width=\"50\" viewBox=\"0,0,200,100\">", "50x25"),
+    ("<svg width=\"100%\" height=\"100%\" viewBox=\"0 0 30 40\">", "30x40"),
+    ("<svg stroke-width=\"2\"><rect width=\"5\" height=\"5\"/></svg>", "<none>"),
+    ("not a picture", "<none>"),
+  ]
+  for c in cases {
+    let got = at(c.0)
+    if got != c.1 {
+      panic("md_svg_size(" + c.0 + ") = " + got + ", expected " + c.1)
+    }
+  }
+}

@@ -1,0 +1,137 @@
+// Deterministic ordering tests for terminal notices committed before a session becomes idle:
+// `finish_stopped_with` (open turn and no-turn paths) and `finish_compaction` (success and failure paths).
+// SQLite TEMP TRIGGERs capture `entries` notice counts and `sessions.context_before` at the exact instant
+// `turns.outcome` becomes 'aborted' or `sessions.running` becomes 0.
+
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn fno_open(w : World, tag : String) -> (String, host_runtime::Mailbox[host_http::Publication], SessionEngine, sql_db::Db) {
+  station_sys::set_world(w)
+  let dir = scratch(tag)
+  match station_store::Store::open(dir + "/stillfail.db") { Ok(st) => st.close(); Err(e) => panic(e.message) }
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic(e) }
+  let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("db") }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    t.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,running,runtime_session_id,context_before) VALUES('chat:c1','ember','chat:c1','agy','p','/w','t',0,0,1,'rs-1',0);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(5,'chat','CHAT','100.000001',0,'chat:c1');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(5,'chat:c1','ember',0);",
+    )
+  }).is_ok(), "seed fno")
+  debug_assert(db.exec(
+    "CREATE TEMP TABLE test_obs(kind TEXT NOT NULL, stopped_n INTEGER NOT NULL, compacted_n INTEGER NOT NULL, compact_failed_n INTEGER NOT NULL, context_before_is_null INTEGER NOT NULL);" +
+    "CREATE TEMP TRIGGER obs_session_idle AFTER UPDATE OF running ON sessions WHEN NEW.key = 'chat:c1' AND NEW.running = 0 BEGIN " +
+    "INSERT INTO test_obs(kind, stopped_n, compacted_n, compact_failed_n, context_before_is_null) VALUES('session_idle', " +
+    "(SELECT COUNT(*) FROM entries WHERE thread = 5 AND author_kind = 'station' AND notice LIKE '%station.notice.stopped%'), " +
+    "(SELECT COUNT(*) FROM entries WHERE thread = 5 AND author_kind = 'station' AND notice LIKE '%station.notice.compacted%'), " +
+    "(SELECT COUNT(*) FROM entries WHERE thread = 5 AND author_kind = 'station' AND notice LIKE '%station.notice.compactFailed%'), " +
+    "CASE WHEN NEW.context_before IS NULL THEN 1 ELSE 0 END); END;" +
+    "CREATE TEMP TRIGGER obs_turn_aborted AFTER UPDATE OF outcome ON turns WHEN NEW.id = 't-stop' AND NEW.outcome = 'aborted' BEGIN " +
+    "INSERT INTO test_obs(kind, stopped_n, compacted_n, compact_failed_n, context_before_is_null) VALUES('turn_aborted', " +
+    "(SELECT COUNT(*) FROM entries WHERE thread = 5 AND author_kind = 'station' AND notice LIKE '%station.notice.stopped%'), " +
+    "(SELECT COUNT(*) FROM entries WHERE thread = 5 AND author_kind = 'station' AND notice LIKE '%station.notice.compacted%'), " +
+    "(SELECT COUNT(*) FROM entries WHERE thread = 5 AND author_kind = 'station' AND notice LIKE '%station.notice.compactFailed%'), " +
+    "0); END;",
+  ).is_ok(), "install temp triggers")
+  (dir, admin, engine, db)
+}
+
+fn fno_obs(db : sql_db::Db) -> Array[String] {
+  let out : Array[String] = []
+  match db.all("SELECT kind, stopped_n, compacted_n, compact_failed_n, context_before_is_null FROM test_obs ORDER BY rowid", []) {
+    Ok(rows) => {
+      for r in rows {
+        out.push(
+          text_column(r, "kind") +
+          ":stopped=" + int_column(r, "stopped_n").to_string() +
+          ":compacted=" + int_column(r, "compacted_n").to_string() +
+          ":compactFailed=" + int_column(r, "compact_failed_n").to_string() +
+          ":ctxNull=" + int_column(r, "context_before_is_null").to_string(),
+        )
+      }
+    }
+    Err(e) => out.push("error:" + e.message)
+  }
+  out
+}
+
+fn fno_count_session_changes(engine : SessionEngine, admin : host_runtime::Mailbox[host_http::Publication]) -> Int {
+  engine.tr.drain()
+  let mut n = 0
+  while true {
+    match admin.try_recv() {
+      Ok(Some(msg)) => if msg.name == "changes" && msg.data.contains("\"type\":\"session\"") { n += 1 }
+      _ => break
+    }
+  }
+  n
+}
+
+fn fno_close(engine : SessionEngine, dir : String) -> Unit {
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "finish_stopped_with commits stopped notice before open turn abort and idle with one session change" (w : World) {
+  let (dir, admin, engine, db) = fno_open(w, "fno-stopped-open")
+  debug_assert(db.run(
+    "INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-stop','chat:c1',5,'message',100)",
+    [],
+  ).is_ok(), "seed open turn")
+  let _ = fno_count_session_changes(engine, admin)
+  debug_assert(finish_stopped_with(None, engine, db, dir, "chat:c1", "t-stop", 500L, say=true).is_ok(), "finish stopped")
+  let changes = fno_count_session_changes(engine, admin)
+  let obs = fno_obs(db)
+  let want = [
+    "turn_aborted:stopped=1:compacted=0:compactFailed=0:ctxNull=0",
+    "session_idle:stopped=1:compacted=0:compactFailed=0:ctxNull=0",
+  ]
+  fno_close(engine, dir)
+  debug_assert(changes == 1, "expected 1 session change notification, got " + changes.to_string())
+  debug_assert(obs == want, "expected " + want.join(" | ") + ", got " + obs.join(" | "))
+}
+
+test "finish_stopped_with commits stopped notice before idle when no open turn exists" (w : World) {
+  let (dir, admin, engine, db) = fno_open(w, "fno-stopped-no-turn")
+  let _ = fno_count_session_changes(engine, admin)
+  debug_assert(finish_stopped_with(None, engine, db, dir, "chat:c1", "cmp-1", 500L, say=true).is_ok(), "finish stopped no turn")
+  let changes = fno_count_session_changes(engine, admin)
+  let obs = fno_obs(db)
+  let want = ["session_idle:stopped=1:compacted=0:compactFailed=0:ctxNull=0"]
+  fno_close(engine, dir)
+  debug_assert(changes == 1, "expected 1 session change notification, got " + changes.to_string())
+  debug_assert(obs == want, "expected " + want.join(" | ") + ", got " + obs.join(" | "))
+}
+
+test "finish_compaction clears context_before and commits compacted notice before idle" (w : World) {
+  let (dir, admin, engine, db) = fno_open(w, "fno-compact-ok")
+  let _ = fno_count_session_changes(engine, admin)
+  debug_assert(finish_compaction(None, engine, db, "chat:c1", None, 500L, data=dir).is_ok(), "finish compaction ok")
+  let changes = fno_count_session_changes(engine, admin)
+  let obs = fno_obs(db)
+  let want = ["session_idle:stopped=0:compacted=1:compactFailed=0:ctxNull=1"]
+  fno_close(engine, dir)
+  debug_assert(changes == 1, "expected 1 session change notification, got " + changes.to_string())
+  debug_assert(obs == want, "expected " + want.join(" | ") + ", got " + obs.join(" | "))
+}
+
+test "finish_compaction clears context_before and commits compactFailed notice before idle" (w : World) {
+  let (dir, admin, engine, db) = fno_open(w, "fno-compact-failed")
+  let _ = fno_count_session_changes(engine, admin)
+  debug_assert(finish_compaction(None, engine, db, "chat:c1", Some("boom"), 500L, data=dir).is_ok(), "finish compaction failed")
+  let changes = fno_count_session_changes(engine, admin)
+  let obs = fno_obs(db)
+  let want = ["session_idle:stopped=0:compacted=0:compactFailed=1:ctxNull=1"]
+  fno_close(engine, dir)
+  debug_assert(changes == 1, "expected 1 session change notification, got " + changes.to_string())
+  debug_assert(obs == want, "expected " + want.join(" | ") + ", got " + obs.join(" | "))
+}

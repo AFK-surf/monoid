@@ -47,8 +47,7 @@ fn w7_mcp_async(
   ch
 }
 
-fn w7_wait_for_waiters(b : host_sessions::ReadIndexBuilder, session : String, expected : Int) -> Unit {
-  let key = "lt:" + session
+fn wait_for_index_readers(b : host_sessions::ReadIndexBuilder, key : String, expected : Int) -> Unit {
   let yield_ch : Channel[Bool] = Channel::new(1)
   let deadline = clock_monotonic_us() / 1000L + 5000L
   while b.waiter_count(key) < expected {
@@ -59,7 +58,7 @@ fn w7_wait_for_waiters(b : host_sessions::ReadIndexBuilder, session : String, ex
   }
 }
 
-fn w7_mcp_text_and_err(body : String) -> (String, Bool) {
+fn rig_mcp_text_and_err(body : String) -> (String, Bool) {
   let root = match base_codec::json_parse(body) { Ok(j) => j; Err(e) => panic("parse mcp body: " + e + " raw=" + body) }
   let res = match base_codec::json_get(root, "result") { Some(j) => j; None => panic("missing result: " + body) }
   let is_err = match base_codec::json_get(res, "isError") { Some(Bool(true)) => true; _ => false }
@@ -153,7 +152,7 @@ fn suite_wave7_adb_ask_latest_bounded(w : World) -> Unit {
     w7_seed_session_threads(db_path, "s-single", "tok-single", 50L, 0, "only")
     let single_rep = rig.mcp("tok-single", "device_use", base_codec::json_obj([("reason", base_codec::json_str("single fast"))]))
     rig_assert(single_rep.status == 200, "single-chat device_use status=" + single_rep.status.to_string())
-    let (single_txt, single_err) = w7_mcp_text_and_err(single_rep.body)
+    let (single_txt, single_err) = rig_mcp_text_and_err(single_rep.body)
     rig_assert(!single_err, "single-chat device_use ok: " + single_txt)
     let single_j = match base_codec::json_parse(single_txt) { Ok(j) => j; Err(e) => panic(e) }
     rig_assert(
@@ -165,7 +164,7 @@ fn suite_wave7_adb_ask_latest_bounded(w : World) -> Unit {
 
     // Now launch Case 1 (`s-multi`) asynchronously: wait deterministically until lt:s-multi waiter is registered.
     let multi_ch = w7_mcp_async(rig, "tok-multi", "device_use", base_codec::json_obj([("reason", base_codec::json_str("debug"))]))
-    w7_wait_for_waiters(b1, "s-multi", 1)
+    wait_for_index_readers(b1, "lt:s-multi", 1)
     rig_assert(multi_ch.try_recv() is Err(_), "s-multi must stay blocked while handover gate is closed")
     rig_assert(w7_adb_req_count(db_path, "s-multi") == 0L, "0 adb_requests before prep completes")
 
@@ -177,7 +176,7 @@ fn suite_wave7_adb_ask_latest_bounded(w : World) -> Unit {
 
     let multi_rep = match multi_ch.recv_timeout(5000L) { Ok(Some(r)) => r; _ => panic("s-multi timed out after handover release") }
     rig_assert(multi_rep.status == 200, "s-multi status=200")
-    let (multi_txt, multi_err) = w7_mcp_text_and_err(multi_rep.body)
+    let (multi_txt, multi_err) = rig_mcp_text_and_err(multi_rep.body)
     rig_assert(!multi_err, "s-multi ok: " + multi_txt)
     let multi_j = match base_codec::json_parse(multi_txt) { Ok(j) => j; Err(e) => panic(e) }
     rig_assert(
@@ -195,15 +194,15 @@ fn suite_wave7_adb_ask_latest_bounded(w : World) -> Unit {
     let b2 = host_sessions::ReadIndexBuilder::start_with_gate(w, s, db_path, b2_stop, false)
     let c1 = w7_mcp_async(rig, "tok-conc", "device_use", base_codec::json_obj([("reason", base_codec::json_str("debug 1"))]))
     let c2 = w7_mcp_async(rig, "tok-conc", "device_use", base_codec::json_obj([("reason", base_codec::json_str("debug 2"))]))
-    w7_wait_for_waiters(b2, "s-conc", 2)
+    wait_for_index_readers(b2, "lt:s-conc", 2)
     rig_assert(c1.try_recv() is Err(_) && c2.try_recv() is Err(_), "both concurrent asks wait behind handover")
     let conc_n = w7_adb_req_count(db_path, "s-conc")
     rig_assert(conc_n == 0L, "0 adb_requests while concurrent asks wait, got " + conc_n.to_string())
     b2.release_handover()
     let r1 = match c1.recv_timeout(5000L) { Ok(Some(r)) => r; _ => panic("c1 timed out") }
     let r2 = match c2.recv_timeout(5000L) { Ok(Some(r)) => r; _ => panic("c2 timed out") }
-    let (t1, e1) = w7_mcp_text_and_err(r1.body)
-    let (t2, e2) = w7_mcp_text_and_err(r2.body)
+    let (t1, e1) = rig_mcp_text_and_err(r1.body)
+    let (t2, e2) = rig_mcp_text_and_err(r2.body)
     rig_assert(!e1 && !e2, "both concurrent asks succeeded: " + t1 + " / " + t2)
     let id1 = match base_codec::json_parse(t1) { Ok(j) => match base_codec::json_get(j, "id") { Some(Str(v)) => v; _ => "" }; _ => "" }
     let id2 = match base_codec::json_parse(t2) { Ok(j) => match base_codec::json_get(j, "id") { Some(Str(v)) => v; _ => "" }; _ => "" }
@@ -217,14 +216,14 @@ fn suite_wave7_adb_ask_latest_bounded(w : World) -> Unit {
     let b3_stop = host_runtime::CancelToken::new()
     let b3 = host_sessions::ReadIndexBuilder::start_with_gate(w, s, db_path, b3_stop, false)
     let gone_ch = w7_mcp_async(rig, "tok-gone", "device_use", base_codec::json_obj([("reason", base_codec::json_str("debug"))]))
-    w7_wait_for_waiters(b3, "s-gone", 1)
+    wait_for_index_readers(b3, "lt:s-gone", 1)
     rig_assert(gone_ch.try_recv() is Err(_), "s-gone waits behind handover")
     let db_g = match sql_db::Db::attach(db_path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
     rig_assert(db_g.exec("UPDATE sessions SET archived_at = 9999 WHERE key = 's-gone';").is_ok(), "archive s-gone during prep")
     db_g.close()
     b3.release_handover()
     let gone_rep = match gone_ch.recv_timeout(5000L) { Ok(Some(r)) => r; _ => panic("s-gone timed out") }
-    let (gone_txt, gone_err) = w7_mcp_text_and_err(gone_rep.body)
+    let (gone_txt, gone_err) = rig_mcp_text_and_err(gone_rep.body)
     rig_assert(gone_err && gone_txt.contains("archived or gone"), "archived session rejected: " + gone_txt)
     rig_assert(w7_adb_req_count(db_path, "s-gone") == 0L, "0 adb_requests for archived session")
     rig_assert(w7_adb_card_count(db_path, 300L) == 0L, "0 cards posted for archived session")
@@ -235,14 +234,14 @@ fn suite_wave7_adb_ask_latest_bounded(w : World) -> Unit {
     let b3b_stop = host_runtime::CancelToken::new()
     let b3b = host_sessions::ReadIndexBuilder::start_with_gate(w, s, db_path, b3b_stop, false)
     let del_ch = w7_mcp_async(rig, "tok-del", "device_use", base_codec::json_obj([("reason", base_codec::json_str("debug"))]))
-    w7_wait_for_waiters(b3b, "s-del", 1)
+    wait_for_index_readers(b3b, "lt:s-del", 1)
     rig_assert(del_ch.try_recv() is Err(_), "s-del waits behind handover")
     let db_del = match sql_db::Db::attach(db_path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
     rig_assert(db_del.exec("DELETE FROM sessions WHERE key = 's-del';").is_ok(), "delete s-del during prep")
     db_del.close()
     b3b.release_handover()
     let del_rep = match del_ch.recv_timeout(5000L) { Ok(Some(r)) => r; _ => panic("s-del timed out") }
-    let (del_txt, del_err) = w7_mcp_text_and_err(del_rep.body)
+    let (del_txt, del_err) = rig_mcp_text_and_err(del_rep.body)
     rig_assert(del_err && del_txt.contains("archived or gone"), "deleted session rejected: " + del_txt)
     rig_assert(w7_adb_req_count(db_path, "s-del") == 0L, "0 adb_requests for deleted session")
     rig_assert(w7_adb_card_count(db_path, 350L) == 0L, "0 cards posted for deleted session")
@@ -253,11 +252,11 @@ fn suite_wave7_adb_ask_latest_bounded(w : World) -> Unit {
     let b4_stop = host_runtime::CancelToken::new()
     let b4 = host_sessions::ReadIndexBuilder::start_with_gate(w, s, db_path, b4_stop, false)
     let fail_ch = w7_mcp_async(rig, "tok-fail", "device_use", base_codec::json_obj([("reason", base_codec::json_str("debug"))]))
-    w7_wait_for_waiters(b4, "s-fail", 1)
+    wait_for_index_readers(b4, "lt:s-fail", 1)
     rig_assert(fail_ch.try_recv() is Err(_), "s-fail waits behind handover")
     b4.stop()
     let fail_rep = match fail_ch.recv_timeout(5000L) { Ok(Some(r)) => r; _ => panic("s-fail timed out") }
-    let (fail_txt, fail_err) = w7_mcp_text_and_err(fail_rep.body)
+    let (fail_txt, fail_err) = rig_mcp_text_and_err(fail_rep.body)
     rig_assert(fail_err && fail_txt.contains("station stopping"), "failed prep propagates error: " + fail_txt)
     rig_assert(w7_adb_req_count(db_path, "s-fail") == 0L, "0 adb_requests on failed prep")
     rig_assert(w7_adb_card_count(db_path, 400L) == 0L, "0 cards posted on failed prep")

@@ -1,0 +1,262 @@
+import "base_codec"
+import "host_upkeep"
+import "station_cli"
+import "station_common"
+import "station_sys"
+
+// What was last read of the station's release and its runtimes, kept over a restart so the pages show it until this
+// process has read it itself. Without it each restart showed every runtime as not installed for a few seconds, and
+// every device wrote that down and took it back. Only shown: what is done (an update, a removal, a bootstrap) goes by
+// what this process read (`Updates::items`, the door's own lines). Never kept: the station's own version, and how an
+// update goes or went. This host's own file: the Node station reads none.
+
+let UPDATES_KNOWN_FILE : String = "/run/updates-known.json"
+
+/// What was read of a runtime, as `SoftwareLine` shows it.
+struct KnownRuntime {
+  installed : Bool
+  version : Option[String]
+  latest : Option[String]
+  updatable : Bool
+  uninstallable : Bool
+  repairable : Bool
+  unusable : Bool
+  note : Option[host_upkeep::Said]
+}
+
+/// The station's release as its feed said it: the channel it was read from, the latest, and those before it with a
+/// build for this machine (which of them can be gone back to is the running version's to say).
+struct KnownRelease { channel : String; latest : String; earlier : ImmArray[String] }
+
+/// What the process before this one read, less what this one has read since.
+struct UpdatesKnown {
+  mut checked_at : Option[Int64]
+  mut release : Option[KnownRelease]
+  runtimes : Map[String, KnownRuntime]
+  // The file as it is (as last read or written here).
+  mut text : String
+}
+
+fn said_to_json(said : host_upkeep::Said) -> base_codec::Json {
+  match said {
+    Key(key, args) => {
+      let pairs : Array[base_codec::Json] = []
+      for a in args { pairs.push(base_codec::json_arr([base_codec::json_str(a.0), base_codec::json_str(a.1)])) }
+      base_codec::json_obj([("key", base_codec::json_str(key)), ("args", base_codec::json_arr(pairs))])
+    }
+    Text(text) => base_codec::json_obj([("text", base_codec::json_str(text))])
+    Coded(text, code) => base_codec::json_obj([("text", base_codec::json_str(text)), ("code", base_codec::json_str(code))])
+  }
+}
+
+fn said_from_json(j : base_codec::Json) -> Option[host_upkeep::Said] {
+  match station_common::json_str_field(j, "key") {
+    Some(key) => {
+      let args : Array[(String, String)] = []
+      if base_codec::json_get(j, "args") is Some(Arr(pairs)) {
+        for pair in pairs {
+          match pair {
+            Arr(kv) if kv.length() == 2 => match (kv[0], kv[1]) { (Str(k), Str(v)) => args.push((k, v)); _ => return None }
+            _ => return None
+          }
+        }
+      }
+      Some(host_upkeep::Said::key(key, args))
+    }
+    None => {
+      let text = station_common::json_str_field(j, "text")?
+      Some(match station_common::json_str_field(j, "code") { Some(code) => host_upkeep::Said::Coded(text, code); None => host_upkeep::Said::Text(text) })
+    }
+  }
+}
+
+fn no_updates_known() -> UpdatesKnown { UpdatesKnown::{ checked_at: None, release: None, runtimes: Map::new(), text: "" } }
+
+/// What was kept: nothing where there is none, or it cannot be read.
+fn read_updates_known(w : World, data : String) -> UpdatesKnown {
+  let known = no_updates_known()
+  let text = match fs_read(w, data + UPDATES_KNOWN_FILE) { Ok(t) => t; Err(_) => return known }
+  let j = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => return known }
+  known.text = text
+  known.checked_at = match base_codec::json_get(j, "checkedAt") { Some(Num(n, _)) if n.to_int64() > 0L => Some(n.to_int64()); _ => None }
+  if let Some(r) = base_codec::json_get(j, "station") {
+    match (station_common::json_str_field(r, "channel"), station_common::json_str_field(r, "latest")) {
+      (Some(channel), Some(latest)) => {
+        let earlier : Array[String] = []
+        if base_codec::json_get(r, "earlier") is Some(Arr(vs)) { for v in vs { if v is Str(s) { earlier.push(s) } } }
+        known.release = Some(KnownRelease::{ channel, latest, earlier: earlier.to_imm() })
+      }
+      _ => ()
+    }
+  }
+  if base_codec::json_get(j, "runtimes") is Some(Obj(fields)) {
+    for f in fields {
+      let (kind, r) = f
+      let flag = fn(name : String) -> Bool { base_codec::json_get(r, name) is Some(Bool(true)) }
+      known.runtimes.set(kind, KnownRuntime::{
+        installed: flag("installed"), version: station_common::json_str_field(r, "version"), latest: station_common::json_str_field(r, "latest"),
+        updatable: flag("updatable"), uninstallable: flag("uninstallable"), repairable: flag("repairable"), unusable: flag("unusable"),
+        note: match base_codec::json_get(r, "note") { Some(n) => said_from_json(n); None => None },
+      })
+    }
+  }
+  known
+}
+
+fn KnownRuntime::json(self : KnownRuntime) -> base_codec::Json {
+  let f : Array[(String, base_codec::Json)] = []
+  for flag in [("installed", self.installed), ("updatable", self.updatable), ("uninstallable", self.uninstallable), ("repairable", self.repairable), ("unusable", self.unusable)] {
+    if flag.1 { f.push((flag.0, base_codec::json_bool(true))) }
+  }
+  match self.version { Some(v) => f.push(("version", base_codec::json_str(v))); None => () }
+  match self.latest { Some(v) => f.push(("latest", base_codec::json_str(v))); None => () }
+  match self.note { Some(n) => f.push(("note", said_to_json(n))); None => () }
+  base_codec::json_obj(f)
+}
+
+fn known_of(line : host_upkeep::SoftwareLine) -> KnownRuntime {
+  KnownRuntime::{
+    installed: line.installed, version: line.version, latest: line.latest, updatable: line.updatable, uninstallable: line.uninstallable,
+    repairable: line.repairable, unusable: line.unusable, note: line.note,
+  }
+}
+
+/// `kind` read by this process: what was kept of it is no longer shown.
+fn UpdatesKnown::read(self : UpdatesKnown, kind : String) -> Unit { let _ = self.runtimes.remove(kind) }
+
+fn KnownRuntime::line(self : KnownRuntime, over : host_upkeep::SoftwareLine) -> host_upkeep::SoftwareLine {
+  host_upkeep::SoftwareLine::{
+    ..over, installed: self.installed, version: self.version, latest: self.latest,
+    newer: match (self.version, self.latest) { (Some(v), Some(l)) => version_newer(v, l); _ => false },
+    updatable: self.updatable, uninstallable: self.uninstallable, repairable: self.repairable, unusable: self.unusable, note: self.note,
+  }
+}
+
+/// `read` (`lines`) as the pages are shown it: what this process has not read yet as the one before read it.
+fn Updates::shown_lines(self : Updates, w : World, read : Array[host_upkeep::SoftwareLine]) -> Array[host_upkeep::SoftwareLine] {
+  let known = self.known
+  let checked_at = match self.checked_at { Some(t) => Some(t); None => known.checked_at }
+  let out : Array[host_upkeep::SoftwareLine] = []
+  let mut has_mar = false
+  for line in read {
+    let line = host_upkeep::SoftwareLine::{ ..line, checked_at }
+    if line.id == "mar" { has_mar = true }
+    if line.id == "station" { out.push(self.known_release(w, line)); continue }
+    // (one being installed or removed here, or whose install failed, is as this process says)
+    match known.runtimes.get(line.id) {
+      Some(k) if line.state == "idle" && line.done is None => out.push(k.line(line))
+      _ => out.push(line)
+    }
+  }
+  match known.runtimes.get("mar") {
+    Some(k) if !has_mar && k.installed && out.length() > 0 => {
+      out.push(k.line(host_upkeep::SoftwareLine::{
+        ..out[0], id: "mar", name: kind_name("mar"), downgrade: false, earlier: [].to_imm(), channel: None, auto: None, auto_after: None,
+        overridden: false, override_base: None, override_kind: None, override_note: None, auto_when: [].to_imm(), auto_held: false,
+        state: "idle", progress: None, percent: None, done: None, message: None,
+      }))
+    }
+    _ => ()
+  }
+  out
+}
+
+/// The station's line with the release its feed was last known to say, while this process has read none from the
+/// channel it is on.
+fn Updates::known_release(self : Updates, w : World, line : host_upkeep::SoftwareLine) -> host_upkeep::SoftwareLine {
+  let r = match self.known.release { Some(r) => r; None => return line }
+  // (one with no channel is not updated from here: it says no release)
+  if line.channel is None || line.latest is Some(_) || r.channel != self.channel(w) { return line }
+  let (newer, downgrade) = self.station_offer(line.version, Some(r.latest), r.channel)
+  let earlier : Array[String] = []
+  let current = build_of(line.version)
+  for v in r.earlier { match (build_of(Some(v)), current) { (Some(b), Some(c)) if b < c => earlier.push(v); _ => () } }
+  host_upkeep::SoftwareLine::{ ..line, latest: Some(r.latest), newer, downgrade, earlier: earlier.to_imm() }
+}
+
+/// Keeps `shown` for the next process, where it says anything new: how an update goes changes nothing of it.
+fn Updates::keep_known(self : Updates, shown : Array[host_upkeep::SoftwareLine]) -> Unit {
+  let runtimes : Array[(String, base_codec::Json)] = []
+  let mut checked_at : Option[Int64] = None
+  for line in shown {
+    checked_at = line.checked_at
+    if line.id != "station" { runtimes.push((line.id, known_of(line).json())) }
+  }
+  let release = match self.items.get("station") {
+    Some(i) => match (i.channel, i.latest) {
+      (Some(channel), Some(latest)) => {
+        let platform = station_sys_platform()
+        let earlier : Array[String] = []
+        for r in i.earlier { if station_cli::expected_build(r, Some(platform)) is Ok(_) { earlier.push(r.version) } }
+        Some(KnownRelease::{ channel, latest, earlier: earlier.to_imm() })
+      }
+      _ => self.known.release
+    }
+    None => None
+  }
+  let f : Array[(String, base_codec::Json)] = []
+  match checked_at { Some(t) => f.push(("checkedAt", base_codec::json_int64(t))); None => () }
+  match release {
+    Some(r) => {
+      let earlier : Array[base_codec::Json] = []
+      for v in r.earlier { earlier.push(base_codec::json_str(v)) }
+      f.push(("station", base_codec::json_obj([("channel", base_codec::json_str(r.channel)), ("latest", base_codec::json_str(r.latest)), ("earlier", base_codec::json_arr(earlier))])))
+    }
+    None => ()
+  }
+  if runtimes.length() > 0 { f.push(("runtimes", base_codec::json_obj(runtimes))) }
+  // (nothing read yet, by this process or the one before)
+  if checked_at is None && release is None { return }
+  let text = base_codec::json_stringify(base_codec::json_obj(f))
+  if text == self.known.text || !station_sys::mkdir_p(self.data + "/run") { return }
+  if station_sys::write_file_atomic(self.data + UPDATES_KNOWN_FILE, text.to_bytes()) { self.known.text = text }
+}
+
+/// The runtime `ask` installs, updates or removes.
+fn runtime_asked(ask : host_upkeep::UpdatesAsk) -> Option[String] {
+  match ask {
+    UpdateOne(id, _, repair, _, _) => Some(if repair { "codex" } else { id })
+    UninstallOne(id, _, _) => Some(id)
+    _ => None
+  }
+}
+
+/// Whether `ask` is of a runtime shown only as last known: how it is updated or removed is this process's to read, so
+/// it waits for that reading and is not refused for want of it. One this station never reads is refused at once.
+fn Updates::held_until_read(self : Updates, ask : host_upkeep::UpdatesAsk) -> Bool {
+  match runtime_asked(ask) {
+    Some(kind) => kind != "station" && self.kinds.contains(kind) && self.known.runtimes.get(kind) is Some(_)
+    None => false
+  }
+}
+
+/// What was asked of `kind` and still waits is given up, answered as one begun and then cancelled is.
+fn Updates::cancel_held(self : Updates, kind : String) -> Unit {
+  let kept : Array[host_upkeep::UpdatesAsk] = []
+  for ask in self.held_asks {
+    if runtime_asked(ask) != Some(kind) { kept.push(ask); continue }
+    match ask {
+      UpdateOne(_, _, _, _, reply) | UninstallOne(_, _, reply) => { let _ = reply.send(Ok(())) }
+      _ => ()
+    }
+  }
+  self.held_asks.clear()
+  for ask in kept { self.held_asks.push(ask) }
+}
+
+fn Updates::take_held(self : Updates, w : World, s : Scope) -> Unit {
+  let asks : Array[host_upkeep::UpdatesAsk] = []
+  for ask in self.held_asks { asks.push(ask) }
+  self.held_asks.clear()
+  for ask in asks { self.asked(w, s, ask) }
+}
+
+fn Updates::refuse_held(self : Updates) -> Unit {
+  for ask in self.held_asks {
+    match ask {
+      UpdateOne(_, _, _, _, reply) | UninstallOne(_, _, reply) => { let _ = reply.send(Err((503, "station stopping", None))) }
+      _ => ()
+    }
+  }
+  self.held_asks.clear()
+}

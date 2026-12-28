@@ -1,0 +1,754 @@
+// The chats of `outflowChats` kept one by one (readops_usage outflow_chats_cache.pion): what an answer gives is what a
+// whole read gives byte for byte, whole, paged and keyed; a write names the chat or session it changes alone
+// (`run_thread_entry`, `run_outflow_thread`, `run_outflow_session`) and only that chat is written again, any other
+// write that may change an answer lets go of every chat, as does what the answer is written of besides the store
+// (`aux`, its pages, its words). A latest turn about another chat's card is never kept, another connection's commit is
+// told by data_version past the window, and nothing is kept or given from what is kept inside a write or a snapshot
+// another commit overtook.
+import "base_codec"
+import "builders_core"
+import "builders_index"
+import "host_native"
+import "host_shim"
+import "readops_core"
+import "readops_usage"
+import "sql_db"
+import "sqlite_ffi"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+let OT_NOW : Int64 = 1793491200000L
+
+/// How many chats the store has: past a page of 64 and the fast walks' limits.
+let OT_CHATS : Int = 240
+
+/// The chat whose latest turn is about another chat's (`OT_ABOUT_OTHER + 1`) card.
+let OT_ABOUT_OTHER : Int = 11
+
+fn ot_check(ok : Bool, what : String) -> Unit {
+  if !ok { panic("outflow-threads-cache: " + what) }
+}
+
+fn ot_dir(tag : String) -> String {
+  let d = station_sys::tmpdir() + "/host-sessions-ot-" + tag + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d)
+  ot_check(station_sys::mkdir_p(d) && host_native::acquire_shell(d), "dir " + d)
+  d
+}
+
+fn ot_rm(d : String) -> Unit {
+  host_native::release_shell()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d)
+}
+
+fn ot_ok(r : Result[Int, sql_db::SqlError], what : String) -> Unit {
+  match r { Ok(_) => (); Err(e) => panic(what + ": " + e.message) }
+}
+
+fn ot_run(db : sql_db::Db, sql : String) -> Unit { ot_ok(db.run(sql, []), sql) }
+
+/// The store: `OT_CHATS` chats of the workspace w1 (and a few of w2), each with a person's message and most an agent's
+/// answer; turns ended (all done, failed, waiting on a person about the chat's own card), some still working, a chat
+/// whose turn is about another chat's card, some read; the chat order made.
+fn ot_store(dir : String) -> sql_db::Db {
+  readops_usage::clear_outflow_threads_cache()
+  readops_usage::set_outflow_threads_cache_off(false)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  ot_ok(station_store::init_schema(db, 1), "init")
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  match read_indexes(db) { Ok(_) => (); Err(e) => panic("read indexes: " + e) }
+  match builders_index::outflow_install(db) { Ok(_) => (); Err(_) => panic("outflow install") }
+  let tx = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let nmax = OT_CHATS.to_string()
+    let ao = OT_ABOUT_OTHER.to_string()
+    let ao4 = (OT_ABOUT_OTHER + 4).to_string()
+    let cte = "WITH RECURSIVE cnt(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM cnt WHERE i < " + nmax + ") "
+    let _ = t.exec(
+      cte + "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,created_by,model) " +
+      "SELECT 's' || i, 'ember', 's' || i, 'claude', 'cc', '/w', 's' || i, 1, 1, " +
+      "CASE WHEN i % 40 = 0 THEN 'w2' ELSE 'w1' END, " +
+      "CASE WHEN i % 4 = 0 THEN NULL ELSE 'p' || (i % 6) || '@x.com' END, " +
+      "'m' || (i % 3) FROM cnt;" +
+      cte + "INSERT INTO threads(id,surface,channel,thread_ts,title,home,created_at,created_by) " +
+      "SELECT i, CASE WHEN i % 13 = 0 THEN 'slack' ELSE 'chat' END, 'CHAT', i || '.1', " +
+      "CASE WHEN i % 9 = 0 THEN NULL ELSE 'Chat ' || i END, 's' || i, i, " +
+      "CASE WHEN i % 4 = 0 THEN NULL ELSE 'p' || (i % 6) || '@x.com' END FROM cnt;" +
+      cte + "INSERT INTO thread_sessions(thread,session,connect,joined_at) " +
+      "SELECT i, 's' || i, 'ember', 1 FROM cnt;" +
+      cte + "INSERT INTO thread_sessions(thread,session,connect,joined_at) " +
+      "SELECT i, 's' || ((i % " + nmax + ") + 1), 'ember', 2 FROM cnt WHERE i % 17 = 0;" +
+      cte + "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) " +
+      "SELECT i, 1, 'message', i || '.1', 'person', 'p' || (i % 6) || '@x.com', 'hi ' || i, i * 50 FROM cnt;" +
+      cte + "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) " +
+      "SELECT i, 2, 'message', i || '.2', 'agent', 's' || i, 'answer ' || i, i * 50 + 10, " +
+      "CASE WHEN i % 5 = 0 THEN '{\"type\":\"options\",\"assignee\":\"P2@x.com\"}' ELSE NULL END FROM cnt WHERE i % 2 = 1;" +
+      cte + "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,detail,need,about_thread,about_n,about_ts) " +
+      "SELECT 't' || i, 's' || i, 'input', i * 50 + 5, " +
+      "CASE WHEN i % 11 = 0 AND i != " + ao + " THEN NULL ELSE i * 50 + 20 END, " +
+      "CASE WHEN i % 7 = 0 THEN 'failed' WHEN i % 11 = 0 AND i != " + ao + " THEN NULL ELSE 'completed' END, " +
+      "CASE WHEN i = " + ao + " THEN 'need_human' WHEN i % 5 = 0 AND i % 2 = 1 THEN 'need_human' WHEN i % 3 = 0 THEN 'final' WHEN i % 7 = 0 THEN NULL ELSE 'waiting' END, " +
+      "'rate_limit: slow' || char(10) || 'more', 'note ' || i, " +
+      "CASE WHEN i = " + ao + " THEN " + ao4 + " WHEN i % 5 = 0 AND i % 2 = 1 THEN i ELSE NULL END, " +
+      "CASE WHEN i = " + ao + " OR (i % 5 = 0 AND i % 2 = 1) THEN 2 ELSE NULL END, " +
+      "CASE WHEN i = " + ao + " THEN '" + ao4 + ".2' WHEN i % 5 = 0 AND i % 2 = 1 THEN i || '.2' ELSE NULL END FROM cnt;" +
+      cte + "INSERT INTO reads(viewer,thread,n,at) " +
+      "SELECT 'p' || (i % 6) || '@x.com', i, 1, 1 FROM cnt WHERE i % 6 = 3;",
+    )?
+    Ok(())
+  }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
+  match tx { Ok(_) => (); Err(e) => panic("fill: " + e.message) }
+  ot_order(db)
+  db
+}
+
+/// The chat order made where a write left it to be made (as comma_indexes.pion `comma_read_chats_made` makes it).
+fn ot_order(db : sql_db::Db) -> Unit {
+  for sc in ["Ww1", "Ww2"] {
+    while true {
+      match builders_index::outflow_step(db, sc, limit=64) { Ok(true) => break; Ok(false) => (); Err(_) => panic("outflow step") }
+    }
+  }
+}
+
+fn ot_ask(args : Array[(String, base_codec::Json)], untitled : String, origin : String) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("ws", base_codec::json_obj([("workspace", base_codec::json_str("w1")), ("home", base_codec::json_bool(false))])),
+    ("words", base_codec::json_obj([("untitled", base_codec::json_str(untitled)), ("directMessage", base_codec::json_str("DM"))])),
+    ("pages", base_codec::json_obj([("origin", base_codec::json_str(origin)), ("workspace", base_codec::json_str("w1")), ("station", base_codec::json_str("st"))])),
+  ]
+  for a in args { fields.push(a) }
+  base_codec::json_obj([("args", base_codec::json_obj(fields))])
+}
+
+fn ot_whole() -> base_codec::Json { ot_ask([("since", base_codec::json_int(0))], "Untitled", "https://still.fail") }
+
+/// What a whole read gives now.
+fn ot_direct(db : sql_db::Db, dir : String, ask : base_codec::Json) -> String {
+  readops_usage::set_outflow_threads_cache_off(true)
+  let got = ot_cached(db, dir, ask, "aux", OT_NOW)
+  readops_usage::set_outflow_threads_cache_off(false)
+  got
+}
+
+fn ot_cached(db : sql_db::Db, dir : String, ask : base_codec::Json, aux : String, now_ms : Int64) -> String {
+  let client = builders_core::ShellClient::new()
+  match db.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[String, readops_core::ReadError] {
+    readops_usage::outflow_chats_json_cached(db, client, dir, "/", ask, aux, now_ms)
+  }) {
+    Ok(s) => s
+    Err(e) => panic("read: " + readops_core::read_error_message(e))
+  }
+}
+
+/// (chats given as kept, chats written again) by `body`, and what the chats' read of `threads` was asked of: the
+/// thread lists' lengths.
+fn ot_counted(db : sql_db::Db, body : () -> Unit) -> (Int, Int, Array[Int]) {
+  let (h0, m0, _) = readops_usage::outflow_threads_cache_counts()
+  let lists : Array[Int] = []
+  db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s.contains("FROM json_each(?) j CROSS JOIN threads t ON t.id") {
+      match base_codec::json_parse(readops_core::js_text(p[0])) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => lists.push(xs.length())
+        _ => panic("threads asked")
+      }
+    }
+  }))
+  body()
+  db.set_query_observer(None)
+  let (h1, m1, _) = readops_usage::outflow_threads_cache_counts()
+  (h1 - h0, m1 - m0, lists)
+}
+
+/// A read through the cache, checked against a whole read, and what it wrote again.
+fn ot_agrees(db : sql_db::Db, dir : String, ask : base_codec::Json, what : String) -> (Int, Int, Array[Int], String) {
+  let mut got = ""
+  let (h, m, lists) = ot_counted(db, fn() { got = ot_cached(db, dir, ask, "aux", OT_NOW) })
+  let want = ot_direct(db, dir, ask)
+  ot_check(got == want, what + ": as a whole read\n" + got + "\n!=\n" + want)
+  (h, m, lists, got)
+}
+
+/// Chat `id`'s object in answer `s` (up to the next chat), "" where it is not there.
+fn ot_chat(s : String, id : Int) -> String {
+  let at = s.index_of("{\"thread\":" + id.to_string() + ",")
+  if at < 0 { return "" }
+  let rest = s.slice(at, s.length())
+  let next = rest.slice(1, rest.length()).index_of("{\"thread\":")
+  if next < 0 { rest } else { rest.slice(0, next + 1) }
+}
+
+/// The chats a whole read gives.
+fn ot_listed() -> Int {
+  let mut n = 0
+  for i in 1..<(OT_CHATS + 1) { if i % 40 != 0 { n += 1 } }
+  n
+}
+
+test "outflow-threads-cache: whole, paged and keyed answers are a whole read's byte for byte, then given as kept" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("bytes")
+  let writer = ot_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let listed = ot_listed()
+  let (h0, m0, _, whole) = ot_agrees(reads, dir, ot_whole(), "cold")
+  ot_check(h0 == 0 && m0 == OT_CHATS - OT_CHATS / 40, "cold: every chat written: " + h0.to_string() + " " + m0.to_string())
+  ot_check(whole.contains("\"kind\":\"need\"") && whole.contains("\"kind\":\"failed\"") && whole.contains("\"participants\""), "the store's kinds: " + whole)
+  let (h1, m1, lists, _) = ot_agrees(reads, dir, ot_whole(), "warm")
+  // (those whose latest turn is about another chat's card written every time: chat 11's, and chats 34's and 204's, whose
+  // second agent's latest turn is about chats 35's and 205's)
+  ot_check(m1 == 3 && h1 == listed - 3 && lists == [3], "warm: kept but the chats about another's card: " + h1.to_string() + " " + m1.to_string())
+  // Paged to its end, each page as a whole read's.
+  let mut before : Option[String] = None
+  let mut pages = 0
+  while true {
+    let args : Array[(String, base_codec::Json)] = [("since", base_codec::json_int(0)), ("limit", base_codec::json_int(64))]
+    match before { Some(b) => args.push(("before", base_codec::json_str(b))); None => () }
+    let (_, _, _, page) = ot_agrees(reads, dir, ot_ask(args, "Untitled", "https://still.fail"), "page " + pages.to_string())
+    pages += 1
+    let at = page.index_of("\"next\":\"")
+    if at < 0 { break }
+    let rest = page.slice(at + 8, page.length())
+    before = Some(rest.slice(0, rest.index_of("\"")))
+  }
+  ot_check(pages == (listed + 63) / 64, "pages: " + pages.to_string())
+  // Keyed: by threads (one gone: another workspace's) and by sessions.
+  let keyed = ot_ask([("since", base_codec::json_int(0)), ("threads", base_codec::json_arr([base_codec::json_int(3), base_codec::json_int(40), base_codec::json_int(OT_ABOUT_OTHER), base_codec::json_int(9999)]))], "Untitled", "https://still.fail")
+  let (_, _, _, k) = ot_agrees(reads, dir, keyed, "keyed")
+  ot_check(k.contains("\"gone\":[40,9999]"), "gone: " + k)
+  let _ = ot_agrees(reads, dir, ot_ask([("since", base_codec::json_int(0)), ("sessions", base_codec::json_arr([base_codec::json_str("s5"), base_codec::json_str("s34")]))], "Untitled", "https://still.fail"), "by sessions")
+  // (a window that leaves chats out)
+  let _ = ot_agrees(reads, dir, ot_ask([("since", base_codec::json_int(6000))], "Untitled", "https://still.fail"), "since")
+  reads.close()
+  writer.close()
+  ot_rm(dir)
+}
+
+test "outflow-threads-cache: an entry, a turn or a read written names its chat alone, seen at once" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("own")
+  let writer = ot_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let listed = ot_listed()
+  let _ = ot_agrees(reads, dir, ot_whole(), "cold")
+  // An agent's message in chat 7 and its order made again: chat 7 alone written again (and the one about another's).
+  ot_ok(writer.run_thread_entry("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(7,3,'message','7.3','agent','s7','more',90000)", [], 7L), "entry")
+  ot_order(writer)
+  let (h, m, lists, got) = ot_agrees(reads, dir, ot_whole(), "entry")
+  ot_check(m == 4 && h == listed - 4 && lists == [4], "entry: chat 7 alone: " + h.to_string() + " " + m.to_string())
+  ot_check(got.index_of("{\"thread\":7,") < got.index_of("{\"thread\":239,"), "chat 7 first now")
+  // A turn of session s8 ended as all done: chat 8 alone, its state at once.
+  ot_ok(writer.run_outflow_session("UPDATE turns SET declared='final', outcome='completed', ended_at=99 WHERE id='t8'", [], "s8"), "turn")
+  let (h2, m2, lists2, got2) = ot_agrees(reads, dir, ot_whole(), "turn")
+  ot_check(m2 == 4 && h2 == listed - 4 && lists2 == [4], "turn: chat 8 alone: " + m2.to_string())
+  ot_check(got2.contains("{\"thread\":8,\"surface\":\"stillfail\",\"title\":\"Chat 8\",\"state\":\"all_done\""), "all done: " + got2)
+  // A new turn of s10 (working): chat 10 alone.
+  ot_ok(writer.run_outflow_session("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t10b','s10','input',99999)", [], "s10"), "new turn")
+  let (_, m3, _, got3) = ot_agrees(reads, dir, ot_whole(), "new turn")
+  ot_check(m3 == 4 && got3.contains("{\"thread\":10,\"surface\":\"stillfail\",\"title\":\"Chat 10\",\"state\":\"working\""), "working: " + m3.to_string())
+  // A chat all done that its creator has not read (said by the agent after what they read): read now, chat 3 alone.
+  ot_check(ot_chat(got3, 3).contains("\"kind\":\"done\""), "chat 3 waits to be read: " + got3)
+  ot_ok(writer.run_outflow_thread("INSERT INTO reads(viewer,thread,n,at) VALUES('p3@x.com',3,9,99) ON CONFLICT(viewer,thread) DO UPDATE SET n=MAX(n,excluded.n),at=excluded.at", [], 3L), "read")
+  let (_, m4, lists4, got4) = ot_agrees(reads, dir, ot_whole(), "read")
+  ot_check(m4 == 4 && lists4 == [4], "read: chat 3 alone: " + m4.to_string())
+  let three = ot_chat(got4, 3)
+  ot_check(three != "" && !three.contains("\"kind\":\"done\""), "read at once: " + three)
+  reads.close()
+  writer.close()
+  ot_rm(dir)
+}
+
+test "outflow-threads-cache: a turn about another chat's card is never kept, its card closed seen at once" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("about")
+  let writer = ot_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = ot_agrees(reads, dir, ot_whole(), "cold")
+  let (_, _, _, before) = ot_agrees(reads, dir, ot_whole(), "warm")
+  let other = OT_ABOUT_OTHER + 4
+  // (the card of chat 15 its turn is about, closed: a write of chat 15 alone)
+  ot_ok(writer.run_thread_entry("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,2,'p@x.com',5)", [base_codec::json_int(other)], other.to_int64()), "close")
+  let (_, m, lists, after) = ot_agrees(reads, dir, ot_whole(), "closed")
+  ot_check(m == 4 && lists == [4], "the chat closed and the one about it: " + m.to_string())
+  ot_check(ot_chat(before, OT_ABOUT_OTHER) != ot_chat(after, OT_ABOUT_OTHER), "chat " + OT_ABOUT_OTHER.to_string() + " changed at once: " + ot_chat(after, OT_ABOUT_OTHER))
+  reads.close()
+  writer.close()
+  ot_rm(dir)
+}
+
+test "outflow-threads-cache: what else an answer is written of lets go of every chat" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("all")
+  let writer = ot_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let listed = ot_listed()
+  let _ = ot_agrees(reads, dir, ot_whole(), "cold")
+  let every = fn(what : String, ask : base_codec::Json, aux : String) -> Unit {
+    let mut got = ""
+    let (h, m, _) = ot_counted(reads, fn() { got = ot_cached(reads, dir, ask, aux, OT_NOW) })
+    ot_check(h == 0 && m == listed, what + ": every chat written: " + h.to_string() + " " + m.to_string())
+    ot_check(got == ot_direct(reads, dir, ask), what + ": as a whole read")
+    let (h2, _, _) = ot_counted(reads, fn() { got = ot_cached(reads, dir, ask, aux, OT_NOW) })
+    ot_check(h2 == listed - 3, what + ": then kept")
+  }
+  every("aux", ot_whole(), "aux2")
+  every("words", ot_ask([("since", base_codec::json_int(0))], "Sans titre", "https://still.fail"), "aux2")
+  every("pages", ot_ask([("since", base_codec::json_int(0))], "Sans titre", "https://monoid.build"), "aux2")
+  let ask = ot_ask([("since", base_codec::json_int(0))], "Sans titre", "https://monoid.build")
+  // (a chat's title, a session's workspace, a member: written as every chat's)
+  ot_run(writer, "UPDATE threads SET title = 'Renamed 5' WHERE id = 5")
+  every("title", ask, "aux2")
+  ot_check(ot_cached(reads, dir, ask, "aux2", OT_NOW).contains("Renamed 5"), "renamed")
+  ot_run(writer, "UPDATE sessions SET ws = 'w2' WHERE key = 's6'")
+  ot_order(writer)
+  let (_, m, _) = ot_counted(reads, fn() { let _ = ot_cached(reads, dir, ask, "aux2", OT_NOW) })
+  ot_check(m == listed - 1 && ot_cached(reads, dir, ask, "aux2", OT_NOW) == ot_direct(reads, dir, ask), "workspace moved: " + m.to_string())
+  // Repeated writes keep chats outside these 200 threads.
+  for i in 0..<260 {
+    let t = (i % 200) + 1
+    ot_ok(writer.run_outflow_thread("INSERT INTO reads(viewer,thread,n,at) VALUES('z@x.com',?1,1,?2) ON CONFLICT(viewer,thread) DO UPDATE SET at=excluded.at", [base_codec::json_int(t), base_codec::json_int(i)], t.to_int64()), "read")
+  }
+  let (h3, m3, _) = ot_counted(reads, fn() { let _ = ot_cached(reads, dir, ask, "aux2", OT_NOW) })
+  ot_check(h3 > 0 && h3 + m3 == listed - 1 && ot_cached(reads, dir, ask, "aux2", OT_NOW) == ot_direct(reads, dir, ask), "repeated threads")
+  for i in 0..<2050 {
+    let t = i + 1
+    ot_ok(writer.run_outflow_thread("INSERT INTO reads(viewer,thread,n,at) VALUES('z@x.com',?1,1,?2) ON CONFLICT(viewer,thread) DO UPDATE SET at=excluded.at", [base_codec::json_int(t), base_codec::json_int(i)], t.to_int64()), "unique read")
+  }
+  let (h4, m4, _) = ot_counted(reads, fn() { let _ = ot_cached(reads, dir, ask, "aux2", OT_NOW) })
+  ot_check(h4 == 0 && m4 == listed - 1 && ot_cached(reads, dir, ask, "aux2", OT_NOW) == ot_direct(reads, dir, ask), "ring overflow")
+  reads.close()
+  writer.close()
+  ot_rm(dir)
+}
+
+test "outflow-threads-cache: another connection's commit is told by data_version past the window" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("dv")
+  let writer = ot_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let listed = ot_listed()
+  let _ = ot_cached(reads, dir, ot_whole(), "aux", OT_NOW)
+  let raw = match sqlite_ffi::Db::open(reads.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw open") }
+  ot_check(raw.exec("UPDATE sessions SET model = 'raw-model' WHERE key = 's2'").is_ok(), "raw write")
+  let _ = raw.close()
+  let mut got = ""
+  let (h, _, _) = ot_counted(reads, fn() { got = ot_cached(reads, dir, ot_whole(), "aux", OT_NOW + 14999L) })
+  ot_check(h == listed - 3 && !got.contains("raw-model"), "in the window what is kept stands (15 s, as the rule allows)")
+  let (h2, m2, _) = ot_counted(reads, fn() { got = ot_cached(reads, dir, ot_whole(), "aux", OT_NOW + 15000L) })
+  ot_check(h2 == 0 && m2 == listed && got.contains("raw-model") && got == ot_direct(reads, dir, ot_whole()), "past the window: read again")
+  reads.close()
+  writer.close()
+  ot_rm(dir)
+}
+
+test "outflow-threads-cache: nothing is kept or given inside a write, nor in a snapshot a commit overtook" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("tx")
+  let writer = ot_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = ot_cached(reads, dir, ot_whole(), "aux", OT_NOW)
+  let client = builders_core::ShellClient::new()
+  // (inside the writer's own transaction, a turn it wrote is read as it wrote it)
+  let (_, _, by0) = readops_usage::outflow_threads_cache_counts()
+  let inside = writer.tx_err(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
+    let _ = t.run_outflow_session("UPDATE turns SET outcome='failed', declared=NULL, detail='inside' WHERE id='t2'", [], "s2")?
+    match readops_usage::outflow_chats_json_cached(t, client, dir, "/", ot_whole(), "aux", OT_NOW) {
+      Ok(s) => Ok(s)
+      Err(e) => Err(sql_db::sql_error(1, readops_core::read_error_message(e)))
+    }
+  }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
+  match inside {
+    Ok(s) => ot_check(s.contains("\"note\":\"inside\""), "its own write: " + s)
+    Err(e) => panic(e.message)
+  }
+  ot_check(readops_usage::outflow_threads_cache_counts().2 == by0 + 1, "read whole")
+  // (a snapshot begun before a commit of this process: read whole, nothing kept)
+  let snap = reads.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[String, readops_core::ReadError] {
+    let _ = reads.first("SELECT 1 FROM threads LIMIT 1", [])
+    ot_ok(writer.run_outflow_session("UPDATE turns SET need='overtaken' WHERE id='t4'", [], "s4"), "overtaking")
+    readops_usage::outflow_chats_json_cached(reads, client, dir, "/", ot_whole(), "aux", OT_NOW)
+  })
+  match snap {
+    Ok(s) => ot_check(!s.contains("overtaken"), "the snapshot's own")
+    Err(_) => panic("snapshot")
+  }
+  ot_check(readops_usage::outflow_threads_cache_counts().2 == by0 + 2, "read whole: " + readops_usage::outflow_threads_cache_counts().2.to_string())
+  let _ = ot_agrees(reads, dir, ot_whole(), "after")
+  reads.close()
+  writer.close()
+  ot_rm(dir)
+}
+
+test "outflow-threads-cache: what is kept stays within its bounds" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("bounds")
+  let writer = ot_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  for i in 0..<20 {
+    let _ = ot_cached(reads, dir, ot_whole(), "aux" + i.to_string(), OT_NOW)
+    let (n, bytes) = readops_usage::outflow_threads_cache_size()
+    ot_check(
+      n <= readops_usage::OUTFLOW_THREADS_MAX_THREADS && bytes <= readops_usage::OUTFLOW_THREADS_MAX_BYTES,
+      "bounded: " + n.to_string(),
+    )
+  }
+  // (the latest kept: given as kept)
+  let (h, _, _) = ot_counted(reads, fn() { let _ = ot_cached(reads, dir, ot_whole(), "aux19", OT_NOW) })
+  ot_check(h == ot_listed() - 3, "the latest kept")
+  reads.close()
+  writer.close()
+  ot_rm(dir)
+}
+
+test "outflow-threads-cache: no trigger on a table its scoped writes name writes what an answer reads" (w : World) {
+  station_sys::set_world(w)
+  let dir = oga_dir("scoped")
+  let db = oga_full_store(dir)
+  let schema = oga_schema(db)
+  let tainted = oga_tainted(schema)
+  // (`reads` and `outflow_chat_order` by `run_outflow_thread`, `turns` by `run_outflow_session`: none of their triggers
+  // reaches another chat's rows an answer reads)
+  let mut seen = 0
+  for e in schema.edges {
+    let (on, writes) = e
+    if on != "reads" && on != "outflow_chat_order" && on != "turns" { continue }
+    seen += 1
+    for t in writes {
+      ot_check(!sql_db::OUTFLOW_READ_TABLES.contains(t) && !tainted.contains(t), "a trigger on " + on + " writes " + t)
+    }
+  }
+  ot_check(seen > 0, "the triggers on turns looked at")
+  db.close()
+  host_native::release_shell()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+/// Zero-sleep `file_stamp_commit_seq()` barrier: holds `st.in_flight == 1` deterministically.
+fn ot_with_in_flight_barrier(w : World, path : String, job_tag : String, body : () -> Unit) -> Unit {
+  let locker = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) {
+    Ok(d) => d
+    Err(_) => panic(job_tag + " locker open")
+  }
+  ot_check(locker.exec("BEGIN IMMEDIATE").is_ok(), job_tag + " locker begin")
+  let seq0 = sql_db::file_stamp_commit_seq()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let bw = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      let _ = bw.run("UPDATE jobs SET name = 'lk' WHERE id = ?1", [base_codec::json_str(job_tag)])
+      bw.close()
+    })
+    let dl = clock_monotonic_us() + 2000000L
+    while sql_db::file_stamp_commit_seq() == seq0 && clock_monotonic_us() < dl {
+      ()
+    }
+    ot_check(sql_db::file_stamp_commit_seq() != seq0, job_tag + " blocked writer in flight")
+    body()
+    let _ = locker.exec("ROLLBACK")
+  })
+  let _ = locker.close()
+}
+
+fn ot_ask_thread2() -> base_codec::Json {
+  ot_ask([("since", base_codec::json_int(0)), ("threads", base_codec::json_arr([base_codec::json_int(2)]))], "Untitled", "https://still.fail")
+}
+
+fn ot_counted_turns(db : sql_db::Db, body : () -> Unit) -> (Int, Int, Int) {
+  let (h0, m0, _) = readops_usage::outflow_threads_cache_counts()
+  let mut turns_q = 0
+  db.set_query_observer(Some(fn(s : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s.contains("FROM json_each(?1) k CROSS JOIN turns t") {
+      turns_q += 1
+    }
+  }))
+  body()
+  db.set_query_observer(None)
+  let (h1, m1, _) = readops_usage::outflow_threads_cache_counts()
+  (h1 - h0, m1 - m0, turns_q)
+}
+
+fn ot_ask_threads23() -> base_codec::Json {
+  ot_ask([("since", base_codec::json_int(0)), ("threads", base_codec::json_arr([base_codec::json_int(2), base_codec::json_int(3)]))], "Untitled", "https://still.fail")
+}
+
+/// Deterministic zero-retry, zero-sleep overlapping in-process write wave (mirrors `patch_overlap`
+/// in `file_stamp_wave_and_profile_patch_test.pion`): holds the SQLite writer lock until every
+/// worker has entered `begin_file_commit`, then releases it unchanged so `ext_gen` stays intact.
+fn ot_overlap_inproc_wave(w : World, path : String, writes : Array[String]) -> Unit {
+  let raw = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=5000) {
+    Ok(d) => d
+    Err(_) => panic("ot_overlap raw open")
+  }
+  ot_check(raw.exec("BEGIN IMMEDIATE").is_ok(), "ot_overlap begin")
+  let seq0 = sql_db::file_stamp_commit_seq()
+  scope(w, fn(s : Scope) -> Unit {
+    for sql in writes {
+      spawn(s, fn() -> Unit {
+        let bw = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+        ot_check(bw.run(sql, []).is_ok(), "ot_overlap worker " + sql)
+        bw.close()
+      })
+    }
+    let dl = clock_monotonic_us() + 5000000L
+    while sql_db::file_stamp_commit_seq() < seq0 + writes.length() && clock_monotonic_us() < dl {
+      ()
+    }
+    ot_check(sql_db::file_stamp_commit_seq() == seq0 + writes.length(), "ot_overlap all writes in flight")
+    ot_check(raw.exec("COMMIT").is_ok(), "ot_overlap commit")
+  })
+  let _ = raw.close()
+}
+
+test "outflow-threads-cache: InFlight bypasses unconditionally without erasing cache or mixing deferred snapshots, and upgrades None token" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = ot_dir("inflight-diag")
+  let path = dir + "/stillfail.db"
+  let writer = ot_store(dir)
+  ot_ok(writer.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j-wave','s1','w0','echo','/tmp','w-tok','done',1,'/tmp/w.log')", []), "seed j-wave")
+  ot_ok(writer.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j-wave2','s1','w0','echo','/tmp','w-tok2','done',1,'/tmp/w2.log')", []), "seed j-wave2")
+  ot_ok(writer.run("UPDATE sessions SET model = 'orig-eg1' WHERE key = 's2'", []), "seed s2")
+  ot_ok(writer.run("UPDATE sessions SET model = 'orig-s3' WHERE key = 's3'", []), "seed s3")
+  ot_check(writer.set_journal_wal().is_ok(), "wal")
+  let conn_a = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let conn_b = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let ask2 = ot_ask_thread2()
+  let ask23 = ot_ask_threads23()
+  let client = builders_core::ShellClient::new()
+
+  // 1) Deferred-snapshot anti-example regression: warm ask2 (s2='orig-eg1'), enter read_snapshot_err
+  //    WITHOUT reading data_version() or any SQL first, commit an external update to both s2 and s3,
+  //    then trigger InFlight (where read_snap_ext_token still equals Some((fk0, eg0))).
+  //    Unconditional bypass must read BOTH fresh rows with zero stale/torn mix and zero cache erasure.
+  let (fk0, eg0) = match conn_a.external_write_token() { Some(t) => t; None => panic("fk0") }
+  let _ = ot_cached(conn_a, dir, ask2, "aux", OT_NOW)
+  let d0 = readops_usage::outflow_threads_cache_diag()
+  let mut got_def = ""
+  let mut h_def = 0
+  let mut m_def = 0
+  let def_res = conn_a.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[String, readops_core::ReadError] {
+    let ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext1") }
+    ot_check(ext.exec("UPDATE sessions SET model = 'torn-new-2' WHERE key = 's2'; UPDATE sessions SET model = 'torn-new-3' WHERE key = 's3';").is_ok(), "ext1 write")
+    let _ = ext.close()
+    let mut inner : Result[String, readops_core::ReadError] = Ok("")
+    ot_with_in_flight_barrier(w, path, "no-such-ot-def", fn() -> Unit {
+      ot_check(conn_a.check_external_stamp(fk0, eg0) is sql_db::ExternalStampCheck::InFlight, "1 stamp InFlight")
+      ot_check(conn_a.external_write_token() == Some((fk0, eg0)), "1 snapshot token matches cached token")
+      let (hh, mm, _) = ot_counted_turns(conn_a, fn() {
+        inner = readops_usage::outflow_chats_json_cached(conn_a, client, dir, "/", ask23, "aux", OT_NOW + 20000L)
+      })
+      h_def = hh
+      m_def = mm
+    })
+    inner
+  })
+  match def_res { Ok(s) => got_def = s; Err(e) => panic(readops_core::read_error_message(e)) }
+  let d1 = readops_usage::outflow_threads_cache_diag()
+  ot_check(h_def == 0 && m_def == 0, "1 deferred-snapshot bypassed without hits/misses")
+  ot_check(got_def.contains("torn-new-2") && got_def.contains("torn-new-3"), "1 saw both fresh rows with zero stale/torn mix")
+  ot_check(d1.inflight_bypass == d0.inflight_bypass + 1 && d1.ext_invalidations == d0.ext_invalidations, "1 inflight_bypass bumped with 0 ext_invalidations")
+  // Same timestamp after in_flight ends catches Changed and cleanly rebuilds.
+  let mut got_after = ""
+  let (h_after, m_after, t_after) = ot_counted_turns(conn_a, fn() { got_after = ot_cached(conn_a, dir, ask2, "aux", OT_NOW + 20000L) })
+  let d2 = readops_usage::outflow_threads_cache_diag()
+  ot_check(h_after == 0 && m_after == 1 && t_after == 1, "1 post-inflight rebuilt at same ts")
+  ot_check(got_after.contains("torn-new-2") && d2.ext_invalidations == d1.ext_invalidations + 1, "1 post-inflight caught external write")
+
+  // 2) Pre-read_snapshot InFlight (token == None) with external writes across two threads:
+  //    bypasses to whole() immediately (sees fresh values), preserves the kept entry without extending
+  //    checked_at_ms (in-window probe still hits), then rebuilds on Changed once the barrier ends.
+  readops_usage::clear_outflow_threads_cache()
+  sql_db::clear_file_stamp_cache()
+  let (fk2, eg2) = match conn_a.external_write_token() { Some(t) => t; None => panic("fk2") }
+  let _ = ot_cached(conn_a, dir, ask23, "aux", OT_NOW + 40000L)
+  let ext2a = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext2a") }
+  ot_check(ext2a.exec("UPDATE sessions SET model = 'ext-overlap-2' WHERE key = 's2'; UPDATE sessions SET model = 'ext-overlap-3' WHERE key = 's3';").is_ok(), "ext2a writes")
+  let _ = ext2a.close()
+  let d2a0 = readops_usage::outflow_threads_cache_diag()
+  let mut got_2a = ""
+  let mut h_2a = 0
+  let mut m_2a = 0
+  let mut h_kept = 0
+  let mut m_kept = 0
+  let mut t_kept = 0
+  ot_with_in_flight_barrier(w, path, "no-such-ot-2a-1", fn() -> Unit {
+    ot_check(conn_a.external_write_token() is None, "2 token None")
+    ot_check(conn_a.check_external_stamp(fk2, eg2) is sql_db::ExternalStampCheck::InFlight, "2 stamp InFlight")
+    let (hh, mm, _) = ot_counted_turns(conn_a, fn() { got_2a = ot_cached(conn_a, dir, ask23, "aux", OT_NOW + 60000L) })
+    h_2a = hh
+    m_2a = mm
+    // Within original 15s window (OT_NOW + 41000L), entry is still intact and hits warm.
+    let (hk, mk, tk) = ot_counted_turns(conn_a, fn() { let _ = ot_cached(conn_a, dir, ask23, "aux", OT_NOW + 41000L) })
+    h_kept = hk
+    m_kept = mk
+    t_kept = tk
+  })
+  let d2a1 = readops_usage::outflow_threads_cache_diag()
+  ot_check(h_2a == 0 && m_2a == 0, "2 bypassed without touching kept hits/misses")
+  ot_check(h_kept == 2 && m_kept == 0 && t_kept == 0, "2 kept entry remained intact inside original 15s window")
+  ot_check(got_2a.contains("ext-overlap-2") && got_2a.contains("ext-overlap-3"), "2 saw fresh external writes with zero tearing")
+  ot_check(d2a1.inflight_bypass == d2a0.inflight_bypass + 1 && d2a1.ext_invalidations == d2a0.ext_invalidations, "2 inflight_bypass bumped alone")
+  // Once barrier ends, same timestamp OT_NOW + 60000L catches Changed (checked_at_ms was not extended).
+  let mut got_2a_after = ""
+  let (h_2aa, m_2aa, t_2aa) = ot_counted_turns(conn_a, fn() { got_2a_after = ot_cached(conn_a, dir, ask23, "aux", OT_NOW + 60000L) })
+  let d2a2 = readops_usage::outflow_threads_cache_diag()
+  ot_check(h_2aa == 0 && m_2aa == 2 && t_2aa == 1 && got_2a_after.contains("ext-overlap-2"), "2 post-wave rebuilt cleanly")
+  ot_check(d2a2.ext_invalidations == d2a1.ext_invalidations + 1, "2 post-wave saw Changed")
+
+  // 3) Pure in-process overlapping write wave (zero retries, zero sleep): preserves ext_gen so
+  //    conn_b immediately hits warm cache past 15s with 0 miss / 0 turns_q / 0 ext_invalidations.
+  readops_usage::clear_outflow_threads_cache()
+  sql_db::clear_file_stamp_cache()
+  let (fk2b, eg2b) = match conn_a.external_write_token() { Some(t) => t; None => panic("fk2b") }
+  let _ = ot_cached(conn_a, dir, ask2, "aux", OT_NOW + 80000L)
+  let d2b0 = readops_usage::outflow_threads_cache_diag()
+  ot_overlap_inproc_wave(w, path, [
+    "UPDATE jobs SET name = 'w1' WHERE id = 'j-wave'",
+    "UPDATE jobs SET name = 'w2' WHERE id = 'j-wave2'",
+  ])
+  ot_check(conn_b.check_external_stamp(fk2b, eg2b) is sql_db::ExternalStampCheck::Unchanged, "3 wave preserved ext_gen")
+  let (h_2bb, m_2bb, t_2bb) = ot_counted_turns(conn_b, fn() { let _ = ot_cached(conn_b, dir, ask2, "aux", OT_NOW + 100000L) })
+  let d2b1 = readops_usage::outflow_threads_cache_diag()
+  ot_check(h_2bb == 1 && m_2bb == 0 && t_2bb == 0 && d2b1.ext_invalidations == d2b0.ext_invalidations, "3 conn_b reused warm cache past 15s after wave")
+
+  // 4) Real InFlight + mismatched Some(tok): conn_a snapshot pins eg1 -> ext write 1 -> conn_b fills eg2 ->
+  //    ext write 2 + in_flight barrier -> conn_a sees InFlight + Some(eg1) != Some(eg2), bypasses to eg1 snapshot
+  //    without incrementing ext_invalidations or destroying conn_b's entry.
+  readops_usage::clear_outflow_threads_cache()
+  sql_db::clear_file_stamp_cache()
+  ot_ok(writer.run("UPDATE sessions SET model = 'mm-orig-eg1' WHERE key = 's2'", []), "reset s2 eg1")
+  let (fk_m, eg1) = match conn_a.external_write_token() { Some(t) => t; None => panic("fk_m") }
+  let _ = ot_cached(conn_a, dir, ask2, "aux", OT_NOW + 200000L)
+  let mut got_mm = ""
+  let mut h_mm = 0
+  let mut m_mm = 0
+  let d30 = readops_usage::outflow_threads_cache_diag()
+  let snap_res = conn_a.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[String, readops_core::ReadError] {
+    let _ = conn_a.data_version()
+    ot_check(conn_a.external_write_token() == Some((fk_m, eg1)), "conn_a pinned eg1")
+    let ext_w1 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext_w1") }
+    ot_check(ext_w1.exec("UPDATE sessions SET model = 'mm-ext-1' WHERE key = 's2'").is_ok(), "ext_w1")
+    let _ = ext_w1.close()
+    let got_b = ot_cached(conn_b, dir, ask2, "aux", OT_NOW + 220000L)
+    ot_check(got_b.contains("mm-ext-1"), "conn_b filled eg2 with mm-ext-1")
+    let (fk_b, eg2) = match conn_b.external_write_token() { Some(t) => t; None => panic("eg2") }
+    ot_check(fk_b == fk_m && eg2 != eg1, "eg2 != eg1")
+    let ext_w2 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext_w2") }
+    ot_check(ext_w2.exec("UPDATE sessions SET model = 'mm-ext-2' WHERE key = 's2'").is_ok(), "ext_w2")
+    let _ = ext_w2.close()
+    let mut inner : Result[String, readops_core::ReadError] = Ok("")
+    let d_pre = readops_usage::outflow_threads_cache_diag()
+    ot_with_in_flight_barrier(w, path, "no-such-ot-mm", fn() -> Unit {
+      ot_check(conn_a.check_external_stamp(fk_m, eg2) is sql_db::ExternalStampCheck::InFlight, "4 stamp InFlight against eg2")
+      ot_check(conn_a.external_write_token() == Some((fk_m, eg1)), "4 conn_a still holds eg1")
+      let (hh, mm, _) = ot_counted_turns(conn_a, fn() {
+        inner = readops_usage::outflow_chats_json_cached(conn_a, client, dir, "/", ask2, "aux", OT_NOW + 240000L)
+      })
+      h_mm = hh
+      m_mm = mm
+    })
+    let d_post = readops_usage::outflow_threads_cache_diag()
+    ot_check(d_post.inflight_bypass == d_pre.inflight_bypass + 1 && d_post.ext_invalidations == d_pre.ext_invalidations, "4 mismatch bypassed alone")
+    inner
+  })
+  match snap_res { Ok(s) => got_mm = s; Err(e) => panic(readops_core::read_error_message(e)) }
+  ot_check(h_mm == 0 && m_mm == 0, "4 bypassed without touching hits/misses")
+  ot_check(got_mm.contains("mm-orig-eg1") && !got_mm.contains("mm-ext-1") && !got_mm.contains("mm-ext-2"), "4 conn_a read eg1 snapshot")
+  ot_check(readops_usage::outflow_threads_cache_diag().ext_invalidations == d30.ext_invalidations + 1, "only conn_b refill invalidated")
+
+  // 5) ext_token == None upgrades (capturing cand_tok before data_version) on same-conn same-dv past-15s,
+  //    then conn_b reuses with 0 miss.
+  readops_usage::clear_outflow_threads_cache()
+  sql_db::clear_file_stamp_cache()
+  let _ = conn_a.external_write_token()
+  ot_with_in_flight_barrier(w, path, "no-such-ot-none", fn() -> Unit {
+    let (_, m_cold, _) = ot_counted_turns(conn_a, fn() { let _ = ot_cached(conn_a, dir, ask2, "aux", OT_NOW + 300000L) })
+    ot_check(m_cold == 1, "cold fill with ext_token None")
+  })
+  let d40 = readops_usage::outflow_threads_cache_diag()
+  let (h_upg, m_upg, t_upg) = ot_counted_turns(conn_a, fn() { let _ = ot_cached(conn_a, dir, ask2, "aux", OT_NOW + 320000L) })
+  let d41 = readops_usage::outflow_threads_cache_diag()
+  ot_check(h_upg == 1 && m_upg == 0 && t_upg == 0, "upgrade stayed warm")
+  ot_check(d41.token_upgrades == d40.token_upgrades + 1 && d41.ext_invalidations == d40.ext_invalidations, "token_upgrades bumped")
+  let (h_b, m_b, t_b) = ot_counted_turns(conn_b, fn() { let _ = ot_cached(conn_b, dir, ask2, "aux", OT_NOW + 340000L) })
+  let d42 = readops_usage::outflow_threads_cache_diag()
+  ot_check(h_b == 1 && m_b == 0 && t_b == 0 && d42.ext_invalidations == d41.ext_invalidations, "conn_b reused upgraded token")
+
+  conn_b.close()
+  conn_a.close()
+  writer.close()
+  ot_rm(dir)
+}
+
+test "outflow-threads-cache: confirmed external invalidation with empty fresh_own overwrites stale entry atomically" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = ot_dir("drop-empty")
+  let path = dir + "/stillfail.db"
+  let writer = ot_store(dir)
+  ot_ok(writer.run("UPDATE sessions SET model = 'orig-p1-s2' WHERE key = 's2'", []), "seed s2 orig")
+  ot_check(writer.set_journal_wal().is_ok(), "wal")
+  let reads = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let ask_about = ot_ask([("since", base_codec::json_int(0)), ("threads", base_codec::json_arr([base_codec::json_int(OT_ABOUT_OTHER)]))], "Untitled", "https://still.fail")
+  let ask2 = ot_ask_thread2()
+
+  // 1) ext_token Changed + own_only == false (fresh_own empty) overwrites stale entry with empty 0/0 record,
+  //    so a concurrent request with pre-sampled timestamp T+14999 reads the fresh model.
+  let _ = ot_cached(reads, dir, ot_whole(), "aux", OT_NOW)
+  ot_check(readops_usage::outflow_threads_cache_size().0 > 0, "1 warmed")
+  let ext1 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext1") }
+  ot_check(ext1.exec("UPDATE sessions SET model = 'ext-p1-new' WHERE key = 's2'").is_ok(), "ext1 write")
+  let _ = ext1.close()
+  let _ = ot_cached(reads, dir, ask_about, "aux", OT_NOW + 15000L)
+  ot_check(readops_usage::outflow_threads_cache_size().0 == 0, "1 Changed with empty fresh_own cleared stale threads")
+  let got1 = ot_cached(reads, dir, ask2, "aux", OT_NOW + 14999L)
+  ot_check(got1.contains("ext-p1-new") && !got1.contains("orig-p1-s2"), "1 pre-sampled T+14999 saw fresh model: " + got1)
+
+  // 2) ext_token == None (data_version mismatch) + own_only == false overwrites stale entry with empty 0/0 record,
+  //    so a pre-sampled T+114999 request sees the fresh model.
+  readops_usage::clear_outflow_threads_cache()
+  sql_db::clear_file_stamp_cache()
+  ot_ok(writer.run("UPDATE sessions SET model = 'dv-p1-orig' WHERE key = 's2'", []), "seed s2 dv orig")
+  let _ = reads.external_write_token()
+  ot_with_in_flight_barrier(w, path, "no-such-ot-dv-drop", fn() -> Unit {
+    let _ = ot_cached(reads, dir, ot_whole(), "aux", OT_NOW + 100000L)
+  })
+  ot_check(readops_usage::outflow_threads_cache_size().0 > 0, "2 warmed with ext_token None")
+  let ext2 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext2") }
+  ot_check(ext2.exec("UPDATE sessions SET model = 'dv-p1-new' WHERE key = 's2'").is_ok(), "ext2 write")
+  let _ = ext2.close()
+  let _ = ot_cached(reads, dir, ask_about, "aux", OT_NOW + 115000L)
+  ot_check(readops_usage::outflow_threads_cache_size().0 == 0, "2 dv mismatch with empty fresh_own cleared stale threads")
+  let got2 = ot_cached(reads, dir, ask2, "aux", OT_NOW + 114999L)
+  ot_check(got2.contains("dv-p1-new") && !got2.contains("dv-p1-orig"), "2 pre-sampled T+114999 saw fresh model: " + got2)
+
+  // 3) OutflowTouch::All (touched_since == None) + own_only == false overwrites stale entry with empty 0/0 record.
+  readops_usage::clear_outflow_threads_cache()
+  let _ = ot_cached(reads, dir, ot_whole(), "aux", OT_NOW + 200000L)
+  ot_check(readops_usage::outflow_threads_cache_size().0 > 0, "3 warmed")
+  ot_ok(writer.run("UPDATE sessions SET model = 'all-p1-new' WHERE key = 's2'", []), "all touch write")
+  let _ = ot_cached(reads, dir, ask_about, "aux", OT_NOW + 200001L)
+  ot_check(readops_usage::outflow_threads_cache_size().0 == 0, "3 touched_since None with empty fresh_own cleared stale threads")
+  let got3 = ot_cached(reads, dir, ask2, "aux", OT_NOW + 200002L)
+  ot_check(got3.contains("all-p1-new"), "3 saw updated model")
+
+  // 4) Real external write + InFlight bypass with own_only == false still preserves the warm entry
+  //    and increments inflight_bypass without ext_invalidations.
+  readops_usage::clear_outflow_threads_cache()
+  sql_db::clear_file_stamp_cache()
+  let _ = ot_cached(reads, dir, ask2, "aux", OT_NOW + 300000L)
+  ot_check(readops_usage::outflow_threads_cache_size().0 == 1, "4 warmed ask2")
+  let ext4 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext4") }
+  ot_check(ext4.exec("UPDATE sessions SET model = 'ext-during-inflight' WHERE key = 's2'").is_ok(), "ext4 write")
+  let _ = ext4.close()
+  let d40 = readops_usage::outflow_threads_cache_diag()
+  ot_with_in_flight_barrier(w, path, "no-such-ot-keep-about", fn() -> Unit {
+    let _ = ot_cached(reads, dir, ask_about, "aux", OT_NOW + 320000L)
+  })
+  let d41 = readops_usage::outflow_threads_cache_diag()
+  ot_check(d41.inflight_bypass == d40.inflight_bypass + 1 && d41.ext_invalidations == d40.ext_invalidations, "4 inflight_bypass +1 with 0 ext_invalidations")
+  ot_check(readops_usage::outflow_threads_cache_size().0 == 1, "4 InFlight preserved warm entry")
+
+  reads.close()
+  writer.close()
+  ot_rm(dir)
+}

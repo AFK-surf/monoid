@@ -1,0 +1,41 @@
+test "parse_acp: notice_failure classifies Agy network issue warning as network without false positives" {
+  let single = "\n⚠ There was a network issue connecting to the server, please try again.\n"
+  match notice_failure(single) {
+    Some("network") => ()
+    other => panic("expected Some(network) for single-line Agy network issue, got " + other.unwrap_or("none"))
+  }
+  let after_text = "Checked the build log.\n⚠ There was a network issue connecting to the server, please try again.\n"
+  match notice_failure(after_text) {
+    Some("network") => ()
+    other => panic("expected Some(network) for multi-line Agy network issue, got " + other.unwrap_or("none"))
+  }
+  let after_vs16 = "Checked the build log.\n⚠\u{fe0f} There was a network issue connecting to the server, please try again.\n"
+  match notice_failure(after_vs16) {
+    Some("network") => ()
+    other => panic("expected Some(network) for multi-line VS16 Agy network issue, got " + other.unwrap_or("none"))
+  }
+  if notice_message(after_text) != "⚠ There was a network issue connecting to the server, please try again." {
+    panic("unexpected notice_message: " + notice_message(after_text))
+  }
+  // Counterexamples: normal replies mentioning network issues or explicit auth errors must not become "network".
+  match notice_failure("⚠ No network issues found.") {
+    None => ()
+    other => panic("expected None for negated network issues line, got " + other.unwrap_or("none"))
+  }
+  match notice_failure("Checked the logs.\n⚠ There was a network issue yesterday, now resolved.") {
+    None => ()
+    other => panic("expected None for historical prose warning line, got " + other.unwrap_or("none"))
+  }
+  match notice_failure("⚠ There was a network issue connecting to the server, but it is fixed now.") {
+    None => ()
+    other => panic("expected None for single-line prose mentioning network issue, got " + other.unwrap_or("none"))
+  }
+  match notice_failure("⚠ There was a network issue connecting to the server, please try again. Fixed.") {
+    None => ()
+    other => panic("expected None for single-line with trailing prose, got " + other.unwrap_or("none"))
+  }
+  match notice_failure("⚠ There was a network issue: 401 unauthorized") {
+    Some("auth") => ()
+    other => panic("expected Some(auth) for 401 line, got " + other.unwrap_or("none"))
+  }
+}

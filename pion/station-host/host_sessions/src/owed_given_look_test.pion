@@ -1,0 +1,141 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+// What is owed of a turn's input (owed_given.pion) as its chat is looked at: who is woken as it is noted, who may note it,
+// what waits till then, and what of it a running agent is still waited for to read.
+
+// `WS_KEY`'s one message, had by the agent of turn "t", over, and not noted.
+fn ogl_owed(w : World, tag : String) -> (String, sql_db::Db, TurnOwner) {
+  let (dir, db, owner, run) = ws_written(w, tag)
+  let given = run.queue.written[0].pending
+  owner.active_drop(WS_KEY)
+  jno_must_run(db, "DELETE FROM written_steers", [])
+  jno_must_run(db, "UPDATE turns SET ended_at=2300,outcome='completed',declared='waiting',wait_seconds=30 WHERE id='t'", [])
+  debug_assert(db.set_busy_timeout_ms(0).is_ok())
+  owner.failover.owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t", at: 2200L, given, unread: no_input() })
+  owner.inbox_changed = false
+  (dir, db, owner)
+}
+
+test "owed given: each note made wakes the inbox, whoever made it and though the next is refused" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner) = ogl_owed(w, "given-wake")
+  let owed = owner.failover.owed
+  owe_locked(db, fn() -> Unit { debug_assert(pt_deliver(w, db, owner, WS_KEY, [], [], 4000L).is_ok()) })
+  debug_assert(!owner.inbox_changed && owed.given.length() == 1, "refused, nobody woken")
+  debug_assert(owed.given_said.length() == 1 && owed.given_said[0].contains("tried again"), "a look that has no log keeps what it has to say")
+  let engine = SessionEngine::{ ..r2_test_engine(dir, owner.events), owed }
+  owe_locked(db, fn() -> Unit { settle_owed_ends(None, engine, db, owner, 0L) })
+  debug_assert(owed.given_said.length() == 0, "said once, due or not")
+  // (the store shut between the two)
+  owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t2", at: 2200L, given: PendingInput::{ ..no_input(), moved: true }, unread: no_input() })
+  let other = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=0) { Ok(d) => d; Err(_) => panic("open") }
+  let asked = [0]
+  db.set_query_observer(Some(fn(sql : String, _ : Array[base_codec::Json], _ : Int, _ : Int) {
+    if sql.contains("FROM turns WHERE id") { asked[0] += 1; if asked[0] == 2 { debug_assert(other.exec("BEGIN IMMEDIATE").is_ok(), "shut") } }
+  }))
+  debug_assert(!settle_owed_given(db, owner, owed, 4000L) && asked[0] == 2, "the second refused")
+  db.set_query_observer(None)
+  debug_assert(other.exec("ROLLBACK").is_ok())
+  let _ = other.close()
+  debug_assert(owed.given.length() == 1 && owner.inbox_changed, "woken for the one noted")
+  owner.inbox_changed = false
+  debug_assert(pt_deliver(w, db, owner, WS_KEY, [], [], 4100L).is_ok() && owed.given.length() == 0 && owner.inbox_changed, "a look at the inbox wakes the next one")
+  engine.close()
+  ws_close(dir, db)
+}
+
+test "owed given: what only looks at a chat within a write lets go of nothing owed" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner) = ogl_owed(w, "given-look")
+  let looked = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { Ok(pending_newest_for(t, owner, WS_KEY) is Ok(None)) })
+  debug_assert(looked is Ok(true), "its agent has all of it")
+  debug_assert(owner.failover.owed.owes_given(WS_KEY) && dreg_stamp_of(db, WS_KEY, false, "unread words") == -1L, "owed still")
+  ws_close(dir, db)
+}
+
+test "owed given: a wait that is over and a queued wake stay till the note is made" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner) = ogl_owed(w, "given-auto")
+  jno_must_run(db, "UPDATE sessions SET ws=?1", [base_codec::json_str(host_mesh::LOCAL_WORKSPACE)])
+  let owed = owner.failover.owed
+  let engine = SessionEngine::{ ..r2_test_engine(dir, owner.events), owed }
+  let row = fn(sql : String) -> Map[String, base_codec::Json] { match db.first(sql, []) { Ok(Some(r)) => r; _ => panic(sql) } }
+  let turns = fn() -> Int64 { int_column(row("SELECT COUNT(*) AS n FROM turns"), "n") }
+  let tried : Array[String] = []
+  let look = fn(at : Int64) -> Unit {
+    let _ = deliver_pending_with_bare(w, db, owner, None, fn(_, _, _) {}, fn(_) { true }, fn(_) { None }, fn(_, _, _, _, _) { true }, fn(_) {}, fn(_, _, _, _, _, _, _, _) { panic("a turn begun") }, at,
+      on_auto=Some(fn(key : String, _ : QueuedAutoTurn) -> Unit { tried.push(key) }))
+  }
+  debug_assert(!can_give(db, owner, WS_KEY), "nothing to give")
+  let now = owner.mono_ms()
+  owner.waiting.set(WS_KEY, WaitingTimer::{ due_mono_ms: now, seconds: 30L })
+  scope(w, fn(sc : Scope) -> Unit { fire_due_waiting(w, sc, engine, db, owner, now) })
+  debug_assert(match owner.waiting.get(WS_KEY) { Some(t) => t.seconds == 30L && t.due_mono_ms > now; None => false }, "the same wait, later")
+  debug_assert(turns() == 1L, "no turn begun, though the store would take one")
+  let _ = owner.waiting.remove(WS_KEY)
+  owe_locked(db, fn() -> Unit {
+    keep_auto(db, owner, WS_KEY, "cc1", WaitingWake(row("SELECT * FROM turns WHERE id='t'"), 30L))
+    look(4000L)
+    debug_assert(tried.length() == 0 && owner.failover.cap_queue.is_queued(WS_KEY), "in its place")
+  })
+  debug_assert(turns() == 1L && owed.owes_given(WS_KEY), "none begun")
+  look(4100L)
+  debug_assert(tried == [WS_KEY] && !owed.owes_given(WS_KEY), "goes on once it is noted")
+  dreg_insert_incoming(db, WS_KEY, false, 200, "said since", 4200L)
+  debug_assert(can_give(db, owner, WS_KEY), "what came since can be given")
+  engine.close()
+  ws_close(dir, db)
+}
+
+test "owed given: what was read, or let go of by a stop, since it was handed on is waited for no more" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, handed) = og_unread(w)
+  let owed = OwedEnds::new()
+  owed.take_up(handed)
+  jno_must_run(db, "UPDATE deliveries SET delivered_at=3000 WHERE session=?1 AND delivered_at IS NULL", [base_codec::json_str(WS_KEY)])
+  let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, queue: steer_queue("claude") }
+  let _ = unread_taken_up(db, InboxNotices::new(), WS_KEY, run, wm_log, owed=Some(owed))
+  debug_assert(owed.unread_of("t").length() == 1 && run.queue.written.length() == 0 && wm_taken(run) == "" && !run.unread, "none in flight")
+  ws_close(dir, db)
+}
+
+test "owed given: one write kept in the store in part is one write with the rest of it, in its place" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, _, _) = ws_written(w, "given-order")
+  let key = base_codec::json_str(WS_KEY)
+  jno_must_run(db, "UPDATE written_ids SET at=10", [])
+  jno_must_run(db, "INSERT INTO card_choices(thread,n,session,viewer,option,at) VALUES(1,1,?1,'lin@example.com','Left',2010)", [key])
+  jno_must_run(db, "INSERT INTO written_ids(session,turn,uuid,sid,at,kind,thread,n) SELECT session,turn,uuid,sid,at,2,1,1 FROM written_ids", [])
+  dreg_insert_incoming(db, WS_KEY, false, 200, "later words", 2020L)
+  jno_must_run(db, "INSERT INTO written_steers(session,turn,kind,thread,n) SELECT ?1,'t',0,thread,n FROM entries WHERE text='later words'", [key])
+  jno_must_run(db, "INSERT INTO written_ids(session,turn,uuid,sid,at,kind,thread,n) SELECT ?1,'t','later','',20,0,thread,n FROM entries WHERE text='later words'", [key])
+  let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, queue: steer_queue("claude") }
+  debug_assert(written_steers_taken_up(db, InboxNotices::new(), WS_KEY, run, run.input, unread=[(2, base_codec::json_int(1), base_codec::json_int(1))]).is_ok())
+  let q = run.queue.written
+  debug_assert(q.length() == 2, "two writes, not " + q.length().to_string())
+  debug_assert(q[0].pending.deliveries.length() == 1 && q[0].pending.choices.length() == 1 && q[1].pending.deliveries.length() == 1, "the choice with its message")
+  debug_assert(match taken_of(wm_taken(run)) { Some(ts) => ts.length() == 2 && ts[0].id != "later" && ts[1].id == "later"; None => false }, "its runner told of each once, in order")
+  ws_close(dir, db)
+}
+
+test "owed given: what has yet to be read is messages, letters and choices alone" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, run) = ws_written(w, "given-alone", told=false)
+  owe_locked(db, fn() -> Unit {
+    debug_assert(db.set_busy_timeout_ms(0).is_ok() && batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Wrote, 2100L).is_err(), "refused")
+    note_owed_steer_receipt(owner, WS_KEY, "t", 1, BatchReceipt::Wrote, 2100L, 2100L)
+  })
+  run.queue.written[0].pending.widgets.push(("/w/a", "x"))
+  let g = given_unnoted(owner, WS_KEY, run, 2200L, left=true)
+  debug_assert(g.given.widgets.length() == 1 && g.unread.deliveries.length() == 1 && g.unread.widgets.length() == 0, "its widget is had")
+  let owed = OwedEnds::new()
+  owed.owe_given(GivenInput::{ ..g, given: no_input(), unread: PendingInput::{ ..no_input(), widgets: [("/w/a", "x")], moved: true } })
+  debug_assert(owed.given.length() == 0, "nothing of it to owe")
+  ws_close(dir, db)
+}

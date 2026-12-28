@@ -1,0 +1,123 @@
+// Message byline projection returning `core_bus::TypedMessageBy` directly.
+
+import "base_codec"
+import "core_bus"
+
+fn build_message_by(
+  fields : EntryFields,
+  author_kind : String,
+  author : String,
+  lang : String = "zh",
+  legacy_sender : Option[String] = None,
+  session : Option[(String, String, Option[String], base_codec::Json, Option[(String, String)])] = None,
+  model_display : (base_codec::Json) -> Option[AgentModelDisplay] = fn(_) { None },
+  names : Option[AgentNames] = None,
+) -> core_bus::TypedMessageBy {
+  if author_kind == "agent" {
+    return message_agent_by(fields, author, session, lang, model_display, names=names)
+  }
+  let mut name = match fields.author_name {
+    Some(n) => n
+    None => if author.length() > 0 { author } else { author_kind }
+  }
+  if author_kind == "person" {
+    match legacy_sender {
+      Some(ls) if cmft_view_is_generic_channel_author(author) || name.starts_with("channel:") => {
+        name = ls
+      }
+      _ => {
+        if name.starts_with("channel:") {
+          name = cmft_view_channel_author_name(name)
+        }
+      }
+    }
+  }
+  core_bus::TypedMessageBy::{
+    name,
+    agent: None,
+    maker: None,
+    runtime: None,
+    picture: fields.author_picture,
+    from: None,
+  }
+}
+
+/// `shownMessage` reads an entry's own identity before the session's current model and runtime. Said while its agent ran
+/// otherwise, it names that, with the agent's own number where another of `names` runs so now.
+fn message_agent_by(
+  fields : EntryFields,
+  author : String,
+  session : Option[(String, String, Option[String], base_codec::Json, Option[(String, String)])],
+  lang : String,
+  model_display : (base_codec::Json) -> Option[AgentModelDisplay],
+  names : Option[AgentNames] = None,
+) -> core_bus::TypedMessageBy {
+  let (session_name, session_runtime, session_model, session_raw, session_maker) = session.unwrap_or(("", "", None, base_codec::Json::Null, None))
+  let identity = fields.agent_identity
+  let historical = match identity { base_codec::Json::Null => false; _ => true }
+  let said_model = fields.author_model
+  let said_runtime = fields.author_runtime
+  let said_name = fields.author_name
+  let runtime = j_opt_str(identity, "runtime").unwrap_or(said_runtime.unwrap_or(session_runtime))
+  let has_session = session.is_some()
+  let other_runtime = has_session && said_runtime.is_some() && said_runtime.unwrap_or("") != session_runtime
+  let ran = fn(model : Option[String], effort : Option[String]) -> String {
+    let name = match model { Some(id) => Some(model_display_name(id)); None => None }
+    agent_told(names, author, agent_model_said(name, lang), format_agent_label(model, effort, lang=lang))
+  }
+  let (name, model, resolved_maker) = if historical {
+    let model = j_opt_str(identity, "model")
+    let effort = j_opt_str(identity, "effort")
+    let same_session = match (model, session_model) {
+      (Some(id), Some(current)) => id == current && runtime == session_runtime
+      _ => false
+    }
+    let (label, maker) = if same_session {
+      let current_effort = j_opt_str(session_raw, "effort")
+      if effort == current_effort {
+        (session_name, session_maker)
+      } else {
+        let raw_for_display = cl_with(
+          session_raw,
+          "effort",
+          match effort {
+            Some(e) => base_codec::json_str(e)
+            None => base_codec::Json::Null
+          },
+        )
+        match model_display(raw_for_display) {
+          Some(display) => (agent_told(names, author, agent_model_said(Some(display.name), lang), display.label), display.maker)
+          None => (ran(model, effort), session_maker)
+        }
+      }
+    } else {
+      (ran(model, effort), None)
+    }
+    (label, model, maker)
+  } else if other_runtime {
+    let label = match said_model {
+      Some(_) => ran(said_model, None)
+      None => runtime_label(runtime)
+    }
+    (said_name.unwrap_or(label), said_model, None)
+  } else if has_session {
+    (session_name, session_model, session_maker)
+  } else {
+    (said_name.unwrap_or("agent"), said_model, None)
+  }
+  let maker = match resolved_maker {
+    Some((id, _)) => Some(core_bus::TypedMaker::{ id })
+    None => match maker_of_model(model.unwrap_or(""), lang=lang) {
+      Some((id, _)) => Some(core_bus::TypedMaker::{ id })
+      None => None
+    }
+  }
+  core_bus::TypedMessageBy::{
+    name,
+    agent: if has_session { Some(author) } else { None },
+    maker,
+    runtime: if runtime.length() > 0 { Some(runtime) } else { None },
+    picture: None,
+    from: None,
+  }
+}

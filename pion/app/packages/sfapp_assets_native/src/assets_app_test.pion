@@ -1,7 +1,8 @@
 // Unit tests for `sfapp_assets_native` verifying font gunzip + registration into `sfbase`.
 
+import "crypto"
+import "flate"
 import "sfbase"
-import "zip"
 
 fn check_app_assets(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -9,17 +10,141 @@ fn check_app_assets(cond : Bool, msg : String) -> Unit {
   }
 }
 
-test "sfapp_assets_native registers Inter and Share fonts cleanly" {
-  check_app_assets(inter_gz().length() == 457818, "inter_gz exact length")
-  check_app_assets(share_400_gz().length() == 97995, "share_400_gz exact length")
-  check_app_assets(share_600_gz().length() == 98596, "share_600_gz exact length")
+fn ttf_u8(b : Bytes, i : Int) -> Int {
+  b[i].to_int() & 0xFF
+}
 
-  match zip::gunzip(inter_gz()) {
-    Some(ttf) => check_app_assets(ttf.length() > 700000, "inter TTF gunzips cleanly")
-    None => panic("inter_gz gunzip failed")
+fn ttf_u16(b : Bytes, i : Int) -> Int {
+  (ttf_u8(b, i) << 8) | ttf_u8(b, i + 1)
+}
+
+fn ttf_u32(b : Bytes, i : Int) -> Int64 {
+  (ttf_u8(b, i).to_int64() << 24) |
+  (ttf_u8(b, i + 1).to_int64() << 16) |
+  (ttf_u8(b, i + 2).to_int64() << 8) |
+  ttf_u8(b, i + 3).to_int64()
+}
+
+/// Returns true if any format 4 or format 12 subtable in the TTF `cmap` maps `cp` to a non-zero glyph id.
+fn ttf_cmap_maps(ttf : Bytes, cp : Int) -> Bool {
+  let num_tables = ttf_u16(ttf, 4)
+  let mut cmap_off = -1
+  for i in 0..<num_tables {
+    let rec = 12 + i * 16
+    if ttf_u8(ttf, rec) == 0x63 &&
+    ttf_u8(ttf, rec + 1) == 0x6D &&
+    ttf_u8(ttf, rec + 2) == 0x61 &&
+    ttf_u8(ttf, rec + 3) == 0x70 {
+      cmap_off = ttf_u32(ttf, rec + 8).to_int()
+    }
+  }
+  check_app_assets(cmap_off > 0, "TTF contains cmap table")
+  let num_sub = ttf_u16(ttf, cmap_off + 2)
+  check_app_assets(num_sub > 0, "TTF cmap contains subtables")
+  let mut mapped = false
+  for s in 0..<num_sub {
+    let sub_off = cmap_off + ttf_u32(ttf, cmap_off + 4 + s * 8 + 4).to_int()
+    let fmt = ttf_u16(ttf, sub_off)
+    if fmt == 4 {
+      let seg_count = ttf_u16(ttf, sub_off + 6) / 2
+      let end_base = sub_off + 14
+      let start_base = end_base + seg_count * 2 + 2
+      let delta_base = start_base + seg_count * 2
+      let ro_base = delta_base + seg_count * 2
+      for k in 0..<seg_count {
+        let start_code = ttf_u16(ttf, start_base + k * 2)
+        let end_code = ttf_u16(ttf, end_base + k * 2)
+        if start_code == 0xFFFF {
+          break
+        }
+        if cp >= start_code && cp <= end_code {
+          let id_delta = ttf_u16(ttf, delta_base + k * 2)
+          let id_ro = ttf_u16(ttf, ro_base + k * 2)
+          let gid = if id_ro == 0 {
+            (cp + id_delta) & 0xFFFF
+          } else {
+            let loc = ro_base + k * 2 + id_ro + (cp - start_code) * 2
+            let raw = ttf_u16(ttf, loc)
+            if raw == 0 { 0 } else { (raw + id_delta) & 0xFFFF }
+          }
+          if gid != 0 {
+            mapped = true
+          }
+        }
+      }
+    } else if fmt == 12 {
+      let num_groups = ttf_u32(ttf, sub_off + 12).to_int()
+      for g in 0..<num_groups {
+        let rec = sub_off + 16 + g * 12
+        let start_code = ttf_u32(ttf, rec).to_int()
+        let end_code = ttf_u32(ttf, rec + 4).to_int()
+        let start_gid = ttf_u32(ttf, rec + 8).to_int()
+        if cp >= start_code && cp <= end_code {
+          let gid = start_gid + (cp - start_code)
+          if gid != 0 {
+            mapped = true
+          }
+        }
+      }
+    }
+  }
+  mapped
+}
+
+test "sfapp_assets_native registers Inter and Share fonts cleanly" {
+  check_app_assets(inter_gz().length() == 457708, "inter_gz exact length")
+  check_app_assets(
+    crypto::sha256_hex(inter_gz()) == "98359aaacc35103ffd2d1e053d5a9519dd348605369f8a754cc8e356e0f67ef1",
+    "inter_gz exact SHA-256",
+  )
+  check_app_assets(share_400_gz().length() == 97995, "share_400_gz exact length")
+  check_app_assets(
+    crypto::sha256_hex(share_400_gz()) == "f9370d9773226a0fd024ad17b402e84ad98217c3b486a8a32ff711020a99ebc6",
+    "share_400_gz exact SHA-256",
+  )
+  check_app_assets(share_600_gz().length() == 98596, "share_600_gz exact length")
+  check_app_assets(
+    crypto::sha256_hex(share_600_gz()) == "8e258027d2980667fbcb10290287329b550d86c0a7319c790dfa629c9b543914",
+    "share_600_gz exact SHA-256",
+  )
+
+  match flate::gzip_decompress(inter_gz()) {
+    Ok(ttf) => check_app_assets(ttf.length() > 700000, "inter TTF gunzips cleanly")
+    Err(_) => panic("inter_gz gunzip failed")
   }
 
   register_all()
   check_app_assets(sfbase::has_inter_face(), "sfbase sees registered Inter face")
   check_app_assets(sfbase::share_file_count() == 2, "sfbase sees 2 share card weights")
+}
+
+test "bundled Inter unmaps all 78 oversized enclosed codepoints and keeps standard glyphs" {
+  let ttf = match flate::gzip_decompress(inter_gz()) {
+    Ok(b) => b
+    Err(_) => panic("inter_gz gunzip failed")
+  }
+  let excluded_ranges : Array[(Int, Int)] = [
+    (0x20DD, 0x20DE),
+    (0x2295, 0x2298),
+    (0x2A38, 0x2A38),
+    (0x2460, 0x2468),
+    (0x24EA, 0x24EA),
+    (0x2780, 0x2788),
+    (0x24B6, 0x24CF),
+    (0x1F130, 0x1F149),
+  ]
+  let mut checked_excluded = 0
+  for rng in excluded_ranges {
+    let mut cp = rng.0
+    while cp <= rng.1 {
+      check_app_assets(!ttf_cmap_maps(ttf, cp), "oversized enclosed codepoint still mapped: " + cp.to_string())
+      checked_excluded += 1
+      cp += 1
+    }
+  }
+  check_app_assets(checked_excluded == 78, "checked all 78 excluded codepoints")
+  let kept : Array[Int] = [0x41, 0x31, 0x61, 0x2192, 0x2022, 0x25E6, 0x1F12F, 0x25EF, 0x2B1C, 0x2B24]
+  for cp in kept {
+    check_app_assets(ttf_cmap_maps(ttf, cp), "kept glyph missing from cmap: " + cp.to_string())
+  }
 }

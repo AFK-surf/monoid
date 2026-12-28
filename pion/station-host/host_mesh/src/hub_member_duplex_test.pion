@@ -1,0 +1,498 @@
+import "base_codec"
+import "crypto"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "station_cloud"
+import "station_common"
+import "station_mesh"
+import "station_rules_bridge"
+import "station_sys"
+
+fn hmd_plane(ws : String, grant_s : Bytes, duplex_cap : Bool, now : Int64) -> (Plane, DuplexQueue[MemberDuplexOpen], String) {
+  let root = station_sys::tmpdir() + "/sf-hmd-" + station_sys::random_hex(6).unwrap_or("1")
+  let fs = FaultFs::new()
+  let st_id = lp_pub_hex(lp_seed(3301))
+  let jwks = lmh_jwk_set("k-hmd", grant_s)
+  let cloud_j = base_codec::json_obj([
+    ("origin", base_codec::json_str("https://app.still.fail")),
+    ("station", base_codec::json_str(st_id)),
+    ("workspace", base_codec::json_str(ws)),
+    ("workspace_name", base_codec::json_str("Acme")),
+    ("name", base_codec::json_str("st-1")),
+    ("relay_url", base_codec::json_str("")),
+    ("relay_urls", base_codec::json_arr([])),
+    ("grant_keys", station_rules_bridge::form_to_base(jwks)),
+    ("peers", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(st_id))])])),
+    ("revocations", base_codec::json_arr([])),
+  ])
+  fs.files.set(root + "/mesh/cloud.json", base_codec::json_stringify(cloud_j))
+  let store = station_cloud::CloudStore::open(root, fs.as_fs())
+  let _ = now
+  let p = lo_plane(store, 3301, st_id, false)
+  p.hub.handle = Some(1)
+  p.hub.sending = 1L
+  p.hub.announced = [ws]
+  p.hub.machine.welcomed = true
+  p.hub.machine.streams = true
+  p.hub.machine.duplex = duplex_cap
+  let q : DuplexQueue[MemberDuplexOpen] = DuplexQueue::new(16, 16)
+  p.members.duplex_sink = Some(q)
+  (p, q, st_id)
+}
+
+fn hmd_pop_frames(p : Plane) -> Array[station_mesh::HubFrame] {
+  let out : Array[station_mesh::HubFrame] = []
+  while p.hub.out_at < p.hub.outbox.length() {
+    match p.hub.outbox[p.hub.out_at] {
+      HubBinary(bytes) => {
+        match station_mesh::hub_frame_decode(bytes) {
+          Ok(f) => out.push(f)
+          Err(why) => panic("bad outbox hub frame: " + why)
+        }
+      }
+      _ => ()
+    }
+    p.hub.out_at += 1
+  }
+  p.hub.outbox = []
+  p.hub.out_at = 0
+  p.hub.out_bytes = 0
+  out
+}
+
+fn hmd_open_meta(
+  method : String,
+  path : String,
+  cred : String,
+  duplex : Bool,
+  more : Array[(String, base_codec::Json)],
+) -> station_mesh::HubOpenMeta {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("method", base_codec::json_str(method)),
+    ("path", base_codec::json_str(path)),
+    ("headers", base_codec::json_arr([])),
+    ("credential", base_codec::json_str(cred)),
+    ("sse", base_codec::json_bool(false)),
+  ]
+  if duplex {
+    fields.push(("duplex", base_codec::json_bool(true)))
+  }
+  for kv in more {
+    fields.push(kv)
+  }
+  let raw = base_codec::json_obj(fields)
+  station_mesh::HubOpenMeta::{
+    method,
+    path,
+    headers: [],
+    credential: Some(cred),
+    sse: false,
+    duplex,
+    raw,
+  }
+}
+
+fn hmd_drain_in(box : host_runtime::Mailbox[DuplexIn]) -> Array[DuplexIn] {
+  let out : Array[DuplexIn] = []
+  while true {
+    match box.receive() {
+      Some(msg) => out.push(msg)
+      None => break
+    }
+  }
+  out
+}
+
+fn hmd_count_wins(frames : Array[station_mesh::HubFrame], id : Int64) -> Int64 {
+  let mut total = 0L
+  for f in frames {
+    if f.id == id {
+      match f.payload {
+        Win(delta) => total += delta
+        _ => ()
+      }
+    }
+  }
+  total
+}
+
+fn hmd_has_reset(frames : Array[station_mesh::HubFrame], id : Int64, want_code : Int) -> Bool {
+  for f in frames {
+    if f.id == id {
+      match f.payload {
+        Reset(code, _) if code == want_code => return true
+        _ => ()
+      }
+    }
+  }
+  false
+}
+
+test "hub member duplex: admission guards, auth reuse, and capability negotiation" (w : World) {
+  station_sys::set_world(w)
+  let ws = "w-hmd-auth"
+  let now = 1700001000L
+  let grant_s = lp_seed(3302)
+  let dev_pk = lp_pub_hex(lp_seed(3303))
+  let owner_jwt = lmh_make_jwt("k-hmd", grant_s, ws, "lin", "owner", dev_pk, now)
+  let viewer_jwt = lmh_make_jwt("k-hmd", grant_s, ws, "lin", "viewer", dev_pk, now)
+
+  // 1) Hub lacking duplex-v1 returns HUB_UNSUPPORTED.
+  let (p1, q1, st1) = hmd_plane(ws, grant_s, false, now)
+  let m_term = hmd_open_meta("POST", "/admin/api/terminals/new/view", owner_jwt, true, [("terminal", base_codec::json_obj([]))])
+  p1.hub_member_open(1L, 0, ws, st1, m_term, Bytes::new(0), 0L, now)
+  debug_assert(hmd_has_reset(hmd_pop_frames(p1), 1L, station_mesh::HUB_UNSUPPORTED), "no duplex-v1 cap -> HUB_UNSUPPORTED")
+  q1.close()
+
+  // 2) sse/priority != 0 with duplex -> HUB_PROTOCOL_ERROR.
+  let (p2, q2, st2) = hmd_plane(ws, grant_s, true, now)
+  p2.hub_member_open(2L, station_mesh::HUB_SSE, ws, st2, m_term, Bytes::new(0), 0L, now)
+  debug_assert(hmd_has_reset(hmd_pop_frames(p2), 2L, station_mesh::HUB_PROTOCOL_ERROR), "duplex with SSE flag -> HUB_PROTOCOL_ERROR")
+  // 3) meta.duplex=true with no classified kind -> HUB_UNSUPPORTED.
+  let m_unknown = hmd_open_meta("POST", "/admin/api/terminals/new/view", owner_jwt, true, [])
+  p2.hub_member_open(3L, 0, ws, st2, m_unknown, Bytes::new(0), 0L, now)
+  debug_assert(hmd_has_reset(hmd_pop_frames(p2), 3L, station_mesh::HUB_UNSUPPORTED), "unknown duplex kind -> HUB_UNSUPPORTED")
+  // 4) Preview socket path stays iroh-only -> HUB_UNSUPPORTED.
+  let m_sock = hmd_open_meta("GET", "/admin/api/preview/8080/ws", owner_jwt, true, [("socket", base_codec::json_bool(true))])
+  p2.hub_member_open(4L, 0, ws, st2, m_sock, Bytes::new(0), 0L, now)
+  debug_assert(hmd_has_reset(hmd_pop_frames(p2), 4L, station_mesh::HUB_UNSUPPORTED), "preview socket stays iroh-only")
+  // 5) Read-only viewer opening /terminals/new/view -> 403 early RES (reuses authorize_member_duplex).
+  let m_ro = hmd_open_meta("POST", "/admin/api/terminals/new/view", viewer_jwt, true, [("terminal", base_codec::json_obj([]))])
+  p2.hub_member_open(5L, 0, ws, st2, m_ro, Bytes::new(0), 0L, now)
+  let f5 = hmd_pop_frames(p2)
+  debug_assert(f5.length() == 1 && match f5[0].payload { Res(rm, _) => rm.status == 403; _ => false }, "read-only viewer refused 403")
+  // 6) Invalid screen method -> 404 early RES.
+  let m_scr_bad = hmd_open_meta("GET", "/admin/api/screens/s1/view", owner_jwt, true, [("screen", base_codec::json_obj([]))])
+  p2.hub_member_open(6L, 0, ws, st2, m_scr_bad, Bytes::new(0), 0L, now)
+  let f6 = hmd_pop_frames(p2)
+  debug_assert(f6.length() == 1 && match f6[0].payload { Res(rm, _) => rm.status == 404; _ => false }, "GET screen view refused 404")
+  // 7) Missing duplex_sink -> 503 early RES.
+  p2.members.duplex_sink = None
+  p2.hub_member_open(7L, 0, ws, st2, m_term, Bytes::new(0), 0L, now)
+  let f7 = hmd_pop_frames(p2)
+  debug_assert(f7.length() == 1 && match f7[0].payload { Res(rm, _) => rm.status == 503; _ => false }, "missing duplex_sink returns 503")
+  q2.close()
+}
+
+fn hmd_fill_bytes(len : Int, fill : Int) -> Bytes {
+  let out = Bytes::new(len)
+  let b = fill.to_byte()
+  for i in 0..<len {
+    out[i] = b
+  }
+  out
+}
+
+test "hub member duplex: bidirectional >256KiB WIN backpressure, clean FIN, RST, and reply_raw flush" (w : World) {
+  station_sys::set_world(w)
+  let ws = "w-hmd-bp"
+  let now = 1700002000L
+  let grant_s = lp_seed(3310)
+  let dev_pk = lp_pub_hex(lp_seed(3311))
+  let jwt = lmh_make_jwt("k-hmd", grant_s, ws, "lin", "owner", dev_pk, now)
+  let (p, q, st_id) = hmd_plane(ws, grant_s, true, now)
+  let initial_buf = p.members.buffered
+
+  let meta = hmd_open_meta("POST", "/admin/api/terminals/new/view", jwt, true, [("terminal", base_codec::json_obj([("cols", base_codec::json_int(80))]))])
+  p.hub_member_open(10L, 0, ws, st_id, meta, Bytes::new(0), 0L, now)
+  let open_msg = match q.recv() { Some(m) => m; None => panic("expected MemberDuplexOpen") }
+  debug_assert(match open_msg.kind { Terminal => true; _ => false }, "classified Terminal")
+  debug_assert(open_msg.path == "/admin/api/terminals/new/view" && open_msg.conn == 0L && open_msg.reverse_reqs.is_none() && open_msg.media.is_none(), "hub duplex open metadata")
+
+  // Inbound backpressure: send 8 x 32 KiB = 256 KiB WITHOUT any DuplexReadAck.
+  // Station MUST emit ZERO HUB_WIN frames!
+  let chunk = hmd_fill_bytes(32768, 65)
+  for _ in 0..<8 {
+    p.hub_member_frame(station_mesh::HubFrame::{ id: 10L, flags: 0, payload: station_mesh::HubPayload::Data(chunk) }, 0L, now)
+  }
+  let wins_before_ack = hmd_count_wins(hmd_pop_frames(p), 10L)
+  debug_assert(wins_before_ack == 0L, "ZERO HUB_WIN before handler DuplexReadAck")
+  debug_assert(p.members.buffered == initial_buf + 262144, "unread duplex bytes count against MEMBERS_BUFFERED")
+
+  // Read the 8 chunks from handler mailbox and ACK 3 of them (96 KiB < 128 KiB half-window): still 0 WIN.
+  let got_in = hmd_drain_in(open_msg.in_box)
+  debug_assert(got_in.length() == 8, "all 8 chunks delivered")
+  for _ in 0..<3 {
+    p.duplex_read_ack(open_msg.token)
+  }
+  debug_assert(hmd_count_wins(hmd_pop_frames(p), 10L) == 0L, "3 acks (96KiB) below half-window emits 0 WIN")
+
+  // 4th ACK hits 128 KiB -> Station emits coalesced HUB_WIN(131072)!
+  p.duplex_read_ack(open_msg.token)
+  debug_assert(hmd_count_wins(hmd_pop_frames(p), 10L) == 131072L, "4th ack emits coalesced HUB_WIN(131072)")
+  // Drain remaining 4 acks -> another HUB_WIN(131072) and buffered returns to initial.
+  for _ in 0..<4 {
+    p.duplex_read_ack(open_msg.token)
+  }
+  debug_assert(hmd_count_wins(hmd_pop_frames(p), 10L) == 131072L, "remaining 4 acks emit HUB_WIN(131072)")
+  debug_assert(p.members.buffered == initial_buf, "buffered returned to exact initial after acks")
+
+  // Overflowing in_box cap (32) with 40 small 1 KiB frames uses in_wait safely.
+  let small = hmd_fill_bytes(1024, 66)
+  for _ in 0..<40 {
+    p.hub_member_frame(station_mesh::HubFrame::{ id: 10L, flags: 0, payload: station_mesh::HubPayload::Data(small) }, 0L, now)
+  }
+  debug_assert(p.hub.streams.contains(10L), "40 small frames buffered via in_wait without dropping stream")
+  debug_assert(hmd_count_wins(hmd_pop_frames(p), 10L) == 0L, "still ZERO HUB_WIN without DuplexReadAck")
+  for _ in 0..<40 {
+    let _ = hmd_drain_in(open_msg.in_box)
+    p.duplex_read_ack(open_msg.token)
+  }
+  debug_assert(p.members.buffered == initial_buf, "all 40 small frames released from buffered")
+
+  // Outbound backpressure: write head + 9 x 32 KiB = 288 KiB (> 256 KiB HUB_WINDOW).
+  let head_line = "{\"status\":200,\"headers\":[[\"content-type\",\"application/octet-stream\"]]}\n"
+  p.duplex_write_push(open_msg.token, head_line)
+  let head_acks = hmd_drain_in(open_msg.in_box)
+  debug_assert(head_acks.length() == 1 && match head_acks[0] { OutAck(true) => true; _ => false }, "head line OutAck(true)")
+  let f_head = hmd_pop_frames(p)
+  debug_assert(f_head.length() == 1 && match f_head[0].payload { Res(rm, b) => rm.status == 200 && b.length() == 0; _ => false }, "HUB_RES sent first")
+
+  let out_chunk = hmd_fill_bytes(32768, 67).to_string()
+  for _ in 0..<9 {
+    p.duplex_write_push(open_msg.token, out_chunk)
+  }
+  let mut pack_id = 0
+  while p.hub.packing != 0L {
+    let call = p.hub.packing
+    let _ = p.hub_codec_done(mzs_wait_shell(call), now, now)
+    pack_id += 1
+  }
+  let out_frames = hmd_pop_frames(p)
+  let mut emitted_bytes = 0
+  let mut unpack_seq = 9800L
+  for f in out_frames {
+    match f.payload {
+      Data(b) => {
+        if (f.flags & station_mesh::HUB_ZSTD) != 0 {
+          unpack_seq += 1L
+          let d = mzs_call_shell(unpack_seq, "zstd.unpack", base_codec::json_obj([("most", base_codec::json_int(262144))]), Some(b))
+          match d.bytes {
+            Some(plain) => emitted_bytes += plain.length()
+            None => panic("zstd.unpack failed for duplex outbound frame")
+          }
+        } else {
+          emitted_bytes += b.length()
+        }
+      }
+      _ => ()
+    }
+  }
+  debug_assert(pack_id >= 8, "real zstd compression ran for outbound 32KiB chunks")
+  debug_assert(emitted_bytes == 262144, "outbound strictly capped at 256KiB HUB_WINDOW")
+  let acks_before_win = hmd_drain_in(open_msg.in_box)
+  debug_assert(acks_before_win.length() == 8, "only the 8 credit-emitted writes received OutAck(true), 9th held back")
+
+  // Grant HUB_WIN(32768) -> 9th chunk emits and gets its OutAck(true).
+  p.hub_member_frame(station_mesh::HubFrame::{ id: 10L, flags: 0, payload: station_mesh::HubPayload::Win(32768L) }, 0L, now)
+  while p.hub.packing != 0L {
+    let _ = p.hub_codec_done(mzs_wait_shell(p.hub.packing), now, now)
+  }
+  let f_tail = hmd_pop_frames(p)
+  debug_assert(f_tail.length() == 1, "9th chunk emitted after HUB_WIN")
+  let tail_len = match f_tail[0].payload {
+    Data(b) => if (f_tail[0].flags & station_mesh::HUB_ZSTD) != 0 {
+      unpack_seq += 1L
+      let d = mzs_call_shell(unpack_seq, "zstd.unpack", base_codec::json_obj([("most", base_codec::json_int(262144))]), Some(b))
+      match d.bytes { Some(plain) => plain.length(); None => panic("zstd.unpack tail failed") }
+    } else { b.length() }
+    _ => -1
+  }
+  debug_assert(tail_len == 32768, "9th chunk decompressed length is 32768")
+  let ack9 = hmd_drain_in(open_msg.in_box)
+  debug_assert(ack9.length() == 1 && match ack9[0] { OutAck(true) => true; _ => false }, "9th write got OutAck(true) after HUB_WIN")
+
+  // Clean half-close: handler DuplexFinish does NOT cancel stream.cancel while waiting for client FIN.
+  p.duplex_finish(open_msg.token)
+  let f_fin = hmd_pop_frames(p)
+  debug_assert(f_fin.length() == 1 && (f_fin[0].flags & station_mesh::HUB_FIN) != 0, "outbound HUB_FIN emitted")
+  debug_assert(!host_runtime::cancelled(open_msg.cancel), "handler cancel token NOT triggered by outbound FIN")
+  let fin_acks = hmd_drain_in(open_msg.in_box)
+  debug_assert(fin_acks.length() == 1 && match fin_acks[0] { OutAck(true) => true; _ => false }, "DuplexFinish got OutAck(true)")
+
+  // Client FIN delivers DuplexIn::Fin.
+  p.hub_member_frame(station_mesh::HubFrame::{ id: 10L, flags: station_mesh::HUB_FIN, payload: station_mesh::HubPayload::Data(Bytes::new(0)) }, 0L, now)
+  let in_fin = hmd_drain_in(open_msg.in_box)
+  debug_assert(in_fin.length() == 1 && match in_fin[0] { Fin => true; _ => false }, "client HUB_FIN delivers DuplexIn::Fin")
+
+  // Handler DuplexClosed cleans up stream and signals plane_done.
+  p.duplex_closed_from_app(open_msg.token)
+  debug_assert(open_msg.plane_done.recv_timeout(100L) == Ok(Some(true)), "plane_done signaled on DuplexClosed")
+  debug_assert(!p.hub.streams.contains(10L) && !p.hub.members.contains(open_msg.token), "stream removed after DuplexClosed")
+  open_msg.in_box.release(w)
+
+  // Client HUB_RST(HUB_CANCEL) mid-stream cancels handler cleanly.
+  let meta2 = hmd_open_meta("POST", "/admin/api/screens/s1/view", jwt, true, [("screen", base_codec::json_obj([("fps", base_codec::json_int(30))]))])
+  p.hub_member_open(11L, 0, ws, st_id, meta2, Bytes::new(0), 0L, now)
+  let open2 = match q.recv() { Some(m) => m; None => panic("expected screen open") }
+  debug_assert(match open2.kind { Screen => true; _ => false }, "classified Screen")
+  p.hub_member_frame(station_mesh::HubFrame::{ id: 11L, flags: 0, payload: station_mesh::HubPayload::Reset(station_mesh::HUB_CANCEL, "user closed") }, 0L, now)
+  debug_assert(host_runtime::cancelled(open2.cancel), "HUB_RST cancels handler token")
+  let rst_msgs = hmd_drain_in(open2.in_box)
+  debug_assert(rst_msgs.length() == 1 && match rst_msgs[0] { Reset("user closed") => true; _ => false }, "HUB_RST delivers DuplexIn::Reset")
+  debug_assert(open2.plane_done.recv_timeout(100L) == Ok(Some(true)), "HUB_RST signals plane_done")
+  debug_assert(!p.hub.streams.contains(11L), "stream removed on HUB_RST")
+  open2.in_box.release(w)
+
+  // reply_raw + immediate DuplexClosed while hub.output is paused must NOT drop RES/DATA/FIN.
+  p.hub.reconfigure_by = 1L
+  p.hub_member_open(12L, 0, ws, st_id, meta2, Bytes::new(0), 0L, now)
+  let open3 = match q.recv() { Some(m) => m; None => panic("expected open3") }
+  p.duplex_write_push(open3.token, "{\"status\":200,\"headers\":{\"content-type\":\"application/json\"}}\n{\"ok\":true}")
+  p.duplex_finish(open3.token)
+  p.duplex_closed_from_app(open3.token)
+  debug_assert(p.hub.streams.contains(12L), "stream kept alive until paused output drains wire FIN")
+  p.hub.reconfigure_by = 0L
+  p.hub_output_next()
+  let f12 = hmd_pop_frames(p)
+  debug_assert(f12.length() == 3, "RES + DATA + FIN all emitted despite immediate DuplexClosed")
+  debug_assert(!p.hub.streams.contains(12L), "stream removed once wire FIN leaves")
+  open3.in_box.release(w)
+  q.close()
+}
+
+test "hub member duplex: hub_recheck and hub_expire_members reset active streams" (w : World) {
+  station_sys::set_world(w)
+  let ws = "w-hmd-rev"
+  let now = 1700003000L
+  let grant_s = lp_seed(3320)
+  let dev_pk = lp_pub_hex(lp_seed(3321))
+  let jwt = lmh_make_jwt("k-hmd", grant_s, ws, "lin", "owner", dev_pk, now)
+  let (p, q, st_id) = hmd_plane(ws, grant_s, true, now)
+
+  let meta = hmd_open_meta("POST", "/admin/api/terminals/new/view", jwt, true, [("terminal", base_codec::json_obj([]))])
+  p.hub_member_open(20L, 0, ws, st_id, meta, Bytes::new(0), 0L, now)
+  let open1 = match q.recv() { Some(m) => m; None => panic("expected open1") }
+  // 1) Credential expiration -> HUB_RST(HUB_AUTH_REVOKED), cancel + Reset + plane_done.
+  p.hub_expire_members(now + 4000L)
+  let f_exp = hmd_pop_frames(p)
+  debug_assert(hmd_has_reset(f_exp, 20L, station_mesh::HUB_AUTH_REVOKED), "expire emits HUB_AUTH_REVOKED")
+  debug_assert(host_runtime::cancelled(open1.cancel), "expire cancels handler token")
+  debug_assert(open1.plane_done.recv_timeout(100L) == Ok(Some(true)), "expire signals plane_done")
+  let m1 = hmd_drain_in(open1.in_box)
+  debug_assert(m1.length() == 1 && match m1[0] { Reset(_) => true; _ => false }, "expire sends DuplexIn::Reset")
+  open1.in_box.release(w)
+
+  // 2) Active workspace lock -> hub_recheck emits HUB_RST(HUB_WORKSPACE_LOCKED).
+  p.hub_member_open(21L, 0, ws, st_id, meta, Bytes::new(0), 0L, now)
+  let open2 = match q.recv() { Some(m) => m; None => panic("expected open2") }
+  let owner_s = lp_seed(3322)
+  let owner_pk = lp_pub_hex(owner_s)
+  let g = lmh_genesis_with_keys(
+    ws,
+    [lrp_member_j("alice", "owner")],
+    [lrp_device_j(owner_pk, "alice", "ed25519:" + owner_pk)],
+    [st_id],
+    lmh_jwk_set("k-hmd", grant_s),
+    owner_s,
+  )
+  match p.client.store.take_lock([g], Some(now.to_double())) {
+    Ok(_) => ()
+    Err(e) => panic("lock pinned failed: " + e)
+  }
+  p.hub_recheck(now + 1L)
+  let f_lock = hmd_pop_frames(p)
+  debug_assert(hmd_has_reset(f_lock, 21L, station_mesh::HUB_WORKSPACE_LOCKED), "hub_recheck emits HUB_WORKSPACE_LOCKED")
+  debug_assert(host_runtime::cancelled(open2.cancel), "lock cancels handler token")
+  debug_assert(open2.plane_done.recv_timeout(100L) == Ok(Some(true)), "lock signals plane_done")
+  let m2 = hmd_drain_in(open2.in_box)
+  debug_assert(m2.length() == 1 && match m2[0] { Reset(_) => true; _ => false }, "lock sends DuplexIn::Reset")
+  open2.in_box.release(w)
+  q.close()
+}
+
+test "hub member duplex: head_json strips credential/sse/duplex envelope keys" (w : World) {
+  station_sys::set_world(w)
+  let ws = "w-hmd-strip"
+  let now = 1700004000L
+  let grant_s = lp_seed(3330)
+  let dev_pk = lp_pub_hex(lp_seed(3331))
+  let jwt = lmh_make_jwt("k-hmd", grant_s, ws, "lin", "owner", dev_pk, now)
+  let (p, q, st_id) = hmd_plane(ws, grant_s, true, now)
+
+  let meta_term = hmd_open_meta(
+    "POST",
+    "/admin/api/terminals/new/view",
+    jwt,
+    true,
+    [
+      ("terminal", base_codec::json_obj([("cols", base_codec::json_int(80))])),
+      ("farview", base_codec::json_obj([("tab", base_codec::json_str("t1"))])),
+    ],
+  )
+  p.hub_member_open(30L, 0, ws, st_id, meta_term, Bytes::new(0), 0L, now)
+  debug_assert(p.hub.streams.contains(30L), "terminal duplex stream opened")
+  let open_term = match q.recv() { Some(m) => m; None => panic("expected MemberDuplexOpen for terminal") }
+  let hj_term = match base_codec::json_parse(open_term.head_json) {
+    Ok(v) => v
+    Err(e) => panic("invalid terminal head_json: " + e)
+  }
+  debug_assert(base_codec::json_get(hj_term, "credential").is_none(), "head_json must strip credential")
+  debug_assert(base_codec::json_get(hj_term, "sse").is_none(), "head_json must strip sse")
+  debug_assert(base_codec::json_get(hj_term, "duplex").is_none(), "head_json must strip duplex")
+  debug_assert(base_codec::json_get(hj_term, "terminal").is_some(), "head_json keeps terminal")
+  debug_assert(base_codec::json_get(hj_term, "farview").is_some(), "head_json keeps farview")
+  debug_assert(match base_codec::json_get(hj_term, "method") { Some(Str("POST")) => true; _ => false }, "head_json keeps method")
+  debug_assert(match base_codec::json_get(hj_term, "path") { Some(Str("/admin/api/terminals/new/view")) => true; _ => false }, "head_json keeps path")
+  debug_assert(base_codec::json_get(hj_term, "headers").is_some(), "head_json keeps headers")
+  p.duplex_closed_from_app(open_term.token)
+  open_term.in_box.release(w)
+
+  let meta_scr = hmd_open_meta(
+    "POST",
+    "/admin/api/screens/s1/view",
+    jwt,
+    true,
+    [("screen", base_codec::json_obj([("fps", base_codec::json_int(30))]))],
+  )
+  let asked = clock_monotonic_us()
+  p.hub_member_open(32L, 0, ws, st_id, meta_scr, Bytes::new(0), 0L, now)
+  let heard = clock_monotonic_us()
+  debug_assert(p.hub.streams.contains(32L), "screen duplex stream opened")
+  let open_scr = match q.recv() { Some(m) => m; None => panic("expected MemberDuplexOpen for screen") }
+  debug_assert(open_scr.asked_at >= asked && open_scr.asked_at <= heard, "it says when it was asked, however late it is served")
+  let hj_scr = match base_codec::json_parse(open_scr.head_json) {
+    Ok(v) => v
+    Err(e) => panic("invalid screen head_json: " + e)
+  }
+  debug_assert(base_codec::json_get(hj_scr, "credential").is_none(), "screen head_json must strip credential")
+  debug_assert(base_codec::json_get(hj_scr, "sse").is_none(), "screen head_json must strip sse")
+  debug_assert(base_codec::json_get(hj_scr, "duplex").is_none(), "screen head_json must strip duplex")
+  debug_assert(base_codec::json_get(hj_scr, "screen").is_some(), "screen head_json keeps screen")
+  p.duplex_closed_from_app(open_scr.token)
+  open_scr.in_box.release(w)
+  q.close()
+}
+
+test "hub member duplex: app_released cumulative frames exceeding receive window reset with HUB_PROTOCOL_ERROR" (w : World) {
+  station_sys::set_world(w)
+  let ws = "w-hmd-relwin"
+  let now = 1700005000L
+  let grant_s = lp_seed(3340)
+  let dev_pk = lp_pub_hex(lp_seed(3341))
+  let jwt = lmh_make_jwt("k-hmd", grant_s, ws, "lin", "owner", dev_pk, now)
+  let (p, q, st_id) = hmd_plane(ws, grant_s, true, now)
+
+  // Pause hub output so wire FIN stays queued and stream remains open after app_released.
+  p.hub.reconfigure_by = 1L
+  let meta = hmd_open_meta("POST", "/admin/api/terminals/new/view", jwt, true, [("terminal", base_codec::json_obj([]))])
+  p.hub_member_open(31L, 0, ws, st_id, meta, Bytes::new(0), 0L, now)
+  let open_msg = match q.recv() { Some(m) => m; None => panic("expected MemberDuplexOpen") }
+  p.duplex_write_push(open_msg.token, "{\"status\":200,\"headers\":[]}\n")
+  p.duplex_finish(open_msg.token)
+  p.duplex_closed_from_app(open_msg.token)
+  debug_assert(p.hub.streams.contains(31L), "stream remains while wire FIN is paused after app_released")
+
+  // Three frames of 100 KiB each: individually < 256 KiB, cumulatively 300 KiB > 256 KiB.
+  let chunk = hmd_fill_bytes(102400, 68)
+  p.hub_member_frame(station_mesh::HubFrame::{ id: 31L, flags: 0, payload: station_mesh::HubPayload::Data(chunk) }, 0L, now)
+  p.hub_member_frame(station_mesh::HubFrame::{ id: 31L, flags: 0, payload: station_mesh::HubPayload::Data(chunk) }, 0L, now)
+  debug_assert(p.hub.streams.contains(31L), "first 200KiB stays within 256KiB receive window")
+  p.hub_member_frame(station_mesh::HubFrame::{ id: 31L, flags: 0, payload: station_mesh::HubPayload::Data(chunk) }, 0L, now)
+  let f_rst = hmd_pop_frames(p)
+  debug_assert(hmd_has_reset(f_rst, 31L, station_mesh::HUB_PROTOCOL_ERROR), "cumulative >256KiB after app_released resets with HUB_PROTOCOL_ERROR")
+  debug_assert(!p.hub.streams.contains(31L), "stream removed after HUB_PROTOCOL_ERROR")
+  open_msg.in_box.release(w)
+  q.close()
+}

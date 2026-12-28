@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -25,32 +26,7 @@ pub struct DriveFile {
 }
 
 ///|
-/// An entry of a folder (DriveEntry).
-
-#derive(Eq)
-pub struct DvEntry {
-  pub name : String
-  pub dir : Bool
-  pub size : Double
-  pub mtime : Double
-  pub mime : String
-  pub kind : String
-  pub size_text : String
-  pub time_text : String
-}
-
-///|
-/// A folder lent (DriveRoot): where it is on the station, its name, whether it can be browsed now.
-
-#derive(Eq)
-pub struct DvRoot {
-  pub path : String
-  pub name : String
-  pub state : String
-}
-
-///|
-/// A station as its drive is seen: its name, whether it is up, whether its overview has come and has a drive, the
+/// A station of the workspace as its drive is seen: its name, whether it is up, whether its overview has come and has a drive, the
 /// folders it lends, whether the viewer browses every folder (from `home`), deletes to a trash, zips.
 
 #derive(Eq)
@@ -60,7 +36,7 @@ pub struct DvStation {
   pub online : Bool
   pub overview : Bool
   pub drive : Bool
-  pub roots : Array[DvRoot]
+  pub roots : Array[core_bus::TypedDriveRoot]
   pub anywhere : Bool
   pub home : String
   pub trash : Bool
@@ -76,7 +52,7 @@ pub struct DvStation {
 ///|
 /// Folder `path` of `root` on `station`: its entries as the station said them (the core's `drive` topic), worked out
 /// once for each version of it; None while it has not said them.
-pub fn dv_entries(src : Source, station : String, root : String, path : String) -> Option[Array[DvEntry]] {
+pub fn dv_entries(src : Source, station : String, root : String, path : String) -> Option[ImmArray[core_bus::TypedDriveEntry]] {
   dv_entries_read.value(src, drive_params(station, root, path))
 }
 
@@ -86,21 +62,18 @@ pub fn dv_entries(src : Source, station : String, root : String, path : String) 
 // moved to 00_init_order.pion: dv_entries_read
 
 ///|
-pub fn dv_entry(v : codec::Json) -> DvEntry {
-  let s = Some(v)
-  DvEntry::{
-    name: settings::text(s, "name"),
-    dir: settings::flag(s, "dir"),
-    size: settings::number(s, "size"),
-    mtime: settings::number(s, "mtime"),
-    mime: settings::text(s, "type"),
-    kind: match settings::text(s, "kind") {
-      "" => if settings::flag(s, "dir") { "folder" } else { "other" }
-      k => k
-    },
-    size_text: settings::text(s, "sizeText"),
-    time_text: settings::text(s, "timeText"),
-  }
+/// The first of a folder's entries `f` takes.
+pub fn dv_entry_first(es : ImmArray[core_bus::TypedDriveEntry], f : (core_bus::TypedDriveEntry) -> Bool) -> Option[core_bus::TypedDriveEntry] {
+  for e in es { if f(e) { return Some(e) } }
+  Option::None
+}
+
+///|
+/// The names of a folder's entries, in their order.
+pub fn dv_names(es : ImmArray[core_bus::TypedDriveEntry]) -> Array[String] {
+  let out : Array[String] = Array::with_capacity(es.length())
+  for e in es { out.push(e.name) }
+  out
 }
 
 ///|
@@ -116,7 +89,7 @@ pub fn dv_station(v : codec::Json) -> DvStation {
     drive: d is Some(codec::Json::Object(_)),
     roots: collections::arr_map(settings::items(d, "roots"), fn(r) {
       let r = Some(r)
-      DvRoot::{ path: settings::text(r, "path"), name: settings::text(r, "name"), state: settings::text(r, "state") }
+      core_bus::TypedDriveRoot::{ path: settings::text(r, "path"), name: settings::text(r, "name"), state: settings::text(r, "state") }
     }),
     anywhere: settings::flag(d, "anywhere"),
     home: settings::text(d, "home"),
@@ -158,8 +131,8 @@ pub fn dv_drive_stations(src : Source, ws : String, here? : String) -> (Option[A
   match all {
     Some(a) => {
       let drives = collections::arr_filter(a, fn(s) { s.drive })
-      let out = collections::arr_filter(drives, fn(s) { here != "" && s.station == here })
-      out.extend(collections::arr_filter(drives, fn(s) { !(here != "" && s.station == here) }))
+      let out = collections::arr_filter(drives, fn(s) { same_machine(s.station, here) })
+      out.extend(collections::arr_filter(drives, fn(s) { !same_machine(s.station, here) }))
 
       (Some(out), error)
     }
@@ -243,7 +216,7 @@ pub fn dv_name(path : String) -> String {
 
 ///|
 /// What a root is called: its name as the station lends it, else its path's last part.
-pub fn dv_root_label(roots : Array[DvRoot], root : String) -> String {
+pub fn dv_root_label(roots : Array[core_bus::TypedDriveRoot], root : String) -> String {
   match collections::arr_iter(roots).find_first(fn(r) { r.path == root }) {
     Some(r) => r.name
     None => {
@@ -319,7 +292,7 @@ pub fn dv_kind_icon(kind : String) -> String {
 
 ///|
 /// A file of a folder as the preview gets it.
-pub fn dv_file(station : String, root : String, dir : String, e : DvEntry) -> DriveFile {
+pub fn dv_file(station : String, root : String, dir : String, e : core_bus::TypedDriveEntry) -> DriveFile {
   DriveFile::{
     station: station,
     root: root,

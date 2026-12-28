@@ -33,7 +33,7 @@ fn b6b1_crowd_seed(n : Int) -> Bytes {
   seed
 }
 
-fn b6b1_crowd_chain(keys : LwKeys, fixture : MvFixture, moved : Bool) -> (Array[form::Json], Array[Array[form::Json]]) {
+fn b6b1_crowd_chain(keys : LwKeys, fixture : MvFixture) -> (Array[form::Json], Array[Array[form::Json]]) {
   let logs : Array[Array[form::Json]] = [fixture.root_log]
   let devices = match mv_fget(fixture.chain[0], "body") {
     Some(body) => match mv_fget(body, "devices") { Some(form::Json::Arr(ds)) => ds.copy(); _ => [] }
@@ -42,14 +42,16 @@ fn b6b1_crowd_chain(keys : LwKeys, fixture : MvFixture, moved : Bool) -> (Array[
   let members : Array[form::Json] = [
     form::Json::Obj([("sub", lw_s("u-alice")), ("email", lw_s("alice@example.com")), ("role", lw_s("owner"))]),
   ]
+  let signers = [hc_kp(keys.a1_sign)]
   for n in 1..<300 {
     let sub = "member-" + n.to_string()
     let seed = b6b1_crowd_seed(5000 + n)
     let id = lw_pub_hex(b6b1_crowd_seed(6000 + n))
-    let key = ed25519_key_id(seed)
+    let (kp, key) = hc_kp(seed)
+    signers.push((kp, key))
     members.push(form::Json::Obj([("sub", lw_s(sub)), ("email", lw_s(sub + "@example.com")), ("role", lw_s("member"))]))
     devices.push(form::Json::Obj([("id", lw_s(id)), ("sub", lw_s(sub)), ("kind", lw_s("app")), ("label", lw_s(sub)), ("sign_key", lw_s(key))]))
-    logs.push([lw_entry(seed, lock::person_ws(sub), 0, None, 0.0, "genesis", form::Json::Obj([
+    logs.push([hc_entry_kp(kp, key, lock::person_ws(sub), 0, None, 0.0, "genesis", form::Json::Obj([
       ("sub", lw_s(sub)),
       ("device", form::Json::Obj([("key", lw_s(key)), ("id", lw_s(id)), ("label", lw_s(sub)), ("sign_key", lw_s(key))])),
     ]))])
@@ -69,17 +71,19 @@ fn b6b1_crowd_chain(keys : LwKeys, fixture : MvFixture, moved : Bool) -> (Array[
   let chain = [g]
   for n in 0..<logs.length() {
     let sub = if n == 0 { "u-alice" } else { "member-" + n.to_string() }
-    let seed = if n == 0 { keys.a1_sign } else { b6b1_crowd_seed(5000 + n) }
+    let (kp, key) = signers[n]
     let tail = chain[chain.length() - 1]
-    chain.push(lw_entry(seed, LW_WS, chain.length(), Some(lw_hash(tail)), 1.0, "person", form::Json::Obj([
+    chain.push(hc_entry_kp(kp, key, LW_WS, chain.length(), Some(lw_hash(tail)), 1.0, "person", form::Json::Obj([
       ("sub", lw_s(sub)), ("person", lw_s(lw_hash(logs[n][0]))),
     ])))
   }
-  if moved {
-    let tail = chain[chain.length() - 1]
-    chain.push(lw_entry(keys.a1_sign, LW_WS, chain.length(), Some(lw_hash(tail)), 2.0, "moved", form::Json::Obj([("root", lw_s(fixture.root))])))
-  }
   (chain, logs)
+}
+
+/// Appends the workspace's `moved` entry to a crowd chain made unmoved.
+fn b6b1_crowd_moved(keys : LwKeys, fixture : MvFixture, chain : Array[form::Json]) -> Unit {
+  let tail = chain[chain.length() - 1]
+  chain.push(lw_entry(keys.a1_sign, LW_WS, chain.length(), Some(lw_hash(tail)), 2.0, "moved", form::Json::Obj([("root", lw_s(fixture.root))])))
 }
 
 fn b6b1_work_sub(core : ClientCore, id : Int, topic : String) -> String {
@@ -91,13 +95,18 @@ fn b6b1_work_sub(core : ClientCore, id : Int, topic : String) -> String {
 }
 
 test "b6b1 lock-topic-work: unchanged lock and vault pages for 300 members do not step either workspace chain" {
+  // (the 300 members' chain is signed once: the moved side is the same chain with its `moved` entry after)
+  let keys = lw_keys()
+  let fixture = mv_fixture(keys, [mv_st()])
+  let (unmoved, logs) = b6b1_crowd_chain(keys, fixture)
   for moved in [false, true] {
     let rt = effect::Runtime::new()
     let station = MhStation::new(rt)
     station.routes.set("GET /lock/devices", (200, "{\"devices\":[]}"))
-    let keys = lw_keys()
-    let fixture = mv_fixture(keys, [mv_st()])
-    let (chain, logs) = b6b1_crowd_chain(keys, fixture, moved)
+    let chain = unmoved.copy()
+    if moved {
+      b6b1_crowd_moved(keys, fixture, chain)
+    }
     let side = if moved { "moved" } else { "unmoved" }
     let db = mv_db(rt, "b6b1-topic-crowd-" + side)
     mh_records(db, fixture)
@@ -188,6 +197,7 @@ test "b6b1 lock-topic-work: an unchanged handover page does not step its workspa
   lw_must(lock::stepped_count() == count, "same checked input, no workspace rules run on any subsequent view")
   lw_must(lock::state4_count() == made && core.lock_writes.verified.count == signatures, "the handover prediction and its signatures are reused")
   lw_must(base_codec::json_stringify(first.unwrap_or(base_codec::json_null())) == base_codec::json_stringify(second.unwrap_or(base_codec::json_null())), "same handover answer")
+  ho_reset()
 }
 
 test "b6b1 lock-moved-carried: growing the root log changes the public lock without stepping its carried chain" {

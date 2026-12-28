@@ -1,0 +1,738 @@
+import "collections"
+import "codec"
+import "hostapi"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// A snowball rolled up off a control's crest: held on the snow and drawn along it, a ball winds the snow up as it goes,
+// growing as long as it is kept rolling, past the window and with no end to it. The bigger it is the more it takes to set
+// it going and to stop it. Let go of, slipped from or rolled past an end, it drops whole out of the window. Once it is
+// big enough to count (`ws_score_least`), how big it is and the biggest on this device are said while it rolls
+// (`ws_score_node`), and a picture of it is offered once it has dropped (winter_snow_share.pion).
+
+///|
+/// The ball is worked out at 240 Hz whatever the frames come at: the same strokes roll the same ball.
+let ws_ball_dt : Double = 0.004166666666666667
+
+///| How far (pt) above a control's top edge a press takes hold of the snow on it: all of it, as deep as it lies.
+let ws_grab_up : Double = 12.0
+
+///| And where what stands close over the control takes presses of its own (a composer's capsules), the rest of the snow
+///| held under them (`snow_ledge_under`).
+let ws_grab_up_least : Double = 4.0
+
+///| How far (pt) below that edge: short of what the control holds.
+
+let ws_grab_down : Double = 8.0
+
+///| How far (pt) across a press goes before it rolls a ball: a click makes none, a stroke down over the snow brushes it.
+let ws_ball_slop : Double = 3.0
+
+///| How big across (pt) a ball is once its size is said, and how long (s) it is still said once let go of.
+let ws_score_least : Int64 = 100L
+
+let ws_score_stays : Double = 2.4
+
+///| Balls let go of still falling, at most.
+let ws_max_drops : Int = 4
+
+///| The biggest size that is told apart from the next (a `Double`'s whole numbers, as the prefs keep it).
+let ws_size_told : Double = 9007199254740991.0
+
+///| How much (pt of radius) of a ball the window can show: what it sheds comes off that much of it.
+let ws_ball_seen : Double = 420.0
+
+///| The hand never has to be further (pt) from it than this to push it as hard as it can: a composer has no more room.
+let ws_ball_reach_most : Double = 170.0
+
+///|
+/// A press on the snow of a control (`key` its crest's), told by the control's own node (`ws_grab_node`), in window
+/// points: where it went down, where it is, whether it is still held, and whether the control it was on has gone since
+/// (another chat opened). Each press its own `id`: one rolls one ball.
+struct WsHold {
+  mut id : Int
+  mut key : String
+  mut down : Bool
+  mut gone : Bool
+  mut x0 : Double
+  mut y0 : Double
+  mut x : Double
+  mut y : Double
+}
+
+///|
+fn WsHold::new() -> WsHold {
+  WsHold::{ id: 0, key: "", down: false, gone: false, x0: 0.0, y0: 0.0, x: 0.0, y: 0.0 }
+}
+
+///|
+/// How a ball was let go of.
+#derive(Eq)
+enum WsLet {
+  Hand
+  Slip
+  Edge
+}
+
+///|
+/// What is said of the ball: how big it is or was (`now`) and the biggest (`best`), how it was let go of (`None` while it rolls), and the middle (pt across the layer) of the control it is rolled on.
+#derive(Eq)
+struct WsScore {
+  shown : Bool
+  now : Int64
+  best : Int64
+  let_go : Option[WsLet]
+  mid : Double
+}
+
+///|
+let ws_score_none : WsScore = WsScore::{ shown: false, now: 0L, best: 0L, let_go: None, mid: 0.0 }
+
+///|
+/// The control a ball is rolled on (layer points): its box's top edge, its corners, where its snow begins, how deep that
+/// lies at rest.
+struct WsTrack {
+  x : Double
+  y : Double
+  w : Double
+  radius : Double
+  snow_from : Double
+  rest : Double
+}
+
+///|
+/// How far left and right a ball's middle may be on it, past which it rolls off.
+fn WsTrack::ends(self : WsTrack) -> (Double, Double) {
+  (self.x + self.radius - 8.0, self.x + self.w - self.radius + 8.0)
+}
+
+///|
+/// Its top edge at `x`, round its corners.
+fn WsTrack::top_at(self : WsTrack, x : Double) -> Double {
+  let r = self.radius
+  let d = (x - (self.x + self.w - r)).max(self.x + r - x).max(0.0).min(r)
+  self.y + r - (r * r - d * d).max(0.0).sqrt()
+}
+
+///|
+/// How much heavier than a small one a ball of radius `r` is to move.
+fn ws_ball_heft(r : Double) -> Double {
+  (r / 30.0).max(1.0)
+}
+
+///|
+/// How far (pt) the hand may be from the middle of a ball of radius `r` before it slips away.
+fn ws_ball_slack(r : Double) -> Double {
+  let near = if r < 20.0 { 95.0 - r * 1.75 } else { 38.0 + 22.0 * (-(r - 20.0) / 45.0).exp() }
+  near.max(r * 0.55)
+}
+
+///|
+/// How far (pt) the hand must be from it to push it as hard as it can.
+fn ws_ball_reach(r : Double) -> Double {
+  (14.0 + (ws_ball_slack(r) * 0.8 - 14.0) * ws_clamp((r - 30.0) / 60.0, 0.0, 1.0)).min(ws_ball_reach_most)
+}
+
+///|
+/// How far apart (pt) the layers wound in it are.
+fn ws_ball_winding(r : Double) -> Double {
+  4.6 * (r / 34.0).max(1.0).pow(0.62)
+}
+
+///|
+/// A ball being rolled: where its middle is across, how fast it goes, how big it is, how far it has turned; the hand as
+/// it feels it (smoothed) and how long that has been out of reach; the snow it has shaken loose, owed as pieces.
+struct WsBall {
+  key : String
+  mut x : Double
+  mut v : Double
+  mut r : Double
+  mut turn : Double
+  mut hand : Double
+  mut hand_v : Double
+  mut late : Double
+  mut loose : Double
+}
+
+///|
+fn WsBall::new(key : String, x : Double) -> WsBall {
+  WsBall::{ key, x, v: 0.0, r: 4.0, turn: 0.0, hand: x, hand_v: 0.0, late: 0.0, loose: 0.0 }
+}
+
+///|
+/// How big across it is, as it is said.
+fn WsBall::size(self : WsBall) -> Int64 {
+  (self.r * 2.0 + 0.5).floor().min(ws_size_told).to_int64()
+}
+
+///|
+/// One step (`ws_ball_dt`) of it rolled on `on` by a hand at `hand` (pt across), winding up the snow `h` (a crest's
+/// cells), which keeps falling back in behind it. What it shakes loose is told to `shed` (where, which way), `much` of it
+/// (0..1). Says how it got away, once it has.
+fn WsBall::step(
+  self : WsBall,
+  on : WsTrack,
+  hand : Double,
+  h : FixedArray[Double],
+  rng : WsRng,
+  much : Double,
+  shed : (Double, Double, Double) -> Unit,
+) -> Option[WsLet] {
+  let dt = ws_ball_dt
+  let was = self.hand
+  self.hand += (hand - self.hand) * (dt * 60.0).min(1.0)
+  self.hand_v += ((self.hand - was) / dt - self.hand_v) * (dt * 40.0).min(1.0)
+  let last = (ws_cells - 1).to_double()
+  let dir = if self.v < 0.0 { -1.0 } else { 1.0 }
+  let heft = ws_ball_heft(self.r)
+
+  // rolled: the hand's pull and its own way, against its weight, the snow in front of it and the air
+  let ahead = ws_clamp((self.x + dir * (16.0 + self.r * 0.3) - on.x) / on.w * last + 0.5, 0.0, last).floor().to_int()
+  let snow = h[ahead] / on.rest
+  let big = (self.r / 30.0).min(1.0)
+  let light = heft.pow(-0.9)
+  let mass = (0.65 + big) / light
+  let gap = self.hand - self.x
+  let rough = 0.8 + 0.4 * (self.x * 0.16).sin() * (self.x * 0.37 + 1.0).sin()
+  let drag = (110.0 + 210.0 * snow * rough) * (1.0 + 0.6 * big * big) * light + 0.3 * light * self.v.abs()
+  let pull = ws_clamp(gap / ws_ball_reach(self.r), -1.0, 1.0) * 1100.0 * heft.pow(0.25) * (gap.abs() / 3.0).min(1.0)
+  self.v += (pull + (self.hand_v - self.v) * 5.0) / mass * dt
+  let held_back = self.v.abs().min(drag * dt)
+  self.v = if self.v < 0.0 { self.v + held_back } else { self.v - held_back }
+  self.x += self.v * dt
+  self.turn += self.v * dt / self.r.max(4.0)
+
+  // the snow under it wound up (only as it rolls: held still it grows by none that falls)
+  let mut got = 0.0
+  for k in 0..<ws_cells {
+    let c = on.x + k.to_double() / last * on.w
+    let left = on.rest * ws_clamp(((c - self.x).abs() - 5.0) / 12.0, 0.0, 1.0)
+    if h[k] > left {
+      if c >= on.snow_from {
+        got += (h[k] - left) * on.w / last
+      }
+      h[k] = left
+    }
+  }
+  got = got * (self.v.abs() / 70.0).min(1.0)
+  self.loose += got / 12.8 * 0.48 * much
+  let seen = self.r.min(ws_ball_seen)
+  while self.loose >= 1.0 {
+    self.loose -= 1.0
+    if rng.next() < 0.72 {
+      shed(self.x + dir * rng.next(lo=2.0, hi=seen * 0.7 + 8.0), on.y - on.rest * rng.next(lo=0.2, hi=0.9), dir)
+    } else {
+      let off = rng.next(lo=-1.0, hi=1.0) * seen * 0.8
+      let up = (seen * seen - off * off).max(0.0).sqrt()
+      shed(self.x + off, on.y - seen + up * rng.next(lo=0.2, hi=0.95), dir)
+    }
+  }
+  if self.v.abs() > 25.0 && rng.next() < dt * self.v.abs() * self.r.min(60.0) * 0.0022 * much {
+    shed(self.x - dir * seen * rng.next(lo=0.3, hi=0.9), on.y - seen * rng.next(lo=0.5, hi=1.3), -dir * 0.4)
+  }
+  let k = self.r / 28.0
+  self.r = (self.r * self.r + got * 0.27 / 3.141592653589793 * (1.0 + k * k)).sqrt()
+
+  // the crest fills back in behind it, slumping between neighbours
+  let slump = (dt * 7.0).min(0.45) * 0.5
+  let fill = 1.0 - (-dt * 0.75).exp()
+  let mut before = h[0]
+  for i in 0..<ws_cells {
+    let cur = h[i]
+    let next = if i + 1 < ws_cells { h[i + 1] } else { cur }
+    let prev = if i == 0 { cur } else { before }
+    h[i] = (cur + slump * (prev + next - 2.0 * cur) + (on.rest - cur) * fill + dt * 0.3).min(on.rest)
+    before = cur
+  }
+
+  self.late = if gap.abs() > ws_ball_slack(self.r) { self.late + dt } else { 0.0 }
+  let (lo, hi) = on.ends()
+  if self.late > 0.12 {
+    Some(.Slip)
+  } else if self.x < lo || self.x > hi {
+    Some(.Edge)
+  } else {
+    None
+  }
+}
+
+///|
+/// A ball let go of, falling whole, still going the way it went.
+struct WsDrop {
+  mut x : Double
+  mut y : Double
+  vx : Double
+  mut vy : Double
+  r : Double
+  mut turn : Double
+}
+
+///|
+fn WsDrop::fall(self : WsDrop, dt : Double) -> Unit {
+  // (one bigger than the window is out of it as soon as one of 400)
+  self.vy += 1050.0 * (self.r / 400.0).max(1.0) * dt
+  self.x += self.vx * dt
+  self.y += self.vy * dt
+  self.turn += self.vx * dt / self.r.max(4.0)
+}
+
+///|
+/// The balls' side of a layer: the one rolled, those falling, and what draws them, made as the first is rolled; the
+/// textures let go of once none is left.
+struct WsBalls {
+  mut ball : Option[WsBall]
+  drops : Array[WsDrop]
+  mut acc : Double
+  // (the press that has rolled its ball, or brushed the snow instead)
+  mut used : Int
+  mut said_for : Double
+  // (the ball let go of whose picture is offered once it is out of the window)
+  mut owed : Option[WsShare]
+  mut sh : Option[ui::CustomShader]
+  tgts : Array[ui::ShaderTarget]
+  u : Array[Double]
+}
+
+///|
+fn WsBalls::new(used : Int) -> WsBalls {
+  WsBalls::{ ball: None, drops: [], acc: 0.0, used, said_for: 0.0, owed: None, sh: None, tgts: [], u: Array::make(12, 0.0) }
+}
+
+///|
+/// Whether any is rolled, falls or is still spoken of: what keeps frames coming.
+fn WsBalls::alive(self : WsBalls) -> Bool {
+  self.ball is Some(_) || self.drops.length() > 0 || self.said_for > 0.0 || self.owed is Some(_)
+}
+
+///|
+/// Whether crest `key` is being rolled up: it fills back in by the ball's own steps.
+fn WsBalls::rolls(self : WsBalls, key : String) -> Bool {
+  match self.ball {
+    Some(b) => b.key == key
+    None => false
+  }
+}
+
+///|
+/// Whether the hand is with its ball: the strokes it makes brush no snow meanwhile.
+fn WsBalls::in_hand(self : WsBalls) -> Bool {
+  match self.ball {
+    Some(b) => b.late <= 0.0
+    None => false
+  }
+}
+
+///|
+fn WsBalls::free_textures(self : WsBalls) -> Unit {
+  for t in self.tgts {
+    t.destroy()
+  }
+  self.tgts.clear()
+}
+
+///|
+/// All of it gone at once (motion reduced, the layer let go of), nothing more said.
+fn WsBalls::clear(self : WsBalls, world : WsWorld) -> Unit {
+  self.ball = None
+  self.drops.clear()
+  self.said_for = 0.0
+  self.owed = None
+  self.free_textures()
+  world.score.set(ws_score_none)
+}
+
+///|
+fn WsBalls::dispose(self : WsBalls, world : WsWorld) -> Unit {
+  self.clear(world)
+  match self.sh {
+    Some(s) => s.destroy()
+    None => ()
+  }
+  self.sh = None
+}
+
+///|
+fn WsEngine::track_of(self : WsEngine, places : Array[WsPlace], key : String) -> Option[(WsPlace, WsTrack)] {
+  for p in places {
+    if p.top_seen && p.crest.key == key {
+      return Some((p, WsTrack::{
+        x: p.bx,
+        y: p.by,
+        w: p.bw,
+        radius: p.radius,
+        snow_from: p.snow_from,
+        rest: p.crest.cap * ws_crest_rest,
+      }))
+    }
+  }
+  None
+}
+
+///|
+fn WsEngine::say_ball(self : WsEngine, world : WsWorld, b : WsBall, on : WsTrack, let_go : Option[WsLet]) -> Unit {
+  let now = b.size()
+  if now >= ws_score_least {
+    world.score.set(WsScore::{ shown: true, now, best: world.best.untracked().max(now), let_go, mid: on.x + on.w * 0.5 })
+  }
+}
+
+///|
+/// `b` let go of: dropped off the control it was on, or gone with it (`on` None: another chat is shown). `dropped`: it got
+/// away from the hand, so its picture is offered once it is out of the window, if it counts.
+fn WsEngine::let_go(self : WsEngine, world : WsWorld, b : WsBall, on : Option[WsTrack], how : WsLet, dropped~ : Bool) -> Unit {
+  let balls = self.balls
+  balls.ball = None
+  let now = b.size()
+  match on {
+    Some(t) => {
+      if balls.drops.length() >= ws_max_drops {
+        collections::arr_remove(balls.drops, 0) |> ignore
+      }
+      balls.drops.push(WsDrop::{ x: b.x, y: t.top_at(b.x) - b.r + 0.8, vx: b.v, vy: 0.0, r: b.r, turn: b.turn })
+      self.say_ball(world, b, t, Some(how))
+    }
+    None => world.score.set(ws_score_none)
+  }
+  if now >= ws_score_least {
+    balls.said_for = ws_score_stays
+    if now > world.best.untracked() {
+      world.best.set(now)
+      (world.keep_best)(now)
+    }
+    if dropped && on is Some(_) {
+      balls.owed = Some(WsShare::{ key: b.key, size: now, best: world.best.untracked(), r: b.r, turn: b.turn })
+    }
+  }
+}
+
+///|
+/// The picture of the ball let go of offered, once: as nothing of it is left in the window and the hand is up. Never over
+/// another chat than the one it was rolled in, nor over what was opened meanwhile.
+fn WsEngine::offer(self : WsEngine, world : WsWorld, places : Array[WsPlace], blocked : Bool) -> Unit {
+  let balls = self.balls
+  guard balls.owed is Some(share) else { return }
+  if blocked || world.hold.gone || self.track_of(places, share.key) is None {
+    balls.owed = None
+  } else if balls.ball is None && balls.drops.is_empty() && !world.hold.down {
+    balls.owed = None
+    balls.said_for = 0.0
+    world.score.set(ws_score_none)
+    ws_share_open(share)
+  }
+}
+
+///|
+/// The balls over `dt` s: one begun by a press on the snow drawn along it, rolled while it is held, those let go of
+/// falling. `blocked`: something lies over the layer, the hand's hold is none.
+fn WsEngine::roll(self : WsEngine, world : WsWorld, places : Array[WsPlace], dt : Double, blocked : Bool) -> Unit {
+  let balls = self.balls
+  let hold = world.hold
+  if balls.said_for > 0.0 && balls.ball is None {
+    balls.said_for -= dt
+    if balls.said_for <= 0.0 {
+      balls.said_for = 0.0
+      world.score.set(ws_score_none)
+    }
+  }
+  match balls.ball {
+    None => {
+      balls.acc = 0.0
+      if hold.down && hold.id != balls.used {
+        let dx = (hold.x - hold.x0).abs()
+        let dy = (hold.y - hold.y0).abs()
+        if blocked {
+          balls.used = hold.id
+        } else if dx.max(dy) > ws_ball_slop {
+          balls.used = hold.id
+          match self.track_of(places, hold.key) {
+            Some((_, on)) if dx > dy => {
+              if balls.sh is None {
+                balls.sh = ws_compile(ws_ball_shader_src())
+              }
+              if balls.sh is Some(_) {
+                let (lo, hi) = on.ends()
+                balls.said_for = 0.0
+                // (rolling on: the picture of the one before is not offered as this one ends)
+                balls.owed = None
+                world.score.set(ws_score_none)
+                balls.ball = Some(WsBall::new(hold.key, ws_clamp(hold.x0 - self.ox, lo.max(on.snow_from), hi)))
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+    }
+    Some(b) =>
+    match self.track_of(places, b.key) {
+      None => self.let_go(world, b, None, .Hand, dropped=false)
+      Some((p, on)) => {
+        let mut away : Option[WsLet] = if blocked || !hold.down || hold.id != balls.used { Some(.Hand) } else { None }
+        balls.acc += dt
+        while balls.acc >= ws_ball_dt {
+          balls.acc -= ws_ball_dt
+          if away is None {
+            away = b.step(on, hold.x - self.ox, p.crest.h, self.rng, self.budget.emit_scale(), fn(x, y, dir) { self.emit_bit(x, y, dir, false) })
+          }
+        }
+        p.crest.bump()
+        match away {
+          Some(how) => self.let_go(world, b, Some(on), how, dropped=!blocked && !hold.gone)
+          None => self.say_ball(world, b, on, None)
+        }
+      }
+    }
+  }
+  let mut i = 0
+  while i < balls.drops.length() {
+    let d = balls.drops[i]
+    d.fall(dt)
+    if self.rng.next() < dt * d.r.min(90.0) * 0.5 * self.budget.emit_scale() {
+      let seen = d.r.min(ws_ball_seen)
+      self.emit_bit(d.x + self.rng.next(lo=-0.9, hi=0.9) * seen, d.y - seen * self.rng.next(lo=0.1, hi=0.7), 0.0, false)
+    }
+    if d.y - d.r > self.h + 20.0 {
+      collections::arr_remove(balls.drops, i) |> ignore
+    } else {
+      i += 1
+    }
+  }
+  self.offer(world, places, blocked)
+}
+
+///|
+/// Draws one ball with texture `slot`: its box a little larger than it and its shadow, in steps (no texture made anew
+/// every frame as it grows), and of one bigger than the window only what the window shows, at most so many pixels.
+fn WsEngine::draw_ball(self : WsEngine, sh : ui::CustomShader, slot : Int, x : Double, y : Double, r : Double, turn : Double, dark : Bool) -> Unit {
+  let balls = self.balls
+  let winding = ws_ball_winding(r)
+  let soft = 5.0 + r.min(400.0) * 0.08
+  let down = 3.0 + r.min(400.0) * 0.03
+  let side = ((r + winding * 0.6 + soft + down + 2.0) * 2.0 / 32.0).ceil() * 32.0
+  let w = side.min((self.w / 32.0).ceil() * 32.0 + 64.0)
+  let h = side.min((self.h / 32.0).ceil() * 32.0 + 64.0)
+  // (where that part of its box is: its own place, or over the window as far as the ball goes)
+  let left = ws_clamp(-32.0, x - side * 0.5, x + side * 0.5 - w)
+  let top = ws_clamp(-32.0, y - side * 0.5, y + side * 0.5 - h)
+  if left > self.w || top > self.h || left + w < 0.0 || top + h < 0.0 {
+    return
+  }
+  let most = if self.budget.tier == 0 { 1280.0 } else { 768.0 }
+  let q = self.q.min(most / (w * h).sqrt())
+  let pw = (w * q).ceil().to_int().max(1)
+  let ph = (h * q).ceil().to_int().max(1)
+  while balls.tgts.length() <= slot {
+    balls.tgts.push(ui::ShaderTarget::new(pw, ph))
+  }
+  let tgt = balls.tgts[slot]
+  if tgt.width() != pw || tgt.height() != ph {
+    tgt.resize(pw, ph)
+  }
+  guard tgt.is_alive() else { return }
+  let u = balls.u
+  u[0] = w
+  u[1] = h
+  u[2] = x - left
+  u[3] = y - top
+  u[4] = r
+  u[5] = winding
+  u[6] = turn - (turn / ws_tau).floor() * ws_tau
+  u[7] = if dark { 1.0 } else { 0.0 }
+  u[8] = q
+  u[9] = soft
+  u[10] = down
+  u[11] = if dark { 0.40 } else { 0.24 }
+  if sh.run(tgt, uniforms=u) {
+    self.begin()
+    self.quad(left, top, left + w, top, left + w, top + h, left, top + h, 0.0, 0.0, 1.0, 1.0)
+    self.finish(tgt.texture_id(), hostapi::mesh_blend_premul, 1.0, 1.0, 1.0, 1.0)
+  }
+}
+
+///|
+/// Draws those rolled and falling over the layer, under the pieces they shed.
+fn WsEngine::draw_balls(self : WsEngine, places : Array[WsPlace], dark : Bool) -> Unit {
+  let balls = self.balls
+  guard balls.sh is Some(sh) else { return }
+  if balls.ball is None && balls.drops.is_empty() {
+    balls.free_textures()
+    return
+  }
+  let mut slot = 0
+  for d in balls.drops {
+    self.draw_ball(sh, slot, d.x, d.y, d.r, d.turn, dark)
+    slot += 1
+  }
+  match balls.ball {
+    Some(b) =>
+    match self.track_of(places, b.key) {
+      Some((_, on)) => self.draw_ball(sh, slot, b.x, on.top_at(b.x) - b.r + 0.8, b.r, b.turn, dark)
+      None => ()
+    }
+    None => ()
+  }
+}
+
+///|
+/// What takes hold of the snow on `v`'s top edge, laid over it in `v`: a press there is the snow's, never a selection of
+/// the words nor a scroll of the list under it. Its strokes across roll a ball (`WsEngine::roll`), those down over it
+/// brush it as ever. One let go where it was put down is the control's own press (`tapped`).
+/// Where it lies in `v` is `place`'s (left, top, right, foot), `high` pt high, drawn off it by `off`.
+fn ws_grab_node(
+  v : view::View,
+  key : String,
+  place : () -> (Option[Double], Option[Double], Option[Double], Option[Double]),
+  high : () -> Double,
+  off : () -> (Double, Double),
+  shown : () -> Bool,
+  tapped : () -> Unit,
+) -> Unit {
+  let world = ws_world.untracked()
+  let strayed = signals::ref_new(false)
+  let pressed = signals::ref_new(-1)
+  v.show(fn() { shown() && !ui::reduced_motion() }, at_once=true, fn(grab) {
+    grab
+    .as_ground()
+    .over_at(.By(place), loc=ws_loc)
+    .height(.By(fn() { Some(high()) }), loc=ws_loc)
+    .offset(.By(off), loc=ws_loc)
+    .cursor(.Is(Some(.Grab)), loc=ws_loc)
+    .on_drag(fn(d) {
+      let hold = world.hold
+      if d.kind is .Down {
+        hold.id += 1
+        hold.gone = false
+        pressed.v = hold.id
+        hold.key = ws_lane_main + "|" + key
+        hold.x0 = d.wx
+        hold.y0 = d.wy
+        strayed.v = false
+      }
+      hold.down = d.kind is .Down || d.kind is .Moved
+      // (called off, it says no place of its own)
+      if !(d.kind is .Off) {
+        hold.x = d.wx
+        hold.y = d.wy
+        strayed.v = strayed.v || (d.wx - hold.x0).abs() > ws_ball_slop || (d.wy - hold.y0).abs() > ws_ball_slop
+      }
+      world.hold_seq.set(world.hold_seq.untracked() + 1)
+      if d.kind is .Up && !strayed.v {
+        tapped()
+      }
+    }, captures=true)
+    |> ignore
+    grab.owns(fn() {
+      if world.hold.id == pressed.v {
+        world.hold.down = false
+        world.hold.gone = true
+      }
+    })
+    |> ignore
+  }, loc=ws_loc)
+}
+
+///|
+/// The snow of the control registered as `key` (`snow_ledge`) that lies under what stands right over it: made in `v`,
+/// the box of that, before what it holds, so a press on one of those is its own and one beside them the snow's. `v`'s
+/// foot is the control's top edge. `hat`, `shown`, `tapped`, `behind`: as the ledge's.
+pub fn snow_ledge_under(v : view::View, key : String, radius : Double, hat? : () -> Bool, shown? : () -> Bool, tapped? : () -> Unit, behind? : SnowBehind) -> Unit {
+  let hatted = hat.unwrap_or(fn() { false })
+  let is_shown = shown.unwrap_or(fn() { true })
+  let tapped = tapped.unwrap_or(fn() { })
+  v.show(fn() { ws_on_tracked() && is_shown() }, at_once=true, fn(h) {
+    h.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc=ws_loc) |> ignore
+    match behind {
+      Some(b) => ws_behind_node(h, b)
+      None => ()
+    }
+    ws_grab_node(
+      h,
+      key,
+      fn() { (Some(if hatted() { ws_hat_covers.max(radius) } else { radius }), None, Some(radius), Some(ws_grab_up_least)) },
+      fn() { ws_grab_up - ws_grab_up_least },
+      fn() { (0.0, 0.0) },
+      fn() { true },
+      tapped,
+    )
+  }, loc=ws_loc)
+}
+
+///|
+/// The biggest ball on this device, as the prefs keep it, into `world`, and a bigger one into the prefs.
+fn ws_keeps_best(root : view::View, world : WsWorld, src : sfbase::Source) -> Unit {
+  world.keep_best = fn(size) {
+    (src.call)(
+      "prefs.set",
+      codec::Json::Object(collections::ordered_map_from_array([("snowballBest", codec::Json::Number(size.to_double(), Option::None))])),
+      sfbase::answer_unread,
+    )
+  }
+  root.reacts(fn() { settings::number(src.topic("prefs", collections::ordered_map_new()).get().value, "snowballBest").to_int64() }, fn(kept) {
+    if kept > world.best.untracked() {
+      world.best.set(kept)
+    }
+  })
+}
+
+///|
+/// How big the ball is and the biggest, over the control it is rolled on, at the top of `n` (the layer): while it rolls
+/// and a little after.
+fn ws_score_node(n : view::View, world : WsWorld) -> Unit {
+  let score = fn() { world.score.get() }
+  let look = view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 18.0, wrap: false, tabular: Some(true) }
+  n.show(fn() { score().shown }, at_once=true, fn(line) {
+    // (what is said last stays as it goes)
+    line
+    .over_at(.By(fn() { (Some(score().mid - ws_score_w * 0.5), Some(ui::system_bars().top + ws_score_top), None, None) }), loc=ws_loc)
+    .width(.Is(Some(ws_score_w)), loc=ws_loc)
+    .lines_up(.Is(Some(.Middle)), loc=ws_loc)
+    .presses(.Is(false))
+    |> ignore
+    line.box(fn(pill) {
+      pill
+      .row(.Is(true), loc=ws_loc)
+      .lines_up(.Is(Some(.Middle)), loc=ws_loc)
+      .gap(.Is(14.0), loc=ws_loc)
+      .padding(.Is((14.0, 7.0, 14.0, 7.0)), loc=ws_loc)
+      .radius(.Is(16.0), loc=ws_loc)
+      .ground(.By(fn() { sf::theme().p.raised }), loc=ws_loc)
+      .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc=ws_loc)
+      |> ignore
+      let part = fn(said : () -> String, strong : Bool) {
+        pill.box(fn(w) {
+          w
+          .words(.By(said), look=look, loc=ws_loc)
+          .ink(.By(fn() { if strong { sf::theme().p.text } else { sf::theme().p.muted } }), loc=ws_loc)
+          |> ignore
+        }, loc=ws_loc)
+        |> ignore
+      }
+      part(fn() { sf::t("web-main.snowball.now", args=[("size", score().now.to_string())]) }, true)
+      part(fn() { sf::t("web-main.snowball.best", args=[("size", score().best.to_string())]) }, false)
+      // (how it got away)
+      let away = fn() {
+        match score().let_go {
+          Some(.Slip) => sf::t("web-main.snowball.slipped")
+          Some(.Edge) => sf::t("web-main.snowball.rolledOff")
+          _ => ""
+        }
+      }
+      pill.show(fn() { away() != "" }, at_once=true, fn(w) {
+        w
+        .words(.By(away), look=look, loc=ws_loc)
+        .ink(.By(fn() { sf::theme().p.muted }), loc=ws_loc)
+        |> ignore
+      }, loc=ws_loc)
+    }, loc=ws_loc)
+    |> ignore
+  }, loc=ws_loc)
+}
+
+///| The room its size is said in, and how far under the top of the window (its system bar) it stands.
+let ws_score_w : Double = 420.0
+
+let ws_score_top : Double = 60.0

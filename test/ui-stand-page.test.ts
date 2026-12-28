@@ -2,11 +2,12 @@
 // what each draws for what it is given, read off the elements it returns (loaded through Vite as the web's build loads
 // them, its styles' class names and all), with no page drawn.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import preact from "@preact/preset-vite";
 import { vanillaExtractPlugin } from "@vanilla-extract/vite-plugin";
-import { createServer, type ViteDevServer } from "vite";
+import { build, createServer, type ViteDevServer } from "vite";
 import { uiAlias } from "../web/ui/alias.ts";
 
 type Node = { type: unknown; props: Record<string, unknown> & { children?: unknown } } | string | number | boolean | null | undefined | Node[];
@@ -137,3 +138,89 @@ test("choices: one card each, the one picked checked, picking another says which
   assert.deepEqual(metas.map((m) => m.props.children), ["lin@acme.dev"]);
   assert.equal([...elements(set)].filter((e) => e.type === "label").length, 2);
 });
+
+test("StandPage scrolls vertically with safe-area padding and auto-margin centering; #handoff omits justify-content: center", async () => {
+  const result = await build({
+    configFile: false,
+    logLevel: "silent",
+    root: fileURLToPath(new URL("../web/", import.meta.url)),
+    plugins: [vanillaExtractPlugin()],
+    resolve: { alias: [uiAlias] },
+    build: {
+      write: false,
+      cssCodeSplit: false,
+      rollupOptions: { input: fileURLToPath(new URL("../web/ui/src/standPage.css.ts", import.meta.url)) },
+    },
+  });
+  const outputs = Array.isArray(result) ? result.flatMap((r) => r.output) : "output" in result ? result.output : [];
+  const cssAsset = outputs.find((item) => item.type === "asset" && item.fileName.endsWith(".css"));
+  assert.ok(cssAsset && cssAsset.type === "asset");
+  const standCss = String(cssAsset.source);
+  assert.match(standCss, /height:\s*100%/);
+  assert.match(standCss, /(?:overflow-y:\s*auto|overflow:\s*hidden\s+auto)/);
+  assert.match(standCss, /var\(--safe-top/);
+  assert.match(standCss, /var\(--safe-right/);
+  assert.match(standCss, /var\(--safe-bottom/);
+  assert.match(standCss, /var\(--safe-left/);
+  assert.match(standCss, /margin-top:\s*auto/);
+  assert.match(standCss, /margin-bottom:\s*auto/);
+  assert.doesNotMatch(standCss, /place-content:\s*center/);
+
+  const handoffSrc = readFileSync(new URL("../web/src/app/handoff-page.ts", import.meta.url), "utf8");
+  const handoffBlock = handoffSrc.match(/#handoff\s*\{[^}]*\}/)?.[0] ?? "";
+  const bodyBlock = handoffSrc.match(/#handoff\s+\.body\s*\{[^}]*\}/)?.[0] ?? "";
+  assert.ok(handoffBlock.length > 0 && bodyBlock.length > 0);
+  assert.match(handoffBlock, /overflow:\s*auto/);
+  assert.doesNotMatch(handoffBlock, /justify-content:\s*center/);
+  assert.match(bodyBlock, /margin:\s*auto\s+0/);
+  assert.match(bodyBlock, /flex-shrink:\s*0/);
+});
+
+for (const phone of [false, true]) {
+  test(`monoid.link: ${phone ? "copy" : "open"} follows a second chat link and Back in the same tab`, async (t) => {
+    const { showJoin } = await server.ssrLoadModule("/src/app/handoff-page.ts");
+    const { planJoin } = await import("../web/src/app/link-handoff.ts");
+    const userAgent = phone ? "iPhone" : "Macintosh";
+    const used: string[] = [];
+    const where = Object.assign(new URL("https://app.monoid.zone/join#first"), { assign: (url: string) => used.push(url) });
+    const buttons: { textContent?: string; onclick: (() => void | Promise<void>) | undefined }[] = [];
+    const element = () => ({ append() {}, setAttribute() {}, replaceChildren() {}, onclick: undefined });
+    const globals = globalThis as Record<string, unknown>;
+    const set = (name: string, value: unknown) => {
+      const previous = Object.getOwnPropertyDescriptor(globals, name);
+      t.after(() => {
+        if (previous) Object.defineProperty(globals, name, previous);
+        else delete globals[name];
+      });
+      Object.defineProperty(globals, name, { configurable: true, value });
+    };
+    set("location", where);
+    set("navigator", { userAgent, clipboard: { writeText: async (url: string) => { used.push(url); } } });
+    const tab = Object.assign(new EventTarget(), { setTimeout: () => 0 });
+    set("window", tab);
+    set("document", {
+      documentElement: {}, head: element(), body: element(), getElementById: () => null,
+      createElement(tag: string) {
+        const e = element();
+        if (tag === "button") buttons.push(e);
+        return e;
+      },
+    });
+
+    showJoin(planJoin(where, userAgent));
+    const press = buttons[0]!.onclick!;
+    const prefix = phone ? "https://app.monoid.zone/join#" : "monoid-beta://join#";
+    const prompt = buttons[0]!.textContent;
+    for (const key of ["first", "second", "first", "second"]) {
+      where.hash = key;
+      tab.dispatchEvent(new Event("hashchange"));
+      if (phone) assert.equal(buttons[0]!.textContent, prompt);
+      await press();
+      if (phone) assert.notEqual(buttons[0]!.textContent, prompt);
+      assert.equal(used.at(-1), prefix + key);
+    }
+    where.hash = "";
+    press();
+    assert.equal(used.length, 4);
+  });
+}

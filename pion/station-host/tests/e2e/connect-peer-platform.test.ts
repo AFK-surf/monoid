@@ -3,24 +3,37 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
+import { createRequire } from "node:module";
 import { join } from "node:path";
-import { loadAddon, type Endpoint } from "../../../../station/src/mesh/endpoint.ts";
-import { RemoteSurface } from "../../../../station/src/connects/remote.ts";
-import { SlackSurface } from "../../../../station/src/slack/surface.ts";
-import { loginBlocks } from "../../../../station/src/slack/cards.ts";
-import { FeishuClient } from "../../../../station/src/feishu/web.ts";
-import { FeishuSurface } from "../../../../station/src/feishu/surface.ts";
-import { questionCard } from "../../../../station/src/feishu/cards.ts";
+import { loadAddon, type Connection, type Endpoint } from "../../../../station/test/support/mesh/endpoint.ts";
+import { DATA as FEISHU_DATA, decode as decodeFeishuFrame, encode as encodeFeishuFrame } from "../../../../station/test/support/feishu/frame.ts";
 import { LineReader, writeLine } from "./member-door.ts";
 import { closers, given, launch, plane, readJson, rows, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
 
+const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
 const PEER_ALPN = Buffer.from("stillfail/station/2");
 const NOTICE_MARK = "\u2063";
 const CHIP_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jY3sAAAAASUVORK5CYII=", "base64");
+
+// Keep the response in an object so awaiting the write does not also wait for CardKit.
+async function sendOnConn(conn: Connection, workspace: string, req: object) {
+  const stream = await conn.openBi();
+  await writeLine(stream, { workspace, request: req });
+  await stream.finish();
+  return { response: new LineReader(stream).line() };
+}
+
+async function askOnConn(conn: Connection, workspace: string, req: object) {
+  const { response } = await sendOnConn(conn, workspace, req);
+  const head = await response;
+  assert.ok(head && !head.error, head?.error);
+  return head;
+}
 
 async function ask(ep: Endpoint, station: string, addr: string, workspace: string, req: object, bytes?: Buffer): Promise<{ result?: any; error?: string; body?: Buffer }> {
   const conn = await ep.connect({ id: station, relays: [], ips: [addr] }, PEER_ALPN);
@@ -188,6 +201,12 @@ async function mockPlatforms() {
       if (path === "/open-apis/auth/v3/tenant_access_token/internal") {
         return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ code: 0, tenant_access_token: "fixture" }));
       }
+      if (path === "/open-apis/bot/v3/info") {
+        return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ code: 0, bot: { open_id: "ou_bot_fixture" } }));
+      }
+      if (path === "/callback/ws/endpoint") {
+        return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ code: 0, data: { URL: `ws://127.0.0.1:${port}/feishu-ws` } }));
+      }
       if (path === "/open-apis/contact/v3/users/batch_get_id") {
         return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ code: 0, data: { user_list: [{ email: "lin@example.com", user_id: "ou_lin" }] } }));
       }
@@ -270,8 +289,11 @@ async function mockPlatforms() {
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(payload));
     });
   });
+  const wss = new WebSocketServer({ server, path: "/feishu-ws" });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   closers.push(() => {
+    for (const socket of wss.clients) socket.terminate();
+    wss.close();
     server.closeAllConnections();
     server.close();
   });
@@ -279,6 +301,28 @@ async function mockPlatforms() {
   return {
     origin: `http://127.0.0.1:${port}`,
     calls,
+    async waitFeishuWorkersReady(expected: number): Promise<void> {
+      const signal = AbortSignal.timeout(10_000);
+      while (wss.clients.size < expected) await once(wss, "connection", { signal });
+    },
+    /// A person's message in a group, for no one in it: each connected worker hears it and answers its frame.
+    async sayInFeishu(messageId: string): Promise<void> {
+      const payload = Buffer.from(JSON.stringify({
+        header: { event_type: "im.message.receive_v1", event_id: `ev-${messageId}` },
+        event: { sender: { sender_id: { open_id: "ou_talker" }, sender_type: "user" }, message: { chat_id: "oc_talk", message_id: messageId, chat_type: "group", message_type: "text", content: JSON.stringify({ text: "between people" }) } },
+      }));
+      const seqId = BigInt(seq++);
+      await Promise.all([...wss.clients].map((ws) => new Promise<void>((answered) => {
+        const heard = (data: Buffer) => {
+          const f = decodeFeishuFrame(new Uint8Array(data));
+          if (f.method !== FEISHU_DATA || f.seqId !== seqId) return;
+          ws.off("message", heard);
+          answered();
+        };
+        ws.on("message", heard);
+        ws.send(encodeFeishuFrame({ seqId, logId: seqId, service: 1, method: FEISHU_DATA, headers: [["type", "event"]], payload }));
+      })));
+    },
     barrier,
     release: () => releaseBarrier?.(),
     uploadedBytes: () => uploadedBytes,
@@ -305,6 +349,9 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
     { id: "sl-off", kind: "slack", enabled: false, workspace: "w1", slack: { botToken: "xoxb-off" }, bind: { runtime: "claude", profile: "cc" } },
   ];
   const host = stationDir({ language: "en", profiles, connects, maxNudges: 0 });
+  const fakeBin = join(host.data, "node", "global", process.platform === "win32" ? "" : "bin");
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(join(fakeBin, process.platform === "win32" ? "claude.cmd" : "claude"), process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   mkdirSync(join(host.data, "agent", "skills", "demo-skill"), { recursive: true });
   writeFileSync(join(host.data, "agent", "skills", "demo-skill", "SKILL.md"), "# Demo Skill\nBody\n", { mode: 0o644 });
   writeFileSync(join(host.data, "agent", "skills", "demo-skill", "notes.md"), "# Notes\nDetails\n", { mode: 0o644 });
@@ -415,44 +462,36 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
   assert.deepEqual((await ask(peerEp, host.id, addr, "w1", { method: "connect.moved", connect: { id: "sl-remote", origin: peerId }, station: host.id })).result, { ok: true });
   assert.equal(readJson(join(host.data, "remote-connects.json"))[`sl-remote@${peerId}`], undefined);
 
-  // Node-local vs Node-over-QUIC-to-Pion parity checks (R4–R7):
+  // What the Node station asks and reads of another station's connect (R4–R7):
   const fsUp200 = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "upload", args: [{ name: "code.txt" }] }, Buffer.from("c"));
   plat.failNextFeishuFileReply(230001);
   assert.match(String((await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "begin", args: ["ou_user_1", "code err", "", [{ path: fsUp200.result.result.path, name: "code.txt" }], null] })).error ?? ""), /230001|rate limited/i);
 
-  const nodeRemote = new RemoteSurface(
-    "sl-home",
-    connectRef,
-    host.id,
-    { workspace: "w1", has: ["history", "userOf", "places", "peopleIn", "findNoticeInHistory", "findNoticeInHistoryV2"] } as any,
-    async (_st, rq) => {
-      const response = await ask(peerEp, host.id, addr, "w1", rq);
-      if (response.error) throw new Error(response.error);
-      return response.result;
-    },
-    null,
-  );
-  const slackRef = {
-    botUserId: () => "UBOT",
-    me: { botId: "B1" },
-    botToken: "fixture",
-    client: { api: async (op: string, params: any) => (await fetch(`${plat.origin}/api/${op}`, { method: "POST", body: new URLSearchParams(params) })).json() },
+  // The requests are as Node's RemoteSurface sent them; the answers are what Node's own surface made of the same platform's.
+  const remote = async (op: string, ...args: unknown[]) => {
+    const response = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", workspace: "w1", connect: connectRef, op, args });
+    assert.equal(response.error, undefined, op);
+    return response.result.result;
   };
-  const summarise = (xs: any[]) => xs.map((x) => ({ ts: x.ts, bot: x.fromBot, files: (x.files ?? []).map((f: any) => f.name) }));
-  assert.deepEqual(summarise(await nodeRemote.history({ channel: "CHISTORY", threadTs: "1700000000" }, "", 1)), summarise(await SlackSurface.prototype.history.call(slackRef, { channel: "CHISTORY", threadTs: "1700000000" }, "", 1)));
-  assert.equal(await nodeRemote.userOf("lin@example.com"), "U1");
-  assert.deepEqual(await nodeRemote.places(), [{ id: "C1", name: "general", kind: "channel" }]);
-  assert.deepEqual(await nodeRemote.peopleIn("C1"), [{ id: "U1", name: "Lin", aka: "Lin Chen" }]);
-  assert.deepEqual(await nodeRemote.findNoticeInHistory({ channel: "CNOTICE", threadTs: "1700.1" }, { proposalId: "p-42", sinceSec: 0, cursor: null, maxPages: 2 }), { ts: "1700.55", cursor: null, done: true });
-  assert.deepEqual(await nodeRemote.history({ channel: "CTABLE", threadTs: "1500" }, "", 1), await SlackSurface.prototype.history.call(slackRef, { channel: "CTABLE", threadTs: "1500" }, "", 1));
+  assert.deepEqual(await remote("history", { channel: "CHISTORY", threadTs: "1700000000" }, "", 1), [
+    { ts: "1700004199", user: "UBOT", text: "latest bot post", fromBot: true, files: [{ id: "F21", name: "review.txt", size: 42, url: "https://files.slack.com/f21" }] },
+  ]);
+  assert.equal(await remote("userOf", "lin@example.com"), "U1");
+  assert.deepEqual(await remote("places"), [{ id: "C1", name: "general", kind: "channel" }]);
+  assert.deepEqual(await remote("peopleIn", "C1"), [{ id: "U1", name: "Lin", aka: "Lin Chen" }]);
+  assert.deepEqual(await remote("findNoticeInHistory", { channel: "CNOTICE", threadTs: "1700.1" }, { proposalId: "p-42", sinceSec: 0, cursor: null, maxPages: 2 }), { ts: "1700.55", cursor: null, done: true });
+  assert.deepEqual(await remote("history", { channel: "CTABLE", threadTs: "1500" }, "", 1), [{ ts: "1701", user: "U1", text: "Summary\n\n| Count |\n| --- |\n| 5 |", fromBot: false }]);
 
   // Slack login cards (paste + device-code + ext-shared fail-closed) + 7100-char begin + >3500 edit false.
   const devPage = { domain: "example.com", url: "https://example.com/device", code: "TEST-CODE", paste: false };
   const loginShape = (bs: any[]) => ({ types: bs.map((b) => b.type), url: bs.flatMap((b) => b.elements ?? []).find((e) => e.url)?.url ?? null, hasCode: JSON.stringify(bs).includes("TEST-CODE") });
-  for (const [ch, shown] of [["CLOGIN", true], ["CEXT", false], ["CFAIL", false]] as const) {
+  // As Node's loginBlocks draws it: the page and its code, or the words alone where the channel is shared or unknown.
+  const shownCard = { types: ["markdown", "section", "actions"], url: "https://example.com/device", hasCode: true };
+  const wordsOnly = { types: ["markdown"], url: null, hasCode: false };
+  for (const [ch, card] of [["CLOGIN", shownCard], ["CEXT", wordsOnly], ["CFAIL", wordsOnly]] as const) {
     const start = plat.calls.length;
     await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "post", args: [{ channel: ch, threadTs: "1700.1" }, "Sign in", [], { type: "login", login: "fixture", page: devPage }] });
-    assert.deepEqual(loginShape(JSON.parse(plat.calls.slice(start).find((c) => c.path === "/api/chat.postMessage")!.form.get("blocks")!)), loginShape(loginBlocks("Sign in", "en", devPage, shown)));
+    assert.deepEqual(loginShape(JSON.parse(plat.calls.slice(start).find((c) => c.path === "/api/chat.postMessage")!.form.get("blocks")!)), card);
   }
   const beforeLong = plat.calls.length;
   const longBegin = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "begin", args: ["CLONG", "a".repeat(7100), "", [], null] });
@@ -478,18 +517,14 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
   // R8 P1-4: Feishu api JSON business code != 0 must fail.
   const apiBizErr = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "api", args: ["GET /open-apis/contact/v3/users/ou_absent", {}], whole: true });
   assert.match(String(apiBizErr.error ?? ""), /232001/);
-  // R8 P1-2: Feishu options card button value passes real Node FeishuSurface.answered -> [["omt_review","Accept"]].
-  const localFs = Object.assign(Object.create(FeishuSurface.prototype), { client: new FeishuClient("cli_fixture", "fixture", "feishu", plat.origin), appId: "cli_fixture", botUserId: () => "", lines: new Map(), asked: new Map(), names: new Map(), knownPerson: () => null, wasCalled: () => {}, threads: { topicRoot: () => null } });
+  // R8 P1-2: a Feishu options card's button carries the value Node's questionCard gives it, which Node's surface reads as
+  // the thread's answer (a press taken by this host: connect-peer-rpcs.test.ts).
   const beforeOpt = plat.calls.length;
   const optReceipt = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "post", args: [{ channel: "oc_fixture", threadTs: "omt_review", replyTo: "om_chosen" }, "Choose", [], { type: "options", options: [{ label: "Accept" }] }] });
   assert.equal(optReceipt.result?.result, "om_text");
   const outCard = JSON.parse(JSON.parse(plat.calls.slice(beforeOpt).find((c) => c.path.endsWith("/om_chosen/reply"))!.body).content);
   const btnVal = outCard.body.elements.find((e: any) => e.tag === "button").behaviors[0].value;
-  const pressEvents: any[] = [];
-  const pressAck = await (localFs as any).answered({ operator: { open_id: "ou_fixture" }, context: { open_chat_id: "oc_fixture", open_message_id: "om_text" }, action: { value: btnVal } }, "fixture", (e: any) => pressEvents.push(e.message));
-  assert.deepEqual(pressEvents.map((e) => [e.threadTs, e.text]), [["omt_review", "Accept"]]);
-  assert.equal(pressAck?.toast?.type, "success");
-  assert.deepEqual(btnVal, questionCard("Choose", { type: "options", options: [{ label: "Accept" }] }, "omt_review", "en").body.elements.find((e: any) => e.tag === "button").behaviors[0].value);
+  assert.deepEqual(btnVal, { sf: "answer", t: "omt_review", l: "Accept" });
   // R8 P1-3: Feishu post history extracts inline img attachment ref.
   const inlineHist = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "history", args: [{ channel: "oc_fixture", threadTs: "omt_inline" }, "", 10] });
   assert.deepEqual(inlineHist.result?.result?.map((r: any) => ({ text: r.text, files: (r.files ?? []).map((f: any) => f.url) })), [{ text: "Diagram", files: ["feishu:image:om_inline:img_review"] }]);
@@ -549,12 +584,16 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
     const gr = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "grp", origin: host.id }, op, args, whole: true });
     assert.notEqual(gr.error, "that connect has no such call", `group ${op} must dispatch through GroupBridge`);
   }
-  // R16 P1: Slack & Feishu `connect.call working` dispatch to real platform endpoints (`agents.sessions.setStatus`, CardKit + interactive + recall).
+  // R16 P1: Slack & Feishu `connect.call working` dispatch to real platform endpoints (`agents.sessions.setStatus`, CardKit + interactive + done, never DELETE: FB-145).
   const beforeWork = plat.calls.length;
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "working", args: [{ channel: "CWORK", threadTs: "1700.5" }, "1700.5", "Thinking", null] });
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "working", args: [{ channel: "CWORK", threadTs: "1700.5" }, "1700.5", "", null] });
   const slackWork = plat.calls.slice(beforeWork).filter((c) => c.path === "/api/agents.sessions.setStatus");
   assert.deepEqual(slackWork.map((c) => new URLSearchParams(c.body).get("status")), ["processing", "active"]);
+  // A status card is shown for a message people said in a chat of the connect, once the agent does more than think of it (feishu/status.ts `show`).
+  await plat.waitFeishuWorkersReady(2);
+  await plat.sayInFeishu("om_reply");
+  await plat.sayInFeishu(flatThread.threadTs);
   const beforeFsWork = plat.calls.length;
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "working", args: [{ channel: "oc_fixture", threadTs: "om_reply" }, "om_reply", "Thinking", null] });
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "working", args: [{ channel: "oc_fixture", threadTs: "om_reply" }, "om_reply", "Running", null] });
@@ -564,8 +603,9 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
     "/open-apis/cardkit/v1/cards",
     "/open-apis/im/v1/messages/om_reply/reply",
     "/open-apis/cardkit/v1/cards/card_work_1",
-    "/open-apis/im/v1/messages/om_file_1",
+    "/open-apis/cardkit/v1/cards/card_work_1",
   ]);
+  assert.equal(JSON.parse(fsWorkCalls[3]!.body).sequence, 2);
   assert.equal(JSON.parse(fsWorkCalls[1]!.body).msg_type, "interactive");
 
   // R17 P2: Slack `missing_scope` fallback adds & removes eyes on the SAME reply message `100.09` (never root `100.01`).
@@ -583,6 +623,8 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
   ]);
 
   // R17 P2: Feishu background turn (no trigger messageTs) sends 0 requests; turn that spoke updates card via PUT (no DELETE).
+  // Both workers must finish their startup API calls before we count requests.
+  await plat.waitFeishuWorkersReady(2);
   const beforeFsBg = plat.calls.length;
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "working", args: [{ channel: "oc_fixture", threadTs: "om_reply" }, null, "Thinking", null] });
   assert.equal(plat.calls.slice(beforeFsBg).filter((c) => c.path.startsWith("/open-apis/")).length, 0);
@@ -613,22 +655,30 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
   const hold2 = plat.holdNextCardkit();
   const beforeRace2 = plat.calls.length;
   const pageUrl = "https://app.example/o/w1/st1/c-r19";
-  const open2 = ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, flatThread.threadTs, "Working", pageUrl] });
-  await hold2.onEntered;
-  const mid2 = ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, flatThread.threadTs, "Reading files", pageUrl] });
-  await new Promise((r) => setTimeout(r, 40));
-  await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "post", args: [flatThread, "Fast reply", [], null] });
-  const done2 = ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, null, "", pageUrl] });
-  await new Promise((r) => setTimeout(r, 40));
-  // Turn 2 starts while Turn 1 card creation is still blocked -> FIFO gate ensures Turn 2 opens a 2nd independent card!
-  const open3 = ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, flatThread.threadTs, "Turn 2", pageUrl] });
-  // Wait past the 1s Feishu status-card throttle window (`station/src/feishu/status.ts` MIN_INTERVAL_MS = 1000)
-  // before releasing `hold2` so queued `mid2` ("Reading files") flushes instead of being superseded by `done2`.
-  await new Promise((r) => setTimeout(r, 1050));
-  hold2.release();
-  await Promise.all([open2, mid2, done2, open3]);
-  await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "post", args: [flatThread, "Turn 2 reply", [], null] });
-  await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, null, "", pageUrl] });
+  const conn = await peerEp.connect({ id: host.id, relays: [], ips: [addr] }, PEER_ALPN);
+  try {
+    // session.list goes through the sessions actor. describe can reply on the mesh plane.
+    const barrier = { method: "session.list", session: "parent-1", args: { limit: 1 } };
+    const open2 = await sendOnConn(conn, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, flatThread.threadTs, "Working", pageUrl] });
+    await hold2.onEntered;
+    const mid2 = await sendOnConn(conn, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, flatThread.threadTs, "Reading files", pageUrl] });
+    await askOnConn(conn, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "post", args: [flatThread, "Fast reply", [], null] });
+    const done2 = await sendOnConn(conn, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, null, "", pageUrl] });
+    await askOnConn(conn, "w1", barrier);
+    // Turn 2 starts while Turn 1 card creation is still blocked -> FIFO gate ensures Turn 2 opens a 2nd independent card!
+    const open3 = await sendOnConn(conn, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, flatThread.threadTs, "Turn 2", pageUrl] });
+    await askOnConn(conn, "w1", barrier);
+    // Wait past the 1s Feishu status-card throttle window (`station/src/feishu/status.ts` MIN_INTERVAL_MS = 1000)
+    // before releasing `hold2` so queued `mid2` ("Reading files") flushes instead of being superseded by `done2`.
+    await new Promise((r) => setTimeout(r, 1050));
+    hold2.release();
+    await Promise.all([open2.response, mid2.response, done2.response, open3.response]);
+    await askOnConn(conn, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "post", args: [flatThread, "Turn 2 reply", [], null] });
+    await askOnConn(conn, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, null, "", pageUrl] });
+  } finally {
+    hold2.release();
+    conn.close(0, "");
+  }
   const r2Calls = plat.calls.slice(beforeRace2);
   const r2Creates = r2Calls.filter((c) => c.path === "/open-apis/cardkit/v1/cards");
   const r2Puts = r2Calls.filter((c) => c.path === "/open-apis/cardkit/v1/cards/card_work_1").map((c) => JSON.parse(JSON.parse(c.body).card.data));

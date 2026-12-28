@@ -7,7 +7,6 @@ import "protobuf"
 let FARVIEW_AGENT_FRAME_MAX : Int = 33554432
 
 enum FarviewAgentCommand {
-  Look
   Eval(String)
   Act(String,String,String)
   Cookies(String,String)
@@ -22,7 +21,6 @@ enum FarviewAgentReply {
 
 fn farview_agent_encode(command : FarviewAgentCommand) -> Bytes {
   let (kind,fields) = match command {
-    Look => (19,[])
     Eval(script) => (32,[script])
     Act(verb,selector,text) => (18,[verb,selector,text])
     Cookies(verb,args) => (35,[verb,args])

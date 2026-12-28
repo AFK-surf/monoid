@@ -21,7 +21,7 @@ fn relay_mentions_tester(calls? : Array[sfapptest::Made], held? : Array[() -> Un
 
   sfapp::new_run()
   let base = sffixture::fixture("home")
-  let people : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pengxiao")), ("aka", codec::Json::String("Peng Xiao"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter"))]))])
+  let people : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pennliao")), ("aka", codec::Json::String("Penn Liao"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter"))]))])
   let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
     calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: done })
     match name {
@@ -44,7 +44,7 @@ fn relay_mentions_tester(calls? : Array[sfapptest::Made], held? : Array[() -> Un
   t.right_click(x, y)
   t.frame()
   sfapptest::open_share(t)
-  t.tap_text("接力到频道")
+  t.tap_text("在频道中继续")
   t.frame()
   t.frame()
   t.tap_text("#dev")
@@ -59,24 +59,24 @@ fn relay_mentions_tester(calls? : Array[sfapptest::Made], held? : Array[() -> Un
 
 ///|
 /// What the core answers `chat.relayMentions` with for each note these tests type, for the fixture's two people
-/// (pengxiao, Peng Xiao; peter): written down from client/core-ts/src/relay-pick.ts mentionView, run in Node on those
+/// (pennliao, Penn Liao; peter): written down from client/core-ts/src/relay-pick.ts mentionView, run in Node on those
 /// two and each note (2026-11-11). A note not here fails the test that typed it, saying which: add its answer as
 /// mentionView gives it, never a made-up one.
 fn relay_mentions_kept(note : String) -> codec::Json {
   match note {
-    "看下 @" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pengxiao")), ("aka", codec::Json::String("Peng Xiao")), ("note", codec::Json::String("看下 @pengxiao "))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter")), ("note", codec::Json::String("看下 @peter "))]))]))]))
-    "看下 @p" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("p")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pengxiao")), ("aka", codec::Json::String("Peng Xiao")), ("note", codec::Json::String("看下 @pengxiao "))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter")), ("note", codec::Json::String("看下 @peter "))]))]))]))
-    "看下 @pe" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("pe")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pengxiao")), ("aka", codec::Json::String("Peng Xiao")), ("note", codec::Json::String("看下 @pengxiao "))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter")), ("note", codec::Json::String("看下 @peter "))]))]))]))
-    "看下 @P" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("P")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pengxiao")), ("aka", codec::Json::String("Peng Xiao")), ("note", codec::Json::String("看下 @pengxiao "))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter")), ("note", codec::Json::String("看下 @peter "))]))]))]))
-    "看下 @Pe" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("Pe")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pengxiao")), ("aka", codec::Json::String("Peng Xiao")), ("note", codec::Json::String("看下 @pengxiao "))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter")), ("note", codec::Json::String("看下 @peter "))]))]))]))
-    "看下 @Pen" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("Pen")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pengxiao")), ("aka", codec::Json::String("Peng Xiao")), ("note", codec::Json::String("看下 @pengxiao "))]))]))]))
-    "看下 @Peng" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("Peng")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pengxiao")), ("aka", codec::Json::String("Peng Xiao")), ("note", codec::Json::String("看下 @pengxiao "))]))]))]))
-    "看下 @Peng " => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("Peng ")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pengxiao")), ("aka", codec::Json::String("Peng Xiao")), ("note", codec::Json::String("看下 @pengxiao "))]))]))]))
-    "看下 @Peng X" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("Peng X")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pengxiao")), ("aka", codec::Json::String("Peng Xiao")), ("note", codec::Json::String("看下 @pengxiao "))]))]))]))
-    "看下 @pengxiao " => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("pengxiao ")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([]))]))
+    "看下 @" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pennliao")), ("aka", codec::Json::String("Penn Liao")), ("note", codec::Json::String("看下 @pennliao "))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter")), ("note", codec::Json::String("看下 @peter "))]))]))]))
+    "看下 @p" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("p")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pennliao")), ("aka", codec::Json::String("Penn Liao")), ("note", codec::Json::String("看下 @pennliao "))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter")), ("note", codec::Json::String("看下 @peter "))]))]))]))
+    "看下 @pe" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("pe")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pennliao")), ("aka", codec::Json::String("Penn Liao")), ("note", codec::Json::String("看下 @pennliao "))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter")), ("note", codec::Json::String("看下 @peter "))]))]))]))
+    "看下 @P" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("P")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pennliao")), ("aka", codec::Json::String("Penn Liao")), ("note", codec::Json::String("看下 @pennliao "))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter")), ("note", codec::Json::String("看下 @peter "))]))]))]))
+    "看下 @Pe" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("Pe")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pennliao")), ("aka", codec::Json::String("Penn Liao")), ("note", codec::Json::String("看下 @pennliao "))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter")), ("note", codec::Json::String("看下 @peter "))]))]))]))
+    "看下 @Pen" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("Pen")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pennliao")), ("aka", codec::Json::String("Penn Liao")), ("note", codec::Json::String("看下 @pennliao "))]))]))]))
+    "看下 @Penn" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("Penn")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pennliao")), ("aka", codec::Json::String("Penn Liao")), ("note", codec::Json::String("看下 @pennliao "))]))]))]))
+    "看下 @Penn " => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("Penn ")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pennliao")), ("aka", codec::Json::String("Penn Liao")), ("note", codec::Json::String("看下 @pennliao "))]))]))]))
+    "看下 @Penn L" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("Penn L")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pennliao")), ("aka", codec::Json::String("Penn Liao")), ("note", codec::Json::String("看下 @pennliao "))]))]))]))
+    "看下 @pennliao " => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("pennliao ")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([]))]))
     "看下 @peter " => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("peter ")), ("at", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([]))]))
-    "@" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("")), ("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pengxiao")), ("aka", codec::Json::String("Peng Xiao")), ("note", codec::Json::String("@pengxiao "))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter")), ("note", codec::Json::String("@peter "))]))]))]))
-    "@p" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("p")), ("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pengxiao")), ("aka", codec::Json::String("Peng Xiao")), ("note", codec::Json::String("@pengxiao "))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter")), ("note", codec::Json::String("@peter "))]))]))]))
+    "@" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("")), ("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pennliao")), ("aka", codec::Json::String("Penn Liao")), ("note", codec::Json::String("@pennliao "))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter")), ("note", codec::Json::String("@peter "))]))]))]))
+    "@p" => codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String("p")), ("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pennliao")), ("aka", codec::Json::String("Penn Liao")), ("note", codec::Json::String("@pennliao "))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter")), ("note", codec::Json::String("@peter "))]))]))]))
     _ => halt::saying("chat.relayMentions: no answer kept for the note \"\{note}\" (relay_mentions_kept)", loc="src/sfapp_pages_test/relay_told_test.mbt:69:10-69:107@stillfail")
   }
 }
@@ -121,7 +121,7 @@ test "wide: the relay's @ menu dismissed by a press beside it in the dialog: clo
 fn relay_picked_then_escape(frames : Bool) -> (String, Int, Bool) {
   let calls : Array[sfapptest::Made] = []
   let t = relay_mentions_tester(calls=calls)
-  let (px, py, pw, ph) = collections::opt_unwrap(t.rect_of("pengxiao"))
+  let (px, py, pw, ph) = collections::opt_unwrap(t.rect_of("pennliao"))
   t.touch_at(0, px + pw / 2.0, py + ph / 2.0, t.time())
   t.touch_at(2, px + pw / 2.0, py + ph / 2.0, t.time())
   if frames {
@@ -138,7 +138,7 @@ fn relay_picked_then_escape(frames : Bool) -> (String, Int, Bool) {
 ///|
 test "wide: a person pressed in the relay's @ menu, then Escape at once: put in once, not relayed, the Escape the dialog's (the menu done with as it is chosen), a frame between or none" {
   // (the menu's opening over as the one is chosen: Escape after it the dialog's, a frame between or none)
-  if !((relay_picked_then_escape(false), relay_picked_then_escape(true)) == (("看下 @pengxiao ", 0, false), ("看下 @pengxiao ", 0, false))) { panic("assert_eq failed at relay_told_test.mbt:130") }
+  if !((relay_picked_then_escape(false), relay_picked_then_escape(true)) == (("看下 @pennliao ", 0, false), ("看下 @pennliao ", 0, false))) { panic("assert_eq failed at relay_told_test.mbt:130") }
 }
 
 ///|
@@ -187,13 +187,13 @@ fn relay_then_enter(first : (ui::Tester) -> Unit) -> (String, Int) {
 ///|
 test "wide: the relay's @ menu closed by Escape, then Enter before a frame: nothing put in from the menu it closed" {
   let (note, _) = relay_then_enter(fn(t) { t.key_told(ui::key_escape, 0, t.time()) })
-  if !(note.starts_with("看下 @p") && !note.contains("@pengxiao") && !note.contains("@peter")) { panic("assertion failed at relay_told_test.mbt:179: " + note) }
+  if !(note.starts_with("看下 @p") && !note.contains("@pennliao") && !note.contains("@peter")) { panic("assertion failed at relay_told_test.mbt:179: " + note) }
 }
 
 ///|
 test "wide: the relay's @ menu, Enter twice before a frame: the one chosen put in once, the second Enter the note's" {
   let (note, _) = relay_then_enter(fn(t) { t.key_told(ui::key_code_enter, 0, t.time()) })
-  if !(note == "看下 @pengxiao ") { panic("assert_eq failed at relay_told_test.mbt:185") }
+  if !(note == "看下 @pennliao ") { panic("assert_eq failed at relay_told_test.mbt:185") }
 }
 
 ///|
@@ -208,7 +208,7 @@ test "wide: the relay's @ menu, a letter typed, Enter and Escape before a frame:
   t.key_told(ui::key_escape, 0, t.time())
   t.draw()
   t.run_for(motion::pop_out_ms)
-  if !((note, sfapptest::named(calls, "chat.relay").length(), t.find("开头附一句（可选）") is Some(_)) == ("看下 @pengxiao ", 0, false)) { panic("assert_eq failed at relay_told_test.mbt:200") }
+  if !((note, sfapptest::named(calls, "chat.relay").length(), t.find("开头附一句（可选）") is Some(_)) == ("看下 @pennliao ", 0, false)) { panic("assert_eq failed at relay_told_test.mbt:200") }
 }
 
 ///|
@@ -223,19 +223,19 @@ test "wide: the relay's @ menu, a letter typed, Enter and Escape before a frame,
   t.key_told(ui::key_escape, 0, t.time())
   t.draw()
   t.run_for(motion::pop_out_ms)
-  if !((note, sfapptest::named(calls, "chat.relay").length(), t.find("开头附一句（可选）") is Some(_)) == ("看下 @pengxiao ", 0, false)) { panic("assert_eq failed at relay_told_test.mbt:215") }
+  if !((note, sfapptest::named(calls, "chat.relay").length(), t.find("开头附一句（可选）") is Some(_)) == ("看下 @pennliao ", 0, false)) { panic("assert_eq failed at relay_told_test.mbt:215") }
 }
 
 ///|
-test "wide: the relay's @ menu for an aka with a space in it (@Peng X): Enter puts that one in" {
+test "wide: the relay's @ menu for an aka with a space in it (@Penn L): Enter puts that one in" {
   let calls : Array[sfapptest::Made] = []
   let t = relay_mentions_tester(calls=calls)
   t.backspace()
-  t.type_text("Peng X")
+  t.type_text("Penn L")
   t.frame()
   t.frame()
   if !(t.find("可以 @ 的人") is Some(_)) { panic("assertion failed at relay_told_test.mbt:226: " + sfbase::relaying.note.text()) }
   t.key(ui::key_code_enter)
   t.frame()
-  if !((sfbase::relaying.note.text(), sfapptest::named(calls, "chat.relay").length()) == ("看下 @pengxiao ", 0)) { panic("assert_eq failed at relay_told_test.mbt:229") }
+  if !((sfbase::relaying.note.text(), sfapptest::named(calls, "chat.relay").length()) == ("看下 @pennliao ", 0)) { panic("assert_eq failed at relay_told_test.mbt:229") }
 }

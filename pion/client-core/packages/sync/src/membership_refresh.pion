@@ -39,6 +39,25 @@ pub struct AccountRefreshCoordinator {
   /// tokens are good even if they cannot be written down"): every read of the disk under `lock` sees them in place of
   /// the ones they replaced (`disk_accounts`), so no write takes the spent token back, and the next write puts them down.
   unwritten : Map[String, (String, views::StoredAccount, String)]
+  /// Refreshes gone unanswered in a row, by flight key (`accounts.ts` `#backoff`): how many, until when (on the clock
+  /// `refresh_k` is given) callers are answered the last failure without a request, and its words.
+  backoff : Map[String, (Int, Int64, String)]
+  /// Wakes that ended every wait (`clear_backoff`; `accounts.ts` `#wakeGen`): a refresh begun before one and failed
+  /// after it (the wake broke its connection) notes no wait.
+  mut wake_gen : Int64
+}
+
+/// The wait after `attempts` refreshes in a row went unanswered: `1s → 2s → 4s → 8s → 16s → 30s` (`accounts.ts`
+/// `refreshBackoffMs`).
+pub fn refresh_backoff_ms(attempts : Int) -> Int64 {
+  if attempts >= 6 {
+    return 30000L
+  }
+  let mut ms = 1000L
+  for _ in 1..<attempts {
+    ms = ms * 2L
+  }
+  if ms > 30000L { 30000L } else { ms }
 }
 
 pub fn AccountRefreshCoordinator::new() -> AccountRefreshCoordinator {
@@ -46,6 +65,29 @@ pub fn AccountRefreshCoordinator::new() -> AccountRefreshCoordinator {
     lock: effect::Semaphore::new(1),
     in_flight: Map::new(),
     unwritten: Map::new(),
+    backoff: Map::new(),
+    wake_gen: 0L,
+  }
+}
+
+/// A wake on a changed network, or a person asking to try again: refreshes waiting out a failure ask at once
+/// (`accounts.ts` `noteWake`).
+pub fn AccountRefreshCoordinator::clear_backoff(self : AccountRefreshCoordinator) -> Unit {
+  self.wake_gen += 1L
+  self.backoff.clear()
+}
+
+/// `sub`'s refreshes wait out nothing more (answered, signed out, signed in or taken in again, or a person waits).
+pub fn AccountRefreshCoordinator::clear_backoff_of(self : AccountRefreshCoordinator, sub : String) -> Unit {
+  let prefix = sub + "\u{01}"
+  let gone : Array[String] = []
+  for key in self.backoff.keys() {
+    if key.starts_with(prefix) {
+      gone.push(key)
+    }
+  }
+  for key in gone {
+    self.backoff.remove(key)
   }
 }
 
@@ -99,6 +141,24 @@ fn find_stored_idx(xs : Array[views::StoredAccount], sub : String) -> Int {
   -1
 }
 
+/// `k` once no refresh of `sub`'s session `sid` is under way, whatever token each was asked with, ones begun meanwhile
+/// too: none is asked for here. What is read right after is the newest token this run has.
+pub fn AccountRefreshCoordinator::settled_k(self : AccountRefreshCoordinator, sub : String, sid : String, k : () -> Unit) -> Unit {
+  let prefix = sub + "\u{01}" + sid + "\u{01}"
+  for key in self.in_flight.keys() {
+    if key.starts_with(prefix) {
+      match self.in_flight.get(key) {
+        Some(waiters) => {
+          waiters.push(fn(_ : AccountRefreshOutcome) -> Unit { self.settled_k(sub, sid, k) })
+          return
+        }
+        None => ()
+      }
+    }
+  }
+  k()
+}
+
 /// Serialize a read-modify-write upsert of `account` (`session_id`) into host `accounts`
 /// (`accounts.ts` `#put`): in its own place where it is signed in here, else after the others, preserving all
 /// sibling accounts verbatim, running an optional `pre_write_check` inside `self.lock` BEFORE
@@ -112,6 +172,7 @@ pub fn AccountRefreshCoordinator::upsert_account_cas_k(
   k : (Result[(Array[views::StoredAccount], Map[String, String]), String]) -> Unit,
   pre_write_check : Option[() -> Result[Unit, String]] = None,
 ) -> Unit {
+  self.clear_backoff_of(account.sub)
   self.lock.with_permit_k(
     fn(lk : (effect::Exit[Result[(Array[views::StoredAccount], Map[String, String]), String]]) -> Unit) -> Unit {
       match pre_write_check {
@@ -203,6 +264,7 @@ pub fn AccountRefreshCoordinator::migrate_account_cas_k(
   k : (Result[(Array[views::StoredAccount], Map[String, String]), String]) -> Unit,
   pre_write_check : Option[() -> Result[Unit, String]] = None,
 ) -> Unit {
+  self.clear_backoff_of(account.sub)
   let checked = fn() -> Result[Unit, String] {
     match pre_write_check {
       Some(chk) => chk()
@@ -444,6 +506,7 @@ pub fn AccountRefreshCoordinator::forget_account_cas_k(
   expected_session : String,
   k : (Result[ForgetOutcome, String]) -> Unit,
 ) -> Unit {
+  self.clear_backoff_of(sub)
   self.lock.with_permit_k(
     fn(lk : (effect::Exit[Result[ForgetOutcome, String]]) -> Unit) -> Unit {
       read_accounts_k(fn(rd : HostStorageRead) -> Unit {
@@ -516,6 +579,10 @@ enum RefreshPostLockAction {
 /// - Phase 3B (401): under `self.lock`, CAS-removes matching `(expected_session, eff_refresh)` from disk;
 ///   releases `self.lock` then invokes `on_invalidated` (even on disk write error, so live read gate closes
 ///   immediately with `removed=false`, matching TS `accounts.ts:678-681`!).
+/// - A refresh gone unanswered (no answer, a timeout, a 5xx: `RefreshTokenError::Transient` or a failed exchange)
+///   waits `refresh_backoff_ms` before it is asked again, its callers answered `Transient` meanwhile with no request
+///   (`accounts.ts` `#backoff`); `force` (a person's `auth.refresh`) asks all the same. `mono_now_ms` is that wait's
+///   clock (`host.now_ms` where none: a wait it says is further off than the longest is taken as over).
 pub fn AccountRefreshCoordinator::refresh_k(
   self : AccountRefreshCoordinator,
   host : AccountRefreshHost,
@@ -523,6 +590,8 @@ pub fn AccountRefreshCoordinator::refresh_k(
   expected_session : String,
   expected_refresh : String,
   k : (AccountRefreshOutcome) -> Unit,
+  force : Bool = false,
+  mono_now_ms : Option[() -> Int64] = None,
 ) -> Unit {
   if sub.length() == 0 || expected_refresh.length() == 0 {
     k(AccountRefreshOutcome::Stale("missing sub or refresh token"))
@@ -534,11 +603,43 @@ pub fn AccountRefreshCoordinator::refresh_k(
       waiters.push(k)
       return
     }
-    None => {
-      self.in_flight.set(flight_key, [k])
+    None => ()
+  }
+  let mono = match mono_now_ms {
+    Some(f) => f
+    None => host.now_ms
+  }
+  if !force {
+    match self.backoff.get(flight_key) {
+      Some((_, retry_at, last_msg)) => {
+        let now = mono()
+        if now < retry_at && retry_at - now <= 30000L {
+          k(AccountRefreshOutcome::Transient(last_msg))
+          return
+        }
+      }
+      None => ()
     }
   }
+  self.in_flight.set(flight_key, [k])
+  let start_wake_gen = self.wake_gen
+  // (`eff_refresh`: the refresh token asked with, another process's where Phase 1 took it, its callers' next flight)
+  let note_unanswered = fn(eff_refresh : String, msg : String) -> Unit {
+    if self.wake_gen != start_wake_gen {
+      return
+    }
+    let key = sub + "\u{01}" + expected_session + "\u{01}" + eff_refresh
+    let attempts = match self.backoff.get(key) {
+      Some((n, _, _)) => n + 1
+      None => 1
+    }
+    self.backoff.set(key, (attempts, mono() + refresh_backoff_ms(attempts), msg))
+  }
   let finish_all = fn(out : AccountRefreshOutcome) -> Unit {
+    match out {
+      AccountRefreshOutcome::Transient(_) => ()
+      _ => self.clear_backoff_of(sub)
+    }
     match self.in_flight.get(flight_key) {
       Some(ws) => {
         self.in_flight.remove(flight_key)
@@ -651,8 +752,13 @@ pub fn AccountRefreshCoordinator::refresh_k(
               do_http(eff_refresh, now_fn(), fn(hex : effect::Exit[Result[RefreshedTokens, RefreshTokenError]]) -> Unit {
                 match hex {
                   effect::Exit::Interrupted => finish_all(AccountRefreshOutcome::Transient("interrupted"))
-                  effect::Exit::Failed(e) => finish_all(AccountRefreshOutcome::Transient(ma_effect_err_msg(e)))
+                  effect::Exit::Failed(e) => {
+                    let msg = ma_effect_err_msg(e)
+                    note_unanswered(eff_refresh, msg)
+                    finish_all(AccountRefreshOutcome::Transient(msg))
+                  }
                   effect::Exit::Succeeded(Err(RefreshTokenError::Transient(msg))) => {
+                    note_unanswered(eff_refresh, msg)
                     finish_all(AccountRefreshOutcome::Transient(msg))
                   }
                   effect::Exit::Succeeded(Ok(tokens)) => {

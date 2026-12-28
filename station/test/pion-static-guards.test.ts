@@ -1,8 +1,19 @@
 // Static guards over `pion/station/packages` (the reader program's source), each with counter-examples proving it
 // catches what it forbids:
 // - raw transaction SQL (`BEGIN`/`COMMIT`/`ROLLBACK`/`SAVEPOINT`/`RELEASE`) anywhere in a SQLite-linked package but
-//   `sql_db.pion` (and the `sqlite_ffi` smoke helper);
+//   `sql_db.pion`, the `sqlite_ffi` smoke helper, and keyword comparisons inside `sqlite_ffi/src/meter.pion`'s
+//   `normalize_sql`;
 // - blocking shell operations and raw `host_shim` wait/call in `front`, `readops_*`, `reader_*` and `sessions_*`.
+// - SQL reading `sqlite_master` itself in any Pion station package but `sql_db` (`pion/station/packages`,
+//   `pion/station-main/packages`, `pion/station-host`): they ask `sql_db`'s `has_schema`/`sqlite_master_sql`, kept by
+//   the connection across reads while the schema cookie stays (`sql_db/src/schema.pion`); those reading it before only
+//   fall (`SCHEMA_READS_ALLOWED`).
+// - a connection's own `PRAGMA` (`query_only`, `busy_timeout`, `synchronous`, `cache_size`, …) run through `exec`/`run`
+//   in any of those packages: it is set through `Db::set_*`, which moves no shared write generation.
+// - `.handle_id(` in any non-test `.pion` file under `pion/station/packages`, `pion/station-main/packages`, or
+//   `pion/station-host` except `pion/station/packages/sql_db/src/sql_db.pion`: `Db::handle_id()` sets
+//   `raw_handle_exposed` / `conn_has_untrusted_temp`, blocking `BRIEF` reuse and inducing `EXT_MISMATCH_WAVE`;
+//   production read caches must use `Db::conn_token()`.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -110,6 +121,7 @@ function extractPionStringExprs(source: string): PionStringExpr[] {
               }
               if (depth === 0 && (ch === "+" || ch === "," || ch === ";" || ch === "\n")) break;
               if (ch === '"') { readStringLiteral(); continue; }
+              if (ch === "\n") line++;
               i++;
             }
             combined += " __expr__ ";
@@ -304,6 +316,61 @@ function stripRunSmokeSqlite(source: string): string {
   assert.fail("unterminated run_smoke_sqlite function");
 }
 
+/// Strip ONLY exact keyword comparison literals (`== "SAVEPOINT"`, `!= "SAVEPOINT"`, `== "RELEASE"`, `== "ROLLBACK"`)
+/// inside `pub fn normalize_sql(...)` of `sqlite_ffi/src/meter.pion`, leaving the rest of `normalize_sql` and every
+/// other function in the file under `findRawTxControlViolations`.
+function stripMeterNormalizeKeywordMatches(source: string): string {
+  const match = /^pub fn normalize_sql\(/m.exec(source);
+  assert.ok(match, "expected pub fn normalize_sql( in sqlite_ffi/src/meter.pion");
+  const openBrace = source.indexOf("{", match.index);
+  assert.ok(openBrace >= 0, "expected opening brace for pub fn normalize_sql");
+  let depth = 0;
+  let i = openBrace;
+  let inStr = false;
+  let closeBrace = -1;
+  while (i < source.length) {
+    const ch = source[i]!;
+    if (inStr) {
+      if (ch === "\\") { i += 2; continue; }
+      if (ch === '"') inStr = false;
+      i++;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "/") {
+      i += 2;
+      while (i < source.length && source[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "*") {
+      i += 2;
+      while (i + 1 < source.length && !(source[i] === "*" && source[i + 1] === "/")) i++;
+      i += 2;
+      continue;
+    }
+    if (ch === '"') { inStr = true; i++; continue; }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        closeBrace = i;
+        break;
+      }
+    }
+    i++;
+  }
+  assert.ok(closeBrace >= 0, "unterminated pub fn normalize_sql function");
+  let replaced = 0;
+  const body = source.slice(openBrace, closeBrace + 1).replace(
+    /([=!]=[\t ]*)"(SAVEPOINT|RELEASE|ROLLBACK)"(?=[\t ]*(?:\{|&&|\|\||\)|\r?\n|$))/g,
+    (_m, op: string) => {
+      replaced++;
+      return `${op}""`;
+    },
+  );
+  assert.ok(replaced > 0, "expected at least one savepoint keyword comparison inside normalize_sql");
+  return source.slice(0, openBrace) + body + source.slice(closeBrace + 1);
+}
+
 /// Strip line comments (`// ...`) and string literals (`"..."`) so identifier scans
 /// neither false-positive on filenames like `"state.db"` nor match commented-out code.
 function stripPionStringsAndComments(source: string): string {
@@ -461,11 +528,50 @@ test("recursive zero-exception static SQLite transaction guard across ALL SQLite
   for (const rel of checkedFiles) {
     if (rel === "sql_db/src/sql_db.pion") continue;
     const raw = readFileSync(join(pkgsDir, rel), "utf8");
-    const content = rel === "reader_cli/src/reader_cli.pion" ? stripRunSmokeSqlite(raw) : raw;
+    const content =
+      rel === "reader_cli/src/reader_cli.pion"
+        ? stripRunSmokeSqlite(raw)
+        : rel === "sqlite_ffi/src/meter.pion"
+          ? stripMeterNormalizeKeywordMatches(raw)
+          : raw;
     assert.deepStrictEqual(
       findRawTxControlViolations(rel, content),
       [],
-      `${rel} must contain zero raw transaction SQL (only sql_db.pion and run_smoke_sqlite are exempted)`,
+      `${rel} must contain zero raw transaction SQL (only sql_db.pion, run_smoke_sqlite, and keyword comparisons inside sqlite_ffi/src/meter.pion::normalize_sql are exempted)`,
+    );
+  }
+
+  // Mutation guards ensuring meter.pion's scoped keyword-comparison exemption cannot hide SQL execution or outside matches.
+  const meterSrc = readFileSync(join(pkgsDir, "sqlite_ffi/src/meter.pion"), "utf8");
+  const normMatch = /^pub fn normalize_sql\(/m.exec(meterSrc);
+  assert.ok(normMatch, "expected pub fn normalize_sql( in sqlite_ffi/src/meter.pion");
+  const normOpen = meterSrc.indexOf("{", normMatch.index);
+  assert.ok(normOpen >= 0, "expected opening brace for pub fn normalize_sql");
+  for (const [label, mutated] of [
+    [
+      "Db::exec inside normalize_sql",
+      `${meterSrc.slice(0, normOpen + 1)}\n  let _ = Db::exec(db, "ROLLBACK")\n${meterSrc.slice(normOpen + 1)}`,
+    ],
+    [
+      "stq_exec inside normalize_sql",
+      `${meterSrc.slice(0, normOpen + 1)}\n  let _ = stq_exec(db.handle, "BEGIN")\n${meterSrc.slice(normOpen + 1)}`,
+    ],
+    [
+      "concatenated ROLLBACK inside normalize_sql",
+      `${meterSrc.slice(0, normOpen + 1)}\n  let _ = w0 == "ROLLBACK" + " TO sp1"\n${meterSrc.slice(normOpen + 1)}`,
+    ],
+    [
+      "db.exec outside normalize_sql",
+      `${meterSrc}\nfn bad_exec(db : Db) -> Unit { let _ = db.exec("SAVEPOINT sp1") }\n`,
+    ],
+    [
+      "keyword comparison outside normalize_sql",
+      `${meterSrc}\nfn bad_cmp(w0 : String) -> Unit { if w0 == "ROLLBACK" { () } }\n`,
+    ],
+  ] as const) {
+    assert.ok(
+      findRawTxControlViolations("sqlite_ffi/src/meter.pion", stripMeterNormalizeKeywordMatches(mutated)).length > 0,
+      `meter.pion scoped exemption must still catch: ${label}`,
     );
   }
 
@@ -520,31 +626,23 @@ test("recursive zero-exception static SQLite transaction guard across ALL SQLite
 
 /// Strip `//` and `/* ... */` comments from Pion source while respecting `"..."` string literals
 /// (so URLs like `"https://example.com"` inside strings never truncate the rest of the line).
-function stripPionCommentsLexical(source: string): string {
+function stripPionCommentsLexical(source: string, keepStrings = false): string {
   let out = "";
   let i = 0;
   const n = source.length;
   while (i < n) {
     const ch = source[i]!;
     if (ch === '"') {
-      // Blank string literal contents (preserving quotes & newlines) so test titles/URLs
-      // neither truncate comments nor false-positive on identifier guards like `\bshell_sync\b`.
-      out += '"';
+      const start = i;
       i++;
       while (i < n) {
-        const c = source[i]!;
-        i++;
-        if (c === "\\" && i < n) {
-          if (source[i] === "\n") out += "\n";
-          i++;
-          continue;
-        }
-        if (c === "\n") out += "\n";
-        if (c === '"') {
-          out += '"';
-          break;
-        }
+        const c = source[i++]!;
+        if (c === "\\" && i < n) i++;
+        else if (c === '"') break;
       }
+      const literal = source.slice(start, i);
+      // Identifier guards need only quotes and line breaks. SQL guards inspect the contents too.
+      out += keepStrings ? literal : '"' + literal.slice(1).replace(/\\[^\n]|[^"\n]/g, "");
       continue;
     }
     if (ch === "/" && source[i + 1] === "/") {
@@ -742,4 +840,220 @@ test("pion-sqlite-tx-scanner catches concatenated, interpolated and identifier t
   } finally {
     rmSync(mutDir, { recursive: true, force: true });
   }
+});
+
+// ── Station packages ask sql_db's kept schema, never read `sqlite_master` themselves: a scan of it each question was
+// most of a small read ──
+
+function findSchemaTableReads(source: string): { line: number; fn: string; sql: string }[] {
+  const lines = source.split("\n");
+  return extractPionStringExprs(source)
+    .filter((e) => /\bsqlite_(master|schema|temp_master|temp_schema)\b/i.test(e.value))
+    .map((e) => {
+      let fn = "(top level)";
+      for (let at = e.line - 1; at >= 0; at--) {
+        const m = /^\s*(?:pub\s+)?fn\s+([A-Za-z_][\w:]*)/.exec(lines[at] ?? "");
+        if (m) { fn = m[1]!; break; }
+      }
+      return { line: e.line, fn, sql: e.value.slice(0, 120) };
+    });
+}
+
+// The reads of `sqlite_master` there were when the guard came, by file and the fn each is in, and where it runs:
+// `actor` on an actor as it handles a message (host_sessions' sessions actor, host_devices', host_vault's), `builder` in
+// a background builder's or upkeep's step, `open` as a store or index is opened, installed or migrated. None answers a
+// read someone waits for (a reader's request, a search, a vault lookup): those ask the kept schema. This list only
+// falls: move a read to `Db::has_schema`/`sqlite_master_sql` and drop its entry; add none.
+const SCHEMA_READS_ALLOWED: Record<string, [fn: string, where: "actor" | "builder" | "open"][]> = {
+  "pion/station/packages/builders_core/src/usage_retire.pion": [["usage_retire_drop_step", "builder"], ["usage_retire_drop_step", "builder"]],
+  "pion/station-main/packages/station_store/src/card_scan_guard.pion": [["triggers_valid", "open"]],
+  "pion/station-main/packages/station_store/src/schema.pion": [["init_schema", "open"], ["ensure_restore_target_schema", "open"], ["ensure_restore_target_schema", "open"]],
+  "pion/station-main/packages/station_store/src/usage_compact.pion": [["install_compact_usage", "open"], ["stop_usage_indexes", "open"], ["stop_usage_indexes", "open"]],
+  "pion/station-host/host_sessions/src/usage_maintenance.pion": [["usage_maint_install_all", "open"], ["has_retired_usage_tables", "open"]],
+  "pion/station-host/host_vault/src/schema.pion": [["schema_installed", "open"], ["has_legacy_lookup_triggers", "open"]],
+};
+
+/// Production sources. The schema guard skips sql_db itself.
+function stationPionSources(includeSqlDb = false): string[] {
+  const out: string[] = [];
+  for (const root of ["pion/station/packages", "pion/station-main/packages", "pion/station-host"]) {
+    for (const full of walkPionFiles(join(REPO_ROOT, root))) {
+      const rel = relative(REPO_ROOT, full).replace(/\\/g, "/");
+      if (!includeSqlDb && rel.startsWith("pion/station/packages/sql_db/")) continue;
+      if (rel.endsWith("_test.pion") || /\/tests?\//.test(rel)) continue;
+      out.push(rel);
+    }
+  }
+  return out;
+}
+
+test("Static guard: station packages ask sql_db's kept schema, never read sqlite_master themselves", () => {
+  assert.equal(findSchemaTableReads('let _ = db.all("SELECT 1 FROM sqlite_master WHERE name = ?", [n])').length, 1);
+  assert.equal(findSchemaTableReads('let _ = db.all("SELECT name FROM " +\n  "sqlite_schema WHERE type=\'index\'", [])').length, 1);
+  assert.equal(findSchemaTableReads('let _ = db.all("select sql from SQLITE_MASTER", [])').length, 1);
+  assert.equal(findSchemaTableReads('let _ = db.sqlite_master_sql("table", "threads")').length, 0, "the kept probe's name is no read");
+  assert.equal(findSchemaTableReads('// SELECT sql FROM sqlite_master\nlet x = 1').length, 0, "a comment is no read");
+  assert.equal(findSchemaTableReads('pub fn a() {\n  1\n}\nfn Db::b() {\n  db.first("SELECT 1 FROM sqlite_master", [])\n}')[0]!.fn, "Db::b");
+  const across = findSchemaTableReads('fn a() {\n  let _ = "SELECT " + f(\n    1,\n  ) + " FROM t"\n}\nfn b() {\n  db.first("SELECT 1 FROM sqlite_master", [])\n}');
+  assert.deepStrictEqual([across[0]!.line, across[0]!.fn], [7, "b"], "lines inside a folded `+ expr(...)` are counted");
+  const sources = stationPionSources();
+  assert.ok(sources.some((f) => f.startsWith("pion/station/packages/readops_core/")), "readops guarded");
+  assert.ok(sources.some((f) => f.startsWith("pion/station-host/host_sessions/src/")), "station-host guarded");
+  assert.ok(!sources.some((f) => f.startsWith("pion/station/packages/sql_db/")), "sql_db keeps the schema");
+  const seen = new Set<string>();
+  for (const rel of sources) {
+    const found = findSchemaTableReads(readFileSync(join(REPO_ROOT, rel), "utf8"));
+    if (found.length === 0) continue;
+    seen.add(rel);
+    const allowed = (SCHEMA_READS_ALLOWED[rel] ?? []).map(([fn]) => fn);
+    const left = [...allowed];
+    for (const r of found) {
+      const at = left.indexOf(r.fn);
+      assert.ok(at >= 0, `sqlite_master read in ${rel}:${r.line} (${r.fn}): ask Db::has_schema or sqlite_master_sql — ${r.sql}`);
+      left.splice(at, 1);
+    }
+    assert.deepStrictEqual(left, [], `${rel} reads sqlite_master less now: drop ${left.join(", ")} from SCHEMA_READS_ALLOWED`);
+  }
+  const gone = Object.keys(SCHEMA_READS_ALLOWED).filter((f) => !seen.has(f));
+  assert.deepStrictEqual(gone, [], "no longer read sqlite_master: drop them from SCHEMA_READS_ALLOWED");
+});
+
+// ── Station packages set a connection's own settings through sql_db's `Db::set_*`, never a `PRAGMA` run as a statement:
+// `exec`/`run` take a statement naming no table for a write to every one, letting go every answer the process keeps by
+// its shared write generations (outflowChats, live projects, mesh announcements, member events' workspaces) ──
+
+// Only inspect the first argument. Skip strings outside calls and keep offsets for diagnostics.
+function findConnPragmaStatements(source: string): { line: number; sql: string }[] {
+  const code = stripPionCommentsLexical(source, true);
+  const out: { line: number; sql: string }[] = [];
+  const token = /"(?:\\.|[^"\\])*"|\.\s*(?:exec|run)\s*\(|[()[\]{},]|\w+_PRAGMAS\b/g;
+  for (const call of code.matchAll(token)) {
+    if (!call[0].startsWith(".")) continue;
+    const args = new RegExp(token, "g");
+    args.lastIndex = call.index + call[0].length;
+    let depth = 0;
+    let sql = "";
+    for (let m = args.exec(code); m; m = args.exec(code)) {
+      const t = m[0];
+      if (t.startsWith('"')) sql += t.slice(1, -1);
+      else if (t.endsWith("_PRAGMAS")) sql += t;
+      else if (t === "," && !depth) break;
+      else if (t.endsWith("(") || t === "[" || t === "{") depth++;
+      else if (t !== ",") {
+        if (depth === 0) break;
+        depth--;
+      }
+    }
+    if (/\bPRAGMA\s+(?!\s*user_version\s*=)|\w+_PRAGMAS\b/i.test(sql)) {
+      out.push({ line: code.slice(0, call.index).split("\n").length, sql: sql.slice(0, 120) });
+    }
+  }
+  return out;
+}
+
+test("Static guard: station packages set a connection's own PRAGMAs through Db::set_*, never exec or run", () => {
+  assert.equal(findConnPragmaStatements('let _ = db.exec("PRAGMA query_only = ON")').length, 1);
+  assert.equal(findConnPragmaStatements('match ro.exec("PRAGMA query_only = ON;") {').length, 1);
+  assert.equal(findConnPragmaStatements('let _ = db.exec("PRAGMA busy_timeout = " + MS.to_string())').length, 1);
+  assert.equal(findConnPragmaStatements('match db.exec(\n    "PRAGMA busy_timeout = " +\n    wait.to_string() +\n    "; PRAGMA journal_mode = WAL;",\n  ) {').length, 1, "folded across lines");
+  assert.equal(findConnPragmaStatements('let _ = db.exec("PRAGMA schema_version;")').length, 1);
+  assert.equal(findConnPragmaStatements('let _ = d.exec("PRAGMA shrink_memory")').length, 1);
+  assert.equal(findConnPragmaStatements('let _ = db.run("pragma main.cache_size = -1024", [])').length, 1, "any case, a schema named");
+  assert.equal(findConnPragmaStatements('let _ = db.exec("CREATE TABLE t(x); PRAGMA journal_mode = WAL")').length, 1, "after another statement");
+  assert.equal(findConnPragmaStatements('db.exec("PRAGMA user_version = " + V.to_string())?').length, 0, "a schema's own version");
+  assert.equal(findConnPragmaStatements('let _ = db.first("PRAGMA schema_version", [])').length, 0, "a read is no setting");
+  assert.equal(findConnPragmaStatements('let _ = db.set_query_only(true)').length, 0);
+  assert.equal(findConnPragmaStatements('// db.exec("PRAGMA query_only = ON")\nlet x = 1').length, 0, "a comment is no call");
+  assert.equal(findConnPragmaStatements('let _ = db.exec(sql_of("x"))\nlet y = "PRAGMA query_only = ON"').length, 0, "a literal outside the call");
+  assert.deepStrictEqual(findConnPragmaStatements('fn a() {\n  1\n}\nfn b() {\n  let _ = db.exec("PRAGMA query_only = ON")\n}').map((f) => f.line), [5]);
+  assert.equal(findConnPragmaStatements('/* db.run("PRAGMA query_only = ON", []) */').length, 0);
+  assert.equal(findConnPragmaStatements('db.exec("PRAG" +\n /* part */ "MA busy_timeout = 0")').length, 1);
+  for (const name of ["sql_db::WRITER_WAL_PRAGMAS", "READ_CONN_PRAGMAS", "WRITER_CONN_PRAGMAS"]) {
+    assert.equal(findConnPragmaStatements("db.exec(\n  " + name + ")").length, 1);
+  }
+  assert.equal(findConnPragmaStatements('db.exec("PRAGMA user_version = 1; PRAGMA temp_store = FILE")').length, 1);
+  assert.equal(findConnPragmaStatements('db.exec("SELECT 1"); db.first("PRAGMA schema_version", [])').length, 0);
+  // These settings run directly on sqlite_ffi::Db, which has no shared generations.
+  const sources = stationPionSources(true).filter((rel) =>
+    rel !== "pion/station/packages/reader_cli/src/reader_cli.pion" &&
+    rel !== "pion/station-host/host_upkeep/src/wal_upkeep.pion");
+  assert.ok(sources.some((f) => f.startsWith("pion/station-host/host_sessions/src/")), "station-host guarded");
+  assert.ok(sources.some((f) => f.startsWith("pion/station-main/packages/station_store/")), "station-main guarded");
+  assert.ok(sources.some((f) => f.startsWith("pion/station/packages/builders_replica/")), "the reader's packages guarded");
+  const found: string[] = [];
+  for (const rel of sources) {
+    for (const f of findConnPragmaStatements(readFileSync(join(REPO_ROOT, rel), "utf8"))) {
+      found.push(`${rel}:${f.line}: ${f.sql}`);
+    }
+  }
+  assert.deepStrictEqual(found, [], "set a connection's own settings through sql_db's Db::set_* (sql_db/AGENTS.md)");
+});
+
+// ── Production station code must never reference `.handle_id` or `::handle_id` outside `sql_db.pion`:
+// `Db::handle_id()` sets `raw_handle_exposed` / `conn_has_untrusted_temp`, blocking `BRIEF` reuse
+// and inducing spurious `EXT_MISMATCH_WAVE`. Production read caches must use `Db::conn_token()`. ──
+
+function findHandleIdCalls(source: string): { line: number; text: string }[] {
+  const code = stripPionCommentsLexical(source);
+  const out: { line: number; text: string }[] = [];
+  const rawLines = source.split("\n");
+  for (const m of code.matchAll(/(?:\.|::)\s*handle_id\b/g)) {
+    const line = code.slice(0, m.index).split("\n").length;
+    out.push({ line, text: (rawLines[line - 1] ?? "").trim() });
+  }
+  return out;
+}
+
+test("Static guard: station production code forbids .handle_id and ::handle_id outside sql_db.pion", () => {
+  // Counter-example self-tests: catches real calls and value references (dot, qualified ::, grouped call,
+  // function value, spaced, multiline, and post-URL-string calls), skips comments, string literals,
+  // and longer identifiers like `handle_id_next`.
+  assert.equal(findHandleIdCalls("let _ = db.handle_id()").length, 1);
+  assert.equal(findHandleIdCalls("let _ = (db.handle_id)()").length, 1);
+  assert.equal(findHandleIdCalls("let f = sql_db::Db::handle_id").length, 1);
+  assert.equal(findHandleIdCalls("let id = conn . handle_id ()").length, 1);
+  assert.equal(findHandleIdCalls("let _ = sql_db::Db::handle_id(db)").length, 1);
+  assert.equal(findHandleIdCalls("let _ = Db :: handle_id (db)").length, 1);
+  assert.deepStrictEqual(
+    findHandleIdCalls("fn a() {\n  let _ = db\n    .handle_id()\n}").map((h) => h.line),
+    [3],
+  );
+  assert.equal(
+    findHandleIdCalls('let u = "https://example.com"; let _ = db.handle_id()').length,
+    1,
+    "URL string literal before .handle_id must NOT hide the reference",
+  );
+  assert.equal(findHandleIdCalls("// db.handle_id()\n/* conn.handle_id() */\n// Db::handle_id(db)\nlet x = 1").length, 0);
+  assert.equal(findHandleIdCalls('let s = "db.handle_id() sql_db::Db::handle_id(db)"').length, 0);
+  assert.equal(findHandleIdCalls('let s = "ok \\" db.handle_id()"').length, 0);
+  assert.equal(findHandleIdCalls("let _ = db.conn_token()").length, 0);
+  assert.equal(findHandleIdCalls("let _ = db.handle_id_next()").length, 0);
+  assert.equal(findHandleIdCalls("let _ = Db::handle_id_str(db)").length, 0);
+
+  const commonSrc = readFileSync(join(REPO_ROOT, "pion/station/packages/readops_core/src/common.pion"), "utf8");
+  assert.ok(
+    findHandleIdCalls(commonSrc + "\nlet _ = db.handle_id()\n").length >= 1,
+    "mutated readops_core/src/common.pion with .handle_id must be caught",
+  );
+
+  const allowedFile = "pion/station/packages/sql_db/src/sql_db.pion";
+  const sources = stationPionSources(true).filter((rel) => rel !== allowedFile);
+  assert.ok(sources.some((f) => f.startsWith("pion/station/packages/readops_core/")), "readops guarded");
+  assert.ok(sources.some((f) => f.startsWith("pion/station/packages/sql_db/src/") && f !== allowedFile), "other sql_db sources guarded");
+  assert.ok(sources.some((f) => f.startsWith("pion/station-main/packages/station_store/")), "station-main guarded");
+  assert.ok(sources.some((f) => f.startsWith("pion/station-host/host_sessions/src/")), "station-host guarded");
+  assert.ok(!sources.includes(allowedFile), "sql_db.pion defines/forwards handle_id");
+  assert.ok(!sources.some((f) => f.endsWith("_test.pion") || /\/tests?\//.test(f)), "test files excluded");
+
+  const found: string[] = [];
+  for (const rel of sources) {
+    for (const hit of findHandleIdCalls(readFileSync(join(REPO_ROOT, rel), "utf8"))) {
+      found.push(`${rel}:${hit.line}: ${hit.text}`);
+    }
+  }
+  assert.deepStrictEqual(
+    found,
+    [],
+    "forbidden handle_id reference in production code (use Db::conn_token() instead so BRIEF and EXT_MISMATCH_WAVE stay clean)",
+  );
 });

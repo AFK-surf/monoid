@@ -1,0 +1,137 @@
+fn tc_sample_row(id : String, title : String) -> TypedChatItem {
+  let base = TypedChatItem::empty(id, id, "ws/st1", "Studio", title, false)
+  TypedChatItem::{
+    ..base,
+    thread: Some(7L),
+    agents: Rows::of([TypedRowAgent::{ runtime: "claude", agent_text: "Opus", maker: Some(TypedMaker::{ id: "anthropic" }) }]),
+    last: Some(TypedRowMessage::{ seq: 9L, by: Some(TypedLastBy::{ mine: true }), preview: "hello" }),
+    pinned: Some(false),
+    tags: Some(Rows::of(["alpha"])),
+    moving: Some(TypedChatMoving::{
+      paused: Some(false), stopping: None, can_move: Some(true), can_pause: None,
+      to: "ws/st2", text: "moving", held: true, detail: None,
+      progress: Some(TypedMoveProgress::{ done: 3L, total: 10L, unit: "files", text: "3 / 10 files" }),
+    }),
+  }
+}
+
+fn tc_sample_list(rows : Array[TypedChatItem]) -> TypedChatsView {
+  TypedChatsView::{
+    stations: Rows::of([TypedStationState::{ station: "ws/st1", folders: Some(true), offline: None, updating: None, late: None, reconnecting: None }]),
+    days: Rows::of([TypedChatDay::{ days_ago: 0L, label: "Today", items: Rows::of(rows) }]),
+    groups: None,
+    more: Some(4L),
+    trouble: None,
+    members: None,
+    leading: None,
+    glyph: None,
+    note: Some(TypedListNote::{
+      reading: false,
+      text: None,
+      failing: Rows::of([TypedStationFailing::{ station: "ws/st2", text: "down", message: None }]),
+      empty: false,
+    }),
+    syncing: None,
+    interrupted: None,
+    folders: None,
+    projects: None,
+    projects_writable: None,
+  }
+}
+
+test "a typed chats frame's marker says its kind and crosses whole" {
+  let gen = enable(typed=true)
+  if !typed_enabled() { panic("typed not on") }
+  let snap = tc_sample_list([tc_sample_row("a", "A")])
+  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(42L, TypedView::Chats(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  match parse_marker(mark) {
+    Some((g, _, id, tag)) => if g != gen || id != 42L || tag != 116 { panic("marker read wrong") }
+    None => panic("a typed marker not read")
+  }
+  match take(gen, match parse_marker(mark) { Some(m) => m.1; None => 0L }) {
+    Some(f) =>
+    match f.kind {
+      CoreFrameKind::Typed(id, TypedView::Chats(s)) => if id != 42L || !physical_equal(s, snap) { panic("another view taken") }
+      _ => panic("kind")
+    }
+    None => panic("not taken")
+  }
+  release_view(TypedView::Chats(snap))
+  if released() != 1 { panic("not released to the core's thread") }
+  drain_trash()
+  disable()
+  if typed_enabled() { panic("typed after disable") }
+}
+
+test "chats view_text preserves keepNone keys and note.text while stripping skipNone and nested nulls" {
+  let v = tc_sample_list([tc_sample_row("a", "A")])
+  let (name, text) = view_text(TypedView::Chats(v))
+  if name != "chats" { panic("name: " + name) }
+  for kept in ["\"groups\":null", "\"trouble\":null", "\"members\":null", "\"leading\":null", "\"glyph\":null", "\"syncing\":null", "\"interrupted\":null", "\"projects\":null", "\"projectsWritable\":null", "\"note\":{\"reading\":false,\"text\":null,\"failing\":[{\"station\":\"ws/st2\",\"text\":\"down\"}],\"empty\":false}"] {
+    if !text.contains(kept) { panic("missing kept null: " + kept + " in " + text) }
+  }
+  for dropped in ["\"folders\":null", "\"offline\":", "\"updating\":", "\"late\":", "\"reconnecting\":", "\"message\":null", "\"stopping\":", "\"canPause\":", "\"detail\":", "\"slackUrl\":", "\"decision\":"] {
+    if text.contains(dropped) { panic("unexpected null field: " + dropped + " in " + text) }
+  }
+  let cut = text.index_of("\"interrupted\":null")
+  if cut < 0 { panic("missing interrupted:null in " + text) }
+  if text.slice(cut, text.length()).contains("\"folders\":") { panic("root folders leaked in " + text) }
+  match view_read("chats", text) {
+    Some(TypedView::Chats(back)) => if !typed_chats_same(v, back) { panic("round-trip mismatch") }
+    _ => panic("view_read failed: " + text)
+  }
+}
+
+test "chat_item_from_json reads legacy r.sent with omitted, null, and extra fields" {
+  let raw = "{\"id\":\"x\",\"session\":\"x\",\"title\":\"Legacy\",\"agents\":[{\"runtime\":\"codex\",\"agentText\":\"GPT\",\"maker\":null}],\"unread\":false,\"station\":\"ws/st1\",\"stationName\":\"Studio\",\"pinFolder\":null,\"extraLegacyField\":123}"
+  match chat_item_from_json(raw) {
+    Some(item) => {
+      if item.id != "x" || item.title != "Legacy" || item.agents.items.length() != 1 || item.agents.items[0].maker.is_some() || item.pin_folder.is_some() {
+        panic("bad decode")
+      }
+      let compact = chat_item_to_json(item)
+      if compact.contains("null") || compact.contains("extraLegacyField") { panic("compact leaked: " + compact) }
+    }
+    None => panic("failed to decode legacy r.sent")
+  }
+}
+
+test "TypedRowDecision card BusJson round-trips through view_text and view_read" {
+  let card = BusJson::Obj([
+    ("type", BusJson::Str("options")),
+    ("timeoutSeconds", BusJson::Num(30.0, "30")),
+    ("multiple", BusJson::Bool(true)),
+    ("extra", BusJson::Null),
+  ])
+  let row = TypedChatItem::{
+    ..TypedChatItem::empty("d", "d", "ws/st1", "Studio", "Card", false),
+    decision: Some(TypedRowDecision::{
+      seq: 5L,
+      options: Rows::of([TypedDecisionOption::{ label: "Yes", detail: None, recommended: Some(true), closes: None }]),
+      card: Some(card),
+      dismissed: None,
+      text: Some("Pick one"),
+    }),
+  }
+  let text = chat_item_to_json(row)
+  match chat_item_from_json(text) {
+    Some(back) => {
+      match back.decision {
+        Some(d) => match d.card {
+          Some(BusJson::Obj(fs)) => if fs.length() != 3 || d.seq != 5L { panic("card fields: " + text) }
+          _ => panic("missing card")
+        }
+        None => panic("missing decision")
+      }
+    }
+    None => panic("decode failed: " + text)
+  }
+}
+
+test "typed_chats_same detects row and group changes" {
+  let a = tc_sample_list([tc_sample_row("a", "A")])
+  let b = tc_sample_list([tc_sample_row("a", "A")])
+  let c = tc_sample_list([tc_sample_row("a", "B")])
+  if !typed_chats_same(a, a) || !typed_chats_same(a, b) { panic("same") }
+  if typed_chats_same(a, c) { panic("different") }
+}

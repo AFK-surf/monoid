@@ -1,0 +1,44 @@
+test "Windows archive checks nested and enclosing indexes with literal relative paths" {
+  let ws = "C:/Users/alice/ws"
+  let file = ws + "/uploads/f.png"
+  let markers = [ws + "/.git"]
+  let probe = fn(p : String) -> Result[String, Int] {
+    if markers.contains(p) { Ok("dir") } else { Err(-2) }
+  }
+  let queries : Array[String] = []
+  let untracked = fn(args : Array[String], timeout : Int) -> Option[(Int, String)] {
+    debug_assert(timeout > 0 && args[0] == "env" && args[1] == "-i", "bounded isolated query")
+    queries.push(args[args.length() - 1])
+    Some((0, ""))
+  }
+  debug_assert(!is_git_tracked_or_unsafe_with(true, ws, file, probe, untracked), "untracked")
+  debug_assert(queries == [":(icase,literal)uploads/f.png"], "relative to workspace")
+  let tracked = fn(args : Array[String], _ : Int) -> Option[(Int, String)] {
+    Some((0, args[args.length() - 1]))
+  }
+  debug_assert(is_git_tracked_or_unsafe_with(true, ws, file, probe, tracked), "tracked")
+  markers.push(ws + "/uploads/.git")
+  debug_assert(!is_git_tracked_or_unsafe_with(true, ws, file, probe, untracked), "both indexes clear")
+  debug_assert(queries[1] == ":(icase,literal)f.png" && queries[2] == queries[0], "nested first")
+  debug_assert(is_git_tracked_or_unsafe_with(true, ws, file, probe, tracked), "nested tracked")
+  debug_assert(is_git_tracked_or_unsafe_with(true, ws, ws + "2/f.png", probe, untracked) && queries.length() == 3, "reject sibling before git")
+}
+
+test "Windows archive falls back to git discovery and stops at the drive root" {
+  let probes : Array[String] = []
+  let absent = fn(p : String) -> Result[String, Int] { probes.push(p); Err(-2) }
+  let rels : Array[String] = []
+  let discover = fn(args : Array[String], _ : Int) -> Option[(Int, String)] {
+    debug_assert(args.contains("--literal-pathspecs"), "discovery")
+    rels.push(args[args.length() - 1])
+    Some((128, "fatal: not a git repository (or any of the parent directories): .git"))
+  }
+  let ws = "C:/Users/alice/ws"
+  debug_assert(!is_git_tracked_or_unsafe_with(true, ws, ws + "/uploads/f.png", absent, discover), "no repository")
+  debug_assert(!is_git_tracked_or_unsafe_with(true, "c:\\Users\\alice\\ws", ws + "/sub/a.txt", absent, discover), "mixed separators")
+  let before = probes.length()
+  debug_assert(!is_git_tracked_or_unsafe_with(true, "C:/", "C:/foo.txt", absent, discover), "drive root")
+  debug_assert(probes.length() == before + 1 && probes[before] == "C:/.git", "one root probe")
+  debug_assert(rels == ["uploads/f.png", "sub/a.txt", "foo.txt"], "relative names")
+  debug_assert(cloud_parent_dir("/a", false) == "/" && cloud_parent_dir("/", false) == "/", "POSIX root")
+}

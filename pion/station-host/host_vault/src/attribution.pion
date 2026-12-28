@@ -1,0 +1,262 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+enum StartupCause {
+  Handover
+  HostReboot
+  ProcessCold
+  StationCold
+}
+
+struct PendingStart {
+  boot : String
+  need_boot : Bool
+  audit_name : String
+  audit_at : Int64
+  need_audit : Bool
+}
+
+struct Attribution {
+  mut startup_cause : StartupCause
+  mut started_at : Int64
+  mut pending_start : Option[PendingStart]
+  ended : Map[String, (String, String)]
+  fifo : Array[String]
+  mut next : Int
+}
+
+fn Attribution::new() -> Attribution {
+  Attribution::{
+    startup_cause: StationCold,
+    started_at: 0L,
+    pending_start: None,
+    ended: Map::new(),
+    fifo: [],
+    next: 0,
+  }
+}
+
+fn same_boot(old : String, boot : String) -> Bool {
+  if old == boot { return true }
+  if old.starts_with("uptime:") && boot.starts_with("uptime:") {
+    let a = sql_db::parse_int64_strict(old.slice(7,old.length()))
+    let b = sql_db::parse_int64_strict(boot.slice(7,boot.length()))
+    match (a,b) {
+      (Some(x),Some(y)) if x >= 0L && y >= 0L && x - y <= 120L && y - x <= 120L => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn classify_start(old : String, boot : String, carried : Bool) -> StartupCause {
+  if carried { return Handover }
+  if old == "" || boot == "" { return StationCold }
+  if same_boot(old,boot) { return ProcessCold }
+  HostReboot
+}
+
+fn read_last_boot(db : sql_db::Db) -> String {
+  match db.first("SELECT v FROM vault_meta WHERE k='last_boot'", []) {
+    Ok(Some(row)) => {
+      let raw = row_text(row, "v")
+      if raw.starts_with("{") {
+        match base_codec::json_parse(raw) {
+          Ok(v) => field(v, "boot")
+          _ => ""
+        }
+      } else { raw }
+    }
+    _ => ""
+  }
+}
+
+fn write_start_rows(db : sql_db::Db, pending : PendingStart) -> Result[Unit, sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if pending.need_boot {
+      let old = read_last_boot(t)
+      if !same_boot(old, pending.boot) {
+        let _ = t.run("INSERT OR REPLACE INTO vault_meta(k,v) VALUES ('last_boot',?)", [text(pending.boot)])?
+      }
+    }
+    if pending.need_audit {
+      let _ = t.run(
+        "INSERT INTO vault_audit(ws,at,request,vault,item,session,kind,detail) SELECT ws,?,'','','','','cold_start',? FROM (SELECT DISTINCT ws FROM vaults LIMIT 64)",
+        [base_codec::json_int64(pending.audit_at), text(pending.audit_name)],
+      )?
+    }
+    Ok(())
+  })
+}
+
+fn pending_start_same(a : PendingStart, b : PendingStart) -> Bool {
+  a.boot == b.boot &&
+  a.need_boot == b.need_boot &&
+  a.audit_name == b.audit_name &&
+  a.audit_at == b.audit_at &&
+  a.need_audit == b.need_audit
+}
+
+fn VaultHandover::has_pending_start(self : VaultHandover) -> Bool {
+  self.attribution.with_lock(fn(a) { a.pending_start.is_some() })
+}
+
+fn VaultHandover::flush_pending_start(self : VaultHandover, db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let pending = match self.attribution.with_lock(fn(a) {
+    match a.pending_start {
+      Some(p) => Some(PendingStart::{
+        boot: p.boot,
+        need_boot: p.need_boot,
+        audit_name: p.audit_name,
+        audit_at: p.audit_at,
+        need_audit: p.need_audit,
+      })
+      None => None
+    }
+  }) {
+    Some(p) => p
+    None => return Ok(())
+  }
+  let res = write_start_rows(db, pending)
+  let drop = match res {
+    Ok(()) => true
+    Err(e) => !sql_db::is_busy(e)
+  }
+  if drop {
+    self.attribution.with_lock(fn(a) {
+      match a.pending_start {
+        Some(cur) if pending_start_same(cur, pending) => a.pending_start = None
+        _ => ()
+      }
+    })
+  }
+  res
+}
+
+fn VaultHandover::record_start(self : VaultHandover, db : sql_db::Db, boot : String, carried : Bool, now : Int64) -> Unit {
+  let old = read_last_boot(db)
+  let cause = classify_start(old, boot, carried)
+  self.attribution.with_lock(fn(a) {
+    a.startup_cause = cause
+    a.started_at = now
+  })
+  let name = match cause {
+    Handover => "handover"
+    HostReboot => "host_reboot"
+    ProcessCold => "process_cold"
+    StationCold => "station_cold"
+  }
+  // Anchor clock drift to the first observation of this boot.
+  let need_boot = boot != "" && !same_boot(old, boot)
+  let need_audit = (name == "host_reboot" || name == "process_cold") && (db.first("SELECT 1 FROM vaults LIMIT 1", []) is Ok(Some(_)))
+  if !need_boot && !need_audit {
+    self.attribution.with_lock(fn(a) { a.pending_start = None })
+    return
+  }
+  let pending = PendingStart::{ boot, need_boot, audit_name: name, audit_at: now, need_audit }
+  // Never stall startup or handover behind another connection's write lock (as try_legacy_copy);
+  // keep the pending write on SQLITE_BUSY so the background writer persists it once free.
+  match station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
+    write_start_rows(db, pending)
+  }) {
+    Ok(()) => self.attribution.with_lock(fn(a) { a.pending_start = None })
+    Err(e) => {
+      if sql_db::is_busy(e) {
+        self.attribution.with_lock(fn(a) { a.pending_start = Some(pending) })
+      }
+    }
+  }
+}
+
+fn VaultHandover::cause(self : VaultHandover) -> StartupCause {
+  self.attribution.with_lock(fn(a) { a.startup_cause })
+}
+
+fn VaultHandover::request_loss(self : VaultHandover, request : base_codec::Json, what : String) -> String {
+  let at = integer(request, "at").unwrap_or(0L)
+  let cause = self.attribution.with_lock(fn(a) {
+    if at > 0L && at < a.started_at { a.startup_cause } else { StartupCause::StationCold }
+  })
+  lost_reason(cause, what)
+}
+
+fn lost_reason(cause : StartupCause, what : String) -> String {
+  match (what, cause) {
+    ("box", HostReboot) => "this station no longer holds the request's box (the host machine rebooted): ask again"
+    ("box", ProcessCold) => "this station no longer holds the request's box (the station process restarted cold): ask again"
+    ("box", _) => "ask for a new request"
+    ("secret", HostReboot) => "the secret is gone (the host machine rebooted): the agent asks again"
+    ("secret", ProcessCold) => "the secret is gone (the station process restarted cold): the agent asks again"
+    ("secret", _) => "the secret is gone (the station restarted): the agent asks again"
+    (_, HostReboot) => "What it asked to keep was lost when the host machine rebooted; ask again only if it is still needed."
+    (_, ProcessCold) => "What it asked to keep was lost when the station process restarted cold without handover; ask again only if it is still needed."
+    (_, _) => "What it asked to keep was lost as the station restarted; ask again only if it is still needed."
+  }
+}
+
+let revoked_grant : String = "this grant was revoked: ask again"
+let archived_grant : String = "this grant ended with its chat (archived): ask again"
+let spent_grant : String = "this grant was for one use and is used: ask again"
+let unknown_grant : String = "no such grant here: secret_list shows the grants you hold; ask again"
+
+fn expired_grant(idle : Int64, fixed : Int64) -> String {
+  let n = if idle > 0L { idle } else { fixed }
+  if n <= 0L { return "this grant ran out: ask again" }
+  let dur = if n % 86400L == 0L { (n / 86400L).to_string() + "d" }
+  else if n % 3600L == 0L { (n / 3600L).to_string() + "h" }
+  else if n % 60L == 0L { (n / 60L).to_string() + "m" }
+  else { n.to_string() + "s" }
+  let kind = if idle > 0L { "idle " } else { "fixed " }
+  "this grant ran out (" + kind + dur + "): ask again"
+}
+
+// Only the owner and a fixed diagnostic survive removal, never a lease or box.
+fn VaultHandover::ended(self : VaultHandover, key : String, session : String, reason : String) -> Unit {
+  self.attribution.with_lock(fn(a) {
+    if a.ended.get(key) is None {
+      if a.fifo.length() < 1024 { a.fifo.push(key) } else {
+        let _ = a.ended.remove(a.fifo[a.next])
+        a.fifo[a.next] = key
+        a.next = (a.next + 1) % 1024
+      }
+    }
+    a.ended.set(key,(session,reason))
+  })
+}
+
+fn VaultHandover::missing_grant(self : VaultHandover, db : sql_db::Db, ws : String, id : String, session : String, now : Int64) -> String {
+  let (ended,cause,started) = self.attribution.with_lock(fn(a) { (a.ended.get(held_key(ws,id)),a.startup_cause,a.started_at) })
+  match ended {
+    Some((owner,reason)) => return if owner == session { reason } else { "another session's grant" }
+    None => ()
+  }
+  let args = [text(ws),text(id)]
+  let row = match db.first("SELECT session,status,body FROM vault_requests WHERE ws=? AND id=?",args) {
+    Ok(Some(r)) => r
+    _ => return unknown_grant
+  }
+  let r = match from_row(row,"body") { Ok(v) => v; _ => return unknown_grant }
+  if row_text(row,"status") != "granted" || field(r,"vault") == "plain" || base_codec::json_get(r,"save") is Some(_) || base_codec::json_get(r,"browse") is Some(_) { return unknown_grant }
+  if row_text(row,"session") != session { return "another session's grant" }
+  if db.first("SELECT 1 FROM vault_revocations WHERE ws=? AND request=? LIMIT 1",args) is Ok(Some(_)) { return revoked_grant }
+  let at = integer(r,"grantedAt").unwrap_or(0L)
+  let exp = integer(r,"grantedExp").unwrap_or(0L)
+  let scope_name = field(r,"grantedScope")
+  let timeout = base_codec::json_get(r,"grantedTimeout").unwrap_or(base_codec::json_null())
+  let kind = field(timeout, "kind")
+  if exp > 0L && now >= exp && kind != "idle" {
+    let fixed = if kind == "fixed" || scope_name == "fixed" { integer(timeout, "seconds").unwrap_or(exp - at) } else { 0L }
+    return expired_grant(0L, fixed)
+  }
+  if scope_name == "once" { return "this grant was for one use or cleared before use: ask again" }
+  if at > 0L && at < started {
+    match cause {
+      HostReboot => return "this grant was cleared when the host machine rebooted (encrypted grants are kept in memory only; normal station updates preserve them): ask again"
+      ProcessCold => return "this grant was cleared when the station process restarted cold without handover (crash or handover timeout; encrypted grants are kept in memory only): ask again"
+      StationCold => return "this grant was cleared when the station restarted cold (encrypted grants are kept in memory only): ask again"
+      Handover => ()
+    }
+  }
+  "this grant ran out or ended (secret_list shows active grants): ask again"
+}

@@ -1,0 +1,290 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn cqo_head(ws : String, origin : String, to : Int64, chats : Int) -> station_replica::Head {
+  station_replica::Head::{
+    v: 1,
+    origin: origin,
+    workspace: ws,
+    gen: "mx6n7cai-11111111",
+    name: "Here",
+    data_dir: "/d",
+    made: 100L,
+    to: to,
+    batches: [],
+    files: Map::new(),
+    light_files: None,
+    transcript_files: None,
+    transcript_manifest: None,
+    partial: false,
+    chats: chats,
+    messages: 0,
+    bytes: 0L,
+    runs: [],
+  }
+}
+
+fn cqo_keeping(to : Int64, at : Int64) -> Keeping {
+  Keeping::{
+    to: to,
+    error: None,
+    reason: "",
+    answers: true,
+    tries: 0,
+    known: None,
+    head: "",
+    again_at: -1L,
+    again_fresh: false,
+    at: at,
+    missing: 0,
+    partial: false,
+    lacking: 0,
+    busy: false,
+    asked: false,
+    manifests: ReadManifests::new(),
+  }
+}
+
+fn cqo_assert_quiet(handle : CopiesHandle, msg : String) -> Unit {
+  debug_assert(handle.overview_state.change_pending.load() == 0, msg + ": change_pending != 0")
+  debug_assert(handle.overview_state.changes.try_recv() is Err(_), msg + ": unexpected change notification")
+}
+
+fn cqo_assert_notified(handle : CopiesHandle, msg : String) -> Unit {
+  debug_assert(handle.overview_state.change_pending.load() > 0, msg + ": expected change_pending > 0")
+  debug_assert(handle.next_change(), msg + ": next_change failed")
+}
+
+fn cqo_jint64(j : base_codec::Json, key : String) -> Int64 {
+  match base_codec::json_get(j, key) {
+    Some(Num(n, _)) => n.to_int64()
+    _ => -1L
+  }
+}
+
+test "copies_quiet_overview: comparable gate suppresses non-comparable churn while keeping live snapshot exact" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cqo-quiet")
+  let ws = "ws1"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+  let handle = rw3_make_handle(data)
+  let plane = host_mesh::PlaneInbox::new()
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let c = cof_make_copies(data, plane, handle, exports)
+  c.here = here
+  c.home = ws
+  c.workspaces = [ws]
+  c.of.set(ws, [here, peer])
+  // Initial publish notifies (head.to=0, chats=0 -> hasData=false, hasChats=false).
+  c.heads.set(ws, cqo_head(ws, here, 0L, 0))
+  c.keeping.set(ws + "\n" + peer, cqo_keeping(0L, 600001L))
+  c.publish_overview_snapshot()
+  cqo_assert_notified(handle, "initial publish")
+
+  // hasData flips false -> true (head.to 0 -> 10) MUST notify.
+  c.heads.set(ws, cqo_head(ws, here, 10L, 0))
+  c.keeping[ws + "\n" + peer].to = 10L
+  c.publish_overview_snapshot()
+  cqo_assert_notified(handle, "hasData flips false -> true")
+
+  // hasChats flips false -> true (chats 0 -> 2) MUST notify.
+  c.heads.set(ws, cqo_head(ws, here, 10L, 2))
+  c.publish_overview_snapshot()
+  cqo_assert_notified(handle, "hasChats flips false -> true")
+
+  // 1. Advancing head.to / chats / keeper.to (still synced) and keeper.at within the same 10m bucket
+  //    updates st.workspaces to exact live values without firing next_change().
+  c.heads.set(ws, cqo_head(ws, here, 25L, 7))
+  let k = c.keeping[ws + "\n" + peer]
+  k.to = 25L
+  k.at = 1199999L
+  c.export_tries = 3
+  c.publish_overview_snapshot()
+  cqo_assert_quiet(handle, "non-comparable progress must stay quiet")
+
+  let ov = handle.overview_json(w, data, ws, true)
+  debug_assert(cqo_jint64(ov, "to") == 25L, "live head.to updated")
+  debug_assert(cof_jint(ov, "chats") == 7, "live chats updated")
+  match base_codec::json_get(ov, "keepers") {
+    Some(Arr(ks)) if ks.length() == 1 => {
+      debug_assert(cqo_jint64(ks[0], "to") == 25L, "live keeper.to updated")
+      debug_assert(cqo_jint64(ks[0], "at") == 1199999L, "live keeper.at updated")
+    }
+    _ => panic("expected 1 keeper")
+  }
+
+  // 2. Keeper behind head (synced flips true -> false) MUST notify.
+  k.to = 20L
+  c.publish_overview_snapshot()
+  cqo_assert_notified(handle, "synced flip true -> false")
+
+  // Still unsynced (20 -> 24 < 25) MUST stay quiet, while live value updates.
+  k.to = 24L
+  c.publish_overview_snapshot()
+  cqo_assert_quiet(handle, "still unsynced stays quiet")
+  match base_codec::json_get(handle.overview_json(w, data, ws, true), "keepers") {
+    Some(Arr(ks)) if ks.length() == 1 => debug_assert(cqo_jint64(ks[0], "to") == 24L, "live unsynced keeper.to updated")
+    _ => panic("expected 1 keeper")
+  }
+
+  // Catching up (synced flips false -> true) MUST notify.
+  k.to = 25L
+  c.publish_overview_snapshot()
+  cqo_assert_notified(handle, "synced flip false -> true")
+
+  // 3. Crossing the 10m bucket (1199999 -> 1200000) MUST notify.
+  k.at = 1200000L
+  c.publish_overview_snapshot()
+  cqo_assert_notified(handle, "keeper.at crosses 10m bucket")
+
+  // 4. error / reason / partial / lacking / path+tier / station changes MUST notify.
+  k.error = Some("timeout")
+  c.publish_overview_snapshot()
+  cqo_assert_notified(handle, "keeper.error change")
+
+  k.reason = "offline"
+  c.publish_overview_snapshot()
+  cqo_assert_notified(handle, "keeper.reason change")
+
+  k.partial = true
+  c.publish_overview_snapshot()
+  cqo_assert_notified(handle, "keeper.partial change")
+
+  k.lacking = 3
+  c.publish_overview_snapshot()
+  cqo_assert_notified(handle, "keeper.lacking change")
+
+  c.paths.set(peer, "relay")
+  c.publish_overview_snapshot()
+  cqo_assert_notified(handle, "keeper path/tier change")
+
+  // Station list change via found_not_lan / lan_went and peer online / home changes MUST notify.
+  let _ = c.paths.remove(peer)
+  c.publish_overview_snapshot()
+  cqo_assert_notified(handle, "keeper path restored to unknown")
+
+  c.found_not_lan(peer, 1200000L)
+  cqo_assert_notified(handle, "found_not_lan removes station from keepers")
+
+  c.lan_went(peer)
+  cqo_assert_notified(handle, "lan_went restores station in keepers")
+
+  c.online.set(peer, true)
+  c.publish_overview_snapshot()
+  cqo_assert_notified(handle, "peer online change")
+
+  c.home = "ws2"
+  c.publish_overview_snapshot()
+  cqo_assert_notified(handle, "home workspace change")
+
+  // 5. empty / export_error / export_tries (under error) / trigger_look MUST notify.
+  c.publish_overview_snapshot(empty=Some(true))
+  cqo_assert_notified(handle, "empty flips false -> true")
+
+  c.publish_overview_snapshot(export_error=Some(Some("disk error")))
+  cqo_assert_notified(handle, "export_error set")
+
+  c.export_tries = 4
+  c.publish_overview_snapshot()
+  cqo_assert_notified(handle, "export_tries increments while export_error is set")
+
+  c.publish_overview_snapshot(export_error=Some(None))
+  cqo_assert_notified(handle, "export_error cleared")
+
+  // Identical snapshot without trigger_look is quiet; with trigger_look=true notifies.
+  c.publish_overview_snapshot()
+  cqo_assert_quiet(handle, "identical snapshot quiet")
+  c.publish_overview_snapshot(trigger_look=true)
+  cqo_assert_notified(handle, "trigger_look forces notify")
+
+  handle.stop()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "copies_quiet_overview: not_lan persists across restarts, clears on lan_went/not_lan_over, and ignores bad data" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cqo-not-lan")
+  let ws = "ws1"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer_a = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let peer_b = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+  let h1 = rw3_make_handle(data)
+  let p1 = host_mesh::PlaneInbox::new()
+  let e1 : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let c1 = cof_make_copies(data, p1, h1, e1)
+  c1.here = here
+  c1.home = ws
+  c1.workspaces = [ws]
+  c1.of.set(ws, [here, peer_a, peer_b])
+
+  let t0 = 1700000000000L
+  c1.found_not_lan(peer_a, t0)
+  debug_assert(c1.not_lan.get(peer_a) == Some(t0 + NOT_LAN_FIRST_MS), "first not_lan wait = NOT_LAN_FIRST_MS")
+  debug_assert(c1.not_lan_tries.get(peer_a) == Some(0), "first tries = 0")
+
+  // Reload into a fresh Copies instance at t0 + 4000ms: peer_a must remain backed off and excluded from targets.
+  let h2 = rw3_make_handle(data)
+  let p2 = host_mesh::PlaneInbox::new()
+  let e2 : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let c2 = cof_make_copies(data, p2, h2, e2)
+  c2.here = here
+  c2.home = ws
+  c2.workspaces = [ws]
+  c2.of.set(ws, [here, peer_a, peer_b])
+  c2.load_not_lan(t0 + 4000L)
+  debug_assert(c2.not_lan.get(peer_a) == Some(t0 + NOT_LAN_FIRST_MS), "persisted until restored")
+  debug_assert(c2.not_lan_tries.get(peer_a) == Some(0), "persisted tries restored")
+  let targets_after_restart = c2.targets(ws)
+  debug_assert(!station_common::str_array_contains(targets_after_restart, peer_a), "off-LAN peer skipped after restart")
+  debug_assert(station_common::str_array_contains(targets_after_restart, peer_b), "other peer still targeted")
+
+  // After expiry and second off-LAN finding, backoff doubles (tries 0 -> 1, wait = 2 * NOT_LAN_FIRST_MS).
+  let _ = c2.not_lan_over(t0 + NOT_LAN_FIRST_MS)
+  debug_assert(!c2.not_lan.contains(peer_a), "expired peer removed from not_lan")
+  // Verify not_lan_over wrote back removal so a fresh instance does not reload peer_a.
+  let c2_check = cof_make_copies(data, p2, h2, e2)
+  c2_check.load_not_lan(t0 + 4000L)
+  debug_assert(!c2_check.not_lan.contains(peer_a), "not_lan_over persisted removal")
+
+  c2.found_not_lan(peer_a, t0 + NOT_LAN_FIRST_MS)
+  debug_assert(c2.not_lan_tries.get(peer_a) == Some(1), "tries incremented across restart")
+  debug_assert(c2.not_lan.get(peer_a) == Some(t0 + NOT_LAN_FIRST_MS + 2L * NOT_LAN_FIRST_MS), "backoff doubled")
+
+  // lan_went clears and persists removal.
+  c2.lan_went(peer_a)
+  debug_assert(!c2.not_lan.contains(peer_a) && !c2.not_lan_tries.contains(peer_a), "lan_went clears in-memory state")
+  let c3 = cof_make_copies(data, p2, h2, e2)
+  c3.load_not_lan(t0 + NOT_LAN_FIRST_MS + 1000L)
+  debug_assert(!c3.not_lan.contains(peer_a), "lan_went persisted removal")
+
+  // Expired, over-NOT_LAN_MS, negative tries, and valid entries in one file: only valid entry loads.
+  let mixed = base_codec::json_stringify(base_codec::json_obj([
+    ("expired", base_codec::json_obj([("until", base_codec::json_int64(t0)), ("tries", base_codec::json_int(1))])),
+    ("too_far", base_codec::json_obj([("until", base_codec::json_int64(t0 + NOT_LAN_MS + 1L)), ("tries", base_codec::json_int(2))])),
+    ("neg_tries", base_codec::json_obj([("until", base_codec::json_int64(t0 + 5000L)), ("tries", base_codec::json_int(-1))])),
+    (peer_b, base_codec::json_obj([("until", base_codec::json_int64(t0 + NOT_LAN_MS)), ("tries", base_codec::json_int(6))])),
+  ]))
+  debug_assert(station_sys::write_file_atomic(not_lan_file(data), mixed.to_bytes()), "write mixed not-lan.json")
+  let c4 = cof_make_copies(data, p2, h2, e2)
+  c4.load_not_lan(t0)
+  debug_assert(!c4.not_lan.contains("expired"), "expired ignored")
+  debug_assert(!c4.not_lan.contains("too_far"), "> NOT_LAN_MS ignored")
+  debug_assert(!c4.not_lan.contains("neg_tries"), "negative tries ignored")
+  debug_assert(c4.not_lan.get(peer_b) == Some(t0 + NOT_LAN_MS) && c4.not_lan_tries.get(peer_b) == Some(6), "valid boundary entry loaded")
+
+  // Corrupt JSON is safely ignored.
+  debug_assert(station_sys::write_file_atomic(not_lan_file(data), "{not valid json".to_bytes()), "write corrupt json")
+  let c5 = cof_make_copies(data, p2, h2, e2)
+  c5.load_not_lan(t0)
+  debug_assert(c5.not_lan.length() == 0, "corrupt JSON safely ignored")
+
+  h1.stop()
+  h2.stop()
+  let _ = remove_tree_under_root(parent, data)
+}

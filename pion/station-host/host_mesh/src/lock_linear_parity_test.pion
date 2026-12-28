@@ -42,7 +42,7 @@ fn llp_store(ws : String, chain : Array[form::Json], logs : Array[(String, Array
 
 fn llp_viewer(ws : String, sub : String, role : String, base_seed : Bytes, ep_tag : Int) -> Viewer {
   let ep = lp_pub_hex(lp_seed(ep_tag))
-  Viewer::{
+  Viewer::{ managed_by_org: false, org_mode: "",
     sub: sub,
     email: sub + "@example.com",
     name: sub,

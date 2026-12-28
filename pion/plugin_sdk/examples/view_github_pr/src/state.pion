@@ -1,0 +1,361 @@
+import "plugin_proto" as proto
+
+// What the page keeps between calls. The app holds it, the plugin keeps nothing itself: `s` is what is known, `prs`,
+// `files` and the four of checks are the lists as they are drawn (the tree leaves them to the state, `proto::tree_over_state`). A
+// press has fuel for so much, so a list is made and said once, as it is read, and a press says only what it changed.
+
+/// What is known of the person's sign-in: not asked yet, signed in, signed out, or not to be had here (a browser).
+let SIGN_UNKNOWN : String = ""
+let SIGN_IN : String = "in"
+let SIGN_OUT : String = "out"
+let SIGN_NOWHERE : String = "nowhere"
+
+/// What the app keeps for a view at most.
+let STATE_BYTES : Int = 65536
+
+/// The bytes each list may take of them, 58,000 in all; what is over is said to be left out. The rest is for what else is
+/// kept, 5,500 with the longest title and path there are here: a test holds the most of everything at once.
+let PRS_BYTES_MOST : Int = 16000
+let FILES_BYTES_MOST : Int = 21000
+let CHECKS_BYTES_MOST : Int = 17000
+
+/// What checks that failed may take over that: they are told before any other.
+let CHECKS_BYTES_OVER : Int = 4000
+
+/// The most bytes of a title and of a check's name, cut past them (`short`); and of a path, which is held against GitHub's
+/// and so never cut: files from a longer one on are left out.
+let TITLE_BYTES_MOST : Int = 800
+let CHECK_BYTES_MOST : Int = 200
+let PATH_BYTES_MOST : Int = 1000
+
+/// `text`, or as many whole characters of it as `most` bytes hold.
+fn short(text : String, most : Int) -> String {
+  if text.length() <= most {
+    return text
+  }
+  let mut end = most
+  // (a byte within a character is 0x80 to 0xBF)
+  while end > 0 && (text.code_unit_at(end) & 0xC0) == 0x80 {
+    end -= 1
+  }
+  text.slice(0, end) + "…"
+}
+
+/// A list as the state holds it: its rows' JSON text, written as they are read and handed back as it came, and how many.
+struct Rows {
+  text : proto::Json
+  n : Int
+}
+
+fn no_rows() -> Rows {
+  Rows::{ text: proto::Json::Arr([]), n: 0 }
+}
+
+/// The list of state value `key`, which `held` (the state's `s`) counts.
+fn rows_of(view : proto::Json, held : proto::Json, key : String) -> Rows {
+  Rows::{ text: proto::jget(view, key).unwrap_or(proto::Json::Arr([])), n: proto::jint_or(held, key, 0L).to_int() }
+}
+
+/// Row `i`, read.
+fn Rows::row(self : Rows, i : Int) -> proto::Json {
+  match proto::json_item(self.text, i) {
+    Some(row) => proto::json_read(row)
+    None => proto::Json::Null
+  }
+}
+
+/// Rows being written, no more than `most` bytes of them.
+struct RowsText {
+  sb : StringBuilder
+  most : Int
+  mut n : Int
+  /// Where the rows that fit end, and whether one did not.
+  mut end : Int
+  mut full : Bool
+}
+
+fn rows_text(most : Int) -> RowsText {
+  let sb = StringBuilder::new()
+  sb.write_string("[")
+  RowsText::{ sb, most, n: 0, end: 1, full: false }
+}
+
+/// A row begun with its title.
+fn RowsText::begin(self : RowsText, title : String) -> Unit {
+  self.sb.write_string(if self.n == 0 { "{\"title\":" } else { ",{\"title\":" })
+  proto::write_json_str(self.sb, title)
+}
+
+fn RowsText::put(self : RowsText, key : String, v : String) -> Unit {
+  self.sb.write_string(key)
+  proto::write_json_str(self.sb, v)
+}
+
+/// The row ended: kept where there was room for it, and nothing after one there was none for.
+fn RowsText::end_row(self : RowsText) -> Unit {
+  self.sb.write_string("}")
+  if self.sb.length() > self.most {
+    self.full = true
+  } else if !self.full {
+    self.n += 1
+    self.end = self.sb.length()
+  }
+}
+
+fn RowsText::rows(self : RowsText) -> Rows {
+  let text = self.sb.to_string()
+  Rows::{ text: proto::Json::Kept((if self.end == text.length() { text } else { text.slice(0, self.end) }) + "]"), n: self.n }
+}
+
+/// `more` after what list `text` holds.
+fn joined(text : proto::Json, more : Rows) -> proto::Json {
+  if more.n == 0 {
+    return text
+  }
+  let (a, b) = (proto::json_text(text), proto::json_text(more.text))
+  if a.length() <= 2 { more.text } else { proto::Json::Kept(a.slice(0, a.length() - 1) + "," + b.slice(1, b.length())) }
+}
+
+struct St {
+  mut lang : String
+  mut sign : String
+  /// Why the person is signed out, or the last sign-in failed: a failure's code, `lost` or `left`; signed in, `stays`
+  /// where signing out did not work.
+  mut why : String
+  mut me : String
+  /// When the list was read (0: never), its rows (`pr_text`), and how many there are in all.
+  mut at : Int64
+  mut prs : Rows
+  mut total : Int64
+  /// Why the list was not read the last time.
+  mut err : String
+  /// Where the app may read private repositories (read only where there is no pull request to show).
+  mut scopes : Array[proto::Json]
+  /// Counts what was asked, so an answer that comes late is told from the one waited for: the last list, the last pull
+  /// request, the last file, and the last of whether someone is signed in, a sign-in and a sign-out.
+  mut turn : Int64
+  mut sign_turn : Int64
+  mut list_turn : Int64
+  mut open_turn : Int64
+  mut file_turn : Int64
+  /// The pull request open, if any.
+  mut open : Option[Pr]
+  /// The lists changed since they were taken from the state.
+  mut new_prs : Bool
+  mut new_files : Bool
+  mut new_checks : Bool
+}
+
+/// The state values that say a read is under way: the list's, and the open pull request's.
+let LIST_READING : String = "reading"
+let PR_READING : String = "readingPr"
+
+let CHECKS_KEYS : Array[String] = ["checksBad", "checksRun", "checksOk", "checksRest"]
+
+struct Pr {
+  repo : String
+  number : Int64
+  mut title : String
+  mut stands : String
+  mut updated : Int64
+  /// Whether its files were read, and why they were not the last time.
+  mut read : Bool
+  mut err : String
+  /// Its rows (`file_text`), and how many files there are in all.
+  mut files : Rows
+  mut files_total : Int64
+  /// What is said under them.
+  mut files_foot : Array[proto::Json]
+  /// Its checks' rows (`check_text`): what failed, what still runs, what passed, the rest (`CHECKS_KEYS`, in the order they
+  /// are drawn); what is said under them, and how many bytes they take.
+  checks : Array[proto::Json]
+  mut checks_foot : Array[proto::Json]
+  mut checks_bytes : Int
+  mut checks_n : Int
+  /// The path of the file unfolded ("": none), its place among the rows, and whether what is shown of it is from before
+  /// the pull request was read again.
+  mut file : String
+  mut place : Int
+  mut stale : Bool
+  /// Where the next page of what was just read begins ("": there is none); not kept.
+  mut next : String
+}
+
+fn st_new() -> St {
+  St::{ lang: "", sign: SIGN_UNKNOWN, why: "", me: "", at: 0L, prs: no_rows(), total: 0L, err: "", scopes: [], turn: 0L, sign_turn: 0L, list_turn: 0L, open_turn: 0L, file_turn: 0L, open: None, new_prs: false, new_files: false, new_checks: false }
+}
+
+/// `made` of each of CHECKS_KEYS.
+fn each_check(made : (String) -> proto::Json) -> Array[proto::Json] {
+  let out : Array[proto::Json] = []
+  for k in CHECKS_KEYS {
+    out.push(made(k))
+  }
+  out
+}
+
+fn no_checks() -> Array[proto::Json] {
+  each_check(fn(_ : String) -> proto::Json { proto::Json::Arr([]) })
+}
+
+/// The pull request of row `row`, nothing of it read.
+fn pr_new(row : proto::Json) -> Pr {
+  let (repo, number) = pr_of_id(proto::jstr_or(row, "id", ""))
+  Pr::{ repo, number, title: proto::jstr_or(row, "title", ""), stands: proto::jstr_or(row, "stands", ""), updated: proto::jint_or(row, "updated", 0L), read: false, err: "", files: no_rows(), files_total: 0L, files_foot: [], checks: no_checks(), checks_foot: [], checks_bytes: 0, checks_n: 0, file: "", place: 0, stale: false, next: "" }
+}
+
+/// The state in `view`, what the app holds; one not ours, or none, is a new one.
+fn st_of(view : proto::Json) -> St {
+  let st = st_new()
+  let j = proto::jget(view, "s").unwrap_or(proto::Json::Null)
+  let text = fn(k : String) { proto::jstr_or(j, k, "") }
+  let num = fn(k : String) { proto::jint_or(j, k, 0L) }
+  st.lang = text("lang")
+  st.sign = text("sign")
+  st.why = text("why")
+  st.me = proto::jstr_or(view, "me", "")
+  st.at = num("at")
+  st.prs = rows_of(view, j, "prs")
+  st.total = num("total")
+  st.err = text("err")
+  st.scopes = proto::jarr(j, "scopes")
+  st.turn = num("turn")
+  st.sign_turn = num("signTurn")
+  st.list_turn = num("listTurn")
+  st.open_turn = num("openTurn")
+  st.file_turn = num("fileTurn")
+  match proto::jget(j, "open") {
+    Some(o) =>
+    st.open = Some(Pr::{
+      repo: proto::jstr_or(o, "repo", ""),
+      number: proto::jint_or(o, "number", 0L),
+      title: proto::jstr_or(view, "title", ""),
+      stands: proto::jstr_or(o, "stands", ""),
+      updated: proto::jint_or(o, "updated", 0L),
+      read: proto::jbool(o, "read").unwrap_or(false),
+      err: proto::jstr_or(o, "err", ""),
+      files: rows_of(view, o, "files"),
+      files_total: proto::jint_or(o, "filesTotal", 0L),
+      files_foot: proto::jarr(view, "filesFoot"),
+      checks: each_check(fn(k : String) -> proto::Json { proto::jget(view, k).unwrap_or(proto::Json::Arr([])) }),
+      checks_foot: proto::jarr(view, "checksFoot"),
+      checks_bytes: proto::jint_or(o, "checksBytes", 0L).to_int(),
+      checks_n: proto::jint_or(o, "checks", 0L).to_int(),
+      file: proto::jstr_or(o, "file", ""),
+      place: proto::jint_or(o, "place", 0L).to_int(),
+      stale: proto::jbool(o, "stale").unwrap_or(false),
+      next: "",
+    })
+    None => ()
+  }
+  st
+}
+
+/// What of `st` the app is to keep: the lists only where they changed.
+fn st_patch(st : St) -> Array[(String, proto::Json)] {
+  let s = [
+    ("lang", proto::js(st.lang)),
+    ("sign", proto::js(st.sign)),
+    ("why", proto::js(st.why)),
+    ("at", proto::ji(st.at)),
+    ("prs", proto::ji(st.prs.n.to_int64())),
+    ("total", proto::ji(st.total)),
+    ("err", proto::js(st.err)),
+    ("scopes", proto::Json::Arr(st.scopes)),
+    ("turn", proto::ji(st.turn)),
+    ("signTurn", proto::ji(st.sign_turn)),
+    ("listTurn", proto::ji(st.list_turn)),
+    ("openTurn", proto::ji(st.open_turn)),
+    ("fileTurn", proto::ji(st.file_turn)),
+  ]
+  if st.open is Some(p) {
+    s.push((
+      "open",
+      proto::obj([
+        ("repo", proto::js(p.repo)),
+        ("number", proto::ji(p.number)),
+        ("stands", proto::js(p.stands)),
+        ("updated", proto::ji(p.updated)),
+        ("read", proto::Json::Bool(p.read)),
+        ("err", proto::js(p.err)),
+        ("files", proto::ji(p.files.n.to_int64())),
+        ("filesTotal", proto::ji(p.files_total)),
+        ("checksBytes", proto::ji(p.checks_bytes.to_int64())),
+        ("checks", proto::ji(p.checks_n.to_int64())),
+        ("file", proto::js(p.file)),
+        ("place", proto::ji(p.place.to_int64())),
+        ("stale", proto::Json::Bool(p.stale)),
+      ]),
+    ))
+  }
+  let out = [("s", proto::obj(s)), ("me", proto::js(st.me)), ("title", proto::js(match st.open { Some(p) => p.title, None => "" }))]
+  if st.new_prs {
+    out.push(("prs", st.prs.text))
+  }
+  if st.new_files {
+    let (files, foot) = match st.open {
+      Some(p) => (p.files.text, p.files_foot)
+      None => (proto::Json::Arr([]), [])
+    }
+    out.push(("files", files))
+    out.push(("filesFoot", proto::Json::Arr(foot)))
+  }
+  if st.new_checks {
+    let (lists, foot) = match st.open {
+      Some(p) => (p.checks, p.checks_foot)
+      None => (no_checks(), [])
+    }
+    for i, k in CHECKS_KEYS {
+      out.push((k, lists[i]))
+    }
+    out.push(("checksFoot", proto::Json::Arr(foot)))
+  }
+  out
+}
+
+fn St::list(self : St, prs : Rows) -> Unit {
+  self.prs = prs
+  self.new_prs = true
+}
+
+/// `p` open, or none.
+fn St::opens(self : St, p : Option[Pr]) -> Unit {
+  self.open = p
+  self.new_files = true
+  self.new_checks = true
+}
+
+/// Nothing kept of the person who was signed in.
+fn st_forget(st : St, why : String) -> Unit {
+  st.sign = SIGN_OUT
+  st.why = why
+  st.me = ""
+  st.at = 0L
+  st.list(no_rows())
+  st.total = 0L
+  st.err = ""
+  st.scopes = []
+  st.opens(None)
+  st.list_turn = 0L
+  st.open_turn = 0L
+  st.file_turn = 0L
+}
+
+fn st_next(st : St) -> Int64 {
+  st.turn += 1L
+  st.turn
+}
+
+/// As many of `xs` from the first as take no more than `most` bytes of the state.
+fn within(xs : Array[proto::Json], most : Int) -> Array[proto::Json] {
+  let out : Array[proto::Json] = []
+  let mut n = 0
+  for x in xs {
+    n += proto::json_len(x) + 1
+    if n > most {
+      break
+    }
+    out.push(x)
+  }
+  out
+}

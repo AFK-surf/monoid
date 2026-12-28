@@ -19,6 +19,58 @@ fn device_owner_sub(lock_state : lock::LockState, device : String, sig_key : Str
   None
 }
 
+// Seal waiting save `req_id` anew to its owner's devices as the store keeps their certificates now, its vault said once
+// theirs is on (secrets.ts `#sealSave`): the request as written, or None where nothing changed, it waits no more or a
+// reset overtook it. Both the certificate and the request are read and written in one transaction, so a certificate
+// published or a decision made on another connection is never written over.
+fn VaultActor::seal_waiting_save(
+  self : VaultActor,
+  db : sql_db::Db,
+  ws : String,
+  req_id : String,
+  staged_fields : base_codec::Json,
+  lock_state : lock::LockState,
+  owner_sub : String,
+  owner_devs : Array[String],
+  gen_before : Int64,
+) -> Result[Option[base_codec::Json], GrantError] {
+  let overtaken = fn(tx : sql_db::Db) -> Result[Bool, GrantError] {
+    Ok(effective_reset_gen_grant(self.handover, tx, ws, owner_sub)? != gen_before || !lock_person_matches_winning_reset_in_tx(tx, ws, owner_sub, lock_state, handover=Some(self.handover))?)
+  }
+  db.tx_err(fn(tx : sql_db::Db) -> Result[Option[base_codec::Json], GrantError] {
+    if overtaken(tx)? { return Ok(None) }
+    let fresh_row = match tx.first("SELECT body FROM vault_requests WHERE ws=? AND id=? AND status='pending'", [text(ws), text(req_id)]) {
+      Ok(Some(r)) => r
+      Ok(None) => return Ok(None)
+      Err(_) => return Err(Storage)
+    }
+    let fresh_raw = row_text(fresh_row, "body")
+    let fresh = from_row(fresh_row, "body")?
+    let sealed_arr = seal_save_for_devices(tx, ws, req_id, staged_fields, lock_state, owner_sub, owner_devs)?
+    if overtaken(tx)? { return Ok(None) }
+    let updated_fields : Array[(String, base_codec::Json)] = match fresh {
+      Obj(fs) => {
+        let copy : Array[(String, base_codec::Json)] = []
+        for kv in fs { copy.push(kv) }
+        copy
+      }
+      _ => return Ok(None)
+    }
+    base_codec::json_obj_set(updated_fields, "sealed", base_codec::json_arr(sealed_arr))
+    if sealed_arr.length() > 0 && field(fresh, "vault") == "" {
+      base_codec::json_obj_set(updated_fields, "vault", text(choose_owner_vault(tx, lock_state, owner_sub, owner_devs)?))
+    }
+    let updated = base_codec::json_obj(updated_fields)
+    let updated_raw = base_codec::json_stringify(updated)
+    if updated_raw == fresh_raw { return Ok(None) }
+    match write_request(tx, "UPDATE vault_requests SET body=?1 WHERE ws=?2 AND id=?3 AND status='pending' AND body=?4", [text(updated_raw), text(ws), text(req_id), text(fresh_raw)]) {
+      Ok(1) => Ok(Some(updated))
+      Ok(_) => Ok(None)
+      Err(_) => Err(Storage)
+    }
+  }, storage)
+}
+
 // Re-seal this owner's waiting `unsaved` secret saves when one of their devices publishes a box certificate
 // (`PUT /vault/boxes` -> `secrets.ts:boxed`). Uses the same `unsaved_key` (`ws + "\n" + req_id`) written by
 // `request_save_in_db`, reads ONLY matching waiting request IDs via PK lookup (never scanning other owners'
@@ -41,39 +93,46 @@ fn VaultActor::boxed_in_db(
     Some(s) => s
     None => return true
   }
-  let owner_email = match lock_state.members.get(owner_sub) {
-    Some(m) => jscase::lower(m.email.trim())
-    None => ""
-  }
-  if owner_email == "" { return true }
+  if !lock_state.members.contains(owner_sub) { return true }
+  let owners = request_owners(db, ws, Some(lock_state))
+  // (one staged by a station from before says an email alone: any of theirs, its request then says whose it is)
+  let emails = account_emails(db, ws, owner_sub, "", "", Some(lock_state))
+  let others = fn(owner : String, sub : String) -> Bool { if sub != "" { sub != owner_sub } else { owner != "" && !emails.contains(owner) } }
 
+  // (a save being made holds `held` from its row's write to its fields' being kept: one whose row was written before
+  // this certificate is waited for, or it would be sealed by neither)
+  self.held.with_lock(fn(_entries) { () })
   let cand_ids : Array[String] = []
   let cand_fields : Map[String, String] = Map::new()
   let scoped_ids : Map[String, Bool] = Map::new()
-  let staged = self.unsaved.lock()
-  for key in staged.keys() {
-    let (k_ws, req_id) = split_unsaved_key(key)
-    if k_ws == ws {
-      scoped_ids.set(req_id, true)
-      let (entry_owner, raw_fields) = unsaved_unpack(staged.get(key).unwrap_or(""))
-      if entry_owner != "" && entry_owner != owner_email { continue }
-      if !cand_fields.contains(req_id) { cand_ids.push(req_id) }
-      cand_fields.set(req_id, raw_fields)
+  self.unsaved.with_lock(fn(staged) {
+    for key in staged.keys() {
+      let (k_ws, req_id) = split_unsaved_key(key)
+      if k_ws == ws {
+        scoped_ids.set(req_id, true)
+        let (entry_owner, entry_sub, raw_fields) = unsaved_whose(staged.get(key).unwrap_or(""))
+        if others(entry_owner, entry_sub) { continue }
+        if !cand_fields.contains(req_id) { cand_ids.push(req_id) }
+        cand_fields.set(req_id, raw_fields)
+      }
     }
-  }
-  for key in staged.keys() {
-    let (k_ws, req_id) = split_unsaved_key(key)
-    if k_ws == "" && !scoped_ids.contains(req_id) {
-      let (entry_owner, raw_fields) = unsaved_unpack(staged.get(key).unwrap_or(""))
-      if entry_owner != "" && entry_owner != owner_email { continue }
-      if !cand_fields.contains(req_id) { cand_ids.push(req_id) }
-      cand_fields.set(req_id, raw_fields)
+    for key in staged.keys() {
+      let (k_ws, req_id) = split_unsaved_key(key)
+      if k_ws == "" && !scoped_ids.contains(req_id) {
+        let (entry_owner, entry_sub, raw_fields) = unsaved_whose(staged.get(key).unwrap_or(""))
+        if others(entry_owner, entry_sub) { continue }
+        if !cand_fields.contains(req_id) { cand_ids.push(req_id) }
+        cand_fields.set(req_id, raw_fields)
+      }
     }
-  }
-  self.unsaved.unlock()
+  })
   if cand_ids.length() == 0 { return true }
   cand_ids.sort()
 
+  let gen_before = match effective_reset_gen(self.handover, db, ws, owner_sub) {
+    Ok(g) => g
+    Err(_) => return false
+  }
   let owner_devs = locked_member_devices(lock_state, owner_sub)
   for req_id in cand_ids {
     let raw_fields = cand_fields.get(req_id).unwrap_or("")
@@ -84,7 +143,7 @@ fn VaultActor::boxed_in_db(
       Err(_) => { return false }
     }
     let body = match base_codec::json_parse(row_text(row, "body")) { Ok(v) => v; Err(_) => continue }
-    if jscase::lower(field(body, "owner").trim()) != owner_email { continue }
+    if !owners.is_of(body, owner_sub) { continue }
     if !(base_codec::json_get(body, "save") is Some(Obj(_))) { continue }
     let mut already_sealed = false
     match base_codec::json_get(body, "sealed") {
@@ -96,36 +155,10 @@ fn VaultActor::boxed_in_db(
       _ => ()
     }
     if already_sealed { continue }
-    let sealed_res = db.tx_err(fn(tx : sql_db::Db) -> Result[Option[base_codec::Json], GrantError] {
-      let fresh_row = match tx.first("SELECT body FROM vault_requests WHERE ws=? AND id=? AND status='pending'", [text(ws), text(req_id)]) {
-        Ok(Some(r)) => r
-        Ok(None) => return Ok(None)
-        Err(_) => return Err(Storage)
-      }
-      let fresh_raw = row_text(fresh_row, "body")
-      let fresh = from_row(fresh_row, "body")?
-      let sealed_arr = seal_save_for_devices(tx, ws, req_id, staged_fields, lock_state, owner_sub, owner_devs)?
-      let updated_fields : Array[(String, base_codec::Json)] = match fresh {
-        Obj(fs) => {
-          let copy : Array[(String, base_codec::Json)] = []
-          for kv in fs { copy.push(kv) }
-          copy
-        }
-        _ => return Ok(None)
-      }
-      base_codec::json_obj_set(updated_fields, "sealed", base_codec::json_arr(sealed_arr))
-      let updated = base_codec::json_obj(updated_fields)
-      let updated_raw = base_codec::json_stringify(updated)
-      if updated_raw == fresh_raw { return Ok(None) }
-      match write_request(tx, "UPDATE vault_requests SET body=?1 WHERE ws=?2 AND id=?3 AND status='pending' AND body=?4", [text(updated_raw), text(ws), text(req_id), text(fresh_raw)]) {
-        Ok(1) => Ok(Some(updated))
-        Ok(_) => Ok(None)
-        Err(_) => Err(Storage)
-      }
-    }, storage)
+    let sealed_res = self.seal_waiting_save(db, ws, req_id, staged_fields, lock_state, owner_sub, owner_devs, gen_before)
     match sealed_res {
       Ok(Some(updated)) => {
-        self.publish_reboxed_request(ws, req_id, updated)
+        self.publish_vault_request(ws, req_id, updated)
         match on_told { Some(f) => f(req_id); None => () }
       }
       Ok(None) => ()

@@ -1,0 +1,222 @@
+import "base_codec"
+import "form"
+import "host_runtime"
+import "lock"
+import "station_rules_bridge"
+import "station_sys"
+
+// What a station from before left says its owner's email alone (request_accounts.pion `RequestOwners`): whoever has that
+// email now sees, decides, is sealed and takes back nothing of it, unless it is known theirs alone. Each step goes
+// through the member door, as a device's request does. The Node station's twin: vault-request-doors.test.ts.
+
+let RD_MEI : String = "mei@example.com"
+let RD_ONLY : String = "only the person it is kept for decides it"
+
+fn rd_done(answer : (Int, String)) -> String { if answer.0 == 200 { "done" } else { field(pa_json(answer.1), "error") } }
+
+struct RdLeft {
+  save : String
+  browse : String
+  cross : String
+}
+
+fn RdLeft::all(self : RdLeft) -> Array[String] { [self.save, self.browse, self.cross] }
+
+// A secret to keep sealed to no device yet, a listing and a use of another workspace's, asked in a chat of Lin's as she
+// had lin@example.com, by a station from before. `known`: whether the chat says whose it was.
+fn rd_left(w : RaWorld, known : Bool = true) -> RdLeft {
+  w.boxes("alice", PA_NEW)
+  let caller = w.p.chat("s1", PA_OLD, "alice")
+  let save = ra_saved(w.save(caller))
+  let browse = match browse_request_in_db(w.p.db, caller, "w1", base_codec::json_obj([("reason", text("deploy"))]), RA_NOW + 5L, lock_state=Some(w.st)) { Ok(a) => a.request; Err(e) => panic(grant_error(e)) }
+  let cross = "{\"id\":\"r_cross\",\"ws\":\"w1\",\"session\":\"s1\",\"vault\":\"v_p\",\"item\":\"i_1\",\"mode\":\"proxy\",\"hosts\":[],\"at\":1700001000,\"status\":\"pending\",\"owner\":\"" + PA_OLD + "\",\"cross\":{\"workspace\":\"w2\"}}"
+  let _ = pa_ok(w.p.db.run("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w1','r_cross','s1','pending',?1)", [text(cross)]), "cross")
+  w.from_before(save)
+  w.from_before(browse)
+  let _ = pa_ok(w.p.db.run("UPDATE vault_requests SET body=json_remove(body,'$.sealed') WHERE id=?1", [text(save)]), "sealed to none")
+  let staged = unsaved_key("w1", save)
+  w.p.door.actor.unsaved.with_lock(fn(m) { match m.get(staged) { Some(raw) => m.set(staged, unsaved_pack(PA_OLD, unsaved_whose(raw).2)); None => panic("staged") } })
+  if !known { pa_ok(w.p.db.exec("DELETE FROM session_creators; DELETE FROM vault_plain_emails;"), "forgotten") }
+  RdLeft::{ save, browse, cross: "r_cross" }
+}
+
+fn RaWorld::status(self : RaWorld, id : String) -> String {
+  match pa_ok(self.p.db.first("SELECT status FROM vault_requests WHERE ws='w1' AND id=?1", [text(id)]), "status") { Some(r) => row_text(r, "status"); None => "none" }
+}
+
+// Every step of `m` on them, in the order a device makes them, and how they stand after.
+fn rd_tries(w : RaWorld, m : Member, left : RdLeft) -> Array[String] {
+  let out : Array[String] = []
+  for id in left.all() { if w.sees(m, id) { out.push("sees " + id) } }
+  out.push("keeps: " + rd_done(w.ask(m, "POST", "/saves", "{\"request\":\"" + left.save + "\",\"vault\":\"v_mei\"}")))
+  let listing = test_sign_vault_record(form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("w1")), ("request", form::Json::Str(left.browse)),
+    ("items", form::Json::Arr([browse_item("w2", "i_1")])), ("at", form::Json::Num(1700001000.0)),
+  ]), "stillfail-vault-browse/1", if m.sub == "alice" { w.lin_seed } else { w.mei_seed })
+  out.push("lists: " + rd_done(w.ask(m, "POST", "/browses", base_codec::json_stringify(listing))))
+  w.boxes(m.sub, m.email)
+  let st = w.st
+  let _ = w.p.door.actor.reconcile_carried_saves_in_db(w.p.db, fn(_ws : String) -> Option[lock::LockState] { Some(st) })
+  for dev in w.sealed_to(left.save) { out.push("sealed to " + dev) }
+  for id in left.all() { out.push("refuses: " + rd_done(w.denies(m, id)) + ", " + w.status(id)) }
+  out
+}
+
+fn rd_nothing(w : RaWorld, left : RdLeft, why : String) -> Unit {
+  let refused = "refuses: " + RD_ONLY + ", pending"
+  let got = rd_tries(w, ra_member("bob", PA_OLD), left).join("\n")
+  let want = ["keeps: " + RD_ONLY, "lists: only the owner's device in the lock may answer a browse request", refused, refused, refused].join("\n")
+  pa_must(got == want, why + ":\n" + got)
+}
+
+// The lock where security mode is off: the members' own, of those heard.
+fn rd_personal(w : RaWorld, mei : Bool = true) -> RaWorld {
+  let st = if mei { w.st } else {
+    let lin = match w.st.members.get("alice") { Some(m) => m.email; None => "" }
+    test_make_signed_genesis("w1", "alice", lin, VM_ALICE_DEV, w.lin_seed).0
+  }
+  RaWorld::{ ..w, st: lock::LockState::{ ..st, genesis: "" } }
+}
+
+test "left by a station from before: who was given another's email has nothing of what was asked of that one, in the lock under it too or not" (world : World) {
+  station_sys::set_world(world)
+  for roster in [PA_OLD, RD_MEI] {
+    let w = ra_world(PA_OLD, roster)
+    rd_nothing(w, rd_left(w), "Mei in the lock under " + roster)
+    w.p.done()
+  }
+}
+
+test "left by a station from before: the lock has the email for its new holder alone, the one before is known by a device, a chat, or not to be told" (world : World) {
+  station_sys::set_world(world)
+  for by in ["device", "chat", "damaged", "unreadable"] {
+    let w = ra_world(PA_NEW, PA_OLD)
+    let left = rd_left(w, known=by == "chat")
+    let path = w.p.dir + "/mesh/seen-devices.json"
+    if by == "device" { w.p.seen([("alice", PA_OLD)]) }
+    if by == "damaged" { w.p.seen_raw("{") }
+    if by == "unreadable" { pa_must(station_sys::mkdir_p(path), "a record that is no file") }
+    rd_nothing(w, left, by)
+    if by == "unreadable" { let _ = station_sys::rmdir(path) }
+    w.p.done()
+  }
+}
+
+test "left by a station from before: still its account's where that alone ever had the email" (world : World) {
+  station_sys::set_world(world)
+  let w = ra_world(PA_OLD, RD_MEI)
+  let left = rd_left(w)
+  let lin = ra_member("alice", PA_NEW)
+  for id in left.all() { pa_must(w.sees(lin, id), "asked of her: " + id) }
+  w.boxes("alice", PA_NEW)
+  let st = w.st
+  let _ = w.p.door.actor.reconcile_carried_saves_in_db(w.p.db, fn(_ws : String) -> Option[lock::LockState] { Some(st) })
+  pa_must(w.sealed_to(left.save) == [VM_ALICE_DEV], "sealed to her device")
+  for id in left.all() { pa_must(rd_done(w.denies(lin, id)) == "done", "hers to refuse: " + id) }
+  w.p.done()
+}
+
+// `m` starts their own vault over, from a new device of theirs.
+fn rd_starts_over(w : RaWorld, m : Member) -> (Int, String) {
+  let (old_log, new_log, new_sign) = (e2e_seed(61), e2e_seed(62), e2e_seed(162))
+  let new_dev = cg_ed_pub_hex(new_log)
+  let (old_root, old_e) = pr_make_person_genesis(m.sub, cg_ed_pub_hex(old_log), old_log, e2e_seed(161), 1000.0)
+  let (new_root, new_e) = pr_make_person_genesis(m.sub, new_dev, new_log, new_sign, 1010.0)
+  let files : Map[String, String] = Map::new()
+  files.set(w.p.dir + "/mesh/cloud.json", e2e_cloud_json("w1", "st1", m.sub, m.email, false))
+  files.set(w.p.dir + "/mesh/person-chains.json", base_codec::json_stringify(base_codec::json_obj([("chains", base_codec::json_obj([(old_root, base_codec::json_arr([station_rules_bridge::form_to_base(old_e)]))]))])))
+  let (_, reset) = e2e_sign_reset("w1", m.sub, 1L, "", old_root, new_root, new_dev, 2000L, new_sign)
+  let body = base_codec::json_obj([("reset", reset), ("toChain", base_codec::json_arr([station_rules_bridge::form_to_base(new_e)]))])
+  let st = w.st
+  w.p.door.actor.handover.previous_gone.store(1)
+  w.p.door.member_with(Member::{ ..m, device: new_dev }, "PUT", "/reset", "", base_codec::json_stringify(body), RA_NOW, "w1", fn() -> Bool { false },
+    fn(_ws : String) -> Option[lock::LockState] { Some(st) }, files=Some(e2e_mem_fs(files)))
+}
+
+fn rd_staged(w : RaWorld, id : String) -> Bool { w.p.door.actor.unsaved.with_lock(fn(m) { m.contains(unsaved_key("w1", id)) }) }
+
+test "left by a station from before: who was given another's email starts their vault over, and what waits for that one waits on" (world : World) {
+  station_sys::set_world(world)
+  for roster in [PA_OLD, RD_MEI] {
+    let w = rd_personal(ra_world(PA_OLD, roster))
+    let left = rd_left(w)
+    let (s, b) = rd_starts_over(w, ra_member("bob", PA_OLD))
+    pa_must(s == 200 && b.contains("\"cancelled\":[]"), b)
+    for id in left.all() { pa_must(w.status(id) == "pending", "not his to take back: " + id) }
+    pa_must(rd_staged(w, left.save), "her staged secret waits on")
+    w.p.done()
+  }
+  let own = rd_personal(ra_world(PA_OLD, RD_MEI))
+  let left = rd_left(own)
+  let (s, b) = rd_starts_over(own, ra_member("alice", PA_NEW))
+  pa_must(s == 200, b)
+  for id in left.all() { pa_must(own.status(id) == "withdrawn", "her own goes: " + id) }
+  pa_must(!rd_staged(own, left.save), "and what was staged for it")
+  own.p.done()
+}
+
+test "a vault its members share: to rename or delete there is asked of each, and one's own vault started over takes none back" (world : World) {
+  station_sys::set_world(world)
+  let w = rd_personal(ra_world(PA_OLD, RD_MEI))
+  let db = w.p.db
+  let _ = pa_ok(db.run("INSERT INTO vaults(ws,id,seq,body) VALUES('w1','v_shared',0,?1)", [text("{\"epoch\":0,\"owner\":\"alice\",\"members\":[\"alice\",\"bob\"],\"scope\":\"workspace\"}")]), "vault")
+  for item in [("i_1", "API"), ("i_2", "DB")] {
+    let _ = pa_ok(db.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES('w1','v_shared',?1,0,?2)", [text(item.0), text("{\"epoch\":0,\"listing\":" + vm_listing(item.1, false) + "}")]), "item")
+  }
+  let caller = w.p.chat("s1", PA_OLD, "alice")
+  let renamed = ra_saved(request_describe_in_db(db, caller, "w1", base_codec::json_obj([("item", text("API")), ("about", text("Deploys")), ("reason", text("clearer"))]), RA_NOW, is_plain=false, lock_state=Some(w.st), said=None))
+  let removed = ra_saved(request_delete_in_db(db, caller, "w1", base_codec::json_obj([("item", text("DB")), ("reason", text("unused"))]), RA_NOW + 5L, is_plain=false, lock_state=Some(w.st), said=None))
+  let (lin, mei) = (ra_member("alice", PA_NEW), ra_member("bob", RD_MEI))
+  for id in [renamed, removed] { pa_must(w.sees(lin, id) && w.sees(mei, id), "asked of each member: " + id) }
+  let (s, b) = rd_starts_over(w, lin)
+  pa_must(s == 200, b)
+  for id in [renamed, removed] { pa_must(w.status(id) == "pending" && w.sees(mei, id), "still asked: " + id) }
+  w.p.done()
+}
+
+test "security mode off, one whose own lock is not heard yet: refuses what is kept for them, never another's under the same email" (world : World) {
+  station_sys::set_world(world)
+  let mei = ra_member("bob", PA_OLD)
+  let theirs = ra_world(PA_OLD, PA_OLD)
+  let left = rd_left(theirs, known=false)
+  let w = rd_personal(theirs, mei=false)
+  for id in left.all() { pa_must(rd_done(w.denies(mei, id)) == RD_ONLY && w.status(id) == "pending", "hers in the lock: " + id) }
+  w.p.done()
+
+  let same = ra_world(PA_NEW, PA_OLD)
+  let kept = rd_left(same, known=false)
+  let own = rd_personal(same, mei=false)
+  // (one says his account, under an email he has no more; the others an email alone, which no other had)
+  let _ = pa_ok(own.p.db.run("UPDATE vault_requests SET body=json_set(body,'$.ownerSub','bob','$.owner','mei.before@example.com') WHERE id=?1", [text(kept.save)]), "his")
+  for id in kept.all() { let said = rd_done(own.denies(mei, id)); pa_must(said == "done", "his: " + said) }
+  own.p.done()
+
+  // (where another may have had it, which the record of the devices cannot tell: not his to refuse)
+  let lost = ra_world(PA_NEW, PA_OLD)
+  let doubtful = rd_left(lost, known=false)
+  let damaged = rd_personal(lost, mei=false)
+  damaged.p.seen_raw("{")
+  pa_must(rd_done(damaged.denies(mei, doubtful.browse)) == RD_ONLY, "whose it is cannot be told")
+  damaged.p.done()
+}
+
+test "no lock held here: a listing is asked of the chat's account, and refused where that cannot be told" (world : World) {
+  station_sys::set_world(world)
+  let asked = fn(w : RaWorld, sub : String) -> Result[String, GrantError] {
+    match browse_request_in_db(w.p.db, w.p.chat("s1", PA_OLD, sub), "w1", base_codec::json_obj([("reason", text("deploy"))]), RA_NOW) { Ok(a) => Ok(field(w.body(a.request), "ownerSub")); Err(e) => Err(e) }
+  }
+  let two = ra_world(PA_OLD, RD_MEI)
+  two.p.seen([("alice", PA_OLD), ("bob", PA_OLD)])
+  pa_must(asked(two, "") is Err(Refused(403, _)), "more than one had it")
+  two.p.done()
+  let damaged = ra_world(PA_OLD, RD_MEI)
+  damaged.p.seen_raw("{")
+  pa_must(asked(damaged, "") is Err(Refused(403, _)), "others may have had it")
+  damaged.p.done()
+  for whose in [("", "alice"), ("bob", "bob")] {
+    let one = ra_world(PA_OLD, RD_MEI)
+    one.p.seen([("alice", PA_OLD)])
+    match asked(one, whose.0) { Ok(sub) => pa_must(sub == whose.1, "its account: " + sub); Err(e) => panic(grant_error(e)) }
+    one.p.done()
+  }
+}

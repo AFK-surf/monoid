@@ -1,0 +1,222 @@
+import "base_codec"
+import "os"
+import "sql_db"
+
+// `RevIndex::write` a batch of keys at a time and its tombstone rows one at a time: revisions, counts, NUL keys, keys
+// given twice within and across batches, the streamed age candidates and their errors as when everything was read
+// first, and the memory a write holds no longer growing with the index.
+
+fn cs_db() -> sql_db::Db { match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) } }
+
+fn cs_key(i : Int) -> String { "stillfail\u{0}task\u{0}" + i.to_string() }
+
+fn cs_hex(i : Int) -> String { bytes_hex_lower(cs_key(i).to_bytes()) }
+
+fn cs_thread(i : Int, v : String) -> String { "{\"thread\":" + i.to_string() + v + "}" }
+
+fn cs_write(db : sql_db::Db, index : RevIndex, given : Array[(String, String, String)], drop : (base_codec::Json) -> Bool, scan : Bool) -> Result[Int, String] {
+  db.tx_err(fn(_t : sql_db::Db) -> Result[Int, String] { index.write(given, drop, scan=scan) }, index_db_err)
+}
+
+// Every row as kept: key hex, rev, removed, body; and the index's rev.
+fn cs_dump(db : sql_db::Db, name : String) -> String {
+  let sb = StringBuilder::new()
+  match db.each_row("SELECT lower(hex(CAST(key AS BLOB))), rev, removed, json FROM " + name + " ORDER BY rowid", [], fn(cur : sql_db::RowCursor) -> Unit {
+    sb.write_string(cur.str(0) + "|" + cur.i64(1, -1L).to_string() + "|" + cur.i64(2, -1L).to_string() + "|" + cur.str(3) + "\n")
+  }) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  match db.first("SELECT value FROM meta WHERE key = ?1", [base_codec::json_str(name + ".rev")]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "value") { Str(s) => sb.write_string("rev=" + s); _ => () }
+    _ => ()
+  }
+  sb.to_string()
+}
+
+fn cs_res(r : Result[Int, String]) -> String { match r { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" } }
+
+fn cs_rev_of(index : RevIndex, hex : String) -> (Int64, Bool, String) {
+  let rows = match index.since(0L, 100000) { Ok(r) => r; Err(e) => panic(e) }
+  for r in rows { if r.key_hex == hex { return (r.rev, r.removed, r.json) } }
+  (-1L, false, "")
+}
+
+test "comma-index-stream: NUL keys and keys given twice within and across a 256-key batch keep revisions and counts" {
+  let db = cs_db()
+  let index = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  let all : Array[(String, String, String)] = []
+  for i in 0..<600 { all.push((cs_key(i), "task", cs_thread(i, ""))) }
+  debug_assert(cs_write(db, index, all, fn(_r : base_codec::Json) -> Bool { false }, true) == Ok(600) && index.rev() == 600L, "600 rows, revisions 1..600")
+  let never = fn(_r : base_codec::Json) -> Bool { panic("a given row's body was judged") }
+  debug_assert(cs_write(db, index, all, never, true) == Ok(0), "unchanged NUL keys skipped with scan")
+  debug_assert(cs_write(db, index, all, never, false) == Ok(0) && index.rev() == 600L, "unchanged NUL keys skipped without scan")
+  // 300 given: k10 changed at 10 and again at 290 (another batch); k20 changed at 20 and the same at 270 (another
+  // batch); k30 changed at 30 and the same at 31 (one batch). k31, k270, k290 and k300.. are not given.
+  let given = fn() -> Array[(String, String, String)] {
+    let g : Array[(String, String, String)] = []
+    for i in 0..<300 {
+      let row = if i == 10 { (cs_key(10), "task", cs_thread(10, ",\"v\":2")) }
+      else if i == 290 { (cs_key(10), "task", cs_thread(10, ",\"v\":3")) }
+      else if i == 20 || i == 270 { (cs_key(20), "task", cs_thread(20, ",\"v\":2")) }
+      else if i == 30 || i == 31 { (cs_key(30), "task", cs_thread(30, ",\"v\":2")) }
+      else { (cs_key(i), "task", cs_thread(i, "")) }
+      g.push(row)
+    }
+    g
+  }
+  let thread_of = fn(r : base_codec::Json) -> Int64 { match base_codec::json_get(r, "thread") { Some(Num(d, _)) => d.to_int64(); _ => -1L } }
+  let drop = fn(r : base_codec::Json) -> Bool { let t = thread_of(r); t == 31L || t >= 595L }
+  // Without scan: the changes alone.
+  let db2 = cs_db()
+  let index2 = match RevIndex::open(db2, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  let _ = cs_write(db2, index2, all, fn(_r : base_codec::Json) -> Bool { false }, true)
+  debug_assert(cs_write(db2, index2, given(), drop, false) == Ok(4) && index2.rev() == 604L, "four writes, nothing tombstoned")
+  // With scan: the changes, then the tombstones in rowid order.
+  debug_assert(cs_write(db, index, given(), drop, true) == Ok(10) && index.rev() == 610L, "four writes and six tombstones")
+  debug_assert(cs_rev_of(index, cs_hex(10)) == (604L, false, cs_thread(10, ",\"v\":3")), "k10 written in both batches, the second last")
+  debug_assert(cs_rev_of(index, cs_hex(20)) == (602L, false, cs_thread(20, ",\"v\":2")), "k20 written once across batches")
+  debug_assert(cs_rev_of(index, cs_hex(30)) == (603L, false, cs_thread(30, ",\"v\":2")), "k30 written once within a batch")
+  debug_assert(cs_rev_of(index, cs_hex(31)).0 == 605L && cs_rev_of(index, cs_hex(31)).1, "k31 (a NUL key) tombstoned first")
+  for i in 595..<600 { debug_assert(cs_rev_of(index, cs_hex(i)) == ((i + 11).to_int64(), true, cs_thread(i, "")), "k" + i.to_string() + " tombstoned in order") }
+  debug_assert(cs_rev_of(index, cs_hex(290)) == (291L, false, cs_thread(290, "")), "k290 not given and kept")
+  // A tombstoned NUL key given again comes back.
+  debug_assert(cs_write(db, index, [(cs_key(31), "task", cs_thread(31, ""))], fn(_r : base_codec::Json) -> Bool { false }, false) == Ok(1) && cs_rev_of(index, cs_hex(31)) == (611L, false, cs_thread(31, "")), "k31 restored")
+  db.close()
+  db2.close()
+}
+
+// Usage rows across days and two stations with enough older days for the age index to leave them out, its marks made.
+fn cs_age_db(bad : Bool) -> sql_db::Db {
+  let db = cs_db()
+  let stats = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  match install_stats_age(db) { Ok(_) => (); Err(e) => panic(e) }
+  let seed : Array[(String, String, String)] = []
+  for i in 0..<300 { seed.push(("old\u{0}" + i.to_string(), "usage", "{\"day\":\"2026-01-01\",\"station\":\"st_a\",\"n\":" + i.to_string() + "}")) }
+  for i in 0..<40 {
+    let st = if i % 2 == 0 { "st_a" } else { "st_b" }
+    seed.push(("cur\u{0}" + i.to_string(), "usage", "{\"day\":\"2026-12-1" + (i % 5).to_string() + "\",\"station\":\"" + st + "\",\"n\":" + i.to_string() + "}"))
+  }
+  seed.push(("nostation\u{0}x", "usage", "{\"day\":\"2026-12-12\",\"n\":1}"))
+  if bad { seed.push(("bad\u{0}x", "usage", "null")) }
+  match db.tx_err(fn(_t : sql_db::Db) -> Result[Int, String] { stats.write(seed, fn(_r : base_codec::Json) -> Bool { false }, scan=false) }, index_db_err) { Ok(_) => (); Err(e) => panic(e) }
+  age_test_finish(db, lim=64)
+  debug_assert(match stats_age_ready(db, max_dirty=Some(0)) { Ok(b) => b; Err(e) => panic(e) }, "age index ready")
+  db
+}
+
+// A build's rows: some changed, some as kept, some new, the rest left for its tombstone rule.
+fn cs_age_given() -> Array[(String, String, String)] {
+  let g : Array[(String, String, String)] = []
+  for i in 0..<40 {
+    if i % 3 == 0 { continue }
+    let st = if i % 2 == 0 { "st_a" } else { "st_b" }
+    let extra = if i % 4 == 1 { ",\"v\":2" } else { "" }
+    g.push(("cur\u{0}" + i.to_string(), "usage", "{\"day\":\"2026-12-1" + (i % 5).to_string() + "\",\"station\":\"" + st + "\",\"n\":" + i.to_string() + extra + "}"))
+  }
+  g.push(("new\u{0}1", "usage", "{\"day\":\"2026-12-14\",\"station\":\"st_a\"}"))
+  g.push(("old\u{0}7", "usage", "{\"day\":\"2026-01-01\",\"station\":\"st_a\",\"n\":7,\"v\":2}"))
+  g
+}
+
+test "comma-index-stream: streamed age candidates write and tombstone as the candidates read first, scoped or not, and fail as they did" {
+  let from_day = "2026-12-11"
+  for scoped in [false, true] {
+    for bad in [false, true] {
+      let only : Option[Array[String]] = if scoped { Some(["st_a"]) } else { None }
+      let drop_err = fn(row : base_codec::Json) -> Result[Bool, String] {
+        let ge = stats_row_day_ge(row, from_day)?
+        Ok(ge && (match only { None => true; Some(sc) => sc.contains(field(row, "station")) }))
+      }
+      let run = fn(stream : Bool) -> (Result[Int, String], String, String) {
+        let db = cs_age_db(bad)
+        let stats = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+        let before = cs_dump(db, "stats_index")
+        let res = db.tx_err(fn(t : sql_db::Db) -> Result[Int, String] {
+          if stream {
+            stats.write(cs_age_given(), fn(_r : base_codec::Json) -> Bool { false }, each_candidate=Some(stats_age_each_candidate(t, from_day, stations=only)?), drop_err=Some(drop_err))
+          } else {
+            let pairs : Array[(String, String)] = []
+            for c in stats_age_candidates(t, from_day, stations=only)? { pairs.push((c.1, c.2)) }
+            stats.write(cs_age_given(), fn(_r : base_codec::Json) -> Bool { false }, candidates=Some(pairs), drop_err=Some(drop_err))
+          }
+        }, index_db_err)
+        let after = cs_dump(db, "stats_index")
+        db.close()
+        (res, before, after)
+      }
+      let (want, before, want_dump) = run(false)
+      let (got, _, got_dump) = run(true)
+      let label = "scoped=" + scoped.to_string() + " bad=" + bad.to_string()
+      debug_assert(got == want && got_dump == want_dump, label + ": streamed " + cs_res(got) + " vs read first " + cs_res(want))
+      if bad {
+        debug_assert(want == Err("Cannot read properties of null (reading 'day')") && got_dump == before, label + ": a row the rule fails on fails the write, rolled back")
+      } else {
+        let n = match want { Ok(n) => n; Err(e) => panic(e) }
+        debug_assert(n > 10 && got_dump != before, label + ": rows written and tombstoned: " + n.to_string())
+      }
+    }
+  }
+}
+
+// What the allocator holds live now: slabs, medium and large blocks.
+fn cs_live(w : World) -> Int64 {
+  let s = os::allocator_stats(w)
+  s.slab_live_bytes + s.med_live_bytes + s.large_live_bytes
+}
+
+// The most a write of an unchanged index held live beyond what it began with, looked at after each statement it ran
+// (the allocator's pages, so each test measures one write, its first large one).
+fn cs_peak(w : World, db : sql_db::Db, body : () -> Result[Int, String]) -> Int64 {
+  let base = cs_live(w)
+  let mut peak = 0L
+  db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    let d = cs_live(w) - base
+    if d > peak { peak = d }
+  }))
+  match db.tx_err(fn(_t : sql_db::Db) -> Result[Int, String] { body() }, index_db_err) {
+    Ok(n) => debug_assert(n == 0, "nothing changed: " + n.to_string())
+    Err(e) => panic(e)
+  }
+  db.set_query_observer(None)
+  peak
+}
+
+// 6000 usage rows of about 500 bytes, written and their age marks made: the rows, the bytes of their bodies, the index.
+fn cs_big() -> (Array[(String, String, String)], Int64, sql_db::Db, RevIndex) {
+  let pad = StringBuilder::new()
+  for _ in 0..<440 { pad.write_string("x") }
+  let given : Array[(String, String, String)] = []
+  let mut body_bytes = 0L
+  for i in 0..<6000 {
+    let json = "{\"day\":\"2026-12-1" + (i % 5).to_string() + "\",\"station\":\"st_a\",\"n\":" + i.to_string() + ",\"pad\":\"" + pad.to_string() + "\"}"
+    body_bytes = body_bytes + json.to_bytes().length().to_int64()
+    given.push(("stillfail\u{0}usage\u{0}" + i.to_string(), "usage", json))
+  }
+  let db = cs_db()
+  let stats = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  match install_stats_age(db) { Ok(_) => (); Err(e) => panic(e) }
+  match db.tx_err(fn(_t : sql_db::Db) -> Result[Int, String] { stats.write(given, fn(_r : base_codec::Json) -> Bool { false }, scan=false) }, index_db_err) { Ok(_) => (); Err(e) => panic(e) }
+  age_test_finish(db, lim=1024)
+  (given, body_bytes, db, stats)
+}
+
+fn cs_never(_r : base_codec::Json) -> Result[Bool, String] { Ok(false) }
+
+// Reading every active row before any write held each body (and its key) at once: more than the bodies' bytes. A batch
+// is 256 rows; what stays is the given keys' set.
+test "comma-index-stream: a whole scan of an unchanged index holds a batch of it, not the index whole" (w : World) {
+  let (given, body_bytes, db, stats) = cs_big()
+  let peak = cs_peak(w, db, fn() -> Result[Int, String] { stats.write(given, fn(_r : base_codec::Json) -> Bool { false }, drop_err=Some(cs_never)) })
+  debug_assert(peak < body_bytes / 3L, "the scan held " + peak.to_string() + " of " + body_bytes.to_string() + " bytes of bodies")
+  db.close()
+}
+
+test "comma-index-stream: the age candidates of an unchanged index are read one at a time, not held whole" (w : World) {
+  let (given, body_bytes, db, stats) = cs_big()
+  let peak = cs_peak(w, db, fn() -> Result[Int, String] {
+    stats.write(given, fn(_r : base_codec::Json) -> Bool { false }, each_candidate=Some(stats_age_each_candidate(db, "2026-12-01")?), drop_err=Some(cs_never))
+  })
+  debug_assert(peak < body_bytes / 3L, "the age candidates held " + peak.to_string() + " of " + body_bytes.to_string() + " bytes of bodies")
+  db.close()
+}

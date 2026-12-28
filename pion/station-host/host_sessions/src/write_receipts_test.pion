@@ -1,0 +1,235 @@
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "job_runs"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// Keyed writes done once across processes, as the sessions actor keeps them (write_receipts.pion). A second book over
+// one store is the next process.
+
+fn wrc_now() -> Int64 { host_shim::wall_ms() }
+
+fn wrc_book(db : sql_db::Db) -> host_mesh::OnceBook {
+  let book = host_mesh::OnceBook::new()
+  match book.recover(db, wrc_now()) { None => book; Some(e) => panic(e) }
+}
+
+fn wrc_rows(db : sql_db::Db, where_ : String) -> Int64 {
+  match db.first("SELECT COUNT(*) AS c FROM " + where_, []) { Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(n, _) => n.to_int64(); _ => -1L }; _ => panic("count " + where_) }
+}
+
+test "a write begun by the process before and never answered is told so, a removal is handed on to be looked at" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("write-receipts-begun")
+  let db = notices_store()
+  let inbox = host_mesh::PlaneInbox::new()
+  let first = wrc_book(db)
+  let paths = ["/threads/7/relay", "/slack/apps", "/slack/config-tokens", "/drive/remove"]
+  for path in paths {
+    let a = match first.take(move_ask(inbox, 1L, path, idem="k1"), path) { Some(a) => a; None => panic(path) }
+    match a.write_receipt() { Some(r) => debug_assert(r.begin(db, wrc_now()).is_ok(), path); None => panic(path) }
+  }
+  let owner = TurnOwner::{ ..wt_test_owner(dir), once: wrc_book(db) }
+  for c in [("/threads/7/relay", "relay"), ("/slack/apps", "slackApp"), ("/slack/config-tokens", "slackToken")] {
+    // (asked twice: the first retry's answer is not a done one)
+    for token in [2L, 3L] {
+      debug_assert(admit_member_write(w, db, owner, move_ask(inbox, token, c.0, idem="k1")).is_none(), "not done again: " + c.0)
+      let j = match base_codec::json_parse(move_answer(inbox, token, 409)) { Ok(j) => j; Err(e) => panic(e) }
+      debug_assert(field(j, "code") == "outcome_unknown" && field(prop(j, "errorCode"), "key") == "station.outcomeUnknown." + c.1, base_codec::json_stringify(j))
+      debug_assert(field(j, "error") != "" && !field(j, "error").contains("outcomeUnknown"), "said in words")
+    }
+    debug_assert(admit_member_write(w, db, owner, move_ask(inbox, 4L, c.0, idem="k2")).is_some(), "a new key is done: " + c.0)
+  }
+  match admit_member_write(w, db, owner, move_ask(inbox, 5L, "/drive/remove", idem="k1")) {
+    Some(a) => debug_assert(a.begun_before(), "known as begun")
+    None => panic("a removal is looked at")
+  }
+  db.close()
+}
+
+test "a schedule run now under a key: its answer is kept with the run, and the next process gives it with no second run" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = scratch("write-receipts-trigger")
+  let db = notices_store()
+  let notices = InboxNotices::new()
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:1/jobs/notify", jobs_tell(db, notices, fn(_ : String) -> Unit {}), fn(_ : station_jobs::JobRecord) -> Unit {})
+  let t0 = wrc_now()
+  let spec = match job_runs::parse_schedule(w, "every 1h", "UTC", "wake", t0) { Ok(s) => s; Err(e) => panic(e) }
+  let id = match schedule_insert(db, jobs, "", "live", "report", "", dir, job_runs::schedule_json(spec), "write it", job_runs::next_run_after(w, spec, t0), t0) { Ok(Some(i)) => i; _ => panic("made") }
+  let path = "/jobs/" + id + "/trigger"
+  let inbox = host_mesh::PlaneInbox::new()
+  let runs = "job_runs WHERE job_id = '" + id + "'"
+  let a = match wrc_book(db).take(move_ask(inbox, 1L, path, idem="k1"), path) { Some(a) => a; None => panic("taken") }
+  // An answer that is not kept takes the run back with it.
+  match db.exec("CREATE TRIGGER no_keep BEFORE INSERT ON kept_writes BEGIN SELECT RAISE(ABORT, 'injected'); END") { Ok(_) => (); Err(e) => panic(e.message) }
+  debug_assert(schedule_manage(db, jobs, notices, id, "trigger", base_codec::json_null(), t0, receipt=a.write_receipt()).is_err(), "not kept")
+  debug_assert(wrc_rows(db, runs) == 0L, "not run")
+  match db.exec("DROP TRIGGER no_keep") { Ok(_) => (); Err(e) => panic(e.message) }
+  let view = match schedule_manage(db, jobs, notices, id, "trigger", base_codec::json_null(), t0, receipt=a.write_receipt()) { Ok(v) => base_codec::json_stringify(v); Err(e) => panic(e.1) }
+  debug_assert(wrc_rows(db, runs) == 1L, "run once")
+  // (the process ends here, its answer never given)
+  debug_assert(wrc_book(db).take(move_ask(inbox, 2L, path, idem="k1"), path).is_none(), "answered from the store")
+  debug_assert(move_answer(inbox, 2L, 200) == view, "the same answer")
+  db.close()
+}
+
+test "a call to Slack may have been done where it gave no answer or failed of its own, never where it refused" {
+  let said = fn(code : String) -> Bool { slack_outcome_unknown(SlackFail::Said("apps.manifest.create", code, base_codec::json_null())) }
+  debug_assert(slack_outcome_unknown(SlackFail::Unreached("timed out")), "no answer")
+  for code in ["HTTP 500", "HTTP 503", "internal_error", "fatal_error", "service_unavailable", "request_timeout"] { debug_assert(said(code), code) }
+  for code in ["HTTP 429", "ratelimited", "invalid_auth", "invalid_manifest"] { debug_assert(!said(code), code) }
+  debug_assert(!slack_outcome_unknown(SlackFail::Words("station.connect.slackNoToken")), "refused here")
+}
+
+fn wrc_taken(book : host_mesh::OnceBook, inbox : host_mesh::PlaneInbox, token : Int64, path : String, body : String = "{}") -> (host_mesh::MemberAsk, host_mesh::WriteReceipt) {
+  let a = match book.take(move_ask(inbox, token, path, body=body, idem="k1"), path) { Some(a) => a; None => panic("taken: " + path) }
+  match a.write_receipt() { Some(r) => (a, r); None => panic("a receipt: " + path) }
+}
+
+test "keyed write: a removal that failed midway, asked again in the same process, takes away nothing put there since" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  // (Windows has no folder kept from its owner so)
+  if station_sys::os_name() == "win32" { return }
+  let dir = scratch("write-receipts-remove")
+  let (data, root) = (dir + "/data", dir + "/files")
+  ds_must(station_sys::mkdir_p(data) && station_sys::mkdir_p(root + "/report/shut"), "folders")
+  b2_write_json(data + "/config.json", "{\"drive\":{\"roots\":[\"" + root + "\"]}}")
+  ds_must(station_sys::chmod(root + "/report/shut", 0), "a folder that does not open")
+  let db = notices_store()
+  let book = wrc_book(db)
+  let inbox = host_mesh::PlaneInbox::new()
+  let box = wt_test_owner(data).box
+  let body = "{\"root\":\"" + root + "\",\"path\":\"report\",\"permanent\":true}"
+  let run = fn(token : Int64) -> Unit {
+    let (ask, _) = wrc_taken(book, inbox, token, "/drive/remove", body=body)
+    let done : Channel[Bool] = Channel::new(1)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        MemberDrive::{ drive: host_connects::DriveHttpState::open(data, 0L), data, ask, action: "remove", query: "", watches: None, box }.run(w, host_runtime::CancelToken::new())
+        let _ = done.send(true)
+      })
+      // (the actor's part: each step the removal asks, until it is through)
+      let mut through = false
+      while !through {
+        match box.recv_timeout(20L) { Ok(Some(KeptWrite(r, step))) => kept_write_step(Some(w), db, r, step); _ => () }
+        through = done.try_recv() is Ok(Some(_))
+      }
+      while true { match box.receive() { Some(KeptWrite(r, step)) => kept_write_step(Some(w), db, r, step); Some(_) => (); None => break } }
+    })
+  }
+  run(1L)
+  let _ = move_answer(inbox, 1L, 500)
+  ds_must(station_sys::chmod(root + "/report/shut", 448), "opens again")
+  ds_must((station_jobs::sys_fs().remove_dir_all)(root + "/report"), "the folder gone")
+  ds_must(station_sys::write_file_atomic(root + "/report", "new".to_bytes(), 384), "a new file by its name")
+  run(2L)
+  let told = move_answer(inbox, 2L, 409)
+  debug_assert(told.contains("\"code\":\"outcome_unknown\""), told)
+  debug_assert(read_text(root + "/report") == "new", "the new file is kept")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "keyed write: a configuration token added is answered so though the overview fails, at once, once waited for, or its asker gone" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = scratch("write-receipts-overview")
+  b2_write_json(dir + "/config.json", "{}")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let engine = r2_test_engine(dir, owner.events)
+  let path = "/slack/config-tokens"
+  let said = "{\"teamId\":\"T1\"}"
+  scope(w, fn(s : Scope) -> Unit {
+    // (how the overview fails, the worker's kept error, and whether the write waits for it)
+    for c in [(OverviewBuild::Err("no overview"), "", false), (OverviewBuild::NotReady, "no counts", false), (OverviewBuild::NotReady, "", true)] {
+      for live in [true, false] {
+        let _ = db.exec("DELETE FROM kept_writes")
+        let book = wrc_book(db)
+        let inbox = host_mesh::PlaneInbox::new()
+        let (ask, r) = wrc_taken(book, inbox, 1L, path)
+        debug_assert(r.begin(db, wrc_now()).is_ok(), "begun")
+        let pending = PendingOverviews::new()
+        if c.1 != "" { pending.failed_err = Some(c.1) }
+        let door = ConnectsDoor::new(dir, host_runtime::CancelToken::new(), owner.box, WaitPool::new(1, 1), None, owner.group_bridge)
+        let call = ConnectsCall::{ method: "POST", path, query: "", body: "{}", viewer: ask.viewer, lang: "", local: false, hub_enable: "", decision_models: "", idempotency_key: "k1" }
+        // (one reserved whose token is not in flight any more is one whose asker went)
+        door.asks.set(7L, (ConnectsAsker::ByMember(ask), call, !live))
+        let done = ConnectsDone::{ token: 7L, status: 200, body: said, overview: "overview", changed: false, reconnect: "", clear_binding: "" }
+        let _ = door.done(w, s, engine, db, owner, done, fn(_ : Option[host_mesh::Viewer]) -> OverviewBuild { c.0 }, host_connects::ConnectsCtlQueue::new(), fn() -> Unit {}, pending)
+        if c.2 {
+          debug_assert(inbox.input.try_recv() is Err(_), "waiting")
+          pending.drain(fn(_ : Option[host_mesh::Viewer]) -> OverviewBuild { OverviewBuild::NotReady }, "station stopping")
+        }
+        debug_assert(move_answer(inbox, 1L, 200) == said, "its own answer")
+        for next in [book, wrc_book(db)] {
+          debug_assert(next.take(move_ask(inbox, 2L, path, idem="k1"), path).is_none() && move_answer(inbox, 2L, 200) == said, "kept, here and by the next process")
+        }
+      }
+    }
+  })
+  // A route the store does not keep still says the overview failed.
+  let inbox = host_mesh::PlaneInbox::new()
+  PendingOverviews::new().answer_or_park(move_ask(inbox, 3L, "/slack/verify"), PendingOverviewKind::MergeField(said, "overview"), OverviewBuild::Err("no overview"))
+  let _ = move_answer(inbox, 3L, 500)
+  db.close()
+}
+
+test "keyed write: as the station stops, what a write came to is kept before it is answered, and none is begun" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let book = wrc_book(db)
+  let inbox = host_mesh::PlaneInbox::new()
+  let owner = wt_test_owner("")
+  let headed = fn(status : Int, body : String) -> host_http::Headed { host_http::Headed::{ status: status, headers: [], body: body } }
+  let row = fn(path : String) -> Int64 { wrc_rows(db, "kept_writes WHERE path = 'POST " + path + "' AND status = 200") }
+  for c in [("/drive/remove", true), ("/slack/apps", false)] {
+    let (ask, r) = wrc_taken(book, inbox, 1L, c.0)
+    debug_assert(r.begin(db, wrc_now()).is_ok(), "begun")
+    let req = Request::KeptWrite(r, KeptWriteStep::Answer(ask, headed(200, "{\"ok\":true}")))
+    if c.1 { drain_stopping_request(None, db, owner, req) } else { settle_or_refuse_stopping(Some(w), db, req) }
+    debug_assert(move_answer(inbox, 1L, 200) == "{\"ok\":true}" && row(c.0) == 1L, "kept, answered: " + c.0)
+  }
+  let (_, r) = wrc_taken(book, inbox, 2L, "/slack/config-tokens")
+  debug_assert(r.begin(db, wrc_now()).is_ok(), "begun")
+  drain_stopping_request(None, db, owner, Request::KeptWrite(r, KeptWriteStep::Drop))
+  debug_assert(wrc_rows(db, "kept_writes") == 2L, "dropped")
+  let ch : Channel[Bool] = Channel::new(1)
+  drain_stopping_request(None, db, owner, Request::KeptWrite(r, KeptWriteStep::Begin(ch)))
+  debug_assert(ch.try_recv() == Ok(Some(false)) && wrc_rows(db, "kept_writes") == 2L, "not begun")
+  db.close()
+}
+
+test "keyed write: a write to Slack whose asker went, or whose station stops, is not begun" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let (_, r) = wrc_taken(wrc_book(db), host_mesh::PlaneInbox::new(), 1L, "/slack/apps")
+  let owner = wt_test_owner("")
+  let door = ConnectsDoor::new("", host_runtime::CancelToken::new(), owner.box, WaitPool::new(1, 1), None, owner.group_bridge)
+  let gone = host_runtime::CancelToken::new()
+  host_runtime::cancel(gone)
+  match slack_write_begun(MemberConnects::{ ..door.registrar_job(), cancel: Some(gone), receipt: Some(r) }) {
+    Err(e) => debug_assert(e.status == 503 && e.words == "request cancelled", e.words)
+    Ok(_) => panic("begun")
+  }
+  debug_assert(owner.box.receive() is None && wrc_rows(db, "kept_writes") == 0L, "nothing asked of the store")
+  // (a token's renewal, which no longer goes out once the stop began)
+  let (_, token) = wrc_taken(wrc_book(db), host_mesh::PlaneInbox::new(), 2L, "/slack/config-tokens")
+  let leaving = RenewalStop::new()
+  leaving.begin(clock_monotonic_us())
+  match add_config_token(w, MemberConnects::{ ..door.registrar_job(), receipt: Some(token) }, asker_as("owner", "ws1", "ws1"), base_codec::json_obj([("refreshToken", base_codec::json_str("xoxe-1"))]), leaving~) {
+    Err(e) => debug_assert(e.status == 503 && e.words == "request cancelled", e.words)
+    Ok(_) => panic("renewed")
+  }
+  debug_assert(owner.box.receive() is None && wrc_rows(db, "kept_writes") == 0L, "no renewal kept as begun")
+  db.close()
+}

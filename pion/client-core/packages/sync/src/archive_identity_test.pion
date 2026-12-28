@@ -1,0 +1,130 @@
+// The `archive` page of a workspace showing each viewer their own chats alone, as who the viewer is changes: which of a
+// station's archived chats are theirs is the station's word (`mine` of `GET /chats?archived=1`), told for who they were
+// as it was read, and nothing of a chat moves as they are known by another name.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "wire"
+
+/// Every read of a station the test answers, till none is left: its marks saying `selves` (JSON strings), its archive's
+/// rows as they are for who the viewer is now (`all` of them theirs, or every other one). What was asked of its archive.
+fn aid_serve(core : ClientCore, rt : effect::Runtime, st : ChStation, selves : String, all : Bool) -> Int {
+  let mut asked = 0
+  for _ in 0..<40 {
+    amr_settle(core, rt)
+    for i in 0..<st.asked.length() {
+      if st.answered[i] { continue }
+      let path = st.asked[i].1
+      if path.starts_with("/chats?marks=1") {
+        st.answer("GET", path, 200, "{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[" + selves + "]}")
+      } else if path.starts_with("/chats?archived=1") {
+        asked += 1
+        let mut from = 0
+        for n in 1..<5 { if path.ends_with("p" + (n * 100).to_string()) { from = n * 100 } }
+        let page = asw_page(from, from + 100, "")
+        st.answer("GET", path, 200, if all { page.replace("\"mine\":false", "\"mine\":true") } else { page })
+      }
+    }
+  }
+  asked
+}
+
+/// How many of station 0's archived chats are kept as the viewer's.
+fn aid_mine(core : ClientCore) -> Int {
+  match core.db.all("SELECT id FROM chat WHERE station = ? AND archived = 1 AND mine = 1", params=[base_codec::json_str(amr_station(0))]) {
+    sql::SqlResult::Ok(rows) => rows.length()
+    sql::SqlResult::Err(e) => panic("archive of one's own: " + e.message)
+  }
+}
+
+fn aid_total(core : ClientCore) -> String {
+  let v = amr_told(core, 1L)
+  let at = v.index_of("\"total\":")
+  amr_must(at >= 0, "a total")
+  v.slice(at, at + 12)
+}
+
+/// A core whose station 0 said its marks and its archive once, 250 of its 500 archived chats the viewer's.
+fn aid_core(rt : effect::Runtime, name : String) -> (ClientCore, ChStation) {
+  let (core, _) = amr_core(rt, name, true)
+  core.set_viewer("lin@example.com")
+  let st = ChStation::new()
+  core.attach_station_transport(amr_station(0), st.transport(), workspace=AMR_WS)
+  core.archive_changed(amr_station(0))
+  aid_linked(core)
+  let _ = aid_serve(core, rt, st, "\"U0LIN\"", false)
+  aid_shows(core, 250, "as before")
+  amr_must(aid_serve(core, rt, st, "\"U0LIN\"", false) == 0, "nothing read with nothing changed")
+  (core, st)
+}
+
+/// Station 0 tells a name of the viewer's linked or let go of: `chat-changed` naming no chat, its marks read again.
+fn aid_linked(core : ClientCore) -> Unit {
+  amr_event(core, "chat-changed", "{}")
+}
+
+/// `mine` of station 0's archived chats kept as the viewer's, and the page counting them beside the other stations'.
+fn aid_shows(core : ClientCore, mine : Int, why : String) -> Unit {
+  amr_must(aid_mine(core) == mine && aid_total(core) == "\"total\":" + (2750 + mine).to_string(),
+    why + ": " + aid_mine(core).to_string() + " kept as theirs of " + mine.to_string() + ", the page says " + aid_total(core) + " of " + (2750 + mine).to_string())
+}
+
+/// A station's archive of 500, a hundred a page, read whole.
+let AID_SWEEP : Int = 5
+
+test "archive of one's own: a viewer known by another Slack name is shown the archived chats that are theirs now" {
+  let rt = effect::Runtime::new()
+  let (core, st) = aid_core(rt, "archive-identity-selves")
+  aid_linked(core)
+  let linked = aid_serve(core, rt, st, "\"U0LIN\",\"U0LINB\"", true)
+  aid_shows(core, 500, "a name linked")
+  amr_must(linked == AID_SWEEP, "read whole once: " + linked.to_string())
+  aid_linked(core)
+  amr_must(aid_serve(core, rt, st, "\"U0LIN\",\"U0LINB\"", true) == 0, "the same names said again read nothing")
+  aid_linked(core)
+  let gone = aid_serve(core, rt, st, "", false)
+  aid_shows(core, 250, "every name let go of")
+  amr_must(gone == AID_SWEEP, "read whole once more: " + gone.to_string())
+}
+
+test "archive of one's own: a viewer two stations know by other names is read again by neither as they say them in turn" {
+  let rt = effect::Runtime::new()
+  let (core, st) = aid_core(rt, "archive-identity-two")
+  let other = ChStation::new()
+  core.attach_station_transport(amr_station(1), other.transport(), workspace=AMR_WS)
+  let told = fn() -> Unit {
+    match core.extra_events.get(amr_station(1)) {
+      Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-changed", data: "{}" }]) }
+      None => panic("archive of one's own: no second station")
+    }
+  }
+  core.archive_changed(amr_station(1))
+  told()
+  let _ = aid_serve(core, rt, other, "\"U0LINB\"", false)
+  let mut asked = 0
+  for _ in 0..<3 {
+    aid_linked(core)
+    asked += aid_serve(core, rt, st, "\"U0LIN\"", false)
+    amr_must(core.viewer_marks.selves == ["U0LIN"], "the first's names")
+    told()
+    asked += aid_serve(core, rt, other, "\"U0LINB\"", false)
+    amr_must(core.viewer_marks.selves == ["U0LINB"], "the second's names")
+  }
+  amr_must(asked == 0, "each saying what it said before: " + asked.to_string())
+  aid_linked(core)
+  let first = aid_serve(core, rt, st, "\"U0LINC\"", true)
+  let second = aid_serve(core, rt, other, "\"U0LINB\"", false)
+  amr_must(first == AID_SWEEP && second == 0, "the one whose names moved alone: " + first.to_string() + ", " + second.to_string())
+}
+
+test "archive of one's own: a viewer looking at no archive has none read as who they are changes, all of it as it is shown" {
+  let rt = effect::Runtime::new()
+  let (core, st) = aid_core(rt, "archive-identity-hidden")
+  let _ = core.handle_wire("{\"id\":1,\"unsubscribe\":true}")
+  aid_linked(core)
+  amr_must(aid_serve(core, rt, st, "\"U0LINB\"", true) == 0, "none read unseen")
+  let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"" + AMR_WS + "\"}}")
+  amr_must(aid_serve(core, rt, st, "\"U0LINB\"", true) == AID_SWEEP, "read as it is shown")
+  aid_shows(core, 500, "shown again")
+}

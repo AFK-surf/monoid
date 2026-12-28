@@ -1,0 +1,202 @@
+// Wave 43 tests of a look at the sessions told taking runs at rest (`SealedTrRun`, real SQLite + real builders_replica
+// + libstillfail_shell), run by run:
+// - a look cut short by its budget keeps the runs at rest it reached whole, those with a path past where it stopped
+//   judged by the look going on from there, a run changed there, or written in place behind where it stopped, never
+//   kept;
+// - a file of another run failing to pack keeps no run at rest from being kept, one of the run's own does;
+// - a directory of the workspace unread keeps every run from being kept;
+// - a run current by the time a look cut short goes on is not kept.
+
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "sql_db"
+import "station_sys"
+
+// One pass of `exp` told `told`: whether there is more.
+fn rw43_pass(exp : builders_replica::Exporter, told : js_json::JValue) -> Bool {
+  match exp.pass(told) {
+    Ok(v) => rw3_jbool(v, "more")
+    Err(e) => panic("export pass failed: " + e)
+  }
+}
+
+// A session `key` with AGY runs `cids` at rest (`files` brain notes each), the current one `cur`, exported whole by an
+// exporter packing `pass_files` files a pass, its directories taken as settled.
+fn rw43_setup(
+  name : String,
+  key : String,
+  cids : Array[String],
+  cur : String,
+  files : Int,
+  pass_files : Int,
+) -> (String, sql_db::Db, builders_core::ShellClient, String, builders_replica::Exporter) {
+  let (_parent, data) = rw3_tmp(name)
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = rw3_insert_chat(db, data, key, None, 0)
+  for i in 0..<cids.length() {
+    rw40_agy_run(db, data, key, cids[i], files, false)
+  }
+  rw40_set_current(db, key, cur)
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  let exp = rw20_exporter(client, db_path, rep, data, pass_files=pass_files)
+  exp.set_dir_stamp_age_sec(secs=3L)
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  (data, db, client, rep, exp)
+}
+
+test "w43 builders-replica: a look cut short keeps the runs at rest it reached, those past its cursor kept by the look going on, one changed there never" (w : World) {
+  host_shim::set_world(w)
+  let key = "chat:trunc"
+  let files = 6
+  // (by the scan's order a run's annotation, brain and database: `a-rest`'s all before the current run's database,
+  // `z-mod`'s and `z-rest`'s databases after it)
+  let (data, db, _client, rep, exp) = rw43_setup("w43-trunc", key, ["a-rest", "cur", "z-mod", "z-rest"], "cur", files, 2)
+  let cli = rw40_cli(data)
+  debug_assert(rw20_rows(rep, cli + "/conversations/z-rest.db") == 1, "the whole sweep exported every run")
+  debug_assert(exp.tr_runs_sealed() == 0, "a whole sweep keeps no run at rest")
+  // Four files changed: two of the current run before its database (packed by the first pass, two a pass), its database
+  // (where the first pass stops) and an old run's past it.
+  rw20_write(cli + "/annotations/cur.pbtxt", "annotation of cur, written again", 1699990000.0)
+  rw20_write(cli + "/brain/cur/note0.md", "note 0 of cur, written again", 1699990000.0)
+  rw20_write(cli + "/conversations/cur.db", "db of cur, written again", 1699990000.0)
+  let zmod_db = cli + "/conversations/z-mod.db"
+  rw20_write(zmod_db, "db of z-mod, written again", 1699990000.0)
+  let looks0 = exp.looks()
+  let asked0 = exp.tr_rows_asked()
+
+  // Pass 1: cut short at the current run's database; the run reached whole kept, those past it not yet.
+  debug_assert(rw43_pass(exp, rw20_only([key])), "the first pass cut short")
+  let d1 = exp.last_diag()
+  debug_assert(d1.tr_mode == "sessions" && d1.tr_trunc && !d1.tr_resume, "a look at the sessions told, cut short")
+  debug_assert(exp.tr_runs_sealed() == 1, "the run reached whole kept at once: " + exp.tr_runs_sealed().to_string())
+  debug_assert(rw20_row_size(rep, zmod_db) == "db of z-mod".length(), "z-mod's database not reached")
+  let asked_first = exp.tr_rows_asked() - asked0
+
+  // Between the two passes a note of z-rest the first reached is written in place, its directory unchanged.
+  let zrest_note = cli + "/brain/z-rest/note0.md"
+  rw40_in_place(zrest_note, "note 0 of z-rest, rewritten in place between the passes")
+
+  // Pass 2: going on from there; neither z-mod (changed past the cursor) nor z-rest (changed behind it) kept.
+  debug_assert(!rw43_pass(exp, rw3_nothing_told()), "the look went on to the end")
+  let d2 = exp.last_diag()
+  debug_assert(d2.tr_resume && !d2.tr_trunc, "the look going on")
+  debug_assert(rw20_row_size(rep, zmod_db) == "db of z-mod, written again".length(), "z-mod's database packed")
+  debug_assert(exp.tr_runs_sealed() == 1, "z-mod and z-rest not kept: " + exp.tr_runs_sealed().to_string())
+  let looks_first = exp.looks() - looks0
+
+  // Pass 3: a-rest taken as found, z-rest looked at whole (its note packed again), z-mod kept now at rest.
+  let skipped = exp.tr_runs_sealed_skipped()
+  let _ = rw40_look(exp, key)
+  debug_assert(exp.tr_runs_sealed_skipped() - skipped == 1, "a-rest taken as found")
+  debug_assert(rw20_row_size(rep, zrest_note) == "note 0 of z-rest, rewritten in place between the passes".length(), "z-rest's note packed again")
+  debug_assert(exp.tr_runs_sealed() == 2, "z-mod kept once at rest: " + exp.tr_runs_sealed().to_string())
+
+  // Pass 4: a-rest and z-mod taken as found, z-rest kept; then every old run taken as found.
+  let skipped_c = exp.tr_runs_sealed_skipped()
+  let (looks_c, asked_c, _) = rw40_look(exp, key)
+  debug_assert(exp.tr_runs_sealed_skipped() - skipped_c == 2, "a-rest and z-mod taken as found")
+  debug_assert(exp.tr_runs_sealed() == 3, "z-rest kept once at rest")
+  let _ = host_shim::write_stderr_line(
+    "w43 trunc: cut look " + looks_first.to_string() + " looks " + asked_first.to_string() + " rows; then " + looks_c.to_string() + " looks " +
+    asked_c.to_string() + " rows",
+  )
+  debug_assert(asked_c < asked_first, "fewer rows read: " + asked_first.to_string() + " then " + asked_c.to_string())
+  debug_assert(looks_c < looks_first, "fewer looks: " + looks_first.to_string() + " then " + looks_c.to_string())
+  let skipped_d = exp.tr_runs_sealed_skipped()
+  let (_, asked_d, _) = rw40_look(exp, key)
+  debug_assert(exp.tr_runs_sealed_skipped() - skipped_d == 3, "every old run taken as found")
+  debug_assert(asked_d <= files + 3, "the current run's rows alone: " + asked_d.to_string())
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}
+
+test "w43 builders-replica: a file of another run failing to pack keeps no run at rest from being kept, one of the run's own does" (w : World) {
+  host_shim::set_world(w)
+  let key = "chat:failed"
+  let (data, db, _client, rep, exp) = rw43_setup("w43-pack-failed", key, ["b-rest", "cur", "m-fail"], "cur", 4, 512)
+  let cli = rw40_cli(data)
+  let cur_db = cli + "/conversations/cur.db"
+  let mfail_db = cli + "/conversations/m-fail.db"
+  rw20_write(cur_db, "db of cur, written again", 1699990000.0)
+  rw20_write(mfail_db, "db of m-fail, written again", 1699990000.0)
+  // Each changed again as it is opened to pack: neither read whole.
+  let hit : Map[String, Bool] = Map::new()
+  exp.set_before_open(
+    Some(fn(p : String) -> Unit {
+      if (p == cur_db || p == mfail_db) && !hit.contains(p) {
+        hit.set(p, true)
+        rw20_write(p, "written as it was packed, " + p, 1699990100.0)
+      }
+    }),
+  )
+  let _ = rw40_look(exp, key)
+  exp.set_before_open(None)
+  debug_assert(exp.last_diag().tr_pack_failed == 2, "both failed to pack: " + exp.last_diag().tr_pack_failed.to_string())
+  debug_assert(rw20_row_size(rep, mfail_db) == "db of m-fail".length(), "m-fail's database not packed")
+  debug_assert(exp.tr_runs_sealed() == 1, "b-rest kept, m-fail not: " + exp.tr_runs_sealed().to_string())
+
+  // The next look takes b-rest as found and packs m-fail's database, keeping it only the look after.
+  let skipped = exp.tr_runs_sealed_skipped()
+  let _ = rw40_look(exp, key)
+  debug_assert(exp.tr_runs_sealed_skipped() - skipped == 1, "b-rest taken as found")
+  debug_assert(rw20_row_size(rep, mfail_db) == ("written as it was packed, " + mfail_db).length(), "m-fail's database packed")
+  debug_assert(exp.tr_runs_sealed() == 1, "m-fail not kept as it was packed")
+  let _ = rw40_look(exp, key)
+  debug_assert(exp.tr_runs_sealed() == 2, "m-fail kept once at rest")
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}
+
+test "w43 builders-replica: a directory of the workspace unread keeps every run from being kept at rest" (w : World) {
+  host_shim::set_world(w)
+  // (a directory denied is read all the same by root, and not so on Windows)
+  if station_sys::os_name() == "win32" || station_sys::geteuid() == 0 {
+    return
+  }
+  let key = "chat:unread"
+  let (data, db, _client, _rep, exp) = rw43_setup("w43-unread-dir", key, ["c-rest", "cur", "u-bad"], "cur", 3, 512)
+  let cli = rw40_cli(data)
+  let denied = cli + "/brain/u-bad/sub"
+  debug_assert(station_sys::mkdir_p(denied), "mkdir " + denied)
+  rw20_write(denied + "/deep.md", "deep of u-bad", 1699990000.0)
+  debug_assert(station_sys::chmod(denied, 0), "deny access")
+  let _ = rw40_look(exp, key)
+  let _ = rw40_look(exp, key)
+  let sealed_denied = exp.tr_runs_sealed()
+  let skipped_denied = exp.tr_runs_sealed_skipped()
+  debug_assert(station_sys::chmod(denied, 493), "restore access")
+  debug_assert(sealed_denied == 0 && skipped_denied == 0, "no run kept while a directory is unread: " + sealed_denied.to_string())
+  // Readable again: each old run kept.
+  let _ = rw40_look(exp, key)
+  let _ = rw40_look(exp, key)
+  debug_assert(exp.tr_runs_sealed() == 2, "both old runs kept once all is read: " + exp.tr_runs_sealed().to_string())
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}
+
+test "w43 builders-replica: a run past where a look stopped, current by the time it goes on, is not kept at rest" (w : World) {
+  host_shim::set_world(w)
+  let key = "chat:current-again"
+  let (data, db, _client, _rep, exp) = rw43_setup("w43-current-again", key, ["a-rest", "cur", "z-rest"], "cur", 3, 2)
+  let cli = rw40_cli(data)
+  rw20_write(cli + "/annotations/cur.pbtxt", "annotation of cur, written again", 1699990000.0)
+  rw20_write(cli + "/brain/cur/note0.md", "note 0 of cur, written again", 1699990000.0)
+  rw20_write(cli + "/conversations/cur.db", "db of cur, written again", 1699990000.0)
+  debug_assert(rw43_pass(exp, rw20_only([key])) && exp.last_diag().tr_trunc, "the first pass cut short")
+  debug_assert(exp.tr_runs_sealed() == 1, "a-rest kept: " + exp.tr_runs_sealed().to_string())
+  rw40_set_current(db, key, "z-rest")
+  debug_assert(!rw43_pass(exp, rw3_nothing_told()) && exp.last_diag().tr_resume, "the look went on to the end")
+  debug_assert(exp.tr_runs_sealed() == 1, "z-rest, current now, not kept: " + exp.tr_runs_sealed().to_string())
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}

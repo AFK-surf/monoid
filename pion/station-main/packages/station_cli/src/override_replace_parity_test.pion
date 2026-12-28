@@ -76,6 +76,10 @@ test "parity(override-replace): overrideBaseBuild floor blocks cloud downgrade, 
     Err(e) => panic("expected plan_plain ok, got: " + e)
   }
   if !plan_plain.delta.is_some() { panic("plan_plain delta should be some") }
+  // The installer is told the build it installs, so it downloads that build's own archive, not the channel's name.
+  let mut told_build = "none"
+  for kv in plan_plain.env { if kv.0 == "STILLFAIL_RELEASE_BUILD" { told_build = kv.1 } }
+  assert_eq(told_build, "11125")
 
   // 3. --replace-wait (--until, --hold, --clear), --replace-status, and --replace-reconcile-revert.
   let r_wait = dispatch_cli(["update", "--replace-wait", "--until", "pr:8270", "--direct", "--app", "/app", "--data", "/d"], env, ports)

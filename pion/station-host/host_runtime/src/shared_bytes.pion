@@ -1,0 +1,12 @@
+// Binary snapshots for workers on toolchains without ImmBytes.
+pub fn shared_bytes(raw : Bytes) -> ImmArray[Byte] {
+  let bytes : Array[Byte] = Array::with_capacity(raw.length())
+  for i in 0..<raw.length() { bytes.push(raw[i]) }
+  bytes.to_imm()
+}
+
+pub fn local_bytes(bytes : ImmArray[Byte]) -> Bytes {
+  let raw = Bytes::new(bytes.length())
+  for i in 0..<bytes.length() { raw[i] = bytes[i] }
+  raw
+}

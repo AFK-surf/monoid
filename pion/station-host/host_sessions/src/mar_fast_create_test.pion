@@ -1,0 +1,769 @@
+// Fast on MAR as a chat is made: by an agent here, by one on another station of the workspace and by a person in the
+// app. It is made on an account that runs it, or refused before anything is made.
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "station_jobs"
+import "station_sys"
+
+let MFN_WAYS : ImmArray[String] = ["here", "peer", "app"]
+
+// Two stations of a workspace, an agent's chat `parent` on each. The new chats are all made on `harness.b`.
+struct MfnStations {
+  harness : DsHarness
+  owner : TurnOwner
+  now : Int64
+  // The chats asked for so far, each under a key of its own.
+  asked : Array[String]
+}
+
+// `ids`: those of `mfc_config`'s accounts that station has.
+fn mfn_stations(w : World, tag : String, ids : Array[String]) -> MfnStations {
+  let harness = DsHarness::open("mar-fast-" + tag)
+  let kept : Array[base_codec::Json] = []
+  for p in values(prop(mfc_config(false), "profiles")) { if ids.contains(field(p, "id")) { kept.push(p) } }
+  ds_write(harness.b.data + "/config.json", base_codec::json_stringify(base_codec::json_obj([("profiles", base_codec::json_arr(kept))])))
+  for db in [harness.a.db, harness.b.db] {
+    jno_must_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,created_at,last_active_at,created_by,ws) VALUES('parent','ember','parent','claude','cc','claude-opus-5-6','/w','tok',100,100,'lin@example.com','ws1')", [])
+  }
+  let st = MfnStations::{ harness, owner: wt_test_owner(harness.b.data), now: clock_now_ms(w), asked: [] }
+  for id in ids { st.used(id, if id == "c2" { 60 } else { 0 }) }
+  st
+}
+
+// Account `id` with `percent` of its quota used (100: none left).
+fn MfnStations::used(self : MfnStations, id : String, percent : Int) -> Unit {
+  let models = "[\"" + (if id == "cc" { "claude-opus-5-6" } else { MFC_MODEL }) + "\"]"
+  fo_set_status(self.harness.b.db, id, ccpp_check_ok(self.now, models, id), if percent >= 100 { ccpp_quota_blocked(self.now) } else { ccpp_quota_ok(self.now, percent, percent) })
+}
+
+// `base` with what `more` says over it.
+fn mfn_with(base : String, more : base_codec::Json) -> base_codec::Json {
+  let mut out = sched_j(base)
+  for f in json_fields(more) { out = with_key(out, f.0, f.1) }
+  out
+}
+
+// What an agent on the other station asks this one for: a chat of MAR with `more` said of it, or of saved preset `copy`.
+fn MfnStations::sent(self : MfnStations, key : String, more : base_codec::Json, copy : Option[base_codec::Json]) -> base_codec::Json {
+  let done : Channel[host_http::Headed] = Channel::new(1)
+  let call = StationTool::{
+    stop: host_runtime::CancelToken::new(), data: self.harness.a.data, assets: "", name: "chat_create", session: "parent", workspace: Some("ws1"),
+    args: "{}", id: "1", done: host_http::Pending::headed(done), box: None, plane: None, upkeep: None, xshare: None,
+  }
+  let args = mfn_with("{\"station\":\"station-B\",\"for\":\"me\",\"key\":\"" + key + "\",\"text\":\"run task\"" + (if copy is Some(_) { ",\"preset\":\"Deep\"}" } else { "}" }), more)
+  match peer_opening(call, ccpp_cloud("ws1", "station-A"), "ws1", args, fn(_) -> Result[String, String] { Ok("station-B") }, fn(_) -> Option[base_codec::Json] { copy }, self.now) {
+    Ok(asked) => asked.1
+    Err(e) => panic("chat_create to another station: " + e)
+  }
+}
+
+// The chat asked for in `way` with `ask` said of it, a preset's `model` where `preset`: what it is set to, or why it is
+// refused. One refused leaves nothing.
+fn MfnStations::made(self : MfnStations, w : World, way : String, ask : String, preset~ : Bool = false) -> Result[String, String] {
+  let db = self.harness.b.db
+  let before = ea_count(db)
+  let key = "k" + self.asked.length().to_string()
+  self.asked.push(ask)
+  let model = mfn_with("{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\"}", sched_j(ask))
+  let copy = if preset { Some(mfn_with("{\"id\":\"p-1\",\"name\":\"Deep " + key + "\",\"dirs\":[],\"instructions\":\"\"}", base_codec::json_obj([("model", model)]))) } else { None }
+  let done : Result[Unit, String] = match way {
+    "here" => {
+      if copy is Some(p) { pk_add(w, self.harness.b.data, base_codec::json_stringify(p)) }
+      let args = mfn_with("{\"for\":\"me\",\"key\":\"" + key + "\",\"text\":\"run task\"}", match copy { Some(p) => base_codec::json_obj([("preset", prop(p, "name"))]); None => model })
+      match create_chat(w, db, self.harness.b.data, "parent", args, owner=Some(self.owner)) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+    }
+    "peer" => {
+      let asked = self.sent(key, if preset { base_codec::json_obj([]) } else { model }, copy)
+      match peer_create(w, self.harness.b.remoting, ccpp_cloud("ws1", "station-B"), "ws1", "station-A", asked, owner=Some(self.owner)) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+    }
+    // (the app says a preset's settings itself, the preset beside them)
+    _ => {
+      let body = match copy { Some(p) => with_key(model, "presetCopy", p); None => model }
+      let rep = open_local(w, db, self.owner, base_codec::json_stringify(body), "lin@example.com", Some("ws1"))
+      if rep.status == 200 { Ok(()) } else { Err(rep.status.to_string() + " " + rep.body) }
+    }
+  }
+  match done {
+    Ok(_) => {
+      sched_must(ea_count(db) == before + 1L, way + " " + ask + ": one chat is made")
+      match db.first("SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1", []) { Ok(Some(row)) => Ok(mfc_said_of(row)); _ => panic("no chat") }
+    }
+    Err(e) => {
+      sched_must(ea_count(db) == before, way + " " + ask + ": refused, and a chat left behind")
+      Err(e)
+    }
+  }
+}
+
+// The chat asked for so is refused by `key`: in words to an agent, by its code to the app.
+fn MfnStations::refused(self : MfnStations, w : World, way : String, ask : String, key : String, preset~ : Bool = false) -> Unit {
+  match self.made(w, way, ask, preset~) {
+    Err(e) => sched_must(if way == "app" { e.starts_with("400 ") && e.contains("\"" + key + "\"") } else { e == mfc_words(key) }, way + " " + ask + ": " + e)
+    Ok(said) => panic(way + " " + ask + " made " + said)
+  }
+}
+
+fn MfnStations::makes(self : MfnStations, w : World, way : String, ask : String, expected : String, preset~ : Bool = false) -> Unit {
+  match self.made(w, way, ask, preset~) {
+    Ok(said) => sched_must(said == expected, way + " " + ask + ": " + said)
+    Err(e) => panic(way + " " + ask + ": " + e)
+  }
+}
+
+test "mar fast: a new chat at Fast is made on a subscription, whoever asks for it, and on no other account" (w : World) {
+  station_sys::set_world(w)
+  let st = mfn_stations(w, "new", ["c1", "c2", "api", "cc"])
+  for way in MFN_WAYS {
+    for item in [
+      ("{\"fast\":true}", "mar c1 pinned 0 speed \"fast\" fast 1"), ("{\"speed\":\"fast\"}", "mar c1 pinned 0 speed \"fast\" fast 1"),
+      ("{\"speed\":\"fast\",\"fast\":false}", "mar c1 pinned 0 speed \"fast\" fast 1"), ("{\"speed\":\"standard\",\"fast\":true}", "mar c1 pinned 0 speed \"standard\" fast 0"),
+      ("{\"fast\":false}", if way == "peer" { "mar c1 pinned 0 speed \"standard\" fast 0" } else { "mar c1 pinned 0 speed null fast 0" }), ("{}", "mar c1 pinned 0 speed null fast null"),
+      ("{\"profile\":\"c2\",\"fast\":true}", "mar c2 pinned 1 speed \"fast\" fast 1"),
+      ("{\"profile\":\"api\"}", "mar api pinned 1 speed null fast null"), ("{\"profile\":\"api\",\"fast\":false}", if way == "peer" { "mar api pinned 1 speed \"standard\" fast 0" } else { "mar api pinned 1 speed null fast 0" }),
+      ("{\"profile\":\"api\",\"speed\":\"standard\"}", "mar api pinned 1 speed \"standard\" fast 0"),
+      // Every other runtime's Fast is as it was: no speed of its own.
+      ("{\"runtime\":\"codex\",\"fast\":true}", "codex c1 pinned 0 speed null fast 1"),
+    ] { st.makes(w, way, item.0, item.1) }
+    for ask in ["{\"profile\":\"api\",\"fast\":true}", "{\"profile\":\"api\",\"speed\":\"fast\"}"] { st.refused(w, way, ask, "station.speed.fast_unavailable") }
+    // With no quota left on the subscriptions, a chat that asks for no speed begins on the provider. One at Fast is made
+    // on a subscription still, and its first turn says what it waits for.
+    for id in ["c1", "c2"] { st.used(id, 100) }
+    st.makes(w, way, "{}", "mar api pinned 0 speed null fast null")
+    match st.made(w, way, "{\"fast\":true}") {
+      Ok(said) => sched_must(said.starts_with("mar c") && said.ends_with(" pinned 0 speed \"fast\" fast 1"), way + " with no quota left: " + said)
+      Err(e) => panic(way + " with no quota left: " + e)
+    }
+    st.used("c1", 0)
+    st.used("c2", 60)
+  }
+  st.harness.close()
+}
+
+test "mar fast: a new chat of a preset is at the speed the preset says, its Fast alone or beside a speed" (w : World) {
+  station_sys::set_world(w)
+  let st = mfn_stations(w, "new-preset", ["c1", "c2", "api", "cc"])
+  for way in MFN_WAYS {
+    for item in [
+      ("{\"fast\":true}", "mar c1 pinned 0 speed \"fast\" fast 1"), ("{\"fast\":false}", "mar c1 pinned 0 speed null fast 0"), ("{}", "mar c1 pinned 0 speed null fast null"),
+      ("{\"speed\":\"fast\",\"fast\":false}", "mar c1 pinned 0 speed \"fast\" fast 1"), ("{\"speed\":\"standard\",\"fast\":true}", "mar c1 pinned 0 speed \"standard\" fast 0"),
+      ("{\"profile\":\"c2\",\"fast\":true}", "mar c2 pinned 1 speed \"fast\" fast 1"), ("{\"profiles\":[\"api\",\"c2\"],\"fast\":true}", "mar c2 pinned 0 speed \"fast\" fast 1"),
+      ("{\"profile\":\"api\",\"fast\":false}", "mar api pinned 1 speed null fast 0"), ("{\"runtime\":\"codex\",\"fast\":true}", "codex c1 pinned 0 speed null fast 1"),
+    ] { st.makes(w, way, item.0, item.1, preset=true) }
+    for ask in ["{\"profile\":\"api\",\"fast\":true}", "{\"profile\":\"api\",\"speed\":\"fast\"}", "{\"profiles\":[\"api\"],\"fast\":true}"] {
+      st.refused(w, way, ask, "station.speed.fast_unavailable", preset=true)
+    }
+  }
+  st.harness.close()
+}
+
+test "mar fast: a station with no subscription refuses a new chat at Fast, saying what to choose" (w : World) {
+  station_sys::set_world(w)
+  let st = mfn_stations(w, "new-api", ["api", "cc"])
+  for way in MFN_WAYS {
+    for preset in [false, true] {
+      for ask in ["{\"fast\":true}", "{\"speed\":\"fast\"}"] { st.refused(w, way, ask, "station.speed.fast_unavailable", preset~) }
+      st.makes(w, way, "{\"fast\":false}", if way == "peer" && !preset { "mar api pinned 0 speed \"standard\" fast 0" } else { "mar api pinned 0 speed null fast 0" }, preset~)
+    }
+  }
+  st.harness.close()
+}
+
+test "mar fast: a new chat at Fast is refused before it is made where this station read a MAR too old for it" (w : World) {
+  station_sys::set_world(w)
+  let st = mfn_stations(w, "new-old", ["c1", "c2", "api", "cc"])
+  // (read by this process, shown on the pages, refused)
+  for v in [("0.1.16", "0.1.16", true), ("0.1.17", "0.1.16", false), ("", "0.1.16", false)] {
+    mfc_versions(st.owner.data, v.0, v.1, fn() -> Unit {
+      for way in MFN_WAYS {
+        for preset in [false, true] {
+          for ask in [("{\"fast\":true}", "mar c1 pinned 0 "), ("{\"speed\":\"fast\"}", "mar c1 pinned 0 "), ("{\"profile\":\"c2\",\"fast\":true}", "mar c2 pinned 1 ")] {
+            if v.2 { st.refused(w, way, ask.0, "station.mar.fastTooOld", preset~) } else { st.makes(w, way, ask.0, ask.1 + "speed \"fast\" fast 1", preset~) }
+          }
+          // What asks for no Fast is made as ever.
+          for ask in [("{}", "null fast null"), ("{\"fast\":false}", if way == "peer" && !preset { "\"standard\" fast 0" } else { "null fast 0" }), ("{\"speed\":\"standard\"}", "\"standard\" fast 0")] { st.makes(w, way, ask.0, "mar c1 pinned 0 speed " + ask.1, preset~) }
+        }
+      }
+    })
+  }
+  st.harness.close()
+}
+
+test "mar fast: another station is asked for a new chat at Fast by its speed, which one from before refuses by name" (w : World) {
+  station_sys::set_world(w)
+  let st = mfn_stations(w, "new-sent", ["c1"])
+  let mar = "\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\""
+  // (what is asked, as a preset's or not; the method, speed and Fast sent)
+  for item in [
+    ("{" + mar + ",\"fast\":true}", false, "session.create.speed \"fast\" true"),
+    ("{" + mar + ",\"fast\":false}", false, "session.create.speed \"standard\" false"),
+    ("{" + mar + "}", false, "session.create null null"),
+    ("{" + mar + ",\"speed\":\"standard\",\"fast\":true}", false, "session.create.speed \"standard\" true"),
+    ("{\"runtime\":\"codex\",\"model\":\"" + MFC_MODEL + "\",\"fast\":true}", false, "session.create null true"),
+    ("{\"runtime\":\"codex\",\"model\":\"" + MFC_MODEL + "\",\"fast\":false}", false, "session.create null false"),
+    // (a preset's goes in its copy: what stands beside it is only the speed its Fast says)
+    ("{" + mar + ",\"fast\":true}", true, "session.create.preset.speed \"fast\" null"),
+    ("{" + mar + ",\"speed\":\"fast\"}", true, "session.create.preset.speed null null"),
+    ("{" + mar + ",\"fast\":false}", true, "session.create.preset.speed \"standard\" null"),
+    ("{\"runtime\":\"codex\",\"model\":\"" + MFC_MODEL + "\",\"fast\":true}", true, "session.create.preset null null"),
+    ("{\"runtime\":\"codex\",\"model\":\"" + MFC_MODEL + "\",\"fast\":false}", true, "session.create.preset null null"),
+  ] {
+    let (ask, preset, expected) = item
+    let copy = if preset { Some(sched_j("{\"id\":\"p-1\",\"name\":\"Deep\",\"dirs\":[],\"instructions\":\"\",\"model\":" + ask + "}")) } else { None }
+    let sent = st.sent("k1", if preset { base_codec::json_obj([]) } else { sched_j(ask) }, copy)
+    let said = field(sent, "method") + " " + base_codec::json_stringify(prop(sent, "speed")) + " " + base_codec::json_stringify(prop(sent, "fast"))
+    sched_must(said == expected, (if preset { "preset " } else { "" }) + ask + ": " + said)
+  }
+  // A new chat's speed: its preset's word first, then what is asked, a speed before a Fast in each.
+  let of = fn(text : String) -> base_codec::Json { if text == "" { base_codec::json_null() } else { sched_j(text) } }
+  for item in [
+    ("mar", "{\"fast\":true}", "", "fast"), ("mar", "{\"speed\":\"standard\",\"fast\":true}", "", "standard"), ("mar", "{}", "{\"fast\":true}", "fast"),
+    ("mar", "{\"fast\":true}", "{\"fast\":false}", ""), ("mar", "{\"speed\":\"standard\"}", "{\"speed\":\"fast\"}", "fast"), ("mar", "{\"fast\":false}", "{}", ""),
+    ("codex", "{\"fast\":true}", "", ""), ("claude", "{}", "{\"fast\":true}", ""), ("codex", "{\"speed\":\"ultrafast\"}", "", "ultrafast"),
+  ] {
+    let (runtime, ask, model, expected) = item
+    sched_must(created_speed(runtime, of(ask), of(model)) == expected, runtime + " " + ask + " " + model + ": " + created_speed(runtime, of(ask), of(model)))
+  }
+  // When the target picks the runtime (no runtime named), fast:true (including beside speed:null) carries speed:"fast"
+  // through both peer_chat_send and org_control_tool; explicit speed wins, fast:false and unset stay untouched.
+  let org_root = csh_test_dir("mar-fast-org-create")
+  let _ = station_sys::mkdir_p(org_root + "/mesh")
+  let _ = station_sys::mkdir_p(org_root + "/agent")
+  let directory = "[{\"workspace\":\"ws_b\",\"workspace_name\":\"Beta\",\"peers\":[{\"id\":\"st_b\",\"name\":\"beta-1\",\"version\":\"1.0.0\"}]}]"
+  ds_write(org_root + "/mesh/cloud.json", "{\"workspace\":\"ws_a\",\"workspace_name\":\"Alpha\",\"station\":\"st_a\",\"name\":\"a1\",\"origin\":\"https://example.test\",\"org\":{\"id\":\"o1\",\"managed\":true,\"mode\":\"agent\"},\"controlled_workspaces\":" + directory + "}")
+  let org_logs : Mutex[Array[String]] = Mutex::new([])
+  let inbox = host_mesh::PlaneInbox::new()
+  let mismatches : Array[String] = []
+  scope(w, fn(s : Scope) -> Unit {
+    let done = spawn(s, fn() -> Unit {
+      while true {
+        match inbox.input.recv() {
+          Some(msg) => match msg {
+            host_mesh::PlaneMessage::ListControlled(rep) => rep.tell(Ok(host_mesh::PeerAnswer::of(sched_j(directory), None)))
+            host_mesh::PlaneMessage::AskControlled(ws, peer, req_s, _, rep) => {
+              org_logs.with_lock(fn(xs) { xs.push(ws + "/" + peer + "\t" + req_s) })
+              rep.tell(Ok(host_mesh::PeerAnswer::of(sched_j("{\"session\":\"chat_test\",\"said\":true}"), None)))
+            }
+            _ => break
+          }
+          None => break
+        }
+      }
+    })
+    let mut idx = 0
+    for item in [
+      ("{\"fast\":true}", "session.create.speed \"fast\" true"),
+      ("{\"speed\":\"fast\"}", "session.create.speed \"fast\" null"),
+      ("{\"fast\":false}", "session.create.speed \"standard\" false"),
+      ("{}", "session.create null null"),
+      ("{\"fast\":true,\"speed\":\"standard\"}", "session.create.speed \"standard\" true"),
+      ("{\"fast\":true,\"speed\":null}", "session.create.speed \"fast\" true"),
+      ("{\"fast\":false,\"speed\":null}", "session.create.speed \"standard\" false"),
+      ("{\"model\":\"" + MFC_MODEL + "\",\"fast\":true}", "session.create.speed \"fast\" true"),
+      ("{\"model\":\"" + MFC_MODEL + "\",\"fast\":false}", "session.create.speed \"standard\" false"),
+      ("{\"model\":\"" + MFC_MODEL + "\",\"profile\":\"c1\",\"fast\":true}", "session.create.speed \"fast\" true"),
+      ("{\"model\":\"" + MFC_MODEL + "\",\"profile\":\"c1\",\"fast\":false}", "session.create.speed \"standard\" false"),
+      ("{\"runtime\":\"codex\",\"model\":\"" + MFC_MODEL + "\",\"fast\":true}", "session.create null true"),
+      ("{\"runtime\":\"codex\",\"model\":\"" + MFC_MODEL + "\",\"fast\":false}", "session.create null false"),
+    ] {
+      idx += 1
+      let key = "choose" + idx.to_string()
+      let extra = sched_j(item.0)
+      let plain = st.sent("p" + key, extra, None)
+      let plain_said = field(plain, "method") + " " + base_codec::json_stringify(prop(plain, "speed")) + " " + base_codec::json_stringify(prop(plain, "fast"))
+      if plain_said != item.1 { mismatches.push("peer choose " + item.0 + ": " + plain_said + " != " + item.1) }
+      let org_args = mfn_with("{\"action\":\"chat_create\",\"key\":\"" + key + "\",\"workspace\":\"ws_b\",\"station\":\"st_b\",\"text\":\"fixture\",\"for\":\"person\"}", extra)
+      match oct_call(w, inbox, org_root, org_args) {
+        Ok(_) => {
+          let raw = org_logs.with_lock(fn(xs) { xs[xs.length() - 1] })
+          let tab = raw.index_of("\t")
+          if tab < 0 || raw.slice(0, tab) != "ws_b/st_b" { mismatches.push("org destination: " + raw) }
+          let org_req = sched_j(if tab >= 0 { raw.slice(tab + 1, raw.length()) } else { raw })
+          let org_said = field(org_req, "method") + " " + base_codec::json_stringify(prop(org_req, "speed")) + " " + base_codec::json_stringify(prop(org_req, "fast"))
+          if org_said != item.1 { mismatches.push("org choose " + item.0 + ": " + org_said + " != " + item.1) }
+        }
+        Err(e) => mismatches.push("org_control " + item.0 + ": " + e)
+      }
+    }
+    let _ = inbox.input.send(host_mesh::PlaneMessage::ProbeWake)
+    let _ = done
+  })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(org_root)
+  st.harness.close()
+  sched_must(mismatches.length() == 0, mismatches.join("; "))
+}
+
+test "mar fast: named preset refuses conflicting overrides across local, peer, and org_control and protects legacy receiver" (w : World) {
+  station_sys::set_world(w)
+  let st = mfn_stations(w, "conflict-preset-requests", ["c1", "c2", "api", "cc"])
+  let db = st.harness.b.db
+  let org_root = csh_test_dir("mar-fast-org-conflict")
+  let _ = station_sys::mkdir_p(org_root + "/mesh")
+  let _ = station_sys::mkdir_p(org_root + "/agent")
+  let directory = "[{\"workspace\":\"ws_b\",\"workspace_name\":\"Beta\",\"peers\":[{\"id\":\"st_b\",\"name\":\"beta-1\",\"version\":\"1.0.0\"}]}]"
+  ds_write(org_root + "/mesh/cloud.json", "{\"workspace\":\"ws_a\",\"workspace_name\":\"Alpha\",\"station\":\"st_a\",\"name\":\"a1\",\"origin\":\"https://example.test\",\"org\":{\"id\":\"o1\",\"managed\":true,\"mode\":\"agent\"},\"controlled_workspaces\":" + directory + "}")
+  let org_logs : Mutex[Array[String]] = Mutex::new([])
+  let inbox = host_mesh::PlaneInbox::new()
+  let mismatches : Array[String] = []
+  scope(w, fn(s : Scope) -> Unit {
+    let done = spawn(s, fn() -> Unit {
+      while true {
+        match inbox.input.recv() {
+          Some(msg) => match msg {
+            host_mesh::PlaneMessage::ListControlled(rep) => rep.tell(Ok(host_mesh::PeerAnswer::of(sched_j(directory), None)))
+            host_mesh::PlaneMessage::AskControlled(ws, peer, req_s, _, rep) => {
+              org_logs.with_lock(fn(xs) { xs.push(ws + "/" + peer + "\t" + req_s) })
+              rep.tell(Ok(host_mesh::PeerAnswer::of(sched_j("{\"session\":\"chat_test\",\"said\":true}"), None)))
+            }
+            _ => break
+          }
+          None => break
+        }
+      }
+    })
+    let mut idx = 0
+    for item in [
+      ("standard-on", "{\"fast\":false}", "{\"speed\":\"fast\"}", true),
+      ("fast-off", "{\"fast\":true}", "{\"speed\":\"standard\"}", true),
+      ("standard-explicit", "{\"speed\":\"standard\"}", "{\"fast\":true}", true),
+      ("fast-explicit", "{\"speed\":\"fast\"}", "{\"fast\":false}", true),
+      ("subset-other", "{\"profiles\":[\"c1\",\"c2\"],\"fast\":false}", "{\"profile\":\"api\"}", true),
+      ("pin-other", "{\"profile\":\"c1\",\"fast\":true}", "{\"profile\":\"c2\"}", true),
+      ("unset-fast", "{}", "{\"fast\":true}", true),
+      ("off", "{\"fast\":false}", "{}", false),
+      ("on", "{\"fast\":true}", "{}", false),
+      ("blank", "{}", "{}", false),
+      ("list-control", "{\"profiles\":[\"c1\",\"c2\"],\"fast\":true}", "{}", false),
+    ] {
+      let name = "Plan-" + item.0
+      let extra = sched_j(item.2)
+      let model = mfn_with("{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\"}", sched_j(item.1))
+      let copy = mfn_with("{\"id\":\"" + name + "\",\"name\":\"" + name + "\",\"dirs\":[],\"instructions\":\"\",\"rev\":1,\"home\":\"st_a\"}", base_codec::json_obj([("model", model)]))
+      let json = base_codec::json_stringify(copy)
+      ds_write(org_root + "/agent/presets.json", "{\"presets\":[" + json + "],\"gone\":[]}")
+      pk_add(w, st.harness.b.data, json)
+      for way in ["local", "peer", "org"] {
+        idx += 1
+        let key = "mp" + idx.to_string()
+        let before = ea_count(db)
+        let prior = org_logs.with_lock(fn(xs) { xs.length() })
+        let result : Result[Unit, String] = if way == "local" {
+          let args = mfn_with("{\"for\":\"me\",\"key\":\"" + key + "\",\"text\":\"fixture\",\"preset\":\"" + name + "\"}", extra)
+          match create_chat(w, db, st.harness.b.data, "parent", args, owner=Some(st.owner)) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+        } else {
+          let probe : Result[base_codec::Json, String] = if way == "peer" {
+            let done_ch : Channel[host_http::Headed] = Channel::new(1)
+            let call = StationTool::{
+              stop: host_runtime::CancelToken::new(), data: st.harness.a.data, assets: "", name: "chat_create", session: "parent", workspace: Some("ws1"),
+              args: "{}", id: "1", done: host_http::Pending::headed(done_ch), box: None, plane: None, upkeep: None, xshare: None,
+            }
+            let args = mfn_with("{\"station\":\"station-B\",\"for\":\"me\",\"key\":\"" + key + "\",\"text\":\"fixture\",\"preset\":\"" + name + "\"}", extra)
+            match peer_opening(call, ccpp_cloud("ws1", "station-A"), "ws1", args, fn(_) -> Result[String, String] { Ok("station-B") }, fn(_) -> Option[base_codec::Json] { Some(copy) }, st.now) {
+              Ok(asked) => Ok(asked.1)
+              Err(e) => Err(e)
+            }
+          } else {
+            let args = mfn_with("{\"action\":\"chat_create\",\"key\":\"" + key + "\",\"workspace\":\"ws_b\",\"station\":\"st_b\",\"text\":\"fixture\",\"for\":\"person\",\"preset\":\"" + name + "\"}", extra)
+            match oct_call(w, inbox, org_root, args) {
+              Ok(_) => {
+                let raw = org_logs.with_lock(fn(xs) { xs[xs.length() - 1] })
+                let tab = raw.index_of("\t")
+                Ok(sched_j(raw.slice(tab + 1, raw.length())))
+              }
+              Err(e) => Err(e)
+            }
+          }
+          match probe {
+            Err(why) => Err(why)
+            Ok(sent) => match peer_create(w, st.harness.b.remoting, ccpp_cloud("ws1", "station-B"), "ws1", "station-A", sent, owner=Some(st.owner), inbound_controller=way == "org") { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+          }
+        }
+        let sent_count = org_logs.with_lock(fn(xs) { xs.length() }) - prior
+        if item.3 {
+          match result {
+            Err(why) if why.contains("preset already names its model") && ea_count(db) == before && sent_count == 0 => ()
+            Err(why) => mismatches.push(way + " " + item.0 + " wrong err/sent=" + sent_count.to_string() + ": " + why)
+            Ok(_) => mismatches.push(way + " " + item.0 + " should have been refused")
+          }
+        } else {
+          match result {
+            Ok(_) if ea_count(db) == before + 1L => ()
+            Ok(_) => mismatches.push(way + " " + item.0 + " did not create chat")
+            Err(why) => mismatches.push(way + " " + item.0 + " unexpected refusal: " + why)
+          }
+        }
+      }
+    }
+    // Legacy sender sending conflicting top-level speed/fast/profile alongside a bound MAR preset must not override
+    // the preset's explicit off, unset speed, or account scope (both restricted and unrestricted), while a model-less
+    // preset still honors caller-provided fast/profile.
+    for leg in [
+      ("legacy-subset-off", "{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\",\"profiles\":[\"c1\",\"c2\"],\"fast\":false}", "api", "fast", Some(true), "", Some(false), false),
+      ("legacy-unset-fast", "{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\"}", "api", "", Some(true), "", None, false),
+      ("legacy-unset-speed", "{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\"}", "api", "fast", None, "", None, false),
+      ("legacy-model-less", "null", "c1", "", Some(true), "fast", Some(true), true),
+    ] {
+      let (lkey, lmodel, lprof, lspeed, lfast, want_speed, want_fast, want_pin) = leg
+      let legacy_copy = sched_j("{\"id\":\"" + lkey + "\",\"name\":\"" + lkey + "\",\"dirs\":[],\"instructions\":\"\",\"rev\":1,\"home\":\"st_a\",\"model\":" + lmodel + "}")
+      let ask_fs : Array[(String, base_codec::Json)] = [
+        ("method", base_codec::json_str(if lspeed != "" { "session.create.preset.speed" } else { "session.create.preset" })),
+        ("session", base_codec::json_str("parent")),
+        ("key", base_codec::json_str(lkey)),
+        ("led", base_codec::json_bool(false)),
+        ("runtime", base_codec::json_str("mar")),
+        ("model", base_codec::json_str(MFC_MODEL)),
+        ("profile", base_codec::json_str(lprof)),
+        ("createdBy", base_codec::json_str("lin@example.com")),
+        ("presetCopy", legacy_copy),
+      ]
+      if lspeed != "" { ask_fs.push(("speed", base_codec::json_str(lspeed))) }
+      match lfast { Some(b) => ask_fs.push(("fast", base_codec::json_bool(b))); None => () }
+      match peer_create(w, st.harness.b.remoting, ccpp_cloud("ws1", "station-B"), "ws1", "station-A", base_codec::json_obj(ask_fs), owner=Some(st.owner)) {
+        Ok(_) => match db.first("SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+          Ok(Some(row)) => {
+            let prof = text_column(row, "profile")
+            let pin = row_flag(row, "profile_pinned") == Some(true)
+            let bad_prof = if want_pin { prof != lprof || !pin } else { prof == "api" || pin }
+            if bad_prof || text_column(row, "speed") != want_speed || row_flag(row, "fast") != want_fast {
+              mismatches.push(lkey + " mismatch: " + mfc_said_of(row))
+            }
+          }
+          _ => mismatches.push(lkey + " missing row")
+        }
+        Err(e) => mismatches.push(lkey + " failed: " + e.message)
+      }
+    }
+    let _ = inbox.input.send(host_mesh::PlaneMessage::ProbeWake)
+    let _ = done
+  })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(org_root)
+  st.harness.close()
+  sched_must(mismatches.length() == 0, mismatches.join("; "))
+}
+
+test "mar fast: open_local applies bound MAR preset speed, explicit off, and context when legacy client omits top-level fields" (w : World) {
+  station_sys::set_world(w)
+  let open_with = fn(st : MfnStations, tag : String, pm_extra : String, profile : String) -> host_http::Reply {
+    let pm = mfn_with("{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\"}", sched_j(pm_extra))
+    let copy = base_codec::json_obj([
+      ("id", base_codec::json_str("p-" + tag)),
+      ("name", base_codec::json_str("Preset " + tag)),
+      ("dirs", base_codec::json_arr([])),
+      ("instructions", base_codec::json_str("")),
+      ("model", pm),
+    ])
+    let mut body = sched_j("{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\"" + (if profile != "" { ",\"profile\":\"" + profile + "\"" } else { "" }) + "}")
+    body = with_key(body, "presetCopy", copy)
+    open_local(w, st.harness.b.db, st.owner, base_codec::json_stringify(body), "lin@example.com", Some("ws1"))
+  }
+  // 1) Subscription account with reverse default (fast:true vs fast:false): legacy client omits top-level speed/fast/context.
+  for acct_default in [true, false] {
+    let st = mfn_stations(w, "open-local-default-" + acct_default.to_string(), ["c1", "api"])
+    let kept : Array[base_codec::Json] = []
+    for p in values(prop(mfc_config(acct_default), "profiles")) { if ["c1", "api"].contains(field(p, "id")) { kept.push(p) } }
+    ds_write(st.harness.b.data + "/config.json", base_codec::json_stringify(base_codec::json_obj([("profiles", base_codec::json_arr(kept))])))
+    for item in [
+      ("fast-off", "{\"fast\":false,\"context\":400000}", "", Some(false), Some(400000L)),
+      ("speed-std", "{\"speed\":\"standard\",\"context\":400000}", "standard", Some(false), Some(400000L)),
+      ("fast-on", "{\"fast\":true,\"context\":400000}", "fast", Some(true), Some(400000L)),
+      ("speed-fast", "{\"speed\":\"fast\",\"context\":400000}", "fast", Some(true), Some(400000L)),
+      ("unset", "{}", "", None, None),
+    ] {
+      let (tag, pm_extra, want_sp, want_fast, want_ctx) = item
+      let rep = open_with(st, tag + "-" + acct_default.to_string(), pm_extra, "c1")
+      sched_must(rep.status == 200, tag + " default=" + acct_default.to_string() + ": " + rep.status.to_string() + " " + rep.body)
+      match st.harness.b.db.first("SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+        Ok(Some(row)) => {
+          let got_ctx = match row.get("context") { Some(Num(n, _)) => Some(n.to_int64()); _ => None }
+          sched_must(text_column(row, "speed") == want_sp && row_flag(row, "fast") == want_fast && got_ctx == want_ctx, tag + " default=" + acct_default.to_string() + " got=" + mfc_said_of(row) + " ctx=" + got_ctx.unwrap_or(-1L).to_string())
+        }
+        _ => panic("missing row")
+      }
+    }
+    // Unpinned with scheduling policy: session_admit receives opts.speed ("fast") even when top-level speed/fast omitted.
+    let _ = st.harness.b.db.run(
+      "INSERT OR REPLACE INTO workspace_scheduling(workspace,policy_json,updated_at) VALUES('ws1','{\"mode\":\"enforce\",\"rules\":[{\"id\":\"r1\",\"match\":{\"runtime\":\"mar\",\"speed\":\"fast\"},\"target\":{\"accounts\":[\"c1\"]}}]}',1)",
+      [],
+    )
+    let rep_admit = open_with(st, "admit-" + acct_default.to_string(), "{\"fast\":true}", "")
+    sched_must(rep_admit.status == 200, "admit fast from presetCopy: " + rep_admit.status.to_string() + " " + rep_admit.body)
+    match st.harness.b.db.first("SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+      Ok(Some(row)) => sched_must(text_column(row, "profile") == "c1" && text_column(row, "speed") == "fast" && row_flag(row, "fast") == Some(true), "admit row: " + mfc_said_of(row))
+      _ => panic("missing admit row")
+    }
+    st.harness.close()
+  }
+  // 2) API-only station: bound MAR preset Fast is refused; Standard/explicit off/unset succeed.
+  let api_st = mfn_stations(w, "open-local-api", ["api"])
+  for bad in ["{\"fast\":true}", "{\"speed\":\"fast\"}"] {
+    let rep = open_with(api_st, "api-bad", bad, "")
+    sched_must(rep.status == 400 && rep.body.contains("station.speed.fast_unavailable"), "api refuses " + bad + ": " + rep.status.to_string() + " " + rep.body)
+  }
+  for ok_pm in ["{\"fast\":false}", "{\"speed\":\"standard\"}", "{}"] {
+    let rep = open_with(api_st, "api-ok", ok_pm, "")
+    sched_must(rep.status == 200, "api accepts " + ok_pm + ": " + rep.status.to_string() + " " + rep.body)
+  }
+  api_st.harness.close()
+  // 3) Old MAR 0.1.16 binary: bound MAR preset Fast is refused; Standard/explicit off/unset succeed.
+  let old_st = mfn_stations(w, "open-local-old-mar", ["c1"])
+  mfc_versions(old_st.harness.b.data, "0.1.16", "0.1.16", fn() -> Unit {
+    for bad in ["{\"fast\":true}", "{\"speed\":\"fast\"}"] {
+      let rep = open_with(old_st, "old-bad", bad, "c1")
+      sched_must(rep.status == 400, "old mar refuses " + bad + ": " + rep.status.to_string() + " " + rep.body)
+    }
+    for ok_pm in ["{\"fast\":false}", "{\"speed\":\"standard\"}", "{}"] {
+      let rep = open_with(old_st, "old-ok", ok_pm, "c1")
+      sched_must(rep.status == 200, "old mar accepts " + ok_pm + ": " + rep.status.to_string() + " " + rep.body)
+    }
+  })
+  old_st.harness.close()
+  // 4) Model-less preset and non-MAR preset keep caller top-level semantics untouched.
+  let ctl = mfn_stations(w, "open-local-controls", ["c1", "cc"])
+  let ml_body = "{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\",\"profile\":\"c1\",\"fast\":true,\"presetCopy\":{\"id\":\"ml\",\"name\":\"ModelLess\",\"dirs\":[],\"instructions\":\"\",\"model\":null}}"
+  let ml_rep = open_local(w, ctl.harness.b.db, ctl.owner, ml_body, "lin@example.com", Some("ws1"))
+  sched_must(ml_rep.status == 200, "model-less preset: " + ml_rep.status.to_string() + " " + ml_rep.body)
+  match ctl.harness.b.db.first("SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+    Ok(Some(row)) => sched_must(text_column(row, "speed") == "fast" && row_flag(row, "fast") == Some(true), "model-less row: " + mfc_said_of(row))
+    _ => panic("missing ml row")
+  }
+  let cl_body = "{\"runtime\":\"claude\",\"model\":\"claude-opus-5-6\",\"profile\":\"cc\",\"presetCopy\":{\"id\":\"cl\",\"name\":\"Claude\",\"dirs\":[],\"instructions\":\"\",\"model\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-6\",\"fast\":false}}}"
+  let cl_rep = open_local(w, ctl.harness.b.db, ctl.owner, cl_body, "lin@example.com", Some("ws1"))
+  sched_must(cl_rep.status == 200, "claude preset: " + cl_rep.status.to_string() + " " + cl_rep.body)
+  match ctl.harness.b.db.first("SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+    Ok(Some(row)) => sched_must(row_flag(row, "fast") == None, "non-MAR preset untouched: " + mfc_said_of(row))
+    _ => panic("missing cl row")
+  }
+  ctl.harness.close()
+}
+
+test "mar fast: peer_create runtimeGiven false respects runtimeOrder, disabled MAR, API accounts, and bound MAR presets" (w : World) {
+  station_sys::set_world(w)
+  let mk_st = fn(tag : String, profiles_json : String, ids : Array[String]) -> MfnStations {
+    let harness = DsHarness::open("mar-fast-pcr-" + tag)
+    ds_write(harness.b.data + "/config.json", "{\"profiles\":[" + profiles_json + "]}")
+    for db in [harness.a.db, harness.b.db] {
+      jno_must_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,created_at,last_active_at,created_by,ws) VALUES('parent','ember','parent','claude','cc','claude-opus-5-6','/w','tok',100,100,'lin@example.com','ws1')", [])
+    }
+    let st = MfnStations::{ harness, owner: wt_test_owner(harness.b.data), now: clock_now_ms(w), asked: [] }
+    for id in ids { st.used(id, if id == "c2" { 60 } else { 0 }) }
+    st
+  }
+  let sub = fn(id : String, extra : String) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"codex\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"" + MFC_MODEL + "\"]" + extra + "}"
+  }
+  let api = fn(id : String, extra : String) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openai\",\"key\":\"sk-made-up\"},\"models\":[\"" + MFC_MODEL + "\"]" + extra + "}"
+  }
+  let send_peer = fn(st : MfnStations, key : String, extra : String) -> String {
+    let ask = mfn_with(
+      "{\"method\":\"session.create\",\"key\":\"" + key + "\",\"session\":\"parent\",\"title\":\"t\",\"text\":\"hi\",\"for\":\"me\",\"runtime\":\"codex\",\"runtimeGiven\":false,\"model\":\"" + MFC_MODEL + "\"}",
+      sched_j(extra),
+    )
+    match peer_create(w, st.harness.b.remoting, ccpp_cloud("ws1", "station-B"), "ws1", "station-A", ask, owner=Some(st.owner)) {
+      Ok(_) => match st.harness.b.db.first("SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+        Ok(Some(row)) => mfc_said_of(row)
+        _ => panic("missing created row for " + key)
+      }
+      Err(e) => panic("peer_create " + key + ": " + e.message)
+    }
+  }
+
+  // 1) Subscription preferring MAR: runtimeGiven:false picks MAR for speed:"fast", fast:true, and fast:false (both unpinned & pinned),
+  //    including when sent through real peer_opening from a Codex/Claude parent with model/profile and omitted runtime,
+  //    while bound MAR preset with fast:false still ignores legacy ask.profile / ask.fast / ask.speed.
+  let st1 = mk_st(
+    "sub-order",
+    sub("c1", ",\"runtimeOrder\":[\"mar\",\"codex\"]") + "," + sub("c2", ",\"runtimeOrder\":[\"mar\",\"codex\"]") + "," + api("api", ",\"runtimeOrder\":[\"mar\",\"codex\"]"),
+    ["c1", "c2", "api"],
+  )
+  sched_must(send_peer(st1, "u-sp", "{\"speed\":\"fast\"}") == "mar c1 pinned 0 speed \"fast\" fast 1", "unpinned speed=fast")
+  sched_must(send_peer(st1, "u-fb", "{\"fast\":true}") == "mar c1 pinned 0 speed \"fast\" fast 1", "unpinned fast=true")
+  sched_must(send_peer(st1, "u-off", "{\"fast\":false,\"speed\":\"standard\"}") == "mar c1 pinned 0 speed \"standard\" fast 0", "unpinned fast=false+standard")
+  sched_must(send_peer(st1, "p-sp", "{\"profile\":\"c2\",\"speed\":\"fast\"}") == "mar c2 pinned 1 speed \"fast\" fast 1", "pinned speed=fast")
+  sched_must(send_peer(st1, "p-fb", "{\"profile\":\"c2\",\"fast\":true}") == "mar c2 pinned 1 speed \"fast\" fast 1", "pinned fast=true")
+  // Real peer_opening from a Codex/Claude parent with omitted runtime + model/profile sends speed on fast:true/false and target infers MAR cleanly.
+  for parent_rt in ["codex", "claude"] {
+    jno_must_run(st1.harness.a.db, "UPDATE sessions SET runtime=?1 WHERE key='parent'", [base_codec::json_str(parent_rt)])
+    for pair in [
+      ("po-" + parent_rt + "-on", "{\"model\":\"" + MFC_MODEL + "\",\"profile\":\"c1\",\"fast\":true}", "session.create.speed", "fast", "mar c1 pinned 1 speed \"fast\" fast 1"),
+      ("po-" + parent_rt + "-off", "{\"model\":\"" + MFC_MODEL + "\",\"profile\":\"c1\",\"fast\":false}", "session.create.speed", "standard", "mar c1 pinned 1 speed \"standard\" fast 0"),
+      ("po-" + parent_rt + "-def", "{\"model\":\"" + MFC_MODEL + "\",\"profile\":\"c1\"}", "session.create", "", "mar c1 pinned 1 speed null fast null"),
+    ] {
+      let sent = st1.sent(pair.0, sched_j(pair.1), None)
+      sched_must(field(sent, "method") == pair.2 && field(sent, "speed") == pair.3 && prop(sent, "runtimeGiven") is Bool(false), "peer_opening " + pair.0 + ": " + base_codec::json_stringify(sent))
+      match peer_create(w, st1.harness.b.remoting, ccpp_cloud("ws1", "station-B"), "ws1", "station-A", sent, owner=Some(st1.owner)) {
+        Ok(_) => match st1.harness.b.db.first("SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+          Ok(Some(row)) => sched_must(mfc_said_of(row) == pair.4, "peer_create " + pair.0 + ": " + mfc_said_of(row))
+          _ => panic("missing row for " + pair.0)
+        }
+        Err(e) => panic("peer_create " + pair.0 + ": " + e.message)
+      }
+    }
+  }
+  // API profile preferring MAR: Fast stays codex; Standard picks MAR.
+  let api_sp = send_peer(st1, "api-sp", "{\"profile\":\"api\",\"speed\":\"fast\"}")
+  sched_must(api_sp.starts_with("codex api pinned 1 "), "api speed=fast skips MAR: " + api_sp)
+  let api_fb = send_peer(st1, "api-fb", "{\"profile\":\"api\",\"fast\":true}")
+  sched_must(api_fb.starts_with("codex api pinned 1 "), "api fast=true skips MAR: " + api_fb)
+  let api_std = send_peer(st1, "api-std", "{\"profile\":\"api\",\"speed\":\"standard\"}")
+  sched_must(api_std == "mar api pinned 1 speed \"standard\" fast 0", "api standard picks MAR: " + api_std)
+  // Bound MAR preset ignores legacy ask.profile / ask.fast / ask.speed even when runtimeOrder prefers MAR.
+  let bound_ask = sched_j(
+    "{\"method\":\"session.create.preset\",\"key\":\"b-leg\",\"session\":\"parent\",\"title\":\"t\",\"text\":\"hi\",\"for\":\"me\",\"runtime\":\"codex\",\"runtimeGiven\":false,\"profile\":\"c2\",\"fast\":true,\"speed\":\"fast\",\"presetCopy\":{\"id\":\"p1\",\"name\":\"BoundOff\",\"dirs\":[],\"instructions\":\"\",\"model\":{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\",\"fast\":false}}}",
+  )
+  match peer_create(w, st1.harness.b.remoting, ccpp_cloud("ws1", "station-B"), "ws1", "station-A", bound_ask, owner=Some(st1.owner)) {
+    Ok(_) => match st1.harness.b.db.first("SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+      Ok(Some(row)) => sched_must(mfc_said_of(row) == "mar c1 pinned 0 speed null fast 0", "bound preset ignores legacy overrides: " + mfc_said_of(row))
+      _ => panic("missing bound row")
+    }
+    Err(e) => panic("bound preset: " + e.message)
+  }
+  st1.harness.close()
+
+  // 2) Subscription with disabledRuntimes:["mar"]: runtimeGiven:false never selects MAR.
+  let st2 = mk_st("dis-mar", sub("c1", ",\"disabledRuntimes\":[\"mar\"],\"runtimeOrder\":[\"mar\",\"codex\"]"), ["c1"])
+  for pair in [("d-sp", "{\"speed\":\"fast\"}"), ("d-fb", "{\"fast\":true}"), ("d-std", "{\"speed\":\"standard\"}")] {
+    let got = send_peer(st2, pair.0, pair.1)
+    sched_must(got.starts_with("codex c1 "), "disabled MAR " + pair.0 + ": " + got)
+  }
+  st2.harness.close()
+}
+
+test "mar fast: open_local enforces bound MAR preset account limits when old client omits top-level profile or exceeds list" (w : World) {
+  station_sys::set_world(w)
+  let open_req = fn(st : MfnStations, key : String, top_acct : String, pm_acct : String, speed_bit : String) -> host_http::Reply {
+    let top_part = if top_acct != "" { "," + top_acct } else { "" }
+    let pm_part = if pm_acct != "" { "," + pm_acct } else { "" }
+    let sp_part = if speed_bit != "" { "," + speed_bit } else { "" }
+    let body = "{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\"" + top_part + ",\"clientKey\":\"" + key + "\",\"presetCopy\":{\"id\":\"pr1\",\"name\":\"BoundAcct\",\"dirs\":[],\"instructions\":\"\",\"model\":{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\"" + sp_part + pm_part + "}}}"
+    open_local(w, st.harness.b.db, st.owner, body, "lin@example.com", Some("ws1"))
+  }
+  // 1) Station has only c2 (c1 was removed): old client omits top-level profile/profiles when bound preset pins c1 or [gone,lost] -> 400 refused, never falls back to c2!
+  let st_only_c2 = mfn_stations(w, "open-local-acct-gone", ["c2", "api"])
+  for pair in [
+    ("gone-single", "\"profile\":\"c1\"", "\"fast\":true"),
+    ("gone-single-std", "\"profile\":\"c1\"", "\"speed\":\"standard\""),
+    ("gone-list", "\"profiles\":[\"c1\",\"lost\"]", "\"fast\":true"),
+  ] {
+    let rep = open_req(st_only_c2, pair.0, "", pair.1, pair.2)
+    sched_must(rep.status == 400, pair.0 + " must refuse instead of using c2: " + rep.status.to_string() + " " + rep.body)
+  }
+  // Current client narrowing [c1, c2] -> top-level profile:"c2" is allowed and runs on c2.
+  let rep_narrow = open_req(st_only_c2, "narrow-c2", "\"profile\":\"c2\"", "\"profiles\":[\"c1\",\"c2\"]", "\"fast\":true")
+  sched_must(rep_narrow.status == 200, "narrowed to c2: " + rep_narrow.status.to_string() + " " + rep_narrow.body)
+  match st_only_c2.harness.b.db.first("SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+    Ok(Some(row)) => sched_must(mfc_said_of(row) == "mar c2 pinned 1 speed \"fast\" fast 1", "narrowed row: " + mfc_said_of(row))
+    _ => panic("missing narrowed row")
+  }
+  st_only_c2.harness.close()
+
+  // 2) Station has c1, c2, api:
+  let st_all = mfn_stations(w, "open-local-acct-all", ["c1", "c2", "api"])
+  // Old client omitting top-level when preset is profiles:["c1","c2"] (equals all subscriptions) preserves profiles='["c1","c2"]' & pin=0!
+  let rep_both = open_req(st_all, "both-omitted", "", "\"profiles\":[\"c1\",\"c2\"]", "\"fast\":true")
+  sched_must(rep_both.status == 200, "both omitted: " + rep_both.status.to_string() + " " + rep_both.body)
+  match st_all.harness.b.db.first("SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+    Ok(Some(row)) => sched_must(mfc_said_of(row) == "mar c1 pinned 0 speed \"fast\" fast 1" && text_column(row, "profiles") == "[\"c1\",\"c2\"]", "both row: " + mfc_said_of(row) + " profiles=" + text_column(row, "profiles"))
+    _ => panic("missing both row")
+  }
+  // Old client omitting top-level when preset pins profile:"c2" preserves c2 pinned=1!
+  let rep_pin = open_req(st_all, "pin-omitted", "", "\"profile\":\"c2\"", "\"speed\":\"standard\"")
+  sched_must(rep_pin.status == 200, "pin omitted: " + rep_pin.status.to_string() + " " + rep_pin.body)
+  match st_all.harness.b.db.first("SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+    Ok(Some(row)) => sched_must(mfc_said_of(row) == "mar c2 pinned 1 speed \"standard\" fast 0", "pin row: " + mfc_said_of(row))
+    _ => panic("missing pin row")
+  }
+  // Top-level attempting to exceed bound MAR preset (disjoint or superset) is refused 400 — never treated as unrestricted!
+  for bad in [
+    ("exceed-single", "\"profile\":\"api\"", "\"profile\":\"c1\""),
+    ("exceed-list", "\"profile\":\"api\"", "\"profiles\":[\"c1\",\"c2\"]"),
+    ("exceed-superset", "\"profiles\":[\"c1\",\"api\"]", "\"profiles\":[\"c1\",\"c2\"]"),
+  ] {
+    let rep = open_req(st_all, bad.0, bad.1, bad.2, "\"speed\":\"standard\"")
+    sched_must(rep.status == 400 && rep.body.contains("station.presets.modelBound"), bad.0 + ": " + rep.status.to_string() + " " + rep.body)
+  }
+  // Unrestricted bound MAR preset (profile:null) keeps normal unrestricted behavior.
+  let rep_none = open_req(st_all, "unrestricted", "", "\"profile\":null", "\"speed\":\"standard\"")
+  sched_must(rep_none.status == 200, "unrestricted: " + rep_none.status.to_string() + " " + rep_none.body)
+  match st_all.harness.b.db.first("SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+    Ok(Some(row)) => sched_must(mfc_said_of(row) == "mar c1 pinned 0 speed \"standard\" fast 0" && text_column(row, "profiles") == "", "unrestricted row: " + mfc_said_of(row) + " profiles=" + text_column(row, "profiles"))
+    _ => panic("missing unrestricted row")
+  }
+  // Explicit Standard with speed:"standard",fast:false succeeds on 0.1.16 and stores speed="standard",fast=0.
+  mfc_versions(st_all.harness.b.data, "0.1.16", "0.1.16", fn() -> Unit {
+    let body = "{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\",\"speed\":\"standard\",\"fast\":false,\"profile\":\"api\",\"clientKey\":\"std-0116\"}"
+    let rep = open_local(w, st_all.harness.b.db, st_all.owner, body, "lin@example.com", Some("ws1"))
+    sched_must(rep.status == 200, "0.1.16 explicit standard: " + rep.status.to_string() + " " + rep.body)
+    match st_all.harness.b.db.first("SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+      Ok(Some(row)) => sched_must(mfc_said_of(row) == "mar api pinned 1 speed \"standard\" fast 0", "0.1.16 std row: " + mfc_said_of(row))
+      _ => panic("missing 0.1.16 std row")
+    }
+  })
+  st_all.harness.close()
+}
+
+test "mar fast: open_local enforces omitted-runtime bound preset accounts against split-login old clients" (w : World) {
+  station_sys::set_world(w)
+  let make = fn(id : String, disabled : String) -> base_codec::Json {
+    sched_j("{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"home\":\"homes/" + id + "\",\"runtime\":\"codex\",\"models\":[\"" + MFC_MODEL + "\"],\"access\":{\"kind\":\"subscription\"},\"disabledRuntimes\":[\"" + disabled + "\"]}")
+  }
+  for rev in [true, false] {
+    let c1 = make("c1", "mar")
+    let c2 = make("c2", "codex")
+    let profs = if rev { [c2, c1] } else { [c1, c2] }
+    let st = mfn_stations(w, "b15-split-open-" + rev.to_string(), ["c1", "c2"])
+    let path = st.harness.b.data
+    let db = st.harness.b.db
+    ds_write(path + "/config.json", base_codec::json_stringify(base_codec::json_obj([("profiles", base_codec::json_arr(profs))])))
+    ds_write(path + "/mesh/cloud.json", "{\"station\":\"st1\",\"workspace\":\"ws1\"}")
+    for pf in profs {
+      let id = field(pf, "id")
+      fo_set_status(db, id, ccpp_check_ok(st.now, "[\"" + MFC_MODEL + "\"]", id), ccpp_quota_ok(st.now, 0, 0))
+    }
+    mfc_versions(path, "0.1.17", "0.1.17", fn() -> Unit {
+      // Old client sending runtime:"codex" with no top-level profile for an omitted-runtime preset bound to c2 or missing MUST be refused!
+      for bad in [("c2", "\"profile\":\"c2\""), ("missing", "\"profile\":\"missing\"")] {
+        let before = ea_count(db)
+        let body = "{\"runtime\":\"codex\",\"model\":\"" + MFC_MODEL + "\",\"fast\":true,\"presetCopy\":{\"id\":\"pr1\",\"name\":\"Cold\",\"dirs\":[],\"instructions\":\"\",\"model\":{\"model\":\"" + MFC_MODEL + "\",\"fast\":true," + bad.1 + "}},\"clientKey\":\"split-bad-" + bad.0 + "\"}"
+        let rep = open_local(w, db, st.owner, body, "lin@example.com", Some("ws1"))
+        sched_must(rep.status == 400 && ea_count(db) == before, "split old client refused " + rev.to_string() + "/" + bad.0 + ": " + rep.status.to_string() + " " + rep.body)
+      }
+      // Valid c2 on MAR and c1 on Codex succeed with pinned account.
+      let ok_mar = "{\"runtime\":\"mar\",\"model\":\"" + MFC_MODEL + "\",\"speed\":\"fast\",\"profile\":\"c2\",\"fast\":true,\"presetCopy\":{\"id\":\"pr1\",\"name\":\"Cold\",\"dirs\":[],\"instructions\":\"\",\"model\":{\"model\":\"" + MFC_MODEL + "\",\"fast\":true,\"profile\":\"c2\"}},\"clientKey\":\"split-ok-mar\"}"
+      let rep_mar = open_local(w, db, st.owner, ok_mar, "lin@example.com", Some("ws1"))
+      sched_must(rep_mar.status == 200, "split MAR c2 ok: " + rep_mar.body)
+      let ok_codex = "{\"runtime\":\"codex\",\"model\":\"" + MFC_MODEL + "\",\"profile\":\"c1\",\"fast\":true,\"presetCopy\":{\"id\":\"pr1\",\"name\":\"Cold\",\"dirs\":[],\"instructions\":\"\",\"model\":{\"model\":\"" + MFC_MODEL + "\",\"fast\":true,\"profiles\":[\"c1\",\"c2\"]}},\"clientKey\":\"split-ok-codex\"}"
+      let rep_codex = open_local(w, db, st.owner, ok_codex, "lin@example.com", Some("ws1"))
+      sched_must(rep_codex.status == 200, "split Codex c1 ok: " + rep_codex.body)
+      // Tool chat_create(preset) & peer_create resolve omitted runtime from preset's bound account in both profile orders!
+      for target in [("c1", "codex"), ("c2", "mar")] {
+        let pname = "SplitTool-" + target.0
+        let copy = sched_j("{\"id\":\"" + pname + "\",\"name\":\"" + pname + "\",\"dirs\":[],\"instructions\":\"\",\"rev\":1,\"home\":\"st_a\",\"model\":{\"model\":\"" + MFC_MODEL + "\",\"profile\":\"" + target.0 + "\",\"fast\":false}}")
+        pk_add(w, path, base_codec::json_stringify(copy))
+        let local_args = "{\"for\":\"me\",\"key\":\"t-loc-" + target.0 + "\",\"text\":\"hi\",\"preset\":\"" + pname + "\"}"
+        let lr = create_chat(w, db, path, "parent", sched_j(local_args), owner=Some(st.owner))
+        sched_must(lr is Ok(_), "tool local split " + rev.to_string() + "/" + target.0)
+        match db.first("SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+          Ok(Some(row)) => sched_must(text_column(row, "runtime") == target.1 && text_column(row, "profile") == target.0 && int_column(row, "profile_pinned") == 1L, "tool local row: " + mfc_said_of(row))
+          _ => panic("missing tool local row")
+        }
+        let peer_ask = base_codec::json_obj([
+          ("method", base_codec::json_str("session.create.preset")),
+          ("session", base_codec::json_str("parent")),
+          ("key", base_codec::json_str("t-peer-" + target.0)),
+          ("led", base_codec::json_bool(false)),
+          ("runtime", base_codec::json_str("claude")),
+          ("createdBy", base_codec::json_str("lin@example.com")),
+          ("presetCopy", copy),
+        ])
+        let pr = peer_create(w, st.harness.b.remoting, ccpp_cloud("ws1", "station-B"), "ws1", "station-A", peer_ask, owner=Some(st.owner))
+        sched_must(pr is Ok(_), "tool peer split " + rev.to_string() + "/" + target.0)
+        match db.first("SELECT * FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+          Ok(Some(row)) => sched_must(text_column(row, "runtime") == target.1 && text_column(row, "profile") == target.0 && int_column(row, "profile_pinned") == 1L, "tool peer row: " + mfc_said_of(row))
+          _ => panic("missing tool peer row")
+        }
+      }
+    })
+    st.harness.close()
+  }
+}

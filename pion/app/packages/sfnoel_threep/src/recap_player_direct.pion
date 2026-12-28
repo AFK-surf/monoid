@@ -1,0 +1,435 @@
+// Direct-draw 3D recap player rendering straight into `ui::ShaderTarget` via `InvarGpuBackend`.
+// Zero `read_pixels_rgba`, zero `blit_to`, zero `upload_rgba`.
+//
+// Cold start is split incrementally across frames (`RecapBuild::step()`, <= 12 ms per frame),
+// followed by non-blocking `submit_compile_batch()` and `Gpu3dPipeline::status()` polling.
+// `QueueFull` / `TooManyWaiting` are treated as transient `.Pending` retries; `gpu_surface_epoch()`
+// changes safely discard dead handles and rebuild the scene without destroying caller-owned targets.
+
+import "hostapi"
+import "sfnoel"
+import "threep"
+import "ui"
+
+///| Per-frame cap on no-progress wait accounting so background/IME pauses never exhaust timeout.
+let direct_wait_frame_ms : Double = 1000.0
+
+///| Cold-start budget before first frame so Web `waits_unseen` (20s total) keeps 10s for fallback.
+let direct_first_wait_timeout_ms : Double = 10000.0
+
+///| Post-first-frame no-progress budget across compiles, resets, backpressure, and queued WAITS.
+let direct_wait_timeout_ms : Double = 20000.0
+
+struct QueuedDirectFrame {
+  lid : Int
+  rev_before : Int
+}
+
+enum DirectRecapStage {
+  Making
+  Compiling
+  Playing
+  WaitingReset
+  Broken
+}
+
+struct DirectRecap {
+  dark : Bool
+  mut epoch : Int
+  mut state : InvarGpuState
+  mut renderer : threep::WebGLRenderer
+  mut build : RecapBuild
+  mut scene : Option[RecapScene]
+  mut ext_rt : Option[threep::RenderTargetId]
+  mut bound_target_lid : Int
+  mut queued : Option[QueuedDirectFrame]
+  mut no_progress_ms : Double
+  mut no_progress_at : Double
+  mut has_drawn_once : Bool
+  mut timed_out : Bool
+  failed_rts : Array[Int64]
+  mut size : SizeTaken
+  mut stage : DirectRecapStage
+  mut disposed : Bool
+}
+
+fn DirectRecap::new_session(dark : Bool) -> DirectRecap {
+  let state = InvarGpuState::new()
+  let backend = invar_gpu_backend(state)
+  let renderer = threep::WebGLRenderer::new_with_backend(backend, 16, 16, antialias=false, owns_backend=true)
+  let build = RecapBuild::new(renderer, dark)
+  DirectRecap::{
+    dark,
+    epoch: ui::gpu_surface_epoch(),
+    state,
+    renderer,
+    build,
+    scene: None,
+    ext_rt: None,
+    bound_target_lid: 0,
+    queued: None,
+    no_progress_ms: 0.0,
+    no_progress_at: -1.0,
+    has_drawn_once: false,
+    timed_out: false,
+    failed_rts: [],
+    size: SizeTaken::new(),
+    stage: DirectRecapStage::Making,
+    disposed: false,
+  }
+}
+
+fn DirectRecap::tick_no_progress(self : DirectRecap, at : Double) -> Bool {
+  if self.timed_out {
+    return true
+  }
+  if self.no_progress_at >= 0.0 {
+    self.no_progress_ms = self.no_progress_ms + (at - self.no_progress_at).max(0.0).min(direct_wait_frame_ms)
+  }
+  self.no_progress_at = at
+  let limit = if self.has_drawn_once { direct_wait_timeout_ms } else { direct_first_wait_timeout_ms }
+  if self.no_progress_ms >= limit {
+    self.timed_out = true
+    true
+  } else {
+    false
+  }
+}
+
+fn DirectRecap::pending_or_timeout(self : DirectRecap, at : Double) -> sfnoel::Recap3dStep {
+  if self.tick_no_progress(at) {
+    .Failed
+  } else {
+    .Pending
+  }
+}
+
+fn DirectRecap::pause_wait(self : DirectRecap, at : Double) -> Unit {
+  if self.no_progress_at >= 0.0 {
+    self.no_progress_at = at
+  }
+}
+
+fn DirectRecap::mark_progress(self : DirectRecap) -> Unit {
+  self.no_progress_ms = 0.0
+  self.no_progress_at = -1.0
+  self.has_drawn_once = true
+  self.failed_rts.clear()
+}
+
+fn DirectRecap::reset_for_epoch(self : DirectRecap, next_epoch : Int) -> Unit {
+  // Abandon dead `ui::Gpu3d*` handles safely without destroying caller's external `ShaderTarget`.
+  // Preserve `no_progress_ms` / `no_progress_at` across resets so reset loops still time out.
+  self.state.close_after_reset()
+  self.renderer.dispose()
+  let state = InvarGpuState::new()
+  let backend = invar_gpu_backend(state)
+  let renderer = threep::WebGLRenderer::new_with_backend(backend, 16, 16, antialias=false, owns_backend=true)
+  self.epoch = next_epoch
+  self.state = state
+  self.renderer = renderer
+  self.build = RecapBuild::new(renderer, self.dark)
+  self.scene = None
+  self.ext_rt = None
+  self.bound_target_lid = 0
+  self.queued = None
+  self.failed_rts.clear()
+  self.size = SizeTaken::new()
+  self.stage = DirectRecapStage::Making
+}
+
+fn DirectRecap::enter_waiting_reset(self : DirectRecap) -> Unit {
+  if self.stage is .WaitingReset {
+    return
+  }
+  // Drop dead handles once without destroying caller's external `ShaderTarget`, then wait for
+  // `ui::gpu_surface_epoch()` to advance before allocating a replacement backend/scene.
+  self.state.close_after_reset()
+  self.renderer.dispose()
+  self.scene = None
+  self.ext_rt = None
+  self.bound_target_lid = 0
+  self.queued = None
+  self.failed_rts.clear()
+  self.size = SizeTaken::new()
+  self.stage = DirectRecapStage::WaitingReset
+}
+
+fn DirectRecap::bind_target(self : DirectRecap, target : ui::ShaderTarget, bw : Int, bh : Int) -> Result[Unit, String] {
+  let lid = target.layer_id()
+  target.resize(bw, bh)
+  let rt = match self.ext_rt {
+    Some(existing) => {
+      if self.bound_target_lid != lid {
+        match self.state.update_external_target(existing, target, has_depth=false, sample_count=1) {
+          Ok(_) => self.bound_target_lid = lid
+          Err(e) => return Err(e.message())
+        }
+      }
+      existing
+    }
+    None => {
+      let id = match self.state.bind_external_target(target, has_depth=false, sample_count=1) {
+        Ok(v) => v
+        Err(e) => return Err(e.message())
+      }
+      self.ext_rt = Some(id)
+      self.bound_target_lid = lid
+      id
+    }
+  }
+  self.renderer.set_external_target(Some((rt, bw, bh)), has_depth=false)
+  Ok(())
+}
+
+fn DirectRecap::fit_and_prepare(
+  self : DirectRecap,
+  scene : RecapScene,
+  target : ui::ShaderTarget,
+  w : Int,
+  h : Int,
+  dpr : Double,
+) -> Result[(Bool, Int, Int), String] {
+  let (bw, bh) = recap_target_buffer_size(w, h, dpr)
+  let lid = target.layer_id()
+  let need_rebind = self.bound_target_lid != lid || !self.size.holds(w, h, dpr)
+  scene.allow_msaa_4x = ui::gpu3d_caps().msaa_4x
+  if need_rebind {
+    self.bind_target(target, bw, bh)?
+    let mut why = "direct resize failed"
+    let ok = self.size.ask(w, h, dpr, fn() {
+      match scene.resize(w, h, dpr~) {
+        Ok(_) =>
+        match scene.prepare(wait=false) {
+          Ok(_) => true
+          Err(e) => {
+            why = e
+            false
+          }
+        }
+        Err(e) => {
+          why = e
+          false
+        }
+      }
+    })
+    if !ok {
+      return Err(why)
+    }
+  } else {
+    target.resize(bw, bh)
+  }
+  let ready = self.renderer.compile_ready()?
+  let pipes_ready = match self.state.check_pipelines_status() {
+    Ok(r) => r
+    Err(e) => return Err(e.message())
+  }
+  Ok((ready && pipes_ready, bw, bh))
+}
+
+fn DirectRecap::handle_error(self : DirectRecap, next_epoch : Int, at : Double) -> sfnoel::Recap3dStep {
+  let cur_ep = ui::gpu_surface_epoch()
+  if self.state.has_context_lost() || cur_ep != next_epoch {
+    if cur_ep != next_epoch {
+      self.reset_for_epoch(cur_ep)
+    } else {
+      self.enter_waiting_reset()
+    }
+    return self.pending_or_timeout(at)
+  }
+  if self.state.has_unsupported_error() {
+    return .Unavailable
+  }
+  if self.state.has_hard_error() {
+    // Coalesce one multi-target `outside_layer_lost(27, 0, 0)` cascade (r -> a -> o -> l -> target)
+    // after the first drawn frame so distinct targets failing once report a single `.Failed` event.
+    let rt_id = self.state.step_failed_rt_id
+    if self.has_drawn_once && rt_id > 0L {
+      if self.failed_rts.is_empty() {
+        self.failed_rts.push(rt_id)
+        return .Failed
+      }
+      if !self.failed_rts.contains(rt_id) {
+        self.failed_rts.push(rt_id)
+        return self.pending_or_timeout(at)
+      }
+    }
+    return .Failed
+  }
+  if self.state.has_retryable_error() {
+    return self.pending_or_timeout(at)
+  }
+  .Failed
+}
+
+fn DirectRecap::step(
+  self : DirectRecap,
+  target : ui::ShaderTarget,
+  w : Int,
+  h : Int,
+  dpr : Double,
+  t : Double,
+  f : sfnoel::Recap3dFrame,
+) -> sfnoel::Recap3dStep {
+  if self.disposed || self.timed_out {
+    return .Failed
+  }
+  if !target.is_alive() {
+    return .Failed
+  }
+  let at = ui::clock_now()
+  let cur_ep = ui::gpu_surface_epoch()
+  if cur_ep != self.epoch {
+    self.reset_for_epoch(cur_ep)
+    return self.pending_or_timeout(at)
+  }
+  if self.stage is .WaitingReset {
+    return self.pending_or_timeout(at)
+  }
+  if !ui::gpu3d_supported() {
+    return .Unavailable
+  }
+  self.state.reset_step_errors()
+  if self.queued is Some(q) {
+    if self.state.check_pipelines_status() is Err(_) {
+      self.queued = None
+      return self.handle_error(cur_ep, at)
+    }
+    if target.layer_id() != q.lid {
+      self.queued = None
+    } else if target.rev() != q.rev_before {
+      // Never report the old queued frame as `.DirectDrawn`: clear `queued` and fall through so
+      // `fit_and_prepare` + `scene.draw` either consumes `pass_failed` (event 27) or draws the
+      // current `(w, h, dpr, t, f)`.
+      self.queued = None
+    } else {
+      // Invar still owns the queued WAITS frame; never resubmit it.
+      return self.pending_or_timeout(at)
+    }
+  }
+  match self.stage {
+    .Broken => .Unavailable
+    .WaitingReset => self.pending_or_timeout(at)
+    .Making => {
+      let begun = hostapi::now()
+      while self.scene is None {
+        match self.build.step() {
+          Ok(Some(s)) => {
+            s.allow_msaa_4x = ui::gpu3d_caps().msaa_4x
+            self.scene = Some(s)
+            self.stage = DirectRecapStage::Compiling
+          }
+          Ok(None) => ()
+          Err(_) => {
+            self.stage = DirectRecapStage::Broken
+            return .Unavailable
+          }
+        }
+        if hostapi::now() - begun >= making_ms {
+          break
+        }
+      }
+      self.pending_or_timeout(at)
+    }
+    .Compiling | .Playing => {
+      let scene = match self.scene {
+        Some(s) => s
+        None => {
+          self.stage = DirectRecapStage::Making
+          return self.pending_or_timeout(at)
+        }
+      }
+      let (ready, bw, bh) = match self.fit_and_prepare(scene, target, w, h, dpr) {
+        Ok(res) => res
+        Err(_) => return self.handle_error(cur_ep, at)
+      }
+      if !ready {
+        self.stage = DirectRecapStage::Compiling
+        return self.pending_or_timeout(at)
+      }
+      self.stage = DirectRecapStage::Playing
+      let lid = target.layer_id()
+      match scene.draw(t, frame_options(t, f)) {
+        Ok(_) =>
+        if self.state.step_ext_drew_sync && self.state.step_ext_lid == lid {
+          self.mark_progress()
+          .DirectDrawn(bw, bh)
+        } else {
+          // Accepted into Invar's `gpu_owed` queue (`WAITS`): capture the rev immediately after
+          // the external target's own `draw_3d` so an earlier drain by an intermediate pass never
+          // masquerades as this frame completing synchronously.
+          let q_rev = if self.state.step_ext_queued_rev >= 0 && self.state.step_ext_lid == lid {
+            self.state.step_ext_queued_rev
+          } else {
+            target.rev()
+          }
+          self.queued = Some(QueuedDirectFrame::{ lid, rev_before: q_rev })
+          self.pending_or_timeout(at)
+        }
+        Err(_) => self.handle_error(cur_ep, at)
+      }
+    }
+  }
+}
+
+fn DirectRecap::dispose(self : DirectRecap) -> Unit {
+  if self.disposed {
+    return
+  }
+  self.disposed = true
+  self.scene = None
+  self.ext_rt = None
+  self.bound_target_lid = 0
+  self.queued = None
+  self.failed_rts.clear()
+  // `dispose()` invokes `backend.close()` which releases all owned GPU3D resources and
+  // skips caller-owned external `ShaderTarget`s.
+  self.renderer.dispose()
+}
+
+///| Direct-draw `ui::ShaderTarget` player registered on native hosts (`host_gpu3d`) and Web (`host_web`).
+pub fn recap_threep_direct_player() -> sfnoel::Recap3dDirectPlayer {
+  let sessions : Map[Int, DirectRecap] = Map::new()
+  let next_id : Array[Int] = [0]
+  sfnoel::Recap3dDirectPlayer::{
+    create: fn(dark) {
+      if !ui::gpu3d_supported() {
+        return 0
+      }
+      next_id[0] = next_id[0] + 1
+      let id = next_id[0]
+      sessions.set(id, DirectRecap::new_session(dark))
+      id
+    },
+    step: fn(handle, target, w, h, dpr, t, f) {
+      match sessions.get(handle) {
+        Some(r) => r.step(target, w, h, dpr, t, f)
+        None => .Failed
+      }
+    },
+    target_rev_sum: fn(handle, target) {
+      match sessions.get(handle) {
+        Some(r) => {
+          let sum = r.state.targets_rev_sum()
+          if r.bound_target_lid != target.layer_id() {
+            sum + target.rev()
+          } else {
+            sum
+          }
+        }
+        None => target.rev()
+      }
+    },
+    pause_wait: fn(handle, at) {
+      if sessions.get(handle) is Some(r) {
+        r.pause_wait(at)
+      }
+    },
+    dispose: fn(handle) {
+      if sessions.get(handle) is Some(r) {
+        sessions.remove(handle)
+        r.dispose()
+      }
+    },
+  }
+}

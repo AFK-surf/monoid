@@ -1,0 +1,26 @@
+test "windows_login_path: profile_login keeps drive letters and orders login helpers" {
+  debug_assert(login_path_for("linux", "/bin:/usr/bin", "/shim", None) == "/shim:/bin:/usr/bin", "POSIX")
+  debug_assert(login_path_for("darwin", "/bin", "/shim", Some("/stub")) == "/stub:/shim:/bin", "keychain first")
+  debug_assert(login_path_for("linux", "", "/shim", None) == "/shim", "empty POSIX path")
+  debug_assert(login_path_for("win32", "C:\\bin;D:\\bin", "C:\\shim", None) == "C:\\shim;C:\\bin;D:\\bin", "Windows")
+  debug_assert(login_path_for("win32", "", "C:\\shim", None) == "C:\\shim", "empty Windows path")
+}
+
+test "windows_login_path: machine login folds Path only on Windows" {
+  let env : Map[String, String] = Map::new()
+  env.set("Path", "D:\\bin")
+  env.set("PATH", "/bin")
+  prepend_login_path_for(false, env, "/shim")
+  debug_assert(env["PATH"] == "/shim:/bin" && env["Path"] == "D:\\bin", "POSIX preserves Path")
+  let _ = env.remove("PATH")
+  prepend_login_path_for(true, env, "C:\\shim")
+  debug_assert(env["PATH"] == "C:\\shim;D:\\bin" && env.get("Path").is_none(), "Windows inherits Path")
+  env.set("PATH", "E:\\bin")
+  env.set("Path", "D:\\bin")
+  env.set("pAtH", "F:\\bin")
+  prepend_login_path_for(true, env, "C:\\shim")
+  debug_assert(env["PATH"] == "C:\\shim;E:\\bin" && env.keys().length() == 1, "prefer explicit PATH")
+  env.set("PATH", "")
+  prepend_login_path_for(true, env, "C:\\shim")
+  debug_assert(env["PATH"] == "C:\\shim", "no trailing separator")
+}

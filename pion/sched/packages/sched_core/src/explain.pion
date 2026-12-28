@@ -35,6 +35,8 @@ pub fn explain_lines(out : form::Json) -> Array[String] {
     _ => "(none)"
   }
   lines.push("rule " + rule + " (mode " + jstr(trace, "mode", "") + ")")
+  let scheduler = jstr(trace, "schedulerPlugin", "")
+  if scheduler != "" { lines.push("scheduler " + scheduler) }
   let tiers = jarr(trace, "evaluatedTiers")
   let mut i = 0
   while i < tiers.length() {

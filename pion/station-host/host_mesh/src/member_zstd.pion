@@ -6,15 +6,17 @@ import "station_common"
 
 // Admin/1 response zstd compression helpers (station/src/mesh/compress.ts).
 
-fn accepts_zstd_json(headers : base_codec::Json) -> Bool {
+let WIRE_ENCODING_HEADER : String = "x-stillfail-wire-encoding"
+
+fn accepts_zstd_header(headers : base_codec::Json, name : String) -> Bool {
   match headers {
     Obj(fs) => {
       for kv in fs {
-        if station_common::ascii_lower(kv.0) == "accept-encoding" {
+        if station_common::ascii_lower(kv.0) == name {
           match kv.1 {
             Str(v) => {
               for tok in v.split(",") {
-                if tok.trim() == "zstd" { return true }
+                if station_common::ascii_lower(tok.trim()) == "zstd" { return true }
               }
             }
             _ => ()
@@ -25,6 +27,14 @@ fn accepts_zstd_json(headers : base_codec::Json) -> Bool {
     }
     _ => false
   }
+}
+
+fn accepts_zstd_json(headers : base_codec::Json) -> Bool {
+  accepts_zstd_header(headers, "accept-encoding")
+}
+
+fn accepts_zstd_wire(headers : base_codec::Json) -> Bool {
+  accepts_zstd_header(headers, WIRE_ENCODING_HEADER)
 }
 
 fn headers_has_ci(headers : Array[(String, base_codec::Json)], name : String) -> Bool {
@@ -47,6 +57,22 @@ fn is_zstd_compressible_type(ct : String) -> Bool {
   let semi = ct.index_of(";")
   let base = station_common::ascii_lower((if semi >= 0 { ct.slice(0, semi) } else { ct }).trim())
   base == "application/json" || base == "application/x-ndjson" || base == "application/vnd.stillfail.batch-lines+json" || base.starts_with("text/")
+}
+
+fn is_zstd_preview_type(ct : String) -> Bool {
+  let semi = ct.index_of(";")
+  let base = station_common::ascii_lower((if semi >= 0 { ct.slice(0, semi) } else { ct }).trim())
+  base == "application/json" || base == "application/javascript" || base == "application/x-javascript" || base == "application/wasm" || base == "application/xml" || base == "application/xhtml+xml" || base == "image/svg+xml" || base.starts_with("text/")
+}
+
+fn strip_preview_wire_header(headers : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  for kv in headers {
+    if station_common::ascii_lower(kv.0) != WIRE_ENCODING_HEADER {
+      out.push(kv)
+    }
+  }
+  out
 }
 
 fn Plane::member_zstd_whole_done(self : Plane, door : Door, sid : Int64, status : Int, headers_json : String, raw_body : String, d : host_shim::ShellDone) -> Unit {

@@ -1,0 +1,208 @@
+// The usage groups kept for the process (readops_local usage_groups_cache.pion) for an ask ending within the newest
+// quarter, as outflow's and the usage page's up to now do: today's whole quarters before it are kept and never read
+// again while they stand, the newest is read from `usage` up to the ask's end alone and never kept as if whole, an ask
+// of today alone is kept too, and one ending before the newest quarter reads none past its end. Every ask gives what
+// reading it all gives (`usage_groups_uncached`).
+import "base_codec"
+import "readops_local"
+import "sql_db"
+import "sqlite_ffi"
+
+let UGM_QMS : Int64 = 900000L
+
+/// What reading the span gave against reading it all, and what was read for it: (scans of `usage_15m` as
+/// `(from quarter, to quarter)`, reads of `usage` by session, scans to fill past days, asks answered with no past day
+/// read).
+fn ugm_reads(
+  db : sql_db::Db,
+  from : Int64,
+  to : Int64,
+  off : Int64,
+  v : Option[readops_local::Viewer],
+  what : String,
+) -> (Array[(Int64, Int64)], Int, Int, Int) {
+  let want = ugc_text(readops_local::usage_groups_uncached(db, from, to, off, v))
+  let (f0, _, h0) = readops_local::usage_groups_cache_counts()
+  let scans : Array[(Int64, Int64)] = []
+  let mut raws = 0
+  db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s.starts_with("SELECT c.quarter") && p.length() >= 2 {
+      match (p[p.length() - 2], p[p.length() - 1]) {
+        (base_codec::Json::Num(lo, _), base_codec::Json::Num(hi, _)) => scans.push((lo.to_int64(), hi.to_int64()))
+        _ => ()
+      }
+    } else if s.contains("CROSS JOIN usage u INDEXED BY usage_session") {
+      raws += 1
+    }
+  }))
+  let got = ugc_text(readops_local::usage_groups(db, from, to, off, v))
+  db.set_query_observer(None)
+  if got != want { panic(what + ": " + rop_first_diff(got, want)) }
+  let (f1, _, h1) = readops_local::usage_groups_cache_counts()
+  (scans, raws, f1 - f0, h1 - h0)
+}
+
+/// Calls of today's first 60 quarters (UTC) and the newest quarter.
+fn ugm_store(w : World, tag : String) -> (sql_db::Db, Int64) {
+  let db = ugc_store(w, tag)
+  let max_q = ugc_populate_60q(db)
+  (db, max_q)
+}
+
+test "usage_groups_mid: 31 days up to now within the newest quarter read no whole quarter again as calls come" (w : World) {
+  let (db, max_q) = ugm_store(w, "ugm-outflow")
+  for v in ugc_viewers() {
+    for off in [0L, 480L, -480L] {
+      readops_local::clear_usage_groups_cache()
+      let what = ugc_viewer_name(v) + " at " + off.to_string()
+      let from = ugc_midnight(0L, off)
+      let mut now = max_q * UGM_QMS + 60000L
+      let (s0, _, f0, _) = ugm_reads(db, from, now, off, v, what + " cold")
+      debug_assert(f0 == 1 && s0.length() == 2, what + ": cold fills past days and today's whole quarters, " + s0.length().to_string())
+      for i in 0..<8 {
+        let at = now - 1000L
+        ugc_record(db, ugc_write("ugm-o-" + what + "-" + i.to_string(), at.to_double(), 10.0 + i.to_double(), 0.0))
+        now = now + 60000L
+        let (s, r, f, h) = ugm_reads(db, from, now, off, v, what + " warm " + i.to_string())
+        debug_assert(s.length() == 0 && f == 0 && h == 1, what + " " + i.to_string() + ": no quarter scanned again, " + s.length().to_string())
+        debug_assert(r == 1, what + " " + i.to_string() + ": the newest quarter read up to now alone, " + r.to_string())
+      }
+    }
+  }
+  db.close()
+}
+
+test "usage_groups_mid: what was read up to now is never kept as the newest quarter whole" (w : World) {
+  let (db, max_q) = ugm_store(w, "ugm-trunc")
+  let from = ugc_midnight(0L, 0L)
+  let top = readops_local::i64_top()
+  let t1 = max_q * UGM_QMS + 60000L
+  let t2 = max_q * UGM_QMS + 120000L
+  ugc_record(db, ugc_write("ugm-t1", t1.to_double(), 21.0, 0.0))
+  ugc_record(db, ugc_write("ugm-t2", t2.to_double(), 22.0, 0.0))
+  for v in ugc_viewers() {
+    let what = ugc_viewer_name(v)
+    // Up to t1 first, then the whole quarter and all time: t2 at once.
+    readops_local::clear_usage_groups_cache()
+    let _ = ugm_reads(db, from, t1 + 1L, 0L, v, what + " to t1")
+    let _ = ugm_reads(db, from, (max_q + 1L) * UGM_QMS, 0L, v, what + " whole quarter after t1")
+    let _ = ugm_reads(db, from, top, 0L, v, what + " all time after t1")
+    // The whole quarter kept, an ask up to t1 reads none of t2, and the whole one kept still stands.
+    readops_local::clear_usage_groups_cache()
+    let _ = ugm_reads(db, from, top, 0L, v, what + " all time")
+    let (_, r1, _, _) = ugm_reads(db, from, t1 + 1L, 0L, v, what + " to t1 after whole")
+    debug_assert(r1 == 1, what + ": up to t1 read from usage")
+    let (s2, r2, _, _) = ugm_reads(db, from, top, 0L, v, what + " all time again")
+    debug_assert(s2.length() == 0 && r2 == 0, what + ": the whole quarter kept stands")
+    // Up to t1 kept nothing of the quarter: the whole one is read once, then kept.
+    readops_local::clear_usage_groups_cache()
+    let _ = ugm_reads(db, from, t1 + 1L, 0L, v, what + " to t1 cold")
+    let (s3, _, _, _) = ugm_reads(db, from, top, 0L, v, what + " all time after to t1")
+    debug_assert(s3.length() == 1 && s3[0].0 == max_q && s3[0].1 == max_q + 1L, what + ": the newest quarter read whole once")
+    let (s4, r4, _, _) = ugm_reads(db, from, top, 0L, v, what + " all time idle")
+    debug_assert(s4.length() == 0 && r4 == 0, what + ": then kept")
+  }
+  db.close()
+}
+
+test "usage_groups_mid: up to now across a quarter's end reads only the quarter just done" (w : World) {
+  let (db, max_q) = ugm_store(w, "ugm-advance")
+  let from = ugc_midnight(0L, 0L)
+  let mut q = max_q
+  for v in ugc_viewers() {
+    let what = ugc_viewer_name(v)
+    readops_local::clear_usage_groups_cache()
+    let mut now = q * UGM_QMS + 300000L
+    let _ = ugm_reads(db, from, now, 0L, v, what + " cold")
+    for i in 0..<4 {
+      let next = q + 1L
+      ugc_record(db, ugc_write("ugm-a-" + what + "-" + i.to_string(), (next * UGM_QMS + 1000L).to_double(), 5.0, 0.0))
+      now = next * UGM_QMS + 300000L
+      let (s, r, f, h) = ugm_reads(db, from, now, 0L, v, what + " to " + next.to_string())
+      debug_assert(f == 0 && h == 1 && s.length() == 1 && s[0].0 == q && s[0].1 == next, what + " " + i.to_string() + ": only [q, q+1) scanned")
+      debug_assert(r == 1, what + ": the new quarter read up to now")
+      let (s2, _, _, _) = ugm_reads(db, from, now + 1000L, 0L, v, what + " idle " + next.to_string())
+      debug_assert(s2.length() == 0, what + ": idle within the quarter scans nothing")
+      q = next
+    }
+  }
+  db.close()
+}
+
+test "usage_groups_mid: today alone, a quarter's start, before the newest quarter, other offsets and from before midnight" (w : World) {
+  let (db, max_q) = ugm_store(w, "ugm-today")
+  for v in ugc_viewers() {
+    for off in [0L, 480L, -480L] {
+      let what = ugc_viewer_name(v) + " at " + off.to_string()
+      let day0 = ugc_midnight(ugm_day_of(max_q, off), off)
+      for from in [day0, day0 - 300000L] {
+        let w2 = what + " from " + (day0 - from).to_string()
+        readops_local::clear_usage_groups_cache()
+        let mut now = max_q * UGM_QMS + 30000L
+        let (s0, _, _, _) = ugm_reads(db, from, now, off, v, w2 + " cold")
+        debug_assert(s0.length() <= 1, w2 + ": cold reads today's whole quarters once")
+        for i in 0..<4 {
+          ugc_record(db, ugc_write("ugm-d-" + w2 + "-" + i.to_string(), (now - 500L).to_double(), 7.0, 0.0))
+          now = now + 45000L
+          let (s, r, _, h) = ugm_reads(db, from, now, off, v, w2 + " warm " + i.to_string())
+          debug_assert(s.length() == 0 && r == 1 + (if from < day0 { 1 } else { 0 }) && h == 1, w2 + ": no whole quarter read again, raws " + r.to_string())
+        }
+        // Up to the newest quarter's start: nothing of it read.
+        let (sq, rq, _, _) = ugm_reads(db, from, max_q * UGM_QMS, off, v, w2 + " at the quarter's start")
+        debug_assert(sq.length() == 0 && rq == (if from < day0 { 1 } else { 0 }), w2 + ": nothing read at the quarter's start")
+        // Ending before the newest quarter: no later quarter in it.
+        for to in [(max_q - 3L) * UGM_QMS + 5000L, (max_q - 1L) * UGM_QMS, max_q * UGM_QMS - 1L] {
+          let _ = ugm_reads(db, from, to, off, v, w2 + " to " + to.to_string())
+        }
+      }
+    }
+  }
+  db.close()
+}
+
+/// The local day (from `UGC_D0`) quarter `q` is of at `off` minutes east.
+fn ugm_day_of(q : Int64, off : Int64) -> Int64 {
+  let d = (q * UGM_QMS + off * 60000L) / 86400000L
+  d - 20773L
+}
+
+test "usage_groups_mid: a session made for today's calls and another process's write are read up to now at once" (w : World) {
+  let (db, max_q) = ugm_store(w, "ugm-stand")
+  let from = ugc_midnight(0L, 0L)
+  let now = max_q * UGM_QMS + 600000L
+  let v_w = Some(readops_local::Viewer::{ workspace: "W", home: false })
+  let v_home = Some(readops_local::Viewer::{ workspace: "W", home: true })
+  ugc_call(db, "ugm-orphan-cur", max_q * UGM_QMS + 5000L, "s-ugm-cur", "claude-opus-5-5", 1)
+  ugc_call(db, "ugm-orphan-done", (max_q - 4L) * UGM_QMS + 5000L, "s-ugm-done", "claude-opus-5-5", 2)
+  readops_local::clear_usage_groups_cache()
+  for v in [v_w, v_home] {
+    let _ = ugm_reads(db, from, now, 0L, v, ugc_viewer_name(v) + " cold")
+    let _ = ugm_reads(db, from, now, 0L, v, ugc_viewer_name(v) + " warm")
+  }
+  let before = ugc_text(readops_local::usage_groups(db, from, now, 0L, v_w))
+  ugc_session(db, "s-ugm-cur", Some("W"))
+  let (_, _, f1, _) = ugm_reads(db, from, now, 0L, v_w, "W after the newest quarter's session")
+  debug_assert(f1 == 0, "past days kept")
+  let mid = ugc_text(readops_local::usage_groups(db, from, now, 0L, v_w))
+  debug_assert(mid != before, "the newest quarter's adopted call seen")
+  ugc_session(db, "s-ugm-done", Some("W"))
+  let _ = ugm_reads(db, from, now, 0L, v_w, "W after a done quarter's session")
+  let _ = ugm_reads(db, from, now, 0L, v_home, "home after both")
+  debug_assert(ugc_text(readops_local::usage_groups(db, from, now, 0L, v_w)) != mid, "the done quarter's adopted call seen")
+  // Another process's calls in the newest quarter and in one done.
+  for v in ugc_viewers() {
+    let what = ugc_viewer_name(v)
+    let _ = ugm_reads(db, from, now, 0L, v, what + " warm before raw")
+    for at in [max_q * UGM_QMS + 7000L, (max_q - 2L) * UGM_QMS + 7000L] {
+      let raw = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw open") }
+      let sql = "INSERT INTO usage (id,at,session,runtime,model,input,cache_read,cache_write,cache_write_long,output,calls) VALUES ('ugm-x-" + what + "-" + at.to_string() + "'," + at.to_string() + ",'sw','claude','m',1,0,0,0,3,1)"
+      debug_assert(raw.exec(sql).is_ok(), "raw " + sql)
+      let _ = raw.close()
+      let was = ugc_text(readops_local::usage_groups_uncached(db, from, now, 0L, v))
+      let (_, _, f, _) = ugm_reads(db, from, now, 0L, v, what + " after another process's call at " + at.to_string())
+      debug_assert(f == 0, what + ": past days kept")
+      debug_assert(ugc_text(readops_local::usage_groups(db, from, now, 0L, v)) == was, what + ": seen at once")
+    }
+  }
+  db.close()
+}

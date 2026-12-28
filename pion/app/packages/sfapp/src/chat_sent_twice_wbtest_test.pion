@@ -1,6 +1,5 @@
 import "collections"
 import "dmath"
-import "halt"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -9,7 +8,7 @@ import "ui"
 // Words sent soon after words sent, on a chat's page made as nodes (sfbase's chat_page_nodes on): the agent's line is
 // the last key then and the new words' key is put before it (chat_body_rows), the first message's time line closing at
 // once in that change. A key that comes before keys that stay under it is at the foot for the one reading (the
-// coordinator of the migration, 2026-11-14, mbui's list_send_before_tail_test): in every frame a host draws from the
+// coordinator of the migration, 2026-11-14, the MoonBit UI's list_send_before_tail_test): in every frame a host draws from the
 // second press till all rests, no row over the sent rows goes down, the agent's line keeps its distance to the
 // composer's top, each sent row is drawn whole at full ink from its own press, and the first's time line is gone from
 // the second press's frame. The second sent 200, 1000 and 3000 ms after the first; the core's rows of it 0, 100,
@@ -240,7 +239,7 @@ fn st_cases(after : Double, cases : Array[(Double, Double)]) -> Unit {
     }
   }
   for b in bad {
-    halt::println(("SENTTWICE " + b).to_string())
+    ui::log(("SENTTWICE " + b).to_string())
   }
   if bad.length() > 0 {
     panic("abort: fail at chat_sent_twice_wbtest.mbt:235: " + ("\{bad.length()} faults: " + collections::array_slice_clamp(bad, 0, collections::int_min(bad.length(), 8)).join("; ")))

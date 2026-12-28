@@ -1,0 +1,1464 @@
+// Unified `secure/v2` AEAD envelope store and startup identity bootstrap for Apple & Linux
+// (Windows keeps DPAPI with `pion_core_secure_legacy_allow` gating Electron `sealed/` fallback).
+//
+// Format of `<data>/secure/v2/<key_utf8_hex>[.user].v2` (0600, atomic temp + fsync + rename + dir fsync):
+//   "SFV2" (4B) || u8(2) || u32_le(header_len) || header_json_utf8 || nonce (12B) || ChaCha20-Poly1305(slot_key, nonce, aad, plain)
+//   header_json = {"v":2,"install_id":"<32-hex>","device_id":"<64-hex>","key":"<key>","user":<bool>,"pub_key":<str|null>}
+//   slot_key = HKDF-SHA256(salt=hex_decode(install_id), ikm=kek, info="stillfail-secure-v2-slot/1", len=32)
+//   aad      = "stillfail-secure-v2\0" || header_json_utf8
+//
+// Every corruption, mismatch, missing KEK, backend mismatch, or directory copy fails closed:
+// never returns Ok(None) and never silently overwrites or creates a replacement identity.
+// Migration reads legacy native items strictly read-only (never writes back or deletes old names).
+
+import "base_codec"
+import "crypto"
+import "vault_core"
+
+let SECURE_V2_MAGIC_0 : Int = 83 // 'S'
+let SECURE_V2_MAGIC_1 : Int = 70 // 'F'
+let SECURE_V2_MAGIC_2 : Int = 86 // 'V'
+let SECURE_V2_MAGIC_3 : Int = 50 // '2'
+let SECURE_V2_VERSION : Int = 2
+let SECURE_V2_NONCE_LEN : Int = 12
+let SECURE_V2_TAG_LEN : Int = 16
+let SECURE_V2_SLOT_INFO : String = "stillfail-secure-v2-slot/1"
+let SECURE_V2_AAD_PREFIX : String = "stillfail-secure-v2"
+
+pub let SECURE_FAULT_INSTALL_CORRUPT : String = "secure_install_corrupt"
+pub let SECURE_FAULT_BACKEND_MISMATCH : String = "secure_backend_mismatch"
+pub let SECURE_FAULT_DIR_COPIED : String = "secure_dir_copied"
+pub let SECURE_FAULT_KEK_LOCKED : String = "secure_kek_locked"
+pub let SECURE_FAULT_KEK_MISSING : String = "secure_kek_missing"
+pub let SECURE_FAULT_SLOT_CORRUPT : String = "secure_slot_corrupt"
+pub let SECURE_FAULT_DEVICE_MISSING : String = "secure_device_missing"
+pub let SECURE_FAULT_IO_RETRY : String = "secure_io_retry"
+
+/// Whether `code` can recover when retried (KEK unlocked, Secret Service restored, or transient I/O resolved).
+pub fn is_retryable_secure_fault(code : String) -> Bool {
+  code.starts_with(SECURE_FAULT_KEK_LOCKED) ||
+  code.starts_with(SECURE_FAULT_BACKEND_MISMATCH) ||
+  code.starts_with(SECURE_FAULT_IO_RETRY)
+}
+
+/// Parsed `<data>/secure/v2/install` manifest.
+pub struct InstallManifest {
+  pub v : Int
+  pub install_id : String
+  pub backend : String
+  pub stage : String
+  pub path : String
+  pub legacy_path : Option[String]
+  pub created_at : Int64
+}
+
+pub enum V2FsRead {
+  Found(Bytes)
+  Absent
+  Err(String)
+}
+
+pub enum V2KekRead {
+  Found(Bytes)
+  Absent
+  Locked
+  Err(String)
+}
+
+/// Platform/test adapter for `secure_v2` storage and KEK operations.
+pub struct SecureV2Host {
+  v2_mode : () -> Int
+  legacy_allow : (Int) -> Unit
+  legacy_dir : (String) -> Unit
+  kek_backend : () -> Result[String, String]
+  kek_get : (String, String) -> V2KekRead
+  kek_set : (String, String, Bytes) -> Result[Unit, String]
+  canon : (String) -> Result[String, String]
+  read : (String) -> V2FsRead
+  write : (String, Bytes) -> Result[Unit, String]
+  remove : (String) -> Result[Unit, String]
+  dir_nonempty : (String) -> Result[Bool, String]
+  same_file : (String, String) -> Result[Int, String]
+  secure_scan : (String) -> Result[Int, String]
+  random : (Int) -> Bytes
+  now_ms : () -> Int64
+  legacy_get_k : (String, Bool, (Result[Option[Bytes], String]) -> Unit) -> Unit
+  legacy_get_many_k : (Array[String], Bool, (Result[Array[Option[Bytes]], String]) -> Unit) -> Unit
+  ask_k : (String, (Result[Unit, String]) -> Unit) -> Unit
+  /// The same, refused where nothing can really ask the person.
+  ask_strict_k : (String, (Result[Unit, String]) -> Unit) -> Unit
+  check_user : () -> Result[Unit, String]
+  pub_key_of : (String, Bytes) -> Result[Option[String], String]
+}
+
+/// Live per-session `secure/v2` state kept on `WorkerRoot`.
+pub struct SecureV2State {
+  mut active : Bool
+  mut dir : String
+  mut host : Option[SecureV2Host]
+  mut manifest : Option[InstallManifest]
+  mut kek : Option[Bytes]
+  mut device_id : String
+  /// The first device id this run verified ("" until one is). `reset` leaves it: a retry that finds another valid
+  /// identity on disk is refused, and only a start of the app (`bootstrap_secure_v2`) lets go of it.
+  mut run_device_id : String
+  mut fault : Option[String]
+  mut on_fault_change : Option[(Option[String]) -> Unit]
+  /// `lock-signer`'s slot alone is damaged: never the store's `fault`, as every other key is still read.
+  mut on_signer_damage : Option[() -> Unit]
+  mut write_busy : Bool
+  write_queue : Array[(() -> Unit) -> Unit]
+  mut write_head : Int
+  /// Values opened for a read that still waits (on the person's yes, on the old names): wiped by `drop_held` where the
+  /// store closes under it, as its answer then never comes.
+  held : Map[Int, Array[Option[Bytes]]]
+  mut held_next : Int
+}
+
+pub fn SecureV2State::new() -> SecureV2State {
+  SecureV2State::{
+    active: false,
+    dir: "",
+    host: None,
+    manifest: None,
+    kek: None,
+    device_id: "",
+    run_device_id: "",
+    fault: None,
+    on_fault_change: None,
+    on_signer_damage: None,
+    write_busy: false,
+    write_queue: [],
+    write_head: 0,
+    held: Map::new(),
+    held_next: 0,
+  }
+}
+
+/// Keep `vals` in sight while the read that opened them waits: its number, for `let_go`.
+fn SecureV2State::hold(self : SecureV2State, vals : Array[Option[Bytes]]) -> Int {
+  self.held_next += 1
+  self.held.set(self.held_next, vals)
+  self.held_next
+}
+
+/// The read `id` goes on: false where the store closed meanwhile, its values wiped.
+fn SecureV2State::let_go(self : SecureV2State, id : Int) -> Bool {
+  let there = self.held.contains(id)
+  self.held.remove(id)
+  there
+}
+
+/// The store closes: what the reads still waiting opened is wiped. Never by `reset`, which a bootstrap run again calls
+/// under reads that go on.
+pub fn SecureV2State::drop_held(self : SecureV2State) -> Unit {
+  for id in self.held.keys() {
+    match self.held.get(id) {
+      Some(vals) => zero_opt_bytes(vals)
+      None => ()
+    }
+  }
+  self.held.clear()
+}
+
+pub fn SecureV2State::reset(self : SecureV2State) -> Unit {
+  match self.kek {
+    Some(k) => vault_core::zero_bytes(k)
+    None => ()
+  }
+  self.active = false
+  self.dir = ""
+  self.host = None
+  self.manifest = None
+  self.kek = None
+  self.device_id = ""
+  self.fault = None
+  self.on_fault_change = None
+  self.on_signer_damage = None
+  self.write_busy = false
+  self.write_queue.clear()
+  self.write_head = 0
+}
+
+fn SecureV2State::set_fault(self : SecureV2State, f : Option[String]) -> Unit {
+  if self.fault == f {
+    return
+  }
+  self.fault = f
+  match self.on_fault_change {
+    Some(cb) => cb(f)
+    None => ()
+  }
+}
+
+/// The slot of `key` failed as `e` says: the signing key's damage is told (`on_signer_damage`).
+fn SecureV2State::slot_failed(self : SecureV2State, key : String, user : Bool, e : String) -> Unit {
+  if user || key != "lock-signer" || !e.starts_with(SECURE_FAULT_SLOT_CORRUPT) {
+    return
+  }
+  match self.on_signer_damage {
+    Some(cb) => cb()
+    None => ()
+  }
+}
+
+fn SecureV2State::run_serialized(self : SecureV2State, op : (() -> Unit) -> Unit) -> Unit {
+  self.write_queue.push(op)
+  self.drain_serialized()
+}
+
+fn SecureV2State::drain_serialized(self : SecureV2State) -> Unit {
+  if self.write_busy {
+    return
+  }
+  if self.write_head >= self.write_queue.length() {
+    self.write_queue.clear()
+    self.write_head = 0
+    return
+  }
+  let op = self.write_queue[self.write_head]
+  self.write_head += 1
+  self.write_busy = true
+  let ended : Array[Bool] = [false]
+  op(fn() -> Unit {
+    if ended[0] {
+      return
+    }
+    ended[0] = true
+    self.write_busy = false
+    self.drain_serialized()
+  })
+}
+
+pub fn is_hex32_lower(s : String) -> Bool {
+  if s.length() != 32 {
+    return false
+  }
+  for i in 0..<32 {
+    let u = s.code_unit_at(i)
+    if !((u >= 48 && u <= 57) || (u >= 97 && u <= 102)) {
+      return false
+    }
+  }
+  true
+}
+
+fn v2_join(dir : String, rel : String) -> String {
+  if dir.ends_with("/") { dir + rel } else { dir + "/" + rel }
+}
+
+pub fn v2_install_path(dir : String) -> String {
+  v2_join(dir, "secure/v2/install")
+}
+
+pub fn v2_slot_path(dir : String, key : String, user : Bool, suffix : String) -> String {
+  let hex = base_codec::hex_encode(key.to_bytes())
+  let u = if user { ".user" } else { "" }
+  v2_join(dir, "secure/v2/" + hex + u + suffix)
+}
+
+pub fn v2_is_known_key_slot(key : String) -> Bool {
+  key == "lock-signer" || key == "lock-signer-next" || key == "lock-signer-prev" || key == "personal-signer" || key == "vault-box"
+}
+
+pub fn default_v2_pub_key_of_with_kem(
+  key : String,
+  plain : Bytes,
+  kem : Option[vault_core::HostKem],
+) -> Result[Option[String], String] {
+  if key == "lock-signer" || key == "lock-signer-next" || key == "lock-signer-prev" || key == "personal-signer" {
+    return match signer_id_of(plain) {
+      Some(id) => Ok(Some(id))
+      None => Err(SECURE_FAULT_SLOT_CORRUPT + ": invalid ed25519 seed for " + key)
+    }
+  }
+  if key == "vault-box" {
+    if plain.length() == 32 || plain.length() == 96 {
+      return match vault_core::box_public(plain, kem=kem) {
+        Ok(p) => Ok(Some(p))
+        Err(e) => Err(SECURE_FAULT_SLOT_CORRUPT + ": " + e)
+      }
+    }
+    return Err(SECURE_FAULT_SLOT_CORRUPT + ": invalid vault-box length")
+  }
+  Ok(None)
+}
+
+pub fn default_v2_pub_key_of(key : String, plain : Bytes) -> Result[Option[String], String] {
+  default_v2_pub_key_of_with_kem(key, plain, None)
+}
+
+pub fn install_manifest_to_json(m : InstallManifest) -> Bytes {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("v", base_codec::json_int(m.v)),
+    ("install_id", base_codec::json_str(m.install_id)),
+    ("backend", base_codec::json_str(m.backend)),
+    ("stage", base_codec::json_str(m.stage)),
+    ("path", base_codec::json_str(m.path)),
+    ("created_at", base_codec::json_int64(m.created_at)),
+  ]
+  match m.legacy_path {
+    Some(lp) => fields.push(("legacy_path", base_codec::json_str(lp)))
+    None => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes()
+}
+
+pub fn parse_install_manifest(raw : Bytes) -> Result[InstallManifest, String] {
+  let text = bytes_to_str(raw)
+  let j = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(x) => x
+    base_codec::JsonParseResult::Err(_) => return Err(SECURE_FAULT_INSTALL_CORRUPT)
+  }
+  match j {
+    base_codec::Json::Obj(_) => ()
+    _ => return Err(SECURE_FAULT_INSTALL_CORRUPT)
+  }
+  let v = match base_codec::json_get(j, "v") {
+    Some(base_codec::Json::Num(d, _)) => if d == 2.0 { 2 } else { return Err(SECURE_FAULT_INSTALL_CORRUPT) }
+    _ => return Err(SECURE_FAULT_INSTALL_CORRUPT)
+  }
+  let install_id = match base_codec::json_get(j, "install_id") {
+    Some(base_codec::Json::Str(s)) if is_hex32_lower(s) => s
+    _ => return Err(SECURE_FAULT_INSTALL_CORRUPT)
+  }
+  let backend = match base_codec::json_get(j, "backend") {
+    Some(base_codec::Json::Str(s)) if s == "keychain" || s == "secret-service" || s == "files" => s
+    _ => return Err(SECURE_FAULT_INSTALL_CORRUPT)
+  }
+  let stage = match base_codec::json_get(j, "stage") {
+    Some(base_codec::Json::Str(s)) if s == "init_fresh" || s == "init_migrating" || s == "migrating" || s == "ready" => s
+    _ => return Err(SECURE_FAULT_INSTALL_CORRUPT)
+  }
+  let path = match base_codec::json_get(j, "path") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+    _ => return Err(SECURE_FAULT_INSTALL_CORRUPT)
+  }
+  let legacy_path = match base_codec::json_get(j, "legacy_path") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+    _ => return Err(SECURE_FAULT_INSTALL_CORRUPT)
+  }
+  let created_at = match base_codec::json_get(j, "created_at") {
+    Some(base_codec::Json::Num(d, repr)) => match base_codec::parse_int64_str(repr) {
+      Some(n) => n
+      None => if d.floor() == d { d.to_int64() } else { return Err(SECURE_FAULT_INSTALL_CORRUPT) }
+    }
+    _ => return Err(SECURE_FAULT_INSTALL_CORRUPT)
+  }
+  Ok(InstallManifest::{ v, install_id, backend, stage, path, legacy_path, created_at })
+}
+
+fn v2_aad(header_bytes : Bytes) -> Bytes {
+  let prefix = SECURE_V2_AAD_PREFIX.to_bytes()
+  let out = Bytes::new(prefix.length() + 1 + header_bytes.length())
+  for i in 0..<prefix.length() {
+    out[i] = prefix[i]
+  }
+  out[prefix.length()] = 0 as Byte
+  for i in 0..<header_bytes.length() {
+    out[prefix.length() + 1 + i] = header_bytes[i]
+  }
+  out
+}
+
+fn v2_derive_slot_key(install_id : String, kek : Bytes) -> Result[Bytes, String] {
+  if kek.length() != 32 {
+    return Err(SECURE_FAULT_KEK_MISSING)
+  }
+  let salt = match base_codec::hex_decode(install_id) {
+    Some(b) if b.length() == 16 => b
+    _ => return Err(SECURE_FAULT_INSTALL_CORRUPT)
+  }
+  match crypto::hkdf_sha256(salt, kek, SECURE_V2_SLOT_INFO.to_bytes(), 32) {
+    Ok(k) if k.length() == 32 => Ok(k)
+    _ => Err(SECURE_FAULT_SLOT_CORRUPT + ": hkdf failed")
+  }
+}
+
+fn v2_write_u32_le(dst : Bytes, off : Int, v : Int) -> Unit {
+  dst[off] = (v & 255).to_byte()
+  dst[off + 1] = ((v >> 8) & 255).to_byte()
+  dst[off + 2] = ((v >> 16) & 255).to_byte()
+  dst[off + 3] = ((v >> 24) & 255).to_byte()
+}
+
+fn v2_read_u32_le(src : Bytes, off : Int) -> Int {
+  (src[off].to_int() & 255) |
+  ((src[off + 1].to_int() & 255) << 8) |
+  ((src[off + 2].to_int() & 255) << 16) |
+  ((src[off + 3].to_int() & 255) << 24)
+}
+
+/// Seal `plain` into an authenticated `SFV2` envelope bound to `(install_id, device_id, key, user, pub_key)`.
+pub fn seal_v2_envelope(
+  kek : Bytes,
+  install_id : String,
+  device_id : String,
+  key : String,
+  user : Bool,
+  plain : Bytes,
+  random : (Int) -> Bytes,
+  pub_key_of : (String, Bytes) -> Result[Option[String], String],
+) -> Result[Bytes, String] {
+  let pub_key = match pub_key_of(key, plain) {
+    Ok(p) => p
+    Err(e) => return Err(e)
+  }
+  let slot_key = match v2_derive_slot_key(install_id, kek) {
+    Ok(k) => k
+    Err(e) => return Err(e)
+  }
+  let header_fields : Array[(String, base_codec::Json)] = [
+    ("v", base_codec::json_int(SECURE_V2_VERSION)),
+    ("install_id", base_codec::json_str(install_id)),
+    ("device_id", base_codec::json_str(device_id)),
+    ("key", base_codec::json_str(key)),
+    ("user", base_codec::json_bool(user)),
+    ("pub_key", match pub_key { Some(p) => base_codec::json_str(p); None => base_codec::json_null() }),
+  ]
+  let header_bytes = base_codec::json_stringify(base_codec::json_obj(header_fields)).to_bytes()
+  let nonce = random(SECURE_V2_NONCE_LEN)
+  if nonce.length() != SECURE_V2_NONCE_LEN {
+    vault_core::zero_bytes(slot_key)
+    return Err("secure.set: bad nonce length")
+  }
+  let aad = v2_aad(header_bytes)
+  let ct = match crypto::chacha20_poly1305_seal(slot_key, nonce, aad, plain) {
+    Ok(c) => c
+    Err(_) => {
+      vault_core::zero_bytes(slot_key)
+      return Err(SECURE_FAULT_SLOT_CORRUPT + ": seal failed")
+    }
+  }
+  vault_core::zero_bytes(slot_key)
+  let out = Bytes::new(9 + header_bytes.length() + SECURE_V2_NONCE_LEN + ct.length())
+  out[0] = SECURE_V2_MAGIC_0.to_byte()
+  out[1] = SECURE_V2_MAGIC_1.to_byte()
+  out[2] = SECURE_V2_MAGIC_2.to_byte()
+  out[3] = SECURE_V2_MAGIC_3.to_byte()
+  out[4] = SECURE_V2_VERSION.to_byte()
+  v2_write_u32_le(out, 5, header_bytes.length())
+  let mut at = 9
+  for i in 0..<header_bytes.length() {
+    out[at + i] = header_bytes[i]
+  }
+  at += header_bytes.length()
+  for i in 0..<SECURE_V2_NONCE_LEN {
+    out[at + i] = nonce[i]
+  }
+  at += SECURE_V2_NONCE_LEN
+  for i in 0..<ct.length() {
+    out[at + i] = ct[i]
+  }
+  Ok(out)
+}
+
+/// Strictly open and validate an `SFV2` envelope, returning `(plaintext, header_pub_key)`.
+/// Any mismatch, truncation, or auth failure fails closed.
+pub fn open_v2_envelope_with_pub(
+  raw : Bytes,
+  kek : Bytes,
+  install_id : String,
+  device_id : String,
+  key : String,
+  user : Bool,
+  pub_key_of : (String, Bytes) -> Result[Option[String], String],
+) -> Result[(Bytes, Option[String]), String] {
+  if raw.length() < 9 + SECURE_V2_NONCE_LEN + SECURE_V2_TAG_LEN {
+    return Err(SECURE_FAULT_SLOT_CORRUPT + ": truncated envelope")
+  }
+  if raw[0].to_int() != SECURE_V2_MAGIC_0 ||
+  raw[1].to_int() != SECURE_V2_MAGIC_1 ||
+  raw[2].to_int() != SECURE_V2_MAGIC_2 ||
+  raw[3].to_int() != SECURE_V2_MAGIC_3 ||
+  raw[4].to_int() != SECURE_V2_VERSION {
+    return Err(SECURE_FAULT_SLOT_CORRUPT + ": bad header magic or version")
+  }
+  let hlen = v2_read_u32_le(raw, 5)
+  if hlen <= 0 || 9 + hlen + SECURE_V2_NONCE_LEN + SECURE_V2_TAG_LEN > raw.length() {
+    return Err(SECURE_FAULT_SLOT_CORRUPT + ": invalid header length")
+  }
+  let header_bytes = raw.slice(9, 9 + hlen)
+  let h = match base_codec::json_parse(bytes_to_str(header_bytes)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return Err(SECURE_FAULT_SLOT_CORRUPT + ": invalid header json")
+  }
+  let hv = match base_codec::json_get(h, "v") {
+    Some(base_codec::Json::Num(d, _)) => d == 2.0
+    _ => false
+  }
+  let hiid = match base_codec::json_get(h, "install_id") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let hdev = match base_codec::json_get(h, "device_id") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let hkey = match base_codec::json_get(h, "key") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let huser = match base_codec::json_get(h, "user") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => !user
+  }
+  if !hv || hiid != install_id || hdev != device_id || hkey != key || huser != user {
+    return Err(SECURE_FAULT_SLOT_CORRUPT + ": envelope metadata mismatch")
+  }
+  let hpub : Option[String] = match base_codec::json_get(h, "pub_key") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => return Err(SECURE_FAULT_SLOT_CORRUPT + ": invalid pub_key header")
+  }
+  let slot_key = match v2_derive_slot_key(install_id, kek) {
+    Ok(k) => k
+    Err(e) => return Err(e)
+  }
+  let nonce = raw.slice(9 + hlen, 9 + hlen + SECURE_V2_NONCE_LEN)
+  let ct = raw.slice(9 + hlen + SECURE_V2_NONCE_LEN, raw.length())
+  let aad = v2_aad(header_bytes)
+  let plain = match crypto::chacha20_poly1305_open(slot_key, nonce, aad, ct) {
+    Ok(p) => {
+      vault_core::zero_bytes(slot_key)
+      p
+    }
+    Err(_) => {
+      vault_core::zero_bytes(slot_key)
+      return Err(SECURE_FAULT_SLOT_CORRUPT + ": authentication failed")
+    }
+  }
+  match pub_key_of(key, plain) {
+    Err(e) => {
+      vault_core::zero_bytes(plain)
+      return Err(e)
+    }
+    Ok(Some(expected_pub)) => if hpub != Some(expected_pub) {
+      vault_core::zero_bytes(plain)
+      return Err(SECURE_FAULT_SLOT_CORRUPT + ": pub_key mismatch")
+    }
+    Ok(None) => if hpub.is_some() {
+      vault_core::zero_bytes(plain)
+      return Err(SECURE_FAULT_SLOT_CORRUPT + ": unexpected pub_key")
+    }
+  }
+  Ok((plain, hpub))
+}
+
+/// Strictly open and validate an `SFV2` envelope. Any mismatch, truncation, or auth failure fails closed.
+pub fn open_v2_envelope(
+  raw : Bytes,
+  kek : Bytes,
+  install_id : String,
+  device_id : String,
+  key : String,
+  user : Bool,
+  pub_key_of : (String, Bytes) -> Result[Option[String], String],
+) -> Result[Bytes, String] {
+  match open_v2_envelope_with_pub(raw, kek, install_id, device_id, key, user, pub_key_of) {
+    Ok((plain, _)) => Ok(plain)
+    Err(e) => Err(e)
+  }
+}
+
+pub struct V2BootstrapOutcome {
+  pub v2_active : Bool
+  pub legacy_allow : Int
+  pub device_seed : Option[Bytes]
+  pub device_id : String
+  pub fault : Option[String]
+}
+
+/// (what is looked for may be a plain key or the accounts' tokens: its bytes wiped at once)
+fn v2_file_exists(host : SecureV2Host, path : String) -> Result[Bool, String] {
+  match (host.read)(path) {
+    V2FsRead::Found(b) => {
+      vault_core::zero_bytes(b)
+      Ok(true)
+    }
+    V2FsRead::Absent => Ok(false)
+    V2FsRead::Err(e) => Err(e)
+  }
+}
+
+/// Scan whether `dir` holds pre-existing data from an earlier install before `device` is created.
+/// Returns `(is_legacy, sec_flags)` where `sec_flags` mirrors `cs_v2_secure_scan_impl`:
+/// bit 1 legacy entry, bit 2 `.kr` marker, bit 4 `.no-legacy.new`, bit 8 orphan `secure/v2` entry, bit 16 `install.new`.
+pub fn scan_legacy_dir_state_flags(dir : String, host : SecureV2Host) -> Result[(Bool, Int), String] {
+  let files = ["device", "accounts", "lock-signer", "personal-signer-id", "vault-box-pub"]
+  let mut is_legacy = false
+  for f in files {
+    match v2_file_exists(host, v2_join(dir, f)) {
+      Ok(true) => {
+        is_legacy = true
+        break
+      }
+      Ok(false) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  if !is_legacy {
+    match (host.dir_nonempty)(v2_join(dir, "databases")) {
+      Ok(true) => is_legacy = true
+      Ok(false) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  let sec_flags = match (host.secure_scan)(dir) {
+    Ok(x) => x
+    Err(e) => return Err(e)
+  }
+  let has_sec_legacy = (sec_flags & 1) != 0
+  Ok((is_legacy || has_sec_legacy, sec_flags))
+}
+
+/// Scan whether `dir` holds pre-existing data from an earlier install before `device` is created.
+/// Returns `(is_legacy, has_kr_marker)`, explicitly excluding `secure/v2`, `secure/.no-legacy`, and `secure/.no-legacy.new`.
+pub fn scan_legacy_dir_state(dir : String, host : SecureV2Host) -> Result[(Bool, Bool), String] {
+  match scan_legacy_dir_state_flags(dir, host) {
+    Ok((is_legacy, sec_flags)) => Ok((is_legacy, (sec_flags & 2) != 0))
+    Err(e) => Err(e)
+  }
+}
+
+pub fn has_legacy_dir_state(dir : String, host : SecureV2Host) -> Result[Bool, String] {
+  match scan_legacy_dir_state(dir, host) {
+    Ok((is_legacy, _)) => Ok(is_legacy)
+    Err(e) => Err(e)
+  }
+}
+
+fn bytes_match_at(hay : Bytes, off : Int, needle : Bytes) -> Bool {
+  if off + needle.length() > hay.length() {
+    return false
+  }
+  for i in 0..<needle.length() {
+    if hay[off + i] != needle[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn apple_container_parts(path : String) -> Option[(String, String, String)] {
+  let pb = path.to_bytes()
+  let marker = "/Containers/Data/Application/".to_bytes()
+  let mut idx = -1
+  let mut i = 0
+  while i + marker.length() <= pb.length() {
+    if bytes_match_at(pb, i, marker) {
+      idx = i
+      break
+    }
+    i += 1
+  }
+  if idx < 0 {
+    return None
+  }
+  let rest = idx + marker.length()
+  let mut slash = -1
+  let mut j = rest
+  while j < pb.length() {
+    if pb[j].to_int() == 47 {
+      slash = j
+      break
+    }
+    j += 1
+  }
+  if slash <= rest || slash + 1 >= pb.length() {
+    return None
+  }
+  Some((bytes_to_str(pb.slice(0, rest)), bytes_to_str(pb.slice(rest, slash)), bytes_to_str(pb.slice(slash, pb.length()))))
+}
+
+/// The data directory a person can move away to begin anew, "" in an iOS app's container, which nobody can reach.
+fn movable_data_dir(dir : String) -> String {
+  if apple_container_parts(dir).is_some() { "" } else { dir }
+}
+
+fn is_apple_container_move(old_path : String, new_path : String) -> Bool {
+  match (apple_container_parts(old_path), apple_container_parts(new_path)) {
+    (Some((p1, u1, r1)), Some((p2, u2, r2))) => p1 == p2 && u1 != u2 && r1 == r2
+    _ => false
+  }
+}
+
+fn v2_backend_matches(pinned : String, avail : String) -> Bool {
+  if pinned == "secret-service" {
+    avail == "secret-service"
+  } else if pinned == "keychain" {
+    avail == "keychain"
+  } else if pinned == "files" {
+    // On Apple, switching STILLFAIL_KEYS_IN_FILES away from `files` returns "keychain" instantaneously and fails closed.
+    // On Linux, `files` stays pinned even if Secret Service comes online later or times out (avail == "").
+    avail != "keychain"
+  } else {
+    false
+  }
+}
+
+fn v2_ensure_device(dir : String, host : SecureV2Host, must_exist : Bool) -> Result[(Bytes, String), String] {
+  let dev_path = v2_join(dir, "device")
+  match (host.read)(dev_path) {
+    V2FsRead::Found(b) => match device_id_of_base(b) {
+      Some(id) => Ok((b, id))
+      None => {
+        vault_core::zero_bytes(b)
+        Err(SECURE_FAULT_INSTALL_CORRUPT)
+      }
+    }
+    V2FsRead::Absent => {
+      if must_exist {
+        return Err(SECURE_FAULT_DEVICE_MISSING)
+      }
+      let seed = (host.random)(32)
+      let id = match device_id_of_base(seed) {
+        Some(i) => i
+        None => {
+          vault_core::zero_bytes(seed)
+          return Err(SECURE_FAULT_INSTALL_CORRUPT)
+        }
+      }
+      match (host.write)(dev_path, seed) {
+        Ok(_) => Ok((seed, id))
+        Err(_) => {
+          vault_core::zero_bytes(seed)
+          Err(SECURE_FAULT_IO_RETRY)
+        }
+      }
+    }
+    V2FsRead::Err(_) => Err(SECURE_FAULT_IO_RETRY)
+  }
+}
+
+/// Where this run verified a device: the fault `dir` is refused with if its device is another, gone or not read. Only
+/// read, so a directory put in the place of this run's is refused before anything is written in it.
+fn v2_other_device(state : SecureV2State, dir : String, host : SecureV2Host) -> Option[String] {
+  if state.run_device_id.length() == 0 {
+    return None
+  }
+  match v2_ensure_device(dir, host, true) {
+    Ok((seed, id)) => {
+      vault_core::zero_bytes(seed)
+      if id == state.run_device_id { None } else { Some(SECURE_FAULT_IO_RETRY) }
+    }
+    Err(code) => Some(code)
+  }
+}
+
+/// `refused`: `v2_other_device`'s word, nothing made or written under it.
+fn v2_finish_manifest(
+  state : SecureV2State,
+  dir : String,
+  host : SecureV2Host,
+  manifest_in : InstallManifest,
+  refused : Option[String],
+) -> V2BootstrapOutcome {
+  let fail = fn(code : String, m : Option[InstallManifest]) -> V2BootstrapOutcome {
+    state.manifest = m
+    state.set_fault(Some(code))
+    (host.legacy_dir)("")
+    (host.legacy_allow)(0)
+    V2BootstrapOutcome::{ v2_active: true, legacy_allow: 0, device_seed: None, device_id: "", fault: Some(code) }
+  }
+  let mut manifest = manifest_in
+  let avail_backend = match (host.kek_backend)() {
+    Ok(b) => b
+    Err(_) => ""
+  }
+  if !v2_backend_matches(manifest.backend, avail_backend) {
+    return fail(SECURE_FAULT_BACKEND_MISMATCH, Some(manifest))
+  }
+  let initializing = manifest.stage == "init_fresh" || manifest.stage == "init_migrating"
+  // Step 1: Read existing KEK (only mint a KEK while completing an `init_*` manifest).
+  let kek = match (host.kek_get)(manifest.install_id, manifest.backend) {
+    V2KekRead::Found(k) if k.length() == 32 => k
+    V2KekRead::Found(bad) => {
+      vault_core::zero_bytes(bad)
+      return fail(SECURE_FAULT_KEK_MISSING, Some(manifest))
+    }
+    V2KekRead::Locked | V2KekRead::Err(_) => return fail(SECURE_FAULT_KEK_LOCKED, Some(manifest))
+    V2KekRead::Absent => {
+      if !initializing {
+        return fail(SECURE_FAULT_KEK_MISSING, Some(manifest))
+      }
+      match refused {
+        Some(code) => return fail(code, Some(manifest))
+        None => ()
+      }
+      let drawn = (host.random)(32)
+      if drawn.length() != 32 {
+        vault_core::zero_bytes(drawn)
+        return fail(SECURE_FAULT_KEK_MISSING, Some(manifest))
+      }
+      match (host.kek_set)(manifest.install_id, manifest.backend, drawn) {
+        Ok(_) => ()
+        Err(_) => {
+          vault_core::zero_bytes(drawn)
+          return fail(SECURE_FAULT_KEK_LOCKED, Some(manifest))
+        }
+      }
+      match (host.kek_get)(manifest.install_id, manifest.backend) {
+        V2KekRead::Found(back) => {
+          let ok = same_bytes(back, drawn)
+          vault_core::zero_bytes(back)
+          if !ok {
+            vault_core::zero_bytes(drawn)
+            return fail(SECURE_FAULT_KEK_MISSING, Some(manifest))
+          }
+        }
+        _ => {
+          vault_core::zero_bytes(drawn)
+          return fail(SECURE_FAULT_KEK_LOCKED, Some(manifest))
+        }
+      }
+      drawn
+    }
+  }
+  match refused {
+    Some(code) => {
+      vault_core::zero_bytes(kek)
+      return fail(code, Some(manifest))
+    }
+    None => ()
+  }
+  // Step 2: Ensure `<dir>/device` exists (created only during `init_*`, required once `ready`/`migrating` or once
+  // this run verified a device).
+  let (dev_seed, dev_id) = match v2_ensure_device(dir, host, !initializing || state.run_device_id.length() > 0) {
+    Ok(x) => x
+    Err(code) => {
+      vault_core::zero_bytes(kek)
+      return fail(code, Some(manifest))
+    }
+  }
+  // Another device's seed than the one this run began with: nothing is written, published or handed out for it.
+  if state.run_device_id.length() > 0 && dev_id != state.run_device_id {
+    vault_core::zero_bytes(kek)
+    vault_core::zero_bytes(dev_seed)
+    return fail(SECURE_FAULT_IO_RETRY, Some(manifest))
+  }
+  // Step 3: Finalize `init_fresh` -> `ready` or `init_migrating` -> `migrating`.
+  if initializing {
+    let final_stage = if manifest.stage == "init_migrating" { "migrating" } else { "ready" }
+    let done_m = InstallManifest::{
+      v: manifest.v,
+      install_id: manifest.install_id,
+      backend: manifest.backend,
+      stage: final_stage,
+      path: manifest.path,
+      legacy_path: manifest.legacy_path,
+      created_at: manifest.created_at,
+    }
+    match (host.write)(v2_install_path(dir), install_manifest_to_json(done_m)) {
+      Ok(_) => manifest = done_m
+      Err(_) => {
+        vault_core::zero_bytes(kek)
+        vault_core::zero_bytes(dev_seed)
+        return fail(SECURE_FAULT_IO_RETRY, Some(manifest))
+      }
+    }
+  }
+  state.manifest = Some(manifest)
+  state.kek = Some(kek)
+  state.device_id = dev_id
+  state.run_device_id = dev_id
+  state.set_fault(None)
+  let migrating = manifest.stage == "migrating"
+  if migrating {
+    (host.legacy_dir)(match manifest.legacy_path { Some(lp) => lp; None => manifest.path })
+    (host.legacy_allow)(1)
+  } else {
+    (host.legacy_dir)("")
+    (host.legacy_allow)(0)
+  }
+  V2BootstrapOutcome::{
+    v2_active: true,
+    legacy_allow: if migrating { 1 } else { 0 },
+    device_seed: Some(dev_seed),
+    device_id: dev_id,
+    fault: None,
+  }
+}
+
+/// Execute deterministic Install-First `secure/v2` identity bootstrap strictly before
+/// `accounts`, DB, `pair_mesh`, or `DeviceIdentity`.
+pub fn bootstrap_secure_v2(state : SecureV2State, dir : String, host : SecureV2Host) -> V2BootstrapOutcome {
+  state.run_device_id = ""
+  bootstrap_in_run(state, dir, host)
+}
+
+/// The bootstrap, held to the device this run verified where it did (`run_device_id`).
+fn bootstrap_in_run(state : SecureV2State, dir : String, host : SecureV2Host) -> V2BootstrapOutcome {
+  state.reset()
+  state.dir = dir
+  state.host = Some(host)
+  (host.legacy_dir)("")
+  (host.legacy_allow)(0)
+
+  let mode = (host.v2_mode)()
+  if mode == 0 {
+    return V2BootstrapOutcome::{ v2_active: false, legacy_allow: 0, device_seed: None, device_id: "", fault: None }
+  }
+  if mode == 2 {
+    // Windows DPAPI resurrection gate: explicit mode 2 (never guesses via `canon`).
+    let fail_win = fn(code : String) -> V2BootstrapOutcome {
+      state.set_fault(Some(code))
+      (host.legacy_allow)(0)
+      V2BootstrapOutcome::{ v2_active: false, legacy_allow: 0, device_seed: None, device_id: "", fault: Some(code) }
+    }
+    match (host.canon)(dir) {
+      Ok(c) if c.length() > 0 => ()
+      _ => return fail_win(SECURE_FAULT_IO_RETRY)
+    }
+    let no_legacy_path = v2_join(dir, "secure/.no-legacy")
+    let no_legacy = match v2_file_exists(host, no_legacy_path) {
+      Ok(x) => x
+      Err(_) => return fail_win(SECURE_FAULT_IO_RETRY)
+    }
+    let allow = if no_legacy {
+      0
+    } else {
+      match scan_legacy_dir_state_flags(dir, host) {
+        Ok((true, _)) => 1
+        Ok((false, _)) => match (host.write)(no_legacy_path, Bytes::new(0)) {
+          // Atomic write renames `.no-legacy.new` over `.no-legacy`, clearing any crash residue.
+          Ok(_) => 0
+          Err(_) => return fail_win(SECURE_FAULT_IO_RETRY)
+        }
+        Err(_) => return fail_win(SECURE_FAULT_IO_RETRY)
+      }
+    }
+    state.set_fault(None)
+    (host.legacy_allow)(allow)
+    return V2BootstrapOutcome::{ v2_active: false, legacy_allow: allow, device_seed: None, device_id: "", fault: None }
+  }
+
+  state.active = true
+  let fail = fn(code : String, manifest : Option[InstallManifest]) -> V2BootstrapOutcome {
+    state.manifest = manifest
+    state.set_fault(Some(code))
+    (host.legacy_dir)("")
+    (host.legacy_allow)(0)
+    V2BootstrapOutcome::{ v2_active: true, legacy_allow: 0, device_seed: None, device_id: "", fault: Some(code) }
+  }
+
+  let install_path = v2_install_path(dir)
+  match (host.read)(install_path) {
+    V2FsRead::Err(_) => fail(SECURE_FAULT_IO_RETRY, None)
+    V2FsRead::Found(raw) => {
+      let mut manifest = match parse_install_manifest(raw) {
+        Ok(m) => m
+        Err(code) => return fail(code, None)
+      }
+      // Copy detection vs legitimate directory move / symlink / iOS container UUID change.
+      let canon_now = match (host.canon)(dir) {
+        Ok(c) if c.length() > 0 => c
+        _ => return fail(SECURE_FAULT_IO_RETRY, Some(manifest))
+      }
+      let refused = v2_other_device(state, dir, host)
+      if canon_now != manifest.path {
+        let old_install = v2_install_path(manifest.path)
+        let same_inode = match (host.same_file)(install_path, old_install) {
+          Ok(1) => true
+          _ => false
+        }
+        if !same_inode {
+          match (host.read)(old_install) {
+            V2FsRead::Found(old_raw) => match parse_install_manifest(old_raw) {
+              Ok(old_m) if old_m.install_id == manifest.install_id => return fail(SECURE_FAULT_DIR_COPIED, Some(manifest))
+              _ => ()
+            }
+            V2FsRead::Err(_) => if !is_apple_container_move(manifest.path, canon_now) {
+              return fail(SECURE_FAULT_IO_RETRY, Some(manifest))
+            }
+            V2FsRead::Absent => ()
+          }
+        }
+        // Preserve `legacy_path` across moves so pending migrations still find pre-move OS keyring items.
+        let keep_legacy = match manifest.legacy_path {
+          Some(lp) => Some(lp)
+          None => if manifest.stage == "migrating" || manifest.stage == "init_migrating" { Some(manifest.path) } else { None }
+        }
+        let updated = InstallManifest::{
+          v: manifest.v,
+          install_id: manifest.install_id,
+          backend: manifest.backend,
+          stage: manifest.stage,
+          path: canon_now,
+          legacy_path: keep_legacy,
+          created_at: manifest.created_at,
+        }
+        if refused.is_none() {
+          match (host.write)(install_path, install_manifest_to_json(updated)) {
+            Ok(_) => manifest = updated
+            Err(_) => return fail(SECURE_FAULT_IO_RETRY, Some(manifest))
+          }
+        }
+      }
+      v2_finish_manifest(state, dir, host, manifest, refused)
+    }
+    // (gone since this run verified its device: never begun anew under an app that runs)
+    V2FsRead::Absent if state.run_device_id.length() > 0 => fail(SECURE_FAULT_IO_RETRY, None)
+    V2FsRead::Absent => {
+      let (is_legacy, sec_flags) = match scan_legacy_dir_state_flags(dir, host) {
+        Ok(x) => x
+        Err(_) => return fail(SECURE_FAULT_IO_RETRY, None)
+      }
+      let has_kr = (sec_flags & 2) != 0
+      let backend = match (host.kek_backend)() {
+        Ok(b) if b == "keychain" || b == "secret-service" || b == "files" => b
+        _ => return fail(SECURE_FAULT_BACKEND_MISMATCH, None)
+      }
+      // Linux `.kr` guard: if Secret Service is temporarily offline on a keyring-marked legacy dir,
+      // fail closed WITHOUT writing `install` or pinning `files`.
+      if is_legacy && has_kr && backend == "files" {
+        return fail(SECURE_FAULT_BACKEND_MISMATCH, None)
+      }
+      // Orphan real files in `secure/v2` without `install` fail closed; an uncommitted `install.new`
+      // alone is safe crash residue from an interrupted first write and is cleaned before retrying.
+      if (sec_flags & 8) != 0 {
+        return fail(SECURE_FAULT_INSTALL_CORRUPT, None)
+      }
+      if (sec_flags & 16) != 0 {
+        let _ = (host.remove)(v2_join(dir, "secure/v2/install.new"))
+      }
+      let canon_now = match (host.canon)(dir) {
+        Ok(c) if c.length() > 0 => c
+        _ => return fail(SECURE_FAULT_IO_RETRY, None)
+      }
+      let install_id = base_codec::hex_encode((host.random)(16))
+      if !is_hex32_lower(install_id) {
+        return fail(SECURE_FAULT_INSTALL_CORRUPT, None)
+      }
+      // Install-First: commit `init_fresh` / `init_migrating` BEFORE writing KEK or `<dir>/device`
+      // so any crash/interruption resumes idempotently and a fresh install never becomes `migrating`.
+      let init_stage = if is_legacy { "init_migrating" } else { "init_fresh" }
+      let manifest = InstallManifest::{
+        v: 2,
+        install_id,
+        backend,
+        stage: init_stage,
+        path: canon_now,
+        legacy_path: if is_legacy { Some(canon_now) } else { None },
+        created_at: (host.now_ms)(),
+      }
+      match (host.write)(install_path, install_manifest_to_json(manifest)) {
+        Ok(_) => ()
+        Err(_) => return fail(SECURE_FAULT_IO_RETRY, None)
+      }
+      v2_finish_manifest(state, dir, host, manifest, None)
+    }
+  }
+}
+
+/// Re-run bootstrap (preserving `on_fault_change`, `on_signer_damage` and the device this run verified) when recovering from a retryable fault.
+pub fn retry_secure_bootstrap(state : SecureV2State) -> V2BootstrapOutcome {
+  let host = match state.host {
+    Some(h) => h
+    None => return V2BootstrapOutcome::{ v2_active: state.active, legacy_allow: 0, device_seed: None, device_id: "", fault: state.fault }
+  }
+  let dir = state.dir
+  let cb = state.on_fault_change
+  let damaged = state.on_signer_damage
+  let out = bootstrap_in_run(state, dir, host)
+  state.on_fault_change = cb
+  state.on_signer_damage = damaged
+  match cb {
+    Some(f) => f(out.fault)
+    None => ()
+  }
+  out
+}
+
+/// Ensure KEK, `device_id`, `legacy_dir`, and `legacy_allow` are fully bootstrapped.
+/// On late unlock after a retryable fault, always re-enters `retry_secure_bootstrap` so `init_* -> ready/migrating`,
+/// `device_id`, and legacy gating are never bypassed.
+fn SecureV2State::ensure_ready(self : SecureV2State) -> Result[(SecureV2Host, InstallManifest, Bytes), String] {
+  if self.host.is_none() {
+    return Err("secure: no data directory")
+  }
+  match self.fault {
+    Some(f) => {
+      if !is_retryable_secure_fault(f) {
+        return Err(f)
+      }
+      let out = retry_secure_bootstrap(self)
+      match out.device_seed {
+        Some(seed) => vault_core::zero_bytes(seed)
+        None => ()
+      }
+      match out.fault {
+        Some(f2) => return Err(f2)
+        None => ()
+      }
+    }
+    None => ()
+  }
+  if self.fault.is_some() {
+    return Err(match self.fault { Some(f) => f; None => SECURE_FAULT_INSTALL_CORRUPT })
+  }
+  let host = match self.host {
+    Some(h) => h
+    None => return Err("secure: no data directory")
+  }
+  let manifest = match self.manifest {
+    Some(m) => m
+    None => return Err(SECURE_FAULT_INSTALL_CORRUPT)
+  }
+  if self.device_id.length() == 0 {
+    return Err(SECURE_FAULT_DEVICE_MISSING)
+  }
+  match self.kek {
+    Some(k) if k.length() == 32 => Ok((host, manifest, k))
+    _ => Err(SECURE_FAULT_KEK_MISSING)
+  }
+}
+
+fn v2_slot_write_and_verify(
+  state : SecureV2State,
+  host : SecureV2Host,
+  manifest : InstallManifest,
+  kek : Bytes,
+  key : String,
+  user : Bool,
+  plain : Bytes,
+) -> Result[Unit, String] {
+  let blob = match seal_v2_envelope(kek, manifest.install_id, state.device_id, key, user, plain, host.random, host.pub_key_of) {
+    Ok(b) => b
+    Err(e) => return Err(e)
+  }
+  let slot_path = v2_slot_path(state.dir, key, user, ".v2")
+  match (host.write)(slot_path, blob) {
+    Ok(_) => ()
+    Err(e) => return Err("secure.set: " + e)
+  }
+  // Read back and verify decrypt + exact plaintext equality before returning success.
+  match (host.read)(slot_path) {
+    V2FsRead::Found(raw) => match open_v2_envelope(raw, kek, manifest.install_id, state.device_id, key, user, host.pub_key_of) {
+      Ok(back) => {
+        let same = same_bytes(back, plain)
+        vault_core::zero_bytes(back)
+        if !same {
+          return Err(SECURE_FAULT_SLOT_CORRUPT + ": read-back mismatch")
+        }
+      }
+      Err(e) => {
+        state.slot_failed(key, user, e)
+        return Err(e)
+      }
+    }
+    V2FsRead::Err(e) => return Err(SECURE_FAULT_IO_RETRY + ": " + e)
+    V2FsRead::Absent => {
+      let e = SECURE_FAULT_SLOT_CORRUPT + ": read-back failed"
+      state.slot_failed(key, user, e)
+      return Err(e)
+    }
+  }
+  // Clear tombstone only AFTER `.v2` succeeded and verified.
+  let _ = (host.remove)(v2_slot_path(state.dir, key, user, ".deleted"))
+  Ok(())
+}
+
+fn v2_read_local_slot(
+  state : SecureV2State,
+  host : SecureV2Host,
+  manifest : InstallManifest,
+  kek : Bytes,
+  key : String,
+  user : Bool,
+) -> Result[(Option[Bytes], Bool), String] {
+  let slot_path = v2_slot_path(state.dir, key, user, ".v2")
+  match (host.read)(slot_path) {
+    V2FsRead::Err(e) => return Err(SECURE_FAULT_IO_RETRY + ": " + e)
+    V2FsRead::Found(raw) => return match open_v2_envelope(raw, kek, manifest.install_id, state.device_id, key, user, host.pub_key_of) {
+      Ok(plain) => Ok((Some(plain), false))
+      Err(e) => {
+        state.slot_failed(key, user, e)
+        Err(e)
+      }
+    }
+    V2FsRead::Absent => ()
+  }
+  let del_path = v2_slot_path(state.dir, key, user, ".deleted")
+  match (host.read)(del_path) {
+    V2FsRead::Found(_) => Ok((None, true))
+    V2FsRead::Err(e) => Err(SECURE_FAULT_IO_RETRY + ": " + e)
+    V2FsRead::Absent => Ok((None, false))
+  }
+}
+
+/// Whether `key`'s `user: false` value was deleted here (`v2_delete_k`), so none kept before is one.
+pub fn v2_deleted(state : SecureV2State, key : String) -> Result[Bool, String] {
+  match state.host {
+    Some(host) => v2_file_exists(host, v2_slot_path(state.dir, key, false, ".deleted"))
+    None => Err("secure: no data directory")
+  }
+}
+
+/// Prompt-free authoritative public-key read from an authenticated `.v2` slot.
+/// Opens and verifies the AEAD envelope (including `pub_key` derived from plaintext),
+/// immediately zeroes plaintext, and NEVER calls `ask_k` or reads legacy sources.
+pub fn v2_peek_pub_key(
+  state : SecureV2State,
+  key : String,
+  user : Bool,
+) -> Result[Option[String], String] {
+  let (host, manifest, kek) = match state.ensure_ready() {
+    Ok(x) => x
+    Err(e) => return Err(e)
+  }
+  let slot_path = v2_slot_path(state.dir, key, user, ".v2")
+  match (host.read)(slot_path) {
+    V2FsRead::Absent => Ok(None)
+    V2FsRead::Err(e) => Err(SECURE_FAULT_IO_RETRY + ": " + e)
+    V2FsRead::Found(raw) => match open_v2_envelope_with_pub(raw, kek, manifest.install_id, state.device_id, key, user, host.pub_key_of) {
+      Ok((plain, hpub)) => {
+        vault_core::zero_bytes(plain)
+        Ok(hpub)
+      }
+      Err(e) => {
+        state.slot_failed(key, user, e)
+        Err(e)
+      }
+    }
+  }
+}
+
+pub fn v2_get_many_k(
+  state : SecureV2State,
+  keys : Array[String],
+  user : Bool,
+  reason : String,
+  k : (Result[Array[Option[Bytes]], String]) -> Unit,
+  strict : Bool = false,
+) -> Unit {
+  let (host, manifest, kek) = match state.ensure_ready() {
+    Ok(x) => x
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  let out : Array[Option[Bytes]] = Array::make(keys.length(), None)
+  let missing_keys : Array[String] = []
+  let missing_idx : Array[Int] = []
+  for i in 0..<keys.length() {
+    match v2_read_local_slot(state, host, manifest, kek, keys[i], user) {
+      Ok((Some(b), _)) => out[i] = Some(b)
+      Ok((None, true)) => ()
+      Ok((None, false)) => if manifest.stage == "migrating" {
+        missing_keys.push(keys[i])
+        missing_idx.push(i)
+      }
+      Err(e) => {
+        zero_opt_bytes(out)
+        k(Err(e))
+        return
+      }
+    }
+  }
+  let held = state.hold(out)
+  let failed = fn(e : String) -> Unit {
+    let _ = state.let_go(held)
+    zero_opt_bytes(out)
+    k(Err(e))
+  }
+  // (the store closed meanwhile: what was opened since it let go of these wiped too)
+  let hand_over = fn() -> Unit {
+    if state.let_go(held) { k(Ok(out)) } else { failed("closed") }
+  }
+  let finish_prompt = fn() -> Unit {
+    let mut any = false
+    for v in out {
+      if v.is_some() {
+        any = true
+        break
+      }
+    }
+    if !user || !any {
+      hand_over()
+      return
+    }
+    let ask = if strict { host.ask_strict_k } else { host.ask_k }
+    ask(reason, fn(a : Result[Unit, String]) -> Unit {
+      match a {
+        Ok(_) => hand_over()
+        Err(e) => failed(e)
+      }
+    })
+  }
+  if missing_keys.length() == 0 {
+    finish_prompt()
+    return
+  }
+  // Lazy read-only migration: never modify or delete old native items.
+  (host.legacy_get_many_k)(missing_keys, user, fn(lr : Result[Array[Option[Bytes]], String]) -> Unit {
+    match lr {
+      Err(e) => failed(e)
+      Ok(lvals) => {
+        if !state.held.contains(held) {
+          zero_opt_bytes(lvals)
+          k(Err("closed"))
+          return
+        }
+        if lvals.length() != missing_keys.length() {
+          zero_opt_bytes(lvals)
+          failed("secure.getMany: legacy size mismatch")
+          return
+        }
+        state.run_serialized(fn(done : () -> Unit) -> Unit {
+          let (h2, m2, k2) = match state.ensure_ready() {
+            Ok(x) => x
+            Err(e) => {
+              done()
+              zero_opt_bytes(lvals)
+              failed(e)
+              return
+            }
+          }
+          for j in 0..<missing_keys.length() {
+            let idx = missing_idx[j]
+            let key = missing_keys[j]
+            match lvals[j] {
+              None => ()
+              Some(lv) => {
+                // Re-check `.v2` and `.deleted` inside the serialized turn so a concurrent delete always wins.
+                match v2_read_local_slot(state, h2, m2, k2, key, user) {
+                  Ok((Some(existing), _)) => {
+                    vault_core::zero_bytes(lv)
+                    out[idx] = Some(existing)
+                  }
+                  Ok((None, true)) => {
+                    vault_core::zero_bytes(lv)
+                    out[idx] = None
+                  }
+                  Ok((None, false)) => match v2_slot_write_and_verify(state, h2, m2, k2, key, user, lv) {
+                    Ok(_) => out[idx] = Some(lv)
+                    Err(e) => {
+                      vault_core::zero_bytes(lv)
+                      for r in (j + 1)..<missing_keys.length() {
+                        match lvals[r] {
+                          Some(b) => vault_core::zero_bytes(b)
+                          None => ()
+                        }
+                      }
+                      done()
+                      failed(e)
+                      return
+                    }
+                  }
+                  Err(e) => {
+                    vault_core::zero_bytes(lv)
+                    for r in (j + 1)..<missing_keys.length() {
+                      match lvals[r] {
+                        Some(b) => vault_core::zero_bytes(b)
+                        None => ()
+                      }
+                    }
+                    done()
+                    failed(e)
+                    return
+                  }
+                }
+              }
+            }
+          }
+          done()
+          finish_prompt()
+        })
+      }
+    }
+  })
+}
+
+pub fn v2_get_k(
+  state : SecureV2State,
+  key : String,
+  user : Bool,
+  reason : String,
+  k : (Result[Option[Bytes], String]) -> Unit,
+) -> Unit {
+  v2_get_many_k(state, [key], user, reason, fn(r : Result[Array[Option[Bytes]], String]) -> Unit {
+    match r {
+      Ok(vs) => k(Ok(if vs.length() > 0 { vs[0] } else { None }))
+      Err(e) => k(Err(e))
+    }
+  })
+}
+
+pub fn v2_set_k(
+  state : SecureV2State,
+  key : String,
+  user : Bool,
+  value : Bytes,
+  k : (Result[Unit, String]) -> Unit,
+) -> Unit {
+  let (host, _, _) = match state.ensure_ready() {
+    Ok(x) => x
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  if user {
+    match (host.check_user)() {
+      Ok(_) => ()
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+    }
+  }
+  state.run_serialized(fn(done : () -> Unit) -> Unit {
+    let r = match state.ensure_ready() {
+      Ok((h, m, kek)) => v2_slot_write_and_verify(state, h, m, kek, key, user, value)
+      Err(e) => Err(e)
+    }
+    done()
+    k(r)
+  })
+}
+
+pub fn v2_delete_k(state : SecureV2State, key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+  match state.ensure_ready() {
+    Ok(_) => ()
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  state.run_serialized(fn(done : () -> Unit) -> Unit {
+    let r = match state.ensure_ready() {
+      Err(e) => Err(e)
+      Ok((host, _, _)) => {
+        // Write BOTH tombstones first so a crash mid-delete can never resurrect a legacy source.
+        let mut err : Option[String] = None
+        for u in [false, true] {
+          if err.is_none() {
+            match (host.write)(v2_slot_path(state.dir, key, u, ".deleted"), Bytes::new(0)) {
+              Ok(_) => ()
+              Err(e) => err = Some("secure.delete: " + e)
+            }
+          }
+        }
+        if err.is_none() {
+          for u in [false, true] {
+            if err.is_none() {
+              match (host.remove)(v2_slot_path(state.dir, key, u, ".v2")) {
+                Ok(_) => ()
+                Err(e) => err = Some("secure.delete: " + e)
+              }
+            }
+          }
+        }
+        match err {
+          Some(e) => Err(e)
+          None => Ok(())
+        }
+      }
+    }
+    done()
+    k(r)
+  })
+}

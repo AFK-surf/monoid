@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../host_native/native/net.h"
+#include "../../../station/packages/host_shim/native/replace_file_win.h"
 
 static wchar_t *sf_to_wide(const char *s) {
     if (!s) return NULL;
@@ -26,6 +27,12 @@ static wchar_t *sf_to_wide(const char *s) {
     return w;
 }
 
+static DWORD sf_last_error(void) {
+    DWORD err = GetLastError();
+    return err ? err : ERROR_GEN_FAILURE;
+}
+
+// 1 when written, else 0, or minus the error Windows gave.
 int upkeep_write_private(const char *path, const char *bytes, int length) {
     if (!path || !bytes || length < 0) return 0;
     wchar_t *wpath = sf_to_wide(path);
@@ -35,6 +42,7 @@ int upkeep_write_private(const char *path, const char *bytes, int length) {
     if (!tmp) { free(wpath); return 0; }
     DWORD pid = GetCurrentProcessId();
     static volatile LONG64 sf_win_tmp_seq = 0;
+    DWORD err = 0;
     for (int tries = 0; tries < 16; ++tries) {
         unsigned long long seq = (unsigned long long)InterlockedIncrement64(&sf_win_tmp_seq);
         snprintf(tmp, n + 48, "%s.%lu.%llu.tmp", path, (unsigned long)pid, seq);
@@ -42,21 +50,22 @@ int upkeep_write_private(const char *path, const char *bytes, int length) {
         if (!wtmp) break;
         HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
         if (h == INVALID_HANDLE_VALUE) {
-            DWORD err = GetLastError();
+            err = GetLastError();
             free(wtmp);
             if (err == ERROR_FILE_EXISTS) continue;
             break;
         }
-        int ok = 1;
-        for (int off = 0; ok && off < length;) {
+        err = 0;
+        for (int off = 0; !err && off < length;) {
             DWORD chunk = (length - off > 65536) ? 65536U : (DWORD)(length - off);
             DWORD w = 0;
-            if (!WriteFile(h, bytes + off, chunk, &w, NULL) || w == 0) ok = 0;
+            if (!WriteFile(h, bytes + off, chunk, &w, NULL) || w == 0) err = sf_last_error();
             else off += (int)w;
         }
-        if (ok && !FlushFileBuffers(h)) ok = 0;
-        if (!CloseHandle(h)) ok = 0;
-        if (ok && MoveFileExW(wtmp, wpath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        if (!err && !FlushFileBuffers(h)) err = sf_last_error();
+        if (!CloseHandle(h) && !err) err = sf_last_error();
+        if (!err) err = sf_replace_file(wtmp, wpath);
+        if (!err) {
             free(wtmp);
             free(tmp);
             free(wpath);
@@ -68,7 +77,7 @@ int upkeep_write_private(const char *path, const char *bytes, int length) {
     }
     free(tmp);
     free(wpath);
-    return 0;
+    return -(int)err;
 }
 
 int upkeep_random_hex(int n, char *out) {
@@ -92,27 +101,6 @@ int upkeep_remove_file(const char *path) {
 static SRWLOCK upkeep_config_mutex = SRWLOCK_INIT;
 void upkeep_config_lock(void) { AcquireSRWLockExclusive(&upkeep_config_mutex); }
 void upkeep_config_unlock(void) { ReleaseSRWLockExclusive(&upkeep_config_mutex); }
-
-// Writes bytes to stderr: returns 0 on success, 1 on closed-stream error, 2 on transient error.
-int upkeep_write_stderr(const char *bytes, int length) {
-    if (!bytes || length <= 0) return 0;
-    HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
-    if (h == NULL || h == INVALID_HANDLE_VALUE) return 1;
-    int off = 0;
-    while (off < length) {
-        DWORD wrote = 0;
-        if (!WriteFile(h, bytes + off, (DWORD)(length - off), &wrote, NULL)) {
-            DWORD err = GetLastError();
-            if (err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA || err == ERROR_INVALID_HANDLE || err == ERROR_BAD_PIPE) {
-                return 1;
-            }
-            return 2;
-        }
-        if (wrote == 0) return 1;
-        off += (int)wrote;
-    }
-    return 0;
-}
 #else
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
@@ -178,21 +166,4 @@ int upkeep_remove_file(const char *path) {
 static pthread_mutex_t upkeep_config_mutex = PTHREAD_MUTEX_INITIALIZER;
 void upkeep_config_lock(void) { pthread_mutex_lock(&upkeep_config_mutex); }
 void upkeep_config_unlock(void) { pthread_mutex_unlock(&upkeep_config_mutex); }
-
-// Writes bytes to stderr (fd 2): returns 0 on success, 1 on closed-stream error (EIO/EPIPE/EBADF), 2 on transient error.
-int upkeep_write_stderr(const char *bytes, int length) {
-    if (!bytes || length <= 0) return 0;
-    int off = 0;
-    while (off < length) {
-        ssize_t n = write(2, bytes + off, (size_t)(length - off));
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            if (errno == EIO || errno == EPIPE || errno == EBADF) return 1;
-            return 2;
-        }
-        if (n == 0) return 1;
-        off += (int)n;
-    }
-    return 0;
-}
 #endif

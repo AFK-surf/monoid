@@ -35,3 +35,35 @@ pub fn dialog_foot_rows_node(parent : view::View, style : ui::Style, body : (vie
 fn foot_rows_out_node() -> Double {
   dialog_pad - paint::capsule_in(dialog_r, desk_row_least()) + (panel_words - dialog_pad)
 }
+
+///|
+/// A list of choices (choice_row_node's rows) at a dialog's foot in `parent`, what `body` makes in it: in a dialog in the
+/// middle of the window (PanelIn's `centred`) down past its padding to where the last row's ground stands as far over the
+/// dialog's foot as in from its sides, its rows told so (foot_choices_lent: each round concentric with the dialog's
+/// corner there), as far apart as the dialog's parts are; elsewhere its rows as they are, in `parent` itself.
+///
+/// This one is for choice_row_node, whose rows may be two lines high (a label over its note). dialog_foot_rows_node is for
+/// panel_row_node, one line high: it lends foot_rows_lent, which only that row reads, and stands where a capsule that high
+/// is concentric. Choices put in that one keep their own corner, at no place concentric, with no room between them.
+pub fn dialog_foot_choices_node(parent : view::View, body : (view::View) -> Unit, loc~ : String = "") -> Unit {
+  let at = panel_in_of(parent)
+  guard at.centred else {
+    body(parent)
+    return
+  }
+  parent.box(made_for=loc, fn(b) {
+    style_node(b, fn() { ui::style(w=.Full, gap=.S4, mb=room(foot_choices_in(at) - dialog_pad)) }, loc="src/controls/dialog_foot_rows_node.pion@ui")
+    b.lends(foot_choices_lent, true) |> ignore
+    body(b)
+  }, loc="src/controls/dialog_foot_rows_node.pion@ui")
+  |> ignore
+}
+
+///|
+/// How far in from its dialog's sides a choice's ground stands in a panel's body laid out `at` (choice_row_node's, wide).
+fn foot_choices_in(at : PanelIn) -> Double {
+  match panel_row_at(at, own=desk_list_out) {
+    Some(p) => at.sides - p.out
+    Option::None => at.sides
+  }
+}

@@ -1,0 +1,45 @@
+// A search's budget across stations (station/src/search/tool.ts): a second less than it is waited for, 1..15 s; a
+// peer's asked one kept within 500 ms..15 s, 5 s where a station from before names none.
+
+import "base_codec"
+
+fn w48_budget_of(req : base_codec::Json) -> Int {
+  match base_codec::json_get(req, "budgetMs") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+}
+
+test "w48 search budget: fan-out 5 s and one station 15 s on the wire, a peer's budget clamped or 5 s" {
+  debug_assert(search_budget_for(SEARCH_FANOUT_MS) == 5000L && search_budget_for(SEARCH_SINGLE_MS) == 15000L, "5 s and 15 s")
+  debug_assert(search_budget_for(1500L) == 1000L && search_budget_for(60000L) == 15000L, "1..15 s")
+  let asked : Array[base_codec::Json] = []
+  for station in ["", "cedar"] {
+    let args = if station == "" {
+      base_codec::json_obj([("query", base_codec::json_str("needle")), ("kinds", base_codec::json_arr([base_codec::json_str("chat")]))])
+    } else {
+      base_codec::json_obj([("query", base_codec::json_str("needle")), ("station", base_codec::json_str(station))])
+    }
+    let _ = peer_search_with(
+      [SearchPeerEntry::{ id: "local", name: "orchard", here: true }, SearchPeerEntry::{ id: "remote", name: "cedar", here: false }],
+      "session",
+      "W",
+      args,
+      SearchCooldownState::new(),
+      fn() -> Int64 { 1000L },
+      SEARCH_UNREACHABLE_COOLDOWN_MS,
+      fn(_id : String) -> Bool { false },
+      fn(_q : String, _k : Array[base_codec::Json], _l : base_codec::Json) -> Result[String, String] { Ok("{\"groups\":[]}") },
+      fn(_ws : String, _req : base_codec::Json) -> base_codec::Json { base_codec::json_null() },
+      fn(_ids : Array[String], req : base_codec::Json, _fanout : Bool) -> Array[SearchPeerOutcome] {
+        asked.push(req)
+        [SearchPeerOutcome::Found("{\"groups\":[]}")]
+      },
+    )
+  }
+  debug_assert(asked.length() == 2 && w48_budget_of(asked[0]) == 5000 && w48_budget_of(asked[1]) == 15000, "fan-out 5 s, named station 15 s")
+  let peer = fn(v : Option[base_codec::Json]) -> Int {
+    let fields : Array[(String, base_codec::Json)] = [("query", base_codec::json_str("needle"))]
+    match v { Some(b) => fields.push(("budgetMs", b)); None => () }
+    w48_budget_of(peer_search_args(base_codec::json_obj(fields)))
+  }
+  debug_assert(peer(None) == 5000 && peer(Some(base_codec::json_str("9"))) == 5000 && peer(Some(base_codec::json_int(0))) == 5000, "none: 5 s")
+  debug_assert(peer(Some(base_codec::json_int(100))) == 500 && peer(Some(base_codec::json_int(99999))) == 15000 && peer(Some(base_codec::json_int(1200))) == 1200, "clamped")
+}

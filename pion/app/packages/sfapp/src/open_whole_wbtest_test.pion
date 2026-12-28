@@ -12,7 +12,7 @@ import "signals"
 import "ui"
 
 // A card, a panel or a sheet opened the first time, and a station's page opened by a press, over a core that answers
-// what they read of the device a moment late (MBUI_OPEN_WHOLE: @sf.OpenGate, sfbase's Source::topic and
+// what they read of the device a moment late (STILLFAIL_OPEN_WHOLE: @sf.OpenGate, sfbase's Source::topic and
 // route_open_asks): nothing of it seen till what it shows is answered, then it comes in whole from there; one that waits
 // on a station comes in at once, showing that it waits; one the core is slow on comes in as it is open_hold_ms after
 // it opened. Before it (a fixture's source, gates_opens off), each came in at once on what it had.
@@ -46,7 +46,7 @@ fn open_seen(t : ui::Tester, words : String, h : Double) -> Bool {
 ///|
 /// A window (`wide`: a Mac's 1280 × 800, else a phone's 390 × 844) at rest over the settings' fixture answered through
 /// the app's client, the probe's topic `late` ms late (none: never), each else at once; `gates`: as the app has it since
-/// MBUI_OPEN_WHOLE; `waits`: the core saying the probe's topic waits on a station meanwhile.
+/// STILLFAIL_OPEN_WHOLE; `waits`: the core saying the probe's topic waits on a station meanwhile.
 fn open_whole_tester(wide : Bool, late : Option[Double], gates~ : Bool, waits? : Bool) -> (ui::Tester, sfbase::Source, Double) {
   let waits = match waits { Some(v) => v, None => false }
 
@@ -119,7 +119,7 @@ fn open_kinds() -> Array[(String, Bool, sf::Anchor)] {
 }
 
 ///|
-test "a panel opened the first time over a core 40 ms late: nothing of it seen till what it reads is answered, then whole from its first frame; before MBUI_OPEN_WHOLE, seen at once on its bones" {
+test "a panel opened the first time over a core 40 ms late: nothing of it seen till what it reads is answered, then whole from its first frame; before STILLFAIL_OPEN_WHOLE, seen at once on its bones" {
   for kind in open_kinds() {
     let (name, wide, from) = kind
     for gates in [false, true] {
@@ -193,7 +193,7 @@ fn open_agent_card(gates : Bool) -> ui::Tester {
   let src : sfbase::Source = sfbase::Source::{ ..sffixture::round_trip_again(base, 0.0, late=fn(name, _) { if name == "agentCard" { open_late_ms } else { 0.0 } }), gates_opens: fn() { gates } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/open_whole_wbtest.mbt:191:11-191:101@stillfail")
-  // (without the gate, the app before MBUI_OPEN_WHOLE, which no device runs since (stillfail's main has it on; only a
+  // (without the gate, the app before STILLFAIL_OPEN_WHOLE, which no device runs since (stillfail's main has it on; only a
   // trace recorded before it replays it): its card's head over nothing grows to its whole in the frame its view comes,
   // what the gate is for; how it moves is not judged)
   if !gates {
@@ -223,7 +223,7 @@ fn open_agent_card(gates : Bool) -> ui::Tester {
 }
 
 ///|
-test "大屏: an agent's card hovered the first time over a core 40 ms late: nothing of it till its own view is answered, then whole; before MBUI_OPEN_WHOLE, its head over nothing at once" {
+test "大屏: an agent's card hovered the first time over a core 40 ms late: nothing of it till its own view is answered, then whole; before STILLFAIL_OPEN_WHOLE, its head over nothing at once" {
   // (what its own view says, its cost; its head the chat's)
   let head = "Claude · Opus 5.5"
   let whole = "$4.20"
@@ -256,7 +256,7 @@ fn station_open(wide : Bool, gates : Bool, late? : (String) -> Double) -> (Int, 
   let src : sfbase::Source = sfbase::Source::{ ..sffixture::round_trip_again(sffixture::fixture("settings"), 0.0, late=fn(name, _) { late(name) }), reads_ahead: fn() { true }, gates_opens: fn() { gates } }
   let (w, h) = if wide { (1280.0, 800.0) } else { (390.0, 844.0) }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, loc="src/sfapp/open_whole_wbtest.mbt:253:11-253:78@stillfail")
-  // (without the gate, the app before MBUI_OPEN_WHOLE, which no device runs since: opened at once on its bones and
+  // (without the gate, the app before STILLFAIL_OPEN_WHOLE, which no device runs since: opened at once on its bones and
   // grown to its whole as what it reads comes, mid-way through its page's slide, what the gate is for; how it moves is
   // not judged, as open_agent_card's)
   if !gates {
@@ -331,7 +331,7 @@ fn station_screens_never(name : String) -> Double {
 // moved to 00_init_order_test.pion: station_never_ms
 
 ///|
-test "a station's page opened over a core 40 ms late: the screen as it was till the station is answered, then the page whole, no bones in any frame; before MBUI_OPEN_WHOLE, opened at once on its bones" {
+test "a station's page opened over a core 40 ms late: the screen as it was till the station is answered, then the page whole, no bones in any frame; before STILLFAIL_OPEN_WHOLE, opened at once on its bones" {
   for wide in [false, true] {
     for gates in [false, true] {
       let at = "\{if wide { "大屏" } else { "小屏" }}, gates \{gates}"
@@ -376,7 +376,7 @@ fn late_act(wide : Bool, gates : Bool, late : (String, collections::OrderedMap[S
   let src : sfbase::Source = sfbase::Source::{ ..sffixture::round_trip_again(sffixture::fixture(mode), 0.0, late=fn(name, params) { if late(name, params) { open_late_ms } else { 0.0 } }), reads_ahead: fn() { true }, gates_opens: fn() { gates } }
   let (w, h) = if wide { (1280.0, 800.0) } else { (390.0, 844.0) }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, loc="src/sfapp/open_whole_wbtest.mbt:384:11-384:78@stillfail")
-  // (without the gate, the app before MBUI_OPEN_WHOLE, which no device runs since: opened at once on its bones and
+  // (without the gate, the app before STILLFAIL_OPEN_WHOLE, which no device runs since: opened at once on its bones and
   // grown to its whole as what it reads comes, mid-way through its page's slide, what the gate is for; how it moves is
   // not judged, as open_agent_card's)
   if !gates {
@@ -399,7 +399,7 @@ fn late_act(wide : Bool, gates : Bool, late : (String, collections::OrderedMap[S
 
 ///|
 /// Each of `cases` (what it is, `wide`, what is late, what is on the stack first, what is done) run with and without
-/// MBUI_OPEN_WHOLE: with it no frame from the press to rest draws bones, without it one does.
+/// STILLFAIL_OPEN_WHOLE: with it no frame from the press to rest draws bones, without it one does.
 fn late_cases(cases : Array[(String, Bool, (String, collections::OrderedMap[String, codec::Json]) -> Bool, () -> Unit, (ui::Tester, sfbase::Source) -> Unit)]) -> Unit {
   let faults : Array[String] = []
   for case in cases {
@@ -407,10 +407,10 @@ fn late_cases(cases : Array[(String, Bool, (String, collections::OrderedMap[Stri
     for gates in [false, true] {
       let (most, _) = late_act(wide, gates, late, before, act)
       if gates && most > 0 {
-        faults.push("\{what}: \{most} bones drawn on the way, MBUI_OPEN_WHOLE on")
+        faults.push("\{what}: \{most} bones drawn on the way, STILLFAIL_OPEN_WHOLE on")
       }
       if !gates && most == 0 {
-        faults.push("\{what}: none drawn MBUI_OPEN_WHOLE off: the case shows nothing")
+        faults.push("\{what}: none drawn STILLFAIL_OPEN_WHOLE off: the case shows nothing")
       }
     }
   }
@@ -418,7 +418,7 @@ fn late_cases(cases : Array[(String, Bool, (String, collections::OrderedMap[Stri
 }
 
 ///|
-test "a settings' page switched to from the settings' sidebar, the stations' place switched to another station, on 大屏, and a chat's 任务 sheet on 小屏, over a core 40 ms late: the screen as it was till what it shows is answered, then whole; before MBUI_OPEN_WHOLE, on its bones" {
+test "a settings' page switched to from the settings' sidebar, the stations' place switched to another station, on 大屏, and a chat's 任务 sheet on 小屏, over a core 40 ms late: the screen as it was till what it shows is answered, then whole; before STILLFAIL_OPEN_WHOLE, on its bones" {
   let jobs_whole = fn(name : String, params : collections::OrderedMap[String, codec::Json]) { name == "chatJobs" && !collections::ordered_map_contains_mapkey(params, "summary") }
   late_cases([("大屏 设置 › 用量", true, fn(name, _) { name == "usage" }, fn() { sfbase::app.nav.replace_above(0, [.Home, .Setting(settings::Route::Me)]) }, fn(t, _) {
     collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::app.nav.replace_above(1, [sfbase::Page::Setting(settings::Route::Usage)]) })
@@ -429,7 +429,7 @@ test "a settings' page switched to from the settings' sidebar, the stations' pla
 }
 
 ///|
-test "a chat opened over a core that answers its draft and its jobs' summary 40 ms late: on 小屏 and 大屏 the page comes on top once they are answered, never a frame before; before MBUI_OPEN_WHOLE, at once" {
+test "a chat opened over a core that answers its draft and its jobs' summary 40 ms late: on 小屏 and 大屏 the page comes on top once they are answered, never a frame before; before STILLFAIL_OPEN_WHOLE, at once" {
   let faults : Array[String] = []
   for wide in [false, true] {
     for gates in [false, true] {
@@ -464,7 +464,7 @@ test "a chat opened over a core that answers its draft and its jobs' summary 40 
 // moved to 00_init_order_test.pion: layer_chat_words
 
 ///|
-test "a chat's 任务 opened beside it on 大屏 over a core that answers its jobs 40 ms late: the panel as it was till they are answered, then the tab with them; before MBUI_OPEN_WHOLE, at the press" {
+test "a chat's 任务 opened beside it on 大屏 over a core that answers its jobs 40 ms late: the panel as it was till they are answered, then the tab with them; before STILLFAIL_OPEN_WHOLE, at the press" {
   let faults : Array[String] = []
   for gates in [false, true] {
     let early = signals::ref_new(false)
@@ -479,7 +479,7 @@ test "a chat's 任务 opened beside it on 大屏 over a core that answers its jo
     if early.v != !gates {
       faults.push("gates \{gates}: open before its jobs were answered: \{early.v}")
     }
-    if t.find("在线 · 3 小时") is Option::None {
+    if t.find("在线  3 小时") is Option::None {
       faults.push("gates \{gates}: its job not shown at rest")
     }
   }

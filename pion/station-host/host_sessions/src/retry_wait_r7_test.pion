@@ -1,0 +1,467 @@
+// Round 7 regression tests for authoritative per-delivery `held_turn` + `turns.held_stamped`
+// ownership, handover notice metadata round-trips, due moved-wait settlement, and missing-index
+// fallbacks across `station_store` and `host_sessions`.
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn r7_cfg() -> String {
+  "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+}
+
+fn r7_transfer_pages(src : sql_db::Db, dst : sql_db::Db, key : String, src_dir : String, dst_dir : String, invert_threads : Bool) -> Unit {
+  let mut state = station_store::HandoverImportState::new("away", src_dir, dst_dir, "ws-1")
+  let page = fn(table : String, target : base_codec::Json) -> Unit {
+    let rows = match station_store::chat_page(src, table, target, keys=[key]) {
+      Ok(x) => x
+      Err(e) => panic(e.message)
+    }
+    match station_store::import_rows_tx(dst, state, table, rows) {
+      Ok((_, s)) => state = s
+      Err(e) => panic(table + " " + e.message)
+    }
+  }
+  page("sessions", base_codec::json_str(key))
+  let order = if invert_threads { "DESC" } else { "ASC" }
+  let threads = match src.all("SELECT DISTINCT thread FROM thread_sessions WHERE session=?1 ORDER BY thread " + order + " LIMIT 200", [base_codec::json_str(key)]) {
+    Ok(x) => x
+    Err(e) => panic(e.message)
+  }
+  for row in threads {
+    let tid = sql_db::row_val(row, "thread")
+    page("threads", tid)
+    page("thread_sessions", tid)
+    page("entries", tid)
+  }
+  page("turns", base_codec::json_str(key))
+  page("deliveries", base_codec::json_str(key))
+}
+
+fn r7_notice_body(db : sql_db::Db, key : String) -> String {
+  let r = ma_row(db, "SELECT about_thread,about_n FROM turns WHERE session_key='" + key + "' AND detail LIKE 'rate_limit:%' ORDER BY started_at DESC, rowid DESC LIMIT 1")
+  "{\"thread\":" + int_column(r, "about_thread").to_string() + ",\"seq\":" + int_column(r, "about_n").to_string() + "}"
+}
+
+test "retry_wait_r7 1: unacked mid-turn steer (gives_again) is stamped held and wakes on fresh M3" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r7-steer", r7_cfg(), clock, launches)
+    let key = "chat:r7-steer"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 1, 1L)
+    let reset = now + 7_200_000L
+    rwnp_ok_status(db, "p1", 100L, reset)
+    rwnp_add_person(db, key, 1L, 1L, "m1", "opening msg alpha", now)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+    let _ = rq_drain_launches(told)
+    let turn1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, turn1, clock.now_wall()) is Ok(_), "written 1")
+
+    clock.advance(100L)
+    rwnp_add_person(db, key, 1L, 2L, "m2", "mid-turn steer beta", clock.now_wall())
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "steer 2")
+    debug_assert(owner.active[key].input.try_recv() is Ok(Some(_)), "drain steer 2")
+    clock.advance(10L)
+    debug_assert(batch_receipt(db, owner, key, turn1, 1, BatchReceipt::Wrote, clock.now_wall()).is_ok(), "wrote steer 2")
+    owner.active[key].queue.lost = "dead-runner-1"
+
+    clock.advance(100L)
+    rwnp_exhausted_status(db, "p1", clock.now_wall(), reset)
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, turn1, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(),
+      fail_kind=TurnFailKind::RateLimit,
+      on_finished=fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, owner) }; None => () } },
+    )
+    let held_cnt = int_column(ma_row(db, "SELECT count(*) AS n FROM deliveries WHERE session='" + key + "' AND delivered_at IS NULL AND held_turn='" + turn1 + "'"), "n")
+    debug_assert(held_cnt == 2L && rq_drain_launches(told).length() == 0 && owner.failed_input.contains(key) && owner.waiting.contains(key), "both opening and unacked steer must be stamped and held")
+
+    // Fresh M3 arriving later has held_turn IS NULL and breaks the hold immediately.
+    clock.advance(100L)
+    rwnp_add_person(db, key, 1L, 10L, "m3", "fresh request M3", clock.now_wall())
+    rwnp_ok_status(db, "p1", clock.now_wall(), reset)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver M3")
+    let out = rq_drain_launches(told)
+    debug_assert(out.length() == 1 && out[0].prompt.contains("opening msg alpha") && out[0].prompt.contains("mid-turn steer beta") && out[0].prompt.contains("fresh request M3"), "fresh M3 delivers all three")
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r7 2: unsubmitted human M2 before rate_limit wakes on restart and immediate retry press" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  for press_first in [false, true] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let (dir, engine, db, owner) = rq_make_station(w, "r7-unsub-" + press_first.to_string(), r7_cfg(), clock, launches)
+      let key = "chat:r7-unsub"
+      rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+      let reset = now + 60_000L
+      rwnp_ok_status(db, "p1", 100L, reset)
+      rwnp_add_person(db, key, 1L, 1L, "m1", "initial human M1", now)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+      let _ = rq_drain_launches(told)
+      let turn1 = owner.active[key].turn
+      debug_assert(handle_turn_written(db, owner, key, turn1, clock.now_wall()) is Ok(_), "written 1")
+      clock.advance(100L)
+      rwnp_add_person(db, key, 1L, 2L, "m2", "unsubmitted human M2", clock.now_wall())
+      clock.advance(100L)
+      rwnp_exhausted_status(db, "p1", clock.now_wall(), reset)
+      let _ = actor_handle_ended_with(
+        Some(w), Some(s), engine, db, owner, key, turn1, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(),
+        fail_kind=TurnFailKind::RateLimit,
+      )
+      clock.advance(500L)
+      let next_base = wt_test_owner(dir)
+      let next = TurnOwner::{ ..next_base, port: 39998, hooks: owner.hooks }
+      restore_handed(db, next, ClaimedHandover::none("test"), clock.now_wall(), clock.now_mono())
+      if press_first {
+        debug_assert(retry_failed_checked(w, s, engine, db, next, key, r7_notice_body(db, key)).is_ok(), "immediate retry press accepted")
+      }
+      debug_assert(deliver_pending(w, s, engine, db, next).is_ok(), "deliver after restart")
+      let out = rq_drain_launches(told)
+      debug_assert(out.length() == 1 && out[0].prompt.contains("initial human M1") && out[0].prompt.contains("unsubmitted human M2"), "unsubmitted M2 wakes immediately")
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}
+
+test "retry_wait_r7 3: inverted cross-thread rowids across handover pages preserve wait and cancel holds" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  for do_cancel in [false, true] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let (dir, engine, db, owner) = rq_make_station(w, "r7-pages-" + do_cancel.to_string(), r7_cfg(), clock, launches)
+      let key = "chat:r7-pages"
+      rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+      r6_add_thread(db, key, 2L)
+      let reset = now + 60_000L
+      rwnp_ok_status(db, "p1", 100L, reset)
+      rwnp_add_person(db, key, 1L, 1L, "m1", "old human M1", now)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+      let _ = rq_drain_launches(told)
+      let turn1 = owner.active[key].turn
+      debug_assert(handle_turn_written(db, owner, key, turn1, clock.now_wall()) is Ok(_), "written 1")
+      rwnp_exhausted_status(db, "p1", clock.now_wall(), reset)
+      let _ = actor_handle_ended_with(
+        Some(w), Some(s), engine, db, owner, key, turn1, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(),
+        fail_kind=TurnFailKind::RateLimit,
+      )
+      if do_cancel {
+        rwnp_add_person(db, key, 2L, 1L, "m2", "same-ms peer M2", clock.now_wall())
+        debug_assert(cancel_retry(w, db, owner, key, r7_notice_body(db, key)).is_ok(), "cancel")
+      } else {
+        // Post-failure human message on thread 2 at the same ms has held_turn IS NULL.
+        rwnp_add_person(db, key, 2L, 1L, "m2", "same-ms peer M2", clock.now_wall())
+      }
+      engine.close()
+      let src_store = match station_store::Store::open(dir + "/stillfail.db") { Ok(st) => st; Err(e) => panic(e.message) }
+      let (dir2, eng2, target, next) = rq_make_station(w, "r7-pages-dst-" + do_cancel.to_string(), r7_cfg(), clock, launches)
+      r7_transfer_pages(src_store.db, target, key, dir, dir2, true)
+      src_store.close()
+      let row2 = ma_row(target, "SELECT workspace FROM sessions WHERE key='" + key + "'")
+      debug_assert(station_sys::mkdir_p(text_column(row2, "workspace")), "dst workspace")
+      clock.advance(1_000L)
+      rwnp_exhausted_status(target, "p1", clock.now_wall(), reset)
+      handle_moved_keys(w, s, eng2, target, dir2, next, rk_remote(w, eng2, target, next), None, None, key, fn(_) { false })
+      let out = rq_drain_launches(told)
+      if do_cancel {
+        let aside = int_column(ma_row(target, "SELECT COUNT(*) AS n FROM deliveries WHERE session='" + key + "' AND delivered_at<0"), "n")
+        debug_assert(out.length() == 0 && aside == 2L, "canceled pre-cancel peer M2 stays put aside after rowid inversion")
+      } else {
+        debug_assert(out.length() == 1 && out[0].prompt.contains("same-ms peer M2"), "unstamped same-ms peer M2 wakes wait after rowid inversion")
+      }
+      launches.close()
+      eng2.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir2)
+    })
+  }
+}
+
+test "retry_wait_r7 4: peer cancel on shared thread does not overwrite session A hold" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r7-peer", r7_cfg(), clock, launches)
+    let ka = "chat:r7-a"
+    let kb = "chat:r7-b"
+    rq_seed_session(db, dir, ka, "claude", "p1", "opus", 0, 1L)
+    rq_seed_session(db, dir, kb, "claude", "p1", "opus", 0, 2L)
+    debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'" + kb + "','ember',1)").is_ok(), "join shared thread")
+    let reset = now + 60_000L
+    rwnp_ok_status(db, "p1", 100L, reset)
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','m1','person','lin@example.com','shared M1',?1)", [sql_db::int64_to_json(now)]).is_ok(), "m1")
+    debug_assert(db.exec("INSERT INTO deliveries(thread,n,session) VALUES(1,1,'" + ka + "'),(1,1,'" + kb + "')").is_ok(), "d1")
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+    let _ = rq_drain_launches(told)
+    let ta = owner.active[ka].turn
+    let tb = owner.active[kb].turn
+    debug_assert(handle_turn_written(db, owner, ka, ta, clock.now_wall()) is Ok(_), "written a")
+    debug_assert(handle_turn_written(db, owner, kb, tb, clock.now_wall()) is Ok(_), "written b")
+    rwnp_exhausted_status(db, "p1", clock.now_wall(), reset)
+    let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, ka, ta, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(), fail_kind=TurnFailKind::RateLimit)
+    let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, kb, tb, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(), fail_kind=TurnFailKind::RateLimit)
+    debug_assert(cancel_retry(w, db, owner, ka, r7_notice_body(db, ka)).is_ok(), "cancel a")
+    // Peer B cancels later on the same shared thread; A's pending row must remain held.
+    clock.advance(100L)
+    debug_assert(cancel_retry(w, db, owner, kb, r7_notice_body(db, kb)).is_ok(), "cancel b")
+    let next_base = wt_test_owner(dir)
+    let next = TurnOwner::{ ..next_base, port: 39998, hooks: owner.hooks }
+    restore_handed(db, next, ClaimedHandover::none("test"), clock.now_wall(), clock.now_mono())
+    debug_assert(deliver_pending(w, s, engine, db, next).is_ok(), "deliver after restart")
+    let aside_a = int_column(ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='" + ka + "' AND delivered_at<0"), "n")
+    let aside_b = int_column(ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='" + kb + "' AND delivered_at<0"), "n")
+    debug_assert(rq_drain_launches(told).length() == 0 && aside_a == 1L && aside_b == 1L, "both sessions stay put aside")
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r7 5: hiding and re-showing thread preserves held_turn for active wait and cancel" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  for do_cancel in [false, true] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let (dir, engine, db, owner) = rq_make_station(w, "r7-vis-" + do_cancel.to_string(), r7_cfg(), clock, launches)
+      let key = "chat:r7-vis"
+      rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+      r6_add_thread(db, key, 2L)
+      let reset = now + 60_000L
+      rwnp_ok_status(db, "p1", 100L, reset)
+      rwnp_add_person(db, key, 1L, 1L, "m1", "thread 1 M1", now)
+      rwnp_add_person(db, key, 2L, 1L, "m2", "thread 2 M2", now)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+      let _ = rq_drain_launches(told)
+      let t1 = owner.active[key].turn
+      debug_assert(handle_turn_written(db, owner, key, t1, clock.now_wall()) is Ok(_), "written 1")
+      rwnp_exhausted_status(db, "p1", clock.now_wall(), reset)
+      let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(), fail_kind=TurnFailKind::RateLimit)
+      if do_cancel {
+        debug_assert(cancel_retry(w, db, owner, key, r7_notice_body(db, key)).is_ok(), "cancel")
+      }
+      debug_assert(db.exec("UPDATE threads SET hidden_by='manual' WHERE id=2").is_ok(), "hide thread 2")
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver while hidden")
+      debug_assert(db.exec("UPDATE threads SET hidden_by=NULL WHERE id=2").is_ok(), "show thread 2")
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver after reshow")
+      if do_cancel {
+        let aside = int_column(ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='" + key + "' AND delivered_at<0"), "n")
+        debug_assert(rq_drain_launches(told).length() == 0 && aside == 2L, "re-showing thread 2 must not release put-aside M2")
+      } else {
+        debug_assert(rq_drain_launches(told).length() == 0 && owner.failed_input.contains(key), "re-showing thread 2 must not release held M2")
+      }
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}
+
+test "retry_wait_r7 6: handover preserves pre-cancel notice timestamp and held_turn" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r7-handover-notice", r7_cfg(), clock, launches)
+    let key = "chat:r7-hn"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    let reset = now + 60_000L
+    rwnp_ok_status(db, "p1", 100L, reset)
+    rwnp_add_person(db, key, 1L, 1L, "m1", "initial M1", now)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+    let _ = rq_drain_launches(told)
+    let t1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, t1, clock.now_wall()) is Ok(_), "written 1")
+    rwnp_exhausted_status(db, "p1", clock.now_wall(), reset)
+    // Add the background notice at the failing turn's ended_at so it belongs to the canceled wait.
+    rwnp_add_notice(db, owner, key, "pre-cancel bg notice", clock.now_wall())
+    let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(), fail_kind=TurnFailKind::RateLimit)
+    clock.advance(100L)
+    debug_assert(cancel_retry(w, db, owner, key, r7_notice_body(db, key)).is_ok(), "cancel")
+    let snaps = left_running(db, dir, clock.now_wall(), [], Map::new(), notices=pending_notices(owner.notices))
+    let empty = ClaimedHandover::none("test")
+    let handed = ClaimedHandover::{ ..empty, notices: handed_notices(snaps), has_snapshot: true, found: true }
+    clock.advance(10_000L)
+    let next_base = wt_test_owner(dir)
+    let next = TurnOwner::{ ..next_base, port: 39998, hooks: owner.hooks }
+    restore_handed(db, next, handed, clock.now_wall(), clock.now_mono())
+    debug_assert(deliver_pending(w, s, engine, db, next).is_ok(), "deliver after handover")
+    debug_assert(rq_drain_launches(told).length() == 0 && next.failed_input.contains(key), "pre-cancel notice stays held across handover")
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r7 7: handle_moved_keys settles recovered empty-inbox quota wait and keeps spent wait armed" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  for recovered in [true, false] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let (dir, engine, db, owner) = rq_make_station(w, "r7-move-" + recovered.to_string(), r7_cfg(), clock, launches)
+      let key = "chat:r7-move"
+      rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+      let reset = now + 60_000L
+      rwnp_ok_status(db, "p1", 100L, reset)
+      rwnp_add_person(db, key, 1L, 1L, "m1", "solo M1", now)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+      let _ = rq_drain_launches(told)
+      let t1 = owner.active[key].turn
+      debug_assert(handle_turn_written(db, owner, key, t1, clock.now_wall()) is Ok(_), "written 1")
+      note_live_said(owner, key, rq_step_start("t", "text"))
+      note_live_said(owner, key, rq_step_delta("t", "started working"))
+      rwnp_exhausted_status(db, "p1", clock.now_wall(), reset)
+      let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(), fail_kind=TurnFailKind::RateLimit)
+      clock.advance(60_000L)
+      if recovered {
+        rwnp_ok_status(db, "p1", clock.now_wall(), clock.now_wall() + 60_000L)
+      } else {
+        rwnp_exhausted_status(db, "p1", clock.now_wall(), clock.now_wall() + 120_000L)
+      }
+      let next_base = wt_test_owner(dir)
+      let next = TurnOwner::{ ..next_base, port: 39998, hooks: owner.hooks }
+      handle_moved_keys(w, s, engine, db, dir, next, rk_remote(w, engine, db, next), None, None, key, fn(_) { false })
+      let out = rq_drain_launches(told)
+      if recovered {
+        debug_assert(out.length() == 1 && !next.waiting.contains(key), "recovered empty-inbox moved wait resumes once")
+      } else {
+        debug_assert(out.length() == 0 && next.waiting.contains(key), "still-spent moved wait stays armed")
+      }
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}
+
+test "retry_wait_r7 8: missing partial pending indexes fall back cleanly and Store::open reconciles held_turn" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r7-idx", r7_cfg(), clock, launches)
+    let key = "chat:r7-idx"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    rwnp_add_person(db, key, 1L, 1L, "m1", "old M1", now)
+    b5_insert_turn(db, "t-old", key, "failed", "rate_limit: 5h", None, None, ended_at=now + 10L)
+    debug_assert(db.exec("DROP INDEX deliveries_pending; DROP INDEX letter_deliveries_pending").is_ok(), "drop pending indexes")
+    debug_assert(station_store::has_pending_db(db, key) is Ok(true), "has_pending_db works without indexes")
+    debug_assert(person_input_arrived_after(db, key, now - 1L) is Ok(true), "person_input_arrived_after works without indexes")
+    debug_assert(pending_input_arrived_after(db, owner, key, now - 1L) is Ok(true), "pending_input_arrived_after works without indexes")
+    engine.close()
+    // Reopen simulates legacy DB missing `letter_deliveries.held_turn` and `letter_deliveries_pending`.
+    let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(x) => x; Err(e) => panic(e.message) }
+    debug_assert(st.db.has_column("letter_deliveries", "held_turn") is Ok(true), "letter_deliveries.held_turn reconciled")
+    debug_assert(st.db.has_schema("index", "letter_deliveries_pending") is Ok(true), "letter_deliveries_pending reconciled")
+    st.close()
+    launches.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r7 9: pre-submit borrow and zero-output failures stamp pending held_turn" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r7-presubmit", r7_cfg(), clock, launches)
+    let key = "chat:r7-presubmit"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    rwnp_add_person(db, key, 1L, 1L, "m1", "pre-submit M1", now)
+    let turn1 = "t-presubmit-1"
+    b5_insert_turn(db, turn1, key, "", "", None, None, ended_at=0L)
+    let mark = InputMark::{ letter: false, thread: sql_db::int64_to_json(1L), n: sql_db::int64_to_json(1L) }
+    let pend = PendingInput::{ deliveries: [mark], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "[[[false,1,1]],0]", deferred_marks: [] }
+    let (eff_p, _) = requeue_zero_output_for_borrow(Some(w), db, owner, key, turn1, "p1", "The station this subscription is signed in on couldn't lend it; it may be offline", Some(pend))
+    debug_assert(eff_p.is_some(), "pending returned")
+    let held_turn = text_column(ma_row(db, "SELECT COALESCE(held_turn,'') AS held_turn FROM deliveries WHERE session='" + key + "' AND thread=1 AND n=1"), "held_turn")
+    let stamped = int_column(ma_row(db, "SELECT COALESCE(held_stamped,0) AS held_stamped FROM turns WHERE id='" + turn1 + "'"), "held_stamped")
+    debug_assert(held_turn == turn1 && stamped == 1L, "requeue_zero_output_for_borrow stamps unsubmitted pending")
+
+    // Verify `stamp_pending_held_for_turn` (called by `borrow_open_failed` / pre-start rate_limit) is idempotent.
+    let turn2 = "t-presubmit-2"
+    b5_insert_turn(db, turn2, key, "failed", "rate_limit: 5h", Some("waiting"), Some(120L), ended_at=now + 10L)
+    stamp_pending_held_for_turn(db, key, turn2, Some(pend))
+    let held_turn2 = text_column(ma_row(db, "SELECT COALESCE(held_turn,'') AS held_turn FROM deliveries WHERE session='" + key + "' AND thread=1 AND n=1"), "held_turn")
+    let stamped2 = int_column(ma_row(db, "SELECT COALESCE(held_stamped,0) AS held_stamped FROM turns WHERE id='" + turn2 + "'"), "held_stamped")
+    debug_assert(held_turn2 == turn2 && stamped2 == 1L, "stamp_pending_held_for_turn stamps delivery and turn")
+    debug_assert(person_input_arrived_after(db, key, now + 10L, held_turn=turn2, stamped=true) is Ok(false), "stamped M1 does not look like new human input")
+    owner.waiting.set(key, WaitingTimer::{ due_mono_ms: clock.now_mono() + 120_000L, seconds: 120L })
+    owner.failover.restored_retry_waits.set(key, true)
+    rwnp_add_letter(db, key, 1L, 2L, "l2", "later letter", now + 20L)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver after letter")
+    debug_assert(rq_drain_launches(told).length() == 0 && owner.waiting.contains(key), "child letter must not break retry wait for stamped M1")
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r7 10: unreadable turns table fails closed and arms look_again without rewriting failed_input" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r7-turns-unread", r7_cfg(), clock, launches)
+    let key = "chat:r7-turns-unread"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    rwnp_add_person(db, key, 1L, 1L, "m1", "old M1", now)
+    let turn_id = "t-rl-unread"
+    b5_insert_turn(db, turn_id, key, "failed", "rate_limit: 5h", Some("waiting"), Some(120L), ended_at=now + 10L)
+    let mark = InputMark::{ letter: false, thread: sql_db::int64_to_json(1L), n: sql_db::int64_to_json(1L) }
+    let pend = PendingInput::{ deliveries: [mark], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "[[[false,1,1]],0]", deferred_marks: [] }
+    stamp_pending_held_for_turn(db, key, turn_id, Some(pend))
+    let old_newest = pend.newest
+    fail_input(owner, key, old_newest)
+    owner.waiting.set(key, WaitingTimer::{ due_mono_ms: clock.now_mono() + 120_000L, seconds: 120L })
+    rwnp_add_letter(db, key, 1L, 2L, "l2", "later letter", now + 20L)
+
+    jno_must_run(db, "ALTER TABLE turns RENAME TO turns_away", [])
+    let _ = deliver_pending(w, s, engine, db, owner)
+    jno_must_run(db, "ALTER TABLE turns_away RENAME TO turns", [])
+    debug_assert(rq_drain_launches(told).length() == 0, "unreadable turns must not launch")
+    debug_assert(owner.waiting.contains(key), "unreadable turns must keep waiting timer")
+    debug_assert(owner.failed_input.get(key) == Some(old_newest), "unreadable turns must not rewrite failed_input")
+    debug_assert(owner.failover.look_again.left > 0 && owner.failover.look_again.due_mono_ms >= 0L, "unreadable turns must arm look_again")
+
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver after turns restored")
+    debug_assert(rq_drain_launches(told).length() == 0 && owner.waiting.contains(key), "restored turns keeps retry wait held on letter")
+    debug_assert(owner.failed_input.contains(key) && owner.failed_input.get(key) != Some(old_newest), "restored turns records updated held batch")
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}

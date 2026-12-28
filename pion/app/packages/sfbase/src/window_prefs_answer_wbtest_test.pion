@@ -1,0 +1,72 @@
+import "codec"
+import "settings"
+import "signals"
+
+// A pref set from a window beside the first (its shell's source, shell_answers) and that window closed before the core
+// answers: the answer still settles what settings keeps of the write on its way (home.pion's chosen), so the first
+// window follows the prefs again; what it would say of a failure is said nowhere, its window gone. Answered while
+// that window is open, it is done there as any answer is.
+
+///|
+fn wpa_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("window_prefs_answer: " + what)
+  }
+}
+
+///|
+fn wpa_prefs(v : String) -> Option[codec::Json] {
+  Some(settings::obj([("appearance", settings::str(v))]))
+}
+
+///|
+fn wpa_toasts() -> Int {
+  signals::untracked(fn() { app.toast.get().n })
+}
+
+///|
+test "a pref set from a window closed before its answer: the answer settles it, nothing said" {
+  for ok in [true, false] {
+    let at = if ok { "ok" } else { "err" }
+    reset()
+    settings::reset()
+    let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let src = shell_answers(shell_answers(made_source(call=fn(_, _, done) { answers.push(done) })))
+    window_shell_begin(1)
+    settings::set_pref_with(src.call, fn(w) { toast_later(w) }, "appearance", "dark")
+    wpa_check(answers.length() == 1 && settings::pref_from(wpa_prefs("light"), "appearance") == "dark", "\{at}: dark at once")
+    window_shell_gone(1)
+    let toasts = wpa_toasts()
+    in_shell(0, fn() {
+      (answers[0])(if ok { Ok(codec::Json::Null) } else { Err(settings::obj([("message", settings::str("net"))])) })
+    })
+    wpa_check(wpa_toasts() == toasts, "\{at}: nothing said in the first window")
+    if ok {
+      // (its delta, then another device's light: the first window follows it)
+      wpa_check(settings::pref_from(wpa_prefs("dark"), "appearance") == "dark", "\{at}: the core's dark")
+      wpa_check(settings::pref_from(wpa_prefs("light"), "appearance") == "light", "\{at}: another device's light shows")
+    } else {
+      wpa_check(settings::pref_from(wpa_prefs("light"), "appearance") == "light", "\{at}: the failed choice let go")
+    }
+  }
+  window_shells_reset()
+  settings::reset()
+  reset()
+}
+
+///|
+test "a pref set from a window still open fails there, said as ever" {
+  reset()
+  settings::reset()
+  let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let src = shell_answers(shell_answers(made_source(call=fn(_, _, done) { answers.push(done) })))
+  window_shell_begin(1)
+  settings::set_pref_with(src.call, fn(w) { toast_later(w) }, "appearance", "dark")
+  let toasts = wpa_toasts()
+  in_shell(0, fn() { (answers[0])(Err(settings::obj([("message", settings::str("net"))]))) })
+  wpa_check(wpa_toasts() == toasts + 1, "the failure said")
+  wpa_check(settings::pref_from(wpa_prefs("light"), "appearance") == "light", "the failed choice let go")
+  window_shells_reset()
+  settings::reset()
+  reset()
+}

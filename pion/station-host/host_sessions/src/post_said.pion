@@ -1,0 +1,120 @@
+// What chat_post's answer says beyond where it was posted and the state it recorded (conversations.ts `chatPost`): how
+// people answer its card and the card's ts (args.ts `cardSaid`), and what came in the thread before the post went up
+// that its agent had not read (`unreadBefore`). A post to a platform goes up off the sessions actor, so a message may
+// come meanwhile; one to a still.fail chat is written in the actor's own step, held back where one is unread.
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+
+let CARD_CLOSED_BY : String = " A message in the chat also closes the card, but may be a clarification rather than an answer."
+
+// The options in the order, and with the numbers, the card shows them: for a single choice the recommended one last.
+fn options_said(card : base_codec::Json) -> String {
+  let multiple = prop(card, "multiple") is Bool(true)
+  let all = match prop(card, "options") { Arr(xs) => xs; _ => [] }
+  let recommended = fn(o : base_codec::Json) -> Bool { prop(o, "recommended") is Bool(true) }
+  let labels : Array[String] = []
+  let say = fn(o : base_codec::Json) -> Unit {
+    labels.push((labels.length() + 1).to_string() + ". " + field(o, "label") + (if recommended(o) { " (recommended)" } else { "" }))
+  }
+  if multiple {
+    for o in all { say(o) }
+    return " People can pick one or more, numbered as the card shows them: " + labels.join("; ") + "; their reply reaches you as their message quoting this one with the chosen option labels." + CARD_CLOSED_BY
+  }
+  for o in all { if !recommended(o) { say(o) } }
+  for o in all { if recommended(o) { say(o) } }
+  " People can pick, numbered as the card shows them: " + labels.join("; ") + "; a reply option reaches you as their message quoting this one with the option's label (action=close ends the wait silently: you are told the choice with what you are next handed)." + CARD_CLOSED_BY
+}
+
+fn card_post_said(card : Option[String], ts : String) -> String {
+  let c = match card {
+    Some(raw) => match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return "" }
+    None => return ""
+  }
+  let how = match field(c, "type") {
+    "options" => options_said(c)
+    "login" => " People finish the login from the card (or its link) in their own browser; when it ends you get a station notice and the card closes."
+    _ => " People can write their answer in the card's field; it reaches you as their message quoting this one." + CARD_CLOSED_BY
+  }
+  how + " Card message ts: " + ts + "."
+}
+
+// A post that went up off the actor, its answer waiting for what the actor alone knows its agent has not read.
+struct PostSaid {
+  session : String
+  tid : Int64
+  n : Int64
+  rid : String
+  text : String
+  done : host_http::Pending
+}
+
+fn PostSaid::answer(self : PostSaid, db : sql_db::Db, owner : TurnOwner) -> Unit {
+  answer(self.rid, Ok(self.text + unread_before(db, owner, self.session, self.tid, self.n)), self.done)
+}
+
+// What was said in a thread that a session has not read, by ts.
+struct Unseen {
+  // (not yet given to it)
+  pending : Array[String]
+  // (given to the turn under way, not yet read by its model)
+  unread : Array[String]
+  // (its running turn holds an unread message of the thread, whether or not the store still says when it was said)
+  marked : Bool
+}
+
+// (past every entry of a thread)
+let ANY_ENTRY : Int64 = 9007199254740991L
+
+fn Unseen::none() -> Unseen { Unseen::{ pending: [], unread: [], marked: false } }
+
+fn Unseen::any(self : Unseen) -> Bool { self.marked || self.pending.length() + self.unread.length() > 0 }
+
+fn Unseen::all(self : Unseen) -> Array[String] {
+  let out = self.pending.copy()
+  for t in self.unread { if !out.contains(t) { out.push(t) } }
+  out
+}
+
+fn entry_no(v : base_codec::Json) -> Int64 { match v { Num(d, _) => d.to_int64(); _ => 0L } }
+
+// (store.ts `pendingBefore`, mb-actor.ts `unreadIn`: before entry `n` of thread `tid`)
+fn unseen_in(db : sql_db::Db, owner : TurnOwner, session : String, tid : Int64, n : Int64) -> Unseen {
+  let out = Unseen::none()
+  // (what the turn's own prompt or a steer holds is given to it, whatever its delivery still says)
+  let given : Map[Int64, Bool] = Map::new()
+  let gives = fn(p : PendingInput) -> Unit {
+    for d in p.deliveries { if !d.letter && entry_no(d.thread) == tid { given.set(entry_no(d.n), true) } }
+  }
+  if let Some(run) = owner.active.get(session) {
+    if let Some(p) = run.pending { gives(p) }
+    for b in run.queue.written { gives(b.pending) }
+  }
+  match db.all(
+    "SELECT m.ts, m.n FROM deliveries d INDEXED BY deliveries_pending JOIN entries m ON m.thread=d.thread AND m.n=d.n AND m.kind='message' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session WHERE d.session=?1 AND d.delivered_at IS NULL AND d.thread=?2 AND d.n<?3 ORDER BY d.rowid",
+    [base_codec::json_str(session), sql_db::int64_to_json(tid), sql_db::int64_to_json(n)],
+  ) {
+    Ok(rows) => { for r in rows { if !given.contains(int_column(r, "n")) { out.pending.push(text_column(r, "ts")) } } }
+    Err(_) => ()
+  }
+  let mut marked = false
+  match owner.active.get(session) {
+    Some(run) if run.has_unread_in(tid) => {
+      marked = n == ANY_ENTRY
+      for mark in run.unread_threads[tid] {
+        if mark.letter || entry_no(mark.n) >= n { continue }
+        match vibe_entry_ts(db, mark.thread, mark.n) { Str(ts) if !out.unread.contains(ts) => out.unread.push(ts); _ => () }
+      }
+    }
+    _ => ()
+  }
+  Unseen::{ ..out, marked: marked }
+}
+
+fn unread_before(db : sql_db::Db, owner : TurnOwner, session : String, tid : Int64, n : Int64) -> String {
+  let ts = unseen_in(db, owner, session, tid, n).all()
+  if ts.length() == 0 { return "" }
+  let one = ts.length() == 1
+  " Before this post went up, " + (if one { "a message" } else { "messages" }) + " you had not read yet came in this thread (ts " + ts.join(", ") + "): written without seeing your post, " + (if one { "it comes" } else { "they come" }) + " to you next."
+}

@@ -4,17 +4,17 @@
 // moment the page was last made of something else, as made of the same otherwise (`attention_made_at`).
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 
-/// What a page asked of its agent's attention (by the agent's key): of its station's overview (`part`, `overview` with its profile), the
-/// agent its row lists (`raw`) and its connect.
+/// What a page asked of its agent's attention (by the agent's key): of its station's overview with its profile
+/// (`overview`), the agent its row lists (`raw`) and its connect.
 pub struct AttentionAsked {
   station : String
   raw : base_codec::Json
   overview : base_codec::Json
   connect : Option[String]
-  part : base_codec::Json
 }
 
 /// Whether two `Json` objects are structurally equal when ignoring key `skip` (zero allocation, exact semantics).
@@ -77,23 +77,26 @@ fn json_obj_equal_ignoring(a : base_codec::Json, b : base_codec::Json, skip : St
   }
 }
 
-/// Whether two chat pages are equal beyond each agent's `attention` (exact structural counterpart of stripping
-/// `attention` from `agents` and comparing full `json_stringify`, with zero cloning or serialization).
-fn chat_page_equal_ignoring_attention(a : base_codec::Json, b : base_codec::Json) -> Bool {
-  if physical_equal(a, b) { return true }
-  if !json_obj_equal_ignoring(a, b, "agents") { return false }
-  let aa = present::cj_arr(a, "agents")
-  let ba = present::cj_arr(b, "agents")
+/// Whether two chat pages are equal beyond each agent's `attention`.
+fn chat_page_equal_ignoring_attention(a : core_bus::TypedChatView, b : core_bus::TypedChatView) -> Bool {
+  if core_bus::typed_chat_same(a, b) { return true }
+  let aa = a.agents.items
+  let ba = b.agents.items
   if aa.length() != ba.length() { return false }
+  let empty : core_bus::Rows[core_bus::TypedAttention] = core_bus::Rows::of([])
+  let norm_a : Array[core_bus::TypedChatAgent] = []
+  let norm_b : Array[core_bus::TypedChatAgent] = []
   for i in 0..<aa.length() {
-    if !json_obj_equal_ignoring(aa[i], ba[i], "attention") { return false }
+    norm_a.push(core_bus::TypedChatAgent::{ ..aa[i], attention: empty })
+    norm_b.push(core_bus::TypedChatAgent::{ ..ba[i], attention: empty })
   }
-  true
+  core_bus::TypedChatView::{ ..a, agents: core_bus::Rows::of(norm_a) } ==
+  core_bus::TypedChatView::{ ..b, agents: core_bus::Rows::of(norm_b) }
 }
 
 /// `v` as `topic`'s page has it: where it is made of something else than when its subscription last made it (not for the
 /// minute alone, `minute_clock_remake`), its agents' attention made again of now (`asked`, as the view asked it).
-fn ClientCore::chat_attention_again(self : ClientCore, topic : protocol::Topic, v : base_codec::Json, asked : Map[String, AttentionAsked], host : TopicHost) -> base_codec::Json {
+fn ClientCore::chat_attention_again(self : ClientCore, topic : protocol::Topic, v : core_bus::TypedChatView, asked : Map[String, AttentionAsked], host : TopicHost) -> core_bus::TypedChatView {
   if asked.length() == 0 { return v }
   let key = "chat.page\u{1}" + protocol::topic_key(topic)
   let of = MadeOf::ChatPage(v)
@@ -104,18 +107,17 @@ fn ClientCore::chat_attention_again(self : ClientCore, topic : protocol::Topic, 
   self.made.keep(key, MadeEntry::{ of, holds: "", at: host.now_ms, ticks: false })
   if !again { return v }
   let c = present::PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
-  let agents : Array[base_codec::Json] = []
+  let agents : Array[core_bus::TypedChatAgent] = []
   let mut changed = false
-  for a in present::cj_arr(v, "agents") {
-    match asked.get(present::cj_text(present::cj_at(a, "session"), "key").unwrap_or("")) {
+  for a in v.agents.items {
+    match asked.get(a.session.key) {
       Some(ask) => {
-        let parts = present::chat_agent_overview_parts(ask.overview, ask.raw, ask.connect, c, profile_by_id=Some(self.chat_profile_reader(ask.station, ask.part)), attention_now=Some(host.now_ms))
-        let attention = base_codec::json_obj_get(parts, "attention").unwrap_or(base_codec::json_arr([]))
+        let attention = present::chat_agent_attention_typed(ask.overview, ask.raw, ask.connect, c, host.now_ms)
         let made_key = ask.station + "\u{1}" + present::cj_text(ask.raw, "key").unwrap_or("")
         self.attention_made.set(made_key, (AttentionOf::Pair(ask.raw, ask.overview), host.now_ms))
-        if !protocol::json_equal(attention, present::cj_at(a, "attention")) {
+        if attention != a.attention {
           changed = true
-          agents.push(present::cj_with(a, "attention", attention))
+          agents.push(core_bus::TypedChatAgent::{ ..a, attention })
           continue
         }
       }
@@ -123,5 +125,41 @@ fn ClientCore::chat_attention_again(self : ClientCore, topic : protocol::Topic, 
     }
     agents.push(a)
   }
-  if changed { present::cj_with(v, "agents", base_codec::json_arr(agents)) } else { v }
+  if changed { core_bus::TypedChatView::{ ..v, agents: core_bus::Rows::of(agents) } } else { v }
+}
+
+fn opt_json_equal(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => protocol::json_equal(x, y)
+    (None, None) => true
+    _ => false
+  }
+}
+
+/// `attention_made_at` of a chat whose overview is its station's `part` with its agent's own profile (`own_profile`) put
+/// in (`overview`): compared by those, each read as kept (`overview_parts`, `chat_profiles`), so the same is the very
+/// same and no overview is walked; one kept of the overview whole (`chat_attention_again`) is kept as it is the same.
+fn ClientCore::attention_made_at_parts(
+  self : ClientCore,
+  station : String,
+  raw : base_codec::Json,
+  part : base_codec::Json,
+  own_profile : Option[base_codec::Json],
+  overview : base_codec::Json,
+  now : Int64,
+) -> Int64 {
+  let key = station + "\u{1}" + present::cj_text(raw, "key").unwrap_or("")
+  match self.attention_made.get(key) {
+    Some((AttentionOf::Parts(r0, p0, op0), at)) =>
+    if protocol::json_equal(r0, raw) && protocol::json_equal(p0, part) && opt_json_equal(op0, own_profile) { return at }
+    Some((AttentionOf::Pair(r0, o0), at)) =>
+    if protocol::json_equal(r0, raw) && protocol::json_equal(o0, overview) {
+      self.attention_made.set(key, (AttentionOf::Parts(raw, part, own_profile), at))
+      return at
+    }
+    Some(_) => ()
+    None => if self.attention_made.length() >= 256 { self.attention_made.clear() }
+  }
+  self.attention_made.set(key, (AttentionOf::Parts(raw, part, own_profile), now))
+  now
 }

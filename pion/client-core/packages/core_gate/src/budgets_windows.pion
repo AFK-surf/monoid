@@ -1,0 +1,116 @@
+// Observe the statements on the same connection as the list, then replay
+// their actual bindings. SQLite does not order the outer prefix query.
+import "base_codec"
+
+fn ba_pending_query(d : BudgetDb) -> Result[BudgetQuery,String] {
+  for item in d.log {
+    if item.op == "sql.all" && ba_word(item.sql,"FROM pending") { return Ok(item) }
+  }
+  Err("no pending query")
+}
+fn ba_first_column(rows : Array[base_codec::Json]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for r in rows { out.push(ba_at(r,0)) }
+  jarr(out)
+}
+fn budget_unlisted_pending(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(40,20,places=["maple","b"])?
+  let ddl = d.gs.all("SELECT sql FROM sqlite_master WHERE name = 'pending_unlisted'",[])?
+  ba_eq(ba_at(ddl[0],0),js("CREATE INDEX pending_unlisted ON pending (station, key) WHERE NOT (json_valid(json) AND json_type(json, '$.listed') IS 'true')"),"legacy pending index")?
+  let put = "INSERT INTO pending(key, station, json) VALUES (?, ?, ?)"
+  d.exec("BEGIN")?
+  for i in 0..<200 {
+    let doc = jobj([("title",js("Asked "+i.to_string())),("at",ji64(BA_NOW-i.to_int64())),("listed",jb(true))])
+    d.put(put,[js("listed-"+i.to_string()),js(if i%2 == 1 { BA_ST } else { "ws/b" }),js(encoded(doc))])?
+  }
+  d.put(put,[js("draft"),js(BA_ST),js(encoded(jobj([("ask",jobj([("project",base_codec::Json::Null)])),("queue",jarr([])),("at",ji64(BA_NOW))])))])?
+  d.exec("COMMIT")?
+  let first = ba_tick(d,true)?
+  ensure_eq_int(ba_items(first.value).length(),20,"first page")?
+  let query = ba_pending_query(d)?
+  ba_eq(ba_first_column(query.rows),ba_ids(["draft"]),"skip all 200 listed")?
+  let plan = d.gs.all("EXPLAIN QUERY PLAN "+query.sql,query.params)?
+  let details : Array[base_codec::Json] = []
+  for r in plan { details.push(ba_at(r,3)) }
+  ba_eq(jarr(details),ba_ids(["SEARCH pending USING INDEX pending_unlisted (station>?)"]),"pending plan")?
+  let far = ba_tick(d,false,row=Some(patch(d.row(39),[("title",js("Changed off screen"))])))?
+  for item in d.log {
+    if item.op == "sql.all" {
+      let q = joined(joined(item.sql.split("c."),"").split(" "),"")
+      ensure(!q.starts_with("SELECTstation,archived,id,pinned_at"),"window read again: "+item.sql)?
+    }
+  }
+  ba_eq(ba_list(far.value),ba_list(first.value),"offscreen change")?
+  d.exec("BEGIN")?
+  d.put(put,[js("broken"),js(BA_ST),js("{")])?
+  d.put(put,[js("one"),js(BA_ST),js(encoded(jobj([("title",js("Listed as one")),("at",ji64(BA_NOW)),("listed",ji(1))])))])?
+  d.put(put,[js("asked"),js("ws/b"),js(encoded(jobj([("title",js("Asked now")),("at",ji64(BA_NOW)),("listed",jb(false))])))])?
+  d.exec("COMMIT")?
+  ba_eq(ba_sorted(ba_first_column(d.gs.all(query.sql,query.params)?)),ba_ids(["asked","broken","draft","one"]),"unlisted keys")?
+  let _ = ba_tick(d,false,row=Some(patch(d.row(38),[("title",js("Changed again"))])))?
+  ensure(ba_strings(ba_first_column(ba_pending_query(d)?.rows)).contains("asked"),"missing asked")?
+  let page = ba_tick(d,false,row=Some(patch(d.row(37),[("title",js("And again"))])))?
+  let ids : Array[String] = []
+  for item in ba_items(page.value) { if ba_truth(ba_prop(item,"pending")) { ids.push(j_s(item,"id")) } }
+  ids.sort()
+  ba_eq(ba_ids(ids),ba_ids(["asked","broken","one"]),"visible pending")?
+  ensure(ba_strings(ba_list(page.value)).contains(j_s(d.row(0),"id")),"missing listed chat")?
+  Ok(())
+}
+
+fn budget_first_views(g : Budgets,world : World) -> Result[Unit,String] {
+  let places = ["maple","b","c","d","e"]
+  let d = g.list(84,50,places=places)?
+  let stations : Array[String] = []
+  for place in places { stations.push("ws/"+place) }
+  let keys = d.gs.all("SELECT c.station,c.archived,c.id,c.pinned_at,c.last_active,c.ord FROM json_each(?) s JOIN chat c ON c.station=s.value WHERE c.archived=0 ORDER BY c.pinned_at DESC,c.last_active DESC,s.key,c.ord,c.id LIMIT 51",[js(encoded(ba_ids(stations)))])?
+  ensure(keys.length() == 51 && ba_long(ba_at(keys[49],4)) > ba_long(ba_at(keys[50],4)),"page ends outside a tie")?
+  let page : Array[base_codec::Json] = []
+  let triples : Array[base_codec::Json] = []
+  for i in 0..<50 {
+    page.push(jarr([ba_at(keys[i],0),ba_at(keys[i],2)]))
+    triples.push(ba_range(keys[i],0,stop=3))
+  }
+  let topics = [patch(ba_chats_topic(),[("limit",ji(50))]),jobj([("topic",js("workspace")),("workspace",js("ws"))]),jobj([("topic",js("stations")),("scope",js("ws"))]),jobj([("topic",js("profiles")),("scope",js("ws"))]),jobj([("topic",js("workspaceMarks")),("scope",js("ws"))])]
+  let mut prefixes = 0
+  let mut payloads = 0
+  for i in 0..<6 {
+    d.log.clear()
+    if i < 5 {
+      let f = d.sub(i+10,topics[i])?
+      ba_eq(ba_get(f,"id"),ji(i+10),"reply order")?
+      let value = ba_get(f,"value")
+      if i == 0 {
+        let actual : Array[base_codec::Json] = []
+        for r in ba_items(value) { actual.push(jarr([ba_get(r,"station"),ba_get(r,"id")])) }
+        ba_eq(jarr(actual),jarr(page),"first 50")?
+        ba_eq(ba_get(value,"more"),ji(370),"more")?
+      }
+    } else {
+      for f in ba_array(d.advance_frames(0)?) { ensure(j_i(f,"id") != 10,"duplicate chats frame")? }
+    }
+    for item in d.log {
+      if item.op != "sql.all" { continue }
+      let q = item.sql
+      let lower = ba_lower(q)
+      if i == 5 && (ba_table(q,"chat") || ba_table(q,"chat_row")) {
+        ensure(!(ba_word(lower,"json") || ba_word(lower,"whole") || ba_word(lower,"sent") || lower.contains("select *") || lower.contains(".*")),"late payload: "+q)?
+      }
+      if ba_window(q) {
+        prefixes += 1
+        let parts = q.split(" FROM chat INDEXED BY chat_recent ")
+        ensure(i == 0 && parts.length() == 2 && parts[0].contains("FROM (SELECT ") && parts[1].contains(" LIMIT ?2)"),q)?
+        ba_eq(jarr(item.params),jarr([js("\u{1}"+joined(stations,"\u{1}")+"\u{1}"),ji(51)]),"prefix bindings")?
+        ba_eq(ba_sorted(jarr(item.rows)),ba_sorted(jarr(keys)),"prefix keys")?
+      } else if ba_table(q,"chat") || ba_table(q,"thread") {
+        ensure(item.rows.length() <= 50,"full read: "+q)?
+        if ba_word(q,"LEFT JOIN chat_row r") {
+          payloads += 1
+          ensure(i == 0 && item.rows.length() == 50,"payload phase or size")?
+          ba_eq(ba_json(ba_text(item.params[0])),jarr(triples),"payload keys")?
+        }
+      }
+    }
+  }
+  ensure(prefixes == 1 && payloads == 1,"expected one prefix and one payload")
+}

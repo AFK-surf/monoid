@@ -4,13 +4,13 @@
 #
 # Usage:
 #   sh pion/app/scripts/film.sh --build-only
-#   MBUI_PICTURE=<out.png> [MBUI_FIXTURE=...] [MBUI_WIN=390x844] [MBUI_DARK=1] [MBUI_FILM_FONT_SCALE=1.3] sh pion/app/scripts/film.sh
-#   MBUI_FILM=<out.mp4> MBUI_FILM_DRIVE=<script.drive> [MBUI_WIN=390x844] sh pion/app/scripts/film.sh
+#   STILLFAIL_PICTURE=<out.png> [STILLFAIL_FIXTURE=...] [INVAR_WIN=390x844] [STILLFAIL_DARK=1] [STILLFAIL_FILM_FONT_SCALE=1.3] sh pion/app/scripts/film.sh
+#   STILLFAIL_FILM=<out.mp4> STILLFAIL_FILM_DRIVE=<script.drive> [INVAR_WIN=390x844] sh pion/app/scripts/film.sh
 #
 # Examples:
-#   MBUI_PICTURE=out.png MBUI_WIN=390x844 sh pion/app/scripts/film.sh
-#   MBUI_PICTURE=out-dark.png MBUI_WIN=390x844 MBUI_DARK=1 sh pion/app/scripts/film.sh
-#   MBUI_FILM=out.mp4 MBUI_FILM_DRIVE=<a .drive> MBUI_WIN=390x844 sh pion/app/scripts/film.sh
+#   STILLFAIL_PICTURE=out.png INVAR_WIN=390x844 sh pion/app/scripts/film.sh
+#   STILLFAIL_PICTURE=out-dark.png INVAR_WIN=390x844 STILLFAIL_DARK=1 sh pion/app/scripts/film.sh
+#   STILLFAIL_FILM=out.mp4 STILLFAIL_FILM_DRIVE=<a .drive> INVAR_WIN=390x844 sh pion/app/scripts/film.sh
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"

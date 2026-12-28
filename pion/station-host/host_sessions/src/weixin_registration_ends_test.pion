@@ -1,0 +1,80 @@
+// How a WeChat registration ends (weixin.test.ts, "weixin registration flow"; "24h registration prune exempts confirmed
+// unsaved registrations for retry").
+import "base_codec"
+import "host_shim"
+import "station_jobs"
+import "station_sys"
+
+fn wre_regs(name : String) -> WeixinRegistrations {
+  let dir = station_sys::tmpdir() + "/host-sessions-" + name + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  WeixinRegistrations::new(dir)
+}
+
+fn wre_begin(regs : WeixinRegistrations, fetch_qr : (String, String) -> Result[(String, String), String]) -> String {
+  match begin_weixin_registration_with(regs, "alice@test", "", "", wx_jp("{\"botName\":\"Bot\"}"), "ws1", "", 1000L, fetch_qr) {
+    Ok(r) => field(r, "id")
+    Err(e) => panic(e)
+  }
+}
+
+fn wre_now(regs : WeixinRegistrations, id : String) -> base_codec::Json {
+  match wx_reg_find(regs, id) { Some(r) => r; None => panic("no registration " + id) }
+}
+
+test "parity(weixin): a code WeChat says expired is drawn again three times, then the registration is over" (w : World) {
+  station_sys::set_world(w)
+  let regs = wre_regs("wx-ends-expired")
+  let mut drawn = 0
+  let fetch_qr = fn(_base : String, _tag : String) -> Result[(String, String), String] {
+    drawn = drawn + 1
+    Ok(("qr-" + drawn.to_string(), "https://liteapp.weixin.qq.com/q/" + drawn.to_string()))
+  }
+  let id = wre_begin(regs, fetch_qr)
+  let expired = fn(_base : String, _qr : String, _pin : Option[String], _tag : String) -> Result[base_codec::Json, String] { Ok(wx_jp("{\"status\":\"expired\"}")) }
+  for i in 0..<3 {
+    let _ = poll_weixin_registration_with(regs, wre_now(regs, id), 2000L, expired, fetch_qr)
+    let r = wre_now(regs, id)
+    debug_assert(field(r, "state") == "waiting" && field(r, "qrcode") == "qr-" + (i + 2).to_string(), "a new code to scan")
+  }
+  let _ = poll_weixin_registration_with(regs, wre_now(regs, id), 2000L, expired, fetch_qr)
+  let over = wre_now(regs, id)
+  debug_assert(field(over, "state") == "expired" && field(over, "url") == "" && drawn == 4, "over, with no code left to scan")
+}
+
+test "parity(weixin): a scan sent on to a host not WeChat's fails, and nothing more is asked there" (w : World) {
+  station_sys::set_world(w)
+  let regs = wre_regs("wx-ends-redirect")
+  let id = wre_begin(regs, fn(_base : String, _tag : String) -> Result[(String, String), String] { Ok(("qr", "https://liteapp.weixin.qq.com/q/1")) })
+  let mut asked = 0
+  let away = fn(_base : String, _qr : String, _pin : Option[String], _tag : String) -> Result[base_codec::Json, String] {
+    asked = asked + 1
+    Ok(wx_jp("{\"status\":\"scaned_but_redirect\",\"redirect_host\":\"evil.example.com\"}"))
+  }
+  let no_qr = fn(_base : String, _tag : String) -> Result[(String, String), String] { Err("not asked") }
+  debug_assert(poll_weixin_registration_with(regs, wre_now(regs, id), 2000L, away, no_qr), "told")
+  let r = wre_now(regs, id)
+  debug_assert(field(r, "state") == "failed" && field(r, "error") != "" && field(r, "url") == "", "failed, with why")
+  debug_assert(!field(r, "pollBaseUrl").contains("evil"), "the host is not kept")
+  debug_assert(!poll_weixin_registration_with(regs, r, 3000L, away, no_qr) && asked == 1, "nothing is asked again")
+}
+
+test "parity(weixin): a day on, a bot confirmed but not saved yet is kept to be saved; one saved goes" (w : World) {
+  station_sys::set_world(w)
+  let regs = wre_regs("wx-ends-prune")
+  let row = fn(id : String, connect : String, confirmed : String) -> base_codec::Json {
+    wx_jp("{\"id\":\"" + id + "\",\"by\":\"alice@test\",\"workspace\":null,\"qrcode\":\"\",\"url\":\"\",\"state\":\"done\",\"error\":null,\"connectId\":" + connect + ",\"createdAt\":1000,\"expiresAt\":61000,\"confirmed\":" + confirmed + "}")
+  }
+  debug_assert(regs.write([
+    row("wxreg_unsaved", "null", "{\"botToken\":\"tok-keep\",\"botId\":\"bot-keep@im.bot\",\"userId\":\"alice@im.wechat\"}"),
+    row("wxreg_saved_old", "\"wx-saved\"", "null"),
+  ]).is_ok(), "written")
+  let now = 25L * 3600000L + 1000L
+  debug_assert(prune_expired_weixin_registrations_disk(regs, now), "one went")
+  debug_assert(wx_reg_find(regs, "wxreg_saved_old") is None && field(wre_now(regs, "wxreg_unsaved"), "state") == "done", "the one not saved is kept")
+  match weixin_registrations_shown_disk(regs.data, "alice@test", "ws1", now.to_double()) {
+    Arr(xs) => debug_assert(xs.length() == 1 && !base_codec::json_stringify(xs[0]).contains("tok-keep"), "and shown, without its token")
+    _ => panic("a list")
+  }
+}

@@ -1,3 +1,4 @@
+import "host_native"
 import "host_runtime"
 import "base_codec"
 import "station_common"
@@ -7,15 +8,14 @@ import "station_sys"
 extern "C" fn upkeep_sync(path : Ptr) -> Int
 extern "C" fn upkeep_lock_marker(path : Ptr, marker : Ptr) -> Int
 extern "C" fn upkeep_link(old : Ptr,new : Ptr) -> Int
-extern "C" fn upkeep_file_fingerprint(path : Ptr, buf : Ptr, cap : Int) -> Int
 extern "C" fn upkeep_rename_status(old : Ptr, new : Ptr) -> Int
 
-let WORKSPACE_RENAME_BACKOFF : Array[Int] = [50, 100, 200, 400, 800]
+let WORKSPACE_RENAME_BACKOFF : ImmArray[Int] = [50, 100, 200, 400, 800]
 
 fn rename_retrying_status(
   from : String,
   to : String,
-  backoff : Array[Int],
+  backoff : ImmArray[Int],
   do_rename : (String, String) -> Int,
   do_wait : (Int) -> Bool,
 ) -> Int {
@@ -33,7 +33,7 @@ fn rename_retrying_status(
 fn rename_retrying_with(
   from : String,
   to : String,
-  backoff : Array[Int],
+  backoff : ImmArray[Int],
   do_rename : (String, String) -> Int,
   do_wait : (Int) -> Bool,
 ) -> Bool {
@@ -46,7 +46,7 @@ fn rename_workspace_retrying_status(w : World, t : host_runtime::CancelToken, fr
     to,
     WORKSPACE_RENAME_BACKOFF,
     fn(a : String, b : String) -> Int {
-      let rc = upkeep_rename_status(a.as_cstr(), b.as_cstr())
+      let rc = unsafe { upkeep_rename_status(a.as_cstr(), b.as_cstr()) }
       let _ = a.length()
       let _ = b.length()
       rc
@@ -72,7 +72,7 @@ fn rename_workspace_retrying(w : World, t : host_runtime::CancelToken, from : St
 
 // Hard link `from` to `to`, failing if `to` already exists (POSIX link / Win32 CreateHardLinkW).
 pub fn hard_link(from : String, to : String) -> Int {
-  let rc = upkeep_link(from.as_cstr(), to.as_cstr())
+  let rc = unsafe { upkeep_link(from.as_cstr(), to.as_cstr()) }
   let _ = from.length()
   let _ = to.length()
   rc
@@ -81,21 +81,7 @@ pub fn hard_link(from : String, to : String) -> Int {
 // Nanosecond-resolution regular-file fingerprint: Ok(Some(fp)) for a regular file, Ok(None) ONLY on ENOENT,
 // Err("invalid_file") for symlink/dir/special, Err("unreadable") for other lstat errors (e.g. EACCES/ENOTDIR).
 pub fn file_fingerprint(path : String) -> Result[Option[String], String] {
-  let cap = 256
-  let buf = ptr_alloc(cap.to_int64())
-  let n = upkeep_file_fingerprint(path.as_cstr(), buf, cap)
-  let _ = path.length()
-  let res : Result[Option[String], String] = if n == 0 {
-    Ok(None)
-  } else if n == -2 {
-    Err("invalid_file")
-  } else if n < 0 {
-    Err("unreadable")
-  } else {
-    Ok(Some(bytes_from_ptr(buf, n).to_string()))
-  }
-  ptr_free(buf)
-  res
+  host_native::file_fingerprint(path)
 }
 
 // Resolve the configured data prefix only. Links below sessions still have
@@ -126,7 +112,7 @@ pub fn pack_workspace(w : World,t : host_runtime::CancelToken,data : String,work
     data,
     workspace,
     ready,
-    fn(argv : Array[String], timeout_ms : Int) -> Result[String,String] { command(w,t,argv,timeout_ms) },
+    fn(argv : Array[String], timeout_ms : Int) -> Result[String,String] { command(w,t,background_argv(argv),timeout_ms) },
     fn(ws : String) -> Result[Unit,String] { check_mounts(w,t,ws) },
     fn(ws : String) -> Result[String,String] { workspace_manifest(w,t,ws,60000) },
     fn(trusted : String, ws : String, room : String, temp : String) -> Result[Unit,String] { verify_archive_tree(w,t,trusted,ws,room,temp) },
@@ -153,38 +139,49 @@ fn pack_workspace_body(
   let room = match room_for(data,ws) { Some(r) => r; None => return Err("workspace has no station room") }
   if ws != room + "/workspace" || real(ws) != Some(ws) { return Err("workspace path changed") }
   if !ready() || host_runtime::cancelled(t) { return Err("archive cancelled") }
-  let archive = room + "/workspace.tar.zst"
-  let retiring = room + "/workspace.retiring"
-  if stat(archive).kind != 0 || stat(retiring).kind != 0 { return Err("inspect the existing workspace archive before packing") }
-  measure_archive_workspace(t,ws,ready)?
-  let locks : Array[String] = []
-  let temp = room + "/workspace.tar.zst.writing"
-  if stat(temp).kind != 0 { return Err("unfinished archive staging file exists") }
-  let result = write_archive_body(t,data,ws,room,temp,archive,retiring,ready,locks,run_cmd,check_mounts_fn,manifest_fn,verify_macos_fn,rename_fn,rm_tree_fn)
-  let _ = station_sys::unlink(temp)
-  if result.is_err() && stat(archive).kind == 0 {
-    for path in locks {
-      match station_sys::read_file_strict(path) {
-        Ok(b) if b.to_string() == "still.fail archived workspace: " + room + "\n" => { let _ = station_sys::unlink(path) }
-        _ => ()
+  let lock = match station_sys::flock_try_nofollow(room+"/archive.lock",true) {
+    Acquired(handle) => handle
+    Busy => return Err("busy: the workspace archive is locked")
+    _ => return Err("cannot lock the workspace archive")
+  }
+  let result = fn() -> Result[Unit,String] {
+    if real(ws) != Some(ws) { return Err("workspace path changed") }
+    if !ready() || host_runtime::cancelled(t) { return Err("archive cancelled") }
+    let archive = room + "/workspace.tar.zst"
+    let retiring = room + "/workspace.retiring"
+    if stat(archive).kind != 0 || stat(retiring).kind != 0 { return Err("inspect the existing workspace archive before packing") }
+    measure_archive_workspace(t,ws,ready)?
+    let locks : Array[String] = []
+    let temp = room + "/workspace.tar.zst.writing"
+    if stat(temp).kind != 0 { return Err("unfinished archive staging file exists") }
+    let packed = write_archive_body(t,data,ws,room,temp,archive,retiring,ready,locks,run_cmd,check_mounts_fn,manifest_fn,verify_macos_fn,rename_fn,rm_tree_fn)
+    let _ = station_sys::unlink(temp)
+    if packed.is_err() && stat(archive).kind == 0 {
+      for path in locks {
+        match station_sys::read_file_strict(path) {
+          Ok(b) if b.to_string() == "still.fail archived workspace: " + room + "\n" => { let _ = station_sys::unlink(path) }
+          _ => ()
+        }
       }
     }
-  }
+    packed
+  }()
+  let _ = lock.unlock()
   result
 }
 
 fn verify_archive_tree(w : World,t : host_runtime::CancelToken,trusted_root : String,ws : String,room : String,archive : String) -> Result[Unit,String] {
   let verify_dir = room + "/workspace.verify"
-  let cleanup = host_runtime::CancelToken::new()
   if stat(verify_dir).kind != 0 {
-    remove_tree_under_root_cancellable(w,cleanup,trusted_root,verify_dir,5000)?
+    remove_tree_under_root_cancellable(w,t,trusted_root,verify_dir,600000)?
   }
   if !fs_mkdir_p(w,verify_dir) { return Err("cannot create archive verification directory") }
   let res = fn() -> Result[Unit,String] {
-    let _ = command(w,t,["env","-u","TAR_OPTIONS","tar","--zstd","-C",verify_dir,"-xf",archive],600000)?
+    let _ = command(w,t,background_argv(["env","-u","TAR_OPTIONS","tar","--zstd","-C",verify_dir,"-xf",archive]),600000)?
     compare_trees(w,t,ws,verify_dir,600000)
   }()
-  let _ = remove_tree_under_root_cancellable(w,cleanup,trusted_root,verify_dir,5000)
+  // (a whole workspace's copy: a stop does not wait for it to go, the next pack or restore of the room removes it first)
+  let _ = remove_tree_under_root_cancellable(w,t,trusted_root,verify_dir,5000)
   res
 }
 
@@ -218,7 +215,7 @@ fn write_archive_body(
     if !text.starts_with("gitdir: ") { continue }
     let given = text.slice(8,text.length())
     let base = path.slice(0,path.length()-4)
-    let admin = match real(if given.starts_with("/") { given } else { base + given }) { Some(a) => a; None => continue }
+    let admin = match real(if station_sys::is_abs_path(given) { given } else { base + given }) { Some(a) => a; None => continue }
     if within(admin,ws) { continue }
     let root = match repos { Some(r) => r; None => continue }
     if !admin.starts_with(root + "/") { continue }
@@ -228,7 +225,7 @@ fn write_archive_body(
     let backlink = match station_sys::read_file_strict(admin + "/gitdir") { Ok(b) => b.to_string().trim(); Err(_) => return Err("cannot read " + admin + "/gitdir") }
     if archive_path(data,backlink) != path { return Err("worktree registration does not belong to this checkout") }
     let locked = admin + "/locked"
-    let code = upkeep_lock_marker(locked.as_cstr(),marker.as_cstr())
+    let code = unsafe { upkeep_lock_marker(locked.as_cstr(),marker.as_cstr()) }
     if code < 0 { return Err("cannot protect archived worktree") }
     if code == 1 || (match station_sys::read_file_strict(locked) { Ok(b) => b.to_string() == marker; Err(_) => false }) { locks.push(locked) }
   }
@@ -237,7 +234,7 @@ fn write_archive_body(
   fs_write_atomic_bytes(room + "/workspace-locks.json",base_codec::json_stringify(base_codec::json_arr(encoded)).to_bytes())?
   if stat(temp).kind != 0 { return Err("workspace archive staging file already exists") }
   let trusted_root = real(data).unwrap_or(data)
-  if upkeep_is_macos() == 1 {
+  if (unsafe { upkeep_is_macos() }) == 1 {
     let tar = ["env","-u","TAR_OPTIONS","tar","--zstd","--one-file-system","-C",ws,"-cf",temp,"."]
     let _ = run_cmd(tar,600000)?
     let _ = run_cmd(["zstd","-q","-t","--",temp],600000)?
@@ -249,9 +246,10 @@ fn write_archive_body(
     let _ = run_cmd(["env","-u","TAR_OPTIONS","tar","--zstd","-C",ws,"-df",temp],600000)?
   }
   if before != manifest_fn(ws)? || !ready() || host_runtime::cancelled(t) { return Err("workspace changed during archive") }
-  if upkeep_sync(temp.as_cstr()) != 0 || upkeep_link(temp.as_cstr(),archive.as_cstr()) != 0 { return Err("cannot publish verified workspace archive") }
-  if upkeep_sync(room.as_cstr()) != 0 { return Err("cannot sync workspace archive") }
-  let retire_rc = rename_fn(ws, retiring)
+  if (unsafe { upkeep_sync(temp.as_cstr()) }) != 0 || (unsafe { upkeep_link(temp.as_cstr(),archive.as_cstr()) }) != 0 { return Err("cannot publish verified workspace archive") }
+  if (unsafe { upkeep_sync(room.as_cstr()) }) != 0 { return Err("cannot sync workspace archive") }
+  // (cancelled while the archive was synced: the workspace stays)
+  let retire_rc = if host_runtime::cancelled(t) { -1 } else { rename_fn(ws, retiring) }
   if retire_rc != 0 {
     let _ = station_sys::unlink(archive)
     if host_runtime::cancelled(t) { return Err("archive cancelled") }
@@ -259,8 +257,8 @@ fn write_archive_body(
     return Err("cannot retire the workspace")
   }
   if !station_sys::mkdir_p(ws) { return Err("restore the workspace from workspace.retiring") }
-  if upkeep_copy_mode(retiring.as_cstr(),ws.as_cstr()) != 0 { return Err("cannot copy workspace mode") }
-  if upkeep_sync(room.as_cstr()) != 0 { return Err("cannot sync the new workspace") }
+  if (unsafe { upkeep_copy_mode(retiring.as_cstr(),ws.as_cstr()) }) != 0 { return Err("cannot copy workspace mode") }
+  if (unsafe { upkeep_sync(room.as_cstr()) }) != 0 { return Err("cannot sync the new workspace") }
   match rm_tree_fn(trusted_root,retiring) {
     Ok(_) => Ok(())
     Err(e) => {

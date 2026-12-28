@@ -589,6 +589,21 @@ test "parse_claude: Live streaming input_json_delta, INPUT_MOST cap, content_blo
     "content_block_stop re-emits start with accumulated input",
   )
 
+  let now = fn() -> Double { 0.0 }
+  let complete = jparse(
+    "{\"type\":\"assistant\",\"parent_tool_use_id\":\"p\\ud800\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"tu1\",\"name\":\"bash\",\"input\":{\"a\":1}}]}}",
+  )
+  assert_eq_int(live.feed_with(complete, now, claude_fmt_num).length(), 0, "no extra start after streamed input")
+  let result = jparse(
+    "{\"type\":\"user\",\"parent_tool_use_id\":\"p\\ud800\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"tu1\",\"content\":\"done\"}]}}",
+  )
+  assert_eq_str(
+    jstr_out(js_json::JValue::Arr(live.feed_with(result, now, claude_fmt_num))),
+    "[{\"kind\":\"delta\",\"id\":\"tu1\",\"field\":\"output\",\"text\":\"done\"},{\"kind\":\"end\",\"id\":\"tu1\"}]",
+    "one output and end for the streamed tool",
+  )
+  assert_eq_int(live.feed_with(result, now, claude_fmt_num).length(), 0, "no duplicate streamed result")
+
   // INPUT_MOST cap: once input >= INPUT_MOST, further input_json_delta is still emitted as delta but stops accumulating
   let _ = live.feed_with(
     jparse(
@@ -636,4 +651,34 @@ test "parse_claude: Live streaming input_json_delta, INPUT_MOST cap, content_blo
     Some(u) => assert_eq_int(u.length(), live_wire::INPUT_MOST, "accumulated input capped at INPUT_MOST")
     None => panic("expected input on content_block_stop")
   }
+}
+
+test "parse_claude: a subagent tool without partial messages keeps its result after restoring Live state" {
+  let now = fn() -> Double { 0.0 }
+  let live = Live::new()
+  let call = jparse(
+    "{\"type\":\"assistant\",\"parent_tool_use_id\":\"agent\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"read\",\"name\":\"Read\",\"input\":{\"file_path\":\"a.txt\"}}]}}",
+  )
+  let result = jparse(
+    "{\"type\":\"user\",\"parent_tool_use_id\":\"agent\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"read\",\"content\":\"hello\"}]}}",
+  )
+  let main = jparse(
+    "{\"type\":\"assistant\",\"parent_tool_use_id\":null,\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"main\",\"name\":\"Read\",\"input\":{}}]}}",
+  )
+  assert_eq_int(live.feed_with(main, now, claude_fmt_num).length(), 0, "main tool stays on the streaming path")
+  let started = live.feed_with(call, now, claude_fmt_num)
+  let again = Live::of_state(jparse(jstr_out(live.state())))
+  assert_eq_int(again.feed_with(call, now, claude_fmt_num).length(), 0, "no duplicate start")
+  let ended = again.feed_with(result, now, claude_fmt_num)
+  assert_eq_str(
+    jstr_out(js_json::JValue::Arr(started)),
+    "[{\"kind\":\"start\",\"id\":\"read\",\"step\":\"tool\",\"tool\":\"Read\",\"input\":\"{\\\"file_path\\\":\\\"a.txt\\\"}\",\"subagent\":true,\"parent\":\"agent\"}]",
+    "complete tool call",
+  )
+  assert_eq_str(
+    jstr_out(js_json::JValue::Arr(ended)),
+    "[{\"kind\":\"delta\",\"id\":\"read\",\"field\":\"output\",\"text\":\"hello\"},{\"kind\":\"end\",\"id\":\"read\"}]",
+    "output and end after restoring Live state",
+  )
+  assert_eq_int(again.feed_with(result, now, claude_fmt_num).length(), 0, "no duplicate end")
 }

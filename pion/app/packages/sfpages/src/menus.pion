@@ -1,4 +1,5 @@
 import "pixels"
+import "sfbase"
 import "signals"
 import "ui"
 import "view"
@@ -25,15 +26,35 @@ struct MenuDoing {
 ///|
 /// The picture whose menu was last opened ("" none).
 pub fn offered_image() -> String {
-  menu_doing.offered
+  menu_doing.untracked().offered
 }
 
 ///|
 fn menus_reset() -> Unit {
-  menu_doing.open.set("")
-  menu_doing.copy.set("")
-  menu_doing.image.set("")
-  menu_doing.offered = ""
+  let m = menu_doing.untracked()
+  m.open.set("")
+  m.copy.set("")
+  m.image.set("")
+  m.offered = ""
+  menu_doing.dispose()
+}
+
+///|
+/// Completes a readback-based image copy (`menus_image_node` / desktop `context_menu`), logging pixel readback status
+/// and putting the encoded PNG onto the clipboard via `sfbase::copy_image_then` (or toasting failure when readback failed).
+pub fn finish_copy_image_pixels(source : String, src : String, res : Option[ui::ImagePixels]) -> Unit {
+  match res {
+    Some(ui::ImagePixels::PixelsRead(w, h, rgba)) => {
+      ui::log("copy-image: pixels-read source=\{source} key=\{src} w=\{w} h=\{h} rgba=\{rgba.length()}")
+      let png = pixels::png(w, h, unpremultiplied(rgba))
+      sfbase::copy_image_then(source, png)
+    }
+    Some(_) => {
+      ui::log("copy-image: pixels-failed source=\{source} key=\{src}")
+      sfbase::copy_failed_said()
+    }
+    Option::None => ()
+  }
 }
 
 ///|
@@ -41,8 +62,9 @@ fn menus_reset() -> Unit {
 /// read (tree_image_pixels, as menus_frame reads it for an old view's list), then put on the clipboard as a PNG, or let
 /// go where it cannot be read.
 fn menus_image_node(v : view::View) -> Unit {
-  v.pick(fn() { menu_doing.image.get() }, fn(r, src) {
+  v.pick(fn() { menu_doing.untracked().image.get() }, fn(r, src) {
     guard src != "" else { return }
+    ui::log("copy-image: start source=menu key=\{src}")
     let read = ui::tree_image_pixels(r, src, image_copy_px)
     let state = fn() {
       match read() {
@@ -53,15 +75,9 @@ fn menus_image_node(v : view::View) -> Unit {
     }
     r.reacts(state, fn(s) {
       guard s != 0 else { return }
-      let png = match signals::untracked(read) {
-        Some(ui::ImagePixels::PixelsRead(w, h, rgba)) => Some(pixels::png(w, h, unpremultiplied(rgba)))
-        _ => Option::None
-      }
-      menu_doing.image.set("")
-      match png {
-        Some(p) => ui::clipboard_set_png(p)
-        Option::None => ()
-      }
+      let res = signals::untracked(read)
+      menu_doing.untracked().image.set("")
+      finish_copy_image_pixels("menu", src, res)
     })
   }, loc="src/sfpages/menus.pion@stillfail")
 }

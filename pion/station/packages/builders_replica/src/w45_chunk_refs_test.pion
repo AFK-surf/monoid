@@ -1,0 +1,118 @@
+// `chunks_of_json` cuts a plain array of ASCII strings where its quotes are and gives what parsing it whole gives for
+// every other text; `tf_bucket_of` reads a chunk's characters in place and buckets it as reading its bytes did.
+
+import "js_json"
+
+fn w45_parsed(raw : String) -> Array[String] {
+  match js_json::parse(raw) {
+    Ok(v) => strings_of(Some(v))
+    Err(_) => []
+  }
+}
+
+fn w45_bucket_by_bytes(ch : String) -> Int {
+  let b = ch.to_bytes()
+  let n = b.length()
+  if n < 2 {
+    return TF_ODD
+  }
+  let mut digits = true
+  for i in 0..<n {
+    let c = b[i].to_int() & 0xFF
+    if c < 0x20 || c > 0x7E || c == 0x22 || c == 0x5C {
+      return TF_ODD
+    }
+    if c < 0x30 || c > 0x39 {
+      digits = false
+    }
+  }
+  if digits && n <= 10 {
+    return TF_ODD
+  }
+  let hi = hex_digit_of(b[0].to_int() & 0xFF)
+  let lo = hex_digit_of(b[1].to_int() & 0xFF)
+  if hi < 0 || lo < 0 {
+    return TF_ODD
+  }
+  hi * 16 + lo
+}
+
+fn w45_same(raw : String) -> Unit {
+  let got = chunks_of_json(raw)
+  let want = w45_parsed(raw)
+  if got.length() != want.length() {
+    panic("`" + raw + "`: " + got.length().to_string() + " strings, parsed " + want.length().to_string())
+  }
+  for i in 0..<got.length() {
+    if got[i] != want[i] {
+      panic("`" + raw + "` [" + i.to_string() + "]: `" + got[i] + "`, parsed `" + want[i] + "`")
+    }
+  }
+}
+
+let W45_HEX : String = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+test "chunks_of_json: plain arrays cut in place" {
+  let a = W45_HEX
+  let b = "ff" + W45_HEX.slice(2, 64)
+  let cases = [
+    "[]", "[\"" + a + "\"]", "[\"" + a + "\",\"" + b + "\"]", "[\"" + a + "\",\"" + b + "\",\"" + a + "\"]", "[\"\"]",
+    "[\"\",\"\"]", "[\"x\"]", "[\" ~!#$%&'()*+,-./:;<=>?@[]^_`{|}\"]", "[\"a]\",\"[b\"]", "[\"a,\",\",b\"]",
+    "[\"\u{7f}\"]",
+  ]
+  for raw in cases {
+    w45_same(raw)
+  }
+  debug_assert(chunks_of_json("[]").length() == 0, "empty")
+  let two = chunks_of_json("[\"" + a + "\",\"" + b + "\"]")
+  debug_assert(two.length() == 2 && two[0] == a && two[1] == b, "two hex")
+}
+
+test "chunks_of_json: anything else as parsing it whole says" {
+  let cases = [
+    // spaces
+    "[ ]", " []", "[] ", "[\"a\", \"b\"]", "[ \"a\"]", "[\"a\" ]", "[\"a\"\n]", "\t[\"a\"]",
+    // escapes
+    "[\"a\\\"b\"]", "[\"a\\\\b\"]", "[\"\\u0041\"]", "[\"\\ud83d\\ude00\"]", "[\"\\ud800\"]", "[\"a\\/b\"]",
+    "[\"a\\nb\"]", "[\"a\\x\"]",
+    // control characters and what is not ASCII
+    "[\"a\tb\"]", "[\"a\nb\"]", "[\"é\"]", "[\"中文\"]", "[\"😀\",\"a\"]", "[\"a\",\"é\"]",
+    // other values
+    "[1]", "[\"a\",1]", "[null]", "[true,\"a\"]", "[[\"a\"]]", "[{\"a\":\"b\"}]", "[\"a\",[\"b\"]]", "{\"a\":\"b\"}",
+    "\"a\"", "1", "null",
+    // not JSON
+    "", "[", "]", "[\"a\"", "[\"a]", "[\"a\",]", "[,\"a\"]", "[\"a\"\"b\"]", "[\"a\",,\"b\"]", "[\"a\"]]", "[[]",
+    "[\"a\"] x", "[\"a\";\"b\"]", "[\"a\",\"b]", "[\"", "[\"]", "x[\"a\"]",
+  ]
+  for raw in cases {
+    w45_same(raw)
+  }
+  debug_assert(chunks_of_json("[\"a\", \"b\"]").length() == 2, "spaced array parsed")
+  debug_assert(chunks_of_json("[\"\\u0041\"]")[0] == "A", "escape parsed")
+  debug_assert(chunks_of_json("[\"a\",1]").length() == 1, "non-string dropped")
+  debug_assert(chunks_of_json("[\"a\",]").length() == 0, "malformed none")
+}
+
+test "tf_bucket_of: every branch as by bytes" {
+  let cases = [
+    W45_HEX, "ff" + W45_HEX.slice(2, 64), "00", "0a", "a0", "ff", "f", "", "0", "Ab", "aB", "AB", "fg", "g0", "0123456789",
+    "01234567890", "1234567890123", "12", "1", "123", "0x", "a\"", "\"a", "a\\", "a b", "ab ", "a~", "ab\u{7f}", "ab\t",
+    "abé", "éa", "中文", "😀", "a\u{1}", "9f-", "zz", "ee" + W45_HEX,
+  ]
+  for ch in cases {
+    let got = tf_bucket_of(ch)
+    let want = w45_bucket_by_bytes(ch)
+    if got != want {
+      panic("`" + ch + "`: bucket " + got.to_string() + ", by bytes " + want.to_string())
+    }
+  }
+  debug_assert(tf_bucket_of(W45_HEX) == 0x01, "hex bucket")
+  debug_assert(tf_bucket_of("ff00") == 255, "ff")
+  debug_assert(tf_bucket_of("0123456789") == TF_ODD, "ten digits: an index")
+  debug_assert(tf_bucket_of("01234567890") == 0x01, "eleven digits: hex")
+  debug_assert(tf_bucket_of("AB") == TF_ODD, "uppercase")
+  debug_assert(tf_bucket_of("a") == TF_ODD, "short")
+  debug_assert(tf_bucket_of("abé") == TF_ODD, "not ASCII")
+  debug_assert(tf_bucket_of("a\"b") == TF_ODD, "quote")
+  debug_assert(tf_bucket_of("a\\b") == TF_ODD, "backslash")
+}

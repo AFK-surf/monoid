@@ -1,0 +1,53 @@
+import "base_codec" as b
+import "effect"
+import "sqlite_shell"
+
+fn personal_row(row : b::Json) -> b::Json {
+  let id = j_str(row,"project")
+  if id == "" { return row }
+  let item = with_field(row,"project",None)
+  with_field(with_field(item,"pinFolder",Some(b::json_str(id))),"pinFolderAt",Some(b::json_int(1)))
+}
+
+fn personal_rows(rows : Array[b::Json]) -> Array[b::Json] {
+  let out : Array[b::Json] = []
+  for row in rows { out.push(personal_row(row)) }
+  out
+}
+
+fn personal_seed(core : ClientCore,rows : Array[b::Json]) -> Unit {
+  let ids : Array[String] = []
+  for row in rows {
+    let fid = j_str(row,"project")
+    if fid != "" && !ids.contains(fid) { ids.push(fid) }
+  }
+  for fid in ids {
+    let _ = gp_call(core,800,"folder.create","{\"scope\":\"" + OPS_WS + "\",\"id\":\"" + fid + "\",\"name\":\"" + fid + "\"}")
+  }
+}
+
+fn personal_core(rt : effect::Runtime,st : FileStation,rows : Array[b::Json]) -> ClientCore {
+  let core = gp_core_with(rt,st,personal_rows(rows))
+  personal_seed(core,rows)
+  core
+}
+
+fn personal_kept(rt : effect::Runtime,rows : Array[b::Json]) -> (ClientCore,sqlite_shell::SqliteShell) {
+  let (core,shell) = ok_core(rt,personal_rows(rows))
+  personal_seed(core,rows)
+  (core,shell)
+}
+
+fn personal_top(core : ClientCore,keys : Array[String]) -> Unit {
+  let order : Array[b::Json] = []
+  for k in keys { order.push(b::json_str(if k.starts_with("pin:") { k.slice(4,k.length()) } else { k })) }
+  let v = gp_call(core,801,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"top\":" + b::json_stringify(b::json_arr(order)) + "}")
+  gp_must(j_has(v,"ok"),b::json_stringify(v))
+}
+
+fn personal_order(core : ClientCore,id : Int,ws : String,fid : String,keys : Array[String]) -> Unit {
+  let order : Array[b::Json] = []
+  for k in keys { order.push(b::json_str(fr_k(k))) }
+  let v = gp_call(core,id,"folder.reorder","{\"scope\":\"" + ws + "\",\"byFolder\":{\"" + fid + "\":" + b::json_stringify(b::json_arr(order)) + "}}")
+  gp_must(j_has(v,"ok"),b::json_stringify(v))
+}

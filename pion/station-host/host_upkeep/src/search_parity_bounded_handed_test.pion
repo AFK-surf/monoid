@@ -19,6 +19,7 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 import "upkeep_routes_wire"
+import "host_shim"
 
 fn spbh_tmp(tag : String) -> String {
   let root = station_sys::tmpdir()
@@ -72,7 +73,8 @@ fn spbh_join_ints(xs : Array[Int]) -> String {
   parts.join(",")
 }
 
-test "parity(search-bounded): Pages excerpt retention, ActiveQuery mid-stream cancel, SEARCH_NEXT_MESSAGES EXPLAIN, and cross-workspace merged body skip" {
+test "parity(search-bounded): Pages excerpt retention, ActiveQuery mid-stream cancel, SEARCH_NEXT_MESSAGES EXPLAIN, and cross-workspace merged body skip" (w : World) {
+  host_shim::set_world(w)
   let dir = spbh_tmp("bounded")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let asker = builders_search::Asker::{ workspace: "W2", home: false, scopes: ["write"] }
@@ -128,13 +130,13 @@ test "parity(search-bounded): Pages excerpt retention, ActiveQuery mid-stream ca
   debug_assert(plan.contains("SEARCH m USING INDEX ") && plan.contains("(thread=? AND n=?)"), "merged row indexed lookup plan: " + plan)
   debug_assert(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "no temp b-tree: " + plan)
 
-  // Real observer: other workspace's merged bodies are NEVER read; first yield reads <= 257 rows;
+  // Real observer: other workspace's message bodies are NEVER read; first yield reads <= 257 rows;
   // later message inserted mid-search is excluded from in-flight scan.
   let other_body_reads = [0]
   let own_body_rows = [0]
   db.set_query_observer(
     Some(fn(sql : String, params : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
-      if sql.contains("FROM merged") && params.length() > 0 {
+      if sql.contains("author_kind, author, text, attachments") && params.length() > 0 {
         let tid = match params[0] { Num(n, _) => n.to_int(); _ => -1 }
         if tid == 1 { other_body_reads[0] = other_body_reads[0] + 1 }
         if tid == 2 { own_body_rows[0] = own_body_rows[0] + rows }
@@ -175,7 +177,7 @@ test "parity(search-bounded): Pages excerpt retention, ActiveQuery mid-stream ca
   let cancel_rows = [0]
   db.set_query_observer(
     Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
-      if sql.contains("FROM merged") { cancel_rows[0] = cancel_rows[0] + rows }
+      if sql.contains("author_kind, author, text, attachments") { cancel_rows[0] = cancel_rows[0] + rows }
     }),
   )
   let told = base_codec::json_obj([
@@ -207,7 +209,8 @@ test "parity(search-bounded): Pages excerpt retention, ActiveQuery mid-stream ca
   spbh_cleanup(dir)
 }
 
-test "parity(search-handed): run_local_search_with and HistorySessionSnapshot exclude handed_over sessions before and after scope/session-list prep, and hand-off clears came_from while keeping began_on" {
+test "parity(search-handed): run_local_search_with and HistorySessionSnapshot exclude handed_over sessions before and after scope/session-list prep, and hand-off clears came_from while keeping began_on" (w : World) {
+  host_shim::set_world(w)
   let dir = spbh_tmp("handed")
   let db = spd_open_mem()
   let items : Array[(Int, String, Option[String])] = [
@@ -260,7 +263,7 @@ test "parity(search-handed): run_local_search_with and HistorySessionSnapshot ex
       debug_assert(chat_ids == want_chats, phase + " chats home=" + is_home.to_string() + " got=" + chat_ids)
       debug_assert(job_keys.join(",") == want_jobs, phase + " jobs home=" + is_home.to_string() + " got=" + job_keys.join(","))
 
-      // HistorySessionSnapshot exclusion.
+      // HistorySessionSnapshot also excludes both handed_over sessions.
       let asker = builders_search::Asker::{ workspace: "w", home: is_home, scopes: [] }
       let snap = match builders_search::HistorySessionSnapshot::open(db, asker) { Ok(s) => s; Err(e) => panic(e) }
       let hkeys : Array[String] = []
@@ -286,7 +289,8 @@ test "parity(search-handed): run_local_search_with and HistorySessionSnapshot ex
   spbh_cleanup(dir)
 }
 
-test "parity(search-workspace-scope): prepared search_scope_threads visits only visible chats out of 400 away chats" {
+test "parity(search-workspace-scope): prepared search_scope_threads visits only visible chats out of 400 away chats" (w : World) {
+  host_shim::set_world(w)
   let dir = spbh_tmp("ws-scope")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let db = spd_open_mem()
@@ -317,8 +321,10 @@ test "parity(search-workspace-scope): prepared search_scope_threads visits only 
     let visited : Map[Int, Bool] = Map::new()
     db.set_query_observer(
       Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
-        if sql == "SELECT * FROM threads WHERE id = ?" && params.length() > 0 {
-          match params[0] { Num(n, _) => visited.set(n.to_int(), true); _ => () }
+        if sql == "SELECT * FROM threads WHERE id = ?" || sql.starts_with("SELECT id, surface, channel, title, auto_title, created_at, home, hidden_at FROM threads WHERE id IN (") {
+          for p in params {
+            match p { Num(n, _) => visited.set(n.to_int(), true); _ => () }
+          }
         }
       }),
     )
@@ -337,7 +343,8 @@ test "parity(search-workspace-scope): prepared search_scope_threads visits only 
   spbh_cleanup(dir)
 }
 
-test "parity(search-scope-lifecycle): 600-thread merge tie-order parity, two-connection snapshot visibility recheck, and old-writer replacements" {
+test "parity(search-scope-lifecycle): 600-thread merge tie-order parity, two-connection snapshot visibility recheck, and old-writer replacements" (w : World) {
+  host_shim::set_world(w)
   let dir = spbh_tmp("scope-life")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
 
@@ -451,7 +458,8 @@ test "parity(search-scope-lifecycle): 600-thread merge tie-order parity, two-con
   spbh_cleanup(dir)
 }
 
-test "parity(search): message runtime preservation after switch, edited/archived threadDocs, archive-only search, and local file walk" {
+test "parity(search): message runtime preservation after switch, edited/archived threadDocs, archive-only search, and local file walk" (w : World) {
+  host_shim::set_world(w)
   let dir = spbh_tmp("core")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let db = spd_open_mem()

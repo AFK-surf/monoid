@@ -1,0 +1,80 @@
+// Where the time of making chat lists goes (`RowsMemo.laps`): held only while a refresh that is reported is made
+// (`sync`'s `ChatListWork`), so a list made for any other reason reads no clock.
+
+/// The parts a list is made in, one after the other.
+enum ListLap {
+  /// Its window, its counts and what is read apart of it: which rows it shows.
+  Pick
+  /// Those rows read of what is kept of them or of their records (a record held as text in memory is parsed in `Build`).
+  Read
+  /// Each row made or taken as it was.
+  Build
+  /// The rows put in their days, groups and folders.
+  Group
+}
+
+/// What making lists spent on each part, by `now` (any unit), and how much it made.
+pub struct ListLaps {
+  now : () -> Int64
+  mut at : Int64
+  /// Whether a list was projected since `begin`.
+  mut projected : Bool
+  pub mut pick : Int64
+  pub mut read : Int64
+  pub mut build : Int64
+  pub mut group : Int64
+  /// Rows taken of what was kept made on disk (`chat_row`) and still so taken as the list was made. Each is among
+  /// `RowsMemo.rows_reused` too, which counts the rows not made again wherever they were kept.
+  pub mut kept : Int
+}
+
+pub fn ListLaps::new(now : () -> Int64) -> ListLaps {
+  ListLaps::{ now, at: 0L, projected: false, pick: 0L, read: 0L, build: 0L, group: 0L, kept: 0 }
+}
+
+/// The time from here on is a list's.
+pub fn ListLaps::begin(self : ListLaps) -> Unit {
+  self.at = (self.now)()
+  self.projected = false
+}
+
+/// The time since the last part ended is what ends the list.
+pub fn ListLaps::end(self : ListLaps) -> Unit {
+  self.took(ListLap::Group)
+}
+
+fn ListLaps::took(self : ListLaps, part : ListLap) -> Unit {
+  let now = (self.now)()
+  let spent = now - self.at
+  self.at = now
+  match part {
+    ListLap::Pick => self.pick += spent
+    ListLap::Read => self.read += spent
+    ListLap::Build => self.build += spent
+    ListLap::Group => self.group += spent
+  }
+}
+
+/// A list is projected from here on. One projected before it since `begin` (the pinned read first, a list let go of and
+/// made again) ends here: what was spent since its rows were made was its own grouping, no part of this one's choosing.
+pub fn RowsMemo::lap_project(self : RowsMemo) -> Unit {
+  match self.laps {
+    Some(laps) => {
+      if laps.projected { laps.took(ListLap::Group) }
+      laps.projected = true
+    }
+    None => ()
+  }
+}
+
+/// A row counted as taken as it was is made again after all; `disk` where it came from disk.
+fn RowsMemo::not_reused(self : RowsMemo, disk : Bool) -> Unit {
+  if self.rows_reused > 0 { self.rows_reused -= 1 }
+  if disk {
+    match self.laps { Some(laps) if laps.kept > 0 => laps.kept -= 1; _ => () }
+  }
+}
+
+fn RowsMemo::lap(self : RowsMemo, part : ListLap) -> Unit {
+  match self.laps { Some(laps) => laps.took(part); None => () }
+}

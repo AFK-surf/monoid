@@ -27,7 +27,7 @@ test "parity(vault-use-wake): ready use page returns immediately without waiting
   let slow_job = Read::{
     query: UsesQuery::{ workspace: "slow", vault: "v", email: "a@example.com", limit: 10 },
     cancel: tok,
-    result: ReplyTo::Direct(slow_ch),
+    result: slow_ch,
   }
   let dispatched = state.on_read(db, slow_job, stop)
   vw_assert(dispatched == Some("slow"), "slow workspace scheduled for backfill")
@@ -37,7 +37,7 @@ test "parity(vault-use-wake): ready use page returns immediately without waiting
   let ready_job = Read::{
     query: UsesQuery::{ workspace: "w", vault: "v", email: "a@example.com", limit: 10 },
     cancel: tok,
-    result: ReplyTo::Direct(ready_ch),
+    result: ready_ch,
   }
   let d2 = state.on_read(db, ready_job, stop)
   vw_assert(d2.is_none(), "ready workspace schedules no backfill")
@@ -64,7 +64,7 @@ test "parity(vault-use-wake): ready use page returns immediately without waiting
   let _ = state.on_read(db, Read::{
     query: UsesQuery::{ workspace: "slow2", vault: "v", email: "a@example.com", limit: 10 },
     cancel: cancel_tok,
-    result: ReplyTo::Direct(cancel_ch),
+    result: cancel_ch,
   }, stop)
   host_runtime::cancel(cancel_tok)
   let _ = state.on_prepare_done(db, PrepareDone::{ ws: "slow2", retryable: true }, stop)
@@ -74,7 +74,7 @@ test "parity(vault-use-wake): ready use page returns immediately without waiting
   let _ = state.on_read(db, Read::{
     query: UsesQuery::{ workspace: "slow3", vault: "v", email: "a@example.com", limit: 10 },
     cancel: tok,
-    result: ReplyTo::Direct(stop_ch),
+    result: stop_ch,
   }, stop)
   state.drain_stopped()
   let r_stop = match stop_ch.recv() { Some(r) => r; None => panic("stop reply") }
@@ -104,13 +104,13 @@ test "parity(vault-use-wake): multi-batch backfill (100 rows) keeps dispatching 
   let mut next_ws = state.on_read(db, Read::{
     query: UsesQuery::{ workspace: "big", vault: "v", email: "a@example.com", limit: 10 },
     cancel: tok,
-    result: ReplyTo::Direct(big_ch),
+    result: big_ch,
   }, stop)
   vw_assert(next_ws == Some("big"), "first dispatch is big")
   let q_other = state.on_read(db, Read::{
     query: UsesQuery::{ workspace: "other", vault: "v", email: "a@example.com", limit: 10 },
     cancel: tok,
-    result: ReplyTo::Direct(other_ch),
+    result: other_ch,
   }, stop)
   vw_assert(q_other.is_none(), "other queued while big is active")
   // Step one batch at a time; first batch MUST return Ok(false) and on_prepare_done MUST keep returning Some("big").

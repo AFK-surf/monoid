@@ -65,7 +65,13 @@ fn ClientCore::call_auth_begin(self : ClientCore, req : protocol::CoreRequest, i
       message: i18n::tr(self.lang, "core-logic.accounts.login.failed"),
     }))
   }
-  let url = self.login_flow.begin_oauth(origin, state_tok, verifier, redirect_uri, return_to, device_name)
+  // (`select_account: true`: the identity provider asks which account, `core_runtime` saying so for adding one or
+  // signing in after a sign-out)
+  let select_account = match base_codec::json_get(params, "select_account") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+  let url = self.login_flow.begin_oauth(origin, state_tok, verifier, redirect_uri, return_to, device_name, select_account=select_account)
   // NEVER expose PKCE `verifier`!
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
     ("url", base_codec::json_str(url)),
@@ -186,55 +192,6 @@ fn ClientCore::call_auth_cancel(self : ClientCore, req : protocol::CoreRequest, 
   self.login_flow.cancel(lang=self.lang)
   return Some(protocol::CoreEvent::Ok(id, self.login_flow.to_json(), None))
   self.router.handle(req)
-}
-
-/// `preset.copy`.
-fn ClientCore::call_preset_copy(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let src_id = match proto_str(params, "id") {
-    Some(s) => s
-    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing id" }))
-  }
-  let mut found : Option[views::PresetRecord] = None
-  for i in 0..<self.other_presets_held.length() {
-    if self.other_presets_held[i].id == src_id {
-      found = Some(self.other_presets_held[i])
-      break
-    }
-  }
-  if found.is_none() {
-    for i in 0..<self.presets_held.length() {
-      if self.presets_held[i].id == src_id {
-        found = Some(self.presets_held[i])
-        break
-      }
-    }
-  }
-  match found {
-    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "not_found", message: "preset not found" }))
-    Some(src) => {
-      let new_id = match proto_str(params, "newId") {
-        Some(s) => s
-        None => src.id + "-copy-" + self.rt.now().to_string()
-      }
-      let new_name = proto_str(params, "name")
-      let copied = views::copy_preset(
-        src,
-        new_id,
-        self.viewer_sub,
-        self.viewer_marks.me,
-        self.station,
-        self.rt.now(),
-        new_name=new_name,
-      )
-      self.presets_held.push(copied)
-      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
-        ("id", base_codec::json_str(copied.id)),
-        ("name", base_codec::json_str(copied.name)),
-        ("mine", base_codec::json_bool(true)),
-        ("editable", base_codec::json_bool(true)),
-      ]), None))
-    }
-  }
 }
 
 /// `account.switch`.

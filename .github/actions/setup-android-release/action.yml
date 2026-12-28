@@ -1,0 +1,60 @@
+name: Android release tools
+description: The Linux arm64 cross compiler, Android SDK and APK dependencies shared by beta and stable
+outputs:
+  apk-hit:
+    description: Whether the exact APK cache was restored
+    value: ${{ steps.apk.outputs.cache-hit }}
+  apk-key:
+    description: The APK cache key for this release
+    value: ${{ steps.apk.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -eu
+        for tool in java javac node shasum xz unzip zip keytool flock; do command -v "$tool"; done
+        # Prefer the image's NDK. The fallback download is about 1 GB.
+        clang=toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang
+        ndk=""
+        while IFS= read -r candidate; do
+          if [ -n "$candidate" ] && [ -x "$candidate/$clang" ]; then ndk=$candidate; break; fi
+        done < <(
+          printf '%s\n' "$ANDROID_HOME/ndk/28.2.13676358" "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_LATEST_HOME:-}"
+          printf '%s\n' "$ANDROID_HOME"/ndk/* | sort -Vr
+        )
+        packages=()
+        if [ -z "$ndk" ]; then
+          ndk="$ANDROID_HOME/ndk/28.2.13676358"
+          packages+=('ndk;28.2.13676358')
+        fi
+
+        # Older stable releases verify against this exact SDK path.
+        signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+        if ! grep -Fq 'build-tools/36.0.0/apksigner' scripts/release.sh; then
+          while IFS= read -r candidate; do
+            if [ -x "$candidate" ]; then signer=$candidate; break; fi
+          done < <(printf '%s\n' "$ANDROID_HOME"/build-tools/*/apksigner | sort -Vr)
+        fi
+        [ -x "$signer" ] || packages+=('build-tools;36.0.0')
+        jar="$ANDROID_HOME/platforms/android-36/android.jar"
+        [ -f "$jar" ] || packages+=('platforms;android-36')
+        if (( ${#packages[@]} )); then
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "${packages[@]}"
+        fi
+        test -x "$ndk/$clang"
+        test -x "$signer"
+        test -f "$jar"
+        echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+        echo "APK_CACHE=$HOME/.cache/stillfail-apk" >> "$GITHUB_ENV"
+        echo "STILLFAIL_BUILD_CACHE=$HOME/.cache/stillfail-apk/build" >> "$GITHUB_ENV"
+        echo "APPTOOLS_CACHE=$HOME/.cache/stillfail-apk/apptools" >> "$GITHUB_ENV"
+    - id: apk
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/stillfail-apk
+        key: android-apk-linux-x64-v3-${{ hashFiles('pion/app/android/apk.lock', 'pion/app/android/apk.json', 'pion/app/android/app/**', 'pion/app/android/delta/**', 'pion/app/android/host-res/**', 'pion/app/pion.lock', 'pion/app/scripts/android-pion.sh', 'pion/app/scripts/platform/apk-proguard-android-optimize.txt', 'pion/tools/apptools/packages/apk/src/build.pion', 'pion/app/TOOLCHAIN', 'pion/app/android/mimalloc_android.c') }}
+        restore-keys: |
+          android-apk-linux-x64-v3-
+          android-apk-linux-x64-v2-
+          android-apk-linux-x64-v1-

@@ -70,12 +70,11 @@ test "parity(latest-thread-bounded): delivery order, pending deliveries, orphan 
   let long_id = conv_mk_thread(db2, "ember", "CHAT", "long", None, None, 1L)
   debug_assert(st2.join_thread(long_id, "s", "ember", 1L).is_ok(), "join long")
   let seed_ok = db2.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 1..<5001 {
-      let _ = t.run(
-        "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?1,?2,'s',1)",
-        [sql_db::int64_to_json(long_id), base_codec::json_int(n)],
-      )?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 5000) " +
+      "INSERT INTO deliveries(thread,n,session,delivered_at) SELECT ?1,n,'s',1 FROM seq",
+      [sql_db::int64_to_json(long_id)],
+    )?
     Ok(())
   })
   debug_assert(seed_ok.is_ok(), "seed 5000 deliveries")
@@ -96,7 +95,8 @@ test "parity(latest-thread-bounded): delivery order, pending deliveries, orphan 
   st2.close()
 }
 
-test "parity(latest-thread-reader): store read requests latest order once, handover gate waits then prepares, and closing follower keeps newer handler" {
+test "parity(latest-thread-reader): store read requests latest order once, handover gate waits then prepares, and closing follower keeps newer handler" (w : World) {
+  station_sys::set_world(w)
   let dir = ltb_tmp_dir("latest-thread-reader")
   let db_path = dir + "/stillfail.db"
   let st = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }

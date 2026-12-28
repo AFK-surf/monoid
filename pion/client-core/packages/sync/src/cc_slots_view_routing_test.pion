@@ -1,0 +1,188 @@
+// Which calls `core_runtime` sends by the view or socket this core opened (`holds_call_view`, `view_bound_call_kind`):
+// only those bound to one opened here. A station's own screen or terminal operation (`ops_screen_cloud.pion`,
+// `screen.chrome`) names its station and goes by that station's workspace (`call_workspace`), even where its `view` is
+// a remote viewer's name that happens to match a view open here.
+
+import "base_codec"
+import "effect"
+import "protocol"
+
+let VR_WS : String = "01JVRWS0000000000000000000"
+let VR_ST : String = "abababababababababababababababababababababababababababababababab"
+
+fn vr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn vr_core() -> ClientCore {
+  let rt = effect::Runtime::new()
+  let (core, _) = jk_core(rt, SimAccountDb::new(rt), AgStation::new())
+  core
+}
+
+fn vr_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("params: " + text)
+  }
+}
+
+/// What every station-level screen or terminal operation needs, its `view` a remote viewer's name (`v1`).
+fn vr_station_params() -> base_codec::Json {
+  vr_json(
+    "{\"station\":\"" + VR_WS + "/" + VR_ST + "\",\"screen\":\"s1\",\"terminal\":\"t1\",\"view\":\"v1\",\"after\":0,\"panel\":1,\"turn\":1,\"url\":\"https://example.com/\",\"id\":\"tab1\",\"app\":\"com.example.app\",\"path\":\"/tmp/a.apk\",\"name\":\"n\",\"value\":\"v\",\"what\":\"match\",\"at\":\"1,2\",\"tidy\":true,\"text\":\"hi\"}",
+  )
+}
+
+/// The station-level screen operations (`ops_screen_cloud.pion`'s and `ops_more.pion`'s `screen.chrome`) and
+/// `terminal.end`.
+let VR_STATION_OPS : Array[String] = [
+  "screen.openBrowser", "screen.close", "screen.sleep", "screen.reload", "screen.back", "screen.forward",
+  "screen.endView", "screen.watchOnly", "screen.endViews", "screen.logs", "screen.apps", "screen.relaunch",
+  "screen.settings", "screen.setSetting", "screen.screenshot", "screen.biometrics", "screen.uninstall",
+  "screen.recordStart", "screen.recordStop", "screen.install", "screen.openUrl", "screen.location",
+  "screen.statusBar", "screen.push", "screen.chrome", "terminal.end",
+]
+
+/// A screen's view named `view` held open by `core`.
+fn vr_open_screen(core : ClientCore, id : Int64, view : String) -> Unit {
+  let c = core.open_call_begin(id, VR_WS + "/" + VR_ST)
+  core.open_calls.screens.set(view_key("screen", view), ScreenOpen::{
+    call: c,
+    ack: fn(_ : Double, _ : Double) -> Unit { () },
+    keyframe: fn() -> Unit { () },
+    sound: fn(_ : Bool) -> Unit { () },
+    mic_on: fn(_ : Bool) -> Unit { () },
+    mic: fn(_ : Int64, _ : Bytes) -> Unit { () },
+    input: fn(_ : base_codec::Json) -> Unit { () },
+    control: fn(_ : Bool) -> Unit { () },
+    bounds: fn(_ : Int, _ : Int, _ : Option[String], _ : Option[Int64], _ : Option[Int], _ : Bool, _ : Option[Option[(Int, Int, Double)]]) -> Unit { () },
+    look: fn(_ : Option[Region], _ : Int, _ : Int) -> Unit { () },
+    clipboard: fn(_ : String, _ : Bytes, _ : Bool, _ : Option[String]) -> Option[protocol::CoreError] { None },
+    listed: fn() -> Unit { () },
+    follows: fn() -> Bool { false },
+  })
+}
+
+/// A terminal's or a Farview's view (`kind`) named `view` held open by `core`.
+fn vr_open_view(core : ClientCore, id : Int64, kind : String, view : String) -> Unit {
+  let c = core.open_call_begin(id, VR_WS + "/" + VR_ST)
+  core.open_calls.views.set(view_key(kind, view), OpenView::{
+    call: c,
+    send: fn(_ : Bytes) -> Unit { () },
+    resize: fn(_ : Int, _ : Int) -> Unit { () },
+    take: fn(_ : Option[Bool]) -> Unit { () },
+    listed: fn() -> Unit { () },
+  })
+}
+
+fn vr_open_socket(core : ClientCore, id : Int64, name : String) -> Unit {
+  let c = core.open_call_begin(id, VR_WS + "/" + VR_ST)
+  core.open_calls.sockets.set(name, PreviewSocket::{
+    c,
+    w: DuplexWriter::new(core.rt),
+    held: [],
+    open: false,
+    closing: None,
+    buf: Bytes::new(0),
+    stop_open: fn() -> Unit { () },
+    stop_read: fn() -> Unit { () },
+  })
+}
+
+test "view routing: a station's screen and terminal operations go by their station's workspace, never by a view" {
+  let core = vr_core()
+  let p = vr_station_params()
+  for name in VR_STATION_OPS {
+    vr_must(core.holds_call_view(name, p).is_none(), name + ": bound to no view here")
+    vr_must(core.call_workspace(name, p) == Some(VR_WS), name + ": its station's workspace")
+  }
+  // (a view open here named as a remote viewer is: still the station's operation)
+  vr_open_screen(core, 1L, "v1")
+  vr_open_view(core, 2L, "terminal", "v1")
+  vr_open_view(core, 3L, "farview", "v1")
+  for name in VR_STATION_OPS {
+    vr_must(core.holds_call_view(name, p).is_none(), name + ": a view of the same name open here binds it not")
+    vr_must(core.call_workspace(name, p) == Some(VR_WS), name + ": still its station's workspace")
+  }
+  for name in ["screen.view", "terminal.view", "farview.view"] {
+    vr_must(core.holds_call_view(name, p).is_none(), name + ": opens a view, held by none yet")
+    vr_must(core.call_workspace(name, p) == Some(VR_WS), name + ": by its station's workspace")
+  }
+}
+
+test "view routing: the calls bound to a view or socket are held by the core that opened it alone" {
+  let core = vr_core()
+  let screens = [
+    "screen.ack", "screen.keyframe", "screen.sound", "screen.bounds", "screen.look", "screen.input", "screen.clipboard",
+    "screen.control", "screen.micOn", "screen.mic",
+  ]
+  let terminals = ["terminal.input", "terminal.resize", "terminal.take"]
+  let on = vr_json("{\"view\":\"v1\"}")
+  let all : Array[String] = []
+  for n in screens {
+    all.push(n)
+  }
+  for n in terminals {
+    all.push(n)
+  }
+  all.push("farview.send")
+  for name in all {
+    vr_must(core.holds_call_view(name, on) == Some(false), name + ": no view open, held by none")
+  }
+  let sock = vr_json("{\"socket\":\"k1\"}")
+  vr_must(core.holds_call_view("preview.socket.send", sock) == Some(false), "preview.socket.send: no socket open")
+  vr_open_screen(core, 1L, "v1")
+  for name in screens {
+    vr_must(core.holds_call_view(name, on) == Some(true), name + ": its screen view open here")
+  }
+  for name in terminals {
+    vr_must(core.holds_call_view(name, on) == Some(false), name + ": a screen's view binds no terminal call")
+  }
+  vr_open_view(core, 2L, "terminal", "v1")
+  for name in terminals {
+    vr_must(core.holds_call_view(name, on) == Some(true), name + ": its terminal view open here")
+  }
+  vr_must(core.holds_call_view("farview.send", on) == Some(false), "farview.send: no Farview view open yet")
+  vr_open_view(core, 3L, "farview", "v1")
+  vr_must(core.holds_call_view("farview.send", on) == Some(true), "farview.send: its Farview view open here")
+  vr_open_socket(core, 4L, "k1")
+  vr_must(core.holds_call_view("preview.socket.send", sock) == Some(true), "preview.socket.send: its socket open here")
+  for name in all {
+    vr_must(view_bound_call_kind(name).is_some(), name + ": a view-bound call")
+  }
+  for name in VR_STATION_OPS {
+    vr_must(view_bound_call_kind(name).is_none(), name + ": not a view-bound call")
+  }
+}
+
+test "view routing: a view-bound call's authorization is asked of the workspace its view was opened in, as before" {
+  let core = vr_core()
+  let on = vr_json("{\"view\":\"v1\"}")
+  let reads = ["screen.ack", "screen.keyframe", "screen.sound", "screen.bounds", "screen.look"]
+  let writes = [
+    "screen.input", "screen.clipboard", "screen.control", "screen.micOn", "screen.mic", "terminal.input",
+    "terminal.resize", "terminal.take", "farview.send",
+  ]
+  for name in reads {
+    let t = core.call_auth_target(name, on)
+    vr_must(!t.protected_write && t.workspace.is_none() && t.view_auth_gen.is_none(), name + ": no view open, a read of none")
+  }
+  for name in writes {
+    let t = core.call_auth_target(name, on)
+    vr_must(t.protected_write && t.workspace.is_none() && t.view_auth_gen.is_none(), name + ": no view open, a write of none")
+  }
+  vr_open_screen(core, 1L, "v1")
+  vr_open_view(core, 2L, "terminal", "v1")
+  vr_open_view(core, 3L, "farview", "v1")
+  for name in reads {
+    let t = core.call_auth_target(name, on)
+    vr_must(!t.protected_write && t.workspace.is_some() && t.view_auth_gen.is_some(), name + ": a read of its view's workspace")
+  }
+  for name in writes {
+    let t = core.call_auth_target(name, on)
+    vr_must(t.protected_write && t.workspace.is_some() && t.view_auth_gen.is_some(), name + ": a write of its view's workspace")
+  }
+}

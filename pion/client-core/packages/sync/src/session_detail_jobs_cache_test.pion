@@ -1,0 +1,129 @@
+// Count the detail work separately from SSE's own job row and transaction.
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn sd_patch(db : sql::Sql, key : String, remove : Bool = false) -> Bool {
+  pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    if remove {
+      return store::session_detail_job_out_in_burst(b, OR_ST, key, "j")
+    }
+    store::session_detail_job_in_burst(b, OR_ST, key, sd_sq_json("{\"id\":\"j\"}"))
+  }))
+}
+
+fn sd_empty(sh : sqlite_shell::SqliteShell, db : sql::Sql, key : String, cold : Bool) -> Unit {
+  let n = sh.ran.length()
+  let steps = sh.ran_steps.length()
+  sd_sq_must(!sd_patch(db, key), "no jobs array for " + key)
+  if cold {
+    sd_sq_must(sh.ran.length() == n + 1 && sh.ran[n].starts_with("SELECT s.detail IS NOT NULL") && sh.ran_steps[steps] > 0L, "one cold read for " + key)
+  } else {
+    sd_sq_must(sh.ran.length() == n && sh.ran_steps.length() == steps, "no SQL or steps for " + key)
+  }
+}
+
+test "job and job-removed share a miss across summary writes, including unlisting" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = sqc_core(rt, sh, "sd-summary")
+  let db = core.db
+  let _ = store::session_detail_put(db, OR_ST, "b", sd_sq_json("{\"jobs\":[]}"))
+  let first = sh.ran.length()
+  for i in 0..<8 {
+    rpg_tell(core.events, if i % 2 == 0 { "job" } else { "job-removed" }, "{\"id\":\"j\",\"session\":\"a\",\"state\":\"running\"}")
+  }
+  let mut reads = 0
+  for i in first..<sh.ran.length() {
+    if sh.ran[i].starts_with("SELECT s.detail IS NOT NULL") { reads += 1 }
+  }
+  sd_sq_must(reads == 1, "one detail read across eight events")
+  sd_sq_must(store::session_jobs(db, OR_ST, "b").is_some(), "warm jobs")
+  for i in 0..<3 {
+    let before = db.table_generation("session")
+    if i == 0 {
+      store::sessions_put(db, OR_ST, [sd_sq_json("{\"key\":\"a\"}"), sd_sq_json("{\"key\":\"b\"}")])
+    } else if i == 1 {
+      store::sessions_put(db, OR_ST, [])
+    } else {
+      rpg_tell(core.events, "session", "{\"key\":\"a\",\"turns\":3}")
+    }
+    sd_sq_must(db.table_generation("session") > before, "summary written")
+    let n = sh.ran.length()
+    sd_empty(sh, db, "a", false)
+    sd_sq_must(!sd_patch(db, "a", remove=true) && store::session_jobs(db, OR_ST, "b").is_some() && sh.ran.length() == n, "both caches survive")
+  }
+  sh.dispose()
+}
+
+test "detail puts and job updates evict only the affected miss, and identical jobs still allow changes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = sqc_core(rt, sh, "sd-writes").db
+  let jobs = sd_sq_json("{\"jobs\":[]}")
+  sd_empty(sh, db, "a", true)
+  sd_sq_must(store::session_detail_put(db, OR_ST, "b", jobs), "insert b")
+  sd_empty(sh, db, "a", false)
+  sd_sq_must(sd_patch(db, "b"), "patch b")
+  sd_empty(sh, db, "a", false)
+  sd_sq_must(store::session_detail_put(db, OR_ST, "a", sd_sq_json("{}")), "no jobs")
+  sd_empty(sh, db, "a", true)
+  sd_empty(sh, db, "a", false)
+  sd_sq_must(store::session_detail_put(db, OR_ST, "a", jobs), "add jobs")
+  sd_sq_must(sd_patch(db, "a") && !sd_patch(db, "a"), "changed then identical")
+  sd_sq_must(store::session_jobs(db, OR_ST, "a").unwrap_or([]).length() == 1, "job stored")
+  sd_sq_must(sd_patch(db, "a", remove=true) && sd_patch(db, "a"), "remove and add after identical job")
+  sh.dispose()
+}
+
+test "rollback, raw writes, deletes, read-only handles and explicit invalidation discard misses" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = sqc_core(rt, sh, "sd-invalid").db
+  store::sessions_put(db, OR_ST, [sd_sq_json("{\"key\":\"a\"}")])
+  sd_empty(sh, db, "a", true)
+  let rolled = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = pcb_ok(b.run("UPDATE session SET listed = 0"))
+    sd_empty(sh, db, "a", true)
+    sql::SqlResult::Err(shell_error("rollback"))
+  })
+  sd_sq_must(rolled is sql::SqlResult::Err(_), "rollback")
+  sd_empty(sh, db, "a", true)
+  pcb_ok(db.exec("UPDATE session SET listed = 1"))
+  sd_empty(sh, db, "a", true)
+  db.invalidate_caches()
+  sd_empty(sh, db, "a", true)
+  db.set_read_only(true)
+  sd_empty(sh, db, "a", true)
+  sd_empty(sh, db, "a", true)
+  db.set_read_only(false)
+  sd_empty(sh, db, "a", true)
+  let _ = pcb_ok(db.run("UPDATE session SET detail = '[]'"))
+  sd_empty(sh, db, "a", true)
+  sd_empty(sh, db, "a", false)
+  let _ = pcb_ok(db.run("INSERT INTO session_detail (station, key, detail) VALUES ('ws/a', 'a', '{\"jobs\":[]}')"))
+  sd_sq_must(sd_patch(db, "a"), "direct split write visible")
+  let _ = pcb_ok(db.run("UPDATE session SET detail = '{}'"))
+  sd_empty(sh, db, "a", true)
+  let _ = pcb_ok(db.run("UPDATE session SET detail = '{\"jobs\":[]}'"))
+  sd_sq_must(sd_patch(db, "a"), "legacy write visible")
+  sd_empty(sh, db, "b", true)
+  let _ = pcb_ok(db.run("DELETE FROM session"))
+  sd_empty(sh, db, "b", true)
+  sd_empty(sh, db, "a", true)
+  sh.dispose()
+}
+
+test "the negative detail cache keeps its generation when it fills" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = sqc_core(rt, sh, "sd-cap").db
+  for i in 0..<1024 { sd_empty(sh, db, i.to_string(), true) }
+  sd_empty(sh, db, "0", false)
+  sd_empty(sh, db, "1024", true)
+  sd_empty(sh, db, "1024", false)
+  sd_empty(sh, db, "0", true)
+  sd_empty(sh, db, "1024", false)
+  sh.dispose()
+}

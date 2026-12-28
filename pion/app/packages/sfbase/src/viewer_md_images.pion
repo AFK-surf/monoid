@@ -1,0 +1,482 @@
+import "codec"
+import "collections"
+import "dmath"
+import "pixels"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// A Markdown file's images beside it, drawn in the reader (sf::reader_node's `images`): one it names by a path
+// (`a.png`, `./img/a.png`, `../a.png`, `/abs/a.png`, `~/a.png`, `file:///abs/a.png`, `img\a.png`, percent-encoded or
+// not) is found from the folder the file is in and read by what the file itself was read by, under that read's own
+// rights: `drive.read` within its drive's root, or `file.open` in its chat's session (whatever the station lets that
+// session open). Only pictures (md_image_kind) of at most md_image_most are read, each once for the file however often
+// it names it, as its block is first drawn (the reader draws a block only as it comes near the view), and none read
+// is taken once the reader is gone; one not found, not a picture, too big or on the web keeps its words. Each is drawn
+// at its own size (md_image_box: a pixel of it a point, as a browser draws it, whatever the screen's pixels to a point,
+// never grown past that, at most as wide as the column, its height by its own proportions) at the column's leading
+// edge, as GitHub and Typora draw them; a low line stands for it while it comes. The reader's list makes a block a little before it shows and holds what is read where it is as a block over
+// it grows (View::scrolls_window's anchor), so one come over what is read moves none of it.
+
+///|
+/// The most of a picture read for a Markdown file (8 MB): a larger one keeps its words.
+fn md_image_most() -> Int {
+  8 * 1024 * 1024
+}
+
+///|
+/// The band a picture of no size to be had stands in, in a column `w` wide: 3/4 as high, 400 at most.
+pub fn md_image_band(w : Double) -> Double {
+  let h = w * 0.75
+  if h > 400.0 { 400.0 } else if h < 0.0 { 0.0 } else { h }
+}
+
+///|
+/// How tall the line standing for a picture while it comes is.
+fn md_image_waiting() -> Double {
+  24.0
+}
+
+///|
+/// The width and height a picture is drawn at in a column `room` wide: `size` its own (width and height, a pixel a
+/// point, an SVG's in its own units: the same on every screen, as a browser lays it out), never grown past it, at most
+/// `room` wide, as high as its proportions make it; while it comes (`come` false) a low line; come of no size to be
+/// had, its band (md_image_band).
+pub fn md_image_box(room : Double, size : Option[(Double, Double)], come : Bool) -> (Double, Double) {
+  let room = sf::dmax(0.0, room)
+  guard come else { return (room, md_image_waiting()) }
+  match size {
+    Some((w, h)) if w > 0.0 && h > 0.0 => {
+      let drawn = sf::dmin(w, room)
+      (drawn, drawn * h / w)
+    }
+    _ => (room, md_image_band(room))
+  }
+}
+
+///|
+/// A number an SVG's size is said in (`64`, `64px`, `12.5`): None for one in other units (`%`, `em`).
+fn md_svg_number(v : String) -> Option[Double] {
+  let v = utf16::trim(v, chars=" ")
+  let v = if v.ends_with("px") { utf16::exact_view(v, end=utf16::len(v) - 2) } else { v }
+  if v == "" {
+    return None
+  }
+  let n = utf16::len(v)
+  for let mut i = 0; i < n; i = i + 1 {
+    let c = utf16::code_unit_at(v, i).to_int()
+    if !((c >= 48 && c <= 57) || c == 46 || c == 45 || c == 43) {
+      return None
+    }
+  }
+  match dmath::parse_double_result(v) {
+    Ok(x) if x > 0.0 => Some(x)
+    _ => None
+  }
+}
+
+///|
+/// What attribute `name` of an SVG's opening tag `tag` says, quoted either way: None where it has none.
+fn md_svg_attr(tag : String, name : String) -> Option[String] {
+  let mut rest = tag
+  while true {
+    guard utf16::find(rest, name + "=") is Some(i) else { return None }
+    let after = utf16::exact_view(rest, start=i + utf16::len(name) + 1)
+    let before = if i > 0 { utf16::code_unit_at(rest, i - 1).to_int() } else { 0 }
+    rest = after
+    // (`width=` alone, not `stroke-width=`)
+    guard before == 32 || before == 9 || before == 10 || before == 13 else { continue }
+    guard utf16::len(after) > 0 else { return None }
+    let q = utf16::exact_view(after, end=1)
+    guard q == "\"" || q == "'" else { return None }
+    let inner = utf16::exact_view(after, start=1)
+    return match utf16::find(inner, q) {
+      Some(j) => Some(utf16::exact_view(inner, end=j))
+      Option::None => None
+    }
+  }
+  None
+}
+
+///|
+/// An SVG's size in points, by its opening tag's `width` and `height`, else its `viewBox` (the one it lacks by the
+/// box's proportions): None where neither says it.
+pub fn md_svg_size(b : Bytes) -> Option[(Double, Double)] {
+  let head = utf16::decode_utf8_lossy(collections::bytes_slice(b, 0, if b.length() > 4096 { 4096 } else { b.length() }))
+  guard utf16::find(head, "<svg") is Some(i) else { return None }
+  let open = utf16::exact_view(head, start=i + 4)
+  let tag = match utf16::find(open, ">") {
+    Some(j) => " " + utf16::exact_view(open, end=j)
+    Option::None => " " + open
+  }
+  let number_of = fn(name : String) -> Option[Double] {
+    match md_svg_attr(tag, name) {
+      Some(v) => md_svg_number(v)
+      Option::None => None
+    }
+  }
+  let w = number_of("width")
+  let h = number_of("height")
+  let boxed = match md_svg_attr(tag, "viewBox") {
+    Some(v) => {
+      // (its four numbers, apart by spaces or commas)
+      let parts : Array[String] = []
+      let n = utf16::len(v)
+      let mut from = 0
+      for let mut i = 0; i <= n; i = i + 1 {
+        let c = if i < n { utf16::code_unit_at(v, i).to_int() } else { 32 }
+        if c == 32 || c == 44 || c == 9 || c == 10 || c == 13 {
+          if i > from {
+            parts.push(utf16::exact_view(v, start=from, end=i))
+          }
+          from = i + 1
+        }
+      }
+      if parts.length() == 4 {
+        match (md_svg_number(parts[2]), md_svg_number(parts[3])) {
+          (Some(bw), Some(bh)) => Some((bw, bh))
+          _ => None
+        }
+      } else {
+        None
+      }
+    }
+    Option::None => None
+  }
+  match (w, h, boxed) {
+    (Some(w), Some(h), _) => Some((w, h))
+    (Some(w), Option::None, Some((bw, bh))) => Some((w, w * bh / bw))
+    (Option::None, Some(h), Some((bw, bh))) => Some((h * bw / bh, h))
+    (Option::None, Option::None, Some(b)) => Some(b)
+    _ => None
+  }
+}
+
+///|
+/// A picture's own size as its bytes say it (md_image_box's `size`): a PNG's, JPEG's, GIF's or WebP's pixels by its
+/// header, an SVG's by its own units; else what the screen made of it (`key`, once put up); None where none says it.
+fn md_image_size(bytes : Bytes, key : String) -> Option[(Double, Double)] {
+  match pixels::image_size(bytes) {
+    Some((w, h)) if w > 0 && h > 0 => return Some((w.to_double(), h.to_double()))
+    _ => ()
+  }
+  match md_svg_size(bytes) {
+    Some((w, h)) => return Some((w, h))
+    Option::None => ()
+  }
+  match ui::image_natural(key) {
+    Some((w, h)) if w > 0.0 && h > 0.0 => Some((w, h))
+    _ => None
+  }
+}
+
+///|
+/// Whether a file's name is a picture's the reader draws (png, jpg, jpeg, gif, webp, svg, in any case).
+fn md_image_kind(name : String) -> Bool {
+  let lower = sf::lower(name)
+  let ext = match utf16::rev_find(lower, ".") {
+    Option::Some(i) if i > 0 => utf16::exact_view(lower, start=i + 1)
+    _ => ""
+  }
+  match ext {
+    "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => true
+    _ => false
+  }
+}
+
+///|
+/// Whether `s` starts with an address's scheme (`https:`, `data:`): letters, digits, `+`, `-` or `.` after a letter, two
+/// or more before its `:` (one alone is a Windows drive's, `C:`).
+fn md_has_scheme(s : String) -> Bool {
+  let n = utf16::len(s)
+  for let mut i = 0; i < n; i = i + 1 {
+    let c = utf16::code_unit_at(s, i).to_int()
+    let letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    if c == 58 {
+      return i >= 2
+    }
+    if !(letter || (i > 0 && ((c >= 48 && c <= 57) || c == 43 || c == 45 || c == 46))) {
+      return false
+    }
+  }
+  false
+}
+
+///|
+/// `s` with each `\` made a `/`.
+fn md_slashes(s : String) -> String {
+  if !s.contains("\\") {
+    return s
+  }
+  let out = StringBuilder::new()
+  let n = utf16::len(s)
+  for let mut i = 0; i < n; i = i + 1 {
+    let c = utf16::code_unit_at(s, i)
+    if c.to_int() == 92 {
+      out.write_string("/")
+    } else {
+      out.write_string(utf16::exact_view(s, start=i, end=i + 1))
+    }
+  }
+  out.to_string()
+}
+
+///|
+/// The path an image the Markdown names (`src`, as written) is read by, from the folder its file is in (`dir`, as its
+/// read names it: "" its root or its session's own folder); None for one that is no picture's (md_image_kind) or not a
+/// file's (an address on the web, `data:`). `within`: a drive's, its root's folders alone (relative to it, no absolute
+/// path nor one going above it).
+pub fn md_image_path(dir : String, src : String, within~ : Bool) -> Option[String] {
+  let mut s = utf16::trim(src, chars=" ")
+  if s.starts_with("<") && s.ends_with(">") && utf16::len(s) >= 2 {
+    s = utf16::exact_view(s, start=1, end=utf16::len(s) - 1)
+  }
+  if sf::lower(s).starts_with("file://") {
+    s = utf16::exact_view(s, start=7)
+    if sf::lower(s).starts_with("localhost/") {
+      s = utf16::exact_view(s, start=9)
+    }
+    // (`file:///C:/a.png`: a Windows drive's)
+    if utf16::len(s) >= 4 && s.starts_with("/") && utf16::code_unit_at(s, 2).to_int() == 58 {
+      s = utf16::exact_view(s, start=1)
+    }
+  } else if md_has_scheme(s) {
+    return None
+  }
+  // (what follows `?` or `#` names no file)
+  match utf16::find(s, "?") {
+    Option::Some(i) => s = utf16::exact_view(s, end=i)
+    Option::None => ()
+  }
+  match utf16::find(s, "#") {
+    Option::Some(i) => s = utf16::exact_view(s, end=i)
+    Option::None => ()
+  }
+  s = md_slashes(codec::percent_decoded(s))
+  if s == "" || !md_image_kind(s) {
+    return None
+  }
+  let drive = utf16::len(s) >= 3 && utf16::code_unit_at(s, 1).to_int() == 58 && utf16::code_unit_at(s, 2).to_int() == 47
+  let prefix = if s.starts_with("/") { "/" } else if s.starts_with("~/") { "~/" } else if drive { utf16::exact_view(s, end=3) } else { "" }
+  if within && prefix != "" {
+    return None
+  }
+  let base = md_slashes(dir)
+  let whole = if prefix != "" || base == "" { s } else { base + "/" + s }
+  let prefix = if prefix != "" {
+    prefix
+  } else if whole.starts_with("/") {
+    "/"
+  } else if whole.starts_with("~/") {
+    "~/"
+  } else if utf16::len(whole) >= 3 && utf16::code_unit_at(whole, 1).to_int() == 58 && utf16::code_unit_at(whole, 2).to_int() == 47 {
+    utf16::exact_view(whole, end=3)
+  } else {
+    ""
+  }
+  let rest = utf16::exact_view(whole, start=utf16::len(prefix))
+  let parts : Array[String] = []
+  let n = utf16::len(rest)
+  let mut from = 0
+  for let mut i = 0; i <= n; i = i + 1 {
+    if i == n || utf16::code_unit_at(rest, i).to_int() == 47 {
+      let part = utf16::exact_view(rest, start=from, end=i)
+      from = i + 1
+      if part == "" || part == "." {
+        continue
+      }
+      if part == ".." {
+        if parts.length() > 0 && parts[parts.length() - 1] != ".." {
+          parts.pop() |> ignore
+        } else if within {
+          return None
+        } else if prefix == "" {
+          // (above its session's own folder: the station says whether that session may read it)
+          parts.push(part)
+        }
+        continue
+      }
+      parts.push(part)
+    }
+  }
+  if parts.length() == 0 {
+    return None
+  }
+  Some(prefix + parts.join("/"))
+}
+
+///|
+/// What a Markdown file's images are read by (md_doc_images): its drive's station, root and folder, or its chat's
+/// station, session and folder.
+enum MdImagesFrom {
+  MdDrive(String, String, String)
+  MdSession(String, String, String)
+}
+
+///|
+/// The folder of a path as its read names it (`/` or `\`): "" where it has none.
+fn md_path_dir(path : String) -> String {
+  let p = md_slashes(path)
+  match utf16::rev_find(p, "/") {
+    Option::Some(0) => "/"
+    Option::Some(i) => utf16::exact_view(p, end=i)
+    Option::None => ""
+  }
+}
+
+///|
+/// What viewer `vw`'s Markdown file's images are read by: its drive's, its session's where its path is known (a file a
+/// message names, one a chat's message carries with the path it came from); None for a chat's file of no path.
+fn md_images_from(vw : Viewer) -> Option[MdImagesFrom] {
+  match vw.drive {
+    Some(d) => Some(MdDrive(d.station, d.root, dv_parent(d.path)))
+    Option::None =>
+    if vw.file.path == "" || vw.key == "" {
+      None
+    } else {
+      Some(MdSession(vw.station, vw.key, md_path_dir(vw.file.path)))
+    }
+  }
+}
+
+///|
+/// One picture a Markdown file names, as it is read: `shown` its picture's key ("" while it comes, "!" none to be had),
+/// `size` its own (md_image_size, set as it comes, before `shown`), `asked` once its read is asked.
+struct MdImageRead {
+  shown : signals::Signal[String]
+  mut size : Option[(Double, Double)]
+  mut asked : Bool
+}
+
+///|
+/// How many pictures of Markdown files have been put up (each one's key a key of its own).
+// monoid-process-global: picture keys are one namespace for the process, so the count that makes them is too
+let md_images_made : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// `path` read as `from` reads its file, at most md_image_most: its bytes, or None (not found, refused, too big).
+fn md_image_read(src : Source, from : MdImagesFrom, path : String, done : (Option[Bytes]) -> Unit) -> Unit {
+  let most = md_image_most()
+  match from {
+    MdDrive(station, root, _) =>
+    drive_read_all(src, station, root, path, most + 1, "file", listed=Option::None, fn(r) {
+      match r {
+        Ok(b) if b.length() > 0 && b.length() <= most => done(Some(b))
+        _ => done(None)
+      }
+    })
+    MdSession(station, key, _) => {
+      let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+        ("station", codec::Json::String(station)),
+        ("key", codec::Json::String(key)),
+        ("path", codec::Json::String(path)),
+        ("offset", codec::Json::Number(0.0, Option::None)),
+        ("length", codec::Json::Number((most + 1).to_double(), Option::None)),
+      ])
+      (src.read_bytes)("file.open", codec::Json::Object(p), fn(r) {
+        match r {
+          Ok((said, b)) => {
+            let size = match settings::field(Some(said), "size") {
+              Some(codec::Json::Number(n, _)) => n
+              _ => b.length().to_double()
+            }
+            if b.length() > 0 && b.length() <= most && size <= most.to_double() { done(Some(b)) } else { done(None) }
+          }
+          Err(_) => done(None)
+        }
+      })
+    }
+  }
+}
+
+///|
+/// A picture `read` in `d` at the room's leading edge, as large as md_image_box makes it in the room it is given (a low
+/// empty line while it comes).
+fn md_image_node(d : view::View, read : MdImageRead) -> Unit {
+  d.by_room(fn(p, given) {
+    p.box(fn(b) {
+      let drawn = fn() {
+        let k = read.shown.get()
+        md_image_box(given.width(), read.size, k != "" && k != "!")
+      }
+      b
+      .width(.By(fn() { Some(drawn().0) }), loc="src/sfbase/viewer_md_images.pion@stillfail")
+      .height(.By(fn() { Some(drawn().1) }), loc="src/sfbase/viewer_md_images.pion@stillfail")
+      .image(.By(fn() {
+        let k = read.shown.get()
+        if k == "" || k == "!" { Option::None } else { Some((k, "", 0)) }
+      }), loc="src/sfbase/viewer_md_images.pion@stillfail")
+      // (its box already its own proportions once its size is known: fitted only in a band of no size to be had)
+      .image_contains(.By(fn() { read.size is None }), loc="src/sfbase/viewer_md_images.pion@stillfail")
+      |> ignore
+    }, loc="src/sfbase/viewer_md_images.pion@stillfail")
+    |> ignore
+  }, loc="src/sfbase/viewer_md_images.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Viewer `vw`'s Markdown file's images (sf::reader_node's `images`), read for as long as `holder` stands: each by
+/// its path once (md_image_path), as its line is first drawn; let go of, and any read still coming not taken, as
+/// `holder` goes. One that could not be had is no image (its words again).
+pub fn md_doc_images(src : Source, vw : Viewer, holder : view::View) -> (String) -> Option[sf::PlacedNode] {
+  guard md_images_from(vw) is Some(from) else { return fn(_) { Option::None } }
+  let (dir, within) = match from {
+    MdDrive(_, _, d) => (d, true)
+    MdSession(_, _, d) => (d, false)
+  }
+  let reads : collections::OrderedMap[String, MdImageRead] = collections::ordered_map_new()
+  let gone : signals::Ref[Bool] = signals::ref_new(false)
+  holder.owns(fn() {
+    gone.v = true
+    for r in collections::ordered_map_values_iter(reads).collect() {
+      let k = r.shown.untracked()
+      if k != "" && k != "!" {
+        ui::forget_image(k)
+      }
+    }
+    reads.clear()
+  })
+  |> ignore
+  fn(address) {
+    guard !gone.v && md_image_path(dir, address, within=within) is Some(path) else { return Option::None }
+    let read = match reads.get(path) {
+      Some(r) => r
+      Option::None => {
+        let r = MdImageRead::{ shown: signals::signal("", same=fn(a, b) { a == b }), size: Option::None, asked: false }
+        reads.set(path, r)
+        r
+      }
+    }
+    if read.shown.get() == "!" {
+      return Option::None
+    }
+    Some(sf::PlacedNode::{
+      draw: fn(d) {
+        if !read.asked {
+          read.asked = true
+          // (asked after the frame it is drawn in: its answer may come at once, and must not change the block being made)
+          ui::after_frame(fn() {
+            guard !gone.v else { return }
+            md_image_read(src, from, path, fn(b) {
+              guard !gone.v else { return }
+              match b {
+                Some(bytes) => {
+                  md_images_made.v += 1
+                  let key = "mem:md-image/" + md_images_made.v.to_string()
+                  ui::add_image(key, bytes)
+                  read.size = md_image_size(bytes, key)
+                  read.shown.set(key)
+                }
+                Option::None => read.shown.set("!")
+              }
+            })
+          })
+        }
+        md_image_node(d, read)
+      },
+      image: Option::None,
+    })
+  }
+}

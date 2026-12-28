@@ -4,7 +4,8 @@ import "grant_proto"
 import "host_devices"
 import "host_runtime"
 import "proc"
-import "sqlite_ffi"
+import "sql_db"
+import "station_sys"
 
 extern "C" fn setenv(name : Ptr, v : Ptr, overwrite : Int) -> Int
 extern "C" fn chmod(path : Ptr, mode : Int) -> Int
@@ -79,7 +80,7 @@ fn write_fake_adb_pair_script(w : World, path : String) -> Unit {
   "echo \"unsupported fake adb arg: $*\" >&2\n" +
   "exit 1\n"
   debug_assert(fs_write(w, path, script).is_ok(), "write fake adb script")
-  let _ = chmod(path.as_cstr(), 493)
+  let _ = unsafe { chmod(path.as_cstr(), 493) }
   let _ = path.length()
 }
 
@@ -282,12 +283,12 @@ fn spawn_real_wire_phone_worker(
 
 fn generate_test_rsa_keypair(w : World, priv_path : String, pub_pem_path : String) -> Unit {
   let a1 : Array[String] = ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", priv_path]
-  let c1 = match proc::child_spawn(w, move a1, proc::spawn_options()) { Ok(c) => c; Err(e) => { debug_assert(false, e); return } }
+  let c1 = match proc::child_spawn(w, move a1, proc::spawn_options()) { Ok(c) => c; Err(e) => { debug_assert(false, e.to_string()); return } }
   proc::child_close_stdin(w, c1)
   debug_assert(proc::child_wait(w, c1).is_ok(), "openssl genpkey")
   proc::child_close(w, c1)
   let a2 : Array[String] = ["openssl", "pkey", "-in", priv_path, "-pubout", "-out", pub_pem_path]
-  let c2 = match proc::child_spawn(w, move a2, proc::spawn_options()) { Ok(c) => c; Err(e) => { debug_assert(false, e); return } }
+  let c2 = match proc::child_spawn(w, move a2, proc::spawn_options()) { Ok(c) => c; Err(e) => { debug_assert(false, e.to_string()); return } }
   proc::child_close_stdin(w, c2)
   debug_assert(proc::child_wait(w, c2).is_ok(), "openssl pkey -pubout")
   proc::child_close(w, c2)
@@ -295,17 +296,17 @@ fn generate_test_rsa_keypair(w : World, priv_path : String, pub_pem_path : Strin
 
 fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> Unit {
   let db = temp_db_path(w, "phone_rev_e2e")
-  let ws_dir = "/tmp/stillfail-phone-rev-ws-" + clock_monotonic_us().to_string()
-  let _ = mkdir(ws_dir.as_cstr(), 493)
+  let ws_dir = station_sys::tmpdir() + "/stillfail-phone-rev-ws-" + clock_monotonic_us().to_string()
+  let _ = unsafe { mkdir(ws_dir.as_cstr(), 493) }
   let _ = ws_dir.length()
   let fake_adb_path = ws_dir + "/fake-adb.sh"
   write_fake_adb_pair_script(w, fake_adb_path)
-  let _ = setenv("STILLFAIL_ADB".as_cstr(), fake_adb_path.as_cstr(), 1)
+  let _ = unsafe { setenv("STILLFAIL_ADB".as_cstr(), fake_adb_path.as_cstr(), 1) }
   let _ = fake_adb_path.length()
   let priv_key = ws_dir + "/adbkey"
   let pub_pem = ws_dir + "/adbkey.pub.pem"
   generate_test_rsa_keypair(w, priv_key, pub_pem)
-  let _ = setenv("STILLFAIL_ADB_KEY".as_cstr(), priv_key.as_cstr(), 1)
+  let _ = unsafe { setenv("STILLFAIL_ADB_KEY".as_cstr(), priv_key.as_cstr(), 1) }
   let _ = priv_key.length()
   debug_assert(fs_write(w, ws_dir + "/rev.bin", "hello-phone!").is_ok(), "write rev.bin")
 
@@ -467,13 +468,17 @@ fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> 
     // Verify production outbox replay already edited & closed the card in `entries` + `closed_cards`!
     let chk_card = match host_devices::DevicesStore::open(db, "ws-1") { Ok(st) => st; Err(e) => { debug_assert(false, e); return } }
     debug_assert(chk_card.card_outcome_heads_count() == Ok(0), "production decide drained card_outbox_head")
-    let edit_stmt = match chk_card.db.prepare("SELECT card FROM entries WHERE thread=101 AND kind='edit' ORDER BY n DESC LIMIT 1") {
-      Ok(st) => st
-      Err(_) => { debug_assert(false, "prepare edit check"); return }
-    }
-    debug_assert(edit_stmt.step() == sqlite_ffi::SQLITE_ROW, "production decide wrote edit entry for card")
-    let dec_edit_card = edit_stmt.column_text(0)
-    let _ = edit_stmt.finalize()
+    let mut has_dec_edit = false
+    let mut dec_edit_card = ""
+    debug_assert(chk_card.db.each_row_while(
+      "SELECT card FROM entries WHERE thread=101 AND kind='edit' ORDER BY n DESC LIMIT 1",
+      [],
+      fn(row : sql_db::RowCursor) -> Bool {
+        has_dec_edit = true
+        dec_edit_card = row.str(0)
+        false
+      },
+    ).is_ok() && has_dec_edit, "production decide wrote edit entry for card")
     debug_assert(dec_edit_card.contains("\"status\":\"granted\"") && dec_edit_card.contains("\"scope\":\"idle\""), "card edit carries granted/idle outcome: " + dec_edit_card)
     chk_card.close()
 
@@ -587,11 +592,11 @@ fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> 
       Err(e) => debug_assert(false, "start_phone_send failed: " + e)
     }
 
-    // P0 + P1-4: Public `open_authorized_phone_adb` live stream cut IMMEDIATELY on local revoke (0 fd leak)!
+    // P0 + P1-4: A chat's live ADB stream cut IMMEDIATELY on local revoke (0 fd leak)!
     let fds_before = host_devices::os_count_open_fds()
-    let (live_fd, _live_tok) = match svc.open_authorized_phone_adb(w, "sess-1", "ws-1", "", None, 2000L) {
+    let (live_fd, _live_tok) = match svc.open_phone_reverse_tunnel(w, phone_key, "ws-1", "sess-1", gid, "connect", None, 2000L) {
       Ok(p) => p
-      Err(e) => { debug_assert(false, "open_authorized_phone_adb failed: " + e); return }
+      Err(e) => { debug_assert(false, "open_phone_reverse_tunnel failed: " + e); return }
     }
     debug_assert(tcp_write(w, live_fd, "PING") == 4 && tcp_read(w, live_fd, 16) == "PING", "production ADB stream alive")
 
@@ -626,13 +631,17 @@ fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> 
     debug_assert(tcp_read(w, live_fd, 16) == "", "production ADB stream cut IMMEDIATELY on revoke")
     tcp_close(w, live_fd)
     let chk_rev = match host_devices::DevicesStore::open(db, "ws-1") { Ok(st) => st; Err(e) => { debug_assert(false, e); return } }
-    let rev_edit_st = match chk_rev.db.prepare("SELECT card FROM entries WHERE thread=101 AND kind='edit' ORDER BY n DESC LIMIT 1") {
-      Ok(st) => st
-      Err(_) => { debug_assert(false, "prepare rev edit"); return }
-    }
-    debug_assert(rev_edit_st.step() == sqlite_ffi::SQLITE_ROW, "production revoke wrote edit entry")
-    let rev_card_json = rev_edit_st.column_text(0)
-    let _ = rev_edit_st.finalize()
+    let mut has_rev_edit = false
+    let mut rev_card_json = ""
+    debug_assert(chk_rev.db.each_row_while(
+      "SELECT card FROM entries WHERE thread=101 AND kind='edit' ORDER BY n DESC LIMIT 1",
+      [],
+      fn(row : sql_db::RowCursor) -> Bool {
+        has_rev_edit = true
+        rev_card_json = row.str(0)
+        false
+      },
+    ).is_ok() && has_rev_edit, "production revoke wrote edit entry")
     debug_assert(rev_card_json.contains("\"status\":\"ended\"") && rev_card_json.contains("\"why\":\"已收回\""), "revoke card edit: " + rev_card_json)
     chk_rev.close()
 
@@ -643,7 +652,7 @@ fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> 
     }
     let arch_gid = match grant_proto::PhoneRequestRecord::from_json(du_arch) { Ok(r) => r.id; Err(e) => { debug_assert(false, e); return } }
     debug_assert(svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", "{\"adb\":{\"op\":\"decide\",\"request\":\"" + arch_gid + "\",\"scope\":\"hour\"}}", req_tok).status == 200, "approve arch grant")
-    let (arch_fd, _arch_tok) = match svc.open_authorized_phone_adb(w, "sess-arch", "ws-1", "", None, 2000L) {
+    let (arch_fd, _arch_tok) = match svc.open_phone_reverse_tunnel(w, phone_key, "ws-1", "sess-arch", arch_gid, "connect", None, 2000L) {
       Ok(p) => p
       Err(e) => { debug_assert(false, e); return }
     }

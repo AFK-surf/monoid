@@ -50,7 +50,7 @@ fn quote_dragged_over() -> (String, String) {
 ///|
 test "dragged over from the words before a quote's card to the words after it, what is picked holds those two alone, as the old card's words were none of what is picked" {
   let (picked, quoted) = quote_dragged_over()
-  // (the card lends a picker that picks none: mbui's ui keeps the words of what is so lent out of what is picked)
+  // (the card lends a picker that picks none: Invar's ui keeps the words of what is so lent out of what is picked)
   if !(picked == "正文在前\n正文在后") { panic("assert_eq failed at quote_card_node_wbtest.mbt:60: " + quoted) }
 }
 
@@ -127,77 +127,6 @@ test "quote_plain_words: drops Markdown's emphasis, code marks and a line's head
 }
 
 ///|
-test "comma_quote_tile_node: omits empty author row, rounds focus ring, and lights passage ink on hover" {
-  let mut card_with_author : Option[view::View] = Option::None
-  let mut card_no_author : Option[view::View] = Option::None
-  let tr = ui::Tester::new(fn(c) { begin(c) |> ignore }, tree=fn(root) {
-    ui::set_tree_theme(ui_theme_now)
-    set_comma_look(true)
-    let tips = TipLayer::new(fn() { Some(root) })
-    root.box(fn(page) {
-      page.width(.Is(Some(360.0)), loc="src/controls/quote_card_node_wbtest.pion@ui").padding(.Is((16.0, 24.0, 16.0, 24.0)), loc="src/controls/quote_card_node_wbtest.pion@ui").gap(.Is(16.0), loc="src/controls/quote_card_node_wbtest.pion@ui") |> ignore
-      card_with_author = Some(quote_card_node(page, tips, fn() { "Ana" }, fn() { "点击可跳转的引用" }, fn() { "person" }, fn() { "" }, fn() { true }, fn() { }, loc="src/controls/quote_card_node_wbtest.pion@ui"))
-      card_no_author = Some(quote_card_node(page, tips, fn() { "" }, fn() { "没有作者的引用" }, fn() { "person" }, fn() { "" }, fn() { false }, fn() { }, loc="src/controls/quote_card_node_wbtest.pion@ui"))
-    }, loc="src/controls/quote_card_node_wbtest.pion@ui")
-    |> ignore
-  }, w=400.0, h=300.0, platform=0, loc="src/controls/quote_card_node_wbtest.pion@ui")
-  tr.run_for(ui::move_most_ms)
-  let tree = collections::opt_unwrap(ui::view_tree())
-  let h_of = fn(v : Option[view::View]) -> Double {
-    let id = collections::opt_unwrap(v).id()
-    match collections::arr_iter(tree.drawn()).find_first(fn(d) { d.id == id }) {
-      Some(d) => d.h
-      Option::None => 0.0
-    }
-  }
-  let h_with = h_of(card_with_author)
-  let h_without = h_of(card_no_author)
-  if !(h_with > h_without + 8.0) {
-    set_comma_look(false)
-    panic("empty author row still occupies space: with=\{h_with}, without=\{h_without}")
-  }
-  let card_id = collections::opt_unwrap(card_with_author).id()
-  let btn = tr.get(.Button, label=t("web-main.quote.jump"))
-  let mut btn_radius_ok = false
-  for d in tree.drawn() {
-    if d.id != card_id && (d.x - btn.rect.0).abs() < 0.5 && (d.y - btn.rect.1).abs() < 0.5 && (d.w - btn.rect.2).abs() < 0.5 && (d.h - btn.rect.3).abs() < 0.5 && (d.radius - comma_float_corner).abs() < 0.01 {
-      btn_radius_ok = true
-      break
-    }
-  }
-  if !btn_radius_ok {
-    set_comma_look(false)
-    panic("comma_quote_tile_node button missing comma_float_corner radius")
-  }
-  let word_ink = fn(s : String) -> Int64 {
-    let t2 = collections::opt_unwrap(ui::view_tree())
-    for d in t2.drawn() {
-      if d.runs.length() > 0 && d.runs[0].text == s {
-        return d.ink
-      }
-    }
-    0L
-  }
-  let idle_ink = word_ink("点击可跳转的引用")
-  if idle_ink != theme().p.subtle {
-    set_comma_look(false)
-    panic("expected idle passage ink subtle, got \{idle_ink}")
-  }
-  tr.move_to(btn.rect.0 + btn.rect.2 / 2.0, btn.rect.1 + btn.rect.3 / 2.0)
-  tr.run_for(ui::move_most_ms)
-  let hover_ink = word_ink("点击可跳转的引用")
-  if hover_ink != theme().p.text {
-    set_comma_look(false)
-    panic("expected hovered passage ink text, got \{hover_ink}")
-  }
-  if !(tr.audit() == []) {
-    set_comma_look(false)
-    panic("comma_quote_tile_node audit failed")
-  }
-  set_comma_look(false)
-}
-
-///|
 test "quote_card_node and composer_quote_card_node: blank line between paragraphs collapses so line 2 draws next paragraph with clean audit" {
   let sample = "第一段：\n\n• 列表项一\n• 列表项二"
   let comment = ui::Field::new()
@@ -220,7 +149,7 @@ test "quote_card_node and composer_quote_card_node: blank line between paragraph
     if !(preview.0.contains("第一段：\n• 列表项一")) { panic("assertion failed at quote_card_node_wbtest.mbt:169: line 2 draws next paragraph without blank line: \{utf16::debug_quote(preview.0)}") }
     if preview.0.contains("\n\n") { panic("assertion failed at quote_card_node_wbtest.mbt:173: no consecutive blank line in preview: \{utf16::debug_quote(preview.0)}") }
   }
-  if !(tr.audit() == []) { panic("assert_eq failed at quote_card_node_wbtest.mbt:175: audit clean") }
+  { let faults = tr.audit(); if !(faults == []) { panic("assert_eq failed at quote_card_node_wbtest.mbt:175: audit clean: \{faults.join(" | ")}") } }
 }
 
 ///|
@@ -288,4 +217,290 @@ test "quote_card_node and panel_said_row_node follow the configured text face wh
   if !(run_w(styled, "目录里的消息预览文字") > plain_said + 8.0) { panic("assertion failed at quote_card_node_wbtest.mbt:277: expected true") }
   if !(word_w(styled, "5 分钟前") == plain_ago) { panic("assert_eq failed at quote_card_node_wbtest.mbt:278") }
   if !(styled.audit() == []) { panic("assert_eq failed at quote_card_node_wbtest.mbt:279") }
+}
+
+///|
+/// A page 400 wide in Comma's look holding one message quote (quote_card_node) as `make` makes it, its picture (where
+/// it has one) a 64 square of its own; the Tester once it has come in, and the card's node.
+fn comma_tile_tester(make : (view::View, TipLayer) -> view::View) -> (ui::Tester, view::View) {
+  let mut card : Option[view::View] = Option::None
+  let tr = ui::Tester::new(fn(c) { begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    set_comma_look(true)
+    let tips = TipLayer::new(fn() { Some(root) })
+    root.box(fn(page) {
+      page.width(.Is(Some(400.0)), loc="src/controls/quote_card_node_wbtest.pion@ui").padding(.Is((16.0, 24.0, 16.0, 24.0)), loc="src/controls/quote_card_node_wbtest.pion@ui") |> ignore
+      card = Some(make(page, tips))
+    }, loc="src/controls/quote_card_node_wbtest.pion@ui")
+    |> ignore
+  }, w=440.0, h=320.0, platform=0, loc="src/controls/quote_card_node_wbtest.pion@ui")
+  tr.run_for(ui::move_most_ms)
+  (tr, collections::opt_unwrap(card))
+}
+
+///|
+fn comma_tile_picture(b : view::View) -> Unit {
+  b.box(fn(p) {
+    p
+    .width(.Is(Some(64.0)), loc="src/controls/quote_card_node_wbtest.pion@ui")
+    .height(.Is(Some(64.0)), loc="src/controls/quote_card_node_wbtest.pion@ui")
+    .radius(.Is(comma_quote_picture_corner), loc="src/controls/quote_card_node_wbtest.pion@ui")
+    .ground(.Is(0xFF336699L), loc="src/controls/quote_card_node_wbtest.pion@ui")
+    |> ignore
+  }, loc="src/controls/quote_card_node_wbtest.pion@ui")
+  |> ignore
+}
+
+///|
+fn comma_drawn_of(v : view::View) -> (Double, Double, Double, Double, Double) {
+  let tree = collections::opt_unwrap(ui::view_tree())
+  match collections::arr_iter(tree.drawn()).find_first(fn(d) { d.id == v.id() }) {
+    Some(d) => (d.x, d.y, d.w, d.h, d.radius)
+    Option::None => {
+      set_comma_look(false)
+      panic("not drawn")
+    }
+  }
+}
+
+///|
+fn comma_words_at(tr : ui::Tester, s : String) -> Option[(Double, Double, Double, Double)] {
+  let mut found : Option[(Double, Double, Double, Double)] = Option::None
+  for w in tr.words() {
+    if w.0 == s {
+      if found is Some(_) {
+        set_comma_look(false)
+        panic("\{s} drawn twice")
+      }
+      found = Some((w.1, w.2, w.3, w.4))
+    }
+  }
+  found
+}
+
+///|
+test "comma quote tile: its picture's corner concentric with the tile's, the same as the old card's picture's in Comma's scale" {
+  if !((comma_quote_picture_corner - 6.0).abs() < 0.001) { panic("comma_quote_picture_corner \{comma_quote_picture_corner}") }
+  if !((comma_quote_picture_corner - (comma_float_corner - comma_quote_tile_pic_pad)).abs() < 0.001) { panic("not concentric") }
+}
+
+///|
+fn sf_theme_line() -> Int64 {
+  theme().p.line
+}
+
+///|
+test "default look: a quote with a picture or a word said keeps the old card, its mark and all" {
+  let tr = ui::Tester::new(fn(c) { begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    set_comma_look(false)
+    let tips = TipLayer::new(fn() { Some(root) })
+    root.box(fn(page) {
+      page.width(.Is(Some(400.0)), loc="src/controls/quote_card_node_wbtest.pion@ui") |> ignore
+      quote_card_node(page, tips, fn() { "Ana" }, fn() { "先把签名核对一遍" }, fn() { "person" }, fn() { "这句再看看" }, fn() { true }, fn() { }, pictured=fn() { true }, picture=comma_tile_picture, loc="src/controls/quote_card_node_wbtest.pion@ui") |> ignore
+    }, loc="src/controls/quote_card_node_wbtest.pion@ui")
+    |> ignore
+  }, w=440.0, h=400.0, platform=0, loc="src/controls/quote_card_node_wbtest.pion@ui")
+  tr.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  if !collections::arr_iter(tree.drawn()).any(fn(d) { tree.drawn_name(d.id) == "/icon/quote-open/" }) {
+    panic("default look lost the old card's mark")
+  }
+  if !(comma_words_at(tr, "这句再看看") is Some(_)) { panic("default look lost what is said") }
+}
+
+///|
+test "comma quote tile of a picture alone: the picture with the same room all round it, no words, nothing leading" {
+  let mut pic : Option[view::View] = Option::None
+  let (tr, card) = comma_tile_tester(fn(page, tips) {
+    quote_card_node(page, tips, fn() { "" }, fn() { "" }, fn() { "agent" }, fn() { "" }, fn() { true }, fn() { }, pictured=fn() { true }, picture=fn(b) {
+      comma_tile_picture(b)
+      pic = collections::arr_get(b.kids(), b.kids().length() - 1)
+    }, loc="src/controls/quote_card_node_wbtest.pion@ui")
+  })
+  let c = comma_drawn_of(card)
+  let p = comma_drawn_of(collections::opt_unwrap(pic))
+  let pad = comma_quote_tile_pic_pad
+  let words = tr.words().length()
+  let buttons = tr.all(.Button, label=t("web-main.quote.jump")).length()
+  let faults = tr.audit()
+  set_comma_look(false)
+  if !((p.0 - c.0 - pad).abs() < 0.5 && (p.1 - c.1 - pad).abs() < 0.5 && (c.1 + c.3 - p.1 - p.3 - pad).abs() < 0.5) {
+    panic("tile \{c.0},\{c.1} \{c.2}x\{c.3}, picture \{p.0},\{p.1} \{p.2}x\{p.3}")
+  }
+  if words != 0 || buttons != 0 { panic("words \{words}, jump buttons \{buttons}") }
+  if !(faults == []) { panic("audit: " + faults.join(" | ")) }
+}
+
+///|
+/// Whether `name` is drawn in the tree now.
+fn comma_drawn_named(name : String) -> Bool {
+  let tree = collections::opt_unwrap(ui::view_tree())
+  collections::arr_iter(tree.drawn()).any(fn(d) { tree.drawn_name(d.id) == name })
+}
+
+///|
+/// The words drawn that hold `part`, with their ink.
+fn comma_words_holding(part : String) -> Option[(String, Int64)] {
+  let tree = collections::opt_unwrap(ui::view_tree())
+  for d in tree.drawn() {
+    let all = collections::arr_map(d.runs, fn(r) { r.text }).join("")
+    if all.contains(part) {
+      return Some((all, d.ink))
+    }
+  }
+  Option::None
+}
+
+///|
+test "comma quote tile: the old card's head, its mark and whose it is on the passage's line, no one named no colon; lit under the pointer, its ring the tile's corner" {
+  let mut with_author : Option[view::View] = Option::None
+  let (tr, _) = comma_tile_tester(fn(page, tips) {
+    page.gap(.Is(16.0), loc="src/controls/quote_card_node_wbtest.pion@ui").lines_up(.Is(Some(.End)), loc="src/controls/quote_card_node_wbtest.pion@ui") |> ignore
+    with_author = Some(quote_card_node(page, tips, fn() { "Ana" }, fn() { "点击可跳转的**引用**" }, fn() { "person" }, fn() { "" }, fn() { true }, fn() { }, loc="src/controls/quote_card_node_wbtest.pion@ui"))
+    quote_card_node(page, tips, fn() { "" }, fn() { "没有作者的引用" }, fn() { "person" }, fn() { "" }, fn() { false }, fn() { }, loc="src/controls/quote_card_node_wbtest.pion@ui")
+  })
+  let named = t("web-main.quote.author", args=[("author", "Ana")])
+  let mark = comma_drawn_named("/icon/quote-open/")
+  let with_words = comma_words_holding("点击可跳转的引用")
+  let without = comma_words_holding("没有作者的引用")
+  let c = comma_drawn_of(collections::opt_unwrap(with_author))
+  let btn = tr.get(.Button, label=t("web-main.quote.jump"))
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let ring = collections::arr_iter(tree.drawn()).any(fn(d) { (d.x - btn.rect.0).abs() < 0.5 && (d.y - btn.rect.1).abs() < 0.5 && (d.w - btn.rect.2).abs() < 0.5 && (d.h - btn.rect.3).abs() < 0.5 && (d.radius - comma_float_corner).abs() < 0.01 })
+  let idle = collections::opt_map(with_words, fn(w) { w.1 }).unwrap_or(0L)
+  tr.move_to(btn.rect.0 + btn.rect.2 / 2.0, btn.rect.1 + btn.rect.3 / 2.0)
+  tr.run_for(ui::move_most_ms)
+  let lit = collections::opt_map(comma_words_holding("点击可跳转的引用"), fn(w) { w.1 }).unwrap_or(0L)
+  let faults = tr.audit()
+  set_comma_look(false)
+  if !mark { panic("no quote mark") }
+  match with_words {
+    Some((all, _)) => if !(all == named + "点击可跳转的引用") { panic("named: " + all) }
+    None => panic("passage not drawn")
+  }
+  match without {
+    Some((all, _)) => if all != "没有作者的引用" { panic("no one named: " + all) }
+    None => panic("unnamed passage not drawn")
+  }
+  if !(c.2 < comma_quote_tile_most - 1.0) { panic("short tile stretched to \{c.2}") }
+  if !ring { panic("its focus ring not the tile's corner") }
+  if lit == idle { panic("not lit under the pointer: \{idle} -> \{lit}") }
+  if !(faults == []) { panic("audit: " + faults.join(" | ")) }
+}
+
+///|
+test "comma quote tile: a pin's mark and first line, its tip its words whole where it leads nowhere; what is said straight under what it quotes, no hairline" {
+  let (tr, card) = comma_tile_tester(fn(page, tips) {
+    page.gap(.Is(16.0), loc="src/controls/quote_card_node_wbtest.pion@ui").lines_up(.Is(Some(.End)), loc="src/controls/quote_card_node_wbtest.pion@ui") |> ignore
+    quote_card_node(page, tips, fn() { "发布说明 · 标记 2" }, fn() { "第一行\n第二行" }, fn() { "page" }, fn() { "" }, fn() { false }, fn() { }, loc="src/controls/quote_card_node_wbtest.pion@ui") |> ignore
+    quote_card_node(page, tips, fn() { "Ana" }, fn() { "先把签名核对一遍" }, fn() { "person" }, fn() { "这句再看看" }, fn() { true }, fn() { }, loc="src/controls/quote_card_node_wbtest.pion@ui")
+  })
+  let pin_mark = comma_words_at(tr, "2") is Some(_)
+  let first = comma_words_holding("第一行") is Some(_)
+  let second = comma_words_holding("第二行") is Some(_)
+  let c = comma_drawn_of(card)
+  let passage = match comma_words_holding("先把签名核对一遍") {
+    Some(_) => collections::arr_iter(tr.words()).find_first(fn(w) { w.0.contains("先把签名核对一遍") })
+    None => None
+  }
+  let said = comma_words_at(tr, "这句再看看")
+  let line = theme().p.line
+  let hair = collections::arr_iter(tr.drawn_rects()).any(fn(r) { r.4 == line && r.3 <= 0.6 && r.1 > c.1 && r.1 < c.1 + c.3 })
+  let faults = tr.audit()
+  set_comma_look(false)
+  if !(pin_mark && first && !second) { panic("pin: mark \{pin_mark} first \{first} second \{second}") }
+  match (passage, said) {
+    (Some(p), Some((x, y, _, h))) =>
+    if !(y >= p.2 + p.4 - 0.5 && y + h <= c.1 + c.3 && x >= c.0 + comma_quote_tile_pad - 0.5) { panic("what is said not under its passage in the tile") }
+    _ => panic("passage or what is said not drawn")
+  }
+  if hair { panic("a hairline between the passage and what is said") }
+  if !(faults == []) { panic("audit: " + faults.join(" | ")) }
+}
+
+///|
+test "comma quote tile with its picture: its head over it leads, the picture under it inset concentrically, its press its own" {
+  let jumped = []
+  let mut pic : Option[view::View] = Option::None
+  let (tr, card) = comma_tile_tester(fn(page, tips) {
+    quote_card_node(page, tips, fn() { "Ana" }, fn() { "先把签名核对一遍" }, fn() { "person" }, fn() { "" }, fn() { true }, fn() { jumped.push(1) }, pictured=fn() { true }, picture=fn(b) {
+      comma_tile_picture(b)
+      pic = collections::arr_get(b.kids(), b.kids().length() - 1)
+    }, loc="src/controls/quote_card_node_wbtest.pion@ui")
+  })
+  let c = comma_drawn_of(card)
+  let p = comma_drawn_of(collections::opt_unwrap(pic))
+  let head = collections::arr_iter(tr.words()).find_first(fn(w) { w.0.contains("先把签名核对一遍") })
+  let btn = tr.get(.Button, label=t("web-main.quote.jump"))
+  let mark = comma_drawn_named("/icon/quote-open/")
+  tr.tap(p.0 + p.2 / 2.0, p.1 + p.3 / 2.0)
+  tr.run_for(ui::move_most_ms)
+  let jumped_on_picture = jumped.length()
+  tr.tap(btn.rect.0 + btn.rect.2 / 2.0, btn.rect.1 + btn.rect.3 / 2.0)
+  tr.run_for(ui::move_most_ms)
+  let faults = tr.audit()
+  set_comma_look(false)
+  if !mark { panic("no quote mark") }
+  match head {
+    Some(w) => if !(p.1 >= w.2 + w.4) { panic("picture not under its head") }
+    None => panic("head not drawn")
+  }
+  if !((c.4 - comma_float_corner).abs() < 0.01 && (p.0 - c.0 - comma_quote_tile_pic_pad).abs() < 0.5 && (c.1 + c.3 - p.1 - p.3 - comma_quote_tile_pic_pad).abs() < 0.5) {
+    panic("picture not inset by \{comma_quote_tile_pic_pad}: card \{c.0},\{c.1} \{c.2}x\{c.3}, picture \{p.0},\{p.1} \{p.2}x\{p.3}")
+  }
+  if !(btn.rect.1 + btn.rect.3 <= p.1 + 0.5) { panic("the jump button reaches over the picture") }
+  if jumped_on_picture != 0 || jumped.length() != 1 { panic("jumps: picture \{jumped_on_picture}, all \{jumped.length()}") }
+  if !(faults == []) { panic("audit: " + faults.join(" | ")) }
+}
+
+///|
+test "comma quote tile: a pointer anywhere on it is on it (its words, what is said about it, one leading nowhere), the arrow kept" {
+  let (tr, card) = comma_tile_tester(fn(page, tips) {
+    quote_card_node(page, tips, fn() { "Ana" }, fn() { "先把签名核对一遍" }, fn() { "person" }, fn() { "这句再看看" }, fn() { false }, fn() { }, loc="src/controls/quote_card_node_wbtest.pion@ui")
+  })
+  let c = comma_drawn_of(card)
+  let said = comma_words_at(tr, "这句再看看")
+  let points = match said {
+    Some((x, y, w, h)) => [(x + w / 2.0, y + h / 2.0), (c.0 + c.2 - 4.0, c.1 + c.3 / 2.0), (c.0 + 4.0, c.1 + 4.0)]
+    Option::None => {
+      set_comma_look(false)
+      panic("what is said not drawn")
+    }
+  }
+  for p in points {
+    tr.move_to(p.0, p.1)
+    tr.run_for(ui::move_most_ms)
+    let on = card.pointed_in()
+    let cursor = tr.cursor()
+    if !on || !(cursor == view::Cursor::Arrow) {
+      set_comma_look(false)
+      panic("at \{p.0},\{p.1}: on it \{on}, arrow \{cursor == view::Cursor::Arrow}")
+    }
+  }
+  // (off it: not on it)
+  tr.move_to(c.0 + c.2 + 6.0, c.1 + c.3 + 6.0)
+  tr.run_for(ui::move_most_ms)
+  let off = card.pointed_in()
+  set_comma_look(false)
+  if off { panic("on it with the pointer off it") }
+}
+
+///|
+test "quoted media width leaves equal room on both sides" {
+  let saved = comma_look_now()
+  let mut pic : Option[view::View] = None
+  let (t, card) = comma_tile_tester(fn(page, tips) {
+    quote_card_node(page, tips, fn() { "Gemini 4 Neon · high" }, fn() { "pion-tooling-after-1440-zh-section.png" }, fn() { "agent" }, fn() { "" }, fn() { false }, fn() {}, pictured=fn() { true }, picture_width=fn() { Some(200.0) }, picture=fn(b) {
+      comma_tile_picture(b)
+      pic = collections::arr_get(b.kids(), b.kids().length() - 1)
+      collections::opt_unwrap(pic).width(.Is(Some(200.0))) |> ignore
+    })
+  })
+  let c = comma_drawn_of(card)
+  let p = comma_drawn_of(collections::opt_unwrap(pic))
+  let faults = t.audit()
+  set_comma_look(saved)
+  if (c.2 - p.2 - 12.0).abs() >= 0.5 || (p.0 - c.0 - 6.0).abs() >= 0.5 { panic("asymmetric quoted picture") }
+  if faults != [] { panic(faults.join("\n")) }
 }

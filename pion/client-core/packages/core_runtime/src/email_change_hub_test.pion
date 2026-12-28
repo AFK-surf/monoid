@@ -1,0 +1,271 @@
+// A station's `/events` stream the Hub carries is served as the credential of its OPEN for as long as it is open: a
+// credential of another email (or role) takes effect on it only as a new stream is opened with it.
+
+import "base_codec"
+import "sync"
+
+fn emh_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("email change hub: " + msg) }
+}
+
+let EMH_URL : String = "ws://localhost:8000/v1/hub/ws"
+
+/// The Hub and the cloud's grants as this device reaches them. Each `/events` stream opened and let go of is said in
+/// `log`: `open <sid> <credential>`, `reset <sid>`.
+struct EmhHub {
+  h : Harness
+  /// What the cloud grants as a member's credential now.
+  mut credential : String
+  /// Whether an `/events` stream opened now is left unanswered (its stream IDs in `waiting`).
+  mut hold : Bool
+  waiting : Array[Int64]
+  events : Array[Int64]
+  log : Array[String]
+  /// The reads of a station's marks asked on the Hub.
+  mut marks : Int
+  /// What the device sent on the Hub's socket, by kind, for a failure's words.
+  heard : Array[String]
+  said : Array[(Option[String], Option[Bytes])]
+}
+
+fn EmhHub::frame(self : EmhHub, frame : sync::HubFrame) -> Unit {
+  match sync::hub_encode(frame) {
+    Some(b) => self.said.push((None, Some(b)))
+    None => panic("email change hub: invalid frame")
+  }
+}
+
+fn EmhHub::answer(self : EmhHub, sid : Int64, flags : Int, body : String) -> Unit {
+  let meta = "{\"status\":200,\"headers\":[[\"content-type\",\"text/event-stream\"]]}".to_bytes()
+  self.frame(sync::HubFrame::{ kind: sync::HUB_RES, flags, sid, payload: emh_join([sync::hub_number(meta.length().to_int64(), 4), meta, body.to_bytes()]) })
+}
+
+fn emh_join(parts : Array[Bytes]) -> Bytes {
+  let mut n = 0
+  for p in parts { n += p.length() }
+  let out = Bytes::new(n)
+  let mut at = 0
+  for p in parts {
+    for i in 0..<p.length() { out[at + i] = p[i] }
+    at += p.length()
+  }
+  out
+}
+
+fn emh_text(j : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn emh_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("email change hub: not JSON: " + text)
+  }
+}
+
+/// What the device sent on the Hub's socket, answered.
+fn EmhHub::sent(self : EmhHub, c : HeldCall) -> Unit {
+  let text = emh_text(c.args, "text")
+  if text != "" {
+    let frame = emh_json(text)
+    self.heard.push(emh_text(frame, "type"))
+    match emh_text(frame, "type") {
+      "hello" => self.said.push((Some("{\"type\":\"welcome\",\"caps\":[\"streams-v1\"]}"), None))
+      "client.stations" => self.said.push((Some("{\"type\":\"client.stations.ok\",\"id\":\"" + emh_text(frame, "id") + "\",\"workspace\":\"" + IT_WS1 +
+        "\",\"stations\":[{\"station\":\"" + IT_ST1 + "\",\"status\":\"online\"}]}"), None))
+      _ => ()
+    }
+    return
+  }
+  let frame = match c.bytes {
+    Some(b) => match sync::hub_decode(b) { Some(f) => f; None => return }
+    None => return
+  }
+  self.heard.push("frame " + frame.kind.to_string())
+  if frame.kind == sync::HUB_RST {
+    for sid in self.events {
+      if sid == frame.sid { self.log.push("reset " + sid.to_string()) }
+    }
+    return
+  }
+  if frame.kind != sync::HUB_OPEN { return }
+  let meta = match sync::hub_open_payload(frame.payload) {
+    Some(o) => emh_json(o.meta.text)
+    None => panic("email change hub: an OPEN unread")
+  }
+  if emh_text(meta, "path").starts_with("/admin/api/events") {
+    self.events.push(frame.sid)
+    self.log.push("open " + frame.sid.to_string() + " " + emh_text(meta, "credential"))
+    if self.hold { self.waiting.push(frame.sid) } else { self.open(frame.sid) }
+  } else {
+    let path = emh_text(meta, "path")
+    if path.contains("/chats?marks=1") { self.marks += 1 }
+    self.answer(frame.sid, sync::HUB_FIN, if path.contains("marks=1") {
+      "{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[]}"
+    } else if path.contains("/chats?shared=1") {
+      "[]"
+    } else {
+      "{}"
+    })
+  }
+}
+
+/// An `/events` stream answered by the station, its first event told.
+fn EmhHub::open(self : EmhHub, sid : Int64) -> Unit {
+  self.answer(sid, sync::HUB_SSE_PRIO, "id: abcdef.1\nevent: overview\ndata: {}\n\n")
+}
+
+/// Everything held answered, the clock moved on `turns` tenths of a second.
+fn EmhHub::run(self : EmhHub, turns : Int) -> Unit {
+  let h = self.h
+  for _ in 0..<turns {
+    let mut any = true
+    while any {
+      any = false
+      for i in 0..<h.held.length() {
+        let c = h.held[i]
+        if c.taken { continue }
+        let url = if c.op == "fetch" || c.op == "ws.open" { call_url(c) } else { "" }
+        if c.op == "ws.open" && url == EMH_URL {
+          c.taken = true
+          self.said.push((Some("{\"type\":\"challenge\",\"nonce\":\"nonce\"}"), None))
+          h.sh.answer(c.id, base_codec::json_obj([("id", base_codec::json_int(17))]))
+        } else if c.op == "ws.send" {
+          c.taken = true
+          self.sent(c)
+          h.sh.answer(c.id, base_codec::json_obj([]))
+        } else if c.op == "ws.next" && self.said.length() > 0 {
+          c.taken = true
+          match self.said.remove(0) {
+            (Some(text), _) => h.sh.answer(c.id, base_codec::json_obj([("text", base_codec::json_str(text))]))
+            (None, bytes) => h.sh.answer(c.id, base_codec::json_obj([("binary", base_codec::json_bool(true))]), bytes~)
+          }
+        } else if url.ends_with("/v1/hub/token") {
+          c.taken = true
+          h.reply(c, 200, "{\"hub_url\":\"" + EMH_URL + "\",\"client_id\":\"test\",\"token\":\"grant\",\"workspaces\":[\"" + IT_WS1 + "\"]}")
+        } else if url.ends_with("/credential") {
+          c.taken = true
+          h.reply(c, 200, "{\"credential\":\"" + self.credential + "\",\"issued_at\":1,\"expires_at\":4000000000,\"relay_url\":\"https://r1.example\"}")
+        } else if c.op == "ws.close" {
+          c.taken = true
+          h.sh.answer(c.id, base_codec::json_obj([]))
+        } else if c.op == "iroh.connect" {
+          c.taken = true
+          h.sh.refuse(c.id, "unreached")
+        } else {
+          continue
+        }
+        any = true
+      }
+      let _ = h.rt.run_ready()
+    }
+    pr_answer_store_and_binds(h)
+    h.rt.advance(100)
+  }
+}
+
+fn emh_me(email : String, role : String) -> String {
+  let me = emc_me(email, role=role)
+  me.slice(0, me.length() - 1) + ",\"hub_url\":\"" + EMH_URL + "\"}"
+}
+
+/// The workspace read again, its person `role` there.
+fn emh_workspace(h : Harness, role : String) -> Unit {
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) {
+    Some(c) => h.reply(c, 200, workspace_json(IT_WS1, [IT_ST1]).replace("\"owner\"", "\"" + role + "\""))
+    None => panic("email change hub: the workspace is not read")
+  }
+}
+
+/// A device whose station's stream the Hub carries, open with the credential `before`; its person is `role` there.
+fn emh_open(h : Harness, role : String) -> (RuntimeSession, EmhHub, sync::StationEvents) {
+  let hub = EmhHub::{ h, credential: "before", hold: false, waiting: [], events: [], log: [], marks: 0, heard: [], said: [] }
+  let sess = signed_in_session(h)
+  sess.core.set_viewer("alice@example.com", sub="u-a", role~)
+  read_me(h, sess)
+  rsm_answer_me(h, emh_me("alice@example.com", role))
+  emh_workspace(h, role)
+  let ev = match sess.core.station_events(IT_WS1 + "/" + IT_ST1) {
+    Some(e) => e
+    None => panic("email change hub: no station events")
+  }
+  for _ in 0..<300 {
+    if hub.log.length() > 0 { break }
+    hub.run(1)
+  }
+  hub.run(20)
+  emh_must(hub.log.length() == 1, "no stream open on the Hub before; the device said: " + hub.heard.join(", ") + "; held: " + hsr_held(h))
+  emh_must(hub.log == ["open " + hub.events[0].to_string() + " before"], "one stream open on the Hub before: " + hub.log.join(", ") + "; held: " + hsr_held(h))
+  (sess, hub, ev)
+}
+
+/// The credential replaced as `/v1/me` tells another email, or a role raised: a new stream opened with the new one while the one
+/// open goes on, let go of only once the new one is open.
+fn emh_replaced(email : String, was~ : String) -> Unit {
+  let h = Harness::new(hub_key=true)
+  let (sess, hub, _) = emh_open(h, was)
+  let old = hub.events[0].to_string()
+  hub.credential = "after"
+  hub.hold = true
+  read_me(h, sess)
+  rsm_answer_me(h, emh_me(email, "owner"))
+  hub.run(20)
+  let first = hub.log.join(", ")
+  let held = hsr_held(h)
+  let fresh = if hub.events.length() > 1 { hub.events[1].to_string() } else { "?" }
+  let one_open = first == "open " + old + " before, open " + fresh + " after"
+  let early = hub.marks
+  hub.hold = false
+  for sid in hub.waiting { hub.open(sid) }
+  hub.run(20)
+  let then = hub.log.join(", ")
+  let again = hub.marks - early
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+  emh_must(one_open, "no stream opened with the new credential beside the one open: " + first + "; the device said: " + hub.heard.join(", ") + "; held: " + held)
+  // (what the station said to the email before is read again on the new stream, and only for another email)
+  emh_must((again > 0) == (email != "alice@example.com"), "marks read again on the new stream: " + again.to_string())
+  emh_must(then == first + ", reset " + old, "the one from before let go of as the new one is open: " + then)
+}
+
+test "email change hub: another email has the station's stream opened again with the new credential, the old one on till then" {
+  emh_replaced("alice.new@example.com", was="owner")
+}
+
+test "email change hub: a role raised has the station's stream opened again with the new credential, the old one on till then" {
+  emh_replaced("alice@example.com", was="admin")
+}
+
+test "email change hub: a /v1/me saying the same opens no stream again" {
+  let h = Harness::new(hub_key=true)
+  let (sess, hub, _) = emh_open(h, "owner")
+  read_me(h, sess)
+  rsm_answer_me(h, emh_me("alice@example.com", "owner"))
+  hub.run(20)
+  let log = hub.log.join(", ")
+  let n = hub.log.length()
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+  emh_must(n == 1, "opened again for nothing: " + log)
+}
+
+test "email change hub: a role lowered lets go of the station's stream at once, none asked till the station admits the new credential" {
+  let h = Harness::new(hub_key=true)
+  let (sess, hub, ev) = emh_open(h, "owner")
+  let first = hub.log.join(", ")
+  read_me(h, sess)
+  rsm_answer_me(h, emh_me("alice@example.com", "admin"))
+  let gated = sess.core.membership.has_pending_auth_confirm(IT_WS1) && ev.is_paused_for_admission()
+  hub.run(20)
+  emh_workspace(h, "admin")
+  hub.run(20)
+  let paused = ev.is_paused_for_admission()
+  let then = hub.log.join(", ")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+  emh_must(gated && paused, "its stream waits to be admitted")
+  emh_must(then == first, "no stream asked meanwhile: " + then)
+}

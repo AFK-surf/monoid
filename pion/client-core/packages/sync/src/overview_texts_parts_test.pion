@@ -1,0 +1,153 @@
+// The projections an overview write joins of the texts its own text was made of (`store::OverviewTexts`) against the
+// same write made of the value alone: every column of `station_part` and `station_part_profiles`, byte for byte.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn ot_profile(i : Int, ver : Int) -> base_codec::Json {
+  let models : Array[base_codec::Json] = []
+  for m in 0..<20 {
+    models.push(base_codec::json_obj([
+      ("id", base_codec::json_str("model-" + m.to_string())),
+      ("ctx", base_codec::json_int(200000 + m)),
+      ("label", base_codec::json_str("Model \"" + m.to_string() + "\" 中\n")),
+    ]))
+  }
+  // (ids 7 and 8 the same: the projection keeps both, in order)
+  let id = if i == 8 { "p-7" } else { "p-" + i.to_string() }
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("ver", base_codec::json_int(ver)),
+    ("rate", base_codec::Json::Num(0.5, "0.50")),
+    ("check", base_codec::json_obj([("state", base_codec::json_str("ok")), ("at", base_codec::json_int64(1797277216878L))])),
+    ("models", base_codec::json_arr(models)),
+  ])
+}
+
+fn ot_overview(profiles : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("viewer", base_codec::Json::Null),
+    ("counts", base_codec::json_obj([("running", base_codec::json_int(3))])),
+    ("disk", base_codec::Json::Null),
+    ("drive", base_codec::Json::Null),
+    ("autoChats", base_codec::json_bool(true)),
+    ("features", base_codec::json_arr([base_codec::json_str("a"), base_codec::json_str("b")])),
+    ("connects", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("c")), ("kind", base_codec::json_str("slack"))])])),
+    ("profiles", base_codec::json_arr(profiles)),
+    ("sharing", base_codec::json_bool(false)),
+    ("mesh", base_codec::json_obj([("origin", base_codec::json_str("o")), ("state", base_codec::json_str("active"))])),
+    ("automaticDecisions", base_codec::Json::Null),
+    ("archiving", base_codec::json_obj([("days", base_codec::json_int(5))])),
+    ("updates", base_codec::json_arr([])),
+    ("context", base_codec::json_str("x")),
+    ("machineLogins", base_codec::json_arr([base_codec::json_int(1)])),
+    ("slackApps", base_codec::json_arr([base_codec::json_obj([("appId", base_codec::json_str("A1")), ("name", base_codec::json_str("App \"1\" 中"))])])),
+    ("connectDirectory", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("c")), ("rate", base_codec::Json::Num(0.5, "0.50"))])])),
+    ("telegramPairings", base_codec::json_str("not a list")),
+    ("connectRuntimeChange", base_codec::json_bool(true)),
+    ("weixinRegistrations", base_codec::json_arr([])),
+    ("comma", base_codec::json_bool(true)),
+    // (a key twice: `json_get` reads the first, the field list keeps both)
+    ("features", base_codec::json_arr([])),
+    ("slackApps", base_codec::json_arr([])),
+  ])
+}
+
+fn ot_profiles() -> Array[base_codec::Json] {
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<50 { ps.push(ot_profile(i, 1)) }
+  // (items with no text id: left out of `profiles`, kept in `profiled`)
+  ps.push(base_codec::Json::Null)
+  ps.push(base_codec::json_obj([("id", base_codec::json_int(9))]))
+  ps.push(base_codec::json_str("bare"))
+  ps
+}
+
+fn ot_columns(db : sql::Sql, station : String) -> Array[Option[String]] {
+  let out : Array[Option[String]] = []
+  for cold in [false, true] {
+    let table = if cold { "station_part_profiles" } else { "station_part" }
+    let cols = if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts", "brief"] }
+    let fields : Array[String] = []
+    for col in cols { fields.push(col + ", " + col + "_rev") }
+    match db.all("SELECT " + fields.join(", ") + " FROM " + table + " WHERE address = ?", params=[base_codec::json_str(station)]) {
+      sql::SqlResult::Ok(rs) if rs.length() == 1 => {
+        for i in 0..<rs[0].length() {
+          out.push(if rs[0][i] is base_codec::Json::Null { None } else { Some(base_codec::json_stringify(rs[0][i])) })
+        }
+      }
+      _ => panic("overview texts: no " + table + " row of " + station)
+    }
+  }
+  out
+}
+
+// Writes `value` to `with` joined of its texts and to `without` made of the value, `edited` as a patch says it.
+fn ot_write(
+  db : sql::Sql,
+  value : base_codec::Json,
+  prev : Option[OverviewJsonKept],
+  edited : Option[Map[String, Option[base_codec::Json]]],
+) -> OverviewJsonKept {
+  let fs = match value { base_codec::Json::Obj(fs) => fs; _ => panic("object") }
+  let (text, fields, index, profiles) = serialize_overview_fields(fs, prev, edited)
+  ch_must(text == base_codec::json_stringify(value), "overview text whole")
+  for station in ["ws/with", "ws/without"] {
+    let r = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      let (before, _) = store::station_part_revisions(b, station)
+      let pre = if station == "ws/with" { Some(store::OverviewTexts::{ fields, profiles }) } else { None }
+      store::upsert_overview_with_parts(b, station, value, text, before, edited, None, sql_station_overview_upsert(), pre~)
+    })
+    match r {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("overview texts: " + station + " " + e.message)
+    }
+  }
+  let a = ot_columns(db, "ws/with")
+  let b = ot_columns(db, "ws/without")
+  ch_must(a.length() == 24 && a.length() == b.length(), "overview texts: columns")
+  for i in 0..<a.length() {
+    ch_must(a[i] == b[i], "overview texts: column " + i.to_string() + " " + a[i].unwrap_or("NULL") + " != " + b[i].unwrap_or("NULL"))
+  }
+  OverviewJsonKept::{ db_id: db.id, gen: 0L, fields, index, profiles }
+}
+
+test "overview texts: projections joined of the written texts are the projections made, whole and patched" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, s, "overview-texts", fresh_schema=true)
+  let db = core.db
+  ch_must(db.verified_tables.contains("station_part_made"), "migration verified")
+  let ps = ot_profiles()
+  let kept = ot_write(db, ot_overview(ps), None, None)
+  // (a profiles patch: one profile anew, the rest the very values, their texts taken as written)
+  let next : Array[base_codec::Json] = []
+  for p in ps { next.push(p) }
+  next[17] = ot_profile(17, 2)
+  let ed : Map[String, Option[base_codec::Json]] = Map::new()
+  ed.set("profiles", Some(base_codec::json_arr(next)))
+  let kept2 = ot_write(db, ot_overview(next), Some(kept), Some(ed))
+  // (texts not of this value: none taken, the projections made of it)
+  let other = ot_overview([ot_profile(1, 3)])
+  let ofs = match other { base_codec::Json::Obj(fs) => fs; _ => panic("object") }
+  let (otext, _, _, _) = serialize_overview_fields(ofs, None, None)
+  let r = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let (before, _) = store::station_part_revisions(b, "ws/with")
+    store::upsert_overview_with_parts(b, "ws/with", other, otext, before, None, None, sql_station_overview_upsert(), pre=Some(store::OverviewTexts::{ fields: kept2.fields, profiles: kept2.profiles }))
+  })
+  ch_must(r is sql::SqlResult::Ok(1), "mismatched texts written")
+  let _ = ot_write(db, other, None, None)
+  // (`row` drops a null field but `viewer` and `counts`; `profiles` not a list)
+  let odd = base_codec::json_obj([
+    ("disk", base_codec::Json::Null), ("viewer", base_codec::Json::Null), ("counts", base_codec::Json::Null),
+    ("profiles", base_codec::json_obj([("id", base_codec::json_str("x"))])), ("settings", base_codec::json_int(1)),
+    ("connects", base_codec::json_str("x")), ("connectDirectory", base_codec::Json::Null), ("telegram", base_codec::json_bool(true)),
+    ("feishuRegistrations", base_codec::json_arr([])), ("group", base_codec::json_bool(true)), ("connectRuntimeChange", base_codec::json_int(1)),
+  ])
+  let _ = ot_write(db, odd, None, None)
+  let _ = ot_write(db, base_codec::json_obj([]), None, None)
+  s.dispose()
+}

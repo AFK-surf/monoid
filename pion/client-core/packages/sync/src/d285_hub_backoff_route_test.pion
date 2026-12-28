@@ -1,0 +1,211 @@
+// A station's request never waits on a Hub known to be failing: a socket lost or refused waits its probe's backoff and
+// is dialled by that probe alone, the probe's dial serves no request till its welcome and rosters came, and a wake, a
+// first dial or a station asked to wake still dial at once (`HubClientPool::route_link`).
+import "base_codec"
+import "effect"
+
+/// How many sockets the pool asked the shell to open (each a dial of the Hub).
+fn d285_dials(h : FakeHub) -> Int {
+  let mut n = 0
+  for call in h.calls {
+    if call.op == "ws.open" { n += 1 }
+  }
+  n
+}
+
+fn d285_opens(h : FakeHub) -> Int {
+  let mut n = 0
+  for f in h.sent {
+    if f.kind == HUB_OPEN { n += 1 }
+  }
+  n
+}
+
+/// The first dial refused: the Hub waits its probe's first backoff (2 s), the request on P2P saying `hub_down`.
+fn d285_refused() -> FakeHub {
+  let h = FakeHub::new()
+  h.refuse_open = true
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  hub_must(d285_dials(h) == 1 && h.fallback_codes == ["hub_down"] && hub_test_status(out, 0) == 200, "the first dial refused, on P2P")
+  h
+}
+
+test "d285 T1: requests in a failed Hub's backoff dial no Hub and go on P2P at once, the probe alone dials at its time" {
+  let h = d285_refused()
+  let start = h.rt.now()
+  let out : Array[effect::Exit[HttpReply]] = []
+  let head : Array[Array[(String, String)]] = []
+  let body : Array[Bytes] = []
+  for at in [0, 1000] {
+    if at > 0 { h.rt.advance(at); h.drain() }
+    h.get("/overview", out)
+    let _ = h.events("/events", head, body)
+    h.drain()
+    h.request("POST", "/threads/1/messages", out, headers=[("idempotency-key", "k" + at.to_string())])
+  }
+  hub_must(d285_dials(h) == 1, "no dial in the backoff: " + d285_dials(h).to_string())
+  hub_must(out.length() == 4 && hub_test_status(out, 0) == 200 && hub_test_status(out, 3) == 200, "every request answered on P2P")
+  hub_must(h.fallback.length() == 7 && h.fallback_codes.length() == 7, "each on P2P: " + h.fallback.join(" "))
+  for code in h.fallback_codes {
+    hub_must(code == "hub_down", "said hub_down: " + h.fallback_codes.join(","))
+  }
+  hub_must(h.rt.now() - start == 1000L && d285_opens(h) == 0, "no time waited on the Hub, nothing opened on it")
+  h.rt.advance(999)
+  h.drain()
+  hub_must(d285_dials(h) == 1, "the probe keeps its backoff")
+  h.rt.advance(1)
+  h.drain()
+  hub_must(d285_dials(h) == 2, "the probe dials at 2 s")
+  h.stop()
+}
+
+test "d285 T2: the probe's dial before its welcome holds no request; once up, fallen-back streams and new requests go on the Hub" {
+  let h = FakeHub::new()
+  let mesh_ended : Array[String] = []
+  let wrapped = Transport::new(
+    h.pool, "a", "station", fn() -> Bool { h.allowed[0] },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("cred")) },
+    h.station.mesh_transport, h.station.mesh_streams,
+    StationEventStream::{
+      open_live_k: None,
+      // (the P2P link's stream: its head at once, then open until cut short)
+      open_k: fn(_path : String, _h : Array[(String, String)], head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        head([])
+        effect::never_k(fn(ex : effect::Exit[Unit]) -> Unit {
+          match ex {
+            effect::Exit::Interrupted => mesh_ended.push("interrupted")
+            _ => mesh_ended.push("other")
+          }
+          k(ex)
+        })
+      },
+    },
+  )
+  let ended : Array[String] = []
+  let open_events = fn(path : String) -> Unit {
+    let _ = h.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      (wrapped.event_stream().open_k)(path, [], fn(_ : Array[(String, String)]) -> Unit {}, fn(_ : Bytes) -> Unit {}, fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(_) => ended.push(path)
+          _ => ended.push("other")
+        }
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+    h.drain()
+  }
+  let wrapped_get = fn(path : String, out : Array[effect::Exit[HttpReply]]) -> Unit {
+    let tr = wrapped.transport()
+    let _ = h.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      (tr.request_k)("GET", path, [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+        out.push(ex)
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+    h.drain()
+  }
+  h.refuse_open = true
+  let out : Array[effect::Exit[HttpReply]] = []
+  wrapped_get("/overview", out)
+  open_events("/events?since=3")
+  hub_must(d285_dials(h) == 1 && hub_test_status(out, 0) == 200 && mesh_ended.length() == 0 && ended.length() == 0,
+    "the first dial refused: both on P2P")
+  // the backoff run out: the probe dials, the socket opens, but no welcome yet
+  h.refuse_open = false
+  h.rt.advance(2000)
+  h.drain()
+  hub_must(d285_dials(h) == 2 && h.opened == 1, "the probe's dial is open, its handshake not done")
+  let start = h.rt.now()
+  wrapped_get("/overview", out)
+  open_events("/events?since=4")
+  hub_must(out.length() == 2 && hub_test_status(out, 1) == 200 && h.rt.now() == start,
+    "a request meanwhile goes on P2P at once, never on the probe's ready")
+  hub_must(h.fallback_codes.length() >= 2 && h.fallback_codes[h.fallback_codes.length() - 1] == "hub_down", "said hub_down")
+  hub_must(d285_dials(h) == 2 && d285_opens(h) == 0, "no dial and nothing opened on the Hub meanwhile")
+  // the probe's welcome and rosters: the Hub is up
+  h.welcome()
+  hub_must(mesh_ended == ["interrupted", "interrupted"], "both P2P streams cut short: " + mesh_ended.join(","))
+  hub_must(ended == ["/events?since=3", "/events?since=4"], "the events' streams ended, to open anew on the Hub: " + ended.join(","))
+  let opens = d285_opens(h)
+  let late : Array[effect::Exit[HttpReply]] = []
+  wrapped_get("/overview", late)
+  hub_must(d285_opens(h) == opens + 1 && j_str(h.meta(h.sent.length() - 1), "path") == "/admin/api/overview" && d285_dials(h) == 2,
+    "a new request goes on the Hub")
+  h.frame(hub_test_res(h.sent[h.sent.length() - 1].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "hub".to_bytes()))
+  hub_must(hub_test_status(late, 0) == 200, "answered by the Hub")
+  h.stop()
+}
+
+test "d285 T3: a wake lets go of the backoff, dials at once, and requests share that dial" {
+  for suspect in [false, true] {
+    let h = d285_refused()
+    h.refuse_open = false
+    if suspect { h.pool.note_wake(true, false) } else { h.pool.note_wake(false, true) }
+    h.drain()
+    hub_must(d285_dials(h) == 2 && h.opened == 1, "the wake dials at once")
+    let out : Array[effect::Exit[HttpReply]] = []
+    h.get("/overview", out)
+    h.get("/changed/shared", out)
+    hub_must(out.length() == 0 && h.fallback.length() == 1 && d285_dials(h) == 2, "requests wait on the wake's dial, dialling nothing")
+    h.welcome()
+    hub_must(d285_opens(h) == 2 && d285_dials(h) == 2, "both go on the Hub once it is up")
+    for i in 0..<2 {
+      h.frame(hub_test_res(h.sent[i].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+    }
+    hub_must(hub_test_status(out, 0) == 200 && hub_test_status(out, 1) == 200, "answered by the Hub")
+    h.stop()
+  }
+}
+
+test "d285 T4: a cold start with no failure is one dial shared by every request" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.get("/changed/shared", out)
+  h.request("POST", "/threads/1/messages", out, headers=[("idempotency-key", "k")])
+  hub_must(d285_dials(h) == 1 && out.length() == 0 && h.fallback.length() == 0, "one dial, every request waits on it")
+  h.welcome()
+  hub_must(d285_opens(h) == 3 && d285_dials(h) == 1, "all three on the Hub")
+  h.stop()
+}
+
+test "d285 T5: a station known asleep is woken through a failed Hub's backoff only when asked to wake" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", warm)
+  h.control("{\"type\":\"challenge\",\"nonce\":\"nonce\"}")
+  h.control("{\"type\":\"welcome\",\"caps\":[\"streams-v1\",\"client-wake\"]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[{\"station\":\"station\",\"status\":\"sleeping\"}]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  hub_must(warm.length() == 1 && warm[0] is effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")), "asleep")
+  // the socket lost: the Hub waits its probe's backoff
+  let gone = h.receive
+  h.receive = 0L
+  h.sh.answer(gone, base_codec::json_obj([("end", base_codec::json_bool(true))]))
+  h.drain()
+  let dials = d285_dials(h)
+  let texts = h.text.length()
+  let passive : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", passive)
+  h.request("PUT", "/threads/1/read", passive)
+  hub_must(d285_dials(h) == dials && h.fallback.length() == 0 && passive.length() == 2, "passive traffic dials neither transport")
+  for got in passive {
+    hub_must(got is effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")), "still asleep")
+  }
+  // asked to wake: the Hub is dialled through its backoff, the wake sent on it
+  let woke : Array[effect::Exit[HttpReply]] = []
+  h.request("GET", "/overview", woke, headers=[(WAKE_HEADER, "1")])
+  hub_must(d285_dials(h) == dials + 1 && woke.length() == 0, "the wake dials the Hub at once")
+  h.control("{\"type\":\"challenge\",\"nonce\":\"nonce\"}")
+  h.control("{\"type\":\"welcome\",\"caps\":[\"streams-v1\",\"client-wake\"]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[{\"station\":\"station\",\"status\":\"sleeping\"}]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  let wake = h.text[h.text.length() - 1]
+  hub_must(h.text.length() > texts && j_str(wake, "type") == "client.wake" && j_str(wake, "station") == "station", "the wake sent")
+  h.control("{\"type\":\"client.wake.ok\",\"id\":\"" + j_str(wake, "id") + "\",\"status\":\"online\"}")
+  hub_must(d285_opens(h) == 1 && j_str(h.meta(h.sent.length() - 1), "path") == "/admin/api/overview", "the woken read on the Hub")
+  h.frame(hub_test_res(h.sent[h.sent.length() - 1].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  hub_must(hub_test_status(woke, 0) == 200 && h.fallback.length() == 0, "answered by the Hub, never on P2P")
+  h.stop()
+}

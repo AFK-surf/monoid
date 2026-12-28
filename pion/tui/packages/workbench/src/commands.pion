@@ -3,46 +3,66 @@ import "input"
 import "codec"
 import "parity_manifest"
 import "richtext"
+import "tui_words"
 import "widgets"
 
 struct Command {
   id : String
   label : String
+  /// The English words of the label: matched locally too, so a command is found by its English name in every language.
+  english : String
   group : String
+}
+
+fn cmd_of(id : String, key : String, group : String) -> Command {
+  Command::{id, label: tui_words::tr(key), english: tui_words::tr_in(tui_words::Lang::En, key), group}
+}
+
+/// A page or a settings route: "Page / Title" in the language now, and in English for the local search.
+fn entry_command(id : String, page : Bool, title_key : String, group : String) -> Command {
+  let en = tui_words::Lang::En
+  let title = tui_words::tr(title_key)
+  let english_title = tui_words::tr_in(en, title_key)
+  if page {
+    Command::{id, label: tui_words::fill("tui.ui.cmd.pageItem", [("name", title)]), english: tui_words::fill_in(en, "tui.ui.cmd.pageItem", [("name", english_title)]), group}
+  } else {
+    Command::{id, label: tui_words::fill("tui.ui.cmd.settingsItem", [("name", title)]), english: tui_words::fill_in(en, "tui.ui.cmd.settingsItem", [("name", english_title)]), group}
+  }
 }
 
 fn commands() -> Array[Command] {
   let values = [
-    Command::{id: "chat.new", label: "新建对话", group: "global"},
-    Command::{id: "sidebar.toggle", label: "对话列表", group: "global"},
-    Command::{id: "tui.board", label: "看板", group: "global"},
-    Command::{id: "tui.focus", label: "聚焦模式", group: "global"},
-    Command::{id: "tui.inspector", label: "会话详情", group: "chat"},
-    Command::{id: "tui.group", label: "切换分组", group: "global"},
-    Command::{id: "tui.filter", label: "切换对话过滤", group: "global"},
-    Command::{id: "shortcuts", label: "键盘快捷键", group: "global"},
-    Command::{id: "chat.find", label: "会话内查找", group: "chat"},
-    Command::{id: "chat.history", label: "执行历史", group: "chat"},
-    Command::{id: "search", label: "全局搜索", group: "global"},
-    Command::{id: "longJobs", label: "全局任务与监控", group: "global"},
-    Command::{id: "driveTransfers", label: "Drive 传输", group: "global"},
-    Command::{id: "downloads", label: "下载", group: "global"},
-    Command::{id: "chatSubchats", label: "子会话", group: "chat"},
-    Command::{id: "chatLetters", label: "会话来信", group: "chat"},
-    Command::{id: "chatOutline", label: "会话大纲", group: "chat"},
-    Command::{id: "agentCard", label: "代理详情", group: "chat"},
-    Command::{id: "chatJobs", label: "会话任务", group: "chat"},
-    Command::{id: "chatSearch", label: "搜索对话与消息", group: "global"},
-    Command::{id: "stationSearch", label: "搜索当前 Station", group: "global"},
-    Command::{id: "jobs", label: "当前 Station 的任务", group: "global"},
-    Command::{id: "chat.archive", label: "归档对话", group: "chat"},
-    Command::{id: "chat.stop", label: "停止代理", group: "chat"},
-    Command::{id: "tui.quit", label: "退出 Monoid TUI", group: "global"},
+    cmd_of("chat.new", "tui.ui.cmd.newChat", "global"),
+    cmd_of("sidebar.toggle", "tui.ui.cmd.sidebarToggle", "global"),
+    cmd_of("tui.board", "tui.ui.filter.board", "global"),
+    cmd_of("tui.focus", "tui.ui.cmd.focus", "global"),
+    cmd_of("tui.inspector", "tui.ui.cmd.inspector", "chat"),
+    cmd_of("tui.group", "tui.ui.cmd.group", "global"),
+    cmd_of("tui.filter", "tui.ui.cmd.filter", "global"),
+    cmd_of("shortcuts", "tui.ui.cmd.shortcuts", "global"),
+    cmd_of("chat.find", "tui.ui.cmd.chatFind", "chat"),
+    cmd_of("chat.history", "tui.ui.cmd.chatHistory", "chat"),
+    cmd_of("search", "tui.ui.cmd.search", "global"),
+    cmd_of("longJobs", "tui.ui.cmd.longJobs", "global"),
+    cmd_of("driveTransfers", "tui.ui.cmd.driveTransfers", "global"),
+    cmd_of("downloads", "tui.ui.cmd.downloads", "global"),
+    cmd_of("chatSubchats", "tui.ui.cmd.chatSubchats", "chat"),
+    cmd_of("chatLetters", "tui.ui.cmd.chatLetters", "chat"),
+    cmd_of("chatOutline", "tui.ui.cmd.chatOutline", "chat"),
+    cmd_of("agentCard", "tui.ui.cmd.agentCard", "chat"),
+    cmd_of("chatJobs", "tui.ui.cmd.chatJobs", "chat"),
+    cmd_of("chatSearch", "tui.ui.cmd.chatSearch", "global"),
+    cmd_of("stationSearch", "tui.ui.cmd.stationSearch", "global"),
+    cmd_of("jobs", "tui.ui.cmd.jobs", "global"),
+    cmd_of("chat.archive", "tui.ui.chat.archive", "chat"),
+    cmd_of("chat.stop", "tui.ui.cmd.chatStop", "chat"),
+    cmd_of("tui.quit", "tui.ui.cmd.quit", "global"),
   ]
   for entry in parity_manifest::entries() {
     if !(entry.status is parity_manifest::Status::Implemented) { continue }
-    let (prefix, group) = if entry.surface is parity_manifest::Surface::Page { ("Page:", "global") } else { ("Route:", "settings") }
-    values.push(Command::{id: prefix + entry.name, label: (if prefix == "Page:" { "页面 / " } else { "设置 / " }) + entry.name, group})
+    let page = entry.surface is parity_manifest::Surface::Page
+    let title_key = parity_manifest::title_key(entry.surface, entry.name)
+    values.push(entry_command((if page { "Page:" } else { "Route:" }) + entry.name, page, title_key, if page { "global" } else { "settings" }))
   }
   values
 }
@@ -56,12 +76,12 @@ fn Workbench::command_rows(self : Workbench) -> Array[Command] {
       let id = words(row, "id")
       if id != "" && !seen.get(id).unwrap_or(false) {
         seen[id] = true
-        rows.push(Command::{id, label: words(row, "label"), group: words(group, "group")})
+        rows.push(Command::{id, label: words(row, "label"), english: "", group: words(group, "group")})
       }
     }
   }
   for command in commands() {
-    if !seen.get(command.id).unwrap_or(false) && (widgets::fuzzy(command.label, self.field.text) || widgets::fuzzy(command.id, self.field.text)) {
+    if !seen.get(command.id).unwrap_or(false) && (widgets::fuzzy(command.label, self.field.text) || widgets::fuzzy(command.english, self.field.text) || widgets::fuzzy(command.id, self.field.text)) {
       rows.push(command)
     }
   }
@@ -74,9 +94,41 @@ fn Workbench::commands_request(self : Workbench) -> Action {
   call("commands.find", [("query", str(self.field.text)), ("offered", codec::Json::Array(rows))])
 }
 
+/// The language changed: what is on screen is said again from what is stored (the tail is rebuilt from the history,
+/// the palette's rows are asked of the core again in the new language, with the local ones).
+pub fn Workbench::relabel(self : Workbench) -> Array[Action] {
+  self.tail_dirty = true
+  // the transcript keeps words too (pending, card hints, outbox states): rebuild it from the history
+  self.history_dirty = true
+  self.command_result = codec::Json::Null
+  self.say_placeholder()
+  self.update_completions()
+  if self.overlay is Overlay::Commands { return [self.commands_request()] }
+  []
+}
+
+/// The placeholder of the input that is open, in the words of the language now.
+fn Workbench::say_placeholder(self : Workbench) -> Unit {
+  match self.overlay {
+    Overlay::Commands => self.field.placeholder = tui_words::tr("tui.ui.cmd.placeholder")
+    Overlay::Find => self.field.placeholder = tui_words::tr("tui.ui.cmd.findPlaceholder")
+    Overlay::Draft => self.field.placeholder = tui_words::tr("tui.ui.board.draftTitlePlaceholder")
+    Overlay::Edit("project") => self.field.placeholder = tui_words::tr("tui.ui.edit.projectPlaceholder")
+    Overlay::Edit(_) => self.field.placeholder = tui_words::fill("tui.ui.edit.tagsPlaceholder", [("max", max_tags.to_string())])
+    Overlay::Card(seq) => {
+      let message = self.message_for(seq)
+      let card = field(message, "card")
+      self.field.placeholder = if message_card(message) == "login" { tui_words::tr("tui.ui.cards.codePlaceholder") } else {
+        first(words(card, "placeholder"), tui_words::tr("tui.ui.cards.replyPlaceholder"))
+      }
+    }
+    _ => if self.mode is Mode::Safe { self.field.placeholder = tui_words::tr("tui.ui.auth.pairCodePlaceholder") }
+  }
+}
+
 fn Workbench::palette(self : Workbench) -> Array[Action] {
   self.overlay = Overlay::Commands
-  self.reset_input("按名称或页面搜索…", false)
+  self.reset_input(tui_words::tr("tui.ui.cmd.placeholder"), false)
   self.command_result = codec::Json::Null
   [self.commands_request()]
 }
@@ -92,7 +144,7 @@ fn Workbench::command(self : Workbench, id : String) -> Array[Action] {
     "tui.group" => self.group()
     "tui.filter" => self.next_filter()
     "shortcuts" | "Route:Shortcuts" => { self.overlay = Overlay::Keymap; self.keymap_scroll = 0; [] }
-    "chat.find" => { self.overlay = Overlay::Find; self.reset_input("搜索此对话", false); self.field.text = self.search_text; [] }
+    "chat.find" => { self.overlay = Overlay::Find; self.reset_input(tui_words::tr("tui.ui.cmd.findPlaceholder"), false); self.field.text = self.search_text; [] }
     "chat.archive" => {
       if let Some(target) = self.target {
         let thread = number(field(self.chat, "thread"), "id")
@@ -117,28 +169,28 @@ fn Workbench::command(self : Workbench, id : String) -> Array[Action] {
 
 fn Workbench::draw_commands(self : Workbench, screen : cellbuf::ScreenBuf, root : cellbuf::Rect) -> Unit {
   let theme = self.theme
-  let pane = widgets::modal(screen, root, theme, "命令面板", 74, 21)
+  let pane = widgets::modal(screen, root, theme, tui_words::tr("tui.ui.cmd.paletteTitle"), 74, 21)
   self.field.draw(screen, cellbuf::Rect::new(pane.x, pane.y, pane.w, if pane.h > 0 { 1 } else { 0 }), theme)
   let (_, list_box) = pane.split_v(2)
   let labels = []
   for item in self.command_rows() { labels.push(item.label) }
   widgets::picker(screen, list_box, theme, labels, self.selection)
-  if labels.length() == 0 { widgets::label(screen, list_box, 0, "没有匹配的命令", widgets::style(theme.muted, theme.panel, 0)) }
+  if labels.length() == 0 { widgets::label(screen, list_box, 0, tui_words::tr("tui.ui.cmd.noMatch"), widgets::style(theme.muted, theme.panel, 0)) }
 }
 
 fn Workbench::draw_keymap(self : Workbench, screen : cellbuf::ScreenBuf, root : cellbuf::Rect) -> Unit {
   let theme = self.theme
-  let pane = widgets::modal(screen, root, theme, "键盘快捷键", 80, root.h - 4)
+  let pane = widgets::modal(screen, root, theme, tui_words::tr("tui.ui.cmd.shortcuts"), 80, root.h - 4)
   let rows = [
-    ("工作台", ""),
-    ("命令面板 / 新对话", "Ctrl+P 或 Ctrl+X p / Ctrl+X n"),
-    ("侧栏 / 详情 / 聚焦", "Ctrl+X b / Ctrl+X i / Ctrl+X z"),
-    ("换工作区 / 看板", "Alt+1–9 或 Ctrl+X 1–9 / Ctrl+X k"),
-    ("编辑器 / 换行 / 撤销", "Ctrl+E / Shift+Enter 或 Ctrl+J / Ctrl+Z"),
-    ("搜索 / 全局任务 / Drive", "Ctrl+X / / Ctrl+X j / Ctrl+X d"),
-    ("切换详情页 / 挂起", "Alt+← 或 Alt+→ / Ctrl+X Ctrl+Z"),
-    ("展开粘贴 / 发送", "Alt+Enter / Enter"),
-    ("阅读 / 查找 / 最新", "Tab / Ctrl+F / G（阅读时）"),
+    (tui_words::tr("tui.ui.keymap.workbench"), ""),
+    (tui_words::tr("tui.ui.keymap.paletteName"), tui_words::tr("tui.ui.keymap.paletteKeys")),
+    (tui_words::tr("tui.ui.keymap.panesName"), "Ctrl+X b / Ctrl+X i / Ctrl+X z"),
+    (tui_words::tr("tui.ui.keymap.workspaceName"), tui_words::tr("tui.ui.keymap.workspaceKeys")),
+    (tui_words::tr("tui.ui.keymap.editorName"), tui_words::tr("tui.ui.keymap.editorKeys")),
+    (tui_words::tr("tui.ui.keymap.searchName"), "Ctrl+X / / Ctrl+X j / Ctrl+X d"),
+    (tui_words::tr("tui.ui.keymap.inspectorTabsName"), tui_words::tr("tui.ui.keymap.inspectorTabsKeys")),
+    (tui_words::tr("tui.ui.keymap.pasteName"), "Alt+Enter / Enter"),
+    (tui_words::tr("tui.ui.keymap.readingName"), tui_words::tr("tui.ui.keymap.readingKeys")),
   ]
   let keymap = field(self.prefs, "keymap")
   for group in list(keymap, "groups") {

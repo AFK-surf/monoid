@@ -1,0 +1,319 @@
+// The positions the history plans by (`thread_lasts`) across a station's thread list read again: brought up past the
+// list's own writes before its watch moves on, so a link coming up again costs the history no statement; held of the
+// rows a whole list wrote (`seed_thread_lasts_from_rows`) as `COALESCE(t.last, 0)` and `store::HISTORY_CLOUD_EVICTED`
+// read them; a chat let go to the cloud archive planned of its position alone; and nothing held where a write the watch
+// does not account for came. Real SQLite.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let TLR_GET : String = "GET /threads?archived=0&page="
+let TLR_POST : String = "POST /changed/threads?archived=0"
+
+fn tlr_row(id : Int, last : String, extra : String = "") -> String {
+  let l = if last == "" { "" } else { ",\"last\":" + last }
+  "{\"id\":" + id.to_string() + ",\"surface\":\"chat\"" + l + ",\"read\":0,\"unread\":0" + extra + "}"
+}
+
+fn tlr_whole(rows : Array[String]) -> Bytes {
+  ("[" + rows.join(",") + "]").to_bytes()
+}
+
+fn tlr_changed(ids : Array[Int], rows : Array[String]) -> Bytes {
+  let order : Array[String] = []
+  for id in ids { order.push(id.to_string()) }
+  ("{\"order\":[" + order.join(",") + "],\"rows\":[" + rows.join(",") + "]}").to_bytes()
+}
+
+fn tlr_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => panic("thread lasts reconnect: not JSON: " + text)
+  }
+}
+
+fn tlr_entries(core : ClientCore, st : String, id : Int, to : Int) -> Unit {
+  hrb_must(core.db.run("WITH RECURSIVE ns(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ns WHERE n < ?) INSERT INTO entry (station, thread, n, json) SELECT ?, ?, n, '{}' FROM ns", params=[
+    base_codec::json_int(to),
+    base_codec::json_str(st),
+    base_codec::json_int(id),
+  ]) is sql::SqlResult::Ok(_), "insert entries")
+}
+
+fn tlr_count(ran : Array[String], prefix : String) -> Int {
+  let mut n = 0
+  for s in ran { if s.starts_with(prefix) { n += 1 } }
+  n
+}
+
+/// `store::history_threads_last_batch`'s statements among `ran`.
+fn tlr_last_batches(ran : Array[String]) -> Int {
+  tlr_count(ran, "SELECT k.value, COALESCE(t.last, 0), ")
+}
+
+fn tlr_entry_batches(ran : Array[String]) -> Int {
+  let mut n = 0
+  for s in ran { if s == store::sql_history_entries_batch() || s == store::sql_history_entry_spans_batch() { n += 1 } }
+  n
+}
+
+fn tlr_sums(core : ClientCore, st : String, ids : Array[Int]) -> Map[Int, store::EntryFillSummary] {
+  let sums : Map[Int, store::EntryFillSummary] = Map::new()
+  hrb_must(core.history_slice_summaries(st, ids, sums), "summaries")
+  hrb_must(sums.length() == ids.length(), "a summary each")
+  sums
+}
+
+/// Every summary's position as the table says it (its own statement not counted).
+fn tlr_agree(sh : sqlite_shell::SqliteShell, core : ClientCore, st : String, ids : Array[Int], sums : Map[Int, store::EntryFillSummary], what : String) -> Unit {
+  let ran = sh.ran.length()
+  let rows = match store::history_threads_last_batch(core.db, st, ids) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  while sh.ran.length() > ran { let _ = sh.ran.pop() }
+  for row in rows {
+    let (id, last, evicted) = row
+    match sums.get(id) {
+      Some(s) => hrb_must(s.last == last && s.cloud_evicted == evicted, what + ": thread " + id.to_string() + " held " + s.last.to_string() + "/" + s.cloud_evicted.to_string() + ", kept " + last.to_string() + "/" + evicted.to_string())
+      None => panic(what + ": no summary of " + id.to_string())
+    }
+  }
+}
+
+fn tlr_list(core : ClientCore, rt : effect::Runtime, fs : FileStation, st : String, pos : String, path : String, reply : Bytes, between : () -> Unit = fn() -> Unit {}) -> Array[Bool] {
+  let answers = tl_read_at(core, st, fs, pos, path)
+  between()
+  fs.reply(200, [], reply)
+  let _ = rt.run_ready()
+  let _ = pcb_ok(core.db.flush_soon())
+  answers
+}
+
+fn tlr_sum(sums : Map[Int, store::EntryFillSummary], id : Int) -> store::EntryFillSummary {
+  match sums.get(id) {
+    Some(s) => s
+    None => panic("thread lasts reconnect: no summary of " + id.to_string())
+  }
+}
+
+fn tlr_ids(from : Int, to : Int) -> Array[Int] {
+  let ids : Array[Int] = []
+  for id in from..=to { ids.push(id) }
+  ids
+}
+
+fn tlr_rows(ids : Array[Int], last : Int) -> Array[String] {
+  let rows : Array[String] = []
+  for id in ids { rows.push(tlr_row(id, last.to_string())) }
+  rows
+}
+
+test "thread lasts: a link coming up again with its list the same, or a few rows moved, plans with no statement" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = dk_open(rt, sh, fs)
+  let ids = tlr_ids(1, 200)
+  for id in ids { tlr_entries(core, DL_ST, id, 3) }
+  hrb_must(tlr_list(core, rt, fs, DL_ST, "w.1", TLR_GET, tlr_whole(tlr_rows(ids, 3))) == [true], "first list")
+  // (the first plan reads the spans; the positions are held of the list already)
+  sh.ran.clear()
+  tlr_agree(sh, core, DL_ST, ids, tlr_sums(core, DL_ST, ids), "cold")
+  hrb_must(tlr_entry_batches(sh.ran) == 1 && tlr_last_batches(sh.ran) == 0, "cold: spans alone read")
+  sh.ran.clear()
+  let _ = tlr_sums(core, DL_ST, ids)
+  hrb_must(sh.ran.length() == 0, "warm: no statement")
+  // The same list again.
+  hrb_must(tlr_list(core, rt, fs, DL_ST, "w.2", TLR_POST, tlr_changed(ids, [])) == [true], "same list")
+  sh.ran.clear()
+  tlr_agree(sh, core, DL_ST, ids, tlr_sums(core, DL_ST, ids), "same list")
+  hrb_must(tlr_last_batches(sh.ran) == 0 && tlr_entry_batches(sh.ran) == 0, "same list: no batch: " + sh.ran.join(" | "))
+  // Two rows moved.
+  hrb_must(tlr_list(core, rt, fs, DL_ST, "w.3", TLR_POST, tlr_changed(ids, [tlr_row(3, "10"), tlr_row(4, "11")])) == [true], "two moved")
+  sh.ran.clear()
+  let moved = tlr_sums(core, DL_ST, ids)
+  hrb_must(tlr_last_batches(sh.ran) == 0 && tlr_entry_batches(sh.ran) == 0, "two moved: no batch: " + sh.ran.join(" | "))
+  tlr_agree(sh, core, DL_ST, ids, moved, "two moved")
+  hrb_must(tlr_sum(moved, 3).last == 10 && tlr_sum(moved, 4).last == 11, "moved as the list said")
+  // One moved by the list and one told by the stream while it was out: that one alone is read again.
+  let told = fn() -> Unit { hrb_must(core.events.put_thread_one(tlr_json(tlr_row(7, "50")), listed=Some(1)), "thread 7 told") }
+  hrb_must(tlr_list(core, rt, fs, DL_ST, "w.4", TLR_POST, tlr_changed(ids, [tlr_row(5, "12")]), between=told) == [true], "one moved, one told")
+  let unheld : Array[Int] = []
+  for id in ids { if core.thread_position_cached(DL_ST, id).is_none() { unheld.push(id) } }
+  hrb_must(unheld == [7], "only the thread told meanwhile is let go of: " + unheld.length().to_string())
+  sh.ran.clear()
+  let told_sums = tlr_sums(core, DL_ST, ids)
+  hrb_must(tlr_last_batches(sh.ran) == 1 && tlr_entry_batches(sh.ran) == 0 && sh.ran.length() == 1, "one position read: " + sh.ran.join(" | "))
+  tlr_agree(sh, core, DL_ST, ids, told_sums, "one told")
+  hrb_must(tlr_sum(told_sums, 7).last == 50 && tlr_sum(told_sums, 5).last == 12, "as told")
+  core.stop()
+  core.db.close()
+  sh.dispose()
+}
+
+test "thread lasts: a cold list's chats let go to the cloud archive are planned of their positions alone" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = dk_open(rt, sh, fs)
+  let ids = tlr_ids(1, 100)
+  let rows : Array[String] = []
+  for id in ids {
+    tlr_entries(core, DL_ST, id, 20)
+    rows.push(tlr_row(id, "40", extra=if id > 50 { ",\"cloudEvicted\":true" } else { "" }))
+  }
+  hrb_must(tlr_list(core, rt, fs, DL_ST, "c.1", TLR_GET, tlr_whole(rows)) == [true], "cold list")
+  sh.ran.clear()
+  for id in tlr_ids(51, 100) { hrb_must(!core.history_thread_behind(DL_ST, id), "let go: not behind") }
+  hrb_must(sh.ran.length() == 0, "behind of one let go asks nothing: " + sh.ran.join(" | "))
+  sh.ran.clear()
+  let sums = tlr_sums(core, DL_ST, ids)
+  hrb_must(tlr_entry_batches(sh.ran) == 1 && tlr_last_batches(sh.ran) == 0 && sh.ran.length() == 1, "one batch: " + sh.ran.join(" | "))
+  tlr_agree(sh, core, DL_ST, ids, sums, "cold")
+  for id in ids {
+    let s = tlr_sum(sums, id)
+    let held = core.history.entry_spans.contains(entry_span_key(DL_ST, id))
+    if id > 50 {
+      hrb_must(s.cloud_evicted && s.cnt == 0 && !held, "let go, no span held: " + id.to_string())
+    } else {
+      hrb_must(!s.cloud_evicted && s.cnt == 20 && s.max_n == 20 && held, "read: " + id.to_string())
+    }
+  }
+  // Back on the disk: its entries read as they are.
+  hrb_must(core.events.put_thread_one(tlr_json(tlr_row(77, "40", extra=",\"cloudEvicted\":false")), listed=Some(1)), "77 back")
+  sh.ran.clear()
+  let back = tlr_sums(core, DL_ST, ids)
+  hrb_must(tlr_entry_batches(sh.ran) == 1 && tlr_last_batches(sh.ran) == 0, "its span read: " + sh.ran.join(" | "))
+  let s = tlr_sum(back, 77)
+  hrb_must(!s.cloud_evicted && s.cnt == 20 && s.min_n == 1 && s.max_n == 20 && s.last == 40, "its span as kept")
+  hrb_must(core.history.entry_spans.get(entry_span_key(DL_ST, 77)) == Some(Some((1, 20, 20))), "held now")
+  hrb_must(core.history_thread_behind(DL_ST, 77) && !core.history_thread_behind(DL_ST, 78), "77 behind again, 78 not")
+  core.stop()
+  core.db.close()
+  sh.dispose()
+}
+
+test "thread lasts: a write the watch does not account for holds nothing of the list" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = dk_open(rt, sh, fs)
+  let ids = tlr_ids(1, 40)
+  for id in ids { tlr_entries(core, DL_ST, id, 3) }
+  hrb_must(tlr_list(core, rt, fs, DL_ST, "u.1", TLR_GET, tlr_whole(tlr_rows(ids, 3))) == [true], "first list")
+  let _ = tlr_sums(core, DL_ST, ids)
+  let raw = fn() -> Unit {
+    hrb_must(core.db.run("UPDATE thread SET last = 77 WHERE station = ? AND id = 5", params=[base_codec::json_str(DL_ST)]) is sql::SqlResult::Ok(1), "raw write")
+  }
+  let answers = tlr_list(core, rt, fs, DL_ST, "u.2", TLR_POST, tlr_changed(ids, [tlr_row(6, "9")]), between=raw)
+  hrb_must(answers == [false], "the list not taken")
+  for id in ids { hrb_must(core.thread_position_cached(DL_ST, id).is_none(), "nothing held: " + id.to_string()) }
+  sh.ran.clear()
+  let sums = tlr_sums(core, DL_ST, ids)
+  hrb_must(tlr_last_batches(sh.ran) == 1, "read again of the table")
+  tlr_agree(sh, core, DL_ST, ids, sums, "after a raw write")
+  hrb_must(tlr_sum(sums, 5).last == 77 && tlr_sum(sums, 6).last == 3, "the table's word")
+  core.stop()
+  core.db.close()
+  sh.dispose()
+}
+
+test "thread lasts: a paged list keeps a thread told between its pages as told" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = dk_open(rt, sh, fs)
+  let answers = tl_read_at(core, DL_ST, fs, "p.1", TLR_GET)
+  fs.reply(200, [], ("{\"rows\":[" + tlr_rows([10, 9, 8], 1).join(",") + "],\"next\":\"8\"}").to_bytes())
+  let _ = rt.run_ready()
+  hrb_must(fs.waiting() == 1, "the next page asked")
+  hrb_must(core.events.put_thread_one(tlr_json(tlr_row(9, "99")), listed=Some(1)), "thread 9 told")
+  fs.reply(200, [], ("{\"rows\":[" + tlr_rows([5, 4], 1).join(",") + "],\"next\":null}").to_bytes())
+  let _ = rt.run_ready()
+  let _ = pcb_ok(core.db.flush_soon())
+  hrb_must(answers == [true], "the list read")
+  hrb_must(core.thread_position_cached(DL_ST, 9).is_none(), "the thread told not held of the list")
+  for id in [10, 8, 5, 4] { hrb_must(core.thread_position_cached(DL_ST, id) == Some((1, false)), "held of the list: " + id.to_string()) }
+  let ids = [10, 9, 8, 5, 4]
+  let sums = tlr_sums(core, DL_ST, ids)
+  tlr_agree(sh, core, DL_ST, ids, sums, "paged")
+  hrb_must(tlr_sum(sums, 9).last == 99, "as told")
+  core.stop()
+  core.db.close()
+  sh.dispose()
+}
+
+test "thread lasts: what a row says is held as the table reads it" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = dk_open(rt, sh, fs)
+  let rows = [
+    tlr_row(1, "4", extra=",\"cloudEvicted\":1"),
+    tlr_row(2, "4", extra=",\"cloudEvicted\":\"true\""),
+    tlr_row(3, "4", extra=",\"cloudEvicted\":null"),
+    tlr_row(4, "4", extra=",\"cloudEvicted\":false"),
+    tlr_row(5, "4", extra=",\"cloudEvicted\":true"),
+    tlr_row(6, "null"),
+    tlr_row(7, ""),
+    tlr_row(8, "0"),
+    tlr_row(9, "4294967296"),
+    tlr_row(10, "5.0"),
+    tlr_row(11, "-3"),
+    tlr_row(12, "\"7\""),
+    tlr_row(13, "4294967296", extra=",\"cloudEvicted\":true"),
+    tlr_row(14, "6", extra=",\"title\":\"cloudEvicted\""),
+    tlr_row(15, "6", extra=",\"meta\":{\"cloudEvicted\":true}"),
+    tlr_row(16, "2147483647"),
+  ]
+  hrb_must(tlr_list(core, rt, fs, DL_ST, "v.1", TLR_GET, tlr_whole(rows)) == [true], "list")
+  for id in tlr_ids(1, 16) {
+    let kept = store::history_thread_position_read(core.db, DL_ST, id)
+    match core.thread_position_cached(DL_ST, id) {
+      Some(p) => hrb_must(Some(p) == kept, "thread " + id.to_string() + " held as kept")
+      None => hrb_must(id == 9 || id == 13, "thread " + id.to_string() + " held")
+    }
+  }
+  for id in [1, 2, 3, 4] { hrb_must(core.thread_position_cached(DL_ST, id) == Some((4, false)), "not let go: " + id.to_string()) }
+  for id in [14, 15] { hrb_must(core.thread_position_cached(DL_ST, id) == Some((6, false)), "the word elsewhere: " + id.to_string()) }
+  hrb_must(core.thread_position_cached(DL_ST, 5) == Some((4, true)), "let go")
+  for id in [6, 7, 8, 11, 12] { hrb_must(core.thread_position_cached(DL_ST, id) == Some((0, false)), "no position: " + id.to_string()) }
+  hrb_must(core.thread_position_cached(DL_ST, 10) == Some((5, false)), "5.0")
+  core.stop()
+  core.db.close()
+  sh.dispose()
+}
+
+test "thread lasts: another station's list read again costs a station's plan nothing" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fa = FileStation::new()
+  let fb = FileStation::new()
+  let core = dk_open(rt, sh, fa)
+  let st_b = OPS_WS + "/st2"
+  core.attach_station_transport(st_b, fb.transport(), workspace=OPS_WS)
+  let ids = tlr_ids(1, 20)
+  for id in ids {
+    tlr_entries(core, DL_ST, id, 3)
+    tlr_entries(core, st_b, id, 3)
+  }
+  hrb_must(tlr_list(core, rt, fa, DL_ST, "a.1", TLR_GET, tlr_whole(tlr_rows(ids, 3))) == [true], "A listed")
+  hrb_must(tlr_list(core, rt, fb, st_b, "b.1", TLR_GET, tlr_whole(tlr_rows(ids, 3))) == [true], "B listed")
+  let _ = tlr_sums(core, DL_ST, ids)
+  let _ = tlr_sums(core, st_b, ids)
+  hrb_must(tlr_list(core, rt, fb, st_b, "b.2", TLR_POST, tlr_changed(ids, [tlr_row(2, "8"), tlr_row(3, "9")])) == [true], "B again")
+  sh.ran.clear()
+  tlr_agree(sh, core, DL_ST, ids, tlr_sums(core, DL_ST, ids), "A")
+  hrb_must(tlr_last_batches(sh.ran) == 0 && tlr_entry_batches(sh.ran) == 0, "A asks nothing: " + sh.ran.join(" | "))
+  sh.ran.clear()
+  let b = tlr_sums(core, st_b, ids)
+  hrb_must(tlr_last_batches(sh.ran) == 0 && tlr_entry_batches(sh.ran) == 0, "B asks nothing: " + sh.ran.join(" | "))
+  tlr_agree(sh, core, st_b, ids, b, "B")
+  hrb_must(tlr_sum(b, 3).last == 9, "B as listed")
+  core.stop()
+  core.db.close()
+  sh.dispose()
+}

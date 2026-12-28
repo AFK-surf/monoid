@@ -247,6 +247,12 @@ test("an applier refuses a delta that is not right, before making anything", (t)
   const refused = (d: Buffer, why: RegExp, old = c.old) => {
     writeFileSync(join(dir, "bad.delta"), d);
     rmSync(join(dir, "out"), { force: true });
+    assert.throws(() => applyFile({ dir: old }, join(dir, "bad.delta"), join(dir, "out")), why);
+    assert.equal(existsSync(join(dir, "out")), false, `${why}: nothing is left`);
+  };
+  const refusedCli = (d: Buffer, why: RegExp, old = c.old) => {
+    writeFileSync(join(dir, "bad.delta"), d);
+    rmSync(join(dir, "out"), { force: true });
     const run = cli("apply", "--old", old, "--delta", join(dir, "bad.delta"), "--out", join(dir, "out"));
     assert.equal(run.status, 1, `${why}: ${run.stderr}`);
     assert.match(run.stderr, why);
@@ -254,9 +260,11 @@ test("an applier refuses a delta that is not right, before making anything", (t)
   };
   const magic = Buffer.from(good);
   magic[7] = 0x32;
-  refused(magic, /bad magic/);
-  for (const path of ["/etc/passwd", "a/../b", "..", "a//b", "a/", "a\\b", "C:/x"]) {
-    refused(Buffer.concat([encodeHeader({ ...h, files: [path] }), good.subarray(h.payload)]), /a path an applier refuses/);
+  refusedCli(magic, /bad magic/);
+  for (const [i, path] of ["/etc/passwd", "a/../b", "..", "a//b", "a/", "a\\b", "C:/x"].entries()) {
+    const bad = Buffer.concat([encodeHeader({ ...h, files: [path] }), good.subarray(h.payload)]);
+    if (i === 0) refusedCli(bad, /a path an applier refuses/);
+    else refused(bad, /a path an applier refuses/);
   }
   // The old blob: a size or a sha256 not the header's.
   tree(join(dir, "shorter"), { a: Buffer.from("abc") });

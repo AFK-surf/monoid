@@ -1,0 +1,71 @@
+import "ui"
+import "view"
+
+// What is said of one thing in parts beside each other, each a node of its own. join_meta says them as one run of words,
+// which breaks wherever its line ends: within a part ("1 hour / ago"), or beside a dot, left alone there.
+
+///|
+/// A part of said_parts_node's.
+pub enum SaidPart {
+  // words in its look, a middle dot between them and what stands before them on their line; no part while they are ""
+  Words(() -> String)
+  // what is drawn as itself (a tag) while it is there: as far from what stands before it, no dot between
+  Drawn(() -> Bool, (view::View) -> Unit)
+}
+
+///|
+/// What is said of one thing in parts beside each other (where it ran · when, then a tag), as join_meta's words are, in
+/// `look`: each part goes whole to the next line where its line has not the room; one longer than a line goes on more of
+/// them, nothing beside it there, what comes after it under it. No dot is left where a line ends or starts. Each is there
+/// by itself, whatever the others are. The node.
+///
+/// Every part is led by the room of a dot, the first on a line too, and the line starts that much before the box that cuts
+/// it: a dot that would start a line is past its edge. So no part asks where it stands or what stands before it. One of
+/// words asks for the room they take on one line, so where they go on more it has all of a line's: what comes after it is
+/// never beside it, across the middle of its lines.
+pub fn said_parts_node(parent : view::View, parts : Array[SaidPart], look : () -> ui::TextStyle, loc~ : String = "") -> view::View {
+  parent.box(made_for=loc, fn(cut) {
+    cut.clips(.Is(true), loc="src/controls/said_parts_node.pion@ui") |> ignore
+    let hugging = fn() { look().then(ui::text_style(w=.Hug)) }
+    // (how long words are on one line, measured as they are drawn)
+    let long = fn(s : String) {
+      cut.words_redone() |> ignore
+      ui::host_words_measure(s, ui::style_words(look()), -1.0, cut.words_scale()).0
+    }
+    let lead = fn() { long(" · ") }
+    cut.box(fn(line) {
+      line
+      .row(.Is(true), loc="src/controls/said_parts_node.pion@ui")
+      .wraps(.Is(Some(ui::Space::S1.px())), loc="src/controls/said_parts_node.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/said_parts_node.pion@ui")
+      .margin(.By(fn() { (-lead(), 0.0, 0.0, 0.0) }), loc="src/controls/said_parts_node.pion@ui")
+      |> ignore
+      for part in parts {
+        // (a dot on the first of its words' lines; what is drawn across the middle of the line)
+        let (there, dot, up, made) = match part {
+          Words(said) =>
+          (fn() { said() != "" }, "·", view::Along::Start, fn(p : view::View) {
+            p.basis(.By(fn() { Some(lead() + long(said())) }), loc="src/controls/said_parts_node.pion@ui") |> ignore
+            words_node(p, said, hugging, loc="src/controls/said_parts_node.pion@ui").shrink(.Is(1.0), loc="src/controls/said_parts_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/said_parts_node.pion@ui")
+            |> ignore
+          })
+          Drawn(there, made) => (there, "", .Middle, made)
+        }
+        line.show(there, at_once=true, fn(p) {
+          p
+          .row(.Is(true), loc="src/controls/said_parts_node.pion@ui")
+          .lines_up(.Is(Some(up)), loc="src/controls/said_parts_node.pion@ui")
+          .shrink(.Is(1.0), loc="src/controls/said_parts_node.pion@ui")
+          .min_width(.Is(Some(0.0)), loc="src/controls/said_parts_node.pion@ui")
+          |> ignore
+          words_node(p, fn() { dot }, hugging, loc="src/controls/said_parts_node.pion@ui")
+          .width(.By(fn() { Some(lead()) }), loc="src/controls/said_parts_node.pion@ui")
+          .words_centered(.Is(true), loc="src/controls/said_parts_node.pion@ui")
+          |> ignore
+          made(p)
+        }, loc="src/controls/said_parts_node.pion@ui")
+      }
+    }, loc="src/controls/said_parts_node.pion@ui")
+    |> ignore
+  }, loc="src/controls/said_parts_node.pion@ui")
+}

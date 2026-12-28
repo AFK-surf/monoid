@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "sql_db"
 import "station_store"
 
@@ -8,41 +9,174 @@ struct InboxNotice {
   id : Int64
   at : Int64
   text : String
+  // (the job run it woke, "" none: bound to the turn it is handed to, job_runs `job_runs_bind_turn`)
+  run : String
+  // (what it is owed by, until the turn it is handed to is over)
+  owes : Option[OwedToOpener]
+  // (its row in the store: notices_kept.pion)
+  kept : Option[KeptNotice]
+  // The failed/cancelled turn that held this notice when it was queued ("" = fresh).
+  mut held_turn : String
 }
 
 // The sessions thread alone owns this queue. Notices never become chat entries.
 struct InboxNotices {
   pending : Map[String,Array[InboxNotice]]
   mut serial : Int64
+  // (the run the next notice pushed woke: a job's notify, as it tells its words, `job_notice_at`)
+  mut waking : String
+  // The tool calls that went to the background, whose answers are told as notices (message_first.pion), how many did so
+  // far, and what each rings as it is answered.
+  mut moved : Array[MovedCall]
+  mut moves : Int
+  bell : host_runtime::WakeBell
+  // What leaders are owed is to be looked through again (opener_owed.pion `tell_owed`): as the station starts, and as a
+  // chat came here or went.
+  mut look : Bool
+  // The owed ones the process before handed on as not given to their agents yet, by id: told as new, no repeat.
+  unread : Map[String, Bool]
+  // The sessions a turn of failed with something owed unread that is told anew: held with what it failed
+  // (owed_written.pion `owed_look`).
+  failed : Map[String, Bool]
+  // The sessions whose agent went, till what it kept was looked in for what it had read (written_held.pion).
+  looked_in : Map[String, HeldRunner]
+  // Where they are kept (none: in memory alone), those of a turn that is not over (handed to it, or written into it before
+  // this station had it), and one kept before it is told (notices_kept.pion).
+  mut store : Option[sql_db::Db]
+  given : Map[String,Array[InboxNotice]]
+  mut ahead : Option[(String, String, KeptNotice)]
+  mut kepts : Int64
+  // The last of those a station before this one kept (`keep_in`).
+  mut taken_up : Int64
+  // What the store has yet to take of them, how often it refused, and when it is tried again (`save_kept`).
+  mut unsaved : Array[(String, InboxNotice)]
+  mut dropped : Array[Int64]
+  mut save_tries : Int
+  mut save_due : Int64
+  mut held_col_ready : Bool
 }
 
-fn InboxNotices::new() -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L}
+fn InboxNotices::new(looked_in~ : Map[String, HeldRunner] = Map::new()) -> InboxNotices {
+  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_tries:0,save_due:-1L,held_col_ready:false}
 }
 
-fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64) -> Result[Bool,sql_db::SqlError] {
-  if db.first("SELECT 1 FROM sessions s WHERE s.key=? AND "+INBOX_SESSION_LIVE,[base_codec::json_str(key)])?.is_none() { return Ok(false) }
-  self.serial += 1L
+// Whether session `key` takes notices here: live, and not handed to another station.
+fn notices_live(db : sql_db::Db, key : String) -> Result[Bool,sql_db::SqlError] {
+  Ok(db.first("SELECT 1 FROM sessions s WHERE s.key=? AND "+INBOX_SESSION_LIVE,[base_codec::json_str(key)])?.is_some())
+}
+
+// `kept` false: it stands again by itself after a restart, and is not kept.
+fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64, owes~ : Option[OwedToOpener] = None, kept~ : Bool = true, held_turn~ : String = "") -> Result[Bool,sql_db::SqlError] {
+  let live = notices_live(db,key)?
+  let had = self.ahead
+  self.ahead = None
+  if !live || self.waits_already(key,owes) { if had is Some((_,_,k)) { self.drop_kept(k); self.save_kept() }; return Ok(live) }
   let batch = self.pending.get(key).unwrap_or([])
-  batch.push(InboxNotice::{id:self.serial,at:at,text:text})
+  self.serial += 1L
+  let row = if kept && owes.is_none() { self.keeps(key,text,had) } else { None }
+  let note = InboxNotice::{id:self.serial,at:at,text:text,run:self.waking,owes,kept:row,held_turn}
+  batch.push(note)
   self.pending.set(key,batch)
+  if row is Some(k) && (k.row == 0L || k.call) { k.call = false; self.owe_save(key,note); self.save_kept() }
   Ok(true)
 }
 
+// (a run told once however often it is told: one waiting already, from a hand-over or before, is that one)
+fn InboxNotices::waits_already(self : InboxNotices, key : String, owes : Option[OwedToOpener]) -> Bool {
+  let batch = self.pending.get(key).unwrap_or([])
+  if self.waking != "" { for notes in [batch,self.given.get(key).unwrap_or([])] { for note in notes { if note.run == self.waking { return true } } } }
+  if owes is Some(o) { for note in batch { if note.owes is Some(had) && had.id() == o.id() { return true } } }
+  false
+}
+
+/// Kept for the process after this one, its session looked at there.
+fn InboxNotices::keep(self : InboxNotices, key : String, text : String, at : Int64) -> Unit {
+  let batch = self.pending.get(key).unwrap_or([])
+  self.serial += 1L
+  batch.push(InboxNotice::{ id: self.serial, at, text, run: "", owes: None, kept: None, held_turn: "" })
+  self.pending.set(key, batch)
+}
+
 fn InboxNotices::clear(self : InboxNotices, key : String) -> Unit {
+  self.drop_notes(self.pending.get(key).unwrap_or([]))
   let _ = self.pending.remove(key)
 }
 
-fn InboxNotices::ack(self : InboxNotices, key : String, through : Int64) -> Unit {
+fn InboxNotices::waits_for(self : InboxNotices, key : String) -> Bool { self.pending.get(key) is Some(notes) && notes.length() > 0 }
+
+fn InboxNotices::holds(self : InboxNotices, key : String, owed : String) -> Bool {
+  for note in self.pending.get(key).unwrap_or([]) { if note.owes is Some(o) && o.id() == owed { return true } }
+  false
+}
+
+/// Session `key` reads nothing here any more: what it is owed is told where it is now.
+fn InboxNotices::let_go_owed(self : InboxNotices, key : String) -> Unit {
+  let left : Array[InboxNotice] = []
+  for note in self.pending.get(key).unwrap_or([]) { if note.owes.is_none() { left.push(note) } }
+  if left.length() == 0 { let _ = self.pending.remove(key) } else { self.pending.set(key, left) }
+}
+
+/// Let go of but what is owed, which only its being read (or its reader gone) ends.
+fn InboxNotices::clear_told(self : InboxNotices, key : String) -> Unit {
+  let left : Array[InboxNotice] = []
+  let told : Array[InboxNotice] = []
+  for note in self.pending.get(key).unwrap_or([]) { if note.owes.is_some() { left.push(note) } else { told.push(note) } }
+  self.drop_notes(told)
+  if left.length() == 0 { let _ = self.pending.remove(key) } else { self.pending.set(key, left) }
+}
+
+/// The job runs session `key`'s notices through `through` woke (bound to the turn they are handed to before they are
+/// taken: `commit_pending_input`).
+fn InboxNotices::runs_through(self : InboxNotices, key : String, through : Int64, after~ : Int64 = 0L) -> Array[String] {
+  let runs : Array[String] = []
+  for note in self.pending.get(key).unwrap_or([]) {
+    if note.id > after && note.id <= through && note.run != "" { runs.push(note.run) }
+  }
+  runs
+}
+
+fn InboxNotices::snapshot_through(self : InboxNotices, key : String, through : Int64, after~ : Int64 = 0L) -> Array[InboxNotice] {
+  let out : Array[InboxNotice] = []
+  if through == 0L { return out }
+  for note in self.pending.get(key).unwrap_or([]) {
+    if note.id > after && note.id <= through { out.push(note) }
+  }
+  out
+}
+
+fn InboxNotices::restore_front(self : InboxNotices, key : String, notes : Array[InboxNotice]) -> Int {
+  if notes.length() == 0 { return 0 }
+  let merged : Array[InboxNotice] = []
+  let seen : Map[Int64, Bool] = Map::new()
+  let mut added = 0
+  let insert_sorted = fn(note : InboxNotice, count_added : Bool) -> Unit {
+    if seen.contains(note.id) { return }
+    seen.set(note.id, true)
+    if count_added { added += 1 }
+    let mut i = merged.length()
+    merged.push(note)
+    while i > 0 && merged[i - 1].id > note.id {
+      merged[i] = merged[i - 1]
+      i = i - 1
+    }
+    merged[i] = note
+  }
+  for note in self.pending.get(key).unwrap_or([]) { insert_sorted(note, false) }
+  for note in notes { insert_sorted(note, true) }
+  if merged.length() > 0 { self.pending.set(key, merged) }
+  added
+}
+
+fn InboxNotices::ack(self : InboxNotices, key : String, through : Int64, after~ : Int64 = 0L) -> Unit {
   if through == 0L { return }
   let left : Array[InboxNotice] = []
   for note in self.pending.get(key).unwrap_or([]) {
-    if note.id > through { left.push(note) }
+    if note.id > through || note.id <= after { left.push(note) }
   }
-  if left.length() == 0 { self.clear(key) } else { self.pending.set(key,left) }
+  if left.length() == 0 { let _ = self.pending.remove(key) } else { self.pending.set(key,left) }
 }
 
 fn station_notice_message(note : InboxNotice) -> String {
   let at = station_store::format_message_ts(note.at,note.id)
-  "<message via=\"station\" from=\"station\" ts=\""+at+"\">\n"+note.text+"\n</message>"
+  "<message via=\"station\" from=\"station\" ts=\""+at+"\">\n"+note.said()+"\n</message>"
 }

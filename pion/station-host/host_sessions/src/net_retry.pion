@@ -8,36 +8,29 @@ import "station_store"
 
 // Failures that may pass, tried again by the station itself, by the rule the Node station's actors answer them with
 // (sessions_actors `transient_step`, one table for both):
-// - A turn whose model service was not reached once its prompt went ends failed `network: …`, waiting; its waiting
-//   timer (`waiting_timers.pion`) tries it again with GO_ON_AFTER_NETWORK after 30 s, doubled up to 10 min, as a
-//   person's 重试 goes on. While a runtime's model is not reached one session of it tries at a time (`NET_PROBES`), and
-//   a turn of that runtime reaching its model wakes them all, 2 s apart.
-// - A start that failed so before its prompt went (an empty agy catalog's words too) ends failed and its messages stay
-//   held (`failed_input`) until `NET_REDELIVER` hands them again, a few times (`START_RETRY_MOST`), then it is left for
-//   a person.
-// - Its chat is told once for a run of them: only when the last entry of its thread is not that notice already.
-// The counts are the sessions actor's alone (its thread), kept by data directory as `MID_TURN_WAITS` is.
+// - A turn whose model service was not reached once its prompt went ends failed `network: …`, waiting, and is tried again
+//   with GO_ON_AFTER_NETWORK after 30 s, doubled up to 10 min, as a person's 重试 goes on.
+// - A start that failed so before its prompt went (an empty agy catalog's words too) ends the same way, its messages held
+//   (`failed_input`) until it is tried again, which gives them; a few times (`START_RETRY_MOST`), then it is left for a
+//   person. One whose process said it could not dial its model service (`AGY_UNREACHED_ERR`, acp.pion
+//   `acp_agy_unopened`) is tried again as often as such a turn is, `NET_RETRY_MOST` times (`unreached`).
+// - Either waits by its chat's one timer (`owner.waiting`, waiting_timers.pion), due when its turn says so to people
+//   (wait_put_off.pion): nothing else keeps a time of its own for it. Whatever the others wait for, it is tried then, 2 s
+//   from every other such try (`net_place`): they failed together, and what comes back is not to be met by all of them at
+//   once. A turn that reaches its model brings the others of its runtime forward (`net_reached`), with the first thing
+//   that model gives (`net_heard`): it may end an hour later.
+// - Whether its account takes a try is asked as that try is due, never foretold as its chat is told a time, nor as it is
+//   brought forward: by then the account may be well again, or its chat go on with another one or on another station.
+//   Where none takes it, its chat is told until when. It waits for that account from there on (`net_off`): what others
+//   reach brings it forward to no sooner than that account takes it (`net_held`).
+// - Automatic retries share the previous failed turn’s notice in that thread.
+// All retry counts and what brings a wait forward live on `TurnOwner.retries` (`session_retries.pion`), owned by the
+// sessions actor alone.
 
 let NET_WAKE_APART_MS : Int64 = 2000L
-
-// Turns in a row of a session (`carry_slot_key`) that could not reach their model once their prompt went.
-let NET_RETRIES : Mutex[Map[String, Int]] = Mutex::new(Map::new())
-
-// Starts in a row of a session that failed so before their prompt went.
-let NET_STARTS : Mutex[Map[String, Int]] = Mutex::new(Map::new())
-
-// By data directory and runtime: present while that runtime's model is not reached, holding the session whose turn
-// tries it now ("" for none).
-let NET_PROBES : Mutex[Map[String, String]] = Mutex::new(Map::new())
-
-// A session's start to make again (`carry_slot_key`): when, on what runtime.
-struct NetRedeliver {
-  key : String
-  runtime : String
-  due_mono_ms : Int64
-}
-
-let NET_REDELIVER : Mutex[Map[String, NetRedeliver]] = Mutex::new(Map::new())
+// timer: backoff. Its model reached by others brings a try forward to no sooner than this after it failed: one whose own
+// connection breaks each time is not tried again with every turn they have.
+let NET_WAKE_LEAST_MS : Int64 = 30000L
 
 fn session_runtime_of(db : sql_db::Db, key : String) -> String {
   match db.first("SELECT runtime FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
@@ -46,25 +39,52 @@ fn session_runtime_of(db : sql_db::Db, key : String) -> String {
   }
 }
 
-fn net_probe_slot(data : String, runtime : String) -> String {
-  canonical_db_path(data) + "\u{0}" + runtime
-}
-
-fn net_count_of(counts : Mutex[Map[String, Int]], owner : TurnOwner, key : String) -> Int {
-  let sk = carry_slot_key(owner.data, key)
-  let mut n = 0
-  counts.with_lock(fn(m : Map[String, Int]) -> Unit { n = m.get(sk).unwrap_or(0) })
-  n
+// Whether a turn on `runtime` did not reach its model once its prompt went, and none has since.
+fn net_model_waited_on(owner : TurnOwner, runtime : String) -> Bool {
+  for key in owner.retries.sessions.keys() {
+    let s = owner.retries.sessions[key]
+    if runtime != "" && s.net_retries > 0 && s.net_wait == Some(runtime) { return true }
+  }
+  false
 }
 
 fn net_failures_of(owner : TurnOwner, key : String) -> Int {
-  net_count_of(NET_RETRIES, owner, key)
+  owner.retries.count_of(RetryCountKind::NetRetries, key)
 }
 
-fn net_words(w_opt : Option[World], data : String, key : String) -> String {
+fn silent_retries_of(owner : TurnOwner, key : String) -> Int {
+  owner.retries.count_of(RetryCountKind::SilentRetries, key)
+}
+
+// What the chat of `key` was told of the tries it waits in, its model not reached or its turn silent in each since that
+// model was last reached: how many of them were silent, and whether the latest was.
+fn silent_tries_told(db : sql_db::Db, key : String) -> (Int, Bool) {
+  // (more there are not in a row: `transient_step`)
+  let most = sessions_actors::NET_RETRY_MOST + sessions_actors::SILENT_RETRY_MOST
+  let tries = match db.all("SELECT outcome,declared,detail,(SELECT notice FROM entries WHERE thread=about_thread AND n=about_n) AS notice FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT " + most.to_string(), [base_codec::json_str(key)]) { Ok(rows) => rows; Err(_) => [] }
+  let mut silent = 0
+  let mut latest = false
+  for i in 0..<tries.length() {
+    if !is_net_wait(tries[i]) { break }
+    if failure_notice_key(text_column(tries[i], "notice")) != "station.notice.silentRetrying" { continue }
+    silent += 1
+    if i == 0 { latest = true }
+  }
+  (silent, latest)
+}
+
+fn is_silent_wait(owner : TurnOwner, key : String) -> Bool {
+  owner.retries.is_silent_waiting(key)
+}
+
+fn clear_silent_wait(owner : TurnOwner, key : String) -> Unit {
+  owner.retries.set_silent_waiting(key, false)
+}
+
+fn net_words(w_opt : Option[World], data : String, key : String, args~ : Array[(String, String)] = []) -> String {
   match w_opt {
-    Some(w) => host_upkeep::config_lang(w, data).tr(key, [])
-    None => station_ops::tr_with_product(station_ops::lang_of(None), station_ops::stillfail_product(), key, [])
+    Some(w) => host_upkeep::config_lang(w, data).tr(key, args)
+    None => station_ops::tr_with_product(station_ops::lang_of(None), station_ops::stillfail_product(), key, args)
   }
 }
 
@@ -72,31 +92,17 @@ fn net_seconds(secs : Double) -> Int64 {
   secs.to_int64()
 }
 
-// Whether the last entry of `key`'s chat is the notice of a run of retries already (`transient_notice_due`).
-fn net_notice_stands(db : sql_db::Db, key : String) -> Bool {
-  let thread = match session_notice_thread(db, key) { Ok(Some(t)) => t; _ => return false }
-  match db.first("SELECT notice FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(thread)]) {
-    Ok(Some(r)) => text_column(r, "notice").contains("station.notice.networkRetrying")
-    _ => false
+// Retries bind to the same notice as a regular failed turn, even across thread chatter.
+fn net_tell(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms : Int64, notice~ : String = "station.notice.networkRetrying", args~ : Array[(String, String)] = []) -> Unit {
+  let said = "⚠️ " + net_words(w_opt, owner.data, notice, args=args)
+  let code_args : Array[(String, base_codec::Json)] = []
+  for a in args { code_args.push((a.0, base_codec::json_str(a.1))) }
+  let code = station_store::EntryNotice::coded(station_ops::notice_code(notice, args=code_args, failed=true))
+  let row = match db.first("SELECT kind,thread FROM turns WHERE id=?1 AND session_key=?2",[base_codec::json_str(turn),base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return
   }
-}
-
-// Tells its chat a retry runs, bound to `turn` (its 取消), unless that notice stands last already, then binding `turn`
-// to it.
-fn net_tell(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms : Int64) -> Unit {
-  if sessions_actors::transient_notice_due(net_notice_stands(db, key)) {
-    let said = "⚠️ " + net_words(w_opt, owner.data, "station.notice.networkRetrying")
-    let code = station_ops::notice_code("station.notice.networkRetrying", failed=true)
-    let _ = turn_notice_at(db, key, turn, said, now_ms, notice=Some(station_store::EntryNotice::coded(code)), owner=Some(owner), w_opt=w_opt, data=owner.data)
-    return
-  }
-  let thread = match session_notice_thread(db, key) { Ok(Some(t)) => t; _ => return }
-  match db.first("SELECT n, ts FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(thread)]) {
-    Ok(Some(r)) => {
-      let _ = db.run("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5", [sql_db::int64_to_json(thread), sql_db::row_val(r, "n"), sql_db::row_val(r, "ts"), base_codec::json_str(turn), base_codec::json_str(key)])
-    }
-    _ => ()
-  }
+  let _ = post_failure_notice_at(db, key, turn, row, said, code, now_ms, Some(owner), w_opt, owner.data)
 }
 
 // A turn of `key` (on `runtime`) failed with `error_msg` for a model not reached: tried again by itself where
@@ -113,33 +119,92 @@ fn net_failed(
   now_ms : Int64,
   now_mono_ms : Int64,
 ) -> Bool {
-  let sk = carry_slot_key(owner.data, key)
   // (a turn of its own that held no message, a try at its model above all, is tried again as a turn: nothing to hand)
   let went = !run.opening || run.pending.is_none()
-  let tries = net_count_of(if went { NET_RETRIES } else { NET_STARTS }, owner, key)
-  match sessions_actors::transient_step("network", went, false, false, false, tries) {
+  let tries = owner.retries.count_of(if went { RetryCountKind::NetRetries } else { RetryCountKind::NetStarts }, key)
+  let reason = if !went && error_msg.contains(AGY_UNREACHED_ERR) { "unreached" } else { "network" }
+  match sessions_actors::transient_step(reason, went, false, false, false, tries) {
     sessions_actors::TransientStep::TryTurnAgain(secs) => net_retry_wait(w_opt, engine, db, owner, key, runtime, run, error_msg, net_seconds(secs), now_ms, now_mono_ms)
-    sessions_actors::TransientStep::TryStartAgain(secs) => {
-      // (its messages held, never handed before it is time: handed again by `net_redeliver_due`)
-      let held = match run.pending { Some(p) => p.newest; None => "" }
-      NET_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(sk, tries + 1) })
-      NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit { m.set(sk, NetRedeliver::{ key: key, runtime: runtime, due_mono_ms: now_mono_ms + net_seconds(secs) * 1000L }) })
-      if held != "" { owner.failed_input.set(key, held) }
-      net_tell(w_opt, db, owner, key, run.turn, now_ms)
-      engine.app.gen().counters.now = now_ms.to_double()
-      // (waiting, so its notice offers 取消 as a turn's does, never a 重试 refused while the start is held)
-      let _ = engine.store("endTurn", [base_codec::json_str(run.turn), base_codec::json_str("failed"), base_codec::json_str("network: " + error_msg), base_codec::json_str("waiting"), base_codec::json_num(secs)])
-      let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.network")), base_codec::json_bool(false)])
-      let _ = engine.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
-      owner.borrow.release_slot(key)
-      owner.borrow.sync_local_active(owner)
-      true
-    }
-    sessions_actors::TransientStep::LeaveForPerson => {
+    sessions_actors::TransientStep::TryStartAgain(secs) => net_start_again(w_opt, engine, db, owner, key, runtime, run, error_msg, net_seconds(secs), now_ms, now_mono_ms)
+    _ => {
       net_forget(owner, key)
       false
     }
   }
+}
+
+// A turn of `key` ended by the station for silence: tried again up to `SILENT_RETRY_MOST` times, by no other turn's word
+// sooner, then left for a person.
+fn silent_failed(
+  w_opt : Option[World],
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  _runtime : String,
+  run : Running,
+  error_msg : String,
+  now_ms : Int64,
+  now_mono_ms : Int64,
+) -> Bool {
+  let tries = silent_retries_of(owner, key)
+  match sessions_actors::transient_step("network", true, false, true, false, tries) {
+    sessions_actors::TransientStep::TrySilentAgain(secs) => {
+      owner.retries.set_count(RetryCountKind::SilentRetries, key, tries + 1)
+      owner.retries.set_silent_waiting(key, true)
+      let s = net_apart(owner, key, net_seconds(secs), now_mono_ms)
+      net_tell(w_opt, db, owner, key, run.turn, now_ms, notice="station.notice.silentRetrying")
+      engine.app.gen().counters.now = now_ms.to_double()
+      let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.network")), base_codec::json_bool(false)])
+      engine.end_or_owe(key, run.turn, "failed", base_codec::json_str(unread_detail(owner, key, run, "network: " + error_msg)), now_ms, declared=base_codec::json_str("waiting"), wait_seconds=base_codec::json_num(s.to_double()))
+      owner.release_slot(key)
+      owner.borrow.sync_local_active(owner)
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + s * 1000L, seconds: s })
+      owner.retries.set_net_wait(key, Some(""))
+      true
+    }
+    _ => {
+      net_forget(owner, key)
+      false
+    }
+  }
+}
+
+// A start whose prompt never went, made again after `secs`, its chat told by `notice`: its messages held until then, and
+// given as that wait is over (`fire_due_waiting`).
+fn net_start_again(
+  w_opt : Option[World],
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  runtime : String,
+  run : Running,
+  error_msg : String,
+  secs : Int64,
+  now_ms : Int64,
+  now_mono_ms : Int64,
+  notice~ : String = "station.notice.networkRetrying",
+) -> Bool {
+  let held = match run.pending { Some(p) => p.newest; None => "" }
+  let prev = owner.retries.count_of(RetryCountKind::NetStarts, key)
+  owner.retries.set_count(RetryCountKind::NetStarts, key, prev + 1)
+  owner.retries.set_silent_waiting(key, false)
+  let secs = net_apart(owner, key, secs, now_mono_ms)
+  if held != "" { fail_input(owner, key, held) }
+  net_tell(w_opt, db, owner, key, run.turn, now_ms, notice~)
+  engine.app.gen().counters.now = now_ms.to_double()
+  // (waiting; a person's 重试 makes it now, `retry_wait_now`; `network:` is
+  // what waiting_timers.pion reads a wait of this kind by, a restart's too)
+  let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.network")), base_codec::json_bool(false)])
+  engine.end_or_owe(key, run.turn, "failed", base_codec::json_str("network: " + error_msg), now_ms, declared=base_codec::json_str("waiting"), wait_seconds=base_codec::json_num(secs.to_double()))
+  owner.release_slot(key)
+  owner.borrow.sync_local_active(owner)
+  // (one that held no message is tried again as the turn it is, kept_start.pion)
+  keep_start(db, owner, key, run)
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + secs * 1000L, seconds: secs })
+  owner.retries.set_net_wait(key, Some(runtime))
+  true
 }
 
 // A turn whose prompt went, its model not reached: ended waiting to be tried again after `secs`.
@@ -156,50 +221,34 @@ fn net_retry_wait(
   now_ms : Int64,
   now_mono_ms : Int64,
 ) -> Bool {
-  let sk = carry_slot_key(owner.data, key)
   let n = net_failures_of(owner, key)
-  NET_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(sk, n + 1) })
-  let ps = net_probe_slot(owner.data, runtime)
-  NET_PROBES.with_lock(fn(m : Map[String, String]) -> Unit {
-    match m.get(ps) {
-      Some(k) => if k == key { m.set(ps, "") }
-      None => m.set(ps, "")
-    }
-  })
+  owner.retries.set_count(RetryCountKind::NetRetries, key, n + 1)
+  owner.retries.set_silent_waiting(key, false)
+  let secs = net_apart(owner, key, secs, now_mono_ms)
+  keep_start(db, owner, key, run)
   net_tell(w_opt, db, owner, key, run.turn, now_ms)
   engine.app.gen().counters.now = now_ms.to_double()
-  let _ = engine.store("endTurn", [base_codec::json_str(run.turn), base_codec::json_str("failed"), base_codec::json_str("network: " + error_msg), base_codec::json_str("waiting"), base_codec::json_num(secs.to_double())])
   let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.network")), base_codec::json_bool(false)])
-  let _ = engine.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
-  owner.borrow.release_slot(key)
+  engine.end_or_owe(key, run.turn, "failed", base_codec::json_str(unread_detail(owner, key, run, "network: " + error_msg)), now_ms, declared=base_codec::json_str("waiting"), wait_seconds=base_codec::json_num(secs.to_double()))
+  owner.release_slot(key)
   owner.borrow.sync_local_active(owner)
   owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + secs * 1000L, seconds: secs })
+  owner.retries.set_net_wait(key, Some(runtime))
   true
 }
 
 // Its retries let go: a person cancelled or stopped them, or it is left for a person.
 fn net_forget(owner : TurnOwner, key : String) -> Unit {
-  let sk = carry_slot_key(owner.data, key)
-  NET_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
-  NET_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
-  net_redeliver_drop(owner, key)
-  let prefix = canonical_db_path(owner.data) + "\u{0}"
-  NET_PROBES.with_lock(fn(m : Map[String, String]) -> Unit {
-    for ps in m.keys() {
-      if ps.starts_with(prefix) && m.get(ps) == Some(key) { m.set(ps, "") }
-    }
-  })
+  owner.retries.forget_net(key)
 }
 
 // A turn of `key` on `runtime` ended with `error` (none: completed), as `fail_kind` says: any end but a model not
 // reached starts its counts anew; one that reached its model (a provider's own failure too: `upstream_failed`) lets
-// every session of that runtime waiting so go now, 2 s apart (those a station before this one left waiting too: read
-// from their last turns), and the starts held for it.
-fn net_turn_ended(db : sql_db::Db, owner : TurnOwner, key : String, runtime : String, error : Option[String], fail_kind : TurnFailKind, now_mono_ms : Int64) -> Unit {
-  let sk = carry_slot_key(owner.data, key)
+// what waits for that go (`net_reached`).
+fn net_turn_ended(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, runtime : String, error : Option[String], fail_kind : TurnFailKind, now_ms : Int64, now_mono_ms : Int64) -> Unit {
   let reason = match error {
     Some(msg) if upstream_failed(fail_kind, msg) => Some(station_drivers::FailureReason::Overloaded)
-    Some(msg) => Some(station_drivers::failure_of(msg, station_drivers::FailureWords::empty()))
+    Some(msg) => Some(turn_fail_reason(fail_kind, msg))
     None => None
   }
   let lost = match reason { Some(station_drivers::FailureReason::Network) => true; _ => false }
@@ -209,132 +258,191 @@ fn net_turn_ended(db : sql_db::Db, owner : TurnOwner, key : String, runtime : St
     Some(_) => true
   }
   if !lost {
-    NET_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
-    NET_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
-    net_redeliver_drop(owner, key)
+    owner.retries.set_count(RetryCountKind::NetRetries, key, 0)
+    owner.retries.set_count(RetryCountKind::SilentRetries, key, 0)
+    owner.retries.set_silent_waiting(key, false)
+    owner.retries.set_count(RetryCountKind::NetStarts, key, 0)
+    owner.retries.set_net_wait(key, None)
+    owner.retries.set_team_hold(key, None)
   }
-  let ps = net_probe_slot(owner.data, runtime)
-  if !reached {
-    NET_PROBES.with_lock(fn(m : Map[String, String]) -> Unit {
-      match m.get(ps) { Some(k) if k == key => m.set(ps, ""); _ => () }
-    })
-    return
-  }
-  NET_PROBES.with_lock(fn(m : Map[String, String]) -> Unit { let _ = m.remove(ps) })
-  let woken : Array[String] = []
-  for wk in owner.waiting.keys() {
-    if wk == key { continue }
-    match db.first("SELECT s.runtime, t.outcome, t.declared, t.detail FROM sessions s JOIN turns t ON t.id = (SELECT t2.id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.key = ?1", [base_codec::json_str(wk)]) {
-      Ok(Some(r)) => if text_column(r, "runtime") == runtime && is_retrying_wait(r) && text_column(r, "detail").starts_with("network:") { woken.push(wk) }
-      _ => ()
-    }
-  }
-  for i in 0..<woken.length() {
-    let wk = woken[i]
-    let due = now_mono_ms + NET_WAKE_APART_MS * i.to_int64()
-    match owner.waiting.get(wk) {
-      Some(t) if t.due_mono_ms > due => owner.waiting.set(wk, WaitingTimer::{ due_mono_ms: due, seconds: t.seconds })
-      _ => ()
-    }
-  }
-  let prefix = canonical_db_path(owner.data) + "\u{0}"
-  NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit {
-    for rk in m.keys() {
-      match m.get(rk) {
-        Some(r) if rk.starts_with(prefix) && r.runtime == runtime && r.key != key && r.due_mono_ms > now_mono_ms => m.set(rk, NetRedeliver::{ ..r, due_mono_ms: now_mono_ms })
-        _ => ()
-      }
-    }
-  })
+  if reached { net_reached(w_opt, db, owner, key, runtime, now_ms, now_mono_ms) }
 }
 
-// Its waiting timer is due to try a model not reached again: false where another session of its runtime tries it now,
-// so this one waits on that (its timer armed again); else this one is that try.
-fn net_try_now(owner : TurnOwner, key : String, runtime : String, secs : Int64, now_mono_ms : Int64) -> Bool {
-  let ps = net_probe_slot(owner.data, runtime)
-  let mut other = ""
-  NET_PROBES.with_lock(fn(m : Map[String, String]) -> Unit {
-    match m.get(ps) {
-      Some(k) => {
-        if k != "" && k != key && owner.active.contains(k) {
-          other = k
-        } else {
-          m.set(ps, key)
-        }
-      }
-      None => ()
+// A live step of the turn `key` has under way: the first thing its model gives in it says that runtime's model is reached
+// again, once a turn.
+fn net_heard(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, payload : String, now_ms : Int64, now_mono_ms : Int64) -> Unit {
+  if owner.retries.sessions.is_empty() { return }
+  let run = match owner.active.get(key) { Some(r) if !r.compact => r; _ => return }
+  let ledger = ledger_for(owner, key, run.turn)
+  if ledger.heard { return }
+  if ledger.runtime == "" { ledger.runtime = session_runtime_of(db, key) }
+  if net_lost_on(owner, ledger.runtime).is_empty() || !model_gave(ledger, payload) { return }
+  ledger.heard = true
+  net_reached(w_opt, db, owner, key, ledger.runtime, now_ms, now_mono_ms)
+}
+
+// Whether this live step is something the turn's model gave: a runtime says that it begins, tries again or cannot reach
+// its model by steps and words of its own.
+fn model_gave(ledger : TurnDeliveryLedger, payload : String) -> Bool {
+  let ev = match base_codec::json_parse(payload) { Ok(j) => prop(j, "event"); Err(_) => return false }
+  match (field(ev, "kind"), field(ev, "step")) {
+    ("start", "thinking") | ("start", "tool") => true
+    ("delta", _) => match ledger.text_steps.get(field(ev, "id")) {
+      // (agy's own words for a failure are given as its answer)
+      Some(said) => { let words = said.trim(); words != "" && !words.starts_with("⚠") }
+      None => field(ev, "text") != ""
     }
-  })
-  if other == "" {
-    return true
+    _ => false
   }
-  let again = match sessions_actors::transient_step("network", true, false, false, false, net_failures_of(owner, key) - 1) {
-    sessions_actors::TransientStep::TryTurnAgain(s) => net_seconds(s)
-    _ => 600L
+}
+
+// The chats a turn that reaches `runtime`'s model may bring forward: their turn or start did not reach it, none of that
+// runtime having reached it since, or their try waits for its account.
+fn net_lost_on(owner : TurnOwner, runtime : String) -> Array[String] {
+  let keys : Array[String] = []
+  if runtime == "" { return keys }
+  for key in owner.retries.sessions.keys() {
+    let s = owner.retries.sessions[key]
+    if s.net_wait == Some(runtime) || s.net_off { keys.push(key) }
   }
-  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + again * 1000L, seconds: if secs > 0L { secs } else { again } })
-  false
+  keys
 }
 
-// The starts due to be made again now: their held messages let go of (`failed_input`), handed by the caller's
-// `deliver_pending(only_keys)`.
-fn net_redeliver_due(owner : TurnOwner, now_mono_ms : Int64) -> Array[String] {
-  let prefix = canonical_db_path(owner.data) + "\u{0}"
-  let due : Array[String] = []
-  NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit {
-    let gone : Array[String] = []
-    for rk in m.keys() {
-      match m.get(rk) {
-        Some(r) if rk.starts_with(prefix) && r.due_mono_ms <= now_mono_ms && !owner.rooms.held(r.key) => {
-          due.push(r.key)
-          gone.push(rk)
-        }
-        _ => ()
-      }
-    }
-    for rk in gone { let _ = m.remove(rk) }
-  })
-  for key in due { let _ = owner.failed_input.remove(key) }
-  due
+// Whether `last` waits for such a try of the station's own: its model not reached, or its turn silent.
+fn is_net_wait(last : Map[String, base_codec::Json]) -> Bool {
+  is_retrying_wait(last) && text_column(last, "detail").starts_with("network:")
 }
 
-// Its held start is not to be made again: a turn of its own began (holding its messages) or ended otherwise since.
-fn net_redeliver_drop(owner : TurnOwner, key : String) -> Unit {
-  let sk = carry_slot_key(owner.data, key)
-  NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit { let _ = m.remove(sk) })
+// When the station tries `key` by itself, its model not reached or its turn silent before. None: it does not.
+fn net_try_of(owner : TurnOwner, key : String) -> Option[Int64] {
+  match (owner.retries.sessions.get(key), owner.waiting.get(key)) {
+    (Some(s), Some(t)) if s.net_wait.is_some() => Some(t.due_mono_ms)
+    _ => None
+  }
 }
 
-// How long until the next start is made again (-1: none), for the actor's next wake (`waiting_delay_ms`).
-fn net_redeliver_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
-  let prefix = canonical_db_path(owner.data) + "\u{0}"
-  let mut best = -1L
-  NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit {
-    for rk in m.keys() {
-      match m.get(rk) {
-        Some(r) if rk.starts_with(prefix) && !owner.rooms.held(r.key) => {
-          let left = r.due_mono_ms - now_mono_ms
-          let d = if left > 0L { left } else { 0L }
-          if best < 0L || d < best { best = d }
-        }
-        _ => ()
-      }
-    }
-  })
-  best
+// How long the account of `key` takes no try the station makes of it by itself: for its circuit, or its Gemini Team
+// account's limit (`waiting_wake_held`). What waits in its inbox is given then, which a circuit never holds, nor a limit
+// what a person said (`team_holds_input`).
+fn net_held(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64) -> Int64 {
+  if owner.failover.breaker.circuits.is_empty() && owner.failover.spent_admin.is_empty() { return 0L }
+  let gives = can_give(db, owner, key)
+  if gives && is_persons_word(key, cap_latest_person_msg(db, key) is Ok(ts) && ts != "") { return 0L }
+  match db.first("SELECT profile,runtime,model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(row)) => waiting_wake_held(w_opt, db, owner, row, false, !gives, now_ms)
+    _ => 0L
+  }
 }
 
-// Waits on a model not reached taken up again (a restart, a handover): their runtime counts as not reaching it, so one
-// of them tries at a time, and each is counted as tried once.
-fn net_waits_taken(db : sql_db::Db, owner : TurnOwner) -> Unit {
-  for key in owner.waiting.keys() {
-    match db.first("SELECT s.runtime, t.outcome, t.declared, t.detail FROM sessions s JOIN turns t ON t.id = (SELECT t2.id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.key = ?1", [base_codec::json_str(key)]) {
-      Ok(Some(r)) => if is_retrying_wait(r) && text_column(r, "detail").starts_with("network:") {
-        let sk = carry_slot_key(owner.data, key)
-        NET_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { if m.get(sk).unwrap_or(0) == 0 { m.set(sk, 1) } })
-        let ps = net_probe_slot(owner.data, text_column(r, "runtime"))
-        NET_PROBES.with_lock(fn(m : Map[String, String]) -> Unit { if !m.contains(ps) { m.set(ps, "") } })
-      }
-      _ => ()
+// `at_mono_ms`, or the first time after it that is `NET_WAKE_APART_MS` from every other such try, the last one made too:
+// when `key` may be tried. In whole seconds after its turn ended, as its chat is told it.
+fn net_place(owner : TurnOwner, key : String, ended_mono_ms : Int64, at_mono_ms : Int64) -> Int64 {
+  let taken : Array[Int64] = []
+  match owner.retries.tried_mono_ms { Some(t) => taken.push(t); None => () }
+  for k in owner.retries.sessions.keys() {
+    if k == key { continue }
+    match net_try_of(owner, k) { Some(due) => taken.push(due); None => () }
+  }
+  taken.sort()
+  let whole = fn(t : Int64) -> Int64 { ended_mono_ms + (t - ended_mono_ms + 999L) / 1000L * 1000L }
+  let mut at = whole(at_mono_ms)
+  for t in taken {
+    if t - at >= NET_WAKE_APART_MS { break }
+    if at - t < NET_WAKE_APART_MS { at = whole(t + NET_WAKE_APART_MS) }
+  }
+  at
+}
+
+// In how many seconds `key`, its turn over just now, is tried again: in `secs`, or as soon after as `net_place` lets it.
+fn net_apart(owner : TurnOwner, key : String, secs : Int64, now_mono_ms : Int64) -> Int64 {
+  (net_place(owner, key, now_mono_ms, now_mono_ms + secs * 1000L) - now_mono_ms) / 1000L
+}
+
+// `runtime`'s model is reached, by a turn of `key`: every chat that waits for it is tried now, or as soon as it may be, 2 s
+// apart (`net_forward`).
+fn net_reached(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, runtime : String, now_ms : Int64, now_mono_ms : Int64) -> Unit {
+  let lost = net_lost_on(owner, runtime)
+  // (a map gives its keys in no order)
+  lost.sort()
+  for k in lost {
+    if k == key || net_forward(w_opt, db, owner, k, now_ms, now_mono_ms) { owner.retries.set_net_wait(k, Some("")) }
+  }
+}
+
+// The try of `key`, its model reached by another chat, made now or as soon as it may be, never later than it was to be:
+// one that waits for its account as that takes it. False: it is looked at again with the next turn that reaches a model:
+// its account may take it sooner by then, or the store did not take its new time, or was not read.
+fn net_forward(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64, now_mono_ms : Int64) -> Bool {
+  let due = match net_try_of(owner, key) { Some(t) => t; None => return true }
+  let last = match before_pause(db, key) { Ok(Some(t)) if is_net_wait(t) => t; Ok(_) => return true; Err(_) => return false }
+  let held = if owner.retries.entry_or_new(key).net_off { net_held(w_opt, db, owner, key, now_ms) } else { 0L }
+  let ended = now_mono_ms - (now_ms - int_column(last, "ended_at"))
+  let at = net_place(owner, key, ended, max_i64(ended + NET_WAKE_LEAST_MS, now_mono_ms + held))
+  if at < due && !wait_till(db, owner, key, last, at, owner.waiting[key].seconds, now_ms, now_mono_ms) { return false }
+  held <= 0L
+}
+
+// The try of `key`, by its turn `last`, came due and no account took it, its chat told until when: it waits for its own.
+fn net_waits_account(owner : TurnOwner, key : String, last : Map[String, base_codec::Json]) -> Unit {
+  if is_net_wait(last) { owner.retries.entry_or_new(key).net_off = true }
+}
+
+// Whether the try of `key`, due now, is put off, its chat told until when: the station made another just before. Their
+// times are kept apart as they are told, so these came due together otherwise: the station started, its computer woke, a
+// chat came here. A person's own press is never put off.
+fn net_put_off(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64, now_mono_ms : Int64) -> Bool {
+  // (half of that is for the actor's round that came late)
+  match owner.retries.tried_mono_ms { Some(t) if now_mono_ms - t < NET_WAKE_APART_MS / 2L => (); _ => return false }
+  if net_try_of(owner, key) is None || owner.active.contains(key) || has_suspended_turn(owner, key) { return false }
+  if owner.retries.entry_or_new(key).asked_now { return false }
+  match before_pause(db, key) {
+    Ok(Some(last)) if is_net_wait(last) => { put_wait_off(db, owner, key, last, 0L, owner.waiting[key].seconds, now_ms, now_mono_ms); true }
+    _ => false
+  }
+}
+
+// A person's 重试 on a turn the station tries again by itself (`is_retrying_wait`): that try is made now, by the timer or
+// the hold it waited for, so nothing is given twice. What is held for its chat goes with it (what a turn given up on left,
+// in the turn it takes up: held_said.pion), a borrowed login is asked for anew, and it runs as what a person says does
+// (`asked_now`), whatever it gives, no account's limit holding it any more. One whose timer is gone is armed anew.
+fn retry_wait_now(owner : TurnOwner, key : String, srow : Map[String, base_codec::Json], now_mono_ms : Int64) -> Unit {
+  let _ = owner.failover.held_said.remove(key)
+  // (its own try still asking a lender for a place: this one asks as a person's does, not in that one's queue)
+  if owner.failover.cap_queue.get(key) is Some(info) && info.queued_auto.is_some() { let _ = owner.failover.cap_queue.remove(key) }
+  borrow_clear_error(owner, lend_key(text_column(srow, "profile"), text_column(srow, "ws")))
+  let state = owner.retries.entry_or_new(key)
+  state.asked_now = true
+  state.team_hold = None
+  match state.borrow_redeliver {
+    Some(r) => state.borrow_redeliver = Some(BorrowRetry::{ ..r, due_mono_ms: now_mono_ms })
+    None => {
+      if !held_unanswered(owner, key) { clear_failed_input(owner, key) }
+      let seconds = match owner.waiting.get(key) { Some(t) => t.seconds; None => 30L }
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms, seconds })
     }
   }
+}
+
+// The waits of `keys` on a model not reached, armed again just now (a restart, a move, a compaction over, their workspace
+// back): each is brought forward as any other. Where no count is kept, it was silent as often as its chat was told, and its
+// model not reached once.
+fn net_waits_taken(db : sql_db::Db, owner : TurnOwner, keys : Array[String]) -> Unit {
+  for key in keys {
+    if !owner.waiting.contains(key) { continue }
+    let last = match before_pause(db, key) { Ok(Some(r)) if is_retrying_wait(r) => r; _ => continue }
+    if is_borrow_retry_wait(last) { borrow_wait_taken(owner, key) }
+    if !is_net_wait(last) { continue }
+    if !is_silent_wait(owner, key) && net_failures_of(owner, key) == 0 && owner.retries.count_of(RetryCountKind::NetStarts, key) == 0 {
+      let (silent, latest) = silent_tries_told(db, key)
+      owner.retries.set_silent_waiting(key, latest)
+      owner.retries.set_count(RetryCountKind::SilentRetries, key, silent)
+      if !latest { owner.retries.set_count(RetryCountKind::NetRetries, key, 1) }
+    }
+    owner.retries.set_net_wait(key, Some(net_runtime(db, owner, key)))
+  }
+}
+
+// The runtime whose model reached again brings the wait of `key` forward ("": none, its turn was silent).
+fn net_runtime(db : sql_db::Db, owner : TurnOwner, key : String) -> String {
+  if is_silent_wait(owner, key) { "" } else { session_runtime_of(db, key) }
 }

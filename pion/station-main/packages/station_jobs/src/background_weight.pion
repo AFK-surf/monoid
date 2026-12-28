@@ -1,0 +1,114 @@
+// The CPU weights that let the station go first: its own unit's against what else is in app.slice, and that of
+// everything it runs in scopes of its own (its jobs' JOBS_SLICE and its agents' AGENTS_SLICE) against app.slice, as
+// station/src/jobs/background-weight.ts does them, its arguments Node's byte for byte.
+
+/// background-weight.ts BACKGROUND_SLICE.
+pub let BACKGROUND_SLICE : String = "stillfail.slice"
+
+/// background-weight.ts BACKGROUND_CPU_WEIGHT.
+pub let BACKGROUND_CPU_WEIGHT : Int = 20
+
+/// background-weight.ts STATION_CPU_WEIGHT.
+pub let STATION_CPU_WEIGHT : Int = 500
+
+/// background-weight.ts BACKGROUND_WEIGHT_SCRIPT: the cpu.weight of the slice above the one its scope is in.
+pub let BACKGROUND_WEIGHT_SCRIPT : String = "d=\"/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)\"; d=${d%/*}; cat \"${d%/*}/cpu.weight\""
+
+/// background-weight.ts cpuWeight: what a variable asked for, a whole number from 1 to 10000, or 0 (none set), else
+/// `usual`.
+pub fn cpu_weight_of(asked : String, usual : Int) -> Int {
+  match parse_bytes(station_common::trim_ascii(asked)) {
+    Some(n) if n >= 0L && n <= 10000L => n.to_int()
+    _ => usual
+  }
+}
+
+/// background-weight.ts weightArgs.
+pub fn cpu_weight_args(unit : String, weight : Int) -> Array[String] {
+  ["--user", "set-property", "--runtime", "--", unit, "CPUWeight=" + weight.to_string()]
+}
+
+// background-weight.ts ownUnit: this process's cgroup and its unit, where this is that unit's main process, or started
+// by it.
+fn own_unit(read : (String) -> Result[Option[String], String], run : (Array[String]) -> Result[String, String], systemctl : String) -> Option[(String, String)] {
+  let path = match read("/proc/self/cgroup") { Ok(Some(text)) => agent_cgroup_path_of(text).unwrap_or(""); _ => "" }
+  let parts = station_common::split_by_byte(path, 0x2F)
+  let unit = parts[parts.length() - 1]
+  let stat = match read("/proc/self/stat") { Ok(Some(text)) => text; _ => "" }
+  // (`pid (comm) state ppid …`: a comm may hold spaces and brackets)
+  let ends = stat.split(") ")
+  let after = ends[ends.length() - 1].split(" ")
+  if unit == "" || ends.length() < 2 || after.length() < 3 { return None }
+  match run([systemctl, "--user", "show", "-p", "MainPID", "--value", "--", unit]) {
+    Ok(said) => {
+      let main = station_common::trim_ascii(said)
+      if parse_bytes(main).unwrap_or(0L) > 0L && (main == stat.split(" ")[0] || main == after[1]) { Some((path, unit)) } else { None }
+    }
+    Err(_) => None
+  }
+}
+
+// background-weight.ts inEffect.
+fn in_effect(said : String, weight : Int) -> Result[Int, String] {
+  let got = station_common::trim_ascii(said)
+  if got == weight.to_string() { Ok(weight) } else { Err("cpu.weight reads " + (if got == "" { "nothing" } else { first_line(got, 40) }) + ", not " + weight.to_string()) }
+}
+
+/// background-weight.ts setStationWeight. The weight read back, or why it is not in effect.
+pub fn set_station_weight(
+  asked : String,
+  find : (String) -> Option[String],
+  run : (Array[String]) -> Result[String, String],
+  read : (String) -> Result[Option[String], String],
+) -> Result[Int, String] {
+  let weight = cpu_weight_of(asked, STATION_CPU_WEIGHT)
+  if weight == 0 { return Err("STILLFAIL_STATION_CPU_WEIGHT=0") }
+  let systemctl = match find("systemctl") {
+    Some(p) => p
+    None => return Err("no systemctl")
+  }
+  let (path, unit) = match own_unit(read, run, systemctl) {
+    Some(u) => u
+    None => return Err("not the station this user manager runs")
+  }
+  match run(with_arguments([systemctl], cpu_weight_args(unit, weight))) {
+    Ok(_) => ()
+    Err(e) => return Err(first_line(e, 200))
+  }
+  // (the manager answers before it writes the cgroup: it has by its next answer)
+  match run([systemctl, "--user", "show", "-p", "ControlGroup", "--value", "--", unit]) {
+    Ok(said) => if station_common::trim_ascii(said) != path { return Err(unit + "'s cgroup is not the station's") }
+    Err(e) => return Err(first_line(e, 200))
+  }
+  match read("/sys/fs/cgroup" + path + "/cpu.weight") {
+    Ok(said) => in_effect(said.unwrap_or(""), weight)
+    Err(e) => Err(first_line(e, 200))
+  }
+}
+
+/// background-weight.ts setBackgroundWeight: `within`, systemd-run and its words up to and including `--` for a scope in
+/// one of the station's slices, as that slice's own probe found them to work. The weight read back, or why it is not in
+/// effect.
+pub fn set_background_weight(
+  asked : String,
+  find : (String) -> Option[String],
+  run : (Array[String]) -> Result[String, String],
+  read : (String) -> Result[Option[String], String],
+  within : Array[String],
+) -> Result[Int, String] {
+  let weight = cpu_weight_of(asked, BACKGROUND_CPU_WEIGHT)
+  if weight == 0 { return Err("STILLFAIL_BACKGROUND_CPU_WEIGHT=0") }
+  let systemctl = match find("systemctl") {
+    Some(p) => p
+    None => return Err("no systemctl")
+  }
+  if own_unit(read, run, systemctl) is None { return Err("not the station this user manager runs") }
+  match run(with_arguments([systemctl], cpu_weight_args(BACKGROUND_SLICE, weight))) {
+    Ok(_) => ()
+    Err(e) => return Err(first_line(e, 200))
+  }
+  match run(with_arguments(within, ["/bin/sh", "-c", BACKGROUND_WEIGHT_SCRIPT])) {
+    Ok(said) => in_effect(said, weight)
+    Err(e) => Err(first_line(e, 200))
+  }
+}

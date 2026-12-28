@@ -1,0 +1,184 @@
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+// What the station goes on with by itself as a turn ends, beside a `-stop` of its chat that is yet to be done
+// (own_start.pion `stop_yet_to_do`): nothing. The helpers are own_start_not_now_test.pion's.
+
+// How a turn of `chat` ends that the station goes on after by itself: its agent's tools did not answer the process opened for
+// it, once ("its tools"), again ("its tools again") or a third time ("its tools for good"); no state said ("no state"); its
+// model not reached ("no model"), after it said that it waits too ("waited, no model"); its account's limit met ("its limit");
+// or stopped to go on on another run ("switched"), afresh ("afresh") or as its account may be called again ("its hour").
+fn nte_goes_on() -> Array[String] { ["its tools", "its tools again", "its tools for good", "no state", "no model", "waited, no model", "its limit", "switched", "afresh", "its hour"] }
+
+// And one that ends as it should, its state said: done ("done"), what its agent wrote last told to nobody ("done, not told")
+// or something said after it ("done, then more"), it waits ("waits"), or its reply is its answer ("its answer").
+fn nte_said() -> Array[String] { ["done", "done, not told", "done, then more", "waits", "its answer"] }
+
+// `chat` at work on turn `t1`, which `ends` so, or on a compaction after it ("compacted"), settled as the actor settles it
+// (actor.pion): `stop` its `-stop` by then, none (""), said since the inbox was looked at ("not come to"), asked of the actor
+// ("asked for"), refused by the store till `cr_takes` ("not taken") or done ("done"); or a person's stop from the pages
+// ("pressed"). `before`: what was said before it, that its agent was not given yet, "a message" or "a letter".
+fn nte_ended(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, dir : String, clock : ActorClock, launches : Channel[ActorRunnerRequest], ends : String, stop : String, before~ : String = "") -> TurnOwner {
+  r2_seed_turn(db, "chat", "t1", "p1", "message", HCR_NOW - 1000L)
+  sched_must(db.exec("UPDATE sessions SET running=1").is_ok(), "at work")
+  let owner = hcr_process(dir, clock, launches)
+  let _ = owner.failover.hourly_calls.enable_and_request(clock.now_wall())
+  hcr_counted(w, s, engine, db, owner, clock, 9)
+  let turn = if ends == "compacted" { "compaction" } else { "t1" }
+  let run = Running::{ ..r2_make_run("p1", turn, ["p1"]), compact: ends == "compacted" }
+  owner.active.set("chat", run)
+  if ends == "compacted" { sched_must(db.exec("UPDATE turns SET ended_at=started_at,outcome='completed',declared='all_done'").is_ok(), "the turn before it") }
+  if ends == "cut off" { owner.suspending.set("chat", turn) }
+  if ends.starts_with("its tools") {
+    owner.failover.tools.note_process_opened("chat", "claude")
+    owner.failover.tools.restarts.set("chat", if ends == "its tools" { 0 } else if ends == "its tools again" { 1 } else { 2 })
+  }
+  if ends.starts_with("done") { sched_must(db.exec("UPDATE turns SET declared='all_done'").is_ok(), "done") }
+  if ends == "done, not told" { said_turn_for(owner, "chat", "t1").text = "The answer." }
+  if ends == "done, then more" { run.progress_post = true }
+  if ends.starts_with("wait") { sched_must(db.exec("UPDATE turns SET declared='waiting',wait_seconds=30").is_ok(), "waits") }
+  if ends == "its answer" {
+    owner.failover.turn_ends.no_mcp_turns.set("chat", "t1")
+    note_runtime_answer(owner, "chat", "t1", "The answer.")
+  }
+  if ends == "switched" { sched_must(stop_for_switch_now(db, owner, "chat"), "stopped for it") }
+  if ends == "afresh" { sched_must(stop_for_afresh(db, owner, "chat"), "stopped for it") }
+  if ends == "its hour" { sched_must(stop_quietly(db, owner, "chat", fn(turn : String) -> Unit { owner.failover.rate_cap_stops.set("chat", (turn, "p1", 10, 10)) }), "stopped for it") }
+  if before == "a message" { rwnp_add_person(db, "chat", 1L, 8L, "8.1", "And this.", 25L) }
+  if before == "a letter" { rwnp_add_letter(db, "chat", 1L, 8L, "8.1", "Done.", 25L) }
+  if stop == "pressed" { sched_must(stop_session(w, db, owner, "chat", waiting_jobs(dir)).is_ok(), "stopped") } else if stop != "" { hcr_says(db, "-stop") }
+  owner.inbox_changed = stop != ""
+  if stop == "not taken" { sched_must(db.exec("CREATE TEMP TRIGGER refused BEFORE UPDATE ON deliveries BEGIN SELECT RAISE(ABORT,'disk full'); END").is_ok(), "refuses it") }
+  let given = fn(s : Scope) -> Unit { sched_must(deliver_pending(w, s, engine, db, owner).is_ok(), "given") }
+  if stop == "asked for" || stop == "not taken" || stop == "done" {
+    given(s)
+    sched_must(owner.rooms.thread_command_waits("chat"), "asked for")
+    if stop != "asked for" { cr_commands(w, s, engine, db, owner, dir) }
+  }
+  let (error, kind) = if ends.ends_with("no model") { (Some("API Error: Can't reach the API server (EAI_AGAIN)"), TurnFailKind::Network) } else if ends == "its limit" { (Some("You've hit your limit · resets 5pm"), TurnFailKind::RateLimit) } else { (None, TurnFailKind::Other) }
+  let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "chat", turn, error, dir, clock.now_wall(), clock.now_mono(), fail_kind=kind, on_stopping=fn(s : Option[Scope], run : Running) -> Unit {
+    let switched = owner.switching.contains("chat")
+    let _ = owner.switching.remove("chat")
+    let afreshed = owner.clearing.get("chat") is Some((_, true))
+    let hour = owner.failover.rate_cap_stops.get("chat")
+    let _ = owner.failover.rate_cap_stops.remove("chat")
+    sched_must(finish_stopped(w, engine, db, dir, "chat", turn, say=!switched && !afreshed && hour.is_none()).is_ok(), "stopped")
+    if let Some((_, profile, used, most)) = hour { rate_cap_pause_after_stop(w, db, owner, "chat", 1L, profile, used, most, owner.wall_ms(w), turn~) }
+    let rotated = clear_after_stopped(w, db, owner, "chat", turn)
+    if let Some(s) = s {
+      if hour.is_none() && (!afreshed || rotated) { given(s) }
+      if switched { switched_go_on(w, s, engine, db, owner, "chat", 1L, unread=words_unread(owner, "chat", run)) }
+      if afreshed && rotated { afresh_go_on(w, s, engine, db, owner, "chat", 1L, unread=words_unread(owner, "chat", run)) }
+    }
+  }, on_finished=fn(s : Option[Scope]) -> Unit { if let Some(s) = s { given(s) } })
+  owner
+}
+
+// How `t1` ended, and what `chat` was told of it.
+fn nte_told(db : sql_db::Db) -> String {
+  let turn = ma_row(db, "SELECT outcome,declared FROM turns WHERE id='t1'")
+  text_column(turn, "outcome") + " " + text_column(turn, "declared") + "|" + hcr_told(db)
+}
+
+// The actor by itself, then the station's next process: that `-stop` is done, and nothing began, goes on or is left of it.
+fn nte_over(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, clock : ActorClock, dir : String, launches : Channel[ActorRunnerRequest], launched : Channel[String], stop : String, at : String) -> Unit {
+  if stop == "not taken" {
+    nn_alone(w, s, engine, db, owner, clock, dir, ms=10000L)
+    sched_must(has_pending_delivery(db, "chat"), at + "refused")
+    cr_takes(db)
+  }
+  nn_alone(w, s, engine, db, owner, clock, dir)
+  let next = cr_start(db, dir, clock, launches)
+  nn_alone(w, s, engine, db, next, clock, dir)
+  let went = bpr_launched(launched)
+  sched_must(went.length() == 0 && nn_over(db, owner) && nn_over(db, next) && !has_pending_delivery(db, "chat"), at + "for good: " + cr_stands(db, next) + ", " + nte_told(db) + ", " + went.join("|"))
+  sched_must(!owner.failover.turn_ends.stops_told.contains("chat") && !owner.failover.rate_cap_stops.contains("chat"), at + "nothing left of it")
+}
+
+test "own start, at a turn's end: beside a -stop done, or yet to be done, it ends as stopped, told once, and nothing of its chat goes on" (w : World) {
+  station_sys::set_world(w)
+  for ends in nte_goes_on() { for stop in ["", "not come to", "asked for", "not taken", "done", "pressed"] { for before in if stop == "" { [""] } else { ["", "a message"] } {
+    let at = ends + ", " + stop + ", " + before + ": "
+    let (dir, engine, db) = cr_station("at-end-" + (ends + "-" + stop + "-" + before).replace(" ", "-"), true)
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let owner = nte_ended(w, s, engine, db, dir, clock, launches, ends, stop, before~)
+      if stop == "" {
+        sched_must(bpr_launched(launched).length() == 1 || !nn_over(db, owner), at + "goes on: " + cr_stands(db, owner) + ", " + nte_told(db))
+        return
+      }
+      sched_must(nn_over(db, owner), at + "at once: " + cr_stands(db, owner))
+      nte_over(w, s, engine, db, owner, clock, dir, launches, launched, stop, at)
+      let told = nte_told(db)
+      sched_must(told.starts_with("aborted ") && told.ends_with("|station.notice.stopped"), at + "told once: " + told)
+    })
+    engine.close()
+  } } }
+}
+
+test "own start, at a turn's end: a later -stop says for itself what it lets go of" (w : World) {
+  station_sys::set_world(w)
+  for stop in ["not come to", "asked for", "not taken", "taken back", "asked for, taken back"] { for after in ["", "a message", "a letter"] {
+    let at = stop + ", " + after + ": "
+    let (dir, engine, db) = cr_station("at-end-later-" + (stop + "-" + after).replace(" ", "-"), true)
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let back = stop.ends_with("taken back")
+      let owner = nte_ended(w, s, engine, db, dir, clock, launches, "no model", if !back { stop } else if stop == "taken back" { "not come to" } else { "asked for" }, before="a letter")
+      // (that letter is let go of by the one done first)
+      if back { os_taken_back(db) }
+      if after == "a message" { rwnp_add_person(db, "chat", 1L, 20L, "20.1", "And more.", 40L) }
+      if after == "a letter" { rwnp_add_letter(db, "chat", 1L, 20L, "20.1", "Done too.", 40L) }
+      rwnp_add_person(db, "chat", 1L, 21L, "21.1", "-stop", 41L)
+      owner.inbox_changed = true
+      nte_over(w, s, engine, db, owner, clock, dir, launches, launched, stop, at)
+      sched_must(nte_told(db) == "aborted |station.notice.stopped" + (if after == "" && !back { "" } else { ",station.notice.stopped" }), at + "told: " + nte_told(db))
+    })
+    engine.close()
+  } }
+}
+
+test "own start, at a turn's end: beside a -stop yet to be done one that said its state, or whose reply is its answer, ends as it said, asked nothing more" (w : World) {
+  station_sys::set_world(w)
+  for ends in nte_said() { for stop in ["", "not come to", "asked for", "not taken"] { for before in if stop == "" { [""] } else { ["", "a message"] } {
+    let at = ends + ", " + stop + ", " + before + ": "
+    let (dir, engine, db) = cr_station("at-end-" + (ends + "-" + stop + "-" + before).replace(" ", "-"), true)
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let owner = nte_ended(w, s, engine, db, dir, clock, launches, ends, stop, before~)
+      let state = if ends == "waits" { "completed waiting|" } else { "completed all_done|" }
+      if stop == "" {
+        // (its wait; else the state it owes, or its chat's name)
+        let went = bpr_launched(launched)
+        sched_must(if ends == "waits" { went.length() == 0 && owner.waiting.contains("chat") } else { went.length() == 1 }, at + "goes on: " + cr_stands(db, owner) + ", " + went.join("|"))
+        return
+      }
+      sched_must(nte_told(db) == state, at + "as it said: " + nte_told(db))
+      nte_over(w, s, engine, db, owner, clock, dir, launches, launched, stop, at)
+      // (what that `-stop` ends is its to say, once: that wait, or what was not given yet)
+      sched_must(hcr_told(db) == (if ends == "waits" || before != "" { "station.notice.stopped" } else { "" }), at + "told: " + nte_told(db))
+    })
+    engine.close()
+  } } }
+}
+
+test "own start, at a turn's end: beside a -stop yet to be done a compaction ends as one, and a turn cut off as its station left its workspace as cut off" (w : World) {
+  station_sys::set_world(w)
+  for ends in ["compacted", "cut off"] { for stop in ["", "not come to", "asked for", "not taken"] {
+    let at = ends + ", " + stop + ": "
+    let (dir, engine, db) = cr_station("at-end-" + (ends + "-" + stop).replace(" ", "-"), true)
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let owner = nte_ended(w, s, engine, db, dir, clock, launches, ends, stop)
+      let told = if ends == "compacted" { "completed all_done|station.notice.compacted" } else { "aborted |" }
+      sched_must(nte_told(db) == told && nn_at_work(db) == (ends == "cut off") && !owner.stopping.contains("chat"), at + "as it is: " + nte_told(db))
+      // (what is left of one cut off is taken up as its station is back: unbound.pion)
+      if stop == "" || ends == "cut off" { return }
+      nte_over(w, s, engine, db, owner, clock, dir, launches, launched, stop, at)
+      sched_must(nte_told(db) == told, at + "told nothing: " + nte_told(db))
+    })
+    engine.close()
+  } }
+}

@@ -13,7 +13,7 @@ import "utf16"
 ///|
 test "97-video-frames" {
   sfreplay::orders(fn(seed) {
-    let f = sfreplay::Flow::start(sfreplay::trace("video-frames"), seed=seed, env=[("MBUI_VIEWER_AWAKE", "1")], loc="src/sfreplay/flows/video_frames_test.mbt:10:13-10:108@stillfail")
+    let f = sfreplay::Flow::start(sfreplay::trace("video-frames"), seed=seed, env=[("STILLFAIL_VIEWER_AWAKE", "1")], loc="src/sfreplay/flows/video_frames_test.mbt:10:13-10:108@stillfail")
     f.see("端到端测试", loc="src/sfreplay/flows/video_frames_test.mbt:11:5-11:19@stillfail")
     f.peer("peer createfiles 一段视频 201493 post:收到视频 201493 -- e2e-clip.mp4")
     f.see("收到视频 201493", loc="src/sfreplay/flows/video_frames_test.mbt:13:5-13:25@stillfail")

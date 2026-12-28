@@ -1,0 +1,123 @@
+// What a full refresh of `GET /profiles/pace`'s kept read (profiles_pace_cache.pion) stands on to read only from the
+// last full refresh's two hours on: the hours before stand as they were read where nothing says they changed since.
+import "builders_usage"
+import "readops_local"
+import "sql_db"
+
+/// How long a full refresh may keep the hours before the last two as they were read, on what says none changed: all
+/// of them are read again by the first after it. What this process writes is told (`sql_db::usage_range_touched`) and
+/// a call of those hours another process adds, grows or takes away moves their totals; what another process writes
+/// that moves neither (a call's timing, a session's workspace) is read by then.
+let PACE_HIST_TRUST_MS : Int64 = 3600000L
+
+/// What a full refresh read of `usage_15m` stands on: from `tail_hour` on it read, the hours before as kept; every
+/// workspace's calls and tokens before it with `usage_15m_meta`'s `since` (readops_local `usage_before_sig`) and
+/// `sql_db::usage_range_gen` as its snapshot began, and when all of them were last read (`whole_at`).
+struct PaceSpendHist {
+  tail_hour : Int64
+  calls : Int64
+  tokens : Int64
+  since : Option[Int64]
+  range_gen : Int
+  whole_at : Int64
+}
+
+/// What a full refresh read of the cache statistic stands on, as `PaceSpendHist`'s, with the calls and tokens before
+/// `tail_hour` where `usage_15m`'s totals are kept (`usage_sig`): another process's call there moves them, though it
+/// may have made its session's quarters again and let go of its note before the next refresh.
+struct PaceCacheHist {
+  tail_hour : Int64
+  range_gen : Int
+  whole_at : Int64
+  usage_sig : Option[(Int64, Int64, Option[Int64])]
+}
+
+/// Every workspace's calls and tokens before a quarter with `since` (readops_local `usage_before_sig`), as a
+/// refresh's snapshot reads them: read once for each quarter asked in a row (none where it cannot be read).
+struct PaceSigs {
+  db : sql_db::Db
+  mut at : Option[(Int64, Option[(Int64, Int64, Option[Int64])])]
+}
+
+fn pace_sigs(db : sql_db::Db) -> PaceSigs {
+  PaceSigs::{ db, at: None }
+}
+
+fn PaceSigs::before(self : PaceSigs, q0 : Int64) -> Option[(Int64, Int64, Option[Int64])] {
+  match self.at {
+    Some((q, sig)) if q == q0 => return sig
+    _ => ()
+  }
+  let sig = match readops_local::usage_before_sig(self.db, q0) { Ok(s) => Some(s); Err(_) => None }
+  self.at = Some((q0, sig))
+  sig
+}
+
+fn pace_sig_same(a : Option[(Int64, Int64, Option[Int64])], b : Option[(Int64, Int64, Option[Int64])]) -> Bool {
+  match (a, b) {
+    (Some((c1, t1, s1)), Some((c2, t2, s2))) => c1 == c2 && t1 == t2 && s1 == s2
+    _ => false
+  }
+}
+
+/// Where a full refresh reads `usage_15m` from where what is kept of the hours before stands (`PaceSpendHist`): none
+/// changed since they were read, by what this process told (`sql_db::usage_range_touched`) or by the calls and tokens
+/// of every workspace before them (another process's writes too), all of them read within `PACE_HIST_TRUST_MS` and
+/// the clock not back. None: all 192 hours. Asked within the refresh's snapshot, after its first read.
+fn pace_spend_kept(sigs : PaceSigs, plan : PaceReadPlan, prev : Option[PaceSpendHist]) -> Option[Int64] {
+  let h = match prev {
+    Some(h) if plan.hist_ok => h
+    _ => return None
+  }
+  if plan.now < h.whole_at || plan.now - h.whole_at >= PACE_HIST_TRUST_MS || h.tail_hour < plan.from_hour || h.tail_hour > plan.tail_from_hour {
+    return None
+  }
+  if sql_db::usage_range_committing() || sql_db::usage_range_touched(h.range_gen, sql_db::USAGE_RANGE_VALUES, plan.from_hour * 4L, h.tail_hour * 4L - 1L) {
+    return None
+  }
+  if pace_sig_same(sigs.before(h.tail_hour * 4L), Some((h.calls, h.tokens, h.since))) { Some(h.tail_hour) } else { None }
+}
+
+/// `pace_spend_kept` of the cache statistic: none changed since by what this process told (a session it made alone where
+/// none of its key's quarters before are kept), the calls and tokens before as they were where `usage_15m`'s totals are
+/// kept (`totals`), no session noted to be made again from before where it is read from (nor whole), and its fill done.
+fn pace_cache_kept(sigs : PaceSigs, totals : Bool, plan : PaceReadPlan, prev : Option[PaceCacheHist]) -> Option[Int64] {
+  let db = sigs.db
+  let h = match prev {
+    Some(h) if plan.hist_ok => h
+    _ => return None
+  }
+  if plan.now < h.whole_at || plan.now - h.whole_at >= PACE_HIST_TRUST_MS || h.tail_hour < plan.from_hour || h.tail_hour > plan.tail_from_hour {
+    return None
+  }
+  let what = sql_db::USAGE_RANGE_VALUES | sql_db::USAGE_RANGE_CACHE | sql_db::USAGE_RANGE_SESSIONS
+  if sql_db::usage_range_committing() || sql_db::usage_range_touched(h.range_gen, what, plan.from_hour * 4L, h.tail_hour * 4L - 1L) {
+    return None
+  }
+  match sql_db::usage_range_sessions(h.range_gen) {
+    Some(made) if made.length() == 0 => ()
+    Some(made) => match db.first(PACE_CACHE_MADE_KEPT, [builders_usage::usage_cache_noted_arg(made), sql_db::int64_to_json(plan.from_hour * 4L), sql_db::int64_to_json(h.tail_hour * 4L)]) {
+      Ok(Some(r)) if sql_int64_col(r, "hit") == 0L => ()
+      _ => return None
+    }
+    None => return None
+  }
+  if totals && !pace_sig_same(sigs.before(h.tail_hour * 4L), h.usage_sig) {
+    return None
+  }
+  let meta = match builders_usage::has_usage_cache_dirty_meta(db) { Ok(m) => m; Err(_) => return None }
+  let (noted, args) = if meta { (PACE_CACHE_NOTED_BEFORE, [sql_db::int64_to_json(h.tail_hour * PACE_HOUR_MS)]) } else { (PACE_CACHE_NOTED_ANY, []) }
+  match db.first(noted, args) {
+    Ok(Some(r)) if sql_int64_col(r, "filling") == 0L && sql_int64_col(r, "noted") == 0L => Some(h.tail_hour)
+    _ => None
+  }
+}
+
+/// Whether any quarter of the sessions made (`?1`, a JSON array) in [`?2`, `?3`) is kept: one that is took the made
+/// session's workspace.
+let PACE_CACHE_MADE_KEPT : String = "SELECT EXISTS (SELECT 1 FROM json_each(?1) j CROSS JOIN usage_cache_15m c INDEXED BY usage_cache_15m_session WHERE c.session = j.value AND c.quarter >= ?2 AND c.quarter < ?3) AS hit"
+
+/// Whether the cache statistic's fill is under way, and a session is noted to be made again whole or from before `?1`
+/// (ms): what a read of it from where a full refresh read it alone could not make as a read of all of it would.
+let PACE_CACHE_NOTED_BEFORE : String = "SELECT EXISTS (SELECT 1 FROM usage_cache_fill WHERE id = 1 AND done <> 1) AS filling, EXISTS (SELECT 1 FROM usage_cache_dirty WHERE since_at IS NULL OR since_at < ?1) AS noted"
+let PACE_CACHE_NOTED_ANY : String = "SELECT EXISTS (SELECT 1 FROM usage_cache_fill WHERE id = 1 AND done <> 1) AS filling, EXISTS (SELECT 1 FROM usage_cache_dirty) AS noted"

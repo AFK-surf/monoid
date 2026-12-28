@@ -298,7 +298,7 @@ else:
   const member = await openAdminConn(peer, id, addr.ips[0], signMemberJwt("team", peer.id()));
   try {
     assert.ok(member.helloReply.ok, JSON.stringify(member.helloReply));
-    const account = (path, body) => adminCall(member.conn, "POST", path, {}, Buffer.from(JSON.stringify(body)));
+    const account = (path, body) => adminCall(member.conn, "POST", path, { "stillfail-lang": "en" }, Buffer.from(JSON.stringify(body)));
     const awaitLogin = async (project, desired = "needs_code") => {
       const end = Date.now() + 5000;
       while (Date.now() < end) {
@@ -333,7 +333,7 @@ else:
     }
     const mismatch = await account("/profiles/local/login-code", { code: "fake-code#another-flow" });
     assert.equal(mismatch.status, 400, mismatch.body);
-    assert.match(JSON.parse(mismatch.body).error, /state/);
+    assert.match(JSON.parse(mismatch.body).error, /from another sign-in/);
     assert.equal(await readFile(join(profileHome, "existing"), "utf8"), "existing profile data");
     const accepted = await account("/profiles/local/login-code", { code: "fake-code#local-fixture" });
     assert.equal(accepted.status, 200, accepted.body);

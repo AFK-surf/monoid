@@ -1,0 +1,51 @@
+// Shared per-Scope lazy worker spawner so fixed pools spawn zero OS threads until first submit
+// without storing closures or a Scope inside any pool struct (keeping all pools 100% `Send`).
+// Capacity invariant: callers pass capacity >= sum of max workers across all pools sharing this
+// spawner. Because each pool reserves a worker slot (`spawned += 1`) before calling `try_spawn`
+// and only releases it after that worker exits, queued spawn requests never exceed `capacity`.
+pub struct LazySpawner {
+  priv queue : BoundedChan[(Int, Int)]
+  priv owners : AtomicInt
+  priv stopped : AtomicInt
+}
+
+/// Allocates a pure-`Send` lazy spawner queue without spawning a thread yet.
+/// Each Scope spawns one concrete dispatcher loop draining `next_req()` until `None`,
+/// calling `retain()` for each extra owner and `release()` after stopping its pools.
+pub fn LazySpawner::new(capacity : Int) -> LazySpawner {
+  let cap = if capacity < 1 { 1 } else { capacity }
+  LazySpawner::{
+    queue: BoundedChan::new(cap),
+    owners: AtomicInt::new(1),
+    stopped: AtomicInt::new(0),
+  }
+}
+
+/// Receives the next `(slot, worker_idx)` spawn request, or `None` once closed and drained.
+pub fn LazySpawner::next_req(self : LazySpawner) -> Option[(Int, Int)] {
+  self.queue.recv()
+}
+
+pub fn LazySpawner::retain(self : LazySpawner) -> Unit {
+  let _ = self.owners.fetch_add(1)
+}
+
+pub fn LazySpawner::release(self : LazySpawner) -> Unit {
+  let prev = self.owners.fetch_add(-1)
+  if prev == 1 {
+    self.close()
+  }
+}
+
+pub fn LazySpawner::close(self : LazySpawner) -> Unit {
+  self.stopped.store(1)
+  self.queue.close()
+}
+
+/// Enqueues a `(slot, worker_idx)` spawn request without blocking. Returns `false` if this
+/// spawner is closing or full; callers invoke this under their pool lock before reserving/enqueuing
+/// when `spawned == 0` so concurrent callers fail closed with no stranded work.
+pub fn LazySpawner::try_spawn(self : LazySpawner, slot : Int, worker_idx : Int = 0) -> Bool {
+  if self.stopped.load() != 0 { return false }
+  self.queue.try_send((slot, worker_idx))
+}

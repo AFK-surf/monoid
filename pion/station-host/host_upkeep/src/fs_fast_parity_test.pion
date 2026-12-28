@@ -1,0 +1,165 @@
+// Real-filesystem parity tests for `builders_core::ShellClient::fs_*_fast` vs `shell_sync_json`.
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "station_sys"
+
+test "ShellClient::fs_*_fast match shell_sync_json on real FS, keep tells/unread parity, and honor stops_sync" (w : World) {
+  // 1. stops_sync refuses all 4 fast ops when stopped() is true.
+  let stopping = builders_core::ShellClient::new(stopped=fn() -> Bool { true }, stops_sync=true, tells=false)
+  debug_assert(stopping.fs_stat_fast("/tmp") is Err(_), "stopping stat refused")
+  debug_assert(stopping.fs_readdir_fast("/tmp") is Err(_), "stopping readdir refused")
+  debug_assert(stopping.fs_readdir_typed_fast("/tmp") is Err(_), "stopping readdir_typed refused")
+  debug_assert(stopping.fs_realpath_fast("/tmp") is Err(_), "stopping realpath refused")
+
+  // 2. Real FS parity vs shell_sync_json with tells=false and tells=true.
+  let prev_world = host_shim::world()
+  host_shim::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-sc-fast-" + station_sys::proc_ppid().to_string() + "-" + host_shim::now_ms().to_string()
+  let file_path = dir + "/regular.txt"
+  let sub_dir = dir + "/sub"
+  let missing_path = dir + "/missing"
+  let file_parent = file_path + "/child"
+  let dangling = dir + "/dangling"
+  let loop_a = dir + "/loop_a"
+  let loop_b = dir + "/loop_b"
+
+  let setup = builders_core::ShellClient::new()
+  let child_file = sub_dir + "/child.txt"
+  match setup.shell_sync_json("fs.mkdir", base_codec::json_obj([("path", base_codec::json_str(sub_dir)), ("recursive", base_codec::json_bool(true))])) {
+    Ok(_) => ()
+    Err(e) => panic("setup fs.mkdir failed: " + e.message)
+  }
+  match setup.shell_sync_json("fs.write", base_codec::json_obj([("path", base_codec::json_str(file_path)), ("text", base_codec::json_str("hi")), ("syncDir", base_codec::json_bool(false))])) {
+    Ok(_) => ()
+    Err(e) => panic("setup fs.write file_path failed: " + e.message)
+  }
+  match setup.shell_sync_json("fs.write", base_codec::json_obj([("path", base_codec::json_str(child_file)), ("text", base_codec::json_str("child")), ("syncDir", base_codec::json_bool(false))])) {
+    Ok(_) => ()
+    Err(e) => panic("setup fs.write child_file failed: " + e.message)
+  }
+  match setup.shell_sync_json("fs.symlink", base_codec::json_obj([("target", base_codec::json_str(missing_path)), ("path", base_codec::json_str(dangling))])) {
+    Ok(_) => ()
+    Err(e) => panic("setup fs.symlink dangling failed: " + e.message)
+  }
+  match setup.shell_sync_json("fs.symlink", base_codec::json_obj([("target", base_codec::json_str(loop_b)), ("path", base_codec::json_str(loop_a))])) {
+    Ok(_) => ()
+    Err(e) => panic("setup fs.symlink loop_a failed: " + e.message)
+  }
+  match setup.shell_sync_json("fs.symlink", base_codec::json_obj([("target", base_codec::json_str(loop_a)), ("path", base_codec::json_str(loop_b))])) {
+    Ok(_) => ()
+    Err(e) => panic("setup fs.symlink loop_b failed: " + e.message)
+  }
+
+  // Verify fixtures actually exist with the expected kinds before running parity checks.
+  match setup.shell_sync_json("fs.stat", base_codec::json_obj([("path", base_codec::json_str(file_path))])) {
+    Ok(base_codec::Json::Str("file")) => ()
+    _ => panic("fixture file_path must stat as file")
+  }
+  match setup.shell_sync_json("fs.stat", base_codec::json_obj([("path", base_codec::json_str(sub_dir))])) {
+    Ok(base_codec::Json::Str("dir")) => ()
+    _ => panic("fixture sub_dir must stat as dir")
+  }
+  for sym in [dangling, loop_a, loop_b] {
+    match setup.shell_sync_json("fs.lstat", base_codec::json_obj([("path", base_codec::json_str(sym))])) {
+      Ok(base_codec::Json::Obj(fields)) => {
+        let mut is_link = false
+        for i in 0..<fields.length() {
+          let (k, v) = fields[i]
+          if k == "kind" {
+            match v {
+              base_codec::Json::Str("link") => is_link = true
+              _ => ()
+            }
+          }
+        }
+        debug_assert(is_link, "fixture must lstat as link: " + sym)
+      }
+      _ => panic("fixture lstat failed: " + sym)
+    }
+  }
+
+  let paths = [dir, file_path, sub_dir, missing_path, file_parent, dangling, loop_a]
+  for tells in [false, true] {
+    let fast_c = builders_core::ShellClient::new(tells=tells)
+    let sync_c = builders_core::ShellClient::new(tells=tells)
+    for p in paths {
+      let f_stat = fast_c.fs_stat_fast(p)
+      let s_stat = sync_c.shell_sync_json("fs.stat", base_codec::json_obj([("path", base_codec::json_str(p))]))
+      match (f_stat, s_stat) {
+        (Ok(None), Ok(base_codec::Json::Null)) => ()
+        (Ok(Some(gs)), Ok(base_codec::Json::Str(ws))) => debug_assert(gs == ws, "stat mismatch " + p)
+        (Err(ge), Err(we)) => debug_assert(ge.message == we.message, "stat err mismatch " + p)
+        _ => panic("stat shape mismatch " + p)
+      }
+
+      let f_rd = fast_c.fs_readdir_fast(p)
+      let s_rd = sync_c.shell_sync_json("fs.readdir", base_codec::json_obj([("path", base_codec::json_str(p))]))
+      match (f_rd, s_rd) {
+        (Ok(None), Ok(base_codec::Json::Null)) => ()
+        (Ok(Some(gs)), Ok(base_codec::Json::Arr(ws))) => {
+          debug_assert(gs.length() == ws.length(), "readdir len mismatch " + p)
+          for i in 0..<gs.length() {
+            match ws[i] {
+              base_codec::Json::Str(s) => debug_assert(gs[i] == s, "readdir item mismatch " + p)
+              _ => panic("readdir want str")
+            }
+          }
+        }
+        (Err(ge), Err(we)) => debug_assert(ge.message == we.message, "readdir err mismatch " + p)
+        _ => panic("readdir shape mismatch " + p)
+      }
+
+      let f_rdt = fast_c.fs_readdir_typed_fast(p)
+      let s_rdt = sync_c.shell_sync_json("fs.readdir", base_codec::json_obj([("path", base_codec::json_str(p)), ("types", base_codec::json_bool(true))]))
+      match (f_rdt, s_rdt) {
+        (Ok(None), Ok(base_codec::Json::Null)) => ()
+        (Ok(Some(gs)), Ok(base_codec::Json::Arr(ws))) => {
+          debug_assert(gs.length() == ws.length(), "readdir(types) len mismatch " + p)
+          for i in 0..<gs.length() {
+            let (gn, gk) = gs[i]
+            match ws[i] {
+              base_codec::Json::Arr(pair) => {
+                match (pair[0], pair[1]) {
+                  (base_codec::Json::Str(wn), base_codec::Json::Str(wk)) => {
+                    debug_assert(gn == wn && gk == wk, "readdir(types) mismatch " + p)
+                  }
+                  _ => panic("readdir(types) want str")
+                }
+              }
+              _ => panic("readdir(types) want arr")
+            }
+          }
+        }
+        (Err(ge), Err(we)) => debug_assert(ge.message == we.message, "readdir(types) err mismatch " + p)
+        _ => panic("readdir(types) shape mismatch " + p)
+      }
+
+      let f_rp = fast_c.fs_realpath_fast(p)
+      let s_rp = sync_c.shell_sync_json("fs.realpath", base_codec::json_obj([("path", base_codec::json_str(p))]))
+      match (f_rp, s_rp) {
+        (Ok(None), Ok(base_codec::Json::Null)) => ()
+        (Ok(Some(gs)), Ok(base_codec::Json::Str(ws))) => debug_assert(gs == ws, "realpath mismatch " + p)
+        (Err(ge), Err(we)) => debug_assert(ge.message == we.message, "realpath err mismatch " + p)
+        _ => panic("realpath shape mismatch " + p)
+      }
+    }
+    debug_assert(
+      fast_c.unread() == sync_c.unread(),
+      "unread parity tells=" + tells.to_string() + ": " + fast_c.unread().to_string() + " != " + sync_c.unread().to_string(),
+    )
+    if !tells {
+      debug_assert(fast_c.unread() == 0, "tells=false must leave unread at 0")
+    } else {
+      debug_assert(fast_c.unread() > 0, "tells=true must record unread > 0 on failing paths")
+    }
+  }
+
+  let _ = setup.shell_sync_json("fs.remove", base_codec::json_obj([("path", base_codec::json_str(dir)), ("recursive", base_codec::json_bool(true))]))
+  match prev_world {
+    Some(pw) => host_shim::set_world(pw)
+    None => ()
+  }
+}

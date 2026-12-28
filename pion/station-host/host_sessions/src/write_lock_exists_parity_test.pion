@@ -1,0 +1,347 @@
+// The three writes on the sessions actor that once listed a table whole under the write lock (`save_folders`' pins
+// of folders gone, `leave_chat_at`'s threads, `close_login_cards`' authors) look each row up by its key instead
+// (`GONE_FOLDER_PINS_SQL`, `LEAVE_THREAD_SQL`, `login_cards_sql`). Each is held to the statement it replaced, row for
+// row, over every case it tells apart, and to a plan that scans neither `sessions` nor `threads`, before `ANALYZE`
+// and after it on the same store.
+
+import "base_codec" as b
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let WLE_OLD_GONE_PINS : String = "DELETE FROM pins WHERE viewer=?1 AND folder IN (SELECT value FROM json_each(?2)) AND session IN (SELECT COALESCE(NULLIF(conv,''),key) FROM sessions WHERE ws=?3 OR (?4 AND ws IS NULL)) RETURNING session"
+
+let WLE_OLD_LEAVE : String = "UPDATE thread_sessions SET left_at=?1 WHERE session=?2 AND left_at IS NULL AND thread IN (SELECT id FROM threads WHERE channel||'/'||thread_ts=?3) RETURNING thread"
+
+fn wle_old_login_cards(legacy : Bool) -> String {
+  if legacy {
+    let filt = " AND e.kind='message' AND e.author_kind='agent' AND e.card LIKE '%\"login\"%' AND e.card LIKE ?1 AND (?2='' OR e.author=?2) AND e.author IN (SELECT key FROM sessions WHERE COALESCE(ws,?3)=?4) AND (CASE WHEN ?5='' THEN e.card NOT LIKE '%\"station\":%' ELSE e.card LIKE ?5 END) AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=e.thread AND c.n=e.n)"
+    return "SELECT e.thread,e.n,e.author FROM login_card_meta m CROSS JOIN entries e WHERE m.id=1 AND m.scanned=0 AND e.card IS NOT NULL" + filt +
+    " UNION ALL SELECT e.thread,e.n,e.author FROM login_card_meta m CROSS JOIN login_card_keys k CROSS JOIN entries e ON e.thread=k.thread AND e.n=k.n WHERE m.id=1 AND m.scanned=1 AND k.login=?6" + filt
+  }
+  "SELECT thread,n,author FROM entries WHERE kind='message' AND author_kind='agent' AND card LIKE '%\"login\"%' AND card LIKE ?1 AND (?2='' OR author=?2) AND author IN (SELECT key FROM sessions WHERE COALESCE(ws,?3)=?4) AND (CASE WHEN ?5='' THEN card NOT LIKE '%\"station\":%' ELSE card LIKE ?5 END) AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=entries.thread AND c.n=entries.n)"
+}
+
+fn wle_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("write_lock_exists: " + what) }
+}
+
+fn wle_store(name : String) -> sql_db::Db {
+  let dir = scratch("wle-" + name)
+  match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(s) => s.db
+    Err(e) => panic(e.message)
+  }
+}
+
+fn wle_exec(db : sql_db::Db, sql : String) -> Unit {
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(sql) }) {
+    Ok(_) => ()
+    Err(e) => panic(e.message + " | " + sql)
+  }
+}
+
+// What `sql` gives (its rows, each as its columns' JSON, sorted), run in a transaction rolled back after: the store
+// is left as it was, so the statement it replaced runs on the very same rows.
+fn wle_rows(db : sql_db::Db, sql : String, params : Array[b::Json]) -> Array[String] {
+  let got : Array[String] = []
+  let undo = sql_db::sql_error(-7, "wle undo")
+  let r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let rows = t.all(sql, params)?
+    for row in rows {
+      let keys = row.keys()
+      keys.sort()
+      let line = StringBuilder::new()
+      for k in keys { line.write_string(k + "=" + sql_db::stringify_json(sql_db::row_val(row, k)) + ";") }
+      got.push(line.to_string())
+    }
+    Err(undo)
+  })
+  match r {
+    Err(e) => if e.message != "wle undo" { panic(e.message + " | " + sql) }
+    Ok(_) => panic("not rolled back")
+  }
+  got.sort()
+  got
+}
+
+fn wle_same(db : sql_db::Db, old : String, new : String, params : Array[b::Json], label : String) -> Array[String] {
+  let want = wle_rows(db, old, params)
+  let got = wle_rows(db, new, params)
+  wle_must(got == want, label + ": got " + got.join(" ") + " want " + want.join(" "))
+  got
+}
+
+fn wle_plan(db : sql_db::Db, sql : String, params : Array[b::Json]) -> Array[String] {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, params) {
+    Ok(rs) => rs
+    Err(e) => panic("plan: " + e.message)
+  }
+  let out : Array[String] = []
+  for r in rows {
+    match sql_db::row_val(r, "detail") {
+      b::Json::Str(s) => out.push(s)
+      _ => ()
+    }
+  }
+  out
+}
+
+// `sql`'s plan names each of `uses` and scans none of `tables` (by name or alias) whole.
+fn wle_seeks(db : sql_db::Db, sql : String, params : Array[b::Json], tables : Array[String], uses : Array[String], label : String) -> Unit {
+  let plan = wle_plan(db, sql, params)
+  let text = plan.join(" | ")
+  for d in plan {
+    for t in tables {
+      wle_must(!(d == "SCAN " + t || d.starts_with("SCAN " + t + " ")), label + ": scans " + t + " whole: " + text)
+    }
+  }
+  for u in uses { wle_must(text.contains(u), label + ": does not use " + u + ": " + text) }
+}
+
+// Enough rows that the planner's statistics weigh a scan against a seek as on a station in use.
+fn wle_fill(db : sql_db::Db) -> Unit {
+  wle_exec(db,
+    "WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM i WHERE n<1500) " +
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,conv) " +
+    "SELECT 'fill'||n,'chat','c','claude','cc','/w/f','tf'||n,1,1,CASE n%3 WHEN 0 THEN NULL WHEN 1 THEN 'w1' ELSE 'w2' END,CASE n%4 WHEN 0 THEN 'fc'||(n/4) ELSE NULL END FROM i;" +
+    "WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM i WHERE n<1500) " +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at) SELECT 1000+n,'chat','CHAT','f.'||n,1 FROM i;" +
+    "WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM i WHERE n<1500) " +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT 1000+n,'fill'||n,'chat',1 FROM i;" +
+    "WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM i WHERE n<300) " +
+    "INSERT INTO pins(viewer,session,at,folder) SELECT 'other'||(n%7)||'@example.com','fill'||n,1,'gone1' FROM i;",
+  )
+}
+
+fn wle_session(key : String, conv : String, ws : String) -> String {
+  let q = fn(v : String) -> String { if v == "NULL" { "NULL" } else { "'" + v + "'" } }
+  "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,conv) VALUES(" +
+  q(key) + ",'chat','c','claude','cc','/w/s','t-" + key + "',1,1," + q(ws) + "," + q(conv) + ");"
+}
+
+fn wle_pin_params(viewer : String, gone : Array[String], ws : String, home : Bool) -> Array[b::Json] {
+  let names : Array[b::Json] = []
+  for g in gone { names.push(b::json_str(g)) }
+  [b::json_str(viewer), b::json_str(b::json_stringify(b::json_arr(names))), b::json_str(ws), b::json_bool(home)]
+}
+
+fn wle_sessions_of(rows : Array[String]) -> String { rows.join(" ") }
+
+test "write_lock_exists: a gone folder's pins are those of the workspace's chats, each looked up by its pin (save_folders)" (w : World) {
+  station_sys::set_world(w)
+  let db = wle_store("pins")
+  let v = "v@example.com"
+  let o = "o@example.com"
+  wle_exec(db,
+    wle_session("solo_null", "NULL", "w1") + wle_session("solo_empty", "", "w1") + wle_session("self", "self", "w1") +
+    wle_session("m1", "c_anchor", "w1") + wle_session("m2", "c_anchor", "w2") + wle_session("m3", "c_far", "w2") +
+    wle_session("home_s", "NULL", "NULL") + wle_session("home_g", "c_home", "NULL") + wle_session("home_e", "", "NULL") +
+    wle_session("x2", "NULL", "w2") + wle_session("blank_conv", "", "w1") + wle_session("solo_live", "NULL", "w1") +
+    wle_session("top", "NULL", "w1") +
+    "INSERT INTO pins(viewer,session,at,folder) VALUES" +
+    "('" + v + "','solo_null',1,'gone1'),('" + v + "','solo_empty',1,'gone1'),('" + v + "','self',1,'gone2')," +
+    "('" + v + "','c_anchor',1,'gone1'),('" + v + "','c_far',1,'gone1'),('" + v + "','home_s',1,'gone1')," +
+    "('" + v + "','c_home',1,'gone2'),('" + v + "','home_e',1,'gone1'),('" + v + "','x2',1,'gone1'),('" + v + "','',1,'gone1')," +
+    "('" + v + "','m1',1,'gone1'),('" + v + "','ghost',1,'gone1'),('" + v + "','solo_live',1,'live'),('" + v + "','top',1,NULL)," +
+    "('" + o + "','solo_null',1,'gone1'),('" + o + "','c_anchor',1,'gone1'),('" + o + "','home_s',1,'gone1');",
+  )
+  let p = fn(viewer : String, gone : Array[String], ws : String, home : Bool) { wle_pin_params(viewer, gone, ws, home) }
+  // What each case is, the statement before and now alike.
+  let one = fn(viewer : String, gone : Array[String], ws : String, home : Bool) -> String {
+    wle_sessions_of(wle_same(db, WLE_OLD_GONE_PINS, GONE_FOLDER_PINS_SQL, p(viewer, gone, ws, home), viewer + " " + gone.join(",") + " " + ws + " " + home.to_string()))
+  }
+  let both = ["gone1", "gone2"]
+  wle_must(one(v, both, "w1", false) == "session=\"c_anchor\"; session=\"self\"; session=\"solo_empty\"; session=\"solo_null\";", "w1: its solo chats (conv none or empty), a chat its own anchor, a group's anchor by its w1 member; never another workspace's, the home's, a member's own key, an empty pin, a pin of no chat: " + one(v, both, "w1", false))
+  wle_must(one(v, both, "w1", true) == "session=\"c_anchor\"; session=\"c_home\"; session=\"home_e\"; session=\"home_s\"; session=\"self\"; session=\"solo_empty\"; session=\"solo_null\";", "the home's w1: with the chats naming no workspace")
+  wle_must(one(v, both, "w2", false) == "session=\"c_anchor\"; session=\"c_far\"; session=\"x2\";", "w2: the same anchor by its w2 member, its own group and solo chat")
+  wle_must(one(v, ["gone1"], "w1", false) == "session=\"c_anchor\"; session=\"solo_empty\"; session=\"solo_null\";", "a folder not gone keeps its pins")
+  wle_must(one(v, ["live"], "w1", false) == "session=\"solo_live\";", "the folder named alone")
+  wle_must(one(o, both, "w1", false) == "session=\"c_anchor\"; session=\"solo_null\";", "another viewer's alone")
+  wle_must(one(v, both, "w3", true) == "session=\"c_home\"; session=\"home_e\"; session=\"home_s\";", "a workspace of no chat: the home's alone")
+  let none : Array[String] = []
+  wle_must(one(v, none, "w1", true) == "", "no folder gone: none")
+  // An empty pin is a chat's only where a chat's key is empty and its conv none or empty.
+  for viewer in [v, o] {
+    for gone in [both, ["gone1"], ["gone2"], ["live"], ["nope"], none] {
+      for ws in ["w1", "w2", "w3", ""] {
+        for home in [true, false] { let _ = one(viewer, gone, ws, home) }
+      }
+    }
+  }
+  wle_exec(db, wle_session("", "NULL", "w1"))
+  wle_must(one(v, ["gone1"], "w1", false).contains("session=\"\";"), "a chat keyed empty: its empty pin")
+  wle_must(!one(v, ["gone1"], "w2", false).contains("session=\"\";"), "of its workspace alone")
+  wle_exec(db, "UPDATE sessions SET conv='c_anchor' WHERE key='';")
+  wle_must(!one(v, ["gone1"], "w1", false).contains("session=\"\";"), "a chat keyed empty in a group: its anchor, not the empty pin")
+  wle_exec(db, "UPDATE sessions SET conv='' WHERE key='';")
+  wle_must(one(v, ["gone1"], "w1", false).contains("session=\"\";"), "a chat keyed empty, conv empty")
+  wle_fill(db)
+  for viewer in [v, o, "other3@example.com"] {
+    for gone in [both, ["gone1"], ["live"]] {
+      for ws in ["w1", "w2"] {
+        for home in [true, false] { let _ = one(viewer, gone, ws, home) }
+      }
+    }
+  }
+  let uses = ["sqlite_autoindex_pins_1", "sqlite_autoindex_sessions_1", "sessions_conv"]
+  wle_seeks(db, GONE_FOLDER_PINS_SQL, p(v, both, "w1", true), ["sessions", "s"], uses, "save_folders before ANALYZE")
+  wle_exec(db, "ANALYZE;")
+  wle_seeks(db, GONE_FOLDER_PINS_SQL, p(v, both, "w1", true), ["sessions", "s"], uses, "save_folders after ANALYZE")
+  wle_seeks(db, GONE_FOLDER_PINS_SQL, p(v, both, "w2", false), ["sessions", "s"], uses, "save_folders after ANALYZE, not the home")
+  let _ = one(v, both, "w1", true)
+  let _ = one("other3@example.com", ["gone1"], "w2", false)
+  // The write itself: those rows gone, every other pin kept.
+  let before = wle_rows(db, "SELECT viewer,session FROM pins", [])
+  let mut gone_now = 0
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    gone_now = t.all(GONE_FOLDER_PINS_SQL, p(v, both, "w1", false))?.length()
+    Ok(())
+  }) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let after = wle_rows(db, "SELECT viewer,session FROM pins", [])
+  wle_must(gone_now == 5 && after.length() == before.length() - 5, "the w1 pins of v gone (" + gone_now.to_string() + "), the rest kept")
+  wle_must(after.contains("session=\"solo_null\";viewer=\"" + o + "\";") && after.contains("session=\"solo_live\";viewer=\"" + v + "\";") && after.contains("session=\"top\";viewer=\"" + v + "\";") && after.contains("session=\"m1\";viewer=\"" + v + "\";"), "another viewer's, a live folder's, a top pin and a member's own key kept")
+  db.close()
+}
+
+test "write_lock_exists: a chat leaves the thread at its address, each of its threads looked up by id (leave_chat_at)" (w : World) {
+  station_sys::set_world(w)
+  let db = wle_store("leave")
+  wle_exec(db,
+    wle_session("chat:a", "NULL", "w1") + wle_session("chat:b", "NULL", "w1") +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1.1',1),(2,'slack','C1','1.2',1),(3,'chat','CHAT','9.9',1),(4,'slack','C1/1','2',1),(5,'chat','CHAT','7.7',1);" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'chat:a','chat',1,NULL),(2,'chat:a','slack',1,NULL),(3,'chat:a','chat',1,77),(4,'chat:a','slack',1,NULL),(1,'chat:b','chat',1,NULL),(5,'chat:b','chat',1,NULL);",
+  )
+  let p = fn(session : String, to : String) -> Array[b::Json] { [sql_db::int64_to_json(5000L), b::json_str(session), b::json_str(to)] }
+  let one = fn(session : String, to : String) -> String { wle_same(db, WLE_OLD_LEAVE, LEAVE_THREAD_SQL, p(session, to), session + " " + to).join(" ") }
+  wle_must(one("chat:a", "C1/1.2") == "thread=2;", "its Slack thread")
+  wle_must(one("chat:a", "CHAT/1.1") == "thread=1;", "its own chat's")
+  wle_must(one("chat:a", "C1/1/2") == "thread=4;", "an address whose channel holds a slash")
+  wle_must(one("chat:a", "CHAT/9.9") == "", "one left before")
+  wle_must(one("chat:a", "CHAT/7.7") == "", "another chat's thread")
+  for s in ["chat:a", "chat:b", "chat:none", ""] {
+    for to in ["CHAT/1.1", "C1/1.2", "CHAT/9.9", "C1/1/2", "CHAT/7.7", "CHAT/1", "C1", "/", ""] { let _ = one(s, to) }
+  }
+  wle_fill(db)
+  let uses = ["thread_sessions_session", "INTEGER PRIMARY KEY"]
+  wle_seeks(db, LEAVE_THREAD_SQL, p("chat:a", "C1/1.2"), ["threads", "t"], uses, "leave_chat_at before ANALYZE")
+  wle_exec(db, "ANALYZE;")
+  wle_seeks(db, LEAVE_THREAD_SQL, p("chat:a", "C1/1.2"), ["threads", "t"], uses, "leave_chat_at after ANALYZE")
+  wle_seeks(db, LEAVE_THREAD_SQL, p("fill7", "CHAT/f.7"), ["threads", "t"], uses, "leave_chat_at after ANALYZE, a filled chat")
+  wle_must(one("fill7", "CHAT/f.7") == "thread=1007;", "a filled chat's own")
+  let told : Array[String] = []
+  let tell = fn(rows : Array[b::Json]) { for r in rows { told.push(b::json_stringify(r)) } }
+  wle_must(leave_chat_at(db, "chat:a", b::json_obj([("to", b::json_str("C1/1.2"))]), 5000L, on_rows=Some(tell)) is Ok(_), "left")
+  wle_must(told == [b::json_stringify(comma_session_row("chat:a")), b::json_stringify(comma_thread_row(b::json_int(2)))], "told its session and the thread: " + told.join(" "))
+  let rows = wle_rows(db, "SELECT thread,session,left_at FROM thread_sessions WHERE thread<1000", [])
+  wle_must(rows.join(" ") == "left_at=5000;session=\"chat:a\";thread=2; left_at=77;session=\"chat:a\";thread=3; left_at=null;session=\"chat:a\";thread=1; left_at=null;session=\"chat:a\";thread=4; left_at=null;session=\"chat:b\";thread=1; left_at=null;session=\"chat:b\";thread=5;", "that row alone: " + rows.join(" "))
+  told.clear()
+  wle_must(leave_chat_at(db, "chat:a", b::json_obj([("to", b::json_str("C1/1.2"))]), 6000L, on_rows=Some(tell)) is Err(_) && told.length() == 0, "again: refused, nothing told")
+  wle_must(leave_chat_at(db, "chat:a", b::json_obj([("to", b::json_str("CHAT/7.7"))]), 6000L, on_rows=Some(tell)) is Err(_) && told.length() == 0, "another's thread: refused, nothing told")
+  db.close()
+}
+
+fn wle_card(login : String, station : String) -> String {
+  if station == "" { "{\"type\":\"login\",\"login\":\"" + login + "\"}" } else { "{\"type\":\"login\",\"login\":\"" + login + "\",\"station\":\"" + station + "\"}" }
+}
+
+// `close_login_cards`' parameters: the login itself only where the keys are read (`legacy`).
+fn wle_login_params(legacy : Bool, login : String, ws : String, home : String, author : String, station : String) -> Array[b::Json] {
+  let p = [b::json_str("%\"login\":\"" + login + "\"%"), b::json_str(author), b::json_str(home), b::json_str(ws), b::json_str(if station == "" { "" } else { "%\"station\":\"" + station + "\"%" })]
+  if legacy { p.push(b::json_str(login)) }
+  p
+}
+
+test "write_lock_exists: a login's cards are its workspace's sessions', each author looked up by key (close_login_cards)" (w : World) {
+  station_sys::set_world(w)
+  let db = wle_store("logins")
+  let st = "a000000000000000000000000000000000000000000000000000000000000000"
+  let long = "lg0123456789012345678901234567890123456789"
+  wle_exec(db,
+    "DROP TRIGGER IF EXISTS login_card_keys_insert; DROP TRIGGER IF EXISTS login_card_keys_update_same; DROP TRIGGER IF EXISTS login_card_keys_update_moved; DROP TRIGGER IF EXISTS login_card_keys_delete; DROP TABLE IF EXISTS login_card_keys; DROP TABLE IF EXISTS login_card_meta;" +
+    "CREATE TABLE login_card_keys(login TEXT NOT NULL,thread INTEGER NOT NULL,n INTEGER NOT NULL,entry_rowid INTEGER NOT NULL,ts TEXT,PRIMARY KEY(login,thread,n)) WITHOUT ROWID;" +
+    "CREATE INDEX login_card_keys_by_entry ON login_card_keys(thread,n,login);" +
+    "CREATE TABLE login_card_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,scanned INTEGER NOT NULL,end_thread INTEGER,end_n INTEGER,cursor_thread INTEGER,cursor_n INTEGER,offset INTEGER) WITHOUT ROWID;" +
+    "INSERT INTO login_card_meta(id,version,scanned) VALUES(1,1,1);" +
+    wle_session("a_null", "NULL", "NULL") + wle_session("a_w1", "NULL", "w1") + wle_session("a_w2", "NULL", "w2") + wle_session("a_w1b", "g", "w1") +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','l.1',1),(2,'chat','CHAT','l.2',1);",
+  )
+  let cards : Array[(Int, String, String, String, String)] = [
+    (1, "a_null", "agent", "lg1", ""), (2, "a_w1", "agent", "lg1", ""), (3, "a_w2", "agent", "lg1", ""), (4, "a_w1b", "agent", "lg1", st),
+    (5, "a_w1", "agent", "lg10", ""), (6, "p@example.com", "person", "lg1", ""), (7, "gone", "agent", "lg1", ""), (8, "a_w1", "agent", "lg1", ""),
+    (9, "a_w1", "agent", long, ""), (10, "a_null", "agent", long, ""), (11, "a_w2", "agent", long, ""),
+  ]
+  for c in cards {
+    let (n, author, kind, login, station) = c
+    for th in [1, 2] {
+      match db.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(?1,?2,'message',?3,?4,'login',?5,?2)", [b::json_int(th), b::json_int(n), b::json_str(kind), b::json_str(author), b::json_str(wle_card(login, station))]) {
+        Ok(_) => ()
+        Err(e) => panic(e.message)
+      }
+    }
+  }
+  // Thread 2's keys are not all scanned yet: what an unscanned store reads through entries, a scanned one never.
+  wle_exec(db,
+    "INSERT INTO login_card_keys(login,thread,n,entry_rowid) SELECT json_extract(card,'$.login'),thread,n,rowid FROM entries WHERE thread=1 AND card IS NOT NULL AND length(json_extract(card,'$.login'))<=40;" +
+    "INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,8,'a_w1',1),(2,8,'a_w1',1);",
+  )
+  let one = fn(legacy : Bool, login : String, ws : String, home : String, author : String, station : String) -> String {
+    wle_same(db, wle_old_login_cards(legacy), login_cards_sql(legacy), wle_login_params(legacy, login, ws, home, author, station), legacy.to_string() + " " + login + " " + ws + "/" + home + " " + author + " " + station).join(" ")
+  }
+  wle_must(one(true, "lg1", "w1", "w1", "", "") == "author=\"a_null\";n=1;thread=1; author=\"a_w1\";n=2;thread=1;", "scanned: the w1 (and home) sessions' cards naming no station, never another workspace's, a person's, a gone session's or one closed")
+  wle_must(one(true, "lg1", "w2", "w1", "", "") == "author=\"a_w2\";n=3;thread=1;", "another workspace's by its own")
+  wle_must(one(true, "lg1", "w1", "w1", "a_w1", "") == "author=\"a_w1\";n=2;thread=1;", "the author named alone")
+  wle_must(one(true, "lg1", "w1", "w1", "", st) == "author=\"a_w1b\";n=4;thread=1;", "the station's cards alone")
+  wle_must(one(false, long, "w1", "w1", "", "") == "author=\"a_null\";n=10;thread=1; author=\"a_null\";n=10;thread=2; author=\"a_w1\";n=9;thread=1; author=\"a_w1\";n=9;thread=2;", "a login past 40 characters: through entries")
+  wle_must(one(false, long, "w2", "w1", "", "") == "author=\"a_w2\";n=11;thread=1; author=\"a_w2\";n=11;thread=2;", "past 40, another workspace")
+  let logins = ["lg1", "lg10", long, "nope"]
+  let wss = [("w1", "w1"), ("w2", "w1"), ("w1", "w2"), ("w3", "w3")]
+  for legacy in [true, false] {
+    for login in logins {
+      for wh in wss {
+        for author in ["", "a_w1", "a_null", "gone"] {
+          for station in ["", st] { let _ = one(legacy, login, wh.0, wh.1, author, station) }
+        }
+      }
+    }
+  }
+  wle_exec(db, "UPDATE login_card_meta SET scanned=0 WHERE id=1;")
+  wle_must(one(true, "lg1", "w1", "w1", "", "") == "author=\"a_null\";n=1;thread=1; author=\"a_null\";n=1;thread=2; author=\"a_w1\";n=2;thread=1; author=\"a_w1\";n=2;thread=2;", "unscanned: every card through entries")
+  for login in logins {
+    for wh in wss {
+      for author in ["", "a_w1"] {
+        for station in ["", st] { let _ = one(true, login, wh.0, wh.1, author, station) }
+      }
+    }
+  }
+  wle_fill(db)
+  let check = fn(label : String) {
+    for legacy in [true, false] {
+      let sql = login_cards_sql(legacy)
+      let params = wle_login_params(legacy, if legacy { "lg1" } else { long }, "w1", "w1", "", "")
+      wle_seeks(db, sql, params, ["sessions", "s"], [], label + " legacy=" + legacy.to_string())
+      // Each author by its key: the primary key's index, or (with statistics) `sessions_ws` (key, ws), which also covers ws.
+      let text = wle_plan(db, sql, params).join(" | ")
+      wle_must(text.contains("sqlite_autoindex_sessions_1 (key=?)") || text.contains("sessions_ws (key=?)"), label + " legacy=" + legacy.to_string() + ": authors not sought by key: " + text)
+    }
+  }
+  check("close_login_cards unscanned, before ANALYZE")
+  wle_exec(db, "UPDATE login_card_meta SET scanned=1 WHERE id=1;")
+  check("close_login_cards scanned, before ANALYZE")
+  wle_exec(db, "ANALYZE;")
+  check("close_login_cards scanned, after ANALYZE")
+  wle_exec(db, "UPDATE login_card_meta SET scanned=0 WHERE id=1;")
+  check("close_login_cards unscanned, after ANALYZE")
+  wle_exec(db, "UPDATE login_card_meta SET scanned=1 WHERE id=1;")
+  // The close itself, the same rows.
+  wle_must(close_login_cards(db, "lg1", 9L, "w1", "w1", "", None) == ["a_null", "a_w1"], "closed for the sessions that posted them")
+  wle_must(close_login_cards(db, "lg1", 9L, "w1", "w1", "", None).length() == 0, "closed once")
+  wle_must(close_login_cards(db, "lg1", 9L, "w2", "w1", "", None) == ["a_w2"], "another workspace's by its own")
+  wle_must(close_login_cards(db, long, 9L, "w1", "w1", "", None) == ["a_w1", "a_null"], "past 40 characters: through entries")
+  let closed = wle_rows(db, "SELECT thread,n FROM closed_cards WHERE thread=1", [])
+  wle_must(closed.join(" ") == "n=10;thread=1; n=1;thread=1; n=2;thread=1; n=3;thread=1; n=8;thread=1; n=9;thread=1;", "those alone: " + closed.join(" "))
+  db.close()
+}

@@ -1,0 +1,591 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_upkeep"
+import "sched_core"
+import "sql_db"
+import "station_drivers"
+import "station_rules_bridge"
+
+// Keep the caller and the original validated settings with the pool job. Only the
+// actor applies them, after a decision to stay and after checking the flight token.
+pub enum SettingsDestination {
+  McpSettings(host_http::Pending,String)
+  PeerSettings(host_mesh::PeerRequest,String,String,String)
+  LocalSettings(host_http::Pending)
+  MemberSettings(host_mesh::MemberAsk)
+}
+
+pub enum HandoffWaiter {
+  Http(host_http::Pending)
+  Member(host_mesh::MemberAsk)
+}
+
+fn HandoffWaiter::send(self : HandoffWaiter, r : host_http::Reply) -> Bool {
+  match self {
+    Http(p) => p.send(r)
+    Member(a) => { a.answer(r.status, "application/json", r.body); true }
+  }
+}
+
+pub enum HandoffReply {
+  DeferredModelChange(String,String)
+  ManualMove(host_http::Pending)
+  MemberHandoff(host_mesh::MemberAsk)
+  ModelChange(SettingsDestination,String,String)
+}
+
+fn HandoffReply::send(self : HandoffReply, r : host_http::Reply) -> Bool {
+  match self {
+    DeferredModelChange(_,_) => true
+    ModelChange(McpSettings(done,rid),_,_) => done.send(model_rpc_reply(r,rid))
+    ModelChange(PeerSettings(req,key,title,link),_,_) => {
+      reply_peer(req,model_peer_reply(r,key,title,link))
+      true
+    }
+    ManualMove(p) | ModelChange(LocalSettings(p),_,_) => p.send(r)
+    MemberHandoff(a) | ModelChange(MemberSettings(a),_,_) => { a.answer(r.status,"application/json",r.body); true }
+  }
+}
+
+fn model_change_success(to : String, name : String, key : String, link : String, id : String) -> host_http::Reply {
+  sched_reply(200,[
+    ("ok",base_codec::json_bool(true)),("updated",base_codec::json_bool(true)),("handedOver",base_codec::json_bool(true)),
+    ("to",base_codec::json_str(to)),("toName",base_codec::json_str(name)),("targetSession",base_codec::json_str(key)),
+    ("targetLink",base_codec::json_str(link)),("handoffId",base_codec::json_str(id)),
+  ])
+}
+
+fn settings_local(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, by : String, infer : Bool, preferred_account~ : String = "") -> host_http::Reply {
+  let refusals : Array[OpenLocalErr] = []
+  match configure_settings_db(Some(w),db,owner,key,args,clock_now_ms(w),by~,infer~,preferred_account~,refusals~) {
+    Ok((v,eff)) => {
+      after_session_configured(w,s,engine,db,owner,key,eff,now_switch=!infer)
+      reply(200,base_codec::json_stringify(v))
+    }
+    Err(_) if refusals.length() > 0 => open_err_reply(host_upkeep::config_lang(w,owner.data),refusals[0])
+    Err(e) => settings_refused(e.message,args)
+  }
+}
+
+fn handoff_unmoved(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, pending : HandoffReply, choice : Option[HandoffChoice], error : String) -> host_http::Reply {
+  if let DeferredModelChange(text,by) = pending {
+    let aid = match choice { Some(StayHere(a)) | Some(QueueHere(a)) => a; Some(Declined(why)) => return said(400,why); _ => return unmoved_refused(error) }
+    let args = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return said(400,"invalid settings") }
+    return settings_local(w,s,engine,db,owner,key,args,by,true,preferred_account=aid)
+  }
+  match (pending,choice) {
+    (ModelChange(dest,text,by),Some(StayHere(aid))) | (ModelChange(dest,text,by),Some(QueueHere(aid))) => {
+      let args = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return said(400,"invalid settings") }
+      let r = settings_local(w,s,engine,db,owner,key,args,by,dest.agent(),preferred_account=aid)
+      if r.status != 200 { return r }
+      let fields = fields_of(match base_codec::json_parse(r.body) { Ok(v) => Some(v); Err(_) => None })
+      fields.push(("queued",base_codec::json_bool(choice is Some(QueueHere(_)))))
+      sched_reply(200,fields)
+    }
+    (_,Some(Declined(why))) => said(400,why)
+    _ => unmoved_refused(error)
+  }
+}
+
+fn unmoved_refused(error : String) -> host_http::Reply {
+  match unmoved_code(error) {
+    Some(key) => coded(409,error,key,args=if unmoved_says_status(key) { [("status",base_codec::json_str("409"))] } else { [] })
+    None => said(409,error)
+  }
+}
+
+/// Whether the words of `key` say the status they came with.
+fn unmoved_says_status(key : String) -> Bool { key == "station.refused.busy" || key == "station.refused.conflict" || key == "station.refused.failed" }
+
+/// The code of the words a hand-over is refused in, here or by the station asked; None for what a person cannot act on.
+fn unmoved_code(error : String) -> Option[String] {
+  match error {
+    "session is already moving" | "handoff already in progress for this session" => Some("station.refused.chat.moving")
+    "session is currently running a turn" => Some("station.refused.chat.replying")
+    "session is already handed over" | "session was already handed over" => Some("station.refused.chat.gone")
+    "archived sessions cannot be handed off" => Some("station.refused.chat.archivedStays")
+    "only native client chats can be switched with this action" => Some("station.refused.chat.notFromApp")
+    "session is pinned to a specific local profile" | "session is restricted to a local profile list" => Some("station.refused.chat.pinnedAccount")
+    "chat is pinned to a specific account; switch station directly or unpin the account first" => Some("station.refused.chat.pinnedNoAuto")
+    "multi-session or linked native chat cannot use zero-file handoff" | "native chat has an in-flight relay and cannot use zero-file handoff" | "native chat has active relayed external thread(s) and cannot use zero-file handoff" => Some("station.refused.chat.linkedFull")
+    "cloud-archived session cannot use zero-file handoff" => Some("station.refused.chat.cloudArchived")
+    "handoff pool unavailable" | "mesh plane unavailable" | "station identity unavailable" => Some("station.refused.station.starting")
+    "station connect pool is full; retry shortly" | "the station is busy or stopping; try again shortly" => Some("station.refused.busy")
+    "scheduling policy changed during model selection" => Some("station.refused.conflict")
+    "move stopped" | "station is stopping" | "station stopping" => Some("station.refused.station.stopping")
+    // (asked and not answered: it may have gone, so none of these says it stayed)
+    "station is stopping while handoff outcome is still unknown" | "move stopped while handoff outcome is still unknown" => Some("station.refused.station.stoppingUnsure")
+    "timed out waiting for zero-file handoff; outcome is still unknown" => Some("station.refused.chat.moveUnsure")
+    _ => if error == NO_MAR_FAST_THERE { Some("station.refused.chat.noMarFastThere") } else if error == NO_MAR_SPEED_HANDOFF_THERE { Some("station.refused.chat.noMarSpeedThere") } else if error.starts_with(NOT_LIVE_HERE) { Some("station.refused.chat.gone") } else if error.starts_with(POLICY_UNREAD) { Some("station.refused.failed") } else if handoff_kept_detail(error).is_some() { Some("station.refused.chat.keptAccountsThere") } else if error == NO_ACCOUNT_THERE || error.starts_with(NO_ACCOUNT_THERE + ": ") || error == NO_SUBSCRIPTION_THERE || error.starts_with(NO_SUBSCRIPTION_THERE + ": ") { Some("station.refused.chat.noAccountThere") } else { None }
+  }
+}
+
+/// `error` in the station's words where `unmoved_code` knows it, else as it came: said inside a sentence, so with no
+/// full stop of its own.
+fn unmoved_words(lang : host_upkeep::Words, error : String) -> String {
+  match unmoved_code(error) {
+    Some(key) => {
+      let words = lang.tr(key, if unmoved_says_status(key) { [("status","409")] } else { [] })
+      let stop = "。" // non-ui: the full stop taken off words the catalog said
+      let base = if words.ends_with(stop) { words.slice(0,words.length() - stop.length()) } else if words.ends_with(".") { words.slice(0,words.length() - 1) } else { words }
+      let detail = if handoff_kept_detail(error) is Some(why) {
+        why
+      } else if error.starts_with(NO_ACCOUNT_THERE + ": ") {
+        error.slice(NO_ACCOUNT_THERE.length() + 2, error.length()).trim()
+      } else if error.starts_with(NO_SUBSCRIPTION_THERE + ": ") {
+        error.slice(NO_SUBSCRIPTION_THERE.length() + 2, error.length()).trim()
+      } else {
+        ""
+      }
+      if detail != "" { base + " (" + detail + ")" } else { base }
+    }
+    None => error
+  }
+}
+
+/// Why a light move did not go through; a chat linked with others is told of the full move by its own words alone.
+fn light_failed(lang : host_upkeep::Words, error : String) -> String {
+  let why = unmoved_words(lang, error)
+  if unmoved_code(error) == Some("station.refused.chat.linkedFull") { return why }
+  move_words(lang, "station.move.why.lightFailed", [("why", why)])
+}
+
+// The settings parser has already rejected invalid runtime, context and speed values.
+// Leave unrelated columns intact and clear runtime-specific defaults on a switch.
+fn handoff_target_settings(row : Map[String,base_codec::Json], change : Option[base_codec::Json]) -> base_codec::Json {
+  apply_handoff_target(handoff_row_to_json(row),change)
+}
+
+fn apply_handoff_target(original : base_codec::Json,change : Option[base_codec::Json]) -> base_codec::Json {
+  let asked = match change { Some(v) => v; None => return original }
+  let rt = optional(field(asked,"runtime")).unwrap_or(field(original,"runtime"))
+  let c = with_asked_speed(rt,asked)
+  let moved = rt != field(original,"runtime")
+  let remodel = !moved && (match base_codec::json_get(c,"model") {
+    Some(Str(m)) if m != "" => field(original,"model") == "" || !station_sessions::same_model(m,field(original,"model"))
+    Some(_) => field(original,"model") != ""
+    None => false
+  })
+  let drop_uf = drop_model_ultrafast(c,moved,field(original,"model"),field(original,"speed"))
+  // (MAR's Fast it is set to and not asked for now is said as `fast` alone, so no account is passed over for it:
+  // `handoff_at_speed`)
+  let kept_fast = rt == "mar" && remodel && base_codec::json_get(c,"speed").is_none() && base_codec::json_get(c,"fast").is_none() && handoff_speed(rt,original) == "fast"
+  let mut next = with_key(original,"runtime",base_codec::json_str(rt))
+  for k in ["model","effort","speed","context"] {
+    match base_codec::json_get(c,k) {
+      Some(v) => next = with_key(next,k,v)
+      None if (moved && k == "speed") || ((moved || remodel) && k == "context") || (k == "speed" && (drop_uf || kept_fast || base_codec::json_get(c,"fast").is_some())) => next = with_key(next,k,base_codec::json_null())
+      None => ()
+    }
+  }
+  let fast = match base_codec::json_get(c,"speed") {
+    Some(Str(speed)) => Some(speed != "standard")
+    Some(_) => None
+    None => match base_codec::json_get(c,"fast") {
+      Some(v) => json_flag(v)
+      None => if kept_fast { Some(true) } else if moved || drop_uf { None } else { json_flag(prop(original,"fast")) }
+    }
+  }
+  let tui = if rt == "claude" { json_flag(base_codec::json_get(c,"tui").unwrap_or(prop(original,"tui"))) } else { None }
+  with_key(with_key(next,"fast",handoff_flag(fast)),"tui",handoff_flag(tui))
+}
+
+fn handoff_flag(value : Option[Bool]) -> base_codec::Json {
+  match value { Some(b) => base_codec::json_bool(b); None => base_codec::json_null() }
+}
+
+/// The effective speed a chat of `rt` runs at by its `settings` (same precedence as `kept_row_fast_on`:
+/// named `speed` beats `fast` bool; empty `speed` with `fast: true` on any fast runtime counts as `"fast"`).
+fn handoff_speed(rt : String, settings : base_codec::Json) -> String {
+  let sp = field(settings,"speed").trim()
+  if sp != "" { return sp }
+  if base_codec::string_in(FAST_RUNTIMES, rt) && json_flag(prop(settings,"fast")) is Some(true) { "fast" } else { "" }
+}
+
+/// Advertised in `connect.describe` by a station that preserves explicit MAR Standard / `fast: false` across
+/// manual and automatic handoffs (including runtime switches), independent of MAR binary version or `marFast`.
+let HANDOFF_MAR_SPEED_FLAG : String = "sessionMarSpeedHandoff"
+
+/// Refusal token mapped by `unmoved_code` to `station.refused.chat.noMarSpeedThere` (localized, no wire flag or ID).
+let NO_MAR_SPEED_HANDOFF_THERE : String = "target station must be updated to preserve Standard speed"
+
+/// Whether a non-`model_change` handoff carries an explicit Standard / `fast: false` choice (`speed == "standard"`
+/// takes precedence over `fast`; otherwise `speed == ""` with `fast == Some(false)`).
+fn handoff_has_explicit_standard(reason : String, speed : String, fast : Option[Bool]) -> Bool {
+  if reason == "model_change" { return false }
+  let sp = speed.trim()
+  sp == "standard" || (sp == "" && fast == Some(false))
+}
+
+/// Whether target `described` has a usable bucket that explicitly runs `runtime` for `model` (without cross-runtime
+/// fallback), or when `scheduling.accountSummary` is absent, lists `runtime` in `described.runtimes` (or omits both).
+fn handoff_target_runs_runtime(described : base_codec::Json, runtime : String, model : String) -> Bool {
+  match base_codec::json_get(prop(described, "scheduling"), "accountSummary") {
+    Some(Arr(buckets)) => {
+      for b in buckets {
+        if !is_obj(b) || summary_bucket_empty(b) { continue }
+        let matches_rt = field(b, "runtime") == runtime || string_items(prop(b, "runtimes")).contains(runtime)
+        if matches_rt && !summary_model_refused(b, model) {
+          return true
+        }
+      }
+      false
+    }
+    _ => match base_codec::json_get(described, "runtimes") {
+      Some(Arr(rts)) => {
+        for r in rts {
+          match r { Str(s) if s == runtime => return true; _ => () }
+        }
+        false
+      }
+      _ => true
+    }
+  }
+}
+
+/// Whether target `described` could accept or fall back to MAR for `model`.
+fn handoff_target_may_use_mar(described : base_codec::Json, model : String) -> Bool {
+  handoff_target_runs_runtime(described, "mar", model)
+}
+
+/// Shared peer filter for preserving explicit speeds (both explicit Standard and automatic/required Fast) across
+/// native chat and Connect run transfers (explicit target, automatic no-policy ranking, and enforced policy):
+/// - Explicit Standard (`needs_std`): excludes any peer lacking `sessionMarSpeedHandoff` whenever the handoff can
+///   land on MAR (`runtime == "mar"` or `handoff_target_may_use_mar`); explicit target refuses with `NO_MAR_SPEED_HANDOFF_THERE`.
+/// - Required Fast (`needs_fast`, i.e. effective speed `"fast"` when not let-go-able by manual/model_change wish):
+///   excludes any peer that lacks `sessionMarSpeedHandoff` on non-`model_change` handoffs whenever it may land on MAR
+///   (including legacy Codex+MAR peers where a full Codex bucket could fall back to MAR), and excludes any peer that
+///   would land on MAR without MAR Fast capability; explicit target refuses with `NO_MAR_FAST_THERE` (never Standard wording).
+/// Pure non-MAR legacy peers (e.g. Codex-only) stay eligible and receive named `"standard"`/`"fast"` via `handoff_wire_speed_for`.
+fn handoff_filter_mar_speed_candidates(
+  explicit_to : String,
+  probed : Array[(String, base_codec::Json)],
+  scored : Array[(Int, StationCandidate, String)],
+  runtime : String,
+  model : String,
+  reason : String,
+  speed : String,
+  fast : Option[Bool],
+) -> Result[(Array[(String, base_codec::Json)], Array[(Int, StationCandidate, String)]), String] {
+  let needs_std = handoff_has_explicit_standard(reason, speed, fast)
+  let eff_speed = handoff_speed(runtime, base_codec::json_obj([("speed", nullable_text(speed)), ("fast", handoff_flag(fast))]))
+  let needs_fast = eff_speed == "fast" && !handoff_mar_fast_let_go(reason, speed)
+  if !needs_std && !needs_fast {
+    return Ok((probed, scored))
+  }
+  let peer_ok = fn(described : base_codec::Json) -> Bool {
+    let has_flag = prop(described, HANDOFF_MAR_SPEED_FLAG) is Bool(true)
+    let may_use_mar = runtime == "mar" || handoff_target_may_use_mar(described, model)
+    if needs_std {
+      has_flag || !may_use_mar
+    } else {
+      if reason != "model_change" && may_use_mar && !has_flag {
+        return false
+      }
+      !handoff_target_lacks_mar_fast(described, runtime, model)
+    }
+  }
+  if explicit_to != "" && probed.length() > 0 && !peer_ok(probed[0].1) {
+    return Err(if needs_std { NO_MAR_SPEED_HANDOFF_THERE } else { NO_MAR_FAST_THERE })
+  }
+  let kept_probed : Array[(String, base_codec::Json)] = []
+  let kept_ids : Map[String, Bool] = Map::new()
+  for item in probed {
+    if peer_ok(item.1) {
+      kept_probed.push(item)
+      kept_ids.set(item.0, true)
+    }
+  }
+  let kept_scored : Array[(Int, StationCandidate, String)] = []
+  for item in scored {
+    if kept_ids.contains(item.1.station) { kept_scored.push(item) }
+  }
+  Ok((kept_probed, kept_scored))
+}
+
+/// Whether `to_id` in `probed` advertised `sessionMarSpeedHandoff: true`.
+fn handoff_peer_has_mar_speed(probed : Array[(String, base_codec::Json)], to_id : String) -> Bool {
+  for item in probed {
+    if item.0 == to_id { return prop(item.1, HANDOFF_MAR_SPEED_FLAG) is Bool(true) }
+  }
+  false
+}
+
+/// Wire `speed` for an outgoing handoff `prepare` to `to_id`:
+/// - automatic Codex failover with bare boolean `fast: true` and empty `speed` sends named `"fast"` (both legacy and
+///   current Codex receivers keep named `speed`; unset and manual moves stay unchanged);
+/// - non-MAR explicit `fast: false` with empty `speed` to a legacy peer (without `sessionMarSpeedHandoff`) sends
+///   named `"standard"` so the legacy pure-Codex receiver preserves Standard.
+fn handoff_wire_speed_for(
+  probed : Array[(String, base_codec::Json)],
+  to_id : String,
+  runtime : String,
+  reason : String,
+  speed : String,
+  fast : Option[Bool],
+  strip_stale_mar_fast : Bool,
+) -> String {
+  if strip_stale_mar_fast { return "" }
+  if speed.trim() == "" && runtime != "mar" && base_codec::string_in(FAST_RUNTIMES, runtime) {
+    if runtime == "codex" && !handoff_mar_fast_let_go(reason, "") && fast == Some(true) {
+      return "fast"
+    }
+    if handoff_has_explicit_standard(reason, "", fast) && !handoff_peer_has_mar_speed(probed, to_id) {
+      return "standard"
+    }
+  }
+  speed
+}
+
+/// Whether MAR Fast on a hand-over is a carried preference (manual move, or a model change without an explicit speed)
+/// that may be let go of when the target cannot run MAR Fast, as opposed to an explicit Fast request or automatic failover.
+fn handoff_mar_fast_let_go(reason : String, explicit_speed : String) -> Bool {
+  reason == "manual" || (reason == "model_change" && explicit_speed.trim() == "")
+}
+
+/// Whether target `described` will land on MAR for `(runtime, model)` and cannot run MAR Fast.
+fn handoff_target_lacks_mar_fast(described : base_codec::Json, runtime : String, model : String) -> Bool {
+  let lands_on_mar = runtime == "mar" || (!handoff_target_runs_runtime(described, runtime, model) && handoff_target_may_use_mar(described, model))
+  lands_on_mar && (station_account_fit(described, "mar", model, speed="fast") is NoMatch)
+}
+
+/// Whether an explicitly chosen target station (`probed[0]`) should have carried (let-go-able) stale MAR Fast
+/// stripped before prepare (`true` only when `handoff_mar_fast_let_go` holds and the target lacks MAR Fast;
+/// non-let-go-able Fast refusals are handled uniformly by `handoff_filter_mar_speed_candidates`).
+fn handoff_explicit_mar_fast_check(
+  explicit_to : String,
+  probed : Array[(String, base_codec::Json)],
+  runtime : String,
+  model : String,
+  reason : String,
+  explicit_speed : String,
+  effective_speed : String,
+) -> Result[Bool, String] {
+  if explicit_to == "" || effective_speed != "fast" || probed.length() == 0 {
+    return Ok(false)
+  }
+  if !handoff_target_lacks_mar_fast(probed[0].1, runtime, model) {
+    return Ok(false)
+  }
+  if handoff_mar_fast_let_go(reason, explicit_speed) {
+    Ok(true)
+  } else {
+    Err(NO_MAR_FAST_THERE)
+  }
+}
+
+/// Speed to pass into `handoff_request` for scheduling policy placement:
+/// - `""` when stale MAR Fast is stripped on an explicit target
+/// - `explicit_speed` when Fast is a let-go-able preference (manual move or model_change wish)
+/// - `effective_speed` otherwise (so automatic failover carries `"fast"` even for legacy `speed=NULL, fast=1` chats)
+fn handoff_place_speed(reason : String, explicit_speed : String, effective_speed : String, strip_stale_mar_fast : Bool) -> String {
+  if strip_stale_mar_fast {
+    ""
+  } else if handoff_mar_fast_let_go(reason, explicit_speed) {
+    explicit_speed
+  } else {
+    effective_speed
+  }
+}
+
+/// The account `admit` gives a chat handed here for a speed, and the speed it runs at there. Fast the chat was
+/// set to before, and nobody asks for now (a person's move, or a change of its model), keeps it from no account: it is
+/// let go of where the account given cannot run it, or this station's MAR (`data`) is too old for it. Asked for, or on
+/// a chat that moves by itself (including Codex -> MAR failover), it is kept to: refused as an account is, so that
+/// whoever asked knows nothing was made here (`may_have_run_handoff_error`).
+fn handoff_at_speed(rt : String, settings : base_codec::Json, reason : String, data : String, admit : (String) -> Result[(String, station_drivers::Profile), String]) -> Result[(String, station_drivers::Profile, String), String] {
+  let speed = handoff_speed(rt,settings)
+  let wants_fast = speed == "fast"
+  let kept = wants_fast && handoff_mar_fast_let_go(reason, field(settings,"speed"))
+  let old = if wants_fast { mar_too_old(data) } else { None }
+  let (to,prof) = match (match old {
+    Some(e) if rt == "mar" => Err(handoff_account_refusal(NO_ACCOUNT_THERE,rt,optional(field(settings,"model")),"",[open_err_text(station_ops::Lang::En,e)],[]))
+    _ => admit(speed)
+  }) {
+    Err(why) if kept => match admit("") { Ok(v) => v; Err(_) => return Err(why) }
+    Err(why) => return Err(why)
+    Ok(v) => v
+  }
+  // If a non-MAR Fast chat (e.g. Codex) landed on MAR here, enforce MAR binary/account Fast eligibility identically.
+  if to == "mar" && wants_fast && (old is Some(_) || !account_runs_fast("mar", prof)) {
+    if !kept {
+      let why = match old {
+        Some(e) => open_err_text(station_ops::Lang::En, e)
+        None => fast_refusal_words()
+      }
+      return Err(handoff_account_refusal(NO_ACCOUNT_THERE, to, optional(field(settings,"model")), "", [why], []))
+    }
+    return Ok((to, prof, ""))
+  }
+  let out_speed = if speed == "standard" && base_codec::string_in(FAST_RUNTIMES, to) {
+    "standard"
+  } else if wants_fast && ((to == "mar" && old is None && account_runs_fast("mar", prof)) || (to == rt && field(settings, "speed").trim() != "")) {
+    "fast"
+  } else if to == rt && old is None && speed != "" && !wants_fast {
+    speed
+  } else {
+    ""
+  }
+  Ok((to, prof, out_speed))
+}
+
+fn handoff_explicit_off(sess : base_codec::Json) -> Bool {
+  field(sess, "speed").trim() == "standard" || json_flag(prop(sess, "fast")) == Some(false)
+}
+
+// Keep false distinct from unset, including a chat returning to an earlier host, and honor named `speed` over `fast`
+// (matching `kept_row_fast_on`). `speed`: what it runs at here, none where MAR's Fast was let go of (`handoff_at_speed`).
+// `copy_tui` is true only on a model change.
+fn handoff_prepare_flags(t : sql_db::Db, key : String, rt : String, sess : base_codec::Json, speed : String, copy_tui~ : Bool = true) -> Result[Unit,String] {
+  let set = if speed == "standard" || field(sess, "speed").trim() == "standard" {
+    Some(false)
+  } else if speed == "fast" {
+    Some(true)
+  } else {
+    json_flag(prop(sess,"fast"))
+  }
+  let kept = if !base_codec::string_in(FAST_RUNTIMES, rt) {
+    None
+  } else if rt == "mar" && speed == "" && set == Some(true) {
+    None
+  } else if !copy_tui && rt != "mar" && speed == "" && set == Some(true) {
+    None
+  } else {
+    set
+  }
+  let fast = settings_flag(handoff_flag(kept))
+  if copy_tui {
+    let tui = if rt == "claude" { settings_flag(prop(sess,"tui")) } else { base_codec::json_null() }
+    match t.run("UPDATE sessions SET fast=?1,tui=?2 WHERE key=?3",[fast,tui,base_codec::json_str(key)]) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e.message)
+    }
+  } else {
+    match t.run("UPDATE sessions SET fast=?1 WHERE key=?2",[fast,base_codec::json_str(key)]) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e.message)
+    }
+  }
+}
+
+fn handoff_custom(policy : SchedRoutePolicy, request : base_codec::Json, now : Int64) -> Bool {
+  let req = sched_core::request_of(station_rules_bridge::base_to_form(request))
+  let pol = sched_core::policy_of(policy.policy)
+  for rule in policy.rules {
+    if sched_core::rule_matches(rule,req,now.to_double()) { return sched_core::resolve_scheduler(pol,rule) != "" }
+  }
+  sched_core::resolve_scheduler(pol,sched_core::builtin_rule("session_handoff")) != ""
+}
+
+fn model_change_request(db : sql_db::Db, row : Map[String,base_codec::Json], key : String, here : String, target : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  let thread = match db.first("SELECT t.surface,t.channel,t.thread_ts,m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY m.rowid DESC LIMIT 1",[base_codec::json_str(key)])? {
+    Some(r) => handoff_row_to_json(r)
+    None => match db.first("SELECT surface,channel,thread_ts FROM threads WHERE home=?1 ORDER BY id LIMIT 1",[base_codec::json_str(key)])? {
+      Some(r) => handoff_row_to_json(r)
+      None => base_codec::json_null()
+    }
+  }
+  let cid = if handoff_is_native_surface(field(thread,"surface")) { text_column(row,"connect") } else { optional(field(thread,"connect")).unwrap_or(text_column(row,"connect")) }
+  Ok(handoff_request(key,here,"model_change",field(target,"runtime"),field(target,"model"),text_column(row,"profile"),cid,field(thread,"surface"),field(thread,"channel"),field(thread,"thread_ts"),speed=field(target,"speed")))
+}
+
+// Concurrency alone can wait locally. Use the same strict health checks as target admission.
+fn model_change_local_usable(w : World, db : sql_db::Db, owner : TurnOwner, ws : String, home : String, target : base_codec::Json, now : Int64) -> Bool {
+  let cfg = base_codec::json_obj(read_config_obj(w,owner.data))
+  let rt = field(target,"runtime")
+  let model = optional(field(target,"model"))
+  select_profile_with_config(Some(w),db,owner,cfg,optional(home),now,rt,model,Some(ws),[],[],true,uncapped=true,moving=false,speed=field(target,"speed"),snap=Some(ProfileStatusSnapshot::load(db))).is_ok()
+}
+
+fn bad_fast(args : base_codec::Json) -> Bool {
+  match base_codec::json_get(args,"fast") { None | Some(Null) | Some(Bool(_)) => false; _ => true }
+}
+
+fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, by : String, dest : SettingsDestination, words~ : Option[host_upkeep::Words] = None) -> Option[host_http::Reply] {
+  let infer = dest.agent()
+  // (hub.ts POST /sessions/:key/settings: a person is told in their own words, an agent in the tool's)
+  if !infer && bad_fast(args) { return Some(said_coded(words.unwrap_or(host_upkeep::config_lang(w,owner.data)),400,"station.admin.badFast")) }
+  let local = fn(s : Scope) -> Option[host_http::Reply] { Some(settings_local(w,s,engine,db,owner,key,args,by,infer)) }
+  if base_codec::json_get(args,"runtime").is_none() && base_codec::json_get(args,"model").is_none() { return local(s) }
+  let c = match parse_peer_change(args) { Ok(Some(v)) => v; Ok(None) => return local(s); Err(e) => return Some(settings_refused(e.message,args)) }
+  if field(c,"runtime") == "acp" || field(c,"profile") != "" || values(prop(c,"profiles")).length() > 0 { return local(s) }
+  let row = match db.first("SELECT ws,connect,runtime,model,profile,profiles,profile_pinned,speed,fast,tui,context FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return local(s) }
+  if text_column(row,"runtime") == "acp" || int_column(row,"profile_pinned") != 0L || parse_session_profiles(row).length() > 0 { return local(s) }
+  let home = failover_home_ws(Some(w),owner.data).unwrap_or("")
+  let ws = optional(text_column(row,"ws")).unwrap_or(home)
+  let policy = match sched_route_policy(db,ws) { Ok(p) => p; Err(e) => return Some(said(400,e)) }
+  if owner.failover.handoff_in_flight.contains(key) { return Some(said(409,"handoff already in progress for this session")) }
+  let now = clock_now_ms(w)
+  let model = field(c,"model")
+  let mut infer_runtime = false
+  let mut change = c
+  if infer && field(c,"runtime") == "" && model != "" && session_change_wants_infer(row, c, infer) {
+    let want_speed = match base_codec::json_get(c,"speed") {
+      Some(Str(s)) => s.trim()
+      Some(_) => ""
+      None => if base_codec::json_get(c,"fast").is_some() || drop_model_ultrafast(c, false, text_column(row,"model"), text_column(row,"speed")) { "" } else { kept_speed(row) }
+    }
+    let want_fast_bool = match base_codec::json_get(c,"fast") {
+      Some(Bool(b)) => field(c,"speed").trim() == "" && b
+      Some(_) => false
+      None => base_codec::json_get(c,"speed").is_none() && want_speed == "" && !drop_model_ultrafast(c, false, text_column(row,"model"), text_column(row,"speed")) && row_flag(row,"fast") == Some(true)
+    }
+    let cur_rt = text_column(row,"runtime")
+    match preferred_model_runtime_at(Some(w),db,owner.data,ws,home,model,speed=want_speed,fast_bool=want_fast_bool,fallback_rt=cur_rt) {
+      Some(pref) => change = with_key(c,"runtime",base_codec::json_str(pref))
+      None => {
+        let matches : Array[String] = []
+        for rt in model_runtimes_at(Some(w),db,owner.data,ws,home,model,speed=want_speed,fast_bool=want_fast_bool,keep_rt=cur_rt) {
+          if rt != "acp" && runtime_fits_speed(rt, want_speed) && !matches.contains(rt) { matches.push(rt) }
+        }
+        if !matches.contains(cur_rt) {
+          if matches.length() > 1 { return Some(said(400,ambiguous_runtime(model,matches))) }
+          if matches.length() == 1 { change = with_key(c,"runtime",base_codec::json_str(matches[0])) }
+          else { infer_runtime = true }
+        }
+      }
+    }
+  }
+  let c = change
+  let refusals : Array[OpenLocalErr] = []
+  let apply = fn() -> Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError] {
+    configure_settings_db(Some(w),db,owner,key,args,now,by~,infer~,refusals~,prepared=Some((home,ws,c)))
+  }
+  let finish = fn(s : Scope, result : Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError]) -> Option[host_http::Reply] {
+    match result {
+      Ok((v,eff)) => {
+        after_session_configured(w,s,engine,db,owner,key,eff,now_switch=!infer)
+        Some(reply(200,base_codec::json_stringify(v)))
+      }
+      Err(_) if refusals.length() > 0 => Some(open_err_reply(host_upkeep::config_lang(w,owner.data),refusals[0]))
+      Err(e) => Some(settings_refused(e.message,args))
+    }
+  }
+  let policy = match policy { Some(p) => p; None => return finish(s, apply()) }
+  let target = handoff_target_settings(row,Some(c))
+  if !infer_runtime && field(target,"runtime") == text_column(row,"runtime") && field(target,"model") == text_column(row,"model") { return finish(s, apply()) }
+  let req = match model_change_request(db,row,key,sched_here(owner.data).0,target) { Ok(r) => r; Err(e) => return Some(said(400,e.message)) }
+  let custom = handoff_custom(policy,req,now)
+  if !infer_runtime && !custom && model_change_local_usable(w,db,owner,ws,home,target,now) { return finish(s, apply()) }
+  let active_turn = custom && owner.active.contains(key) && !infer
+  let defer_transfer = infer && owner.active.contains(key)
+  let active_turn_id = match owner.active.get(key) { Some(r) if defer_transfer => r.turn; _ => "" }
+  let done = HandoffReply::ModelChange(dest,base_codec::json_stringify(c),by)
+  match try_submit_cross_station_handoff(Some(w),db,owner,key,"model_change","",now,active_turn_id,"",TurnFailKind::Other,Some(done),change=Some(c),active_turn~,defer_transfer~,infer_runtime~) {
+    Ok(_) => {
+      if defer_transfer { owner.failover.model_probe.set(key,(active_turn_id,active_turn_id)) }
+      None
+    }
+    Err(e) => Some(said(409,e))
+  }
+}
+
+fn finish_unmoved(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,owner : TurnOwner,key : String,done : HandoffReply,r : host_http::Reply) -> Unit {
+  if done is DeferredModelChange(_,_) {
+    if r.status != 200 && !owner.failover.handoff_in_flight.contains(key) { model_switch_failed(db,key,settings_error(r),owner.wall_ms(w)) }
+  } else { let _ = done.send(r) }
+  if !owner.failover.handoff_in_flight.contains(key) {
+    let _ = deliver_pending(w,s,engine,db,owner,only_keys=Some([key]))
+  }
+}

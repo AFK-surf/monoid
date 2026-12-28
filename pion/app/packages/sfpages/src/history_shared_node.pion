@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sfbase"
 import "utf16"
@@ -10,12 +11,9 @@ import "utf16"
 // asks first (history_details_open).
 
 ///|
-/// Whether agent `a` works now, or waits to (its status running or queued): its turn can be stopped.
-pub fn history_working(a : Option[codec::Json]) -> Bool {
-  match settings::text(a, "status") {
-    "running" | "queued" => true
-    _ => false
-  }
+/// Whether agent `a` works now, waits to (its status running or queued) or keeps watch: it can be stopped.
+pub fn history_working(a : Option[core_bus::TypedChatAgent]) -> Bool {
+  agent_can_stop(a)
 }
 
 ///|
@@ -58,7 +56,7 @@ pub fn history_details_asks(station : String, key : String, doing? : Bool) -> Ar
     sfbase::station_rows_ask(history_station_scope(station)),
   ]
   if doing {
-    asks.push(sfbase::doing_ask())
+    asks.push(("doing", collections::ordered_map_new()))
   }
   asks
 }

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -28,6 +29,8 @@ struct LandingState {
   leaving : signals::Signal[Bool]
   leave_error : signals::Signal[String]
   code : ui::Field
+  // (signed in from this page's way in, this run: its first landing with nothing waiting makes a workspace at once)
+  signed_in_here : signals::Signal[Bool]
 }
 
 ///|
@@ -46,6 +49,7 @@ pub fn landing_reset() -> Unit {
   landing.leaving.set(false)
   landing.leave_error.set("")
   landing.code.set("")
+  landing.signed_in_here.set(false)
 }
 
 ///|
@@ -58,6 +62,20 @@ pub fn invite_error_key(code : String) -> Option[String] {
     "invite_code_expired" => Some("android-misc.invite.codeExpired")
     _ => Option::None
   }
+}
+
+///|
+/// Signed in from the way in and come into a workspace there was already: what made a workspace at once for one with
+/// none (landing_page_node) let go of, so leaving the last one later in the run never makes another unasked.
+pub fn landing_signed_in_done() -> Unit {
+  landing.signed_in_here.set(false)
+}
+
+///|
+/// Whether signing in from the way in is to make a workspace at once (landing_page_node), the next landing with
+/// nothing waiting (tests).
+pub fn landing_signed_in_pending() -> Bool {
+  landing.signed_in_here.get()
 }
 
 ///|
@@ -78,17 +96,20 @@ pub fn landing_error_words(e : codec::Json) -> String {
 ///|
 /// Makes a workspace of the first account's own (named after it), with `code` when one was asked for: picked once
 /// made; else why not, and whether a code is wanted.
-fn create_workspace(src : sfbase::Source, account : Option[codec::Json], code : String) -> Unit {
+fn create_workspace(src : sfbase::Source, account : Option[core_bus::TypedWorkspaceAccountInfo], code : String) -> Unit {
   if src.read_only {
     sfbase::toast_later(sfbase::read_only_words)
     return
   }
-  let sub = settings::text(account, "sub")
-  let name = match settings::text(account, "name") {
+  let (sub, name, email) = match account {
+    Some(a) => (a.sub, a.name, a.email)
+    None => ("", "", "")
+  }
+  let name = match name {
     "" =>
-    match utf16::find(settings::text(account, "email"), "@") {
-      Some(i) => utf16::exact_view(settings::text(account, "email"), end=i)
-      None => settings::text(account, "email")
+    match utf16::find(email, "@") {
+      Some(i) => utf16::exact_view(email, end=i)
+      None => email
     }
     n => n
   }
@@ -105,6 +126,8 @@ fn create_workspace(src : sfbase::Source, account : Option[codec::Json], code : 
     match r {
       Ok(v) => sfbase::pick_workspace(src, settings::text(Some(v), "id"))
       Err(e) => {
+        // (made beside this device's own chats, no landing to say it on)
+        if sfbase::local_space_opened() { sfbase::toast_later(landing_error_words(e)) }
         landing.create_code.set(settings::text(Some(e), "code"))
         landing.create_error.set(landing_error_words(e))
         // once asked for a code, the form stays while codes are tried
@@ -118,14 +141,15 @@ fn create_workspace(src : sfbase::Source, account : Option[codec::Json], code : 
 
 ///|
 /// An invitation accepted as `account` (Landing's join): the workspace joined is the one in view, at Home's top.
-fn accept_invitation(src : sfbase::Source, account : Option[codec::Json], id : String) -> Unit {
+fn accept_invitation(src : sfbase::Source, account : Option[core_bus::TypedWorkspaceAccountInfo], id : String) -> Unit {
   if src.read_only {
     sfbase::toast_later(sfbase::read_only_words)
     return
   }
-  landing.accepting.set(id)
+  let sub = match account { Some(a) => a.sub; None => "" }
+  landing.accepting.set(sub + ":" + id)
   landing.accept_error.set("")
-  (src.call)("invitation.accept", codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String(settings::text(account, "sub"))), ("id", codec::Json::String(id))])), fn(r) {
+  (src.call)("invitation.accept", codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String(sub)), ("id", codec::Json::String(id))])), fn(r) {
     landing.accepting.set("")
     match r {
       Ok(v) => {

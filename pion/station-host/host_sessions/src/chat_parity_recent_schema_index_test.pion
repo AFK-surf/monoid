@@ -90,11 +90,11 @@ fn br_open_file_db(path : String, init : Bool) -> sql_db::Db {
     Ok(d) => d
     Err(e) => panic(e.message)
   }
-  br_exec(db, "PRAGMA journal_mode = WAL;")
   if init {
     debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
     debug_assert(station_store::install_said_state_index(db).is_ok(), "said_state")
   }
+  br_exec(db, "PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF;")
   db
 }
 
@@ -214,7 +214,8 @@ test "parity(chat-list-index-page-size): zero and negative page sizes across all
   db.close()
 }
 
-test "parity(chat-list-index-schema): version rejection, missing marker rejection, failed DDL rollback, and two-connection visibility" {
+test "parity(chat-list-index-schema): version rejection, missing marker rejection, failed DDL rollback, and two-connection visibility" (w : World) {
+  station_sys::set_world(w)
   let parts = ["global", "scope", "home", "overlap"]
   let tables = ["recent_chat_meta", "recent_scope_tracked", "recent_home_meta", "recent_home_overlap_meta"]
   for p_idx in 0..<parts.length() {
@@ -405,7 +406,8 @@ test "parity(chat-list-index-entry-rowid): 3 scopes x 2 recursive modes x 5 SQLi
   }
 }
 
-test "parity(chat-list-prepare): bounded interleaved steps across 3 scopes, DB close/reopen resumption, and busy non-starvation" {
+test "parity(chat-list-prepare): bounded interleaved steps across 3 scopes, DB close/reopen resumption, and busy non-starvation" (w : World) {
+  station_sys::set_world(w)
   // 1. Interleaved preparation across global/workspace/home with mid-prep mutation (recursive ON/OFF).
   for recursive in [false, true] {
     let db = recent_db()

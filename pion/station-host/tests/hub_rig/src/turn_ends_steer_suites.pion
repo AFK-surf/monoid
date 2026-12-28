@@ -1,0 +1,97 @@
+import "base_codec"
+import "host_sessions"
+import "station_jobs"
+import "station_sys"
+
+// Messages given to a turn that failed before its agent read them, where that turn is tried again after a wait
+// (turn_ends_suites.pion's and turn_ends_again_suites.pion's helpers).
+
+// A turn that read its message and was then given `word`, unread as it fails (its write still under way unless
+// `written`).
+fn te_unread(rig : HubTestRig, key : String, tid : String, word : String, written : Bool, what : String) -> FakeTurn {
+  te_send(rig, tid, "check the build")
+  let t = te_turn_of(rig, key, "check the build", what)
+  t.mark_written()
+  t.mark_read()
+  rig.list_barrier()
+  te_send(rig, tid, word)
+  let heard = t.take_steer(rig.w).unwrap_or("")
+  rig_assert(heard.contains(word), what + ": given as it works: " + heard)
+  if written { t.mark_written() }
+  rig.list_barrier()
+  t
+}
+
+// Another chat's turn begins and ends: whatever is ready to be given goes with it, and nothing of `key` is.
+fn te_other_chat_works(rig : HubTestRig, key : String, what : String) -> Unit {
+  let (other, tid) = rig.open_chat(runtime="claude", title="another chat")
+  te_send(rig, tid, "hello")
+  te_done(rig, te_turn_of(rig, other, "hello", what + ": another chat's turn"))
+  rig.list_barrier()
+  rig_assert(!rig.is_running(key), what + ": still waiting after another chat's turn")
+}
+
+// `word` is given once `ms` are over, once.
+fn te_given_once(rig : HubTestRig, key : String, ms : Int64, word : String, what : String) -> Unit {
+  te_done(rig, te_tried_after(rig, key, ms, word, what))
+  rig.advance_ms(3600000L)
+  rig.list_barrier()
+  rig_assert(!rig.is_running(key) && rig.try_wait_turn(timeout_ms=50L).is_none(), what + ": given once")
+}
+
+fn suite_turn_ends_unread_overloaded(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = HubTestRig::start(w, s)
+    for written in [true, false] {
+      let what = if written { "at capacity, the message written" } else { "at capacity, the message being written" }
+      let (key, tid) = rig.open_chat(runtime="claude", title="busy model")
+      let t = te_unread(rig, key, tid, "and the lint", written, what)
+      t.fail_typed(host_sessions::TurnFailKind::Overloaded, "API Error: 529 overloaded_error")
+      rig.wait_idle(key)
+      te_other_chat_works(rig, key, what)
+      te_given_once(rig, key, 30000L, "and the lint", what)
+    }
+    // A model not reached: its wait over, the message goes too, with nothing else to give it.
+    let (key, tid) = rig.open_chat(runtime="claude", title="no network")
+    let t = te_unread(rig, key, tid, "and the lint", true, "not reached")
+    t.fail_typed(host_sessions::TurnFailKind::Network, "Connection error.")
+    rig.wait_idle(key)
+    te_given_once(rig, key, 30000L, "and the lint", "not reached")
+    rig.close()
+  })
+}
+
+// An account out of credits is tried again after 15 s: what its agent never read, and a turn of the station's own
+// it never took, wait with it.
+fn suite_turn_ends_unread_credits(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let base_dir = station_sys::tmpdir() + "/sf-unread-credits-" + station_sys::random_hex(6).unwrap_or("0")
+    let _ = station_sys::mkdir_p(base_dir + "/homes/payg")
+    let payg = base_codec::json_obj([
+      ("id", base_codec::json_str("payg")), ("runtime", base_codec::json_str("claude")), ("home", base_codec::json_str(base_dir + "/homes/payg")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api")), ("key", base_codec::json_str("sk-test"))])),
+    ])
+    let rig = HubTestRig::start(w, s, config_json=Some(fo_profiles_cfg(base_dir, [payg])))
+    rig.set_profile_status("payg", fo_check_json("ok"), fo_quota_json("unsupported", 0))
+    for written in [true, false] {
+      let what = if written { "out of credits, the message written" } else { "out of credits, the message being written" }
+      let (key, tid) = rig.open_chat(runtime="claude", title="credits")
+      let t = te_unread(rig, key, tid, "and the lint", written, what)
+      t.fail_typed(host_sessions::TurnFailKind::RateLimit, "402 Insufficient credits")
+      rig.wait_idle(key)
+      te_other_chat_works(rig, key, what)
+      te_given_once(rig, key, 15000L, "and the lint", what)
+    }
+    let what = "a wait over, out of credits"
+    let (key, tid) = rig.open_chat(runtime="claude", title="its wait is over")
+    te_send(rig, tid, "check the build")
+    let t = te_turn_of(rig, key, "check the build", what)
+    t.mark_written()
+    te_waits(rig, t, 600)
+    te_tried_after(rig, key, 600000L, "600 seconds", what).fail_typed(host_sessions::TurnFailKind::RateLimit, "402 Insufficient credits")
+    rig.wait_idle(key)
+    te_done(rig, te_tried_after(rig, key, 15000L, "600 seconds", what + ", tried again"))
+    rig.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(base_dir)
+  })
+}

@@ -1,0 +1,108 @@
+import "base_codec"
+import "protocol"
+import "sql"
+import "store"
+import "present"
+import "views"
+
+fn gpu_test_topic(st : String, key : String, thread : Bool, live : Bool = false) -> protocol::Topic {
+  let fields = [("topic", base_codec::json_str(if live { "live" } else { "chatGpus" })), ("station", base_codec::json_str(st))]
+  if key != "" { fields.push((if live { "key" } else { "session" }, base_codec::json_str(key))) }
+  if thread { fields.push(("thread", base_codec::json_int(71))) }
+  match protocol::parse_topic(base_codec::json_obj(fields)) { Some(t) => t; None => panic("topic") }
+}
+
+fn gpu_test_row(r : CgkRig, archived : Int, raw : String) -> Unit {
+  match r.core.db.run("INSERT INTO chat(station, archived, id, ord, thread, session, json) VALUES (?, ?, 'row', 0, 71, 'main', ?)", params=[base_codec::json_str(r.addrs[0]), base_codec::json_int(archived), base_codec::json_str(raw)]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+}
+
+test "chat GPU selectors read no chat JSON and include archived agents and cross-station machines" {
+  for archived in [0, 1] {
+    let r = cgk_rig(3, 1)
+    let st = r.addrs[0]
+    gpu_test_row(r, archived, "{\"id\":\"row\",\"session\":\"main\",\"thread\":71,\"agents\":[{\"key\":\"s-0\"},{\"key\":\"s-2\"},{\"key\":\"new:test\"}]}")
+    match store::chat_gpus_session_keys(r.core.db, st, Some(71), None) {
+      sql::SqlResult::Ok(Some(keys)) => cgk_must(keys.length() == 4 && keys.contains("s-2"), "agent keys")
+      _ => panic("missing keys")
+    }
+    if archived == 0 {
+      cgk_must(views::bound_thread_for_session(r.core.db, st, "s-2") == Some(71), "agent thread")
+    }
+    for t in [gpu_test_topic(st, "", true), cgk_topic(st, "main"), gpu_test_topic(st, "main", true)] {
+      let reads : Array[String] = []
+      r.core.db.trace_reads = Some(fn(q : String) -> Unit { if q.contains("FROM chat ") && q.contains("json") { reads.push(q) } })
+      let got = cgk_said(r.core.evaluate_chat_gpus_topic(1L, t))
+      r.core.db.trace_reads = None
+      cgk_must(reads.length() == 0, reads.join(";"))
+      cgk_must(got.contains("vm-3-0-2") && got == cgk_said(r.core.chat_gpus_reference(1L, t, [0])), got)
+    }
+  }
+}
+
+test "no pool machine skips chat reads and a second move resolves independently" {
+  let r = cgk_rig(3, 1, machines=0)
+  let st = r.addrs[0]
+  let reads : Array[String] = []
+  r.core.db.trace_reads = Some(fn(q : String) -> Unit { if q.contains("FROM chat ") || q.contains("FROM chat_agent ") { reads.push(q) } })
+  let _ = r.core.evaluate_chat_gpus_topic(1L, gpu_test_topic(st, "", true))
+  r.core.db.trace_reads = None
+  cgk_must(reads.length() == 0, reads.join(";"))
+  cgk_put(r.core.db, r.addrs[1], cgk_overview(2, 1, "1797107500000", formerly=["st1"], colab=Some(true)))
+  cgk_put(r.core.db, r.addrs[2], cgk_overview(3, 1, "1797107500000", formerly=["st2"]))
+  let moved = cgk_eval(r, cgk_topic(st, "s-0"), "second move")
+  cgk_must(!moved.said.contains("vm-2-0-0"), moved.said)
+}
+
+test "live subscription skips absent logs and never publishes the mutable log" {
+  let r = cgk_rig(1, 1)
+  let st = r.addrs[0]
+  let t = gpu_test_topic(st, "main", false, live=true)
+  let core = r.core
+  cgk_must(cgk_said(core.evaluate_live_topic(1L, t)) == "{}", "absent live view")
+  cgk_must(core.transcripts.timelines.get(tk(st, "main")).is_none(), "unexpected log")
+  let _ = core.transcript_view_or_new(st, "main")
+  let got = cgk_said(core.evaluate_live_topic(1L, t))
+  cgk_must(!core.live_timeline_of(st, "main").published, "snapshot")
+  cgk_must(got == base_codec::json_stringify(present::as_shaped("Live", core.live_value(st, "main"))), got)
+}
+
+test "agent binding uses ord then id even when the first row has no thread" {
+  let r = cgk_rig(1, 1)
+  let st = r.addrs[0]
+  for row in [("a", 2, base_codec::json_int(1)), ("c", 1, base_codec::json_int(2)), ("b", 1, base_codec::Json::Null)] {
+    match r.core.db.run("INSERT INTO chat(station, archived, id, ord, thread, json) VALUES (?, 0, ?, ?, ?, ?)", params=[
+      base_codec::json_str(st), base_codec::json_str(row.0), base_codec::json_int(row.1), row.2,
+      base_codec::json_str("{\"id\":\"" + row.0 + "\",\"thread\":" + base_codec::json_stringify(row.2) + ",\"agents\":[{\"key\":\"agent\"}]}"),
+    ]) {
+      sql::SqlResult::Err(e) => panic(e.message)
+      _ => ()
+    }
+    let expected = match row.0 { "a" => Some(1); "c" => Some(2); _ => None }
+    match store::chat_thread_by_agent(r.core.db, st, "agent") {
+      sql::SqlResult::Ok(Some(t)) => cgk_must(t == expected, "agent order")
+      _ => panic("lost agent row")
+    }
+  }
+}
+
+test "a pending agent rebuild reads the source and refreshes chatGpus on completion" {
+  let r = cgk_rig(3, 1)
+  let st = r.addrs[0]
+  gpu_test_row(r, 0, "{\"id\":\"row\",\"session\":\"main\",\"thread\":71,\"agents\":[{\"key\":\"s-2\"}]}")
+  let topic = cgk_topic(st, "main")
+  let initial = cgk_eval(r, topic, "before rebuild")
+  cgk_must(initial.said.contains("vm-3-0-2"), initial.said)
+  match r.core.db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[base_codec::json_str(store::CHAT_REMAKE)]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  match r.core.db.run("DELETE FROM chat_agent WHERE station = ?", params=[base_codec::json_str(st)]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let pending = cgk_eval(r, topic, "pending rebuild")
+  cgk_must(pending.said == initial.said && chat_remade_topic_names().contains("chatGpus"), "incomplete agent table")
+}

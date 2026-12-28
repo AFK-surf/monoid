@@ -6,6 +6,7 @@ import "sfapptest"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
+import "sfpages"
 import "ui"
 
 // The settings' list (sfpages' settings_list.mbt): one list, the same rows in the same order as a small screen's page
@@ -25,11 +26,11 @@ fn settings_rows_shown(t : ui::Tester, labels : Array[String], edge : Double) ->
 }
 
 ///|
-/// Every row's words in the list's order (the settings' fixture's: 林, 星火工作室) with keyboard and mouse.
+/// Every row's words in each scope's order (the settings' fixture's: 林, 星火工作室) with keyboard and mouse.
 /// 共享调试 among them on a computer too (every app's but the web's, 2026-11-10: the devices that approve phone
 /// debugging are its page's, their own page under 安全 gone).
 // kept across runs: a table, never written
-// moved to 00_init_order_test.pion: settings_list_order
+// moved to 00_init_order_test.pion: settings_list_mine, settings_list_theirs
 
 ///|
 test "the large settings sidebar keeps its way back visible and usable while its rows scroll" {
@@ -43,7 +44,7 @@ test "the large settings sidebar keeps its way back visible and usable while its
         if !(w > 0.0 && h > 0.0) { panic("assertion failed at settings_list_test.mbt:36: expected true") }
         let search = t.find("搜索设置")
         if !(search is Some(_)) { panic("assertion failed at settings_list_test.mbt:38: the search is visible above the list") }
-        match t.rect_of("本机缓存") {
+        match t.rect_of("关于") {
           Some((_, before, _, _)) => {
 
             if platform == 2 {
@@ -58,20 +59,20 @@ test "the large settings sidebar keeps its way back visible and usable while its
             if end > t.time() {
               t.run_for(end - t.time())
             }
-            let (_, after, _, row_h) = collections::opt_unwrap(t.rect_of("本机缓存"))
+            let (_, after, _, row_h) = collections::opt_unwrap(t.rect_of("关于"))
             if !(after < before && after + row_h <= 430.0) { panic("assertion failed at settings_list_test.mbt:50: the settings rows scrolled") }
             let (sx, sy, sw, sh) = collections::opt_unwrap(t.shown_of("返回会话"))
             if !((sx, sy, sw, sh) == (x, top, w, h)) { panic("assert_eq failed at settings_list_test.mbt:52: back stays fully visible at the top") }
             if !(t.find("搜索设置") == search) { panic("assert_eq failed at settings_list_test.mbt:53: search stays above the scrolling list") }
-            let (rx, ry, rw, rh) = collections::opt_unwrap(t.shown_of("本机缓存"))
+            let (rx, ry, rw, rh) = collections::opt_unwrap(t.shown_of("关于"))
             if !(ry >= top + h && rw > 0.0 && rh > 0.0) { panic("assertion failed at settings_list_test.mbt:55: the scrolled row is visible below back") }
             t.tap(rx + rw / 2.0, ry + rh / 2.0)
-            if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::KeptFiles)) { panic("assertion failed at settings_list_test.mbt:57: a scrolled row is usable") }
+            if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::About)) { panic("assertion failed at settings_list_test.mbt:57: a scrolled row is usable") }
             t.tap(x + w / 2.0, top + h / 2.0)
             if !(t.find("新建对话") is Some(_)) { panic("assertion failed at settings_list_test.mbt:59: back works after scrolling") }
           }
           _ => {
-            panic("abort: fail at settings_list_test.mbt:40: platform \{platform}: no cache row in the settings sidebar")
+            panic("abort: fail at settings_list_test.mbt:40: platform \{platform}: no 关于 row in the settings sidebar")
           }
         }
       }
@@ -89,15 +90,31 @@ test "the settings' list: the same rows in the same order on a small screen's pa
   let src = sfapp::fixture_app("settings-home")
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=2400.0, platform=0, loc="src/sfapp_pages_test/settings_list_test.mbt:68:11-74:4@stillfail")
   t.run_for(ui::move_most_ms)
-  let small = settings_list_order.copy()
+  let small = settings_list_mine.copy()
   collections::arr_insert(small, collections::opt_unwrap(collections::arr_search(small, "通知")) + 1, "下方栏")
-  if !(settings_rows_shown(t, small, 390.0) == small) { panic("assert_eq failed at settings_list_test.mbt:78") }
+  let every = small.copy()
+  every.extend(settings_list_theirs)
+  if !(settings_rows_shown(t, every, 390.0) == small) { panic("个人: " + settings_rows_shown(t, every, 390.0).join("|")) }
+  t.tap_text("Workspace")
+  t.run_for(ui::move_most_ms)
+  if !(settings_rows_shown(t, every, 390.0) == settings_list_theirs) { panic("Workspace: " + settings_rows_shown(t, every, 390.0).join("|")) }
   // large: the sidebar beside the settings' pages, no bottom bar beside them nor a row of it
   let t = sfapptest::wide_tester([], mode="settings", h=1200.0, loc="src/sfapp_pages_test/settings_list_test.mbt:80:11-80:53@stillfail")
   t.key(ui::key_of_char(','), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
   let (edge, _) = collections::opt_unwrap(t.find("返回会话"))
-  if !(settings_rows_shown(t, small, edge + 200.0) == settings_list_order) { panic("assert_eq failed at settings_list_test.mbt:84") }
+  let beside = fn() { settings_rows_shown(t, every, edge + 200.0) }
+  // (the seldom ones folded under 高级, a press opening it)
+  let seldom = ["本机 Station", "共享调试", "网络与同步", "本机缓存", "实验性功能"]
+  if !(beside() == collections::arr_filter(settings_list_mine, fn(w) { !seldom.contains(w) })) { panic("个人, 高级 shut: " + beside().join("|")) }
+  t.tap_text("高级")
+  t.run_for(ui::move_most_ms)
+  if !(beside() == settings_list_mine) { panic("个人, 高级 open: " + beside().join("|")) }
+  // (what the rail beside it has is not said twice)
+  t.tap_text("Workspace")
+  t.run_for(ui::move_most_ms)
+  let railed = ["Station", "连接", "Profile", "用量"]
+  if !(beside() == collections::arr_filter(settings_list_theirs, fn(w) { !railed.contains(w) })) { panic("Workspace: " + beside().join("|")) }
 }
 
 ///|
@@ -115,18 +132,27 @@ test "the settings' list: no 下方栏 on a medium screen with a finger, its bar
 }
 
 ///|
-test "the settings' list: Station, 连接, Profile and 用量 among its rows while the rail has them too" {
+test "the settings' list: what the rail has is not among its rows; the rail says there itself what is wrong, only while the settings are open" {
   let t = sfapptest::wide_tester([], mode="settings", h=1200.0, loc="src/sfapp_pages_test/settings_list_test.mbt:103:11-103:53@stillfail")
   for place in ["stations", "connects", "profiles", "usage"] {
     if !(sfdesk::rail_items(sffixture::fixture("settings"), "ws1").contains(place)) { panic("assertion failed at settings_list_test.mbt:105: the rail's: " + place) }
   }
+  // (the rail's red dots: 8 across, in its column)
+  let dots = fn() {
+    let red = ui::tree_theme().color(sf::mark_red)
+    collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(b) { b.x + b.w <= 64.0 && b.w > 2.0 && b.w < 16.0 && b.ground == red }).length()
+  }
+  let before = dots()
   t.key(ui::key_of_char(','), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
-  // (the row, below its group's heading 运行与连接)
-  let (cx, cy) = collections::opt_unwrap(t.find_last("连接"))
-  t.tap(cx, cy)
+  // (a station down, a connect failing, an account short)
+  if dots() != before + 3 { panic("marked: \{before}, then \{dots()}") }
+  t.tap_text("Workspace")
   t.run_for(ui::move_most_ms)
-  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Connects(""))) { panic("assertion failed at settings_list_test.mbt:111: expected true") }
+  for words in ["Station", "连接", "Profile", "用量"] {
+    if collections::arr_iter(t.words()).any(fn(w) { w.0 == words }) { panic("said twice: " + words) }
+  }
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Workspace)) { panic("the scope's own page beside it") }
   if !(sfdesk::lit_place() == "settings") { panic("assertion failed at settings_list_test.mbt:112: still in the settings") }
 }
 
@@ -136,16 +162,19 @@ test "the settings' list: how things stand at each row's end, what is wrong in r
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=2400.0, platform=2, loc="src/sfapp_pages_test/settings_list_test.mbt:118:11-124:4@stillfail")
   t.run_for(ui::move_most_ms)
   // (the settings' fixture: security mode on, a secret's use asked, a station off, a connect failing)
-  for said in ["已开启", "1 个待批准", "1/2 在线", "1 个出错", "浅色"] {
-    if !(t.find(said) is Some(_)) { panic("assertion failed at settings_list_test.mbt:128: " + said) }
-  }
+  if !(t.find("浅色") is Some(_)) { panic("浅色") }
   // a phone's: its bottom bar, no keys, no station of its own
   if !(t.find("下方栏") is Some(_)) { panic("assertion failed at settings_list_test.mbt:131: expected true") }
   if !(t.find("快捷键") is Option::None) { panic("assertion failed at settings_list_test.mbt:132: expected true") }
   if !(t.find("本机 Station") is Option::None) { panic("assertion failed at settings_list_test.mbt:133: expected true") }
   // what has a page of its own elsewhere: not a row of its own
   if !(t.find("更新日志") is Option::None) { panic("assertion failed at settings_list_test.mbt:135: expected true") }
-  if !(t.find("权限") is Option::None) { panic("assertion failed at settings_list_test.mbt:136: expected true") }
+  if !(t.find("客户端权限") is Option::None) { panic("assertion failed at settings_list_test.mbt:136: expected true") }
+  t.tap_text("Workspace")
+  t.run_for(ui::move_most_ms)
+  for said in ["已开启", "1 个待批准", "1/2 在线", "1 个出错"] {
+    if !(t.find(said) is Some(_)) { panic("assertion failed at settings_list_test.mbt:128: " + said) }
+  }
 }
 
 ///|
@@ -177,4 +206,30 @@ test "the settings' list in a browser: 快捷键 a row (how a message is sent is
     t.run_for(ui::move_most_ms)
     if (t.find("快捷键") is Some(_)) != shown { panic("快捷键 on platform \{platform} with a keyboard \{keyboard}: expected \{shown}") }
   }
+}
+
+///|
+/// The search's field takes the scopes' place and gives it back: what is under them stands still in every frame of it.
+test "the settings' list stands still as the search opens in the scopes' place and shuts" {
+  sfapp::new_run()
+  // (its source made as the tester's tree is, after the tester has set up: what it reads of the look then is told)
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.length() == 0 { kept.push(sffixture::fixture("home")) }
+    kept[0]
+  }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp_pages_test/settings_list_test.mbt:90:13-90:65@stillfail")
+  sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::General))
+  t.run_for(ui::move_most_ms)
+  if !sf::comma_look_now() { panic("assertion failed at settings_list_test.mbt:92: Comma's look") }
+  let at = fn() { collections::opt_unwrap(t.rect_of("外观")).1 }
+  let before = at()
+  for _ in 0..<2 {
+    t.click(.Button, label=if sfpages::settings_search_shown() { sf::t("common.close") } else { sf::t("web-pages.settings.search") })
+    for _ in 0..<30 {
+      t.run_for(16.0)
+      if !((at() - before).abs() < 0.5) { panic("assertion failed at settings_list_test.mbt:100: 外观 at \{at()}, not \{before}") }
+    }
+  }
+  sf::set_comma_look(false)
 }

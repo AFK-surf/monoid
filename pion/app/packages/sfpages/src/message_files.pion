@@ -19,14 +19,8 @@ import "ui"
 ///|
 /// The session whose workspace keeps a message's file: as the core says it, else the chat's first agent's (useKeeper).
 fn owner_of(here : MessageHere, a : sfbase::Attachment) -> String {
-  if a.owner != "" {
-    a.owner
-  } else {
-    match collections::arr_get(here.view.agents, 0) {
-      Some(ag) => ag.key
-      Option::None => here.session
-    }
-  }
+  let agent = collections::opt_map(collections::arr_get(here.view.agents, 0), fn(ag) { ag.key })
+  sfbase::attachment_owner(a, agent, here.session)
 }
 
 ///|
@@ -36,14 +30,33 @@ fn stored_name(path : String) -> String {
 }
 
 ///|
+/// The station owning a message's files (`threadStation` when the chat moved across stations, else `here.station`).
+fn file_station(here : MessageHere) -> String {
+  match here.view.thread_station {
+    Some(s) if s != "" => s
+    _ => here.station
+  }
+}
+
+///|
+/// The reactive station owning a `MessageFilesAt`'s media and downloads (`threadStation` when moved, else `place.station`).
+fn file_station_of(place : MessageFilesAt) -> String {
+  match (place.view)().thread_station {
+    Some(s) if s != "" => s
+    _ => (place.station)()
+  }
+}
+
+///|
 /// A message's file opened in the preview (FilePreview): an image steps through the chat's. `beside`: asked beside the
 /// chat (its menu's 在侧边打开); else as the press asks (open_preview's).
 fn open_file(here : MessageHere, a : sfbase::Attachment, at? : String, beside? : Bool) -> Unit {
   let at = match at { Some(v) => v, None => "" }
+  let st = file_station(here)
 
   match beside {
-    Some(b) => sfbase::open_preview(here.station, owner_of(here, a), a, steps=.InChat(here.view.thread, here.session), at=at, beside=b)
-    Option::None => sfbase::open_preview(here.station, owner_of(here, a), a, steps=.InChat(here.view.thread, here.session), at=at)
+    Some(b) => sfbase::open_preview(st, owner_of(here, a), a, steps=.InChat(here.view.thread, here.session), at=at, beside=b)
+    Option::None => sfbase::open_preview(st, owner_of(here, a), a, steps=.InChat(here.view.thread, here.session), at=at)
   }
 }
 
@@ -58,16 +71,12 @@ fn beside_option(here : MessageHere, a : sfbase::Attachment, at : String) -> Opt
 }
 
 ///|
-/// The last request to open a named path: a late answer cannot replace a later choice.
-// moved to 00_init_order.pion: named_open_serial
-
-///|
 /// A link in what agent `agent` wrote, pressed: a file it names opens from that agent's machine, any other link as
-/// links do.
-fn open_agent_link(src : sfbase::Source, station : String, agent : String, href : String) -> Unit {
+/// links do. `chat`: the chat it is in, where known.
+fn open_agent_link(src : sfbase::Source, station : String, agent : String, href : String, chat? : sfbase::ChatRef) -> Unit {
   match sf::local_path_of_link(href) {
     Some(path) if agent != "" => open_named(src, station, agent, path)
-    _ => sfbase::open_link(href)
+    _ => sfbase::open_link(href, chat?=chat)
   }
 }
 
@@ -78,13 +87,9 @@ fn open_agent_link(src : sfbase::Source, station : String, agent : String, href 
 /// not as the answer comes.
 fn open_named(src : sfbase::Source, station : String, agent : String, path : String, beside? : Bool) -> Unit {
   let full = beside is Option::None && sfbase::full_asked()
-  named_open_serial.v += 1
-  let serial = named_open_serial.v
   guard agent != "" && !is_dir_path(path) else { return }
-  let page = sfbase::app.nav.top()
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(agent)), ("path", codec::Json::String(path))])
-  (src.call)("file.peek", codec::Json::Object(params), fn(answer) {
-    guard named_open_serial.v == serial && sfbase::app.nav.top() == page && sfbase::viewer.get() is Option::None else { return }
+  sfbase::peek_for_preview(src, codec::Json::Object(params), fn(answer) {
     match answer {
       Result::Ok(file) if (match file { .Object(_) => (settings::text(Some(file), "kind") != "" && settings::text(Some(file), "kind") != "dir"), _ => false }) => {
         let a = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(stored_name(path))), ("path", codec::Json::String(path))])))
@@ -151,11 +156,46 @@ fn image_ratio(a : sfbase::Attachment) -> Option[Double] {
 }
 
 ///|
+/// Fallback for images persisted without usable dimensions or ThumbHash: once decoded, adopt the host's natural pixel
+/// dimensions so box proportions and start-crop match the image instead of staying stuck at 240×160. Images with
+/// declared dimensions or a valid ThumbHash never read the image key or `ui::image_natural`, avoiding any extra re-layout.
+fn image_attachment_with_natural(a : sfbase::Attachment, key_of : () -> String) -> sfbase::Attachment {
+  if file_kind(a.name) == "image" && own_size(a) is Option::None {
+    let k = key_of()
+    if k != "" && k != "!" {
+      match ui::image_natural(k) {
+        Some((nw, nh)) if nw > 0.0 && nh > 0.0 => return sfbase::Attachment::{ ..a, width: nw, height: nh }
+        _ => ()
+      }
+    }
+  }
+  a
+}
+
+///|
+/// Read-only variant of `image_attachment_with_natural` for Markdown inline image ratio layout (`md_image_rows_node`
+/// and tables): checks `sent_picture_told` / `src.images.key_told` without initiating a network fetch.
+fn image_attachment_known(src : sfbase::Source, place : MessageFilesAt, a : sfbase::Attachment) -> sfbase::Attachment {
+  image_attachment_with_natural(a, fn() {
+    let station = file_station_of(place)
+    match sfbase::sent_picture_told(station, a) {
+      Some(k) => k
+      Option::None => {
+        let id = sfbase::file_image_id(station, owner_of(place.here(), a), stored_name(a.path))
+        src.images.key_told(id)
+      }
+    }
+  })
+}
+
+///|
 /// An image's own proportions, as known before it loads: its size sent with it, else its ThumbHash's at the unknown
 /// box's height; None for one sent before sizes were kept.
 fn own_size(a : sfbase::Attachment) -> Option[(Double, Double)] {
   if a.width > 0.0 && a.height > 0.0 {
     Some((a.width, a.height))
+  } else if a.thumbhash == "" || (file_kind(a.name) == "video" && !sfbase::video_hash_valid(a.thumbhash)) {
+    Option::None
   } else {
     collections::opt_map(thumb_ratio(a.thumbhash), fn(r) { (dmath::round_half_up((box_unknown_h * r)), box_unknown_h) })
   }
@@ -215,11 +255,26 @@ fn quote_of(here : MessageHere, a : sfbase::Attachment, owner : String, by : Opt
 ///|
 /// Download this attachment through the core, with the chat and original attachment so the transfer leads back here.
 fn download_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment, owner : String) -> Option[sf::MenuItem] {
-  let (station, name, size) = (here.station, stored_name(a.path), a.size)
+  let st = file_station(here)
+  let (station, name, size) = (st, stored_name(a.path), a.size)
   let going_up = a.upload != "" && a.path == sfbase::upload_path(a.upload)
-  let active = settings::flag(sfbase::download_of(src, station, owner, name), "active")
+  let active = sfbase::downloading(sfbase::download_of(src, station, owner, name))
   let from = download_from(here, a)
   Some(sf::menu_item_of(sf::t("web-main.preview.download"), fn() { sfbase::download_start(src, station, owner, name, size, from=from) }, icon="download", disabled=going_up || name == "" || active))
+}
+
+///|
+/// Share this attachment through the core (system share sheet on iOS/Android/macOS/web), matching Drive's folder menu.
+fn share_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment, owner : String) -> Option[sf::MenuItem] {
+  // Windows (3) and Linux (5) hosts do not implement native file sharing (`ui::share` returns false).
+  guard ui::platform() != 3 && ui::platform() != 5 else { return Option::None }
+  let st = file_station(here)
+  let (station, name, size) = (st, stored_name(a.path), a.size)
+  let going_up = a.upload != "" && a.path == sfbase::upload_path(a.upload)
+  let active = sfbase::downloading(sfbase::download_of(src, station, owner, name))
+  let from = download_from(here, a)
+  let mime = sfbase::preview_kind(a.name).1
+  Some(sf::menu_item_of(sf::t("android-misc.drive.share"), fn() { sfbase::download_start(src, station, owner, name, size, from=from, purpose="share", mime=mime) }, icon="share", disabled=going_up || name == "" || active))
 }
 
 ///|
@@ -239,7 +294,8 @@ fn download_from(here : MessageHere, a : sfbase::Attachment) -> codec::Json {
 /// system's browser (@sfbase.opens_in_browser): the file here, downloaded here first where it is not.
 fn browser_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment, owner : String) -> Option[sf::MenuItem] {
   guard sfbase::opens_in_browser() && sfbase::preview_kind(a.name).0 == Some(sfbase::KHtml) else { return Option::None }
-  let (station, name) = (here.station, stored_name(a.path))
+  let st = file_station(here)
+  let (station, name) = (st, stored_name(a.path))
   let going_up = a.upload != "" && a.path == sfbase::upload_path(a.upload)
   let from = download_from(here, a)
   Some(sf::menu_item_of(sf::t("web-main.preview.openInBrowser"), fn() { sfbase::open_in_browser(src, station, owner, name, a.size, a.path, a.name, from=from) }, icon="external", disabled=going_up || name == ""))
@@ -252,7 +308,7 @@ fn browser_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachme
 fn message_file_held(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment, at : String, rect : (Double, Double, Double, Double)) -> Unit {
   let owner = owner_of(here, a)
   let items : Array[Option[sf::MenuItem]] = []
-  for x in [beside_option(here, a, at), browser_option(src, here, a, owner), download_option(src, here, a, owner)] {
+  for x in [beside_option(here, a, at), browser_option(src, here, a, owner), download_option(src, here, a, owner), share_option(src, here, a, owner)] {
     if x is Some(_) {
       items.push(x)
     }
@@ -285,7 +341,7 @@ fn with_reveal(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment,
     Some(sf::menu_item_of(sfbase::reveal_words(), fn() { sfbase::reveal_here(at, a.name) }, icon="folder"))
   }
   let said : signals::Signal[Option[String]] = signals::signal(Option::None)
-  sfbase::file_here(src, here.station, owner, stored_name(a.path), a.size, a.path, fn(at) { said.set(Some(at)) })
+  sfbase::file_here(src, file_station(here), owner, stored_name(a.path), a.size, a.path, fn(at) { said.set(Some(at)) })
   sfbase::press_wait(fn() { said.get() is Some(_) }, fn() { open(item(signals::untracked(fn() { said.get() }).unwrap_or(""))) }, most=sf::open_hold_ms)
   |> ignore
 }
@@ -334,14 +390,26 @@ fn with_reveal(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment,
 // moved to 00_init_order.pion: file_lift_scale
 
 ///|
-/// What the core says of a file's card's download (dl), and of its being brought after everything else once opened
-/// and let go (fill.ts: kept), which stands in the download's place.
-fn card_coming(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment) -> (Option[codec::Json], Option[codec::Json]) {
-  let owner = owner_of(here, a)
-  let dl = sfbase::download_of(src, here.station, owner, stored_name(a.path))
+/// What a file's card says of its coming: its download, or its being brought after everything else once opened and let
+/// go (fill.ts: `kept`), which stands in the download's place.
+struct CardComing {
+  id : String
+  kept : Bool
+  active : Bool
+  failed : Bool
+  said : String
+}
+
+///|
+fn card_coming(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment) -> Option[CardComing] {
+  let (owner, name) = (owner_of(here, a), stored_name(a.path))
+  let st = file_station(here)
+  let dl = sfbase::download_of(src, st, owner, name)
   // opened and let go, being brought after everything else (fill.ts): how far in its size's place, ✕ stops it
-  let kept = if settings::flag(dl, "active") { None } else { sfbase::keeping_of(src, here.station, owner, stored_name(a.path)) }
-  (if kept is Some(_) { kept } else { dl }, kept)
+  if !sfbase::downloading(dl) && sfbase::keeping_of(src, st, owner, name) is Some(k) {
+    return Some(CardComing::{ id: k.id, kept: true, active: true, failed: false, said: k.status_text })
+  }
+  collections::opt_map(dl, fn(d) { CardComing::{ id: d.id, kept: false, active: d.active, failed: d.state == "failed" && !d.active, said: d.status_text } })
 }
 
 ///|
@@ -362,9 +430,10 @@ fn scale_up(d : Double) -> Double {
 ///|
 /// What the messages keep of their own, let go (the package's reset).
 fn message_reset() -> Unit {
-  named_open_serial.v += 1
   reveals.clear()
   notices_open.clear(loc="src/sfpages/message_files.pion@stillfail")
+  notice_group_windows.clear(loc="src/sfpages/message_files.pion@stillfail")
+  notice_group_sought.clear(loc="src/sfpages/message_files.pion@stillfail")
 }
 
 ///|
@@ -430,7 +499,10 @@ fn message_reset() -> Unit {
 ///|
 /// A picture's box's corner `corner` on a node (message_image_node, message_video_node: a message's file's, or a
 /// quote's own picture's concentric with its card: @sf.quote_picture_corner).
-fn frame_corner_node(corner : Double) -> ui::Style {
+fn frame_corner_node(corner : Double, menu_open : Bool) -> ui::Style {
+  if menu_open {
+    return ui::style(radius=sf::file_radius(corner), border=.B2, border_color=.Accent)
+  }
   ui::style(radius=sf::file_radius(corner))
 }
 

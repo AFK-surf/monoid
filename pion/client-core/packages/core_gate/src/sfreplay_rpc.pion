@@ -1,0 +1,191 @@
+// `core_gate sfreplay-rpc`: the pure protocol, keyed-collection and digest functions `test/sfreplay-audit.test.mjs`
+// holds to `shared/topics.ts`, `client/delta-apply.ts` and `shared/digest.ts` over a real recording's messages, one
+// `{"op": "...", "args": {...}}` a line on stdin, one `{"ok": ...}` or `{"err": "..."}` a line on stdout, each op
+// calling the real `protocol` function (no logic of its own).
+
+import "base_codec"
+import "protocol"
+
+fn spec_to_json(sp : protocol::KeyedSpec) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  if sp.key.length() > 0 {
+    let ks : Array[base_codec::Json] = []
+    for i in 0..<sp.key.length() {
+      ks.push(base_codec::json_str(sp.key[i]))
+    }
+    out.push(("key", base_codec::json_arr(ks)))
+  }
+  match sp.item {
+    Some(it) => out.push(("item", spec_to_json(it)))
+    None => ()
+  }
+  if sp.fields.length() > 0 {
+    let fs : Array[(String, base_codec::Json)] = []
+    for i in 0..<sp.fields.length() {
+      fs.push((sp.fields[i].0, spec_to_json(sp.fields[i].1)))
+    }
+    out.push(("fields", base_codec::json_obj(fs)))
+  }
+  base_codec::json_obj(out)
+}
+
+/// A call's `auth` as `protocol.ts` `parseCallAuth` gives it: only the fields it says.
+fn call_auth_json(a : protocol::CallAuth) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = []
+  match a.conn {
+    Some(v) => fs.push(("conn", base_codec::json_int64(v)))
+    None => ()
+  }
+  match a.account {
+    Some(v) => fs.push(("account", base_codec::json_str(v)))
+    None => ()
+  }
+  match a.workspace {
+    Some(v) => fs.push(("workspace", base_codec::json_str(v)))
+    None => ()
+  }
+  match a.auth_gen {
+    Some(v) => fs.push(("authGen", base_codec::json_int(v)))
+    None => ()
+  }
+  match a.vault {
+    Some(v) => fs.push(("vault", base_codec::json_str(v)))
+    None => ()
+  }
+  match a.vault_gen {
+    Some(v) => fs.push(("vaultGen", base_codec::json_int(v)))
+    None => ()
+  }
+  base_codec::json_obj(fs)
+}
+
+fn opt_str_json(o : Option[String]) -> base_codec::Json {
+  match o {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::json_null()
+  }
+}
+
+fn sfreplay_op(op : String, args : base_codec::Json) -> String {
+  // ── Module B: collections.ts ──
+  if op == "collections.specOf" {
+    match protocol::spec_for_topic(j_s(args, "topic")) {
+      Some(sp) => return ok_resp(spec_to_json(sp))
+      None => return ok_resp(base_codec::json_null())
+    }
+  }
+  if op == "collections.diffKeyed" {
+    let spec = match j_os(args, "topic") {
+      Some(t) => protocol::spec_for_topic(t)
+      None => None
+    }
+    let ops = protocol::diff_keyed(j_get(args, "old"), j_get(args, "next"), spec)
+    return ok_resp(base_codec::json_arr(ops))
+  }
+  if op == "collections.applyKeyed" {
+    let out = protocol::apply_keyed(j_get(args, "value"), get_arr(args, "ops"))
+    return ok_resp(out)
+  }
+
+  // ── Module C: protocol.ts + digest.ts ──
+  if op == "protocol.parseTopic" {
+    match protocol::parse_topic(j_get(args, "raw")) {
+      Some(t) => return ok_resp(t.to_json())
+      None => return ok_resp(base_codec::json_null())
+    }
+  }
+  if op == "protocol.parseClientMessage" {
+    match protocol::parse_client_message(j_get(args, "raw")) {
+      protocol::ParseRequestResult::Invalid(msg) =>
+      return ok_resp(base_codec::json_obj([("invalid", base_codec::json_str(msg))]))
+      protocol::ParseRequestResult::Ok(req) =>
+      match req {
+        protocol::CoreRequest::Call(id, call_name, params, _) => {
+          let fs : Array[(String, base_codec::Json)] = [
+            ("kind", base_codec::json_str("call")),
+            ("id", base_codec::json_int64(id)),
+            ("call", base_codec::json_str(call_name)),
+            ("params", params),
+          ]
+          // (what it says it was asked under, as `ClientCore::note_call_auth` reads it of the same message)
+          match protocol::call_auth_of(j_get(args, "raw")) {
+            Some(a) => fs.push(("auth", call_auth_json(a)))
+            None => ()
+          }
+          return ok_resp(base_codec::json_obj(fs))
+        }
+        protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen) => {
+          let fs : Array[(String, base_codec::Json)] = [
+            ("kind", base_codec::json_str("subscribe")),
+            ("id", base_codec::json_int64(id)),
+            ("subscribe", topic.to_json()),
+          ]
+          if keyed {
+            fs.push(("keyed", base_codec::json_bool(true)))
+          }
+          match from_id {
+            Some(f) => fs.push(("from", base_codec::json_int64(f)))
+            None => ()
+          }
+          match have {
+            Some(h) => fs.push(("have", base_codec::json_str(h)))
+            None => ()
+          }
+          match gen.conn {
+            Some(g) => fs.push(("conn", protocol::gen_said_json(g)))
+            None => ()
+          }
+          match gen.auth_gen {
+            Some(g) => fs.push(("authGen", protocol::gen_said_json(g)))
+            None => ()
+          }
+          match gen.vault_gen {
+            Some(g) => fs.push(("vaultGen", protocol::gen_said_json(g)))
+            None => ()
+          }
+          return ok_resp(base_codec::json_obj(fs))
+        }
+        protocol::CoreRequest::Unsubscribe(id, unsub, keep) => {
+          let fs : Array[(String, base_codec::Json)] = [
+            ("kind", base_codec::json_str("unsubscribe")),
+            ("id", base_codec::json_int64(id)),
+            ("unsubscribe", base_codec::json_bool(unsub)),
+          ]
+          if keep {
+            fs.push(("keep", base_codec::json_bool(true)))
+          }
+          return ok_resp(base_codec::json_obj(fs))
+        }
+        protocol::CoreRequest::Shown(id) => return ok_resp(base_codec::json_obj([("kind", base_codec::json_str("shown")), ("id", base_codec::json_int64(id))]))
+        protocol::CoreRequest::Cancel(id, c) =>
+        return ok_resp(base_codec::json_obj([
+          ("kind", base_codec::json_str("cancel")),
+          ("id", base_codec::json_int64(id)),
+          ("cancel", base_codec::json_bool(c)),
+        ]))
+      }
+    }
+  }
+  if op == "protocol.topicKey" {
+    match protocol::parse_topic(j_get(args, "raw")) {
+      Some(t) => return ok_resp(base_codec::json_str(protocol::topic_key(t)))
+      None => return err_resp("invalid topic")
+    }
+  }
+  if op == "protocol.topicStation" {
+    match protocol::parse_topic(j_get(args, "raw")) {
+      Some(t) => return ok_resp(opt_str_json(protocol::topic_station(t)))
+      None => return err_resp("invalid topic")
+    }
+  }
+  if op == "protocol.isView" {
+    match protocol::parse_topic(j_get(args, "raw")) {
+      Some(t) => return ok_resp(base_codec::json_bool(protocol::is_view(t)))
+      None => return err_resp("invalid topic")
+    }
+  }
+  if op == "digest.version" {
+    return ok_resp(base_codec::json_str(protocol::value_version(j_get(args, "value"))))
+  }
+  err_resp("unknown op: " + op)
+}

@@ -1,0 +1,136 @@
+import "base_codec"
+import "sql"
+import "store"
+
+fn quick_strings_same(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i] != b[i] { return false }
+  }
+  true
+}
+
+// Compile-time check only. When Quick gains a field, update quick_same too.
+fn _quick_fields_checked(q : Quick) -> Quick {
+  Quick::{ labels: q.labels, details: q.details }
+}
+
+fn quick_same(a : Option[Quick], b : Option[Quick]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => {
+      if !quick_strings_same(x.labels, y.labels) { return false }
+      match (x.details, y.details) {
+        (None, None) => true
+        (Some(xs), Some(ys)) => quick_strings_same(xs, ys)
+        _ => false
+      }
+    }
+    _ => false
+  }
+}
+
+// Compile-time check only. When MarkedRow gains a field, update marked_row_same too.
+fn _marked_row_fields_checked(r : MarkedRow) -> MarkedRow {
+  MarkedRow::{
+    id: r.id, session: r.session, change_thread: r.change_thread, title: r.title,
+    at: r.at, wait_at: r.wait_at, alert_at: r.alert_at, thread: r.thread,
+    ask_key: r.ask_key, decision_seq: r.decision_seq, login: r.login, quick: r.quick,
+    last_seq: r.last_seq, waits: r.waits, system: r.system, mine: r.mine, watch: r.watch,
+    unread: r.unread, by_person: r.by_person, tone: r.tone, fallback_tone: r.fallback_tone,
+    failure: r.failure, what: r.what, said_raw: r.said_raw, said_parsed: r.said_parsed,
+    block: r.block, muted: r.muted,
+  }
+}
+
+/// A summary can leave the words unread. Compare what a later full list will say before retaining the old row.
+fn marked_row_same(old : MarkedRow, next : MarkedRow, lang : String) -> Bool {
+  if old.id != next.id || old.session != next.session || old.change_thread != next.change_thread ||
+  old.title != next.title || old.at != next.at || old.wait_at != next.wait_at || old.alert_at != next.alert_at ||
+  old.thread != next.thread || old.ask_key != next.ask_key || old.decision_seq != next.decision_seq ||
+  old.login != next.login || old.last_seq != next.last_seq || old.waits != next.waits || old.system != next.system ||
+  old.mine != next.mine || old.watch != next.watch || old.unread != next.unread || old.by_person != next.by_person ||
+  old.tone != next.tone || old.fallback_tone != next.fallback_tone || old.failure != next.failure ||
+  old.block != next.block || old.muted != next.muted || !quick_same(old.quick, next.quick) {
+    return false
+  }
+  match (old.what, next.what) {
+    (Some(a), Some(b)) => a == b
+    (None, None) if old.said_parsed is None && next.said_parsed is None && old.said_raw == next.said_raw => true
+    _ => old.what_of(lang) == next.what_of(lang)
+  }
+}
+
+/// Read all replacements before changing any index. An unrelated chat edit keeps the ordered rows and their revision.
+fn MarksMemo::refresh_station_state(self : MarksMemo, db : sql::Sql, station : String,
+  me : base_codec::Json, lang : String, need_ordered : Bool) -> sql::SqlResult[MarksStation] {
+  self.sync_rollback_losses(db)
+  let st = match self.stations.get(station) {
+    None => return self.of_station_state(db, station, me, lang, need_ordered)
+    Some(st) => st
+  }
+  if st.dirty.length() == 0 {
+    if need_ordered { st.ensure_ordered(self) }
+    return sql::SqlResult::Ok(st)
+  }
+  let dirty = st.dirty.keys()
+  let where = " WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
+  let fields = "SELECT c.id, c.last_active, c.json, c.unread FROM "
+  let of = fn(r : sql::SqlRow) -> ColdMarkRow {
+    warm_mark_row(station, r)
+  }
+  let ids : Array[base_codec::Json] = []
+  for key in dirty { ids.push(base_codec::json_str(key)) }
+  let select = store::rows_typed(db, fields + "json_each(?) j CROSS JOIN chat c ON c.id = j.value" + where,
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))), sql::SqlParam::Text(station)], of)
+  let held = match select {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  self.hold_warm_rows(db, held)
+  let next_rows : Map[String, MarkedRow] = Map::new()
+  let next_waits : Map[String, Bool] = Map::new()
+  let read : Array[(MarkedRow, ColdMarkRow)] = []
+  for r in held {
+    match cold_marked_row(r, me, lang, need_ordered) {
+      Some(row) => read.push((row, r))
+      None => ()
+    }
+  }
+  // (what they ask answered, read together: `answered_here.pion`)
+  self.marked_ahead(db, station, read)
+  for pair in read {
+    let (row, r) = pair
+    if row.waits { next_waits.set(r.id, true) }
+    match self.cold_marked_answered(db, r, row, me, lang, need_ordered) {
+      Some(row) => next_rows.set(row.id, row)
+      None => ()
+    }
+  }
+  let mut changed = false
+  for key in dirty {
+    if st.sum_snapshot.is_none() {
+      st.unsettled_remove(key)
+      st.unsettled_put(next_waits.contains(key), key, next_rows.get(key))
+    }
+    match (st.rows.get(key), next_rows.get(key)) {
+      (None, None) => ()
+      (Some(_), None) => { let _ = st.remove_row(key); changed = true }
+      (Some(old), Some(row)) if marked_row_same(old, row, lang) => ()
+      (_, Some(row)) => { st.put_row(row); changed = true }
+    }
+  }
+  if changed {
+    self.next_rev += 1
+    st.rev = self.next_rev
+    st.ordered_dirty = true
+  }
+  if need_ordered {
+    st.ensure_ordered(self)
+  }
+  st.dirty.clear()
+  if st.sum_snapshot.is_none() && !db.is_read_only() && store::marks_sum_ready(db) == Some(true) {
+    self.hold_station_sum(db, station, st, self.marks_sum_viewer_key())
+  }
+  sql::SqlResult::Ok(st)
+}

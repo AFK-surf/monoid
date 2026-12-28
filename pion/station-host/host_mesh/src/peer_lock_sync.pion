@@ -42,6 +42,7 @@ struct LockSyncState {
   mut dirty : Bool
   mut rescan_on_free : Bool
   busy_keys : Map[String, Bool]
+  capped_keys : Map[String, Bool]
   mut draining : Bool
   level : Map[String, String]
   inflight : Map[String, Bool]
@@ -61,6 +62,7 @@ fn LockSyncState::new() -> LockSyncState {
     dirty: true,
     rescan_on_free: false,
     busy_keys: Map::new(),
+    capped_keys: Map::new(),
     draining: false,
     level: Map::new(),
     inflight: Map::new(),
@@ -85,10 +87,11 @@ fn off_eligible(store : station_cloud::CloudStore, self_id : String, ws : String
   if !named.contains(self_id) || !named.contains(id) { return None }
   let st = match store.state { Some(s) => s; None => return None }
   if ws == st.workspace {
+    if st.access == "oneway" { return None }
     for p in st.peers { if station_common::json_str_field(p, "id") == Some(id) { return Some(p) } }
   } else {
     for j in st.joined {
-      if j.workspace == ws {
+      if j.workspace == ws && j.access != "oneway" {
         for p in j.peers { if station_common::json_str_field(p, "id") == Some(id) { return Some(p) } }
       }
     }
@@ -292,8 +295,21 @@ fn Plane::mark_lock_sync_dirty(self : Plane) -> Unit {
 }
 
 fn Plane::has_due_lock_sync_retry(self : Plane, now : Int64) -> Bool {
+  if self.lock_sync.inflight.length() >= LOCK_SYNC_MAX_INFLIGHT {
+    for k in self.lock_sync.retries.keys() {
+      if self.lock_sync.busy_keys.contains(k) || self.lock_sync.inflight.contains(k) { continue }
+      match self.lock_sync.retries.get(k) {
+        Some((_, due_at)) if now >= due_at => {
+          self.lock_sync.rescan_on_free = true
+          return false
+        }
+        _ => ()
+      }
+    }
+    return false
+  }
   for k in self.lock_sync.retries.keys() {
-    if self.lock_sync.busy_keys.contains(k) { continue }
+    if self.lock_sync.busy_keys.contains(k) || self.lock_sync.inflight.contains(k) || self.lock_sync.capped_keys.contains(k) { continue }
     match self.lock_sync.retries.get(k) {
       Some((_, due_at)) if now >= due_at => return true
       _ => ()
@@ -402,10 +418,10 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   let targets : Array[(String, Option[String], Array[base_codec::Json])] = []
   match store.state {
     Some(st) if st.workspace != "" && !store.removed() => {
-      targets.push((st.workspace, None, store.roster_peers(None)))
+      if st.access != "oneway" { targets.push((st.workspace, None, store.roster_peers(None))) }
       let seen_ws : Map[String, Bool] = Map::new()
       for j in st.joined {
-        if j.workspace != st.workspace && !seen_ws.contains(j.workspace) {
+        if j.access != "oneway" && j.workspace != st.workspace && !seen_ws.contains(j.workspace) {
           targets.push((j.workspace, Some(j.workspace), j.peers))
           seen_ws.set(j.workspace, true)
         }
@@ -413,11 +429,15 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
     }
     _ => ()
   }
+  self.lock_sync.capped_keys.clear()
   let active_keys : Map[String, Bool] = Map::new()
   let mut capped = false
   let mut deferred = false
   for tgt in targets {
     let (ws, ws_opt, roster) = tgt
+    // (a workspace this station is a rig of: it asks none of its stations, station/src/rig/AGENTS.md; they bring it
+    // the lock)
+    if store.rig_in(ws).is_some() { continue }
     // (a chain that did not move, on or off: the control plane's to keep level, no station or rig of it asked)
     if lock_cloud_level(store, ws) { continue }
     // One read of what is kept a round: a lock read as broken (it or its `.off` unreadable now) or a `.off` that
@@ -472,10 +492,21 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
             if self.lock_sync.level.get(k) != Some(kept_fp) { deferred = true }
             continue
           }
-          if self.lock_sync.level.get(k) == Some(kept_fp) { continue }
+          if self.lock_sync.level.get(k) == Some(kept_fp) {
+            let _ = self.lock_sync.retries.remove(k)
+            continue
+          }
           if self.lock_sync.busy_keys.contains(k) { continue }
-          if is_rig && self.lock_sync.rig_inflight.length() >= LOCK_SYNC_RIG_CONCURRENCY { capped = true; continue }
-          if self.lock_sync.inflight.length() >= LOCK_SYNC_MAX_INFLIGHT { capped = true; continue }
+          if is_rig && self.lock_sync.rig_inflight.length() >= LOCK_SYNC_RIG_CONCURRENCY {
+            capped = true
+            self.lock_sync.capped_keys.set(k, true)
+            continue
+          }
+          if self.lock_sync.inflight.length() >= LOCK_SYNC_MAX_INFLIGHT {
+            capped = true
+            self.lock_sync.capped_keys.set(k, true)
+            continue
+          }
           match self.lock_sync.retries.get(k) {
             Some((_, due_at)) if now < due_at => continue
             _ => ()
@@ -501,9 +532,16 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
             if self.lock_sync.level.get(k) != Some(word) { deferred = true }
             continue
           }
-          if self.lock_sync.level.get(k) == Some(word) { continue }
+          if self.lock_sync.level.get(k) == Some(word) {
+            let _ = self.lock_sync.retries.remove(k)
+            continue
+          }
           if self.lock_sync.busy_keys.contains(k) { continue }
-          if self.lock_sync.inflight.length() >= LOCK_SYNC_MAX_INFLIGHT { capped = true; continue }
+          if self.lock_sync.inflight.length() >= LOCK_SYNC_MAX_INFLIGHT {
+            capped = true
+            self.lock_sync.capped_keys.set(k, true)
+            continue
+          }
           match self.lock_sync.retries.get(k) {
             Some((_, due_at)) if now < due_at => continue
             _ => ()
@@ -526,8 +564,8 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
     if !active_keys.contains(bk) { drop_busy.push(bk) }
   }
   for bk in drop_busy { let _ = self.lock_sync.busy_keys.remove(bk) }
-  self.lock_sync.rescan_on_free = deferred
-  self.lock_sync.dirty = capped
+  self.lock_sync.rescan_on_free = deferred || capped
+  self.lock_sync.dirty = false
   self.moved_pin_look(now, secs)
 }
 
@@ -766,8 +804,11 @@ fn Plane::drain_lock_sync_replies(self : Plane, now : Int64, secs : Int64) -> Un
     }
   }
   self.lock_sync.draining = false
-  if any_freed && (self.lock_sync.dirty || self.lock_sync.rescan_on_free) {
-    self.lock_sync.rescan_on_free = false
-    self.sync_locks_look(now, secs)
+  if any_freed {
+    self.lock_sync.capped_keys.clear()
+    if self.lock_sync.dirty || self.lock_sync.rescan_on_free {
+      self.lock_sync.rescan_on_free = false
+      self.sync_locks_look(now, secs)
+    }
   }
 }

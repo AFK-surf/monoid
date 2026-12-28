@@ -49,20 +49,26 @@ pub fn ConnectsHandle::file_search_helper(
 ) -> Option[host_upkeep::FileSearchHelper] {
   if station_sys::os_name() != "darwin" { return None }
   let helper = match self.shared_helper() { Some(h) => h; None => return None }
-  Some(host_upkeep::FileSearchHelper::{
-    granted: fn(dirs : Array[String]) -> Array[String] {
-      if dirs.length() == 0 { return [] }
+  Some(helper_file_search(helper, w, stop))
+}
+
+/// The file search's asks of a Helper already running (`request_ready`): a search never waits for one to start.
+fn helper_file_search(helper : DesktopHelper, w : World, stop : host_runtime::CancelToken) -> host_upkeep::FileSearchHelper {
+  host_upkeep::FileSearchHelper::{
+    granted: fn(dirs : Array[String], ms : Int) -> Array[String] {
+      if dirs.length() == 0 || ms <= 0 { return [] }
       let arr : Array[base_codec::Json] = []
       for d in dirs { arr.push(base_codec::json_str(d)) }
-      match helper.request(w, stop, [("op", base_codec::json_str("files.access")), ("paths", base_codec::json_arr(arr))], timeout=3000) {
+      match helper.request_ready(w, stop, [("op", base_codec::json_str("files.access")), ("paths", base_codec::json_arr(arr))], timeout=if ms < 3000 { ms } else { 3000 }) {
         Ok(doc) => parse_helper_access_granted(doc, dirs)
         Err(_) => []
       }
     },
-    search: fn(top : String, query : String, most : Int, protect : Array[String]) -> Array[String] {
+    search: fn(top : String, query : String, most : Int, protect : Array[String], ms : Int) -> Array[String] {
+      if ms <= 0 { return [] }
       let prot_json : Array[base_codec::Json] = []
       for p in protect { prot_json.push(base_codec::json_str(p)) }
-      match helper.request(
+      match helper.request_ready(
         w,
         stop,
         [
@@ -73,13 +79,13 @@ pub fn ConnectsHandle::file_search_helper(
           ("roots", base_codec::json_arr([base_codec::json_str(top)])),
           ("protect", base_codec::json_arr(prot_json)),
         ],
-        timeout=5000,
+        timeout=if ms < 5000 { ms } else { 5000 },
       ) {
         Ok(doc) => parse_helper_search_paths(doc)
         Err(_) => []
       }
     },
-  })
+  }
 }
 
 test "parity(helper-search): parses real Swift Files.swift files.access array wire shape and files.search paths" {

@@ -1,0 +1,186 @@
+import "base_codec"
+import "sql"
+
+/// What of an agent (`chat.agents[]`) the opened list and the links read: `session_state`'s where it stands, its
+/// words (`statusText`, `statusLead`, `statusRest`), its key and model; its watch only as a mark (an object or not).
+let OPENED_AGENT_KEYS : Array[String] = ["key", "runtime", "model", "effort", "process", "startFailed", "pending", "statusText", "statusLead", "statusRest", "watch", "lastTurn"]
+
+/// What of an agent's `lastTurn` is read: how and when it ended, what it said it needs, done or waits for.
+let OPENED_TURN_KEYS : Array[String] = ["startedAt", "endedAt", "ending", "declared", "outcome", "detail", "need", "waitFor", "waitWatch"]
+
+let OPENED_LAST_KEYS : Array[String] = ["seq", "text"]
+let OPENED_CARD_KEYS : Array[String] = ["seq", "dismissed", "text", "card", "message"]
+let OPENED_DECISION_KEYS : Array[String] = ["seq", "dismissed", "text", "message"]
+let OPENED_NEED_KEYS : Array[String] = ["seq", "dismissed", "message"]
+let OPENED_MESSAGE_KEYS : Array[String] = ["text"]
+
+/// The first field of every record `chat_opened_slim_json` makes: a row of `chat_opened_named` kept without it was
+/// made before its nested fields were cut, and is made again once as it is read (`read_opened_named`).
+pub let OPENED_SLIM_MARK : String = "~slim"
+
+let OPENED_SLIM_HEAD : String = "{\"~slim\":1,"
+let OPENED_SLIM_EMPTY : String = "{\"~slim\":1}"
+
+/// Whether `raw` was made by this `chat_opened_slim_json`: no field in it is cut again.
+pub fn chat_opened_slim_marked(raw : String) -> Bool {
+  raw.starts_with(OPENED_SLIM_HEAD) || raw == OPENED_SLIM_EMPTY
+}
+
+fn os_pick(fs : Array[(String, base_codec::Json)], keys : Array[String]) -> Array[(String, base_codec::Json)] {
+  let kept : Array[(String, base_codec::Json)] = []
+  for f in fs {
+    if keys.contains(f.0) { kept.push(f) }
+  }
+  kept
+}
+
+/// An object as no more than a mark of one (read only as `op_obj` / `j_is_obj`).
+fn os_mark(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(_) => base_codec::Json::Obj([])
+    _ => v
+  }
+}
+
+/// A card's `message`: its `text` alone.
+fn os_message(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fs) => base_codec::Json::Obj(os_pick(fs, OPENED_MESSAGE_KEYS))
+    _ => v
+  }
+}
+
+fn os_agent(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fs) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if !OPENED_AGENT_KEYS.contains(f.0) { continue }
+        if f.0 == "watch" {
+          kept.push((f.0, os_mark(f.1)))
+        } else if f.0 == "lastTurn" {
+          kept.push((f.0, match f.1 { base_codec::Json::Obj(tfs) => base_codec::Json::Obj(os_pick(tfs, OPENED_TURN_KEYS)); t => t }))
+        } else {
+          kept.push(f)
+        }
+      }
+      base_codec::Json::Obj(kept)
+    }
+    _ => v
+  }
+}
+
+/// A card, decision or need with only `keys`, its `card` a mark, its `message` its text (`mark_message`: a mark).
+fn os_ask(v : base_codec::Json, keys : Array[String], mark_message : Bool) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fs) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if !keys.contains(f.0) { continue }
+        if f.0 == "card" {
+          kept.push((f.0, os_mark(f.1)))
+        } else if f.0 == "message" {
+          kept.push((f.0, if mark_message { os_mark(f.1) } else { os_message(f.1) }))
+        } else {
+          kept.push(f)
+        }
+      }
+      base_codec::Json::Obj(kept)
+    }
+    _ => v
+  }
+}
+
+fn os_field(k : String, v : base_codec::Json) -> base_codec::Json {
+  match k {
+    "agents" => match v {
+      base_codec::Json::Arr(xs) => {
+        let out : Array[base_codec::Json] = Array::with_capacity(xs.length())
+        for x in xs { out.push(os_agent(x)) }
+        base_codec::Json::Arr(out)
+      }
+      _ => v
+    }
+    "last" => match v {
+      base_codec::Json::Obj(fs) => base_codec::Json::Obj(os_pick(fs, OPENED_LAST_KEYS))
+      _ => v
+    }
+    "card" => os_ask(v, OPENED_CARD_KEYS, false)
+    "decision" => os_ask(v, OPENED_DECISION_KEYS, false)
+    "need" => os_ask(v, OPENED_NEED_KEYS, true)
+    _ => v
+  }
+}
+
+/// A chat's record with what its opened list, its links' agents and the sub-chats' search read alone, at every depth
+/// (`present`'s `opened_state`, `opened_since`, `linked_chat_agents`; `session_state`'s statuses): each field kept in
+/// its place, duplicates as they came, led by `OPENED_SLIM_MARK`. One not an object as it came.
+pub fn slim_opened_doc(doc : base_codec::Json) -> base_codec::Json {
+  match doc {
+    base_codec::Json::Obj(fs) => {
+      let kept : Array[(String, base_codec::Json)] = [(OPENED_SLIM_MARK, base_codec::json_int(1))]
+      for f in fs {
+        if OPENED_META_KEYS.contains(f.0) { kept.push((f.0, os_field(f.0, f.1))) }
+      }
+      base_codec::Json::Obj(kept)
+    }
+    _ => doc
+  }
+}
+
+pub fn chat_opened_slim_from_json(doc : base_codec::Json) -> String {
+  base_codec::json_stringify(slim_opened_doc(doc))
+}
+
+// A listed chat found by its own id always wins named_before.
+pub fn rewrite_opened_named_id(b : sql::Burst, station : String, cid : String, title : Option[String], thread : Option[Int64], archived_mark : Int, mine : Int, slim_json : String) -> sql::SqlResult[Int] {
+  b.run_typed("INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) VALUES (?1,?2,1,0,?2,?3,?4,?5,?6,?7) ON CONFLICT (station, req_id) DO UPDATE SET found = 1, archived = 0, id = excluded.id, title = excluded.title, thread = excluded.thread, archived_mark = excluded.archived_mark, mine = excluded.mine, json = excluded.json WHERE chat_opened_named.found IS NOT 1 OR chat_opened_named.archived IS NOT 0 OR chat_opened_named.id IS NOT excluded.id OR chat_opened_named.title IS NOT excluded.title OR chat_opened_named.thread IS NOT excluded.thread OR chat_opened_named.archived_mark IS NOT excluded.archived_mark OR chat_opened_named.mine IS NOT excluded.mine OR chat_opened_named.json IS NOT excluded.json", [
+    sql::SqlParam::Text(station), sql::SqlParam::Text(cid),
+    match title { Some(t) => sql::SqlParam::Text(t); None => sql::SqlParam::Null },
+    match thread { Some(t) => sql::SqlParam::Int64(t); None => sql::SqlParam::Null },
+    sql::SqlParam::Int(archived_mark), sql::SqlParam::Int(mine), sql::SqlParam::Text(slim_json),
+  ])
+}
+
+// Only a unique candidate may be kept by session. Both checks need just index keys.
+pub fn rewrite_opened_named_session(b : sql::Burst, station : String, req_sess : String, cid : String, title : Option[String], thread : Option[Int64], archived_mark : Int, mine : Int, slim_json : String) -> sql::SqlResult[Int] {
+  b.run_typed("INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) SELECT ?1,?2,1,0,?3,?4,?5,?6,?7,?8 WHERE NOT EXISTS (SELECT 1 FROM chat WHERE station=?1 AND archived IN (0,1) AND id=?2) AND NOT EXISTS (SELECT 1 FROM chat WHERE station=?1 AND session=?2 AND (archived<>0 OR id<>?3)) ON CONFLICT (station, req_id) DO UPDATE SET found = 1, archived = 0, id = excluded.id, title = excluded.title, thread = excluded.thread, archived_mark = excluded.archived_mark, mine = excluded.mine, json = excluded.json WHERE chat_opened_named.found IS NOT 1 OR chat_opened_named.archived IS NOT 0 OR chat_opened_named.id IS NOT excluded.id OR chat_opened_named.title IS NOT excluded.title OR chat_opened_named.thread IS NOT excluded.thread OR chat_opened_named.archived_mark IS NOT excluded.archived_mark OR chat_opened_named.mine IS NOT excluded.mine OR chat_opened_named.json IS NOT excluded.json", [
+    sql::SqlParam::Text(station), sql::SqlParam::Text(req_sess), sql::SqlParam::Text(cid),
+    match title { Some(t) => sql::SqlParam::Text(t); None => sql::SqlParam::Null },
+    match thread { Some(t) => sql::SqlParam::Int64(t); None => sql::SqlParam::Null },
+    sql::SqlParam::Int(archived_mark), sql::SqlParam::Int(mine), sql::SqlParam::Text(slim_json),
+  ])
+}
+
+/// What of an archived chat's agent its links read (`present`'s `linked_chat_agents`): its runtime and model alone.
+let ARCHIVED_AGENT_KEYS : Array[String] = ["runtime", "model"]
+
+/// An archived chat's record as its links read it (`chat_opened_named` keeps it so for an archived target, and
+/// `chat_linked_meta` for one no `chat` row holds): led by `OPENED_SLIM_MARK`, its `agents` alone, each its runtime and
+/// model alone; none where the record is not an object or has no agents (`{"~slim":1,"agents":[]}`).
+pub fn chat_archived_slim_from_json(doc : base_codec::Json) -> String {
+  let agents : Array[base_codec::Json] = []
+  match base_codec::json_get(doc, "agents") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Obj(fs) => {
+            let kept = os_pick(fs, ARCHIVED_AGENT_KEYS)
+            if kept.length() > 0 { agents.push(base_codec::Json::Obj(kept)) }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_stringify(base_codec::Json::Obj([(OPENED_SLIM_MARK, base_codec::json_int(1)), ("agents", base_codec::Json::Arr(agents))]))
+}
+
+/// `chat_archived_slim_from_json` of a record as kept (`chat.json`); one not JSON as none.
+pub fn chat_archived_slim_json(raw_json : String) -> String {
+  match base_codec::json_parse_fields(raw_json, ["agents"]) {
+    Some(doc) => chat_archived_slim_from_json(doc)
+    None => chat_archived_slim_from_json(base_codec::json_null())
+  }
+}

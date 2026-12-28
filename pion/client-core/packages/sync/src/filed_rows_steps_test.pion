@@ -1,0 +1,58 @@
+// What the folders' rows of a personal Arc list cost SQLite (`store::sql_personal_folder_rows`), in its own steps on
+// the real `chat` table with its indexes: as many as the chats filed ask for, whatever else the account keeps.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+/// `filed` chats in folders (one in seven asks, one in eleven is not made yet, a third is unread) and `other` listed
+/// ones in none, each with a mark: half of them ask, half are not made yet.
+fn st_account(filed : Int, other : Int) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let (core, shell) = ok_core(effect::Runtime::new(), [])
+  let put = "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?2) INSERT INTO chat (station, id, archived, ord, thread, session, last_active, mine, running, asks, tone, unread, hidden, led, made, created_at, pin_folder, json) "
+  for part in [
+    (filed, "SELECT ?1, 'in' || i, 0, i, i + 1, 'in' || i, 1000 + i, 1, 0, i % 7 = 3, CASE WHEN i % 7 = 3 THEN 'asks' END, i % 3 = 0, 0, 0, CASE WHEN i % 11 = 5 THEN NULL ELSE 8 END, 1000 + i, 'f' || (i % 3), '{\"id\":\"in' || i || '\",\"mine\":true,\"pinFolder\":\"f' || (i % 3) || '\"}' FROM n"),
+    (other, "SELECT ?1, 'out' || i, 0, 1000 + i, 100000 + i, 'out' || i, 1000 + i, 1, 0, i % 2, CASE WHEN i % 2 = 1 THEN 'asks' ELSE 'done' END, 1, 0, 0, CASE WHEN i % 2 = 1 THEN 8 END, 1000 + i, NULL, '{\"id\":\"out' || i || '\",\"mine\":true}' FROM n"),
+  ] {
+    if part.0 == 0 { continue }
+    match core.db.run(put + part.1, params=[base_codec::json_str(pa_station(0)), base_codec::json_int(part.0)]) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  }
+  match store::ensure_chat_tag(core.db, later=false) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  // (the filed rows not made are made by the open: put back)
+  let _ = core.db.run("UPDATE chat SET made = CASE WHEN (id LIKE 'in%' AND CAST(substr(id, 3) AS INTEGER) % 11 = 5) OR (id LIKE 'out%' AND CAST(substr(id, 4) AS INTEGER) % 2 = 0) THEN NULL ELSE 8 END")
+  (core, shell)
+}
+
+/// The steps of the folders' rows read, judged and not, and how many of them have to be read whole.
+fn st_steps(filed : Int, other : Int) -> (Int64, Int64, Int) {
+  let (core, shell) = st_account(filed, other)
+  let ws = [pa_station(0), pa_station(1), pa_station(2)]
+  let read = fn(judged : Bool) -> (Int64, Int) {
+    let from = shell.ran.length()
+    let rows = match store::query_personal_folder_rows(core.db, ws, judged~) { sql::SqlResult::Ok(r) => r; sql::SqlResult::Err(e) => panic(e.message) }
+    gp_must(shell.ran.length() == from + 1 && rows.length() == filed, "one statement of the filed: " + rows.length().to_string())
+    let mut whole = 0
+    for r in rows { if r.whole { whole += 1 } }
+    (shell.ran_steps[from], whole)
+  }
+  let (judged, whole) = read(true)
+  let (plain, all) = read(false)
+  gp_must(all == filed, "not judged, each is read whole")
+  shell.dispose()
+  (judged, plain, whole)
+}
+
+test "filed rows: the folders' rows cost what the chats filed do, not what the account keeps beside them" {
+  for filed in [1, 399] {
+    let (alone, plain_alone, whole_alone) = st_steps(filed, 0)
+    let (among, plain_among, whole_among) = st_steps(filed, 10000)
+    gp_must(whole_alone == whole_among, "judged alike: " + whole_alone.to_string() + " and " + whole_among.to_string())
+    let near = fn(a : Int64, b : Int64) -> Bool { b <= a + a / 50L + 8L && a <= b + b / 50L + 8L }
+    gp_must(near(alone, among), filed.to_string() + " filed: " + alone.to_string() + " steps alone, " + among.to_string() + " among 10,000")
+    gp_must(near(plain_alone, plain_among), filed.to_string() + " filed, not judged: " + plain_alone.to_string() + " alone, " + plain_among.to_string() + " among 10,000")
+    // (a list that reads each whole asks nothing of a row)
+    gp_must(plain_alone < alone, "not judged costs less: " + plain_alone.to_string() + " of " + alone.to_string())
+  }
+}

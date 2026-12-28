@@ -22,15 +22,18 @@
 // bytes found as they were between them (sameBlocks: what a build left of a big binary, shifted), are matched where they
 // were found, and only the rest of the old blob is sorted for bsdiff to search (sparseSuffixArray), each search starting
 // in the bucket of its first 3 bytes. From PREFIXED_FROM old bytes the search, the records and their deflating are
-// scripts/delta-fast.c's, the same steps in C (ensureNativeDelta), where a C compiler with zlib is at hand.
-import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+// scripts/delta-fast.c's, the same steps in C (ensureNativeDelta), where a C compiler is at hand.
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { crc32, deflateRawSync, gunzipSync, inflateRawSync } from "node:zlib";
 import { CHUNK, type Header, MAGIC, type Range, apply, applyFile, parseHeader, patch, readOld } from "../shared/delta.ts";
+
+const execFileAsync = promisify(execFile);
 
 export { CHUNK, type Header, type Range, type Sink, apply, applyFile, parseHeader, patch, readOld } from "../shared/delta.ts";
 
@@ -174,12 +177,12 @@ export function wholeFiles(old: Uint8Array, files: Range[], made: Uint8Array): R
   return out;
 }
 
-/** The blocks old bytes are found by where no whole file was: a run found is at least this long. */
-export const BLOCK = 256;
+/** The blocks old bytes are found by where no whole file was: the first match needs a full block. */
+export const BLOCK = 64;
 
 /**
  * `runs` (sorted by `made`, not overlapping) with the stretches of `made` between them that are old bytes as they were,
- * a BLOCK at least, put in: the old blob's BLOCK-aligned blocks are indexed by a rolling hash, which is rolled over each
+ * put in: the old blob's BLOCK-aligned blocks are indexed by a rolling hash, which is rolled over each
  * stretch; a block found there is followed back and forward as far as the bytes agree. What a build changed in a big
  * binary leaves most of it as it was, shifted: those bytes need no search, nor to be sorted for one.
  */
@@ -219,7 +222,29 @@ export function sameBlocks(old: Uint8Array, made: Uint8Array, runs: Run[]): Run[
         const ahead = Math.min(to - p, old.length - o);
         while (len < ahead && made[p + len] === old[o + len]) len++;
         out.push({ made: p - back, old: o - back, len: back + len });
+        // Follow the offset across relocations. Resume hashing at the last exact end (p), even if
+        // the probe went farther: a different offset may match immediately after that end.
+        const off = o - p, limit = p + ahead;
         p += len;
+        let cur = p, bad = 0;
+        while (cur + 16 <= limit && bad < 4) {
+          let eq = 0;
+          for (let k = 0; k < 16; k++) if (old[cur + off + k] === made[cur + k]) eq++;
+          if (eq === 16) {
+            bad = 0;
+            let s = cur, e = cur + 16;
+            while (s > p && made[s - 1] === old[s - 1 + off]) s--;
+            while (e < limit && made[e] === old[e + off]) e++;
+            out.push({ made: s, old: s + off, len: e - s });
+            p = cur = e;
+          } else if (eq >= 8) {
+            bad = 0;
+            cur += 8;
+          } else {
+            bad++;
+            cur += 16;
+          }
+        }
         if (p + B > to) return;
         h = hash(made, p);
       } else {
@@ -239,9 +264,17 @@ export function sameBlocks(old: Uint8Array, made: Uint8Array, runs: Run[]): Run[
   return out;
 }
 
-/** The ranges of an old blob of `size` bytes outside `runs`' files, and how many bytes they hold. */
+/** The ranges to sort. Leave short gaps between runs at the same offset to bsdiff's diff bytes. */
 function outside(size: number, runs: Run[]) {
-  const taken = runs.map((r) => [r.old, r.old + r.len] as const).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const taken = runs.map((r, i) => {
+    let end = r.old + r.len;
+    const next = runs[i + 1];
+    if (next && next.old - next.made === r.old - r.made) {
+      const gap = next.old - end;
+      if (gap > 0 && gap <= 1024) end = next.old;
+    }
+    return [r.old, end] as const;
+  }).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const gaps: [number, number][] = [];
   let o = 0, m = 0;
   for (const [start, end] of [...taken, [size, size] as const]) {
@@ -252,7 +285,7 @@ function outside(size: number, runs: Run[]) {
 }
 
 /**
- * The suffix array of the old bytes outside `runs`' files, each suffix by its offset in `old`, I[0] = old.length (the
+ * The suffix array of the old bytes left by `outside`, each suffix by its offset in `old`, I[0] = old.length (the
  * empty suffix), as bsdiff searches it.
  */
 export function sparseSuffixArray(old: Uint8Array, runs: Run[]): Int32Array {
@@ -314,14 +347,11 @@ export function bsdiff(old: Buffer, made: Buffer, I: Int32Array = suffixArray(ol
   };
   // (scan never goes back: the run that may hold it is found by going forward)
   let k = 0;
-  const search = (scan: number) => {
-    while (k < known.length && known[k]!.made + known[k]!.len <= scan) k++;
-    const run = known[k];
-    if (run && run.made <= scan) {
-      pos = run.old + (scan - run.made);
-      const n = run.made + run.len - scan;
-      return n + matchlen(pos + n, scan + n);
-    }
+  const equal16 = (o: number, s: number) => {
+    for (let i = 0; i < 16; i++) if (old[o + i] !== made[s + i]) return false;
+    return true;
+  };
+  const searchSa = (scan: number) => {
     // (from the bucket of its first 3 bytes: the bounds the whole search would come to, without its first two dozen
     // steps, each a miss of the cache once the array is tens of MB. Only where a suffix sorted ran past a reduced range's
     // end could the two differ: a shorter match)
@@ -344,11 +374,66 @@ export function bsdiff(old: Buffer, made: Buffer, I: Int32Array = suffixArray(ol
   let scan = 0, len = 0, lastscan = 0, lastpos = 0, lastoffset = 0;
   while (scan < newsize) {
     let oldscore = 0, scsc = (scan += len);
-    for (; scan < newsize; scan++) {
-      len = search(scan);
-      for (; scsc < scan + len; scsc++) if (at(scsc + lastoffset) === made[scsc]) oldscore++;
+    let misses = 0;
+    for (; scan < newsize;) {
+      while (k < known.length && known[k]!.made + known[k]!.len <= scan) k++;
+      const run = known[k];
+      const cur = scan + lastoffset;
+      if (run && run.made <= scan) {
+        pos = run.old + (scan - run.made);
+        const n = run.made + run.len - scan;
+        len = n + matchlen(pos + n, scan + n);
+      } else {
+        if (cur >= 0 && cur + 16 <= oldsize && scan + 16 <= newsize) {
+          if (equal16(cur, scan)) {
+            pos = cur;
+            len = 16 + matchlen(cur + 16, scan + 16);
+            if (scsc < scan + len) {
+              oldscore += scan + len - scsc;
+              scsc = scan + len;
+            }
+            if (len === oldscore) break;
+          } else {
+            // Two relocations in four ARM64 instructions can change six bytes. Recheck halfway through.
+            let eq = 0;
+            for (let k = 0; k < 16; k++) if (old[cur + k] === made[scan + k]) eq++;
+            if (eq >= 10) {
+              misses = 0;
+              let step = 8;
+              if (run && run.made > scan && run.made - scan < step) step = run.made - scan;
+              if (scan + step > newsize) step = newsize - scan;
+              for (let i = 0; i < step; i++) {
+                if (scan < scsc && at(scan + lastoffset) === made[scan]) oldscore--;
+                scan++;
+              }
+              if (scsc < scan) scsc = scan;
+              continue;
+            }
+          }
+        }
+        len = searchSa(scan);
+      }
+      // oldscore counts matches at the current offset in [scan, scsc).
+      // When the match uses that offset, every new byte counts.
+      if (pos === cur && len > 0) {
+        if (scsc < scan + len) {
+          oldscore += scan + len - scsc;
+          scsc = scan + len;
+        }
+      } else {
+        for (; scsc < scan + len; scsc++) if (at(scsc + lastoffset) === made[scsc]) oldscore++;
+      }
       if ((len === oldscore && len !== 0) || len > oldscore + 8) break;
-      if (at(scan + lastoffset) === made[scan]) oldscore--;
+      // Skip more bytes only after repeated short matches with no score at the current offset.
+      if (len <= 8 && oldscore === 0) misses++; else misses = 0;
+      let step = misses >= 16 ? 8 : misses >= 4 ? 4 : 2;
+      if (run && run.made > scan && run.made - scan < step) step = run.made - scan;
+      if (scan + step > newsize) step = newsize - scan;
+      for (let i = 0; i < step; i++) {
+        if (scan < scsc && at(scan + lastoffset) === made[scan]) oldscore--;
+        scan++;
+      }
+      if (scsc < scan) scsc = scan;
     }
     if (len === oldscore && scan !== newsize) continue;
     // The match found extends forward from the last one (lenf) and back from this one (lenb) while at least half its
@@ -530,41 +615,103 @@ const nativeBins = new Map<string, string | null>();
 
 /**
  * delta-fast.c compiled, once for its source (`cacheDir`/stillfail-delta-fast-<its sha256's first 16>; the system's temp
- * by default), or null: STILLFAIL_DELTA_JS=1, Windows, or no C compiler or zlib here, where this file's bsdiff makes
- * the chunks. STILLFAIL_DELTA_FAST_BIN names one compiled already (release-deltas.ts hands it its makers).
+ * by default), or null: STILLFAIL_DELTA_JS=1, or no C compiler here, where this file's bsdiff makes the chunks.
+ * STILLFAIL_DELTA_FAST_BIN names one compiled already (release-deltas.ts hands it its makers). One built without zlib
+ * (-DDELTA_NO_ZLIB: Windows, or no libz at all) is named `…-raw` (`.exe` on Windows) and writes the records alone
+ * (`--raw-out`), deflated here (`rawOut`).
  */
 export function ensureNativeDelta(cacheDir?: string): string | null {
+  const build = nativeBuild(cacheDir);
+  let step = build.next();
+  while (!step.done) {
+    const { compiler, args } = step.value;
+    step = build.next(spawnSync(compiler, args, { encoding: "utf8" }));
+  }
+  return step.value;
+}
+
+type CompileResult = { status: number | null; stderr: string; error?: Error };
+
+export async function ensureNativeDeltaAsync(cacheDir?: string): Promise<string | null> {
+  const build = nativeBuild(cacheDir);
+  let step = build.next();
+  while (!step.done) {
+    const { compiler, args } = step.value;
+    const result = await new Promise<CompileResult>((resolve) => {
+      const child = spawn(compiler, args, { stdio: ["ignore", "ignore", "pipe"] });
+      let stderr = "";
+      child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+      child.on("error", (error) => resolve({ status: null, stderr, error }));
+      child.on("close", (status) => resolve({ status, stderr }));
+    });
+    step = build.next(result);
+  }
+  return step.value;
+}
+
+// Both callers use the same cache, compiler order and fallback rules.
+function* nativeBuild(cacheDir?: string): Generator<{ compiler: string; args: string[] }, string | null, CompileResult> {
   if (process.env.STILLFAIL_DELTA_JS === "1") return null;
   const given = process.env.STILLFAIL_DELTA_FAST_BIN;
   if (given) {
     try { accessSync(given, fsConstants.X_OK); return given; } catch { /* not there: compiled here */ }
   }
-  if (process.platform === "win32" || !existsSync(fastSource)) return null;
+  if (!existsSync(fastSource)) return null;
   const dir = cacheDir ?? tmpdir();
   if (nativeBins.has(dir)) return nativeBins.get(dir)!;
-  const bin = join(dir, `stillfail-delta-fast-${sha256(readFileSync(fastSource)).slice(0, 16)}`);
-  let found: string | null = bin;
-  if (!existsSync(bin)) {
+  const win = process.platform === "win32", exe = win ? ".exe" : "";
+  const base = join(dir, `stillfail-delta-fast-${sha256(readFileSync(fastSource)).slice(0, 16)}`);
+  const bin = `${base}${exe}`, raw = `${base}-raw${exe}`;
+  let found: string | null = existsSync(bin) ? bin : existsSync(raw) ? raw : null;
+  if (!found) {
     // (into a name of its own, then renamed: makers compiling at once each leave a whole binary)
-    const tmp = `${bin}.tmp.${process.pid}`;
-    const cc = (defines: string[], lib: string) =>
-      spawnSync("cc", ["-O3", "-std=c11", ...defines, "-o", tmp, fastSource, lib], { encoding: "utf8" });
-    let r = cc([], "-lz");
-    // (no zlib.h here, as on a runner without zlib1g-dev: the system's libz loaded at run time instead)
-    if (r.status !== 0) r = cc(["-DDELTA_DLOPEN_ZLIB"], "-ldl");
-    if (r.status === 0) renameSync(tmp, bin);
-    else {
+    const tmp = `${base}.tmp.${randomUUID()}${exe}`;
+    // (Windows has no libz: built without it by the first compiler there is, never $CC, which windows-arm64's job
+    // names a cross compiler; elsewhere cc with zlib, its libz loaded at run time where zlib.h is not installed (no
+    // zlib1g-dev), without it only where neither builds)
+    const tries: [string, string[], string[], string][] = win
+      ? [process.env.VS_LLVM_DIR ? join(process.env.VS_LLVM_DIR, "clang.exe") : "", "clang", "gcc", "C:\\msys64\\ucrt64\\bin\\gcc.exe", "C:\\mingw64\\bin\\gcc.exe", "cc"]
+        .filter(Boolean).map((c) => [c, ["-DDELTA_NO_ZLIB"], [], raw])
+      : [["cc", [], ["-lz"], bin], ["cc", ["-DDELTA_DLOPEN_ZLIB"], ["-ldl"], bin], ["cc", ["-DDELTA_NO_ZLIB"], [], raw]];
+    let first: CompileResult | null = null;
+    for (const [compiler, defines, libs, out] of tries) {
+      const r = yield { compiler, args: ["-O3", "-std=c11", ...defines, "-o", tmp, fastSource, ...libs] };
+      first ??= r;
+      if (r.status === 0) { renameSync(tmp, out); found = out; break; }
+    }
+    if (!found) {
       rmSync(tmp, { force: true });
       // (the first error, not the last line: gcc ends with "compilation terminated.")
-      const lines = (r.stderr ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
-      const why = r.error?.message ?? lines.find((l) => /error/i.test(l)) ?? lines[0] ?? `cc exited ${r.status}`;
+      const lines = String(first?.stderr ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+      const why = first?.error?.message ?? lines.find((l) => /error/i.test(l)) ?? lines[0] ?? `cc exited ${first?.status}`;
       console.error(`delta: delta-fast.c not compiled (${why}): the deltas are made in JavaScript`);
-      found = null;
     }
   }
   nativeBins.set(dir, found);
   return found;
 }
+
+/** Whether `bin` is a delta-fast built without zlib (ensureNativeDelta's `…-raw`), which takes only `--raw-out`. */
+export const rawOut = (bin: string) => /-raw(\.exe)?$/.test(bin);
+
+/** The records `--raw-out` wrote, deflated in this file's chunks (chunker's: the same 1 MiB cuts, level 6). */
+function deflateChunks(records: Buffer): Buffer {
+  const parts: Buffer[] = [];
+  for (let at = 0; at < records.length; at += CHUNK) {
+    const raw = records.subarray(at, Math.min(at + CHUNK, records.length));
+    const packed = deflateRawSync(raw, { level: 6 }), head = Buffer.alloc(8);
+    head.writeUInt32LE(raw.length, 0);
+    head.writeUInt32LE(packed.length, 4);
+    parts.push(head, packed);
+  }
+  return Buffer.concat(parts);
+}
+
+/** delta-fast's arguments for `--files` (with `--raw-out` for a `…-raw` one), and its OUT read back as chunks. */
+function nativeArgs(bin: string, verify: boolean, paths: string[]): string[] {
+  return ["--files", ...(rawOut(bin) ? ["--raw-out"] : []), ...(verify ? ["--verify"] : []), ...paths];
+}
+const nativeOut = (bin: string, outPath: string) => (rawOut(bin) ? deflateChunks(readFileSync(outPath)) : readFileSync(outPath));
 
 /** The chunks delta-fast.c makes of `old` to `made`, computing wholeFiles/sameBlocks in C (`--files`), or null. */
 function nativeChunksFiles(old: Buffer, made: Buffer | null, oldFiles?: Range[], madeFile?: string, verify = false): Buffer | null {
@@ -583,9 +730,9 @@ function nativeChunksFiles(old: Buffer, made: Buffer | null, oldFiles?: Range[],
       if (!made) throw new Error("made buffer or madeFile is required");
       writeFileSync((madePath = join(dir, "made")), made);
     }
-    const args = verify ? ["--files", "--verify", oldPath, madePath, filesPath, outPath] : ["--files", oldPath, madePath, filesPath, outPath];
+    const args = nativeArgs(bin, verify, [oldPath, madePath, filesPath, outPath]);
     execFileSync(bin, args, { stdio: ["ignore", "ignore", "pipe"] });
-    return readFileSync(outPath);
+    return nativeOut(bin, outPath);
   } catch (e) {
     const err = e as { stderr?: Buffer; message: string };
     if (!nativeFailed) console.error(`delta: delta-fast failed (${err.stderr?.toString().trim() || err.message}): the deltas are made in JavaScript`);
@@ -597,14 +744,49 @@ function nativeChunksFiles(old: Buffer, made: Buffer | null, oldFiles?: Range[],
 }
 let nativeFailed = false;
 
-/** A delta from an in-memory tree (`files`, `ranges`, `old`) to `newFile`, written to `out` once applying it gives that file. */
-export function makeTreeFromBuffer(files: string[], ranges: Range[], old: Buffer, newFile: string, out: string): void {
-  const oldHash = sha256(old);
-  const madeSize = statSync(newFile).size;
-  const tryNative = old.length >= PREFIXED_FROM || process.env.STILLFAIL_DELTA_FAST_FORCE === "1";
-  const native = tryNative ? nativeChunksFiles(old, null, ranges, newFile, true) : null;
+/** Async variant of `nativeChunksFiles` so multiple `delta-fast` C processes can run concurrently across CPU cores. */
+async function nativeChunksFilesAsync(old: Buffer, made: Buffer | null, oldFiles?: Range[], madeFile?: string, verify = false): Promise<Buffer | null> {
+  const bin = ensureNativeDelta();
+  if (!bin) return null;
+  const dir = mkdtempSync(join(tmpdir(), "delta-fast-"));
+  try {
+    const list = oldFiles ?? [];
+    const filesBin = Buffer.alloc(list.length * 8);
+    list.forEach((f, i) => { filesBin.writeUInt32LE(f.at, i * 8); filesBin.writeUInt32LE(f.len, i * 8 + 4); });
+    const oldPath = join(dir, "old"), filesPath = join(dir, "files"), outPath = join(dir, "out");
+    let madePath = madeFile;
+    writeFileSync(oldPath, old);
+    writeFileSync(filesPath, filesBin);
+    if (!madePath) {
+      if (!made) throw new Error("made buffer or madeFile is required");
+      writeFileSync((madePath = join(dir, "made")), made);
+    }
+    const args = nativeArgs(bin, verify, [oldPath, madePath, filesPath, outPath]);
+    await execFileAsync(bin, args, { encoding: "buffer", maxBuffer: 10 * 1024 * 1024 });
+    return nativeOut(bin, outPath);
+  } catch (e) {
+    const err = e as { stderr?: Buffer | string; message: string };
+    if (!nativeFailed) console.error(`delta: delta-fast failed (${err.stderr?.toString().trim() || err.message}): the deltas are made in JavaScript`);
+    nativeFailed = true;
+    return null;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function finalizeTreeDelta(
+  files: string[],
+  ranges: Range[],
+  old: Buffer,
+  oldHash: string,
+  newFile: string,
+  madeSize: number,
+  out: string,
+  native: Buffer | null,
+): void {
   let deltaBuf: Buffer;
   let neu: Buffer | undefined;
+  const maker: "native" | "js" = native ? "native" : "js";
   if (native) {
     lastMaker = "native";
     const head = encodeHeader({ files, inflate: [], oldSize: old.length, oldSha256: oldHash, deflate: [], madeSize });
@@ -622,7 +804,7 @@ export function makeTreeFromBuffer(files: string[], ranges: Range[], old: Buffer
     if (h.oldSize !== old.length || h.oldSha256 !== oldHash) throw new Error("the old blob's sha256 is not the delta's");
     if (h.madeSize !== madeSize) throw new Error("the delta's made_size is not the package's");
     if (h.deflate.length !== 0) throw new Error("a folder's delta has deflate ranges");
-    if (lastMaker === "native") {
+    if (maker === "native") {
       if (deltaBuf.length < h.payload! + 8 || !deltaBuf.subarray(deltaBuf.length - 8).equals(END)) {
         throw new Error("the delta has no end chunk");
       }
@@ -632,6 +814,28 @@ export function makeTreeFromBuffer(files: string[], ranges: Range[], old: Buffer
       want.done();
     }
   });
+}
+
+/** A delta from an in-memory tree (`files`, `ranges`, `old`) to `newFile`, written to `out` once applying it gives that file. */
+export function makeTreeFromBuffer(files: string[], ranges: Range[], old: Buffer, newFile: string, out: string): void {
+  const oldHash = sha256(old);
+  const madeSize = statSync(newFile).size;
+  const tryNative = old.length >= PREFIXED_FROM || process.env.STILLFAIL_DELTA_FAST_FORCE === "1";
+  const native = tryNative ? nativeChunksFiles(old, null, ranges, newFile, true) : null;
+  finalizeTreeDelta(files, ranges, old, oldHash, newFile, madeSize, out, native);
+}
+
+/** Async variant of `makeTreeFromBuffer` that runs `delta-fast` asynchronously so callers can parallelize across cores. */
+export async function makeTreeFromBufferAsync(files: string[], ranges: Range[], old: Buffer, newFile: string, out: string): Promise<void> {
+  const tryNative = old.length >= PREFIXED_FROM || process.env.STILLFAIL_DELTA_FAST_FORCE === "1";
+  if (!tryNative || !ensureNativeDelta()) {
+    makeTreeFromBuffer(files, ranges, old, newFile, out);
+    return;
+  }
+  const oldHash = sha256(old);
+  const madeSize = statSync(newFile).size;
+  const native = await nativeChunksFilesAsync(old, null, ranges, newFile, true);
+  finalizeTreeDelta(files, ranges, old, oldHash, newFile, madeSize, out, native);
 }
 
 /** A delta from the folder `oldDir` to the file `newFile`, written to `out` once applying it gives that file. */

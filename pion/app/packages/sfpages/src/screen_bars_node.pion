@@ -20,19 +20,22 @@ import "view"
 /// A round button in `parent` (`side`, 40 by default, its icon 20 in the ink: @sf.tool_round_node's), its name `label` read out and its tip;
 /// the ink at 10% under it while `lit` (the keyboard up, 控制, 全屏), the hover's under the hand; pressed, `press`. The
 /// node (what a panel it opens stands beside). In a pane's own bar (ScreenPage's `tab_pads`, 远程's), a bar's key: 32,
-/// its icon 16, its corner the window's where it stands there (sf's bar_keys_link), as a page's bar's keys.
-fn screen_round_node(parent : view::View, pg : ScreenPage, icon : () -> String, label : () -> String, press : (view::View) -> Unit, lit? : () -> Bool, side? : Double, in_bar? : Bool) -> view::View {
+/// its icon 16, its corner the window's where it stands there (sf's bar_keys_link), as a page's bar's keys. `busy` (one
+/// that does a thing, no toggle): what it does is under way, a spinner in its icon's place, pressed by nothing. `going`:
+/// that spinner for what was set going in the panel it opens, opened all the same.
+fn screen_round_node(parent : view::View, pg : ScreenPage, icon : () -> String, label : () -> String, press : (view::View) -> Unit, lit? : () -> Bool, side? : Double, in_bar? : Bool, busy? : () -> Bool, going? : () -> Bool) -> view::View {
   let lit = match lit { Some(x) => x, None => fn() { false } }
   let side = match side { Some(x) => x, None => round_side }
   let in_bar = match in_bar { Some(x) => x, None => false }
+  let at_work = if busy is Some(_) { busy } else { going }
 
-  sf::action_box_node(parent, label, on=lit, press, fn(v) {
+  sf::action_box_node(parent, label, on?=if busy is Some(_) { Option::None } else { Some(lit) }, busy?=busy, press, fn(v) {
     let pane = in_bar && pg.tab_pads is Some(_) && side == round_side
-    let side = if pane { round_bar_side } else { side }
+    let side = if pane { if sf::comma_look_now() { sf::bar_key_side() } else { round_bar_side } } else { side }
     v
     .width(.Is(Some(side)), loc="src/sfpages/screen_bars_node.pion@stillfail")
     .height(.Is(Some(side)), loc="src/sfpages/screen_bars_node.pion@stillfail")
-    .radius(if pane {
+    .radius(if sf::comma_look_now() { .Is(sf::comma_icon_key_corner) } else if pane {
       .By(fn() {
         match sf::bar_keys_link() {
           Some(link) => link.radius(ui::tree_corner_roots_now())
@@ -46,9 +49,11 @@ fn screen_round_node(parent : view::View, pg : ScreenPage, icon : () -> String, 
     .lies_along(.Is(.Middle), loc="src/sfpages/screen_bars_node.pion@stillfail")
     .ground(.By(fn() { if lit() { sf::alpha(ui::tree_theme().color(.Fg), 0.1) } else { 0L } }), loc="src/sfpages/screen_bars_node.pion@stillfail")
     |> ignore
-    sf::hover_ground_node(v, lit=Some(fn() { v.pointed() || v.press_shown() || v.focus_shown() }))
-    sf::icon_node(v, "", if pane { round_bar_icon } else { round_icon }, .By(fn() { ui::tree_theme().color(.Fg) }), name_now=icon, loc="src/sfpages/screen_bars_node.pion@stillfail")
-    |> ignore
+    sf::hover_ground_node(v, on=sf::at_rest(busy), lit=Some(fn() { v.pointed() || v.press_shown() || v.focus_shown() }))
+    let across = if pane { round_bar_icon } else { round_icon }
+    let ink = fn() { ui::tree_theme().color(.Fg) }
+    let mark = sf::icon_node(v, "", across, .By(ink), name_now=icon, loc="src/sfpages/screen_bars_node.pion@stillfail")
+    if at_work is Some(b) { sf::icon_at_work_node(v, mark, across, ink, b, loc="src/sfpages/screen_bars_node.pion@stillfail") }
     sf::tip_node(pg.tips, v, label) |> ignore
   }, loc="src/sfpages/screen_bars_node.pion@stillfail")
 }
@@ -67,29 +72,50 @@ fn screen_asked(from : view::View, pg : ScreenPage, keys : Array[String], open :
 }
 
 ///|
-/// 控制中心 as a round button (the bar's, the rail's, the folded tools') in `parent`: pressed, its panel beside it; or a
-/// simulator's 日志 or 重启 App where a fixture asked for them.
+/// 控制中心 as a round button (the bar's, the rail's, the folded tools') in `parent`: pressed, its panel beside it; or one
+/// of a simulator's 调试 where a fixture asked for it.
 fn center_button_node(parent : view::View, pg : ScreenPage, in_bar? : Bool) -> Unit {
   let in_bar = match in_bar { Some(v) => v, None => false }
 
   let b = screen_round_node(parent, pg, fn() { "sliders" }, fn() { sf::t("web-pages.screen.panel") }, fn(b) {
     center_open(pg, .Node(b), "center")
   }, in_bar=in_bar)
-  screen_asked(b, pg, ["center", "logs", "apps", "display"], fn(asked) { center_open(pg, .Node(b), asked) })
+  screen_asked(b, pg, ["center", "debug", "more", "logs", "apps", "display"], fn(asked) { center_open(pg, .Node(b), asked) })
+  // (how its station is reached, read once as the screen comes live and then let go of, what it said kept: in hand as
+  // the panel opens, whichever bar this is in, its 连接 line never changed by a first answer. The panel reads it on
+  // while it is open)
+  let s = pg.s
+  b.reacts(fn() { s.phase_now() == "live" }, fn(live) { if !live { s.net_told.set(Option::None) } })
+  b.reacts(fn() {
+    if s.phase_now() != "live" || s.net_told.get() is Some(_) { Option::None } else { sfbase::station_net_of(screen_net_said(s)) }
+  }, fn(told) { if told is Some(_) { s.net_told.set(told) } })
 }
 
 ///|
-/// 控制中心's panel beside what opened it (`from`); a fixture's asked `logs` or `apps`, a simulator's panel in its place.
+/// 控制中心's panel beside what opened it (`from`); a fixture's asked `debug`, `more`, `logs` or `apps`, that one of a
+/// simulator's 调试 in its place.
 fn center_open(pg : ScreenPage, from : sf::Anchor, asked : String) -> Unit {
   let s = pg.s
   let u = pg.u
-  if asked == "logs" {
-    debug_logs_open(s, u, from)
-    return
-  }
-  if asked == "apps" {
-    debug_apps_open(s, u, from)
-    return
+  let at = debug_at(from)
+  match asked {
+    "debug" => {
+      debug_open(s, u, from)
+      return
+    }
+    "more" => {
+      debug_more_open(s, u, at)
+      return
+    }
+    "logs" => {
+      debug_logs_open(s, u, at)
+      return
+    }
+    "apps" => {
+      debug_restart_open(s, u, at)
+      return
+    }
+    _ => ()
   }
   // (a fixture's 受控端显示, as 控制中心's row opens it)
   if asked == "display" {
@@ -98,7 +124,7 @@ fn center_open(pg : ScreenPage, from : sf::Anchor, asked : String) -> Unit {
   }
   let open = fn() {
     screen_panel_toggle(u, "center", fn() {
-      sf::panel_nodes(sf::t("web-pages.screen.panel"), fn(v, done) { center_node(v, s, u, from, pg.close, done, on_window=pg.on_window) }, from=from, side=screen_panel_side(), focus=false)
+      sf::panel_nodes(sf::t("web-pages.screen.panel"), fn(v, done) { center_node(v, s, u, from, pg.leave, done, on_window=pg.on_window) }, from=from, side=screen_panel_side(), focus=false)
     })
   }
   // (pressed again while it waits: given up, nothing opened; up already: closed at once)
@@ -121,7 +147,7 @@ fn center_open(pg : ScreenPage, from : sf::Anchor, asked : String) -> Unit {
   } else {
     []
   }; for x in rest { out.push(x) }; out })
-  let w = sfbase::present_answered(s.src, asks, open)
+  let w = sfbase::present_answered(s.src, asks, open, most=sf::open_hold_ms)
   if w.waiting() {
     center_wait.v = Some(w)
   }
@@ -227,7 +253,24 @@ fn full_button_node(parent : view::View, pg : ScreenPage) -> Unit {
 ///|
 /// Its close as a round button in `parent`.
 fn close_button_node(parent : view::View, pg : ScreenPage) -> Unit {
-  screen_round_node(parent, pg, fn() { "close" }, fn() { sf::t("android-misc.screen.close") }, fn(_) { (pg.close)() }) |> ignore
+  let back = fn() { screen_close_goes_back(pg) && pg.s.open_said() }
+  screen_round_node(parent, pg, fn() { if back() { "chevron-left" } else { "close" } }, fn() { if back() { sf::t("common.back") } else { sf::t("android-misc.screen.close") } }, fn(_) {
+    if back() {
+      (pg.close)()
+    } else if screen_close_goes_back(pg) {
+      (pg.leave)()
+    } else {
+      (pg.close)()
+    }
+  }) |> ignore
+}
+
+///|
+/// Whether `pg`'s 关闭 only goes back, its tab kept going: a page of a phone's stack (not a window of its own, a chat's
+/// tab or a panel's bar) under the new 远程 (实验性功能's remoteWorkspace), where what is gone back from stays in 远程's
+/// tabs, said in the strip over the pages; a ‹, as a page's back, not a × that reads as ending it. Followed.
+fn screen_close_goes_back(pg : ScreenPage) -> Bool {
+  !pg.in_tab && !pg.lone && pg.own_bar is Option::None && pg.on_window is Option::None && sfbase::remote_workspace_on(pg.s.src)
 }
 
 ///|
@@ -255,20 +298,19 @@ fn screen_bar_words_node(parent : view::View, pg : ScreenPage, named : Bool) -> 
 }
 
 ///|
-/// The view's tabs folded into one button counting them in `parent`, where it has them (a desktop's windows; a browser's
-/// pages where its bar has no room for them).
-fn tabs_count_node(parent : view::View, pg : ScreenPage) -> Unit {
-  let s = pg.s
-  parent.show(at_once=true, fn() {
-    s.said.get() |> ignore
-    !view_tabs(s).0.is_empty()
-  }, fn(k) { tabs_button_node(k, pg) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+/// The same desktop picker in a touch bar and a pane's own bar.
+fn desktop_button_node(parent : view::View, pg : ScreenPage) -> Unit {
+  parent.show(at_once=true, fn() { desktop_picker_shown(pg.s) }, fn(k) {
+    let button = screen_round_node(k, pg, fn() { "monitor" }, fn() { desktop_label(pg.s) }, fn(b) {
+      desktop_picker_open(pg, b)
+    }, in_bar=true)
+    screen_asked(button, pg, ["tabs"], fn(_) { desktop_picker_open(pg, button) })
+  }, loc="src/sfpages/screen_bars_node.pion:desktop-picker")
 }
 
 ///|
 /// Upright (the user, 2026-11-13: 「连带着远程控制的 UI 一起重构」) in `p`: one row, close, then the screen's name and the
-/// core's line (only looking, who else is on it), the view's tabs folded into a button counting them where it has them
-/// (a desktop's windows), 控制中心 (只看, pasting, sending files, 全屏, how the view goes: all there); a tab of the
+/// core's line (only looking, who else is on it), the desktop picker where available, 控制中心 (只看, pasting, sending files, 全屏, how the view goes: all there); a tab of the
 /// station's browser has ← and its address bar in its name's place (screen_browser.mbt). A panel's bar of its own: the
 /// panel's close at its end, beside what it closes.
 fn screen_top_bar_node(p : view::View, pg : ScreenPage) -> Unit {
@@ -297,7 +339,7 @@ fn screen_top_bar_node(p : view::View, pg : ScreenPage) -> Unit {
       } else {
         // (among a panel's tabs, the tab in front names it)
         screen_bar_words_node(m, pg, !pg.in_tab || pg.own_bar is Some(_))
-        tabs_count_node(m, pg)
+        desktop_button_node(m, pg)
         // (driving with a finger: the trackpad or the finger itself, a press away, lit while it is the trackpad)
         m.show(at_once=true, fn() { sf::soft_keyboard() && s.driving_now() && !s.simulator() }, fn(k) {
           screen_round_node(k, pg, fn() { "trackpad" }, fn() {
@@ -321,7 +363,7 @@ fn screen_top_bar_node(p : view::View, pg : ScreenPage) -> Unit {
 }
 
 ///|
-/// Split a simulator's title ("ios-mbui-sf · iOS 27.2") into its display name and meta line ("iPhone 11 Pro · iOS 27.2 · 1125×2436"),
+/// Split a simulator's title ("ios-stillfail-sf · iOS 27.2") into its display name and meta line ("iPhone 11 Pro · iOS 27.2 · 1125×2436"),
 /// avoiding repeating `model` when it is already part of the name, and folding extra presence notes without duplicating the mode pill.
 fn sim_title_parts(pg : ScreenPage) -> (String, String) {
   let s = pg.s
@@ -420,11 +462,11 @@ fn screen_tab_bar_node(p : view::View, pg : ScreenPage) -> Unit {
   let u = pg.u
   let narrow = fn() { view_narrow(p, u) }
   p.reacts(narrow, fn(n) { u.narrow_bar = n })
-  // (a login screen opened until it is gone (`until_gone`) closes its side tab as soon as phase becomes "gone"; keep
+  // (a login screen opened until it is gone (`until_gone`) closes its side tab as soon as phase becomes "gone" or "away"; keep
   // its bar in place while the panel slides shut instead of yanking 48px out from over the stage mid-slide)
   let closing_gone = fn() {
     match u.at {
-      Some(at) => at.until_gone && s.phase_now() == "gone"
+      Some(at) => at.until_gone && (s.phase_now() == "gone" || s.phase_now() == "away")
       Option::None => false
     }
   }
@@ -434,7 +476,7 @@ fn screen_tab_bar_node(p : view::View, pg : ScreenPage) -> Unit {
         bar.pick(at_once=true, fn() { s.said.get() |> ignore; s.simulator() }, fn(slot, sim) {
           if sim {
             sf::style_node(slot, fn() { sim_bar_wrap() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-            slot.height(.By(fn() { Some(sf::wide_bar_h + (pads.over)()) }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+            slot.height(.By(fn() { Some(sf::wide_bar_h() + (pads.over)()) }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
             slot.box(fn(row) {
               sf::style_node(row, fn() { sim_bar_row() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
               row
@@ -504,7 +546,7 @@ fn screen_tab_bar_node(p : view::View, pg : ScreenPage) -> Unit {
           // its keys as far in as the pane says, its empty part dragging the window)
           sf::style_node(slot, fn() { screen_pane_bar() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
           slot
-          .height(.By(fn() { Some(sf::wide_bar_h + (pads.over)()) }), loc="src/sfpages/screen_bars_node.pion@stillfail")
+          .height(.By(fn() { Some(sf::wide_bar_h() + (pads.over)()) }), loc="src/sfpages/screen_bars_node.pion@stillfail")
           .padding(.By(fn() { ((pads.start)(), (pads.over)(), (pads.end)(), 1.0) }), loc="src/sfpages/screen_bars_node.pion@stillfail")
           .moves_window(.By(ui::window_inset_now))
           |> ignore
@@ -539,7 +581,7 @@ fn screen_tab_bar_inner(bar : view::View, pg : ScreenPage, narrow : () -> Bool) 
       |> ignore
     } else {
       screen_bar_words_node(m, pg, pg.own_bar is Some(_))
-      tabs_count_node(m, pg)
+      desktop_button_node(m, pg)
       // 组合键 while driving a desktop
       m.show(at_once=true, fn() { s.driving_now() && !s.simulator() }, fn(k) {
         let b = screen_round_node(k, pg, fn() { "keycap" }, fn() { sf::t("web-pages.screen.combos") }, fn(b) {
@@ -612,26 +654,34 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
   }
   let tabs_shown = fn() {
     s.said.get() |> ignore
-    !view_tabs(s).0.is_empty() && !narrow()
+    browser_shown_now(s) && !narrow() && !view_tabs(s).0.is_empty()
   }
   let sim_wide = fn() { pg.sim_wide(p) }
   let middle_shown = fn() { tabs_shown() || sim_wide() }
   let ink = fn() { sf::page_viewer_ink() }
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   p.box(fn(room) {
     room.height(.By(fn() { Some(sf::viewer_bar_h_now()) }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     sf::viewer_bar_node(room, // (alone in a window of its own, nowhere to go back to: its window's close and 控制中心's 断开 close it)
       fn() { if pg.lone { "" } else { sf::t("common.back") } }, fn() { pg.said_title() }, line, fn() { "" }, fn() { false }, fn(_) { 1.0 }, fn() { 0.0 }, fn() { p.window_w() }, ink, fn(r, corner) {
+        // These tools stay in the bar. Use their current widths and gaps instead of the minimum for a row that drops tools.
+        r.fits(.Is(false), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
         // how the view goes, while the link is poor
         r.show(at_once=true, fn() { s.phase_now() == "live" && net_poor(s) }, fn(k) { net_chip_node(k, pg) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-        // narrow, the tabs folded into the button counting them (a browser's is by its address bar)
-        r.show(at_once=true, fn() { narrow() && !browser_shown_now(s) && !view_tabs(s).0.is_empty() }, fn(k) { tabs_button_node(k, pg, side=sf::tool_side) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        r.show(at_once=true, fn() { desktop_picker_shown(s) }, fn(k) {
+          let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "monitor", label: desktop_label(s), on: false, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.pion:desktop")
+          t.on_press(fn() { desktop_picker_open(pg, t) }) |> ignore
+          screen_asked(t, pg, ["tabs"], fn(_) { desktop_picker_open(pg, t) })
+        }, loc="src/sfpages/screen_bars_node.pion:desktop-show")
         // 调试 drawer toggle for a wide simulator
         r.show(at_once=true, fn() { sim_wide() && settings::flag(s.state_now(), "debug") }, fn(k) { sim_debug_toggle_node(k, pg, corner=corner) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-        // (组合键 while driving: the keyboard has the rest)
-        r.show(at_once=true, fn() { s.driving_now() && !s.simulator() }, fn(k) {
-          let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "keycap", label: sf::t("web-pages.screen.combos"), on: false, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.pion@stillfail")
-          t.on_press(fn() { keys_open(s, u, .Node(t)) }) |> ignore
+        // On the first live frame the keys must already take presses. While live, a change of control can bring
+        // both the keys and the microphone back together. Give both their space along the row as they come and go.
+        r.show(contents=true, fn() { s.phase_now() == "live" }, fn(live) {
+          live.show(along_row=true, fn() { s.driving_now() && !s.simulator() }, fn(k) {
+            let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "keycap", label: sf::t("web-pages.screen.combos"), on: false, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.pion@stillfail")
+            t.on_press(fn() { keys_open(s, u, .Node(t)) }) |> ignore
+          }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         // (whole window or a window of its own: another of the station's screens, its browser or a terminal of it, in
         // its place)
@@ -654,14 +704,15 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
         r.show(at_once=true, fn() { s.open_said() }, fn(k) {
           let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "sliders", label: sf::t("web-pages.screen.panel"), on: false, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.pion@stillfail")
           t.on_press(fn() { center_open(pg, .Node(t), "center") }) |> ignore
-          screen_asked(t, pg, ["center", "logs", "apps"], fn(asked) { center_open(pg, .Node(t), asked) })
+          screen_asked(t, pg, ["center", "debug", "more", "logs", "apps"], fn(asked) { center_open(pg, .Node(t), asked) })
         }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         r.show(at_once=true, fn() { s.taking_over_now() }, fn(k) { take_over_node(k, pg, in_bar=true, placed=false) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-        // (alone in a window of this run beside the first: 移回主窗口, the screen back on top there, its view as it is)
+        // (alone in a window of this run beside the first: 收入远程标签栏, the screen a tab of 远程's there (实验性功能's
+        // remoteWorkspace off: 移回主窗口, on top there), its view as it is)
         // (none where the window's own buttons are the app's: it is among them, sf's window_keys_node's `dock`)
         if pg.lone && wid > 0 {
           r.show(at_once=true, fn() { !ui::window_keys_own_now() }, fn(k) {
-            sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "window-dock", label: sf::t("web-pages.window.backToMain"), on: false, disabled: false } }, ink, corner, fn() {
+            sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "window-dock", label: if sfbase::remote_workspace_on_now() { sf::t("web-pages.remote.arc.toTab") } else { sf::t("web-pages.window.backToMain") }, on: false, disabled: false } }, ink, corner, fn() {
               screen_window_back()
             }, tip=pg.tips)
             |> ignore
@@ -671,7 +722,7 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
         m.pick(at_once=true, sim_wide, fn(slot, is_sim) {
           slot.row(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
           if is_sim {
-            slot.height(.Is(Some(sf::viewer_bar_h - 1.0)), loc="src/sfpages/screen_bars_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_bars_node.pion@stillfail").padding(.Is((ui::Space::S1.px(), 0.0, ui::Space::S1.px(), 0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+            slot.height(.Is(Some(sf::viewer_bar_h() - 1.0)), loc="src/sfpages/screen_bars_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_bars_node.pion@stillfail").padding(.Is((ui::Space::S1.px(), 0.0, ui::Space::S1.px(), 0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
             slot.box(fn(left) {
               left.row(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
               sim_bar_title_node(left, pg)
@@ -796,39 +847,86 @@ fn afloat_node(cap : view::View, f : Afloat, foot : () -> Double, lifted~ : Bool
 }
 
 ///|
+/// How many round buttons 全屏's expanded tools capsule holds now (including the toggle button itself).
+fn full_tools_count(s : ScreenSess) -> Int {
+  s.said.get() |> ignore
+  let mut n = 3
+  if s.choosable() {
+    n += 1
+  }
+  if s.driving_now() && !s.simulator() {
+    n += 1
+  }
+  if s.pastes() {
+    n += 1
+  }
+  if s.driving_now() {
+    n += 1
+  }
+  if s.mic_bar_shown() {
+    n += 1
+  }
+  if s.curtain_now() == Some(true) {
+    n += 1
+  }
+  n
+}
+
+///|
 /// 全屏's tools in `fill` (a layer over the picture), folded into one round button over the frame's corner (in the
 /// letterbox, as a screen wider than the device leaves one): open, the same as the rail's down from it — 只看/控制, 按键,
-/// pasting, the keyboard, 控制中心, 退出全屏. Its button dragged, they go where it is let go, kept inside the window (what
-/// is under the corner in sight again). Left alone a while, they fade for what is under them to be read
-/// (full_tools_fade_node).
+/// pasting, the keyboard, 控制中心, 退出全屏 — or across leftward from its top-right button when available height cannot
+/// hold the vertical stack (such as phone landscape while the soft keyboard is up). Its button dragged, they go where
+/// it is let go, kept inside the window (what is under the corner in sight again). Left alone a while, they fade for
+/// what is under them to be read (full_tools_fade_node).
 fn full_tools_node(fill : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   let u = pg.u
   fill.box(fn(place) {
     place.over(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     sf::style_node(place, fn() { screen_corner_end(screen_top_end(), top=true) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-    place.box(fn(cap) {
-      sf::style_node(cap, fn() { full_tools_box() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-      floats_capsule_node(cap, trigger=true)
-      // a round button 4 in from the capsule's edge: its corner 20 + 4
-      let open = fn() { u.tools_open.get() }
-      let b = screen_round_node(cap, pg, fn() { if open() { "close" } else { "more" } }, fn() { sf::t(if open() { "android-misc.screen.toolsClose" } else { "android-misc.screen.tools" }) }, fn(_) { u.tools_open.set(!u.tools_open.untracked()) }, lit=open)
-      afloat_node(cap, u.tools_moved, fn() { u.tray_over() }, lifted=false)
-      full_tools_fade_node(cap, u, fn() { open() || u.tools_moved.held.get() || b.pressed() || b.pointed() || b.focus_shown() })
-      cap.show(open, fn(t) {
-        t.lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-        mode_button_node(t, pg)
-        keys_button_node(t, pg)
-        paste_button_node(t, pg)
-        keyboard_button_node(t, pg)
-        mic_button_node(t, pg)
-        curtain_button_node(t, pg)
-        center_button_node(t, pg)
-        full_button_node(t, pg)
+    let open = fn() { u.tools_open.get() }
+    let horizontal = fn() {
+      guard open() else { return false }
+      let (ww0, wh0) = fill.window()
+      let ww = if u.box_w.get() > 0.0 { u.box_w.get() } else { ww0 }
+      let wh = if u.box_h.get() > 0.0 { u.box_h.get() } else { wh0 }
+      let need = 4.0 + 44.0 * full_tools_count(s).to_double()
+      let avail_h = wh - u.foot_over() - 2.0 * ui::Space::S3.px()
+      need > avail_h && ww > wh
+    }
+    place.pick(at_once=true, horizontal, fn(slot, horiz) {
+      slot.box(fn(cap) {
+        sf::style_node(cap, fn() { if horiz { full_tools_box_row() } else { full_tools_box() } }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        floats_capsule_node(cap, trigger=true)
+        // a round button 4 in from the capsule's edge: its corner 20 + 4
+        let tools_list = fn(t : view::View) {
+          t
+          .row(.Is(horiz), loc="src/sfpages/screen_bars_node.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail")
+          .gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.pion@stillfail")
+          |> ignore
+          mode_button_node(t, pg)
+          keys_button_node(t, pg)
+          paste_button_node(t, pg)
+          keyboard_button_node(t, pg)
+          mic_button_node(t, pg, along_row=horiz)
+          curtain_button_node(t, pg, along_row=horiz)
+          center_button_node(t, pg)
+          full_button_node(t, pg)
+        }
+        if horiz {
+          cap.show(along_row=true, open, tools_list, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        }
+        let b = screen_round_node(cap, pg, fn() { if open() { "close" } else { "more" } }, fn() { sf::t(if open() { "android-misc.screen.toolsClose" } else { "android-misc.screen.tools" }) }, fn(_) { u.tools_open.set(!u.tools_open.untracked()) }, lit=open)
+        afloat_node(cap, u.tools_moved, fn() { u.foot_over() }, lifted=false)
+        full_tools_fade_node(cap, u, fn() { open() || u.tools_moved.held.get() || b.pressed() || b.pointed() || b.focus_shown() })
+        if !horiz {
+          cap.show(open, tools_list, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        }
       }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-      ignore(s)
+      |> ignore
     }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-    |> ignore
   }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   |> ignore
 }
@@ -885,38 +983,53 @@ fn screen_rail_node(p : view::View, pg : ScreenPage) -> (() -> Unit, () -> Bool)
     sf::style_node(rail, fn() { rail_box() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
     said.v = rail.holds_for(rail_say_ms, later=true)
     let (say, saying) = said.v
-    if !pg.in_tab {
-      close_button_node(rail, pg)
-    }
-    rail.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-    let others = fn() { settings::items(s.state_now(), "others").length() }
-    rail.show(at_once=true, fn() { settings::text(s.state_now(), "line") != "" && s.open_said() && others() > 0 }, fn(people) {
-      let b = screen_round_node(people, pg, fn() { "users" }, fn() { sf::t("android-misc.screen.people") }, fn(_) { say() }, lit=saying)
-      ignore(b)
-      // the count of the others on it: over the button's top right, 4 out and 2 up
-      people.box(fn(place) {
-        sf::style_node(place, fn() { rail_badge_place() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-        place.over(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-        place.box(fn(badge) {
-          sf::style_node(badge, fn() { rail_badge() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
-          badge.offset(.Is((rail_badge_out, -rail_badge_up)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-          sf::mark_words_node(badge, fn() { "\{others()}" }, fn() { rail_badge_words }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+    // Scroll vertically when viewport height is tighter than the rail's buttons (such as phone landscape while the
+    // soft keyboard is up), keeping the full-height spacer layout unchanged whenever everything fits.
+    rail.box(fn(port) {
+      port.scrolls(view::Scroll::new(), fill=true, slop=ui::touch_slop(), fn(col) {
+        sf::style_node(col, fn() { rail_col_box() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        col.min_height(.By(fn() {
+          match port.laid_size_told() {
+            Some((_, h)) if h > 0.0 => Some(h)
+            _ => Option::None
+          }
+        }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+        if !pg.in_tab {
+          close_button_node(col, pg)
+          col.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+        }
+        let others = fn() { settings::items(s.state_now(), "others").length() }
+        col.show(at_once=true, fn() { settings::text(s.state_now(), "line") != "" && s.open_said() && others() > 0 }, fn(people) {
+          let b = screen_round_node(people, pg, fn() { "users" }, fn() { sf::t("android-misc.screen.people") }, fn(_) { say() }, lit=saying)
+          ignore(b)
+          // the count of the others on it: over the button's top right, 4 out and 2 up
+          people.box(fn(place) {
+            sf::style_node(place, fn() { rail_badge_place() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+            place.over(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+            place.box(fn(badge) {
+              sf::style_node(badge, fn() { rail_badge() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
+              badge.offset(.Is((rail_badge_out, -rail_badge_up)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+              sf::mark_words_node(badge, fn() { "\{others()}" }, fn() { rail_badge_words }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          |> ignore
         }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        mode_button_node(col, pg)
+        keys_button_node(col, pg)
+        paste_button_node(col, pg)
+        keyboard_button_node(col, pg)
+        mic_button_node(col, pg)
+        curtain_button_node(col, pg)
+        col.show(at_once=true, fn() { s.open_said() }, fn(k) {
+          k.lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+          center_button_node(k, pg)
+          full_button_node(k, pg)
+        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+      })
       |> ignore
     }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-    mode_button_node(rail, pg)
-    keys_button_node(rail, pg)
-    paste_button_node(rail, pg)
-    keyboard_button_node(rail, pg)
-    mic_button_node(rail, pg)
-    curtain_button_node(rail, pg)
-    rail.show(at_once=true, fn() { s.open_said() }, fn(k) {
-      k.lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-      center_button_node(k, pg)
-      full_button_node(k, pg)
-    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+    |> ignore
   }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   |> ignore
   said.v
@@ -954,8 +1067,9 @@ fn rail_said_node(p : view::View, pg : ScreenPage, said : (() -> Unit, () -> Boo
 /// Upright, under the frame while driving it in `f`: capsules floating as 按键's tray over them does, the same height
 /// typing or not (the picture over it stays where it is as the keyboard's row comes and goes). Not typing: what is put in
 /// in one (键盘, 粘贴 where the station takes the clipboard, 按键 — not a simulator's — and, driving directly, 触控板), and
-/// with the trackpad the mouse's, 左键 and 右键, in another at its other end, each by its thumb (directly, a tap clicks and
-/// a press held clicks right: the one capsule in the middle). Typing: one across it, what a phone's keyboard has not
+/// with the trackpad the mouse's, 左键 and 右键, in another at its other end, each by its thumb (directly on a desktop or
+/// browser, a tap clicks and a press held clicks right; on a simulator or Android device, a press held holds primary: the
+/// one capsule in the middle). Typing: one across it, what a phone's keyboard has not
 /// (Esc, Tab, ⌘ ⌃ ⌥ ⇧, the arrows) between 按键 and the keyboard put away.
 fn foot_node(f : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
@@ -1010,9 +1124,9 @@ fn foot_node(f : view::View, pg : ScreenPage) -> Unit {
         m.box(fn(cap) {
           sf::style_node(cap, fn() { foot_capsule() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
           floats_capsule_node(cap)
-          let took = signals::ref_new(false)
-          let l = foot_round_node(cap, pg, "mouse-left", fn() { sf::t("android-misc.screen.key.mouseLeft") }, lit=fn() { u.left_locked.get() }, felt=btn_primary, fn(_) { left_pressed_on(s, u, took) })
-          left_hold_node(l, s, u, took)
+          let lh = left_hold_state()
+          let l = foot_round_node(cap, pg, "mouse-left", fn() { sf::t("android-misc.screen.key.mouseLeft") }, lit=fn() { u.left_locked.get() }, felt=btn_primary, fn(_) { left_pressed_on(s, u, lh) })
+          left_hold_node(l, s, u, lh)
           foot_round_node(cap, pg, "mouse-right", fn() { sf::t("android-misc.screen.key.mouseRight") }, felt=btn_secondary, fn(_) { button_clicked(s, u, btn_secondary) }) |> ignore
         }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         |> ignore
@@ -1090,11 +1204,12 @@ fn screen_row_keys() -> Array[RowKey] {
 }
 
 ///|
-/// The mouse's two buttons (clicked where the pointer is: the trackpad's, else the screen's own), the keys a phone's
-/// keyboard has not (Esc, Tab, the arrows) and the modifiers (⌘ ⌃ ⌥ ⇧: held, shown solid, for the next key or click,
-/// typed or here; pressed again, locked through all of them till pressed a third time: KeyPadMods), in a row in
-/// `parent` as wide as they are. Where it has not the room for them all it scrolls across, each in its place always:
-/// nothing turned, nothing put out by a key held. A key pressed takes nothing from the keyboard.
+/// The mouse's two buttons (clicked where the pointer is: the trackpad's, else the screen's own; 左键 held locks it
+/// for dragging where the screen is no simulator's), the keys a phone's keyboard has not (Esc, Tab, the arrows) and the
+/// modifiers (⌘ ⌃ ⌥ ⇧: held, shown solid, for the next key or click, typed or here; pressed again, locked through all
+/// of them till pressed a third time: KeyPadMods), in a row in `parent` as wide as they are. Where it has not the room
+/// for them all it scrolls across, each in its place always: nothing turned, nothing put out by a key held. A key
+/// pressed takes nothing from the keyboard.
 fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
   let mouse = match mouse { Some(v) => v, None => true }
 
@@ -1126,8 +1241,8 @@ fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
 }
 
 ///|
-/// Key `k` of the keys row in `slot`: pressed, a modifier held or let go, a mouse button clicked where the pointer is, or
-/// the key sent with what is held.
+/// Key `k` of the keys row in `slot`: pressed, a modifier held or let go, a mouse button clicked where the pointer is
+/// (左键 held past screen_hold_ms locks it for dragging on non-simulators), or the key sent with what is held.
 fn row_key_node(slot : view::View, s : ScreenSess, u : ScreenUi, k : RowKey) -> Unit {
   // (a modifier: solid while held for the next key or locked; 左键 too: while held down from it)
   let held : Option[() -> Bool] = if k.mod_ != 0 {
@@ -1140,9 +1255,12 @@ fn row_key_node(slot : view::View, s : ScreenSess, u : ScreenUi, k : RowKey) -> 
   // (pressed again while held: locked, through every key and click till pressed a third time)
   let locked : Option[() -> Bool] = if k.mod_ != 0 { Some(fn() { u.held.is_locked(k.mod_) }) } else { Option::None }
   let took = signals::ref_new(false)
+  let lh = left_hold_state()
   let cap = sf::key_cap_node(slot, k.label, fn() { k.name }, fn() {
     if k.mod_ != 0 {
       u.held.press(k.mod_)
+    } else if k.button == btn_primary {
+      left_pressed_on(s, u, lh)
     } else if k.button != 0 {
       button_clicked(s, u, k.button)
     } else if took.v {
@@ -1151,8 +1269,10 @@ fn row_key_node(slot : view::View, s : ScreenSess, u : ScreenUi, k : RowKey) -> 
       stroke(fn(j) { s.input(s.src, j) }, k.key, k.code, u.held.consume_once())
     }
   }, icon=k.icon, held?=held, locked?=locked, steals_focus=false, felt?=button_felt(k.button), loc="src/sfpages/screen_bars_node.pion@stillfail")
-  // (an arrow held goes on as a keyboard's does)
-  if arrow_repeats(k.key) {
+  // (左键 held down holds it for a finger to drag with; an arrow held goes on as a keyboard's does)
+  if k.button == btn_primary {
+    left_hold_node(cap, s, u, lh)
+  } else if arrow_repeats(k.key) {
     arrow_hold_node(cap, s, u, k.key, k.code, took)
   }
 }
@@ -1254,8 +1374,7 @@ fn button_at(s : ScreenSess, u : ScreenUi) -> (Double, Double) {
 
 ///|
 /// 左键 pressed (the keys row's, the foot's or the floating one): held down from it, let go of; else a click where the
-/// pointer is, the modifiers the keys row holds round it (two quick presses a double click there, as a mouse's). The
-/// press of a button that held it (left_hold_node's `took`) comes to nothing more.
+/// pointer is, the modifiers the keys row holds round it (two quick presses a double click there, as a mouse's).
 fn left_pressed(s : ScreenSess, u : ScreenUi) -> Unit {
   if u.left_locked.untracked() {
     left_let_go(s, u, Option::None)
@@ -1266,41 +1385,174 @@ fn left_pressed(s : ScreenSess, u : ScreenUi) -> Unit {
 }
 
 ///|
-/// 左键's button `v` (the foot's, the floating one) held a press's hold (screen_hold_ms): 左键 held down where the
-/// pointer is, felt so, a finger on the stage then dragging with it (a window moved, words chosen, one hand on the
-/// button and the other on the screen) till the button or a tap on the stage lets it go; `took` set for its press,
-/// whose let go then clicks nothing (left_pressed_on). Held while it is already held: nothing.
-fn left_hold_node(v : view::View, s : ScreenSess, u : ScreenUi, took : signals::Ref[Bool]) -> Unit {
-  // (the moment the press under way went down; none while none is)
-  let since : signals::Signal[Option[Double]] = signals::signal(Option::None)
-  v.reacts(fn() { v.pressed() }, fn(down) {
-    since.set(if down { Some(v.cause_at()) } else { Option::None })
-    if down {
-      took.v = false
-    }
-  }, at_start=false)
-  // (held a hold's length: the moment come as it is drawn, as a finger held on the stage is told its own)
-  v.reacts(fn() {
-    match since.get() {
-      Some(t0) => v.drawn_while(fn(now) { now < t0 + screen_hold_ms }) >= t0 + screen_hold_ms
-      Option::None => false
-    }
-  }, fn(held) {
-    if held && !u.left_locked.untracked() && s.driving() {
-      took.v = true
-      left_hold(s, u)
-    }
-  }, at_start=false)
+/// Per-button press state shared between `left_hold_node` and `left_pressed_on` so pointer holds stay non-claiming
+/// on `Target::Pressed` (always yielding to ancestor claimers before and after `screen_hold_ms`) while keeping
+/// accessibility, keyboard, and synthetic `Tree::press` activations direct.
+struct LeftHold {
+  mut active : Bool
+  mut arming : Bool
+  mut hold_off : Bool
+  mut locked_here : Bool
+  mut moved_slop : Bool
+  mut left_btn : Bool
+  mut has_release : Bool
+  mut released_at : Double
+  mut down_at : Double
+  mut down_pt : (Double, Double)
+  mut last_pt : (Double, Double)
+  mut down_in_rect : Bool
+  mut hold_stop : () -> Unit
+  mut node : Option[view::View]
 }
 
 ///|
-/// 左键's button pressed (let go on it): nothing where its press held 左键 down (`took`), else left_pressed.
-fn left_pressed_on(s : ScreenSess, u : ScreenUi, took : signals::Ref[Bool]) -> Unit {
-  if took.v {
-    took.v = false
-  } else {
-    left_pressed(s, u)
+fn left_hold_state() -> LeftHold {
+  LeftHold::{
+    active: false,
+    arming: false,
+    hold_off: false,
+    locked_here: false,
+    moved_slop: false,
+    left_btn: false,
+    has_release: false,
+    released_at: 0.0,
+    down_at: 0.0,
+    down_pt: (0.0, 0.0),
+    last_pt: (0.0, 0.0),
+    down_in_rect: false,
+    hold_stop: fn() { },
+    node: Option::None,
   }
+}
+
+///|
+fn left_hold_stop(st : LeftHold) -> Unit {
+  (st.hold_stop)()
+  st.hold_stop = fn() { }
+}
+
+///|
+fn left_hold_clear(st : LeftHold) -> Unit {
+  st.locked_here = false
+  st.moved_slop = false
+  st.left_btn = false
+  st.hold_off = false
+  st.has_release = false
+}
+
+///|
+/// 左键's button pressed: matching pointer releases skip `left_pressed` when the press locked 左键, left the button
+/// bounds after moving past `screen_slop`, or cancelled an armed hold by moving past `screen_slop` and lasted at
+/// least `screen_hold_ms`. Accessibility, keyboard, programmatic, and synthetic `Tree::press` activations always run
+/// `left_pressed` directly without reading or clearing `st`.
+///
+/// Inside `view_host.pion`, `tree.press_held(id)` runs right before `tree.run_press_at(id, at, place=(x, y))` outside
+/// `tree.event`, so the `v.reacts(v.pressed())` handler may still be pending when `on_press` runs; accept either that
+/// pending release (`st.active && !v.pressed() && !v.window_held()`) or a flushed release at the same `cause_at()`.
+fn left_pressed_on(s : ScreenSess, u : ScreenUi, st : LeftHold) -> Unit {
+  let pointer = match st.node {
+    Some(v) =>
+    v.tree.press_by_now() == Some(view::MenuBy::Pointer) && (
+      (st.active && !signals::untracked(fn() { v.pressed() }) && !signals::untracked(fn() { v.window_held() })) ||
+      (st.has_release && st.released_at == v.cause_at())
+    )
+    Option::None => false
+  }
+  if pointer {
+    let held_past = match st.node {
+      Some(v) => v.cause_at() - st.down_at >= screen_hold_ms
+      Option::None => false
+    }
+    let skip = st.locked_here || st.left_btn || (st.hold_off && held_past)
+    st.active = false
+    left_hold_clear(st)
+    if skip {
+      return
+    }
+  }
+  left_pressed(s, u)
+}
+
+///|
+/// 左键's button `v` (the keys row's, the foot's, the floating one) held `screen_hold_ms` within `screen_slop` and
+/// still targeting `v`: locks 左键 down where the pointer is while driving a non-simulator, felt so, so a finger on
+/// the stage drags with it until the button or a stage tap lets it go. Uses a non-claiming `v.claims` observer on
+/// `Target::Pressed` so ancestor claimers (`row.claims`, `host.scrolls`, `afloat_node`) can always take over both
+/// before and after `screen_hold_ms` and after off-axis movement; `<= screen_slop` edge jitter never marks `left_btn`.
+fn left_hold_node(v : view::View, s : ScreenSess, u : ScreenUi, st : LeftHold) -> Unit {
+  st.node = Some(v)
+  v.claims(fn(dx, dy) {
+    if !st.active {
+      return false
+    }
+    if dx.abs() > screen_slop || dy.abs() > screen_slop {
+      st.moved_slop = true
+      if st.arming {
+        st.hold_off = true
+      }
+      st.arming = false
+      left_hold_stop(st)
+    }
+    let (wx, wy) = (st.down_pt.0 + dx, st.down_pt.1 + dy)
+    st.last_pt = (wx, wy)
+    let in_btn = v.finger_target(wx, wy) && (!st.down_in_rect || {
+      let (rx, ry, rw, rh) = v.rect()
+      wx >= rx && wx < rx + rw && wy >= ry && wy < ry + rh
+    })
+    if st.moved_slop && !in_btn {
+      st.left_btn = true
+    }
+    false
+  })
+  |> ignore
+  v.reacts(fn() { v.pressed() }, fn(down) {
+    left_hold_stop(st)
+    st.arming = false
+    if !down {
+      if st.active {
+        st.active = false
+        if signals::untracked(fn() { v.window_held() }) {
+          // Ancestor claimed the hold while finger is still down: on_press cannot fire for this press.
+          left_hold_clear(st)
+        } else {
+          st.has_release = true
+          st.released_at = v.cause_at()
+        }
+      }
+      return
+    }
+    if !signals::untracked(fn() { v.window_held() }) {
+      return
+    }
+    st.active = true
+    left_hold_clear(st)
+    let at = v.cause_at()
+    st.down_at = at
+    let (x0, y0) = signals::untracked(fn() { v.window_down_point() })
+    st.down_pt = (x0, y0)
+    st.last_pt = (x0, y0)
+    let (rx, ry, rw, rh) = v.rect()
+    st.down_in_rect = x0 >= rx && x0 < rx + rw && y0 >= ry && y0 < ry + rh
+    if !u.left_locked.untracked() && s.driving() && !s.simulator() {
+      st.arming = true
+      st.hold_stop = v.at_moment(at + screen_hold_ms, fn() {
+        st.hold_stop = fn() { }
+        st.arming = false
+        let ft = v.finger_target(st.last_pt.0, st.last_pt.1)
+        if st.active && !st.moved_slop && !st.left_btn && ft && !u.left_locked.untracked() && s.driving() && !s.simulator() {
+          st.locked_here = true
+          left_hold(s, u)
+        }
+      }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+    }
+  }, at_start=false)
+  v.owns(fn() {
+    st.active = false
+    st.arming = false
+    left_hold_stop(st)
+    left_hold_clear(st)
+  })
+  |> ignore
 }
 
 ///|
@@ -1332,7 +1584,7 @@ fn left_let_go(s : ScreenSess, u : ScreenUi, at : Option[(Double, Double)]) -> U
 
 ///|
 /// Whether the mouse's buttons show while driving a screen that is no simulator's: the keys row's two, and their
-/// floating pair in 全屏 and sideways. Never turned off (pengxiao, 2026-11-12: nobody does, and the keys row folds what
+/// floating pair in 全屏 and sideways. Never turned off (2026-11-12: nobody does, and the keys row folds what
 /// has not the room).
 fn mouse_shown(s : ScreenSess) -> Bool {
   s.driving() && !s.simulator()
@@ -1369,9 +1621,9 @@ fn mouse_float_node(row : view::View, pg : ScreenPage) -> Unit {
 /// page's colour, no shadow nor hover over it) and read out pressed.
 fn mouse_left_round_node(cap : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   let held = fn() { u.left_locked.get() }
-  let took = signals::ref_new(false)
+  let lh = left_hold_state()
   let label = fn() { sf::t("android-misc.screen.key.mouseLeft") }
-  let key = sf::action_box_node(cap, label, on=held, fn(_) { left_pressed_on(s, u, took) }, fn(v) {
+  let key = sf::action_box_node(cap, label, on=held, fn(_) { left_pressed_on(s, u, lh) }, fn(v) {
     sf::style_node(v, fn() { mouse_round() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
     sf::glass_capsule_node(v, min_height=Some(44.0), radius=Some(22.0), sharing=true, interactive=true, panel=true, active=fn() { !held() })
     |> ignore
@@ -1380,7 +1632,7 @@ fn mouse_left_round_node(cap : view::View, s : ScreenSess, u : ScreenUi) -> Unit
     sf::icon_node(v, "mouse-left", round_icon, .By(fn() { ui::tree_theme().color(if held() { .Bg } else { .Fg }) }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     button_felt_node(v, btn_primary)
   }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-  left_hold_node(key, s, u, took)
+  left_hold_node(key, s, u, lh)
 }
 
 ///|
@@ -1394,13 +1646,17 @@ fn keys_capsule_over_node(fill : view::View, pg : ScreenPage, sides~ : Bool) -> 
     // (over the stage's foot while it is there: the picture's foot may be panned clear of it)
     u.keys_over.set(true)
     o.owns(fn() { u.keys_over.set(false) }) |> ignore
-    let beside = fn() { minimap_beside_keys(u, u.keys_cap) == Some(true) }
-    let over_row = fn() { minimap_beside_keys(u, u.keys_cap) == Some(false) }
+    let cap_ready = signals::signal(false, same=fn(a, b) { a == b })
+    let beside = fn() { cap_ready.get() && minimap_beside_keys(u, u.keys_cap, sides=sides) == Some(true) }
+    let over_row = fn() { cap_ready.get() && minimap_beside_keys(u, u.keys_cap, sides=sides) == Some(false) }
+    // In 全屏 (`sides`), the folded tools capsule sits at the top-right corner; when the stage above the soft keyboard
+    // is too short to stack the minimap below it, place the over-row minimap on the opposite (leading) side.
+    let over_start = fn() { sides && u.box_h.get() < keys_over_clear + ui::Space::S2.px() + minimap_outer(u).1 + full_tools_top_clear }
     o.box(fn(place) {
       sf::style_node(place, fn() { if sides { screen_foot_center().then(sf::sides_clear(ui::Space::S2.px())) } else { screen_foot_center() } }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       // (the screen's map while only part of the picture is in sight: in the stage's foot corner where the row, centred
       // and never moved for it, leaves it the room (sideways); else over the row's end)
-      screen_minimap_node(place, pg, row=false, lifted=true, under=keys_over_clear + ui::Space::S2.px(), shown=over_row)
+      screen_minimap_node(place, pg, row=false, lifted=true, under=keys_over_clear + ui::Space::S2.px(), shown=over_row, start=over_start)
       // (as wide as its keys, no wider than the frame: the row scrolls then)
       place.box(fn(line) {
         sf::style_node(line, fn() { keys_capsule_line() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
@@ -1408,8 +1664,25 @@ fn keys_capsule_over_node(fill : view::View, pg : ScreenPage, sides~ : Bool) -> 
           sf::style_node(cap, fn() { keys_capsule_box() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
           cap.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
           u.keys_cap = Some(cap)
+          cap_ready.set(true)
           floats_capsule_node(cap)
           keys_row_node(cap, pg)
+          // Pinned dismiss-keyboard key separated from the scrollable keys strip so phone landscape and 全屏 always
+          // keep a one-tap dismiss action even when the system keyboard has none (iPhone).
+          cap.box(fn(sep) {
+            sep
+            .width(.Is(Some(1.0)), loc="src/sfpages/screen_bars_node.pion@stillfail")
+            .height(.Is(Some(20.0)), loc="src/sfpages/screen_bars_node.pion@stillfail")
+            .shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail")
+            .ground(.By(fn() { ui::tree_theme().color(.Line) }), loc="src/sfpages/screen_bars_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          |> ignore
+          cap.box(fn(slot) {
+            slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+            sf::key_cap_node(slot, "", fn() { sf::t("web-pages.terminal.hideKeyboard") }, fn() { keyboard_dismiss(pg) }, icon="chevron-down", look=.Pill, steals_focus=false, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          |> ignore
         }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/screen_bars_node.pion@stillfail")
@@ -1514,7 +1787,12 @@ fn take_over_capsule_node(at : view::View, pg : ScreenPage, in_bar : Bool, place
     // the main solid button, as the web's primary (dark in the light theme, light in the dark one), not the accent
     // (whole, what says who drives cut short beside it)
     let button = sf::action_box_node(b, fn() { sf::t("android-misc.screen.takeOver") }, fn(_) { control_chosen(s, u, true) }, fn(v) {
-      sf::style_node(v, fn() { take_over_button() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
+      // (in the bar's group of keys in Comma's look as high as its keys, round as the group less its pad: the group as
+      // high as every key in it, each as far from its edges; its own 32 elsewhere)
+      sf::style_node(v, fn() {
+        if in_bar && sf::comma_look_now() { take_over_button().then(ui::style(h=.Fixed(sf::bar_key_side()))) } else { take_over_button() }
+      }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
+      if in_bar { sf::comma_concentric_node(v, loc="src/sfpages/screen_bars_node.pion@stillfail") }
       v.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
       sf::hover_ground_node(v)
       sf::words_node(v, fn() { sf::t("android-misc.screen.takeOver") }, fn() { take_over_button_words }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
@@ -1534,24 +1812,49 @@ fn take_over_capsule_node(at : view::View, pg : ScreenPage, in_bar : Bool, place
 ///|
 /// The station's other screens, its browser and its terminals in a menu beside `from` (the viewer's bar's, whole window
 /// or a window of its own), each shown in this one's place as chosen; asks the station's `terminals` and `screens` only
-/// as it is pressed, the menu opened once both are answered.
+/// as it is pressed. The menu opens whole once both are answered; where one of them already has somewhere else to go, by
+/// what the station said in this run or last, it waits for the other no longer than any menu does, and what is not told
+/// by then is left out this once, but 新建终端, which stands in its place, quiet until the station lets it. What is chosen
+/// opens as it is listed, a new terminal too, the core asking the station before it shows any of it; a new tab of its
+/// browser waits for its answer, which is said. With nowhere else to go yet, it waits 5 s at most for somewhere; with
+/// none by then, no menu opens and why is said: what is shown now, alone, is nothing to choose.
 fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
   let s = pg.s
   let label = sf::t("web-pages.remote.switchSession")
   let scope_ = "screen-sw/" + s.station
   let sub_t = sfbase::hold(s.src, scope_, "terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(s.station))]; collections::ordered_map_from_array(pairs) }))
   let sub_s = sfbase::hold(s.src, scope_, "screens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(s.station))]; collections::ordered_map_from_array(pairs) }))
-  sfbase::press_wait(fn() {
+  let in_browser = fn() { s.screen.starts_with("browser:") || settings::text(s.state, "kind") == "browser" }
+  let displays = fn(said : Option[codec::Json]) { collections::arr_filter(settings::items(said, "screens"), fn(sc) { settings::text(Some(sc), "kind") != "browser" }) }
+  let running = fn(said : Option[codec::Json]) { collections::arr_filter(settings::items(said, "terminals"), fn(t) { !settings::flag(Some(t), "ended") }) }
+  let whole = fn() {
     let ts = sub_t.get()
     let ss = sub_s.get()
     sfbase::cap_settled(ts) && sfbase::cap_settled(ss)
-  }, fn() {
-    let ts = signals::untracked(fn() { sub_t.get() })
-    let ss = signals::untracked(fn() { sub_s.get() })
-    let tval = ts.value
-    let sval = ss.value
-    let t_confirmed = ts.is_confirmed_known()
-    let s_confirmed = ss.is_confirmed_known()
+  }
+  // (somewhere to go other than what is shown)
+  let elsewhere = fn() {
+    let tval = sfbase::cap_said(sub_t.get())
+    let sval = sfbase::cap_said(sub_s.get())
+    settings::flag(tval, "open") || !running(tval).is_empty() || sfbase::new_tab_offered(sub_s.get()) ||
+    (!in_browser() && !settings::user_browser_ids(sval).is_empty()) ||
+    collections::arr_any(displays(sval), fn(sc) { settings::text(Some(sc), "id") != s.screen })
+  }
+  let let_go = fn() { sfbase::let_go(s.src, scope_) }
+  let show = fn() {
+    guard signals::untracked(elsewhere) else {
+      // (by the answer that has not come, else by what its screens' says)
+      let now = if sfbase::cap_settled(sub_t.untracked()) { sub_s.untracked() } else { sub_t.untracked() }
+      let_go()
+      if now.is_confirmed_known() {
+        sfbase::toast_later(sf::t("web-pages.remote.switchNone"))
+      } else {
+        sfbase::station_wait_said(s.src, s.station, now)
+      }
+      return
+    }
+    let tval = sfbase::cap_said(sub_t.untracked())
+    let sval = sfbase::cap_said(sub_s.untracked())
     let stop_watch : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
     let released = signals::ref_new(false)
     let release_once = fn() {
@@ -1564,7 +1867,7 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
           }
           Option::None => ()
         }
-        sfbase::let_go(s.src, scope_)
+        let_go()
       }
     }
     let go_page = fn(next : sfbase::Page) {
@@ -1574,12 +1877,10 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
         sfbase::app.nav.replace(next)
       }
     }
-    let scs = settings::items(sval, "screens")
-    let others = collections::arr_filter(scs, fn(sc) { settings::text(Some(sc), "kind") != "browser" })
-    let user_ids = collections::arr_map(collections::arr_filter(scs, fn(sc) { !settings::flag(Some(sc), "opening") && (settings::flag(Some(sc), "userTab") || settings::text(Some(sc), "id").starts_with("browser:u_")) }), fn(sc) { settings::text(Some(sc), "id") })
-
-    let can_term = t_confirmed && settings::flag(tval, "open")
-    let can_browse = s_confirmed && settings::flag(sval, "browser") && settings::flag(sval, "control")
+    let others = displays(sval)
+    let user_ids = settings::user_browser_ids(sval)
+    let can_term = settings::flag(tval, "open")
+    let can_browse = sfbase::new_tab_offered(sub_s.untracked())
     let menu_items : Array[Option[sf::MenuItem]] = []
     for sc in others {
       let sid = settings::text(Some(sc), "id")
@@ -1587,41 +1888,24 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
       let here = sid == s.screen
       let icon = if here { "check" } else if settings::text(Some(sc), "kind") == "simulator" { "phone" } else { "monitor" }
       menu_items.push(Some(sf::menu_item_of(title, icon=icon, fn() {
-        let cur_s = sub_s.untracked()
         release_once()
-        if here || !cur_s.is_confirmed_known() || !collections::arr_iter(settings::items(cur_s.value, "screens")).any(fn(x) { settings::text(Some(x), "id") == sid && !settings::flag(Some(x), "opening") }) {
-          return
-        }
-        go_page(.Screen(sfbase::ScreenAt::{ station: s.station, screen: sid, title: title, until_gone: false }))
+        if !here { go_page(.Screen(sfbase::ScreenAt::{ station: s.station, screen: sid, title: title, until_gone: false })) }
       })))
     }
     if !user_ids.is_empty() || can_browse {
-      let in_browser = s.screen.starts_with("browser:") || settings::text(s.state, "kind") == "browser"
-      menu_items.push(Some(sf::menu_item_of(sf::t("web-pages.remote.openBrowser"), icon=if in_browser { "check" } else { "web" }, fn() {
+      let here = in_browser()
+      menu_items.push(Some(sf::menu_item_of(sf::t("web-pages.remote.openBrowser"), icon=if here { "check" } else { "web" }, fn() {
         let cur_s = sub_s.untracked()
         release_once()
-        if !s.is_active_principal() || in_browser || !cur_s.is_confirmed_known() {
+        if !s.is_active_principal() || here {
           return
         }
-
-        let cur_user_ids = collections::arr_map(collections::arr_filter(settings::items(cur_s.value, "screens"), fn(sc) {
-          let sv = Some(sc)
-          !settings::flag(sv, "opening") && (settings::flag(sv, "userTab") || settings::text(sv, "id").starts_with("browser:u_"))
-        }), fn(sc) { settings::text(Some(sc), "id") })
-
-        let target = match settings::browser_tab_to_open(s.station, cur_user_ids) {
-          Some(tid) => tid
-          Option::None => {
-            if !(settings::flag(cur_s.value, "browser") && settings::flag(cur_s.value, "control")) {
-              return
-            }
-            settings::new_browser_tab(s.src.call, s.station, cur_user_ids, failed_said(sf::t("web-pages.screen.openBrowserWhat")))
-          }
+        if sfbase::station_browser_screen(s.src, s.station, cur_s) is Some(screen) {
+          go_page(.Screen(sfbase::ScreenAt::{ station: s.station, screen, title: "", until_gone: false }))
         }
-        go_page(.Screen(sfbase::ScreenAt::{ station: s.station, screen: target, title: "", until_gone: false }))
       })))
     }
-    let open_terms = collections::arr_filter(settings::items(tval, "terminals"), fn(t) { !settings::flag(Some(t), "ended") })
+    let open_terms = running(tval)
     if !open_terms.is_empty() {
       if !menu_items.is_empty() {
         menu_items.push(Option::None)
@@ -1633,67 +1917,56 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
         menu_items.push(Some(sf::menu_item_of(terminal_title(tv), icon="terminal", fn() {
           let cur_t = sub_t.untracked()
           release_once()
-          if !cur_t.is_confirmed_known() || !collections::arr_iter(settings::items(cur_t.value, "terminals")).any(fn(x) { settings::text(Some(x), "id") == tid && !settings::flag(Some(x), "ended") }) {
-            return
-          }
           go_page(.Terminal(sfbase::TerminalAt::{ station: s.station, terminal: tid, watch: !settings::flag(cur_t.value, "open"), cwd: cwd }))
         })))
       }
     }
-    if can_term || can_browse {
+    let term_row = can_term || sfbase::new_terminal_waits(sub_t.untracked())
+    let no_term = fn() { !settings::flag(sfbase::cap_said(sub_t.get()), "open") }
+    if term_row || can_browse {
       if !menu_items.is_empty() {
         menu_items.push(Option::None)
       }
       let open_new_terminal = fn() {
-        let cur_t = sub_t.untracked()
         release_once()
-        if !cur_t.is_confirmed_known() || !settings::flag(cur_t.value, "open") {
-          return
-        }
         go_page(.Terminal(sfbase::TerminalAt::{ station: s.station, terminal: "new", watch: false, cwd: "" }))
       }
       let open_new_browser = fn() {
         let cur_s = sub_s.untracked()
         release_once()
-        if !s.is_active_principal() || !cur_s.is_confirmed_known() || !(settings::flag(cur_s.value, "browser") && settings::flag(cur_s.value, "control")) {
+        if !s.is_active_principal() {
           return
         }
-
-        let cur_user_ids = collections::arr_map(collections::arr_filter(settings::items(cur_s.value, "screens"), fn(sc) {
-          let sv = Some(sc)
-          !settings::flag(sv, "opening") && (settings::flag(sv, "userTab") || settings::text(sv, "id").starts_with("browser:u_"))
-        }), fn(sc) { settings::text(Some(sc), "id") })
-
-        let target = settings::new_browser_tab(s.src.call, s.station, cur_user_ids, failed_said(sf::t("web-pages.screen.openBrowserWhat")))
-        let nu = screen_ui(screen_key(s.station, target))
+        guard sfbase::station_new_tab(s.src, s.station, cur_s) is Some(screen) else { return }
+        let nu = screen_ui(screen_key(s.station, screen))
         nu.address_asked.set(nu.address_asked.untracked() + 1)
-        go_page(.Screen(sfbase::ScreenAt::{ station: s.station, screen: target, title: "", until_gone: false }))
+        go_page(.Screen(sfbase::ScreenAt::{ station: s.station, screen, title: "", until_gone: false }))
       }
-      if can_term && can_browse {
+      if term_row && can_browse {
         menu_items.push(Some(sf::menu_item_of(sf::t("web-pages.remote.newSession"), icon="plus", further=true, fn() {
           // Submenu omits `gone=release_once`: popping back to the parent keeps `scope` alive,
           // while closing the entire menu stack calls the parent's `gone=release_once` (`gone_all`).
-          sf::menu([Some(sf::menu_item_of(sf::t("web-pages.terminal.new"), icon="terminal", open_new_terminal)), Some(sf::menu_item_of(sf::t("web-pages.remote.newBrowser"), icon="web", open_new_browser))], from=sf::Beside::Node(from), title=sf::t("web-pages.remote.newSession"), along=.End)
+          sf::menu([Some(sf::menu_item_of(sf::t("web-pages.terminal.new"), icon="terminal", open_new_terminal, disabled_by=no_term)), Some(sf::menu_item_of(sf::t("web-pages.remote.newBrowser"), icon="web", open_new_browser))], from=sf::Beside::Node(from), title=sf::t("web-pages.remote.newSession"), along=.End)
         })))
-      } else if can_term {
-        menu_items.push(Some(sf::menu_item_of(sf::t("web-pages.terminal.new"), icon="plus", open_new_terminal)))
+      } else if term_row {
+        menu_items.push(Some(sf::menu_item_of(sf::t("web-pages.terminal.new"), icon="plus", open_new_terminal, disabled_by=no_term)))
       } else if can_browse {
         menu_items.push(Some(sf::menu_item_of(sf::t("web-pages.remote.newBrowser"), icon="plus", open_new_browser)))
       }
     }
-    if !menu_items.is_empty() {
-      let has_screen_items = !others.is_empty() || !user_ids.is_empty() || can_browse
-      let has_term_items = !open_terms.is_empty() || can_term
-      sf::menu(menu_items, from=sf::Beside::Node(from), title=label, along=.End, gone=release_once)
-      let menu_serial = sf::last_presented()
-      stop_watch.v = Some(sfbase::watch_while_open(fn() {
-        (has_screen_items && settings::flag(sub_s.get().value, "denied")) ||
-        (has_term_items && settings::flag(sub_t.get().value, "denied"))
-      }, fn() { sf::close_presented_of(menu_serial) }),)
-    } else {
-      release_once()
-    }
-  }, let_go=fn() { sfbase::let_go(s.src, scope_) }, most=5000.0)
+    let has_screen_items = !others.is_empty() || !user_ids.is_empty() || can_browse
+    let has_term_items = !open_terms.is_empty() || can_term
+    sf::menu(menu_items, from=sf::Beside::Node(from), title=label, along=.End, gone=release_once)
+    let menu_serial = sf::last_presented()
+    stop_watch.v = Some(sfbase::watch_while_open(fn() {
+      (has_screen_items && settings::flag(sub_s.get().value, "denied")) ||
+      (has_term_items && settings::flag(sub_t.get().value, "denied"))
+    }, fn() { sf::close_presented_of(menu_serial) }),)
+  }
+  sfbase::press_wait(fn() { whole() || elsewhere() }, fn() {
+    // (somewhere to go: the other list waited for a moment, the two told together both in it; nowhere: said at once)
+    if signals::untracked(elsewhere) { sfbase::press_wait(whole, show, let_go=let_go, most=sf::open_hold_ms) |> ignore } else { show() }
+  }, let_go=let_go, most=5000.0)
   |> ignore
 }
 
@@ -1701,9 +1974,12 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
 /// Bottom "new remote session" row(s) for control-center `switchSession` groups (`terminal_view_node.mbt`): when both
 /// terminal and browser are available, opens a submenu with 新建终端 / 新建浏览器 via
 /// `@sf.panel_row_opens_node` (keeping the same icon column as sibling `panel_row_node` rows); otherwise shows the
-/// single available creation row directly.
-fn remote_new_session_rows_node(parent : view::View, can_term : () -> Bool, can_browser : () -> Bool, done : () -> Unit, open_terminal : () -> Unit, open_browser : () -> Unit) -> Unit {
-  parent.show(fn() { can_term() && can_browser() }, fn(n) {
+/// single available creation row directly. `term_waits`: whether a terminal may be made is not told yet as the panel
+/// opens; its row stands in its place from the start, quiet and taking no press until `can_term`.
+fn remote_new_session_rows_node(parent : view::View, can_term : () -> Bool, term_waits : Bool, can_browser : () -> Bool, done : () -> Unit, open_terminal : () -> Unit, open_browser : () -> Unit) -> Unit {
+  let term_row = fn() { term_waits || can_term() }
+  let no_term = fn() { !can_term() }
+  parent.show(fn() { term_row() && can_browser() }, fn(n) {
     sf::panel_row_opens_node(n, fn() { sf::t("web-pages.remote.newSession") }, fn(from) {
       let beside : sf::Beside = match from {
         sf::Anchor::Node(r) => .Node(r)
@@ -1713,19 +1989,19 @@ fn remote_new_session_rows_node(parent : view::View, can_term : () -> Bool, can_
       sf::menu([Some(sf::menu_item_of(sf::t("web-pages.terminal.new"), icon="terminal", fn() {
         done()
         open_terminal()
-      })), Some(sf::menu_item_of(sf::t("web-pages.remote.newBrowser"), icon="web", fn() {
+      }, disabled_by=no_term)), Some(sf::menu_item_of(sf::t("web-pages.remote.newBrowser"), icon="web", fn() {
         done()
         open_browser()
       }))], from=beside, title=sf::t("web-pages.remote.newSession"), along=.End)
     }, icon=fn() { "plus" }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-  parent.show(fn() { can_term() && !can_browser() }, fn(n) {
+  parent.show(fn() { term_row() && !can_browser() }, fn(n) {
     sf::panel_row_node(n, fn() { sf::t("web-pages.terminal.new") }, fn() {
       done()
       open_terminal()
-    }, icon=fn() { "plus" }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+    }, icon=fn() { "plus" }, disabled=no_term, loc="src/sfpages/screen_bars_node.pion@stillfail")
   }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-  parent.show(fn() { !can_term() && can_browser() }, fn(n) {
+  parent.show(fn() { !term_row() && can_browser() }, fn(n) {
     sf::panel_row_node(n, fn() { sf::t("web-pages.remote.newBrowser") }, fn() {
       done()
       open_browser()
@@ -1746,12 +2022,10 @@ fn center_wait_give_up() -> Unit {
 }
 
 ///|
-/// The page alone in the window of this run this is (a station's screen, its browser, a terminal) taken back to the first
-/// window (移回主窗口): on top of its stack there, what it shows handed back as it is (sfbase's window_take_back), the
-/// window closed.
+/// The page alone in the window of this run this is (a station's screen, its browser, a terminal) taken back to the app's
+/// window (收入远程标签栏): a tab of its 远程 there, what it shows handed back as it is, the window closed (sfbase's
+/// window_take_in).
 pub fn screen_window_back() -> Unit {
   guard sfbase::lone_page.v is Some(page) else { return }
-  if sfbase::window_take_back(page) {
-    sfbase::window_page_on_top(page)
-  }
+  sfbase::window_take_in(page) |> ignore
 }

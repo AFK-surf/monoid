@@ -1,0 +1,129 @@
+// FB-164 (`vault.test.ts` "FB-164: a device the lock trusts with no box certificate yet …"): a device the lock trusts
+// whose box certificate was never published is keyed into its person's own vault by the recovery words, its
+// certificate made and published only once they open it; wrong words ask for no box key and publish nothing; with no
+// vault of theirs the words could open it is still `vault_not_set_up`.
+
+import "base_codec"
+import "effect"
+
+/// This device's certificates and box key gone, on the station, here and in memory.
+fn fb164_no_cert(core : ClientCore, st : VtStation, h : VtHost) -> Unit {
+  st.boxes.clear()
+  let _ = core.vault_change(LW_WS, fn(e : VaultHeldEdit) -> Unit {
+    let devices : Array[String] = []
+    for b in e.map("boxes") {
+      devices.push(b.0)
+    }
+    for d in devices {
+      e.set_in("boxes", d, None)
+    }
+  })
+  h.secure.remove("vault-box")
+  h.storage.remove("vault-box-pub")
+  core.vault.box = None
+}
+
+test "FB-164: the recovery words key a device with no box certificate into its own vault, publishing one only once they open it" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let core = vt_core(rt, "fb164-recover", st, h)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let setup = vt_ok(vt_call(core, 2, "vault.setup", "{" + vt_ws() + "}"))
+  let words = vj_text(setup, "words")
+  let id = vj_text(setup, "made")
+  let put = vt_ok(vt_call(core, 3, "vault.putItem", "{" + vt_ws() + ",\"vault\":\"" + id + "\",\"plain\":{\"kind\":\"token\",\"name\":\"GitHub\",\"fields\":{\"value\":\"ghp_x\"}}}"))
+  let item = vj_text(put, "id")
+  let _ = vt_ok(vt_call(core, 4, "vault.lock", "{" + vt_ws() + "}"))
+  let old = vt_box_pub()
+  fb164_no_cert(core, st, h)
+  let seq = match st.vaults.get(id) { Some(v) => vj_num(v, "seq"); None => panic("no vault") }
+  let box_puts = st.count("PUT /vault/boxes")
+  let vault_puts = st.count("PUT /vault/vaults")
+  // Wrong words: nothing asked for or made, nothing published or written; never `vault_not_set_up`.
+  let (wrong, _, _, _) = w2_words(1641)
+  vt_must(wrong != words, "other words")
+  let missed = vt_ok(vt_call(core, 5, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + wrong + "\"}"))
+  vt_must(vj_num(missed, "recovered") == 0L && vj_num(missed, "others") == 0L, "none opened: " + base_codec::json_stringify(missed))
+  vt_must(h.secure.get("vault-box").is_none() && h.storage.get("vault-box-pub").is_none(), "no box key made")
+  vt_must(st.count("PUT /vault/boxes") == box_puts && st.boxes.length() == 0, "no certificate published")
+  vt_must(st.count("PUT /vault/vaults") == vault_puts, "the vault not written")
+  // The right words: a box key made, the vault keyed to it, its certificate published, the item opened.
+  let got = vt_ok(vt_call(core, 6, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}"))
+  vt_must(vj_num(got, "recovered") == 1L && vj_num(got, "others") == 0L, "recovered: " + base_codec::json_stringify(got))
+  let fresh = match h.storage.get("vault-box-pub") { Some(b) => bytes_to_str(b); None => "" }
+  vt_must(fresh.length() > 0 && fresh != old && h.secure.get("vault-box").is_some(), "a new box key: " + fresh)
+  let mut published = false
+  for c in st.boxes {
+    if vj_text(c, "device") == core.device_id && vj_text(c, "box") == fresh {
+      published = true
+    }
+  }
+  vt_must(published && st.count("PUT /vault/boxes") > box_puts, "its certificate published")
+  let v = match st.vaults.get(id) { Some(v) => v; None => panic("no vault") }
+  vt_must(vj_num(v, "seq") == seq + 1L && vault_keyed_to(v, core.device_id, fresh), "keyed to the new box key")
+  let _ = vt_ok(vt_call(core, 7, "vault.lock", "{" + vt_ws() + "}"))
+  let opened = vt_ok(vt_call(core, 8, "vault.open", "{" + vt_ws() + ",\"item\":\"" + item + "\"}"))
+  vt_must(base_codec::json_stringify(opened).contains("ghp_x"), "the item opened: " + base_codec::json_stringify(opened))
+}
+
+test "FB-164: with no certificate and no vault of theirs the words could open, recovery is still vault_not_set_up" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let core = vt_core(rt, "fb164-none", st, h)
+  fb164_no_cert(core, st, h)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let (words, _, _, _) = w2_words(1642)
+  let r = vt_call(core, 2, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+  vt_must(vt_code(r) == "vault_not_set_up", "not set up: " + base_codec::json_stringify(r))
+  vt_must(h.secure.get("vault-box").is_none() && st.count("PUT /vault/boxes") == 0, "no box key made, nothing published")
+}
+
+test "FB-164: the stations refusing the certificate the recovery words made: that refusal said, none kept here; the words again publish it and recover" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let core = vt_core(rt, "fb164-refused", st, h)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let setup = vt_ok(vt_call(core, 2, "vault.setup", "{" + vt_ws() + "}"))
+  let words = vj_text(setup, "words")
+  let id = vj_text(setup, "made")
+  let _ = vt_ok(vt_call(core, 3, "vault.lock", "{" + vt_ws() + "}"))
+  fb164_no_cert(core, st, h)
+  st.routes.set("PUT /vault/boxes", (403, "{\"error\":\"not trusted\",\"code\":\"lock_unconfirmed\"}"))
+  let refused = vt_call(core, 4, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+  vt_must(vt_code(refused) == "lock_unconfirmed", "the refusal said: " + base_codec::json_stringify(refused))
+  vt_must(st.boxes.length() == 0 && w_fb164_held_box(core).is_none(), "no certificate kept here or there")
+  st.routes.remove("PUT /vault/boxes")
+  let got = vt_ok(vt_call(core, 5, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}"))
+  vt_must(vj_num(got, "recovered") == 1L, "recovered: " + base_codec::json_stringify(got))
+  let fresh = match h.storage.get("vault-box-pub") { Some(b) => bytes_to_str(b); None => "" }
+  let mut published = false
+  for c in st.boxes {
+    if vj_text(c, "device") == core.device_id && vj_text(c, "box") == fresh {
+      published = true
+    }
+  }
+  vt_must(published && w_fb164_held_box(core).is_some(), "published on the try after, and kept here")
+  let v = match st.vaults.get(id) { Some(v) => v; None => panic("no vault") }
+  vt_must(vault_keyed_to(v, core.device_id, fresh), "keyed to the new box key")
+}
+
+/// This device's certificate as held here.
+fn w_fb164_held_box(core : ClientCore) -> Option[base_codec::Json] {
+  match core.vault_held(LW_WS) {
+    Ok(x) => {
+      for b in VaultHeldEdit::of(x).map("boxes") {
+        if vj_text(b.1, "device") == core.device_id {
+          return Some(b.1)
+        }
+      }
+      None
+    }
+    Err(e) => panic(e.message)
+  }
+}

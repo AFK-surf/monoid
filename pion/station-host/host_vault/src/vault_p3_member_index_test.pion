@@ -20,7 +20,7 @@ test "p3(vault-member-list): second-connection commit interleaved between readin
     }
     Ok(())
   }), "tx")
-  while store2.backfill_vault_members("w", limit=35) == Ok(false) {}
+  while mi_backfill(db2, "w", limit=35) == Ok(false) {}
 
   // Interleave db2 adding alice to v001 right before db1 executes MEMBER_VAULTS_SQL inside read_tx
   let interleaved : Array[Bool] = [false]
@@ -69,12 +69,12 @@ test "p3(vault-member-duplicate): background audit keeps old member index availa
     }
     Ok(())
   }), "tx")
-  while store1.backfill_vault_members("w", limit=36) == Ok(false) {}
+  while mi_backfill(db1, "w", limit=36) == Ok(false) {}
 
   // Simulate old completed member index whose duplicate audit v2 has not finished yet
   p3_ok_sql(db1.run("UPDATE vault_member_audit_v2 SET after_id=NULL, done=0 WHERE ws='w'", []), "sql")
   // Step one small batch (not complete yet)
-  debug_assert(store1.backfill_vault_members("w", limit=4) == Ok(false), "partial dup audit batch")
+  debug_assert(mi_backfill(db1, "w", limit=4) == Ok(false), "partial dup audit batch")
   // List remains available during background audit
   let ctx = p_ctx(store1, fn(_w : String) -> Option[lock::LockState] { Some(st) })
   let mid_resp = station_vault::handle_get_vaults(ctx, p_viewer("w", "alice", "owner", dev_id))
@@ -83,7 +83,7 @@ test "p3(vault-member-duplicate): background audit keeps old member index availa
   // Second connection writes duplicate-key vault behind cursor (v000) and ahead of cursor (v035)
   mi_put_raw(db2, "w", "v000", 1, "{\"ws\":\"w\",\"id\":\"v000\",\"seq\":1,\"members\":[\"alice\"],\"members\":[\"bob\"]}")
   mi_put_raw(db2, "w", "v035", 1, "{\"ws\":\"w\",\"id\":\"v035\",\"seq\":1,\"members\":[\"bob\"],\"members\":[\"alice\"]}")
-  while store1.backfill_vault_members("w", limit=4) == Ok(false) {}
+  while mi_backfill(db1, "w", limit=4) == Ok(false) {}
 
   let after_resp = station_vault::handle_get_vaults(ctx, p_viewer("w", "alice", "owner", dev_id))
   let after_str = form::json_stringify(after_resp.body)
@@ -113,11 +113,11 @@ test "p3(vault-member-nul): old writer, concurrent writes on both sides of curso
   // New station opens and prepares member index
   let db_new = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
   let store_new = match station_vault::VaultStore::new(db_new) { Ok(s) => s; Err(e) => panic(e) }
-  while store_new.backfill_vault_members("w", limit=36) == Ok(false) {}
+  while mi_backfill(db_new, "w", limit=36) == Ok(false) {}
 
   // Re-open NUL audit v4 as in-progress and run in batches while old connection writes both sides of cursor
   p3_ok_sql(db_new.run("UPDATE vault_member_nul_audit_v4 SET after_id=NULL, done=0 WHERE ws='w'", []), "sql")
-  debug_assert(store_new.backfill_vault_members("w", limit=4) == Ok(false), "partial nul audit batch")
+  debug_assert(mi_backfill(db_new, "w", limit=4) == Ok(false), "partial nul audit batch")
 
   // Previously prepared list stays available during background NUL audit
   let ctx = p_ctx(store_new, fn(_w : String) -> Option[lock::LockState] { Some(st) })
@@ -127,7 +127,7 @@ test "p3(vault-member-nul): old writer, concurrent writes on both sides of curso
   // Old connection writes NUL-suffixed members key behind cursor (v001) and unrelated NUL key ahead (v034)
   mi_put_raw(db_old, "w", "v001", 1, "{\"ws\":\"w\",\"id\":\"v001\",\"seq\":1,\"members\\u0000x\":[\"bob\"],\"members\":[\"alice\"]}")
   mi_put_raw(db_old, "w", "v034", 1, "{\"ws\":\"w\",\"id\":\"v034\",\"seq\":1,\"other\\u0000k\":1,\"members\":[\"alice\"]}")
-  while store_new.backfill_vault_members("w", limit=4) == Ok(false) {}
+  while mi_backfill(db_new, "w", limit=4) == Ok(false) {}
 
   // v001 flagged in vault_member_nul_v4; unrelated NUL key on v034 NOT flagged; both visible to alice
   let nul_rows = match db_new.all("SELECT vault FROM vault_member_nul_v4 WHERE ws='w' ORDER BY vault", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
@@ -156,11 +156,11 @@ test "p3(vault-member-type): old writer interleaved with batched type audit conv
   let db_new = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
   let store_new = match station_vault::VaultStore::new(db_new) { Ok(s) => s; Err(e) => panic(e) }
   // Step first batch of backfill/type audit
-  debug_assert(store_new.backfill_vault_members("w", limit=2) == Ok(false), "first batch incomplete")
+  debug_assert(mi_backfill(db_new, "w", limit=2) == Ok(false), "first batch incomplete")
   // Old writer mutates behind cursor (v000: array -> string) and ahead of cursor (v008: string -> array)
   mi_put_raw(db_old, "w", "v000", 1, "{\"ws\":\"w\",\"id\":\"v000\",\"seq\":1,\"members\":\"alice\"}")
   mi_put_raw(db_old, "w", "v008", 1, "{\"ws\":\"w\",\"id\":\"v008\",\"seq\":1,\"members\":[\"alice\"]}")
-  while store_new.backfill_vault_members("w", limit=2) == Ok(false) {}
+  while mi_backfill(db_new, "w", limit=2) == Ok(false) {}
 
   let inv = match db_new.all("SELECT vault FROM vault_member_invalid WHERE ws='w' ORDER BY vault", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
   debug_assert(inv.length() == 1 && row_text(inv[0], "vault") == "v000", "v000 marked invalid and v008 cleared")

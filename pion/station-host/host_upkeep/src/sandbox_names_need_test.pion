@@ -1,0 +1,96 @@
+import "base_codec"
+import "builders_legacy"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+
+// A memory look asks for the runner name lookup's builder while the lookup is missing or behind, and reads no whole
+// `sessions` table once it is ready (sandbox-name-builder.ts `runners`).
+
+fn snn_add_session(db : sql_db::Db, key : String, last_active : Int64) -> Unit {
+  match db.run(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at) VALUES(?1, 'connected', 'thread', 'claude', 'default', '.', ?1, 0, ?2)",
+    [base_codec::json_str(key), base_codec::json_int64(last_active)],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("insert session: " + e.message)
+  }
+}
+
+// Statements reading `sessions` whole by recency (the fallback's live and all sweeps).
+fn snn_is_sweep(sql : String) -> Bool {
+  sql.contains("FROM sessions") && sql.contains("ORDER BY last_active_at DESC")
+}
+
+test "parity(sandbox-name-builder): need_sandbox_names wakes once, is taken, and closes on stop" {
+  let h = ProcessWatchHandle::new(8)
+  h.signal_need_sandbox_names()
+  h.signal_need_sandbox_names()
+  debug_assert(h.next_need_sandbox_names(), "a signal wakes the waiter")
+  h.signal_need_sandbox_names()
+  debug_assert(h.next_need_sandbox_names(), "a signal after it was taken wakes it again")
+  h.stop()
+  h.signal_need_sandbox_names()
+  debug_assert(!h.next_need_sandbox_names(), "closed after stop")
+}
+
+test "parity(sandbox-name-builder): resolve_runner_sessions asks for the lookup until ready and drained, with no sweep once ready" {
+  let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  for i in 0..<20 { snn_add_session(db, "other:" + i.to_string(), 1L) }
+  let target = "chat:c-runner-target"
+  snn_add_session(db, target, 5L)
+  let rid = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, target)
+  let mut sweeps = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if snn_is_sweep(sql) { sweeps += 1 }
+  }))
+
+  // 1. No lookup yet: the old answer, one ask for the builder.
+  let mut asked = 0
+  match resolve_runner_sessions(db, [rid], on_need_sandbox_names=fn() -> Unit { asked += 1 }) {
+    Ok(m) => debug_assert(m.get(rid) == Some(target), "fallback resolves the runner")
+    Err(e) => panic(e.message)
+  }
+  debug_assert(asked == 1, "missing lookup asks once: " + asked.to_string())
+  debug_assert(sweeps >= 1, "fallback swept sessions")
+
+  // 2. Ready, nothing journaled: from the lookup, nothing asked, no sweep.
+  debug_assert(builders_legacy::sandbox_enable(db).is_ok(), "sandbox_enable")
+  let mut done = false
+  for _i in 0..<16 {
+    match builders_legacy::sandbox_step(db, limit=64) { Ok(true) => { done = true; break }; Ok(false) => (); Err(_) => panic("sandbox_step") }
+  }
+  debug_assert(done, "built")
+  asked = 0
+  sweeps = 0
+  match resolve_runner_sessions(db, [rid], on_need_sandbox_names=fn() -> Unit { asked += 1 }) {
+    Ok(m) => debug_assert(m.get(rid) == Some(target), "ready lookup resolves the runner")
+    Err(e) => panic(e.message)
+  }
+  debug_assert(asked == 0, "ready lookup asks nothing")
+  debug_assert(sweeps == 0, "ready lookup sweeps no sessions: " + sweeps.to_string())
+
+  // 3. One key journaled: still from the lookup (overlay), no sweep, and the builder asked to drain it.
+  let late = "chat:c-runner-late"
+  snn_add_session(db, late, 9L)
+  let late_rid = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, late)
+  sweeps = 0
+  match resolve_runner_sessions(db, [rid, late_rid], on_need_sandbox_names=fn() -> Unit { asked += 1 }) {
+    Ok(m) => debug_assert(m.get(rid) == Some(target) && m.get(late_rid) == Some(late), "overlay resolves the journaled key")
+    Err(e) => panic(e.message)
+  }
+  debug_assert(asked == 1, "a journaled key asks for a drain: " + asked.to_string())
+  debug_assert(sweeps == 0, "journaled key sweeps no sessions: " + sweeps.to_string())
+
+  // 4. Drained: nothing asked again.
+  for _i in 0..<4 { let _ = builders_legacy::sandbox_step(db, limit=64) }
+  asked = 0
+  match resolve_runner_sessions(db, [late_rid], on_need_sandbox_names=fn() -> Unit { asked += 1 }) {
+    Ok(m) => debug_assert(m.get(late_rid) == Some(late), "drained lookup resolves")
+    Err(e) => panic(e.message)
+  }
+  debug_assert(asked == 0, "drained lookup asks nothing")
+  db.set_query_observer(None)
+  db.close()
+}

@@ -84,7 +84,7 @@ test "usage names each account as the accounts' list does" {
   let core = pps_core()
   let rows = "{\"rows\":[{\"day\":\"1970-01-01\",\"person\":\"lin@example.com\",\"chat\":\"c-1\",\"profile\":\"zed\",\"model\":\"claude-opus-5-5\",\"cost\":1.5,\"calls\":2,\"input\":10,\"cacheRead\":0,\"cacheWrite\":0,\"output\":5}]}"
   let _ = store::upsert_station_doc(core.db, ch_st("st1"), "usage", rows, confirmed=Some(1000L))
-  let v = core.usage_topic_value(protocol::Topic::{ name: "usage", params: [("scope", base_codec::json_str(CH_WS)), ("days", base_codec::json_int(7)), ("all", base_codec::json_bool(true))] }, false)
+  let v = uv_said(core.usage_topic_value(protocol::Topic::{ name: "usage", params: [("scope", base_codec::json_str(CH_WS)), ("days", base_codec::json_int(7)), ("all", base_codec::json_bool(true))] }, false))
   let mut seen = ""
   for l in present::cj_arr(v, "lists") {
     if ch_s(l, "key") == "profiles" {

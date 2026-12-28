@@ -32,29 +32,29 @@ fn stories_u12(_tips : sf::TipLayer) -> Array[Story] {
           let len : Int = states.length()
           ["已打开", "草稿", "已合并", "已关闭"][idx % len]
         }, fn() { "AFK-surf/monoid #7279" }, fn() { "5 分钟前" }, fn() { "修好站点在金丝雀版本上的几处问题：助手、交接、时钟与日志" }, fn() {
-          [.Person("zuozijian", ""), .Size(128, 46), .Chip("12 个文件"), .Checks("passed", "18 项检查通过")]
+          [.Person("zhou-yuan", ""), .Size(128, 46), .Chip("12 个文件"), .Checks("passed", "18 项检查通过")]
         }, fn(e) { sfbase::peek_copy_node(e, fn() { "https://github.com/AFK-surf/monoid/pull/7279" }, "common.link.copy", story_copied) }, loc="src/sfstorybook/stories_u12.mbt:35:15-60:16@stillfail")
       })
       sf::button_node(card, fn() { "切换状态" }, fn() { state.set(state.get() + 1) }, tone=.Ghost, loc="src/sfstorybook/stories_u12.mbt:62:13-62:100@stillfail") |> ignore
     }), ("文件 File", fn(card) {
       story_peek_room(card, fn(b) {
         sfbase::peek_rich_node(b, fn(rich) {
-          sfbase::peek_file_head_node(rich, fn() { "peeks_node.mbt:42" }, fn() { false }, fn() {
-            "~/monoid/apps/mbui/src/sfpages/peeks_node.mbt"
+          sfbase::peek_file_head_node(rich, fn() { "peeks_node.pion:42" }, fn() { false }, fn() {
+            "~/monoid/pion/app/packages/sfpages/src/peeks_node.pion"
           }, fn() { "3 分钟前" }, loc="src/sfstorybook/stories_u12.mbt:70:17-72:37@stillfail")
           rich.box(fn(l) {
             sfbase::peek_file_lines_node(l, fn() { 41 }, fn() { ["  let hand = @sf.hover_card_node(", "    tips,", "    row,"] }, fn() { Some(42) }, fn() { [] }, loc="src/sfstorybook/stories_u12.mbt:74:19-80:20@stillfail")
           }, loc="src/sfstorybook/stories_u12.mbt:73:17-81:19@stillfail")
           |> ignore
           sfbase::peek_file_foot_node(rich, fn() { "18 KB" }, fn(f) {
-            sfbase::peek_copy_node(f, fn() { "~/monoid/apps/mbui/src/sfpages/peeks_node.mbt" }, "web-main.preview.copyPath", story_copied)
+            sfbase::peek_copy_node(f, fn() { "~/monoid/pion/app/packages/sfpages/src/peeks_node.pion" }, "web-main.preview.copyPath", story_copied)
           }, loc="src/sfstorybook/stories_u12.mbt:83:17-85:19@stillfail")
         }, loc="src/sfstorybook/stories_u12.mbt:69:15-86:17@stillfail")
       })
     }), ("目录 Folder", fn(card) {
       story_peek_room(card, fn(b) {
         sfbase::peek_rich_node(b, fn(rich) {
-          sfbase::peek_file_head_node(rich, fn() { "sfpages" }, fn() { true }, fn() { "~/monoid/apps/mbui/src/sfpages/" }, fn() {
+          sfbase::peek_file_head_node(rich, fn() { "sfpages" }, fn() { true }, fn() { "~/monoid/pion/app/packages/sfpages/src/" }, fn() {
             ""
           }, loc="src/sfstorybook/stories_u12.mbt:95:17-97:19@stillfail")
           rich.box(fn(l) {

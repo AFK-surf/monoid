@@ -1,0 +1,516 @@
+// The line of a chat at work (`live` topic, `activity.now`) as its station's streams come and go: what a stream tells as
+// it opens is all that counts of the commands told before it, whatever a session's summary says and whenever that comes.
+import "base_codec"
+import "effect"
+import "present"
+import "prop"
+import "sqlite_shell"
+import "store"
+
+/// A `steps` message of `k1`: its commands in flight, each cut short as its station keeps them, by its station's clock.
+fn ll_steps(ids : Array[String], model : Bool) -> String {
+  let steps : Array[String] = []
+  for id in ids {
+    steps.push("{\"id\":\"" + id + "\",\"step\":\"tool\",\"tool\":\"Bash\",\"input\":\"{\\\"command\\\":\\\"echo " + id + "\\\"}\",\"startedAt\":1}")
+  }
+  if model { steps.push("{\"id\":\"m\",\"step\":\"thinking\",\"startedAt\":1}") }
+  "\"steps\",\"steps\":[" + steps.join(",") + "],\"phase\":{\"phase\":\"" + (if model { "responding" } else { "working" }) + "\",\"elapsedMs\":0}"
+}
+
+fn ll_live(message : String) -> String {
+  "event: live\ndata: {\"key\":\"k1\",\"type\":" + message + "}\n\n"
+}
+
+/// A command's step as it begins, with all its words.
+fn ll_start(id : String) -> String {
+  "\"step\",\"event\":{\"kind\":\"start\",\"id\":\"" + id + "\",\"step\":\"tool\",\"tool\":\"Bash\",\"input\":\"{\\\"command\\\":\\\"echo " + id + " in full\\\"}\"}"
+}
+
+fn TrLine::left(self : TrLine, id : Int) -> Unit {
+  let _ = tr_wire(self.core, "{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
+  let _ = self.rt.run_ready()
+}
+
+fn TrLine::shown(self : TrLine, id : Int, key : String) -> Unit {
+  let _ = tr_sub(self.core, id, "live", key)
+  let _ = self.rt.run_ready()
+}
+
+test "live line: a turn that ended with no stream to tell it leaves its command neither then nor in the next turn" {
+  for written in [false, true] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let core = csh_core(rt, sh, "live-cold", [])
+    let live_key = fn() -> String {
+      present::hw_s(present::hw_at(present::hw_at(core.live_value(TS_ST, "k"), "activity"), "now"), "key")
+    }
+    // Turn 1: its summary says no end, its command begins on the first stream.
+    let _ = ems_ok(core.events.apply_sse_batch([ssh_session("k", 1, "running", more=",\"lastTurn\":{\"startedAt\":1}")]))
+    vs_tally(core)
+    if written {
+      core.transcript_put_db(TS_ST, "k", [
+        (0, cue_json("{\"kind\":\"user\",\"text\":\"fix it\"}")),
+        (1, cue_json("{\"kind\":\"tool_call\",\"tool\":\"Bash\",\"callId\":\"a\",\"text\":\"{}\"}")),
+      ], None)
+    }
+    core.transcript_live_told(TS_ST, cue_json("{\"key\":\"k\",\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"a\",\"step\":\"tool\",\"tool\":\"Bash\"}}"))
+    tr_must(live_key() == "a", "before the stream is cut: " + live_key())
+    // It is cut, the turn is stopped (no result is ever written), and another opens, which tells nothing of it.
+    core.live_calls_stream_opened(TS_ST)
+    tr_must(live_key() == "busy", "as another opens: " + live_key())
+    let _ = core.take_transcripts_touched()
+    // The sessions are read whole then.
+    tr_must(core.keep_session_list(TS_ST, [
+      cue_json("{\"key\":\"k\",\"transcriptLength\":2,\"turns\":1,\"process\":\"idle\",\"lastTurn\":{\"startedAt\":1,\"endedAt\":2}}"),
+    ]), "the list kept")
+    let _ = core.db.flush_soon()
+    let held = store::session_summary(core.db, TS_ST, "k").unwrap_or(base_codec::Json::Null)
+    tr_must(present::hw_num(present::hw_at(held, "lastTurn"), "endedAt") == Some(2.0), "it says that the turn is over")
+    tr_must(live_key() == "busy", "as the sessions were read: " + live_key())
+    // Turn 2.
+    let _ = ems_ok(core.events.apply_sse_batch([ssh_session("k", 1, "running", more=",\"lastTurn\":{\"startedAt\":3}")]))
+    vs_tally(core)
+    tr_must(live_key() == "busy", "as the next begins: " + live_key())
+    core.transcript_live_told(TS_ST, cue_json("{\"key\":\"k\",\"type\":\"step\",\"event\":{\"kind\":\"phase\",\"phase\":\"requesting\"}}"))
+    tr_must(live_key() == "requesting", "its first phase: " + live_key())
+    sh.dispose()
+  }
+}
+
+test "live line: a stream that takes another's place mid-command keeps its words and its start, the summary held of the turn before" {
+  let l = tr_line()
+  tr_must(l.begins("a") == "a" && l.told("\"clear\"") == "busy" && l.says(TR_TURN_OVER) == "busy", "turn 1 over")
+  let long_cmd = "echo hello_1234567890_abcdefghijklmnopqrstuvwxyz_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_end_marker"
+  let _ = l.told("\"step\",\"event\":{\"kind\":\"start\",\"id\":\"b\",\"step\":\"tool\",\"tool\":\"Bash\",\"input\":\"{\\\"command\\\":\\\"" + long_cmd + "\\\"}\"}")
+  let _ = l.says("\"process\":\"running\",\"pending\":0," + TR_TURN_OVER)
+  let n0 = l.now()
+  tr_must(present::hw_s(n0, "key") == "b" && present::hw_s(n0, "text").ends_with(long_cmd), "turn 2's command")
+  // (the first bytes of the new one say nothing yet)
+  tr_must(l.opens_again(false) == "busy", "till it tells")
+  let _ = l.told("\"steps\",\"steps\":[{\"id\":\"b\",\"step\":\"tool\",\"tool\":\"Bash\",\"input\":\"{\\\"command\\\":\\\"echo hello_1234567890_truncated\\\"}\",\"startedAt\":1}],\"phase\":{\"phase\":\"working\",\"elapsedMs\":0}")
+  let n2 = l.now()
+  tr_must(base_codec::json_eq(n0, n2), "before " + base_codec::json_stringify(n0) + ", after " + base_codec::json_stringify(n2))
+  l.core.stop()
+}
+
+test "live line: another stream that names the command in its first bytes never takes it off the line, in two pieces only between them" {
+  for cut in [false, true] {
+    for whole in [true, false] {
+      let l = tr_line()
+      let _ = l.told(ll_start("a"))
+      let was = l.now()
+      let heard : Array[String] = []
+      l.station.greets = fn(_path : String, say : (Bytes) -> Unit) -> Unit {
+        say((": connected\n\n" + (if whole { ll_live(ll_steps(["a"], false)) } else { "" })).to_bytes())
+        // (a page is told nothing before this returns)
+        heard.push(present::hw_s(l.now(), "key"))
+      }
+      let first = l.opens_again(cut)
+      tr_must(first == (if whole { "a" } else { "busy" }), "its first bytes: " + first)
+      if whole { tr_must(heard.join(",") == "a", "as they came: " + heard.join(",")) }
+      if !whole { let _ = l.told(ll_steps(["a"], false)) }
+      tr_must(base_codec::json_eq(was, l.now()), "as it was: " + base_codec::json_stringify(l.now()))
+      l.station.greets = fn(_path : String, _say : (Bytes) -> Unit) -> Unit { () }
+      l.core.stop()
+    }
+  }
+}
+
+test "live line: a chat opened again says what runs now, not what ran as it was left" {
+  for next in [false, true] {
+    let want = if next { "b" } else { "busy" }
+    // Its stream stood all the while.
+    let l = tr_line()
+    tr_must(l.told(ll_start("a")) == "a", "a command")
+    l.left(64)
+    let streams = l.station.streams.length()
+    let _ = l.told("\"clear\"")
+    if next { let _ = l.told(ll_start("b")) }
+    l.shown(65, "k1")
+    tr_must(l.station.streams.length() == streams, "no stream opened for it: " + l.station.streams.join(", "))
+    tr_must(l.names() == want, "on the same stream: " + l.names())
+    l.core.stop()
+    // It was let go of for the chats opened since, and nobody told its turn's end.
+    let l = tr_line()
+    tr_must(l.told(ll_start("a")) == "a", "a command")
+    let _ = l.told("\"timeline\",\"start\":1,\"entries\":[{\"kind\":\"tool_call\",\"tool\":\"Bash\",\"callId\":\"a\",\"text\":\"{}\"}]")
+    l.left(64)
+    for n in 0..=OPEN_KEPT {
+      l.shown(200 + n, "more" + n.to_string())
+      l.left(200 + n)
+    }
+    let last = l.station.streams[l.station.streams.length() - 1]
+    tr_must(!last.contains("open=k1"), "no longer told of: " + last)
+    l.station.greets = fn(path : String, say : (Bytes) -> Unit) -> Unit {
+      say((": connected\n\n" + (if next && path.contains("open=k1") { ll_live(ll_steps(["b"], false)) } else { "" })).to_bytes())
+    }
+    l.shown(65, "k1")
+    tr_must(l.station.streams[l.station.streams.length() - 1].contains("open=k1"), "asked of a new stream")
+    tr_must(l.names() == want, "on a new stream: " + l.names())
+    l.core.stop()
+  }
+  // One never followed before is told of as its stream opens.
+  let rt = effect::Runtime::new()
+  let station = TrStation::new()
+  let (core, sim) = tr_core(rt, station)
+  core.events.start(rt)
+  let _ = rt.run_ready()
+  station.greets = fn(path : String, say : (Bytes) -> Unit) -> Unit {
+    say((": connected\n\n" + (if path.contains("open=k1") { ll_live(ll_steps(["c"], false)) } else { "" })).to_bytes())
+  }
+  let l = TrLine::{ rt, station, core, sim }
+  l.shown(64, "k1")
+  tr_must(l.names() == "c", "from its first value on: " + l.names())
+  l.core.stop()
+}
+
+// ── the line against a station and an agent, whatever comes between ──
+
+struct LlCall {
+  id : String
+  // Whether a step says that it began, and one that it ended (a few of Codex's do neither); its station's process holds
+  // it in flight.
+  starts : Bool
+  ends : Bool
+  mut held : Bool
+  mut runs : Bool
+  // Where its result is in the transcript, -1: nowhere.
+  mut result : Int
+  // What the app heard: the stream that told of it last and its place among those told, 0 where none did; whether it
+  // was told as it began, with all its words; that it is over.
+  mut told : Int
+  mut first : Int
+  mut whole : Bool
+  mut over : Bool
+}
+
+enum LlCmd {
+  /// A command begins, and a turn with it where none is under way: its start told or not, and then its end.
+  Begin(Bool, Bool)
+  /// One of those that run ends.
+  End(Int)
+  /// The model begins a step of its own.
+  Model
+  /// The turn ends, what still ran stopped: its summary comes with its end, or not yet.
+  Over(Bool)
+  /// The stream ends.
+  Cut
+  /// Another opens: once the one before ended, else for one more chat shown. What it tells first comes in two pieces.
+  Open(Bool)
+  /// The station's process is another, which knows of nothing in flight.
+  Restart
+  /// The session's summary comes on the stream, as it was so many changes ago.
+  Say(Int)
+  /// So many of its messages wait: put in the summary held, whatever turn that is of.
+  Waits(Int)
+  /// The station's sessions are read, answered so too.
+  List(Int)
+  /// What the page asked of the transcript is answered.
+  Read
+  /// The page is left, or shown again.
+  Page
+}
+
+fn ll_show(c : LlCmd) -> String {
+  "LlCmd::" + (match c {
+    LlCmd::Begin(starts, ends) => "Begin(" + starts.to_string() + ", " + ends.to_string() + ")"
+    LlCmd::End(pick) => "End(" + pick.to_string() + ")"
+    LlCmd::Model => "Model"
+    LlCmd::Over(late) => "Over(" + late.to_string() + ")"
+    LlCmd::Cut => "Cut"
+    LlCmd::Open(split) => "Open(" + split.to_string() + ")"
+    LlCmd::Restart => "Restart"
+    LlCmd::Say(back) => "Say(" + back.to_string() + ")"
+    LlCmd::Waits(n) => "Waits(" + n.to_string() + ")"
+    LlCmd::List(back) => "List(" + back.to_string() + ")"
+    LlCmd::Read => "Read"
+    LlCmd::Page => "Page"
+  })
+}
+
+fn ll_gen(rng : prop::Rng) -> Array[LlCmd] {
+  let out : Array[LlCmd] = []
+  for _ in 0..<40 {
+    out.push(match rng.below(22) {
+      0 | 1 | 2 | 3 => LlCmd::Begin(rng.below(5) > 0, rng.below(5) > 0)
+      4 | 5 => LlCmd::End(rng.below(3))
+      6 => LlCmd::Model
+      7 | 8 => LlCmd::Over(rng.chance(0.5))
+      9 | 10 => LlCmd::Cut
+      11 | 12 | 13 => LlCmd::Open(rng.chance(0.5))
+      14 => LlCmd::Restart
+      15 => LlCmd::Say(rng.below(3))
+      16 | 17 => LlCmd::List(rng.below(3))
+      18 | 19 => LlCmd::Read
+      20 => LlCmd::Waits(rng.below(2))
+      _ => LlCmd::Page
+    })
+  }
+  out
+}
+
+struct LlWorld {
+  line : TrLine
+  calls : Array[LlCall]
+  // The transcript as it is written, and every summary the session had, the last as it is.
+  written : Array[String]
+  summaries : Array[String]
+  mut at_work : Bool
+  // What its station's process holds: whether any step of the turn, whether the model's own step, that one last.
+  mut knows : Bool
+  mut model : Bool
+  // The streams there were, whether the last stands and whether it carries the chat; how the next one opens.
+  mut stream : Int
+  mut stands : Bool
+  mut carries : Bool
+  mut split : Bool
+  // The second piece is yet to come.
+  mut owes : Bool
+  // How many calls the app was told of, how many times the page was shown and other chats were, and whether it is.
+  mut tellings : Int
+  mut shows : Int
+  mut page : Bool
+  mut wrong : Option[String]
+}
+
+/// The stream that stands tells a message of the chat, if it carries it. Whether it was heard.
+fn LlWorld::tells(self : LlWorld, message : String) -> Bool {
+  let heard = self.stands && self.carries
+  if heard { let _ = self.line.told(message) }
+  heard
+}
+
+/// More of the transcript is written, how far it goes told at once.
+fn LlWorld::writes(self : LlWorld, entry : String) -> Unit {
+  self.written.push(entry)
+  let _ = self.tells("\"timeline\",\"start\":" + self.written.length().to_string() + ",\"entries\":[]")
+}
+
+fn LlWorld::heard_of(self : LlWorld, call : LlCall) -> Unit {
+  call.told = self.stream
+  if call.first == 0 {
+    self.tellings += 1
+    call.first = self.tellings
+  }
+}
+
+/// A stream opens, asked for by its path: it names what its station's process holds in flight, now or in a piece after.
+fn LlWorld::greets(self : LlWorld, path : String, say : (Bytes) -> Unit) -> Unit {
+  self.stream += 1
+  self.stands = true
+  self.carries = path.contains("open=k1")
+  self.owes = self.carries && self.knows
+  if self.owes && !self.split {
+    say((": connected\n\n" + ll_live(self.steps())).to_bytes())
+    self.named()
+  } else {
+    say(": connected\n\n".to_bytes())
+  }
+}
+
+fn LlWorld::steps(self : LlWorld) -> String {
+  let ids : Array[String] = []
+  for call in self.calls { if call.held { ids.push(call.id) } }
+  ll_steps(ids, self.model)
+}
+
+/// The app was told of what is in flight: what it was told of before and not now, or before the model's own step, is over.
+fn LlWorld::named(self : LlWorld) -> Unit {
+  self.owes = false
+  for call in self.calls {
+    if call.held { self.heard_of(call) }
+    if call.first > 0 && (!call.held || self.model) { call.over = true }
+  }
+}
+
+/// What the line may say: the last told of the commands that the stream which stands (or stood last) told of and the app
+/// does not know to be over, with all the words heard of it and since it was heard of. Where there is none, no command
+/// that any stream told of, nor one known to be over.
+fn LlWorld::looks(self : LlWorld, when : String) -> Unit {
+  let line = self.line.now()
+  let key = present::hw_s(line, "key")
+  let read = tr_rows_of(self.line.sim, tr_st(), "k1").length()
+  let mut want : Option[LlCall] = None
+  for call in self.calls {
+    if call.result >= 0 && call.result < read { call.over = true }
+    if call.told != self.stream || call.over { continue }
+    match want {
+      Some(other) if other.first > call.first => ()
+      _ => want = Some(call)
+    }
+  }
+  let right = match want {
+    Some(call) =>
+    key == call.id && present::hw_s(line, "text").ends_with("echo " + call.id + (if call.whole { " in full" } else { "" })) &&
+    present::hw_num(line, "since") == Some(if call.whole { 1795442000000.0 } else { 1.0 })
+    None => {
+      let mut none = true
+      for call in self.calls { if call.id == key && (call.first > 0 || call.over) { none = false } }
+      none
+    }
+  }
+  if !right && self.wrong.is_none() {
+    self.wrong = Some(when + ": says " + base_codec::json_stringify(line) + ", not " + (match want { Some(call) => call.id; None => "nothing told of" }))
+  }
+}
+
+fn LlWorld::summary(self : LlWorld, back : Int) -> String {
+  let at = self.summaries.length() - 1 - back
+  self.summaries[if at > 0 { at } else { 0 }]
+}
+
+/// The turn begins or ends: its summary changes.
+fn LlWorld::turns(self : LlWorld, at_work : Bool) -> Unit {
+  self.at_work = at_work
+  let n = self.summaries.length()
+  self.summaries.push("{\"key\":\"k1\",\"transcriptLength\":" + self.written.length().to_string() + ",\"turns\":" + (n / 2 + 1).to_string() + ",\"process\":\"" +
+    (if at_work { "running" } else { "idle" }) + "\",\"lastTurn\":{\"startedAt\":" + (n + 1).to_string() + (if at_work { "" } else { ",\"endedAt\":" + (n + 2).to_string() }) + "}}")
+}
+
+fn LlWorld::happens(self : LlWorld, c : LlCmd) -> Unit {
+  let l = self.line
+  match c {
+    LlCmd::Begin(starts, ends) => {
+      if !self.at_work {
+        self.writes("{\"kind\":\"user\",\"text\":\"go on\"}")
+        self.turns(true)
+      }
+      let id = "c" + self.calls.length().to_string()
+      let call = LlCall::{ id, starts, ends, held: starts, runs: true, result: -1, told: 0, first: 0, whole: false, over: false }
+      self.calls.push(call)
+      self.knows = true
+      self.model = false
+      let _ = self.tells("\"step\",\"event\":{\"kind\":\"phase\",\"phase\":\"working\"}")
+      if starts && self.tells(ll_start(id)) {
+        self.heard_of(call)
+        call.whole = true
+      }
+      self.writes("{\"kind\":\"tool_call\",\"tool\":\"Bash\",\"callId\":\"" + id + "\",\"text\":\"{}\"}")
+    }
+    LlCmd::End(pick) => {
+      let runs : Array[LlCall] = []
+      for call in self.calls { if call.runs { runs.push(call) } }
+      if runs.length() == 0 { return }
+      let call = runs[pick % runs.length()]
+      call.runs = false
+      if call.ends {
+        call.held = false
+        self.knows = true
+        if self.tells("\"step\",\"event\":{\"kind\":\"end\",\"id\":\"" + call.id + "\"}") { call.over = true }
+      }
+      call.result = self.written.length()
+      self.writes("{\"kind\":\"tool_result\",\"callId\":\"" + call.id + "\",\"ok\":true,\"text\":\"ok\"}")
+    }
+    LlCmd::Model => {
+      if !self.at_work { return }
+      self.knows = true
+      self.model = true
+      let _ = self.tells("\"step\",\"event\":{\"kind\":\"phase\",\"phase\":\"responding\"}")
+      if self.tells("\"step\",\"event\":{\"kind\":\"start\",\"id\":\"m\",\"step\":\"thinking\"}") {
+        for call in self.calls { if call.first > 0 { call.over = true } }
+      }
+    }
+    LlCmd::Over(late) => {
+      if !self.at_work { return }
+      self.turns(false)
+      let heard = self.tells("\"clear\"")
+      for call in self.calls {
+        call.runs = false
+        call.held = false
+        if heard && call.first > 0 { call.over = true }
+      }
+      self.knows = false
+      self.model = false
+      if !late { self.happens(LlCmd::Say(0)) }
+    }
+    LlCmd::Cut | LlCmd::Restart => {
+      if c is LlCmd::Restart {
+        self.knows = false
+        self.model = false
+        for call in self.calls { call.held = false }
+      }
+      if !self.stands { return }
+      self.stands = false
+      match l.station.over {
+        Some(over) => over(effect::Exit::Succeeded(()))
+        None => panic("no stream open")
+      }
+    }
+    LlCmd::Open(split) => {
+      self.split = split
+      let was = self.stream
+      if self.stands {
+        self.shows += 1
+        l.shown(100 + self.shows, "more" + self.shows.to_string())
+        l.left(100 + self.shows)
+      } else {
+        for _ in 0..<60 {
+          let _ = l.rt.run_ready()
+          if self.stream > was { break }
+          l.rt.advance(1000)
+        }
+      }
+      tr_must(self.stream > was, "another stream: " + l.station.streams.join(", "))
+    }
+    LlCmd::Say(back) => if self.stands { l.station.push("session", self.summary(back)) }
+    LlCmd::Waits(n) => if self.stands { l.station.push("session-pending", "{\"key\":\"k1\",\"pending\":" + n.to_string() + "}") }
+    LlCmd::List(back) => {
+      l.core.sessions_read(tr_st())
+      let _ = l.rt.run_ready()
+      // (what the core asked of itself as a stream opened too)
+      for asked in l.station.waiting() {
+        if asked != "GET /sessions" { continue }
+        l.station.answer("/sessions", 200, "[" + self.summary(back) + "]")
+        let _ = l.rt.run_ready()
+      }
+    }
+    LlCmd::Read => {
+      for asked in l.station.waiting() {
+        if !asked.contains("/sessions/k1/timeline?") { continue }
+        l.station.answer(asked.slice(4, asked.length()), 200, "{\"start\":0,\"end\":" + self.written.length().to_string() + ",\"entries\":[" + self.written.join(",") + "]}")
+        let _ = l.rt.run_ready()
+      }
+    }
+    LlCmd::Page => {
+      if self.page { l.left(64) } else { l.shown(64, "k1") }
+      self.page = !self.page
+    }
+  }
+}
+
+fn ll_replay(steps : Array[LlCmd]) -> Option[prop::PropFailure] {
+  let world = LlWorld::{
+    line: tr_line(), calls: [], written: [tr_entry(0)], summaries: [], at_work: false, knows: false, model: false, stream: 1, stands: true,
+    carries: true, split: false, owes: false, tellings: 0, shows: 0, page: true, wrong: None,
+  }
+  world.turns(false)
+  world.line.station.greets = fn(path : String, say : (Bytes) -> Unit) -> Unit { world.greets(path, say) }
+  let mut out : Option[prop::PropFailure] = None
+  for i in 0..<steps.length() {
+    world.happens(steps[i])
+    let _ = world.line.rt.run_ready()
+    // (what a session's events changed is told on, as its host does each frame)
+    vs_tally(world.line.core)
+    if world.owes {
+      world.looks("between the pieces")
+      let _ = world.line.told(world.steps())
+      world.named()
+    }
+    world.looks("after")
+    match world.wrong {
+      Some(why) => {
+        out = Some(prop::failure("line", why, step_index=i))
+        break
+      }
+      None => ()
+    }
+  }
+  // (the station and the core it answers hold each other)
+  world.line.station.greets = fn(_path : String, _say : (Bytes) -> Unit) -> Unit { () }
+  world.line.core.stop()
+  out
+}
+
+test "live line: it names what its station said last runs, in full and since it began, and nothing else, whatever comes between" {
+  prop::check_commands("live line", prop::config(100), ll_gen, ll_replay, ll_show)
+}

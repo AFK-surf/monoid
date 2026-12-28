@@ -61,7 +61,7 @@ pub fn comma_station_online(ws : String, raw : base_codec::Json, id : String, on
 /// The same cloud request badges as Comma's call function in the TypeScript core.
 pub fn ClientCore::comma_request_started(self : ClientCore, method : String, path : String) -> StatusWaiting {
   let label = if method == "GET" { "core-logic.status.what.read" } else { "core-logic.status.what.write" }
-  self.status_begin("", method, path, what=Some(i18n::tr(self.lang, label)), place=Some(self.brand_name_now() + " cloud"))
+  self.status_begin("", method, path, what=Some(i18n::tr(self.lang, label)), place=Some(self.brand_name_now() + " cloud"), asked=false)
 }
 
 pub fn ClientCore::comma_request_ended(self : ClientCore, wait : StatusWaiting, bytes : Int64) -> Unit {

@@ -1,4 +1,4 @@
-// Someone's referral code a page of the web app was opened with (web/src/mbui/referral.ts): taken off the address and
+// Someone's referral code a page of the web app was opened with (web/src/app/referral.ts): taken off the address and
 // kept, claimed as the account that signs in, let go of once the cloud settled it and kept through a failure on the
 // way; and the official site carrying it on to the app (website/main.js).
 import assert from "node:assert/strict";
@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import {
   claimAnswered, claimCall, claimer, KEPT_MS, normalizeReferral, pending, PENDING, REFERRAL_CLAIM, ReferralClaimer, refusedForGood, taken,
-} from "../web/src/mbui/referral.ts";
+} from "../web/src/app/referral.ts";
 
 class Storage {
   m = new Map<string, string>();

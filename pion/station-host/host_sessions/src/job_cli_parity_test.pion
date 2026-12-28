@@ -128,7 +128,8 @@ fn jcli_run_cmd(
   (code, out, err)
 }
 
-test "parity(job-cli): real stillfail-job notify special chars, screen/show exit codes, unset screen passthrough, and usage exit 2" {
+test "parity(job-cli): real stillfail-job notify special chars, screen/show exit codes, unset screen passthrough, and usage exit 2" (w : World) {
+  host_shim::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let cli = match station_sys::env_get("STILLFAIL_CLI") {
     Some(p) if p != "" && station_sys::stat_raw_err(p).is_ok() => p
@@ -175,7 +176,7 @@ test "parity(job-cli): real stillfail-job notify special chars, screen/show exit
 
   // 3) No args prints exact usage and exits 2.
   let (cu, _, eu) = jcli_run_cmd(9106L, bin_dir, base, [], None, heard, 0)
-  debug_assert(cu == 2 && eu.trim() == "usage: stillfail-job notify <words> | stillfail-job screen <command>... | stillfail-job show <command>...", "usage mismatch: code=" + cu.to_string() + " err=" + eu)
+  debug_assert(cu == 2 && eu.trim() == "usage: stillfail-job notify <words> | stillfail-job report [--outcome changed|ok|noop|failed] <words> | stillfail-job screen <command>... | stillfail-job show <command>...", "usage mismatch: code=" + cu.to_string() + " err=" + eu)
 
   host_native::sock_close(lfd)
   host_native::release_shell()

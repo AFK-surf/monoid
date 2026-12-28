@@ -1,0 +1,249 @@
+// `DriveKept::unfinished` on real SQLite: what each statement is planned as (never every `kept` row of a kind), the
+// statements read where nothing is asked to load, a kind with no file, a `wanted` that cannot be read, and parts that
+// come out of order.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+
+/// What `KEPT_THOSE` was before `wanted` was put outside its join: the same files are listed by both.
+let KUQ_THOSE_JOINED : String = "SELECT id FROM kept WHERE kind = ? AND used >= ? UNION SELECT k.id FROM kept k JOIN wanted w ON w.id = k.id WHERE k.kind = ?"
+
+/// A `DriveKept` on real SQLite, every `sql.all` it asks written down in `asked`; `KEPT_WANTED_ALL` fails while
+/// `fail_wanted[0]`, and the rows of `KEPT_UNFINISHED_PARTS_RECENT[_OPEN]` come back the other way round while `reverse_parts[0]`.
+fn kuq_kept(
+  rt : effect::Runtime,
+  asked : Array[String],
+  fail_wanted : Array[Bool],
+  reverse_parts : Array[Bool],
+) -> (DriveKept, sql::Sql) {
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" {
+        let q = cj_string(args, "sql").unwrap_or("")
+        asked.push(q)
+        if fail_wanted[0] && q == KEPT_WANTED_ALL {
+          return shell::AskResult::Err(shell::ShellError::{ message: "sqlite busy" })
+        }
+        if reverse_parts[0] && (q == KEPT_UNFINISHED_PARTS_RECENT || q == KEPT_UNFINISHED_PARTS_RECENT_OPEN) {
+          return match s.answer(op, args) {
+            shell::AskResult::Ok(base_codec::Json::Arr(rows)) => {
+              let back : Array[base_codec::Json] = []
+              let mut i = rows.length() - 1
+              while i >= 0 {
+                back.push(rows[i])
+                i -= 1
+              }
+              shell::AskResult::Ok(base_codec::json_arr(back))
+            }
+            other => other
+          }
+        }
+      }
+      s.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, "kept-unfinished-query") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open kept-unfinished-query")
+  }
+  let host = KeptSim::new(rt).drive_kept(rt).host
+  let kept = DriveKept::new(Some(db), host, fn() -> Int64 { rt.now() })
+  dl_must(kept.sql.is_some(), "drive-kept tables made on real SQLite")
+  (kept, db)
+}
+
+fn kuq_run(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Unit {
+  match db.run(q, params) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("kuq run failed: " + e.message)
+  }
+}
+
+/// A file `id` of `kind`, `size` long, read at `used`, its parts `parts` (`(at, length)`) kept.
+fn kuq_file(db : sql::Sql, id : String, kind : String, size : Int64, used : Int64, parts : Array[(Int64, Int64)]) -> Unit {
+  kuq_run(db, "INSERT INTO kept (id, kind, mtime, size, type, used) VALUES (?, ?, ?, ?, ?, ?)", [kj_str(id), kj_str(kind), kj_int(1L), kj_int(size), kj_str("video/mp4"), kj_int(used)])
+  for p in parts {
+    kuq_run(db, "INSERT INTO part (id, at, length, key) VALUES (?, ?, ?, ?)", [kj_str(id), kj_int(p.0), kj_int(p.1), kj_str(id + "#" + p.0.to_string())])
+  }
+}
+
+fn kuq_count(asked : Array[String], q : String) -> Int {
+  let mut n = 0
+  for a in asked {
+    if a == q {
+      n += 1
+    }
+  }
+  n
+}
+
+fn kuq_sums(asked : Array[String]) -> Int {
+  let mut n = 0
+  for a in asked {
+    if a.starts_with("SELECT coalesce(sum(") {
+      n += 1
+    }
+  }
+  n
+}
+
+fn kuq_ids(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> String {
+  let rows = match db.all(q, params) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic("kuq all failed: " + e.message)
+  }
+  let ids : Array[String] = []
+  for r in rows {
+    ids.push(sql::col_text(r, 0))
+  }
+  ids.sort()
+  ids.join(",")
+}
+
+fn kuq_plan(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Array[String] {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + q, params) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic("explain failed: " + e.message)
+  }
+  let out : Array[String] = []
+  for r in rows {
+    out.push(sql::col_text(r, 3))
+  }
+  out
+}
+
+test "kept unfinished: no statement walks every kept row of a kind, and the recent reads sort nothing" {
+  let rt = effect::Runtime::new()
+  let (_, db) = kuq_kept(rt, [], [false], [false])
+  for i in 0..<40 {
+    kuq_file(db, "chat/" + i.to_string(), "chat", 40L, i.to_int64(), [(0L, 10L)])
+  }
+  kuq_run(db, "INSERT INTO wanted (id, kind, size) VALUES (?, ?, ?)", [kj_str("chat/3"), kj_str("chat"), kj_int(40L)])
+  let three = [kj_str("chat"), kj_int(30L), kj_str("chat")]
+  let two = [kj_str("chat"), kj_int(30L)]
+  let plans = [
+    ("KEPT_UNFINISHED_ROWS", kuq_plan(db, KEPT_UNFINISHED_ROWS, three), false),
+    ("KEPT_UNFINISHED_PARTS", kuq_plan(db, KEPT_UNFINISHED_PARTS, three), false),
+    ("KEPT_UNFINISHED_ROWS_RECENT", kuq_plan(db, KEPT_UNFINISHED_ROWS_RECENT, two), true),
+    ("KEPT_UNFINISHED_PARTS_RECENT", kuq_plan(db, KEPT_UNFINISHED_PARTS_RECENT, two), true),
+    ("KEPT_UNFINISHED_ROWS_OPEN", kuq_plan(db, KEPT_UNFINISHED_ROWS_OPEN, three), false),
+    ("KEPT_UNFINISHED_PARTS_OPEN", kuq_plan(db, KEPT_UNFINISHED_PARTS_OPEN, three), false),
+    ("KEPT_UNFINISHED_ROWS_RECENT_OPEN", kuq_plan(db, KEPT_UNFINISHED_ROWS_RECENT_OPEN, two), true),
+    ("KEPT_UNFINISHED_PARTS_RECENT_OPEN", kuq_plan(db, KEPT_UNFINISHED_PARTS_RECENT_OPEN, two), true),
+  ]
+  for p in plans {
+    let (name, plan, recent) = p
+    let said = name + ": " + plan.join(" | ")
+    for d in plan {
+      dl_must(!(d == "SCAN kept" || d.starts_with("SCAN kept ") || d == "SCAN k" || d.starts_with("SCAN k ")), "kept is never scanned whole: " + said)
+      dl_must(!(d == "SCAN part" || d.starts_with("SCAN part ") || d == "SCAN p" || d.starts_with("SCAN p ")), "part is never scanned whole: " + said)
+      dl_must(!d.contains("kept_read (kind=?)"), "kept_read is read only by its range of used: " + said)
+      if recent {
+        dl_must(!d.contains("TEMP B-TREE"), "recent reads sort nothing: " + said)
+      }
+    }
+  }
+}
+
+test "kept unfinished: with nothing asked to load only recent files are read, a kind with none reads no parts, and whole files sum nothing" {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let (kept, db) = kuq_kept(rt, asked, [false], [false])
+  rt.advance(100000)
+  kuq_file(db, "chat/old", "chat", 40L, 10L, [(0L, 10L)])
+  kuq_file(db, "chat/whole", "chat", 40L, 90000L, [(0L, 40L)])
+  kuq_file(db, "chat/part", "chat", 40L, 90000L, [(0L, 10L)])
+  kuq_file(db, "played/whole", "played", 40L, 90000L, [(0L, 40L)])
+  asked.clear()
+  let r = kept.unfinished(["chat", "played", "file"], 50000L)
+  dl_must(r.length() == 1 && r[0].id == "chat/part" && r[0].at == 10L && r[0].length == 30L && r[0].have == 10L, "only the recent unfinished chat file")
+  dl_must(kuq_count(asked, KEPT_UNFINISHED_ROWS_RECENT_OPEN) == 3 && kuq_count(asked, KEPT_UNFINISHED_ROWS_OPEN) == 0, "rows read by kept_unfinished_read's range alone: " + asked.join(" || "))
+  dl_must(kuq_count(asked, KEPT_UNFINISHED_PARTS_RECENT_OPEN) == 2 && kuq_count(asked, KEPT_UNFINISHED_PARTS_OPEN) == 0, "parts read only of the kinds listing a file")
+  dl_must(kuq_sums(asked) == 0, "a bounded kind whose files are all whole is not summed")
+  dl_must(kept.unfinished_cache.is_some(), "the answer is kept")
+
+  // Two unfinished files of a bounded kind: summed once.
+  kuq_file(db, "played/a", "played", 40L, 95000L, [(0L, 10L)])
+  kuq_file(db, "played/b", "played", 40L, 96000L, [(0L, 20L)])
+  asked.clear()
+  let r2 = kept.unfinished(["chat", "played", "file"], 50000L)
+  dl_must(r2.length() == 3 && r2[0].id == "played/b" && r2[1].id == "played/a" && r2[2].id == "chat/part", "unfinished played files listed, the most lately read first")
+  dl_must(kuq_sums(asked) == 1, "a bounded kind is summed once however many of its files are unfinished")
+}
+
+test "kept unfinished: files asked to load are listed as before, whatever kind they were asked as" {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let (kept, db) = kuq_kept(rt, asked, [false], [false])
+  rt.advance(100000)
+  kuq_file(db, "chat/recent", "chat", 40L, 90000L, [(0L, 10L)])
+  kuq_file(db, "chat/old-wanted", "chat", 40L, 10L, [(0L, 10L), (20L, 10L)])
+  kuq_file(db, "played/asked-as-chat", "played", 40L, 10L, [(0L, 5L)])
+  kuq_file(db, "chat/old", "chat", 40L, 10L, [(0L, 10L)])
+  kept.want("chat/old-wanted", "chat", 40L)
+  kept.want("played/asked-as-chat", "chat", 40L)
+  kept.want("chat/none-kept", "chat", 30L)
+  for kind in ["chat", "played"] {
+    for since in [0L, 50L, 50000L, 200000L] {
+      let three = [kj_str(kind), kj_int(since), kj_str(kind)]
+      dl_must(kuq_ids(db, KEPT_UNFINISHED_ROWS, three) == kuq_ids(db, "SELECT id, mtime, size, used FROM kept WHERE id IN (" + KUQ_THOSE_JOINED + ")", three), "the same files listed for " + kind + " since " + since.to_string())
+      dl_must(kuq_ids(db, KEPT_UNFINISHED_PARTS, three) == kuq_ids(db, "SELECT id, at, length FROM part WHERE id IN (" + KUQ_THOSE_JOINED + ") ORDER BY id, at", three), "the same parts listed for " + kind + " since " + since.to_string())
+    }
+  }
+  asked.clear()
+  let r = kept.unfinished(["chat", "played"], 50000L)
+  dl_must(kuq_count(asked, KEPT_UNFINISHED_ROWS_OPEN) == 2 && kuq_count(asked, KEPT_UNFINISHED_ROWS_RECENT_OPEN) == 0, "with files asked to load, they are read too")
+  let said : Array[String] = []
+  for u in r {
+    said.push(u.kind + ":" + u.id + "@" + u.at.to_string() + "+" + u.length.to_string() + (if u.wanted { "!" } else { "" }))
+  }
+  // (the file asked as a chat's but kept as played is listed under both kinds, as it was)
+  dl_must(
+    said.join(",") == "chat:chat/none-kept@0+30!,chat:played/asked-as-chat@0+40!,chat:chat/old-wanted@10+10!,played:played/asked-as-chat@5+35!,chat:chat/recent@10+30",
+    "files asked to load first, then the recent: " + said.join(","),
+  )
+}
+
+test "kept unfinished: a wanted table that cannot be read is never taken as empty nor kept" {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let fail_wanted = [true]
+  let (kept, db) = kuq_kept(rt, asked, fail_wanted, [false])
+  rt.advance(100000)
+  kuq_file(db, "chat/old-wanted", "chat", 40L, 10L, [(0L, 10L)])
+  kept.want("chat/old-wanted", "chat", 40L)
+  asked.clear()
+  let r = kept.unfinished(["chat"], 50000L)
+  dl_must(r.length() == 0 && kept.unfinished_cache.is_none(), "nothing kept of a read that failed")
+  dl_must(kuq_count(asked, KEPT_UNFINISHED_ROWS_OPEN) == 1 && kuq_count(asked, KEPT_UNFINISHED_ROWS_RECENT_OPEN) == 0, "the recent-only read is not taken where wanted failed")
+  fail_wanted[0] = false
+  asked.clear()
+  let r2 = kept.unfinished(["chat"], 50000L)
+  dl_must(r2.length() == 1 && r2[0].id == "chat/old-wanted" && r2[0].wanted && kept.unfinished_cache.is_some(), "read again, the file asked to load comes back")
+}
+
+test "kept unfinished: parts out of order give the same gap and bytes kept" {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let reverse = [true]
+  let (kept, db) = kuq_kept(rt, asked, [false], reverse)
+  rt.advance(100000)
+  kuq_file(db, "chat/holes", "chat", 100L, 90000L, [(0L, 10L), (5L, 15L), (30L, 10L), (60L, 40L)])
+  let r = kept.unfinished(["chat"], 50000L)
+  dl_must(kuq_count(asked, KEPT_UNFINISHED_PARTS_RECENT_OPEN) == 1, "parts read by the recent read")
+  dl_must(r.length() == 1 && r[0].at == 20L && r[0].length == 10L && r[0].have == 70L, "first gap 20..30 and 70 bytes kept from reversed parts")
+  reverse[0] = false
+  kuq_run(db, "UPDATE kept SET used = used + 1 WHERE id = ?", [kj_str("chat/holes")])
+  let r2 = kept.unfinished(["chat"], 50000L)
+  dl_must(r2.length() == 1 && r2[0].at == 20L && r2[0].length == 10L && r2[0].have == 70L, "the same in SQLite's own order")
+  let of = [(30L, 1L), (0L, 2L), (20L, 3L), (0L, 4L)]
+  kept_parts_in_order(of)
+  dl_must(of[0].0 == 0L && of[1].0 == 0L && of[2].0 == 20L && of[3].0 == 30L && of[0].1 == 2L && of[1].1 == 4L, "insertion sort by at, stable")
+}

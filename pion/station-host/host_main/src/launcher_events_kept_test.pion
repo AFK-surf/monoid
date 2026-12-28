@@ -1,0 +1,146 @@
+// What the launcher and a crash left goes from its file to the cloud however the stations in between end
+// (launcher_events.pion, host_upkeep's log_export_unsent.pion): never lost, and not said again once it is there.
+import "base_codec"
+import "host_shim"
+import "host_upkeep"
+import "station_sys"
+
+let LK_ENROLLED : String = "{\"station\":\"st1\"}"
+let LK_EVENT : String = "{\"at\":1795091426000,\"kind\":\"handoff_failed\",\"level\":\"warn\",\"reason\":\"no answer\"}\n"
+let LK_CRASH : String = "{\"at\":1795091427000,\"pid\":7,\"version\":\"0.1.1\",\"origin\":\"actorWatch\",\"error\":\"stood still\"}\n"
+
+fn lk_put(path : String, text : String) -> Unit {
+  le_assert(station_sys::write_file_atomic(path, text.to_bytes()), "write " + path)
+}
+
+fn lk_root(tag : String, cloud : Option[String]) -> String {
+  let data = le_tmp(tag)
+  le_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
+  match cloud { Some(text) => lk_put(data + "/mesh/cloud.json", text); None => () }
+  data
+}
+
+fn lk_done(data : String) -> Unit {
+  for dir in ["/run/log-unsent", "/run", "/mesh", ""] {
+    for name in le_dir_entries(data + dir) { let _ = station_sys::unlink(data + dir + "/" + name) }
+    let _ = station_sys::rmdir(data + dir)
+  }
+}
+
+// A station that starts and says what was left. Dropped without a stop, it is one killed.
+fn lk_start(data : String) -> host_upkeep::LogExportHandle {
+  let h = host_upkeep::new_log_export_handle(data, "0.1.2", "/home/lin", "linux", "x64", "pion", "station")
+  host_upkeep::set_station_log(Some(h))
+  say_what_was_left(h, data, 1795091500000L)
+  host_upkeep::set_station_log(None)
+  h
+}
+
+// One round of its exporter: each line that reached the cloud, as `message event`.
+fn lk_round(h : host_upkeep::LogExportHandle, answer : host_upkeep::LogSendResult) -> Array[String] {
+  let said : Array[String] = []
+  let list = fn(v : Option[base_codec::Json]) -> Array[base_codec::Json] {
+    match v { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+  }
+  let words = fn(v : Option[base_codec::Json]) -> String {
+    match v {
+      Some(o) => match base_codec::json_get(o, "stringValue") { Some(base_codec::Json::Str(t)) => t; _ => "" }
+      None => ""
+    }
+  }
+  let _ = host_upkeep::drain_handle_with(h, fn() -> Int64 { 1795091600000L }, 0L, fn(body : String, _ : Int64, _ : Int) -> host_upkeep::LogSendResult {
+    let doc = match base_codec::json_parse(body) { Ok(d) => d; Err(_) => panic("a batch that is no JSON") }
+    for of_resource in list(base_codec::json_get(doc, "resourceLogs")) {
+      for of_scope in list(base_codec::json_get(of_resource, "scopeLogs")) {
+        for r in list(base_codec::json_get(of_scope, "logRecords")) {
+          let mut event = ""
+          for a in list(base_codec::json_get(r, "attributes")) {
+            if base_codec::json_get(a, "key") is Some(base_codec::Json::Str("log.event")) { event = words(base_codec::json_get(a, "value")) }
+          }
+          said.push(words(base_codec::json_get(r, "body")) + " " + event)
+        }
+      }
+    }
+    answer
+  })
+  said
+}
+
+test "launcher events kept: a station killed before its log goes leaves them to the next, which says each once" (w : World) {
+  station_sys::set_world(w)
+  let data = lk_root("kept-killed", Some(LK_ENROLLED))
+  lk_put(data + "/run/launcher-events.jsonl", LK_EVENT)
+  lk_put(data + "/run/node-crash.json", LK_CRASH)
+  let _ = lk_start(data)
+  let next = lk_start(data)
+  let said = lk_round(next, host_upkeep::LogSendResult::Sent)
+  le_assert(said.length() == 2, "both reach the cloud: " + said.length().to_string())
+  le_assert(said[0].starts_with("handoff_failed ") && said[1].starts_with("previous process ended with fatal error "), "each as itself: " + said[0])
+  le_assert(lk_round(next, host_upkeep::LogSendResult::Sent).length() == 0, "once")
+  le_assert(lk_round(lk_start(data), host_upkeep::LogSendResult::Sent).length() == 0, "nor again by the one after")
+  lk_done(data)
+}
+
+test "launcher events kept: a file taken by a process that ended before it said it is said by the next" (w : World) {
+  station_sys::set_world(w)
+  let data = lk_root("kept-taken", Some(LK_ENROLLED))
+  lk_put(data + "/run/launcher-events.4242.jsonl", LK_EVENT)
+  // (one before it with this process's own number: the new file is not put over it)
+  lk_put(data + "/run/node-crash." + host_shim::pid().to_string() + ".json", LK_CRASH)
+  lk_put(data + "/run/node-crash.json", LK_CRASH.replace("0.1.1", "0.1.3"))
+  let said = lk_round(lk_start(data), host_upkeep::LogSendResult::Sent)
+  le_assert(said.length() == 3, "all three: " + said.length().to_string())
+  le_assert(le_dir_entries(data + "/run/log-unsent").length() == 0 && le_dir_entries(data + "/run").length() == 1, "no file is left")
+  lk_done(data)
+}
+
+test "launcher events kept: said again while the cloud does not take it, with the same event" (w : World) {
+  station_sys::set_world(w)
+  let data = lk_root("kept-again", Some(LK_ENROLLED))
+  lk_put(data + "/run/launcher-events.jsonl", LK_EVENT)
+  let first = lk_round(lk_start(data), host_upkeep::LogSendResult::Retryable("no answer"))
+  let again = lk_round(lk_start(data), host_upkeep::LogSendResult::Sent)
+  le_assert(first.length() == 1 && again.length() == 1, "tried by both")
+  le_assert(first[0] == again[0] && first[0].length() == "handoff_failed ".length() + 16, "the same event: " + first[0] + " and " + again[0])
+  lk_done(data)
+}
+
+test "launcher events kept: with logs turned off they are neither sent nor kept" (w : World) {
+  station_sys::set_world(w)
+  let data = lk_root("kept-off", Some(LK_ENROLLED))
+  lk_put(data + "/config.json", "{\"telemetry\":{\"logs\":false}}")
+  lk_put(data + "/run/launcher-events.jsonl", LK_EVENT)
+  lk_put(data + "/run/launcher-events.4242.jsonl", LK_EVENT)
+  let off = lk_start(data)
+  lk_put(data + "/config.json", "{}")
+  le_assert(lk_round(off, host_upkeep::LogSendResult::Sent).length() == 0, "nothing goes, turned on after")
+  le_assert(lk_round(lk_start(data), host_upkeep::LogSendResult::Sent).length() == 0, "nor from the next")
+  lk_done(data)
+}
+
+test "launcher events kept: before the station is enrolled they wait for it, and go as that station's" (w : World) {
+  station_sys::set_world(w)
+  let data = lk_root("kept-enrol", None)
+  lk_put(data + "/run/launcher-events.jsonl", LK_EVENT)
+  let h = lk_start(data)
+  le_assert(lk_round(h, host_upkeep::LogSendResult::Sent).length() == 0, "not before")
+  lk_put(data + "/mesh/cloud.json", LK_ENROLLED)
+  let mut sent = ""
+  let _ = host_upkeep::drain_handle_with(h, fn() -> Int64 { 1795091600000L }, 0L, fn(body : String, _ : Int64, _ : Int) -> host_upkeep::LogSendResult {
+    sent = sent + body
+    host_upkeep::LogSendResult::Sent
+  })
+  le_assert(sent.contains("handoff_failed") && sent.contains("{\"key\":\"stillfail.station\",\"value\":{\"stringValue\":\"st1\"}}"), "as st1's: " + sent)
+  le_assert(lk_round(lk_start(data), host_upkeep::LogSendResult::Sent).length() == 0, "once")
+  lk_done(data)
+}
+
+test "launcher events kept: where nothing can be written they go at once, and the file stays for the next" (w : World) {
+  station_sys::set_world(w)
+  let data = lk_root("kept-full", Some(LK_ENROLLED))
+  lk_put(data + "/run/launcher-events.jsonl", LK_EVENT)
+  lk_put(data + "/run/log-unsent", "not a directory")
+  le_assert(lk_round(lk_start(data), host_upkeep::LogSendResult::Sent).length() == 1, "sent")
+  le_assert(le_dir_entries(data + "/run").contains("launcher-events.jsonl"), "and not let go of")
+  lk_done(data)
+}

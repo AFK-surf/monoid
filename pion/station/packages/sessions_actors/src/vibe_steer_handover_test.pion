@@ -1,0 +1,93 @@
+import "base_codec"
+import "effect"
+import "sessions_core"
+
+fn vibe_handover_input(n : Int, apart : Bool) -> Delivery {
+  let thread = sessions_core::jint(7)
+  let entry = sessions_core::jint(n)
+  let apart_value = sessions_core::jbool(apart)
+  let handed = base_codec::json_obj([("thread", thread), ("n", entry), ("apart", apart_value)])
+  Delivery::{
+    pending: [base_codec::json_obj([
+      ("thread", thread), ("n", entry), ("apart", apart_value),
+      ("ts", sessions_core::jstr("101." + n.to_string())), ("handed", handed),
+      ("text", sessions_core::jstr("message body stays out of the snapshot")),
+    ])],
+    text: "message body stays out of the snapshot",
+    widgets: base_codec::json_null(),
+  }
+}
+
+fn vibe_handover_write(s : NodeScript, a : Actor, g : Agent, d : Delivery) -> Unit {
+  let cur = s.actors.current
+  cur.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cur.enqueue_k(a, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      cur.pump_steer_k(a, g, Some(g), d, tk)
+    }, k)
+  })
+  s.drive(sr_ok_handler)
+}
+
+fn vibe_handover_read(s : NodeScript, key : String, generation : Int) -> Unit {
+  s.actors.heard(
+    "{\"event\":{\"type\":\"steerRead\"},\"actor\":\"" + key + "\",\"generation\":" + generation.to_string() + ",\"now\":2000}",
+    s.disp,
+  )
+  s.drive(sr_ok_handler)
+}
+
+fn vibe_handover_unread_refs(a : Actor) -> String {
+  let refs : Array[base_codec::Json] = []
+  for i in 0..<a.steered_unread.length() {
+    refs.push(sessions_core::field_of(a.steered_unread[i].handed, "n"))
+  }
+  base_codec::json_stringify(base_codec::json_arr(refs))
+}
+
+test "vibe handover preserves accepted unread batches in order" {
+  let first = r2_new()
+  let a = first.actors.actor("vibe-a", "vibe")
+  let agent = Agent::{ generation: 1, handle: 4 }
+  a.agent = Some(agent)
+  a.turn = Some(sr_make_turn("vibe-turn", None))
+  a.phase = "running"
+  vibe_handover_write(first, a, agent, vibe_handover_input(10, false))
+  vibe_handover_read(first, "vibe-a", 1)
+  vibe_handover_write(first, a, agent, vibe_handover_input(11, true))
+  vibe_handover_write(first, a, agent, vibe_handover_input(12, false))
+  assert_run(vibe_handover_unread_refs(a) == "[11,12]", "two written batches are still unread")
+
+  // A delivery prepared behind the two accepted batches must stay out of the snapshot.
+  let preparing = vibe_handover_input(13, false).pending[0]
+  a.unread.push(preparing)
+  a.unread_preparing = 1
+  a.steered_seq = a.steered_seq + 1
+  a.steered_unread.push(SteeredUnread::{ seq: a.steered_seq, handed: sessions_core::field_of(preparing, "handed") })
+  a.steered_unread_preparing = 1
+
+  let snapshot = first.actors.current.snapshot(a)
+  let expected = "[[{\"thread\":7,\"n\":11,\"apart\":true,\"ts\":null}],[{\"thread\":7,\"n\":12,\"apart\":false,\"ts\":\"101.12\"}]]"
+  let wire = sessions_core::field_of(snapshot, "vibeSteerBatches")
+  assert_run(base_codec::json_stringify(wire) == expected, "handover contains only accepted message references")
+
+  let next = r2_new()
+  let b = next.actors.actor("vibe-b", "vibe")
+  let new_agent = Agent::{ generation: 2, handle: 5 }
+  next.actors.current.adopt(
+    b, snapshot,
+    base_codec::json_obj([("generation", sessions_core::jint(2)), ("handle", sessions_core::jint(5))]),
+    sessions_core::jstr("profile"),
+    base_codec::json_obj([("runtime", sessions_core::jstr("vibe"))]),
+  )
+  assert_run(b.steer_batches.length() == 2 && b.unread.length() == 1, "restored two batches and one visible unread")
+  assert_run(vibe_handover_unread_refs(b) == "[11,12]", "restored both accepted message references")
+  vibe_handover_write(next, b, new_agent, vibe_handover_input(14, false))
+  vibe_handover_read(next, "vibe-b", 2)
+  assert_run(vibe_handover_unread_refs(b) == "[12,14]" && b.unread.length() == 2, "the first Read clears only the old letter")
+  vibe_handover_read(next, "vibe-b", 2)
+  assert_run(vibe_handover_unread_refs(b) == "[14]" && b.unread.length() == 1, "the second Read clears only the second old batch")
+  vibe_handover_read(next, "vibe-b", 2)
+  assert_run(b.steered_unread.length() == 0 && b.unread.length() == 0, "the third Read clears the new batch")
+  let empty = next.actors.current.snapshot(b)
+  assert_run(!is_some(sessions_core::jget(empty, "vibeSteerBatches")), "a settled turn carries no steering state")
+}

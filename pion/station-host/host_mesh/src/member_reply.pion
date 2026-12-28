@@ -4,7 +4,7 @@ import "mesh_door"
 import "mesh_wire"
 import "station_common"
 
-enum MemberStep { Credentials; CredentialRead; CredentialWrite; CredentialStopped; NextAsk; AskRead(Int64); AskStopped(Int64); DiscardRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); ZstdWhole(Int64, Int, String, String); StreamZstdOpen(Int64); StreamZstdPush(Int64, Bool); StreamWrite(Int64); StreamEnd(Int64); DuplexRead(Int64); DuplexWrite(Int64); DuplexEnd(Int64); DuplexMedia(Int64,Channel[Bool]); DuplexPathsReply(Channel[String]); ReverseOpen(Int64); Closing }
+enum MemberStep { Credentials; OlderAnswers; CredentialRead; CredentialWrite; CredentialStopped; NextAsk; AskRead(Int64); AskStopped(Int64); DiscardRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); ZstdWhole(Int64, Int, String, String); StreamZstdOpen(Int64); StreamZstdPush(Int64, Bool); StreamWrite(Int64); StreamEnd(Int64); DuplexRead(Int64); DuplexWrite(Int64); DuplexEnd(Int64); DuplexMedia(Int64,Channel[Bool]); DuplexPathsReply(Channel[String]); ReverseOpen(Int64); PhoneAnswers(Int64); ClosedWhy; Closing }
 
 struct MemberCall {
   conn : Int64
@@ -66,6 +66,7 @@ fn Plane::member_told(self : Plane, token : Int64, status : Int, kind : String, 
     }
     None => ()
   }
+  if self.local_told(token, status, kind, body) { return }
   match self.hub.members.get(token) {
     Some(id) => {
       self.hub_result(self.hub.streams[id], status, kind, body, true, true)
@@ -92,7 +93,14 @@ fn Plane::members_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
     )
     if actions.length() > 0 { self.member_actions(door, actions) }
   }
+  for conn in self.members.closing_why.keys() {
+    let (until, said) = self.members.closing_why[conn]
+    if until > now { continue }
+    match self.members.doors.get(conn) { Some(door) => self.member_close(door, 0, if said != "" { said } else { "closed" }); None => { let _ = self.members.closing_why.remove(conn) } }
+  }
   self.members.builds.tick(self.client.store, now, secs)
+  self.local_tick(now)
+  self.phone_beats_tick(now)
   for token in self.members.asked.keys() {
     let a = self.members.asked[token]
     if a.deadline <= now {
@@ -121,41 +129,50 @@ fn is_member_read(method : String, api : String) -> Bool {
 
 // Hands an admitted member request to the sessions actor sink and watches `istream.stopped` on reads so per-stream
 // resets (`stream.reset(0)`) cancel the in-flight read without closing the parent connection (serve.ts `answerRequest`).
-fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : Viewer, method : String, api : String, headers : String, body : String, want_zstd : Bool, now : Int64) -> Unit {
-  let (queue, wake) = match self.members.sink { Some(s) => s; None => { self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return } }
-  if queue.full() { self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is busy; try again shortly\"}"); return }
+fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : Viewer, method : String, api : String, headers : String, body : String, want_zstd : Bool, is_preview : Bool, want_wire_zstd : Bool, now : Int64) -> Unit {
+  let came = MemberCame::now(self.conn_via(door.conn))
+  let (queue, wake) = match self.members.sink { Some(s) => s; None => { self.message_refused(method, api, headers, came, "starting"); self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return } }
+  if queue.full() { self.message_refused(method, api, headers, came, "busy"); self.warn_member_busy(self.conn_via(door.conn), api, queue); self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is busy; try again shortly\"}"); return }
   self.serial -= 1L
   let token = self.serial
   let cancel = host_runtime::CancelToken::new()
   let gone = AtomicInt::new(0)
-  self.members.asked.set(token, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer), zstd: want_zstd, cancel: cancel, gone: gone })
-  let ask = MemberAsk::{ viewer: viewer, method: method, path: api, headers: headers, body: body, token: token, inbox: self.inbox, once: None, cancel: cancel, gone: gone }
+  self.members.asked.set(token, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer), zstd: want_zstd, is_preview: is_preview, wire_zstd: want_wire_zstd, cancel: cancel, gone: gone })
+  let ask = MemberAsk::{ viewer: viewer, method: method, path: api, headers: headers, body: body, token: token, inbox: self.inbox, completion: None, once: None, cancel: cancel, gone: gone, came }
   let note = MemberNote::Asked(ask)
   if queue.put(note) {
-    if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+    if wake != 0L { unsafe { sth_push_sys(wake, ptr_null(), 0L) } }
     if is_member_read(method, api) {
       self.member_issue(door.conn, AskStopped(token), mesh_door::direct_istream_stopped(sid))
     }
   } else {
     host_runtime::cancel(cancel)
     let _ = self.members.asked.remove(token)
+    self.message_refused(method, api, headers, came, "stopping")
     self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is stopping\"}")
   }
 }
 
-// A device reset or stopped reading its request stream while the read was still in flight: cancel it, reset the
-// server-side stream handle so neither `Handle::IStream` nor front `f.socks` leaks until connection close, and release
-// the stream slot while keeping the parent connection open. Late completions after normal reply are clean no-ops.
-fn Plane::member_ask_stopped(self : Plane, door : Door, token : Int64) -> Unit {
+// `istream.stopped` answered for a read. While the read is still in flight: cancel it, reset the server-side stream
+// handle so neither `Handle::IStream` nor front `f.socks` leaks until connection close, and release the stream slot
+// while keeping the parent connection open. A reply already told as it goes is cut the same way, but only where the
+// device let its stream go (`code`): with nothing more to write, no write would ever fail and say so, and the request
+// would keep its place on the connection and in the part that serves it until the connection closed. A reply that was
+// taken whole answers with no code, perhaps before its own finish is heard, and ends as it would have. Late completions
+// after normal reply are clean no-ops.
+fn Plane::member_ask_stopped(self : Plane, token : Int64, code : Option[Int64] = None) -> Unit {
   match self.members.asked.get(token) {
     Some(asked) => {
       host_runtime::cancel(asked.cancel)
       let _ = self.members.asked.remove(token)
       let _ = self.issue(mesh_door::direct_istream_reset(asked.stream, 0))
-      door.state.finish_request_stream(asked.stream)
+      if let Some(door) = self.members.doors.get(asked.conn) { door.state.finish_request_stream(asked.stream) }
       self.emit_ask_gone(token, asked.gone)
     }
-    None => ()
+    None => {
+      if code.is_none() { return }
+      if let Some(st) = self.members.streams.get(token) { self.stream_cut(token, st) }
+    }
   }
 }
 
@@ -173,6 +190,7 @@ fn Plane::members_changed(self : Plane, secs : Int64) -> Unit {
     }
   }
   self.peer_duplex_check(secs)
+  self.recheck_forwards(secs)
   self.peer_exchanges_check(secs)
   self.tell_plane_locks(secs)
   self.ask_needed_person_locks(secs)
@@ -186,6 +204,12 @@ pub fn PlaneInbox::watch_member_authority(self : PlaneInbox, to : RosterLatch) -
 
 pub fn MemberAsk::read_more(self : MemberAsk) -> Bool {
   self.inbox.input.send(PlaneMessage::ReadyForMore(self.token))
+}
+
+pub fn MemberAsk::try_read_more(self : MemberAsk) -> Bool {
+  if self.inbox.input.try_send(PlaneMessage::ReadyForMore(self.token)) { return true }
+  self.inbox.mark_drop_streams([self.token])
+  false
 }
 
 // A batch page reads with the original member and headers, through the same scope checks as a single GET.
@@ -236,4 +260,36 @@ fn Plane::member_after_control_write(self : Plane, door : Door) -> Unit {
   if !door.state.is_closed() && !door.state.is_pending_close() && self.members.doors.contains(door.conn) {
     self.member_issue(door.conn, CredentialRead, mesh_door::direct_istream_read(door.control))
   }
+}
+
+// How long why a device closed its connection is waited for before its end is said without it.
+let CLOSED_WHY_MS : Int64 = 2000L
+
+// A door whose next stream will not come: why its connection closed asked of the endpoint (the shell's or the front's
+// `conn.closed`), its end said once that answers or in `CLOSED_WHY_MS` (`error`: what the accept said, if anything).
+fn Plane::member_ask_why(self : Plane, door : Door, error : String) -> Unit {
+  if self.members.closing_why.contains(door.conn) { return }
+  // timer: a deadline on the endpoint's answer
+  self.members.closing_why.set(door.conn, (clock_monotonic_us() / 1000L + CLOSED_WHY_MS, error))
+  self.member_issue(door.conn, ClosedWhy, mesh_door::ShellEnvelope::{ op: "conn.closed", args: base_codec::json_obj([("id", base_codec::json_int64(door.conn))]), bytes: None })
+}
+
+// What a device's connection ended for, as `conn.closed` said it (`{kind, reason, text}`): the reason the device
+// closed it with (mesh-lines.test.ts `why`), else the endpoint's words, else what the accept `said`, else "closed".
+fn closed_why(d : host_shim::ShellDone, said : String) -> String {
+  let none = if said != "" { said } else { "closed" }
+  if d.error != "" { return none }
+  let info = decoded(d.json)
+  let kind = station_common::json_str_field(info, "kind").unwrap_or("")
+  let reason = station_common::json_str_field(info, "reason").unwrap_or("")
+  let text = station_common::json_str_field(info, "text").unwrap_or("")
+  if kind == "application" && reason != "" { return reason }
+  if text != "" { return text }
+  if reason != "" { return reason }
+  none
+}
+
+fn Plane::member_closed_why(self : Plane, door : Door, d : host_shim::ShellDone) -> Unit {
+  let said = match self.members.closing_why.get(door.conn) { Some(w) => w.1; None => "" }
+  self.member_close(door, 0, closed_why(d, said))
 }

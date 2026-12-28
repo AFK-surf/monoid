@@ -1,0 +1,52 @@
+// The archive names a chat no one named as a new chat in the viewer's words, and finds it only by its own words: the
+// placeholder is no text of it; a chat named 新对话 by hand is found by that name and keeps it in every language.
+
+import "base_codec"
+import "sql"
+import "views"
+
+fn au_put(db : sql::Sql, id : String, title : String, last : String, ord : Double) -> Unit {
+  let json = "{\"id\":\"" + id + "\",\"title\":\"" + title + "\",\"last\":{\"text\":\"" + last + "\"},\"archived\":{\"at\":5000,\"by\":\"auto\"}}"
+  match db.run(
+    "INSERT INTO chat (station, id, archived, ord, thread, session, json, title, archived_at, archived_mark) VALUES (?, ?, 1, ?, ?, ?, ?, ?, 5000, 1)",
+    params=[
+      base_codec::json_str(ao_station(0)), base_codec::json_str(id), base_codec::json_num(ord), base_codec::json_int(ord.to_int()),
+      base_codec::json_str(id), base_codec::json_str(json), base_codec::json_str(title),
+    ],
+  ) {
+    sql::SqlResult::Err(e) => panic("insert: " + e.message)
+    _ => ()
+  }
+}
+
+/// The archive's items as `[id, title]`, in `lang`, of `query`.
+fn au_items(db : sql::Sql, lang : String, query : String) -> Array[(String, String)] {
+  let page = match views::project_archive(db, "ws-a", ao_briefs(1), 9000000L, query=query, lang=lang) {
+    sql::SqlResult::Ok(v) => ao_json(v)
+    sql::SqlResult::Err(e) => panic("archive: " + e.message)
+  }
+  let out : Array[(String, String)] = []
+  for day in present::cj_arr(page, "days") {
+    for item in present::cj_arr(day, "items") {
+      out.push((present::cj_text(item, "id").unwrap_or(""), present::cj_text(item, "title").unwrap_or("")))
+    }
+  }
+  out
+}
+
+test "archive: a chat no one named is a new chat in the viewer's words, found by its own words alone; one named 新对话 keeps its name" {
+  let db = ao_db("acct-archive-untitled")
+  au_put(db, "c-none", "", "deploy notes", 2.0)
+  au_put(db, "c-hand", "新对话", "other text", 1.0) // non-ui: a name given by hand
+  let zh = au_items(db, "zh", "")
+  ao_must(zh.contains(("c-none", "新对话")) && zh.contains(("c-hand", "新对话")), "zh: " + zh.length().to_string()) // non-ui: the new chat's words in Chinese
+  let en = au_items(db, "en", "")
+  ao_must(en.contains(("c-none", "New chat")) && en.contains(("c-hand", "新对话")), "en: the unnamed worded, the named kept") // non-ui: a name given by hand
+  // (the placeholder is no text of it)
+  ao_must(!au_items(db, "en", "New").contains(("c-none", "New chat")), "\"New\" finds no unnamed chat")
+  let by_name = au_items(db, "zh", "新对话") // non-ui: what a person searches
+  ao_must(by_name.length() == 1 && by_name[0] == ("c-hand", "新对话"), "新对话 finds the one named so alone: " + by_name.length().to_string()) // non-ui: a name given by hand
+  // (found by its last line: named as a new chat still)
+  let by_last = au_items(db, "en", "deploy")
+  ao_must(by_last.length() == 1 && by_last[0] == ("c-none", "New chat"), "found by its last line, a new chat")
+}

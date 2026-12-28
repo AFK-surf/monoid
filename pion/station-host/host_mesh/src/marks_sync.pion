@@ -57,12 +57,21 @@ fn MarksSyncState::new() -> MarksSyncState {
   }
 }
 
-fn marks_sync_key(ws : String, peer : String) -> String { ws + "|" + peer }
-
-fn marks_unknown_method(why : String) -> Bool {
-  let w = station_common::ascii_lower(why)
-  w.contains("unknown method") || w.contains("no such method") || w.contains("not found")
+/// Whether a step looks at the roster: something changed, or a backoff ran out for a peer not asked already (one asked
+/// is woken by its answer, never its backoff).
+fn MarksSyncState::wakes(self : MarksSyncState, now : Int64) -> Bool {
+  if self.dirty { return true }
+  for k in self.retries.keys() {
+    if self.inflight.contains(k) { continue }
+    match self.retries.get(k) {
+      Some((_, due)) if due <= now => return true
+      _ => ()
+    }
+  }
+  false
 }
+
+fn marks_sync_key(ws : String, peer : String) -> String { ws + "|" + peer }
 
 fn Plane::mark_marks_sync_dirty(self : Plane) -> Unit {
   let st = self.hub.marks_sync
@@ -90,9 +99,14 @@ fn Plane::reset_marks_sync_on_hub_change(self : Plane) -> Unit {
 }
 
 fn Plane::marks_fingerprint(self : Plane, ws : String, secs : Int64) -> String {
+  let admitted_peers = match admitted_full_membership(self.client.store, ws, secs) {
+    Some(m) => Some(membership_peer_ids(m))
+    None => None
+  }
   let ids : Array[String] = []
   for id in self.hub.marks.keys() {
-    if id == self.client.key.id || eligible(self.client.store, ws, id, secs).is_some() {
+    let ok = id == self.client.key.id || match admitted_peers { Some(ps) => ps.contains(id); None => false }
+    if ok {
       ids.push(id)
     }
   }
@@ -144,9 +158,14 @@ fn Plane::marks_newer_than(
   peer_marks : Option[Map[String, Int64]],
   secs : Int64,
 ) -> Array[(String, base_codec::Json)] {
+  let admitted_peers = match admitted_full_membership(self.client.store, ws, secs) {
+    Some(m) => Some(membership_peer_ids(m))
+    None => None
+  }
   let out : Array[(String, base_codec::Json)] = []
   for id in self.hub.marks.keys() {
-    if id == self.client.key.id || eligible(self.client.store, ws, id, secs).is_some() {
+    let ok = id == self.client.key.id || match admitted_peers { Some(ps) => ps.contains(id); None => false }
+    if ok {
       let mark = self.hub.marks[id]
       let ours_at = hub_number(mark, "at")
       let theirs_at = match peer_marks {
@@ -185,7 +204,7 @@ fn Plane::marks_sync_handle_reply(
   }
   match outcome {
     Err(why) => {
-      if marks_unknown_method(why) {
+      if peer_sync_unavailable(why, include_not_found=true) {
         // Older station does not speak `stationMarks.*`: suppress until local marks change.
         st.pulled.set(k, true)
         self.marks_sync_done(item.ws, item.peer, item.fp)
@@ -199,9 +218,14 @@ fn Plane::marks_sync_handle_reply(
           let peer_ats : Map[String, Int64] = Map::new()
           match base_codec::json_get(body, "marks") {
             Some(Obj(marks)) => {
+              let admitted_peers = match admitted_full_membership(self.client.store, item.ws, secs) {
+                Some(m) => Some(membership_peer_ids(m))
+                None => None
+              }
               for pair in marks {
                 peer_ats.set(pair.0, hub_number(pair.1, "at"))
-                if pair.0 == self.client.key.id || eligible(self.client.store, item.ws, pair.0, secs).is_some() {
+                let ok = pair.0 == self.client.key.id || match admitted_peers { Some(ps) => ps.contains(pair.0); None => false }
+                if ok {
                   let _ = self.hub_take_mark(pair.0, pair.1, item.ws)
                 }
               }
@@ -257,31 +281,30 @@ fn Plane::marks_sync_step_with(
     st.was_peers_current = true
     st.dirty = true
   }
-  let mut has_due_retry = false
-  for k in st.retries.keys() {
-    match st.retries.get(k) {
-      Some((_, due)) if due <= now => { has_due_retry = true; break }
-      _ => ()
-    }
-  }
-  if !st.dirty && !has_due_retry { return }
+  if !st.wakes(now) { return }
   st.dirty = false
+  // Every peer looked at: a backoff of one not looked at (gone from the roster, its workspace now the hub's) is let
+  // go of, else it would wake every step and the fingerprint be made again for nothing.
+  let looked : Map[String, Bool] = Map::new()
   let listed = store.memberships(secs.to_double())
   for m in listed {
-    if m.rig.is_some() { continue }
+    if m.is_restricted() { continue }
     let ws = m.workspace
     if self.hub_carries(ws, secs) { continue }
+    if !workspace_admitted(store, m, secs) { continue }
     let fp = self.marks_fingerprint(ws, secs)
     for p in m.peers {
       let pid = match station_common::json_str_field(p, "id") {
-        Some(s) if s != "" && s != self.client.key.id && eligible(store, ws, s, secs).is_some() => s
+        Some(s) if s != "" && s != self.client.key.id => s
         _ => continue
       }
+      let k = marks_sync_key(ws, pid)
+      looked.set(k, true)
+      // (the rest not looked at: their backoffs are kept for the next step)
       if st.inflight.length() >= MARKS_SYNC_MAX_INFLIGHT {
         st.dirty = true
         return
       }
-      let k = marks_sync_key(ws, pid)
       if st.inflight.contains(k) { continue }
       match st.retries.get(k) {
         Some((_, due)) if due > now => continue
@@ -289,7 +312,10 @@ fn Plane::marks_sync_step_with(
       }
       let need_pull = !st.pulled.contains(k)
       let need_resync = st.resync.contains(k)
-      if !need_pull && !need_resync && st.level.get(k) == Some(fp) { continue }
+      if !need_pull && !need_resync && st.level.get(k) == Some(fp) {
+        let _ = st.retries.remove(k)
+        continue
+      }
       let _ = st.resync.remove(k)
       let empty_ats : Array[(String, Int64)] = []
       let (phase, req, sent_ats) = if need_pull {
@@ -314,7 +340,7 @@ fn Plane::marks_sync_step_with(
       match dispatch(ws, pid, req, token) {
         Ok(_) => st.pending.set(token, MarksSyncPending::{ ws: ws, peer: pid, fp: fp, generation: st.generation, phase: phase, sent_ats: sent_ats })
         Err(why) => {
-          if marks_unknown_method(why) {
+          if peer_sync_unavailable(why, include_not_found=true) {
             st.pulled.set(k, true)
             self.marks_sync_done(ws, pid, fp)
           } else {
@@ -324,6 +350,9 @@ fn Plane::marks_sync_step_with(
       }
     }
   }
+  let gone : Array[String] = []
+  for k in st.retries.keys() { if !looked.contains(k) && !st.inflight.contains(k) { gone.push(k) } }
+  for k in gone { let _ = st.retries.remove(k) }
 }
 
 fn Plane::drain_marks_sync_replies(self : Plane, now : Int64, secs : Int64) -> Unit {

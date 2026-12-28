@@ -5,7 +5,6 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
-import "signals"
 import "ui"
 import "utf16"
 
@@ -107,7 +106,7 @@ test "大屏, built as a host builds: words a mouse picked in a message have 引
 
 ///|
 /// A chat ending with a long agent reply like the reported selection: a wrapped list item, followed by another item.
-fn pick_list_tester(calls : Array[Made], w? : Double, lang? : signals::Signal[String]) -> ui::Tester {
+fn pick_list_tester(calls : Array[Made], w? : Double) -> ui::Tester {
   let w = match w { Some(v) => v, None => 1280.0 }
 
   new_run()
@@ -120,18 +119,6 @@ fn pick_list_tester(calls : Array[Made], w? : Double, lang? : signals::Signal[St
   }, topic_read: fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
     match (name, tp.value) {
-      ("prefs", _) =>
-      match lang {
-        Some(ls) if ls.get() != "" => {
-          let o = match tp.value {
-            Some(codec::Json::Object(m)) => m.copy()
-            _ => collections::ordered_map_new()
-          }
-          o.set("lang", codec::Json::String(ls.get()))
-          sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(o)) }
-        }
-        _ => tp
-      }
       ("chat", Some(.Object(o))) => {
         let messages = match collections::ordered_map_get_mapkey(o, "messages") {
           Some(.Array(a)) => a.copy()
@@ -222,6 +209,8 @@ test "大屏, a mouse picking across two messages is not offered 引用" {
   let picked = t.ctx().selected_text()
   if !(picked.starts_with("推送截图前要先登录") && picked.ends_with("好，表 14 保持现状")) { panic("assertion failed at pick_pill_kept_wbtest.mbt:212: " + picked) }
   if !(pill_over(t, by) is Option::None) { panic("assertion failed at pick_pill_kept_wbtest.mbt:213: 引用 over words from different messages") }
+  // (nor 侧边问, which asks aside one message's words alone)
+  if collections::arr_iter(t.words()).any(fn(w) { w.0 == "侧边问" }) { panic("侧边问 over words from different messages") }
   if !(named(calls, "composer.quote").length() == 0) { panic("assert_eq failed at pick_pill_kept_wbtest.mbt:214") }
 }
 
@@ -371,7 +360,7 @@ test "大屏, a chat only in Feishu, built as a host builds: words a mouse picke
 }
 
 ///|
-/// 大屏's chat in `dark` (glass drawn solid where `solid`, as MBUI_GLASS=solid makes it), words of a message a mouse
+/// 大屏's chat in `dark` (glass drawn solid where `solid`, as INVAR_GLASS=solid makes it), words of a message a mouse
 /// picked, its 引用 shown: the Tester, the faults it had before the pick and where 引用's words are drawn.
 fn quote_pill_tester(dark : Bool, solid : Bool) -> (ui::Tester, Array[String], (Double, Double, Double, Double)) {
   let calls : Array[Made] = []
@@ -407,7 +396,7 @@ fn holds_middle(x : Double, y : Double, w : Double, h : Double, r : (Double, Dou
 }
 
 ///|
-test "大屏, light and dark: 引用 over words a mouse picked is one layer of liquid glass with its shadow outside, its mark and words in the ink; under MBUI_GLASS=solid the panel's ground with a hairline edge" {
+test "大屏, light and dark: 引用 over words a mouse picked is one layer of liquid glass with its shadow outside, its mark and words in the ink; under INVAR_GLASS=solid the panel's ground with a hairline edge" {
   for dark in [false, true] {
     // glass
     let (t, before, q) = quote_pill_tester(dark, false)
@@ -491,81 +480,6 @@ test "大屏, words a mouse picked in a message, the list then scrolled on till 
 }
 
 ///|
-test "大屏, selectionIntent enabled: mouse selection shows 30pt dual-button 引用 | 戳一下 glass bar, hides on scroll out and returns on scroll back, and 戳一下 opens Poke popover at real anchor" {
-  let calls : Array[Made] = []
-  let lang = signals::signal("")
-  let t = pick_list_tester(calls, lang=lang)
-  t.check_looks(false)
-  sfbase::selection_intent_feature.set(true)
-  t.draw()
-  let (bx, by, bw, bh) = words_rect(t, "表 18")
-  mouse_dragged(t, bx + 1.0, by + bh / 2.0, bx + bw - 1.0, by + bh / 2.0)
-  t.run_for(ui::move_most_ms)
-  match ({ let xs = collections::arr_filter(t.words(), fn(w) { w.0 == "引用" && w.2 < by && w.2 > by - 60.0 }); if xs.length() >= 1 { let el = xs[0]; { let (_, qx, qy, qw, qh, _) = el; Option::Some({
-
-    match ({ let arr = collections::arr_filter(t.words(), fn(w) { w.0 == "戳一下" && w.2 < by && w.2 > by - 60.0 }); if arr.length() >= 1 { let item = arr[0]; { let (_, px, _, _, _, _) = item; Option::Some({
-
-      if !(px > qx + qw) { panic("assertion failed at pick_pill_kept_wbtest.mbt:471: 戳一下 sits to the right of 引用") }
-      // Single 30pt liquid glass pill + two hairline rule_down dividers separating 引用 | 分享图 | 戳一下
-      let glass = collections::arr_filter(t.drawn_glass(), fn(g) { holds_middle(g.0, g.1, g.2, g.3, (qx, qy, qw, qh)) })
-      if !(glass.length() == 1) { panic("assert_eq failed at pick_pill_kept_wbtest.mbt:474: single liquid glass capsule") }
-      if !(glass[0].4 == 6) { panic("assert_eq failed at pick_pill_kept_wbtest.mbt:475") }
-      if !((glass[0].3 - 30.0).abs() < 0.5) { panic("assertion failed at pick_pill_kept_wbtest.mbt:476: height 30pt: \{dmath::format_double_shortest(glass[0].3)}") }
-      let seps = collections::arr_filter(t.drawn_rects(), fn(r) {
-        (r.2 - sf::rule_w).abs() < 0.1 && (r.3 - 12.0).abs() < 0.5 && r.0 >= qx + qw && r.0 <= px
-      })
-      if !(seps.length() == 2) { panic("assert_eq failed at pick_pill_kept_wbtest.mbt:480: hairline rule_down separators between 引用 | 分享图 | 戳一下") }
-
-      // Switching language while the selection stays open updates both visible labels and a11y button names live
-      lang.set("en")
-      t.stepped()
-      t.run_for(ui::move_most_ms)
-      if !(collections::arr_iter(t.words()).any(fn(w) { w.0 == "Quote" && w.2 < by && w.2 > by - 60.0 }) &&
-        t.query(.Button, label="Quote") is Some(_)) { panic("assertion failed at pick_pill_kept_wbtest.mbt:486: Quote updated live on language switch") }
-      if !(collections::arr_iter(t.words()).any(fn(w) { w.0 == "Poke" && w.2 < by && w.2 > by - 60.0 }) &&
-        t.query(.Button, label="Poke") is Some(_)) { panic("assertion failed at pick_pill_kept_wbtest.mbt:491: Poke updated live on language switch") }
-      lang.set("")
-      t.stepped()
-      t.run_for(ui::move_most_ms)
-      if !(t.query(.Button, label="引用") is Some(_) && t.query(.Button, label="戳一下") is Some(_)) { panic("assertion failed at pick_pill_kept_wbtest.mbt:499: Chinese labels restored live") }
-
-      // Scroll out of sight -> dual bar hidden; scroll back -> dual bar returns
-      let mut turned = 0
-      while turned < 12 {
-        t.wheel(900.0, 400.0, -150.0)
-        t.run_for(ui::move_most_ms)
-        turned = turned + 1
-        if words_rect(t, "表 18").1 > 820.0 {
-          break
-        }
-      }
-      if !(collections::arr_filter(t.words(), fn(w) { w.0 == "戳一下" }).is_empty()) { panic("assertion failed at pick_pill_kept_wbtest.mbt:514: dual bar hidden when scrolled out") }
-      for _ in 0..<turned {
-        t.wheel(900.0, 400.0, 150.0)
-        t.run_for(ui::move_most_ms)
-      }
-      let (_, by2, _, _) = words_rect(t, "表 18")
-      match ({ let items = collections::arr_filter(t.words(), fn(w) { w.0 == "戳一下" && w.2 < by2 && w.2 > by2 - 60.0 }); if items.length() >= 1 { let first = items[0]; { let (_, px2, py2, pw2, ph2, _) = first; Option::Some({
-
-        // Click 戳一下 -> calls chat.selectionIntent and opens Poke popover
-        t.run_for(ui::double_click_ms)
-        mouse_clicked(t, px2 + pw2 / 2.0, py2 + ph2 / 2.0)
-        t.run_for(ui::move_most_ms)
-        if !(named(calls, "chat.selectionIntent").length() == 1) { panic("assert_eq failed at pick_pill_kept_wbtest.mbt:528: chat.selectionIntent called") }
-        if !(t.find("轻量模型结合当前对话上下文") is Some(_)) { panic("assertion failed at pick_pill_kept_wbtest.mbt:529: Poke popover opened with reply") }
-        sfbase::selection_intent_feature.set(false)
-      }) } } else { Option::None } }) { Option::Some(v) => v, Option::None => {
-        panic("abort: fail at pick_pill_kept_wbtest.mbt:521: dual bar did not return after scrolling back")
-      } }
-    }) } } else { Option::None } }) { Option::Some(v) => v, Option::None => {
-      panic("abort: fail at pick_pill_kept_wbtest.mbt:469: no 戳一下 in dual-button bar")
-    } }
-  }) } } else { Option::None } }) { Option::Some(v) => v, Option::None => {
-    panic("abort: fail at pick_pill_kept_wbtest.mbt:466: no 引用 in dual-button bar")
-  } }
-}
-
-///|
 test "大屏, words a mouse picked in a message: a wheel turned over 引用 scrolls the list under it, as over the words" {
   let calls : Array[Made] = []
   let t = pick_list_tester(calls)
@@ -583,4 +497,75 @@ test "大屏, words a mouse picked in a message: a wheel turned over 引用 scro
     }
     _ => { { panic("abort: fail at pick_pill_kept_wbtest.mbt:541: no 引用 over the words picked") } }
   }
+}
+
+///|
+/// Where 引用 and 分享图 are drawn this frame (their tops), wherever they are.
+fn pill_tops(t : ui::Tester) -> Option[(Double, Double)] {
+  let q = collections::arr_filter(t.words(), fn(w) { w.0 == "引用" })
+  let s = collections::arr_filter(t.words(), fn(w) { w.0 == "分享图" })
+  if q.length() >= 1 && s.length() >= 1 { Some((q[0].2, s[0].2)) } else { Option::None }
+}
+
+///|
+/// The host's frames on (Tester::frame_as_host) for `frames` of them, each drawn one checked: 引用 and 分享图 as far over
+/// the picked line as they were (`gap0`); how many drawn frames the line moved in.
+fn pill_rides(label : String, t : ui::Tester, gap0 : Double, frames : Int) -> Int {
+  let mut moved = 0
+  let mut was = words_rect(t, "滚动位置记成").1
+  for f in 0..<frames {
+    let drawn = t.frame_as_host()
+    if !drawn {
+      continue
+    }
+    let sel_y = words_rect(t, "滚动位置记成").1
+    match pill_tops(t) {
+      Some((qy, sy)) => {
+        if !((sel_y - qy - gap0).abs() < 1.0 && (sel_y - sy - gap0).abs() < 1.0) {
+          panic("\{label}: frame \{f}: the line at \{dmath::format_double_shortest(sel_y)} (was \{dmath::format_double_shortest(was)}), 引用 at \{dmath::format_double_shortest(qy)}, 分享图 at \{dmath::format_double_shortest(sy)}: not \{dmath::format_double_shortest(gap0)} over it")
+        }
+      }
+      Option::None => panic("\{label}: frame \{f}: no [引用 | 分享图] drawn")
+    }
+    if sel_y != was {
+      moved = moved + 1
+    }
+    was = sel_y
+  }
+  moved
+}
+
+///|
+test "大屏, built as a host builds: words a mouse picked in a message, a wheel's notches easing the list down and back: 引用 and 分享图 ride over the picked line on every frame" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat")
+  t.check_looks(false)
+  for _ in 0..<12 {
+    match t.run_rects("做了什么") {
+      xs => if xs.length() >= 1 { let el = xs[0]; match (match el { (_, y, _, _) => if (y > 200.0 && y < 500.0) { Option::Some(y) } else { Option::None }, _ => Option::None }) { Option::Some(y) => break, Option::None => match xs { _ => t.wheel(900.0, 400.0, -200.0) } } } else { match xs { _ => t.wheel(900.0, 400.0, -200.0) } }
+    }
+  }
+  let (hx, hy, _, hh) = words_rect(t, "做了什么")
+  let (ix, iy, iw, ih) = words_rect(t, "滚动位置记成")
+  mouse_dragged(t, hx + 1.0, hy + hh / 2.0, ix + iw - 1.0, iy + ih / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(t.ctx().selected_text().ends_with("滚动位置记成")) { panic("picked: " + t.ctx().selected_text()) }
+  let (gap0, _) = match pill_tops(t) {
+    Some((qy, sy)) => {
+      if !(qy < iy && qy > iy - 60.0 && (qy - sy).abs() < 1.0) { panic("[引用 | 分享图] not over the picked line: 引用 at \{dmath::format_double_shortest(qy)}, 分享图 at \{dmath::format_double_shortest(sy)}, line at \{dmath::format_double_shortest(iy)}") }
+      (iy - qy, sy)
+    }
+    Option::None => panic("no [引用 | 分享图] over the picked line")
+  }
+  // (a mouse's notch, as a desktop host tells it: eased in by the list over the frames after it)
+  t.move_to(ix + iw / 2.0, iy + 80.0)
+  t.frames_owed()
+  t.wheel_phase(ix + iw / 2.0, iy + 80.0, -120.0, 4)
+  let up = pill_rides("notch up", t, gap0, 40)
+  let (_, iy1, _, _) = words_rect(t, "滚动位置记成")
+  t.wheel_phase(ix + iw / 2.0, iy + 80.0, 120.0, 4)
+  let down = pill_rides("notch back", t, gap0, 40)
+  let (_, iy2, _, _) = words_rect(t, "滚动位置记成")
+  if !(up >= 3 && down >= 3) { panic("the notches eased in over frames: \{up}, \{down}") }
+  if !((iy1 - iy).abs() > 30.0 && (iy2 - iy).abs() < 1.0) { panic("the wheel scrolled the list and back: \{dmath::format_double_shortest(iy)} -> \{dmath::format_double_shortest(iy1)} -> \{dmath::format_double_shortest(iy2)}") }
 }

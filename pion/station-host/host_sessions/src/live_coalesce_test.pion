@@ -1,0 +1,521 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "station_sys"
+
+fn lc_drain_member(inbox : host_mesh::PlaneInbox) -> Array[String] {
+  let out : Array[String] = []
+  while true {
+    match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::More(_, text, _))) => out.push(text)
+      Ok(Some(host_mesh::PlaneMessage::MoreMany(_, text))) => out.push(text)
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  out
+}
+
+fn lc_drain_local(box : host_runtime::Mailbox[String]) -> Array[String] {
+  let out : Array[String] = []
+  while true {
+    match box.try_recv() {
+      Ok(Some(text)) => out.push(text)
+      _ => break
+    }
+  }
+  out
+}
+
+fn lc_parse_sse_data(chunk : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for part in chunk.split("\n\n") {
+    let trimmed = part.trim()
+    if trimmed == "" { continue }
+    let prefix = "event: live\ndata: "
+    if trimmed.starts_with(prefix) {
+      let body = trimmed.slice(prefix.length(), trimmed.length())
+      match base_codec::json_parse(body) {
+        Ok(j) => out.push(j)
+        Err(e) => panic("invalid live SSE json: " + e + " raw=" + body)
+      }
+    }
+  }
+  out
+}
+
+fn lc_delta_json(key : String, id : String, field_name : String, text : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("step")),
+    ("event", base_codec::json_obj([
+      ("kind", base_codec::json_str("delta")),
+      ("id", base_codec::json_str(id)),
+      ("field", base_codec::json_str(field_name)),
+      ("text", base_codec::json_str(text)),
+    ])),
+    ("key", base_codec::json_str(key)),
+  ]))
+}
+
+fn lc_open_member(ev : MemberEvents, inbox : host_mesh::PlaneInbox, token : Int64, ws : String, home : Bool, query : String) -> String {
+  let ask = host_mesh::MemberAsk::new(viewer_of(ws, home, "member"), "GET", "/events?" + query, "{}", "", token, inbox)
+  ds_must(ev.open_ready(ask, true, fn(_) { None }), "open_ready token " + token.to_string())
+  while true {
+    match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Streamed(tok, 200, _, body, _))) if tok == token => return body
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  panic("no Streamed opening for token " + token.to_string())
+}
+
+fn lc_repeat(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(s) }
+  sb.to_string()
+}
+
+test "live_coalesce: fixed 200ms window (including first delta), exact UTF-8 bytes with CJK/emoji, member+local parity" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("lc-window")
+  let inbox = host_mesh::PlaneInbox::new()
+  let _ = lc_open_member(ev, inbox, 1L, "w1", true, "running=1&noping=1")
+  let local = follower_box(16)
+  let ltok = ev.open_local("live=home&noping=1", None, local)
+  ds_must(ltok > 0L, "local open")
+  let _ = lc_drain_local(local)
+
+  let t0 = 100000L
+  let p1 = "Hello, 你好"
+  let p2 = "世界🚀🎉👨‍👩‍👧‍👦"
+  let p3 = "\n\"quoted\"\\end"
+  let expected = p1 + p2 + p3
+
+  // First delta also enters the 200ms fixed window (no immediate send special case).
+  ev.tell_live_at("home", lc_delta_json("home", "t1", "text", p1), t0)
+  ds_must(lc_drain_member(inbox).is_empty(), "first delta buffered for member")
+  ds_must(lc_drain_local(local).is_empty(), "first delta buffered for local")
+  ds_must(ev.live_deltas_delay(t0) == 200L && ev.delay(t0) == 200L, "fixed 200ms deadline")
+
+  // Later deltas in the same window do NOT slide the deadline.
+  ev.tell_live_at("home", lc_delta_json("home", "t1", "text", p2), t0 + 50L)
+  ev.tell_live_at("home", lc_delta_json("home", "t1", "text", p3), t0 + 150L)
+  ds_must(ev.live_deltas_delay(t0 + 150L) == 50L, "window does not slide")
+
+  ev.tick(t0 + 199L)
+  ds_must(lc_drain_member(inbox).is_empty() && lc_drain_local(local).is_empty(), "not flushed before 200ms")
+
+  ev.tick(t0 + 200L)
+  let m_msgs = lc_drain_member(inbox)
+  let l_msgs = lc_drain_local(local)
+  ds_must(m_msgs.length() == 1 && l_msgs.length() == 1, "one coalesced push for member and local")
+  ds_must(m_msgs[0] == l_msgs[0], "member and local receive identical bytes")
+  let frames = lc_parse_sse_data(m_msgs[0])
+  ds_must(frames.length() == 1, "single merged SSE frame")
+  let got = live_text(prop(frames[0], "event"), "text")
+  ds_must(got.to_bytes() == expected.to_bytes(), "byte-exact UTF-8 equality with CJK and emoji")
+  ds_must(ev.live_deltas_delay(t0 + 200L) == -1L, "no delta timer left")
+
+  ev.gone(1L)
+  ev.gone_local(ltok)
+  ev.db.close()
+}
+
+test "live_coalesce: distinct id, field, and unknown fields never merge and preserve arrival order; token deltas sum" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("lc-order")
+  let inbox = host_mesh::PlaneInbox::new()
+  let _ = lc_open_member(ev, inbox, 1L, "w1", true, "running=1&noping=1")
+
+  let t0 = 200000L
+  ev.tell_live_at("home", lc_delta_json("home", "a", "text", "1"), t0)
+  ev.tell_live_at("home", lc_delta_json("home", "a", "text", "2"), t0 + 10L)
+  ev.tell_live_at("home", lc_delta_json("home", "b", "text", "x"), t0 + 20L)
+  ev.tell_live_at("home", lc_delta_json("home", "a", "input", "p"), t0 + 30L)
+  let extra_delta = "{\"type\":\"step\",\"event\":{\"kind\":\"delta\",\"id\":\"a\",\"field\":\"text\",\"text\":\"3\",\"extra\":42},\"key\":\"home\"}"
+  ev.tell_live_at("home", extra_delta, t0 + 40L)
+  ev.tell_live_at("home", lc_delta_json("home", "a", "text", "4"), t0 + 50L)
+  ev.tell_live_at("home", lr_delta("th", "text", "", Some(10)), t0 + 60L)
+  ev.tell_live_at("home", lr_delta("th", "text", "", Some(15)), t0 + 70L)
+
+  ds_must(lc_drain_member(inbox).is_empty(), "all held in window")
+  ev.tick(t0 + 200L)
+  let msgs = lc_drain_member(inbox)
+  ds_must(msgs.length() == 1, "one PlaneMessage flush per session")
+  let frames = lc_parse_sse_data(msgs[0])
+  ds_must(frames.length() == 6, "expected 6 ordered frames, got " + frames.length().to_string())
+
+  let e0 = prop(frames[0], "event")
+  let e1 = prop(frames[1], "event")
+  let e2 = prop(frames[2], "event")
+  let e3 = prop(frames[3], "event")
+  let e4 = prop(frames[4], "event")
+  let e5 = prop(frames[5], "event")
+  ds_must(live_text(e0, "id") == "a" && live_text(e0, "field") == "text" && live_text(e0, "text") == "12", "frame 0 merged a/text")
+  ds_must(live_text(e1, "id") == "b" && live_text(e1, "field") == "text" && live_text(e1, "text") == "x", "frame 1 b/text")
+  ds_must(live_text(e2, "id") == "a" && live_text(e2, "field") == "input" && live_text(e2, "text") == "p", "frame 2 a/input")
+  ds_must(live_text(e3, "id") == "a" && live_text(e3, "text") == "3" && match base_codec::json_get(e3, "extra") { Some(base_codec::Json::Num(n, _)) => n == 42.0; _ => false }, "frame 3 unknown field preserved verbatim")
+  ds_must(live_text(e4, "id") == "a" && live_text(e4, "text") == "4", "frame 4 not merged with unknown-field neighbor")
+  ds_must(live_text(e5, "id") == "th" && live_text(e5, "text") == "" && match base_codec::json_get(e5, "tokens") { Some(base_codec::Json::Num(n, _)) => n == 25.0; _ => false }, "frame 5 token deltas summed")
+
+  ev.gone(1L)
+  ev.db.close()
+}
+
+// A `text` delta with `text` written as it stands in the JSON, escapes and all.
+fn lc_raw_delta(text : String) -> String {
+  "{\"type\":\"step\",\"event\":{\"kind\":\"delta\",\"id\":\"a\",\"field\":\"text\",\"text\":\"" + text + "\"},\"key\":\"home\"}"
+}
+
+test "live_coalesce: an emoji split over two deltas goes out as both came, in order" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("lc-half-emoji")
+  let inbox = host_mesh::PlaneInbox::new()
+  let _ = lc_open_member(ev, inbox, 1L, "w1", true, "running=1&noping=1")
+
+  let t0 = 250000L
+  for halves in [("\\ud83d", "\\ude00"), ("\\uD83D", "\\uDE00")] {
+    let (high, low) = halves
+    let sent = [lc_raw_delta("before"), lc_raw_delta("x" + high), lc_raw_delta(low + "y"), lc_raw_delta("after")]
+    let expected = StringBuilder::new()
+    for raw in sent {
+      ev.tell_live_at("home", raw, t0)
+      expected.write_string("event: live\ndata: " + raw + "\n\n")
+    }
+    ds_must(lc_drain_member(inbox).is_empty(), "halves wait in the window as any delta")
+    ev.flush_live_deltas("home")
+    let msgs = lc_drain_member(inbox)
+    ds_must(msgs.length() == 1, "one push")
+    ds_must(msgs[0] == expected.to_string(), "each half verbatim and in order, got " + msgs[0])
+  }
+
+  ev.gone(1L)
+  ev.db.close()
+}
+
+test "live_coalesce: a whole surrogate pair and an escaped backslash before ud83d still merge" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("lc-whole-emoji")
+  let inbox = host_mesh::PlaneInbox::new()
+  let _ = lc_open_member(ev, inbox, 1L, "w1", true, "running=1&noping=1")
+
+  let t0 = 260000L
+  ev.tell_live_at("home", lc_raw_delta("a"), t0)
+  ev.tell_live_at("home", lc_raw_delta("\\ud83d\\ude00"), t0 + 10L)
+  ev.tell_live_at("home", lc_raw_delta("\\uD83D\\uDE80"), t0 + 20L)
+  ev.tell_live_at("home", lc_raw_delta("\\\\ud83d"), t0 + 30L)
+  ev.tick(t0 + 200L)
+  let msgs = lc_drain_member(inbox)
+  ds_must(msgs.length() == 1, "one push")
+  let frames = lc_parse_sse_data(msgs[0])
+  ds_must(frames.length() == 1, "one merged frame, got " + frames.length().to_string())
+  ds_must(live_text(prop(frames[0], "event"), "text") == "a😀🚀\\ud83d", "merged text")
+
+  ev.gone(1L)
+  ev.db.close()
+}
+
+test "live_coalesce: non-delta barriers (end, phase, start, rate, tell_live_to_member) flush pending deltas first" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("lc-barriers")
+  let inbox = host_mesh::PlaneInbox::new()
+  let _ = lc_open_member(ev, inbox, 1L, "w1", true, "running=1&noping=1")
+  let t0 = 300000L
+
+  // 1. start -> delta -> end: delta flushes strictly before end.
+  ev.tell_live_at("home", lr_step("{\"kind\":\"start\",\"id\":\"s1\",\"step\":\"text\"}"), t0)
+  let _ = lc_drain_member(inbox)
+  ev.tell_live_at("home", lc_delta_json("home", "s1", "text", "tail-before-end"), t0 + 10L)
+  ev.tell_live_at("home", lr_step("{\"kind\":\"end\",\"id\":\"s1\"}"), t0 + 20L)
+  let after_end = lc_drain_member(inbox)
+  ds_must(after_end.length() == 2, "flushed delta then end")
+  ds_must(after_end[0].contains("tail-before-end") && after_end[1].contains("\"kind\":\"end\""), "delta precedes end")
+
+  // 2. delta -> phase: delta flushes strictly before phase.
+  ev.tell_live_at("home", lc_delta_json("home", "s2", "text", "before-phase"), t0 + 30L)
+  ev.tell_live_at("home", lr_step("{\"kind\":\"phase\",\"phase\":\"working\"}"), t0 + 40L)
+  let after_phase = lc_drain_member(inbox)
+  ds_must(after_phase.length() == 2 && after_phase[0].contains("before-phase") && after_phase[1].contains("\"kind\":\"phase\""), "delta precedes phase")
+
+  // 3. delta -> start: delta flushes strictly before next start.
+  ev.tell_live_at("home", lc_delta_json("home", "s2", "text", "before-start"), t0 + 50L)
+  ev.tell_live_at("home", lr_step("{\"kind\":\"start\",\"id\":\"s3\",\"step\":\"thinking\"}"), t0 + 60L)
+  let after_start = lc_drain_member(inbox)
+  ds_must(after_start.length() == 2 && after_start[0].contains("before-start") && after_start[1].contains("\"id\":\"s3\""), "delta precedes start")
+
+  // 4. delta triggering rate: delta flushes strictly before rate.
+  ev.tell_live_at("home", lr_delta("s3", "text", "", Some(50)), t0 + 1060L)
+  let after_rate = lc_drain_member(inbox)
+  ds_must(after_rate.length() == 2 && after_rate[0].contains("\"kind\":\"delta\"") && after_rate[1].contains("\"type\":\"rate\""), "delta precedes rate")
+
+  // 5. delta -> tell_live_to_member (timeline): delta flushes strictly before timeline.
+  ev.tell_live_at("home", lc_delta_json("home", "s3", "text", "before-timeline"), t0 + 1100L)
+  tell_live_to_member(ev, 1L, "home", base_codec::json_obj([("type", base_codec::json_str("timeline")), ("start", base_codec::json_int(0)), ("entries", base_codec::json_arr([]))]))
+  let after_tl = lc_drain_member(inbox)
+  ds_must(after_tl.length() == 2 && after_tl[0].contains("before-timeline") && after_tl[1].contains("\"type\":\"timeline\""), "delta precedes timeline")
+
+  ev.gone(1L)
+  ev.db.close()
+}
+
+test "live_coalesce: mid-stream connect (member and local) gets clean snapshot cut with no duplicates or loss" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("lc-join")
+  let inbox = host_mesh::PlaneInbox::new()
+  let _ = lc_open_member(ev, inbox, 1L, "w1", true, "running=1&noping=1")
+  let local1 = follower_box(16)
+  let l1 = ev.open_local("live=home&noping=1", None, local1)
+  let _ = lc_drain_local(local1)
+
+  let t0 = 400000L
+  ev.tell_live_at("home", lr_step("{\"kind\":\"start\",\"id\":\"s1\",\"step\":\"text\"}"), t0)
+  let _ = lc_drain_member(inbox)
+  let _ = lc_drain_local(local1)
+
+  // Buffer a pre-join delta.
+  ev.tell_live_at("home", lc_delta_json("home", "s1", "text", "pre-join"), t0 + 10L)
+  ds_must(lc_drain_member(inbox).is_empty() && lc_drain_local(local1).is_empty(), "held before join")
+
+  // New member C2 and new local L2 connect mid-window on the same shared PlaneInbox.
+  let ask2 = host_mesh::MemberAsk::new(viewer_of("w1", true, "member"), "GET", "/events?running=1&noping=1", "{}", "", 2L, inbox)
+  ds_must(ev.open_ready(ask2, true, fn(_) { None }), "open_ready token 2")
+  let mut saw_pre_for_1 = false
+  let mut c2_open = ""
+  while true {
+    match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::More(1L, text, false))) if text.contains("pre-join") => saw_pre_for_1 = true
+      Ok(Some(host_mesh::PlaneMessage::Streamed(2L, 200, _, body, _))) => c2_open = body
+      Ok(Some(host_mesh::PlaneMessage::More(2L, _, _))) => panic("token 2 must not receive pre-join delta")
+      Ok(Some(host_mesh::PlaneMessage::MoreMany(_, _))) => panic("pre-join must not go to token 2")
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  ds_must(saw_pre_for_1, "existing member 1 got pre-join delta before token 2 registered")
+  ds_must(c2_open.contains("\"type\":\"steps\"") && !c2_open.contains("pre-join"), "new member snapshot excludes pre-join delta")
+
+  let local2 = follower_box(16)
+  let l2 = ev.open_local("live=home&noping=1", None, local2)
+  let l2_msgs = lc_drain_local(local2)
+  let l1_pre = lc_drain_local(local1)
+  ds_must(l1_pre.length() == 1 && l1_pre[0].contains("pre-join"), "existing local got pre-join delta")
+  ds_must(l2 > 0L && l2_msgs.length() == 1 && l2_msgs[0].contains("\"type\":\"steps\"") && !l2_msgs[0].contains("pre-join"), "new local snapshot excludes pre-join delta")
+
+  // Post-join delta delivers once to both old and new followers.
+  ev.tell_live_at("home", lc_delta_json("home", "s1", "text", "post-join"), t0 + 60L)
+  ev.tick(t0 + 260L)
+  let mut saw_both = false
+  while true {
+    match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::MoreMany(toks, text))) => {
+        ds_must((toks == "1,2" || toks == "2,1") && text.contains("post-join") && !text.contains("pre-join"), "both members get post-join once: " + toks)
+        saw_both = true
+      }
+      Ok(Some(_)) => panic("unexpected extra member message")
+      _ => break
+    }
+  }
+  ds_must(saw_both, "post-join delivered via MoreMany to both members")
+  let sent_l1 = lc_drain_local(local1)
+  let sent_l2 = lc_drain_local(local2)
+  ds_must(sent_l1.length() == 1 && sent_l1[0].contains("post-join"), "local1 got post-join")
+  ds_must(sent_l2.length() == 1 && sent_l2[0].contains("post-join"), "local2 got post-join")
+
+  ev.gone(1L)
+  ev.gone(2L)
+  ev.gone_local(l1)
+  ev.gone_local(l2)
+  ev.db.close()
+}
+
+test "live_coalesce: end_live flushes tail before clear and never mixes turns reusing step id" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("lc-turn-switch")
+  let inbox = host_mesh::PlaneInbox::new()
+  let _ = lc_open_member(ev, inbox, 1L, "w1", true, "running=1&noping=1")
+  let t0 = 500000L
+
+  ev.tell_live_at("home", lr_step("{\"kind\":\"start\",\"id\":\"s1\",\"step\":\"text\"}"), t0)
+  let _ = lc_drain_member(inbox)
+  ev.tell_live_at("home", lc_delta_json("home", "s1", "text", "turn1-tail"), t0 + 20L)
+  // Turn 1 ends before 200ms window elapses.
+  ev.end_live("home")
+  // Turn 2 starts immediately reusing the exact same step id "s1".
+  ev.tell_live_at("home", lr_step("{\"kind\":\"start\",\"id\":\"s1\",\"step\":\"text\"}"), t0 + 30L)
+  ev.tell_live_at("home", lc_delta_json("home", "s1", "text", "turn2-head"), t0 + 40L)
+  ev.tick(t0 + 240L)
+
+  let msgs = lc_drain_member(inbox)
+  ds_must(msgs.length() == 4, "expected [turn1-tail, clear, start(s1), turn2-head], got " + msgs.length().to_string())
+  ds_must(msgs[0].contains("turn1-tail") && !msgs[0].contains("turn2-head"), "turn1 tail preserved")
+  ds_must(msgs[1].contains("\"type\":\"clear\""), "clear separates turns")
+  ds_must(msgs[2].contains("\"kind\":\"start\""), "turn2 start")
+  ds_must(msgs[3].contains("turn2-head") && !msgs[3].contains("turn1-tail"), "turn2 head isolated")
+
+  ev.gone(1L)
+  ev.db.close()
+}
+
+test "live_coalesce: permission revoked inside window delivers nothing on invalidate_session_ws or flush" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("lc-revoke")
+  let inbox = host_mesh::PlaneInbox::new()
+  let _ = lc_open_member(ev, inbox, 1L, "w1", true, "running=1&noping=1")
+  let local = follower_box(16)
+  let ltok = ev.open_local("live=home&noping=1", None, local)
+  let _ = lc_drain_local(local)
+
+  let t0 = 600000L
+  ev.tell_live_at("home", lc_delta_json("home", "s1", "text", "secret-in-window"), t0)
+  ds_must(lc_drain_member(inbox).is_empty() && lc_drain_local(local).is_empty(), "buffered")
+
+  // Session moves to w3 and ws cache invalidates before 200ms elapses.
+  ds_must(ev.db.run("UPDATE sessions SET ws='w3' WHERE key='home'", []).is_ok(), "move to w3")
+  ev.invalidate_session_ws("home")
+  ev.tick(t0 + 200L)
+
+  ds_must(lc_drain_member(inbox).is_empty(), "revoked member must not receive buffered delta")
+  ds_must(lc_drain_local(local).is_empty(), "revoked local viewer must not receive buffered delta")
+  ds_must(ev.samples.live_deltas.pending.is_empty() && ev.live_deltas_delay(t0 + 200L) == -1L, "buffer cleared")
+
+  // Also test local viewer losing access without invalidate_session_ws (cloud.json switched before tick).
+  ds_must(station_sys::write_file_atomic(ev.data + "/mesh/cloud.json", "{\"workspace\":\"w3\"}".to_bytes()), "local enters w3")
+  ev.tell_live_at("home", lc_delta_json("home", "s1", "text", "local-revoked-later"), t0 + 300L)
+  ds_must(station_sys::write_file_atomic(ev.data + "/mesh/cloud.json", "{\"workspace\":\"w1\"}".to_bytes()), "local leaves w3")
+  ev.tick(t0 + 500L)
+  ds_must(lc_drain_local(local).is_empty(), "local viewer rechecked at flush time receives nothing")
+
+  ev.gone(1L)
+  ev.gone_local(ltok)
+  ev.db.close()
+}
+
+test "live_coalesce: zero followers keeps zero buffer and zero timer; last follower leaving clears buffer" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("lc-zero-followers")
+  let t0 = 700000L
+
+  for i in 0..<5 {
+    ev.tell_live_at("home", lc_delta_json("home", "s1", "text", "nobody-watching"), t0 + i.to_int64() * 10L)
+  }
+  ds_must(ev.samples.live_deltas.pending.is_empty(), "zero buffer without followers")
+  ds_must(ev.samples.live_deltas.heap.is_empty(), "zero heap entries without followers")
+  ds_must(ev.live_deltas_delay(t0 + 40L) == -1L, "no delta timer without followers")
+
+  let inbox = host_mesh::PlaneInbox::new()
+  let _ = lc_open_member(ev, inbox, 1L, "w1", true, "live=home&noping=1")
+  ev.tell_live_at("home", lc_delta_json("home", "s1", "text", "watched"), t0 + 100L)
+  ds_must(ev.samples.live_deltas.pending.contains("home") && ev.live_deltas_delay(t0 + 100L) == 200L, "buffered with follower")
+  ev.gone(1L)
+  ds_must(ev.samples.live_deltas.pending.is_empty() && ev.live_deltas_delay(t0 + 100L) == -1L, "cleared once last follower left")
+
+  ev.db.close()
+}
+
+test "live_coalesce: 64 KiB cap flushes immediately without waiting for tick" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("lc-64k")
+  let inbox = host_mesh::PlaneInbox::new()
+  let _ = lc_open_member(ev, inbox, 1L, "w1", true, "running=1&noping=1")
+  let t0 = 800000L
+
+  // Exact 64 KiB across two 32 KiB deltas merges into 1 frame and flushes immediately.
+  let c32 = lc_repeat("a", 32768)
+  ev.tell_live_at("home", lc_delta_json("home", "s1", "text", c32), t0)
+  ds_must(lc_drain_member(inbox).is_empty(), "32 KiB still buffered")
+  ev.tell_live_at("home", lc_delta_json("home", "s1", "text", c32), t0 + 5L)
+  let msgs1 = lc_drain_member(inbox)
+  ds_must(msgs1.length() == 1, "64 KiB flushed immediately")
+  let f1 = lc_parse_sse_data(msgs1[0])
+  ds_must(f1.length() == 1 && live_text(prop(f1[0], "event"), "text").to_bytes().length() == 65536, "merged 65536 bytes")
+  ds_must(ev.samples.live_deltas.pending.is_empty() && ev.live_deltas_delay(t0 + 5L) == -1L, "empty after 64 KiB flush")
+
+  // 50 KiB + 20 KiB (> 64 KiB) keeps each individual frame <= 64 KiB and flushes both immediately in order.
+  let c50 = lc_repeat("b", 50000)
+  let c20 = lc_repeat("c", 20000)
+  ev.tell_live_at("home", lc_delta_json("home", "s1", "text", c50), t0 + 10L)
+  ds_must(lc_drain_member(inbox).is_empty(), "50 KiB buffered")
+  ev.tell_live_at("home", lc_delta_json("home", "s1", "text", c20), t0 + 15L)
+  let msgs2 = lc_drain_member(inbox)
+  ds_must(msgs2.length() == 1, "overflow flushed immediately")
+  let f2 = lc_parse_sse_data(msgs2[0])
+  ds_must(f2.length() == 2, "two ordered frames each <= 64 KiB")
+  ds_must(live_text(prop(f2[0], "event"), "text") == c50 && live_text(prop(f2[1], "event"), "text") == c20, "exact bytes preserved")
+
+  ev.gone(1L)
+  ev.db.close()
+}
+
+test "live_coalesce: hand_over flushes before EOF and clears buffers; backward clock jump clamps deadline" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("lc-handover")
+  let _ = station_sys::mkdir_p(ev.data + "/run")
+  let inbox = host_mesh::PlaneInbox::new()
+  let _ = lc_open_member(ev, inbox, 1L, "w1", true, "running=1&noping=1")
+  let local = follower_box(16)
+  let _ = ev.open_local("live=home&noping=1", None, local)
+  let _ = lc_drain_local(local)
+
+  let t0 = 900000L
+  ev.tell_live_at("home", lc_delta_json("home", "s1", "text", "before-handover"), t0)
+  // Clock jumps backwards by 50s -> delay clamps to 200ms rather than 50200ms.
+  ds_must(ev.live_deltas_delay(t0 - 50000L) == 200L, "backward jump clamped to 200ms")
+
+  ev.hand_over()
+  // Member receives buffered delta BEFORE More(1L, "", true) EOF.
+  let mut saw_delta = false
+  let mut saw_eof = false
+  while true {
+    match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::More(1L, text, false))) if text.contains("before-handover") => {
+        ds_must(!saw_eof, "delta arrived before EOF")
+        saw_delta = true
+      }
+      Ok(Some(host_mesh::PlaneMessage::More(1L, "", true))) => saw_eof = true
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  ds_must(saw_delta && saw_eof, "hand_over flushed member delta before EOF")
+  let l_msgs = lc_drain_local(local)
+  ds_must(l_msgs.length() == 1 && l_msgs[0].contains("before-handover"), "hand_over flushed local delta before stop")
+  ds_must(ev.samples.live_deltas.pending.is_empty() && ev.live_deltas_delay(t0) == -1L, "hand_over cleared delta buffers")
+  ev.db.close()
+}
+
+test "live_coalesce: internal consumers (LiveNow, note_live_said, cmft.live) run immediately while SSE delta is buffered" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("lc-internal-immediate")
+  let db = unposted_test_db(dir)
+  let owner = wt_test_owner(dir)
+  owner.active.set("s1", r2_make_run("p1", "t1", ["p1"]))
+
+  let ev = lr_events("lc-internal-ev")
+  let inbox = host_mesh::PlaneInbox::new()
+  let _ = lc_open_member(ev, inbox, 1L, "w1", true, "running=1&noping=1")
+
+  let t0 = 1000000L
+  let start_msg = live_text_start("s1", "txt-1")
+  let delta_msg = live_text_delta("s1", "txt-1", "内部消费者立刻看到")
+  ev.tell_live_at("s1", start_msg, t0)
+  let _ = lc_drain_member(inbox)
+
+  // Mirror actor.pion LiveEvent dispatch order: tell_live_at buffers SSE, while LiveNow / cmft / note_live_said see it at once.
+  ev.tell_live_at("s1", delta_msg, t0 + 10L)
+  owner.cmft.live(owner, "s1", start_msg, t0)
+  owner.cmft.live(owner, "s1", delta_msg, t0 + 10L)
+  note_live_said(owner, "s1", start_msg)
+  note_live_said(owner, "s1", delta_msg)
+
+  // SSE is still buffered (0 frames sent before 200ms).
+  ds_must(lc_drain_member(inbox).is_empty(), "SSE delta still buffered")
+  // LiveNow updated immediately (rate quiet deadline armed at t0 + 10 + 2000).
+  ds_must(ev.rates_delay(t0 + 10L) == 2000L, "LiveNow updated immediately")
+  // note_live_said saw the text immediately.
+  ds_must(has_unposted_said(owner, "s1", "t1"), "note_live_said saw delta immediately")
+
+  ev.gone(1L)
+  ev.db.close()
+  db.close()
+}

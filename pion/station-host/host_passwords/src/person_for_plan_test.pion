@@ -1,0 +1,158 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+fn pw_eqp_details(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, params) {
+    Ok(r) => r
+    Err(e) => panic("eqp failed: " + e.message)
+  }
+  let mut out = ""
+  for r in rows {
+    let d = match sql_db::row_val(r, "detail") {
+      Str(s) => s
+      _ => ""
+    }
+    if out != "" { out = out + "\n" }
+    out = out + d
+  }
+  out
+}
+
+fn pw_assert_plan_and_queries(db : sql_db::Db, phase : String) -> Unit {
+  let starter_sql = "SELECT e.author" + PERSON_FOR_MEMBERS_SQL + " ORDER BY e.at, e.n LIMIT 1"
+  let distinct_sql = "SELECT DISTINCT e.author" + PERSON_FOR_MEMBERS_SQL
+
+  let starter_plan = pw_eqp_details(db, starter_sql, [base_codec::json_str("pw-ext")])
+  debug_assert(
+    starter_plan.contains("SEARCH ts USING INDEX thread_sessions_session"),
+    phase + ": starter EQP must drive from thread_sessions_session, got: " + starter_plan,
+  )
+  debug_assert(
+    !starter_plan.contains("sqlite_autoindex_threads_1"),
+    phase + ": starter EQP must not invert join onto sqlite_autoindex_threads_1, got: " + starter_plan,
+  )
+  debug_assert(
+    !starter_plan.contains("SCAN e"),
+    phase + ": starter EQP must not scan entries, got: " + starter_plan,
+  )
+
+  let distinct_plan = pw_eqp_details(db, distinct_sql, [base_codec::json_str("pw-ext")])
+  debug_assert(
+    distinct_plan.contains("SEARCH ts USING INDEX thread_sessions_session"),
+    phase + ": distinct EQP must drive from thread_sessions_session, got: " + distinct_plan,
+  )
+  debug_assert(
+    !distinct_plan.contains("sqlite_autoindex_threads_1"),
+    phase + ": distinct EQP must not invert join onto sqlite_autoindex_threads_1, got: " + distinct_plan,
+  )
+  debug_assert(
+    !distinct_plan.contains("SCAN e"),
+    phase + ": distinct EQP must not scan entries, got: " + distinct_plan,
+  )
+
+  let mut max_steps = 0
+  let mut observed_queries = 0
+  db.set_query_observer(Some(fn(_sql : String, _params : Array[base_codec::Json], _rows : Int, vm_steps : Int) -> Unit {
+    observed_queries += 1
+    if vm_steps > max_steps { max_steps = vm_steps }
+  }))
+
+  let r_chat_starter = person_for(db, "pw-chat", "")
+  let r_chat_named = person_for(db, "pw-chat", "pat@example.com")
+  let r_chat_outsider = person_for(db, "pw-chat", "outsider@example.com")
+  let r_mixed_starter = person_for(db, "pw-mixed", "")
+  let r_mixed_named = person_for(db, "pw-mixed", "pat@example.com")
+  let r_mixed_outsider = person_for(db, "pw-mixed", "outsider@example.com")
+  let r_ext_starter = person_for(db, "pw-ext", "")
+  let r_ext_outsider = person_for(db, "pw-ext", "outsider@example.com")
+  let r_none_starter = person_for(db, "pw-none", "")
+  let r_none_named = person_for(db, "pw-none", "lin@example.com")
+  db.set_query_observer(None)
+
+  debug_assert(r_chat_starter == Ok("lin@example.com"), phase + ": chat starter fallback")
+  debug_assert(r_chat_named == Ok("pat@example.com"), phase + ": chat named approver")
+  debug_assert(r_chat_outsider.is_err(), phase + ": chat rejects non-participant")
+  debug_assert(r_mixed_starter == Ok("lin@example.com"), phase + ": mixed starter ignores slack author")
+  debug_assert(r_mixed_named == Ok("pat@example.com"), phase + ": mixed named chat approver")
+  debug_assert(r_mixed_outsider.is_err(), phase + ": mixed rejects slack-only author")
+  debug_assert(r_ext_starter.is_err(), phase + ": external-only has no chat starter")
+  debug_assert(r_ext_outsider.is_err(), phase + ": external-only rejects slack-only author")
+  debug_assert(r_none_starter.is_err(), phase + ": no-thread session has no starter")
+  debug_assert(r_none_named.is_err(), phase + ": no-thread session rejects named approver")
+  debug_assert(observed_queries >= 20, phase + ": query observer must record person_for queries")
+  debug_assert(
+    max_steps < 250,
+    phase + ": single-query VM steps must stay O(1) (< 250) with 5000 chat threads, got: " + max_steps.to_string(),
+  )
+}
+
+test "passwords(person_for): CROSS JOIN drives from thread_sessions_session with O(1) VM steps over 5000 chat threads" {
+  let db = match sql_db::Db::create("") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  match station_store::init_schema(db, 1) {
+    Ok(_) => ()
+    Err(e) => panic("init_schema: " + e.message)
+  }
+  debug_assert(
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS entries_people_since ON entries (thread, at) WHERE author_kind = 'person' AND kind = 'message'",
+    ).is_ok(),
+    "install entries_people_since index",
+  )
+
+  let seed_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.exec(
+      "WITH RECURSIVE cnt(x) AS (SELECT 0 UNION ALL SELECT x + 1 FROM cnt WHERE x < 4999) " +
+      "INSERT INTO threads(id, surface, channel, thread_ts, created_at) " +
+      "SELECT x + 1, 'chat', 'CHAT', 'bg-' || x, 1000 FROM cnt;" +
+      "WITH RECURSIVE cnt(x) AS (SELECT 0 UNION ALL SELECT x + 1 FROM cnt WHERE x < 4999) " +
+      "INSERT INTO thread_sessions(thread, session, connect, joined_at) " +
+      "SELECT x + 1, 'bg-s-' || (x % 50), 'ember', 1000 FROM cnt;",
+    )?
+
+    let _ = t.exec(
+      "INSERT INTO sessions(key, connect, scope, created_by, runtime, profile, workspace, token, created_at, last_active_at) VALUES" +
+      "('pw-ext', 'sl', 'thread', NULL, 'claude', 'cc', '/w/ext', 'tok-ext', 1000, 1000)," +
+      "('pw-chat', 'ember', 'thread', NULL, 'claude', 'cc', '/w/chat', 'tok-chat', 1000, 1000)," +
+      "('pw-mixed', 'sl', 'thread', NULL, 'claude', 'cc', '/w/mix', 'tok-mix', 1000, 1000)," +
+      "('pw-none', 'ember', 'thread', NULL, 'claude', 'cc', '/w/none', 'tok-none', 1000, 1000)",
+    )?
+
+    let _ = t.exec(
+      "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES" +
+      "(10001, 'slack', 'C1', 'pw-ext-1', 1000)," +
+      "(10002, 'chat', 'CHAT', 'pw-chat-1', 1000)," +
+      "(10003, 'slack', 'C1', 'pw-mix-sl', 1000)," +
+      "(10004, 'chat', 'CHAT', 'pw-mix-ch', 1000)",
+    )?
+
+    let _ = t.exec(
+      "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES" +
+      "(10001, 'pw-ext', 'sl', 1000)," +
+      "(10002, 'pw-chat', 'ember', 1000)," +
+      "(10003, 'pw-mixed', 'sl', 1000)," +
+      "(10004, 'pw-mixed', 'ember', 1000)",
+    )?
+
+    let _ = t.exec(
+      "INSERT INTO entries(thread, n, kind, author_kind, author, at) VALUES" +
+      "(10001, 1, 'message', 'person', 'outsider@example.com', 1001)," +
+      "(10002, 1, 'message', 'person', 'Lin@Example.com', 1001)," +
+      "(10002, 2, 'message', 'person', 'Pat@Example.com', 1002)," +
+      "(10003, 1, 'message', 'person', 'outsider@example.com', 1000)," +
+      "(10004, 1, 'message', 'person', 'Lin@Example.com', 1005)," +
+      "(10004, 2, 'message', 'person', 'Pat@Example.com', 1006)",
+    )?
+    Ok(())
+  })
+  debug_assert(seed_res.is_ok(), "seed 5000 chat threads and 4 target sessions")
+
+  pw_assert_plan_and_queries(db, "pre-analyze")
+  debug_assert(db.exec("ANALYZE").is_ok(), "analyze")
+  pw_assert_plan_and_queries(db, "post-analyze")
+
+  db.close()
+}

@@ -1,0 +1,226 @@
+import "base_codec"
+import "station_common"
+
+// Subscription- and availability-based model list filtering for Command Code and OpenCode gateways
+// (`station/src/accounts/model-filter.ts`).
+
+fn normalize_plan_id(raw : String) -> String {
+  station_common::ascii_lower(raw.trim()).replace("_", "-")
+}
+
+let COMMAND_CODE_PLAN_RANK : Array[String] = [
+  "individual-go",
+  "individual-go-v1",
+  "individual-goat",
+  "individual-pro",
+  "individual-pro-v1",
+  "individual-provider",
+  "individual-max",
+  "individual-ultra",
+  "teams-pro",
+]
+
+fn command_code_plan_rank_idx(plan_id : String) -> Int {
+  for i in 0..<COMMAND_CODE_PLAN_RANK.length() {
+    if COMMAND_CODE_PLAN_RANK[i] == plan_id { return i }
+  }
+  -1
+}
+
+fn command_code_opensource_only(plan_id : String) -> Bool {
+  plan_id == "individual-go" || plan_id == "individual-go-v1" || plan_id == "individual-goat"
+}
+
+fn command_code_active_status(status : String) -> Bool {
+  status == "active" || status == "trialing" || status == "past_due"
+}
+
+pub struct CommandCodeBilling {
+  plan_id : Option[String]
+  plan_name : Option[String]
+  has_extra_credits : Bool
+}
+
+/// Parses Command Code `/v1/billing/credits` and `/v1/billing/subscriptions` into billing context
+/// for model tier filtering (`model-filter.ts` `parseCommandCodeBilling`).
+pub fn parse_command_code_billing(credits_body : base_codec::Json, sub_body : base_codec::Json) -> CommandCodeBilling {
+  let sub = prop(sub_body, "data")
+  let credits = prop(credits_body, "credits")
+  let status = field(sub, "status").trim()
+  let raw_plan_id = field(sub, "planId").trim()
+  let plan_id = if command_code_active_status(status) && raw_plan_id != "" {
+    Some(normalize_plan_id(raw_plan_id))
+  } else {
+    None
+  }
+  let purchased = match prop(credits, "purchasedCredits") { Num(n, _) if n > 0.0 => n; _ => 0.0 }
+  let free = match prop(credits, "freeCredits") { Num(n, _) if n > 0.0 => n; _ => 0.0 }
+  let plan_name = match plan_id {
+    Some(pid) => match command_code_plan(pid) {
+      Some((name, _)) => Some(name)
+      None => Some(pid)
+    }
+    None => None
+  }
+  CommandCodeBilling::{ plan_id, plan_name, has_extra_credits: purchased > 0.0 || free > 0.0 }
+}
+
+fn json_model_items(j : base_codec::Json) -> Array[base_codec::Json] {
+  match prop(j, "data") {
+    Arr(a) => a
+    _ => match prop(j, "models") {
+      Arr(a) => a
+      _ => match prop(j, "items") {
+        Arr(a) => a
+        _ => match j { Arr(a) => a; _ => [] }
+      }
+    }
+  }
+}
+
+fn json_model_id(m : base_codec::Json) -> String {
+  match m {
+    Str(s) => s
+    _ => {
+      let v = field(m, "id")
+      if v != "" { v } else { field(m, "name") }
+    }
+  }
+}
+
+fn json_has_key(j : base_codec::Json, key : String) -> Bool {
+  match j {
+    Obj(entries) => {
+      for kv in entries {
+        if kv.0 == key { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn command_code_model_allowed(m : base_codec::Json, billing : Option[CommandCodeBilling]) -> Bool {
+  if prop(m, "hidden") is Bool(true) { return false }
+  let b = match billing { Some(v) => v; None => return true }
+  if b.has_extra_credits { return true }
+  let plan_id = match b.plan_id { Some(pid) => pid; None => return true }
+  let plan_idx = command_code_plan_rank_idx(plan_id)
+  if plan_idx < 0 { return true }
+  let cat = field(m, "category")
+  if cat != "opensource" && cat != "premium" { return true }
+  if json_has_key(m, "minimumPlan") {
+    match prop(m, "minimumPlan") {
+      Null => return false
+      Str(mp) => {
+        let min_idx = command_code_plan_rank_idx(normalize_plan_id(mp))
+        if min_idx >= 0 { return plan_idx >= min_idx }
+      }
+      _ => ()
+    }
+  }
+  if command_code_opensource_only(plan_id) { cat == "opensource" } else { true }
+}
+
+/// Filters Command Code `/provider/v1/models?view=client` (or `/models`) entries by visibility and plan eligibility.
+pub fn filter_command_code_models(body : String, billing : Option[CommandCodeBilling]) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_parse(body) {
+    Ok(j) => {
+      for m in json_model_items(j) {
+        let id = json_model_id(m)
+        if id == "" || id.ends_with(":batch") { continue }
+        if m is Obj(_) && !command_code_model_allowed(m, billing) { continue }
+        out.push(id)
+      }
+    }
+    Err(_) => ()
+  }
+  out.sort()
+  out
+}
+
+/// Best-effort Command Code billing lookup for model tier filtering: fails open (`None`) on errors.
+pub fn fetch_command_code_billing_core(
+  api_base : String,
+  key : String,
+  http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
+) -> Option[CommandCodeBilling] {
+  if key == "" { return None }
+  let hdrs = [("authorization", "Bearer " + key), ("accept", "application/json")]
+  let org_id = match http_fn("GET", api_base + "/v1/whoami?limits=1", hdrs, "", 15000) {
+    Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) => field(prop(j, "org"), "id").trim()
+      Err(_) => ""
+    }
+    _ => return None
+  }
+  let qs = if org_id != "" { "?orgId=" + station_common::encode_uri_component(org_id) } else { "" }
+  let mut has_any = false
+  let credits_body = match http_fn("GET", api_base + "/v1/billing/credits" + qs, hdrs, "", 15000) {
+    Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) => { has_any = true; j }
+      Err(_) => base_codec::json_null()
+    }
+    _ => base_codec::json_null()
+  }
+  let sub_body = match http_fn("GET", api_base + "/v1/billing/subscriptions" + qs, hdrs, "", 15000) {
+    Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) => { has_any = true; j }
+      Err(_) => base_codec::json_null()
+    }
+    _ => base_codec::json_null()
+  }
+  if !has_any { return None }
+  Some(parse_command_code_billing(credits_body, sub_body))
+}
+
+/// Extracts an optional normalized OpenCode Go plan name from `/v1/usage` JSON (`model-filter.ts` `opencodeUsagePlan`).
+pub fn opencode_usage_plan(body : base_codec::Json) -> Option[String] {
+  let sub = prop(body, "subscription")
+  let candidates = [field(body, "plan"), field(body, "tier"), field(sub, "plan"), field(sub, "tier")]
+  for raw in candidates {
+    let trimmed = raw.trim()
+    if trimmed != "" { return Some(normalize_plan_id(trimmed)) }
+  }
+  None
+}
+
+/// Filters OpenCode (`/zen/v1/models` and `/zen/go/v1/models`) entries to usable chat models.
+pub fn filter_opencode_models(body : String, plan : Option[String]) -> Array[String] {
+  let norm_plan = match plan {
+    Some(p) if p.trim() != "" => Some(normalize_plan_id(p))
+    _ => None
+  }
+  let out : Array[String] = []
+  match base_codec::json_parse(body) {
+    Ok(j) => {
+      for m in json_model_items(j) {
+        let id = json_model_id(m)
+        if id == "" || id.ends_with(":batch") { continue }
+        if m is Obj(_) {
+          let mtype = station_common::ascii_lower(field(m, "type").trim())
+          if mtype != "" && mtype != "chat" { continue }
+          let status = station_common::ascii_lower(field(m, "status").trim())
+          if status == "deprecated" { continue }
+          match norm_plan {
+            Some(p) => {
+              let mu = prop(prop(m, "go"), "monthly_usage")
+              if mu is Obj(_) {
+                match prop(mu, p) {
+                  Num(cap, _) if cap > 0.0 => ()
+                  _ => continue
+                }
+              }
+            }
+            None => ()
+          }
+        }
+        out.push(id)
+      }
+    }
+    Err(_) => ()
+  }
+  out.sort()
+  out
+}

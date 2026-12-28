@@ -1,12 +1,14 @@
 import "base_codec"
 import "station_sys"
+import "host_shim"
 
 // Parity tests for `station/test/projects-jsonl-and-sync.test.ts:142-227, 544-607`:
 // - Mixed-version MemorySync: old peer without `supports` does not receive `PROJECTS.jsonl` while still receiving `MEMORY.md`
 // - New peer advertises `supports: ["PROJECTS.jsonl"]`, receives `PROJECTS.jsonl`, and fires `projects_changed`
 // - Previously shared `PROJECTS.jsonl` later `chmod 0600` refuses peer overwrite and peer delete
 
-test "parity(projects-jsonl-and-sync): MemorySync mixed-version PROJECTS.jsonl compat, onProjectsChanged, and 0600 overwrite/delete refusal" {
+test "parity(projects-jsonl-and-sync): MemorySync mixed-version PROJECTS.jsonl compat, onProjectsChanged, and 0600 overwrite/delete refusal" (w : World) {
+  host_shim::set_world(w)
   let w = MemWorld::open("projects-sync")
   let st_a = mw_repeat("a", 64)
   let st_old = mw_repeat("b", 64)

@@ -42,17 +42,26 @@ fn ClientCore::pair_waiting_in(self : ClientCore, base : String) -> (Array[Strin
       }
       continue
     }
-    if st.disabled || (self.device_kind == "app" && st.persons.contains(sub)) {
+    if st.disabled {
       continue
     }
+    // (the lock naming another key of this app's than the one it signs with: nothing but an approval changes it, as
+    // `keep_to_person` fills in a key where the lock names none and never puts one over another)
+    let mut other_key = false
     match st.devices.get(base) {
       Some(had) => if pair_live(had, now) {
-        let unsigned = had.kind == "app" && self.device_kind == "app" && (self.device_sign_key.is_none() || had.sign_key != self.device_sign_key)
+        let eff_key = self.lock_sign_key_for_state(st)
+        let unsigned = had.kind == "app" && self.device_kind == "app" && (eff_key.is_none() || had.sign_key != eff_key)
         if !unsigned {
           continue
         }
+        other_key = had.sub == sub && had.sign_key.is_some()
       }
       None => ()
+    }
+    // (else an app of a person bound here is put in by their own lock)
+    if self.device_kind == "app" && st.persons.contains(sub) && !other_key {
+      continue
     }
     out.push(ws)
     let first = !st.signed.contains(sub)
@@ -93,8 +102,9 @@ fn ClientCore::pair_moved_targets(
     return None
   }
   if eff.on == "on" {
+    let eff_key = self.lock_sign_key_for_state(eff.state)
     match moved_device_for(eff.state, sub, base) {
-      Some(d) => if pair_live(d, now) && (!app || d.sign_key == self.device_sign_key) { return None }
+      Some(d) => if pair_live(d, now) && (!app || d.sign_key == eff_key) { return None }
       None => ()
     }
     if self.personal_bound_in(effective) {
@@ -137,7 +147,7 @@ fn ClientCore::pair_confirmed_outside(self : ClientCore, ws : String) -> Bool {
   }
   let sub = self.membership.effective_sub()
   match held_app_signer(self.held_effective_lock(ws), sub, self.device_id) {
-    Some(k) => self.device_sign_key == Some(k)
+    Some(k) => self.lock_effective_sign_key_for_ws(ws) == Some(k)
     None => false
   }
 }

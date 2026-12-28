@@ -1,5 +1,6 @@
 import "motion"
 import "ui"
+import "view"
 
 // The chats' lists' sizes on the screen in force (sizes, row heights and density are the
 // theme's, by the native input): keyboard and mouse's the web's sidebar (Sidebar.css.ts navSession…, RowPicture.css.ts,
@@ -178,12 +179,21 @@ pub fn list_foot_in(at : ListAt) -> Double {
 /// How far in a chat row's words are from its ground, and its ground's corner: in a side column its words as
 /// 新建对话's (band_pad) from both sides (navSession: a navRow's 10 either side; what stands in its foot's end corner
 /// placed there by itself: list_row `corner`), rounded as a sidebar's row; across the whole screen phone_row_in from
-/// both sides (its last mark ending there: list_end_column), square.
-pub fn list_row_in(at : ListAt) -> ui::Style {
+/// both sides (its last mark ending there: list_end_column), square. In Comma's look a side column's row is round as
+/// Comma's sidebar items are (side_item_corner), one of a single line (`one_line`) as its sidebar's lists'
+/// (side_compact_corner).
+pub fn list_row_in(at : ListAt, one_line? : Bool) -> ui::Style {
   match at {
-    .Side | ListAt::Tape => ui::style(px=room(band_pad_in(at)), radius=(if comma_look_set.untracked() { .Exact(comma_control_corner) } else { side_row_radius }))
+    .Side | ListAt::Tape => ui::style(px=room(band_pad_in(at)), radius=(if comma_look_set.untracked() { .Exact(side_row_corner_of(one_line)) } else { side_row_radius }))
     ListAt::Whole => whole_row_in
   }
+}
+
+///|
+/// Comma's corner of a side column's row: of one line (`one_line`) its sidebar's lists' (side_compact_corner), else its
+/// sidebar items' (side_item_corner).
+fn side_row_corner_of(one_line : Option[Bool]) -> Double {
+  if one_line == Some(true) { side_compact_corner() } else { side_item_corner() }
 }
 
 ///|
@@ -204,8 +214,21 @@ pub fn list_end_column(at : ListAt) -> Double {
 /// A row's end padding that puts what stands last in it, `mark` across, centred in its list's end column where the list
 /// stands (`at`: list_end_column).
 pub fn list_end_column_in(mark : Double, at : ListAt) -> ui::Style {
-  let pad = list_end_column(at) - mark / 2.0
+  // (a mark wider than twice the column's room (a finger's 44pt key across a phone's whole list) stands at the edge)
+  let pad = dmax(0.0, list_end_column(at) - mark / 2.0)
   ui::style(pr=room(pad))
+}
+
+///|
+/// A compact sidebar row centres its last mark where the archive button appears.
+pub fn list_end_column_compact(v : view::View, at : ListAt) -> Double {
+  if at == .Whole || !pointer_rests() { return list_end_column(at) }
+  dmax(0.0, (list_row_compact_h(v) - row_key_side) / 2.0) + row_key_side / 2.0
+}
+
+///|
+pub fn list_end_column_compact_in(v : view::View, mark : Double, at : ListAt) -> ui::Style {
+  ui::style(pr=room(dmax(0.0, list_end_column_compact(v, at) - mark / 2.0)))
 }
 
 ///|
@@ -214,10 +237,11 @@ pub fn list_end_column_in(mark : Double, at : ListAt) -> ui::Style {
 
 ///|
 /// What holds a row of a list moved across in it (a finger's swipe): the row's own place, what moves in it cut to the
-/// row's ground's corners where its list stands (list_row_in): rounded in a side column, square across the whole screen.
-pub fn list_row_slot(at : ListAt) -> ui::Style {
+/// row's ground's corners where its list stands (list_row_in, `one_line` as there): rounded in a side column, square
+/// across the whole screen.
+pub fn list_row_slot(at : ListAt, one_line? : Bool) -> ui::Style {
   match at {
-    .Side | ListAt::Tape => look_style(side_row_slot, row_corner)
+    .Side | ListAt::Tape => if comma_look_set.untracked() { side_row_slot.then(ui::style(radius=.Exact(side_row_corner_of(one_line)))) } else { side_row_slot }
     ListAt::Whole => whole_row_slot
   }
 }

@@ -1,0 +1,732 @@
+// Discord connect plugin (`contributes.connect`, kind `discord`, `identityMode: "claimed"`).
+//
+// Outbound-only bridge over Discord Gateway WebSocket v10 and Discord REST API v10:
+// - Dials `wss://gateway.discord.gg/?v=10&encoding=json` (no token on HTTP upgrade).
+// - On Opcode 10 (HELLO), persists the heartbeat interval in KV, arms the heartbeat timer, and
+//   authenticates in-frame via `ws_send_with_secret` (Opcode 2 IDENTIFY, or Opcode 6 RESUME when
+//   a prior `session_id` + `seq` is stored in KV) so the bot token never crosses into Wasm.
+// - Tracks Gateway sequence numbers, heartbeat ACKs (closing zombie links on missed ACKs),
+//   Opcode 1 (server-requested heartbeat), Opcode 7 (RECONNECT), and Opcode 9 (INVALID_SESSION).
+// - Forwards human `MESSAGE_CREATE` and button/select `INTERACTION_CREATE` events to the host via
+//   `connect_message`, and posts outbound replies + option cards (as Discord Action Row buttons)
+//   via REST `POST /api/v10/channels/<id>/messages` with automatic 2000-char chunking.
+
+import "plugin_proto" as proto
+import "plugin_sdk" as sdk
+
+pub let GATEWAY_URL : String = "wss://gateway.discord.gg/?v=10&encoding=json"
+pub let REST_BASE : String = "https://discord.com/api/v10"
+/// GUILDS (1) | GUILD_MESSAGES (512) | DIRECT_MESSAGES (4096) | MESSAGE_CONTENT (32768)
+pub let DEFAULT_INTENTS : Int64 = 37377L
+pub let DEFAULT_HEARTBEAT_MS : Int64 = 41250L
+pub let MIN_HEARTBEAT_MS : Int64 = 1000L
+pub let MAX_HEARTBEAT_MS : Int64 = 120000L
+pub let REDIAL_MS : Int64 = 5000L
+pub let MAX_CHUNK_BYTES : Int = 1900
+pub let MAX_CHUNKS : Int = 10
+
+let KEY_SEQ : String = "discord:seq"
+let KEY_SESSION : String = "discord:session_id"
+let KEY_HB : String = "discord:hb"
+let KEY_HB_ACK : String = "discord:hb_ack"
+let KEY_REDIAL_DUE : String = "discord:redial_due"
+
+fn is_snowflake(s : String) -> Bool {
+  let n = s.length()
+  if n == 0 || n > 32 {
+    return false
+  }
+  for i in 0..<n {
+    let c = s.code_unit_at(i) & 0xFF
+    if c < 48 || c > 57 {
+      return false
+    }
+  }
+  true
+}
+
+fn is_safe_token(s : String) -> Bool {
+  let n = s.length()
+  if n == 0 || n > 512 || s == "." || s == ".." || s.index_of("..") >= 0 {
+    return false
+  }
+  for i in 0..<n {
+    let c = s.code_unit_at(i) & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 46 || c == 95
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+fn parse_i64_nonneg(s : String) -> Option[Int64] {
+  let n = s.length()
+  if n == 0 || n > 18 {
+    return None
+  }
+  let mut v = 0L
+  for i in 0..<n {
+    let c = s.code_unit_at(i) & 0xFF
+    if c < 48 || c > 57 {
+      return None
+    }
+    v = v * 10L + (c - 48).to_int64()
+  }
+  Some(v)
+}
+
+fn clamp_heartbeat_ms(v : Int64) -> Int64 {
+  if v < MIN_HEARTBEAT_MS {
+    MIN_HEARTBEAT_MS
+  } else if v > MAX_HEARTBEAT_MS {
+    MAX_HEARTBEAT_MS
+  } else {
+    v
+  }
+}
+
+fn configured_intents(ctx : sdk::Ctx) -> Int64 {
+  match proto::jget(ctx.config, "intents") {
+    Some(proto::Json::Int(n)) if n > 0L => n
+    _ => DEFAULT_INTENTS
+  }
+}
+
+fn channel_allowed(ctx : sdk::Ctx, channel_id : String, guild_id : String) -> Bool {
+  let want_guild = proto::jstr_or(ctx.config, "guildId", "")
+  if want_guild.length() > 0 && guild_id != want_guild {
+    return false
+  }
+  let allowed = proto::jarr(ctx.config, "channelIds")
+  if allowed.length() == 0 {
+    return true
+  }
+  for item in allowed {
+    match item {
+      proto::Json::Str(id) if id == channel_id => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+/// Truncate UTF-8 string `s` to at most `max_bytes` without splitting a multi-byte character.
+fn utf8_prefix(s : String, max_bytes : Int) -> String {
+  if s.length() <= max_bytes {
+    return s
+  }
+  let mut end = max_bytes
+  while end > 0 && ((s.code_unit_at(end) & 0xC0) == 0x80) {
+    end = end - 1
+  }
+  s.slice(0, end)
+}
+
+fn split_chunks(text : String, max_bytes : Int) -> Array[String] {
+  if text.length() <= max_bytes {
+    return [text]
+  }
+  let out : Array[String] = []
+  let mut start = 0
+  let total = text.length()
+  while start < total {
+    if total - start <= max_bytes {
+      out.push(text.slice(start, total))
+      break
+    }
+    let mut end = start + max_bytes
+    while end > start && ((text.code_unit_at(end) & 0xC0) == 0x80) {
+      end = end - 1
+    }
+    // Prefer breaking at the last newline in the second half of the chunk.
+    let mut nl = -1
+    let half = start + (end - start) / 2
+    let mut i = end - 1
+    while i >= half {
+      if (text.code_unit_at(i) & 0xFF) == 10 {
+        nl = i + 1
+        break
+      }
+      i = i - 1
+    }
+    if nl > start {
+      end = nl
+    }
+    if end <= start {
+      end = start + 1
+    }
+    out.push(text.slice(start, end))
+    start = end
+    if out.length() >= MAX_CHUNKS {
+      break
+    }
+  }
+  out
+}
+
+fn build_identify_payload(intents : Int64) -> String {
+  proto::json_text(proto::obj([
+    ("op", proto::ji(2L)),
+    ("d", proto::obj([
+      ("token", proto::js(proto::WS_SECRET_PLACEHOLDER)),
+      ("intents", proto::ji(intents)),
+      ("properties", proto::obj([
+        ("os", proto::js("linux")),
+        ("browser", proto::js("monoid")),
+        ("device", proto::js("monoid")),
+      ])),
+    ])),
+  ]))
+}
+
+fn build_resume_payload(session_id : String, seq : Int64) -> String {
+  proto::json_text(proto::obj([
+    ("op", proto::ji(6L)),
+    ("d", proto::obj([
+      ("token", proto::js(proto::WS_SECRET_PLACEHOLDER)),
+      ("session_id", proto::js(session_id)),
+      ("seq", proto::ji(seq)),
+    ])),
+  ]))
+}
+
+fn build_heartbeat_payload(seq : Option[Int64]) -> String {
+  let d = match seq {
+    Some(n) => proto::ji(n)
+    None => proto::Json::Null
+  }
+  proto::json_text(proto::obj([("op", proto::ji(1L)), ("d", d)]))
+}
+
+fn jbool_or(j : proto::Json, key : String, dflt : Bool) -> Bool {
+  match proto::jget(j, key) {
+    Some(proto::Json::Bool(b)) => b
+    _ => dflt
+  }
+}
+
+fn build_card_components(card : proto::Json) -> Array[proto::Json] {
+  if proto::jstr_or(card, "type", "") != "options" {
+    return []
+  }
+  let opts = proto::jarr(card, "options")
+  if opts.length() == 0 {
+    return []
+  }
+  let rows : Array[proto::Json] = []
+  let mut row : Array[proto::Json] = []
+  let mut idx = 0
+  for item in opts {
+    let label = proto::jstr_or(item, "label", "")
+    if label.length() == 0 {
+      continue
+    }
+    let rec = jbool_or(item, "recommended", false)
+    let btn_label = utf8_prefix(label, 80)
+    let custom_id = utf8_prefix("sf:" + idx.to_string() + ":" + label, 100)
+    idx = idx + 1
+    row.push(proto::obj([
+      ("type", proto::ji(2L)),
+      ("style", proto::ji(if rec { 1L } else { 2L })),
+      ("label", proto::js(btn_label)),
+      ("custom_id", proto::js(custom_id)),
+    ]))
+    if row.length() == 5 {
+      rows.push(proto::obj([("type", proto::ji(1L)), ("components", proto::Json::Arr(row))]))
+      row = []
+      if rows.length() == 5 {
+        break
+      }
+    }
+  }
+  if row.length() > 0 && rows.length() < 5 {
+    rows.push(proto::obj([("type", proto::ji(1L)), ("components", proto::Json::Arr(row))]))
+  }
+  rows
+}
+
+fn encode_hb(conn : Int64, due : Int64, ms : Int64) -> String {
+  proto::json_text(proto::obj([
+    ("conn", proto::ji(conn)),
+    ("due", proto::ji(due)),
+    ("ms", proto::ji(ms)),
+  ]))
+}
+
+fn parse_hb(raw : String) -> Option[(Int64, Int64, Int64)] {
+  match proto::parse_json(raw) {
+    Ok(j) => {
+      let conn = proto::jint_or(j, "conn", -1L)
+      let due = proto::jint_or(j, "due", -1L)
+      let ms = clamp_heartbeat_ms(proto::jint_or(j, "ms", DEFAULT_HEARTBEAT_MS))
+      if conn >= 0L && due >= 0L {
+        Some((conn, due, ms))
+      } else {
+        None
+      }
+    }
+    Err(_) => None
+  }
+}
+
+fn schedule_redial(fx : sdk::Effects, now_ms : Int64) -> Unit {
+  let _ = fx.kv_del(KEY_HB)
+  let _ = fx.kv_put(KEY_REDIAL_DUE, (now_ms + REDIAL_MS).to_string())
+  let _ = fx.timer(REDIAL_MS)
+}
+
+fn dial() -> proto::InvokeResult {
+  let fx = sdk::effects()
+  let _ = fx.ws_connect(GATEWAY_URL, "")
+  let _ = fx.kv_del(KEY_HB)
+  let _ = fx.kv_del(KEY_REDIAL_DUE)
+  fx.then("open")
+}
+
+fn start(ctx : sdk::Ctx) -> proto::InvokeResult {
+  ignore(ctx)
+  dial()
+}
+
+fn stop(ctx : sdk::Ctx) -> proto::InvokeResult {
+  let fx = sdk::effects()
+  for c in ctx.ws_conns() {
+    let _ = fx.ws_close(c)
+  }
+  let _ = fx.kv_del(KEY_HB)
+  let _ = fx.kv_del(KEY_REDIAL_DUE)
+  fx.finish()
+}
+
+fn post_step(url : String, payloads : Array[proto::Json], idx : Int) -> proto::InvokeResult {
+  let fx = sdk::effects()
+  let _ = fx.post_json(url, payloads[idx], "bot_token")
+  let next = idx + 1
+  if next >= payloads.length() {
+    return fx.then("post")
+  }
+  let rest : Array[proto::Json] = []
+  for i in next..<payloads.length() {
+    rest.push(payloads[i])
+  }
+  let state = proto::json_text(proto::obj([
+    ("url", proto::js(url)),
+    ("rest", proto::Json::Arr(rest)),
+  ]))
+  fx.then("post_seq:" + state)
+}
+
+fn post(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  let channel = proto::jstr_or(msg, "thread", "")
+  if !is_snowflake(channel) {
+    return sdk::fail("invalid_channel", "Discord channel id must be a numeric snowflake")
+  }
+  let text = proto::jstr_or(msg, "text", "")
+  let components = match proto::jget(msg, "card") {
+    Some(c) => build_card_components(c)
+    None => []
+  }
+  if text.length() == 0 && components.length() == 0 {
+    return sdk::done(proto::Json::Null)
+  }
+  let url = REST_BASE + "/channels/" + channel + "/messages"
+  let chunks = if text.length() > 0 { split_chunks(text, MAX_CHUNK_BYTES) } else { [""] }
+  let payloads : Array[proto::Json] = []
+  let last = chunks.length() - 1
+  for i, chunk in chunks {
+    let fields : Array[(String, proto::Json)] = []
+    if chunk.length() > 0 {
+      fields.push(("content", proto::js(chunk)))
+    }
+    if i == last && components.length() > 0 {
+      fields.push(("components", proto::Json::Arr(components)))
+    }
+    payloads.push(proto::obj(fields))
+  }
+  post_step(url, payloads, 0)
+}
+
+fn card(ctx : sdk::Ctx, c : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  let channel = proto::jstr_or(c, "thread", "")
+  let choice = proto::jstr_or(c, "choice", "")
+  if !is_snowflake(channel) || choice.length() == 0 {
+    return sdk::done(proto::Json::Null)
+  }
+  let url = REST_BASE + "/channels/" + channel + "/messages"
+  let fx = sdk::effects()
+  let _ = fx.post_json(url, proto::obj([("content", proto::js("✓ " + utf8_prefix(choice, MAX_CHUNK_BYTES)))]), "bot_token")
+  fx.then("post")
+}
+
+fn handle_message_create(ctx : sdk::Ctx, d : proto::Json, fx : sdk::Effects) -> Unit {
+  if proto::jstr_or(d, "webhook_id", "").length() > 0 {
+    return
+  }
+  let author = match proto::jget(d, "author") {
+    Some(a) => a
+    None => return
+  }
+  if jbool_or(author, "bot", false) {
+    return
+  }
+  let uid = proto::jstr_or(author, "id", "")
+  let channel_id = proto::jstr_or(d, "channel_id", "")
+  if !is_snowflake(uid) || !is_snowflake(channel_id) {
+    return
+  }
+  let guild_id = proto::jstr_or(d, "guild_id", "")
+  if !channel_allowed(ctx, channel_id, guild_id) {
+    return
+  }
+  let sb = StringBuilder::new()
+  let content = proto::jstr_or(d, "content", "")
+  let mut has_text = content.length() > 0
+  if has_text {
+    sb.write_string(content)
+  }
+  for att in proto::jarr(d, "attachments") {
+    let url = proto::jstr_or(att, "url", "")
+    if url.length() > 0 {
+      if has_text {
+        sb.write_string("\n")
+      }
+      sb.write_string(url)
+      has_text = true
+    }
+  }
+  if has_text {
+    let _ = fx.connect_message(uid, channel_id, sb.to_string())
+  }
+}
+
+fn interaction_user_id(d : proto::Json) -> String {
+  match proto::jget(d, "member") {
+    Some(m) =>
+    match proto::jget(m, "user") {
+      Some(u) => proto::jstr_or(u, "id", "")
+      None => ""
+    }
+    None =>
+    match proto::jget(d, "user") {
+      Some(u) => proto::jstr_or(u, "id", "")
+      None => ""
+    }
+  }
+}
+
+fn handle_interaction_create(ctx : sdk::Ctx, d : proto::Json, fx : sdk::Effects) -> Bool {
+  // Type 3 = MESSAGE_COMPONENT (button click or select menu)
+  if proto::jint_or(d, "type", 0L) != 3L {
+    return false
+  }
+  let interaction_id = proto::jstr_or(d, "id", "")
+  let interaction_token = proto::jstr_or(d, "token", "")
+  let channel_id = proto::jstr_or(d, "channel_id", "")
+  let uid = interaction_user_id(d)
+  if !is_snowflake(interaction_id) || !is_safe_token(interaction_token) || !is_snowflake(channel_id) || !is_snowflake(uid) {
+    return false
+  }
+  let guild_id = proto::jstr_or(d, "guild_id", "")
+  if !channel_allowed(ctx, channel_id, guild_id) {
+    return false
+  }
+  let data = match proto::jget(d, "data") {
+    Some(v) => v
+    None => return false
+  }
+  let comp_type = proto::jint_or(data, "component_type", 0L)
+  let mut choice = ""
+  if comp_type == 2L {
+    let cid = proto::jstr_or(data, "custom_id", "")
+    if cid.starts_with("sf:") {
+      let rest = cid.slice(3, cid.length())
+      let colon = rest.index_of(":")
+      if colon > 0 && is_snowflake(rest.slice(0, colon)) {
+        choice = rest.slice(colon + 1, rest.length())
+      } else {
+        choice = rest
+      }
+    }
+  } else if comp_type == 3L {
+    let vals = proto::jarr(data, "values")
+    if vals.length() > 0 {
+      match vals[0] {
+        proto::Json::Str(s) => choice = s
+        _ => ()
+      }
+    }
+  }
+  if choice.length() == 0 {
+    return false
+  }
+  let _ = fx.connect_message(uid, channel_id, choice)
+  let cb_url = REST_BASE + "/interactions/" + interaction_id + "/" + interaction_token + "/callback"
+  let cb_body = proto::obj([
+    ("type", proto::ji(4L)),
+    ("data", proto::obj([
+      ("content", proto::js("✓ " + utf8_prefix(choice, 1900))),
+      ("flags", proto::ji(64L)),
+    ])),
+  ])
+  let _ = fx.post_json(cb_url, cb_body, "")
+  true
+}
+
+fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String) -> proto::InvokeResult {
+  let j = match proto::parse_json(frame) {
+    Ok(v) => v
+    Err(_) => return sdk::done(proto::Json::Null)
+  }
+  let op = proto::jint_or(j, "op", -1L)
+  if op == 10L {
+    // HELLO: arm heartbeat and load session/seq from KV to decide RESUME vs IDENTIFY.
+    let hb_ms = match proto::jget(j, "d") {
+      Some(d) => clamp_heartbeat_ms(proto::jint_or(d, "heartbeat_interval", DEFAULT_HEARTBEAT_MS))
+      None => DEFAULT_HEARTBEAT_MS
+    }
+    let due = ctx.now_ms + hb_ms
+    let fx = sdk::effects()
+    let _ = fx.kv_get(KEY_SESSION)
+    let _ = fx.kv_get(KEY_SEQ)
+    let _ = fx.kv_del(KEY_REDIAL_DUE)
+    let _ = fx.kv_put(KEY_HB, encode_hb(conn, due, hb_ms))
+    let _ = fx.kv_put(KEY_HB_ACK, "1")
+    let _ = fx.timer(hb_ms)
+    return fx.then("hello:" + conn.to_string())
+  }
+  if op == 11L {
+    // HEARTBEAT_ACK
+    let fx = sdk::effects()
+    let _ = fx.kv_put(KEY_HB_ACK, "1")
+    return fx.finish()
+  }
+  if op == 1L {
+    // Server-requested immediate HEARTBEAT
+    let fx = sdk::effects()
+    let _ = fx.kv_get(KEY_SEQ)
+    return fx.then("hb_now:" + conn.to_string())
+  }
+  if op == 7L {
+    // RECONNECT: keep session_id + seq so next HELLO sends RESUME.
+    let fx = sdk::effects()
+    let _ = fx.ws_close(conn)
+    schedule_redial(fx, ctx.now_ms)
+    return fx.finish()
+  }
+  if op == 9L {
+    // INVALID_SESSION: `d == true` means resumable; otherwise clear session state.
+    let resumable = match proto::jget(j, "d") {
+      Some(proto::Json::Bool(b)) => b
+      _ => false
+    }
+    let fx = sdk::effects()
+    if !resumable {
+      let _ = fx.kv_del(KEY_SESSION)
+      let _ = fx.kv_del(KEY_SEQ)
+    }
+    let _ = fx.ws_close(conn)
+    schedule_redial(fx, ctx.now_ms)
+    return fx.finish()
+  }
+  if op == 0L {
+    // DISPATCH
+    let fx = sdk::effects()
+    match proto::jget(j, "s") {
+      Some(proto::Json::Int(seq)) if seq >= 0L => {
+        let _ = fx.kv_put(KEY_SEQ, seq.to_string())
+      }
+      _ => ()
+    }
+    let mut await_http = false
+    let event = proto::jstr_or(j, "t", "")
+    match proto::jget(j, "d") {
+      Some(d) =>
+      if event == "READY" {
+        let sid = proto::jstr_or(d, "session_id", "")
+        if sid.length() > 0 {
+          let _ = fx.kv_put(KEY_SESSION, sid)
+        }
+      } else if event == "MESSAGE_CREATE" {
+        handle_message_create(ctx, d, fx)
+      } else if event == "INTERACTION_CREATE" {
+        await_http = handle_interaction_create(ctx, d, fx)
+      }
+      None => ()
+    }
+    if await_http {
+      return fx.then("ack_ix")
+    }
+    return fx.finish()
+  }
+  sdk::done(proto::Json::Null)
+}
+
+fn check_http_results(results : Array[proto::AsyncResult]) -> Option[(String, String)] {
+  for r in results {
+    match r {
+      proto::AsyncResult::HttpResponse(_, status, _, body) =>
+      if status < 200 || status >= 300 {
+        return Some(("discord_http", "HTTP " + status.to_string() + ": " + utf8_prefix(body, 200)))
+      }
+      proto::AsyncResult::Failed(_, code, msg) => return Some((code, msg))
+      _ => ()
+    }
+  }
+  None
+}
+
+fn timer(ctx : sdk::Ctx, id : Int64) -> proto::InvokeResult {
+  ignore(id)
+  let conns = ctx.ws_conns()
+  if conns.length() == 0 {
+    let fx = sdk::effects()
+    let _ = fx.kv_get(KEY_REDIAL_DUE)
+    return fx.then("redial_tick")
+  }
+  let fx = sdk::effects()
+  let _ = fx.kv_get(KEY_SEQ)
+  let _ = fx.kv_get(KEY_HB)
+  let _ = fx.kv_get(KEY_HB_ACK)
+  fx.then("hb_tick:" + conns[0].to_string())
+}
+
+fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  if state == "open" {
+    match sdk::ws_opened(results, 1L) {
+      Some(_) => return sdk::done(proto::Json::Null)
+      None => {
+        let fx = sdk::effects()
+        schedule_redial(fx, ctx.now_ms)
+        return fx.finish()
+      }
+    }
+  }
+  if state == "redial_tick" {
+    let due = match sdk::kv_result(results, 1L) {
+      Some(Some(s)) => parse_i64_nonneg(s)
+      _ => None
+    }
+    match due {
+      Some(t) if ctx.now_ms >= t => return dial()
+      _ => return sdk::done(proto::Json::Null)
+    }
+  }
+  if state == "ack_ix" {
+    return sdk::done(proto::Json::Null)
+  }
+  if state == "post" {
+    match check_http_results(results) {
+      Some((code, msg)) => return sdk::fail(code, msg)
+      None => return sdk::done(proto::Json::Null)
+    }
+  }
+  if state.starts_with("post_seq:") {
+    match check_http_results(results) {
+      Some((code, msg)) => return sdk::fail(code, msg)
+      None => ()
+    }
+    let j = match proto::parse_json(state.slice(9, state.length())) {
+      Ok(v) => v
+      Err(_) => return sdk::fail("bad_state", "post_seq")
+    }
+    let url = proto::jstr_or(j, "url", "")
+    let rest = proto::jarr(j, "rest")
+    if url.length() == 0 || rest.length() == 0 {
+      return sdk::done(proto::Json::Null)
+    }
+    return post_step(url, rest, 0)
+  }
+  if state.starts_with("hello:") {
+    let conn = match parse_i64_nonneg(state.slice(6, state.length())) {
+      Some(c) => c
+      None => return sdk::fail("bad_state", state)
+    }
+    let sid = match sdk::kv_result(results, 1L) {
+      Some(Some(s)) => s
+      _ => ""
+    }
+    let seq = match sdk::kv_result(results, 2L) {
+      Some(Some(s)) => parse_i64_nonneg(s)
+      _ => None
+    }
+    let payload = match seq {
+      Some(n) if sid.length() > 0 => build_resume_payload(sid, n)
+      _ => build_identify_payload(configured_intents(ctx))
+    }
+    let fx = sdk::effects()
+    let _ = fx.ws_send_with_secret(conn, payload, "bot_token")
+    return fx.finish()
+  }
+  if state.starts_with("hb_now:") {
+    let conn = match parse_i64_nonneg(state.slice(7, state.length())) {
+      Some(c) => c
+      None => return sdk::fail("bad_state", state)
+    }
+    let seq = match sdk::kv_result(results, 1L) {
+      Some(Some(s)) => parse_i64_nonneg(s)
+      _ => None
+    }
+    let fx = sdk::effects()
+    let _ = fx.ws_send(conn, build_heartbeat_payload(seq))
+    return fx.finish()
+  }
+  if state.starts_with("hb_tick:") {
+    let conn = match parse_i64_nonneg(state.slice(8, state.length())) {
+      Some(c) => c
+      None => return sdk::fail("bad_state", state)
+    }
+    let seq = match sdk::kv_result(results, 1L) {
+      Some(Some(s)) => parse_i64_nonneg(s)
+      _ => None
+    }
+    let (hb_conn, hb_due, hb_ms) = match sdk::kv_result(results, 2L) {
+      Some(Some(raw)) =>
+      match parse_hb(raw) {
+        Some(v) => v
+        None => return sdk::done(proto::Json::Null)
+      }
+      _ => return sdk::done(proto::Json::Null)
+    }
+    if hb_conn != conn || ctx.now_ms < hb_due {
+      return sdk::done(proto::Json::Null)
+    }
+    let acked = match sdk::kv_result(results, 3L) {
+      Some(Some(s)) => s != "0"
+      _ => true
+    }
+    let fx = sdk::effects()
+    if !acked {
+      // Missed HEARTBEAT_ACK: close zombie socket and schedule reconnect.
+      let _ = fx.ws_close(conn)
+      schedule_redial(fx, ctx.now_ms)
+      return fx.finish()
+    }
+    let next_due = ctx.now_ms + hb_ms
+    let _ = fx.kv_put(KEY_HB_ACK, "0")
+    let _ = fx.kv_put(KEY_HB, encode_hb(conn, next_due, hb_ms))
+    let _ = fx.ws_send(conn, build_heartbeat_payload(seq))
+    let _ = fx.timer(hb_ms)
+    return fx.finish()
+  }
+  sdk::fail("bad_state", state)
+}
+
+pub fn plugin() -> sdk::Plugin {
+  sdk::Plugin::new().with_connect(sdk::ConnectPlugin::{ start, stop, post, card, ws_frame, timer, resume })
+}
+
+pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
+  sdk::ABI_VERSION
+}
+
+pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
+  sdk::host_log(sdk::LOG_INFO, "discord connect ready")
+  sdk::serve_init(p, n, plugin())
+}
+
+pub extern "C" fn monoid_plugin_invoke(op : Int, p : Int, n : Int) -> Int64 = "monoid_plugin_invoke" {
+  sdk::serve(plugin(), op, p, n)
+}

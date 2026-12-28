@@ -56,6 +56,9 @@ enum CodexLine {
   Node
   Drop
   Notice(String, js_json::JValue, String, Array[Int])
+  /// An error Codex retries: Node's as `Node`, and its thread's too, told in its place among the thread's events (a
+  /// frame's lines are heard before its events).
+  Retry(js_json::JValue, String, Array[Int])
 }
 
 fn has_bytes_prefix(line : Bytes, prefix : Bytes) -> Bool {
@@ -107,10 +110,22 @@ fn codex_line(line : Bytes) -> CodexLine {
     Some(js_json::JValue::Str(u)) => (u16_key(u), u)
     _ => return CodexLine::Drop
   }
-  if method == "error" && !jval_is_true(params, "willRetry") {
-    return CodexLine::Node
+  if method == "error" {
+    return match params.get("willRetry") {
+      Some(js_json::JValue::Bool(true)) => CodexLine::Retry(params, thread_key, thread_u16)
+      _ => CodexLine::Node
+    }
   }
   CodexLine::Notice(method, params, thread_key, thread_u16)
+}
+
+/// What a line tells its thread: method, params, the thread.
+fn codex_notice(line : CodexLine) -> Option[(String, js_json::JValue, String, Array[Int])] {
+  match line {
+    CodexLine::Notice(method, params, key, id) => Some((method, params, key, id))
+    CodexLine::Retry(params, key, id) => Some(("error", params, key, id))
+    _ => None
+  }
 }
 
 fn codex_events(
@@ -186,10 +201,14 @@ fn AgentsState::codex_heard(self : AgentsState, h : Hosted, lines : Array[(Bytes
     if has_bytes_prefix(line, diff_bytes) {
       continue
     }
-    match codex_line(line) {
-      CodexLine::Node => node.push((line, from, line_end))
-      CodexLine::Drop => ()
-      CodexLine::Notice(method, params, key, thread_u16) => {
+    let said = codex_line(line)
+    match said {
+      CodexLine::Node | CodexLine::Retry(_, _, _) => node.push((line, from, line_end))
+      _ => ()
+    }
+    match codex_notice(said) {
+      None => ()
+      Some((method, params, key, thread_u16)) => {
         match c.threads.get(key) {
           Some(t) => {
             let events = codex_events(t, method, params, Some((from, line_end)), self.fmt_num)
@@ -422,8 +441,8 @@ fn AgentsState::add_thread(
   let events : Array[js_json::JValue] = []
   for i in 0..<held.length() {
     let (lbytes, _, _) = held[i]
-    match codex_line(lbytes) {
-      CodexLine::Notice(method, params, _, _) => {
+    match codex_notice(codex_line(lbytes)) {
+      Some((method, params, _, _)) => {
         let evs = codex_events(t, method, params, None, self.fmt_num)
         for j in 0..<evs.length() {
           events.push(evs[j])

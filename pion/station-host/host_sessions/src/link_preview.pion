@@ -24,8 +24,14 @@ let PICTURE_BYTES : Int = 4194304
 let PICTURE_INLINE : Int = 196608
 let GH_MOST : Int = 4194304
 
-// What was found of each link lately (`kept`), oldest first: its time and preview (None: nothing to show).
-let LINKS_KEPT : Mutex[Array[(String, Int64, Option[base_codec::Json])]] = Mutex::new([])
+// What was found of each link lately (`kept`), oldest first: its time and preview as JSON text (None: nothing to show).
+struct LinkKept {
+  href : String
+  at : Int64
+  preview : Option[String]
+}
+
+let LINKS_KEPT : Mutex[Array[LinkKept]] = Mutex::new([])
 
 /// The answer to GET /link-preview: 400 unless `href` is an http(s) URL of at most 4096 characters.
 pub fn link_preview_answer(w : World, stop : host_runtime::CancelToken, href : String) -> (Int, String) {
@@ -42,24 +48,31 @@ fn starts_ci(s : String, prefix : String) -> Bool {
 
 /// `linkPreview`: the preview of `href`, None when there is none to give (not a page, not reachable, not allowed).
 pub fn link_preview(w : World, stop : host_runtime::CancelToken, href : String, now : Int64) -> Option[base_codec::Json] {
-  let kept = LINKS_KEPT.lock()
-  for k in kept {
-    if k.0 == href && now - k.1 < KEEP_MS { let v = k.2; LINKS_KEPT.unlock(); return v }
+  let mut cached : Option[Option[String]] = None
+  LINKS_KEPT.with_lock(fn(kept) {
+    for k in kept {
+      if k.href == href && now - k.at < KEEP_MS { cached = Some(k.preview); break }
+    }
+  })
+  match cached {
+    Some(Some(text)) => match base_codec::json_parse(text) { Ok(j) => return Some(j); Err(_) => return None }
+    Some(None) => return None
+    None => ()
   }
-  LINKS_KEPT.unlock()
   let u = match url::Url::parse(href) { Ok(u) => u; Err(_) => return None }
   if u.scheme() != "https" && u.scheme() != "http" { return None }
   let run = actions_run_of(u)
   let value = find(w, stop, href, u, run)
   // (a run's preview is not kept: it changes as it runs)
-  let fresh : Array[(String, Int64, Option[base_codec::Json])] = []
-  let list = LINKS_KEPT.lock()
-  for k in list { if k.0 != href { fresh.push(k) } }
-  if run is None { fresh.push((href, now, value)) }
-  list.clear()
-  let from = if fresh.length() > KEPT { fresh.length() - KEPT } else { 0 }
-  for i in from..<fresh.length() { list.push(fresh[i]) }
-  LINKS_KEPT.unlock()
+  let fresh : Array[LinkKept] = []
+  let preview = match value { Some(j) => Some(base_codec::json_stringify(j)); None => None }
+  LINKS_KEPT.with_lock(fn(list) {
+    for k in list { if k.href != href { fresh.push(k) } }
+    if run is None { fresh.push(LinkKept::{ href: href, at: now, preview: preview }) }
+    list.clear()
+    let from = if fresh.length() > KEPT { fresh.length() - KEPT } else { 0 }
+    for i in from..<fresh.length() { list.push(fresh[i]) }
+  })
   value
 }
 
@@ -354,4 +367,55 @@ fn page(u : url::Url) -> Result[Option[base_codec::Json], String] {
   json_field(fields, "icon", icon)
   json_field(fields, "image", image)
   Ok(Some(base_codec::json_obj(fields)))
+}
+
+let API_HOST_PREFIXES : Array[String] = ["api.", "inference.", "router.", "gateway.", "llm.", "proxy.", "models.", "openai.", "ai."]
+
+/// Candidate site origins to probe for a provider endpoint's favicon (`links/preview.ts` `providerFaviconOrigins`).
+pub fn provider_favicon_origins(endpoint : String) -> Array[String] {
+  let u = match url::Url::parse(endpoint.trim()) { Ok(u) => u; Err(_) => return [] }
+  if u.scheme() != "https" && u.scheme() != "http" { return [] }
+  let origin = u.scheme() + "://" + u.host_and_port()
+  let out : Array[String] = [origin]
+  match u.host() {
+    Some(url::Host::Domain(d)) => {
+      let host = jscase::ascii_lower(d)
+      for prefix in API_HOST_PREFIXES {
+        if host.starts_with(prefix) {
+          let apex = host.slice(prefix.length(), host.length()) // cap: strip known ASCII prefix
+          if apex.contains(".") {
+            let fallback = u.scheme() + "://" + apex
+            if !out.contains(fallback) { out.push(fallback) }
+          }
+          break
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Best-effort favicon data URL for a custom/hosted API provider endpoint (`links/preview.ts` `providerFavicon`).
+pub fn provider_favicon(endpoint : String) -> Option[String] {
+  for origin in provider_favicon_origins(endpoint) {
+    let mut head_icon : Option[String] = None
+    match fetch_public(origin + "/", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1", BodyLimit::{ most: PAGE_BYTES, until_head: true }) {
+      Ok(Some(res)) if res.ok() && jscase::ascii_lower(res.header("content-type").unwrap_or("")).contains("html") => {
+        let base = if res.url != "" { res.url } else { origin + "/" }
+        head_icon = head_of(host_shim::decode_utf8_lossy_bytes(res.body), base).icon
+      }
+      _ => ()
+    }
+    let fallback_url = origin + "/favicon.ico"
+    let tried_fallback = head_icon == Some(fallback_url)
+    match head_icon {
+      Some(href) => match icon_of(href) { Some(ic) => return Some(ic); None => () }
+      None => ()
+    }
+    if !tried_fallback {
+      match icon_of(fallback_url) { Some(ic) => return Some(ic); None => () }
+    }
+  }
+  None
 }

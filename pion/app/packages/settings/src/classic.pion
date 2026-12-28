@@ -1,0 +1,167 @@
+import "codec"
+import "collections"
+import "utf16"
+
+// Classic mode (设置 › 经典模式): user-account-synced switches that make monoid behave like a traditional AI harness.
+// Stored per account under `prefs.classicByAccount[sub]` (and `prefs.classic` for single-account / active primary view)
+// as `{ <id>: true }` (absent keys are off; empty map is omitted by the core).
+
+///|
+pub fn classic_ids_all() -> Array[String] {
+  classic_ids
+}
+
+///|
+fn classic_choice_key(sub : String, id : String) -> String {
+  if sub != "" { sub + "\u{1}" + id } else { id }
+}
+
+///|
+fn classic_choice_split(k : String) -> (String, String) {
+  match utf16::find(k, "\u{1}") {
+    Some(i) => (utf16::substr(k, start=0, end=i), utf16::substr(k, start=i + 1, end=utf16::len(k)))
+    Option::None => ("", k)
+  }
+}
+
+///|
+fn classic_raw_from(prefs : Option[codec::Json], id : String, sub? : String) -> Bool {
+  let sub = sub.unwrap_or("")
+  if sub.starts_with("\u{3}") {
+    return false
+  }
+  if sub != "" && field(prefs, "classicByAccount") is Some(by_acct) {
+    field(field(Some(by_acct), sub), id) is Some(codec::Json::True)
+  } else {
+    field(field(prefs, "classic"), id) is Some(codec::Json::True)
+  }
+}
+
+///|
+/// Optimistic local choice for `(sub, id)` before the core echoes the update back.
+pub fn classic_chosen_opt(sub : String, id : String) -> Option[Bool] {
+  classic_chosen.get(classic_choice_key(sub, id))
+}
+
+///|
+/// Clear optimistic classic choices that now match the core's `prefs` snapshot (even while Settings is closed).
+pub fn classic_settle(prefs : Option[codec::Json]) -> Unit {
+  if prefs is Some(_) {
+    classic_chosen.retain(
+      fn(k, v) {
+        let (sub, id) = classic_choice_split(k)
+        v != classic_raw_from(prefs, id, sub=sub)
+      },
+      loc="src/sfapp/settings/classic.pion@stillfail",
+    )
+  }
+}
+
+///|
+/// Whether classic mode switch `id` is on for `sub`, reading `prefs.classicByAccount[sub]` (or `prefs.classic` when
+/// no per-account map is present) plus any optimistic choice not yet echoed back.
+pub fn classic_from(prefs : Option[codec::Json], id : String, sub? : String) -> Bool {
+  let sub = sub.unwrap_or("")
+  if sub.starts_with("\u{3}") {
+    return false
+  }
+  let said = classic_raw_from(prefs, id, sub=sub)
+  let key = classic_choice_key(sub, id)
+  match classic_chosen.get(key) {
+    Option::Some(v) => {
+      if v == said && prefs is Some(_) {
+        classic_chosen.remove(key, loc="src/sfapp/settings/classic.pion@stillfail")
+      }
+      v
+    }
+    Option::None => said
+  }
+}
+
+///|
+pub fn classic_on(core : Core, id : String, sub? : String) -> Bool {
+  classic_from((core.topic)("prefs", collections::ordered_map_new()).get().value, id, sub=sub.unwrap_or(""))
+}
+
+///|
+pub fn classic_count_from(prefs : Option[codec::Json], sub? : String) -> Int {
+  let sub = sub.unwrap_or("")
+  if sub.starts_with("\u{3}") {
+    return 0
+  }
+  let mut n = 0
+  for id in classic_ids {
+    if classic_from(prefs, id, sub=sub) {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+pub fn classic_all_on(core : Core, sub? : String) -> Bool {
+  let prefs = (core.topic)("prefs", collections::ordered_map_new()).get().value
+  classic_count_from(prefs, sub=sub.unwrap_or("")) == classic_ids.length()
+}
+
+///|
+/// Toggle a single classic mode switch for `sub` (`prefs.set {account?, classic: {<id>: on}}`), shown optimistically.
+pub fn set_classic(core : Core, id : String, on : Bool, sub? : String) -> Unit {
+  let sub = sub.unwrap_or("")
+  guard !sub.starts_with("\u{3}") else { return }
+  let key = classic_choice_key(sub, id)
+  classic_chosen.put(key, on)
+  let params : Array[(String, codec::Json)] = [("classic", obj([(id, if on { codec::Json::True } else { codec::Json::False })]))]
+  if sub != "" {
+    params.push(("account", codec::Json::String(sub)))
+  }
+  (core.call)(
+    "prefs.set",
+    obj(params),
+    fn(r) {
+      match r {
+        Ok(_) => ()
+        Err(e) => {
+          classic_chosen.remove(key, loc="src/sfapp/settings/classic.pion@stillfail")
+          (core.say)(
+            fill("android-misc.act.failed", [("what", tr("web-pages.classic.title")), ("error", error_text(e))]),
+          )
+        }
+      }
+    },
+  )
+}
+
+///|
+/// Toggle all classic mode switches at once for `sub` in a single `prefs.set` call, shown optimistically.
+pub fn set_classic_all(core : Core, on : Bool, sub? : String) -> Unit {
+  let sub = sub.unwrap_or("")
+  guard !sub.starts_with("\u{3}") else { return }
+  let v = if on { codec::Json::True } else { codec::Json::False }
+  let pairs : Array[(String, codec::Json)] = []
+  for id in classic_ids {
+    classic_chosen.put(classic_choice_key(sub, id), on)
+    pairs.push((id, v))
+  }
+  let params : Array[(String, codec::Json)] = [("classic", obj(pairs))]
+  if sub != "" {
+    params.push(("account", codec::Json::String(sub)))
+  }
+  (core.call)(
+    "prefs.set",
+    obj(params),
+    fn(r) {
+      match r {
+        Ok(_) => ()
+        Err(e) => {
+          for id in classic_ids {
+            classic_chosen.remove(classic_choice_key(sub, id), loc="src/sfapp/settings/classic.pion@stillfail")
+          }
+          (core.say)(
+            fill("android-misc.act.failed", [("what", tr("web-pages.classic.title")), ("error", error_text(e))]),
+          )
+        }
+      }
+    },
+  )
+}

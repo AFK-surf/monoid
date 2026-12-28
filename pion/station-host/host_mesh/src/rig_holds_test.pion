@@ -1,0 +1,294 @@
+import "station_sys"
+import "base_codec"
+import "form"
+import "sql_db"
+import "sqlite_ffi"
+
+// `rig_holds_cached`: an answer is told again only while all it reads is as it was (the add's row, the lock's word,
+// the rig's person's chain, the time between devices' expiries); a false answer put in a key's place shows when the
+// kept one is told and when the rig is verified anew.
+
+fn rh_vouched(t : RmWorld, secs : Int64) -> Bool {
+  let v = vouched_rigs_in_ws(t.s0_store, t.ws, None, secs)
+  let one = rig_vouched_in_ws(t.s0_store, t.ws, t.rig_id, secs)
+  debug_assert(one == (v.length() == 1 && v[0] == t.rig_id), "vouched_rigs_in_ws and rig_vouched_in_ws agree")
+  one
+}
+
+fn rh_sql(t : RmWorld, sql : String) -> Unit {
+  let db = match sql_db::Db::attach(t.s0_dir + "/stillfail.db", 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.run(sql, [base_codec::json_str(t.ws), base_codec::json_str(t.rig_id)]) { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = db.close()
+}
+
+test "rig_holds_cached: a kept answer goes with a changed add row, lock word, person chain or device expiry" (w : World) {
+  station_sys::set_world(w)
+  let t = rm_setup("holds")
+  rm_vouch_rig(t)
+  let store = t.s0_store
+  let (ls, word) = match rig_lock_of(store, t.ws, RM_SECS) { Some(l) => l; None => panic("no lock") }
+  debug_assert(word.unwrap_or("") != "", "the lock has a word")
+  debug_assert(rh_vouched(t, RM_SECS), "the vouched rig holds")
+  let body = match read_persisted_rig_adds_for_ws(store, t.ws) { Ok(m) => m.get(t.rig_id).unwrap_or(""); Err(e) => panic(e) }
+  let key = rig_hold_key(store, t.ws, t.rig_id, "alice", ls, word, body).unwrap_or("")
+  debug_assert(store.rig_hold_cache.get(key) is Some(_), "its answer is kept")
+
+  // The row deleted outside: no add, whatever was kept.
+  rh_sql(t, "UPDATE rig_adds SET ws = ws || '-gone' WHERE ws = ?1 AND rig = ?2")
+  debug_assert(!rh_vouched(t, RM_SECS), "a row gone holds no rig")
+  rh_sql(t, "UPDATE rig_adds SET ws = ?1 WHERE ws = ?1 || '-gone' AND rig = ?2")
+  debug_assert(rh_vouched(t, RM_SECS), "the row back holds again")
+
+  // Kept: the false answer in its place is told while nothing it reads changes.
+  ignore(store.rig_hold_cache.put(key, (-1.0e30, 1.0e30, false)))
+  debug_assert(!rh_vouched(t, RM_SECS), "the kept answer is told")
+
+  // The row rewritten outside (the same add, other text) is verified anew.
+  rh_sql(t, "UPDATE rig_adds SET body = ' ' || body WHERE ws = ?1 AND rig = ?2")
+  debug_assert(rh_vouched(t, RM_SECS), "a row rewritten is verified anew")
+  rh_sql(t, "UPDATE rig_adds SET body = ltrim(body) WHERE ws = ?1 AND rig = ?2")
+  ignore(store.rig_hold_cache.put(key, (-1.0e30, 1.0e30, false)))
+  debug_assert(!rh_vouched(t, RM_SECS), "the original text reads the kept answer again")
+
+  // Another word of the lock is verified anew.
+  debug_assert(rig_holds_cached(store, t.ws, t.rig_id, "alice", ls, Some(word.unwrap_or("") + "-next"), RM_SECS, Some(body)), "another lock word is verified anew")
+  // No word: never kept, always verified.
+  debug_assert(rig_holds_cached(store, t.ws, t.rig_id, "alice", ls, None, RM_SECS, Some(body)), "no word verifies live")
+
+  // The person's chain gone on is verified anew.
+  let gen = ls.persons.get("alice").unwrap_or("")
+  debug_assert(gen != "", "alice's person is bound")
+  let chains = store.person_chains
+  let grown : Array[(String, Array[form::Json])] = []
+  for kv in chains {
+    if kv.0 == gen {
+      let xs : Array[form::Json] = []
+      for e in kv.1 { xs.push(e) }
+      xs.push(form::Json::Obj([("seq", form::Json::Num(xs.length().to_double()))]))
+      grown.push((kv.0, xs))
+    } else {
+      grown.push(kv)
+    }
+  }
+  store.set_person_chains(grown)
+  debug_assert(rig_hold_key(store, t.ws, t.rig_id, "alice", ls, word, body).unwrap_or("") != key, "the chain's head is in the key")
+  // (asked under the lock read before: a chain gone on with an entry made up here moves the moved lock's state too)
+  debug_assert(rig_holds_cached(store, t.ws, t.rig_id, "alice", ls, word, RM_SECS, Some(body)), "a chain gone on is verified anew")
+  store.set_person_chains(chains)
+  debug_assert(!rig_holds_cached(store, t.ws, t.rig_id, "alice", ls, word, RM_SECS, Some(body)), "the chain as it was reads the kept answer again")
+
+  // Kept until a device's expiry: past it, verified anew.
+  ignore(store.rig_hold_cache.put(key, (-1.0e30, (RM_SECS + 10L).to_double(), false)))
+  debug_assert(!rig_holds_cached(store, t.ws, t.rig_id, "alice", ls, word, RM_SECS + 9L, Some(body)), "before the expiry the kept answer")
+  debug_assert(rig_holds_cached(store, t.ws, t.rig_id, "alice", ls, word, RM_SECS + 10L, Some(body)), "at the expiry verified anew")
+  rm_cleanup_dir(t.s0_dir)
+}
+
+test "rig_device_window: the expiries nearest before and after now, none open both ways" {
+  let w0 = rig_device_window([None, None], 100.0)
+  debug_assert(w0.0 == -1.0e30 && w0.1 == 1.0e30, "no expiry: open both ways")
+  let w1 = rig_device_window([Some(50.0), Some(90.0), None, Some(100.0), Some(130.0), Some(110.0)], 100.0)
+  debug_assert(w1.0 == 100.0 && w1.1 == 110.0, "from the latest at or before now, until the earliest after")
+}
+
+fn rh_make_dir_store(dir : String) -> station_cloud::CloudStore {
+  let fs = FaultFs::new()
+  let cloud_fs = station_cloud::CloudFs::{
+    ..fs.as_fs(),
+    exists: fn(p : String) -> Bool { station_sys::lstat_raw_err(p).is_ok() },
+  }
+  station_cloud::CloudStore::open(dir, cloud_fs)
+}
+
+test "rig_adds cache: 20x hot reads hit, unrelated writes keep cache, in-process writes invalidate at 0ms" (w : World) {
+  station_sys::set_world(w)
+  clear_rig_adds_cache()
+  set_rig_adds_cache_off(false)
+  let t = rm_setup("cache-hot")
+  rm_vouch_rig(t)
+  let store = t.s0_store
+  let db_path = t.s0_dir + "/stillfail.db"
+
+  // 20 consecutive reads: 1 miss + 19 hits.
+  clear_rig_adds_cache()
+  let (h0, m0) = rig_adds_cache_counts()
+  let mut body0 = ""
+  for i in 0..<20 {
+    let m = match read_persisted_rig_adds_for_ws_at(store, t.ws, 1000L) {
+      Ok(v) => v
+      Err(e) => panic("hot read failed: " + e)
+    }
+    let b = m.get(t.rig_id).unwrap_or("")
+    debug_assert(b != "", "rig body present on read " + i.to_string())
+    if i == 0 { body0 = b } else { debug_assert(b == body0, "cached body matches") }
+  }
+  let (h1, m1) = rig_adds_cache_counts()
+  debug_assert(m1 - m0 == 1 && h1 - h0 == 19, "20 reads must yield 1 miss and 19 hits")
+
+  // `read_persisted_rig_add` also hits the cache (same ws).
+  let one = match read_persisted_rig_add(store, t.ws, t.rig_id) {
+    Ok(Some(v)) => v
+    Ok(None) => panic("read_persisted_rig_add returned None")
+    Err(e) => panic("read_persisted_rig_add failed: " + e)
+  }
+  debug_assert(form::json_stringify(one) != "", "parsed rig add JSON")
+
+  // Unrelated writes (sessions, entries, mesh_announcements): 0 invalidation.
+  let db = match sql_db::Db::attach(db_path, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.exec("CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, archived_at INTEGER)") { Ok(_) => (); Err(e) => panic(e.message) }
+  match db.exec("CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY, body TEXT)") { Ok(_) => (); Err(e) => panic(e.message) }
+  match db.exec("CREATE TABLE IF NOT EXISTS mesh_announcements (ws TEXT, station TEXT, body TEXT)") { Ok(_) => (); Err(e) => panic(e.message) }
+  // Prime cache after DDL (DDL advances all shared gens).
+  clear_rig_adds_cache()
+  let _ = read_persisted_rig_adds_for_ws_at(store, t.ws, 2000L)
+  let (hu0, mu0) = rig_adds_cache_counts()
+  let gen_before = sql_db::rig_adds_write_gen()
+  match db.run("INSERT INTO sessions (key, archived_at) VALUES ('s1', 0)", []) { Ok(_) => (); Err(e) => panic(e.message) }
+  match db.run("INSERT INTO entries (id, body) VALUES (1, '{}')", []) { Ok(_) => (); Err(e) => panic(e.message) }
+  match db.run("INSERT INTO mesh_announcements (ws, station, body) VALUES ('w', 'st', '{}')", []) { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = db.close()
+  debug_assert(sql_db::rig_adds_write_gen() == gen_before, "unrelated writes must not advance rig_adds_write_gen")
+  let _ = read_persisted_rig_adds_for_ws_at(store, t.ws, 2000L)
+  let (hu1, mu1) = rig_adds_cache_counts()
+  debug_assert(hu1 - hu0 == 1 && mu1 == mu0, "unrelated writes must cause 0 cache invalidations")
+
+  // In-process write via separate `Db::attach` (`rh_sql`): 0ms immediate invalidation.
+  rh_sql(t, "UPDATE rig_adds SET body = ' ' || body WHERE ws = ?1 AND rig = ?2")
+  let (hi0, mi0) = rig_adds_cache_counts()
+  let after_upd = match read_persisted_rig_adds_for_ws_at(store, t.ws, 2000L) { Ok(v) => v; Err(e) => panic(e) }
+  let (hi1, mi1) = rig_adds_cache_counts()
+  debug_assert(mi1 - mi0 == 1 && hi1 == hi0, "in-process UPDATE must invalidate at 0ms")
+  debug_assert(after_upd.get(t.rig_id).unwrap_or("") == " " + body0, "updated body visible immediately")
+
+  // In-process write via `write_persisted_rig_add`: 0ms immediate invalidation.
+  let new_body = form::Json::Obj([("rig", form::Json::Str("rig-extra"))])
+  match write_persisted_rig_add(store, t.ws, "rig-extra", "alice", new_body, None) { Ok(_) => (); Err(e) => panic(e) }
+  let after_put = match read_persisted_rig_adds_for_ws_at(store, t.ws, 2000L) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(after_put.get("rig-extra").unwrap_or("") != "", "write_persisted_rig_add visible at 0ms")
+
+  // `rigs_info_of` hits cache on repeated calls after prime.
+  clear_rig_adds_cache()
+  let _ = rigs_info_of(store, t.ws, RM_SECS)
+  let (hr0, mr0) = rig_adds_cache_counts()
+  for _ in 0..<5 {
+    let _ = rigs_info_of(store, t.ws, RM_SECS)
+  }
+  let (hr1, mr1) = rig_adds_cache_counts()
+  debug_assert(hr1 - hr0 == 5 && mr1 == mr0, "repeated rigs_info_of must hit rig_adds cache")
+
+  rm_cleanup_dir(t.s0_dir)
+}
+
+test "rig_adds cache: external sqlite_ffi write refreshes after 15s window" (w : World) {
+  station_sys::set_world(w)
+  clear_rig_adds_cache()
+  set_rig_adds_cache_off(false)
+  let t = rm_setup("cache-ext")
+  rm_vouch_rig(t)
+  let store = t.s0_store
+  let db_path = t.s0_dir + "/stillfail.db"
+
+  let base_ms = 10000L
+  let initial = match read_persisted_rig_adds_for_ws_at(store, t.ws, base_ms) { Ok(v) => v; Err(e) => panic(e) }
+  let orig_body = initial.get(t.rig_id).unwrap_or("")
+  debug_assert(orig_body != "", "initial row loaded")
+
+  // External writer bypassing sql_db via sqlite_ffi::Db::open.
+  let raw = match sqlite_ffi::Db::open(db_path, sqlite_ffi::OPEN_READWRITE, 250) {
+    Ok(d) => d
+    Err(e) => panic("sqlite_ffi open failed: " + e.message)
+  }
+  let upd_sql = "UPDATE rig_adds SET body = '{\"ext\":true}' WHERE ws = '" + t.ws + "' AND rig = '" + t.rig_id + "'"
+  match raw.exec(upd_sql) {
+    Ok(_) => ()
+    Err(e) => panic("sqlite_ffi exec failed: " + e.message)
+  }
+  let _ = raw.close()
+
+  // Within 15s window: still serves cached entry.
+  let (h0, m0) = rig_adds_cache_counts()
+  let mid = match read_persisted_rig_adds_for_ws_at(store, t.ws, base_ms + 14999L) { Ok(v) => v; Err(e) => panic(e) }
+  let (h1, m1) = rig_adds_cache_counts()
+  debug_assert(h1 - h0 == 1 && m1 == m0 && mid.get(t.rig_id).unwrap_or("") == orig_body, "within 15s serves cached value")
+
+  // Past 15s window: rechecks DB and picks up external write.
+  let after = match read_persisted_rig_adds_for_ws_at(store, t.ws, base_ms + 15001L) { Ok(v) => v; Err(e) => panic(e) }
+  let (h2, m2) = rig_adds_cache_counts()
+  debug_assert(m2 - m1 == 1 && h2 == h1, "past 15s window must miss and reload")
+  debug_assert(after.get(t.rig_id).unwrap_or("") == "{\"ext\":true}", "external write visible after 15s window")
+
+  rm_cleanup_dir(t.s0_dir)
+}
+
+test "rig_adds cache: missing table cached then DDL invalidates at 0ms; deleted db returns empty at 0ms" (w : World) {
+  station_sys::set_world(w)
+  clear_rig_adds_cache()
+  set_rig_adds_cache_off(false)
+  let dir = rm_tmp_dir("cache-ddl")
+  let db_path = dir + "/stillfail.db"
+  let store = rh_make_dir_store(dir)
+
+  // Create DB without rig_adds table.
+  let db0 = match sql_db::Db::attach(db_path, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  match db0.exec("CREATE TABLE dummy (x INTEGER)") { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = db0.close()
+
+  // First read caches empty map for `no such table`; second read hits cache.
+  let (h0, m0) = rig_adds_cache_counts()
+  let r1 = match read_persisted_rig_adds_for_ws_at(store, "ws-ddl", 5000L) { Ok(v) => v; Err(e) => panic(e) }
+  let r2 = match read_persisted_rig_adds_for_ws_at(store, "ws-ddl", 5000L) { Ok(v) => v; Err(e) => panic(e) }
+  let (h1, m1) = rig_adds_cache_counts()
+  debug_assert(r1.length() == 0 && r2.length() == 0, "no such table returns empty map")
+  debug_assert(m1 - m0 == 1 && h1 - h0 == 1, "no such table empty result is cached")
+
+  // DDL CREATE TABLE rig_adds + INSERT invalidates at 0ms.
+  let db1 = match sql_db::Db::attach(db_path, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  match db1.exec("CREATE TABLE rig_adds (ws TEXT NOT NULL, rig TEXT NOT NULL, body TEXT NOT NULL, pin TEXT, PRIMARY KEY (ws, rig))") { Ok(_) => (); Err(e) => panic(e.message) }
+  match db1.run("INSERT INTO rig_adds (ws, rig, body, pin) VALUES ('ws-ddl', 'r1', '{\"ok\":1}', NULL)", []) { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = db1.close()
+
+  let r3 = match read_persisted_rig_adds_for_ws_at(store, "ws-ddl", 5000L) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(r3.get("r1").unwrap_or("") == "{\"ok\":1}", "CREATE TABLE + INSERT visible at 0ms")
+
+  // Delete stillfail.db: exists == false returns empty immediately at 0ms without serving stale cache.
+  rm_cleanup_dir(dir)
+  let r4 = match read_persisted_rig_adds_for_ws_at(store, "ws-ddl", 5000L) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(r4.length() == 0, "deleted db returns empty immediately")
+}
+
+test "rig_adds cache: bounded eviction at 64 workspaces per file and 16 files" (w : World) {
+  station_sys::set_world(w)
+  clear_rig_adds_cache()
+  set_rig_adds_cache_off(false)
+
+  // 70 workspaces on 1 file -> capped at 64.
+  let d0 = rm_tmp_dir("cache-bound-ws")
+  let p0 = d0 + "/stillfail.db"
+  let s0 = rh_make_dir_store(d0)
+  let db = match sql_db::Db::attach(p0, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.exec("CREATE TABLE rig_adds (ws TEXT NOT NULL, rig TEXT NOT NULL, body TEXT NOT NULL, pin TEXT, PRIMARY KEY (ws, rig))") { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = db.close()
+  for i in 0..<70 {
+    let _ = read_persisted_rig_adds_for_ws_at(s0, "ws-" + i.to_string(), 1000L)
+  }
+  debug_assert(rig_adds_cache_ws_count(p0) == 64, "per-file workspace cache must be bounded to 64")
+  rm_cleanup_dir(d0)
+
+  // 20 distinct files -> capped at 16.
+  clear_rig_adds_cache()
+  let dirs : Array[String] = []
+  for i in 0..<20 {
+    let di = rm_tmp_dir("cache-bound-f-" + i.to_string())
+    dirs.push(di)
+    let pi = di + "/stillfail.db"
+    let si = rh_make_dir_store(di)
+    let dbi = match sql_db::Db::attach(pi, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+    match dbi.exec("CREATE TABLE dummy (x INTEGER)") { Ok(_) => (); Err(e) => panic(e.message) }
+    let _ = dbi.close()
+    let _ = read_persisted_rig_adds_for_ws_at(si, "ws-0", 1000L)
+  }
+  debug_assert(rig_adds_cache_file_count() == 16, "file cache must be bounded to 16")
+  for di in dirs {
+    rm_cleanup_dir(di)
+  }
+}

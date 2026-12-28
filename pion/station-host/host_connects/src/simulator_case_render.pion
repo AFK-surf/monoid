@@ -3,7 +3,7 @@ import "crypto"
 import "host_runtime"
 import "station_sys"
 
-let SIM_CHROME_CACHE_WAY : String = "1"
+let SIM_CHROME_CACHE_WAY : String = "2"
 let SIM_CHROME_CACHE_MAX_BYTES : Int64 = 33554432L
 
 fn sim_case_mtime_tag(path : String) -> String {
@@ -11,7 +11,7 @@ fn sim_case_mtime_tag(path : String) -> String {
   match station_sys::stat_raw(path) {
     Some(raw) => match base_codec::json_parse(raw) {
       Ok(doc) => match base_codec::json_get(doc, "mtimeMs") {
-        Some(Num(_, raw_num)) => raw_num
+        Some(Num(n, raw_num)) => base_codec::json_num_repr(n, raw_num)
         _ => "0"
       }
       Err(_) => "0"
@@ -45,8 +45,55 @@ struct SimCaseBase {
   buttons : Array[SimCaseBaseButton]
 }
 
-let SIM_CASE_BASE_CACHE : Mutex[Map[String, SimCaseBase]] = Mutex::new(Map::new())
+// A base as the cache keeps it: pixels no one changes, given to any thread.
+struct SimPixelsKept { width : Int; height : Int; bytes : ImmBytes }
+
+struct SimCaseBaseButtonKept {
+  name : String
+  up : SimPixelsKept
+  down : Option[SimPixelsKept]
+}
+
+struct SimCaseBaseKept {
+  frame : SimPixelsKept
+  buttons : ImmArray[SimCaseBaseButtonKept]
+}
+
+let SIM_CASE_BASE_CACHE : Mutex[Map[String, SimCaseBaseKept]] = Mutex::new(Map::new())
 let SIM_CASE_RENDER_LOCK : Mutex[Int] = Mutex::new(0)
+
+fn SimPixels::kept(self : SimPixels) -> SimPixelsKept {
+  SimPixelsKept::{ width: self.width, height: self.height, bytes: self.bytes.to_imm() }
+}
+
+// Pixels of one's own, to paint on.
+fn SimPixelsKept::copied(self : SimPixelsKept) -> SimPixels {
+  SimPixels::{ width: self.width, height: self.height, bytes: self.bytes.to_bytes() }
+}
+
+fn SimCaseBase::kept(self : SimCaseBase) -> SimCaseBaseKept {
+  let buttons : Array[SimCaseBaseButtonKept] = []
+  for b in self.buttons {
+    let down = match b.down { Some(d) => Some(d.kept()); None => None }
+    buttons.push(SimCaseBaseButtonKept::{ name: b.name, up: b.up.kept(), down })
+  }
+  SimCaseBaseKept::{ frame: self.frame.kept(), buttons: buttons.take_imm() }
+}
+
+fn SimCaseBaseKept::copied(self : SimCaseBaseKept) -> SimCaseBase {
+  let buttons : Array[SimCaseBaseButton] = []
+  for b in self.buttons {
+    let down = match b.down { Some(d) => Some(d.copied()); None => None }
+    buttons.push(SimCaseBaseButton::{ name: b.name, up: b.up.copied(), down })
+  }
+  SimCaseBase::{ frame: self.frame.copied(), buttons }
+}
+
+// The base kept for `bkey`, copied after the cache's lock is let go.
+fn sim_case_base_cached(bkey : String) -> Option[SimCaseBase] {
+  let hit = SIM_CASE_BASE_CACHE.with_lock(fn(cache) { cache.get(bkey) })
+  match hit { Some(base) => Some(base.copied()); None => None }
+}
 
 fn SimCase::base_cache_key(self : SimCase, cache_dir : String) -> String {
   let mtime = sim_case_mtime_tag(self.chrome_json)
@@ -61,17 +108,11 @@ fn SimCase::render_base_with(
 ) -> Result[SimCaseBase, String] {
   let bkey = self.base_cache_key(cache_dir)
   if cache_dir != "" {
-    let cache = SIM_CASE_BASE_CACHE.lock()
-    let hit = cache.get(bkey)
-    SIM_CASE_BASE_CACHE.unlock()
-    if let Some(base) = hit { return Ok(base) }
+    if let Some(base) = sim_case_base_cached(bkey) { return Ok(base) }
   }
   let _ = SIM_CASE_RENDER_LOCK.lock()
   if cache_dir != "" {
-    let cache = SIM_CASE_BASE_CACHE.lock()
-    let hit = cache.get(bkey)
-    SIM_CASE_BASE_CACHE.unlock()
-    if let Some(base) = hit {
+    if let Some(base) = sim_case_base_cached(bkey) {
       SIM_CASE_RENDER_LOCK.unlock()
       return Ok(base)
     }
@@ -115,10 +156,12 @@ fn SimCase::render_base_with(
   }()
   if let Ok(base) = built {
     if cache_dir != "" {
-      let cache = SIM_CASE_BASE_CACHE.lock()
-      if cache.length() >= 32 { cache.clear() }
-      cache.set(bkey, base)
-      SIM_CASE_BASE_CACHE.unlock()
+      // (the cache keeps its own copy: what is handed out is never what it holds)
+      let kept = base.kept()
+      SIM_CASE_BASE_CACHE.with_lock(fn(cache) {
+        if cache.length() >= 32 { cache.clear() }
+        cache.set(bkey, kept)
+      })
     }
   }
   SIM_CASE_RENDER_LOCK.unlock()

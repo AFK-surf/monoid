@@ -1,0 +1,41 @@
+// What an agent's history's 详情 say of the machine its station runs on, where the core tells `host` as its struct: the
+// topic's value is then a mark the struct is found by (`core::typed_of`), never a JSON object.
+import "codec"
+import "collections"
+import "core_bus"
+import "sfapptest"
+import "sfbase"
+import "ui"
+
+let hmt_wire : String = "{\"hostname\":\"studio\",\"os\":\"macOS 26.1\",\"arch\":\"arm64\",\"cpus\":16,\"cpuModel\":\"Apple M4 Max\",\"load\":0.2,\"uptimeSec\":100,\"memory\":{\"totalBytes\":68719476736,\"usedBytes\":17179869184,\"swapUsedBytes\":0},\"disk\":{\"path\":\"/\",\"totalBytes\":536870912000,\"freeBytes\":5368709120},\"stationRssBytes\":104857600,\"checkedAt\":2,\"summary\":\"16 核 · 64 GB\",\"line\":\"macOS 26.1 · 16 核 · 64 GB\",\"facts\":[\"studio\",\"macOS 26.1\"],\"meters\":[{\"label\":\"CPU 负载\",\"short\":\"CPU\",\"percent\":20,\"left\":80,\"level\":\"ok\",\"value\":\"20%\",\"remaining\":\"空闲 80%\",\"big\":\"80\",\"unit\":\"%\",\"title\":\"CPU 空闲率\",\"total\":\"负载 3.2\"},{\"label\":\"磁盘\",\"short\":\"磁盘\",\"percent\":99,\"left\":1,\"level\":\"red\",\"value\":\"剩 5.0 GB / 500 GB\",\"remaining\":\"剩 5.0 G\",\"big\":\"5.0\",\"unit\":\"GB\",\"title\":\"可用磁盘\",\"total\":\"总容量 500 GB\"}],\"gpus\":[],\"identity\":\"Apple M4 Max · 64 GB · macOS 26.1\",\"uptimeText\":\"已运行 0 小时\",\"madeOf\":\"Apple M4 Max · 16 核 · arm64 · macOS 26.1 · studio\",\"usage\":\"内存 16.0 GB / 64.0 GB\",\"stationText\":\"still.fail 100 MB\",\"egressText\":\"\"}"
+
+fn hmt_words(name : String) -> String {
+  let at = match collections::arr_search_by(sfapptest::corner_windows, fn(w) { w.0 == name }) { Some(i) => i; _ => panic("no window " + name) }
+  let view = core_bus::view_read("host", hmt_wire)
+  if view is None { panic("not a Host") }
+  let mark = codec::Json::String("view 7")
+  let looked = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { view } else { looked(v) } }
+  let t = sfapptest::screen_in("history-details", sfapptest::corner_windows[at], "zh", source=Some(fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(topic, params) {
+      let was = (base.topic_read)(topic, params)
+      if topic == "host" { sfbase::Topic::{ ..was, value: Some(mark) } } else { was }
+    } }
+  }), loc="src/sfapp_pages_test/history_machine_typed_test.pion:28@stillfail")
+  t.run_for(ui::move_most_ms)
+  let out = collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
+  sfbase::chats_typed_lookup.v = looked
+  out
+}
+
+fn hmt_judge(name : String) -> Unit {
+  let words = hmt_words(name)
+  if !words.contains("Apple M4 Max · 64 GB · macOS 26.1") { panic(name + ": the details do not say the machine: " + words) }
+  if name != "phone" && !words.contains("剩 5.0 G") { panic(name + ": the disk that runs low is not said: " + words) }
+}
+
+test "an agent's history's details say its station's machine told as its struct: phone" { hmt_judge("phone") }
+
+test "an agent's history's details say its station's machine told as its struct, and what runs low of it: desk" { hmt_judge("desk") }
+
+test "an agent's history's details say its station's machine told as its struct, and what runs low of it: tablet" { hmt_judge("tablet") }

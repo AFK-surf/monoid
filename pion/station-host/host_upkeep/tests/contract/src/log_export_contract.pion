@@ -2,7 +2,8 @@
 // 1. Disabled -> emit -> re-enable -> flush sends 0 requests to loopback collector (privacy no-leak).
 // 2. Real loopback HTTP/1.1 POST /v1/telemetry/logs retries 503, delivers scrubbed 200 with Ed25519 headers,
 //    drops 400 refused batch, and delivers subsequent 200 batch.
-// 3. Slow 8-second collector with in-flight HTTP request is cancelled within the 5-second shutdown budget.
+// 3. Slow 8-second collector with in-flight HTTP request is cancelled within the 5-second shutdown budget, its batch
+//    kept for the next process.
 import "host_upkeep"
 import "station_sys"
 
@@ -84,10 +85,9 @@ fn log_export_shutdown_case(w : World, root : String) -> Result[Unit, String] {
         if fd < 0 { break }
         let _ = req_count.fetch_add(1)
         let raw = read_http_req(w, fd)
-        let arr = captured.lock()
-        arr.push(raw)
-        captured.set(arr)
-        captured.unlock()
+        captured.with_lock(fn(arr) {
+          arr.push(raw)
+        })
         if i < 4 {
           let _ = tcp_write(w, fd, fast_replies[i])
           tcp_close(w, fd)
@@ -150,8 +150,7 @@ fn log_export_shutdown_case(w : World, root : String) -> Result[Unit, String] {
   if req_count.load() != 5 {
     return Err("expected exactly 5 collector requests, got " + req_count.load().to_string())
   }
-  let seen = captured.lock()
-  captured.unlock()
+  let seen = captured.with_lock(fn(items) { items.to_imm() })
   let r2_low = lower_ascii(seen[1])
   if !seen[1].starts_with("POST /v1/telemetry/logs HTTP/1.1") { return Err("req2 wrong request line") }
   if !r2_low.contains("x-stillfail-station: st-contract") || !r2_low.contains("x-stillfail-signature:") {
@@ -167,6 +166,11 @@ fn log_export_shutdown_case(w : World, root : String) -> Result[Unit, String] {
   if shutdown_elapsed_ms >= 5500L {
     return Err("shutdown exceeded 5s budget: elapsed " + shutdown_elapsed_ms.to_string() + " ms")
   }
+  let dir = root + "/run/log-unsent"
+  let kept = station_sys::read_dir(dir).unwrap_or([])
+  if kept.length() != 1 { return Err("expected the cancelled batch kept in one file, got " + kept.length().to_string()) }
+  let batch = match station_sys::read_file_strict(dir + "/" + kept[0]) { Ok(b) => b.to_string(); Err(_) => "" }
+  if !batch.contains("slow-inflight-line") || !batch.contains("0.1.99") { return Err("the cancelled batch is not kept whole") }
   io_println(w, "log-export-shutdown ok elapsed_ms=" + shutdown_elapsed_ms.to_string())
   Ok(())
 }

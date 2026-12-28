@@ -21,7 +21,10 @@ test "大屏聊天右侧面板开合途中反向打断，速度连续无瞬移�
     }
     let x_before = collections::opt_map(t.find("后台任务"), fn(p) { p.0 }).unwrap_or(-999.0)
     if !(x_before > 0.0 && x_before < 1280.0) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:15: panel mid-open: \{dmath::format_double_shortest(x_before)}") }
-    // (interrupt mid-open by closing)
+    // (interrupt mid-open by closing. The panel turned back half-way is what this test asks for, and what the gates of
+    // steady motion say of any run: rooms that open and close again. Not judged from here to rest, its own checks below
+    // are.)
+    t.motion_unjudged(true)
     side_change(side_tab_chat, "clear", Option::None)
     t.frame()
     let x_f1 = collections::opt_map(t.find("后台任务"), fn(p) { p.0 }).unwrap_or(-999.0)
@@ -33,9 +36,11 @@ test "大屏聊天右侧面板开合途中反向打断，速度连续无瞬移�
     if !(x_f2 - x_f1 > x_f1 - x_before) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:25: decelerating smoothly: before=\{dmath::format_double_shortest(x_before)}, f1=\{dmath::format_double_shortest(x_f1)}, f2=\{dmath::format_double_shortest(x_f2)}") }
   } else {
     t.run_for(ui::move_ms(400.0) / 3.0)
+    t.motion_unjudged(true)
     side_change(side_tab_chat, "clear", Option::None)
   }
   t.run_for(ui::move_most_ms)
+  t.motion_unjudged(false)
   if !(t.find("后台任务") is Option::None) { panic("assertion failed at desk_motion_interactions_wbtest.mbt:31: panel closed at rest") }
 }
 

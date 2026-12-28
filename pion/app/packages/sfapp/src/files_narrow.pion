@@ -37,11 +37,13 @@ fn files_narrow_node(v : view::View, src : sfbase::Source, ws : String, place : 
 ///|
 fn files_narrow_body(v : view::View, src : sfbase::Source, ws : String, place : Bool, frame : () -> sf::PageFrame) -> Unit {
   if !place {
-    sf::nav_bar_node(v, fn() { frame().back.unwrap_or(sfbase::tr("android-settings.title")) }, fn() { sfbase::tr("android-misc.bar.place.files") }, fn() { sfbase::go_back() |> ignore }, top=fn() { frame().top }, trailing_shown=fn() { sfpages::favorite_stations(src, ws).length() > 0 }, trailing_pad=4.0, trailing=fn(t) {
+    let end_pad = if sf::touch_input() { 4.0 } else { sf::bar_group_pad }
+    let end_side = if sf::touch_input() { sf::icon_button_side } else { sf::bar_key_side() }
+    sf::nav_bar_node(v, fn() { frame().back.unwrap_or(sfbase::tr("android-settings.title")) }, fn() { sfbase::tr("android-misc.bar.place.files") }, fn() { sfbase::go_back() |> ignore }, top=fn() { frame().top }, trailing_shown=fn() { sfpages::favorite_stations(src, ws).length() > 0 }, trailing_pad=end_pad, trailing=fn(t) {
       t.show(fn() { sfpages::favorite_stations(src, ws).length() > 0 }, at_once=true, fn(k) {
         sf::icon_button_node(k, "plus", fn() { sf::t("web-pages.files.addFavorite") }, fn() {
           sfpages::add_favorite_folder(src, ws, sfpages::favorite_stations(src, ws))
-        }, icon_size=20.0, loc="src/sfapp/files_narrow.pion@stillfail")
+        }, size=end_side, icon_size=sf::nav_icon_size(touch_size=20.0), loc="src/sfapp/files_narrow.pion@stillfail")
         |> ignore
       }, loc="src/sfapp/files_narrow.pion@stillfail")
     }, loc="src/sfapp/files_narrow.pion@stillfail")
@@ -64,7 +66,7 @@ fn files_narrow_body(v : view::View, src : sfbase::Source, ws : String, place : 
 fn drive_back_label(src : sfbase::Source, w : sfbase::Workspace, under : sfbase::Page) -> String {
   match under {
     .Drive(d) => {
-      let st = collections::arr_iter(sfbase::dv_stations(src, w.id).0.unwrap_or([])).find_first(fn(s) { s.station == d.station })
+      let st = collections::arr_iter(sfbase::dv_stations(src, sfbase::account_scope(w.id, d.station)).0.unwrap_or([])).find_first(fn(s) { s.station == d.station })
       match (st, d.root) {
         (Some(s), Some(_)) => sfpages::folder_name(s, d)
         (Some(s), None) => s.name

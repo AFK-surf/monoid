@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "signals"
 import "ui"
@@ -55,6 +56,8 @@ pub struct Core {
   pub generation : (String, collections::OrderedMap[String, codec::Json]) -> (Int, Bool)
   pub call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit
   pub push : (Route) -> Unit
+  /// Open Settings › Security for `workspace` ("" or the current workspace pushes it on the current stack).
+  pub open_security : (String) -> Unit
   pub pop : () -> Unit
   pub in_place : (Route) -> Unit
   pub home : () -> Unit
@@ -78,6 +81,11 @@ pub struct Core {
   pub pick_picture : ((Option[Bytes]) -> Unit) -> Bool
   pub bars : () -> (Array[Array[String]], Int)
   pub set_bars : (Array[Array[String]], Int) -> Unit
+  /// Whether a place (a bar's, a rail's) shows in the workspace in view: not one its org hid from the person.
+  pub place_shown : (String) -> Bool
+  /// Whether people may bring stations of their own into the workspace in view (its org's `allow_byod_station`),
+  /// as the workspaces' list says it: read with no topic of its own.
+  pub stations_own : () -> Bool
   pub reporting : () -> Option[Bool]
   pub set_reporting : (Bool) -> Unit
   pub share_card : () -> Unit
@@ -103,10 +111,12 @@ pub enum Route {
   Me
   Appearance
   Experimental
-  Projects
-  Project(String)
+  Classic
+  Tags
   Fonts
   Workspace
+  Members
+  WsPlugins
   Security
   SecurityOpen
   Vault
@@ -139,14 +149,16 @@ pub enum Route {
   /// A workspace plugin's sidebar applet as a page of its own (a narrow screen's): its plugin as `.Plugin` names it
   /// (`<station>#<id>`) and the view's id.
   WorkspacePluginView(String, String)
+  /// The second page of a workspace plugin's view, over its first (`.WorkspacePluginView` of the same two): put on the
+  /// stack by it alone, and gone with it (sfbase's plugin_view_pages.pion).
+  WorkspacePluginLayer(String, String)
   NewProfile(String)
   ProfileAccount(String)
   VaultItems
   VaultItem(String, String)
-  AutoDecisions
+  /// 当前授权: the grants the workspace's stations hold now, by secret (sfpages' vault_grants.pion).
+  VaultGrants
   Progress
-  AutoCompletion
-  AutoPolicy(String)
   BarSettings
   KeptFiles
   KeptChat(String, Int)
@@ -154,6 +166,7 @@ pub enum Route {
   About
   Shortcuts
   LocalStation
+  Skydive
   General
   Network
   Notifications
@@ -319,44 +332,134 @@ pub fn join(parts : Array[String], sep : String) -> String {
 ///|
 /// Whether one of `calls` about what `on` names is under way (the core's `doing` topic: its params as words).
 pub fn is_doing(core : Core, calls : Array[String], on : Array[(String, String)]) -> Bool {
-  for d in doing_items(core) {
-    if text(Some(d), "stage") != "failed" && doing_matches(d, calls, on) {
-      return true
-    }
-  }
-  false
+  doing_among(doing_items(core), fn(d) { doing_matches(d, calls, on) }) is Some(_)
 }
 
 ///|
 /// Why one of `calls` about what `on` names failed a moment ago (the core keeps it a few seconds), if it did.
 pub fn failed_of(core : Core, calls : Array[String], on : Array[(String, String)]) -> Option[String] {
-  let mut why : Option[String] = Option::None
+  failed_among(doing_items(core), fn(d) { doing_matches(d, calls, on) })
+}
+
+///|
+/// Which failure of one of `calls` about what `on` names is the last one still told: when it was asked, so another each
+/// time (a switch's `refused`: @sf.switch_node); 0 for none.
+pub fn refused_of(core : Core, calls : Array[String], on : Array[(String, String)]) -> Int64 {
+  let mut last = 0L
   for d in doing_items(core) {
-    if text(Some(d), "stage") == "failed" && doing_matches(d, calls, on) {
-      why = Some(match text(Some(d), "error") {
-        "" => tr("android-misc.failed")
-        e => e
-      },)
+    if d.stage == "failed" && doing_matches(d, calls, on) { last = if d.since > 0L { d.since } else { 1L } }
+  }
+  last
+}
+
+///|
+/// One of several controls that ask one call about one thing, each for a setting of its own. `doing` says the call and
+/// what it is about, never what it sets, so whose it is is noted as it is asked: the one pressed alone shows it on its
+/// way, and that it was refused.
+pub struct Asker {
+  /// The core as this control asks it.
+  pub core : Core
+  /// Whether what it asked is on its way.
+  pub busy : () -> Bool
+  /// Whether what any of them asked is: for one that waits for the others' answer, as what each writes is the whole of
+  /// what they share (a list, the revision it was read at), or only one of them is taken.
+  pub held : () -> Bool
+  /// Which failure (refused_of) was its own and the last, till any of them is asked anew; 0 for none.
+  pub refused : () -> Int64
+  /// Why that one failed.
+  pub failed : () -> Option[String]
+}
+
+///|
+/// The control `by` names, of those that ask `call` about what `on` names.
+pub fn Core::asker(self : Core, by : String, call : String, on : () -> Array[(String, String)]) -> Asker {
+  let noted = fn(refused : Bool) { asked_now.get().contains(AskedBy::{ by, call, on: on(), refused }) }
+  Asker::{
+    core: Core::{ ..self, call: fn(name, params, done) {
+      if name != call {
+        (self.call)(name, params, done)
+        return
+      }
+      // (what it is about as its own params say it, as `doing` will: a dialog may ask of what its page shows no more)
+      let about = collections::arr_map(signals::untracked(on), fn(o) { (o.0, text(Some(params), o.0)) })
+      let mine = AskedBy::{ by, call, on: about, refused: false }
+      let another = fn(a : AskedBy) { a.call != call || a.on != about }
+      // (what was refused is told no more as one is asked anew; nor is one kept of which nothing is on its way, its
+      // answer never heard: the window it was asked in closed)
+      let going = signals::untracked(fn() { is_doing(self, [call], about) })
+      let now = collections::arr_filter(asked_now.untracked(), fn(a) { another(a) || (going && !a.refused) })
+      now.push(mine)
+      asked_now.set(now)
+      (self.call)(name, params, fn(r) {
+        // (one of its own let go of alone: it may have been asked again since)
+        let refused = r is Err(_)
+        let mut own = false
+        let left : Array[AskedBy] = []
+        for a in asked_now.untracked() {
+          if !own && a == mine {
+            own = true
+          } else if another(a) || !refused || !a.refused {
+            left.push(a)
+          }
+        }
+        if refused { left.push(AskedBy::{ ..mine, refused: true }) }
+        asked_now.set(left)
+        done(r)
+      })
+    } },
+    busy: fn() { noted(false) && is_doing(self, [call], on()) },
+    held: fn() { is_doing(self, [call], on()) },
+    refused: fn() { if noted(true) { refused_of(self, [call], on()) } else { 0L } },
+    failed: fn() { if noted(true) { failed_of(self, [call], on()) } else { Option::None } },
+  }
+}
+
+///|
+/// A call that the control `by` names asked about what `on` names (Core::asker): not answered yet, or `refused` last.
+#derive(Eq)
+struct AskedBy {
+  by : String
+  call : String
+  on : Array[(String, String)]
+  refused : Bool
+}
+
+///|
+/// Those: the app's, not a page's, so one made again while its call is on its way shows whose it is.
+// kept across runs: put back as a run begins (reset)
+let asked_now : signals::Signal[Array[AskedBy]] = signals::signal([])
+
+///|
+fn doing_items(core : Core) -> ImmArray[core_bus::TypedDoing] {
+  (doing_read.v)((core.topic)("doing", collections::ordered_map_new()).get().value)
+}
+
+///|
+/// Whether `d` is one of `calls` about what `on` names.
+pub fn doing_matches(d : core_bus::TypedDoing, calls : Array[String], on : Array[(String, String)]) -> Bool {
+  calls.contains(d.call) && d.params.says(on)
+}
+
+///|
+/// The last of `items` still under way (not failed) that `of` takes.
+pub fn doing_among(items : ImmArray[core_bus::TypedDoing], of : (core_bus::TypedDoing) -> Bool) -> Option[core_bus::TypedDoing] {
+  let mut found : Option[core_bus::TypedDoing] = Option::None
+  for d in items {
+    if d.stage != "failed" && of(d) { found = Some(d) }
+  }
+  found
+}
+
+///|
+/// Why the last of `items` that failed and `of` takes did.
+pub fn failed_among(items : ImmArray[core_bus::TypedDoing], of : (core_bus::TypedDoing) -> Bool) -> Option[String] {
+  let mut why : Option[String] = Option::None
+  for d in items {
+    if d.stage == "failed" && of(d) {
+      why = Some(match d.error.unwrap_or("") { "" => tr("android-misc.failed"); e => e })
     }
   }
   why
-}
-
-///|
-fn doing_items(core : Core) -> Array[codec::Json] {
-  items((core.topic)("doing", collections::ordered_map_new()).get().value, "doing")
-}
-
-///|
-fn doing_matches(d : codec::Json, calls : Array[String], on : Array[(String, String)]) -> Bool {
-  guard calls.contains(text(Some(d), "call")) else { return false }
-  let params = field(Some(d), "params")
-  for kv in on {
-    if text(params, kv.0) != kv.1 {
-      return false
-    }
-  }
-  true
 }
 
 ///|
@@ -374,40 +477,42 @@ pub fn pending_said(answer : codec::Json) -> String {
 /// with a change of a lock no station took yet (its `pending` row: lock-pending.ts), that row's sentence is said in
 /// `done`'s place, whatever the caller's words, with nothing felt: it is not done yet, and says what it waits for.
 pub fn act(core : Core, what : String, name : String, params : codec::Json, done? : String, then? : (codec::Json) -> Unit, failed? : () -> Unit) -> Unit {
+  (core.call)(name, params, fn(r) { act_answer(core, what, r, done?=done, then?=then, failed?=failed) })
+}
+
+/// Say the result of an action whose request and any confirmation were handled by its caller.
+pub fn act_answer(core : Core, what : String, r : Result[codec::Json, codec::Json], done? : String, then? : (codec::Json) -> Unit, failed? : () -> Unit) -> Unit {
   let done = match done { Some(x) => x, None => "" }
   let then = match then { Some(x) => x, None => fn(_) { } }
   let failed = match failed { Some(x) => x, None => fn() { } }
-
-  (core.call)(name, params, fn(r) {
-    match r {
-      Ok(v) => {
-        match pending_said(v) {
-          "" =>
-          if done != "" {
-            (core.say)(done)
-            ui::haptic(ui::Haptic::Confirm)
-          }
-          waits => (core.say)(waits)
+  match r {
+    Ok(v) => {
+      match pending_said(v) {
+        "" =>
+        if done != "" {
+          (core.say)(done)
+          if !answer_window_gone.v { ui::haptic(ui::Haptic::Confirm) }
         }
-        then(v)
+        waits => (core.say)(waits)
       }
-      Err(e) => {
-        failed()
-        // The person turned the system's prompt down themselves: nothing to say (as vault_act).
-        if text(Some(e), "code") == "user_cancelled" {
-          return
-        }
-        ui::haptic(.Reject)
-        (core.say)(
-          fill(if text(Some(e), "code") == "unconfirmed" {
-            "android-misc.act.unconfirmed"
-          } else {
-            "android-misc.act.failed"
-          }, [("what", what), ("error", error_text(e))]),
-        )
-      }
+      then(v)
     }
-  })
+    Err(e) => {
+      failed()
+      // The person turned the system's prompt down themselves: nothing to say (as vault_act).
+      if text(Some(e), "code") == "user_cancelled" {
+        return
+      }
+      if !answer_window_gone.v { ui::haptic(.Reject) }
+      (core.say)(
+        fill(if text(Some(e), "code") == "unconfirmed" {
+          "android-misc.act.unconfirmed"
+        } else {
+          "android-misc.act.failed"
+        }, [("what", what), ("error", error_text(e))]),
+      )
+    }
+  }
 }
 
 ///|
@@ -512,24 +617,23 @@ pub fn workspace_of(address : String) -> String {
 /// The workspace `id` and the account it is reached through, from the `workspaces` topic (AccountWorkspaces).
 pub fn here_of(core : Core, id : String, name : String) -> Here {
   let ws = (core.topic)("workspaces", collections::ordered_map_new()).get()
-  match ws.value {
-    Some(Array(accounts)) =>
-    { for a in accounts {
-      for w in items(Some(a), "workspaces") {
-        if text(Some(w), "id") == id {
-          let acc = field(Some(a), "account")
+  match (workspaces_view_read.v)(ws.value) {
+    Some(wv) =>
+    { for a in wv.accounts.items {
+      for w in a.workspaces.items {
+        if w.id == id {
           return Here::{
             workspace: id,
-            name: text(Some(w), "name"),
-            sub: text(acc, "sub"),
-            email: text(acc, "email"),
-            person: text(acc, "name"),
-            picture: text(acc, "picture"),
+            name: w.name,
+            sub: a.account.sub,
+            email: a.account.email,
+            person: a.account.name,
+            picture: a.account.picture,
           }
         }
       }
     } }
-    _ => ()
+    None => ()
   }
   Here::{ workspace: id, name: name, sub: "", email: "", person: "", picture: "" }
 }
@@ -554,13 +658,10 @@ pub fn left(route : Route) -> Unit {
     // Each VaultItem page instance owns and disposes its own plaintext/visibility/pending state via View::on_rest and
     // View::owns so leaving one instance never clears another concurrent instance of the same item.
     .VaultItem(_, _) => ()
-    .AutoCompletion | .AutoPolicy(_) =>
-    match left_core.v {
-      Some(core) => decisions_left(core, route)
-      Option::None => ()
-    }
     .KeptFiles => {
       kept.chats.set(Option::None)
+      kept_sums_last.v = Option::None
+      kept.whole.set(Option::None)
       kept.drive.set(0.0)
       kept.loose.set([])
       kept.asked.set(kept.asked.get() + 1)
@@ -582,7 +683,10 @@ pub fn place_left(name : String) -> Unit {
 ///|
 /// As at the start: nothing chosen, no sheet (tests).
 pub fn reset() -> Unit {
+  second_device_dismissed.set([])
+  asked_now.set([])
   local_said_kept.v = Option::None
+  local_parsed_kept.v = Option::None
   browser_tabs_seen.clear()
   tabs_made.v = 0
   vault_ask_reset()
@@ -597,9 +701,13 @@ pub fn reset() -> Unit {
   adb_reset()
   keyed_fields.clear()
   notify_switched.set(Option::None)
+  notify_sending.set(false)
   connects_mine.v = false
   chosen.clear(loc="src/sfapp/settings/core.pion@stillfail")
   chosen_seq.clear()
+  chosen_pending.clear()
+  chosen_settled_rev.set(0)
+  chosen_epoch.v = chosen_epoch.v + 1
   typo_chosen.clear()
   typo_seq.clear()
   features_reset()
@@ -622,15 +730,8 @@ pub fn reset() -> Unit {
   profile_forms.v = 0
   machine_sessions.clear(loc="src/sfapp/settings/core.pion@stillfail")
   machine_sessions_asked.clear()
-  adding.existing.set(false)
-  adding.made.set(Option::None)
-  adding.run_tab.set("")
-  adding.error.set("")
-  adding.known.set([])
-  adding.took.clear(loc="src/sfapp/settings/core.pion@stillfail")
-  adding.order.clear(loc="src/sfapp/settings/core.pion@stillfail")
-  adding.picked.set("")
-  adding.serial.set(0)
+  add_here_error_sig.set("")
+  adding_seq.v = 0
   mark_pictures.v = 0
   env_form.v = 0
   versions_state.updating.clear()
@@ -641,11 +742,10 @@ pub fn reset() -> Unit {
   recovery_words.clear()
   recovery_words_turned.set(0)
   vault_serial.v = 0
-  // the drafts each page opened of the core (a form a station, a new connect's, a profile's, a Slack app's): a run
-  // opens its own
-  policy_forms.clear()
   // what this device keeps, asked of a run's own core
   kept.chats.set(Option::None)
+  kept_sums_last.v = Option::None
+  kept.whole.set(Option::None)
   kept.drive.set(0.0)
   kept.loose.set([])
   kept.asked.set(0)
@@ -654,18 +754,21 @@ pub fn reset() -> Unit {
   new_profiles.clear()
   vault_instances_reset()
   left_core.v = Option::None
-  fixture_reset()
+  move_chosen.clear(loc="src/sfapp/settings/core.pion@stillfail")
+  skydive_reset()
+  grants_reset()
+  (fixture_open.on_reset)()
 }
 
 ///|
 /// Whether every frame makes `r`'s page once as nodes of the window's tree (narrow_made, pane_made, tape_made), as a page
 /// of the stack and as a place: its old view gone.
 pub fn made_once(r : Route) -> Bool {
-  (match r { .About | .Changelog | .Memories | .McpServers | .Jobs | .Presets | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .AutoDecisions | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | .General | Route::Network | .Notifications | .AutoCompletion | .Permissions | .AutoPolicy(_) | .Appearance | .Experimental | .Projects | .Project(_) | .LocalStation | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .AdbShare(_) | .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Scheduling | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
+  (match r { .About | .Changelog | .Members | .WsPlugins | .Memories | .McpServers | .Jobs | .Presets | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | .General | Route::Network | .Notifications | .Permissions | .Appearance | .Experimental | .Classic | .Tags | .LocalStation | .Skydive | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .VaultGrants | .AdbShare(_) | .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) | .WorkspacePluginLayer(_, _) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Scheduling | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
 }
 
 ///|
-/// A page by its name, for opening one from the start (MBUI_FIXTURE=settings-<name>, a scripted run): home, me,
+/// A page by its name, for opening one from the start (STILLFAIL_FIXTURE=settings-<name>, a scripted run): home, me,
 /// appearance, fonts, workspace, security, vault, vault-items, stations, station:<address>, profiles, profile-account:<key>, connects, memories, memory:<address>,
 /// usage, archive.
 pub fn route_of(name : String) -> Option[Route] {
@@ -674,13 +777,17 @@ pub fn route_of(name : String) -> Option[Route] {
     "me" => Some(.Me)
     "appearance" => Some(.Appearance)
     "experimental" => Some(.Experimental)
-    "projects" => Some(.Projects)
+    "classic" => Some(.Classic)
+    "tags" => Some(.Tags)
     "fonts" => Some(.Fonts)
     "workspace" => Some(.Workspace)
+    "members" => Some(.Members)
+    "ws-plugins" => Some(.WsPlugins)
     "security" => Some(.Security)
     "security-open" => Some(.SecurityOpen)
     "vault" => Some(.Vault)
     "vault-items" => Some(.VaultItems)
+    "vault-grants" => Some(.VaultGrants)
     "plugins" => Some(.Plugins)
     "plugin-bitwarden-connect" | "plugin-bitwarden-connected" => Some(.Plugin("bitwarden"))
     "stations" => Some(.Stations)
@@ -697,9 +804,10 @@ pub fn route_of(name : String) -> Option[Route] {
     "presets" => Some(.Presets)
     "usage" => Some(.Usage)
     "archive" => Some(.Archive)
-    "decisions-settings" => Some(.AutoDecisions)
+    // (the archive review's pages of before, gone with it: their links keep working, at archiving's)
+    "decisions-settings" => Some(.Archiving)
     "progress" => Some(.Progress)
-    "completion" => Some(.AutoCompletion)
+    "completion" => Some(.Archiving)
     "bars" => Some(.BarSettings)
     "kept" => Some(.KeptFiles)
     "changelog" => Some(.Changelog)
@@ -711,6 +819,7 @@ pub fn route_of(name : String) -> Option[Route] {
     // (版本, a page of the desktop's once: this build and a newer one are 关于's on every screen)
     "version" => Some(.About)
     "local-station" => Some(.LocalStation)
+    "skydive" => Some(.Skydive)
     "notifications" => Some(.Notifications)
     "permissions" => Some(.Permissions)
     "archiving" => Some(.Archiving)
@@ -726,7 +835,6 @@ pub fn route_of(name : String) -> Option[Route] {
           None => (arg, "")
         }
         match what {
-          "project" => Some(.Project(arg))
           "station" => Some(.Station(arg))
           "adb" => Some(.AdbShare(arg))
           "plugin" => Some(.Plugin(arg))
@@ -743,7 +851,7 @@ pub fn route_of(name : String) -> Option[Route] {
           "personal-lock" => Some(.AdbShare(""))
           "new-profile" => Some(.NewProfile(arg))
           "vault-item" => Some(.VaultItem(address, id))
-          "policy" => Some(.AutoPolicy(arg))
+          "policy" => Some(.StationArchiving(arg))
           "archiving" => Some(.StationArchiving(arg))
           "backup" => Some(.StationBackup(arg))
           "move" => Some(.StationMove(arg))
@@ -809,3 +917,10 @@ pub fn Core::quiet(self : Core) -> Core {
 /// compiled by.
 // kept across runs: the app's, said once as it starts
 // moved to 00_init_order.pion: open_terminal_of
+
+///|
+/// What is on a station's screen opened as itself, by station, screen id and title ("" for none): a display, a device,
+/// a tab of its browser. Not `Core`'s `open_screen`, a sign-in's page, which goes as the sign-in ends and is listed as
+/// one. Set as open_terminal_of is.
+// kept across runs: the app's, said once as it starts
+// moved to 00_init_order.pion: open_screen_of

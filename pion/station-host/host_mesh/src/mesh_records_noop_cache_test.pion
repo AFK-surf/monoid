@@ -1,0 +1,300 @@
+// `MeshDir::records` keeps its cache across what changes nothing: an exchange bringing no newer announcement, a
+// publish of the descriptor already kept, a roster with the same stations, a hydration finding nothing newer and a
+// relay record already applied. Each newer revision or generation, ours or another process's, is still seen at once.
+
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+let NRC_LIST_SQL : String = "FROM mesh_announcements WHERE scope=?1 ORDER BY node"
+let NRC_RELAYS_SQL : String = "FROM mesh_relay_records WHERE scope=?1 ORDER BY node"
+
+struct NrcCounts {
+  mut lists : Int
+  mut relays : Int
+}
+
+fn nrc_observe(db : sql_db::Db) -> NrcCounts {
+  let c = NrcCounts::{ lists: 0, relays: 0 }
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains(NRC_LIST_SQL) { c.lists = c.lists + 1 }
+    if sql.contains(NRC_RELAYS_SQL) { c.relays = c.relays + 1 }
+  }))
+  c
+}
+
+fn nrc_q(s : String) -> String { "'" + s.replace("'", "''") + "'" }
+
+// Another process's write: a raw connection of its own, moving none of this process's announcement generations.
+fn nrc_outside_put(name : String, sid : String, rec : SignedRecord) -> Unit {
+  let raw = match sqlite_ffi::Db::open(mrc_path(name), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) {
+    Ok(d) => d
+    Err(_) => panic("raw open")
+  }
+  let sql = "INSERT INTO mesh_announcements(scope, node, revision, body, signature) VALUES (" + nrc_q(sid) + ", " + nrc_q(rec.node()) + ", " +
+  rec.number("revision").to_string() + ", " + nrc_q(rec.body) + ", " + nrc_q(rec.signature) +
+  ") ON CONFLICT(scope, node) DO UPDATE SET revision=excluded.revision, body=excluded.body, signature=excluded.signature"
+  debug_assert(raw.exec(sql).is_ok(), "outside write")
+  let _ = raw.close()
+}
+
+fn nrc_rosters(ids : Array[String], relay_url : String) -> base_codec::Json {
+  let r = md_rosters(ids)
+  match base_codec::json_get(r, "scopes") {
+    Some(Arr(xs)) => match xs[0] {
+      Obj(fs) => base_codec::json_obj_set(fs, "relayUrls", base_codec::json_arr([base_codec::json_str(relay_url)]))
+      _ => ()
+    }
+    _ => ()
+  }
+  r
+}
+
+fn nrc_sign(seed : Bytes, sid : String, node : String, rev : Int64, gen : Int64) -> SignedRecord {
+  match sign_announcement(sid, node, rev, md_descriptor(seed, sid, gen), seed) { Ok(r) => r; Err(e) => panic(e) }
+}
+
+fn nrc_bytes(dir : MeshDir, sid : String) -> String { encode_signed_records(dir.records(sid)) }
+
+test "mesh records no-op cache: an exchange bringing nothing newer keeps the records, a newer revision is seen at once" (w : World) {
+  station_sys::set_world(w)
+  let st = md_station(84, "noop-take")
+  let peer = md_station(85, "noop-take-peer")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let me = st.dir.id
+  let p2 = peer.dir.id
+  st.dir.last_rosters = md_rosters([me, p2])
+  debug_assert(st.dir.apply_rosters().is_ok(), "apply roster")
+  debug_assert(st.dir.take_announcements(sid, [nrc_sign(peer.seed, sid, p2, 1L, 100L)]).is_ok(), "take p2@1")
+  debug_assert(st.dir.take_announcements(sid, [nrc_sign(peer.seed, sid, p2, 2L, 101L)]).is_ok(), "take p2@2")
+  let c = nrc_observe(st.dir.db)
+  let base = nrc_bytes(st.dir, sid)
+  debug_assert(mrc_rev(st.dir, sid, p2) == 2L, "p2@2 kept")
+  let lists0 = c.lists
+  let gen0 = st.dir.records_gen
+
+  // An empty batch, the same revision again, an older one: none moves the kept records.
+  debug_assert(st.dir.take_announcements(sid, []).is_ok(), "empty batch")
+  debug_assert(nrc_bytes(st.dir, sid) == base, "same records after an empty batch")
+  debug_assert(st.dir.take_announcements(sid, [nrc_sign(peer.seed, sid, p2, 2L, 101L)]).is_ok(), "same revision")
+  debug_assert(nrc_bytes(st.dir, sid) == base, "same records after the same revision")
+  debug_assert(st.dir.take_announcements(sid, [nrc_sign(peer.seed, sid, p2, 1L, 100L)]).is_ok(), "older revision")
+  debug_assert(nrc_bytes(st.dir, sid) == base, "same records after an older revision")
+  // A refused batch is rolled back whole.
+  let good = nrc_sign(peer.seed, sid, p2, 3L, 102L)
+  let bad = SignedRecord::{ body: good.body, signature: mpe_hex_rep("00") + mpe_hex_rep("00") }
+  debug_assert(st.dir.take_announcements(sid, [good, bad]).is_err(), "bad signature refuses the batch")
+  debug_assert(nrc_bytes(st.dir, sid) == base, "same records after a refused batch")
+  // The peers' exchange as served: an empty give and a want.
+  let ask = base_codec::json_obj([
+    ("method", base_codec::json_str("meshScopes.exchange")), ("give", base_codec::json_arr([])),
+    ("want", base_codec::json_arr([base_codec::json_str(p2)])),
+  ])
+  for _ in 0..<5 {
+    st.dir.serve(PeerRequest::local(MD_WS, p2, base_codec::json_stringify(ask), st.plane), 0L)
+    match md_answered(st.plane) { Ok(a) => debug_assert(base_codec::json_stringify(a.json()).contains(p2), "exchange answered"); Err(e) => panic(e) }
+  }
+  debug_assert(nrc_bytes(st.dir, sid) == base, "same records after served exchanges")
+  debug_assert(c.lists == lists0, "no list read for exchanges bringing nothing newer, got " + (c.lists - lists0).to_string())
+  debug_assert(st.dir.records_gen == gen0, "records generation unmoved")
+
+  // A newer revision taken is seen at once.
+  debug_assert(st.dir.take_announcements(sid, [good]).is_ok(), "take p2@3")
+  debug_assert(mrc_rev(st.dir, sid, p2) == 3L, "p2@3 seen at once")
+  // Another process keeps p2@4 first; the same record then brought by a peer finds it kept and is seen at once.
+  let r4 = nrc_sign(peer.seed, sid, p2, 4L, 103L)
+  nrc_outside_put("noop-take", sid, r4)
+  debug_assert(mrc_rev(st.dir, sid, p2) == 3L, "within the window the outside write is not looked for")
+  let gen1 = st.dir.records_gen
+  debug_assert(st.dir.take_announcements(sid, [r4]).is_ok(), "take p2@4 kept outside")
+  debug_assert(st.dir.records_gen > gen1, "a revision found kept moves the generation")
+  debug_assert(mrc_rev(st.dir, sid, p2) == 4L, "p2@4 seen at once")
+
+  st.dir.db.set_query_observer(None)
+  st.dir.db.close()
+  peer.dir.db.close()
+  mep_cleanup_md_db("noop-take")
+  mep_cleanup_md_db("noop-take-peer")
+}
+
+test "mesh records no-op cache: publishing the kept descriptor keeps the records, a new or outside revision is seen at once" (w : World) {
+  station_sys::set_world(w)
+  let st = md_station(86, "noop-publish")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let me = st.dir.id
+  st.dir.last_rosters = md_rosters([me])
+  debug_assert(st.dir.apply_rosters().is_ok(), "apply roster")
+  st.dir.publish(sid, md_descriptor(st.seed, sid, 500L))
+  let rev1 = mrc_rev(st.dir, sid, me)
+  debug_assert(rev1 >= 1L, "own announcement kept")
+  let c = nrc_observe(st.dir.db)
+  let base = nrc_bytes(st.dir, sid)
+  let lists0 = c.lists
+  let gen0 = st.dir.records_gen
+  for _ in 0..<5 {
+    st.dir.publish(sid, md_descriptor(st.seed, sid, 500L))
+    debug_assert(nrc_bytes(st.dir, sid) == base, "same records after the same descriptor")
+  }
+  debug_assert(c.lists == lists0, "no list read for unchanged publishes, got " + (c.lists - lists0).to_string())
+  debug_assert(st.dir.records_gen == gen0, "records generation unmoved")
+
+  // A changed descriptor is a new revision, seen at once.
+  st.dir.publish(sid, md_descriptor(st.seed, sid, 501L))
+  let rev2 = mrc_rev(st.dir, sid, me)
+  debug_assert(rev2 == rev1 + 1L, "new revision seen at once")
+  // Another process moves this station's announcement further (a handover peer); the same descriptor published again
+  // finds the newer revision and it is seen at once.
+  nrc_outside_put("noop-publish", sid, nrc_sign(st.seed, sid, me, rev2 + 5L, 501L))
+  debug_assert(mrc_rev(st.dir, sid, me) == rev2, "within the window the outside write is not looked for")
+  st.dir.publish(sid, md_descriptor(st.seed, sid, 501L))
+  debug_assert(mrc_rev(st.dir, sid, me) >= rev2 + 5L, "outside revision seen at once after publish")
+
+  st.dir.db.set_query_observer(None)
+  st.dir.db.close()
+  mep_cleanup_md_db("noop-publish")
+}
+
+test "mesh records no-op cache: a roster with the same stations neither reads nor hydrates, a changed one does at once" (w : World) {
+  station_sys::set_world(w)
+  let st = md_station(87, "noop-roster")
+  let peer = md_station(88, "noop-roster-peer")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let me = st.dir.id
+  let p2 = peer.dir.id
+  let hyd = HydrateSlot::new(true)
+  let dir = MeshDir::{ ..st.dir, hydrate: hyd }
+  dir.last_rosters = md_rosters([me, p2])
+  debug_assert(dir.apply_rosters().is_ok(), "first roster")
+  debug_assert(hyd.take_pending().length() == 1, "first roster hydrates its scope")
+  debug_assert(dir.take_announcements(sid, [nrc_sign(peer.seed, sid, p2, 1L, 100L)]).is_ok(), "take p2@1")
+  let c = nrc_observe(dir.db)
+  let base = nrc_bytes(dir, sid)
+  let lists0 = c.lists
+  let gen0 = dir.records_gen
+  for i in 0..<5 {
+    dir.last_rosters = nrc_rosters([me, p2], "https://relay-" + i.to_string() + ".example.com")
+    debug_assert(dir.apply_rosters().is_ok(), "same stations, other relays")
+    debug_assert(hyd.take_pending().length() == 0, "same stations hydrate nothing")
+    debug_assert(nrc_bytes(dir, sid) == base, "same records")
+  }
+  debug_assert(c.lists == lists0, "no list read for rosters with the same stations, got " + (c.lists - lists0).to_string())
+  debug_assert(dir.records_gen == gen0, "records generation unmoved")
+
+  // A station leaving is seen at once and hydrates the scope again.
+  dir.last_rosters = md_rosters([me])
+  debug_assert(dir.apply_rosters().is_ok(), "p2 leaves")
+  debug_assert(hyd.take_pending().length() == 1, "changed stations hydrate")
+  debug_assert(mrc_rev(dir, sid, p2) == -1L, "p2 gone at once")
+  dir.last_rosters = md_rosters([me, p2])
+  debug_assert(dir.apply_rosters().is_ok(), "p2 back")
+  debug_assert(hyd.take_pending().length() == 1, "changed stations hydrate again")
+  debug_assert(mrc_rev(dir, sid, p2) == 1L, "p2 back at once")
+  // The scope let go and taken again hydrates though its stations are the same.
+  dir.last_rosters = base_codec::json_obj([("station", base_codec::json_str(me)), ("current", base_codec::json_bool(true)), ("scopes", base_codec::json_arr([]))])
+  debug_assert(dir.apply_rosters().is_ok(), "scope let go")
+  let _ = hyd.take_pending()
+  debug_assert(dir.records(sid).length() == 0, "no records for a scope let go")
+  dir.last_rosters = md_rosters([me, p2])
+  debug_assert(dir.apply_rosters().is_ok(), "scope taken again")
+  debug_assert(hyd.take_pending().length() == 1, "scope taken again hydrates")
+  debug_assert(mrc_rev(dir, sid, p2) == 1L, "records back with the scope")
+
+  hyd.close()
+  dir.db.set_query_observer(None)
+  st.dir.db.close()
+  peer.dir.db.close()
+  mep_cleanup_md_db("noop-roster")
+  mep_cleanup_md_db("noop-roster-peer")
+}
+
+test "mesh records no-op cache: a hydration finding nothing newer keeps the records, a newer one is seen at once" (w : World) {
+  station_sys::set_world(w)
+  let st = md_station(89, "noop-hydr")
+  let peer = md_station(90, "noop-hydr-peer")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let me = st.dir.id
+  let p2 = peer.dir.id
+  let hyd = HydrateSlot::new(true)
+  let dir = MeshDir::{ ..st.dir, hydrate: hyd }
+  dir.last_rosters = md_rosters([me, p2])
+  debug_assert(dir.apply_rosters().is_ok(), "roster")
+  let _ = hyd.take_pending()
+  let r1 = nrc_sign(peer.seed, sid, p2, 1L, 100L)
+  let r2 = nrc_sign(peer.seed, sid, p2, 2L, 101L)
+  debug_assert(dir.take_announcements(sid, [r2]).is_ok(), "take p2@2")
+  let c = nrc_observe(dir.db)
+  let base = nrc_bytes(dir, sid)
+  let lists0 = c.lists
+  let gen0 = dir.records_gen
+  for recs in [[r1], [r2], [r1, r2]] {
+    let _ = hyd.put_done(sid, encode_signed_records(recs))
+    dir.drain_hydrated()
+    debug_assert(nrc_bytes(dir, sid) == base, "same records after a hydration finding nothing newer")
+  }
+  debug_assert(c.lists == lists0 && dir.records_gen == gen0, "no list read and generation unmoved, got " + (c.lists - lists0).to_string())
+
+  // Another process keeps p2@3; the hydration that reads it moves the records at once.
+  let r3 = nrc_sign(peer.seed, sid, p2, 3L, 102L)
+  nrc_outside_put("noop-hydr", sid, r3)
+  debug_assert(mrc_rev(dir, sid, p2) == 2L, "within the window the outside write is not looked for")
+  let _ = hyd.put_done(sid, encode_signed_records([r3]))
+  dir.drain_hydrated()
+  debug_assert(dir.records_gen > gen0, "a newer hydration moves the generation")
+  debug_assert(mrc_rev(dir, sid, p2) == 3L, "p2@3 seen at once")
+
+  hyd.close()
+  dir.db.set_query_observer(None)
+  st.dir.db.close()
+  peer.dir.db.close()
+  mep_cleanup_md_db("noop-hydr")
+  mep_cleanup_md_db("noop-hydr-peer")
+}
+
+test "mesh records no-op cache: a relay record already applied applies no roster, a newer generation does at once" (w : World) {
+  station_sys::set_world(w)
+  let st = md_station(91, "noop-relay")
+  let peer = md_station(92, "noop-relay-peer")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let me = st.dir.id
+  let p2 = peer.dir.id
+  let relay = md_id(md_seed(42))
+  st.dir.last_rosters = md_rosters([me, p2])
+  debug_assert(st.dir.apply_rosters().is_ok(), "roster")
+  let g1 = md_registration(peer.dir.db, peer.seed, sid, relay, 1L, 0)
+  debug_assert(st.dir.take_registrations(sid, [g1]).is_ok(), "take the relay's record")
+  debug_assert(st.dir.scopes[sid].generations.get(relay) == Some(1L), "relay applied at generation 1")
+  let c = nrc_observe(st.dir.db)
+  let base = nrc_bytes(st.dir, sid)
+  let lists0 = c.lists
+  let relays0 = c.relays
+  for _ in 0..<5 {
+    debug_assert(st.dir.take_registrations(sid, [g1]).is_ok(), "the same record again")
+    debug_assert(nrc_bytes(st.dir, sid) == base, "same records")
+  }
+  let give = base_codec::json_obj([("method", base_codec::json_str("meshRelays.exchange")), ("give", base_codec::json_arr([g1.to_json()]))])
+  st.dir.serve(PeerRequest::local(MD_WS, p2, base_codec::json_stringify(give), st.plane), 0L)
+  debug_assert(md_answered(st.plane).is_ok(), "exchange answered")
+  debug_assert(c.relays == relays0, "no roster applied for a record already applied, got " + (c.relays - relays0).to_string())
+  debug_assert(c.lists == lists0, "no list read for a record already applied")
+
+  // A revocation (a newer generation) applies the roster at once.
+  let g2 = md_registration(peer.dir.db, peer.seed, sid, relay, 2L, 1)
+  debug_assert(st.dir.take_registrations(sid, [g2]).is_ok(), "take the revocation")
+  debug_assert(c.relays == relays0 + 1, "roster applied once for the newer generation")
+  debug_assert(!st.dir.scopes[sid].nodes.contains(relay), "revoked relay leaves the roster at once")
+  // Another process kept a newer generation first: taking it changes no row here, yet the roster is applied at once.
+  let g3 = md_registration(peer.dir.db, peer.seed, sid, relay, 3L, 0)
+  let other = match sql_db::Db::attach(mrc_path("noop-relay")) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(relay_take(other, g3, sid, [me, p2]) == Ok(true), "outside keeps generation 3")
+  other.close()
+  debug_assert(st.dir.take_registrations(sid, [g3]).is_ok(), "take generation 3 kept outside")
+  debug_assert(c.relays == relays0 + 2, "roster applied for a generation kept outside")
+  debug_assert(st.dir.scopes[sid].generations.get(relay) == Some(3L), "generation 3 applied at once")
+  debug_assert(st.dir.scopes[sid].nodes.contains(relay), "relay back on the roster at once")
+
+  st.dir.db.set_query_observer(None)
+  st.dir.db.close()
+  peer.dir.db.close()
+  mep_cleanup_md_db("noop-relay")
+  mep_cleanup_md_db("noop-relay-peer")
+}

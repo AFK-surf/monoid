@@ -1,0 +1,423 @@
+import "base_codec"
+import "codec"
+import "collections"
+import "core_bus"
+import "protocol"
+import "signals"
+
+// White-box tests of bus_wire.pion: the core's frames that come as values on its bus (`core_bus`) are read as the JSON
+// the core used to write of them reads, and each path a message takes (taken as it comes, left for the frame, let be
+// for a later whole value, for an id nothing holds, kept for a subscription let go of, waiting for a drag to stop)
+// takes its frame off the bus once, never losing one or taking another's.
+
+///|
+/// (test-only) the frame a message the core writes is made of, as `core_runtime`'s `bus_said` makes it.
+fn bw_frame(text : String) -> core_bus::CoreBusFrame {
+  let j = match base_codec::json_parse(text) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("not JSON: " + text) }
+  let num = fn(k : String) -> Option[Int64] {
+    match base_codec::json_get(j, k) {
+      Some(base_codec::Json::Num(d, r)) => Some(match base_codec::parse_int64_str(r) { Some(v) => v; None => d.to_int64() })
+      _ => None
+    }
+  }
+  let id = num("id").unwrap_or(-1L)
+  let kind = match (base_codec::json_get(j, "value"), base_codec::json_get(j, "delta"), base_codec::json_get(j, "ok"), base_codec::json_get(j, "error")) {
+    (Some(v), _, _, _) => core_bus::CoreFrameKind::Value(id, core_bus::from_base(v))
+    (_, Some(base_codec::Json::Arr(ops)), _, _) => core_bus::CoreFrameKind::Delta(id, core_bus::from_base_all(ops), num("from"), base_codec::json_get(j, "kept") is Some(base_codec::Json::Bool(true)))
+    (_, _, Some(v), _) => core_bus::CoreFrameKind::Ok(id, core_bus::from_base(v))
+    (_, _, _, Some(e)) => core_bus::CoreFrameKind::Err(id, core_bus::from_base(e))
+    _ =>
+    if base_codec::json_get(j, "waiting") is Some(_) {
+      core_bus::CoreFrameKind::Waiting(id)
+    } else if base_codec::json_get(j, "same") is Some(_) {
+      core_bus::CoreFrameKind::Same(id)
+    } else {
+      match base_codec::json_get(j, "v") {
+        Some(base_codec::Json::Str(t)) => core_bus::CoreFrameKind::Unsubscribed(id, Some(t))
+        _ => core_bus::CoreFrameKind::Unsubscribed(id, None)
+      }
+    }
+  }
+  core_bus::CoreBusFrame::{
+    kind,
+    conn: num("conn"),
+    auth_gen: collections::opt_map(num("authGen"), fn(x) { x.to_int() }),
+    vault_gen: collections::opt_map(num("vaultGen"), fn(x) { x.to_int() }),
+  }
+}
+
+///|
+/// (test-only) message `text` put on the bus as the core puts it: its marker.
+fn bw_mark(text : String) -> String {
+  if core_bus_gen.v <= 0 { panic("the bus is off") }
+  core_bus::send(core_bus_gen.v, bw_frame(text))
+}
+
+///|
+/// (test-only) whether two values read the same, number by number to its bits and the text it keeps.
+fn bw_same(a : codec::Json, b : codec::Json) -> Bool {
+  match (a, b) {
+    (codec::Json::Null, codec::Json::Null) | (codec::Json::True, codec::Json::True) | (codec::Json::False, codec::Json::False) => true
+    (codec::Json::Number(x, rx), codec::Json::Number(y, ry)) => x.to_bits() == y.to_bits() && rx == ry
+    (codec::Json::String(x), codec::Json::String(y)) => x == y
+    (codec::Json::Array(xs), codec::Json::Array(ys)) => {
+      if xs.length() != ys.length() { return false }
+      for i in 0..<xs.length() {
+        if !bw_same(xs[i], ys[i]) { return false }
+      }
+      true
+    }
+    (codec::Json::Object(xm), codec::Json::Object(ym)) => {
+      let xa = xm.to_array()
+      let ya = ym.to_array()
+      if xa.length() != ya.length() { return false }
+      for i in 0..<xa.length() {
+        if xa[i].0 != ya[i].0 || !bw_same(xa[i].1, ya[i].1) { return false }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+///|
+fn bw_on() -> Unit {
+  core_bus_gen.v = core_bus::enable()
+}
+
+///|
+fn bw_off() -> Unit {
+  bus_off()
+  parsed_left.v = Option::None
+}
+
+///|
+test "a frame read off the bus is the JSON a parse of the core's text of it gives, every number and key as it reads" {
+  bw_on()
+  let values = [
+    base_codec::json_obj([("a", base_codec::json_int(1)), ("b", base_codec::json_str("x \"y\" \u{e9}\n\u{1F600}"))]),
+    base_codec::json_arr([base_codec::Json::Null, base_codec::json_bool(true), base_codec::json_bool(false), base_codec::json_arr([]), base_codec::json_obj([])]),
+    base_codec::json_num(2.5),
+    base_codec::json_num(-0.0),
+    base_codec::json_num(0.0 / 0.0),
+    base_codec::json_num(1.0 / 0.0),
+    base_codec::json_num(1.0e21),
+    base_codec::json_num(1.0e-7),
+    base_codec::json_num(9007199254740992.0),
+    base_codec::json_num(-9007199254740993.0),
+    base_codec::json_num(1152921504606846976.0),
+    base_codec::json_int64(9007199254740991L),
+    base_codec::json_int64(9007199254740993L),
+    base_codec::json_int64(-9007199254740993L),
+    base_codec::Json::Num(-0.0, "-0"),
+    base_codec::Json::Num(12345678901234567890.0, "12345678901234567890"),
+    base_codec::Json::Num(1.5, "1.50"),
+    base_codec::Json::Num(100.0, "1e2"),
+    base_codec::json_obj([("k", base_codec::json_int(1)), ("j", base_codec::json_int(2)), ("k", base_codec::json_int(3))]),
+  ]
+  let gens = [
+    protocol::WireOutGen::{ conn: 1795869167405123L, auth_gen: Some(4), vault_gen: Some(2) },
+    protocol::WireOutGen::{ conn: 9007199254740993L, auth_gen: None, vault_gen: None },
+  ]
+  for i, v in values {
+    let g = gens[i % 2]
+    for ev in [
+      protocol::CoreEvent::Value(i.to_int64(), v, None),
+      protocol::CoreEvent::Delta(i.to_int64(), [base_codec::json_obj([("path", base_codec::json_arr([])), ("set", v)])], Some(3L), true),
+      protocol::CoreEvent::Ok(i.to_int64(), v, None),
+    ] {
+      for with_gen in [true, false] {
+        let text = if with_gen { protocol::encode_sub_event_with_auth(ev, g).0 } else { protocol::encode_core_event(ev).0 }
+        let want = match codec::parse_json(text) { Ok(j) => j; Err(e) => panic(e) }
+        let got = bus_frame_to_wire(bw_frame(text))
+        if !bw_same(got, want) {
+          panic("read " + got.stringify() + " for " + text)
+        }
+      }
+    }
+  }
+  for ev in [
+    protocol::CoreEvent::Waiting(1L),
+    protocol::CoreEvent::Same(2L),
+    protocol::CoreEvent::Unsubscribed(3L, Some("tok")),
+    protocol::CoreEvent::Unsubscribed(4L, None),
+    protocol::CoreEvent::Err(5L, protocol::CoreError::{ code: "http_404", message: "gone" }),
+    protocol::CoreEvent::CodedErr(6L, protocol::CoreError::{ code: "busy", message: "wait" }, base_codec::json_str("E1"), Some("f")),
+  ] {
+    let text = protocol::encode_sub_event_with_auth(ev, gens[0]).0
+    let want = match codec::parse_json(text) { Ok(j) => j; Err(e) => panic(e) }
+    let got = bus_frame_to_wire(bw_frame(text))
+    if !bw_same(got, want) {
+      panic("read " + got.stringify() + " for " + text)
+    }
+  }
+  bw_off()
+}
+
+///|
+test "markers read by their head alone: id and kind, a frame of another generation or with the bus off is none" {
+  bw_on()
+  let v = bw_mark("{\"id\":12,\"value\":1}")
+  let d = bw_mark("{\"id\":13,\"delta\":[]}")
+  let e = bw_mark("{\"id\":14,\"error\":{\"code\":\"x\",\"message\":\"y\"}}")
+  if head_of(v) != Some((12, true)) || head_of(d) != Some((13, false)) || head_of(e) is Some(_) {
+    panic("head_of")
+  }
+  if head_any_id(e) != Some(14) || head_any_id(v) != Some(12) {
+    panic("head_any_id")
+  }
+  let old = v
+  bw_on()
+  if head_of(old) is Some(_) || bus_take(old) is Some(_) {
+    panic("a marker of a generation before read as one")
+  }
+  bw_off()
+  if head_of(d) is Some(_) || is_bus_mark(d) {
+    panic("a marker read with the bus off")
+  }
+}
+
+///|
+test "frames on the bus taken as they come, left for the frame, let be for a later whole value, and for an id nothing holds" {
+  serve(fn(_) { }) |> ignore
+  bw_on()
+  let auth = "{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}"
+  if !receive_said(auth, Option::None) { receive(auth, Option::None) }
+  let tail = ",\"conn\":7,\"authGen\":2}"
+  let s = client.subscribe("chats")
+  let first = bw_mark("{\"id\":\{s.id},\"value\":{\"n\":0,\"items\":[{\"k\":1,\"t\":\"a\"}]}" + tail)
+  if !receive_said(first, Option::None) { panic("a topic's first value on the bus not taken as it came") }
+  if collections::opt_map(s.value, fn(x) { x.stringify() }) != Some("{\"n\":0,\"items\":[{\"k\":1,\"t\":\"a\"}]}") || s.version != 1 {
+    panic("first value read wrong")
+  }
+  // (a delta, then a whole value that makes it moot: the first let be by receive_supersede, its frame dropped)
+  let d1 = bw_mark("{\"id\":\{s.id},\"delta\":[{\"path\":[\"n\"],\"set\":1}]" + tail)
+  let w = bw_mark("{\"id\":\{s.id},\"value\":{\"n\":9,\"items\":[]}" + tail)
+  let plan = receive_supersede([Some((d1, Option::None)), Some((w, Option::None))])
+  if plan != [1, -1] { panic("receive_supersede of markers") }
+  if !receive_said(w, Option::None) { panic("the whole value not taken") }
+  if collections::opt_map(s.value, fn(x) { x.stringify() }) != Some("{\"n\":9,\"items\":[]}") {
+    panic("whole value")
+  }
+  if core_bus::waiting() != 0 { panic("the frame let be was left on the bus") }
+  // (one for an id nothing holds: its frame let go of at once)
+  let stray = bw_mark("{\"id\":999,\"value\":1}")
+  if !receive_said(stray, Option::None) || core_bus::waiting() != 0 {
+    panic("a frame for an id nothing holds kept on the bus")
+  }
+  // (a call's answer left for the frame, with the bytes that came beside its marker, as beside JSON)
+  let got : Array[(codec::Json, Option[Bytes])] = []
+  let id = client.call_bytes("x.read", on_done=fn(r) { match r { Ok(v) => got.push(v); Err(_) => () } })
+  let b = Bytes::new(2)
+  b[1] = b'\x07'
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Ok(id.to_int64(), core_bus::from_base(base_codec::json_str("done"))), conn: None, auth_gen: None, vault_gen: None })
+  if receive_said(mark, Some(b)) { panic("an answer someone reads is left for the frame") }
+  match parsed_left.v {
+    Some((t, _, _)) => if !physical_equal(t, mark) { panic("left another") }
+    _ => panic("nothing left")
+  }
+  receive(mark, Some(b))
+  if got.length() != 1 || got[0].0.stringify() != "\"done\"" {
+    panic("answer not taken")
+  }
+  match got[0].1 {
+    Some(x) => if x.length() != 2 || x[1] != b'\x07' { panic("bytes") }
+    Option::None => panic("bytes lost on the way")
+  }
+  if core_bus::waiting() != 0 { panic("frames left") }
+  bw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "frames for a subscription let go of are kept themselves, read as it is caught up or kept, stale ones dropped" {
+  let sent : Array[String] = []
+  let c = Client::new(fn(s) { sent.push(s) })
+  c.keep(fn(name, _) { if name == "station" { 16 } else { 0 } })
+  c.show_kept(fn(name) { name == "station" })
+  bw_on()
+  let conn = "1795869167405123"
+  if !c.receive("{\"auth\":{\"conn\":" + conn + ",\"global\":2,\"aggregate\":2,\"vaultGlobal\":3,\"scopes\":{\"wsA\":4},\"vaults\":{}}}") { panic("auth") }
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String("wsA")), ("station", codec::Json::String("wsA/st1"))])
+  let s = c.subscribe("station", params=params)
+  if !c.receive(bw_mark("{\"id\":\{s.id},\"value\":{\"n\":1},\"conn\":" + conn + ",\"authGen\":4}")) { panic("first") }
+  c.unsubscribe(s)
+  let v0 = s.version
+  // (stale by its authGen and by its conn: dropped, its frame let go of, nothing kept)
+  if !c.later(bw_mark("{\"id\":\{s.id},\"value\":{\"n\":99},\"conn\":" + conn + ",\"authGen\":3}")) { panic("stale taken") }
+  if !c.later(bw_mark("{\"id\":\{s.id},\"value\":{\"n\":99},\"conn\":1795869167405122,\"authGen\":4}")) { panic("stale taken") }
+  if s.version != v0 || s.later is Some(_) || core_bus::waiting() != 0 {
+    panic("a stale frame kept")
+  }
+  // (fresh: kept as frames, read only as the value is)
+  if !c.later(bw_mark("{\"id\":\{s.id},\"value\":{\"n\":10},\"conn\":" + conn + ",\"authGen\":4}")) { panic("whole") }
+  if !c.later(bw_mark("{\"id\":\{s.id},\"delta\":[{\"path\":[\"n\"],\"set\":11}],\"conn\":" + conn + ",\"authGen\":4}")) { panic("delta") }
+  match s.later {
+    Some(l) => {
+      if l.items.length() != 2 { panic("two kept") }
+      for item in l.items {
+        if !(item is LaterItem::Frame(_)) { panic("kept as its marker") }
+      }
+    }
+    Option::None => panic("nothing kept")
+  }
+  if core_bus::waiting() != 0 { panic("kept frames left on the bus too") }
+  // (the keep's receipt: what is kept is read then, its frames applied)
+  if !c.receive(bw_mark("{\"id\":\{s.id},\"v\":\"k:st1\",\"conn\":" + conn + ",\"authGen\":4}")) { panic("receipt") }
+  let s2 = c.subscribe("station", params=params)
+  if collections::opt_map(s2.value, fn(x) { x.stringify() }) != Some("{\"n\":11}") {
+    panic("kept value read wrong: " + collections::opt_map(s2.value, fn(x) { x.stringify() }).unwrap_or("none"))
+  }
+  if !sent[sent.length() - 1].contains("\"have\":\"k:st1\"") {
+    panic("asked again without what is kept: " + sent[sent.length() - 1])
+  }
+  bw_off()
+}
+
+///|
+test "frames waiting for a drag to stop are kept themselves and taken in order as it rests" {
+  serve(fn(_) { }) |> ignore
+  let now = signals::ref_new(1000.0)
+  decode_clock_override.v = Some(fn() { now.v })
+  decode_fg_check.v = Option::None
+  wire_moving_at.v = -1.0
+  tracer.v = Option::None
+  let timers : Array[(Int, () -> Unit)] = []
+  set_drag_flush_scheduler(Some(fn(ms, run) { timers.push((ms, run)) }))
+  bw_on()
+  let auth = "{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}"
+  if !receive_said(auth, Option::None) { receive(auth, Option::None) }
+  let tail = ",\"conn\":7,\"authGen\":2}"
+  let s = client.subscribe("chats")
+  if !receive_said(bw_mark("{\"id\":\{s.id},\"value\":{\"n\":0}" + tail), Option::None) { panic("first") }
+  set_wire_moving()
+  for t in ["{\"id\":\{s.id},\"delta\":[{\"path\":[\"n\"],\"set\":1}]" + tail, "{\"id\":\{s.id},\"delta\":[{\"path\":[\"n\"],\"set\":2}]" + tail] {
+    if !receive_said(bw_mark(t), Option::None) { panic("a shown topic's frame must wait while a finger drags") }
+  }
+  if collections::opt_map(s.value, fn(x) { x.stringify() }) != Some("{\"n\":0}") { panic("changed while it waits") }
+  match s.drag_later {
+    Some(l) => if l.items.length() != 2 || !(l.items[0] is LaterItem::Frame(_)) { panic("kept as frames") }
+    Option::None => panic("nothing waits")
+  }
+  if core_bus::waiting() != 0 { panic("waiting frames left on the bus") }
+  // (another subscription's error comes: what waits for it, none; then the drag rests and both are taken)
+  now.v = now.v + 500.0
+  flush_drag_deferred()
+  if collections::opt_map(s.value, fn(x) { x.stringify() }) != Some("{\"n\":2}") || s.version != 3 {
+    panic("not taken in order: " + collections::opt_map(s.value, fn(x) { x.stringify() }).unwrap_or("none"))
+  }
+  set_drag_flush_scheduler(Option::None)
+  decode_clock_override.v = Option::None
+  wire_moving_at.v = -1.0
+  bw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "the core started, stopped and started again: each its own generation, a marker of the one before is nothing" {
+  let g1 = core_bus::enable()
+  core_bus_gen.v = g1
+  let before = bw_mark("{\"id\":1,\"value\":1}")
+  // (as notify_stopped and restart do: off, then on under the next generation)
+  bus_off()
+  if core_bus_gen.v != 0 || core_bus::active_gen() != 0 { panic("still on after a stop") }
+  if receive_said(before, Option::None) {
+    if core_bus::waiting() != 0 { panic("left") }
+  }
+  bw_on()
+  if core_bus_gen.v == g1 || core_bus_gen.v <= 0 { panic("the same generation again") }
+  if is_bus_mark(before) || bus_take(before) is Some(_) { panic("a marker of the core before read") }
+  // (a made-up core takes the engine's place: the bus off, JSON alone)
+  serve(fn(_) { }) |> ignore
+  if core_bus_gen.v != 0 || core_bus::active_gen() != 0 { panic("on while a made-up core serves") }
+  serve_end()
+  client.reset()
+}
+
+///|
+test "a frame receive_said read and left for the frame is taken as read, even once its subscription was let go of" {
+  serve(fn(_) { }) |> ignore
+  bw_on()
+  client.keep(fn(name, _) { if name == "profileFlow" { 16 } else { 0 } })
+  client.show_kept(fn(name) { name == "profileFlow" })
+  let auth = "{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}"
+  if !receive_said(auth, Option::None) { receive(auth, Option::None) }
+  let tail = ",\"conn\":7,\"authGen\":2}"
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String("ws/st1"))])
+  let s = client.subscribe("profileFlow", params=params)
+  if !receive_said(bw_mark("{\"id\":\{s.id},\"value\":{\"n\":0}" + tail), Option::None) { panic("first") }
+  // (an edit's draft waits on it: its next value is left for the frame, read)
+  client.call("profile.flow.edit", params=codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/st1"))])), on_done=fn(_) { }) |> ignore
+  let v = bw_mark("{\"id\":\{s.id},\"value\":{\"n\":5}" + tail)
+  if receive_said(v, Option::None) { panic("a value an edit's draft waits on was taken as it came") }
+  match parsed_left.v {
+    Some((t, _, _)) => if !physical_equal(t, v) { panic("left another") }
+    Option::None => panic("nothing left")
+  }
+  // (let go of, kept, before the frame takes what was left)
+  client.unsubscribe(s)
+  receive(v, Option::None)
+  if parsed_left.v is Some(_) { panic("what was left not taken") }
+  if !receive_said(bw_mark("{\"id\":\{s.id},\"v\":\"k:5\"" + tail), Option::None) {
+    receive(bw_mark("{\"id\":\{s.id},\"v\":\"k:5\"" + tail), Option::None)
+  }
+  let again = client.subscribe("profileFlow", params=params)
+  if collections::opt_map(again.value, fn(x) { x.stringify() }) != Some("{\"n\":5}") {
+    panic("kept as before the value left for the frame: " + collections::opt_map(again.value, fn(x) { x.stringify() }).unwrap_or("none"))
+  }
+  client.keep(fn(_, _) { 0 })
+  client.show_kept(fn(_) { false })
+  bw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "numbers kept with no text of their own read as the core's text of them parses" {
+  bw_on()
+  for v in [
+    base_codec::json_num(0.0 / 0.0),
+    base_codec::json_num(1.0 / 0.0),
+    base_codec::json_num(-1.0 / 0.0),
+    base_codec::json_num(-0.0),
+    base_codec::json_num(9007199254740992.0),
+    base_codec::json_num(-9007199254740993.0),
+    base_codec::json_num(1.0e21),
+    base_codec::json_num(1.0e300),
+    base_codec::json_num(123456789012345680000.0),
+    base_codec::json_num(0.1),
+    base_codec::json_arr([base_codec::json_num(0.0 / 0.0), base_codec::json_num(-0.0), base_codec::json_num(2.0e20)]),
+  ] {
+    let want = match codec::parse_json(base_codec::json_stringify(v)) { Ok(j) => j; Err(e) => panic(e) }
+    let got = bus_json_to_codec(core_bus::from_base(v))
+    if !bw_same(got, want) {
+      panic("read " + got.stringify() + " for " + base_codec::json_stringify(v))
+    }
+  }
+  bw_off()
+}
+
+///|
+test "bytes beside a marker reach a call's answer taken as it comes and one taken by Client::receive_json" {
+  serve(fn(_) { }) |> ignore
+  bw_on()
+  let got : Array[Option[Bytes]] = []
+  client.unread("x.blob")
+  let id = client.call_bytes("x.blob", on_done=fn(r) { match r { Ok((_, b)) => got.push(b); Err(_) => () } })
+  let b = Bytes::new(3)
+  b[2] = b'\x0b'
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Ok(id.to_int64(), core_bus::from_base(base_codec::json_str("blob"))), conn: None, auth_gen: None, vault_gen: None })
+  // (with bytes beside it, never let be or kept unread for later: taken, read off the bus, its bytes as the host gave them)
+  if !receive_said(mark, Some(b)) { receive(mark, Some(b)) }
+  if got.length() != 1 { panic("answer not taken") }
+  match got[0] {
+    Some(x) => if !physical_equal(x, b) { panic("not the host's bytes") }
+    Option::None => panic("bytes lost")
+  }
+  if core_bus::waiting() != 0 { panic("frame left") }
+  bw_off()
+  serve_end()
+  client.reset()
+}

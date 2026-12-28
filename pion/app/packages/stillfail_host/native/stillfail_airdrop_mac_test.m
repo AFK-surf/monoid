@@ -53,12 +53,12 @@ int main(void) {
     posted = [NSMutableArray array];
     NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     [NSFileManager.defaultManager createDirectoryAtPath:tmp withIntermediateDirectories:YES attributes:nil error:nil];
-    setenv("MBUI_AIRDROP_DIR", tmp.fileSystemRepresentation, 1);
+    setenv("STILLFAIL_AIRDROP_DIR", tmp.fileSystemRepresentation, 1);
 
     // no opendropkit: nothing said, nothing done
-    setenv("MBUI_OPENDROPKIT", "/nowhere/opendropkit", 1);
+    setenv("STILLFAIL_OPENDROPKIT", "/nowhere/opendropkit", 1);
     check([ad_said() isEqualToString:@""], "no tool: nothing said");
-    setenv("MBUI_OPENDROPKIT", "/usr/bin/true", 1);
+    setenv("STILLFAIL_OPENDROPKIT", "/usr/bin/true", 1);
     [NSUserDefaults.standardUserDefaults removeObjectForKey:ad_on_key];
     [NSUserDefaults.standardUserDefaults removeObjectForKey:ad_name_key];
     NSDictionary *s = said();

@@ -1,0 +1,152 @@
+// Whether a transcript was let go of for room is read of `log_use` by its key alone, once (`transcript_evicted`,
+// `store::is_transcript_evicted`), never every one let go of; a transcript opened reads nothing; the chats' messages an
+// older core let go of are marked kept again in the background, written only where one is. On real SQLite
+// (`sqlite_shell`).
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+/// `n` transcripts of `DL_ST` let go of (`ev-0` …), and those of another station.
+fn tep_seed(db : sql::Sql, n : Int) -> Unit {
+  rk_run(
+    db,
+    "INSERT INTO log_use (kind, station, id, opened, evicted) SELECT 'transcript', ?, 'ev-' || i, i, 1 FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) SELECT i FROM r)",
+    params=[base_codec::json_str(DL_ST), base_codec::json_int(n)],
+  )
+  rk_run(db, "INSERT INTO log_use (kind, station, id, opened, evicted) VALUES ('transcript', 'st-other', 'ev-0', 1, 1)")
+}
+
+/// The statements on `log_use` asked since `from`, writes apart.
+fn tep_reads(s : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].starts_with("SELECT") && s.ran[i].contains("log_use") {
+      n += 1
+    }
+  }
+  n
+}
+
+fn tep_writes(s : sqlite_shell::SqliteShell, from : Int, mark : String) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].starts_with(mark) {
+      n += 1
+    }
+  }
+  n
+}
+
+test "transcript evicted: opening one of 600 let go of reads nothing of log_use" {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = rk_core(rt, s)
+  tep_seed(core.db, 600)
+  let from = s.ran.length()
+  core.transcript_room_opened(DL_ST, "ev-7", true)
+  core.transcript_room_opened(DL_ST, "ev-8", false)
+  rk_must(tep_reads(s, from) == 0, "no read on open: " + tep_reads(s, from).to_string())
+  rk_must(!core.transcript_evicted(DL_ST, "ev-8") && tep_reads(s, from) == 0, "opened: kept, nothing read")
+  fst_ok(core.db.flush_soon(), "flush")
+  rk_must(rk_int(core.db, "SELECT evicted FROM log_use WHERE kind = 'transcript' AND station = ? AND id = 'ev-8'", params=[base_codec::json_str(DL_ST)]) == 0L, "kept on the database")
+  s.dispose()
+}
+
+test "transcript evicted: one point read a transcript, held after; none for the read or the removed" {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = rk_core(rt, s)
+  tep_seed(core.db, 600)
+  let from = s.ran.length()
+  rk_must(core.transcript_evicted(DL_ST, "ev-3"), "let go of")
+  rk_must(tep_reads(s, from) == 1, "one point read: " + tep_reads(s, from).to_string())
+  rk_must(core.transcript_evicted(DL_ST, "ev-3") && tep_reads(s, from) == 1, "held: no read again")
+  rk_must(!core.transcript_evicted(DL_ST, "kept") && tep_reads(s, from) == 2, "a miss read once")
+  rk_must(!core.transcript_evicted(DL_ST, "kept") && tep_reads(s, from) == 2, "a miss held")
+  rk_must(core.transcript_evicted("st-other", "ev-0") && !core.transcript_evicted("st-other", "ev-1"), "by station and key")
+  // (a cold start: the session removed first is said kept, nothing read)
+  core.transcripts.clear()
+  let from2 = s.ran.length()
+  core.transcript_session_removed(DL_ST, "ev-5")
+  rk_must(!core.transcript_evicted(DL_ST, "ev-5") && tep_reads(s, from2) == 0, "removed: not let go of, nothing read")
+  // (a station forgotten: none of its own said let go of, nothing read)
+  core.transcripts.drop_stations([DL_ST])
+  let from3 = s.ran.length()
+  rk_must(!core.transcript_evicted(DL_ST, "ev-9") && tep_reads(s, from3) == 0, "forgotten station: nothing read")
+  rk_must(core.transcript_evicted("st-other", "ev-0"), "another station's still let go of")
+  s.dispose()
+}
+
+test "transcript evicted: a transcript shown is never said let go of and reads nothing" {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = rk_core(rt, s)
+  tep_seed(core.db, 10)
+  core.transcripts.chat_reads.set("w", [(DL_ST, "ev-1")])
+  let from = s.ran.length()
+  rk_must(core.transcript_read_now(DL_ST, "ev-1"), "shown")
+  rk_must(!core.transcript_evicted(DL_ST, "ev-1") && tep_reads(s, from) == 0, "shown: nothing read")
+  s.dispose()
+}
+
+test "transcript evicted: the chats' messages an older core let go of are kept again by the register within the room, once, the transcripts not" {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = rk_core(rt, s)
+  let db = core.db
+  tep_seed(db, 3)
+  let from = s.ran.length()
+  store::clear_legacy_evicted_entries(db)
+  rk_must(tep_writes(s, from, "UPDATE log_use") == 0, "none: nothing written")
+  rk_run(db, "INSERT INTO log_use (kind, station, id, opened, evicted) VALUES ('entry', ?, '42', 1, 1), ('entry', ?, '43', 1, 1)", params=[base_codec::json_str(DL_ST), base_codec::json_str(DL_ST)])
+  // (a database only read: nothing written, nothing taken as done)
+  db.set_read_only(true)
+  let from2 = s.ran.length()
+  let _ = core.maint_run()
+  rk_must(tep_reads(s, from2) == 0 && tep_writes(s, from2, "UPDATE log_use") == 0, "read-only: nothing asked")
+  db.set_read_only(false)
+  rk_must(rk_int(db, "SELECT count(*) FROM log_use WHERE kind = 'entry' AND evicted = 1") == 2L, "read-only: left as it is")
+  // (within its room: no `room.keep`, the register's turn alone)
+  rk_must(!core.transcripts_past(core.transcript_room_cap()) && core.maint.keep.is_none(), "within the room")
+  let from3 = s.ran.length()
+  let _ = core.maint_run()
+  rk_must(tep_writes(s, from3, "UPDATE log_use") == 1, "written once")
+  rk_must(rk_int(db, "SELECT count(*) FROM log_use WHERE kind = 'entry' AND evicted = 1") == 0L, "entries kept again")
+  rk_must(rk_int(db, "SELECT count(*) FROM log_use WHERE kind = 'transcript' AND evicted = 1") == 4L, "transcripts still let go of")
+  let from4 = s.ran.length()
+  let _ = core.maint_run()
+  rk_must(tep_reads(s, from4) == 0 && tep_writes(s, from4, "UPDATE log_use") == 0, "once an account")
+  s.dispose()
+}
+
+test "transcript evicted: both point reads search an index, never scan" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = rk_core(rt, s)
+  tep_seed(core.db, 50)
+  for q in [
+    "SELECT 1 FROM log_use WHERE kind = 'transcript' AND station = ? AND id = ? AND evicted = 1 LIMIT 1",
+    "SELECT 1 FROM log_use WHERE kind = 'entry' AND evicted = 1 LIMIT 1",
+  ] {
+    let params = if q.contains("station = ?") { [base_codec::json_str(DL_ST), base_codec::json_str("ev-1")] } else { [] }
+    let plan = match core.db.all("EXPLAIN QUERY PLAN " + q, params=params) {
+      sql::SqlResult::Ok(rows) => {
+        let out : Array[String] = []
+        for r in rows {
+          out.push(sql::col_text(r, 3))
+        }
+        out.join("; ")
+      }
+      sql::SqlResult::Err(e) => panic("plan: " + e.message)
+    }
+    rk_must(plan.contains("SEARCH") && !plan.contains("SCAN"), q + ": " + plan)
+  }
+  s.dispose()
+}

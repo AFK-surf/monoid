@@ -1,0 +1,53 @@
+import "plugin_harness" as harness
+import "plugin_proto" as proto
+
+let MANIFEST : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.example.view-main-page",
+#|  "version": "0.1.0",
+#|  "name": "Status board",
+#|  "summary": "A full-width main_page dashboard view with a custom rail icon.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "views.main_page": "v1alpha1" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
+#|  "contributes": {
+#|    "views": [{ "slot": "main_page", "id": "board", "title": "Board", "icon": "chart" }]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 2000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
+#|}
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn h() -> harness::Harness {
+  harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+}
+
+fn press(hh : harness::Harness, id : String) -> harness::Outcome {
+  hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js(id)), ("state", proto::obj([]))]))]))
+}
+
+fn last_patch(hh : harness::Harness) -> String {
+  proto::json_text(hh.ui_patches[hh.ui_patches.length() - 1])
+}
+
+test "view_main_page_demo: initializes tree and filter state" {
+  let hh = h()
+  ck(hh.call(proto::OP_UI_INIT, proto::obj([])).is_done(), "init")
+  ck(hh.ui_trees.length() == 1 && proto::json_text(hh.ui_trees[0]) == proto::json_text(tree()), "tree")
+  ck(last_patch(hh).contains("\"filter\":\"all\""), "default filter: " + last_patch(hh))
+  ck(hh.call(proto::OP_UI_INIT, proto::obj([("state", proto::obj([("filter", proto::js("alerts"))]))])).is_done(), "init alerts")
+  ck(last_patch(hh).contains("\"filter\":\"alerts\""), "restored filter: " + last_patch(hh))
+}
+
+test "view_main_page_demo: filter events update state and reject unknown events" {
+  let hh = h()
+  ck(press(hh, "filter_alerts").is_done() && last_patch(hh).contains("\"filter\":\"alerts\""), "alerts")
+  ck(press(hh, "filter_all").is_done() && last_patch(hh).contains("\"filter\":\"all\""), "all")
+  ck(press(hh, "nope").error_code() == "unknown_event", "unknown event")
+  ck(hh.call(proto::OP_UI_RPC_REPLY, proto::obj([])).error_code() == "unsupported", "no rpc")
+}

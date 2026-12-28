@@ -26,7 +26,7 @@ import "view"
 //
 // Where a build comes from is the source's: `cloud_updates(feed)` is still.fail cloud's (the core's `app.update`, at
 // most hourly unless asked now: /releases/<feed>/latest.json, an AppRelease; its `file` under /releases/). No source
-// is given by default: src/stillfail gives the cloud's for MBUI_UPDATE_FEED=<feed> (the local cloud's in e2e). A
+// is given by default: src/stillfail gives the cloud's for STILLFAIL_UPDATE_FEED=<feed> (the local cloud's in e2e). A
 // source of a release elsewhere answers the same AppRelease (versionCode, versionName, file: a path under the source's
 // releases or a whole https URL, sha256, size, news) and may say a delta from this build (`delta`, the core's pick of the
 // feed's): handed to the host beside the build, which makes the build of it and downloads it whole if that fails, and
@@ -43,6 +43,9 @@ pub fn update_reset() -> Unit {
     Option::None => ()
   }
   update_follow_stop.v = Option::None
+  update_go_timer_cancel()
+  update_go_gen.v = 0
+  update_go_active_gen.v = 0
   update_pending.set(Option::None)
   update.available.set(Option::None)
   update.asked = false
@@ -56,6 +59,8 @@ pub fn update_reset() -> Unit {
   update.dialog = 0
   update_version.v = 0
   stale_build.set(false)
+  update_held.v = Option::None
+  update_left_out.v = Option::None
 }
 
 ///|
@@ -114,10 +119,10 @@ pub fn stale_build_now() -> Bool {
 
 ///|
 /// Updates `stale_build` from the core's `prefs` topic.
-/// Never in the App Store's build (MBUI_STORE=appstore, apple_engine.m): the App Store updates it, and it has no
+/// Never in the App Store's build (STILLFAIL_STORE=appstore, apple_engine.m): the App Store updates it, and it has no
 /// TestFlight to send anyone to.
 pub fn stale_build_from_prefs(prefs : Option[codec::Json]) -> Unit {
-  stale_build.set(settings::flag(prefs, "staleBuild") && ui::env("MBUI_STORE") != "appstore")
+  stale_build.set(settings::flag(prefs, "staleBuild") && ui::env("STILLFAIL_STORE") != "appstore")
 }
 
 ///|
@@ -136,33 +141,33 @@ pub fn stale_build_kind() -> String {
 }
 
 ///|
+/// Where a newer build of this product is got by hand.
+fn stale_build_page() -> String {
+  if sf::product() == "monoid" { "https://monoid.build/download" } else { "https://still.fail/download" }
+}
+
+///|
 /// Runs the upgrade action for an over-7-day-old build on this platform (zero dead ends on Desktop/Android/iOS/Web).
 pub fn stale_build_action(src : Source) -> Unit {
   match stale_build_kind() {
     "web" => ui::update_apply("")
-    "ios" => ui::open_url("itms-beta://") |> ignore
+    "ios" =>
+    if !ui::open_url("itms-beta://") {
+      ui::open_url(stale_build_page()) |> ignore
+    }
     "feed" =>
     match update_now() {
       UpdateNow::Coming(_, _) | .Installing(_) => update_dialog(src)
-      .Ready(_, _) | .Allow(_) | .Offered(_, _) | UpdateNow::Failed(_, _) => update_go(src)
+      .Ready(_, _) | .Allow(_) | .Offered(_, _) | UpdateNow::Failed(_, _) | .LeftOut(_) => update_go(src)
       _ => {
         if update.checking.get() {
           update_dialog(src)
           return
         }
-        update.checking.set(true)
-        update_check(src, true, done=fn(_) {
-          update.checking.set(false)
-          match update_now() {
-            .Offered(v, _) | UpdateNow::Failed(v, _) => update_fetch_found(v, true)
-            .Ready(v, _) | .Allow(v) =>
-            ui::update_apply(sf::t("android-misc.updates.updated", args=[("app", sf::product()), ("version", settings::text(Some(v), "versionName"))]))
-            _ => update_dialog(src)
-          }
-        })
+        update_go_inner(src, fallback_dialog=true)
       }
     }
-    _ => ui::open_url("https://still.fail/download") |> ignore
+    _ => ui::open_url(stale_build_page()) |> ignore
   }
 }
 
@@ -348,8 +353,17 @@ fn update_file_name(v : codec::Json) -> String {
 
 ///|
 /// The newer build `v` handed to the host to be downloaded and made ready (@ui.update_fetch): `now`, the person's word,
-/// at once on any network.
+/// at once on any network. Found by itself it waits out the host's hold (`update_held`), shown as left out meanwhile
+/// (`UpdateNow::LeftOut`); each later check asks again. One this app's place could not take is not fetched by itself
+/// again in this run: it would come, be said ready, and be refused at the next press.
 fn update_fetch_found(v : codec::Json, now : Bool) -> Unit {
+  if !now && update_place_refuses(v) {
+    return
+  }
+  if !now && update_held.v is Some(held) && held(settings::number(Some(v), "versionCode").to_int(), this_version()) {
+    hostapi::log("update: \{settings::text(Some(v), "versionName")} did not open here; waiting before it is fetched again")
+    return
+  }
   match update.source {
     Some(source) => {
       let file = settings::text(Some(v), "file")
@@ -390,7 +404,8 @@ fn update_size(v : codec::Json) -> Double {
 /// How the newer build stands, one thing for all that show it: none known (nothing to say; or, the person's check,
 /// under way, none newer, why it could not ask), and for a newer build (`v`): offered (waiting for a network that is
 /// not metered: `waiting`; or not asked yet), coming (how far, 0 to 1, where the host says), ready (put in place by itself while
-/// the app is out of sight where `away`), the person's leave to install apps wanted, being put in place, failed (why).
+/// the app is out of sight where `away`), the person's leave to install apps wanted, being put in place, failed (why),
+/// left out: come, but the updater could not put it in this one's place, so the person gets it by hand.
 pub enum UpdateNow {
   Quiet
   Checking
@@ -402,6 +417,7 @@ pub enum UpdateNow {
   Allow(codec::Json)
   Installing(codec::Json)
   Failed(codec::Json, String)
+  LeftOut(codec::Json)
 }
 
 ///|
@@ -417,12 +433,13 @@ pub fn update_now() -> UpdateNow {
 
 ///|
 /// How the newer build known stands, the person's check aside.
-fn update_known() -> UpdateNow {
+pub fn update_known() -> UpdateNow {
   match update.available.get() {
     Some(v) => {
       let how = update_how.get()
+      let known = fn() -> UpdateNow { if update_left_out_known.get() { .LeftOut(v) } else { .Offered(v, false) } }
       if how.file != update_file_name(v) {
-        return .Offered(v, false)
+        return known()
       }
       match how.phase {
         "downloading" | "retrying" =>
@@ -430,9 +447,10 @@ fn update_known() -> UpdateNow {
         "ready" => .Ready(v, how.away)
         "allow" => .Allow(v)
         "installing" => .Installing(v)
+        "failed" if update_left_out_error(how.error, how.code) => .LeftOut(v)
         "failed" => UpdateNow::Failed(v, update_error(how.error))
         "waiting" => .Offered(v, true)
-        _ => .Offered(v, false)
+        _ => known()
       }
     }
     Option::None =>
@@ -456,37 +474,241 @@ pub fn update_wants_you() -> Bool {
   }
 }
 
+fn update_go_timer_cancel() -> Unit {
+  match update_go_timer_stop.v {
+    Some(stop) => stop()
+    Option::None => ()
+  }
+  update_go_timer_stop.v = Option::None
+  match update_go_settle_stop.v {
+    Some(stop) => stop()
+    Option::None => ()
+  }
+  update_go_settle_stop.v = Option::None
+}
+
+///|
+/// Every key a person gives window `root` counted (keys_given) as it comes, before anything takes it, nothing taken:
+/// what update_go reads to tell whether they went on while still.fail cloud was asked (typing in the field the focus
+/// is in moves no focus).
+pub fn keys_given_heard(root : view::View) -> Unit {
+  root.on_key_first(fn(_) {
+    keys_given.v = keys_given.v + 1
+    false
+  })
+  |> ignore
+}
+
+fn update_go_clock_now() -> Double {
+  match ui::view_tree() {
+    Some(tree) => sf::dmax(tree.root().logic_at(), ui::clock_now())
+    Option::None => ui::clock_now()
+  }
+}
+
+fn update_go_focus() -> Option[view::NodeId] {
+  match ui::view_tree() {
+    Some(tree) => tree.focused_now().0
+    Option::None => Option::None
+  }
+}
+
+fn update_go_inner(src : Source, fallback_dialog~ : Bool = false) -> Unit {
+  let gen = update_go_gen.v + 1
+  update_go_gen.v = gen
+  update_go_active_gen.v = gen
+  let started_at = update_go_clock_now()
+  let start_stay = signals::untracked(fn() { app.nav.top_stay() })
+  let start_shown = sf::last_presented()
+  // (where the press leaves the focus: what it does in its own change is the press's, not a move of the person's. A
+  // layer it closes (⌘K, a menu, a dialog) gives the focus back to what had it as the layer opened only as that change
+  // is committed, after this runs: so the focus is read again as the next frame comes, as the press left it)
+  let start_focus = signals::ref_new(update_go_focus())
+  let settled = signals::ref_new(false)
+  let start_keys = keys_given.v
+  update.checking.set(true)
+  update_check(src, true, done=fn(_) {
+    let expired = update_go_active_gen.v != gen || update_go_clock_now() - started_at > update_go_deadline_ms
+    if update_go_active_gen.v == gen {
+      update_go_active_gen.v = 0
+      update_go_timer_cancel()
+      update.checking.set(false)
+    }
+    if expired {
+      return
+    }
+    // (the focus let go is no move of the person's: the key pressed takes it and lets it go as checking disables it,
+    // so only a focus that went to something else since the press left it, or a key given since, says they went on;
+    // answered before the press's change was drawn, the focus is where the press left it)
+    let focus_now = update_go_focus()
+    if !settled.v {
+      settled.v = true
+      start_focus.v = focus_now
+    }
+    let still_here = signals::untracked(fn() { app.nav.top_stay() }) == start_stay &&
+    sf::last_presented() == start_shown &&
+    keys_given.v == start_keys &&
+    (focus_now is Option::None || focus_now == start_focus.v)
+    match update_now() {
+      .Offered(v, _) | UpdateNow::Failed(v, _) | .LeftOut(v) => update_fetch_found(v, true)
+      .Ready(v, _) | .Allow(v) =>
+      if still_here {
+        ui::update_apply(sf::t("android-misc.updates.updated", args=[("app", sf::product()), ("version", settings::text(Some(v), "versionName"))]))
+      }
+      _ => if fallback_dialog && still_here { update_dialog(src) }
+    }
+  })
+  if update_go_active_gen.v == gen {
+    if ui::view_tree() is Some(tree) {
+      update_go_timer_cancel()
+      update_go_settle_stop.v = Some(tree.root().at_moment(started_at, later=true, fn() { // det-ok(page-at-moment): the focus read again as the press's change is drawn
+        update_go_settle_stop.v = Option::None
+        if update_go_active_gen.v == gen && !settled.v {
+          settled.v = true
+          start_focus.v = update_go_focus()
+        }
+      }, loc="src/sfbase/updates.pion@stillfail"))
+      update_go_timer_stop.v = Some(tree.root().at_moment(started_at + update_go_deadline_ms, later=true, fn() { // det-ok(page-at-moment): bounded deadline for interactive update_go cloud check
+        update_go_timer_stop.v = Option::None
+        if update_go_active_gen.v == gen {
+          update_go_active_gen.v = 0
+          update.checking.set(false)
+        }
+      }, loc="src/sfbase/updates.pion@stillfail"))
+    }
+  }
+}
+
 ///|
 /// What the person's word does, wherever they give it: still.fail cloud asked now first (what they asked for is the
 /// newest there is, not one heard of a while ago: 2026-10-02 the user, 「更新的不是最新而是当时检查出来的版本」), then a
 /// build offered, or one that failed, downloaded now (on any network); one ready put in place now (the app starts
 /// again as it; on Android, it ends, the newer build's notification opening it), the system's page for the leave to
-/// install apps first where it is wanted. A newer one found meanwhile is the one downloaded. Where it could not ask, what
-/// is known is gone on with.
+/// install apps first where it is wanted. A newer one found meanwhile is the one downloaded. Where it could not ask
+/// within the interactive deadline while the person stays where they pressed, what is known is gone on with; if the
+/// check times out or the person moves on, the ready build is left for the next press or clean quit instead of forcing
+/// an unexpected restart. One left out is got by hand: its download opened (检查更新 tries it here again).
 pub fn update_go(src : Source) -> Unit {
   if update.checking.get() {
     return
   }
-  update.checking.set(true)
-  update_check(src, true, done=fn(_) {
-    update.checking.set(false)
-    match update_now() {
-      .Offered(v, _) | UpdateNow::Failed(v, _) => update_fetch_found(v, true)
-      .Ready(v, _) | .Allow(v) =>
-      ui::update_apply(sf::t("android-misc.updates.updated", args=[("app", sf::product()), ("version", settings::text(Some(v), "versionName"))]))
-      _ => ()
+  if update_known() is .LeftOut(_) {
+    if !ui::open_url(update_download_url()) {
+      toast_later(sf::t("android-misc.link.cantOpen"))
     }
-  })
+    return
+  }
+  update_go_inner(src)
+}
+
+///|
+/// Where the newest build of this app is downloaded by hand: the latest of the feed its own updates come from, so the
+/// test channel's app is never sent to the released one, which is older. (`cloud/src/releases.ts`'s FEEDS: `mac`,
+/// `mac-beta`, `mac-mbui`, each its installer.)
+pub fn update_download_url() -> String {
+  let feed = ui::env("STILLFAIL_UPDATE_FEED")
+  // (a feed that names its channel is that channel's own; else the app's, as the core asks it: `<feed>/beta`)
+  let app = if feed.contains("/") { feed.replace("/", "-") } else if is_test_channel() { feed + "-beta" } else { feed }
+  cloud_origin() + "/releases/latest/" + app
+}
+
+///|
+/// Whether a failure as a Mac's host says it is one that trying again here does not mend: the updater could not take the
+/// quarantine mark off the build, the app has no updater in it, or this account may not write the folder the app is in
+/// (Finder asks for an administrator's password there, the updater cannot). Every other one may pass (an update under
+/// way, a lock held, a slow disk), so it stays a failure to try again.
+fn update_left_out_error(e : String, code : Int) -> Bool {
+  ui::platform() == 0 && (match update_put_kind(e, code) { "refused_3" | "updater_missing" | "place_not_writable" => true, _ => false })
+}
+
+///|
+/// Whether the build `v` came and could not be put in this app's place for the place itself. (Not one kept for its
+/// quarantine mark: the host holds that one, and tries it again after a day.)
+fn update_place_refuses(v : codec::Json) -> Bool {
+  let how = update_how.get()
+  how.phase == "failed" && how.file == update_file_name(v) && update_left_out_error(how.error, how.code) && update_put_kind(how.error, how.code) != "refused_3"
+}
+
+///|
+/// Why a downloaded build was not put in place, whether or not it may be tried again ("" while none, or where the download
+/// failed): a word of this app's own for each kind, for the reports. The host's words may name files, so none goes there.
+pub fn update_put_why() -> String {
+  let how = update_how.get()
+  if how.phase == "failed" { update_put_kind(how.error, how.code) } else { "" }
+}
+
+///|
+/// The kind of a failure to put the downloaded build in this one's place, from the host's words `e` and its updater's
+/// status `code`; "" where `e` is of the download or of unpacking it. Each is one of the hosts' own sentences, whole or
+/// from its start (the test's table lists every one the hosts say): a download's failure may name a file or an address,
+/// whose words say nothing of the kind.
+fn update_put_kind(e : String, code : Int) -> String {
+  let says = fn(start : String) { e.starts_with(start) }
+  if ui::platform() == 0 && code == 3 {
+    "refused_3"
+  } else if e == "updater helper rejected handoff (status 1)" {
+    "refused_1"
+  } else if e == "updater helper rejected handoff (status 2)" {
+    "refused_2"
+  } else if says("updater helper rejected handoff (") || e == "updater rejected update" {
+    "refused"
+  } else if e == "updater helper did not confirm preflight in time" {
+    "no_answer"
+  } else if says("updater helper missing") {
+    "updater_missing"
+  } else if says("failed to launch updater helper (") || e == "could not launch updater" || says("the installer did not start (") || e == "the install was not started" {
+    "not_started"
+  } else if says("updater helper exited with status ") || e == "its installer failed" || e == "the install failed" || e == "the install was ended" {
+    "ended_early"
+  } else if says("cannot create updater bin dir") || says("cannot copy updater helper") || says("cannot install updater helper") {
+    "updater_not_copied"
+  } else if says("cannot write to ") || says("can't replace ") {
+    "place_not_writable"
+  } else if e == "installer changed before apply (SHA-256)" || e == "archive changed before apply (SHA-256)" {
+    "package_changed"
+  } else if e == "staged update bundle missing" {
+    "package_missing"
+  } else if e == "update archive missing valid newer build number" || e == "not this app" || (e == "not newer" && ui::platform() == 5) {
+    "package_not_newer"
+  } else if says("updater helper ") || e == "updater state path too long" || e == "update command too long" || e == "system is shutting down" || e == "out of memory" {
+    "other"
+  } else {
+    ""
+  }
+}
+
+///|
+/// What the reports say of a build not put in place for `why` (update_put_why's), "" nothing: of a quarantine mark that
+/// stayed what the updater wrote down (`record`, "" once told: it stands for a day, each start with it), of any other
+/// its kind.
+pub fn update_put_report(why : String, record : () -> String) -> String {
+  match why {
+    "" => ""
+    "refused_3" => record()
+    _ => "outcome=refused reason=" + why
+  }
 }
 
 ///|
 /// What went wrong with an update as the host said it, in the words Android's Updates.kt says it in: a download cut
-/// short, the download's answer ("status 404", as Updates.java says it: 下载返回 404), else as said.
+/// short, bytes that are not the feed's file (every host's "mismatch": another size or SHA-256 than the feed's, asked
+/// again whole past caches and still so, FB-138; a Windows host from before said its SHA-256 so), a build quarantined
+/// after it did not start (the hosts' "quarantined", said only at the person's press), the download's answer
+/// ("status 404", as Updates.java says it: 下载返回 404), a downloaded build not put in place (更新没装上), a place on this
+/// device that could not be written while it downloads or is unpacked (更新下载失败: the host's words name the folder), else
+/// as said.
 pub fn update_error(e : String) -> String {
   match e {
     "incomplete" => sf::t("android-misc.updates.incomplete")
+    "mismatch" | "not the signed one (SHA-256)" => sf::t("android-misc.updates.mismatch")
+    // (a build the updater took back after it did not start, which the host no longer fetches: the person's press
+    // told so, and what to wait for)
+    "quarantined" => sf::t("android-misc.updates.quarantined")
+    e if e.ends_with("quarantined after a previous failed update") => sf::t("android-misc.updates.quarantined")
     e if e.starts_with("status ") =>
     sf::t("android-misc.updates.httpStatus", args=[("status", utf16::exact_view(e, start=7))])
+    e if update_put_kind(e, 0) != "" => sf::t("android-misc.updates.leftOut")
+    e if e.starts_with("can't create staging dir ") || e.starts_with("can't write ") => sf::t("android-misc.updates.card.failed")
     e => e
   }
 }
@@ -494,7 +716,8 @@ pub fn update_error(e : String) -> String {
 ///|
 /// How the update goes as the host tells it (@ui.update_state's JSON): its phase (idle, waiting, downloading,
 /// retrying, ready, allow, installing, failed), how far (-1 not known), what went wrong, the build it is about (its
-/// file's name), and whether one ready is put in place by itself while the app is out of sight.
+/// file's name), whether one ready is put in place by itself while the app is out of sight, and the status a Mac's
+/// updater ended with where it refused the build (0 none).
 
 #derive(Eq)
 struct UpdateHow {
@@ -503,6 +726,7 @@ struct UpdateHow {
   error : String
   file : String
   away : Bool
+  code : Int
 }
 
 ///|
@@ -599,7 +823,10 @@ pub fn update_stands() -> settings::VersionNow {
 
 ///|
 /// How `now` stands, as 关于's version row says it (update_stands).
-fn update_stands_of(now : UpdateNow) -> settings::VersionNow {
+fn update_stands_of(now : UpdateNow, inline_note? : Bool) -> settings::VersionNow {
+  let inline_note = inline_note.unwrap_or(false)
+  // Keep the size and its unit together when the note follows the version on the same line.
+  let size_text = fn(n : Double) { if inline_note { sf::file_size(n).replace(" ", "\u{a0}") } else { sf::file_size(n) } }
   let version = fn(v : codec::Json) { [("version", settings::text(Some(v), "versionName"))] }
   let app = ("app", sf::product())
   let check = sf::t("android-settings.version.check")
@@ -614,9 +841,9 @@ fn update_stands_of(now : UpdateNow) -> settings::VersionNow {
         if size <= 0.0 {
           ""
         } else if waiting {
-          sf::t("android-misc.updates.waitWifi", args=[("size", sf::file_size(size))])
+          sf::t("android-misc.updates.waitWifi", args=[("size", size_text(size))])
         } else {
-          sf::file_size(size)
+          size_text(size)
         }, false, None)
     }
     UpdateNow::Coming(v, part) => {
@@ -629,7 +856,7 @@ fn update_stands_of(now : UpdateNow) -> settings::VersionNow {
           Option::None => ""
         },
         if size > 0.0 {
-          sf::file_size(size)
+          size_text(size)
         } else {
           ""
         },
@@ -639,7 +866,7 @@ fn update_stands_of(now : UpdateNow) -> settings::VersionNow {
       } else if said.is_empty() {
         sf::t("android-misc.updates.downloading")
       } else {
-        said.join(" · ")
+        said.join(if inline_note { "\u{2002}" } else { " · " })
       }, true, part)
     }
     .Ready(v, away) =>
@@ -649,9 +876,60 @@ fn update_stands_of(now : UpdateNow) -> settings::VersionNow {
     .Allow(_) => (sf::t("android-misc.updates.allow"), sf::t("android-misc.updates.allowWhy", args=[app]), false, None)
     .Installing(v) => (sf::t("android-misc.updates.installingVersion", args=version(v)), "", true, None)
     UpdateNow::Failed(v, why) => (sf::t("android-misc.updates.retry", args=version(v)), why, false, None)
+    .LeftOut(_) => (sf::t("android-misc.updates.leftOut"), sf::t("android-misc.updates.leftOutNote"), false, None)
   }
-  let newer = (match now { .Offered(_, _) | UpdateNow::Coming(_, _) | .Ready(_, _) | .Allow(_) | .Installing(_) | UpdateNow::Failed(_, _) => true, _ => false })
+  let newer = (match now { .Offered(_, _) | UpdateNow::Coming(_, _) | .Ready(_, _) | .Allow(_) | .Installing(_) | UpdateNow::Failed(_, _) | .LeftOut(_) => true, _ => false })
   settings::VersionNow::{ newer: newer, label: label, note: note, going: going, part: part, ready: update_ready_version(), asks: update_asks() }
+}
+
+///|
+/// What a card of the update (sfdesk's rail_update_card_node) reads of it, each once, in its own place: this build's
+/// version (`from`, "" where it has none), the newer build's (`to`, "" where none is known), how many builds newer
+/// (`ahead`, 0 where its number is not known), what it downloads (`size`, 0 not known), what it brings (`news`), and
+/// whether its download is waiting for the network to come back (`retrying`).
+pub struct UpdateFacts {
+  pub from : String
+  pub to : String
+  pub ahead : Int
+  pub size : Double
+  pub news : Array[String]
+  pub retrying : Bool
+}
+
+///|
+/// How the update stands as facts (UpdateFacts), of the newer build known (update_now's).
+pub fn update_facts() -> UpdateFacts {
+  let here = this_version()
+  let from = if here > 0 { "0.1.\{here}" } else { "" }
+  match update.available.get() {
+    Some(v) => {
+      let to = settings::text(Some(v), "versionName")
+      let code = settings::number(Some(v), "versionCode").to_int()
+      let build = if code > 0 { code } else { update_build_of(to) }
+      let news : Array[String] = []
+      for n in settings::items(Some(v), "news") {
+        if n is codec::Json::String(line) && line.trim() != "" {
+          news.push(line)
+        }
+      }
+      UpdateFacts::{ from: from, to: to, ahead: if here > 0 && build > here { build - here } else { 0 }, size: update_size(v), news: news, retrying: update_how.get().phase == "retrying" }
+    }
+    Option::None => UpdateFacts::{ from: from, to: "", ahead: 0, size: 0.0, news: [], retrying: false }
+  }
+}
+
+///|
+/// The build number a version name ends in (0.1.16279: 16279), 0 where it ends in none.
+fn update_build_of(name : String) -> Int {
+  let parts = name.split(".")
+  if parts.length() == 0 {
+    return 0
+  }
+  let last = parts[parts.length() - 1]
+  match utf16::parse_int(utf16::slice(last, 0, utf16::len(last))) {
+    Ok(n) if n > 0 => n
+    _ => 0
+  }
 }
 
 ///|
@@ -675,8 +953,12 @@ pub fn update_row_tapped(src : Source) -> Unit {
 
 ///|
 /// 检查更新 chosen in the menu bar (menu_bar.mbt), as the desktop app's checkFromMenu: the dialog over what is open,
-/// still.fail cloud asked now unless a newer build is known already.
+/// still.fail cloud asked now unless a newer build is known already; one left out is tried here again (update_go only
+/// opens its download), the dialog saying how it goes.
 pub fn update_from_menu(src : Source) -> Unit {
+  if !update.checking.get() && update_known() is .LeftOut(_) {
+    update_go_inner(src)
+  }
   update_dialog(src)
 }
 
@@ -692,10 +974,16 @@ pub fn update_dialog_open() -> Bool {
 /// and what it brings, how it comes and what the person can do (download it now, 重启更新, the leave to install apps,
 /// try again). Open already, it stays the one.
 pub fn update_dialog(src : Source) -> Unit {
+  let open = update_dialog_open()
+  // (opened, nothing of what an asking before it came to; open, why still.fail cloud could not be asked stays till it
+  // is asked again and answers: update_dialog_now)
+  if !open {
+    update.said.set(.Unsaid)
+  }
   if update.available.get() is Option::None && !update.checking.get() {
     update_ask_now(src)
   }
-  if update_dialog_open() {
+  if open {
     return
   }
   let (title, lead) = update_dialog_words()
@@ -710,7 +998,6 @@ pub fn update_dialog(src : Source) -> Unit {
 /// still.fail cloud asked now, by the person (what it answers kept: update_check).
 fn update_ask_now(src : Source) -> Unit {
   update.checking.set(true)
-  update.said.set(.Unsaid)
   update_check(src, true, done=fn(_) { update.checking.set(false) })
 }
 
@@ -725,16 +1012,18 @@ fn update_dialog_words() -> (String, String) {
     UpdateNow::CouldNot(why) => (sf::t("desktop.update.checkFailed"), why)
     .Offered(v, _) | UpdateNow::Coming(v, _) | .Ready(v, _) | .Allow(v) | .Installing(v) | UpdateNow::Failed(v, _) =>
     (sf::t("desktop.update.available", args=[("version", settings::text(Some(v), "versionName"))]), current)
+    .LeftOut(_) => (sf::t("android-misc.updates.leftOut"), current)
   }
 }
 
 ///|
 /// How the update stands as the dialog shows it: the person's check of a build known said as that build stands (its
 /// title, what it brings, its bar), the check only in the line under the bar (update_stands), not in a dialog of
-/// other words for the while it takes: the dialog as tall all the way.
+/// other words for the while it takes: the dialog as tall all the way. Asked again where it could not be asked, that
+/// stays said, its 重试 at work, till it answers.
 fn update_dialog_now() -> UpdateNow {
   match update_now() {
-    .Checking if update.available.get() is Some(_) => update_known()
+    .Checking if update.available.get() is Some(_) || update.said.get() is UpdateSaid::CouldNot(_) => update_known()
     now => now
   }
 }
@@ -768,8 +1057,8 @@ fn update_holds() -> UpdateHolds {
 /// to and fro; for a newer build, what it brings (its first few, 还有 n 项), then how it stands as 关于's row says it
 /// (update_stands: its line; what went wrong in red) under its bar, each whole on its line, bound to how it stands: the
 /// bar there in every stage (empty offered, full ready, how far while it comes, sweeping while it is under way unknown
-/// how far), the dialog as tall all the way (2026-11-06 the user, 「这玩意儿为啥老抖动」「高度抖动」: the bar came and went
-/// with each stage, the dialog shorter and taller again).
+/// how far), its line's room from the first as tall as what it says last, the dialog as tall all the way (2026-11-06 the
+/// user, 「这玩意儿为啥老抖动」「高度抖动」: the bar came and went with each stage, the dialog shorter and taller again).
 fn update_dialog_body(v : view::View) -> Unit {
   // (none newer, or why it could not ask: nothing, its title and the line under it straight over its foot as the old
   // body's, the panel's body none of its room; asking, or a newer build, one in the other's place)
@@ -795,7 +1084,7 @@ fn update_newer_node(v : view::View) -> Unit {
   let news = fn() -> Array[String] {
     let out : Array[String] = []
     match now() {
-      .Offered(v, _) | UpdateNow::Coming(v, _) | .Ready(v, _) | .Allow(v) | .Installing(v) | UpdateNow::Failed(v, _) =>
+      .Offered(v, _) | UpdateNow::Coming(v, _) | .Ready(v, _) | .Allow(v) | .Installing(v) | UpdateNow::Failed(v, _) | .LeftOut(v) =>
       { for n in settings::items(Some(v), "news") {
         if n is codec::Json::String(line) {
           out.push(line)
@@ -840,9 +1129,22 @@ fn update_newer_node(v : view::View) -> Unit {
           _ => stands.note
         }
       }
-      going.show(fn() { said() != "" }, fn(w) {
-        sf::words_node(w, said, fn() { if now() is UpdateNow::Failed(_, _) { sf::pg_note_bad } else { sf::pg_note } }, loc="src/sfbase/updates.pion@stillfail") |> ignore
-      }, loc="src/sfbase/updates.pion@stillfail")
+      // (what it says last of a build that comes by itself, which a phone wraps: how it is put in place once ready, by
+      // itself on Android, where its leave may be asked for too; how to get by hand one a Mac's updater left out)
+      let last = fn() -> Array[String] {
+        match now() {
+          .Offered(v, _) | UpdateNow::Coming(v, _) | .Ready(v, _) | .Allow(v) | .Installing(v) | UpdateNow::Failed(v, _) | .LeftOut(v) => {
+            let steps = match ui::platform() {
+              0 => [UpdateNow::Ready(v, false), .LeftOut(v)]
+              2 => [UpdateNow::Ready(v, true), .Allow(v)]
+              _ => [UpdateNow::Ready(v, false)]
+            }
+            collections::arr_map(steps, fn(step) { update_stands_of(step).note })
+          }
+          _ => []
+        }
+      }
+      sf::note_in_turn_node(going, said, last, fn() { if now() is UpdateNow::Failed(_, _) { sf::pg_note_bad } else { sf::pg_note } }, loc="src/sfbase/updates.pion@stillfail")
     }, loc="src/sfbase/updates.pion@stillfail")
     |> ignore
   }, loc="src/sfbase/updates.pion@stillfail")
@@ -859,8 +1161,9 @@ fn update_bar(parent : view::View, part : () -> Option[Double]) -> Unit {
 ///|
 /// What the dialog's foot offers, in node `v` (its foot's), bound to how the update stands: 取消 while still.fail cloud
 /// is asked; 确定 where none is newer; 重试 where it could not ask; for a newer build 稍后 (关闭 once it comes by itself)
-/// and what is the person's to do: 下载 (offered), 重启更新 (turning while it comes or is put in place), the leave to
-/// install apps, 重试 (failed).
+/// and what is the person's to do: 下载 (offered; turning while it comes), 重启更新 (ready; turning while it is put in
+/// place), the leave to install apps, 重试 (failed), 去下载 (left out). Each as wide from the first as the widest of what it
+/// says (button_node's `in_turn`): from 下载 to 重启更新 neither moves (2026-12-26 the user, 「你不能变宽但也不能变窄啊」).
 fn update_dialog_foot(v : view::View, src : Source, close : () -> Unit) -> Unit {
   let now = fn() { update_dialog_now() }
   let going = fn() { (match now() { UpdateNow::Coming(_, _) | .Installing(_) => true, _ => false }) }
@@ -871,17 +1174,28 @@ fn update_dialog_foot(v : view::View, src : Source, close : () -> Unit) -> Unit 
         UpdateNow::Quiet | .Checking | UpdateNow::CouldNot(_) => sf::t("common.cancel")
         _ => sf::t(if going() { "common.close" } else { "desktop.update.later" })
       }
-    }, close, tone=.Ghost, loc="src/sfbase/updates.pion@stillfail")
+    }, close, tone=.Ghost, in_turn=fn() { [sf::t("common.cancel"), sf::t("desktop.update.later"), sf::t("common.close")] }, loc="src/sfbase/updates.pion@stillfail")
     |> ignore
   }, loc="src/sfbase/updates.pion@stillfail")
+  // (the leave to install apps is Android's alone, and a build got from the website by hand a Mac's)
+  let steps = fn() {
+    let words = ["common.confirm", "common.retry", "desktop.update.download", "desktop.update.restart"]
+    match ui::platform() {
+      0 => words.push("android-misc.updates.leftOutGet")
+      2 => words.push("android-misc.updates.allow")
+      _ => ()
+    }
+    collections::arr_map(words, fn(k) { sf::t(k) })
+  }
   // (still.fail cloud asked: its 取消 alone)
   sf::foot_place_node(v, fn() { !((match now() { UpdateNow::Quiet | .Checking => true, _ => false })) }, fn(b) {
     sf::button_node(b, fn() {
       match now() {
         .Latest => sf::t("common.confirm")
         UpdateNow::CouldNot(_) | UpdateNow::Failed(_, _) => sf::t("common.retry")
-        .Offered(_, _) => sf::t("desktop.update.download")
+        .Offered(_, _) | UpdateNow::Coming(_, _) => sf::t("desktop.update.download")
         .Allow(_) => sf::t("android-misc.updates.allow")
+        .LeftOut(_) => sf::t("android-misc.updates.leftOutGet")
         _ => sf::t("desktop.update.restart")
       }
     }, fn() {
@@ -890,7 +1204,7 @@ fn update_dialog_foot(v : view::View, src : Source, close : () -> Unit) -> Unit 
         UpdateNow::CouldNot(_) => update_ask_now(src)
         _ => update_go(src)
       }
-    }, tone=.Primary, busy=fn() { !((match now() { .Latest | UpdateNow::CouldNot(_) => true, _ => false })) && (going() || update.checking.get()) }, loc="src/sfbase/updates.pion@stillfail")
+    }, tone=.Primary, busy=fn() { going() || update.checking.get() }, in_turn=steps, loc="src/sfbase/updates.pion@stillfail")
     |> ignore
   }, loc="src/sfbase/updates.pion@stillfail")
 }
@@ -923,7 +1237,7 @@ fn update_dialog_foot(v : view::View, src : Source, close : () -> Unit) -> Unit 
 ///|
 /// Asked again each time the core says a newer build may be out (still.fail cloud said a release is out, or its socket
 /// opened again), in every frame beside update_first: the build got ready is the newest, not one heard of before (one
-/// put in as the app quits or while it is away, then another as the newer one asks: 2026-11-09, pengxiao, 「不会用最新
+/// put in as the app quits or while it is away, then another as the newer one asks: 2026-11-09, 「不会用最新
 /// 的版本，而是会连续更新好几次」).
 pub fn update_on_release(c : ui::Ctx, src : Source) -> Unit {
   if !update_asks() {
@@ -977,26 +1291,21 @@ pub fn update_on_release_node(v : view::View, src : Source, active : () -> Bool)
 ///|
 /// The app's newer build as a row of a list of updates, the stations' beside it (sfpages station_updates.mbt: one
 /// dialog for both where both wait, the user, 2026-11-14 「带 app 更新呢？」): None while none is to be shown there; else
-/// what its row says beside the app's name (有新版本 0.1.1 · its size, 正在下载 … · 40%, or the downloaded versions),
-/// how far while it comes, and what its press says ("": nothing to press, under way). Pressed: update_go.
+/// what its row says beside the app's name (the release and its size, progress, or the downloaded versions),
+/// how far while it comes, and what its press says ("": nothing to press, under way; put in place, what was pressed), as
+/// short as 更新 on the stations' rows beside it.
+/// Pressed: update_go, which asks still.fail cloud first: the row stands as the build known does meanwhile, not gone and
+/// come again.
 pub fn update_as_row() -> Option[(String, Option[Option[Double]], String)] {
-  let said = fn() {
-    let s = update_stands()
-    if s.note == "" {
-      s.label
-    } else {
-      s.label + " · " + s.note
-    }
-  }
-  match update_now() {
+  let now = update_known()
+  let said = fn() { update_row_said(now) }
+  match now {
     .Offered(_, _) | UpdateNow::Failed(_, _) => Some((said(), Option::None, sf::t("web-main.versions.update")))
     UpdateNow::Coming(_, part) => Some((said(), Some(part), ""))
-    .Ready(v, away) => {
-      let version = sf::t(if away { "android-misc.updates.rowReadyAway" } else { "android-misc.updates.rowReady" }, args=[("from", "0.1.\{this_version()}"), ("to", settings::text(Some(v), "versionName"))])
-      Some((version, Option::None, if away { "" } else { sf::t("desktop.update.restart") }))
-    }
+    .Ready(_, away) => Some((said(), Option::None, if away { "" } else { sf::t("web-pages.stationUpdates.restart") }))
     .Allow(_) => Some((said(), Option::None, sf::t("web-main.versions.update")))
-    .Installing(_) => Some((said(), Option::None, ""))
+    .Installing(_) => Some((said(), Option::None, sf::t("web-pages.stationUpdates.restart")))
+    .LeftOut(_) => Some((said(), Option::None, sf::t("desktop.update.download")))
     _ if stale_build_now() =>
     match stale_build_kind() {
       "web" => Some((sf::t("web-main.staleBuild.web"), Option::None, sf::t("web-main.staleBuild.reloadPage")))
@@ -1006,6 +1315,49 @@ pub fn update_as_row() -> Option[(String, Option[Option[Double]], String)] {
     }
     _ => Option::None
   }
+}
+
+///|
+/// What that row says of the build `now` is about: the stage and what it says of it on one line, or once it is downloaded
+/// which build it is and the one it takes the place of.
+fn update_row_said(now : UpdateNow) -> String {
+  match now {
+    .Ready(v, away) =>
+    sf::t(if away { "android-misc.updates.rowReadyAway" } else { "android-misc.updates.rowReady" }, args=[("from", "0.1.\{this_version()}"), ("to", settings::text(Some(v), "versionName"))])
+    _ => {
+      let s = update_stands_of(now, inline_note=true)
+      if s.note == "" { s.label } else { s.label + "\u{2002}" + s.note }
+    }
+  }
+}
+
+///|
+/// All that row comes to say of that build from 更新 till it is put in place (on Android by itself), its line's room
+/// (sf::note_in_turn_node): the row as tall all the way. Why one failed, and how to give Android's leave, may take more.
+pub fn update_row_notes() -> Array[String] {
+  match update_known() {
+    .Offered(v, _) | UpdateNow::Coming(v, _) | .Ready(v, _) | .Allow(v) | .Installing(v) | UpdateNow::Failed(v, _) =>
+    collections::arr_map([UpdateNow::Offered(v, false), UpdateNow::Coming(v, Some(1.0)), UpdateNow::Ready(v, ui::platform() == 2), UpdateNow::Installing(v)], update_row_said)
+    _ => []
+  }
+}
+
+///|
+/// All that row's press may come to say, its button's room (sf::button_node's `in_turn`): one width from 更新 to 重启, a
+/// bar in its place between them. None where this app gets no newer build itself: it says one thing alone.
+pub fn update_row_words() -> Array[String] {
+  if !update_asks() {
+    return []
+  }
+  let words = ["web-main.versions.update", "web-pages.stationUpdates.restart"]
+  // (got from the website by hand: a Mac's alone; a build over 7 days old, before a newer one is known)
+  if ui::platform() == 0 {
+    words.push("desktop.update.download")
+  }
+  if stale_build_now() {
+    words.push("web-main.staleBuild.updateNow")
+  }
+  collections::arr_map(words, fn(k) { sf::t(k) })
 }
 fn update_again_node_arm(cancel : () -> Unit, src : Source, stop : signals::Ref[() -> Unit], v_ : view::View) -> Unit {
   cancel()

@@ -1,0 +1,29 @@
+// A device's connections that its own process left behind (mesh/superseded.ts). A client killed with a connection open
+// (Android's force stop, a crash) sends nothing as it goes: its connection, and whatever is open on it (a screen's view
+// driving it), would be held until QUIC's idle timeout, half a minute on, and iroh would keep the dead one's path for the
+// new one. So as a device connects again, each connection of its endpoint here is asked whether its other end is still
+// there, and closed if nothing is heard back. One that answers is left alone: a key may be several live clients at once.
+
+import "base_codec"
+import "host_shim"
+import "mesh_door"
+
+/// How long a connection has to answer once a newer one of its endpoint came.
+let OLDER_ANSWER_MS : Int64 = 3000L
+/// The close code of a connection found gone.
+let OLDER_GONE_CODE : Int = 4
+
+fn Plane::ask_older(self : Plane, handle : Int64, device : String) -> Unit {
+  for conn in self.members.doors.keys() {
+    if conn == handle || self.members.doors[conn].device != device { continue }
+    let args = base_codec::json_obj([("id", base_codec::json_int64(conn)), ("within", base_codec::json_int64(OLDER_ANSWER_MS))])
+    self.member_issue(conn, OlderAnswers, mesh_door::ShellEnvelope::{ op: "conn.answers", args: args, bytes: None })
+  }
+}
+
+/// (a question that failed says nothing of its other end: left alone)
+fn Plane::older_answered(self : Plane, door : Door, d : host_shim::ShellDone) -> Unit {
+  if d.error != "" || (decoded(d.json) is Bool(true)) { return }
+  self.said.push("INFO mesh: a device's older connection is gone: closed device=" + short_device_id(door.device))
+  self.member_close(door, OLDER_GONE_CODE, "gone")
+}

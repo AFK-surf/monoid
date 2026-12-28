@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_jobs"
@@ -51,7 +52,8 @@ fn ad_next(sync : IndexSync, index : RevIndex, held : IndexHeld, wire : (IndexRo
   }
 }
 
-test "comma-adaptive-page: shrinks page_rows for large wire rows and expands back for small rows without losing changes" {
+test "comma-adaptive-page: shrinks page_rows for large wire rows and expands back for small rows without losing changes" (w : World) {
+  station_sys::set_world(w)
   let (db, index) = ad_open("stats_index")
   let big = ad_repeat("x", 16384)
   for n in 1..=201 {
@@ -115,7 +117,8 @@ test "comma-adaptive-page: shrinks page_rows for large wire rows and expands bac
   db2.close()
 }
 
-test "comma-adaptive-page: large stored Task bodies that encode small keep full pages, and equal revisions are never split" {
+test "comma-adaptive-page: large stored Task bodies that encode small keep full pages, and equal revisions are never split" (w : World) {
+  station_sys::set_world(w)
   let (db, index) = ad_open("task_index")
   let pad = ad_repeat("x", 16384)
   for n in 1..=201 {
@@ -148,7 +151,8 @@ test "comma-adaptive-page: large stored Task bodies that encode small keep full 
   db2.close()
 }
 
-test "comma-adaptive-page: adaptive reads match full reads and preserve tombstones, malformed JSON, last rev, and mid-paging prune reset" {
+test "comma-adaptive-page: adaptive reads match full reads and preserve tombstones, malformed JSON, last rev, and mid-paging prune reset" (w : World) {
+  station_sys::set_world(w)
   // 1. Parity with full reads across mixed large/small/malformed/removed rows.
   let (db, index) = ad_open("stats_index")
   let big = ad_repeat("x", 16384)
@@ -215,11 +219,14 @@ test "comma-adaptive-page: adaptive reads match full reads and preserve tombston
   db2.close()
 }
 
-test "comma-adaptive-page: concurrent write on second connection during encoding is not blocked and reaches later pages" {
+test "comma-adaptive-page: concurrent write on second connection during encoding is not blocked and reaches later pages" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("comma-adaptive-concurrent")
   let path = root + "/index.db"
   let db = match sql_db::Db::create(path, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
   let other = match sql_db::Db::create(path, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  let _ = other.exec("PRAGMA synchronous = OFF;")
   let index = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let other_index = match RevIndex::open(other, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let big = ad_repeat("x", 16384)
@@ -256,12 +263,15 @@ test "comma-adaptive-page: concurrent write on second connection during encoding
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "comma-adaptive-page: full-page retry discards tentative snapshot on concurrent write and preserves held under lock" {
+test "comma-adaptive-page: full-page retry discards tentative snapshot on concurrent write and preserves held under lock" (w : World) {
+  station_sys::set_world(w)
   // 1. Full-page retry discards tentative snapshot when an older writer changes rows mid-encode.
   let root = scratch("comma-adaptive-retry")
   let path = root + "/index.db"
   let db = match sql_db::Db::create(path, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
   let other = match sql_db::Db::create(path, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  let _ = other.exec("PRAGMA synchronous = OFF;")
   let index = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let other_index = match RevIndex::open(other, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let big = ad_repeat("x", 16384)
@@ -333,6 +343,7 @@ test "comma-adaptive-page: full-page retry discards tentative snapshot on concur
   let root2 = scratch("comma-adaptive-locked")
   let path2 = root2 + "/index.db"
   let init2 = match sql_db::Db::create(path2, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = init2.exec("PRAGMA synchronous = OFF;")
   let idx_init = match RevIndex::open(init2, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let seed2 : Array[(String, String, String)] = []
   for i in 1..=32 {
@@ -373,7 +384,8 @@ test "comma-adaptive-page: full-page retry discards tentative snapshot on concur
   let _ = (station_jobs::sys_fs().remove_dir_all)(root2)
 }
 
-test "comma-adaptive-page: custom encoder 200-call count, mid-encoding lock at thread 13, and 600-row deepEqual parity" {
+test "comma-adaptive-page: custom encoder 200-call count, mid-encoding lock at thread 13, and 600-row deepEqual parity" (w : World) {
+  station_sys::set_world(w)
   // 1. Custom encoder retains full page size (200) and is called exactly once per considered row (1..=200).
   let (db1, idx1) = ad_open("stats_index")
   for n in 1..=201 {
@@ -439,6 +451,7 @@ test "comma-adaptive-page: custom encoder 200-call count, mid-encoding lock at t
   let root3 = scratch("comma-adaptive-midlock-13")
   let path3 = root3 + "/index.db"
   let init3 = match sql_db::Db::create(path3, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = init3.exec("PRAGMA synchronous = OFF;")
   let idx_init3 = match RevIndex::open(init3, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let seed3 : Array[(String, String, String)] = []
   for i in 1..=32 {

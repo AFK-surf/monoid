@@ -107,10 +107,6 @@ pub fn js_iso_checked(ms : Double) -> Option[String] {
   Some(format_iso_ms(t.to_int64()))
 }
 
-pub fn js_iso(ms : Double) -> String {
-  format_iso_ms(js_trunc(ms).to_int64())
-}
-
 fn parse_digits_at(raw : Bytes, pos : Int, count : Int) -> Option[Int] {
   if pos + count > raw.length() {
     return None

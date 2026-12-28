@@ -1,0 +1,74 @@
+// The dedicated cache pass reclaims mbc units under both app cache roots (`MBC_APP_DIR_OLD` `mbui` and `MBC_APP_DIR_NEW`
+// `app`), under no other root, and never through a linked root (`station/test/reclaim-storage.test.ts` alike).
+
+fn uar_ports() -> DedicatedCachePorts {
+  DedicatedCachePorts::{
+    homedir: fn() -> Option[String] { Some("/home/u") },
+    current_uid: fn() -> Int { 1000 },
+    lstat_uid: fn(_p : String) -> Option[Int] { Some(1000) },
+    try_flock: fn(_p : String, _create : Bool) -> FlockProbeOutcome { FlockProbeOutcome::Acquired(fn() -> Unit {}) },
+    disk_free: fn(_p : String) -> Option[Int64] { Some(1000L * MIB) },
+  }
+}
+
+fn uar_run(fs : FsPort, now : Int64) -> DedicatedCacheCleanResult {
+  let ng : Array[Int64] = [0L]
+  match begin_dedicated_mbc_cursor(fs, "/data", true, "ok", now, ng, uar_ports()) {
+    None => panic("expected a dedicated cache pass")
+    Some(cur) => {
+      for _ in 0..<200 {
+        match step_dedicated_mbc_cursor(fs, "/data", cur, ng, max_buckets=1, max_units=1) {
+          Some(r) => return r
+          None => ()
+        }
+      }
+      panic("expected the dedicated cache pass to finish")
+    }
+  }
+}
+
+fn uar_unit(mfs : MemFs, dir : String, mtime : Int64) -> Unit {
+  mfs.put_dir(dir, mtime_ms=mtime)
+  mfs.put_file(dir + "/obj", "12345678", mtime_ms=mtime)
+  mfs.put_file(dir + ".lock", "", mtime_ms=mtime)
+}
+
+test "dedicated mbc pass reclaims idle units under both the old and the new app cache root, and no other" {
+  let now = 1800000000000L
+  let mfs = MemFs::new(now)
+  mfs.put_dir("/data", mtime_ms=now)
+  let idle = now - 13L * HOUR_MS
+  let old_idle = "/home/u/stillfail-ci/mbui/mbc/aa/aa0123456789abcdef0123456789abcdef012345"
+  let new_idle = "/home/u/stillfail-ci/app/mbc/bb/bb0123456789abcdef0123456789abcdef012345"
+  let new_fresh = "/home/u/stillfail-ci/app/mbc/bb/bb1111111111111111111111111111111111111111"
+  let other_idle = "/home/u/stillfail-ci/other/mbc/cc/cc0123456789abcdef0123456789abcdef012345"
+  uar_unit(mfs, old_idle, idle)
+  uar_unit(mfs, new_idle, idle)
+  uar_unit(mfs, new_fresh, now - HOUR_MS)
+  uar_unit(mfs, other_idle, idle)
+  let fs = mfs.to_port()
+  let r = uar_run(fs, now)
+  expect(r.mbc_units_removed == 2, "both roots' idle units reclaimed, got " + r.mbc_units_removed.to_string())
+  expect(!(fs.exists)(old_idle), "old root's idle unit removed")
+  expect(!(fs.exists)(new_idle), "new root's idle unit removed")
+  expect((fs.exists)(new_idle + ".lock") && (fs.exists)(old_idle + ".lock"), ".lock inodes kept")
+  expect((fs.exists)(new_fresh), "new root's 1h unit kept on ok tier")
+  expect((fs.exists)(other_idle), "no root but the app's is swept")
+}
+
+test "dedicated mbc pass works with only the new app cache root and never follows a linked one" {
+  let now = 1800000000000L
+  let mfs = MemFs::new(now)
+  mfs.put_dir("/data", mtime_ms=now)
+  let idle = now - 13L * HOUR_MS
+  let new_idle = "/home/u/stillfail-ci/app/mbc/aa/aa0123456789abcdef0123456789abcdef012345"
+  uar_unit(mfs, new_idle, idle)
+  let elsewhere = "/elsewhere/mbc/bb/bb0123456789abcdef0123456789abcdef012345"
+  uar_unit(mfs, elsewhere, idle)
+  mfs.put_link("/home/u/stillfail-ci/mbui", "/elsewhere")
+  let fs = mfs.to_port()
+  let r = uar_run(fs, now)
+  expect(r.mbc_units_removed == 1, "the new root alone is swept, got " + r.mbc_units_removed.to_string())
+  expect(!(fs.exists)(new_idle), "new root's idle unit removed")
+  expect((fs.exists)(elsewhere), "a linked old root is never followed")
+}

@@ -193,7 +193,10 @@ fn take_local(
     take_ask(w, data, plane, store, cache, box, ws, l)
     Local::Clear(id, a) => {
       match lift_quarantine(data, ws, id) {
-        Ok(_) => tell(a, 200, [("ok", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])
+        Ok(_) => {
+          box.notify_overview_dirty()
+          tell(a, 200, [("ok", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])
+        }
         Err(e) => tell_error(a, if e.ends_with("is not quarantined on this station") { 409 } else { 500 }, e)
       }
     }

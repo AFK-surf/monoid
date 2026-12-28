@@ -1,0 +1,236 @@
+// `longJobs`' `summary`, what the bell holds: `lit` and `ids` as the view whole says them whoever the jobs, terminals and
+// screens are of, with no chat read in a workspace of one's own, no Slack identity read but for a chat one of Slack's
+// began, and no wake but as something has been up an hour.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+
+fn ljs_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("long jobs summary: " + msg)
+  }
+}
+
+/// Chat `id` (its own session) on `station`, `mine` as the station said, `creator` its record's (`""`: none).
+fn ljs_chat(core : ClientCore, station : String, id : String, ord : Int, mine : Bool, creator : String) -> Unit {
+  let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\"" + (if creator == "" { "" } else { ",\"creator\":" + creator }) + ",\"agents\":[{\"key\":\"" + id + "\"}]}"
+  match core.db.run(
+    "INSERT INTO chat (station, id, archived, ord, session, title, last_active, mine, json) VALUES (?, ?, 0, ?, ?, ?, 100, ?, ?)",
+    params=[
+      base_codec::json_str(station), base_codec::json_str(id), base_codec::json_int(ord), base_codec::json_str(id),
+      base_codec::json_str("T " + id), base_codec::json_int(if mine { 1 } else { 0 }), base_codec::json_str(doc),
+    ],
+  ) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("ljs chat: " + e.message)
+  }
+}
+
+/// `CH_WS`'s roster cut to its viewer alone.
+fn ljs_alone(core : ClientCore, stations : Int) -> Unit {
+  let sts : Array[String] = []
+  for i in 0..<stations { sts.push("{\"id\":\"st" + i.to_string() + "\",\"name\":\"S" + i.to_string() + "\",\"online\":true}") }
+  let doc = "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"members\":[{\"sub\":\"u-alice\",\"email\":\"lin@example.com\",\"name\":\"Lin\"}],\"stations\":[" + sts.join(",") + "]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(doc), base_codec::json_int64(core.rt.now())])
+}
+
+fn ljs_topic(summary : Bool) -> protocol::Topic {
+  let params = [("scope", base_codec::json_str(CH_WS))]
+  if summary { params.push(("summary", base_codec::json_bool(true))) }
+  protocol::Topic::{ name: "longJobs", params }
+}
+
+/// The view (`summary`: the bell's) made as a core that made none before makes it.
+fn ljs_read(core : ClientCore, summary : Bool) -> base_codec::Json {
+  let topic = ljs_topic(summary)
+  core.made.topic_gone(protocol::topic_key(topic))
+  match core.evaluate_long_jobs_topic(1L, topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("expected long jobs")
+  }
+}
+
+fn ljs_ids(v : base_codec::Json) -> String {
+  let ids : Array[String] = []
+  for x in present::cj_arr(v, "ids") {
+    match x { base_codec::Json::Str(s) => ids.push(s); _ => () }
+  }
+  ids.join(" ")
+}
+
+/// The summary says `lit` and `ids` as the view whole, and no row; its ids.
+fn ljs_same(core : ClientCore, what : String) -> (Bool, String) {
+  let bell = ljs_read(core, true)
+  let whole = ljs_read(core, false)
+  for k in ["lit", "ids"] {
+    let (a, b) = (base_codec::json_stringify(present::cj_at(bell, k)), base_codec::json_stringify(present::cj_at(whole, k)))
+    ljs_must(a == b, what + ": " + k + " " + a + ", whole " + b)
+  }
+  ljs_must(present::cj_arr(bell, "groups").length() == 0 && base_codec::json_get(bell, "otherGroups").is_none(), what + ": a row said")
+  (present::cj_true(bell, "lit"), ljs_ids(bell))
+}
+
+fn ljs_prefs(core : ClientCore, prefs : String) -> Unit {
+  let _ = core.handle_wire("{\"id\":90,\"call\":\"prefs.set\",\"params\":" + prefs + "}")
+  let _ = core.rt.run_ready()
+}
+
+/// Jobs, terminals and screens of every kind of owner on `st0` and `st1`, each a different time up.
+fn ljs_fixture(core : ClientCore) -> Unit {
+  let now = core.rt.now()
+  let st0 = ch_st("st0")
+  let st1 = ch_st("st1")
+  ch_overview(core, "st0", "{\"id\":\"st0\",\"name\":\"S0\",\"online\":true,\"slackUsers\":[\"U0LIN\"]}")
+  ljs_chat(core, st0, "own", 1, false, LJC_LIN)
+  ljs_chat(core, st0, "theirs", 2, true, LJC_TEAMMATE)
+  ljs_chat(core, st0, "slack-own", 3, false, LJC_SLACK_LIN)
+  ljs_chat(core, st0, "slack-theirs", 4, true, LJC_SLACK_KAI)
+  ljs_chat(core, st0, "old-mine", 5, true, "")
+  ljs_chat(core, st0, "old-theirs", 6, false, "")
+  ljs_chat(core, st1, "far-theirs", 7, true, LJC_TEAMMATE)
+  let up = fn(minutes : Int) -> Int64 { now - LJF_HR - 60000L * minutes.to_int64() }
+  let with = fn(job : base_codec::Json, k : String, v : base_codec::Json) -> base_codec::Json { present::cj_with(job, k, v) }
+  let remote = fn(st : String, sess : String) -> String { "remote:" + CH_WS + ":" + st + ":" + sess }
+  let no = base_codec::json_bool(false)
+  ljf_jobs(core, st0, [
+    ljf_job("j-own", "own", up(5)),
+    ljf_job("j-theirs", "theirs", up(6)),
+    ljf_job("j-slack-own", "slack-own", up(7)),
+    ljf_job("j-slack-theirs", "slack-theirs", up(8)),
+    ljf_job("j-old-mine", "old-mine", up(9)),
+    ljf_job("j-old-theirs", "old-theirs", up(10)),
+    ljf_job("j-no-chat", "nowhere", up(11)),
+    ljf_job("j-sandbox", remote("sandbox", "box:own"), up(12)),
+    with(ljf_job("j-said-not", "own", up(13)), "mine", no),
+    with(ljf_job("j-said-not-lost", "nowhere", up(14)), "mine", no),
+    with(ljf_job("j-named", "x", up(15)), "chat", ljf_parse("{\"id\":\"own\",\"title\":\"T\"}")),
+    with(ljf_job("j-named-not", "x", up(16)), "chat", ljf_parse("{\"id\":\"theirs\",\"title\":\"T\"}")),
+    with(with(ljf_job("j-named-said-not", "x", up(17)), "chat", ljf_parse("{\"id\":\"own\",\"title\":\"T\"}")), "mine", no),
+    ljf_job("j-watch", "own", up(18), watch=true),
+    ljf_job("j-queued", "own", up(19), queued=true),
+    ljf_job("j-young", "own", now - 60000L),
+  ])
+  ljf_jobs(core, st1, [
+    ljf_job("k-far-own", remote("st0", "own"), up(3)),
+    ljf_job("k-far-slack", remote("st0", "slack-own"), up(4)),
+    ljf_job("k-far-theirs", remote("st0", "theirs"), up(2)),
+    ljf_job("k-far-lost", remote("st0", "nowhere"), up(1)),
+    ljf_job("k-off", remote("st9", "own"), up(20)),
+    with(ljf_job("k-far-said-not", remote("st0", "own"), up(21)), "mine", no),
+  ])
+  ljf_terminals(core, st0, [
+    ljf_terminal("t-lin", "own", up(2), false, "Lin"),
+    ljf_terminal("t-bo", "theirs", up(3), false, "Bo"),
+    ljf_terminal("t-nobody", "own", up(4), false, ""),
+    ljf_terminal("t-ended", "own", up(5), true, "Lin"),
+    ljf_terminal("t-young", "own", now - 1000L, false, "Lin"),
+  ])
+  ljf_terminals(core, st1, [
+    base_codec::json_stringify(present::cj_with(ljf_parse(ljf_terminal("t-mail", "own", up(30), false, "Bo")), "byEmail", base_codec::json_str("LIN@example.com"))),
+  ])
+  let screen = fn(id : String, mine : String) -> String {
+    "{\"id\":\"" + id + "\",\"title\":\"P\",\"since\":" + up(40).to_string() + ",\"closable\":true" + mine + ",\"views\":[{\"id\":\"v\",\"name\":\"N\",\"device\":\"D\",\"at\":" + up(1).to_string() + ",\"may\":true" + mine + "}]}"
+  }
+  core.station_memory_told(st1, "screens", ljf_parse("{\"open\":true,\"known\":true,\"outdated\":false,\"screens\":[" + screen("sim-a", ",\"mine\":true") + "," + screen("sim-b", "") + "]}"))
+}
+
+test "longJobs summary: lit and ids as the view whole says them, of several members and of one, whatever was seen or lights the bell" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljf_core(rt, sh, "ljs-parity", 3)
+  ljs_fixture(core)
+  let (lit, ids) = ljs_same(core, "several")
+  ljs_must(lit, "several: not lit")
+  for id in ["j-own", "j-slack-own", "j-old-mine", "j-sandbox", "j-named", "j-named-said-not", "k-far-own", "k-far-slack", "k-far-said-not", "t-lin", "t-mail", "sim-a"] {
+    ljs_must(ids.contains(id), "several: the viewer's " + id + " left out: " + ids)
+  }
+  for id in ["j-theirs", "j-slack-theirs", "j-old-theirs", "j-no-chat", "j-said-not ", "j-named-not", "j-watch", "j-queued", "j-young", "k-far-theirs", "k-far-lost", "k-off", "t-bo", "t-nobody", "t-ended", "t-young", "sim-b"] {
+    ljs_must(!(ids + " ").contains(id + (if id.ends_with(" ") { "" } else { " " })), "several: " + id + " is no job of the viewer's: " + ids)
+  }
+  // (seen: all but one, then all; the bell lit by none of them)
+  let all = ids.split(" ")
+  let quoted = fn(xs : Array[String]) -> String {
+    let out : Array[String] = []
+    for x in xs { out.push("\"" + x + "\"") }
+    out.join(",")
+  }
+  let but_last : Array[String] = []
+  for i in 0..<(all.length() - 1) { but_last.push(all[i]) }
+  ljs_prefs(core, "{\"jobsSeen\":{\"" + CH_WS + "\":[" + quoted(but_last) + "]}}")
+  ljs_must(ljs_same(core, "all but one seen") == (true, ids), "one not seen lights it")
+  ljs_prefs(core, "{\"jobsSeen\":{\"" + CH_WS + "\":[" + quoted(all) + "]}}")
+  ljs_must(ljs_same(core, "all seen") == (false, ids), "all seen light nothing")
+  ljs_prefs(core, "{\"jobsSeen\":{},\"badgeKinds\":{\"services\":false}}")
+  ljs_must(ljs_same(core, "bell off") == (false, ids), "off by the bell's own setting")
+  ljs_prefs(core, "{\"badgeKinds\":{\"services\":true}}")
+  // (the viewer alone: all theirs but what a station says is not)
+  ljs_alone(core, 3)
+  let (lit1, ids1) = ljs_same(core, "alone")
+  ljs_must(lit1 && ids1.contains("j-theirs") && ids1.contains("t-bo") && ids1.contains("sim-b") && ids1.contains("k-off"), "alone: " + ids1)
+  ljs_must(!ids1.contains("j-said-not") && !ids1.contains("j-named-said-not") && ids1.contains("k-far-said-not"), "alone, a station's word: " + ids1)
+  // (the young one come of age)
+  rt.advance(3600000)
+  ljs_must(ljs_same(core, "an hour on").1.contains("j-young"), "the young job up an hour")
+  sh.dispose()
+}
+
+test "longJobs summary: a workspace of one's own reads no chat; one of several reads whose they are, and Slack identities only for a chat one of Slack's began" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljf_core(rt, sh, "ljs-reads", 3)
+  ljs_chat(core, ch_st("st0"), "own", 1, true, LJC_LIN)
+  ljs_chat(core, ch_st("st0"), "slack-own", 2, true, LJC_SLACK_LIN)
+  let start = rt.now() - 2L * LJF_HR
+  let run = fn(summary : Bool) -> (Int, Int) {
+    core.job_chats_memo.clear()
+    let parts = core.overview_cache.station_rows
+    parts.clear_chat_parts()
+    let from = sh.ran.length()
+    let _ = ljs_read(core, summary)
+    (ljf_named_reads(sh, from), parts.chat_parts.length())
+  }
+  ljf_jobs(core, ch_st("st0"), [ljf_job("j", "own", start), ljf_job("lost", "remote:" + CH_WS + ":st1:x", start)])
+  ljf_terminals(core, ch_st("st0"), [ljf_terminal("t", "own", start, false, "Lin")])
+  let (chats, slack) = run(true)
+  ljs_must(chats > 0 && slack == 0, "several, no one of Slack's: " + chats.to_string() + " chat reads, " + slack.to_string() + " of Slack identities")
+  ljs_must(run(false).1 == 0, "the view whole reads none either")
+  ljf_jobs(core, ch_st("st0"), [ljf_job("j", "own", start), ljf_job("s", "slack-own", start)])
+  ljs_must(run(true).1 == 1, "a chat one of Slack's began: its station's identities read")
+  ljs_alone(core, 3)
+  ljs_must(run(true) == (0, 0), "alone: a chat read")
+  ljs_must(core.station_usage.long_jobs_reads_chat.get(protocol::topic_key(ljs_topic(true))) == Some(false), "alone: made again as chats commit")
+  sh.dispose()
+}
+
+test "longJobs summary: told as a job has been up an hour, and no more as its age grows" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljf_core(rt, sh, "ljs-clock", 1)
+  ljf_jobs(core, ch_st("st0"), [ljf_job("old", "x", rt.now() - LJF_HR), ljf_job("young", "x", rt.now() - LJF_HR + 5000L)])
+  ljs_alone(core, 1)
+  let key = CH_WS + "\u{1}summary"
+  let first = match core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\",\"summary\":true}}") { Some((txt, _)) => txt; None => "" }
+  ljs_must(first.contains("st0/old") && !first.contains("st0/young"), "as asked: " + first)
+  ljs_must(core.station_usage.long_jobs_deadlines.get(key) == Some(rt.now() + 5000L), "its next moment is the young one's hour")
+  let _ = core.drain_pending_wire_events()
+  rt.advance(5000)
+  let _ = rt.run_ready()
+  let mut told = ""
+  for e in core.drain_pending_wire_events() { if e.0.contains("st0/young") { told = e.0 } }
+  ljs_must(told != "", "not told as the young one came to an hour")
+  ljs_must(core.station_usage.long_jobs_deadlines.get(key).is_none() && core.station_usage.long_jobs_wake_fiber.is_none(), "a wake left for an age it does not say")
+  // (the view whole still wakes for its ages, apart)
+  let _ = ljs_read(core, false)
+  ljs_must(core.station_usage.long_jobs_deadlines.get(CH_WS).is_some(), "the view whole keeps its own moment")
+  core.station_usage.long_jobs_deadlines.set(key, rt.now())
+  core.station_usage.drop_workspace(CH_WS, [])
+  ljs_must(core.station_usage.long_jobs_deadlines.length() == 0, "a workspace dropped keeps none")
+  sh.dispose()
+}

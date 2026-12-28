@@ -293,6 +293,106 @@ pub fn RelayRanker::order_for_fallback(
   }
 }
 
+fn filter_connected_ours(relays : Array[String], connected_relays : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<relays.length() {
+    if has_url(connected_relays, relays[i]) {
+      out.push(relays[i])
+    }
+  }
+  out
+}
+
+/// Evaluates whether a check tick can skip HTTP pings because a connected relay is already healthy and fresh.
+/// Returns `(skip_ping, need_rank, connected_ours)` so `needs_http_ping` and `check_tick` share one source of truth.
+fn RelayRanker::ping_plan(
+  self : RelayRanker,
+  now_ms : Int64,
+  relays : Array[String],
+  net_enabled : Bool,
+  connected_relays : Array[String],
+  disconnected_relays : Array[String],
+) -> (Bool, Bool, Array[String]) {
+  let connected_ours = filter_connected_ours(relays, connected_relays)
+  if connected_ours.length() > 0 && !net_enabled {
+    return (true, false, connected_ours)
+  }
+  let use_rank = net_enabled && relays.length() > 1
+  let pref_disconnected = if use_rank {
+    match self.preferred {
+      Some((pref, _)) => has_url(disconnected_relays, pref)
+      None => false
+    }
+  } else {
+    false
+  }
+  let need = self.need_rank(
+    now_ms,
+    relays,
+    net_enabled,
+    connected_relays=connected_ours,
+    disconnected_relays=disconnected_relays,
+  )
+  let ping_fresh = match self.last_ping_at {
+    Some(at) => now_ms - at < RELAY_PING_MS
+    None => false
+  }
+  let skip = !need && connected_ours.length() > 0 && ping_fresh && (!use_rank || !pref_disconnected)
+  (skip, need, connected_ours)
+}
+
+/// Whether a check tick at `now_ms` needs to issue HTTP pings against `relays`
+/// (shares the exact `need_rank` / `ping_fresh` / `pref_disconnected` logic used by `check_tick`).
+pub fn RelayRanker::needs_http_ping(
+  self : RelayRanker,
+  now_ms : Int64,
+  relays : Array[String],
+  net_enabled : Bool,
+  connected_relays : Array[String] = [],
+  disconnected_relays : Array[String] = [],
+) -> Bool {
+  if relays.length() == 0 {
+    return false
+  }
+  let (skip, _, _) = self.ping_plan(now_ms, relays, net_enabled, connected_relays, disconnected_relays)
+  !skip
+}
+
+/// Pick the best currently connected home relay URL from `rows`:
+/// 1. `self.preferred` if currently `connected == true`;
+/// 2. the fastest `connected == true` row in `self.ranked`;
+/// 3. the first `connected == true` row in `rows` (matching pre-rank behavior).
+pub fn RelayRanker::pick_connected_home(
+  self : RelayRanker,
+  rows : Array[RelayStatusRow],
+) -> String {
+  match self.preferred {
+    Some((pref, _)) => {
+      let pn = same_url(pref)
+      for row in rows {
+        if row.connected && row.url != "" && same_url(row.url) == pn {
+          return row.url
+        }
+      }
+    }
+    None => ()
+  }
+  for ranked_url in self.ranked {
+    let rn = same_url(ranked_url)
+    for row in rows {
+      if row.connected && row.url != "" && same_url(row.url) == rn {
+        return row.url
+      }
+    }
+  }
+  for row in rows {
+    if row.connected && row.url != "" {
+      return row.url
+    }
+  }
+  ""
+}
+
 /// Run one 30 s relay check tick (1:1 with `keepRelays` ping in `station/src/mesh/relays.ts`).
 /// - `rank_measure(relays)`: concurrently runs 2-step warm-up + timed ping (5 s timeout) for each relay.
 ///   Samples are matched to `relays` by canonical `same_url(sample.relay)` rather than positional index.
@@ -316,12 +416,13 @@ pub fn RelayRanker::check_tick(
   let mut reachable : Option[String] = None
   let mut rest : Array[String] = []
   let mut pinged : Option[(String, Int64)] = None
-  let connected_ours : Array[String] = []
-  for i in 0..<relays.length() {
-    if has_url(connected_relays, relays[i]) {
-      connected_ours.push(relays[i])
-    }
-  }
+  let (skip_ping, need, connected_ours) = self.ping_plan(
+    now_ms,
+    relays,
+    net_enabled,
+    connected_relays,
+    disconnected_relays,
+  )
   let use_rank = net_enabled && relays.length() > 1
   if !use_rank {
     self.preferred = None
@@ -353,22 +454,7 @@ pub fn RelayRanker::check_tick(
       }
     }
   } else {
-    let pref_disconnected = match self.preferred {
-      Some((pref, _)) => has_url(disconnected_relays, pref)
-      None => false
-    }
-    let need = self.need_rank(
-      now_ms,
-      relays,
-      net_enabled,
-      connected_relays=connected_ours,
-      disconnected_relays=disconnected_relays,
-    )
-    let ping_fresh = match self.last_ping_at {
-      Some(at) => now_ms - at < RELAY_PING_MS
-      None => false
-    }
-    if !need && connected_ours.length() > 0 && ping_fresh && (!use_rank || !pref_disconnected) {
+    if skip_ping {
       up = true
       if use_rank {
         let mut picked = connected_ours[0]

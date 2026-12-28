@@ -76,10 +76,10 @@ fn ran(t : ui::Tester, id : Int) -> String {
 ///|
 test "page.js served from here, behind the app's StillFailPreviewNative, the language said first" {
   let js = sfbase::page_script_served(true)
-  if !(js.starts_with("self.__stillfailLang = \"zh\";\nwindow.__mbuiFetch = true;\n")) { panic("assertion failed at service_link_test.mbt:70: expected true") }
+  if !(js.starts_with("self.__stillfailLang = \"zh\";\nwindow.__appFetch = true;\n")) { panic("assertion failed at service_link_test.mbt:70: expected true") }
   if !(js.contains("window.StillFailPreviewNative = {")) { panic("assertion failed at service_link_test.mbt:71: expected true") }
   if !(js.contains(sfbase::page_js)) { panic("assertion failed at service_link_test.mbt:72: expected true") }
-  if sfbase::page_script_served(false).contains("__mbuiFetch = true") { panic("assertion failed at service_link_test.mbt:73: expected false") }
+  if sfbase::page_script_served(false).contains("__appFetch = true") { panic("assertion failed at service_link_test.mbt:73: expected false") }
   let (t, _) = link_tester()
   t.frame()
   let site = site_id(t)
@@ -219,7 +219,7 @@ test "the top page's fetch() on its port: asked of the service, its answer said 
   on_value(codec::Json::Object(collections::ordered_map_from_array([("chunk", codec::Json::True)])), Some("one\n".to_bytes()))
   t.frame()
   let s = ran(t, site)
-  if !(s.contains("__mbuiPort(")) { panic("assertion failed at service_link_test.mbt:218: expected true") }
+  if !(s.contains("__appPort(")) { panic("assertion failed at service_link_test.mbt:218: expected true") }
   if !(s.contains("\\\"t\\\":\\\"head\\\"")) { panic("assertion failed at service_link_test.mbt:219: expected true") }
   if !(s.contains("\\\"b\\\":\\\"b25lCg==\\\"")) { panic("assertion failed at service_link_test.mbt:220: expected true") }
   if s.contains("\\\"t\\\":\\\"end\\\"") { panic("assertion failed at service_link_test.mbt:221: expected false") }
@@ -252,6 +252,27 @@ fn png_hex_head(w : Int, h : Int) -> String {
 
 ///|
 test "marking: the edit key picks, a mark picked is boxed and pinned, put into the chat as a picture and a quote" {
+  // The button is 100 CSS pixels wide in a 390 CSS pixel viewport.
+  let place = "{\"x\":20,\"y\":40,\"width\":390,\"height\":30,\"scrollY\":0,\"rect\":{\"x\":20,\"y\":40,\"width\":100,\"height\":30}}"
+  check_marked_shot(place, (780, 360), 390.0, (100.0, 30.0), [40.0, 80.0, 240.0, 140.0])
+}
+
+///|
+test "marking: the visible part of a clipped element in a 2.5x screenshot" {
+  // At capture the viewport is 320 wide. Only [60, 200) of the element is visible.
+  let place = "{\"x\":-20,\"y\":160,\"width\":320,\"height\":40,\"scrollY\":0,\"rect\":{\"x\":60,\"y\":160,\"width\":140,\"height\":40}}"
+  check_marked_shot(place, (800, 1500), 320.0, (140.0, 40.0), [150.0, 400.0, 500.0, 500.0])
+}
+
+///|
+test "marking: a page without rect keeps the original screenshot coordinates" {
+  // An older page sends the viewport width and no separate element box.
+  let place = "{\"x\":20,\"y\":40,\"width\":390,\"height\":30,\"scrollY\":0}"
+  check_marked_shot(place, (780, 360), 390.0, (390.0, 30.0), [40.0, 80.0, 820.0, 140.0])
+}
+
+///|
+fn check_marked_shot(place : String, png : (Int, Int), viewport_w : Double, box : (Double, Double), expected_pts : Array[Double]) -> Unit {
   let (t, _) = link_tester()
   t.frame()
   t.frame()
@@ -267,16 +288,18 @@ test "marking: the edit key picks, a mark picked is boxed and pinned, put into t
   t.frame()
   t.frame()
   if !(t.find("已标注 1 处") is Some(_)) { panic("assertion failed at service_link_test.mbt:268: expected true") }
-  // put: the page's scroll asked, then where the mark is; the window's picture; the mark drawn on it
+  // put: the page's scroll asked, then where the mark is; the window's picture; the mark drawn on it. As it is under way
+  // the key is at work: as wide as it was, its words as they were, taking no press
+  let put = t.get(.Button, label="添加到对话").rect
   t.tap_text("添加到对话")
   t.frame()
   t.frame()
-  if !(t.find("正在截图") is Some(_)) { panic("assertion failed at service_link_test.mbt:273: expected true") }
+  if !t.get(.Button, label="添加到对话").disabled || t.get(.Button, label="添加到对话").rect != put { panic("添加到对话 at work: \{t.get(.Button, label="添加到对话").rect.0}, \{t.get(.Button, label="添加到对话").rect.2} from \{put.0}, \{put.2}") }
   if !(ran(t, site).contains("t:\"y0\",v:scrollY")) { panic("assertion failed at service_link_test.mbt:274: expected true") }
   t.view_says(site, "{\"p\":\"shot\",\"k\":1,\"t\":\"y0\",\"v\":0}")
   t.frame()
   t.frame()
-  if !(ran(t, site).contains("__stillfailMarks.place(1,false)")) { panic("assertion failed at service_link_test.mbt:278: expected true") }
+  if !(ran(t, site).contains("await __stillfailMarks.place(1,false)")) { panic("assertion failed at service_link_test.mbt:278: expected true") }
   // (the mark no longer on the page: place says null)
   t.view_says(site, "{\"p\":\"shot\",\"k\":1,\"t\":\"place\",\"v\":null}")
   t.frame()
@@ -289,22 +312,46 @@ test "marking: the edit key picks, a mark picked is boxed and pinned, put into t
   t.view_says(site, "{\"p\":\"shot\",\"k\":2,\"t\":\"y0\",\"v\":0}")
   t.frame()
   t.frame()
-  t.view_says(site, "{\"p\":\"shot\",\"k\":2,\"t\":\"place\",\"v\":\"{\\\"x\\\":20,\\\"y\\\":40,\\\"width\\\":390,\\\"height\\\":30,\\\"scrollY\\\":0}\"}")
+  t.view_says(site, "{\"p\":\"shot\",\"k\":2,\"t\":\"place\",\"v\":" + codec::Json::String(place).stringify() + "}")
   t.frame()
   t.frame()
-  // the grab: the host's picture of the page, 780 wide (two pixels a CSS pixel)
+  // Check the two widths while the app is waiting for the host's picture.
+  let (pw, ph) = png
+  let (box_w, box_h) = box
+  let shot = match p.marks.shot {
+    Some(s) => s
+    Option::None => panic("no pending screenshot for " + place)
+  }
+  let (_, _, placed_w, _, placed_viewport_w) = shot.place
+  if placed_w != box_w { panic("expected box width \{box_w}, got \{placed_w}") }
+  if placed_viewport_w != viewport_w { panic("expected viewport width \{viewport_w}, got \{placed_viewport_w}") }
   if !(t.view_said("{\"view\":{\"view\":\{site},\"what\":2,\"text\":\"2\"}}")) { panic("assertion failed at service_link_test.mbt:298: expected true") }
-  if !(t.view_said("{\"still\":{\"view\":\{site}},\"b\":\"" + png_hex_head(780, 1200) + "\"}")) { panic("assertion failed at service_link_test.mbt:299: expected true") }
+  if !(t.view_said("{\"still\":{\"view\":\{site}},\"b\":\"" + png_hex_head(pw, ph) + "\"}")) { panic("assertion failed at service_link_test.mbt:299: expected true") }
   t.frame()
   t.frame()
   t.frame()
   let drawn = t.marks_drawn()
   if !(drawn.length() == 1) { panic("assert_eq failed at service_link_test.mbt:304") }
   let d = (match codec::parse_json(drawn[0]) { Ok(v) => v, Err(_) => panic("test raising call failed") })
-  if !(settings::number(Some(d), "w") == 780.0) { panic("assert_eq failed at service_link_test.mbt:306") }
+  if settings::number(Some(d), "w") != pw.to_double() || settings::number(Some(d), "h") != ph.to_double() {
+    panic("wrong screenshot size")
+  }
   let m = settings::items(Some(d), "marks")[0]
   if !(settings::text(Some(m), "kind") == "box") { panic("assert_eq failed at service_link_test.mbt:308") }
-  if !(settings::field(Some(m), "pts") == Some(codec::Json::Array([codec::Json::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4054000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4089A00000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4061800000000000UL.reinterpret_as_int64()), Option::None)]))) { panic("assert_eq failed at service_link_test.mbt:309") }
+  let pts : Array[Double] = collections::arr_map(settings::items(Some(m), "pts"), fn(v) {
+    match v {
+      codec::Json::Number(n, _) => n
+      _ => panic("non-numeric box coordinate")
+    }
+  })
+  if pts.length() != 4 { panic("expected four box coordinates") }
+  let dx = pts[2] - pts[0]
+  let dy = pts[3] - pts[1]
+  // Height measures the scale independently of horizontal clipping.
+  if dy * viewport_w != box_h * pw.to_double() { panic("wrong screenshot scale: " + m.stringify()) }
+  // The common scale cancels when comparing the two spans.
+  if dx * box_h != dy * box_w { panic("wrong box width: " + m.stringify()) }
+  if pts != expected_pts { panic("wrong box position: " + m.stringify()) }
   if !(settings::number(Some(m), "n") == 1.0) { panic("assert_eq failed at service_link_test.mbt:310") }
   t.frame()
   t.frame()
@@ -369,6 +416,18 @@ test "a sized page on its canvas: the ground dragged moves it, 适应 (its sizes
   p.moving.set(true)
   t.frame()
   if !(collections::arr_iter(t.views()).any(fn(l) { l.starts_with("touch \{site} through") })) { panic("assertion failed at service_link_test.mbt:371: expected true") }
+}
+
+///|
+test "a sized page forwards a single tap inside the page to its native view" {
+  let (t, _) = link_tester(mode="service-sized")
+  t.frame()
+  let site = site_id(t)
+  let (x, y, w, h) = collections::opt_unwrap(view_rect(t, site))
+  t.tap(x + w / 2.0, y + h / 2.0)
+  if !(collections::arr_iter(t.views()).any(fn(line) { line.starts_with("finger \{site} down ") })) {
+    panic("assertion failed at service_link_test.mbt:381: tap did not reach the sized page: " + t.views().join(" | "))
+  }
 }
 
 ///|
@@ -458,6 +517,16 @@ test "marking's bubbles, on either theme: a mark's note open and what is said of
     if casts(sf::bubble_raised.sigma) { panic("assertion failed at service_link_test.mbt:437: \{at}: no legacy bubble_raised shadow") }
     if !(casts(sf::pin_raised.sigma)) { panic("assertion failed at service_link_test.mbt:438: \{at}: the pin's shadow") }
     if !(glass_or_corner_faults() == []) { panic("assert_eq failed at service_link_test.mbt:439: \{at}: note glass/contrast/corner audit") }
+    // two lines pasted in it: kept so for the agent, its bubble as much taller, whole and as one line's drawn
+    let one = t.get(.TextField, label=sfbase::svc("android-chat.preview.mark.comment", args=[("kind", "按钮")])).rect.3
+    p.marks.note.focus()
+    t.frame()
+    t.paste("把按钮换成主色\n字号加大")
+    t.run_for(ui::move_most_ms)
+    if p.marks.marks[0].comment != "把按钮换成主色\n字号加大" { panic("\{at}: two lines of a mark's note: " + p.marks.marks[0].comment) }
+    let two = t.get(.TextField, label=sfbase::svc("android-chat.preview.mark.comment", args=[("kind", "按钮")])).rect.3
+    if two < one * 1.8 { panic("\{at}: the note's field from \{one} to \{two} tall") }
+    if !(glass_or_corner_faults() == []) { panic("\{at}: note of two lines: " + glass_or_corner_faults().join("; ")) }
     // said, its note closed: what is said beside the pin, also on liquid glass
     p.marks.marks[0].comment = "把按钮换成主色"
     p.marks.editing = Option::None
@@ -468,5 +537,37 @@ test "marking's bubbles, on either theme: a mark's note open and what is said of
     if casts(sf::bubble_raised.sigma) { panic("assertion failed at service_link_test.mbt:447: \{at}: no legacy bubble_raised shadow") }
     if !(casts(sf::pin_raised.sigma)) { panic("assertion failed at service_link_test.mbt:448: \{at}: the pin's shadow") }
     if !(glass_or_corner_faults() == []) { panic("assert_eq failed at service_link_test.mbt:449: \{at}: said glass/contrast/corner audit") }
+  }
+}
+
+///|
+test "a mark's note of two lines, pasted or by Shift+Enter, is told to the chat with its break; Enter closes it" {
+  for pasted in [true, false] {
+    let (t, _) = link_tester()
+    t.frame()
+    t.frame()
+    let site = site_id(t)
+    let p = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::service_pages, sfbase::service_key("ws1/st1", "j-web")))
+    sfbase::page_marks_toggle(p, collections::opt_unwrap(p.site))
+    t.frame()
+    t.frame()
+    t.view_says(site, "{\"p\":\"marked\",\"json\":\"{\\\"event\\\":\\\"picked\\\",\\\"mark\\\":{\\\"n\\\":1,\\\"path\\\":\\\"/\\\",\\\"viewport\\\":{\\\"width\\\":390,\\\"height\\\":600},\\\"label\\\":\\\"button.go\\\",\\\"kind\\\":\\\"按钮\\\",\\\"selector\\\":\\\"main > button\\\",\\\"text\\\":\\\"构建\\\",\\\"rect\\\":{\\\"x\\\":20,\\\"y\\\":120,\\\"width\\\":100,\\\"height\\\":30},\\\"page\\\":{\\\"x\\\":20,\\\"y\\\":120,\\\"width\\\":100,\\\"height\\\":30}}}\"}")
+    t.run_for(ui::move_most_ms)
+    if p.marks.editing != Some(1) { panic("pasted=\{pasted}: no note open") }
+    if !p.marks.note.focused() { t.click(.TextField, label=sfbase::svc("android-chat.preview.mark.comment", args=[("kind", "按钮")])) }
+    let words = "第一条😀\n第二条"
+    if pasted {
+      t.paste(words)
+    } else {
+      t.type_text("第一条😀")
+      t.key(ui::key_enter, mods=ui::mod_shift_key)
+      t.type_text("第二条")
+    }
+    t.draw()
+    if p.marks.note.text() != words || p.marks.editing != Some(1) { panic("pasted=\{pasted}: in the note: " + p.marks.note.text()) }
+    t.enter()
+    t.run_for(ui::move_most_ms)
+    if !(p.marks.editing is Option::None) || p.marks.marks[0].comment != words { panic("pasted=\{pasted}: after Enter: " + p.marks.marks[0].comment) }
+    t.dispose()
   }
 }

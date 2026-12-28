@@ -1,0 +1,11 @@
+import "base_codec"
+import "host_http"
+
+test "agents_left: a stop says how many requests it had waited for, by kind" {
+  let left : Array[host_http::DrainLeft] = [
+    host_http::DrainLeft::{ state: "waiting", what: "POST /mcp chat_read", count: 2, oldest_ms: 7000L },
+    host_http::DrainLeft::{ state: "sending", what: "POST /jobs/report", count: 1, oldest_ms: 40L },
+  ]
+  let said = base_codec::json_stringify(base_codec::json_obj(agents_left_fields("tcp", left.to_imm())))
+  debug_assert(said == "{\"door\":\"tcp\",\"requests\":3,\"of\":[{\"what\":\"POST /mcp chat_read\",\"state\":\"waiting\",\"count\":2,\"oldestMs\":7000},{\"what\":\"POST /jobs/report\",\"state\":\"sending\",\"count\":1,\"oldestMs\":40}]}", said)
+}

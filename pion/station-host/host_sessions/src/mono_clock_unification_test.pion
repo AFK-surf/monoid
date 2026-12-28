@@ -1,16 +1,18 @@
+import "station_sys"
 import "base_codec"
 import "host_http"
 import "host_runtime"
 import "sql_db"
 
-test "mono-clock unification: warm/left runners, TierJob, mid-turn slide, and overview park use owner.mono_ms(1e12 and 100ms)" {
+test "mono-clock unification: warm/left runners, TierJob, mid-turn slide, and overview park use owner.mono_ms(1e12 and 100ms)" (w : World) {
+  station_sys::set_world(w)
   let base_mono = 1000000000000L
   let clock = ActorClock::new(1700000000000L, base_mono)
   let base_owner = wt_test_owner("/tmp/pion-mono-clock-unify")
   let owner = TurnOwner::{
     ..base_owner,
     warm_grace: 30000L,
-    hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None }),
+    hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None, suppress_host_daemons: false }),
   }
   debug_assert(owner.mono_ms() == base_mono, "owner.mono_ms uses injected virtual clock")
 
@@ -47,7 +49,7 @@ test "mono-clock unification: warm/left runners, TierJob, mid-turn slide, and ov
   let t0 = owner.mono_ms()
   let job_hi = TierJob::{
     key: "tier-hi", kind: "connect", text: "hi", tier: true, listed: false, held: true,
-    config: None, targets: "{}", thread: 0L, due_mono_ms: t0 + TIER_DECISION_MS.to_int64(),
+    config: None, profile: "", data: "", targets: "{}", thread: 0L, due_mono_ms: t0 + TIER_DECISION_MS.to_int64(),
     clock: Some(clock), stop: owner.stop, box: owner.box,
   }
   debug_assert(job_hi.remaining_ms() == TIER_DECISION_MS.to_int64(), "TierJob::remaining_ms exact at 1e12")
@@ -59,23 +61,19 @@ test "mono-clock unification: warm/left runners, TierJob, mid-turn slide, and ov
   let low_clock = ActorClock::new(1700000000000L, 100L)
   let job_lo = TierJob::{
     key: "tier-lo", kind: "connect", text: "lo", tier: true, listed: false, held: true,
-    config: None, targets: "{}", thread: 0L, due_mono_ms: 100L + TIER_DECISION_MS.to_int64(),
+    config: None, profile: "", data: "", targets: "{}", thread: 0L, due_mono_ms: 100L + TIER_DECISION_MS.to_int64(),
     clock: Some(low_clock), stop: owner.stop, box: owner.box,
   }
   debug_assert(job_lo.remaining_ms() == TIER_DECISION_MS.to_int64(), "TierJob::remaining_ms does not prematurely expire when virtual mono < OS uptime")
 
-  // 6. Mid-turn wait armed via arm_mid_turn_wait slides via slide_mid_turn_wait_by_data(data, key) using ActorClock (runner.pion/bridge_common path).
+  // 6. Mid-turn wait armed via arm_mid_turn_wait slides via owner.retries.mid_waits using ActorClock (runner.pion/bridge_common path).
   let mt_key = "mid-turn-clock-k1"
   let mt_start = owner.mono_ms()
   arm_mid_turn_wait(owner, mt_key, "t1", 30L, mt_start)
   clock.advance(10000L)
-  debug_assert(slide_mid_turn_wait_by_data(owner.data, mt_key), "slide_mid_turn_wait_by_data slides armed wait")
-  let sk = carry_slot_key(owner.data, mt_key)
-  let slid_due = [0L]
-  MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
-    match m.get(sk) { Some(mw) => slid_due[0] = mw.due_mono_ms; None => () }
-  })
-  debug_assert(slid_due[0] == mt_start + 10000L + 30000L, "mid-turn slide due uses ActorClock: " + slid_due[0].to_string())
+  debug_assert(owner.retries.mid_waits.slide(mt_key), "mid_waits.slide slides armed wait")
+  let slid_due = owner.retries.mid_waits.due_mono_ms(mt_key).unwrap_or(0L)
+  debug_assert(slid_due == mt_start + 10000L + 30000L, "mid-turn slide due uses ActorClock: " + slid_due.to_string())
   cancel_mid_turn_wait(owner, mt_key)
 
   // 7. PendingOverviews::park_local + local_delay_ms + expire_local consistent on base_mono

@@ -1,0 +1,156 @@
+import "effect"
+
+// A shared list read asked while a slice of an earlier answer still commits (`after_live_slice_k`): one that would read
+// under what the slice stands under waits for its last savepoint and checks after it; one cut off while it waits (its
+// link replaced, its fiber interrupted, its stream stopped) is answered so and asks nothing of the station.
+
+struct SsoRun {
+  r : MssRun
+  // (what each shared list request saw as it went out: its path and whether the marks answer had been said)
+  seen : Array[(String, Bool)]
+  marks : Array[effect::Exit[Array[String]]]
+  list : Array[effect::Exit[Int]]
+  list_at_marks : Int
+  // (the workspace's authorization generation as each shared list request went out, and as the run began)
+  gens : Array[Int64]
+  gen0 : Int64
+}
+
+/// A large delta staged behind pending marks, released by the marks answer a slice at a time; after its first slice a
+/// list read is asked, and after its third `mode` happens as that read waits: "cut" (the link replaced), "interrupt"
+/// (the read's fiber interrupted), "stop" (the station's stream stopped) or "auth" (the workspace's authorization moved,
+/// its link and credential as they were).
+fn sso_run(name : String, c : MssCase, mode : String = "") -> SsoRun {
+  let rt = effect::Runtime::new()
+  let r = mss_open(rt, name, c)
+  let seen : Array[(String, Bool)] = []
+  let gens : Array[Int64] = []
+  let gen0 = r.sy.current_auth_gen()
+  let marks : Array[effect::Exit[Array[String]]] = []
+  let list : Array[effect::Exit[Int]] = []
+  let inner = r.sy.transport.request_k
+  r.sy.transport = StationTransport::{
+    request_k: fn(m, p, headers, body, k) {
+      if p == "/changed/shared" || p.starts_with("/chats?shared=1") {
+        seen.push((p, marks.length() > 0))
+        gens.push(r.sy.current_auth_gen())
+      }
+      inner(m, p, headers, body, k)
+    },
+    stream_k: r.sy.transport.stream_k,
+  }
+  let _ = rt.fork_quiet_named("marks", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    r.sy.fetch_marks_k(effect::priority_shown(), fn(ex : effect::Exit[Array[String]]) -> Unit {
+      marks.push(ex)
+      done(effect::Exit::Succeeded(()))
+    }, allow_cred_retry=false)
+  })
+  let mark = [r.sh.ran.length()]
+  let slices = [0]
+  let cut = [false]
+  let list_fiber : Array[Option[effect::Fiber[Unit]]] = [None]
+  // (how many list answers had come as the slice ended, by the marks answer)
+  let list_at_marks = [-1]
+  let _ = rt.run_ready_while(fn() -> Bool {
+    let now = r.sh.ran.length()
+    let w = fsl_writes(r.sh, mark[0], now)
+    mark[0] = now
+    if list_at_marks[0] < 0 && marks.length() > 0 { list_at_marks[0] = list.length() }
+    if w == 0 { return true }
+    slices[0] += 1
+    ses_must(w <= SHARED_DELTA_SLICE_ROWS, name + " slice of " + w.to_string() + " rows")
+    // (the list read asked two savepoints ago waits behind the slice: nothing asked of the station yet)
+    if slices[0] == 3 && mode != "" && !cut[0] {
+      ses_must(list.length() == 0 && seen.length() == 0 && marks.length() == 0, name + " the list read waits")
+      match mode {
+        "cut" => r.sy.transport_epoch += 1L
+        "interrupt" => if list_fiber[0] is Some(f) { f.interrupt() }
+        "stop" => r.ev.stop()
+        "auth" => { let _ = r.auth.bump_workspace("ws") }
+        _ => ()
+      }
+      cut[0] = true
+    }
+    if slices[0] == 1 {
+      list_fiber[0] = Some(rt.fork_quiet_named("list", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        r.sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+          list.push(ex)
+          done(effect::Exit::Succeeded(()))
+        }, allow_cred_retry=false)
+      }))
+      mark[0] = r.sh.ran.length()
+    }
+    true
+  })
+  ses_must(marks.length() == 1 && list.length() == 1, name + " both answered once")
+  ses_must(mode == "" || cut[0], name + " the read waited and was cut off")
+  ses_must(r.ev.woke.shared_slice_touched.is_none() && r.sy.live_slice.is_none(), name + " no slice left")
+  SsoRun::{ r, seen, marks, list, list_at_marks: list_at_marks[0], gens, gen0 }
+}
+
+test "shared slice overlap: a list read asked during a compatible slice waits for its last savepoint, then checks" {
+  let before = mss_rows(0, 44, 1)
+  let truth = mss_rows(0, 36, 2)
+  for row in mss_rows(36, 40, 1) { truth.push(row) }
+  let c = MssCase::{ before, truth, delta: true, selves: ["alice@example.com"] }
+  let o = sso_run("overlap-compatible", c)
+  ses_must(o.marks[0] is effect::Exit::Succeeded(_) && o.list[0] is effect::Exit::Succeeded(_), "both succeeded")
+  ses_must(o.seen.length() > 0, "the list read went out")
+  for s in o.seen {
+    ses_must(s.1, "the list read " + s.0 + " went out only after the slice's last savepoint")
+  }
+  ses_must(!o.r.ev.shared_refetch && !o.r.ev.has_staged_shared() && !o.r.ev.shared_list_read, "nothing owed")
+  ses_must(o.r.confirmed.length() == 2, "confirmed by the slice and by the check after it: " + o.r.confirmed.length().to_string())
+  ses_must(o.r.ev.read_sync_tag("shared") is Some(("fresh", _)), "validator kept")
+  mss_made_kept(o.r.ev.db)
+  let got = mss_dump(o.r.ev.db, false)
+  o.r.sh.dispose()
+  let w = mss_open(effect::Runtime::new(), "overlap-reference", c)
+  let _ = pcb_ok(w.ev.apply_marks_to_db(mss_marks(c.selves), true, shared_fence=w.sy.shared_read_fence()))
+  mss_made_kept(w.ev.db)
+  let want = mss_dump(w.ev.db, false)
+  w.sh.dispose()
+  mss_same(got, want, "every kept column matches one burst")
+}
+
+test "shared slice overlap: a list read waiting on a slice cut off by a new link is answered, never sent on the old one" {
+  let c = MssCase::{ before: mss_rows(0, 60, 1), truth: mss_rows(0, 36, 2), delta: true, selves: ["alice@example.com"] }
+  let o = sso_run("overlap-cut", c, mode="cut")
+  ses_must(o.seen.length() == 0, "nothing read on the old link: " + o.seen.length().to_string() + (if o.seen.length() > 0 { " " + o.seen[0].0 } else { "" }))
+  ses_must(o.list[0] is effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")), "the waiting read answered as its link went")
+  ses_must(o.marks[0] is effect::Exit::Succeeded(_) && o.r.ev.shared_refetch, "the slice cut short, the list owed again")
+  o.r.sh.dispose()
+}
+
+test "shared slice overlap: a list read interrupted as it waits on a slice is answered Interrupted at once and asks nothing" {
+  let c = MssCase::{ before: mss_rows(0, 80, 1), truth: mss_rows(0, 36, 2), delta: true, selves: ["alice@example.com"] }
+  let o = sso_run("overlap-interrupt", c, mode="interrupt")
+  ses_must(o.list[0] is effect::Exit::Interrupted, "answered Interrupted")
+  ses_must(o.list_at_marks == 1, "answered before the slice ended: " + o.list_at_marks.to_string())
+  ses_must(o.seen.length() == 0, "nothing asked of the station after the slice: " + o.seen.length().to_string())
+  ses_must(o.marks[0] is effect::Exit::Succeeded(_) && !o.r.ev.shared_refetch, "the slice went on to its last savepoint")
+  o.r.sh.dispose()
+}
+
+test "shared slice overlap: the stream stopped as a list read waits on a slice: the slice cut short, nothing asked" {
+  let c = MssCase::{ before: mss_rows(0, 80, 1), truth: mss_rows(0, 36, 2), delta: true, selves: ["alice@example.com"] }
+  let o = sso_run("overlap-stop", c, mode="stop")
+  ses_must(o.seen.length() == 0, "nothing asked of the stopped station: " + o.seen.length().to_string())
+  ses_must(!(o.list[0] is effect::Exit::Succeeded(_)), "the waiting read not answered as read")
+  ses_must(o.r.confirmed.length() == 0, "nothing confirmed after the stop")
+  o.r.sh.dispose()
+}
+
+test "shared slice overlap: the authorization moved as a list read waits on a slice: nothing asked under the old one" {
+  let c = MssCase::{ before: mss_rows(0, 80, 1), truth: mss_rows(0, 36, 2), delta: true, selves: ["alice@example.com"] }
+  let o = sso_run("overlap-auth", c, mode="auth")
+  let now = o.r.sy.current_auth_gen()
+  ses_must(now != o.gen0, "the authorization moved")
+  for g in o.gens {
+    ses_must(g == now, "asked under the old authorization")
+  }
+  ses_must(o.seen.length() <= 1, "one read under the new authorization, none under the old: " + o.seen.length().to_string())
+  ses_must(o.marks.length() == 1 && o.list.length() == 1, "each answered once")
+  ses_must(o.list[0] is effect::Exit::Succeeded(_), "the list read again under the new authorization")
+  o.r.sh.dispose()
+}

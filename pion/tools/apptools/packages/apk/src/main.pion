@@ -18,7 +18,7 @@
 ///|     apk fetch PATH SHA256         a file of the Maven repositories (its path in one), checked, kept: its local path
 ///|
 ///| APP.json (paths relative to it): "namespace" (its Java package, R's), "applicationId", "minSdk", "targetSdk",
-///| "compileSdk", "manifest" (optional or "@mbui" for the app's default manifest), "java" [dirs], "res" [dirs],
+///| "compileSdk", "manifest" (optional or "@app" for the app's default manifest), "java" [dirs], "res" [dirs],
 ///| "assets" [dirs], "jniLibs" [dirs], "rules" [R8 files], "lock" (the dependencies' file), "merged" [group:artifact
 ///| prefixes: libraries whose manifests' components the app's manifest has merged by hand], optional declarative
 ///| manifest fields (at top-level and/or inside a variant): "label", "edgeToEdge" (bool), "ground" (string), "env"
@@ -43,7 +43,7 @@
 ///|
 ///| Tools: $ANDROID_HOME's platforms/android-<compileSdk>/android.jar and the newest build-tools' aapt2, zipalign and
 ///| apksigner; java and javac (17 or newer); R8 from Google's Maven at r8_version; curl, unzip and zip. Everything
-///| fetched is kept in $APK_CACHE (default ~/.cache/mbui-apk) by its content's hash (SHA-256, pion-packages' crypto).
+///| fetched is kept in $APK_CACHE (default ~/.cache/stillfail-apk) by its content's hash (SHA-256, pion-packages' crypto).
 
 pub let USAGE : String = "apk: lock APP.json | build APP.json --variant V --version-code N --version-name S --out APK [--abi A] [--keystore K] [--key-alias A] [--ks-pass SPEC] [--key-pass SPEC] [--v3-signing] [--verify-cert SHA256] [--dex-only] | repack IN.apk --out OUT.apk [--app-id ID] [--label NAME] [--version-code N] [--version-name S] [--env K=V;...] [--edge-to-edge true|false] [--ground C] [--debuggable true|false] [--url-scheme S] [--permission P] [--manifest PATH] [--keystore K] [--key-alias A] [--ks-pass SPEC] [--key-pass SPEC] [--v3-signing] [--verify-cert SHA256] | fetch PATH SHA256"
 

@@ -1,0 +1,613 @@
+import "base_codec"
+import "host_mesh"
+import "station_common"
+import "station_sys"
+
+// Station-to-station subscription moves between account pool machines (`share.poolTake`):
+// Console coordinates `move_accepts` on the target and `move_ops` on the source; credentials flow
+// strictly peer-to-peer over the encrypted mesh and never pass through Console, D1, or audit logs.
+
+let POOL_MOVE_OPS_MOST : Int = 16
+let POOL_MOVE_ACCEPTS_MOST : Int = 16
+let POOL_MOVE_RESULTS_KEPT : Int = 64
+let POOL_MOVE_RESULTS_STATE_MOST : Int = 32
+let POOL_MOVE_RETRY_BASE_MS : Int64 = 3000L
+let POOL_MOVE_RETRY_MAX_MS : Int64 = 20000L
+let POOL_MOVE_PERMANENT : String = "permanent: "
+let POOL_MOVING_KEY_PREFIX : String = "pool:moving:"
+
+struct PoolMoveOp {
+  id : String
+  profile_id : String
+  to_station : String
+  to_workspace : String
+}
+
+fn pool_move_perm_err(msg : String) -> String { POOL_MOVE_PERMANENT + msg }
+
+fn pool_move_is_perm(e : String) -> Bool { e.starts_with(POOL_MOVE_PERMANENT) }
+
+fn pool_move_strip_perm(e : String) -> String {
+  if e.starts_with(POOL_MOVE_PERMANENT) { e.slice(POOL_MOVE_PERMANENT.length(), e.length()) } else { e }
+}
+
+fn pool_move_runtime_ok(rt : String) -> Bool { rt != "" && RUNTIMES.contains(rt) }
+
+fn parse_pool_move_accepts(raw : base_codec::Json, role : String) -> Result[Array[base_codec::Json], String] {
+  match raw {
+    Null => Ok([])
+    Arr(items) => {
+      if items.length() > POOL_MOVE_ACCEPTS_MOST {
+        return Err("move_accepts must be an array of at most " + POOL_MOVE_ACCEPTS_MOST.to_string())
+      }
+      if role != "pool" && items.length() > 0 {
+        return Err("move_accepts are only for a pool station")
+      }
+      let out : Array[base_codec::Json] = []
+      let seen_ids : Array[String] = []
+      for item in items {
+        match item { Obj(_) => (); _ => return Err("a move_accept is an object") }
+        pool_only(item, ["id", "from_station", "from_workspace", "source_profile_id", "runtime", "egress"], "move_accept")?
+        let id = match jget(item, "id") {
+          Str(s) if pl_is_id(s, false) => s
+          _ => return Err("move_accept: id must be an id of at most 128 characters")
+        }
+        if seen_ids.contains(id) { return Err("move_accept: duplicate id " + id) }
+        seen_ids.push(id)
+        let from_station = jstr(item, "from_station")
+        if !pool_is_station(from_station) { return Err("move_accept: from_station must be a 64-hex station id") }
+        let from_workspace = jstr(item, "from_workspace")
+        if !pool_is_id(from_workspace, false) { return Err("move_accept: from_workspace must be a workspace id") }
+        let source_pid = jstr(item, "source_profile_id")
+        if !pool_is_id(source_pid, true) { return Err("move_accept: source_profile_id must be a profile id") }
+        let fields : Array[(String, base_codec::Json)] = [
+          ("id", base_codec::json_str(id)),
+          ("from_station", base_codec::json_str(from_station)),
+          ("from_workspace", base_codec::json_str(from_workspace)),
+          ("source_profile_id", base_codec::json_str(source_pid)),
+        ]
+        match jget(item, "runtime") {
+          Null => ()
+          Str(rt) if pool_move_runtime_ok(rt) => fields.push(("runtime", base_codec::json_str(rt)))
+          _ => return Err("move_accept: runtime must be a supported runtime id")
+        }
+        match jget(item, "egress") {
+          Null => ()
+          eg => fields.push(("egress", parse_pool_egress_entry(eg, "move_accept.egress")?))
+        }
+        out.push(base_codec::json_obj(fields))
+      }
+      Ok(out)
+    }
+    _ => Err("move_accepts must be an array of at most " + POOL_MOVE_ACCEPTS_MOST.to_string())
+  }
+}
+
+fn parse_pool_move_ops(raw : base_codec::Json, role : String) -> Result[Array[base_codec::Json], String] {
+  match raw {
+    Null => Ok([])
+    Arr(items) => {
+      if items.length() > POOL_MOVE_OPS_MOST {
+        return Err("move_ops must be an array of at most " + POOL_MOVE_OPS_MOST.to_string())
+      }
+      if role != "pool" && items.length() > 0 {
+        return Err("move_ops are only for a pool station")
+      }
+      let out : Array[base_codec::Json] = []
+      let seen_ids : Array[String] = []
+      for item in items {
+        match item { Obj(_) => (); _ => return Err("a move_op is an object") }
+        pool_only(item, ["id", "profile_id", "to_station", "to_workspace"], "move_op")?
+        let id = match jget(item, "id") {
+          Str(s) if pl_is_id(s, false) => s
+          _ => return Err("move_op: id must be an id of at most 128 characters")
+        }
+        if seen_ids.contains(id) { return Err("move_op: duplicate id " + id) }
+        seen_ids.push(id)
+        let pid = jstr(item, "profile_id")
+        if !pool_is_id(pid, true) { return Err("move_op: profile_id must be a profile id") }
+        let to_station = jstr(item, "to_station")
+        if !pool_is_station(to_station) { return Err("move_op: to_station must be a 64-hex station id") }
+        let to_workspace = jstr(item, "to_workspace")
+        if !pool_is_id(to_workspace, false) { return Err("move_op: to_workspace must be a workspace id") }
+        out.push(base_codec::json_obj([
+          ("id", base_codec::json_str(id)),
+          ("profile_id", base_codec::json_str(pid)),
+          ("to_station", base_codec::json_str(to_station)),
+          ("to_workspace", base_codec::json_str(to_workspace)),
+        ]))
+      }
+      Ok(out)
+    }
+    _ => Err("move_ops must be an array of at most " + POOL_MOVE_OPS_MOST.to_string())
+  }
+}
+
+fn pool_move_results_tail(items : Array[base_codec::Json], limit : Int) -> Array[base_codec::Json] {
+  if items.length() <= limit { return items }
+  let out : Array[base_codec::Json] = []
+  for i in (items.length() - limit)..<items.length() { out.push(items[i]) }
+  out
+}
+
+fn pool_move_result_find(items : Array[base_codec::Json], id : String) -> Option[base_codec::Json] {
+  for item in items {
+    if jstr(item, "id") == id { return Some(item) }
+  }
+  None
+}
+
+fn pool_move_result_record(pool : base_codec::Json, key : String, entry : base_codec::Json) -> Unit {
+  let id = jstr(entry, "id")
+  let next : Array[base_codec::Json] = []
+  for item in pool_array(pool, key) {
+    if jstr(item, "id") != id { next.push(item) }
+  }
+  next.push(entry)
+  base_codec::json_obj_set(obj_fields(pool), key, base_codec::json_arr(pool_move_results_tail(next, POOL_MOVE_RESULTS_KEPT)))
+}
+
+fn pool_move_done_entry(id : String, target_pid : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("state", base_codec::json_str("done")),
+    ("target_profile_id", base_codec::json_str(target_pid)),
+  ])
+}
+
+fn pool_move_failed_entry(id : String, error : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("state", base_codec::json_str("failed")),
+    ("error", base_codec::json_str(pool_clip(error, 300))),
+  ])
+}
+
+pub fn ShareHandle::is_profile_moving(self : ShareHandle, pid : String) -> Bool {
+  if pid == "" { return false }
+  let moving = self.slots_view.with_lock(fn(view) {
+    let moving = view.get(POOL_MOVING_KEY_PREFIX + pid) == Some("1")
+    moving
+  })
+  moving
+}
+
+fn Sharing::is_profile_moving_now(self : Sharing, pid : String) -> Bool {
+  if pid == "" { return false }
+  let moving = self.slots_view.with_lock(fn(view) {
+    let moving = view.get(POOL_MOVING_KEY_PREFIX + pid) == Some("1")
+    moving
+  })
+  moving
+}
+
+fn Sharing::pool_sync_moving_locks(self : Sharing) -> Unit {
+  let want : Map[String, Bool] = Map::new()
+  if self.pool_role() == "pool" {
+    let results = pool_array(self.pool, "move_results")
+    for op in pool_array(self.pool, "move_ops") {
+      let id = jstr(op, "id")
+      let pid = jstr(op, "profile_id")
+      if id != "" && pid != "" && pool_move_result_find(results, id).is_none() {
+        want.set(pid, true)
+      }
+    }
+  }
+  let to_clear : Array[String] = []
+  self.slots_view.with_lock(fn(view) {
+    for k in view.keys() {
+      if k.starts_with(POOL_MOVING_KEY_PREFIX) {
+        let pid = k.slice(POOL_MOVING_KEY_PREFIX.length(), k.length())
+        if !want.contains(pid) { to_clear.push(pid) }
+      }
+    }
+  })
+  for pid in to_clear { self.view_set(POOL_MOVING_KEY_PREFIX + pid, None) }
+  for pid in want.keys() { self.view_set(POOL_MOVING_KEY_PREFIX + pid, Some("1")) }
+}
+
+fn Sharing::emit_pool_profile_added(self : Sharing, pid : String) -> Unit {
+  match self.lending.events {
+    Some(q) => { q.push_pool_profile_added(pid); self.wake_sessions() }
+    None => ()
+  }
+}
+
+fn Sharing::emit_pool_profile_removed(self : Sharing, pid : String) -> Unit {
+  match self.lending.events {
+    Some(q) => { q.push_pool_profile_removed(pid); self.wake_sessions() }
+    None => ()
+  }
+}
+
+// Allocate a free local profile id checking both config.json and `<data>/homes/`.
+fn pool_move_free_id(w : Option[World], data : String, list : Array[base_codec::Json], wanted : String, fallback : String) -> String {
+  let base = if wanted != "" && wanted.length() <= 64 && id_chars_ok(wanted) { wanted } else { fallback }
+  let mut id = base
+  let mut n = 2
+  while true {
+    let mut taken = false
+    for p in list {
+      if jstr(p, "id") == id { taken = true; break }
+    }
+    if !taken && data != "" && sh_exists(w, data + "/homes/" + id) { taken = true }
+    if !taken { break }
+    id = base + "-" + n.to_string()
+    n += 1
+  }
+  id
+}
+
+fn Sharing::pool_move_carry_egress(self : Sharing, next : base_codec::Json, given_accepts : Array[base_codec::Json], list : Array[base_codec::Json]) -> Unit {
+  let results = pool_array(next, "move_accept_results")
+  if results.length() == 0 { return }
+  let all_accepts : Array[base_codec::Json] = []
+  for a in pool_array(self.pool, "move_accepts") { all_accepts.push(a) }
+  for a in given_accepts { all_accepts.push(a) }
+  if all_accepts.length() == 0 { return }
+  let to_add : Array[(String, base_codec::Json)] = []
+  let existing = jget(next, "account_egress")
+  for acc in all_accepts {
+    let eg = jget(acc, "egress")
+    match eg { Obj(_) => (); _ => continue }
+    match pool_move_result_find(results, jstr(acc, "id")) {
+      Some(res) if jstr(res, "state") == "done" => {
+        let pid = jstr(res, "target_profile_id")
+        if pid == "" || base_codec::json_get(existing, pid).is_some() { continue }
+        let mut already = false
+        for kv in to_add { if kv.0 == pid { already = true; break } }
+        if already { continue }
+        let mut present = false
+        for p in list { if jstr(p, "id") == pid && !borrowed_profile(p) { present = true; break } }
+        if present { to_add.push((pid, pool_clone(eg))) }
+      }
+      _ => ()
+    }
+  }
+  if to_add.length() == 0 { return }
+  let egress = pool_section(next, "account_egress")
+  for kv in to_add { base_codec::json_obj_set(egress, kv.0, kv.1) }
+}
+
+fn Sharing::pool_move_add_reach(self : Sharing, pairs : Array[(String, String)]) -> Unit {
+  if self.pool_role() != "pool" { return }
+  for op in pool_array(self.pool, "move_ops") {
+    let st = jstr(op, "to_station")
+    let ws = jstr(op, "to_workspace")
+    if st != "" && ws != "" { pairs.push((st, ws)) }
+  }
+  for acc in pool_array(self.pool, "move_accepts") {
+    let st = jstr(acc, "from_station")
+    let ws = jstr(acc, "from_workspace")
+    if st != "" && ws != "" { pairs.push((st, ws)) }
+  }
+}
+
+// Target side: accept an incoming peer `share.poolTake` request.
+fn Sharing::serve_pool_take(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, request : base_codec::Json) -> Result[base_codec::Json, String] {
+  if self.pool_role() != "pool" { return Err(pool_move_perm_err("machine is not a pool host")) }
+  if self.pool_read_error.is_some() { return Err("pool state is unreadable on target") }
+  let caller_ws = if req.outside {
+    let as_ws = jstr(request, "as")
+    if !pool_is_id(as_ws, false) { return Err(pool_move_perm_err("a cross-workspace pool move requires workspace as")) }
+    if self.rosters.home == "" || req.workspace != self.rosters.home {
+      return Err(pool_move_perm_err("move target is not in that workspace"))
+    }
+    as_ws
+  } else {
+    req.workspace
+  }
+  let move_id = jstr(request, "move_id")
+  if !pl_is_id(move_id, false) { return Err(pool_move_perm_err("invalid move_id")) }
+  let mut matched : Option[base_codec::Json] = None
+  for acc in pool_array(self.pool, "move_accepts") {
+    if jstr(acc, "id") == move_id && jstr(acc, "from_station") == req.peer && jstr(acc, "from_workspace") == caller_ws {
+      matched = Some(acc)
+      break
+    }
+  }
+  let accept = match matched {
+    Some(a) => a
+    None => return Err("move accept is not armed for this peer")
+  }
+  // Idempotent replay FIRST so refreshed tokens on the target are never overwritten.
+  match pool_move_result_find(pool_array(self.pool, "move_accept_results"), move_id) {
+    Some(res) if jstr(res, "state") == "done" => {
+      let local_id = jstr(res, "target_profile_id")
+      if local_id != "" && profile_by_id_disk(self.data, local_id).is_some() {
+        return Ok(base_codec::json_obj([
+          ("taken", base_codec::json_bool(true)),
+          ("profile_id", base_codec::json_str(local_id)),
+        ]))
+      }
+      return Err(pool_move_perm_err("target profile from completed move is no longer present"))
+    }
+    Some(res) if jstr(res, "state") == "failed" => {
+      return Err(pool_move_perm_err(jstr(res, "error")))
+    }
+    _ => ()
+  }
+  let source_pid = jstr(request, "profileId")
+  if source_pid == "" || source_pid != jstr(accept, "source_profile_id") {
+    return Err(pool_move_perm_err("source_profile_id mismatch"))
+  }
+  let given = match jget(request, "profile") {
+    Obj(f) => base_codec::json_obj(f)
+    _ => return Err(pool_move_perm_err("missing profile"))
+  }
+  if nonportable_acp(given) { return Err(pool_move_perm_err("station.share.acpLocalOnly")) }
+  if borrowed_profile(given) || jtrue(given, "machine") {
+    return Err(pool_move_perm_err("only an owned profile can be moved between pools"))
+  }
+  if !subscription(given) {
+    return Err(pool_move_perm_err("only a subscription can be moved between pools"))
+  }
+  let rt = jstr(given, "runtime")
+  if !pool_move_runtime_ok(rt) {
+    return Err(pool_move_perm_err("unsupported runtime"))
+  }
+  let accept_rt = jstr(accept, "runtime")
+  if accept_rt != "" && accept_rt != rt {
+    return Err(pool_move_perm_err("runtime mismatch"))
+  }
+  let files = match sign_ins_of(given, jget(request, "credentials")) {
+    Ok(fs) => fs
+    Err(e) => return Err(pool_move_perm_err(e))
+  }
+  if files.length() == 0 {
+    return Err(pool_move_perm_err("missing sign-in files"))
+  }
+  let list = config_profiles_disk(self.data)
+  let incoming_email = station_common::ascii_lower(jscase::trim(jstr(request, "email")))
+  if rt != "codex" && incoming_email != "" {
+    for p in list {
+      if borrowed_profile(p) || jstr(p, "runtime") != rt { continue }
+      match email_of(w, self.data, p, cache=Some(self.slots.email_cache)) {
+        Some(em) if station_common::ascii_lower(jscase::trim(em)) == incoming_email => {
+          return Err(pool_move_perm_err("target pool already has an account for " + incoming_email))
+        }
+        _ => ()
+      }
+    }
+  }
+  if same_codex_account(w, self.data, list, given, jget(request, "credentials")).is_some() {
+    return Err(pool_move_perm_err("target pool already has this Codex account"))
+  }
+  let eg = jget(accept, "egress")
+  let has_egress = eg is Obj(_)
+  if jtrue(self.pool, "egress_strict") && !has_egress {
+    return Err(pool_move_perm_err("egress_strict requires egress binding on target pool"))
+  }
+  let fallback = "moved-" + (if move_id.length() > 8 { move_id.slice(0, 8) } else { move_id })
+  let local_id = pool_move_free_id(w, self.data, list, source_pid, fallback)
+  // Pre-install account_egress BEFORE writing config.json so no leak window exists.
+  if has_egress {
+    let egress = pool_section(self.pool, "account_egress")
+    base_codec::json_obj_set(egress, local_id, pool_clone(eg))
+    if !self.write_pool(w, self.pool) {
+      remove_key(egress, local_id)
+      return Err("could not persist target egress binding")
+    }
+    self.publish_pool_egress()
+  }
+  write_sign_ins(w, self.data + "/homes/" + local_id, files)?
+  let made : Array[(String, base_codec::Json)] = []
+  for kv in obj_fields(portable_moving(given)) {
+    let k = kv.0
+    if k == "share" || k == "withheld" || k == "enabled" || k == "disabled" || k == "machine" { continue }
+    made.push(kv)
+  }
+  base_codec::json_obj_set(made, "id", base_codec::json_str(local_id))
+  base_codec::json_obj_set(made, "home", base_codec::json_str("homes/" + local_id))
+  base_codec::json_obj_set(made, "access", jget(given, "access"))
+  if rt != "copilot" {
+    base_codec::json_obj_set(made, "env", base_codec::json_obj([]))
+  } else if base_codec::json_obj_get(made, "env").is_none() {
+    base_codec::json_obj_set(made, "env", base_codec::json_obj([]))
+  }
+  let new_profile = base_codec::json_obj(made)
+  self.link_home(w, new_profile)
+  update_profiles(w, self.data, fn(l : Array[base_codec::Json]) -> Result[Array[base_codec::Json], String] {
+    for x in l { if jstr(x, "id") == local_id { return Ok(l) } }
+    l.push(new_profile)
+    Ok(l)
+  })?
+  pool_move_result_record(self.pool, "move_accept_results", pool_move_done_entry(move_id, local_id))
+  self.save_pool(w)
+  sh_log(w, "share: pool account moved in as " + local_id + " (move " + move_id + ")")
+  self.emit_pool_profile_added(local_id)
+  Ok(base_codec::json_obj([
+    ("taken", base_codec::json_bool(true)),
+    ("profile_id", base_codec::json_str(local_id)),
+  ]))
+}
+
+fn Sharing::pool_move_delay(self : Sharing, now : Int64) -> Int64 {
+  if self.pool_role() != "pool" { return -1L }
+  let results = pool_array(self.pool, "move_results")
+  let mut best = -1L
+  for op in pool_array(self.pool, "move_ops") {
+    let id = jstr(op, "id")
+    if id == "" || pool_move_result_find(results, id).is_some() || self.pool_moves_inflight.contains(id) { continue }
+    let left = match self.pool_move_retries.get(id) {
+      Some((next_at, _)) => if next_at > now { next_at - now } else { 0L }
+      None => 0L
+    }
+    if best < 0L || left < best { best = left }
+  }
+  best
+}
+
+fn Sharing::pool_moves_drive(self : Sharing, w : Option[World], now : Int64) -> Unit {
+  self.pool_sync_moving_locks()
+  if self.pool_role() != "pool" {
+    self.pool_move_retries.clear()
+    return
+  }
+  if !self.rosters.known || self.rosters.station == "" { return }
+  let results = pool_array(self.pool, "move_results")
+  let ops = pool_array(self.pool, "move_ops")
+  let active_ids : Map[String, Bool] = Map::new()
+  for op in ops { active_ids.set(jstr(op, "id"), true) }
+  let stale_retries : Array[String] = []
+  for id in self.pool_move_retries.keys() {
+    if !active_ids.contains(id) || pool_move_result_find(results, id).is_some() { stale_retries.push(id) }
+  }
+  for id in stale_retries { let _ = self.pool_move_retries.remove(id) }
+  let mut dirty = false
+  for raw in ops {
+    let id = jstr(raw, "id")
+    let pid = jstr(raw, "profile_id")
+    let to_st = jstr(raw, "to_station")
+    let to_ws = jstr(raw, "to_workspace")
+    if id == "" || pool_move_result_find(results, id).is_some() || self.pool_moves_inflight.contains(id) { continue }
+    match self.pool_move_retries.get(id) {
+      Some((next_at, _)) if now < next_at => continue
+      _ => ()
+    }
+    let fail = fn(msg : String) -> Unit {
+      pool_move_result_record(self.pool, "move_results", pool_move_failed_entry(id, msg))
+      let _ = self.pool_move_retries.remove(id)
+      dirty = true
+    }
+    let p = match profile_by_id_disk(self.data, pid) { Some(x) => x; None => { fail("no such profile on this station"); continue } }
+    if borrowed_profile(p) || jtrue(p, "machine") || nonportable_acp(p) || !subscription(p) {
+      fail("only an owned subscription can be moved between pools")
+      continue
+    }
+    let rt = jstr(p, "runtime")
+    if !pool_move_runtime_ok(rt) {
+      fail("unsupported runtime")
+      continue
+    }
+    let home = home_of(self.data, p)
+    let creds : Array[(String, base_codec::Json)] = []
+    let mut read_err = ""
+    for name in sign_in_files(p) {
+      let path = match own_file(home, name) { Some(fp) => fp; None => continue }
+      match sh_read(w, path) {
+        Ok(t) => creds.push((name, base_codec::json_str(base_codec::base64_encode(t.to_bytes()))))
+        Err(e) => { read_err = e; break }
+      }
+    }
+    if read_err != "" { fail("could not read sign-in files: " + read_err); continue }
+    if creds.length() == 0 { fail("missing sign-in files"); continue }
+    let email = email_of(w, self.data, p, cache=Some(self.slots.email_cache)).unwrap_or("")
+    let given = obj_fields(portable_moving(p))
+    base_codec::json_obj_set(given, "access", jget(p, "access"))
+    let req_fields : Array[(String, base_codec::Json)] = [
+      ("method", base_codec::json_str("share.poolTake")),
+      ("move_id", base_codec::json_str(id)),
+      ("profileId", base_codec::json_str(pid)),
+      ("profile", base_codec::json_obj(given)),
+      ("email", if email == "" { base_codec::json_null() } else { base_codec::json_str(email) }),
+      ("credentials", base_codec::json_obj(creds)),
+    ]
+    let my_ws = self.rosters.home
+    if my_ws != "" && to_ws != my_ws {
+      req_fields.push(("from", base_codec::json_str(my_ws)))
+      req_fields.push(("as", base_codec::json_str(my_ws)))
+    }
+    let op = PoolMoveOp::{ id: id, profile_id: pid, to_station: to_st, to_workspace: to_ws }
+    self.pool_moves_inflight.set(id, true)
+    self.ask(to_st, Some(to_ws), base_codec::json_obj(req_fields), PoolMoveAsked(op))
+  }
+  if dirty {
+    self.save_pool(w)
+    self.pool_sync_moving_locks()
+  }
+}
+
+fn pool_move_remove_home(data : String, pid : String) -> Unit {
+  if data == "" || pid == "" || pid == "." || pid == ".." || pid.contains("/") || pid.contains("..") { return }
+  let homes_dir = data + "/homes"
+  let target = homes_dir + "/" + pid
+  match (real(homes_dir), real(target)) {
+    (Some(hr), Some(tr)) if tr == hr + "/" + pid => {
+      let _ = remove_tree_under_root(hr, tr)
+    }
+    _ => ()
+  }
+}
+
+fn Sharing::pool_move_answered(self : Sharing, w : Option[World], op : PoolMoveOp, result : Result[host_mesh::PeerAnswer, String], unreached : Bool) -> Unit {
+  let _ = unreached
+  let _ = self.pool_moves_inflight.remove(op.id)
+  if self.pool_role() != "pool" { return }
+  if pool_move_result_find(pool_array(self.pool, "move_results"), op.id).is_some() { return }
+  let mut still_armed = false
+  for raw in pool_array(self.pool, "move_ops") {
+    if jstr(raw, "id") == op.id { still_armed = true; break }
+  }
+  match result {
+    Ok(answer) => {
+      let json = answer.json()
+      let target_pid = jstr(json, "profile_id")
+      if !jtrue(json, "taken") || target_pid == "" {
+        if still_armed {
+          let prev_delay = match self.pool_move_retries.get(op.id) { Some((_, d)) => d; None => 0L }
+          let next_delay = if prev_delay <= 0L { POOL_MOVE_RETRY_BASE_MS } else if prev_delay * 2L > POOL_MOVE_RETRY_MAX_MS { POOL_MOVE_RETRY_MAX_MS } else { prev_delay * 2L }
+          self.pool_move_retries.set(op.id, (sh_now(w) + next_delay, next_delay))
+        }
+        return
+      }
+      // Target accepted and persisted the account; remove source even if op was cancelled while in flight
+      // to prevent the same subscription from staying active on both pool machines.
+      let mut removed_share = ""
+      match update_profiles(w, self.data, fn(list : Array[base_codec::Json]) -> Result[Array[base_codec::Json], String] {
+        let out : Array[base_codec::Json] = []
+        for x in list {
+          if jstr(x, "id") == op.profile_id && !borrowed_profile(x) {
+            removed_share = jstr(jget(x, "share"), "id")
+          } else {
+            out.push(x)
+          }
+        }
+        Ok(out)
+      }) {
+        Ok(_) => ()
+        Err(e) => {
+          sh_log(w, "share: pool account moved to " + target_pid + " but source removal failed: " + e)
+          let prev_delay = match self.pool_move_retries.get(op.id) { Some((_, d)) => d; None => 0L }
+          let next_delay = if prev_delay <= 0L { POOL_MOVE_RETRY_BASE_MS } else if prev_delay * 2L > POOL_MOVE_RETRY_MAX_MS { POOL_MOVE_RETRY_MAX_MS } else { prev_delay * 2L }
+          self.pool_move_retries.set(op.id, (sh_now(w) + next_delay, next_delay))
+          return
+        }
+      }
+      if removed_share != "" {
+        let _ = self.state.hosted.remove(removed_share)
+        self.clear_hosted_slots_for_share(sh_now(w), removed_share)
+        let _ = self.state.save(w, self.data)
+      }
+      pool_move_remove_home(self.data, op.profile_id)
+      pool_move_result_record(self.pool, "move_results", pool_move_done_entry(op.id, target_pid))
+      let _ = self.pool_move_retries.remove(op.id)
+      self.save_pool(w)
+      self.pool_sync_moving_locks()
+      self.emit_pool_profile_removed(op.profile_id)
+      sh_log(w, "share: pool account moved out: " + op.profile_id + " -> " + short_id(op.to_station) + "/" + target_pid)
+      self.pass(w)
+    }
+    Err(e) => {
+      if !still_armed {
+        let _ = self.pool_move_retries.remove(op.id)
+        self.pool_sync_moving_locks()
+        self.pass(w)
+        return
+      }
+      if pool_move_is_perm(e) || e.contains("unknown share request") || e.contains("not answered across workspaces") || host_mesh::peer_sync_unavailable(e) {
+        pool_move_result_record(self.pool, "move_results", pool_move_failed_entry(op.id, pool_move_strip_perm(e)))
+        let _ = self.pool_move_retries.remove(op.id)
+        self.save_pool(w)
+        self.pool_sync_moving_locks()
+        self.pass(w)
+        sh_log(w, "share: pool account move permanently failed: " + op.id + ": " + e)
+      } else {
+        let prev_delay = match self.pool_move_retries.get(op.id) { Some((_, d)) => d; None => 0L }
+        let next_delay = if prev_delay <= 0L { POOL_MOVE_RETRY_BASE_MS } else if prev_delay * 2L > POOL_MOVE_RETRY_MAX_MS { POOL_MOVE_RETRY_MAX_MS } else { prev_delay * 2L }
+        self.pool_move_retries.set(op.id, (sh_now(w) + next_delay, next_delay))
+        sh_log(w, "share: pool account move will retry: " + op.id + ": " + e)
+      }
+    }
+  }
+}

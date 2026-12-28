@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import wsPkg from "../../../../station/node_modules/ws/index.js";
+import { threadTsOf } from "./fake-comma.ts";
 import { binOf, closers, given, pair, readJson, rows, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 const { WebSocketServer } = wsPkg;
 
@@ -119,7 +120,6 @@ test("a Comma Task asked to run on the other host runs there, asks Comma through
   await given("Comma connected", () => comma.of("task.hello").length > 0 || null, log);
 
   // Invited to run on the target: its session there, kept on the relay as handed there.
-  const { threadTsOf } = await import("../../../../station/src/comma/tasks.ts");
   const ts = threadTsOf("cnv_1");
   const key = `cm@${a.id}:TASK:${ts}`;
   const invited = await comma.request("task.invite", { task: "cnv_1", start: { requester: "u_ada", runtime: "claude", station: b.id } }, log);

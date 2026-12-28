@@ -1,0 +1,455 @@
+// What a station's kept parts ask SQLite again as its overview moves, on real SQLite (`sqlite_shell`): a part is held
+// under what the overview's triggers may have written of its station and its own column's (or profile's) generation,
+// so an overview this core projects itself asks again only the columns it set, of its profiles only those that differ;
+// whatever cannot be told (a profile's `id` twice, no overview before, a projection not known made, a trigger's write,
+// a raw statement, a rollback, a lost deferred commit, a deletion, a read-only handle) asks again (fails closed). A chat's
+// agent's own profile is parsed once across chats opened while its text stands, what is shown over it put on each time,
+// and its attention is kept by what it is made of, each read as kept.
+
+import "base_codec"
+import "effect"
+import "outbox"
+import "present"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn cg_profile(id : String, used : Int, name : String = "Lin") -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)), ("name", base_codec::json_str(name)), ("runtime", base_codec::json_str("claude")),
+    ("models", base_codec::json_arr([base_codec::json_str("claude-opus-5-5")])),
+    ("quota", base_codec::json_obj([
+      ("state", base_codec::json_str("ok")),
+      ("windows", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("5h")), ("minutes", base_codec::json_int(300)), ("usedPercent", base_codec::json_int(used))])])),
+    ])),
+  ])
+}
+
+fn cg_doc(id : String, profiles : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)), ("name", base_codec::json_str("Station " + id)),
+    ("slackUsers", base_codec::json_arr([base_codec::json_str("U1")])),
+    ("counts", base_codec::json_obj([("running", base_codec::json_int(1))])),
+    ("automaticDecisions", base_codec::json_bool(false)), ("stateText", base_codec::json_str("idle")),
+    ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("station")), ("version", base_codec::json_str("1"))])])),
+    ("builtAt", base_codec::json_int(1)),
+    ("profiles", base_codec::json_arr(profiles)),
+  ])
+}
+
+fn cg_two() -> Array[base_codec::Json] {
+  [cg_profile("p1", 10), cg_profile("p2", 20)]
+}
+
+/// Station A's events (the core's own) and station B's, both with profiles `p1` and `p2`, on one account database.
+fn cg_setup(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> (ClientCore, StationEvents, StationEvents) {
+  let core = sqc_core(rt, sh, name)
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    stream_k: fn(_p, _h, _c, _k) -> Unit { () },
+  }
+  let b = StationEvents::new("ws", RPG_B, core.db, ob, tr)
+  rpg_tell(core.events, "overview", base_codec::json_stringify(cg_doc("a", cg_two())))
+  rpg_tell(b, "overview", base_codec::json_stringify(cg_doc("b", cg_two())))
+  if !core.db.verified_tables.contains("station_part_made") || !store::row_cache_trusted(core.db) {
+    panic("station part col gen: projections written directly on a trusted handle")
+  }
+  (core, core.events, b)
+}
+
+/// One part read, as how many statements it asked and its text (`""` where none); panics where it is not kept.
+fn cg_read(sh : sqlite_shell::SqliteShell, db : sql::Sql, station : String, column : String, profile : Option[String] = None) -> (Int, String) {
+  let from = sh.ran.length()
+  let (text, kept) = rpg_source(db, station, column, profile)
+  if !kept { panic("station part col gen: " + station + " " + column + " not kept") }
+  (sh.ran.length() - from, text.unwrap_or(""))
+}
+
+fn cg_asks(sh : sqlite_shell::SqliteShell, db : sql::Sql, station : String, column : String, profile : Option[String] = None) -> Int {
+  cg_read(sh, db, station, column, profile~).0
+}
+
+fn cg_profiles_patch(ev : StationEvents, p : base_codec::Json) -> Unit {
+  rpg_tell(ev, "overview-patch", base_codec::json_stringify(base_codec::json_obj([("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([p]))]))])))
+}
+
+fn cg_run(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> Unit {
+  match db.run(stmt, params~) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("station part col gen: " + stmt + ": " + e.message)
+  }
+}
+
+fn cg_fields(doc : base_codec::Json) -> Array[(String, base_codec::Json)] {
+  match doc {
+    base_codec::Json::Obj(fs) => fs
+    _ => panic("station part col gen: an overview is an object")
+  }
+}
+
+/// `value` written as `upsert_overview_with_parts` writes it in its own burst: the revisions read before it (less those
+/// `drop` names), the overview before told as `prev`.
+fn cg_upsert(db : sql::Sql, station : String, value : base_codec::Json, prev : Option[Array[(String, base_codec::Json)]], drop : Array[String] = []) -> Unit {
+  match sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+    let (before, _) = store::station_part_revisions(tx, station)
+    for col in drop { let _ = before.remove(col) }
+    match store::upsert_overview_with_parts(tx, station, value, base_codec::json_stringify(value), before, None, prev, sql_station_overview_upsert()) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      _ => sql::SqlResult::Ok(())
+    }
+  }) {
+    sql::SqlResult::Err(e) => panic("station part col gen: upsert: " + e.to_string())
+    _ => ()
+  }
+}
+
+test "real SQLite: a station's overview patches ask again only the parts made of what they moved" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, a, _) = cg_setup(rt, sh, "cg-volatile")
+  let db = core.db
+  let steps = RpgSteps::new()
+  let parts = [("chat", None), ("profiled", None), ("profiles", Some("p1")), ("profiles", Some("p2")), ("part", None), ("row", None), ("software", None), ("settings", None)]
+  for st in [RPG_A, RPG_B] {
+    for c in parts { steps.expect(st + " first " + c.0, cg_asks(sh, db, st, c.0, profile=c.1), 1) }
+  }
+  let after = fn(label : String, moved : Array[String]) -> Unit {
+    for c in parts {
+      let name = c.0 + (match c.1 { Some(id) => "(" + id + ")"; None => "" })
+      steps.expect(label + ": A " + name, cg_asks(sh, db, RPG_A, c.0, profile=c.1), if moved.contains(c.0) { 1 } else { 0 })
+      steps.expect(label + ": B " + name, cg_asks(sh, db, RPG_B, c.0, profile=c.1), 0)
+    }
+  }
+  rpg_patch(a, [("counts", base_codec::json_obj([("running", base_codec::json_int(2))]))])
+  after("counts", ["part", "row"])
+  rpg_patch(a, [("stateText", base_codec::json_str("busy"))])
+  after("stateText", [])
+  rpg_patch(a, [("builtAt", base_codec::json_int(2))])
+  after("builtAt", ["software"])
+  steps.check(cg_read(sh, db, RPG_A, "software").1.contains("\"builtAt\":2"), "the new software part read")
+  rpg_patch(a, [("automaticDecisions", base_codec::json_bool(true))])
+  after("automaticDecisions", ["settings"])
+  rpg_patch(a, [("slackUsers", base_codec::json_arr([base_codec::json_str("U1"), base_codec::json_str("U2")]))])
+  after("slackUsers", ["part", "chat"])
+  steps.check(cg_read(sh, db, RPG_A, "chat").1.contains("U2"), "the new chat part read")
+  steps.done("volatile patches")
+  sh.dispose()
+}
+
+test "real SQLite: a profile changed, added or removed asks again that profile alone and the profiles' summary" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, a, _) = cg_setup(rt, sh, "cg-profiles")
+  let db = core.db
+  let steps = RpgSteps::new()
+  for c in [("chat", None), ("profiled", None), ("profiles", Some("p1")), ("profiles", Some("p2"))] {
+    let _ = cg_asks(sh, db, RPG_A, c.0, profile=c.1)
+    let _ = cg_asks(sh, db, RPG_B, c.0, profile=c.1)
+  }
+  let check = fn(label : String, moved : String, has : String) -> Unit {
+    let other = if moved == "p1" { "p2" } else { "p1" }
+    let (n, text) = cg_read(sh, db, RPG_A, "profiles", profile=Some(moved))
+    steps.expect(label + ": " + moved + " asked again", n, 1)
+    steps.check(if has == "" { text == "" } else { text.contains(has) }, label + ": " + moved + " read anew (" + text + ")")
+    steps.expect(label + ": " + other + " kept", cg_asks(sh, db, RPG_A, "profiles", profile=Some(other)), 0)
+    steps.expect(label + ": the profiles' summary asked again", cg_asks(sh, db, RPG_A, "profiled"), 1)
+    steps.expect(label + ": chat kept", cg_asks(sh, db, RPG_A, "chat"), 0)
+    steps.expect(label + ": B's p1 kept", cg_asks(sh, db, RPG_B, "profiles", profile=Some("p1")), 0)
+    steps.expect(label + ": B's p2 kept", cg_asks(sh, db, RPG_B, "profiles", profile=Some("p2")), 0)
+  }
+  cg_profiles_patch(a, cg_profile("p2", 50, name="Lin-50"))
+  check("p2's quota", "p2", "\"usedPercent\":50")
+  rpg_patch(a, [("profiles", base_codec::json_arr([cg_profile("p1", 10)]))])
+  check("p2 removed", "p2", "")
+  rpg_patch(a, [("profiles", base_codec::json_arr([cg_profile("p1", 10), cg_profile("p2", 60)]))])
+  check("p2 added", "p2", "\"usedPercent\":60")
+  cg_profiles_patch(a, cg_profile("p1", 70, name="Lin-70"))
+  check("p1's quota", "p1", "\"usedPercent\":70")
+  rpg_patch(a, [("profiles", base_codec::json_arr([cg_profile("p2", 60)]))])
+  check("p1 removed", "p1", "")
+  rpg_patch(a, [("profiles", base_codec::json_arr([cg_profile("p1", 80), cg_profile("p2", 60)]))])
+  check("p1 added", "p1", "\"usedPercent\":80")
+  // An overview told whole (its fields before taken as kept): the same.
+  rpg_tell(a, "overview", base_codec::json_stringify(cg_doc("a", [cg_profile("p1", 80), cg_profile("p2", 65, name="Lin-65")])))
+  check("p2 told whole", "p2", "\"usedPercent\":65")
+  rpg_tell(a, "overview", base_codec::json_stringify(cg_doc("a", [cg_profile("p1", 85, name="Lin-85"), cg_profile("p2", 65, name="Lin-65")])))
+  check("p1 told whole", "p1", "\"usedPercent\":85")
+  steps.done("profiles")
+  sh.dispose()
+}
+
+test "real SQLite: what cannot be told of a station's profiles or parts asks them again (fails closed)" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, a, _) = cg_setup(rt, sh, "cg-closed")
+  let db = core.db
+  let steps = RpgSteps::new()
+  let warm = fn() -> Unit {
+    for st in [RPG_A, RPG_B] {
+      for c in [("chat", None), ("profiles", Some("p1")), ("profiles", Some("p2"))] { let _ = cg_asks(sh, db, st, c.0, profile=c.1) }
+    }
+  }
+  warm()
+  // A profile's `id` said twice: every profile of the station asked again, the other station's kept.
+  rpg_patch(a, [("profiles", base_codec::json_arr([cg_profile("p1", 10), cg_profile("p2", 20), cg_profile("p2", 99)]))])
+  steps.expect("an id twice: p1 asked again", cg_asks(sh, db, RPG_A, "profiles", profile=Some("p1")), 1)
+  steps.check(cg_read(sh, db, RPG_A, "profiles", profile=Some("p2")).1.contains("\"usedPercent\":20"), "an id twice: the first read, as SQLite reads it")
+  steps.expect("an id twice: B kept", cg_asks(sh, db, RPG_B, "profiles", profile=Some("p1")), 0)
+  rpg_patch(a, [("profiles", base_codec::json_arr(cg_two()))])
+  steps.expect("an id twice before: p1 asked again", cg_asks(sh, db, RPG_A, "profiles", profile=Some("p1")), 1)
+  warm()
+  // Written as `upsert_overview_with_parts` writes it: told the overview before, the profile alike kept...
+  cg_upsert(db, RPG_A, cg_doc("a", [cg_profile("p1", 10), cg_profile("p2", 30)]), Some(cg_fields(cg_doc("a", cg_two()))))
+  steps.expect("told the overview before: p1 kept", cg_asks(sh, db, RPG_A, "profiles", profile=Some("p1")), 0)
+  steps.expect("told the overview before: p2 asked again", cg_asks(sh, db, RPG_A, "profiles", profile=Some("p2")), 1)
+  steps.expect("told the overview before: chat kept", cg_asks(sh, db, RPG_A, "chat"), 0)
+  // ... with none told, every profile of the station asked again.
+  cg_upsert(db, RPG_A, cg_doc("a", [cg_profile("p1", 10), cg_profile("p2", 31)]), None)
+  steps.expect("no overview before: p1 asked again", cg_asks(sh, db, RPG_A, "profiles", profile=Some("p1")), 1)
+  steps.expect("no overview before: B kept", cg_asks(sh, db, RPG_B, "profiles", profile=Some("p1")), 0)
+  // ... and where the profiles' projection is not known made (its revision not read), the same.
+  cg_upsert(db, RPG_A, cg_doc("a", [cg_profile("p1", 10), cg_profile("p2", 32)]), Some(cg_fields(cg_doc("a", [cg_profile("p1", 10), cg_profile("p2", 31)]))), drop=["profiles"])
+  steps.expect("profiles not known made: p1 asked again", cg_asks(sh, db, RPG_A, "profiles", profile=Some("p1")), 1)
+  steps.check(cg_read(sh, db, RPG_A, "profiles", profile=Some("p2")).1.contains("\"usedPercent\":32"), "profiles not known made: p2 read anew")
+  warm()
+  // An overview written as an older core writes it, its triggers projecting it: that station's parts asked again alone.
+  let gen = db.table_generation("station")
+  let older = base_codec::json_stringify(cg_doc("a", [cg_profile("p1", 11), cg_profile("p2", 32)]))
+  cg_run(db, sql_station_overview_upsert(), [base_codec::json_str(RPG_A), base_codec::json_str(older)])
+  store::station_overview_row_written(db, RPG_A, gen)
+  steps.expect("a trigger's write: A's chat asked again", cg_asks(sh, db, RPG_A, "chat"), 1)
+  steps.check(cg_read(sh, db, RPG_A, "profiles", profile=Some("p1")).1.contains("\"usedPercent\":11"), "a trigger's write: A's p1 read anew")
+  steps.expect("a trigger's write: B's chat kept", cg_asks(sh, db, RPG_B, "chat"), 0)
+  steps.expect("a trigger's write: B's p1 kept", cg_asks(sh, db, RPG_B, "profiles", profile=Some("p1")), 0)
+  // Raw statements on either table, or on the station's row: every station's asked again.
+  let pa = [base_codec::json_str(RPG_A)]
+  // (a table's own write asks again what is kept of it; the station's row, of both)
+  for raw in [
+    ("UPDATE station_part_profiles SET profiles = json_set(profiles, '$.p1.name', 'raw') WHERE address = ?", 1, 0),
+    ("UPDATE station_part SET chat = '{\"raw\":1}' WHERE address = ?", 0, 1),
+    ("UPDATE station SET confirmed = 1 WHERE address = ? AND kind = 'overview'", 1, 1),
+  ] {
+    warm()
+    cg_run(db, raw.0, pa)
+    let label = "raw " + raw.0.slice(0, 32)
+    steps.expect(label + ": A's p1", cg_asks(sh, db, RPG_A, "profiles", profile=Some("p1")), raw.1)
+    steps.expect(label + ": A's chat", cg_asks(sh, db, RPG_A, "chat"), raw.2)
+    steps.expect(label + ": B's p1", cg_asks(sh, db, RPG_B, "profiles", profile=Some("p1")), raw.1)
+    steps.expect(label + ": B's chat", cg_asks(sh, db, RPG_B, "chat"), raw.2)
+  }
+  steps.check(cg_read(sh, db, RPG_A, "profiles", profile=Some("p1")).1.contains("\"name\":\"raw\""), "a raw write read")
+  steps.check(cg_read(sh, db, RPG_A, "chat").1 == "{\"raw\":1}", "a raw part write read")
+  // A rollback.
+  warm()
+  let lost = sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+    match tx.run("UPDATE station_part_profiles SET profiles = json_set(profiles, '$.p1.name', 'rolled') WHERE address = ?", params=pa) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    steps.check(cg_read(sh, tx.db, RPG_A, "profiles", profile=Some("p1")).1.contains("rolled"), "the transaction's own write read")
+    sql::SqlResult::Err(shell::ShellError::{ message: "abandoned" })
+  })
+  steps.check(lost is sql::SqlResult::Err(_), "the burst rolled back")
+  let (rolled, rolled_text) = cg_read(sh, db, RPG_A, "profiles", profile=Some("p1"))
+  steps.check(rolled == 1 && rolled_text.contains("\"name\":\"raw\""), "a rollback: asked again, the committed profile read")
+  // A deferred commit lost.
+  let noop = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }
+  match db.run_soon("UPDATE station_part_profiles SET profiles = json_set(profiles, '$.p1.name', 'soon') WHERE address = ?", pa, noop) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  steps.check(cg_read(sh, db, RPG_A, "profiles", profile=Some("p1")).1.contains("soon"), "the deferred write read before its commit")
+  sh.fail_commits = 1
+  steps.check(db.flush_soon() is sql::SqlResult::Err(_), "the deferred commit fails")
+  let (soon, soon_text) = cg_read(sh, db, RPG_A, "profiles", profile=Some("p1"))
+  steps.check(soon == 1 && soon_text.contains("\"name\":\"raw\""), "a lost commit: asked again, the committed profile read")
+  // A read-only handle holds nothing; writable again, held once more.
+  warm()
+  db.set_read_only(true)
+  steps.expect("read-only: asked each time", cg_asks(sh, db, RPG_A, "profiles", profile=Some("p1")) + cg_asks(sh, db, RPG_A, "profiles", profile=Some("p1")), 2)
+  db.set_read_only(false)
+  steps.expect("writable again: asked once", cg_asks(sh, db, RPG_A, "profiles", profile=Some("p1")) + cg_asks(sh, db, RPG_A, "profiles", profile=Some("p1")), 1)
+  // A part's row or the station's deleted: never read as kept after.
+  warm()
+  cg_run(db, "DELETE FROM station_part_profiles WHERE address = ?", pa)
+  steps.check(rpg_source(db, RPG_A, "profiles", Some("p1")).1 == false, "its profiles' row deleted: read of the overview")
+  cg_run(db, "DELETE FROM station_part WHERE address = ?", pa)
+  steps.check(rpg_source(db, RPG_A, "chat", None).1 == false, "its hot row deleted: read of the overview")
+  let pb = [base_codec::json_str(RPG_B)]
+  cg_run(db, "DELETE FROM station WHERE address = ? AND kind = 'overview'", pb)
+  steps.check(rpg_source(db, RPG_B, "profiles", Some("p1")) is (None, false), "the station deleted: none read")
+  steps.check(rpg_source(db, RPG_B, "chat", None) is (None, false), "the station deleted: no chat read")
+  steps.done("fails closed")
+  sh.dispose()
+}
+
+test "real SQLite: a station's row and software parts read together are each held under their own generation" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, a, b) = cg_setup(rt, sh, "cg-preload")
+  let db = core.db
+  let steps = RpgSteps::new()
+  let both = [RPG_A, RPG_B]
+  for st in both { for col in ["row", "software"] { let _ = cg_asks(sh, db, st, col) } }
+  // (both stations' software moved, then their rows, each at a generation of its own: read together in one statement)
+  for ev in [a, b] { rpg_patch(ev, [("builtAt", base_codec::json_int(5))]) }
+  for ev in [a, b] { rpg_patch(ev, [("counts", base_codec::json_obj([("running", base_codec::json_int(3))]))]) }
+  let at = sh.ran.length()
+  store::preload_station_row_parts(db, both)
+  steps.expect("both read together", sh.ran.length() - at, 1)
+  for st in both {
+    steps.expect(st + "'s row held", cg_asks(sh, db, st, "row"), 0)
+    steps.expect(st + "'s software held", cg_asks(sh, db, st, "software"), 0)
+  }
+  // Software alone moved: it is asked again, never taken as held under the row's generation.
+  rpg_patch(a, [("builtAt", base_codec::json_int(6))])
+  store::preload_station_row_parts(db, both)
+  steps.expect("A's row still held", cg_asks(sh, db, RPG_A, "row"), 0)
+  let (sw, sw_text) = cg_read(sh, db, RPG_A, "software")
+  steps.check(sw == 1 && sw_text.contains("\"builtAt\":6"), "A's software asked again and read anew: " + sw_text)
+  // The row alone moved: its software stays held.
+  for ev in [a, b] { rpg_patch(ev, [("counts", base_codec::json_obj([("running", base_codec::json_int(4))]))]) }
+  store::preload_station_row_parts(db, both)
+  for st in both { steps.expect(st + "'s software still held", cg_asks(sh, db, st, "software"), 0) }
+  steps.check(cg_read(sh, db, RPG_A, "row").1.contains("\"running\":4"), "A's new row read")
+  steps.done("row and software")
+  sh.dispose()
+}
+
+test "real SQLite: a chat's agent's own profile is parsed once across chats opened, what is shown over it put on each time" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, a, _) = cg_setup(rt, sh, "cg-reader")
+  let steps = RpgSteps::new()
+  let part = base_codec::json_obj([("slackUsers", base_codec::json_arr([]))])
+  let open = fn() -> base_codec::Json { (core.chat_profile_reader(RPG_A, part))("p1") }
+  let first = open()
+  steps.check(present::cj_text(first, "id") == Some("p1"), "the profile read")
+  steps.expect("parsed once", core.chat_profile_parses.to_int(), 1)
+  let at = sh.ran.length()
+  let again = open()
+  steps.expect("a chat opened again asks nothing", sh.ran.length() - at, 0)
+  steps.check(physical_equal(first, again), "the very profile kept")
+  steps.expect("parsed once across chats opened", core.chat_profile_parses.to_int(), 1)
+  // Its models being saved are shown over it as it is kept, and let go of with them.
+  core.profile_models.edits.set(pm_key(RPG_A, "p1"), [dk_parse("{\"addModels\":[\"custom-overlay-model\"]}")])
+  steps.check(base_codec::json_stringify(open()).contains("custom-overlay-model"), "a model being saved shown over the kept profile")
+  steps.expect("shown over it without parsing it again", core.chat_profile_parses.to_int(), 1)
+  let _ = core.profile_models.edits.remove(pm_key(RPG_A, "p1"))
+  steps.check(physical_equal(open(), first), "the kept profile once nothing is shown over it")
+  // Its text moved: parsed again.
+  cg_profiles_patch(a, cg_profile("p1", 90, name="Lin-90"))
+  let moved = open()
+  steps.check(base_codec::json_stringify(moved).contains("\"usedPercent\":90"), "the profile moved read anew")
+  steps.expect("parsed again as its text moved", core.chat_profile_parses.to_int(), 2)
+  // Let go of with its station's parts, the account's state and another database's searches.
+  core.overview_parts_forget(fn(st : String) -> Bool { st == RPG_A })
+  steps.expect("let go of with its station", core.chat_profiles.length(), 0)
+  let _ = open()
+  steps.expect("parsed again after", core.chat_profile_parses.to_int(), 3)
+  core.clear_account_scoped_runtime_state()
+  steps.expect("let go of with the account", core.chat_profiles.length(), 0)
+  let _ = open()
+  core.station_searches.observed_db = None
+  core.ensure_search_chat_observer()
+  steps.expect("let go of with another database searched", core.chat_profiles.length(), 0)
+  steps.done("chat profiles")
+  sh.dispose()
+}
+
+test "real SQLite: a chat's agent's attention is kept while its session, station part and own profile are the same" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, _, _) = cg_setup(rt, sh, "cg-attention")
+  let steps = RpgSteps::new()
+  let raw = base_codec::json_obj([("key", base_codec::json_str("k1")), ("profile", base_codec::json_str("p1"))])
+  let part = base_codec::json_obj([("slackUsers", base_codec::json_arr([]))])
+  let own = fn() -> Option[base_codec::Json] { Some((core.chat_profile_reader(RPG_A, part))("p1")) }
+  let overview = fn(p : Option[base_codec::Json]) -> base_codec::Json {
+    match p { Some(x) => present::cj_with(part, "profiles", base_codec::json_arr([x])); None => part }
+  }
+  let made = fn(r : base_codec::Json, pt : base_codec::Json, p : Option[base_codec::Json], now : Int64) -> Int64 {
+    core.attention_made_at_parts(RPG_A, r, pt, p, overview(p), now)
+  }
+  let p = own()
+  steps.check(made(raw, part, p, 100L) == 100L, "made of now first")
+  steps.check(made(raw, part, own(), 200L) == 100L, "the same session, part and profile: as made")
+  let other = Some(cg_profile("p1", 1))
+  steps.check(made(raw, part, other, 300L) == 300L, "its profile moved: made of now")
+  steps.check(made(raw, base_codec::json_obj([("slackUsers", base_codec::json_arr([base_codec::json_str("U")]))]), other, 400L) == 400L, "its part moved: made of now")
+  steps.check(made(base_codec::json_obj([("key", base_codec::json_str("k1")), ("profile", base_codec::json_str("p1")), ("model", base_codec::json_str("m"))]), part, p, 500L) == 500L, "its session moved: made of now")
+  // Made again of the overview whole (`chat_attention_again`): kept as it is the same overview.
+  core.attention_made.set(RPG_A + "\u{1}k1", (AttentionOf::Pair(raw, overview(p)), 600L))
+  steps.check(made(raw, part, p, 700L) == 600L, "made again of the same overview: as made")
+  steps.check(made(raw, part, p, 800L) == 600L, "and kept so by its parts")
+  core.attention_made.set(RPG_A + "\u{1}k1", (AttentionOf::Pair(raw, part), 900L))
+  steps.check(made(raw, part, p, 1000L) == 1000L, "made again of another overview: made of now")
+  steps.done("attention")
+  sh.dispose()
+}
+
+test "real SQLite: a profile a raw statement wrote is read again after another profile's write, at its station alone" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, a, b) = cg_setup(rt, sh, "cg-raw-then-patch")
+  let db = core.db
+  let steps = RpgSteps::new()
+  for st in [RPG_A, RPG_B] {
+    let _ = cg_asks(sh, db, st, "profiles", profile=Some("p1"))
+    // (each part kept slim: the profile written raw where it is kept, `station_profile`)
+    cg_run(db, "UPDATE station_profile SET json = json_set(json, '$.name', 'raw') WHERE address = ? AND pid = 'p1'", [base_codec::json_str(st)])
+  }
+  for st in [RPG_A, RPG_B] {
+    steps.check(cg_read(sh, db, st, "profiles", profile=Some("p1")).1.contains("\"name\":\"raw\""), st + ": the raw write read")
+  }
+  // A's other profile written: its part written again, so its p1 is read again, as its overview keeps it (its slot,
+  // where the raw statement wrote it).
+  cg_profiles_patch(a, cg_profile("p2", 50, name="Lin-50"))
+  let (n, text) = cg_read(sh, db, RPG_A, "profiles", profile=Some("p1"))
+  steps.check(n == 1 && text.contains("\"name\":\"raw\""), "A's p1 asked again and read as its overview keeps it: " + n.to_string() + " " + text)
+  // Known made again: the next write of p2 keeps it.
+  cg_profiles_patch(a, cg_profile("p2", 51, name="Lin-51"))
+  let (kept, kept_text) = cg_read(sh, db, RPG_A, "profiles", profile=Some("p1"))
+  steps.check(kept == 0 && kept_text.contains("\"name\":\"raw\""), "A's p1 kept once its part is known made again: " + kept.to_string())
+  // B was not made known by A's write: its own write of p2 asks its p1 again.
+  cg_profiles_patch(b, cg_profile("p2", 52, name="Lin-52"))
+  let (nb, text_b) = cg_read(sh, db, RPG_B, "profiles", profile=Some("p1"))
+  steps.check(nb == 1 && text_b.contains("\"name\":\"raw\""), "B's p1 asked again and read as its overview keeps it: " + nb.to_string() + " " + text_b)
+  steps.done("raw then patch")
+  sh.dispose()
+}
+
+test "real SQLite: the connects page reads every readable station's connects part in one statement, none after" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "cg-connects", 0)
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let b = StationEvents::new(CO_WS, "ws/b", core.db, ob, SimStation::new(rt).transport())
+  rpg_tell(core.events, "overview", base_codec::json_stringify(cg_doc("a", cg_two())))
+  rpg_tell(b, "overview", base_codec::json_stringify(cg_doc("b", cg_two())))
+  let _ = core.db.flush_soon()
+  let steps = RpgSteps::new()
+  let topic = protocol::Topic::{ name: "connects", params: [] }
+  let batch = "SELECT j.value, p.connects IS NOT NULL"
+  let one = "SELECT connects IS NOT NULL, connects FROM station_part"
+  let at = sh.ran.length()
+  steps.check(core.evaluate_connects_topic(1L, topic) is Some(protocol::CoreEvent::View(_, core_bus::TypedView::Connects(_))), "the page answered")
+  steps.expect("its parts read in one statement", rpg_asked(sh, at, batch), 1)
+  steps.expect("no part read alone", rpg_asked(sh, at, one), 0)
+  let after = sh.ran.length()
+  for st in [CO_ST, "ws/b"] { steps.check(core.overview_part(st, "connects").is_some(), st + "'s part read") }
+  steps.expect("a part read after asks nothing", sh.ran.length() - after, 0)
+  // A read-only handle keeps nothing: each part read alone, never in a batch too.
+  core.db.set_read_only(true)
+  let ro = sh.ran.length()
+  let _ = core.evaluate_connects_topic(2L, topic)
+  steps.expect("read-only: no batch", rpg_asked(sh, ro, batch), 0)
+  // (as before the batch: the page and its connects' directory each read a station's part)
+  steps.expect("read-only: each part read as before", rpg_asked(sh, ro, one), 4)
+  core.db.set_read_only(false)
+  steps.done("connects batch")
+  sh.dispose()
+}

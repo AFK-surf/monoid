@@ -1,0 +1,68 @@
+// Pure-Pion unit tests for reverse identity helpers in `readops_core`.
+
+import "base_codec"
+
+test "readops_core: author_platform_tail and platform_user_tail extract platform ids safely" {
+  assert(author_platform_tail("slack:fs1:ou_alice") == "ou_alice")
+  assert(author_platform_tail("slack:lk1@hub:ou_alice") == "ou_alice")
+  assert(author_platform_tail("ou_alice") == "ou_alice")
+  assert(author_platform_tail("U12345") == "U12345")
+
+  // Rejected non-platform/ambiguous/malformed ids.
+  assert(author_platform_tail("") == "")
+  assert(author_platform_tail("alice@example.com") == "")
+  assert(author_platform_tail("slack:fs1:alice@example.com") == "")
+  assert(author_platform_tail("slack:onlyone") == "")
+  assert(author_platform_tail("local") == "")
+  assert(author_platform_tail("system:auto") == "")
+  assert(author_platform_tail("plugin:p1:u1") == "")
+  assert(author_platform_tail("channel:Alice") == "")
+  assert(author_platform_tail("unclaimed:alice@example.com") == "")
+  assert(author_platform_tail("account:sub-1") == "")
+
+  let p_feishu = base_codec::json_obj([
+    ("id", base_codec::json_str("slack:fs1@hub:ou_alice")),
+    ("via", base_codec::json_str("feishu")),
+  ])
+  assert(platform_user_tail(p_feishu) == "ou_alice")
+
+  let p_slack = base_codec::json_obj([
+    ("id", base_codec::json_str("slack:sl1:U99")),
+    ("via", base_codec::json_str("slack")),
+  ])
+  assert(platform_user_tail(p_slack) == "U99")
+
+  let p_cloud_bare = base_codec::json_obj([
+    ("id", base_codec::json_str("ou_legacy")),
+    ("via", base_codec::json_str("cloud")),
+  ])
+  assert(platform_user_tail(p_cloud_bare) == "ou_legacy")
+
+  let p_cloud_email = base_codec::json_obj([
+    ("id", base_codec::json_str("alice@example.com")),
+    ("via", base_codec::json_str("cloud")),
+  ])
+  assert(platform_user_tail(p_cloud_email) == "")
+
+  // Dead `via: "lark"` is no longer accepted as a distinct `via` tag.
+  let p_lark = base_codec::json_obj([
+    ("id", base_codec::json_str("slack:lk1:ou_alice")),
+    ("via", base_codec::json_str("lark")),
+  ])
+  assert(platform_user_tail(p_lark) == "")
+  assert(!is_mine("alice@example.com", ["ou_alice"], p_lark))
+
+  let p_unknown = base_codec::json_obj([
+    ("id", base_codec::json_str("slack:x1:ou_alice")),
+    ("via", base_codec::json_str("web")),
+  ])
+  assert(platform_user_tail(p_unknown) == "")
+}
+
+test "readops_core: id_slack_unique_member_email filters non-emails and parked/unclaimed sentinels" {
+  assert(id_slack_unique_member_email("alice@example.com") == Some("alice@example.com"))
+  assert(id_slack_unique_member_email("") is None)
+  assert(id_slack_unique_member_email("not-an-email") is None)
+  assert(id_slack_unique_member_email("unclaimed:alice@example.com") is None)
+  assert(id_slack_unique_member_email("account:sub-1") is None)
+}

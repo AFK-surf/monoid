@@ -273,6 +273,48 @@ pub fn site_of_browser_url(raw : String) -> Option[String] {
   }
 }
 
+/// Canonical page identity for pre-action navigation checks: `scheme://host[:port]/path` for HTTP(S) (userinfo,
+/// query, fragment and default ports stripped), lowercase `about:<target>` without query/fragment, or `""` otherwise.
+pub fn page_key_of_browser_url(raw : String) -> String {
+  let trimmed = station_common::trim_ascii(raw)
+  if trimmed.length() == 0 {
+    return ""
+  }
+  match url::Url::parse(trimmed) {
+    Ok(u) => {
+      let scheme = u.scheme()
+      if (scheme == "http" || scheme == "https") && u.hostname().length() > 0 {
+        let raw_host = station_common::ascii_lower(u.host_and_port())
+        let host = if scheme == "http" && raw_host.ends_with(":80") {
+          raw_host.slice(0, raw_host.length() - 3)
+        } else if scheme == "https" && raw_host.ends_with(":443") {
+          raw_host.slice(0, raw_host.length() - 4)
+        } else {
+          raw_host
+        }
+        let raw_path = u.pathname()
+        let path = if raw_path.length() == 0 { "/" } else { raw_path }
+        return scheme + "://" + host + path
+      }
+    }
+    Err(_) => ()
+  }
+  let lower = station_common::ascii_lower(trimmed)
+  if lower.starts_with("about:") {
+    let q = lower.index_of("?")
+    let h = lower.index_of("#")
+    let cut = if q >= 0 && h >= 0 {
+      if q < h { q } else { h }
+    } else if q >= 0 {
+      q
+    } else {
+      h
+    }
+    return if cut < 0 { lower } else { lower.slice(0, cut) }
+  }
+  ""
+}
+
 fn is_ipv4_host(host : String) -> Bool {
   let parts = host.split(".")
   if parts.length() != 4 { return false }

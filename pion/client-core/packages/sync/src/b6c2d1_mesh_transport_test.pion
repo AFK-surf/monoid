@@ -271,3 +271,41 @@ test "bulk upload: request_wrote_k reports monotonic wrote progress and records 
   let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
   net.settle()
 }
+
+test "on_station_removed fires once when a link closes with application station_removed" {
+  let relay = "https://removed.example.test/"
+  let net = lf_net(relays=[relay])
+  let fired = [0]
+  let cfg = MeshStationConfig::new(
+    LF_WS,
+    LF_B,
+    [relay],
+    fn(_id : String, _fresh : Bool, _claim : EndpointClaim, k : (effect::Exit[String]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded("member"))
+    },
+    on_station_removed=Some(fn() -> Unit { fired[0] += 1 }),
+    link_scope=LF_WS,
+    off=Some(["direct"]),
+    relay_only=true,
+  )
+  let (ctrl, _) = shell_mesh_transport(net.sh, cfg)
+  let link = match lf_connect(net, ctrl) {
+    Some(effect::Exit::Succeeded(l)) => l
+    _ => panic("removed fixture did not connect")
+  }
+  let cid = match link.conn {
+    base_codec::Json::Num(n, _) => n.to_int()
+    _ => panic("expected numeric conn handle")
+  }
+  let wait_id = match net.closing.get(cid) {
+    Some(id) => id
+    None => panic("missing conn.closed waiter")
+  }
+  net.closing.remove(cid)
+  net.sh.answer(wait_id, base_codec::json_obj([("kind", base_codec::json_str("application")), ("reason", base_codec::json_str("station_removed"))]))
+  net.settle()
+  lf_must(fired[0] == 1, "station_removed callback fired once")
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
+  net.settle()
+  lf_must(fired[0] == 1, "local close does not re-fire station_removed")
+}

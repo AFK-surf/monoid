@@ -37,13 +37,11 @@ fn made_kit() -> sfbase::MadeKit {
 
 ///|
 /// The projects a mode starts with (sfapp's fixture_app, before its source is made): on for projects-… and the
-/// board's with them, the list grouped by project for projects-grouped and projects-sticky….
+/// board's with them.
 fn projects_mode(mode : String) -> Unit {
   if mode.starts_with("projects-") || mode == "board-projects" || mode == "board-projects-grouped" || mode == "board-projects-filtered" {
     fx_projects_on.v = true
-    if mode == "projects-grouped" || mode == "projects-sticky" || mode == "projects-sticky-quiet" {
-      fx_set_list_group("ws1", "project")
-    }
+    fx_folders_mode(mode)
   }
 }
 
@@ -91,7 +89,44 @@ fn new_fix_mode(mode : String) -> Unit {
     n.d_model = n.model
     n.d_runtime = n.runtime
   }
+  // (-runtimes: several runtimes in the workspace; drafted on Gemini 4 Neon, AGY alone, or -many on the model that runs on
+  // three)
+  if mode.starts_with("newchat-crowded-runtimes") {
+    let n = new_fix
+    n.runtimes_shown = true
+    if !mode.ends_with("-many") {
+      n.model = "gemini-4-neon"
+      n.runtime = "agy"
+      n.effort = "high"
+      n.d_model = n.model
+      n.d_runtime = n.runtime
+      n.d_effort = n.effort
+    }
+  }
   if mode == "newchat-tui-model" { new_fix.claude_mode = true }
+  // (-full: a model with an account, a runtime, a speed, a mode and a context to set, each set; -full-long: its account's
+  // name long; -full-plain: none of them set)
+  if mode.starts_with("newchat-providers-model-full") {
+    let n = new_fix
+    n.full = true
+    n.claude_mode = true
+    n.model = "claude-opus-5-5"
+    n.runtime = "claude"
+    n.effort = "high"
+    if mode != "newchat-providers-model-full-plain" {
+      n.speed = "fast"
+      n.tui = Some(true)
+      n.context = "300000"
+      n.profiles = if mode.ends_with("-long") { ["platform-engineering-release-operations@example.com"] } else { ["p1", "p3"] }
+    }
+    n.d_model = n.model
+    n.d_runtime = n.runtime
+    n.d_effort = n.effort
+    n.d_speed = n.speed
+    n.d_tui = n.tui
+    n.d_context = n.context
+    collections::arr_push_iter(n.d_profiles, collections::arr_iter(n.profiles))
+  }
   if mode == "newchat-ultrafast-model" || mode.starts_with("newchat-speed-") {
     let n = new_fix
     n.crowded = true
@@ -102,6 +137,7 @@ fn new_fix_mode(mode : String) -> Unit {
     n.d_runtime = n.runtime
     if mode == "newchat-speed-fast" { n.speed = "fast" }
     if mode == "newchat-speed-ultrafast" { n.speed = "ultrafast" }
+    n.d_speed = n.speed
   }
   // (with models starred: under 喜欢 in its model's panel)
   if mode.ends_with("-liked") {
@@ -126,7 +162,13 @@ fn new_fix_mode(mode : String) -> Unit {
     n.d_model = n.model
   }
   match mode {
+    "newchat-station-console-only" => new_fix.station_console_only = true
+    "newchat-stations-folders" => { new_fix.station_many = true; new_fix.station_folders = true }
     "newchat-station-many" => new_fix.station_many = true
+    "newchat-station-many-console-only" => {
+      new_fix.station_many = true
+      new_fix.station_console_only = true
+    }
     "newchat-preset-new-clones" => {
       let clones : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c-bad")), ("url", codec::Json::String("acme/private")), ("repo", codec::Json::String("github.com/acme/private")), ("name", codec::Json::String("private")), ("state", codec::Json::String("failed")), ("error", codec::Json::String("仓库不存在或没有权限")), ("by", codec::Json::String("me@example.com")), ("startedAt", codec::Json::Number(Double::from_bits(0x427A194EE2F00000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c-web")), ("url", codec::Json::String("acme/shop")), ("repo", codec::Json::String("github.com/acme/shop")), ("name", codec::Json::String("shop")), ("state", codec::Json::String("cloning")), ("error", codec::Json::String("")), ("by", codec::Json::String("me@example.com")), ("startedAt", codec::Json::Number(Double::from_bits(0x427A194EE2F00000UL.reinterpret_as_int64()), Option::None))]))]
       collections::arr_push_iter(new_fix.clones, collections::arr_iter(clones))

@@ -1,0 +1,70 @@
+import "host_mesh"
+import "host_runtime"
+import "station_jobs"
+
+// What each patrol worker is at, step by step, for what a stop waits for; and what of the disk is made again when asked
+// for (storage.ts `renewables`).
+
+/// Names a patrol worker's steps while they run (`upkeep_disk:thumbs`), so a stop that waits says which one it waited
+/// for. A step's name is one of a fixed few: never a session, a repository or a path.
+pub struct PatrolSteps {
+  threads : Option[host_mesh::ShutdownTracker]
+  mut at : String
+}
+
+/// The steps of the thread `threads` knows as `thread`.
+pub fn PatrolSteps::new(threads : Option[host_mesh::ShutdownTracker], thread : String) -> PatrolSteps {
+  PatrolSteps::{ threads, at: thread }
+}
+
+pub fn PatrolSteps::unnamed() -> PatrolSteps { PatrolSteps::new(None, "") }
+
+// `f` as step `name` of its thread, in place of the step it is part of.
+fn PatrolSteps::during[T](self : PatrolSteps, name : String, f : () -> T) -> T {
+  match self.threads {
+    Some(t) => {
+      let from = self.at
+      let to = from.split(":")[0] + ":" + name
+      self.at = to
+      let out = t.during(from, to, f)
+      self.at = from
+      out
+    }
+    None => f()
+  }
+}
+
+// storage.ts `renewables`: what is made again when asked for, let go of sooner.
+fn renewables(
+  w : World,
+  t : host_runtime::CancelToken,
+  data : String,
+  p : Patrol,
+  lock : Mutex[Int],
+  dedicated : DedicatedCacheState,
+  tier : String,
+  now : Int64,
+  dedicated_hooks : DedicatedCacheHooks = DedicatedCacheHooks::system(),
+  steps : PatrolSteps = PatrolSteps::unnamed(),
+) -> Unit {
+  steps.during("thumbs", fn() -> Unit { cap_thumbs(t, data, station_jobs::THUMBS_CAP / 4L) })
+  steps.during("node_parts", fn() -> Unit {
+    remove_stale_entries(w, t, data, data + "/node", ".part-", station_jobs::HOUR_MS, now)
+    remove_stale_entries(w, t, data, data + "/node", ".old-", station_jobs::HOUR_MS, now)
+  })
+  steps.during("backups", fn() -> Unit { keep_newest_files(w, t, data, "config.json.bak-", station_jobs::CONFIG_BACKUPS_KEPT) })
+  steps.during("marks", fn() -> Unit { clean_orphan_marks(w, t, data + "/transcript-marks") })
+  match steps.during("caches", fn() -> Result[Unit, String] {
+    run_dedicated_caches_if_due(w, t, data, p, lock, dedicated, tier, now, station_jobs::EXTERNAL_CACHES_PRESSURE_MS, hooks=dedicated_hooks)
+  }) {
+    Err(e) => (p.error)("upkeep: dedicated host caches not held to its bound: " + e)
+    Ok(_) => ()
+  }
+}
+
+fn cap_thumbs(t : host_runtime::CancelToken, data : String, cap : Int64) -> Unit {
+  let dir = data + "/thumbs"
+  if stat(dir).kind == 1 {
+    let _ = station_jobs::cap_by_age(station_jobs::sys_fs(), dir, cap, stop=fn() -> Bool { host_runtime::cancelled(t) })
+  }
+}

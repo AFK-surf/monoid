@@ -1,11 +1,11 @@
 // What the console shows of a relay's load (relay-load.ts), worked out from its counters when asked: rates from what
 // they grew by. Kept apart from the Durable Object so tests can run it.
-import type { ClosedCounts, Load, SizeCounts } from "./relay-metrics";
+import { ALL_COUNTER_BITS, COUNTER_BITS, FRAMES_BITS, SEND_EVENTS, type ClosedCounts, type DropCounts, type Load, type SizeCounts } from "./relay-metrics";
 
 /** Two samples further apart than this are a gap: no rate is made of them. */
 export const GAP = 600;
 /** What the console's "now" is made of: the samples of the last few minutes. */
-const NOW = 300;
+export const NOW = 300;
 
 export type Sample = { at: number; load: Load };
 
@@ -37,27 +37,84 @@ export type RelayLoadView = {
   week: Series;
 };
 
-/** What a counter grew by from a to b: all of b when it went down (the relay restarted and counts from zero). */
-const grew = (a: number | undefined, b: number | undefined) => (a === undefined || b === undefined ? 0 : b >= a ? b - a : b);
-const openOf = (load: Load) => Math.max(0, load.accepts - load.disconnects);
+const RELAY_COUNTERS = ["accepts", "disconnects", "sent", "recv", "frames", "packets", "dropped"] as const;
+type RelayCounter = (typeof RELAY_COUNTERS)[number];
+const COUNTER_MASK: Record<RelayCounter, number> = {
+  accepts: COUNTER_BITS.accepts,
+  disconnects: COUNTER_BITS.disconnects,
+  sent: COUNTER_BITS.bytes_sent,
+  recv: COUNTER_BITS.bytes_recv,
+  frames: FRAMES_BITS,
+  packets: COUNTER_BITS.send_packets_sent,
+  dropped: COUNTER_BITS.send_packets_dropped,
+};
 
-function series(samples: Sample[], now: number, step: number, count: number): Series {
-  const start = (Math.floor(now / step) - count + 1) * step;
-  const sums = Array.from({ length: count }, () => ({ secs: 0, sent: null as number | null, recv: null as number | null, packets: 0, dropped: 0, open: null as number | null }));
-  for (let i = 1; i < samples.length; i++) {
-    const [a, b] = [samples[i - 1]!, samples[i]!];
-    const secs = b.at - a.at;
-    const k = Math.floor((b.at - start) / step);
-    if (k < 0 || k >= count || secs <= 0 || secs > GAP) continue;
-    const s = sums[k]!;
-    s.secs += secs;
-    s.sent = Math.max(s.sent ?? 0, grew(a.load.sent, b.load.sent) / secs);
-    s.recv = Math.max(s.recv ?? 0, grew(a.load.recv, b.load.recv) / secs);
-    s.packets += grew(a.load.packets, b.load.packets);
-    s.dropped += grew(a.load.dropped, b.load.dropped);
-    s.open = Math.max(s.open ?? 0, openOf(b.load));
+/** Whether `key` has comparable readings in both scrapes (for `frames`, the same non-empty subset of its six parts). */
+function counterComparable(a: Load, b: Load, key: RelayCounter): boolean {
+  if (a.present === undefined || b.present === undefined) {
+    // Legacy samples stored without `present` have unknown completeness: check explicit masks on whichever side has one.
+    const bit = COUNTER_MASK[key];
+    if (a.present !== undefined && (a.present & bit) === 0) return false;
+    if (b.present !== undefined && (b.present & bit) === 0) return false;
+    return true;
   }
-  const of = (f: (s: (typeof sums)[number]) => number | null) => sums.map((s) => (s.secs > 0 ? f(s) : null));
+  if (key === "frames") {
+    const fa = a.present & FRAMES_BITS;
+    return fa !== 0 && fa === (b.present & FRAMES_BITS);
+  }
+  const bit = COUNTER_MASK[key];
+  return (a.present & bit) !== 0 && (b.present & bit) !== 0;
+}
+
+/** Whether a drop in `key` from `a` to `b` proves a relay restart (not a partial scrape or legacy zero-fill). */
+function counterProvesRestart(a: Load, b: Load, key: RelayCounter): boolean {
+  if (!counterComparable(a, b, key) || b[key] >= a[key]) return false;
+  if (a.present !== undefined && b.present !== undefined) return true;
+  // Legacy samples lack `present`: composite `frames` dips (e.g. missing got_ping) and zero-filled drops are unverifiable.
+  if (key === "frames") return false;
+  return b.present !== undefined || b[key] > 0;
+}
+
+/** What a counter grew by from a to b: all of b when it went down (the relay restarted and counts from zero). */
+export const grew = (a: number | undefined, b: number | undefined) => (a === undefined || b === undefined ? 0 : b >= a ? b - a : b);
+/** Whether the relay process restarted between `a` and `b` (any verifiable monotonic relay counter went down). */
+export const relayRestarted = (a: Load, b: Load): boolean =>
+  RELAY_COUNTERS.some((key) => counterProvesRestart(a, b, key));
+/** What one relay counter grew by from `a` to `b`, counting from zero whenever the relay restarted. */
+export const relayGrew = (a: Load, b: Load, key: RelayCounter, restarted = relayRestarted(a, b)): number => {
+  if (restarted) {
+    if (b.present !== undefined && (b.present & COUNTER_MASK[key]) === 0) return 0;
+    return b[key];
+  }
+  if (!counterComparable(a, b, key)) return 0;
+  return b[key] >= a[key] ? b[key] - a[key] : 0;
+};
+export const openOf = (load: Load) => Math.max(0, load.accepts - load.disconnects);
+
+/** What a bucket of a range holds of the pairs of samples ending in it (relay-load-rollup.ts keeps these as they come). */
+export type BucketSums = { secs: number; sent: number | null; recv: number | null; packets: number; dropped: number; open: number | null };
+
+export const emptyBucket = (): BucketSums => ({ secs: 0, sent: null, recv: null, packets: 0, dropped: 0, open: null });
+
+/** Two samples (`a` before `b`, at their read times) put into their bucket's sums; false where they are a gap apart. */
+export function addPair(s: BucketSums, a: Sample, b: Sample): boolean {
+  const secs = b.at - a.at;
+  if (secs <= 0 || secs > GAP) return false;
+  const restarted = relayRestarted(a.load, b.load);
+  s.secs += secs;
+  s.sent = Math.max(s.sent ?? 0, relayGrew(a.load, b.load, "sent", restarted) / secs);
+  s.recv = Math.max(s.recv ?? 0, relayGrew(a.load, b.load, "recv", restarted) / secs);
+  s.packets += relayGrew(a.load, b.load, "packets", restarted);
+  s.dropped += relayGrew(a.load, b.load, "dropped", restarted);
+  s.open = Math.max(s.open ?? 0, openOf(b.load));
+  return true;
+}
+
+/** A range of `count` buckets of `step` seconds ending with `now`'s, from what each holds (`sums[k]`, k from its start). */
+export function seriesOf(now: number, step: number, count: number, sums: (k: number) => BucketSums | undefined): Series {
+  const start = (Math.floor(now / step) - count + 1) * step;
+  const all = Array.from({ length: count }, (_, k) => sums(k));
+  const of = (f: (s: BucketSums) => number | null) => all.map((s) => (s !== undefined && s.secs > 0 ? f(s) : null));
   return {
     start,
     step,
@@ -68,9 +125,21 @@ function series(samples: Sample[], now: number, step: number, count: number): Se
   };
 }
 
+function series(samples: Sample[], now: number, step: number, count: number): Series {
+  const start = (Math.floor(now / step) - count + 1) * step;
+  const sums = Array.from({ length: count }, emptyBucket);
+  for (let i = 1; i < samples.length; i++) {
+    const [a, b] = [samples[i - 1]!, samples[i]!];
+    const k = Math.floor((b.at - start) / step);
+    if (k < 0 || k >= count) continue;
+    addPair(sums[k]!, a, b);
+  }
+  return seriesOf(now, step, count, (k) => sums[k]);
+}
+
 /** When a sample was read: the relay's own time when it says it (relay-load.sh: its post can take many seconds to get
  * here, and timed by its arrival a minute's growth would be divided by however much less time it seemed to take). */
-const readAt = (s: Sample): Sample => {
+export const readAt = (s: Sample): Sample => {
   const time = s.load.time;
   return time !== undefined && time <= s.at && time > s.at - GAP ? { at: time, load: s.load } : s;
 };
@@ -85,8 +154,10 @@ export type RelayMinute = {
   sent: number;
   recv: number;
   packets: number;
-  /** Packets dropped: the destination gone, its queue full, or one that waited there over 200 ms (zzj3720/iroh#1). */
+  /** The relay samples this total separately from the counts by reason. */
   dropped: number;
+  send_queue_closed?: number;
+  send_flush_failed?: number;
   load1?: number;
   /** Its relay token checks this minute (Load `tokens`), where both samples say them: how many connections came with a
    * valid token, with none, with a bad one, and were refused for it. */
@@ -100,9 +171,9 @@ export type RelayMinute = {
  * What else a relay from after them says each minute, flat as Cloud Logging's attributes are, where both samples say
  * them: its connections closed by how long each lived and whether it relayed (Load `closed`: `closed_lt1s_idle` the
  * probes and handshakes that went nowhere), and the datagram frames it received and their bytes by datagram size
- * (Load `sizes`: `recv_frames_le128`, `recv_bytes_gt1200`).
+ * (Load `sizes`: `recv_frames_le128`, `recv_bytes_gt1200`), and its drops by reason (Load `drops`).
  */
-export type RelayMinuteBuckets = Partial<Record<`closed_${keyof ClosedCounts}` | `recv_${keyof SizeCounts}`, number>>;
+export type RelayMinuteBuckets = Partial<Record<`closed_${keyof ClosedCounts}` | `recv_${keyof SizeCounts}` | `drop_${keyof DropCounts}`, number>>;
 
 /**
  * What each of two samples' counters of a kind grew by, named `<prefix><counter>`; none unless both have them. The kind's
@@ -120,7 +191,14 @@ export function relayMinute(before: Sample | null, after: Sample): RelayMinute |
   const [a, b] = [readAt(before), readAt(after)];
   const secs = b.at - a.at;
   if (secs <= 0 || secs > GAP) return null;
-  const by = (key: "accepts" | "disconnects" | "sent" | "recv" | "packets" | "dropped") => grew(a.load[key], b.load[key]);
+  const restarted = relayRestarted(a.load, b.load);
+  const delta = (first: number, last: number) => (restarted ? last : grew(first, last));
+  const by = (key: RelayCounter) => relayGrew(a.load, b.load, key, restarted);
+  const events: Pick<RelayMinute, (typeof SEND_EVENTS)[number]> = {};
+  for (const key of SEND_EVENTS) {
+    const first = a.load[key], last = b.load[key];
+    if (first !== undefined && last !== undefined) events[key] = delta(first, last);
+  }
   return {
     secs,
     open: openOf(b.load),
@@ -130,18 +208,20 @@ export function relayMinute(before: Sample | null, after: Sample): RelayMinute |
     recv: by("recv"),
     packets: by("packets"),
     dropped: by("dropped"),
+    ...grewAll("drop_", a.load.drops, b.load.drops, restarted),
+    ...events,
     ...(b.load.load1 !== undefined ? { load1: b.load.load1 } : {}),
     ...(a.load.tokens && b.load.tokens
       ? {
-          token_valid: grew(a.load.tokens.valid, b.load.tokens.valid),
-          token_missing: grew(a.load.tokens.missing, b.load.tokens.missing),
-          token_invalid: grew(a.load.tokens.invalid, b.load.tokens.invalid),
-          token_denied: grew(a.load.tokens.denied, b.load.tokens.denied),
+          token_valid: delta(a.load.tokens.valid, b.load.tokens.valid),
+          token_missing: delta(a.load.tokens.missing, b.load.tokens.missing),
+          token_invalid: delta(a.load.tokens.invalid, b.load.tokens.invalid),
+          token_denied: delta(a.load.tokens.denied, b.load.tokens.denied),
         }
       : {}),
-    // (a relay started again: its connections closed fell, whatever its buckets say)
-    ...grewAll("closed_", a.load.closed, b.load.closed, b.load.disconnects < a.load.disconnects),
-    ...grewAll("recv_", a.load.sizes, b.load.sizes, b.load.disconnects < a.load.disconnects),
+    // (a relay started again: any of its core counters fell, whatever its buckets say)
+    ...grewAll("closed_", a.load.closed, b.load.closed, restarted),
+    ...grewAll("recv_", a.load.sizes, b.load.sizes, restarted),
   };
 }
 
@@ -153,13 +233,14 @@ export function relayLoadView(url: string, received: Sample[], now: number): Rel
   let current: RelayLoadView["now"] = null;
   if (recent.length >= 2 && recent.at(-1)!.at > recent[0]!.at) {
     const secs = recent.at(-1)!.at - recent[0]!.at;
-    // Step by step: a restart between two of them counts from zero there.
-    const sum = (key: Exclude<keyof Load, "tokens" | "closed" | "sizes">) => recent.slice(1).reduce((n, b, i) => n + grew(recent[i]!.load[key], b.load[key]), 0);
-    const machine = (key: "rx" | "tx") => (recent.every((s) => s.load[key] !== undefined) ? Math.round(sum(key) / secs) : null);
-    const packets = sum("packets"), dropped = sum("dropped");
+    // Step by step: a relay restart resets all relay counters together while host NIC counters stay independent.
+    const sumRelay = (key: RelayCounter) => recent.slice(1).reduce((n, b, i) => n + relayGrew(recent[i]!.load, b.load, key), 0);
+    const sumMachine = (key: "rx" | "tx") => recent.slice(1).reduce((n, b, i) => n + grew(recent[i]!.load[key], b.load[key]), 0);
+    const machine = (key: "rx" | "tx") => (recent.every((s) => s.load[key] !== undefined) ? Math.round(sumMachine(key) / secs) : null);
+    const packets = sumRelay("packets"), dropped = sumRelay("dropped");
     current = {
-      sent: Math.round(sum("sent") / secs),
-      recv: Math.round(sum("recv") / secs),
+      sent: Math.round(sumRelay("sent") / secs),
+      recv: Math.round(sumRelay("recv") / secs),
       dropped: packets + dropped > 0 ? dropped / (packets + dropped) : null,
       rx: machine("rx"),
       tx: machine("tx"),
@@ -172,8 +253,9 @@ export function relayLoadView(url: string, received: Sample[], now: number): Rel
     if (b.at < midnight) continue;
     // The first sample of the day counts from the last one before it.
     // Bytes sent alone, as the budget counts them (relayCounters).
-    today.bytes += grew(a.load.sent, b.load.sent);
-    today.frames += grew(a.load.frames, b.load.frames);
+    const restarted = relayRestarted(a.load, b.load);
+    today.bytes += relayGrew(a.load, b.load, "sent", restarted);
+    today.frames += relayGrew(a.load, b.load, "frames", restarted);
   }
   const fresh = last !== undefined && last.at >= now - NOW;
   return {

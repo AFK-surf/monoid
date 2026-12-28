@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
 import "sf"
@@ -46,7 +47,7 @@ pub struct Clash {
   pub dir : Bool
   pub size : Double
   pub station : String
-  pub there : sfbase::DvEntry
+  pub there : core_bus::TypedDriveEntry
 }
 
 ///|
@@ -417,7 +418,7 @@ fn ndrag_send(src : sfbase::Source, item : sfbase::Dragged, into : sfbase::Drive
       Some("keep") =>
       (src.call)(
         "drive.name",
-        codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(item.name)), ("taken", codec::Json::Array(collections::arr_map(entries, fn(e) { codec::Json::String(e.name) }))), ("beside", codec::Json::True), ("dir", (if item.dir { codec::Json::True } else { codec::Json::False }))])),
+        codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(item.name)), ("taken", codec::Json::Array(collections::arr_map(sfbase::dv_names(entries), fn(n) { codec::Json::String(n) }))), ("beside", codec::Json::True), ("dir", (if item.dir { codec::Json::True } else { codec::Json::False }))])),
         fn(r) {
           match r {
             Ok(v) => named(sfbase::dv_join(sfbase::dv_parent(to), settings::text(Some(v), "name")))
@@ -453,7 +454,7 @@ fn ndrag_send(src : sfbase::Source, item : sfbase::Dragged, into : sfbase::Drive
     }
   }
   let item_lower = utf16::to_lower(item.name)
-  let mut matched_entry : Option[sfbase::DvEntry] = Option::None
+  let mut matched_entry : Option[core_bus::TypedDriveEntry] = Option::None
   for let mut i = 0; i < entries.length(); i = i + 1 {
     if utf16::to_lower(entries[i].name) == item_lower {
       matched_entry = Some(entries[i])

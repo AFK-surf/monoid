@@ -1,0 +1,73 @@
+import "station_sys"
+// The inbox said as what moved alone (inbox_state.pion's route): a core naming what it holds, a change over it, the
+// event that says it, and one from before beside them. The core's side is sync's inbox_carry_delta_test.pion.
+
+fn ib_have(v : host_mesh::Viewer, have : String) -> SettingsAsk {
+  SettingsAsk::{ ..sask(v, "GET", ""), headers: "{\"stillfail-lang\":\"en\",\"stillfail-inbox-have\":\"" + have + "\"}" }
+}
+
+fn ib_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(j) => j; Err(_) => panic("not JSON: " + text) }
+}
+
+fn ib_told(ev : MemberEvents, after : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for e in ev.log.after(after) {
+    if e.text.contains("event: inboxState\n") {
+      for line in e.text.split("\n") { if line.starts_with("data: ") { out.push(ib_json(line.slice(6, line.length()))) } }
+    }
+  }
+  out
+}
+
+test "an inbox state's digest is the same words on the station and the core" {
+  // (sync's inbox_carry_delta_test.pion holds the same state to the same digest)
+  let s = match inbox_state_of(ib_json("{\"v\":1,\"dismissed\":{\"fail:中文@1\":{\"at\":5,\"deleted\":true},\"a\\\"b\":{\"at\":1}},\"snoozed\":{\"chat:st/1\":{\"until\":9000,\"at\":7,\"wakeSeq\":3}},\"kept\":{\"\u{FF5E}\":{\"at\":8,\"dots\":[[\"devA\",2,8,4]],\"assignedDots\":[[\"devA\",2]]},\"\u{1F30A}\":{\"at\":3,\"seq\":2}},\"keptCtx\":{\"devB\":9}}")) { Ok(s) => s; Err(e) => panic(e) }
+  if inbox_state_digest(inbox_state_json(s)) != "e89973bcb4512c41fc694836e91b3674" { panic("digest: " + inbox_state_digest(inbox_state_json(s))) }
+}
+
+test "an inbox state is said by its digest to who holds it, and a change over it is taken as what moved alone" (w : World) {
+  station_sys::set_world(w)
+  let db = settings_db()
+  let ev = open_member_events(scratch("inbox_delta"), db, None)
+  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "s1", email: "lin@example.com", name: "Lin", role: "member", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let ask = fn(a : SettingsAsk) -> host_http::Reply { inbox_state_route(db, ev, a, 1000L) }
+  let must = fn(on : Bool, what : String) -> Unit { if !on { panic(what) } }
+
+  must(ask(ib_have(v, "")).body == "{\"state\":null,\"digest\":\"\"}", "none kept: said so")
+  must(ask(sask(v, "PUT", "{\"base\":\"\",\"patch\":{},\"want\":\"x\"}")).status == 409, "no state to change")
+
+  let _ = ask(sask(v, "PUT", "{\"state\":{\"v\":1,\"dismissed\":{\"a\":{\"at\":100}},\"snoozed\":{}}}"))
+  let first = ib_json(ask(ib_have(v, "nope")).body)
+  let base = field(first, "digest")
+  must(base.length() == 32 && prop(first, "state") is Obj(_), "said whole to who holds another")
+  must(ask(ib_have(v, "nope," + base)).body == "{\"digest\":\"" + base + "\"}", "its digest alone to who holds it")
+  must(!ask(sask(v, "GET", "")).body.contains("digest"), "a core from before hears what it did")
+
+  // (what moved alone: the digest wanted answered, the event saying the same change)
+  let moved = "{\"dismissed\":{\"b\":{\"at\":200}}}"
+  let now = match inbox_state_of(ib_json("{\"v\":1,\"dismissed\":{\"a\":{\"at\":100},\"b\":{\"at\":200}},\"snoozed\":{}}")) { Ok(s) => inbox_state_digest(inbox_state_json(s)); Err(e) => panic(e) }
+  let put = "{\"base\":\"" + base + "\",\"patch\":" + moved + ",\"want\":\"" + now + "\"}"
+  let at = ev.log.at()
+  let done = ask(sask(v, "PUT", put))
+  must(done.status == 200 && done.body == "{\"digest\":\"" + now + "\"}", "taken: " + done.body)
+  let told = ib_told(ev, at)
+  must(told.length() == 1 && field(told[0], "digest") == now && field(told[0], "base") == base && base_codec::json_eq(prop(told[0], "patch"), ib_json(moved)), "told as what moved")
+
+  // (said again, as by another device that made the same change: nothing written, nothing told)
+  let quiet = ev.log.at()
+  must(ask(sask(v, "PUT", put)).body == "{\"digest\":\"" + now + "\"}" && ev.log.at() == quiet, "already so")
+
+  // (over a state it no longer holds: nothing written, what it holds said)
+  let late = ask(sask(v, "PUT", "{\"base\":\"" + base + "\",\"patch\":{\"dismissed\":{\"c\":{\"at\":300}}},\"want\":\"x\"}"))
+  must(late.status == 409 && field(ib_json(late.body), "digest") == now && prop(ib_json(late.body), "state") is Obj(_), "409 with what it holds: " + late.body)
+  must(ev.log.at() == quiet && !ask(sask(v, "GET", "")).body.contains("\"c\""), "nothing written")
+
+  // (a change that takes an entry out undoes nothing: it is merged as a whole state is)
+  let out = ask(sask(v, "PUT", "{\"base\":\"" + now + "\",\"patch\":{\"dismissed\":{\"a\":null}},\"want\":\"x\"}"))
+  must(out.status == 200 && field(ib_json(out.body), "digest") == now && prop(ib_json(out.body), "state") is Obj(_), "merged, not wanted: said whole")
+
+  must(ask(sask(v, "PUT", "{\"base\":\"" + now + "\",\"patch\":{\"dismissed\":[]},\"want\":\"x\"}")).status == 400, "makes no state")
+  must(ask(sask(v, "PUT", "{\"base\":\"" + now + "\",\"patch\":{}}")).status == 400, "names nothing wanted")
+  db.close()
+}

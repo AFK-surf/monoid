@@ -1,0 +1,230 @@
+// Text and blobs read where SQLite holds them (`col_text`, `col_blob`): every length around a word, every kind of bad
+// UTF-8 at every offset of one, against a byte-at-a-time RFC 3629 check written here and `wire`'s lossy decoding.
+
+import "sql"
+import "wire"
+
+/// RFC 3629 well-formedness a byte at a time (no overlong forms, surrogates or code points past U+10FFFF).
+fn ref_valid(b : Bytes) -> Bool {
+  let n = b.length()
+  let mut i = 0
+  while i < n {
+    let c = b[i].to_int() & 0xFF
+    if c < 0x80 {
+      i += 1
+      continue
+    }
+    let mut need = 0
+    let mut lo = 0x80
+    let mut hi = 0xBF
+    if c >= 0xC2 && c <= 0xDF {
+      need = 1
+    } else if c >= 0xE0 && c <= 0xEF {
+      need = 2
+      if c == 0xE0 { lo = 0xA0 }
+      if c == 0xED { hi = 0x9F }
+    } else if c >= 0xF0 && c <= 0xF4 {
+      need = 3
+      if c == 0xF0 { lo = 0x90 }
+      if c == 0xF4 { hi = 0x8F }
+    } else {
+      return false
+    }
+    if i + need >= n { return false }
+    let c1 = b[i + 1].to_int() & 0xFF
+    if c1 < lo || c1 > hi { return false }
+    for k in 2..<(need + 1) {
+      if ((b[i + k].to_int() & 0xFF) & 0xC0) != 0x80 { return false }
+    }
+    i += need + 1
+  }
+  true
+}
+
+fn bytes_of(xs : Array[Int]) -> Bytes {
+  let b = Bytes::new(xs.length())
+  for i in 0..<xs.length() {
+    b[i] = (xs[i] & 0xFF) as Byte
+  }
+  b
+}
+
+fn ascii(n : Int, seed : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<n {
+    out.push(0x20 + (i * 7 + seed) % 95)
+  }
+  out
+}
+
+fn spliced(n : Int, at : Int, part : Array[Int]) -> Bytes {
+  let xs = ascii(n, at)
+  let out : Array[Int] = []
+  for i in 0..<at {
+    out.push(xs[i])
+  }
+  for p in part {
+    out.push(p)
+  }
+  for i in at..<n {
+    out.push(xs[i])
+  }
+  bytes_of(out)
+}
+
+fn bytes_eq(a : Bytes, b : Bytes) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i] != b[i] { return false }
+  }
+  true
+}
+
+test "text read where SQLite holds it: every length around a word, every bad UTF-8 at every offset, as it is or decoded lossily" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER PRIMARY KEY, b BLOB)"))
+  let cases : Array[Bytes] = []
+  // (ASCII of every length up to past two words, and long ones)
+  for n in [0, 1, 7, 8, 9, 15, 16, 17, 23, 24, 63, 64, 65, 4096, 100 * 1024] {
+    cases.push(bytes_of(ascii(n, n)))
+  }
+  // (good multi-byte: Latin, CJK, an emoji's four bytes; and every kind of bad, each at offsets 0..17 of ASCII)
+  let parts : Array[Array[Int]] = [
+    [0xC3, 0xA9],
+    [0xE4, 0xB8, 0xAD, 0xE6, 0x96, 0x87],
+    [0xF0, 0x9F, 0x98, 0x80],
+    [0xF4, 0x8F, 0xBF, 0xBF],
+    [0x80],
+    [0xBF, 0x80],
+    [0xC0, 0xAF],
+    [0xC1, 0xBF],
+    [0xE0, 0x80, 0xAF],
+    [0xF0, 0x80, 0x80, 0xAF],
+    [0xED, 0xA0, 0x80],
+    [0xED, 0xBF, 0xBF],
+    [0xF4, 0x90, 0x80, 0x80],
+    [0xF5, 0x80, 0x80, 0x80],
+    [0xFF],
+    [0xFE],
+    [0xC3],
+    [0xE4, 0xB8],
+    [0xF0, 0x9F, 0x98],
+    [0xE4, 0x41, 0xAD],
+  ]
+  for p in parts {
+    for at in 0..<18 {
+      cases.push(spliced(17, at, p))
+      cases.push(spliced(at, at, p))
+    }
+  }
+  // (a long JSON text, mostly ASCII, with CJK and emoji in it)
+  let sb = StringBuilder::new()
+  sb.write_string("[")
+  for i in 0..<1500 {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("{\"t\":\"line " + i.to_string() + " 中文 😀 text\",\"n\":" + i.to_string() + "}")
+  }
+  sb.write_string("]")
+  cases.push(sb.to_string().to_bytes())
+  for i in 0..<cases.length() {
+    let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Int(i), sql::SqlParam::Blob(cases[i])]))
+  }
+  let mut valid = 0
+  let mut seen = 0
+  let _ = ok(db.query_each("SELECT n, CAST(b AS TEXT), b, typeof(CAST(b AS TEXT)) FROM t ORDER BY n", [], fn(row : sql::SqlRow) -> Bool {
+    let i = row.col_int(0)
+    let b = cases[i]
+    let good = ref_valid(b)
+    if good { valid += 1 }
+    let want = if good { b.to_string() } else { wire::utf8_decode_lossy(b) }
+    let got = row.col_text(1)
+    must(got == want, "case " + i.to_string() + " (" + b.length().to_string() + " bytes, valid " + good.to_string() + ")")
+    must(row.col_opt_text(1) == Some(want), "case " + i.to_string() + " opt_text")
+    must(row.col_text(3) == "text", "case " + i.to_string() + " is text")
+    // (read twice, the same; the blob beside it, its bytes, as `all`'s row gives them)
+    must(row.col_text(1) == want, "case " + i.to_string() + " read again")
+    seen += 1
+    true
+  }))
+  must(seen == cases.length(), "every case read")
+  must(valid > 15 && valid < cases.length(), "both valid and invalid cases: " + valid.to_string())
+  // (the JSON rows `all` gives: the same text, and each blob its bytes)
+  let rows = ok(db.all("SELECT CAST(b AS TEXT), b FROM t ORDER BY n"))
+  for i in 0..<rows.length() {
+    let b = cases[i]
+    let want = if ref_valid(b) { b.to_string() } else { wire::utf8_decode_lossy(b) }
+    must(sql::col_text(rows[i], 0) == want, "all's text " + i.to_string())
+    let got = match rows[i][1] {
+      base_codec::Json::Arr(xs) => {
+        let out = Bytes::new(xs.length())
+        for k in 0..<xs.length() {
+          out[k] = (sql::col_int(xs, k) & 0xFF) as Byte
+        }
+        out
+      }
+      _ => Bytes::new(0)
+    }
+    // (an empty blob reads as SQLite says it, an empty one; a non-empty one byte for byte)
+    must(bytes_eq(got, b), "all's blob " + i.to_string())
+  }
+  db.close()
+  r.done()
+}
+
+test "blobs, nulls, numbers and optional numbers read where they stand, and nested reads leave each row's text whole" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, s TEXT, b BLOB, i INTEGER, f REAL)"))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?, ?, ?, ?)", params=[sql::SqlParam::Int(1), sql::SqlParam::Text(""), sql::SqlParam::Blob(Bytes::new(0)), sql::SqlParam::Null, sql::SqlParam::Double(2.5)]))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?, ?, ?, ?)", params=[sql::SqlParam::Int(2), sql::SqlParam::Text("中文 😀"), sql::SqlParam::Blob(blob3()), sql::SqlParam::Int64(9007199254740993L), sql::SqlParam::Double(-3.75)]))
+  let _ = ok(db.run("INSERT INTO t VALUES (3, NULL, NULL, -5, 1e999)"))
+  let _ = ok(db.run("INSERT INTO t VALUES (4, 'x', X'00', 0, -1e999)"))
+  let _ = ok(db.run("INSERT INTO t VALUES (5, 'nan', NULL, 7, NULL)"))
+  let q = "SELECT k, s, b, i, f, s || '|' || k FROM t ORDER BY k"
+  let rows = ok(db.all(q))
+  let mut n = 0
+  let _ = ok(db.query_each(q, [], fn(row : sql::SqlRow) -> Bool {
+    same_readers(row, rows[n], "row " + n.to_string())
+    let at = n
+    // (a read of the same table inside, on a statement of its own: the outer row's text still reads whole after it)
+    let mut inner = 0
+    let _ = ok(db.query_each(q, [], fn(r2 : sql::SqlRow) -> Bool {
+      same_readers(r2, rows[inner], "inner " + inner.to_string() + " of " + at.to_string())
+      inner += 1
+      true
+    }))
+    must(inner == rows.length(), "inner rows")
+    same_readers(row, rows[n], "row " + n.to_string() + " after the inner read")
+    n += 1
+    true
+  }))
+  must(n == 5, "five rows")
+  // (the optional numbers: integer, real, null, a real not finite, text)
+  let opt : Array[String] = []
+  let _ = ok(db.query_each("SELECT i, f, s FROM t ORDER BY k", [], fn(row : sql::SqlRow) -> Bool {
+    for c in 0..<4 {
+      opt.push(
+        (match row.col_opt_int(c) { Some(v) => v.to_string(); None => "-" }) + "/" + (match row.col_opt_int64(c) { Some(v) => v.to_string(); None => "-" }),
+      )
+    }
+    true
+  }))
+  let want = "-/-,2/2,-/-,-/-,2147483647/9007199254740993,-3/-3,-/-,-/-,-5/-5,-/-,-/-,-/-,0/0,-/-,-/-,-/-,7/7,-/-,-/-,-/-"
+  if opt.join(",") != want {
+    // (an integer past Int reads through a double, as JSON's number does: whatever it is, the JSON row agrees)
+    let rows2 = ok(db.all("SELECT i, f, s FROM t ORDER BY k"))
+    let json : Array[String] = []
+    for row in rows2 {
+      let j = sql::SqlRow::of_json(row)
+      for c in 0..<4 {
+        json.push(
+          (match j.col_opt_int(c) { Some(v) => v.to_string(); None => "-" }) + "/" + (match j.col_opt_int64(c) { Some(v) => v.to_string(); None => "-" }),
+        )
+      }
+    }
+    must(opt.join(",") == json.join(","), "optional numbers " + opt.join(",") + " vs json " + json.join(","))
+  }
+  db.close()
+  r.done()
+}

@@ -69,6 +69,26 @@ fn signin_origin(raw : String) -> String {
   url.scheme()+"://"+url.host_and_port()
 }
 
+fn BrowserManager::signin_tab_alive(self : BrowserManager, w : World, session : String, target : String) -> Result[Bool,String] {
+  let prefix = "browser:"
+  let target = if target.starts_with(prefix) { target.slice(prefix.length(),target.length()) } else { target }
+  if target == "" { return Ok(false) }
+  let config = chrome_browser_setting(self.data_dir)
+  let install = farview_install(w,config,self.farview_bin)
+  if browser_engine(self.data_dir,session,config,install) is browser_proto::BrowserEngine::Farview {
+    for tab in self.tabs.get(session).unwrap_or([]) {
+      if tab.active() && tab.id == target { return Ok(true) }
+    }
+    return Ok(false)
+  }
+  if let (Some(chrome),Some(context)) = (self.chrome.running(),self.chrome.contexts.get(session)) {
+    for row in chrome_tabs(w,chrome,context)? {
+      if tab_string(row,"targetId") == target { return Ok(true) }
+    }
+  }
+  Ok(false)
+}
+
 fn BrowserManager::signin_tab(self : BrowserManager, w : World, session : String, target : String, site : String) -> Result[SigninTab,String] {
   let prefix = "browser:"
   let target = if target.starts_with(prefix) { target.slice(prefix.length(),target.length()) } else { target }
@@ -103,30 +123,75 @@ fn BrowserManager::signin_tab(self : BrowserManager, w : World, session : String
 fn chrome_signin_evaluate[T](w : World, tab : SigninTab, use : ((String) -> Result[base_codec::Json,String]) -> Result[T,String]) -> Result[T,String] {
   with_chrome_tab(w,tab.ws,tab.stop,tab.id,fn(conn : Int64,wake : Int,sid : String) -> Result[T,String] {
     let mut call = 1
-    let request = fn(method : String,args : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String] {
+    let ask = fn(method : String,args : Array[(String,base_codec::Json)],session : String) -> Result[base_codec::Json,ChromeCdpFail] {
       call += 1
-      chrome_cdp_exchange(conn,wake,method,base_codec::json_obj(args),call_id=call,session=sid)
+      chrome_cdp_ask(conn,wake,method,base_codec::json_obj(args),call_id=call,session~)
     }
-    let tree = request("Page.getFrameTree",[])?
-    let file = base_codec::json_get(tree,"frameTree").unwrap_or(base_codec::json_null())
-    let frame = base_codec::json_get(file,"frame").unwrap_or(base_codec::json_null())
-    let id = tab_string(frame,"id")
-    if id == "" { return Err("Chrome did not report the sign-in frame") }
-    let world = request("Page.createIsolatedWorld",[input_word("frameId",id),input_word("worldName","stillfail-signin")])?
-    let context = station_common::json_int_field(world,"executionContextId").unwrap_or(0)
-    if context <= 0 { return Err("Chrome did not isolate the sign-in form") }
-    use(fn(script : String) -> Result[base_codec::Json,String] {
-      let result = request("Runtime.evaluate",[input_word("expression",script),input_int("contextId",context),("returnByValue",base_codec::json_bool(true))])?
-      let evaluation = base_codec::json_get(result,"result").unwrap_or(base_codec::json_null())
-      match base_codec::json_get(evaluation,"value") { Some(v) => Ok(v); None => Err("Chrome did not report the sign-in form") }
-    })
+    signin_evaluate_on(
+      tab,
+      fn(method : String,args : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,ChromeCdpFail] { ask(method,args,sid) },
+      fn(method : String,args : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,ChromeCdpFail] { ask(method,args,"") },
+      use,
+    )
   })
+}
+
+/// Reads the sign-in tab through `page` (its attached session) and `browser` (the browser's own target, which Chrome
+/// answers while the page's commands wait on a navigation that never commits).
+fn signin_evaluate_on[T](
+  tab : SigninTab,
+  page : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,ChromeCdpFail],
+  browser : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,ChromeCdpFail],
+  use : ((String) -> Result[base_codec::Json,String]) -> Result[T,String],
+) -> Result[T,String] {
+  let request = fn(method : String,args : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String] {
+    match page(method,args) {
+      Ok(result) => Ok(result)
+      Err(ChromeCdpFail::Unanswered) => Err(signin_tab_unanswered(tab,method,browser))
+      Err(fail) => Err(chrome_cdp_fail_words(method,fail))
+    }
+  }
+  let tree = request("Page.getFrameTree",[])?
+  let file = base_codec::json_get(tree,"frameTree").unwrap_or(base_codec::json_null())
+  let frame = base_codec::json_get(file,"frame").unwrap_or(base_codec::json_null())
+  let id = tab_string(frame,"id")
+  if id == "" { return Err("Chrome did not report the sign-in frame") }
+  let world = request("Page.createIsolatedWorld",[input_word("frameId",id),input_word("worldName","stillfail-signin")])?
+  let context = station_common::json_int_field(world,"executionContextId").unwrap_or(0)
+  if context <= 0 { return Err("Chrome did not isolate the sign-in form") }
+  use(fn(script : String) -> Result[base_codec::Json,String] {
+    let result = request("Runtime.evaluate",[input_word("expression",script),input_int("contextId",context),("returnByValue",base_codec::json_bool(true))])?
+    let evaluation = base_codec::json_get(result,"result").unwrap_or(base_codec::json_null())
+    match base_codec::json_get(evaluation,"value") { Some(v) => Ok(v); None => Err("Chrome did not report the sign-in form") }
+  })
+}
+
+/// What a page command left unanswered means, asked of the browser: the tab gone, or the tab there but its page not
+/// answering (most often still loading an address the station cannot reach), with what to do next.
+fn signin_tab_unanswered(tab : SigninTab, method : String, browser : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,ChromeCdpFail]) -> String {
+  match browser("Target.getTargetInfo",[input_word("targetId",tab.id)]) {
+    Ok(info) => {
+      let target = base_codec::json_get(info,"targetInfo").unwrap_or(base_codec::json_null())
+      let url = match tab_string(target,"url") { "" => tab.url; url => url }
+      "Tab "+tab.id+" ("+url+") is still loading and its page did not answer: the address may be unreachable from this station. "+
+      "Look at the tab with the `browser` tool and wait until the page has loaded (or reload it); if it never loads, open the sign-in page at an address this station can reach, "+
+      "or sign in from a station that can reach that network, then call sign_in again."
+    }
+    Err(ChromeCdpFail::Refused(_)) => "Tab "+tab.id+" was closed: open the site's sign-in page again (the `browser` tool), then call sign_in."
+    Err(_) => chrome_cdp_fail_words(method,ChromeCdpFail::Unanswered)
+  }
 }
 
 fn signin_look(w : World, tab : SigninTab) -> Result[base_codec::Json,String] {
   let script = signin_inspect_script()
   if tab.agent > 0 { farview_agent_json(w,tab.agent,tab.stop,FarviewAgentCommand::Eval(script)) }
   else { chrome_signin_evaluate(w,tab,fn(eval : (String) -> Result[base_codec::Json,String]) -> Result[base_codec::Json,String] { eval(script) }) }
+}
+
+pub fn ConnectsHandle::signin_tab_alive(self : ConnectsHandle, session : String, target : String) -> Result[Bool,String] {
+  let answer : Channel[Result[Bool,String]] = Channel::new(1)
+  if !self.browser.try_send(BrowserCmd::SigninTabAlive(session,target,answer)) { return Err("the station's browser is busy or stopping") }
+  answer.recv().unwrap_or(Err("the station's browser stopped"))
 }
 
 pub fn ConnectsHandle::find_signin_page(self : ConnectsHandle, w : World, session : String, target : String, site : String) -> Result[SigninPage,String] {
@@ -144,8 +209,8 @@ pub fn ConnectsHandle::find_signin_page(self : ConnectsHandle, w : World, sessio
   Err("Tab "+tab.id+" ("+url+") shows no sign-in form: go to "+site+"'s sign-in page there (its \"Sign in\" link), then call sign_in.")
 }
 
-// non-ui: Chrome and Farview match names of input fields on the page.
 let SIGNIN_FORM_FINDER : String =
+// non-ui: the input-field names a web page may use, matched on input
 #|(() => {
 #|  const visible = (el) => !!el && !el.disabled && !el.readOnly && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
 #|  const inputs = [];

@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_native"
 import "readops_core"
 import "sql_db"
 import "station_cloud"
@@ -48,6 +49,9 @@ pub fn session_page_link(origin : String, workspace : String, station : String, 
 fn readonly_cloud_fs() -> station_cloud::CloudFs {
   station_cloud::CloudFs::{
     read_text: fn(p : String) -> Result[Option[String], String] {
+      if host_native::is_mesh_state_file(p) {
+        return host_native::optional_mesh_text(p)
+      }
       match station_sys::read_file_strict(p) {
         Ok(b) => Ok(Some(b.to_string()))
         Err(NotFound) => Ok(None)
@@ -58,9 +62,7 @@ fn readonly_cloud_fs() -> station_cloud::CloudFs {
     remove_file: fn(_p : String) -> Result[Unit, String] { Err("read-only") },
     rename_file: fn(_src : String, _dst : String) -> Result[Unit, String] { Err("read-only") },
     mkdir_p: fn(_p : String) -> Result[Unit, String] { Err("read-only") },
-    exists: fn(p : String) -> Bool {
-      match station_sys::read_file_strict(p) { Ok(_) => true; Err(NotFound) => false; Err(_) => true }
-    },
+    exists: host_native::cloud_exists_strict,
     with_lock: None,
   }
 }
@@ -102,6 +104,40 @@ pub fn pages_for_workspace(data : String, ws : Option[String], now_secs : Double
   let resolved = page_origin(s.origin, origins)
   if resolved == "" { return None }
   Some((resolved, s.workspace, s.station))
+}
+
+/// Resolves `(origin, workspace, station)` for screen links in workspace `ws`
+/// (matching `station/src/sessions/agents.ts` `stationBase`).
+/// Uses the home workspace when `ws` is `None`; when `ws` is `Some(w)`, requires `w`
+/// to be the home workspace or an active joined membership (never empty `""`),
+/// and resolves `origin` against that workspace's lock `origins`.
+/// Read-only: never mutates `cloud.json` on disk.
+pub fn screen_pages_for_workspace(data : String, ws : Option[String], now_secs : Double) -> Option[(String, String, String)] {
+  let store = station_cloud::CloudStore::open(data, readonly_cloud_fs())
+  let s = match store.state {
+    Some(x) => x
+    None => return None
+  }
+  if s.workspace == "" || s.station == "" || s.origin == "" || store.removed() {
+    return None
+  }
+  if store.full_memberships(now_secs).length() == 0 {
+    return None
+  }
+  if !station_cloud::spec_of(store.provider()).pages {
+    return None
+  }
+  let target_ws = match ws {
+    Some(w) => w
+    None => s.workspace
+  }
+  if target_ws != s.workspace && (target_ws == "" || store.membership(target_ws, now_secs).is_none()) {
+    return None
+  }
+  let origins = lock_origins_for(store, s.workspace, Some(target_ws), now_secs)
+  let resolved = page_origin(s.origin, origins)
+  if resolved == "" { return None }
+  Some((resolved, target_ws, s.station))
 }
 
 /// Resolves the full session page URL for `key` (matching `station/src/sessions/agents.ts` `pageOf(key)`),

@@ -91,3 +91,62 @@ test "vault B6b-3c: missing typed fields do not prompt and login passwords keep 
   let fields = vj_or_null(base_codec::json_get(vj_or_null(base_codec::json_get(opened, "plain")), "fields"))
   vt_must(vj_text(fields, "username") == "fixture-user" && vj_text(fields, "password") == "  fixture-pass  ", "username is trimmed but a login password stays as entered")
 }
+
+test "FB-211: cold secret_save card without prior Vault visit reads station vaults and converges to noKey" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let owner = vt_core(rt, "fb211-cold-owner", st, VtHost::new())
+  let _ = vt_topic(owner, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let _ = vt_made(owner, st)
+  // Phone joins later and has never opened Vault: local held vaults are empty while station holds owner's personal vault (not keyed to phone).
+  let phone = vt_core(rt, "fb211-cold-phone", st, VtHost::new(), phone=true)
+  let rid = "r_fb211_cold_login"
+  let spec = base_codec::json_obj([
+    ("kind", base_codec::json_str("login")), ("name", base_codec::json_str("Fixture Login")),
+    ("modes", base_codec::json_arr([base_codec::json_str("browser")])), ("hosts", base_codec::json_arr([])),
+    ("typed", base_codec::json_bool(true)),
+  ])
+  let req = b6b3c_request(rid, "", "i_01ARZ3NDEKTSV4RRFFQ69G5FB1", [("save", spec)])
+  st.requests.push(req)
+  let reads_before = st.count("GET /vault/vaults")
+  let gen_before = phone.vault.cache_gen
+  let ans = phone.vault_ask_answer(LW_WS, rid, true, false, None)
+  let _ = rt.run_ready()
+  let ans_after = phone.vault_ask_answer(LW_WS, rid, true, false, None)
+  vt_must(st.count("GET /vault/vaults") > reads_before, "cold save card must trigger background vault_read_station")
+  vt_must(phone.vault.cache_gen > gen_before, "vault read completion must bump cache_gen")
+  vt_must(vj_text(ans, "answer") == "noKey" || vj_text(ans_after, "answer") == "noKey", "cold save card must converge to noKey: " + base_codec::json_stringify(ans_after))
+  vt_must(vj_text(ans_after, "answer") == "noKey", "converged answer must be noKey: " + base_codec::json_stringify(ans_after))
+}
+
+test "FB-211: vault_no_key matches vault_keep_saved_chosen for explicit rv and preserves new-device auto-create" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, "fb211-rv-parity", st, host)
+  // No personal vault exists anywhere yet.
+  let spec = base_codec::json_obj([
+    ("kind", base_codec::json_str("login")), ("name", base_codec::json_str("Fixture Login")),
+    ("modes", base_codec::json_arr([base_codec::json_str("env")])), ("hosts", base_codec::json_arr([])),
+    ("typed", base_codec::json_bool(true)),
+  ])
+  // 1. Explicit non-deleted rv not held on this device -> noKey (matching vault.approve refusal).
+  let r_named = b6b3c_request("r_fb211_named_rv", "v_missing_personal", "i_01ARZ3NDEKTSV4RRFFQ69G5FB2", [("save", spec)])
+  st.requests.push(r_named)
+  core.station_memory_told(vt_addr(), "vault-request", r_named)
+  let ans_named = core.vault_ask_answer(LW_WS, "r_fb211_named_rv", true, false, None)
+  vt_must(vj_text(ans_named, "answer") == "noKey", "explicit unheld rv must report noKey: " + base_codec::json_stringify(ans_named))
+  let refused = vt_call(core, 10, "vault.approve", "{" + vt_ws() + ",\"request\":\"r_fb211_named_rv\",\"scope\":\"once\",\"typed\":{\"secret\":\"test-secret\"}}")
+  vt_must(vt_code(refused) == "vault_no_key", "vault.approve on explicit unheld rv must refuse with vault_no_key: " + base_codec::json_stringify(refused))
+
+  // 2. Empty rv on a fresh device with no personal vault -> approve (auto-creates personal vault on save).
+  st.requests.clear()
+  let r_fresh = b6b3c_request("r_fb211_fresh", "", "i_01ARZ3NDEKTSV4RRFFQ69G5FB3", [("save", spec)])
+  st.requests.push(r_fresh)
+  core.station_memory_told(vt_addr(), "vault-request", r_fresh)
+  let ans_fresh = core.vault_ask_answer(LW_WS, "r_fb211_fresh", true, false, None)
+  vt_must(vj_text(ans_fresh, "answer") == "approve", "fresh device with no personal vault must stay approve: " + base_codec::json_stringify(ans_fresh))
+  let saved = vt_ok(vt_call(core, 11, "vault.approve", "{" + vt_ws() + ",\"request\":\"r_fb211_fresh\",\"scope\":\"once\",\"typed\":{\"username\":\"lin@example.com\",\"secret\":\"test-secret\"}}"))
+  vt_must(vj_text(saved, "vault").length() > 0 && st.vaults.length() == 1, "fresh device save auto-creates personal vault: " + base_codec::json_stringify(saved))
+}

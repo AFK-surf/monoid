@@ -1,7 +1,9 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
+import "signals"
 import "utf16"
 
 // What Home shows, read from the core's views (client/core-ts src/shapes/schema.ts: ChatsView, ChatDay, ChatItem,
@@ -89,6 +91,8 @@ pub struct ChatItem {
   pub origin_thread : Option[Double]
   pub people_text : String
   pub pending : Bool
+  /// Whether no one named it yet: its `title` is the core's new-chat words (`untitled`).
+  pub untitled : Bool
   pub settled : Bool
   pub swipe_archive : Bool
   pub watch_ask : Option[String]
@@ -98,15 +102,22 @@ pub struct ChatItem {
   pub agents : Array[RowAgent]
   pub people : Array[Person]
   pub creator : String
+  pub tags : Array[String]
+  pub pin_folder : Option[String]
   pub pinned : Option[Bool]
   pub kept : Bool
   pub hidden : Option[Bool]
   pub muted : Option[Bool]
+  pub mentioned_seq : Option[Int64]
   pub client_key : String
   pub opener : Option[Opener]
   pub may_share : Bool
   pub may_publish : Bool
   pub may_move : Bool
+  pub deletable : Bool
+  pub has_opened : Bool
+  /// Going to another station now (ChatView's `moving`, the row's own): its row read only, saying so small.
+  pub moving : Option[core_bus::TypedChatMoving]
   pub move_failed : Option[(String, String, String, Double)]
   pub slack_url : String
   pub slack_app : String
@@ -117,9 +128,6 @@ pub struct ChatItem {
   pub subchats : String
   pub opener_led : Bool
   pub archive_read : Bool
-  pub project : Option[String]
-  pub project_locked : Bool
-  pub tags : Array[String]
 }
 
 ///|
@@ -155,6 +163,8 @@ pub struct OpenedChat {
   pub station_emoji : String
   pub station_icon : String
   pub agents : Array[RowAgent]
+  /// Since when its turn under way runs (ms; None while none runs or from a core before it).
+  pub since : Option[Double]
 }
 
 ///|
@@ -180,13 +190,8 @@ pub fn opened_item_of(o : Option[codec::Json]) -> OpenedChat {
     station_emoji: settings::text(o, "stationEmoji"),
     station_icon: settings::text(o, "stationIcon"),
     agents: collections::arr_map(settings::items(o, "agents"), row_agent_of),
+    since: match settings::field(o, "since") { Some(codec::Json::Number(n, _)) => Some(n); _ => Option::None },
   }
-}
-
-///|
-/// A chat's `opened`, as the core gives it.
-pub fn opened_of(v : Option[codec::Json]) -> Array[OpenedChat] {
-  collections::arr_map(settings::items(v, "opened"), fn(j) { opened_item_of(Some(j)) })
 }
 
 ///|
@@ -216,6 +221,69 @@ pub fn subchats_search_params(r : ChatRef, q : String) -> collections::OrderedMa
   let m = chat_params(r)
   m.set("q", codec::Json::String(q))
   m
+}
+
+///|
+pub fn subchats_all_params(r : ChatRef) -> collections::OrderedMap[String, codec::Json] {
+  let m = subchats_search_params(r, "")
+  m.set("places", codec::Json::True)
+  m
+}
+
+///|
+struct SubchatsAllRead {
+  raw : codec::Json
+  read : Array[(codec::Json, OpenedChat)]
+  opened : Array[OpenedChat]
+}
+
+fn subchat_item_key(j : codec::Json) -> String {
+  settings::text(Some(j), "station") + "\u{1}" + settings::text(Some(j), "session")
+}
+
+fn subchats_all_read_work(v : codec::Json, was : Option[SubchatsAllRead]) -> SubchatsAllRead {
+  match was {
+    Some(prev) if physical_equal(prev.raw, v) => return prev
+    _ => ()
+  }
+  match v {
+    codec::Json::Object(_) => ()
+    _ => {
+      return SubchatsAllRead::{ raw: v, read: [], opened: [] }
+    }
+  }
+  let jsons = settings::items(Some(v), "items")
+  let prev_read = match was {
+    Some(prev) => prev.read
+    Option::None => []
+  }
+  let read = made_again(jsons, prev_read, subchat_item_key, fn(j) { opened_item_of(Some(j)) })
+  match was {
+    Some(prev) if read.length() == prev.read.length() => {
+      let mut same = true
+      for i in 0..<read.length() {
+        if !physical_equal(read[i].0, prev.read[i].0) {
+          same = false
+          break
+        }
+      }
+      if same {
+        return prev
+      }
+    }
+    _ => ()
+  }
+  let opened = collections::arr_map(read, fn(p) { p.1 })
+  SubchatsAllRead::{ raw: v, read, opened }
+}
+
+///|
+pub fn opened_list_now(src : Source, r : ChatRef, fallback : Array[OpenedChat]) -> Array[OpenedChat] {
+  if fallback.length() > 0 { return fallback }
+  match subchats_all_read.value(src, subchats_all_params(r)) {
+    Some(sr) => sr.opened
+    None => []
+  }
 }
 
 ///|
@@ -266,17 +334,6 @@ pub fn opener_of(v : Option[codec::Json]) -> Option[Opener] {
 }
 
 ///|
-/// A chat's led parent chain (`openers`), root first, ending with its direct opener.
-pub fn openers_of(v : Option[codec::Json]) -> Array[Opener] {
-  collections::arr_filter_map(settings::items(v, "openers"), fn(j) {
-    match j {
-      codec::Json::Object(_) => Some(opener_item(Some(j)))
-      _ => Option::None
-    }
-  })
-}
-
-///|
 /// A day or project group of the list with its heading (今天, 昨天, 已固定, or a project group).
 
 #derive(Eq)
@@ -284,13 +341,17 @@ pub struct ChatDay {
   pub key : String
   pub label : String
   pub group_kind : String
-  pub group_project : Option[String]
+  pub group_folder : Option[String]
   pub chat_count : Int
   pub running_count : Int
   pub alert_count : Int
   pub asking_count : Int
   pub unread_count : Int
+  /// The group was made collapsed by the core (it carries no rows but the chat open in it).
+  pub collapsed : Bool
   pub day_breaks : Array[(Int, String)]
+  /// A folder's own mark (`glyph:<name>[:<colour>]`, else an emoji; "" its folder's): the core's `icon`.
+  pub group_icon : String
   pub items : Array[ChatItem]
 }
 
@@ -312,6 +373,12 @@ pub struct InterruptedChat {
   pub key : String
   pub thread : Option[Int]
   pub title : String
+  /// When the restart cut it off (ms; None from a station before it).
+  pub at : Option[Double]
+  /// Its agent's last words before it was cut off, on one line ("" for none).
+  pub last : String
+  /// An agent leads it: taken up after its leader.
+  pub led : Bool
 }
 
 ///|
@@ -334,6 +401,7 @@ pub struct ChatsView {
   pub interrupted : Array[InterruptedStation]
   pub projects : Bool
   pub projects_writable : Bool
+  pub folders : Bool
   pub grouped : Bool
 }
 
@@ -410,8 +478,10 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
     },
     people_text: settings::text(s, "peopleText"),
     pending: settings::flag(s, "pending"),
+    untitled: settings::flag(s, "untitled"),
     settled: settings::flag(s, "settled"),
-    swipe_archive: settings::flag(s, "swipeArchive"),
+    // (not while it goes to another station: read only till it is there)
+    swipe_archive: settings::flag(s, "swipeArchive") && chat_moving_of(settings::field(s, "moving")) is Option::None,
     watch_ask: settings::opt_text(settings::field(s, "watch"), "ask"),
     swipe_ask: settings::opt_text(s, "swipeAsk"),
     ago: settings::text(time, "ago"),
@@ -419,6 +489,13 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
     agents: collections::arr_map(settings::items(s, "agents"), row_agent_of),
     people: collections::arr_map(settings::items(s, "people"), person_of),
     creator: settings::text(settings::field(s, "creator"), "id"),
+    tags: collections::arr_filter_map(settings::items(s, "tags"), fn(t) {
+      match t {
+        codec::Json::String(s) => Some(s)
+        _ => Option::None
+      }
+    }),
+    pin_folder: settings::opt_text(s, "pinFolder"),
     pinned: match settings::field(s, "pinned") {
       Some(codec::Json::True) => Some(true)
       Some(codec::Json::False) => Some(false)
@@ -435,11 +512,18 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
       Some(codec::Json::False) => Some(false)
       _ => Option::None
     },
+    mentioned_seq: match settings::field(s, "mentionedSeq") {
+      Some(codec::Json::Number(n, _)) if n > 0.0 => Some(n.to_int64())
+      _ => Option::None
+    },
     client_key: settings::text(s, "clientKey"),
     opener: opener_of(s),
     may_share: settings::flag(s, "mayShare"),
     may_publish: settings::flag(s, "mayPublish"),
     may_move: settings::flag(s, "mayMove"),
+    deletable: settings::flag(s, "deletable"),
+    has_opened: settings::flag(s, "hasOpened"),
+    moving: chat_moving_of(settings::field(s, "moving")),
     move_failed: match settings::field(s, "moveFailed") {
       mf if (match mf { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(mf, "to"), settings::text(mf, "toName"), settings::text(mf, "error"), settings::number(mf, "at")))
       _ => Option::None
@@ -453,45 +537,59 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
     subchats: settings::text(s, "subchats"),
     opener_led: settings::flag(settings::field(s, "opener"), "led"),
     archive_read: settings::flag(s, "archiveRead"),
-    project: match settings::field(s, "project") {
-      Some(codec::Json::String(p)) => Some(p)
-      _ => Option::None
-    },
-    project_locked: settings::flag(s, "projectLocked"),
-    tags: collections::arr_filter_map(settings::items(s, "tags"), fn(t) {
-      match t {
-        codec::Json::String(s) => Some(s)
-        _ => Option::None
-      }
-    }),
   }
 }
 
 ///|
 /// A row as its station's state makes it (the `chats` list's `stations`: said once for a station, not on each of its
-/// rows; client/core-ts views.ts `stationOn`, which this follows): offline, it is not swiped away; gone for its update,
-/// its second line says so unless it needs the viewer. The row as it is while its station says nothing of it.
+/// rows; client/core-ts views.ts `stationOn`, which this follows): offline, it is not swiped away; gone for its update, or
+/// not back since, its second line says so unless it needs the viewer. The row as it is while its station says nothing of it.
 fn station_on(item : ChatItem, station : Option[codec::Json]) -> ChatItem {
-  let offline = settings::opt_text(station, "offline")
-  let reconnecting = settings::opt_text(station, "reconnecting")
+  station_on_said(item, settings::opt_text(station, "offline"), settings::opt_text(station, "reconnecting"), settings::flag(station, "updating"), settings::flag(station, "late"))
+}
+
+///|
+/// station_on's, of what its station says: offline, reconnecting, gone for its update, not back since (`late`).
+fn station_on_said(item : ChatItem, offline : Option[String], reconnecting : Option[String], updating : Bool, late : Bool) -> ChatItem {
   if offline is Option::None && reconnecting is Option::None {
     return item
   }
-  let item = match offline {
-    Some(_) => ChatItem::{ ..item, offline, swipe_archive: false, swipe_ask: Option::None }
-    Option::None => item
-  }
-  let item = match reconnecting {
-    Some(_) => ChatItem::{ ..item, reconnecting }
-    Option::None => item
-  }
-  if !settings::flag(station, "updating") {
-    return item
+  let next_offline = if offline is Some(_) { offline } else { item.offline }
+  let next_swipe_archive = if offline is Some(_) { false } else { item.swipe_archive }
+  let next_swipe_ask = if offline is Some(_) { Option::None } else { item.swipe_ask }
+  let next_reconnecting = if reconnecting is Some(_) { reconnecting } else { item.reconnecting }
+  if !updating && !late {
+    return ChatItem::{
+      ..item,
+      offline: next_offline,
+      swipe_archive: next_swipe_archive,
+      swipe_ask: next_swipe_ask,
+      reconnecting: next_reconnecting,
+    }
   }
   if item.state_lead == "need" {
-    ChatItem::{ ..item, updating: true }
+    ChatItem::{
+      ..item,
+      offline: next_offline,
+      swipe_archive: next_swipe_archive,
+      swipe_ask: next_swipe_ask,
+      reconnecting: next_reconnecting,
+      updating,
+    }
   } else {
-    ChatItem::{ ..item, updating: true, state_text: offline, state_lead: "", state_lead_text: "", state_rest: "", state_about: Option::None }
+    ChatItem::{
+      ..item,
+      offline: next_offline,
+      swipe_archive: next_swipe_archive,
+      swipe_ask: next_swipe_ask,
+      reconnecting: next_reconnecting,
+      updating,
+      state_text: offline,
+      state_lead: "",
+      state_lead_text: "",
+      state_rest: "",
+      state_about: Option::None,
+    }
   }
 }
 
@@ -555,10 +653,7 @@ fn chats_view_by(v : codec::Json, item : (codec::Json) -> ChatItem) -> ChatsView
         key: key,
         label: label,
         group_kind: settings::text(gs, "kind"),
-        group_project: match settings::field(gs, "project") {
-          Some(codec::Json::String(p)) => Some(p)
-          _ => Option::None
-        },
+        group_folder: folder_id_from_group(key),
         chat_count: match settings::field(gs, "chatCount") {
           Some(codec::Json::Number(n, _)) => n.to_int()
           _ => row_items.length()
@@ -567,7 +662,9 @@ fn chats_view_by(v : codec::Json, item : (codec::Json) -> ChatItem) -> ChatsView
         alert_count: settings::number(gs, "alertCount").to_int(),
         asking_count: settings::number(gs, "askingCount").to_int(),
         unread_count: settings::number(gs, "unreadCount").to_int(),
+        collapsed: settings::flag(gs, "collapsed"),
         day_breaks: day_breaks,
+        group_icon: settings::text(gs, "icon"),
         items: row_items,
       }
     })
@@ -579,13 +676,15 @@ fn chats_view_by(v : codec::Json, item : (codec::Json) -> ChatItem) -> ChatsView
         key: label,
         label: label,
         group_kind: "",
-        group_project: Option::None,
+        group_folder: Option::None,
         chat_count: row_items.length(),
         running_count: 0,
         alert_count: 0,
         asking_count: 0,
         unread_count: 0,
+        collapsed: false,
         day_breaks: [],
+        group_icon: "",
         items: row_items,
       }
     })
@@ -606,22 +705,12 @@ fn chats_view_by(v : codec::Json, item : (codec::Json) -> ChatItem) -> ChatsView
       if station == "" || count <= 0 {
         return Option::None
       }
-      let chats : Array[InterruptedChat] = collections::arr_filter_map(settings::items(v, "chats"), fn(c) {
-        let cv = Some(c)
-        let key = settings::text(cv, "key")
-        if key == "" {
-          return Option::None
-        }
-        let thread = match settings::field(cv, "thread") {
-          Some(codec::Json::Number(n, _)) => Some(n.to_int())
-          _ => Option::None
-        }
-        Some(InterruptedChat::{ key: key, thread: thread, title: settings::text(cv, "title") })
-      })
+      let chats = interrupted_chats_of(settings::items(v, "chats"))
       Some(InterruptedStation::{ station: station, station_name: settings::text(v, "stationName"), count: count, chats: chats })
     }),
     projects: settings::flag(s, "projects"),
     projects_writable: settings::flag(s, "projectsWritable"),
+    folders: settings::flag(s, "folders"),
     grouped: grouped,
   }
 }
@@ -661,6 +750,34 @@ pub fn workspaces_of(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) 
 
 ///|
 // kept across runs: cleared in reset
+// monoid-process-global: Organization names belong to workspace IDs across all windows of the account.
+let workspace_org_known : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
+// monoid-process-global: Invalidates readers across windows when only the organization changed.
+let workspace_org_version : signals::Signal[Int] = signals::signal(0)
+
+pub fn workspace_org_name(ws : String) -> String {
+  let _ = workspace_org_version.get()
+  collections::ordered_map_get_mapkey(workspace_org_known, ws).unwrap_or("")
+}
+
+///|
+// kept across runs: cleared in reset
+// monoid-process-global: What each workspace's operator turned off of the app (`ui_config`), by workspace ID, across
+// all windows of the account: only workspaces with a switch on are held.
+let workspace_ui_config_known : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
+// monoid-process-global: Invalidates readers across windows when only a workspace's `ui_config` changed.
+let workspace_ui_config_version : signals::Signal[Int] = signals::signal(0)
+
+///|
+/// Whether workspace `ws`'s operator made its chat lists the person's own chats alone (`ui_config.chats_mine_only`):
+/// its pages then offer no list of every chat, `mine` being where its lists stand.
+pub fn workspace_chats_mine_only(ws : String) -> Bool {
+  let _ = workspace_ui_config_version.get()
+  ws != "" && collections::ordered_map_get_mapkey(workspace_ui_config_known, ws).unwrap_or(false)
+}
+
 /// Station counts last seen per workspace ID in `workspaces` payloads, kept in a side table so `Workspace` fields stay
 /// unchanged while Home's top bar knows before `chats` arrives whether the filter button will show.
 // moved to 00_init_order.pion: workspace_stations_known
@@ -672,38 +789,68 @@ pub fn workspace_stations_hint(ws : String) -> Int {
 }
 
 ///|
+/// Read the live count from the shared roster. A missing count must not start onboarding.
+pub fn workspace_station_count(src : Source, ws : String) -> Option[Int] {
+  match workspace_row_of(src, ws) { Some(w) => w.stations; Option::None => Option::None }
+}
+
+///|
+/// Workspace `ws` as the shared roster has it.
+pub fn workspace_row_of(src : Source, ws : String) -> Option[core_bus::TypedWorkspaceSummary] {
+  guard workspaces_view_of(src.topic("workspaces", collections::ordered_map_new()).get().value) is Some(wv) else { return Option::None }
+  for account in wv.accounts.items {
+    for w in account.workspaces.items {
+      if w.id == ws {
+        return Some(w)
+      }
+    }
+  }
+  Option::None
+}
+
+///|
 /// Every account's workspaces as workspaces_of says them, read out of the `workspaces` value.
 fn workspaces_read(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) {
   let all : Array[Workspace] = []
+  let seen : Map[String, Bool] = Map::new()
+  let mut org_changed = false
+  let mut ui_changed = false
   let mut answered = true
   let mut invited = false
-  match v {
-    Some(codec::Json::Array(accounts)) if !accounts.is_empty() =>
-    { for a in accounts {
-      let s = Some(a)
-      if !settings::flag(s, "loaded") && settings::field(s, "error") is Option::None {
+  match workspaces_view_of(v) {
+    Some(wv) if wv.accounts.length() > 0 =>
+    { for a in wv.accounts.items {
+      if !a.loaded && a.error is Option::None {
         answered = false
       }
-      if settings::items(s, "invitations").length() > 0 {
+      if a.invitations.length() > 0 {
         invited = true
       }
-      let email = settings::text(settings::field(s, "account"), "email")
-      for w in settings::items(s, "workspaces") {
-        let id = settings::text(Some(w), "id")
-        let mut seen_ws = false
-        for x in all {
-          if x.id == id {
-            seen_ws = true
-            break
+      let email = a.account.email
+      for w in a.workspaces.items {
+        let id = w.id
+        if id != "" && seen.get(id).is_none() {
+          seen.set(id, true)
+          let org = match w.org { Some(o) => o.name; None => "" }
+          if collections::ordered_map_get_mapkey(workspace_org_known, id).unwrap_or("") != org {
+            if org == "" { workspace_org_known.remove(id) } else { workspace_org_known.set(id, org) }
+            org_changed = true
           }
-        }
-        if id != "" && !seen_ws {
-          workspace_stations_known.set(id, count(Some(w), "stations"))
+          // (it holds members alone: an owner or admin a core or cloud from before told it still sees every chat)
+          let mine_only = w.role != "owner" && w.role != "admin" && (match w.ui_config { Some(uc) => uc.chats_mine_only == Some(true); None => false })
+          if collections::ordered_map_get_mapkey(workspace_ui_config_known, id).unwrap_or(false) != mine_only {
+            if mine_only { workspace_ui_config_known.set(id, true) } else { workspace_ui_config_known.remove(id) }
+            ui_changed = true
+          }
+          let (org_moved, hidden_moved) = workspace_policy_note(id, w)
+          if org_moved { org_changed = true }
+          if hidden_moved { ui_changed = true }
+          workspace_stations_known.set(id, w.stations.unwrap_or(0))
           all.push(Workspace::{
             id: id,
-            name: settings::text(Some(w), "name"),
-            emoji: settings::text(Some(w), "emoji"),
-            icon: settings::text(Some(w), "icon"),
+            name: w.name,
+            emoji: w.emoji.unwrap_or(""),
+            icon: w.icon.unwrap_or(""),
             email: email,
           })
         }
@@ -711,6 +858,27 @@ fn workspaces_read(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) {
     } }
     _ => answered = false
   }
+  if answered {
+    let stale = collections::ordered_map_keys_iter(workspace_org_known).filter(fn(id) { seen.get(id).is_none() }).collect()
+    for id in stale {
+      workspace_org_known.remove(id)
+      org_changed = true
+    }
+  }
+  if answered {
+    let gone = collections::ordered_map_keys_iter(workspace_ui_config_known).filter(fn(id) { seen.get(id).is_none() }).collect()
+    for id in gone {
+      workspace_ui_config_known.remove(id)
+      ui_changed = true
+    }
+  }
+  if answered {
+    let (orgs_gone, hidden_gone) = workspace_policy_keep(seen)
+    if orgs_gone { org_changed = true }
+    if hidden_gone { ui_changed = true }
+  }
+  if org_changed { workspace_org_version.set(workspace_org_version.untracked() + 1) }
+  if ui_changed { workspace_ui_config_version.set(workspace_ui_config_version.untracked() + 1) }
   (all, answered, invited)
 }
 
@@ -744,14 +912,19 @@ pub fn first_line(words : String) -> String {
 }
 
 ///|
-/// The station this machine is, as its host says (its station's cloud.json),
-/// read once it is one; "" where it is none (or one uninstalled, taken out of its workspace, or one that only runs
-/// tasks), asked again (one 添加这台 Mac adds, known without the app opened again).
+/// The station this machine is, as its host says now (its station's cloud.json); "" where it is none (or one
+/// uninstalled, taken out of its workspace, or one that only runs tasks). Never kept for the run: the station here may
+/// be added, taken away or another one while the app is open, and one kept would show this machine as a remote one.
 pub fn this_machine() -> String {
   match machine_here.v {
     Some(h) => h
     Option::None => {
       let raw = hostapi::app_said("local_station")
+      // (the same words as last asked: what they said then, parsed once)
+      match machine_said.v {
+        Some((said, h)) if said == raw => return h
+        _ => ()
+      }
       let v = match codec::parse_json(raw) { Ok(x) => x, Err(_) => codec::Json::Null }
       let ws = settings::field(Some(v), "workspace")
       // (not one taken away from here, its data kept, nor one that only runs tasks: the settings' local_station_id)
@@ -761,12 +934,30 @@ pub fn this_machine() -> String {
       } else {
         ""
       }
-      if h != "" {
-        machine_here.v = Some(h)
-      }
+      machine_said.v = Some((raw, h))
       h
     }
   }
+}
+
+///|
+/// Whether stations `a` and `b` (their addresses, `<workspace>/<station>`) are one machine: its id is its own key, the
+/// same in every workspace it is in, so one that joined another workspace has an address in each. Never where either is "".
+pub fn same_machine(a : String, b : String) -> Bool {
+  let id = fn(address : String) -> String {
+    match utf16::rev_find(address, "/") {
+      Option::Some(i) => utf16::exact_view(address, start=i + 1)
+      Option::None => address
+    }
+  }
+  id(a) != "" && id(a) == id(b)
+}
+
+///|
+/// Whether the station at `address` is this machine's (this_machine's), in whichever of its workspaces: its host says
+/// the address in its first one alone.
+pub fn is_this_machine(address : String) -> Bool {
+  address != "" && same_machine(address, this_machine())
 }
 
 ///|
@@ -774,9 +965,37 @@ pub fn this_machine() -> String {
 /// from here it would only show itself, a window inside a window inside a window, and driven from here it would drive
 /// the very pointer driving it. A browser's tab or a simulator of this machine is a screen of its own, and is not this.
 pub fn own_screen(station : String, screen : String) -> Bool {
-  (screen == "desktop" || screen.starts_with("desktop:")) && station != "" && station == this_machine()
+  (screen == "desktop" || screen.starts_with("desktop:")) && is_this_machine(station)
 }
 
 ///|
-/// The station this machine is, as read once it is one (this_machine).
+/// The station this machine is said to be in place of its host's (a made-up app's, a test's), none where the host says.
 // moved to 00_init_order.pion: machine_here
+
+///|
+/// The chats a restart cut off, as the core says them (a station's overview's first, `chats`'s `interrupted`) or their
+/// station does all of them (`station.interrupted`'s `items`): each with its chat, name, when it was cut off, what its
+/// agent last said and whether an agent leads it; none without a key.
+pub fn interrupted_chats_of(items : Array[codec::Json]) -> Array[InterruptedChat] {
+  collections::arr_filter_map(items, fn(c) {
+    let cv = Some(c)
+    let key = settings::text(cv, "key")
+    if key == "" {
+      return Option::None
+    }
+    let thread = match settings::field(cv, "thread") {
+      Some(codec::Json::Number(n, _)) => Some(n.to_int())
+      _ => Option::None
+    }
+    let at = match settings::field(cv, "at") {
+      Some(codec::Json::Number(n, _)) => Some(n)
+      _ => Option::None
+    }
+    Some(InterruptedChat::{ key: key, thread: thread, title: settings::text(cv, "title"), at: at, last: settings::text(cv, "last"), led: settings::flag(cv, "led") })
+  })
+}
+
+///|
+pub fn folder_id_from_group(key : String) -> Option[String] {
+  if key.starts_with("folder:") { Some(utf16::exact_view(key, start=7)) } else { None }
+}

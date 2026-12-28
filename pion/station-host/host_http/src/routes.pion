@@ -4,13 +4,12 @@ import "host_runtime"
 
 pub enum HijackDecision {
   Reject(Reply)
-  Accept((World, Int, Bytes, host_runtime::CancelToken) -> Unit)
+  Accept((Scope, HijackConn) -> Unit)
 }
 
 pub enum Route {
   Health
   Events
-  SessionEvents
   Status
   Handle((Request) -> Handler)
   HandleJson((Request) -> Handler)
@@ -40,9 +39,17 @@ pub struct Routes {
   patterns : Array[PathRoute]
   // A path and everything under it, any method.
   prefixes : Array[(String, Route)]
+  // What a door that takes no new request says to one all the same, where not `CLOSING_SAID`.
+  mut closing : Option[(Request) -> Option[Handler]]
 }
 
-pub fn Routes::new() -> Routes { Routes::{ paths: Map::new(), patterns: [], prefixes: [] } }
+pub fn Routes::new() -> Routes { Routes::{ paths: Map::new(), patterns: [], prefixes: [], closing: None } }
+
+/// What a request is told that comes to a door already closing, or still waits as its grace ends.
+pub let CLOSING_SAID : String = "{\"error\":\"station is closing; retry on the new process\"}"
+
+/// The requests a closing door answers by a handler of their own, which answers at once: None for the rest.
+pub fn Routes::when_closing(self : Routes, answer : (Request) -> Option[Handler]) -> Unit { self.closing = Some(answer) }
 
 // `prefix` and every path under it (`prefix/...`), whatever the method: the route says what it takes.
 pub fn Routes::prefix(self : Routes, prefix : String, route : Route) -> Unit { self.prefixes.push((prefix, route)) }
@@ -72,12 +79,13 @@ pub fn Routes::pattern(self : Routes, method : String, path : String, route : Ro
 enum RouteMatch {
   Missing
   WrongMethod
-  Matched(Route)
+  // the route, and its template as registered
+  Matched(Route, String)
 }
 
 fn Routes::lookup_method(self : Routes, path : String, method : String) -> RouteMatch {
   match self.paths.get(path) {
-    Some(m) => match m.get(method) { Some(r) => return Matched(r); None => return WrongMethod }
+    Some(m) => match m.get(method) { Some(r) => return Matched(r, method + " " + path); None => return WrongMethod }
     None => ()
   }
   let parts = path.split("/")
@@ -90,13 +98,13 @@ fn Routes::lookup_method(self : Routes, path : String, method : String) -> Route
       } else if p.parts[i] != parts[i] { matches = false; break }
     }
     if matches {
-      match p.methods.get(method) { Some(r) => return Matched(r); None => return WrongMethod }
+      match p.methods.get(method) { Some(r) => return Matched(r, method + " " + p.parts.join("/")); None => return WrongMethod }
     }
   }
   for pair in self.prefixes {
     let (pref, route) = pair
     if path == pref || path.starts_with(pref + "/") || (pref.ends_with("/") && path.starts_with(pref)) {
-      return Matched(route)
+      return Matched(route, pref)
     }
   }
   Missing

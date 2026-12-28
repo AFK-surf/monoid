@@ -37,11 +37,10 @@ let mw_rows_memo : Array[Array[Int]] = []
 
 fn mw_numbers(s : String, sep : Int) -> Array[Int] {
   let out : Array[Int] = []
-  let b = s.to_bytes()
   let mut n = 0
   let mut any = false
-  for i in 0..<b.length() {
-    let c = b[i].to_int()
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
     if c == sep {
       out.push(n)
       n = 0

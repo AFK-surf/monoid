@@ -23,6 +23,7 @@ pub struct Head {
   pub to : Int64
   pub batches : Array[String]
   pub files : Map[String, Int64]
+  pub light_files : Option[Map[String, Int64]]
   pub transcript_files : Option[Map[String, Int64]]
   pub transcript_manifest : Option[String]
   pub partial : Bool
@@ -118,40 +119,6 @@ pub fn is_batch(s : String) -> Bool {
     }
   }
   s.slice(30, 41) == ".ndjson.zst"
-}
-
-/// Extracts the 8-hex-char SHA-256 prefix from a valid batch filename (`0000000000-0000000001-<8hex>.ndjson.zst`).
-pub fn batch_sha256_prefix(s : String) -> Option[String] {
-  if !is_batch(s) {
-    return None
-  }
-  Some(s.slice(22, 30))
-}
-
-/// Verifies a restored batch's computed SHA-256 hex digest against its filename's 8-hex prefix
-/// (1:1 with Node `station/src/replica/copies.ts` `save`).
-pub fn verify_restored_batch_prefix(name : String, actual_sha256_hex : String) -> Result[Unit, String] {
-  let prefix = match batch_sha256_prefix(name) {
-    Some(p) => p
-    None => return Err("unsafe restored batch name: " + name)
-  }
-  if !is_hash(actual_sha256_hex) || !actual_sha256_hex.starts_with(prefix) {
-    let got = if actual_sha256_hex.length() >= 8 { actual_sha256_hex.slice(0, 8) } else { actual_sha256_hex }
-    return Err("restored batch sha256 prefix mismatch for " + name + ": got " + got)
-  }
-  Ok(())
-}
-
-/// Verifies a restored chat attachment or transcript chunk's full SHA-256 hex digest
-/// (1:1 with Node `station/src/replica/copies.ts` `save`).
-pub fn verify_restored_file_hash(expected : String, actual_sha256_hex : String) -> Result[Unit, String] {
-  if !is_hash(expected) {
-    return Err("unsafe restored file hash: " + expected)
-  }
-  if actual_sha256_hex != expected {
-    return Err("restored file sha256 mismatch for " + expected + ": got " + actual_sha256_hex)
-  }
-  Ok(())
 }
 
 pub fn str_cmp(a : String, b : String) -> Int {
@@ -323,6 +290,16 @@ pub fn as_head(v : base_codec::Json) -> Option[Head] {
     parse_file_map(f)?
     None => return None
   }
+  let light_files = match base_codec::json_get(v, "lightFiles") {
+    None => None
+    Some(v) => {
+      let m = parse_file_map(v)?
+      for k in m.keys() {
+        if m[k] > 9007199254740991L || (files.contains(k) && files[k] != m[k]) { return None }
+      }
+      Some(m)
+    }
+  }
   let transcript_files = match base_codec::json_get(v, "transcriptFiles") {
     None => None
     Some(tf) =>
@@ -365,6 +342,7 @@ pub fn as_head(v : base_codec::Json) -> Option[Head] {
   let bytes = station_common::json_int64_field(v, "bytes").unwrap_or(0.to_int64())
   Some(
     Head::{
+      light_files: light_files,
       v: ver,
       origin: origin,
       workspace: workspace,
@@ -425,6 +403,7 @@ pub fn head_to_json(h : Head) -> base_codec::Json {
     ("batches", base_codec::json_arr(batches_j)),
     ("files", file_map_to_json(h.files)),
   ]
+  match h.light_files { Some(m) => fields.push(("lightFiles", file_map_to_json(m))); None => () }
   match h.transcript_files {
     Some(tf) => fields.push(("transcriptFiles", file_map_to_json(tf)))
     None => ()
@@ -443,6 +422,121 @@ pub fn head_to_json(h : Head) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
+// `json_num(v.to_double())` as `json_stringify` writes it, with no value made: a safe integer is its digits.
+fn write_json_number(sb : StringBuilder, v : Int64) -> Unit {
+  if v >= -9007199254740991L && v <= 9007199254740991L {
+    sb.write_string(v.to_string())
+  } else {
+    base_codec::json_write_to(sb, base_codec::json_num(v.to_double()))
+  }
+}
+
+fn write_file_map(sb : StringBuilder, m : Map[String, Int64]) -> Unit {
+  sb.write_string("{")
+  let mut first = true
+  for k in sort_strings(m.keys()) {
+    match m.get(k) {
+      Some(v) => {
+        if !first {
+          sb.write_string(",")
+        }
+        first = false
+        base_codec::json_write_string_to(sb, k)
+        sb.write_string(":")
+        write_json_number(sb, v)
+      }
+      None => ()
+    }
+  }
+  sb.write_string("}")
+}
+
+/// Writes `json_stringify(head_to_json(h))` but its closing brace, so fields may follow, with no `Json` tree made:
+/// a head names every transcript chunk, and its tree is hundreds of thousands of small objects held at once.
+pub fn write_head_fields(sb : StringBuilder, h : Head) -> Unit {
+  sb.write_string("{\"v\":")
+  write_json_number(sb, h.v.to_int64())
+  sb.write_string(",\"origin\":")
+  base_codec::json_write_string_to(sb, h.origin)
+  sb.write_string(",\"workspace\":")
+  base_codec::json_write_string_to(sb, h.workspace)
+  sb.write_string(",\"gen\":")
+  base_codec::json_write_string_to(sb, h.gen)
+  sb.write_string(",\"name\":")
+  base_codec::json_write_string_to(sb, h.name)
+  sb.write_string(",\"dataDir\":")
+  base_codec::json_write_string_to(sb, h.data_dir)
+  sb.write_string(",\"made\":")
+  write_json_number(sb, h.made)
+  sb.write_string(",\"to\":")
+  write_json_number(sb, h.to)
+  sb.write_string(",\"batches\":[")
+  for i in 0..<h.batches.length() {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    base_codec::json_write_string_to(sb, h.batches[i])
+  }
+  sb.write_string("],\"files\":")
+  write_file_map(sb, h.files)
+  match h.light_files {
+    Some(m) => { sb.write_string(",\"lightFiles\":"); write_file_map(sb,m) }
+    None => ()
+  }
+  match h.transcript_files {
+    Some(tf) => {
+      sb.write_string(",\"transcriptFiles\":")
+      write_file_map(sb, tf)
+    }
+    None => ()
+  }
+  match h.transcript_manifest {
+    Some(tm) => {
+      sb.write_string(",\"transcriptManifest\":")
+      base_codec::json_write_string_to(sb, tm)
+    }
+    None => ()
+  }
+  if h.partial {
+    sb.write_string(",\"partial\":true")
+  }
+  sb.write_string(",\"chats\":")
+  write_json_number(sb, h.chats.to_int64())
+  sb.write_string(",\"messages\":")
+  write_json_number(sb, h.messages.to_int64())
+  sb.write_string(",\"bytes\":")
+  write_json_number(sb, h.bytes)
+  sb.write_string(",\"runs\":[")
+  for i in 0..<h.runs.length() {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    sb.write_string("{\"run\":")
+    base_codec::json_write_string_to(sb, h.runs[i].run)
+    sb.write_string(",\"from\":")
+    write_json_number(sb, h.runs[i].from)
+    sb.write_string("}")
+  }
+  sb.write_string("]")
+}
+
 pub fn head_to_bytes(h : Head) -> Bytes {
-  base_codec::json_stringify(head_to_json(h)).to_bytes()
+  let sb = StringBuilder::new()
+  write_head_fields(sb, h)
+  sb.write_string("}")
+  sb.to_bytes()
+}
+
+pub fn Head::light(self : Head) -> Map[String,Int64] {
+  self.light_files.unwrap_or(Map::new())
+}
+
+pub fn Head::attachments(self : Head, originals : Bool) -> Map[String,Int64] {
+  let light = self.light()
+  if !originals { return light }
+  if light.length() == 0 { return self.files }
+  let all : Map[String,Int64] = Map::new()
+  for h in self.files.keys() { all.set(h,self.files[h]) }
+  for h in light.keys() { all.set(h,light[h]) }
+  all
 }

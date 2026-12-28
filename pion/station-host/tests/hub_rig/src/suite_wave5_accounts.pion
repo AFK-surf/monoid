@@ -10,13 +10,13 @@ import "host_sessions"
 import "station_sys"
 
 fn w5_set_env(name : String, value : String) -> Unit {
-  let _ = setenv(name.as_cstr(), value.as_cstr(), 1)
+  let _ = unsafe { setenv(name.as_cstr(), value.as_cstr(), 1) }
   let _ = name.length()
   let _ = value.length()
 }
 
 fn w5_unset_env(name : String) -> Unit {
-  let _ = unsetenv(name.as_cstr())
+  let _ = unsafe { unsetenv(name.as_cstr()) }
   let _ = name.length()
 }
 
@@ -38,50 +38,6 @@ fn suite_accounts_console_live(w : World) -> Unit {
   let port = tcp_local_port(w, listener)
   let token_calls = AtomicInt::new(0)
   let models_auth : Mutex[Array[String]] = Mutex::new([])
-
-  let routes = host_http::Routes::new()
-  routes.add("POST", "/console/auth/device/token", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Text(fn(body : String) -> host_http::Reply {
-      let n = token_calls.fetch_add(1) + 1
-      if body.contains("refresh_token=rt_1") {
-        let resp = base_codec::json_stringify(base_codec::json_obj([
-          ("access_token", base_codec::json_str("st_2")),
-          ("refresh_token", base_codec::json_str("rt_2")),
-          ("expires_in", base_codec::json_int(2592000)),
-          ("org_id", base_codec::json_str("wrk_1")),
-        ]))
-        host_http::Reply::{ status: 200, body: resp }
-      } else {
-        let _ = n
-        host_http::Reply::{ status: 400, body: "{\"error\":\"invalid_grant\"}" }
-      }
-    })
-  }))
-  routes.add("GET", "/zen/go/v1/usage", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-    let mut auth = ""
-    for h in req.head.headers {
-      if h.name == "authorization" || h.name == "Authorization" { auth = h.value }
-    }
-    if auth == "Bearer st_2" || auth == "Bearer st_3" || auth == "Bearer sk-manual" {
-      host_http::Handler::Respond(host_http::Reply::{ status: 200, body: "{}" })
-    } else {
-      host_http::Handler::Respond(host_http::Reply::{ status: 401, body: "{\"error\":\"unauthorized\"}" })
-    }
-  }))
-  routes.add("GET", "/zen/go/v1/models", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-    let mut auth = ""
-    for h in req.head.headers {
-      if h.name == "authorization" || h.name == "Authorization" { auth = h.value }
-    }
-    let cur = models_auth.lock()
-    cur.push(auth)
-    models_auth.unlock()
-    if auth == "Bearer st_2" || auth == "Bearer st_3" || auth == "Bearer sk-manual" {
-      host_http::Handler::Respond(host_http::Reply::{ status: 200, body: "{\"data\":[{\"id\":\"kimi-k3\"}]}" })
-    } else {
-      host_http::Handler::Respond(host_http::Reply::{ status: 401, body: "{\"error\":\"unauthorized\"}" })
-    }
-  }))
 
   let pub_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
   let pub_box = match pub_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
@@ -120,7 +76,48 @@ fn suite_accounts_console_live(w : World) -> Unit {
 
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Admin, pub_box, fn() -> String { "{}" }, http_ready, move routes)
+      let routes = host_http::Routes::new()
+      routes.add("POST", "/console/auth/device/token", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+        host_http::Handler::Text(fn(body : String) -> host_http::Reply {
+          let n = token_calls.fetch_add(1) + 1
+          if body.contains("refresh_token=rt_1") {
+            let resp = base_codec::json_stringify(base_codec::json_obj([
+              ("access_token", base_codec::json_str("st_2")),
+              ("refresh_token", base_codec::json_str("rt_2")),
+              ("expires_in", base_codec::json_int(2592000)),
+              ("org_id", base_codec::json_str("wrk_1")),
+            ]))
+            host_http::Reply::{ status: 200, body: resp }
+          } else {
+            let _ = n
+            host_http::Reply::{ status: 400, body: "{\"error\":\"invalid_grant\"}" }
+          }
+        })
+      }))
+      routes.add("GET", "/zen/go/v1/usage", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let mut auth = ""
+        for h in req.head.headers {
+          if h.name == "authorization" || h.name == "Authorization" { auth = h.value }
+        }
+        if auth == "Bearer st_2" || auth == "Bearer st_3" || auth == "Bearer sk-manual" {
+          host_http::Handler::Respond(host_http::Reply::{ status: 200, body: "{}" })
+        } else {
+          host_http::Handler::Respond(host_http::Reply::{ status: 401, body: "{\"error\":\"unauthorized\"}" })
+        }
+      }))
+      routes.add("GET", "/zen/go/v1/models", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let mut auth = ""
+        for h in req.head.headers {
+          if h.name == "authorization" || h.name == "Authorization" { auth = h.value }
+        }
+        models_auth.with_lock(fn(cur) { cur.push(auth) })
+        if auth == "Bearer st_2" || auth == "Bearer st_3" || auth == "Bearer sk-manual" {
+          host_http::Handler::Respond(host_http::Reply::{ status: 200, body: "{\"data\":[{\"id\":\"kimi-k3\"}]}" })
+        } else {
+          host_http::Handler::Respond(host_http::Reply::{ status: 401, body: "{\"error\":\"unauthorized\"}" })
+        }
+      }))
+      let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Admin, pub_box, fn() -> String { "{}" }, http_ready, routes)
     })
     let ok_ready = match http_ready.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }
     rig_assert(ok_ready, "console mock server ready")
@@ -133,9 +130,9 @@ fn suite_accounts_console_live(w : World) -> Unit {
     let r1 = host_sessions::check_profile_full(w, check_stop, dir, p1, true)
     rig_assert(w5_json_str(r1, "state") == "ok", "renewed profile check state=ok, got " + base_codec::json_stringify(r1))
     rig_assert(token_calls.load() == 1, "expected 1 console token renewal call, got " + token_calls.load().to_string())
-    let raw_home1 = match station_sys::read_file_strict(home + "/opencode-console.json") { Ok(b) => b.to_string(); Err(e) => panic(e) }
+    let raw_home1 = match station_sys::read_file_strict(home + "/opencode-console.json") { Ok(b) => b.to_string(); Err(_) => panic("read renewed opencode-console.json") }
     rig_assert(raw_home1.contains("\"access\":\"st_2\"") && raw_home1.contains("\"refresh\":\"rt_2\""), "opencode-console.json rotated: " + raw_home1)
-    let raw_cfg1 = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(e) => panic(e) }
+    let raw_cfg1 = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("read config.json after token renewal") }
     rig_assert(raw_cfg1.contains("\"key\":\"st_2\""), "config.json updated to st_2: " + raw_cfg1)
 
     // 2. Config-failure recovery: fresh home token st_3 synced to config.json WITHOUT calling /auth/device/token again.
@@ -144,7 +141,7 @@ fn suite_accounts_console_live(w : World) -> Unit {
     let r2 = host_sessions::check_profile_full(w, check_stop, dir, p2, true)
     rig_assert(w5_json_str(r2, "state") == "ok", "config-failure recovery state=ok, got " + base_codec::json_stringify(r2))
     rig_assert(token_calls.load() == 1, "recovery must NOT spend refresh token again, got " + token_calls.load().to_string())
-    let raw_cfg2 = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(e) => panic(e) }
+    let raw_cfg2 = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("read config.json after recovery") }
     rig_assert(raw_cfg2.contains("\"key\":\"st_3\""), "config.json recovered to st_3: " + raw_cfg2)
 
     // 3. Write-race guard: manual key edit (login:false) is never overwritten by console renewal.
@@ -153,7 +150,7 @@ fn suite_accounts_console_live(w : World) -> Unit {
     let r3 = host_sessions::check_profile_full(w, check_stop, dir, p3, true)
     rig_assert(w5_json_str(r3, "state") == "ok", "manual key profile check ok, got " + base_codec::json_stringify(r3))
     rig_assert(token_calls.load() == 1, "manual key profile must not call console renewal")
-    let raw_cfg3 = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(e) => panic(e) }
+    let raw_cfg3 = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("read config.json after manual key edit") }
     rig_assert(raw_cfg3.contains("\"key\":\"sk-manual\""), "manual key preserved: " + raw_cfg3)
 
     host_runtime::cancel(http_stop)
@@ -162,9 +159,7 @@ fn suite_accounts_console_live(w : World) -> Unit {
   w5_unset_env("STILLFAIL_OPENCODE_CONSOLE_API")
   w5_unset_env("STILLFAIL_OPENCODE_API")
 
-  let auths = models_auth.lock()
-  let joined = auths.join(",")
-  models_auth.unlock()
+  let joined = models_auth.with_lock(fn(auths) { auths.join(",") })
   rig_assert(joined == "Bearer st_2,Bearer st_3,Bearer sk-manual", "models gateway saw renewed/recovered/manual tokens: " + joined)
 
   let _ = station_sys::unlink(home + "/opencode-console.json")
@@ -185,60 +180,6 @@ fn suite_accounts_kimi_live(w : World) -> Unit {
   let port = tcp_local_port(w, listener)
   let refresh_calls = AtomicInt::new(0)
   let quota_auths : Mutex[Array[String]] = Mutex::new([])
-
-  let routes = host_http::Routes::new()
-  routes.add("POST", "/api/oauth/token", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Text(fn(body : String) -> host_http::Reply {
-      let _ = refresh_calls.fetch_add(1)
-      if body.contains("refresh_token=kr_1") {
-        let resp = base_codec::json_stringify(base_codec::json_obj([
-          ("access_token", base_codec::json_str("ka_2")),
-          ("refresh_token", base_codec::json_str("kr_2")),
-          ("expires_in", base_codec::json_int(3600)),
-        ]))
-        host_http::Reply::{ status: 200, body: resp }
-      } else {
-        host_http::Reply::{ status: 400, body: "{\"error\":\"invalid_grant\"}" }
-      }
-    })
-  }))
-  routes.add("GET", "/coding/v1/usages", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-    let mut auth = ""
-    for h in req.head.headers {
-      if h.name == "authorization" || h.name == "Authorization" { auth = h.value }
-    }
-    let cur = quota_auths.lock()
-    cur.push(auth)
-    quota_auths.unlock()
-    if auth == "Bearer ka_2" {
-      let resp = "{\"usage\":{\"limit\":100,\"used\":25,\"resetTime\":\"2030-01-01T00:00:00Z\"},\"limits\":[{\"window\":{\"duration\":5,\"timeUnit\":\"TIME_UNIT_HOUR\"},\"detail\":{\"limit\":100,\"used\":25,\"resetTime\":\"2030-01-01T00:00:00Z\"}}]}"
-      host_http::Handler::Respond(host_http::Reply::{ status: 200, body: resp })
-    } else {
-      host_http::Handler::Respond(host_http::Reply::{ status: 401, body: "{\"error\":\"unauthorized\"}" })
-    }
-  }))
-  routes.add("GET", "/coding/v1/models", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-    let mut auth = ""
-    for h in req.head.headers {
-      if h.name == "authorization" || h.name == "Authorization" || h.name == "x-api-key" { auth = h.value }
-    }
-    if auth == "Bearer ka_2" || auth == "ka_2" {
-      host_http::Handler::Respond(host_http::Reply::{ status: 200, body: "{\"data\":[{\"id\":\"kimi-for-coding\"}]}" })
-    } else {
-      host_http::Handler::Respond(host_http::Reply::{ status: 401, body: "{\"error\":\"unauthorized\"}" })
-    }
-  }))
-  routes.add("GET", "/coding/v1/v1/models", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-    let mut auth = ""
-    for h in req.head.headers {
-      if h.name == "authorization" || h.name == "Authorization" || h.name == "x-api-key" { auth = h.value }
-    }
-    if auth == "Bearer ka_2" || auth == "ka_2" {
-      host_http::Handler::Respond(host_http::Reply::{ status: 200, body: "{\"data\":[{\"id\":\"kimi-for-coding\"}]}" })
-    } else {
-      host_http::Handler::Respond(host_http::Reply::{ status: 401, body: "{\"error\":\"unauthorized\"}" })
-    }
-  }))
 
   let pub_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
   let pub_box = match pub_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
@@ -263,7 +204,58 @@ fn suite_accounts_kimi_live(w : World) -> Unit {
 
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Admin, pub_box, fn() -> String { "{}" }, http_ready, move routes)
+      let routes = host_http::Routes::new()
+      routes.add("POST", "/api/oauth/token", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+        host_http::Handler::Text(fn(body : String) -> host_http::Reply {
+          let _ = refresh_calls.fetch_add(1)
+          if body.contains("refresh_token=kr_1") {
+            let resp = base_codec::json_stringify(base_codec::json_obj([
+              ("access_token", base_codec::json_str("ka_2")),
+              ("refresh_token", base_codec::json_str("kr_2")),
+              ("expires_in", base_codec::json_int(3600)),
+            ]))
+            host_http::Reply::{ status: 200, body: resp }
+          } else {
+            host_http::Reply::{ status: 400, body: "{\"error\":\"invalid_grant\"}" }
+          }
+        })
+      }))
+      routes.add("GET", "/coding/v1/usages", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let mut auth = ""
+        for h in req.head.headers {
+          if h.name == "authorization" || h.name == "Authorization" { auth = h.value }
+        }
+        quota_auths.with_lock(fn(cur) { cur.push(auth) })
+        if auth == "Bearer ka_2" {
+          let resp = "{\"usage\":{\"limit\":100,\"used\":25,\"resetTime\":\"2030-01-01T00:00:00Z\"},\"limits\":[{\"window\":{\"duration\":5,\"timeUnit\":\"TIME_UNIT_HOUR\"},\"detail\":{\"limit\":100,\"used\":25,\"resetTime\":\"2030-01-01T00:00:00Z\"}}]}"
+          host_http::Handler::Respond(host_http::Reply::{ status: 200, body: resp })
+        } else {
+          host_http::Handler::Respond(host_http::Reply::{ status: 401, body: "{\"error\":\"unauthorized\"}" })
+        }
+      }))
+      routes.add("GET", "/coding/v1/models", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let mut auth = ""
+        for h in req.head.headers {
+          if h.name == "authorization" || h.name == "Authorization" || h.name == "x-api-key" { auth = h.value }
+        }
+        if auth == "Bearer ka_2" || auth == "ka_2" {
+          host_http::Handler::Respond(host_http::Reply::{ status: 200, body: "{\"data\":[{\"id\":\"kimi-for-coding\"}]}" })
+        } else {
+          host_http::Handler::Respond(host_http::Reply::{ status: 401, body: "{\"error\":\"unauthorized\"}" })
+        }
+      }))
+      routes.add("GET", "/coding/v1/v1/models", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let mut auth = ""
+        for h in req.head.headers {
+          if h.name == "authorization" || h.name == "Authorization" || h.name == "x-api-key" { auth = h.value }
+        }
+        if auth == "Bearer ka_2" || auth == "ka_2" {
+          host_http::Handler::Respond(host_http::Reply::{ status: 200, body: "{\"data\":[{\"id\":\"kimi-for-coding\"}]}" })
+        } else {
+          host_http::Handler::Respond(host_http::Reply::{ status: 401, body: "{\"error\":\"unauthorized\"}" })
+        }
+      }))
+      let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Admin, pub_box, fn() -> String { "{}" }, http_ready, routes)
     })
     let ok_ready = match http_ready.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }
     rig_assert(ok_ready, "kimi mock server ready")
@@ -286,7 +278,7 @@ fn suite_accounts_kimi_live(w : World) -> Unit {
     let r1 = host_sessions::check_profile_full(w, check_stop, dir, prof, true)
     rig_assert(w5_json_str(r1, "state") == "ok", "kimi check_profile_full state=ok, got " + base_codec::json_stringify(r1))
     rig_assert(refresh_calls.load() == 1, "expected 1 kimi refresh call, got " + refresh_calls.load().to_string())
-    let tok_after = match station_sys::read_file_strict(home + "/kimi-code.token") { Ok(b) => b.to_string().trim(); Err(e) => panic(e) }
+    let tok_after = match station_sys::read_file_strict(home + "/kimi-code.token") { Ok(b) => b.to_string().trim(); Err(_) => panic("read renewed kimi-code.token") }
     rig_assert(tok_after == "ka_2", "kimi-code.token rotated to ka_2, got " + tok_after)
 
     // 2. Live HTTP check_quota_full reads ka_2 and parses /coding/v1/usages -> state:"ok" with usedPercent:25 window.
@@ -315,9 +307,7 @@ fn suite_accounts_kimi_live(w : World) -> Unit {
   w5_unset_env("STILLFAIL_KIMI_AUTH_API")
   w5_unset_env("STILLFAIL_KIMI_API")
 
-  let qauths = quota_auths.lock()
-  let qjoined = qauths.join(",")
-  quota_auths.unlock()
+  let qjoined = quota_auths.with_lock(fn(qauths) { qauths.join(",") })
   rig_assert(qjoined == "Bearer ka_2", "kimi /usages saw refreshed Bearer ka_2: " + qjoined)
 
   let _ = station_sys::unlink(home + "/kimi-code.json")

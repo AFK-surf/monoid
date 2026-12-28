@@ -178,6 +178,43 @@ test "4H-25 device.setOpen and rig.setOpen: numbered after what the rig said and
   rg_must(rg_err(rg_frame(core, 8)).0 == "rig_unknown", "no rig")
 }
 
+test "rig.setOffline preserves open and rig.setOpen preserves offline across shared SettingsBody" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let pseed = lw_seed(247)
+  let (core, _, g) = rg_core(rt, "ro-offline", pseed, st)
+  let now = rt.now() / 1000L
+  // Validation and ownership checks
+  rg_must(ro_now(core, 1, "rig.setOffline", "{\"workspace\":\"w\",\"rig\":\"r\",\"offline\":\"yes\"}") == ro_missing("offline"), "offline must be bool")
+  rg_must(ro_now(core, 2, "rig.setOffline", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_THEIRS + "\",\"offline\":true}") == ("", ""), "answered later")
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 2)).0 == "rig_not_owner", "not owner")
+  // Station reports open=true, offline=false at seq=41; turning offline=true preserves open=true
+  let told1 = "{\"workspace\":\"" + LW_WS + "\",\"rigs\":[{\"id\":\"" + RG_RIG + "\",\"name\":\"Pi\",\"owner\":\"u-alice\",\"ownerEmail\":\"lin@example.com\",\"reached\":true,\"vouched\":true,\"open\":true,\"offline\":false,\"settings\":41,\"grants\":[],\"requests\":[],\"devices\":[]}]}"
+  core.rigs_devices_heard("rigs", LW_WS + "/" + LW_ST, rg_json(told1))
+  let _ = lw_call(core, 3, "rig.setOffline", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"offline\":true}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  let l3 = rg_answer(st, "POST /rigs/" + RG_RIG + "/settings", 200, "{\"ok\":true}")
+  let b3 = rg_at(rg_at(rg_body(l3, "/rigs/" + RG_RIG + "/settings"), "signed"), "body")
+  rg_must(rg_s(b3) == "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"seq\":42,\"open\":true,\"at\":" + now.to_string() + ",\"offline\":true}", "setOffline(true) preserves open=true: " + rg_s(b3))
+  rg_must(rg_str(rg_at(rg_at(rg_body(l3, "/rigs/" + RG_RIG + "/settings"), "signed"), "sig"), "sig") == rg_sig(pseed, "settings", b3), "signed over settings tag")
+  // Back-to-back rig.setOpen(false) BEFORE station pushes new rigs event still preserves offline=true via rig_settings_last
+  let _ = lw_call(core, 4, "rig.setOpen", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"open\":false}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  let l4 = rg_answer(st, "POST /rigs/" + RG_RIG + "/settings", 200, "{\"ok\":true}")
+  let b4 = rg_at(rg_at(rg_body(l4, "/rigs/" + RG_RIG + "/settings"), "signed"), "body")
+  rg_must(rg_s(b4) == "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"seq\":43,\"open\":false,\"at\":" + now.to_string() + ",\"offline\":true}", "back-to-back setOpen(false) preserves offline=true: " + rg_s(b4))
+  // Turning offline=false omits offline field (backward-compatible) and preserves open=false
+  let _ = lw_call(core, 5, "rig.setOffline", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"offline\":false}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  let l5 = rg_answer(st, "POST /rigs/" + RG_RIG + "/settings", 200, "{\"ok\":true}")
+  let b5 = rg_at(rg_at(rg_body(l5, "/rigs/" + RG_RIG + "/settings"), "signed"), "body")
+  rg_must(rg_s(b5) == "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"seq\":44,\"open\":false,\"at\":" + now.to_string() + "}", "setOffline(false) clears offline and keeps open=false: " + rg_s(b5))
+}
+
 test "4H-25 device.scan, device.installAirplay, device.pairCancel and device.rebindPair: what devices.ts sends the station" {
   let rt = effect::Runtime::new()
   let st = LwStation::new(rt)
@@ -298,7 +335,27 @@ test "rig mode core: a pending mode names its station, and a rig log has no doin
   let (core, _, g) = rg_core(rt, "ro-doing", lw_seed(240), st)
   let cloud = ro_cloud(core)
   let sub = "{\"id\":91,\"subscribe\":{\"topic\":\"doing\"}}"
-  let _ = core.handle_wire(sub)
+  let mut doing_view = match core.handle_wire(sub) {
+    Some((txt, _)) => rg_at(rg_json(txt), "value")
+    None => base_codec::Json::Null
+  }
+  let apply_doing = fn(frames : Array[base_codec::Json]) -> base_codec::Json {
+    for f in frames {
+      match base_codec::json_get(f, "id") {
+        Some(base_codec::Json::Num(n, _)) if n.to_int() == 91 =>
+        match base_codec::json_get(f, "value") {
+          Some(v) => doing_view = v
+          None =>
+          match base_codec::json_get(f, "delta") {
+            Some(base_codec::Json::Arr(ops)) => doing_view = protocol::apply(doing_view, ops)
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    doing_view
+  }
   let st_params = "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST + "\",\"mode\":\"tasks\"}"
   let _ = lw_call(core, 1, "rig.setMode", st_params)
   let _ = rt.run_ready()
@@ -306,7 +363,7 @@ test "rig mode core: a pending mode names its station, and a rig log has no doin
   let _ = rg_answer(st, "POST /mode", 200, "{}")
   rg_must(cloud.asked.length() == 1, "the cloud PATCH is still waiting")
   let seen = lw_frames(core)
-  let running = rg_at(rg_at(lw_frame(seen, 91).unwrap_or(base_codec::Json::Null), "value"), "doing")
+  let running = rg_at(apply_doing(seen), "doing")
   match running {
     base_codec::Json::Arr(rows) => {
       rg_must(rows.length() == 1, "one mode change is visible while the cloud PATCH waits")
@@ -318,7 +375,7 @@ test "rig mode core: a pending mode names its station, and a rig log has no doin
   cloud.answer(rt, 0, Ok(rg_json("{\"mode\":\"tasks\"}")))
   let ended = lw_frames(core)
   rg_must(lw_ok(lw_frame(ended, 1)), "the mode call answers")
-  rg_must(rg_s(rg_at(rg_at(lw_frame(ended, 91).unwrap_or(base_codec::Json::Null), "value"), "doing")) == "[]", "the answer clears the doing row")
+  rg_must(rg_s(rg_at(apply_doing(ended), "doing")) == "[]", "the answer clears the doing row")
   let _ = lw_call(core, 2, "rig.log", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\"}")
   let _ = rt.run_ready()
   rg_must(lw_frame(lw_frames(core), 91).is_none(), "a log read does not publish a station change")
@@ -328,14 +385,14 @@ test "rig mode core: a pending mode names its station, and a rig log has no doin
   let _ = rt.run_ready()
   let _ = rg_person_reads(st, [g])
   let _ = rg_answer(st, "POST /mode", 200, "{}")
-  let _ = lw_frames(core)
+  let _ = apply_doing(lw_frames(core))
   cloud.answer(rt, 1, Err(protocol::CoreError::{ code: "fixture_refusal", message: "mode change refused" }))
   let failed = lw_frames(core)
   rg_must(lw_err(lw_frame(failed, 3)) == "fixture_refusal", "the mode refusal reaches its caller")
-  let failure = rg_s(rg_at(lw_frame(failed, 91).unwrap_or(base_codec::Json::Null), "value"))
+  let failure = rg_s(apply_doing(failed))
   rg_must(failure.contains("\"stage\":\"failed\"") && failure.contains("mode change refused"), "the failure stays visible on doing")
   rt.advance(doing_failed_shown_ms())
-  let expired = rg_at(lw_frame(lw_frames(core), 91).unwrap_or(base_codec::Json::Null), "value")
+  let expired = apply_doing(lw_frames(core))
   rg_must(rg_s(rg_at(expired, "doing")) == "[]", "the common failure interval clears the row")
   core.stop()
 }
@@ -1019,7 +1076,7 @@ test "FB-124 workspace.renameStation: a rig's name asked of the cloud alone by i
     rg_must(cloud.asked.length() == id, "asked of the cloud once: " + cloud.asked.join(" | "))
     rg_must(cloud.asked[id - 1] == "u-alice PATCH /v1/workspaces/" + LW_WS + "/stations/" + rig + " {\"name\":\"Studio Rig\"}", "what was given alone: " + cloud.asked[id - 1])
     rg_must(cloud.after[id - 1] && (cloud.may[id - 1])(), "the view it answers held at once")
-    let doing = rg_s(core.doing.value(fn(_ : Array[(String, String)]) -> Bool { false }))
+    let doing = doing_said(core.doing)
     rg_must(doing.contains("workspace.renameStation") && doing.contains("running"), "under way: " + doing)
     if rig == RG_RIG {
       cloud.answer(rt, id - 1, Ok(rg_json("{\"id\":\"" + LW_WS + "\"}")))

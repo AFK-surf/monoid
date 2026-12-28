@@ -1,0 +1,25 @@
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+
+// A new chat begun on an account billed per use while a subscription it could have run on is there but cannot take it
+// (hub.ts `createSession`, lifecycle.ts `newSession`: `noteBilledFallback`): the workspace's managers are told as when
+// a chat is moved to one. Never of a chat whose opener or connect named that one account.
+fn told_billed_start(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64) -> Unit {
+  let row = match db.first("SELECT runtime,profile,profiles,profile_pinned,model,ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return }
+  if row_flag(row, "profile_pinned").unwrap_or(false) { return }
+  let listed = parse_session_profiles(row)
+  if listed.length() == 1 { return }
+  let (runtime, profile) = (text_column(row, "runtime"), text_column(row, "profile"))
+  let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => return }
+  let on = match parse_profile_config(cfg, owner.data, profile, runtime) { Ok(p) => p; Err(_) => return }
+  if !station_drivers::billed_per_use(on) { return }
+  let ws = optional(text_column(row, "ws"))
+  let model = optional(text_column(row, "model"))
+  for p in workspace_runtime_candidates(w_opt, db, cfg, owner.data, runtime, ws, failover_home_ws(w_opt, owner.data), console_only=is_console_only_mode(owner.borrow.share)) {
+    if station_drivers::billed_per_use(p) || !station_drivers::profile_serves_model(p, model) { continue }
+    if listed.length() > 0 && !has_name(listed, p.id) { continue }
+    cloud_notify_billed_fallback_for(w_opt, db, cfg, owner, key, ws, runtime, p.id, runtime, on, now_ms)
+    return
+  }
+}

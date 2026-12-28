@@ -26,7 +26,8 @@ test "a keyed write is kept by viewer, workspace, method, path and key; reads an
   debug_assert(once.kept(failed, 1000L).is_none(), "a 5xx is not kept: the write may not have happened")
 }
 
-test "kept messages go to the next process in Node's kept-sends.json and come back the same" {
+test "kept messages go to the next process in Node's kept-sends.json and come back the same" (w : World) {
+  station_sys::set_world(w)
   let dir = once_dir("roundtrip")
   let once = MemberOnce::new()
   let slot = once_slot_of("a@example.com", "w1", "POST", "{\"idempotency-key\":\"k2\"}", "/threads/101/messages")
@@ -46,14 +47,17 @@ test "kept messages go to the next process in Node's kept-sends.json and come ba
   let empty = MemberOnce::new()
   empty.hand_over(dir, 7000L)
   debug_assert(station_sys::read_file_strict(dir + "/run/kept-sends.json").is_err(), "none kept: no file left")
-  // (once its directory is known, a message's answer is written for the next process as it is kept)
+  // (a message's answer is in the store with it: the file is written once, as the process hands over, never as kept)
   let live = MemberOnce::new(data=dir)
   debug_assert(live.take_up(dir).is_none(), "nothing to take up")
   live.keep(once_slot_of("a@example.com", "w1", "POST", "{\"idempotency-key\":\"k5\"}", "/threads/9/messages"), host_http::Reply::{ status: 200, body: "{\"n\":2}" }, 8000L)
-  debug_assert(station_sys::read_file_strict(dir + "/run/kept-sends.json").is_ok(), "written as it was kept")
+  debug_assert(station_sys::read_file_strict(dir + "/run/kept-sends.json").is_err(), "not written as it was kept")
+  live.stopping(8001L)
+  debug_assert(station_sys::read_file_strict(dir + "/run/kept-sends.json").is_ok(), "written as it hands over")
 }
 
-test "a message handed over with no workspace is the viewer's whatever workspace asks again (admin.ts legacySendKey)" {
+test "a message handed over with no workspace is the viewer's whatever workspace asks again (admin.ts legacySendKey)" (w : World) {
+  station_sys::set_world(w)
   let dir = once_dir("legacy")
   let body = base_codec::base64_encode("{\"n\":4}".to_bytes())
   let file = "{\"keptSends\":[{\"viewer\":\"a@example.com\",\"thread\":101,\"key\":\"k9\",\"at\":5000,\"status\":200,\"headers\":{},\"body\":\"" + body + "\"}]}"
@@ -94,7 +98,8 @@ test "a write the door answers after its asker went is settled all the same, and
   match p.members.once.kept(slot, clock_now_ms_host()) { Some(r) => debug_assert(r.body == "{\"joined\":{}}", "kept for its retry"); None => debug_assert(false, "kept") }
 }
 
-test "what was taken up from the process before goes to the next one as this one stops, no message written since" {
+test "what was taken up from the process before goes to the next one as this one stops, no message written since" (w : World) {
+  station_sys::set_world(w)
   let dir = once_dir("again")
   let body = base_codec::base64_encode("{\"n\":6}".to_bytes())
   let file = "{\"keptSends\":[{\"viewer\":\"a@example.com\",\"workspace\":\"w1\",\"thread\":7,\"key\":\"k6\",\"at\":5000,\"status\":200,\"headers\":{},\"body\":\"" + body + "\"}]}"
@@ -110,7 +115,8 @@ test "what was taken up from the process before goes to the next one as this one
   }
 }
 
-test "a part's book keeps what it took up for the next process, and lets a write answered as it goes go" {
+test "a part's book keeps what it took up for the next process, and lets a write answered as it goes go" (w : World) {
+  station_sys::set_world(w)
   let dir = once_dir("book")
   let body = base_codec::base64_encode("{\"n\":1}".to_bytes())
   let file = "{\"keptSends\":[{\"viewer\":\"a@example.com\",\"thread\":7,\"key\":\"k1\",\"at\":" + clock_now_ms_host().to_string() + ",\"status\":200,\"headers\":{},\"body\":\"" + body + "\"}]}"
@@ -120,32 +126,28 @@ test "a part's book keeps what it took up for the next process, and lets a write
   book.stopping()
   let next = OnceBook::new(data=dir)
   debug_assert(next.take_up().is_none(), "the next process reads it")
-  let m = next.slots.lock()
-  let o = next.held(m)
-  let kept = o.kept(o.slot_of("a@example.com", "w2", "POST", "{\"idempotency-key\":\"k1\"}", "/threads/7/messages"), clock_now_ms_host())
-  next.slots.unlock()
+  let kept = next.slots.with_lock(fn(m) {
+    next.ages.with_lock(fn(a) {
+      let o = next.held(m, a)
+      o.kept(o.slot_of("a@example.com", "w2", "POST", "{\"idempotency-key\":\"k1\"}", "/threads/7/messages"), clock_now_ms_host())
+    })
+  })
   match kept { Some(r) => debug_assert(r.body == "{\"n\":1}", "handed on again, for a joined workspace's member too"); None => debug_assert(false, "handed on") }
-  let u = next.under.lock()
-  u.set("s", "")
-  next.under.unlock()
-  let w = next.waiting.lock()
-  w.set(-3L, OnceWaiter::{ token: -3L, slot: "s", path: "", headers: "", body: "" })
-  w.set(-4L, OnceWaiter::{ token: -4L, slot: "t", path: "", headers: "", body: "" })
-  next.waiting.unlock()
+  next.under.with_lock(fn(u) { u.set("s", "") })
+  next.waiting.with_lock(fn(w) {
+    w.set(-3L, OnceWaiter::{ token: -3L, slot: "s", path: "", headers: "", body: "" })
+    w.set(-4L, OnceWaiter::{ token: -4L, slot: "t", path: "", headers: "", body: "" })
+  })
   next.let_go("s")
-  let u2 = next.under.lock()
-  let still = u2.contains("s")
-  next.under.unlock()
-  let w2 = next.waiting.lock()
-  let theirs = w2.contains(-4L) && !w2.contains(-3L)
-  next.waiting.unlock()
+  let still = next.under.with_lock(fn(u2) { u2.contains("s") })
+  let theirs = next.waiting.with_lock(fn(w2) { w2.contains(-4L) && !w2.contains(-3L) })
   debug_assert(theirs, "its own waiters alone let go")
   debug_assert(!still, "no longer under way")
 }
 
 test "a request's key in one step: kept, waiting, or now under way; an old message's key gone first" {
   let once = MemberOnce::new()
-  let v = Viewer::{ sub: "u", email: "a@example.com", name: "", role: "member", workspace: "w1", home: true, device: "", lock_base: None, lock_proof: None }
+  let v = Viewer::{ managed_by_org: false, org_mode: "", sub: "u", email: "a@example.com", name: "", role: "member", workspace: "w1", home: true, device: "", lock_base: None, lock_proof: None }
   let h = "{\"idempotency-key\":\"k\"}"
   let (s1, k1, w1) = once.take_slot(v, "POST", h, "/threads/7/messages", -1L, 1000L)
   debug_assert(s1 != "" && k1.is_none() && !w1, "the first: under way")
@@ -161,10 +163,11 @@ test "a request's key in one step: kept, waiting, or now under way; an old messa
   debug_assert(k4.is_none() && s4 == once_slot_of("a@example.com", "w1", "POST", h, "/threads/8/messages"), "the workspace's key")
 }
 
-test "home and joined messages use Node's kept-sends workspace keys" {
+test "home and joined messages use Node's kept-sends workspace keys" (w : World) {
+  station_sys::set_world(w)
   let dir = once_dir("workspace-keys")
   let file = kept_sends_file(dir)
-  let home = Viewer::{ sub: "u", email: "a@example.com", name: "", role: "member", workspace: "home", home: true, device: "", lock_base: None, lock_proof: None }
+  let home = Viewer::{ managed_by_org: false, org_mode: "", sub: "u", email: "a@example.com", name: "", role: "member", workspace: "home", home: true, device: "", lock_base: None, lock_proof: None }
   let joined = Viewer::{ ..home, workspace: "joined", home: false }
   let once = MemberOnce::new(data=dir)
   let msg = "/threads/7/messages"
@@ -175,6 +178,7 @@ test "home and joined messages use Node's kept-sends workspace keys" {
   debug_assert(once.slot(joined, "POST", headers, msg) == joined_key, "joined slot names its workspace")
   once.keep(home_key, host_http::Reply::{ status: 200, body: "home" }, 1000L)
   once.keep(joined_key, host_http::Reply::{ status: 200, body: "joined" }, 1000L)
+  once.stopping(1001L)
   let raw = station_sys::read_file_strict(file).unwrap_or(Bytes::new(0)).to_string()
   debug_assert(raw.contains("\"workspace\":\"home\"") && raw.contains("\"workspace\":\"joined\""), "Pion writes Node's workspace fields")
   let fixture = "{\"keptSends\":[{\"viewer\":\"a@example.com\",\"workspace\":\"home\",\"thread\":7,\"key\":\"k\",\"at\":1000,\"status\":200,\"headers\":{},\"body\":\"aG9tZQ==\"},{\"viewer\":\"a@example.com\",\"workspace\":\"joined\",\"thread\":7,\"key\":\"k\",\"at\":1000,\"status\":200,\"headers\":{},\"body\":\"am9pbmVk\"}]}"
@@ -193,7 +197,8 @@ test "kept answers age by the wall clock: one of eleven minutes ago is no longer
   debug_assert(once.kept(slot, now).is_none(), "gone")
 }
 
-test "parity(handover-kept-sends): unpublished handover.json still preserves kept-sends.json for cold successor replay" {
+test "parity(handover-kept-sends): unpublished handover.json still preserves kept-sends.json for cold successor replay" (w : World) {
+  station_sys::set_world(w)
   let dir = once_dir("unpublished-handover")
   let once = MemberOnce::new(data=dir)
   let slot = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"retry-unpublished-1\"}", "/threads/10/messages")
@@ -209,4 +214,87 @@ test "parity(handover-kept-sends): unpublished handover.json still preserves kep
     Some(r) => debug_assert(r.status == 200 && r.body == "{\"ok\":true,\"n\":1}", "retry returns original answer")
     None => panic("cold successor lost kept-sends retry")
   }
+}
+
+test "member_once: caches relay 504 outcome_unknown and 500 route_failed/local_commit_failed without caching generic 5xx" {
+  let once = MemberOnce::new()
+  let s504 = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"relay-504\"}", "/threads/10/relay")
+  let b504 = "{\"error\":\"timed out\",\"code\":\"outcome_unknown\",\"stage\":\"begin\"}"
+  once.keep(s504, host_http::Reply::{ status: 504, body: b504 }, 1000L)
+  debug_assert(match once.live(s504, 1500L) { Some(k) => k.status == 504 && k.body == b504; None => false }, "504 outcome_unknown cached")
+
+  let s500_rf = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"relay-rf\"}", "/threads/10/relay")
+  let b500_rf = "{\"error\":\"route fail\",\"code\":\"route_failed\",\"stage\":\"route_failed\",\"channel\":\"C1\",\"threadTs\":\"1.1\",\"ts\":\"1.1\",\"doNotRetry\":true}"
+  once.keep(s500_rf, host_http::Reply::{ status: 500, body: b500_rf }, 1000L)
+  debug_assert(match once.live(s500_rf, 1500L) { Some(k) => k.status == 500 && k.body == b500_rf; None => false }, "500 route_failed cached")
+
+  let s500_lc = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"relay-lc\"}", "/threads/10/relay")
+  let b500_lc = "{\"error\":\"db locked\",\"stage\":\"local_commit_failed\",\"channel\":\"C1\"}"
+  once.keep(s500_lc, host_http::Reply::{ status: 500, body: b500_lc }, 1000L)
+  debug_assert(match once.live(s500_lc, 1500L) { Some(k) => k.status == 500 && k.body == b500_lc; None => false }, "500 local_commit_failed cached")
+
+  let s504_unc = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"relay-504-unc\"}", "/threads/10/relay")
+  let b504_unc = "{\"error\":\"commit unconfirmed\",\"code\":\"outcome_unknown\",\"stage\":\"local_commit_unconfirmed\",\"doNotRetry\":true}"
+  once.keep(s504_unc, host_http::Reply::{ status: 504, body: b504_unc }, 1000L)
+  debug_assert(match once.live(s504_unc, 1500L) { Some(k) => k.status == 504 && k.body == b504_unc; None => false }, "504 local_commit_unconfirmed cached on /relay")
+
+  // Negative case: identical 504/500 relay payloads on a non-relay path (/threads/10/messages) must NOT be cached.
+  let s_msg_504 = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"msg-504\"}", "/threads/10/messages")
+  once.keep(s_msg_504, host_http::Reply::{ status: 504, body: b504 }, 1000L)
+  debug_assert(once.live(s_msg_504, 1500L) is None, "504 payload on /messages must NOT be cached")
+  let s_msg_500 = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"msg-500\"}", "/threads/10/messages")
+  once.keep(s_msg_500, host_http::Reply::{ status: 500, body: b500_rf }, 1000L)
+  debug_assert(once.live(s_msg_500, 1500L) is None, "500 route_failed payload on /messages must NOT be cached")
+
+  // Generic 500 / 503 must remain uncached so transient failures can be retried.
+  let s500_gen = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"gen-500\"}", "/threads/10/relay")
+  once.keep(s500_gen, host_http::Reply::{ status: 500, body: "{\"error\":\"internal error\"}" }, 1000L)
+  debug_assert(once.live(s500_gen, 1500L) is None, "generic 500 must NOT be cached")
+
+  let s503 = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"gen-503\"}", "/threads/10/relay")
+  once.keep(s503, host_http::Reply::{ status: 503, body: "{\"error\":\"stopping\"}" }, 1000L)
+  debug_assert(once.live(s503, 1500L) is None, "503 must NOT be cached")
+
+  // Full production OnceBook::take -> concurrent waiter -> answer(504) -> 3rd replay path on /threads/10/relay:
+  // verifies concurrent retry waits without re-executing, both receive 504, and 3rd replay returns cached 504 with exec_count == 1.
+  let book = OnceBook::new()
+  let inbox = PlaneInbox::new()
+  let viewer = Viewer::{
+    managed_by_org: false, org_mode: "", sub: "u-r5", email: "lin@example.com", name: "Lin",
+    role: "member", workspace: "w1", home: true, device: "dev-r5", lock_base: None, lock_proof: None,
+  }
+  let mk = fn(token : Int64) -> MemberAsk {
+    MemberAsk::new(viewer, "POST", "/threads/10/relay", "{\"idempotency-key\":\"relay-oncebook-504\"}", "{}", token, inbox)
+  }
+  let drain_told = fn() -> Array[(Int64, Int, String, String)] {
+    let out : Array[(Int64, Int, String, String)] = []
+    while true {
+      match inbox.input.try_recv() {
+        Ok(Some(PlaneMessage::Told(tok, st, kind, body))) => out.push((tok, st, kind, body))
+        Ok(Some(_)) => ()
+        _ => break
+      }
+    }
+    out
+  }
+  let mut exec_count = 0
+  let claim1 = match book.take(mk(31L), "/threads/10/relay") {
+    Some(c) => { exec_count = exec_count + 1; c }
+    None => panic("first /threads/10/relay claim must be admitted")
+  }
+  debug_assert(book.take(mk(32L), "/threads/10/relay") is None, "concurrent duplicate must wait")
+  debug_assert(drain_told().length() == 0, "waiter must not receive premature reply")
+  claim1.answer(504, "application/json", b504_unc)
+  let settled = drain_told()
+  let mut got31 = false
+  let mut got32 = false
+  for m in settled {
+    if m.0 == 31L && m.1 == 504 && m.3 == b504_unc { got31 = true }
+    if m.0 == 32L && m.1 == 504 && m.3 == b504_unc { got32 = true }
+  }
+  debug_assert(settled.length() == 2 && got31 && got32, "both original and concurrent waiter settled with 504")
+  debug_assert(book.take(mk(33L), "/threads/10/relay") is None, "3rd replay must be served from OnceBook cache")
+  let replayed = drain_told()
+  debug_assert(replayed.length() == 1 && replayed[0].0 == 33L && replayed[0].1 == 504 && replayed[0].3 == b504_unc, "3rd replay receives identical 504")
+  debug_assert(exec_count == 1, "relay executed exactly once across concurrent retry and replay")
 }

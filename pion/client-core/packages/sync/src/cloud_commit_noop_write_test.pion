@@ -1,0 +1,392 @@
+// The cloud's views committed again unchanged (`commit_cloud_me`, `commit_cloud_workspace`) on real SQLite
+// (`sqlite_shell`): a row kept confirmed as it would be written (`account_doc("me")`, `workspace`, the station
+// bindings in `meta`, a `station_memberships` preference already gone) is not written again, no transaction is begun
+// for nothing, and the row caches beside them (`"prefs"`) stay; whatever moved is written as before.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn cnw_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("cloud commit noop write: " + msg)
+  }
+}
+
+fn cnw_ws(i : Int) -> String {
+  "01ARZ3NDEKTSV4RRFFQ69G5F" + "ABCDEFGHJK".slice(i, i + 1) + "W"
+}
+
+fn cnw_pad(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<n {
+    sb.write_string("abcdefghij".slice(i % 10, i % 10 + 1))
+  }
+  sb.to_string()
+}
+
+/// `/v1/me` of `n` workspaces, about 12 KB as kept (`name` of workspace 0 as given).
+fn cnw_me(n : Int, first_name : String = "W0") -> CloudMe {
+  let refs : Array[(String, String, String)] = []
+  for i in 0..<n {
+    refs.push((cnw_ws(i), if i == 0 { first_name } else { "W" + i.to_string() }, "owner"))
+  }
+  let m = mt_make_me("u-lin", "lin@example.com", refs)
+  let raw = match m.raw {
+    base_codec::Json::Obj(_) => base_codec::json_obj([
+      ("user", base_codec::json_obj([
+        ("sub", base_codec::json_str("u-lin")),
+        ("email", base_codec::json_str("lin@example.com")),
+        ("name", base_codec::json_str("Lin")),
+        ("bio", base_codec::json_str(cnw_pad(12000))),
+      ])),
+      ("workspaces", match base_codec::json_get(m.raw, "workspaces") { Some(w) => w; None => base_codec::json_arr([]) }),
+      ("relay_urls", base_codec::json_arr([])),
+    ])
+    _ => m.raw
+  }
+  CloudMe::{ sub: m.sub, email: m.email, name: m.name, workspaces: m.workspaces, relays: m.relays, raw: raw }
+}
+
+fn cnw_ws_view(ws : String, stations : Array[String], note : String = "") -> CloudWorkspace {
+  let v = mt_make_ws(ws, "W", "owner", stations, sub="u-lin")
+  if note == "" { return v }
+  let fields : Array[(String, base_codec::Json)] = []
+  match v.raw {
+    base_codec::Json::Obj(_) => {
+      for k in ["id", "name", "role", "rev", "created_at", "members", "stations"] {
+        match base_codec::json_get(v.raw, k) { Some(x) => fields.push((k, x)); None => () }
+      }
+    }
+    _ => ()
+  }
+  fields.push(("note", base_codec::json_str(note)))
+  CloudWorkspace::{ id: v.id, name: v.name, rev: v.rev, members: v.members, stations: v.stations, raw: base_codec::json_obj(fields) }
+}
+
+fn cnw_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  rt.advance(1800000000)
+  seed_empty_account(s, name)
+  let db = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("cloud commit noop write: open: " + e.message)
+  }
+  let core = ClientCore::new(cnw_ws(0), cnw_ws(0) + "/st0", rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  // (the device's prefs, about 12 KB, read once so their cache is warm)
+  match store::put_account_doc(db, "prefs", base_codec::json_stringify(base_codec::json_obj([("theme", base_codec::json_str(cnw_pad(12000)))]))) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let _ = store::get_device_prefs(db)
+  core
+}
+
+/// Statements run since `from` beginning with `head`.
+fn cnw_ran(s : sqlite_shell::SqliteShell, from : Int, head : String) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].starts_with(head) { n += 1 }
+  }
+  n
+}
+
+fn cnw_writes(s : sqlite_shell::SqliteShell, from : Int) -> Int {
+  cnw_ran(s, from, "INSERT") + cnw_ran(s, from, "UPDATE") + cnw_ran(s, from, "DELETE") + cnw_ran(s, from, "BEGIN") + cnw_ran(s, from, "COMMIT")
+}
+
+fn cnw_reads_of(s : sqlite_shell::SqliteShell, from : Int, table : String) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains("FROM " + table) { n += 1 }
+  }
+  n
+}
+
+fn cnw_me_ok(core : ClientCore, me : CloudMe, seq : Int64, tombstone : Bool = false) -> Unit {
+  match core.commit_cloud_me(me, req_seq=seq, tombstone=tombstone) {
+    Ok(_) => ()
+    Err(e) => panic("cloud commit noop write: commit me: " + e)
+  }
+}
+
+fn cnw_ws_ok(core : ClientCore, ws : CloudWorkspace, seq : Int64) -> Unit {
+  match core.commit_cloud_workspace(ws, req_seq=seq) {
+    Ok(_) => ()
+    Err(e) => panic("cloud commit noop write: commit workspace: " + e)
+  }
+}
+
+/// What `account.doc("me")`, `workspace.get` and `workspaces.list` read as SQLite keeps it, and as the store's caches answer.
+fn cnw_kept(core : ClientCore) -> String {
+  let sb = StringBuilder::new()
+  match core.db.all("SELECT name, json FROM account_doc WHERE name IN ('me', 'prefs') ORDER BY name") {
+    sql::SqlResult::Ok(rows) => { for r in rows { sb.write_string(sql::col_text(r, 0) + "=" + sql::col_text(r, 1) + "\n") } }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match core.db.all("SELECT id, json, confirmed IS NOT NULL FROM workspace ORDER BY id") {
+    sql::SqlResult::Ok(rows) => { for r in rows { sb.write_string(sql::col_text(r, 0) + "=" + sql::col_text(r, 1) + sql::col_int(r, 2).to_string() + "\n") } }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  sb.to_string()
+}
+
+fn cnw_cached(core : ClientCore) -> String {
+  let sb = StringBuilder::new()
+  for name in ["me", "prefs"] {
+    match store::get_account_doc(core.db, name) {
+      sql::SqlResult::Ok(Some(j)) => sb.write_string(name + "=" + j + "\n")
+      _ => ()
+    }
+  }
+  match store::list_workspaces(core.db) {
+    sql::SqlResult::Ok(rows) => { for r in rows {
+      match store::get_workspace(core.db, r.id) {
+        sql::SqlResult::Ok(Some(one)) => cnw_must(one.json == r.json && one.confirmed == r.confirmed, "workspace.get as workspaces.list")
+        _ => panic("cloud commit noop write: workspace.get")
+      }
+      sb.write_string(r.id + "=" + r.json + (if r.confirmed.is_some() { "1" } else { "0" }) + "\n")
+    } }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  sb.to_string()
+}
+
+test "cloud commit noop write: /v1/me committed again unchanged writes nothing, begins nothing and keeps the prefs' cache" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cnw_core(rt, s, "acct-noop-me")
+  let me = cnw_me(5)
+  let at0 = s.ran.length()
+  cnw_me_ok(core, me, 1L)
+  cnw_must(cnw_ran(s, at0, "INSERT INTO account_doc") == 1 && cnw_ran(s, at0, "INSERT INTO workspace (") == 5, "first written whole")
+  let kept = cnw_kept(core)
+  cnw_must(kept.length() > 12000, "me kept about 12 KB: " + kept.length().to_string())
+  let from = s.ran.length()
+  let gen_doc = core.db.table_generation("account_doc")
+  let gen_ws = core.db.table_generation("workspace")
+  let wal = core.db.wal_dirty_bytes()
+  for i in 0..<10 {
+    rt.advance(60000)
+    cnw_me_ok(core, me, 2L + i.to_int64())
+    let _ = store::get_device_prefs(core.db)
+  }
+  cnw_must(cnw_writes(s, from) == 0, "nothing written or begun: " + cnw_writes(s, from).to_string())
+  cnw_must(core.db.wal_dirty_bytes() == wal, "nothing put in the WAL")
+  cnw_must(core.db.table_generation("account_doc") == gen_doc && core.db.table_generation("workspace") == gen_ws, "no table generation moved")
+  cnw_must(cnw_reads_of(s, from, "account_doc") == 0, "the prefs and me read of their caches")
+  cnw_must(cnw_kept(core) == kept && cnw_cached(core) == kept, "kept and cached the same")
+  // (a workspace renamed: me and its row written, the prefs' cache kept)
+  let at = s.ran.length()
+  cnw_me_ok(core, cnw_me(5, first_name="W0 renamed"), 20L)
+  cnw_must(cnw_ran(s, at, "INSERT INTO account_doc") == 1 && cnw_ran(s, at, "INSERT INTO workspace (") == 1, "me and the one row moved written")
+  let at2 = s.ran.length()
+  let _ = store::get_device_prefs(core.db)
+  cnw_must(cnw_reads_of(s, at2, "account_doc") == 0, "the prefs' cache kept across the write of me")
+  cnw_must(cnw_kept(core) == cnw_cached(core) && cnw_kept(core).contains("W0 renamed"), "written as the cloud said")
+}
+
+test "cloud commit noop write: a workspace committed again unchanged writes nothing and begins nothing" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cnw_core(rt, s, "acct-noop-ws")
+  let ws = cnw_ws(0)
+  cnw_me_ok(core, cnw_me(2), 1L)
+  cnw_ws_ok(core, cnw_ws_view(ws, ["st0", "st1"]), 2L)
+  cnw_must(core.ws_inventory_clean.get(ws).is_some(), "found clean once committed")
+  let kept = cnw_kept(core)
+  let from = s.ran.length()
+  let wal = core.db.wal_dirty_bytes()
+  for i in 0..<20 {
+    rt.advance(60000)
+    cnw_ws_ok(core, cnw_ws_view(ws, ["st0", "st1"]), 3L + i.to_int64())
+  }
+  cnw_must(cnw_writes(s, from) == 0, "nothing written or begun: " + cnw_writes(s, from).to_string())
+  cnw_must(cnw_ran(s, from, "INSERT INTO meta") == 0 && cnw_ran(s, from, "DELETE FROM workspace_pref") == 0, "no bindings or preference written")
+  cnw_must(core.db.wal_dirty_bytes() == wal, "nothing put in the WAL")
+  cnw_must(core.ws_inventory_clean.get(ws).is_some(), "still found clean")
+  cnw_must(cnw_kept(core) == kept && cnw_cached(core) == kept, "kept and cached the same")
+}
+
+test "cloud commit noop write: what moved is written, a station gone let go of, me only where its summary moved" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cnw_core(rt, s, "acct-noop-moved")
+  let ws = cnw_ws(0)
+  cnw_me_ok(core, cnw_me(2), 1L)
+  cnw_ws_ok(core, cnw_ws_view(ws, ["st0", "st1"]), 2L)
+  // (the workspace's own view moved, its summary in me not)
+  let at = s.ran.length()
+  cnw_ws_ok(core, cnw_ws_view(ws, ["st0", "st1"], note="moved"), 3L)
+  cnw_must(cnw_ran(s, at, "INSERT INTO workspace (") == 1, "the workspace written")
+  cnw_must(cnw_ran(s, at, "INSERT INTO account_doc") == 0, "me not written again")
+  cnw_must(cnw_kept(core) == cnw_cached(core), "cached as kept")
+  // (a station added: the workspace, me's summary and the bindings written)
+  let at2 = s.ran.length()
+  cnw_ws_ok(core, cnw_ws_view(ws, ["st0", "st1", "st2"], note="moved"), 4L)
+  cnw_must(cnw_ran(s, at2, "INSERT INTO workspace (") == 1 && cnw_ran(s, at2, "INSERT INTO meta") == 1, "workspace and bindings written")
+  // (a station gone: what it kept let go of)
+  match core.db.run("INSERT INTO chat (station, id, archived, ord, session, json) VALUES (?, 'c-1', 0, 0, 'c-1', '{\"id\":\"c-1\"}')", params=[base_codec::json_str(ws + "/st2")]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  cnw_ws_ok(core, cnw_ws_view(ws, ["st0", "st1"], note="moved"), 5L)
+  match core.db.all("SELECT count(*) FROM chat WHERE station = ?", params=[base_codec::json_str(ws + "/st2")]) {
+    sql::SqlResult::Ok(rows) => cnw_must(sql::col_int(rows[0], 0) == 0, "the station gone let go of")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  // (a row seeded unconfirmed is written confirmed once, then left)
+  let raw = base_codec::json_stringify(cnw_ws_view(ws, ["st0", "st1"], note="moved").raw)
+  match store::upsert_workspace(core.db, ws, raw, confirmed=None) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let at3 = s.ran.length()
+  cnw_ws_ok(core, cnw_ws_view(ws, ["st0", "st1"], note="moved"), 6L)
+  cnw_must(cnw_ran(s, at3, "INSERT INTO workspace (") == 1, "written to be confirmed")
+  match store::get_workspace(core.db, ws) {
+    sql::SqlResult::Ok(Some(r)) => cnw_must(r.confirmed.is_some() && r.json == raw, "confirmed")
+    _ => panic("cloud commit noop write: no row")
+  }
+  let at4 = s.ran.length()
+  cnw_ws_ok(core, cnw_ws_view(ws, ["st0", "st1"], note="moved"), 7L)
+  cnw_must(cnw_ran(s, at4, "INSERT INTO workspace (") == 0, "then left")
+  // (the old memberships preference kept is let go of)
+  match store::put_workspace_pref(core.db, ws, "station_memberships", "{}") {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let at5 = s.ran.length()
+  cnw_ws_ok(core, cnw_ws_view(ws, ["st0", "st1"], note="moved"), 8L)
+  cnw_must(cnw_ran(s, at5, "DELETE FROM workspace_pref") == 1, "the preference deleted")
+  match store::get_workspace_pref(core.db, ws, "station_memberships") {
+    sql::SqlResult::Ok(None) => ()
+    _ => panic("cloud commit noop write: preference kept")
+  }
+}
+
+test "cloud commit noop write: a rejoined workspace is written, a tombstone deletes me" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cnw_core(rt, s, "acct-noop-rejoin")
+  let me = cnw_me(3)
+  cnw_me_ok(core, me, 1L)
+  core.membership.revoked.set(cnw_ws(1), true)
+  let at = s.ran.length()
+  cnw_me_ok(core, me, 2L)
+  cnw_must(cnw_ran(s, at, "INSERT INTO workspace (") >= 1, "the rejoined workspace written")
+  cnw_must(!core.membership.is_revoked(cnw_ws(1)), "rejoined")
+  cnw_me_ok(core, me, 3L, tombstone=true)
+  match store::get_account_doc(core.db, "me") {
+    sql::SqlResult::Ok(None) => ()
+    _ => panic("cloud commit noop write: me kept after a tombstone")
+  }
+}
+
+test "cloud commit noop write: a read-only database answers as before, a rollback leaves no row cached" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cnw_core(rt, s, "acct-noop-ro")
+  let ws = cnw_ws(0)
+  let me = cnw_me(2)
+  cnw_me_ok(core, me, 1L)
+  cnw_ws_ok(core, cnw_ws_view(ws, ["st0"]), 2L)
+  // (a read-only handle sends nothing and answers as it did before: never skipped as kept, never written)
+  core.db.set_read_only(true)
+  let at_ro = s.ran.length()
+  cnw_must(core.commit_cloud_me(me, req_seq=3L) is Ok(_), "me on a read-only database answered as before")
+  cnw_must(core.commit_cloud_workspace(cnw_ws_view(ws, ["st0"]), req_seq=4L) is Ok(_), "workspace on a read-only database answered as before")
+  cnw_must(cnw_writes(s, at_ro) == 0, "nothing sent of a read-only handle")
+  core.db.set_read_only(false)
+  let before = match store::get_workspace(core.db, ws) {
+    sql::SqlResult::Ok(Some(r)) => r.json
+    _ => panic("cloud commit noop write: no row")
+  }
+  s.fail_commits = 1
+  cnw_must(core.commit_cloud_workspace(cnw_ws_view(ws, ["st0"], note="lost"), req_seq=5L).is_err(), "a commit that fails fails")
+  s.fail_commits = 0
+  match store::get_workspace(core.db, ws) {
+    sql::SqlResult::Ok(Some(r)) => cnw_must(r.json == before, "the row as it was, not what was rolled back")
+    _ => panic("cloud commit noop write: no row")
+  }
+  cnw_must(cnw_kept(core) == cnw_cached(core), "cached as kept")
+  // (written once it can be)
+  let at = s.ran.length()
+  cnw_ws_ok(core, cnw_ws_view(ws, ["st0"], note="lost"), 6L)
+  cnw_must(cnw_ran(s, at, "INSERT INTO workspace (") == 1, "written after the rollback")
+  // (a closed database fails as it did before, never answered as kept)
+  core.db.close()
+  cnw_must(core.commit_cloud_workspace(cnw_ws_view(ws, ["st0"], note="lost"), req_seq=7L).is_err(), "a closed database fails")
+}
+
+fn cnw_org_fields() -> Array[(String, base_codec::Json)] {
+  [
+    ("org", base_codec::json_obj([("id", base_codec::json_str("org-1")), ("name", base_codec::json_str("Example Org"))])),
+    ("ui_config", base_codec::json_obj([("hide", base_codec::json_arr([base_codec::json_str("usage")]))])),
+    ("garden", base_codec::json_obj([("tenant", base_codec::json_str("example"))])),
+  ]
+}
+
+/// `/v1/me` and `/v1/workspaces/<ws>` agreeing on a workspace whose `org`, `ui_config` and `garden` stand mid-object.
+fn cnw_org_me(ws : String) -> CloudMe {
+  let m = mt_make_me("u-lin", "lin@example.com", [(ws, "W", "owner")])
+  let item : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(ws))]
+  for f in cnw_org_fields() { item.push(f) }
+  item.push(("name", base_codec::json_str("W")))
+  item.push(("role", base_codec::json_str("owner")))
+  item.push(("created_at", base_codec::json_int64(1700000000L)))
+  item.push(("stations", base_codec::json_int(2)))
+  item.push(("members", base_codec::json_int(1)))
+  let raw = base_codec::json_obj([
+    ("user", base_codec::json_obj([("sub", base_codec::json_str("u-lin")), ("email", base_codec::json_str("lin@example.com")), ("name", base_codec::json_str("Lin"))])),
+    ("workspaces", base_codec::json_arr([base_codec::json_obj(item)])),
+    ("relay_urls", base_codec::json_arr([])),
+  ])
+  CloudMe::{ sub: m.sub, email: m.email, name: m.name, workspaces: m.workspaces, relays: m.relays, raw: raw }
+}
+
+fn cnw_org_ws(ws : String) -> CloudWorkspace {
+  let v = mt_make_ws(ws, "W", "owner", ["st0", "st1"], sub="u-lin")
+  let fields : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(ws))]
+  for f in cnw_org_fields() { fields.push(f) }
+  for k in ["name", "role", "rev", "created_at", "members", "stations"] {
+    match base_codec::json_get(v.raw, k) { Some(x) => fields.push((k, x)); None => () }
+  }
+  CloudWorkspace::{ id: v.id, name: v.name, rev: v.rev, members: v.members, stations: v.stations, raw: base_codec::json_obj(fields) }
+}
+
+test "cloud commit noop write: /v1/me and the workspace taking turns over org, ui_config and garden mid-object write nothing" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cnw_core(rt, s, "acct-noop-org")
+  let ws = cnw_ws(0)
+  let mut seq = 1L
+  for _ in 0..<2 {
+    cnw_me_ok(core, cnw_org_me(ws), seq)
+    cnw_ws_ok(core, cnw_org_ws(ws), seq + 1L)
+    seq += 2L
+  }
+  let kept = cnw_kept(core)
+  cnw_must(kept.contains("ui_config") && kept.contains("garden") && kept.contains("org-1"), "org, ui_config and garden kept")
+  let from = s.ran.length()
+  let wal = core.db.wal_dirty_bytes()
+  for _ in 0..<10 {
+    rt.advance(60000)
+    cnw_me_ok(core, cnw_org_me(ws), seq)
+    cnw_ws_ok(core, cnw_org_ws(ws), seq + 1L)
+    seq += 2L
+  }
+  cnw_must(cnw_writes(s, from) == 0, "taking turns writes nothing and begins nothing: " + cnw_writes(s, from).to_string())
+  cnw_must(core.db.wal_dirty_bytes() == wal, "nothing put in the WAL")
+  cnw_must(cnw_kept(core) == kept && cnw_cached(core) == kept, "kept and cached the same")
+  // (the bindings say the same whatever order their workspaces were bound in)
+  let a = MembershipAuthority::new(account_sub="u-lin")
+  let b = MembershipAuthority::new(account_sub="u-lin")
+  let _ = a.bind_station_checked(cnw_ws(1), cnw_ws(1) + "/st0")
+  let _ = a.bind_station_checked(cnw_ws(0), cnw_ws(0) + "/st0")
+  let _ = b.bind_station_checked(cnw_ws(0), cnw_ws(0) + "/st0")
+  let _ = b.bind_station_checked(cnw_ws(1), cnw_ws(1) + "/st0")
+  cnw_must(a.encode_station_bindings_json() == b.encode_station_bindings_json(), "bindings encoded in one order")
+}

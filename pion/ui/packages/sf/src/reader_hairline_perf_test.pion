@@ -1,0 +1,218 @@
+import "signals"
+import "ui"
+import "view"
+
+// The reader's hairline (reader_hairline) as it is read on: its part read painted over the line (View::ground_drawn),
+// nothing laid out again as `share` moves, held from none to whole past either end; and drawn instance for instance as
+// the two grown boxes it was laid out with before (reader_hairline_flex_was, kept here alone) drew it, at every share,
+// how far seen, paper and width.
+
+///|
+/// The hairline as it was before: the part read and what is left as two boxes grown by `share` across the line, laid
+/// out again at each step of it. Kept to hold the painted one to.
+fn reader_hairline_flex_was(parent : view::View, paper : () -> ReaderPaper, share : () -> Double, seen : (view::View) -> Double) -> Unit {
+  parent.box(fn(place) {
+    place.over(.Is(true), loc="src/controls/reader_hairline_perf_test.pion@ui").lies_along(.Is(view::Lies::End), loc="src/controls/reader_hairline_perf_test.pion@ui").presses(.Is(false)) |> ignore
+    place.box(fn(line) {
+      style_node(line, fn() { desk_hairline().then(ui::style(bg=.Data(alpha(paper().ink, desk_hairline_share)))) }, loc="src/controls/reader_hairline_perf_test.pion@ui")
+      line.alpha(.By(fn() { seen(line) }), loc="src/controls/reader_hairline_perf_test.pion@ui") |> ignore
+      line.box(fn(read) {
+        read.grow(.By(fn() { dmax(desk_none, share()) }), loc="src/controls/reader_hairline_perf_test.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/reader_hairline_perf_test.pion@ui").ground(.By(fn() { alpha(paper().accent, desk_hairline_fill) }), loc="src/controls/reader_hairline_perf_test.pion@ui") |> ignore
+      }, loc="src/controls/reader_hairline_perf_test.pion@ui")
+      |> ignore
+      line.box(fn(left) { left.grow(.By(fn() { dmax(desk_none, desk_whole - share()) }), loc="src/controls/reader_hairline_perf_test.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/reader_hairline_perf_test.pion@ui") |> ignore }, loc="src/controls/reader_hairline_perf_test.pion@ui") |> ignore
+    }, loc="src/controls/reader_hairline_perf_test.pion@ui")
+    |> ignore
+  }, loc="src/controls/reader_hairline_perf_test.pion@ui")
+  |> ignore
+}
+
+///|
+/// A light paper and a dark one (made up, each colour its own).
+fn hairline_test_paper(dark : Bool) -> ReaderPaper {
+  if dark {
+    ReaderPaper::{ ground: 0x16181CFFL, ink: 0xE8E6E1FFL, muted: 0x8A8D93FFL, raised: 0x22252BFFL, line: 0x34373DFFL, accent: 0x6FA8FFFFL, dark: true }
+  } else {
+    ReaderPaper::{ ground: 0xFBFAF7FFL, ink: 0x1F2328FFL, muted: 0x6E7781FFL, raised: 0xFFFFFFFFL, line: 0xD8DEE4FFL, accent: 0x2F6FEBFFL, dark: false }
+  }
+}
+
+///|
+/// What a hairline is drawn by: `share`, how far it is seen, the paper (dark or not) and the width of what holds it.
+struct HairlineSays {
+  share : signals::Signal[Double]
+  seen : signals::Signal[Double]
+  dark : signals::Signal[Bool]
+  wide : signals::Signal[Double]
+}
+
+///|
+fn hairline_says() -> HairlineSays {
+  HairlineSays::{
+    share: signals::signal(0.0, same=fn(a, b) { a == b }),
+    seen: signals::signal(1.0, same=fn(a, b) { a == b }),
+    dark: signals::signal(false, same=fn(a, b) { a == b }),
+    wide: signals::signal(320.0, same=fn(a, b) { a == b }),
+  }
+}
+
+///|
+/// A hairline (`painted`: reader_hairline; else the boxes it was) along the foot of a box as wide as `says` says, 40
+/// high, drawn once.
+fn hairline_tester(says : HairlineSays, painted : Bool) -> ui::Tester {
+  let t = ui::Tester::new(fn(_c) { }, w=480.0, h=120.0, loc="src/controls/reader_hairline_perf_test.pion:1@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    root.box(fn(b) {
+      b.width(.By(fn() { Some(says.wide.get()) }), loc="src/controls/reader_hairline_perf_test.pion@ui").height(.Is(Some(40.0)), loc="src/controls/reader_hairline_perf_test.pion@ui") |> ignore
+      let paper = fn() { hairline_test_paper(says.dark.get()) }
+      let share = fn() { says.share.get() }
+      let seen = fn(_n : view::View) { says.seen.get() }
+      if painted {
+        reader_hairline(b, paper, share, seen, loc="src/controls/reader_hairline_perf_test.pion@ui")
+      } else {
+        reader_hairline_flex_was(b, paper, share, seen)
+      }
+    }, loc="src/controls/reader_hairline_perf_test.pion@ui")
+    |> ignore
+  })
+  t.draw()
+  t
+}
+
+///|
+/// Each of a frame's instances as words, one a line.
+fn hairline_instances_said(t : ui::Tester) -> String {
+  let lines : Array[String] = []
+  for inst in t.drawn_instances_keyed() {
+    let fields : Array[String] = []
+    for v in inst {
+      fields.push(v.to_string())
+    }
+    lines.push(fields.join(","))
+  }
+  lines.join("\n")
+}
+
+///|
+/// The steps both are taken through, each a change to what the hairline is drawn by.
+fn hairline_steps() -> Array[(String, (HairlineSays) -> Unit)] {
+  [
+    ("share 0", fn(s : HairlineSays) { s.share.set(0.0) }),
+    ("share 0.35", fn(s : HairlineSays) { s.share.set(0.35) }),
+    ("share 1", fn(s : HairlineSays) { s.share.set(1.0) }),
+    ("share 0.35 seen 0.4", fn(s : HairlineSays) {
+      s.share.set(0.35)
+      s.seen.set(0.4)
+    }),
+    ("seen 0.4 share 0", fn(s : HairlineSays) { s.share.set(0.0) }),
+    ("seen 0.4 share 1", fn(s : HairlineSays) { s.share.set(1.0) }),
+    ("seen 1 dark share 0.35", fn(s : HairlineSays) {
+      s.seen.set(1.0)
+      s.dark.set(true)
+      s.share.set(0.35)
+    }),
+    ("dark share 0", fn(s : HairlineSays) { s.share.set(0.0) }),
+    ("dark share 1", fn(s : HairlineSays) { s.share.set(1.0) }),
+    ("dark seen 0.4 share 0.35", fn(s : HairlineSays) {
+      s.seen.set(0.4)
+      s.share.set(0.35)
+    }),
+    ("light seen 1 wide 333", fn(s : HairlineSays) {
+      s.seen.set(1.0)
+      s.dark.set(false)
+      s.wide.set(333.0)
+    }),
+    ("wide 333 share 0", fn(s : HairlineSays) { s.share.set(0.0) }),
+    ("wide 333 share 1", fn(s : HairlineSays) { s.share.set(1.0) }),
+    ("wide 333 share 0.85", fn(s : HairlineSays) { s.share.set(0.85) }),
+    ("wide 201.5 share 0.35", fn(s : HairlineSays) {
+      s.wide.set(201.5)
+      s.share.set(0.35)
+    }),
+    ("wide 201.5 share -0.5", fn(s : HairlineSays) { s.share.set(-0.5) }),
+    ("wide 201.5 share 1.7", fn(s : HairlineSays) { s.share.set(1.7) }),
+    ("wide 480 share 0.1", fn(s : HairlineSays) {
+      s.wide.set(480.0)
+      s.share.set(0.1)
+    }),
+  ]
+}
+
+///|
+/// What each step draws, the hairline painted or as it was.
+fn hairline_drawn_through(painted : Bool) -> Array[String] {
+  let says = hairline_says()
+  let t = hairline_tester(says, painted)
+  let out = [hairline_instances_said(t)]
+  for step in hairline_steps() {
+    (step.1)(says)
+    t.draw()
+    out.push(hairline_instances_said(t))
+  }
+  out
+}
+
+///|
+/// How wide the part read is drawn on the light paper (0 where it is not drawn).
+fn hairline_read_w(t : ui::Tester) -> Double {
+  let fill = alpha(hairline_test_paper(false).accent, desk_hairline_fill)
+  let mut w = 0.0
+  for r in t.drawn_rects() {
+    if r.4 == fill && r.3 > 0.0 {
+      w = r.2
+    }
+  }
+  w
+}
+
+///|
+test "reader_hairline: reading on lays nothing out again (laid == 0), past either end too" {
+  let says = hairline_says()
+  let t = hairline_tester(says, true)
+  says.share.set(0.2)
+  t.draw()
+  t.tree_frames_from_now()
+  let shares = [0.0, 0.25, 0.5, 0.85, 1.0, 0.1, -0.3, 1.4, 0.6]
+  for s in shares {
+    says.share.set(s)
+    t.draw()
+    // (each step drawn as it says, so no frame is clean by drawing nothing)
+    let want = dmin(desk_whole, dmax(desk_none, s)) * 320.0
+    if !((hairline_read_w(t) - want).abs() < 0.001) { panic("share \{s}: read drawn \{hairline_read_w(t)} wide, want \{want}") }
+  }
+  let frames = t.tree_frames()
+  if frames.length() < shares.length() { panic("expected a frame drawn for each share: \{frames.length()}") }
+  for f in frames {
+    if !(f.laid == 0) { panic("reading on relaid out: \{invar_dbg_tree_frame(f)}") }
+    if !(f.measured == 0) { panic("reading on measured again: \{invar_dbg_tree_frame(f)}") }
+  }
+}
+
+///|
+test "reader_hairline: the part read is as wide as share of the line, held from none to whole" {
+  let says = hairline_says()
+  let t = hairline_tester(says, true)
+  let read_w = fn() { hairline_read_w(t) }
+  for c in [(0.0, 0.0), (0.25, 80.0), (0.5, 160.0), (1.0, 320.0), (-0.3, 0.0), (1.4, 320.0)] {
+    let (s, want) = c
+    says.share.set(s)
+    t.draw()
+    if !((read_w() - want).abs() < 0.001) { panic("share \{s}: read drawn \{read_w()} wide, want \{want}") }
+  }
+}
+
+///|
+test "reader_hairline: painted draws instance for instance what the grown boxes drew" {
+  let was = hairline_drawn_through(false)
+  let now = hairline_drawn_through(true)
+  let names = ["first"]
+  for step in hairline_steps() {
+    names.push(step.0)
+  }
+  if !(was.length() == now.length()) { panic("steps drawn: \{was.length()} vs \{now.length()}") }
+  for i, w in was {
+    if !(w != "") { panic("\{names[i]}: nothing drawn") }
+    if !(w == now[i]) { panic("\{names[i]}: drawn otherwise\n--- was\n\{w}\n--- now\n\{now[i]}") }
+  }
+}

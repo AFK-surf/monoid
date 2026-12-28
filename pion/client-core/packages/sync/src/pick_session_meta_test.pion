@@ -1,0 +1,134 @@
+// Pick uses only the first member of agent_source. Keep that reader as the oracle.
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn pick_meta_run(db : sql::Sql, q : String, args : Array[base_codec::Json] = []) -> Unit {
+  match db.run(q, params=args) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn pick_meta_check(core : ClientCore, k : String) -> Unit {
+  let st = ch_st("st1")
+  let expected = match core.agent_source(st, k) {
+    Some((x, _, _)) => Some(base_codec::json_stringify(x))
+    None => None
+  }
+  let actual = match core.agent_session(st, k) {
+    Some(x) => Some(base_codec::json_stringify(x))
+    None => None
+  }
+  ch_must(expected == actual, "session " + k)
+  let need = match core.session_value(st, k) {
+    Some(Ok(_)) => false
+    Some(Err(_)) => true
+    None => core.transcripts.sessions_listed.get(st) != Some(true) || store::session_listed_summary(core.db, st, k).is_none()
+  }
+  ch_must(core.pick_needs_detail(st, k) == need, "needs detail " + k)
+  let (was, names) = core.choose_repick_names(st, k)
+  match core.choose_agent(st, k) {
+    None => ch_must(expected.is_none() && was.is_none() && names.length() == 0, "absent " + k)
+    Some(a) => {
+      ch_must(expected == Some(base_codec::json_stringify(present::cj_at(a, "session"))), "choose " + k)
+      let (id, rows) = present::runnable_names(core.choose_model_overview_or_null(st), present::cj_at(a, "session"))
+      let account = if id.is_some() { id } else { cj_string(present::cj_at(a, "account"), "id") }
+      ch_must(was == account && rows.length() == names.length(), "repick " + k)
+      for i in 0..<rows.length() {
+        ch_must(rows[i].0 == names[i].0 && rows[i].1 == names[i].1, "name " + k)
+      }
+    }
+  }
+}
+
+test "pick session metadata agrees with the full source across summary, detail and list fallbacks" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("pick-meta")
+  let db = css_real_db(s, "pick-meta")
+  let core = css_real_core(rt, db, ChStation::new())
+  let st = ch_st("st1")
+  css_put_chat(core, "s-1", "s-1", "{\"id\":\"s-1\",\"session\":\"s-1\",\"thread\":7,\"agents\":[{\"key\":\"s-1\",\"runtime\":\"claude\"}]}")
+  pick_meta_check(core, "s-1")
+  core.session_detail_took(st, "s-1", 404, base_codec::json_obj([("error", base_codec::json_str("gone"))]))
+  pick_meta_check(core, "s-1")
+  let pad = StringBuilder::new()
+  for _ in 0..<1100 { pad.write_string("x") }
+  let cases = [
+    ("s-1", "{}", "{}"),
+    ("long", "{\"pad\":\"" + pad.to_string() + "\"}", "{\"session\":1}"),
+    ("scalar", "42", "{\"session\":1}"),
+    ("null-summary", "null", "{\"session\":1}"),
+    ("duplicate", "", "{\"session\":1,\"session\":2}"),
+    ("none", "", "{}"),
+    ("null", "", "{\"session\":null}"),
+    ("own", "{bad", "{\"session\":{\"key\":\"own\"}}"),
+    ("bad", "{}", "{bad"),
+    ("array", "{}", "[]"),
+  ]
+  for c in cases {
+    let (k, sm, d) = c
+    let args = [base_codec::json_str(st), base_codec::json_str(k)]
+    pick_meta_run(db, "INSERT INTO session (station,key,listed,ord,summary) VALUES (?,?,0,0,NULLIF(?,''))", args=[args[0], args[1], base_codec::json_str(sm)])
+    pick_meta_run(db, "INSERT INTO session_detail (station,key,detail) VALUES (?,?,?)", args=[args[0], args[1], base_codec::json_str(d)])
+    pick_meta_check(core, k)
+  }
+  pick_meta_run(db, "INSERT INTO session (station,key,listed,ord,detail) VALUES (?,'inline',0,0,'{\"session\":42}')", args=[base_codec::json_str(st)])
+  pick_meta_check(core, "inline")
+  db.set_read_only(true)
+  for c in cases { pick_meta_check(core, c.0) }
+  db.set_read_only(false)
+  css_list(core, "[{\"key\":\"listed\"}]")
+  pick_meta_check(core, "listed")
+  core.transcripts.sessions_listed.set(st, true)
+  pick_meta_check(core, "listed")
+  pick_meta_check(core, "missing")
+  db.close()
+  s.dispose()
+}
+
+test "pick session metadata skips full detail and thread reads and expires after rollback and removal" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("pick-meta-hot")
+  let db = css_real_db(s, "pick-meta-hot")
+  let core = css_real_core(rt, db, ChStation::new())
+  let st = ch_st("st1")
+  css_list(core, "[" + css_pinned("p1") + "]")
+  ch_must(store::session_detail_put(db, st, "s-1", pk_json(pick_detail("p3"))), "put")
+  db.invalidate_caches()
+  let from = s.ran.length()
+  ch_must(!core.pick_needs_detail(st, "s-1"), "kept")
+  let cold = base_codec::json_stringify(ch_pick(core, 1, st, "session:s-1"))
+  ch_must(cold.contains("p1"), "pick value " + cold)
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    ch_must(!q.contains("SELECT COALESCE(sd.detail, s.detail)") && !q.contains("thread_member") && !q.contains("JOIN thread ") && !q.contains("FROM thread "), q)
+  }
+  let hot = s.ran.length()
+  ch_must(!core.pick_needs_detail(st, "s-1") && core.choose_agent(st, "s-1").is_some(), "hot")
+  let _ = core.choose_repick_names(st, "s-1")
+  ch_must(base_codec::json_stringify(ch_pick(core, 2, st, "session:s-1")) == cold, "same pick")
+  for i in hot..<s.ran.length() { ch_must(!s.ran[i].contains("FROM session"), s.ran[i]) }
+  let del = "DELETE FROM session WHERE key='s-1'"
+  let b = sql::Burst::new(db)
+  ch_must(b.run(del) is sql::SqlResult::Ok(1), "delete")
+  pick_meta_check(core, "s-1")
+  b.rollback()
+  pick_meta_check(core, "s-1")
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  ch_must(db.in_soon_tx(schedule, fn(tx : sql::Burst) -> sql::SqlResult[Int] { tx.run(del) }) is sql::SqlResult::Ok(1), "pending removal")
+  pick_meta_check(core, "s-1")
+  s.fail_commits = 1
+  ch_must(db.flush_soon() is sql::SqlResult::Err(_), "rollback")
+  pick_meta_check(core, "s-1")
+  css_told(core, "r1.1", "{\"key\":\"s-1\"}", name="session-removed")
+  pick_meta_check(core, "s-1")
+  ch_must(core.agent_session(st, "s-1").is_none(), "removed")
+  db.close()
+  s.dispose()
+}

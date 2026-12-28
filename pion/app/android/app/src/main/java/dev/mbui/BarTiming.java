@@ -1,23 +1,8 @@
 package dev.mbui;
 
-import android.app.Activity;
-import android.app.Application;
-import android.content.Context;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.view.ActionMode;
 import android.view.Choreographer;
-import android.view.KeyEvent;
-import android.view.KeyboardShortcutGroup;
-import android.view.Menu;
-import android.view.MenuItem;
-import android.view.MotionEvent;
-import android.view.SearchEvent;
-import android.view.View;
-import android.view.Window;
-import android.view.WindowManager;
-import android.view.accessibility.AccessibilityEvent;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -25,22 +10,23 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 /**
  * How long a switch between places on the bottom bar takes, and where the time goes, as still.fail's Android app times
- * it: from the finger lifted to the place's page on the
+ * it: from the triggering input event callback's timestamp ({@code hostapi::event_time()}, passed from
+ * {@code stillfail/reports.pion} through {@code Reports.tell("placed", ...)}) to the place's page on the
  * stack (src/sfapp go_place, told by src/stillfail/reports.mbt), to the end of the first frame's build that had it and
  * the frame after (handed to the display); and for each topic the page subscribed anew, how long the core took to give
- * its first value (taken and decoded on the UI's thread) and how big it was. Logged on the device ({@code adb logcat -s
- * StillfailTiming}), and to PostHog as the account signed in, in a build with its key, unless turned off (Crashes).
+ * its first value (taken and decoded on the UI's thread) and how big it was. Non-touch navigation (system back,
+ * accessibility actions, keyboard shortcuts, async completions, programmatic switches) runs outside a touch/pointer
+ * callback and therefore passes no event timestamp ({@code touched = false}). Logged on the device ({@code adb logcat -s
+ * StillfailTiming}) and handed to the core for Cloud Trace when reporting is enabled.
  * Only names of places and topics, counts and times: nothing a person wrote, no ids.
  * An account's page opened by a press is timed the same way, its {@code to} "account" and no {@code from}
- * (src/sfbase account_open.mbt open_timing): from the finger lifted to the page drawn, through what it waited for.
+ * (src/sfbase account_open.mbt open_timing): from the triggering tap to the page drawn, through what it waited for.
  *
  * Told from the UI's (GL) thread; the frames counted are the main thread's (Choreographer), as the Android app's.
  */
@@ -50,14 +36,6 @@ final class BarTiming {
     private static final String TAG = "StillfailTiming";
     /** A switch is told once its page is drawn and each topic it followed anew has a value; at the latest this long after. */
     private static final long LONGEST_MS = 3_000L;
-    /** A finger lifted longer ago than this is not what switched (the back gesture). */
-    private static final long TAP_MS = 1_000L;
-    /** Sent to PostHog in batches: once this many are waiting, or this long after the first. */
-    private static final int BATCH = 20;
-    private static final long BATCH_MS = 60_000L;
-
-    private static volatile Context context;
-    private static volatile long lastUp;
     private static volatile String coreKind = "";
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static final Object lock = new Object();
@@ -66,7 +44,6 @@ final class BarTiming {
     private static final HashMap<String, Long> left = new HashMap<>();
     /** The switch being timed; a new one tells it as it stands. */
     private static Switch on;
-    private static final List<JSONObject> waiting = new ArrayList<>();
 
     private static final class Topic {
         final String name;
@@ -117,31 +94,6 @@ final class BarTiming {
         }
     }
 
-    /** Every touch of the activity, through its window's callback (mbui's MainActivity is the host's): the last
-     *  finger lifted is where a switch from the bar begins. */
-    static void start(Application app) {
-        context = app;
-        app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
-            @Override
-            public void onActivityCreated(Activity a, Bundle saved) {
-                Window w = a.getWindow();
-                Window.Callback c = w.getCallback();
-                if (c != null && !(c instanceof Touches)) w.setCallback(new Touches(c));
-            }
-
-            @Override public void onActivityStarted(Activity a) {}
-            @Override public void onActivityResumed(Activity a) {}
-            @Override public void onActivityPaused(Activity a) {}
-            @Override public void onActivityStopped(Activity a) {}
-            @Override public void onActivitySaveInstanceState(Activity a, Bundle out) {}
-            @Override public void onActivityDestroyed(Activity a) {}
-        });
-    }
-
-    static void touched(MotionEvent e) {
-        if (e.getActionMasked() == MotionEvent.ACTION_UP) lastUp = e.getEventTime() * 1_000_000L;
-    }
-
     static void setCoreKind(String kind) {
         coreKind = ("pion".equals(kind) || "ts".equals(kind)) ? kind : "";
     }
@@ -153,8 +105,14 @@ final class BarTiming {
         }
     }
 
-    /** A place's page put on the stack in place of {@code from}'s ("" none), at {@code now} (ns). */
+    /** A place's page put on the stack in place of {@code from}'s ("" none), at {@code now} (ns), with no touch timestamp. */
     static void placed(String from, String to, long now) {
+        placed(from, to, now, 0L);
+    }
+
+    /** A place's page put on the stack in place of {@code from}'s ("" none), at {@code now} (ns);
+     *  {@code tapEventMs} is the triggering input event's monotonic uptime ms, or {@code <= 0} for non-touch switches. */
+    static void placed(String from, String to, long now, long tapEventMs) {
         Switch s;
         synchronized (lock) {
             if (on != null) finish(on, true);
@@ -163,8 +121,8 @@ final class BarTiming {
                 left.put(was, now);
                 seen.add(was);
             }
-            long up = lastUp;
-            boolean touched = up != 0L && now - up >= 0 && now - up <= TAP_MS * 1_000_000L;
+            long up = BarTapState.resolveTapNs(now, tapEventMs);
+            boolean touched = up != 0L;
             Long since = left.get(to);
             s = new Switch(was, to, coreKind, touched ? up : now, touched, now, seen.add(to), since != null ? (now - since) / 1_000_000L : null);
             on = s;
@@ -243,7 +201,6 @@ final class BarTiming {
         for (long f : s.frames) if (s.frame == 0L || f <= s.frame) frames.add(f);
         List<Double> gaps = new ArrayList<>();
         for (int i = 1; i < frames.size(); i++) gaps.add(Math.round((frames.get(i) - frames.get(i - 1)) / 100_000.0) / 10.0);
-        long at = System.currentTimeMillis() - (System.nanoTime() - s.tap) / 1_000_000L;
         Crashes.runTelemetry(() -> {
             try {
                 JSONObject e = new JSONObject();
@@ -255,7 +212,7 @@ final class BarTiming {
                 if (s.decodeMs != null) e.put("core_decode_ms", s.decodeMs);
                 e.put("touched", s.touched);
                 put(e, "place_ms", ms(s.tap, s.placed));
-                // the end of the first frame's build that had the page (mbui builds a frame on its app thread, draws it on its GL thread),
+                // the end of the first frame's build that had the page (Invar builds a frame on its app thread, draws it on its GL thread),
                 // and the main thread's next frame after it
                 put(e, "composed_ms", ms(s.tap, s.built));
                 put(e, "frame_ms", ms(s.tap, s.frame));
@@ -287,7 +244,6 @@ final class BarTiming {
                     dev.invar.Native.post("native:bar.switch", payload);
                 } catch (Throwable ignored) {
                 }
-                send(at, e);
             } catch (Exception ignored) {
             }
         });
@@ -295,84 +251,5 @@ final class BarTiming {
 
     private static void put(JSONObject o, String k, Double v) throws Exception {
         o.put(k, v != null ? v : JSONObject.NULL);
-    }
-
-    private static void send(long at, JSONObject properties) throws Exception {
-        if (!Crashes.hasKey()) return;
-        Context c = context;
-        if (c == null) return;
-        String account = Crashes.account(c);
-        if (account == null) return;
-        JSONObject p = new JSONObject(properties.toString());
-        JSONObject d = Crashes.device();
-        for (Iterator<String> k = d.keys(); k.hasNext(); ) {
-            String key = k.next();
-            p.put(key, d.get(key));
-        }
-        JSONObject event = new JSONObject().put("event", "bar_switch").put("distinct_id", account)
-                .put("uuid", UUID.randomUUID().toString()).put("timestamp", Crashes.iso(at)).put("properties", p);
-        List<JSONObject> batch;
-        synchronized (waiting) {
-            waiting.add(event);
-            if (waiting.size() == 1) main.postDelayed(BarTiming::flush, BATCH_MS);
-            if (waiting.size() < BATCH) return;
-            batch = new ArrayList<>(waiting);
-            waiting.clear();
-        }
-        try {
-            Crashes.send(c, batch);
-        } catch (Exception ignored) {
-        }
-    }
-
-    private static void flush() {
-        Context c = context;
-        if (c == null) return;
-        List<JSONObject> batch;
-        synchronized (waiting) {
-            batch = new ArrayList<>(waiting);
-            waiting.clear();
-        }
-        if (!batch.isEmpty()) Crashes.runTelemetry(() -> {
-            try {
-                Crashes.send(c, batch);
-            } catch (Exception ignored) {
-            }
-        });
-    }
-
-    /** The activity's window's callback, the touches seen on their way (Android's MainActivity.dispatchTouchEvent). */
-    private static final class Touches implements Window.Callback {
-        private final Window.Callback in;
-
-        Touches(Window.Callback in) {
-            this.in = in;
-        }
-
-        @Override public boolean dispatchTouchEvent(MotionEvent e) { touched(e); return in.dispatchTouchEvent(e); }
-        @Override public boolean dispatchKeyEvent(KeyEvent e) { return in.dispatchKeyEvent(e); }
-        @Override public boolean dispatchKeyShortcutEvent(KeyEvent e) { return in.dispatchKeyShortcutEvent(e); }
-        @Override public boolean dispatchTrackballEvent(MotionEvent e) { return in.dispatchTrackballEvent(e); }
-        @Override public boolean dispatchGenericMotionEvent(MotionEvent e) { return in.dispatchGenericMotionEvent(e); }
-        @Override public boolean dispatchPopulateAccessibilityEvent(AccessibilityEvent e) { return in.dispatchPopulateAccessibilityEvent(e); }
-        @Override public View onCreatePanelView(int f) { return in.onCreatePanelView(f); }
-        @Override public boolean onCreatePanelMenu(int f, Menu m) { return in.onCreatePanelMenu(f, m); }
-        @Override public boolean onPreparePanel(int f, View v, Menu m) { return in.onPreparePanel(f, v, m); }
-        @Override public boolean onMenuOpened(int f, Menu m) { return in.onMenuOpened(f, m); }
-        @Override public boolean onMenuItemSelected(int f, MenuItem i) { return in.onMenuItemSelected(f, i); }
-        @Override public void onWindowAttributesChanged(WindowManager.LayoutParams a) { in.onWindowAttributesChanged(a); }
-        @Override public void onContentChanged() { in.onContentChanged(); }
-        @Override public void onWindowFocusChanged(boolean f) { in.onWindowFocusChanged(f); }
-        @Override public void onAttachedToWindow() { in.onAttachedToWindow(); }
-        @Override public void onDetachedFromWindow() { in.onDetachedFromWindow(); }
-        @Override public void onPanelClosed(int f, Menu m) { in.onPanelClosed(f, m); }
-        @Override public boolean onSearchRequested() { return in.onSearchRequested(); }
-        @Override public boolean onSearchRequested(SearchEvent e) { return in.onSearchRequested(e); }
-        @Override public ActionMode onWindowStartingActionMode(ActionMode.Callback c) { return in.onWindowStartingActionMode(c); }
-        @Override public ActionMode onWindowStartingActionMode(ActionMode.Callback c, int t) { return in.onWindowStartingActionMode(c, t); }
-        @Override public void onActionModeStarted(ActionMode m) { in.onActionModeStarted(m); }
-        @Override public void onActionModeFinished(ActionMode m) { in.onActionModeFinished(m); }
-        @Override public void onProvideKeyboardShortcuts(List<KeyboardShortcutGroup> d, Menu m, int id) { in.onProvideKeyboardShortcuts(d, m, id); }
-        @Override public void onPointerCaptureChanged(boolean c) { in.onPointerCaptureChanged(c); }
     }
 }

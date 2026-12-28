@@ -11,12 +11,12 @@ their still.fail app. What the card can take, by what the command does:
 - **Device code** (a page and a code): every client, the web and phones included. Prefer it where the tool has one.
 - **Page with a code to paste back** (the command asks for "the verification code" after printing a page, or says
   "copy the code and paste it below"): every client; call `login {id, paste: true}` (only after its page to open) and
-  the person pastes it on the card, which types it at the prompt with Enter. Do not answer that prompt yourself.
+  the person pastes it on the card, which types it at the prompt with Enter.
 - **Loopback** (the page comes back to `localhost:<port>` here): the desktop, Android and iOS apps; a person on the web
   cannot finish it. Where the tool also has a page-with-a-code login, give it as `byCode` when you start (the table
   says which): the card on the web then offers to switch to it, and you are told when a person does.
 - **A page to open** (the command polls by itself): every client.
-- **A password or token typed in the terminal**: nobody; it is refused. Use another way, or say it cannot be done here.
+- **A password or token typed in the terminal**: `login` rejects non-echo prompts (use a browser/device-code flow, keep the credential in the vault with `secret_save` where supported, or ask the user how they prefer to proceed).
 
 How it goes: you drive the command. Each answer shows its screen (the page and the code hidden) and what it waits
 for; answer its prompts yourself with `login {id, input}` or `key` (enter, up, down, tab, ctrl-c…), taking the tool's

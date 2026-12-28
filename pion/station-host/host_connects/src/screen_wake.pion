@@ -1,0 +1,243 @@
+import "host_runtime"
+import "net"
+
+/// Read-only wake descriptor exposed by a screen capture source (does not transfer fd ownership).
+pub struct ScreenSourceWake {
+  pub fd : Int
+  pub can_watch : () -> Bool
+  pub has_buffered : () -> Bool
+}
+
+/// Minimal atomic counters for deterministic screen-wake tests (None in production).
+pub struct ScreenStreamStats {
+  pub loop_iters : AtomicInt
+  pub source_wakes : AtomicInt
+  pub timeouts : AtomicInt
+  pub source_watches : AtomicInt
+  pub source_unwatches : AtomicInt
+  pub zero_polls : AtomicInt
+  wait_signal : Mutex[Option[Channel[Int]]]
+}
+
+pub fn ScreenStreamStats::new() -> ScreenStreamStats {
+  ScreenStreamStats::{
+    loop_iters: AtomicInt::new(0),
+    source_wakes: AtomicInt::new(0),
+    timeouts: AtomicInt::new(0),
+    source_watches: AtomicInt::new(0),
+    source_unwatches: AtomicInt::new(0),
+    zero_polls: AtomicInt::new(0),
+    wait_signal: Mutex::new(None),
+  }
+}
+
+/// Arms a one-shot signal fired immediately before `wait_screen_events` for deterministic tests.
+pub fn ScreenStreamStats::arm_wait_signal(self : ScreenStreamStats) -> Channel[Int] {
+  let ch : Channel[Int] = Channel::new(1)
+  let _ = self.wait_signal.lock()
+  self.wait_signal.set(Some(ch))
+  self.wait_signal.unlock()
+  ch
+}
+
+/// Signals any armed wait channel once (used before wait and on early server exit so waiters never hang).
+pub fn ScreenStreamStats::signal_wait(self : ScreenStreamStats, value : Int) -> Unit {
+  let ch = self.wait_signal.lock()
+  if ch.is_some() { self.wait_signal.set(None) }
+  self.wait_signal.unlock()
+  if let Some(c) = ch { let _ = c.send(value) }
+}
+
+struct ScreenWaitPlan {
+  poll_ms : Int
+  watch_source : Bool
+}
+
+/// Manages attaching/detaching `source_fd` (tag 1) on `link.reactor` (client is tag 0; `pipe.gone` is tag 2).
+/// Always uses `reactor.remove` (never `interest(..., false, false)`) to avoid epoll/WSAPoll HUP spins.
+struct ScreenSourceWatch {
+  wake : Option[ScreenSourceWake]
+  mut attached : Bool
+}
+
+fn ScreenSourceWatch::new(wake : Option[ScreenSourceWake]) -> ScreenSourceWatch {
+  ScreenSourceWatch::{ wake, attached: false }
+}
+
+fn ScreenSourceWatch::sync(
+  self : ScreenSourceWatch,
+  w : World,
+  reactor : host_runtime::Reactor[Int],
+  want : Bool,
+  stats : Option[ScreenStreamStats],
+) -> Result[Unit, String] {
+  let fd = match self.wake { Some(sw) => sw.fd; None => return Ok(()) }
+  if fd < 0 { return Ok(()) }
+  if want && !self.attached {
+    if !reactor.add(w, fd, 1, net::EV_READ) { return Err("cannot watch the screen source") }
+    self.attached = true
+    if let Some(s) = stats { let _ = s.source_watches.fetch_add(1) }
+  } else if !want && self.attached {
+    reactor.remove(w, fd)
+    self.attached = false
+    if let Some(s) = stats { let _ = s.source_unwatches.fetch_add(1) }
+  }
+  Ok(())
+}
+
+fn ScreenSourceWatch::detach(
+  self : ScreenSourceWatch,
+  w : World,
+  reactor : host_runtime::Reactor[Int],
+  stats : Option[ScreenStreamStats],
+) -> Unit {
+  if !self.attached { return }
+  if let Some(sw) = self.wake {
+    if sw.fd >= 0 { reactor.remove(w, sw.fd) }
+  }
+  self.attached = false
+  if let Some(s) = stats { let _ = s.source_unwatches.fetch_add(1) }
+}
+
+/// Watches `pipe.gone` on `link.reactor` (tag 2) so cancelling the source token
+/// wakes the send loop immediately without waiting for `base_ms` or source EOF.
+struct ScreenGoneWatch {
+  gone : Option[host_runtime::CancelToken]
+  mut fd : Int
+}
+
+fn ScreenGoneWatch::attach(
+  w : World,
+  reactor : host_runtime::Reactor[Int],
+  gone : Option[host_runtime::CancelToken],
+) -> ScreenGoneWatch {
+  let g = match gone {
+    Some(g) => g
+    None => return ScreenGoneWatch::{ gone: None, fd: -1 }
+  }
+  let fd = host_runtime::subscribe(g)
+  if fd < 0 { return ScreenGoneWatch::{ gone: None, fd: -1 } }
+  if !reactor.add(w, fd, 2, net::EV_READ) {
+    host_runtime::unsubscribe(w, g, fd)
+    return ScreenGoneWatch::{ gone: None, fd: -1 }
+  }
+  ScreenGoneWatch::{ gone: Some(g), fd }
+}
+
+fn ScreenGoneWatch::detach(self : ScreenGoneWatch, w : World, reactor : host_runtime::Reactor[Int]) -> Unit {
+  if self.fd < 0 { return }
+  if let Some(g) = self.gone {
+    reactor.remove(w, self.fd)
+    host_runtime::unsubscribe(w, g, self.fd)
+  }
+  self.fd = -1
+}
+
+/// Pure wait decision before `reactor.wait`.
+/// `pending_kind`: 0 = Idle, 1 = Ready, 2 = Failed.
+/// When a frame or error is already pending (`pending_kind != 0`), never watch the source fd.
+fn screen_wait_plan(
+  base_ms : Int,
+  input_has_pending : Bool,
+  pending_kind : Int,
+  pace_free : Bool,
+  can_send_now : Bool,
+  can_prefetch : Bool,
+  has_desktop_sideband : Bool,
+  due_wait_ms : Option[Int],
+  ask_wait_ms : Option[Int],
+  wake : Option[ScreenSourceWake],
+) -> ScreenWaitPlan {
+  let base = if base_ms < 0 { 0 } else { base_ms }
+  if input_has_pending {
+    return ScreenWaitPlan::{ poll_ms: 0, watch_source: false }
+  }
+  let sw = match wake {
+    Some(sw) => sw
+    None => return ScreenWaitPlan::{ poll_ms: base, watch_source: false }
+  }
+  let allow_video = pending_kind == 0 && (can_send_now || can_prefetch || has_desktop_sideband)
+  let watch_source = if allow_video { (sw.can_watch)() } else { false }
+  let buffered = if allow_video { (sw.has_buffered)() } else { false }
+  if (pending_kind != 0 && can_send_now) || buffered {
+    return ScreenWaitPlan::{ poll_ms: 0, watch_source }
+  }
+  let mut poll_ms = base
+  if pace_free {
+    if let Some(d) = due_wait_ms {
+      let clamped = if d < 1 { 1 } else { d }
+      if clamped < poll_ms { poll_ms = clamped }
+    }
+  }
+  if pending_kind == 0 {
+    if let Some(a) = ask_wait_ms {
+      let clamped = if a < 1 { 1 } else { a }
+      if clamped < poll_ms { poll_ms = clamped }
+    }
+  }
+  ScreenWaitPlan::{ poll_ms, watch_source }
+}
+
+fn screen_ask_wait_ms(
+  desktop : Option[DesktopFrames],
+  pending_kind : Int,
+  can_prefetch : Bool,
+  can_send_now : Bool,
+  now_us : Int64,
+) -> Option[Int] {
+  match desktop {
+    Some(d) if pending_kind == 0 && (can_prefetch || can_send_now) => d.next_ask_wait_ms(now_us)
+    _ => None
+  }
+}
+
+/// Computes the wait plan, syncs `source_fd` on `link.reactor`, waits for client/source/timer,
+/// and updates `ScreenLoopStall` and optional test counters.
+fn screen_wait_turn(
+  w : World,
+  link : SocketStream,
+  pipe : ScreenCapture,
+  pace : ScreenPacer,
+  stall : ScreenLoopStall,
+  watch : ScreenSourceWatch,
+  ms : Int,
+  input_has_pending : Bool,
+  pending_kind : Int,
+  stats : Option[ScreenStreamStats],
+) -> Result[Unit, String] {
+  let plan_now = screen_clock_ms()
+  let plan_stalled = stall.stalled(plan_now)
+  let pace_free = pace.free(plan_now, stalled=plan_stalled)
+  let can_send_now = pace.can_send_now(plan_now, stalled=plan_stalled)
+  let on_demand = screen_on_demand_encode(pipe)
+  let can_prefetch = !on_demand && !can_send_now && pending_kind == 0 && pace_free
+  let has_desktop_sideband = pipe.desktop is Some(d) && d.wire is Helper
+  let ask_wait_ms = screen_ask_wait_ms(pipe.desktop, pending_kind, can_prefetch, can_send_now, clock_monotonic_us())
+  let plan = screen_wait_plan(
+    ms,
+    input_has_pending,
+    pending_kind,
+    pace_free,
+    can_send_now,
+    can_prefetch,
+    has_desktop_sideband,
+    pace.next_due_ms(plan_now),
+    ask_wait_ms,
+    pipe.wake,
+  )
+  watch.sync(w, link.reactor, plan.watch_source, stats)?
+  if let Some(s) = stats {
+    if plan.poll_ms == 0 { let _ = s.zero_polls.fetch_add(1) }
+    s.signal_wait(1)
+  }
+  let wait_from = screen_clock_ms()
+  stall.tick(wait_from)
+  // timer: fallback poll cap (keeps ScreenLoopStall/views/stats bounded) while client or source fd wakes immediately.
+  let ev = link.wait_screen_events(w, plan.poll_ms)?
+  if let Some(s) = stats {
+    if ev.source_ready { let _ = s.source_wakes.fetch_add(1) }
+    if ev.timed_out && plan.poll_ms > 0 && plan.poll_ms >= ms { let _ = s.timeouts.fetch_add(1) }
+  }
+  stall.skip(wait_from, screen_clock_ms(), plan.poll_ms.to_double())
+  Ok(())
+}

@@ -1,0 +1,35 @@
+// The uses of a vault's item (`vaultUses`), as the core makes them and the app reads them, whole (`view_pipe.pion`). The
+// names are `shared/shapes/vault.ts`' own, and so is what each field says.
+
+import "json"
+
+/// When, in words.
+#derive(Eq, Json)
+pub struct TypedVaultUseAt {
+  pub full : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedVaultUse {
+  pub at : TypedVaultUseAt
+  pub session : String
+  #json(default = "")
+  pub station : String
+  #json(default = "")
+  pub chat_title : String
+  pub mode : String
+  pub command : Option[String]
+  #json(default = false)
+  pub denied : Bool
+  #json(default = "")
+  pub workspace : String
+  #json(default = "")
+  pub workspace_name : String
+  pub how_text : String
+}
+
+#derive(Eq, Json)
+pub struct TypedVaultUsesView {
+  pub uses : Rows[TypedVaultUse]
+}

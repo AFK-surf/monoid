@@ -1,0 +1,125 @@
+import "station_sys"
+import "station_common"
+import "base_codec"
+
+fn warm_candidates(tree : WarmTree, entries : Array[base_codec::Json]) -> Array[WarmEntry] {
+  let out : Array[WarmEntry] = []
+  for item in entries {
+    let path = station_common::json_str_field(item, "path").unwrap_or("")
+    let kind = station_common::json_str_field(item, "kind").unwrap_or("")
+    if !warm_safe(path) || (kind != "dir" && kind != "file") { continue }
+    let dir = kind == "dir"
+    let state = tree.rules.inherited(path, dir)
+    if state > 0 && tree.tracked.get(path).is_none() {
+      out.push(WarmEntry::{ path, dir, files: Some(station_common::json_strict_int64_field(item, "files").unwrap_or(0L)) })
+    } else if state == 0 && dir && warm_parents(tree.root, path + "/item", tree.dev, false).is_some() {
+      tree.discover(path, path.split("/").length(), out)
+    }
+  }
+  out
+}
+
+fn warm_publish(tree : WarmTree, target : String, stage : String, e : WarmEntry) -> Result[Bool, String] {
+  let item = stage + "/item"
+  let (files, _) = tree.clone_entry(e.path, item, 0)?
+  if !tree.rules.exclusions && e.files.unwrap_or(files) != files { return Err("file count mismatch") }
+  let parent = match warm_parents(target, e.path, tree.dev, true) {
+    Some(p) => p
+    None => return Err("unsafe parent dir")
+  }
+  if !station_sys::sync_dir(stage, true) { return Err("sync staging directory") }
+  if !station_sys::rename_excl(item, target + "/" + e.path) { return Err("publish conflict") }
+  // The name is visible even if the final barrier fails. Never unlink a published item.
+  Ok(station_sys::sync_dir(parent, false))
+}
+
+fn warm_apply_entries(ports : CliPorts, target : String, tree : WarmTree, entries : Array[base_codec::Json]) -> (Int, String) {
+  let candidates = warm_candidates(tree, entries)
+  let ignored = warm_ignored(ports, target, candidates, true)
+  let seen : Map[String, Bool] = Map::new()
+  let mut applied = 0
+  let mut notes = ""
+  for e in candidates {
+    if seen.get(e.path).is_some() || ignored.get(e.path).is_none() { continue }
+    seen.set(e.path, true)
+    if station_sys::entry_info(target + "/" + e.path).kind != 0 { continue }
+    let stage = target + "/.sf-warm-" + ports.self_pid.to_string() + "-" + (ports.random_hex)(4)
+    if !station_sys::mkdir_exclusive(stage) { continue }
+    match warm_publish(tree, target, stage, e) {
+      Ok(synced) => {
+        applied = applied + 1
+        if !synced { notes = notes + "stillfail worktree: failed to sync parent of " + e.path + "\n" }
+      }
+      Err(_) => ()
+    }
+    wt_remove_path(ports, stage)
+  }
+  (applied, notes)
+}
+
+fn warm_generation(ports : CliPorts, target : String, common : String, gen : String, tree : WarmTree, digests : base_codec::Json) -> (Option[Int], String) {
+  let raw = match station_sys::read_file_strict(tree.root + "/meta.json") {
+    Ok(b) => b
+    Err(_) => return (None, "")
+  }
+  let meta = match base_codec::json_parse(raw.to_string()) { Ok(j) => j; _ => return (None, "") }
+  if station_common::json_strict_int64_field(meta, "version") != Some(1L) || station_common::json_str_field(meta, "repoCommonDir") != Some(common) { return (None, "") }
+  let stored = match base_codec::json_get(meta, "lockfileDigests") {
+    Some(base_codec::Json::Obj(fields)) => fields
+    _ => return (None, "")
+  }
+  let mut matches = 0
+  for pair in stored {
+    match pair.1 {
+      base_codec::Json::Str(value) => {
+        if station_common::json_str_field(digests, pair.0) == Some(value) { matches = matches + 1 } else { matches = -1; break }
+      }
+      _ => ()
+    }
+  }
+  let count = match digests { base_codec::Json::Obj(fields) => fields.length(); _ => 0 }
+  if matches != count { return (None, "stillfail worktree: skipping warm snapshot " + gen + " (lockfile/toolchain digest changed)\n") }
+  let entries = match base_codec::json_get(meta, "entries") {
+    Some(base_codec::Json::Arr(items)) => items
+    _ => return (None, "")
+  }
+  let root = tree.root + "/data"
+  let st = station_sys::entry_info(root)
+  if st.kind != 2 || st.dev != tree.dev { return (None, "") }
+  let (applied, notes) = warm_apply_entries(ports, target, WarmTree::{ ..tree, root: root }, entries)
+  (Some(applied), notes)
+}
+
+fn warm_apply(ports : CliPorts, common_dir : String, target : String) -> (Int, String) {
+  let common = warm_canonical(common_dir)
+  let root = common + "/cow/warm"
+  if common == "" || station_sys::entry_info(root).kind != 2 { return (0, "") }
+  let rules = match warm_read_rules(target, 6) { Ok(r) => r; Err(_) => return (0, "") }
+  if !station_sys::same_cloneable_volume(root, target) { return (0, "") }
+  let digests = warm_digests(target)
+  let tracked = warm_tracked(ports, target)
+  let dev = station_sys::entry_info(root).dev
+  let mut notes = ""
+  for gen in warm_generations(root) {
+    let path = root + "/" + gen
+    let held = match station_sys::flock_shared_nofollow(path + "/lock") { Some(g) => g; None => continue }
+    let tree = WarmTree::{ root: path, dev, rules, tracked }
+    let (result, msg) = warm_generation(ports, target, common, gen, tree, digests)
+    let _ = held.unlock()
+    notes = notes + msg
+    match result { Some(n) => return (n, notes); None => () }
+  }
+  (0, notes)
+}
+
+pub fn worktree_warm_ops(ports : CliPorts) -> WarmOsOps {
+  WarmOsOps::{
+    run_warm: fn(repo, from, clear) {
+      match warm_run(ports, repo, from, clear) {
+        Ok(msg) => (0, msg, "")
+        Err(e) => (1, "", "stillfail worktree warm: " + e + "\n")
+      }
+    },
+    apply_warm: fn(common, target) { warm_apply(ports, common, target) },
+  }
+}

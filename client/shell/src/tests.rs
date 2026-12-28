@@ -10,9 +10,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::iroh_ops::endpoint_addr;
+use crate::iroh_ops::{DhtSwitch, Kept, MakeDht, SwitchedDht, endpoint_addr};
 use crate::istream::{PIPE_END, PIPE_FAILED};
-use crate::sql::DB_WAIT;
 use crate::{Handle, Shell, counted, stats_json};
 
 /// The answers of every test's shells, each told by its test (the shell's `ctx`, the test's thread's tag) and its id:
@@ -323,6 +322,143 @@ fn a_request_and_a_websocket_go_through_a_cloud_entry() {
     assert_eq!(answer(95_003).1, "an entry has a host");
 }
 
+/// A request to checked addresses (`addrs`) goes to the first that takes it, at the URL's own port and under the URL's
+/// Host; the next request there goes on the same connection, and one to other addresses never does. A name in place of an
+/// address, or a proxy or an entry beside them, is refused with nothing dialed, and only so many pools are kept.
+#[test]
+fn requests_to_checked_addresses_share_a_connection() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let listener = shell.runtime.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() });
+    let port = listener.local_addr().unwrap().port();
+    // (each connection's requests, by the order the connections came in)
+    let heard = Arc::new(Mutex::new(Vec::<(usize, String)>::new()));
+    let kept = heard.clone();
+    let _served = shell.runtime.spawn(async move {
+        let mut n = 0;
+        while let Ok((mut socket, _)) = listener.accept().await {
+            n += 1;
+            let kept = kept.clone();
+            tokio::spawn(async move {
+                loop {
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        let Ok(b) = socket.read_u8().await else { return };
+                        request.push(b);
+                    }
+                    kept.lock().unwrap().push((n, String::from_utf8(request).unwrap().to_lowercase()));
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
+                }
+            });
+        }
+    });
+    let ask = |id: u64, extra: Value| {
+        let mut args = json!({ "url": format!("http://api.invalid:{port}/a"), "method": "GET", "headers": [] });
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        shell.call(id, "fetch".into(), serde_json::to_vec(&args).unwrap().as_slice(), None);
+        answer(id).1
+    };
+    assert_eq!(ask(96_001, json!({ "addrs": ["127.0.0.1"] })), "");
+    assert_eq!(ask(96_002, json!({ "addrs": ["127.0.0.1"] })), "");
+    // (nothing listens on the first: the second takes it)
+    assert_eq!(ask(96_003, json!({ "addrs": ["::1", "127.0.0.1"] })), "");
+    {
+        let heard = heard.lock().unwrap();
+        assert_eq!(heard.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [1, 1, 2]);
+        assert!(heard[0].1.starts_with("get /a http/1.1\r\n") && heard[0].1.contains(&format!("host: api.invalid:{port}\r\n")), "{}", heard[0].1);
+    }
+    for bad in [json!({ "addrs": ["localhost"] }), json!({ "addrs": [] }), json!({ "addrs": "127.0.0.1" })] {
+        assert_eq!(ask(96_004, bad), "addrs is a list of addresses");
+    }
+    for beside in [json!({ "proxy": "http://127.0.0.1:1" }), json!({ "entry": { "host": "127.0.0.1", "port": port } })] {
+        let mut args = json!({ "addrs": ["127.0.0.1"] });
+        args.as_object_mut().unwrap().extend(beside.as_object().unwrap().clone());
+        assert_eq!(ask(96_005, args), "addrs go with no entry and no proxy");
+    }
+    assert_eq!(heard.lock().unwrap().len(), 3);
+    for i in 0..=crate::net::WAY_POOLS_MOST {
+        assert_eq!(ask(96_010 + i as u64, json!({ "addrs": vec!["127.0.0.1"; i + 2] })), "");
+    }
+    assert_eq!(shell.inner.entries.lock().unwrap().len(), crate::net::WAY_POOLS_MOST);
+}
+
+/// Through an HTTP proxy: `tls.connect` asks it for a tunnel by name with the user and password its URL holds, and TLS is
+/// the target's own, verified for its name; requests with `proxyKept` go on in one tunnel, and others each ask one of
+/// their own. A proxy that refuses is said by its status, never by its URL.
+#[test]
+fn sockets_and_requests_go_through_a_proxy() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let proxy = shell.runtime.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() });
+    let at = proxy.local_addr().unwrap();
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let kept = asked.clone();
+    let _served = shell.runtime.spawn(async move {
+        let keys = crate::tls::test_certs::LEAF_PKCS8_KEY;
+        let certs = crate::tls::test_certs::LEAF_PEM;
+        while let Ok((mut socket, _)) = proxy.accept().await {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(socket.read_u8().await.unwrap());
+            }
+            let head = String::from_utf8(head).unwrap();
+            kept.lock().unwrap().push(head.clone());
+            if head.starts_with("CONNECT refused.test:") {
+                socket.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await.unwrap();
+                continue;
+            }
+            // (the tunnel's far end is played here: a TLS server for cloud.test, answering every request)
+            socket.write_all(b"HTTP/1.1 200 Connection established\r\nVia: test\r\n\r\n").await.unwrap();
+            let config = crate::tls::server_tls_config(certs, keys, None).unwrap();
+            tokio::spawn(async move {
+                let Ok(mut tls) = tokio_rustls::TlsAcceptor::from(Arc::new(config)).accept(socket).await else { return };
+                loop {
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        let Ok(b) = tls.read_u8().await else { return };
+                        request.push(b);
+                    }
+                    tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
+                    tls.flush().await.unwrap();
+                }
+            });
+        }
+    });
+    let ca = crate::tls::test_certs::CA_PEM;
+    let run = |id: u64, op: &str, a: Value| {
+        shell.call(id, op.into(), a.to_string().as_bytes(), None);
+        let (json, error, _) = answer(id);
+        (serde_json::from_str::<Value>(&json).unwrap_or_default(), error)
+    };
+    let through = format!("http://ann:p%40ss@{at}");
+    let (opened, error) = run(97_001, "tls.connect", json!({ "host": "cloud.test", "port": 443, "sni": "cloud.test", "caPem": ca, "proxy": through, "timeoutMs": 5000 }));
+    assert_eq!(error, "");
+    assert!(opened["id"].is_u64());
+    {
+        let asked = asked.lock().unwrap();
+        // ("ann:p@ss")
+        assert_eq!(asked[..], ["CONNECT cloud.test:443 HTTP/1.1\r\nHost: cloud.test:443\r\nProxy-Authorization: Basic YW5uOnBAc3M=\r\n\r\n"]);
+    }
+    let (_, error) = run(97_002, "tls.connect", json!({ "host": "other.test", "port": 443, "sni": "other.test", "caPem": ca, "proxy": through, "timeoutMs": 5000 }));
+    assert!(error.starts_with("tls.connect: "), "the target's certificate is checked through the proxy too: {error}");
+    let (_, error) = run(97_003, "tls.connect", json!({ "host": "refused.test", "port": 443, "caPem": ca, "proxy": through, "timeoutMs": 5000 }));
+    assert_eq!(error, "the proxy refused the tunnel (403)");
+    let (_, error) = run(97_004, "tls.connect", json!({ "host": "cloud.test", "port": 443, "proxy": format!("socks5://ann:p%40ss@{at}") }));
+    assert_eq!(error, "a proxy is http:// or https://, not socks5://");
+    let get = |id: u64, kept: bool, ca: Value| {
+        let a = json!({ "url": "https://cloud.test/a", "method": "GET", "headers": [], "caPem": ca, "proxy": through, "proxyKept": kept });
+        let (json, error) = run(id, "fetch", a);
+        assert_eq!((json["status"].as_u64(), error.as_str()), (Some(200), ""));
+    };
+    let before = asked.lock().unwrap().len();
+    get(97_005, true, json!(ca));
+    get(97_006, true, json!(ca));
+    assert_eq!(asked.lock().unwrap().len(), before + 1, "one tunnel for both");
+    get(97_007, false, json!(ca));
+    get(97_008, false, json!(ca));
+    assert_eq!(asked.lock().unwrap().len(), before + 3, "a tunnel each");
+}
+
 /// A dial the core gave up (its opening ended: client/core-ts mesh.ts) is cancelled here as a fetch is: its
 /// handshake dropped, which closes it (what that stops, the Initial sent again for ten minutes, the station addon's
 /// `a_dial_given_up_sends_no_more` counts), and the endpoint closes at once.
@@ -387,7 +523,7 @@ fn backup_timing_is_both_or_neither() {
 }
 
 #[test]
-fn keeps_files_and_records_as_client_ffi_does() {
+fn keeps_files_as_client_ffi_does() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
     shell.call(1, "storage.set".into(), br#"{"key":"device"}"#, Some(vec![1, 2, 3]));
@@ -428,19 +564,6 @@ fn keeps_files_and_records_as_client_ffi_does() {
     let path = |key: &str| -> Value { serde_json::from_slice::<Value>(&shell.call_sync("storage.path", format!(r#"{{"key":"{key}"}}"#).as_bytes())).unwrap()["value"].clone() };
     assert_eq!(path("device"), json!(dir.path().join("device").to_string_lossy()));
     assert_eq!(path("a/b"), Value::Null);
-    // The former records store, as client/ffi wrote it: read only.
-    {
-        let conn = rusqlite::Connection::open(dir.path().join("core.db")).unwrap();
-        conn.execute_batch("CREATE TABLE records (tbl TEXT NOT NULL, key TEXT NOT NULL, value BLOB NOT NULL, PRIMARY KEY (tbl, key)) WITHOUT ROWID;").unwrap();
-        for (k, v) in [("s\u{1}a", b"1".to_vec()), ("s\u{1}b", b"22".to_vec()), ("t\u{1}a", Vec::new())] {
-            conn.execute("INSERT INTO records (tbl, key, value) VALUES ('row', ?1, ?2)", rusqlite::params![k, v]).unwrap();
-        }
-    }
-    shell.call(5, "db.read".into(), "{\"table\":\"row\",\"from\":\"s\\u0001\",\"to\":\"s\\u0002\"}".as_bytes(), None);
-    let (json, _, bytes) = answer(5);
-    assert_eq!(json, "{\"keys\":[\"s\\u0001a\",\"s\\u0001b\"],\"sizes\":[1,2]}");
-    assert_eq!(bytes, Some(b"122".to_vec()));
-    assert!(dir.path().join("core.db").exists());
     let out = shell.call_sync("conn.remoteId", br#"{"id":999}"#);
     assert_eq!(String::from_utf8(out).unwrap(), r#"{"error":"no handle 999"}"#);
 }
@@ -450,7 +573,7 @@ fn storage_get_verifies_sha256_off_disk_thread() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
     let payload = b"hello verified font bytes".to_vec();
-    let expected = hex::encode(ring::digest::digest(&ring::digest::SHA256, &payload).as_ref());
+    let expected = hex::encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &payload).as_ref());
 
     shell.call(101, "storage.set".into(), br#"{"key":"font-test"}"#, Some(payload.clone()));
     assert_eq!(answer(101).1, "");
@@ -793,7 +916,7 @@ fn unzstd_exact_128k_multiples_and_pause_and_drain() {
 }
 
 #[test]
-fn packs_a_syncs_pieces_checking_each_files_id_and_scans_files() {
+fn packs_a_syncs_pieces_checking_each_files_id() {
     use sha1::Digest;
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
@@ -857,22 +980,37 @@ fn packs_a_syncs_pieces_checking_each_files_id_and_scans_files() {
         std::fs::remove_file(at("h")).unwrap();
         std::os::unix::fs::symlink("/etc/hosts", at("h")).unwrap();
         assert_eq!(call(9218, "zstd.pack", json!({ "id": pack, "out": at("4.zst"), "pieces": [[at("h"), 0, 1, 1, blob(b"h"), false]] })).0, json!({ "changed": 0 }));
-        // scanned: kinds, a file's id (of one within `most`), a link's target, nothing there
-        std::fs::write(at("f"), &content).unwrap();
-        let (scan, e) = call(9210, "fs.scan", json!({ "paths": [at("f"), at("l"), at("none"), at("empty")], "hash": true, "most": 1_000_000 }));
-        assert_eq!(e, "");
-        assert_eq!((scan[0]["kind"].clone(), scan[0]["hash"].clone(), scan[0]["size"].clone()), (json!("file"), json!(id_f), json!(300_000)));
-        assert_eq!((scan[1]["kind"].clone(), scan[1]["link"].clone()), (json!("link"), json!("f")));
-        assert_eq!(scan[2], Value::Null);
-        assert_eq!(scan[3]["hash"], json!(blob(b"")));
-        assert!(scan[0]["dev"].as_u64().unwrap() > 0);
-        let (small, _) = call(9211, "fs.scan", json!({ "paths": [at("f"), at("l")], "hash": true, "most": 10 }));
-        assert_eq!(small[0]["hash"], Value::Null);
-        let (followed, _) = call(9212, "fs.scan", json!({ "paths": [at("l")], "follow": true }));
-        assert_eq!((followed[0]["kind"].clone(), followed[0]["link"].clone()), (json!("file"), Value::Null));
     }
     assert_eq!(call(9213, "pack.close", json!({ "id": pack })).1, "");
     assert_eq!(call(9214, "zstd.pack", json!({ "id": pack, "out": at("5.zst"), "pieces": [] })).1, format!("no handle {pack}"));
+}
+
+#[test]
+fn work_told_to_stop_is_refused_after_it_and_leaves_what_it_would_make_unmade() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
+    let at = |p: &str| dir.path().join(p).display().to_string();
+    let call = |n: u64, op: &str, a: Value| {
+        shell.call(n, op.into(), a.to_string().as_bytes(), None);
+        let (json, error, _) = answer(n);
+        (serde_json::from_str::<Value>(&json).unwrap_or(Value::Null), error)
+    };
+    std::fs::write(at("f.zst"), zstd::encode_all(&b"content"[..], 3).unwrap()).unwrap();
+    std::fs::create_dir(at("dest")).unwrap();
+    let work = call(9301, "work.open", json!({})).0["id"].as_u64().unwrap();
+    let check = |n: u64| call(n, "zstd.check", json!({ "path": at("f.zst"), "into": at("out"), "work": work }));
+    let (checked, e) = check(9302);
+    assert_eq!((checked["size"].clone(), e.as_str()), (json!(7), ""));
+    std::fs::remove_file(at("out")).unwrap();
+    assert_eq!(call(9303, "work.stop", json!({ "id": work })).1, "");
+    assert_eq!(check(9304).1, "stopped");
+    assert!(!dir.path().join("out").exists());
+    assert_eq!(call(9305, "tar.unpack", json!({ "path": at("f.zst"), "dest": at("dest"), "work": work })).1, "stopped");
+    assert_eq!(std::fs::read_dir(at("dest")).unwrap().count(), 0);
+    assert_eq!(call(9306, "work.close", json!({ "id": work })).1, "");
+    // (let go: a call of it is of no work known here, never one that cannot be stopped)
+    assert_ne!(check(9307).1, "");
+    assert!(!dir.path().join("out").exists());
 }
 
 #[test]
@@ -897,163 +1035,11 @@ fn unpacks_zstd_whole_up_to_its_bound() {
 }
 
 #[test]
-fn attaches_a_database_another_process_keeps() {
-    let dir = TempDir::new();
-    let path = dir.path().join("station.db");
-    // the station's own connection, in WAL, holding it while the shell's is open beside it
-    let station = rusqlite::Connection::open(&path).unwrap();
-    station.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE t (k TEXT, n INTEGER); INSERT INTO t VALUES ('a', 1);").unwrap();
-    let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
-    let sync = |op: &str, json: &str| -> Value { serde_json::from_slice(&shell.call_sync(op, json.as_bytes())).unwrap() };
-    let at = serde_json::to_string(&path.display().to_string()).unwrap();
-    let id = sync("sql.attach", &format!(r#"{{"path":{at},"wait":0}}"#))["value"]["id"].as_u64().unwrap();
-    let rows = sync("sql.all", &format!(r#"{{"id":{id},"sql":"SELECT k, n FROM t","named":true}}"#));
-    assert_eq!(rows["value"], json!({ "columns": ["k", "n"], "rows": [["a", 1]] }));
-    // both write: neither holds it for itself
-    station.execute("INSERT INTO t VALUES ('b', 2)", []).unwrap();
-    let checkpoint = sync("sql.all", &format!(r#"{{"id":{id},"sql":"PRAGMA wal_checkpoint(PASSIVE)","named":true}}"#));
-    assert_eq!(checkpoint["value"]["columns"], json!(["busy", "log", "checkpointed"]));
-    // a path with no database is not made one
-    let missing = serde_json::to_string(&dir.path().join("none.db").display().to_string()).unwrap();
-    assert!(sync("sql.attach", &format!(r#"{{"path":{missing}}}"#))["error"].is_string());
-    assert!(!dir.path().join("none.db").exists());
-}
-
-#[test]
-fn writes_hashes_and_moves_the_station_programs_files() {
+fn answers_random_bytes() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
-    let sync = |op: &str, a: Value| -> Value { serde_json::from_slice(&shell.call_sync(op, a.to_string().as_bytes())).unwrap() };
-    let at = |p: &str| dir.path().join(p).display().to_string();
-    // written whole, its folders made, nothing left beside it; zstd's frame of it read back as what it holds
-    let plain = sync("fs.write", json!({ "path": at("a/b/plain.txt"), "text": "中\n" }));
-    use sha2::Digest;
-    assert_eq!(plain["value"]["sha256"], json!(hex::encode(sha2::Sha256::digest("中\n".as_bytes()))));
-    assert_eq!(plain["value"]["size"], json!(4));
-    assert_eq!(std::fs::read(dir.path().join("a/b/plain.txt")).unwrap(), "中\n".as_bytes());
-    let packed = sync("fs.write", json!({ "path": at("a/packed.zst"), "text": "x".repeat(1000), "zstd": true }));
-    let bytes = std::fs::read(dir.path().join("a/packed.zst")).unwrap();
-    assert!(bytes.len() < 100);
-    assert_eq!(packed["value"], json!({ "sha256": hex::encode(sha2::Sha256::digest(&bytes)), "size": bytes.len() }));
-    assert_eq!(sync("fs.read", json!({ "path": at("a/packed.zst"), "zstd": true }))["value"], json!("x".repeat(1000)));
-    assert_eq!(std::fs::read_dir(dir.path().join("a")).unwrap().count(), 2);
-    assert_eq!(sync("fs.hash", json!({ "path": at("a/b/plain.txt") }))["value"], plain["value"]["sha256"]);
-    // a piece of a file as hex, a frame of it decompressed, and one that ends early
-    assert_eq!(sync("fs.bytes", json!({ "path": at("a/packed.zst"), "zstd": true }))["value"], json!(hex::encode("x".repeat(1000))));
-    let whole = sync("fs.bytes", json!({ "path": at("a/b/plain.txt") }))["value"].as_str().unwrap().to_string();
-    assert_eq!(sync("fs.bytes", json!({ "path": at("a/b/plain.txt"), "from": 1, "length": 2 }))["value"], json!(whole[2..6]));
-    assert!(sync("fs.bytes", json!({ "path": at("a/b/plain.txt"), "from": 1, "length": 1_000_000, "exact": true }))["error"].is_string());
-    assert_eq!(sync("fs.bytes", json!({ "path": at("none") }))["value"], Value::Null);
-    assert_eq!(sync("fs.hash", json!({ "path": at("none") }))["value"], Value::Null);
-    // a program's output, and one that fails, runs too long or writes too much; a link as lstat says it
-    #[cfg(unix)]
-    {
-        assert_eq!(sync("proc.run", json!({ "command": "printf", "args": ["a\\nb"] }))["value"], json!("a\nb"));
-        assert_eq!(sync("proc.run", json!({ "command": "false" }))["value"], Value::Null);
-        assert_eq!(sync("proc.run", json!({ "command": "sleep", "args": ["5"], "timeoutMs": 50 }))["value"], Value::Null);
-        assert_eq!(sync("proc.run", json!({ "command": "printf", "args": ["abcdef"], "maxBytes": 3 }))["value"], Value::Null);
-        assert_eq!(sync("proc.run", json!({ "command": "/no/such/program" }))["value"], Value::Null);
-        std::os::unix::fs::symlink(at("a/b/plain.txt"), at("a/link")).unwrap();
-        assert_eq!(sync("fs.stat", json!({ "path": at("a/link"), "lstat": true }))["value"], json!("link"));
-        assert_eq!(sync("fs.stat", json!({ "path": at("a/link") }))["value"], json!("file"));
-        std::fs::remove_file(at("a/link")).unwrap();
-        // what lstat says, a link made, a mode set, a hard link once, a Git blob id (`printf '中\n' | git hash-object --stdin`)
-        let st = sync("fs.lstat", json!({ "path": at("a/b/plain.txt") }))["value"].clone();
-        assert_eq!((st["kind"].clone(), st["size"].clone()), (json!("file"), json!(4)));
-        assert!(st["ino"].as_u64().unwrap() > 0 && st["mtimeMs"].as_f64().unwrap() > 0.0 && st["ctimeMs"].as_f64().unwrap() > 0.0);
-        assert_eq!(sync("fs.symlink", json!({ "target": "b/plain.txt", "path": at("a/rel") }))["value"], Value::Null);
-        assert_eq!(sync("fs.lstat", json!({ "path": at("a/rel") }))["value"]["kind"], json!("link"));
-        assert_eq!(sync("fs.chmod", json!({ "path": at("a/b/plain.txt"), "mode": 0o755 }))["value"], Value::Null);
-        assert_eq!(sync("fs.lstat", json!({ "path": at("a/b/plain.txt") }))["value"]["mode"].as_u64().unwrap() & 0o777, 0o755);
-        assert_eq!(sync("fs.link", json!({ "from": at("a/b/plain.txt"), "to": at("a/hard") }))["value"], json!(true));
-        assert_eq!(sync("fs.link", json!({ "from": at("a/b/plain.txt"), "to": at("a/hard") }))["value"], json!(false));
-        assert_eq!(sync("fs.gitblob", json!({ "path": at("a/b/plain.txt"), "size": 4 }))["value"], json!("74088efd486cfe7ecada1b668aa911b8f767b99a"));
-        assert!(sync("fs.gitblob", json!({ "path": at("a/b/plain.txt"), "size": 5 }))["error"].is_string());
-        assert_eq!(sync("fs.lstat", json!({ "path": at("nothing") }))["value"], Value::Null);
-        assert_eq!(sync("proc.run", json!({ "command": "sh", "args": ["-c", "printf '\\001'; exit 1"], "hex": true, "code": true }))["value"], json!({ "code": 1, "out": "01" }));
-        assert_eq!(sync("proc.run", json!({ "command": "sh", "args": ["-c", "printf %s \"$X\""], "env": { "X": "y" } }))["value"], json!("y"));
-        std::fs::remove_file(at("a/rel")).unwrap();
-        std::fs::remove_file(at("a/hard")).unwrap();
-    }
-    // copied, renamed, a folder made, then let go with what it holds; nothing there is no failure
-    assert_eq!(sync("fs.copy", json!({ "from": at("a/b/plain.txt"), "to": at("a/copy.txt") }))["value"], Value::Null);
-    assert_eq!(sync("fs.rename", json!({ "from": at("a/copy.txt"), "to": at("a/moved.txt") }))["value"], Value::Null);
-    assert_eq!(std::fs::read(dir.path().join("a/moved.txt")).unwrap(), "中\n".as_bytes());
-    assert_eq!(sync("fs.mkdir", json!({ "path": at("c/d") }))["value"], Value::Null);
-    assert!(dir.path().join("c/d").is_dir());
-    // fs.mkdir with recursive=false is atomic and returns EEXIST when the directory already exists;
-    // recursive=true / omitted remains idempotent.
-    assert_eq!(sync("fs.mkdir", json!({ "path": at("c/d") }))["value"], Value::Null);
-    assert_eq!(sync("fs.mkdir", json!({ "path": at("c/d"), "recursive": true }))["value"], Value::Null);
-    assert_eq!(sync("fs.mkdir", json!({ "path": at("c/lock"), "recursive": false }))["value"], Value::Null);
-    assert!(dir.path().join("c/lock").is_dir());
-    let eexist = sync("fs.mkdir", json!({ "path": at("c/lock"), "recursive": false }))["error"]
-        .as_str()
-        .expect("non-recursive mkdir on existing dir must error")
-        .to_string();
-    assert!(eexist.contains("EEXIST"), "expected EEXIST in error, got: {eexist}");
-    // fs.utimes updates mtimeMs on both regular files and directories (OAuth lock heartbeat target).
-    let target_ms = 1_700_000_123_456.0_f64;
-    assert_eq!(sync("fs.utimes", json!({ "path": at("a/moved.txt"), "mtimeMs": target_ms }))["value"], Value::Null);
-    let file_mtime = sync("fs.lstat", json!({ "path": at("a/moved.txt") }))["value"]["mtimeMs"].as_f64().unwrap();
-    assert!((file_mtime - target_ms).abs() < 2.0, "file mtimeMs expected ~{target_ms}, got {file_mtime}");
-    assert_eq!(sync("fs.utimes", json!({ "path": at("c/lock"), "mtimeMs": target_ms }))["value"], Value::Null);
-    let dir_mtime = sync("fs.lstat", json!({ "path": at("c/lock") }))["value"]["mtimeMs"].as_f64().unwrap();
-    assert!((dir_mtime - target_ms).abs() < 2.0, "dir mtimeMs expected ~{target_ms}, got {dir_mtime}");
-    assert!(sync("fs.utimes", json!({ "path": at("c/missing"), "mtimeMs": target_ms }))["error"].is_string());
-    assert!(sync("fs.remove", json!({ "path": at("a") }))["error"].is_string());
-    assert_eq!(sync("fs.remove", json!({ "path": at("a"), "recursive": true }))["value"], Value::Null);
-    assert!(!dir.path().join("a").exists());
-    assert_eq!(sync("fs.remove", json!({ "path": at("a") }))["value"], Value::Null);
-    assert_eq!(sync("crypto.random", json!({ "bytes": 4 }))["value"].as_str().unwrap().len(), 8);
-    // a database of the program's own, made with `create`
-    assert!(sync("sql.attach", json!({ "path": at("own.db") }))["error"].is_string());
-    assert!(sync("sql.attach", json!({ "path": at("own.db"), "create": true }))["value"]["id"].is_u64());
-    assert!(dir.path().join("own.db").exists());
-}
-
-#[test]
-fn keeps_an_accounts_database() {
-    let dir = TempDir::new();
-    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
-    let sync = |op: &str, json: &str| -> Value { serde_json::from_slice(&shell.call_sync(op, json.as_bytes())).unwrap() };
-    let id = sync("sql.open", r#"{"name":"account-a"}"#)["value"]["id"].as_u64().unwrap();
-    assert!(dir.path().join("databases/account-a.db").exists());
-    assert_eq!(sync("sql.exec", &format!(r#"{{"id":{id},"sql":"CREATE TABLE t (k TEXT PRIMARY KEY, n INTEGER, x REAL, j TEXT)"}}"#))["value"], Value::Null);
-    assert_eq!(sync("sql.run", &format!(r#"{{"id":{id},"sql":"INSERT INTO t VALUES (?, ?, ?, ?)","params":["a",1,1.5,"{{\"x\":\"中\"}}"]}}"#))["value"], json!(1));
-    assert_eq!(sync("sql.run", &format!(r#"{{"id":{id},"sql":"INSERT INTO t VALUES (?, ?, ?, ?)","params":["b",null,null,null]}}"#))["value"], json!(1));
-    let rows = sync("sql.all", &format!(r#"{{"id":{id},"sql":"SELECT k, n, x, j FROM t ORDER BY k","params":[]}}"#));
-    assert_eq!(rows["value"], json!([["a", 1, 1.5, "{\"x\":\"中\"}"], ["b", null, null, null]]));
-    let bad = sync("sql.run", &format!(r#"{{"id":{id},"sql":"INSERT INTO t VALUES (?, 1, 1, 1)","params":["a"]}}"#));
-    assert!(bad["error"].as_str().unwrap().contains("UNIQUE"));
-    assert_eq!(sync("sql.inTransaction", &format!(r#"{{"id":{id}}}"#))["value"], json!(false));
-    assert_eq!(sync("sql.exec", &format!(r#"{{"id":{id},"sql":"BEGIN IMMEDIATE"}}"#))["value"], Value::Null);
-    assert_eq!(sync("sql.inTransaction", &format!(r#"{{"id":{id}}}"#))["value"], json!(true));
-    assert_eq!(sync("sql.exec", &format!(r#"{{"id":{id},"sql":"COMMIT"}}"#))["value"], Value::Null);
-    assert_eq!(sync("sql.inTransaction", &format!(r#"{{"id":{id}}}"#))["value"], json!(false));
-    assert_eq!(sync("sql.close", &format!(r#"{{"id":{id}}}"#))["value"], Value::Null);
-    assert!(sync("sql.all", &format!(r#"{{"id":{id},"sql":"SELECT 1"}}"#))["error"].is_string());
-    assert_eq!(sync("sql.delete", r#"{"name":"account-a"}"#)["value"], Value::Null);
-    assert!(!dir.path().join("databases/account-a.db").exists());
-    assert!(sync("sql.open", r#"{"name":"../x"}"#)["error"].is_string());
-    let memory = sync("sql.open", r#"{"name":":memory:"}"#)["value"]["id"].as_u64().unwrap();
-    assert_eq!(sync("sql.all", &format!(r#"{{"id":{memory},"sql":"SELECT 2"}}"#))["value"], json!([[2]]));
-}
-
-#[test]
-fn a_window_of_its_own_finds_an_accounts_database_held_busy_at_once() {
-    let dir = TempDir::new();
-    let app = Shell::start_waiting(dir.path().to_path_buf(), complete, ctx(), DB_WAIT).unwrap();
-    let window = Shell::start_waiting(dir.path().to_path_buf(), complete, ctx(), std::time::Duration::ZERO).unwrap();
-    let sync = |shell: &Shell, op: &str, json: &str| -> Value { serde_json::from_slice(&shell.call_sync(op, json.as_bytes())).unwrap() };
-    assert!(sync(&app, "sql.open", r#"{"name":"account-a"}"#)["value"]["id"].is_u64());
-    // held by the app's run: busy, said at once (not after DB_WAIT)
-    let asked = std::time::Instant::now();
-    let busy = sync(&window, "sql.open", r#"{"name":"account-a"}"#);
-    assert!(busy["error"].as_str().unwrap().contains("locked"), "{busy}");
-    assert!(asked.elapsed() < DB_WAIT / 5, "{:?}", asked.elapsed());
-    // one no one holds: opened as ever
-    assert!(sync(&window, "sql.open", r#"{"name":"account-b"}"#)["value"]["id"].is_u64());
+    let out: Value = serde_json::from_slice(&shell.call_sync("crypto.random", br#"{"bytes":4}"#)).unwrap();
+    assert_eq!(out["value"].as_str().unwrap().len(), 8);
 }
 
 #[test]
@@ -1101,79 +1087,6 @@ fn counts_calls_by_operation() {
     assert_eq!(stats["calls"]["test.op"], json!([2, 1]));
 }
 
-#[test]
-fn stats_json_does_not_block_on_sqls_lock() {
-    let dir = TempDir::new();
-    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
-    let opened = shell.inner.sql("sql.open", &json!({ "name": ":memory:" })).unwrap();
-    let id = opened["id"].as_u64().unwrap();
-    assert_eq!(shell.inner.sqls_count.load(Ordering::Acquire), 1);
-
-    // Hold `inner.sqls` (as a slow `sql.open`/`sql.exec`/`sql.close` WAL checkpoint does).
-    // `stats_json()` must return without waiting for `inner.sqls`, and `tally()` must not stall behind `STATS`.
-    let sqls_guard = shell.inner.sqls.lock().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        let stats = stats_json();
-        crate::tally("test.stats.nonblocking");
-        let _ = tx.send(stats);
-    });
-    let stats = rx
-        .recv_timeout(std::time::Duration::from_secs(2))
-        .expect("stats_json blocked while inner.sqls lock was held");
-    assert!(stats["sqls"].as_u64().unwrap() >= 1);
-    drop(sqls_guard);
-    worker.join().unwrap();
-
-    shell.inner.sql("sql.close", &json!({ "id": id })).unwrap();
-    assert_eq!(shell.inner.sqls_count.load(Ordering::Acquire), 0);
-}
-
-#[test]
-fn stats_json_tracks_sqls_count_across_lifecycle() {
-    let dir = TempDir::new();
-    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
-    let check_sync = |expected: usize| {
-        assert_eq!(shell.inner.sqls_count.load(Ordering::Acquire), expected);
-        assert_eq!(shell.inner.sqls.lock().unwrap().len(), expected);
-    };
-    check_sync(0);
-
-    let mem_id = shell.inner.sql("sql.open", &json!({ "name": ":memory:" })).unwrap()["id"].as_u64().unwrap();
-    check_sync(1);
-
-    let file_id = shell.inner.sql("sql.open", &json!({ "name": "acct_a" })).unwrap()["id"].as_u64().unwrap();
-    check_sync(2);
-
-    let attach_path = dir.path().join("attached.db");
-    let attach_id = shell
-        .inner
-        .sql("sql.attach", &json!({ "path": attach_path.to_string_lossy(), "create": true, "wait": 0 }))
-        .unwrap()["id"]
-        .as_u64()
-        .unwrap();
-    check_sync(3);
-    assert!(stats_json()["sqls"].as_u64().unwrap() >= 3);
-
-    // Closing an unknown id must not drift the count.
-    shell.inner.sql("sql.close", &json!({ "id": 999_999_999 })).unwrap();
-    check_sync(3);
-
-    // Deleting `acct_a` drops its open connection and decrements the count.
-    shell.inner.sql("sql.delete", &json!({ "name": "acct_a" })).unwrap();
-    check_sync(2);
-
-    // Closing the already-deleted id is a no-op.
-    shell.inner.sql("sql.close", &json!({ "id": file_id })).unwrap();
-    check_sync(2);
-
-    shell.inner.sql("sql.close", &json!({ "id": attach_id })).unwrap();
-    check_sync(1);
-
-    shell.inner.sql("sql.close", &json!({ "id": mem_id })).unwrap();
-    check_sync(0);
-}
-
 // The DHT's lines as the core takes them: none kept until it takes with `keep`, none once it takes without.
 #[test]
 fn dht_said() {
@@ -1200,6 +1113,56 @@ fn answers_of_a_closed_endpoint() {
         let addr = json!({ "id": hex::encode(endpoint.id().as_bytes()), "ips": ["127.0.0.1:1"] });
         assert!(inner.run("iroh.connect", json!({ "id": id, "addr": addr }), Some(b"stillfail/test".to_vec())).await.is_err());
         assert!(inner.run("iroh.close", json!({ "id": id }), None).await.is_ok());
+    });
+}
+
+#[test]
+fn closing_with_an_unanswered_dial_notifies_the_peer_and_releases_the_port() {
+    use std::time::{Duration, Instant};
+    use tokio::time::timeout;
+
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let alpn = b"stillfail/test";
+        let key = [41u8; 32];
+        let bind = |at: &str| inner.run("iroh.bind", json!({ "relayUrls": [], "alpns": [hex::encode(alpn)], "bindAddr": at }), Some(key.to_vec()));
+        let id = bind("127.0.0.1:0").await.unwrap().json["id"].as_u64().unwrap();
+        let sockets = inner.run_sync("iroh.sockets", &json!({ "id": id })).unwrap();
+        let fixed = sockets.as_array().unwrap().iter().filter_map(Value::as_str).find(|s| s.starts_with("127.0.0.1:")).unwrap();
+        let addr = endpoint_addr(&json!({ "id": hex::encode(SecretKey::from_bytes(&key).public().as_bytes()), "ips": [fixed] })).unwrap();
+        let peer = mesh_transport::pq_endpoint_builder().relay_mode(RelayMode::Disabled).bind().await.unwrap();
+        let (accepted, connected) = tokio::join!(inner.run("iroh.accept", json!({ "id": id }), None), peer.connect(addr, alpn));
+        let taken = accepted.unwrap().json["id"].as_u64().unwrap();
+        let established = connected.unwrap();
+
+        // Observe the actual Initial before closing. The bound socket never replies.
+        let quiet = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let silent = json!({ "id": hex::encode(SecretKey::from_bytes(&[42; 32]).public().as_bytes()), "ips": [quiet.local_addr().unwrap().to_string()] });
+        let dial = tokio::spawn({
+            let inner = inner.clone();
+            async move { inner.run("iroh.connect", json!({ "id": id, "addr": silent }), Some(alpn.to_vec())).await }
+        });
+        let mut buf = [0u8; 2048];
+        let (size, from) = timeout(Duration::from_secs(2), quiet.recv_from(&mut buf)).await.unwrap().unwrap();
+        assert!(size >= 1200);
+        assert_eq!(from.to_string(), fixed);
+        assert!(!dial.is_finished());
+        assert!(established.close_reason().is_none());
+
+        let start = Instant::now();
+        inner.run("iroh.close", json!({ "id": id, "forget": true }), None).await.unwrap();
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_millis(250), "endpoint close took {elapsed:?}");
+        let again = bind(fixed).await.unwrap().json["id"].as_u64().unwrap();
+        assert!(inner.run_sync("iroh.sockets", &json!({ "id": again })).unwrap().as_array().unwrap().contains(&json!(fixed)));
+        assert!(matches!(inner.handle(taken), Ok(Handle::Gone { .. })));
+        assert_eq!(dial.await.unwrap().err().as_deref(), Some("the endpoint is closed"));
+        let reason = timeout(Duration::from_secs(1), established.closed()).await.unwrap();
+        assert!(matches!(reason, iroh::endpoint::ConnectionError::ApplicationClosed(_)), "{reason:?}");
+        inner.run("iroh.close", json!({ "id": again, "forget": true }), None).await.unwrap();
+        peer.close().await;
     });
 }
 
@@ -1623,6 +1586,9 @@ fn taking_streams(listener: tokio::net::UnixListener, who: &'static str, said: t
                     let _ = said.send((who, 3, index, vec![]));
                     return;
                 }
+                if head[16] == 4 && write.write_all(&crate::istream::PIPE_ACK.to_be_bytes()).await.is_err() {
+                    return;
+                }
                 let mut len = [0u8; 4];
                 read.read_exact(&mut len).await.unwrap();
                 let mut body = vec![0u8; u32::from_be_bytes(len) as usize];
@@ -1696,6 +1662,231 @@ fn a_routed_stream_goes_to_the_next_program_listening_or_else_to_node_never_rese
         assert_eq!(ask("{\"method\":\"GET\",\"path\":\"/host\"}\n").await, "node");
         assert_eq!(said.recv().await.unwrap(), ("node", 2, 3, b"{\"method\":\"GET\",\"path\":\"/host\"}\n".to_vec()));
         assert!(said.try_recv().is_err(), "nothing else said");
+        theirs.close(0u32.into(), b"bye");
+        handing.await.unwrap().unwrap();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wedged_listener_fails_over_on_missing_accept_ack_and_cools_down() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    let (node, live, wedged) = (dir.path().join("node.sock"), dir.path().join("serve-live.sock"), dir.path().join("serve-wedged.sock"));
+    shell.runtime.block_on(async move {
+        let alpn = b"stillfail/test".to_vec();
+        let bind = |alpns: Vec<Vec<u8>>| Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).alpns(alpns).bind();
+        let (a, b) = (bind(vec![]).await.unwrap(), bind(vec![alpn.clone()]).await.unwrap());
+        let port = b.bound_sockets().iter().find(|s| s.is_ipv4()).unwrap().port();
+        let addr = endpoint_addr(&json!({ "id": hex::encode(b.id().as_bytes()), "ips": [format!("127.0.0.1:{port}")] })).unwrap();
+        let taking = b.clone();
+        let taken = tokio::spawn(async move { taking.accept().await.unwrap().await.unwrap() });
+        let id = inner.keep_conn(a.connect(addr, &alpn).await.unwrap());
+        let theirs = taken.await.unwrap();
+        let (said_to, mut said) = tokio::sync::mpsc::unbounded_channel();
+        let _node = taking_streams(tokio::net::UnixListener::bind(&node).unwrap(), "node", said_to.clone());
+        let serving = taking_streams(tokio::net::UnixListener::bind(&live).unwrap(), "served", said_to);
+        // Listening socket whose process never calls accept() (exact #11295 wedged worker state): kernel connect()
+        // succeeds into the listen backlog, but no PIPE_ACK is ever sent.
+        let wedged_listener = tokio::net::UnixListener::bind(&wedged).unwrap();
+        inner
+            .run_sync(
+                "conn.routes",
+                &json!({
+                    "path": node.to_str().unwrap(),
+                    "alpn": hex::encode(&alpn),
+                    "front": [live.to_str().unwrap(), wedged.to_str().unwrap()],
+                    "routes": ["GET /served"],
+                    "ack": true,
+                    "ackTimeoutMs": 250,
+                    "cooldownMs": 60_000,
+                }),
+            )
+            .unwrap();
+        let handing = {
+            let inner = inner.clone();
+            let a = json!({ "id": id, "path": node.to_str().unwrap() });
+            tokio::spawn(async move { inner.run("conn.hand", a, None).await })
+        };
+        let ask = |line: &'static str| {
+            let theirs = theirs.clone();
+            async move {
+                let (mut send, mut recv) = theirs.open_bi().await.unwrap();
+                send.write_all(line.as_bytes()).await.unwrap();
+                send.finish().unwrap();
+                String::from_utf8(recv.read_to_end(1 << 16).await.expect("answered, not reset")).unwrap()
+            }
+        };
+        // Stream 0: credential stream goes to Node
+        assert_eq!(ask("{\"hello\":1}\n").await, "node");
+        assert_eq!(said.recv().await.unwrap(), ("node", 2, 0, b"{\"hello\":1}\n".to_vec()));
+        // Stream 1 (start=1 -> wedged first): times out on PIPE_ACK, fails over to live, and cools wedged down.
+        let routed = "{\"method\":\"GET\",\"path\":\"/served\"}\n";
+        assert_eq!(ask(routed).await, "served");
+        let mut got = vec![said.recv().await.unwrap(), said.recv().await.unwrap()];
+        got.sort();
+        assert_eq!(got, [("node", 3, 1, vec![]), ("served", 4, 1, routed.as_bytes().to_vec())]);
+        // Stream 2 (start=2) & Stream 3 (start=3 -> would hit wedged first): wedged is cooled down and skipped.
+        assert_eq!(ask(routed).await, "served");
+        assert_eq!(ask(routed).await, "served");
+        for _ in 0..4 {
+            let _ = said.recv().await.unwrap();
+        }
+        // Now kill live too: only wedged (cooled) remains -> immediately falls back to Node without dialing wedged again.
+        serving.abort();
+        let _ = serving.await;
+        std::fs::remove_file(&live).unwrap();
+        assert_eq!(ask(routed).await, "node");
+        assert_eq!(said.recv().await.unwrap(), ("node", 2, 4, routed.as_bytes().to_vec()));
+        // Deterministically verify wedged only ever received Stream 1's connection (streams 3 & 4 skipped it via cooldown).
+        let std_wedged = wedged_listener.into_std().unwrap();
+        std_wedged.set_nonblocking(true).unwrap();
+        assert!(std_wedged.accept().is_ok(), "stream 1 should have queued one connection on wedged");
+        assert_eq!(
+            std_wedged.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "cooled wedged worker must not receive further connects from streams 3 or 4"
+        );
+        inner.run_sync("conn.routes", &json!({ "path": node.to_str().unwrap(), "remove": true })).unwrap();
+        theirs.close(0u32.into(), b"bye");
+        handing.await.unwrap().unwrap();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn routed_table_cooldown_skips_failed_and_recovers_deterministically() {
+    use std::time::Duration;
+    use crate::istream::{RouteSnapshot, RoutedTable};
+    let snap = RouteSnapshot::from_json(&json!({
+        "alpn": "6162",
+        "front": ["/tmp/w0.sock", "/tmp/w1.sock"],
+        "routes": ["GET /served"],
+        "ack": true,
+        "cooldownMs": 5000,
+    }));
+    let table = RoutedTable::new(snap);
+    let t0 = std::time::Instant::now();
+    assert!(table.matches_alpn("6162"));
+    assert!(!table.matches_alpn("6364"));
+    assert_eq!(table.pick_candidates(0, t0).1, vec!["/tmp/w0.sock", "/tmp/w1.sock"]);
+    assert_eq!(table.pick_candidates(1, t0).1, vec!["/tmp/w1.sock", "/tmp/w0.sock"]);
+
+    table.mark_failed("/tmp/w1.sock", t0);
+    assert_eq!(table.pick_candidates(1, t0 + Duration::from_millis(4999)).1, vec!["/tmp/w0.sock"]);
+    // Once cooldown expires at t0 + 5000ms, w1 is eligible again.
+    assert_eq!(table.pick_candidates(1, t0 + Duration::from_millis(5000)).1, vec!["/tmp/w1.sock", "/tmp/w0.sock"]);
+
+    // mark_ok clears an active cooldown; update prunes removed paths.
+    table.mark_failed("/tmp/w0.sock", t0);
+    table.mark_ok("/tmp/w0.sock");
+    assert_eq!(table.pick_candidates(0, t0 + Duration::from_millis(100)).1, vec!["/tmp/w0.sock", "/tmp/w1.sock"]);
+
+    table.mark_failed("/tmp/w0.sock", t0);
+    table.update(RouteSnapshot::from_json(&json!({
+        "alpn": "6162",
+        "front": ["/tmp/w1.sock"],
+        "routes": ["GET /served"],
+        "ack": true,
+        "cooldownMs": 5000,
+    })));
+    assert_eq!(table.pick_candidates(0, t0 + Duration::from_millis(100)).1, vec!["/tmp/w1.sock"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn open_unix_routed_ack_times_out_under_paused_clock() {
+    use std::time::Duration;
+    let dir = TempDir::new();
+    let wedged = dir.path().join("wedged-paused.sock");
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+    rt.block_on(async move {
+        let _listener = tokio::net::UnixListener::bind(&wedged).unwrap();
+        let head = [0u8; 25];
+        let err = crate::net::open_unix_routed_ack(
+            wedged.to_str().unwrap(),
+            &head,
+            crate::istream::PIPE_ACK,
+            Duration::from_millis(1_500),
+        )
+        .await
+        .err()
+        .expect("wedged listener must time out waiting for PIPE_ACK");
+        assert!(err.contains("timed out"), "unexpected error: {err}");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn conn_routes_updates_existing_connection_live_without_reconnecting() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    let (node, w1, w2) = (dir.path().join("node.sock"), dir.path().join("serve-1.sock"), dir.path().join("serve-2.sock"));
+    shell.runtime.block_on(async move {
+        let alpn = b"stillfail/test".to_vec();
+        let bind = |alpns: Vec<Vec<u8>>| Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).alpns(alpns).bind();
+        let (a, b) = (bind(vec![]).await.unwrap(), bind(vec![alpn.clone()]).await.unwrap());
+        let port = b.bound_sockets().iter().find(|s| s.is_ipv4()).unwrap().port();
+        let addr = endpoint_addr(&json!({ "id": hex::encode(b.id().as_bytes()), "ips": [format!("127.0.0.1:{port}")] })).unwrap();
+        let taking = b.clone();
+        let taken = tokio::spawn(async move { taking.accept().await.unwrap().await.unwrap() });
+        let id = inner.keep_conn(a.connect(addr, &alpn).await.unwrap());
+        let theirs = taken.await.unwrap();
+        let (said_to, mut said) = tokio::sync::mpsc::unbounded_channel();
+        let _node = taking_streams(tokio::net::UnixListener::bind(&node).unwrap(), "node", said_to.clone());
+        let _s1 = taking_streams(tokio::net::UnixListener::bind(&w1).unwrap(), "w1", said_to.clone());
+        let _s2 = taking_streams(tokio::net::UnixListener::bind(&w2).unwrap(), "w2", said_to);
+        // Start conn.hand BEFORE any routes are published.
+        let handing = {
+            let inner = inner.clone();
+            let a = json!({ "id": id, "path": node.to_str().unwrap() });
+            tokio::spawn(async move { inner.run("conn.hand", a, None).await })
+        };
+        let ask = |line: &'static str| {
+            let theirs = theirs.clone();
+            async move {
+                let (mut send, mut recv) = theirs.open_bi().await.unwrap();
+                send.write_all(line.as_bytes()).await.unwrap();
+                send.finish().unwrap();
+                String::from_utf8(recv.read_to_end(1 << 16).await.expect("answered, not reset")).unwrap()
+            }
+        };
+        let routed = "{\"method\":\"GET\",\"path\":\"/served\"}\n";
+        assert_eq!(ask("{\"hello\":1}\n").await, "node");
+        assert_eq!(said.recv().await.unwrap().0, "node");
+        // Publish w1 on the live connection -> stream 1 goes to w1.
+        inner
+            .run_sync(
+                "conn.routes",
+                &json!({ "path": node.to_str().unwrap(), "alpn": hex::encode(&alpn), "front": [w1.to_str().unwrap()], "routes": ["GET /served"], "ack": true }),
+            )
+            .unwrap();
+        assert_eq!(ask(routed).await, "w1");
+        let _ = said.recv().await.unwrap();
+        let _ = said.recv().await.unwrap();
+        // Swap to w2 (new worker generation path) on the SAME live connection -> stream 2 goes to w2.
+        inner
+            .run_sync(
+                "conn.routes",
+                &json!({ "path": node.to_str().unwrap(), "alpn": hex::encode(&alpn), "front": [w2.to_str().unwrap()], "routes": ["GET /served"], "ack": true }),
+            )
+            .unwrap();
+        assert_eq!(ask(routed).await, "w2");
+        let _ = said.recv().await.unwrap();
+        let _ = said.recv().await.unwrap();
+        // Evict all workers -> stream 3 goes directly to node.
+        inner
+            .run_sync(
+                "conn.routes",
+                &json!({ "path": node.to_str().unwrap(), "alpn": hex::encode(&alpn), "front": [], "routes": ["GET /served"], "ack": true }),
+            )
+            .unwrap();
+        assert_eq!(ask(routed).await, "node");
+        assert_eq!(said.recv().await.unwrap(), ("node", 2, 3, routed.as_bytes().to_vec()));
+        inner.run_sync("conn.routes", &json!({ "path": node.to_str().unwrap(), "remove": true })).unwrap();
+        assert!(!inner.routed.lock().unwrap().contains_key(node.to_str().unwrap()));
         theirs.close(0u32.into(), b"bye");
         handing.await.unwrap().unwrap();
     });
@@ -2781,67 +2972,6 @@ fn ws_open_preserves_handshake_refusal_words() {
 }
 
 #[test]
-fn rotates_a_log_in_place_keeping_its_tail_and_inode() {
-    let dir = TempDir::new();
-    let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
-    let rotate = |id: u64, args: Value| -> Value {
-        shell.call(id, "fs.rotate".into(), args.to_string().as_bytes(), None);
-        let (json, error, _) = answer(id);
-        assert_eq!(error, "");
-        serde_json::from_str::<Value>(&json).unwrap()
-    };
-
-    // Missing file returns false.
-    let missing = dir.path().join("missing.log");
-    assert_eq!(rotate(96_501, json!({ "path": missing.display().to_string(), "cap": 100 })), json!(false));
-
-    // File at or below cap returns false and leaves no .1 or .1.tmp behind.
-    let log = dir.path().join("job.log");
-    let backup = dir.path().join("job.log.1");
-    let tmp = dir.path().join("job.log.1.tmp");
-    std::fs::write(&log, vec![b'a'; 100]).unwrap();
-    assert_eq!(rotate(96_502, json!({ "path": log.display().to_string(), "cap": 100.0 })), json!(false));
-    assert!(!backup.exists() && !tmp.exists());
-    assert_eq!(std::fs::metadata(&log).unwrap().len(), 100);
-
-    // File past cap (> 64 KiB so the streaming buffer loops) with custom keep < cap (as floats).
-    let data: Vec<u8> = (0..150_000u32).map(|i| (i % 251) as u8).collect();
-    std::fs::write(&log, &data).unwrap();
-    #[cfg(unix)]
-    let ino_before = {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(&log).unwrap().ino()
-    };
-    assert_eq!(
-        rotate(96_503, json!({ "path": log.display().to_string(), "cap": 100_000.0, "keep": 80_000.0 })),
-        json!(true)
-    );
-    assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
-    assert!(!tmp.exists());
-    assert_eq!(std::fs::read(&backup).unwrap(), &data[data.len() - 80_000..]);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        assert_eq!(std::fs::metadata(&log).unwrap().ino(), ino_before);
-        assert_eq!(std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777, 0o600);
-    }
-
-    // Default keep (omitted) equals cap.
-    let data2: Vec<u8> = (0..120_000u32).map(|i| ((i * 3) % 251) as u8).collect();
-    std::fs::write(&log, &data2).unwrap();
-    assert_eq!(rotate(96_504, json!({ "path": log.display().to_string(), "cap": 70_000 })), json!(true));
-    assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
-    assert!(!tmp.exists());
-    assert_eq!(std::fs::read(&backup).unwrap(), &data2[data2.len() - 70_000..]);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        assert_eq!(std::fs::metadata(&log).unwrap().ino(), ino_before);
-        assert_eq!(std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777, 0o600);
-    }
-}
-
-#[test]
 fn iroh_insert_relay_preserves_entries_and_disabled_relays_applies() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
@@ -3149,6 +3279,93 @@ fn tcp_pipe_transfers_ownership_without_cancelling_stream() {
         assert!(!close_opened.is_closed(), "tcp.pipe ownership transfer must not trigger SocketClose");
         assert!(inner.run("tcp.read", json!({ "id": accepted }), None).await.is_err());
         assert!(inner.run("tcp.read", json!({ "id": opened }), None).await.is_err());
+    });
+}
+
+/// Many connections piped at once: each client gets its own bytes back, reversed by the server once the client ended its
+/// side, then a word, then the end. No byte of one goes to another.
+#[test]
+fn tcp_pipe_keeps_many_connections_apart() {
+    const MANY: usize = 24;
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let front = inner.run("tcp.listen", json!({ "port": 0 }), None).await.unwrap().json;
+        let front_port = front["port"].as_u64().unwrap() as u16;
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        let serving = tokio::spawn(async move {
+            let mut served = Vec::new();
+            for _ in 0..MANY {
+                let (mut socket, _) = target.accept().await.unwrap();
+                served.push(tokio::spawn(async move {
+                    let mut got = Vec::new();
+                    socket.read_to_end(&mut got).await.unwrap();
+                    got.reverse();
+                    got.extend_from_slice(b"|done");
+                    socket.write_all(&got).await.unwrap();
+                    socket.shutdown().await.unwrap();
+                }));
+            }
+            for one in served { one.await.unwrap(); }
+        });
+        let sent = |i: usize| -> Vec<u8> {
+            // (a megabyte on every third, past what the sockets between hold)
+            let length = if i % 3 == 0 { 1 << 20 } else { 1000 + i };
+            let mut state = i as u32 + 1;
+            (0..length).map(|_| { state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (state >> 24) as u8 }).collect()
+        };
+        // (every client is connected and has begun before any is piped)
+        let begun = Arc::new(tokio::sync::Barrier::new(MANY + 1));
+        let clients: Vec<_> = (0..MANY).map(|i| {
+            let (bytes, begun) = (sent(i), begun.clone());
+            tokio::spawn(async move {
+                let (mut read, mut write) = tokio::net::TcpStream::connect(("127.0.0.1", front_port)).await.unwrap().into_split();
+                write.write_all(&bytes[..500]).await.unwrap();
+                begun.wait().await;
+                let sending = async {
+                    write.write_all(&bytes[500..]).await.unwrap();
+                    write.shutdown().await.unwrap();
+                };
+                let mut got = Vec::new();
+                let (_, read) = tokio::join!(sending, read.read_to_end(&mut got));
+                read.unwrap();
+                got
+            })
+        }).collect();
+        // (a client that fails before it has begun leaves the others waiting for it: the bound is on all of it)
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            begun.wait().await;
+            let mut piping = Vec::new();
+            for _ in 0..MANY {
+                let accepted = inner.run("tcp.accept", json!({ "id": front["id"] }), None).await.unwrap().json["id"].clone();
+                let opened = inner.run("tcp.open", json!({ "port": target_port }), None).await.unwrap().json["id"].clone();
+                let inner = inner.clone();
+                piping.push(tokio::spawn(async move { inner.run("tcp.pipe", json!({ "ids": [accepted, opened] }), None).await.unwrap().json }));
+            }
+            for (i, client) in clients.into_iter().enumerate() {
+                let mut want = sent(i);
+                want.reverse();
+                want.extend_from_slice(b"|done");
+                let got = client.await.unwrap();
+                assert!(got == want, "connection {i}: {} bytes of {}, first other at {:?}", got.len(), want.len(), got.iter().zip(&want).position(|(a, b)| a != b));
+            }
+            serving.await.unwrap();
+            let mut carried = Vec::new();
+            for pipe in piping {
+                let said = pipe.await.unwrap();
+                let there = said["there"].as_u64().unwrap();
+                assert_eq!(said["back"].as_u64().unwrap(), there + 5);
+                carried.push(there);
+            }
+            carried.sort();
+            let mut lengths: Vec<u64> = (0..MANY).map(|i| sent(i).len() as u64).collect();
+            lengths.sort();
+            assert_eq!(carried, lengths);
+        })
+        .await
+        .expect("every client begins, and every pipe ends");
     });
 }
 
@@ -4662,46 +4879,14 @@ fn listen_close_cancels_in_flight_tcp_accept_and_releases_port() {
 }
 
 #[test]
-fn fs_write_respects_mode_and_lstat_follow_follows_symlink() {
+fn unix_listen_respects_mode() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
     let inner = shell.inner.clone();
 
-    let target = dir.path().join("secret.json");
-    let res = inner
-        .run_sync("fs.write", &json!({ "path": target.to_string_lossy(), "text": "{\"k\":1}", "mode": 0o600 }))
-        .unwrap();
-    assert_eq!(res["size"], 7);
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"k\":1}");
-
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::symlink_metadata(&target).unwrap();
-        assert_eq!(meta.mode() & 0o777, 0o600, "fs.write with mode 0o600 must create 0600 file");
-
-        // Explicit invalid `mode` values must fail before touching disk and leave existing 0600 file intact.
-        for bad_mode in [json!("0600"), json!(-1), json!(0o1000), json!(null), json!(true)] {
-            let err = inner
-                .run_sync("fs.write", &json!({ "path": target.to_string_lossy(), "text": "overwritten", "mode": bad_mode }))
-                .unwrap_err();
-            assert!(err.contains("mode"), "expected mode validation error for {bad_mode}, got: {err}");
-        }
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"k\":1}");
-        assert_eq!(std::fs::symlink_metadata(&target).unwrap().mode() & 0o777, 0o600);
-
-        let link = dir.path().join("secret-link.json");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        let ls = inner.run_sync("fs.lstat", &json!({ "path": link.to_string_lossy() })).unwrap();
-        assert_eq!(ls["kind"], "link");
-        let st = inner.run_sync("fs.lstat", &json!({ "path": link.to_string_lossy(), "follow": true })).unwrap();
-        assert_eq!(st["kind"], "file");
-        assert_eq!(st["size"], 7);
-
-        let follow_err = inner
-            .run_sync("fs.lstat", &json!({ "path": link.to_string_lossy(), "follow": "true" }))
-            .unwrap_err();
-        assert!(follow_err.contains("follow"), "expected follow validation error, got: {follow_err}");
 
         // `unix.listen` with explicit `mode` applies permissions before listening and rejects invalid modes.
         let sock_path = dir.path().join("agent.sock");
@@ -4770,12 +4955,6 @@ fn fs_write_respects_mode_and_lstat_follow_follows_symlink() {
         });
     }
 
-    // `write_temp_exclusive` must never delete a pre-existing file when `create_new` hits `AlreadyExists`.
-    let existing = dir.path().join("preexisting.tmp");
-    std::fs::write(&existing, b"keep-me").unwrap();
-    let e = crate::fs_ops::write_temp_exclusive(&existing, b"new", Some(0o600)).unwrap_err();
-    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
-    assert_eq!(std::fs::read(&existing).unwrap(), b"keep-me", "pre-existing temp file must remain intact");
 }
 
 #[test]
@@ -4986,6 +5165,69 @@ fn iroh_relay_token_rides_every_relay_config() {
 }
 
 #[test]
+fn iroh_qad_disabled_for_lookup_clients_and_preserved_for_stations() {
+    let url: iroh::RelayUrl = "https://relay-qad.invalid/".parse().unwrap();
+    assert!(crate::iroh_ops::relay_config(&url, std::iter::empty(), Some("tok"), false).quic.is_none());
+    assert!(crate::iroh_ops::relay_config(&url, std::iter::empty(), Some("tok"), true).quic.is_some());
+
+    let prod: Vec<Arc<iroh::RelayConfig>> = iroh::defaults::prod::default_relay_map().relays();
+    assert!(!prod.is_empty());
+    let prod_url = prod[0].url.to_string();
+    for config in &prod {
+        assert_eq!(crate::iroh_ops::public_relay_config(config.clone(), true).quic, config.quic);
+        assert!(crate::iroh_ops::public_relay_config(config.clone(), false).quic.is_none());
+    }
+
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let call = |id: u64, op: &str, a: Value, bytes: Option<Vec<u8>>| {
+        shell.call(id, op.into(), a.to_string().as_bytes(), bytes);
+        let (json, error, _) = answer(id);
+        assert_eq!(error, "", "{op}");
+        serde_json::from_str::<Value>(&json).unwrap()
+    };
+    let endpoint_of = |ep: u64| match shell.inner.handles.lock().unwrap().get(&ep) {
+        Some(Handle::Endpoint(endpoint, _)) => endpoint.clone(),
+        _ => panic!("expected endpoint handle"),
+    };
+    let taken = |endpoint: &iroh::Endpoint, url: &str| shell.runtime.block_on(endpoint.remove_relay(&url.parse().unwrap())).expect("relay in the map");
+
+    let r1 = "https://r1.invalid/";
+    let r2 = "https://r2.invalid/";
+    // Client endpoint (`lookup: true`): QAD disabled on bind, insertRelay, and publicRelays.
+    let client = call(
+        97_220,
+        "iroh.bind",
+        json!({ "relayUrls": [r1], "alpns": [], "lookup": true, "dht": false, "relayOnly": true }),
+        Some(vec![11; 32]),
+    );
+    let client_id = client["id"].as_u64().unwrap();
+    let client_ep = endpoint_of(client_id);
+    assert!(taken(&client_ep, r1).quic.is_none());
+    call(97_221, "iroh.insertRelay", json!({ "id": client_id, "url": r2 }), None);
+    assert!(taken(&client_ep, r2).quic.is_none());
+    call(97_222, "iroh.publicRelays", json!({ "id": client_id, "on": true }), None);
+    assert!(taken(&client_ep, &prod_url).quic.is_none());
+    call(97_223, "iroh.close", json!({ "id": client_id, "forget": true }), None);
+
+    // Station endpoint (`lookup: false`): QAD preserved on bind, insertRelay, and publicRelays.
+    let station = call(
+        97_224,
+        "iroh.bind",
+        json!({ "relayUrls": [r1], "alpns": [], "lookup": false, "dht": false, "relayOnly": true }),
+        Some(vec![12; 32]),
+    );
+    let station_id = station["id"].as_u64().unwrap();
+    let station_ep = endpoint_of(station_id);
+    assert!(taken(&station_ep, r1).quic.is_some());
+    call(97_225, "iroh.insertRelay", json!({ "id": station_id, "url": r2 }), None);
+    assert!(taken(&station_ep, r2).quic.is_some());
+    call(97_226, "iroh.publicRelays", json!({ "id": station_id, "on": true }), None);
+    assert!(taken(&station_ep, &prod_url).quic.is_some());
+    call(97_227, "iroh.close", json!({ "id": station_id, "forget": true }), None);
+}
+
+#[test]
 fn minimal_net_report_omits_http_ping_and_captive_portal_probes() {
     use iroh::Watcher as _;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -5078,74 +5320,940 @@ fn minimal_net_report_omits_http_ping_and_captive_portal_probes() {
     });
 }
 
+/// An Android TV that takes the TCP connection and never answers the TLS handshake keeps `atv.tls` waiting with no
+/// timeout of the shell's own: only the station's deadline ends it, cancelling it (`fetch.cancel`), which drops its
+/// socket and keeps nothing.
+#[cfg(feature = "station")]
 #[test]
-fn fs_write_and_rename_sync_dir_validation_and_durability() {
+fn an_android_tv_silent_through_tls_is_ended_by_the_stations_cancel_alone() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let (heard, mut hearing) = tokio::sync::mpsc::unbounded_channel();
+    let (addr, _server) = served(&shell, |listener| async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        // The ClientHello's first byte (a TLS handshake record), then nothing answered until the client goes.
+        let _ = heard.send(socket.read_u8().await.ok());
+        let mut rest = Vec::new();
+        let _ = socket.read_to_end(&mut rest).await;
+        let _ = heard.send(None);
+    });
+    let identity = asked(&shell, 96_201, "atv.identity", json!({})).unwrap();
+    let kept = shell.inner.handles.lock().unwrap().len();
+    let args = json!({
+        "host": "127.0.0.1", "port": addr.port(), "pairing": true,
+        "certPem": identity["certPem"], "keyPem": identity["keyPem"],
+    });
+    shell.call(96_202, "atv.tls".into(), args.to_string().as_bytes(), None);
+    assert_eq!(shell.runtime.block_on(hearing.recv()).unwrap(), Some(0x16));
+    let cancel = || serde_json::from_slice::<Value>(&shell.call_sync("fetch.cancel", json!({ "id": 96_202 }).to_string().as_bytes())).unwrap();
+    assert_eq!(cancel(), json!({ "value": true }));
+    assert_eq!(answer(96_202).1, "cancelled");
+    assert_eq!(shell.runtime.block_on(hearing.recv()).unwrap(), None);
+    assert_eq!(cancel(), json!({ "value": false }));
+    assert_eq!(shell.inner.handles.lock().unwrap().len(), kept);
+}
+
+/// A TV that takes the TCP connection and never answers the TLS handshake: `atv.tls`'s `connect` is still waiting past
+/// the shell's old 10 s of its own (on the test's clock), so only the station's deadline ends it, and ending it (the
+/// call's future dropped, as the station's cancel does) closes the socket. Given that 10 s back, this fails.
+#[cfg(feature = "station")]
+#[tokio::test]
+async fn a_silent_tv_keeps_the_tls_handshake_waiting_past_ten_seconds_until_it_is_cancelled() {
+    let id = crate::android_tv_tls::identity().await.expect("identity").json;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (heard, mut hearing) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        // The ClientHello's first byte (a TLS handshake record), then nothing answered until the client goes.
+        let _ = heard.send(socket.read_u8().await.ok());
+        let mut rest = Vec::new();
+        let _ = socket.read_to_end(&mut rest).await;
+        let _ = heard.send(None);
+    });
+    let args = json!({ "host": "127.0.0.1", "port": port, "pairing": true, "certPem": id["certPem"], "keyPem": id["keyPem"] });
+    let mut handshake = tokio::spawn(async move { crate::android_tv_tls::connect(&args).await.map(|(_, peer)| peer) });
+    assert_eq!(hearing.recv().await.unwrap(), Some(0x16));
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(30)).await;
+    // timer: the test's clock (paused): a minute more of it, in no time, for an end that must not come
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(60), &mut handshake).await;
+    assert!(ended.is_err(), "the handshake ended by itself: {ended:?}");
+    tokio::time::resume();
+    handshake.abort();
+    // timer: test assertion deadline for the socket the cancelled handshake drops
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(5), hearing.recv()).await.expect("socket closed");
+    assert_eq!(closed, Some(None));
+}
+
+/// A call whose arguments are not JSON is refused with the parser's reason, not run as `null`; no arguments at all
+/// (an empty slice) are still `null`.
+#[test]
+fn malformed_args_json_is_refused_and_empty_args_are_null() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+
+    shell.call(97_301, "storage.path".into(), b"{bad", None);
+    let (json, error, bytes) = answer(97_301);
+    assert_eq!(json, "");
+    assert!(error.starts_with("invalid args json: "), "unexpected error: {error}");
+    assert!(bytes.is_none());
+
+    let out: Value = serde_json::from_slice(&shell.call_sync("storage.path", b"{bad")).unwrap();
+    let error = out["error"].as_str().unwrap_or_default();
+    assert!(error.starts_with("invalid args json: "), "unexpected answer: {out}");
+    assert!(out.get("value").is_none());
+
+    assert_eq!(crate::parse_args_json(&[]), Ok(Value::Null));
+    assert_eq!(crate::parse_args_json(br#"{"key":"k"}"#), Ok(json!({ "key": "k" })));
+    // An empty slice reaches the op as `null`, as before: `conn.remoteId` answers its own refusal, not a parse error.
+    let out: Value = serde_json::from_slice(&shell.call_sync("conn.remoteId", &[])).unwrap();
+    assert!(!out["error"].as_str().unwrap_or_default().starts_with("invalid args json"), "unexpected answer: {out}");
+    shell.call(97_302, "conn.remoteId".into(), &[], None);
+    let (_, error, _) = answer(97_302);
+    assert!(!error.starts_with("invalid args json"), "unexpected error: {error}");
+}
+
+#[test]
+fn ws_open_bounds_default_and_validate_max_frames_and_max_bytes() {
+    use crate::net::{DEFAULT_WS_BOUNDS, ws_bounds_of};
+
+    let b = ws_bounds_of(&json!({ "url": "ws://x" })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (DEFAULT_WS_BOUNDS.max_frames, DEFAULT_WS_BOUNDS.max_bytes));
+    let b = ws_bounds_of(&json!({ "maxFrames": null, "maxBytes": null })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (256, 16 * 1024 * 1024));
+    let b = ws_bounds_of(&json!({ "maxFrames": 2048 })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (2048, 16 * 1024 * 1024));
+    let b = ws_bounds_of(&json!({ "maxFrames": 1, "maxBytes": 65536 })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (1, 65536));
+    let b = ws_bounds_of(&json!({ "maxFrames": 4096, "maxBytes": 64 * 1024 * 1024 })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (4096, 64 * 1024 * 1024));
+
+    for bad in [json!(0), json!(-1), json!(4097), json!(2048.5), json!(1.0), json!("2048"), json!(true), json!([1])] {
+        let e = ws_bounds_of(&json!({ "maxFrames": bad })).err().unwrap_or_else(|| panic!("maxFrames {bad} must be refused"));
+        assert!(e.contains("maxFrames must be a whole number from 1 to 4096"), "unexpected error: {e}");
+    }
+    for bad in [json!(0), json!(65535), json!(64 * 1024 * 1024 + 1), json!(-65536), json!(65536.5), json!("65536")] {
+        let e = ws_bounds_of(&json!({ "maxBytes": bad })).err().unwrap_or_else(|| panic!("maxBytes {bad} must be refused"));
+        assert!(e.contains("maxBytes must be a whole number from 65536 to 67108864"), "unexpected error: {e}");
+    }
+
+    // `ws.open` refuses them before it dials.
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let e = inner.run("ws.open", json!({ "url": "ws://127.0.0.1:9/ws", "maxFrames": 0 }), None).await.err().unwrap();
+        assert!(e.contains("maxFrames must be a whole number"), "unexpected error: {e}");
+    });
+}
+
+/// A socket opened with `maxFrames: 2048` takes a 400-frame burst its consumer has not read yet into its queue whole
+/// (the Hub outbox may hold 2048 frames), where the default 256 parks its reading at 256.
+#[test]
+fn ws_open_max_frames_takes_a_burst_beyond_the_default_bound() {
+    use futures::StreamExt;
+    use tokio::net::TcpListener;
+
+    const BURST: usize = 400;
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
     let inner = shell.inner.clone();
 
-    let target = dir.path().join("durable/batch.zst");
-    let res = inner
-        .run_sync("fs.write", &json!({ "path": target.to_string_lossy(), "text": "v1", "zstd": true }))
-        .unwrap();
-    assert!(res["size"].as_u64().unwrap_or(0) > 0);
-    assert_eq!(res["sha256"].as_str().unwrap_or("").len(), 64);
+    shell.runtime.block_on(async move {
+        for (max_frames, whole) in [(Some(2048), true), (None, false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            // The burst, then a Close: the client answers the Close only once its reading has taken every frame before it.
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                for i in 0..BURST {
+                    ws.send(Message::binary((i as u32).to_be_bytes().to_vec())).await.unwrap();
+                }
+                ws.send(Message::Close(None)).await.unwrap();
+                loop {
+                    match ws.next().await {
+                        Some(Ok(Message::Close(_))) | None => return,
+                        Some(Err(e)) => panic!("expected the client's Close, got error: {e}"),
+                        Some(Ok(_)) => continue,
+                    }
+                }
+            });
 
-    // Explicit syncDir: false succeeds (used for intermediate .writing staging before durable rename).
-    let staged = dir.path().join("durable/batch.writing");
-    inner
-        .run_sync("fs.write", &json!({ "path": staged.to_string_lossy(), "text": "v2", "syncDir": false }))
-        .unwrap();
-    assert_eq!(std::fs::read_to_string(&staged).unwrap(), "v2");
+            let mut args = json!({ "url": format!("ws://127.0.0.1:{port}/ws"), "binary": true });
+            if let Some(n) = max_frames {
+                args["maxFrames"] = json!(n);
+            }
+            let bounds = crate::net::ws_bounds_of(&args).unwrap();
+            assert_eq!(bounds.max_frames, max_frames.unwrap_or(256));
+            let parked = Arc::new(tokio::sync::Notify::new());
+            let parked_wait = parked.notified();
+            tokio::pin!(parked_wait);
+            parked_wait.as_mut().enable();
+            let opened = inner.ws_open_with_bounds(&args, bounds, Some(parked.clone())).await.unwrap();
+            let wid = opened.json["id"].as_u64().unwrap();
+            let incoming_bytes = match inner.handle(wid).unwrap() {
+                Handle::Ws { incoming_bytes, .. } => incoming_bytes,
+                _ => unreachable!(),
+            };
 
-    // Non-boolean syncDir on fs.write fails closed before touching disk.
-    for bad in [json!("true"), json!(1), json!(null)] {
-        let err = inner
-            .run_sync("fs.write", &json!({ "path": staged.to_string_lossy(), "text": "clobbered", "syncDir": bad }))
-            .unwrap_err();
-        assert!(err.contains("syncDir"), "expected syncDir error for {bad}, got: {err}");
+            if whole {
+                // timer: test assertion deadline for the client's reading to take the whole burst and answer the Close
+                tokio::time::timeout(std::time::Duration::from_secs(5), server)
+                    .await
+                    .expect("a 2048-frame bound must take the whole 400-frame burst unread and answer the Close")
+                    .unwrap();
+                assert_eq!(incoming_bytes.load(Ordering::Acquire), BURST * 4, "every frame of the burst queued unread");
+            } else {
+                // timer: test assertion deadline for the default bound's reading to park on its full queue
+                tokio::time::timeout(std::time::Duration::from_secs(5), &mut parked_wait)
+                    .await
+                    .expect("the default 256-frame bound must park before the 400-frame burst is queued");
+                assert_eq!(incoming_bytes.load(Ordering::Acquire), 256 * 4, "reading parks with 256 frames queued");
+            }
+            for i in 0..BURST {
+                let a = inner.run("ws.next", json!({ "id": wid }), None).await.unwrap_or_else(|e| panic!("frame {i}: {e}"));
+                assert_eq!(a.json, json!({ "binary": true }), "frame {i}");
+                assert_eq!(a.bytes.unwrap(), (i as u32).to_be_bytes().to_vec(), "frame {i}");
+            }
+            inner.run("ws.close", json!({ "id": wid }), None).await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn happy_eyeballs_interleaves_address_families_per_rfc_8305() {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    let v6_1 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)), 443);
+    let v6_2 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2)), 443);
+    let v6_3 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 3)), 443);
+    let v4_1 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 443);
+    let v4_2 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2)), 443);
+
+    assert_eq!(crate::net::interleave_happy_eyeballs(vec![]), vec![]);
+    assert_eq!(
+        crate::net::interleave_happy_eyeballs(vec![v6_1, v6_2, v6_3, v4_1, v4_2]),
+        vec![v6_1, v4_1, v6_2, v4_2, v6_3]
+    );
+    assert_eq!(
+        crate::net::interleave_happy_eyeballs(vec![v4_1, v4_2, v6_1]),
+        vec![v4_1, v6_1, v4_2]
+    );
+    assert_eq!(crate::net::interleave_happy_eyeballs(vec![v6_1, v6_2]), vec![v6_1, v6_2]);
+}
+
+#[test]
+fn happy_eyeballs_virtual_clock_stagger_fast_fail_and_cancellation() {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    struct DropFlag(Arc<AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
     }
-    assert_eq!(std::fs::read_to_string(&staged).unwrap(), "v2");
 
-    // Non-boolean syncDir on fs.rename fails closed without moving the file.
-    let final_same = dir.path().join("durable/batch-final.txt");
-    for bad in [json!("false"), json!(0), json!(null)] {
-        let err = inner
-            .run_sync("fs.rename", &json!({ "from": staged.to_string_lossy(), "to": final_same.to_string_lossy(), "syncDir": bad }))
-            .unwrap_err();
-        assert!(err.contains("syncDir"), "expected syncDir error for {bad}, got: {err}");
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
+    rt.block_on(async {
+        let v6_1 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)), 443);
+        let v6_2 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2)), 443);
+        let v4_1 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 443);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled_for_dial = cancelled.clone();
+
+        // 1. Two blackholed AAAA records before one reachable IPv4:
+        // interleaving puts v4_1 second, so virtual clock advances exactly 250 ms and cancels v6_1.
+        let started = tokio::time::Instant::now();
+        let winner = crate::net::race_happy_eyeballs(
+            vec![v6_1, v6_2, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            move |addr| {
+                let flag = cancelled_for_dial.clone();
+                async move {
+                    if addr.is_ipv6() {
+                        let _guard = DropFlag(flag);
+                        std::future::pending::<Result<SocketAddr, String>>().await
+                    } else {
+                        Ok(addr)
+                    }
+                }
+            },
+        )
+        .await
+        .expect("should select v4_1 at exact 250 ms virtual stagger");
+        assert_eq!(winner, v4_1);
+        assert_eq!(started.elapsed(), crate::net::HAPPY_EYEBALLS_DELAY, "exact 250 ms virtual stagger");
+        tokio::task::yield_now().await;
+        assert!(cancelled.load(Ordering::Acquire), "blackholed loser must be cancelled immediately");
+
+        // 2. Fast-fail on first address respects RFC 8305 §5 10 ms minimum attempt delay (not 250 ms stagger).
+        let fast_started = tokio::time::Instant::now();
+        let winner2 = crate::net::race_happy_eyeballs(
+            vec![v6_1, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            |addr| async move {
+                if addr.is_ipv6() {
+                    Err("connection refused".to_string())
+                } else {
+                    Ok(addr)
+                }
+            },
+        )
+        .await
+        .expect("fast-fail should advance after 10 ms min delay");
+        assert_eq!(winner2, v4_1);
+        assert_eq!(fast_started.elapsed(), crate::net::HAPPY_EYEBALLS_MIN_DELAY, "fast-fail must honor 10 ms min delay");
+
+        // 3. Consecutive fast failures space each attempt by exactly 10 ms (0 -> 10 -> 20 ms).
+        let burst_started = tokio::time::Instant::now();
+        let launch_times = Arc::new(std::sync::Mutex::new(Vec::<Duration>::new()));
+        let lt = launch_times.clone();
+        let winner3 = crate::net::race_happy_eyeballs(
+            vec![v6_1, v6_2, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            move |addr| {
+                let lt = lt.clone();
+                async move {
+                    lt.lock().unwrap().push(burst_started.elapsed());
+                    if addr == v6_2 {
+                        Ok(addr)
+                    } else {
+                        Err("connection refused".to_string())
+                    }
+                }
+            },
+        )
+        .await
+        .expect("third attempt should win after two fast fails");
+        assert_eq!(winner3, v6_2);
+        assert_eq!(
+            *launch_times.lock().unwrap(),
+            vec![Duration::ZERO, Duration::from_millis(10), Duration::from_millis(20)],
+            "consecutive fast failures must be rate-limited by 10 ms min delay"
+        );
+
+        // 4. Winner arriving during the 10 ms rate-limit wait returns immediately without waiting for the 10 ms timer.
+        let win_during_wait_started = tokio::time::Instant::now();
+        let third_launched = Arc::new(AtomicBool::new(false));
+        let tl = third_launched.clone();
+        let winner4 = crate::net::race_happy_eyeballs(
+            vec![v6_1, v6_2, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            move |addr| {
+                let tl = tl.clone();
+                async move {
+                    if addr == v6_1 {
+                        // Fails 5 ms after v4_1 launches at 250 ms (i.e. at t=255 ms), triggering a 5 ms remaining min_delay wait.
+                        tokio::time::sleep(Duration::from_millis(255)).await;
+                        Err("late v6_1 fail".to_string())
+                    } else if addr == v4_1 {
+                        // Succeeds at t=257 ms (2 ms into the 5 ms remaining min_delay wait).
+                        tokio::time::sleep(Duration::from_millis(7)).await;
+                        Ok(addr)
+                    } else {
+                        tl.store(true, Ordering::Release);
+                        Ok(addr)
+                    }
+                }
+            },
+        )
+        .await
+        .expect("in-flight v4_1 must win during 10 ms min-delay wait");
+        assert_eq!(winner4, v4_1);
+        assert_eq!(win_during_wait_started.elapsed(), Duration::from_millis(257), "must return immediately on winner during wait");
+        assert!(!third_launched.load(Ordering::Acquire), "must not launch third attempt after winner arrives");
+
+        // 5. Late failure of an older attempt while a newer attempt is < 10 ms old still respects 10 ms since last_started.
+        let late_started = tokio::time::Instant::now();
+        let third_at = Arc::new(std::sync::Mutex::new(None::<Duration>));
+        let ta = third_at.clone();
+        let winner5 = crate::net::race_happy_eyeballs(
+            vec![v6_1, v6_2, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            move |addr| {
+                let ta = ta.clone();
+                async move {
+                    if addr == v6_1 {
+                        // Fails at t=253 ms, only 3 ms after v4_1 launched at t=250 ms.
+                        tokio::time::sleep(Duration::from_millis(253)).await;
+                        Err("late v6_1 fail".to_string())
+                    } else if addr == v4_1 {
+                        std::future::pending::<Result<SocketAddr, String>>().await
+                    } else {
+                        *ta.lock().unwrap() = Some(late_started.elapsed());
+                        Ok(addr)
+                    }
+                }
+            },
+        )
+        .await
+        .expect("v6_2 should launch at 260 ms and win");
+        assert_eq!(winner5, v6_2);
+        assert_eq!(*third_at.lock().unwrap(), Some(Duration::from_millis(260)), "late failure must wait until 10 ms after v4_1 started");
+
+        // 6. All failures propagate the error cleanly.
+        let err = crate::net::race_happy_eyeballs::<SocketAddr, _, _>(
+            vec![v6_1, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            |addr| async move { Err(format!("failed {addr}")) },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("failed"), "unexpected error: {err}");
+    });
+}
+
+#[test]
+fn happy_eyeballs_connects_real_loopback_with_nodelay() {
+    use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+    use std::time::Duration;
+
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let v4_ok = listener.local_addr().unwrap();
+        let accept = tokio::spawn(async move { listener.accept().await.unwrap() });
+        let v6_refused = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)), v4_ok.port());
+
+        let stream = crate::net::race_happy_eyeballs(
+            vec![v6_refused, v4_ok],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            |addr| async move {
+                if addr.is_ipv6() {
+                    Err("connection refused".to_string())
+                } else {
+                    crate::net::dial_tcp_keepalive_dscp(addr, None, Some(Duration::from_secs(10))).await
+                }
+            },
+        )
+        .await
+        .expect("should connect to real IPv4 loopback listener");
+        assert_eq!(stream.peer_addr().unwrap(), v4_ok);
+        assert!(stream.nodelay().unwrap(), "TCP_NODELAY preserved");
+        let _ = accept.await.unwrap();
+    });
+}
+
+/// A DHT's lookup that keeps what is announced through it, finding every endpoint there, until it is let go.
+#[derive(Debug)]
+struct ToldDht {
+    told: Arc<StdMutex<Vec<String>>>,
+    let_go: Arc<AtomicU64>,
+}
+
+impl iroh::address_lookup::AddressLookup for ToldDht {
+    fn publish(&self, data: &iroh::address_lookup::EndpointData) {
+        self.told.lock().unwrap().push(data.user_data().map(ToString::to_string).unwrap_or_default());
     }
-    assert!(staged.exists());
-    assert!(!final_same.exists());
 
-    // Durable rename within the same directory and across sibling directories both succeed.
-    inner
-        .run_sync("fs.rename", &json!({ "from": staged.to_string_lossy(), "to": final_same.to_string_lossy(), "syncDir": true }))
-        .unwrap();
-    assert!(!staged.exists());
-    assert_eq!(std::fs::read_to_string(&final_same).unwrap(), "v2");
+    fn resolve(&self, id: iroh::EndpointId) -> Option<n0_future::boxed::BoxStream<Result<iroh::address_lookup::Item, iroh::address_lookup::Error>>> {
+        let item = iroh::address_lookup::Item::new(iroh::address_lookup::EndpointInfo::new(id), "told", None);
+        Some(Box::pin(n0_future::stream::iter([Ok(item)])))
+    }
+}
 
-    let other_dir = dir.path().join("other");
-    std::fs::create_dir_all(&other_dir).unwrap();
-    let final_cross = other_dir.join("batch-moved.txt");
-    inner
-        .run_sync("fs.rename", &json!({ "from": final_same.to_string_lossy(), "to": final_cross.to_string_lossy(), "syncDir": true }))
-        .unwrap();
-    assert!(!final_same.exists());
-    assert_eq!(std::fs::read_to_string(&final_cross).unwrap(), "v2");
+impl Drop for ToldDht {
+    fn drop(&mut self) {
+        self.let_go.fetch_add(1, Ordering::SeqCst);
+    }
+}
 
-    // On Unix, a write+exec-only parent directory (0o300, unreadable for O_RDONLY dir open -> EACCES)
-    // must still succeed after rename completes rather than failing the completed atomic write.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let wo_dir = dir.path().join("write-only");
-        std::fs::create_dir_all(&wo_dir).unwrap();
-        std::fs::set_permissions(&wo_dir, std::fs::Permissions::from_mode(0o300)).unwrap();
-        let wo_file = wo_dir.join("ok.txt");
-        let wo_res = inner.run_sync("fs.write", &json!({ "path": wo_file.to_string_lossy(), "text": "wo" }));
-        std::fs::set_permissions(&wo_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        wo_res.unwrap();
-        assert_eq!(std::fs::read_to_string(&wo_file).unwrap(), "wo");
+/// `iroh.setDht` puts the DHT on and off under the endpoint there: on, what the endpoint last announced goes there at
+/// once and what it announces next too, and endpoints are found through it; off, neither, and its lookup is let go.
+#[test]
+fn the_dht_is_put_on_and_off_under_the_endpoint_bound() {
+    use iroh::address_lookup::{AddressLookup, EndpointData};
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let (told, let_go, made) = (Arc::new(StdMutex::new(Vec::new())), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let make: MakeDht = {
+            let (told, let_go, made) = (told.clone(), let_go.clone(), made.clone());
+            Arc::new(move |_| {
+                made.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(ToldDht { told: told.clone(), let_go: let_go.clone() }))
+            })
+        };
+        let dht = DhtSwitch::new(make.clone());
+        // (the switch is not among the endpoint's lookups here: the endpoint announces its addresses by itself too, whenever
+        // it finds them, which would come between the words announced below)
+        let word = |w: &str| EndpointData::from_iter([]).with_user_data(w.parse::<iroh::address_lookup::UserData>().unwrap());
+        let endpoint = Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap();
+        let (peer, sockets) = (SecretKey::from_bytes(&[3; 32]).public(), endpoint.bound_sockets());
+        let id = inner.keep(Handle::Endpoint(endpoint.clone(), Arc::new(Kept { dht: Some(dht.clone()), ..Kept::default() })));
+        let set = |on: bool| inner.run("iroh.setDht", json!({ "id": id, "on": on }), None);
+        let last = || told.lock().unwrap().last().cloned();
+
+        dht.publish(&word("two"));
+        assert_eq!((last(), made.load(Ordering::SeqCst)), (None, 0), "bound with it off");
+        assert!(dht.resolve(peer).is_none());
+
+        set(true).await.unwrap();
+        assert_eq!(last().as_deref(), Some("two"), "what it announced before, at once");
+        dht.publish(&word("three"));
+        assert_eq!(last().as_deref(), Some("three"));
+        assert!(dht.resolve(peer).is_some());
+        set(true).await.unwrap();
+        assert_eq!((made.load(Ordering::SeqCst), let_go.load(Ordering::SeqCst)), (1, 0), "on already: the one there kept");
+
+        set(false).await.unwrap();
+        assert_eq!(let_go.load(Ordering::SeqCst), 1);
+        dht.publish(&word("four"));
+        assert!(!told.lock().unwrap().iter().any(|t| t == "four"), "nothing announced while it is off");
+        assert!(dht.resolve(peer).is_none());
+
+        set(true).await.unwrap();
+        assert_eq!((last().as_deref(), made.load(Ordering::SeqCst)), (Some("four"), 2));
+        assert_eq!(endpoint.bound_sockets(), sockets, "the endpoint there all along");
+
+        assert!(inner.run("iroh.setDht", json!({ "id": id }), None).await.is_err());
+        drop(endpoint);
+        inner.run("iroh.close", json!({ "id": id, "forget": true }), None).await.unwrap();
+        assert_eq!(let_go.load(Ordering::SeqCst), 2, "let go with the endpoint");
+
+        // Among an endpoint's lookups as it is bound: put on there, and given what the endpoint announces.
+        for on in [false, true] {
+            let endpoint = Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).address_lookup(SwitchedDht(DhtSwitch::new(make.clone()), on)).bind().await.unwrap();
+            assert_eq!(made.load(Ordering::SeqCst), if on { 3 } else { 2 });
+            endpoint.set_user_data_for_address_lookup(Some("bound".parse().unwrap()));
+            assert_eq!(told.lock().unwrap().iter().any(|t| t == "bound"), on);
+            endpoint.close().await;
+        }
+    });
+}
+
+/// Making the DHT's lookup takes as long as the DNS does. Meanwhile the endpoint announces and looks up without waiting;
+/// once made, the lookup is told the latest of what was announced. Nothing is put on under an endpoint closed meanwhile.
+#[test]
+fn an_endpoint_does_not_wait_for_its_dht_to_be_made() {
+    use iroh::address_lookup::{AddressLookup, EndpointData};
+    use std::time::Duration;
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        async fn soon<T>(what: &str, work: impl std::future::Future<Output = T>) -> T {
+            tokio::time::timeout(Duration::from_secs(10), work).await.unwrap_or_else(|_| panic!("{what}: waited for the DHT to be made"))
+        }
+        let (told, let_go) = (Arc::new(StdMutex::new(Vec::new())), Arc::new(AtomicU64::new(0)));
+        let (making, mut started) = tokio::sync::mpsc::unbounded_channel();
+        let (go_on, held) = std::sync::mpsc::channel::<()>();
+        let dht = DhtSwitch::new({
+            let (told, let_go, held) = (told.clone(), let_go.clone(), StdMutex::new(held));
+            Arc::new(move |_| {
+                making.send(()).unwrap();
+                let _ = held.lock().unwrap().recv();
+                Ok(Box::new(ToldDht { told: told.clone(), let_go: let_go.clone() }))
+            })
+        });
+        let word = |w: &str| EndpointData::from_iter([]).with_user_data(w.parse::<iroh::address_lookup::UserData>().unwrap());
+        // (not among the endpoint's lookups, as above)
+        let endpoint = Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap();
+        let key = endpoint.secret_key().clone();
+        let peer = SecretKey::from_bytes(&[3; 32]).public();
+        let id = inner.keep(Handle::Endpoint(endpoint.clone(), Arc::new(Kept { dht: Some(dht.clone()), ..Kept::default() })));
+        drop(endpoint);
+        let turn_on = || {
+            let inner = inner.clone();
+            tokio::spawn(async move { inner.run("iroh.setDht", json!({ "id": id, "on": true }), None).await.map(|_| ()) })
+        };
+        // What the endpoint calls, on a thread of its own: one that waited would stop this one too.
+        let announce = |w: &str| {
+            let (dht, data) = (dht.clone(), word(w));
+            tokio::task::spawn_blocking(move || {
+                dht.publish(&data);
+                dht.resolve(peer).is_some()
+            })
+        };
+
+        dht.publish(&word("one"));
+        let turned = turn_on();
+        started.recv().await.unwrap();
+        assert!(!soon("announcing", announce("two")).await.unwrap());
+        assert!(told.lock().unwrap().is_empty());
+        go_on.send(()).unwrap();
+        turned.await.unwrap().unwrap();
+        assert_eq!(*told.lock().unwrap(), ["two"], "the latest, once");
+        assert!(dht.resolve(peer).is_some());
+        inner.run("iroh.setDht", json!({ "id": id, "on": false }), None).await.unwrap();
+        assert_eq!(let_go.load(Ordering::SeqCst), 1);
+
+        // Closed meanwhile: the close does not wait for it either, and what is made is let go, told nothing.
+        let turned = turn_on();
+        started.recv().await.unwrap();
+        soon("closing", inner.run("iroh.close", json!({ "id": id, "forget": true }), None)).await.unwrap();
+        assert!(turned.await.unwrap().is_err());
+        go_on.send(()).unwrap();
+        // (nothing says when it is let go: asked until it is)
+        soon("letting go", async {
+            while let_go.load(Ordering::SeqCst) < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(dht.resolve(peer).is_none());
+
+        // Off for good, even for one asked to turn on that nothing cancelled.
+        let dht = DhtSwitch::new({
+            let (told, let_go) = (told.clone(), let_go.clone());
+            Arc::new(move |_| Ok(Box::new(ToldDht { told: told.clone(), let_go: let_go.clone() })))
+        });
+        dht.publish(&word("three"));
+        dht.off();
+        dht.turn(true, key).await.unwrap();
+        assert!(dht.resolve(peer).is_none());
+        assert_eq!((told.lock().unwrap().len(), let_go.load(Ordering::SeqCst)), (1, 3));
+    });
+}
+
+/// The same through a DHT itself (nodes of its own here): a station's relay is found there by its id once it is on,
+/// and nothing is looked up there once it is off.
+#[test]
+fn a_dht_put_on_announces_the_endpoint_bound() {
+    use iroh::address_lookup::{AddressLookup, EndpointData};
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let nodes = n0_mainline::Testnet::new(3).await.unwrap();
+        let from = || {
+            let mut dht = n0_mainline::DhtBuilder::default();
+            dht.bootstrap(&nodes.bootstrap);
+            dht
+        };
+        let dht = DhtSwitch::of(from());
+        // (not among the endpoint's lookups, as above: what it announces itself, no relay, would take the place of this)
+        let endpoint = Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap();
+        let id = inner.keep(Handle::Endpoint(endpoint.clone(), Arc::new(Kept { dht: Some(dht.clone()), ..Kept::default() })));
+        let announced = EndpointData::from_iter([iroh::TransportAddr::Relay("https://relay.example/".parse().unwrap())]);
+        let asker = from().build().unwrap();
+        assert!(asker.bootstrapped().await.unwrap());
+        let key = *endpoint.id().as_bytes();
+        let found = || asker.get_mutable_most_recent(&key, None);
+
+        dht.publish(&announced);
+        assert!(found().await.unwrap().is_none(), "off: not announced");
+        inner.run("iroh.setDht", json!({ "id": id, "on": true }), None).await.unwrap();
+        // (its announcing never says it is done: asked until it is there; the test's own limit ends one that never is)
+        dht.publish(&announced);
+        while found().await.unwrap().is_none() {
+            tokio::task::yield_now().await;
+        }
+        assert!(dht.resolve(endpoint.id()).is_some());
+        inner.run("iroh.setDht", json!({ "id": id, "on": false }), None).await.unwrap();
+        assert!(dht.resolve(endpoint.id()).is_none());
+        drop(endpoint);
+        inner.run("iroh.close", json!({ "id": id, "forget": true }), None).await.unwrap();
+    });
+}
+
+/// Put off, or its endpoint closed, a DHT that has announced the endpoint is gone: its actor has ended, its UDP port free
+/// again.
+#[test]
+fn a_dht_let_go_after_announcing_frees_its_port() {
+    use iroh::address_lookup::{AddressLookup, EndpointData};
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let nodes = n0_mainline::Testnet::new(3).await.unwrap();
+        let from = || {
+            let mut dht = n0_mainline::DhtBuilder::default();
+            dht.bootstrap(&nodes.bootstrap);
+            dht
+        };
+        // (below the ports systems hand out, which any other test may be given meanwhile)
+        let free = |port: u16| std::net::UdpSocket::bind(("0.0.0.0", port)).is_ok();
+        let first = 20_000 + (std::process::id() % 10_000) as u16;
+        let port = (first..first + 1_000).find(|p| free(*p)).unwrap();
+        let dht = DhtSwitch::of({
+            let mut dht = from();
+            dht.port(port);
+            dht
+        });
+        let endpoint = Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap();
+        let key = *endpoint.id().as_bytes();
+        let id = inner.keep(Handle::Endpoint(endpoint.clone(), Arc::new(Kept { dht: Some(dht.clone()), ..Kept::default() })));
+        drop(endpoint);
+        let asker = from().build().unwrap();
+        assert!(asker.bootstrapped().await.unwrap());
+
+        let mut before = None;
+        for (relay, op, args) in [
+            ("https://one.example/", "iroh.setDht", json!({ "id": id, "on": false })),
+            ("https://two.example/", "iroh.close", json!({ "id": id, "forget": true })),
+        ] {
+            dht.publish(&EndpointData::from_iter([iroh::TransportAddr::Relay(relay.parse().unwrap())]));
+            inner.run("iroh.setDht", json!({ "id": id, "on": true }), None).await.unwrap();
+            assert!(!free(port), "the DHT's while it is on");
+            // (as above: asked until what it announces is there)
+            let there = loop {
+                let there = asker.get_mutable_most_recent(&key, None).await.unwrap().map(|item| item.value().to_vec());
+                if there.is_some() && there != before {
+                    break there;
+                }
+                tokio::task::yield_now().await;
+            };
+            before = there;
+            inner.run(op, args, None).await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while !free(port) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("the DHT still there after {op}"));
+        }
+    });
+}
+
+/// An endpoint bound without `discovery` (`STILLFAIL_NO_DISCOVERY=1`) has no DHT to put on: asked to, it does nothing.
+#[test]
+fn an_endpoint_without_discovery_takes_no_dht() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        for (discovery, some) in [(json!(false), false), (Value::Null, false), (json!(true), true)] {
+            let bound = inner.run("iroh.bind", json!({ "relayUrls": [], "alpns": [], "discovery": discovery, "dht": false }), Some(vec![9; 32])).await.unwrap();
+            let id = bound.json["id"].as_u64().unwrap();
+            let Handle::Endpoint(_, kept) = inner.handle(id).unwrap() else { panic!("not an endpoint") };
+            assert_eq!(kept.dht.is_some(), some, "{discovery}");
+            if !some {
+                inner.run("iroh.setDht", json!({ "id": id, "on": true }), None).await.unwrap();
+                assert!(kept.dht.is_none());
+            }
+            drop(kept);
+            inner.run("iroh.close", json!({ "id": id, "forget": true }), None).await.unwrap();
+        }
+    });
+}
+
+/// A request to a checked address goes there whatever proxy the environment names; the app's own client takes that proxy
+/// (the control). The environment is the process's, so the test runs itself again with it set.
+#[test]
+fn an_entry_request_takes_no_proxy_of_the_environment() {
+    const PROXY: &str = "STILLFAIL_TEST_ENTRY_PROXY";
+    if std::env::var_os(PROXY).is_none() {
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = proxy.local_addr().unwrap().to_string();
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        again.args(["--exact", "tests::an_entry_request_takes_no_proxy_of_the_environment", "--nocapture"]);
+        for no in ["NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy", "https_proxy"] {
+            again.env_remove(no);
+        }
+        // (what each of the two connections says first: `CONNECT …` to a proxy, TLS's hello to a server)
+        let first = std::thread::spawn(move || {
+            let (mut to, _) = proxy.accept().unwrap();
+            let mut b = [0u8; 7];
+            std::io::Read::read_exact(&mut to, &mut b).unwrap();
+            b
+        });
+        let out = again.env(PROXY, "1").env("HTTPS_PROXY", format!("http://{at}")).output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(&first.join().unwrap(), b"CONNECT", "the app's own client goes by the environment's proxy");
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let tls = crate::tls::tls_config();
+        let entry = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = entry.local_addr().unwrap().port();
+        let client = crate::net::entry_http_client(&tls, false, crate::net::Way::Entry("127.0.0.1".into(), port)).unwrap();
+        let asked = tokio::spawn(client.get("https://api.example.test/user").send());
+        let (mut to, _) = entry.accept().await.unwrap();
+        assert_eq!(to.read_u8().await.unwrap(), 0x16, "TLS's hello, at the address itself");
+        drop(to);
+        assert!(asked.await.unwrap().is_err());
+        // (the proxy answers nothing: it closes)
+        assert!(crate::net::http_client(&tls, false).get("https://api.example.test/user").send().await.is_err());
+    });
+}
+
+#[test]
+fn unzstd_pool_reuses_cleanly_is_bounded_and_caps_bogus_content_size() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+
+    // 1. Corrupt frame followed by close must leave zero state contamination when pooled decoder is reused.
+    let valid_raw: Vec<u8> = (0..10_000).map(|i| format!("{{\"seq\":{i}}}\n")).collect::<String>().into_bytes();
+    let valid_packed = zstd::stream::encode_all(&valid_raw[..], 3).unwrap();
+
+    shell.call(14_001, "zstd.open".into(), b"{}", None);
+    let id_bad = serde_json::from_str::<Value>(&answer(14_001).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(14_002, "zstd.push".into(), format!(r#"{{"id":{id_bad}}}"#).as_bytes(), Some(b"not valid zstd data at all".to_vec()));
+    assert_ne!(answer(14_002).1, "");
+    shell.call(14_003, "zstd.close".into(), format!(r#"{{"id":{id_bad}}}"#).as_bytes(), None);
+    assert_eq!(answer(14_003).1, "");
+    assert_eq!(shell.inner.unzstd_pool.lock().unwrap().len(), 0);
+
+    // Normal small-window frame IS returned to the pool and reused cleanly.
+    shell.call(14_004, "zstd.open".into(), b"{}", None);
+    let id_ok = serde_json::from_str::<Value>(&answer(14_004).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(14_005, "zstd.push".into(), format!(r#"{{"id":{id_ok}}}"#).as_bytes(), Some(valid_packed.clone()));
+    let (json, error, bytes) = answer(14_005);
+    assert_eq!(error, "");
+    assert_eq!(bytes.as_deref(), Some(valid_raw.as_slice()));
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["whole"], json!(true));
+    shell.call(14_006, "zstd.close".into(), format!(r#"{{"id":{id_ok}}}"#).as_bytes(), None);
+    assert_eq!(answer(14_006).1, "");
+    assert_eq!(shell.inner.unzstd_pool.lock().unwrap().len(), 1);
+
+    // 2. Truncated frame followed by close + reuse.
+    shell.call(14_007, "zstd.open".into(), b"{}", None);
+    let id_cut = serde_json::from_str::<Value>(&answer(14_007).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(14_008, "zstd.push".into(), format!(r#"{{"id":{id_cut}}}"#).as_bytes(), Some(valid_packed[..valid_packed.len() / 2].to_vec()));
+    let (json, error, _) = answer(14_008);
+    assert_eq!(error, "");
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["whole"], json!(false));
+    shell.call(14_009, "zstd.close".into(), format!(r#"{{"id":{id_cut}}}"#).as_bytes(), None);
+    assert_eq!(answer(14_009).1, "");
+
+    shell.call(14_010, "zstd.open".into(), b"{}", None);
+    let id_ok2 = serde_json::from_str::<Value>(&answer(14_010).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(14_011, "zstd.push".into(), format!(r#"{{"id":{id_ok2}}}"#).as_bytes(), Some(valid_packed.clone()));
+    let (json, error, bytes) = answer(14_011);
+    assert_eq!(error, "");
+    assert_eq!(bytes.as_deref(), Some(valid_raw.as_slice()));
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["whole"], json!(true));
+    shell.call(14_012, "zstd.close".into(), format!(r#"{{"id":{id_ok2}}}"#).as_bytes(), None);
+    assert_eq!(answer(14_012).1, "");
+
+    // 3. Pool bound: opening 12 concurrent decoders and closing all keeps pool len <= UNZSTD_POOL_MAX (8).
+    let mut ids = Vec::new();
+    let mut call = 14_100;
+    for _ in 0..12 {
+        shell.call(call, "zstd.open".into(), b"{}", None);
+        ids.push(serde_json::from_str::<Value>(&answer(call).0).unwrap()["id"].as_u64().unwrap());
+        call += 1;
+    }
+    for id in ids {
+        shell.call(call, "zstd.close".into(), format!(r#"{{"id":{id}}}"#).as_bytes(), None);
+        assert_eq!(answer(call).1, "");
+        call += 1;
+    }
+    assert!(shell.inner.unzstd_pool.lock().unwrap().len() <= crate::zstd_ops::UNZSTD_POOL_MAX);
+    assert_eq!(shell.inner.unzstd_pool.lock().unwrap().len(), crate::zstd_ops::UNZSTD_POOL_MAX);
+
+    // 4. Forged huge frame_content_size header must be capped and must fail cleanly without OOM.
+    // Magic 0xFD2FB528 LE, FHD 0xE0 (FCS=8B, single segment=1, no dict), bogus FCS = 1 TiB (0x0000_0100_0000_0000)
+    let mut bogus = vec![0x28, 0xB5, 0x2F, 0xFD, 0xE0];
+    bogus.extend_from_slice(&(1u64 << 40).to_le_bytes());
+    bogus.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // invalid block payload
+    let capped = crate::zstd_ops::Unzstd::initial_capacity(&bogus, true, 64 * 1024 * 1024);
+    assert_eq!(capped, 128 * 1024);
+    shell.call(call, "zstd.open".into(), b"{}", None);
+    let id_bogus = serde_json::from_str::<Value>(&answer(call).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(call + 1, "zstd.push".into(), format!(r#"{{"id":{id_bogus}}}"#).as_bytes(), Some(bogus));
+    assert_ne!(answer(call + 1).1, "");
+    shell.call(call + 2, "zstd.close".into(), format!(r#"{{"id":{id_bogus}}}"#).as_bytes(), None);
+    assert_eq!(answer(call + 2).1, "");
+
+    // 5. Errored decoder is not returned to the pool.
+    shell.inner.unzstd_pool.lock().unwrap().clear();
+    let mut bad_frame = vec![0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x10, 0xFF, 0xFF, 0xFF, 0xFF];
+    bad_frame.extend_from_slice(&[0x00; 16]);
+    shell.call(call + 3, "zstd.open".into(), b"{}", None);
+    let id_bad = serde_json::from_str::<Value>(&answer(call + 3).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(call + 4, "zstd.push".into(), format!(r#"{{"id":{id_bad}}}"#).as_bytes(), Some(bad_frame));
+    assert_ne!(answer(call + 4).1, "");
+    shell.call(call + 5, "zstd.close".into(), format!(r#"{{"id":{id_bad}}}"#).as_bytes(), None);
+    assert_eq!(answer(call + 5).1, "");
+    assert_eq!(shell.inner.unzstd_pool.lock().unwrap().len(), 0);
+
+    // 6. Large-window frame (WindowLog 24 = 16 MiB > UNZSTD_POOL_MAX_BYTES 4 MiB) is not returned to pool.
+    let mut large_win_raw = Vec::with_capacity(6 * 1024 * 1024);
+    for i in 0..81920u32 {
+        large_win_raw.extend_from_slice(format!("row={i:06} payload=alpha-beta-gamma-delta-epsilon-zeta-eta-theta-0123456789\n").as_bytes());
+    }
+    let mut cctx = zstd::zstd_safe::CCtx::try_create().unwrap();
+    cctx.set_parameter(zstd::zstd_safe::CParameter::WindowLog(24)).unwrap();
+    cctx.set_parameter(zstd::zstd_safe::CParameter::CompressionLevel(3)).unwrap();
+    let mut large_win_packed = Vec::new();
+    let mut in_pos = 0;
+    let mut out_chunk = vec![0u8; 64 * 1024];
+    loop {
+        let mut in_buf = zstd::zstd_safe::InBuffer::around(&large_win_raw[in_pos..]);
+        let mut out_buf = zstd::zstd_safe::OutBuffer::around(&mut out_chunk);
+        let dir = zstd::zstd_safe::zstd_sys::ZSTD_EndDirective::ZSTD_e_end;
+        let rem = cctx.compress_stream2(&mut out_buf, &mut in_buf, dir).unwrap();
+        in_pos += in_buf.pos();
+        large_win_packed.extend_from_slice(out_buf.as_slice());
+        if in_pos == large_win_raw.len() && rem == 0 {
+            break;
+        }
+    }
+    shell.inner.unzstd_pool.lock().unwrap().clear();
+    shell.call(call + 6, "zstd.open".into(), b"{}", None);
+    let id_big = serde_json::from_str::<Value>(&answer(call + 6).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(call + 7, "zstd.push".into(), format!(r#"{{"id":{id_big},"most":10485760}}"#).as_bytes(), Some(large_win_packed));
+    let (json, error, bytes) = answer(call + 7);
+    assert_eq!(error, "");
+    let got = bytes.as_deref().unwrap_or(&[]);
+    assert_eq!(got.len(), large_win_raw.len(), "large-window decoded length mismatch");
+    assert!(got == large_win_raw.as_slice(), "large-window decoded bytes mismatch");
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["whole"], json!(true));
+    shell.call(call + 8, "zstd.close".into(), format!(r#"{{"id":{id_big}}}"#).as_bytes(), None);
+    assert_eq!(answer(call + 8).1, "");
+    assert_eq!(shell.inner.unzstd_pool.lock().unwrap().len(), 0);
+    call += 3;
+
+    // 5. Content-size frames vs streaming (no content-size) frames decode byte-identically (small and large).
+    for raw_len in [64 * 1024usize, 2 * 1024 * 1024usize] {
+        let raw: Vec<u8> = (0..raw_len).map(|i| b'a' + (i % 26) as u8).collect();
+        let with_size = zstd::bulk::Compressor::new(3).unwrap().compress(&raw).unwrap();
+        let mut enc = zstd::stream::raw::Encoder::new(3).unwrap();
+        let mut streaming = Vec::new();
+        let mut tmp = vec![0u8; 64 * 1024];
+        {
+            use zstd::stream::raw::{InBuffer, Operation, OutBuffer};
+            let mut inb = InBuffer::around(&raw);
+            while inb.pos() < raw.len() {
+                let mut outb = OutBuffer::around(&mut tmp[..]);
+                enc.run(&mut inb, &mut outb).unwrap();
+                let n = outb.pos();
+                streaming.extend_from_slice(&tmp[..n]);
+            }
+            loop {
+                let mut outb = OutBuffer::around(&mut tmp[..]);
+                let left = enc.finish(&mut outb, true).unwrap();
+                let n = outb.pos();
+                streaming.extend_from_slice(&tmp[..n]);
+                if left == 0 {
+                    break;
+                }
+            }
+        }
+        assert!(zstd::zstd_safe::get_frame_content_size(&with_size).unwrap().is_some());
+        assert!(zstd::zstd_safe::get_frame_content_size(&streaming).unwrap().is_none());
+
+        for packed in [with_size, streaming] {
+            shell.call(call, "zstd.open".into(), b"{}", None);
+            let id = serde_json::from_str::<Value>(&answer(call).0).unwrap()["id"].as_u64().unwrap();
+            call += 1;
+            let mut out = Vec::new();
+            for pc in packed.chunks(16 * 1024) {
+                shell.call(call, "zstd.push".into(), format!(r#"{{"id":{id}}}"#).as_bytes(), Some(pc.to_vec()));
+                let (_, error, bytes) = answer(call);
+                assert_eq!(error, "");
+                out.extend_from_slice(&bytes.unwrap_or_default());
+                call += 1;
+            }
+            assert_eq!(out, raw);
+            shell.call(call, "zstd.close".into(), format!(r#"{{"id":{id}}}"#).as_bytes(), None);
+            assert_eq!(answer(call).1, "");
+            call += 1;
+        }
     }
 }

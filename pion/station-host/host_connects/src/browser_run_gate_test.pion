@@ -1,0 +1,146 @@
+import "station_sys"
+// Unit tests for browser_run_cmd quoting/absolute path resolution and Gate OOPIF takeover enforcement.
+
+import "base_codec"
+import "station_common"
+
+test "browser_run_cmd quotes paths across POSIX and Windows and resolves absolute path when app is empty or dot" (w : World) {
+  station_sys::set_world(w)
+  let posix_cmd = browser_run_cmd_for("/opt/my app/it's here", "", "linux", "x64", assets_dir=Some(""))
+  debug_assert(
+    posix_cmd.contains("'/opt/my app/it'\\''s here/station/browser-run.mjs'"),
+    "POSIX path with spaces and single quote must be single-quoted: " + posix_cmd,
+  )
+  let win_cmd = browser_run_cmd_for("C:\\Program Files\\Monoid", "", "win32", "x64", assets_dir=Some(""))
+  debug_assert(
+    win_cmd.contains("\"C:\\Program Files\\Monoid\\station\\browser-run.mjs\""),
+    "Windows path with spaces must be double-quoted: " + win_cmd,
+  )
+  let win_node_q = shell_quote_cmd("C:\\Program Data\\sf \"dev\"\\node\\node-v24.22.1-win-x64\\node.exe", true)
+  debug_assert(
+    win_node_q == "\"C:\\Program Data\\sf dev\\node\\node-v24.22.1-win-x64\\node.exe\"",
+    "Windows node path with spaces and quotes must be quoted cleanly: " + win_node_q,
+  )
+  let empty_cmd = browser_run_cmd_for("", "", "linux", "x64", assets_dir=Some(""))
+  debug_assert(!empty_cmd.contains(" browser-run.mjs"), "empty app must not emit bare relative browser-run.mjs: " + empty_cmd)
+  debug_assert(empty_cmd.contains("'/"), "empty app must resolve to an absolute path on POSIX: " + empty_cmd)
+  let dot_cmd = browser_run_cmd_for(".", "", "linux", "x64", assets_dir=Some(""))
+  debug_assert(!dot_cmd.contains("'./"), "dot app must resolve to an absolute path: " + dot_cmd)
+}
+
+test "browser_run_cmd prefers own node over legacy bundled node and falls back to PATH node" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-br-node-" + station_sys::random_hex(4).unwrap_or("0000")
+  if station_sys::os_name() != "win32" {
+    let app = root + "/my app/it's here"
+    let data = root + "/my data/node's root"
+    let bundled = app + "/node/bin/node"
+    let own_v24 = data + "/node/node-v24.22.1-linux-x64/bin/node"
+    let own_v22 = data + "/node/node-v22.19.0-linux-x64/bin/node"
+    let script = app + "/station/browser-run.mjs"
+    let assets = root + "/my assets"
+    debug_assert(station_sys::mkdir_p(app + "/station"), "mkdir app/station")
+    debug_assert(station_sys::mkdir_p(assets), "mkdir assets")
+    debug_assert(station_sys::mkdir_p(data), "mkdir data")
+
+    // 1. Neither own node nor bundled node -> falls back to bare "node".
+    let fallback = browser_run_cmd_for(app, data, "linux", "x64", assets_dir=Some(""))
+    debug_assert(
+      fallback == "node " + shell_quote_cmd(script, false),
+      "fallback uses PATH node: " + fallback,
+    )
+
+    // 2. Legacy <app>/node/bin/node present, no <data>/node -> uses bundled node (quoted).
+    debug_assert(station_sys::mkdir_p(app + "/node/bin"), "mkdir bundled node bin")
+    debug_assert(station_sys::write_file_atomic(bundled, "#!/bin/sh\n".to_bytes()), "write bundled node")
+    debug_assert(station_sys::chmod(bundled, 493), "chmod bundled node")
+    let legacy = browser_run_cmd_for(app, data, "linux", "x64", assets_dir=Some(""))
+    debug_assert(
+      legacy == shell_quote_cmd(bundled, false) + " " + shell_quote_cmd(script, false),
+      "legacy bundled node used when own node absent: " + legacy,
+    )
+
+    // 3. <data>/node/node-v* present (even without npm) -> prefers newest own node over bundled node.
+    debug_assert(station_sys::mkdir_p(data + "/node/node-v22.19.0-linux-x64/bin"), "mkdir own v22")
+    debug_assert(station_sys::mkdir_p(data + "/node/node-v24.22.1-linux-x64/bin"), "mkdir own v24")
+    debug_assert(station_sys::write_file_atomic(own_v22, "#!/bin/sh\n".to_bytes()), "write own v22")
+    debug_assert(station_sys::chmod(own_v22, 493), "chmod own v22")
+    debug_assert(station_sys::write_file_atomic(own_v24, "#!/bin/sh\n".to_bytes()), "write own v24")
+    debug_assert(station_sys::chmod(own_v24, 493), "chmod own v24")
+    let own_cmd = browser_run_cmd_for(app, data, "linux", "x64", assets_dir=Some(""))
+    debug_assert(
+      own_cmd == shell_quote_cmd(own_v24, false) + " " + shell_quote_cmd(script, false),
+      "own node v24 takes precedence over bundled node and v22: " + own_cmd,
+    )
+
+    // 4. STILLFAIL_ASSETS_DIR branch uses the same own node resolution instead of hardcoded "node ".
+    let assets_cmd = browser_run_cmd_for("", data, "linux", "x64", assets_dir=Some(assets))
+    debug_assert(
+      assets_cmd == shell_quote_cmd(own_v24, false) + " " + shell_quote_cmd(assets + "/browser-run.mjs", false),
+      "STILLFAIL_ASSETS_DIR branch must reuse own node: " + assets_cmd,
+    )
+    let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+  } else {
+    let app = root + "\\my app"
+    let data = root + "\\my data"
+    let bundled = app + "\\node\\node.exe"
+    let own_v24 = data + "\\node\\node-v24.22.1-win-x64\\node.exe"
+    let script = app + "\\station\\browser-run.mjs"
+    debug_assert(station_sys::mkdir_p(app + "\\node"), "mkdir win bundled")
+    debug_assert(station_sys::mkdir_p(data + "\\node\\node-v24.22.1-win-x64"), "mkdir win own")
+    let fallback = browser_run_cmd_for(app, data, "win32", "x64", assets_dir=Some(""))
+    debug_assert(fallback == "node " + shell_quote_cmd(script, true), "win fallback: " + fallback)
+    debug_assert(station_sys::write_file_atomic(bundled, "mz".to_bytes()), "write win bundled")
+    let legacy = browser_run_cmd_for(app, data, "win32", "x64", assets_dir=Some(""))
+    debug_assert(legacy == shell_quote_cmd(bundled, true) + " " + shell_quote_cmd(script, true), "win legacy: " + legacy)
+    debug_assert(station_sys::write_file_atomic(own_v24, "mz".to_bytes()), "write win own")
+    let own_cmd = browser_run_cmd_for(app, data, "win32", "x64", assets_dir=Some(""))
+    debug_assert(own_cmd == shell_quote_cmd(own_v24, true) + " " + shell_quote_cmd(script, true), "win own: " + own_cmd)
+    let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+  }
+}
+
+test "chrome_gate: OOPIF child iframe and nested iframe inherit top-level page target for takeover checks with data=taken" {
+  let act_targets : Array[String] = []
+  let hooks = GateHooks::{
+    context_of: fn(tid : String) -> Option[String] {
+      if tid == "PAGE1" || tid == "IF1" || tid == "IF2" { Some("ctx-1") } else { None }
+    },
+    on_opened: fn(_tid : String) -> Unit { () },
+    on_used: fn(_tid : String, _url : Option[String]) -> Unit { () },
+    on_act: fn(tid : String, method : String) -> Option[String] {
+      act_targets.push(tid + ":" + method)
+      if tid == "PAGE1" { Some("alice is controlling browser:PAGE1 right now") } else { None }
+    },
+  }
+  let gate = Gate::new("ctx-1", hooks)
+
+  // 1. Attach top-level page PAGE1 -> session S_PAGE
+  let _ = gate.from_client("{\"id\":1,\"method\":\"Target.attachToTarget\",\"params\":{\"targetId\":\"PAGE1\",\"flatten\":true}}")
+  let _ = gate.from_chrome("{\"id\":1,\"result\":{\"sessionId\":\"S_PAGE\"}}")
+
+  // 2. Chrome auto-attaches OOPIF iframe IF1 under S_PAGE -> session S_IF1
+  let _ = gate.from_chrome("{\"sessionId\":\"S_PAGE\",\"method\":\"Target.attachedToTarget\",\"params\":{\"sessionId\":\"S_IF1\",\"targetInfo\":{\"targetId\":\"IF1\",\"type\":\"iframe\",\"browserContextId\":\"ctx-1\"}}}")
+
+  // 3. Chrome auto-attaches nested OOPIF iframe IF2 under S_IF1 -> session S_IF2
+  let _ = gate.from_chrome("{\"sessionId\":\"S_IF1\",\"method\":\"Target.attachedToTarget\",\"params\":{\"sessionId\":\"S_IF2\",\"targetInfo\":{\"targetId\":\"IF2\",\"type\":\"iframe\",\"browserContextId\":\"ctx-1\"}}}")
+
+  // 4. Acting on S_IF1 must check PAGE1 and return error.data == "taken"
+  let r1 = gate.from_client("{\"id\":2,\"sessionId\":\"S_IF1\",\"method\":\"Input.dispatchMouseEvent\",\"params\":{\"type\":\"mousePressed\"}}")
+  debug_assert(r1.up.length() == 0 && r1.down.length() == 1, "OOPIF mouse event must be refused")
+  let j1 = match base_codec::json_parse(r1.down[0]) { Ok(v) => v; Err(_) => panic("invalid json") }
+  let e1 = match base_codec::json_get(j1, "error") { Some(v) => v; None => panic("missing error") }
+  debug_assert(station_common::json_str_field(e1, "data") == Some("taken"), "OOPIF refusal must carry data=taken")
+
+  // 5. Acting on nested S_IF2 must also check PAGE1 and return error.data == "taken"
+  let r2 = gate.from_client("{\"id\":3,\"sessionId\":\"S_IF2\",\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"1+1\"}}")
+  debug_assert(r2.up.length() == 0 && r2.down.length() == 1, "nested OOPIF Runtime.evaluate must be refused")
+  let j2 = match base_codec::json_parse(r2.down[0]) { Ok(v) => v; Err(_) => panic("invalid json") }
+  let e2 = match base_codec::json_get(j2, "error") { Some(v) => v; None => panic("missing error") }
+  debug_assert(station_common::json_str_field(e2, "data") == Some("taken"), "nested OOPIF refusal must carry data=taken")
+
+  // 6. Verify on_act received PAGE1 (never IF1 or IF2)
+  debug_assert(act_targets.length() == 2, "expected 2 on_act checks")
+  debug_assert(act_targets[0] == "PAGE1:Input.dispatchMouseEvent", "first act target must be PAGE1")
+  debug_assert(act_targets[1] == "PAGE1:Runtime.evaluate", "second act target must be PAGE1")
+}

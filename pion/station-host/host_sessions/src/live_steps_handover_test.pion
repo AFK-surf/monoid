@@ -1,0 +1,440 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sessions_host"
+import "station_store"
+import "station_sys"
+
+fn lsh_running(turn : String, compact~ : Bool = false) -> Running {
+  let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+  let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
+  Running::{
+    queue: steer_queue(),
+    progress_post: false,
+    progress_seq: 0L,
+    pending: None,
+    tried: [],
+    profile: "cc",
+    prompt: "",
+    steerable: true,
+    input: steer,
+    unread: false,
+    unread_threads: Map::new(),
+    held: Map::new(),
+    next_held: 0,
+    stop: host_runtime::CancelToken::new(),
+    turn,
+    thread_id: 1L,
+    trigger_ts: "",
+    opening: false,
+    direct_ack: 0,
+    compact,
+  }
+}
+
+fn lsh_events(dir : String, db : sql_db::Db) -> MemberEvents {
+  MemberEvents::{
+    data: dir,
+    db,
+    log: host_http::EventLog::new("run-lsh"),
+    clients: Map::new(),
+    local_clients: Map::new(),
+    next_local: 1L,
+    last_overview: None,
+    overview_seq: 0L,
+    live_now: Map::new(),
+    handed: Map::new(),
+    listened: 0L,
+    local_listened: false,
+    next_ping: 0L,
+    samples: EventSamples::new(),
+    told_overviews: Map::new(),
+    overviews: OverviewsTold::new(),
+    status_sink: None,
+    status_procs: None,
+    last_rows_made_with: None,
+    on_rows: None,
+    shared: SharedEventsState::new(),
+  }
+}
+
+fn lsh_seed_session(db : sql_db::Db, key : String, runtime : String, turn : Option[String], tid : Int64) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES(?1,'ember',?1,?2,'cc','/w',?3,?4,1,1,'')",
+      [base_codec::json_str(key), base_codec::json_str(runtime), base_codec::json_str("tok-" + tid.to_string()), base_codec::json_int(if turn.is_some() { 1 } else { 0 })],
+    ).is_ok(),
+    "seed session " + key,
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(?1,'chat','C1',?2,?3,1)",
+      [base_codec::json_int64(tid), base_codec::json_str("100." + tid.to_string()), base_codec::json_str(key)],
+    ).is_ok(),
+    "seed thread " + key,
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)",
+      [base_codec::json_int64(tid), base_codec::json_str(key)],
+    ).is_ok(),
+    "seed thread_sessions " + key,
+  )
+  match turn {
+    Some(id) => debug_assert(
+      db.run(
+        "INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES(?1,?2,?3,'input',1000)",
+        [base_codec::json_str(id), base_codec::json_str(key), base_codec::json_int64(tid)],
+      ).is_ok(),
+      "seed turn " + id,
+    )
+    None => ()
+  }
+}
+
+fn lsh_step_payload(key : String, event_json : String) -> String {
+  "{\"type\":\"step\",\"event\":" + event_json + ",\"key\":" + base_codec::json_stringify(base_codec::json_str(key)) + "}"
+}
+
+fn lsh_parse(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(e) => panic("parse json: " + e + " in " + raw)
+  }
+}
+
+test "live steps handover: round-trips active tool, subagent, phase across consecutive restarts and serves opening SSE" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("lsh-roundtrip")
+  let run_dir = dir + "/run"
+  let runners_dir = run_dir + "/runners"
+  debug_assert(station_sys::mkdir_p(runners_dir), "mkdir runners")
+  let db = hr_open_db(dir)
+  let k_claude = "chat:lsh-claude"
+  let k_codex = "chat:lsh-codex"
+  let k_idle = "chat:lsh-idle"
+  lsh_seed_session(db, k_claude, "claude", Some("t-claude"), 1L)
+  lsh_seed_session(db, k_codex, "codex", Some("t-codex"), 2L)
+  lsh_seed_session(db, k_idle, "claude", None, 3L)
+
+  let me = "{\"runner\":" + host_shim::pid().to_string() + "}"
+  let r_claude = claude_runner(k_claude)
+  let r_codex = "codex-shared-1"
+  let r_idle = claude_runner(k_idle)
+  for rid in [r_claude, r_codex, r_idle] {
+    debug_assert(station_sys::write_file_mode(runners_dir + "/" + rid + ".json", me.to_bytes(), 384, false), "seed runner " + rid)
+  }
+
+  let ev1 = lsh_events(dir, db)
+  let t0 = 1700000010000L
+  ev1.tell_live_at(k_claude, lsh_step_payload(k_claude, "{\"kind\":\"phase\",\"phase\":\"working\"}"), t0)
+  ev1.tell_live_at(k_claude, lsh_step_payload(k_claude, "{\"kind\":\"start\",\"id\":\"bash-1\",\"step\":\"tool\",\"tool\":\"Bash\",\"input\":\"cargo test --all\"}"), t0 + 1000L)
+  ev1.tell_live_at(k_claude, lsh_step_payload(k_claude, "{\"kind\":\"start\",\"id\":\"sub-1\",\"step\":\"thinking\",\"subagent\":true,\"parent\":\"bash-1\"}"), t0 + 2000L)
+  ev1.tell_live_at(k_codex, lsh_step_payload(k_codex, "{\"kind\":\"phase\",\"phase\":\"responding\"}"), t0 + 500L)
+  ev1.tell_live_at(k_codex, lsh_step_payload(k_codex, "{\"kind\":\"start\",\"id\":\"think-1\",\"step\":\"thinking\"}"), t0 + 1500L)
+  // Stale live_now on an idle warm runner must never be exported.
+  ev1.tell_live_at(k_idle, lsh_step_payload(k_idle, "{\"kind\":\"start\",\"id\":\"stale-1\",\"step\":\"tool\",\"tool\":\"Bash\",\"input\":\"echo stale\"}"), t0)
+
+  let handed : Map[String, String] = Map::new()
+  handed.set(k_claude, "t-claude")
+  handed.set(k_codex, "t-codex")
+  let runners : Array[(String, String, String)] = [(k_claude, r_claude, ""), (k_codex, r_codex, "rt-codex"), (k_idle, r_idle, "")]
+  let exported = left_running(db, dir, t0 + 5000L, runners, handed, live_now=Some(ev1.live_now))
+  debug_assert(write_handover_file(run_dir, exported).is_ok(), "write handover.json")
+
+  // Verify idle warm runner snapshot carries no liveSteps, while active turns do.
+  let raw_json = match station_sys::read_file_strict(run_dir + "/handover.json") {
+    Ok(b) => b.to_string()
+    Err(_) => panic("read handover.json")
+  }
+  let parsed_file = match station_sessions_host::decode_handover_json(raw_json) {
+    Ok(f) => f
+    Err(e) => panic("decode_handover_json: " + e)
+  }
+  for snap in parsed_file.sessions {
+    let k = field(snap, "key")
+    if k == k_idle {
+      debug_assert(base_codec::json_get(snap, "liveSteps").is_none(), "idle warm runner must not export liveSteps")
+    } else if k == k_claude || k == k_codex {
+      debug_assert(base_codec::json_get(snap, "liveSteps").is_some(), "active runner must export liveSteps for " + k)
+    }
+  }
+
+  // Station 2 claims, reconciles, adopts both turns, and restores live_now.
+  let (claimed2, err2) = claim_handover_file(run_dir, now=t0 + 10000L)
+  debug_assert(err2.is_none() && claimed2.has_snapshot, "claim handover 2")
+  reconcile_claimed_handover(db, claimed2)
+  let owner2 = wt_test_owner(dir)
+  owner2.active.set(k_claude, lsh_running("t-claude"))
+  owner2.active.set(k_codex, lsh_running("t-codex"))
+  let ev2 = lsh_events(dir, db)
+  restore_handed_live_now(owner2, ev2, claimed2)
+  claimed2.settle()
+
+  // Opening SSE stream on station 2 immediately delivers the restored steps and phase.
+  let sse_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let sse_out = match sse_r { Ok(m) => m; Err(e) => panic(e) }
+  let tok = ev2.open_local("live=" + k_claude + "&live=" + k_codex, None, sse_out)
+  debug_assert(tok > 0L, "open_local succeeded")
+  let opening = match sse_out.try_recv() { Ok(Some(s)) => s; _ => panic("expected opening SSE frame") }
+  debug_assert(opening.contains("\"type\":\"steps\"") && opening.contains("\"id\":\"bash-1\"") && opening.contains("\"tool\":\"Bash\"") && opening.contains("\"input\":\"cargo test --all\"") && opening.contains("\"startedAt\":1700000011000"), "opening SSE must include restored Bash step: " + opening)
+  debug_assert(opening.contains("\"id\":\"sub-1\"") && opening.contains("\"subagent\":true") && opening.contains("\"parent\":\"bash-1\""), "opening SSE must include restored subagent step: " + opening)
+  debug_assert(opening.contains("\"phase\":{\"phase\":\"working\",\"elapsedMs\":"), "opening SSE must include restored working phase: " + opening)
+  debug_assert(opening.contains("\"id\":\"think-1\"") && opening.contains("\"step\":\"thinking\""), "opening SSE must include restored Codex thinking step: " + opening)
+  ev2.gone_local(tok)
+  sse_out.release(w)
+
+  // Verify consecutive handover (station 2 -> station 3) before any new event arrives preserves steps and phase.
+  let exported2 = left_running(db, dir, t0 + 12000L, [(k_claude, r_claude, "")], handed, live_now=Some(ev2.live_now))
+  debug_assert(write_handover_file(run_dir, exported2).is_ok(), "write handover 2->3")
+  let (claimed3, err3) = claim_handover_file(run_dir, now=t0 + 15000L)
+  debug_assert(err3.is_none() && claimed3.has_snapshot, "claim handover 3")
+  let owner3 = wt_test_owner(dir)
+  owner3.active.set(k_claude, lsh_running("t-claude"))
+  let ev3 = lsh_events(dir, db)
+  restore_handed_live_now(owner3, ev3, claimed3)
+  claimed3.settle()
+  let msg3 = match ev3.live_now.get(k_claude) { Some(ln) => lsh_parse(ln.message(k_claude, t0 + 16000L)); None => panic("missing live_now on station 3") }
+  debug_assert(field(prop(msg3, "phase"), "phase") == "working", "phase preserved across 2nd restart")
+  match base_codec::json_get(prop(msg3, "phase"), "elapsedMs") {
+    Some(Num(ms, _)) => debug_assert(ms.to_int64() == 16000L, "elapsedMs preserved from t0 across 2 restarts: " + ms.to_string())
+    _ => panic("missing elapsedMs")
+  }
+
+  // Subsequent runner events update/retire restored steps cleanly via rebuilt step_index and main_model_count.
+  ev3.tell_live_at(k_claude, lsh_step_payload(k_claude, "{\"kind\":\"end\",\"id\":\"bash-1\"}"), t0 + 17000L)
+  let after_end = match ev3.live_now.get(k_claude) { Some(ln) => lsh_parse(ln.message(k_claude, t0 + 17500L)); None => panic("still has sub-1") }
+  match prop(after_end, "steps") {
+    Arr(xs) => debug_assert(xs.length() == 1 && field(xs[0], "id") == "sub-1", "end retired bash-1 leaving sub-1")
+    _ => panic("steps array")
+  }
+  // Phase transition on Codex session retires restored main-model thinking step via rebuilt main_model_count.
+  ev2.tell_live_at(k_codex, lsh_step_payload(k_codex, "{\"kind\":\"phase\",\"phase\":\"requesting\"}"), t0 + 18000L)
+  let codex_after = match ev2.live_now.get(k_codex) { Some(ln) => lsh_parse(ln.message(k_codex, t0 + 18500L)); None => panic("codex phase kept") }
+  match prop(codex_after, "steps") {
+    Arr(xs) => debug_assert(xs.length() == 0, "requesting phase retired restored main-model thinking step")
+    _ => panic("codex steps array")
+  }
+  ev3.end_live(k_claude)
+  debug_assert(!ev3.live_now.contains(k_claude), "end_live clears restored entry")
+  db.close()
+}
+
+test "live steps handover: settle_for_handover_at drains queued LiveEvent end/start before snapshot and ignores checklist/delta" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("lsh-settle-drain")
+  let run_dir = dir + "/run"
+  let runners_dir = run_dir + "/runners"
+  debug_assert(station_sys::mkdir_p(runners_dir), "mkdir runners")
+  let db = hr_open_db(dir)
+  let key = "chat:lsh-settle"
+  let rid = claude_runner(key)
+  let me = "{\"runner\":" + host_shim::pid().to_string() + "}"
+  debug_assert(station_sys::write_file_mode(runners_dir + "/" + rid + ".json", me.to_bytes(), 384, false), "seed runner")
+  lsh_seed_session(db, key, "claude", Some("t-settle"), 1L)
+
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(dir, admin)
+  let owner = wt_test_owner(dir)
+  owner.active.set(key, lsh_running("t-settle"))
+  let wbox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(2)
+  let wbox = match wbox_r { Ok(m) => m; Err(e) => panic(e) }
+  owner.warm.set(key, WarmRunner::{ id: rid, stamp: "st-1", signature: "sig", box: wbox, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
+
+  let ev = lsh_events(dir, db)
+  let t0 = 1700000020000L
+  ev.tell_live_at(key, lsh_step_payload(key, "{\"kind\":\"start\",\"id\":\"old-cmd\",\"step\":\"tool\",\"tool\":\"Bash\",\"input\":\"sleep 1\"}"), t0)
+
+  // Queue end(old-cmd), start(new-cmd), a plan checklist, and a text delta in the actor mailbox as the runner lets go.
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(tell_in_order(box, key, "t-settle", Request::LiveEvent(key, lsh_step_payload(key, "{\"kind\":\"end\",\"id\":\"old-cmd\"}"))), "enqueue end")
+  debug_assert(tell_in_order(box, key, "t-settle", Request::LiveEvent(key, lsh_step_payload(key, "{\"kind\":\"start\",\"id\":\"new-cmd\",\"step\":\"tool\",\"tool\":\"Read\",\"input\":\"README.md\"}"))), "enqueue start")
+  debug_assert(tell_in_order(box, key, "t-settle", Request::LiveEvent(key, lsh_step_payload(key, "{\"kind\":\"plan\",\"plan\":[{\"step\":\"a\",\"status\":\"in_progress\"}]}"))), "enqueue plan")
+  debug_assert(tell_in_order(box, key, "t-settle", Request::LiveEvent(key, lsh_step_payload(key, "{\"kind\":\"delta\",\"id\":\"new-cmd\",\"field\":\"text\",\"text\":\"hello\"}"))), "enqueue delta 1")
+  debug_assert(tell_in_order(box, key, "t-settle", Request::LiveEvent(key, lsh_step_payload(key, "{\"kind\":\"delta\",\"id\":\"new-cmd\",\"field\":\"text\",\"text\":\" world\"}"))), "enqueue delta 2")
+
+  let (handed, told) = settle_for_handover_at(None, engine, db, owner, box, fn() -> Int64 { t0 + 3000L }, wait_ms=20L, live_now=Some(ev.live_now))
+  debug_assert(handed.get(key) == Some("t-settle"), "turn handed over")
+  let exported = left_running(db, dir, t0 + 3000L, runner_keys(owner, told), handed, live_now=Some(ev.live_now))
+  debug_assert(write_handover_file(run_dir, exported).is_ok(), "write handover")
+
+  let (claimed, err) = claim_handover_file(run_dir, now=t0 + 4000L)
+  debug_assert(err.is_none() && claimed.has_snapshot, "claim")
+  match claimed.live_now.get(key) {
+    Some((tid, ln)) => {
+      debug_assert(tid == "t-settle", "turn id matches")
+      let msg = lsh_parse(ln.message(key, t0 + 4000L))
+      match prop(msg, "steps") {
+        Arr(xs) => {
+          debug_assert(xs.length() == 1, "expected only new-cmd (old-cmd retired during settle): " + ln.message(key, t0 + 4000L))
+          debug_assert(field(xs[0], "id") == "new-cmd" && field(xs[0], "tool") == "Read" && field(xs[0], "input") == "README.md", "new-cmd preserved")
+        }
+        _ => panic("expected steps array")
+      }
+    }
+    None => panic("missing live_now after settle drain")
+  }
+  claimed.settle()
+  box.release(w)
+  admin.release(w)
+  wbox.release(w)
+  db.close()
+}
+
+test "live steps handover: no zombie steps for unadopted, auto-resumed, compacting, or DB-closed reconciled turns" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("lsh-no-zombies")
+  let run_dir = dir + "/run"
+  let runners_dir = run_dir + "/runners"
+  debug_assert(station_sys::mkdir_p(runners_dir), "mkdir runners")
+  let db = hr_open_db(dir)
+  let k_unadopted = "chat:lsh-unadopted"
+  let k_resumed = "chat:lsh-resumed"
+  let k_closed = "chat:lsh-closed"
+  let k_compact = "chat:lsh-compact"
+  lsh_seed_session(db, k_unadopted, "claude", Some("t-unadopted"), 1L)
+  lsh_seed_session(db, k_resumed, "claude", Some("t-old"), 2L)
+  lsh_seed_session(db, k_closed, "claude", Some("t-closed"), 3L)
+  lsh_seed_session(db, k_compact, "claude", Some("t-compact"), 4L)
+
+  let me = "{\"runner\":" + host_shim::pid().to_string() + "}"
+  let runners : Array[(String, String, String)] = []
+  let handed : Map[String, String] = Map::new()
+  let compacting : Map[String, Bool] = Map::new()
+  let ev1 = lsh_events(dir, db)
+  let t0 = 1700000030000L
+  for pair in [(k_unadopted, "t-unadopted"), (k_resumed, "t-old"), (k_closed, "t-closed"), (k_compact, "t-compact")] {
+    let rid = claude_runner(pair.0)
+    debug_assert(station_sys::write_file_mode(runners_dir + "/" + rid + ".json", me.to_bytes(), 384, false), "seed runner")
+    runners.push((pair.0, rid, ""))
+    handed.set(pair.0, pair.1)
+    ev1.tell_live_at(pair.0, lsh_step_payload(pair.0, "{\"kind\":\"start\",\"id\":\"s-" + pair.1 + "\",\"step\":\"tool\",\"tool\":\"Bash\",\"input\":\"x\"}"), t0)
+  }
+  compacting.set(k_compact, true)
+
+  let exported = left_running(db, dir, t0 + 1000L, runners, handed, compacting~, live_now=Some(ev1.live_now))
+  debug_assert(write_handover_file(run_dir, exported).is_ok(), "write handover")
+
+  // Close t-closed in SQLite and open a newer t-newer before successor reconciles.
+  debug_assert(db.run("UPDATE turns SET ended_at=?1, outcome='completed' WHERE id='t-closed'", [base_codec::json_int64(t0 + 1500L)]).is_ok(), "close t-closed")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-newer',?1,3,'input',?2)", [base_codec::json_str(k_closed), base_codec::json_int64(t0 + 1600L)]).is_ok(), "open t-newer")
+
+  let (claimed, err) = claim_handover_file(run_dir, now=t0 + 2000L)
+  debug_assert(err.is_none() && claimed.has_snapshot, "claim")
+  debug_assert(!claimed.live_now.contains(k_compact), "compacting session has no liveSteps exported")
+  debug_assert(claimed.live_now.contains(k_closed), "pre-reconcile had k_closed")
+  reconcile_claimed_handover(db, claimed)
+  debug_assert(!claimed.live_now.contains(k_closed), "reconcile_claimed_handover must drop closed turn's live_now")
+  debug_assert(claimed.turns.get(k_closed) == Some("t-newer"), "reconcile rebound turn to t-newer")
+
+  let owner2 = wt_test_owner(dir)
+  // k_unadopted is NOT in owner2.active (runner died / cut off).
+  // k_resumed has a NEW auto-resumed turn id "t-new-resume" != "t-old".
+  owner2.active.set(k_resumed, lsh_running("t-new-resume"))
+  // k_closed has the newer turn "t-newer".
+  owner2.active.set(k_closed, lsh_running("t-newer"))
+  // Even if handed.live_now had a compact entry, restore_handed_live_now refuses compact runs.
+  let fake_ln = live_now_new()
+  let _ = fake_ln.take(lsh_parse("{\"kind\":\"start\",\"id\":\"c1\",\"step\":\"tool\",\"tool\":\"Bash\"}"), t0)
+  claimed.live_now.set(k_compact, ("t-compact", fake_ln))
+  owner2.active.set(k_compact, lsh_running("t-compact", compact=true))
+
+  let ev2 = lsh_events(dir, db)
+  restore_handed_live_now(owner2, ev2, claimed)
+  claimed.settle()
+  debug_assert(!ev2.live_now.contains(k_unadopted), "unadopted turn must not seed zombie steps")
+  debug_assert(!ev2.live_now.contains(k_resumed), "auto-resumed turn with new id must not inherit old turn steps")
+  debug_assert(!ev2.live_now.contains(k_closed), "closed reconciled turn must not seed steps")
+  debug_assert(!ev2.live_now.contains(k_compact), "compacting run must not seed steps")
+  db.close()
+}
+
+test "live steps handover: old->new compatibility, defensive bounds, dedup, brief_input truncation, and clock-rollback clamp" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("lsh-compat-bounds")
+  let run_dir = dir + "/run"
+  debug_assert(station_sys::mkdir_p(run_dir), "mkdir run")
+
+  // 1. old -> new: snapshot without liveSteps claims cleanly.
+  let old_snap = base_codec::json_obj([
+    ("key", base_codec::json_str("chat:old")),
+    ("runtime", base_codec::json_str("claude")),
+    ("agent", base_codec::json_null()),
+    ("turn", base_codec::json_obj([("id", base_codec::json_str("t-old"))])),
+    ("notices", base_codec::json_arr([])),
+  ])
+  debug_assert(write_handover_file(run_dir, [old_snap]).is_ok(), "write old handover")
+  let (claimed_old, err_old) = claim_handover_file(run_dir, now=1700000050000L)
+  debug_assert(err_old.is_none() && claimed_old.has_snapshot && claimed_old.turns.get("chat:old") == Some("t-old") && claimed_old.live_now.length() == 0, "old->new compatible")
+  claimed_old.settle()
+
+  // 2. Malformed, oversized (>64 steps), duplicate id, long input, and future timestamps fail open and clamp safely.
+  let many : Array[base_codec::Json] = []
+  for i in 0..<80 {
+    many.push(base_codec::json_obj([
+      ("id", base_codec::json_str("s-" + i.to_string())),
+      ("step", base_codec::json_str("tool")),
+      ("tool", base_codec::json_str("Bash")),
+      ("input", base_codec::json_str("cmd-" + i.to_string())),
+      ("startedAt", base_codec::json_int64(1700000000000L + i.to_int64())),
+    ]))
+  }
+  // Duplicate last id with oversized input and future startedAt; plus an invalid empty-id entry.
+  let long_in = StringBuilder::new()
+  for _ in 0..<250 { long_in.write_string("x") }
+  many.push(base_codec::json_obj([
+    ("id", base_codec::json_str("s-79")),
+    ("step", base_codec::json_str("tool")),
+    ("tool", base_codec::json_str("Bash")),
+    ("input", base_codec::json_str(long_in.to_string())),
+    ("startedAt", base_codec::json_int64(1700009999999L)),
+  ]))
+  many.push(base_codec::json_obj([("id", base_codec::json_str("")), ("step", base_codec::json_str("tool"))]))
+  let crafted = base_codec::json_obj([
+    ("key", base_codec::json_str("chat:crafted")),
+    ("runtime", base_codec::json_str("claude")),
+    ("agent", base_codec::json_null()),
+    ("turn", base_codec::json_obj([("id", base_codec::json_str("t-crafted"))])),
+    ("notices", base_codec::json_arr([])),
+    ("liveSteps", base_codec::json_obj([
+      ("steps", base_codec::json_arr(many)),
+      ("phase", base_codec::json_obj([("phase", base_codec::json_str("working")), ("at", base_codec::json_int64(1700009999999L))])),
+    ])),
+  ])
+  let bad_live = base_codec::json_obj([
+    ("key", base_codec::json_str("chat:bad")),
+    ("runtime", base_codec::json_str("claude")),
+    ("agent", base_codec::json_null()),
+    ("turn", base_codec::json_obj([("id", base_codec::json_str("t-bad"))])),
+    ("notices", base_codec::json_arr([])),
+    ("liveSteps", base_codec::json_str("not-an-object")),
+  ])
+  let now = 1700000050000L
+  debug_assert(write_handover_file(run_dir, [crafted, bad_live]).is_ok(), "write crafted handover")
+  let (claimed, err) = claim_handover_file(run_dir, now=now)
+  debug_assert(err.is_none() && claimed.has_snapshot, "crafted handover parses without failing")
+  debug_assert(!claimed.live_now.contains("chat:bad"), "non-object liveSteps ignored")
+  match claimed.live_now.get("chat:crafted") {
+    Some((_, ln)) => {
+      debug_assert(ln.steps.length() <= HANDOVER_LIVE_STEPS_MAX, "capped to HANDOVER_LIVE_STEPS_MAX: " + ln.steps.length().to_string())
+      let last = ln.steps[ln.steps.length() - 1]
+      debug_assert(field(last, "id") == "s-79", "kept latest steps including deduped s-79")
+      debug_assert(field(last, "input").length() == 250, "brief_input capped input length: " + field(last, "input").length().to_string())
+      match base_codec::json_get(last, "startedAt") {
+        Some(Num(t, _)) => debug_assert(t.to_int64() == now, "future startedAt clamped to now")
+        _ => panic("missing startedAt")
+      }
+      let msg = lsh_parse(ln.message("chat:crafted", now))
+      match base_codec::json_get(prop(msg, "phase"), "elapsedMs") {
+        Some(Num(ms, _)) => debug_assert(ms.to_int64() == 0L, "future phase.at clamped -> elapsedMs == 0")
+        _ => panic("missing phase elapsedMs")
+      }
+    }
+    None => panic("missing crafted live_now")
+  }
+  claimed.settle()
+}

@@ -1,0 +1,259 @@
+// A station burst's `chat` writes on real SQLite, every way a held row is read (alone, given, read for a batch,
+// read for a reprojection, read as it goes) and every way its put goes (inserted, the same, its order alone, marks and
+// its pin inherited, its JSON unreadable, replaced, targeted, its SSE told and taken): what is written and what is told
+// of each, said as one text (`cue_scenario`) that the rows told and kept fix, and that reads the same as before the
+// held row was read in place.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "views"
+import "wire"
+
+fn cue_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("chat upsert equiv: " + msg) }
+}
+
+fn cue_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => panic("bad fixture: " + text)
+  }
+}
+
+fn cue_opt(j : Option[base_codec::Json]) -> String {
+  match j { Some(v) => base_codec::json_stringify(v); None => "-" }
+}
+
+fn cue_count_row(r : Option[views::ListCountRow]) -> String {
+  match r {
+    None => "-"
+    Some(c) => {
+      let b = fn(v : Bool) -> String { if v { "1" } else { "0" } }
+      c.ord.to_string() + "/" + (match c.pinned_at { Some(p) => p.to_string(); None => "-" }) + "/" + c.project.unwrap_or("-") + "/" +
+      (match c.thread { Some(t) => t.to_string(); None => "-" }) + "/" + c.session.unwrap_or("-") + "/" + b(c.unread) + b(c.mine) + b(c.hidden) +
+      b(c.led) + b(c.watched) + b(c.run) + b(c.group_run) + b(c.waiting) + b(c.ask) + b(c.done) + b(c.alert) + b(c.active) + "/" +
+      c.old_tags.unwrap_or("-") + "/" + c.latest.to_string()
+    }
+  }
+}
+
+fn cue_counts(d : Option[views::ListCountDelta]) -> String {
+  match d { Some(x) => "{" + cue_count_row(x.old) + " -> " + cue_count_row(x.next) + "}"; None => "-" }
+}
+
+/// What a put says: its row as it was where something was written (no reader asks it of a row left as it was).
+fn cue_put(put : ChatPut) -> String {
+  let wrote = put.changed || put.chat_writes > 0
+  "put " + put.id + " a=" + put.archived.to_string() + " c=" + put.changed.to_string() + " w=" + put.chat_writes.to_string() +
+  " before=" + (if wrote { cue_opt(put.before) } else { "~" }) + " after=" + base_codec::json_stringify(put.after) + " counts=" + cue_counts(put.counts) + "\n"
+}
+
+fn cue_lines(lines : Array[String], f : (String) -> Bool) -> Array[String] {
+  let out : Array[String] = []
+  for l in lines { if f(l) { out.push(l) } }
+  out
+}
+
+fn cue_rows(db : sql::Sql) -> String {
+  let rows = match db.all("SELECT station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json, state, watched, waiting, made, hidden, led, title, archived_mark, archived_at, project, origin_thread FROM chat ORDER BY station, archived, id") {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic("read chat: " + e.message)
+  }
+  let out : Array[String] = []
+  for r in rows { out.push("row " + base_codec::json_stringify(base_codec::json_arr(r)) + "\n") }
+  match db.all("SELECT station, id, key FROM chat_row ORDER BY station, id") {
+    sql::SqlResult::Ok(rs) => {
+      for r in rs { out.push("kept " + base_codec::json_stringify(base_codec::json_arr(r)) + "\n") }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+  out.join("")
+}
+
+fn cue_in[T](core : ClientCore, f : (sql::Burst) -> sql::SqlResult[T]) -> T {
+  match sql::Burst::new(core.db).in_tx(f) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("burst: " + e.message)
+  }
+}
+
+fn cue_up(core : ClientCore, payload : String, place : Option[Double] = None, replace : Bool = false, need : views::CountRead = views::CountRead::Window(false)) -> ChatPut {
+  cue_in(core, fn(b : sql::Burst) -> sql::SqlResult[ChatPut] {
+    upsert_chat_change_in_burst(b, TS_ST, cue_json(payload), core.station_searches, place~, replace~, need_counts=need)
+  })
+}
+
+fn cue_raw(core : ClientCore, q : String) -> Unit {
+  match core.db.run(q) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("raw: " + q + ": " + e.message)
+  }
+}
+
+fn cue_told(told : Array[RowTold]) -> String {
+  let out : Array[String] = []
+  for t in told { out.push("told " + t.id + " before=" + cue_opt(t.before) + " after=" + cue_opt(t.after) + " counts=" + cue_counts(t.counts) + "\n") }
+  told.clear()
+  out.join("")
+}
+
+/// Every way of a put, said as one text: the puts, the rows told and the rows kept after each step.
+fn cue_scenario(core : ClientCore) -> String {
+  let out : Array[String] = []
+  // (alone: inserted, the same, its order alone)
+  let first = "{\"id\":\"c1\",\"title\":\"one\",\"lastActiveAt\":100,\"thread\":1,\"session\":\"c1\",\"mine\":true,\"hidden\":true,\"muted\":true,\"kept\":true,\"project\":\"P\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}]}"
+  out.push(cue_put(cue_up(core, first)))
+  out.push(cue_put(cue_up(core, first)))
+  out.push(cue_put(cue_up(core, first, place=Some(5.0))))
+  out.push(cue_rows(core.db))
+  // (marks and its pin inherited from what is kept)
+  cue_raw(core, "UPDATE chat SET pinned_at = 77 WHERE id = 'c1'")
+  out.push(cue_put(cue_up(core, "{\"id\":\"c1\",\"title\":\"one bis\",\"lastActiveAt\":110,\"thread\":1,\"session\":\"c1\",\"project\":\"P\",\"agents\":[]}")))
+  out.push(cue_put(cue_up(core, "{\"id\":\"c1\",\"title\":\"one ter\",\"lastActiveAt\":120,\"thread\":1,\"session\":\"c1\",\"project\":\"P\",\"hidden\":false,\"pinned\":null,\"agents\":[]}")))
+  out.push(cue_rows(core.db))
+  // (its JSON unreadable: no mark nor pin taken of it, its columns still)
+  // (a JSON no trigger lets be kept, given as its row)
+  let bad = [base_codec::json_int(0), base_codec::json_null(), base_codec::json_int(1), base_codec::json_int(88), base_codec::json_int(0), base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str("{bad"), base_codec::json_null()]
+  out.push(cue_put(cue_in(core, fn(b : sql::Burst) -> sql::SqlResult[ChatPut] {
+    upsert_chat_change_in_burst(b, TS_ST, cue_json("{\"id\":\"c1\",\"title\":\"one again\",\"lastActiveAt\":130,\"thread\":1,\"session\":\"c1\",\"project\":\"P\",\"agents\":[]}"), core.station_searches, prior=Some(bad), need_counts=views::CountRead::Window(false))
+  })))
+  cue_raw(core, "UPDATE chat SET json = 'null', pinned_at = 99, made = 0 WHERE id = 'c1'")
+  out.push(cue_put(cue_up(core, "{\"id\":\"c1\",\"title\":\"one null\",\"lastActiveAt\":131,\"thread\":1,\"session\":\"c1\",\"project\":\"P\",\"agents\":[]}")))
+  out.push(cue_rows(core.db))
+  // (targeted: its time alone, its unread alone, its state alone, then its title)
+  out.push(cue_put(cue_up(core, "{\"id\":\"c1\",\"title\":\"one null\",\"lastActiveAt\":140,\"thread\":1,\"session\":\"c1\",\"project\":\"P\",\"agents\":[]}")))
+  out.push(cue_put(cue_up(core, "{\"id\":\"c1\",\"title\":\"one null\",\"lastActiveAt\":140,\"thread\":1,\"session\":\"c1\",\"project\":\"P\",\"unread\":true,\"agents\":[]}")))
+  out.push(cue_put(cue_up(core, "{\"id\":\"c1\",\"title\":\"one null\",\"lastActiveAt\":140,\"thread\":1,\"session\":\"c1\",\"project\":\"P\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}]}")))
+  out.push(cue_put(cue_up(core, "{\"id\":\"c1\",\"title\":\"renamed\",\"lastActiveAt\":140,\"thread\":1,\"session\":\"c1\",\"project\":\"P\",\"agents\":[]}", need=views::CountRead::TagWindow)))
+  out.push(cue_rows(core.db))
+  // (replaced: archived, then archived again the same)
+  let gone = "{\"id\":\"c1\",\"title\":\"renamed\",\"lastActiveAt\":140,\"thread\":1,\"session\":\"c1\",\"archived\":{\"at\":150}}"
+  out.push(cue_put(cue_up(core, gone, replace=true)))
+  out.push(cue_put(cue_up(core, gone, replace=true)))
+  // (given as its JSON row, as `prior` gives it)
+  out.push(cue_put(cue_in(core, fn(b : sql::Burst) -> sql::SqlResult[ChatPut] {
+    let prior = match b.all("SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL FROM chat WHERE station = ? AND archived = 0 AND id = 'c1'", params=[base_codec::json_str(TS_ST)]) {
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(rows[0]) } else { None }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    upsert_chat_change_in_burst(b, TS_ST, cue_json("{\"id\":\"c1\",\"title\":\"given\",\"lastActiveAt\":160,\"agents\":[]}"), core.station_searches, prior~, need_counts=views::CountRead::Skip)
+  })))
+  out.push(cue_rows(core.db))
+  // (read for a batch: one held, one new, one archived; each count read)
+  for need in [views::CountRead::Flags(true), views::CountRead::Project(false), views::CountRead::Window(true), views::CountRead::TagWindow] {
+    core.events.count_read = Some(fn(_st : String) -> views::CountRead { need })
+    core.events.rows_told_clear()
+    let items = [
+      cue_json("{\"id\":\"c1\",\"title\":\"batched\",\"lastActiveAt\":170,\"thread\":1,\"session\":\"c1\",\"agents\":[]}"),
+      cue_json("{\"id\":\"c2\",\"title\":\"two\",\"lastActiveAt\":171,\"session\":\"s2\",\"unread\":true,\"mine\":true,\"agents\":[]}"),
+      cue_json("{\"id\":\"c1\",\"title\":\"batched gone\",\"lastActiveAt\":172,\"archived\":{\"at\":172}}"),
+    ]
+    let puts = cue_in(core, fn(b : sql::Burst) -> sql::SqlResult[Array[ChatPut]] {
+      let known = match core.events.chat_rows_known_in_burst(b, items) {
+        sql::SqlResult::Ok(k) => k
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      let done : Array[ChatPut] = []
+      for item in items {
+        match upsert_chat_change_in_burst(b, TS_ST, item, core.station_searches, known=Some(known), need_counts=core.events.old_columns()) {
+          sql::SqlResult::Ok(p) => done.push(p)
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+      }
+      sql::SqlResult::Ok(done)
+    })
+    for p in puts { out.push(cue_put(p)) }
+  }
+  out.push(cue_rows(core.db))
+  out.join("")
+}
+
+/// A station's shared rows told, marked, reprojected whole and by thread, and taken, each told as it goes.
+fn cue_shared_scenario(core : ClientCore) -> String {
+  let events = core.events
+  let told : Array[RowTold] = []
+  events.set_on_rows_changed(fn(_st, rows, _first) -> Unit { for row in rows { told.push(row) } })
+  let out : Array[String] = []
+  let ev = fn(name : String, data : String) -> wire::Event { wire::Event::{ name, id: None, data } }
+  for need in [views::CountRead::Skip, views::CountRead::Window(false)] {
+    events.count_read = Some(fn(_ : String) -> views::CountRead { need })
+    let rows = [
+      ev("chat-shared", "{\"id\":\"s1\",\"mineOf\":[],\"lastActiveAt\":200,\"thread\":7,\"session\":\"s1\",\"agents\":[]}"),
+      ev("chat-shared", "{\"id\":\"s2\",\"mineOf\":[],\"lastActiveAt\":210,\"thread\":8,\"session\":\"s2\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}]}"),
+    ]
+    cue_must(events.apply_sse_batch(rows) is sql::SqlResult::Ok(_), "shared rows written")
+    out.push(cue_told(told))
+    // (the same again: nothing told)
+    cue_must(events.apply_sse_batch(rows) is sql::SqlResult::Ok(_), "shared rows again")
+    out.push(cue_told(told))
+    cue_raw(core, "INSERT OR REPLACE INTO shared_mark (station, kind, k, v) VALUES ('" + TS_ST + "', 'pin', 's1', '123'), ('" + TS_ST + "', 'hidden', '7', '1'), ('" + TS_ST + "', 'read', '8', '5'), ('" + TS_ST + "', 'muted', '8', '1')")
+    cue_in(core, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      events.rows_told_clear()
+      let affected : Array[String] = []
+      match events.reproject_shared_marks_in_burst(b, true, [], [], [], true, true, affected, Map::new()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      events.take_rows_told(false)
+      out.push("whole " + affected.join(",") + "\n")
+      sql::SqlResult::Ok(())
+    })
+    out.push(cue_told(told))
+    cue_raw(core, "UPDATE shared_mark SET v = '0' WHERE kind = 'hidden'")
+    cue_raw(core, "DELETE FROM shared_mark WHERE kind = 'pin'")
+    cue_in(core, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      events.rows_told_clear()
+      let affected : Array[String] = []
+      match events.reproject_shared_marks_in_burst(b, false, ["s2"], [7], [], true, false, affected, Map::new()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      events.take_rows_told(false)
+      out.push("scoped " + affected.join(",") + "\n")
+      sql::SqlResult::Ok(())
+    })
+    out.push(cue_told(told))
+    out.push(cue_rows(core.db))
+    cue_must(events.apply_sse_batch([ev("chat-shared-removed", "{\"id\":\"s1\"}"), ev("chat-shared-removed", "{\"id\":\"s2\"}")]) is sql::SqlResult::Ok(_), "shared rows taken")
+    out.push(cue_told(told))
+    cue_raw(core, "DELETE FROM shared_mark")
+    out.push(cue_rows(core.db))
+  }
+  out.join("")
+}
+
+test "chat upsert equiv: every way of a put, alone, given and batched, says what it wrote and what it was" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "cue-puts")
+  let said = cue_scenario(core)
+  let lines = said.split("\n")
+  // (inserted; the same: nothing written; its order alone: written, what it was said, the window's counts moved)
+  cue_must(lines[0].starts_with("put c1 a=false c=true w=1 before=- "), "inserted: " + lines[0])
+  cue_must(lines[1].starts_with("put c1 a=false c=false w=0 before=~ "), "the same: " + lines[1])
+  cue_must(lines[2].starts_with("put c1 a=false c=true w=1 before={") && lines[2].contains(" -> 5/"), "its order alone: " + lines[2])
+  // (marks inherited from the JSON kept, its pin from its column)
+  let inherit = cue_lines(lines, fn(l : String) -> Bool { l.contains("after={\"id\":\"c1\",\"title\":\"one bis\"") && l.starts_with("put ") })
+  cue_must(inherit.length() == 1 && inherit[0].contains("\"hidden\":true,\"muted\":true,\"kept\":true,\"pinned\":77"), "inherited: " + inherit[0])
+  // (an unreadable JSON gives no mark nor pin, though its pin column stays; a JSON `null` gives its pin)
+  let bad = cue_lines(lines, fn(l : String) -> Bool { l.contains("after={\"id\":\"c1\",\"title\":\"one again\"") && l.starts_with("put ") })
+  cue_must(bad.length() == 1 && bad[0].contains(" before=- ") && !bad[0].contains("\"pinned\"") && !bad[0].contains("\"hidden\""), "unreadable: " + bad[0])
+  let nul = cue_lines(lines, fn(l : String) -> Bool { l.contains("after={\"id\":\"c1\",\"title\":\"one null\",\"lastActiveAt\":131") && l.starts_with("put ") })
+  cue_must(nul.length() == 1 && nul[0].contains(" before=null ") && nul[0].contains("\"pinned\":99"), "null: " + nul[0])
+  cue_must(said.contains("\"batched gone\"") && said.contains("put c2 a=false c=true w=1 before=- "), "batched")
+  s.dispose()
+}
+
+test "chat upsert equiv: shared rows told, reprojected whole and by thread, and taken, tell what they were" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "cue-shared")
+  let said = cue_shared_scenario(core)
+  // (reprojected: the pin and hidden marks taken in, each row told with what it was; by thread: the marks let go)
+  cue_must(said.contains("whole s1,s2\n") || said.contains("whole s2,s1\n"), "whole: " + said)
+  cue_must(said.contains("\"pinned\":123"), "pinned")
+  cue_must(said.contains("scoped s1,s2\n") || said.contains("scoped s2,s1\n") || said.contains("scoped s1\n") || said.contains("scoped s2\n"), "scoped")
+  cue_must(said.contains("told s1 before={") && said.contains(" after=- counts="), "taken: told gone with what it was")
+  s.dispose()
+}

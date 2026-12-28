@@ -7,13 +7,14 @@ import "sfbase"
 // Chat.kt AskDismiss, ArchiveUnder, archiveChat; LoginCards.kt; AppState.kt act, isDoing). The
 // chat's sheets (sheets.mbt) are the library's presenters'. What is done is said to
 // the core as the Android app says it, under way on its button (a spinner), said in a toast when it could not be;
-// nothing with MBUI_READONLY=1.
+// nothing with STILLFAIL_READONLY=1.
 
 ///|
 /// What this slice keeps while the app runs.
 struct Decide {
   gone : collections::OrderedMap[String, Bool]
-  letters_held : collections::OrderedMap[String, Double]
+  letters_held : collections::OrderedMap[String, (String, Double)]
+  history_held : collections::OrderedMap[String, String]
   mut job_tab : Int
   opened : sf::LiveMap[String, Bool]
 }
@@ -26,6 +27,7 @@ struct Decide {
 fn decide_reset() -> Unit {
   dui.gone.clear()
   dui.letters_held.clear()
+  dui.history_held.clear()
   dui.job_tab = 0
   history_tab.set(0)
   dui.opened.clear(loc="src/sfapp/decide.pion@stillfail")
@@ -34,14 +36,39 @@ fn decide_reset() -> Unit {
 }
 
 ///|
-/// The chat into the archive (its bar's 归档, the one under its last 做完了, its sheet's): Home at
+/// Resolve and remember the station owning agent `key`'s history while its page is open (only once the chat view has loaded).
+fn history_station_of(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> String {
+  let k = r.station + "\u{1}" + key
+  match collections::ordered_map_get_mapkey(dui.history_held, k) {
+    Some(st) => st
+    Option::None =>
+    match signals::untracked(fn() { sfbase::chat_view_now(src, r) }) {
+      Some(v) => {
+        let st = sfbase::chat_thread_station(r, v)
+        dui.history_held.set(k, st)
+        st
+      }
+      Option::None => r.station
+    }
+  }
+}
+
+///|
+/// The chat into the archive (its bar's 归档, the one under its last 做完了, its sheet's): back to the route under it at
 /// once, the chat gone from the list (the core's), said at once by its title, or why not.
 fn archive_chat(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView) -> Unit {
-  home()
+  // (going to another station: read only till it is there, nothing left the page for)
+  if v.moving is Some(_) {
+    sfbase::moving_refused_said()
+    return
+  }
+  guard !sfbase::chat_moving_refused(src, r) else { return }
+  close_overlays()
+  sfbase::leave_chat_back(r)
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session)), ("archived", codec::Json::True)])
   match v.thread {
-    Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
-    Option::None => ()
+    Some(th) if !v.thread_moved => p.set("thread", codec::Json::Number(th, Option::None))
+    _ => ()
   }
   sfbase::act(src, sfbase::tr("android-chat.archive.verb"), "archive/" + r.station + "/" + r.session, "chat.archive", codec::Json::Object(p), done=sf::t("web-main.chat.archivedNamed", args=[("title", v.title)]), done_action=sfbase::tr("android-chat.archived.undo"), done_run=sfbase::archive_undo(src, p), at_once=true)
 }

@@ -1,31 +1,22 @@
 import "base_codec"
+import "host_mesh"
 import "station_sys"
 
-// Station `beta` feature gating and graduated overview capabilities (mirrors `station/src/features.ts`).
+// The station's features its overview says: its `beta` ones that are on here (host_mesh `feature_on_channel`) and those
+// graduated since (mirrors `station/src/features.ts`).
 
-struct StationFeatureSpec {
-  id : String
-  stage : String
-  station : Bool
-}
-
-// Node's (features.ts `GRADUATED_SAID`), and `scheduling`, which this host alone serves (GET/PUT /scheduling/policy,
-// /scheduling/explain and the rest: scheduling_door.pion), so an app hides the scheduler where a station has none.
-let GRADUATED_SAID : Array[String] = ["terminal", "projects", "stationMove", "scheduling"]
-
-fn default_station_feature_registry() -> Array[StationFeatureSpec] {
-  [
-    StationFeatureSpec::{ id: "board", stage: "experimental", station: false },
-    StationFeatureSpec::{ id: "selectionIntent", stage: "experimental", station: false },
-    StationFeatureSpec::{ id: "cmdQuote", stage: "experimental", station: false },
-    StationFeatureSpec::{ id: "plugins", stage: "experimental", station: false },
-    StationFeatureSpec::{ id: "rateOverlay", stage: "experimental", station: false },
-    StationFeatureSpec::{ id: "commaLook", stage: "experimental", station: false },
-    StationFeatureSpec::{ id: "winTextPolish", stage: "experimental", station: false },
-    StationFeatureSpec::{ id: "backupSlowTiming", stage: "beta", station: false },
-    StationFeatureSpec::{ id: "stationBackupSlowTiming", stage: "beta", station: true },
-  ]
-}
+// Node's (features.ts `GRADUATED_SAID`), plus `scheduling` (`scheduling_door.pion`), `schedulingPropose` (its agents
+// can propose a scheduling policy: `scheduling_tool.pion`) and `plugins` (`plugins_door.pion`),
+// which this host alone serves, so an app skips stations that have none, and `lightMove`: POST /move heeds `files`
+// "without", which any other station would take for a move of the files. `chatModelHandoff`: `POST
+// /sessions/:key/handoff` takes `settings` (`switch_station.pion`); one from before would move the chat and drop them.
+// `authActions`: `session.retry` and `session.reassign` accept `auth:` failures (`turns.pion`, `session_actions.pion`);
+// older stations return 409 or silently no-op, so clients mark those notice actions only where this is listed.
+// `moveSkipModules`: POST /move and `station_move` honor `skipModules` on whole-station moves (`move.pion`);
+// older stations ignore unknown fields and would move skipped accounts anyway, so clients hide module selection without it.
+// `retryWaiting`: `session.retry` on a turn that waits for the station's own retry tries it now (`retry_wait_now`); older
+// stations refuse it with 409, so clients offer it only where this is listed.
+let GRADUATED_SAID : ImmArray[String] = ["terminal", "projects", "folders", "stationMove", "scheduling", "schedulingPropose", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff", "authActions", "moveSkipModules", "retryWaiting"]
 
 fn effective_station_channel(cfg : base_codec::Json, app : String) -> String {
   let given = field(cfg, "updateChannel").trim()
@@ -42,25 +33,15 @@ fn effective_station_channel(cfg : base_codec::Json, app : String) -> String {
   "stable"
 }
 
-fn feature_on_channel(id : String, channel : String, registry : Array[StationFeatureSpec]) -> Bool {
-  if channel != "beta" { return false }
-  for spec in registry {
-    if spec.id == id {
-      return spec.stage == "beta" && spec.station
-    }
-  }
-  false
+fn station_feature_in(id : String, cfg : base_codec::Json, app : String, registry : Array[host_mesh::StationFeatureSpec]) -> Bool {
+  host_mesh::feature_on_channel(id, effective_station_channel(cfg, app), registry)
 }
 
-fn station_feature_in(id : String, cfg : base_codec::Json, app : String, registry : Array[StationFeatureSpec]) -> Bool {
-  feature_on_channel(id, effective_station_channel(cfg, app), registry)
-}
-
-fn station_features_in(cfg : base_codec::Json, app : String, registry : Array[StationFeatureSpec]) -> Array[String] {
+fn station_features_in(cfg : base_codec::Json, app : String, registry : Array[host_mesh::StationFeatureSpec]) -> Array[String] {
   let out : Array[String] = []
   let ch = effective_station_channel(cfg, app)
   for spec in registry {
-    if spec.station && feature_on_channel(spec.id, ch, registry) {
+    if spec.station && host_mesh::feature_on_channel(spec.id, ch, registry) {
       out.push(spec.id)
     }
   }
@@ -70,9 +51,26 @@ fn station_features_in(cfg : base_codec::Json, app : String, registry : Array[St
   out
 }
 
+/// What a station the desktop app carries and runs itself says among its features: gone from its workspace as that app
+/// is, it is asked about before anyone else is let in (`settings` run_more.pion).
+let APP_CARRIED : String = "appCarried"
+
+/// Whether the release at `app` is one the app here carried (`<data>/bundled/<build>`, station_own.h), never an
+/// installer's.
+fn app_carried(app : String, data : String) -> Bool {
+  data != "" && app.replace("\\", "/").starts_with(data.replace("\\", "/") + "/bundled/")
+}
+
+fn station_features_said(cfg : base_codec::Json, app : String, data : String) -> base_codec::Json {
+  match station_features_json(cfg, app) {
+    Arr(xs) if app_carried(app, data) => { xs.push(base_codec::json_str(APP_CARRIED)); base_codec::json_arr(xs) }
+    said => said
+  }
+}
+
 fn station_features_json(cfg : base_codec::Json, app : String) -> base_codec::Json {
   let items : Array[base_codec::Json] = []
-  for f in station_features_in(cfg, app, default_station_feature_registry()) {
+  for f in station_features_in(cfg, app, host_mesh::default_station_feature_registry()) {
     items.push(base_codec::json_str(f))
   }
   base_codec::json_arr(items)

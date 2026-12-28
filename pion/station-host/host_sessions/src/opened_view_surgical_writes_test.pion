@@ -1,0 +1,275 @@
+// Adversarial tests for Wave 71 surgical opened_view write invalidation:
+// - sql_db::Db::all_opened_view_sessions (0 rows, multi-row, missing key, >64 rows, autocommit barrier, tx commit/rollback, invalid SQL)
+// - sql_db::Db::run_opened_view_parent (valid parent unbind, restricted column fallback to All)
+// - End-to-end production writers with 1,500 cached unrelated sessions:
+//   archive_session, unarchive_session, host_upkeep::show_session, connects_live restore,
+//   group_live unarchive, member_session_title, peer_chat_writes, retitle_remote, parent unbind.
+
+import "base_codec"
+import "host_upkeep"
+import "readops_chats"
+import "readops_core"
+import "sql_db"
+import "station_store"
+
+fn ovs_seed_1500(w : World, tag : String) -> (sql_db::Db, Array[String]) {
+  readops_chats::clear_opened_view_cache()
+  let db = ovl_full_db(w, tag)
+  let keys : Array[String] = []
+  let ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<1500 {
+      let k = "u-sess-" + i.to_string()
+      keys.push(k)
+      let _ = t.run(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,archived_at) VALUES(?1,'chat',?1,'claude','cc','/w',?1,1000,1000,'w',?2,NULL)",
+        [base_codec::json_str(k), base_codec::json_str("Unrelated " + i.to_string())],
+      )?
+    }
+    // Warm parent + children for surgical tests
+    for pair in [
+      ("p-main", "Parent Main"),
+      ("c-main", "Child Main"),
+      ("c-main-2", "Child Main 2"),
+      ("p-unbind", "Parent Unbind"),
+      ("c-unbind", "Child Unbind"),
+      ("p-retitle", "Parent Retitle"),
+      ("p-conv-a", "Conv A"),
+      ("p-conv-b", "Conv B"),
+    ] {
+      let _ = t.run(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,archived_at) VALUES(?1,'chat',?1,'claude','cc','/w',?1,1000,1000,'w',?2,NULL)",
+        [base_codec::json_str(pair.0), base_codec::json_str(pair.1)],
+      )?
+    }
+    let _ = t.run("UPDATE sessions SET conv = 'p-conv-a' WHERE key IN ('p-conv-a', 'p-conv-b')", [])?
+    let _ = t.run(
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','c-main','','p-main','k-c-main',NULL,'need_human',100,NULL,1)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','c-main-2','','p-main','k-c-main-2',NULL,'all_done',101,NULL,1)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','c-unbind','','p-unbind','k-c-unbind',NULL,'need_human',102,NULL,1)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('st-rem','c-rem-1','','p-retitle','k-c-rem-1','Old Remote','need_human',103,NULL,1)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','p-conv-b','','p-conv-a','k-conv-b',NULL,'need_human',104,NULL,1)",
+      [],
+    )?
+    Ok(())
+  })
+  debug_assert(ok.is_ok(), "seed 1500 failed")
+  (db, keys)
+}
+
+fn ovs_count_opened_view_of(db : sql_db::Db, body : () -> Unit) -> Int {
+  let mut hits = 0
+  db.set_query_observer(Some(fn(s : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s == readops_core::OPENED_VIEW_OF_SQL || s == readops_core::OPENED_VIEW_OF_ARCHIVED_KEY_SQL { hits += 1 }
+  }))
+  body()
+  db.set_query_observer(None)
+  hits
+}
+
+test "opened_view_surgical: all_opened_view_sessions real SQLite semantics (0 rows, multi-row, missing key, >64, autocommit, tx rollback, invalid SQL)" (w : World) {
+  let (db, unrelated) = ovs_seed_1500(w, "ovs-all-sessions")
+  let all_keys : Array[String] = ["p-conv-a", "p-conv-b"]
+  for k in unrelated { all_keys.push(k) }
+  debug_assert(ovc_agrees(db, Some(all_keys), OVC_NOW, "cold") == 2, "cold fill")
+  debug_assert(ovc_agrees(db, Some(unrelated), OVC_NOW + 1L, "unrelated warm") == 0, "unrelated warm")
+
+  // 1. 0 rows returned in tx: ring seq does not advance, 0 SQL on unrelated
+  let seq0 = sql_db::opened_view_told_seq()
+  let r0 = db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    let rows = t.all_opened_view_sessions("UPDATE sessions SET archived_at = ?1 WHERE key = ?2 RETURNING key", [sql_db::int64_to_json(9000L), base_codec::json_str("no-such-key")], true)?
+    Ok(rows.length())
+  })
+  debug_assert(match r0 { Ok(0) => true; _ => false }, "0 rows returned")
+  debug_assert(sql_db::opened_view_told_seq() == seq0, "0 rows in tx must not advance ring seq")
+  debug_assert(ovs_count_opened_view_of(db, fn() -> Unit { let _ = ovc_ask(db, Some(unrelated), OVC_NOW + 2L) }) == 0, "unrelated 0 SQL after 0-row update")
+
+  // 2. Autocommit multi-row RETURNING key: exact keys invalidated, unrelated 0 SQL
+  let seq1 = sql_db::opened_view_told_seq()
+  let r_auto = db.all_opened_view_sessions(
+    "UPDATE sessions SET archived_at = ?1 WHERE key IN ('p-conv-a', 'p-conv-b') RETURNING key",
+    [sql_db::int64_to_json(9001L)],
+    true,
+  )
+  debug_assert(match r_auto { Ok(rows) => rows.length() == 2; Err(_) => false }, "autocommit 2 rows")
+  debug_assert(!sql_db::opened_view_committing(), "autocommit barrier released")
+  debug_assert(sql_db::opened_view_touched_since(seq1).is_some(), "autocommit recorded surgical touches")
+  debug_assert(ovs_count_opened_view_of(db, fn() -> Unit { let _ = ovc_ask(db, Some(unrelated), OVC_NOW + 3L) }) == 0, "unrelated 1500 stay 0 SQL after autocommit multi-row")
+  let _ = ovc_agrees(db, Some(["p-conv-a", "p-conv-b"]), OVC_NOW + 3L, "mutated conv visible at 0ms")
+
+  // 3. Transaction rollback isolation: rolled back update does not corrupt state
+  let rb = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.all_opened_view_sessions("UPDATE sessions SET archived_at = NULL WHERE key = 'p-conv-b' RETURNING key", [], true)?
+    Err(sql_db::sql_error(1, "intentional rollback"))
+  })
+  debug_assert(rb.is_err(), "tx rolled back")
+  let _ = ovc_agrees(db, Some(["p-conv-a", "p-conv-b"]), OVC_NOW + 4L, "agrees after rollback")
+  let _ = ovc_agrees(db, Some(unrelated), OVC_NOW + 5L, "rewarm unrelated")
+
+  // 4. Missing key column degrades conservatively to All
+  let seq_miss = sql_db::opened_view_told_seq()
+  let r_miss = db.all_opened_view_sessions(
+    "UPDATE sessions SET archived_at = NULL WHERE key = 'p-conv-b' RETURNING title",
+    [],
+    true,
+  )
+  debug_assert(match r_miss { Ok(rows) => rows.length() == 1; Err(_) => false }, "missing key query ran")
+  debug_assert(sql_db::opened_view_touched_since(seq_miss).is_none(), "missing key column must degrade to All")
+  let _ = ovc_agrees(db, Some(all_keys), OVC_NOW + 6L, "refilled after missing key All")
+
+  // 5. >64 returned rows degrades conservatively to All
+  let seq_over = sql_db::opened_view_told_seq()
+  let r_over = db.all_opened_view_sessions(
+    "UPDATE sessions SET archived_at = ?1 WHERE key LIKE 'u-sess-1%' RETURNING key",
+    [sql_db::int64_to_json(9002L)],
+    true,
+  )
+  debug_assert(match r_over { Ok(rows) => rows.length() > sql_db::OPENED_VIEW_TOUCHES_MOST; Err(_) => false }, ">64 rows returned")
+  debug_assert(sql_db::opened_view_touched_since(seq_over).is_none(), ">64 rows must degrade to All")
+  let _ = ovc_agrees(db, Some(all_keys), OVC_NOW + 7L, "refilled after >64 All")
+
+  // 6. Invalid SQL (archived_at with affects_waiting=false) degrades conservatively to All
+  let seq_inv = sql_db::opened_view_told_seq()
+  let r_inv = db.all_opened_view_sessions(
+    "UPDATE sessions SET archived_at = NULL WHERE key = 'p-conv-a' RETURNING key",
+    [],
+    false,
+  )
+  debug_assert(r_inv.is_ok(), "invalid affects_waiting still executes")
+  debug_assert(sql_db::opened_view_touched_since(seq_inv).is_none(), "archived_at with affects_waiting=false must degrade to All")
+
+  db.close()
+}
+
+test "opened_view_surgical: production writers keep 1500 unrelated sessions at 0 SQL and reflect mutations at 0ms" (w : World) {
+  let (db, unrelated) = ovs_seed_1500(w, "ovs-prod-writers")
+  let watched : Array[String] = ["p-main", "c-main", "c-main-2", "p-unbind", "c-unbind", "p-retitle", "p-conv-a", "p-conv-b"]
+  let all_keys : Array[String] = []
+  for k in watched { all_keys.push(k) }
+  for k in unrelated { all_keys.push(k) }
+
+  // Warm cache for all keys + waiting_led_all
+  debug_assert(ovc_agrees(db, Some(all_keys), OVC_NOW, "cold all") == 2, "cold fill")
+  let wl0 = match readops_chats::waiting_led_all_at(db, OVC_NOW) { Ok(v) => v; Err(_) => panic("wl0") }
+  debug_assert(wl0.contains("p-main") && wl0.contains("p-unbind") && wl0.contains("p-retitle"), "waiting_led_all seeded")
+
+  // A. station_store::archive_session on c-main
+  debug_assert(station_store::archive_session(db, "c-main", 5000L).is_ok(), "archive_session")
+  debug_assert(ovs_count_opened_view_of(db, fn() -> Unit { let _ = ovc_ask(db, Some(unrelated), OVC_NOW + 1L) }) == 0, "archive_session: 1500 unrelated stay 0 OPENED_VIEW_OF_SQL")
+  let _ = ovc_agrees(db, Some(["p-main", "c-main"]), OVC_NOW + 1L, "archive_session 0ms visible")
+  debug_assert(ovc_ask(db, Some(["p-main"]), OVC_NOW + 1L).1.contains("\"archived\":true"), "archive_session marks child archived:true on parent opened")
+  let wl_arch = match readops_chats::waiting_led_all_at(db, OVC_NOW + 1L) { Ok(v) => v; Err(_) => panic("wl_arch") }
+  debug_assert(!wl_arch.contains("p-main"), "p-main drops from waiting_led_all at 0ms after c-main archived")
+
+  // B. station_store::unarchive_session on c-main
+  debug_assert(station_store::unarchive_session(db, "c-main", shown_at=Some(5001L)).is_ok(), "unarchive_session")
+  debug_assert(ovs_count_opened_view_of(db, fn() -> Unit { let _ = ovc_ask(db, Some(unrelated), OVC_NOW + 2L) }) == 0, "unarchive_session: 1500 unrelated stay 0 OPENED_VIEW_OF_SQL")
+  let _ = ovc_agrees(db, Some(["p-main", "c-main"]), OVC_NOW + 2L, "unarchive_session 0ms visible")
+  debug_assert(!ovc_ask(db, Some(["p-main"]), OVC_NOW + 2L).1.contains("\"archived\":true"), "unarchive_session clears child archived:true on parent opened")
+  let wl_unarch = match readops_chats::waiting_led_all_at(db, OVC_NOW + 2L) { Ok(v) => v; Err(_) => panic("wl_unarch") }
+  debug_assert(wl_unarch.contains("p-main"), "p-main restored in waiting_led_all at 0ms")
+
+  // C. host_upkeep::show_session on archived c-main
+  debug_assert(station_store::archive_session(db, "c-main", 5002L).is_ok(), "re-archive for show_session")
+  let _ = ovc_agrees(db, Some(["p-main", "c-main"]), OVC_NOW + 3L, "rewarm before show_session")
+  debug_assert(host_upkeep::show_session(db, "c-main", 5003L).is_ok(), "show_session")
+  debug_assert(ovs_count_opened_view_of(db, fn() -> Unit { let _ = ovc_ask(db, Some(unrelated), OVC_NOW + 4L) }) == 0, "show_session: 1500 unrelated stay 0 OPENED_VIEW_OF_SQL")
+  let _ = ovc_agrees(db, Some(["p-main", "c-main"]), OVC_NOW + 4L, "show_session 0ms visible")
+  let wl_show = match readops_chats::waiting_led_all_at(db, OVC_NOW + 4L) { Ok(v) => v; Err(_) => panic("wl_show") }
+  debug_assert(wl_show.contains("p-main"), "p-main restored by show_session at 0ms")
+
+  // D. Parent unbind via run_opened_view_parent (store.pion:601)
+  match db.run_opened_view_parent(
+    "UPDATE opened_chats SET led = 0 WHERE parent_station = '' AND parent = ?1 AND led IS NOT 0",
+    [base_codec::json_str("p-unbind")],
+    "p-unbind",
+    true,
+  ) {
+    Ok(n) => debug_assert(n == 1, "parent unbind updated 1 row")
+    Err(e) => panic(e.message)
+  }
+  debug_assert(ovs_count_opened_view_of(db, fn() -> Unit { let _ = ovc_ask(db, Some(unrelated), OVC_NOW + 5L) }) == 0, "run_opened_view_parent: 1500 unrelated stay 0 OPENED_VIEW_OF_SQL")
+  let _ = ovc_agrees(db, Some(["p-unbind", "c-unbind"]), OVC_NOW + 5L, "parent unbind 0ms visible on both parent and child")
+  let wl_unbind = match readops_chats::waiting_led_all_at(db, OVC_NOW + 5L) { Ok(v) => v; Err(_) => panic("wl_unbind") }
+  debug_assert(!wl_unbind.contains("p-unbind"), "p-unbind drops from waiting_led_all at 0ms")
+
+  // E. connects_live::restore_session_conversation_in_tx (both branches: verified_ws == "" and verified_ws != "")
+  debug_assert(station_store::archive_session(db, "p-conv-a", 5004L).is_ok(), "archive conv")
+  let _ = ovc_agrees(db, Some(["p-conv-a", "p-conv-b"]), OVC_NOW + 6L, "archived conv")
+  let r_conn = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    restore_session_conversation_in_tx(t, "p-conv-a", "w", "w", 5005L)
+  })
+  debug_assert(r_conn.is_ok(), "connects_live restore with ws")
+  debug_assert(ovs_count_opened_view_of(db, fn() -> Unit { let _ = ovc_ask(db, Some(unrelated), OVC_NOW + 7L) }) == 0, "connects_live: 1500 unrelated stay 0 OPENED_VIEW_OF_SQL")
+  let _ = ovc_agrees(db, Some(["p-conv-a", "p-conv-b"]), OVC_NOW + 7L, "connects_live restore 0ms visible")
+
+  // F. member_chat_marks::member_session_title (title only: waiting_led_all keeps 0 SQL hit!)
+  let _ = match readops_chats::waiting_led_all_at(db, OVC_NOW + 8L) { Ok(v) => v; Err(_) => panic("warm wl before title") }
+  let events = open_member_events("", db, None)
+  let reply = member_session_title(db, events, "c-main", base_codec::json_obj([("title", base_codec::json_str("Renamed Child Main"))]))
+  debug_assert(reply.status == 200, "member_session_title ok")
+  let (wl_views_title, _) = ovc_ran(db, fn() -> Unit {
+    let _ = readops_chats::waiting_led_all_at(db, OVC_NOW + 9L)
+  })
+  debug_assert(wl_views_title == 0, "member_session_title keeps waiting_led_all at 0 SQL")
+  debug_assert(ovs_count_opened_view_of(db, fn() -> Unit { let _ = ovc_ask(db, Some(unrelated), OVC_NOW + 9L) }) == 0, "member_session_title: 1500 unrelated stay 0 OPENED_VIEW_OF_SQL")
+  let _ = ovc_agrees(db, Some(["p-main", "c-main"]), OVC_NOW + 9L, "member_session_title 0ms visible")
+
+  // G. retitle_remote SQL via run_opened_view_child(..., false) (waiting_led_all keeps 0 SQL hit!)
+  match db.run_opened_view_child(
+    "UPDATE opened_chats SET title=?1 WHERE (child_station=?2 OR (child_station='' AND EXISTS (SELECT 1 FROM handed_over WHERE session=opened_chats.child AND station=?2))) AND child=?3 AND parent_station='' AND parent=?4 AND led=1 AND title IS NOT ?1",
+    [base_codec::json_str("New Remote Title"), base_codec::json_str("st-rem"), base_codec::json_str("c-rem-1"), base_codec::json_str("p-retitle")],
+    "c-rem-1",
+    false,
+  ) {
+    Ok(n) => debug_assert(n == 1, "retitle_remote updated 1 row")
+    Err(e) => panic(e.message)
+  }
+  let (wl_views_rem, _) = ovc_ran(db, fn() -> Unit {
+    let _ = readops_chats::waiting_led_all_at(db, OVC_NOW + 10L)
+  })
+  debug_assert(wl_views_rem == 0, "retitle_remote keeps waiting_led_all at 0 SQL")
+  debug_assert(ovs_count_opened_view_of(db, fn() -> Unit { let _ = ovc_ask(db, Some(unrelated), OVC_NOW + 10L) }) == 0, "retitle_remote: 1500 unrelated stay 0 OPENED_VIEW_OF_SQL")
+  let _ = ovc_agrees(db, Some(["p-retitle"]), OVC_NOW + 10L, "retitle_remote 0ms visible")
+  debug_assert(ovc_ask(db, Some(["p-retitle"]), OVC_NOW + 10L).1.contains("New Remote Title"), "remote title updated at 0ms")
+
+  // H. peer_chat_writes link & child unbind keep 1500 unrelated at 0 SQL
+  match db.run_opened_view_link(
+    "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,led,opener_title) VALUES('','c-unbind','','p-main','adopt:c-unbind',200,1,'Adopted') ON CONFLICT(child_station,child) DO UPDATE SET parent_station=excluded.parent_station,parent=excluded.parent,led=1,opener_title=excluded.opener_title",
+    [],
+    "p-main",
+    "c-unbind",
+    true,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  debug_assert(ovs_count_opened_view_of(db, fn() -> Unit { let _ = ovc_ask(db, Some(unrelated), OVC_NOW + 11L) }) == 0, "peer adopt link: 1500 unrelated stay 0 OPENED_VIEW_OF_SQL")
+  let _ = ovc_agrees(db, Some(["p-main", "p-unbind", "c-unbind"]), OVC_NOW + 11L, "peer adopt 0ms visible")
+
+  // I. run_opened_view_parent restricted column fallback degrades conservatively to All
+  let seq_bad_p = sql_db::opened_view_told_seq()
+  match db.run_opened_view_parent(
+    "UPDATE opened_chats SET led = 0 WHERE parent_station = '' AND parent = ?1",
+    [base_codec::json_str("p-main")],
+    "p-main",
+    false,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  debug_assert(sql_db::opened_view_touched_since(seq_bad_p).is_none(), "run_opened_view_parent with led and affects_waiting=false must degrade to All")
+
+  db.close()
+}

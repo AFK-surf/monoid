@@ -1,0 +1,67 @@
+// A chat's context cap (its own or its account's default) and Claude Code's TUI are what its process was started with:
+// one changed during a turn is taken by the next, in a process anew (hub.ts `reopenOnEnd`, `defaultCapChanged`).
+
+import "base_codec"
+import "host_runtime"
+import "station_drivers"
+import "station_sys"
+
+fn wcc_spec(kind : station_drivers::RuntimeKind, cap : Int, tui~ : Bool = false) -> station_drivers::DriverLaunchSpec {
+  let spec = warm_spec(kind)
+  let spec = station_drivers::DriverLaunchSpec::{ ..spec, pty_mode: tui }
+  if cap == 0 { return spec }
+  match kind {
+    Claude => station_drivers::DriverLaunchSpec::{ ..spec, args: ["--settings", "{\"autoCompactWindow\":" + cap.to_string() + "}"] }
+    _ => station_drivers::DriverLaunchSpec::{ ..spec, env: [("AGY_CLI_AUTO_COMPACT_OVERRIDE", cap.to_string())] }
+  }
+}
+
+// Whether the turn after one run by `was` is given to its process, `now` being what the session would start with.
+fn wcc_kept(w : World, was : station_drivers::DriverLaunchSpec, now : station_drivers::DriverLaunchSpec) -> Bool {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("warm-cap")
+  let owner = wt_test_owner(dir)
+  let key = "session-a"
+  let gate = osr_make_warm(key, "gate")
+  owner.warm.set(key, gate)
+  let first = warm_turn_for_test(dir, key, "turn-1", false)
+  let second = warm_turn_for_test(dir, key, "turn-2", false)
+  // (the chat's row says the terminal, which its launch follows)
+  let row_of = fn(spec : station_drivers::DriverLaunchSpec) -> Map[String,base_codec::Json] {
+    let row : Map[String,base_codec::Json] = Map::new()
+    row.set("runtime", base_codec::json_str(station_drivers::runtime_kind_to_str(spec.runtime)))
+    if spec.pty_mode { row.set("tui", base_codec::json_int(1)) }
+    row
+  }
+  let said : Array[Bool] = []
+  scope(w, fn(s : Scope) -> Unit {
+    match warm_start(w, s, owner, row_of(was), "", was, false, first) { Ok(_) => (); Err(e) => panic(e) }
+    let old = owner.warm[key]
+    // (its turn taken, so the next can be handed to it)
+    let _ = old.box.receive()
+    match warm_start(w, s, owner, row_of(now), "", now, false, second) { Ok(_) => (); Err(e) => panic(e) }
+    let current = owner.warm[key]
+    let kept = current.stamp == old.stamp
+    debug_assert(host_runtime::cancelled(old.stop) == !kept, "the process before ends as another is started")
+    for r in [old, current] { host_runtime::cancel(r.leave); host_runtime::cancel(r.stop) }
+    let _ = gate.joined.send(true)
+    said.push(kept)
+  })
+  for t in [first, second] { t.input.inbox.release(w); t.input.sessions.release(w); t.input.events.release(w) }
+  gate.box.release(w)
+  owner.box.release(w)
+  owner.events.release(w)
+  rl_rm_tree(dir)
+  said[0]
+}
+
+test "the turn after a context cap or the TUI setting changed runs in a process started with it" (w : World) {
+  let claude = station_drivers::RuntimeKind::Claude
+  let agy = station_drivers::RuntimeKind::Agy
+  debug_assert(wcc_kept(w, wcc_spec(claude, 200000), wcc_spec(claude, 200000)), "Claude Code: the same cap, the same process")
+  debug_assert(!wcc_kept(w, wcc_spec(claude, 200000), wcc_spec(claude, 300000)), "Claude Code: another cap")
+  debug_assert(!wcc_kept(w, wcc_spec(claude, 200000), wcc_spec(claude, 0)), "Claude Code: no cap any more")
+  debug_assert(!wcc_kept(w, wcc_spec(claude, 0), wcc_spec(claude, 0, tui=true)), "Claude Code: the TUI turned on")
+  debug_assert(!wcc_kept(w, wcc_spec(agy, 200000), wcc_spec(agy, 300000)), "Antigravity: another cap")
+  debug_assert(wcc_kept(w, wcc_spec(agy, 0), wcc_spec(agy, 0)), "Antigravity: none, the same process")
+}

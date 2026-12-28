@@ -1,0 +1,401 @@
+// Deterministic unit tests for FB-215 (W27-E2):
+// 1. Hub connect.call (post/begin) idempotencyKey + sessionKey + bounded retry on ambiguous transport failures.
+// 2. Feishu card-* originSession exact routing with workspace isolation and safe fallback.
+// 3. Cross-station search honest reporting of failed/timed-out/unreachable peers and directory failures.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+fn fb215_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-sessions-fb215-" + tag
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir fb215 dir")
+  dir
+}
+
+fn fb215_open_db(data : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(data + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  let _ = db.set_journal_wal()
+  match station_store::init_schema(db) {
+    Ok(_) => ()
+    Err(e) => panic("init_schema: " + e.message)
+  }
+  db
+}
+
+fn fb215_feishu_card_request(
+  ws : String,
+  connect_id : String,
+  channel : String,
+  thread_ts : String,
+  card_ts : String,
+  text : String,
+  origin_session~ : String = "",
+  card_message_id~ : String = "",
+) -> base_codec::Json {
+  let msg_fields : Array[(String, base_codec::Json)] = [
+    ("channel", base_codec::json_str(channel)),
+    ("threadTs", base_codec::json_str(thread_ts)),
+    ("ts", base_codec::json_str(card_ts)),
+    ("user", base_codec::json_str("ou_lin")),
+    ("text", base_codec::json_str(text)),
+    ("addressed", base_codec::json_bool(true)),
+  ]
+  if origin_session != "" {
+    msg_fields.push(("originSession", base_codec::json_str(origin_session)))
+  }
+  if card_message_id != "" {
+    msg_fields.push(("cardMessageId", base_codec::json_str(card_message_id)))
+  }
+  base_codec::json_obj([
+    ("connect", base_codec::json_str(connect_id + "@hub")),
+    ("described", base_codec::json_obj([
+      ("kind", base_codec::json_str("feishu")),
+      ("team", base_codec::json_str("tenant_demo")),
+      ("workspace", base_codec::json_str(ws)),
+      ("requireMention", base_codec::json_bool(false)),
+      ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("profile", base_codec::json_str("cc"))])),
+    ])),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj(msg_fields)),
+    ])),
+  ])
+}
+
+test "fb215: hub connect.call post/begin attaches idempotencyKey and sessionKey and retries ambiguous transport errors with same key" {
+  let stop = host_runtime::CancelToken::new()
+  let mut clock = 1000L
+  let sleeps : Array[Int64] = []
+  let keys_seen : Array[String] = []
+  let sessions_seen : Array[String] = []
+  let mut attempt = 0
+
+  let args = base_codec::json_arr([
+    base_codec::json_obj([("channel", base_codec::json_str("oc_fixture")), ("threadTs", base_codec::json_str("om_root"))]),
+    base_codec::json_str("hello"),
+    base_codec::json_arr([]),
+    base_codec::json_null(),
+  ])
+  let idem = hub_idempotency_key("post", "sess-origin-1")
+  debug_assert(idem.to_bytes().length() <= 256, "idempotencyKey within 256 bytes")
+  debug_assert(idem.starts_with("post:sess-origin-1:"), "idempotencyKey carries method and session prefix")
+
+  // 1) Transient disconnect then timeout, then 3rd attempt succeeds with coalesced Hub receipt using the SAME key.
+  let res = hub_connect_call_idempotent_with(
+    fn(_kind : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      attempt += 1
+      keys_seen.push(field(req, "idempotencyKey"))
+      sessions_seen.push(field(req, "sessionKey"))
+      if attempt == 1 {
+        Err("The Hub connector connection closed")
+      } else if attempt == 2 {
+        Err("hub unavailable: restarting")
+      } else {
+        Ok(base_codec::json_obj([("result", base_codec::json_str("om_delivered_1"))]))
+      }
+    },
+    stop,
+    "fs_demo",
+    "post",
+    args,
+    idem,
+    session_key="sess-origin-1",
+    now_ms=fn() -> Int64 { clock },
+    sleep_ms=fn(_s : host_runtime::CancelToken, ms : Int64) -> Bool {
+      sleeps.push(ms)
+      clock += ms
+      true
+    },
+  )
+  debug_assert(match res { Ok(v) => field(v, "result") == "om_delivered_1"; Err(e) => panic("expected retry success: " + e) }, "returns coalesced receipt")
+  debug_assert(attempt == 3, "expected 3 attempts")
+  debug_assert(keys_seen.length() == 3 && keys_seen[0] == idem && keys_seen[1] == idem && keys_seen[2] == idem, "reuses exact same idempotencyKey across retries")
+  debug_assert(sessions_seen[0] == "sess-origin-1" && sessions_seen[2] == "sess-origin-1", "forwards sessionKey on every attempt")
+  debug_assert(sleeps.length() == 2 && sleeps[0] == 250L && sleeps[1] == 500L, "bounded backoff 250ms then 500ms")
+
+  // 2) Definitive rejections (invalid / forbidden / provider_error) must NEVER retry.
+  for bad in ["invalid", "forbidden", "provider_error: feishu 230002", "station stopping", "station mesh stopped"] {
+    let mut tries = 0
+    let r = hub_connect_call_idempotent_with(
+      fn(_kind : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+        tries += 1
+        Err(bad)
+      },
+      stop,
+      "fs_demo",
+      "post",
+      args,
+      hub_idempotency_key("post", "sess-origin-1"),
+      session_key="sess-origin-1",
+      now_ms=fn() -> Int64 { 1000L },
+      sleep_ms=fn(_s : host_runtime::CancelToken, _ms : Int64) -> Bool { true },
+    )
+    debug_assert(match r { Err(e) => e == bad; Ok(_) => false }, "returns original rejection: " + bad)
+    debug_assert(tries == 1, "must not retry definitive rejection: " + bad)
+  }
+
+  // 3) hub_connect_begin_and_route sends idempotencyKey + sessionKey and retries on timeout with the same key.
+  let begin_keys : Array[String] = []
+  let mut begin_tries = 0
+  let begun = hub_connect_begin_and_route(
+    fn(kind : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if kind == "connect.call" {
+        begin_tries += 1
+        begin_keys.push(field(req, "idempotencyKey"))
+        debug_assert(field(req, "sessionKey") == "sess-begin-1", "begin forwards sessionKey")
+        if begin_tries == 1 {
+          return Err("The Hub connector did not answer in time")
+        }
+        return Ok(base_codec::json_obj([
+          ("result", base_codec::json_obj([
+            ("ts", base_codec::json_str("om_begun_1")),
+            ("thread", base_codec::json_obj([("channel", base_codec::json_str("oc_fixture")), ("threadTs", base_codec::json_str("om_begun_1"))])),
+          ])),
+        ]))
+      }
+      Ok(base_codec::json_obj([("rev", base_codec::json_int(1))]))
+    },
+    "station-a",
+    "fs_demo",
+    "oc_fixture",
+    "Hello",
+    [],
+    base_codec::json_null(),
+    session="sess-begin-1",
+    now_ms=fn() -> Int64 { 1000L },
+    sleep_ms=fn(_s : host_runtime::CancelToken, _ms : Int64) -> Bool { true },
+  )
+  debug_assert(match begun { Ok(out) => out.ts == "om_begun_1"; Err(_) => false }, "begin succeeds after retry")
+  debug_assert(begin_tries == 2 && begin_keys.length() == 2 && begin_keys[0] != "" && begin_keys[0] == begin_keys[1], "begin reuses identical idempotencyKey")
+
+  // 4) Key byte bounds enforced cleanly.
+  let mut long_s = ""
+  for _ in 0..<300 { long_s = long_s + "a" }
+  let req_long = hub_surface_request("fs_demo", "post", args, idempotency_key=long_s, session_key=long_s)
+  debug_assert(field(req_long, "idempotencyKey").to_bytes().length() == 256, "idempotencyKey capped at 256 bytes")
+  debug_assert(field(req_long, "sessionKey").to_bytes().length() == 128, "sessionKey capped at 128 bytes")
+}
+
+test "fb215: feishu card callback routes to active originSession without orphan session and falls back safely" (w : World) {
+  station_sys::set_world(w)
+  let data = fb215_dir("feishu-card-origin")
+  let db = fb215_open_db(data)
+  let now = 1700000000000L
+  let connect_local = connect_local_of("fs_demo", "hub.ws-demo", "station-a")
+
+  // Seed two active sessions in ws-demo on the same Feishu thread (s-newer joined more recently).
+  debug_assert(db.run(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES(?1,?2,'thread','claude','cc','/tmp/w1','t1',?3,?3,'ws-demo')",
+    [base_codec::json_str("s-origin"), base_codec::json_str(connect_local), sql_db::int64_to_json(now - 2000L)],
+  ).is_ok(), "seed s-origin")
+  debug_assert(db.run(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES(?1,?2,'thread','claude','cc','/tmp/w2','t2',?3,?3,'ws-demo')",
+    [base_codec::json_str("s-newer"), base_codec::json_str(connect_local), sql_db::int64_to_json(now - 1000L)],
+  ).is_ok(), "seed s-newer")
+  let tid = match station_store::open_thread(db, "feishu:tenant_demo", "oc_fixture", "om_root_1", Some("ou_lin"), now - 2000L) {
+    Ok(id) => id
+    Err(e) => panic("open_thread: " + e.message)
+  }
+  debug_assert(station_store::join_thread(db, tid, "s-origin", connect_local, now - 2000L).is_ok(), "join s-origin")
+  debug_assert(station_store::join_thread(db, tid, "s-newer", connect_local, now - 1000L).is_ok(), "join s-newer")
+
+  // 1) Feishu card-* callback with originSession="s-origin" must deliver to s-origin (not s-newer) and create 0 sessions.
+  let made1 : Array[String] = []
+  let req1 = fb215_feishu_card_request("ws-demo", "fs_demo", "oc_fixture", "om_root_1", "card-evt-1", "Approve", origin_session="s-origin")
+  let r1 = handle_connect_event_db(db, data, "station-a", Some("ws-demo"), now, station_mesh::HUB_PEER, "ws-demo", req1, made=made1)
+  debug_assert(r1 == Ok(true), "card callback delivered to originSession")
+  debug_assert(made1.length() == 0, "no orphan session created")
+  let delivered1 = match db.all("SELECT d.session FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.ts='card-evt-1'", []) {
+    Ok(rows) => rows
+    Err(e) => panic(e.message)
+  }
+  debug_assert(delivered1.length() == 1 && text_column(delivered1[0], "session") == "s-origin", "delivered exclusively to s-origin")
+
+  // 2) Card callback when (channel, thread_ts) doesn't match yet, but cardMessageId matches an entry on s-origin's thread.
+  debug_assert(db.run(
+    "INSERT INTO entries(thread, n, ts, kind, author_kind, author, text, at) VALUES(?1, 99, 'om_card_99', 'message', 'agent', 's-origin', 'pick one', ?2)",
+    [sql_db::int64_to_json(tid), sql_db::int64_to_json(now - 500L)],
+  ).is_ok(), "seed card entry")
+  let made2 : Array[String] = []
+  let req2 = fb215_feishu_card_request("ws-demo", "fs_demo", "oc_fixture", "om_other_root", "card-evt-2", "Option A", origin_session="s-origin", card_message_id="om_card_99")
+  let r2 = handle_connect_event_db(db, data, "station-a", Some("ws-demo"), now + 10L, station_mesh::HUB_PEER, "ws-demo", req2, made=made2)
+  debug_assert(r2 == Ok(true), "card callback matched via cardMessageId")
+  debug_assert(made2.length() == 0, "no orphan session created when matched via cardMessageId")
+  let delivered2 = match db.all("SELECT d.thread, d.session FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.ts='card-evt-2'", []) {
+    Ok(rows) => rows
+    Err(e) => panic(e.message)
+  }
+  debug_assert(delivered2.length() == 1 && text_column(delivered2[0], "session") == "s-origin", "delivered to s-origin via cardMessageId")
+  debug_assert(station_store::json_i64(sql_db::row_val(delivered2[0], "thread")) == Some(tid), "reused original card thread")
+
+  // 3) Cross-workspace originSession must be ignored (workspace isolation) and fall back to normal thread routing (s-newer).
+  debug_assert(db.run(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES('s-other-ws',?1,'thread','claude','cc','/tmp/w3','t3',?2,?2,'ws-other')",
+    [base_codec::json_str(connect_local), sql_db::int64_to_json(now - 500L)],
+  ).is_ok(), "seed s-other-ws")
+  let req3 = fb215_feishu_card_request("ws-demo", "fs_demo", "oc_fixture", "om_root_1", "card-evt-3", "Cross-WS", origin_session="s-other-ws")
+  let r3 = handle_connect_event_db(db, data, "station-a", Some("ws-demo"), now + 20L, station_mesh::HUB_PEER, "ws-demo", req3)
+  debug_assert(r3 == Ok(true), "cross-workspace originSession falls back cleanly")
+  let delivered3 = match db.all("SELECT d.session FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.ts='card-evt-3'", []) {
+    Ok(rows) => rows
+    Err(e) => panic(e.message)
+  }
+  debug_assert(delivered3.length() == 1 && text_column(delivered3[0], "session") == "s-newer", "cross-workspace originSession fell back to s-newer")
+
+  // 4) Archived / handed / retired originSession must fall back to existing thread matching (s-newer).
+  debug_assert(db.run(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, archived_at, archived_by, ws) VALUES('s-archived',?1,'thread','claude','cc','/tmp/w4','t4',?2,?2,?2,'manual','ws-demo')",
+    [base_codec::json_str(connect_local), sql_db::int64_to_json(now - 500L)],
+  ).is_ok(), "seed s-archived")
+  debug_assert(db.run(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES('s-handed',?1,'thread','claude','cc','/tmp/w5','t5',?2,?2,'handed:ws-demo')",
+    [base_codec::json_str(connect_local), sql_db::int64_to_json(now - 500L)],
+  ).is_ok(), "seed s-handed")
+  for stale in ["s-archived", "s-handed", "s-missing"] {
+    let ts = "card-evt-fb-" + stale
+    let req = fb215_feishu_card_request("ws-demo", "fs_demo", "oc_fixture", "om_root_1", ts, "Fallback", origin_session=stale)
+    let rr = handle_connect_event_db(db, data, "station-a", Some("ws-demo"), now + 30L, station_mesh::HUB_PEER, "ws-demo", req)
+    debug_assert(rr == Ok(true), "stale originSession falls back: " + stale)
+    let del = match db.all("SELECT d.session FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.ts=?1", [base_codec::json_str(ts)]) {
+      Ok(rows) => rows
+      Err(e) => panic(e.message)
+    }
+    debug_assert(del.length() == 1 && text_column(del[0], "session") == "s-newer", "stale originSession fell back to s-newer: " + stale)
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "fb215: cross-station search honestly reports timed-out, failed, and unreachable peers while preserving healthy results" {
+  let stations = [
+    SearchPeerEntry::{ id: "station-local", name: "local-box", here: true },
+    SearchPeerEntry::{ id: "station-ok", name: "alpha", here: false },
+    SearchPeerEntry::{ id: "station-timeout", name: "beta", here: false },
+    SearchPeerEntry::{ id: "station-down", name: "gamma", here: false },
+  ]
+  let cd = SearchCooldownState::new()
+  let args = base_codec::json_obj([
+    ("query", base_codec::json_str("needle")),
+    ("kinds", base_codec::json_arr([base_codec::json_str("chat")])),
+  ])
+  let hit_json = "{\"groups\":[{\"kind\":\"chat\",\"more\":false,\"hits\":[{\"key\":\"c:1\",\"kind\":\"chat\",\"title\":\"Healthy Hit\",\"text\":\"needle\",\"at\":null}]}]}"
+
+  // 1) Direct mesh fanout with partial peer failures: returns healthy hits AND honest Search warnings summary.
+  let partial = match peer_search_with(
+    stations,
+    "s-1",
+    "ws-demo",
+    args,
+    cd,
+    fn() -> Int64 { 1000L },
+    60000L,
+    fn(_id : String) -> Bool { false },
+    fn(_q : String, _k : Array[base_codec::Json], _l : base_codec::Json) -> Result[String, String] { Ok("{\"groups\":[]}") },
+    fn(_ws : String, _req : base_codec::Json) -> base_codec::Json { base_codec::json_null() },
+    fn(_ids : Array[String], _req : base_codec::Json, _fanout : Bool) -> Array[SearchPeerOutcome] {
+      [
+        SearchPeerOutcome::Found(hit_json),
+        SearchPeerOutcome::Failed("did not answer within 6 s; ask this station alone"),
+        SearchPeerOutcome::Transient("peer unreachable"),
+      ]
+    },
+  ) {
+    Ok(s) => s
+    Err(e) => panic("partial search failed: " + e)
+  }
+  debug_assert(partial.contains("Healthy Hit"), "preserves healthy peer hit")
+  debug_assert(partial.contains("## Search warnings"), "includes Search warnings summary")
+  debug_assert(partial.contains("beta (station-timeout): did not answer within 6 s; ask this station alone"), "lists timed-out peer in warnings")
+  debug_assert(partial.contains("gamma (station-down): peer unreachable"), "lists unreachable peer in warnings")
+  debug_assert(!partial.contains("alpha (station-ok):"), "healthy peer not listed in warnings")
+
+  // 2) Hub fanout where one peer returns {code: "timeout"} (empty error) and one is missing from hub map.
+  let hub_partial = match peer_search_with(
+    stations,
+    "s-1",
+    "ws-demo",
+    args,
+    SearchCooldownState::new(),
+    fn() -> Int64 { 1000L },
+    60000L,
+    fn(_id : String) -> Bool { false },
+    fn(_q : String, _k : Array[base_codec::Json], _l : base_codec::Json) -> Result[String, String] { Ok("{\"groups\":[]}") },
+    fn(_ws : String, _req : base_codec::Json) -> base_codec::Json {
+      base_codec::json_obj([
+        ("station-ok", base_codec::json_obj([("ok", match base_codec::json_parse(hit_json) { Ok(v) => v; Err(_) => base_codec::json_null() })])),
+        ("station-timeout", base_codec::json_obj([("code", base_codec::json_str("timeout"))])),
+      ])
+    },
+    fn(_ids : Array[String], _req : base_codec::Json, _fanout : Bool) -> Array[SearchPeerOutcome] { [] },
+  ) {
+    Ok(s) => s
+    Err(e) => panic("hub partial search failed: " + e)
+  }
+  debug_assert(hub_partial.contains("Healthy Hit"), "hub fanout preserves healthy hit")
+  debug_assert(hub_partial.contains("## beta\nNot searched: timeout"), "hub fanout uses code when error is omitted")
+  debug_assert(hub_partial.contains("- beta (station-timeout): timeout"), "warnings lists timeout code")
+  debug_assert(hub_partial.contains("- gamma (station-down): not connected to the workspace's hub now; ask this station alone"), "warnings lists disconnected hub peer")
+
+  // 3) Directory/mesh unavailable warning is surfaced instead of silently returning local-only empty result.
+  let no_mesh = match peer_search_with(
+    [SearchPeerEntry::{ id: "station-local", name: "local-box", here: true }],
+    "s-1",
+    "ws-demo",
+    args,
+    SearchCooldownState::new(),
+    fn() -> Int64 { 1000L },
+    60000L,
+    fn(_id : String) -> Bool { false },
+    fn(_q : String, _k : Array[base_codec::Json], _l : base_codec::Json) -> Result[String, String] { Ok("{\"groups\":[]}") },
+    fn(_ws : String, _req : base_codec::Json) -> base_codec::Json { base_codec::json_null() },
+    fn(_ids : Array[String], _req : base_codec::Json, _fanout : Bool) -> Array[SearchPeerOutcome] { [] },
+    directory_warning=Some("station mesh unavailable; only this station was searched"),
+  ) {
+    Ok(s) => s
+    Err(e) => panic("no_mesh search failed: " + e)
+  }
+  debug_assert(no_mesh.contains("## Search warnings"), "surfaces directory warning")
+  debug_assert(no_mesh.contains("station mesh unavailable; only this station was searched"), "explains only local station was searched")
+
+  // 4) All healthy: no Search warnings section emitted (backward-compatible output).
+  let all_ok = match peer_search_with(
+    [
+      SearchPeerEntry::{ id: "station-local", name: "local-box", here: true },
+      SearchPeerEntry::{ id: "station-ok", name: "alpha", here: false },
+    ],
+    "s-1",
+    "ws-demo",
+    args,
+    SearchCooldownState::new(),
+    fn() -> Int64 { 1000L },
+    60000L,
+    fn(_id : String) -> Bool { false },
+    fn(_q : String, _k : Array[base_codec::Json], _l : base_codec::Json) -> Result[String, String] { Ok("{\"groups\":[]}") },
+    fn(_ws : String, _req : base_codec::Json) -> base_codec::Json { base_codec::json_null() },
+    fn(_ids : Array[String], _req : base_codec::Json, _fanout : Bool) -> Array[SearchPeerOutcome] {
+      [SearchPeerOutcome::Found(hit_json)]
+    },
+  ) {
+    Ok(s) => s
+    Err(e) => panic("all_ok search failed: " + e)
+  }
+  debug_assert(all_ok.contains("Healthy Hit") && !all_ok.contains("## Search warnings"), "no warnings when all stations succeed")
+
+  // 5) sanitize_search_error truncates on UTF-8 boundaries without splitting multi-byte characters.
+  let mut long_mb = "err\n"
+  for _ in 0..<60 { long_mb = long_mb + "\u{2014}" }
+  let sanitized = sanitize_search_error(long_mb)
+  let sbytes = sanitized.to_bytes()
+  debug_assert(sbytes.length() <= 160 && sbytes.length() == 4 + 52 * 3, "preserves whole 3-byte UTF-8 chars within 160-byte cap")
+  debug_assert(sanitized.starts_with("err \u{2014}") && sanitized.ends_with("\u{2014}"), "normalizes newline and ends on complete UTF-8 char")
+}

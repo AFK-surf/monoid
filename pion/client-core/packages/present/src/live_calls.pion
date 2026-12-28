@@ -1,0 +1,396 @@
+// The turn's own calls under way, as its steps tell them (`live_view.pion` `apply_step`), and which call the line
+// names, of these and of the transcript's (`timeline_calls.pion`, `history.pion` `select_activity`). Pion only.
+//
+// A step is told as it happens. The transcript is read after it, at most every 30 s of a station from before, so a line
+// made of the transcript alone stood on a command that had ended while the model thought. A call told is under way
+// until its end is told, its result is in the transcript, or the model begins its next step: one the model did not wait
+// for runs in the background, and is not named again. A stream that opens tells first of each call in flight, so one
+// that only a stream before told of can be over: it is kept for its words and its start, and not named till it is told
+// again. A call no step told (a terminal's, a few of Codex's) is the transcript's to say, as before.
+import "base_codec"
+
+/// The most characters of a call's arguments kept for its words: what an item of a transcript keeps of them.
+let LIVE_CALL_INPUT : Int = 4000
+
+/// How many calls that are over are remembered: the transcript can say a call began long after its end was told.
+let LIVE_CALLS_OVER : Int = 64
+
+struct LiveCall {
+  id : String
+  tool : String
+  // Its arguments, as `doing` reads them. Empty while only its tool is known.
+  input : String
+  since : Option[Double]
+  // How far the transcript went as it began: a result before that is of another call with its id.
+  from : Int
+  // Not while the model still writes it: what the model writes after it in the same message is no next step.
+  ran : Bool
+  // The stream that stands told of it.
+  said : Bool
+}
+
+/// Never changed in place: the same object says the same calls (`TimelineLog::activity`).
+pub struct LiveCalls {
+  open : Array[LiveCall]
+  over : Array[String]
+  // No call the transcript says before it is under way.
+  passed : Int
+}
+
+let NO_LIVE_CALLS : LiveCalls = LiveCalls::{ open: [], over: [], passed: 0 }
+
+/// A step's id as the transcript writes it: an ACP runtime's steps put `call:` before it.
+fn live_call_id(step : base_codec::Json) -> String {
+  let id = hw_s(step, "id")
+  if id.starts_with("call:") { id.slice(5, id.length()) } else { id }
+}
+
+/// A call of the turn's own, not a sub-agent's.
+fn live_own_call(step : base_codec::Json) -> Bool {
+  hw_s(step, "step") == "tool" && !hw_is(step, "subagent", true)
+}
+
+fn LiveCalls::find(self : LiveCalls, id : String) -> Option[LiveCall] {
+  for call in self.open {
+    if call.id == id { return Some(call) }
+  }
+  None
+}
+
+/// Whether call `id`, which the transcript says at `at`, is the transcript's to say of: no step told how it stands, and
+/// the model went no further since.
+fn LiveCalls::leaves(self : LiveCalls, id : String, at : Int) -> Bool {
+  at >= self.passed && !self.over.contains(id) && self.find(id).is_none()
+}
+
+/// `ids` over too, the latest `LIVE_CALLS_OVER` of all.
+fn LiveCalls::over_with(self : LiveCalls, ids : Array[String]) -> Array[String] {
+  let all = self.over.copy()
+  for id in ids {
+    if id.length() > 0 && !all.contains(id) { all.push(id) }
+  }
+  let over : Array[String] = []
+  for i in 0..<all.length() {
+    if i + LIVE_CALLS_OVER >= all.length() { over.push(all[i]) }
+  }
+  over
+}
+
+/// Under way only the calls that `stays` keeps, none the transcript says before `passed`.
+fn LiveCalls::keep(self : LiveCalls, stays : (LiveCall) -> Bool, passed : Int) -> LiveCalls {
+  let open : Array[LiveCall] = []
+  let ended : Array[String] = []
+  for call in self.open {
+    if stays(call) { open.push(call) } else { ended.push(call.id) }
+  }
+  if ended.length() == 0 && passed <= self.passed { return self }
+  LiveCalls::{ open, over: self.over_with(ended), passed: if passed > self.passed { passed } else { self.passed } }
+}
+
+/// The model begins its next step, the transcript going to `held`: whatever ran is over.
+fn LiveCalls::pass(self : LiveCalls, held : Int) -> LiveCalls {
+  self.keep(fn(call : LiveCall) -> Bool { !call.ran }, held)
+}
+
+/// The turn ended.
+fn LiveCalls::clear(self : LiveCalls, held : Int) -> LiveCalls {
+  self.keep(fn(_call : LiveCall) -> Bool { false }, held)
+}
+
+/// Another stream opened, which told of none of them yet.
+fn LiveCalls::unsaid(self : LiveCalls) -> LiveCalls {
+  let mut said = false
+  let open : Array[LiveCall] = []
+  for call in self.open {
+    said = said || call.said
+    open.push(LiveCall::{ ..call, said: false })
+  }
+  if said { LiveCalls::{ ..self, open } } else { self }
+}
+
+/// A call's end was told, of one its start was not told of too.
+fn LiveCalls::end(self : LiveCalls, id : String) -> LiveCalls {
+  if id.length() == 0 || self.over.contains(id) { return self }
+  let left = self.keep(fn(call : LiveCall) -> Bool { call.id != id }, 0)
+  LiveCalls::{ ..left, over: left.over_with([id]) }
+}
+
+/// A call's start was told. Told again, it says its arguments (Claude Code tells its tool first) and keeps its place.
+/// `brief`: told as a stream opens, its arguments cut short, so those known stay.
+fn LiveCalls::start(self : LiveCalls, step : base_codec::Json, since : Option[Double], held : Int, ran : Bool, brief : Bool = false) -> LiveCalls {
+  let id = live_call_id(step)
+  if id.length() == 0 { return self }
+  let (tool, input) = live_said(hw_s(step, "tool"), hw_s(step, "input"))
+  let open : Array[LiveCall] = []
+  let mut again = false
+  for call in self.open {
+    if call.id == id {
+      again = true
+      let known = brief && call.input.length() > 0
+      open.push(LiveCall::{
+        ..call,
+        tool: if tool.length() > 0 && !known { tool } else { call.tool },
+        input: if input.length() > 0 && !known { input } else { call.input },
+        ran: ran || call.ran,
+        said: true,
+      })
+    } else {
+      open.push(call)
+    }
+  }
+  if !again { open.push(LiveCall::{ id, tool, input, since, from: held, ran, said: true }) }
+  let over : Array[String] = []
+  for gone in self.over {
+    if gone != id { over.push(gone) }
+  }
+  LiveCalls::{ ..self, open, over }
+}
+
+/// The model wrote its message to the end: the calls in it run.
+fn LiveCalls::written(self : LiveCalls) -> LiveCalls {
+  let mut writing = false
+  let open : Array[LiveCall] = []
+  for call in self.open {
+    writing = writing || !call.ran
+    open.push(LiveCall::{ ..call, ran: true })
+  }
+  if writing { LiveCalls::{ ..self, open } } else { self }
+}
+
+/// Every step in flight was told at once, as a stream opens (`writing`: the model writes its message): a call not among
+/// them is over, and one before the model's own step too.
+fn LiveCalls::told(self : LiveCalls, steps : Array[base_codec::Json], writing : Bool, held : Int) -> LiveCalls {
+  let mut model = -1
+  for i in 0..<steps.length() {
+    if lv_main_model_step(steps[i]) { model = i }
+  }
+  let mut calls = if writing { self } else { self.written() }
+  let said : Array[String] = []
+  let passed : Array[String] = []
+  for i in 0..<steps.length() {
+    if !live_own_call(steps[i]) { continue }
+    let id = live_call_id(steps[i])
+    if i < model {
+      passed.push(id)
+    } else if !self.over.contains(id) {
+      said.push(id)
+      let known = match calls.find(id) { Some(call) => call.said && call.input.length() > 0; None => false }
+      if !known { calls = calls.start(steps[i], hw_num(steps[i], "startedAt"), held, !writing, brief=true) }
+    }
+  }
+  calls = calls.keep(fn(call : LiveCall) -> Bool { said.contains(call.id) }, if model >= 0 { held } else { 0 })
+  if passed.length() > 0 { LiveCalls::{ ..calls, over: calls.over_with(passed) } } else { calls }
+}
+
+/// The transcript was written anew and goes to `n` alone: what comes in the place of what it said is not over.
+fn LiveCalls::cut(self : LiveCalls, n : Int) -> LiveCalls {
+  let mut past = self.passed > n
+  let open : Array[LiveCall] = []
+  for call in self.open {
+    past = past || call.from > n
+    open.push(if call.from > n { LiveCall::{ ..call, from: n } } else { call })
+  }
+  if past { LiveCalls::{ ..self, open, passed: if self.passed > n { n } else { self.passed } } } else { self }
+}
+
+/// When the last of them began.
+fn LiveCalls::latest(self : LiveCalls) -> Option[Double] {
+  let mut at : Option[Double] = None
+  for call in self.open { at = act_later(at, call.since) }
+  at
+}
+
+// ── the call the line names ──
+
+struct ChosenCall {
+  key : String
+  tool : String
+  text : String
+  since : Option[Double]
+}
+
+/// A call as the transcript says it, `at` its place in what is held.
+fn recorded_call(entry : base_codec::Json, at : Int) -> ChosenCall {
+  let id = hw_s(entry, "callId")
+  let key = if id.length() > 0 { id } else { "call:" + at.to_string() }
+  ChosenCall::{ key, tool: hw_s(entry, "tool"), text: hw_s(entry, "text"), since: hw_epoch(entry) }
+}
+
+enum CallClass {
+  Post
+  State
+  Load
+  Important
+  Other
+}
+
+fn call_class(tool : String, text : String) -> CallClass {
+  let (name, important) = activity_call(tool, text)
+  match name {
+    "chat_post" => CallClass::Post
+    "chat_state" => CallClass::State
+    "ToolSearch" | "search_tool" => CallClass::Load
+    _ => if important { CallClass::Important } else { CallClass::Other }
+  }
+}
+
+/// The calls under way put one after another, the transcript's first. The line names the last that changes something,
+/// else says it is replying, else names the last, a tool's description being loaded only where nothing else is.
+struct CallsGoing {
+  mut posting : Bool
+  mut post_since : Option[Double]
+  mut important : Option[ChosenCall]
+  mut other : Option[ChosenCall]
+  mut load : Option[ChosenCall]
+}
+
+fn CallsGoing::new() -> CallsGoing {
+  CallsGoing::{ posting: false, post_since: None, important: None, other: None, load: None }
+}
+
+fn CallsGoing::put(self : CallsGoing, class : CallClass, call : ChosenCall) -> Unit {
+  match class {
+    CallClass::Post => self.posting = true
+    CallClass::State => ()
+    CallClass::Load => if self.load.is_none() { self.load = Some(call) }
+    CallClass::Important => self.important = Some(call)
+    CallClass::Other => self.other = Some(call)
+  }
+}
+
+/// A call its steps tell, `entry` its item in the transcript once that is read: what kind of call it is is read of that,
+/// which has its arguments where a step says only what the model calls it for (mar). Its words stay the step's.
+fn CallsGoing::put_live(self : CallsGoing, call : LiveCall, entry : Option[base_codec::Json]) -> Unit {
+  if !call.said { return }
+  let class = match entry {
+    Some(e) => call_class(hw_s(e, "tool"), hw_s(e, "text"))
+    None => call_class(call.tool, call.input)
+  }
+  let post = match class { CallClass::Post => true; _ => false }
+  if post { self.post_since = call.since }
+  // Its arguments still being written, it says no more than that the model writes.
+  if !post && !call.ran && call.input.length() == 0 { return }
+  let (tool, text) = match entry {
+    Some(e) if call.input.length() == 0 => (hw_s(e, "tool"), hw_s(e, "text"))
+    _ => (call.tool, call.input)
+  }
+  self.put(class, ChosenCall::{ key: call.id, tool, text, since: call.since })
+}
+
+struct ActivitySelection {
+  chosen : Option[ChosenCall]
+  important : Bool
+  replying : Bool
+  // When the reply being written began, where a step told it.
+  reply_since : Option[Double]
+}
+
+fn CallsGoing::selection(self : CallsGoing) -> ActivitySelection {
+  let chosen = if self.important.is_some() {
+    self.important
+  } else if self.posting {
+    None
+  } else if self.other.is_some() {
+    self.other
+  } else {
+    self.load
+  }
+  ActivitySelection::{ chosen, important: self.important.is_some(), replying: self.posting, reply_since: self.post_since }
+}
+
+fn ActivitySelection::describe(self : ActivitySelection, known : ActKnown, lang : String) -> Option[(String, String, Bool, Option[Double])] {
+  match self.chosen {
+    Some(call) => Some((call.key, doing(call.tool, call.text, known, lang), self.important, call.since))
+    None => None
+  }
+}
+
+// ── a step's arguments ──
+
+/// A step's tool and arguments as `doing` reads a call's: an object as it is. Codex says the line its shell was given, a
+/// patch's files a line each, a pause's milliseconds, and a search's words, once it has them (put as its `web__run` has
+/// them: the transcript says nothing of a search). mar says what the model calls the tool for.
+fn live_said(tool : String, said : String) -> (String, String) {
+  let text = js_trim(cp_head(said, LIVE_CALL_INPUT))
+  let searches = tool == "web_search"
+  if text.starts_with("{") || (text.length() == 0 && !searches) { return (tool, text) }
+  let (key, value) = match tool {
+    "shell" => ("command", base_codec::json_str(typed_command(text)))
+    "apply_patch" => ("path", base_codec::json_str(js_first_line(text)))
+    "web_search" => ("search_query", base_codec::json_arr([base_codec::json_obj([("q", base_codec::json_str(text))])]))
+    "sleep" => match live_pause(text) {
+      Some(seconds) => ("seconds", base_codec::json_num(seconds))
+      None => ("description", base_codec::json_str(text))
+    }
+    _ => ("description", base_codec::json_str(text))
+  }
+  (if searches { "web__run" } else { tool }, base_codec::json_stringify(base_codec::json_obj([(key, value)])))
+}
+
+/// `5000ms` in seconds.
+fn live_pause(text : String) -> Option[Double] {
+  if !text.ends_with("ms") || text.length() == 2 || text.length() > 12 { return None }
+  let mut ms = 0.0
+  for i in 0..<(text.length() - 2) {
+    let c = text.code_unit_at(i)
+    if c < 48 || c > 57 { return None }
+    ms = ms * 10.0 + (c - 48).to_double()
+  }
+  Some(ms / 1000.0)
+}
+
+/// A command as a person types it, of the line its shell was given (`/bin/bash -lc 'ls -la'` is `ls -la`).
+fn typed_command(line : String) -> String {
+  let words = shell_words(line)
+  if words.length() < 3 { return line }
+  match tp_lower_ascii(act_basename(words[0])) {
+    "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe" | "cmd" | "cmd.exe" => ()
+    _ => return line
+  }
+  for i in 1..<(words.length() - 1) {
+    match tp_lower_ascii(words[i]) {
+      "-c" | "-lc" | "-command" | "/c" => {
+        let rest : Array[String] = []
+        for j in (i + 1)..<words.length() { rest.push(words[j]) }
+        return rest.join(" ")
+      }
+      flag => if !flag.starts_with("-") { return line }
+    }
+  }
+  line
+}
+
+/// A shell line's words, unquoted as a POSIX shell does. A quote left open (the line cut short) goes to its end.
+fn shell_words(line : String) -> Array[String] {
+  let words : Array[String] = []
+  let mut word = StringBuilder::new()
+  let mut begun = false
+  let mut quote = 0
+  let mut i = 0
+  while i < line.length() {
+    let c = line.code_unit_at(i)
+    i += 1
+    if quote == 0 && (c == 32 || c == 9 || c == 10 || c == 13) {
+      if begun { words.push(word.to_string()) }
+      word = StringBuilder::new()
+      begun = false
+      continue
+    }
+    begun = true
+    if quote == 0 && (c == 34 || c == 39) {
+      quote = c
+    } else if c == quote {
+      quote = 0
+    } else if c == 92 && quote != 39 && i < line.length() {
+      let next = line.code_unit_at(i)
+      // In double quotes a backslash is one but before `"`, `\`, `$` and a backquote.
+      if quote == 34 && next != 34 && next != 92 && next != 36 && next != 96 { word.write_byte(c as Byte) }
+      word.write_byte(next as Byte)
+      i += 1
+    } else {
+      word.write_byte(c as Byte)
+    }
+  }
+  if begun { words.push(word.to_string()) }
+  words
+}

@@ -302,6 +302,9 @@ test "b6b1b2 R2: an earlier local act already on the winning line does not block
     Err(e) => panic(e)
   }
   // The queued earlier entry has already returned to the active chain by the time the replay turn reads it.
+  let part = w.core.lock_read_part(LW_WS)
+  part.signed_here.set(lw_hash(earlier), true)
+  part.signed_here.set(lw_hash(lost), true)
   w.core.replay_displaced_lock_acts(LW_WS, lw_hash(root), [earlier, lost])
   let _ = w.rt.run_ready()
   b6b1b2_cloud_must(w.cloud.asked.length() == 1, "the successor must replay past the exact earlier hash")
@@ -321,8 +324,8 @@ test "b6b1b2 R2: a failed first browser approval is distinct from a renewal" {
     let hash = lw_hash(entry)
     w.core.note_asked_lock_entry(LW_WS, hash)
     w.core.show_failed_lock_replay(LW_WS, hash, entry, None)
-    match w.core.lock_pending_read_pair_checked(LW_WS) {
-      Ok((items, _)) =>
+    match w.core.lock_pending_read_checked(LW_WS) {
+      Ok(items) =>
       b6b1b2_cloud_must(items[items.length() - 1].act == Some(item.1), "a browser approval requires an existing device to be a renewal")
       Err(_) => panic("failed row was not persisted")
     }

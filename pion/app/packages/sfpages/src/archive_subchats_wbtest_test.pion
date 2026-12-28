@@ -1,0 +1,139 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+///|
+test "archive_filter helpers: include_subchats wire param, active flag, and summary" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let p0 : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  archive_filter_put(p0, None, include_subchats=false)
+  if collections::ordered_map_get_mapkey(p0, "subchats") is Some(_) {
+    panic("default must omit subchats")
+  }
+  let p1 : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  archive_filter_put(p1, None, include_subchats=true)
+  if collections::ordered_map_get_mapkey(p1, "subchats") != Some(codec::Json::True) {
+    panic("None, include_subchats=true must set subchats: true")
+  }
+  let sum = archive_filter_summary(None, include_subchats=true)
+  if !sum.contains(sf::t("web-pages.archive.includeSubchatsPill")) {
+    panic("unexpected summary: " + sum)
+  }
+}
+
+///|
+test "archive_node: funnel always shown with 0 projects/tags, toggle subchats, pill clears, and subchatsHidden hides duplicate empty note" {
+  sfbase::reset()
+  settings::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let asked : Array[collections::OrderedMap[String, codec::Json]] = []
+  let filter_calls : Array[codec::Json] = []
+  let obj = fn(pairs : Array[(String, codec::Json)]) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array(pairs))
+  }
+  let src = sfbase::made_source(topic=fn(name, params) {
+    if name == "archive" {
+      asked.push(params)
+      let subs = collections::ordered_map_get_mapkey(params, "subchats") == Some(codec::Json::True)
+      if subs {
+        let row = obj([
+          ("station", codec::Json::String("ws-a/st1")),
+          ("id", codec::Json::String("sub1")),
+          ("session", codec::Json::String("s-sub1")),
+          ("thread", codec::Json::Null),
+          ("title", codec::Json::String("子任务：核对多语言词条")),
+          ("last", codec::Json::String("五套词表键值已对齐")),
+          ("at", codec::Json::Number(0.0, Option::None)),
+          ("clock", codec::Json::String("10:15")),
+          ("how", codec::Json::String("手动归档")),
+          ("deletable", codec::Json::True),
+        ])
+        Some(obj([
+          ("days", codec::Json::Array([obj([("label", codec::Json::String("今天")), ("items", codec::Json::Array([row]))])])),
+          ("errors", codec::Json::Array([])),
+          ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+          ("total", codec::Json::Number(1.0, Option::None)),
+          ("more", codec::Json::False),
+        ]))
+      } else {
+        Some(obj([
+          ("days", codec::Json::Array([])),
+          ("errors", codec::Json::Array([])),
+          ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::True)])),
+          ("total", codec::Json::Number(0.0, Option::None)),
+          ("more", codec::Json::False),
+          ("subchatsHidden", codec::Json::Number(2.0, Option::None)),
+          ("note", codec::Json::String("没有已归档的主对话，已隐藏 2 个子会话，可在筛选中开启显示")),
+        ]))
+      }
+    } else {
+      Option::None
+    }
+  }, call=fn(name, params, done) {
+    if name == "archive.filters" {
+      filter_calls.push(params)
+      done(Ok(obj([("items", codec::Json::Array([])), ("total", codec::Json::Number(0.0, Option::None)), ("more", codec::Json::False), ("version", codec::Json::String("v0"))])))
+    } else {
+      done(Ok(obj([])))
+    }
+  })
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=390.0, h=844.0, platform=2, pointing=.Finger, finish=false, loc="src/sfpages/archive_subchats_wbtest_test.pion:80@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(p) {
+      let core = sfbase::settings_core(src, sfbase::Workspace::{ id: "ws-a", name: "A", emoji: "", icon: "", email: "" })
+      let here = fn() { settings::here_of(core, "ws-a", "A") }
+      p.grow(.Is(1.0), loc="src/sfpages/archive_subchats_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/archive_subchats_wbtest_test.pion@stillfail") |> ignore
+      let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+      archive_node(p, src, core, here, on_back=core.pop, frame=frame, width=fn() { 390.0 })
+    }, loc="src/sfpages/archive_subchats_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/archive_subchats_wbtest_test.pion@stillfail")
+  })
+  t.draw()
+  // Empty state shows subchatsHidden note, NOT android-misc.archive.note
+  if t.find("已隐藏 2 个子会话") is Option::None { panic("missing subchatsHidden note") }
+  if t.find(sf::t("android-misc.archive.note")) is Some(_) { panic("duplicate empty note shown alongside subchatsHidden") }
+  // Funnel button is visible even with 0 projects/tags
+  t.click(.Button, label=sf::t("web-pages.archive.filterTitle"))
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.archive.includeSubchats")) is Option::None { panic("missing includeSubchats switch in funnel panel") }
+  // With 0 projects/tags, common.noMatch must NOT appear
+  if t.find(sf::t("common.noMatch")) is Some(_) { panic("unexpected noMatch shown when 0 projects/tags") }
+  // Toggle switch on -> both archive topic and archive.filters send subchats: true
+  t.click(.Switch, label=sf::t("web-pages.archive.includeSubchats"))
+  t.run_for(ui::move_most_ms)
+  match collections::arr_get(asked, asked.length() - 1) {
+    Some(p) => if collections::ordered_map_get_mapkey(p, "subchats") != Some(codec::Json::True) { panic("archive topic did not request subchats: true") }
+    Option::None => panic("no archive topic asked")
+  }
+  match collections::arr_get(filter_calls, filter_calls.length() - 1) {
+    Some(fc) => if settings::field(Some(fc), "subchats") != Some(codec::Json::True) { panic("archive.filters did not send subchats: true after toggle ON") }
+    Option::None => panic("no archive.filters called")
+  }
+  // Close panel and verify subchat row + pill appear
+  t.tap(10.0, 10.0)
+  t.run_for(ui::move_most_ms)
+  if t.find("子任务：核对多语言词条") is Option::None { panic("subchat row not shown after enabling includeSubchats") }
+  if t.find(sf::t("web-pages.archive.includeSubchatsPill")) is Option::None { panic("includeSubchats pill not shown") }
+  // Click clear × on pill
+  t.click(.Button, label=sf::t("web-pages.archive.clearSubchatsFilter"))
+  t.run_for(ui::move_most_ms)
+  match collections::arr_get(asked, asked.length() - 1) {
+    Some(p) => if collections::ordered_map_get_mapkey(p, "subchats") is Some(_) { panic("clearing pill did not reset subchats") }
+    Option::None => panic("no archive topic asked after clear")
+  }
+  // Reopen funnel -> archive.filters omits subchats
+  t.click(.Button, label=sf::t("web-pages.archive.filterTitle"))
+  t.run_for(ui::move_most_ms)
+  match collections::arr_get(filter_calls, filter_calls.length() - 1) {
+    Some(fc) => if settings::field(Some(fc), "subchats") is Some(_) { panic("archive.filters still sent subchats after toggle OFF") }
+    Option::None => panic("no archive.filters called after reopen")
+  }
+}

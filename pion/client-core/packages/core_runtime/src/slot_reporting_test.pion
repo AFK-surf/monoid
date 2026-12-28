@@ -1,0 +1,121 @@
+import "base_codec"
+
+fn slot_batch(h : Harness, account : AccountInfo) -> base_codec::Json {
+  match rls_take_as(h, CT_EXPORT, account.access) {
+    Some(call) => ct_body(call)
+    None => panic("missing export for " + account.sub)
+  }
+}
+
+fn slot_mark(sess : RuntimeSession) -> Unit {
+  let span = sess.core.client_start_trace("test.slot", sess.sh.rt.now())
+  (span.end_fn)()
+}
+
+test "slot reporting exports the secondary events trace and its shared mesh dial under their own accounts" {
+  let h = Harness::new()
+  let a = sl_account("first")
+  let b = sl_account("second")
+  let dev = sl_session(h, a, [a, b])
+  dev.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, dev, true)
+  let slot = sl_open(h, dev, b.sub)
+  sl_me_came(h, slot, b, [SL_WC], [SL_STC])
+  pr_answer_store_and_binds(h)
+  ct_must(rsm_ops(h, "iroh.connect") > 0, "the secondary station dialled")
+  mrh_fail_dials(h)
+  let _ = h.rt.run_ready()
+  let _ = telemetry_turn_noted(dev, dev.telemetry.steps, None, false)
+  ct_pass(h, dev, 3000)
+  let primary = slot_batch(h, a)
+  let secondary = slot_batch(h, b)
+  let mut dials = 0
+  for dial in ct_array(ct_get(ct_scope(primary), "spans")) {
+    if opt_str_param(dial, "name") != Some("mesh.connect") ||
+    opt_str_param(ct_attribute(dial, "stillfail.station"), "stringValue") != Some(SL_STC) ||
+    opt_str_param(ct_attribute(dial, "stillfail.asker"), "stringValue") != Some("GET /events") {
+      continue
+    }
+    dials += 1
+    let parent = opt_str_param(dial, "parentSpanId").unwrap_or("")
+    ct_must(parent.length() == 16, "mesh.connect needs a parent")
+    let trace = opt_str_param(dial, "traceId").unwrap_or("")
+    ct_must(trace.length() == 32, "mesh trace id")
+    let request = ct_span_id(secondary, parent)
+    ct_must(opt_str_param(request, "name") == Some("GET /admin/api/events"), "dial belongs to the events request")
+    let connect = ct_span_id(secondary, opt_str_param(request, "parentSpanId").unwrap_or(""))
+    ct_must(opt_str_param(connect, "name") == Some("station.connect"), "events belong to the station opening")
+    for span in [request, connect] {
+      ct_must(opt_str_param(ct_attribute(span, "stillfail.station"), "stringValue") == Some(SL_STC), "secondary station")
+      ct_must(opt_str_param(span, "traceId") == Some(trace), "station and mesh share a trace")
+    }
+  }
+  ct_must(dials > 0, "the secondary events stream started a mesh dial")
+  ct_must(physical_equal(dev.telemetry.steps, slot.telemetry.steps), "one core thread")
+  ct_must(!physical_equal(dev.telemetry, slot.telemetry), "independent exporters")
+}
+
+test "slot reporting stops both queues on device opt out and keeps new slots off" {
+  for prefs in [true, false] {
+    let h = Harness::new()
+    let a = sl_account("first")
+    let b = sl_account("second")
+    let c = sl_account("third")
+    let dev = sl_session(h, a, [a, b, c])
+    dev.core.init_client_reporting(base_codec::json_obj([]))
+    ct_reports(h, dev, true)
+    let slot = sl_open(h, dev, b.sub)
+    for s in [dev, slot] {
+      slot_mark(s)
+      ct_must(s.core.client_span_count() > 0, "record before opt out")
+      s.telemetry.unsent.push(base_codec::json_obj([]))
+    }
+    if prefs {
+      send(h, dev, "{\"id\":20,\"call\":\"prefs.set\",\"params\":{\"reports\":\"off\"}}")
+    } else {
+      ct_reports(h, dev, false)
+    }
+    let _ = telemetry_turn_noted(dev, dev.telemetry.steps, None, false)
+    let late = sl_open(h, dev, c.sub)
+    for s in [dev, slot, late] {
+      slot_mark(s)
+      ct_must(s.core.client_reporting() == Some(false), "opt out survives device call replay")
+      ct_must(s.core.client_span_count() == 0 && s.telemetry.unsent.length() == 0 && s.telemetry.sending.is_none(), "empty after opt out")
+    }
+    ct_pass(h, dev, 6000)
+    ct_must(h.fetches_of(CT_EXPORT) == 0, "no exports after opt out")
+  }
+}
+
+test "slot reporting stays disabled when the device has no reporter" {
+  let h = Harness::new()
+  let a = sl_account("first")
+  let b = sl_account("second")
+  let dev = sl_session(h, a, [a, b])
+  ct_reports(h, dev, true)
+  let slot = sl_open(h, dev, b.sub)
+  slot_mark(slot)
+  ct_pass(h, dev, 6000)
+  ct_must(!slot.core.client_tracing() && slot.core.client_span_count() == 0 && h.fetches_of(CT_EXPORT) == 0, "no reporter")
+}
+
+test "slot reporting interrupts only the retiring account's pending export" {
+  let h = Harness::new()
+  let a = sl_account("first")
+  let b = sl_account("second")
+  let dev = sl_session(h, a, [a, b])
+  dev.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, dev, true)
+  let slot = sl_open(h, dev, b.sub)
+  slot_mark(slot)
+  let _ = telemetry_turn_noted(dev, dev.telemetry.steps, None, false)
+  slot.telemetry.due = Some(h.rt.now())
+  let _ = client_telemetry_turn(slot, None)
+  ct_must(slot.telemetry.sending.is_some(), "export queued")
+  dev.telemetry.unsent.push(base_codec::json_obj([]))
+  let kept = dev.telemetry.unsent.length()
+  retire_slot(slot)
+  let _ = h.rt.run_ready()
+  ct_must(slot.telemetry.sending.is_none() && slot.telemetry.unsent.length() == 0 && slot.telemetry.due.is_none(), "retired queue cleared")
+  ct_must(dev.telemetry.unsent.length() == kept && h.fetches_of(CT_EXPORT) == 0, "primary unchanged, no late send")
+}

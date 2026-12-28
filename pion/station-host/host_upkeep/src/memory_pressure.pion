@@ -13,6 +13,7 @@ struct MemoryPressureWatch {
   mut looks : Int
   since : Map[String, Int]
   paused : Map[String, Array[Int]]
+  paused_commands : Map[String, Map[Int, String]]
   stopping : Map[String, Bool]
   pending_kills : Array[PressurePendingKill]
   non_orphan : Map[Int, String]
@@ -31,6 +32,7 @@ fn MemoryPressureWatch::new() -> MemoryPressureWatch {
     looks: 0,
     since: Map::new(),
     paused: Map::new(),
+    paused_commands: Map::new(),
     stopping: Map::new(),
     pending_kills: [],
     non_orphan: Map::new(),
@@ -118,6 +120,7 @@ fn MemoryPressureWatch::close(
   }
   if resumed_ok {
     self.paused.clear()
+    self.paused_commands.clear()
     save_paused([])
   } else {
     // Keep failed-to-resume PIDs persisted on disk so the next station startup resumes them.
@@ -212,10 +215,61 @@ fn MemoryPressureWatch::step(
   for k in drop_since { let _ = self.since.remove(k) }
   for u in units { if !self.since.contains(u.key) { self.since.set(u.key, self.looks) } }
 
+  let same_live_pid = fn(pid : Int, expected_cmd : Option[String]) -> Bool {
+    match by_pid.get(pid) {
+      None => false
+      Some(proc) => match expected_cmd {
+        None => true
+        Some(cmd) => cmd == "" || cmd == proc.command
+      }
+    }
+  }
+
+  let do_pause = fn(pids : Array[Int], stop_flag : Bool) -> Bool {
+    match pause {
+      Some(pfn) => pfn(pids, stop_flag)
+      None => {
+        let sig = if stop_flag { SIGSTOP_NUM } else { SIGCONT_NUM }
+        for pid in pids { signal(pid, sig) }
+        true
+      }
+    }
+  }
+
   let drop_paused : Array[String] = []
-  for k in self.paused.keys() { if !present.contains(k) { drop_paused.push(k) } }
+  let dropped_pids : Array[(Int, Option[String])] = []
+  for k in self.paused.keys() {
+    if !present.contains(k) {
+      drop_paused.push(k)
+      let cmds = self.paused_commands.get(k)
+      match self.paused.get(k) {
+        Some(ps) => {
+          for pid in ps {
+            let expected = match cmds { Some(m) => m.get(pid); None => None }
+            dropped_pids.push((pid, expected))
+          }
+        }
+        None => ()
+      }
+    }
+  }
   if drop_paused.length() > 0 {
-    for k in drop_paused { let _ = self.paused.remove(k) }
+    for k in drop_paused {
+      let _ = self.paused.remove(k)
+      let _ = self.paused_commands.remove(k)
+    }
+    let still_paused : Map[Int, Bool] = Map::new()
+    for pid in self.all_paused_pids() { still_paused.set(pid, true) }
+    let to_resume : Array[Int] = []
+    let seen_resume : Map[Int, Bool] = Map::new()
+    for item in dropped_pids {
+      let pid = item.0
+      if !still_paused.contains(pid) && !seen_resume.contains(pid) && same_live_pid(pid, item.1) {
+        seen_resume.set(pid, true)
+        to_resume.push(pid)
+      }
+    }
+    if to_resume.length() > 0 { let _ = do_pause(to_resume, false) }
     save_paused(self.all_paused_pids())
   }
 
@@ -267,17 +321,6 @@ fn MemoryPressureWatch::step(
     }
   }
 
-  let do_pause = fn(pids : Array[Int], stop_flag : Bool) -> Bool {
-    match pause {
-      Some(pfn) => pfn(pids, stop_flag)
-      None => {
-        let sig = if stop_flag { SIGSTOP_NUM } else { SIGCONT_NUM }
-        for pid in pids { signal(pid, sig) }
-        true
-      }
-    }
-  }
-
   let stop_unit = fn(u : PressureUnit, msg : String) -> Unit {
     self.stopping.set(u.key, true)
     tell(u, msg)
@@ -287,13 +330,37 @@ fn MemoryPressureWatch::step(
         let _ = self.stopping.remove(u.key)
       }
       None => {
-        for pid in u.pids { signal(pid, SIGTERM_NUM) }
-        if self.paused.contains(u.key) {
+        let was_paused = self.paused.get(u.key)
+        let was_cmds = self.paused_commands.get(u.key)
+        if was_paused.is_some() {
           let _ = self.paused.remove(u.key)
-          if pause.is_none() { let _ = do_pause(u.pids, false) }
+          let _ = self.paused_commands.remove(u.key)
+        }
+        let pids : Array[Int] = []
+        let seen_stop : Map[Int, Bool] = Map::new()
+        for pid in u.pids {
+          if !seen_stop.contains(pid) { seen_stop.set(pid, true); pids.push(pid) }
+        }
+        match was_paused {
+          Some(old_pids) => {
+            let still_paused : Map[Int, Bool] = Map::new()
+            for pid in self.all_paused_pids() { still_paused.set(pid, true) }
+            for pid in old_pids {
+              let expected = match was_cmds { Some(m) => m.get(pid); None => None }
+              if !seen_stop.contains(pid) && !still_paused.contains(pid) && same_live_pid(pid, expected) {
+                seen_stop.set(pid, true)
+                pids.push(pid)
+              }
+            }
+          }
+          None => ()
+        }
+        for pid in pids { signal(pid, SIGTERM_NUM) }
+        if was_paused.is_some() {
+          if pause.is_none() { let _ = do_pause(pids, false) }
           save_paused(self.all_paused_pids())
         }
-        self.pending_kills.push(PressurePendingKill::{ due: now + STOP_GRACE_MS, unit_key: u.key, pids: u.pids })
+        self.pending_kills.push(PressurePendingKill::{ due: now + STOP_GRACE_MS, unit_key: u.key, pids: pids })
       }
     }
   }
@@ -322,6 +389,7 @@ fn MemoryPressureWatch::step(
           Some(u) => {
             let old_pids = self.paused.get(u.key).unwrap_or([])
             let _ = self.paused.remove(u.key)
+            let _ = self.paused_commands.remove(u.key)
             let merged : Array[Int] = []
             let seen : Map[Int, Bool] = Map::new()
             for pid in old_pids { if !seen.contains(pid) { seen.set(pid, true); merged.push(pid) } }
@@ -373,7 +441,10 @@ fn MemoryPressureWatch::step(
           let diff = cg.anon_bytes - units_bytes
           if diff > 0L { diff } else { 0L }
         }
+        // (the station's cgroup's alone, which holds no agent's processes started in a scope of their own; those are
+        // `agentsSliceBytes`, their slice's memory.current: memory.ts)
         fields.push(("cgroupAnonBytes", base_codec::json_num(cg.anon_bytes.to_double())))
+        if cg.agents_bytes >= 0L { fields.push(("agentsSliceBytes", base_codec::json_num(cg.agents_bytes.to_double()))) }
         fields.push(("unitsBytes", base_codec::json_num(units_bytes.to_double())))
         fields.push(("unattributedBytes", base_codec::json_num(unattr_bytes.to_double())))
         if unattr_bytes >= TOLD_MIN && unattr.length() > 0 {
@@ -394,19 +465,7 @@ fn MemoryPressureWatch::step(
   }
   self.pressed_level = pressure
 
-  // Notify top TOLD_PRESSED heavy units once per pressure episode (matching `memory.ts:638-642`).
-  let pcap2 = if units.length() < TOLD_PRESSED { units.length() } else { TOLD_PRESSED }
-  for i in 0..<pcap2 {
-    let u = units[i]
-    if u.bytes < TOLD_MIN || self.told_pressed.contains(u.key) || self.stopping.contains(u.key) { continue }
-    self.told_pressed.set(u.key, true)
-    tell(
-      u,
-      "This station's memory is under pressure, and your " + u.label + " uses " + gib_text(u.bytes) + ", among the most of what the agents run here. New station tasks wait until it eases; if the machine is about to run out of memory, the largest is stopped.",
-    )
-  }
-
-  // Queue big commands under pressure: earliest runs on, others wait paused.
+  // Compute units that will be stopped in this same scan so they are not sent a duplicate advisory warning.
   let big : Array[PressureUnit] = []
   for u in units {
     if u.job.is_none() && !u.orphan && u.bytes >= PAUSED_MIN && !self.stopping.contains(u.key) {
@@ -422,6 +481,60 @@ fn MemoryPressureWatch::step(
       insert_at(big, at, u)
     }
   }
+  let settled_now = match self.last_stop { Some(t) => now - t >= PRESSURE_SETTLE_MS; None => true }
+  let stopping_now : Map[String, Bool] = Map::new()
+  if pressure == Some("critical") && settled_now {
+    let mut best_now : Option[PressureUnit] = None
+    for u in units {
+      if u.bytes < TOLD_MIN || self.stopping.contains(u.key) { continue }
+      let better = match best_now {
+        None => true
+        Some(b) => {
+          let ru = if u.orphan { 0 } else { 1 }
+          let rb = if b.orphan { 0 } else { 1 }
+          ru < rb || (ru == rb && u.bytes > b.bytes)
+        }
+      }
+      if better { best_now = Some(u) }
+    }
+    match best_now { Some(target) => stopping_now.set(target.key, true); None => () }
+  } else if pressure == Some("high") {
+    for u in units {
+      if u.orphan && u.bytes >= TOLD_MIN && !self.stopping.contains(u.key) {
+        stopping_now.set(u.key, true)
+        break
+      }
+    }
+    if big.length() > 0 {
+      let mut all_paused_now = true
+      for u in big { if !self.paused.contains(u.key) { all_paused_now = false; break } }
+      if all_paused_now {
+        match self.all_paused_since {
+          Some(since_at) if now - since_at >= PRESSURE_SETTLE_MS && settled_now => {
+            let mut largest_now = big[0]
+            for i in 1..<big.length() { if big[i].bytes > largest_now.bytes { largest_now = big[i] } }
+            stopping_now.set(largest_now.key, true)
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+
+  // Notify top TOLD_PRESSED heavy units once per pressure episode (matching `memory.ts:638-642`).
+  let pcap2 = if units.length() < TOLD_PRESSED { units.length() } else { TOLD_PRESSED }
+  for i in 0..<pcap2 {
+    let u = units[i]
+    if u.bytes < TOLD_MIN || self.told_pressed.contains(u.key) || self.stopping.contains(u.key) { continue }
+    self.told_pressed.set(u.key, true)
+    if stopping_now.contains(u.key) { continue }
+    tell(
+      u,
+      "This station's memory is under pressure, and your " + u.label + " uses " + gib_text(u.bytes) + ", among the most of what the agents run here. New station tasks wait until it eases; if the machine is about to run out of memory, the largest is stopped.",
+    )
+  }
+
+  // Queue big commands under pressure: earliest runs on, others wait paused.
   if big.length() == 0 {
     self.all_paused_since = None
   } else {
@@ -453,6 +566,14 @@ fn MemoryPressureWatch::step(
       for u in waiting_big {
         if self.closed { break }
         self.paused.set(u.key, u.pids)
+        let cmds : Map[Int, String] = Map::new()
+        for pid in u.pids {
+          match by_pid.get(pid) {
+            Some(p) if p.command != "" => cmds.set(pid, p.command)
+            _ => ()
+          }
+        }
+        self.paused_commands.set(u.key, cmds)
         let _ = do_pause(u.pids, true)
         paused_any = true
         tell(

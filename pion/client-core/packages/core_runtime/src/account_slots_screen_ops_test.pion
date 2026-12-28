@@ -1,0 +1,61 @@
+// A station's screen and terminal operations of a workspace a second account signed in here owns (`route_call`):
+// sent by that account's slot, as every other call naming the station is, never the primary's, which cannot reach the
+// station and would say it is offline. Calls bound to a view still go by the slot that opened the view.
+
+import "base_codec"
+
+fn ss_route(sess : RuntimeSession, name : String, params : String) -> RuntimeSession {
+  match base_codec::json_parse(params) {
+    base_codec::JsonParseResult::Ok(j) => match route_call(sess, name, j) {
+      SlotRoute::To(s) => s
+      _ => panic("expected SlotRoute::To for " + name)
+    }
+    _ => panic("params of " + name)
+  }
+}
+
+test "screen ops: a second account's station operations go by its slot, view-bound calls by the slot holding the view" {
+  let h = Harness::new()
+  let alice = sl_account("alice")
+  let bob = sl_account("bob")
+  let sess = sl_session(h, alice, [alice, bob])
+  let bs = sl_open(h, sess, bob.sub)
+  sl_me_came(h, sess, alice, [SL_WP], [SL_STP])
+  sl_me_came(h, bs, bob, [SL_WC], [SL_STC])
+  let st = SL_WC + "/" + SL_STC
+  let on = "\"station\":\"" + st + "\",\"screen\":\"s1\""
+  let ops = [
+    ("screen.close", "{" + on + "}"),
+    ("screen.openBrowser", "{\"station\":\"" + st + "\",\"url\":\"https://example.com/\"}"),
+    ("screen.openUrl", "{" + on + ",\"url\":\"https://example.com/\"}"),
+    ("screen.reload", "{" + on + "}"),
+    ("screen.endView", "{" + on + ",\"view\":\"remote-1\"}"),
+    ("screen.watchOnly", "{" + on + ",\"view\":\"remote-1\"}"),
+    ("screen.logs", "{" + on + ",\"after\":0}"),
+    ("screen.chrome", "{" + on + ",\"panel\":1,\"turn\":1}"),
+    ("terminal.end", "{\"station\":\"" + st + "\",\"terminal\":\"t1\"}"),
+  ]
+  for op in ops {
+    let (name, params) = op
+    sl_must(physical_equal(ss_route(sess, name, params), bs), name + ": by bob's slot, the owner of its workspace")
+  }
+  // (alice's own station's operations stay hers)
+  sl_must(physical_equal(ss_route(sess, "screen.close", "{\"station\":\"" + SL_WP + "/" + SL_STP + "\",\"screen\":\"s1\"}"), sess), "alice's station by alice's slot")
+  // view-bound calls with no view open anywhere: the primary says it is not open
+  for name in ["screen.input", "screen.ack", "terminal.input", "farview.send"] {
+    sl_must(physical_equal(ss_route(sess, name, "{\"view\":\"v1\"}"), sess), name + ": no view open, the primary's")
+  }
+  // a view opened on bob's station is held by bob's slot, and what is bound to it goes there
+  send(h, sess, "{\"id\":7001,\"call\":\"terminal.view\",\"params\":{\"station\":\"" + st + "\",\"terminal\":\"new\",\"view\":\"v1\",\"cols\":80,\"rows\":24}}")
+  send(h, sess, "{\"id\":7002,\"call\":\"screen.view\",\"params\":{\"station\":\"" + st + "\",\"screen\":\"s1\",\"view\":\"v1\"}}")
+  send(h, sess, "{\"id\":7003,\"call\":\"farview.view\",\"params\":{\"station\":\"" + st + "\",\"screen\":\"s1\",\"view\":\"v1\"}}")
+  for name in ["screen.input", "screen.ack", "terminal.input", "farview.send"] {
+    sl_must(bs.core.holds_call_view(name, base_codec::json_obj([("view", base_codec::json_str("v1"))])) == Some(true), name + ": bob's slot holds its view: " + emitted_text())
+    sl_must(physical_equal(ss_route(sess, name, "{\"view\":\"v1\"}"), bs), name + ": by bob's slot, which opened its view")
+  }
+  // a station operation naming a remote viewer of the same name as a view open here: still the station's owner
+  sl_must(physical_equal(ss_route(sess, "screen.endView", "{" + on + ",\"view\":\"v1\"}"), bs), "screen.endView of a remote viewer by bob's slot")
+  // a view opened on alice's station is held by alice's slot
+  send(h, sess, "{\"id\":7004,\"call\":\"terminal.view\",\"params\":{\"station\":\"" + SL_WP + "/" + SL_STP + "\",\"terminal\":\"new\",\"view\":\"v2\",\"cols\":80,\"rows\":24}}")
+  sl_must(physical_equal(ss_route(sess, "terminal.input", "{\"view\":\"v2\"}"), sess), "terminal.input of alice's view by alice's slot")
+}

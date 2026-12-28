@@ -66,7 +66,8 @@ fn ds_drain_mesh_wakes(h : DsHarness) -> Int {
   wakes
 }
 
-test "dirsync upload parity: remote Colab routing, WaitPool I/O barrier, single MESH_WAKE, exact .part. FD bound, distinct-seed atomic replace" {
+test "dirsync upload parity: remote Colab routing, WaitPool I/O barrier, single MESH_WAKE, exact .part. FD bound, distinct-seed atomic replace" (w : World) {
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir() + "/sf-ds-up-r7-" + host_shim::pid().to_string()
   ds_must(station_sys::mkdir_p(tmp), "mkdir tmp")
   ds_must(host_native::acquire_shell(tmp), "acquire_shell")
@@ -240,9 +241,9 @@ test "dirsync upload parity: remote Colab routing, WaitPool I/O barrier, single 
     let q_part = ds_count_open_fds_matching("", spool_part_prefix)
     ds_must(q_src == 0 && q_part == 0, "0 batch FDs open while head is held (src=" + q_src.to_string() + " part=" + q_part.to_string() + ")")
   }
-  // Release head; pause each WaitPool job after chunk 0 to prove src==1, part==1, and peak across all 8 <= 2!
+  // Release head without draining `WaitPool`; pause each LocalUploadCopyJob after chunk 0 to prove src==1, part==1, and peak across all 8 <= 2!
   h.faults.hold_file_put = false
-  let _ = h.release_held()
+  let _ = h.release_held(drain=false)
   let mut peak_batch_fds = 0
   let mut saw_paused_both = false
   for _ in 0..<2000 {
@@ -360,8 +361,9 @@ test "dirsync upload parity: remote Colab routing, WaitPool I/O barrier, single 
   ds_rm_rf(tmp)
 }
 
-test "P2-5: overloaded WaitPool rejection settles local upload token once with zero leak and no double callback on stop" {
-  let tmp = "/tmp/sf-ds-p2-5-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+test "P2-5: overloaded WaitPool rejection settles local upload token once with zero leak and no double callback on stop" (w : World) {
+  host_shim::set_world(w)
+  let tmp = station_sys::tmpdir() + "/sf-ds-p2-5-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   ds_rm_rf(tmp)
   ds_must(station_sys::mkdir_p(tmp), "mkdir tmp")
   ds_must(host_native::acquire_shell(tmp), "acquire_shell")

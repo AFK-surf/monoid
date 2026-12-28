@@ -1,0 +1,189 @@
+// Idle/dead-starting VM reaping and server-side session reconciliation for the
+// pure-Pion Colab sandbox pool (split from `colab_sandbox.pion` to stay under 800 lines).
+
+import "base_codec"
+import "station_sys"
+
+fn colab_is_ws(c : Int) -> Bool {
+  c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12
+}
+
+// Matches `/\]\s+(\S+)\s+\|/g` in colab-sandbox.mjs.
+fn colab_parse_session_endpoints(out : String) -> Array[String] {
+  let res : Array[String] = []
+  let n = out.length()
+  let mut i = 0
+  while i < n {
+    if out.code_unit_at(i) != 93 {
+      i += 1
+      continue
+    }
+    let mut j = i + 1
+    while j < n && colab_is_ws(out.code_unit_at(j)) { j += 1 }
+    if j == i + 1 {
+      i += 1
+      continue
+    }
+    let ep_start = j
+    while j < n && !colab_is_ws(out.code_unit_at(j)) { j += 1 }
+    let ep_end = j
+    if ep_end == ep_start {
+      i += 1
+      continue
+    }
+    let ws2 = j
+    while j < n && colab_is_ws(out.code_unit_at(j)) { j += 1 }
+    if j > ws2 && j < n && out.code_unit_at(j) == 124 {
+      res.push(out.slice(ep_start, ep_end))
+      i = j + 1
+    } else {
+      i = ep_end
+    }
+  }
+  res
+}
+
+fn colab_reap(pool : String, accounts : Array[ColabAccount], io : ColabIo) -> Result[Array[String], String] {
+  let list = colab_normalize_accounts(accounts)
+  let now = (io.now)()
+  let stop : Array[(String, String, String)] = colab_locked(pool, io, fn(st) {
+    let live_q : Array[base_codec::Json] = []
+    for q in st.queue {
+      match base_codec::json_get(q, "pid") {
+        Some(Num(p, _)) if (io.alive)(p.to_int()) => live_q.push(q)
+        _ => ()
+      }
+    }
+    st.queue = live_q
+    let out : Array[(String, String, String)] = []
+    let vm_keys : Array[String] = []
+    for kv in st.vms { vm_keys.push(kv.0) }
+    for vm in vm_keys {
+      let v = match colab_obj_get(st.vms, vm) { Some(x) => x; None => continue }
+      let state = colab_json_str_of(base_codec::json_get(v, "state").unwrap_or(base_codec::json_null()))
+      let acct_id = colab_json_str_of(base_codec::json_get(v, "account").unwrap_or(base_codec::json_null()))
+      let gpu = colab_json_str_of(base_codec::json_get(v, "gpu").unwrap_or(base_codec::json_null()))
+      let used = colab_json_i64(base_codec::json_get(v, "used").unwrap_or(base_codec::json_null()))
+      if state == "starting" && !colab_holder_live(v, io) {
+        if station_sys::stat_raw(colab_vm_file(pool, vm, io.platform)).is_some() {
+          if colab_find_account(list, acct_id).is_none() { continue }
+          colab_vm_update(st, vm, fn(fs) { base_codec::json_obj_set(fs, "state", base_codec::json_str("stopping")) })
+          out.push((vm, acct_id, state))
+        } else {
+          colab_obj_del(st.vms, vm)
+          colab_close_control_master(pool, vm, io)
+        }
+        continue
+      }
+      if state != "ready" || colab_holder_live(v, io) { continue }
+      let mut gpu_waiting = false
+      for q in st.queue {
+        if colab_json_str_of(base_codec::json_get(q, "gpu").unwrap_or(base_codec::json_null())) == gpu {
+          gpu_waiting = true
+          break
+        }
+      }
+      if now - used < colab_keep_warm_ms() || gpu_waiting { continue }
+      if colab_find_account(list, acct_id).is_none() { continue }
+      colab_vm_update(st, vm, fn(fs) { base_codec::json_obj_set(fs, "state", base_codec::json_str("stopping")) })
+      out.push((vm, acct_id, state))
+    }
+    out
+  })?
+  let stopped : Array[String] = []
+  let errs : Array[String] = []
+  for item in stop {
+    let (vm, account_id, prev_state) = item
+    let acct = match colab_find_account(list, account_id) { Some(a) => a; None => continue }
+    let res = match (io.colab)(acct, Some(vm), ["stop", "-s", vm]) {
+      Ok(r) => r
+      Err(e) => {
+        let _ = colab_locked(pool, io, fn(st) {
+          colab_vm_update(st, vm, fn(fs) {
+            if colab_json_str_of(colab_obj_get(fs, "state").unwrap_or(base_codec::json_null())) == "stopping" {
+              base_codec::json_obj_set(fs, "state", base_codec::json_str(prev_state))
+            }
+          })
+        })
+        errs.push(vm + ": " + e)
+        continue
+      }
+    }
+    if res.code != 0 {
+      let _ = colab_locked(pool, io, fn(st) {
+        colab_vm_update(st, vm, fn(fs) {
+          if colab_json_str_of(colab_obj_get(fs, "state").unwrap_or(base_codec::json_null())) == "stopping" {
+            base_codec::json_obj_set(fs, "state", base_codec::json_str(prev_state))
+          }
+        })
+      })
+      let why = colab_tail_chars(res.out.trim(), 200)
+      errs.push("stop " + vm + " failed" + (if why != "" { ": " + why } else { "" }))
+      continue
+    }
+    let _ = station_sys::unlink(colab_vm_file(pool, vm, io.platform))
+    colab_close_control_master(pool, vm, io)
+    let _ = colab_locked(pool, io, fn(st) { colab_obj_del(st.vms, vm) })
+    stopped.push(vm)
+    (io.say)("stopped VM " + vm + " (idle)")
+  }
+  let active_accounts : Array[String] = match colab_locked(pool, io, fn(st) {
+    let out : Array[String] = []
+    for kv in st.vms {
+      let id = colab_json_str_of(base_codec::json_get(kv.1, "account").unwrap_or(base_codec::json_null()))
+      if id != "" && !out.contains(id) { out.push(id) }
+    }
+    out
+  }) {
+    Ok(xs) => xs
+    Err(e) => { errs.push(e); [] }
+  }
+  for acct in list {
+    if !active_accounts.contains(acct.id) { continue }
+    let r = match (io.colab)(acct, None, ["sessions"]) {
+      Ok(res) => res
+      Err(e) => { errs.push(acct.id + ": " + e); continue }
+    }
+    if r.code != 0 {
+      let why = colab_tail_chars(r.out.trim(), 200)
+      errs.push("sessions " + acct.id + " failed" + (if why != "" { ": " + why } else { "" }))
+      continue
+    }
+    let listed = colab_parse_session_endpoints(r.out)
+    let _ = colab_locked(pool, io, fn(st) {
+      let vm_keys : Array[String] = []
+      for kv in st.vms { vm_keys.push(kv.0) }
+      for vm in vm_keys {
+        let v = match colab_obj_get(st.vms, vm) { Some(x) => x; None => continue }
+        if colab_json_str_of(base_codec::json_get(v, "account").unwrap_or(base_codec::json_null())) != acct.id ||
+        colab_json_str_of(base_codec::json_get(v, "state").unwrap_or(base_codec::json_null())) != "ready" ||
+        colab_holder_live(v, io) {
+          continue
+        }
+        let vm_path = colab_vm_file(pool, vm, io.platform)
+        let endpoint = match station_sys::read_file_strict(vm_path) {
+          Ok(b) => match base_codec::json_parse(b.to_string()) {
+            Ok(j) => match base_codec::json_get(j, vm) {
+              Some(entry) => match base_codec::json_get(entry, "endpoint") {
+                Some(Str(s)) => Some(s)
+                _ => None
+              }
+              None => None
+            }
+            Err(_) => None
+          }
+          Err(_) => None
+        }
+        match endpoint {
+          Some(ep) if !listed.contains(ep) => {
+            colab_obj_del(st.vms, vm)
+            let _ = station_sys::unlink(vm_path)
+            colab_close_control_master(pool, vm, io)
+          }
+          _ => ()
+        }
+      }
+    })
+  }
+  if errs.length() > 0 { Err(errs.join("; ")) } else { Ok(stopped) }
+}

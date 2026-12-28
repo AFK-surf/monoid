@@ -12,7 +12,7 @@ fn rsf_plane(fs : FaultFs, cloud_json : String, self_key : station_cloud::Statio
     hub: HubRuntime::new("", "", "", store.fs, 0L),
     mesh_ops: MeshOps::new(),
     mesh_watch: None,
-    rescue: RescueSide::new(),
+    rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),
@@ -22,11 +22,11 @@ fn rsf_plane(fs : FaultFs, cloud_json : String, self_key : station_cloud::Statio
     client: station_cloud::PresenceClient::new(store, self_key),
     version: "0.1.9300",
     serial: 0L,
-    stale_open: false,
+    dark_wake_paused: false, stale_open: false,
     opening: 0L,
     reading: 0L,
     sending: 0L,
-    queued: [],
+    queued: station_common::FifoQueue::new(),
     next: 0L,
     last: "",
     said: [],
@@ -50,7 +50,8 @@ fn rsf_cloud_json(self_id : String, peers_json : String, removed_field : String 
   "\"grant_keys\":{\"keys\":[]},\"peers\":[" + peers_json + "],\"revocations\":[]}"
 }
 
-test "rescue: shutdown flushes pending debounced roster and relay trust snapshot before draining dials" {
+test "rescue: shutdown flushes pending debounced roster and relay trust snapshot before draining dials" (w : World) {
+  station_sys::set_world(w)
   let data_dir = rescue_parity_tmp("shutdown-flush")
   let trust_path = data_dir + "/rescue/trust.json"
   let bak_path = data_dir + "/rescue/trust.json.bak"
@@ -130,7 +131,8 @@ test "rescue: shutdown flushes pending debounced roster and relay trust snapshot
   rescue_parity_cleanup(data_dir)
 }
 
-test "rescue: shutdown skips disk write when no debounced trust snapshot is pending" {
+test "rescue: shutdown skips disk write when no debounced trust snapshot is pending" (w : World) {
+  station_sys::set_world(w)
   let data_dir = rescue_parity_tmp("shutdown-clean")
   let trust_path = data_dir + "/rescue/trust.json"
   let bak_path = data_dir + "/rescue/trust.json.bak"
@@ -156,7 +158,8 @@ test "rescue: shutdown skips disk write when no debounced trust snapshot is pend
   rescue_parity_cleanup(data_dir)
 }
 
-test "rescue: shutdown flushes removed-station empty trust snapshot if stop arrives before tick" {
+test "rescue: shutdown flushes removed-station empty trust snapshot if stop arrives before tick" (w : World) {
+  station_sys::set_world(w)
   let data_dir = rescue_parity_tmp("shutdown-removed")
   let rescue_dir = data_dir + "/rescue"
   let trust_path = rescue_dir + "/trust.json"

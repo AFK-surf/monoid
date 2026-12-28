@@ -1,0 +1,287 @@
+// How much the station's long-lived containers hold, for `stillfail heap` (`heap-<ts>.pion-heap.json`'s
+// `containers`): one process-wide atomic count each, read with no lock, so a snapshot never waits on an actor.
+// Each container's owner tells its sizes from its own thread through a `Told` of its own, once a round of its loop,
+// never as each entry comes or goes: a `Told` adds to the count only what changed since it last told, so the owners
+// of several containers of a kind (a log for each door) add up, and one let go takes back what it told (`forget`).
+
+pub enum Live {
+  JobsInMemory
+  JobsActive
+  JobSandboxes
+  RemoteSeenRooms
+  RemotePendingReplies
+  RemoteTaskProcs
+  EventLogEntries
+  EventLogSlots
+  EventLogBytes
+  EventStreams
+  TurnsActive
+  RunnersWarm
+  WaitingTimers
+  WaitPoolHeld
+  UsageCounterFiles
+  MeshFrontAsks
+  MeshForwards
+  MeshForwardConns
+  ChatsCacheEntries
+  ChatsCacheBytes
+  UsageCacheEntries
+  UsageCacheBytes
+  WorkloadCacheBytes
+  RemoteJobsEndsEntries
+  RemoteJobsNoticesEntries
+  RemoteJobsNoticeUnits
+  SharedEventsRows
+  ToldOverviewsBytes
+  CmftServerSessions
+  MeshFrontSocks
+  MeshFrontCalls
+  MeshFrontIncoming
+  MeshFrontDraining
+  MeshMemberDoors
+  MeshMemberCalls
+  MeshMemberAsked
+  MeshMemberStreams
+  MeshMemberDuplex
+  MeshPeerActive
+  MeshPeerPoolConns
+  MeshPeerPoolCalls
+  MeshPeerPending
+  MeshHubStreams
+  MeshHubAsks
+  MeshHubOutbox
+  DevicesPhones
+  DevicesRetiredPhones
+  DevicesDoors
+  DevicesSends
+  DevicesRigTunnels
+  DevicesEventSubs
+  DriveWatches
+}
+
+// Every count, in the order a snapshot says them.
+pub let LIVE_ALL : ImmArray[Live] = [
+  JobsInMemory, JobsActive, JobSandboxes, RemoteSeenRooms, RemotePendingReplies, RemoteTaskProcs, EventLogEntries,
+  EventLogSlots, EventLogBytes, EventStreams, TurnsActive, RunnersWarm, WaitingTimers, WaitPoolHeld, UsageCounterFiles,
+  MeshFrontAsks, MeshForwards, MeshForwardConns, ChatsCacheEntries, ChatsCacheBytes, UsageCacheEntries, UsageCacheBytes,
+  WorkloadCacheBytes, RemoteJobsEndsEntries, RemoteJobsNoticesEntries, RemoteJobsNoticeUnits, SharedEventsRows,
+  ToldOverviewsBytes, CmftServerSessions,
+  MeshFrontSocks, MeshFrontCalls, MeshFrontIncoming, MeshFrontDraining,
+  MeshMemberDoors, MeshMemberCalls, MeshMemberAsked, MeshMemberStreams, MeshMemberDuplex,
+  MeshPeerActive, MeshPeerPoolConns, MeshPeerPoolCalls, MeshPeerPending,
+  MeshHubStreams, MeshHubAsks, MeshHubOutbox,
+  DevicesPhones, DevicesRetiredPhones, DevicesDoors, DevicesSends, DevicesRigTunnels, DevicesEventSubs,
+  DriveWatches,
+]
+
+let LIVE_JOBS_IN_MEMORY : AtomicInt = AtomicInt::new(0)
+let LIVE_JOBS_ACTIVE : AtomicInt = AtomicInt::new(0)
+let LIVE_JOB_SANDBOXES : AtomicInt = AtomicInt::new(0)
+let LIVE_REMOTE_SEEN_ROOMS : AtomicInt = AtomicInt::new(0)
+let LIVE_REMOTE_PENDING_REPLIES : AtomicInt = AtomicInt::new(0)
+let LIVE_REMOTE_TASK_PROCS : AtomicInt = AtomicInt::new(0)
+let LIVE_EVENT_LOG_ENTRIES : AtomicInt = AtomicInt::new(0)
+let LIVE_EVENT_LOG_SLOTS : AtomicInt = AtomicInt::new(0)
+let LIVE_EVENT_LOG_BYTES : AtomicInt = AtomicInt::new(0)
+let LIVE_EVENT_STREAMS : AtomicInt = AtomicInt::new(0)
+let LIVE_TURNS_ACTIVE : AtomicInt = AtomicInt::new(0)
+let LIVE_RUNNERS_WARM : AtomicInt = AtomicInt::new(0)
+let LIVE_WAITING_TIMERS : AtomicInt = AtomicInt::new(0)
+let LIVE_WAIT_POOL_HELD : AtomicInt = AtomicInt::new(0)
+let LIVE_USAGE_COUNTER_FILES : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_FRONT_ASKS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_FORWARDS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_FORWARD_CONNS : AtomicInt = AtomicInt::new(0)
+let LIVE_CHATS_CACHE_ENTRIES : AtomicInt = AtomicInt::new(0)
+let LIVE_CHATS_CACHE_BYTES : AtomicInt = AtomicInt::new(0)
+let LIVE_USAGE_CACHE_ENTRIES : AtomicInt = AtomicInt::new(0)
+let LIVE_USAGE_CACHE_BYTES : AtomicInt = AtomicInt::new(0)
+let LIVE_WORKLOAD_CACHE_BYTES : AtomicInt = AtomicInt::new(0)
+let LIVE_REMOTE_JOBS_ENDS_ENTRIES : AtomicInt = AtomicInt::new(0)
+let LIVE_REMOTE_JOBS_NOTICES_ENTRIES : AtomicInt = AtomicInt::new(0)
+let LIVE_REMOTE_JOBS_NOTICE_UNITS : AtomicInt = AtomicInt::new(0)
+let LIVE_SHARED_EVENTS_ROWS : AtomicInt = AtomicInt::new(0)
+let LIVE_TOLD_OVERVIEWS_BYTES : AtomicInt = AtomicInt::new(0)
+let LIVE_CMFT_SERVER_SESSIONS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_FRONT_SOCKS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_FRONT_CALLS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_FRONT_INCOMING : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_FRONT_DRAINING : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_MEMBER_DOORS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_MEMBER_CALLS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_MEMBER_ASKED : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_MEMBER_STREAMS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_MEMBER_DUPLEX : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_PEER_ACTIVE : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_PEER_POOL_CONNS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_PEER_POOL_CALLS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_PEER_PENDING : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_HUB_STREAMS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_HUB_ASKS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_HUB_OUTBOX : AtomicInt = AtomicInt::new(0)
+let LIVE_DEVICES_PHONES : AtomicInt = AtomicInt::new(0)
+let LIVE_DEVICES_RETIRED_PHONES : AtomicInt = AtomicInt::new(0)
+let LIVE_DEVICES_DOORS : AtomicInt = AtomicInt::new(0)
+let LIVE_DEVICES_SENDS : AtomicInt = AtomicInt::new(0)
+let LIVE_DEVICES_RIG_TUNNELS : AtomicInt = AtomicInt::new(0)
+let LIVE_DEVICES_EVENT_SUBS : AtomicInt = AtomicInt::new(0)
+let LIVE_DRIVE_WATCHES : AtomicInt = AtomicInt::new(0)
+
+fn live_cell(k : Live) -> AtomicInt {
+  match k {
+    JobsInMemory => LIVE_JOBS_IN_MEMORY
+    JobsActive => LIVE_JOBS_ACTIVE
+    JobSandboxes => LIVE_JOB_SANDBOXES
+    RemoteSeenRooms => LIVE_REMOTE_SEEN_ROOMS
+    RemotePendingReplies => LIVE_REMOTE_PENDING_REPLIES
+    RemoteTaskProcs => LIVE_REMOTE_TASK_PROCS
+    EventLogEntries => LIVE_EVENT_LOG_ENTRIES
+    EventLogSlots => LIVE_EVENT_LOG_SLOTS
+    EventLogBytes => LIVE_EVENT_LOG_BYTES
+    EventStreams => LIVE_EVENT_STREAMS
+    TurnsActive => LIVE_TURNS_ACTIVE
+    RunnersWarm => LIVE_RUNNERS_WARM
+    WaitingTimers => LIVE_WAITING_TIMERS
+    WaitPoolHeld => LIVE_WAIT_POOL_HELD
+    UsageCounterFiles => LIVE_USAGE_COUNTER_FILES
+    MeshFrontAsks => LIVE_MESH_FRONT_ASKS
+    MeshForwards => LIVE_MESH_FORWARDS
+    MeshForwardConns => LIVE_MESH_FORWARD_CONNS
+    ChatsCacheEntries => LIVE_CHATS_CACHE_ENTRIES
+    ChatsCacheBytes => LIVE_CHATS_CACHE_BYTES
+    UsageCacheEntries => LIVE_USAGE_CACHE_ENTRIES
+    UsageCacheBytes => LIVE_USAGE_CACHE_BYTES
+    WorkloadCacheBytes => LIVE_WORKLOAD_CACHE_BYTES
+    RemoteJobsEndsEntries => LIVE_REMOTE_JOBS_ENDS_ENTRIES
+    RemoteJobsNoticesEntries => LIVE_REMOTE_JOBS_NOTICES_ENTRIES
+    RemoteJobsNoticeUnits => LIVE_REMOTE_JOBS_NOTICE_UNITS
+    SharedEventsRows => LIVE_SHARED_EVENTS_ROWS
+    ToldOverviewsBytes => LIVE_TOLD_OVERVIEWS_BYTES
+    CmftServerSessions => LIVE_CMFT_SERVER_SESSIONS
+    MeshFrontSocks => LIVE_MESH_FRONT_SOCKS
+    MeshFrontCalls => LIVE_MESH_FRONT_CALLS
+    MeshFrontIncoming => LIVE_MESH_FRONT_INCOMING
+    MeshFrontDraining => LIVE_MESH_FRONT_DRAINING
+    MeshMemberDoors => LIVE_MESH_MEMBER_DOORS
+    MeshMemberCalls => LIVE_MESH_MEMBER_CALLS
+    MeshMemberAsked => LIVE_MESH_MEMBER_ASKED
+    MeshMemberStreams => LIVE_MESH_MEMBER_STREAMS
+    MeshMemberDuplex => LIVE_MESH_MEMBER_DUPLEX
+    MeshPeerActive => LIVE_MESH_PEER_ACTIVE
+    MeshPeerPoolConns => LIVE_MESH_PEER_POOL_CONNS
+    MeshPeerPoolCalls => LIVE_MESH_PEER_POOL_CALLS
+    MeshPeerPending => LIVE_MESH_PEER_PENDING
+    MeshHubStreams => LIVE_MESH_HUB_STREAMS
+    MeshHubAsks => LIVE_MESH_HUB_ASKS
+    MeshHubOutbox => LIVE_MESH_HUB_OUTBOX
+    DevicesPhones => LIVE_DEVICES_PHONES
+    DevicesRetiredPhones => LIVE_DEVICES_RETIRED_PHONES
+    DevicesDoors => LIVE_DEVICES_DOORS
+    DevicesSends => LIVE_DEVICES_SENDS
+    DevicesRigTunnels => LIVE_DEVICES_RIG_TUNNELS
+    DevicesEventSubs => LIVE_DEVICES_EVENT_SUBS
+    DriveWatches => LIVE_DRIVE_WATCHES
+  }
+}
+
+// The name a snapshot says a count by.
+pub fn live_name(k : Live) -> String {
+  match k {
+    JobsInMemory => "jobsInMemory"
+    JobsActive => "jobsActive"
+    JobSandboxes => "jobSandboxes"
+    RemoteSeenRooms => "remoteSeenRooms"
+    RemotePendingReplies => "remotePendingReplies"
+    RemoteTaskProcs => "remoteTaskProcs"
+    EventLogEntries => "eventLogEntries"
+    EventLogSlots => "eventLogSlots"
+    EventLogBytes => "eventLogBytes"
+    EventStreams => "eventStreams"
+    TurnsActive => "turnsActive"
+    RunnersWarm => "runnersWarm"
+    WaitingTimers => "waitingTimers"
+    WaitPoolHeld => "waitPoolHeld"
+    UsageCounterFiles => "usageCounterFiles"
+    MeshFrontAsks => "meshFrontAsks"
+    MeshForwards => "meshForwards"
+    MeshForwardConns => "meshForwardConns"
+    ChatsCacheEntries => "chatsCacheEntries"
+    ChatsCacheBytes => "chatsCacheBytes"
+    UsageCacheEntries => "usageCacheEntries"
+    UsageCacheBytes => "usageCacheBytes"
+    WorkloadCacheBytes => "workloadCacheBytes"
+    RemoteJobsEndsEntries => "remoteJobsEndsEntries"
+    RemoteJobsNoticesEntries => "remoteJobsNoticesEntries"
+    RemoteJobsNoticeUnits => "remoteJobsNoticeUnits"
+    SharedEventsRows => "sharedEventsRows"
+    ToldOverviewsBytes => "toldOverviewsBytes"
+    CmftServerSessions => "cmftServerSessions"
+    MeshFrontSocks => "meshFrontSocks"
+    MeshFrontCalls => "meshFrontCalls"
+    MeshFrontIncoming => "meshFrontIncoming"
+    MeshFrontDraining => "meshFrontDraining"
+    MeshMemberDoors => "meshMemberDoors"
+    MeshMemberCalls => "meshMemberCalls"
+    MeshMemberAsked => "meshMemberAsked"
+    MeshMemberStreams => "meshMemberStreams"
+    MeshMemberDuplex => "meshMemberDuplex"
+    MeshPeerActive => "meshPeerActive"
+    MeshPeerPoolConns => "meshPeerPoolConns"
+    MeshPeerPoolCalls => "meshPeerPoolCalls"
+    MeshPeerPending => "meshPeerPending"
+    MeshHubStreams => "meshHubStreams"
+    MeshHubAsks => "meshHubAsks"
+    MeshHubOutbox => "meshHubOutbox"
+    DevicesPhones => "devicesPhones"
+    DevicesRetiredPhones => "devicesRetiredPhones"
+    DevicesDoors => "devicesDoors"
+    DevicesSends => "devicesSends"
+    DevicesRigTunnels => "devicesRigTunnels"
+    DevicesEventSubs => "devicesEventSubs"
+    DriveWatches => "driveWatches"
+  }
+}
+
+// What the owners told of `k`, all of them together.
+pub fn live_count(k : Live) -> Int {
+  live_cell(k).load()
+}
+
+// One owner's part of a count: what it last told, so it adds only what changed.
+pub struct Told {
+  kind : Live
+  mut n : Int
+}
+
+pub fn Told::new(kind : Live) -> Told {
+  Told::{ kind: kind, n: 0 }
+}
+
+// The container holds `n` now.
+pub fn Told::set(self : Told, n : Int) -> Unit {
+  let d = n - self.n
+  if d != 0 {
+    let _ = live_cell(self.kind).fetch_add(d)
+    self.n = n
+  }
+}
+
+// The container is let go: what it told is taken back.
+pub fn Told::forget(self : Told) -> Unit {
+  self.set(0)
+}
+
+// Every count as a JSON object (`{"jobsInMemory":3,…}`), none below 0.
+pub fn live_counts_json() -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{")
+  let mut first = true
+  for k in LIVE_ALL {
+    if !first { sb.write_string(",") }
+    first = false
+    let n = live_count(k)
+    sb.write_string("\"" + live_name(k) + "\":" + (if n < 0 { 0 } else { n }).to_string())
+  }
+  sb.write_string("}")
+  sb.to_string()
+}

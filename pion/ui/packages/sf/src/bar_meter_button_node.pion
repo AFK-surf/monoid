@@ -3,7 +3,7 @@ import "view"
 
 // A key of a bar that says how far something has come (进度键) as a node of the window's tree, made once: a ring in
 // a bar key's room (a page's resources loading beside its address), pressed to see what it is of. What it is to the
-// hand and the keyboard is mbui's headless button's (@headless.button); how far it has come is read out as the
+// hand and the keyboard is Invar's headless button's (@headless.button); how far it has come is read out as the
 // button's own value and range, said as it changes; here its look.
 
 ///|
@@ -17,10 +17,12 @@ pub fn bar_meter_button_node(parent : view::View, label : () -> String, press : 
   // changes)
   headless::button(made_for=loc, parent, label, press, value=value, range=fn() { Some((0.0, part(), 100.0)) }, fn(v, b) {
     let side = fn() { theme().bars.key }
+    let comma_made = comma_look_set.untracked()
     v
     .width(.By(fn() { Some(side()) }), loc="src/controls/bar_meter_button_node.pion@ui")
     .height(.By(fn() { Some(side()) }), loc="src/controls/bar_meter_button_node.pion@ui")
-    .radius(.By(fn() { side() / 2.0 }), loc="src/controls/bar_meter_button_node.pion@ui")
+    // (a circle; in Comma's look a key of an icon alone's radius-sm)
+    .radius(.By(fn() { if comma_made { comma_icon_key_corner } else { side() / 2.0 } }), loc="src/controls/bar_meter_button_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/bar_meter_button_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/bar_meter_button_node.pion@ui")
     |> ignore

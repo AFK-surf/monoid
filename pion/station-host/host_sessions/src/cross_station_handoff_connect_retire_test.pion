@@ -1,0 +1,396 @@
+// Phase 1 (Slack/Feishu connect thread) handoff: the source session retires (`handed:<ws>`, no wait, warm runner or
+// second handoff, gone from members' lists), a conversation's other agents keep a live anchor, its history stays
+// readable to its own workspace alone, an activation landing on a message an earlier hop kept still delivers it, and
+// the thread's name goes with it.
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_runtime"
+import "readops_chats"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn chr_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic(what) }
+}
+
+fn chr_int(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Int64 {
+  match db.first(sql, args) {
+    Ok(Some(r)) => int_column(r, "c")
+    Ok(None) => -1L
+    Err(e) => panic(e.message)
+  }
+}
+
+fn chr_text(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> String {
+  match db.first(sql, args) {
+    Ok(Some(r)) => text_column(r, "v")
+    Ok(None) => "<none>"
+    Err(e) => panic(e.message)
+  }
+}
+
+fn chr_tid(db : sql_db::Db, thread_ts : String) -> Int64 {
+  chr_int(db, "SELECT id AS c FROM threads WHERE thread_ts=?1 ORDER BY id DESC LIMIT 1", [base_codec::json_str(thread_ts)])
+}
+
+fn chr_spec(tid : Int64, thread_ts : String) -> HandoffThreadSpec {
+  HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts, title: "Test", auto_title: "", connect: "feishu-1", captured_max_n: 2L }
+}
+
+fn chr_told_has(told : Array[base_codec::Json], kind : String, id : base_codec::Json) -> Bool {
+  let want = base_codec::json_stringify(id)
+  for row in told {
+    if field(row, "type") != kind { continue }
+    match base_codec::json_get(row, if kind == "session" { "key" } else { "id" }) {
+      Some(v) => if base_codec::json_stringify(v) == want { return true }
+      None => ()
+    }
+  }
+  false
+}
+
+// A session a connect's thread still binds, its turn waiting, a message pending and a warm-up's mark set.
+fn chr_seed_live(db : sql_db::Db, owner : TurnOwner, key : String, thread_ts : String) -> Int64 {
+  csh_seed_session(db, key, "feishu-1", "feishu:feishu-1", "oc_1", thread_ts, 0, 2)
+  let tid = chr_tid(db, thread_ts)
+  chr_must(db.run("UPDATE sessions SET came_from='station-z' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "came_from")
+  chr_must(db.run("INSERT INTO deliveries(session, thread, n, delivered_at) VALUES(?1, ?2, 2, NULL)", [base_codec::json_str(key), sql_db::int64_to_json(tid)]).is_ok(), "pending delivery")
+  chr_must(
+    db.run(
+      "INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, declared, wait_seconds) VALUES(?1, ?2, 'message', 1000, 1001, 'completed', 'waiting', 300)",
+      [base_codec::json_str("turn-" + key), base_codec::json_str(key)],
+    ).is_ok(),
+    "waiting turn",
+  )
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: 999999L, seconds: 300L })
+  tid
+}
+
+fn chr_assert_retired(db : sql_db::Db, dir : String, owner : TurnOwner, told : Array[base_codec::Json], key : String, tid : Int64, what : String) -> Unit {
+  let k = base_codec::json_str(key)
+  chr_must(chr_text(db, "SELECT ws AS v FROM sessions WHERE key=?1", [k]) == "handed:ws-1", what + ": ws is handed:ws-1")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM sessions WHERE key=?1 AND came_from IS NULL AND conv IS NULL", [k]) == 1L, what + ": came_from and conv cleared")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM handed_over WHERE session=?1", [k]) == 0L, what + ": no handed_over row (the target made a new key)")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM thread_sessions WHERE session=?1 AND left_at IS NULL", [k]) == 0L, what + ": every binding left")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [k]) == 0L, what + ": no pending delivery")
+  chr_must(!owner.waiting.contains(key), what + ": wait cancelled")
+  chr_must(chr_told_has(told, "session", k), what + ": session change told")
+  chr_must(chr_told_has(told, "thread", sql_db::int64_to_json(tid)), what + ": thread change told")
+  match handoff_check_eligibility(db, dir, key, "ws-1") {
+    Err(e) => chr_must(e.contains("no longer live"), what + ": second handoff refused as not live: " + e)
+    Ok(_) => panic(what + ": a retired session must never be handed off again")
+  }
+  let viewer = base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("home", base_codec::json_bool(true))])
+  chr_must(!readops_chats::sees(viewer, base_codec::json_str("handed:ws-1")), what + ": members of ws-1 no longer see it")
+  // (a turn's end can arm no wait for it, as restore after a restart would not)
+  arm_waiting_after_turn(db, owner, key, "turn-" + key, 1L)
+  chr_must(!owner.waiting.contains(key), what + ": a wait never arms again")
+  let live = chr_int(
+    db,
+    "SELECT COUNT(*) AS c FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)",
+    [k],
+  )
+  chr_must(live == 0L, what + ": failover's live-session read misses it")
+}
+
+test "cross_station_handoff_connect_retire: done and recovery retire the source; a conversation keeps a live anchor" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("connect-retire")
+  csh_write_config(dir, true)
+  let init_db = csh_test_db(dir)
+  init_db.close()
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic("attach: " + e) }
+  let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("missing db") }
+  let told : Array[base_codec::Json] = []
+  let owner = wt_test_owner(dir, told=Some(fn(rows : Array[base_codec::Json]) -> Unit { for r in rows { told.push(r) } }))
+  let now = 1700000000000L
+
+  // 1) The source carries the thread's name (`auto_title`) to the target.
+  let tid = chr_seed_live(db, owner, "s-done", "om_done")
+  chr_must(db.run("UPDATE threads SET title=NULL, auto_title='Auto name' WHERE id=?1", [sql_db::int64_to_json(tid)]).is_ok(), "auto title")
+  match handoff_check_eligibility(db, dir, "s-done", "ws-1") {
+    Ok(e) => chr_must(e.threads.length() == 1 && e.threads[0].title == "" && e.threads[0].auto_title == "Auto name", "eligibility carries auto_title")
+    Err(e) => panic("live session eligible: " + e)
+  }
+
+  // 2) The handoff done: the source retires at once.
+  owner.failover.handoff_in_flight.set("s-done", 5L)
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_done(
+      w, s, engine, db, owner, dir, None,
+      CrossStationHandoffOutcome::{
+        deferred:false, resolved_runtime:"", choice: None, token: 5L, key: "s-done", ws: "ws-1", reason: "rate_limit", ok: true, retain_in_flight: false,
+        to: "station-b", to_name: "Station B", target_session: "handoff:x:1", target_link: "https://app.example.test/o/ws-1/station-b/handoff%3Ax%3A1",
+        handoff_id: "ho-done", error: "",
+        threads: ImmArray::from_array([chr_spec(tid, "om_done")]), triggers: ImmArray::from_array([]),
+        turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
+      },
+    )
+  })
+  chr_assert_retired(db, dir, owner, told, "s-done", tid, "done")
+
+  // 3) Recovery after a crash (no threads named): the same retirement.
+  told.clear()
+  let tid_r = chr_seed_live(db, owner, "s-rec", "om_rec")
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_recovered(w, s, engine, db, owner, ImmArray::from_array(["s-rec"]), ImmArray::from_array([]), 0)
+  })
+  chr_assert_retired(db, dir, owner, told, "s-rec", tid_r, "recovered")
+
+  // 4) A conversation of three agents: its anchor handed off, the oldest live sibling becomes the anchor, the rest follow.
+  told.clear()
+  let tid_c = chr_seed_live(db, owner, "s-anchor", "om_conv")
+  for pair in [("s-sib-old", 1100L), ("s-sib-new", 1200L)] {
+    let (sk, at) = pair
+    chr_must(
+      db.run(
+        "INSERT INTO sessions(key, connect, scope, runtime, profile, profile_pinned, workspace, token, created_at, last_active_at, ws, conv) VALUES(?1,'feishu-1','thread','claude','prof-1',0,'/tmp/ws-a',?2,?3,?3,'ws-1','s-anchor')",
+        [base_codec::json_str(sk), base_codec::json_str("tok-" + sk), sql_db::int64_to_json(at)],
+      ).is_ok(),
+      "sibling " + sk,
+    )
+    chr_must(db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,'feishu-1',?3,NULL)", [sql_db::int64_to_json(tid_c), base_codec::json_str(sk), sql_db::int64_to_json(at)]).is_ok(), "bind " + sk)
+  }
+  handoff_connect_retire_in_actor(db, owner, "s-anchor", "ws-1", now)
+  chr_must(chr_text(db, "SELECT ws AS v FROM sessions WHERE key='s-anchor'", []) == "handed:ws-1", "anchor retired")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM sessions WHERE key='s-anchor' AND conv IS NULL", []) == 1L, "anchor keeps no conv")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM sessions WHERE key='s-sib-old' AND conv IS NULL AND ws='ws-1'", []) == 1L, "oldest sibling is the live anchor now")
+  chr_must(chr_text(db, "SELECT conv AS v FROM sessions WHERE key='s-sib-new'", []) == "s-sib-old", "the other sibling follows the new anchor")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM thread_sessions WHERE session IN ('s-sib-old','s-sib-new') AND left_at IS NULL", []) == 2L, "siblings stay bound")
+  chr_must(chr_told_has(told, "session", base_codec::json_str("s-sib-old")) && chr_told_has(told, "session", base_codec::json_str("s-sib-new")), "sibling changes told")
+  match find_workspace_thread_in_tx(db, "feishu:feishu-1", "oc_1", "om_conv", "ws-1", "ws-1", "feishu-1") {
+    Ok((Some((found, _)), _)) => chr_must(found == tid_c, "the conversation's thread is still ws-1's")
+    _ => panic("a thread with a handed agent and live siblings must stay this workspace's")
+  }
+  let conv_ev = host_connects::ConnectInboundEvent::{
+    kind: "feishu", connect_id: "feishu-1", workspace: "ws-1", surface: "feishu:feishu-1",
+    channel: "oc_1", thread_ts: "om_conv", message_ts: "m-conv-3", author: "lin@example.com", text: "next",
+    attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "",
+    explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    open_thread_id: "",
+    message_position: "",
+  }
+  chr_must(handle_connect_inbound(None, db, owner, conv_ev), "inbound to the conversation")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM threads WHERE channel='oc_1' AND thread_ts='om_conv'", []) == 1L, "no second thread for the conversation")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.ts='m-conv-3' AND d.session='s-anchor'", []) == 0L, "the handed agent takes nothing new")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.ts='m-conv-3' AND d.session IN ('s-sib-old','s-sib-new')", []) >= 1L, "a live sibling takes it")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM sessions WHERE key NOT IN ('s-done','s-rec','s-anchor','s-sib-old','s-sib-new')", []) == 0L, "no new session forked")
+
+  // 5) Letters pending for a retired session are taken too, and a handed session is never offered to go on.
+  let tid_l = chr_seed_live(db, owner, "s-letter", "om_letter")
+  chr_must(db.exec("CREATE TABLE IF NOT EXISTS letter_deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session)); CREATE INDEX IF NOT EXISTS letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL;").is_ok(), "letters table as the store makes it")
+  chr_must(db.run("INSERT INTO letter_deliveries(session, thread, n, delivered_at) VALUES('s-letter', ?1, 1, NULL)", [sql_db::int64_to_json(tid_l)]).is_ok(), "pending letter")
+  chr_must(interrupted_row(db, "s-letter").is_some(), "a live idle session may go on")
+  handoff_connect_retire_in_actor(db, owner, "s-letter", "ws-1", now)
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM letter_deliveries WHERE session='s-letter' AND delivered_at IS NULL", []) == 0L, "pending letters taken")
+  chr_must(interrupted_row(db, "s-letter").is_none(), "a handed session is never offered to go on")
+
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "cross_station_handoff_connect_retire: a handed source stays readable to its own workspace alone" (w : World) {
+  station_sys::set_world(w)
+  let dir_raw = csh_test_dir("connect-retire-read")
+  let dir = station_sys::realpath(dir_raw).unwrap_or(dir_raw)
+  let db = csh_test_db(dir)
+  let owner = wt_test_owner(dir)
+  let room = dir + "/sessions/feishu-1/s-read/workspace"
+  chr_must(station_sys::mkdir_p(room + "/uploads"), "uploads dir")
+  chr_must(station_sys::write_file_atomic(room + "/uploads/note.txt", "hello".to_bytes()), "upload")
+  csh_seed_session(db, "s-read", "feishu-1", "feishu:feishu-1", "oc_1", "om_read", 0, 2)
+  chr_must(db.run("UPDATE sessions SET workspace=?1 WHERE key='s-read'", [base_codec::json_str(room)]).is_ok(), "room")
+  let tid = chr_tid(db, "om_read")
+  chr_must(db.run("UPDATE entries SET attachments=?1 WHERE thread=?2 AND n=1", [base_codec::json_str("[{\"path\":\"" + room + "/uploads/note.txt\",\"name\":\"note.txt\",\"size\":5}]"), sql_db::int64_to_json(tid)]).is_ok(), "attachment")
+  handoff_connect_retire_in_actor(db, owner, "s-read", "ws-1", 1700000000000L)
+  chr_must(chr_text(db, "SELECT ws AS v FROM sessions WHERE key='s-read'", []) == "handed:ws-1", "retired")
+
+  let cloud = base_codec::json_obj([("workspace", base_codec::json_str("ws-home")), ("station", base_codec::json_str("station-a")), ("origin", base_codec::json_str("https://still.fail"))])
+  let link = "https://still.fail/o/ws-1/station-a/s-read"
+  let none = base_codec::json_obj([])
+  // Its own workspace reads it back: chat_read (by link and by thread address), session_history, a file of it.
+  match read_peer_thread(db, dir, cloud, "ws-1", link, "chat_read", none) {
+    Ok(v) => chr_must(field(v, "text").contains("msg 2") && field(v, "text").contains("s-read") && field(v, "text").contains("note.txt"), "chat_read by link: " + field(v, "text"))
+    Err(e) => panic("chat_read by link: " + e.message)
+  }
+  match read_peer_thread(db, dir, cloud, "ws-1", "oc_1/om_read", "chat_read", none) {
+    Ok(v) => chr_must(field(v, "text").contains("msg 1"), "chat_read by address")
+    Err(e) => panic("chat_read by address: " + e.message)
+  }
+  match peer_execution_history(db, dir, cloud, "ws-1", link, none) {
+    Ok(_) => ()
+    Err(e) => panic("session_history: " + e.message)
+  }
+  match peer_execution_history(db, dir, cloud, "ws-1", "oc_1/om_read", none) {
+    Ok(_) => ()
+    Err(e) => panic("session_history by address: " + e.message)
+  }
+  let file_ask = base_codec::json_obj([("chat", base_codec::json_str(link)), ("path", base_codec::json_str(room + "/uploads/note.txt"))])
+  match peer_file(db, dir, cloud, "ws-1", file_ask) {
+    Ok(a) => chr_must(match prop(a.json(), "size") { Num(n, _) => n == 5.0; _ => false }, "peer_file size")
+    Err(e) => panic("peer_file: " + e.message)
+  }
+  // Another workspace reads none of it.
+  let other_link = "https://still.fail/o/ws-2/station-a/s-read"
+  for reference in ["s-read", other_link, "oc_1/om_read"] {
+    chr_must(read_peer_thread(db, dir, cloud, "ws-2", reference, "chat_read", none).is_err(), "ws-2 chat_read refused: " + reference)
+    chr_must(peer_execution_history(db, dir, cloud, "ws-2", reference, none).is_err(), "ws-2 session_history refused: " + reference)
+    chr_must(peer_file(db, dir, cloud, "ws-2", base_codec::json_obj([("chat", base_codec::json_str(reference)), ("path", base_codec::json_str(room + "/uploads/note.txt"))])).is_err(), "ws-2 peer_file refused: " + reference)
+  }
+  // Writes still refuse it, in its own workspace too.
+  chr_must(peer_thread(db, cloud, "ws-1", link).is_err(), "write lookup refuses a handed chat")
+  chr_must(peer_thread(db, cloud, "ws-1", "oc_1/om_read").is_err(), "write lookup by address refuses a handed chat")
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  chr_must(archive_for_peer_at(db, jobs, owner, cloud, "ws-1", link, 1700000000001L).is_err(), "chat_archive refuses a handed chat")
+  chr_must(chr_text(db, "SELECT COALESCE(archived_at, 'none') AS v FROM sessions WHERE key='s-read'", []) == "none", "nothing archived")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn chr_prepare_req(handoff_id : String, thread_ts : String, title : String, auto_title : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_PREPARE)),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("handoffId", base_codec::json_str(handoff_id)),
+    ("origin", base_codec::json_obj([
+      ("station", base_codec::json_str("station-a")),
+      ("stationName", base_codec::json_str("Station A")),
+      ("session", base_codec::json_str("sess-a")),
+      ("link", base_codec::json_str("https://still.fail/o/ws-1/station-a/sess-a")),
+      ("workspace", base_codec::json_str("ws-1")),
+    ])),
+    ("session", base_codec::json_obj([
+      ("connect", base_codec::json_str("feishu-1")),
+      ("knownConnect", base_codec::json_obj([("id", base_codec::json_str("feishu-1")), ("origin", base_codec::json_str("station-host"))])),
+      ("connectHost", base_codec::json_str("station-host")),
+      ("described", base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws-1")), ("mode", base_codec::json_str("multi-session"))])),
+      ("runtime", base_codec::json_str("claude")),
+      ("model", base_codec::json_str("claude-sonnet-4-6")),
+    ])),
+    ("threads", base_codec::json_arr([
+      base_codec::json_obj([
+        ("surface", base_codec::json_str("feishu:feishu-1")), ("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str(thread_ts)),
+        ("title", base_codec::json_str(title)), ("autoTitle", base_codec::json_str(auto_title)),
+      ]),
+    ])),
+    ("reason", base_codec::json_str("rate_limit")),
+  ])
+}
+
+fn chr_prepare(db : sql_db::Db, owner : TurnOwner, dir : String, req : base_codec::Json, now : Int64) -> String {
+  let cloud_b = base_codec::json_obj([("origin", base_codec::json_str("https://app.example.test")), ("station", base_codec::json_str("station-b")), ("workspace", base_codec::json_str("ws-1"))])
+  match handoff_handle_prepare(None, db, owner, dir, cloud_b, "station-b", "Station B", "station-a", "ws-1", req, now) {
+    Ok(v) => field(v, "session")
+    Err(e) => panic("prepare: " + e)
+  }
+}
+
+test "cross_station_handoff_connect_retire: a hop back delivers a message an earlier hop kept, and the thread's name goes with it" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("connect-retire-target")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  let _ = db.run("INSERT INTO profile_status(profile, check_json, quota_json) VALUES('prof-1','{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"]}','{}')", [])
+  let owner = wt_test_owner(dir)
+  let now = 1700000000000L
+
+  // 1) Back to a station whose thread already keeps the trigger (an earlier hop's), by the same ts.
+  let sb = chr_prepare(db, owner, dir, chr_prepare_req("ho-back", "om_back", "", "Auto name"), now)
+  let tid = chr_tid(db, "om_back")
+  chr_must(tid > 0L, "thread opened")
+  chr_must(db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1, 7, 'message', 'm-back', 'person', 'lin@example.com', 'again', 1000)", [sql_db::int64_to_json(tid)]).is_ok(), "earlier hop's entry")
+  let act = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("ho-back")), ("session", base_codec::json_str(sb)),
+    ("triggeringMessages", base_codec::json_arr([
+      base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str("om_back")), ("ts", base_codec::json_str("m-back")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("again"))]),
+    ])),
+  ])
+  chr_must(handoff_handle_activate(db, owner, dir, "station-a", "ws-1", act, now + 10L).is_ok(), "activate")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND ts='m-back'", [sql_db::int64_to_json(tid)]) == 1L, "the kept message is not kept twice")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM deliveries WHERE session=?1 AND thread=?2 AND n=7 AND delivered_at IS NULL", [base_codec::json_str(sb), sql_db::int64_to_json(tid)]) == 1L, "the new session still takes it")
+
+  // 2) An automatic name lands as the thread's `auto_title`, its explicit name empty.
+  chr_must(chr_text(db, "SELECT COALESCE(auto_title,'') AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(tid)]) == "Auto name", "auto_title kept")
+  chr_must(chr_text(db, "SELECT COALESCE(title,'') AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(tid)]) == "", "no explicit title made up")
+
+  // 3) An explicit name lands as the thread's `title`.
+  let _ = chr_prepare(db, owner, dir, chr_prepare_req("ho-named", "om_named", "Named", "Auto other"), now)
+  let tid_n = chr_tid(db, "om_named")
+  chr_must(chr_text(db, "SELECT COALESCE(title,'') AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(tid_n)]) == "Named", "title kept")
+  chr_must(chr_text(db, "SELECT COALESCE(auto_title,'') AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(tid_n)]) == "", "auto_title not set under an explicit title")
+
+  // 4) A name a person gave the thread here stands.
+  chr_must(db.run("UPDATE threads SET title='Mine', auto_title=NULL WHERE id=?1", [sql_db::int64_to_json(tid_n)]).is_ok(), "own title")
+  let _ = chr_prepare(db, owner, dir, chr_prepare_req("ho-named-2", "om_named", "Theirs", "Auto theirs"), now + 20L)
+  chr_must(chr_tid(db, "om_named") == tid_n, "same thread reused")
+  chr_must(chr_text(db, "SELECT COALESCE(title,'') AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(tid_n)]) == "Mine", "own title not overwritten")
+  chr_must(chr_text(db, "SELECT COALESCE(auto_title,'') AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(tid_n)]) == "", "no auto_title under an own title")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn chr_activate(db : sql_db::Db, owner : TurnOwner, dir : String, handoff_id : String, sk : String, thread_ts : String, ts : String, now : Int64) -> Unit {
+  let act = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str(sk)),
+    ("triggeringMessages", base_codec::json_arr([
+      base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str(thread_ts)), ("ts", base_codec::json_str(ts)), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("hop " + ts))]),
+    ])),
+  ])
+  chr_must(handoff_handle_activate(db, owner, dir, "station-a", "ws-1", act, now).is_ok(), "activate " + sk)
+}
+
+test "cross_station_handoff_connect_retire: hops back and forth keep one thread, this workspace's alone" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("connect-retire-hops")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  let _ = db.run("INSERT INTO profile_status(profile, check_json, quota_json) VALUES('prof-1','{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"]}','{}')", [])
+  let owner = wt_test_owner(dir)
+  let now = 1700000000000L
+
+  // The thread comes here (hop 1), leaves (its session retired), comes back (hop 3), leaves and comes back again.
+  let s1 = chr_prepare(db, owner, dir, chr_prepare_req("ho-h1", "om_hops", "", ""), now)
+  chr_activate(db, owner, dir, "ho-h1", s1, "om_hops", "m-h1", now + 1L)
+  let tid = chr_tid(db, "om_hops")
+  let surface = chr_text(db, "SELECT surface AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(tid)])
+  let connect = chr_text(db, "SELECT connect AS v FROM sessions WHERE key=?1", [base_codec::json_str(s1)])
+  handoff_connect_retire_in_actor(db, owner, s1, "ws-1", now + 2L)
+  let s2 = chr_prepare(db, owner, dir, chr_prepare_req("ho-h3", "om_hops", "", ""), now + 10L)
+  chr_activate(db, owner, dir, "ho-h3", s2, "om_hops", "m-h3", now + 11L)
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM thread_sessions WHERE session=?1 AND thread=?2 AND left_at IS NULL", [base_codec::json_str(s2), sql_db::int64_to_json(tid)]) == 1L, "hop back binds the same thread")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [base_codec::json_str(s2)]) == 1L, "hop back delivers its trigger")
+  handoff_connect_retire_in_actor(db, owner, s2, "ws-1", now + 12L)
+  let s3 = chr_prepare(db, owner, dir, chr_prepare_req("ho-h5", "om_hops", "", ""), now + 20L)
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM thread_sessions WHERE session=?1 AND thread=?2", [base_codec::json_str(s3), sql_db::int64_to_json(tid)]) == 1L, "the next hop back binds the same thread")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM threads WHERE channel='oc_1' AND thread_ts='om_hops'", []) == 1L, "never a second thread")
+  match find_workspace_thread_in_tx(db, surface, "oc_1", "om_hops", "ws-1", "ws-1", connect) {
+    Ok((Some((found, _)), _)) => chr_must(found == tid, "ws-1 finds its thread")
+    _ => panic("ws-1 must find its thread with handed sessions on it")
+  }
+  // Another workspace never takes it: not ws-2, and not a thread only ws-2 handed away.
+  match find_workspace_thread_in_tx(db, surface, "oc_1", "om_hops", "ws-2", "ws-1", connect) {
+    Ok((None, made)) => chr_must(made != surface, "ws-2 gets a thread of its own: " + made)
+    _ => panic("ws-2 must not find ws-1's thread")
+  }
+  csh_seed_session(db, "s-other", "feishu-1", surface, "oc_1", "om_other", 0, 1)
+  let tid_o = chr_tid(db, "om_other")
+  chr_must(db.run("UPDATE sessions SET ws='handed:ws-2' WHERE key='s-other'", []).is_ok(), "ws-2 handed away")
+  chr_must(db.run("UPDATE thread_sessions SET connect=?1 WHERE session='s-other'", [base_codec::json_str(connect)]).is_ok(), "same connect")
+  match find_workspace_thread_in_tx(db, surface, "oc_1", "om_other", "ws-1", "ws-1", connect) {
+    Ok((None, _)) => ()
+    _ => panic("ws-1 must not take a thread ws-2 handed away")
+  }
+  match find_workspace_thread_in_tx(db, surface, "oc_1", "om_other", "ws-2", "ws-1", connect) {
+    Ok((Some((found, _)), _)) => chr_must(found == tid_o, "ws-2 keeps its own handed thread")
+    _ => panic("ws-2 must find its own thread")
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

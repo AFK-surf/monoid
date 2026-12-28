@@ -1,0 +1,73 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "ui"
+
+// A workspace with no station whose org binds its stations itself, or hid them from the person: its chats' list and
+// 远程 say who adds one, never 添加第一台 station nor a link to the stations' page, which is not offered there.
+
+///|
+/// The fixture's account told of workspace `ws1`: of an org (`org`) letting people bring their own stations or not
+/// (`byod`), hiding `hidden` from the person.
+fn ons_policy(org : Bool, byod : Bool, hidden : Array[String]) -> Unit {
+  let w : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W")), ("role", codec::Json::String("owner"))])
+  if org {
+    w.set("org", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("acme")), ("name", codec::Json::String("Acme")), ("allow_byod_station", if byod { codec::Json::True } else { codec::Json::False })])))
+  }
+  w.set("ui_config", codec::Json::Object(collections::ordered_map_from_array([("hidden", codec::Json::Array(collections::arr_map(hidden, fn(k) { codec::Json::String(k) })))])))
+  let account : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("loaded", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(w)]))])
+  sfbase::workspaces_of(Some(codec::Json::Array([codec::Json::Object(account)]))) |> ignore
+}
+
+///|
+/// The words the empty list of `ws1` with no station shows `at`, and of 远程 with none online, under `ons_policy`.
+fn ons_words(org : Bool, byod : Bool, hidden : Array[String], at : sf::ListAt) -> Array[String] {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sf::presenters_reset()
+  ons_policy(org, byod, hidden)
+  let src = sfbase::made_source()
+  let none = sfbase::chats_view_made(codec::Json::Object(collections::ordered_map_new()))
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) { list_empty_node(b, src, "ws1", fn() { (Some(none), Option::None) }, "all", at) }, loc="src/sfpages/org_no_station_wbtest.pion:1@stillfail") |> ignore
+    root.box(fn(b) { remote_empty_node(b, fn() { "ws1" }, at) }, loc="src/sfpages/org_no_station_wbtest.pion:2@stillfail") |> ignore
+  }, w=1280.0, h=1600.0, loc="src/sfpages/org_no_station_wbtest.pion:3@stillfail")
+  t.run_for(ui::move_most_ms)
+  let words = collections::arr_map(t.words(), fn(w) { w.0 })
+  sf::presenters_reset()
+  sfbase::reset()
+  words
+}
+
+///|
+fn ons_has(words : Array[String], part : String) -> Bool {
+  collections::arr_iter(words).any(fn(w) { w.contains(part) })
+}
+
+///|
+test "no station in an org's workspace that binds its stations: the org adds them said, no first station asked, no link" {
+  for at in [sf::ListAt::Whole, sf::ListAt::Side] {
+    let words = ons_words(true, false, [], at)
+    let said = words.join("|")
+    if !ons_has(words, "由企业统一绑定") { panic("the org's binding said: " + said) }
+    if ons_has(words, "添加第一台 station") || ons_has(words, "设置 → Station") || ons_has(words, "agent 运行在你的电脑") { panic("a way to add one offered: " + said) }
+  }
+}
+
+///|
+test "no station where the workspace's org hid the stations from the person: who adds one said, no link to their page" {
+  for at in [sf::ListAt::Whole, sf::ListAt::Side] {
+    let words = ons_words(true, true, ["stations"], at)
+    let said = words.join("|")
+    if ons_has(words, "添加第一台 station") || ons_has(words, "设置 → Station") { panic("a way to the hidden page offered: " + said) }
+    if ons_has(words, "由企业统一绑定") { panic("an org letting people bring theirs said to bind them: " + said) }
+  }
+  // (a workspace of no org as before: its first station asked for, the stations' page linked)
+  let own = ons_words(false, true, [], sf::ListAt::Whole)
+  if !ons_has(own, "添加第一台 station") || !ons_has(own, "设置 → Station") { panic("a workspace of no org: " + own.join("|")) }
+  let side = ons_words(false, true, [], sf::ListAt::Side)
+  if !ons_has(side, "设置 → Station") { panic("a workspace of no org, side: " + side.join("|")) }
+}

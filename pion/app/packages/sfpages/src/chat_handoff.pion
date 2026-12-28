@@ -1,6 +1,6 @@
 import "codec"
 import "collections"
-import "paint"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -21,8 +21,10 @@ import "view"
 /// `offline`), its thread is known and its workspace has another station; else none.
 fn chat_handoff_item(src : sfbase::Source, r : sfbase::ChatRef, from~ : () -> sf::Beside) -> Option[sf::MenuItem] {
   guard sfbase::chat_view_now(src, r) is Some(cv) && cv.offline else { return Option::None }
+  // (not while it goes to another station, or that is asked: the move is what becomes of it, not a copy elsewhere)
+  guard !sfbase::chat_moving(src, r) else { return Option::None }
   guard cv.thread is Some(thread) else { return Option::None }
-  let others = handoff_stations(src, r)
+  let others = handoff_stations_at(src, handoff_target_of(r, cv).station)
   guard !others.is_empty() else { return Option::None }
   Some(sf::menu_item_of(sf::t("web-pages.chat.handoff.menu"), icon="move", further=true, fn() {
     open_chat_handoff(src, r, thread, from=from())
@@ -30,31 +32,96 @@ fn chat_handoff_item(src : sfbase::Source, r : sfbase::ChatRef, from~ : () -> sf
 }
 
 ///|
-/// The stations of chat `r`'s workspace other than its own, as its marks have them (each with how it is reached).
-fn handoff_stations(src : sfbase::Source, r : sfbase::ChatRef) -> Array[sfbase::Station] {
-  collections::arr_filter(sfbase::station_marks(src, settings::workspace_of(r.station)), fn(s) { s.address != r.station })
+/// The target chat reference for handoff operations: when `cv` lives on another station, routes to the destination
+/// station/session and clears `station_name` so copy never names the origin station.
+fn handoff_target_of(r : sfbase::ChatRef, cv : sfbase::ChatView) -> sfbase::ChatRef {
+  if cv.thread_moved || sfbase::chat_thread_station(r, cv) != r.station {
+    sfbase::ChatRef::{ ..sfbase::chat_remote_ref(r, cv), station_name: "" }
+  } else {
+    r
+  }
 }
 
 ///|
-/// Chat `r`'s (thread `thread`) station to go on with it on picked (`from` where its menu opened): one that answers,
-/// the others faint with why; the one picked asked about in handoff_confirm.
-fn open_chat_handoff(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, from~ : sf::Beside) -> Unit {
-  let others = handoff_stations(src, r)
+fn handoff_target(src : sfbase::Source, r : sfbase::ChatRef) -> sfbase::ChatRef {
+  match signals::untracked(fn() { sfbase::chat_view_now(src, r) }) {
+    Some(cv) => handoff_target_of(r, cv)
+    Option::None => r
+  }
+}
+
+///|
+fn handoff_stations_at(src : sfbase::Source, station : String) -> Array[sfbase::Station] {
+  collections::arr_filter(sfbase::station_marks(src, settings::workspace_of(station)), fn(s) { s.address != station })
+}
+
+///|
+/// The stations of chat `r`'s workspace other than its thread's current station, as its marks have them (each with how
+/// it is reached).
+fn handoff_stations(src : sfbase::Source, r : sfbase::ChatRef) -> Array[sfbase::Station] {
+  let st = match sfbase::chat_view_now(src, r) {
+    Some(cv) => handoff_target_of(r, cv).station
+    Option::None => r.station
+  }
+  handoff_stations_at(src, st)
+}
+
+///|
+/// Chat `r`'s (thread `thread`) station to go on with it on picked (`from` where its menu opened): one that answers and
+/// has an account to run it on, as the core knows it (`stationMove`'s `handoff`), the others faint with why; the one
+/// picked asked about in handoff_confirm.
+fn open_chat_handoff(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, from~ : sf::Beside, side? : view::Side, before_pick? : () -> Unit, on_open? : () -> Unit) -> Unit {
+  guard !sfbase::chat_moving_refused(src, r) else { return }
+  let target = handoff_target(src, r)
+  let scope_ = "chat-handoff/" + target.station
+  let params = chat_move_params(target.station, session=target.session)
+  params.set("noSize", codec::Json::True)
+  params.set("handoff", codec::Json::True)
+  let sub = sfbase::hold(src, scope_, "stationMove", params)
+  sfbase::press_wait(fn() { sfbase::opens_answered(sub.get()) }, fn() {
+    let read = signals::untracked(fn() { sub.get() })
+    sfbase::let_go(src, scope_)
+    match from {
+      sf::Beside::Node(v) if !v.alive() => return
+      _ => ()
+    }
+    // (not read: nothing is said of any, and the station picked says it itself)
+    chat_handoff_pick(src, r, target, thread, move_targets_of(sfbase::station_move_of(read.value)), from, side, before_pick, on_open)
+  }, let_go=fn() { sfbase::let_go(src, scope_) })
+  |> ignore
+}
+
+fn chat_handoff_pick(src : sfbase::Source, orig : sfbase::ChatRef, target : sfbase::ChatRef, thread : Double, targets : ImmArray[core_bus::TypedMoveTarget], from : sf::Beside, side : Option[view::Side], before_pick : Option[() -> Unit], on_open : Option[() -> Unit]) -> Unit {
+  let others = handoff_stations_at(src, target.station)
   let choices = collections::arr_map(others, fn(s) {
     // (one gone for its update is away too, said so: it comes back by itself)
     let note = match s.via {
       "offline" => sf::t("web-pages.stations.offline")
       "updating" => sf::t("web-main.stationUpdate.updating")
-      _ => ""
+      _ => {
+        let id = settings::station_name(s.address)
+        match collections::arr_iter(targets.to_array()).find_first(fn(x) { x.station == id }) {
+          Some(x) => x.light
+          None => ""
+        }
+      }
     }
     sfbase::station_choice(s.address, s.name, s.emoji, s.icon, note=note, disabled=note != "")
   })
+  match before_pick {
+    Some(f) => f()
+    Option::None => ()
+  }
   sf::pick(sf::t("web-pages.chat.handoff.pick"), choices, "", fn(address) {
     match collections::arr_iter(others).find_first(fn(s) { s.address == address }) {
-      Some(to) => handoff_confirm(src, r, thread, to)
+      Some(to) => if !sfbase::chat_moving_refused(src, orig) { handoff_confirm(src, orig, target, thread, to) }
       None => ()
     }
-  }, from=from, search=false)
+  }, from=from, side?=side, search=false)
+  match on_open {
+    Some(f) => f()
+    Option::None => ()
+  }
 }
 
 ///|
@@ -63,12 +130,12 @@ fn open_chat_handoff(src : sfbase::Source, r : sfbase::ChatRef, thread : Double,
 /// station gives the chat it opened for it, never a second), busy while it runs. Answered, the dialog shuts and the
 /// new chat opens; the dialog shut meanwhile, a toast says it is there with 打开. Refused, the station's words under
 /// the dialog's, or a toast where it is shut. `asked`: 接着做 pressed as it opens (a fixture's step).
-fn handoff_confirm(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, to : sfbase::Station, asked? : Bool) -> Unit {
+fn handoff_confirm(src : sfbase::Source, orig : sfbase::ChatRef, target : sfbase::ChatRef, thread : Double, to : sfbase::Station, asked? : Bool) -> Unit {
   let asked = match asked { Some(x) => x, None => false }
 
-  let from = if r.station_name != "" { r.station_name } else { settings::station_name(r.station) }
+  let from = if target.station_name != "" { target.station_name } else { settings::station_name(target.station) }
   // (the source's time of day as the dialog opens: a key of its own after the app starts again, too)
-  let key = "handoff-" + r.session + "-" + settings::station_name(to.address) + "-" + (src.now)().to_int64().to_string()
+  let key = "handoff-" + target.session + "-" + settings::station_name(to.address) + "-" + (src.now)().to_int64().to_string()
   let running : signals::Signal[Bool] = signals::signal(false)
   let refused : signals::Signal[String] = signals::signal("")
   let refusal_words = st_problem_bad.then(ui::text_style(dark=ui::text_patch(color=.Over(.Danger, .A(.Fg, .O25)))))
@@ -83,15 +150,21 @@ fn handoff_confirm(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t
       sfbase::toast_later(sfbase::read_only_words)
       return
     }
+    // (gone to another station since it opened: shut, nothing asked of `to`)
+    if sfbase::chat_moving_refused(src, orig) {
+      shown.v = false
+      (shut_by.v)()
+      return
+    }
     running.set(true)
     refused.set("")
-    let params = settings::obj([("station", settings::str(to.address)), ("origin", settings::str(settings::station_name(r.station))), ("thread", codec::Json::Number(thread, Option::None)), ("key", settings::str(key))])
+    let params = settings::obj([("station", settings::str(to.address)), ("origin", settings::str(settings::station_name(target.station))), ("thread", codec::Json::Number(thread, Option::None)), ("key", settings::str(key))])
     (src.call)("copies.handoff", params, fn(res) {
       match res {
         Ok(v) => {
           ui::haptic(.Confirm)
           let title = match settings::text(Some(v), "title") {
-            "" => r.title
+            "" => orig.title
             t => t
           }
           let made : sfbase::ChatRef = sfbase::ChatRef::{ station: to.address, session: settings::text(Some(v), "session"), title: title, station_name: to.name }
@@ -121,7 +194,7 @@ fn handoff_confirm(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t
   open_dialog_nodes(sf::t("web-pages.chat.handoff.title"), fn(v, _) {
     station_info_card_node(v, [// Source station resource capacity is irrelevant when moving work to another station; omit live meters so
       // the card stays concise and height-stable.
-      station_info_from_source(src, r.station, from, role=sf::t("common.confirmFact.sourceStation"), show=StationInfoShow::{
+      station_info_from_source(src, target.station, from, role=sf::t("common.confirmFact.sourceStation"), show=StationInfoShow::{
         ..StationInfoShow::compact(),
         meters: false,
       }), station_info_from_source(src, to.address, to.name, role=sf::t("common.confirmFact.targetStation"), show=StationInfoShow::target())], loc="src/sfpages/chat_handoff.pion@stillfail")
@@ -160,13 +233,14 @@ fn handoff_confirm(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t
 /// `to` means; "asked" that with 接着做 pressed.
 pub fn open_chat_handoff_step(src : sfbase::Source, r : sfbase::ChatRef, step : String, to : String, from~ : sf::Beside) -> Unit {
   guard sfbase::chat_view_now(src, r) is Some(cv) && cv.thread is Some(thread) else { return }
+  let target = handoff_target_of(r, cv)
   match step {
     "pick" => open_chat_handoff(src, r, thread, from=from)
     _ => {
-      let sts = handoff_stations(src, r)
+      let sts = handoff_stations_at(src, target.station)
       for let mut i = 0; i < sts.length(); i = i + 1 {
         if sts[i].address == to {
-          handoff_confirm(src, r, thread, sts[i], asked=step == "asked")
+          handoff_confirm(src, r, target, thread, sts[i], asked=step == "asked")
           break
         }
       }
@@ -175,81 +249,63 @@ pub fn open_chat_handoff_step(src : sfbase::Source, r : sfbase::ChatRef, step : 
 }
 
 ///|
-/// A chat whose station is not reached, as an inline card at the foot of its list (as chat_archived_node's): what is
-/// sent waits and goes once it is back, and, where its workspace has another station, 在其他 station 接着做 pressed
-/// here (open_chat_handoff).
+/// What the row of a chat whose station is not reached says (`cv`, its page's view), and, where the chat may go on at
+/// another station of its workspace (`elsewhere`), the way there. Why: this device is off the network (every station is
+/// out of reach then: sfbase::chat_away_network), safe mode does not let it in (sfbase::chat_away_held), or the station is
+/// offline; an agent at work says that last on its own row above (working_said), so it is not said again. Then what
+/// becomes of what is sent, and what else the core or the page knows.
+fn chat_away_standing(cv : sfbase::ChatView, elsewhere : Bool) -> Standing {
+  let network = sfbase::chat_away_network(cv)
+  let then = sf::t(if network { "web-main.chat.away.networkThen" } else { "web-main.chat.away.then" })
+  let held = if network { Option::None } else { sfbase::chat_away_held(cv) }
+  let why = if network {
+    sf::t("web-main.chat.away.network")
+  } else if held is Some(words) {
+    words
+  } else if collections::arr_iter(cv.agents).any(sfbase::at_work) {
+    ""
+  } else {
+    sf::t("web-main.activity.offline")
+  }
+  // (safe mode's own words are a sentence whole: what becomes of what is sent stands under them, not after them)
+  let notes : Array[String] = if held is Some(_) { [then] } else { [] }
+  if sfbase::chat_away_late(cv) is Some(late) { notes.push(late) }
+  if cv.thread is Option::None { notes.push(sf::t(if network { "web-main.chat.away.networkUnread" } else { "web-main.chat.away.unread" })) }
+  Standing::{
+    face: .Mark(if network { "signal" } else { "unplug" }),
+    who: Option::None,
+    ring: .Waits,
+    title: if why == "" { then } else { why },
+    goes: if why == "" || held is Some(_) { "" } else { then },
+    clock: .NoClock,
+    note: notes.join("\n"),
+    main: Option::None,
+    others: if elsewhere { [.Elsewhere(sf::t("web-pages.chat.handoff.menu"))] } else { [] },
+  }
+}
+
+///|
+/// A chat whose station is not reached, as a row at the foot of its list (standing_row_node, chat_away_standing): what is
+/// sent waits and goes once it is back, and, where its workspace has another station, 在其他 station 接着做 pressed here
+/// (open_chat_handoff).
 fn chat_away_node(v : view::View, src : sfbase::Source, here : MessageNodeHere) -> Unit {
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "" }
   // (another station of its workspace to go on with it on: the way on offered here, where the wait is said, not only
   // in its "…")
-  let others = fn() { !src.read_only && (here.view)().thread is Some(_) && !handoff_stations(src, r).is_empty() }
-  let pressed : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-  let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
-  let line_h = fn(b : view::View) { sf::dmax(meta_line(b), sf::theme().items.mark) }
-  v.box(fn(card) {
-    sf::style_node(card, fn() { cache_cold_card() }, loc="src/sfpages/chat_handoff.pion@stillfail")
-    let pad_in = fn() { paint::capsule_in(sf::row_corner, sf::theme().items.mark) }
-    card
-    .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/chat_handoff.pion@stillfail")
-    .padding(.By(fn() { (pad_in(), pad_in(), pad_in(), pad_in()) }), loc="src/sfpages/chat_handoff.pion@stillfail")
-    |> ignore
-    card.box(fn(line) {
-      line
-      .row(.Is(true), loc="src/sfpages/chat_handoff.pion@stillfail")
-      .lines_up(.Is(Some(.Start)), loc="src/sfpages/chat_handoff.pion@stillfail")
-      .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/chat_handoff.pion@stillfail")
-      |> ignore
-      line.box(fn(title) {
-        title
-        .row(.Is(true), loc="src/sfpages/chat_handoff.pion@stillfail")
-        .lines_up(.Is(Some(.Start)), loc="src/sfpages/chat_handoff.pion@stillfail")
-        .grow(.Is(1.0), loc="src/sfpages/chat_handoff.pion@stillfail")
-        .shrink(.Is(1.0), loc="src/sfpages/chat_handoff.pion@stillfail")
-        .min_width(.Is(Some(0.0)), loc="src/sfpages/chat_handoff.pion@stillfail")
-        .gap(.Is(ui::Space::S1_5.px()), loc="src/sfpages/chat_handoff.pion@stillfail")
-        |> ignore
-        title.box(fn(m) {
-          m
-          .width(.By(fn() { Some(sf::theme().items.mark) }), loc="src/sfpages/chat_handoff.pion@stillfail")
-          .height(.By(fn() { Some(line_h(m)) }), loc="src/sfpages/chat_handoff.pion@stillfail")
-          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_handoff.pion@stillfail")
-          .lies_along(.Is(.Middle), loc="src/sfpages/chat_handoff.pion@stillfail")
-          .shrink(.Is(0.0), loc="src/sfpages/chat_handoff.pion@stillfail")
-          |> ignore
-          sf::icon_node(m, "unplug", 16.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/chat_handoff.pion@stillfail") |> ignore
-        }, loc="src/sfpages/chat_handoff.pion@stillfail")
-        |> ignore
-        title.box(fn(words) {
-          words
-          .grow(.Is(1.0), loc="src/sfpages/chat_handoff.pion@stillfail")
-          .shrink(.Is(1.0), loc="src/sfpages/chat_handoff.pion@stillfail")
-          .min_width(.Is(Some(0.0)), loc="src/sfpages/chat_handoff.pion@stillfail")
-          .padding(.By(fn() {
-            let v_pad = sf::dmax(0.0, (line_h(words) - meta_line(words)) / 2.0)
-            (0.0, v_pad, 0.0, v_pad)
-          }), loc="src/sfpages/chat_handoff.pion@stillfail")
-          |> ignore
-          sf::words_node(words, fn() { sf::t("web-main.chat.away.text") }, fn() { cache_cold_detail }, loc="src/sfpages/chat_handoff.pion@stillfail") |> ignore
-        }, loc="src/sfpages/chat_handoff.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/chat_handoff.pion@stillfail")
-      |> ignore
-    }, loc="src/sfpages/chat_handoff.pion@stillfail")
-    |> ignore
-    // (the way on, under the words on a line of its own, from where the words start: a button that reads as one at
-    // any width, never squeezed beside them)
-    card.show(others, at_once=true, fn(go) {
-      go.padding(.By(fn() { (sf::theme().items.mark + ui::Space::S1_5.px(), ui::Space::S2.px(), 0.0, 0.0) }), loc="src/sfpages/chat_handoff.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/chat_handoff.pion@stillfail") |> ignore
-      pressed.v = Some(sf::button_node(go, fn() { sf::t("web-pages.chat.handoff.menu") }, fn() {
-        guard signals::untracked(fn() { (here.view)().thread }) is Some(thread) else { return }
-        let from = match pressed.v {
-          Some(b) if b.alive() => sf::Beside::Node(b)
-          _ => sf::at_point(0.0, 0.0)
-        }
-        open_chat_handoff(src, r, thread, from=from)
-      }, icon="move", loc="src/sfpages/chat_handoff.pion@stillfail"))
-    }, loc="src/sfpages/chat_handoff.pion@stillfail")
-    |> ignore
-  }, loc="src/sfpages/chat_handoff.pion@stillfail")
-  |> ignore
+  let elsewhere = fn(cv : sfbase::ChatView) {
+    !src.read_only && !here_moving(here) && !sfbase::chat_away_network(cv) && cv.thread is Some(_) && !handoff_stations_at(src, handoff_target_of(r, cv).station).is_empty()
+  }
+  let s = signals::computed(fn(_) {
+    let cv = (here.view)()
+    chat_away_standing(cv, elsewhere(cv))
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_handoff.pion@stillfail")
+  let press = fn(_ : StandingAct, at : Option[view::View]) {
+    guard signals::untracked(fn() { (here.view)().thread }) is Some(thread) else { return }
+    let from = match at {
+      Some(b) if b.alive() => sf::Beside::Node(b)
+      _ => sf::at_point(0.0, 0.0)
+    }
+    open_chat_handoff(src, r, thread, from=from)
+  }
+  standing_row_node(v, src, here, fn() { s.get() }, StandingDoes::{ press, busy: fn(_ : StandingAct) { false }, off: fn(_ : StandingAct) { false } })
 }

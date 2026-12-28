@@ -1,0 +1,55 @@
+import "base_codec"
+import "host_runtime"
+
+extern "C" fn hu_read_host_sensors_json(length : Ptr) -> Ptr
+
+struct NativeSensorsKept {
+  mut at : Int64
+  mut json : String
+}
+
+let NATIVE_SENSORS_KEPT : Mutex[NativeSensorsKept] = Mutex::new(NativeSensorsKept::{ at: 0L, json: "" })
+
+fn read_native_sensors() -> String {
+  let length = unsafe { ptr_alloc(4L) }
+  let raw = unsafe { hu_read_host_sensors_json(length) }
+  let text = if ptr_is_null(raw) { "" } else {
+    let s = unsafe { bytes_from_ptr(raw, ptr_read_i32(length, 0L)) }.to_string()
+    unsafe { ptr_free(raw) }
+    s
+  }
+  unsafe { ptr_free(length) }
+  if text == "" { "null" } else { text }
+}
+
+fn with_gpu_temperature(native : base_codec::Json, gpus : base_codec::Json) -> Option[base_codec::Json] {
+  let fields = match native { Obj(fields) => fields; _ => [] }
+  if base_codec::json_get(native, "gpuTempC").is_none() && gpus is Arr(cards) {
+    let mut maximum = 0.0
+    for card in cards {
+      match base_codec::json_get(card, "temperatureC") {
+        Some(Num(n, _)) if n >= 5.0 && n <= 125.0 && n > maximum => maximum = n
+        _ => ()
+      }
+    }
+    if maximum > 0.0 { fields.push(("gpuTempC", base_codec::json_int64(maximum.to_int64()))) }
+  }
+  if fields.length() == 0 { None } else { Some(base_codec::json_obj(fields)) }
+}
+
+/// The sampler and a cold member read share native readings, even when a machine has no sensors.
+pub fn probe_host_sensors(w : World, stop : host_runtime::CancelToken, gpus : base_codec::Json) -> Option[base_codec::Json] {
+  if host_runtime::cancelled(stop) || env_get(w, "STILLFAIL_TEST_HOST") == Some("1") { return None }
+  let now = clock_now_ms(w)
+  let raw = NATIVE_SENSORS_KEPT.with_lock(fn(kept) {
+    if kept.json == "" || now < kept.at || now - kept.at >= 10000L {
+      kept.json = read_native_sensors()
+      kept.at = now
+    }
+    kept.json
+  })
+  match base_codec::json_parse(raw) {
+    Ok(native) => with_gpu_temperature(native, gpus)
+    Err(_) => with_gpu_temperature(base_codec::json_null(), gpus)
+  }
+}

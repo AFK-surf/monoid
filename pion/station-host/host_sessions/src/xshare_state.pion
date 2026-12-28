@@ -436,6 +436,22 @@ fn XState::keep_grant(self : XState, session : String, grant : String, now : Int
   for i in 0..<(if over > 0 { over } else { 0 }) { self.replies.remove(keys[i]); self.answered.remove(keys[i]) }
 }
 
+// When `grant` of `session` was last kept, -1 where it is not.
+fn XState::grant_at(self : XState, session : String, grant : String) -> Int64 {
+  if !self.replies.get(session).unwrap_or([]).contains(grant) { return -1L }
+  match self.answered.get(session) { Some(a) => a.get(grant).unwrap_or(0L); None => 0L }
+}
+
+// `grant` of `session` as it was before a message that was refused (`grant_at`): kept at `at`, or not at all.
+fn XState::grant_back(self : XState, session : String, grant : String, at : Int64) -> Unit {
+  let times = match self.answered.get(session) { Some(a) => a; None => return }
+  if at >= 0L { times.set(grant, at); return }
+  times.remove(grant)
+  let left : Array[String] = []
+  for g in self.replies.get(session).unwrap_or([]) { if g != grant { left.push(g) } }
+  if left.length() > 0 { self.replies.set(session, left) } else { self.replies.remove(session); self.answered.remove(session) }
+}
+
 // index.ts `kept`: whether `grant` of `session` is kept and live (spoken within XSHARE_IDLE_MS).
 fn XState::grant_kept(self : XState, session : String, grant : String, now : Int64) -> Bool {
   if !self.replies.get(session).unwrap_or([]).contains(grant) { return false }

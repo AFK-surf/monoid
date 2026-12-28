@@ -91,7 +91,8 @@ fn lpn_plan(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> St
   parts.join(" | ")
 }
 
-test "parity(messages-page-legacy-edits): LegacyEditsCoordinator handover, cancel, empty bypass, and shared preparation" {
+test "parity(messages-page-legacy-edits): LegacyEditsCoordinator handover, cancel, empty bypass, and shared preparation" (w : World) {
+  station_sys::set_world(w)
   let dir = lpn_temp_dir("lpn-page-edits")
   let path = dir + "/stillfail.db"
   let init = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
@@ -152,7 +153,8 @@ test "parity(messages-page-legacy-edits): LegacyEditsCoordinator handover, cance
   lpn_rm_db(dir, path)
 }
 
-test "parity(messages-page-legacy-letters): dual-connection snapshot isolation and ReadIndexBuilder PageLetters handover/cancel" {
+test "parity(messages-page-legacy-letters): dual-connection snapshot isolation and ReadIndexBuilder PageLetters handover/cancel" (w : World) {
+  station_sys::set_world(w)
   // 1. Dual-connection single-snapshot isolation on letter candidates & prepared letter keys
   let dir = lpn_temp_dir("lpn-page-letters")
   let path = dir + "/stillfail.db"
@@ -234,7 +236,8 @@ test "parity(messages-page-legacy-letters): dual-connection snapshot isolation a
   lpn_rm_db(dir, path)
 }
 
-test "parity(messages-page-legacy-said & unprepared-said): dual-connection snapshot isolation and ReadIndexBuilder handover/cancel" {
+test "parity(messages-page-legacy-said & unprepared-said): dual-connection snapshot isolation and ReadIndexBuilder handover/cancel" (w : World) {
+  station_sys::set_world(w)
   let dir = lpn_temp_dir("lpn-page-said")
   let path = dir + "/stillfail.db"
   let init = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
@@ -320,7 +323,8 @@ test "parity(messages-page-legacy-said & unprepared-said): dual-connection snaps
   lpn_rm_db(dir, path)
 }
 
-test "parity(old-turn-count-startup): EXPLAIN QUERY PLAN, 64-bit rowids, catch-up, mutation invalidation, recursive_triggers, and TurnCounts handover/abandon" {
+test "parity(old-turn-count-startup): EXPLAIN QUERY PLAN, 64-bit rowids, catch-up, mutation invalidation, recursive_triggers, and TurnCounts handover/abandon" (w : World) {
+  station_sys::set_world(w)
   let dir = lpn_temp_dir("lpn-turn-count")
   let path = dir + "/stillfail.db"
   let init = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
@@ -409,7 +413,8 @@ test "parity(old-turn-count-startup): EXPLAIN QUERY PLAN, 64-bit rowids, catch-u
   lpn_rm_db(dir, path)
 }
 
-test "parity(opened-chat-said): dual-connection single-snapshot isolation and ReadIndexBuilder PageLetters handover/cancel" {
+test "parity(opened-chat-said): dual-connection single-snapshot isolation and ReadIndexBuilder PageLetters handover/cancel" (w : World) {
+  station_sys::set_world(w)
   let dir = lpn_temp_dir("lpn-opened-said")
   let path = dir + "/stillfail.db"
   let st = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
@@ -456,7 +461,8 @@ test "parity(opened-chat-said): dual-connection single-snapshot isolation and Re
   lpn_rm_db(dir, path)
 }
 
-test "parity(notice-last-bounded & notice-legacy-edits-bounded): INSERT OR REPLACE invalidation, single-snapshot, unbuilt-view 503, and handover/cancel" {
+test "parity(notice-last-bounded & notice-legacy-edits-bounded): INSERT OR REPLACE invalidation, single-snapshot, unbuilt-view 503, and handover/cancel" (w : World) {
+  station_sys::set_world(w)
   // 1. notice-last-bounded: INSERT OR REPLACE invalidation + single-snapshot + ArchiveLast handover/cancel
   let dir = lpn_temp_dir("lpn-notice-last")
   let path = dir + "/stillfail.db"

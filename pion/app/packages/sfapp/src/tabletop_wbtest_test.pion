@@ -212,3 +212,39 @@ test "turned sideways for a film, the bars the same: the window's sides given ba
   if !(sideways.length() > 0 && collections::arr_iter(sideways).all(fn(i) { i.1 == 466.0 })) { panic("assertion failed at tabletop_wbtest.mbt:210: \{repr_array(collections::arr_map(sideways, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1)]) }))}") }
   if !(pages_across(678.0) == upright) { panic("assert_eq failed at tabletop_wbtest.mbt:211") }
 }
+
+///|
+test "half open with the soft keyboard up: the foot stops clamping to the fold, unmounts recent chats, and lets the composer ride above the keyboard" {
+  let (w, full) = (626.0, 890.0)
+  let t = duo_chat(w, full, "regular", across("half"))
+  if ui::system_tabletop() is Option::None { panic("expected tabletop posture") }
+  // At rest in tabletop: recent chats are mounted under the composer.
+  if words_at(t, "首页的列表改成按天分组") is Option::None { panic("expected recent chats in tabletop") }
+  // Keyboard rises past the fold height (window_h == 430 == fold top): previously foot height clamped to 0.
+  let kb = 460.0
+  t.resize_next(w, full - kb)
+  t.set_ime_inset(kb)
+  t.run_for(ui::move_most_ms)
+  if words_at(t, "首页的列表改成按天分组") is Some(_) {
+    panic("expected recent chats unmounted when keyboard is up")
+  }
+  let (_, cy, _, ch) = match t.rect_of("发消息") {
+    Some(r) => r
+    Option::None => panic("expected composer visible above keyboard")
+  }
+  let top_of_kb = full - kb
+  if !(ch > 0.0 && cy >= 0.0 && cy + ch <= top_of_kb + 0.5 && cy > top_of_kb - 110.0) {
+    panic("expected composer riding above keyboard at \{dmath::format_double_shortest(top_of_kb)}, got \{dmath::format_double_shortest(cy)}..\{dmath::format_double_shortest(cy + ch)}")
+  }
+  // Keyboard dismissed: tabletop layout and recent chats return under the fold.
+  t.resize_next(w, full)
+  t.set_ime_inset(0.0)
+  t.run_for(ui::move_most_ms)
+  let (_, rest_y) = collections::opt_unwrap(t.find("发消息"))
+  if !(rest_y > 460.0 && rest_y < 520.0) {
+    panic("expected composer back under fold after keyboard closes, got \{dmath::format_double_shortest(rest_y)}")
+  }
+  if words_at(t, "首页的列表改成按天分组") is Option::None {
+    panic("expected recent chats restored after keyboard closes")
+  }
+}

@@ -1,0 +1,631 @@
+// Generic ACP harness tests for Pion client-core (`present`): profile flow, empty-catalog model picker,
+// single-profile hard binding, and runtime labels.
+
+import "base_codec"
+
+fn acp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "acp runtime labels and acp-custom tile gating" {
+  acp_must(runtime_label("acp") == "ACP", "runtime_label(acp)")
+  acp_must(runtime_short("acp") == "ACP", "runtime_short(acp)")
+  let ov_no = base_codec::json_obj([
+    ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("acp")), ("installed", base_codec::json_bool(true))])])),
+  ])
+  let gs_no = fm_groups(fm_offers(ov_no), "en")
+  acp_must(fm_find_tile(gs_no, "acp-custom").is_none(), "hidden without canManageAcp")
+  acp_must(fm_find_tile(gs_no, "env-acp").is_none(), "no duplicate env-acp")
+
+  let ov_yes = cj_with(ov_no, "canManageAcp", base_codec::json_bool(true))
+  let gs_yes = fm_groups(fm_offers(ov_yes), "en")
+  acp_must(fm_find_tile(gs_yes, "acp-custom").is_some(), "shown with canManageAcp")
+  acp_must(fm_find_tile(gs_yes, "env-acp").is_none(), "no duplicate env-acp with canManageAcp")
+}
+
+test "acp-custom profile flow validates command and emits profile.add payload" {
+  let ov = base_codec::json_obj([
+    ("canManageAcp", base_codec::json_bool(true)),
+    ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("acp")), ("installed", base_codec::json_bool(true))])])),
+  ])
+  let d = fm_profile_new()
+  let _ = fm_profile_edit(d, ov, base_codec::json_obj([("provider", base_codec::json_str("acp-custom"))]), "en")
+  let v0 = fm_profile_view(d, ov, true, "en")
+  acp_must(v0.show_acp, "showAcp true")
+  acp_must(!v0.can_submit, "empty command cannot submit")
+
+  let _ = fm_profile_edit(d, ov, base_codec::json_obj([
+    ("acpName", base_codec::json_str("  Custom ACP  ")),
+    ("acpCommand", base_codec::json_str(" /usr/local/bin/my-acp ")),
+    ("acpArgs", base_codec::json_str(" --stdio \n\n --fast \r\n")),
+    ("acpEnv", base_codec::json_str("INVALID_LINE\n")),
+  ]), "en")
+  let v_bad = fm_profile_view(d, ov, true, "en")
+  acp_must(!v_bad.can_submit, "invalid acpEnv blocks submit")
+  acp_must(v_bad.error is Some(_), "invalid acpEnv reports error")
+
+  let _ = fm_profile_edit(d, ov, base_codec::json_obj([
+    ("acpEnv", base_codec::json_str("\n# comment\nACP_API_KEY=sk-test-1\nexport ACP_REGION=\"us-east\"\n")),
+  ]), "en")
+  let v1 = fm_profile_view(d, ov, true, "en")
+  acp_must(v1.can_submit, "valid command + env can submit")
+  match fm_profile_begin(d, ov, "en") {
+    Ok(payload) => {
+      acp_must(cj_string(payload, "runtime") == Some("acp"), "payload runtime")
+      acp_must(cj_string(payload, "name") == Some("Custom ACP"), "payload name")
+      acp_must(cj_string(cj_at(payload, "acp"), "command") == Some("/usr/local/bin/my-acp"), "payload command")
+      acp_must(ch_strings(cj_arr(cj_at(payload, "acp"), "args")) == ["--stdio", "--fast"], "payload args")
+      acp_must(cj_string(cj_at(payload, "env"), "ACP_API_KEY") == Some("sk-test-1"), "payload env key")
+      acp_must(cj_string(cj_at(payload, "env"), "ACP_REGION") == Some("us-east"), "payload env unquoted")
+    }
+    Err(_) => panic("fm_profile_begin failed")
+  }
+}
+
+test "named acp models preserve raw model IDs and kindText uses custom ACP harness" {
+  let ov = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("acp-multi")),
+        ("name", base_codec::json_str("Multi Provider ACP")),
+        ("runtime", base_codec::json_str("acp")),
+        ("runtimes", ch_str_arr(["acp"])),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))])),
+        ("enabled", base_codec::json_bool(true)),
+        ("models", ch_str_arr(["openai/gpt-6", "openrouter/gpt-6"])),
+      ]),
+    ])),
+  ])
+  let opts = station_models(ov, 1700000000000L, "en")
+  acp_must(opts.length() == 2, "two distinct raw ACP models")
+  let r1 = resolve_choice(opts, base_codec::json_obj([("runtime", base_codec::json_str("acp")), ("model", base_codec::json_str("openai/gpt-6")), ("profile", base_codec::json_str("acp-multi"))]), "en")
+  let r2 = resolve_choice(opts, base_codec::json_obj([("runtime", base_codec::json_str("acp")), ("model", base_codec::json_str("openrouter/gpt-6")), ("profile", base_codec::json_str("acp-multi"))]), "en")
+  acp_must(match r1.entry { Some(e) => cj_string(e, "model") == Some("openai/gpt-6"); None => false }, "exact openai/gpt-6")
+  acp_must(match r2.entry { Some(e) => cj_string(e, "model") == Some("openrouter/gpt-6"); None => false }, "exact openrouter/gpt-6")
+  let sc = session_choices(ov, base_codec::json_obj([("runtime", base_codec::json_str("acp")), ("profile", base_codec::json_str("acp-multi"))]), 1700000000000L, "en")
+  acp_must(sc.length() == 2, "session_choices preserves both raw ACP model IDs")
+  acp_must(cj_string(sc[0], "model") == Some("openai/gpt-6") || cj_string(sc[1], "model") == Some("openai/gpt-6"), "session_choices includes openai/gpt-6")
+  acp_must(cj_string(sc[0], "model") == Some("openrouter/gpt-6") || cj_string(sc[1], "model") == Some("openrouter/gpt-6"), "session_choices includes openrouter/gpt-6")
+
+  let long_env = StringBuilder::new()
+  long_env.write_string("ACP_BIG=")
+  for _ in 0..<8200 {
+    long_env.write_string("a")
+  }
+  let (_, big_err) = fm_acp_parse_env(long_env.to_string(), "en")
+  acp_must(big_err.is_some(), "acpEnv > 8192 chars rejected")
+
+  let p_json = base_codec::json_obj([
+    ("id", base_codec::json_str("acp-multi")),
+    ("name", base_codec::json_str("Multi Provider ACP")),
+    ("runtime", base_codec::json_str("acp")),
+    ("runtimes", ch_str_arr(["acp"])),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))])),
+    ("enabled", base_codec::json_bool(true)),
+    ("models", base_codec::json_arr([])),
+  ])
+  acp_must(cj_string(present_profile(p_json, "zh"), "kindText") == Some("自定义 ACP Harness"), "kindText zh")
+  acp_must(cj_string(present_profile(p_json, "en"), "kindText") == Some("Custom ACP Harness"), "kindText en")
+  let p_rt_json = cj_with(p_json, "acp", base_codec::json_obj([("plugin", base_codec::json_str("dev.example.http-runtime")), ("command", base_codec::json_str("")), ("args", base_codec::json_arr([]))]))
+  acp_must(cj_string(present_profile(p_rt_json, "zh"), "kindText") == Some("Runtime 插件"), "runtime plugin kindText zh")
+  acp_must(cj_string(present_profile(p_rt_json, "en"), "kindText") == Some("Runtime plugin"), "runtime plugin kindText en")
+}
+
+test "empty-catalog acp profiles emit distinct acpDefault options and lock single profile" {
+  let ov = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("acp-1")),
+        ("name", base_codec::json_str("Alpha ACP")),
+        ("runtime", base_codec::json_str("acp")),
+        ("runtimes", ch_str_arr(["acp"])),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))])),
+        ("enabled", base_codec::json_bool(true)),
+        ("models", base_codec::json_arr([])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("acp-2")),
+        ("name", base_codec::json_str("Beta ACP")),
+        ("runtime", base_codec::json_str("acp")),
+        ("runtimes", ch_str_arr(["acp"])),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))])),
+        ("enabled", base_codec::json_bool(true)),
+        ("models", base_codec::json_arr([])),
+      ]),
+    ])),
+  ])
+  let rts = station_runtimes(ov)
+  acp_must(cj_arr_of(rts).length() == 1, "station_runtimes includes empty-catalog acp")
+
+  let opts = station_models(ov, 1700000000000L, "en")
+  acp_must(opts.length() == 2, "two distinct acpDefault options")
+  acp_must(cj_true(opts[0], "acpDefault") && cj_string(opts[0], "acpProfile") == Some("acp-1"), "first acpDefault")
+  acp_must(cj_true(opts[1], "acpDefault") && cj_string(opts[1], "acpProfile") == Some("acp-2"), "second acpDefault")
+
+  let r2 = resolve_choice(opts, base_codec::json_obj([("runtime", base_codec::json_str("acp")), ("model", base_codec::Json::Null), ("profile", base_codec::json_str("acp-2"))]), "en")
+  acp_must(r2.profile == Some("acp-2") && r2.profiles.is_none(), "matches acp-2 and locks single profile")
+  let pv = picked_value(r2)
+  acp_must(cj_null(pv, "model"), "picked_value emits null model for acpDefault")
+}
+
+test "option_of prefers matching runtime when codex and acp expose the same model id" {
+  let ov = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cx-1")),
+        ("name", base_codec::json_str("Codex Account")),
+        ("runtime", base_codec::json_str("codex")),
+        ("runtimes", ch_str_arr(["codex"])),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))])),
+        ("enabled", base_codec::json_bool(true)),
+        ("models", ch_str_arr(["gpt-6"])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("acp-1")),
+        ("name", base_codec::json_str("ACP Account")),
+        ("runtime", base_codec::json_str("acp")),
+        ("runtimes", ch_str_arr(["acp"])),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))])),
+        ("enabled", base_codec::json_bool(true)),
+        ("models", ch_str_arr(["gpt-6"])),
+      ]),
+    ])),
+  ])
+  let opts = station_models(ov, 1700000000000L, "en")
+  match option_of(opts, Some("gpt-6"), "en", runtime=Some("acp")) {
+    Some(o) => acp_must(ch_strings(cj_arr(o, "runtimes")) == ["acp"], "acp runtime picks acp option")
+    None => panic("expected acp option")
+  }
+  match option_of(opts, Some("gpt-6"), "en", runtime=Some("codex")) {
+    Some(o) => acp_must(ch_strings(cj_arr(o, "runtimes")) == ["codex"], "codex runtime picks codex option")
+    None => panic("expected codex option")
+  }
+}
+
+test "fm_profile_edit rejects oversized ACP draft fields before mutating draft" {
+  let d = fm_profile_new()
+  let ov = base_codec::json_obj([
+    ("canManageAcp", base_codec::json_bool(true)),
+    ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("acp")), ("installed", base_codec::json_bool(true))])])),
+    ("apiProviders", base_codec::json_arr([])),
+  ])
+  let ok_patch = base_codec::json_obj([
+    ("provider", base_codec::json_str("acp-custom")),
+    ("acpName", base_codec::json_str("Internal ACP")),
+    ("acpCommand", base_codec::json_str("/usr/local/bin/my-acp")),
+    ("acpArgs", base_codec::json_str("--stdio")),
+    ("acpEnv", base_codec::json_str("A=1")),
+  ])
+  acp_must(fm_profile_edit(d, ov, ok_patch, "en").is_ok(), "initial valid draft")
+  let mut big = "A="
+  for _i in 0..<32768 { big = big + "x" }
+  acp_must(fm_profile_edit(d, ov, base_codec::json_obj([("acpEnv", base_codec::json_str(big))]), "en").is_err(), "32KB acpEnv rejected")
+  acp_must(d.value.acp_env == "A=1", "draft acpEnv unchanged")
+  // Multi-byte UTF-8: 86 * 3 = 258 bytes > 256 byte limit, 85 * 3 = 255 bytes <= 256
+  let mut cjk86 = ""
+  for _i in 0..<86 { cjk86 = cjk86 + "中" }
+  acp_must(fm_profile_edit(d, ov, base_codec::json_obj([("acpName", base_codec::json_str(cjk86))]), "en").is_err(), "258-byte CJK acpName rejected")
+  acp_must(d.value.acp_name == "Internal ACP", "draft acpName unchanged")
+  let mut cjk85 = ""
+  for _i in 0..<85 { cjk85 = cjk85 + "中" }
+  acp_must(fm_profile_edit(d, ov, base_codec::json_obj([("acpName", base_codec::json_str(cjk85))]), "en").is_ok(), "255-byte CJK acpName accepted")
+}
+
+test "Qoder editions install separately and bind a new chat to the selected account" {
+  let software = fn(id : String, installed : Bool) {
+    base_codec::json_obj([("id", base_codec::json_str(id)), ("installed", base_codec::json_bool(installed)), ("updatable", base_codec::json_bool(true))])
+  }
+  let profiles : Array[base_codec::Json] = []
+  for pair in [("qoder", "qodercli"), ("qodercn", "qoderclicn")] {
+    let (edition, command) = pair
+    let missing = base_codec::json_obj([
+      ("canManageAcp", base_codec::json_bool(true)),
+      ("updates", base_codec::json_arr([software("acp", true), software(edition, false)])),
+    ])
+    let joined = cj_with(missing, "canManageAcp", base_codec::json_bool(false))
+    acp_must(fm_find_tile(fm_groups(fm_offers(joined), "en"), "qoder").is_none(), "an older station requires a home manager")
+    let modern = cj_with(joined, "qoderProfiles", base_codec::json_bool(true))
+    let groups = fm_groups(fm_offers(modern), "en")
+    acp_must(fm_find_tile(groups, "qoder").is_some() && fm_find_tile(groups, "acp-custom").is_none(), "joined workspace can add only the built-in harness")
+    let draft = fm_profile_new()
+    let _ = fm_profile_edit(draft, missing, base_codec::json_obj([("provider", base_codec::json_str("qoder"))]), "en")
+    let view = fm_profile_view(draft, missing, true, "en")
+    acp_must(view.region == Some(edition) && view.regions.items.length() == 1, "use the edition this station offers")
+    acp_must(view.install is Some(on) && on.runtime == edition && !view.can_submit, "install the selected edition first")
+    let other = if edition == "qoder" { "qodercn" } else { "qoder" }
+    let mixed = cj_with(missing, "updates", base_codec::json_arr([software("acp", true), software(other, true), software(edition, false)]))
+    let initial = fm_profile_view(draft, mixed, true, "en")
+    acp_must(initial.region == Some(other) && initial.can_submit, "prefer the installed edition")
+    let legacy = FormProfile::{ value: { ..draft.value, region: edition }, pending: false, rev: 1 }
+    let to_install = fm_profile_view(legacy, mixed, true, "en")
+    acp_must(to_install.install is Some(on) && on.runtime == edition && !to_install.can_submit, "install only the selected region")
+    let both = base_codec::json_arr([software("acp", true), software("qoder", true), software("qodercn", true)])
+    let installed = cj_with(modern, "updates", both)
+    let old = match fm_profile_begin(legacy, cj_with(missing, "updates", both), "en") { Ok(v) => v; Err(_) => panic("older station") }
+    acp_must(cj_string(cj_at(old, "acp"), "command") == Some(command) && qoder_profile_edition(old) == Some(edition), "home manager can still add on an older station")
+    acp_must(fm_find_tile(fm_groups(fm_offers(installed), "en"), "qodercn").is_none(), "only one Qoder tile for both editions")
+    let patch = base_codec::json_obj([("region", base_codec::json_str(edition))])
+    acp_must(fm_profile_edit(draft, installed, patch, "en").is_ok(), "switch region")
+    let switched = fm_profile_view(draft, installed, true, "en")
+    acp_must(switched.regions.items.length() == 2 && switched.region == Some(edition), "active region")
+    acp_must(switched.hint.contains(command + " login") && switched.uses_line.contains(runtime_label(edition)), "region-specific login and account use")
+    let payload = match fm_profile_begin(draft, installed, "en") { Ok(v) => v; Err(_) => panic("Qoder account not ready") }
+    acp_must(cj_string(payload, "runtime") == Some("acp") && qoder_profile_edition(payload) == Some(edition), "built-in ACP account")
+    acp_must(cj_string(cj_at(payload, "acp"), "builtin") == Some(edition) && base_codec::json_get(cj_at(payload, "acp"), "command").is_none(), "station selects the executable")
+    acp_must(cj_string(payload, "name") == Some(runtime_label(edition)), "name the saved account by edition")
+    let profile = cj_with(cj_with(payload, "id", base_codec::json_str(edition)), "runtimes", ch_str_arr(["acp"]))
+    profiles.push(cj_with(cj_with(profile, "models", ch_str_arr(["shared-model"])), "enabled", base_codec::json_bool(true)))
+  }
+  let overview = base_codec::json_obj([("profiles", base_codec::json_arr(profiles))])
+  let options = station_models(overview, 1700000000000L, "en")
+  acp_must(option_of_acp_default(options, Some("acp"), Some("another-account")).is_none(), "keep explicit accounts on their own harness")
+  for pair in [("qoder", "Qoder"), ("qodercn", "Qoder CN")] {
+    let (edition, name) = pair
+    let option = option_of_acp_default(options, Some("acp"), Some(edition)).unwrap_or(base_codec::Json::Null)
+    acp_must(cj_string(option, "name") == Some(name) && cj_string(option, "acpProfile") == Some(edition), "preserve the edition even with overlapping model catalogs")
+  }
+}
+
+test "Qoder labels and reasoning follow the model and account in both pickers" {
+  let cn = unknown_json("{\"id\":\"cn\",\"runtime\":\"acp\",\"runtimes\":[\"acp\"],\"enabled\":true,\"acp\":{\"builtin\":\"qodercn\"},\"models\":[\"dfmodel\",\"qmodel_latest\",\"raw\"],\"check\":{\"acpModelNames\":{\"dfmodel\":\"DeepSeek-Flash\",\"qmodel_latest\":\"Qwen4-Max (default)\"},\"modelEfforts\":{\"acp\":{\"dfmodel\":[\"high\",\"max\",\"low\",\"none\"],\"qmodel_latest\":[\"xhigh\",\"high\",\"low\",\"none\"]}},\"modelEffortDefaults\":{\"acp\":{\"dfmodel\":\"high\",\"qmodel_latest\":\"xhigh\"}}}}")
+  let global = unknown_json("{\"id\":\"global\",\"runtime\":\"acp\",\"runtimes\":[\"acp\"],\"enabled\":true,\"acp\":{\"builtin\":\"qoder\"},\"models\":[\"dfmodel\"],\"check\":{\"acpModelNames\":{\"dfmodel\":\"DeepSeek-Flash\"},\"modelEfforts\":{\"acp\":{\"dfmodel\":[\"low\",\"medium\"]}},\"modelEffortDefaults\":{\"acp\":{\"dfmodel\":\"medium\"}}}}")
+  let session = unknown_json("{\"runtime\":\"acp\",\"profile\":\"cn\",\"model\":\"dfmodel\"}")
+  let only = base_codec::json_obj([("profiles",base_codec::json_arr([cn]))])
+  let both = base_codec::json_obj([("profiles",base_codec::json_arr([cn,global]))])
+  let now = 1700000000000L
+  for options in [station_models(only,now,"en"),session_choices(only,session,now,"en")] {
+    let selected = resolve_choice(options,session,"en")
+    acp_must(selected.efforts == ["none","low","high","max"],"increasing effort across the slider")
+    for pair in [("dfmodel","DeepSeek-Flash · Qoder CN"),("qmodel_latest","Qwen4-Max · Qoder CN"),("raw","raw")] {
+      let row = option_of_by_runtime(options,pair.0,Some("acp")).unwrap_or(base_codec::json_null())
+      acp_must(cj_string(row,"name") == Some(pair.1) && ch_strings(cj_arr(row,"ids")).contains(pair.0),"display name and raw ID")
+    }
+  }
+  for options in [station_models(both,now,"en"),session_choices(both,session,now,"en")] {
+    for pair in [("cn","dfmodel","max"),("cn","dfmodel","none"),("cn","qmodel_latest","xhigh"),("global","dfmodel","medium")] {
+      let (profile,model,level) = pair
+      let choice = cj_with(cj_with(cj_with(session,"profile",base_codec::json_str(profile)),"model",base_codec::json_str(model)),"effort",base_codec::json_str(level))
+      let picked = picked_value(resolve_choice(options,choice,"en"))
+      acp_must(cj_string(picked,"model") == Some(model) && cj_string(picked,"profile") == Some(profile) && cj_string(picked,"effort") == Some(level),"send the exact profile, model and level")
+    }
+    let wrong = resolve_choice(options,cj_with(session,"effort",base_codec::json_str("medium")),"en")
+    acp_must(!wrong.efforts.contains("medium"),"no levels borrowed from the other region")
+  }
+  acp_must(effort_default(both,"acp",Some("dfmodel"),Some(["global"])) == Some("medium"),"profile default")
+}
+
+test "Kimi Code short IDs have a maker only for the right provider" {
+  let ids = ["k3", "k3-256k", "k3.1-pro", "k3.1-pro-highspeed", "k3.2-flash", "k3.2-flash-highspeed", "kimi-for-coding", "kimi-for-coding-highspeed"]
+  let base = unknown_json("{\"id\":\"p\",\"name\":\"My account\",\"runtimes\":[\"claude\",\"codex\",\"mar\"],\"enabled\":true}")
+  let session = unknown_json("{\"runtime\":\"claude\",\"profile\":\"p\",\"model\":\"k3\"}")
+  for provider in ["kimi-code", "kimi-code-global", "other"] {
+    let access = base_codec::json_obj([("kind",base_codec::json_str("api-provider")),("provider",base_codec::json_str(provider))])
+    let p = cj_with(cj_with(base, "models", ch_str_arr(ids)), "access", access)
+    let ov = base_codec::json_obj([("profiles",base_codec::json_arr([p]))])
+    let now = 1700000000000L
+    let shown = present_profile(p, "en")
+    for options in [station_models(ov, now, "en"), session_choices(ov, session, now, "en")] {
+      for id in ids {
+        let opt = option_of_by_runtime(options, id, Some("claude")).unwrap_or(base_codec::json_null())
+        let expected = if provider == "other" && id.starts_with("k3") { None } else { Some("kimi") }
+        acp_must(cj_text(opt, "model") == Some(id), "retain ID " + id)
+        acp_must(cj_text(cj_at(opt, "maker"), "id") == expected, provider + " picker " + id)
+        acp_must(cj_text(cj_at(cj_at(shown, "makers"), id), "id") == expected, provider + " profile " + id)
+      }
+    }
+    let said = cj_with(ov, "modelMakers", unknown_json("{\"k3\":{\"maker\":\"alibaba\"}}"))
+    let row = option_of_by_runtime(station_models(said, now, "en"), "k3", Some("claude")).unwrap_or(base_codec::json_null())
+    acp_must(cj_text(cj_at(row, "maker"), "id") == Some("qwen"), "station maker wins")
+  }
+}
+
+test "Qoder shows one title per name and uses only the selected account on a button" {
+  let cn = unknown_json("{\"id\":\"cn\",\"runtime\":\"acp\",\"acp\":{\"builtin\":\"qodercn\"},\"models\":[\"qmodel_latest\"],\"check\":{\"acpModelNames\":{\"qmodel_latest\":\"Qwen4-Max (default)\"}}}")
+  let global = cj_with(cj_with(cn,"id",base_codec::json_str("global")),"acp",unknown_json("{\"builtin\":\"qoder\"}"))
+  let diff = cj_with(global, "check", unknown_json("{\"acpModelNames\":{\"qmodel_latest\":\"Qwen Next\"}}"))
+  let custom = cj_with(cj_with(cn,"id",base_codec::json_str("custom")), "acp", unknown_json("{\"command\":\"third-party\"}"))
+  let model = "qmodel_latest"
+  let title = acp_model_name(model, [cn, global])
+  acp_must(title == "Qwen4-Max · Qoder CN / Qoder", "one title shared by two editions")
+  acp_must(acp_model_name(model, [cn, diff]) == "Qwen4-Max · Qoder CN / Qwen Next · Qoder", "different titles")
+  let overview = base_codec::json_obj([("profiles",base_codec::json_arr([cn,diff,custom]))])
+  let opt = base_codec::json_obj([("model",base_codec::json_str(model)),("name",base_codec::json_str(title))])
+  let catalogs = ProfileCatalogs::{ entries: Map::new(), makers: Map::new(), names: Map::new() }
+  for pair in [(cn,"Qwen4-Max"),(diff,"Qwen Next"),(custom,model)] {
+    let (p, name) = pair
+    let v = cj_with(unknown_json("{\"model\":\"qmodel_latest\",\"runtime\":\"acp\",\"effort\":\"xhigh\"}"),"profile",cj_at(p,"id"))
+    let selected = selected_option(opt, v, overview)
+    acp_must(cj_text(selected,"name") == Some(name) && cj_text(selected,"model") == Some(model), "closed picker " + name)
+    acp_must(cj_text(opt,"name") == Some(title), "search label unchanged")
+    let shown = present_profile_overlay(p, "en", true, catalogs=Some(catalogs)).0
+    acp_must(cj_text(cj_at(shown,"names"),model) == Some(name), "profile " + name)
+    let preset = preset_meta(base_codec::json_obj([("model",v)]),Map::new(),"en",title=qoder_model_title(p,model))
+    acp_must(preset.summary == Some(name + " Extra high"), "preset " + name)
+  }
+}
+
+test "runtime plugin flow: http_sse, stdio, dual-transport, config validation, and canManageAcp gating" {
+  let rt_sse = base_codec::json_obj([
+    ("id", base_codec::json_str("dev.example.http-runtime")),
+    ("name", base_codec::json_str("Example Runtime")),
+    ("label", base_codec::json_str("Example SSE")),
+    ("transports", ch_str_arr(["http_sse"])),
+    ("framing", base_codec::json_str("sse")),
+    ("capabilities", ch_str_arr(["cancel", "usage", "tools"])),
+  ])
+  let rt_stdio = base_codec::json_obj([
+    ("id", base_codec::json_str("dev.example.stdio-runtime")),
+    ("name", base_codec::json_str("Stdio Runtime")),
+    ("transports", ch_str_arr(["stdio"])),
+    ("framing", base_codec::json_str("ndjson")),
+    ("capabilities", ch_str_arr(["cancel"])),
+  ])
+  let rt_dual = base_codec::json_obj([
+    ("id", base_codec::json_str("dev.example.dual-runtime")),
+    ("name", base_codec::json_str("Dual Runtime")),
+    ("transports", ch_str_arr(["stdio", "http_sse"])),
+    ("framing", base_codec::json_str("sse")),
+    ("capabilities", ch_str_arr(["cancel", "steer"])),
+  ])
+  let ov_base = base_codec::json_obj([
+    ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("acp")), ("installed", base_codec::json_bool(true))])])),
+    ("runtimePlugins", base_codec::json_arr([rt_sse, rt_stdio, rt_dual])),
+  ])
+  let gs_no = fm_groups(fm_offers(ov_base), "en")
+  acp_must(fm_find_tile(gs_no, "runtime-plugin:dev.example.http-runtime").is_none(), "hidden without canManageAcp")
+  let mut has_plugins_no = false
+  for g in gs_no { if g.0 == "plugins" { has_plugins_no = true } }
+  acp_must(!has_plugins_no, "plugins group omitted without canManageAcp")
+
+  let ov_empty = cj_with(cj_with(ov_base, "canManageAcp", base_codec::json_bool(true)), "runtimePlugins", base_codec::json_arr([]))
+  let gs_empty = fm_groups(fm_offers(ov_empty), "en")
+  let mut has_plugins_empty = false
+  for g in gs_empty { if g.0 == "plugins" { has_plugins_empty = true } }
+  acp_must(!has_plugins_empty, "plugins group omitted when runtimePlugins empty")
+
+  let ov = cj_with(ov_base, "canManageAcp", base_codec::json_bool(true))
+  let gs = fm_groups(fm_offers(ov), "en")
+  let mut found_rt = false
+  let mut found_custom = false
+  for g in gs {
+    if g.0 == "plugins" {
+      for t in g.1 {
+        if t.shown.id == "runtime-plugin:dev.example.http-runtime" {
+          acp_must(t.shown.mark == Some("plug"), "runtime plugin tile uses plug mark")
+          acp_must(t.shown.runtime == Some("acp") && t.shown.kind == "env", "runtime plugin tile keeps acp/env")
+          found_rt = true
+        }
+      }
+    }
+    if g.0 == "local" {
+      for t in g.1 {
+        if t.shown.id == "acp-custom" { found_custom = true }
+      }
+    }
+  }
+  acp_must(found_rt && found_custom, "runtime plugin tile in plugins group and acp-custom in local group")
+
+  // http_sse-only plugin: hides command, submits empty command + typed config.
+  let d_sse = fm_profile_new()
+  let _ = fm_profile_edit(d_sse, ov, base_codec::json_obj([("provider", base_codec::json_str("runtime-plugin:dev.example.http-runtime"))]), "en")
+  let v_sse = fm_profile_view(d_sse, ov, true, "en")
+  acp_must(v_sse.show_acp && !v_sse.acp_show_command && !v_sse.acp_need_command && v_sse.acp_show_config, "http_sse hides command and shows config")
+  acp_must(v_sse.acp_plugin == Some("dev.example.http-runtime"), "acp_plugin set")
+  acp_must(v_sse.can_submit, "http_sse submits without command")
+  acp_must(match v_sse.acp_hint { Some(h) => !h.contains("·") && !h.contains("(SSE)") && !h.contains("（SSE）"); None => false }, "acp_hint has no middle dot or duplicate SSE")
+
+  // Invalid configs rejected.
+  let long_pad = StringBuilder::new()
+  long_pad.write_string("pad=")
+  for _ in 0..<1025 { long_pad.write_string("x") }
+  for bad in [
+    "missing_equals",
+    "a=1\na=2",
+    "ratio=1.5",
+    "exp=1e3",
+    "negzero=-0",
+    "lead=01",
+    "big=99999999999999999999",
+    long_pad.to_string(),
+  ] {
+    let (_, err) = fm_acp_parse_config(bad, "en")
+    acp_must(err.is_some(), "expected config error for: " + bad.slice(0, if bad.length() < 30 { bad.length() } else { 30 }))
+  }
+
+  let cfg_text = "# comment\nendpoint=https://runtime.example.com/v1\nretries=3\nstream=true\noff=false\nempty=null\nquoted=\"1.5\"\n"
+  let _ = fm_profile_edit(d_sse, ov, base_codec::json_obj([
+    ("acpName", base_codec::json_str("Example Cloud")),
+    ("acpConfig", base_codec::json_str(cfg_text)),
+  ]), "en")
+  let v_ok = fm_profile_view(d_sse, ov, true, "en")
+  acp_must(v_ok.can_submit && v_ok.error.is_none(), "valid typed config accepted")
+  match fm_profile_begin(d_sse, ov, "en") {
+    Ok(payload) => {
+      let acp = cj_at(payload, "acp")
+      acp_must(cj_string(acp, "plugin") == Some("dev.example.http-runtime"), "payload plugin")
+      acp_must(cj_string(acp, "command") == Some(""), "http_sse empty command")
+      acp_must(ch_strings(cj_arr(acp, "args")).length() == 0, "http_sse empty args")
+      let c = cj_at(acp, "config")
+      acp_must(cj_string(c, "endpoint") == Some("https://runtime.example.com/v1"), "endpoint str")
+      acp_must(match base_codec::json_get(c, "retries") { Some(base_codec::Json::Num(n, _)) => n == 3.0; _ => false }, "retries int64")
+      acp_must(match base_codec::json_get(c, "stream") { Some(base_codec::Json::Bool(true)) => true; _ => false }, "stream bool")
+      acp_must(match base_codec::json_get(c, "off") { Some(base_codec::Json::Bool(false)) => true; _ => false }, "off false")
+      acp_must(match base_codec::json_get(c, "empty") { Some(base_codec::Json::Null) => true; _ => false }, "empty null")
+      acp_must(cj_string(c, "quoted") == Some("1.5"), "quoted string")
+    }
+    Err(e) => panic("http_sse begin failed: " + e.message)
+  }
+
+  // stdio-only requires command.
+  let d_stdio = fm_profile_new()
+  let _ = fm_profile_edit(d_stdio, ov, base_codec::json_obj([("provider", base_codec::json_str("runtime-plugin:dev.example.stdio-runtime"))]), "en")
+  let v_stdio = fm_profile_view(d_stdio, ov, true, "en")
+  acp_must(v_stdio.acp_show_command && v_stdio.acp_need_command && !v_stdio.can_submit, "stdio requires command")
+
+  // dual-transport shows command optionally, rejects args without command.
+  let d_dual = fm_profile_new()
+  let _ = fm_profile_edit(d_dual, ov, base_codec::json_obj([("provider", base_codec::json_str("runtime-plugin:dev.example.dual-runtime"))]), "en")
+  let v_dual = fm_profile_view(d_dual, ov, true, "en")
+  acp_must(v_dual.acp_show_command && !v_dual.acp_need_command && v_dual.can_submit, "dual allows empty command")
+  let _ = fm_profile_edit(d_dual, ov, base_codec::json_obj([("acpConfig", base_codec::json_str("bad_line"))]), "en")
+  let v_dual_cfg = fm_profile_view(d_dual, ov, true, "en")
+  acp_must(!v_dual_cfg.can_submit && v_dual_cfg.acp_config_error.is_some() && v_dual_cfg.error.is_none(), "dual puts config error on acp_config_error only")
+  let _ = fm_profile_edit(d_dual, ov, base_codec::json_obj([("acpConfig", base_codec::json_str("")), ("acpArgs", base_codec::json_str("--flag"))]), "en")
+  let v_dual_bad = fm_profile_view(d_dual, ov, true, "en")
+  acp_must(!v_dual_bad.can_submit && v_dual_bad.error.is_some(), "dual rejects args without command")
+
+  // Duplicate runtime plugin labels are disambiguated with (<id>).
+  let rt_dup_a = base_codec::json_obj([
+    ("id", base_codec::json_str("dev.example.dup-a")),
+    ("name", base_codec::json_str("Shared Name")),
+    ("transports", ch_str_arr(["http_sse"])),
+    ("framing", base_codec::json_str("sse")),
+    ("capabilities", ch_str_arr([])),
+  ])
+  let rt_dup_b = base_codec::json_obj([
+    ("id", base_codec::json_str("dev.example.dup-b")),
+    ("name", base_codec::json_str("Shared Name")),
+    ("transports", ch_str_arr(["http_sse"])),
+    ("framing", base_codec::json_str("sse")),
+    ("capabilities", ch_str_arr([])),
+  ])
+  let ov_dup = cj_with(ov, "runtimePlugins", base_codec::json_arr([rt_dup_a, rt_dup_b]))
+  let gs_dup = fm_groups(fm_offers(ov_dup), "en")
+  acp_must(match fm_find_tile(gs_dup, "runtime-plugin:dev.example.dup-a") { Some(t) => t.shown.name == "Shared Name (dev.example.dup-a)"; None => false }, "dup-a disambiguated")
+  acp_must(match fm_find_tile(gs_dup, "runtime-plugin:dev.example.dup-b") { Some(t) => t.shown.name == "Shared Name (dev.example.dup-b)"; None => false }, "dup-b disambiguated")
+
+  // pp_acp validates plugin/config strictly and rejects dirty inputs.
+  acp_must(pp_acp(unknown_json("{\"plugin\":\"dev.example.http-runtime\",\"command\":\"\",\"args\":[],\"config\":{\"retries\":2,\"ok\":true,\"note\":null,\"url\":\"https://runtime.example.com\"}}")).is_some(), "pp_acp accepts valid plugin+config")
+  acp_must(pp_acp(unknown_json("{\"builtin\":\"qoder\",\"plugin\":\"dev.example.http-runtime\"}")).is_none(), "pp_acp rejects builtin+plugin")
+  acp_must(pp_acp(unknown_json("{\"command\":\"agent\",\"args\":[],\"config\":{\"a\":1}}")).is_none(), "pp_acp rejects config without plugin")
+  acp_must(pp_acp(unknown_json("{\"command\":\"\",\"args\":[]}")).is_none(), "pp_acp rejects empty command without plugin")
+  acp_must(pp_acp(unknown_json("{\"plugin\":\"dev.example.http-runtime\",\"command\":\"\",\"args\":[\"--a\"]}")).is_none(), "pp_acp rejects args with empty command")
+  acp_must(pp_acp(unknown_json("{\"plugin\":\"dev.example.http-runtime\",\"command\":\"\",\"args\":[],\"config\":{\"bad\":1.5}}")).is_none(), "pp_acp rejects float config")
+  acp_must(pp_acp(unknown_json("{\"plugin\":\"dev.example.http-runtime\",\"command\":\"\",\"args\":[],\"config\":{\"bad\":[1]}}")).is_none(), "pp_acp rejects array config")
+  acp_must(pp_acp(unknown_json("{\"plugin\":\"BAD\",\"command\":\"\",\"args\":[]}")).is_none(), "pp_acp rejects invalid plugin id")
+}
+
+test "monoid-runtime-v1 direct protocol: pp_acp, fm_profile_view, and fm_profile_begin enforce https and args rules" {
+  // pp_acp accepts https:// HTTP direct and stdio direct; rejects http:// and empty-host https://.
+  let p_https = base_codec::json_obj([
+    ("command", base_codec::json_str("")),
+    ("args", base_codec::json_arr([])),
+    ("protocol", base_codec::json_str("monoid-runtime-v1")),
+    ("config", base_codec::json_obj([("endpoint", base_codec::json_str("https://direct.example.com/v1/stream"))])),
+  ])
+  match pp_acp(p_https) {
+    Some(s) => acp_must(s.protocol == Some("monoid-runtime-v1") && s.plugin.is_none() && s.config.is_some(), "pp_acp https direct v1")
+    None => panic("pp_acp rejected valid https:// direct v1")
+  }
+  let p_http = base_codec::json_obj([
+    ("command", base_codec::json_str("")),
+    ("args", base_codec::json_arr([])),
+    ("protocol", base_codec::json_str("monoid-runtime-v1")),
+    ("config", base_codec::json_obj([("endpoint", base_codec::json_str("http://insecure.example.com/v1/stream"))])),
+  ])
+  acp_must(pp_acp(p_http).is_none(), "pp_acp rejects http:// direct v1")
+  let p_empty_host = base_codec::json_obj([
+    ("command", base_codec::json_str("")),
+    ("args", base_codec::json_arr([])),
+    ("protocol", base_codec::json_str("monoid-runtime-v1")),
+    ("config", base_codec::json_obj([("endpoint", base_codec::json_str("https:///path"))])),
+  ])
+  acp_must(pp_acp(p_empty_host).is_none(), "pp_acp rejects empty-host https://")
+  let p_stdio = base_codec::json_obj([
+    ("command", base_codec::json_str("/usr/local/bin/my-v1")),
+    ("args", ch_str_arr(["--stdio"])),
+    ("protocol", base_codec::json_str("monoid-runtime-v1")),
+  ])
+  match pp_acp(p_stdio) {
+    Some(s) => acp_must(s.protocol == Some("monoid-runtime-v1") && s.command == "/usr/local/bin/my-v1", "pp_acp stdio direct v1")
+    None => panic("pp_acp rejected stdio direct v1")
+  }
+
+  // fm_profile_view & fm_profile_begin with acp-custom + protocol=monoid-runtime-v1.
+  let ov = base_codec::json_obj([
+    ("canManageAcp", base_codec::json_bool(true)),
+    ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("acp")), ("installed", base_codec::json_bool(true))])])),
+  ])
+  let d = fm_profile_new()
+  let _ = fm_profile_edit(d, ov, base_codec::json_obj([
+    ("provider", base_codec::json_str("acp-custom")),
+    ("protocol", base_codec::json_str("monoid-runtime-v1")),
+    ("acpName", base_codec::json_str("Direct V1")),
+    ("acpCommand", base_codec::json_str("")),
+    ("acpConfig", base_codec::json_str("endpoint=http://insecure.example.com/v1")),
+  ]), "en")
+  acp_must(!fm_profile_view(d, ov, true, "en").can_submit, "fm_profile_view rejects http:// without command")
+  acp_must(fm_profile_begin(d, ov, "en").is_err(), "fm_profile_begin rejects http:// without command")
+
+  let _ = fm_profile_edit(d, ov, base_codec::json_obj([
+    ("acpConfig", base_codec::json_str("endpoint=https://direct.example.com/v1/stream")),
+    ("acpArgs", base_codec::json_str("--bad-arg")),
+  ]), "en")
+  let v_args = fm_profile_view(d, ov, true, "en")
+  acp_must(!v_args.can_submit && v_args.error is Some(_), "empty command with args reports error")
+
+  let _ = fm_profile_edit(d, ov, base_codec::json_obj([("acpArgs", base_codec::json_str(""))]), "en")
+  let v_https = fm_profile_view(d, ov, true, "en")
+  acp_must(v_https.can_submit && v_https.acp_show_config && !v_https.acp_need_command, "https:// direct v1 can submit without command")
+  match fm_profile_begin(d, ov, "en") {
+    Ok(payload) => {
+      let acp = cj_at(payload, "acp")
+      acp_must(cj_string(acp, "protocol") == Some("monoid-runtime-v1"), "begin emits protocol")
+      acp_must(cj_string(cj_at(acp, "config"), "endpoint") == Some("https://direct.example.com/v1/stream"), "begin emits https endpoint")
+    }
+    Err(_) => panic("fm_profile_begin failed for https:// direct v1")
+  }
+
+  let d_stdio = fm_profile_new()
+  let _ = fm_profile_edit(d_stdio, ov, base_codec::json_obj([
+    ("provider", base_codec::json_str("acp-custom")),
+    ("protocol", base_codec::json_str("monoid-runtime-v1")),
+    ("acpName", base_codec::json_str("Direct V1 Stdio")),
+    ("acpCommand", base_codec::json_str("/usr/local/bin/my-v1")),
+    ("acpArgs", base_codec::json_str("--stdio")),
+    ("acpConfig", base_codec::json_str("")),
+  ]), "en")
+  let v_stdio = fm_profile_view(d_stdio, ov, true, "en")
+  acp_must(v_stdio.can_submit, "stdio direct v1 with command+args can submit")
+  match fm_profile_begin(d_stdio, ov, "en") {
+    Ok(payload) => {
+      let acp = cj_at(payload, "acp")
+      acp_must(cj_string(acp, "protocol") == Some("monoid-runtime-v1") && cj_string(acp, "command") == Some("/usr/local/bin/my-v1"), "stdio begin payload")
+    }
+    Err(_) => panic("fm_profile_begin failed for stdio direct v1")
+  }
+}
+
+test "an ACP command that may be left out is left out by nothing alone: line breaks in its field are refused, never submitted as none" {
+  let rt = base_codec::json_obj([
+    ("id", base_codec::json_str("dev.example.dual-runtime")),
+    ("name", base_codec::json_str("Dual Runtime")),
+    ("transports", ch_str_arr(["stdio", "http_sse"])),
+    ("framing", base_codec::json_str("sse")),
+    ("capabilities", ch_str_arr(["cancel", "steer"])),
+  ])
+  let ov = base_codec::json_obj([
+    ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("acp")), ("installed", base_codec::json_bool(true))])])),
+    ("canManageAcp", base_codec::json_bool(true)),
+    ("runtimePlugins", base_codec::json_arr([rt])),
+  ])
+  for direct in [false, true] {
+    for cmd in ["", "sample", "\n", "\r\n", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}", "\u{0}"] {
+      let d = fm_profile_new()
+      let provider = if direct { "acp-custom" } else { "runtime-plugin:dev.example.dual-runtime" }
+      let _ = fm_profile_edit(d, ov, base_codec::json_obj([("provider", base_codec::json_str(provider))]), "en")
+      if direct {
+        let _ = fm_profile_edit(d, ov, base_codec::json_obj([
+          ("protocol", base_codec::json_str("monoid-runtime-v1")),
+          ("acpConfig", base_codec::json_str("endpoint=https://direct.example.com/v1/stream")),
+        ]), "en")
+      }
+      let _ = fm_profile_edit(d, ov, base_codec::json_obj([("acpCommand", base_codec::json_str(cmd))]), "en")
+      let taken = cmd == "" || cmd == "sample"
+      acp_must(fm_profile_view(d, ov, true, "en").can_submit == taken, "an optional command: can_submit")
+      acp_must((fm_profile_begin(d, ov, "en") is Ok(_)) == taken, "an optional command: begin")
+    }
+  }
+}

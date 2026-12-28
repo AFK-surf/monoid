@@ -1,0 +1,19 @@
+import "host_upkeep"
+
+fn tm_key(env : Array[(String, String)], overrides~ : Array[(String, String)] = []) -> host_upkeep::TerminalKey {
+  host_upkeep::TerminalKey::{ env, helper: "", overrides }
+}
+
+test "a terminal's key lists the models named beside it, else its provider's, else Claude Code's own names" {
+  let asked : Array[Array[(String, String)]] = []
+  let ask = fn(h : Array[(String, String)]) -> Array[String] { asked.push(h); ["claude-a", "claude-b"] }
+  let own = ["sonnet", "opus", "haiku"]
+  debug_assert(claude_terminal_models(tm_key([("ANTHROPIC_API_KEY", "k"), ("ANTHROPIC_MODEL", "gw-1"), ("ANTHROPIC_DEFAULT_OPUS_MODEL", "gw-2")]), ask) == ["gw-1", "opus"], "those named")
+  debug_assert(claude_terminal_models(tm_key([("ANTHROPIC_AUTH_TOKEN", "t"), ("ANTHROPIC_BASE_URL", "http://gw")]), ask) == own, "an endpoint of its own")
+  debug_assert(claude_terminal_models(tm_key([]), ask) == own, "a key command")
+  debug_assert(asked.length() == 0, "asked where it is not to be")
+  debug_assert(claude_terminal_models(tm_key([("ANTHROPIC_API_KEY", "k")]), ask) == ["claude-a", "claude-b"] && asked[0][0] == ("x-api-key", "k"), "Anthropic's list")
+  debug_assert(claude_terminal_models(tm_key([("ANTHROPIC_API_KEY", "k")]), fn(_h : Array[(String, String)]) -> Array[String] { [] }) == own, "not reached")
+  debug_assert(codex_terminal_models(tm_key([], overrides=[("model", "\"gw-model\""), ("model_provider", "\"gw\"")])) == Some(["gw-model"]), "a provider's named")
+  debug_assert(codex_terminal_models(tm_key([], overrides=[("model_provider", "\"gw\"")])).is_none() && codex_terminal_models(tm_key([], overrides=[("model", "\"gpt-x\"")])).is_none(), "the app-server's list")
+}

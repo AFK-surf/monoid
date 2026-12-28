@@ -117,8 +117,8 @@ pub fn cert_owners(lock : vault::LockView, cert : form::Json, ever : Bool, check
 }
 
 /// Whether a vault's version is one the stations take as a copy (`trusted`).
-pub fn vault_trusted_by(lock : vault::LockView, v : form::Json) -> Bool {
-  vault::vault_ok(lock, None, v, true, vault_crypto()).is_none()
+pub fn vault_trusted_by(lock : vault::LockView, v : form::Json, checks : vault::Crypto = vault_crypto()) -> Bool {
+  vault::vault_ok(lock, None, v, true, checks).is_none()
 }
 
 fn tk_device_json(id : String, d : vault::Device) -> form::Json {
@@ -293,7 +293,7 @@ pub fn own_signers(lock : vault::LockView, key : String) -> Array[(String, vault
 /// `v` validly signed by an own app device of its owner (or, a workspace's, an admin among its members) the lock
 /// trusts now, whose only parts the lock no longer takes are keys of devices it lists no more (`signedByCurrent`):
 /// the lock with those devices put back as its members', where the rules take `v` by it; else none.
-pub fn signed_by_current(lock : vault::LockView, v : form::Json) -> Option[vault::LockView] {
+pub fn signed_by_current(lock : vault::LockView, v : form::Json, checks : vault::Crypto = vault_crypto()) -> Option[vault::LockView] {
   if tk_true(Some(v), "deleted") || tk_text(Some(v), "ws") != Some(lock.ws) {
     return None
   }
@@ -336,7 +336,7 @@ pub fn signed_by_current(lock : vault::LockView, v : form::Json) -> Option[vault
       None => return None
     }
     let mut owned = false
-    for o in cert_owners(lock, cert, true) {
+    for o in cert_owners(lock, cert, true, checks~) {
       if vmembers.contains(o) {
         owned = true
       }
@@ -388,7 +388,7 @@ pub fn signed_by_current(lock : vault::LockView, v : form::Json) -> Option[vault
     }
   }
   let aug = vault::LockView::{ ws: lock.ws, members, roles, devices, sign_keys, extra_devices: extra }
-  if vault_trusted_by(aug, v) { Some(aug) } else { None }
+  if vault_trusted_by(aug, v, checks~) { Some(aug) } else { None }
 }
 
 /// Whether `v` was signed by a device of `lock` taken out since (`takeBefore`'s signer): `out` names each one taken out
@@ -414,10 +414,10 @@ pub fn signed_by_out(lock : vault::LockView, v : form::Json, out : Array[(String
 
 /// Whether key `k` of `v` is of a device no member of `v` owns in `lock` (by its certificate's signer, never its id
 /// alone: another member's device may share the id).
-fn tk_key_gone(lock : vault::LockView, vmembers : Array[String], k : form::Json) -> Bool {
+fn tk_key_gone(lock : vault::LockView, vmembers : Array[String], k : form::Json, checks : vault::Crypto = vault_crypto()) -> Bool {
   match form::json_field(Some(k), "cert") {
     Some(c) => {
-      for o in cert_owners(lock, c, true) {
+      for o in cert_owners(lock, c, true, checks~) {
         if vmembers.contains(o) {
           return false
         }
@@ -432,18 +432,18 @@ fn tk_key_gone(lock : vault::LockView, vmembers : Array[String], k : form::Json)
 /// a device by its key's certificate, as `(its id, whose it was in `was`, the lock that took `v`)`, so one whose id
 /// another member's device shares is gone all the same and never stands for that other's (#9868); a member as
 /// `("", their sub)`.
-pub fn gone_of(lock : vault::LockView, was : Option[vault::LockView], v : form::Json) -> Array[(String, String)] {
+pub fn gone_of(lock : vault::LockView, was : Option[vault::LockView], v : form::Json, checks : vault::Crypto = vault_crypto()) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   let vmembers = tk_strings(form::json_field(Some(v), "members"))
   for k in tk_arr(Some(v), "keys") {
-    if tk_key_gone(lock, vmembers, k) {
+    if tk_key_gone(lock, vmembers, k, checks~) {
       let cert = form::json_field(Some(k), "cert")
       match tk_text(cert, "device") {
         Some(d) => {
           let mut whose = ""
           match (was, cert) {
             (Some(w), Some(c)) => {
-              let owners = cert_owners(w, c, true)
+              let owners = cert_owners(w, c, true, checks~)
               for o in owners {
                 if whose.length() == 0 && vmembers.contains(o) {
                   whose = o
@@ -483,7 +483,7 @@ pub fn taken_out_by(out : Array[(String, String)], gone : Array[(String, String)
 }
 
 /// Whether `v` keys a device no member of it owns, or names a member out of `lock` (`waitingAs`'s `gone`).
-pub fn keys_gone(lock : vault::LockView, v : form::Json) -> Bool {
+pub fn keys_gone(lock : vault::LockView, v : form::Json, checks : vault::Crypto = vault_crypto()) -> Bool {
   let vmembers = tk_strings(form::json_field(Some(v), "members"))
   for m in vmembers {
     if !lock.members.contains(m) {
@@ -491,7 +491,7 @@ pub fn keys_gone(lock : vault::LockView, v : form::Json) -> Bool {
     }
   }
   for k in tk_arr(Some(v), "keys") {
-    if tk_key_gone(lock, vmembers, k) {
+    if tk_key_gone(lock, vmembers, k, checks~) {
       return true
     }
   }

@@ -1,0 +1,209 @@
+// Typed parameters and rows read where they stand, over a shell asked (no driver set): what the shell is sent and
+// what each reader answers are what `run` and `all` send and read.
+
+import "base_codec"
+import "shell"
+
+test "typed parameters reach the shell as the JSON parameters they stand for, and bind back the same" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "typed"))
+  if db.use_native { panic("a shell with no directory of its own went to a driver") }
+  let _ = unwrap_sql(db.run_typed("INSERT x", params=[SqlParam::Null, SqlParam::Int(-3), SqlParam::Int64(9007199254740993L), SqlParam::Double(1.5), SqlParam::Text("t"), SqlParam::Blob(Bytes::new(2))]))
+  let a = stand.asked[stand.asked.length() - 1]
+  if a.op != "sql.run" || base_codec::json_stringify(base_codec::json_arr(a.params)) != "[null,-3,9007199254740993,1.5,\"t\",[0,0]]" {
+    panic("typed params sent as " + base_codec::json_stringify(base_codec::json_arr(a.params)))
+  }
+  // (each JSON parameter binds back as the shell binds it: whole numbers as integers, their exact digits kept)
+  for p in a.params {
+    let back = base_codec::json_stringify(param_of_json(p).json())
+    if back != base_codec::json_stringify(p) { panic("param " + base_codec::json_stringify(p) + " came back " + back) }
+  }
+  match param_of_json(base_codec::json_num(2.0)) { SqlParam::Int64(n) if n == 2L => (); _ => panic("2.0 binds as an integer") }
+  match param_of_json(base_codec::json_bool(true)) { SqlParam::Int64(n) if n == 1L => (); _ => panic("true binds as 1") }
+  match param_of_json(base_codec::json_obj([("a", base_codec::json_int(1))])) { SqlParam::Text(t) if t == "{\"a\":1}" => (); _ => panic("an object binds as its JSON") }
+  let burst = Burst::new(db)
+  let _ = unwrap_sql(burst.in_tx(fn(b : Burst) -> SqlResult[Int] { b.run_typed("INSERT y", params=[SqlParam::Text("u")]) }))
+  if !sql_strs_eq(stand.statements(), ["INSERT x", "BEGIN IMMEDIATE", "INSERT y", "COMMIT"]) { panic(stand.statements().join(",")) }
+}
+
+test "rows handed one at a time read as all's rows read, and a reader that says no more ends them" {
+  let stand = Stand::new()
+  stand.rows = fn(_sql : String, _p : Array[base_codec::Json]) -> Array[base_codec::Json] {
+    [
+      base_codec::json_arr([base_codec::json_str("a"), base_codec::json_int64(9007199254740993L), base_codec::json_num(2.5), base_codec::json_null()]),
+      base_codec::json_arr([base_codec::json_str("b"), base_codec::json_int(0), base_codec::json_num(-1.0), base_codec::json_arr([base_codec::json_int(1)])]),
+      base_codec::json_arr([base_codec::json_str("c")]),
+    ]
+  }
+  let db = unwrap_sql(Sql::open(stand.shell, "rows"))
+  let traced : Array[String] = []
+  let seen : Array[String] = []
+  let _ = db.with_read_trace(fn(q : String) -> Unit { traced.push(q) }, fn() -> Unit {
+    let _ = unwrap_sql(db.query_each("SELECT k", [SqlParam::Text("p")], fn(r : SqlRow) -> Bool {
+      seen.push(r.col_text(0) + ":" + r.col_int64(1).to_string() + ":" + r.col_text(2) + ":" + r.col_is_null(3).to_string() + ":" + r.col_count().to_string())
+      seen.length() < 2
+    }))
+  })
+  if seen.join(",") != "a:9007199254740993:2.5:true:4,b:0:-1:false:4" { panic(seen.join(",")) }
+  if traced.join(",") != "SELECT k" { panic("traced " + traced.join(",")) }
+  let row = SqlRow::of_json([base_codec::json_num(3.7), base_codec::json_str("x")])
+  if row.col_int(0) != 3 || row.col_opt_int(0) != Some(3) || row.col_opt_int(1) != None || row.col_bool(0) != true || row.col_opt_text(1) != Some("x") || row.col_text(5) != "" || !row.col_is_null(-1) {
+    panic("json row readers")
+  }
+}
+
+test "query_in_chunks_typed sends and reads what query_in_chunks does, a row at a time" {
+  let stand = Stand::new()
+  stand.rows = fn(_ : String, params : Array[base_codec::Json]) -> Array[base_codec::Json] {
+    let out : Array[base_codec::Json] = []
+    for i in 1..<params.length() {
+      out.push(base_codec::json_arr([params[i], base_codec::json_str("tree")]))
+    }
+    out
+  }
+  let db = unwrap_sql(Sql::open(stand.shell, "chunks"))
+  let make = fn(ph : String) -> String { "SELECT key, json FROM md_kept WHERE owner = ? AND key IN (" + ph + ")" }
+  let keys : Array[String] = []
+  for i in 0..<450 {
+    keys.push("k" + i.to_string())
+    if i % 10 == 0 { keys.push("k" + i.to_string()) }
+  }
+  let json_rows = unwrap_sql(query_in_chunks(db, keys, make, fn(row : Array[base_codec::Json]) -> Option[String] {
+    if col_text(row, 0) == "k7" { None } else { Some(col_text(row, 0) + "=" + col_text(row, 1)) }
+  }, extra_params=[base_codec::json_str("s1")]))
+  let sent = stand.asked.length()
+  let typed_rows = unwrap_sql(query_in_chunks_typed(db, keys, make, fn(r : SqlRow) -> Option[String] {
+    if r.col_text(0) == "k7" { None } else { Some(r.col_text(0) + "=" + r.col_text(1)) }
+  }, extra_params=[SqlParam::Text("s1")]))
+  if typed_rows.join(",") != json_rows.join(",") || typed_rows.length() != 449 { panic("typed chunks read " + typed_rows.length().to_string()) }
+  let asked : Array[Asked] = []
+  for i in sent..<stand.asked.length() { asked.push(stand.asked[i]) }
+  if asked.length() != 3 { panic("3 chunks: " + asked.length().to_string()) }
+  for i in 0..<3 {
+    let was = stand.asked[sent - 3 + i]
+    if asked[i].sql != was.sql || base_codec::json_stringify(base_codec::json_arr(asked[i].params)) != base_codec::json_stringify(base_codec::json_arr(was.params)) {
+      panic("chunk " + i.to_string() + " sent otherwise")
+    }
+  }
+  if unwrap_sql(query_in_chunks_typed(db, [], make, fn(r : SqlRow) -> Option[String] { Some(r.col_text(0)) })).length() != 0 { panic("none") }
+}
+
+test "a burst's rows read a row at a time take no write lock, read as its all reads and fail as it fails" {
+  let stand = Stand::new()
+  stand.rows = fn(_sql : String, _p : Array[base_codec::Json]) -> Array[base_codec::Json] {
+    [base_codec::json_arr([base_codec::json_str("a")]), base_codec::json_arr([base_codec::json_str("b")]), base_codec::json_arr([base_codec::json_str("c")])]
+  }
+  stand.fails = fn(q : String) -> Bool { q == "SELECT bad" }
+  let db = unwrap_sql(Sql::open(stand.shell, "burst_rows"))
+  let burst = Burst::new(db)
+  let seen : Array[String] = []
+  let out = burst.in_tx(fn(b : Burst) -> SqlResult[Int] {
+    match b.query_each("SELECT k", [SqlParam::Text("p")], fn(r : SqlRow) -> Bool { seen.push(r.col_text(0)); seen.length() < 2 }) {
+      SqlResult::Err(e) => return SqlResult::Err(e)
+      SqlResult::Ok(_) => ()
+    }
+    if b.is_open() { panic("a read began the burst") }
+    match b.run_typed("INSERT y", params=[SqlParam::Text("u")]) {
+      SqlResult::Err(e) => return SqlResult::Err(e)
+      SqlResult::Ok(_) => ()
+    }
+    match b.query_each("SELECT k", [], fn(r : SqlRow) -> Bool { seen.push(r.col_text(0)); true }) {
+      SqlResult::Err(e) => SqlResult::Err(e)
+      SqlResult::Ok(_) => SqlResult::Ok(seen.length())
+    }
+  })
+  if unwrap_sql(out) != 5 || seen.join(",") != "a,b,a,b,c" { panic(seen.join(",")) }
+  if !sql_strs_eq(stand.statements(), ["SELECT k", "BEGIN IMMEDIATE", "INSERT y", "SELECT k", "COMMIT"]) { panic(stand.statements().join(",")) }
+  let failed = burst.in_tx(fn(b : Burst) -> SqlResult[Unit] {
+    match b.run_typed("INSERT z") {
+      SqlResult::Err(e) => return SqlResult::Err(e)
+      SqlResult::Ok(_) => ()
+    }
+    b.query_each("SELECT bad", [], fn(_r : SqlRow) -> Bool { true })
+  })
+  match failed { SqlResult::Ok(_) => panic("a failed read was taken"); SqlResult::Err(_) => () }
+  let tail = stand.statements()
+  if tail[tail.length() - 1] != "ROLLBACK" || burst.is_open() { panic("a failed read in a burst rolls it back: " + tail.join(",")) }
+}
+
+fn opt_str(o : Option[String]) -> String {
+  match o { Some(v) => "Some(" + v + ")"; None => "None" }
+}
+
+/// Every reader of column `i`, as one line.
+fn reads_of(r : SqlRow, i : Int) -> String {
+  let oi = match r.col_opt_int(i) { Some(v) => Some(v.to_string()); None => None }
+  let ol = match r.col_opt_int64(i) { Some(v) => Some(v.to_string()); None => None }
+  [
+    r.col_int(i).to_string(),
+    opt_str(oi),
+    r.col_int64(i).to_string(),
+    opt_str(ol),
+    r.col_double(i).to_string(),
+    r.col_text(i),
+    opt_str(r.col_opt_text(i)),
+    r.col_bool(i).to_string(),
+    r.col_is_null(i).to_string(),
+  ].join("|")
+}
+
+test "a row standing on a statement asks its driver for its columns once, and each column's kind once a read" {
+  // (one row of a fake driver: integer, real, text, blob, null, a real not finite reading as null)
+  let kinds = [COL_INTEGER, COL_FLOAT, COL_TEXT, COL_BLOB, COL_NULL, COL_NULL, COL_FLOAT, COL_INTEGER]
+  let calls : Array[Int] = [0, 0, 0, 0, 0]
+  let cols = SqlCols::{
+    count: fn(_s : Int64) -> Int {
+      calls[0] = calls[0] + 1
+      kinds.length()
+    },
+    kind: fn(_s : Int64, i : Int) -> Int {
+      calls[1] = calls[1] + 1
+      kinds[i]
+    },
+    int64: fn(_s : Int64, i : Int) -> Int64 {
+      calls[2] = calls[2] + 1
+      if i == 7 { 9007199254740993L } else { -42L }
+    },
+    double: fn(_s : Int64, i : Int) -> Double {
+      calls[3] = calls[3] + 1
+      if i == 6 { -2.75 } else { 3.5 }
+    },
+    text: fn(_s : Int64, _i : Int) -> String {
+      calls[4] = calls[4] + 1
+      "héllo"
+    },
+  }
+  let r = SqlRow::standing(7L, cols)
+  if calls[0] != 1 || r.col_count() != 8 || calls[0] != 1 { panic("count asked " + calls[0].to_string()) }
+  // (every reader at every index, against the JSON row `all` would answer for the same columns)
+  let json = SqlRow::of_json([
+    base_codec::json_int64(-42L),
+    base_codec::json_num(3.5),
+    base_codec::json_str("héllo"),
+    base_codec::json_arr([]),
+    base_codec::json_null(),
+    base_codec::json_null(),
+    base_codec::json_num(-2.75),
+    base_codec::json_int64(9007199254740993L),
+  ])
+  for i in -2..<11 {
+    let a = reads_of(r, i)
+    let b = reads_of(json, i)
+    // (a blob: `all` gives its bytes as an array, read as no number and no text either way)
+    if a != b { panic("column " + i.to_string() + ": standing " + a + " json " + b) }
+  }
+  if calls[0] != 1 { panic("count asked again: " + calls[0].to_string()) }
+  // (an optional number reads its kind once and its value once)
+  let k0 = calls[1]
+  let v0 = calls[2] + calls[3]
+  let _ = r.col_opt_int64(0)
+  let _ = r.col_opt_int(1)
+  let _ = r.col_opt_int64(4)
+  if calls[1] - k0 != 3 || calls[2] + calls[3] - v0 != 2 { panic("optional reads asked kind " + (calls[1] - k0).to_string() + " value " + (calls[2] + calls[3] - v0).to_string()) }
+  // (past the row's end or before it, the driver is not asked at all)
+  let k1 = calls[1]
+  let _ = r.col_opt_int64(8)
+  let _ = r.col_text(-1)
+  if calls[1] != k1 { panic("kind asked past the row") }
+  if json.col_count() != 8 { panic("json count") }
+}

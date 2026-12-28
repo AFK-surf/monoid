@@ -14,12 +14,13 @@ import "station_sys"
 //    disk-persisted `chat-failures.json` across restarts, and `turns_at_start` single-chat cut recording.
 
 fn move_cards_tmp(tag : String) -> String {
-  let dir = "/tmp/pion-move-cards-" + tag + "-" + host_upkeep::random_hex(4)
+  let dir = station_sys::tmpdir() + "/pion-move-cards-" + tag + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(dir)
   dir
 }
 
-test "move-tool-bounded parity: multilingual option-id confirmation card survives language switch and restart" {
+test "move-tool-bounded parity: multilingual option-id confirmation card survives language switch and restart" (w : World) {
+  station_sys::set_world(w)
   let dir = move_cards_tmp("card")
   let zh = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
   let en = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
@@ -40,15 +41,16 @@ test "move-tool-bounded parity: multilingual option-id confirmation card survive
   debug_assert(posted_cards.length() == 1, "1 card posted")
   let card1 = posted_cards[0]
   let opts1 = match base_codec::json_get(card1, "options") { Some(Arr(xs)) => xs; _ => panic("missing options") }
-  debug_assert(opts1.length() == 2, "2 options")
+  debug_assert(opts1.length() == 3, "3 options")
   debug_assert(field(opts1[0], "id") == "confirm" && field(opts1[0], "label") == "全部迁走", "confirm option id+zh label")
-  debug_assert(field(opts1[1], "id") == "decline" && field(opts1[1], "label") == "先不迁", "decline option id+zh label")
+  debug_assert(field(opts1[1], "id") == "confirm-no-accounts" && field(opts1[1], "label") == "迁走（不含账号）", "confirm-no-accounts option id+zh label")
+  debug_assert(field(opts1[2], "id") == "decline" && field(opts1[2], "label") == "先不迁", "decline option id+zh label")
 
   // Authorization: non-owner/admin and wrong workspace are refused; owner in ws1 is allowed.
-  debug_assert(move_card_may(dir, card1, "member", Some("ws1"), 42L, "ts-1").is_some(), "member refused")
-  debug_assert(move_card_may(dir, card1, "owner", Some("ws2"), 42L, "ts-1").is_some(), "wrong ws refused")
-  debug_assert(move_card_may(dir, card1, "owner", Some("ws1"), 42L, "ts-1").is_none(), "owner in ws1 allowed")
-  debug_assert(move_card_may(dir, card1, "admin", Some("ws1"), 42L, "ts-1").is_none(), "admin in ws1 allowed")
+  debug_assert(move_card_may(dir, en, card1, "member", Some("ws1"), 42L, "ts-1").is_some(), "member refused")
+  debug_assert(move_card_may(dir, en, card1, "owner", Some("ws2"), 42L, "ts-1").is_some(), "wrong ws refused")
+  debug_assert(move_card_may(dir, en, card1, "owner", Some("ws1"), 42L, "ts-1").is_none(), "owner in ws1 allowed")
+  debug_assert(move_card_may(dir, en, card1, "admin", Some("ws1"), 42L, "ts-1").is_none(), "admin in ws1 allowed")
 
   // 2. Choosing the confirm label with option_id = Some("decline") MUST decline (option_id wins over label).
   let mut confirmed_count = 0
@@ -56,13 +58,13 @@ test "move-tool-bounded parity: multilingual option-id confirmation card survive
   let handled1 = move_card_chosen(
     dir, zh, card1, "alice@example.com", "全部迁走", 42L, "ts-1", Some("decline"),
     fn(_s, msg) { notes.push(msg) },
-    fn(_ws, _to, _nm, _sess, _by, _wait) { confirmed_count = confirmed_count + 1; Ok(()) },
+    fn(_ws, _to, _nm, _sess, _by, _wait, _skip) { confirmed_count = confirmed_count + 1; Ok(()) },
   )
   debug_assert(handled1, "card1 handled")
   debug_assert(confirmed_count == 0, "option_id=decline overrides confirm label")
   debug_assert(notes.length() == 1 && notes[0].contains("nothing was moved"), "decline notice sent")
   // Already decided card refuses further clicks.
-  debug_assert(move_card_may(dir, card1, "owner", Some("ws1"), 42L, "ts-1").is_some(), "already decided card refused")
+  debug_assert(move_card_may(dir, en, card1, "owner", Some("ws1"), 42L, "ts-1").is_some(), "already decided card refused")
 
   // 3. Post a second card in zh-CN, switch station language to en (simulating restart by reloading asks.json),
   //    and confirm via legacy label-only click ("全部迁走", option_id=None) -> MUST confirm.
@@ -74,7 +76,7 @@ test "move-tool-bounded parity: multilingual option-id confirmation card survive
   let handled2 = move_card_chosen(
     dir, en, posted2[0], "bob@example.com", "全部迁走", 43L, "ts-2", None,
     fn(_s, msg) { notes.push(msg) },
-    fn(ws_id, to_id, to_nm, sess, by, wait_busy) {
+    fn(ws_id, to_id, to_nm, sess, by, wait_busy, _skip) {
       debug_assert(ws_id == "ws1" && to_id == "st-b" && to_nm == "B" && sess == "chat:c-2" && by == "bob@example.com" && wait_busy, "confirm callback receives exact move args")
       confirmed_count = confirmed_count + 1
       Ok(())
@@ -92,16 +94,44 @@ test "move-tool-bounded parity: multilingual option-id confirmation card survive
   let handled3 = move_card_chosen(
     dir, en, posted3[0], "carol@example.com", "anything", 44L, "ts-3", Some("confirm"),
     fn(_s, msg) { notes.push(msg) },
-    fn(_ws, _to, _nm, _sess, _by, _wait) { confirmed_count = confirmed_count + 1; Err("station is stopping") },
+    fn(_ws, _to, _nm, _sess, _by, _wait, _skip) { confirmed_count = confirmed_count + 1; Err("station is stopping") },
   )
   debug_assert(handled3 && confirmed_count == 2, "option_id=confirm confirms regardless of label")
   debug_assert(notes[notes.length() - 1].contains("station is stopping"), "on_confirm error surfaced to session")
+  // 5. Choosing confirm-no-accounts forwards ["accounts"]; pre-skipped accounts omits that option.
+  let posted4 : Array[base_codec::Json] = []
+  let _ = match ask_move_all_card(
+    dir, zh, "chat:c-4", "ws1", "st-b", "B", 2,
+    fn(_s, _title, card) { posted4.push(card); Ok(Some((45, "ts-4"))) },
+    skip_modules=["repos"],
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let mut got_skip : Array[String] = []
+  let handled4 = move_card_chosen(
+    dir, en, posted4[0], "dana@example.com", "any", 45L, "ts-4", Some("confirm-no-accounts"),
+    fn(_s, msg) { notes.push(msg) },
+    fn(_ws, _to, _nm, _sess, _by, _wait, skip) { got_skip = skip; Ok(()) },
+  )
+  debug_assert(handled4 && got_skip.length() == 2 && got_skip.contains("repos") && got_skip.contains("accounts"), "confirm-no-accounts merges accounts into skipModules")
+  let posted5 : Array[base_codec::Json] = []
+  let _ = match ask_move_all_card(
+    dir, zh, "chat:c-5", "ws1", "st-b", "B", 2,
+    fn(_s, _title, card) { posted5.push(card); Ok(Some((46, "ts-5"))) },
+    skip_modules=["accounts"],
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let opts5 = match base_codec::json_get(posted5[0], "options") { Some(Arr(xs)) => xs; _ => panic("missing opts5") }
+  debug_assert(opts5.length() == 2 && field(opts5[0], "id") == "confirm" && field(opts5[1], "id") == "decline", "confirm-no-accounts omitted when accounts already skipped")
+  // 6. parse_skip_modules rejects null and untrimmed module names (Node parity).
+  let bad_null = match base_codec::json_parse("{\"skipModules\":null}") { Ok(j) => j; Err(e) => panic(e) }
+  let bad_trim = match base_codec::json_parse("{\"skipModules\":[\" accounts \"]}") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(parse_skip_modules(bad_null, true) is Err(_), "skipModules: null must be rejected")
+  debug_assert(parse_skip_modules(bad_trim, true) is Err(_), "untrimmed skipModules entry must be rejected")
   let _ = station_sys::unlink(dir + "/move/asks.json")
   let _ = station_sys::rmdir(dir + "/move")
   let _ = station_sys::rmdir(dir)
 }
 
-test "move-scheduler parity: host outcome mapping, disk-persisted chatFailures across restarts, and cut turn recording" {
+test "move-scheduler parity: host outcome mapping, disk-persisted chatFailures across restarts, and cut turn recording" (w : World) {
+  station_sys::set_world(w)
   let dir = move_cards_tmp("sched")
 
   // 1. Verify sched_outcome_to_json_lists preserves done, refused, stopped, resumed, failures, failed.
@@ -195,4 +225,90 @@ test "move-tool-bounded parity: chat_sessions_page_of_ws vm_steps stays bounded 
   debug_assert(len30 == 10 && len300 == 10, "both return exact page of 10")
   debug_assert(stmts30 == 1 && stmts300 == 1, "1 statement per page")
   debug_assert(vm30 > 0 && vm300 <= vm30 + 200, "vm_steps stays constant across 10x table growth: " + vm30.to_string() + " vs " + vm300.to_string())
+}
+
+test "move_all skipModules: count_move_summary_items skips chosen modules and excludes there; parse_skip_modules rejects disallowed calls" {
+  let sum = base_codec::json_obj([
+    ("summary", base_codec::json_obj([
+      ("modules", base_codec::json_obj([
+        ("accounts", base_codec::json_obj([
+          ("here", base_codec::json_int(2)),
+          ("there", base_codec::json_int(5)),
+          ("moving", base_codec::json_int(1)),
+          ("stopped", base_codec::json_int(0)),
+          ("failed", base_codec::json_int(0)),
+          ("cannot", base_codec::json_int(1)),
+        ])),
+        ("chats", base_codec::json_obj([
+          ("here", base_codec::json_int(4)),
+          ("there", base_codec::json_int(3)),
+          ("moving", base_codec::json_int(0)),
+          ("stopped", base_codec::json_int(1)),
+          ("failed", base_codec::json_int(1)),
+          ("cannot", base_codec::json_int(0)),
+        ])),
+        ("jobs", base_codec::json_obj([
+          ("here", base_codec::json_int(3)),
+          ("there", base_codec::json_int(0)),
+          ("moving", base_codec::json_int(0)),
+          ("stopped", base_codec::json_int(0)),
+          ("failed", base_codec::json_int(0)),
+          ("cannot", base_codec::json_int(0)),
+        ])),
+      ])),
+    ])),
+  ])
+  debug_assert(count_move_summary_items(sum, []) == 12, "all non-there counted: 3 + 6 + 3 (cannot overlaps here)")
+  debug_assert(count_move_summary_items(sum, ["chats"]) == 6, "skipping chats keeps accounts + jobs")
+  debug_assert(count_move_summary_items(sum, ["accounts", "jobs"]) == 6, "skipping accounts + jobs keeps chats")
+  let bad_args = base_codec::json_obj([("skipModules", base_codec::json_arr([base_codec::json_str("accounts")]))])
+  debug_assert(parse_skip_modules(bad_args, false).is_err(), "non-empty skipModules rejected when disallowed")
+  debug_assert(parse_skip_modules(base_codec::json_obj([("skipModules", base_codec::json_arr([]))]), false).is_ok(), "empty skipModules allowed when disallowed")
+}
+
+test "chat_skip_reason_local: skips non-routed connects and unmoved repos while allowing routed and moved items" (w : World) {
+  station_sys::set_world(w)
+  let dir = move_cards_tmp("skipdeps")
+  let cfg = "{\"connects\":[{\"id\":\"slack-r\",\"kind\":\"slack\",\"mode\":\"routed\",\"workspace\":\"ws-1\",\"enabled\":true},{\"id\":\"tg-1\",\"kind\":\"telegram\",\"workspace\":\"ws-1\",\"enabled\":true},{\"id\":\"fs-1\",\"kind\":\"feishu\",\"mode\":\"single-session\",\"workspace\":\"ws-1\",\"enabled\":true}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config.json")
+
+  let repo_git = dir + "/repo/.git"
+  let wt_admin = repo_git + "/worktrees/wt1"
+  let wt = dir + "/ws/room-1"
+  debug_assert(station_sys::mkdir_p(wt_admin), "mkdir wt_admin")
+  debug_assert(station_sys::mkdir_p(wt), "mkdir wt")
+  let git_cfg = "[remote \"origin\"]\n\turl = https://github.com/example/r.git\n"
+  debug_assert(station_sys::write_file_atomic(repo_git + "/config", git_cfg.to_bytes(), 420), "write git config")
+  debug_assert(station_sys::write_file_atomic(wt_admin + "/gitdir", (wt + "/.git\n").to_bytes(), 420), "write wt gitdir")
+  debug_assert(station_sys::write_file_atomic(wt + "/.git", ("gitdir: " + wt_admin + "\n").to_bytes(), 420), "write wt .git")
+
+  let db = match sql_db::Db::create(dir + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("attach db: " + e.message)
+  }
+  debug_assert(db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, connect TEXT, workspace TEXT)").is_ok(), "create sessions")
+  debug_assert(!wt.contains("'"), "tmpdir path must not contain single quotes")
+  let ins = "INSERT INTO sessions(key, ws, connect, workspace) VALUES " +
+  "('k_routed','ws-1','slack-r','')," +
+  "('k_tg','ws-1','tg-1','')," +
+  "('k_fs','ws-1','fs-1','')," +
+  "('k_repo','ws-1','chat','" + wt + "')," +
+  "('k_plain','ws-1','chat','')"
+  debug_assert(db.exec(ins).is_ok(), "seed sessions")
+
+  let en = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let r_tg = chat_skip_reason_local(dir, "ws-1", "ws-1", "st2", en, db, ["k_tg"], true, false, false, [], [])
+  debug_assert(match r_tg { Some(m) => m.contains("connect"); None => false }, "skip_connects must refuse telegram connect")
+  let r_fs = chat_skip_reason_local(dir, "ws-1", "ws-1", "st2", en, db, ["k_fs"], true, false, false, [], [])
+  debug_assert(match r_fs { Some(m) => m.contains("connect"); None => false }, "skip_connects must refuse single-session feishu")
+  debug_assert(chat_skip_reason_local(dir, "ws-1", "ws-1", "st2", en, db, ["k_routed"], true, false, false, [], []) is None, "skip_connects allows routed slack")
+  debug_assert(chat_skip_reason_local(dir, "ws-1", "ws-1", "st2", en, db, ["k_plain"], true, false, false, [], []) is None, "skip_connects allows plain chat")
+
+  let r_repo = chat_skip_reason_local(dir, "ws-1", "ws-1", "st2", en, db, ["k_repo"], false, true, false, [], [])
+  debug_assert(match r_repo { Some(m) => m.contains("repository"); None => false }, "skip_repos must refuse chat with unmoved linked worktree")
+  let moved = ["ws-1\nst2\nrepo:https://github.com/example/r.git"]
+  debug_assert(chat_skip_reason_local(dir, "ws-1", "ws-1", "st2", en, db, ["k_repo"], false, true, false, moved, []) is None, "skip_repos allows chat whose repo is already there")
+  debug_assert(chat_skip_reason_local(dir, "ws-1", "ws-1", "st2", en, db, ["k_plain"], false, true, false, [], []) is None, "skip_repos allows plain chat")
+
+  db.close()
 }

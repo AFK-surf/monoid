@@ -1,0 +1,18 @@
+fn space(c : Int) -> Bool {
+  (c >= 9 && c <= 13) || c == 32 || c == 133 || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288
+}
+
+fn memory(s : String) -> String {
+  let u = utf16_units(s)
+  let mut i = 0
+  let mut j = u.length()
+  while i < j && space(u[i]) { i = i + 1 }
+  while j > i && space(u[j - 1]) { j = j - 1 }
+  let b = StringBuilder()
+  for k in i..<j { if u[k] > 127 { return "?" }; b.write_byte(u[k].to_byte()) }
+  match unsigned(b.to_string()) { Some(n) => n.to_string(); None => "?" }
+}
+
+test "job fence normalization" {
+  debug_assert(memory(" +0000　") == "0" && memory("18446744073709551616") == "?" && memory("1 2") == "?", "trim")
+}

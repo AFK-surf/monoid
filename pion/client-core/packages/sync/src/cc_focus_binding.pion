@@ -1,0 +1,58 @@
+// Only direct, unambiguous bindings survive from the target check to
+// the reader filter. Aliases still go through the full resolver.
+import "sql"
+import "store"
+
+struct FocusBinding {
+  db : sql::Sql
+  epoch : Int64
+  auth : Int
+  writes : Int64
+  targets : Array[(String, Option[Int], Option[String])]
+  mut hits : Array[(String, String, String, Int)]
+}
+
+pub fn ClientCore::begin_focus_bindings(self : ClientCore, targets : Array[(String, Option[Int], Option[String])]) -> Unit {
+  self.chats_windows.binding = if store::row_cache_trusted(self.db) && !self.db.is_closed() {
+    Some(FocusBinding::{ db: self.db, epoch: self.account_epoch, auth: self.auth.aggregate_auth_gen(), writes: self.db.write_generation(), targets, hits: [] })
+  } else { None }
+}
+
+pub fn ClientCore::end_focus_bindings(self : ClientCore) -> Unit {
+  self.chats_windows.binding = None
+}
+
+fn ClientCore::current_binding(self : ClientCore) -> Option[FocusBinding] {
+  if self.chats_windows.binding is Some(b) && physical_equal(self.db, b.db) && self.account_epoch == b.epoch &&
+  self.auth.aggregate_auth_gen() == b.auth && b.writes == self.db.write_generation() && !self.db.is_closed() &&
+  store::row_cache_trusted(self.db) { return Some(b) }
+  None
+}
+
+fn ClientCore::focus_binding(self : ClientCore, station : String, key : String) -> Option[Int] {
+  if self.current_binding() is Some(b) && station != "" && key != "" && !key.starts_with("new:") {
+    for hit in b.hits {
+      if hit.0 == station && hit.1 == key { return Some(hit.3) }
+    }
+    let mut other = key
+    for t in b.targets {
+      if t.0 == station && t.2 is Some(k) && k != key && k != "" && !k.starts_with("new:") { other = k; break }
+    }
+    let rows = store::focus_threads(self.db, station, key, other)
+    for k in [key, other] {
+      let mut count = 0
+      let mut found = ("", "", 0)
+      for row in rows {
+        if row.0 == k || row.1 == k { count += 1; found = row }
+      }
+      if count == 1 && found.1 == k && b.hits.length() < 2 {
+        b.hits.push((station, k, found.0, found.2))
+      }
+      if key == other { break }
+    }
+    for hit in b.hits {
+      if hit.0 == station && hit.1 == key { return Some(hit.3) }
+    }
+  }
+  self.lookup_thread_for_session(station, key)
+}

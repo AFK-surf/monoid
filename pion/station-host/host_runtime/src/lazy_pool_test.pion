@@ -1,0 +1,236 @@
+test "lazy spawner + WorkerPool: 0 workers until submit, cap <= max, idle exit and respawn" (w : World) {
+  scope(w, fn(s : Scope) -> Unit {
+    let spawner = LazySpawner::new(4)
+    let active = AtomicInt::new(0)
+    let max_active : Mutex[Array[Int]] = Mutex::new([0])
+    let done = AtomicInt::new(0)
+    let gate_a : BoundedChan[Bool] = BoundedChan::new(2)
+    let gate_b : BoundedChan[Bool] = BoundedChan::new(2)
+    let pool : WorkerPool[Int] = WorkerPool::start_lazy(spawner, 0, 2, 8, idle_exit_ms=60L)
+    spawn(s, fn() -> Unit {
+      while true {
+        match spawner.next_req() {
+          None => break
+          Some((slot, idx)) => {
+            if slot == 0 {
+              spawn(s, fn() -> Unit {
+                pool.run_lazy_worker(idx, fn(job : Int, _stop : CancelToken) -> Unit {
+                  let cur = active.fetch_add(1) + 1
+                  max_active.with_lock(fn(m) {
+                    if cur > m[0] { m[0] = cur }
+                  })
+                  if job < 10 {
+                    let _ = gate_a.send(true)
+                    let _ = gate_b.recv()
+                  }
+                  let _ = active.fetch_add(-1)
+                  let _ = done.fetch_add(1)
+                })
+              })
+            }
+          }
+        }
+      }
+    })
+
+    debug_assert(pool.spawned_count() == 0, "0 workers before first submit")
+
+    // Submit 4 blocking jobs with max_workers=2: cap must stay <= 2.
+    for i in 0..<4 {
+      debug_assert(pool.submit(i) is Accepted, "submit blocking job")
+    }
+    debug_assert(pool.spawned_count() == 2, "spawns up to max_workers")
+    let _ = gate_a.recv()
+    let _ = gate_a.recv()
+    debug_assert(max_active.with_lock(fn(m) { m[0] }) == 2, "2 workers active concurrently")
+    for _ in 0..<4 { let _ = gate_b.send(true) }
+
+    let mut waited = 0
+    while done.load() < 4 && waited < 200 {
+      sleep_ms(w, 10)
+      waited = waited + 1
+    }
+    debug_assert(done.load() == 4, "all 4 jobs completed")
+    debug_assert(max_active.with_lock(fn(m) { m[0] }) <= 2, "concurrency never exceeded max_workers")
+
+    // Idle exit: workers should exit after idle_exit_ms=60ms.
+    waited = 0
+    while pool.spawned_count() > 0 && waited < 100 {
+      sleep_ms(w, 10)
+      waited = waited + 1
+    }
+    debug_assert(pool.spawned_count() == 0, "workers exited after idle window")
+
+    // Respawn on subsequent submit.
+    debug_assert(pool.submit(100) is Accepted, "respawn submit")
+    waited = 0
+    while done.load() < 5 && waited < 100 {
+      sleep_ms(w, 10)
+      waited = waited + 1
+    }
+    debug_assert(done.load() == 5, "respawned worker processed job")
+
+    pool.close()
+    spawner.close()
+  })
+}
+
+test "lazy WorkerPool: rapid idle-exit vs submit race drops zero jobs" (w : World) {
+  scope(w, fn(s : Scope) -> Unit {
+    let spawner = LazySpawner::new(4)
+    let done = AtomicInt::new(0)
+    let pool : WorkerPool[Int] = WorkerPool::start_lazy(spawner, 0, 2, 16, idle_exit_ms=5L)
+    spawn(s, fn() -> Unit {
+      while true {
+        match spawner.next_req() {
+          None => break
+          Some((slot, idx)) => {
+            if slot == 0 {
+              spawn(s, fn() -> Unit {
+                pool.run_lazy_worker(idx, fn(job : Int, _stop : CancelToken) -> Unit {
+                  let _ = done.fetch_add(job)
+                })
+              })
+            }
+          }
+        }
+      }
+    })
+
+    let total = 200
+    for i in 0..<total {
+      debug_assert(pool.submit(1) is Accepted, "race submit " + i.to_string())
+      // Hit both immediate back-to-back submits and pauses right around the 5ms idle exit boundary.
+      if i % 3 == 0 {
+        sleep_ms(w, 5)
+      } else if i % 7 == 0 {
+        sleep_ms(w, 6)
+      } else if i % 11 == 0 {
+        sleep_ms(w, 4)
+      }
+    }
+
+    let mut waited = 0
+    while done.load() < total && waited < 300 {
+      sleep_ms(w, 10)
+      waited = waited + 1
+    }
+    debug_assert(done.load() == total, "every job delivered across exit/submit race: got " + done.load().to_string())
+
+    pool.close()
+    spawner.close()
+  })
+}
+
+test "lazy WorkerPool: in-flight cancel_all drains cleanly and spawner close fails closed" (w : World) {
+  // 1. In-flight cancel_all delivers queued jobs with cancelled token and exits cleanly.
+  scope(w, fn(s : Scope) -> Unit {
+    let spawner = LazySpawner::new(4)
+    let entered : BoundedChan[Bool] = BoundedChan::new(1)
+    let release : BoundedChan[Bool] = BoundedChan::new(1)
+    let seen_cancel = AtomicInt::new(0)
+    let done = AtomicInt::new(0)
+    let pool : WorkerPool[Int] = WorkerPool::start_lazy(spawner, 0, 1, 4, idle_exit_ms=5000L)
+    spawn(s, fn() -> Unit {
+      while true {
+        match spawner.next_req() {
+          None => break
+          Some((slot, idx)) => {
+            if slot == 0 {
+              spawn(s, fn() -> Unit {
+                pool.run_lazy_worker(idx, fn(job : Int, stop : CancelToken) -> Unit {
+                  if job == 1 {
+                    let _ = entered.send(true)
+                    let _ = release.recv()
+                  }
+                  if cancelled(stop) { let _ = seen_cancel.fetch_add(1) }
+                  let _ = done.fetch_add(1)
+                })
+              })
+            }
+          }
+        }
+      }
+    })
+
+    debug_assert(pool.submit(1) is Accepted, "in-flight job")
+    let _ = entered.recv()
+    debug_assert(pool.submit(2) is Accepted, "queued job before cancel")
+    pool.cancel_all()
+    debug_assert(pool.submit(3) is Closed, "closed after cancel_all")
+    let _ = release.send(true)
+    pool.close()
+    spawner.close()
+  })
+
+  // 2. Closing spawner before submit fails closed (Submission::Closed) with spawned=0.
+  scope(w, fn(s : Scope) -> Unit {
+    let spawner = LazySpawner::new(2)
+    let pool : WorkerPool[Int] = WorkerPool::start_lazy(spawner, 0, 2, 4, idle_exit_ms=50L)
+    spawner.close()
+    debug_assert(pool.submit(1) is Closed, "spawner closed fails closed")
+    debug_assert(pool.spawned_count() == 0, "spawned rolled back to 0")
+    pool.close()
+  })
+}
+
+test "lazy WorkerPool: two concurrent submits racing with spawner.close never return false Accepted" (w : World) {
+  for round in 0..<80 {
+    let accepted = AtomicInt::new(0)
+    let closed = AtomicInt::new(0)
+    let completed = AtomicInt::new(0)
+    let final_spawned = AtomicInt::new(-1)
+    scope(w, fn(s : Scope) -> Unit {
+      let spawner = LazySpawner::new(4)
+      let pool : WorkerPool[Int] = WorkerPool::start_lazy(spawner, 0, 2, 4, idle_exit_ms=50L)
+      let go : BoundedChan[Bool] = BoundedChan::new(2)
+      let done_sub : BoundedChan[Bool] = BoundedChan::new(2)
+      spawn(s, fn() -> Unit {
+        while true {
+          match spawner.next_req() {
+            None => break
+            Some((slot, idx)) => {
+              if slot == 0 {
+                spawn(s, fn() -> Unit {
+                  pool.run_lazy_worker(idx, fn(job : Int, _stop : CancelToken) -> Unit {
+                    let _ = completed.fetch_add(job)
+                  })
+                })
+              }
+            }
+          }
+        }
+      })
+      for _ in 0..<2 {
+        spawn(s, fn() -> Unit {
+          let _ = go.recv()
+          match pool.submit(1) {
+            Accepted => { let _ = accepted.fetch_add(1) }
+            Closed => { let _ = closed.fetch_add(1) }
+            _ => panic("unexpected submission result in concurrent close race")
+          }
+          let _ = done_sub.send(true)
+        })
+      }
+      if round % 2 == 0 {
+        let _ = go.send(true)
+        let _ = go.send(true)
+        spawner.close()
+      } else {
+        spawner.close()
+        let _ = go.send(true)
+        let _ = go.send(true)
+      }
+      let _ = done_sub.recv()
+      let _ = done_sub.recv()
+      final_spawned.store(pool.spawned_count())
+      pool.close()
+      spawner.close()
+    })
+    debug_assert(accepted.load() + closed.load() == 2, "round " + round.to_string() + ": every submit accounted for")
+    debug_assert(completed.load() == accepted.load(), "round " + round.to_string() + ": every Accepted job completed")
+    if closed.load() == 2 {
+      debug_assert(final_spawned.load() == 0, "round " + round.to_string() + ": spawned stayed 0 when all closed")
+    }
+  }
+}

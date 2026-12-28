@@ -52,7 +52,34 @@ fn ca_check(sess : RuntimeSession, listed : Option[Map[String, Bool]]) -> Option
   None
 }
 
-fn ca_run(seed : Int) -> Option[String] {
+/// Take the next uncancelled held `fetch` for `url` (skipping losing hedges already cancelled via `fetch.cancel`).
+fn ca_take_live_fetch(h : Harness, url : String) -> Option[HeldCall] {
+  for i in 0..<h.held.length() {
+    let c = h.held[i]
+    if !c.taken && c.op == "fetch" && call_url(c) == url {
+      c.taken = true
+      if h.cancelled_fetches.contains(c.id) {
+        continue
+      }
+      return Some(c)
+    }
+  }
+  None
+}
+
+/// Count uncancelled held `fetch` calls for `url`.
+fn ca_live_fetches_of(h : Harness, url : String) -> Int {
+  let mut n = 0
+  for i in 0..<h.held.length() {
+    let c = h.held[i]
+    if !c.taken && c.op == "fetch" && call_url(c) == url && !h.cancelled_fetches.contains(c.id) {
+      n += 1
+    }
+  }
+  n
+}
+
+fn ca_run(seed : Int, total_wholes : Array[Int]) -> Option[String] {
   let rng = effect::Rng::new(seed)
   let h = Harness::new(hub_key=true)
   let sess = signed_in_session(h)
@@ -69,9 +96,9 @@ fn ca_run(seed : Int) -> Option[String] {
       read_me(h, sess)
       let wss = ca_pick(rng, CA_WS)
       // (whether this read was committed whole: `/v1/me` and each linked workspace's view answered 200 now, none
-      // older still out to land over them)
+      // older still out to land over them — excluding losing hedges already cancelled via `fetch.cancel`)
       let mut whole = false
-      match h.take_fetch(IT_ORIGIN + "/v1/me") {
+      match ca_take_live_fetch(h, IT_ORIGIN + "/v1/me") {
         Some(c) => if rng.chance(0.9) {
           let me = me_json("u-a", wss)
           let body = if hub { me.slice(0, me.length() - 1) + ",\"hub_url\":\"ws://localhost:8000/v1/hub/ws\"}" } else { me }
@@ -84,7 +111,7 @@ fn ca_run(seed : Int) -> Option[String] {
       }
       let fresh : Map[String, Bool] = Map::new()
       for ws in CA_WS {
-        match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + ws) {
+        match ca_take_live_fetch(h, IT_ORIGIN + "/v1/workspaces/" + ws) {
           Some(c) => if rng.chance(0.85) {
             let sts = ca_pick(rng, CA_ST)
             views.set(ws, sts)
@@ -102,9 +129,9 @@ fn ca_run(seed : Int) -> Option[String] {
       listed.clear()
       for ws in sess.core.linked_workspaces() {
         for st in views.get(ws).unwrap_or([]) { listed.set(ws + "/" + st, true) }
-        if fresh.get(ws).is_none() || h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + ws) > 0 { whole = false }
+        if fresh.get(ws).is_none() || ca_live_fetches_of(h, IT_ORIGIN + "/v1/workspaces/" + ws) > 0 { whole = false }
       }
-      if h.fetches_of(IT_ORIGIN + "/v1/me") > 0 { whole = false }
+      if ca_live_fetches_of(h, IT_ORIGIN + "/v1/me") > 0 { whole = false }
       // (a read committed whole: nothing it no longer lists is still linked by the list, now)
       match ca_check(sess, if whole { Some(listed) } else { None }) {
         Some(e) => {
@@ -142,6 +169,9 @@ fn ca_run(seed : Int) -> Option[String] {
       None => ()
     }
   }
+  total_wholes[0] += wholes[0]
+  // The final convergence check runs in the foreground, including after a last hidden step.
+  send(h, sess, "{\"id\":90001,\"call\":\"client.focus\",\"params\":{\"visible\":true}}")
   // the lists read once more and every ask of them answered with the same, every wait run out: what is linked by the
   // list is what is listed
   let finals : Map[String, Array[String]] = Map::new()
@@ -198,5 +228,9 @@ fn ca_run(seed : Int) -> Option[String] {
 }
 
 test "chaos autodial: dialled is linked, waiting is not, linked is listed, nothing after stop" {
-  effect::for_seeds_with(60, CHAOS_SEED, fn(seed : Int) -> Option[String] { ca_run(seed) })
+  let total_wholes = [0]
+  effect::for_seeds_with(60, CHAOS_SEED, fn(seed : Int) -> Option[String] { ca_run(seed, total_wholes) })
+  if CHAOS_SEED.is_none() && total_wholes[0] < 60 {
+    panic("chaos autodial: too few whole committed reads verified across 60 seeds: " + total_wholes[0].to_string())
+  }
 }

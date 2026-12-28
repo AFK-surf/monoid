@@ -6,8 +6,8 @@ import { createContext, runInContext } from "node:vm";
 const source = readFileSync(new URL("../host_connects/src/chrome_screen_mic_hook.pion", import.meta.url), "utf8");
 const hook = source.split("\n").filter(line => line.startsWith('"'))
   .map(line => JSON.parse(line.endsWith("+") ? line.slice(0, -1) : line)).join("");
-assert.ok(hook.startsWith("((BINDING, GLOBAL, owner)"), "load the production Pion page hook");
-const install = hook + "('fixtureBinding','fixtureHook','fixture')";
+assert.ok(hook.startsWith("((BINDING, GLOBAL, owner, LABEL)"), "load the production Pion page hook");
+const install = hook + "('fixtureBinding','fixtureHook','fixture','monoid Microphone')";
 const device = "stillfail-mic";
 
 function page() {
@@ -16,6 +16,7 @@ function page() {
   run(`globalThis.window = globalThis;
     window.listeners = {};
     window.addEventListener = (type, f) => { (listeners[type] ??= []).push(f); };
+    window.removeEventListener = (type, f) => { listeners[type] = (listeners[type] ?? []).filter(g => g !== f); };
     window.fire = (type) => { for (const f of listeners[type] ?? []) f(); };
     window.nativeAsked = [];
     class MediaStreamTrack {
@@ -74,7 +75,7 @@ test("the production mic hook lists the virtual device before the browser device
   await run("navigator.mediaDevices.enumerateDevices().then(l => window.devices = l)");
   assert.equal(run("devices[0] instanceof MediaDeviceInfo"), true);
   assert.deepEqual(JSON.parse(run("JSON.stringify(devices[0])")), {
-    deviceId: device, kind: "audioinput", label: "still.fail Microphone", groupId: "stillfail-audio",
+    deviceId: device, kind: "audioinput", label: "monoid Microphone", groupId: "stillfail-audio",
   });
   assert.equal(run("devices[1].deviceId"), "built-in");
 });
@@ -166,4 +167,88 @@ test("page hide and view close end demand and closing restores the native device
   await audio();
   assert.equal(run("nativeAsked.length"), 1);
   assert.equal(feed([1, 2]), 0);
+});
+
+test("closing removes window lifecycle listeners", () => {
+  const { run } = page();
+  assert.equal(run("(listeners.pagehide ?? []).length"), 1);
+  assert.equal(run("(listeners.beforeunload ?? []).length"), 1);
+  run("fixtureHook.close()");
+  assert.equal(run("(listeners.pagehide ?? []).length"), 0);
+  assert.equal(run("(listeners.beforeunload ?? []).length"), 0);
+});
+
+test("closing while video+audio getUserMedia is pending does not create an AudioContext or signal active", async () => {
+  const context = createContext({ atob, btoa, Promise, JSON, Float32Array, Set, Array, Object, Reflect });
+  const run = s => runInContext(s, context);
+  let resolveVideo;
+  context.pendingVideo = new Promise(r => { resolveVideo = r; });
+  run(`globalThis.window = globalThis;
+    window.listeners = {};
+    window.addEventListener = (type, f) => { (listeners[type] ??= []).push(f); };
+    window.removeEventListener = (type, f) => { listeners[type] = (listeners[type] ?? []).filter(g => g !== f); };
+    class MediaStreamTrack {
+      constructor(kind) { this.kind = kind; this.readyState = "live"; }
+      stop() { this.readyState = "ended"; }
+      addEventListener() {}
+    }
+    window.MediaStreamTrack = MediaStreamTrack;
+    class MediaStream {
+      constructor(tracks) { this.tracks = tracks; }
+      getAudioTracks() { return this.tracks.filter(t => t.kind === "audio"); }
+      getVideoTracks() { return this.tracks.filter(t => t.kind === "video"); }
+      addTrack(t) { this.tracks.push(t); }
+    }
+    window.MediaStream = MediaStream;
+    window.MediaDeviceInfo = class MediaDeviceInfo {};
+    window.contexts = [];
+    window.AudioContext = class {
+      constructor(o) { this.sampleRate = o.sampleRate; this.state = "running"; contexts.push(this); }
+      createScriptProcessor() { return { connect() {}, disconnect() {} }; }
+      createMediaStreamDestination() { return { stream: new MediaStream([new MediaStreamTrack("audio")]) }; }
+      resume() { return Promise.resolve(); }
+      close() { this.state = "closed"; return Promise.resolve(); }
+    };
+    window.navigator = { mediaDevices: {
+      enumerateDevices: async () => [],
+      getUserMedia: () => pendingVideo,
+    } };
+  `);
+  const said = [];
+  context.fixtureBinding = payload => said.push(JSON.parse(payload));
+  run(install);
+  const req = run("navigator.mediaDevices.getUserMedia({ video: true, audio: true })");
+  run("fixtureHook.close()");
+  resolveVideo(run("new MediaStream([new MediaStreamTrack('video')])"));
+  const stream = await req;
+  assert.equal(stream.getVideoTracks().length, 1);
+  assert.equal(stream.getAudioTracks().length, 0);
+  assert.equal(run("contexts.length"), 0);
+  assert.deepEqual(JSON.parse(run("JSON.stringify(fixtureHook.state())")), { active: false, epoch: 0, queued: 0 });
+  assert.deepEqual(said, []);
+});
+
+test("closing while enumerateDevices is pending omits the virtual microphone", async () => {
+  const context = createContext({ atob, btoa, Promise, JSON, Float32Array, Set, Array, Object, Reflect });
+  const run = s => runInContext(s, context);
+  let resolveList;
+  context.pendingList = new Promise(r => { resolveList = r; });
+  run(`globalThis.window = globalThis;
+    window.listeners = {};
+    window.addEventListener = (type, f) => { (listeners[type] ??= []).push(f); };
+    window.removeEventListener = (type, f) => { listeners[type] = (listeners[type] ?? []).filter(g => g !== f); };
+    window.MediaStreamTrack = class { stop() {} };
+    window.MediaDeviceInfo = class MediaDeviceInfo {};
+    window.navigator = { mediaDevices: {
+      enumerateDevices: () => pendingList,
+      getUserMedia: async () => ({}),
+    } };
+  `);
+  context.fixtureBinding = () => {};
+  run(install);
+  const req = run("navigator.mediaDevices.enumerateDevices()");
+  run("fixtureHook.close()");
+  resolveList([{ deviceId: "built-in", kind: "audioinput", label: "MacBook Microphone", groupId: "g" }]);
+  const devices = await req;
+  assert.deepEqual(Array.from(devices, d => d.deviceId), ["built-in"]);
 });

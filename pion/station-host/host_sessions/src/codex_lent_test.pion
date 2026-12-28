@@ -1,0 +1,43 @@
+// A lent Codex login renewed under a running app-server (codex_lent.pion).
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "station_sys"
+
+fn cxl_login(dir : String, left_ms : Int64, w : World) -> Unit {
+  let exp = (clock_now_ms(w) + left_ms) / 1000L
+  let part = fn(j : String) -> String { base_codec::base64url_encode(j.to_bytes()) }
+  let token = part("{\"alg\":\"none\"}") + "." + part("{\"exp\":" + exp.to_string() + "}") + ".sig"
+  debug_assert(station_sys::mkdir_p(dir + "/bp") && station_sys::write_file_atomic(dir + "/bp/auth.json", ("{\"tokens\":{\"access_token\":\"" + token + "\"}}").to_bytes(), 384), "its login")
+}
+
+fn cxl_serve(owner : TurnOwner) -> Unit {
+  let r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
+  owner.accounts.set(BPR_PROFILE, AccountRunner::new(match r { Ok(m) => m; Err(e) => panic(e) }, host_runtime::CancelToken::new(), Channel::new(4)))
+}
+
+test "codex lent: a login about to run out under a running app-server is asked anew before its turn" (w : World) {
+  bpr_run(w, "lent-due", ["s1"], fn(_, _, _, owner, _) {
+    cxl_serve(owner)
+    cxl_login(owner.data, CODEX_LENT_RENEW_MS + 3600000L, w)
+    debug_assert(!owner.borrow.waits(w, owner, BPR_PROFILE, "codex", BPR_WS) && bpr_asks(owner) == 0, "one with time left is left alone")
+    cxl_login(owner.data, CODEX_LENT_RENEW_MS - 3600000L, w)
+    debug_assert(owner.borrow.waits(w, owner, BPR_PROFILE, "codex", BPR_WS) && bpr_asks(owner) == 1, "its host is asked for a new one, the turn waiting")
+    debug_assert(owner.borrow.waits(w, owner, BPR_PROFILE, "codex", BPR_WS) && bpr_asks(owner) == 1, "once")
+  })
+}
+
+test "codex lent: a host that does not lend anew leaves the turn on the login it has" (w : World) {
+  bpr_run(w, "lent-refused", ["s1"], fn(_, _, _, owner, _) {
+    cxl_serve(owner)
+    cxl_login(owner.data, 60000L, w)
+    // (the peer does not answer here: its refusal is told as the share actor tells it)
+    let asked = Borrowing::new(None)
+    asked.asked.set(1L, bpr_loan())
+    asked.topping.set(1L, true)
+    host_mesh::Reply::{ queue: asked.replies, token: 1L, wake: MESH_WAKE }.tell(Err("its station is offline"))
+    debug_assert(asked.drain(w) && !asked.waits(w, owner, BPR_PROFILE, "codex", BPR_WS), "the turn goes on")
+    debug_assert(asked.take(owner, BPR_PROFILE, "codex", BPR_WS, true) == Ok(None), "on the login the app-server has")
+  })
+}

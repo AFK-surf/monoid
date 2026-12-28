@@ -123,6 +123,8 @@ version = "0.2.2"
 
 [target.'cfg(all(not(any(target_os = "espidf", all(target_family = "wasm", target_os = "unknown"))), target_os = "windows"))'.dependencies.netdev]
 version = "0.45.0"
+# stillfail: without `gateway`, whose Windows lookup calls `SendARP` (src/interfaces/windows.rs).
+default-features = false
 
 [target.'cfg(all(not(any(target_os = "espidf", all(target_family = "wasm", target_os = "unknown"))), target_os = "windows"))'.dependencies.tokio]
 version = "1"
@@ -147,17 +149,18 @@ version = "0.3"
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dev-dependencies.wasm-tracing]
 version = "2.1.0"
 
+# stillfail: netlink as upstream's 0.20.0 has it (its Linux source unchanged), the versions netdev 0.46 links.
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies.netlink-packet-core]
-version = "0.8.1"
+version = "0.9.0"
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies.netlink-packet-route]
-version = "0.31.0"
+version = "0.33.0"
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies.netlink-proto]
-version = "0.12.0"
+version = "0.13.0"
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies.netlink-sys]
-version = "0.8.7"
+version = "0.9.0"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.objc2-core-foundation]
 version = "0.3.2"

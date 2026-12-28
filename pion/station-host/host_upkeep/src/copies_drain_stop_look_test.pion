@@ -1,0 +1,110 @@
+import "host_mesh"
+import "host_runtime"
+import "station_sys"
+
+test "begin_deletion_drain clears look_pending, closes look_wake, cancels stop_token, and blocks queued looks" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cof-drain-look")
+  cof_init_empty_db(data)
+  let ws = "ws1"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+  let handle = rw3_make_handle(data)
+  let plane = host_mesh::PlaneInbox::new()
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let c = cof_make_copies(data, plane, handle, exports)
+  c.here = here
+  c.home = ws
+  c.workspaces = [ws]
+  c.of.set(ws, [here, peer])
+
+  c.publish_overview_snapshot(empty=Some(true))
+  let queued_before = handle.overview_state.state.with_lock(fn(st) { st.look_pending.length() })
+  debug_assert(queued_before == 1, "empty snapshot queues one restorable look")
+  debug_assert(!host_runtime::cancelled(handle.stop_token), "stop_token active before drain")
+  // Drain the queued wakeup so the waiter thread below blocks until close.
+  debug_assert(handle.overview_state.look_wake.try_recv() is Ok(Some(true)), "consume pending look wakeup")
+
+  let wake_closed : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = wake_closed.send(handle.overview_state.look_wake.recv().is_none())
+    })
+    debug_assert(handle.begin_deletion_drain().is_some(), "begin_deletion_drain succeeds once")
+    debug_assert(wake_closed.recv_timeout(2000L) is Ok(Some(true)), "begin_deletion_drain closes look_wake")
+  })
+
+  let queued_after = handle.overview_state.state.with_lock(fn(st) { st.look_pending.length() })
+  debug_assert(queued_after == 0, "begin_deletion_drain clears look_pending")
+  debug_assert(handle.overview_state.take_look().is_none(), "no look remains queued after drain")
+  debug_assert(host_runtime::cancelled(handle.stop_token), "begin_deletion_drain cancels stop_token")
+  debug_assert(!handle.overview_state.look_wake.try_send(true), "closed look_wake rejects new wakeups")
+  debug_assert(handle.begin_deletion_drain().is_none(), "second begin_deletion_drain returns None")
+
+  // Publishing an empty snapshot during drain must not re-enqueue look_pending.
+  c.publish_overview_snapshot(empty=Some(true), trigger_look=true)
+  let queued_during_drain = handle.overview_state.state.with_lock(fn(st) { st.look_pending.length() })
+  debug_assert(queued_during_drain == 0, "drain prevents re-enqueuing look_pending")
+
+  // Running a queued look during drain must send zero peer requests.
+  handle.run_look(w, data, plane, ws, 1L, here, [here, peer].to_imm())
+  debug_assert(plane.input.try_recv().is_err(), "run_look sends no peer request during drain")
+
+  // stop() after begin_deletion_drain() must remain idempotent.
+  handle.stop()
+  exports.close()
+  plane.input.close()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "begin_deletion_drain cancels an in-flight S3 restorable scan via stop_token" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cof-drain-look-s3")
+  cof_init_empty_db(data)
+  let ws = "ws1"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen loopback S3")
+  let port = tcp_local_port(w, lfd)
+  let cfg = "{\"backup\":{\"s3\":[{\"id\":\"r2\",\"name\":\"Test\",\"bucket\":\"kept\",\"endpoint\":\"http://127.0.0.1:" +
+  port.to_string() +
+  "\",\"accessKeyId\":\"ak\",\"secretAccessKey\":\"sk\",\"encryptionKey\":\"" +
+  here +
+  "\"}]}}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes()), "write S3 config")
+
+  let handle = rw3_make_handle(data)
+  handle.overview_state.state.with_lock(fn(st) { st.empty = true })
+  let plane = host_mesh::PlaneInbox::new()
+  let g = handle.overview_state.enqueue_look(ws, here, [here].to_imm())
+  let _ = handle.overview_state.take_look()
+
+  let accepted : Channel[Bool] = Channel::new(1)
+  let release : Channel[Bool] = Channel::new(1)
+  let look_exited : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let cfd = tcp_accept(w, lfd)
+      debug_assert(cfd >= 0, "accept S3 discovery request")
+      let _ = accepted.send(true)
+      let _ = release.recv()
+      let _ = tcp_close(w, cfd)
+      let _ = tcp_close(w, lfd)
+    })
+    spawn(s, fn() -> Unit {
+      handle.run_look(w, data, plane, ws, g, here, [here].to_imm())
+      let _ = look_exited.send(true)
+    })
+    debug_assert(accepted.recv_timeout(5000L) is Ok(Some(true)), "S3 discovery request arrived")
+    debug_assert(look_exited.try_recv().is_err(), "run_look still blocked on S3 before drain")
+    debug_assert(handle.begin_deletion_drain().is_some(), "begin_deletion_drain succeeds")
+    debug_assert(look_exited.recv_timeout(2000L) is Ok(Some(true)), "drain cancels in-flight S3 restorable scan")
+    let _ = release.send(true)
+  })
+
+  handle.stop()
+  plane.input.close()
+  let _ = remove_tree_under_root(parent, data)
+}

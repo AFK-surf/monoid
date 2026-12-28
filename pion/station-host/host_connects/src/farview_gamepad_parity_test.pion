@@ -18,7 +18,8 @@ fn fg_is_lower_hex(s : String, want_len : Int) -> Bool {
   true
 }
 
-test "parity(farview-release): manifest rev/sha256, gh repo validation, and archive SHA-256 verification" {
+test "parity(farview-release): manifest rev/sha256, gh repo validation, and archive SHA-256 verification" (w : World) {
+  station_sys::set_world(w)
   // 1. Manifest rev & sha256 entries
   debug_assert(fg_is_lower_hex(FARVIEW_REV, 12), "FARVIEW_REV must be 12 lowercase hex: " + FARVIEW_REV)
   for target in ["darwin-arm64", "linux-x64", "linux-arm64"] {
@@ -111,7 +112,8 @@ test "parity(farview-release): manifest rev/sha256, gh repo validation, and arch
   debug_assert(how.contains("the step `downloads` lists each file saved there"), "how-to documents downloads listing step")
 }
 
-test "parity(farview-release): single-flight download deduplication shares Ok/Err, respects waiter cancel, and retries on leader cancel" {
+test "parity(farview-release): single-flight download deduplication shares Ok/Err, respects waiter cancel, and retries on leader cancel" (w : World) {
+  station_sys::set_world(w)
   let root = make_temp_dir("farview-sf-parity")
   let sf_dir = root + "/cache/farview/sf-unit-test"
   // 1. Shared Err broadcast + retry after failure.

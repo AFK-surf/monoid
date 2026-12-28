@@ -1,4 +1,4 @@
-// File-backed `secure.*` host for E2E runs (`STILLFAIL_CORE=pion` in `client/core-ts/e2e/device.ts`), implementing
+// File-backed `secure.*` host for E2E runs (`e2e/device.ts`, `e2e/pion-core-driver.ts`), implementing
 // `core_secure.h` without touching the OS Keychain or Secret Service:
 // - Values are kept under `<dir>/secure/<key_hex>[.user]` (0700 directory, 0600 files, atomic rename).
 // - When `STILLFAIL_E2E_ASKED_LOG` is set, every user-presence read (`get`/`getMany` with `user=1`) and `ask`
@@ -15,6 +15,60 @@
 #include <unistd.h>
 
 int32_t pion_core_secure_open(const char *dir, int64_t dir_len) { return cs_open(dir, dir_len); }
+int32_t pion_core_secure_v2_mode(void) { return 0; }
+void *pion_core_secure_kek_backend(int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  return NULL;
+}
+int32_t pion_core_secure_kek_get(
+    const char *install_id, int64_t id_len,
+    const char *backend, int64_t backend_len,
+    uint8_t *out, int64_t out_cap, int64_t *out_len) {
+  (void)install_id; (void)id_len; (void)backend; (void)backend_len; (void)out; (void)out_cap;
+  if (out_len) *out_len = 0;
+  return -1;
+}
+int32_t pion_core_secure_kek_set(
+    const char *install_id, int64_t id_len,
+    const char *backend, int64_t backend_len,
+    const uint8_t *bytes, int64_t len) {
+  (void)install_id; (void)id_len; (void)backend; (void)backend_len; (void)bytes; (void)len;
+  return -1;
+}
+void *pion_core_secure_v2_canon(const char *path, int64_t path_len, int64_t *out_len) {
+  (void)path; (void)path_len;
+  if (out_len) *out_len = -1;
+  return NULL;
+}
+void *pion_core_secure_v2_read(const char *path, int64_t path_len, int64_t *out_status_or_len) {
+  (void)path; (void)path_len;
+  if (out_status_or_len) *out_status_or_len = -1;
+  return NULL;
+}
+int32_t pion_core_secure_v2_write(const char *path, int64_t path_len, const uint8_t *bytes, int64_t len) {
+  (void)path; (void)path_len; (void)bytes; (void)len;
+  return -1;
+}
+int32_t pion_core_secure_v2_remove(const char *path, int64_t path_len) {
+  (void)path; (void)path_len;
+  return -1;
+}
+int32_t pion_core_secure_v2_dir_nonempty(const char *path, int64_t path_len) {
+  (void)path; (void)path_len;
+  return 0;
+}
+int32_t pion_core_secure_v2_same_file(const char *a, int64_t a_len, const char *b, int64_t b_len) {
+  (void)a; (void)a_len; (void)b; (void)b_len;
+  return 0;
+}
+int32_t pion_core_secure_v2_secure_scan(const char *dir, int64_t dir_len) {
+  (void)dir; (void)dir_len;
+  return 0;
+}
+void *pion_core_secure_check_user(int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  return NULL;
+}
 
 static pthread_mutex_t e2e_ask_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -357,6 +411,9 @@ void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) {
   cs_answer(cs_now_gen(), id, "{}", NULL, NULL, 0, 0);
 }
 
+void pion_core_secure_ask_strict(int64_t id, const char *reason, int64_t reason_len) { pion_core_secure_ask(id, reason, reason_len); }
+void pion_core_secure_strict_can(int64_t id) { cs_answer(cs_now_gen(), id, "{}", NULL, NULL, 0, 0); }
+
 #include "core_app_calls.h"
 
 // ── E2E driver host hooks (compiled ONLY into E2E stdio driver via build-e2e-stdio.sh) ──
@@ -392,6 +449,12 @@ int32_t pion_core_e2e_hub_timeout_ms(int32_t which) {
   if (which < 0 || which > 2) return 0;
   const char *v = getenv(names[which]);
   return v != NULL ? atoi(v) : 0;
+}
+
+int32_t pion_core_e2e_trace_export_ms(void) {
+  const char *v = getenv("STILLFAIL_E2E_TRACE_EXPORT_MS");
+  int ms = v != NULL ? atoi(v) : 0;
+  return ms > 0 ? ms : 0;
 }
 
 static pthread_mutex_t g_e2e_trace_mu = PTHREAD_MUTEX_INITIALIZER;

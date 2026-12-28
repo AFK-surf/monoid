@@ -1,0 +1,1369 @@
+// Dual-key transition, whole-device resumable self-healing, reliable `vault-box` cert reissue,
+// and safe pairing retry for devices sharing the same `sign_key` (FB-246 / FB-251 / FB-253).
+//
+// Zero new lock record types: updates use existing `kind: "device"` records via Cloud CAS.
+// - Dual-key transition: while `lock-signer` (K1) and `lock-signer-next` (K2) coexist, every lock
+//   selects K2 once it names `(device_id, K2)` and K1 while it still names `(device_id, K1)`.
+// - Whole-device scan & resumable rotation: triggers when any mounted slot sees a colliding lock
+//   on K1 OR when `lock-signer-next` (K2 != K1) already exists. Rotates ALL unmoved workspace locks
+//   holding `(device_id, K1)` (including non-colliding workspaces) before promotion.
+// - Safe promotion gate: promotes `lock-signer-next` -> `lock-signer` ONLY when at least one lock
+//   holds `(device_id, K2)` AND zero known locks across all mounted accounts/workspaces/personal
+//   locks still hold `(device_id, K1)`. Promotion failures keep `lock-signer-next` and never write K1 back.
+//   The key replaced is kept as the retired one (`lock-signer-prev`), for a lock that comes to name it again
+//   (an approval landing late): `cc_lock_self_heal_retired.pion`.
+// - Reliable `vault-box` cert reissue: persists `vaultBoxReissuePending` when `vault-box-pub` exists,
+//   signs `vault_box_cert_body` directly with K2 via `vault_publish_box_k` (bypassing `vault_auto_box`'s
+//   existing-vault gate), retries on reconnect, clears the marker once confirmed, and then surfaces
+//   the dismissible old-device notice.
+
+import "base_codec"
+import "form"
+import "i18n"
+import "lock"
+import "protocol"
+import "sql"
+import "store"
+import "vault_core"
+
+let ROTATED_SHARED_KEY_PREF : String = "rotatedSharedSignKey"
+let ROTATED_SHARED_NOTICE_PREFIX : String = "rotated-shared-sign-key:"
+let BOX_REISSUE_PREF : String = "vaultBoxReissuePending"
+
+enum OldKeyUse {
+  Present
+  ConfirmedGone
+  Unknown
+}
+
+/// The signer of `key`, one of this device's: the retired one is only ever asked for by the lock that names it
+/// (`lock_sign_key_for_state`, `vault_sign_key_for_lock`), never chosen for a new lock, a pairing or by default.
+fn ClientCore::signer_for_key(self : ClientCore, key : String) -> Option[(Bytes) -> Option[Bytes]] {
+  if self.device_sign_key == Some(key) {
+    return self.lock_writes.sign
+  }
+  if self.device_next_sign_key == Some(key) || self.device_prev_sign_key == Some(key) {
+    return match self.lock_writes.sign_with {
+      Some(sw) => Some(fn(b : Bytes) -> Option[Bytes] { sw(key, b) })
+      None => None
+    }
+  }
+  None
+}
+
+/// `unsigned` signed with this device's lock key (`sign_key` override during dual-key transition, else K1).
+fn ClientCore::sign_lock_entry_here(
+  self : ClientCore,
+  unsigned : form::Json,
+  sign_key : Option[String] = None,
+) -> Result[form::Json, protocol::CoreError] {
+  let no_signer = lock_err("lock_no_signer", "this device signs nothing for the workspace lock")
+  let key = match sign_key {
+    Some(k) if k.length() > 0 => k
+    _ => match self.device_sign_key {
+      Some(k) => k
+      None => return Err(no_signer)
+    }
+  }
+  let sign = match self.signer_for_key(key) {
+    Some(s) => s
+    None => return Err(no_signer)
+  }
+  let h = match lock::entry_hash(unsigned, native_lock_crypto()) {
+    Ok(x) => x
+    Err(_) => return Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")))
+  }
+  let msg = match lock_signed_bytes(h) {
+    Some(m) => m
+    None => return Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")))
+  }
+  let sig = match sign(msg) {
+    Some(s) => s
+    None => return Err(no_signer)
+  }
+  let sig_hex = base_codec::hex_encode(sig)
+  if !verify_ed25519_key_id(key, msg, sig_hex) {
+    return Err(no_signer)
+  }
+  let fields = match unsigned {
+    form::Json::Obj(fs) => fs
+    _ => return Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")))
+  }
+  let out : Array[(String, form::Json)] = []
+  for i in 0..<fields.length() {
+    if fields[i].0 != "sig" {
+      out.push(fields[i])
+    }
+  }
+  out.push(("sig", form::Json::Obj([("key", form::Json::Str(key)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(sig_hex))])))
+  Ok(form::Json::Obj(out))
+}
+
+fn lock_state_device_for(
+  st : lock::LockState,
+  device_id : String,
+  sub : String,
+  now : Double,
+) -> Option[lock::Device] {
+  match st.devices.get(device_id) {
+    Some(d) if d.sub == sub && d.kind == "app" && pair_live(d, now) => return Some(d)
+    _ => ()
+  }
+  for i in 0..<st.extra_devices.length() {
+    let d = st.extra_devices[i].0
+    if d.id == device_id && d.sub == sub && d.kind == "app" && pair_live(d, now) {
+      return Some(d)
+    }
+  }
+  None
+}
+
+enum KeyUse {
+  InUse
+  ConfirmedUnused
+  Unknown
+}
+
+fn ClientCore::is_self_heal_busy(self : ClientCore) -> Bool {
+  self.lock_writes.self_heal_busy_box.length() > 0 && self.lock_writes.self_heal_busy_box[0]
+}
+
+fn ClientCore::set_self_heal_busy(self : ClientCore, v : Bool) -> Unit {
+  if self.lock_writes.self_heal_busy_box.length() > 0 {
+    self.lock_writes.self_heal_busy_box[0] = v
+  }
+}
+
+/// Select the effective signing key for an already-folded workspace/effective lock state `st`.
+/// Uses K2 once `st` names `(self.device_id, K2)`, else K1 while `st` names `(self.device_id, K1)`, the retired key
+/// where it names that one.
+fn ClientCore::lock_sign_key_for_state(self : ClientCore, st : lock::LockState) -> Option[String] {
+  let sub = self.membership.effective_sub()
+  if self.device_id.length() > 0 && sub.length() > 0 {
+    let now = self.pair_now_secs()
+    match lock_state_device_for(st, self.device_id, sub, now) {
+      Some(d) => {
+        if self.device_next_sign_key.is_some() && d.sign_key == self.device_next_sign_key {
+          return self.device_next_sign_key
+        }
+        if self.device_sign_key.is_some() && d.sign_key == self.device_sign_key {
+          return self.device_sign_key
+        }
+        if self.device_prev_sign_key.is_some() && d.sign_key == self.device_prev_sign_key {
+          return self.device_prev_sign_key
+        }
+      }
+      None => ()
+    }
+  }
+  self.device_sign_key
+}
+
+fn ClientCore::personal_has_device_key(self : ClientCore, key : String) -> Bool {
+  if self.device_id.length() == 0 || key.length() == 0 {
+    return false
+  }
+  let sub = self.membership.effective_sub()
+  if sub.length() == 0 {
+    return false
+  }
+  match personal_check(self.personal_pinned(), sub, self.verified_person_crypto()) {
+    Some(devs) => {
+      let vs = devs.values()
+      for i in 0..<vs.length() {
+        if vs[i].id == self.device_id && vs[i].sign_key == Some(key) {
+          return true
+        }
+      }
+    }
+    None => ()
+  }
+  false
+}
+
+/// Effective signer key on `person:<sub>`: returns K2 once `person:<sub>` names K2 (never reverting to K1).
+fn ClientCore::personal_effective_sign_key(self : ClientCore) -> Option[String] {
+  match self.device_next_sign_key {
+    Some(k2) if is_personal_sign_key(k2) && self.personal_has_device_key(k2) => return Some(k2)
+    _ => ()
+  }
+  match self.device_sign_key {
+    Some(k) if is_personal_sign_key(k) => Some(k)
+    _ => None
+  }
+}
+
+/// Effective signer key for `ws` during dual-key transition: K2 once the lock (or bound personal lock) names K2, else K1.
+fn ClientCore::lock_effective_sign_key_for_ws(self : ClientCore, ws : String) -> Option[String] {
+  let target_ws = if ws.length() > 0 { ws } else { self.workspace }
+  if target_ws.length() > 0 {
+    match self.held_effective_lock(target_ws) {
+      Some(ef) if ef.safe_mode => {
+        let st = if ef.moved { ef.state } else { match ef.chain { Some(c) => c; None => ef.state } }
+        return self.lock_sign_key_for_state(st)
+      }
+      _ => ()
+    }
+  }
+  match self.personal_effective_sign_key() {
+    Some(k) => Some(k)
+    None => self.device_sign_key
+  }
+}
+
+/// Effective signer key for `vault::LockView`: prefers K2 if `lock` already names `(self.device_id, K2)`; the retired key
+/// only where this account's own entry names it.
+fn ClientCore::vault_sign_key_for_lock(self : ClientCore, ws : String, lock : vault::LockView) -> Option[String] {
+  let own = self.membership.effective_sub()
+  if self.device_id.length() > 0 {
+    let mut matched_fallback : Option[String] = None
+    for e in vault_entries(lock) {
+      let (id, d, _) = e
+      if id == self.device_id && d.kind == "app" && d.own && lock.members.contains(d.sub) {
+        let is_k2 = self.device_next_sign_key.is_some() && d.sign_key == self.device_next_sign_key
+        let is_k1 = self.device_sign_key.is_some() && d.sign_key == self.device_sign_key
+        if d.sub == own {
+          if is_k2 { return self.device_next_sign_key }
+          if is_k1 { return self.device_sign_key }
+          if self.device_prev_sign_key.is_some() && d.sign_key == self.device_prev_sign_key { return self.device_prev_sign_key }
+        } else if matched_fallback.is_none() && self.vault_safe(ws) {
+          if is_k2 { matched_fallback = self.device_next_sign_key } else if is_k1 { matched_fallback = self.device_sign_key }
+        }
+      }
+    }
+    match matched_fallback {
+      Some(k) => return Some(k)
+      None => ()
+    }
+  }
+  if ws.length() > 0 { self.lock_effective_sign_key_for_ws(ws) } else { self.personal_effective_sign_key() }
+}
+
+fn ClientCore::heal_peer_cores(self : ClientCore) -> Array[ClientCore] {
+  match self.lock_writes.all_slots_for_heal {
+    Some(f) => {
+      let xs = f()
+      if xs.length() > 0 { xs } else { [self] }
+    }
+    None => [self]
+  }
+}
+
+/// Whether another active app device (`other.id != peer`) holds `sk` in workspace lock state `st`.
+/// Checks both `st.devices` and `st.extra_devices`; when `sub_filter` is `Some(s)`, restricts to that account.
+fn lock_state_has_duplicate_sign_key(
+  st : lock::LockState,
+  peer : String,
+  sk : String,
+  now : Double,
+  sub_filter : Option[String] = None,
+) -> Bool {
+  lock_state_devices_with_sign_key(st, peer, sk, now, sub_filter).length() > 0
+}
+
+/// Those devices (`lock_state_has_duplicate_sign_key`).
+fn lock_state_devices_with_sign_key(
+  st : lock::LockState,
+  peer : String,
+  sk : String,
+  now : Double,
+  sub_filter : Option[String],
+) -> Array[lock::Device] {
+  let out : Array[lock::Device] = []
+  let add = fn(d : lock::Device) -> Unit {
+    if d.id == peer || d.kind != "app" || d.sign_key != Some(sk) || !pair_live(d, now) {
+      return
+    }
+    match sub_filter {
+      Some(s) if d.sub != s => ()
+      _ => out.push(d)
+    }
+  }
+  for d in st.devices.values() {
+    add(d)
+  }
+  for x in st.extra_devices {
+    add(x.0)
+  }
+  out
+}
+
+/// Return this device's active `sign_key` if another active device (`other.id != self.device_id`) on the
+/// pinned personal lock also holds it (and this device has not already switched to `lock-signer-next`).
+fn ClientCore::personal_colliding_sign_key(self : ClientCore) -> Option[String] {
+  if self.device_kind != "app" || self.device_id.length() == 0 {
+    return None
+  }
+  let my_sk = match self.personal_sign_key() {
+    Some(s) if s.length() > 0 => s
+    _ => return None
+  }
+  let sub = self.membership.effective_sub()
+  if sub.length() == 0 {
+    return None
+  }
+  let devs = match personal_check(self.personal_pinned(), sub, self.verified_person_crypto()) {
+    Some(d) => d
+    None => return None
+  }
+  let vs = devs.values()
+  let mut self_active = false
+  let mut other_shares = false
+  for i in 0..<vs.length() {
+    let d = vs[i]
+    if d.sign_key == Some(my_sk) {
+      if d.id == self.device_id {
+        self_active = true
+      } else {
+        other_shares = true
+      }
+    }
+  }
+  if self_active && other_shares { Some(my_sk) } else { None }
+}
+
+fn ClientCore::any_personal_lock_uses_key(self : ClientCore, key : String) -> Bool {
+  self.personal_has_device_key(key)
+}
+
+fn ClientCore::next_signer_status(self : ClientCore) -> String {
+  if self.lock_writes.next_signer_status.length() > 0 {
+    self.lock_writes.next_signer_status
+  } else if self.device_next_sign_key.is_some() {
+    "loaded"
+  } else {
+    "absent"
+  }
+}
+
+/// Whether the person's own lock names this device with a key it is to say anew: one it shares, one under replacement,
+/// or the retired one.
+fn ClientCore::personal_shared_signer_unsaid(self : ClientCore) -> Bool {
+  (match self.device_prev_sign_key { Some(prev) => self.personal_has_device_key(prev); None => false }) || self.personal_colliding_sign_key().is_some() || (match self.device_sign_key {
+    Some(k1) => self.personal_has_device_key(k1) && self.self_heal_transition_verified(k1)
+    None => false
+  })
+}
+
+/// What this account's use of `key` comes to before any lock is looked at: none where the device signs nothing (no
+/// app), unknown while this app's own id is not read or its keys are at fault (its locks cannot be told to be its own).
+fn ClientCore::key_use_unread(self : ClientCore, key : String) -> Option[KeyUse] {
+  if self.device_kind != "app" || key.length() == 0 {
+    return Some(KeyUse::ConfirmedUnused)
+  }
+  if self.device_id.length() == 0 || self.secure_fault.is_some() {
+    return Some(KeyUse::Unknown)
+  }
+  None
+}
+
+fn ClientCore::slot_personal_key_use(self : ClientCore, key : String) -> KeyUse {
+  match self.key_use_unread(key) {
+    Some(u) => return u
+    None => ()
+  }
+  let sub = self.membership.effective_sub()
+  if sub.length() > 0 {
+    match self.lock_writes.person_writes.get(sub) {
+      Some(w) if w.writing || w.again || !w.kept => return KeyUse::Unknown
+      _ => ()
+    }
+  }
+  let pinned = self.personal_pinned()
+  if !self.lock_writes.personal.loaded {
+    if self.lock_writes.personal_host.is_some() || pinned.length() > 0 {
+      return KeyUse::Unknown
+    }
+    return KeyUse::ConfirmedUnused
+  }
+  if pinned.length() == 0 {
+    return if self.personal_lock_known() == "unverified" { KeyUse::Unknown } else { KeyUse::ConfirmedUnused }
+  }
+  if sub.length() == 0 {
+    return KeyUse::Unknown
+  }
+  match personal_check(pinned, sub, self.verified_person_crypto()) {
+    Some(devs) => {
+      let vs = devs.values()
+      for i in 0..<vs.length() {
+        if vs[i].id == self.device_id && vs[i].sign_key == Some(key) {
+          return KeyUse::InUse
+        }
+      }
+      KeyUse::ConfirmedUnused
+    }
+    None => KeyUse::Unknown
+  }
+}
+
+fn eff_uses_key(ef : views::EffectiveLockState, device_id : String, sub : String, key : String, now : Double) -> Bool {
+  if !ef.safe_mode {
+    return false
+  }
+  match lock_state_device_for(ef.state, device_id, sub, now) {
+    Some(d) if d.sign_key == Some(key) => return true
+    _ => ()
+  }
+  match ef.chain {
+    Some(ch) => match lock_state_device_for(ch, device_id, sub, now) {
+      Some(d) if d.sign_key == Some(key) => true
+      _ => false
+    }
+    None => false
+  }
+}
+
+fn ClientCore::slot_workspace_locks_key_use(self : ClientCore, key : String) -> KeyUse {
+  match self.key_use_unread(key) {
+    Some(u) => return u
+    None => ()
+  }
+  if self.pair.keys_loading || self.db.is_closed() {
+    return KeyUse::Unknown
+  }
+  let sub = self.membership.effective_sub()
+  if sub.length() == 0 {
+    return KeyUse::Unknown
+  }
+  let wss : Array[String] = []
+  if self.workspace.length() > 0 {
+    wss.push(self.workspace)
+  }
+  match store::list_workspaces(self.db) {
+    sql::SqlResult::Ok(rs) => {
+      for i in 0..<rs.length() {
+        if rs[i].id.length() > 0 && !wss.contains(rs[i].id) {
+          wss.push(rs[i].id)
+        }
+      }
+    }
+    sql::SqlResult::Err(_) => return KeyUse::Unknown
+  }
+  let now = self.pair_now_secs()
+  let mut unknown = false
+  for i in 0..<wss.length() {
+    let ws = wss[i]
+    if ws == self.workspace {
+      if self.lock_read_pending {
+        self.restore_lock_state()
+      }
+      if self.lock_read_pending || self.lock_corrupt {
+        unknown = true
+        continue
+      }
+      match self.lock_effective {
+        Some(ef) => if eff_uses_key(ef, self.device_id, sub, key, now) {
+          return KeyUse::InUse
+        }
+        None => if self.lock_root.is_some() || self.lock_kept_entries.length() > 0 || self.lock_writes.ws_pulling.get(ws) == Some(true) || !self.lock_read_part(ws).known {
+          unknown = true
+        }
+      }
+    } else {
+      match self.get_or_restore_extra_lock(ws) {
+        Err(_) => unknown = true
+        Ok(slot) => {
+          if slot.lock_corrupt {
+            unknown = true
+            continue
+          }
+          match slot.lock_effective {
+            Some(ef) => if eff_uses_key(ef, self.device_id, sub, key, now) {
+              return KeyUse::InUse
+            }
+            None => if slot.lock_root.is_some() || slot.lock_kept_entries.length() > 0 || self.lock_writes.ws_pulling.get(ws) == Some(true) || !self.lock_read_part(ws).known {
+              unknown = true
+            }
+          }
+        }
+      }
+    }
+  }
+  if unknown { KeyUse::Unknown } else { KeyUse::ConfirmedUnused }
+}
+
+/// Three-state check across all mounted accounts, persisted workspaces, and personal locks.
+/// Returns `Unknown` if any account is unmounted, `list_workspaces` fails, any lock is unloaded/corrupt,
+/// or a personal lock has not finished loading.
+fn ClientCore::all_locks_key_use(self : ClientCore, key : String) -> KeyUse {
+  let mut unknown = false
+  match self.lock_writes.all_accounts_mounted {
+    Some(f) => if !f() { unknown = true }
+    None => ()
+  }
+  for c in self.heal_peer_cores() {
+    match c.slot_workspace_locks_key_use(key) {
+      KeyUse::InUse => return KeyUse::InUse
+      KeyUse::Unknown => unknown = true
+      KeyUse::ConfirmedUnused => ()
+    }
+    match c.slot_personal_key_use(key) {
+      KeyUse::InUse => return KeyUse::InUse
+      KeyUse::Unknown => unknown = true
+      KeyUse::ConfirmedUnused => ()
+    }
+  }
+  if unknown { KeyUse::Unknown } else { KeyUse::ConfirmedUnused }
+}
+
+/// Whether surely no lock of this device's accounts names it with `key` (the retired key's slot may take another).
+pub fn ClientCore::lock_key_unused(self : ClientCore, key : String) -> Bool {
+  self.all_locks_key_use(key) == KeyUse::ConfirmedUnused
+}
+
+/// Return all workspace locks in `self` where this device actively holds `key`: `(ws, label, is_moved)`.
+/// Checks both `devices` and `extra_devices`, and both effective state and underlying chain for moved locks.
+fn ClientCore::slot_locks_using_key(self : ClientCore, key : String) -> Array[(String, String, Bool)] {
+  let out : Array[(String, String, Bool)] = []
+  let sub = self.membership.effective_sub()
+  if self.device_kind != "app" || self.device_id.length() == 0 || sub.length() == 0 || key.length() == 0 {
+    return out
+  }
+  let now = self.pair_now_secs()
+  let wss = self.all_bound_workspace_ids()
+  for i in 0..<wss.length() {
+    let ws = wss[i]
+    match self.held_effective_lock(ws) {
+      Some(ef) if ef.safe_mode => {
+        let found : Option[lock::Device] = if !ef.moved {
+          let ch = match ef.chain { Some(c) => c; None => ef.state }
+          lock_state_device_for(ch, self.device_id, sub, now)
+        } else {
+          match lock_state_device_for(ef.state, self.device_id, sub, now) {
+            Some(d) if d.sign_key == Some(key) => Some(d)
+            _ => match ef.chain {
+              Some(ch) => lock_state_device_for(ch, self.device_id, sub, now)
+              None => None
+            }
+          }
+        }
+        match found {
+          Some(d) if d.sign_key == Some(key) => {
+            let lbl = if d.label.length() > 0 { d.label } else { "app" }
+            out.push((ws, lbl, ef.moved))
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+fn ClientCore::any_lock_uses_key(self : ClientCore, key : String) -> Bool {
+  for c in self.heal_peer_cores() {
+    if c.slot_locks_using_key(key).length() > 0 || c.any_personal_lock_uses_key(key) {
+      return true
+    }
+  }
+  false
+}
+
+/// Whether another of the person's devices is named with `key` by a lock held of any account here.
+fn ClientCore::key_shared(self : ClientCore, key : String) -> Bool {
+  for c in self.heal_peer_cores() {
+    let sub = c.membership.effective_sub()
+    if sub.length() == 0 || c.device_id.length() == 0 {
+      continue
+    }
+    match personal_check(c.personal_pinned(), sub, c.verified_person_crypto()) {
+      Some(devs) => {
+        for d in devs.values() {
+          if d.id != c.device_id && d.sign_key == Some(key) {
+            return true
+          }
+        }
+      }
+      None => ()
+    }
+    let now = c.pair_now_secs()
+    for ws in c.all_bound_workspace_ids() {
+      match c.held_effective_lock(ws) {
+        Some(ef) => if lock_state_has_duplicate_sign_key(ef.state, c.device_id, key, now, sub_filter=Some(sub)) || (match ef.chain {
+          Some(ch) => lock_state_has_duplicate_sign_key(ch, c.device_id, key, now, sub_filter=Some(sub))
+          None => false
+        }) {
+          return true
+        }
+        None => ()
+      }
+    }
+  }
+  false
+}
+
+/// The key this device's place on the person's own lock is to move from, now naming `was` with `sk` its signer: one it
+/// shares, one under replacement, or its first key where the lock names one lost since and another device still has
+/// that first key (written back, the two would be one again).
+fn ClientCore::personal_rotate_from(self : ClientCore, sk : String, was : String) -> Option[String] {
+  match self.personal_colliding_sign_key() {
+    Some(old_sk) if old_sk == sk => return Some(old_sk)
+    _ => ()
+  }
+  if self.device_sign_key != Some(sk) {
+    return None
+  }
+  let lost = was != sk && is_personal_sign_key(was)
+  if (self.personal_has_device_key(sk) && self.self_heal_transition_verified(sk)) || (lost && self.key_shared(sk)) { Some(sk) } else { None }
+}
+
+/// Whether whole-device K1 -> K2 transition is activated by a LOCALLY VERIFIED pinned lock:
+/// (a) a pinned lock collides on `my_sk`, OR
+/// (b) a pinned lock already names `(self.device_id, K2)` for staged `device_next_sign_key`.
+/// An unverified peer's `duplicate_sign_key` reply that merely staged `lock-signer-next` does NOT activate this.
+fn ClientCore::self_heal_transition_verified(self : ClientCore, my_sk : String) -> Bool {
+  let peers = self.heal_peer_cores()
+  for c in peers {
+    if c.colliding_unmoved_workspaces(my_sk).length() > 0 || c.personal_colliding_sign_key() == Some(my_sk) {
+      return true
+    }
+  }
+  match self.device_next_sign_key {
+    Some(k2) if k2.length() > 0 && k2 != my_sk => {
+      for c in peers {
+        if c.slot_locks_using_key(k2).length() > 0 || c.any_personal_lock_uses_key(k2) {
+          return true
+        }
+      }
+    }
+    _ => ()
+  }
+  false
+}
+
+/// Safe promotion gate: `all_locks_key_use(old_key) == ConfirmedUnused` AND at least 1 lock holds `(device_id, next_key)`,
+/// the slot `old_key` retires to free as well.
+fn ClientCore::self_heal_can_promote(self : ClientCore, old_key : String, next_key : String) -> Bool {
+  let slot_free = match self.device_prev_sign_key {
+    Some(prev) if prev != old_key => self.lock_key_unused(prev)
+    _ => true
+  }
+  slot_free && self.lock_key_unused(old_key) && self.any_lock_uses_key(next_key)
+}
+
+/// Return colliding unmoved workspace ids (safe mode on, unmoved, self active with `my_sk`, and another active
+/// device of the same account holding `my_sk`), plus this device's recorded label for each workspace.
+fn ClientCore::colliding_unmoved_workspaces(self : ClientCore, my_sk : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  let sub = self.membership.effective_sub()
+  if self.device_kind != "app" || self.device_id.length() == 0 || sub.length() == 0 {
+    return out
+  }
+  let now = self.pair_now_secs()
+  let uses = self.slot_locks_using_key(my_sk)
+  for i in 0..<uses.length() {
+    let (ws, lbl, is_moved) = uses[i]
+    if is_moved {
+      continue
+    }
+    match self.held_effective_lock(ws) {
+      Some(ef) if lock_state_has_duplicate_sign_key(ef.state, self.device_id, my_sk, now, sub_filter=Some(sub)) => out.push((ws, lbl))
+      _ => ()
+    }
+  }
+  out
+}
+
+fn ClientCore::all_bound_workspace_ids(self : ClientCore) -> Array[String] {
+  let out : Array[String] = []
+  if self.workspace.length() > 0 {
+    out.push(self.workspace)
+  }
+  match store::list_workspaces(self.db) {
+    sql::SqlResult::Ok(rs) => {
+      for i in 0..<rs.length() {
+        if rs[i].id.length() > 0 && !out.contains(rs[i].id) {
+          out.push(rs[i].id)
+        }
+      }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+  out
+}
+
+fn ClientCore::read_rotated_shared_pref(self : ClientCore, ws : String) -> Option[(String, Bool)] {
+  if self.db.is_closed() {
+    return None
+  }
+  match store::get_workspace_pref(self.db, ws, ROTATED_SHARED_KEY_PREF) {
+    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let old_key = match base_codec::json_get(j, "oldKey") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+          _ => return None
+        }
+        let dismissed = match base_codec::json_get(j, "dismissed") {
+          Some(base_codec::Json::Bool(b)) => b
+          _ => false
+        }
+        Some((old_key, dismissed))
+      }
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn ClientCore::put_rotated_shared_pref(self : ClientCore, ws : String, old_key : String, dismissed : Bool) -> Unit {
+  if self.db.is_closed() || self.db.is_read_only() || ws.length() == 0 {
+    return
+  }
+  let doc = base_codec::json_obj([
+    ("oldKey", base_codec::json_str(old_key)),
+    ("dismissed", base_codec::json_bool(dismissed)),
+  ])
+  let _ = store::put_workspace_pref(self.db, ws, ROTATED_SHARED_KEY_PREF, base_codec::json_stringify(doc))
+  self.touch_lock_pending_topics(ws)
+}
+
+fn ClientCore::clear_rotated_shared_pref(self : ClientCore, ws : String) -> Unit {
+  if self.db.is_closed() || self.db.is_read_only() || ws.length() == 0 {
+    return
+  }
+  let _ = store::delete_workspace_pref(self.db, ws, ROTATED_SHARED_KEY_PREF)
+  self.touch_lock_pending_topics(ws)
+}
+
+fn ClientCore::read_box_reissue_pref(self : ClientCore, ws : String) -> Option[(String, String)] {
+  self.box_reissue_mark(ws).unwrap_or(None)
+}
+
+/// The mark of a certificate to send anew, (the key replaced, the one to sign it with); `Err` where it cannot be read.
+fn ClientCore::box_reissue_mark(self : ClientCore, ws : String) -> Result[Option[(String, String)], String] {
+  if self.db.is_closed() || ws.length() == 0 {
+    return Ok(None)
+  }
+  match store::get_workspace_pref(self.db, ws, BOX_REISSUE_PREF) {
+    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let old_key = match base_codec::json_get(j, "oldKey") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let next_key = match base_codec::json_get(j, "nextKey") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+          _ => return Ok(None)
+        }
+        Ok(Some((old_key, next_key)))
+      }
+      _ => Ok(None)
+    }
+    sql::SqlResult::Ok(None) => Ok(None)
+    sql::SqlResult::Err(e) => Err(e.to_string())
+  }
+}
+
+/// The certificate signed with `key` is out: its mark let go of. False where the mark is for another key by now (its own
+/// certificate is still to go out), or cannot be read: left as it is.
+fn ClientCore::settle_box_reissue(self : ClientCore, ws : String, key : String) -> Bool {
+  match self.box_reissue_mark(ws) {
+    Ok(Some((_, next))) if next != key => false
+    Ok(_) => {
+      self.clear_box_reissue_pref(ws)
+      true
+    }
+    Err(_) => false
+  }
+}
+
+fn ClientCore::put_box_reissue_pref(self : ClientCore, ws : String, old_key : String, next_key : String) -> Bool {
+  if self.db.is_closed() || self.db.is_read_only() || ws.length() == 0 || next_key.length() == 0 {
+    return false
+  }
+  // (none said: the one of a certificate still to go out, whose notice comes after it)
+  let was = if old_key.length() > 0 { old_key } else {
+    match self.box_reissue_mark(ws) {
+      Ok(Some((kept, _))) => kept
+      Ok(None) => ""
+      Err(_) => return false
+    }
+  }
+  let doc = base_codec::json_obj([
+    ("oldKey", base_codec::json_str(was)),
+    ("nextKey", base_codec::json_str(next_key)),
+  ])
+  match store::put_workspace_pref(self.db, ws, BOX_REISSUE_PREF, base_codec::json_stringify(doc)) {
+    sql::SqlResult::Ok(_) => true
+    sql::SqlResult::Err(e) => {
+      (self.vault.warn_refusal)("vaultBoxReissuePending write failed for " + ws + ": " + e.to_string())
+      false
+    }
+  }
+}
+
+fn ClientCore::clear_box_reissue_pref(self : ClientCore, ws : String) -> Unit {
+  if self.db.is_closed() || self.db.is_read_only() || ws.length() == 0 {
+    return
+  }
+  let _ = store::delete_workspace_pref(self.db, ws, BOX_REISSUE_PREF)
+}
+
+fn ClientCore::other_device_still_uses_key_state(self : ClientCore, ws : String, old_key : String) -> OldKeyUse {
+  let sub = self.membership.effective_sub()
+  if sub.length() == 0 {
+    return OldKeyUse::Unknown
+  }
+  let now = self.pair_now_secs()
+  let mut saw_ws = false
+  match self.held_effective_lock(ws) {
+    Some(ef) => {
+      saw_ws = true
+      if lock_state_has_duplicate_sign_key(ef.state, self.device_id, old_key, now, sub_filter=Some(sub)) {
+        return OldKeyUse::Present
+      }
+    }
+    None => ()
+  }
+  let personal_pinned = self.personal_pinned()
+  if !self.lock_writes.personal.loaded {
+    if self.lock_writes.personal_host.is_some() || personal_pinned.length() > 0 {
+      return OldKeyUse::Unknown
+    }
+  }
+  if personal_pinned.length() == 0 && self.personal_lock_known() == "unverified" {
+    return OldKeyUse::Unknown
+  }
+  let mut saw_personal = personal_pinned.length() == 0
+  if personal_pinned.length() > 0 {
+    match personal_check(personal_pinned, sub, self.verified_person_crypto()) {
+      Some(devs) => {
+        saw_personal = true
+        let vs = devs.values()
+        for i in 0..<vs.length() {
+          if vs[i].id != self.device_id && vs[i].sign_key == Some(old_key) {
+            return OldKeyUse::Present
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  if saw_ws && saw_personal { OldKeyUse::ConfirmedGone } else { OldKeyUse::Unknown }
+}
+
+/// The names of the person's other devices that still use `old_key`, as the device list of `ws` says them (the label a
+/// device last came with, else the lock's): each once, those with no label left out.
+fn ClientCore::old_key_device_names(self : ClientCore, ws : String, old_key : String) -> Array[String] {
+  let sub = self.membership.effective_sub()
+  let found : Array[lock::Device] = []
+  match self.held_effective_lock(ws) {
+    Some(ef) => found.extend(lock_state_devices_with_sign_key(ef.state, self.device_id, old_key, self.pair_now_secs(), Some(sub)))
+    None => ()
+  }
+  match personal_check(self.personal_pinned(), sub, self.verified_person_crypto()) {
+    Some(devs) => {
+      for d in devs.values() {
+        if d.id != self.device_id && d.sign_key == Some(old_key) {
+          found.push(lock::Device::{ id: d.id, sub, kind: "app", label: d.label, sign_key: d.sign_key, endpoints: None, exp: None, by: None, own: true })
+        }
+      }
+    }
+    None => ()
+  }
+  let seen = views::lock_device_uses(if self.can_read_workspace(ws) { vj_arr(self.lock_was(ws).seen) } else { [] }, fn(s) { s == sub })
+  let ids : Array[String] = []
+  let names : Array[String] = []
+  for d in found {
+    if ids.contains(d.id) {
+      continue
+    }
+    let used = views::lock_device_last_used(d, seen).label
+    let label = if used.length() > 0 { used } else { d.label }
+    if label.length() == 0 {
+      continue
+    }
+    ids.push(d.id)
+    let name = views::lock_device_display(d.kind, label, d.endpoints.is_some(), self.lang, self.cloud_origin).2
+    if name.length() > 0 && !names.contains(name) {
+      names.push(name)
+    }
+  }
+  names
+}
+
+/// Strictly read-only projection of the dismissible post-rotation notice (NEVER writes DB).
+fn ClientCore::append_rotated_shared_notice(self : ClientCore, ws : String, q : views::LockPendingQueue) -> Unit {
+  let target_ws = if ws.length() > 0 { ws } else { self.workspace }
+  let (old_key, dismissed) = match self.read_rotated_shared_pref(target_ws) {
+    Some(x) => x
+    None => return
+  }
+  if dismissed || self.device_sign_key == Some(old_key) {
+    return
+  }
+  match self.other_device_still_uses_key_state(target_ws, old_key) {
+    OldKeyUse::Present => q.items.push(views::PendingLockEntry::{
+      id: ROTATED_SHARED_NOTICE_PREFIX + old_key,
+      entry: form::Json::Null,
+      act: "sharedSignerOldDevice",
+      name: "",
+      names: self.old_key_device_names(target_ws, old_key),
+      role: "",
+      at_ms: self.rt.now(),
+      state: "failed",
+      what: None,
+      why: None,
+      shown_as: "",
+    })
+    OldKeyUse::ConfirmedGone | OldKeyUse::Unknown => ()
+  }
+}
+
+fn ClientCore::dismiss_rotated_shared_notice(self : ClientCore, ws : String, id : String) -> Bool {
+  if !id.starts_with(ROTATED_SHARED_NOTICE_PREFIX) {
+    return false
+  }
+  let target_ws = if ws.length() > 0 { ws } else { self.workspace }
+  let old_key = id.slice(ROTATED_SHARED_NOTICE_PREFIX.length(), id.length())
+  if old_key.length() > 0 {
+    self.put_rotated_shared_pref(target_ws, old_key, true)
+  }
+  true
+}
+
+fn ClientCore::reconcile_rotated_shared_notices(self : ClientCore) -> Unit {
+  let wss = self.all_bound_workspace_ids()
+  for i in 0..<wss.length() {
+    let ws = wss[i]
+    match self.read_rotated_shared_pref(ws) {
+      Some((old_key, _)) => {
+        if self.device_sign_key != Some(old_key) {
+          match self.other_device_still_uses_key_state(ws, old_key) {
+            OldKeyUse::ConfirmedGone => self.clear_rotated_shared_pref(ws)
+            OldKeyUse::Present | OldKeyUse::Unknown => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+/// Whether any held workspace lock or pinned personal lock rejects `hello`'s `sign_key` because another live
+/// device (`other.id != peer`) already holds the same key.
+fn ClientCore::pair_hello_has_duplicate_sign_key(self : ClientCore, hello : base_codec::Json, peer : String) -> Bool {
+  if pair_jstr(hello, "kind") != Some("app") {
+    return false
+  }
+  let sk = match pair_jstr(hello, "sign_key") {
+    Some(s) if s.length() > 0 => s
+    _ => return false
+  }
+  let now = self.pair_now_secs()
+  match base_codec::json_get(hello, "workspaces") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        let ws = match pair_jstr(xs[i], "ws") {
+          Some(s) => s
+          None => continue
+        }
+        if !self.can_read_workspace(ws) || self.membership.role_of(ws).is_none() {
+          continue
+        }
+        match self.held_lock_of(ws) {
+          Some((_, head, entries, _)) if head.length() > 0 => match lock::fold(entries, Some(now), self.verified_lock_crypto()) {
+            Ok(st) => if lock_state_has_duplicate_sign_key(st, peer, sk, now) {
+              return true
+            }
+            Err(_) => ()
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match self.personal_asked(hello) {
+    Some(_) => {
+      let sub = self.membership.effective_sub()
+      match personal_check(self.personal_pinned(), sub, self.verified_person_crypto()) {
+        Some(devs) => {
+          let vs = devs.values()
+          for i in 0..<vs.length() {
+            if vs[i].id != peer && vs[i].sign_key == Some(sk) {
+              return true
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  false
+}
+
+fn ClientCore::self_heal_after_personal_commit_k(
+  self : ClientCore,
+  old_key : String,
+  next_key : String,
+  affected_wss : Array[String],
+  k : (Result[Unit, String]) -> Unit,
+  only_needed : Bool = false,
+) -> Unit {
+  let own_targets : Array[(ClientCore, String)] = []
+  let own_wss = if only_needed { affected_wss } else { self.all_bound_workspace_ids() }
+  for i in 0..<own_wss.length() {
+    own_targets.push((self, own_wss[i]))
+  }
+  if !only_needed && own_targets.length() == 0 {
+    for i in 0..<affected_wss.length() {
+      own_targets.push((self, affected_wss[i]))
+    }
+  }
+  let all_affected : Array[(ClientCore, String)] = []
+  for c in self.heal_peer_cores() {
+    let wss = c.all_bound_workspace_ids()
+    for i in 0..<wss.length() {
+      all_affected.push((c, wss[i]))
+    }
+  }
+  if all_affected.length() == 0 {
+    for i in 0..<own_targets.length() {
+      all_affected.push(own_targets[i])
+    }
+  }
+  let after_reissue = fn(all_marked : Bool) -> Unit {
+    if !all_marked {
+      k(Err("vault_box_reissue_pref_failed"))
+      return
+    }
+    if !self.self_heal_can_promote(old_key, next_key) {
+      self.self_heal_check_soon()
+      k(Ok(()))
+      return
+    }
+    self.self_heal_mark_then_promote_k(old_key, next_key, all_affected, k)
+  }
+  if only_needed {
+    self_heal_mark_box_step_k(own_targets, 0, old_key, next_key, true, fn(all_marked : Bool) -> Unit {
+      if !all_marked {
+        k(Err("vault_box_reissue_pref_failed"))
+        return
+      }
+      let jobs : Array[(ClientCore, String, String, String)] = []
+      for i in 0..<own_targets.length() {
+        let (c, ws) = own_targets[i]
+        if c.read_box_reissue_pref(ws).is_some() {
+          jobs.push((c, ws, old_key, next_key))
+        }
+      }
+      reissue_pending_box_step_k(jobs, 0, fn() -> Unit { after_reissue(true) })
+    })
+  } else {
+    self_heal_reissue_for_list_k(own_targets, 0, old_key, next_key, true, after_reissue)
+  }
+}
+
+/// The device's keys and fault told to every account's core (`set_device_identity`, `set_secure_fault`, `heal` false):
+/// one check for the whole device, begun by the first account that reads no keys of its own meanwhile.
+pub fn ClientCore::self_heal_after_publish(self : ClientCore) -> Unit {
+  let cores = self.heal_peer_cores()
+  for c in cores {
+    if !c.pair.keys_loading {
+      c.self_heal_check_soon()
+      return
+    }
+  }
+}
+
+/// How many times this core began a look for a shared key to replace (tests).
+pub fn ClientCore::self_heal_checks(self : ClientCore) -> Int {
+  self.lock_writes.self_heal_checks
+}
+
+/// Run whole-device Phase 1 + Phase 2A rotation ONLY when a locally verified pinned lock collides on K1
+/// OR already records `(self.device_id, K2)`. Unverified peer `duplicate_sign_key` refusals never trigger rotation.
+fn ClientCore::self_heal_check_soon(self : ClientCore) -> Unit {
+  self.lock_writes.self_heal_checks += 1
+  // (never while the device's keys are at fault: begun as the fault is cleared, `set_secure_fault`)
+  if self.is_self_heal_busy() || self.pair.keys_loading || self.device_kind != "app" || self.secure_fault.is_some() {
+    return
+  }
+  let my_sk = match self.device_sign_key {
+    Some(s) if s.length() > 0 => s
+    _ => return
+  }
+  self.reconcile_rotated_shared_notices()
+  // (before anything below ends the look: the retired key is put right whether or not one is being replaced)
+  self.self_heal_retired_k(my_sk, fn() -> Unit { self.self_heal_shared_soon(my_sk) })
+}
+
+/// The look for a shared key to replace, or one whose replacement began (`self_heal_check_soon`).
+fn ClientCore::self_heal_shared_soon(self : ClientCore, my_sk : String) -> Unit {
+  if self.is_self_heal_busy() {
+    return
+  }
+  let peers = self.heal_peer_cores()
+  let staged_next = match self.device_next_sign_key {
+    Some(k2) if k2.length() > 0 && k2 != my_sk => Some(k2)
+    _ => None
+  }
+  // Cold-start recovery: if any slot's personal lock already holds K2, enqueue bound workspaces (even
+  // personal-lock-only / non-safe-mode ones) whose latest verified box cert is not signed by K2.
+  let personal_k2_unmarked : Array[(ClientCore, String)] = []
+  match staged_next {
+    Some(k2) => {
+      for c in peers {
+        if c.personal_has_device_key(k2) {
+          let wss = c.workspaces_needing_box_reissue(k2)
+          for i in 0..<wss.length() {
+            let ws = wss[i]
+            // (one left for another key says nothing of this one's)
+            match c.read_box_reissue_pref(ws) {
+              Some((_, next)) if next == k2 => ()
+              _ => personal_k2_unmarked.push((c, ws))
+            }
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  let reissue_after_mark = fn(next_k : String, after : (Bool) -> Unit) -> Unit {
+    if personal_k2_unmarked.length() > 0 {
+      self_heal_mark_box_step_k(personal_k2_unmarked, 0, my_sk, next_k, true, fn(all_marked : Bool) -> Unit {
+        self.self_heal_reissue_pending_boxes_k(fn() -> Unit { after(all_marked) })
+      })
+    } else {
+      self.self_heal_reissue_pending_boxes_k(fn() -> Unit { after(true) })
+    }
+  }
+  let ensure_next = match self.lock_writes.ensure_next_signer {
+    Some(f) => f
+    None => {
+      match staged_next {
+        Some(k2) => reissue_after_mark(k2, fn(_) -> Unit { () })
+        None => self.self_heal_reissue_pending_boxes_k(fn() -> Unit { () })
+      }
+      return
+    }
+  }
+  if self.lock_writes.promote_next_signer.is_none() || (self.lock_writes.sign.is_none() && self.lock_writes.sign_with.is_none()) {
+    match staged_next {
+      Some(k2) => reissue_after_mark(k2, fn(_) -> Unit { () })
+      None => self.self_heal_reissue_pending_boxes_k(fn() -> Unit { () })
+    }
+    return
+  }
+  if !self.self_heal_transition_verified(my_sk) {
+    self.self_heal_reissue_pending_boxes_k(fn() -> Unit { () })
+    return
+  }
+  // Whole-device scan: collect ALL unmoved workspace locks currently holding K1 (not just colliding ones!).
+  let targets : Array[(ClientCore, String, String)] = []
+  let already_on_next : Array[(ClientCore, String)] = []
+  for c in peers {
+    let uses = c.slot_locks_using_key(my_sk)
+    for i in 0..<uses.length() {
+      let (ws, lbl, is_moved) = uses[i]
+      if !is_moved {
+        targets.push((c, ws, lbl))
+      }
+    }
+    match staged_next {
+      Some(k2) => {
+        let k2_uses = c.slot_locks_using_key(k2)
+        for i in 0..<k2_uses.length() {
+          already_on_next.push((c, k2_uses[i].0))
+        }
+      }
+      None => ()
+    }
+  }
+  for i in 0..<personal_k2_unmarked.length() {
+    let (pc, pws) = personal_k2_unmarked[i]
+    let mut dup = false
+    for j in 0..<already_on_next.length() {
+      if already_on_next[j].1 == pws {
+        dup = true
+      }
+    }
+    if !dup {
+      already_on_next.push((pc, pws))
+    }
+  }
+  let epoch = self.account_epoch
+  self.set_self_heal_busy(true)
+  let finish = fn() -> Unit {
+    self.set_self_heal_busy(false)
+  }
+  let run_with_next = fn(next_key : String) -> Unit {
+    if self.account_epoch != epoch || next_key.length() == 0 || next_key == my_sk {
+      finish()
+      return
+    }
+    let done_affected : Array[(ClientCore, String)] = []
+    for i in 0..<already_on_next.length() {
+      done_affected.push(already_on_next[i])
+    }
+    reissue_after_mark(next_key, fn(all_marked : Bool) -> Unit {
+      if self.account_epoch != epoch {
+        finish()
+        return
+      }
+      if targets.length() == 0 {
+        if all_marked && self.self_heal_can_promote(my_sk, next_key) {
+          self.self_heal_mark_then_promote_k(my_sk, next_key, done_affected, fn(pr : Result[Unit, String]) -> Unit {
+            match pr {
+              Err(e) => (self.vault.warn_refusal)("self-heal promote failed: " + e)
+              Ok(_) => ()
+            }
+            finish()
+          })
+        } else {
+          for c in self.heal_peer_cores() {
+            c.pair_told(false, true)
+          }
+          finish()
+        }
+        return
+      }
+      self.self_heal_step_unmoved_k(epoch, my_sk, next_key, targets, 0, done_affected, all_marked, finish)
+    })
+  }
+  // (one staged is written nowhere before the device's store said it still keeps it: a lock must never name a key the
+  // next run does not find)
+  ensure_next(fn(nr : Result[String, String]) -> Unit {
+    match nr {
+      Ok(k2) => run_with_next(k2)
+      Err(e) => {
+        (self.vault.warn_refusal)("self-heal waits, the next key not confirmed kept: " + e)
+        self.self_heal_reissue_pending_boxes_k(finish)
+      }
+    }
+  })
+}
+
+fn ClientCore::self_heal_step_unmoved_k(
+  self : ClientCore,
+  epoch : Int64,
+  my_sk : String,
+  next_key : String,
+  targets : Array[(ClientCore, String, String)],
+  idx : Int,
+  committed : Array[(ClientCore, String)],
+  all_ok : Bool,
+  finish : () -> Unit,
+) -> Unit {
+  if self.account_epoch != epoch {
+    finish()
+    return
+  }
+  if idx >= targets.length() {
+    if all_ok && self.self_heal_can_promote(my_sk, next_key) {
+      self.self_heal_mark_then_promote_k(my_sk, next_key, committed, fn(pr : Result[Unit, String]) -> Unit {
+        match pr {
+          Err(e) => (self.vault.warn_refusal)("self-heal promote failed: " + e)
+          Ok(_) => ()
+        }
+        finish()
+      })
+    } else {
+      for c in self.heal_peer_cores() {
+        c.pair_told(false, true)
+      }
+      finish()
+    }
+    return
+  }
+  let (target_core, ws, label) = targets[idx]
+  target_core.self_heal_put_key_k(ws, label, my_sk, next_key, fn(put : KeyPut) -> Unit {
+    if put != KeyPut::On {
+      self.self_heal_step_unmoved_k(epoch, my_sk, next_key, targets, idx + 1, committed, all_ok && put == KeyPut::Changed, finish)
+      return
+    }
+    committed.push((target_core, ws))
+    let marked = target_core.put_box_reissue_pref(ws, my_sk, next_key)
+    target_core.self_heal_reissue_box_k(ws, my_sk, next_key, fn(_ : Result[Unit, String]) -> Unit {
+      self.self_heal_step_unmoved_k(epoch, my_sk, next_key, targets, idx + 1, committed, all_ok && marked, finish)
+    })
+  })
+}
+
+/// What putting this device's entry on another of its keys came to.
+enum KeyPut {
+  /// The lock names that key now (or did already).
+  On
+  /// The entry was another's or gone by then: nothing written, nothing failed.
+  Changed
+  /// Not known to be written: refused, or its answer lost.
+  Failed
+}
+
+/// This device's entry on the unmoved lock of `ws` put from `from` on `to`, both its own keys.
+fn ClientCore::self_heal_put_key_k(
+  self : ClientCore,
+  ws : String,
+  label : String,
+  from : String,
+  to : String,
+  k : (KeyPut) -> Unit,
+) -> Unit {
+  let sub = self.membership.effective_sub()
+  let already : Array[Bool] = [false]
+  let body_of = fn(st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
+    match lock_state_device_for(st, self.device_id, sub, self.pair_now_secs()) {
+      Some(d) => {
+        if d.sign_key == Some(to) {
+          already[0] = true
+          return Err(protocol::CoreError::{ code: "lock_noop", message: "already rotated" })
+        }
+        if d.sign_key != Some(from) {
+          return Err(protocol::CoreError::{ code: "lock_noop", message: "signer changed" })
+        }
+      }
+      None => return Err(protocol::CoreError::{ code: "lock_noop", message: "device absent" })
+    }
+    Ok(form::Json::Obj([
+      ("id", form::Json::Str(self.device_id)),
+      ("sub", form::Json::Str(sub)),
+      ("kind", form::Json::Str("app")),
+      ("label", form::Json::Str(label)),
+      ("sign_key", form::Json::Str(to)),
+    ]))
+  }
+  self.lock_append_k(self.lock_fence(ws, sub, by_hand=false), "device", body_of, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r {
+      Ok(_) => k(KeyPut::On)
+      Err(e) if e.code == "lock_noop" => k(if already[0] { KeyPut::On } else { KeyPut::Changed })
+      Err(_) => k(KeyPut::Failed)
+    }
+  })
+}
+
+/// Stage the next key and retry pairing with it, once per attempt, when an approver refuses `duplicate_sign_key`: the
+/// one staged already where there is one, the present key left as it is (its replacement is the promotion's alone).
+fn ClientCore::pair_maybe_retry_dup_key(self : ClientCore, y : PairTry) -> Bool {
+  if y.dup_key_retried || self.device_kind != "app" {
+    return false
+  }
+  let (retry_fn, ensure_next) = match (y.dup_key_retry_fn, self.lock_writes.ensure_next_signer) {
+    (Some(f), Some(e)) => (f, e)
+    _ => return false
+  }
+  y.dup_key_retried = true
+  ensure_next(fn(r : Result[String, String]) -> Unit {
+    if !self.pair_current(y) {
+      return
+    }
+    match r {
+      Ok(new_sk) if new_sk.length() > 0 => {
+        pair_drop(y)
+        y.asked.clear()
+        y.credentialed.clear()
+        y.last_ends.clear()
+        y.answering.clear()
+        y.state = "finding"
+        y.error = None
+        y.asking = false
+        self.pair_changed()
+        retry_fn(new_sk)
+      }
+      _ => self.pair_fail(y, pair_ended_text(self.lang, [protocol::CoreError::{ code: "duplicate_sign_key", message: "duplicate_sign_key" }]))
+    }
+  })
+  true
+}

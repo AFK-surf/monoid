@@ -1,0 +1,75 @@
+fn test_whole(s : String) -> Int {
+  match base_codec::json_parse("{\"n\":"+s+"}") { Ok(doc) => station_common::json_int_field(doc,"n").unwrap_or(0); Err(_) => 0 }
+}
+
+/// A Windows display: each set stillfail-screen is asked in `asked`, its scale and size in `now`; `refuse`: every set
+/// answered with an error.
+fn test_win_display(asked : Array[String], views : ScreenViews, now : Array[Int], refuse : Bool = false) -> ScreenResolution {
+  win_display_over(views,"desktop",fn(args : Array[String]) -> Option[base_codec::Json] {
+    if args.length() == 2 {
+      asked.push(args[0]+" "+args[1])
+      if refuse { return Some(base_codec::json_obj([("error",base_codec::json_str("Windows did not take it"))])) }
+      if args[0] == "scale" { now[0] = test_whole(args[1]) } else {
+        let sides = args[1].split("x")
+        now[1] = test_whole(sides[0])
+        now[2] = test_whole(sides[1])
+      }
+    }
+    if args[0] == "scale" {
+      let steps = [base_codec::json_int(100),base_codec::json_int(125),base_codec::json_int(150)]
+      return Some(base_codec::json_obj([("percent",base_codec::json_int(now[0])),("recommended",base_codec::json_int(125)),("steps",base_codec::json_arr(steps))]))
+    }
+    let size = [("width",base_codec::json_int(now[1])),("height",base_codec::json_int(now[2]))]
+    Some(base_codec::json_obj([size[0],size[1],("modes",base_codec::json_arr([base_codec::json_obj(size)]))]))
+  })
+}
+
+test "parity(screen-scale): {t: scale} is read as Node's parseScale reads it, a resolution still as one" {
+  debug_assert(screen_display_ask("{\"t\":\"scale\",\"percent\":150}") is Some(Scale(150)), "150")
+  debug_assert(screen_display_ask("{\"t\":\"scale\",\"percent\":99}") is None, "too small")
+  debug_assert(screen_display_ask("{\"t\":\"scale\",\"percent\":501}") is None, "too large")
+  debug_assert(screen_display_ask("{\"t\":\"scale\",\"percent\":125.5}") is None, "not whole")
+  debug_assert(screen_display_ask("{\"t\":\"scale\",\"percent\":\"150\"}") is None, "not a number")
+  debug_assert(screen_display_ask("{\"t\":\"volume\"}") is None, "another")
+  debug_assert(screen_display_ask("{\"t\":\"resolution\",\"width\":1920,\"height\":1080}") is Some(Size(1920,1080,None)), "a resolution")
+}
+
+test "parity(screen-scale): Windows' scale and resolution told, set, and put back once as the last view ends" {
+  let asked : Array[String] = []
+  let views = ScreenViews::new()
+  let r = test_win_display(asked,views,[125,1920,1080])
+  let told = r.read()
+  debug_assert(told.contains("{\"scale\":{\"percent\":125,\"recommended\":125,\"steps\":[100,125,150]}}"), "the scale told")
+  debug_assert(told.contains("\"resolution\":{\"width\":1920,\"height\":1080,"), "the resolution told")
+  debug_assert(r.take(Scale(150)).contains("\"percent\":150"), "the scale set")
+  let _ = r.take(Scale(100))
+  debug_assert(r.take(Size(1280,720,None)).contains("\"width\":1280,\"height\":720"), "the resolution set")
+  r.put_back()
+  r.put_back()
+  debug_assert(asked == ["scale 150","scale 100","resolution 1280x720","resolution 1920x1080","scale 125"], "the first ones put back, once")
+}
+
+test "parity(screen-scale): kept while another view is open; refused, nothing told and kept for the next end" {
+  let asked : Array[String] = []
+  let views = ScreenViews::new()
+  let now = [125,1920,1080]
+  let reader = ScreenReader::{name:"b",device:"b",client:"",app:"",self_id:""}
+  let r = test_win_display(asked,views,now)
+  let _ = r.take(Scale(150))
+  let other = views.join("desktop",reader,false,false,0L)
+  r.put_back()
+  debug_assert(asked == ["scale 150"], "another view still on it: nothing put back")
+  views.leave(other.id)
+  let refused = test_win_display(asked,views,now,refuse=true)
+  debug_assert(refused.take(Scale(100)) == "", "refused: nothing told")
+  refused.put_back()
+  debug_assert(views.mode_kept("desktop"+SCALE_KEPT), "kept where it was not put back")
+  r.put_back()
+  debug_assert(!views.mode_kept("desktop"+SCALE_KEPT) && now[0] == 125, "put back once taken")
+}
+
+test "parity(screen-scale): a display whose scale is not changed (the Mac's) tells and sets none" {
+  let r = ScreenResolution::{views:ScreenViews::new(),screen:"desktop",scale:None,ask:fn(_f : Array[(String,base_codec::Json)]) -> Option[base_codec::Json] { None }}
+  debug_assert(r.read() == "" && r.take(Scale(150)) == "", "none")
+  debug_assert(screen_scale_state(base_codec::json_obj([("percent",base_codec::json_int(125))])) == "", "not a scale")
+}

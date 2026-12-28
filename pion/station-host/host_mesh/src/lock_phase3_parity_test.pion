@@ -224,7 +224,7 @@ test "phase3 lock-root-out: lost-twice, mutual/circle removal, on/off precedence
   let v_bobo = lrp_viewer(ws, "bobo", "owner", lp_pub_hex(bob_o))
   let builds = DeviceBuilds::new()
   debug_assert(moved_workspace_floor(store, ws, None, now_d, builds) == MOVED_FROM_BUILD, "before ~root floor is MOVED_FROM_BUILD")
-  debug_assert(builds.check_floor_and_record(store, v_bobo, l3_head_with_build(MOVED_FROM_BUILD.to_string()), now) is None, "at MOVED_FROM_BUILD allowed before ~root")
+  debug_assert(builds.check_floor_and_record(store, v_bobo, l3_head_with_build(MOVED_FROM_BUILD.to_string()), now, oldest=0L) is None, "at MOVED_FROM_BUILD allowed before ~root")
 
   // Add r2 for alice while ~root still binds her: GET /lock/person & refusal person show BOTH R and R2.
   let r2_s = lp_seed(1742)
@@ -277,11 +277,11 @@ test "phase3 lock-root-out: lost-twice, mutual/circle removal, on/off precedence
   store.set_person_chains(pc_out)
   let _ = lrp_take_bodies(store, None, [bb_rm1])
   debug_assert(moved_workspace_floor(store, ws, None, now_d, builds) == ROOT_OUT_FROM_BUILD, "after ~root floor rises to ROOT_OUT_FROM_BUILD")
-  match builds.check_floor_and_record(store, v_bobo, l3_head_with_build(MOVED_FROM_BUILD.to_string()), now) {
+  match builds.check_floor_and_record(store, v_bobo, l3_head_with_build(MOVED_FROM_BUILD.to_string()), now, oldest=0L) {
     Some((426, _)) => ()
     _ => debug_assert(false, "core under ROOT_OUT_FROM_BUILD must get 426")
   }
-  debug_assert(builds.check_floor_and_record(store, v_bobo, l3_head_with_build(ROOT_OUT_FROM_BUILD.to_string()), now) is None, "at ROOT_OUT_FROM_BUILD allowed")
+  debug_assert(builds.check_floor_and_record(store, v_bobo, l3_head_with_build(ROOT_OUT_FROM_BUILD.to_string()), now, oldest=0L) is None, "at ROOT_OUT_FROM_BUILD allowed")
   debug_assert(own_person_chains(store, "alice", None, now_d).length() == 2, "once out, both R and R2 still shown")
 
   // Step 2: bobo admits r2 -> own_person_chains shows R2 alone, while GET /lock/logs still retains R.
@@ -425,7 +425,7 @@ test "phase3 lock-heads: pre-moved person-bound logs heads/given parity and LOGS
   debug_assert(store2.needs(now_d, ws=None).length() == LOGS_BEFORE, "exactly LOGS_BEFORE logs needed")
   let builds2 = DeviceBuilds::new()
   debug_assert(moved_workspace_floor(store2, ws, None, now_d, builds2) == MOVED_FROM_BUILD, "LOGS_BEFORE logs keeps MOVED_FROM_BUILD")
-  debug_assert(builds2.check_floor_and_record(store2, v_alice, l3_head_with_build(ROOT_OUT_FROM_BUILD.to_string()), now) is None, "at ROOT_OUT_FROM_BUILD allowed with LOGS_BEFORE")
+  debug_assert(builds2.check_floor_and_record(store2, v_alice, l3_head_with_build(ROOT_OUT_FROM_BUILD.to_string()), now, oldest=0L) is None, "at ROOT_OUT_FROM_BUILD allowed with LOGS_BEFORE")
 
   // Add one more member log -> LOGS_BEFORE + 1 (257) -> floor jumps to LOGS_ANY_FROM_BUILD!
   let last_ms = lp_seed(2999)
@@ -439,13 +439,13 @@ test "phase3 lock-heads: pre-moved person-bound logs heads/given parity and LOGS
   let _ = lrp_take_bodies(store2, None, [b_last])
   debug_assert(store2.needs(now_d, ws=None).length() == LOGS_BEFORE + 1, "LOGS_BEFORE + 1 logs needed")
   debug_assert(moved_workspace_floor(store2, ws, None, now_d, builds2) == LOGS_ANY_FROM_BUILD, "floor jumps to LOGS_ANY_FROM_BUILD")
-  match builds2.check_floor_and_record(store2, v_alice, l3_head_with_build((LOGS_ANY_FROM_BUILD - 1L).to_string()), now) {
+  match builds2.check_floor_and_record(store2, v_alice, l3_head_with_build((LOGS_ANY_FROM_BUILD - 1L).to_string()), now, oldest=0L) {
     Some((426, _)) => ()
     _ => debug_assert(false, "under LOGS_ANY_FROM_BUILD gets 426")
   }
-  debug_assert(builds2.check_floor_and_record(store2, v_alice, l3_head_with_build(LOGS_ANY_FROM_BUILD.to_string()), now) is None, "at LOGS_ANY_FROM_BUILD allowed")
-  debug_assert(builds2.check_floor_and_record(store2, v_alice, l3_head_with_build("0"), now) is None, "dev build 0 allowed")
-  debug_assert(builds2.check_floor_and_record(store2, v_dan, l3_head_with_build((LOGS_ANY_FROM_BUILD - 1L).to_string()), now) is None, "other workspace not blocked")
+  debug_assert(builds2.check_floor_and_record(store2, v_alice, l3_head_with_build(LOGS_ANY_FROM_BUILD.to_string()), now, oldest=0L) is None, "at LOGS_ANY_FROM_BUILD allowed")
+  debug_assert(builds2.check_floor_and_record(store2, v_alice, l3_head_with_build("0"), now, oldest=0L) is None, "dev build 0 allowed")
+  debug_assert(builds2.check_floor_and_record(store2, v_dan, l3_head_with_build((LOGS_ANY_FROM_BUILD - 1L).to_string()), now, oldest=0L) is None, "other workspace not blocked")
 }
 
 test "phase3 lock-moved-joined: joined moved-off with locked home returns left_out=home; prepare_join_workspace gates moved home on vs off" {

@@ -1,0 +1,431 @@
+import "base_codec"
+
+fn value_frame(id : Int64, v : base_codec::Json) -> CoreBusFrame {
+  CoreBusFrame::{ kind: CoreFrameKind::Value(id, from_base(v)), conn: Some(7L), auth_gen: Some(3), vault_gen: None }
+}
+
+/// (test-only) what crossed, as the core's JSON again.
+fn to_base(j : BusJson) -> base_codec::Json {
+  match j {
+    BusJson::RawJson(s, _) => match base_codec::json_parse(s) { base_codec::JsonParseResult::Ok(v) => v; _ => panic("invalid Markdown") }
+    BusJson::Null => base_codec::Json::Null
+    BusJson::Bool(b) => base_codec::Json::Bool(b)
+    BusJson::Num(d, r) => base_codec::Json::Num(d, r)
+    BusJson::Str(s) => base_codec::Json::Str(s)
+    BusJson::Arr(xs) => {
+      let out : Array[base_codec::Json] = []
+      for x in xs { out.push(to_base(x)) }
+      base_codec::Json::Arr(out)
+    }
+    BusJson::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs { out.push((f.0, to_base(f.1))) }
+      base_codec::Json::Obj(out)
+    }
+  }
+}
+
+fn text_of(j : BusJson) -> String {
+  base_codec::json_stringify(to_base(j))
+}
+
+test "a value crosses whole: every kind of JSON, numbers as written, keys in order and twice where said twice" {
+  let text = "{\"a\":[1,2.5,\"x\",null,true,false,{\"b\":{}}],\"big\":12345678901234567890,\"a\":[],\"s\":\"\\u00e9\\n\"}"
+  let j = match base_codec::json_parse(text) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("parse") }
+  let back = text_of(from_base(j))
+  if back != base_codec::json_stringify(j) {
+    panic("crossed as " + back)
+  }
+  match from_base(base_codec::json_str("shared")) {
+    BusJson::Str(s) => if s != "shared" { panic("string") }
+    _ => panic("kind")
+  }
+}
+
+fn marker_of(text : String) -> (Int, Int64, Int64, Int) {
+  match parse_marker(text) {
+    Some(m) => m
+    None => panic("not a marker: " + text)
+  }
+}
+
+test "a marker says its generation, sequence, id and kind, and nothing else is taken for one" {
+  let gen = enable()
+  let m = send(gen, value_frame(42L, base_codec::json_int(1)))
+  let (g, seq, id, tag) = marker_of(m)
+  if g != gen || seq <= 0L || id != 42L || tag != 118 {
+    panic("marker read wrong: " + m)
+  }
+  let d = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Delta(5L, from_base_all([]), Some(4L), true), conn: None, auth_gen: None, vault_gen: None })
+  if marker_of(d).3 != 100 || marker_of(d).1 != seq + 1L {
+    panic("the second frame's marker")
+  }
+  for bad in [
+    "", "{\"id\":1,\"value\":2}", "\u{1}", "\u{1}1:2:3", "\u{1}1:2:3:", "\u{1}1:2:3:x", "\u{1}1:2:3:vv", "\u{1}0:2:3:v",
+    "\u{1}1:0:3:v", "\u{1}01:2:3:v", "\u{1}1:2:-3:v", "\u{1}1:2:3 :v", "\u{1}a:2:3:v", "\u{1}1::3:v", "\u{2}1:2:3:v",
+    "\u{1}1:2:3:v\u{0}", "\u{1}99999999999:2:3:v", "\u{1}1:1234567890123456789:3:v",
+  ] {
+    if parse_marker(bad) is Some(_) {
+      panic("taken for a marker: " + bad)
+    }
+  }
+  disable()
+}
+
+test "take hands back the frame by its marker, the very value the core put in" {
+  let gen = enable()
+  let title = "hello"
+  let shared = base_codec::json_obj([("title", base_codec::json_str(title)), ("n", base_codec::Json::Num(3.0, "3"))])
+  let m = send(gen, value_frame(9L, shared))
+  let (g, seq, _, _) = marker_of(m)
+  match take(g, seq) {
+    Some(f) => {
+      match f.kind {
+        CoreFrameKind::Value(id, v) => {
+          if id != 9L || text_of(v) != "{\"title\":\"hello\",\"n\":3}" {
+            panic("not the same value")
+          }
+          match v {
+            BusJson::Obj(fs) => match fs[0].1 {
+              BusJson::Str(t) => if !physical_equal(t, title) { panic("the string was copied") }
+              _ => panic("title")
+            }
+            _ => panic("object")
+          }
+        }
+        _ => panic("wrong kind")
+      }
+      if f.conn != Some(7L) || f.auth_gen != Some(3) || f.vault_gen is Some(_) {
+        panic("generations")
+      }
+    }
+    None => panic("frame gone")
+  }
+  if take(g, seq) is Some(_) || waiting() != 0 {
+    panic("taken twice")
+  }
+  disable()
+}
+
+test "frames let be are dropped as a later one is taken, and one ahead is left for its own marker" {
+  let gen = enable()
+  let marks : Array[String] = []
+  for i in 0..<10 {
+    marks.push(send(gen, CoreBusFrame::{ kind: CoreFrameKind::Same(i.to_int64()), conn: None, auth_gen: None, vault_gen: None }))
+  }
+  // (taken: 0, then 3, 4 and 9; 1, 2 and 5..8 let be, as receive_supersede or an id nothing holds lets them be)
+  for k in [0, 3] {
+    let (g, s, _, _) = marker_of(marks[k])
+    match take(g, s) {
+      Some(f) => if frame_id(f) != k.to_int64() { panic("out of place at " + k.to_string()) }
+      None => panic("lost " + k.to_string())
+    }
+  }
+  // (one asked ahead of its turn is not there yet: the next is left in place, not dropped)
+  let (g5, s5, _, _) = marker_of(marks[5])
+  let (g4, s4, _, _) = marker_of(marks[4])
+  match take(g4, s4) {
+    Some(f) => if frame_id(f) != 4L { panic("4 out of place") }
+    None => panic("lost 4")
+  }
+  let (g9, s9, _, _) = marker_of(marks[9])
+  match take(g9, s9) {
+    Some(f) => if frame_id(f) != 9L { panic("9 out of place") }
+    None => panic("lost 9")
+  }
+  // (an older one asked after a later was taken is gone, never another's frame)
+  if take(g5, s5) is Some(_) {
+    panic("a dropped frame came back")
+  }
+  if waiting() != 0 {
+    panic("frames left behind: " + waiting().to_string())
+  }
+  disable()
+}
+
+test "a frame of an earlier generation is never taken as one of the next" {
+  let g1 = enable()
+  let old = send(g1, value_frame(1L, base_codec::json_str("old")))
+  let g2 = enable()
+  if g2 == g1 {
+    panic("the same generation twice")
+  }
+  let (og, os, _, _) = marker_of(old)
+  if take(og, os) is Some(_) {
+    panic("an earlier generation's frame taken")
+  }
+  // (one the core said under the old generation as the new one began: dropped, never taken under the new one)
+  let late = send(g1, value_frame(2L, base_codec::json_str("late")))
+  let fresh = send(g2, value_frame(3L, base_codec::json_str("fresh")))
+  let (lg, ls, _, _) = marker_of(late)
+  let (fg, fs, _, _) = marker_of(fresh)
+  if take(lg, ls) is Some(_) {
+    panic("a late frame of the old generation taken")
+  }
+  match take(fg, fs) {
+    Some(f) => if frame_id(f) != 3L { panic("wrong frame") }
+    None => panic("the new generation's frame lost")
+  }
+  disable()
+  if active_gen() != 0 {
+    panic("still on")
+  }
+  let g3 = enable()
+  if active_gen() != g3 || g3 <= g2 {
+    panic("generations go up")
+  }
+  disable()
+}
+
+test "many frames taken back on another thread as they come keep every field, in order" (w : World) {
+  let gen = enable()
+  let frames = 2400
+  let marks : Channel[String] = Channel::new(0)
+  let wrong : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      // (the core's thread: one subtree shared by every frame, as a view's rows kept by reference are)
+      let row = base_codec::json_obj([("title", base_codec::json_str("shared row")), ("tags", base_codec::json_arr([base_codec::json_str("a"), base_codec::json_str("b")]))])
+      for i in 0..<frames {
+        let kind = if i % 3 == 0 {
+          CoreFrameKind::Value(i.to_int64(), from_base(base_codec::json_obj([("i", base_codec::json_int(i)), ("row", row)])))
+        } else if i % 3 == 1 {
+          CoreFrameKind::Delta(i.to_int64(), from_base_all([base_codec::json_obj([("path", base_codec::json_arr([base_codec::json_str("row")])), ("set", row)])]), None, false)
+        } else {
+          CoreFrameKind::Err(i.to_int64(), from_base(base_codec::json_obj([("code", base_codec::json_str("x")), ("message", base_codec::json_str("m" + i.to_string()))])))
+        }
+        let _ = marks.send(send(gen, CoreBusFrame::{ kind, conn: Some(i.to_int64()), auth_gen: Some(i % 5), vault_gen: None }))
+      }
+      marks.close()
+    })
+    // (the UI thread: takes each as its marker comes, while the core still puts more in)
+    let mut seen = 0
+    let mut said = ""
+    while true {
+      match marks.recv() {
+        Some(m) => {
+          let (g, sq, id, _) = marker_of(m)
+          match take(g, sq) {
+            Some(f) => {
+              let i = seen
+              let ok = id == i.to_int64() && f.conn == Some(i.to_int64()) && f.auth_gen == Some(i % 5) &&
+              match f.kind {
+                CoreFrameKind::Value(fid, v) =>
+                i % 3 == 0 && fid == id &&
+                text_of(v) == "{\"i\":" + i.to_string() + ",\"row\":{\"title\":\"shared row\",\"tags\":[\"a\",\"b\"]}}"
+                CoreFrameKind::Delta(fid, ops, None, false) =>
+                i % 3 == 1 && fid == id && ops.length() == 1 &&
+                text_of(ops[0]) == "{\"path\":[\"row\"],\"set\":{\"title\":\"shared row\",\"tags\":[\"a\",\"b\"]}}"
+                CoreFrameKind::Err(fid, e) => i % 3 == 2 && fid == id && text_of(e) == "{\"code\":\"x\",\"message\":\"m" + i.to_string() + "\"}"
+                _ => false
+              }
+              if !ok && said == "" {
+                said = "frame " + i.to_string() + " came wrong"
+              }
+            }
+            None => if said == "" { said = "frame " + seen.to_string() + " lost" }
+          }
+          seen = seen + 1
+        }
+        None => break
+      }
+    }
+    if seen != frames && said == "" {
+      said = "took " + seen.to_string()
+    }
+    let _ = wrong.send(said)
+  })
+  match wrong.recv() {
+    Some(s) => if s != "" { panic(s) }
+    None => panic("nothing said")
+  }
+  if waiting() != 0 {
+    panic("frames left behind")
+  }
+  disable()
+}
+
+test "what the UI was done with waits to be let go of on the core's thread, and is let go of as it drains" {
+  let gen = enable()
+  let m = send(gen, value_frame(1L, base_codec::json_str("x")))
+  let (g, s, _, _) = marker_of(m)
+  match take(g, s) {
+    Some(f) => release(f)
+    None => panic("lost")
+  }
+  if released() != 1 { panic("not kept to be let go of") }
+  drain_trash()
+  if released() != 0 { panic("not let go of") }
+  // (a frame dropped unread waits too, and goes with the next send's)
+  let a = send(gen, value_frame(2L, base_codec::json_str("a")))
+  let b = send(gen, value_frame(3L, base_codec::json_str("b")))
+  let (gb, sb, _, _) = marker_of(b)
+  ignore(a)
+  match take(gb, sb) {
+    Some(f) => release(f)
+    None => panic("lost b")
+  }
+  if released() != 2 { panic("dropped and read: two") }
+  let _ = send(gen, value_frame(4L, base_codec::json_str("c")))
+  if released() != 0 { panic("not let go of as the core sent") }
+  // (with the bus off nothing waits)
+  disable()
+  release(CoreBusFrame::{ kind: CoreFrameKind::Same(1L), conn: None, auth_gen: None, vault_gen: None })
+  if released() != 0 { panic("kept with the bus off") }
+}
+
+test "a frame said under a generation that is no longer the bus's is never queued" {
+  let g1 = enable()
+  disable()
+  let _ = send(g1, value_frame(1L, base_codec::json_str("orphan")))
+  if waiting() != 0 { panic("queued with the bus off") }
+  let g2 = enable()
+  let _ = send(g1, value_frame(2L, base_codec::json_str("old")))
+  if waiting() != 0 { panic("queued under the generation before") }
+  let m = send(g2, value_frame(3L, base_codec::json_str("now")))
+  if waiting() != 1 { panic("the current one not queued") }
+  let (g, s, _, _) = marker_of(m)
+  if take(g, s) is None { panic("lost") }
+  disable()
+}
+
+fn cb_empties() -> base_codec::Json {
+  base_codec::json_obj([
+    ("n", base_codec::json_null()), ("t", base_codec::json_bool(true)), ("f", base_codec::json_bool(false)),
+    ("s", base_codec::json_str("")), ("a", base_codec::json_arr([])), ("o", base_codec::json_obj([])),
+  ])
+}
+
+test "the values every frame shares (null, true, false, an empty string, array and object) cross threads and back unharmed" (w : World) {
+  // (one value of each, the same for every frame that says it)
+  let empties = cb_empties()
+  let once = from_base(empties)
+  let again = from_base(empties)
+  match (once, again) {
+    (BusJson::Obj(xs), BusJson::Obj(ys)) => {
+      for i in 0..<xs.length() {
+        if !physical_equal(xs[i].1, ys[i].1) {
+          panic("made again: " + xs[i].0)
+        }
+      }
+    }
+    _ => panic("kind")
+  }
+  let want = "{\"i\":0,\"m\":{\"n\":null,\"t\":true,\"f\":false,\"s\":\"\",\"a\":[],\"o\":{}},\"attachments\":[],\"quotes\":[]}"
+  let gen = enable()
+  let frames = 1200
+  let marks : Channel[String] = Channel::new(0)
+  let wrong : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      // (the core's thread: each frame says the shared values, and lets go of what the UI was done with as it sends)
+      for i in 0..<frames {
+        let v = base_codec::json_obj([
+          ("i", base_codec::json_int(i)),
+          ("m", cb_empties()),
+          ("attachments", base_codec::json_arr([])),
+          ("quotes", base_codec::json_arr([])),
+        ])
+        let _ = marks.send(send(gen, CoreBusFrame::{ kind: CoreFrameKind::Value(i.to_int64(), from_base(v)), conn: None, auth_gen: None, vault_gen: None }))
+      }
+      drain_trash()
+      marks.close()
+    })
+    // (the UI thread: reads each, then hands it back to be let go of on the core's thread)
+    let mut seen = 0
+    let mut said = ""
+    while true {
+      match marks.recv() {
+        Some(m) => {
+          let (g, sq, _, _) = marker_of(m)
+          match take(g, sq) {
+            Some(f) => {
+              match f.kind {
+                CoreFrameKind::Value(_, v) => {
+                  let text = text_of(v)
+                  let at = "{\"i\":" + seen.to_string() + ","
+                  if !text.starts_with(at) || text.slice(at.length(), text.length()) != want.slice(7, want.length()) {
+                    if said == "" { said = "frame " + seen.to_string() + " came as " + text }
+                  }
+                }
+                _ => if said == "" { said = "kind" }
+              }
+              release(f)
+            }
+            None => if said == "" { said = "frame " + seen.to_string() + " lost" }
+          }
+          seen = seen + 1
+        }
+        None => break
+      }
+    }
+    let _ = wrong.send(if seen != frames && said == "" { "took " + seen.to_string() } else { said })
+  })
+  match wrong.recv() {
+    Some(s) => if s != "" { panic(s) }
+    None => panic("nothing said")
+  }
+  drain_trash()
+  // (the shared values are as they were after every frame let go of them, on either thread)
+  if text_of(from_base(empties)) != "{\"n\":null,\"t\":true,\"f\":false,\"s\":\"\",\"a\":[],\"o\":{}}" {
+    panic("shared values changed")
+  }
+  disable()
+}
+
+test "JSON is read and written on four threads at once, each value its own, with nothing shared between them" (w : World) {
+  let threads = 4
+  let rounds = 400
+  let said : Channel[String] = Channel::new(threads)
+  scope(w, fn(s : Scope) -> Unit {
+    for t in 0..<threads {
+      spawn(s, fn() -> Unit {
+        let mut wrong = ""
+        for r in 0..<rounds {
+          let n = t * 100000 + r
+          // (several objects of the same keys, so a parse keeps them; escapes, CJK and emoji in keys and strings; a
+          // string long enough that a shared builder would be seen half written)
+          let long = "line " + n.to_string() + "\n" + cb_many("长", r % 50) + "😀"
+          let text = "[{\"type\":\"p\",\"text\":\"t" + n.to_string() + "\\n\",\"children\":[]}," +
+          "{\"type\":\"code\",\"text\":\"" + long.replace("\n", "\\n") + "\",\"n\":" + n.to_string() + "}," +
+          "{\"k\\u0065y\":0,\"\":\"\",\"名字\":" + (r % 3).to_string() + ",\"type\":null,\"type\":true}]"
+          let want = "[{\"type\":\"p\",\"text\":\"t" + n.to_string() + "\\n\",\"children\":[]}," +
+          "{\"type\":\"code\",\"text\":\"" + long.replace("\n", "\\n") + "\",\"n\":" + n.to_string() + "}," +
+          "{\"key\":0,\"\":\"\",\"名字\":" + (r % 3).to_string() + ",\"type\":true}]"
+          let got = match base_codec::json_parse(text) {
+            base_codec::JsonParseResult::Ok(v) => base_codec::json_stringify(v)
+            base_codec::JsonParseResult::Err(e) => "refused: " + e
+          }
+          let made = base_codec::json_stringify(base_codec::json_arr([
+            base_codec::json_null(), base_codec::json_bool(r % 2 == 0), base_codec::json_int(n), base_codec::json_num(-0.0),
+            base_codec::json_str(long), base_codec::json_str(""),
+          ]))
+          let made_want = "[null," + (if r % 2 == 0 { "true" } else { "false" }) + "," + n.to_string() + ",0," +
+          base_codec::json_stringify(base_codec::Json::Str(long)) + ",\"\"]"
+          if wrong == "" && got != want {
+            wrong = "thread " + t.to_string() + " round " + r.to_string() + " read " + got
+          }
+          if wrong == "" && made != made_want {
+            wrong = "thread " + t.to_string() + " round " + r.to_string() + " made " + made
+          }
+        }
+        let _ = said.send(wrong)
+      })
+    }
+  })
+  for _ in 0..<threads {
+    match said.recv() {
+      Some(m) => if m != "" { panic(m) }
+      None => panic("a thread said nothing")
+    }
+  }
+}
+
+/// (test-only) `s` said `n` times.
+fn cb_many(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(s)
+  }
+  sb.to_string()
+}

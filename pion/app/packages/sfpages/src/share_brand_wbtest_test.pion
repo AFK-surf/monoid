@@ -1,0 +1,26 @@
+import "sf"
+import "text"
+
+///|
+/// `name` as a picture draws it: its parts, a dot's (drawn in the picture's own colour) in brackets.
+fn parts_of(runs : ((String, Bool) -> text::Run) -> Array[text::Run]) -> String {
+  let said : Array[String] = []
+  let _ = runs(fn(part, dot) {
+    said.push(if dot { "[" + part + "]" } else { part })
+    text::plain(part)
+  })
+  said.join(" ")
+}
+
+///|
+test "a picture to share draws the name of the product it is made in, its dots apart" {
+  sf::set_product("monoid")
+  let monoid = parts_of(product_runs)
+  sf::set_product("still.fail")
+  let still = parts_of(product_runs)
+  sf::set_product("")
+  if monoid != "monoid" { panic("monoid's picture says \{monoid}") }
+  if still != "still [.] fail" { panic("still.fail's picture says \{still}") }
+  let edges = parts_of(fn(part) { name_runs(".a.", part) })
+  if edges != "[.] a [.]" { panic("a dot at an edge says \{edges}") }
+}

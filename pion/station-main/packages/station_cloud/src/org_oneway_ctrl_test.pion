@@ -1,0 +1,82 @@
+import "base_codec"
+
+test "org-oneway-ctrl: parse, persist, overwrite/revoke, fail-closed guards, and zero sync leak" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let base_st = CloudState::{
+    ..sample_cloud_state("ws_a"),
+    org: Some(OrgPolicy::{ id: "org_acme", name: "Acme", managed: true, mode: "agent", allow_external_xshare: false, workspaces: ["ws_a"] }),
+  }
+  match write_state("/oc", base_st, fs) { Ok(_) => (); Err(e) => panic(e) }
+  let store = CloudStore::open("/oc", fs)
+
+  // State frame populates both rosters while filtering self-referential entries.
+  let frame_raw =
+  "{\"type\":\"state\",\"workspace\":\"ws_a\",\"workspace_name\":\"Alpha\",\"name\":\"st1\",\"origin\":\"https://app.still.fail\",\"peers\":[]," +
+  "\"org\":{\"id\":\"org_acme\",\"name\":\"Acme\",\"managed\":true,\"mode\":\"agent\",\"allow_external_xshare\":false,\"workspaces\":[\"ws_a\"]}," +
+  "\"controlled_workspaces\":[" +
+  "{\"workspace\":\"ws_a\",\"workspace_name\":\"Self\",\"peers\":[{\"id\":\"peer_x\",\"name\":\"x\",\"version\":null}]}," +
+  "{\"workspace\":\"ws_b\",\"workspace_name\":\"Beta\",\"peers\":[{\"id\":\"" + test_station_pub + "\",\"name\":\"self\",\"version\":null},{\"id\":\"peer_b\",\"name\":\"st-b\",\"version\":\"1.2.3\"}]}" +
+  "]," +
+  "\"inbound_controllers\":[" +
+  "{\"id\":\"" + test_station_pub + "\",\"name\":\"self\",\"workspace\":\"ws_c\",\"workspace_name\":\"Gamma\"}," +
+  "{\"id\":\"ctrl_a\",\"name\":\"st-a\",\"workspace\":\"ws_a\",\"workspace_name\":\"Alpha\"}," +
+  "{\"id\":\"ctrl_c\",\"name\":\"st-c\",\"workspace\":\"ws_c\",\"workspace_name\":\"Gamma\"}" +
+  "]}"
+  let frame = match base_codec::json_parse(frame_raw) { Ok(j) => j; Err(e) => panic(e) }
+  let _ = apply_frame(store, frame, 1700000000L)
+
+  // Verify fail-closed filtering & zero leak into joined / memberships / full_memberships.
+  let cws = store.controlled_workspaces()
+  assert_true(cws.length() == 1 && cws[0].workspace == "ws_b" && cws[0].workspace_name == "Beta")
+  assert_true(cws[0].peers.length() == 1)
+  assert_true(json_str_or(base_codec::json_get(cws[0].peers[0], "id"), "") == "peer_b")
+
+  let ics = store.inbound_controllers()
+  assert_true(ics.length() == 1 && ics[0].id == "ctrl_c" && ics[0].workspace == "ws_c")
+
+  match store.state {
+    Some(s) => assert_true(s.joined.length() == 0)
+    None => panic("missing state")
+  }
+  assert_true(store.memberships(1700000000.0).length() == 1 && store.memberships(1700000000.0)[0].workspace == "ws_a")
+  assert_true(store.full_memberships(1700000000.0).length() == 1 && store.full_memberships(1700000000.0)[0].workspace == "ws_a")
+
+  // Round-trip via cloud.json preserves both rosters.
+  let reloaded = CloudStore::open("/oc", fs)
+  assert_true(reloaded.controlled_workspaces().length() == 1)
+  assert_true(reloaded.inbound_controllers().length() == 1)
+
+  // Mode != agent, unmanaged org, and removed station return empty rosters (fail-closed).
+  match reloaded.state {
+    Some(s) => {
+      s.org = Some(OrgPolicy::{ id: "org_acme", name: "Acme", managed: true, mode: "compute", allow_external_xshare: false, workspaces: ["ws_a"] })
+      assert_true(reloaded.controlled_workspaces().length() == 0)
+      assert_true(reloaded.inbound_controllers().length() == 0)
+      s.org = None
+      assert_true(reloaded.controlled_workspaces().length() == 0)
+      assert_true(reloaded.inbound_controllers().length() == 0)
+      s.org = Some(OrgPolicy::{ id: "org_acme", name: "Acme", managed: true, mode: "agent", allow_external_xshare: false, workspaces: ["ws_a"] })
+      s.removed_at = Some(1700000010L)
+      assert_true(reloaded.controlled_workspaces().length() == 0)
+      assert_true(reloaded.inbound_controllers().length() == 0)
+    }
+    None => panic("missing reloaded state")
+  }
+
+  // New state frame omitting controlled_workspaces / inbound_controllers completely clears them (revocation).
+  let revoke_raw =
+  "{\"type\":\"state\",\"workspace\":\"ws_a\",\"workspace_name\":\"Alpha\",\"name\":\"st1\",\"origin\":\"https://app.still.fail\",\"peers\":[]," +
+  "\"org\":{\"id\":\"org_acme\",\"name\":\"Acme\",\"managed\":true,\"mode\":\"agent\",\"allow_external_xshare\":false,\"workspaces\":[\"ws_a\"]}}"
+  let revoke_frame = match base_codec::json_parse(revoke_raw) { Ok(j) => j; Err(e) => panic(e) }
+  let _ = apply_frame(store, revoke_frame, 1700000020L)
+  assert_true(store.controlled_workspaces().length() == 0)
+  assert_true(store.inbound_controllers().length() == 0)
+  match store.state {
+    Some(s) => {
+      assert_true(s.controlled_workspaces.length() == 0)
+      assert_true(s.inbound_controllers.length() == 0)
+    }
+    None => panic("missing state after revoke")
+  }
+}

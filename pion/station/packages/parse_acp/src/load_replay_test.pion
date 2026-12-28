@@ -302,6 +302,21 @@ test "parse_acp: agy Verification Required is classified as auth failure even un
     Some("rate_limit"),
     "notice third-party quota reached",
   )
+  for said in [
+    "⚠ Your usage limit has been reached. Contact your administrator to enable overages.",
+    "Checked the build log.\n⚠ Your usage limit has been reached. Contact your administrator to enable overages.\n",
+    "Checked the build log.\n⚠ Quota pool exhausted. Contact your administrator to enable overages.",
+    "Checked the build log.\n⚠ Quota pool exhausted. Contact your administrator to enable overages. Resets in 168h0m0s.",
+  ] {
+    lr_assert_opt_eq(notice_failure(said), Some("rate_limit"), "notice Team plan limit")
+  }
+  for said in [
+    "It said: Contact your administrator to enable overages.",
+    "Its warning, for the docs:\n⚠ Example: Contact your administrator to enable overages.",
+  ] {
+    lr_assert_opt_eq(notice_failure(said), None,
+      "the model's own words are no notice")
+  }
   lr_assert_opt_eq(
     notice_failure("⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use."),
     Some("refused"),
@@ -400,4 +415,74 @@ test "parse_acp: slow ghost history replay past 5s still emits loadReplay, and r
   let end2_types = lr_types_of(end2.events)
   lr_assert(!lr_has_type(end2_types, "loadReplay"), "no second loadReplay")
   lr_assert(lr_has_type(end2_types, "turnEnded"), "second prompt ends turn")
+}
+
+test "parse_acp: agy closed account notice with its appeal link fails the turn on its account" {
+  let said = "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\n\nSubmit Appeal: https://antigravity.google.com/appeal\n"
+  lr_assert_opt_eq(notice_failure(said), Some("auth"), "closed account notice")
+  lr_assert_opt_eq(notice_failure("Read the logs.\n" + said), Some("auth"), "closed account notice after text")
+  lr_assert(
+    notice_message(said) == "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product. Submit Appeal: https://antigravity.google.com/appeal",
+    "closed account message is the notice and its link",
+  )
+  lr_assert(notice_message("partial\n⚠ Verification Required\n") == "⚠ Verification Required", "other notices keep their last line")
+  let one_line = "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product. Submit Appeal: https://antigravity.google.com/appeal"
+  lr_assert_opt_eq(agy_closed_notice(said), Some(one_line), "agy_closed_notice: the notice and its link")
+  lr_assert_opt_eq(agy_closed_notice(said + "\nThen I fixed the test."), Some(one_line), "agy_closed_notice: anywhere in what agy -p said")
+  lr_assert_opt_eq(
+    agy_closed_notice("Error: This service has been disabled in this account for violation of Terms of Service."),
+    Some("Error: This service has been disabled in this account for violation of Terms of Service."),
+    "agy_closed_notice: without its warning sign",
+  )
+  lr_assert_opt_eq(agy_closed_notice("OK"), None, "agy_closed_notice: a turn's answer")
+  lr_assert_opt_eq(notice_failure(said + "\nThen I fixed the test."), None, "model text after the notice is the model's")
+  lr_assert_opt_eq(
+    notice_failure("⚠ This service has been disabled in this account for violation of Terms of Service.\nsomething else"),
+    None,
+    "only the appeal link may follow the notice",
+  )
+}
+
+test "parse_acp: agy HTTP 400 INVALID_ARGUMENT notice fails the turn instead of completing silently" {
+  let multi = "⚠ INVALID_ARGUMENT (code 400): * GenerateContentRequest.tools[0].function_declarations[49].parameters.properties[quota].enum[0]: cannot be empty\n* GenerateContentRequest.tools[0].function_declarations[50].parameters.properties[timeout].enum[0]: cannot be empty\n"
+  lr_assert_opt_eq(notice_failure("\n" + multi), Some("other"), "multi-line tool schema invalid argument stays other")
+  lr_assert_opt_eq(notice_failure("Checked the tools.\n" + multi), Some("other"), "multi-line invalid argument after text")
+  let want_msg = "⚠ INVALID_ARGUMENT (code 400): * GenerateContentRequest.tools[0].function_declarations[49].parameters.properties[quota].enum[0]: cannot be empty\n* GenerateContentRequest.tools[0].function_declarations[50].parameters.properties[timeout].enum[0]: cannot be empty"
+  lr_assert(notice_message("Checked the tools.\n" + multi) == want_msg, "notice_message keeps full invalid argument notice: " + notice_message("Checked the tools.\n" + multi))
+  lr_assert_opt_eq(notice_failure("⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument."), Some("other"), "single-line invalid argument")
+  lr_assert_opt_eq(notice_failure("⚠\u{fe0f} INVALID_ARGUMENT (code 400): Request contains an invalid argument."), Some("other"), "VS16 invalid argument")
+  lr_assert_opt_eq(notice_failure("⚠ INVALID_ARGUMENT (code 400): Prompt is too long: exceeds maximum context length."), Some("context"), "context-length invalid argument classifies as context")
+  lr_assert_opt_eq(notice_failure(multi + "\nThen I fixed the schema."), None, "trailing model prose is not a notice")
+  lr_assert_opt_eq(notice_failure("⚠ INVALID_ARGUMENT (code 400): bad schema\nsomething else"), None, "only bullet lines may follow invalid argument")
+  lr_assert_opt_eq(notice_failure("I saw ⚠ INVALID_ARGUMENT (code 400): in the log."), None, "mid-line mention is not a notice")
+
+  // End-to-end Session::line_with: agy streams multi-line INVALID_ARGUMENT and returns end_turn -> failed outcome.
+  let now = fn() -> Double { 1000.0 }
+  let s = Session::new("agy", true)
+  s.session = js_json::utf16_units("conv-400")
+  s.opened(resumed=false)
+  let _ = s.prompted(js_json::utf16_units("prompt:p1"), js_json::utf16_units("hi"), now=Some(now))
+  let _ = s.line_with(
+    lr_j("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"conv-400\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"\\n\\u26a0 INVALID_ARGUMENT (code 400): * GenerateContentRequest.tools[0].function_declarations[49].parameters.properties[role].enum[0]: cannot be empty\\n* GenerateContentRequest.tools[0].function_declarations[50].parameters.properties[role].enum[0]: cannot be empty\\n\"}}}}"),
+    now,
+    lr_fmt_num,
+  )
+  let ended = s.line_with(
+    lr_j("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:p1\",\"result\":{\"stopReason\":\"end_turn\"}}"),
+    now,
+    lr_fmt_num,
+  )
+  let mut saw_failed = false
+  for i in 0..<ended.events.length() {
+    let ev = ended.events[i]
+    if live_wire::is_str(ev.get("type"), "turnEnded") {
+      let out = ev.get("outcome")
+      lr_assert(live_wire::is_str(live_wire::field(out, "kind"), "failed"), "turnEnded kind is failed")
+      lr_assert(live_wire::is_str(live_wire::field(out, "reason"), "other"), "turnEnded reason is other")
+      let msg = live_wire::str(live_wire::field(out, "message")).unwrap_or("")
+      lr_assert(msg.starts_with("⚠ INVALID_ARGUMENT (code 400): * GenerateContentRequest.tools[0]") && msg.contains("function_declarations[50]"), "turnEnded preserves full bullet list: " + msg)
+      saw_failed = true
+    }
+  }
+  lr_assert(saw_failed, "saw failed turnEnded event")
 }

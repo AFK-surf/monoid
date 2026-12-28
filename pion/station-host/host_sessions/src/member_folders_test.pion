@@ -1,0 +1,65 @@
+import "base_codec" as b
+import "host_mesh"
+import "sql_db"
+import "station_sys"
+
+test "personal folders: offline migration and tombstone cleanup survive replay" (w : World) {
+  station_sys::set_world(w)
+  let db = events_db(scratch("folder-records"))
+  let id = legacy_folder_id("设计📚")
+  if id != "p_c5265a7230ed" { panic(id) }
+  let key = b::json_str("home")
+  let at = b::json_int64(4L)
+  let nil = b::json_null()
+  let top = folder_pin_event(key,at,nil)
+  let inner = folder_pin_event(key,at,b::json_str(id))
+  let off = folder_pin_event(key,nil,nil)
+  if !b::json_eq(prop(top,"pinned"),b::json_bool(true)) || !b::json_eq(prop(top,"at"),at) { panic("top pin") }
+  for event in [inner,off] {
+    if !b::json_eq(prop(event,"pinned"),b::json_bool(false)) || !b::json_eq(prop(event,"at"),nil) { panic("legacy pin leak") }
+  }
+  if !b::json_eq(prop(inner,"folderAt"),at) || !b::json_eq(prop(off,"folder"),nil) { panic("folder event") }
+  let inbox = host_mesh::PlaneInbox::new()
+  let ask = move_ask(inbox,1L,"/folders/migrate-from-projects",body="{\"singleMember\":true}")
+  let email = b::json_str(ask.viewer.email)
+  let keys = [b::json_str(ask.viewer.workspace),b::json_str(ask.viewer.sub)]
+  let pins : Array[b::Json] = []
+  let live = b::json_obj([("id",b::json_str(id)),("name",b::json_str("设计📚")),("prompt",b::json_str("Write plainly.")),("refs",b::json_arr([b::json_str("https://example.com/guide")])),("updatedAt",b::json_int64(9L)),("rev",b::json_int64(1L))])
+  let gone = b::json_obj([("id",b::json_str(id)),("gone",b::json_bool(true)),("updatedAt",b::json_int64(1L)),("rev",b::json_int64(1L))])
+  let wrap = fn(v : b::Json) { b::json_obj([("folders",b::json_obj([(id,v)]))]) }
+  let check = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let _ = t.run("UPDATE threads SET project=?1",[b::json_str("设计📚")])?
+    let _ = t.run("INSERT INTO pins(viewer,session,at) VALUES(?1,'home',4)",[email])?
+    let _ = t.run("UPDATE threads SET project='Private' WHERE id=2",[])?
+    let foreign = move_ask(inbox,3L,"/sessions/batch-pin",body="{\"items\":[{\"session\":\"there\",\"pinned\":true}]}")
+    guard batch_pin(t,foreign,[]) is Err(e) && e.code == -404 else { panic("cross-workspace batch") }
+    let migrated = migrate_folders(t,ask,keys,pins)?
+    if b::json_stringify(migrated).contains("Private") { panic("cross-workspace discovery") }
+    let _ = migrate_folders(t,ask,keys,pins)?
+    if pins.length() != 1 || field(pins[0],"folder") != id || record_at(live) != 9L || json_count(prop(pins[0],"folderAt"),1L) != Some(4L) { panic(b::json_stringify(b::json_arr(pins))) }
+    let undo = move_ask(inbox,2L,"/sessions/batch-pin",body="{\"items\":[{\"session\":\"home\",\"pinned\":false,\"expectFolder\":null}]}")
+    let result = batch_pin(t,undo,[])?
+    if json_count(prop(result,"skipped"),0L) != Some(1L) { panic("undo overwrote a newer move") }
+    let _ = save_folders(t,keys,email,ask.viewer.home,wrap(live),pins)?
+    let _ = t.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES('r1','home','message',1,2,'completed','all_done')",[])?
+    if initial_folder_instructions(t,"home",ask.viewer.workspace).is_some() { panic("move injected a prompt") }
+    let _ = t.run("INSERT INTO session_creators(session_key,email_lower,sub,initial_folder) VALUES('home',?1,?2,?3)",[email,keys[1],b::json_str(id)])?
+    guard initial_folder_instructions(t,"home",ask.viewer.workspace) is Some(text) && text.contains("Write plainly.") && text.contains("https://example.com/guide") else { panic("missing launch context") }
+    guard t.first("SELECT ws FROM sessions WHERE key='home'",[]) is Ok(Some(row)) && launch_folder_text(t,"","home",row,Some(ask.viewer.workspace)).contains("Write plainly.") else { panic("null workspace prompt") }
+    let _ = t.run("INSERT INTO pins(viewer,session,at,folder) VALUES(?1,'there',4,?2)",[email,b::json_str(id)])?
+    let _ = t.run("INSERT INTO preset_projects(workspace,sub,json) VALUES(?1,?2,?3)",[keys[0],keys[1],b::json_str("{\"preset\":{\"project\":null,\"folder\":\"" + id + "\",\"rev\":1,\"at\":5}}")])?
+    let chosen : Array[String] = []
+    if resolve_initial_project(t,Some(ask.viewer.workspace),None,b::json_obj([]),"preset",ask.viewer.sub,use_folder=fn(fid) { chosen.push(fid) }) != Ok(None) || chosen != [id] { panic("preset did not select folder") }
+    let _ = save_folders(t,keys,email,ask.viewer.home,wrap(gone),pins)?
+    let (final_doc,changed) = save_folders(t,keys,email,ask.viewer.home,wrap(live),pins)?
+    guard t.first("SELECT folder FROM pins WHERE session='there'",[]) is Ok(Some(kept)) && text_column(kept,"folder") == id else { panic("deleted another workspace pin") }
+    if changed || pins.length() != 2 || !is_gone_record(prop(prop(final_doc,"folders"),id)) { panic("folder revived") }
+    let _ = t.run("DELETE FROM folder_migrations",[])?
+    let _ = t.run("UPDATE threads SET project='bad' || char(128)",[])?
+    let invalid = migrate_folders(t,ask,keys,[])?
+    if b::json_stringify(invalid).contains("bad") { panic("invalid project") }
+    Ok(())
+  })
+  if let Err(e) = check { panic(e.message) }
+  db.close()
+}

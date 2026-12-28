@@ -5,7 +5,7 @@
 // libc's (open, read, close and access: "to allow for libraries that override open/read/close", its issue #713).
 // Android's seccomp filter for apps does not take all of them: x86_64 has SYS_open and SYS_access, bionic itself
 // calls openat and faccessat, and a raw access(2) killed kitdemo on CI's x86_64 emulator as mimalloc counted the NUMA
-// nodes from the GL thread ("Fatal signal 31 (SIGSYS), code 1 (SYS_SECCOMP), syscall 21", mbui-host-android run
+// nodes from the GL thread ("Fatal signal 31 (SIGSYS), code 1 (SYS_SECCOMP), syscall 21", an Android host run
 // 42940454386). arm64 never had SYS_open or SYS_access, so it took libc's all along. Without the names here,
 // prim.c takes libc's on every ABI (open, read, close, access), and its stubs for the rest: the current thread's
 // NUMA node 0 (SYS_getcpu; asked only where more than one node shows) and no NUMA binding of huge OS pages

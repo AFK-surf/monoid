@@ -8,10 +8,10 @@
 // 4,000 UTF-16 units, a finite number, a `{list}` of at most 100 strings, or a code itself (at most 4 deep, valid by the
 // same rules). A client given one that is not says the station's text as before.
 //
-// How a client shows a notice of a key (external or reportable, the profile it opens, the software it updates, its
-// pill's own words) is client/i18n/notice-codes.json; a nested reason's software and pill there are its notice's only
-// when it is the `why` of a `station.notice.cannotStartWhy` (station.updates.codexMissingHostChat makes that Codex's to
-// repair).
+// How a client shows a notice of a key (external or reportable, the profile it opens, the software it updates, the
+// words it says it with) is client/i18n/notice-codes.json; a nested reason's software and words there are its notice's
+// only when it is the `why` of a `station.notice.cannotStartWhy` (station.updates.codexMissingHostChat makes that Codex's
+// to repair).
 
 /// A value a code's words take: a language-neutral one (a name, a path, a URL, a quote of a third party's words), a
 /// number (said in the reader's number form), a code (the station's own words, said first in the reader's language),

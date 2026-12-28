@@ -31,14 +31,16 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 libc = "0.2"
 
 [patch.crates-io]
-noq-proto = { git = "https://github.com/zzj3720/noq", rev = "ec345e728cbdc6bd55dd41840fddadfc71d64a9c" }
+noq-proto = { git = "https://github.com/zzj3720/noq", rev = "095870188dff0b36cf9436f006208c920406eb01" }
 noq-udp = { path = "../../../vendor/noq-udp" }
 netwatch = { path = "../../../vendor/netwatch" }
-iroh = { git = "https://github.com/zzj3720/iroh", rev = "101e686973793e9387c75ee31d03a6a8614b15e5" }
-iroh-relay = { git = "https://github.com/zzj3720/iroh", rev = "101e686973793e9387c75ee31d03a6a8614b15e5" }
+iroh = { git = "https://github.com/zzj3720/iroh", rev = "5c69e69c14e2d07a425eb6ac1880eadc0b84322a" }
+iroh-relay = { git = "https://github.com/zzj3720/iroh", rev = "5c69e69c14e2d07a425eb6ac1880eadc0b84322a" }
 
+# (every desktop app carries it: with thin LTO it was 8.3 MB, 5.2 with fat and one unit, 2026-12-24)
 [profile.release]
 opt-level = "s"
-lto = "thin"
+lto = "fat"
+codegen-units = 1
 strip = true
 panic = "abort"

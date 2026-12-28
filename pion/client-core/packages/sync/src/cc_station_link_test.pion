@@ -6,6 +6,7 @@
 // `chat.dismissMoveFailed` on the list as on the chat's page.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "sql"
 import "store"
@@ -82,7 +83,7 @@ test "link: a side too old kept of a link its stream said nothing of yet: the ch
   let core = lt_core(rt, st)
   // (known of the host's link alone, `told: false`, answered 426 as its stream opened: the chat's own `link` with
   // what is kept of why, `cause` and `old`)
-  core.station_links.set(DL_ST, StationLinkSeen::{ state: "error", last: None, cause: None, message: Some("client too old"), old: Some("app"), retrying: false, told: false, misses: 1, retry_at: None, down_at: None })
+  core.station_links.set(DL_ST, StationLinkSeen::{ state: "error", last: None, cause: None, message: Some("client too old"), old: Some("app"), retrying: false, told: false, misses: 1, retry_at: None, down_at: None, let_go: false, net_only: false, late: 0, opening: false })
   let shown = lt_chat(core, 1)
   lt_must(shown.contains("\"old\":\"app\""), "which side is too old on the chat's link: " + shown)
 }
@@ -125,7 +126,7 @@ test "link: coming back, refused for a lock with its words, then up: the chat, t
   ev.link.woken()
   core.note_station_link(DL_ST, ConnectionState::Connecting)
   let tried = lt_chat(core, 8)
-  lt_must(tried.contains("\"link\":{\"state\":\"connecting\",\"message\":\"" + words + "\",\"retrying\":true}") && tried.contains("\"offline\":true"), "tried again: " + tried)
+  lt_must(tried.contains("\"link\":{\"state\":\"connecting\",\"message\":\"" + words + "\",\"retrying\":true,\"cause\":\"lock\"}") && tried.contains("\"offline\":true"), "tried again: " + tried)
   lt_must(tried.contains("\"connection\":{\"tone\":\"busy\""), "said coming back: " + tried)
   let tried_page = lt_station(core, 12)
   lt_must(tried_page.contains("\"link\":{\"state\":\"connecting\",\"message\":\"" + words + "\",\"retrying\":true}"), "the station's page turning its 重试: " + tried_page)
@@ -213,15 +214,49 @@ test "chats: a row whose chat's move failed says so till let be, on the list as 
   lt_must(lt_page(core, 18, row_topic).contains("\"error\":\"refused\",\"at\":6000}"), "chatRow newer failure said again")
 }
 
-test "chats grouped by project: each group's row whose chat's move failed says so, as the days' rows do" {
+test "a chat this device made is let be, moved and stopped by its real session, whatever key its page keeps" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sim = SimAccountDb::new(rt)
+  sim.user_version = Some(store::schema_version())
+  let db = match sql::Sql::open(sim.sh, "acct-made-move") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(_) => panic("open failed") }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
+  let _ = store::upsert_workspace(core.db, CH_WS, "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}")
+  let at = ch_st("st1")
+  core.attach_station_transport(at, st.transport())
+  match core.local_outbox.ask_new_chat(rt, "new:mk-9", base_codec::json_obj([("runtime", base_codec::json_str("claude"))]), 1L, at) { Ok(_) => (); Err(e) => panic(e) }
+  let _ = rt.run_ready()
+  st.answer("POST", "/sessions", 200, "{\"key\":\"c-made-9\",\"thread\":{\"id\":9}}")
+  let _ = rt.run_ready()
+  let said = dl_call(core, 1, "chat.dismissMoveFailed", "{\"station\":\"" + at + "\",\"session\":\"new:mk-9\",\"at\":5000}")
+  lt_must(said == "{\"id\":1,\"ok\":null}", "let be: " + said)
+  let kept = match store::get_meta(core.db, "moveFailedDismissed") { sql::SqlResult::Ok(Some(v)) => v; _ => "" }
+  lt_must(kept.contains("\"c-made-9\"") && !kept.contains("new:"), "kept under the session the station fails: " + kept)
+  ch_overview(core, "st1", "{\"features\":[\"stationMove\",\"lightMove\"],\"move\":{\"offered\":true}}")
+  let _ = core.handle_wire("{\"id\":2,\"call\":\"move.start\",\"params\":{\"station\":\"" + at + "\",\"module\":\"chats\",\"item\":\"new:mk-9\",\"to\":\"st2\",\"files\":\"without\"}}")
+  let _ = rt.run_ready()
+  let moved = st.body_of("POST", "/move")
+  lt_must(moved.contains("c-made-9") && !moved.contains("new:"), "moved: " + moved)
+  let _ = core.handle_wire("{\"id\":3,\"call\":\"move.stop\",\"params\":{\"station\":\"" + at + "\",\"item\":\"new:mk-9\"}}")
+  let _ = rt.run_ready()
+  let stopped = st.body_of("POST", "/move/stop")
+  lt_must(stopped.contains("c-made-9") && !stopped.contains("new:"), "stopped: " + stopped)
+}
+
+test "chats grouped as the Arc sidebar: a row whose chat's move failed says so, as the days' rows do" {
   let rt = effect::Runtime::new()
   let st = FileStation::new()
   let core = lt_core(rt, st)
   let overview = "{\"id\":\"st1\",\"name\":\"Tokyo\",\"move\":{\"chats\":[],\"failed\":[{\"sessions\":[\"k-1\"],\"to\":\"st2\",\"toName\":\"Pine\",\"error\":\"refused\",\"at\":5000}]}}"
   let _ = store::upsert_station_doc(core.db, DL_ST, "overview", overview, confirmed=Some(1000L))
   let failed = "\"moveFailed\":{\"to\":\"st2\",\"toName\":\"Pine\",\"error\":\"refused\",\"at\":5000}"
-  let grouped = lt_page(core, 1, "{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"project\"}")
-  lt_must(grouped.contains("\"days\":[]") && grouped.contains("\"groups\":[{\"key\":\"unclassified\""), "grouped: " + grouped)
+  let _ = core.handle_wire("{\"id\":90,\"call\":\"chats.window\",\"params\":{\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\",\"rows\":20}}")
+  let grouped = lt_page(core, 1, "{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"}")
+  lt_must(grouped.contains("\"groups\":["), "grouped: " + grouped)
   lt_must(grouped.contains(failed), "its group's row says its move failed: " + grouped)
   // (the station's words beside its rows, as by time)
   lt_must(grouped.contains("\"stations\":[{\"station\":\"" + DL_ST + "\""), "its stations: " + grouped)
@@ -254,9 +289,9 @@ test "chats overview ticks reuse already dressed rows and read only the header" 
   let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(OPS_WS))] }
   let first = ch_topic(core, 1, "{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\"}")
   lt_must(base_codec::json_stringify(first).contains("move refused"), "first list marks the failed move")
-  let read = fn() -> base_codec::Json {
+  let read = fn() -> core_bus::TypedChatsView {
     match core.answer_chats_topic(1L, topic, core.own_topic_host(), changed_keys=Some([]), header_only=true) {
-      Some(protocol::CoreEvent::Value(_, value, _)) => value
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(value))) => value
       _ => panic("no chats value")
     }
   }
@@ -266,17 +301,17 @@ test "chats overview ticks reuse already dressed rows and read only the header" 
     sim_db.ran.clear()
     core.rows_memo.reset_counters()
     let now = read()
-    lt_must(physical_equal(ch_at(before, ["days"]), ch_at(now, ["days"])), "volatile overview preserves the exact decorated days")
+    lt_must(physical_equal(before.days, now.days), "volatile overview preserves the exact decorated days")
     lt_must(core.rows_memo.rows_made == 0 && core.rows_memo.json_reads == 0, "volatile overview makes and reads zero row payloads")
     lt_must(!sim_db.ran.join("\n").contains("FROM chat ") && !sim_db.ran.join("\n").contains("FROM meta"), "header skips chat SQL and move dismissal reads")
-    lt_must(protocol::json_equal(ch_at(now, ["glyph", "running"]), base_codec::json_int(tick)), "header shows the current running count")
-    lt_must((ch_at(now, ["projects"]) is base_codec::Json::Bool(true)) == (tick >= 3), "header reflects project availability")
+    lt_must(match now.glyph { Some(g) => g.running == Some(tick.to_int64()); None => false }, "header shows the current running count")
+    lt_must((now.projects == Some(true)) == (tick >= 3), "header reflects project availability")
   }
   commit(overview(5, "[\"U1\"]", "null"))
   let moved = read()
-  lt_must(!base_codec::json_stringify(moved).contains("move refused"), "move changes still update the visible row")
+  lt_must(!core_bus::chats_view_to_json(moved).contains("move refused"), "move changes still update the visible row")
   commit(overview(5, "[\"U1\",\"U2\"]", "null"))
-  lt_must(!physical_equal(ch_at(moved, ["days"]), ch_at(read(), ["days"])), "Slack viewer changes invalidate the rows")
+  lt_must(!physical_equal(moved.days, read().days), "Slack viewer changes invalidate the rows")
   let clock = [0L]
   let now = fn() -> Int64 { clock[0] += 60L; clock[0] }
   let header = ChatListWork::new(now)

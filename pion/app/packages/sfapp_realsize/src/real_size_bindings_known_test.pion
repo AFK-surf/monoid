@@ -10,7 +10,7 @@
 
 // Raised once, 2026-11-17: 小屏 Home's list no longer opens under what is left up long (moved into 待处理, sfdesk
 // open_jobs.mbt): a change of the chats' list (chats/down, card, archived) runs the bindings of the rows of a screen more
-// of chats shown in their place; what is left up long changing (longJobs/job) runs none on Home.
+// of chats shown in their place; what is left up long changing (longJobs summary/job) runs none on Home.
 
 // Added 2026-11-20: an account's trouble giving a link to open (fixture_open.mbt settings-profile-verify: Google asking
 // an Antigravity CLI account to be verified), a new screen holding the profile and its station as 额度查询失败's does, at
@@ -44,8 +44,8 @@
 // came now its bindings, each told only as what it reads changes (an agent, a job, what the chat holds: computeds).
 // Added 2026-11-16: wide place-profiles opens on 概览 (sfpages profiles_overview.mbt): a quota change runs its two
 // charts' shapes bindings (2), and profiles/down mounts the broken accounts' 需处理 rows (224).
-// Brought down 2026-11-16: a station's page reads its station narrowed to what each part shows (sfpages
-// station_node.mbt's station_narrowed), a dial its own (sf quota_node.mbt): a change of the station none of the page
+// Brought down 2026-11-16: a station's page reads its station narrowed to what each part shows (the
+// computeds of sfpages' station_node), a dial its own (sf quota_node.mbt): a change of the station none of the page
 // shows runs none of it (83 phone, 90 wide, now 0), its machine's first meter only that dial (90 to 13); 概览 works
 // out what it lists once (profiles_overview.mbt): a quota leaving its pools as they were runs none (2 to 0), accounts
 // going down the 需处理 rows they bring (224 to 156). Held by page_fanout_wbtest.mbt.
@@ -60,7 +60,7 @@
 // screen (sfpages stations_list.mbt, profiles_list.mbt): what their old views built is made now, counted as the tree's.
 // Added 2026-11-16: 已归档 made once as nodes (sfpages archive_node.mbt; the wide sidebar's lane, sfdesk
 // archive_side_node.mbt), each block held by its own computed: a change of the archive runs those of the blocks it
-// reaches and the rows that come or go, where the old view built the list again uncounted; each row's keys mbui's
+// reaches and the rows that come or go, where the old view built the list again uncounted; each row's keys Invar's
 // headless buttons (taking a press and the focus by whether they may) and where and when it was archived read out as
 // how (`how`).
 // 概览's pools the core's `profilesOverview` since (sfpages profiles_overview.mbt), a station down tells them apart:
@@ -89,5 +89,14 @@
 // hover grounds over its buttons and capsules, counted now that the page made as nodes is the test channel's).
 // Written again 2026-11-22: a station's 资源 says what the machine is over its dials (station_node.mbt): on a phone
 // its screens are out of view and their change runs no bindings (rows taken out).
+// Raised once, 2026-12-22: a station's software row places a `common.cancel` `software_action_node` beside its
+// progress bar while `updating` on non-station items (sfpages station_node.pion software_end_node), adding 9 reactive
+// bindings on `station/updating` for the 12 `settings-station-*` screens that hold it (wide 14 to 23, phone 13 to 22).
+// Raised once, 2026-12-22: legacy desktop 待处理 rows keep 忽略 visible at rest on clearable items and the legacy rail
+// bell dot computes `bell_tone`, so `wide home-shared-bell workspaceMarks/card` mounts the dismiss button bindings and
+// refreshes the bell tone when a new card arrives (41 to 51).
+// Brought down 2026-12-24: `TypedView::Station` strips `automaticDecisions` and `station_node.pion` /
+// `station_move_node.pion` read per-slice `signals::computed` values, so `station/modelToggle` (85 rows: 17/9/8 to 0)
+// and `station/decided` (16 rows: 1/2/3 to 0) no longer wake unrelated bindings; those 101 zeroed rows are removed.
 ///|
 // moved to 00_init_order_test.pion: real_size_bindings_known

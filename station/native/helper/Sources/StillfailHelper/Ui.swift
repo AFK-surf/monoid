@@ -9,9 +9,11 @@ enum Ui {
   static let limit: TimeInterval = 60
 
   /// One agent-desktop command: its exit status and what it printed (one JSON envelope).
-  static func run(_ arguments: [String]) -> [String: Any] {
-    guard let executable = Bundle.main.url(forAuxiliaryExecutable: "agent-desktop") else {
-      return ["error": "this still.fail Helper carries no agent-desktop", "code": "missing"]
+  static func run(
+    _ arguments: [String], executable: URL? = Bundle.main.url(forAuxiliaryExecutable: "agent-desktop"), limit: TimeInterval = Ui.limit
+  ) -> [String: Any] {
+    guard let executable else {
+      return ["error": "this \(Product.name) Helper carries no agent-desktop", "code": "missing"]
     }
     let process = Process()
     process.executableURL = executable
@@ -26,7 +28,7 @@ enum Ui {
       return ["error": "agent-desktop did not start: \(error)", "code": "start"]
     }
     let ending = DispatchWorkItem { if process.isRunning { process.terminate() } }
-    DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: ending)
+    Deadlines.queue.asyncAfter(deadline: .now() + limit, execute: ending)
     // Read to its end before waiting: a long tree fills the pipe otherwise.
     let data = out.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()

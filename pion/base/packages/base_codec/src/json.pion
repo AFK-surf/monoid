@@ -1,5 +1,7 @@
 // Insertion-ordered JSON value, parser (RFC 8259), and JS-compatible stringifier.
-// Preserves raw numeric representation (`repr`) so 64-bit integers beyond 2^53-1 round-trip cleanly.
+// A number keeps its source text (`repr`) where its double alone would not write it back as it came: an integer beyond
+// 2^53-1, `-0`, a fraction or an exponent. A safe integer is read with no text kept (no slice, no `strtod`) and written
+// from its double.
 
 pub enum Json {
   Null
@@ -15,10 +17,21 @@ pub enum JsonParseResult {
   Err(String)
 }
 
+let JSON_SAFE_INT_MAX_I64 : Int64 = 9007199254740991L
+let JSON_SAFE_INT_MIN_I64 : Int64 = -9007199254740991L
+let JSON_SAFE_INT_MAX_F64 : Double = 9007199254740991.0
+let JSON_SAFE_INT_MIN_F64 : Double = -9007199254740991.0
+
 pub fn json_null() -> Json { Json::Null }
 pub fn json_bool(b : Bool) -> Json { Json::Bool(b) }
-pub fn json_int(n : Int) -> Json { Json::Num(n.to_double(), n.to_string()) }
-pub fn json_int64(n : Int64) -> Json { Json::Num(n.to_double(), n.to_string()) }
+pub fn json_int(n : Int) -> Json { Json::Num(n.to_double(), "") }
+pub fn json_int64(n : Int64) -> Json {
+  if n >= JSON_SAFE_INT_MIN_I64 && n <= JSON_SAFE_INT_MAX_I64 {
+    Json::Num(n.to_double(), "")
+  } else {
+    Json::Num(n.to_double(), n.to_string())
+  }
+}
 pub fn json_num(n : Double) -> Json { Json::Num(n, "") }
 pub fn json_str(s : String) -> Json { Json::Str(s) }
 pub fn json_arr(items : Array[Json]) -> Json { Json::Arr(items) }
@@ -38,23 +51,8 @@ pub fn json_obj_set(fields : Array[(String, Json)], key : String, value : Json) 
 
 let OBJ_SCAN_MOST : Int = 16
 
-/// `json_obj_set` of a parse: allocates `seen` lazily only once the object reaches `OBJ_SCAN_MOST` fields so
-/// small objects (< 16 fields) avoid allocating an unused `Map`.
-fn obj_put(fields : Array[(String, Json)], seen : Option[Map[String, Int]], key : String, value : Json) -> Option[Map[String, Int]] {
-  if fields.length() < OBJ_SCAN_MOST {
-    json_obj_set(fields, key, value)
-    return seen
-  }
-  let m = match seen {
-    Some(m) => m
-    None => {
-      let m : Map[String, Int] = Map::new()
-      for i in 0..<fields.length() {
-        m.set(fields[i].0, i)
-      }
-      m
-    }
-  }
+/// `json_obj_set` of a parse past `OBJ_SCAN_MOST` fields, by the map of each key's place.
+fn obj_map_put(fields : Array[(String, Json)], m : Map[String, Int], key : String, value : Json) -> Unit {
   match m.get(key) {
     Some(i) => fields[i] = (key, value)
     None => {
@@ -62,7 +60,15 @@ fn obj_put(fields : Array[(String, Json)], seen : Option[Map[String, Int]], key 
       fields.push((key, value))
     }
   }
-  Some(m)
+}
+
+/// The map of each field's place (the fields' keys all differ).
+fn obj_places(fields : Array[(String, Json)]) -> Map[String, Int] {
+  let m : Map[String, Int] = Map::new()
+  for i in 0..<fields.length() {
+    m.set(fields[i].0, i)
+  }
+  m
 }
 
 pub fn json_obj_get(fields : Array[(String, Json)], key : String) -> Option[Json] {
@@ -101,7 +107,7 @@ let json_run_min : Int = 4
 // On a byte that needs no escape (anything but `"`, `\` and bytes below 0x20, so multi-byte
 // UTF-8 passes through), scans ahead in a tight loop to the end of its run `[i, j)` and copies
 // the run at once; escape-dense text pays one short scan per run instead of a call per byte.
-fn write_json_string(sb : StringBuilder, s : String) -> Unit {
+pub fn json_write_string_to(sb : StringBuilder, s : String) -> Unit {
   sb.write_byte(34 as Byte) // '"'
   let n = s.length()
   let mut i = 0
@@ -150,6 +156,45 @@ fn write_json_string(sb : StringBuilder, s : String) -> Unit {
   sb.write_byte(34 as Byte)
 }
 
+/// Canonical text representation of a `Json::Num(n, repr)`: preserves non-empty `repr`,
+/// formats non-finite values as `"null"`, `-0.0` as `"0"`, safe integers without `.0`,
+/// and other finite doubles via `n.to_string()`.
+pub fn json_num_repr(n : Double, repr : String) -> String {
+  if repr.length() > 0 {
+    repr
+  } else if is_nan_or_inf(n) {
+    "null"
+  } else if n == 0.0 {
+    "0"
+  } else if n >= JSON_SAFE_INT_MIN_F64 && n <= JSON_SAFE_INT_MAX_F64 {
+    let iv = n.to_int64()
+    if iv.to_double() == n {
+      iv.to_string()
+    } else {
+      n.to_string()
+    }
+  } else {
+    n.to_string()
+  }
+}
+
+/// Append a value without materializing its text separately.
+pub fn json_write_to(sb : StringBuilder, j : Json) -> Unit {
+  write_json(sb, j)
+}
+
+/// Keep the magnitude negative so even Int64's minimum fits. At most 19 digits.
+fn write_json_digits(sb : StringBuilder, v : Int64) -> Unit {
+  let q = v / 10L
+  if q != 0L { write_json_digits(sb, q) }
+  sb.write_byte((48 - (v - q * 10L).to_int()) as Byte)
+}
+
+fn write_json_int64(sb : StringBuilder, v : Int64) -> Unit {
+  if v < 0L { sb.write_byte(45 as Byte) }
+  write_json_digits(sb, if v > 0L { -v } else { v })
+}
+
 fn write_json(sb : StringBuilder, j : Json) -> Unit {
   match j {
     Json::Null => sb.write_string("null")
@@ -159,10 +204,14 @@ fn write_json(sb : StringBuilder, j : Json) -> Unit {
       sb.write_string(repr)
     } else if is_nan_or_inf(n) {
       sb.write_string("null")
+    } else if n == 0.0 {
+      sb.write_byte(48 as Byte)
+    } else if n >= JSON_SAFE_INT_MIN_F64 && n <= JSON_SAFE_INT_MAX_F64 && n.to_int64().to_double() == n {
+      write_json_int64(sb, n.to_int64())
     } else {
       sb.write_string(n.to_string())
     }
-    Json::Str(s) => write_json_string(sb, s)
+    Json::Str(s) => json_write_string_to(sb, s)
     Json::Arr(items) => {
       sb.write_byte(91 as Byte) // '['
       for i in 0..<items.length() {
@@ -180,7 +229,7 @@ fn write_json(sb : StringBuilder, j : Json) -> Unit {
           sb.write_byte(44 as Byte)
         }
         let (k, v) = fields[i]
-        write_json_string(sb, k)
+        json_write_string_to(sb, k)
         sb.write_byte(58 as Byte) // ':'
         write_json(sb, v)
       }
@@ -189,14 +238,110 @@ fn write_json(sb : StringBuilder, j : Json) -> Unit {
   }
 }
 
+/// The most `json_stringify` takes ahead for what it writes; past it the builder grows as it must.
+let JSON_CAP_MOST : Int = 1048576
+/// How many of a container's first items `json_size_guess` looks at, taking the rest to write as much as they do.
+let JSON_GUESS_ITEMS : Int = 8
+/// How deep `json_size_guess` looks; below it a container is taken at `JSON_GUESS_ITEM` bytes an item.
+let JSON_GUESS_DEPTH : Int = 4
+let JSON_GUESS_ITEM : Int = 24
+
+/// About how many bytes `j` writes (escapes not counted), at most `JSON_CAP_MOST`: its first items looked at to
+/// `depth`, so it takes at most `JSON_GUESS_ITEMS` to the power `depth` steps whatever the value's size.
+fn json_size_guess(j : Json, depth : Int) -> Int {
+  match j {
+    Json::Null => 4
+    Json::Bool(_) => 5
+    Json::Num(_, r) => if r.length() > 0 { r.length() } else { 8 }
+    Json::Str(s) => s.length() + 2
+    Json::Arr(xs) => {
+      let n = xs.length()
+      if n == 0 {
+        return 2
+      }
+      if depth == 0 {
+        return json_cap_min(2 + n * JSON_GUESS_ITEM)
+      }
+      let k = if n < JSON_GUESS_ITEMS { n } else { JSON_GUESS_ITEMS }
+      let mut sum = 0
+      for i in 0..<k {
+        sum += json_size_guess(xs[i], depth - 1) + 1
+      }
+      json_cap_scaled(sum, n, k)
+    }
+    Json::Obj(fs) => {
+      let n = fs.length()
+      if n == 0 {
+        return 2
+      }
+      if depth == 0 {
+        return json_cap_min(2 + n * (JSON_GUESS_ITEM + 12))
+      }
+      let k = if n < JSON_GUESS_ITEMS { n } else { JSON_GUESS_ITEMS }
+      let mut sum = 0
+      for i in 0..<k {
+        let (key, v) = fs[i]
+        sum += key.length() + 4 + json_size_guess(v, depth - 1)
+      }
+      json_cap_scaled(sum, n, k)
+    }
+  }
+}
+
+fn json_cap_min(n : Int) -> Int {
+  if n > JSON_CAP_MOST || n < 0 { JSON_CAP_MOST } else { n }
+}
+
+/// `2 + sum * n / k` for the `k` of `n` items whose bytes add to `sum`, at most `JSON_CAP_MOST`.
+fn json_cap_scaled(sum : Int, n : Int, k : Int) -> Int {
+  if sum >= JSON_CAP_MOST || n / k >= JSON_CAP_MOST / (sum + 1) {
+    return JSON_CAP_MOST
+  }
+  json_cap_min(2 + sum * n / k)
+}
+
 pub fn json_stringify(j : Json) -> String {
   let sb = match j {
+    Json::Obj(fs) if fs.length() > JSON_GUESS_FROM => json_builder_guessed(j)
+    Json::Arr(xs) if xs.length() > JSON_GUESS_FROM => json_builder_guessed(j)
     Json::Obj(fs) if fs.length() > 4 => StringBuilder::with_capacity(256)
     Json::Arr(xs) if xs.length() > 4 => StringBuilder::with_capacity(256)
     _ => StringBuilder::new()
   }
   write_json(sb, j)
   sb.to_string()
+}
+
+/// A container of more items than this has its size guessed before it is written; one of fewer writes little, and
+/// guessing would cost more than its builder grows (past 4 items it takes 256 bytes at once).
+let JSON_GUESS_FROM : Int = 8
+
+fn json_builder_guessed(j : Json) -> StringBuilder {
+  let guess = json_size_guess(j, JSON_GUESS_DEPTH)
+  StringBuilder::with_capacity(json_cap_min(guess + guess / 8 + 16))
+}
+
+/// Whether a number's kept text says exactly the double `d` it was read as. A fraction, an exponent and any number
+/// within 2^53 - 1 do: it is that double as JavaScript compares numbers. An integer literal past 2^53 - 1 does only
+/// if it is that double's integer: `9007199254740993` reads as 2^53 and is another number. Past Int64, only -2^63
+/// and 2^63 are read here (both exact doubles); a longer literal says no double exactly.
+fn json_num_text_is(text : String, d : Double) -> Bool {
+  if d >= JSON_SAFE_INT_MIN_F64 && d <= JSON_SAFE_INT_MAX_F64 {
+    return true
+  }
+  if text.contains(".") || text.contains("e") || text.contains("E") {
+    return true
+  }
+  if text == "-9223372036854775808" {
+    return d == -9223372036854775808.0
+  }
+  if text == "9223372036854775808" {
+    return d == 9223372036854775808.0
+  }
+  match parse_int64_str(text) {
+    Some(v) => v.to_string() == text && d > -9223372036854775808.0 && d < 9223372036854775808.0 && v == d.to_int64()
+    None => false
+  }
 }
 
 pub fn json_eq(a : Json, b : Json) -> Bool {
@@ -213,7 +358,22 @@ pub fn json_eq(a : Json, b : Json) -> Bool {
     }
     Json::Num(x, rx) =>
     match b {
-      Json::Num(y, ry) => if rx.length() > 0 && ry.length() > 0 { rx == ry } else { x == y }
+      // (equal as JavaScript compares numbers, so `1`, `1.0` and `1e0` are one number and `-0` is `0`; past 2^53 - 1
+      // an integer's text must say its double too, or it is another number)
+      Json::Num(y, ry) =>
+      if x != y {
+        false
+      } else if x >= JSON_SAFE_INT_MIN_F64 && x <= JSON_SAFE_INT_MAX_F64 {
+        true
+      } else if rx.length() > 0 && ry.length() > 0 {
+        rx == ry || (json_num_text_is(rx, x) && json_num_text_is(ry, y))
+      } else if rx.length() > 0 {
+        json_num_text_is(rx, x)
+      } else if ry.length() > 0 {
+        json_num_text_is(ry, y)
+      } else {
+        true
+      }
       _ => false
     }
     Json::Str(x) =>
@@ -268,6 +428,44 @@ struct JsonParser {
   n : Int
   mut pos : Int
   mut depth : Int
+  /// The hash (`key_hash_step`) of the key `parse_key` read last.
+  mut key_hash : Int
+  /// Objects begun so far: keys are kept in `keys` from the second on, so a parse of one object makes no table.
+  mut objs : Int
+  /// Keys read so far, `JSON_KEYS_N` slots by hash (empty until a second object), each handed out again for a key
+  /// of the same bytes instead of a new slice.
+  mut keys : Array[String]
+  /// The builder strings with escapes are read into, made at the first and used again for each after it in this
+  /// parse (never kept past it, nor shared by another).
+  mut esc : Option[StringBuilder]
+  /// The parse's one `0` and one `""`, made at the first and handed out for each after it, so the values of one text
+  /// share them (as `physical_equal` sees) and make no more.
+  mut zero : Option[Json]
+  mut empty : Option[Json]
+}
+
+fn JsonParser::of(text : String) -> JsonParser {
+  JsonParser::{ s: text, n: text.length(), pos: 0, depth: 0, key_hash: 0, objs: 0, keys: [], esc: None, zero: None, empty: None }
+}
+
+let JSON_KEYS_N : Int = 128
+let JSON_KEY_KEPT_MOST : Int = 32
+
+fn key_hash_step(h : Int, c : Int) -> Int {
+  (h ^ c) * 16777619
+}
+
+fn key_hash_of(s : String) -> Int {
+  let mut h = -2128831035
+  for i in 0..<s.length() {
+    h = key_hash_step(h, s.code_unit_at(i))
+  }
+  h
+}
+
+/// The bit of an object's 64 that a key of hash `h` stands for.
+fn key_bit(h : Int) -> Int64 {
+  1L << ((h ^ (h >> 17)) & 63)
 }
 
 fn JsonParser::peek(self : JsonParser) -> Int {
@@ -349,7 +547,7 @@ fn JsonParser::parse_string(self : JsonParser) -> Option[String] {
   while self.pos < self.n {
     let c = self.s.code_unit_at(self.pos)
     if c == 34 {
-      let out = self.s.slice(start, self.pos)
+      let out = if self.pos == start { "" } else { self.s.slice(start, self.pos) }
       self.pos += 1
       return Some(out)
     }
@@ -364,7 +562,17 @@ fn JsonParser::parse_string(self : JsonParser) -> Option[String] {
   if self.pos >= self.n {
     return None
   }
-  let sb = StringBuilder::with_capacity(self.pos - start + 16)
+  let sb = match self.esc {
+    Some(b) => {
+      b.reset()
+      b
+    }
+    None => {
+      let b = StringBuilder::with_capacity(self.pos - start + 16)
+      self.esc = Some(b)
+      b
+    }
+  }
   sb.write_substring(self.s, start, self.pos)
   while self.pos < self.n {
     let c = self.s.code_unit_at(self.pos)
@@ -445,28 +653,153 @@ fn JsonParser::parse_string(self : JsonParser) -> Option[String] {
   None
 }
 
+/// An object's key, its hash in `key_hash`. A key with no escape is read in place and, past the first object, handed
+/// out from `keys` where it was read before.
+fn JsonParser::parse_key(self : JsonParser) -> Option[String] {
+  if self.peek() != 34 {
+    return None
+  }
+  let start = self.pos + 1
+  let mut i = start
+  let mut h = -2128831035
+  while i < self.n {
+    let c = self.s.code_unit_at(i)
+    if c == 34 {
+      self.pos = i + 1
+      self.key_hash = h
+      return Some(self.key_kept(start, i, h))
+    }
+    if c == 92 || c < 0x20 {
+      break
+    }
+    h = key_hash_step(h, c)
+    i += 1
+  }
+  // (an escape, or no key: read as any string)
+  match self.parse_string() {
+    Some(k) => {
+      self.key_hash = key_hash_of(k)
+      Some(k)
+    }
+    None => None
+  }
+}
+
+/// The text `[start, end)` as a string: the one kept in `keys` if it has those bytes, else a slice kept there.
+fn JsonParser::key_kept(self : JsonParser, start : Int, end : Int, h : Int) -> String {
+  let len = end - start
+  if len == 0 {
+    return ""
+  }
+  if len > JSON_KEY_KEPT_MOST || self.objs < 2 {
+    return self.s.slice(start, end)
+  }
+  if self.keys.length() == 0 {
+    self.keys = Array::make(JSON_KEYS_N, "")
+  }
+  let slot = (h ^ (h >> 9)) & (JSON_KEYS_N - 1)
+  let kept = self.keys[slot]
+  if kept.length() == len {
+    let mut same = true
+    for j in 0..<len {
+      if kept.code_unit_at(j) != self.s.code_unit_at(start + j) {
+        same = false
+        break
+      }
+    }
+    if same {
+      return kept
+    }
+  }
+  let k = self.s.slice(start, end)
+  self.keys[slot] = k
+  k
+}
+
+fn JsonParser::zero_v(self : JsonParser) -> Json {
+  match self.zero {
+    Some(v) => v
+    None => {
+      let v = Json::Num(0.0, "")
+      self.zero = Some(v)
+      v
+    }
+  }
+}
+
+fn JsonParser::empty_v(self : JsonParser) -> Json {
+  match self.empty {
+    Some(v) => v
+    None => {
+      let v = Json::Str("")
+      self.empty = Some(v)
+      v
+    }
+  }
+}
+
 fn JsonParser::parse_number(self : JsonParser) -> JsonParseResult {
   let start = self.pos
+  let mut neg = false
   if self.peek() == 45 {
+    neg = true
     self.pos += 1
   }
+  let mut acc : Int64 = 0L
+  let mut sig_digits = 0
+  let mut int_is_zero = false
   let c0 = self.peek()
   if c0 == 48 {
     self.pos += 1
+    int_is_zero = true
   } else if c0 >= 49 && c0 <= 57 {
+    acc = (c0 - 48).to_int64()
+    sig_digits = 1
     self.pos += 1
-    while self.peek() >= 48 && self.peek() <= 57 {
+    while self.pos < self.n {
+      let c = self.s.code_unit_at(self.pos)
+      if c < 48 || c > 57 {
+        break
+      }
       self.pos += 1
+      if sig_digits < 16 {
+        acc = acc * 10L + (c - 48).to_int64()
+      }
+      sig_digits += 1
     }
   } else {
     return JsonParseResult::Err("invalid number")
   }
-  if self.peek() == 46 {
+  let next = self.peek()
+  if next != 46 && next != 101 && next != 69 {
+    // Fast path 1: safe integer (|n| <= 2^53 - 1, excluding -0) without slice or strtod.
+    if int_is_zero {
+      if !neg {
+        return JsonParseResult::Ok(self.zero_v())
+      }
+    } else if sig_digits <= 15 || (sig_digits == 16 && acc <= JSON_SAFE_INT_MAX_I64) {
+      let d = if neg { (-acc).to_double() } else { acc.to_double() }
+      return JsonParseResult::Ok(Json::Num(d, ""))
+    }
+    let raw = self.s.slice(start, self.pos)
+    return match raw.to_double() {
+      Some(d) => JsonParseResult::Ok(Json::Num(d, raw))
+      None => JsonParseResult::Err("number out of range")
+    }
+  }
+  // A fraction or an exponent keeps its source text (`repr`): writing a double back out takes a shortest
+  // round-trip formatting that costs more than the `strtod` it would save here, and the text stays as it came.
+  if next == 46 {
     self.pos += 1
-    if self.peek() < 48 || self.peek() > 57 {
+    let f0 = self.peek()
+    if f0 < 48 || f0 > 57 {
       return JsonParseResult::Err("invalid fraction")
     }
-    while self.peek() >= 48 && self.peek() <= 57 {
+    while self.pos < self.n {
+      let c = self.s.code_unit_at(self.pos)
+      if c < 48 || c > 57 {
+        break
+      }
       self.pos += 1
     }
   }
@@ -480,7 +813,11 @@ fn JsonParser::parse_number(self : JsonParser) -> JsonParseResult {
     if self.peek() < 48 || self.peek() > 57 {
       return JsonParseResult::Err("invalid exponent")
     }
-    while self.peek() >= 48 && self.peek() <= 57 {
+    while self.pos < self.n {
+      let c = self.s.code_unit_at(self.pos)
+      if c < 48 || c > 57 {
+        break
+      }
       self.pos += 1
     }
   }
@@ -525,15 +862,20 @@ fn JsonParser::parse_object(self : JsonParser) -> JsonParseResult {
     self.pos += 1
     return JsonParseResult::Ok(Json::Obj([]))
   }
+  self.objs += 1
   let fields : Array[(String, Json)] = Array::with_capacity(4)
-  // (a key's place: looked for along the fields while few, by a lazily allocated map past OBJ_SCAN_MOST)
+  // (whether a key was seen before: while `seen` is none, `mask` holds each field's `key_bit`, so a key whose bit is
+  // clear is new and pushed with no compare; one whose bit is set is looked for along the fields while few, and past
+  // OBJ_SCAN_MOST by a map of every place, made then and used for every key after)
+  let mut mask : Int64 = 0L
   let mut seen : Option[Map[String, Int]] = None
   while true {
     self.skip_ws()
-    let key = match self.parse_string() {
+    let key = match self.parse_key() {
       Some(k) => k
       None => return JsonParseResult::Err("expected object key")
     }
+    let bit = key_bit(self.key_hash)
     self.skip_ws()
     if self.peek() != 58 {
       return JsonParseResult::Err("expected ':'")
@@ -541,7 +883,21 @@ fn JsonParser::parse_object(self : JsonParser) -> JsonParseResult {
     self.pos += 1
     match self.parse_value() {
       JsonParseResult::Err(e) => return JsonParseResult::Err(e)
-      JsonParseResult::Ok(v) => seen = obj_put(fields, seen, key, v)
+      JsonParseResult::Ok(v) =>
+      match seen {
+        Some(m) => obj_map_put(fields, m, key, v)
+        None =>
+        if (mask & bit) == 0L {
+          mask = mask | bit
+          fields.push((key, v))
+        } else if fields.length() < OBJ_SCAN_MOST {
+          json_obj_set(fields, key, v)
+        } else {
+          let m = obj_places(fields)
+          obj_map_put(fields, m, key, v)
+          seen = Some(m)
+        }
+      }
     }
     self.skip_ws()
     let sep = self.peek()
@@ -557,11 +913,6 @@ fn JsonParser::parse_object(self : JsonParser) -> JsonParseResult {
   JsonParseResult::Err("expected ',' or '}'")
 }
 
-let JSON_NULL_V : Json = Json::Null
-let JSON_TRUE_V : Json = Json::Bool(true)
-let JSON_FALSE_V : Json = Json::Bool(false)
-let JSON_EMPTY_STR_V : Json = Json::Str("")
-
 fn JsonParser::parse_value(self : JsonParser) -> JsonParseResult {
   self.skip_ws()
   let c = self.peek()
@@ -571,27 +922,27 @@ fn JsonParser::parse_value(self : JsonParser) -> JsonParseResult {
   if c == 110 {
     if self.word_at("null") {
       self.pos += 4
-      return JsonParseResult::Ok(JSON_NULL_V)
+      return JsonParseResult::Ok(Json::Null)
     }
     return JsonParseResult::Err("expected null")
   }
   if c == 116 {
     if self.word_at("true") {
       self.pos += 4
-      return JsonParseResult::Ok(JSON_TRUE_V)
+      return JsonParseResult::Ok(Json::Bool(true))
     }
     return JsonParseResult::Err("expected true")
   }
   if c == 102 {
     if self.word_at("false") {
       self.pos += 5
-      return JsonParseResult::Ok(JSON_FALSE_V)
+      return JsonParseResult::Ok(Json::Bool(false))
     }
     return JsonParseResult::Err("expected false")
   }
   if c == 34 {
     match self.parse_string() {
-      Some(str_v) => return JsonParseResult::Ok(if str_v.length() == 0 { JSON_EMPTY_STR_V } else { Json::Str(str_v) })
+      Some(str_v) => return JsonParseResult::Ok(if str_v.length() == 0 { self.empty_v() } else { Json::Str(str_v) })
       None => return JsonParseResult::Err("invalid string")
     }
   }
@@ -608,7 +959,7 @@ fn JsonParser::parse_value(self : JsonParser) -> JsonParseResult {
 }
 
 pub fn json_parse(text : String) -> JsonParseResult {
-  let p = JsonParser::{ s: text, n: text.length(), pos: 0, depth: 0 }
+  let p = JsonParser::of(text)
   match p.parse_value() {
     JsonParseResult::Err(e) => JsonParseResult::Err(e)
     JsonParseResult::Ok(v) => {

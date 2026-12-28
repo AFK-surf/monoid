@@ -30,7 +30,7 @@ test "connect directory: a down station's connect shows in the list and on its p
   let st1 = ChStation::new()
   let core = cdir_core(rt, st1, "owner")
   let list = bc_s(ch_topic(core, 1, "{\"topic\":\"connects\",\"scope\":\"" + CH_WS + "\"}"))
-  ch_must(list.contains("\"station\":\"" + ch_st("st3") + "\",\"stationName\":\"Oak\",\"offline\":true"), "the down station's row: " + list)
+  ch_must(list.contains("\"station\":\"" + ch_st("st3") + "\",\"stationName\":\"Oak\",") && list.split("\"offline\":true").length() == 4, "the down station's row: " + list)
   ch_must(list.contains("\"name\":\"Shelly Bot\"") && !list.contains("Old name"), "the highest term: " + list)
   ch_must(!list.contains("\"name\":\"Hub\"") && !list.contains("\"name\":\"Hosted\""), "never a Hub one: " + list)
   ch_must(list.split("\"id\":\"live\"").length() == 2, "one a station up runs, once: " + list)
@@ -43,7 +43,7 @@ test "connect directory: a down station's connect shows in the list and on its p
   let by_id = bc_s(ch_topic(core, 4, "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"id\":\"c1\"}"))
   ch_must(by_id.contains("\"directoryId\":\"c1\"") && by_id.contains("\"canTakeover\":true"), "by its holder's id: " + by_id)
   let group = bc_s(ch_topic(core, 5, "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"id\":\"g1\"}"))
-  ch_must(group.contains("\"offline\":true") && !group.contains("canTakeover"), "a group connect: " + group)
+  ch_must(group.contains("\"offline\":true") && !group.contains("\"canTakeover\":true"), "a group connect: " + group)
   ch_must(bc_s(ch_topic(core, 3, "{\"topic\":\"connectCandidates\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"id\":\"c1@st3\"}")) == "{\"candidates\":[]}", "no candidates")
 }
 
@@ -53,7 +53,7 @@ test "connect directory: a member sees it but may not take it over; its station 
   let core = cdir_core(rt, st1, "member")
   core.membership.set_role(CH_WS, "member")
   let page = bc_s(ch_topic(core, 1, "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"id\":\"c1@st3\"}"))
-  ch_must(page.contains("\"offline\":true") && !page.contains("canTakeover"), "a member's page: " + page)
+  ch_must(page.contains("\"offline\":true") && !page.contains("\"canTakeover\":true"), "a member's page: " + page)
   core.note_station_link(ch_st("st3"), ConnectionState::Connected)
   ch_overview(core, "st3", "{\"profiles\":[],\"connects\":[" + bt_connect("c1", "Shelly Bot", "slack", "multi-session", "null") + "]}")
   let list = bc_s(ch_topic(core, 2, "{\"topic\":\"connects\",\"scope\":\"" + CH_WS + "\"}"))
@@ -61,5 +61,5 @@ test "connect directory: a member sees it but may not take it over; its station 
   ch_must(bc_s(ch_topic(core, 3, "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"id\":\"c1@st3\"}")) == "null", "no directory page")
   // (its page by the id it went by is the connect's own again)
   let back = bc_s(ch_topic(core, 4, "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"id\":\"c1\"}"))
-  ch_must(back.contains("\"stationName\":\"Oak\"") && !back.contains("\"offline\"") && back.contains("\"id\":\"c1\""), "its own page again: " + back)
+  ch_must(back.contains("\"stationName\":\"Oak\"") && !back.contains("\"offline\":true") && back.contains("\"id\":\"c1\""), "its own page again: " + back)
 }

@@ -89,7 +89,8 @@ fn tile_node(slot : view::View, id : String, name : String, mark : (view::View, 
   slot.box(made_for=loc, fn(t) {
     style_node(t, fn() { tile_look() }, loc="src/controls/tiles_node.pion@ui")
     hover_ground_node(t)
-    pressed_node(t, fn() { pick(id) }, .Is(row_corner), .Button, fn() { name }, loc="src/controls/tiles_node.pion@ui")
+    // (its press round its ground's corner: tile_look's, the look's step for a row's)
+    pressed_node(t, fn() { pick(id) }, .Is(look_corner(row_corner)), .Button, fn() { name }, loc="src/controls/tiles_node.pion@ui")
     t.box(fn(m) {
       style_node(m, fn() { tile_mark() }, loc="src/controls/tiles_node.pion@ui")
       mark(m, id)

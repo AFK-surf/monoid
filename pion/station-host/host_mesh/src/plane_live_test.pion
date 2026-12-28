@@ -1,0 +1,74 @@
+import "host_runtime"
+
+// What the plane tells `stillfail heap` of what it keeps (plane_live.pion), read from its containers each round.
+
+test "plane live: the front's asks, the forwards and the forwarded connections, told and taken back" {
+  let (p, front) = storm_test_plane()
+  let asks_at = host_runtime::live_count(host_runtime::Live::MeshFrontAsks)
+  let fwds_at = host_runtime::live_count(host_runtime::Live::MeshForwards)
+  let conns_at = host_runtime::live_count(host_runtime::Live::MeshForwardConns)
+  let base_asks = front.asks.length()
+  let base_fwds = p.forwards.by_local.length()
+  let base_conns = p.forwards.conns.length()
+  let live = PlaneLive::new()
+  live.tell(p)
+  front.asks.set(901L, Asked::{ serial: 1L, op: "iroh.bind", conn: -1L })
+  p.forwards.insert_forward(Forward::{
+    session: "s1", workspace: "w1", station: "st2", name: "peer-b", port: 8080,
+    job: "", local: 18080, listener: 1L, connections: 0, served: 0,
+    quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: false,
+  })
+  p.forwards.conns.set(902L, "peer-b")
+  live.tell(p)
+  debug_assert(host_runtime::live_count(host_runtime::Live::MeshFrontAsks) == asks_at + base_asks + 1, "an ask told")
+  debug_assert(host_runtime::live_count(host_runtime::Live::MeshForwards) == fwds_at + base_fwds + 1, "a forward told")
+  debug_assert(host_runtime::live_count(host_runtime::Live::MeshForwardConns) == conns_at + base_conns + 1, "a connection told")
+  let _ = front.asks.remove(901L)
+  let _ = p.forwards.remove_forward(18080)
+  let _ = p.forwards.conns.remove(902L)
+  live.tell(p)
+  debug_assert(host_runtime::live_count(host_runtime::Live::MeshFrontAsks) == asks_at + base_asks, "the ask let go")
+  debug_assert(host_runtime::live_count(host_runtime::Live::MeshForwards) == fwds_at + base_fwds, "the forward let go")
+  debug_assert(host_runtime::live_count(host_runtime::Live::MeshForwardConns) == conns_at + base_conns, "the connection let go")
+  live.forget()
+  debug_assert(host_runtime::live_count(host_runtime::Live::MeshFrontAsks) == asks_at, "taken back")
+  debug_assert(host_runtime::live_count(host_runtime::Live::MeshForwards) == fwds_at && host_runtime::live_count(host_runtime::Live::MeshForwardConns) == conns_at, "all taken back")
+}
+
+test "plane live: front, member, peer and hub entries leave the counts when removed" {
+  let (p, front) = storm_test_plane()
+  let live = PlaneLive::new()
+  let baseline : Array[Int] = []
+  for k in host_runtime::LIVE_ALL { baseline.push(host_runtime::live_count(k)) }
+  live.tell(p)
+  let draining = host_runtime::live_count(host_runtime::Live::MeshFrontDraining)
+  let members = host_runtime::live_count(host_runtime::Live::MeshMemberCalls)
+  let peers = host_runtime::live_count(host_runtime::Live::MeshPeerPoolCalls)
+  let outbox = host_runtime::live_count(host_runtime::Live::MeshHubOutbox)
+  front.draining.set(901L, 1L)
+  p.members.calls.set(902L, MemberCall::{ conn: 1L, step: AskRead(903L) })
+  p.members.frames.set(903L, Frame::new())
+  p.net.pool.by_call.set(904L, 1L)
+  p.net.pool.draining_reads.set(905L, DrainRead::{ sid: 1L, deadline: 1000L, reads: 1 })
+  p.hub.outbox.push(HubText("x"))
+  live.tell(p)
+  debug_assert(host_runtime::live_count(host_runtime::Live::MeshFrontDraining) == draining + 1, "front drain")
+  debug_assert(host_runtime::live_count(host_runtime::Live::MeshMemberCalls) == members + 2, "member call and frame")
+  debug_assert(host_runtime::live_count(host_runtime::Live::MeshPeerPoolCalls) == peers + 2, "pool call and drain")
+  debug_assert(host_runtime::live_count(host_runtime::Live::MeshHubOutbox) == outbox + 1, "queued hub frame")
+
+  let _ = p.members.calls.remove(902L)
+  let _ = p.net.pool.by_call.remove(904L)
+  let _ = p.hub.outbox.pop()
+  live.tell(Plane::{ ..p, front: None })
+  debug_assert(host_runtime::live_count(host_runtime::Live::MeshFrontDraining) == draining, "front gone")
+  debug_assert(host_runtime::live_count(host_runtime::Live::MeshMemberCalls) == members + 1, "only the frame remains")
+  debug_assert(host_runtime::live_count(host_runtime::Live::MeshPeerPoolCalls) == peers + 1, "only the drain remains")
+  debug_assert(host_runtime::live_count(host_runtime::Live::MeshHubOutbox) == outbox, "hub frame sent")
+  live.tell(p)
+  live.forget()
+  for i in 0..<baseline.length() {
+    let k = host_runtime::LIVE_ALL[i]
+    debug_assert(host_runtime::live_count(k) == baseline[i], "taken back: " + host_runtime::live_name(k))
+  }
+}

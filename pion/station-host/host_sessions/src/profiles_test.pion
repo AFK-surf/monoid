@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_upkeep"
 
@@ -80,10 +81,25 @@ test "a profile's sharing as the overview says it: of the stations it names only
   debug_assert(base_codec::json_stringify(prop(copy,"allow")) == "[\"me\",\"peer-w2\"]", "its host's allowance, as seen here")
   let off = share_view(jparse("{\"id\":\"c\",\"enabled\":false,\"share\":{\"id\":\"sh-2\",\"borrowed\":true,\"host\":\"peer-w2\"}}"),state,seen,None)
   debug_assert(!(prop(off,"pausable") is Bool(true)), "turned off by its host: not pausable here")
+  debug_assert(prop(off,"hostOff") is Bool(true), "turned off by its host: said so")
+  debug_assert(!(prop(copy,"hostOff") is Bool(true)), "a copy in use: not host-disabled")
+  let paused = share_view(jparse("{\"id\":\"c\",\"enabled\":false,\"share\":{\"id\":\"sh-2\",\"borrowed\":true,\"host\":\"peer-w2\",\"paused\":true}}"),state,seen,None)
+  debug_assert(prop(paused,"pausable") is Bool(true) && !(prop(paused,"hostOff") is Bool(true)), "paused here: pausable, not host-disabled")
+  let pool_off = share_view(jparse("{\"id\":\"c\",\"share\":{\"id\":\"sh-3\",\"borrowed\":true,\"host\":\"peer-w2\",\"origin\":\"pool\",\"hostOff\":true}}"),state,seen,None)
+  debug_assert(field(pool_off,"origin") == "pool" && prop(pool_off,"hostOff") is Bool(true) && !(prop(pool_off,"pausable") is Bool(true)), "a pool copy its pool turned off")
   debug_assert(share_view(jparse("{\"id\":\"q\"}"),state,seen,None) is Null, "not shared")
+  // A share lent by a selector says it, its host's and a copy's alike; one with none says no selector.
+  let sel = "{\"matchLabels\":{\"zone\":\"east\"}}"
+  let by_sel = share_view(jparse("{\"id\":\"p\",\"share\":{\"id\":\"sh-1\",\"allow\":null,\"selector\":" + sel + "}}"),state,seen,Some("w1"))
+  debug_assert(base_codec::json_stringify(prop(by_sel,"selector")) == sel && prop(by_sel,"allow") is Null, "the host's: its selector said: " + base_codec::json_stringify(by_sel))
+  debug_assert(base_codec::json_get(mine,"selector").is_none(), "none: no selector said")
+  let lent_state = jparse("{\"borrowed\":{\"sh-4\":{\"allow\":null,\"selector\":" + sel + "}}}")
+  let lent = share_view(jparse("{\"id\":\"c\",\"share\":{\"id\":\"sh-4\",\"borrowed\":true,\"host\":\"peer-w1\"}}"),lent_state,seen,Some("w1"))
+  debug_assert(base_codec::json_stringify(prop(lent,"selector")) == sel, "a copy: its host's selector said: " + base_codec::json_stringify(lent))
 }
 
-test "an overview's connects, chats and mesh are of its viewer's workspace alone, the station's own door seeing all" {
+test "an overview's connects, chats and mesh are of its viewer's workspace alone, the station's own door seeing all" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("overview-scope")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
@@ -142,12 +158,12 @@ test "a check or probe the pool refused takes nothing from the one taken before 
   debug_assert(!t.probed_at.contains("r") && t.due("r","g1",true,5001L,None,None,"",false), "never probed: probed at once when asked again")
 }
 
-test "a profile's workspaces and the connects it runs are judged on the one reading of config.json, a copy taken away showing nothing" {
+test "a profile's workspaces and the connects it runs are judged on the one reading of config.json, a copy naming no workspaces serving every one" {
   let home = Some("w1")
   let copy = jparse("{\"id\":\"c\",\"runtime\":\"claude\",\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"workspaces\":[\"w2\"]}}")
-  let before_taken = jparse("{\"id\":\"c\",\"runtime\":\"claude\",\"share\":{\"id\":\"sh-1\",\"borrowed\":true}}")
+  let unnamed = jparse("{\"id\":\"c\",\"runtime\":\"claude\",\"share\":{\"id\":\"sh-1\",\"borrowed\":true}}")
   debug_assert(profile_serves_ws(copy,Some("w2"),home) && !profile_serves_ws(copy,None,home), "a copy: the workspaces its host named alone")
-  debug_assert(!profile_serves_ws(before_taken,Some("w2"),home), "a copy its host names no workspace of, as it is being taken away: none")
+  debug_assert(profile_serves_ws(unnamed,Some("w2"),home) && profile_serves_ws(unnamed,None,home), "a copy its host names no list of workspaces for: every one (sessions/config.ts `allowedIn`)")
   let own = jparse("{\"id\":\"p\",\"runtime\":\"claude\",\"withheld\":[\"w2\"],\"disabledModels\":[\"claude-opus-4-1\"]}")
   debug_assert(profile_serves_ws(own,None,home) && !profile_serves_ws(own,Some("w2"),home), "one of this station's own: not where it is withheld")
   let connects = [

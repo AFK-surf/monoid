@@ -1,0 +1,600 @@
+// On-demand personal full-year recap sync (`GET /usage/recap?year=<Y>&tz=<offset_min>`, `usageRecap` topic).
+// Strictly zero network traffic unless an active `usageRecap` subscription exists.
+// Uses cache-first SQLite storage in existing `station_docs` (`memory_doc_kind("recap\n" + year + "\n" + tz)`),
+// `If-None-Match` 304 validation, `ReadSlots` concurrency budgeting, and graceful 404 degradation for older stations.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+
+/// Recap documents held in memory at most (never evicting actively subscribed years).
+let RECAPS_HELD : Int = 32
+
+pub struct RecapInflight {
+  req_id : Int64
+  link_id : Option[(Int64, Int64)]
+  mut pending : Bool
+}
+
+/// A single personal GET when this account has no background link of its own.
+pub struct RecapRead {
+  pub get : (AutodialTarget, Int64, String, Array[(String, String)], (effect::Exit[HttpReply]) -> Unit) -> Unit
+}
+
+pub fn ClientCore::set_recap_read(self : ClientCore, reader : RecapRead) -> Unit {
+  self.recap_read = Some(reader)
+}
+
+/// Shared workspaces keep their normal link on one account only. The other
+/// account must read its own report, never through that link.
+fn ClientCore::recap_target(self : ClientCore, station : String) -> Option[AutodialTarget] {
+  if self.recap_read.is_none() || self.push_only { return None }
+  let slash = station.index_of("/")
+  if slash <= 0 { return None }
+  let ws = station.slice(0, slash)
+  if ws == LOCAL_WORKSPACE || !self.recap_workspace_ready(ws) || !self.can_read_station_key(station, "chats:" + station) { return None }
+  if !self.membership.known_workspaces().contains(ws) { return None }
+  if self.links_workspace_now(ws) && physical_equal(self.core_of_workspace(ws), self) && !self.trust_mode_of(ws).hub_only() { return None }
+  let peer_id = station.slice(slash + 1, station.length())
+  guard self.workspace_kept(ws) is sql::SqlResult::Ok(kept) else { return None }
+  if !kept.endpoint_station_ids().contains(peer_id) { return None }
+  Some(AutodialTarget::{ address: station, workspace: ws, peer_id, relays: self.station_mesh_ways().0 })
+}
+
+fn recap_mem_key_cc(year : Int, tz : Int) -> String {
+  "recap\n" + year.to_string() + "\n" + tz.to_string()
+}
+
+fn recap_cache_key_cc(station : String, year : Int, tz : Int) -> String {
+  station + "\n" + year.to_string() + "\n" + tz.to_string()
+}
+
+fn recap_header_of(headers : Array[(String, String)], name : String) -> Option[String] {
+  for i in 0..<headers.length() {
+    let (k, v) = headers[i]
+    if ascii_lower(k) == name {
+      return Some(v)
+    }
+  }
+  None
+}
+
+fn ClientCore::next_recap_req_id(self : ClientCore) -> Int64 {
+  self.recap_req_next += 1L
+  self.recap_req_next
+}
+
+fn ClientCore::emit_usage_recap_deltas(self : ClientCore) -> Unit {
+  self.queue_view_refresh(fn(t) { t.name == "usageRecap" })
+}
+
+fn recap_key_is_shown(years : Array[Int], key : String) -> Bool {
+  for i in 0..<years.length() {
+    let mid = "\n" + years[i].to_string() + "\n"
+    if key.contains(mid) {
+      return true
+    }
+  }
+  false
+}
+
+fn recap_key_year_tz_suffix(key : String) -> String {
+  let idx = key.index_of("\n")
+  if idx >= 0 && idx < key.length() {
+    key.slice(idx, key.length())
+  } else {
+    ""
+  }
+}
+
+fn ClientCore::forget_station_recap(self : ClientCore, key : String) -> Unit {
+  self.station_recaps.remove(key)
+  self.recap_tags.remove(key)
+  self.station_recaps_live.remove(key)
+  let suffix = recap_key_year_tz_suffix(key)
+  if suffix.length() > 0 {
+    let gone : Array[String] = []
+    for dk in self.station_recaps_disk_loaded.keys() {
+      if dk.ends_with(suffix) {
+        gone.push(dk)
+      }
+    }
+    for i in 0..<gone.length() {
+      self.station_recaps_disk_loaded.remove(gone[i])
+    }
+  }
+}
+
+fn ClientCore::trim_station_recaps(self : ClientCore, max_held : Int) -> Unit {
+  let limit = if max_held < 0 { 0 } else { max_held }
+  let mut count = self.station_recap_keys.length()
+  if count <= limit {
+    return
+  }
+  let trimmed : Array[String] = []
+  for i in 0..<self.station_recap_keys.length() {
+    let cur = self.station_recap_keys[i]
+    if count > limit {
+      let idx = cur.index_of("\n")
+      let cur_station = if idx > 0 { cur.slice(0, idx) } else { "" }
+      let shown = if cur_station.length() > 0 { self.recap_years_shown_for(cur_station) } else { [] }
+      if !recap_key_is_shown(shown, cur) {
+        self.forget_station_recap(cur)
+        count -= 1
+        continue
+      }
+    }
+    trimmed.push(cur)
+  }
+  self.station_recap_keys.clear()
+  for i in 0..<trimmed.length() {
+    self.station_recap_keys.push(trimmed[i])
+  }
+}
+
+fn ClientCore::put_station_recap(self : ClientCore, station : String, year : Int, tz : Int, doc : base_codec::Json) -> Unit {
+  let k = recap_cache_key_cc(station, year, tz)
+  let next_keys : Array[String] = []
+  for i in 0..<self.station_recap_keys.length() {
+    let cur = self.station_recap_keys[i]
+    if cur != k {
+      next_keys.push(cur)
+    }
+  }
+  self.station_recap_keys.clear()
+  for i in 0..<next_keys.length() {
+    self.station_recap_keys.push(next_keys[i])
+  }
+  self.trim_station_recaps(RECAPS_HELD - 1)
+  self.station_recap_keys.push(k)
+  self.station_recaps.set(k, doc)
+}
+
+fn ClientCore::recap_places_let_go(self : ClientCore, gone : (String) -> Bool) -> Unit {
+  let waiting : Array[String] = []
+  for k in self.recap_waiting.keys() {
+    if gone(k) {
+      waiting.push(k)
+    }
+  }
+  for k in waiting {
+    self.recap_waiting.remove(k)
+  }
+  let out_gone : Array[String] = []
+  for ok in self.recap_out.keys() {
+    match self.recap_out.get(ok) {
+      Some(k) if gone(k) => out_gone.push(ok)
+      _ => ()
+    }
+  }
+  for ok in out_gone {
+    self.recap_out.remove(ok)
+  }
+  self.recap_places.forget_where(gone)
+  self.recap_pump()
+}
+
+/// An account with only shared workspaces has no event stream to start.
+/// Its one-off reads follow the open recap instead.
+fn ClientCore::can_fetch_recap(self : ClientCore, station : String) -> Bool {
+  if self.station_sync_of(station).is_some() { self.live } else { self.recap_target(station).is_some() }
+}
+
+fn ClientCore::recap_pump(self : ClientCore) -> Unit {
+  let mut turn = self.recap_places.turns()
+  while turn.length() > 0 {
+    for k in turn {
+      let w = self.recap_waiting.get(k)
+      self.recap_waiting.remove(k)
+      match w {
+        Some((st, year, tz, force)) =>
+        if self.can_fetch_recap(st) && self.recap_years_shown_for(st).contains(year) {
+          self.fetch_station_recap(st, year, tz, force)
+        }
+        None => ()
+      }
+      self.recap_places.settle(k)
+    }
+    turn = self.recap_places.turns()
+  }
+}
+
+fn ClientCore::recap_place_back(self : ClientCore, k : String) -> Unit {
+  self.recap_places.release(k)
+  self.recap_pump()
+}
+
+pub fn recap_year(topic : protocol::Topic) -> Int {
+  let year = match topic.param("year") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => 2026
+  }
+  if year >= 2000 && year <= 2100 { year } else { 2026 }
+}
+
+fn ClientCore::recap_workspace_ready(self : ClientCore, ws : String) -> Bool {
+  ws != "" && self.can_read_confirmed_key(ws, "workspace:" + ws)
+}
+
+fn ClientCore::recap_years_shown_for(self : ClientCore, station : String) -> Array[Int] {
+  let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+  if !self.recap_workspace_ready(ws) || !self.can_read_station_key(station, "chats:" + station) {
+    return []
+  }
+  let out : Array[Int] = []
+  let seen : Map[Int, Bool] = Map::new()
+  let subs = self.all_active_topics()
+  for i in 0..<subs.length() {
+    let t = subs[i]
+    if t.name != "usageRecap" {
+      continue
+    }
+    if t.param("scope").is_some() && !self.recap_workspace_ready(topic_scope(self, t)) {
+      continue
+    }
+    let y = recap_year(t)
+    if !seen.contains(y) {
+      seen.set(y, true)
+      out.push(y)
+    }
+  }
+  out
+}
+
+fn ClientCore::preload_station_recaps_from_db(self : ClientCore, ws_scope : String, year : Int, tz : Int) -> Unit {
+  let disk_key = ws_scope + "\n" + year.to_string() + "\n" + tz.to_string()
+  if self.station_recaps_disk_loaded.contains(disk_key) {
+    return
+  }
+  let kind = memory_doc_kind(recap_mem_key_cc(year, tz))
+  let rows = if ws_scope.length() > 0 {
+    store::list_workspace_station_docs(self.db, ws_scope, kind=kind)
+  } else {
+    store::list_stations(self.db, kind=kind)
+  }
+  match rows {
+    sql::SqlResult::Ok(docs) => {
+      if self.station_recaps_disk_loaded.length() >= 64 {
+        self.station_recaps_disk_loaded.clear()
+      }
+      self.station_recaps_disk_loaded.set(disk_key, true)
+      for i in 0..<docs.length() {
+        let row = docs[i]
+        let k = recap_cache_key_cc(row.address, year, tz)
+        if !self.station_recaps.contains(k) {
+          match base_codec::json_parse(row.json) {
+            base_codec::JsonParseResult::Ok(doc) => match doc {
+              base_codec::Json::Obj(_) => self.put_station_recap(row.address, year, tz, doc)
+              _ => ()
+            }
+            base_codec::JsonParseResult::Err(_) => ()
+          }
+        }
+      }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+}
+
+fn ClientCore::want_station_recap(self : ClientCore, station : String, year : Int, tz : Int, force : Bool) -> Unit {
+  self.fetch_station_recap(station, year, tz, force)
+}
+
+fn ClientCore::fetch_station_recap(self : ClientCore, station : String, year : Int, tz : Int, force : Bool) -> Unit {
+  let k = recap_cache_key_cc(station, year, tz)
+  if !force {
+    if self.station_recaps_live.get(k) == Some(true) {
+      return
+    }
+    if self.station_recaps_refused.get(k) == Some(404) {
+      return
+    }
+  }
+  let cur_link = self.station_link_id(station)
+  let target = if cur_link.is_none() { self.recap_target(station) } else { None }
+  if target.is_none() && cur_link.is_none() { return }
+  match self.station_recaps_inflight.get(k) {
+    Some(cur) => {
+      if cur.link_id == cur_link {
+        if force {
+          cur.pending = true
+        }
+        return
+      }
+      self.station_recaps_inflight.remove(k)
+      self.recap_place_back(k)
+    }
+    None => ()
+  }
+  if !self.recap_places.take(k, front=self.focus_shows_station(station)) {
+    self.recap_waiting.set(k, (station, year, tz, force))
+    return
+  }
+  let req_id = self.next_recap_req_id()
+  let epoch_at_start = self.account_epoch
+  let ws = match target {
+    Some(t) => t.workspace
+    None => self.membership.station_workspace(station, fallback_ws=self.workspace)
+  }
+  let gen_at_start = self.auth.workspace_auth_gen(ws)
+  self.station_recaps_inflight.set(k, RecapInflight::{ req_id, link_id: cur_link, pending: false })
+  let path = "/usage/recap?year=" + year.to_string() + "&tz=" + tz.to_string()
+  let held_tag : Option[String] = match self.recap_tags.get(k) {
+    Some(tag) if self.station_recaps.contains(k) => Some(tag)
+    _ => None
+  }
+  let req_headers : Array[(String, String)] = match held_tag {
+    Some(tag) => [("if-none-match", tag)]
+    None => []
+  }
+  let out_key = station + "\n" + path
+  self.recap_out.set(out_key, k)
+  let linked = self.station_sync_of(station)
+  let read = self.recap_read
+  let _ = self.rt.fork_quiet_named("recap:" + station, fn(done_k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let finish = fn(rex : effect::Exit[HttpReply]) -> Unit {
+      let owned = match self.station_recaps_inflight.get(k) {
+        Some(cur) => cur.req_id == req_id
+        None => false
+      }
+      if !owned {
+        done_k(effect::Exit::Succeeded(()))
+        return
+      }
+      match self.recap_out.get(out_key) {
+        Some(x) if x == k => self.recap_out.remove(out_key)
+        _ => ()
+      }
+      if self.account_epoch != epoch_at_start || self.auth.workspace_auth_gen(ws) != gen_at_start || self.station_link_id(station) != cur_link || !self.recap_workspace_ready(ws) || !self.can_read_station_key(station, "chats:" + station) {
+        self.station_recaps_inflight.remove(k)
+        self.recap_place_back(k)
+        done_k(effect::Exit::Succeeded(()))
+        return
+      }
+      let was_pending = match self.station_recaps_inflight.get(k) {
+        Some(cur) => cur.pending
+        None => false
+      }
+      self.station_recaps_inflight.remove(k)
+      match rex {
+        effect::Exit::Succeeded(reply) => {
+          if reply.status == 304 && held_tag.is_some() {
+            self.station_recaps_refused.remove(k)
+            if !was_pending {
+              self.station_recaps_live.set(k, true)
+            }
+            self.emit_usage_recap_deltas()
+          } else if reply.status == 404 {
+            // Older station without /usage/recap: record 404 once, never retry-loop or stall reading: true.
+            self.recap_tags.remove(k)
+            self.station_recaps_refused.set(k, 404)
+            self.station_recaps_live.set(k, true)
+            self.emit_usage_recap_deltas()
+          } else if reply.status >= 200 && reply.status < 300 {
+            let body_s = bytes_to_str(reply.body)
+            match base_codec::json_parse(body_s) {
+              base_codec::JsonParseResult::Ok(doc) if present::cj_is_obj(doc) => {
+                self.put_station_recap(station, year, tz, doc)
+                self.station_recaps_refused.remove(k)
+                if !was_pending {
+                  self.station_recaps_live.set(k, true)
+                }
+                match recap_header_of(reply.headers, "etag") {
+                  Some(tag) if tag.length() > 0 => self.recap_tags.set(k, tag)
+                  _ => self.recap_tags.remove(k)
+                }
+                let mem_key = recap_mem_key_cc(year, tz)
+                let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+                  store::upsert_station_doc(self.db, station, memory_doc_kind(mem_key), body_s, confirmed=Some(self.rt.now()))
+                })
+                self.emit_usage_recap_deltas()
+              }
+              _ => {
+                self.recap_tags.remove(k)
+                self.station_recaps_refused.set(k, 502)
+                self.station_recaps_live.set(k, true)
+                self.emit_usage_recap_deltas()
+              }
+            }
+          } else {
+            self.recap_tags.remove(k)
+            self.station_recaps_refused.set(k, reply.status)
+            self.station_recaps_live.set(k, true)
+            self.emit_usage_recap_deltas()
+          }
+        }
+        effect::Exit::Failed(_) | effect::Exit::Interrupted => {
+          self.station_recaps_refused.set(k, 503)
+          self.station_recaps_live.set(k, true)
+          self.emit_usage_recap_deltas()
+        }
+      }
+      self.recap_place_back(k)
+      if was_pending && self.can_fetch_recap(station) && self.station_recaps_refused.get(k) != Some(404) && self.recap_years_shown_for(station).contains(year) {
+        self.want_station_recap(station, year, tz, true)
+      }
+      done_k(effect::Exit::Succeeded(()))
+    }
+    match (linked, target, read) {
+      (Some(sy), _, _) => (sy.transport.request_k)("GET", path, req_headers, "".to_bytes(), finish)
+      (None, Some(t), Some(r)) => {
+        let current = match self.station_recaps_inflight.get(k) {
+          Some(cur) => cur.req_id == req_id
+          None => false
+        }
+        if !current || self.account_epoch != epoch_at_start || self.auth.workspace_auth_gen(ws) != gen_at_start ||
+        !self.recap_years_shown_for(station).contains(year) || self.recap_target(station).is_none() {
+          finish(effect::Exit::Interrupted)
+        } else {
+          (r.get)(t, req_id, path, req_headers, finish)
+        }
+      }
+      _ => finish(effect::Exit::Interrupted)
+    }
+  })
+}
+
+fn ClientCore::clear_station_recaps_live(self : ClientCore, station : String) -> Unit {
+  let prefix = station + "\n"
+  let gone : Array[String] = []
+  for k in self.station_recaps_live.keys() {
+    if k.starts_with(prefix) {
+      gone.push(k)
+    }
+  }
+  for i in 0..<gone.length() {
+    self.station_recaps_live.remove(gone[i])
+  }
+}
+
+fn ClientCore::refresh_station_recaps_shown(self : ClientCore, station : String) -> Unit {
+  // Always invalidate `station_recaps_live` for this station so reopening the recap after a
+  // background `usage` event triggers a conditional GET (If-None-Match) instead of serving stale cache.
+  self.clear_station_recaps_live(station)
+  if !self.live {
+    return
+  }
+  let years = self.recap_years_shown_for(station)
+  if years.length() == 0 {
+    return
+  }
+  let tz = self.utc_offset_min
+  for i in 0..<years.length() {
+    let y = years[i]
+    let k = recap_cache_key_cc(station, y, tz)
+    if self.station_recaps_refused.get(k) == Some(404) {
+      continue
+    }
+    self.want_station_recap(station, y, tz, true)
+  }
+}
+
+fn ClientCore::recaps_stream_opened(self : ClientCore, station : String) -> Unit {
+  // Clear 404 cache on reconnect (station may have upgraded) and refresh active recap subscriptions.
+  let prefix = station + "\n"
+  self.clear_station_recaps_live(station)
+  let gone_ref : Array[String] = []
+  for k in self.station_recaps_refused.keys() { if k.starts_with(prefix) { gone_ref.push(k) } }
+  for i in 0..<gone_ref.length() { self.station_recaps_refused.remove(gone_ref[i]) }
+  self.refresh_station_recaps_shown(station)
+}
+
+fn ClientCore::revoke_station_recaps_on_detach(self : ClientCore, station : String) -> Unit {
+  let prefix = station + "\n"
+  let gone : Array[String] = []
+  for k in self.station_recaps_inflight.keys() { if k.starts_with(prefix) { gone.push(k) } }
+  for i in 0..<gone.length() { self.station_recaps_inflight.remove(gone[i]) }
+  self.clear_station_recaps_live(station)
+  self.recap_places_let_go(fn(k : String) -> Bool { k.starts_with(prefix) || k == station })
+}
+
+fn ClientCore::drop_workspace_recaps(self : ClientCore, ws : String, stations : Array[String]) -> Unit {
+  let of_ws = fn(k : String) -> Bool {
+    if k.starts_with(ws + "/") { return true }
+    for i in 0..<stations.length() {
+      if k.starts_with(stations[i] + "\n") { return true }
+    }
+    false
+  }
+  let gone : Array[String] = []
+  for k in self.station_recaps.keys() { if of_ws(k) { gone.push(k) } }
+  for k in self.station_recaps_live.keys() { if of_ws(k) { gone.push(k) } }
+  for k in self.station_recaps_refused.keys() { if of_ws(k) { gone.push(k) } }
+  for k in self.station_recaps_inflight.keys() { if of_ws(k) { gone.push(k) } }
+  for k in self.recap_tags.keys() { if of_ws(k) { gone.push(k) } }
+  for i in 0..<gone.length() {
+    let k = gone[i]
+    self.station_recaps.remove(k)
+    self.station_recaps_live.remove(k)
+    self.station_recaps_refused.remove(k)
+    self.station_recaps_inflight.remove(k)
+    self.recap_tags.remove(k)
+  }
+  let kept_keys : Array[String] = []
+  for i in 0..<self.station_recap_keys.length() {
+    let k = self.station_recap_keys[i]
+    if !of_ws(k) {
+      kept_keys.push(k)
+    }
+  }
+  self.station_recap_keys.clear()
+  for i in 0..<kept_keys.length() {
+    self.station_recap_keys.push(kept_keys[i])
+  }
+  let disk : Array[String] = []
+  for k in self.station_recaps_disk_loaded.keys() {
+    if k.starts_with(ws + "\n") || k.starts_with("\n") {
+      disk.push(k)
+    }
+  }
+  for i in 0..<disk.length() {
+    self.station_recaps_disk_loaded.remove(disk[i])
+  }
+  self.recap_places_let_go(of_ws)
+}
+
+fn ClientCore::recap_topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
+  if topic.name != "usageRecap" {
+    return
+  }
+  if self.topic_held_now(protocol::topic_key(topic)) {
+    return
+  }
+  // Multiple windows of the same account share one read per station and year.
+  let year = recap_year(topic)
+  for other in self.all_active_topics() {
+    if other.name == "usageRecap" && recap_year(other) == year {
+      return
+    }
+  }
+  let year_mid = "\n" + year.to_string() + "\n"
+  let matches_hidden = fn(k : String) -> Bool { k.contains(year_mid) }
+  // Keep the cached documents and ETags for conditional requests on reopen.
+  let live_gone : Array[String] = []
+  for k in self.station_recaps_live.keys() {
+    if matches_hidden(k) {
+      live_gone.push(k)
+    }
+  }
+  for i in 0..<live_gone.length() {
+    self.station_recaps_live.remove(live_gone[i])
+  }
+  // Clear non-404 transient refusals so reopening retries; keep 404 cached until reconnect.
+  let transient : Array[String] = []
+  for k in self.station_recaps_refused.keys() {
+    match self.station_recaps_refused.get(k) {
+      Some(code) if code != 404 && matches_hidden(k) => transient.push(k)
+      _ => ()
+    }
+  }
+  for i in 0..<transient.length() {
+    self.station_recaps_refused.remove(transient[i])
+  }
+  let inf_gone : Array[String] = []
+  for k in self.station_recaps_inflight.keys() {
+    if matches_hidden(k) {
+      inf_gone.push(k)
+    }
+  }
+  for i in 0..<inf_gone.length() {
+    self.station_recaps_inflight.remove(inf_gone[i])
+  }
+  self.recap_places_let_go(matches_hidden)
+  self.trim_station_recaps(RECAPS_HELD)
+}
+
+fn ClientCore::clear_all_recaps(self : ClientCore) -> Unit {
+  self.station_recaps.clear()
+  self.station_recap_keys.clear()
+  self.station_recaps_live.clear()
+  self.station_recaps_refused.clear()
+  self.station_recaps_disk_loaded.clear()
+  self.station_recaps_inflight.clear()
+  self.recap_tags.clear()
+  self.recap_waiting.clear()
+  self.recap_out.clear()
+  self.recap_places.forget_where(fn(_k : String) -> Bool { true })
+}

@@ -455,10 +455,11 @@ fn b6c2a_rst_run_said_live_scenario(skew_ms : Int64, label : String) -> Unit {
   let (_, said_back) = b6c2a_rst_extract_seqs_and_said(shown_back)
   b6c2a_rst_must(b6c2a_rst_ints_eq(said_back, [9]), label + ": live seq 9 after returning to view -> [9]")
 
-  // (c) Restart new `ClientCore` on same DB (`heard == abcdef.15`); 10, 11 replayed (`head = abcdef.17`), 12 live
-  b6c2a_rst_must(store::heard_read(db, "ws", core1.events.heard_address()) == Some("abcdef.15"), label + ": persisted heard == abcdef.15")
+  // (c) Restart new `ClientCore` on same DB (`heard == abcdef.15` flushed on stop); 10, 11 replayed (`head = abcdef.17`), 12 live
+  b6c2a_rst_must(core1.events.cursor.since() == Some("abcdef.15"), label + ": live cursor == abcdef.15")
   core1.stop()
   let _ = rt.run_ready()
+  b6c2a_rst_must(store::heard_read(db, "ws", core1.events.heard_address()) == Some("abcdef.15"), label + ": persisted heard == abcdef.15")
 
   head_hdr[0] = "abcdef.17"
   let core2 = ClientCore::new("ws", st, rt, db, core_offline_transport(), fn() -> Unit {})

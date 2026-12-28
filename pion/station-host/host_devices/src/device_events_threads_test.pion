@@ -1,0 +1,47 @@
+// One event given to several parts on threads of their own, as the devices actor tells the sessions actor and whoever
+// else hears it: written on one thread, read and let go of on others while the first still holds it. An object one
+// thread owns touched by another ends the process ("rc on non-owning thread"), so this passes only where everything a
+// queue hands over may be.
+
+import "station_sys"
+
+let DET_ROUNDS : Int = 400
+let DET_EVENTS : Int = 4
+
+// Hears `q` until it is closed, saying of each event and notice whether it reads as it was written.
+fn det_hear(q : DeviceEventsQueue, heard : Channel[Bool]) -> Unit {
+  while q.wait().is_some() {
+    for ev in q.drain() {
+      let of = ev.key.split("\u{0}")
+      let _ = heard.send(of.length() == 2 && ev.name == "phones" && ev.workspace == "ws-" + of[1] && ev.email == "lin-" + of[1] + "@example.com" && ev.data_json == "[\"" + of[1] + "\"]")
+    }
+    for n in q.drain_notices() { let _ = heard.send(n.1 == "said to " + n.0) }
+  }
+}
+
+test "device events threads: one event heard on several threads is each one's to let go of" (w : World) {
+  station_sys::set_world(w)
+  let queues = [DeviceEventsQueue::new(), DeviceEventsQueue::new(), DeviceEventsQueue::new()]
+  let heard : Channel[Bool] = Channel::new(64)
+  let mut well = 0
+  scope(w, fn(s : Scope) -> Unit {
+    for q in queues { spawn(s, fn() -> Unit { det_hear(q, heard) }) }
+    for round in 0..<DET_ROUNDS {
+      let mine : Array[DeviceEvent] = []
+      for i in 0..<DET_EVENTS {
+        let id = round.to_string() + "-" + i.to_string()
+        let ev = DeviceEvent::{ name: "pho" + "nes", data_json: "[\"" + id + "\"]", workspace: "ws-" + id, email: "lin-" + id + "@example.com", key: "phones\u{0}" + id }
+        emit_device_event(queues, ev)
+        mine.push(ev)
+      }
+      let (session, text) = ("s-" + round.to_string(), "said to s-" + round.to_string())
+      for q in queues { q.push_notice(session, text) }
+      // (still held and read here as the others let theirs go)
+      for ev in mine { debug_assert(ev.key.ends_with(ev.workspace.slice(3, ev.workspace.length())), "as written") }
+      mine.clear()
+      for _i in 0..<queues.length() * (DET_EVENTS + 1) { if heard.recv() == Some(true) { well += 1 } }
+    }
+    for q in queues { q.close() }
+  })
+  debug_assert(well == DET_ROUNDS * queues.length() * (DET_EVENTS + 1), "each heard once, as written: " + well.to_string())
+}

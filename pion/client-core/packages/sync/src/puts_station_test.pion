@@ -146,6 +146,19 @@ test "a connect turned off, on, off again: what the station says between never s
   st1.answer("PUT", "/connects/c1", 200, "{}")
   let _ = rt.run_ready()
   pst_event(core, pst_ov(false, false, 30, false, []))
+  // (asked after others of it not yet known: let go of by a read begun after its answer)
+  ch_must(!pst_connect_on(core) && core.puts_shown(), "held till a read begun after")
+  for _ in 0..<4 {
+    let mut open = false
+    for i in 0..<st1.asked.length() {
+      let (m, p, _, _) = st1.asked[i]
+      if !st1.answered[i] && m == "GET" && p == "/overview" { open = true }
+    }
+    if open {
+      st1.answer("GET", "/overview", 200, pst_ov(false, false, 30, false, []))
+      let _ = rt.run_ready()
+    }
+  }
   ch_must(!pst_connect_on(core) && !core.puts_shown(), "the last answered and said: let go of")
 }
 
@@ -248,6 +261,7 @@ test "a station's setting: let go of as the workspace's authorization moves, the
 
 /// Maple's core on real SQLite (`sqlite_shell`), its database made as the app makes it, its kept accounts made whole.
 fn pst_real_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, st1 : ChStation, ov : String = pst_ov(false, false, 30, true, [])) -> ClientCore {
+  s.seed_empty_account("acct-puts")
   let h = match store::open_account_db(s.sh, "acct-puts") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open: " + e.message)
@@ -371,6 +385,104 @@ test "R1 P1-1: where an account may be used follows a list chosen by hand as ask
   s.dispose()
 }
 
+test "profilePlaces filters console_only stations and profileDetail exposes profileMode" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st1 = ChStation::new()
+  let shared = pdl_station([pdl_profile("p1", "Work", "lin@example.com")]).replace("\"name\":\"Work\",", "\"name\":\"Work\",\"share\":{\"id\":\"s1\",\"role\":\"host\",\"host\":\"st1\",\"allow\":null},")
+  let core = pst_real_core(rt, s, st1, ov=shared)
+  let co_st2 = "{\"id\":\"st2\",\"name\":\"ConsoleBox\",\"online\":true,\"sharing\":true,\"profileMode\":\"console_only\",\"profiles\":[]}"
+  ch_overview(core, "st2", co_st2)
+  core.invalidate_overview_cache(ch_st("st2"))
+  pst_settle(core)
+  let places_v = match core.evaluate_profile_places_topic(0L, protocol::Topic::{ name: "profilePlaces", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1"))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => base_codec::Json::Null
+  }
+  let ids : Array[String] = []
+  for it in present::cj_arr(places_v, "items") {
+    ids.push(present::cj_text(it, "id").unwrap_or("?"))
+  }
+  ch_must(ids.join(",") == "st1", "profilePlaces excludes console_only station st2: " + ids.join(","))
+  ch_must(base_codec::json_eq(present::cj_at(places_v, "total"), base_codec::json_int(1)), "profilePlaces total excludes console_only station: " + base_codec::json_stringify(places_v))
+  // Add a 3rd standard station st3 and verify paginated total/cursor with console_only st2 in the middle.
+  let raw3 = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"},{\"id\":\"st3\",\"name\":\"Oak\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw3), base_codec::json_int64(1001L)])
+  let std_st3 = "{\"id\":\"st3\",\"name\":\"Oak\",\"online\":true,\"sharing\":true,\"profiles\":[]}"
+  ch_overview(core, "st3", std_st3)
+  core.invalidate_overview_cache(ch_st("st3"))
+  pst_settle(core)
+  let page1 = match core.evaluate_profile_places_topic(0L, protocol::Topic::{ name: "profilePlaces", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1")), ("rows", base_codec::json_int(1))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => base_codec::Json::Null
+  }
+  ch_must(base_codec::json_eq(present::cj_at(page1, "total"), base_codec::json_int(2)) && present::cj_string(page1, "cursor") == Some("1"), "page1 total=2 cursor=1: " + base_codec::json_stringify(page1))
+  let page2 = match core.evaluate_profile_places_topic(0L, protocol::Topic::{ name: "profilePlaces", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1")), ("rows", base_codec::json_int(1)), ("cursor", base_codec::json_str("1"))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => base_codec::Json::Null
+  }
+  let p2_ids : Array[String] = []
+  for it in present::cj_arr(page2, "items") {
+    p2_ids.push(present::cj_text(it, "id").unwrap_or("?"))
+  }
+  ch_must(p2_ids.join(",") == "st3" && base_codec::json_eq(present::cj_at(page2, "total"), base_codec::json_int(2)) && present::cj_string(page2, "cursor").is_none(), "page2 yields st3 with total=2 and no cursor: " + base_codec::json_stringify(page2))
+  let co_st1 = shared.replace("\"profiles\":[", "\"profileMode\":\"console_only\",\"profiles\":[")
+  ch_overview(core, "st1", co_st1)
+  core.invalidate_overview_cache(ch_st("st1"))
+  pst_settle(core)
+  let detail_v = match core.evaluate_profile_detail_topic(0L, protocol::Topic::{ name: "profileDetail", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1"))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    other => panic("unexpected profileDetail event: " + (if other is None { "None" } else { "Other" }))
+  }
+  ch_must(present::cj_string(present::cj_at(present::cj_at(detail_v, "station"), "overview"), "profileMode") == Some("console_only"), "profileDetail exposes profileMode: " + base_codec::json_stringify(detail_v))
+  core.stop()
+  s.dispose()
+}
+
+test "newChat.stations carries consoleManaged and profileMode and omits them on standard stations" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st1 = ChStation::new()
+  let valid_ov = "{\"viewer\":{\"via\":\"mesh\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"connects\":[],\"logins\":[],\"slackTeams\":[],\"slackUsers\":[],\"processes\":[],\"processesText\":\"\",\"profiles\":[],\"consoleManaged\":true,\"profileMode\":\"console_only\"}"
+  let core = pst_real_core(rt, s, st1, ov=valid_ov)
+  let raw2 = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Cedar\"},{\"id\":\"st2\",\"name\":\"Maple\"},{\"id\":\"st3\",\"name\":\"Willow\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw2), base_codec::json_int64(1001L)])
+  let cm_ov = "{\"viewer\":{\"via\":\"mesh\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"connects\":[],\"logins\":[],\"slackTeams\":[],\"slackUsers\":[],\"processes\":[],\"processesText\":\"\",\"profiles\":[],\"consoleManaged\":true}"
+  let std_ov = "{\"viewer\":{\"via\":\"mesh\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"connects\":[],\"logins\":[],\"slackTeams\":[],\"slackUsers\":[],\"processes\":[],\"processesText\":\"\",\"profiles\":[]}"
+  ch_overview(core, "st2", cm_ov)
+  ch_overview(core, "st3", std_ov)
+  core.invalidate_overview_cache(ch_st("st2"))
+  core.invalidate_overview_cache(ch_st("st3"))
+  pst_settle(core)
+  let nc_v = match core.evaluate_new_chat_topic(0L, protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(CH_WS))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    other => panic("unexpected newChat event: " + (if other is None { "None" } else { "Other" }))
+  }
+  let mut saw_co = false
+  let mut saw_cm = false
+  let mut saw_std = false
+  for st in present::cj_arr(nc_v, "stations") {
+    match present::cj_text(st, "id") {
+      Some("st1") => {
+        ch_must(present::cj_string(st, "profileMode") == Some("console_only") && present::cj_true(st, "consoleManaged"), "newChat.stations st1 carries profileMode and consoleManaged: " + base_codec::json_stringify(st))
+        saw_co = true
+      }
+      Some("st2") => {
+        ch_must(present::cj_get(st, "profileMode").is_none() && present::cj_true(st, "consoleManaged"), "newChat.stations st2 carries consoleManaged only: " + base_codec::json_stringify(st))
+        saw_cm = true
+      }
+      Some("st3") => {
+        ch_must(present::cj_get(st, "profileMode").is_none() && present::cj_get(st, "consoleManaged").is_none(), "newChat.stations st3 omits both: " + base_codec::json_stringify(st))
+        saw_std = true
+      }
+      _ => ()
+    }
+  }
+  ch_must(saw_co && saw_cm && saw_std, "newChat.stations must contain st1 (console_only), st2 (consoleManaged), and st3 (standard)")
+  core.stop()
+  s.dispose()
+}
+
 test "R1 P1-2: a station let go of answers the writes waiting on it, and an answer to one gone sends nothing after it" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
@@ -427,4 +539,37 @@ test "R1 P1-4: a write naming its station bare is the same station's: shown, wri
   let _ = rt.run_ready()
   pst_event(core, pst_ov(true, false, 30, true, []))
   ch_must(pst_personal(core) && !core.puts_shown(), "its word lets it go")
+}
+
+test "profile by station and by key batches profiled parts in one statement and shows pending edits" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = pst_real_core(rt, s, ChStation::new())
+  let st = ch_st("st1")
+  pst_event(core, "{\"autoChats\":{\"enabled\":false,\"canEdit\":true},\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"usedBy\":[]}]}")
+  ch_must(pcs_int(core, "SELECT count(*) FROM station_profile") == 1, "split overview")
+  // (the part kept slim, its profiles kept in `station_profile` alone)
+  ch_must(pcs_int(core, "SELECT count(*) FROM station_part_profiles WHERE profiles IS NULL AND json_extract(profiled, '$.profiles') = 1") == 1, "profiled part kept")
+  let _ = ch_call(core, 1, "profile.put", "{\"station\":\"" + st + "\",\"id\":\"p1\",\"input\":{\"name\":\"Day\"}}")
+  let _ = ch_call(core, 2, "autoChats.save", "{\"station\":\"" + st + "\",\"enabled\":true}")
+  let mut params = [("station", base_codec::json_str(st)), ("id", base_codec::json_str("p1"))]
+  for _ in 0..<2 {
+    core.overview_cache.profiled_overviews.clear()
+    core.db.row_caches.remove("station_part_cold_val")
+    let start = s.ran.length()
+    let item = pst_value(core, "profile", params)
+    ch_must(csp_ran(s, start, "LEFT JOIN station_part_profiles") == 1, "one batch")
+    ch_must(csp_ran(s, start, "station_fit") == 0, "no fit lookup")
+    ch_must(csp_ran(s, start, "FROM station_part_profiles") == 0, "no per-station fallback")
+    ch_must(csp_ran(s, start, "FROM station_profile") == csp_ran(s, start, "LEFT JOIN station_part_profiles"), "the slots read in the batch alone")
+    ch_must(present::cj_string(present::cj_at(item, "profile"), "name") == Some("Day"), base_codec::json_stringify(item))
+    let mut enabled = false
+    for row in present::cj_arr(item, "stations") {
+      if present::cj_string(row, "id") == Some("st1") { enabled = present::cj_true(row, "acceptAutoChats") }
+    }
+    ch_must(enabled, "pending autoChats setting")
+    params = [("key", present::cj_at(item, "key"))]
+  }
+  core.stop()
+  s.dispose()
 }

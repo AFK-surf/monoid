@@ -1,7 +1,9 @@
 #!/bin/sh
-# The one AFK-surf/invar every pure-Pion UI build takes (pion-ui.yml's pion-ui-check): every AFK-surf/invar dependency
-# across all pion/**/pion.toml and pion/**/pion.lock files (key-order-independent full TOML table parsing, checking
-# both `rev` and `ref = "rev:<sha>"`) pinned to the same single 40-char commit SHA.
+# The AFK-surf/invar pins across pion/ (pion-ui.yml's pion-ui-check): every UI workspace (pion/app, pion/ui,
+# pion/tui, pion/fullstack, and any non-updater pion/**/pion.{toml,lock}) shares one 40-char commit SHA, while the
+# standalone CLI pion/updater pins its own single 40-char AFK-surf/invar SHA checked independently across
+# pion/updater/pion.toml and pion/updater/pion.lock (key-order-independent full TOML parsing, checking both `rev`
+# and `ref = "rev:<sha>"`).
 set -eu
 
 REPO_ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -18,8 +20,10 @@ repo_root = sys.argv[1]
 pion_dir = os.path.join(repo_root, "pion")
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 
-toml_entries = []  # (rev, rel)
-lock_entries = []  # (rev, rel)
+ui_toml_entries = []       # (rev, rel)
+ui_lock_entries = []       # (rev, rel)
+updater_toml_entries = []  # (rev, rel)
+updater_lock_entries = []  # (rev, rel)
 errors = []
 
 def strip_toml_comment(raw):
@@ -131,7 +135,10 @@ for root, _dirs, files in os.walk(pion_dir):
                     errors.append(f"{rel}:{lineno}: AFK-surf/invar dependency without valid 40-char hex rev: {line}")
                 else:
                     rev_val = m.group(1) if m.group(1) is not None else m.group(2)
-                    toml_entries.append((rev_val, rel))
+                    if rel.startswith("pion/updater/"):
+                        updater_toml_entries.append((rev_val, rel))
+                    else:
+                        ui_toml_entries.append((rev_val, rel))
         elif fn == "pion.lock":
             txt = open(full, "r", encoding="utf-8").read()
             tables = []
@@ -155,25 +162,46 @@ for root, _dirs, files in os.walk(pion_dir):
                 if ref.startswith("rev:") and ref[4:] != rev:
                     errors.append(f"{rel} table#{idx}: AFK-surf/invar lock entry ref ({ref!r}) != rev ({rev!r})")
                     continue
-                lock_entries.append((rev, rel))
+                if rel.startswith("pion/updater/"):
+                    updater_lock_entries.append((rev, rel))
+                else:
+                    ui_lock_entries.append((rev, rel))
 
 if errors:
     for e in errors:
         print(f"ERROR: {e}", file=sys.stderr)
     sys.exit(1)
 
-if not toml_entries or not lock_entries:
-    print(f"ERROR: expected AFK-surf/invar entries in both pion.toml ({len(toml_entries)}) and pion.lock ({len(lock_entries)})", file=sys.stderr)
+if not ui_toml_entries or not ui_lock_entries:
+    print(f"ERROR: expected AFK-surf/invar entries in both UI pion.toml ({len(ui_toml_entries)}) and UI pion.lock ({len(ui_lock_entries)})", file=sys.stderr)
     sys.exit(1)
 
-all_revs = sorted({r for r, _ in toml_entries} | {r for r, _ in lock_entries})
-if len(all_revs) != 1:
-    print("ERROR: multiple AFK-surf/invar pins detected across pion/**/pion.{toml,lock}:", file=sys.stderr)
-    for r, rel in toml_entries + lock_entries:
+ui_revs = sorted({r for r, _ in ui_toml_entries} | {r for r, _ in ui_lock_entries})
+if len(ui_revs) != 1:
+    print("ERROR: multiple AFK-surf/invar pins detected across UI pion/**/pion.{toml,lock}:", file=sys.stderr)
+    for r, rel in ui_toml_entries + ui_lock_entries:
         print(f"  {r} {rel}", file=sys.stderr)
     sys.exit(1)
 
-unique_rev = all_revs[0]
+if not updater_toml_entries or not updater_lock_entries:
+    print(f"ERROR: expected AFK-surf/invar entries in both pion/updater/pion.toml ({len(updater_toml_entries)}) and pion/updater/pion.lock ({len(updater_lock_entries)})", file=sys.stderr)
+    sys.exit(1)
 
-print(f"OK: all {len(toml_entries)} pion.toml + {len(lock_entries)} pion.lock AFK-surf/invar entries pinned to single rev {unique_rev}")
+updater_toml_rels = {rel for _, rel in updater_toml_entries}
+updater_lock_rels = {rel for _, rel in updater_lock_entries}
+if "pion/updater/pion.toml" not in updater_toml_rels or "pion/updater/pion.lock" not in updater_lock_rels:
+    print("ERROR: missing required AFK-surf/invar pin in pion/updater/pion.toml or pion/updater/pion.lock", file=sys.stderr)
+    sys.exit(1)
+
+updater_revs = sorted({r for r, _ in updater_toml_entries} | {r for r, _ in updater_lock_entries})
+if len(updater_revs) != 1:
+    print("ERROR: multiple AFK-surf/invar pins detected across pion/updater/pion.{toml,lock}:", file=sys.stderr)
+    for r, rel in updater_toml_entries + updater_lock_entries:
+        print(f"  {r} {rel}", file=sys.stderr)
+    sys.exit(1)
+
+ui_rev = ui_revs[0]
+updater_rev = updater_revs[0]
+
+print(f"OK: UI ({len(ui_toml_entries)} pion.toml + {len(ui_lock_entries)} pion.lock) -> {ui_rev}; updater ({len(updater_toml_entries)} pion.toml + {len(updater_lock_entries)} pion.lock) -> {updater_rev}")
 PY

@@ -1,0 +1,215 @@
+import "base_codec"
+import "effect"
+import "store"
+import "sql"
+import "wire"
+
+test "Arc stable order grows by appending stopped and active chats" {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<70 {
+    rows.push(gp_chat("f" + i.to_string(), i + 1, "alpha", 1790000000000L - i.to_int64(), running=i % 3 == 0))
+    rows.push(gp_chat("u" + i.to_string(), i + 71, "", 1790000000000L - i.to_int64(), asking=i % 5 == 0))
+  }
+  let (core, _) = personal_kept(effect::Runtime::new(), rows)
+  personal_order(core, 50, OPS_WS, "alpha", ["f2", "f68"])
+  let expected : Array[String] = ["f2", "f68"]
+  for i in 0..<70 {
+    let id = "f" + (69 - i).to_string()
+    if !expected.contains(id) { expected.push(id) }
+  }
+  for i in 0..<70 { expected.push("u" + i.to_string()) }
+  for n in [20, 45, 70, 100, 140] {
+    let v = arc_groups_of(core, n, n)
+    let ids = fo_ids(v, "folder:alpha")
+    for id in fo_ids(v, "unclassified") { ids.push(id) }
+    gp_must(ids.length() == n, "window " + n.to_string() + ": " + ids.join(","))
+    for i in 0..<n { gp_must(ids[i] == expected[i], "expected " + expected[i] + " in " + ids.join(",")) }
+  }
+}
+
+fn stable_created(row : base_codec::Json, at : Int) -> base_codec::Json {
+  with_field(row, "createdAt", Some(base_codec::json_int(at)))
+}
+
+test "Arc stable order uses creation time across stations and freezes that order on drag" {
+  let rt = effect::Runtime::new()
+  let (core, _) = personal_kept(rt, [
+    stable_created(gp_chat("old", 5000, "alpha", 12000L), 1000),
+    stable_created(gp_chat("middle", 1, "alpha", 3000L), 3000),
+    gp_chat("legacy", 8000, "alpha", 14000L),
+    gp_chat("earlier", 7000, "alpha", 15000L),
+  ])
+  let second = OPS_WS + "/st2"
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":2,\"members\":[],\"stations\":[{\"id\":\"st1\",\"online\":true},{\"id\":\"st2\",\"online\":true}]}", confirmed=Some(2000L))
+  core.attach_station_transport(second, FileStation::new().transport(), workspace=OPS_WS)
+  let newest = stable_created(gp_chat("new", 2, "alpha", 9000L), 9000)
+  match core.station_events(second) {
+    Some(ev) => { let _ = ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([personal_row(newest)]))])) }
+    None => panic("no second station")
+  }
+  let short = arc_groups_of(core, 1, 2)
+  gp_must(arc_shape(short) == "folder:alpha=new,middle", "short " + arc_shape(short))
+  let full = arc_groups_of(core, 3, 5)
+  gp_must(arc_shape(full) == "folder:alpha=new,middle,old,legacy,earlier", arc_shape(full))
+  let natural = core.folder_natural(OPS_WS, "alpha",personal=true)
+  gp_must(natural == [second + "/new", fr_k("middle"), fr_k("old"), fr_k("legacy"), fr_k("earlier")], natural.join(","))
+  let _ = gp_call(core,5,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"move\":\"" + fr_k("old") + "\",\"folder\":\"alpha\",\"before\":\"" + second + "/new\"}")
+  let moved = arc_groups_of(core, 6, 5)
+  gp_must(arc_shape(moved) == "folder:alpha=old,new,middle,legacy,earlier", arc_shape(moved))
+}
+
+test "Arc stable order keeps manual, loose and pinned rows in place as activity changes" {
+  let (core, _) = personal_kept(effect::Runtime::new(), arc_rows())
+  personal_order(core, 60, OPS_WS, "alpha", ["a3", "a6"])
+  let first = arc_shape(arc_groups_of(core, 1, 40))
+  gp_must(first.contains("folder:alpha=a3,a6,a9,a8,a7,a5,a4,a2") && first.contains("folder:gamma=g0 unclassified=u1,u2"), first)
+  let now = 1790000300000L
+  let rows = fo_with(arc_rows(), "a3", gp_chat("a3", 4, "alpha", now, asking=true, unread=true))
+  let loose = fo_with(rows, "a7", gp_chat("a7", 8, "alpha", now + 1L, running=true))
+  let pins = fo_with(loose, "a1", gp_chat("a1", 2, "", now + 2L, pinned=Some(1789999997000L)))
+  ok_snapshot(core, personal_rows(fo_with(pins, "u2", gp_chat("u2", 16, "", now + 3L))))
+  let after = arc_shape(arc_groups_of(core, 3, 40))
+  gp_must(after == first.replace("unclassified=u1,u2", "unclassified=u2,u1"), after)
+}
+
+test "Arc stable order refreshes a stopped title only in an expanded folder" {
+  for collapsed in [false, true] {
+    let rt = effect::Runtime::new()
+    let row = gp_chat("quiet", 1, "alpha", 1790000000000L)
+    let (core, shell) = personal_kept(rt, [row])
+    if collapsed {
+      let _ = gp_call(core, 1, "prefs.set", "{\"groupCollapsed\":{\"" + OPS_WS + "\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"folder:alpha\\\"]}\"}}")
+    }
+    let _ = core.handle_wire("{\"id\":9,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"}}")
+    let _ = core.drain_pending_wire_events()
+    let _ = core.drain_frame()
+    let from = shell.ran.length()
+    let changed = with_field(personal_row(row), "title", Some(fr_s("Renamed while stopped")))
+    match core.station_events(DL_ST) {
+      Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(changed) }]) }
+      None => panic("no stream")
+    }
+    rt.advance(200)
+    let _ = core.drain_frame()
+    let mut pushed = ""
+    for ev in core.drain_pending_wire_events() { if ev.0.contains("\"id\":9") { pushed = pushed + ev.0 } }
+    gp_must(pushed.contains("Renamed while stopped") != collapsed, "collapsed=" + collapsed.to_string() + " " + pushed)
+    if collapsed {
+      for i in from..<shell.ran.length() {
+        gp_must(!shell.ran[i].contains("AS g JOIN chat AS c"), "reread " + shell.ran[i])
+      }
+    }
+  }
+}
+
+test "Arc stable order survives a version 7 upgrade before the folder index is ready" {
+  let (core, _) = personal_kept(effect::Runtime::new(), [gp_chat("legacy", 12, "alpha", 1000L)])
+  let db = core.db
+  cmt_exec(db, "DROP INDEX chat_project_folder; DROP INDEX chat_pin_folder")
+  for trigger in store::chat_tag_triggers() {
+    let old = chat_trigger_v7(trigger.1)
+    if old != trigger.1 {
+      cmt_exec(db, "DROP TRIGGER " + trigger.0)
+      cmt_exec(db, old)
+    }
+  }
+  cmt_exec(db, "ALTER TABLE chat DROP COLUMN pin_folder; ALTER TABLE chat DROP COLUMN created_at")
+  cmt_exec(db, "UPDATE chat SET made = 7")
+  cmt_exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('chat_made', '7')")
+  let made = match store::ensure_chat_tag(db, later=true) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  gp_must(made.added == 2 && made.derived == 0 && !made.refilled, "only the two new columns on open")
+  gp_must(cmt_count(db, "SELECT count(*) FROM meta WHERE key IN ('chat_tag_rebuild','chat_counts_rebuild')") == 0, "no rebuild")
+  gp_must(db.indexes_later.contains("chat_project_folder") && !db.as_built(store::sql_chat_window_groups_folder()).contains("INDEXED BY"), "index deferred")
+  gp_must(arc_shape(arc_groups_of(core, 1, 1)) == "folder:alpha=legacy", "read before indexing")
+  gp_must(core.folder_natural(OPS_WS, "alpha",personal=true) == [fr_k("legacy")], "drag before indexing")
+  ok_snapshot(core, [stable_created(gp_chat("legacy", 12, "alpha", 1000L), 42)])
+  gp_must(cmt_count(db, "SELECT count(*) FROM chat WHERE created_at = 42 AND abs(made) = 8") == 1, "creation time on update")
+}
+
+test "Arc stable order limits filtered folders by creation time" {
+  for filter in ["\"tag\":\"bug\"", "\"unread\":true", "\"tag\":\"bug\",\"unread\":true"] {
+    let (core, _) = personal_kept(effect::Runtime::new(), [
+      stable_created(gp_chat("older", 9, "alpha", 9000L, unread=true, tags=["bug"]), 1000),
+      stable_created(gp_chat("newer", 1, "alpha", 3000L, unread=true, tags=["bug"]), 3000),
+      stable_created(gp_chat("other", 8, "alpha", 7000L), 7000),
+    ])
+    let params = "\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"," + filter
+    let _ = gp_call(core, 1, "chats.window", "{" + params + ",\"rows\":1}")
+    let value = match core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chats\"," + params + "}}") {
+      Some((text, _)) => base_codec::json_get(gp_parse(text), "value").unwrap_or(base_codec::Json::Null)
+      None => panic("no reply")
+    }
+    gp_must(arc_shape(value) == "folder:alpha=newer", filter + " " + arc_shape(value))
+  }
+}
+
+test "Arc stable order shows stopped arrivals in previously absent groups" {
+  let rt = effect::Runtime::new()
+  let (core, _) = personal_kept(rt, [gp_chat("first", 1, "alpha", 1790000000000L)])
+  let initial = match core.handle_wire("{\"id\":9,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"}}") {
+    Some((text, _)) => base_codec::json_get(gp_parse(text), "value").unwrap_or(base_codec::Json::Null)
+    None => panic("no reply")
+  }
+  gp_must(arc_shape(initial) == "folder:alpha=first", arc_shape(initial))
+  let _ = core.drain_pending_wire_events()
+  let _ = core.drain_frame()
+  let stream = match core.station_events(DL_ST) { Some(ev) => ev; None => panic("no stream") }
+  let arrived = fn(row : base_codec::Json) {
+    wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(personal_row(row)) }
+  }
+  personal_seed(core,[gp_chat("folder",3,"beta",0L)])
+  let _ = stream.apply_sse_batch([
+    arrived(gp_chat("loose", 2, "", 1790000001000L)),
+    arrived(gp_chat("filed", 3, "beta", 1790000002000L)),
+  ])
+  rt.advance(200)
+  let _ = core.drain_frame()
+  let mut value = initial
+  for ev in core.drain_pending_wire_events() {
+    if ev.0.contains("\"id\":9") {
+      let frame = gp_parse(ev.0)
+      value = match base_codec::json_get(frame, "value") {
+        Some(v) => v
+        None => b6m_delta(value, frame)
+      }
+    }
+  }
+  let pushed = arc_shape(value)
+  gp_must(pushed.contains("folder:beta=filed") && pushed.contains("unclassified=loose"), "pushed groups: " + pushed)
+}
+
+test "Arc stable order follows the device's folder sort at once and comes back by hand" {
+  let (core, _) = personal_kept(effect::Runtime::new(), [
+    stable_created(gp_chat("one", 1, "alpha", 9000L), 1000),
+    stable_created(gp_chat("two", 2, "alpha", 5000L, asking=true, unread=true), 2000),
+    stable_created(gp_chat("three", 3, "alpha", 7000L), 3000),
+    gp_chat("loose", 4, "", 8000L),
+  ])
+  personal_order(core, 50, OPS_WS, "alpha", ["two", "one"])
+  gp_must(arc_shape(arc_groups_of(core, 1, 40)) == "folder:alpha=two,one,three unclassified=loose", arc_shape(arc_groups_of(core, 1, 40)))
+  let _ = core.handle_wire("{\"id\":9,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"}}")
+  let _ = core.drain_pending_wire_events()
+  let _ = core.drain_frame()
+  let mut call = 60
+  for c in [
+    ("\"created:asc\"", "one,two,three"),
+    ("\"created:desc\"", "three,two,one"),
+    ("\"updated:desc\"", "one,three,two"),
+    ("\"updated:asc\"", "two,three,one"),
+    ("\"status\",\"folderStatusOrder\":\"idle,wait,alert,done,busy,waiting\"", "one,three,two"),
+    ("\"status\",\"folderStatusOrder\":null", "two,one,three"),
+    ("null", "two,one,three"),
+  ] {
+    let _ = gp_call(core, call, "prefs.set", "{\"folderSort\":" + c.0 + "}")
+    let _ = core.drain_frame()
+    let mut said = false
+    for ev in core.drain_pending_wire_events() { if ev.0.contains("\"id\":9") { said = true } }
+    let shape = arc_shape(arc_groups_of(core, call + 1, 40))
+    gp_must(shape == "folder:alpha=" + c.1 + " unclassified=loose", c.0 + ": " + shape)
+    gp_must(said || call == 72 || call == 70, c.0 + " told nothing to the list shown")
+    call += 2
+  }
+}

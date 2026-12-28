@@ -51,18 +51,3 @@ pub struct RigSummary {
 pub struct RigsListResponse {
   pub rigs : Array[RigSummary]
 }
-
-// @json(rename_all = "camelCase")
-pub struct ModeSwitchRequest {
-  pub workspace : String
-  pub mode : StationMode
-  pub owner : String
-  pub person_lock : Option[String]
-}
-
-// @json(rename_all = "camelCase")
-pub struct ModeSwitchResponse {
-  pub workspace : String
-  pub mode : StationMode
-  pub tunnels_cut : Int
-}

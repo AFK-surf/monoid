@@ -1,0 +1,129 @@
+// A television's pairing as station/test/devices.test.ts has it (devices/airplay/pairing.ts, api/routes/devices.ts): its
+// steps with a worker of the test's own at the other end, and what adding and re-pairing a device do with what came out.
+
+import "base_codec"
+import "host_devices"
+import "host_http"
+import "host_runtime"
+import "proc"
+import "sql_db"
+import "station_sys"
+
+// The worker's side of the wire: each request kept in `log`, "0123" the one right PIN.
+fn pf_worker(w : World, log : String) -> proc::Child {
+  let script = "n=0\nwhile IFS= read -r l; do printf '%s\\n' \"$l\" >> \"$1\"\ncase \"$l\" in\n" +
+  "*pair_start*) n=$((n+1)); r='\"ok\":true,\"result\":{\"pairToken\":\"tok-'$n'\",\"deviceProvidesPin\":true}' ;;\n" +
+  "*pair_finish*0123*) r='\"ok\":true,\"result\":{\"credentials\":\"cred-airplay-secret\"}' ;;\n" +
+  "*pair_finish*) r='\"ok\":false,\"error\":{\"code\":\"invalid_pin\",\"message\":\"wrong PIN\"}' ;;\n" +
+  "*) r='\"ok\":true,\"result\":{}' ;;\nesac\nprintf '{\"id\":1,%s}\\n' \"$r\"\ndone\n"
+  match proc::child_spawn(w, ["/bin/sh", "-c", script, "sh", log], proc::spawn_options()) { Ok(c) => c; Err(e) => panic(e.to_string()) }
+}
+
+fn pf_sent(w : World, log : String, method : String) -> Int {
+  let text = match fs_read(w, log) { Ok(t) => t; Err(_) => "" }
+  let mut n = 0
+  for line in text.split("\n") { if line.contains("\"method\":\"" + method + "\"") { n = n + 1 } }
+  n
+}
+
+fn pf_json(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic(e) } }
+
+fn pf_step(r : Result[base_codec::Json, DevicePairError]) -> base_codec::Json { match r { Ok(j) => j; Err(e) => panic(e.code + ": " + e.message) } }
+
+fn pf_id(step : base_codec::Json) -> String { "{\"pairId\":\"" + field(step, "pairId") + "\"" }
+
+test "parity(devices): a pairing's steps, a wrong PIN, one skipped, one cancelled and one run out, all through one worker" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf_pair_flow_" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let log = dir + "/worker.log"
+  let actor = DevicePairActor::{ w, data: dir, script: "", stop: host_runtime::CancelToken::new(), worker: Some(pf_worker(w, log)), sessions: Map::new(), completed: Mutex::new(Map::new()) }
+  scope(w, fn(s : Scope) -> Unit {
+    let first = pf_step(actor.start(s, "ws", pf_json("{\"identifier\":\"AA:BB\",\"protocols\":[\"airplay\",\"companion\"]}")))
+    let id = pf_id(first)
+    debug_assert(base_codec::json_stringify(first).contains("\"done\":false,\"pairedProtocols\":[],\"step\":1,\"total\":2,\"protocol\":\"airplay\",\"deviceProvidesPin\":true"), base_codec::json_stringify(first))
+    // (a wrong PIN: said, its step not passed)
+    match actor.finish(s, "ws", pf_json(id + ",\"pin\":\"9999\"}")) { Err(e) => debug_assert(e.code == "invalid_pin", e.code); Ok(j) => panic("a wrong PIN went: " + base_codec::json_stringify(j)) }
+    match actor.finish(s, "other", pf_json(id + ",\"pin\":\"0123\"}")) { Err(e) => debug_assert(e.code == "invalid_pair_id", "another workspace's"); Ok(_) => panic("another workspace's pairing was finished") }
+    let second = pf_step(actor.finish(s, "ws", pf_json(id + ",\"pin\":\"0123\"}")))
+    debug_assert(base_codec::json_stringify(second).contains("\"done\":false,\"pairedProtocols\":[\"airplay\"],\"step\":2,\"total\":2,\"protocol\":\"companion\""), base_codec::json_stringify(second))
+    // (the second skipped: its PIN dialog let go, what the first gave kept)
+    let third = pf_step(actor.finish(s, "ws", pf_json(id + ",\"skip\":true}")))
+    debug_assert(base_codec::json_stringify(third).contains("\"done\":true,\"pairedProtocols\":[\"airplay\"]"), base_codec::json_stringify(third))
+    debug_assert(pf_sent(w, log, "pair_cancel") == 1, "the skipped one's dialog dismissed")
+    let kept = actor.completed.with_lock(fn(m) { m.get(field(first, "pairId")) })
+    match kept { Some(p) => debug_assert(p.credentials == "{\"airplay\":\"cred-airplay-secret\"}" && p.workspace == "ws", "what it paired with"); None => panic("a finished pairing kept nothing") }
+    // (one that needs no pairing is done at once, with nothing)
+    let direct = pf_step(actor.start(s, "ws", pf_json("{\"identifier\":\"CC:DD\",\"protocols\":[]}")))
+    debug_assert(base_codec::json_stringify(direct).contains("\"done\":true,\"pairedProtocols\":[]"), base_codec::json_stringify(direct))
+    // (cancelled: its dialog dismissed, and it is no more)
+    let gone = pf_step(actor.start(s, "ws", pf_json("{\"identifier\":\"EE:FF\",\"protocols\":[\"airplay\"]}")))
+    actor.forget(actor.sessions[field(gone, "pairId")])
+    debug_assert(pf_sent(w, log, "pair_cancel") == 2 && !actor.sessions.contains(field(gone, "pairId")), "cancelled")
+    // (its time run out: the same, with nobody asking; the others stay)
+    let late = pf_step(actor.start(s, "ws", pf_json("{\"identifier\":\"EE:FF\",\"protocols\":[\"airplay\"]}")))
+    actor.sessions[field(late, "pairId")].expires = 0L
+    debug_assert(actor.expire_due() > 0L, "the ones left are looked at again as their time comes")
+    debug_assert(pf_sent(w, log, "pair_cancel") == 3 && !actor.sessions.contains(field(late, "pairId")) && actor.sessions.contains(field(first, "pairId")), "run out")
+    // (every one of them asked of the one worker: its tokens go on counting)
+    debug_assert(pf_sent(w, log, "pair_start") == 5, "asked: " + pf_sent(w, log, "pair_start").to_string())
+    debug_assert(match fs_read(w, log) { Ok(t) => t.contains("tok-5"); Err(_) => false }, "one worker for all")
+  })
+  actor.close_worker()
+}
+
+fn pf_ready(identifier : String, credentials : String) -> ReadyDevicePair {
+  let protocols = if credentials == "{}" { [] } else if credentials.contains("companion") { ["companion"] } else { ["airplay"] }
+  ReadyDevicePair::{ kind: "airplay", workspace: "ws-1", identifier, address: "192.0.2.7", model: "", protocols: protocols.to_imm(), credentials, expires: pair_time() + 60000L }
+}
+
+fn pf_credentials(dir : String, id : String) -> String {
+  match host_devices::load_device_credentials(dir, "ws-1", id) { Ok(Some(j)) => base_codec::json_stringify(j); Ok(None) => "none"; Err(e) => e }
+}
+
+test "parity(devices): a name taken leaves its pairing to be used again; re-paired only as the device it is, and never with nothing" (w : World) {
+  bpr_run(w, "device-pair", [], fn(_, engine, db, owner, _) {
+    let dir = owner.data
+    let seed = Bytes::new(32)
+    for i in 0..<32 { seed[i] = (i + 1).to_byte() }
+    debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/secret.key", seed, mode=384), "the station's key")
+    debug_assert(db.exec("CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, ws TEXT NOT NULL, body TEXT NOT NULL)").is_ok(), "devices")
+    let admin = publication_slot()
+    let remote = open_remoting(w, engine, dir, dir, 0, db, waiting_jobs(dir), owner.notices, None, owner.box, admin, None)
+    let completed : Mutex[Map[String, ReadyDevicePair]] = Mutex::new(Map::new())
+    remote.device_pairs = Some(DevicePairDesk::{ inbox: Channel::new(1), closing: AtomicInt::new(0), queued: AtomicInt::new(0), completed })
+    let ready = fn(id : String, identifier : String, credentials : String) -> Unit {
+      let pair = pf_ready(identifier, credentials)
+      completed.with_lock(fn(m) { m.set(id, pair) })
+    }
+    let kept = fn(id : String) -> Bool { completed.with_lock(fn(m) { m.contains(id) }) }
+    let add = fn(name : String, pair : String) -> host_http::Reply {
+      remote.attach_device(ar_ask("POST", "/devices", "{\"kind\":\"airplay\",\"target\":\"AA:BB:CC:DD:EE:FF\",\"name\":\"" + name + "\"" + (if pair == "" { "" } else { ",\"pairId\":\"" + pair + "\"" }) + "}", "owner"))
+    }
+    let again = fn(id : String, pair : String) -> host_http::Reply {
+      remote.rebind_device(ar_ask("POST", "/devices/" + id + "/pair", "{\"pairId\":\"" + pair + "\"}", "owner"), id)
+    }
+    debug_assert(add("Living Room", "").status == 200, "one of that name")
+    ready("p1", "AA:BB:CC:DD:EE:FF", "{\"airplay\":\"cred-airplay-secret\"}")
+    let taken = add("living room", "p1")
+    debug_assert(taken.status == 422 && taken.body.contains("station.refused.device.nameTaken") && kept("p1"), "its pairing not spent: " + taken.body)
+    let added = add("Bedroom", "p1")
+    debug_assert(added.status == 200 && !kept("p1"), "added with it, spent now: " + added.body)
+    let device = match base_codec::json_get(pf_json(added.body), "device") { Some(d) => field(d, "id"); None => panic(added.body) }
+    debug_assert(pf_credentials(dir, device) == "{\"airplay\":\"cred-airplay-secret\"}", pf_credentials(dir, device))
+    // (another television's pairing, then one that paired with nothing: refused, what it had kept)
+    let other = ReadyDevicePair::{ ..pf_ready("11:22:33:44:55:66", "{\"airplay\":\"cred-other\"}"), address: "192.0.2.8" }
+    completed.with_lock(fn(m) { m.set("p2", other) })
+    let wrong = again(device, "p2")
+    debug_assert(wrong.status == 422 && wrong.body.contains("does not match"), wrong.body)
+    ready("p3", "AA:BB:CC:DD:EE:FF", "{}")
+    let empty = again(device, "p3")
+    debug_assert(empty.status == 422 && empty.body.contains("no credentials"), empty.body)
+    debug_assert(pf_credentials(dir, device) == "{\"airplay\":\"cred-airplay-secret\"}", "what it had: " + pf_credentials(dir, device))
+    ready("p4", "aa:bb:cc:dd:ee:ff", "{\"companion\":\"cred-companion-secret\"}")
+    let done = again(device, "p4")
+    debug_assert(done.status == 200 && done.body.contains("\"protocols\":[\"companion\"]") && !kept("p4"), done.body)
+    debug_assert(pf_credentials(dir, device) == "{\"companion\":\"cred-companion-secret\"}", pf_credentials(dir, device))
+    admin.release(w)
+  })
+}

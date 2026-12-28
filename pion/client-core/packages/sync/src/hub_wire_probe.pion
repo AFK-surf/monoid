@@ -1,0 +1,145 @@
+// What a device wake does to the Hub's sockets (`hub-wire.ts` `noteWake`): a network change or retry closes them, a
+// wake that checks them sends each a probe judged at its grace, and one back from long away judges it after a short
+// grace alone (`wake_fast_fail`), so a dead socket is dialled again in seconds and a live one stays.
+
+// a wake back from this long away (`shell::STREAM_AWAY_MS`) judges a healthy socket's probe in one short grace, not
+// two keepalive graces: the `pong` of a live socket comes in a few round trips, one that is gone is let go of at once
+let HUB_WAKE_FAST_AWAY_MS : Int64 = 30000L
+// that short grace: three round trips, within these (`HUB_WAKE_FAST_DEFAULT_MS` with none measured yet), and never
+// longer than the keepalive's own (`SharedHubLink::wake_probe_grace_ms`)
+let HUB_WAKE_FAST_MIN_MS : Int = 1500
+let HUB_WAKE_FAST_DEFAULT_MS : Int = 2000
+let HUB_WAKE_FAST_MAX_MS : Int = 3000
+
+/// Tells active Hub links about a device wake or network switch (`wake.pion` `runtime_wake`).
+/// On an explicit network change or user-requested retry (`suspect`), active sockets are closed
+/// and probe backoffs cleared so the Hub reconnects immediately on the new network; when returning
+/// after being away (`checks`, including long sleeps), welcomed sockets send an immediate liveness
+/// probe instead of closing on silence alone or waiting a full heartbeat interval, and a Hub whose socket is gone and
+/// waits its probe's backoff (grown while away) is dialled at once, the backoff started over (`hub-wire.ts`
+/// `noteWake`). A handshake begun before the device went away (`away` ms before the wake, or `HUB_WAKE_STALE_DIAL_MS`
+/// when `away` is not known) is given up and dialled again at once; one begun since is left to its own deadline. Back
+/// from `HUB_WAKE_FAST_AWAY_MS` or longer, a socket not under suspicion has its probe judged after one short grace
+/// (`wake_probe_grace_ms`, `wake_fast_fail`): a dead one is let go of in seconds, a live one answers and stays.
+pub fn HubClientPool::note_wake(self : HubClientPool, suspect : Bool, checks : Bool, away : Int64 = 0L) -> Unit {
+  if suspect {
+    let redial : Array[String] = []
+    for url in self.links.keys() {
+      match self.links.get(url) {
+        Some(link) if !link.closed => {
+          self.clear_probe(url)
+          link.close(HUB_UNAVAILABLE)
+          let wss = hub_workspaces(self.routes, url)
+          if wss.length() > 0 && !self.refused_urls.contains(url) && !redial.contains(wss[0]) {
+            redial.push(wss[0])
+          }
+        }
+        _ => ()
+      }
+    }
+    for url in self.probes.keys() {
+      self.clear_probe(url)
+      let wss = hub_workspaces(self.routes, url)
+      if wss.length() > 0 && !self.refused_urls.contains(url) && !redial.contains(wss[0]) {
+        redial.push(wss[0])
+      }
+    }
+    for ws in redial {
+      let _ = self.link(ws)
+    }
+  } else if checks {
+    let now = self.sh.rt.now()
+    for url in self.links.keys() {
+      match self.links.get(url) {
+        Some(link) if !link.closed && link.welcomed => {
+          let fast = away >= HUB_WAKE_FAST_AWAY_MS && !link.suspect
+          if fast && !link.wake_fast_fail {
+            // (back from long away, the probe out or none is begun anew whatever its age by the runtime's clock, which
+            // may not have counted the freeze: the short grace is given whole, and a write of the old one still held is
+            // let go of so this one is sent, as `heartbeat_k` does)
+            match link.ping {
+              Some(f) => {
+                link.ping = None
+                f.interrupt()
+              }
+              None => ()
+            }
+            link.start_probe(now)
+            link.wake_fast_fail = true
+          } else if link.wake_fast_fail {
+            // (a long wake's probe out already: its id and its end kept, so the `pong` on its way still counts)
+            ()
+          } else if link.probe_sent_at < 0L {
+            // (one in flight keeps its sending and its grace's window: a wake never lengthens a probe's grace)
+            link.start_probe(now)
+          } else {
+            link.send_probe(now)
+          }
+          // The keepalive is woken at the probe's grace, not at its own wake up to `HUB_PING_MS` later: a socket that
+          // died while the device was away falls under suspicion one grace after the wake and is let go of the next
+          // (back from long away, let go of after the short grace alone). One under suspicion already keeps its
+          // keepalive as it is.
+          if !link.suspect {
+            let grace = link.probe_grace_now_ms()
+            let rem = grace.to_int64() - (now - link.probe_sent_at)
+            link.wake_probed = true
+            link.reschedule_heartbeat(if rem > 1L { rem.to_int() } else { 1 })
+          }
+          link.check_token_refresh_on_wake()
+        }
+        _ => ()
+      }
+    }
+    let before = now - (if away > 0L { away } else { HUB_WAKE_STALE_DIAL_MS.to_int64() })
+    for url in self.links.keys() {
+      match self.links.get(url) {
+        // (its `disconnected` puts it among the probes, dialled again below)
+        Some(link) if !link.closed && !link.welcomed && link.dialed_at <= before => link.close(HUB_UNAVAILABLE)
+        _ => ()
+      }
+    }
+    let redial : Array[String] = []
+    for url in self.probes.keys() {
+      self.clear_probe(url)
+      let wss = hub_workspaces(self.routes, url)
+      if wss.length() > 0 && !self.refused_urls.contains(url) && !redial.contains(wss[0]) {
+        redial.push(wss[0])
+      }
+    }
+    for ws in redial {
+      let _ = self.link(ws)
+    }
+  }
+}
+
+/// A long wake's probe grace (`wake_fast_fail`): three of the socket's round trips within `HUB_WAKE_FAST_MIN_MS` and
+/// `HUB_WAKE_FAST_MAX_MS` (`HUB_WAKE_FAST_DEFAULT_MS` with none measured), never longer than `effective_probe_grace_ms`.
+fn SharedHubLink::wake_probe_grace_ms(self : SharedHubLink) -> Int {
+  let base = match self.rtt_ms {
+    Some(rtt) => {
+      let scaled = (rtt * 3.0).to_int()
+      if scaled < HUB_WAKE_FAST_MIN_MS { HUB_WAKE_FAST_MIN_MS } else if scaled > HUB_WAKE_FAST_MAX_MS { HUB_WAKE_FAST_MAX_MS } else { scaled }
+    }
+    None => HUB_WAKE_FAST_DEFAULT_MS
+  }
+  let full = self.effective_probe_grace_ms()
+  if base < full { base } else { full }
+}
+
+/// The grace the probe out now is judged by: a long wake's short one (`wake_fast_fail`), else the keepalive's.
+fn SharedHubLink::probe_grace_now_ms(self : SharedHubLink) -> Int {
+  if self.wake_fast_fail { self.wake_probe_grace_ms() } else { self.effective_probe_grace_ms() }
+}
+
+/// What must come down in each window of the grace the probe out is judged by for it to wait one more: the
+/// keepalive's (`effective_probe_busy_bytes`), in proportion to a long wake's shorter grace (`wake_fast_fail`), so a
+/// burst holds a short window at the same rate as a whole one.
+fn SharedHubLink::probe_busy_bytes_now(self : SharedHubLink) -> Int64 {
+  let whole = self.effective_probe_busy_bytes()
+  if !self.wake_fast_fail {
+    return whole
+  }
+  let full = self.effective_probe_grace_ms().to_int64()
+  let scaled = if full > 0L { whole * self.wake_probe_grace_ms().to_int64() / full } else { whole }
+  if scaled < 1L { 1L } else { scaled }
+}

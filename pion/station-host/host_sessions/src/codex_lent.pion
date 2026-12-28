@@ -1,0 +1,20 @@
+import "base_codec"
+import "host_upkeep"
+
+// A borrowed Codex login about to run out under a running app-server (codex.ts `renewLent`, `LENT_RENEW_MS`): Codex
+// reads its login file again as it needs, but holds no refresh token of a lent one, so without a new one lent in its
+// place every turn is refused once the first runs out. Asked before a turn, a compaction or a warm start, by
+// `Borrowing::waits`, and put in the login's file by the share actor; where none is lent the turn goes on with the one
+// it has.
+
+let CODEX_LENT_RENEW_MS : Int64 = 21600000L
+
+// Whether borrowed profile `id`'s login on disk ends within `CODEX_LENT_RENEW_MS`; one whose end cannot be read is left
+// alone, as is a profile of this station's own or on a key.
+fn lent_codex_due(w : World, data : String, id : String) -> Bool {
+  let entry = profile_entry_json(w,data,id)
+  if !borrows_login(entry) { return false }
+  let auth = match disk_json(w,home_of_profile(data,entry)+"/auth.json") { Ok(j) => j; Err(_) => return false }
+  let until = host_upkeep::jwt_expiry_ms(field(prop(auth,"tokens"),"access_token"))
+  until > 0L && until - clock_now_ms(w) < CODEX_LENT_RENEW_MS
+}

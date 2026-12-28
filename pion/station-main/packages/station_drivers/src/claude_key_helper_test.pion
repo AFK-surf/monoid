@@ -1,0 +1,81 @@
+import "base_codec"
+// Unit tests for `claude_key_helper` (Claude Code's `apiKeyHelper`: `cat` under a POSIX shell, `type` under the cmd.exe
+// Windows gives it, whose PATH has no `cat`) and `build_claude_launch` putting it into `--settings`, 1:1 with
+// `station/src/agents/profiles.ts` `keyHelperCommand`.
+
+fn api_key_helper_of(spec : DriverLaunchSpec) -> Option[String] {
+  match spec.settings_json {
+    Some(raw) => match base_codec::json_parse(raw) {
+      Ok(v) => match base_codec::json_get(v, "apiKeyHelper") {
+        Some(base_codec::Json::Str(s)) => Some(s)
+        _ => None
+      }
+      Err(_) => None
+    }
+    None => None
+  }
+}
+
+fn kimi_profile(home : String) -> Profile {
+  Profile::{
+    ..make_profile("kimi", Some(RuntimeKind::Claude), home, true, false, None, AccessKind::ApiProvider, "", Some("kimi-code"), None, [], None),
+    access_login: true,
+  }
+}
+
+test "claude_key_helper: cat under a POSIX shell, type under Windows' cmd.exe" {
+  expect(claude_key_helper("/homes/kimi/kimi-code.token", "linux") == "cat '/homes/kimi/kimi-code.token'", "linux cat")
+  // A quote in the file, escaped as posix_quote does.
+  expect(claude_key_helper("/home/kimi it's/token", "linux") == "cat '/home/kimi it'\\''s/token'", "posix quote escaping")
+  expect(claude_key_helper("C:\\Users\\kimi\\kimi-code.token", "win32") == "cmd /c type \"C:\\Users\\kimi\\kimi-code.token\"", "win32 type")
+  expect(claude_key_helper("C:\\Users\\kimi\\kimi-code.token", "windows") == "cmd /c type \"C:\\Users\\kimi\\kimi-code.token\"", "windows type")
+  // A quote in the file is dropped, as cmd_quote does (matching `cmdQuoted` in station/src/agents/repo-rules.ts).
+  expect(claude_key_helper("C:\\a\"b\\token", "windows") == "cmd /c type \"C:\\ab\\token\"", "windows strips quotes")
+}
+
+test "build_claude_launch: a Kimi sign-in's apiKeyHelper follows the shell of the machine it runs on" {
+  let posix = OpenOptions::{
+    ..test_opts("chat:k-posix", kimi_profile("/homes/kimi"), "/ws", "http://127.0.0.1:9000/mcp", "tok"),
+    os_name: "linux",
+  }
+  let posix_spec = match build_claude_launch(posix) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  expect(api_key_helper_of(posix_spec) == Some("cat '/homes/kimi/kimi-code.token'"), "linux settings apiKeyHelper")
+
+  let win = OpenOptions::{
+    ..test_opts("chat:k-win", kimi_profile("C:\\Users\\kimi"), "C:\\ws", "http://127.0.0.1:9000/mcp", "tok"),
+    os_name: "windows",
+    sep: "\\",
+  }
+  let win_spec = match build_claude_launch(win) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  expect(api_key_helper_of(win_spec) == Some("cmd /c type \"C:\\Users\\kimi\\kimi-code.token\""), "windows settings apiKeyHelper")
+
+  let win32 = OpenOptions::{
+    ..test_opts("chat:k-win32", kimi_profile("C:\\Users\\kimi"), "C:\\ws", "http://127.0.0.1:9000/mcp", "tok"),
+    os_name: "win32",
+    sep: "\\",
+  }
+  let win32_spec = match build_claude_launch(win32) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  expect(api_key_helper_of(win32_spec) == Some("cmd /c type \"C:\\Users\\kimi\\kimi-code.token\""), "win32 settings apiKeyHelper")
+}
+
+test "a process on this machine's terminal key is given its key command and its settings, as the terminal has them" {
+  let own = Profile::{ ..Profile::default("machine-claude", Some(RuntimeKind::Claude), "/homes/m"), key_command: "cat ~/k" }
+  let spec = match build_claude_launch(test_opts("chat:k-own", own, "/ws", "http://127.0.0.1:9000/mcp", "tok")) { Ok(s) => s; Err(e) => panic(e) }
+  expect(api_key_helper_of(spec) == Some("cat ~/k"), "its key command")
+  let plain = match build_claude_launch(test_opts("chat:k-none", Profile::{ ..own, key_command: "" }, "/ws", "http://127.0.0.1:9000/mcp", "tok")) { Ok(s) => s; Err(e) => panic(e) }
+  expect(api_key_helper_of(plain).is_none(), "a key command of none")
+  let codex = Profile::{ ..Profile::default("machine-codex", Some(RuntimeKind::Codex), "/homes/c"), terminal_overrides: [("model_provider", "\"gw\"")] }
+  let args = codex_host_args(codex)
+  let mut at = -1
+  for i in 0..<args.length() { if args[i] == "model_provider=\"gw\"" { at = i } }
+  expect(at > 0 && args[at - 1] == "-c" && args[args.length() - 2] == "--listen", "its provider: " + args.join(" "))
+}

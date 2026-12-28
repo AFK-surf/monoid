@@ -1,0 +1,112 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+import "station_mesh"
+
+// The actor snapshots the allowed stations. An absent access means local only.
+pub struct ModelPeers {
+  pub ws : String
+  pub here : String
+  pub allowed : ImmArray[String]
+}
+
+fn model_peers(db : sql_db::Db, data : String, cloud : base_codec::Json, cid : String, key : String, workspace : String) -> Option[ModelPeers] {
+  let home = field(cloud,"workspace")
+  let here = field(cloud,"station")
+  let mut ws = optional(workspace).unwrap_or(home)
+  let (auto,allowed) = if key != "" && handoff_session_is_native_chat(db,key) {
+    let kept = session_stations_read(db,key)
+    (session_stations_allow_auto(kept),kept.stations)
+  } else {
+    match local_connect_entry(data,cid) {
+      Some(e) => {
+        if !connect_is_routed(e) { return None }
+        let bound = optional(e.workspace).unwrap_or(home)
+        if key != "" && bound != ws { return None }
+        ws = bound
+        (e.starts_on_auto,connect_allowlist_of(e))
+      }
+      None if key != "" => match remote_connect_of(data,cid) {
+        Some((origin,d)) if (field(d,"kind") == "slack" || field(d,"kind") == "feishu") && optional(field(d,"workspace")).unwrap_or(home) == ws && field(d,"mode") != "single-session" => {
+          let (auto,ids) = stations_of_entry(d)
+          (auto || (origin == station_mesh::HUB_PEER && ids.length() == 0),ids)
+        }
+        _ => return None
+      }
+      None => return None
+    }
+  }
+  if ws == "" || here == "" { return None }
+  if allowed.length() > 0 {
+    let mut other = false
+    for id in allowed { if id != "" && id != here { other = true; break } }
+    if !other { return None }
+  } else if !auto {
+    match sched_policy_standing(db,ws) { Ok(p) if p.enforced().is_some() => (); _ => return None }
+  }
+  Some(ModelPeers::{ws,here,allowed:allowed.to_imm()})
+}
+
+fn model_peer_ids(access : ModelPeers, roster : base_codec::Json) -> Array[String] {
+  let ids : Array[String] = []
+  for st in values(prop(roster,"stations")) {
+    let id = field(st,"id")
+    if id == "" || id == access.here || field(st,"mode") == "tasks" || !(prop(st,"online") is Bool(true)) { continue }
+    if access.allowed.length() > 0 && !access.allowed.contains(id) { continue }
+    if !ids.contains(id) { ids.push(id) }
+  }
+  ids
+}
+
+fn described_models(desc : base_codec::Json) -> Array[ModelCandidate] {
+  let out : Array[ModelCandidate] = []
+  for b in values(prop(prop(desc,"scheduling"),"accountSummary")) {
+    let runtime = field(b,"runtime")
+    if runtime == "acp" || station_drivers::runtime_kind_from_str(runtime).is_none() || summary_bucket_empty(b) || summary_bucket_open(b) { continue }
+    let names = string_items(prop(b,"models"))
+    if names.length() == 0 { out.push(ModelCandidate::{runtime,model:None}) }
+    for m in names {
+      if m != "" && !summary_model_refused(b,m) { out.push(ModelCandidate::{runtime,model:Some(m)}) }
+    }
+  }
+  out
+}
+
+// One budget for the roster and all outstanding asks. Fold in roster order,
+// independent of which peer answers first.
+fn peer_models(plane : Option[host_mesh::PlaneInbox], stop : host_runtime::CancelToken, access : Option[ModelPeers], deadline : Int64) -> Array[ModelCandidate] {
+  let (p,peers) = match (plane,access) { (Some(p),Some(v)) => (p,v); _ => return [] }
+  let left = fn() -> Int64 { deadline - clock_monotonic_us() / 1000L }
+  if host_runtime::cancelled(stop) || left() <= 0L { return [] }
+  let q = host_mesh::ReplyQueue::new()
+  if !p.input.try_send(host_mesh::PlaneMessage::Roster(Some(peers.ws),host_mesh::Reply::{queue:q,token:0L,wake:0L})) { return [] }
+  let budget = left()
+  if budget <= 0L { return [] }
+  let roster = match q.recv_timeout(budget) {
+    Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => return [] }
+    _ => return []
+  }
+  let ids = model_peer_ids(peers,roster)
+  let request = base_codec::json_stringify(build_connect_describe_request(peers.ws))
+  let mut sent = 0
+  for i in 0..<ids.length() {
+    if host_runtime::cancelled(stop) || left() <= 0L { return [] }
+    if p.input.try_send(host_mesh::PlaneMessage::Ask(Some(peers.ws),ids[i],request,None,false,host_mesh::Reply::{queue:q,token:i.to_int64(),wake:0L})) { sent += 1 }
+  }
+  let replies : Map[Int64,base_codec::Json] = Map::new()
+  for _ in 0..<sent {
+    let remaining = left()
+    if remaining <= 0L || host_runtime::cancelled(stop) { break }
+    match q.recv_timeout(remaining) {
+      Ok(Some(r)) => match r.result { Ok(a) => replies.set(r.token,a.json()); Err(_) => () }
+      _ => break
+    }
+  }
+  let out : Array[ModelCandidate] = []
+  for i in 0..<ids.length() {
+    if let Some(d) = replies.get(i.to_int64()) { for c in described_models(d) { out.push(c) } }
+  }
+  out
+}

@@ -1,0 +1,275 @@
+// A request that joins a dial begun before it (`mesh_station_connect.pion` `redial_joined_k`): a dial nothing answered
+// never ends it early by the older deadline. It asks once more for what is left of its own 10 s, sharing that one dial
+// with whoever else asks again, each told at its own time (one with too little of it left is told with that dial); a
+// refusal, a link let go of or a stop is told as it is. What opens again by itself or was made ahead (`own_time=false`)
+// keeps to the one dial, told as it ends.
+
+import "base_codec"
+import "effect"
+import "mesh"
+
+fn dj_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("dial joined late: " + msg)
+  }
+}
+
+/// `connect_k` asked now as a request asks it.
+fn dj_call(net : LfNet, ctrl : MeshStationTransport) -> (McCall, effect::Fiber[Unit]) {
+  let c = McCall::{ at: -1L, out: None }
+  let f = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctrl.connect_k(fn(ex : effect::Exit[mesh::Link]) -> Unit {
+      c.at = net.rt.now()
+      c.out = Some(ex)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = net.rt.run_ready()
+  (c, f)
+}
+
+/// Told at `ms` after `start`, to the test clock's step.
+fn dj_at(c : McCall, start : Int64, ms : Int64) -> Bool {
+  c.at - start >= ms && c.at - start <= ms + 50L
+}
+
+fn dj_unanswered(c : McCall) -> Bool {
+  match c.out {
+    Some(effect::Exit::Failed(e)) => mesh::unanswered(e)
+    _ => false
+  }
+}
+
+test "dial joined late: a request made 7 s into a dial nothing answers is sent on the next dial, once the station is there" {
+  let (net, ctrl, _) = mc_fixture(true)
+  let start = net.rt.now()
+  let (ahead, _) = mc_call(net, ctrl)
+  net.settle(ms=7000)
+  let round = net.count("iroh.connect")
+  let told : Array[Int] = []
+  let failed : Array[String] = []
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (ctrl.transport().request_k)("GET", "/late", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(r) => told.push(r.status)
+        effect::Exit::Failed(e) => failed.push(mesh::said(e))
+        effect::Exit::Interrupted => failed.push("interrupted")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  net.settle(ms=4000)
+  dj_must(dj_unanswered(ahead) && dj_at(ahead, start, 10000L), "the older dial gave up at its own time: " + mc_said(ahead))
+  dj_must(failed.is_empty() && told.is_empty(), "the request still waiting")
+  dj_must(net.count("iroh.connect") == 2 * round, "dialled once more: " + net.count("iroh.connect").to_string())
+  mc_release(net)
+  net.settle(ms=500)
+  let sent : Array[LfReq] = []
+  for r in net.reqs {
+    if r.path.ends_with("/late") {
+      sent.push(r)
+    }
+  }
+  dj_must(sent.length() == 1, "sent once: " + sent.length().to_string())
+  net.answer(sent[0], 200, "{}")
+  net.settle(ms=500)
+  dj_must(failed.is_empty() && told == [200], "answered: " + failed.length().to_string() + " failed, " + told.length().to_string() + " told")
+  dj_must(net.count("iroh.connect") == 2 * round, "on that dial")
+}
+
+test "dial joined late: a request made 7 s into a dial of a station that stays away is told at 17 s, after one dial more" {
+  let (net, ctrl, _) = mc_fixture(true)
+  let start = net.rt.now()
+  let _ = mc_call(net, ctrl)
+  net.settle(ms=7000)
+  let round = net.count("iroh.connect")
+  let (late, _) = dj_call(net, ctrl)
+  net.settle(ms=9900)
+  dj_must(late.out.is_none(), "still waiting before its own 10 s: " + mc_said(late))
+  net.settle(ms=40000)
+  dj_must(dj_unanswered(late) && dj_at(late, start, 17000L), "told 10 s after it asked: " + mc_said(late))
+  dj_must(net.count("iroh.connect") == 2 * round, "one dial more, no other: " + net.count("iroh.connect").to_string())
+}
+
+test "dial joined late: a request made half a second into a dial is told as that dial gives up: nothing dials or binds again for the half second left" {
+  let (net, ctrl, _) = mc_fixture(true)
+  let start = net.rt.now()
+  let _ = mc_call(net, ctrl)
+  net.settle(ms=500)
+  let round = net.count("iroh.connect")
+  let binds = net.count("iroh.bind")
+  let (late, _) = dj_call(net, ctrl)
+  net.settle(ms=30000)
+  dj_must(dj_unanswered(late) && dj_at(late, start, 10000L), "told with the dial it joined: " + mc_said(late))
+  dj_must(net.count("iroh.connect") == round, "not dialled again: " + net.count("iroh.connect").to_string())
+  dj_must(net.count("iroh.bind") == binds, "not bound again: " + net.count("iroh.bind").to_string())
+}
+
+test "dial joined late: a request made a second and a half into a dial still asks again" {
+  let (net, ctrl, _) = mc_fixture(true)
+  let start = net.rt.now()
+  let _ = mc_call(net, ctrl)
+  net.settle(ms=1500)
+  let round = net.count("iroh.connect")
+  let (late, _) = dj_call(net, ctrl)
+  net.settle(ms=30000)
+  dj_must(dj_unanswered(late) && dj_at(late, start, 11500L), "told at its own time: " + mc_said(late))
+  dj_must(net.count("iroh.connect") == 2 * round, "one dial more: " + net.count("iroh.connect").to_string())
+}
+
+test "dial joined late: requests made 3 s and 7 s into a dial share the next one, each told at its own time" {
+  let (net, ctrl, _) = mc_fixture(true)
+  let start = net.rt.now()
+  let _ = mc_call(net, ctrl)
+  net.settle(ms=3000)
+  let round = net.count("iroh.connect")
+  let (a, _) = dj_call(net, ctrl)
+  net.settle(ms=4000)
+  let (b, _) = dj_call(net, ctrl)
+  net.settle(ms=7000)
+  dj_must(dj_unanswered(a) && dj_at(a, start, 13000L), "the first told at 13 s: " + mc_said(a))
+  dj_must(b.out.is_none(), "the dial left to the second: " + mc_said(b))
+  net.settle(ms=36000)
+  dj_must(dj_unanswered(b) && dj_at(b, start, 17000L), "the second told at 17 s: " + mc_said(b))
+  dj_must(net.count("iroh.connect") == 2 * round, "one dial between them: " + net.count("iroh.connect").to_string())
+}
+
+test "dial joined late: a request leaving the shared dial at its time leaves it to come up for the other" {
+  let (net, ctrl, probe) = mc_fixture(true)
+  let _ = mc_call(net, ctrl)
+  net.settle(ms=3000)
+  let round = net.count("iroh.connect")
+  let (a, _) = dj_call(net, ctrl)
+  net.settle(ms=4000)
+  let (b, _) = dj_call(net, ctrl)
+  net.settle(ms=1000)
+  let (c, stop) = dj_call(net, ctrl)
+  net.settle(ms=3000)
+  stop.interrupt()
+  net.settle(ms=20)
+  dj_must(mc_interrupted(c), "the one stopped told so: " + mc_said(c))
+  net.settle(ms=3000)
+  dj_must(mc_failed(a) && b.out.is_none(), "one gone, one waiting: " + mc_said(a) + " " + mc_said(b))
+  let noted = probe.admissions.length()
+  mc_release(net)
+  net.settle(ms=500)
+  dj_must(mc_uid(b) > 0, "the other linked: " + mc_said(b))
+  dj_must(net.count("iroh.connect") == 2 * round && probe.admissions.length() == noted + 1, "on the one dial, admitted once")
+}
+
+test "dial joined late: a request that joined a dial the station refused is told so, and nothing dials again" {
+  let (net, ctrl, _) = mc_fixture(true, lock=true)
+  let _ = mc_call(net, ctrl)
+  net.settle(ms=7000)
+  let round = net.count("iroh.connect")
+  let (late, _) = dj_call(net, ctrl)
+  net.settle(ms=1000)
+  mc_release(net)
+  net.settle(ms=20000)
+  dj_must(mc_failed(late) && !dj_unanswered(late), "refused: " + mc_said(late))
+  dj_must(net.count("iroh.connect") == round, "not dialled again: " + net.count("iroh.connect").to_string())
+}
+
+test "dial joined late: a refusal on the dial after is told as it came, never dialled a third time" {
+  let (net, ctrl, _) = mc_fixture(true, lock=true)
+  let start = net.rt.now()
+  let _ = mc_call(net, ctrl)
+  net.settle(ms=7000)
+  let round = net.count("iroh.connect")
+  let (late, _) = dj_call(net, ctrl)
+  net.settle(ms=5000)
+  mc_release(net)
+  net.settle(ms=20000)
+  dj_must(mc_failed(late) && !dj_unanswered(late) && dj_at(late, start, 12000L), "refused as the station answered: " + mc_said(late))
+  dj_must(net.count("iroh.connect") == 2 * round, "no third dial: " + net.count("iroh.connect").to_string())
+}
+
+test "dial joined late: a transport closed under the dial after tells its request at once, and nothing dials again" {
+  let (net, ctrl, _) = mc_fixture(true)
+  let start = net.rt.now()
+  let _ = mc_call(net, ctrl)
+  net.settle(ms=7000)
+  let round = net.count("iroh.connect")
+  let (late, _) = dj_call(net, ctrl)
+  net.settle(ms=5000)
+  dj_must(late.out.is_none(), "on the dial after: " + mc_said(late))
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(fk) })
+  net.settle(ms=20000)
+  dj_must(mc_failed(late) && !dj_unanswered(late) && dj_at(late, start, 12000L), "told as it closed: " + mc_said(late))
+  dj_must(net.count("iroh.connect") == 2 * round, "not dialled again: " + net.count("iroh.connect").to_string())
+}
+
+test "dial joined late: a streamed read made 7 s into a dial nothing answers is sent on the next dial, once the station is there" {
+  let (net, ctrl, _) = mc_fixture(true)
+  let start = net.rt.now()
+  let (ahead, _) = mc_call(net, ctrl)
+  net.settle(ms=7000)
+  let round = net.count("iroh.connect")
+  let heads : Array[Int] = []
+  let got : Array[String] = []
+  let ends : Array[String] = []
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (ctrl.streams().read_k)("GET", "/late", [], Bytes::new(0), fn(status : Int, _hs : Array[(String, String)]) -> Unit {
+      heads.push(status)
+    }, fn(piece : Bytes) -> Unit { got.push(piece.to_string()) }, fn(ex : effect::Exit[Unit]) -> Unit {
+      ends.push(match ex {
+        effect::Exit::Succeeded(_) => "done"
+        effect::Exit::Failed(e) => "failed(" + mesh::said(e) + ")"
+        effect::Exit::Interrupted => "interrupted"
+      })
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  net.settle(ms=4000)
+  dj_must(dj_unanswered(ahead) && dj_at(ahead, start, 10000L), "the older dial gave up at its own time: " + mc_said(ahead))
+  dj_must(ends.is_empty(), "the read still waiting: " + ends.join(" "))
+  dj_must(net.count("iroh.connect") == 2 * round, "dialled once more: " + net.count("iroh.connect").to_string())
+  mc_release(net)
+  net.settle(ms=500)
+  let sent : Array[LfReq] = []
+  for r in net.reqs {
+    if r.path.ends_with("/late") {
+      sent.push(r)
+    }
+  }
+  dj_must(sent.length() == 1, "sent once: " + sent.length().to_string())
+  net.answer(sent[0], 200, "whole")
+  net.settle(ms=500)
+  dj_must(heads == [200] && got.join("") == "whole" && ends == ["done"], "read whole: " + got.join("") + " " + ends.join(" "))
+  dj_must(net.count("iroh.connect") == 2 * round, "on that dial")
+}
+
+test "dial joined late: streams that open again by themselves and a dial made ahead end with the dial they joined" {
+  let (net, ctrl, _) = mc_fixture(true)
+  let start = net.rt.now()
+  let _ = mc_call(net, ctrl)
+  net.settle(ms=7000)
+  let round = net.count("iroh.connect")
+  let ends : Array[(String, Int64)] = []
+  let ask = fn(name : String, run : ((effect::Exit[Unit]) -> Unit) -> Unit) -> Unit {
+    let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      run(fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Failed(_) => ends.push((name, net.rt.now() - start))
+          _ => ends.push((name + " not failed", net.rt.now() - start))
+        }
+        fk(effect::Exit::Succeeded(()))
+      })
+    })
+  }
+  ask("events", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (ctrl.event_stream().open_k)("/events", [], fn(_ : Array[(String, String)]) -> Unit {}, fn(_ : Bytes) -> Unit {}, k)
+  })
+  ask("stream", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { (ctrl.transport().stream_k)("/resources", [], fn(_ : Bytes) -> Unit {}, k) })
+  ask("ahead", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.warm_p2p_k(k) })
+  net.settle(ms=30000)
+  let mut said = ""
+  for e in ends {
+    said = said + " " + e.0 + "@" + e.1.to_string()
+  }
+  dj_must(ends.length() == 3, "each told once:" + said)
+  for e in ends {
+    dj_must(!e.0.ends_with("not failed") && e.1 >= 10000L && e.1 <= 10050L, "told as that dial gave up:" + said)
+  }
+  dj_must(net.count("iroh.connect") == round, "nothing dials again: " + net.count("iroh.connect").to_string())
+}

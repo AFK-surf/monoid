@@ -1,6 +1,6 @@
 // A whole `RuntimeSession` (`runtime_integration_test.pion`'s stood-in shell) with what Core Wave 4H-14 brings, through
 // the host's send as the app asks it: `app.update` read of still.fail cloud's feed with what the changelog says it
-// brings, `picture` answered with its bytes beside the answer (as `apps/mbui/src/core/replay_test.mbt`'s `call_bytes`
+// brings, `picture` answered with its bytes beside the answer (as `core/replay_test.mbt`'s `call_bytes`
 // takes them) and kept in the host's storage, the `changelog` topic told as its feed is read and as `changelog.seen`
 // marks it, `buddies`, and `dev.signIn` refused of a cloud that is not a dev one.
 
@@ -77,9 +77,9 @@ test "runtime: changelog read as it starts, told to its subscriber, kept in the 
   wire_asks_host(sess.core, h.sh, false)
   // (as `start_runtime` sets it)
   sess.core.set_cloud_origin(IT_ORIGIN)
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   send(h, sess, "{\"id\":70,\"subscribe\":{\"topic\":\"changelog\",\"news\":true}}")
-  rat_must(emitted("\"id\":70,\"value\":{\"app\":\"\"") == 1, "before anything: " + emitted_text().replace("\n", " | "))
+  rat_must(emitted("\"id\":70,\"value\":{\"build\":null,\"tabs\":[]") == 1, "before anything: " + emitted_text().replace("\n", " | "))
   send(h, sess, "{\"id\":71,\"call\":\"client.device\",\"params\":{\"app\":\"android\",\"build\":\"0.1.1250\"}}")
   rat_storage(h, kept)
   sess.core.changelog_start()
@@ -89,7 +89,7 @@ test "runtime: changelog read as it starts, told to its subscriber, kept in the 
   rat_reply(h, IT_ORIGIN + "/v1/changelog", 200, [("etag", "\"e1\"")], RAT_FEED.to_bytes())
   rat_storage(h, kept)
   let _ = drain_and_emit(sess)
-  rat_must(emitted("\"id\":70,\"delta\":[{\"path\":[\"app\"],\"set\":\"android\"},{\"path\":[\"build\"],\"set\":1250}") == 1, "told as read: " + emitted_text().replace("\n", " | "))
+  rat_must(emitted("\"id\":70,\"value\":{\"build\":1250,\"tabs\":[]") == 1, "told as read: " + emitted_text().replace("\n", " | "))
   rat_must(match kept.get(sync::CHANGELOG_KEY) { Some(b) => b.length() > 100; None => false }, "kept on the device")
   // a newer build: what it brings, then the person saw it
   send(h, sess, "{\"id\":72,\"call\":\"app.update\",\"params\":{\"platform\":\"android\",\"versionCode\":1250}}")
@@ -99,7 +99,7 @@ test "runtime: changelog read as it starts, told to its subscriber, kept in the 
   rat_storage(h, kept)
   let _ = drain_and_emit(sess)
   rat_must(emitted("\"entries\":[{\"version\":1300") >= 1, "news of 1300: " + emitted_text().replace("\n", " | "))
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   send(h, sess, "{\"id\":74,\"call\":\"changelog.seen\",\"params\":{}}")
   rat_storage(h, kept)
   let _ = drain_and_emit(sess)
@@ -121,7 +121,7 @@ test "runtime: picture answered with its bytes beside the answer, kept in the ho
   let sess = signed_in_session(h)
   let kept : Map[String, Bytes] = Map::new()
   wire_asks_host(sess.core, h.sh, false)
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   send(h, sess, "{\"id\":80,\"call\":\"picture\",\"params\":{\"url\":\"https://p.example/a.png\"}}")
   rat_storage(h, kept)
   send(h, sess, "{\"id\":81,\"call\":\"picture\",\"params\":{\"url\":\"https://p.example/a.png\"}}")
@@ -152,7 +152,7 @@ test "runtime: buddies answered by the core, dev.signIn refused of a cloud that 
   let h = Harness::new()
   let sess = signed_in_session(h)
   wire_asks_host(sess.core, h.sh, false)
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   send(h, sess, "{\"id\":90,\"call\":\"buddies\",\"params\":{}}")
   rat_must(emitted("\"id\":90,\"ok\":[{\"id\":\"backend\"") == 1, "buddies: " + emitted_text().replace("\n", " | "))
   send(h, sess, "{\"id\":91,\"call\":\"dev.signIn\",\"params\":{\"user\":\"bob\"}}")
@@ -174,7 +174,7 @@ fn rat_send_bare(sess : RuntimeSession, json : String) -> Unit {
   set_current_session(Some(sess))
   let b = json.to_bytes()
   let none = Bytes::new(0)
-  pion_core_runtime_send(bytes_data_ptr(b), b.length().to_int64(), bytes_data_ptr(none), 0L)
+  unsafe { pion_core_runtime_send(bytes_data_ptr(b), b.length().to_int64(), bytes_data_ptr(none), 0L) }
   let _ = b.length()
 }
 
@@ -190,7 +190,7 @@ test "runtime: dev.signIn of a dev cloud asks at once, takes the account as acco
   let sess = signed_in_session(h)
   sess.origin = "http://127.0.0.1:8787"
   wire_asks_host(sess.core, h.sh, false)
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   let url = "http://127.0.0.1:8787/__dev/account?user=bob%40x"
   rat_send_bare(sess, "{\"id\":95,\"call\":\"dev.signIn\",\"params\":{\"user\":\"bob@x\"}}")
   rat_must(h.fetches_of(url) == 1, "asked as it is asked, nothing else run")
@@ -201,7 +201,7 @@ test "runtime: dev.signIn of a dev cloud asks at once, takes the account as acco
   rat_must(sess.core.db_account_sub == Some("u-a") && sess.accounts.length() == 2, "the one mounted stays mounted")
   // the same account with tokens that last longer: taken, its session kept; with tokens that do not, left as it was
   rat_send_bare(sess, "{\"id\":96,\"call\":\"dev.signIn\",\"params\":{\"user\":\"a\"}}")
-  h.reply(match h.take_fetch("http://127.0.0.1:8787/__dev/account?user=a") { Some(c) => c; None => panic("held") }, 200, "{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"access\":\"acc-a2\",\"refresh\":\"ref-a2\",\"accessExpires\":500}")
+  h.reply(match h.take_fetch("http://127.0.0.1:8787/__dev/account?user=a") { Some(c) => c; None => panic("held") }, 200, "{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"access\":\"acc-a2\",\"refresh\":\"ref-a2\",\"accessExpires\":4102444800}")
   let renewed = rat_accounts(sess)
   rat_must(renewed.contains("acc-a2") && renewed.contains("s-a"), "newer tokens, session kept: " + renewed)
   // (the account mounted: the cloud asked with its newer token from here on)
@@ -236,7 +236,7 @@ test "runtime: dev.signIn keeps out of memory what a 401 refused, as it keeps it
   sids.set("u-x", "s-x")
   set_accounts_file(base_codec::json_stringify(sync::serialize_stored_accounts([a, x], sessions=Some(sids))))
   sess.rejected_tuples_in_memory.set("u-x", ("s-x", "ref-x"))
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   rat_send_bare(sess, "{\"id\":100,\"call\":\"dev.signIn\",\"params\":{\"user\":\"b\"}}")
   h.reply(match h.take_fetch("http://127.0.0.1:8787/__dev/account?user=b") { Some(c) => c; None => panic("held") }, 200, "{\"sub\":\"u-b\",\"email\":\"bob@example.com\",\"access\":\"acc-b\",\"refresh\":\"ref-b\",\"accessExpires\":100}")
   rat_must(emitted("\"id\":100,\"ok\":null") == 1, "answered: " + emitted_text())
@@ -279,7 +279,7 @@ test "runtime: dev.signIn of an account whose tokens a 401 refused takes the new
   sids.set("u-x", "s-x")
   set_accounts_file(base_codec::json_stringify(sync::serialize_stored_accounts([a, x], sessions=Some(sids))))
   sess.rejected_tuples_in_memory.set("u-x", ("s-x", "ref-x"))
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   rat_send_bare(sess, "{\"id\":101,\"call\":\"dev.signIn\",\"params\":{\"user\":\"x\"}}")
   // (the new tokens last less than the refused ones: those are left out before they are held against them)
   h.reply(match h.take_fetch("http://127.0.0.1:8787/__dev/account?user=x") { Some(c) => c; None => panic("held") }, 200, "{\"sub\":\"u-x\",\"email\":\"x@example.com\",\"access\":\"acc-x2\",\"refresh\":\"ref-x2\",\"accessExpires\":100}")
@@ -334,7 +334,7 @@ test "runtime: a stopping session waits for the changelog's write on its way and
   next.core.changelog_start()
   let _ = h2.rt.run_ready()
   rat_storage(h2, kept)
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   send(h2, next, "{\"id\":105,\"subscribe\":{\"topic\":\"changelog\",\"news\":true}}")
   rat_must(emitted("\"build\":2") >= 1, "read back: " + emitted_text())
 }
@@ -365,4 +365,30 @@ fn rat_storage_one(h : Harness, kept : Map[String, Bytes]) -> Unit {
     }
     return
   }
+}
+
+test "runtime: migrate validates device and accounts, mounts on signed-out session, and merges on signed-in session" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  unsafe { pion_rt_test_emitted_clear() }
+  // Invalid device: not base64, wrong length
+  rat_send_bare(sess, "{\"id\":110,\"call\":\"migrate\",\"params\":{\"device\":\"!!!\"}}")
+  rat_must(emitted("\"id\":110,\"error\":{\"code\":\"invalid_params\"") == 1, "bad b64: " + emitted_text())
+  rat_send_bare(sess, "{\"id\":111,\"call\":\"migrate\",\"params\":{\"device\":\"AQID\"}}")
+  rat_must(emitted("\"id\":111,\"error\":{\"code\":\"invalid_params\"") == 1, "short device key: " + emitted_text())
+  // Invalid accounts: bad json string, non-array
+  rat_send_bare(sess, "{\"id\":112,\"call\":\"migrate\",\"params\":{\"accounts\":\"{bad\"}}")
+  rat_must(emitted("\"id\":112,\"error\":{\"code\":\"invalid_params\"") == 1, "bad json: " + emitted_text())
+  rat_send_bare(sess, "{\"id\":113,\"call\":\"migrate\",\"params\":{\"accounts\":{\"sub\":\"u-x\"}}}")
+  rat_must(emitted("\"id\":113,\"error\":{\"code\":\"invalid_params\"") == 1, "not array: " + emitted_text())
+  // Null accounts with valid 32-byte device key -> ok: null
+  rat_send_bare(sess, "{\"id\":114,\"call\":\"migrate\",\"params\":{\"accounts\":null,\"device\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"}}")
+  rat_must(emitted("\"id\":114,\"ok\":null") == 1, "null accounts ok: " + emitted_text())
+  // Signed-in session: migrate adds new account and updates existing only when newer
+  let payload = "[{\"sub\":\"u-b\",\"email\":\"bob@example.com\",\"access\":\"acc-b\",\"refresh\":\"ref-b\",\"accessExpires\":200},{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"access\":\"acc-a3\",\"refresh\":\"ref-a3\",\"accessExpires\":4102444800}]"
+  rat_send_bare(sess, "{\"id\":115,\"call\":\"migrate\",\"params\":{\"accounts\":" + base_codec::json_stringify(base_codec::json_str(payload)) + "}}")
+  rat_must(emitted("\"id\":115,\"ok\":null") == 1, "migrate signed-in ok: " + emitted_text())
+  let after = rat_accounts(sess)
+  rat_must(after.contains("\"sub\":\"u-a\"") && after.contains("\"sub\":\"u-b\"") && after.contains("acc-a3"), "migrated both: " + after)
+  rat_must(sess.core.db_account_sub == Some("u-a") && sess.accounts.length() == 2, "mounted stayed u-a")
 }

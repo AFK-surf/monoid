@@ -1,4 +1,5 @@
 import "collections"
+import "sf"
 import "sfbase"
 
 // The 文件 tab's way on a Windows station (drive_tab.mbt ftab_trail, ftab_place_in): each step goes where it names.
@@ -37,4 +38,35 @@ test "the tab's way on macOS and Linux is as before" {
   if !(ftab_place_in("/Volumes/盘", "/Volumes/盘/a") == ("/Volumes/盘", "a")) { panic("assert_eq failed at drive_tab_way_wbtest.mbt:34") }
   if !(ftab_place_in("/Volumes/盘", "/Volumes") == ("/Volumes", "")) { panic("assert_eq failed at drive_tab_way_wbtest.mbt:35") }
   if !(ftab_place_in("/", "/Volumes") == ("/", "Volumes")) { panic("assert_eq failed at drive_tab_way_wbtest.mbt:36") }
+}
+
+///|
+test "a Windows drive-root home keeps its trailing backslash in the trail" {
+  let home_label = sf::t("web-pages.drive.home")
+  let way = ftab_trail("C:\\Users\\Lin", "C:\\")
+  if !(collections::arr_map(way, fn(w) { w.0 }) == [home_label, "Users", "Lin"]) { panic("expected drive-root home labels") }
+  if !(collections::arr_map(way, fn(w) { w.1 }) == ["C:\\", "C:\\Users", "C:\\Users\\Lin"]) { panic("expected drive-root home paths") }
+  if !(ftab_place_in("C:\\", way[0].1) == ("C:\\", "")) { panic("expected drive-root home round-trip") }
+  if !(ftab_place_in("C:\\", way[1].1) == ("C:\\", "Users")) { panic("expected Users under C:\\") }
+  if !(ftab_place_in("C:\\", way[2].1) == ("C:\\", "Users/Lin")) { panic("expected Users/Lin under C:\\") }
+  if !(ftab_place_in("C:\\Users\\Lin", way[0].1) == ("C:\\", "")) { panic("expected stepping up to drive-root home to keep C:\\") }
+  let at_root = ftab_trail("C:\\", "C:\\")
+  if !(at_root == [(home_label, "C:\\")]) { panic("expected C:\\ home at root") }
+  let slash_root = ftab_trail("D:/", "D:/")
+  if !(slash_root == [(home_label, "D:\\")]) { panic("expected D:/ home normalized to D:\\") }
+}
+
+///|
+test "a forward-slash Windows home normalizes trail separators to backslashes" {
+  let home_label = sf::t("web-pages.drive.home")
+  let way = ftab_trail("C:/Users/Lin/Desktop", "C:/Users/Lin")
+  if !(collections::arr_map(way, fn(w) { w.0 }) == [home_label, "Desktop"]) { panic("expected forward-slash home labels") }
+  if !(collections::arr_map(way, fn(w) { w.1 }) == ["C:\\Users\\Lin", "C:\\Users\\Lin\\Desktop"]) { panic("expected normalized backslash trail paths") }
+  if !(ftab_place_in("C:/Users/Lin", way[0].1) == ("C:/Users/Lin", "")) { panic("expected forward-slash home round-trip") }
+  if !(ftab_place_in("C:/Users/Lin", way[1].1) == ("C:/Users/Lin", "Desktop")) { panic("expected Desktop under forward-slash home") }
+  if !(ftab_place_in("C:\\", way[0].1) == ("C:\\", "Users/Lin")) { panic("expected home under C:\\") }
+  if !(ftab_place_in("C:\\", way[1].1) == ("C:\\", "Users/Lin/Desktop")) { panic("expected Desktop under C:\\") }
+  if !(ftab_place_in("C:/Users/Lin/Desktop", way[0].1) == ("C:\\Users\\Lin", "")) { panic("expected stepping up from subfolder to keep normalized home") }
+  let trailing = ftab_trail("C:/Users/Lin/Desktop", "C:/Users/Lin/")
+  if !(collections::arr_map(trailing, fn(w) { w.1 }) == ["C:\\Users\\Lin", "C:\\Users\\Lin\\Desktop"]) { panic("expected trailing slash home normalized") }
 }

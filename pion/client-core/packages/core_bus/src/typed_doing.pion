@@ -1,0 +1,69 @@
+// What every account's core set going and has not finished (`doing`), oldest first, as the core makes it and the app
+// reads it, whole (`view_pipe.pion`). The names are `shared/shapes/common.ts`' own, and so is what each field says.
+
+import "json"
+
+/// A call's params as words, by name.
+#derive(Eq)
+pub struct TypedWords {
+  pub items : ImmArray[(String, String)]
+}
+
+/// Param `name`'s words; "" for none.
+pub fn TypedWords::get(self : TypedWords, name : String) -> String {
+  for kv in self.items {
+    if kv.0 == name { return kv.1 }
+  }
+  ""
+}
+
+/// Whether each param `on` names says what it says there.
+pub fn TypedWords::says(self : TypedWords, on : Array[(String, String)]) -> Bool {
+  for kv in on {
+    if self.get(kv.0) != kv.1 { return false }
+  }
+  true
+}
+
+pub impl json::WriteJson for TypedWords {
+  fn write_json(self : TypedWords, sb : StringBuilder) -> Unit {
+    sb.write_char('{')
+    for i in 0..<self.items.length() {
+      if i > 0 { sb.write_char(',') }
+      json::write_json_string(sb, self.items[i].0)
+      sb.write_char(':')
+      json::write_json_string(sb, self.items[i].1)
+    }
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedWords {
+  fn read_json(r : json::Reader) -> Result[TypedWords, json::DecodeError] {
+    r.begin_object()?
+    let items : Array[(String, String)] = []
+    while r.next_key()? {
+      let k = r.key()
+      items.push((k, json::at_key(r.read_string(), k)?))
+    }
+    Ok(TypedWords::{ items: items.take_imm() })
+  }
+}
+
+/// `stage`: `running` (none said too), or `failed`, `error` saying why.
+#derive(Eq, Json)
+pub struct TypedDoing {
+  pub call : String
+  #json(default = TypedWords::{ items: ImmArray::new() })
+  pub params : TypedWords
+  #json(default = 0L)
+  pub since : Int64
+  #json(default = "running")
+  pub stage : String
+  pub error : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedDoingView {
+  pub doing : Rows[TypedDoing]
+}

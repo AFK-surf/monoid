@@ -29,11 +29,23 @@ fn merge_workspace_summary_with_detail(
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
     _ => None
   }
+  let det_rigs_opt : Option[Int] = match base_codec::json_get(detail_json, "stations") {
+    Some(base_codec::Json::Arr(_)) => match base_codec::json_get(detail_json, "rigs") {
+      Some(base_codec::Json::Arr(xs)) => Some(xs.length())
+      _ => Some(0)
+    }
+    _ => None
+  }
+  let det_rev_opt : Option[Int64] = match base_codec::json_get(detail_json, "rev") {
+    Some(rv) => json_non_neg_int64(rv)
+    None => None
+  }
   let det_members_opt : Option[Int] = match base_codec::json_get(detail_json, "members") {
     Some(base_codec::Json::Arr(xs)) => Some(xs.length())
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
     _ => None
   }
+  let has_detail = detail_json is base_codec::Json::Obj(_)
   let det_emoji = base_codec::json_get(detail_json, "emoji")
   let det_icon = base_codec::json_get(detail_json, "icon")
   let det_relays = base_codec::json_get(detail_json, "relays")
@@ -53,20 +65,33 @@ fn merge_workspace_summary_with_detail(
         Some(n) => out.push((k, base_codec::json_int(n)))
         None => out.push((k, v))
       }
+    } else if k == "rigs" {
+      match det_rigs_opt {
+        Some(n) => out.push((k, base_codec::json_int(n)))
+        None => out.push((k, v))
+      }
+    } else if k == "rev" {
+      match (json_non_neg_int64(v), det_rev_opt) {
+        (Some(old_r), Some(new_r)) => out.push((k, base_codec::json_int64(if old_r > new_r { old_r } else { new_r })))
+        (None, Some(new_r)) => out.push((k, base_codec::json_int64(new_r)))
+        _ => out.push((k, v))
+      }
     } else if k == "members" {
       match det_members_opt {
         Some(n) => out.push((k, base_codec::json_int(n)))
         None => out.push((k, v))
       }
+    } else if (k == "org" || k == "ui_config" || k == "garden") && has_detail {
+      ()
     } else if k == "emoji" {
       match det_emoji {
-        Some(base_codec::Json::Str(e)) => out.push((k, base_codec::json_str(e)))
-        _ => out.push((k, v))
+        Some(base_codec::Json::Str(e)) if e.length() > 0 => out.push((k, base_codec::json_str(e)))
+        _ => if !has_detail { out.push((k, v)) }
       }
     } else if k == "icon" {
       match det_icon {
-        Some(base_codec::Json::Str(ic)) => out.push((k, base_codec::json_str(ic)))
-        _ => out.push((k, v))
+        Some(base_codec::Json::Str(ic)) if ic.length() > 0 => out.push((k, base_codec::json_str(ic)))
+        _ => if !has_detail { out.push((k, v)) }
       }
     } else if k == "relays" {
       match det_relays {
@@ -84,15 +109,27 @@ fn merge_workspace_summary_with_detail(
   }
   if seen.get("emoji").is_none() {
     match det_emoji {
-      Some(base_codec::Json::Str(e)) => out.push(("emoji", base_codec::json_str(e)))
+      Some(base_codec::Json::Str(e)) if e.length() > 0 => out.push(("emoji", base_codec::json_str(e)))
       _ => ()
     }
   }
   if seen.get("icon").is_none() {
     match det_icon {
-      Some(base_codec::Json::Str(ic)) => out.push(("icon", base_codec::json_str(ic)))
+      Some(base_codec::Json::Str(ic)) if ic.length() > 0 => out.push(("icon", base_codec::json_str(ic)))
       _ => ()
     }
+  }
+  match base_codec::json_get(detail_json, "org") {
+    Some(base_codec::Json::Obj(fs)) => out.push(("org", base_codec::json_obj(fs)))
+    _ => ()
+  }
+  match base_codec::json_get(detail_json, "ui_config") {
+    Some(base_codec::Json::Obj(fs)) => out.push(("ui_config", base_codec::json_obj(fs)))
+    _ => ()
+  }
+  match base_codec::json_get(detail_json, "garden") {
+    Some(base_codec::Json::Obj(fs)) => out.push(("garden", base_codec::json_obj(fs)))
+    _ => ()
   }
   base_codec::json_obj(out)
 }
@@ -135,12 +172,19 @@ fn synthesize_workspace_summary_from_detail(
     ("stations", base_codec::json_int(stations_n)),
     ("members", base_codec::json_int(members_n)),
   ]
+  match base_codec::json_get(detail_json, "rev") {
+    Some(rv) => match json_non_neg_int64(rv) {
+      Some(r) => fields.push(("rev", base_codec::json_int64(r)))
+      None => ()
+    }
+    None => ()
+  }
   match base_codec::json_get(detail_json, "emoji") {
-    Some(base_codec::Json::Str(e)) => fields.push(("emoji", base_codec::json_str(e)))
+    Some(base_codec::Json::Str(e)) if e.length() > 0 => fields.push(("emoji", base_codec::json_str(e)))
     _ => ()
   }
   match base_codec::json_get(detail_json, "icon") {
-    Some(base_codec::Json::Str(ic)) => fields.push(("icon", base_codec::json_str(ic)))
+    Some(base_codec::Json::Str(ic)) if ic.length() > 0 => fields.push(("icon", base_codec::json_str(ic)))
     _ => ()
   }
   match base_codec::json_get(detail_json, "relays") {
@@ -151,12 +195,24 @@ fn synthesize_workspace_summary_from_detail(
     Some(base_codec::Json::Arr(xs)) => fields.push(("ways_off", base_codec::json_arr(xs)))
     _ => ()
   }
+  match base_codec::json_get(detail_json, "org") {
+    Some(base_codec::Json::Obj(fs)) => fields.push(("org", base_codec::json_obj(fs)))
+    _ => ()
+  }
+  match base_codec::json_get(detail_json, "ui_config") {
+    Some(base_codec::Json::Obj(fs)) => fields.push(("ui_config", base_codec::json_obj(fs)))
+    _ => ()
+  }
+  match base_codec::json_get(detail_json, "garden") {
+    Some(base_codec::Json::Obj(fs)) => fields.push(("garden", base_codec::json_obj(fs)))
+    _ => ()
+  }
   base_codec::json_obj(fields)
 }
 
 /// Merge a `/v1/me` workspace summary object into an existing `workspace` SQLite row (or return the
 /// summary object itself when no detail row exists yet). Preserves existing detail arrays (`stations`
-/// / `members` arrays and `rev`) while updating `name`, `role`, `emoji`, `icon`, `relays`, `ways_off`.
+/// / `members` arrays and `rev`) while updating `name`, `role`, `emoji`, `icon`, `org`, `ui_config`, `relays`, `ways_off`.
 /// When demoted to non-manager (`role == "member"`), scrubs manager-only cached fields
 /// (`invitations: []`, `added: []`, `lock_requests: 0`) aligned 1:1 with `cloud/src/directory/workspaces.ts:428-429`.
 pub fn merge_me_summary_into_workspace_row(
@@ -165,11 +221,12 @@ pub fn merge_me_summary_into_workspace_row(
 ) -> base_codec::Json {
   let existing = match existing_ws_row {
     Some(base_codec::Json::Obj(fs)) => fs
-    _ => return me_ws_item
+    _ => return j_without_keys(me_ws_item, ["rev"])
   }
   let me_name = j_str(me_ws_item, "name")
   let me_role = j_str(me_ws_item, "role")
   let is_demoted_member = me_role == "member"
+  let is_non_manager = me_role != "" && me_role != "owner" && me_role != "admin"
   let me_emoji = base_codec::json_get(me_ws_item, "emoji")
   let me_icon = base_codec::json_get(me_ws_item, "icon")
   let me_relays = base_codec::json_get(me_ws_item, "relays")
@@ -190,17 +247,17 @@ pub fn merge_me_summary_into_workspace_row(
       out.push((k, base_codec::json_arr([])))
     } else if is_demoted_member && k == "lock_requests" {
       out.push((k, base_codec::json_int(0)))
+    } else if k == "org" || k == "ui_config" || k == "garden" || (is_non_manager && (k == "provision_keys" || k == "operator_provision" || k == "l4es" || k == "multi_workspace_warnings" || k == "station_memberships")) {
+      ()
     } else if k == "emoji" {
       match me_emoji {
-        Some(base_codec::Json::Str(e)) => out.push((k, base_codec::json_str(e)))
-        Some(base_codec::Json::Null) => ()
-        _ => out.push((k, v))
+        Some(base_codec::Json::Str(e)) if e.length() > 0 => out.push((k, base_codec::json_str(e)))
+        _ => ()
       }
     } else if k == "icon" {
       match me_icon {
-        Some(base_codec::Json::Str(ic)) => out.push((k, base_codec::json_str(ic)))
-        Some(base_codec::Json::Null) => ()
-        _ => out.push((k, v))
+        Some(base_codec::Json::Str(ic)) if ic.length() > 0 => out.push((k, base_codec::json_str(ic)))
+        _ => ()
       }
     } else if k == "relays" {
       match me_relays {
@@ -215,6 +272,18 @@ pub fn merge_me_summary_into_workspace_row(
     } else {
       out.push((k, v))
     }
+  }
+  match base_codec::json_get(me_ws_item, "org") {
+    Some(base_codec::Json::Obj(fs)) => out.push(("org", base_codec::json_obj(fs)))
+    _ => ()
+  }
+  match base_codec::json_get(me_ws_item, "ui_config") {
+    Some(base_codec::Json::Obj(fs)) => out.push(("ui_config", base_codec::json_obj(fs)))
+    _ => ()
+  }
+  match base_codec::json_get(me_ws_item, "garden") {
+    Some(base_codec::Json::Obj(fs)) => out.push(("garden", base_codec::json_obj(fs)))
+    _ => ()
   }
   if is_demoted_member {
     if seen.get("invitations").is_none() {
@@ -235,13 +304,13 @@ pub fn merge_me_summary_into_workspace_row(
   }
   if seen.get("emoji").is_none() {
     match me_emoji {
-      Some(base_codec::Json::Str(e)) => out.push(("emoji", base_codec::json_str(e)))
+      Some(base_codec::Json::Str(e)) if e.length() > 0 => out.push(("emoji", base_codec::json_str(e)))
       _ => ()
     }
   }
   if seen.get("icon").is_none() {
     match me_icon {
-      Some(base_codec::Json::Str(ic)) => out.push(("icon", base_codec::json_str(ic)))
+      Some(base_codec::Json::Str(ic)) if ic.length() > 0 => out.push(("icon", base_codec::json_str(ic)))
       _ => ()
     }
   }
@@ -359,7 +428,7 @@ pub fn build_merged_effective_me_json(
     }
     _ => ()
   }
-  // Preserve any surviving workspace that had a newer detail commit (`!should_apply_me_workspace`)
+  // Preserve any surviving workspace that had a newer detail/write commit (`!should_apply_me_workspace`)
   // and was therefore NOT dropped even though it was absent from the older `/v1/me`.
   for i in 0..<ws_row_order.length() {
     let wid = ws_row_order[i]

@@ -1,0 +1,221 @@
+// Where the chats a chat's agent opened are now (`moved`, any number of hops), held in memory by chat while `moved`
+// stands as it was read: each `(station, session)` asked is followed once by its key (`store::moved_stations_for`, a
+// primary-key lookup a pair and its hops) and held where it ends, or as not moved, so a list of hundreds of opened
+// chats asks nothing of SQLite once each was asked, and a first list costs what its own chats' walks cost, never a read
+// of the whole table (thousands of rows on a phone, hundreds of milliseconds cold). Held for one database at one
+// generation of `moved` (`table_generation`, which every write, `ROLLBACK` and DDL on the account's handle moves) and
+// deferred commits lost, at most `store::MOVED_CACHE_LIMIT` chats, let go of with the account; a handle held read-only
+// or closed asks each time, and a read that failed holds nothing of what it asked.
+// A station holding few moves (`store::MOVED_STATION_MOST`, as most hold none) is held whole beside them
+// (`moved_station_snapshots`, of the stations asked in one statement, at most `MOVED_STATIONS_HELD`, on a handle whose
+// rows are kept: `row_cache_trusted`): a chat of it held nowhere there never moved, one held is walked in memory from
+// station to station, and only a walk reaching a station not held whole (one of more moves, or not read) is asked by
+// key, so a list of a thousand chats of one station asks one statement of at most 65 rows, never a thousand keys. A
+// link by its thread no move of a station held whole names asks nothing either (`linked_threads_now`).
+
+import "sql"
+import "store"
+
+/// The most stations held whole at once (`MovedStationsCache.stations`): past it, those held are let go of.
+let MOVED_STATIONS_HELD : Int = 64
+
+struct MovedStationsCache {
+  guard_ : store::DbGuard
+  /// `station + "\u{1}" + session` → where it is now, `None` where it never moved (or its walk ends nowhere).
+  mut resolved : Map[String, Option[String]]
+  /// station → its every move by session where it holds at most `store::MOVED_STATION_MOST`, `None` where it holds
+  /// more.
+  mut stations : Map[String, Option[Map[String, store::MovedHop]]]
+}
+
+fn MovedStationsCache::new() -> MovedStationsCache {
+  MovedStationsCache::{ guard_: store::DbGuard::new(["moved"], require_trusted=false), resolved: Map::new(), stations: Map::new() }
+}
+
+fn MovedStationsCache::clear(self : MovedStationsCache) -> Unit {
+  self.guard_.clear()
+  self.resolved = Map::new()
+  self.stations = Map::new()
+}
+
+/// What is held let go of where it no longer stands on `db` (another database, `moved` written or rolled back, a
+/// deferred commit lost), and held from now as `db` stands.
+fn MovedStationsCache::settle(self : MovedStationsCache, db : sql::Sql) -> Unit {
+  if self.guard_.settle(db) is store::DbSettle::Kept { return }
+  self.resolved = Map::new()
+  self.stations = Map::new()
+}
+
+/// Where `session` of `station` is now, of the stations held whole: `Some(None)` where it never moved or its walk
+/// comes back to a station it passed (as `store::sql_moved_stations_for` leaves a cycle out), `Some(Some(at))` where
+/// it ends, `None` where its walk reaches a station not held whole.
+fn MovedStationsCache::walk(self : MovedStationsCache, station : String, session : String) -> Option[Option[String]] {
+  let first = match self.stations.get(station) { Some(Some(of)) => of; _ => return None }
+  let mut hop = match first.get(session) { Some(h) => h; None => return Some(None) }
+  let seen : Map[String, Bool] = Map::new()
+  seen.set(station, true)
+  while true {
+    let at = hop.there_station
+    if seen.contains(at) {
+      return Some(None)
+    }
+    seen.set(at, true)
+    match self.stations.get(at) {
+      Some(Some(of)) => match of.get(session) {
+        Some(next) => hop = next
+        None => return Some(Some(at))
+      }
+      _ => return None
+    }
+  }
+  None
+}
+
+/// Whether no move of `station` names thread `thread`, known only where the station is held whole.
+fn MovedStationsCache::thread_never_moved(self : MovedStationsCache, station : String, thread : Int) -> Bool {
+  match self.stations.get(station) {
+    Some(Some(of)) => {
+      for s in of.keys() {
+        match of.get(s) {
+          Some(h) if h.thread == Some(thread) => return false
+          _ => ()
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+/// Whether what is held of `moved` may stand for it on the account's handle as it is now: never a handle held read-only
+/// or closed.
+fn ClientCore::moved_cache_usable(self : ClientCore) -> Bool {
+  self.moved_cache.guard_.usable(self.db)
+}
+
+fn moved_failed(failed : Option[Array[Bool]]) -> Unit {
+  match failed {
+    Some(f) => if f.length() > 0 { f[0] = true }
+    None => ()
+  }
+}
+
+fn ClientCore::moved_stations_uncached(self : ClientCore, origins : Array[(String, String)], failed : Option[Array[Bool]]) -> Map[String, String] {
+  match store::moved_stations_for(self.db, origins) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => {
+      moved_failed(failed)
+      Map::new()
+    }
+  }
+}
+
+/// `store::moved_stations_for(self.db, origins)`'s answer (each origin `station + "\u{1}" + session` that moved, to
+/// where it is now), of what is held where `moved` stands as it was read and the rest asked by key; `failed[0]` set
+/// where it could not be read.
+fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String, String)], failed : Option[Array[Bool]] = None) -> Map[String, String] {
+  if origins.length() == 0 {
+    return Map::new()
+  }
+  if !self.moved_cache_usable() {
+    return self.moved_stations_uncached(origins, failed)
+  }
+  let cache = self.moved_cache
+  cache.settle(self.db)
+  let out : Map[String, String] = Map::new()
+  let missing : Array[(String, String)] = []
+  let asked : Map[String, Bool] = Map::new()
+  for pair in origins {
+    let k = pair.0 + "\u{1}" + pair.1
+    match cache.resolved.get(k) {
+      Some(Some(at)) => out.set(k, at)
+      Some(None) => ()
+      None => if !asked.contains(k) {
+        asked.set(k, true)
+        missing.push(pair)
+      }
+    }
+  }
+  if missing.length() == 0 {
+    return out
+  }
+  // (the stations asked held whole where they hold few moves, read together; the chats of those walked in memory)
+  let found : Map[String, Option[String]] = Map::new()
+  let by_key : Array[(String, String)] = []
+  if store::row_cache_trusted(self.db) {
+    if !self.moved_snapshots_read(missing) {
+      moved_failed(failed)
+      return Map::new()
+    }
+    for pair in missing {
+      match cache.walk(pair.0, pair.1) {
+        Some(at) => found.set(pair.0 + "\u{1}" + pair.1, at)
+        None => by_key.push(pair)
+      }
+    }
+  } else {
+    for pair in missing { by_key.push(pair) }
+  }
+  if by_key.length() > 0 {
+    match store::moved_stations_for(self.db, by_key) {
+      sql::SqlResult::Ok(v) => {
+        for pair in by_key {
+          let k = pair.0 + "\u{1}" + pair.1
+          found.set(k, v.get(k))
+        }
+      }
+      sql::SqlResult::Err(_) => {
+        moved_failed(failed)
+        return Map::new()
+      }
+    }
+  }
+  // (past the limit, what is held is let go of and this list's chats held in its place)
+  if cache.resolved.length() + missing.length() > store::MOVED_CACHE_LIMIT {
+    cache.resolved = Map::new()
+  }
+  for pair in missing {
+    let k = pair.0 + "\u{1}" + pair.1
+    let at = found.get(k).unwrap_or(None)
+    match at {
+      Some(st) => out.set(k, st)
+      None => ()
+    }
+    if cache.resolved.length() < store::MOVED_CACHE_LIMIT {
+      cache.resolved.set(k, at)
+    }
+  }
+  out
+}
+
+/// The stations of `pairs` not held yet read whole where they hold few moves (one statement for them all), held as
+/// `moved` stands now; false where they could not be read.
+fn ClientCore::moved_snapshots_read(self : ClientCore, pairs : Array[(String, String)]) -> Bool {
+  let cache = self.moved_cache
+  let ask : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for pair in pairs {
+    if cache.stations.contains(pair.0) || seen.contains(pair.0) {
+      continue
+    }
+    seen.set(pair.0, true)
+    ask.push(pair.0)
+  }
+  if ask.length() == 0 {
+    return true
+  }
+  match store::moved_station_snapshots(self.db, ask) {
+    sql::SqlResult::Ok(read) => {
+      if cache.stations.length() + ask.length() > MOVED_STATIONS_HELD {
+        cache.stations = Map::new()
+      }
+      for st in ask {
+        if cache.stations.length() < MOVED_STATIONS_HELD {
+          cache.stations.set(st, read.get(st).unwrap_or(None))
+        }
+      }
+      true
+    }
+    sql::SqlResult::Err(_) => false
+  }
+}

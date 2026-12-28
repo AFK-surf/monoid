@@ -1,0 +1,68 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "station_sys"
+
+// station/test/adb.test.ts "a phone whose connection answers nothing for SILENT_MS is let go; one that answers is kept".
+
+fn ps_asked(p : Plane) -> Int64 {
+  for id in p.members.calls.keys() {
+    match p.members.calls.get(id) { Some(c) if c.step is PhoneAnswers(_) => return id; _ => () }
+  }
+  0L
+}
+
+fn ps_open(p : Plane, w : World, conn : Int64, sid : Int64, op : String) -> MemberDuplexOpen {
+  let q : DuplexQueue[MemberDuplexOpen] = DuplexQueue::new(2, 2)
+  p.members.duplex_sink = Some(q)
+  let line = "{\"method\":\"POST\",\"path\":\"/admin/api/adb\",\"adb\":{\"op\":\"" + op + "\"}}"
+  let head = match base_codec::json_parse(line) { Ok(v) => v; Err(e) => panic(e) }
+  let frame = Frame::new()
+  let _ = frame.feed((line + "\n").to_bytes())
+  let door = match p.members.doors.get(conn) { Some(d) => d; None => panic("no door") }
+  p.member_duplex_open(w, door, sid, MemberDuplexKind::Phone, head, frame, false, 1700000000L)
+  match q.recv() { Some(o) => o; None => panic("not handed on") }
+}
+
+test "parity(adb): a lent phone whose connection answers nothing for 30 s is let go, and one that answers is kept" (w : World) {
+  station_sys::set_world(w)
+  let p = mcw_admitted("silent", 95L, "5234560123456789abcdef0123456789abcdef0123456789abcdef0123456789")
+  let offer = ps_open(p, w, 95L, 501L, "share")
+  let mut now = 1000L
+  p.phone_beats_tick(now)
+  // One round: asked 10 s after the last answer, and not before.
+  let beat = fn(answer : String) -> Unit {
+    p.phone_beats_tick(now + 9999L)
+    debug_assert(ps_asked(p) == 0L, "not asked before its time")
+    now = now + 10000L
+    p.phone_beats_tick(now)
+    let id = ps_asked(p)
+    debug_assert(id != 0L, "asked whether it is there")
+    p.phone_beats_tick(now + 60000L)
+    let _ = p.member_completed(None, host_shim::ShellDone::{ id, error: "", json: answer, bytes: None }, now, 1700000000L)
+    debug_assert(ps_asked(p) == 0L, "one ask at a time")
+  }
+  for _ in 0..<3 { beat("true") }
+  beat("false")
+  beat("false")
+  beat("true")
+  beat("false")
+  beat("false")
+  debug_assert(p.members.duplex.contains(offer.token) && !host_runtime::cancelled(offer.cancel), "kept until it was silent three times in a row")
+  beat("false")
+  debug_assert(!p.members.duplex.contains(offer.token) && host_runtime::cancelled(offer.cancel), "its offer ends")
+  debug_assert(p.members.phone_beats.length() == 0 && p.members.doors.contains(95L), "asked no more, its connection left be")
+}
+
+test "parity(adb): only an offer is asked after, and no longer than it lasts" (w : World) {
+  station_sys::set_world(w)
+  let p = mcw_admitted("silent-other", 96L, "6234560123456789abcdef0123456789abcdef0123456789abcdef0123456789")
+  let _ = ps_open(p, w, 96L, 601L, "pair")
+  debug_assert(p.members.phone_beats.length() == 0, "a control request is no offer")
+  let offer = ps_open(p, w, 96L, 602L, "share")
+  p.phone_beats_tick(1000L)
+  debug_assert(p.members.phone_beats.length() == 1, "an offer is")
+  p.duplex_reset_from_app(offer.token)
+  p.phone_beats_tick(11000L)
+  debug_assert(p.members.phone_beats.length() == 0 && ps_asked(p) == 0L, "it ended: nothing asked")
+}

@@ -81,3 +81,41 @@ func aChildLeftHoldingTheStdoutKeepsNoOneWaiting() async throws {
   #expect(await SimulatorView.runOutput("/bin/sh", ["-c", "sleep 30 & echo $! > \(pidFile); echo partial"], timeout: 0.2) == nil)
   #expect(ContinuousClock.now - start < .seconds(5))
 }
+
+/// More than a pipe holds, so that writing it waits for a reader.
+private let long = String(repeating: "a", count: 1 << 20)
+
+@Test
+func aPasteToAProgramThatIsGoneFailsAndEndsNothingElse() async {
+  signal(SIGPIPE, SIG_IGN)  // as main.swift has it
+  #expect(await SimulatorView.piped(long, "/usr/bin/false", []) == false)
+}
+
+@Test
+func aLongPasteNobodyReadsEndsAtItsDeadline() async {
+  signal(SIGPIPE, SIG_IGN)
+  let start = ContinuousClock.now
+  #expect(await SimulatorView.piped(long, "/bin/sleep", ["8"], limit: 0.2) == false)
+  #expect(ContinuousClock.now - start < .seconds(5))
+}
+
+@Test
+func aLongPasteIsWrittenWhole() async {
+  signal(SIGPIPE, SIG_IGN)
+  #expect(await SimulatorView.piped(long, "/bin/sh", ["-c", "[ $(wc -c) -eq 1048576 ]"]))
+}
+
+@Test
+func longPastesNobodyReadsKeepNoOtherTaskWaiting() async {
+  signal(SIGPIPE, SIG_IGN)
+  // Twice as many as Swift has threads for tasks (one a core): were each to hold one, the task after them would get none
+  // before the first of them ends. (Nor would their deadlines come then: the shared queue has no thread left either.)
+  let limit = 3.0
+  let start = ContinuousClock.now
+  let pastes = (0..<2 * ProcessInfo.processInfo.activeProcessorCount).map { _ in
+    Task.detached { await SimulatorView.piped(long, "/bin/sleep", ["10"], limit: limit) }
+  }
+  let waited = await Task.detached { ContinuousClock.now - start }.value
+  #expect(waited < .seconds(limit))
+  for paste in pastes { #expect(await paste.value == false) }
+}

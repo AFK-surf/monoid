@@ -126,6 +126,7 @@ test("Sign in with Apple via choosePage: Private Relay new user, name preserved 
     assert.equal(first.posted.status, 303);
     assert.equal(first.again!.searchParams.has("code"), false, "authorization code stays out of URL");
     const tokens = await b.exchange(first.back!);
+    assert.equal(await h.signInProof(tokens.subject), undefined);
     assert.equal(tokens.subject, "apple_001234_0123456789abcdef0123456789abcdef_1234");
     assert.equal(tokens.email, "hidden@privaterelay.appleid.com");
     assert.equal(tokens.name, "Ada Lovelace");
@@ -145,6 +146,29 @@ test("Sign in with Apple via choosePage: Private Relay new user, name preserved 
   } finally {
     await h.close();
   }
+});
+
+test("switching to email signs in with the selected address", async t => {
+  const h = await harness({ apple: true, mail: true });
+  t.after(() => h.close());
+  const existing = await h.login("carol");
+  const b = await startBrowser(h, "10.21.0.1");
+  const start = await b.post({ via: "apple" });
+  const appleSub = "009999.carol.0001";
+  const flow = await completeApple(h, new URL(start.headers.get("location")!), start.headers.get("set-cookie")!.split(";")[0]!, appleSub, {
+    email: existing.email, address: "10.21.0.1",
+  });
+  assert.equal(flow.back!.status, 200);
+  assert.equal(h.mails[0]!.to, existing.email);
+
+  const email = "lin@example.test";
+  assert.equal((await b.post({ via: "email", email })).status, 200);
+  const tokens = await b.exchange(await b.post({ via: "code", code: codeFor(h, email) }));
+  assert.equal(await h.signInProof(tokens.subject), "code");
+  assert.equal(tokens.email, email);
+  assert.match(tokens.subject, /^em-/);
+  const dir = await h.object("DIRECTORY", "primary");
+  assert.deepEqual(await dir.sqlRows("SELECT user_sub FROM apple_identities WHERE apple_sub = ?", appleSub), []);
 });
 
 test("Comma-style OTP linking: existing Google account requires email OTP before linking Apple, then signs in directly", async () => {
@@ -183,6 +207,7 @@ test("Comma-style OTP linking: existing Google account requires email OTP before
     // Valid OTP links Apple to Carol's existing Google account and keeps her workspaces, name and avatar.
     const linked = await b.post({ via: "code", code: otp });
     const appleTokens = await b.exchange(linked);
+    assert.equal(await h.signInProof(appleTokens.subject), "code");
     assert.equal(appleTokens.subject, "carol", "linked to original Google account sub");
     assert.equal(appleTokens.name, "Name of carol", "keeps original account name");
     const me = (await (await h.as(appleTokens)("GET", "/v1/me")).json()) as { user: { name: string; picture: string }; workspaces: { name: string }[] };
@@ -202,6 +227,7 @@ test("Comma-style OTP linking: existing Google account requires email OTP before
     assert.equal(flow2.back!.status, 302, "already linked: goes straight to callback");
     assert.equal(h.mails.length, mailCountBefore, "no OTP sent on subsequent Apple login");
     const tokens2 = await b2.exchange(flow2.back!);
+    assert.equal(await h.signInProof(tokens2.subject), undefined);
     assert.equal(tokens2.subject, "carol");
     assert.equal(tokens2.name, "Name of carol");
 

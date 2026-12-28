@@ -1,0 +1,19 @@
+import "base_codec"
+import "readops_core"
+
+test "shared thread and session creation times survive later activity" {
+  let thread : Map[String, base_codec::Json] = Map::new()
+  let session = rc_row("chat", "", "w", 80)
+  thread.set("created_at", base_codec::json_int(20))
+  session.set("created_at", base_codec::json_int(30))
+  for activity in [80.0, 100.0] {
+    thread.set("last_at", base_codec::json_num(activity))
+    session.set("last_active_at", base_codec::json_num(activity))
+    assert(readops_core::num(shared_created_at(thread)) == 20.0)
+    assert(readops_core::num(shared_created_at(session)) == 30.0)
+  }
+  thread.set("created_at", base_codec::json_int(0))
+  session.remove("created_at")
+  assert(shared_created_at(thread) is base_codec::Json::Null)
+  assert(shared_created_at(session) is base_codec::Json::Null)
+}

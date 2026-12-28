@@ -1,0 +1,290 @@
+// One part of a station's overview (`stationPart`), a struct each part, as the core makes it and the app reads it, whole
+// (`view_pipe.pion`); a part the station says none of is told as `null`. The names are `shared/shapes/station.ts`' own,
+// and so is what each field says. Below them, what reads the parts a `station` page's JSON holds.
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedArchiveModeChoice {
+  pub mode : String
+  pub label : String
+  pub days : Double
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedArchivingView {
+  pub days : Double
+  pub slack_days : Double
+  pub can_edit : Bool
+  #json(default = "")
+  pub mode : String
+  #json(default = Rows::of([]))
+  pub days_offered : Rows[Double]
+  #json(default = Rows::of([]))
+  pub slack_days_offered : Rows[Double]
+  #json(default = Rows::of([]))
+  pub days_offered_text : Rows[String]
+  #json(default = Rows::of([]))
+  pub slack_days_offered_text : Rows[String]
+  #json(default = "")
+  pub line_text : String
+  #json(default = Rows::of([]))
+  pub modes : Rows[TypedArchiveModeChoice]
+  #json(default = "")
+  pub mode_note : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSoftwareVersion {
+  pub id : String
+  pub name : String
+  pub installed : Bool
+  pub latest : Option[String]
+  pub newer : Bool
+  #json(default = false)
+  pub downgrade : Bool
+  #json(default = Rows::of([]))
+  pub earlier : Rows[String]
+  pub channel : Option[String]
+  pub auto : Option[Bool]
+  pub auto_after : Option[String]
+  pub overridden : Option[Bool]
+  pub override_base : Option[String]
+  pub override_kind : Option[String]
+  pub override_note : Option[String]
+  #json(default = Rows::of([]))
+  pub auto_when : Rows[String]
+  pub auto_held : Option[Bool]
+  pub idle_only : Option[Bool]
+  pub updatable : Bool
+  #json(default = false)
+  pub uninstallable : Bool
+  #json(default = false)
+  pub repairable : Bool
+  pub note : Option[String]
+  pub state : String
+  pub percent : Option[Int64]
+  pub done : Option[String]
+  pub message : Option[String]
+  pub checked_at : Option[Int64]
+  #json(default = "")
+  pub shown_text : String
+  #json(default = "")
+  pub tip_text : String
+  #json(default = "")
+  pub updating_text : String
+  #json(default = "")
+  pub failed_text : String
+}
+
+#derive(Eq, Json)
+pub struct TypedCopyKeeper {
+  pub path : Option[String]
+  pub tier : Option[String]
+  pub station : String
+  pub name : String
+  pub line : String
+  pub level : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedCopyPeerChoice {
+  pub station : String
+  pub name : String
+  pub accept_others : Bool
+  pub online : Bool
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedCopyS3Target {
+  pub id : String
+  pub name : String
+  pub endpoint : String
+  pub region : String
+  pub bucket : String
+  pub prefix : String
+  pub force_path_style : Option[Bool]
+  pub access_key_mask : String
+  pub key_fingerprint : String
+  pub include_attachments : Option[Bool]
+  pub include_transcripts : Option[Bool]
+  pub to : Int64
+  pub at : Option[Int64]
+  pub error : Option[String]
+  pub reason : Option[String]
+  pub status_line : String
+  pub level : String
+  pub others_held : Option[Int64]
+}
+
+#derive(Eq, Json)
+pub struct TypedCopyReturning {
+  pub left : Int64
+  pub short : Option[Int64]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedCopyBackup {
+  pub include_attachments : Option[Bool]
+  pub include_transcripts : Option[Bool]
+  pub mode : String
+  pub stations : Rows[String]
+  pub accept_others : Bool
+  pub upload_mbps : Option[Double]
+  pub evict_archived_after_days : Option[Double]
+  pub can_compact : Option[Bool]
+  pub can_edit_s3 : Option[Bool]
+  pub s3_stopped : Option[String]
+  pub s3_returning : Option[TypedCopyReturning]
+  pub s3_version : Option[String]
+  pub peers : Rows[TypedCopyPeerChoice]
+  pub s3 : Rows[TypedCopyS3Target]
+  pub settings_summary : String
+}
+
+#derive(Eq, Json)
+pub struct TypedCopyStep {
+  pub key : String
+  pub label : String
+  pub state : String
+  pub note : String
+}
+
+#derive(Eq, Json)
+pub struct TypedCopyLeft {
+  pub label : String
+  pub note : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedCopyRetire {
+  pub steps : Rows[TypedCopyStep]
+  pub left : Option[TypedCopyLeft]
+  pub done : Bool
+  pub stopped : Bool
+  pub to : String
+  pub to_name : String
+  pub cancellable : Bool
+  pub retriable : Bool
+}
+
+#derive(Eq, Json)
+pub struct TypedCopyTaking {
+  pub origin : String
+  pub name : String
+  pub line : String
+  pub level : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedCopyOffer {
+  pub station : String
+  pub gen : String
+  pub name : String
+  pub line : String
+  pub from_station : Option[String]
+  pub from_s3 : Option[String]
+  pub from_name : Option[String]
+  pub busy : Bool
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedStationCopies {
+  pub light_only : Option[Bool]
+  pub line : String
+  pub level : String
+  #json(default = Rows::of([]))
+  pub keepers : Rows[TypedCopyKeeper]
+  pub offers : Rows[TypedCopyOffer]
+  pub can_restore : Bool
+  pub formerly : Rows[String]
+  #json(default = false)
+  pub can_retire : Bool
+  pub retire : Option[TypedCopyRetire]
+  #json(default = Rows::of([]))
+  pub taking : Rows[TypedCopyTaking]
+  pub backup : Option[TypedCopyBackup]
+}
+
+#derive(Eq)
+pub enum TypedStationPart {
+  Archiving(TypedArchivingView)
+  Profiles(Rows[TypedProfile])
+  MachineLogins(Rows[TypedMachineLogin])
+  Logins(Rows[TypedPendingLogin])
+  Updates(Rows[TypedSoftwareVersion])
+  Copies(TypedStationCopies)
+}
+
+/// A piece of software decoded from its JSON object, or `None` when invalid or missing required fields.
+pub fn software_version_read(text : String) -> Option[TypedSoftwareVersion] {
+  let got : Result[TypedSoftwareVersion, json::DecodeError] = json::from_str(text)
+  match got {
+    Ok(v) => Some(v)
+    Err(_) => None
+  }
+}
+
+/// The view of part `part` as JSON text, its name the part's: one empty list may be two parts' value.
+fn station_part_text(part : TypedStationPart) -> (String, String) {
+  let sb = StringBuilder::new()
+  let name = match part {
+    TypedStationPart::Archiving(v) => { v.write_json(sb); "archiving" }
+    TypedStationPart::Profiles(v) => { v.write_json(sb); "profiles" }
+    TypedStationPart::MachineLogins(v) => { v.write_json(sb); "machineLogins" }
+    TypedStationPart::Logins(v) => { v.write_json(sb); "logins" }
+    TypedStationPart::Updates(v) => { v.write_json(sb); "updates" }
+    TypedStationPart::Copies(v) => { v.write_json(sb); "copies" }
+  }
+  ("stationPart " + name, sb.to_string())
+}
+
+/// Whether what the part says is of a sign-in or an account's machine: never kept.
+pub fn typed_station_part_is_sensitive(v : TypedStationPart) -> Bool {
+  v is TypedStationPart::MachineLogins(_) || v is TypedStationPart::Logins(_)
+}
+
+/// Whether `v` holds an account's sign-in under way, which kept copies drop.
+pub fn typed_station_part_needs_sanitize(v : TypedStationPart) -> Bool {
+  match v {
+    TypedStationPart::Profiles(ps) => tp_profiles_need_sanitize(ps.items)
+    _ => false
+  }
+}
+
+/// `v` as it may be kept: an account's sign-in under way let go of. `v` itself where it holds none.
+pub fn typed_station_part_sanitize_kept(v : TypedStationPart) -> TypedStationPart {
+  match v {
+    TypedStationPart::Profiles(ps) if tp_profiles_need_sanitize(ps.items) =>
+    TypedStationPart::Profiles(Rows::{ items: tp_sanitize_profiles(ps.items) })
+    _ => v
+  }
+}
+
+/// Whether `view` is of a sensitive topic: never kept past what holds it.
+pub fn view_is_sensitive(view : TypedView) -> Bool {
+  match view {
+    TypedView::LinkRooms(_) | TypedView::PluginChats(_) | TypedView::VaultUses(_) | TypedView::VaultItems(_) | TypedView::Handover(_) | TypedView::SlackTokens(_) | TypedView::Memberships(_) | TypedView::Joinable(_) => true
+    TypedView::StationPart(sp) => typed_station_part_is_sensitive(sp)
+    _ => false
+  }
+}
+
+/// `view` as it may be kept: an account's sign-in under way let go of. `view` itself where it holds none.
+pub fn view_kept(view : TypedView) -> TypedView {
+  match view {
+    TypedView::StationPart(sp) if typed_station_part_needs_sanitize(sp) =>
+    TypedView::StationPart(typed_station_part_sanitize_kept(sp))
+    TypedView::Station(sv) if typed_station_needs_sanitize(sv) =>
+    TypedView::Station(typed_station_sanitize_kept(sv))
+    _ => view
+  }
+}

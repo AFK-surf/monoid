@@ -1,5 +1,5 @@
 // Writes pion/base/packages/wire/src/sse_made_test.pion: streams of an event stream's text, and beside each the events
-// the device base's reader in TypeScript gives for it (client/core-ts/src/sse.ts, run here as it is, by Node: so with
+// the device base's reader in TypeScript gives for it (shared/sse.ts, run here as it is, by Node: so with
 // the WHATWG's TextDecoder). The reader in Pion (pion/base/packages/wire/src/sse.pion) reads as that one does, to the
 // byte, and they stay two, so this is what holds one to the other: the base's tests feed each stream whole, a byte at a
 // time and cut in two. `--check` fails when the file is not what the streams below and that reader make
@@ -13,9 +13,9 @@
 //   node scripts/pion-base-sse.ts [--check]
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { SseParser } from "../client/core-ts/src/sse.ts";
+import { SseParser } from "../shared/sse.ts";
 
-const FROM = "client/core-ts/src/sse.ts";
+const FROM = "shared/sse.ts";
 const out = fileURLToPath(new URL("../pion/base/packages/wire/src/sse_made_test.pion", import.meta.url));
 
 const encoder = new TextEncoder();

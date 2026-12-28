@@ -1,8 +1,10 @@
 import "base_codec"
 import "station_common"
+import "station_ops"
 
 struct ChromeScreenMic {
   owner : String
+  label : String
   binding : String
   global : String
   mut listening : Bool
@@ -21,8 +23,9 @@ struct ChromeScreenMicPort {
   feed : (String) -> Unit
 }
 
-fn ChromeScreenMic::new(owner : String) -> ChromeScreenMic {
-  ChromeScreenMic::{owner,binding:"__stillfailMic_"+owner,global:"__stillfailMicHook_"+owner,
+/// `product` names it in a web page's list of microphones.
+fn ChromeScreenMic::new(owner : String, product : station_ops::Product) -> ChromeScreenMic {
+  ChromeScreenMic::{owner,label:product.name+" Microphone",binding:"__stillfailMic_"+owner,global:"__stillfailMicHook_"+owner,
     listening:false,shared:false,context:0,heard_context:0,page_epoch:0L,epoch:0L,pending:"",inflight:Map::new()}
 }
 
@@ -41,7 +44,7 @@ fn ChromeScreenMic::discard_document(self : ChromeScreenMic) -> Unit {
   }
 }
 
-fn ChromeScreenMic::hear(self : ChromeScreenMic, sid : String, doc : base_codec::Json) -> Unit {
+fn ChromeScreenMic::hear(self : ChromeScreenMic, sid : String, doc : base_codec::Json, enqueue : Option[(String,Array[(String,base_codec::Json)]) -> Int] = None) -> Unit {
   if let Some(id) = station_common::json_int_field(doc,"id") { let _ = self.inflight.remove(id) }
   if !self.listening || tab_string(doc,"sessionId") != sid { return }
   let params = base_codec::json_get(doc,"params").unwrap_or(base_codec::json_null())
@@ -50,7 +53,13 @@ fn ChromeScreenMic::hear(self : ChromeScreenMic, sid : String, doc : base_codec:
     "Runtime.executionContextDestroyed" if station_common::json_int_field(params,"executionContextId") == Some(self.context) => self.discard_document()
     "Page.frameNavigated" => {
       if let Some(frame) = base_codec::json_get(params,"frame") {
-        if base_codec::json_get(frame,"parentId").is_none() { self.discard_document() }
+        if base_codec::json_get(frame,"parentId").is_none() {
+          self.discard_document()
+          if let Some(enq) = enqueue {
+            let _ = enq("Runtime.addBinding",[input_word("name",self.binding)])
+            let _ = enq("Runtime.evaluate",[input_word("expression",self.command("sync",""))])
+          }
+        }
       }
     }
     "Runtime.bindingCalled" if tab_string(params,"name") == self.binding => {
@@ -89,14 +98,14 @@ fn ChromeScreenMic::command(self : ChromeScreenMic, method : String, args : Stri
 fn chrome_mic_port(state : ChromeScreenMic, request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], send : (String,Array[(String,base_codec::Json)]) -> Int) -> ChromeScreenMicPort {
   let mut script = ""
   let binding = [input_word("name",state.binding)]
-  let hook = CHROME_MIC_HOOK+"('"+state.binding+"','"+state.global+"','"+state.owner+"')"
+  let hook = CHROME_MIC_HOOK+"('"+state.binding+"','"+state.global+"','"+state.owner+"',"+base_codec::json_stringify(base_codec::json_str(state.label))+")"
   let watch = fn(driving : Bool) -> Unit {
     if driving == state.listening { return }
     state.shared = false
     state.listening = driving
     if driving {
       state.announce()
-      if request("Runtime.addBinding",binding).is_err() || request("Runtime.enable",[]).is_err() || request("Page.enable",[]).is_err() { state.listening = false; state.pending = ""; return }
+      if request("Page.enable",[]).is_err() || request("Runtime.addBinding",binding).is_err() { state.listening = false; state.pending = ""; return }
       if let Ok(reply) = request("Page.addScriptToEvaluateOnNewDocument",[input_word("source",hook)]) { script = tab_string(reply,"identifier") }
       let _ = request("Runtime.evaluate",[input_word("expression",hook)])
     } else {

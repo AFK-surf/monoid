@@ -15,7 +15,13 @@
 //   (`plugin:<id>:<uid>`, `plugin:<id>:thread:<channel>`);
 // - responses and frames that would carry a secret's plaintext into the plugin are stopped
 //   before delivery (`secret_echo_blocked`), so none crosses even when a server reflects it;
-// - `violations`: every refused effect or broken rule, `code: message`.
+// - `violations`: every refused effect or broken rule, `code: message`;
+// - `transcripts`: what a speech-to-text session said it heard, in order.
+//
+// A `provider.stt` session is driven as a host drives one (`stt_start`, `stt_audio`, `stt_frame`,
+// `stt_end`): the harness keeps its sockets and `state`, hands live audio to a `stream` provider
+// as it comes and buffers it for a `batch` one, whose single wake is `stt_end` (`commit`) with the
+// whole recording.
 //
 // The plugin is a driver `(op, request) -> answer` over JSON text: a native `Plugin::handle` in
 // unit tests, or a Wasm engine running the built module.
@@ -53,9 +59,20 @@ pub struct SchedSignal {
 pub struct WsConn {
   pub id : Int64
   pub url : String
+  parsed_url : proto::ParsedUrl
   pub handshake : Array[proto::Header]
   mut open : Bool
+  /// Text messages sent, in order.
   pub sent : Array[String]
+  /// Binary messages sent, each its bytes (decoded from the effect's base64), in order.
+  pub binary : Array[String]
+}
+
+/// What a speech-to-text session said it heard (`EmitTranscript`), as the host takes it.
+pub struct Transcript {
+  pub segment : Int64
+  pub text : String
+  pub final_ : Bool
 }
 
 pub fn WsConn::is_open(self : WsConn) -> Bool {
@@ -66,6 +83,8 @@ struct PendingTimer {
   id : Int64
   due_ms : Int64
   seq : Int64
+  /// The class of the op that set it, whose own timer op it is fired as (a tool's: its chat's).
+  of : proto::OpClass
 }
 
 pub struct Outcome {
@@ -103,13 +122,22 @@ pub let MAX_TIMER_CALLBACKS : Int = 1024
 pub struct Harness {
   pub manifest : proto::Manifest
   mut driver : (Int, String) -> String
-  pub config : proto::Json
+  pub mut config : proto::Json
   mut now : Int64
   routes : Array[HttpRoute]
+  routes_asked : Array[(Int, String)]
   dns : Map[String, Array[String]]
   mut default_ip : String
   secrets : Map[String, String]
   pub kv : Map[String, String]
+  /// Each chat's own store (`ChatKvGet`), and the chat whose tool calls run now (`in_chat`; "": none).
+  chat_kvs : Map[String, Map[String, String]]
+  mut chat : String
+  /// Whether that chat is bound to the plugin (`chat_bind`), and the sentences its agent was woken with, by key.
+  mut bound : Bool
+  pub wakes : Array[String]
+  /// What it showed its member's app of the chat (`ChatShow`), the latest last.
+  pub chat_views : Array[proto::Json]
   ws_refused : Array[String]
   mut next_conn : Int64
   pub conns : Array[WsConn]
@@ -121,14 +149,31 @@ pub struct Harness {
   pub ui_trees : Array[proto::Json]
   pub ui_patches : Array[proto::Json]
   pub drafts : Array[String]
+  pub ui_embeds : Array[(String, String, String, String)]
   pub rpcs : Array[(String, proto::Json)]
   mut rpc_reply : proto::Json
+  /// How the next sign-in of a `signin` secret ends (`answer_signin_with`): the token the person's site gives, or a failure's code.
+  signin_ends : Map[String, Result[String, String]]
+  /// Whether this host can sign a person in (a browser cannot).
+  pub mut signin_available : Bool
+  /// A failure's code where signing out fails, the token staying ("": it does not).
+  pub mut signout_fails : String
   pub violations : Array[String]
   pub crossed : Array[String]
   mut calls : Int
   mut stopped : Bool
   /// The class of the op being served (`Unknown` between calls), for synchronous host imports.
   mut serving : proto::OpClass
+  pub transcripts : Array[Transcript]
+  /// The speech-to-text session under way ("" with none), the state its last answer said, and a `batch` provider's
+  /// audio held until `stt_end`.
+  mut stt_id : String
+  mut stt_state : String
+  stt_audio : StringBuilder
+  mut stt_audio_bytes : Int
+  mut stt_seq : Int64
+  /// What this host lets the plugin reach beyond its manifest (a station's: nothing; `allow_loopback` plays an app).
+  mut net_opts : proto::NetOpts
 }
 
 pub fn Harness::new(manifest : proto::Manifest, driver : (Int, String) -> String) -> Harness {
@@ -138,10 +183,16 @@ pub fn Harness::new(manifest : proto::Manifest, driver : (Int, String) -> String
     config: proto::obj([]),
     now: 1700000000000L,
     routes: [],
+    routes_asked: [],
     dns: Map([]),
     default_ip: "93.184.216.34",
     secrets: Map([]),
     kv: Map([]),
+    chat_kvs: Map([]),
+    chat: "chat-1",
+    bound: false,
+    wakes: [],
+    chat_views: [],
     ws_refused: [],
     next_conn: 1L,
     conns: [],
@@ -153,13 +204,24 @@ pub fn Harness::new(manifest : proto::Manifest, driver : (Int, String) -> String
     ui_trees: [],
     ui_patches: [],
     drafts: [],
+    ui_embeds: [],
     rpcs: [],
     rpc_reply: proto::Json::Null,
+    signin_ends: Map([]),
+    signin_available: true,
+    signout_fails: "",
     violations: [],
     crossed: [],
     calls: 0,
     stopped: false,
     serving: proto::OpClass::Unknown,
+    transcripts: [],
+    stt_id: "",
+    stt_state: "",
+    stt_audio: StringBuilder::new(),
+    stt_audio_bytes: 0,
+    stt_seq: 0L,
+    net_opts: proto::NetOpts::station(),
   }
 }
 
@@ -179,6 +241,11 @@ pub fn Harness::of_text(manifest_text : String, driver : (Int, String) -> String
 
 // ---- the test clock and fixtures ----
 
+/// The plugin's public configuration, handed with every op.
+pub fn Harness::set_config(self : Harness, cfg : proto::Json) -> Unit {
+  self.config = cfg
+}
+
 pub fn Harness::now_ms(self : Harness) -> Int64 {
   self.now
 }
@@ -192,8 +259,15 @@ pub fn Harness::calls(self : Harness) -> Int {
   self.calls
 }
 
+/// How `method url` is answered from now on.
 pub fn Harness::route(self : Harness, method : String, url : String, status : Int, body : String) -> Unit {
   self.routes.push(HttpRoute::{ method, url, status, headers: [], body })
+}
+
+/// `route`, for the requests whose body has `said` in it alone: one address asked different things.
+pub fn Harness::route_asked(self : Harness, method : String, url : String, said : String, status : Int, body : String) -> Unit {
+  self.routes_asked.push((self.routes.length(), said))
+  self.route(method, url, status, body)
 }
 
 pub fn Harness::route_with(self : Harness, r : HttpRoute) -> Unit {
@@ -220,7 +294,12 @@ pub fn Harness::set_secret(self : Harness, key : String, value : String) -> Resu
 fn Harness::secret_values(self : Harness) -> Array[String] {
   let out : Array[String] = []
   for k in self.secrets.keys() {
-    out.push(self.secrets.get(k).unwrap_or(""))
+    let v = self.secrets.get(k).unwrap_or("")
+    for form in proto::ws_secret_echo_forms(v) {
+      if !out.contains(form) {
+        out.push(form)
+      }
+    }
   }
   out
 }
@@ -230,12 +309,40 @@ pub fn Harness::set_driver(self : Harness, driver : (Int, String) -> String) -> 
   self.driver = driver
 }
 
+/// Plays an app whose person let this plugin reach their own local services on `ports` (`NetOpts::local`).
+pub fn Harness::allow_loopback(self : Harness, ports : Array[Int]) -> Unit {
+  self.net_opts = proto::NetOpts::local(ports)
+}
+
 pub fn Harness::refuse_ws(self : Harness, url : String) -> Unit {
   self.ws_refused.push(url)
 }
 
 pub fn Harness::reply_rpc_with(self : Harness, payload : proto::Json) -> Unit {
   self.rpc_reply = payload
+}
+
+/// How the person's next sign-in for `key` ends: signed in with `token`, or failed with a code (`signin_denied`, …).
+pub fn Harness::answer_signin_with(self : Harness, key : String, end : Result[String, String]) -> Unit {
+  self.signin_ends.set(key, end)
+}
+
+/// The view's state as every patch so far left it.
+pub fn Harness::view_state(self : Harness) -> proto::Json {
+  let mut out = proto::obj([])
+  for p in self.ui_patches {
+    match p {
+      proto::Json::Obj(fs) => out = with_fields(out, fs)
+      _ => ()
+    }
+  }
+  out
+}
+
+/// The view as it is drawn now: its last tree, what it leaves to the state in its place. None: no tree yet.
+pub fn Harness::view_tree(self : Harness) -> Option[proto::Json] {
+  let n = self.ui_trees.length()
+  if n == 0 { None } else { Some(proto::tree_over_state(self.ui_trees[n - 1], self.view_state())) }
 }
 
 pub fn Harness::conn(self : Harness, id : Int64) -> Option[WsConn] {
@@ -329,12 +436,26 @@ fn Harness::envelope(self : Harness, op : Int, req : proto::Json) -> proto::Json
   match proto::op_class(op) {
     // Schedule hooks get no clock and no configuration: they must decide from the request alone.
     proto::OpClass::Sched => req
-    proto::OpClass::Connect => {
+    proto::OpClass::Tool if !self.bound => with_fields(req, [("nowMs", proto::Json::Int(self.now)), ("config", self.config)])
+    proto::OpClass::Connect | proto::OpClass::Chat | proto::OpClass::Tool => {
       let conns : Array[proto::Json] = []
       for id in self.open_conns() {
         conns.push(proto::Json::Int(id))
       }
       with_fields(req, [("nowMs", proto::Json::Int(self.now)), ("config", self.config), ("wsConns", proto::Json::Arr(conns))])
+    }
+    proto::OpClass::Stt => {
+      let conns : Array[proto::Json] = []
+      for id in self.open_conns() {
+        conns.push(proto::Json::Int(id))
+      }
+      let base = [("sessionId", proto::js(self.stt_id)), ("nowMs", proto::Json::Int(self.now)), ("config", self.config)]
+      // (the op beginning the session is told no state; every other its sockets and the state its last answer said)
+      if op != proto::OP_STT_START {
+        base.push(("state", proto::js(self.stt_state)))
+        base.push(("wsConns", proto::Json::Arr(conns)))
+      }
+      with_fields(req, base)
     }
     _ => with_fields(req, [("nowMs", proto::Json::Int(self.now)), ("config", self.config)])
   }
@@ -347,15 +468,27 @@ pub fn Harness::call(self : Harness, op : Int, req : proto::Json) -> Outcome {
     self.violate("bad_op", "op " + op.to_string() + " is not invokable")
     return Outcome::{ result: proto::InvokeResult::Err("bad_op", "not invokable"), steps: 0 }
   }
-  if op == proto::OP_CONNECT_START {
+  if op == proto::OP_CONNECT_START || op == proto::OP_CHAT_START {
     self.stopped = false
-  } else if self.stopped && (op == proto::OP_CONNECT_TIMER || op == proto::OP_CONNECT_WS_FRAME) {
+  } else if self.stopped &&
+  (op == proto::OP_CONNECT_TIMER || op == proto::OP_CONNECT_WS_FRAME || op == proto::OP_CHAT_TIMER || op == proto::OP_CHAT_WS_FRAME) {
     self.violate("stopped", "the connect is stopped")
     return Outcome::{ result: proto::InvokeResult::Err("stopped", "the connect is stopped"), steps: 0 }
   }
   let out = self.run(cls, op, req)
-  if op == proto::OP_CONNECT_STOP {
-    // A stopped connect gets no timer or frame until it is started again.
+  if cls == proto::OpClass::Stt {
+    // (the host keeps what the session's answer says of its state; an answer saying none leaves it as it was)
+    match out.result {
+      proto::InvokeResult::Done(d) =>
+      match proto::jstr(d, "state") {
+        Some(st) => self.stt_state = st
+        None => ()
+      }
+      _ => ()
+    }
+  }
+  if op == proto::OP_CONNECT_STOP || op == proto::OP_CHAT_STOP {
+    // A stopped connect (a chat's surface too) gets no timer or frame until it is started again.
     self.stopped = true
     self.timers.clear()
   }
@@ -389,7 +522,7 @@ fn Harness::run_loop(self : Harness, cls : proto::OpClass, op : Int, req : proto
       self.violate("sched_effects", "a schedule hook answered with effects")
       return Outcome::{ result: proto::InvokeResult::Err("sched_effects", "schedule hooks are pure"), steps }
     }
-    let (results, withheld) = proto::withhold_secret_echoes(self.secret_values(), self.perform_all(cls, effects))
+    let (results, withheld) = proto::withhold_secret_echoes(self.secret_values(), self.perform_all(cls, op, effects))
     if withheld > 0 {
       self.violate("secret_echo_blocked", withheld.to_string() + " result(s) carried a secret and were withheld")
     }
@@ -401,7 +534,11 @@ fn Harness::run_loop(self : Harness, cls : proto::OpClass, op : Int, req : proto
       self.violate("max_async_steps", "more than " + self.manifest.limits.max_async_steps.to_string() + " continuations")
       return Outcome::{ result: proto::InvokeResult::Err("max_async_steps", "continuation limit reached"), steps }
     }
-    let req2 = with_fields(proto::async_request_json(state, results, self.now), [("config", self.config)])
+    let beside = [("config", self.config)]
+    if cls == proto::OpClass::Ui {
+      beside.push(("view", self.view_state()))
+    }
+    let req2 = with_fields(proto::async_request_json(state, results, self.now), beside)
     answer = self.invoke_raw(proto::OP_ASYNC_COMPLETE, req2)
   }
   Outcome::{ result: proto::InvokeResult::Err("unreachable", ""), steps }
@@ -443,7 +580,12 @@ pub fn Harness::advance(self : Harness, ms : Int64) -> Array[Outcome] {
     if t.due_ms > self.now {
       self.now = t.due_ms
     }
-    out.push(self.call(proto::OP_CONNECT_TIMER, proto::obj([("timer", proto::Json::Int(t.id))])))
+    let op = match t.of {
+      proto::OpClass::Stt => proto::OP_STT_TIMER
+      proto::OpClass::Chat | proto::OpClass::Tool => proto::OP_CHAT_TIMER
+      _ => proto::OP_CONNECT_TIMER
+    }
+    out.push(self.call(op, proto::obj([("timer", proto::Json::Int(t.id))])))
   }
   self.now = target
   out
@@ -458,14 +600,194 @@ pub fn Harness::server_frame(self : Harness, conn : Int64, frame : String) -> Ou
   self.call(proto::OP_CONNECT_WS_FRAME, proto::obj([("conn", proto::Json::Int(conn)), ("frame", proto::js(frame))]))
 }
 
+// ---- a member's chat ----
+
+/// Binds the chat (`in_chat`) to the plugin with `input`, then starts it, as a host does: tools called from now on may
+/// send over its sockets. An error of `bind` leaves it unbound, its store let go of.
+pub fn Harness::chat_bind(self : Harness, input : proto::Json, locale : String) -> Outcome {
+  let said = fn(op : Int) -> Array[(String, proto::Json)] {
+    proto::handshake_fields(self.manifest, op, proto::api_supports_of("chat"), true)
+  }
+  self.bound = true
+  self.chat_kvs.remove(self.chat)
+  let out = self.call(proto::OP_CHAT_BIND, with_fields(proto::obj([("input", input), ("locale", proto::js(locale))]), said(proto::OP_CHAT_BIND)))
+  if !out.is_done() {
+    self.bound = false
+    self.chat_kvs.remove(self.chat)
+    return out
+  }
+  let _ = self.chat_start(locale)
+  out
+}
+
+/// Takes the bound chat up again, as after a station's restart: no socket or timer of before is left.
+pub fn Harness::chat_start(self : Harness, locale : String) -> Outcome {
+  self.timers.clear()
+  for c in self.conns {
+    c.open = false
+  }
+  let said = proto::handshake_fields(self.manifest, proto::OP_CHAT_START, proto::api_supports_of("chat"), true)
+  self.call(proto::OP_CHAT_START, with_fields(proto::obj([("locale", proto::js(locale))]), said))
+}
+
+/// Stops it: `pause`, or `end`, after which the chat is unbound and its store let go of.
+pub fn Harness::chat_stop(self : Harness, reason : String) -> Outcome {
+  let out = self.call(proto::OP_CHAT_STOP, proto::obj([("reason", proto::js(reason))]))
+  for c in self.conns {
+    c.open = false
+  }
+  if reason == "end" {
+    self.bound = false
+    self.chat_kvs.remove(self.chat)
+  }
+  out
+}
+
+/// Connection `conn` of the chat ended by itself: with none left its timers go and the chat is started again (a host
+/// waits first), else nothing is told.
+pub fn Harness::chat_dropped(self : Harness, conn : Int64, locale : String) -> Option[Outcome] {
+  for c in self.conns {
+    if c.id == conn {
+      c.open = false
+    }
+  }
+  if self.open_conns().length() > 0 {
+    return None
+  }
+  Some(self.chat_start(locale))
+}
+
+/// A frame from the server on connection `conn` of the chat (`frame` a binary frame's bytes where `binary`).
+pub fn Harness::chat_frame(self : Harness, conn : Int64, frame : String, binary : Bool) -> Outcome {
+  if proto::echoes_secret(self.secret_values(), frame) {
+    self.violate("secret_echo_blocked", "a frame carrying a secret was not delivered")
+    return Outcome::{ result: proto::InvokeResult::Err("secret_echo_blocked", "frame withheld"), steps: 0 }
+  }
+  let said = if binary { proto::b64_encode(frame) } else { frame }
+  self.call(proto::OP_CHAT_WS_FRAME, proto::obj([("conn", proto::Json::Int(conn)), ("frame", proto::js(said)), ("binary", proto::Json::Bool(binary))]))
+}
+
+/// The app of the member who bound the chat asks `name` of the plugin.
+pub fn Harness::chat_ask(self : Harness, name : String, args : proto::Json, locale : String) -> Outcome {
+  self.call(proto::OP_CHAT_ASK, proto::obj([("name", proto::js(name)), ("args", args), ("locale", proto::js(locale))]))
+}
+
+// ---- speech-to-text sessions ----
+
+/// What the manifest says of its speech-to-text provider (None: it is none).
+pub fn Harness::stt_mode(self : Harness) -> String {
+  match self.manifest.contributes.stt {
+    Some(st) => st.mode
+    None => ""
+  }
+}
+
+/// Begins speech-to-text session `id`: 16 kHz mono `encoding` audio in `locale`, `hints` the words the person may say.
+pub fn Harness::stt_start(self : Harness, id : String, encoding : String, locale : String, hints : Array[String]) -> Outcome {
+  self.stt_id = id
+  self.stt_state = ""
+  self.stt_audio.reset()
+  self.stt_audio_bytes = 0
+  self.stt_seq = 0L
+  let hs : Array[proto::Json] = []
+  for h in hints {
+    hs.push(proto::js(h))
+  }
+  let req = proto::obj([
+    ("sampleRate", proto::Json::Int(16000L)),
+    ("channels", proto::Json::Int(1L)),
+    ("encoding", proto::js(encoding)),
+    ("locale", proto::js(locale)),
+    ("hints", proto::Json::Arr(hs)),
+  ])
+  let fields = proto::handshake_fields(self.manifest, proto::OP_STT_START, proto::api_supports_of("provider.stt"), true)
+  self.call(proto::OP_STT_START, with_fields(req, fields))
+}
+
+/// A piece of live audio (its bytes, `duration_ms` long). A `stream` provider is handed it as it comes
+/// (`OP_STT_AUDIO`); a `batch` one is not woken, the harness keeping it for `stt_end` within `MAX_STT_BATCH_AUDIO` (past
+/// it the session is cancelled, as a host cancels it). None where no op ran.
+pub fn Harness::stt_audio(self : Harness, bytes : String, duration_ms : Int64) -> Option[Outcome] {
+  let seq = self.stt_seq
+  self.stt_seq = self.stt_seq + 1L
+  if self.stt_mode() == "batch" {
+    if self.stt_audio_bytes + bytes.length() > proto::MAX_STT_BATCH_AUDIO {
+      self.violate("stt_too_long", "the recording is larger than a request may carry")
+      return Some(self.stt_end("cancel", ""))
+    }
+    self.stt_audio.write_string(bytes)
+    self.stt_audio_bytes = self.stt_audio_bytes + bytes.length()
+    return None
+  }
+  Some(
+    self.call(
+      proto::OP_STT_AUDIO,
+      proto::obj([("seq", proto::Json::Int(seq)), ("audioBase64", proto::js(proto::b64_encode(bytes))), ("durationMs", proto::Json::Int(duration_ms))]),
+    ),
+  )
+}
+
+/// A frame from the speech-to-text service on connection `conn` (`frame` a binary frame's bytes where `binary`).
+pub fn Harness::stt_frame(self : Harness, conn : Int64, frame : String, binary : Bool) -> Outcome {
+  if proto::echoes_secret(self.secret_values(), frame) {
+    self.violate("secret_echo_blocked", "a frame carrying a secret was not delivered")
+    return Outcome::{ result: proto::InvokeResult::Err("secret_echo_blocked", "frame withheld"), steps: 0 }
+  }
+  let said = if binary { proto::b64_encode(frame) } else { frame }
+  self.call(proto::OP_STT_WS_FRAME, proto::obj([("conn", proto::Json::Int(conn)), ("frame", proto::js(said)), ("binary", proto::Json::Bool(binary))]))
+}
+
+/// Ends the session: `commit` (a `batch` provider handed the whole recording as `mime_type`) or `cancel`, whose
+/// sockets the host closes itself once the op is served, whatever the plugin did.
+pub fn Harness::stt_end(self : Harness, reason : String, mime_type : String) -> Outcome {
+  let fields = [("reason", proto::js(reason))]
+  if reason == "commit" && self.stt_mode() == "batch" {
+    fields.push(("audioBase64", proto::js(proto::b64_encode(self.stt_audio.to_string()))))
+    fields.push(("mimeType", proto::js(mime_type)))
+  }
+  let out = self.call(proto::OP_STT_END, proto::obj(fields))
+  self.stt_audio.reset()
+  self.stt_audio_bytes = 0
+  if reason == "cancel" {
+    for c in self.conns {
+      c.open = false
+    }
+    self.timers.clear()
+  }
+  out
+}
+
+/// The text the session settled on: every final transcript's, segment by segment (the last final of each), joined.
+pub fn Harness::final_text(self : Harness) -> String {
+  let segs : Map[Int64, String] = Map([])
+  let order : Array[Int64] = []
+  for t in self.transcripts {
+    if t.final_ {
+      if !order.contains(t.segment) {
+        order.push(t.segment)
+      }
+      segs.set(t.segment, t.text)
+    }
+  }
+  let sb = StringBuilder::new()
+  for k in order {
+    sb.write_string(segs.get(k).unwrap_or(""))
+  }
+  sb.to_string()
+}
+
 // ---- effects ----
 
-fn Harness::perform_all(self : Harness, cls : proto::OpClass, effects : Array[proto::Effect]) -> Array[proto::AsyncResult] {
+fn Harness::perform_all(self : Harness, cls : proto::OpClass, op : Int, effects : Array[proto::Effect]) -> Array[proto::AsyncResult] {
   let results : Array[proto::AsyncResult] = []
   let mut awaiting = 0L
   for e in effects {
     let id = proto::effect_id(e)
-    match proto::check_effect(self.manifest, cls, e) {
+    let allowed = match proto::check_effect_with(self.manifest, cls, e, self.net_opts) {
+      Ok(_) => proto::check_signin_press(op, e)
+      Err(pe) => Err(pe)
+    }
+    match allowed {
       Err(pe) => {
         self.violate(pe.code, pe.message)
         if id != 0L {
@@ -492,13 +814,60 @@ fn Harness::perform_all(self : Harness, cls : proto::OpClass, effects : Array[pr
 }
 
 fn Harness::kv_bytes(self : Harness, skip : String) -> Int64 {
+  bytes_of(self.kv, skip)
+}
+
+fn bytes_of(kv : Map[String, String], skip : String) -> Int64 {
   let mut n = 0L
-  for k in self.kv.keys() {
+  for k in kv.keys() {
     if k != skip {
-      n = n + (k.length() + self.kv.get(k).unwrap_or("").length()).to_int64()
+      n = n + (k.length() + kv.get(k).unwrap_or("").length()).to_int64()
     }
   }
   n
+}
+
+/// The calls after this are chat `name`'s ("": no chat's, as a call from outside one is).
+pub fn Harness::in_chat(self : Harness, name : String) -> Unit {
+  self.chat = name
+}
+
+/// Chat `name`'s own store as the plugin keeps it.
+pub fn Harness::chat_kv(self : Harness, name : String) -> Map[String, String] {
+  match self.chat_kvs.get(name) {
+    Some(kv) => kv
+    None => {
+      let kv : Map[String, String] = Map([])
+      self.chat_kvs.set(name, kv)
+      kv
+    }
+  }
+}
+
+fn Harness::chat_kv_done(self : Harness, id : Int64, e : proto::Effect) -> proto::AsyncResult {
+  if self.chat == "" {
+    return proto::AsyncResult::Failed(id, "no_chat", "no chat calls")
+  }
+  let kv = self.chat_kv(self.chat)
+  match e {
+    proto::Effect::ChatKvGet(_, key) => proto::AsyncResult::KvValue(id, kv.get(key))
+    proto::Effect::ChatKvPut(_, key, value) =>
+    match proto::check_chat_kv_op(self.manifest, bytes_of(kv, key), key, value.length()) {
+      Err(pe) => {
+        self.violate(pe.code, pe.message)
+        fail(id, pe)
+      }
+      Ok(_) => {
+        kv.set(key, value)
+        proto::AsyncResult::Ack(id)
+      }
+    }
+    proto::Effect::ChatKvDel(_, key) => {
+      kv.remove(key)
+      proto::AsyncResult::Ack(id)
+    }
+    _ => proto::AsyncResult::Failed(id, "effect_forbidden", "not a chat's store")
+  }
 }
 
 fn fail(id : Int64, pe : proto::PolicyError) -> proto::AsyncResult {
@@ -510,13 +879,7 @@ fn Harness::dns_check(self : Harness, kind : proto::NetKind, u : proto::ParsedUr
     return Ok(())
   }
   let ips = self.dns.get(u.host).unwrap_or([self.default_ip])
-  if ips.length() == 0 {
-    return Err(proto::policy_err("dns", "no address for " + u.host))
-  }
-  // Every address must pass: one private answer among public ones is a rebinding attempt.
-  for ip in ips {
-    proto::check_resolved(self.manifest, kind, ip)?
-  }
+  let _ = proto::check_resolved_for(self.manifest, kind, u, ips, self.net_opts)?
   Ok(())
 }
 
@@ -531,16 +894,40 @@ fn Harness::inject(self : Harness, secret_ref : String, u : proto::ParsedUrl, he
       headers.push(proto::Header::{ name: plan.header, value: plan.prefix + v })
       Ok(())
     }
+    None if proto::signin_of(self.manifest, secret_ref).is_some() => Err(proto::policy_err("signin_required", "nobody is signed in for `" + secret_ref + "`"))
     None => Err(proto::policy_err("secret_unset", "secret `" + secret_ref + "` has no value on this host"))
   }
 }
 
+fn Harness::signed(self : Harness, id : Int64, key : String, action : String) -> proto::AsyncResult {
+  if action == "begin" {
+    if !self.signin_available {
+      return proto::AsyncResult::Failed(id, "signin_unavailable", "this host signs nobody in")
+    }
+    match self.signin_ends.get(key) {
+      Some(Ok(token)) => self.secrets.set(key, token)
+      Some(Err(code)) => return proto::AsyncResult::Failed(id, code, "the sign-in did not finish")
+      None => return proto::AsyncResult::Failed(id, "signin_cancelled", "the sign-in was closed")
+    }
+  } else if action == "out" {
+    if self.signout_fails != "" {
+      return proto::AsyncResult::Failed(id, self.signout_fails, "the sign-in is still kept")
+    }
+    self.secrets.remove(key)
+  }
+  proto::AsyncResult::RpcReply(id, proto::obj([("signedIn", proto::Json::Bool(self.secrets.get(key).is_some())), ("available", proto::Json::Bool(self.signin_available))]))
+}
+
 fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
   match e {
-    proto::Effect::HttpRequest(id, method0, url, headers, body0, secret_ref) => {
+    // (a chat not bound to the plugin has no sockets or timers: a tool it calls is told so)
+    proto::Effect::WsSend(id, _, _, _, _) | proto::Effect::SetTimer(id, _) if self.serving == proto::OpClass::Tool && !self.bound =>
+    proto::AsyncResult::Failed(id, "no_chat", "this chat is not bound to the plugin")
+    proto::Effect::HttpRequest(id, method0, url, headers, body_said, secret_ref, enc) => {
       let mut method = method0
-      let mut body = body0
-      let mut u = match proto::check_outbound(self.manifest, proto::NetKind::Http, url) {
+      // (the remote side sees bytes: a base64 body is decoded before it goes, checked by `check_effect` already)
+      let mut body = if enc == proto::BODY_BASE64 { proto::b64_decode(body_said).unwrap_or("") } else { body_said }
+      let mut u = match proto::check_outbound_with(self.manifest, proto::NetKind::Http, url, self.net_opts) {
         Ok(u) => u
         Err(pe) => return fail(id, pe)
       }
@@ -559,7 +946,10 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
         }
         match self.inject(secret_ref, u, hs) {
           Err(pe) => {
-            self.violate(pe.code, pe.message)
+            // (a person signed out is an answer like another, no fault of the plugin's)
+            if pe.code != "signin_required" {
+              self.violate(pe.code, pe.message)
+            }
             return fail(id, pe)
           }
           Ok(_) => ()
@@ -567,10 +957,14 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
         let full = proto::url_text(u)
         self.sent.push(SentRequest::{ method, url: full, headers: hs, body })
         let mut found : Option[HttpRoute] = None
-        for r in self.routes {
-          if r.method == method && r.url == full {
+        for i, r in self.routes {
+          let mut asked = true
+          for a in self.routes_asked {
+            if a.0 == i && !body.contains(a.1) { asked = false }
+          }
+          if r.method == method && r.url == full && asked {
+            // (the last one set: a site that answers otherwise from now on)
             found = Some(r)
-            break
           }
         }
         let route = match found {
@@ -610,7 +1004,7 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
       proto::AsyncResult::Failed(id, "unreachable", "")
     }
     proto::Effect::WsConnect(id, url, secret_ref) => {
-      let u = match proto::check_outbound(self.manifest, proto::NetKind::Ws, url) {
+      let u = match proto::check_outbound_with(self.manifest, proto::NetKind::Ws, url, self.net_opts) {
         Ok(u) => u
         Err(pe) => return fail(id, pe)
       }
@@ -637,15 +1031,46 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
       }
       let conn = self.next_conn
       self.next_conn = self.next_conn + 1L
-      self.conns.push(WsConn::{ id: conn, url: full, handshake: hs, open: true, sent: [] })
+      self.conns.push(WsConn::{ id: conn, url: full, parsed_url: u, handshake: hs, open: true, sent: [], binary: [] })
       proto::AsyncResult::WsOpened(id, conn)
     }
-    proto::Effect::WsSend(id, conn, payload) =>
+    proto::Effect::WsSend(id, conn, payload, binary, secret_ref) =>
     match self.conn(conn) {
       Some(c) =>
       if c.open {
-        c.sent.push(payload)
-        proto::AsyncResult::Ack(id)
+        if secret_ref.length() > 0 {
+          let plan = match proto::check_ws_send_secret(self.manifest, secret_ref, c.parsed_url, payload, binary) {
+            Ok(p) => p
+            Err(pe) => {
+              self.violate(pe.code, pe.message)
+              return fail(id, pe)
+            }
+          }
+          let v = match self.secrets.get(plan.secret_key) {
+            Some(v) => v
+            None => {
+              let pe = proto::policy_err("secret_unset", "secret `" + secret_ref + "` has no value on this host")
+              self.violate(pe.code, pe.message)
+              return fail(id, pe)
+            }
+          }
+          let (out, _) = match proto::apply_ws_send_secret(payload, v) {
+            Ok(pair) => pair
+            Err(pe) => {
+              self.violate(pe.code, pe.message)
+              return fail(id, pe)
+            }
+          }
+          c.sent.push(out)
+          proto::AsyncResult::Ack(id)
+        } else {
+          if binary {
+            c.binary.push(proto::b64_decode(payload).unwrap_or(""))
+          } else {
+            c.sent.push(payload)
+          }
+          proto::AsyncResult::Ack(id)
+        }
       } else {
         proto::AsyncResult::Failed(id, "ws_closed", "connection is closed")
       }
@@ -661,7 +1086,7 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
     }
     proto::Effect::SetTimer(id, delay) => {
       self.timer_seq = self.timer_seq + 1L
-      self.timers.push(PendingTimer::{ id, due_ms: self.now + delay, seq: self.timer_seq })
+      self.timers.push(PendingTimer::{ id, due_ms: self.now + delay, seq: self.timer_seq, of: self.serving })
       proto::AsyncResult::Ack(id)
     }
     proto::Effect::KvGet(id, key) => proto::AsyncResult::KvValue(id, self.kv.get(key))
@@ -678,6 +1103,15 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
     }
     proto::Effect::KvDel(id, key) => {
       self.kv.remove(key)
+      proto::AsyncResult::Ack(id)
+    }
+    proto::Effect::ChatKvGet(id, _) | proto::Effect::ChatKvPut(id, _, _) | proto::Effect::ChatKvDel(id, _) => self.chat_kv_done(id, e)
+    proto::Effect::ChatWake(id, key) => {
+      self.wakes.push(key)
+      proto::AsyncResult::Ack(id)
+    }
+    proto::Effect::ChatShow(id, view) => {
+      self.chat_views.push(view)
       proto::AsyncResult::Ack(id)
     }
     proto::Effect::EmitConnectMessage(id, uid, thread, text) =>
@@ -705,10 +1139,21 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
       self.drafts.push(t)
       proto::AsyncResult::Ack(0L)
     }
+    proto::Effect::UiEmbed(ek, station, target, root) => {
+      self.ui_embeds.push((ek, station, target, root))
+      proto::AsyncResult::Ack(0L)
+    }
+    proto::Effect::UiSignin(id, key, action) => self.signed(id, key, action)
     proto::Effect::UiStationRpc(id, op, payload) => {
       self.rpcs.push((op, payload))
       proto::AsyncResult::RpcReply(id, self.rpc_reply)
     }
+    proto::Effect::EmitTranscript(id, segment, text, fin) => {
+      self.transcripts.push(Transcript::{ segment, text, final_: fin })
+      proto::AsyncResult::Ack(id)
+    }
+    proto::Effect::RuntimeIoWrite(id, _) | proto::Effect::RuntimeEmit(id, _) | proto::Effect::RuntimeHttpStreamOpen(id, _, _, _, _, _, _) | proto::Effect::RuntimeHttpStreamClose(id, _) =>
+    proto::AsyncResult::Failed(id, "unsupported_surface", "use RuntimeDriver for provider.runtime sessions")
   }
 }
 
@@ -718,7 +1163,7 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
 /// during an op, and only as `import_allowed_in` allows for that op's class, so a schedule hook
 /// never reads the clock, randomness or KV, even in a plugin whose tools may. Answers the
 /// import's result as text (`now_ms`: the clock; `random_bytes`: deterministic bytes as hex;
-/// `kv_get`: the value or `""`; others: `"0"`).
+/// `kv_get`: the value or `""`; `crypto_ed25519_verify`: `"1"`, refused; others: `"0"`).
 pub fn Harness::host_import(self : Harness, name : String, args : Array[String]) -> Result[String, proto::PolicyError] {
   if self.serving == proto::OpClass::Unknown {
     return Err(proto::policy_err("no_op", "host imports are served only during an op"))
@@ -736,7 +1181,7 @@ pub fn Harness::host_import(self : Harness, name : String, args : Array[String])
   }
   if name == "random_bytes" {
     let n = arg(0).to_int().unwrap_or(-1)
-    if n < 0 || n > 1024 {
+    if n < 0 || !proto::host_call_fits(name, n.to_int64()) {
       return Err(proto::policy_err("random_len", "random_bytes takes 0..1024"))
     }
     let sb = StringBuilder::new()
@@ -744,6 +1189,10 @@ pub fn Harness::host_import(self : Harness, name : String, args : Array[String])
       sb.write_string(((i * 37 + 11) & 0xFF).to_string(radix=16))
     }
     return Ok(sb.to_string())
+  }
+  // (this host has no cryptography: refused, never a signature said to be good)
+  if name == "crypto_ed25519_verify" {
+    return Ok("1")
   }
   if name == "kv_get" {
     return Ok(self.kv.get(arg(0)).unwrap_or(""))

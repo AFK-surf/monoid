@@ -1,0 +1,71 @@
+import "base_codec"
+
+test "station mention links resolve to settings on the trusted origin" {
+  let origin = "https://still.fail"
+  let target = parse_link_target_syntax(origin + "/w/ws1/s/st2", origin)
+  if j_str(target, "opens") != "station" || j_str(target, "workspace") != "ws1" || j_str(target, "station") != "st2" {
+    panic("expected a station target")
+  }
+  if !(parse_link_target_syntax("https://example.org/w/ws1/s/st2", origin) is base_codec::Json::Null) {
+    panic("unexpected foreign station target")
+  }
+}
+
+test "a station's backup link opens its backup page" {
+  let origin = "https://still.fail"
+  let target = parse_link_target_syntax(origin + "/w/ws1/s/st2/backup", origin)
+  if j_str(target, "opens") != "backup" || j_str(target, "workspace") != "ws1" || j_str(target, "station") != "st2" {
+    panic("expected the station's backup page: " + base_codec::json_stringify(target))
+  }
+}
+
+test "Markdown station mentions carry the destination only for a trusted origin" {
+  let here = "https://own.example.org"
+  let raw = "[Maple](" + here + "/w/ws1/s/st1)"
+  let tree = parse_md_ast(raw)
+  let marked = "\"station\":\"ws1/st1\""
+  if base_codec::json_stringify(tree).contains(marked) { panic("foreign link marked as station") }
+  if !base_codec::json_stringify(md_for_origin(tree, here)).contains(marked) { panic("missing station for current origin") }
+  if !base_codec::json_stringify(parse_md_ast("[Maple](https://app.still.fail/w/ws1/s/st1)")).contains(marked) {
+    panic("missing station for cloud origin")
+  }
+}
+
+test "Markdown member mentions carry to.member only for valid query-free title-free mailto links" {
+  let vectors : Array[(String, Bool)] = [
+    ("[@Lin](mailto:lin@example.com)", true),
+    ("```\n[@Fence](mailto:fence@example.com)\n```", false),
+    ("~~~\n[@Tilde](mailto:tilde@example.com)\n~~~", false),
+    ("```\n[@Unclosed](mailto:unclosed@example.com)", false),
+    ("~~~\n[@UnclosedTilde](mailto:ut@example.com)", false),
+    ("~~~\n> ~~~\n[@Ana](mailto:ana@example.com)\n~~~", false),
+    ("`[@Inline](mailto:inline@example.com)`", false),
+    ("\\[@Esc](mailto:esc@example.com)", false),
+    ("\\\\[@Even](mailto:even@example.com)", true),
+    ("![@Img](mailto:img@example.com)", false),
+    ("[@A[B](mailto:ab@example.com)", false),
+    ("[@Title](mailto:title@example.com \"tip\")", false),
+    ("[@Query](mailto:q@example.com?subject=hi)", false),
+    ("[@Hash](mailto:ana#ops@example.com)", false),
+    ("[@Short](mailto:a@b)", false),
+    ("[@Upper](MAILTO:Upper@Example.COM)", true),
+    ("[@](mailto:empty@example.com)", false),
+    ("[Email](mailto:plain@example.com)", false),
+  ]
+  for v in vectors {
+    let ast = base_codec::json_stringify(parse_md_ast(v.0))
+    let has = ast.contains("\"member\":true")
+    if has != v.1 {
+      panic("parse_md_ast member mismatch for " + v.0 + ": got " + has.to_string() + " want " + v.1.to_string() + " ast=" + ast)
+    }
+  }
+  // Regression #2: inline code span > 2048 chars wrapping a mention still suppresses member:true.
+  let long_sb = StringBuilder::new()
+  long_sb.write_string("`")
+  for _ in 0..<2049 { long_sb.write_string("x") }
+  long_sb.write_string(" [@Ana](mailto:ana@example.com)`")
+  let long_ast = base_codec::json_stringify(parse_md_ast(long_sb.to_string()))
+  if long_ast.contains("\"member\":true") {
+    panic("long inline code (>2048) must not set member:true")
+  }
+}

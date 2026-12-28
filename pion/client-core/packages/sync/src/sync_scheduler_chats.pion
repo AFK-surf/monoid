@@ -3,6 +3,7 @@
 import "base_codec"
 import "effect"
 import "sql"
+import "views"
 
 fn parse_chat_peek_thread_id_sync(key : String) -> Option[Int] {
   let raw = if key.starts_with("t:") { key.slice(2, key.length()) } else { key }
@@ -77,7 +78,7 @@ fn chat_peek_last_from_lm(lm : base_codec::Json, fallback_author : String) -> ba
     ("author", match base_codec::json_get(lm, "author") { Some(v) => v; None => base_codec::json_str(fallback_author) }),
     ("authorName", match base_codec::json_get(lm, "authorName") { Some(v) => v; None => base_codec::json_str("") }),
     ("text", match j_opt_str(lm, "text") {
-      Some(_) => base_codec::json_str(if text0.length() > 200 { text0.slice(0, 200) } else { text0 })
+      Some(_) => base_codec::json_str(cap_utf8_bytes(text0, 200))
       None => base_codec::json_null()
     }),
     ("createdAt", base_codec::json_int64(j_int64(lm, "createdAt", fallback=0L))),
@@ -129,39 +130,12 @@ fn chat_row_from_session_json(detail : base_codec::Json, fallback_key : String) 
     Some(lm) => chat_peek_last_from_lm(lm, id)
     None => base_codec::json_null()
   }
-  let title = {
-    let mut t = ""
-    match own {
-      Some(o) => {
-        match j_opt_str(o, "title") {
-          Some(x) => {
-            let tx = trim_ascii_str_sync(x)
-            if tx.length() > 0 { t = tx }
-          }
-          None => ()
-        }
-        if t.length() == 0 {
-          match j_opt_str(o, "autoTitle") {
-            Some(x) => {
-              let tx = trim_ascii_str_sync(x)
-              if tx.length() > 0 { t = tx }
-            }
-            None => ()
-          }
-        }
-      }
-      None => ()
+  let title = match match own { Some(o) => views::given_title_of(o); None => None } {
+    Some(t) => t
+    None => match views::title_text(s, "title") {
+      Some(t) => t
+      None => ""
     }
-    if t.length() == 0 {
-      match j_opt_str(s, "title") {
-        Some(x) => {
-          let tx = trim_ascii_str_sync(x)
-          if tx.length() > 0 { t = tx }
-        }
-        None => ()
-      }
-    }
-    t
   }
   let mut last_active = j_int64(s, "lastActiveAt", fallback=0L)
   match lm_opt {
@@ -220,11 +194,14 @@ fn chat_row_from_session_json(detail : base_codec::Json, fallback_key : String) 
         Some(tid) => fields.push(("thread", base_codec::json_int64(tid)))
         None => ()
       }
-      fields.push(("named", base_codec::json_obj([
-        ("thread", o),
-        ("firstText", match j_opt_str(o, "firstText") { Some(ft) => base_codec::json_str(ft); None => base_codec::json_null() }),
-        ("channelName", match j_opt_str(o, "channelName") { Some(cn) => base_codec::json_str(cn); None => base_codec::json_null() }),
-      ])))
+      // (what it names only where it has no title: in words it would be said over the one it has)
+      if title.length() == 0 {
+        fields.push(("named", base_codec::json_obj([
+          ("thread", o),
+          ("firstText", match j_opt_str(o, "firstText") { Some(ft) => base_codec::json_str(ft); None => base_codec::json_null() }),
+          ("channelName", match j_opt_str(o, "channelName") { Some(cn) => base_codec::json_str(cn); None => base_codec::json_null() }),
+        ])))
+      }
       match base_codec::json_get(o, "creator") {
         Some(c) => fields.push(("creator", c))
         None => match base_codec::json_get(s, "creator") { Some(c) => fields.push(("creator", c)); None => () }
@@ -263,15 +240,7 @@ fn chat_row_from_thread_json(view : base_codec::Json, thread_id : Int, fallback_
     Some(lm) => chat_peek_last_from_lm(lm, id)
     None => base_codec::json_null()
   }
-  let title = match j_opt_str(view, "title") {
-    Some(x) => {
-      let tx = trim_ascii_str_sync(x)
-      if tx.length() > 0 { tx } else {
-        match j_opt_str(view, "autoTitle") { Some(a) => trim_ascii_str_sync(a); None => "" }
-      }
-    }
-    None => match j_opt_str(view, "autoTitle") { Some(a) => trim_ascii_str_sync(a); None => "" }
-  }
+  let title = views::given_title_of(view).unwrap_or("")
   let mut last_active = j_int64(view, "createdAt", fallback=0L)
   match lm_opt {
     Some(lm) => {
@@ -285,16 +254,19 @@ fn chat_row_from_thread_json(view : base_codec::Json, thread_id : Int, fallback_
     ("id", base_codec::json_str(id)),
     ("thread", base_codec::json_int64(eff_tid)),
     ("title", base_codec::json_str(title)),
-    ("named", base_codec::json_obj([
-      ("thread", view),
-      ("firstText", match j_opt_str(view, "firstText") { Some(ft) => base_codec::json_str(ft); None => base_codec::json_null() }),
-      ("channelName", match j_opt_str(view, "channelName") { Some(cn) => base_codec::json_str(cn); None => base_codec::json_null() }),
-    ])),
     ("agents", base_codec::json_arr([])),
     ("last", last_j),
     ("unread", base_codec::json_bool(false)),
     ("lastActiveAt", base_codec::json_int64(last_active)),
   ]
+  // (what it names only where it has no title: in words it would be said over the one it has)
+  if title.length() == 0 {
+    fields.push(("named", base_codec::json_obj([
+      ("thread", view),
+      ("firstText", match j_opt_str(view, "firstText") { Some(ft) => base_codec::json_str(ft); None => base_codec::json_null() }),
+      ("channelName", match j_opt_str(view, "channelName") { Some(cn) => base_codec::json_str(cn); None => base_codec::json_null() }),
+    ])))
+  }
   match home_opt {
     Some(h) => fields.push(("session", base_codec::json_str(h)))
     None => ()
@@ -561,7 +533,44 @@ pub fn SyncScheduler::fetch_chat_peek_k(
   )
 }
 
-/// Schedule a thread entry fetch (`GET /threads/<id>/entries`) at the given priority.
+/// The most pages one `fetch_thread_k` reads after the last held (`THREAD_FETCH_PAGES × ENTRIES_PAGE` entries): what is
+/// further behind is the history's to bring (`cc_history.pion`), never a thread's whole log at once.
+pub let THREAD_FETCH_PAGES : Int = 4
+
+/// The page of a thread's entries a fetch asks (`channel-kinds.ts` `ENTRIES`): those after the last held,
+/// `ENTRIES_PAGE` at most, else the latest page; never the thread whole (the station answers a bare `/entries` with
+/// every entry it keeps).
+pub fn SyncScheduler::thread_entries_path(self : SyncScheduler, thread : Int) -> String {
+  let held = match self.events.db.all(
+    "SELECT max(n) FROM entry WHERE station = ? AND thread = ?",
+    params=[base_codec::json_str(self.events.station), base_codec::json_int(thread)],
+  ) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { sql::col_int(rows[0], 0) } else { 0 }
+    sql::SqlResult::Err(_) => 0
+  }
+  entries_path(thread, if held > 0 { TRead::After(held) } else { TRead::Latest })
+}
+
+/// Whether a page of `/threads/<id>/entries` read (`{last, entries}`) leaves more after it: a whole page whose last
+/// entry is not the thread's last.
+pub fn thread_entries_more(payload : base_codec::Json) -> Bool {
+  let entries = match base_codec::json_get(payload, "entries") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return false
+  }
+  if entries.length() < ENTRIES_PAGE { return false }
+  let mut top = 0
+  for e in entries {
+    let n = j_int(e, "n")
+    if n > top { top = n }
+  }
+  let last = match j_opt_u64(payload, "last") { Some(v) => v.to_int(); None => 0 }
+  top < last
+}
+
+/// Schedule a thread entry fetch (`GET /threads/<id>/entries?after=<last held>&limit=50`, the latest page where none
+/// is held) at the given priority; a whole page short of the thread's last read on, `pages` at most, each a task of
+/// its own under the same transport epoch.
 /// When `is_foreground` is true (`client.focus`), holds a foreground token so `idle` work yields immediately.
 pub fn SyncScheduler::fetch_thread_k(
   self : SyncScheduler,
@@ -570,7 +579,10 @@ pub fn SyncScheduler::fetch_thread_k(
   is_foreground : Bool,
   k : (effect::Exit[Int]) -> Unit,
   allow_cred_retry : Bool = true,
+  pages : Int = THREAD_FETCH_PAGES,
 ) -> Unit {
+  // (a whole page short of the last: one more read after it, if any page is left)
+  let more_box : Array[Bool] = [false]
   let key = self.task_key("thread:" + thread.to_string())
   let end_fg = if is_foreground {
     Some(self.lane.foreground_begin())
@@ -605,7 +617,7 @@ pub fn SyncScheduler::fetch_thread_k(
           on_attempt_done(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
           return
         }
-        let path = "/threads/" + thread.to_string() + "/entries"
+        let cut = self.events.revisions.cut
         let start_link_uid_box : Array[Int] = [0]
         let start_admitted_box : Array[Int64] = [0L]
         let start_acct_box : Array[Int64] = [0L]
@@ -618,6 +630,8 @@ pub fn SyncScheduler::fetch_thread_k(
             fk(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
             return
           }
+          // (what is held read as the request goes: a read before it lands asks only what is after)
+          let path = self.thread_entries_path(thread)
           let (suid, sadm) = self.serving_link_identity()
           start_link_uid_box[0] = suid
           start_admitted_box[0] = sadm
@@ -661,10 +675,11 @@ pub fn SyncScheduler::fetch_thread_k(
           if !is_valid_thread_entries_payload(j, thread) {
             return Err("malformed_thread_entries")
           }
-          match self.events.apply_thread_entries(thread, j) {
+          match self.events.apply_thread_entries(thread, j, cut=cut) {
             sql::SqlResult::Err(e) => Err(e.to_string())
             sql::SqlResult::Ok(n) => {
               self.pending_refresh.remove(key)
+              more_box[0] = thread_entries_more(j)
               self.completed_order.push("thread:" + thread.to_string())
               // Confirm ONLY `chat:<station>/<thread>` — NEVER confirms `chatJobs:<station>/<thread>`!
               self.notify_resource_confirmed("chat:" + self.station + "/" + thread.to_string(), cap_gen, start_link_uid_box[0], start_admitted_box[0], start_acct_box[0])
@@ -716,11 +731,15 @@ pub fn SyncScheduler::fetch_thread_k(
         effect::Exit::Failed(effect::EffectError::Custom("auth_stale")) => {
           if self.pending_refresh.get(key).is_some() && self.transport_epoch == enqueue_epoch {
             self.pending_refresh.remove(key)
-            self.fetch_thread_k(thread, priority, false, k, allow_cred_retry=allow_cred_retry)
+            self.fetch_thread_k(thread, priority, false, k, allow_cred_retry=allow_cred_retry, pages=pages)
             return
           }
           self.pending_refresh.remove(key)
           k(ex)
+        }
+        effect::Exit::Succeeded(_) if more_box[0] && pages > 1 && self.transport_epoch == enqueue_epoch => {
+          self.pending_refresh.remove(key)
+          self.fetch_thread_k(thread, priority, false, k, allow_cred_retry=allow_cred_retry, pages=pages - 1)
         }
         other => {
           self.pending_refresh.remove(key)

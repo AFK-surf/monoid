@@ -1,0 +1,73 @@
+import "base_codec"
+import "station_sys"
+
+fn mr_expect(ok : Bool, what : String) -> Unit { if !ok { panic(what) } }
+
+test "a login is read of what each runtime keeps of it" {
+  mr_expect(grok_login_in("{\"https://auth.x.ai::c\":{\"key\":\"k\",\"email\":\"lin@example.com\"}}") == (true, Some("lin@example.com")), "grok signed in")
+  mr_expect(grok_login_in("{\"xai::api\":{\"key\":\"k\"}}") == (true, None), "grok with no email")
+  for text in ["{}", "", "[]"] { mr_expect(grok_login_in(text) == (false, None), "grok signed out: " + text) }
+  mr_expect(cursor_status_in("\n ✓ Logged in as lin@example.com\n") == (true, Some("lin@example.com")), "cursor signed in")
+  mr_expect(cursor_status_in("Logged in") == (true, None), "cursor with no email")
+  for text in ["Not logged in", "", "error"] { mr_expect(cursor_status_in(text) == (false, None), "cursor signed out: " + text) }
+  mr_expect(copilot_login_in("// made by copilot\n{\"loggedInUsers\":[{\"host\":\"https://github.com\",\"login\":\"lin\"}]}"), "copilot signed in")
+  mr_expect(copilot_login_in("{\"last_logged_in_user\":{\"login\":\"lin\"}}"), "copilot signed in, the older name")
+  for text in ["{}", "{\"loggedInUsers\":[]}", "", "// a"] { mr_expect(!copilot_login_in(text), "copilot signed out: " + text) }
+  mr_expect(kiro_whoami_in("{\"account\":{\"email\":\"lin@example.com\"}}") == (true, "lin@example.com"), "kiro signed in")
+  mr_expect(!kiro_whoami_in("Not logged in").0, "kiro signed out")
+}
+
+test "a go-keyring value is read as it was put" {
+  mr_expect(go_keyring_value("go-keyring-base64:eyJhIjoxfQ==") == "{\"a\":1}", "base64")
+  mr_expect(go_keyring_value("go-keyring-encoded:7b2261223a317d") == "{\"a\":1}", "hex")
+  mr_expect(go_keyring_value("{\"a\":1}") == "{\"a\":1}", "plain")
+}
+
+test "where a runtime keeps the login a home links to" {
+  let none = fn(_k : String) -> Option[String] { None }
+  let xdg = fn(k : String) -> Option[String] { if k == "XDG_DATA_HOME" { Some("/x") } else { None } }
+  mr_expect(machine_login_dir_of("linux", none, "/h", "devin") == Some("/h/.local/share/devin"), "devin")
+  mr_expect(machine_login_dir_of("darwin", xdg, "/h", "devin") == Some("/x/devin"), "devin by XDG_DATA_HOME")
+  mr_expect(machine_login_dir_of("linux", none, "/h", "kiro") == Some("/h/.local/share/kiro-cli"), "kiro")
+  mr_expect(machine_login_dir_of("darwin", xdg, "/h", "kiro") == Some("/h/Library/Application Support/kiro-cli"), "kiro on macOS")
+  mr_expect(machine_login_dir_of("win32", none, "C:/h", "devin").is_none() && machine_login_dir_of("linux", none, "/h", "grok").is_none(), "none linked")
+}
+
+test "an Antigravity CLI home follows the machine's login: given, kept as it renews itself, taken away signed out, left while not known" (w : World) {
+  let _ = station_sys::set_world(w)
+  let home = station_sys::tmpdir() + "/sf-agy-machine-" + clock_monotonic_us().to_string()
+  let file = agy_token_file(home)
+  let now = fn() -> String { match station_sys::read_file_strict(file) { Ok(b) => b.to_string(); Err(_) => "" } }
+  let of = fn(access : String, refresh : String) -> String { "{\"token\":{\"access_token\":\"" + access + "\",\"refresh_token\":\"" + refresh + "\"}}" }
+  mr_expect(!agy_machine_login_put(home, AgyLogin::Unread), "one made of nothing")
+  mr_expect(agy_machine_login_put(home, AgyLogin::Found(of("a1", "r1"))) && now() == of("a1", "r1"), "not given")
+  // (renewed in the machine's: the home's own goes on)
+  mr_expect(agy_machine_login_put(home, AgyLogin::Found(of("a2", "r1"))) && now() == of("a1", "r1"), "the same login written over")
+  mr_expect(agy_machine_login_put(home, AgyLogin::Found(of("b1", "r2"))) && now() == of("b1", "r2"), "another login not taken")
+  mr_expect(agy_machine_login_put(home, AgyLogin::Unread) && now() == of("b1", "r2"), "lost while the keyring was not read")
+  mr_expect(!agy_machine_login_put(home, AgyLogin::Missing) && now() == "", "kept signed out")
+  for d in ["/agy/.gemini/antigravity-cli", "/agy/.gemini", "/agy", ""] { let _ = station_sys::rmdir(home + d) }
+}
+
+test "until every runtime was read once, only the logins found are said: none is said as not there yet" (w : World) {
+  let m = MachineLogins::new()
+  let read = fn(runtime : String, signed : Bool, whole : Bool) -> Unit {
+    m.known.with_lock(fn(k) {
+      k.set("reading","1")
+      if whole { k.set("whole","1") }
+      k.set("info:" + runtime, machine_login_json(runtime, signed, signed, None, None, signed, ""))
+    })
+  }
+  let said = fn() -> String {
+    let names : Array[String] = []
+    for l in m.overview_json(w) { names.push(jstr(l,"runtime")) }
+    names.join(",")
+  }
+  read("claude", false, false)
+  read("codex", false, false)
+  mr_expect(said() == "", "none there said before the rest were read: " + said())
+  read("cursor", true, false)
+  mr_expect(said() == "cursor", "a login found kept back: " + said())
+  read("grok", false, true)
+  mr_expect(said() == "claude,codex,grok,cursor", "not all said once read: " + said())
+}

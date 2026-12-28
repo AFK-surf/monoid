@@ -1,0 +1,49 @@
+import "base_codec"
+import "host_runtime"
+
+// What `stillfail heap` counts of a log (`EventLog::live_sizes`), as its owner tells it (`host_runtime::Told`).
+
+fn ell_tell(log : EventLog, entries : host_runtime::Told, slots : host_runtime::Told, bytes : host_runtime::Told) -> Unit {
+  let (e, s, b) = log.live_sizes()
+  entries.set(e)
+  slots.set(s)
+  bytes.set(b)
+}
+
+fn ell_is(log : EventLog, entries : Int, slots : Int, bytes : Int) -> Bool {
+  let (e, s, b) = log.live_sizes()
+  e == entries && s == slots && b == bytes
+}
+
+test "event log: live sizes follow appends, a whole thing said again, the trim and a clear" {
+  let entries_at = host_runtime::live_count(host_runtime::Live::EventLogEntries)
+  let slots_at = host_runtime::live_count(host_runtime::Live::EventLogSlots)
+  let bytes_at = host_runtime::live_count(host_runtime::Live::EventLogBytes)
+  let entries = host_runtime::Told::new(host_runtime::Live::EventLogEntries)
+  let slots = host_runtime::Told::new(host_runtime::Live::EventLogSlots)
+  let bytes = host_runtime::Told::new(host_runtime::Live::EventLogBytes)
+  let log = EventLog::new_with_keeps("ab12", 10000L, 3, 1000000)
+  let to = base_codec::json_obj([])
+  let a = log.append("one", "{}", to, 1000L, None)
+  let b = log.append("two", "{}", to, 1001L, Some("x"))
+  ell_tell(log, entries, slots, bytes)
+  debug_assert(ell_is(log, 2, 2, a.text.length() + b.text.length()), "two kept")
+  debug_assert(host_runtime::live_count(host_runtime::Live::EventLogEntries) == entries_at + 2, "told two")
+  debug_assert(host_runtime::live_count(host_runtime::Live::EventLogBytes) == bytes_at + a.text.length() + b.text.length(), "told their bytes")
+  // (the same thing said whole again: the first one's text let go, its slot kept)
+  let c = log.append("two", "{\"v\":2}", to, 1002L, Some("x"))
+  ell_tell(log, entries, slots, bytes)
+  debug_assert(ell_is(log, 3, 3, a.text.length() + c.text.length()), "said again")
+  // (past the 3 it keeps: the oldest let go)
+  let d = log.append("three", "{}", to, 1003L, None)
+  ell_tell(log, entries, slots, bytes)
+  debug_assert(ell_is(log, 3, 4, c.text.length() + d.text.length()), "oldest let go, slot until compacted")
+  debug_assert(host_runtime::live_count(host_runtime::Live::EventLogEntries) == entries_at + 3, "told three")
+  debug_assert(host_runtime::live_count(host_runtime::Live::EventLogSlots) == slots_at + 4, "told four slots")
+  log.clear()
+  ell_tell(log, entries, slots, bytes)
+  debug_assert(ell_is(log, 0, 0, 0), "cleared")
+  debug_assert(host_runtime::live_count(host_runtime::Live::EventLogEntries) == entries_at, "entries told back")
+  debug_assert(host_runtime::live_count(host_runtime::Live::EventLogSlots) == slots_at, "slots told back")
+  debug_assert(host_runtime::live_count(host_runtime::Live::EventLogBytes) == bytes_at, "bytes told back")
+}

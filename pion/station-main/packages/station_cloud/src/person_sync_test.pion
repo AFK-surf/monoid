@@ -637,7 +637,7 @@ test "person_sync: late device.remove on retired root does not outrank newer roo
   let st = CloudState::{
     ..sample_cloud_state("ws_m1"),
     joined: [
-      Joined::{
+      Joined::{ access: "full", vault_allow: false,
         workspace: "ws_m2",
         workspace_name: "M2",
         workspace_emoji: None,
@@ -649,6 +649,7 @@ test "person_sync: late device.remove on retired root does not outrank newer roo
         rigs: None,
         ways: None,
         rig: None,
+        garden: None,
       },
     ],
   }
@@ -980,7 +981,7 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
     member_roles: roles,
     vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"] }],
     boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   assert_true(personal_vault_lock(ws, src_before).persons.get("alice") == Some(g_a))
 
@@ -991,7 +992,7 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
     member_roles: roles,
     vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"] }],
     boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   assert_true(personal_vault_lock(ws, src_ab).persons.get("alice") == Some(g_b))
   assert_true(personal_own_vault_chains(src_ab, "alice").length() == 2)
@@ -1006,7 +1007,7 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
       VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_b, members: ["alice"] },
     ],
     boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   assert_true(personal_vault_lock(ws, src_abc).persons.get("alice") == Some(g_c))
   let paths_abc = personal_vault_chain_paths(ws, src_abc)
@@ -1055,7 +1056,7 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
     member_roles: roles,
     vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_a, members: ["alice"] }],
     boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let src_from_b = PersonalLockSources::{
     chains: comp_chains,
@@ -1063,7 +1064,7 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
     member_roles: roles,
     vaults: [VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: sk_b, members: ["alice"] }],
     boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   assert_true(personal_vault_lock(ws, src_from_a).persons.get("alice") == Some(ge))
   assert_true(personal_vault_lock(ws, src_from_b).persons.get("alice") == Some(ge))
@@ -1112,7 +1113,7 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
     member_roles: roles,
     vaults: [real_vault],
     boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let lock_forged = personal_vault_lock(ws, src_forged)
   assert_true(lock_forged.persons.get("alice") == Some(g_real))
@@ -1149,7 +1150,7 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
       member_roles: roles,
       vaults: [real_vault],
       boxes: [],
-      cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+      resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
     }
     let st = personal_vault_lock(ws, src)
     assert_true(st.persons.get("alice") == Some(g_active))
@@ -1201,7 +1202,7 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
         member_roles: roles,
         vaults: [],
         boxes: box_pair,
-        cert_ok: cert_fn,
+        resets: [], cert_ok: cert_fn,
       }
       assert_true(personal_vault_lock(ws, src).persons.get("alice") == Some(g_active))
     }
@@ -1212,7 +1213,7 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
     member_roles: roles,
     vaults: [],
     boxes: [b_stale_eq],
-    cert_ok: cert_fn,
+    resets: [], cert_ok: cert_fn,
   }
   assert_true(personal_vault_lock(ws, src_box_forged).persons.get("alice") == Some(g_real))
 
@@ -1233,7 +1234,7 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
       member_roles: roles,
       vaults: [real_vault],
       boxes: [],
-      cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+      resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
     }
     let st3 = personal_vault_lock(ws, src3)
     assert_true(st3.persons.get("alice") == Some(g_active))
@@ -1257,7 +1258,7 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
     member_roles: roles,
     vaults: [real_vault],
     boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let st_revoke = personal_vault_lock(ws, src_revoke)
   assert_true(st_revoke.persons.get("alice") == Some(g_cur))
@@ -1338,7 +1339,7 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
     member_roles: roles,
     vaults: [real_vault],
     boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let st_multihop = personal_vault_lock(ws, src_multihop)
   assert_true(st_multihop.persons.get("alice") == Some(g_hb))
@@ -1392,7 +1393,7 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
       member_roles: roles,
       vaults: [real_vault],
       boxes: [],
-      cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+      resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
     }
     let st_fork = personal_vault_lock(ws, src_fork)
     assert_true(st_fork.persons.get("alice") == Some(g_stale))
@@ -1415,7 +1416,7 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
     member_roles: roles,
     vaults: [v_a, v_b],
     boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   assert_true(personal_vault_lock(ws, src_mv_noproof).persons.get("alice") == Some(g_va))
 
@@ -1425,7 +1426,7 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
     member_roles: roles,
     vaults: [v_a, v_b],
     boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   assert_true(personal_vault_lock(ws, src_mv_sup).persons.get("alice") == Some(g_active))
 }
@@ -1484,7 +1485,7 @@ test "persist_person_chain preserves first-seen order on updates and stays fail-
   let src_kept = PersonalLockSources::{
     chains: reloaded.person_chains,
     member_emails: members, member_roles: roles, vaults: [personal_v], boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let lock_kept = personal_vault_lock(ws, src_kept)
   assert_true(lock_kept.persons.get("alice") == Some(g_b))
@@ -1519,7 +1520,7 @@ test "persist_person_chain preserves first-seen order on updates and stays fail-
   let src_evil = PersonalLockSources::{
     chains: [(g_a, [a0]), (g_evil, [ev0, ev1, ev2])],
     member_emails: members, member_roles: roles, vaults: [personal_v], boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let lock_evil = personal_vault_lock(ws, src_evil)
   assert_true(lock_evil.persons.get("alice") == Some(g_a))
@@ -1787,7 +1788,7 @@ test "chain.retire Phase 1 (Refs #11352): personal_vault_lock all-retired fail-c
   let src_all_ret = PersonalLockSources::{
     chains: [(g_a, [a0, a_ret])],
     member_emails: members, member_roles: roles, vaults: [], boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let lock_all_ret = personal_vault_lock(ws, src_all_ret)
   assert_true(lock_all_ret.persons.get("alice") is None)
@@ -1803,7 +1804,7 @@ test "chain.retire Phase 1 (Refs #11352): personal_vault_lock all-retired fail-c
   let src_anchored = PersonalLockSources::{
     chains: [(g_a, [a0, a_ret]), (g_b, [b0])],
     member_emails: members, member_roles: roles, vaults: [v_by_a], boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let lock_anc = personal_vault_lock(ws, src_anchored)
   assert_true(lock_anc.persons.get("alice") is None)
@@ -1826,7 +1827,7 @@ test "chain.retire Phase 1 (Refs #11352): personal_vault_lock all-retired fail-c
   let src_evil = PersonalLockSources::{
     chains: [(g_a, [a0, a_ret]), (hash_of_entry(ev0), [ev0])],
     member_emails: members, member_roles: roles, vaults: [v_by_a], boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let lock_evil = personal_vault_lock(ws, src_evil)
   assert_true(lock_evil.persons.get("alice") is None)
@@ -1835,7 +1836,7 @@ test "chain.retire Phase 1 (Refs #11352): personal_vault_lock all-retired fail-c
   let src_unanchored = PersonalLockSources::{
     chains: [(g_a, [a0, a_ret]), (g_b, [b0])],
     member_emails: members, member_roles: roles, vaults: [], boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let lock_fb = personal_vault_lock(ws, src_unanchored)
   assert_true(lock_fb.persons.get("alice") == Some(g_b))
@@ -1848,7 +1849,7 @@ test "chain.retire Phase 1 (Refs #11352): personal_vault_lock all-retired fail-c
   let src_new_vault = PersonalLockSources::{
     chains: [(g_a, [a0, a_ret]), (g_b, [b0])],
     member_emails: members, member_roles: roles, vaults: [v_by_a, v_by_b], boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let lock_nv = personal_vault_lock(ws, src_new_vault)
   assert_true(lock_nv.persons.get("alice") == Some(g_b))
@@ -1890,7 +1891,7 @@ test "chain.retire Phase 1 (Refs #11352): personal_vault_lock all-retired fail-c
   let src_b_ret = PersonalLockSources::{
     chains: [(g_a, [a0, a1_pin]), (g_b, [b0, b1_suc, b2_ret])],
     member_emails: members, member_roles: roles, vaults: [v_by_b], boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let lock_b_ret = personal_vault_lock(ws, src_b_ret)
   assert_true(lock_b_ret.persons.get("alice") is None)
@@ -1905,7 +1906,7 @@ test "chain.retire Phase 1 (Refs #11352): personal_vault_lock all-retired fail-c
   let src_cycle = PersonalLockSources::{
     chains: [(g_a, [a0, a1_pin, a2_back_suc]), (g_b, [b0, b1_suc, b2_ret])],
     member_emails: members, member_roles: roles, vaults: [v_by_b], boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let lock_cycle = personal_vault_lock(ws, src_cycle)
   assert_true(lock_cycle.persons.get("alice") is None)
@@ -1921,7 +1922,7 @@ test "chain.retire Phase 1 (Refs #11352): personal_vault_lock all-retired fail-c
   let src_succ_ok = PersonalLockSources::{
     chains: [(g_a, [a0, a1_ret_to_b]), (g_b, [b0])],
     member_emails: members, member_roles: roles, vaults: [v_by_a], boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let lock_succ_ok = personal_vault_lock(ws, src_succ_ok)
   assert_true(lock_succ_ok.persons.get("alice") == Some(g_b))
@@ -1933,7 +1934,7 @@ test "chain.retire Phase 1 (Refs #11352): personal_vault_lock all-retired fail-c
   let src_succ_dead = PersonalLockSources::{
     chains: [(g_a, [a0, a1_ret_to_b]), (g_b, [b0, b1_ret_only])],
     member_emails: members, member_roles: roles, vaults: [v_by_a], boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let lock_succ_dead = personal_vault_lock(ws, src_succ_dead)
   assert_true(lock_succ_dead.persons.get("alice") is None)
@@ -1953,7 +1954,7 @@ test "chain.retire Phase 1 (Refs #11352): personal_vault_lock all-retired fail-c
   let src_anti_hijack = PersonalLockSources::{
     chains: [(g_a, [a0]), (g_b, [b0, b1_suc, b1_ret_to_a]), (g_c, [c0, c1_suc_b])],
     member_emails: members, member_roles: roles, vaults: [v_by_a], boxes: [],
-    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let lock_anti_hijack = personal_vault_lock(ws, src_anti_hijack)
   assert_true(lock_anti_hijack.persons.get("alice") == Some(g_a))

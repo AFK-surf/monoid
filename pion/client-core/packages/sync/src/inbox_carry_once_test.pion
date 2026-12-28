@@ -1,0 +1,149 @@
+// A change of the inbox worked out once for every station that holds the same (`InboxCarries.brought`), and worked out
+// again wherever that would say another thing: a station's flags to write, a snooze over, another state or person.
+
+import "base_codec"
+import "effect"
+
+fn once_kept(n : Int) -> InboxState {
+  let s = inbox_empty()
+  for i in 0..<n {
+    s.kept.set("chat:" + OPS_WS + "/st1/k" + i.to_string(), inbox_kept_of_dots([KeptDot::{ actor: "devA", counter: (i + 1).to_int64(), at: 1000L + i.to_int64(), seq: Some(3L), assigned: i % 3 == 0 }]))
+  }
+  s.kept_ctx.set("devA", n.to_int64())
+  s
+}
+
+/// `n` stations that hold `state`, carried and settled: what each is asked from here on is the test's.
+fn once_core(rt : effect::Runtime, n : Int, state : InboxState, clock? : Array[Int64]) -> (ClientCore, Array[DeltaStation]) {
+  let stations : Array[DeltaStation] = []
+  for i in 0..<n { stations.push(DeltaStation::new("st" + (i + 1).to_string(), state=Some(state))) }
+  let core = dc_core(rt, stations)
+  if clock is Some(c) { core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { c[0] }) }
+  for s in stations { core.inbox_carry(OPS_WS + "/" + s.id, unread=true, over=true) }
+  dc_settle(rt, core, stations)
+  dc_same(core, stations)
+  dc_clear(stations)
+  core.inbox_carries.brought_made = 0
+  (core, stations)
+}
+
+fn once_body(s : DeltaStation) -> String {
+  bp_must(s.asked() == "PATCH", s.id + " is asked once: " + s.asked())
+  bytes_to_str(s.seen[0].1)
+}
+
+fn once_record(core : ClientCore) -> InboxHeld {
+  match core.inbox_record(OPS_WS, "u-alice") { Ok(h) => h; Err(e) => panic(e) }
+}
+
+fn once_snoozed(s : InboxState, key : String, until : Int64) -> InboxState {
+  let out = inbox_state_copy(Some(s))
+  out.snoozed.set(key, InboxSnoozed::{ until, at: 5L, wake_seq: None })
+  out
+}
+
+test "inbox once: twenty stations that hold the same are sent what one alone is, worked out no more often" {
+  for given in [dc_dismissed("fail:other@1", 900000L), once_snoozed(inbox_empty(), "chat:" + OPS_WS + "/st1/k9", 5000000L)] {
+    let few = effect::Runtime::new()
+    let (one, pair) = once_core(few, 2, once_kept(120))
+    pair[0].keep(given)
+    dc_settle(few, one, pair)
+    dc_same(one, pair)
+    let want = once_body(pair[1])
+    let rt = effect::Runtime::new()
+    let (core, stations) = once_core(rt, 20, once_kept(120))
+    stations[0].keep(given)
+    dc_settle(rt, core, stations)
+    dc_same(core, stations)
+    for i in 1..<20 { bp_must(once_body(stations[i]) == want, stations[i].id + " is sent the same bytes: " + once_body(stations[i])) }
+    bp_must(core.inbox_carries.brought_made == one.inbox_carries.brought_made && one.inbox_carries.brought_made > 0, "worked out " + core.inbox_carries.brought_made.to_string() + " times for 20, " + one.inbox_carries.brought_made.to_string() + " for 2")
+  }
+}
+
+test "inbox once: a station not met, or owed what it holds already, has its flags written" {
+  let rt = effect::Runtime::new()
+  let (core, stations) = once_core(rt, 6, once_kept(20))
+  core.inbox_mark_flags(OPS_WS, "u-alice", "st4", owed=true, met=false)
+  core.inbox_mark_flags(OPS_WS, "u-alice", "st5", owed=true)
+  stations[0].keep(dc_dismissed("fail:other@1", 900000L))
+  dc_settle(rt, core, stations)
+  dc_same(core, stations)
+  let h = once_record(core)
+  bp_must(h.met.length() == 6 && h.owed.length() == 0, "met " + h.met.join(",") + " owed " + h.owed.join(","))
+  // (nothing to send either: what was worked out for one that is met and owed nothing is not taken for them)
+  for flags in [(true, true), (false, false), (true, false)] {
+    let (owed, met) = flags
+    dc_clear(stations)
+    core.inbox_carry(OPS_WS + "/st2")
+    core.inbox_mark_flags(OPS_WS, "u-alice", "st3", owed~, met~)
+    let made = core.inbox_carries.brought_made
+    core.inbox_carry(OPS_WS + "/st3")
+    dc_settle(rt, core, stations)
+    let h = once_record(core)
+    bp_must(h.met.contains("st3") && !h.owed.contains("st3") && stations[2].asked() == "", "written: met " + h.met.join(",") + " owed " + h.owed.join(","))
+    bp_must(core.inbox_carries.brought_made == made + 1, "the long way")
+  }
+  let made = core.inbox_carries.brought_made
+  core.inbox_carry(OPS_WS + "/st3")
+  bp_must(core.inbox_carries.brought_made == made, "met and owed nothing: known")
+}
+
+test "inbox once: a snooze over is worked out anew at that very moment" {
+  // (one snoozed here and there; one there alone would be taken in)
+  let until = 1000500L
+  let base = once_snoozed(once_kept(20), "chat:" + OPS_WS + "/st1/z", until)
+  let body = fn(first : Int64) -> (String, Int) {
+    let rt = effect::Runtime::new()
+    let clock = [1000000L]
+    let (core, stations) = once_core(rt, 3, base, clock~)
+    // (st2's carry is made at `first`, st3's as the snooze ends)
+    let held = once_record(core)
+    let next = inbox_state_copy(held.state)
+    next.dismissed.set("fail:x@1", InboxDismissed::{ at: 1000000L, deleted: false })
+    let _ = core.inbox_write(OPS_WS, "u-alice", held, (Some(next), held.owed, held.met), false)
+    clock[0] = first
+    core.inbox_carry(OPS_WS + "/st2")
+    clock[0] = until
+    let made = core.inbox_carries.brought_made
+    core.inbox_carry(OPS_WS + "/st3")
+    let again = core.inbox_carries.brought_made - made
+    let _ = rt.run_ready()
+    (once_body(stations[2]), again)
+  }
+  let (before, again) = body(until - 1L)
+  let (after, _) = body(until)
+  bp_must(again > 0, "worked out anew")
+  bp_must(before == after, "as with nothing known: " + before + " / " + after)
+  let c = InboxCarries::new()
+  let now = once_snoozed(base, "fail:y@1", until + 9L)
+  c.bring_keep("w", "u", now, "d", InboxBrought::{ there: base, valid_until: inbox_snooze_ends(now, base, until - 1L).unwrap_or(0L), put: None, as_held: false })
+  bp_must(c.brought_to("w", "u", now, base, "d", until - 1L) is Some(_), "known till then")
+  bp_must(c.brought_to("w", "u", now, base, "d", until) is None, "not from then on")
+  bp_must(inbox_snooze_ends(now, base, until) is None && inbox_snooze_ends(once_kept(2), once_kept(1), until) == Some(9223372036854775807L), "one over; none at all")
+}
+
+test "inbox once: nothing is taken for another workspace, person or state, whatever digest a station says" {
+  let c = InboxCarries::new()
+  let (now, there) = (once_kept(4), once_kept(3))
+  c.bring_keep("w", "u", now, "d", InboxBrought::{ there, valid_until: 10L, put: Some(now), as_held: true })
+  bp_must(c.brought_to("w", "u", now, there, "d", 1L) is Some(_) && c.brought_to("w", "u", now, once_kept(3), "d", 1L) is Some(_), "the same said")
+  bp_must(c.brought_to("w2", "u", now, there, "d", 1L) is None, "another workspace")
+  bp_must(c.brought_to("w", "u2", now, there, "d", 1L) is None, "another person")
+  bp_must(c.brought_to("w", "u", once_kept(4), there, "d", 1L) is None, "another state here")
+  bp_must(c.brought_to("w", "u", now, there, "e", 1L) is None, "another digest")
+  bp_must(c.brought_to("w", "u", now, once_kept(2), "d", 1L) is None, "another state under the same digest")
+  c.bring_keep("w2", "u", now, "e", InboxBrought::{ there, valid_until: 10L, put: None, as_held: false })
+  bp_must(c.brought.length() == 1, "what was of another is let go of")
+  c.clear()
+  bp_must(c.brought_to("w2", "u", now, there, "e", 1L) is None, "the account gone")
+  // (stations that moved apart, each with a change of its own: all of them kept)
+  let rt = effect::Runtime::new()
+  let (core, stations) = once_core(rt, 6, once_kept(20))
+  stations[1].keep(dc_dismissed("fail:b@1", 900000L))
+  stations[3].keep(dc_dismissed("fail:d@1", 900001L))
+  stations[4].keep(dc_dismissed("fail:e@1", 900002L))
+  dc_settle(rt, core, stations)
+  dc_same(core, stations)
+  let shown = core.inbox_state_shown(OPS_WS)
+  for key in ["fail:b@1", "fail:d@1", "fail:e@1"] { bp_must(shown.dismissed.contains(key), key + " kept") }
+}

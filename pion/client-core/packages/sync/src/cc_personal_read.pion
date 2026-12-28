@@ -95,9 +95,8 @@ struct PersonalRead {
   /// The last answer of each station to a read of the person's lock, and the station's stream it was sent on
   /// (`personLanded`, `streamOf`).
   landed : Map[String, (Int, PersonAsked)]
-  /// What is pending brought now (`#delivering`), and asked again meanwhile.
-  mut delivering : Bool
-  mut deliver_again : Bool
+  /// Open stations whose read ran before `/v1/me` or their workspace roster listed them: `(stream_no, join)`.
+  awaiting_roster : Map[String, (Int, Bool)]
 }
 
 fn PersonalRead::new() -> PersonalRead {
@@ -134,8 +133,7 @@ fn PersonalRead::new() -> PersonalRead {
     asks: Map::new(),
     tags: Map::new(),
     landed: Map::new(),
-    delivering: false,
-    deliver_again: false,
+    awaiting_roster: Map::new(),
   }
 }
 
@@ -263,12 +261,8 @@ fn codec_strings(v : Option[base_codec::Json]) -> Array[String] {
 /// and their display label (name or 8-char id prefix).
 fn ClientCore::personal_listed_named(self : ClientCore, ws : String) -> Array[(String, Option[Double], String)] {
   let out : Array[(String, Option[Double], String)] = []
-  let raw = match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => return out
-    }
+  let raw = match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) => j
     _ => return out
   }
   match base_codec::json_get(raw, "stations") {
@@ -362,15 +356,11 @@ fn ClientCore::personal_unasked(self : ClientCore) -> Array[String] {
 
 /// A workspace's name as its view says it, else its id.
 fn ClientCore::personal_workspace_name(self : ClientCore, ws : String) -> String {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) =>
-      match base_codec::json_get(j, "name") {
-        Some(base_codec::Json::Str(n)) => if n.length() > 0 { n } else { ws }
-        _ => ws
-      }
-      base_codec::JsonParseResult::Err(_) => ws
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) =>
+    match base_codec::json_get(j, "name") {
+      Some(base_codec::Json::Str(n)) => if n.length() > 0 { n } else { ws }
+      _ => ws
     }
     _ => ws
   }
@@ -411,13 +401,16 @@ fn ClientCore::personal_words(self : ClientCore) -> PersonalWords {
       None => continue
     }
     let all : Array[Array[form::Json]] = match said.get(id) {
-      Some(x) => x.copy()
-      None => []
+      Some(x) => x
+      None => {
+        let x : Array[Array[form::Json]] = []
+        said.set(id, x)
+        x
+      }
     }
     for j in 0..<chains.length() {
       all.push(chains[j])
     }
-    said.set(id, all)
     let when = match rd.words_at.get(a) {
       Some(x) => x
       None => 0.0
@@ -551,6 +544,7 @@ fn ClientCore::personal_refresh_k(
   // (none answering, the cloud read: not for a read the Hub's stations were left out of, whose cloud is a hint alone)
   cloud : Bool = true,
   corroborate : Bool = false,
+  on_taking : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
   self.personal_loaded_k(fence, fn() -> Unit {
     // (what is kept not read: no read goes by a lock not known, `#read` failing the refresh)
@@ -593,7 +587,7 @@ fn ClientCore::personal_refresh_k(
               k(Err(signed_out_error(self.lang)))
               return
             }
-            self.personal_carry(self.personal_pinned())
+            self.personal_carry(self.personal_pinned_read())
             match storage_error[0] {
               Some(e) => { k(Err(e)); return }
               None => ()
@@ -612,11 +606,12 @@ fn ClientCore::personal_refresh_k(
                   None => None
                 }
                 let mut no_competing = true
+                let pin = self.personal_pin_kept()
                 for i in 0..<cs.length() {
                   if cs[i].length() == 0 || self.personal_is_left(cs[i]) {
                     continue
                   }
-                  let r = personal_root_of(cs[i])
+                  let r = personal_root_by(cs[i], pin)
                   if wal_root != Some(r) {
                     no_competing = false
                   }
@@ -629,9 +624,9 @@ fn ClientCore::personal_refresh_k(
               }
               None => k(Ok(None))
             }
-          }, record=Some((cs, replace_now)), pin_failed=fn(e) { storage_error[0] = Some(e) })
+          }, record=Some((cs, replace_now)), pin_failed=fn(e) { storage_error[0] = Some(e) }, on_taking=on_taking)
         }
-        None => if cloud { self.personal_read_cloud_k(fence, n, no, k, corroborate=corroborate) } else { k(Ok(None)) }
+        None => if cloud { self.personal_read_cloud_k(fence, n, no, k, corroborate=corroborate, on_taking=on_taking) } else { k(Ok(None)) }
       }
     }, join=join)
   })
@@ -655,6 +650,7 @@ fn ClientCore::personal_refresh_with_pin_k(
   if self.person_lock_entries.length() > 0 {
     self.pair_after(LOCK_ASKED_MS, "personal read deadline", fn() -> Unit { once(Ok(None)) })
   }
+  self.personal_drain_pending_retire(fence.sub)
   self.personal_refresh_k(fence, at, once, corroborate=corroborate)
 }
 
@@ -706,6 +702,7 @@ fn ClientCore::personal_read_cloud_k(
   no : Option[Int],
   k : (Result[Option[LockRead], protocol::CoreError]) -> Unit,
   corroborate : Bool = false,
+  on_taking : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
   let sub = fence.sub
   let may = fn() -> Bool { self.personal_fence_broken(fence).is_none() }
@@ -726,14 +723,14 @@ fn ClientCore::personal_read_cloud_k(
       }
       // Cloud Account DO is account-wide across every workspace: explicit empty `entries: []` (or a valid chain for
       // WAL resume) confirms absence of any competing root; malformed responses or invalid chains stay fail-closed.
-      let cloud_fresh = entries_explicit && (corroborate || self.personal_unasked().length() == 0) && (entries.length() == 0 || personal_check(entries, sub).is_some())
+      let cloud_fresh = entries_explicit && (corroborate || self.personal_unasked().length() == 0) && (entries.length() == 0 || personal_check(entries, sub, self.verified_person_crypto()).is_some())
       let store_fresh = if corroborate && (self.personal_unasked().length() > 0 || rd.unanswered.length() > 0) { false } else { cloud_fresh }
       let made = match no {
         Some(x) => Some(self.personal_heard_of(x, [entries], cloud_fresh, if self.personal_stations().length() == 0 { true } else { rd.reached_answered }, [], unanswered=rd.unanswered, store_fresh=Some(store_fresh)))
         None => None
       }
       k(Ok(made))
-    }, record=if entries.length() > 0 { Some(([entries], false)) } else { None }, pin_failed=fn(e) { storage_error[0] = Some(e) })
+    }, record=if entries.length() > 0 { Some(([entries], false)) } else { None }, pin_failed=fn(e) { storage_error[0] = Some(e) }, on_taking=on_taking)
   }
   let fg_corroborate = corroborate && self.person_lock_entries.length() == 0
   let unasked_now = self.personal_unasked()
@@ -778,9 +775,14 @@ fn ClientCore::personal_read_cloud_k(
       }
     }
     let (entries, entries_explicit) = match step {
-      CloudLockStep::Done(j) => match cloud_lock_entries_of(j) {
-        Some(xs) => (xs, true)
-        None => ([], false)
+      CloudLockStep::Done(j) => {
+        if mv_strings(base_codec::json_get(j, "serves")).contains("person-retire") {
+          self.lock_writes.personal.cloud_retire_served = true
+        }
+        match cloud_lock_entries_of(j) {
+          Some(xs) => (xs, true)
+          None => ([], false)
+        }
       }
       CloudLockStep::Refused(e, _, _) => {
         if fallback_to_fail_closed {
@@ -798,23 +800,38 @@ fn ClientCore::personal_read_cloud_k(
     }
     let pinned = self.personal_pinned()
     if pinned.length() > 0 && entries.length() > 0 && personal_root_of(entries) != personal_root_of(pinned) {
-      // (the cloud's root is another: the pinned root's own history read too, so its removals reach this device)
-      let path = PERSONAL_LOCK_PATH + "?root=" + personal_root_of(pinned)
-      self.cloud_lock_req_k(sub, "GET", path, None, LOCK_ASKED_MS, may, fn(old : CloudLockStep) -> Unit {
-        let olds = match old {
-          CloudLockStep::Done(j) => match cloud_lock_entries_of(j) {
-            Some(xs) => xs
-            None => []
+      let pinned_root = personal_root_of(pinned)
+      self.personal_cloud_join_k(fence, pinned_root, entries, fn() {
+        // (the cloud's root is another: the pinned root's own history read too, so its removals and recovery retire reach this device)
+        let path = PERSONAL_LOCK_PATH + "?root=" + pinned_root
+        self.cloud_lock_req_k(sub, "GET", path, None, LOCK_ASKED_MS, may, fn(old : CloudLockStep) -> Unit {
+          let olds = match old {
+            CloudLockStep::Done(j) => match cloud_lock_entries_of(j) {
+              Some(xs) => xs
+              None => []
+            }
+            _ => []
           }
-          _ => []
+          if may() && self.personal_root() == Some(pinned_root) && self.lock_writes.personal.beginning.is_none() {
+            self.personal_eval_cloud_root_diff(sub, self.personal_pinned(), entries, olds)
+          }
+          if olds.length() > 0 && personal_root_of(olds) == pinned_root {
+            heard(olds, true)
+          } else {
+            heard(entries, entries_explicit)
+          }
+        })
+      }, fn(r) {
+        match r {
+          Err(e) => k(Err(e))
+          Ok(_) => heard(entries, entries_explicit)
         }
-        if olds.length() > 0 && personal_root_of(olds) == personal_root_of(pinned) {
-          heard(olds, true)
-        } else {
-          heard(entries, entries_explicit)
-        }
-      })
+      }, on_taking=on_taking)
       return
+    } else if pinned.length() > 0 && entries.length() > 0 && personal_root_of(entries) == personal_root_of(pinned) {
+      if self.personal_clear_non_cas_head(sub) {
+        self.adb_lock_changed()
+      }
     }
     heard(entries, entries_explicit)
   })
@@ -840,6 +857,7 @@ fn ClientCore::personal_read_stations_k(
     }
   }
   if asked.length() == 0 {
+    match only { Some(addr) => self.personal_note_awaiting_roster(addr, join); None => () }
     if only.is_none() {
       self.personal_read_ended(fence, Map::new())
     }
@@ -954,8 +972,9 @@ fn ClientCore::personal_read_stations_k(
         PersonAsked::Answer(j, n) => {
           answered_now.set(id, true)
           self.personal_noted(fence, ws, id)
-          self.personal_kept_word(address, j, n)
-          ok.push(person_chains_of(j))
+          let chains = person_chains_of(j)
+          self.personal_kept_chains(address, chains, n)
+          ok.push(chains)
         }
         PersonAsked::Unconfirmed => {
           refused_now.set(id, true)
@@ -1000,17 +1019,22 @@ fn ClientCore::personal_noted(self : ClientCore, fence : PersonalFence, ws : Str
 
 /// What a station answered kept as its word (`said`) and what it keeps (`carry`'s): an older word says nothing.
 fn ClientCore::personal_kept_word(self : ClientCore, address : String, j : base_codec::Json, n : Int) -> Unit {
-  let chains = person_chains_of(j)
+  self.personal_kept_chains(address, person_chains_of(j), n)
+}
+
+/// `personal_kept_word` of the chains its answer says, read of it once.
+fn ClientCore::personal_kept_chains(self : ClientCore, address : String, chains : Array[Array[form::Json]], n : Int) -> Unit {
   if !self.personal_said(address, chains, n) {
     return
   }
-  let c = native_lock_crypto()
+  // (an entry told the pinned one's takes its hash, made once a pin)
+  let pin = self.personal_pin_kept()
   let has : Map[String, Bool] = Map::new()
   for i in 0..<chains.length() {
     for j2 in 0..<chains[i].length() {
-      match lock::entry_hash(chains[i][j2], c) {
-        Ok(h) => has.set(h, true)
-        Err(_) => ()
+      let h = personal_hash_at(chains[i], j2, pin)
+      if h.length() > 0 {
+        has.set(h, true)
       }
     }
   }
@@ -1078,14 +1102,19 @@ fn ClientCore::personal_carry(self : ClientCore, chain : Array[form::Json]) -> U
   }
   let fence = self.personal_fence()
   let rd = self.lock_writes.personal.read
-  let c = native_lock_crypto()
-  let genesis = lock_entry_hash(chain[0], c)
-  let head = lock_entry_hash(chain[chain.length() - 1], c)
-  let hashes : Map[String, Bool] = Map::new()
-  for i in 0..<chain.length() {
-    hashes.set(lock_entry_hash(chain[i], c), true)
-  }
   let st = self.personal_stations()
+  // (none read last: nothing to carry, nothing hashed)
+  if !personal_any_shown(st, rd.shown_last) {
+    return
+  }
+  let hs = personal_hashes_by(chain, self.personal_pin_kept())
+  let genesis = hs[0]
+  let head = hs[hs.length() - 1]
+  let hashes : Map[String, Bool] = Map::new()
+  for i in 0..<hs.length() {
+    hashes.set(hs[i], true)
+  }
+  let ks = hashes.keys()
   for i in 0..<st.length() {
     let (ws, id) = st[i]
     let address = ws + "/" + id
@@ -1094,10 +1123,10 @@ fn ClientCore::personal_carry(self : ClientCore, chain : Array[form::Json]) -> U
       None => continue
     }
     let mut lacks = false
-    let ks = hashes.keys()
     for j in 0..<ks.length() {
       if !has.contains(ks[j]) {
         lacks = true
+        break
       }
     }
     if !lacks {
@@ -1110,6 +1139,7 @@ fn ClientCore::personal_carry(self : ClientCore, chain : Array[form::Json]) -> U
     for j in 0..<hk.length() {
       if !hashes.contains(hk[j]) {
         linear = false
+        break
       }
     }
     if !can_fork && !linear {
@@ -1192,7 +1222,7 @@ fn ClientCore::personal_carried_bodies(
 /// what it lets this phone lend for said again. Nothing
 /// where no host keeps this lock's records, or no account is mounted.
 pub fn ClientCore::personal_read_soon(self : ClientCore, at : Option[String], join : Bool = true) -> Unit {
-  if self.lock_writes.personal_host.is_none() || self.membership.effective_sub().length() == 0 || self.membership.is_unauthenticated() {
+  if self.handover_sync_blocked || self.lock_writes.personal_host.is_none() || self.membership.effective_sub().length() == 0 || self.membership.is_unauthenticated() {
     return
   }
   let fence = self.personal_fence()
@@ -1208,6 +1238,8 @@ pub fn ClientCore::personal_read_soon(self : ClientCore, at : Option[String], jo
     if self.personal_unloaded(fence).is_some() {
       return
     }
+    // (let in to a lock before this run heard of it: the cloud told nobody here, so its chain is asked for)
+    if self.person_lock_entries.length() == 0 { self.personal_join_pull(fence.sub) }
     self.personal_background_plan_k(fence, at, fn(plan : Option[Array[String]]) -> Unit {
       if self.personal_fence_broken(fence).is_some() {
         return
@@ -1249,12 +1281,12 @@ pub fn personal_read_wanted(
   !carried || local_work || safe || grant || pairing || shown
 }
 
-/// Whether this device holds lock work of the person's not yet sent out (`hasLocalLockWork`): entries set aside or
-/// waiting, a first set-up under way. A lock pinned here is not such work: its stations are read as something tells it
+/// Whether this device holds lock work of the person's not yet sent out (`hasLocalLockWork`): entries set aside
+/// or a first set-up under way. A lock pinned here is not such work: its stations are read as something tells it
 /// moved on, as the person acts on it or shows it, never for a stream opening or going on again.
 fn ClientCore::personal_local_work(self : ClientCore) -> Bool {
   let st = self.lock_writes.personal
-  self.personal_aside().length() > 0 || st.pending.length() > 0 || st.tofu_wal.is_some()
+  self.personal_aside().length() > 0 || st.tofu_wal.is_some()
 }
 
 /// The stations of a background read (`backgroundRead`): None where every station it would ask is wanted (the read as
@@ -1281,6 +1313,7 @@ fn ClientCore::personal_background_plan_k(
   // Account bootstrap can precede both `/v1/me` and workspace metadata/station rosters:
   // never fall through to Cloud and falsely record heard_none when zero stations are known yet.
   if asked.length() == 0 {
+    match at { Some(addr) => self.personal_note_awaiting_roster(addr, true); None => () }
     k(Some([]))
     return
   }

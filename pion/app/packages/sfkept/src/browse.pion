@@ -30,7 +30,7 @@ fn ask_key(ask : String) -> String {
 /// error where it is not kept (said on the output).
 fn browse_answer(ask : codec::Json) -> Option[Result[(codec::Json, Option[Bytes]), codec::Json]] {
   let key = ask_key(ask.stringify())
-  match collections::ordered_map_get_mapkey(kept("browse"), key) {
+  match kept("browse", key) {
     Some(a) => Some(Ok((a, Option::None)))
     Option::None => {
       let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("call", codec::Json::String("browse")), ("key", codec::Json::String(key))])

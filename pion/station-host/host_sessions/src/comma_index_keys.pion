@@ -1,0 +1,137 @@
+import "station_sys"
+
+// What the Comma builder tells the index's keys and bodies apart by without holding them: two 64-bit lanes over a text's
+// bytes, each seeded and mixed apart. Neither is ever stored nor sent: both stand within the builder's own process, whose
+// random seeds no one who writes a body knows. Kept flat (`val struct`), so a table of them is one block of memory.
+//
+// Two of n texts are taken for one another with a chance of about n^2 / 2^129: for the 262,144 rows a cache keeps at
+// most, 2^-93 a table. Were it to happen to two bodies of one key, that change would not be written until the row changes
+// again; to two keys, the rows of both would be compared with one digest: written again each build, and one of them no
+// longer given would be kept.
+
+// A key's lanes.
+val struct KeyId {
+  h1 : Int64
+  h2 : Int64
+}
+
+// A body's lanes and its exact length in bytes (-1: none kept).
+val struct BodyDigest {
+  h1 : Int64
+  h2 : Int64
+  len : Int
+}
+
+let NO_DIGEST : BodyDigest = BodyDigest::{ h1: 0L, h2: 0L, len: -1 }
+
+fn BodyDigest::same(self : BodyDigest, other : BodyDigest) -> Bool {
+  self.h1 == other.h1 && self.h2 == other.h2 && self.len == other.len
+}
+
+fn KeyId::same(self : KeyId, other : KeyId) -> Bool { self.h1 == other.h1 && self.h2 == other.h2 }
+
+// `x` shifted right by `k` (0 < k < 64) with zeros coming in.
+fn digest_shr(x : Int64, k : Int) -> Int64 { (x >> k) & ((1L << (64 - k)) - 1L) }
+
+// SplitMix64's finalizer: every bit of `x` reaches every bit out.
+fn digest_mix(x : Int64) -> Int64 {
+  let a = (x ^ digest_shr(x, 30)) * -4658895280553007687L
+  let b = (a ^ digest_shr(a, 27)) * -7723592293110705685L
+  b ^ digest_shr(b, 31)
+}
+
+fn hex_nibble(c : Int) -> Int { if c <= 57 { c - 48 } else { c - 87 } }
+
+val struct DigestSeeds {
+  s1 : Int64
+  s2 : Int64
+}
+
+// Those of a write by no kept cache (the station's builder always writes by one).
+fn DigestSeeds::fixed() -> DigestSeeds { DigestSeeds::{ s1: 6364136223846793005L, s2: 1442695040888963407L } }
+
+// Read from the system's randomness, or fixed ones where it gives none.
+fn DigestSeeds::random() -> DigestSeeds {
+  match station_sys::random_bytes(16) {
+    Ok(r) if r.length() == 16 => {
+      let mut a = 0L
+      let mut b = 0L
+      for i in 0..<8 {
+        a = (a << 8) | r[i].to_int().to_int64()
+        b = (b << 8) | r[i + 8].to_int().to_int64()
+      }
+      DigestSeeds::{ s1: a, s2: b }
+    }
+    _ => DigestSeeds::fixed()
+  }
+}
+
+fn DigestSeeds::same(self : DigestSeeds, other : DigestSeeds) -> Bool { self.s1 == other.s1 && self.s2 == other.s2 }
+
+// The lanes of `s`, or with `hex` of the bytes it writes in lower case hex; read in place, nothing allocated.
+fn DigestSeeds::lanes(self : DigestSeeds, s : String, hex : Bool) -> BodyDigest {
+  // (FNV-1a on one lane, a multiply-rotate on the other; both from these seeds)
+  let mut a = self.s1 ^ -3750763034362895579L
+  let mut b = self.s2
+  let n = if hex { s.length() / 2 } else { s.length() }
+  for i in 0..<n {
+    let u = if hex { hex_nibble(s.code_unit_at(2 * i)) * 16 + hex_nibble(s.code_unit_at(2 * i + 1)) } else { s.code_unit_at(i) }
+    let c = u.to_int64()
+    a = (a ^ c) * 1099511628211L
+    b = (b + c + 1L) * -7046029254386353131L
+    b = b ^ digest_shr(b, 29)
+  }
+  let len = n.to_int64()
+  BodyDigest::{ h1: digest_mix(a ^ len), h2: digest_mix(b + len * -7046029254386353131L), len: n }
+}
+
+fn DigestSeeds::digest(self : DigestSeeds, body : String) -> BodyDigest { self.lanes(body, false) }
+
+fn DigestSeeds::key(self : DigestSeeds, key : String) -> KeyId {
+  let d = self.lanes(key, false)
+  KeyId::{ h1: d.h1, h2: d.h2 }
+}
+
+// The key whose bytes are `hex`: `key` of it.
+fn DigestSeeds::key_of_hex(self : DigestSeeds, hex : String) -> KeyId {
+  let d = self.lanes(hex, true)
+  KeyId::{ h1: d.h1, h2: d.h2 }
+}
+
+// The keys a build gives, by their lanes.
+struct GivenKeys {
+  keys : Map[KeyId, Bool]
+}
+
+fn GivenKeys::new() -> GivenKeys { GivenKeys::{ keys: Map::new() } }
+
+fn GivenKeys::add(self : GivenKeys, k : KeyId) -> Unit { self.keys.set(k, true) }
+
+fn GivenKeys::contains(self : GivenKeys, k : KeyId) -> Bool { self.keys.contains(k) }
+
+// Names said by many rows (a station's id, a day), each kept once and told by its number.
+struct RowNames {
+  numbers : Map[String, Int]
+  names : Array[String]
+}
+
+let NO_NAME : Int = -1
+
+fn RowNames::new() -> RowNames { RowNames::{ numbers: Map::new(), names: [] } }
+
+fn RowNames::number(self : RowNames, name : String) -> Int {
+  match self.numbers.get(name) {
+    Some(n) => n
+    None => {
+      let n = self.names.length()
+      self.names.push(name)
+      self.numbers.set(name, n)
+      n
+    }
+  }
+}
+
+fn RowNames::clear(self : RowNames) -> Unit {
+  self.numbers.clear()
+  self.names.clear()
+}

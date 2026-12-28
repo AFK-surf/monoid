@@ -404,6 +404,13 @@ pub fn sign_lock_entry_json(
   Ok((h, form::json_stringify(signed)))
 }
 
+pub struct LockEntry {
+  pub seq : Int64
+  pub hash : String
+  // Canonical signed lock entry JSON verified by pion/rules/packages/lock (`lock_chain`).
+  pub raw_json : String
+}
+
 pub fn make_signed_genesis(
   ws : String,
   owner_sub : String,

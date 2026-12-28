@@ -77,6 +77,15 @@ fn sql_err[T](r : Result[T, sql_db::SqlError]) -> Result[T, String] {
 }
 
 pub fn ensure_asks_schema(db : sql_db::Db) -> Result[Unit, String] {
+  match db.has_schemas([
+    ("table", "plugin_asks"),
+    ("index", "plugin_asks_by_workspace"),
+    ("index", "plugin_asks_by_session"),
+  ]) {
+    Ok(has) if has[0] && has[1] && has[2] => return Ok(())
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
   sql_err(db.exec(ASKS_SCHEMA))
 }
 
@@ -241,7 +250,7 @@ pub fn open_ask(db : sql_db::Db, a : PluginAsk, name : String, now_ms : Int64) -
         proposal: None,
         at: now_ms,
       }
-      let (n, _) = sql_err(station_store::insert_message_in_tx(t, msg))?
+      let (n, _) = sql_err(station_store::insert_agent_message_in_tx(t, msg))?
       let _ = sql_err(t.run(
         "INSERT INTO plugin_asks (" + ASK_COLUMNS + ", card_thread, card_n) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12, ?13, ?14)",
         [
@@ -315,9 +324,10 @@ fn settle_in_tx(t : sql_db::Db, id : String, status : String, by : String, now_m
   // (the card's entry by its key: one row, never a scan of the chat)
   match t.first("SELECT ts FROM entries WHERE thread = ?1 AND n = ?2", [sql_db::int64_to_json(thread), sql_db::int64_to_json(card_n)])? {
     Some(e) => {
-      let _ = t.run(
+      let _ = t.run_thread_entry(
         "INSERT OR IGNORE INTO closed_cards(thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
         [sql_db::int64_to_json(thread), sql_db::int64_to_json(card_n), base_codec::json_str(if by == "" { a.session } else { by }), sql_db::int64_to_json(now_ms)],
+        thread,
       )?
       let fields = [("status", base_codec::json_str(status))]
       if by != "" {

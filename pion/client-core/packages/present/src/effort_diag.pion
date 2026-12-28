@@ -1,0 +1,159 @@
+import "base_codec"
+import "i18n"
+
+fn effort_station_name(stations : Array[ChooseStation], id : String, fallback : String) -> String {
+  for st in stations {
+    if (st.station == id || st.id == id) && st.name != "" { return st.name }
+  }
+  if fallback != "" { fallback } else { id }
+}
+
+fn effort_line(label : String, value : String) -> base_codec::Json {
+  base_codec::json_obj([("label", base_codec::json_str(label)), ("value", base_codec::json_str(value))])
+}
+
+struct EffortReport {
+  name : String
+  host : String
+  from : String
+  check : base_codec::Json
+  levels : Option[Array[String]]
+  error : String
+  count : Int
+}
+
+fn effort_evidence(r : EffortReport, lang : String, tool : String, conflict : Bool) -> String {
+  if conflict {
+    match r.levels {
+      Some(xs) => return if xs.is_empty() { i18n::tr(lang, "core-logic.choose.effort_why.none") } else { xs.join(" / ") }
+      None => ()
+    }
+  }
+  let state = cj_text(r.check, "state").unwrap_or("")
+  if state != "" && state != "ok" && state != "unknown" {
+    let detail = cj_text(r.check, "detail").unwrap_or("")
+    if detail != "" { return state + " · " + detail }
+    return if r.error != "" { state + " · " + r.error } else { state }
+  }
+  if r.error != "" { return r.error }
+  if r.levels.is_some() { return i18n::tr(lang, "core-logic.choose.effort_why.zero") }
+  if r.count > 0 { return i18n::tr(lang, "core-logic.choose.effort_why.missing", args=[("n", r.count.to_string())]) }
+  if conflict { return i18n::tr(lang, "core-logic.choose.effort_why.unknown") }
+  if cj_num(r.check, "checkedAt").unwrap_or(0.0) == 0.0 { return i18n::tr(lang, "core-logic.choose.effort_why.pending") }
+  i18n::tr(lang, "core-logic.choose.effort_why.no_catalog", args=[("runtime", tool)])
+}
+
+/// Only an empty picker needs the original reports. Classify all active accounts even when only three fit.
+pub fn pick_effort_diag(
+  efforts : Array[String], none_picked : Bool, on : Option[String], option : Option[base_codec::Json],
+  borrow : base_codec::Json, overview : base_codec::Json, accounts : Array[base_codec::Json],
+  allowed : (Option[String]) -> Bool, profile_of : (String) -> base_codec::Json, lang : String,
+  station : String, stations : Array[ChooseStation],
+) -> (String, Array[base_codec::Json]) {
+  let runtime = on.unwrap_or("")
+  if !efforts.is_empty() || none_picked || !cj_none(borrow) || runtime == "" || !runtime_installed(overview, on) { return ("", []) }
+  let model = match option {
+    Some(opt) if !cj_true(opt, "acpDefault") => cj_text(opt, "model")
+    _ => return ("", [])
+  }
+  let reports : Array[EffortReport] = []
+  let mut model_id = model.unwrap_or("")
+  let mut conflict = false
+  let mut explicit_empty = false
+  let mut qoder = false
+  let mut probe_failed = false
+  let mut check_failed = false
+  let mut not_listed = false
+  let mut unchecked = false
+  let mut common_host = ""
+  let mut common_from = ""
+  for account in accounts {
+    let id = cj_string(account, "id")
+    if !allowed(id) { continue }
+    let profile = profile_of(id.unwrap_or(""))
+    let effective = match model { Some(m) => Some(m); None => cj_text(profile, "model") }
+    if model_id == "" { model_id = effective.unwrap_or("") }
+    let check = cj_at(profile, "check")
+    let catalog = cj_at(check, "modelEfforts")
+    let levels = profile_levels(profile, runtime, effective, catalog)
+    let count = cj_fields(cj_at(catalog, runtime)).length()
+    let error = cj_text(cj_at(check, "modelEffortErrors"), runtime).unwrap_or("")
+    let state = cj_string(check, "state").unwrap_or("")
+    match levels {
+      Some(xs) => if xs.is_empty() { explicit_empty = true } else { conflict = true }
+      None => {
+        if runtime == "acp" && qoder_profile_edition(profile).is_some() { qoder = true }
+        if count > 0 { not_listed = true }
+        if count == 0 && cj_num(check, "checkedAt").unwrap_or(0.0) == 0.0 { unchecked = true }
+      }
+    }
+    if error != "" { probe_failed = true }
+    if state == "failed" || state == "login" || state == "needs_login" { check_failed = true }
+    let share = cj_at(profile, "share")
+    let host = if cj_string(share, "role") == Some("user") { cj_text(share, "host").unwrap_or("") } else { "" }
+    let from = if host == "" { "" } else if ps_pooled(share) { ps_pool_name(share) } else { effort_station_name(stations, host, unlisted_station_name(host, lang)) }
+    if reports.is_empty() { common_host = host; common_from = from } else if common_host != host || common_from != from { common_host = "" }
+    let name = cj_text(account, "name").unwrap_or(profile_name_of(profile))
+    reports.push(EffortReport::{ name, host, from, check, levels, error, count })
+  }
+  let n = reports.length()
+  if n == 0 { return ("", []) }
+  let tool = if runtime == "agy" { "AGY" } else if qoder { "Qoder" } else { runtime_label(runtime) }
+  let args = [("runtime", tool)]
+  let unsupported = runtime == "cursor" || runtime == "hermes" || (runtime == "acp" && !qoder && !explicit_empty && !conflict)
+  let note = if unsupported {
+    i18n::tr(lang, "core-logic.choose.effort_why.runtime_unsupported", args=args)
+  } else if conflict {
+    i18n::tr(lang, "core-logic.choose.effort_why.no_common", args=[("n", n.to_string())])
+  } else if explicit_empty {
+    i18n::tr(lang, "core-logic.choose.effort_why.model_unsupported", args=args)
+  } else if check_failed && !not_listed {
+    i18n::tr(lang, "core-logic.choose.effort_why.check_failed")
+  } else if probe_failed {
+    i18n::tr(lang, "core-logic.choose.effort_why.probe_failed", args=args)
+  } else if !reasoning_fallback(runtime).is_empty() {
+    i18n::tr(lang, "core-logic.choose.effort_why.model_unsupported", args=args)
+  } else if not_listed {
+    i18n::tr(lang, "core-logic.choose.effort_why.not_listed", args=args)
+  } else if unchecked {
+    i18n::tr(lang, "core-logic.choose.effort_why.unchecked")
+  } else {
+    i18n::tr(lang, "core-logic.choose.effort_why.unreported", args=args)
+  }
+  let borrowed = fn(name : String, from : String) {
+    i18n::tr(lang, "core-logic.choose.effort_why.borrowed", args=[("name", name), ("host", from)])
+  }
+  let here = effort_station_name(stations, station, cj_text(cj_at(overview, "station"), "name").unwrap_or(""))
+  let where = if here == "" { tool } else { here + " · " + tool }
+  let shared = common_host != "" && (n > 1 || unsupported)
+  let rows = [
+    effort_line(i18n::tr(lang, "core-logic.choose.effort_why.station"), if shared { borrowed(where, common_from) } else { where }),
+  ]
+  if model_id != "" { rows.push(effort_line(i18n::tr(lang, "core-logic.choose.effort_why.model"), model_id)) }
+  if unsupported {
+    rows.push(effort_line(i18n::tr(lang, "core-logic.choose.effort_why.capability"), i18n::tr(lang, "core-logic.choose.effort_why.interface")))
+    return (note, rows)
+  }
+  for i in 0..<n {
+    if i == 3 { break }
+    let r = reports[i]
+    let name = if !shared && r.host != "" { borrowed(r.name, r.from) } else { r.name }
+    let evidence = effort_evidence(r, lang, tool, conflict)
+    if n == 1 {
+      rows.push(effort_line(i18n::tr(lang, "core-logic.choose.account"), name))
+      let state = cj_text(r.check, "state").unwrap_or("")
+      let label = if r.error != "" && (state == "" || state == "ok" || state == "unknown") {
+        i18n::tr(lang, "core-logic.choose.effort_why.probe")
+      } else {
+        i18n::tr(lang, "core-logic.choose.effort_why.catalog")
+      }
+      rows.push(effort_line(label, evidence))
+    } else {
+      rows.push(effort_line(name, evidence))
+    }
+  }
+  if n > 3 {
+    rows.push(effort_line(i18n::tr(lang, "core-logic.choose.effort_why.others"), i18n::tr(lang, "core-logic.choose.effort_why.more", args=[("n", (n - 3).to_string())])))
+  }
+  (note, rows)
+}

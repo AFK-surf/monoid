@@ -14,6 +14,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 // One request; `headers` are "name: value" lines; the body taken whole up to `most` bytes, its header lines into
 // `*head` (`*head_len`). NULL when it failed (`*code` 0) or `code` is NULL and the status is not 2xx.
@@ -34,6 +38,10 @@ static void *request(const char *method, const char *url, const char *headers, c
     rs.body = NULL;
     *len = (int32_t)rs.body_len;
     if (head) { *head = rs.head; *head_len = (int32_t)rs.head_len; rs.head = NULL; }
+  } else if (!ok && head && rs.error && rs.error[0]) {
+    *head = rs.error;
+    *head_len = (int32_t)strlen(rs.error);
+    rs.error = NULL;
   }
   hn_response_free(&rs);
   return out;
@@ -50,10 +58,6 @@ void *host_cli_http(const char *url, const char *bearer, const char *body, int32
                     -1, 16 * 1024 * 1024, len, code, NULL, NULL);
   free(headers);
   return p;
-}
-
-void *host_admin_http(const char *url, const char *bearer, const char *body, int32_t *len) {
-  return host_cli_http(url, bearer, body, len, NULL);
 }
 
 // station_cli's requests (the update command): its method, headers, body, timeout, redirects, proxy and CA as it asks;
@@ -108,16 +112,34 @@ int64_t host_mem_used(void) {
     return (mt > mf) ? (mt - mf) : 0;
   }
 #elif defined(__APPLE__)
+  uint64_t hw_total = 0;
+  size_t sz = sizeof(hw_total);
   vm_statistics64_data_t vm;
   mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
-  mach_port_t host = mach_host_self();
-  kern_return_t kr = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &count);
-  mach_port_deallocate(mach_task_self(), host);
-  if (kr == KERN_SUCCESS) {
-    int64_t used_pages = (int64_t)vm.internal_page_count - (int64_t)vm.purgeable_count
-                       + (int64_t)vm.wire_count + (int64_t)vm.compressor_page_count;
-    if (used_pages < 0) used_pages = 0;
-    return used_pages * (int64_t)vm_page_size;
+  if (sysctlbyname("hw.memsize", &hw_total, &sz, NULL, 0) == 0 && hw_total > 0) {
+    mach_port_t host = mach_host_self();
+    kern_return_t kr = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &count);
+    mach_port_deallocate(mach_task_self(), host);
+    if (kr == KERN_SUCCESS) {
+      uint64_t free_pages = vm.free_count > vm.speculative_count
+                          ? (uint64_t)vm.free_count - (uint64_t)vm.speculative_count
+                          : 0ULL;
+      uint64_t page_sz = (uint64_t)vm_page_size;
+      uint64_t max_pages = page_sz > 0 ? (hw_total / page_sz) : 0ULL;
+      uint64_t avail_b = hw_total;
+      if (page_sz > 0 && free_pages < max_pages) {
+        uint64_t ext = (uint64_t)vm.external_page_count;
+        uint64_t purg = (uint64_t)vm.purgeable_count;
+        if (ext < max_pages - free_pages) {
+          uint64_t sum = free_pages + ext;
+          if (purg < max_pages - sum) {
+            avail_b = (sum + purg) * page_sz;
+            if (avail_b > hw_total) avail_b = hw_total;
+          }
+        }
+      }
+      return (int64_t)(hw_total - avail_b);
+    }
   }
 #endif
   return 0;
@@ -168,19 +190,17 @@ static int64_t host_mono_ms(void) {
   return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
 }
 
-// Non-blocking, cancel-aware loopback TCP connect (127.0.0.1:port).
-// Returns >=0 connected non-blocking fd, -2 if cancelled, -1 on failure/timeout.
-int host_tcp_connect_cancellable(int port, int cancel_fd, int timeout_ms) {
-  if (port <= 0 || port > 65535) return -1;
+static int host_tcp_dial_addr(const struct sockaddr *addr, socklen_t addrlen, int family,
+                              int cancel_fd, int timeout_ms, int64_t deadline) {
   if (cancel_fd >= 0) {
     struct pollfd cp = { .fd = cancel_fd, .events = POLLIN, .revents = 0 };
     if (poll(&cp, 1, 0) > 0 && (cp.revents & (POLLIN | POLLHUP | POLLERR))) return -2;
   }
 #if defined(SOCK_NONBLOCK) && defined(SOCK_CLOEXEC)
-  int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  int fd = socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
   if (fd < 0) return -1;
 #else
-  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  int fd = socket(family, SOCK_STREAM, 0);
   if (fd < 0) return -1;
   if (fcntl(fd, F_SETFD, FD_CLOEXEC) != 0 || host_fd_set_nonblocking(fd) != 0) {
     close(fd);
@@ -191,23 +211,21 @@ int host_tcp_connect_cancellable(int port, int cancel_fd, int timeout_ms) {
   (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
 #endif
 #endif
-  struct sockaddr_in addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sin_family = AF_INET;
-  addr.sin_port = htons((uint16_t)port);
-  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+  int rc = connect(fd, addr, addrlen);
   if (rc == 0) return fd;
   if (errno != EINPROGRESS) {
     close(fd);
     return -1;
   }
-  int64_t deadline = host_mono_ms() + (timeout_ms > 0 ? (int64_t)timeout_ms : 0);
   for (;;) {
-    int rem = timeout_ms > 0 ? (int)(deadline - host_mono_ms()) : 0;
-    if (timeout_ms > 0 && rem <= 0) {
-      close(fd);
-      return -1;
+    int rem = 0;
+    if (timeout_ms > 0) {
+      int64_t left = deadline - host_mono_ms();
+      if (left <= 0) {
+        close(fd);
+        return -1;
+      }
+      rem = left > INT32_MAX ? INT32_MAX : (int)left;
     }
     struct pollfd pfs[2];
     pfs[0].fd = fd;
@@ -244,6 +262,29 @@ int host_tcp_connect_cancellable(int port, int cancel_fd, int timeout_ms) {
       return fd;
     }
   }
+}
+
+// Non-blocking, cancel-aware loopback TCP connect (127.0.0.1:port, falling back to [::1]:port).
+// Returns >=0 connected non-blocking fd, -2 if cancelled, -1 on failure/timeout.
+int host_tcp_connect_cancellable(int port, int cancel_fd, int timeout_ms) {
+  if (port <= 0 || port > 65535) return -1;
+  int64_t deadline = host_mono_ms() + (timeout_ms > 0 ? (int64_t)timeout_ms : 0);
+  struct sockaddr_in addr4;
+  memset(&addr4, 0, sizeof(addr4));
+  addr4.sin_family = AF_INET;
+  addr4.sin_port = htons((uint16_t)port);
+  addr4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int fd = host_tcp_dial_addr((const struct sockaddr *)&addr4, (socklen_t)sizeof(addr4), AF_INET,
+                              cancel_fd, timeout_ms, deadline);
+  if (fd >= 0 || fd == -2) return fd;
+  if (timeout_ms > 0 && host_mono_ms() >= deadline) return -1;
+  struct sockaddr_in6 addr6;
+  memset(&addr6, 0, sizeof(addr6));
+  addr6.sin6_family = AF_INET6;
+  addr6.sin6_port = htons((uint16_t)port);
+  addr6.sin6_addr = in6addr_loopback;
+  return host_tcp_dial_addr((const struct sockaddr *)&addr6, (socklen_t)sizeof(addr6), AF_INET6,
+                            cancel_fd, timeout_ms, deadline);
 }
 
 // Non-blocking, cancel-aware write. Returns 0 on success, -3 if cancelled, -2 on timeout, -1 on error.
@@ -349,8 +390,8 @@ int host_fd_pump(int upstream_fd, int client_fd, int cancel_fd) {
 #endif
     )) return 0;
     if (pfs[1].revents & POLLIN) {
-      unsigned char peek;
-      ssize_t pn = recv(client_fd, &peek, 1, MSG_PEEK | MSG_DONTWAIT);
+      unsigned char discard[4096];
+      ssize_t pn = recv(client_fd, discard, sizeof(discard), MSG_DONTWAIT);
       if (pn == 0 || (pn < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) return 0;
     }
     if (pfs[0].revents & (POLLIN | POLLHUP | POLLERR)) {
@@ -373,21 +414,6 @@ int host_utimes_ms(const char *path, int64_t ms) {
 
 int host_fd_shutdown_write(int fd) {
   return shutdown(fd, SHUT_WR) == 0 ? 0 : -errno;
-}
-
-int host_unix_connect_err(const char *path) {
-  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-  if (fd < 0) return -errno;
-  struct sockaddr_un addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sun_family = AF_UNIX;
-  size_t len = strlen(path);
-  if (len >= sizeof(addr.sun_path)) { close(fd); return -EINVAL; }
-  memcpy(addr.sun_path, path, len + 1);
-  int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
-  int err = rc == 0 ? 0 : -errno;
-  close(fd);
-  return err;
 }
 
 // Non-blocking, cancel-aware TCP connect to any host:port.
@@ -550,18 +576,27 @@ static int admin_dial(const struct sockaddr *to, int to_len, int family, int can
 
 static int admin_cancelled(int cancel_fd) { return cancel_fd >= 0 && admin_wait(-1, 0, cancel_fd, 0) == 2; }
 
-// Non-blocking, cancel-aware loopback TCP connect (127.0.0.1:port).
+// Non-blocking, cancel-aware loopback TCP connect (127.0.0.1:port, falling back to [::1]:port).
 // Returns >=0 connected non-blocking fd, -2 if cancelled, -1 on failure/timeout.
 int host_tcp_connect_cancellable(int port, int cancel_fd, int timeout_ms) {
   if (port <= 0 || port > 65535 || !admin_wsa()) return -1;
   if (admin_cancelled(cancel_fd)) return -2;
-  struct sockaddr_in addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sin_family = AF_INET;
-  addr.sin_port = htons((uint16_t)port);
-  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   int64_t deadline = host_mono_ms() + (timeout_ms > 0 ? (int64_t)timeout_ms : 0);
-  return admin_dial((struct sockaddr *)&addr, (int)sizeof addr, AF_INET, cancel_fd, deadline);
+  struct sockaddr_in addr4;
+  memset(&addr4, 0, sizeof(addr4));
+  addr4.sin_family = AF_INET;
+  addr4.sin_port = htons((uint16_t)port);
+  addr4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int fd = admin_dial((const struct sockaddr *)&addr4, (int)sizeof addr4, AF_INET, cancel_fd, deadline);
+  if (fd >= 0 || fd == -2) return fd;
+  if (admin_cancelled(cancel_fd)) return -2;
+  if (timeout_ms > 0 && host_mono_ms() >= deadline) return -1;
+  struct sockaddr_in6 addr6;
+  memset(&addr6, 0, sizeof(addr6));
+  addr6.sin6_family = AF_INET6;
+  addr6.sin6_port = htons((uint16_t)port);
+  if (InetPtonA(AF_INET6, "::1", &addr6.sin6_addr) != 1) return -1;
+  return admin_dial((const struct sockaddr *)&addr6, (int)sizeof addr6, AF_INET6, cancel_fd, deadline);
 }
 
 // Non-blocking, cancel-aware write. Returns 0 on success, -3 if cancelled, -2 on timeout, -1 on error.
@@ -619,9 +654,8 @@ int host_fd_pump(int upstream_fd, int client_fd, int cancel_fd) {
     if (cancel_fd >= 0 && FD_ISSET(admin_sock(cancel_fd), &rd)) break;
     if (FD_ISSET(admin_sock(client_fd), &ex)) break;
     if (FD_ISSET(admin_sock(client_fd), &rd)) {
-      // (the client said nothing the pump reads: readable is its going away)
-      char peek;
-      int pn = recv(admin_sock(client_fd), &peek, 1, MSG_PEEK);
+      // (the client said nothing the pump reads: drain pipelined bytes so select does not spin, and stop on EOF/error)
+      int pn = recv(admin_sock(client_fd), chunk, 4096, 0);
       if (pn == 0 || (pn == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK)) break;
     }
     if (FD_ISSET(admin_sock(upstream_fd), &rd)) {
@@ -673,32 +707,6 @@ int host_utimes_ms(const char *path, int64_t ms) {
 int host_fd_shutdown_write(int fd) {
   if (shutdown(admin_sock(fd), SD_SEND) == 0) return 0;
   return WSAGetLastError() == WSAENOTCONN ? -ENOTCONN : -EIO;
-}
-
-static int admin_wsa_errno(int e) {
-  switch (e) {
-    case WSAECONNREFUSED: return ECONNREFUSED;
-    case WSAEACCES: return EACCES;
-    case WSAEINVAL: case WSAEFAULT: return EINVAL;
-    case WSAETIMEDOUT: return ETIMEDOUT;
-    case WSAEADDRNOTAVAIL: case WSAENETUNREACH: case WSAEHOSTUNREACH: return ENOENT;
-    default: return EIO;
-  }
-}
-
-int host_unix_connect_err(const char *path) {
-  if (!admin_wsa()) return -EIO;
-  SOCKET s = WSASocketW(AF_UNIX, SOCK_STREAM, 0, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
-  if (s == INVALID_SOCKET) return -admin_wsa_errno(WSAGetLastError());
-  struct sockaddr_un addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sun_family = AF_UNIX;
-  size_t len = strlen(path);
-  if (len >= sizeof(addr.sun_path)) { closesocket(s); return -EINVAL; }
-  memcpy(addr.sun_path, path, len + 1);
-  int err = connect(s, (struct sockaddr *)&addr, (int)sizeof(addr)) == 0 ? 0 : -admin_wsa_errno(WSAGetLastError());
-  closesocket(s);
-  return err;
 }
 
 // Non-blocking, cancel-aware TCP connect to any host:port.
@@ -812,3 +820,51 @@ int host_kill_pgid(int pgid, int sig) {
   return failed ? -EPERM : 0;
 }
 #endif
+
+#ifdef __APPLE__
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
+#elif defined(_WIN32)
+#include <windows.h>
+#include <time.h>
+#endif
+
+// A boot marker for diagnostics only. An unavailable marker cannot establish a reboot.
+int32_t host_boot_id(char *out, int32_t cap) {
+  if (cap < 2) return 0;
+  int n = 0;
+#if defined(__linux__)
+  FILE *f = fopen("/proc/sys/kernel/random/boot_id", "r");
+  if (!f) return 0;
+  if (fgets(out, cap, f)) n = (int)strcspn(out, " \t\r\n");
+  fclose(f);
+#elif defined(__APPLE__)
+  int mib[] = {CTL_KERN, KERN_BOOTTIME};
+  struct timeval boot;
+  size_t size = sizeof(boot);
+  if (sysctl(mib, 2, &boot, &size, NULL, 0) == 0)
+    n = snprintf(out, cap, "uptime:%lld", (long long)boot.tv_sec);
+#elif defined(_WIN32)
+  n = snprintf(out, cap, "uptime:%lld", (long long)time(NULL) - (long long)(GetTickCount64() / 1000));
+#endif
+  return n > 0 && n < cap ? n : 0;
+}
+
+// `name` out of this process's environment, for the shell too.
+int host_forget_env(const char *name) {
+#ifdef _WIN32
+  return _putenv_s(name, "");
+#else
+  return unsetenv(name);
+#endif
+}
+
+// What this process says is written as it is, on Windows too, where the C library would end each line with CR LF.
+int host_say_as_written(void) {
+#ifdef _WIN32
+  return _setmode(_fileno(stdout), _O_BINARY) == -1 || _setmode(_fileno(stderr), _O_BINARY) == -1 ? -1 : 0;
+#else
+  return 0;
+#endif
+}

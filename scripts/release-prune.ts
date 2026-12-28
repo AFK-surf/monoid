@@ -11,7 +11,7 @@
 // station's archives kept under their own names (station/archive/<channel>/…) while their channel's feed names them,
 // as its build, a base of its deltas or a release a station may go back to (its `earlier`), or are newer than it, and
 // its deltas while it offers them. The web archives
-// the beta Electron app took without a new app (made until 2026-10-26, when that app was moved to mbui's): the one its
+// the beta Electron app took without a new app (made until 2026-10-26, when that app was moved to Invar's): the one its
 // feed names, any newer, and the newest 5. What a station's job staged (staged/<when>-<commit>/: scripts/release-put.sh
 // --stage) and no put took back and deleted: after two days. An Android release's native symbols (symbols/android/…:
 // scripts/release.sh, read by scripts/crash-symbols.ts) once older than 30 days by the time the bucket says it was put
@@ -81,6 +81,17 @@ const SYMBOLS_SECONDS = 30 * 24 * 3600;
  * copied again by its next run. The store's other parts (prebuilt by hand or shell libraries: shell, shell-apple-station, engine, ghostty-vt…) never go. */
 const READER_NATIVE = /^natives\/(?:(?:pion-)?reader|station-pion)-(darwin-arm64|linux-x64|linux-arm64|win32-x64|win32-arm64)-[0-9a-f]{24}\.tar\.gz$/;
 const READER_NATIVE_SECONDS = 14 * 24 * 3600;
+/** Web WASM binary deltas and compressed base snapshots (`scripts/web-deltas.ts`), pruned after 14 days unless still listed in `web-deltas/bases.json` or `web.json`. */
+const WEB_DELTA_BASES_KEY = "web-deltas/bases.json";
+const WEB_RELEASE_FEED_KEY = "web.json";
+// Each file has its own history. Try the parts that start the app first, then the fallbacks, then the cold parts.
+export const WEB_WASM_NAMES = ["stillfail_web.hot", "core.hot", "stillfail_web", "core", "stillfail_web.cold", "core.cold"] as const;
+export type WebWasmName = (typeof WEB_WASM_NAMES)[number];
+export type WebDeltaBasesManifest = { stillfail_web: string[]; core: string[] } & Partial<Record<WebWasmName, string[]>>;
+const wasmNames = WEB_WASM_NAMES.map(name => name.replace(".", "\\.")).join("|");
+const WEB_DELTA_OBJECT = new RegExp(String.raw`^web-deltas/(?:(?:${wasmNames})-[0-9a-f]{16}-to-[0-9a-f]{16}\.delta|bases/(${wasmNames})-([0-9a-f]{16})\.wasm\.zst)$`);
+const WEB_DELTA_SECONDS = 14 * 24 * 3600;
+const WEB_DELTA_HASH16 = /^[0-9a-f]{16}$/;
 /** The station's archives under their own names, and their deltas (scripts/release-deltas.ts). */
 const STATION_ARCHIVE = /^station\/archive\/(stable|beta)\/(\d+)-([0-9a-f]{64})-([a-z0-9-]+?)(\.tar\.gz|\.zip|\.from-\d+-[0-9a-f]{16}\.delta)$/;
 /** The station's signed included-changes manifests (scripts/release-included.ts). */
@@ -98,15 +109,18 @@ const older = (a: string, b: string) => {
 /** An installer's group (its name without the version), version, and what it is beside an installer. */
 const installer = (key: string) => {
   const m = key.match(INSTALLER);
-  // (still.fail mbui's, android/stillfail-mbui-<n>.apk, kept as a beta's)
+  // (still.fail preview's, android/stillfail-mbui-<n>.apk, kept as a beta's)
   return m ? { group: m[1]! + m[3]!, version: m[2]!, beta: m[1]!.endsWith("beta-") || m[1]!.endsWith("mbui-"), extra: m[4] ?? "" } : null;
 };
 
 
-/** Of the apps' feeds: the version each names, by group (the desktop's feeds name the file without its directory),
- * every delta one offers, and the versions of the installers its deltas are from, by group. */
+/** Of the apps' feeds: the newest version named per group, every version named by any feed per group (desktop feeds
+ * pair a `.yml` and a `.json` feed that can lag during rollouts), every delta one offers, and the versions of the
+ * installers its deltas are from, by group. */
 const appFeeds = (feeds: Record<string, string>) => {
   const current = new Map<string, string>();
+  const deltaCurrent = new Map<string, string>();
+  const pinned = new Map<string, Set<string>>();
   const offered = new Set<string>();
   const bases = new Map<string, Set<string>>();
   for (const feed of FEEDS) {
@@ -115,19 +129,32 @@ const appFeeds = (feeds: Record<string, string>) => {
     // (a name ending there: not a delta's nor a raw form's, which name the installer at their start)
     for (const m of text.matchAll(/[\w.\/-]+?\.(?:zip|dmg|exe|apk|tar\.gz)(?=[^\w.\/-]|$)/g)) {
       const named = installer(m[0].includes("/") ? m[0] : `${feed.split("/")[0]}/${m[0]}`);
-      if (named) current.set(named.group, named.version);
+      if (named) {
+        const prev = current.get(named.group);
+        if (!prev || older(prev, named.version)) current.set(named.group, named.version);
+        const versions = pinned.get(named.group) ?? new Set<string>();
+        versions.add(named.version);
+        pinned.set(named.group, versions);
+      }
     }
     for (const m of text.matchAll(/[\w.\/-]+\.delta/g)) offered.add(m[0]);
     if (!feed.endsWith(".json")) continue;
     let f: any;
     try { f = JSON.parse(text); } catch { continue; }
-    if (!Number.isSafeInteger(f?.versionCode) || typeof f.file !== "string" || !Array.isArray(f.deltas)) continue;
+    if (!Number.isSafeInteger(f?.versionCode) || typeof f.file !== "string") continue;
+    // Only JSON offers deltas. YML can already name the next installer.
+    const target = installer(f.file);
+    if (target) {
+      const prev = deltaCurrent.get(target.group);
+      if (!prev || older(prev, target.version)) deltaCurrent.set(target.group, target.version);
+    }
+    if (!Array.isArray(f.deltas)) continue;
     for (const d of f.deltas) {
       const base = Number.isSafeInteger(d?.from) ? installer(baseFile(f.file, f.versionCode, d.from)) : null;
       if (base) bases.set(base.group, (bases.get(base.group) ?? new Set()).add(base.version));
     }
   }
-  return { current, offered, bases };
+  return { current, deltaCurrent, pinned, offered, bases };
 };
 
 /** The installers of `keys` newer than the version their feed names (a release being put, or never to be a feed). */
@@ -159,41 +186,127 @@ function tuiRetention(keys: string[], feeds: Record<string, string>) {
   return { named, oldest, newest };
 }
 
+/** Both whole builds are required. Older manifests and unsplit releases can omit the parts. */
+export function parseWebDeltaBasesManifest(text: string): WebDeltaBasesManifest | null {
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    if (!Array.isArray(parsed.stillfail_web) || !Array.isArray(parsed.core)) return null;
+    const out: WebDeltaBasesManifest = { stillfail_web: [], core: [] };
+    for (const [key, hashes] of Object.entries(parsed)) {
+      const name = WEB_WASM_NAMES.find(n => n === key);
+      if (!name || !Array.isArray(hashes) || !hashes.every(h => typeof h === "string" && WEB_DELTA_HASH16.test(h))) return null;
+      out[name] = [...new Set(hashes)];
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export function parseWebDeltaBases(text: string): Set<string> | null {
+  const manifest = parseWebDeltaBasesManifest(text);
+  if (!manifest) return null;
+  const kept = new Set<string>();
+  for (const name of WEB_WASM_NAMES) {
+    for (const h of manifest[name] ?? []) kept.add(`${name}-${h}`);
+  }
+  return kept;
+}
+
+/** Read the same stable hashes for generation and pruning. A broken feed must not unpin snapshots. */
+export function webFeedWasmHashes(text: string): Partial<Record<WebWasmName, string>> | null {
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const hashes = parsed.wasmHashes === undefined ? parsed : parsed.wasmHashes;
+    if (!hashes || typeof hashes !== "object" || Array.isArray(hashes)) return null;
+    const map = hashes as Record<string, unknown>;
+    const out: Partial<Record<WebWasmName, string>> = {};
+    for (const name of WEB_WASM_NAMES) {
+      const file = `${name}.wasm`;
+      const hash = Object.hasOwn(map, file) ? map[file] : map[name];
+      if (hash === undefined) continue;
+      if (typeof hash !== "string" || !/^(?:[0-9a-f]{16}|[0-9a-f]{64})$/.test(hash)) return null;
+      out[name] = hash.slice(0, 16);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export function parseWebFeedWasmBases(text: string): Set<string> | null {
+  const hashes = webFeedWasmHashes(text);
+  return hashes && new Set(Object.entries(hashes).map(([name, hash]) => `${name}-${hash}`));
+}
+
 /**
  * Which of the bucket's `keys` go: `feeds` the feeds' text by name (a feed not there: absent), `webNamed` the build the
  * web archives' feed names, `now` seconds since 1970, `putAt` when each key was put by the bucket's word (seconds since
- * 1970; a key without one: not known).
+ * 1970; a key without one: not known), `webDeltaBases` active base ids (`<name>-<16hex>`) from `web-deltas/bases.json`
+ * (`null` when unreadable: conservatively keeps all `web-deltas/bases/*.wasm.zst`).
  */
-export function doomedOf(keys: string[], feeds: Record<string, string>, webNamed: number | null, now: number, putAt: ReadonlyMap<string, number> = new Map()): string[] {
-  const { current, offered, bases } = appFeeds(feeds);
+export function doomedOf(
+  keys: string[],
+  feeds: Record<string, string>,
+  webNamed: number | null,
+  now: number,
+  putAt: ReadonlyMap<string, number> = new Map(),
+  webDeltaBases?: ReadonlySet<string> | null,
+): string[] {
+  const { current, deltaCurrent, pinned, offered, bases } = appFeeds(feeds);
   // The station's feeds: by channel, the build each names, the archives (by sha256) it names as its own or as a base
   // of its deltas, and its deltas.
   const station = new Map<string, { build: number; named: Set<string>; deltas: Set<string> }>();
   const stationIncluded = new Set<string>();
+  let stationUnreadable = false;
   for (const [feed, channel] of [["station.json", "stable"], ["station-beta.json", "beta"]] as const) {
     const text = feeds[feed];
     if (text === undefined) continue;
     try {
-      const f = JSON.parse(text), words = JSON.parse(Buffer.from(f.release, "base64").toString("utf8"));
-      const named = new Set<string>(Object.values(words.builds ?? {}).map((b: any) => String(b.sha256)));
-      if (typeof words.included?.file === "string") stationIncluded.add(words.included.file);
+      const f = JSON.parse(text);
+      if (!f || typeof f !== "object" || typeof f.release !== "string") throw new Error("invalid station feed");
+      const words = JSON.parse(Buffer.from(f.release, "base64").toString("utf8"));
+      const build = Number(words?.build);
+      if (
+        !words || typeof words !== "object" || Array.isArray(words) ||
+        !Number.isSafeInteger(build) || build <= 0 ||
+        !words.builds || typeof words.builds !== "object" || Array.isArray(words.builds)
+      ) {
+        throw new Error("invalid station release words");
+      }
+      const named = new Set<string>();
+      for (const b of Object.values<any>(words.builds)) {
+        if (!b || typeof b.sha256 !== "string" || !b.sha256) throw new Error("invalid station build sha256");
+        named.add(b.sha256);
+      }
+      const included = new Set<string>();
+      if (typeof words.included?.file === "string") included.add(words.included.file);
       const deltas = new Set<string>();
-      for (const list of Object.values(f.deltas ?? {})) for (const d of list as any[]) { named.add(String(d.base)); deltas.add(String(d.file)); }
+      if (f.deltas !== undefined) {
+        if (!f.deltas || typeof f.deltas !== "object" || Array.isArray(f.deltas)) throw new Error("invalid station deltas");
+        for (const list of Object.values(f.deltas)) {
+          if (!Array.isArray(list)) throw new Error("invalid station delta list");
+          for (const d of list as any[]) { named.add(String(d.base)); deltas.add(String(d.file)); }
+        }
+      }
       // (the releases a station may go back to: their archives and included manifests, by their signed words)
       for (const e of Array.isArray(f.earlier) ? f.earlier : []) {
         try {
           const ew = JSON.parse(Buffer.from(e.release, "base64").toString("utf8"));
           for (const b of Object.values<any>(ew.builds ?? {})) named.add(String(b.sha256));
-          if (typeof ew.included?.file === "string") stationIncluded.add(ew.included.file);
+          if (typeof ew.included?.file === "string") included.add(ew.included.file);
         } catch {}
       }
-      station.set(channel, { build: Number(words.build), named, deltas });
+      for (const file of included) stationIncluded.add(file);
+      station.set(channel, { build, named, deltas });
     } catch {
-      // (a feed not read as one: nothing of its channel goes)
-      station.set(channel, { build: Infinity, named: new Set(), deltas: new Set() });
+      // (a feed not read as one: nothing of its channel goes, and no shared station/included manifest goes either)
+      stationUnreadable = true;
     }
   }
-  const maxStationBuild = station.size === 0 ? Infinity : Math.max(...[...station.values()].map((s) => s.build));
+  const maxStationBuild = station.size === 0 ? null : Math.max(...[...station.values()].map((s) => s.build));
 
   // The versions of each installer's blockmaps and of its .sigs, newest first.
   const kind = (file: { group: string; extra: string }) => file.group + file.extra;
@@ -219,6 +332,16 @@ export function doomedOf(keys: string[], feeds: Record<string, string>, webNamed
       const put = putAt.get(key);
       return put !== undefined && Number.isFinite(put) && put < now - READER_NATIVE_SECONDS;
     }
+    if (key === WEB_DELTA_BASES_KEY) return false;
+    const webDelta = WEB_DELTA_OBJECT.exec(key);
+    if (webDelta) {
+      if (webDelta[1] && webDelta[2]) {
+        if (webDeltaBases === null) return false;
+        if (webDeltaBases?.has(`${webDelta[1]}-${webDelta[2]}`)) return false;
+      }
+      const put = putAt.get(key);
+      return put !== undefined && Number.isFinite(put) && put < now - WEB_DELTA_SECONDS;
+    }
     const web = Number(key.match(WEB_ARCHIVE)?.[1]);
     if (Number.isSafeInteger(web)) return webNamed !== null && web < webNamed && webBuilds.indexOf(web) >= WEB_ARCHIVES;
     const tuiVersion = TUI_ARCHIVE.exec(key)?.[1];
@@ -236,16 +359,18 @@ export function doomedOf(keys: string[], feeds: Record<string, string>, webNamed
     }
     const inc = key.match(STATION_INCLUDED);
     if (inc) {
-      if (Number(inc[1]) > maxStationBuild) return false;
+      if (stationUnreadable || maxStationBuild === null || Number(inc[1]) > maxStationBuild) return false;
       return !stationIncluded.has(key);
     }
     const file = installer(key);
-    const named = file && current.get(file.group);
-    if (!file || !named || !older(file.version, named)) {
-      // (a delta to the build its feed names that the feed does not offer: made by a run before this one's)
-      return !!file && !!named && file.extra.endsWith(".delta") && file.version === named && !offered.has(key);
+    if (!file) return false;
+    if (file.extra.endsWith(".delta")) {
+      const target = deltaCurrent.get(file.group);
+      return !!target && !older(target, file.version) && !offered.has(key);
     }
-    if (file.extra.endsWith(".delta")) return true;
+    const named = current.get(file.group);
+    if (!named || !older(file.version, named)) return false;
+    if (pinned.get(file.group)?.has(file.version)) return false;
     if (file.extra === ".blockmap" || file.extra === ".sig") {
       if (!file.beta) return false;
       return versions.get(kind(file))!.indexOf(file.version) >= BETA_BLOCKMAPS;
@@ -761,7 +886,39 @@ if (import.meta.main) {
     if (!webFeed.ok && webFeed.status !== 404) throw new Error(`${WEB_FEED}: ${webFeed.status}`);
     const webNamed = webFeed.ok ? Number((await webFeed.json()).build) : null;
 
-    doomed = doomedOf(keys, feeds, webNamed, now, putAt);
+    let webDeltaBases: Set<string> | null = null;
+    try {
+      const basesRes = await api(`${objects}/${encodeObjectKey(WEB_DELTA_BASES_KEY)}`);
+      if (basesRes.status === 404) webDeltaBases = new Set();
+      else if (basesRes.ok) webDeltaBases = parseWebDeltaBases(await basesRes.text());
+      else console.warn(`release-prune: could not read ${WEB_DELTA_BASES_KEY} (HTTP ${basesRes.status}), keeping active web delta bases`);
+    } catch (error) {
+      console.warn(`release-prune: could not read ${WEB_DELTA_BASES_KEY}, keeping active web delta bases: ${error}`);
+    }
+    if (webDeltaBases !== null) {
+      try {
+        const stableWebRes = await api(`${objects}/${encodeObjectKey(WEB_RELEASE_FEED_KEY)}`);
+        if (stableWebRes.status === 404) {
+          // No stable web.json yet.
+        } else if (stableWebRes.ok) {
+          const stableBases = parseWebFeedWasmBases(await stableWebRes.text());
+          if (stableBases === null) {
+            console.warn(`release-prune: could not parse ${WEB_RELEASE_FEED_KEY}, keeping active web delta bases`);
+            webDeltaBases = null;
+          } else {
+            for (const id of stableBases) webDeltaBases.add(id);
+          }
+        } else {
+          console.warn(`release-prune: could not read ${WEB_RELEASE_FEED_KEY} (HTTP ${stableWebRes.status}), keeping active web delta bases`);
+          webDeltaBases = null;
+        }
+      } catch (error) {
+        console.warn(`release-prune: could not read ${WEB_RELEASE_FEED_KEY}, keeping active web delta bases: ${error}`);
+        webDeltaBases = null;
+      }
+    }
+
+    doomed = doomedOf(keys, feeds, webNamed, now, putAt, webDeltaBases);
     // (said each, so that what goes can be read from CI's log)
     for (const key of aheadOf(keys, feeds)) console.log(`above its feed: ${key}`);
     console.log(`${keys.length} files, ${doomed.length} old installers, deltas, blockmaps, archives, staged files, symbols and readers to delete`);

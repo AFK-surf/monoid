@@ -1,0 +1,81 @@
+import "sql"
+
+let VIEWER_MARK_BATCH : Int = 128
+let VIEWER_MARK_IDS : String = "SELECT j.key, c.id FROM json_each(?) AS j CROSS JOIN chat AS c WHERE c.station = ? AND c.thread = j.value"
+
+/// Consume one block before the next changed pin. A thread can have both listed and archived rows.
+fn ClientCore::flush_dirty_threads(self : ClientCore, station : String, dirty : Array[Int]) -> Unit {
+  if dirty.length() == 0 { return }
+  if dirty.length() == 1 {
+    self.mark_thread_rows_dirty(station, dirty[0])
+  } else {
+    let keys : Array[String] = []
+    let ids : Array[Array[String]] = []
+    for tid in dirty {
+      keys.push(tid.to_string())
+      ids.push([])
+    }
+    // The JSON position preserves first touch even if SQLite returns threads out of order.
+    let result = self.db.query_each(VIEWER_MARK_IDS, [
+      sql::SqlParam::Text("[" + keys.join(",") + "]"),
+      sql::SqlParam::Text(station),
+    ], fn(row : sql::SqlRow) -> Bool {
+      ids[row.col_int(0)].push(row.col_text(1))
+      true
+    })
+    match result {
+      sql::SqlResult::Ok(_) => {
+        for group in ids {
+          for id in group { self.mark_row_dirty(station, id) }
+        }
+      }
+      // Discard partial results. Only a failed point read needs a station refresh.
+      sql::SqlResult::Err(_) => {
+        for tid in dirty { self.mark_thread_rows_dirty(station, tid) }
+      }
+    }
+  }
+  dirty.clear()
+}
+
+fn ClientCore::flush_viewer_mark_changes(
+  self : ClientCore,
+  station : String,
+  order : Array[ViewerMarkTarget],
+  before : Map[Int, (Option[Int], Bool, Bool, Bool, Option[Int])],
+  value : (Int) -> (Option[Int], Bool, Bool, Bool, Option[Int]),
+  pins : Map[String, Option[Int64]],
+  current : Map[String, Int64],
+  prefix : String,
+) -> Unit {
+  // Keep first-touch order across threads and pins. A whole replacement
+  // may also remove keys that never occur in this payload.
+  let dirty : Array[Int] = []
+  let flush_thread = fn(tid : Int) -> Unit {
+    if before.get(tid) is Some(old) {
+      before.remove(tid)
+      if old != value(tid) {
+        dirty.push(tid)
+        if dirty.length() == VIEWER_MARK_BATCH { self.flush_dirty_threads(station, dirty) }
+      }
+    }
+  }
+  let flush_pin = fn(id : String) -> Unit {
+    if pins.get(id) is Some(old) {
+      pins.remove(id)
+      if old != current.get(prefix + id) {
+        self.flush_dirty_threads(station, dirty)
+        self.mark_row_dirty(station, id)
+      }
+    }
+  }
+  for target in order {
+    match target {
+      ViewerMarkTarget::Thread(tid) => flush_thread(tid)
+      ViewerMarkTarget::Pin(id) => flush_pin(id)
+    }
+  }
+  for tid in before.keys() { flush_thread(tid) }
+  self.flush_dirty_threads(station, dirty)
+  for id in pins.keys() { flush_pin(id) }
+}

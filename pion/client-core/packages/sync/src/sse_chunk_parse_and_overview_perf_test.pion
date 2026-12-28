@@ -1,0 +1,308 @@
+// A stream's chunk read only as making its events one needs (`prepare_sse_chunk_parsed`'s `defer_non_coalesced`):
+// what is written, heard and kept the same as a chunk read whole first; a heavy or large chunk told a slice at a time;
+// an overview written where its parts are kept making none of the projections only a database without them reads;
+// and the borrowing projection's memo found by id the same as made anew.
+
+import "base_codec"
+import "effect"
+import "outbox"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn scp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("sse_chunk_parse_and_overview_perf: " + msg)
+  }
+}
+
+/// An account's database opened as an app opens it (`open_account_db`: its station parts kept).
+fn scp_db(rt : effect::Runtime, name : String) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, name)
+  match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => (s, h.db)
+    sql::SqlResult::Err(e) => panic("open account db: " + e.message)
+  }
+}
+
+/// Every row of every table, each table's rows in a stated order.
+fn scp_dump(db : sql::Sql) -> String {
+  let out : Array[String] = []
+  let tables = match db.all("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name") {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic("tables: " + e.message)
+  }
+  for t in tables {
+    let name = sql::col_text(t, 0)
+    let rows = match db.all("SELECT * FROM \"" + name + "\"") {
+      sql::SqlResult::Ok(r) => r
+      sql::SqlResult::Err(e) => panic("dump " + name + ": " + e.message)
+    }
+    let said : Array[String] = []
+    for r in rows {
+      said.push(base_codec::json_stringify(base_codec::json_arr(r)))
+    }
+    said.sort()
+    out.push(name + ":" + said.join("\n"))
+  }
+  out.join("\n\n")
+}
+
+/// 60 events made one with none (threads, sessions, lives, a bad one, another workspace's) and 8 `screens`.
+fn scp_mixed() -> Array[wire::Event] {
+  let evs : Array[wire::Event] = []
+  let n = [0]
+  let next = fn() -> Option[String] {
+    n[0] += 1
+    Some("m." + n[0].to_string())
+  }
+  for i in 0..<30 {
+    evs.push(wire::Event::{ id: next(), name: "thread", data: "{\"id\":7,\"entries\":[{\"n\":" + (i + 4).to_string() + ",\"kind\":\"msg\",\"text\":\"m" + i.to_string() + "\"}]}" })
+    if i % 4 == 0 {
+      evs.push(wire::Event::{ id: next(), name: "screens", data: "{\"workspace\":\"ws1\",\"v\":" + i.to_string() + "}" })
+    }
+  }
+  for i in 0..<20 {
+    evs.push(wire::Event::{ id: next(), name: "session", data: "{\"key\":\"k" + (i % 3).to_string() + "\",\"rev\":" + (i + 1).to_string() + ",\"running\":true}" })
+  }
+  for i in 0..<8 {
+    evs.push(wire::Event::{ id: next(), name: "live", data: "{\"key\":\"k1\",\"type\":\"step\",\"event\":{\"kind\":\"phase\",\"phase\":\"p" + i.to_string() + "\"}}" })
+  }
+  evs.push(wire::Event::{ id: next(), name: "thread", data: "{broken" })
+  evs.push(wire::Event::{ id: next(), name: "thread", data: "{\"workspace\":\"ws2\",\"id\":9,\"entries\":[{\"n\":1,\"kind\":\"msg\",\"text\":\"x\"}]}" })
+  evs
+}
+
+/// `evs` told in slices of `slice` events, as `drain_sse_burst_k` tells them.
+fn scp_apply_sliced(ev : StationEvents, evs : Array[ParsedSseEvent], slice : Int) -> Unit {
+  let mut at = 0
+  while at < evs.length() {
+    let part : Array[ParsedSseEvent] = []
+    while part.length() < slice && at < evs.length() {
+      part.push(evs[at])
+      at += 1
+    }
+    match ev.process_sse_chunk_with_cap_parsed(part, None, already_coalesced=true) {
+      Ok(true) => ()
+      _ => panic("slice not told")
+    }
+  }
+}
+
+test "a chunk's events made one with none are read in their own slice: the same written, heard and kept" {
+  let rt = effect::Runtime::new()
+  let (s1, db1) = scp_db(rt, "scp-deferred")
+  let (s2, db2) = scp_db(rt, "scp-whole")
+  let ob1 : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let ob2 : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let ev1 = StationEvents::new("ws1", "ws1/st1", db1, ob1, SimStation::new(rt).transport())
+  let ev2 = StationEvents::new("ws1", "ws1/st1", db2, ob2, SimStation::new(rt).transport())
+  let raw = scp_mixed()
+  scp_must(raw.length() == 68, "68 events, got " + raw.length().to_string())
+  let deferred = ev1.prepare_sse_chunk_parsed(raw, defer_non_coalesced=true)
+  let at_prepare = ev1.woke.sse_json_parses
+  let whole = ev2.prepare_sse_chunk_parsed(raw)
+  scp_must(ev2.woke.sse_json_parses == 68, "read whole: every event parsed, got " + ev2.woke.sse_json_parses.to_string())
+  scp_must(at_prepare <= 2, "deferred: only the first and latest screens parsed, got " + at_prepare.to_string())
+  scp_must(deferred.length() == whole.length(), "the same events in the same places")
+  for i in 0..<whole.length() {
+    scp_must(deferred[i].ev.id == whole[i].ev.id, "the same id at " + i.to_string())
+  }
+  scp_apply_sliced(ev1, deferred, DEFAULT_EVENTS_BURST_SLICE)
+  scp_apply_sliced(ev2, whole, DEFAULT_EVENTS_BURST_SLICE)
+  scp_must(ev1.last_event_id == ev2.last_event_id && ev1.last_event_id == Some("m.68"), "heard to the last event")
+  scp_must(store::heard_read(db1, "ws1", ev1.heard_address()) == store::heard_read(db2, "ws1", ev2.heard_address()), "the same position kept")
+  scp_must(ev1.cursor.since() == ev2.cursor.since(), "the same cursor")
+  let d1 = scp_dump(db1)
+  scp_must(d1 == scp_dump(db2), "every table the same")
+  scp_must(d1.contains("m29"), "the threads were written")
+  // (a run whose latest `screens` says no id: every one read, as the latest id is looked for among them all)
+  let ev3 = StationEvents::new("ws1", "ws1/st3", db1, ob1, SimStation::new(rt).transport())
+  let no_id = [
+    wire::Event::{ id: Some("s.1"), name: "screens", data: "{\"v\":1}" },
+    wire::Event::{ id: Some("s.2"), name: "screens", data: "{\"v\":2}" },
+    wire::Event::{ id: Some("s.3"), name: "screens", data: "{\"v\":3}" },
+    wire::Event::{ id: None, name: "screens", data: "{\"v\":4}" },
+  ]
+  let p3 = ev3.prepare_sse_chunk_parsed(no_id, defer_non_coalesced=true)
+  let p4 = ev3.prepare_sse_chunk_parsed(no_id)
+  scp_must(p3.length() == p4.length(), "the same events where the latest says no id")
+  for i in 0..<p3.length() {
+    scp_must(p3[i].ev.id == p4[i].ev.id && p3[i].ev.name == p4[i].ev.name && p3[i].ev.data == p4[i].ev.data, "the same where the latest says no id at " + i.to_string())
+  }
+  // (nothing made one across a `missed` that reads)
+  let across = [
+    wire::Event::{ id: Some("x.1"), name: "screens", data: "{\"v\":1}" },
+    wire::Event::{ id: Some("x.2"), name: "screens", data: "{\"v\":2}" },
+    wire::Event::{ id: Some("x.3"), name: "missed", data: "{}" },
+    wire::Event::{ id: Some("x.4"), name: "screens", data: "{\"v\":3}" },
+    wire::Event::{ id: Some("x.5"), name: "screens", data: "{\"v\":4}" },
+    wire::Event::{ id: Some("x.6"), name: "screens", data: "{\"v\":5}" },
+  ]
+  let a1 = ev3.prepare_sse_chunk_parsed(across, defer_non_coalesced=true)
+  let a2 = ev3.prepare_sse_chunk_parsed(across)
+  scp_must(a1.length() == a2.length(), "the same events across a missed")
+  for i in 0..<a1.length() {
+    scp_must(a1[i].ev.id == a2[i].ev.id && a1[i].ev.name == a2[i].ev.name && a1[i].ev.data == a2[i].ev.data, "the same across a missed at " + i.to_string())
+  }
+  s1.dispose()
+  s2.dispose()
+}
+
+test "a heavy or large chunk is told a slice at a time, a single small event at once" {
+  let rt = effect::Runtime::new()
+  let (s, db) = scp_db(rt, "scp-slices")
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let on_chunk_box : Array[Option[(Bytes) -> Unit]] = [None]
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk_box[0] = Some(on_chunk) },
+  }
+  let ev = StationEvents::new("ws1", "ws1/st1", db, ob, tr)
+  ev.start(rt)
+  let _ = rt.run_ready()
+  let on_chunk = match on_chunk_box[0] {
+    Some(f) => f
+    None => panic("stream did not open")
+  }
+  // One small event: at once.
+  on_chunk("id: a.1\nevent: thread\ndata: {\"id\":7,\"entries\":[{\"n\":1,\"kind\":\"msg\",\"text\":\"one\"}]}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  scp_must(ev.last_event_id == Some("a.1"), "a single small event told at once")
+  // An overview and 10 more: the overview's turn first.
+  let sb = StringBuilder::new()
+  sb.write_string("id: b.0\nevent: overview\ndata: {\"name\":\"S\",\"online\":true}\n\n")
+  for i in 1..<11 {
+    sb.write_string("id: b." + i.to_string() + "\nevent: thread\ndata: {\"id\":7,\"entries\":[{\"n\":" + (i + 1).to_string() + ",\"kind\":\"msg\",\"text\":\"b\"}]}\n\n")
+  }
+  on_chunk(sb.to_string().to_bytes())
+  let _ = rt.run_ready()
+  scp_must(ev.last_event_id != Some("b.10"), "an overview with others is not told all in one turn")
+  for _ in 0..<6 {
+    rt.advance(1)
+    let _ = rt.run_ready()
+  }
+  scp_must(ev.last_event_id == Some("b.10"), "all told after the turns given away")
+  // 10 events of 4 KB each: more than a slice's text.
+  let big = StringBuilder::new()
+  let pad = StringBuilder::new()
+  for _ in 0..<4096 { pad.write_string("x") }
+  for i in 0..<10 {
+    big.write_string("id: c." + i.to_string() + "\nevent: thread\ndata: {\"id\":7,\"entries\":[{\"n\":" + (20 + i).to_string() + ",\"kind\":\"msg\",\"text\":\"" + pad.to_string() + "\"}]}\n\n")
+  }
+  on_chunk(big.to_string().to_bytes())
+  let _ = rt.run_ready()
+  scp_must(ev.last_event_id != Some("c.9"), "40 KB of events is not told in one turn")
+  for _ in 0..<6 {
+    rt.advance(1)
+    let _ = rt.run_ready()
+  }
+  scp_must(ev.last_event_id == Some("c.9"), "all told after the turns given away")
+  ev.stop()
+  let _ = rt.run_ready()
+  s.dispose()
+}
+
+fn scp_profile(i : Int, v : Int) -> String {
+  "{\"id\":\"p" + i.to_string() + "\",\"enabled\":true,\"name\":\"P" + i.to_string() + "\",\"runtime\":\"claude\",\"order\":" + i.to_string() + ",\"v\":" + v.to_string() + "}"
+}
+
+fn scp_overview(profiles : Int, bump : Int, settings : String, counts : Int) -> String {
+  let ps : Array[String] = []
+  for i in 0..<profiles {
+    ps.push(scp_profile(i, if i == bump { 2 } else { 1 }))
+  }
+  "{\"name\":\"S\",\"online\":true,\"counts\":{\"sessions\":" + counts.to_string() + "},\"settings\":" + settings + ",\"profiles\":[" + ps.join(",") + "]}"
+}
+
+/// What the last burst's overview write moved, as it is told on (`pending_overview_delta`), let go of as read.
+fn scp_delta(ev : StationEvents) -> OverviewDelta {
+  let d = match ev.pending_overview_delta {
+    Some(d) => d
+    None => panic("no overview delta")
+  }
+  ev.pending_overview_delta = None
+  d
+}
+
+test "an overview written where its parts are kept makes none of the projections only a database without them reads" {
+  let rt = effect::Runtime::new()
+  let (s, db) = scp_db(rt, "scp-overview")
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let ev = StationEvents::new("ws1", "ws1/st1", db, ob, SimStation::new(rt).transport())
+  let apply = fn(id : String, name : String, data : String) -> Unit {
+    match ev.apply_sse_batch([wire::Event::{ id: Some(id), name, data }]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(name + " " + id + ": " + e.message)
+    }
+  }
+  let dead = fn() -> Bool {
+    ev.last_profiled_overview.is_none() && ev.last_settings_overview.is_none() && ev.last_row_overview.is_none() && ev.last_connects_overview.is_none()
+  }
+  apply("o.1", "overview", scp_overview(100, -1, "{\"a\":1}", 1))
+  scp_must(db.verified_tables.contains("station_part"), "parts kept (both tables made together: `ensure_station_parts`)")
+  scp_must(dead(), "a whole overview holds none of them")
+  let d1 = scp_delta(ev)
+  scp_must(d1.profiled_changed && d1.settings_changed, "the first overview moves its parts")
+  // A profile moved.
+  apply("o.2", "overview", scp_overview(100, 7, "{\"a\":1}", 1))
+  let d2 = scp_delta(ev)
+  scp_must(d2.profiled_changed && !d2.settings_changed && !d2.connects_changed && dead(), "a profile moved: profiles alone")
+  // Only counts moved.
+  apply("o.3", "overview", scp_overview(100, 7, "{\"a\":1}", 2))
+  let d3 = scp_delta(ev)
+  scp_must(!d3.profiled_changed && !d3.settings_changed && !d3.connects_changed && !d3.borrow_changed && dead(), "counts alone move none")
+  // A profile moved by a patch, on a fresh link's memory (the patch's baseline made of the row kept).
+  let ev2 = StationEvents::new("ws1", "ws1/st1", db, ob, SimStation::new(rt).transport())
+  match ev2.apply_sse_batch([wire::Event::{ id: Some("o.4"), name: "overview-patch", data: "{\"profilesPatch\":{\"set\":[" + scp_profile(3, 5) + "]}}" }]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("patch: " + e.message)
+  }
+  let d4 = scp_delta(ev2)
+  scp_must(d4.profiled_changed && !d4.settings_changed && !d4.connects_changed, "a patch of a profile moves profiles alone")
+  scp_must(ev2.last_profiled_overview.is_none() && ev2.last_settings_overview.is_none() && ev2.last_row_overview.is_none() && ev2.last_connects_overview.is_none(), "a patch's baseline holds none of them")
+  scp_must(ev2.last_borrow_overview.is_some() && ev2.last_model_overview.is_some(), "what is read is still held")
+  s.dispose()
+}
+
+test "the borrowing projection's memo, found by id where a profile moved place, answers as made anew" {
+  let made : Array[base_codec::Json] = []
+  for i in 0..<120 {
+    match base_codec::json_parse("{\"id\":\"p" + i.to_string() + "\",\"enabled\":true,\"order\":" + (i * 7 % 120).to_string() + ",\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":" + (i % 3 * 50).to_string() + "}]}}") {
+      base_codec::JsonParseResult::Ok(j) => made.push(j)
+      base_codec::JsonParseResult::Err(_) => panic("profile")
+    }
+  }
+  let mut memo : Option[BorrowMemo] = None
+  let mut seed = 17
+  for round in 0..<40 {
+    // 100 of the 120, a window moving each round, some made anew (not the same object)
+    let ps : Array[base_codec::Json] = []
+    for k in 0..<100 {
+      let i = (k + round * 3) % 120
+      if (k + round) % 11 == 0 {
+        match base_codec::json_parse(base_codec::json_stringify(made[i])) {
+          base_codec::JsonParseResult::Ok(j) => ps.push(j)
+          base_codec::JsonParseResult::Err(_) => panic("copy")
+        }
+      } else {
+        ps.push(made[i])
+      }
+    }
+    // shuffled
+    for k in 0..<ps.length() {
+      seed = (seed * 1103515245 + 12345) % 2147483647
+      if seed < 0 { seed = -seed }
+      let j = seed % ps.length()
+      let t = ps[k]
+      ps[k] = ps[j]
+      ps[j] = t
+    }
+    let raw = base_codec::json_obj([("sharing", base_codec::json_bool(true)), ("profiles", base_codec::json_arr(ps))])
+    let (got, next) = project_borrow_overview_memo(raw, memo)
+    memo = next
+    scp_must(base_codec::json_stringify(got) == base_codec::json_stringify(project_borrow_overview(raw)), "round " + round.to_string() + " the same as made anew")
+  }
+}

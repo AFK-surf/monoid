@@ -118,7 +118,7 @@ fn stories_controls(_tips : sf::TipLayer) -> Array[Story] {
       let field = ui::Field::new()
       let current = signals::signal(0)
       let closed = kept("")
-      let people = ["林小满", "左子健", "陈一帆", "王可", "李明远"]
+      let people = ["林小满", "周知远", "陈一帆", "王可", "李明远"]
       let typed = fn() { utf16::trim(field.text(), chars=" ") }
       let found = fn() {
         let q = typed()

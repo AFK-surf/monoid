@@ -45,13 +45,13 @@ test "4H-16b profilesOverview: of a station's own overview, its plans read of it
   let st1 = ChStation::new()
   let core = ch_core(rt, st1)
   let fable = "{\"label\":\"每周 · Fable\",\"scope\":\"Fable\",\"usedPercent\":50,\"minutes\":10080,\"kind\":\"weekly\"}"
-  let gemini = "{\"label\":\"每周 · Gemini\",\"scope\":\"gemini\",\"usedPercent\":99,\"resetsAt\":" + (1000000L + 160L * 3600000L).to_string() + ",\"minutes\":10080,\"kind\":\"weekly\"},{\"label\":\"每周 · Claude / GPT\",\"scope\":\"3p\",\"usedPercent\":10,\"minutes\":10080}"
+  let gemini = "{\"label\":\"每周 · Gemini\",\"scope\":\"gemini\",\"usedPercent\":100,\"resetsAt\":" + (1000000L + 160L * 3600000L).to_string() + ",\"minutes\":10080,\"kind\":\"weekly\"},{\"label\":\"每周 · Claude / GPT\",\"scope\":\"3p\",\"usedPercent\":10,\"minutes\":10080}"
   ch_overview(core, "st1", "{\"profiles\":[" +
-    po_raw("a", "claude", "check", "max_20x", 99, fable) + "," +
-    po_raw("b", "claude", "check", "max_20x", 99, "") + "," +
-    po_raw("c", "claude", "quota", "pro", 99, "") + "," +
-    po_raw("g1", "agy", "check", "ultra", 99, gemini) + "," +
-    po_raw("g2", "agy", "quota", "ultra", 99, gemini) + "]}")
+    po_raw("a", "claude", "check", "max_20x", 100, fable) + "," +
+    po_raw("b", "claude", "check", "max_20x", 100, "") + "," +
+    po_raw("c", "claude", "quota", "pro", 100, "") + "," +
+    po_raw("g1", "agy", "check", "ultra", 100, gemini) + "," +
+    po_raw("g2", "agy", "quota", "ultra", 100, gemini) + "]}")
   let v = ch_topic(core, 1, "{\"topic\":\"profilesOverview\",\"scope\":\"" + CH_WS + "\"}")
   let s = base_codec::json_stringify(v)
   let pools = match base_codec::json_get(v, "pools") { Some(base_codec::Json::Arr(xs)) => xs; _ => panic("no pools: " + s) }
@@ -60,7 +60,8 @@ test "4H-16b profilesOverview: of a station's own overview, its plans read of it
     titles.push(ch_s(p, "title"))
   }
   ch_must(titles.join(",") == "Claude,Fable,Gemini", "Fable of a scoped week, Gemini of an Antigravity account's: " + titles.join(","))
-  // (the plans named of the checks and quotas: two Max 20x weigh as their plan, the shortage said in it)
+  // (the plans named of the checks and quotas: two Max 20x weigh as their plan, the shortage of their spent weeks said
+  // in it: with no hour of theirs on record, only a week spent says one)
   ch_must(base_codec::json_stringify(pools[0]).contains("\"neededPlan\":\"Max 20x\""), "Claude's plan: " + base_codec::json_stringify(pools[0]))
   ch_must(base_codec::json_stringify(pools[2]).contains("\"neededPlan\":\"Ultra\""), "Gemini's plan: " + base_codec::json_stringify(pools[2]))
   // the profiles' own list says the plans too

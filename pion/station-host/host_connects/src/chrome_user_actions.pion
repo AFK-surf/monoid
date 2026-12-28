@@ -14,11 +14,11 @@ pub fn is_browser_screen_action(path : String) -> Bool {
 }
 
 fn with_chrome_tab[T](w : World, addr : String, stop : host_runtime::CancelToken, tab : String, use : (Int64,Int,String) -> Result[T,String]) -> Result[T,String] {
-  let conn = hc_ws_connect(addr.as_cstr(),5000)
+  let conn = unsafe { hc_ws_connect(addr.as_cstr(),5000) }
   let _ = addr.length()
   if conn == 0L { return Err("the browser's DevTools did not answer") }
   let wake = host_runtime::subscribe(stop)
-  if wake < 0 { hc_ws_close(conn); return Err("the browser is stopping") }
+  if wake < 0 { unsafe { hc_ws_close(conn) }; return Err("the browser is stopping") }
   let result = match chrome_cdp_exchange(conn,wake,"Target.attachToTarget",base_codec::json_obj([input_word("targetId",tab),("flatten",base_codec::json_bool(true))])) {
     Ok(doc) => match station_common::json_str_field(doc,"sessionId") {
       Some(id) => use(conn,wake,id)
@@ -27,7 +27,7 @@ fn with_chrome_tab[T](w : World, addr : String, stop : host_runtime::CancelToken
     Err(e) => Err(e)
   }
   host_runtime::unsubscribe(w,stop,wake)
-  hc_ws_close(conn)
+  unsafe { hc_ws_close(conn) }
   result
 }
 
@@ -43,6 +43,8 @@ fn ChromeHost::wake_user(self : ChromeHost, w : World, s : Scope, tab : UserBrow
   }
   if current.popup { return Err("This tab is closed.") }
   let id = chrome_user_target(w,p,current.url)?
+  self.drop_strikes(current.id)
+  self.retire_tab_binding(current.id)
   let live = UserBrowserTab::{ ..current, target:id }
   self.put_user(live)?
   Ok((p,live))
@@ -67,10 +69,16 @@ fn ChromeHost::apply_user(self : ChromeHost, w : World, s : Scope, tab : UserBro
         let _ = chrome_cdp_call(w,p,"Target.closeTarget",base_codec::json_obj([input_word("targetId",tab.target)]))
       }
     }
+    self.drop_strikes(tab.id)
+    self.retire_tab_binding(tab.id)
     if action == "close" || tab.popup {
-      let _ = self.users.tabs.lock().remove(tab.id)
-      self.users.tabs.unlock()
-    } else { self.users.put(UserBrowserTab::{ ..tab,target:"" }) }
+      self.users.tabs.with_lock(fn(rows) { let _ = rows.remove(tab.id) })
+      let _ = self.views.end_gone("browser:"+tab.id)
+      self.views.forget_screen("browser:"+tab.id)
+    } else {
+      self.users.put(UserBrowserTab::{ ..tab,target:"" })
+      let _ = self.views.change_view("browser:"+tab.id,"","end","")
+    }
     return if tab.popup { Ok(()) } else { self.users.save(self.data) }
   }
   let (p,active) = self.wake_user(w,s,tab)?

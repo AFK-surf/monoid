@@ -155,7 +155,7 @@ final class FrameEncoder {
     let clamped = min(FrameEncoder.maxBitrate, max(FrameEncoder.minBitrate, bits))
     bitrate = clamped
     if let s = session {
-      Self.applyRate(s, clamped)
+      Self.applyRate(s, clamped, width: sessionSize.0, height: sessionSize.1)
     }
   }
 
@@ -231,22 +231,22 @@ final class FrameEncoder {
     return buffer
   }
 
-  /// Adaptive max QP by target bitrate (aligned with Track 3): crisp text on healthy links,
-  /// relaxes QP ceiling on weak links (< 1.5 Mbps) so VideoToolbox stays within target bitrate.
-  static func maxQP(for bits: Int) -> Int {
-    if bits >= 3_000_000 { return 38 }
-    if bits >= 1_500_000 { return 42 }
-    return 48
+  /// Adaptive max QP by pixel density (`bits / (width * height)`): shared with `ScreenView.maxQP` so high-res
+  /// low-bitrate streams do not overshoot target bitrate while 1080p stays crisp.
+  static func maxQP(for bits: Int, width: Int, height: Int) -> Int {
+    ScreenView.maxQP(for: bits, width: width, height: height)
   }
 
-  private static func applyRate(_ session: VTCompressionSession, _ bits: Int) {
+  private static func applyRate(_ session: VTCompressionSession, _ bits: Int, width: Int, height: Int) {
     VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bits as CFTypeRef)
     // Tight VBV: DataRateLimits = [bytesAllowedInWindow, windowSeconds].
     let bytesInWindow = max(16_384.0, (Double(bits) / 8.0) * ratePeak * vbvWindowSec)
     let limits = [NSNumber(value: bytesInWindow), NSNumber(value: vbvWindowSec)] as CFArray
     VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: limits)
     if #available(macOS 13.0, *) {
-      VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxAllowedFrameQP, value: maxQP(for: bits) as CFTypeRef)
+      VTSessionSetProperty(
+        session, key: kVTCompressionPropertyKey_MaxAllowedFrameQP,
+        value: maxQP(for: bits, width: width, height: height) as CFTypeRef)
     }
   }
 
@@ -292,7 +292,7 @@ final class FrameEncoder {
       _ = set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse!)
       _ = set(kVTCompressionPropertyKey_MaxFrameDelayCount, 0)
       for p in profiles where set(kVTCompressionPropertyKey_ProfileLevel, p) == noErr { break }
-      Self.applyRate(made, bitrate)
+      Self.applyRate(made, bitrate, width: width, height: height)
       _ = set(kVTCompressionPropertyKey_ExpectedFrameRate, fps)
       // Explicit large GOP (~1h / 999999 frames): on Apple Silicon VideoToolbox, leaving these unset or 0
       // falls back to a 0.5-2s automatic IDR interval; explicit large values yield true on-demand keyframes.

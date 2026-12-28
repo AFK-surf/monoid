@@ -1,0 +1,26 @@
+import "base_codec"
+import "sql_db"
+
+// A turn of the station's own (a wait over, a nudge, a run changed) whose process never took its prompt, waiting to be
+// tried again: no message holds its words, so they are kept for that try (sessions_actors `queued_retry`).
+struct KeptStart {
+  turn : String
+  kind : String
+  prompt : String
+}
+
+fn keep_start(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Unit {
+  if !run.opening || run.pending.is_some() || run.compact || run.prompt == "" { return }
+  match db.first("SELECT kind FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
+    Ok(Some(r)) => owner.failover.turn_ends.starts.set(key, KeptStart::{ turn: run.turn, kind: text_column(r, "kind"), prompt: run.prompt })
+    _ => ()
+  }
+}
+
+// What the try after turn `turn` of `key` is given, once; None: that turn took its prompt, and is gone on with.
+fn take_kept_start(owner : TurnOwner, key : String, turn : String) -> Option[KeptStart] {
+  match owner.failover.turn_ends.starts.get(key) {
+    Some(k) => { let _ = owner.failover.turn_ends.starts.remove(key); if k.turn == turn { Some(k) } else { None } }
+    None => None
+  }
+}

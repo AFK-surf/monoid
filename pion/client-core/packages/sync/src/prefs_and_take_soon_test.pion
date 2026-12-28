@@ -1,0 +1,238 @@
+// What a person sets (`prefs.set`, `keys.set`, a page's patches of the prefs) and a draft taken to send
+// (`composer.take`) write in the account's deferred batch (`in_soon_tx`), on real SQLite (`sqlite_shell`): nothing
+// committed in the call, read at once on the core's own handle, durable once the batch commits (`flush_soon`, its
+// deadline); the device's own record refused (`on_prefs_saved`) writes nothing; a taken draft is restored at once, and
+// a batch lost before it commits never brings the taken draft back. Then the same on a WAL file on disk (`WciShell`)
+// as it was (each a bare commit) and as it is, `synchronous` FULL and NORMAL, one `PTS` line each.
+// Run five calls per case by default. Set PREFS_TAKE_SOON_BENCH=1 for 100 calls.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn pts_prefs_set(core : ClientCore, id : Int, hint : String) -> String {
+  match core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"prefs.set\",\"params\":{\"archiveHint\":\"" + hint + "\"}}") {
+    Some((txt, _)) => txt
+    None => ""
+  }
+}
+
+fn pts_hint(doc : base_codec::Json) -> String {
+  proto_str(doc, "archiveHint").unwrap_or("")
+}
+
+/// The `prefs` account document another connection reads of the disk: its `archiveHint`.
+fn pts_disk_hint(r : FstRig) -> String {
+  let other = prb_open(r.s, r.name)
+  let raw = match store::get_account_doc(other, "prefs") {
+    sql::SqlResult::Ok(Some(raw)) => raw
+    sql::SqlResult::Ok(None) => "{}"
+    sql::SqlResult::Err(e) => panic("prefs take soon: disk read: " + e.message)
+  }
+  other.close()
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => pts_hint(j)
+    base_codec::JsonParseResult::Err(_) => panic("prefs take soon: prefs not JSON: " + raw)
+  }
+}
+
+fn pts_prefs_get(core : ClientCore, id : Int) -> base_codec::Json {
+  let raw = match core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"prefs.get\",\"params\":{}}") {
+    Some((txt, _)) => txt
+    None => ""
+  }
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "ok") {
+      Some(v) => v
+      None => panic("prefs take soon: prefs.get refused: " + raw)
+    }
+    base_codec::JsonParseResult::Err(_) => panic("prefs take soon: prefs.get: " + raw)
+  }
+}
+
+test "prefs.set in the deferred batch: no commit, read at once, durable as the batch commits" {
+  let r = fst_rig("pts-prefs")
+  let core = r.core
+  let from = r.s.ran.length()
+  let commits_before = core.db.soon_commit_count()
+  let said = pts_prefs_set(core, 10, "off")
+  fst_must(said.contains("\"ok\""), "prefs.set answered: " + said)
+  fst_must(core.db.has_soon_open(), "the batch open")
+  fst_must(fst_commits(r.s, from, false) == 0 && core.db.soon_commit_count() == commits_before, "prefs.set: no commit")
+  fst_must(pts_hint(pts_prefs_get(core, 11)) == "off", "prefs.get reads it at once")
+  match store::get_device_prefs(core.db) {
+    sql::SqlResult::Ok(p) => fst_must(pts_hint(p) == "off", "the core's handle reads it at once")
+    sql::SqlResult::Err(e) => panic("prefs take soon: get_device_prefs: " + e.message)
+  }
+  // (its deadline: `HISTORY_FLUSH_MS` after the write, committed on the owner's turn)
+  r.rt.advance(HISTORY_FLUSH_MS)
+  let _ = r.rt.run_ready()
+  fst_ok(core.db.flush_due_soon(), "due")
+  fst_must(!core.db.has_soon_open() && core.db.soon_commit_count() == commits_before + 1L, "one commit, by its deadline")
+  fst_must(pts_disk_hint(r) == "off", "durable: " + pts_disk_hint(r))
+  // (a second `prefs.set`, committed by an explicit flush)
+  let _ = pts_prefs_set(core, 12, "done")
+  fst_must(core.db.has_soon_open(), "the second in a batch")
+  fst_ok(core.db.flush_soon(), "flush")
+  fst_must(pts_disk_hint(r) == "done", "durable after flush: " + pts_disk_hint(r))
+  r.s.dispose()
+}
+
+test "prefs.set refused by the device's own record: storage_error, nothing written" {
+  let r = fst_rig("pts-refused")
+  let core = r.core
+  let _ = pts_prefs_set(core, 10, "off")
+  fst_ok(core.db.flush_soon(), "settle")
+  core.set_on_prefs_saved(fn(_ : base_codec::Json) -> Result[Unit, String] { Err("device prefs refused") })
+  let from = r.s.ran.length()
+  let said = pts_prefs_set(core, 11, "reviewed")
+  fst_must(said.contains("storage_error"), "refused: " + said)
+  fst_must(!core.db.has_soon_open(), "no batch opened")
+  for i in from..<r.s.ran.length() {
+    fst_must(!fst_write_head(r.s.ran[i]), "nothing written: " + r.s.ran[i])
+  }
+  match store::get_device_prefs(core.db) {
+    sql::SqlResult::Ok(p) => fst_must(pts_hint(p) == "off", "the core's handle reads the old value")
+    sql::SqlResult::Err(e) => panic("prefs take soon: get_device_prefs: " + e.message)
+  }
+  fst_must(pts_disk_hint(r) == "off", "the disk keeps the old value")
+  r.s.dispose()
+}
+
+fn pts_take(core : ClientCore, id : Int, chat : String) -> String {
+  match core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"composer.take\",\"params\":{\"key\":\"" + cts_key(chat) + "\"}}") {
+    Some((txt, _)) => txt
+    None => ""
+  }
+}
+
+test "composer.take in the deferred batch: cleared at once, restored, no commit" {
+  let r = fst_rig("pts-take")
+  let core = r.core
+  let _ = cts_text(core, 10, "k8", "to send")
+  fst_ok(core.db.flush_soon(), "the draft durable")
+  fst_must(cts_disk(r, "k8") == "to send", "on disk before")
+  let from = r.s.ran.length()
+  let commits_before = core.db.soon_commit_count()
+  let said = pts_take(core, 11, "k8")
+  fst_must(said.contains("to send"), "taken: " + said)
+  fst_must(core.db.has_soon_open(), "the batch open")
+  fst_must(fst_commits(r.s, from, false) == 0 && core.db.soon_commit_count() == commits_before, "take: no commit")
+  fst_must(cts_draft_text(core.db, "k8") == "", "cleared at once on the core's handle")
+  match core.composers.try_state_for(cts_key("k8")) {
+    Some(s) => fst_must(s.text == "" && s.taken.is_some(), "the composer shows it cleared, the taken draft held")
+    None => panic("prefs take soon: no state")
+  }
+  // (the send failed: restored, as `composer.restore` does)
+  match core.handle_wire("{\"id\":12,\"call\":\"composer.restore\",\"params\":{\"key\":\"" + cts_key("k8") + "\"}}") {
+    Some((txt, _)) => fst_must(txt.contains("\"back\":true"), "restored: " + txt)
+    None => panic("prefs take soon: restore not answered")
+  }
+  fst_must(cts_draft_text(core.db, "k8") == "to send", "restored at once")
+  fst_ok(core.db.flush_soon(), "flush")
+  fst_must(cts_disk(r, "k8") == "to send", "restored durable: " + cts_disk(r, "k8"))
+  // (taken again, committed with the batch)
+  let _ = pts_take(core, 13, "k8")
+  fst_ok(core.db.flush_soon(), "flush")
+  fst_must(cts_disk(r, "k8") == "", "taken durable: " + cts_disk(r, "k8"))
+  r.s.dispose()
+}
+
+test "composer.take in a batch lost before it commits: saved again, the taken draft never back" {
+  let r = fst_rig("pts-take-lost")
+  let core = r.core
+  let _ = cts_text(core, 10, "k8", "sent once")
+  fst_ok(core.db.flush_soon(), "the draft durable")
+  let _ = pts_take(core, 11, "k8")
+  fst_must(core.db.has_soon_open() && core.composers.draft_soon.length() == 1, "the clear held in the batch")
+  let noop = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }
+  let lost = core.db.in_soon_tx(noop, fn(b : sql::Burst) -> sql::SqlResult[Int] { b.run("INSERT INTO no_such_table (k) VALUES (1)") })
+  fst_must(lost is sql::SqlResult::Err(_) && !core.db.has_soon_open(), "the batch rolled back")
+  fst_must(cts_draft_text(core.db, "k8") == "sent once", "the rollback put the old row back on disk")
+  core.composers.draft_soon_settle()
+  core.composers.flush_draft_saves()
+  fst_must(core.composers.draft_saves.length() == 0 && core.composers.draft_soon.length() == 0, "nothing left pending")
+  fst_must(cts_draft_text(core.db, "k8") == "", "cleared again")
+  fst_ok(core.db.flush_soon(), "flush")
+  fst_must(cts_disk(r, "k8") == "", "a new connection reads no draft: " + cts_disk(r, "k8"))
+  r.s.dispose()
+}
+
+let PTS_OPS : Int = 100
+
+fn pts_sorted(xs : Array[Int64]) -> Array[Int64] {
+  let out : Array[Int64] = []
+  for x in xs {
+    let mut i = out.length()
+    out.push(x)
+    while i > 0 && out[i - 1] > x {
+      out[i] = out[i - 1]
+      i -= 1
+    }
+    out[i] = x
+  }
+  out
+}
+
+/// `ops` of one kind (`take`, else a prefs write) on a WAL file on disk, at `sync`: the commits the calls made
+/// themselves, the median and p90 µs of a call, and the µs of the one commit after them.
+fn pts_run(take : Bool, soon : Bool, sync : String, ops : Int) -> (Int, Int64, Int64, Int64) {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let s = wci_shell(rt)
+  let core = fsb_core(rt, s, "acct-pts-" + (if take { "take" } else { "prefs" }) + "-" + (if soon { "soon" } else { "bare" }) + "-" + sync)
+  let _ = core.db.exec("PRAGMA synchronous = " + sync)
+  let _ = core.db.flush_soon()
+  // (as it was: a draft taken a bare write, its edits before it in the batch)
+  if !soon {
+    core.composers.soon = None
+  }
+  let key = core.composers.alias_keys(cts_key("k8"))[0]
+  let hints = ["off", "done", "reviewed"]
+  let took : Array[Int64] = []
+  let mut commits = 0
+  for i in 0..<ops {
+    if take {
+      let _ = core.composers.text(key, "message " + i.to_string(), soon=Some(rt))
+    }
+    let from = s.ran.length()
+    let open = core.db.has_soon_open()
+    let batches = core.db.soon_commit_count()
+    let t0 = clock_monotonic_us()
+    if take {
+      let _ = if soon { core.composers.take(key, soon=Some(rt)) } else { core.composers.take(key) }
+    } else {
+      let next = match core.current_prefs_doc() {
+        sql::SqlResult::Ok(p) => j_set_field(p, "archiveHint", base_codec::json_str(hints[i % 3]))
+        sql::SqlResult::Err(e) => panic("prefs take soon bench: prefs: " + e.message)
+      }
+      let _ = core.commit_prefs_doc(next, defer_commit=soon)
+    }
+    took.push(clock_monotonic_us() - t0)
+    commits += fsb_commits(s.ran, from, open) + (core.db.soon_commit_count() - batches).to_int()
+  }
+  let t1 = clock_monotonic_us()
+  let _ = core.db.flush_soon()
+  let after = clock_monotonic_us() - t1
+  s.dispose()
+  let sorted = pts_sorted(took)
+  (commits, sorted[sorted.length() / 2], sorted[sorted.length() * 9 / 10], after)
+}
+
+test "prefs and take soon bench: on a WAL file, bare commits against the deferred batch" {
+  let ops = if fsb_on("PREFS_TAKE_SOON_BENCH") { PTS_OPS } else { 5 }
+  for sync in ["FULL", "NORMAL"] {
+    for take in [false, true] {
+      for soon in [false, true] {
+        let (commits, p50, p90, after) = pts_run(take, soon, sync, ops)
+        fsb_say("PTS op=" + (if take { "composer.take" } else { "prefs" }) + " mode=" + (if soon { "soon" } else { "bare" }) + " sync=" + sync + " ops=" + ops.to_string() + " fg_commits=" + commits.to_string() + " p50_us=" + p50.to_string() + " p90_us=" + p90.to_string() + " flush_us=" + after.to_string())
+        if soon {
+          fst_must(commits == 0, "deferred: no commit in the calls, got " + commits.to_string())
+        } else {
+          fst_must(commits >= ops, "bare: a commit each, got " + commits.to_string())
+        }
+      }
+    }
+  }
+}

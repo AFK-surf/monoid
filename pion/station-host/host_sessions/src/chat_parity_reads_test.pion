@@ -4,8 +4,10 @@ import "builders_requested"
 import "readops_core"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
-test "parity(chat-list-recent-bounded & index-reader): recentChatList workspace rules, ordering, prepared index agreement, and Turkish case-folding search" {
+test "parity(chat-list-recent-bounded & index-reader): recentChatList workspace rules, ordering, prepared index agreement, and Turkish case-folding search" (w : World) {
+  host_shim::set_world(w)
   let db = conv_db()
   mk_sess(db, "agent", "ember", 1L, sc="all", ws=Some("here"))
   mk_sess(db, "other", "ember", 1L, sc="all", ws=Some("elsewhere"))
@@ -87,7 +89,8 @@ test "parity(chat-list-recent-bounded & index-reader): recentChatList workspace 
   db.close()
 }
 
-test "parity(chat-list-search-bounded): searchChatList limits results across 250 chats and EXPLAIN QUERY PLAN uses entries PK + entries_edits" {
+test "parity(chat-list-search-bounded): searchChatList limits results across 250 chats and EXPLAIN QUERY PLAN uses entries PK + entries_edits" (w : World) {
+  host_shim::set_world(w)
   let db = conv_db()
   mk_sess(db, "agent", "ember", 1L, sc="all")
   for n in 0..<250 {
@@ -124,7 +127,8 @@ test "parity(chat-list-search-bounded): searchChatList limits results across 250
   db.close()
 }
 
-test "parity(chat-list-unread-bounded): threadList skips unread count while preserving lastMessage, people, and conversation order" {
+test "parity(chat-list-unread-bounded): threadList skips unread count while preserving lastMessage, people, and conversation order" (w : World) {
+  host_shim::set_world(w)
   let db = conv_db()
   mk_sess(db, "agent", "chat", 1L, sc="all")
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'chat','CHAT','the-chat','The chat',1),(2,'slack:T','C','1.0',NULL,2)", []).is_ok(), "threads")
@@ -173,11 +177,12 @@ test "parity(chat-list-unread-bounded): threadList skips unread count while pres
       }
     }
   }
-  debug_assert(found_t1_unread == 200.0, "normal threads view retains exact unread=200, got " + found_t1_unread.to_string())
+  debug_assert(found_t1_unread == 100.0, "normal threads view caps unread at 100, got " + found_t1_unread.to_string())
   db.close()
 }
 
-test "parity(chat-row-scope-read): scoped chatRows, chatMarks, and openJobs isolate to requested sessions/threads across 200 unrelated rows" {
+test "parity(chat-row-scope-read): scoped chatRows, chatMarks, and openJobs isolate to requested sessions/threads across 200 unrelated rows" (w : World) {
+  host_shim::set_world(w)
   let db = conv_db()
   mk_sess(db, "k", "chat", 1L, sc="all")
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','CHAT','1.1','Target',1,'k')", []).is_ok(), "t1")

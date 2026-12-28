@@ -1,0 +1,7 @@
+test "home generation reads combine the disk and memory without publishing the projection" {
+  let data = "test:projected-home-generation"
+  let _ = note_in_mem_home_ws(data, "first", 14L)
+  debug_assert(merged_home_gen(data, 10L) == 14L, "memory is newer")
+  debug_assert(merged_home_gen(data, 22L) == 22L, "disk is newer")
+  debug_assert(merged_home_gen(data, 0L) == 14L, "read did not publish")
+}

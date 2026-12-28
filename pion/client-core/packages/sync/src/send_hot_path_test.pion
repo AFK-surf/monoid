@@ -1,0 +1,201 @@
+// Hot-path verification for RC1 (single WAL commit + single thread_after on immediate send)
+// and RC2 (single-call chat/thread read reuse across chat.send, decision.answer, decision.reply).
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn shp_count_sql(ran : Array[String], needle : String) -> Int {
+  let mut n = 0
+  for q in ran {
+    if q.contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn shp_outbox_json(db : sql::Sql, st : String, th : Int) -> String {
+  match store::get_outbox(db, st, th) {
+    sql::SqlResult::Ok(Some(row)) => row.json
+    _ => ""
+  }
+}
+
+fn shp_setup(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, station : ChStation) -> (ClientCore, String) {
+  seed_empty_account(s, name)
+  let h = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("shp open: " + e.message)
+  }
+  let st = ch_st("st1")
+  let core = ch_core_db(rt, station, h.db)
+  core.attach_station_transport(st, station.transport(), workspace=CH_WS)
+  core.note_station_link(st, ConnectionState::Connected)
+  core.set_online(true)
+  let _ = ch_ok(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let _ = ch_ok(core, 2, "workspaceSettings.set", "{\"workspace\":\"" + CH_WS + "\",\"agyFileInput\":true}")
+  let _ = rt.run_ready()
+  (core, st)
+}
+
+fn shp_seed_chat(core : ClientCore, st : String, id : String, session : String, th : Int, runtime : String, with_card : Bool, archived : Int) -> Unit {
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("station_events") }
+  let card_part = if with_card {
+    ",\"card\":{\"seq\":5,\"card\":{\"type\":\"options\",\"question\":\"Ship?\",\"options\":[{\"id\":\"yes\",\"label\":\"Yes\"}]},\"message\":{\"text\":\"Ship?\",\"authorName\":\"agent\",\"ts\":\"100\"}}"
+  } else {
+    ""
+  }
+  let row_str = "{\"id\":\"" + id + "\",\"session\":\"" + session + "\",\"thread\":" + th.to_string() +
+  ",\"title\":\"HotPath\",\"runtime\":\"" + runtime + "\",\"unread\":1,\"archived\":" +
+  (if archived != 0 { "true" } else { "false" }) +
+  ",\"agents\":[{\"key\":\"" + session + "\",\"runtime\":\"" + runtime + "\"}]" + card_part + "}"
+  let row = match base_codec::json_parse(row_str) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("row json") }
+  if archived == 0 {
+    ch_must(ev.apply_snapshot(base_codec::json_arr([row])) is sql::SqlResult::Ok(_), "snapshot")
+  } else {
+    let _ = pcb_ok(core.db.run(
+      "INSERT OR REPLACE INTO chat (station, archived, id, session, thread, ord, json, unread) VALUES (?, 1, ?, ?, ?, 1, ?, 0)",
+      params=[base_codec::json_str(st), base_codec::json_str(id), base_codec::json_str(session), base_codec::json_int(th), base_codec::json_str(row_str)],
+    ))
+  }
+  let th_str = "{\"id\":" + th.to_string() + ",\"surface\":\"ember\",\"title\":\"HotPath\",\"home\":\"" + session +
+  "\",\"last\":5,\"read\":4,\"sessions\":[{\"session\":\"" + session + "\"}]}"
+  let th_j = match base_codec::json_parse(th_str) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("thread json") }
+  ch_must(ev.put_thread_one(th_j), "put_thread_one")
+}
+
+test "send hot path: chat.send, decision.answer and decision.reply do 1 get_thread, 1 outbox COMMIT, 0 self session reread" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let station = ChStation::new()
+  let (core, st) = shp_setup(rt, s, "shp-online", station)
+  shp_seed_chat(core, st, "c-7", "chat:c-7", 7, "claude", true, 0)
+  let _ = rt.run_ready()
+
+  // 1. Online chat.send
+  s.ran.clear()
+  let res1 = ch_ok(core, 10, "chat.send", "{\"station\":\"" + st + "\",\"thread\":7,\"text\":\"hello\",\"clientKey\":\"ck-send-1\"}")
+  ch_must(j_str(res1, "id") == "ck-send-1", "chat.send ok")
+  let get_th_1 = shp_count_sql(s.ran, "FROM thread WHERE")
+  let put_ob_1 = shp_count_sql(s.ran, "INSERT OR REPLACE INTO outbox")
+  let self_sess_1 = shp_count_sql(s.ran, "WHERE station = ? AND session = ?")
+  let chat_th_1 = shp_count_sql(s.ran, "SELECT station, archived, id, json, unread FROM chat")
+  ch_must(get_th_1 == 1, "chat.send get_thread must be 1, got " + get_th_1.to_string())
+  ch_must(put_ob_1 == 1, "chat.send outbox write must be 1, got " + put_ob_1.to_string())
+  ch_must(self_sess_1 == 0, "chat.send must not reread own session, got " + self_sess_1.to_string())
+  ch_must(chat_th_1 == 1, "chat.send full chat-row read must be 1, got " + chat_th_1.to_string())
+  let ob1 = shp_outbox_json(core.db, st, 7)
+  ch_must(ob1.contains("\"queued\":false"), "immediate send persists queued:false: " + ob1)
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/threads/7/messages") == 1, "HTTP POST sent")
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":6,\"clientKey\":\"ck-send-1\"}")
+  let _ = rt.run_ready()
+
+  // 2. Online decision.answer
+  s.ran.clear()
+  let res2 = ch_ok(core, 11, "decision.answer", "{\"station\":\"" + st + "\",\"thread\":7,\"seq\":5,\"option\":\"Yes\",\"idem\":\"ck-ans-1\"}")
+  ch_must(j_str(res2, "action") == "reply", "decision.answer ok")
+  let get_th_2 = shp_count_sql(s.ran, "FROM thread WHERE")
+  let put_ob_2 = shp_count_sql(s.ran, "INSERT OR REPLACE INTO outbox")
+  let self_sess_2 = shp_count_sql(s.ran, "WHERE station = ? AND session = ?")
+  let chat_th_2 = shp_count_sql(s.ran, "SELECT station, archived, id, json, unread FROM chat")
+  ch_must(get_th_2 == 1, "decision.answer get_thread must be 1, got " + get_th_2.to_string())
+  ch_must(put_ob_2 == 1, "decision.answer outbox write must be 1, got " + put_ob_2.to_string())
+  ch_must(self_sess_2 == 0, "decision.answer must not reread own session, got " + self_sess_2.to_string())
+  ch_must(chat_th_2 == 1, "decision.answer full chat-row read must be 1, got " + chat_th_2.to_string())
+  let ob2 = shp_outbox_json(core.db, st, 7)
+  ch_must(ob2.contains("\"queued\":false"), "immediate answer persists queued:false: " + ob2)
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/threads/7/messages") == 2, "HTTP POST sent for answer")
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":7,\"clientKey\":\"ck-ans-1\"}")
+  let _ = rt.run_ready()
+
+  // 3. Online decision.reply
+  s.ran.clear()
+  let res3 = ch_ok(core, 12, "decision.reply", "{\"station\":\"" + st + "\",\"thread\":7,\"seq\":5,\"text\":\"Looks good\"}")
+  ch_must(j_str(res3, "clientKey").starts_with("reply-7-5-"), "decision.reply ok")
+  let get_th_3 = shp_count_sql(s.ran, "FROM thread WHERE")
+  let put_ob_3 = shp_count_sql(s.ran, "INSERT OR REPLACE INTO outbox")
+  let self_sess_3 = shp_count_sql(s.ran, "WHERE station = ? AND session = ?")
+  let chat_th_3 = shp_count_sql(s.ran, "SELECT station, archived, id, json, unread FROM chat")
+  ch_must(get_th_3 == 1, "decision.reply get_thread must be 1, got " + get_th_3.to_string())
+  ch_must(put_ob_3 == 1, "decision.reply outbox write must be 1, got " + put_ob_3.to_string())
+  ch_must(self_sess_3 == 0, "decision.reply must not reread own session, got " + self_sess_3.to_string())
+  ch_must(chat_th_3 == 1, "decision.reply full chat-row read must be 1, got " + chat_th_3.to_string())
+  let ob3 = shp_outbox_json(core.db, st, 7)
+  ch_must(ob3.contains("\"queued\":false"), "immediate reply persists queued:false: " + ob3)
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/threads/7/messages") == 3, "HTTP POST sent for reply")
+  core.stop()
+}
+
+test "send hot path: offline, queued behind in-flight, inline upload and archived restore stay queued:true" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let station = ChStation::new()
+  let (core, st) = shp_setup(rt, s, "shp-fallbacks", station)
+  shp_seed_chat(core, st, "c-7", "chat:c-7", 7, "claude", false, 0)
+  shp_seed_chat(core, st, "c-8", "chat:c-8", 8, "agy", false, 0)
+  shp_seed_chat(core, st, "c-9", "chat:c-9", 9, "claude", false, 1)
+  let _ = rt.run_ready()
+
+  // A. Offline -> queued:true and discardable
+  core.set_online(false)
+  let _ = ch_ok(core, 20, "chat.send", "{\"station\":\"" + st + "\",\"thread\":7,\"text\":\"offline\",\"clientKey\":\"ck-off\"}")
+  ch_must(shp_outbox_json(core.db, st, 7).contains("\"queued\":true"), "offline stays queued:true")
+  let disc = ch_ok(core, 21, "chat.discard", "{\"station\":\"" + st + "\",\"thread\":7,\"id\":\"ck-off\"}")
+  ch_must(disc is base_codec::Json::Null, "offline message discardable")
+
+  // B. Queued behind in-flight -> 1st queued:false, 2nd queued:true until 1st ACKs
+  core.set_online(true)
+  let _ = ch_ok(core, 22, "chat.send", "{\"station\":\"" + st + "\",\"thread\":7,\"text\":\"first\",\"clientKey\":\"ck-f1\"}")
+  let _ = ch_ok(core, 23, "chat.send", "{\"station\":\"" + st + "\",\"thread\":7,\"text\":\"second\",\"clientKey\":\"ck-f2\"}")
+  let ob_both = shp_outbox_json(core.db, st, 7)
+  ch_must(ob_both.contains("\"ck-f1\"") && ob_both.contains("\"queued\":false"), "first is queued:false")
+  ch_must(ob_both.contains("\"ck-f2\"") && ob_both.contains("\"queued\":true"), "second behind in-flight stays queued:true: " + ob_both)
+  // Discard second while first is still in flight
+  let disc2 = ch_ok(core, 24, "chat.discard", "{\"station\":\"" + st + "\",\"thread\":7,\"id\":\"ck-f2\"}")
+  ch_must(disc2 is base_codec::Json::Null, "queued second message discardable")
+
+  // C. Inline upload (agy chat) -> stays queued:true until upload finishes
+  let _ = ch_ok(core, 25, "chat.send", "{\"station\":\"" + st + "\",\"thread\":8,\"text\":\"to agy\",\"clientKey\":\"ck-agy\"}")
+  ch_must(shp_outbox_json(core.db, st, 8).contains("\"queued\":true"), "inline upload stays queued:true")
+
+  // D. Archived chat needing restore -> stays queued:true until restore finishes
+  let _ = ch_ok(core, 26, "chat.send", "{\"station\":\"" + st + "\",\"thread\":9,\"text\":\"wake archived\",\"clientKey\":\"ck-arch\"}")
+  let ob_arch = shp_outbox_json(core.db, st, 9)
+  ch_must(ob_arch.contains("\"queued\":true") && ob_arch.contains("\"restore\""), "archived restore stays queued:true: " + ob_arch)
+  core.stop()
+}
+
+test "send hot path: agy_target skips own session reread while still checking other thread member sessions" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let station = ChStation::new()
+  let (core, st) = shp_setup(rt, s, "shp-multi", station)
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("station_events") }
+  let row10 = match base_codec::json_parse("{\"id\":\"c-10\",\"session\":\"chat:c-10\",\"thread\":10,\"title\":\"Main\",\"runtime\":\"claude\",\"agents\":[{\"key\":\"chat:c-10\",\"runtime\":\"claude\"}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("row10")
+  }
+  let row11 = match base_codec::json_parse("{\"id\":\"c-11\",\"session\":\"chat:c-11\",\"thread\":11,\"title\":\"Helper\",\"runtime\":\"agy\",\"agents\":[{\"key\":\"chat:c-11\",\"runtime\":\"agy\"}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("row11")
+  }
+  ch_must(ev.apply_snapshot(base_codec::json_arr([row10, row11])) is sql::SqlResult::Ok(_), "snapshot")
+  let th10 = match base_codec::json_parse("{\"id\":10,\"surface\":\"ember\",\"title\":\"Main\",\"home\":\"chat:c-10\",\"last\":1,\"read\":1,\"sessions\":[{\"session\":\"chat:c-10\"},{\"session\":\"chat:c-11\"}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("th10")
+  }
+  ch_must(ev.put_thread_one(th10), "th10")
+  let _ = rt.run_ready()
+
+  s.ran.clear()
+  let cache = SendTargetCache::new(st, 10)
+  let hit = core.agy_target(st, Some(10), None, cache=Some(cache))
+  ch_must(hit, "multi-member thread with agy peer must match agy_target")
+  let sess_reads = shp_count_sql(s.ran, "WHERE station = ? AND session = ?")
+  ch_must(sess_reads == 1, "only peer session queried (own session skipped), got " + sess_reads.to_string())
+  core.stop()
+}

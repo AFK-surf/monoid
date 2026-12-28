@@ -8,6 +8,7 @@
 // account again as the app does after a restart and asks every page of it.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "sql"
@@ -32,6 +33,7 @@ fn dk_parse(t : String) -> base_codec::Json {
 
 /// A core over the account database of `s`, opened as the app opens it (`open_account_db`: migrations, its indexes).
 fn dk_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, st : FileStation) -> ClientCore {
+  seed_empty_account(s, DK_ACCT)
   let h = match store::open_account_db(s.sh, DK_ACCT) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("dirty db: open: " + e.message)
@@ -184,6 +186,7 @@ fn dk_sweep(core : ClientCore) -> Map[String, String] {
   for t in dk_topics() {
     let said = match core.evaluate_view_topic(0L, t) {
       Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
       Some(protocol::CoreEvent::Err(_, e)) => "error " + e.code
       Some(protocol::CoreEvent::Waiting(_)) => "waiting"
       Some(_) => "other"
@@ -261,6 +264,7 @@ fn dk_spoiled(spoil : String) -> (ClientCore, sqlite_shell::SqliteShell, effect:
 }
 
 test "dirty db: a clean account reopened on real SQLite answers every page" {
+  check_empty_account()
   let seen = dk_clean()
   for k in seen.keys() {
     let v = seen.get(k).unwrap_or("")
@@ -395,6 +399,7 @@ fn dk_chat_value(core : ClientCore, i : Int) -> String {
   let t = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(DL_ST)), ("key", base_codec::json_str("c-" + i.to_string())), ("chat", base_codec::json_str("c-" + i.to_string()))] }
   match core.evaluate_view_topic(0L, t) {
     Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
     _ => "(none)"
   }
 }
@@ -412,6 +417,7 @@ fn dk_page(core : ClientCore, name : String, i : Int) -> String {
   let t = protocol::Topic::{ name, params: [("station", base_codec::json_str(DL_ST)), ("key", base_codec::json_str("c-" + i.to_string())), ("chat", base_codec::json_str("c-" + i.to_string())), ("session", base_codec::json_str("k-" + i.to_string())), ("thread", base_codec::json_int(100 + i))] }
   match core.evaluate_view_topic(0L, t) {
     Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
     _ => "(none)"
   }
 }

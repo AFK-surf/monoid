@@ -1,0 +1,34 @@
+// Work of the station's own native shell on a room's files that a stop ends: `tar.unpack` and `zstd.check`, which look
+// at their work's word (`work.open`) before each piece they read.
+
+import "base_codec"
+import "host_native"
+import "host_runtime"
+
+// `op` done with `fields`, its answer's JSON. Once `t` is cancelled it is told to stop, and this answers an error only
+// when nothing of it runs any more: the caller lets the room go then, and no file is written after that. What it made so
+// far is left where it is. `on_work` is told the work's id before it begins (a test looks at it).
+fn shell_work(
+  t : host_runtime::CancelToken,
+  op : String,
+  fields : Array[(String, base_codec::Json)],
+  on_work : (base_codec::Json) -> Unit = fn(_id : base_codec::Json) -> Unit { () },
+) -> Result[base_codec::Json, String] {
+  if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
+  let ask = fn(name : String, given : base_codec::Json, wake : Int) -> Result[base_codec::Json, String] {
+    let (text, _) = host_native::shell_run(name, base_codec::json_stringify(given), None, wake, 0)?
+    match base_codec::json_parse(text) { Ok(j) => Ok(j); Err(e) => Err("invalid " + name + " reply: " + e) }
+  }
+  let id = match base_codec::json_get(ask("work.open", base_codec::json_obj([]), -1)?, "id") {
+    Some(j) => j
+    None => return Err("work.open gave no id")
+  }
+  let its = base_codec::json_obj([("id", id)])
+  on_work(id)
+  fields.push(("work", id))
+  let res = host_runtime::with_wake(t, fn(wake : Int) -> Result[base_codec::Json, String] { ask(op, base_codec::json_obj(fields), wake) })
+  // (whatever ended the wait: an answer leaves nothing running, and this answers at once)
+  if res.is_err() { let _ = ask("work.stop", its, -1) }
+  let _ = ask("work.close", its, -1)
+  if host_runtime::cancelled(t) { Err("upkeep cancelled") } else { res }
+}

@@ -135,7 +135,8 @@ test "w6-usage-retire: trigger guard, per-batch drop/fill monotonicity, mid-fill
 }
 
 // 2. station/test/mb-widget-sources.test.ts (Test 2: dual-thread station scheduler)
-test "w6-widget-sources: WidgetSourcesScheduler prepares [long, short] in round-robin on file-backed SQLite" {
+test "w6-widget-sources: WidgetSourcesScheduler prepares [long, short] in round-robin on file-backed SQLite" (w : World) {
+  station_sys::set_world(w)
   let tmp_dir = station_sys::tmpdir() + "/w6-widget-sched-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(tmp_dir), "mkdir tmp_dir")
   let db_path = tmp_dir + "/stillfail.db"

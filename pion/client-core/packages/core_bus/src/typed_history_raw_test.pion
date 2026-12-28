@@ -1,0 +1,36 @@
+// `TypedMd` emits pre-encoded JSON verbatim without escaping or re-parsing and rejects invalid JSON on decode.
+
+test "TypedMd emits raw JSON verbatim, maps empty to null, and rejects invalid JSON" {
+  let raw = "[[\"p\",[\"中文😀\",{\"a\":null}]]]"
+  let v = TypedHistoryView::{
+    items: Rows::of([
+      TypedHistoryItem::{
+        key: "k1", entries: Rows::of([0L, 0L]),
+        body: TypedHistoryBody::Text(TypedHistoryText::{ text: "a", md: TypedMd::{ raw }, line: "a", subagent: false }),
+        turn: None, work: None,
+      },
+      TypedHistoryItem::{
+        key: "k2", entries: Rows::of([1L, 1L]),
+        body: TypedHistoryBody::Post(TypedHistoryPost::{ text: "b", md: TypedMd::{ raw: "" }, place: None, block: false, failed: false, unsent: false, ends: None }),
+        turn: None, work: None,
+      },
+    ]),
+    live: Rows::of([]), phase: None, usage: None, usage_line: None,
+    edge: "", empty: false, loaded: true, more: None, failed: None, older: None,
+  }
+  let text = view_text(TypedView::History(v)).1
+  if !text.contains("\"md\":" + raw) { panic("raw md not verbatim: " + text) }
+  if text.contains("\"md\":\"[[") { panic("raw md was double-encoded: " + text) }
+  if !text.contains("\"text\":\"b\",\"md\":null") { panic("empty md did not emit null: " + text) }
+  guard view_read("history", text) is Some(TypedView::History(back)) else { panic("round-trip failed") }
+  match back.items.items[0].body {
+    TypedHistoryBody::Text(t) => if t.md.raw != raw { panic("decoded raw mismatch: " + t.md.raw) }
+    _ => panic("expected text")
+  }
+  match back.items.items[1].body {
+    TypedHistoryBody::Post(p) => if p.md.raw != "null" { panic("empty md round-trip: " + p.md.raw) }
+    _ => panic("expected post")
+  }
+  let bad = "{\"edge\":\"\",\"empty\":false,\"loaded\":true,\"live\":[],\"items\":[{\"key\":\"k\",\"entries\":[0,0],\"body\":{\"kind\":\"text\",\"content\":{\"text\":\"a\",\"md\":[invalid],\"line\":\"a\",\"subagent\":false}}}]}"
+  if view_read("history", bad).is_some() { panic("invalid md JSON accepted") }
+}

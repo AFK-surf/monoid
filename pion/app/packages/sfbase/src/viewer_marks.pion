@@ -895,6 +895,13 @@ pub fn marks_any() -> Bool {
 }
 
 ///|
+/// Whether a picture is being marked in the window in place, with something drawn or being written on it: gone with
+/// whatever else that window is made to show (marks_leave).
+fn marks_unkept() -> Bool {
+  marking.on && marks_any()
+}
+
+///|
 /// The corner of what is on the viewer's bars: round, half their 32 (in the middle of a
 /// bar's capsule ends, 6 in, concentric with them: picture_bar_corner).
 // moved to 00_init_order.pion: picture_key

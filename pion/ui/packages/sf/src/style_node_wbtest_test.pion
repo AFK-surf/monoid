@@ -428,3 +428,121 @@ test "style_node: explicit in_row=false overrides auto-detection inside a row" {
   t.run_for(ui::move_most_ms)
   if !(collections::opt_unwrap(at.v).placed_window_now() == (80.0, 0.0, 50.0, 20.0)) { panic("assert_eq failed at style_node_wbtest.mbt:428") }
 }
+
+///|
+test "style_node: negative and NaN Space/Len/Radius faults with loc and clamps to 0 without panicking when faults_stop is off, while negative margins stay allowed" {
+  let told : Array[String] = []
+  let nan = 0.0 / 0.0
+  view::faults_stop.v = false
+  view::fault_told.v = Some(fn(s) { told.push(s) })
+  let at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let bad = ui::style(
+    w=.Fixed(-10.0),
+    pb=.Exact(-1.0),
+    gap=.Exact(-2.0),
+    radius=.Exact(-3.0),
+    ml=.Exact(-6.0),
+  )
+  let _ = style_tester(signals::signal(false), bad, bad, at)
+  let rect = collections::opt_unwrap(at.v).placed_window_now()
+  let at_nan : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let bad_nan = ui::style(
+    w=.Fixed(nan),
+    pb=.Exact(nan),
+    ml=.Exact(nan),
+  )
+  let _ = style_tester(signals::signal(false), bad_nan, bad_nan, at_nan)
+  let rect_nan = collections::opt_unwrap(at_nan.v).placed_window_now()
+  view::faults_stop.v = true
+  view::fault_told.v = Option::None
+  // 4 faults from `bad` (w, pb, gap, radius; negative ml stays allowed) + 3 faults from `bad_nan` (w, pb, ml=NaN).
+  if !(told.length() == 7) { panic("expected 7 faults, got: " + told.join(" | ")) }
+  if !(told[0].contains("style_node_wbtest") && told[0].contains("w=Fixed is negative")) { panic("bad w fault: " + told[0]) }
+  if !(told[1].contains("pb=Exact is negative")) { panic("bad pb fault: " + told[1]) }
+  if !(told[2].contains("gap=Exact is negative")) { panic("bad gap fault: " + told[2]) }
+  if !(told[3].contains("radius=Exact is negative")) { panic("bad radius fault: " + told[3]) }
+  if !(told[4].contains("w=Fixed is NaN")) { panic("bad w NaN fault: " + told[4]) }
+  if !(told[5].contains("pb=Exact is NaN")) { panic("bad pb NaN fault: " + told[5]) }
+  if !(told[6].contains("ml=Exact(NaN)")) { panic("bad ml NaN fault: " + told[6]) }
+  // Assert clamped geometry (style_tester wraps in 20pt padding): w/pb clamped to 0, negative ml=-6 shifts x to 14; NaN w/pb/ml clamped to 0.
+  let (rx, ry, rw, rh) = rect
+  if !(rect == (14.0, 20.0, 0.0, 0.0)) { panic("expected clamped rect (14, 20, 0, 0), got: (\{rx}, \{ry}, \{rw}, \{rh})") }
+  let (nx, ny, nw, nh) = rect_nan
+  if !(rect_nan == (20.0, 20.0, 0.0, 0.0)) { panic("expected clamped NaN rect (20, 20, 0, 0), got: (\{nx}, \{ny}, \{nw}, \{nh})") }
+}
+
+///|
+test "radius_between clamps negative, -0.0, and NaN to 0.0 in both looks while preserving positive values" {
+  let nan = 0.0 / 0.0
+  for comma in [false, true] {
+    set_comma_look(comma)
+    for bad in [-0.17235101206128078, -10.0, -0.0, nan] {
+      let r = radius_between(bad)
+      let got = ui::tree_theme().corner(r)
+      if !(got == 0.0) {
+        set_comma_look(false)
+        panic("radius_between did not clamp bad value \{bad.to_string()} to 0.0, got \{got.to_string()}")
+      }
+    }
+    let pos = radius_between(14.5)
+    let want = look_corner(14.5)
+    let got_pos = ui::tree_theme().corner(pos)
+    if !((got_pos - want).abs() < 0.001) {
+      set_comma_look(false)
+      panic("radius_between changed positive value: got \{got_pos.to_string()}, want \{want.to_string()}")
+    }
+  }
+  set_comma_look(false)
+}
+
+///|
+test "look-aware concentric helpers and nav_item_node foot_capsule stay non-negative in both Comma and still.fail looks" {
+  for comma in [true, false] {
+    set_comma_look(comma)
+    let rkey = look_capsule_in(row_corner, 24.0)
+    if !(rkey >= 0.0) { panic("look_capsule_in(row_corner, 24) negative: " + rkey.to_string()) }
+    let want_rkey = if comma { comma_control_corner } else { paint::capsule_in(row_corner, 24.0) }
+    if !((rkey - want_rkey).abs() < 0.001) { panic("look_capsule_in mismatch: got " + rkey.to_string() + ", want " + want_rkey.to_string()) }
+
+    let clr = corner_clear(look_corner(row_corner), ui::Space::S3.px(), extra=0.5)
+    if !(clr >= 0.0) { panic("corner_clear negative: " + clr.to_string()) }
+    if comma && clr != 0.0 { panic("comma corner_clear expected 0.0, got " + clr.to_string()) }
+    if !comma && (clr - 6.5).abs() > 0.001 { panic("default corner_clear expected 6.5, got " + clr.to_string()) }
+
+    if !(capsule_room(8.0, 24.0).px() == 0.0) { panic("capsule_room must clamp negative to 0") }
+    if !(capsule_fit_room(8.0, 24.0, 4.0, less=10.0).px() == 0.0) { panic("capsule_fit_room must clamp negative to 0") }
+    if !(capsule_end_room(12.0, 20.0).px() == 0.0) { panic("capsule_end_room must clamp negative to 0") }
+    if !(inset_room(-5.0).px() == 0.0) { panic("inset_room must clamp negative to 0") }
+
+    let pb = nav_foot_capsule_pb(fill_chip_small_h, 18.0)
+    match (comma, pb) {
+      (true, Option::None) => ()
+      (false, Some(v)) if (v - 9.0).abs() < 0.001 => ()
+      _ => panic("unexpected nav_foot_capsule_pb for comma=" + comma.to_string())
+    }
+
+    for platform in [0, 2] {
+      let t = ui::Tester::new(fn(_c) { }, w=320.0, h=200.0, platform=platform, loc="src/controls/style_node_wbtest_test.pion:nav_foot@ui")
+      t.check_looks(false)
+      ui::set_view_app(fn(root) {
+        set_comma_look(comma)
+        nav_item_node(
+          root,
+          .Side,
+          fn() { false },
+          fn() { "Claude Main" },
+          fn(_) { },
+          fn(m) { m.width(.Is(Some(18.0))).height(.Is(Some(18.0))) |> ignore },
+          fn(ti) { words_node(ti, fn() { "Claude Main" }, fn() { theme().chat_list.title }) |> ignore },
+          foot=fn(f) { words_node(f, fn() { "5h 42%" }, fn() { theme().chat_list.last }) |> ignore },
+          foot_on=fn() { true },
+          foot_capsule=fill_chip_small_h,
+          loc="src/controls/style_node_wbtest_test.pion:nav_foot@ui",
+        )
+      }, theme=ui_theme_now)
+      t.draw()
+      t.dispose()
+    }
+  }
+  set_comma_look(false)
+}

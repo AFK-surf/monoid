@@ -1,0 +1,431 @@
+// This device's keys read and told to every account's core: one reading of them all (`read_device_identity`), told at
+// once (`publish_identity`) in one order, whoever asked for it: the app's start, a recovery by itself, a person's retry,
+// a slot mounted later or a key made, replaced or found since. A core is never told part of what was read.
+
+import "base_codec"
+import "shell"
+import "sync"
+
+let SECURE_FAULT_CODES : Array[String] = [
+  SECURE_FAULT_INSTALL_CORRUPT, SECURE_FAULT_BACKEND_MISMATCH, SECURE_FAULT_DIR_COPIED, SECURE_FAULT_KEK_LOCKED,
+  SECURE_FAULT_KEK_MISSING, SECURE_FAULT_SLOT_CORRUPT, SECURE_FAULT_DEVICE_MISSING, SECURE_FAULT_IO_RETRY,
+]
+
+/// The fault code `said` names, None where it names none.
+fn secure_fault_code(said : String) -> Option[String] {
+  for code in SECURE_FAULT_CODES {
+    if said.contains(code) {
+      return Some(code)
+    }
+  }
+  None
+}
+
+/// Why a read failed, as a fault code where `secure/v2` keeps this device's keys (the words said in the log alone): the
+/// code it names, else one to read again. What the desktop app sealed and no password opens is damage, a store closed
+/// under the read (the session stopped) no fault. Elsewhere the words as they are.
+fn DeviceIdentity::read_fault(self : DeviceIdentity, said : String) -> String {
+  if (self.keep.verified_id)().length() == 0 || said.ends_with("closed") {
+    return said
+  }
+  log_runtime_warn(said)
+  if said.contains("does not open") {
+    return SECURE_FAULT_SLOT_CORRUPT
+  }
+  secure_fault_code(said).unwrap_or(SECURE_FAULT_IO_RETRY)
+}
+
+/// A signing key read whose content is no key's: never one to read again.
+fn DeviceIdentity::read_damage(self : DeviceIdentity, said : String) -> String {
+  if (self.keep.verified_id)().length() == 0 {
+    return said
+  }
+  log_runtime_warn(said)
+  SECURE_FAULT_SLOT_CORRUPT
+}
+
+let retry_suppress_auto_reload : Array[Bool] = [false]
+
+/// A failed read's fault where a recovery ran without `secure/v2` (the reads name no code there).
+fn classify_reload_fault(err : String) -> String {
+  match ensure_worker_root().secure_v2.fault {
+    Some(f) if f.length() > 0 => return f
+    _ => ()
+  }
+  match secure_fault_code(err) {
+    Some(code) => code
+    None => if err.contains("locked") || err.contains("timeout") || err.contains("timed out") || err.contains("unavailable") || err.contains("busy") {
+      SECURE_FAULT_KEK_LOCKED
+    } else {
+      SECURE_FAULT_IO_RETRY
+    }
+  }
+}
+
+/// What `identity` read told to the cores of `slots`, in one order: the keys (K2 and the retired one too) to every one, then the device's
+/// `fault` to every one, then their pages, and only then one look for a shared key to replace, by the first that may
+/// (`self_heal_after_publish`). While a reading is under way that look is its end's. `whole` (a reading's end) says the
+/// keys are read, too, between the faults and the look: a pairing that waited for them goes on under both, and the look
+/// is not turned away by them.
+fn publish_identity(slots : Array[RuntimeSession], identity : DeviceIdentity, fault : Option[String], whole : Bool = false) -> Unit {
+  let live : Array[RuntimeSession] = []
+  let keys_changed : Array[Bool] = []
+  let vault_changed : Array[Bool] = []
+  let mut moved = whole
+  for s in slots {
+    if s.stopped {
+      continue
+    }
+    live.push(s)
+    s.core.set_next_signer_status(identity.next_signer_status())
+    s.core.set_prev_signer_status(identity.prev_signer_status())
+    let changed = s.core.set_device_identity(identity.base_id(), identity.signer_id(), next_sign_key=Some(identity.next_signer_id()), prev_sign_key=Some(identity.prev_signer_id()), heal=false)
+    keys_changed.push(changed)
+    vault_changed.push(note_vault_signer_from_host(s.core, identity))
+    if changed {
+      moved = true
+    }
+  }
+  let fault_changed : Array[Bool] = []
+  for s in live {
+    let changed = s.core.set_secure_fault(fault, heal=false)
+    fault_changed.push(changed)
+    if changed {
+      moved = true
+    }
+  }
+  if whole {
+    identity_loaded(live)
+  }
+  for i in 0..<live.length() {
+    let s = live[i]
+    if keys_changed[i] {
+      s.core.vault_identity_ready()
+    }
+    if whole || keys_changed[i] || fault_changed[i] {
+      emit_topic_refresh(s, "lock")
+    }
+    // (the vaults' page reads the same view of this device: `vaults` is projected from the lock's)
+    if whole || keys_changed[i] || fault_changed[i] || vault_changed[i] {
+      emit_topic_refresh(s, "vaults")
+    }
+  }
+  if moved && !identity.reading && live.length() > 0 {
+    live[0].core.self_heal_after_publish()
+  }
+}
+
+/// This device's keys are read, or will not be: what waited for them goes on.
+fn identity_loaded(slots : Array[RuntimeSession]) -> Unit {
+  for s in slots {
+    if !s.stopped {
+      s.core.set_device_identity_loading(false)
+    }
+  }
+}
+
+/// The device's `fault` alone told to every core, its keys as they were told.
+fn publish_fault(slots : Array[RuntimeSession], fault : Option[String]) -> Unit {
+  let changed : Array[RuntimeSession] = []
+  for s in slots {
+    if !s.stopped && s.core.set_secure_fault(fault, heal=false) {
+      changed.push(s)
+    }
+  }
+  for s in changed {
+    emit_topic_refresh(s, "lock")
+    emit_topic_refresh(s, "vaults")
+  }
+}
+
+/// A bootstrap run again came to `fault` (`on_fault_change`, by a read that met a fault worth another try; a person's
+/// retry): the one place its end is acted on. Every reading begun before it is void. Come up, a new reading takes over
+/// who waited; failed, they are all answered by the fault at once, and nothing read before is told.
+fn bootstrap_ended(dev : RuntimeSession, fault : Option[String], k : (Result[Unit, String]) -> Unit) -> Unit {
+  match (dev.identity, fault) {
+    (Some(id), None) => read_device_identity(dev, id, k)
+    (Some(id), Some(f)) => {
+      let waits = id.end_reading()
+      id.set_secure_fault(fault)
+      let slots = all_slots(dev)
+      publish_fault(slots, fault)
+      identity_loaded(slots)
+      for w in waits {
+        w(Err(f))
+      }
+      k(Err(f))
+    }
+    (None, _) => {
+      publish_fault(all_slots(dev), fault)
+      k(match fault { Some(f) => Err(f); None => Ok(()) })
+    }
+  }
+}
+
+/// The signing key alone is damaged (`SecureV2State::on_signer_damage`): the device's fault, its other keys still read.
+/// While a reading runs, its end says so.
+fn signer_damaged(dev : RuntimeSession) -> Unit {
+  match dev.identity {
+    Some(id) => {
+      id.signer_damaged = true
+      if !id.reading {
+        id.set_secure_fault(Some(SECURE_FAULT_SLOT_CORRUPT))
+        publish_fault(all_slots(dev), Some(SECURE_FAULT_SLOT_CORRUPT))
+      }
+    }
+    None => ()
+  }
+}
+
+/// The session stops: a reading under way ends with it, told nothing, who waited answered "closed", and a pairing that
+/// waited for the keys let go of, not served.
+fn close_device_identity(dev : RuntimeSession) -> Unit {
+  match dev.identity {
+    Some(id) => {
+      let waits = id.end_reading()
+      id.forget()
+      dev.core.end_device_identity_loading()
+      for w in waits {
+        w(Err("closed"))
+      }
+    }
+    None => ()
+  }
+}
+
+/// A key made, replaced or found since the last reading, or the mesh's id: told to every account's core signed in here
+/// (one device, `account_slots.pion`). While a reading runs, only what makes or replaces a key tells, as its core needs
+/// the key before it goes on.
+fn tell_device_identity(sess : RuntimeSession, identity : DeviceIdentity) -> Unit {
+  publish_identity(all_slots(sess), identity, slot_dev(sess).core.secure_fault())
+}
+
+/// As `tell_device_identity`, for what nothing waits on (a key found again, the mesh's id): left to the end of a
+/// reading that runs, which tells it with the rest.
+fn tell_unless_reading(sess : RuntimeSession, identity : DeviceIdentity) -> Unit {
+  if !identity.reading {
+    tell_device_identity(sess, identity)
+  }
+}
+
+/// Read the base key, K1, K2, the retired key and the id of the key on the person's own lock, and tell what they came to once every one
+/// answered (`publish_identity`), with the device's fault: the first of the base key's, K1's and the person's key's
+/// (its own only where it may be read again, the same store as theirs: stopping to read again is steadier than going on
+/// with a part of it; a damaged one is that key's alone). K2's failure disables K2 alone, the retired key's that one.
+/// A reading begun while another runs takes its place: the older tells nothing, and `k` of both is answered by the
+/// newer's end. `startup`: the app's first, under the fault the bootstrap left; else one after a recovery.
+fn read_device_identity(
+  dev : RuntimeSession,
+  id : DeviceIdentity,
+  k : (Result[Unit, String]) -> Unit,
+  startup : Bool = false,
+  on_signer : () -> Unit = fn() {},
+) -> Unit {
+  id.round += 1
+  let round = id.round
+  id.reading = true
+  id.signer_damaged = false
+  id.round_waits.push(k)
+  if !startup {
+    id.set_secure_fault(None)
+  }
+  id.reset_personal_id_cache()
+  let base_err : Array[Option[String]] = [None]
+  let signer_err : Array[Option[String]] = [None]
+  let personal_err : Array[Option[String]] = [None]
+  // (a page in a desktop browser has no lock key, an app with no sealer no key on the person's own lock)
+  let signs = dev.core.device_kind != "web"
+  let personal = id.personal_keep.is_some()
+  let left = [1 + (if signs { 1 } else { 0 }) + (if personal { 1 } else { 0 })]
+  let part = fn() -> Unit {
+    left[0] -= 1
+    if left[0] == 0 && id.round == round {
+      identity_read(dev, id, base_err[0], signer_err[0], personal_err[0], startup)
+    }
+  }
+  id.read_base_k(fn(r : Result[String, String]) -> Unit {
+    base_err[0] = match r { Err(e) => Some(e); Ok(_) => None }
+    part()
+  })
+  if signs {
+    id.load_k(fn(r : SignerRead) -> Unit {
+      on_signer()
+      signer_err[0] = match r { SignerRead::Unreadable(e) => Some(e); _ => None }
+      // (K1's answer hands its queue on before it is told here: a newer reading may read K2 already, which one begun now
+      // would void)
+      if id.round != round {
+        part()
+        return
+      }
+      id.load_side_signers_bg(r, part)
+    })
+  }
+  if personal {
+    id.load_personal_k(fn(r : Result[Option[String], String]) -> Unit {
+      personal_err[0] = match r { Err(e) => Some(e); Ok(_) => None }
+      part()
+    })
+  }
+}
+
+/// Every key of a reading answered (`read_device_identity`).
+fn identity_read(
+  dev : RuntimeSession,
+  id : DeviceIdentity,
+  base_err : Option[String],
+  signer_err : Option[String],
+  personal_err : Option[String],
+  startup : Bool,
+) -> Unit {
+  let waits = id.end_reading()
+  let answer = fn(r : Result[Unit, String]) -> Unit {
+    for w in waits {
+      w(r)
+    }
+  }
+  for e in [base_err, signer_err, personal_err] {
+    match e {
+      Some(why) if why.ends_with("closed") => {
+        identity_loaded(all_slots(dev))
+        answer(Err("closed"))
+        return
+      }
+      _ => ()
+    }
+  }
+  match base_err {
+    Some(e) => log_runtime_warn("device id not read: " + e)
+    None => ()
+  }
+  match signer_err {
+    Some(e) => log_runtime_warn("lock signing key unreadable, none this run: " + e)
+    None => ()
+  }
+  match personal_err {
+    Some(e) => log_runtime_warn("personal lock key id unreadable, none made over it this run: " + e)
+    None => ()
+  }
+  let sv = ensure_worker_root().secure_v2
+  let critical = match base_err {
+    Some(e) => Some(e)
+    None => signer_err
+  }
+  let fault = if (id.keep.verified_id)().length() > 0 {
+    match critical {
+      Some(e) => secure_fault_code(e)
+      None if id.signer_damaged => Some(SECURE_FAULT_SLOT_CORRUPT)
+      None => match personal_err {
+        Some(e) => match secure_fault_code(e) {
+          Some(code) if is_retryable_secure_fault(code) => Some(code)
+          _ => None
+        }
+        None => None
+      }
+    }
+  } else if startup {
+    id.secure_fault
+  } else {
+    match critical {
+      Some(e) => Some(classify_reload_fault(e))
+      None => None
+    }
+  }
+  if !startup && personal_err.is_some() {
+    id.reset_personal_id_cache()
+  }
+  // (a damaged signing key is that key's alone: the store it is kept in still answers for the others)
+  sv.fault = if fault == Some(SECURE_FAULT_SLOT_CORRUPT) { None } else { fault }
+  id.set_secure_fault(fault)
+  let slots = all_slots(dev)
+  publish_identity(slots, id, fault, whole=true)
+  match fault {
+    Some(f) => answer(Err(f))
+    None => {
+      if !startup {
+        for s in slots {
+          if !s.stopped {
+            s.core.reload_vault_box_pub()
+          }
+        }
+      }
+      // (the person's key failed alone: said on the log above, and to them as they use it)
+      answer(Ok(()))
+    }
+  }
+}
+
+fn make_retry_secure_hook(sess : RuntimeSession) -> ((Result[Unit, String]) -> Unit) -> Unit {
+  let dev = slot_dev(sess)
+  fn(k : (Result[Unit, String]) -> Unit) -> Unit {
+    retry_suppress_auto_reload[0] = true
+    let out = retry_runtime_secure()
+    retry_suppress_auto_reload[0] = false
+    match out.device_seed {
+      Some(seed) => if out.fault.is_none() { dev.device_seed.seed = Some(seed) } else { vault_core::zero_bytes(seed) }
+      None => ()
+    }
+    bootstrap_ended(dev, out.fault, k)
+  }
+}
+
+fn wire_self_heal_and_dual_key(slot : RuntimeSession, identity : DeviceIdentity) -> Unit {
+  let dev = slot_dev(slot)
+  slot.core.set_lock_signer_with(Some(fn(key_id : String, bytes : Bytes) -> Option[Bytes] {
+    identity.sign_with(key_id, bytes)
+  }))
+  slot.core.set_secure_retry_hook(Some(make_retry_secure_hook(dev)))
+  slot.core.set_all_slots_for_heal(Some(fn() -> Array[sync::ClientCore] {
+    let out : Array[sync::ClientCore] = []
+    for s in all_slots(dev) {
+      if !s.stopped {
+        out.push(s.core)
+      }
+    }
+    out
+  }))
+  slot.core.set_all_accounts_mounted(Some(fn() -> Bool { all_accounts_mounted(dev) }))
+  slot.core.set_self_heal_busy_box(dev.slots.self_heal_busy)
+  slot.core.set_next_signer_reread(Some(fn(k : () -> Unit) -> Unit {
+    identity.load_side_signers_bg(identity.signer, fn() -> Unit {
+      tell_device_identity(dev, identity)
+      k()
+    })
+  }))
+  slot.core.set_self_heal_hooks(
+    fn(k : (Result[String, String]) -> Unit) -> Unit {
+      identity.ensure_next_signer_k(secure_delete_k, fn(r : Result[String, String]) -> Unit {
+        match r {
+          Ok(_) => tell_device_identity(dev, identity)
+          Err(_) => ()
+        }
+        k(r)
+      })
+    },
+    fn(expected : String, k : (Result[String, String]) -> Unit) -> Unit {
+      identity.promote_next_signer_k(expected, fn(key : String) -> Bool { slot.core.lock_key_unused(key) }, secure_delete_k, fn(r : SignerRead) -> Unit {
+        match r {
+          SignerRead::Kept(id) => {
+            tell_device_identity(dev, identity)
+            k(Ok(id))
+          }
+          SignerRead::NoneKept => k(Err("lock-signer: promote empty"))
+          SignerRead::Unreadable(e) => k(Err(e))
+        }
+      })
+    },
+  )
+}
+
+/// The mesh bound with this device's id (`dev_id`, `Mesh::device_id`): handed to the core as its base key's id, the
+/// `lock` and `vaults` topics told at once where it changed (a first start makes the base key only as the mesh binds).
+fn publish_mesh_device_id(sess : RuntimeSession, dev_id : String) -> Unit {
+  if sess.stopped {
+    return
+  }
+  match sess.identity {
+    Some(identity) => if identity.note_mesh_device_id(dev_id) {
+      tell_unless_reading(sess, identity)
+    }
+    None => ()
+  }
+}

@@ -4,6 +4,7 @@
 // shown (`outgoing_shown`) with what it was kept as beside it (`raw`: its `seq`, `queued`, `unreached`, `final`). Pure.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 fn cl_get(j : base_codec::Json, k : String) -> Option[base_codec::Json] {
@@ -23,13 +24,6 @@ fn cl_str(j : base_codec::Json, k : String) -> Option[String] {
 fn cl_is_true(j : base_codec::Json, k : String) -> Bool {
   match cl_get(j, k) {
     Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
-}
-
-fn cl_is_false(j : base_codec::Json, k : String) -> Bool {
-  match cl_get(j, k) {
-    Some(base_codec::Json::Bool(false)) => true
     _ => false
   }
 }
@@ -83,7 +77,16 @@ fn cl_without(j : base_codec::Json, keys : Array[String]) -> base_codec::Json {
 
 // ── a link down ──
 
-/// `linkShown`: a chat's link while it is down or coming back, in words; `None` while it is up. What is not the
+/// The minutes a link of cause `update_late` has not been reached for (its `late`), in digits.
+fn link_late(link : base_codec::Json) -> String {
+  match cl_get(link, "late") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int().to_string()
+    _ => "1"
+  }
+}
+
+/// `linkShown`: a chat's link while it is down or coming back (still being opened after a miss within its grace too,
+/// unlike `looks.ts`), in words; `None` while it is up. What is not the
 /// station being out of reach is said as what it is: its update under way (`cause: "updating"`, busy), one side too
 /// old for the other (`old`, a 426), the workspace's safe mode not letting this device in (`cause: "lock"`, with the
 /// station's own words of it).
@@ -103,6 +106,11 @@ pub fn link_shown(link : base_codec::Json, name : String, lang : String) -> Opti
   if state != Some("online") && cause == Some("updating") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.updating") } else { i18n::tr(lang, "core-logic.looks.link.updating.named", [("name", name)]) }
     return Some(base_codec::json_obj([("tone", base_codec::json_str("busy")), ("text", base_codec::json_str(text))]))
+  }
+  if state != Some("online") && cause == Some("update_late") {
+    let n = link_late(link)
+    let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.updateLate", [("n", n)]) } else { i18n::tr(lang, "core-logic.looks.link.updateLate.named", [("name", name), ("n", n)]) }
+    return Some(base_codec::json_obj([("tone", base_codec::json_str("trouble")), ("text", base_codec::json_str(text))]))
   }
   if (state == Some("offline") || state == Some("error")) && cause == Some("lock") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.lock") } else { i18n::tr(lang, "core-logic.looks.link.lock.named", [("name", name)]) }
@@ -154,7 +162,9 @@ pub fn link_shown(link : base_codec::Json, name : String, lang : String) -> Opti
     }
     return Some(base_codec::json_obj(fs))
   }
-  if state == Some("reconnecting") || cl_is_true(link, "retrying") {
+  // (one being opened that missed within its grace (its miss said, not found down): coming back, quietly)
+  let missed = state == Some("connecting") && cl_str(link, "message") is Some(_) && cl_str(link, "last") != Some("offline")
+  if state == Some("reconnecting") || cl_is_true(link, "retrying") || missed {
     return Some(base_codec::json_obj([
       ("tone", base_codec::json_str("busy")),
       ("text", base_codec::json_str(said("core-logic.looks.link.reconnecting", "core-logic.looks.link.reconnecting.named"))),
@@ -258,10 +268,10 @@ pub fn station_update(
     fs.push(("detail", base_codec::json_str(detail)))
     said()
     fs.push(("open", base_codec::json_bool(open)))
-    fs.push(("canUpdate", base_codec::json_bool(manager && !offline && cl_is_true(u, "updatable"))))
+    fs.push(("canUpdate", base_codec::json_bool(manager && !offline && can_update_station(u))))
     return Some(base_codec::json_obj(fs))
   }
-  if cl_is_true(u, "newer") && cl_is_true(u, "updatable") {
+  if cl_is_true(u, "newer") && can_update_station(u) && !has_auto_when(u) {
     let version = match latest {
       Some(l) => Some((match cl_str(u, "channel") { Some(c) => c; None => "" }) + ":" + l)
       None => None
@@ -381,6 +391,55 @@ pub fn outbox_waits(outbox : Array[base_codec::Json], notice : Option[base_codec
   out
 }
 
+/// Whether `e` failed as its station was not up for it yet, nothing of it sent: it goes by itself as the station is
+/// reached (`flush_station_offline`), so it waits, however its page shows the link (being opened, not down).
+fn outbox_awaits_station(e : base_codec::Json, kept : OutboxKept) -> Bool {
+  match cl_str(e, "error") {
+    Some("waiting_station") | Some("station_unregistered") =>
+    cl_str(e, "state") == Some("failed") && kept_true(e, kept, "unreached") && !kept_true(e, kept, "final")
+    _ => false
+  }
+}
+
+/// Why an entry did not go, as the core keeps it (`error`), in words: its own codes said in `lang`, "" where there is
+/// nothing to say beyond that it did not go (this device's storage and its database's own text); a station's words as
+/// they are.
+pub fn outbox_why(error : String, lang : String) -> String {
+  match error {
+    "network_error" | "upload" => i18n::tr(lang, "core-misc.host.network")
+    "no_new_session" | "bad_response" => i18n::tr(lang, "station.core.invalidReply")
+    "waiting_station" | "station_unregistered" => ""
+    _ => if error.starts_with("storage: ") { "" } else { error }
+  }
+}
+
+/// The outbox with no code of this core's shown as why: what waits for its station says so (`outbox_held`), the rest
+/// says why in words (`outbox_why`). One its station gave no answer to (`unreached`) holds a code alone, never a
+/// station's words: one with no words of its own says none.
+pub fn outbox_worded(outbox : Array[base_codec::Json], kept : OutboxKept, lang : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for e in outbox {
+    if outbox_awaits_station(e, kept) {
+      out.push(outbox_held([e], kept, lang)[0])
+      continue
+    }
+    match cl_str(e, "error") {
+      Some(error) => {
+        let why = outbox_why(error, lang)
+        if why == error && !kept_true(e, kept, "unreached") {
+          out.push(e)
+        } else if why == error || why == "" {
+          out.push(cl_without(e, ["error"]))
+        } else {
+          out.push(cl_with(e, "error", base_codec::json_str(why)))
+        }
+      }
+      None => out.push(e)
+    }
+  }
+  out
+}
+
 /// `outboxHeld`: while the station is taken for down, what failed as it was not reached waits for it (`waits`, sending
 /// again); one whose POST never started may still be taken back (`held`).
 pub fn outbox_held(outbox : Array[base_codec::Json], kept : OutboxKept, lang : String) -> Array[base_codec::Json] {
@@ -399,8 +458,9 @@ pub fn outbox_held(outbox : Array[base_codec::Json], kept : OutboxKept, lang : S
 }
 
 /// `offlineNote`: the line over a chat's composer while its station is taken for down: why, and that what is sent goes
-/// once it is reached.
-pub fn offline_note(link : base_codec::Json, name : String, lang : String) -> String {
+/// once it is reached. `cached=false` avoids claiming previously loaded content when no thread row is cached locally.
+/// Not back since its update, it says for how long and what to look at alone: the composer under it says the rest.
+pub fn offline_note(link : base_codec::Json, name : String, lang : String, cached : Bool = true) -> String {
   let cause = cl_str(link, "cause")
   if cause == Some("lock") {
     match cl_str(link, "message") {
@@ -408,11 +468,23 @@ pub fn offline_note(link : base_codec::Json, name : String, lang : String) -> St
       None => ()
     }
   }
-  let key = match cause {
-    Some("network") => "core-logic.looks.offline.network"
-    Some("unreached") => "core-logic.looks.offline.unreached"
-    Some("updating") => "core-logic.looks.offline.updating"
-    _ => "core-logic.looks.offline.station"
+  if cause == Some("update_late") {
+    return i18n::tr(lang, "core-logic.looks.link.updateLate.named", [("name", if name == "" { "station" } else { name }), ("n", link_late(link))])
+  }
+  let key = if cached {
+    match cause {
+      Some("network") => "core-logic.looks.offline.network"
+      Some("unreached") => "core-logic.looks.offline.unreached"
+      Some("updating") => "core-logic.looks.offline.updating"
+      _ => "core-logic.looks.offline.station"
+    }
+  } else {
+    match cause {
+      Some("network") => "core-logic.looks.offline.network_uncached"
+      Some("unreached") => "core-logic.looks.offline.unreached_uncached"
+      Some("updating") => "core-logic.looks.offline.updating_uncached"
+      _ => "core-logic.looks.offline.station_uncached"
+    }
   }
   i18n::tr(lang, key, [("name", if name == "" { "station" } else { name })])
 }
@@ -464,9 +536,55 @@ fn move_sessions(item : base_codec::Json) -> Array[String] {
   out
 }
 
-/// `movingOf`: a chat going to another station now (`move.chats`), as its sessions are `keys`: where it goes and what
-/// its composer says in its place.
-pub fn moving_of(chats : base_codec::Json, keys : Array[String], named : (String) -> String, lang : String) -> Option[base_codec::Json] {
+/// `stageWords`: what a stage of a chat's hand-over (`move.chats[].stage`) says over its composer; its files' rounds
+/// (`gather`, `lacking`, `put`) the first while its chat is not held, the last of the changes once it is (`held`). None
+/// for a stage not known.
+fn moving_stage_words(stage : String, held : Bool, lang : String) -> Option[String] {
+  let key = match stage {
+    "queued" => "core-logic.looks.moving.stage.queued"
+    "begin" => "core-logic.looks.moving.stage.begin"
+    "gather" | "lacking" | "put" => if held { "core-logic.looks.moving.stage.syncHeld" } else { "core-logic.looks.moving.stage.sync" }
+    "place" => "core-logic.looks.moving.stage.place"
+    "turn" => "core-logic.looks.moving.stage.turn"
+    "rows" => "core-logic.looks.moving.stage.rows"
+    "prune" => "core-logic.looks.moving.stage.prune"
+    "counts" => "core-logic.looks.moving.stage.counts"
+    "show" => "core-logic.looks.moving.stage.show"
+    _ => return None
+  }
+  Some(i18n::tr(lang, key))
+}
+
+/// A number JavaScript holds whole and exactly (`Number.isSafeInteger`).
+fn moving_whole(v : Option[base_codec::Json]) -> Option[Double] {
+  match v {
+    Some(base_codec::Json::Num(n, _)) => if n == n.floor() && n <= 9007199254740991.0 && n >= -9007199254740991.0 { Some(n) } else { None }
+    _ => None
+  }
+}
+
+/// `movingProgress`: how far the stage under way is (`move.chats[].progress`), whole numbers, `done` of a `total` above
+/// none, in bytes or files; none otherwise.
+fn moving_progress(p : base_codec::Json, lang : String) -> Option[core_bus::TypedMoveProgress] {
+  let done = match moving_whole(cl_get(p, "done")) { Some(n) => n; None => return None }
+  let total = match moving_whole(cl_get(p, "total")) { Some(n) => n; None => return None }
+  let unit = match cl_str(p, "unit") { Some(u) => u; None => return None }
+  if total <= 0.0 || done < 0.0 || done > total || (unit != "bytes" && unit != "files") {
+    return None
+  }
+  let text = if unit == "bytes" {
+    bytes_words(done) + " / " + bytes_words(total)
+  } else {
+    i18n::tr(lang, "core-logic.looks.moving.files", [("done", done.to_int64().to_string()), ("total", total.to_int64().to_string())])
+  }
+  Some(core_bus::TypedMoveProgress::{ done: done.to_int64(), total: total.to_int64(), unit, text })
+}
+
+/// `movingOf`: a chat going to another station now (`move.chats`), as its sessions are `keys`: where it goes, what its
+/// composer says in its place, what it does now (`detail`) and how far (`progress`; none in a list's row, `brief`).
+/// `offline`: its station not reached now: being confirmed, nothing of how far; nor while stopping or of a stage not
+/// known.
+pub fn moving_of(chats : base_codec::Json, keys : Array[String], named : (String) -> String, lang : String, offline : Bool = false, brief : Bool = false, checking : Bool = false) -> Option[core_bus::TypedChatMoving] {
   let mine = non_empty(keys)
   let list = match chats {
     base_codec::Json::Arr(xs) => xs
@@ -477,19 +595,80 @@ pub fn moving_of(chats : base_codec::Json, keys : Array[String], named : (String
       let id = match cl_str(c, "to") { Some(s) => s; None => "" }
       let given = match cl_str(c, "toName") { Some(s) => s; None => "" }
       let to = move_target_name(id, given, named)
-      return Some(base_codec::json_obj([
-        ("to", base_codec::json_str(to)),
-        ("text", base_codec::json_str(i18n::tr(lang, "core-logic.looks.moving", [("station", to)]))),
-        ("held", base_codec::json_bool(cl_is_true(c, "held"))),
-      ]))
+      let held = cl_is_true(c, "held")
+      let paused = !held && !offline && !checking && cl_is_true(c, "paused")
+      let staged = match cl_str(c, "stage") { Some(st) => moving_stage_words(st, held, lang); None => None }
+      let stopping = !offline && !checking && cl_is_true(c, "stopping")
+      let detail = if offline {
+        Some(i18n::tr(lang, "core-logic.looks.moving.confirming"))
+      } else if checking {
+        Some(i18n::tr(lang, "core-logic.looks.moving.checking"))
+      } else if stopping {
+        Some(i18n::tr(lang, "core-logic.looks.moving.stopping"))
+      } else if paused {
+        Some(i18n::tr(lang, "core-logic.looks.moving.paused"))
+      } else {
+        staged
+      }
+      let progress = if offline || checking || stopping || staged.is_none() || brief {
+        None
+      } else {
+        moving_progress(cl_get(c, "progress").unwrap_or(base_codec::Json::Null), lang)
+      }
+      return Some(core_bus::TypedChatMoving::{
+        paused: if paused && !stopping { Some(true) } else { None },
+        stopping: if stopping { Some(true) } else { None },
+        can_move: None,
+        can_pause: if !brief && !held && !offline && !checking && !stopping && cl_str(c, "stage") != Some("show") && cl_str(c, "stage") != Some("queued") { Some(true) } else { None },
+        to,
+        text: i18n::tr(lang, "core-logic.looks.moving", [("station", to)]),
+        held,
+        detail,
+        progress,
+      })
     }
   }
   None
 }
 
+/// `movingAsked`: a chat whose move this device asked for and its station took, before its station says it moves:
+/// where it goes, its composer shut, saying it was asked (being confirmed while its station is not reached).
+pub fn moving_asked(to : String, offline : Bool, lang : String, checking : Bool = false) -> core_bus::TypedChatMoving {
+  core_bus::TypedChatMoving::{
+    paused: None,
+    stopping: None,
+    can_move: None,
+    can_pause: None,
+    to,
+    text: i18n::tr(lang, "core-logic.looks.moving", [("station", to)]),
+    held: false,
+    detail: Some(if offline { i18n::tr(lang, "core-logic.looks.moving.confirming") } else if checking { i18n::tr(lang, "core-logic.looks.moving.checking") } else { i18n::tr(lang, "core-logic.looks.moving.asked") }),
+    progress: None,
+  }
+}
+
+/// `moveListed`: a station's move part as a list reads it, each chat going without how far it is (a list made again
+/// only as a chat starts or ends moving or its stage changes, never with each byte); the part itself where none says
+/// how far.
+pub fn move_listed(part : base_codec::Json) -> base_codec::Json {
+  let chats = cl_arr(part, "chats")
+  let mut any = false
+  for c in chats {
+    if cl_get(c, "progress").is_some() { any = true }
+  }
+  if !any {
+    return part
+  }
+  let out : Array[base_codec::Json] = []
+  for c in chats {
+    out.push(if cl_get(c, "progress").is_some() { cl_without(c, ["progress"]) } else { c })
+  }
+  cl_with(part, "chats", base_codec::json_arr(out))
+}
+
 /// `moveFailedOf`: a chat's latest failed or refused move (`move.failed`) of any session in `keys`, newer than what was
 /// dismissed of any of its sessions (`dismissed_at`).
-pub fn move_failed_of(failed : base_codec::Json, keys : Array[String], named : (String) -> String, dismissed_at : (String) -> Double) -> Option[base_codec::Json] {
+pub fn move_failed_of(failed : base_codec::Json, keys : Array[String], named : (String) -> String, dismissed_at : (String) -> Double) -> Option[core_bus::TypedMoveFailed] {
   let mine = non_empty(keys)
   if mine.length() == 0 {
     return None
@@ -498,7 +677,7 @@ pub fn move_failed_of(failed : base_codec::Json, keys : Array[String], named : (
     base_codec::Json::Arr(xs) => xs
     _ => []
   }
-  let mut best : Option[(String, String, String, Double, base_codec::Json, Array[String])] = None
+  let mut best : Option[(String, String, String, Double, Array[String])] = None
   for item in list {
     let sessions = non_empty(move_sessions(item))
     if !any_of(sessions, mine) {
@@ -518,7 +697,7 @@ pub fn move_failed_of(failed : base_codec::Json, keys : Array[String], named : (
     }
     let id = match cl_str(item, "to") { Some(s) => s; None => "" }
     let given = match cl_str(item, "toName") { Some(s) => s; None => "" }
-    best = Some((id, move_target_name(id, given, named), error, at, cl_get(item, "at").unwrap_or(base_codec::Json::Null), sessions))
+    best = Some((id, move_target_name(id, given, named), error, at, sessions))
   }
   let b = match best {
     Some(b) => b
@@ -529,17 +708,12 @@ pub fn move_failed_of(failed : base_codec::Json, keys : Array[String], named : (
     let d = dismissed_at(k)
     if d > cutoff { cutoff = d }
   }
-  for k in b.5 {
+  for k in b.4 {
     let d = dismissed_at(k)
     if d > cutoff { cutoff = d }
   }
   if b.3 <= cutoff {
     return None
   }
-  Some(base_codec::json_obj([
-    ("to", base_codec::json_str(b.0)),
-    ("toName", base_codec::json_str(b.1)),
-    ("error", base_codec::json_str(b.2)),
-    ("at", b.4),
-  ]))
+  Some(core_bus::TypedMoveFailed::{ to: b.0, to_name: b.1, error: b.2, at: b.3.to_int64() })
 }

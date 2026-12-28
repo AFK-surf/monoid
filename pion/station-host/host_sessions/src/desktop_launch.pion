@@ -1,0 +1,52 @@
+import "host_upkeep"
+import "station_drivers"
+
+// A `claude` or `codex` that is on no PATH, run from the desktop app that brings it (host_upkeep desktop_apps.pion,
+// station/src/agents/desktop-apps.ts): named by its own path wherever a process starts it, PATH left as it is, so
+// nothing else finds the app's files as a runtime's.
+
+// Where `command` is run from when `path` has none: none where `path` has it, it is another runtime's or already a
+// path, or no app brings one.
+fn desktop_command(command : String, path : String, os : String, resolve : (String) -> Option[String]) -> Option[String] {
+  if command != "claude" && command != "codex" { return None }
+  if host_upkeep::program_on_path_for_os(path, command, os) { return None }
+  resolve(command)
+}
+
+// Where a TUI launch's arguments name Claude Code: after its bridge, the bridge's program and the runner (drivers.pion).
+let CLAUDE_TUI_AT : Int = 3
+
+fn claude_tui_command(spec : station_drivers::DriverLaunchSpec) -> String {
+  if spec.args.length() > CLAUDE_TUI_AT { spec.args[CLAUDE_TUI_AT] } else { "claude" }
+}
+
+fn desktop_launch(spec : station_drivers::DriverLaunchSpec, path : String, os : String, resolve : (String) -> Option[String]) -> station_drivers::DriverLaunchSpec {
+  if spec.pty_mode {
+    return match desktop_command(claude_tui_command(spec), path, os, resolve) {
+      Some(bin) if spec.args.length() > CLAUDE_TUI_AT => {
+        let args = spec.args.to_array()
+        args[CLAUDE_TUI_AT] = bin
+        station_drivers::DriverLaunchSpec::{ ..spec, args: args.to_imm() }
+      }
+      _ => spec
+    }
+  }
+  match desktop_command(spec.program, path, os, resolve) {
+    Some(bin) => station_drivers::DriverLaunchSpec::{ ..spec, program: bin }
+    None => spec
+  }
+}
+
+// `argv` with its command so named, looked for on the PATH its process is given. (None on Linux: nothing is looked at.)
+fn desktop_argv(w : World, argv : Array[String], env_set : Map[String, String], os : String) -> Array[String] {
+  if os == "linux" || argv.length() == 0 { return argv }
+  let path = match env_set.get("PATH") { Some(p) => p; None => session_env_get(w, "PATH").unwrap_or("") }
+  match desktop_command(argv[0], path, os, fn(cli : String) -> Option[String] { host_upkeep::resolve_desktop_cli(w, cli) }) {
+    Some(bin) => {
+      let out = [bin]
+      for i in 1..<argv.length() { out.push(argv[i]) }
+      out
+    }
+    None => argv
+  }
+}

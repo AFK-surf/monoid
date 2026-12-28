@@ -1,0 +1,171 @@
+// A plugin's store for one chat: the real `chat_store_demo` module (`testdata/`) called by several chats, what is on
+// disk read as anybody would read it, and files put where they do not belong.
+
+import "crypto"
+import "plugin_proto" as proto
+import "plugin_registry" as reg
+import "station_sys"
+
+let CHAT_A : String = "chat:a"
+let CHAT_B : String = "chat:b"
+let NOTE : String = "a key nobody else should read"
+
+fn chat_store_manifest() -> String {
+  first_file(["../plugin_sdk/examples/chat_store_demo/manifest.json", "plugin_sdk/examples/chat_store_demo/manifest.json"]).to_string()
+}
+
+fn chat_store_wasm() -> Bytes {
+  first_file(["host_plugins/testdata/chat_store_demo.wasm", "testdata/chat_store_demo.wasm"])
+}
+
+fn put_station_key(data : String, n : Int) -> Unit {
+  ck(station_sys::mkdir_p(data + "/mesh") && station_sys::write_file_atomic(data + "/mesh/secret.key", seed(n), mode=384), "the station's key")
+}
+
+fn chat_tools(name : String) -> (String, PluginTools) {
+  let data = temp_data(name)
+  put_station_key(data, 9)
+  install_tools(data, chat_store_manifest(), chat_store_wasm(), fn(_k) { true })
+  (data, PluginTools::new(data, SyncBox::new()))
+}
+
+fn note(t : PluginTools, seat : Option[ChatSeat], tool : String, args : String) -> String {
+  call(t, locked(), tool_name("monoid.example.chat-store", tool), args, vault(Map::new()), FakeNet::new().net(), 1L, chat=seat).text
+}
+
+fn noted(t : PluginTools, session : String, tool : String, args : String) -> String {
+  note(t, Some(t.chat_seat(session)), tool, args)
+}
+
+// Every file under `dir`, whatever its name.
+fn files_under(dir : String, out : Array[String]) -> Unit {
+  for f in station_sys::read_dir_kinds(dir).unwrap_or([]) {
+    if station_sys::read_dir(dir + "/" + f.0) is Some(_) {
+      files_under(dir + "/" + f.0, out)
+    } else {
+      out.push(dir + "/" + f.0)
+    }
+  }
+}
+
+fn stores_of(data : String) -> Array[String] {
+  let out : Array[String] = []
+  files_under(chats_dir(data), out)
+  out
+}
+
+fn holds(data : Bytes, words : String) -> Bool {
+  let w = words.to_bytes()
+  for i in 0..=(data.length() - w.length()) {
+    let mut same = true
+    for k in 0..<w.length() {
+      if data[i + k] != w[k] {
+        same = false
+        break
+      }
+    }
+    if same {
+      return true
+    }
+  }
+  false
+}
+
+test "chat store: the committed module is the build its manifest names" (w : World) {
+  station_sys::set_world(w)
+  ck(chat_store_manifest().contains("\"sha256\": \"" + crypto::sha256_hex(chat_store_wasm()) + "\""), "testdata/chat_store_demo.wasm is stale: copy the example's build")
+}
+
+test "chat store: each chat reads its own alone, and no file on disk holds a word of it" (w : World) {
+  station_sys::set_world(w)
+  let (data, t) = chat_tools("chat-store")
+  let put = "{\"key\":\"seed\",\"value\":\"" + NOTE + "\"}"
+  ck(noted(t, CHAT_A, "note_put", put) == "{\"ok\":true}", "kept: " + noted(t, CHAT_A, "note_put", put))
+  ck(noted(t, CHAT_A, "note_get", "{\"key\":\"seed\"}") == "{\"value\":\"" + NOTE + "\"}", "read back")
+  ck(noted(t, CHAT_B, "note_get", "{\"key\":\"seed\"}") == "{\"value\":null}", "another chat's is its own")
+  ck(note(t, None, "note_get", "{\"key\":\"seed\"}").starts_with("no_chat"), "no chat, no store")
+  // (a process started anew reads what the one before kept)
+  let again = PluginTools::new(data, SyncBox::new())
+  ck(noted(again, CHAT_A, "note_get", "{\"key\":\"seed\"}") == "{\"value\":\"" + NOTE + "\"}", "kept across a start")
+  ck(holds(("x" + NOTE).to_bytes(), NOTE), "the search finds what is there")
+  let all : Array[String] = []
+  files_under(data, all)
+  ck(stores_of(data).length() == 1 && all.length() >= 4, "one store beside the plugin's files")
+  for f in all {
+    match station_sys::read_file_strict_capped(f, 16777216L) {
+      Ok(b) => ck(!holds(b, NOTE) && !(f.contains("plugin-chats") && holds(b, "seed")), "plain in " + f)
+      Err(_) => panic("unread: " + f)
+    }
+    ck(!f.contains(CHAT_A) && !f.contains(".part"), "said in a name, or left behind: " + f)
+  }
+  remove_tree(data)
+}
+
+test "chat store: a file of another chat, plugin or station, or one damaged, opens nothing and is left as it is" (w : World) {
+  station_sys::set_world(w)
+  let (data, t) = chat_tools("chat-store-moved")
+  let read = fn(c : String) -> String { noted(t, c, "note_get", "{\"key\":\"k\"}") }
+  let put = fn(c : String) -> String { noted(t, c, "note_put", "{\"key\":\"k\",\"value\":\"v\"}") }
+  ck(put(CHAT_A) == "{\"ok\":true}" && put(CHAT_B) == "{\"ok\":true}", "both kept")
+  let id = "monoid.example.chat-store"
+  let (a, b) = (chat_file(data, WS, id, CHAT_A), chat_file(data, WS, id, CHAT_B))
+  let bytes = fn(p : String) -> Bytes { match station_sys::read_file_strict_capped(p, CHAT_FILE_MOST) { Ok(x) => x; Err(_) => panic("unread") } }
+  let as_kept = bytes(a)
+  ck(station_sys::write_file_atomic(b, as_kept, mode=384), "one chat's file in another's place")
+  ck(read(CHAT_B).starts_with("kv_unavailable") && put(CHAT_B).starts_with("kv_unavailable"), "opens nothing: " + read(CHAT_B))
+  ck(crypto::sha256_hex(bytes(b)) == crypto::sha256_hex(as_kept), "and is not written over")
+  ck(chat_unseal(seed(9), chat_owner(WS, "monoid.other", CHAT_A), as_kept) is None && chat_unseal(seed(9), chat_owner("ws_other", id, CHAT_A), as_kept) is None, "nor another plugin's or workspace's")
+  let hurt = as_kept.slice(0, as_kept.length())
+  hurt[40] = ((hurt[40].to_int() ^ 1) as Byte)
+  ck(station_sys::write_file_atomic(a, hurt, mode=384) && read(CHAT_A).starts_with("kv_unavailable"), "a bit changed")
+  ck(station_sys::write_file_atomic(a, as_kept, mode=384) && read(CHAT_A) == "{\"value\":\"v\"}", "as it was, it opens")
+  // (without the station's own key nothing is read, and nothing is written plain)
+  ck(station_sys::unlink(data + "/mesh/secret.key"), "the key gone")
+  ck(read(CHAT_A).starts_with("kv_unavailable") && put("chat:c").starts_with("kv_unavailable") && stores_of(data).length() == 2, "refused, never written as it is")
+  put_station_key(data, 8)
+  ck(read(CHAT_A).starts_with("kv_unavailable") && crypto::sha256_hex(bytes(a)) == crypto::sha256_hex(as_kept), "another station's key opens nothing")
+  put_station_key(data, 9)
+  ck(read(CHAT_A) == "{\"value\":\"v\"}", "its own back, it opens")
+  remove_tree(data)
+}
+
+test "chat store: it goes with its chat, a call asked before keeps nothing after, and a start sweeps what was missed" (w : World) {
+  station_sys::set_world(w)
+  let (data, t) = chat_tools("chat-store-gone")
+  let put = "{\"key\":\"k\",\"value\":\"v\"}"
+  let early = t.chat_seat(CHAT_A)
+  ck(noted(t, CHAT_A, "note_put", put) == "{\"ok\":true}" && noted(t, CHAT_B, "note_put", put) == "{\"ok\":true}", "both kept")
+  t.chat_gone(CHAT_A)
+  ck(stores_of(data).length() == 1 && station_sys::read_dir(chat_dir(data, CHAT_A)) is None, "its store and its directory went")
+  ck(note(t, Some(early), "note_put", put).starts_with("no_chat") && stores_of(data).length() == 1, "a late call leaves nothing behind")
+  ck(noted(t, CHAT_B, "note_get", "{\"key\":\"k\"}") == "{\"value\":\"v\"}", "the other chat's stays")
+  // (one that came back to this station under its old name begins with nothing, and keeps again)
+  ck(noted(t, CHAT_A, "note_get", "{\"key\":\"k\"}") == "{\"value\":null}" && noted(t, CHAT_A, "note_put", put) == "{\"ok\":true}", "back again")
+  let next = PluginTools::new(data, SyncBox::new())
+  ck(next.keeps_chats(), "there are some")
+  next.sweep_chats(fn(c) { c == reg::sha256_text(CHAT_B) })
+  ck(stores_of(data).length() == 1 && noted(next, CHAT_B, "note_get", "{\"key\":\"k\"}") == "{\"value\":\"v\"}", "only the one still here")
+  next.chat_gone(CHAT_B)
+  ck(!next.keeps_chats(), "none left")
+  remove_tree(data)
+}
+
+test "chat store: held to the manifest's bytes and to a chat's own most, and to a tool's call" (w : World) {
+  station_sys::set_world(w)
+  let (data, t) = chat_tools("chat-store-quota")
+  ck(noted(t, CHAT_A, "note_put", "{\"key\":\"k\",\"value\":\"" + rep("x", 256) + "\"}").starts_with("kv_quota"), "past the manifest's 256")
+  ck(stores_of(data).length() == 0, "nothing of it kept")
+  let m = match proto::parse_manifest(chat_store_manifest().replace("\"maxBytes\": 256", "\"maxBytes\": 16777216")) { Ok(m) => m; Err(_) => panic("manifest") }
+  let seat = Some(t.chat_seat(CHAT_A))
+  let most = (proto::MAX_CHAT_KV - 1L).to_int()
+  // (every byte of it escaped on disk: still read back)
+  ck(t.chat_kv_effect(WS, m, seat, proto::Effect::ChatKvPut(1L, "k", rep("\u{1}", most))) is proto::AsyncResult::Ack(_), "a chat's most")
+  ck(t.chat_kv_effect(WS, m, seat, proto::Effect::ChatKvGet(2L, "k")) is proto::AsyncResult::KvValue(_, Some(_)), "read back")
+  ck(t.chat_kv_effect(WS, m, seat, proto::Effect::ChatKvPut(3L, "l", "")) is proto::AsyncResult::Failed(_, "kv_quota", _), "and no more")
+  for c in [proto::OpClass::Hook, proto::OpClass::Connect, proto::OpClass::Ui, proto::OpClass::Sched, proto::OpClass::Cred, proto::OpClass::Stt] {
+    ck(proto::check_effect(m, c, proto::Effect::ChatKvGet(4L, "k")) is Err(_), "a " + proto::op_class_name(c) + " has no chat's store")
+  }
+  let bare = proto::Manifest::{ ..m, capabilities: proto::Capabilities::{ ..m.capabilities, kv: None } }
+  ck(proto::check_effect(bare, proto::OpClass::Tool, proto::Effect::ChatKvGet(5L, "k")) is Err(_), "nor a plugin granted no store")
+  remove_tree(data)
+}

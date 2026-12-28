@@ -42,9 +42,9 @@ fn ClientCore::call_widget_state(self : ClientCore, id : Int64, name : String, p
     }
     None => None
   }
-  let sent = self.station_get_k(st, op.path, "widget-state", fn(got : StationGot) -> Unit {
+  let sent = self.station_get_reply_k(st, op.path, "widget-state", fn(got : StationReply) -> Unit {
     match got {
-      StationGot::Answered(status, answer) if status >= 200 && status < 300 => {
+      StationReply::Answered(status, answer) if status >= 200 && status < 300 => {
         let value = base_codec::json_get(answer, "state").unwrap_or(base_codec::Json::Null)
         if self.kept_file(st, key, path, "widget") == was {
           keep(value)
@@ -53,13 +53,16 @@ fn ClientCore::call_widget_state(self : ClientCore, id : Int64, name : String, p
           self.reply_later(protocol::CoreEvent::Ok(id, widget_answer(value), None))
         }
       }
-      StationGot::Answered(status, answer) => if state.is_none() {
+      StationReply::Answered(status, answer) => if state.is_none() {
         self.reply_later(protocol::CoreEvent::Err(id, station_http_error(self.lang, status, base_codec::json_stringify(answer).to_bytes(), origin=self.cloud_origin)))
       }
-      StationGot::NotAnswered("bad_response") => if state.is_none() {
+      StationReply::Refused(ce) => if state.is_none() {
+        self.reply_later(protocol::CoreEvent::Err(id, ce))
+      }
+      StationReply::NotAnswered("bad_response") => if state.is_none() {
         self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_response", message: i18n::tr(self.lang, "station.core.invalidReply") }))
       }
-      StationGot::NotAnswered(reason) => if state.is_none() {
+      StationReply::NotAnswered(reason) => if state.is_none() {
         self.reply_later(protocol::CoreEvent::Err(id, host_failure(self.lang, reason)))
       }
     }

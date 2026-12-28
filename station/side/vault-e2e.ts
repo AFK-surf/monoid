@@ -1,13 +1,13 @@
-// The vault end to end, on a dev cloud (cloud/test/dev.ts), a real station and the owner's real core
-// (desktop's Node host, with a sealer in memory): the owner turns the lock on, sets up the vault and keeps a token in
-// it, open to agents through the proxy for one host; an agent (the fake claude's own MCP token, as a real agent calls
-// the station's tools) asks for it, the owner's core approves, and the command run with the grant reaches an HTTPS host
-// with the token in its Authorization header, while the agent sees only the placeholder and, in the environment's
-// mode, the value hidden. A refusal and a spent grant are refused. Before the lock, the plain library:
-// a token kept on the station as it is, asked for and approved with nothing to unseal, used through the
-// proxy; once the lock is on, moved into the vault by `vault.migrate`.
+// The vault end to end, on a dev cloud (cloud/test/dev.ts), a real station and the owner's real core (still.fail's
+// Pion core, e2e/pion-core-driver.ts, its secrets in files): the owner turns the lock on, sets up the vault and keeps a
+// token in it, open to agents through the proxy for one host; an agent (the fake claude's own MCP token, as a real agent
+// calls the station's tools) asks for it, the owner's core approves, and the command run with the grant reaches an
+// HTTPS host with the token in its Authorization header, while the agent sees only the placeholder and, in the
+// environment's mode, the value hidden. A refusal and a spent grant are refused. (No plain library is made or approved
+// any more, by either core: `plainMode` is always false, client/core-ts/src/views/vault.ts.)
 //
-//   node station/side/vault-e2e.ts         (from a worktree with `pnpm run build` done in station/, the iroh dev relay
+//   node scripts/native.ts run station-pion -- node station/side/vault-e2e.ts
+//                                           (from a worktree with `pnpm run build` done in station/, the iroh dev relay
 //                                            on :3340; PORT, default 8887, and PORT+1..+4 free; curl on PATH)
 //
 // It prints a line per check and a table at the end, and exits 1 if any check failed. Real processes and a real relay:
@@ -15,17 +15,18 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { makeCa, makeLeaf, pem } from "../src/secret-run/x509.ts";
-// The core, as the desktop app runs it: imported by its path at run time (see lock-e2e.ts).
-const CORE = "../../client/core-ts/src/hosts/node.ts";
-type Sealer = { get(key: string, user: boolean, reason: string): Promise<Uint8Array | null>; set(key: string, value: Uint8Array, user: boolean): Promise<void>; delete(key: string): Promise<void> };
+import { stationProgram } from "../test/node-engine.ts";
+import { makeCa, makeLeaf, pem } from "../test/support/secret-run/x509.ts";
+// The core, as the desktop app runs it (still.fail's Pion core in a process of its own, e2e/pion-core-driver.ts):
+// imported by its path at run time (see lock-e2e.ts).
+const CORE = "../../e2e/pion-core-driver.ts";
 type CoreAuth = { needsAuth(name: string): boolean; whenReady(): Promise<void>; takeMessage(m: unknown): boolean; callAuth(name: string, params: unknown): unknown };
 const { start, ClientAuthTracker } = (await import(CORE)) as {
-  start: (dir: string, origin: string, listener: (client: number, json: string) => void, channel?: string, options?: { sealer?: Sealer }) => { connect(): number; receive(client: number, json: string): void; close(): Promise<void> };
+  start: (dir: string, origin: string, listener: (client: number, json: string) => void, channel?: string, options?: { mode?: "sealed"; askedLog?: string }) => { connect(): number; receive(client: number, json: string): void; close(): Promise<void> };
   ClientAuthTracker: new () => CoreAuth;
 };
 
@@ -102,7 +103,7 @@ async function startHost(): Promise<number> {
 
 // The station trusts the test host's CA as a machine would a real host's (Node's extra roots): the proxy checks the
 // host's certificate on the way out.
-const env = () => ({ ...process.env, PATH: `${join(ROOT, "station/test/fake")}:${process.env.PATH}`, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner"), FAKE_DUMP: join(WORK, "claude.dump"), NODE_EXTRA_CA_CERTS: hostCaFile });
+const env = () => ({ ...process.env, PATH: `${join(ROOT, "station/test/fake")}:${process.env.PATH}`, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_STATION_PION: stationProgram(), STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner"), FAKE_DUMP: join(WORK, "claude.dump"), NODE_EXTRA_CA_CERTS: hostCaFile });
 type Station = { name: string; data: string; id: string };
 function makeStation(name: string, enroll: string[]): Station {
   const dir = join(WORK, name);
@@ -122,31 +123,25 @@ function run(s: Station) {
   spawn(native("launcher"), ["run", "--app", join(s.data, "../app"), "--data", s.data], { env: env(), stdio: ["ignore", log, log] });
 }
 
-// ── the owner's core, its secure storage in memory (what the app's Keystore or keychain does, asking no one) ──
+// ── the owner's core, its secure storage in files (what the app's Keystore or keychain does, asking no one, though it
+// notes each time it would have asked the person: core_secure_e2e.c's asked log) ──
 
 function core(name: string) {
   const dir = join(WORK, `core-${name}`);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
-  const sealed = new Map<string, { value: Uint8Array; user: boolean }>();
-  const asked: string[] = [];
-  const sealer: Sealer = {
-    get: async (key, user, reason) => {
-      const kept = sealed.get(key);
-      if (kept && kept.user !== user) throw new Error("kept with the other user");
-      if (user) asked.push(reason);
-      return kept?.value ?? null;
-    },
-    set: async (key, value, user) => void sealed.set(key, { value, user }),
-    delete: async (key) => void sealed.delete(key),
-  };
+  // (each time the person would have been asked, a line: `<time> <what> <reason>`; `get <key>` a value sealed for
+  // their presence read, what is counted here, as the sealer in memory counted it before: the reasons it was asked)
+  const askedLog = join(WORK, `asked-${name}.log`);
+  const asked = (): string[] =>
+    (existsSync(askedLog) ? readFileSync(askedLog, "utf8").split("\n") : []).filter((l) => / get /.test(l.slice(0, 40))).map((l) => l.replace(/^\S+ get \S+ /, ""));
   const waiting = new Map<number, (m: any) => void>();
   const auth = new ClientAuthTracker();
   const c = start(dir, ORIGIN, (_client, json) => {
     const m = JSON.parse(json);
     if (auth.takeMessage(m)) return;
     if (typeof m.id === "number" && ("ok" in m || "error" in m)) waiting.get(m.id)?.(m), waiting.delete(m.id);
-  }, undefined, { sealer });
+  }, undefined, { mode: "sealed", askedLog });
   const ui = c.connect();
   let next = 1;
   const call = async (name: string, params: unknown) => {
@@ -159,7 +154,13 @@ function core(name: string) {
     });
   };
   c.receive(ui, JSON.stringify({ kind: "call", id: 0, call: "client.device", params: { app: "desktop", build: "e2e", userAgent: "Mac OS X", locale: "zh-CN" } }));
-  return { call, asked, close: () => c.close() };
+  return {
+    call,
+    get asked() {
+      return asked();
+    },
+    close: () => c.close(),
+  };
 }
 
 // ── an agent: the station's MCP endpoint with the session's token, as the fake claude was given them ──
@@ -178,6 +179,9 @@ function agent() {
     return { text: body.result.content.map((c: any) => c.text).join("\n"), error: body.result.isError === true };
   };
 }
+
+/// What the station told the agent beside its chat, once a line of it says `re` (what the fake claude was given to read).
+const told = (re: RegExp) => until(async () => readFileSync(join(WORK, "claude.dump.stdin"), "utf8").split("\n").findLast((l) => re.test(l)), `the agent told ${re}`);
 
 function stopStations() {
   try {
@@ -206,40 +210,6 @@ async function main() {
   await owner.call("migrate", { accounts: [alice] });
   await until(async () => (await owner.call("lock.state", { workspace: ws })).me.device, "owner core up");
 
-  say("no security mode: the plain library on the station, its token asked for and used through the proxy");
-  const plainView = await until(async () => {
-    const v = await owner.call("vault.state", { workspace: ws });
-    return v.plain === true && v.vaults?.[0]?.id === "plain" ? v : null;
-  }, "the plain library shown");
-  check("the library without the lock is the plain one, on the station", `plain ${plainView.plain}; vault ${plainView.vaults[0].id} on ${plainView.vaults[0].stationName}`, plainView.vaults[0].station === A.id);
-  const PLAIN_TOKEN = `ghp_plain${randomBytes(12).toString("hex")}`;
-  const plainPut = await owner.call("vault.putItem", {
-    workspace: ws, vault: "plain",
-    plain: { kind: "token", name: "Plain host", fields: { value: PLAIN_TOKEN }, domains: [], notes: "" },
-    listing: { name: "Plain host", kind: "token", modes: ["proxy"], hosts: ["localhost"], env: "GH_TOKEN" },
-  });
-  const plainDb = new DatabaseSync(join(A.data, "stillfail.db"), { readOnly: true });
-  const plainRows = (plainDb.prepare("SELECT body FROM vault_plain").all() as { body: string }[]).map((r) => r.body).join("\n");
-  check("kept on the station as it is (plain text, by design)", `vault_plain rows ${plainRows.split("\n").length}; the token in them: ${plainRows.includes(PLAIN_TOKEN) ? "yes" : "no"}`, plainRows.includes(PLAIN_TOKEN));
-  const chat = await owner.call("chat.create", { station: `${ws}/${A.id}`, runtime: "claude", model: "claude-opus-4-1" });
-  const session = String(chat.key);
-  await owner.call("chat.send", { station: `${ws}/${A.id}`, session, text: "say:hello" });
-  await until(async () => readFileSync(join(WORK, "claude.dump"), "utf8").includes("STILLFAIL_MCP_TOKEN"), "the agent started");
-  const tool = agent();
-  const plainListed = await tool("secret_list", {});
-  check("secret_list without the lock: the plain item, never its value", plainListed.text.replace(/\s+/g, " ").slice(0, 160), plainListed.text.includes("Plain host") && !plainListed.text.includes(PLAIN_TOKEN));
-  const plainCommand = `curl -sS --fail https://localhost:${hostPort}/ -H "Authorization: Bearer $GH_TOKEN"`;
-  const plainAsking = tool("secret_use", { item: "Plain host", reason: "e2e: plain", command: plainCommand });
-  const plainRequest = await until(async () => (await owner.call("vault.state", { workspace: ws })).requests?.[0], "the plain request reaches the owner");
-  const askedBefore = owner.asked.length;
-  await owner.call("vault.approve", { workspace: ws, request: plainRequest.id, scope: "once" });
-  const plainGranted = await plainAsking;
-  check("approved by its owner, nobody asked to unseal", `${plainGranted.text.slice(0, 100)}…; asked: ${owner.asked.length - askedBefore}`, /Granted/.test(plainGranted.text) && owner.asked.length === askedBefore);
-  const plainRan = await tool("secret_run", { grant: plainRequest.id, command: plainCommand });
-  check("by proxy: the host got the plain token, the agent did not", plainRan.text.trim().replace(/\n/g, " | "), plainRan.text.includes(`authorization-sha256=${sha(`Bearer ${PLAIN_TOKEN}`)}`) && !plainRan.text.includes(PLAIN_TOKEN));
-  const plainUses = plainDb.prepare("SELECT status FROM vault_requests WHERE json_extract(body, '$.vault') = 'plain'").all() as { status: string }[];
-  check("its use kept (vault/uses reads these)", plainUses.map((u) => u.status).join(", "), plainUses.some((u) => u.status === "granted"));
-
   say("the lock on");
   await until(async () => owner.call("lock.open", { workspace: ws }).catch((e) => (console.log("  open:", e.message), null)), "lock.open", 30);
   await until(async () => JSON.parse(readFileSync(join(A.data, "mesh/lock.json"), "utf8")).entries.length > 0, "station pinned");
@@ -247,24 +217,22 @@ async function main() {
   say("the vault: set up (alice's own vault made with it, on the station), a token open to agents for localhost only");
   const setup = await until(async () => owner.call("vault.setup", { workspace: ws }).catch((e) => (console.log("  setup:", e.code, e.message), null)), "vault.setup", 50);
   const vaultId = setup.made;
-  const put = await owner.call("vault.putItem", {
+  // (refused `vault_unknown` until the core read the vault it made back from the station)
+  const put = await until(async () => owner.call("vault.putItem", {
     workspace: ws, vault: vaultId,
     plain: { kind: "token", name: "Test host", fields: { value: TOKEN }, domains: [], notes: "" },
     listing: { name: "Test host", kind: "token", modes: ["proxy", "env"], hosts: ["localhost"], env: "GH_TOKEN" },
-  });
+  }).catch((e) => (console.log("  putItem:", e.code, e.message), null)), "vault.putItem", 50);
   check("set up: 24 recovery words, a vault, an item", `words ${String(setup.words ?? "").split(" ").length}; vault ${JSON.stringify(vaultId).slice(0, 40)}; item ${put.id}`, String(setup.words ?? "").split(" ").length === 24 && typeof put.id === "string");
   const db = new DatabaseSync(join(A.data, "stillfail.db"), { readOnly: true });
   const stored = (db.prepare("SELECT body FROM vault_items").all() as { body: string }[]).map((r) => r.body).join("\n");
   check("the station holds ciphertext only", `vault_items rows ${stored.split("\n").length}; the token in them: ${stored.includes(TOKEN) ? "yes" : "no"}`, stored !== "" && !stored.includes(TOKEN));
 
-  say("the plain library moved into the vault");
-  const left = await until(async () => (await owner.call("vault.state", { workspace: ws })).plainLeft, "what is left of the plain library counted");
-  const moved = await owner.call("vault.migrate", { workspace: ws });
-  const plainAfter = (plainDb.prepare("SELECT body FROM vault_plain").all() as { body: string }[]).map((r) => r.body).join("\n");
-  const sealedAfter = (plainDb.prepare("SELECT body FROM vault_items").all() as { body: string }[]).map((r) => r.body).join("\n");
-  check("migrate: moved, the plain text gone from the station, kept encrypted", `left ${left}; ${JSON.stringify(moved)}; plain token still in vault_plain: ${plainAfter.includes(PLAIN_TOKEN)}; in vault_items: ${sealedAfter.includes(PLAIN_TOKEN)}`,
-    left === 1 && moved.moved === 1 && !plainAfter.includes(PLAIN_TOKEN) && sealedAfter.includes("Plain host") && !sealedAfter.includes(PLAIN_TOKEN));
-  plainDb.close();
+  const chat = await owner.call("chat.create", { station: `${ws}/${A.id}`, runtime: "claude", model: "claude-opus-4-1" });
+  const session = String(chat.key);
+  await owner.call("chat.send", { station: `${ws}/${A.id}`, session, text: "say:hello" });
+  await until(async () => readFileSync(join(WORK, "claude.dump"), "utf8").includes("STILLFAIL_MCP_TOKEN"), "the agent started");
+  const tool = agent();
 
   say("the agent's tools, the lock on");
   const listed = await tool("secret_list", {});
@@ -275,8 +243,9 @@ async function main() {
   const asking = tool("secret_use", { item: "Test host", reason: "e2e: call the test host", command });
   const request = await until(async () => (await owner.call("vault.state", { workspace: ws })).requests?.find((r: any) => r.vault !== "plain"), "the request reaches the owner");
   await owner.call("vault.approve", { workspace: ws, request: request.id, scope: "once" });
-  const granted = await asking;
-  check("secret_use: asked, approved in the app, granted", `${granted.text.slice(0, 120)}…; the core asked the person: ${JSON.stringify(owner.asked.slice(-1))}`, /Granted/.test(granted.text) && owner.asked.length > 0);
+  const asked = await asking;
+  await told(new RegExp(`Granted: [^\n]*${request.id}`));
+  check("secret_use: asked, approved in the app, the agent told it is granted", `${asked.text.slice(0, 120)}…; the core asked the person: ${JSON.stringify(owner.asked.slice(-1))}`, asked.text.includes(request.id) && owner.asked.length > 0);
   const ran = await tool("secret_run", { grant: request.id, command });
   const want = sha(`Bearer ${TOKEN}`);
   check("by proxy: the host got the token; the agent saw neither it nor more than the placeholder", ran.text.trim().replace(/\n/g, " | "), ran.text.includes(`authorization-sha256=${want}`) && !ran.text.includes(TOKEN));
@@ -291,6 +260,7 @@ async function main() {
   const request2 = await until(async () => (await owner.call("vault.state", { workspace: ws })).requests?.[0], "the second request");
   await owner.call("vault.approve", { workspace: ws, request: request2.id, scope: "once" });
   await asking2;
+  await told(new RegExp(`Granted: [^\n]*${request2.id}`));
   const shown = await tool("secret_run", { grant: request2.id, command: 'printf "%s\\n" "$GH_TOKEN"; printf "%s" "$GH_TOKEN" | base64' });
   check("by env: the value and its base64 come back hidden", shown.text.replace(/\n/g, " | "), !shown.text.includes(TOKEN) && (shown.text.match(/\[已隐藏\]/g) ?? []).length === 2);
 
@@ -298,12 +268,14 @@ async function main() {
   const asking3 = tool("secret_use", { item: "Test host", reason: "e2e: refused", command });
   const request3 = await until(async () => (await owner.call("vault.state", { workspace: ws })).requests?.[0], "the third request");
   await owner.call("vault.deny", { workspace: ws, request: request3.id });
-  const refused = await asking3;
+  await asking3;
+  const refused = await told(new RegExp(`${request3.id}[^\n]*was refused`));
   const after = await tool("secret_run", { grant: request3.id, command });
-  check("a refusal: told so; its id is no grant", `${refused.text.slice(0, 80)}; secret_run: ${after.text.slice(0, 80)}`, /refused/.test(refused.text) && after.error);
+  check("a refusal: told so; its id is no grant", `${/The request for [^\n]*was refused\./.exec(refused)?.[0]}; secret_run: ${after.text.slice(0, 80)}`, after.error);
 
-  const audit = db.prepare("SELECT kind, detail FROM vault_audit ORDER BY rowid").all() as { kind: string; detail: string }[];
-  check("what was done, recorded without the value", audit.map((a) => a.kind).join(", "), audit.some((a) => a.kind === "granted") && audit.some((a) => a.kind === "denied") && audit.some((a) => a.kind === "use") && !JSON.stringify(audit).includes(TOKEN));
+  const kept = db.prepare("SELECT id, status, body FROM vault_requests").all() as { id: string; status: string; body: string }[];
+  const as = (r: { id: string }) => kept.find((k) => k.id === r.id)?.status;
+  check("what was asked and decided, kept without the value", [request, request2, request3].map(as).join(", "), as(request) === "granted" && as(request2) === "granted" && as(request3) === "denied" && !JSON.stringify(kept).includes(TOKEN));
   db.close();
 
   say("summary");

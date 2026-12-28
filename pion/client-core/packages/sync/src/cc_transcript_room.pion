@@ -5,6 +5,8 @@
 // alone (`store`'s `transcript_room.pion`), past it those no page shows let go of, least recently used first, one a turn,
 // down to `KEPT_TO` of it; a transcript shown or read never.
 
+import "sql"
+
 /// The most the transcripts may take on a phone, and elsewhere (`TRANSCRIPTS_KEPT_PHONE`, `TRANSCRIPTS_KEPT_DESKTOP`).
 pub let TRANSCRIPTS_KEPT_PHONE : Int64 = 268435456L
 
@@ -32,8 +34,12 @@ pub struct TranscriptRoom {
   mut keeping : Bool
   mut owed : Bool
   evicted : Map[String, Bool]
-  // whether `evicted` was read of the database (`logs.ts` `openEvicted`)
-  mut evicted_loaded : Bool
+  // the transcripts whose `evicted` was read of the database or set here (`logs.ts` `openEvicted`, one key at a time)
+  evicted_checked : Map[String, Bool]
+  // the stations forgotten this run (`forgetStation`): none of theirs said let go of but as let go of again after
+  evicted_forgot : Map[String, Bool]
+  // whether the chats' messages an older core let go of were marked kept again this account
+  mut legacy_entry_evicted_cleared : Bool
   // how many times the shown were read up to date for room again (`roomAgain`), for the tests
   mut agains : Int
   // the transcripts let go of since the room was last made (for the tests: `evicted` as `#keepWithin` went)
@@ -41,7 +47,7 @@ pub struct TranscriptRoom {
 }
 
 pub fn TranscriptRoom::new() -> TranscriptRoom {
-  TranscriptRoom::{ cap: None, kept_at: None, kept_until: None, keeping: false, owed: false, evicted: Map::new(), evicted_loaded: false, agains: 0, gone: [] }
+  TranscriptRoom::{ cap: None, kept_at: None, kept_until: None, keeping: false, owed: false, evicted: Map::new(), evicted_checked: Map::new(), evicted_forgot: Map::new(), legacy_entry_evicted_cleared: false, agains: 0, gone: [] }
 }
 
 pub fn TranscriptRoom::clear(self : TranscriptRoom) -> Unit {
@@ -50,7 +56,9 @@ pub fn TranscriptRoom::clear(self : TranscriptRoom) -> Unit {
   self.keeping = false
   self.owed = false
   self.evicted.clear()
-  self.evicted_loaded = false
+  self.evicted_checked.clear()
+  self.evicted_forgot.clear()
+  self.legacy_entry_evicted_cleared = false
   self.agains = 0
   self.gone.clear()
 }
@@ -92,21 +100,30 @@ fn ClientCore::transcript_read_now(self : ClientCore, st : String, key : String)
   self.transcript_watched(st, key)
 }
 
-/// `openEvicted`: the transcripts let go of for room as the database keeps them (`log_use`), read once an account.
-fn ClientCore::transcript_room_evicted_loaded(self : ClientCore) -> Unit {
-  if self.transcripts.room.evicted_loaded {
+/// `openEvicted` of a chat's messages: those an older core let go of marked kept again, once an account, in the
+/// background (the register's turn, `maint_turn`, and `transcript_keep_part`); a database only read is left as it is.
+fn ClientCore::transcript_room_clear_legacy_entries_once(self : ClientCore) -> Unit {
+  if self.db.is_read_only() || self.transcripts.room.legacy_entry_evicted_cleared {
     return
   }
-  self.transcripts.room.evicted_loaded = true
-  for l in store::load_evicted_transcripts(self.db) {
-    self.transcripts.room.evicted.set(tk(l.0, l.1), true)
-  }
+  self.transcripts.room.legacy_entry_evicted_cleared = true
+  store::clear_legacy_evicted_entries(self.db)
 }
 
-/// `evicted`: its items were let go for room and nothing shows or reads it.
+/// `evicted`: its items were let go for room and nothing shows or reads it. The database is asked of a transcript once
+/// (`log_use` by its key), what it said held after.
 pub fn ClientCore::transcript_evicted(self : ClientCore, st : String, key : String) -> Bool {
-  self.transcript_room_evicted_loaded()
-  !self.transcript_read_now(st, key) && self.transcripts.room.evicted.contains(tk(st, key))
+  if self.transcript_read_now(st, key) {
+    return false
+  }
+  let k = tk(st, key)
+  if !self.transcripts.room.evicted_checked.contains(k) {
+    self.transcripts.room.evicted_checked.set(k, true)
+    if !self.transcripts.room.evicted_forgot.contains(st) && store::is_transcript_evicted(self.db, st, key) {
+      self.transcripts.room.evicted.set(k, true)
+    }
+  }
+  self.transcripts.room.evicted.contains(k)
 }
 
 /// `transcriptOverBudget`: the database is past its room with no transcript left to let go and nothing reads this
@@ -136,9 +153,13 @@ pub fn ClientCore::transcript_room_opened(self : ClientCore, st : String, key : 
     self.transcripts.room.kept_until = None
     self.transcripts.room.kept_at = None
   }
-  self.transcript_room_evicted_loaded()
+  // (kept from now on, as written below: nothing read of the database)
   self.transcripts.room.evicted.remove(k)
-  store::transcript_note_opened(self.db, st, key, self.choose_now())
+  self.transcripts.room.evicted_checked.set(k, true)
+  let at = self.choose_now()
+  let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::transcript_note_opened_in_burst(b, st, key, at)
+  })
 }
 
 /// A transcript written: the room looked at (`#committed`): a database owed a reading again told once it has room
@@ -164,29 +185,28 @@ pub fn ClientCore::transcript_room_written(self : ClientCore) -> Unit {
 /// The transcripts a page or notification watch reads (`<station>\n<session>`), each once.
 pub fn ClientCore::transcripts_shown(self : ClientCore) -> Array[String] {
   let out : Array[String] = []
-  for t in self.all_active_topics() {
-    if t.name != "live" && t.name != "history" && t.name != "agentCard" {
-      continue
-    }
-    let st = topic_text(t, "station")
-    let key = topic_text(t, "key")
-    if st.length() > 0 && !out.contains(tk(st, key)) && self.transcript_watched(st, key) {
-      out.push(tk(st, key))
+  let seen : Map[String, Bool] = Map::new()
+  let add = fn(k : String) {
+    if !seen.contains(k) {
+      seen.set(k, true)
+      out.push(k)
     }
   }
-  // (and those a chat shown reads what was said in Slack of: `#sources`' `live`)
-  for p in self.chat_watched_pairs() {
-    if p.0.length() > 0 && !out.contains(tk(p.0, p.1)) {
-      out.push(tk(p.0, p.1))
+  for t in self.stream_topics(StreamGroup::Shown) {
+    let st = topic_text(t, "station")
+    let key = topic_text(t, "key")
+    let k = tk(st, key)
+    if st.length() > 0 && !seen.contains(k) && self.transcript_watched(st, key) {
+      add(k)
     }
+  }
+  for p in self.chat_watched_pairs() {
+    if p.0.length() > 0 { add(tk(p.0, p.1)) }
   }
   for name in self.transcripts.watch_sources.keys() {
     match self.transcripts.watch_sources.get(name) {
       Some((station, keys)) if self.can_read_station_key(station, "chats:" + station) => {
-        for key in keys {
-          let k = tk(station, key)
-          if !out.contains(k) { out.push(k) }
-        }
+        for key in keys { add(tk(station, key)) }
       }
       _ => ()
     }
@@ -229,104 +249,8 @@ fn ClientCore::transcript_keep_within(self : ClientCore) -> Unit {
       fk(effect::Exit::Succeeded(()))
       return
     }
-    self.transcript_count_then_keep(epoch, fk)
-  })
-}
-
-/// The transcripts' counts made where they are not yet, a step a turn, then the room kept.
-fn ClientCore::transcript_count_then_keep(self : ClientCore, epoch : Int64, fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-  if self.transcripts.epoch != epoch {
-    fk(effect::Exit::Succeeded(()))
-    return
-  }
-  if !store::transcripts_counted(self.db) && store::count_logs_step(self.db) {
-    let _ = self.rt.fork_quiet_named("transcript-room-count", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-      self.transcript_count_then_keep(epoch, k)
-    })
-    fk(effect::Exit::Succeeded(()))
-    return
-  }
-  let cap = self.transcript_room_cap()
-  if !self.transcripts_past(cap) {
-    self.transcript_keep_ended(epoch, false)
-    fk(effect::Exit::Succeeded(()))
-    return
-  }
-  let to = room_kept_to(cap)
-  self.transcript_keep_batch(epoch, to, store::transcripts_used(self.db), 50, Map::new())
-  fk(effect::Exit::Succeeded(()))
-}
-
-/// The transcripts least recently used asked for, `most` at once: those no page shows or reads let go of one a turn
-/// (`transcript_keep_step`); all of them shown or read, more asked for, until none is left to ask for.
-fn ClientCore::transcript_keep_batch(self : ClientCore, epoch : Int64, to : Int64, left : Option[Int64], most : Int, gone : Map[String, Bool]) -> Unit {
-  if self.transcripts.epoch != epoch {
-    return
-  }
-  let asked = store::transcripts_by_use(self.db, most)
-  let logs : Array[(String, String)] = []
-  for l in asked {
-    if !gone.contains(tk(l.0, l.1)) && !self.transcript_read_now(l.0, l.1) {
-      logs.push(l)
-    }
-  }
-  if logs.length() == 0 {
-    if asked.length() >= most {
-      self.transcript_keep_batch(epoch, to, left, most * 4, gone)
-    } else {
-      self.transcript_keep_ended(epoch, true)
-    }
-    return
-  }
-  self.transcript_keep_step(epoch, to, left, most, gone, logs, 0)
-}
-
-/// The `at`th of a batch let go of, the next in a turn of its own; one shown or read since the batch was asked for
-/// passed over.
-fn ClientCore::transcript_keep_step(
-  self : ClientCore,
-  epoch : Int64,
-  to : Int64,
-  left : Option[Int64],
-  most : Int,
-  gone : Map[String, Bool],
-  logs : Array[(String, String)],
-  at : Int,
-) -> Unit {
-  if self.transcripts.epoch != epoch {
-    return
-  }
-  if at >= logs.length() {
-    self.transcript_keep_batch(epoch, to, left, most, gone)
-    return
-  }
-  let (st, key) = logs[at]
-  // (a chat may have opened since the batch was read)
-  if self.transcript_read_now(st, key) {
-    self.transcript_keep_step(epoch, to, left, most, gone, logs, at + 1)
-    return
-  }
-  let k = tk(st, key)
-  gone.set(k, true)
-  let now_left = match left {
-    Some(n) => Some(n - store::transcript_bytes(self.db, st, key))
-    None => None
-  }
-  self.transcripts.timelines.remove(k)
-  store::transcript_evict(self.db, st, key)
-  self.transcript_room_evicted_loaded()
-  self.transcripts.room.evicted.set(k, true)
-  self.transcripts.room.gone.push(k)
-  let within = match now_left {
-    Some(n) => n <= to
-    None => !self.transcripts_past(to)
-  }
-  if within {
-    self.transcript_keep_ended(epoch, false)
-    return
-  }
-  let _ = self.rt.fork_quiet_named("transcript-room-step", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    self.transcript_keep_step(epoch, to, now_left, most, gone, logs, at + 1)
+    // (counted first where not yet, then kept a step of the register at a time: `room.keep`, cc_maint.pion)
+    self.maint_keep(epoch)
     fk(effect::Exit::Succeeded(()))
   })
 }

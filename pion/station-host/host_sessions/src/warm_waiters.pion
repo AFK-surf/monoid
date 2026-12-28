@@ -1,0 +1,86 @@
+import "sql_db"
+
+// A session's runtime started ahead of its message (`warm_now`) whose login is not at hand yet, being lent by its
+// station, read or renewed: started as that login comes, once what people said was given its turn. It holds no place
+// (`TurnOwner::active`, `login_holds`), is asked for once, asks no login itself again and is kept nowhere but here: a
+// message that comes meanwhile runs as if none waited.
+
+struct WarmWaiter {
+  key : String
+  at : Int64
+}
+
+// `key` to be started as the login it waits for comes: the last asked for each, a person writing in one chat at a time.
+fn Borrowing::warm_when_ready(self : Borrowing, owner : TurnOwner, key : String, profile : String, ws : String) -> Unit {
+  let loan = lend_key(profile, ws)
+  let on = if self.asking(loan) || self.copilot_asking.contains(loan) { loan } else { profile }
+  self.warm_waiters.set(on, WarmWaiter::{ key, at: owner.mono_ms() })
+}
+
+// The one that waited for `on`, taken: none where it waited longer than a loan is kept, its person gone on by then.
+fn Borrowing::take_warm_waiter(self : Borrowing, on : String, mono : Int64) -> Option[String] {
+  match self.warm_waiters.get(on) {
+    Some(v) => { let _ = self.warm_waiters.remove(on); if mono - v.at < LENT_KEPT_MS { Some(v.key) } else { None } }
+    None => None
+  }
+}
+
+// The sessions to start on the loans that came: each let go of where a turn took its loan first or none was lent,
+// so none is asked again for it.
+fn Borrowing::warm_lent_keys(self : Borrowing, mono : Int64) -> Array[String] {
+  let came : Array[String] = []
+  for on in self.warm_waiters.keys() {
+    if on.contains("\n") && !self.asking(on) && !self.copilot_asking.contains(on) { came.push(on) }
+  }
+  let out : Array[String] = []
+  for on in came {
+    match self.take_warm_waiter(on, mono) {
+      Some(key) if self.lent.get(on) is Some(Ok(_)) => out.push(key)
+      _ => ()
+    }
+  }
+  out
+}
+
+// After `deliver_pending`, never before: a loan is taken once, and a turn's comes first.
+fn warm_lent(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner) -> Unit {
+  for key in owner.borrow.warm_lent_keys(owner.mono_ms()) { warm_waited(w, s, db, owner, key) }
+}
+
+// As a login of this station's own was read or renewed, after what else was held for it.
+fn warm_signed_in(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, profile : String) -> Unit {
+  match owner.borrow.take_warm_waiter(profile, owner.mono_ms()) { Some(key) => warm_waited(w, s, db, owner, key); None => () }
+}
+
+fn warm_waited(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
+  if owner.leaving() { return }
+  match warm_now(w, s, db, owner, key) { Err(e) => io_eprintln(w, "warming " + key + " failed: " + e); Ok(_) => () }
+}
+
+// A loan as it is kept: which, its login, when it runs out and when it came.
+struct KeptLoan {
+  on : String
+  login : String
+  expiry : Option[Int64]
+  at : Option[Int64]
+}
+
+fn Borrowing::loan_kept(self : Borrowing, on : String) -> Option[KeptLoan] {
+  match self.lent.get(on) {
+    Some(Ok(login)) => Some(KeptLoan::{ on, login, expiry: self.lent_expiry.get(on), at: self.lent_at.get(on) })
+    _ => None
+  }
+}
+
+// What a process started ahead of a message was lent, left for that message as it came (its own time, so no longer
+// than any loan is kept): a turn asks for one even with its process running, and would wait for another.
+fn Borrowing::leave_loan(self : Borrowing, loan : Option[KeptLoan]) -> Unit {
+  match loan {
+    Some(l) => {
+      self.lent.set(l.on, Ok(l.login))
+      match l.expiry { Some(v) => self.lent_expiry.set(l.on, v); None => () }
+      match l.at { Some(v) => self.lent_at.set(l.on, v); None => () }
+    }
+    None => ()
+  }
+}

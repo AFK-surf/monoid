@@ -150,7 +150,7 @@ pub fn login_told(
       _ => "It failed" + (if login.timed_out { " (out of time)" } else { "" }) + match login.error { Some(e) => ": " + hide_login_secrets(e, login.code), None => "." }
     }
   } else if echo_off && login.waiting {
-    "It asks for a secret (read without echo): do not type it, nothing is sent to such a prompt."
+    "It asks for a secret (read without echo), which `login` does not accept. Cancel it and use the tool's browser or device-code login, or ask the person how they prefer to authenticate."
   } else if login.state == LoginState::Verifying {
     "What came back is being checked: you get a station notice when it ends."
   } else if login.paste {
@@ -158,7 +158,7 @@ pub fn login_told(
   } else if login.waiting {
     "It waits on the prompt above (" + place + "): answer it with login {id, input and/or key}."
   } else if login.step is Some(LoginStep::Open) && login.url is Some(_) && !device_page(login.url) && !login.browser {
-    "Its page is the command's own " + place + " (a local start page, or not https): no device opens it, and there is no browser " + place + " to open it in, so its card cannot finish it. Cancel it (login {id, cancel: true}) and log in another way, one that gives a link or a code (the tool's device-code or no-browser login), or tell the person this tool cannot be logged in this way."
+    "Its page is the command's own " + place + " (a local start page, or not https): no device opens it, and there is no browser " + place + " to open it in, so its card cannot finish it. Cancel it (login {id, cancel: true}) and log in another way, one that gives a link or a code (the tool's device-code or no-browser login), or ask the person to use an alternative sign-in method."
   } else {
     match login.step {
       Some(LoginStep::Device) | Some(LoginStep::Loopback) | Some(LoginStep::Open) =>

@@ -10,7 +10,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, http, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
@@ -99,11 +99,11 @@ test("blackbox HTTP: /profiles CRUD enforces validation, access-kind runtimes, c
       assert.equal(persisted?.name, "Custom API Updated");
       assert.deepEqual(persisted?.models, ["model-alpha", "model-beta"]);
 
-      // 5. Delete profile via DELETE /profiles/:id -> removed from config.json; deleting again returns 404.
+      // 5. Delete profile via DELETE /profiles/:id -> removed from config.json; deleting again is refused 400 (accounts/index.ts `deleteProfile`: no such profile).
       const del = await ask(owner, "DELETE", `/profiles/${encodeURIComponent(createdId)}`);
       assert.equal(del.status, 200, del.text);
       assert.equal(readJson(join(a.data, "config.json"))?.profiles?.some((pr: any) => pr.id === createdId), false);
-      assert.equal((await ask(owner, "DELETE", `/profiles/${encodeURIComponent(createdId)}`)).status, 404);
+      assert.equal((await ask(owner, "DELETE", `/profiles/${encodeURIComponent(createdId)}`)).status, 400);
     } finally {
       mockProvider.closeAllConnections();
       await new Promise<void>((r) => mockProvider.close(() => r()));
@@ -116,7 +116,7 @@ test("blackbox HTTP: /profiles CRUD enforces validation, access-kind runtimes, c
 
 // Every runtime a client of now knows, and profile services: GET /overview then says each profile's runtimes whole
 // (runtime-compat.ts projects them for older clients).
-const ALL_RUNTIMES = { "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro", "stillfail-profile-services": "1" };
+const ALL_RUNTIMES = { "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx", "stillfail-profile-services": "1" };
 
 test("blackbox HTTP: config.json is checked as accounts/check.ts checks it (refusals in words, what passes), never written when refused, read as hubConfig reads it, and its access given to Claude Code as accessEnv gives it", { skip, timeout: 90000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
@@ -169,7 +169,6 @@ test("blackbox HTTP: config.json is checked as accounts/check.ts checks it (refu
       [{ profiles: [{ id: "p", home: "h", access: { kind: "api-provider", provider: "nope", key: "k" } }] }, "profile p: api-provider needs a known provider"],
       [{ profiles: [{ id: "p", home: "h", access: { kind: "api-provider", provider: "azure-openai", key: "k" } }] }, "profile p: Azure OpenAI needs an endpoint address"],
       [{ connects: [{ id: "c", bind: { runtime: "nope" } }] }, /unknown variant `nope`/],
-      [{ automaticDecisions: { completion: { enabled: true, model: "m", extra: 1 } } }, /unknown field `extra`/],
     ];
     for (const [cfg, words] of refused) {
       const got = await put(cfg);
@@ -179,13 +178,14 @@ test("blackbox HTTP: config.json is checked as accounts/check.ts checks it (refu
     }
 
     // 2. What passes: an Anthropic key whatever runtime it names, codex's own effort levels, agy's thinking levels, the
-    //    cloudflare access setting of before and what the station does not know (kept as written), a maxConcurrentTurns
-    //    left in it, nothing at all.
+    //    cloudflare access setting of before and the archive review's, gone with it, what the station does not know (kept
+    //    as written), a maxConcurrentTurns left in it, nothing at all.
     for (const cfg of [
       { profiles: [{ id: "a", home: "h", runtime: "codex", access: { kind: "anthropic-api", key: "k" } }] },
       { connects: [{ id: "c", bind: { runtime: "codex", effort: "ultra" } }] },
       { connects: [{ id: "c", bind: { runtime: "agy", effort: "high" } }] },
       { admin: { access: { teamDomain: "afk", aud: "a" } }, connects: [], future: { x: 1 } },
+      { automaticDecisions: { completion: { enabled: true, model: "m", extra: 1 } }, autoArchiveReviewed: true },
       { maxConcurrentTurns: 1 },
       {},
     ]) {

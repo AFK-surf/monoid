@@ -1,0 +1,11 @@
+// An Antigravity CLI left running by the station before is taken up only under the context cap its chat has now.
+
+import "station_drivers"
+
+test "an Antigravity CLI started under another context cap is not the one its chat runs now" {
+  let at = fn(cap : String) -> String {
+    identity_digest(station_drivers::DriverLaunchSpec::{ ..warm_spec(station_drivers::RuntimeKind::Agy), env: if cap == "" { [] } else { [("AGY_CLI_AUTO_COMPACT_OVERRIDE", cap)] } }, "sig")
+  }
+  debug_assert(at("200000") == at("200000"), "the same cap")
+  debug_assert(at("200000") != at("300000") && at("200000") != at(""), "another cap, or none")
+}

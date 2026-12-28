@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { closure, generationOf, judge, lockBlocks, pionClosure, tomlSection } from "../scripts/front-generation.ts";
 
 // A git hook runs this with the repository's own GIT_DIR and GIT_INDEX_FILE set: a test repository's `git init` then
@@ -12,16 +14,38 @@ import { closure, generationOf, judge, lockBlocks, pionClosure, tomlSection } fr
 for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
 
 const SCRIPT = resolve(import.meta.dirname, "..", "scripts", "front-generation.ts");
+const SCRIPT_URL = pathToFileURL(SCRIPT).href;
 const REPO = resolve(import.meta.dirname, "..");
 
-const FRONT_RS = (n: number) => `/// The front program's own generation.\npub const GENERATION: u64 = ${n};\n`;
+registerHooks({
+  load(url, context, nextLoad) {
+    if (url === `${SCRIPT_URL}?inproc=1`) {
+      const loaded = nextLoad(url, context);
+      const raw = loaded.source;
+      const text = typeof raw === "string"
+        ? raw
+        : raw === undefined
+          ? ""
+          : ArrayBuffer.isView(raw)
+            ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("utf8")
+            : Buffer.from(raw).toString("utf8");
+      assert.ok(text.includes("function main("), "front-generation.ts must define function main()");
+      return { ...loaded, source: `${text}\nexport { main as __testMain };\n`, shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
+});
+const { __testMain: frontMain } = await import(`${SCRIPT_URL}?inproc=1`) as { __testMain: (argv: string[]) => number };
+
+const RENEW = "pion/launcher/launcher/src/renew.pion";
+const frontPion = (n: number) => `let front_generation : Int = ${n}\n`;
 
 /// A checkout with the closure's shape: front -> builders_core -> host_shim -> base_codec (outside the workspace) ->
 /// base64 (git), a package front does not reach, a shell and the locks.
 function fixture(): string {
   const root = mkdtempSync(join(tmpdir(), "front-generation-"));
   const files: { [path: string]: string } = {
-    "station/native/launcher/src/front.rs": FRONT_RS(1),
+    [RENEW]: frontPion(1),
     "pion/station/TOOLCHAIN": "abc\n",
     "pion/station/pion.toml": [
       "[workspace]",
@@ -63,7 +87,7 @@ function fixture(): string {
     "pion/station/packages/sessions/src/actors.pion": "fn actors() {}\n",
     "client/shell/Cargo.toml": "[package]\nname = \"stillfail-shell\"\n",
     "client/shell/src/iroh_ops.rs": "fn bind() {}\n",
-    "client/shell/src/sql.rs": "fn sql() {}\n",
+    "client/shell/src/adb.rs": "fn adb() {}\n",
     "client/Cargo.lock": [
       "version = 4",
       "",
@@ -91,17 +115,30 @@ function fixture(): string {
   return root;
 }
 
-const run = (root: string, ...args: string[]) => {
+const runCli = (root: string, ...args: string[]) => {
   const r = spawnSync(process.execPath, [SCRIPT, "--root", root, ...args], { encoding: "utf8" });
   return { status: r.status, out: r.stdout + r.stderr };
 };
 
+const run = (root: string, ...args: string[]) => {
+  let out = "";
+  const origLog = console.log, origErr = console.error;
+  console.log = (...parts: unknown[]) => { out += parts.map(String).join(" ") + "\n"; };
+  console.error = (...parts: unknown[]) => { out += parts.map(String).join(" ") + "\n"; };
+  try {
+    return { status: frontMain(["--root", root, ...args]), out };
+  } finally {
+    console.log = origLog;
+    console.error = origErr;
+  }
+};
+
 const edit = (root: string, p: string, f: (s: string) => string) => writeFileSync(join(root, p), f(readFileSync(join(root, p), "utf8")));
 
-test("generationOf reads front.rs's GENERATION and refuses a file without it", () => {
-  assert.equal(generationOf(FRONT_RS(7)), 7);
-  assert.equal(generationOf(readFileSync(join(REPO, "station/native/launcher/src/front.rs"), "utf8")) >= 1, true);
-  assert.throws(() => generationOf("pub const STREAMS: u64 = 8;\n"), /GENERATION/);
+test("generationOf reads renew.pion's front_generation and refuses a file without it", () => {
+  assert.equal(generationOf(frontPion(7)), 7);
+  assert.equal(generationOf(readFileSync(join(REPO, RENEW), "utf8")) >= 1, true);
+  assert.throws(() => generationOf("let streams : Int = 8\n"), /front_generation/);
 });
 
 test("lockBlocks keeps only the named packages, in an order of their own", () => {
@@ -145,7 +182,7 @@ test("closure leaves out tests, docs, unreached packages, unused shell modules a
     assert.ok(keys.includes("client/shell/src/iroh_ops.rs"));
     assert.ok(keys.includes("pion/station/pion.lock#base64"));
     assert.ok(keys.includes("client/Cargo.lock#iroh,noq"));
-    for (const k of keys) assert.doesNotMatch(k, /front_test|AGENTS\.md|packages\/sessions|sql\.rs/);
+    for (const k of keys) assert.doesNotMatch(k, /front_test|AGENTS\.md|packages\/sessions|adb\.rs/);
     const before = closure(root);
     edit(root, "client/Cargo.lock", (s) => s.replace('"1.0.0"', '"1.0.1"'));
     edit(root, "pion/station/pion.lock", (s) => s.replace("2222", "3333"));
@@ -170,18 +207,18 @@ test("the CLI: forgetting the raise fails --check and --update; a raise or --sam
   try {
     assert.match(run(root).out, /missing/);
     assert.equal(run(root, "--update").status, 0);
-    assert.equal(run(root, "--check").status, 0);
+    assert.equal(runCli(root, "--check").status, 0);
 
-    // A fix inside the front, GENERATION forgotten.
+    // A fix inside the front, front_generation forgotten.
     edit(root, "pion/station/packages/builders_core/src/shell_mux.pion", (s) => s + "fn fix() {}\n");
     let r = run(root, "--check");
     assert.equal(r.status, 1);
     assert.match(r.out, /changed  pion\/station\/packages\/builders_core\/src\/shell_mux\.pion/);
-    assert.match(r.out, /raise it to 2 in station\/native\/launcher\/src\/front\.rs/);
+    assert.match(r.out, /raise it to 2 in pion\/launcher\/launcher\/src\/renew\.pion/);
     assert.equal(run(root, "--update").status, 1);
 
     // Raised, but the record not refreshed.
-    writeFileSync(join(root, "station/native/launcher/src/front.rs"), FRONT_RS(2));
+    writeFileSync(join(root, RENEW), frontPion(2));
     r = run(root, "--check");
     assert.equal(r.status, 1);
     assert.match(r.out, /raised to 2/);
@@ -212,24 +249,24 @@ test("the CLI: forgetting the raise fails --check and --update; a raise or --sam
 
     // Going back is refused, even by --update.
     edit(root, "pion/station/packages/front/pion.toml", (s) => s.replace("sessions = { workspace = true }\n", ""));
-    writeFileSync(join(root, "station/native/launcher/src/front.rs"), FRONT_RS(1));
+    writeFileSync(join(root, RENEW), frontPion(1));
     assert.match(run(root, "--check").out, /never goes back/);
     assert.equal(run(root, "--update").status, 1);
 
     // A record checked out with CRLF (core.autocrlf on Windows) is still the record.
-    writeFileSync(join(root, "station/native/launcher/src/front.rs"), FRONT_RS(2));
+    writeFileSync(join(root, RENEW), frontPion(2));
     assert.equal(run(root, "--check").status, 0);
     edit(root, "scripts/front-generation.json", (s) => s.replace(/\n/g, "\r\n"));
     assert.equal(run(root, "--check").status, 0, run(root, "--check").out);
 
     // A record edited by hand out of --update's form.
-    writeFileSync(join(root, "station/native/launcher/src/front.rs"), FRONT_RS(2));
+    writeFileSync(join(root, RENEW), frontPion(2));
     edit(root, "scripts/front-generation.json", (s) => JSON.stringify(JSON.parse(s)));
     assert.match(run(root, "--check").out, /not as --update writes it/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("this checkout's record matches its front closure and GENERATION", () => {
-  const r = run(REPO, "--check");
+test("this checkout's record matches its front closure and front_generation", () => {
+  const r = runCli(REPO, "--check");
   assert.equal(r.status, 0, r.out);
 });

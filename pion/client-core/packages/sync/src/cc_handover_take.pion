@@ -1,0 +1,164 @@
+// monoid's side of a person going on with the account they have in still.fail (cc_handover_give.pion is the other):
+// the request this device signs with its three keys, and the lock's root it was told, written down before anything of
+// the account is synced. When, and what is kept of it, is `core_runtime`'s handover_take.pion.
+
+import "base_codec"
+import "i18n"
+import "lock"
+import "protocol"
+
+/// Whether account `sub`'s person could go on elsewhere by this device: on their own lock here, and really asked.
+pub fn ClientCore::handover_ready_k(self : ClientCore, k : (Bool) -> Unit) -> Unit {
+  let fence = self.personal_fence()
+  self.personal_loaded_k(fence, fn() -> Unit {
+    if self.personal_unloaded(fence).is_some() || self.personal_standing() != "member" {
+      k(false)
+      return
+    }
+    match self.handover_host {
+      Some(h) => (h.strict_can)(fn(can : Result[Unit, String]) -> Unit { k(can.is_ok() && self.personal_fence_broken(fence).is_none()) })
+      None => k(false)
+    }
+  })
+}
+
+/// The request for the intent `i`, of the sign-in `login` begun with `challenge`: signed with this device's keys, its
+/// person's made here where it has none yet (nobody asked then; one kept from before asks once). `current` says
+/// whether it is still wanted.
+pub fn ClientCore::handover_request_k(
+  self : ClientCore,
+  i : HandoverIntent,
+  login : String,
+  challenge : String,
+  id : String,
+  cloud_origin : String,
+  exp : Int64,
+  current : () -> Bool,
+  k : (Result[(HandoverRequest, HandoverSigs), protocol::CoreError]) -> Unit,
+) -> Unit {
+  let host = match self.lock_writes.personal_host {
+    Some(h) if self.device_id.length() == 64 => h
+    _ => {
+      k(Err(self.personal_no_key_err()))
+      return
+    }
+  }
+  let stopped = fn() -> protocol::CoreError { personal_err("auth_stale", i18n::tr(self.lang, "core-logic.accounts.login.expired")) }
+  self.lock_signer_made_k(fn(made : Result[String, protocol::CoreError]) -> Unit {
+    let sign_key = match made {
+      Ok(key) => self.personal_sign_key().unwrap_or(key)
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+    }
+    if !current() {
+      k(Err(stopped()))
+      return
+    }
+    self.personal_make_k(None, fn(r : Result[(String, Option[Int]), String]) -> Unit {
+      let (key, opened) = match r {
+        Ok(x) => x
+        Err(e) => {
+          k(Err(self.personal_key_refused(e)))
+          return
+        }
+      }
+      let request = HandoverRequest::{
+        id: id,
+        login: login,
+        challenge: challenge,
+        nonce: i.nonce,
+        sub: i.sub,
+        channel: i.channel,
+        cloud_origin: cloud_origin,
+        base: self.device_id,
+        key: key,
+        sign_key: sign_key,
+        label: self.lock_device_name(),
+        exp: exp,
+      }
+      let sign = fn(handle : Int) -> Unit {
+        if !current() {
+          (host.release)(handle)
+          k(Err(stopped()))
+          return
+        }
+        let person = match request.signed_bytes(HANDOVER_TAG_PERSON) { Some(b) => (host.sign)(handle, b); None => None }
+        (host.release)(handle)
+        let by_sign = match (request.signed_bytes(HANDOVER_TAG_SIGN), self.signer_for_key(sign_key)) {
+          (Some(b), Some(s)) => s(b)
+          _ => None
+        }
+        (host.sign_base)(request.signed_bytes(HANDOVER_TAG_BASE).unwrap_or("".to_bytes()), fn(base : Option[Bytes]) -> Unit {
+          if !current() {
+            k(Err(stopped()))
+            return
+          }
+          match (base, person, by_sign) {
+            (Some(b), Some(p), Some(s)) => {
+              let sigs = HandoverSigs::{ base: base_codec::hex_encode(b), person: base_codec::hex_encode(p), sign: base_codec::hex_encode(s) }
+              k(if request.signed_by(sigs) { Ok((request, sigs)) } else { Err(self.personal_no_key_err()) })
+            }
+            _ => k(Err(self.personal_no_key_err()))
+          }
+        })
+      }
+      match opened {
+        Some(h) => sign(h)
+        None => (host.unseal)(i18n::tr(self.lang, "core-misc.personal.reason.handoverTake", [("account", i.email)]), fn(u : Result[Int, String]) -> Unit {
+          match u {
+            Ok(h) => sign(h)
+            Err(e) => k(Err(self.personal_key_refused(e)))
+          }
+        })
+      }
+    })
+  })
+}
+
+/// The lock's `root` device `by` told this one written down as the one to join, or pinned already: only then may the
+/// account sync. Err leaves it as it was, to be tried again.
+pub fn ClientCore::handover_join_k(self : ClientCore, root : String, by : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+  let fence = self.personal_fence()
+  let host = match self.lock_writes.personal_host {
+    Some(h) => h
+    None => {
+      k(Err("personal_no_key"))
+      return
+    }
+  }
+  // (which key this device is on a lock with not read yet is not none)
+  (host.key_id_k)(fn(key : Result[Option[String], String]) -> Unit {
+    match key {
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+      Ok(_) => ()
+    }
+    self.personal_loaded_k(fence, fn() -> Unit {
+      match self.personal_unloaded(fence) {
+        Some(e) => {
+          k(Err(e.code))
+          return
+        }
+        None => ()
+      }
+      match self.personal_root() {
+        Some(r) => {
+          k(if r == root { Ok(()) } else { Err("personal_other_root") })
+          return
+        }
+        None => ()
+      }
+      self.personal_note_join_root_k(fence, root, by, fn(r : Result[Bool, protocol::CoreError]) -> Unit {
+        k(match r {
+          Ok(true) => Ok(())
+          Ok(false) => Err("not_noted")
+          Err(e) => Err(e.code)
+        })
+      })
+    })
+  })
+}

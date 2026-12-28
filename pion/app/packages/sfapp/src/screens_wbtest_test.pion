@@ -7,21 +7,21 @@ import "signals"
 import "ui"
 import "utf16"
 
-// still.fail's screens as sffix shows them for its screenshots (scripts/shots.sh: MBUI_FIXTURE=MODE MBUI_SCRIPT=shot in
+// still.fail's screens as sffix shows them for its screenshots (scripts/shots.sh: STILLFAIL_FIXTURE=MODE INVAR_SCRIPT=shot in
 // a phone's window), drawn by a Tester instead of a window: over the Mac host's text as it recorded it for the screen
 // (screens/text-mac.textrec, scripts/screens.sh rec), the app opened as sffix opens it (fixture_app), drawn when
 // the Mac drew its frames (their times kept with its text), to the one its picture is of, which comes no sooner than
 // what the screen declares it opens with ends; idle then, its corners by the rule (screen_check). What it draws is
-// not compared with mbui's own drawing of it (a reference kept, the Mac's frame): what it is checked against is
+// not compared with Invar's own drawing of it (a reference kept, the Mac's frame): what it is checked against is
 // Android's still.fail, the original.
 
 ///|
 /// The clock 16 ms before the host's first frame: a stable run's frames are on a clock of their own from 0
-/// (mbui's mac_app.m), the Tester's first 16 ms after its `time`.
+/// (Invar's mac_app.m), the Tester's first 16 ms after its `time`.
 // moved to 00_init_order_test.pion: host_start
 
 ///|
-/// The screenshots' window (scripts/shots.sh: MBUI_WIN=390x844), at the scale the Mac recorded its text in (the host's
+/// The screenshots' window (scripts/shots.sh: INVAR_WIN=390x844), at the scale the Mac recorded its text in (the host's
 /// display, 1 pixel a point; the goldens' 390 × 844).
 // moved to 00_init_order_test.pion: window_w
 
@@ -93,7 +93,7 @@ fn screen(mode : String, opening : Double) -> Result[ui::Tester, MbtFailure] { O
   let t = screen_played(mode, opening)?
   let missing = t.text_missing()
   if missing.length() > 0 {
-    return Err(.Failure("\{mode}: the Mac's text lacks \{missing.length()} (on a Mac: bash apps/mbui/scripts/screens.sh rec \{mode}): " +
+    return Err(.Failure("\{mode}: the Mac's text lacks \{missing.length()} (on a Mac: bash pion/app/scripts/screens.sh rec \{mode}): " +
       collections::array_slice_clamp(missing, 0, 5).join(", ")))
   }
   t
@@ -466,7 +466,7 @@ test "chat-station-ref" {
   let t = (match screen("chat-station-ref", ui::move_most_ms) { Ok(v) => v, Err(e) => panic((e).to_string()) })
   (match screen_check(t, "chat-station-ref") { Ok(v) => v, Err(e) => panic((e).to_string()) })
   // the station's file in the draft its card in the composer: its name, the station it is on and how it goes
-  if !(t.locate("=发布清单").length() > 0) { panic("assertion failed at screens_wbtest.mbt:483: no card of the draft's station file in the composer") }
+  if !(t.locate("=发布清单.md").length() > 0) { panic("assertion failed at screens_wbtest.mbt:483: no card of the draft's station file in the composer") }
   if !(t.locate("=Willow · 路径").length() > 0) { panic("assertion failed at screens_wbtest.mbt:484: the card says not where the file is and how it goes") }
 }
 

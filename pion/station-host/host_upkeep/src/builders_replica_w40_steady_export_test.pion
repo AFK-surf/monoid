@@ -1,0 +1,689 @@
+// Wave 40 tests of the replica export's steady passes (real SQLite + real builders_replica + libstillfail_shell):
+// - a head written compact (`--compact-disk-heads`) is known by the manifest files it names as it is written: passes
+//   writing new chunks read no head.json back, the GC keeps every root and leaf a head names, a head changed by
+//   another is read again;
+// - a manifest's leaves and root are written each once, synced together (`sfc_write_atomic_fsync`, one directory sync),
+//   whole, with no temporary file left, readable by an exporter started again;
+// - a look at the sessions told takes a session's other runtime sessions, found at rest, as found before: their
+//   brains not walked, their rows not read, while nothing of them changed; a file added, a database written, the run
+//   current again or a `.db-wal` checkpointed away has it looked at whole, and a whole sweep never takes one so;
+// - a look at the sessions told finds the Claude and Codex transcripts where the look before found them, a moved or
+//   new one still found.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "locate"
+import "sql_db"
+import "station_sys"
+
+fn rw40_exporter(client : builders_core::ShellClient, db_path : String, rep : String, data : String, now : () -> Double) -> builders_replica::Exporter {
+  let exp = match builders_replica::Exporter::new(client, "/", db_path, rep, data, RW3_ORIGIN, now, chunk_bytes=1024, compact_heads=true, compact_disk_heads=true) {
+    Ok(e) => e
+    Err(e) => panic("exporter: " + e)
+  }
+  exp.set_places(rw3_places([(RW3_HOME, "Home")]))
+  exp
+}
+
+// The root the newest generation's head.json names, and that head's path.
+fn rw40_head_root(rep : String) -> (String, String) {
+  let gens = match station_sys::read_dir(rep + "/own/" + RW3_HOME) {
+    Some(gs) => gs
+    None => panic("no generation")
+  }
+  gens.sort()
+  rw40_root_of(rep + "/own/" + RW3_HOME + "/" + gens[gens.length() - 1] + "/head.json")
+}
+
+// The root the head.json at `path` names, and `path`.
+fn rw40_root_of(path : String) -> (String, String) {
+  let text = match station_sys::read_file_strict(path) {
+    Ok(b) => b.to_string()
+    Err(_) => panic("read " + path)
+  }
+  let root = match js_json::parse(text) {
+    Ok(v) => {
+      match rw3_jget(v, "transcriptManifest") {
+        Some(js_json::JValue::Str(u)) => js_json::text(u)
+        _ => panic("head names no manifest: " + text)
+      }
+    }
+    Err(_) => panic("head not JSON")
+  }
+  (root, path)
+}
+
+fn rw40_verify(client : builders_core::ShellClient, rep : String, root : String) -> Int {
+  match builders_replica::verify_manifest_dir(builders_replica::Files::new(client, "/"), rep + "/manifests", root) {
+    Ok(entries) => entries.length()
+    Err(e) => panic("manifest " + root + ": " + e)
+  }
+}
+
+fn rw40_payload(tag : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<n {
+    sb.write_string("{\"m\":\"" + tag + " " + i.to_string() + "\",\"pad\":\"" + rw3_str_repeat(tag, 12) + "\"}\n")
+  }
+  sb.to_string()
+}
+
+// Every chunk the rows of `transcript_files` name.
+fn rw40_row_chunks(rep : String) -> Map[String, Bool] {
+  let db = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  let out : Map[String, Bool] = Map::new()
+  match db.all("SELECT chunks_json FROM transcript_files", []) {
+    Ok(rows) => {
+      for r in rows {
+        match r.get("chunks_json") {
+          Some(Str(t)) => {
+            match base_codec::json_parse(t) {
+              Ok(Arr(xs)) => {
+                for x in xs {
+                  match x {
+                    Str(h) => out.set(h, true)
+                    _ => ()
+                  }
+                }
+              }
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    Err(e) => panic(e.message)
+  }
+  db.close()
+  out
+}
+
+// Each chunk of `want` named by the manifest `root` (read and verified whole).
+fn rw40_names_all(client : builders_core::ShellClient, rep : String, root : String, want : Map[String, Bool]) -> Unit {
+  let named : Map[String, Bool] = Map::new()
+  match builders_replica::verify_manifest_dir(builders_replica::Files::new(client, "/"), rep + "/manifests", root) {
+    Ok(entries) => {
+      for e in entries {
+        named.set(e.0, true)
+      }
+    }
+    Err(e) => panic("manifest " + root + ": " + e)
+  }
+  debug_assert(want.length() > 0, "chunks named by rows")
+  for h in want.keys() {
+    debug_assert(named.contains(h), "chunk " + h + " named by manifest " + root)
+  }
+}
+
+test "w40 builders-replica: compact heads written are known by what they name: no head.json read back, every root and leaf kept, another's change read" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("w40-older")
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = brd_seed_transcript_chat(db, data, "chat:t0", RW3_HOME, "t0.jsonl", rw40_payload("zero", 80))
+  let client = builders_core::ShellClient::new()
+  let rep = root + "/rep"
+  let mut now = 1700000000000.0
+  let exp = rw40_exporter(client, db_path, rep, data, fn() -> Double { now })
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  debug_assert(exp.manifest_heads_read() == 0, "first pass: nothing read back " + exp.manifest_heads_read().to_string())
+  let mut last_root = ""
+  let mut first_root = ""
+  let mut first_head = Bytes::new(0)
+  for round in 1..<5 {
+    let tag = "round" + round.to_string()
+    let _ = brd_seed_transcript_chat(db, data, "chat:" + tag, RW3_HOME, tag + ".jsonl", rw40_payload(tag, 60))
+    now = now + 61000.0
+    let _ = rw3_drain(exp, rw20_whole())
+    debug_assert(exp.manifests_listed_at() == now, "manifests/ listed in round " + round.to_string())
+    debug_assert(exp.manifest_heads_read() == 0, "round " + round.to_string() + ": head.json read back " + exp.manifest_heads_read().to_string())
+    let (rh, head_path) = rw40_head_root(rep)
+    debug_assert(rh != last_root, "a new manifest each round")
+    rw40_names_all(client, rep, rh, rw40_row_chunks(rep))
+    if round == 1 {
+      first_root = rh
+      first_head = match station_sys::read_file_strict(head_path) {
+        Ok(b) => b
+        Err(_) => panic("read head")
+      }
+      // (its manifest's files kept aside: gone from manifests/ once superseded past their grace)
+      debug_assert(station_sys::mkdir_p(root + "/kept"), "mkdir kept")
+      for name in brd_list_dir(rep + "/manifests") {
+        let bytes = match station_sys::read_file_strict(rep + "/manifests/" + name) {
+          Ok(b) => b
+          Err(_) => panic("read " + name)
+        }
+        debug_assert(station_sys::write_file_mode(root + "/kept/" + name, bytes), "keep " + name)
+      }
+    }
+    last_root = rh
+  }
+  // (past the grace of every manifest superseded: only those of no head go; the head's whole)
+  now = now + 11.0 * 60000.0
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  now = now + 61000.0
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  let (rh, head_path) = rw40_head_root(rep)
+  debug_assert(rh == last_root, "the head as written")
+  rw40_names_all(client, rep, rh, rw40_row_chunks(rep))
+  debug_assert(exp.manifest_heads_read() == 0, "nothing read back while GC ran: " + exp.manifest_heads_read().to_string())
+  debug_assert(!builders_replica::verify_manifest_dir(builders_replica::Files::new(client, "/"), rep + "/manifests", first_root).is_ok(), "a manifest no head names gone")
+
+  // A newer generation, the older one's head left on disk; another writes that head again naming another manifest
+  // (round 1's, its files put back first): read once, then known, its manifest kept past every grace while it names it.
+  match exp.new_generations(now + 1000.0) {
+    Ok(()) => ()
+    Err(e) => panic(e)
+  }
+  now = now + 2000.0
+  let _ = brd_seed_transcript_chat(db, data, "chat:round5", RW3_HOME, "round5.jsonl", rw40_payload("round5", 60))
+  let _ = rw3_drain(exp, rw20_whole())
+  let (newest, _) = rw40_head_root(rep)
+  // (a new generation starts what this exporter knew again (`forget`): the older head read once, the newer as written)
+  debug_assert(exp.manifest_heads_read() == 1, "the older head read once: " + exp.manifest_heads_read().to_string())
+  for name in brd_list_dir(root + "/kept") {
+    let bytes = match station_sys::read_file_strict(root + "/kept/" + name) {
+      Ok(b) => b
+      Err(_) => panic("read " + name)
+    }
+    debug_assert(station_sys::write_file_mode(rep + "/manifests/" + name, bytes), "put back " + name)
+  }
+  debug_assert(station_sys::write_file_mode(head_path, first_head), "the older head naming round 1's manifest")
+  now = now + 61000.0
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  debug_assert(exp.manifest_heads_read() == 2, "a head changed by another read once: " + exp.manifest_heads_read().to_string())
+  now = now + 11.0 * 60000.0
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  now = now + 61000.0
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  debug_assert(exp.manifest_heads_read() == 2, "then known: " + exp.manifest_heads_read().to_string())
+  let (on_disk, _) = rw40_root_of(head_path)
+  debug_assert(on_disk == first_root, "the older head left as another wrote it")
+  debug_assert(rw40_verify(client, rep, first_root) > 0, "the manifest the older head names kept past its grace")
+  rw40_names_all(client, rep, newest, rw40_row_chunks(rep))
+  exp.close()
+  db.close()
+  host_native::release_shell()
+  brd_rm_rf(root)
+}
+
+test "w40 builders-replica: a manifest's leaves and root are written whole, synced together, nothing left beside them, read by an exporter started again" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("w40-snap")
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  for i in 0..<6 {
+    let tag = "s" + i.to_string()
+    let _ = brd_seed_transcript_chat(db, data, "chat:" + tag, RW3_HOME, tag + ".jsonl", rw40_payload(tag, 120))
+  }
+  let client = builders_core::ShellClient::new()
+  let rep = root + "/rep"
+  let mut now = 1700000000000.0
+  let exp = rw40_exporter(client, db_path, rep, data, fn() -> Double { now })
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  let (rh, _) = rw40_head_root(rep)
+  let names = brd_list_dir(rep + "/manifests")
+  // (many chunks: leaves of several buckets and the root)
+  debug_assert(names.length() >= 4, "leaves and a root: " + names.length().to_string())
+  for n in names {
+    debug_assert(n.length() == 64, "only manifest files in manifests/: " + n)
+    let st = match builders_replica::Files::new(client, "/").lstat(rep + "/manifests/" + n) {
+      Some(s) => s
+      None => panic("lstat " + n)
+    }
+    debug_assert(st.0 == "file" && (st.2 & 511) == 420, "a 0644 file: " + n)
+  }
+  let entries = rw40_verify(client, rep, rh)
+  debug_assert(entries >= 6, "each transcript's chunks named: " + entries.to_string())
+  exp.close()
+  // Started again: the head's manifest read and verified as written, the same head written.
+  now = now + 61000.0
+  let again = rw40_exporter(client, db_path, rep, data, fn() -> Double { now })
+  let _ = rw3_drain(again, rw20_whole())
+  let (rh2, _) = rw40_head_root(rep)
+  debug_assert(rh2 == rh, "the same manifest")
+  debug_assert(rw40_verify(client, rep, rh2) == entries, "read whole again")
+  again.close()
+  db.close()
+  host_native::release_shell()
+  brd_rm_rf(root)
+}
+
+fn rw40_cli(data : String) -> String {
+  data + "/homes/p1/agy/.gemini/antigravity-cli"
+}
+
+// An AGY run `cid` of `key` at rest: its database, annotation, `files` brain notes (and a `.db-wal` where asked), all
+// written long ago.
+fn rw40_agy_run_files(data : String, cid : String, files : Int, wal : Bool) -> Unit {
+  let cli = rw40_cli(data)
+  debug_assert(station_sys::mkdir_p(cli + "/conversations") && station_sys::mkdir_p(cli + "/annotations") && station_sys::mkdir_p(cli + "/brain/" + cid), "mkdir agy " + cid)
+  rw20_write(cli + "/conversations/" + cid + ".db", "db of " + cid, 1699990000.0)
+  if wal {
+    rw20_write(cli + "/conversations/" + cid + ".db-wal", "wal of " + cid + " " + rw3_str_repeat("w", 100), 1699990000.0)
+  }
+  rw20_write(cli + "/annotations/" + cid + ".pbtxt", "annotation of " + cid, 1699990000.0)
+  for f in 0..<files {
+    rw20_write(cli + "/brain/" + cid + "/note" + f.to_string() + ".md", "note " + f.to_string() + " of " + cid, 1699990000.0)
+  }
+}
+
+fn rw40_agy_run(db : sql_db::Db, data : String, key : String, cid : String, files : Int, wal : Bool) -> Unit {
+  debug_assert(
+    db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,?2,'p1',1,'agy')", [base_codec::json_str(key), base_codec::json_str(cid)]).is_ok(),
+    "runtime session " + cid,
+  )
+  rw40_agy_run_files(data, cid, files, wal)
+}
+
+// `path` written again where it lies (its directory unchanged), `body` its new bytes, its mtime long ago.
+fn rw40_in_place(path : String, body : String) -> Unit {
+  let fd = builders_replica::c_open(path, false)
+  debug_assert(fd >= 0, "open " + path)
+  debug_assert(builders_replica::c_write(fd, body.to_bytes()) == 0, "write " + path)
+  debug_assert(builders_replica::c_close(fd) == 0, "close " + path)
+  debug_assert(builders_replica::c_utimes(path, 1699995000.0) == 0, "utimes " + path)
+}
+
+// One look at `key` alone: its looks, rows read and milliseconds.
+fn rw40_look(exp : builders_replica::Exporter, key : String) -> (Int, Int, Int64) {
+  let looks = exp.looks()
+  let asked = exp.tr_rows_asked()
+  let t0 = host_shim::wall_ms()
+  let _ = rw3_drain(exp, rw20_only([key]))
+  (exp.looks() - looks, exp.tr_rows_asked() - asked, host_shim::wall_ms() - t0)
+}
+
+fn rw40_set_current(db : sql_db::Db, key : String, cid : String) -> Unit {
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id = ?1 WHERE key = ?2", [base_codec::json_str(cid), base_codec::json_str(key)]).is_ok(), "current run " + cid)
+}
+
+test "w40 builders-replica: a session's runs at rest are taken as found before by a look at the sessions told, looked at whole once anything of them changes" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w40-sealed")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let key = "chat:busy"
+  let _ = rw3_insert_chat(db, data, key, None, 0)
+  let olds = 20
+  let files = 30
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for r in 0..<olds {
+        let _ = t.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,?2,'p1',1,'agy')", [base_codec::json_str(key), base_codec::json_str("old-" + r.to_string())])?
+      }
+      let _ = t.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,'cur','p1',1,'agy')", [base_codec::json_str(key)])?
+      let _ = t.run("UPDATE sessions SET runtime_session_id = 'cur' WHERE key = ?1", [base_codec::json_str(key)])?
+      Ok(())
+    }).is_ok(),
+    "seed w40 runs",
+  )
+  for r in 0..<olds {
+    rw40_agy_run_files(data, "old-" + r.to_string(), files, r == 0)
+  }
+  rw40_agy_run_files(data, "cur", files, true)
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  let exp = rw20_exporter(client, db_path, rep, data)
+  // (directories settled, as they are seconds after they last changed)
+  exp.set_dir_stamp_age_sec(secs=3L)
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  let cli = rw40_cli(data)
+  debug_assert(rw20_rows(rep, cli + "/brain/old-7/note3.md") == 1, "the whole sweep exported every run")
+
+  // The first look finds each run at rest; the next takes the 20 as found, looking for the current one alone.
+  let (looks_a, asked_a, ms_a) = rw40_look(exp, key)
+  debug_assert(exp.tr_runs_sealed() == olds, "the runs at rest kept: " + exp.tr_runs_sealed().to_string())
+  let skipped = exp.tr_runs_sealed_skipped()
+  let (looks_b, asked_b, ms_b) = rw40_look(exp, key)
+  let _ = host_shim::write_stderr_line(
+    "w40 sealed: first look " + looks_a.to_string() + " looks " + asked_a.to_string() + " rows " + ms_a.to_string() + " ms; at rest " +
+    looks_b.to_string() + " looks " + asked_b.to_string() + " rows " + ms_b.to_string() + " ms",
+  )
+  debug_assert(exp.tr_runs_sealed_skipped() - skipped == olds, "the 20 taken as found")
+  debug_assert(asked_a >= olds * (files + 2), "the first look read every run's rows: " + asked_a.to_string())
+  debug_assert(asked_b <= files + 3, "then the current run's alone: " + asked_b.to_string())
+  debug_assert(looks_b < looks_a, "fewer looks: " + looks_a.to_string() + " then " + looks_b.to_string())
+
+  // A file added to a run at rest: its directory changed, the run looked at whole, the file found.
+  let added = cli + "/brain/old-3/added.md"
+  rw20_write(added, "added to old-3", 1699990000.0)
+  let _ = rw40_look(exp, key)
+  debug_assert(rw20_rows(rep, added) == 1, "a file added to a run at rest found")
+
+  // Its database written: the run looked at whole, the database packed again.
+  let db4 = cli + "/conversations/old-4.db"
+  rw20_write(db4, "db of old-4, written again", 1699990500.0)
+  let _ = rw40_look(exp, key)
+  debug_assert(rw20_row_size(rep, db4) == "db of old-4, written again".length(), "a database written found")
+
+  // Its `.db-wal` checkpointed away beside its database: let go of at once.
+  let wal0 = cli + "/conversations/old-0.db-wal"
+  debug_assert(rw20_rows(rep, wal0) == 1, "old-0's wal exported")
+  debug_assert(station_sys::unlink(wal0), "checkpoint old-0's wal")
+  let _ = rw40_look(exp, key)
+  debug_assert(rw20_rows(rep, wal0) == 0, "a checkpointed wal of a run at rest let go of")
+
+  // A note written in place, its directory unchanged: not seen while the run is at rest (the whole sweep's), seen as
+  // soon as the run is current again.
+  let in_place = cli + "/brain/old-5/note1.md"
+  rw40_in_place(in_place, "note 1 of old-5, rewritten in place")
+  let _ = rw40_look(exp, key)
+  debug_assert(rw20_row_size(rep, in_place) == "note 1 of old-5".length(), "a run at rest not looked at")
+  rw40_set_current(db, key, "old-5")
+  let _ = rw40_look(exp, key)
+  debug_assert(rw20_row_size(rep, in_place) == "note 1 of old-5, rewritten in place".length(), "the run current again looked at whole")
+
+  // A whole sweep takes no run as found before: a note written in place under a run at rest found.
+  let _ = rw40_look(exp, key)
+  let sealed_skips = exp.tr_runs_sealed_skipped()
+  let swept = cli + "/brain/old-6/note2.md"
+  rw40_in_place(swept, "note 2 of old-6, rewritten in place")
+  let _ = rw3_drain(exp, rw20_whole())
+  debug_assert(exp.tr_runs_sealed_skipped() == sealed_skips, "the whole sweep looked at every run")
+  debug_assert(rw20_row_size(rep, swept) == "note 2 of old-6, rewritten in place".length(), "the whole sweep found it")
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}
+
+test "w40 builders-replica: a look at the sessions told finds current Claude and Codex transcripts where the one before found them, a moved, late or new one still" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w40-hints")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let claude = data + "/transcripts/claude"
+  // Many projects, the session's transcript in one its place does not name (as after a move).
+  for p in 0..<40 {
+    let dir = claude + "/proj-" + p.to_string()
+    debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+    rw20_write(dir + "/other-" + p.to_string() + ".jsonl", "{\"other\":" + p.to_string() + "}\n", 1699990000.0)
+  }
+  let key = "chat:claude"
+  let _ = rw3_insert_chat(db, data, key, None, 0)
+  debug_assert(
+    db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,'cl-1','cc',1,'claude')", [base_codec::json_str(key)]).is_ok(),
+    "claude run",
+  )
+  rw40_set_current(db, key, "cl-1")
+  let cl_path = claude + "/proj-17/cl-1.jsonl"
+  rw20_write(cl_path, "{\"claude\":1}\n", 1699990000.0)
+  // Codex: day directories, the run's rollout in one.
+  let codex = data + "/transcripts/codex/2026/11"
+  for d in 10..<30 {
+    let dir = codex + "/" + d.to_string()
+    debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+    rw20_write(dir + "/rollout-2026-11-" + d.to_string() + "T00-00-00-other-" + d.to_string() + ".jsonl", "{\"o\":1}\n", 1699990000.0)
+  }
+  let ckey = "chat:codex"
+  let _ = rw3_insert_chat(db, data, ckey, None, 0)
+  debug_assert(
+    db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,'cdx-1','cc',1,'codex')", [base_codec::json_str(ckey)]).is_ok(),
+    "codex run",
+  )
+  rw40_set_current(db, ckey, "cdx-1")
+  let cdx_path = codex + "/15/rollout-2026-11-15T00-00-00-cdx-1.jsonl"
+  rw20_write(cdx_path, "{\"codex\":1}\n", 1699990000.0)
+  // A current run whose transcript is not written yet.
+  let lkey = "chat:late"
+  let _ = rw3_insert_chat(db, data, lkey, None, 0)
+  debug_assert(
+    db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,'cl-late','cc',1,'claude')", [base_codec::json_str(lkey)]).is_ok(),
+    "late run",
+  )
+  rw40_set_current(db, lkey, "cl-late")
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  let exp = rw20_exporter(client, db_path, rep, data)
+  exp.set_dir_stamp_age_sec(secs=3L)
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  debug_assert(rw20_rows(rep, cl_path) == 1 && rw20_rows(rep, cdx_path) == 1, "the whole sweep exported both")
+
+  // (the whole sweep's places kept too: the first look after it finds both where it did)
+  let (cl_first, _, _) = rw40_look(exp, key)
+  let (cdx_first, _, _) = rw40_look(exp, ckey)
+  // A fresh exporter, no sweep: its first look searches, the next goes where that one found.
+  exp.close()
+  let fresh = rw20_exporter(client, db_path, rep, data)
+  let (cl_search, _, _) = rw40_look(fresh, key)
+  let (cl_hinted, _, _) = rw40_look(fresh, key)
+  let (cdx_search, _, _) = rw40_look(fresh, ckey)
+  let (cdx_hinted, _, _) = rw40_look(fresh, ckey)
+  let _ = host_shim::write_stderr_line(
+    "w40 hints: claude " + cl_search.to_string() + " then " + cl_hinted.to_string() + " looks (after a sweep " + cl_first.to_string() +
+    "); codex " + cdx_search.to_string() + " then " + cdx_hinted.to_string() + " looks (after a sweep " + cdx_first.to_string() + ")",
+  )
+  debug_assert(fresh.tr_runs_sealed() == 0 && fresh.tr_runs_sealed_skipped() == 0, "current runs never taken as found before")
+  debug_assert(cl_hinted < cl_search, "claude found where it was: " + cl_search.to_string() + " then " + cl_hinted.to_string())
+  debug_assert(cdx_hinted < cdx_search, "codex found where it was: " + cdx_search.to_string() + " then " + cdx_hinted.to_string())
+  debug_assert(cl_first < cl_search && cdx_first < cdx_search, "a whole sweep's places kept for the looks after it")
+
+  // Moved: the place known no longer holds it, searched again and found.
+  let moved = claude + "/proj-29/cl-1.jsonl"
+  debug_assert(station_sys::rename(cl_path, moved), "move claude transcript")
+  let _ = rw40_look(fresh, key)
+  debug_assert(rw20_rows(rep, moved) == 1, "a moved transcript found")
+  let cdx_moved = codex + "/21/rollout-2026-11-21T00-00-00-cdx-1.jsonl"
+  debug_assert(station_sys::rename(cdx_path, cdx_moved), "move codex rollout")
+  let _ = rw40_look(fresh, ckey)
+  debug_assert(rw20_rows(rep, cdx_moved) == 1, "a moved rollout found")
+
+  // Late: not found by a look, written after, found by the next.
+  let late = claude + "/proj-5/cl-late.jsonl"
+  let _ = rw40_look(fresh, lkey)
+  debug_assert(rw20_rows(rep, late) == 0, "nothing yet")
+  rw20_write(late, "{\"late\":1}\n", 1699990000.0)
+  let _ = rw40_look(fresh, lkey)
+  debug_assert(rw20_rows(rep, late) == 1, "a transcript written after a look missed it found by the next")
+
+  // New: a run whose transcript no look found before.
+  debug_assert(
+    db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,'cl-2','cc',2,'claude')", [base_codec::json_str(key)]).is_ok(),
+    "second claude run",
+  )
+  let cl_new = claude + "/proj-3/cl-2.jsonl"
+  rw20_write(cl_new, "{\"claude\":2}\n", 1699990000.0)
+  let _ = rw40_look(fresh, key)
+  debug_assert(rw20_rows(rep, cl_new) == 1, "a new transcript found")
+  fresh.close()
+  db.close()
+  host_native::release_shell()
+}
+
+test "w40 builders-replica: only AGY runs are taken as at rest: an old Claude or DSH run's newer transcript found, an AGY one's shared transcript found once there" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w40-agy-only")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let key = "chat:mixed"
+  let _ = rw3_insert_chat(db, data, key, None, 0)
+  // An old Claude run found in a project its place does not name; an old DSH run's version 1.
+  let claude = data + "/transcripts/claude"
+  debug_assert(station_sys::mkdir_p(claude + "/elsewhere"), "mkdir claude")
+  let cl_old = claude + "/elsewhere/cl-old.jsonl"
+  rw20_write(cl_old, "{\"claude\":\"old\"}\n", 1699990000.0)
+  let dsh_dir = data + "/transcripts/dsh/main/dsh-old"
+  debug_assert(station_sys::mkdir_p(dsh_dir), "mkdir dsh")
+  rw20_write(dsh_dir + "/session.v1.jsonl", "{\"dsh\":1}\n", 1699990000.0)
+  let olds = [("cl-old", "claude"), ("dsh-old", "dsh")]
+  for oi in 0..<olds.length() {
+    let (id, rt) = olds[oi]
+    debug_assert(
+      db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,?2,'cc',1,?3)", [base_codec::json_str(key), base_codec::json_str(id), base_codec::json_str(rt)]).is_ok(),
+      "run " + id,
+    )
+  }
+  rw40_agy_run(db, data, key, "agy-old", 5, false)
+  rw40_agy_run(db, data, key, "agy-cur", 5, false)
+  rw40_set_current(db, key, "agy-cur")
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  let exp = rw20_exporter(client, db_path, rep, data)
+  exp.set_dir_stamp_age_sec(secs=3L)
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  debug_assert(rw20_rows(rep, cl_old) == 1 && rw20_rows(rep, dsh_dir + "/session.v1.jsonl") == 1, "exported")
+  let _ = rw40_look(exp, key)
+  let skipped = exp.tr_runs_sealed_skipped()
+  let _ = rw40_look(exp, key)
+  debug_assert(exp.tr_runs_sealed() == 1 && exp.tr_runs_sealed_skipped() - skipped == 1, "the old AGY run alone at rest: " + exp.tr_runs_sealed().to_string())
+
+  // A newer DSH version and a Claude transcript where its place names: each the one found now, looked for each time.
+  let v2 = dsh_dir + "/session.v2.jsonl"
+  rw20_write(v2, "{\"dsh\":2}\n", 1699990000.0)
+  let work = data + "/sessions/chat/" + key + "/workspace"
+  let placed = match locate::claude_project(work) {
+    Some(p) => claude + "/" + p
+    None => panic("claude project")
+  }
+  debug_assert(station_sys::mkdir_p(placed), "mkdir placed")
+  let cl_placed = placed + "/cl-old.jsonl"
+  rw20_write(cl_placed, "{\"claude\":\"placed\"}\n", 1699990000.0)
+  let _ = rw40_look(exp, key)
+  debug_assert(rw20_rows(rep, v2) == 1, "an old DSH run's newer version found")
+  debug_assert(rw20_rows(rep, cl_placed) == 1, "an old Claude run's transcript where its place names found")
+
+  // The old AGY run's shared transcript appearing: what it was found at changed, looked for again and found.
+  let shared = data + "/transcripts/agy/agy-old.jsonl"
+  debug_assert(station_sys::mkdir_p(data + "/transcripts/agy"), "mkdir agy transcripts")
+  rw20_write(shared, "{\"agy\":\"old\"}\n", 1699990000.0)
+  let _ = rw40_look(exp, key)
+  debug_assert(rw20_rows(rep, shared) == 1, "an AGY run's shared transcript found once there")
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}
+
+fn rw40_set_transcript(data : String, tname : String, body : String) -> Unit {
+  let path = data + "/homes/p1/agy/.gemini/antigravity-cli/brain/cid-" + tname + "/" + tname
+  debug_assert(station_sys::write_file_mode(path, body.to_bytes()), "write " + path)
+}
+
+fn rw40_copy_manifests(from : String, to : String) -> Unit {
+  for name in brd_list_dir(from + "/manifests") {
+    let bytes = match station_sys::read_file_strict(from + "/manifests/" + name) {
+      Ok(b) => b
+      Err(_) => panic("read " + name)
+    }
+    debug_assert(station_sys::write_file_mode(to + "/manifests/" + name, bytes), "put " + name)
+  }
+}
+
+test "w40 builders-replica: manifests/ is synced before a head names what it holds: once a pass, not while it is unchanged, again once anyone changed it" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("w40-barrier")
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let x_body = rw40_payload("x", 80)
+  let y_body = rw40_payload("y", 95)
+  let _ = brd_seed_transcript_chat(db, data, "chat:b0", RW3_HOME, "b0.jsonl", rw40_payload("b0", 80))
+  let _ = brd_seed_transcript_chat(db, data, "chat:b1", RW3_HOME, "b1.jsonl", x_body)
+  let client = builders_core::ShellClient::new()
+  let rep = root + "/rep"
+  let mut now = 1700000000000.0
+  let a = rw40_exporter(client, db_path, rep, data, fn() -> Double { now })
+  // (directories settled, as they are seconds after they last changed)
+  a.set_dir_stamp_age_sec(secs=3L)
+  let _ = rw3_drain(a, rw3_nothing_told())
+  let (rx, _) = rw40_head_root(rep)
+  debug_assert(a.manifest_dir_syncs() == 1, "synced once, the head written and said: " + a.manifest_dir_syncs().to_string())
+
+  // Nothing changed in manifests/: not synced again.
+  now = now + 61000.0
+  let _ = rw3_drain(a, rw20_whole())
+  let _ = rw3_drain(a, rw3_nothing_told())
+  debug_assert(a.manifest_dir_syncs() == 1, "manifests/ unchanged: no sync " + a.manifest_dir_syncs().to_string())
+
+  // X -> Y: a new manifest written, synced once for its head written and said.
+  rw40_set_transcript(data, "b1.jsonl", y_body)
+  now = now + 61000.0
+  let _ = rw3_drain(a, rw20_whole())
+  let (ry, _) = rw40_head_root(rep)
+  debug_assert(ry != rx, "another manifest")
+  debug_assert(a.manifest_dir_syncs() == 2, "one sync for a new manifest: " + a.manifest_dir_syncs().to_string())
+  // Y -> X: X's files there still, manifests/ unchanged since its sync: none.
+  rw40_set_transcript(data, "b1.jsonl", x_body)
+  now = now + 61000.0
+  let _ = rw3_drain(a, rw20_whole())
+  let (back, _) = rw40_head_root(rep)
+  debug_assert(back == rx, "X's manifest again")
+  debug_assert(a.manifest_dir_syncs() == 2, "nothing new in manifests/: " + a.manifest_dir_syncs().to_string())
+  // Y's manifest goes once past its grace.
+  now = now + 11.0 * 60000.0
+  let _ = rw3_drain(a, rw3_nothing_told())
+  now = now + 61000.0
+  let _ = rw3_drain(a, rw3_nothing_told())
+  debug_assert(!builders_replica::verify_manifest_dir(builders_replica::Files::new(client, "/"), rep + "/manifests", ry).is_ok(), "Y's manifest gone")
+
+  // Another exporter puts Y's manifest back and does not sync it (it failed or died): this one, finding it all there,
+  // syncs before its head names it; while it cannot, its head stays as it was.
+  rw40_set_transcript(data, "b1.jsonl", y_body)
+  let other = root + "/rep-other"
+  let b = rw40_exporter(client, db_path, other, data, fn() -> Double { now })
+  let _ = rw3_drain(b, rw3_nothing_told())
+  b.close()
+  let (by, _) = rw40_head_root(other)
+  debug_assert(by == ry, "Y's manifest made again")
+  rw40_copy_manifests(other, rep)
+  let syncs = a.manifest_dir_syncs()
+  now = now + 61000.0
+  if station_sys::geteuid() != 0 {
+    // (its files there to look at, the directory not to be opened and synced)
+    debug_assert(station_sys::chmod(rep + "/manifests", 192), "chmod 0300")
+    let refused = a.pass(rw20_whole())
+    debug_assert(station_sys::chmod(rep + "/manifests", 493), "chmod 0755")
+    match refused {
+      Ok(_) => panic("a head named a manifest not synced")
+      Err(e) => debug_assert(e.contains("could not sync"), "refused for the sync: " + e)
+    }
+    let (still, _) = rw40_head_root(rep)
+    debug_assert(still == rx, "the head as it was")
+    debug_assert(a.manifest_dir_syncs() == syncs + 1, "the sync tried")
+  }
+  let tried = a.manifest_dir_syncs()
+  now = now + 61000.0
+  let _ = rw3_drain(a, rw20_whole())
+  let (named, _) = rw40_head_root(rep)
+  debug_assert(named == ry, "Y's manifest named once synced")
+  debug_assert(a.manifest_dir_syncs() == tried + 1, "synced again for what another put there: " + a.manifest_dir_syncs().to_string())
+  a.close()
+
+  // Started again over manifests a process before wrote (it may have died before their sync): no head written, none
+  // synced (the head there was written after its own sync); a head written again naming them, synced first.
+  let names = brd_list_dir(rep + "/manifests").length()
+  now = now + 61000.0
+  let again = rw40_exporter(client, db_path, rep, data, fn() -> Double { now })
+  again.set_dir_stamp_age_sec(secs=3L)
+  let _ = rw3_drain(again, rw20_whole())
+  debug_assert(again.manifest_dir_syncs() == 0, "no head written, none synced: " + again.manifest_dir_syncs().to_string())
+  let _ = rw3_insert_chat(db, data, "chat:plain", Some(RW3_HOME), 2)
+  now = now + 61000.0
+  let _ = rw3_drain(again, rw3_nothing_told())
+  let (kept, _) = rw40_head_root(rep)
+  debug_assert(kept == ry, "the same manifest named")
+  debug_assert(brd_list_dir(rep + "/manifests").length() == names, "nothing to write")
+  debug_assert(again.manifest_dir_syncs() == 1, "synced before its head named them: " + again.manifest_dir_syncs().to_string())
+  again.close()
+  db.close()
+  host_native::release_shell()
+  brd_rm_rf(root)
+}

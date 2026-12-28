@@ -1,0 +1,555 @@
+import "dmath"
+import "paint"
+
+// Crisp vector geometry for the 2026 Christmas Recap poster (`paint::shape_of`):
+// - Exact Monoid official logo (`web/public/mark-dark.svg`, 32x32 scaled to target size)
+// - Five same-OKLCH-hue darker clipped Christmas Bento icons (snowflake, pine tree, north star, bell, gift box)
+// - Natural asymmetric two-layer Bezier snowdrifts (winter-blue shadow + snow-white cap)
+
+let vec_pi : Double = 3.141592653589793
+
+///|
+fn vec_circle_poly(cx : Double, cy : Double, r : Double, segs : Int) -> Array[Double] {
+  let pts : Array[Double] = []
+  for i in 0..<segs {
+    let a = 2.0 * vec_pi * i.to_double() / segs.to_double()
+    pts.push(cx + r * dmath::cos(a))
+    pts.push(cy + r * dmath::sin(a))
+  }
+  pts
+}
+
+///|
+fn vec_rounded_rect_poly(x : Double, y : Double, w : Double, h : Double, r : Double, arc_segs : Int) -> Array[Double] {
+  let rr = if r * 2.0 > w { w * 0.5 } else if r * 2.0 > h { h * 0.5 } else { r }
+  let pts : Array[Double] = []
+  let corners = [
+    (x + w - rr, y + rr, -vec_pi * 0.5, 0.0),
+    (x + w - rr, y + h - rr, 0.0, vec_pi * 0.5),
+    (x + rr, y + h - rr, vec_pi * 0.5, vec_pi),
+    (x + rr, y + rr, vec_pi, vec_pi * 1.5),
+  ]
+  for c in corners {
+    let (cx, cy, a0, a1) = c
+    for i in 0..<(arc_segs + 1) {
+      let t = i.to_double() / arc_segs.to_double()
+      let a = a0 + (a1 - a0) * t
+      pts.push(cx + rr * dmath::cos(a))
+      pts.push(cy + rr * dmath::sin(a))
+    }
+  }
+  pts
+}
+
+///|
+fn vec_thick_seg_poly(x0 : Double, y0 : Double, x1 : Double, y1 : Double, half_w : Double) -> Array[Double] {
+  let dx = x1 - x0
+  let dy = y1 - y0
+  let len = dmath::sqrt(dx * dx + dy * dy)
+  if len <= 0.0001 {
+    return []
+  }
+  let nx = -dy / len * half_w
+  let ny = dx / len * half_w
+  [x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny]
+}
+
+///|
+/// Exact Monoid official logo (`web/public/mark-dark.svg`, 32x32 coordinate space scaled to `size`x`size`).
+pub fn recap_monoid_logo_shapes(size : Double) -> Array[paint::Shape] {
+  let s = size / 32.0
+  let bg = vec_rounded_rect_poly(0.0, 0.0, 32.0 * s, 32.0 * s, 7.2 * s, 8)
+  let eye_l = vec_circle_poly(10.37 * s, 15.23 * s, 2.11 * s, 20)
+  let eye_r = vec_circle_poly(21.63 * s, 15.23 * s, 2.11 * s, 20)
+  let cheek_l = vec_rounded_rect_poly(4.48 * s, 21.70 * s, (9.09 - 4.48) * s, (24.19 - 21.70) * s, 1.245 * s, 6)
+  let cheek_r = vec_rounded_rect_poly(22.91 * s, 21.70 * s, (27.52 - 22.91) * s, (24.19 - 21.70) * s, 1.245 * s, 6)
+  [
+    paint::shape_of([(bg, true)], fill=0xF4F4F5FFL),
+    paint::shape_of([(eye_l, true), (eye_r, true)], fill=0x1C1D20FFL),
+    paint::shape_of([(cheek_l, true), (cheek_r, true)], fill=0xF6BC9FFFL),
+  ]
+}
+
+///|
+/// Geometric 6-pointed snowflake crystal (`104x104`, intentionally extends past bottom-right for clean container clip).
+pub fn recap_snowflake_shapes(ink : Int64) -> Array[paint::Shape] {
+  let cx = 62.0
+  let cy = 62.0
+  let arm = 52.0
+  let hw = 3.2
+  let contours : Array[(Array[Double], Bool)] = []
+  for i in 0..<6 {
+    let a = i.to_double() * vec_pi / 3.0
+    let ca = dmath::cos(a)
+    let sa = dmath::sin(a)
+    let ex = cx + arm * ca
+    let ey = cy + arm * sa
+    contours.push((vec_thick_seg_poly(cx, cy, ex, ey, hw), true))
+    // Outer & inner V-crystal forks
+    for f in [(0.52, 16.0, 0.62), (0.76, 13.0, 0.58)] {
+      let (frac, flen, spread) = f
+      let bx = cx + arm * frac * ca
+      let by = cy + arm * frac * sa
+      for sign in [-1.0, 1.0] {
+        let ba = a + sign * spread
+        contours.push((vec_thick_seg_poly(bx, by, bx + flen * dmath::cos(ba), by + flen * dmath::sin(ba), 2.5), true))
+      }
+    }
+  }
+  // Center crystal hexagon
+  let hex : Array[Double] = []
+  for i in 0..<6 {
+    let a = i.to_double() * vec_pi / 3.0 + vec_pi / 6.0
+    hex.push(cx + 12.5 * dmath::cos(a))
+    hex.push(cy + 12.5 * dmath::sin(a))
+  }
+  contours.push((hex, true))
+  [paint::shape_of(contours, fill=ink)]
+}
+
+///|
+/// Three-tier layered geometric Christmas pine tree + top star (`96x108`, bleeds naturally into bottom-right clip).
+pub fn recap_pine_tree_shapes(ink : Int64) -> Array[paint::Shape] {
+  let cx = 56.0
+  let contours : Array[(Array[Double], Bool)] = [
+    // Top tier
+    ([cx, 18.0, cx + 26.0, 48.0, cx - 26.0, 48.0], true),
+    // Middle tier
+    ([cx, 38.0, cx + 38.0, 74.0, cx - 38.0, 74.0], true),
+    // Bottom tier
+    ([cx, 60.0, cx + 48.0, 102.0, cx - 48.0, 102.0], true),
+    // Trunk
+    (vec_rounded_rect_poly(cx - 8.0, 96.0, 16.0, 20.0, 3.0, 4), true),
+    // Top 4-point star
+    ([cx, 4.0, cx + 3.5, 11.5, cx + 11.0, 14.5, cx + 3.5, 17.5, cx, 25.0, cx - 3.5, 17.5, cx - 11.0, 14.5, cx - 3.5, 11.5], true),
+  ]
+  [paint::shape_of(contours, fill=ink)]
+}
+
+///|
+/// Crisp geometric 4-point Christmas North Star (`74x74`, bleeds naturally into bottom-right clip).
+pub fn recap_north_star_shapes(ink : Int64) -> Array[paint::Shape] {
+  let cx = 46.0
+  let cy = 46.0
+  let r_out = 36.0
+  let r_in = 10.0
+  let star : Array[Double] = [
+    cx, cy - r_out,
+    cx + r_in, cy - r_in,
+    cx + r_out, cy,
+    cx + r_in, cy + r_in,
+    cx, cy + r_out,
+    cx - r_in, cy + r_in,
+    cx - r_out, cy,
+    cx - r_in, cy - r_in,
+  ]
+  let sx = 16.0
+  let sy = 18.0
+  let mini : Array[Double] = [
+    sx, sy - 10.0,
+    sx + 3.0, sy - 3.0,
+    sx + 10.0, sy,
+    sx + 3.0, sy + 3.0,
+    sx, sy + 10.0,
+    sx - 3.0, sy + 3.0,
+    sx - 10.0, sy,
+    sx - 3.0, sy - 3.0,
+  ]
+  [paint::shape_of([(star, true), (mini, true)], fill=ink)]
+}
+
+///|
+/// Geometric Christmas bell + flared rim + clapper (`74x74`, bleeds naturally into bottom-right clip).
+pub fn recap_bell_shapes(ink : Int64) -> Array[paint::Shape] {
+  let cx = 44.0
+  let dome : Array[Double] = [
+    cx - 28.0, 62.0,
+    cx - 22.0, 50.0,
+    cx - 19.0, 32.0,
+    cx - 14.0, 20.0,
+    cx - 6.0, 15.0,
+    cx + 6.0, 15.0,
+    cx + 14.0, 20.0,
+    cx + 19.0, 32.0,
+    cx + 22.0, 50.0,
+    cx + 28.0, 62.0,
+  ]
+  let rim = vec_rounded_rect_poly(cx - 31.0, 58.0, 62.0, 8.0, 4.0, 4)
+  let top_ring = vec_circle_poly(cx, 12.0, 5.5, 16)
+  let clapper = vec_circle_poly(cx, 70.0, 7.0, 16)
+  [paint::shape_of([(dome, true), (rim, true), (top_ring, true), (clapper, true)], fill=ink)]
+}
+
+///|
+/// Geometric Christmas gift box + ribbon + bow (`74x74`, bleeds naturally into bottom-right clip).
+pub fn recap_gift_box_shapes(ink : Int64) -> Array[paint::Shape] {
+  let bx = 18.0
+  let by = 24.0
+  let lid_l = vec_rounded_rect_poly(bx - 3.0, by, 23.0, 12.0, 3.0, 4)
+  let lid_r = vec_rounded_rect_poly(bx + 29.0, by, 23.0, 12.0, 3.0, 4)
+  let body_l = vec_rounded_rect_poly(bx, by + 16.0, 20.0, 38.0, 3.0, 4)
+  let body_r = vec_rounded_rect_poly(bx + 29.0, by + 16.0, 20.0, 38.0, 3.0, 4)
+  let bow_l = vec_circle_poly(bx + 17.0, by - 5.0, 8.5, 16)
+  let bow_r = vec_circle_poly(bx + 32.0, by - 5.0, 8.5, 16)
+  [paint::shape_of([(lid_l, true), (lid_r, true), (body_l, true), (body_r, true), (bow_l, true), (bow_r, true)], fill=ink)]
+}
+
+///|
+/// Helper: smooth Gaussian-like rounded lobe contribution centered at `cx` with half-width `hw`.
+fn vec_lobe(x : Double, cx : Double, hw : Double) -> Double {
+  let d = (x - cx) / hw
+  if d <= -1.0 || d >= 1.0 {
+    0.0
+  } else {
+    let c = 0.5 * (1.0 + dmath::cos(d * vec_pi))
+    c * c
+  }
+}
+
+///|
+/// Helper: shifts a flat `[x0, y0, ...]` contour by `(dx, dy)`.
+fn vec_shift_poly(pts : Array[Double], dx : Double, dy : Double) -> Array[Double] {
+  let out : Array[Double] = []
+  let mut i = 0
+  while i + 1 < pts.length() {
+    out.push(pts[i] + dx)
+    out.push(pts[i + 1] + dy)
+    i += 2
+  }
+  out
+}
+
+///|
+/// Volumetric 3-layer corner-hugging rooftop snowdrift with plump rounded mounds,
+/// organic scalloped drips (zero `sin(t*pi)` pinched banana tips), and micro snow dots.
+/// Layers (back-to-front):
+///   1. Host-tinted translucent cast drop shadow (`+2.8pt Y`)
+///   2. Glacier ice-blue snow belly (`0xCFE2F3FFL`, `+1.5pt Y`)
+///   3. Pure sunlit snow crown (`0xF8FCFFFFL`, `0pt Y`)
+/// Variants:
+///   0 = Outer poster top-left corner wrap (`r=24`, sits in `shell` with card border at `y=8`)
+///   1 = Outer poster top-right corner wrap (`r=24`, sits in `shell` with card border at `y=8`)
+///   2 = Inner card top-right corner wrap — wide (flush `top=0, right=0` inside `.clips(true)`)
+///   3 = Inner card top-right corner cap — compact (flush `top=0, right=0` inside `.clips(true)`)
+///   4 = Dark well mid-right top-edge drift (flush `top=0` inside `.clips(true)`, round caps)
+pub fn recap_snowdrift_shapes(w : Double, h : Double, variant : Int, shadow_ink : Int64) -> Array[paint::Shape] {
+  let contours : Array[(Array[Double], Bool)] = []
+  let steps = 40
+
+  if variant == 0 {
+    // Outer poster top-left corner wrap (r=24, card border at y=8.0)
+    // Plump pillowy mounds along top (y=1.5..6.5) + rounded right end-cap + scalloped drips (y=11..17)
+    let pts : Array[Double] = []
+    let x_end = w - 16.0
+    // Left-to-right top snow crest (starts on left corner arc at x=3, y=19 -> rises over corner -> plump hills)
+    pts.push(2.0)
+    pts.push(21.0)
+    pts.push(2.5)
+    pts.push(15.5)
+    pts.push(5.5)
+    pts.push(10.0)
+    pts.push(11.0)
+    pts.push(6.0)
+    for i in 0..<(steps + 1) {
+      let t = i.to_double() / steps.to_double()
+      let x = 15.0 + t * (x_end - 15.0)
+      let y = 5.2 - 3.2 * vec_lobe(t, 0.22, 0.36) - 2.6 * vec_lobe(t, 0.62, 0.34) - 1.2 * vec_lobe(t, 0.90, 0.20)
+      pts.push(x)
+      pts.push(y)
+    }
+    // Rounded right semicircular cap (radius ~3.2pt, NO pointed tip)
+    let rc_x = x_end
+    let rc_y = 8.4
+    let rc_r = 3.2
+    for k in 1..<8 {
+      let ang = -vec_pi / 2.0 + vec_pi * k.to_double() / 8.0
+      pts.push(rc_x + rc_r * dmath::cos(ang))
+      pts.push(rc_y + rc_r * dmath::sin(ang))
+    }
+    // Right-to-left scalloped eaves drips (y=10.5..17.2, stays well above logo at y=20)
+    for j in 0..<(steps + 1) {
+      let t = 1.0 - j.to_double() / steps.to_double()
+      let x = 14.0 + t * (x_end - 14.0)
+      let y = 11.2 + 5.6 * vec_lobe(t, 0.18, 0.16) + 4.4 * vec_lobe(t, 0.48, 0.15) + 5.0 * vec_lobe(t, 0.78, 0.16)
+      pts.push(x)
+      pts.push(y)
+    }
+    // Smooth inner left corner wrap hugging r=24 down to y=21
+    pts.push(10.0)
+    pts.push(15.5)
+    pts.push(6.5)
+    pts.push(21.5)
+    pts.push(4.0)
+    pts.push(23.2)
+    contours.push((pts, true))
+    // 2 delicate snow dots near the right tail
+    contours.push((vec_circle_poly(w - 8.5, 9.2, 2.3, 14), true))
+    contours.push((vec_circle_poly(w - 3.0, 11.5, 1.5, 12), true))
+  } else if variant == 1 {
+    // Outer poster top-right corner wrap (r=24, card border at y=8.0)
+    let pts : Array[Double] = []
+    let x_start = 15.0
+    let x_end = w - 15.0
+    // Rounded left semicircular cap (radius ~3.0pt)
+    for k in 0..<8 {
+      let ang = vec_pi / 2.0 + vec_pi * k.to_double() / 8.0
+      pts.push(x_start + 3.0 * dmath::cos(ang))
+      pts.push(8.5 + 3.0 * dmath::sin(ang))
+    }
+    // Top snow crest rising into 2 plump mounds
+    for i in 0..<(steps + 1) {
+      let t = i.to_double() / steps.to_double()
+      let x = x_start + t * (x_end - x_start)
+      let y = 5.4 - 2.6 * vec_lobe(t, 0.34, 0.38) - 3.0 * vec_lobe(t, 0.78, 0.36)
+      pts.push(x)
+      pts.push(y)
+    }
+    // Right corner wrap hugging r=24 down to y=21
+    pts.push(w - 10.0)
+    pts.push(6.0)
+    pts.push(w - 5.0)
+    pts.push(10.2)
+    pts.push(w - 2.2)
+    pts.push(15.8)
+    pts.push(w - 2.0)
+    pts.push(21.2)
+    pts.push(w - 4.5)
+    pts.push(22.6)
+    pts.push(w - 7.5)
+    pts.push(19.0)
+    pts.push(w - 11.0)
+    pts.push(14.5)
+    // Right-to-left scalloped drips
+    for j in 0..<(steps + 1) {
+      let t = 1.0 - j.to_double() / steps.to_double()
+      let x = x_start + t * (x_end - x_start)
+      let y = 11.0 + 4.8 * vec_lobe(t, 0.30, 0.20) + 5.2 * vec_lobe(t, 0.72, 0.22)
+      pts.push(x)
+      pts.push(y)
+    }
+    contours.push((pts, true))
+    contours.push((vec_circle_poly(7.5, 9.5, 2.2, 14), true))
+  } else if variant == 2 || variant == 3 {
+    // Inner card top-right corner wrap (flush top=0, right=0 inside card `.clips(true)`)
+    let pts : Array[Double] = []
+    let x_start = if variant == 2 { 14.0 } else { 10.0 }
+    let x_end = w + 1.0
+    // Top edge sits cleanly above y=0 (clipped flush to card's r=12 top border & corner arc!)
+    pts.push(x_start)
+    pts.push(-1.5)
+    pts.push(x_end)
+    pts.push(-1.5)
+    // Right shoulder wrap downward along card's right edge
+    let wrap_y = if variant == 2 { h * 0.76 } else { h * 0.72 }
+    pts.push(x_end)
+    pts.push(wrap_y)
+    pts.push(w - 3.0)
+    pts.push(wrap_y + 1.5)
+    pts.push(w - 6.5)
+    pts.push(wrap_y - 3.0)
+    // Right-to-left plump scalloped drips
+    let span = w - 7.0 - x_start
+    for j in 0..<(steps + 1) {
+      let t = 1.0 - j.to_double() / steps.to_double()
+      let x = x_start + t * span
+      let base_y = if variant == 2 { 5.2 } else { 4.8 }
+      let y = if variant == 2 {
+        base_y + 6.4 * vec_lobe(t, 0.18, 0.17) + 9.2 * vec_lobe(t, 0.52, 0.18) + 7.2 * vec_lobe(t, 0.84, 0.17)
+      } else {
+        base_y + 5.8 * vec_lobe(t, 0.28, 0.24) + 7.8 * vec_lobe(t, 0.74, 0.26)
+      }
+      pts.push(x)
+      pts.push(y)
+    }
+    // Rounded left end-cap meeting top border smoothly (NO sharp tip)
+    let r_cap = 2.6
+    for k in 1..<7 {
+      let ang = vec_pi / 2.0 + vec_pi * k.to_double() / 7.0
+      pts.push(x_start + r_cap * dmath::cos(ang))
+      pts.push(2.6 + r_cap * dmath::sin(ang))
+    }
+    contours.push((pts, true))
+    if variant == 2 {
+      contours.push((vec_circle_poly(7.0, 4.2, 2.2, 14), true))
+      contours.push((vec_circle_poly(2.8, 2.4, 1.4, 12), true))
+    } else {
+      contours.push((vec_circle_poly(4.8, 3.8, 1.9, 14), true))
+    }
+  } else {
+    // Variant 4: Dark well mid-right top-edge drift (flush top=0 inside `.clips(true)`, round caps)
+    let pts : Array[Double] = []
+    let x_start = 8.0
+    let x_end = w - 8.0
+    pts.push(x_start)
+    pts.push(-1.5)
+    pts.push(x_end)
+    pts.push(-1.5)
+    // Right rounded cap
+    for k in 0..<7 {
+      let ang = -vec_pi / 2.0 + vec_pi * k.to_double() / 7.0
+      pts.push(x_end + 2.4 * dmath::cos(ang))
+      pts.push(2.4 + 2.4 * dmath::sin(ang))
+    }
+    // Right-to-left scalloped drips
+    for j in 0..<(steps + 1) {
+      let t = 1.0 - j.to_double() / steps.to_double()
+      let x = x_start + t * (x_end - x_start)
+      let y = 4.6 + 6.2 * vec_lobe(t, 0.20, 0.18) + 8.4 * vec_lobe(t, 0.52, 0.19) + 5.8 * vec_lobe(t, 0.82, 0.17)
+      pts.push(x)
+      pts.push(y)
+    }
+    // Left rounded cap
+    for k in 1..<7 {
+      let ang = vec_pi / 2.0 + vec_pi * k.to_double() / 7.0
+      pts.push(x_start + 2.4 * dmath::cos(ang))
+      pts.push(2.4 + 2.4 * dmath::sin(ang))
+    }
+    contours.push((pts, true))
+    contours.push((vec_circle_poly(3.2, 3.6, 1.8, 12), true))
+    contours.push((vec_circle_poly(w - 3.2, 3.8, 1.6, 12), true))
+  }
+
+  let shadow_contours : Array[(Array[Double], Bool)] = []
+  let belly_contours : Array[(Array[Double], Bool)] = []
+  for c in contours {
+    shadow_contours.push((vec_shift_poly(c.0, 0.0, 2.8), c.1))
+    belly_contours.push((vec_shift_poly(c.0, 0.0, 1.5), c.1))
+  }
+  [
+    paint::shape_of(shadow_contours, fill=shadow_ink),
+    paint::shape_of(belly_contours, fill=0xCFE2F3FFL),
+    paint::shape_of(contours, fill=0xF8FCFFFFL),
+  ]
+}
+
+///|
+fn recap_year_heatmap_cols(start_weekday : Int, num_days : Int) -> Int {
+  let wd = if start_weekday < 0 { 0 } else if start_weekday > 6 { 6 } else { start_weekday }
+  let nd = if num_days < 1 { 1 } else if num_days > 366 { 366 } else { num_days }
+  let cols = (wd + nd + 6) / 7
+  if cols < 1 { 1 } else if cols > 54 { 54 } else { cols }
+}
+
+///|
+/// Computes the exact height of the full-year square-cell calendar heatmap for a given width & gap.
+pub fn recap_year_heatmap_height(
+  start_weekday : Int,
+  year_days : Int,
+  width : Double,
+  gap : Double,
+  shown_days~ : Int = 0,
+) -> Double {
+  let yd = if year_days == 366 { 366 } else { 365 }
+  let disp = if shown_days > 0 && shown_days < yd { shown_days } else { yd }
+  let cols = recap_year_heatmap_cols(start_weekday, disp)
+  let w = if width > 40.0 { width } else { 252.0 }
+  let cell = (w - (cols - 1).to_double() * gap) / cols.to_double()
+  let c = if cell > 1.0 { cell } else { 1.0 }
+  7.0 * c + 6.0 * gap
+}
+
+///|
+/// Full-year (Sun-Sat) GPU vector calendar heatmap rendered into at most 6 batched `paint::Shape` buckets
+/// (5 OKLCH Christmas activity tiers + 1 muted blue-grey future-day slot `0x1B2838B0L`).
+/// When `ends_today` is true late in the year (`>= 300` days elapsed), trims trailing future weeks so the
+/// rightmost column aligns flush with the `Today` tick and right inner edge of Well 2.
+pub fn recap_year_heatmap_shapes(
+  daily_bars : Array[Double],
+  start_weekday : Int,
+  year_days : Int,
+  width : Double,
+  gap : Double,
+  ends_today~ : Bool = false,
+) -> Array[paint::Shape] {
+  let wd = if start_weekday < 0 { 0 } else if start_weekday > 6 { 6 } else { start_weekday }
+  let yd = if year_days == 366 { 366 } else { 365 }
+  let n_bars = daily_bars.length()
+  let display_days = if ends_today && n_bars >= 300 && n_bars < yd { n_bars } else { yd }
+  let cols = recap_year_heatmap_cols(wd, display_days)
+  let w = if width > 40.0 { width } else { 252.0 }
+  let cell_raw = (w - (cols - 1).to_double() * gap) / cols.to_double()
+  let cell = if cell_raw > 1.0 { cell_raw } else { 1.0 }
+  let radius = if cell * 0.25 < 1.5 { cell * 0.25 } else { 1.5 }
+
+  let b0 : Array[(Array[Double], Bool)] = [] // inactive past/today (0x16202CFFL)
+  let b1 : Array[(Array[Double], Bool)] = [] // <= 0.30 (0x124732FFL)
+  let b2 : Array[(Array[Double], Bool)] = [] // <= 0.60 (0x1A6B48FFL)
+  let b3 : Array[(Array[Double], Bool)] = [] // < 0.92 (0x2F9468FFL)
+  let b4 : Array[(Array[Double], Bool)] = [] // >= 0.92 (0xF0C36FFFL)
+  let b5 : Array[(Array[Double], Bool)] = [] // future days in year (0x1B2838B0L)
+
+  for day_idx in 0..<display_days {
+    let slot = wd + day_idx
+    let col = slot / 7
+    let row = slot % 7
+    let x = col.to_double() * (cell + gap)
+    let y = row.to_double() * (cell + gap)
+    let poly = vec_rounded_rect_poly(x, y, cell, cell, radius, 2)
+    if day_idx >= n_bars {
+      b5.push((poly, true))
+    } else {
+      let v = daily_bars[day_idx]
+      if v <= 0.0001 {
+        b0.push((poly, true))
+      } else if v <= 0.30 {
+        b1.push((poly, true))
+      } else if v <= 0.60 {
+        b2.push((poly, true))
+      } else if v < 0.92 {
+        b3.push((poly, true))
+      } else {
+        b4.push((poly, true))
+      }
+    }
+  }
+
+  let out : Array[paint::Shape] = []
+  if !b0.is_empty() { out.push(paint::shape_of(b0, fill=0x16202CFFL)) }
+  if !b5.is_empty() { out.push(paint::shape_of(b5, fill=0x1B2838B0L)) }
+  if !b1.is_empty() { out.push(paint::shape_of(b1, fill=0x124732FFL)) }
+  if !b2.is_empty() { out.push(paint::shape_of(b2, fill=0x1A6B48FFL)) }
+  if !b3.is_empty() { out.push(paint::shape_of(b3, fill=0x2F9468FFL)) }
+  if !b4.is_empty() { out.push(paint::shape_of(b4, fill=0xF0C36FFFL)) }
+  out
+}
+
+///|
+/// 12-month mini bar chart rendered as at most 3 batched `paint::Shape` buckets
+/// (avoids 12 tiny layout boxes and keeps rounded bars free of corner_faults on narrow viewports).
+pub fn recap_monthly_bars_shapes(
+  bars : Array[Double],
+  width : Double,
+  height : Double,
+  gap : Double,
+  peak_ink : Int64,
+) -> Array[paint::Shape] {
+  let n = bars.length()
+  if n == 0 || width <= 4.0 || height <= 2.0 {
+    return []
+  }
+  let bw_raw = (width - (n - 1).to_double() * gap) / n.to_double()
+  let bw = if bw_raw > 1.0 { bw_raw } else { 1.0 }
+  let r = if bw * 0.35 < 2.0 { bw * 0.35 } else { 2.0 }
+  let lo : Array[(Array[Double], Bool)] = []
+  let mid : Array[(Array[Double], Bool)] = []
+  let hi : Array[(Array[Double], Bool)] = []
+  for i in 0..<n {
+    let b = bars[i]
+    let bh = if b * height < 3.0 { 3.0 } else if b * height > height { height } else { b * height }
+    let x = i.to_double() * (bw + gap)
+    let y = height - bh
+    let poly = vec_rounded_rect_poly(x, y, bw, bh, r, 2)
+    if b >= 0.92 {
+      hi.push((poly, true))
+    } else if b > 0.45 {
+      mid.push((poly, true))
+    } else {
+      lo.push((poly, true))
+    }
+  }
+  let out : Array[paint::Shape] = []
+  if !lo.is_empty() { out.push(paint::shape_of(lo, fill=0xFDF8F055L)) }
+  if !mid.is_empty() { out.push(paint::shape_of(mid, fill=0xFDF8F099L)) }
+  if !hi.is_empty() { out.push(paint::shape_of(hi, fill=peak_ink)) }
+  out
+}

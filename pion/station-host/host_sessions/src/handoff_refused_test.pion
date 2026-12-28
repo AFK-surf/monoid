@@ -1,0 +1,264 @@
+// A chat's automatic retry never goes back to a Gemini Team account that refused it (handoff_refused.pion), whatever
+// profile or station has it; no other account is ever named.
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+let HR_NOW : Int64 = 1800000000000L
+let HR_MODEL : String = "gemini-4-hydrogen"
+let HR_TEAM : String = "⚠ Your usage limit has been reached. Contact your administrator to enable overages."
+
+struct HrStation {
+  id : String
+  dir : String
+  store : station_store::Store
+  owner : TurnOwner
+}
+
+// Station `id` with `profiles`: (id, the provider's account "" where its check said none, percent used, the station it
+// is lent from "" where it is its own, its id there).
+fn hr_station(id : String, profiles : Array[(String, String, Int, String, String)]) -> HrStation {
+  let dir = csh_test_dir("refused-" + id)
+  let profs : Array[String] = []
+  for p in profiles {
+    let lent = if p.3 == "" { "" } else { ",\"sourceProfileId\":\"" + p.4 + "\",\"egressGroup\":\"\",\"share\":{\"borrowed\":true,\"host\":\"" + p.3 + "\",\"workspaces\":[\"ws-1\"]}" }
+    profs.push("{\"id\":\"" + p.0 + "\",\"name\":\"" + p.0 + "\",\"runtime\":\"agy\",\"home\":\"homes/" + p.0 + "\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"" + HR_MODEL + "\"]" + lent + "}")
+  }
+  let cfg = "{\"profiles\":[" + profs.join(",") + "],\"connects\":[]}"
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", cfg.to_bytes(), 384, false), "write config")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  for p in profiles {
+    let account = if p.1 == "" { "" } else { ",\"account\":\"" + p.1 + "\"" }
+    fo_set_status(store.db, p.0, "{\"state\":\"ok\",\"checkedAt\":100" + account + "}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":" + p.2.to_string() + "}],\"checkedAt\":100}")
+  }
+  let owner = wt_test_owner(dir)
+  owner.failover.handoff_here = id
+  HrStation::{ id, dir, store, owner }
+}
+
+fn HrStation::end(self : HrStation) -> Unit {
+  self.store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(self.dir)
+}
+
+fn HrStation::carry(self : HrStation, key : String, reason : String, now : Int64) -> String {
+  refused_carry(self.owner, key, reason, now)
+}
+
+// Profile `prof` refuses a turn of chat `key` with `words`.
+fn HrStation::refuse(self : HrStation, key : String, prof : String, words : String, now : Int64, runtime~ : String = "agy", model~ : String = HR_MODEL) -> Unit {
+  let db = self.store.db
+  if fo_session_profile(db, key) == "" { fo_seed_session(db, key, runtime, prof, 0, "NULL", model) }
+  debug_assert(db.run("UPDATE sessions SET ws='ws-1',profile=?2 WHERE key=?1", [base_codec::json_str(key), base_codec::json_str(prof)]).is_ok(), "on " + prof)
+  let _ = spend_profile_commit(None, db, self.owner, key, prof, words, now)
+}
+
+// The account session `key` would go on with here once `left` is out ("": none).
+fn HrStation::next(self : HrStation, owner : TurnOwner, key : String, left : Array[String], now : Int64) -> String {
+  let cfg = match failover_disk_json(None, self.dir + "/config.json") { Ok(c) => c; Err(e) => panic(e) }
+  match select_profile_with_config(None, self.store.db, owner, cfg, Some("ws-1"), now, "agy", Some(HR_MODEL), Some("ws-1"), [], left, false, exclude_key=key, moving=true) {
+    Ok(p) => p.id
+    Err(_) => ""
+  }
+}
+
+// Hands session `key` of `from` on with what `carry` says; `modern`: the stations that say they heed it. Gives the
+// outcome and the stations asked to take it.
+fn hr_hand(from : HrStation, key : String, carry : String, to : Array[HrStation], modern : Array[String], now : Int64) -> (CrossStationHandoffOutcome, Array[String]) {
+  let asked : Array[String] = []
+  let cands : Array[(String, String)] = []
+  for st in to { cands.push((st.id, st.id)) }
+  let job = CrossStationHandoffJob::{ ..csh_make_job(from.dir, key, "rate_limit", cands, now), here: from.id, here_name: from.id, runtime: "agy", model: HR_MODEL, refused: carry }
+  let out = execute_cross_station_handoff_with(
+    job,
+    fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if dest == "station-host" && field(req, "method") == "describe" {
+        return Ok(base_codec::json_obj([("connectRouteCas", base_codec::json_bool(true))]))
+      }
+      for i in 0..<to.length() {
+        let st = to[i]
+        if st.id != dest { continue }
+        if field(req, "method") == "describe" {
+          let said = base_codec::json_obj([
+            ("mode", base_codec::json_str("full")), ("sessions", base_codec::json_bool(true)),
+            ("connectRouteCas", base_codec::json_bool(true)), ("sessionHandoff", base_codec::json_bool(true)),
+            ("load", base_codec::json_obj([("running", base_codec::json_obj([("turns", base_codec::json_int(i))]))])),
+            ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("agy")), ("usable", base_codec::json_bool(true))])]))])),
+          ])
+          return Ok(if modern.contains(dest) { with_key(said, REFUSED_FLAG, base_codec::json_bool(true)) } else { said })
+        }
+        if field(req, "method") == HANDOFF_PREPARE {
+          asked.push(dest)
+          let cloud = base_codec::json_obj([("origin", base_codec::json_str("https://app.example.test")), ("station", base_codec::json_str(dest))])
+          return handoff_handle_prepare(None, st.store.db, st.owner, st.dir, cloud, dest, dest, from.id, "ws-1", req, now)
+        }
+        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      }
+      Err("unexpected " + dest)
+    },
+    fn(_c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
+  )
+  (out, asked)
+}
+
+test "refused accounts: a chat handed on is never given the same Team account again, under another profile or on another station" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("station-a", [("team", "lin@example.com", 10, "", "")])
+  // (a station from before, one with a copy of a's account alone whose check says no address, and one with its own
+  // login of that account, the emptiest there, beside another)
+  let old = hr_station("station-old", [("team-old", "lin@example.com", 10, "", "")])
+  let b = hr_station("station-b", [("sh-1", "", 10, "station-a", "team")])
+  let c = hr_station("station-c", [("mine", "lin@example.com", 10, "", ""), ("mei", "mei@example.com", 60, "", "")])
+  let modern = ["station-b", "station-c"]
+  a.refuse("s-1", "team", HR_TEAM, HR_NOW)
+
+  let carry = a.carry("s-1", "rate_limit", HR_NOW)
+  debug_assert(carry != "" && !carry.contains("example.com") && !carry.contains("team"), "says the account by its hashes alone: " + carry)
+  debug_assert(a.carry("s-1", "manual", HR_NOW) == "" && a.carry("s-0", "rate_limit", HR_NOW) == "", "a person's own move carries none, nor a chat it did not refuse")
+  // (told nothing, b takes it on the copy: what a chain went round by)
+  let (loose, _) = hr_hand(a, "s-0", "", [b], [], HR_NOW)
+  debug_assert(loose.ok && loose.to == "station-b", "b takes it when told nothing: " + loose.error)
+
+  let (out, asked) = hr_hand(a, "s-1", carry, [old, b, c], modern, HR_NOW)
+  debug_assert(out.ok && out.to == "station-c", "goes to the one with another account: " + out.error)
+  debug_assert(asked.length() == 2 && asked[0] == "station-b" && asked[1] == "station-c", "b refuses, the one from before is not asked: " + asked.join(","))
+  let key = out.target_session
+  debug_assert(fo_session_profile(c.store.db, key) == "mei", "on the other account, got " + fo_session_profile(c.store.db, key))
+
+  // The other account refused it too: nothing is left here, and what goes on names both.
+  let later = HR_NOW + 60000L
+  debug_assert(c.next(c.owner, key, ["mei"], later) == "", "not back to the refused one, got " + c.next(c.owner, key, ["mei"], later))
+  debug_assert(c.next(c.owner, "s-other", ["mei"], later) == "mine", "another chat may still try it")
+  c.refuse(key, "mei", HR_TEAM, later)
+  let d = hr_station("station-d", [("lin-d", "lin@example.com", 0, "", ""), ("mei-d", "mei@example.com", 0, "", "")])
+  let (none, _) = hr_hand(c, key, c.carry(key, "rate_limit", later), [d], ["station-d"], later)
+  debug_assert(!none.ok && none.error.contains("no usable account"), "no account left anywhere: it waits, got " + none.error)
+
+  // A restart keeps it; a turn that completes ends it, for the next start too.
+  let again = wt_test_owner(c.dir)
+  again.failover.handoff_here = "station-c"
+  handoff_load_prepared_on_start(c.dir, again)
+  debug_assert(c.next(again, key, ["mei"], later) == "", "kept across a restart")
+  debug_assert(c.next(again, key, ["mei"], HR_NOW + REFUSED_MOST_MS + 1L) == "mine", "no longer than that")
+  refused_over(again, key)
+  let third = wt_test_owner(c.dir)
+  handoff_load_prepared_on_start(c.dir, third)
+  debug_assert(c.next(again, key, ["mei"], later) == "mine" && third.failover.handoff_refused.length() == 0, "over with the chain")
+  for st in [a, old, b, c, d] { st.end() }
+}
+
+test "refused accounts: one model group's limit leaves the others, and another runtime's account of one address is another" {
+  let entry = base_codec::json_obj([("id", base_codec::json_str("p"))])
+  let ids = refused_ids("ws-1", "station-a", entry, "agy", "lin@example.com")
+  let refused = refused_of_json(refused_json([RefusedAccount::{ ids, group: "gemini", until: HR_NOW + 9000000L, told: HR_NOW }], HR_NOW), HR_NOW + 5L)
+  debug_assert(refused.length() == 1 && refused[0].until == HR_NOW + 5L + REFUSED_MOST_MS, "by the time left, REFUSED_MOST_MS at most")
+  debug_assert(refused_has(refused, ids, "gemini") && !refused_has(refused, ids, "3p") && refused_has(refused, ids, ""), "its own group")
+  debug_assert(!refused_has(refused, refused_ids("ws-1", "station-b", entry, "codex", "lin@example.com"), ""), "another runtime's")
+  debug_assert(!refused_has(refused, refused_ids("ws-2", "station-a", entry, "agy", "lin@example.com"), ""), "another workspace's hashes say nothing")
+  debug_assert(refused_ids("ws-1", "station-b", entry, "agy", "p").length() == 1, "a profile's own id is no account of the provider's")
+}
+
+test "refused accounts: an automatic handoff submitted off a spent subscription says it, a manual one says none" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("refused")
+  hs_config(dir, false, false)
+  let store = hs_store(dir)
+  let owner = hs_owner(dir)
+  hs_spend(store.db, owner, dir, "a", HR_NOW)
+  let said = fn(key : String, reason : String) -> String {
+    debug_assert(try_submit_cross_station_handoff(Some(w), store.db, owner, key, reason, "", HR_NOW, "", "", TurnFailKind::Other, None).is_ok(), "submitted")
+    let pool = match owner.failover.handoff_pool { Some(p) => p; None => panic("no pool") }
+    match pool.queue.try_recv() {
+      Ok(Some(Job::HandoffWork(HandoffPoolJob::Start(j)))) => j.refused
+      Ok(Some(Job::HandoffWork(HandoffPoolJob::StartChat(j)))) => j.refused
+      _ => panic("no job")
+    }
+  }
+  for reason in ["rate_limit", "manual", "plain"] {
+    fo_seed_session(store.db, "s-" + reason, "claude", "a", 0, "NULL", "opus")
+    ss_keep_auto(store.db, "s-" + reason)
+    hs_seed_connect(store.db, "c-" + reason, "a", "om_" + reason)
+    for key in ["s-" + reason, "c-" + reason] {
+      // ("plain": its ordinary subscription alone is spent)
+      if reason != "plain" { refused_set(owner.failover.team_refused, key, [RefusedAccount::{ ids: ["team"], group: "gemini", until: HR_NOW + 60000L, told: HR_NOW }], HR_NOW) }
+      let words = said(key, if reason == "plain" { "rate_limit" } else { reason })
+      debug_assert((words != "") == (reason == "rate_limit"), key + " says the Team account that refused it only by itself, got " + words)
+    }
+  }
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "refused accounts: no account but a Team plan's is ever said, and its mark goes by its quota reads as before" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("station-a", [("own", "lin@example.com", 10, "", ""), ("ended", "mei@example.com", 10, "", ""), ("held", "han@example.com", 10, "", "")])
+  let raw = match failover_disk_json(None, a.dir + "/config.json") { Ok(c) => base_codec::json_stringify(c); Err(e) => panic(e) }
+  let claude = "{\"id\":\"cl\",\"name\":\"cl\",\"runtime\":\"claude\",\"home\":\"homes/cl\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}"
+  debug_assert(station_sys::write_file_mode(a.dir + "/config.json", raw.replace("\"profiles\":[", "\"profiles\":[" + claude + ",").to_bytes(), 384, false), "write config")
+  fo_set_status(a.store.db, "cl", "{\"state\":\"ok\",\"checkedAt\":100,\"account\":\"yu@example.com\"}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}],\"checkedAt\":100}")
+  // A personal plan's limit; a Claude account's, even in a Team plan's words; words that only name an administrator.
+  a.refuse("s-own", "own", "⚠ Individual quota reached. Resets in 3h0m0s.", HR_NOW)
+  a.refuse("s-cl", "cl", HR_TEAM, HR_NOW, runtime="claude", model="opus")
+  a.refuse("s-named", "ended", "Rate limited: ask your administrator to enable overages", HR_NOW)
+  let read = station_drivers::parse_stored_profile_quota("{\"state\":\"ok\",\"windows\":[{\"usedPercent\":32}],\"checkedAt\":" + (HR_NOW + 1000L).to_string() + "}")
+  for m in [("lin@example.com", "gemini"), ("yu@example.com", ""), ("mei@example.com", "gemini")] {
+    let key = spent_key(m.0, m.1)
+    debug_assert(a.owner.failover.is_spent_key(key, None, HR_NOW + 2000L), m.0 + " is spent")
+    debug_assert(!a.owner.failover.is_spent_key(key, read, HR_NOW + 2000L), m.0 + " runs again once a newer quota read has room")
+  }
+  // Nor one whose sign-in ended or that is restricted.
+  fo_set_status(a.store.db, "ended", "{\"state\":\"login\",\"checkedAt\":100,\"account\":\"mei@example.com\"}", "{}")
+  fo_set_status(a.store.db, "held", "{\"state\":\"ok\",\"checkedAt\":100,\"account\":\"han@example.com\"}", "{\"state\":\"blocked\",\"restricted\":true}")
+  for key in ["s-own", "s-cl", "s-named", "s-other"] {
+    for reason in ["rate_limit", "auth", "pre_turn_exhausted"] { debug_assert(a.carry(key, reason, HR_NOW) == "", key + " says none for " + reason) }
+  }
+  a.end()
+}
+
+test "refused accounts: what is said anew comes first and once, within the most a target reads" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("station-a", [("team", "lin@example.com", 10, "", "")])
+  a.refuse("s-1", "team", HR_TEAM, HR_NOW)
+  let first = match base_codec::json_parse(a.carry("s-1", "rate_limit", HR_NOW)) { Ok(j) => refused_of_json(j, HR_NOW); Err(e) => panic(e) }
+  let old : Array[RefusedAccount] = []
+  for i in 0..<REFUSED_MOST { old.push(RefusedAccount::{ ids: ["old-" + i.to_string()], group: "", until: HR_NOW + 60000L, told: HR_NOW }) }
+  old.push(first[0])
+  refused_keep(a.owner, "s-1", old, HR_NOW)
+  a.refuse("s-1", "team", HR_TEAM, HR_NOW)
+  let said = match base_codec::json_parse(a.carry("s-1", "rate_limit", HR_NOW)) { Ok(j) => values(j); Err(e) => panic(e) }
+  debug_assert(said.length() == REFUSED_MOST && string_items(prop(said[0], "ids"))[0] == first[0].ids[0], "the newest is never cut off")
+  refused_keep(a.owner, "s-1", first, HR_NOW)
+  a.refuse("s-1", "team", HR_TEAM, HR_NOW)
+  let once = match base_codec::json_parse(a.carry("s-1", "rate_limit", HR_NOW)) { Ok(j) => values(j); Err(e) => panic(e) }
+  debug_assert(once.length() == 1, "said once, got " + once.length().to_string())
+  // A handoff let go before it took effect leaves none of it.
+  handoff_cleanup_prepared(a.store.db, a.owner, a.dir, "s-1", "")
+  debug_assert(!a.owner.failover.handoff_refused.contains("s-1"), "a connect's chat")
+  refused_keep(a.owner, "s-2", first, HR_NOW)
+  handoff_chat_cleanup_prepared(a.store.db, a.owner, a.dir, "s-2", base_codec::json_obj([("workspace", base_codec::json_str("ws-1"))]))
+  debug_assert(!a.owner.failover.handoff_refused.contains("s-2"), "a native chat")
+  a.end()
+}
+
+test "refused accounts: a policy's view of this station keeps an account whose other model group was refused" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("station-a", [])
+  let cfg = "{\"profiles\":[{\"id\":\"g\",\"name\":\"g\",\"runtime\":\"agy\",\"home\":\"homes/g\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gemini-4-neon\",\"claude-sonnet-4-6\"]}],\"connects\":[]}"
+  debug_assert(station_sys::write_file_mode(a.dir + "/config.json", cfg.to_bytes(), 384, false), "write config")
+  fo_set_status(a.store.db, "g", "{\"state\":\"ok\",\"checkedAt\":100,\"account\":\"lin@example.com\"}", "{\"state\":\"ok\",\"windows\":[],\"checkedAt\":100}")
+  let ids = refused_ids("ws-1", "station-a", base_codec::json_obj([("id", base_codec::json_str("g"))]), "agy", "lin@example.com")
+  let refused = [RefusedAccount::{ ids, group: "gemini", until: HR_NOW + 60000L, told: HR_NOW }]
+  let circuit = fn(model : String) -> String {
+    let local = handoff_local(a.store.db, a.owner, "station-a", "ws-1", "ws-1", Map::new(), HR_NOW, HANDOFF_ROUTER_POLICY, refused~, model~)
+    let input = match base_codec::json_parse(local.input) { Ok(j) => j; Err(e) => panic(e) }
+    let accounts = values(prop(input, "accounts"))
+    debug_assert(accounts.length() == 1, "the account is in it: " + local.input)
+    field(prop(accounts[0], "health"), "circuit")
+  }
+  debug_assert(circuit("gemini-4-neon") == "open", "out for the refused group, got " + circuit("gemini-4-neon"))
+  debug_assert(circuit("claude-sonnet-4-6") != "open", "in for the other group")
+  a.end()
+}

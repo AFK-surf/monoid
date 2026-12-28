@@ -235,6 +235,12 @@ test "manifest: contributions are validated" {
   )
   refused(two_tools, "contributes.tools[1].name#duplicate")
   refused(sched_manifest(",\"capabilities\":{\"identityClaim\":true}"), "capabilities.identityClaim#unused")
+  // main_page slot requires id and validates optional icon against VIEW_ICONS
+  let ok_page = mixed_manifest(",\"views\":[{\"slot\":\"main_page\",\"id\":\"daily\",\"title\":\"Daily\",\"icon\":\"chart\"}]")
+  let mp = mf_parsed(ok_page)
+  ck(mp.contributes.views.length() == 1 && mp.contributes.views[0].slot == "main_page" && mp.contributes.views[0].icon == "chart", "main_page parsed")
+  refused(mixed_manifest(",\"views\":[{\"slot\":\"main_page\",\"title\":\"NoId\"}]"), "contributes.views[0].id#missing")
+  refused(mixed_manifest(",\"views\":[{\"slot\":\"main_page\",\"id\":\"daily\",\"title\":\"Daily\",\"icon\":\"not-an-icon\"}]"), "contributes.views[0].icon#invalid")
 }
 
 test "manifest: every problem is reported in one pass, malformed JSON is one issue" {
@@ -330,4 +336,69 @@ test "manifest: what is not spelled as a point is still refused, and the points 
   // (named twice is kept once)
   let twice = mf_parsed(mixed_manifest(",\"views\":[{\"slot\":\"future_slot\"},{\"slot\":\"future_slot\"}]"))
   ck(twice.unknown_points == ["views.future_slot"], "once")
+}
+
+test "manifest: duplicate view id across different slots is refused" {
+  refused(
+    mixed_manifest(",\"views\":[{\"slot\":\"sidebar_applet\",\"id\":\"dup\",\"title\":\"A\"},{\"slot\":\"main_page\",\"id\":\"dup\",\"title\":\"B\"}]"),
+    "contributes.views[1].id#duplicate",
+  )
+}
+
+fn runtime_manifest(extra_provider : String, extra_top : String) -> String {
+  "{\"schema\":1,\"id\":\"acme.rt\",\"version\":\"1.0.0\",\"name\":\"RT\",\"abi\":\"monoid-plugin-v1\"," +
+  "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" +
+  SHA +
+  "\"},\"contributes\":{\"provider\":{\"kind\":\"runtime\"" +
+  extra_provider +
+  "}}" +
+  extra_top +
+  "}"
+}
+
+test "manifest: provider.runtime parses defaults, validates fields, and uses runtime limits" {
+  let d = mf_parsed(runtime_manifest("", ""))
+  ck(d.contributes.provider == Some("runtime"), "provider runtime")
+  match d.contributes.runtime {
+    Some(rt) => {
+      ck(rt.label == "" && rt.framing == "ndjson", "defaults")
+      ck(rt.transports == ["stdio"] && rt.capabilities.length() == 0, "default transports and caps")
+    }
+    None => panic("missing runtime contrib")
+  }
+  ck(d.limits.max_memory_pages == RUNTIME_DEFAULT_MEMORY_PAGES, "default 256 pages")
+  ck(d.limits.fuel_per_call == RUNTIME_DEFAULT_FUEL_PER_CALL, "default 20M fuel")
+  ck(d.limits.fuel_per_call == 20000000L && RUNTIME_MAX_FUEL_PER_CALL == 500000000L, "locked runtime budgets")
+  let full = mf_parsed(
+    runtime_manifest(
+      ",\"label\":\"ACP Demo\",\"transports\":[\"stdio\"],\"framing\":\"ndjson\",\"capabilities\":[\"cancel\",\"steer\",\"compact\",\"usage\",\"tools\",\"mcp\"]",
+      ",\"limits\":{\"fuelPerCall\":500000000}",
+    ),
+  )
+  match full.contributes.runtime {
+    Some(rt) => ck(rt.label == "ACP Demo" && rt.transports == ["stdio"] && rt.capabilities.length() == 6 && rt.capabilities.contains("mcp"), "full runtime contrib")
+    None => panic("missing full runtime")
+  }
+  ck(full.limits.fuel_per_call == 500000000L, "500M fuel accepted for runtime")
+  refused(runtime_manifest("", ",\"limits\":{\"fuelPerCall\":500000001}"), "limits.fuelPerCall#range")
+  refused(runtime_manifest(",\"transports\":[]", ""), "contributes.provider.transports#missing")
+  refused(runtime_manifest(",\"transports\":[\"ws\"]", ""), "contributes.provider.transports[0]#invalid")
+  refused(runtime_manifest(",\"transports\":[\"grpc\"]", ""), "contributes.provider.transports[0]#invalid")
+  let http_sse = mf_parsed(runtime_manifest(",\"transports\":[\"http_sse\"],\"framing\":\"sse\"", ""))
+  match http_sse.contributes.runtime {
+    Some(rt) => ck(rt.transports == ["http_sse"] && rt.framing == "sse", "http_sse + sse accepted")
+    None => panic("missing http_sse runtime contrib")
+  }
+  let both_tx = mf_parsed(runtime_manifest(",\"transports\":[\"stdio\",\"http_sse\"],\"framing\":\"ndjson\"", ""))
+  match both_tx.contributes.runtime {
+    Some(rt) => ck(rt.transports == ["stdio", "http_sse"] && rt.framing == "ndjson", "dual transports accepted")
+    None => panic("missing dual runtime contrib")
+  }
+  refused(runtime_manifest(",\"framing\":\"ws_frame\"", ""), "contributes.provider.framing#invalid")
+  refused(runtime_manifest(",\"framing\":\"msgpack\"", ""), "contributes.provider.framing#invalid")
+  refused(runtime_manifest(",\"capabilities\":[\"split_body\"]", ""), "contributes.provider.capabilities[0]#invalid")
+  refused(runtime_manifest(",\"capabilities\":[\"shell\"]", ""), "contributes.provider.capabilities[0]#invalid")
+  refused(runtime_manifest(",\"unknown\":1", ""), "contributes.provider.unknown#unknown_key")
+  // Existing non-runtime surfaces keep their original limits.
+  refused(mut_full("\"fuelPerCall\":2000000", "\"fuelPerCall\":100000001"), "limits.fuelPerCall#range")
 }

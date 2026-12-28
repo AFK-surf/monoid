@@ -11,13 +11,13 @@ import "signals"
 import "ui"
 
 // A view's own topic shown at once as it is opened again, and nothing said to be empty before the core has said so
-// (MBUI_SWR_VIEWS: @core.Client::show_kept, sfbase's topic_kept and topic_shown_kept): the chat's services' popover over
+// (STILLFAIL_SWR_VIEWS: @core.Client::show_kept, sfbase's topic_kept and topic_shown_kept): the chat's services' popover over
 // a core that says its jobs late (sfdesk's chat_pops_node, jobs_pop_node), 对话目录 opened again (sfpages' outline.mbt),
 // and a topic kept as a page's reader lets it go, shown again at once to the next, the core's `same` making nothing again.
 
 ///|
 /// The chat's page made as nodes in `mode` on a Mac's `w` × 800 window, its services' list (`chatJobs` asked whole, not
-/// the bar's summary) not said while `late` says so; `swr`: as an app since MBUI_SWR_VIEWS. Its popover, open as the
+/// the bar's summary) not said while `late` says so; `swr`: as an app since STILLFAIL_SWR_VIEWS. Its popover, open as the
 /// fixture opens it, closed.
 fn swr_jobs_at(late : signals::Signal[Bool], swr : Bool, w? : Double) -> ui::Tester {
   let w = match w { Some(v) => v, None => 1280.0 }
@@ -51,7 +51,7 @@ fn swr_jobs_none() -> String {
 }
 
 ///|
-test "大屏: the services' popover over a core that says its jobs late never says there are none; with MBUI_SWR_VIEWS it opens once they have come, whole, the screen as it was meanwhile" {
+test "大屏: the services' popover over a core that says its jobs late never says there are none; with STILLFAIL_SWR_VIEWS it opens once they have come, whole, the screen as it was meanwhile" {
   for swr in [false, true] {
     let late = signals::signal(true)
     let t = swr_jobs_at(late, swr)
@@ -59,7 +59,7 @@ test "大屏: the services' popover over a core that says its jobs late never sa
       Some((x, y, w, h)) => {
 
         t.tap(x + w / 2.0, y + h / 2.0)
-        // each frame till the core says them: never "none"; with MBUI_SWR_VIEWS nothing put up yet
+        // each frame till the core says them: never "none"; with STILLFAIL_SWR_VIEWS nothing put up yet
         let till = t.time() + ui::move_most_ms
         while t.time() < till {
           t.frame_as_host() |> ignore
@@ -86,7 +86,7 @@ test "大屏: the services' popover over a core that says its jobs late never sa
             match wide_bar_dialog(t) {
               Some(at_rest) => {
 
-                // with MBUI_SWR_VIEWS whole from its first frame, coming in by its size as a panel does (its height to its width
+                // with STILLFAIL_SWR_VIEWS whole from its first frame, coming in by its size as a panel does (its height to its width
                 // as at rest); before it, opened empty and grown as they came
                 let shape = fn(r : (Double, Double, Double, Double)) { r.3 / r.2 }
                 if swr {
@@ -124,7 +124,7 @@ test "大屏: the services' popover over a core that says its jobs late never sa
 }
 
 ///|
-test "对话目录 opened again with MBUI_SWR_VIEWS: the rows it had at once, no bones, nothing asked again; before it, bones again till the core answers" {
+test "对话目录 opened again with STILLFAIL_SWR_VIEWS: the rows it had at once, no bones, nothing asked again; before it, bones again till the core answers" {
   for swr in [false, true] {
     let calls : Array[Made] = []
     let held : OutlineHeld = OutlineHeld::{ on: true, answers: [] }
@@ -155,7 +155,7 @@ test "对话目录 opened again with MBUI_SWR_VIEWS: the rows it had at once, no
       if !(outline_faults(t) == []) { panic("assert_eq failed at swr_views_wbtest.mbt:125") }
     } else {
       t.run_for(ui::move_most_ms)
-      if !(t.bones_drawn() > 0) { panic("assertion failed at swr_views_wbtest.mbt:128: before MBUI_SWR_VIEWS: bones again till the core answers") }
+      if !(t.bones_drawn() > 0) { panic("assertion failed at swr_views_wbtest.mbt:128: before STILLFAIL_SWR_VIEWS: bones again till the core answers") }
     }
     held.on = false
     outline_let_go(held)
@@ -164,7 +164,7 @@ test "对话目录 opened again with MBUI_SWR_VIEWS: the rows it had at once, no
 }
 
 ///|
-test "a view's own topic let go of and read again by a page (MBUI_SWR_VIEWS): its kept value shown on the first read, the core's `same` making nothing again; what changed from it taken as an answer" {
+test "a view's own topic let go of and read again by a page (STILLFAIL_SWR_VIEWS): its kept value shown on the first read, the core's `same` making nothing again; what changed from it taken as an answer" {
   fresh_app()
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })

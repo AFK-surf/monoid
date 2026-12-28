@@ -1,0 +1,100 @@
+///| Regression tests for the unified default `chat_placement` policy compiled by `compile_default_policy_json`:
+///| strict scorer order (`strictScorerOrder: true`), core-normalized `legacy_busy_weight` (`agents * 4 / effCores + floor(cpu * 4)`),
+///| `least_mem_pressure` for connects (no `free_mem_ratio` monopoly), `avoid_recent_station` for chats, and `stationOnly: true`.
+import "form"
+
+fn db_policy(ids : Array[String], connects : String = "[]") -> form::Json {
+  let rows : Array[String] = []
+  for id in ids {
+    rows.push("{\"id\":\"" + id + "\",\"acceptAutoChats\":true}")
+  }
+  let out = compile_default_policy_json(parse("{\"stations\":[" + rows.join(",") + "],\"connects\":" + connects + "}"))
+  sched_must(jbool(out, "ok", false), "default policy compiles: " + form::json_stringify(out))
+  jfield(out, "policy")
+}
+
+fn db_station(id : String, turns : Int, cpus : Int, cpu : Double, load1 : Double = 0.0, pressure : String = "ok") -> String {
+  "{\"id\":\"" + id + "\",\"online\":true,\"acceptAutoChats\":true,\"pressure\":\"" + pressure + "\",\"load\":{\"cpus\":" +
+  cpus.to_string() + ",\"running\":{\"turns\":" + turns.to_string() + "},\"cpuBusy\":{\"share\":" +
+  form::json_stringify(form::Json::Num(cpu)) + "},\"loadAvg\":[" +
+  form::json_stringify(form::Json::Num(load1)) + "," +
+  form::json_stringify(form::Json::Num(load1)) + "," +
+  form::json_stringify(form::Json::Num(load1)) + "]}}"
+}
+
+fn db_decide(policy : form::Json, stations : Array[String], request : String) -> form::Json {
+  let world = project_world_json(parse("{\"stations\":[" + stations.join(",") + "],\"accounts\":[]}"))
+  let out = decide_json(form::Json::Obj([
+    ("policy", policy),
+    ("world", world),
+    ("request", parse(request)),
+    ("nowMs", form::Json::Num(1796600000000.0)),
+  ]))
+  sched_must(jbool(out, "ok", false), "decided: " + form::json_stringify(out))
+  out
+}
+
+test "default balance: scorers keep strictScorerOrder and stationOnly with core-normalized legacy_busy_weight" {
+  let p = db_policy(["edge-a", "edge-b"], connects="[{\"id\":\"slack-1\",\"autoStation\":true}]")
+  let want_connect = "[{\"name\":\"legacy_not_full\",\"weight\":100},{\"name\":\"legacy_busy_weight\",\"weight\":80},{\"name\":\"least_mem_pressure\",\"weight\":20},{\"name\":\"station_order\",\"weight\":10}]"
+  let want_chat = "[{\"name\":\"legacy_not_full\",\"weight\":100},{\"name\":\"legacy_busy_weight\",\"weight\":80},{\"name\":\"avoid_recent_station\",\"weight\":20},{\"name\":\"station_order\",\"weight\":10}]"
+  sched_must(path_str(p, "rules.0.scorers") == want_connect, "connect scorers: " + path_str(p, "rules.0.scorers"))
+  sched_must(path_str(p, "rules.1.scorers") == want_chat, "chat scorers: " + path_str(p, "rules.1.scorers"))
+  sched_must(path_str(p, "rules.0.stationOnly") == "true" && path_str(p, "rules.1.stationOnly") == "true", "stationOnly preserved")
+  sched_must(path_str(p, "rules.0.strictScorerOrder") == "true" && path_str(p, "rules.1.strictScorerOrder") == "true", "strictScorerOrder preserved")
+}
+
+test "default balance: 4c 7.5% vs 18c 15.2% ties under 25% floor bucket so avoid_recent_station rotates" {
+  let p = db_policy(["edge-small", "edge-big"])
+  let world_rows = [
+    db_station("edge-small", 0, 4, 0.075, load1=0.3),
+    db_station("edge-big", 0, 18, 0.152, load1=2.7),
+  ]
+  let out = db_decide(p, world_rows, "{\"kind\":\"chat_placement\",\"prefer\":{\"avoidStation\":\"edge-small\",\"stationOrder\":[\"edge-small\",\"edge-big\"]}}")
+  sched_must(path_str(out, "decision.selected.targetId") == "edge-big", "18c wins when 4c was just used: " + form::json_stringify(out))
+}
+
+test "default balance: core-normalized legacy_busy_weight prefers 18c over 4c at equal turn count" {
+  let p = db_policy(["edge-small", "edge-big"])
+  let world_rows = [
+    db_station("edge-small", 1, 4, 0.075, load1=0.4),
+    db_station("edge-big", 1, 18, 0.152, load1=1.8),
+  ]
+  let out = db_decide(p, world_rows, "{\"kind\":\"chat_placement\"}")
+  sched_must(path_str(out, "decision.selected.targetId") == "edge-big", "18c wins at 1 turn each: " + form::json_stringify(out))
+  // 18c 4t (16/18) beats 4c 1t (1.0); 18c 5t (20/18) loses to 4c 1t (1.0).
+  let r4 = db_decide(p, [db_station("edge-small", 1, 4, 0.1), db_station("edge-big", 4, 18, 0.1)], "{\"kind\":\"chat_placement\"}")
+  sched_must(path_str(r4, "decision.selected.targetId") == "edge-big", "18c 4t beats 4c 1t")
+  let r5 = db_decide(p, [db_station("edge-small", 1, 4, 0.1), db_station("edge-big", 5, 18, 0.1)], "{\"kind\":\"chat_placement\"}")
+  sched_must(path_str(r5, "decision.selected.targetId") == "edge-small", "4c 1t beats 18c 5t")
+}
+
+test "default balance: full station always loses to non-full station under strictScorerOrder" {
+  let p = db_policy(["edge-full", "edge-busy"])
+  let world_rows = [
+    db_station("edge-full", 0, 18, 0.95, load1=0.0, pressure="ok"),
+    db_station("edge-busy", 20, 4, 0.5, load1=5.6, pressure="critical"),
+  ]
+  let out = db_decide(p, world_rows, "{\"kind\":\"chat_placement\",\"prefer\":{\"avoidStation\":\"edge-busy\"}}")
+  sched_must(path_str(out, "decision.selected.targetId") == "edge-busy", "non-full beats full: " + form::json_stringify(out))
+}
+
+test "default balance: connect rule ignores small free_mem_ratio differences among healthy stations" {
+  let p = db_policy(["edge-small", "edge-big"], connects="[{\"id\":\"slack-1\",\"autoStation\":true}]")
+  let gib = 1073741824.0
+  let row = fn(id : String, cpus : Int, cpu : Double, avail_gib : Double, total_gib : Double) -> String {
+    "{\"id\":\"" + id + "\",\"online\":true,\"acceptAutoChats\":true,\"load\":{\"cpus\":" + cpus.to_string() +
+    ",\"running\":{\"turns\":0},\"cpuBusy\":{\"share\":" + form::json_stringify(form::Json::Num(cpu)) +
+    "},\"memory\":{\"totalBytes\":" + form::json_stringify(form::Json::Num(total_gib * gib)) +
+    ",\"availableBytes\":" + form::json_stringify(form::Json::Num(avail_gib * gib)) + "}}}"
+  }
+  let world_rows = [row("edge-small", 4, 0.075, 6.2, 8.5), row("edge-big", 18, 0.152, 32.0, 64.0)]
+  // Cursor favors edge-big despite lower free_mem_ratio (50% vs 73%).
+  let out = db_decide(p, world_rows, "{\"kind\":\"chat_placement\",\"connectId\":\"slack-1\",\"prefer\":{\"stationOrder\":[\"edge-big\",\"edge-small\"]}}")
+  sched_must(path_str(out, "decision.selected.targetId") == "edge-big", "healthy stations tie into stationOrder: " + form::json_stringify(out))
+  // Legacy free_mem_ratio scorer remains accepted for custom policies.
+  let leg = validate_policy_json(parse(
+    "{\"version\":1,\"rules\":[{\"id\":\"r\",\"scorers\":[{\"name\":\"free_mem_ratio\",\"weight\":20}]}]}",
+  ))
+  sched_must(jbool(leg, "ok", false), "free_mem_ratio remains valid")
+}

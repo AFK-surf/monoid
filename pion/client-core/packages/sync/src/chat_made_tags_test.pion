@@ -1,0 +1,317 @@
+// `chat`'s `tags_json` and `agents_json` (`store::CHAT_MADE` 8) on real SQLite: what keeps `chat_tag` and `chat_agent`
+// reads them alone for a record this core made, runs nothing for one with neither, reads the JSON for one made otherwise
+// (a database of `CHAT_MADE` 5 till `chat.derive` makes it, an older core's write in place), and a database of 5 takes
+// the triggers at its open without making anything again. And `chat_find_gram`'s two kinds never hold one gram of a row
+// twice, whatever moves between `title` and `rest`.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn cmt_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("chat_made_tags_test: " + msg) }
+}
+
+fn cmt_exec(db : sql::Sql, q : String) -> Unit {
+  match db.exec(q) {
+    sql::SqlResult::Err(e) => panic("chat_made_tags_test: " + q + ": " + e.message)
+    _ => ()
+  }
+}
+
+fn cmt_count(db : sql::Sql, q : String) -> Int {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) if rows.length() == 1 => sql::col_int(rows[0], 0)
+    sql::SqlResult::Ok(_) => panic("chat_made_tags_test: no count of " + q)
+    sql::SqlResult::Err(e) => panic("chat_made_tags_test: " + q + ": " + e.message)
+  }
+}
+
+fn cmt_text(db : sql::Sql, q : String) -> Option[String] {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) if rows.length() == 1 => sql::col_opt_text(rows[0], 0)
+    sql::SqlResult::Ok(_) => None
+    sql::SqlResult::Err(e) => panic("chat_made_tags_test: " + q + ": " + e.message)
+  }
+}
+
+/// Every `chat_tag` and `chat_agent` row as the records' JSON says them (`store::sql_chat_tag_refill`,
+/// `store::sql_chat_agent_refill`, made apart and compared both ways), and every record this core made holding
+/// `tags_json` and `agents_json` as SQLite makes them of its JSON.
+fn cmt_check(db : sql::Sql, what : String, made_cols : Bool = true) -> Unit {
+  cmt_exec(db, "DROP TABLE IF EXISTS temp.cmt_tag; CREATE TEMP TABLE cmt_tag AS SELECT * FROM chat_tag WHERE 0; DROP TABLE IF EXISTS temp.cmt_agent; CREATE TEMP TABLE cmt_agent AS SELECT * FROM chat_agent WHERE 0")
+  cmt_exec(db, store::sql_chat_tag_refill().replace("INSERT OR REPLACE INTO chat_tag", "INSERT INTO temp.cmt_tag"))
+  cmt_exec(db, store::sql_chat_agent_refill().replace("INSERT OR IGNORE INTO chat_agent", "INSERT INTO temp.cmt_agent"))
+  let tag_off = cmt_count(db, "SELECT count(*) FROM (SELECT * FROM temp.cmt_tag EXCEPT SELECT * FROM chat_tag UNION ALL SELECT * FROM chat_tag EXCEPT SELECT * FROM temp.cmt_tag)")
+  cmt_must(tag_off == 0, what + ": chat_tag as the JSON says, " + tag_off.to_string() + " rows off")
+  let agent_off = cmt_count(db, "SELECT count(*) FROM (SELECT DISTINCT * FROM temp.cmt_agent EXCEPT SELECT * FROM chat_agent UNION ALL SELECT * FROM chat_agent EXCEPT SELECT * FROM temp.cmt_agent)")
+  cmt_must(agent_off == 0, what + ": chat_agent as the JSON says, " + agent_off.to_string() + " rows off")
+  if !made_cols { return }
+  let mut tags_expr = ""
+  let mut agents_expr = ""
+  for c in store::chat_columns("chat.json") {
+    if c.0 == "tags_json" { tags_expr = c.1 }
+    if c.0 == "agents_json" { agents_expr = c.1 }
+  }
+  let stale = cmt_count(db, "SELECT count(*) FROM chat WHERE made IN (8, -8) AND (tags_json IS NOT " + tags_expr + " OR agents_json IS NOT " + agents_expr + ")")
+  cmt_must(stale == 0, what + ": " + stale.to_string() + " rows made 8 whose tags_json or agents_json is not their JSON's")
+}
+
+fn cmt_payload(id : String, tags : Array[String], agents : Array[String], last_active : Int64 = 1000L, preview : String = "p", unread : Bool = false) -> base_codec::Json {
+  let ags : Array[base_codec::Json] = []
+  for a in agents {
+    ags.push(base_codec::json_obj([("key", base_codec::json_str(a)), ("process", base_codec::json_str("idle"))]))
+  }
+  j_set_field(ctu_base_payload(last_active=last_active, preview=preview, tags=tags, agents=ags, unread=Some(unread), mine=false), "id", base_codec::json_str(id))
+}
+
+fn cmt_steps(s : sqlite_shell::SqliteShell, has : String) -> Int64 {
+  let (steps, _, _, _) = cw_meter(s, has)
+  steps
+}
+
+test "chat made 8: a chat with no tags and no agents takes its targeted UPDATE without chat_tag's or chat_agent's statements" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "cmt-none", fresh_schema=true)
+  let st = TS_ST
+  let _ = ctu_upsert(core, st, cmt_payload("c-none", [], []))
+  let _ = ctu_upsert(core, st, cmt_payload("c-tag", ["red"], ["ag-1"]))
+  cmt_must(cmt_text(core.db, "SELECT tags_json FROM chat WHERE id = 'c-none'") is None, "no tags: tags_json NULL")
+  cmt_must(cmt_text(core.db, "SELECT agents_json FROM chat WHERE id = 'c-none'") is None, "no agents: agents_json NULL")
+  cmt_must(cmt_text(core.db, "SELECT tags_json FROM chat WHERE id = 'c-tag'") == Some("[\"red\"]"), "tags_json")
+  cmt_must(cmt_text(core.db, "SELECT agents_json FROM chat WHERE id = 'c-tag'") == Some("[\"ag-1\"]"), "agents_json")
+  cmt_check(core.db, "put")
+  // (each a targeted UPDATE of its JSON and its last activity, as a stream's message makes it)
+  let at = [2000L]
+  let step = fn(id : String, tags : Array[String], agents : Array[String]) -> Int64 {
+    at[0] = at[0] + 1L
+    let _ = cmt_steps(s, "")
+    let from = s.ran.length()
+    let _ = ctu_upsert(core, st, cmt_payload(id, tags, agents, last_active=at[0], preview="m" + at[0].to_string()))
+    cmt_must(ctu_has_stmt(ctu_ran_slice(s, from), sql_chat_update_json_active), id + ": targeted")
+    // (the meter's text of it, its numbers each a `?`)
+    cmt_steps(s, "UPDATE chat SET json = ?, last_active = ?, made")
+  }
+  let none_on = step("c-none", [], [])
+  let tag_on = step("c-tag", ["red"], ["ag-1"])
+  cmt_check(core.db, "targeted")
+  // (the same with neither table's triggers: what is left of them for a chat with neither is their WHEN alone)
+  cmt_exec(core.db, "DROP TRIGGER chat_tag_set; DROP TRIGGER chat_agent_set")
+  let none_off = step("c-none", [], [])
+  let tag_off = step("c-tag", ["red"], ["ag-1"])
+  cw_say("CHAT_MADE_TAGS targeted steps: none " + none_on.to_string() + " (" + none_off.to_string() + " without the triggers), tagged " + tag_on.to_string() + " (" + tag_off.to_string() + ")")
+  cmt_must(none_on - none_off <= 64L, "no tags, no agents: the triggers cost their WHEN alone, " + none_on.to_string() + " steps vs " + none_off.to_string())
+  cmt_must(tag_on > none_on, "a tagged chat's tags are still kept: " + tag_on.to_string() + " vs " + none_on.to_string() + " (" + tag_off.to_string() + " without)")
+  cmt_must(cmt_count(core.db, "SELECT count(*) FROM chat_tag WHERE id = 'c-none'") == 0 && cmt_count(core.db, "SELECT count(*) FROM chat_agent WHERE id = 'c-none'") == 0, "nothing of c-none")
+  s.dispose()
+}
+
+test "chat made 8: tags and agents added, moved, removed, a chat archived and gone: chat_tag and chat_agent as the JSON says" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ctu_core(rt, s, "cmt-moves")
+  let st = TS_ST
+  let steps : Array[(String, Array[String], Array[String], Bool)] = [
+    ("c-1", [], [], false),
+    ("c-1", ["a"], [], false),
+    ("c-1", ["a", "b"], ["k1"], false),
+    ("c-1", ["b", "a", "b", ""], ["k1", "k1"], true),
+    ("c-1", ["c"], ["k2"], true),
+    ("c-1", [], ["k2"], false),
+    ("c-1", [], [], false),
+    ("c-2", ["x"], ["k3"], false),
+    ("c-2", ["x", "y"], ["k3", "k4"], true),
+  ]
+  let mut at = 1000L
+  for p in steps {
+    at = at + 1L
+    let _ = ctu_upsert(core, st, cmt_payload(p.0, p.1, p.2, last_active=at, unread=p.3))
+    cmt_check(core.db, p.0 + " tags " + p.1.join(",") + " agents " + p.2.join(","))
+  }
+  // (scalar columns of a tagged chat moved alone: copied into its tag rows)
+  cmt_exec(core.db, "UPDATE chat SET unread = 1, pinned_at = 77 WHERE id = 'c-2'")
+  cmt_check(core.db, "scalar columns")
+  cmt_must(cmt_count(core.db, "SELECT count(*) FROM chat_tag WHERE id = 'c-2' AND unread = 1 AND pinned_at = 77") == 2, "copied")
+  // (archived: its rows move with it; gone: none left)
+  let arch = j_set_field(cmt_payload("c-2", ["x", "y"], ["k3"], last_active=at + 1L), "archived", base_codec::json_obj([("at", base_codec::json_int64(5000L))]))
+  let _ = ctu_upsert(core, st, arch, replace=true)
+  cmt_check(core.db, "archived")
+  cmt_exec(core.db, "DELETE FROM chat WHERE id = 'c-2'")
+  cmt_check(core.db, "deleted")
+  cmt_must(cmt_count(core.db, "SELECT count(*) FROM chat_tag WHERE id = 'c-2'") == 0 && cmt_count(core.db, "SELECT count(*) FROM chat_agent WHERE id = 'c-2'") == 0, "gone")
+  s.dispose()
+}
+
+test "chat made 8: a database of CHAT_MADE 5 takes the triggers at its open, nothing made again, its rows read by their JSON till derived" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "cmt-upgrade", fresh_schema=true)
+  let db = core.db
+  let st = TS_ST
+  for i in 0..<40 {
+    let tags = if i % 4 == 0 { ["t" + (i % 3).to_string(), "all"] } else { [] }
+    let agents = if i % 5 == 0 { ["k" + i.to_string()] } else { [] }
+    let _ = ctu_upsert(core, st, cmt_payload("c-" + i.to_string(), tags, agents, last_active=1000L + i.to_int64()))
+  }
+  cmt_check(db, "made 8")
+  // (what CHAT_MADE 5 left: its triggers, its rows made 5, no tags_json or agents_json, meta at 5)
+  for t in store::chat_tag_triggers_v5() {
+    cmt_exec(db, "DROP TRIGGER " + t.0)
+    cmt_exec(db, t.1)
+  }
+  cmt_exec(db, "UPDATE chat SET made = CASE WHEN made < 0 THEN -5 ELSE 5 END")
+  cmt_exec(db, "ALTER TABLE chat DROP COLUMN tags_json; ALTER TABLE chat DROP COLUMN agents_json")
+  cmt_exec(db, "INSERT OR REPLACE INTO meta (key, value) VALUES ('chat_made', '5')")
+  cmt_check(db, "made 5", made_cols=false)
+  let from = s.ran.length()
+  let made = match store::ensure_chat_tag(db, later=true) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => panic("chat_made_tags_test: ensure: " + e.message)
+  }
+  let ran = ctu_ran_slice(s, from)
+  cmt_must(made.added == 2 && made.triggers == 5 && made.derived == 0 && !made.refilled, "two columns, five triggers, nothing derived or filled: added " + made.added.to_string() + " triggers " + made.triggers.to_string() + " derived " + made.derived.to_string())
+  cmt_must(!ctu_has_stmt(ran, store::sql_chat_tag_refill()) && !ctu_has_stmt(ran, store::sql_chat_agent_refill()), "no table made again")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM meta WHERE key IN ('" + store::CHAT_REMAKE + "', 'chat_counts_rebuild')") == 0, "neither chat_tag nor chat_counts marked to be made again")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE made IN (5, -5)") == 40, "rows left to chat.derive")
+  cmt_must(store::maint_chat_derive_needed(db), "chat.derive has work")
+  // (the open again: nothing more)
+  let again = match store::ensure_chat_tag(db, later=true) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => panic("chat_made_tags_test: ensure again: " + e.message)
+  }
+  cmt_must(again.added == 0 && again.triggers == 0 && !again.refilled, "the next open makes nothing")
+  cmt_check(db, "taken")
+  // (rows not derived yet, written as each writer writes them: read by their JSON)
+  cmt_exec(db, "UPDATE chat SET unread = 1, last_active = 5000 WHERE id = 'c-0'")
+  cmt_check(db, "scalar columns of a row of 5")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat_tag WHERE id = 'c-0' AND unread = 1 AND last_active = 5000") == 2, "copied to its tag rows")
+  // (an older core's write turning `made` as it turned it, then one in place)
+  cmt_exec(db, "UPDATE chat SET json = json_set(json, '$.tags', json('[\"z\"]')), last_active = 5001, made = CASE made WHEN 5 THEN -5 ELSE 5 END WHERE id = 'c-4'")
+  cmt_check(db, "an older core's targeted write")
+  cmt_exec(db, "UPDATE chat SET json = json_set(json, '$.agents', json('[{\"key\":\"k-new\"}]'), '$.tags', json('[]')) WHERE id = 'c-8'")
+  cmt_check(db, "an older core's write in place")
+  // (this core's full put of a row of 5 makes it 8)
+  let _ = ctu_upsert(core, st, cmt_payload("c-12", ["t0", "new"], ["k12", "k-b"], last_active=6000L))
+  cmt_check(db, "put whole")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE id = 'c-12' AND made IN (8, -8)") == 1, "made 8 by its put")
+  // (chat.derive, a page a step)
+  let mut pages = 0
+  while true {
+    match store::derive_chat_step_in(db, 7) {
+      sql::SqlResult::Ok(true) => pages += 1
+      sql::SqlResult::Ok(false) => break
+      sql::SqlResult::Err(e) => panic("chat_made_tags_test: derive: " + e.message)
+    }
+    cmt_check(db, "derive page " + pages.to_string())
+  }
+  cmt_must(pages >= 5, "paged: " + pages.to_string())
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE made IN (8, -8)") == 40, "every row made 8")
+  cmt_must(cmt_text(db, "SELECT value FROM meta WHERE key = 'chat_made'") == Some(store::CHAT_MADE), "meta at 8")
+  cmt_must(!store::maint_chat_derive_needed(db), "chat.derive done")
+  // (made 8: an older core's write in place still keeps both tables, and the targeted UPDATE runs)
+  cmt_exec(db, "UPDATE chat SET json = json_set(json, '$.tags', json('[\"w\", \"all\"]'), '$.agents', json('[]')) WHERE id = 'c-0'")
+  cmt_check(db, "an older core's write in place of a row of 8")
+  let _ = ctu_upsert(core, st, cmt_payload("c-1", [], [], last_active=7000L))
+  let from2 = s.ran.length()
+  let _ = ctu_upsert(core, st, cmt_payload("c-1", [], [], last_active=7001L, preview="next"))
+  cmt_must(ctu_has_stmt(ctu_ran_slice(s, from2), sql_chat_update_json_active), "targeted once derived")
+  cmt_check(db, "end")
+  s.dispose()
+}
+
+test "chat made 8: a write in place of a row made 8 changing its agents keeps chat_agent, agents_json and made" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ctu_core(rt, s, "cmt-in-place")
+  let db = core.db
+  let _ = ctu_upsert(core, TS_ST, cmt_payload("c-a", ["t"], ["a1"]))
+  cmt_must(cmt_text(db, "SELECT agents_json FROM chat WHERE id = 'c-a'") == Some("[\"a1\"]"), "agents_json a1")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE id = 'c-a' AND made IN (8, -8)") == 1, "made 8")
+  // (an older core's or a bare write of the JSON alone: neither `made` nor `agents_json` moved, so `chat_agent_set`
+  // passes it over; `chat_made_set`'s UPDATE of `agents_json` fires it, as `recursive_triggers` off keeps a trigger
+  // from firing itself alone)
+  cmt_exec(db, "UPDATE chat SET json = json_set(json, '$.agents', json('[{\"key\":\"a2\"}]')) WHERE id = 'c-a'")
+  cmt_must(cmt_text(db, "SELECT group_concat(session) FROM chat_agent WHERE id = 'c-a'") == Some("a2"), "chat_agent a2 alone")
+  cmt_must(cmt_text(db, "SELECT agents_json FROM chat WHERE id = 'c-a'") == Some("[\"a2\"]"), "agents_json made again")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE id = 'c-a' AND made IS NULL") == 1, "left to derive again")
+  cmt_check(db, "in place")
+  s.dispose()
+}
+
+/// `kind:gram` of every `chat_find_gram` row of `cid`, sorted.
+fn cmt_grams(db : sql::Sql, cid : Int64) -> Array[String] {
+  let out : Array[String] = []
+  match db.query_each("SELECT kind, gram FROM chat_find_gram WHERE cid = ?1", [sql::SqlParam::Int64(cid)], fn(r : sql::SqlRow) -> Bool {
+    out.push(r.col_int(0).to_string() + ":" + r.col_text(1))
+    true
+  }) {
+    sql::SqlResult::Err(e) => panic("chat_made_tags_test: grams: " + e.message)
+    _ => ()
+  }
+  out.sort()
+  out
+}
+
+fn cmt_gram_want(title : String, rest : String) -> Array[String] {
+  let k0 : Map[String, Bool] = Map::new()
+  store::chat_find_grams_into(title, k0)
+  let all : Map[String, Bool] = Map::new()
+  store::chat_find_grams_into(rest, all)
+  let out : Array[String] = []
+  for g in k0.keys() { out.push("0:" + g) }
+  for g in all.keys() {
+    if !k0.contains(g) { out.push("1:" + g) }
+  }
+  out.sort()
+  out
+}
+
+fn cmt_find_made(title : String, rest : String) -> store::ChatFindMade {
+  store::ChatFindMade::{ station: TS_ST, id: "f-1", thread: Some(1), last_active: 1L, flags: 0, session: "f-1", agents: "\n", shared: "\n", title, rest }
+}
+
+test "chat_find_gram: a row's grams under kind 0 or 1, never both, whatever moves between title and rest" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ctu_core(rt, s, "cmt-grams")
+  let db = core.db
+  cmt_exec(db, "INSERT INTO chat_find (station, id, key, last_active) VALUES ('" + TS_ST + "', 'f-1', '', 1)")
+  let cid = match db.all("SELECT rowid FROM chat_find WHERE id = 'f-1'") {
+    sql::SqlResult::Ok(rows) => sql::col_int64(rows[0], 0)
+    sql::SqlResult::Err(e) => panic("chat_made_tags_test: " + e.message)
+  }
+  // (title and rest of these, every one after every other: a word changed, moved either way, said in both, let go of
+  // in one of them, a run of Han across a space)
+  let texts = ["", "deploy fix", "fix deploy", "deploy", "fix", "deploy 迁移 fix", "迁移", "alpha beta", "beta"]
+  let mut moves = 0
+  let mut prev = ("", "")
+  let at : Array[(String, String)] = []
+  for t in texts {
+    for r in texts { at.push((t, r)) }
+  }
+  for i in 0..<at.length() {
+    for j in [i, (i * 7 + 3) % at.length(), (i * 13 + 5) % at.length()] {
+      let (title, rest) = at[j]
+      match store::chat_find_put(db, "k", [cmt_find_made(title, rest)], []) {
+        sql::SqlResult::Err(e) => panic("chat_made_tags_test: put: " + e.message)
+        _ => ()
+      }
+      let got = cmt_grams(db, cid)
+      cmt_must(got == cmt_gram_want(title, rest), "from (" + prev.0 + " | " + prev.1 + ") to (" + title + " | " + rest + "): " + got.join(" "))
+      prev = (title, rest)
+      moves += 1
+    }
+  }
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat_find_gram AS a JOIN chat_find_gram AS b ON b.gram = a.gram AND b.cid = a.cid WHERE a.kind = 0 AND b.kind = 1") == 0, "no gram under both")
+  cmt_must(moves == 243, "every move: " + moves.to_string())
+  // (let go of: none of its grams left)
+  match store::chat_find_put(db, "k", [], [(TS_ST, "f-1")]) {
+    sql::SqlResult::Err(e) => panic("chat_made_tags_test: gone: " + e.message)
+    _ => ()
+  }
+  cmt_must(cmt_grams(db, cid).length() == 0, "gone")
+  s.dispose()
+}

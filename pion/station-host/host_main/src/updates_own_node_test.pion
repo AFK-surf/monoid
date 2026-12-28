@@ -11,7 +11,8 @@ fn require_own_node(opt : Option[OwnNode], label : String) -> OwnNode {
   }
 }
 
-test "own_node: platform nodeBuild and ownNode paths match unix and windows contracts" {
+test "own_node: platform nodeBuild and ownNode paths match unix and windows contracts" (w : World) {
+  station_sys::set_world(w)
   let lin = require_own_node(own_node_for("/data", "24.22.1", "linux", "x64", ""), "linux")
   debug_assert(lin.version == "24.22.1", "linux version")
   debug_assert(lin.build.dist == "node-v24.22.1-linux-x64", "linux dist")
@@ -19,6 +20,7 @@ test "own_node: platform nodeBuild and ownNode paths match unix and windows cont
   debug_assert(lin.build.npm == "npm" && lin.build.tar == "tar", "linux npm/tar")
   debug_assert(lin.at == "/data/node/node-v24.22.1-linux-x64", "linux at")
   debug_assert(lin.bin == "/data/node/node-v24.22.1-linux-x64/bin", "linux bin")
+  debug_assert(lin.global == "/data/node/global", "linux global")
 
   let mac = require_own_node(own_node_for("/data", "24.22.1", "darwin", "arm64", ""), "darwin")
   debug_assert(mac.build.dist == "node-v24.22.1-darwin-arm64", "darwin dist")
@@ -31,6 +33,7 @@ test "own_node: platform nodeBuild and ownNode paths match unix and windows cont
   debug_assert(win.build.tar == "D:\\Win\\System32\\tar.exe", "win custom SystemRoot tar")
   debug_assert(win.at == "C:\\data\\node\\node-v24.22.1-win-x64", "win at")
   debug_assert(win.bin == win.at, "win bin equals at")
+  debug_assert(win.global == "C:\\data\\node\\global", "win global separate from at")
 
   let win_def = require_own_node(own_node_for("C:\\data", "24.22.1", "win32", "arm64", ""), "win32 default")
   debug_assert(win_def.build.tar == "C:\\Windows\\System32\\tar.exe", "win default SystemRoot tar")
@@ -58,7 +61,8 @@ test "own_node: platform nodeBuild and ownNode paths match unix and windows cont
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "own_node: system npm takes precedence, missing npm falls back to OwnNode, and explicit --prefix is preserved" {
+test "own_node: system npm takes precedence, missing npm falls back to OwnNode, and explicit --prefix is preserved" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/stillfail-ownnode-plan-" + station_sys::random_hex(4).unwrap_or("0000")
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
   let sys_bin = root + "/sys-bin"
@@ -82,18 +86,34 @@ test "own_node: system npm takes precedence, missing npm falls back to OwnNode, 
     }
   }
 
-  // 2. System npm missing + OwnNode available: falls back to OwnNode with --prefix own.at and prepends own.bin to PATH.
+  // 2. System npm missing + OwnNode available: falls back to OwnNode with --prefix own.global and prepends own.bin to PATH.
   for kind in ["dsh", "grok", "pi"] {
     match how_to_install_for_os("/nowhere", Some(own), kind, "linux") {
       Plan::Do(h) => {
         debug_assert(h.program == "/data/node/node-v24.22.1-linux-x64/bin/npm", "own npm program for " + kind)
-        debug_assert(match h.node { Some(n) => n.at == own.at && n.bin == own.bin; None => false }, "own node attached for " + kind)
+        debug_assert(match h.node { Some(n) => n.at == own.at && n.bin == own.bin && n.global == own.global; None => false }, "own node attached for " + kind)
         let args = h.args.to_array()
-        debug_assert(args[args.length() - 2] == "--prefix" && args[args.length() - 1] == own.at, "--prefix own.at appended for " + kind)
+        debug_assert(args[args.length() - 2] == "--prefix" && args[args.length() - 1] == own.global, "--prefix own.global appended for " + kind)
         if kind == "pi" { debug_assert(args.contains("--ignore-scripts"), "pi preserves --ignore-scripts") }
         debug_assert(run_lines_path_for(h, "/usr/bin:/bin", "linux") == own.bin + ":/usr/bin:/bin", "own.bin prepended to child PATH")
       }
       Plan::Unable(k, _) => panic("expected OwnNode fallback for " + kind + ", got Unable: " + k)
+    }
+  }
+
+  // 2b. Second runtime install when OwnNode's npm is already on PATH still targets --prefix own.global.
+  let own_local = require_own_node(own_node_for(root + "/data", "24.22.1", "linux", "x64", ""), "local linux own")
+  debug_assert(station_sys::mkdir_p(own_local.bin), "mkdir own_local.bin")
+  debug_assert(station_sys::write_file_atomic(own_local.bin + "/npm", "#!/bin/sh\necho npm\n".to_bytes()), "write own_local npm")
+  debug_assert(station_sys::chmod(own_local.bin + "/npm", 493), "chmod own_local npm")
+  for kind in ["dsh", "codex"] {
+    match how_to_install_for_os(own_local.bin, Some(own_local), kind, "linux") {
+      Plan::Do(h) => {
+        let args = h.args.to_array()
+        debug_assert(h.program == own_local.bin + "/npm", "uses already-installed ownNode npm for " + kind)
+        debug_assert(args[args.length() - 2] == "--prefix" && args[args.length() - 1] == own_local.global, "already-installed ownNode npm still targets own.global for " + kind)
+      }
+      Plan::Unable(k, _) => panic("expected Do for already-installed ownNode npm " + kind + ", got: " + k)
     }
   }
 
@@ -123,7 +143,7 @@ test "own_node: system npm takes precedence, missing npm falls back to OwnNode, 
       debug_assert(h.program == "C:\\data\\node\\node-v24.22.1-win-x64\\npm.cmd", "win32 codex falls back to OwnNode npm.cmd")
       debug_assert(h.node is Some(_), "win32 codex attaches OwnNode")
       let args = h.args.to_array()
-      debug_assert(args[args.length() - 2] == "--prefix" && args[args.length() - 1] == win_own.at, "win32 codex appends --prefix own.at")
+      debug_assert(args[args.length() - 2] == "--prefix" && args[args.length() - 1] == win_own.global, "win32 codex appends --prefix own.global (never node.at)")
       debug_assert(run_lines_path_for(h, "C:\\Windows\\System32", "win32") == win_own.bin + ";C:\\Windows\\System32", "win32 own.bin prepended with semicolon")
     }
     Plan::Unable(k, _) => panic("expected win32 OwnNode codex fallback, got: " + k)
@@ -142,7 +162,8 @@ test "own_node: system npm takes precedence, missing npm falls back to OwnNode, 
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "own_node: PATH ordering, deduplication, legacy symlink cleanup, and SHASUMS256 parsing" {
+test "own_node: PATH ordering, deduplication, legacy symlink cleanup, and SHASUMS256 parsing" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/stillfail-ownnode-path-" + station_sys::random_hex(4).unwrap_or("0000")
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
   let data = root + "/data"
@@ -161,11 +182,11 @@ test "own_node: PATH ordering, deduplication, legacy symlink cleanup, and SHASUM
   debug_assert(station_sys::write_file_atomic(other_bin + "/npm", "#!/bin/sh\n".to_bytes()), "other npm")
 
   let base = "/usr/bin:/bin"
-  let got = put_own_nodes_in_path(base, data, "linux", "x64")
+  let got = host_upkeep::path_with_own_nodes_for(base, data, "linux", "x64")
   debug_assert(got == base + ":" + new_bin + ":" + old_bin, "newest OwnNode first, both behind system PATH: " + got)
-  debug_assert(put_own_nodes_in_path(got, data, "linux", "x64") == got, "idempotent append")
+  debug_assert(host_upkeep::path_with_own_nodes_for(got, data, "linux", "x64") == got, "idempotent append")
   debug_assert(prepend_path_for_os(got, new_bin, "linux") == new_bin + ":" + got, "prepend puts own bin first")
-  debug_assert(append_path_for_os("C:\\Windows;C:\\Node", "c:\\node", "win32") == "C:\\Windows;C:\\Node", "win32 case-insensitive dedup")
+  debug_assert(host_upkeep::append_path_for_os("C:\\Windows;C:\\Node", "c:\\node", "win32") == "C:\\Windows;C:\\Node", "win32 case-insensitive dedup")
 
   // Legacy symlinks into <data>/node/ are removed; symlinks pointing elsewhere and regular files are preserved.
   debug_assert(station_sys::symlink(new_bin + "/node", local_bin + "/node"), "sym node")
@@ -192,7 +213,8 @@ test "own_node: PATH ordering, deduplication, legacy symlink cleanup, and SHASUM
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "own_node: install_own_node_with verifies SHA-256, propagates errors, cleans up staging, publishes atomically, and caches" {
+test "own_node: install_own_node_with verifies SHA-256, propagates errors, cleans up staging, publishes atomically, and caches" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/stillfail-ownnode-install-" + station_sys::random_hex(4).unwrap_or("0000")
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
   let data = root + "/data"
@@ -332,6 +354,81 @@ test "own_node: install_own_node_with verifies SHA-256, propagates errors, clean
     real_remove,
   )
   debug_assert(cached is Ok(_), "cached OwnNode succeeds without network or extract")
+
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "own_node: place_own_node_with renames locked existing dir aside on EPERM and cleans unlocked .old-* dirs" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-ownnode-eperm-" + station_sys::random_hex(4).unwrap_or("0000")
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+  let data = root + "/data"
+  let os = station_sys::os_name()
+  let arch = station_sys::arch_name()
+  let sep = os_path_sep(os)
+  let own = require_own_node(own_node_for(data, "24.22.1", os, arch, ""), "host own")
+  let home = own_node_home_for(data, os)
+  let archive_bytes = "simulated-node-tarball-eperm-v24.22.1".to_bytes()
+  let good_sha = crypto::sha256_hex(archive_bytes)
+  let stop = host_runtime::CancelToken::new()
+  let lock = Mutex::new(0)
+
+  // Simulate a damaged existing `node.at` (npm missing, but a running node binary keeps remove_tree failing with EPERM),
+  // plus a prior unlocked `.old-*` directory that should be cleaned up once install succeeds.
+  let prior_old = path_join_os(sep, home, ".old-" + own.build.dist + "-deadbeef")
+  debug_assert(station_sys::mkdir_p(own.at), "mkdir damaged node.at")
+  debug_assert(station_sys::write_file_atomic(path_join_os(sep, own.at, "locked-node"), "busy".to_bytes()), "write locked binary")
+  debug_assert(station_sys::mkdir_p(prior_old), "mkdir prior_old")
+  debug_assert(station_sys::write_file_atomic(path_join_os(sep, prior_old, "stale"), "old".to_bytes()), "write prior_old file")
+
+  let real_remove = fn(r : String, p : String) -> Result[Unit, String] { host_upkeep::remove_tree_under_root(r, p) }
+  let locked_remove = fn(r : String, p : String) -> Result[Unit, String] {
+    if p == own.at {
+      return Err("EPERM: operation not permitted, unlink '" + p + "'")
+    }
+    if p.contains(sep + ".old-") && p != prior_old {
+      // Newly moved-aside directory still holds the locked process; cleanup must ignore this error.
+      return Err("EPERM: still locked")
+    }
+    real_remove(r, p)
+  }
+
+  let res = install_own_node_with(
+    stop, lock, data, own, "https://nodejs.org/dist", os, fn(_p : host_upkeep::Said) -> Unit { () },
+    fn(_url : String) -> Result[String, String] { Ok(good_sha + "  " + own.build.archive + "\n") },
+    fn(_u : String, dest : String) -> Result[Unit, String] {
+      if station_sys::write_file_atomic(dest, archive_bytes) { Ok(()) } else { Err("write failed") }
+    },
+    fn(_tar : String, _file : String, out_dir : String) -> Result[Unit, host_upkeep::Said] {
+      let unpacked_bin = path_join_os(sep, path_join_os(sep, out_dir, own.build.dist), own.build.bin)
+      debug_assert(station_sys::mkdir_p(unpacked_bin), "mkdir unpacked_bin")
+      let npm_file = path_join_os(sep, unpacked_bin, own.build.npm)
+      debug_assert(station_sys::write_file_atomic(npm_file, "#!/bin/sh\necho fresh-npm\n".to_bytes()), "write fresh npm")
+      debug_assert(station_sys::chmod(npm_file, 493), "chmod fresh npm")
+      Ok(())
+    },
+    locked_remove,
+  )
+  debug_assert(res is Ok(_), "install recovers by renaming locked node.at aside")
+  let npm_bin = path_join_os(sep, own.bin, own.build.npm)
+  debug_assert(station_sys::stat_raw(npm_bin).is_some(), "fresh npm is in place")
+  debug_assert(station_sys::lstat_raw(path_join_os(sep, own.at, "locked-node")) is None, "old locked file moved out of node.at")
+  debug_assert(station_sys::lstat_raw(prior_old) is None, "prior unlocked .old-* directory cleaned up")
+
+  // Verify the newly moved-aside .old-* directory exists and holds the old locked file.
+  let entries = station_sys::read_dir(home).unwrap_or([])
+  let old_dirs : Array[String] = []
+  for name in entries {
+    if name.starts_with(".old-" + own.build.dist + "-") { old_dirs.push(name) }
+  }
+  debug_assert(old_dirs.length() == 1, "exactly one locked .old-* directory remains")
+  let moved_aside = path_join_os(sep, home, old_dirs[0])
+  debug_assert(station_sys::lstat_raw(path_join_os(sep, moved_aside, "locked-node")).is_some(), "moved-aside dir holds old locked file")
+
+  // Once unlocked, clean_old_own_node_dirs removes the remaining .old-* directory cleanly.
+  clean_old_own_node_dirs(home, sep, real_remove)
+  debug_assert(station_sys::lstat_raw(moved_aside) is None, "unlocked .old-* directory removed")
+  debug_assert(station_sys::stat_raw(npm_bin).is_some(), "active node.at untouched by .old-* cleanup")
 
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
 }

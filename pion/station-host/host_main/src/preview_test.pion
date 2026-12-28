@@ -1,9 +1,13 @@
 import "base_codec"
 import "host_runtime"
 import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
 
 extern "C" fn pipe(fds : Ptr) -> Int
 extern "C" fn close(fd : Int) -> Int
+extern "C" fn host_test_tcp_listen_ipv6_loopback(out_port : Ptr) -> Int
 
 test "preview upstream head strips Authorization, Proxy-Authorization, and X-Stillfail headers" {
   let headers = [
@@ -41,64 +45,466 @@ test "preview body reader rejects oversized Content-Length and invalid chunked e
 
 test "preview host_fd_pump exits within 1s when CancelToken fires on stalled socket" {
   // Use a real OS pipe pair to simulate a stalled upstream + a cancel fd that fires immediately.
-  let up_fds = ptr_alloc(8L)
-  let cl_fds = ptr_alloc(8L)
-  let ca_fds = ptr_alloc(8L)
-  debug_assert(pipe(up_fds) == 0 && pipe(cl_fds) == 0 && pipe(ca_fds) == 0, "pipes opened")
-  let up_r = ptr_read_i32(up_fds, 0L)
-  let up_w = ptr_read_i32(up_fds, 4L)
-  let cl_r = ptr_read_i32(cl_fds, 0L)
-  let cl_w = ptr_read_i32(cl_fds, 4L)
-  let ca_r = ptr_read_i32(ca_fds, 0L)
-  let ca_w = ptr_read_i32(ca_fds, 4L)
-  let _ = host_fd_set_nonblocking(up_r)
-  let _ = host_fd_set_nonblocking(cl_w)
+  let up_fds = unsafe { ptr_alloc(8L) }
+  let cl_fds = unsafe { ptr_alloc(8L) }
+  let ca_fds = unsafe { ptr_alloc(8L) }
+  debug_assert(unsafe { pipe(up_fds) } == 0 && unsafe { pipe(cl_fds) } == 0 && unsafe { pipe(ca_fds) } == 0, "pipes opened")
+  let up_r = unsafe { ptr_read_i32(up_fds, 0L) }
+  let up_w = unsafe { ptr_read_i32(up_fds, 4L) }
+  let cl_r = unsafe { ptr_read_i32(cl_fds, 0L) }
+  let cl_w = unsafe { ptr_read_i32(cl_fds, 4L) }
+  let ca_r = unsafe { ptr_read_i32(ca_fds, 0L) }
+  let ca_w = unsafe { ptr_read_i32(ca_fds, 4L) }
+  let _ = unsafe { host_fd_set_nonblocking(up_r) }
+  let _ = unsafe { host_fd_set_nonblocking(cl_w) }
   // Trigger cancellation pipe immediately
-  let b = ptr_alloc(1L)
-  ptr_write_u8(b, 0L, 1)
-  let _ = write(ca_w, b, 1)
-  ptr_free(b)
+  let b = unsafe { ptr_alloc(1L) }
+  unsafe { ptr_write_u8(b, 0L, 1) }
+  let _ = unsafe { write(ca_w, b, 1) }
+  unsafe { ptr_free(b) }
   let started = clock_monotonic_us()
-  let rc = host_fd_pump(up_r, cl_w, ca_r)
+  let rc = unsafe { host_fd_pump(up_r, cl_w, ca_r) }
   let elapsed_ms = (clock_monotonic_us() - started) / 1000L
   debug_assert(rc == 0 && elapsed_ms < 1000L, "pump exits cleanly < 1s on cancel")
-  for fd in [up_r, up_w, cl_r, cl_w, ca_r, ca_w] { let _ = close(fd) }
-  ptr_free(up_fds)
-  ptr_free(cl_fds)
-  ptr_free(ca_fds)
+  for fd in [up_r, up_w, cl_r, cl_w, ca_r, ca_w] { let _ = unsafe { close(fd) } }
+  unsafe { ptr_free(up_fds) }
+  unsafe { ptr_free(cl_fds) }
+  unsafe { ptr_free(ca_fds) }
+}
+
+fn preview_test_loopback_pair(w : World) -> (Int, Int) {
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "loopback listener")
+  let port = tcp_local_port(w, lfd)
+  let cli = tcp_connect(w, "127.0.0.1", port)
+  debug_assert(cli >= 0, "loopback client connected")
+  let srv = tcp_accept(w, lfd)
+  debug_assert(srv >= 0, "loopback server accepted")
+  let _ = tcp_close(w, lfd)
+  (cli, srv)
+}
+
+test "preview host_fd_pump drains pipelined client bytes and observes subsequent FIN" (w : World) {
+  let (up_cli, up_srv) = preview_test_loopback_pair(w)
+  let (cl_cli, cl_srv) = preview_test_loopback_pair(w)
+  let _ = unsafe { host_fd_set_nonblocking(up_srv) }
+  let _ = unsafe { host_fd_set_nonblocking(cl_srv) }
+  // Client pipelines extra request bytes then half-closes while upstream stays quiet.
+  let pipelined = "GET /next HTTP/1.1\r\n\r\n"
+  debug_assert(tcp_write(w, cl_cli, pipelined) == pipelined.length(), "write pipelined bytes")
+  debug_assert(unsafe { host_fd_shutdown_write(cl_cli) } == 0, "client half-close")
+  let stop = host_runtime::CancelToken::new()
+  let cfd = host_runtime::subscribe(stop)
+  let done : Channel[Bool] = Channel::new(1)
+  let timed_out = AtomicInt::new(0)
+  let pump_rc = AtomicInt::new(-1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match done.recv_timeout(500L) {
+        Ok(Some(_)) => ()
+        _ => {
+          timed_out.store(1)
+          host_runtime::cancel(stop)
+        }
+      }
+    })
+    pump_rc.store(unsafe { host_fd_pump(up_srv, cl_srv, cfd) })
+    let _ = done.send(true)
+  })
+  if cfd >= 0 { host_runtime::unsubscribe(w, stop, cfd) }
+  let _ = tcp_close(w, up_cli)
+  let _ = tcp_close(w, up_srv)
+  let _ = tcp_close(w, cl_cli)
+  let _ = tcp_close(w, cl_srv)
+  debug_assert(pump_rc.load() == 0, "host_fd_pump returns 0 on client FIN")
+  debug_assert(timed_out.load() == 0, "host_fd_pump must drain pipelined bytes and exit on client FIN without waiting for cancel")
+}
+
+test "preview host_fd_pump drains pipelined client bytes while streaming upstream data" (w : World) {
+  let (up_cli, up_srv) = preview_test_loopback_pair(w)
+  let (cl_cli, cl_srv) = preview_test_loopback_pair(w)
+  let _ = unsafe { host_fd_set_nonblocking(up_srv) }
+  let _ = unsafe { host_fd_set_nonblocking(cl_srv) }
+  let pipelined = "GET /pipelined HTTP/1.1\r\n\r\n"
+  debug_assert(tcp_write(w, cl_cli, pipelined) == pipelined.length(), "write pipelined bytes")
+  let got_first : Channel[Bool] = Channel::new(1)
+  let client_body : Channel[String] = Channel::new(1)
+  let pump_rc = AtomicInt::new(-1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      debug_assert(tcp_write(w, up_cli, "chunk-1") == 7, "write chunk-1")
+      let _ = got_first.recv()
+      debug_assert(tcp_write(w, up_cli, "chunk-2") == 7, "write chunk-2")
+      let _ = tcp_close(w, up_cli)
+    })
+    spawn(s, fn() -> Unit {
+      let sb = StringBuilder()
+      let mut got_len = 0
+      while got_len < 7 {
+        let piece = tcp_read(w, cl_cli, 64)
+        if piece == "" { break }
+        sb.write_string(piece)
+        got_len += piece.length()
+      }
+      let _ = got_first.send(true)
+      while got_len < 14 {
+        let piece = tcp_read(w, cl_cli, 64)
+        if piece == "" { break }
+        sb.write_string(piece)
+        got_len += piece.length()
+      }
+      let _ = client_body.send(sb.to_string())
+    })
+    pump_rc.store(unsafe { host_fd_pump(up_srv, cl_srv, -1) })
+  })
+  let probe = unsafe { ptr_alloc(1L) }
+  let rem = unsafe { host_fd_read_cancellable(cl_srv, probe, 1, -1, 0) }
+  unsafe { ptr_free(probe) }
+  let _ = tcp_close(w, up_srv)
+  let _ = tcp_close(w, cl_cli)
+  let _ = tcp_close(w, cl_srv)
+  debug_assert(pump_rc.load() == 0, "host_fd_pump completes cleanly on upstream EOF")
+  debug_assert(client_body.recv() == Some("chunk-1chunk-2"), "upstream chunks streamed intact")
+  debug_assert(rem == -2, "pipelined client bytes must be drained instead of left unread by MSG_PEEK, got: " + rem.to_string())
 }
 
 test "preview host_tcp_connect_cancellable aborts immediately on CancelToken and rejects invalid port" {
-  let ca_fds = ptr_alloc(8L)
-  debug_assert(pipe(ca_fds) == 0, "cancel pipe opened")
-  let ca_r = ptr_read_i32(ca_fds, 0L)
-  let ca_w = ptr_read_i32(ca_fds, 4L)
+  let ca_fds = unsafe { ptr_alloc(8L) }
+  debug_assert(unsafe { pipe(ca_fds) } == 0, "cancel pipe opened")
+  let ca_r = unsafe { ptr_read_i32(ca_fds, 0L) }
+  let ca_w = unsafe { ptr_read_i32(ca_fds, 4L) }
   // Trigger cancellation before/during connect
-  let b = ptr_alloc(1L)
-  ptr_write_u8(b, 0L, 1)
-  let _ = write(ca_w, b, 1)
-  ptr_free(b)
+  let b = unsafe { ptr_alloc(1L) }
+  unsafe { ptr_write_u8(b, 0L, 1) }
+  let _ = unsafe { write(ca_w, b, 1) }
+  unsafe { ptr_free(b) }
   let started = clock_monotonic_us()
-  let rc = host_tcp_connect_cancellable(1, ca_r, 15000)
+  let rc = unsafe { host_tcp_connect_cancellable(1, ca_r, 15000) }
   let elapsed_ms = (clock_monotonic_us() - started) / 1000L
   debug_assert(rc == -2 && elapsed_ms < 1000L, "cancelled connect returns -2 immediately")
-  debug_assert(host_tcp_connect_cancellable(0, -1, 1000) == -1, "port 0 rejected")
-  let _ = close(ca_r)
-  let _ = close(ca_w)
-  ptr_free(ca_fds)
+  debug_assert(unsafe { host_tcp_connect_cancellable(0, -1, 1000) } == -1, "port 0 rejected")
+  let _ = unsafe { close(ca_r) }
+  let _ = unsafe { close(ca_w) }
+  unsafe { ptr_free(ca_fds) }
 }
 
-test "search_cache_key isolates workspace and home flag across rapid switches" {
-  let v_home = host_upkeep::UpkeepViewer::{ workspace: "ws-a", home: true, scopes: ["read"], email: "", lang: "", manage: false }
+test "preview host_tcp_connect_cancellable and proxy_one reach IPv6-only loopback servers" (w : World) {
+  // Bind a real IPv6-only loopback listener on [::1]:0 whose 127.0.0.1 side has no listener.
+  let mut v6_lfd = -1
+  let mut v6_port = 0
+  let pbuf = unsafe { ptr_alloc(4L) }
+  for _ in 0..<8 {
+    let lfd = unsafe { host_test_tcp_listen_ipv6_loopback(pbuf) }
+    if lfd == -2 {
+      // Skip gracefully only when IPv6 loopback is unavailable (EADDRNOTAVAIL / EAFNOSUPPORT).
+      unsafe { ptr_free(pbuf) }
+      return
+    }
+    debug_assert(lfd >= 0, "bind IPv6 loopback listener")
+    let port = unsafe { ptr_read_i32(pbuf, 0L) }
+    let v4_probe = tcp_connect(w, "127.0.0.1", port)
+    if v4_probe >= 0 {
+      let _ = tcp_close(w, v4_probe)
+      let _ = tcp_close(w, lfd)
+      continue
+    }
+    v6_lfd = lfd
+    v6_port = port
+    break
+  }
+  unsafe { ptr_free(pbuf) }
+  debug_assert(v6_lfd >= 0 && v6_port > 0, "bound IPv6-only loopback port")
+  let listen_fd = v6_lfd
+
+  // Serve two sequential connections on [::1]:v6_port:
+  // 1) direct host_tcp_connect_cancellable probe
+  // 2) full proxy_one HTTP request returning 200 OK with body
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      for i in 0..<2 {
+        let up_fd = tcp_accept(w, listen_fd)
+        if up_fd < 0 { return }
+        if i == 1 {
+          let _ = tcp_read(w, up_fd, 4096)
+          let _ = tcp_write(w, up_fd, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 10\r\nConnection: close\r\n\r\nipv6-hello")
+        }
+        let _ = tcp_close(w, up_fd)
+      }
+    })
+
+    // 1) Direct host_tcp_connect_cancellable must fall back to [::1] and succeed.
+    let direct_fd = unsafe { host_tcp_connect_cancellable(v6_port, -1, 5000) }
+    if direct_fd < 0 {
+      // Unblock the accept loop before panicking so scope exits cleanly.
+      for _ in 0..<2 {
+        let poke = unsafe { host_tcp_connect_host("::1".as_cstr(), v6_port, -1, 1000) }
+        if poke >= 0 { let _ = tcp_close(w, poke) }
+      }
+      panic("host_tcp_connect_cancellable failed to connect to IPv6-only loopback: " + direct_fd.to_string())
+    }
+    let _ = tcp_close(w, direct_fd)
+
+    // 2) Full proxy_one against [::1]:v6_port must return 200 OK with body (not 502 Bad Gateway).
+    let cl_lfd = tcp_listen(w, "127.0.0.1", 0)
+    debug_assert(cl_lfd >= 0, "client loopback listener")
+    let cl_port = tcp_local_port(w, cl_lfd)
+    let cl_read_fd = tcp_connect(w, "127.0.0.1", cl_port)
+    debug_assert(cl_read_fd >= 0, "client reader connected")
+    let cl_write_fd = tcp_accept(w, cl_lfd)
+    debug_assert(cl_write_fd >= 0, "client writer accepted")
+    let _ = tcp_close(w, cl_lfd)
+
+    let stop = host_runtime::CancelToken::new()
+    proxy_one(w, cl_write_fd, Bytes::new(0), stop, "", v6_port, "/check", "GET", [], 0L, false, "en")
+    let _ = tcp_close(w, cl_write_fd)
+
+    let sb = StringBuilder()
+    while true {
+      let chunk = tcp_read(w, cl_read_fd, 4096)
+      if chunk == "" { break }
+      sb.write_string(chunk)
+    }
+    let _ = tcp_close(w, cl_read_fd)
+    let resp = sb.to_string()
+    debug_assert(resp.starts_with("HTTP/1.1 200 OK\r\n"), "expected 200 OK from IPv6 preview upstream, got: " + resp)
+    debug_assert(resp.ends_with("\r\n\r\nipv6-hello"), "expected ipv6-hello body, got: " + resp)
+  })
+  let _ = tcp_close(w, v6_lfd)
+}
+
+test "search_http_query_json forwards typist and again only when set" {
+  let viewer = host_upkeep::UpkeepViewer::{ workspace: "ws-a", home: true, scopes: ["read"], email: "", lang: "", manage: false }
+  let both = search_http_query_json(AdminSearchReq::{
+    query: "needle",
+    viewer: viewer,
+    kinds: ["message"],
+    has_kinds: true,
+    limit: 5,
+    offset: 0,
+    archived: Some(false),
+    typist: "dev-1",
+    again: true,
+    typing_seq: 0,
+  })
+  debug_assert(both.contains("\"typist\":\"dev-1\""), "typist forwarded: " + both)
+  debug_assert(both.contains("\"again\":true"), "again forwarded: " + both)
+  let plain = search_http_query_json(AdminSearchReq::{
+    query: "needle",
+    viewer: viewer,
+    kinds: [],
+    has_kinds: false,
+    limit: 5,
+    offset: 0,
+    archived: None,
+    typist: "",
+    again: false,
+    typing_seq: 0,
+  })
+  debug_assert(!plain.contains("\"typist\""), "empty typist omitted: " + plain)
+  debug_assert(!plain.contains("\"again\""), "false again omitted: " + plain)
+  let typist_only = search_http_query_json(AdminSearchReq::{
+    query: "needle",
+    viewer: viewer,
+    kinds: [],
+    has_kinds: false,
+    limit: 5,
+    offset: 0,
+    archived: None,
+    typist: "dev-2",
+    again: false,
+    typing_seq: 0,
+  })
+  debug_assert(typist_only.contains("\"typist\":\"dev-2\"") && !typist_only.contains("\"again\""), "typist only: " + typist_only)
+  let again_only = search_http_query_json(AdminSearchReq::{
+    query: "needle",
+    viewer: viewer,
+    kinds: [],
+    has_kinds: false,
+    limit: 5,
+    offset: 0,
+    archived: None,
+    typist: "",
+    again: true,
+    typing_seq: 0,
+  })
+  debug_assert(!again_only.contains("\"typist\"") && again_only.contains("\"again\":true"), "again only: " + again_only)
+}
+
+test "execute_search_http delegates file again=true through run_local_search without outer cache bypass" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/admin-search-delegate-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir test dir")
+  let seed = match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic("open seed db: " + e.message)
+  }
+  seed.close()
+  let stop = host_runtime::CancelToken::new()
+  let read_conn = host_upkeep::SearchReadConn::new()
+  let viewer = host_upkeep::UpkeepViewer::{ workspace: "ws-a", home: true, scopes: ["read"], email: "", lang: "", manage: false }
+
+  let calls : Array[(String, String)] = []
+  let next_body = ["{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"path\":\"/old/report.txt\"}]}],\"building\":false}"]
+  let fake_run = fn(_db : sql_db::Db, raw : String, source : String) -> Result[String, String] {
+    calls.push((raw, source))
+    Ok(next_body[0])
+  }
+
+  // 1) Initial file search (again=false) reaches run_local_search with typist and source=admin_typing.
+  let r1 = execute_search_http(
+    w,
+    dir,
+    stop,
+    read_conn,
+    AdminSearchReq::{
+      query: "report",
+      viewer: viewer,
+      kinds: ["file"],
+      has_kinds: true,
+      limit: 5,
+      offset: 0,
+      archived: None,
+      typist: "alice",
+      again: false,
+      typing_seq: 0,
+    },
+    run_search=Some(fake_run),
+  )
+  debug_assert(r1.status == 200 && r1.body.contains("/old/report.txt"), "initial file search returned body")
+
+  // 2) Immediate again=true must still reach run_local_search (never short-circuited by an outer raw-body cache),
+  //    so config changes, protected dirs, and complete-vs-incomplete rules in host_upkeep always apply.
+  next_body[0] = "{\"groups\":[],\"building\":false}"
+  let r2 = execute_search_http(
+    w,
+    dir,
+    stop,
+    read_conn,
+    AdminSearchReq::{
+      query: "report",
+      viewer: viewer,
+      kinds: ["file"],
+      has_kinds: true,
+      limit: 5,
+      offset: 0,
+      archived: None,
+      typist: "alice",
+      again: true,
+      typing_seq: 0,
+    },
+    run_search=Some(fake_run),
+  )
+  debug_assert(r2.status == 200 && !r2.body.contains("/old/report.txt"), "again=true must not return stale outer cache: " + r2.body)
+  debug_assert(calls.length() == 2, "both searches delegated to run_local_search, got " + calls.length().to_string())
+  debug_assert(calls[0].1 == "admin_typing" && calls[0].0.contains("\"typist\":\"alice\"") && !calls[0].0.contains("\"again\""), "first call args: " + calls[0].0)
+  debug_assert(calls[1].1 == "admin_again" && calls[1].0.contains("\"typist\":\"alice\"") && calls[1].0.contains("\"again\":true"), "second call args: " + calls[1].0)
+
+  // 3) offset > 0 is forwarded cleanly and never collides with offset == 0.
+  next_body[0] = "{\"groups\":[],\"building\":false}"
+  let r3 = execute_search_http(
+    w,
+    dir,
+    stop,
+    read_conn,
+    AdminSearchReq::{
+      query: "report",
+      viewer: viewer,
+      kinds: ["file"],
+      has_kinds: true,
+      limit: 5,
+      offset: 5,
+      archived: None,
+      typist: "alice",
+      again: true,
+      typing_seq: 0,
+    },
+    run_search=Some(fake_run),
+  )
+  debug_assert(r3.status == 200 && calls.length() == 3 && calls[2].0.contains("\"offset\":5"), "offset forwarded: " + calls[2].0)
+
+  // 4) Real run_local_search path succeeds across workspace/home switches and again=true.
   let v_other = host_upkeep::UpkeepViewer::{ workspace: "ws-b", home: false, scopes: ["read"], email: "", lang: "", manage: false }
-  let v_same_ws_nonhome = host_upkeep::UpkeepViewer::{ workspace: "ws-a", home: false, scopes: ["read"], email: "", lang: "", manage: false }
-  let k1 = search_cache_key("alice", "report", v_home, 10)
-  let k2 = search_cache_key("alice", "report", v_other, 10)
-  let k3 = search_cache_key("alice", "report", v_same_ws_nonhome, 10)
-  debug_assert(k1 != k2, "different workspace produces distinct cache key")
-  debug_assert(k1 != k3, "different home flag produces distinct cache key")
-  let cache : Map[String, (Int64, String)] = Map::new()
-  cache.set(k1, (1000L, "{\"ws\":\"ws-a\"}"))
-  debug_assert(cache.get(k2).is_none(), "switching to ws-b within 5s must not hit ws-a cache")
-  debug_assert(cache.get(k3).is_none(), "switching home=false within 5s must not hit home=true cache")
+  let v_nonhome = host_upkeep::UpkeepViewer::{ workspace: "ws-a", home: false, scopes: ["read"], email: "", lang: "", manage: false }
+  for v in [viewer, v_other, v_nonhome] {
+    let real_r = execute_search_http(
+      w,
+      dir,
+      stop,
+      read_conn,
+      AdminSearchReq::{
+        query: "report",
+        viewer: v,
+        kinds: ["file"],
+        has_kinds: true,
+        limit: 5,
+        offset: 0,
+        archived: None,
+        typist: "alice",
+        again: true,
+        typing_seq: 0,
+      },
+    )
+    debug_assert(real_r.status == 200 && real_r.body == "{\"groups\":[],\"building\":false}", "real run_local_search ok: " + real_r.body)
+  }
+
+  read_conn.close()
+  let _ = wt_live_remove_tree(dir)
+}
+
+test "preview proxy_one skips interim 1xx responses and rewrites final headers" (w : World) {
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "loopback listener")
+  let port = tcp_local_port(w, lfd)
+  let mut resp1 = ""
+  let mut resp2 = ""
+
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      for i in 0..<2 {
+        let up_fd = tcp_accept(w, lfd)
+        if up_fd < 0 { return }
+        let _ = tcp_read(w, up_fd, 4096)
+        if i == 0 {
+          let payload =
+          "HTTP/1.1 103 Early Hints\r\nLink: </app.js>; rel=preload\r\n\r\n" +
+          "HTTP/1.1 302 Found\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\n" +
+          "Location: http://localhost:" + port.to_string() + "/app?ok=1\r\nContent-Length: 2\r\n\r\nok"
+          let _ = tcp_write(w, up_fd, payload)
+        } else {
+          let _ = tcp_write(w, up_fd, "HTTP/1.1 100 Continue\r\n\r\n")
+          let _ = tcp_write(w, up_fd, "HTTP/1.1 200 OK\r\nX-Frame-Options: SAMEORIGIN\r\nContent-Length: 5\r\n\r\nhello")
+        }
+        let _ = tcp_close(w, up_fd)
+      }
+    })
+
+    let run_req = fn(path : String) -> String {
+      let (cl_read, cl_write) = preview_test_loopback_pair(w)
+      let stop = host_runtime::CancelToken::new()
+      proxy_one(w, cl_write, Bytes::new(0), stop, "", port, path, "GET", [], 0L, false, "en")
+      let _ = tcp_close(w, cl_write)
+      let sb = StringBuilder()
+      while true {
+        let chunk = tcp_read(w, cl_read, 4096)
+        if chunk == "" { break }
+        sb.write_string(chunk)
+      }
+      let _ = tcp_close(w, cl_read)
+      sb.to_string()
+    }
+
+    resp1 = run_req("/first")
+    resp2 = run_req("/second")
+  })
+  let _ = tcp_close(w, lfd)
+
+  debug_assert(resp1.starts_with("HTTP/1.1 302 Found\r\n"), "coalesced 103 skipped to 302, got: " + resp1)
+  debug_assert(!resp1.contains("103 Early Hints"), "103 interim head must not leak: " + resp1)
+  debug_assert(!resp1.contains("X-Frame-Options") && !resp1.contains("Content-Security-Policy"), "framing headers stripped on final head: " + resp1)
+  debug_assert(resp1.contains("Location: /app?ok=1\r\n"), "same-origin Location rewritten on final head: " + resp1)
+  debug_assert(resp1.ends_with("\r\n\r\nok"), "final body preserved: " + resp1)
+
+  debug_assert(resp2.starts_with("HTTP/1.1 200 OK\r\n"), "100 Continue skipped to 200, got: " + resp2)
+  debug_assert(!resp2.contains("100 Continue") && !resp2.contains("X-Frame-Options"), "100 and X-Frame-Options omitted: " + resp2)
+  debug_assert(resp2.ends_with("\r\n\r\nhello"), "second body preserved: " + resp2)
 }

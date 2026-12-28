@@ -1,0 +1,274 @@
+// Unit tests for `pref_write_stats.pion` and `pref_flush_pending` / `heard_flush_pending` accounting & chunking.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+
+fn pws_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("pref_write_stats check failed: " + msg)
+  }
+}
+
+test "pref_write_bucket normalizes five prefixes, preserves 40 allowlisted keys, and folds unknown keys to other" {
+  pws_must(pref_write_bucket("heard:ws/st1") == "heard:*", "heard prefix")
+  pws_must(pref_write_bucket("memberships:st1") == "memberships:*", "memberships prefix")
+  pws_must(pref_write_bucket("vaultItems:v123") == "vaultItems:*", "vaultItems prefix")
+  pws_must(pref_write_bucket("choice:usual:ws1") == "choice:usual:*", "choice:usual prefix")
+  pws_must(pref_write_bucket("place:chat-99") == "place:*", "place prefix")
+  let allowlisted = [
+    "inboxState", "inbox_item", "inboxHandledSystem", "presetRecords", "choice:projectsInfo", "choice:projectsInfoByStation",
+    "choice:folders", "choice:last", "choice:liked", "choice:arcTopOrder", "choice:folderOrder",
+    "boardDrafts", "noticesHistory", "stationMarks", "stationOs", "station_memberships",
+    "links", "opened", "frecency", "searchHistory", "ways", "workspaceSettings", "wsRecords",
+    "gitIdentityPrefs", "progressPrefs", "feedback", "feedbackDismissed",
+    "lock", "lockLogs", "lockBodies", "lockPending", "lockSafe", "lockServes", "lockAsked", "lockSignedHere", "lockAdded",
+    "vault", "vaultTook", "xshareOwed", "sidebarOrder",
+  ]
+  pws_must(allowlisted.length() == 40, "allowlist count")
+  for k in allowlisted {
+    pws_must(pref_write_bucket(k) == k, "allowlisted key " + k)
+  }
+  for dyn in ["custom:u-secret", "chat_12345", "token-abc", "heard", "place", "choice:usual"] {
+    pws_must(pref_write_bucket(dyn) == "other", "unknown key " + dyn)
+  }
+}
+
+test "note_pref_write caps bucket map at 64 across 10000 dynamic keys and drains cleanly" {
+  let mock = RowCacheMockDb::new()
+  let db = rc_open(mock)
+  for i in 0..<10000 {
+    note_pref_write(db, "ws", "dyn_secret_" + i.to_string(), "\"v\"")
+  }
+  pws_must(db.pref_writes.length() == 1, "all unknown keys folded: " + db.pref_writes.length().to_string())
+  pws_must(db.pref_writes.length() <= 64, "bounded at 64")
+  let out = take_pref_writes(db)
+  pws_must(out.starts_with("other=10000/") && !out.contains("dyn_secret_"), "output: " + out)
+  pws_must(db.pref_writes.length() == 0 && take_pref_writes(db) == "", "drained and cleared")
+
+  // Verify hard cap even if someone pre-populates 64 synthetic entries in `db.pref_writes`.
+  for i in 0..<64 {
+    db.pref_writes.set("b" + i.to_string(), (1, 1L))
+  }
+  note_pref_write(db, "ws", "opened", "[]")
+  pws_must(db.pref_writes.length() == 64 && !db.pref_writes.contains("opened"), "hard cap at 64")
+  let _ = take_pref_writes(db)
+
+  // Read-only and closed handles skip accounting.
+  db.set_read_only(true)
+  note_pref_write(db, "ws", "opened", "[]")
+  pws_must(db.pref_writes.length() == 0, "read-only skipped")
+  db.set_read_only(false)
+  db.close()
+  note_pref_write(db, "ws", "opened", "[]")
+  pws_must(db.pref_writes.length() == 0, "closed skipped")
+}
+
+test "pref write accounting skips row_cache hits, SQL errors, and deletes, while recording all 5 SQL write sites" {
+  let mock = RowCacheMockDb::new()
+  let db = rc_open(mock)
+  // 1. put_workspace_pref records write, skips identical row_cache hit.
+  pws_must(put_workspace_pref(db, "ws", "opened", "[]") is sql::SqlResult::Ok(_), "first put")
+  pws_must(put_workspace_pref(db, "ws", "opened", "[]") is sql::SqlResult::Ok(_), "same put skipped")
+  pws_must(take_pref_writes(db) == "opened=1/10", "opened=1/10")
+
+  // 2. delete does not record.
+  pws_must(delete_workspace_pref(db, "ws", "opened") is sql::SqlResult::Ok(_), "delete")
+  pws_must(take_pref_writes(db) == "", "delete excluded")
+
+  // 3. SQL error does not record.
+  mock.fail_writes = true
+  pws_must(put_workspace_pref(db, "ws", "frecency", "[]") is sql::SqlResult::Err(_), "failed put")
+  pws_must(take_pref_writes(db) == "", "failed put excluded")
+  mock.fail_writes = false
+
+  // 4. pref_write_in_burst (put records, same skips, delete excludes, error excludes).
+  let b = sql::Burst::new(db)
+  pws_must(put_workspace_pref_in_burst(b, "ws", "ways", "{}") is sql::SqlResult::Ok(_), "burst put")
+  pws_must(put_workspace_pref_in_burst(b, "ws", "ways", "{}") is sql::SqlResult::Ok(_), "burst same")
+  pws_must(delete_workspace_pref_in_burst(b, "ws", "ways") is sql::SqlResult::Ok(_), "burst del")
+  pws_must(b.commit() is sql::SqlResult::Ok(_), "burst commit")
+  pws_must(take_pref_writes(db) == "ways=1/8", "ways=1/8")
+
+  // 5. heard_put_in_burst records its row under station_heard, and the mark of a station's first under heard:*.
+  let b2 = sql::Burst::new(db)
+  pws_must(heard_put_in_burst(b2, "ws", "ws/st1", "ab.1") is sql::SqlResult::Ok(_), "heard put")
+  pws_must(b2.commit() is sql::SqlResult::Ok(_), "heard commit")
+  pws_must(take_pref_writes(db) == "heard:*=1/39,station_heard=1/12", "a row and its mark")
+
+  // 6. heard_flush_pending and pref_flush_pending record per row in each chunk.
+  let schedule = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  pws_must(heard_put_soon(db, "ws", "ws/st2", "ab.2", schedule) is sql::SqlResult::Ok(_), "stage heard")
+  pws_must(pref_put_soon_staged(db, "ws", "links", "[]", schedule) is sql::SqlResult::Ok(_), "stage links")
+  pws_must(take_pref_writes(db) == "", "staged not counted before flush")
+  pws_must(db.flush_soon() is sql::SqlResult::Ok(_), "flush staged")
+  let flushed = take_pref_writes(db)
+  pws_must(flushed == "heard:*=1/39,station_heard=1/12,links=1/9", "flushed: " + flushed)
+  db.close()
+}
+
+test "pref_flush_pending chunks by PREF_BATCH_ROWS and PREF_BATCH_MAX_BYTES without stalling on oversized rows" {
+  let mock = RowCacheMockDb::new()
+  let db = rc_open(mock)
+  let schedule = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let writes : Array[String] = []
+  db.observe_writes(fn(q : String) -> Unit {
+    if q.contains("INSERT INTO workspace_pref") { writes.push(q) }
+  })
+  // 17 small rows -> 2 chunks (16 + 1).
+  for i in 0..<17 {
+    let k = if i < 10 { "k0" + i.to_string() } else { "k" + i.to_string() }
+    pws_must(pref_put_soon_staged(db, "ws", k, "\"v\"", schedule) is sql::SqlResult::Ok(_), "stage " + k)
+  }
+  pws_must(writes.length() == 0, "no write while staged")
+  pws_must(db.flush_soon() is sql::SqlResult::Ok(_), "flush 17")
+  pws_must(writes.length() == 2, "17 rows -> 2 chunks, got " + writes.length().to_string())
+  pws_must(writes[0] == pref_put_many_sql(16) && writes[1] == pref_put_many_sql(1), "expected 16 + 1 shapes")
+  pws_must(take_pref_writes(db).starts_with("other=17/"), "17 rows accounted under other")
+
+  // Oversized row > 128 KiB flanked by small rows -> flushes cleanly as separate chunks.
+  writes.clear()
+  let mut big = "x"
+  while big.length() < 140000 { big = big + big }
+  let big_json = "\"" + big.slice(0, 140000) + "\""
+  pws_must(pref_put_soon_staged(db, "ws", "a_small", "\"1\"", schedule) is sql::SqlResult::Ok(_), "stage a")
+  pws_must(pref_put_soon_staged(db, "ws", "b_big", big_json, schedule) is sql::SqlResult::Ok(_), "stage b")
+  pws_must(pref_put_soon_staged(db, "ws", "c_small", "\"2\"", schedule) is sql::SqlResult::Ok(_), "stage c")
+  pws_must(db.flush_soon() is sql::SqlResult::Ok(_), "flush oversized")
+  pws_must(writes.length() == 3, "oversized row isolated into 3 single-row chunks, got " + writes.length().to_string())
+  pws_must(take_pref_writes(db).starts_with("other=3/"), "3 rows accounted")
+  db.close()
+}
+
+test "pref write accounting enforces ok(n > 0) for cold-cache noop and mixed chunk, and re-normalizes on drain" {
+  let rt = effect::Runtime::new()
+  let mock = RowCacheMockDb::new()
+  let forced_changes = [0]
+  let reads = [0]
+  let wrapped = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    if op == "sql.query" { reads[0] += 1 }
+    let res = mock.shell.ask(op, args)
+    if op == "sql.run" && forced_changes[0] >= 0 {
+      return match res {
+        shell::AskResult::Ok(_) => shell::AskResult::Ok(base_codec::json_int(forced_changes[0]))
+        other => other
+      }
+    }
+    res
+  }, fn(n) { mock.shell.random(n) })
+  let db = match sql::Sql::open(wrapped, "rc-changes") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open: " + e.message)
+  }
+  db.verified_tables.set("station_fit", true)
+
+  // 1) Cold-cache guarded upsert returning Ok(0): no attribution, row_cache still warmed.
+  forced_changes[0] = 0
+  pws_must(put_workspace_pref(db, "ws", "opened", "[]") is sql::SqlResult::Ok(_), "noop put")
+  pws_must(take_pref_writes(db) == "", "Ok(0) must not be attributed")
+  let reads_before = reads[0]
+  pws_must(match get_workspace_pref(db, "ws", "opened") { sql::SqlResult::Ok(Some("[]")) => true; _ => false }, "warm hit")
+  pws_must(reads[0] == reads_before, "row_cache warmed despite Ok(0)")
+
+  // 2) Mixed 2-row chunk returning Ok(1): attributes both input rows & bound bytes matching sql_native.
+  forced_changes[0] = 1
+  let schedule = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  pws_must(pref_put_soon_staged(db, "ws", "links", "[1]", schedule) is sql::SqlResult::Ok(_), "stage links")
+  pws_must(pref_put_soon_staged(db, "ws", "ways", "{}", schedule) is sql::SqlResult::Ok(_), "stage ways")
+  pws_must(db.flush_soon() is sql::SqlResult::Ok(_), "flush mixed")
+  let mixed = take_pref_writes(db)
+  pws_must(mixed.contains("links=1/10") && mixed.contains("ways=1/8"), "mixed chunk counted: " + mixed)
+
+  // 3) Defense-in-depth on drain: direct writes into db.pref_writes cannot leak raw keys.
+  db.pref_writes.set("secret_raw_key", (3, 99L))
+  db.pref_writes.set("other", (2, 11L))
+  let drained = take_pref_writes(db)
+  pws_must(drained == "other=5/110" && !drained.contains("secret_raw_key"), "drain normalized: " + drained)
+  db.close()
+}
+
+test "take_pref_writes orders by bytes desc, rows desc, key asc and keeps top 6" {
+  let mock = RowCacheMockDb::new()
+  let db = rc_open(mock)
+  db.pref_writes.set("links", (10, 100L))
+  db.pref_writes.set("opened", (5, 200L))
+  db.pref_writes.set("frecency", (5, 200L))
+  db.pref_writes.set("ways", (1, 50L))
+  db.pref_writes.set("boardDrafts", (2, 50L))
+  db.pref_writes.set("workspaceSettings", (1, 300L))
+  db.pref_writes.set("searchHistory", (1, 10L))
+  let out = take_pref_writes(db)
+  pws_must(
+    out == "workspaceSettings=1/300,frecency=5/200,opened=5/200,links=10/100,boardDrafts=2/50,ways=1/50",
+    "ordering/top6: " + out,
+  )
+  db.close()
+}
+
+test "note_session_summary_diff caps at 32 folding overflow to other, skips read_only/closed, orders top 6, and sanitizes drain" {
+  let mock = RowCacheMockDb::new()
+  let db = rc_open(mock)
+  // 35 distinct valid keys -> length stays 32 (31 direct + 4 folded into "other").
+  for i in 0..<35 {
+    let k = if i < 10 { "run:k0" + i.to_string() } else { "run:k" + i.to_string() }
+    note_session_summary_diff(db, k, (10 + i).to_int64())
+  }
+  pws_must(db.session_summary_diffs.length() == 32, "capped at 32: " + db.session_summary_diffs.length().to_string())
+  let (other_r, other_b) = db.session_summary_diffs.get("other").unwrap_or((0, 0L))
+  pws_must(other_r == 4 && other_b == (41L + 42L + 43L + 44L), "overflow folded into other: " + other_r.to_string() + "/" + other_b.to_string())
+  let cap_out = take_session_summary_diffs(db)
+  pws_must(cap_out.starts_with("other=4/170,") && db.session_summary_diffs.length() == 0 && take_session_summary_diffs(db) == "", "drained and cleared: " + cap_out)
+
+  // Hard cap when 32 synthetic keys without "other" are directly populated.
+  for i in 0..<32 {
+    db.session_summary_diffs.set("d" + i.to_string(), (1, 1L))
+  }
+  note_session_summary_diff(db, "run:workMs", 5L)
+  pws_must(db.session_summary_diffs.length() == 32 && !db.session_summary_diffs.contains("run:workMs"), "hard cap at 32")
+  let _ = take_session_summary_diffs(db)
+
+  // Top 6 ordering: bytes desc, rows desc, key asc.
+  note_session_summary_diff(db, "run:b", 50L)
+  note_session_summary_diff(db, "run:a", 50L)
+  note_session_summary_diff(db, "run:c", 20L)
+  note_session_summary_diff(db, "run:c", 30L)
+  note_session_summary_diff(db, "snap:z", 10L)
+  note_session_summary_diff(db, "idle:y", 10L)
+  note_session_summary_diff(db, "run:top", 99L)
+  note_session_summary_diff(db, "run:drop", 1L)
+  let top = take_session_summary_diffs(db)
+  pws_must(
+    top == "run:top=1/99,run:c=2/50,run:a=1/50,run:b=1/50,idle:y=1/10,snap:z=1/10",
+    "summary diff top6: " + top,
+  )
+
+  // Dirty-key defense on drain (direct writes) and note, plus 64-byte valid boundary.
+  let ok64 = "run:" + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+  let ok64_exact = ok64.slice(0, 64)
+  let bad65 = ok64_exact + "a"
+  db.session_summary_diffs.set(ok64_exact, (1, 500L))
+  db.session_summary_diffs.set("", (1, 10L))
+  db.session_summary_diffs.set(bad65, (1, 20L))
+  db.session_summary_diffs.set("a=1", (1, 30L))
+  db.session_summary_diffs.set("a,b", (1, 40L))
+  db.session_summary_diffs.set("a/b", (1, 50L))
+  db.session_summary_diffs.set("a b", (1, 60L))
+  db.session_summary_diffs.set("run:中文", (1, 70L))
+  db.session_summary_diffs.set("run:bad!", (1, 80L))
+  note_session_summary_diff(db, "secret=9,x", 9L)
+  let safe = take_session_summary_diffs(db)
+  pws_must(
+    safe == ok64_exact + "=1/500,other=9/369" && !safe.contains("secret") && !safe.contains("中文") && !safe.contains("bad!"),
+    "sanitized drain: " + safe,
+  )
+
+  // Read-only and closed handles skip accounting.
+  db.set_read_only(true)
+  note_session_summary_diff(db, "run:workMs", 10L)
+  pws_must(db.session_summary_diffs.length() == 0, "read-only skipped")
+  db.set_read_only(false)
+  db.close()
+  note_session_summary_diff(db, "run:workMs", 10L)
+  pws_must(db.session_summary_diffs.length() == 0, "closed skipped")
+}

@@ -52,6 +52,8 @@ test "a detail already led by a reason is kept as it came" {
   fd_is(TurnFailKind::Other, "rate_limit: You've hit your limit", "rate_limit: You've hit your limit")
   fd_is(TurnFailKind::Auth, "other: session_cap", "other: session_cap")
   fd_is(TurnFailKind::Other, "limit:5h: You've hit your limit", "limit:5h: You've hit your limit")
+  // (a limit is one whatever word its message begins with)
+  fd_is(TurnFailKind::RateLimit, "network: 429 rate limit", "rate_limit: network: 429 rate limit")
   // A word before a colon that is no reason is the message's own.
   fd_is(TurnFailKind::Auth, "Authentication failed: bad key", "auth: Authentication failed: bad key")
 }
@@ -79,7 +81,8 @@ fn fd_dir() -> String {
   d
 }
 
-test "a failed turn keeps its reason, so a failed-again turn goes on and a refusal offers to go on" {
+test "a failed turn keeps its reason, so a failed-again turn goes on and a refusal offers to go on" (w : World) {
+  station_sys::set_world(w)
   let dir = fd_dir()
   let init_db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create: " + e.message) }
   fd_must(station_store::init_schema(init_db).is_ok(), "init_schema")

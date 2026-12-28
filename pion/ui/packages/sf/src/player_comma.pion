@@ -1,0 +1,84 @@
+import "comma_tokens"
+import "comma_ui"
+import "motion"
+import "ui"
+import "view"
+
+///|
+/// Video can cross black letterboxing and bright frames in the same row.
+fn comma_player_surface(v : view::View, picture : () -> Bool) -> Unit {
+  // The viewer and player supply different live radii. Keep the stage shadow as the backdrop changes.
+  comma_ui::stage_surface_decorate(v, picture, level=.Md, ground=fn() { theme().p.raised }, edge_w=comma_surface_edge_w, edge_color=fn() { theme().p.line }) |> ignore
+}
+
+///|
+fn comma_player_words(weight : Int) -> view::WordsLook {
+  view::WordsLook::{ ..bar_words(.Meta, .L4, weight), size: 12.0, tabular: Some(true) }
+}
+
+///|
+fn comma_player_key(k : MediaInk, bright : Bool) -> Int64 {
+  if player_is_picture_ink(k) {
+    if bright { 0xFDFDFDFFL } else { 0xDFE0E2FFL }
+  } else if bright { k.text } else { k.muted }
+}
+
+///|
+fn comma_player_hot(k : MediaInk) -> Int64 {
+  if player_is_picture_ink(k) { 0xFFFFFF26L } else { theme().p.hover }
+}
+
+///|
+/// Animate only the paint bounds. Both sliders keep their full hit area and seek coordinates.
+fn comma_player_track(v : view::View, h : Double, ink : () -> MediaInk, shown : () -> Double, swell : motion::NodeWay, focused : () -> Bool, disabled : () -> Bool, buffered? : () -> Double) -> Unit {
+  let volume = buffered is Option::None
+  let hot = fn() { if focused() { 1.0 } else { dmin(1.0, dmax(0.0, swell.shown(v) * 2.0)) } }
+  v.by_room(fn(inner, room) {
+    inner.height(.Is(Some(h))).points(.Is(false)).alpha(.By(fn() { if disabled() { media_off } else { 1.0 } })) |> ignore
+    let piece = fn(part : () -> Double, color : () -> Int64, thumb : Bool) {
+      inner.box(fn(p) {
+        p
+        .over(.Is(true))
+        .width(.Is(Some(0.0)))
+        .height(.Is(Some(h)))
+        .radius(.Is(5.0))
+        .ground(.By(color))
+        .ground_drawn(.By(fn() {
+          let w = room.width() * part()
+          let d = if thumb { hot() * (if volume { 8.0 } else { 10.0 }) } else if volume { 3.0 } else { 4.0 + hot() }
+          view::GroundShape::{ dx: if thumb { w - d / 2.0 } else { 0.0 }, dy: (h - d) / 2.0, dw: if thumb { d } else { w }, dh: d - h, corners: Option::None }
+        }))
+        |> ignore
+      })
+      |> ignore
+    }
+    piece(fn() { 1.0 }, fn() { if player_is_picture_ink(ink()) { 0xFFFFFF2EL } else { alpha(ink().text, media_track_share) } }, false)
+    if buffered is Some(part) {
+      piece(part, fn() { if player_is_picture_ink(ink()) { 0xFFFFFF48L } else { alpha(ink().text, media_came_share) } }, false)
+    }
+    piece(shown, fn() { comma_player_key(ink(), !volume) }, false)
+    piece(shown, fn() { if focused() { ui::tree_theme().focus } else { comma_player_key(ink(), true) } }, true)
+  })
+  |> ignore
+}
+
+///|
+/// Keep the entire target in layout and paint the pressed state on an inset face.
+fn comma_phone_key_face(v : view::View, ink : () -> MediaInk, active : () -> Bool) -> view::View {
+  v.padding(.Is((6.0, 6.0, 6.0, 6.0))) |> ignore
+  v.box(fn(face) {
+    face
+    .row(.Is(true))
+    .lines_up(.Is(Some(.Middle)))
+    .lies_along(.Is(.Middle))
+    .min_width(.Is(Some(32.0)))
+    .height(.Is(Some(32.0)))
+    .radius(.Is(comma_tokens::radius_md))
+    .ground(.By(fn() {
+      if !active() { return no_ground }
+      let k = ink()
+      if player_is_picture_ink(k) { 0xFFFFFF22L } else { comma_player_hot(k) }
+    }))
+    |> ignore
+  })
+}

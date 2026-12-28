@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for MCP tool span recording (sync + map-less async Pending::with_observer + drain_mcp_traces + non-blocking export)
 // matching station/test/traces.test.ts:226-280 (exact attribute keys/values, zero secret/argument/path leakage, zero retained state on overflow).
 import "base_codec"
@@ -17,7 +18,8 @@ fn mcp_attr_pair(attr : base_codec::Json) -> (String, String) {
   (k, v)
 }
 
-test "parity(traces): async and sync mcp.tool spans record exact tool/runtime/error.type without leaking session, args, or paths" {
+test "parity(traces): async and sync mcp.tool spans record exact tool/runtime/error.type without leaking session, args, or paths" (w : World) {
+  station_sys::set_world(w)
   let clk = McpTraceClock::{ ns: 1000L }
   let tr = host_mesh::Traces::new(true, tail_only=true, slow_ms=1000, mono_ns=fn() -> Int64 { clk.ns })
   let obs = host_http::TraceObserver::new(cap=16)
@@ -69,7 +71,8 @@ test "parity(traces): async and sync mcp.tool spans record exact tool/runtime/er
   tr.close()
 }
 
-test "parity(traces): observer overflow and stalled trace exporter deliver every reply with zero retained tracking state" {
+test "parity(traces): observer overflow and stalled trace exporter deliver every reply with zero retained tracking state" (w : World) {
+  station_sys::set_world(w)
   // 1. Overflow TraceObserver (cap=2) with 5 async Pending completions: all 5 real replies deliver immediately,
   //    only 2 samples are buffered, and after drain zero tracking state remains anywhere.
   let clk = McpTraceClock::{ ns: 1000L }
@@ -108,7 +111,8 @@ test "parity(traces): observer overflow and stalled trace exporter deliver every
   tr.close()
 }
 
-test "parity(traces): unified sync MCP settlement records error span on early failure returns and defers async None" {
+test "parity(traces): unified sync MCP settlement records error span on early failure returns and defers async None" (w : World) {
+  station_sys::set_world(w)
   let clk = McpTraceClock::{ ns: 1000L }
   let tr = host_mesh::Traces::new(true, tail_only=true, slow_ms=1000, mono_ns=fn() -> Int64 { clk.ns })
 

@@ -191,7 +191,8 @@ pub fn parse_badging(badging : String) -> ApkMeta {
   }
 }
 
-/// `<application>`'s own attributes and `dev.mbui.*` `<meta-data>` of an APK (`aapt2 dump xmltree`).
+/// `<application>`'s own attributes and its host's `<meta-data>` (`dev.invar.*`; `dev.mbui.*` in an APK of before) of an
+/// APK (`aapt2 dump xmltree`).
 pub struct XmltreeAppAttrs {
   app_component_factory : Option[String]
   debuggable : Option[Bool]
@@ -274,31 +275,49 @@ struct XmltreeRead {
   mut meta_indent : Int
   mut meta_name : String
   mut meta_val : String
+  mut meta_said : Bool
   mut app_component_factory : Option[String]
   mut debuggable : Option[Bool]
   mut edge_to_edge : Option[Bool]
   mut ground : Option[String]
   mut env : Option[String]
+  mut old_edge_to_edge : Option[Bool]
+  mut old_ground : Option[String]
+  mut old_env : Option[String]
 }
 
+// (a value said empty is said: an env or ground a manifest gives as "" is given, never the old name's in its place;
+// an empty edge says no boolean and is as none)
 fn flush_meta(r : XmltreeRead) -> Unit {
-  if r.in_meta && r.meta_name != "" && r.meta_val != "" {
-    if r.meta_name == "dev.mbui.edge" {
-      r.edge_to_edge = xmltree_bool(r.meta_val)
-    } else if r.meta_name == "dev.mbui.ground" {
+  if r.in_meta && r.meta_name != "" && r.meta_said {
+    if r.meta_name == "dev.invar.edge" {
+      if r.meta_val != "" {
+        r.edge_to_edge = xmltree_bool(r.meta_val)
+      }
+    } else if r.meta_name == "dev.invar.ground" {
       r.ground = Some(r.meta_val)
-    } else if r.meta_name == "dev.mbui.env" {
+    } else if r.meta_name == "dev.invar.env" {
       r.env = Some(r.meta_val)
+    } else if r.meta_name == "dev.mbui.edge" {
+      if r.meta_val != "" {
+        r.old_edge_to_edge = xmltree_bool(r.meta_val)
+      }
+    } else if r.meta_name == "dev.mbui.ground" {
+      r.old_ground = Some(r.meta_val)
+    } else if r.meta_name == "dev.mbui.env" {
+      r.old_env = Some(r.meta_val)
     }
   }
   r.in_meta = false
   r.meta_indent = -1
   r.meta_name = ""
   r.meta_val = ""
+  r.meta_said = false
 }
 
 /// `aapt2 dump xmltree <in.apk> --file AndroidManifest.xml` read for `<application>`'s `appComponentFactory` and
-/// `debuggable`, and its `dev.mbui.edge` / `dev.mbui.ground` / `dev.mbui.env` meta-data (its own: not a child's).
+/// `debuggable`, and its `dev.invar.edge` / `dev.invar.ground` / `dev.invar.env` meta-data (its own: not a child's),
+/// each under the name an APK of a host from before Invar's rename said it (`dev.mbui.*`) where the new one is not there.
 pub fn parse_xmltree_app_attrs(xmltree : String) -> XmltreeAppAttrs {
   let r = XmltreeRead::{
     app_indent: -1,
@@ -308,11 +327,15 @@ pub fn parse_xmltree_app_attrs(xmltree : String) -> XmltreeAppAttrs {
     meta_indent: -1,
     meta_name: "",
     meta_val: "",
+    meta_said: false,
     app_component_factory: None,
     debuggable: None,
     edge_to_edge: None,
     ground: None,
     env: None,
+    old_edge_to_edge: None,
+    old_ground: None,
+    old_env: None,
   }
   for s in xmltree.split("\n") {
     let indent = leading_spaces(s)
@@ -345,6 +368,7 @@ pub fn parse_xmltree_app_attrs(xmltree : String) -> XmltreeAppAttrs {
           r.meta_indent = indent
           r.meta_name = ""
           r.meta_val = ""
+          r.meta_said = false
         }
         continue
       }
@@ -364,7 +388,13 @@ pub fn parse_xmltree_app_attrs(xmltree : String) -> XmltreeAppAttrs {
         if line.contains(":name(") || line.contains(":name=") {
           r.meta_name = xmltree_attr_value(line).unwrap_or("")
         } else if line.contains(":value(") || line.contains(":value=") {
-          r.meta_val = xmltree_attr_value(line).unwrap_or("")
+          match xmltree_attr_value(line) {
+            Some(v) => {
+              r.meta_val = v
+              r.meta_said = true
+            }
+            None => ()
+          }
         }
       }
     }
@@ -373,9 +403,9 @@ pub fn parse_xmltree_app_attrs(xmltree : String) -> XmltreeAppAttrs {
   XmltreeAppAttrs::{
     app_component_factory: r.app_component_factory,
     debuggable: r.debuggable,
-    edge_to_edge: r.edge_to_edge,
-    ground: r.ground,
-    env: r.env,
+    edge_to_edge: if r.edge_to_edge is Some(_) { r.edge_to_edge } else { r.old_edge_to_edge },
+    ground: if r.ground is Some(_) { r.ground } else { r.old_ground },
+    env: if r.env is Some(_) { r.env } else { r.old_env },
   }
 }
 

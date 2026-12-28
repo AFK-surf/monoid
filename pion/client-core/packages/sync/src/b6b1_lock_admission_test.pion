@@ -241,7 +241,7 @@ test "r5 review: a personal lock discovered during workspace pairing dials on a 
   let left = b6b1_first_device([base_codec::json_str(mv_st2())], false)
   for station in [w.s1, w.s2] {
     station.routes.set("GET /lock?after=1", (409, base_codec::json_stringify(left)))
-    station.routes.set("GET /lock/person", (200, pr_chains([[own]])))
+    station.routes.set("GET /lock/person", (200, pr_chains([])))
   }
   let made : Array[(Result[String, String]) -> Unit] = []
   w.core.set_lock_signer_maker(fn(k : (Result[String, String]) -> Unit) -> Unit { made.push(k) })
@@ -261,6 +261,10 @@ test "r5 review: a personal lock discovered during workspace pairing dials on a 
     pt_settle(w.rt)
   }
   lw_must(made.length() == 1 && w.core.pair.trying.is_some(), "ordinary workspace try waits for signer")
+  // The first read found nothing. Discover the lock only while the signer is pending.
+  for station in [w.s1, w.s2] {
+    station.routes.set("GET /lock/person", (200, pr_chains([[own]])))
+  }
   pl_pin(w.core, [own])
   lw_must(w.core.personal_standing() == "outside" && w.core.lock_outside_own(LW_WS), "device discovered outside personal lock")
   let _ = w.core.set_device_identity(pm_peer(), Some(sign))

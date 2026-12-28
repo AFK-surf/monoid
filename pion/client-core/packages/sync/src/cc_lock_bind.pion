@@ -23,9 +23,25 @@ fn lock_dev_live(d : lock::Device, now : Double) -> Bool {
   }
 }
 
-/// Live device base ids currently on the person's pinned personal lock chain (`personal.chain(sub).devices`).
+/// Live device base ids currently on the person's pinned personal lock chain (`personal.chain(sub).devices`): the
+/// pin's view where `sub` is the account's (folded once a pin, by the same rules), else folded here.
 fn ClientCore::personal_live_base_ids(self : ClientCore, sub : String) -> Map[String, Bool] {
   let out : Map[String, Bool] = Map::new()
+  if sub == self.membership.effective_sub() {
+    match self.personal_pin_view().devices {
+      Some(devs) => {
+        let ks = devs.keys()
+        for i in 0..<ks.length() {
+          match devs.get(ks[i]) {
+            Some(d) => out.set(d.id, true)
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+    return out
+  }
   let log = self.personal_pinned()
   if log.length() == 0 {
     return out
@@ -125,9 +141,19 @@ fn is_valid_ed25519_sign_key(s : String) -> Bool {
   true
 }
 
+/// Whether the lock whose devices are `on` has no live signing key for `did`: the only case one is put there for it.
+/// Another lock's key never takes the place of one it has (two locks may stand on either side of its replacement, and
+/// each device puts its own right).
+fn keep_lacks_signer(on : form::OrderedMap[lock::Device], did : String, now : Double) -> Bool {
+  match on.get(did) {
+    Some(d) => !lock_dev_live(d, now) || (match d.sign_key { Some(sk) => !is_valid_ed25519_sign_key(sk); None => true })
+    None => true
+  }
+}
+
 /// Sign keys of `sub`'s app devices from other owned workspaces bound to `root` (`views/lock.ts` `signKeysElsewhere`),
-/// supplemented by sign keys recorded on `sub`'s personal lock chain (`PersonalLock.signKeys`) ONLY for devices
-/// that do not already hold a live signing key on the target workspace lock.
+/// supplemented by sign keys recorded on `sub`'s personal lock chain (`PersonalLock.signKeys`); only for devices
+/// the target workspace lock has no live signing key of (`keep_lacks_signer`).
 fn ClientCore::keep_person_sign_keys(
   self : ClientCore,
   skip_ws : String,
@@ -135,8 +161,8 @@ fn ClientCore::keep_person_sign_keys(
   root : String,
   in_lock : form::OrderedMap[lock::Device],
   now : Double,
-) -> Map[String, (String, String, Bool)] {
-  let out : Map[String, (String, String, Bool)] = Map::new()
+) -> Map[String, (String, String)] {
+  let out : Map[String, (String, String)] = Map::new()
   let wss = self.personal_owned_workspaces()
   for i in 0..<wss.length() {
     let w = wss[i]
@@ -151,8 +177,8 @@ fn ClientCore::keep_person_sign_keys(
             match st.devices.get(dks[j]) {
               Some(d) => if d.sub == sub && d.kind == "app" && d.own && lock_dev_live(d, now) {
                 match d.sign_key {
-                  Some(sk) => if is_valid_ed25519_sign_key(sk) && out.get(d.id).is_none() {
-                    out.set(d.id, (d.label, sk, false))
+                  Some(sk) => if is_valid_ed25519_sign_key(sk) && out.get(d.id).is_none() && keep_lacks_signer(in_lock, d.id, now) {
+                    out.set(d.id, (d.label, sk))
                   }
                   None => ()
                 }
@@ -199,14 +225,10 @@ fn ClientCore::keep_person_sign_keys(
         for i in 0..<lks.length() {
           match last_said.get(lks[i]) {
             Some((pd, said)) => {
-              let has_existing_signer = match in_lock.get(pd.id) {
-                Some(d) => lock_dev_live(d, now) && d.sign_key.is_some()
-                None => false
-              }
-              if !has_existing_signer && out.get(pd.id).is_none() {
+              if keep_lacks_signer(in_lock, pd.id, now) && out.get(pd.id).is_none() {
                 match bind_form_str(form::json_field(Some(said), "sign_key")) {
                   Some(sk) => if is_valid_ed25519_sign_key(sk) && pd.id.length() > 0 {
-                    out.set(pd.id, (pd.label, sk, true))
+                    out.set(pd.id, (pd.label, sk))
                   }
                   None => ()
                 }
@@ -255,7 +277,7 @@ fn ClientCore::bind_person(self : ClientCore, ws : String) -> Unit {
   if head.length() == 0 || entries.length() == 0 {
     return
   }
-  let signer = match self.device_sign_key {
+  let signer = match self.lock_effective_sign_key_for_ws(ws) {
     Some(s) => s
     None => return
   }
@@ -432,7 +454,7 @@ fn ClientCore::keep_to_person(self : ClientCore, ws : String) -> Unit {
   if head.length() == 0 || entries.length() == 0 {
     return
   }
-  let signer = match self.device_sign_key {
+  let signer = match self.lock_effective_sign_key_for_ws(ws) {
     Some(s) => s
     None => return
   }
@@ -476,30 +498,10 @@ fn ClientCore::keep_to_person(self : ClientCore, ws : String) -> Unit {
     }
   }
   if !has_work {
-    let pre_sks = self.keep_person_sign_keys(ws, sub, root, f.devices, now)
-    let pks = pre_sks.keys()
-    for i in 0..<pks.length() {
-      let did = pks[i]
-      if pre_on.get(did).is_none() {
-        continue
-      }
-      match pre_sks.get(did) {
-        Some((_, sk, from_personal)) => {
-          let existing_sk = match f.devices.get(did) {
-            Some(d) => if lock_dev_live(d, now) { d.sign_key } else { None }
-            None => None
-          }
-          if from_personal {
-            if existing_sk.is_none() {
-              has_work = true
-              break
-            }
-          } else if existing_sk != Some(sk) {
-            has_work = true
-            break
-          }
-        }
-        None => ()
+    for did in self.keep_person_sign_keys(ws, sub, root, f.devices, now).keys() {
+      if pre_on.get(did).is_some() {
+        has_work = true
+        break
       }
     }
   }
@@ -580,29 +582,10 @@ fn ClientCore::keep_to_person_after_refresh(
       gone.push(did)
     }
   }
-  let sign_keys = self.keep_person_sign_keys(ws, sub, root, f.devices, now)
-  let to_put : Array[(String, String, String, Bool)] = []
-  let sks = sign_keys.keys()
-  for i in 0..<sks.length() {
-    let did = sks[i]
-    if on.get(did).is_none() {
-      continue
-    }
-    match sign_keys.get(did) {
-      Some((lbl, sk, from_personal)) => {
-        let existing_sk = match f.devices.get(did) {
-          Some(d) => if lock_dev_live(d, now) { d.sign_key } else { None }
-          None => None
-        }
-        if from_personal {
-          if existing_sk.is_none() {
-            to_put.push((did, lbl, sk, true))
-          }
-        } else if existing_sk != Some(sk) {
-          to_put.push((did, lbl, sk, false))
-        }
-      }
-      None => ()
+  let to_put : Array[String] = []
+  for did in self.keep_person_sign_keys(ws, sub, root, f.devices, now).keys() {
+    if on.get(did).is_some() {
+      to_put.push(did)
     }
   }
   if gone.length() == 0 && to_put.length() == 0 {
@@ -732,22 +715,10 @@ fn ClientCore::keep_put_choice(
   }
   let live_now = self.pair_now_secs()
   let live_sks = self.keep_person_sign_keys(ws, sub, root, st.devices, live_now)
-  let (live_lbl, live_sk, live_from_personal) = match live_sks.get(did) {
-    Some(v) => v
-    None => return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+  match live_sks.get(did) {
+    Some(v) => Ok(v)
+    None => Err(protocol::CoreError::{ code: "keep_skip", message: "" })
   }
-  match st.devices.get(did) {
-    Some(d) => if lock_dev_live(d, live_now) {
-      if live_from_personal && d.sign_key.is_some() {
-        return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
-      }
-      if d.sign_key == Some(live_sk) {
-        return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
-      }
-    }
-    None => ()
-  }
-  Ok((live_lbl, live_sk))
 }
 
 fn ClientCore::keep_to_person_remove_k(
@@ -759,7 +730,7 @@ fn ClientCore::keep_to_person_remove_k(
   key : String,
   epoch : Int64,
   gone : Array[String],
-  to_put : Array[(String, String, String, Bool)],
+  to_put : Array[String],
   idx : Int,
   did_any : Bool,
 ) -> Unit {
@@ -817,7 +788,7 @@ fn ClientCore::keep_to_person_put_k(
   root : String,
   key : String,
   epoch : Int64,
-  to_put : Array[(String, String, String, Bool)],
+  to_put : Array[String],
   idx : Int,
   did_any : Bool,
 ) -> Unit {
@@ -834,7 +805,7 @@ fn ClientCore::keep_to_person_put_k(
     }
     return
   }
-  let (did, _, _, _) = to_put[idx]
+  let did = to_put[idx]
   let signed_choice : Array[Option[(String, String)]] = [None]
   self.lock_append_k(fence, "device", fn(st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
     let (live_lbl, live_sk) = match self.keep_put_choice(ws, sub, root, epoch, did, st) {

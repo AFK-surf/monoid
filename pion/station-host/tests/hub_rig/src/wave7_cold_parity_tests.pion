@@ -45,8 +45,8 @@ fn suite_wave7_cold_hub_policy(w : World) -> Unit {
 
   let mut hist_packs = 0
   let owner = host_upkeep::SessionMaintenance::{
-    with_idle: fn(_k : String, _at : Int64, body : () -> Result[Unit, String]) { body()?; Ok(true) },
-    with_archived: fn(_k : String, _at : Int64, body : () -> Result[Unit, String]) { body()?; Ok(true) },
+    with_idle: fn(_db : sql_db::Db, _k : String, _at : Int64, body : () -> Result[Unit, String]) { body()?; Ok(true) },
+    with_archived: fn(_db : sql_db::Db, _k : String, _at : Int64, body : () -> Result[Unit, String]) { body()?; Ok(true) },
     pack_history: fn(_k : String, _t : host_runtime::CancelToken) { hist_packs += 1; Ok(()) },
   }
   let cad = host_upkeep::ArchiveCadence::new(0L)
@@ -115,7 +115,7 @@ fn suite_wave7_cold_hub_policy(w : World) -> Unit {
   )
   let cad_due = host_upkeep::ArchiveCadence::new(0L)
   let r_due = cad_due.run_archive_upkeep_if_due(
-    w, t, db, root, near_expiry, ttl, owner,
+    w, t, db, root, near_expiry, Some(ttl), owner,
     pack_fn=Some(fn(_ws : String) -> Result[Unit, String] { Err("busy: cannot retire the workspace") }),
   )
   rig_assert(r_due.is_ok(), "run_archive_upkeep_if_due ok on near-expiry busy workspace")

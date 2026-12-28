@@ -74,7 +74,13 @@ test "parity(vault-mine-authors-bounded): each name one seek in agent_writers' k
   let names = ["a1", "s", "z9"]
   let mut from = 0
   let seeks_at = fn(messages : Int) -> Int {
-    for i in 1..<(messages + 1) { vms_say(db, 1, from + i, "message", "agent", names[i % 3]) }
+    vm_ok(
+      db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for i in 1..<(messages + 1) { vms_say(t, 1, from + i, "message", "agent", names[i % 3]) }
+        Ok(())
+      }),
+      "seed messages",
+    )
     from = from + messages
     let (got, seeks) = vms_counted(db, "s", 9)
     debug_assert(got == Some(["a1", "z9"]), "the two others")
@@ -84,10 +90,16 @@ test "parity(vault-mine-authors-bounded): each name one seek in agent_writers' k
   let many = seeks_at(2000)
   debug_assert(few == 4, "a1, s, z9, then none: " + few.to_string())
   debug_assert(many == few, "as many seeks for 2 000 more messages: " + many.to_string())
-  for i in 0..<50 {
-    let w = if i < 10 { "w0" + i.to_string() } else { "w" + i.to_string() }
-    vms_say(db, 1, 100000 + i, "message", "agent", w)
-  }
+  vm_ok(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<50 {
+        let w = if i < 10 { "w0" + i.to_string() } else { "w" + i.to_string() }
+        vms_say(t, 1, 100000 + i, "message", "agent", w)
+      }
+      Ok(())
+    }),
+    "seed 50 writers",
+  )
   let (got, seeks) = vms_counted(db, "s", 9)
   match got { Some(a) => debug_assert(a.length() == 9, "nine"); None => panic("answered") }
   debug_assert(seeks <= 11, "past most, most + 2 seeks at most: " + seeks.to_string())
@@ -114,13 +126,19 @@ test "parity(vault-mine-authors-bounded): kept by every write: a message or lett
 test "parity(vault-mine-authors-bounded): an older store answers none until its messages and letters are copied, a write meanwhile kept, then the same" {
   let (dir, path) = p3_wal_dir("vault_mine_store_old")
   let old = vms_store(path)
-  vms_join(old.db, 1, "s")
-  for i in 0..<192 { vms_say(old.db, 1, i, "message", "agent", ["a1", "s", "z9"][i % 3]) }
-  for i in 0..<128 { vms_letter(old.db, 1, i, "m5") }
-  // (as a store from before agent_writers)
-  let drops = ["DROP TABLE agent_writers", "DROP TABLE agent_writers_said_meta", "DROP TABLE agent_writers_letters_meta"]
-  for s in ["said", "letters"] { for t in ["add", "drop", "change"] { drops.push("DROP TRIGGER agent_writers_" + s + "_" + t) } }
-  for d in drops { vm_ok(old.db.exec(d), d) }
+  vm_ok(
+    old.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      vms_join(t, 1, "s")
+      for i in 0..<192 { vms_say(t, 1, i, "message", "agent", ["a1", "s", "z9"][i % 3]) }
+      for i in 0..<128 { vms_letter(t, 1, i, "m5") }
+      // (as a store from before agent_writers)
+      let drops = ["DROP TABLE agent_writers", "DROP TABLE agent_writers_said_meta", "DROP TABLE agent_writers_letters_meta"]
+      for s in ["said", "letters"] { for tr in ["add", "drop", "change"] { drops.push("DROP TRIGGER agent_writers_" + s + "_" + tr) } }
+      for d in drops { t.exec(d)? }
+      Ok(())
+    }),
+    "seed old store",
+  )
   old.close()
   let st = vms_store(path)
   let n = vm_ok(st.db.first("SELECT COUNT(*) AS n FROM agent_writers", []), "count")

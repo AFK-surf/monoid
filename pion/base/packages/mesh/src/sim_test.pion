@@ -115,6 +115,9 @@ struct SimNet {
   connects : Array[base_codec::Json]
   // when true, hold client-side `istream.finish` shell replies so tests can interrupt `Out::finish_k` in flight
   mut hold_finish : Bool
+  // the client's connections (by uid) whose other end gives no room for another stream: an open waits (`give_room`)
+  no_room : Map[Int, Bool]
+  waiting_room : Array[(Int64, base_codec::Json, Int)]
   // when true, an endpoint dials only through the relays it was not told to take off (`iroh.removeRelay`) nor to keep
   // off for the station dialled (`iroh.disabledRelays`); by endpoint uid, the relay keys off and, by station, disabled
   mut honor_relay_ops : Bool
@@ -122,6 +125,31 @@ struct SimNet {
   mut retransmit : Bool
   relays_removed : Map[Int, Map[String, Bool]]
   relays_disabled : Map[Int, Map[String, Array[String]]]
+}
+
+/// The client's connection under a link.
+fn SimNet::conn_of(self : SimNet, link : Link) -> SimConn {
+  match self.handles[0].get(sim_handle_id(base_codec::json_obj([("id", link.conn)]))) {
+    Some(SimHandle::Conn(c, _)) => c
+    _ => panic("sim: no such connection")
+  }
+}
+
+/// The other end of a link gives no room for another stream, its pings answered as ever.
+fn SimNet::take_room(self : SimNet, link : Link) -> Unit {
+  self.no_room.set(self.conn_of(link).uid, true)
+}
+
+/// It gives room again: what waited for it opens.
+fn SimNet::give_room(self : SimNet, link : Link) -> Unit {
+  let uid = self.conn_of(link).uid
+  self.no_room.remove(uid)
+  let waiting : Array[(Int64, base_codec::Json, Int)] = []
+  for w in self.waiting_room { waiting.push(w) }
+  self.waiting_room.clear()
+  for w in waiting {
+    if w.2 == uid { self.call(0, w.0, "conn.openBi", w.1, None) } else { self.waiting_room.push(w) }
+  }
 }
 
 fn SimNet::new() -> SimNet {
@@ -148,6 +176,8 @@ fn SimNet::new() -> SimNet {
     keys: [[], []],
     next_draw: 0,
     hold_finish: false,
+    no_room: Map::new(),
+    waiting_room: [],
     honor_relay_ops: false,
     retransmit: false,
     relays_removed: Map::new(),
@@ -934,6 +964,10 @@ fn SimNet::call(self : SimNet, side : Int, id : Int64, op : String, args : base_
       Some(SimHandle::Conn(c, role)) => {
         if c.ended[role].is_some() {
           self.shells[side].refuse(id, "connection closed")
+          return
+        }
+        if side == 0 && self.no_room.contains(c.uid) {
+          self.waiting_room.push((id, args, c.uid))
           return
         }
         let st = SimStream::{

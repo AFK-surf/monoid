@@ -1,11 +1,11 @@
 // Native engine adapter binding `pion/app/packages/core` (`pion_core_bridge.h`) to whatever core the program links that
-// speaks `apps/mbui/src/host/core_api.h` (`mb_core_start` / `mb_core_send` / `mb_core_stop`, plus the remote screen's
+// speaks `host/core_api.h` (`mb_core_start` / `mb_core_send` / `mb_core_stop`, plus the remote screen's
 // `mb_core_screen_ack` / `mb_core_screen_input` where that core has them). Zero MoonBit, zero Hermes of its own.
 //
 // Platform hosts call one of these once at startup, before `core::start(...)`, passing their platform `data_dir`,
 // `post` (`invar/packages/host` `mb_post`), `post_drop` (`mb_post_drop`), and optional `web_auth` / `auth_scheme` hooks:
 //   - `pion_mbc_attach_core_api(...)`: any `core_api.h` core alone (`STILLFAIL_CORE=ts`: `client/core-ts` in Hermes on
-//     the Rust shell, `apps/mbui/src/host/{apple_core.mm,linux_core.c,win_core.c,android_core.c}`). It references only
+//     the Rust shell, `host/{apple_core.mm,linux_core.c,win_core.c,android_core.c}`). It references only
 //     `mb_core_start` / `mb_core_send` / `mb_core_stop` and the `screen_ack` / `screen_input` it is handed (NULL where
 //     that core has none: Linux's), never `pion/client-core`.
 //   - `pion_mbc_attach_pion_core(...)`: `pion/client-core/packages/core_runtime` (`STILLFAIL_CORE=pion`, the default),
@@ -40,6 +40,7 @@ static inline void pion_mbc_attach_core_api(
     g_pion_core_api_engine.auth_scheme = auth_scheme_fn;
     g_pion_core_api_engine.screen_input = screen_input_fn;
     g_pion_core_api_engine.web_auth_take_pending = NULL;
+    g_pion_core_api_engine.screen_ack_wait = NULL;
     pion_mbc_use(&g_pion_core_api_engine);
 }
 
@@ -61,6 +62,7 @@ static inline void pion_mbc_attach_pion_core(
         auth_scheme_fn,
         mb_core_screen_ack,
         mb_core_screen_input);
+    g_pion_core_api_engine.screen_ack_wait = mb_core_screen_ack_wait;
 }
 #endif
 

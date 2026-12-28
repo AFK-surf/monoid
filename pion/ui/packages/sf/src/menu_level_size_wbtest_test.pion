@@ -102,7 +102,7 @@ fn level_size_steps(t : ui::Tester, levels : signals::Signal[Array[MenuLevel]], 
     levels.set([MenuLevel::{
       n: 1,
       title: "Share",
-      kind: .MenuItems([Some(menu_item_of("Copy chat link", fn() { }, icon="copy")), Some(menu_item_of("Relay to channel", fn() { }, icon="arrow-up-right", further=true)), Some(menu_item_of("Share as image", fn() { }, icon="image"))], fn(_) { menu_no_extra }),
+      kind: .MenuItems(fn() { [Some(menu_item_of("Copy chat link", fn() { }, icon="copy")), Some(menu_item_of("Relay to channel", fn() { }, icon="arrow-up-right", further=true)), Some(menu_item_of("Share as image", fn() { }, icon="image"))] }, fn(_) { menu_no_extra }),
       gone: fn() { },
     }])
   })
@@ -192,9 +192,9 @@ test "menu panel comes back to a first level with values and notes, and goes bac
   let first = level_size_first(false)
   let t = level_size_tester(levels, panel, first, extras=fn(i) {
     if i == 0 {
-      MenuExtra::{ note: "", value: "12 GB", mark: Option::None, end: Option::None }
+      MenuExtra::{ note: "", note_by: Option::None, value: "12 GB", mark: Option::None, end: Option::None }
     } else if i == 1 {
-      MenuExtra::{ note: "正在迁入另一个会话", value: "", mark: Option::None, end: Option::None }
+      MenuExtra::{ note: "正在迁入另一个会话", note_by: Option::None, value: "", mark: Option::None, end: Option::None }
     } else {
       menu_no_extra
     }
@@ -203,7 +203,7 @@ test "menu panel comes back to a first level with values and notes, and goes bac
   if !(level_size_between(s[3].0, s[2].0, s[0].0)) { panic("assertion failed at menu_level_size_wbtest.mbt:220: on its way back: \{level_size_text(s)}") }
   // (in again, and back before it is there: the level that leaves the one it went in to; in again after)
   view::transition(fn() {
-    levels.set([MenuLevel::{ n: 2, title: "Share", kind: .MenuItems([Some(menu_item_of("Copy chat link", fn() { }))], fn(_) { menu_no_extra }), gone: fn() { } }])
+    levels.set([MenuLevel::{ n: 2, title: "Share", kind: .MenuItems(fn() { [Some(menu_item_of("Copy chat link", fn() { }))] }, fn(_) { menu_no_extra }), gone: fn() { } }])
   })
   t.run_for(level_size_mid_ms)
   t.back()
@@ -212,7 +212,7 @@ test "menu panel comes back to a first level with values and notes, and goes bac
   if !(t.find("Copy chat link") is Some(_)) { panic("assertion failed at menu_level_size_wbtest.mbt:229: the level going out drawn as itself") }
   t.run_for(level_size_settle_ms)
   view::transition(fn() {
-    levels.set([MenuLevel::{ n: 3, title: "Share", kind: .MenuItems([Some(menu_item_of("Copy chat link", fn() { }))], fn(_) { menu_no_extra }), gone: fn() { } }])
+    levels.set([MenuLevel::{ n: 3, title: "Share", kind: .MenuItems(fn() { [Some(menu_item_of("Copy chat link", fn() { }))] }, fn(_) { menu_no_extra }), gone: fn() { } }])
   })
   t.run_for(level_size_settle_ms)
   t.back()
@@ -248,7 +248,7 @@ test "a submenu level's back and title stand on its rows' mark column and words"
     levels.set([MenuLevel::{
       n: 1,
       title: "迁到",
-      kind: .MenuItems([Some(menu_item_of("Maple", fn() { }, icon="server")), Some(menu_item_of("Cedar", fn() { }, icon="server"))], fn(_) { menu_no_extra }),
+      kind: .MenuItems(fn() { [Some(menu_item_of("Maple", fn() { }, icon="server")), Some(menu_item_of("Cedar", fn() { }, icon="server"))] }, fn(_) { menu_no_extra }),
       gone: fn() { },
     }])
   })

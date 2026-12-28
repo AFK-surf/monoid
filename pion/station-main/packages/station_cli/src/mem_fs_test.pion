@@ -117,6 +117,21 @@ pub fn MemFs::ops(self : MemFs) -> station_ops::OpsFs {
       let _ = self.put_file(path, data, mode)
       Ok(())
     },
+    read_range: fn(path : String, at : Int64, len : Int64) -> Result[Bytes, station_ops::FsErr] {
+      station_ops::ops_read_range_whole(fn(p : String) -> Result[Bytes, station_ops::FsErr] {
+        let idx = self.find_idx(p)
+        if idx < 0 { Err(station_ops::FsErr::NotFound) } else { Ok(self.entries[idx].data) }
+      }, path, at, len)
+    },
+    append_bytes: fn(path : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
+      station_ops::ops_append_whole(fn(p : String) -> Result[Bytes, station_ops::FsErr] {
+        let idx = self.find_idx(p)
+        if idx < 0 { Err(station_ops::FsErr::NotFound) } else { Ok(self.entries[idx].data) }
+      }, fn(p : String, d : Bytes, m : Int) -> Result[Unit, station_ops::FsErr] {
+        let _ = self.put_file(p, d, m)
+        Ok(())
+      }, path, data, mode)
+    },
     stat: fn(path : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
       let mut cur = mem_norm(path)
       let mut hops = 0
@@ -204,9 +219,6 @@ pub fn MemFs::ops(self : MemFs) -> station_ops::OpsFs {
         self.rename_fail_count = self.rename_fail_count - 1
         if self.rename_fail_code == "EPERM" || self.rename_fail_code == "EACCES" {
           return Err(station_ops::FsErr::PermissionDenied(self.rename_fail_code))
-        }
-        if self.rename_fail_code == "EXDEV" {
-          return Err(station_ops::FsErr::CrossDevice(self.rename_fail_code))
         }
         return Err(station_ops::FsErr::Busy(self.rename_fail_code))
       }

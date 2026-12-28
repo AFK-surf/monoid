@@ -1,0 +1,886 @@
+// A profile deleted shown gone at once and deleted behind (`cc_puts.pion`'s `PUT_REMOVED`, `cc_put_specs.pion`'s
+// `profile.delete`): gone in the turn asked from every page reading its station's profiles; refused, shown again and
+// said failed where it was asked; let go of only by the station's word (its overview read naming it no more, or a read
+// begun after the answer), never by an older event; one write of a profile on its way at a time; what is kept on disk
+// never written gone ahead of its station.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+/// `ov` without its profile `pid`.
+fn pdl_without(ov : String, pid : String) -> String {
+  match base_codec::json_parse(ov) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let kept : Array[base_codec::Json] = []
+      for p in present::cj_arr(j, "profiles") {
+        if present::cj_text(p, "id") != Some(pid) {
+          kept.push(p)
+        }
+      }
+      base_codec::json_stringify(present::cj_with(j, "profiles", base_codec::json_arr(kept)))
+    }
+    base_codec::JsonParseResult::Err(_) => panic("bad overview")
+  }
+}
+
+/// An answer of the station's carrying its overview inline (`inline_overview_of`: its connects and profiles).
+fn pdl_inline(ov : String) -> String {
+  "{\"connects\":[]," + ov.slice(1, ov.length())
+}
+
+fn pdl_delete(core : ClientCore, id : Int, pid : String, st : String = "st1") -> Option[base_codec::Json] {
+  let r = ch_call(core, id, "profile.delete", "{\"station\":\"" + ch_st(st) + "\",\"id\":\"" + pid + "\"}")
+  let _ = core.rt.run_ready()
+  r
+}
+
+fn pdl_event(core : ClientCore, ov : String) -> Unit {
+  match core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: ov }]) {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    _ => ()
+  }
+  let _ = core.rt.run_ready()
+}
+
+fn pdl_answer(core : ClientCore, id : Int) -> base_codec::Json {
+  match sp_answers(core).get(id) {
+    Some(j) => j
+    None => base_codec::Json::Null
+  }
+}
+
+fn pdl_value(core : ClientCore, name : String, params : Array[(String, base_codec::Json)]) -> String {
+  match core.evaluate_view_topic(0L, protocol::Topic::{ name, params }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
+    Some(protocol::CoreEvent::Waiting(_)) => "waiting"
+    Some(protocol::CoreEvent::Err(_, e)) => "error " + e.code
+    _ => "none"
+  }
+}
+
+/// A subscription profile of its own as a station says it whole (`id`, `name`, `email`).
+fn pdl_profile(id : String, name : String, email : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)), ("name", base_codec::json_str(name)), ("runtime", base_codec::json_str("claude")),
+    ("email", base_codec::json_str(email)), ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
+    ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])), ("env", base_codec::json_arr([])),
+    ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+  ])
+}
+
+/// A station's overview of `profiles` whole.
+fn pdl_station(profiles : Array[base_codec::Json]) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("profiles", base_codec::json_arr(profiles)), ("connects", base_codec::json_arr([])), ("machineLogins", base_codec::json_arr([]))]))
+}
+
+fn pdl_of(ev : Option[protocol::CoreEvent]) -> String {
+  match ev {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::Waiting(_)) => "waiting"
+    Some(protocol::CoreEvent::Err(_, e)) => "error " + e.code
+    _ => "none"
+  }
+}
+
+/// Item `id` of list `list` of station `st` shown deleted, as a write of it on its way (`seq` 1) shows it.
+fn pdl_removed_shown(core : ClientCore, st : String, list : String, id : String) -> Unit {
+  let at = PutAt::Item(list, id)
+  let fields : Map[String, Array[PutField]] = Map::new()
+  fields.set(PUT_ITEM_GONE, [PutField::{ value: base_codec::Json::Null, how: PUT_REMOVED, seq: 1, state: 0, known_by: 0 }])
+  core.puts.shown.set(puts_key(ch_st(st), at), PutShown::{ at, ws: CH_WS, gen: core.auth.workspace_auth_gen(CH_WS), fields })
+}
+
+fn pdl_gone(core : ClientCore, pid : String) -> Bool {
+  sp_profile(core, pid) is base_codec::Json::Null
+}
+
+test "profile.delete: gone in the turn asked from every page reading its station's profiles, one write, nothing on the doing topic" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let ws = [("scope", base_codec::json_str(CH_WS))]
+  let window = [("scope", base_codec::json_str(CH_WS)), ("rows", base_codec::json_int(10))]
+  let models = [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1")), ("scope", base_codec::json_str(CH_WS))]
+  let reads = fn() -> Array[(String, String)] {
+    [
+      ("profiles", pdl_value(core, "profiles", ws)),
+      ("profiles window", pdl_value(core, "profiles", window)),
+      ("profiled", match core.overview_profiled(ch_st("st1")) { Some(o) => base_codec::json_stringify(o); None => "none" }),
+      ("models", match core.choose_model_overview(ch_st("st1")) { Some(o) => base_codec::json_stringify(o); None => "none" }),
+      ("a new chat's accounts", match core.choose_profiles_shown(ch_st("st1")) { Some(ps) => base_codec::json_stringify(base_codec::json_arr(ps)); None => "none" }),
+    ]
+  }
+  for r in reads() {
+    ch_must(r.1.contains("\"Work\""), r.0 + " names it before: " + r.1)
+  }
+  ch_must(pdl_value(core, "profilesOverview", ws).contains("\"total\":3"), "its pools count it before: " + pdl_value(core, "profilesOverview", ws))
+  ch_must(pdl_delete(core, 1, "p1").is_none(), "answered later")
+  ch_must(pdl_gone(core, "p1") && !pdl_gone(core, "p3"), "gone at once, the others as they were")
+  for r in reads() {
+    ch_must(!r.1.contains("\"Work\"") && r.1.contains("\"Home\""), r.0 + " shows it gone at once: " + r.1)
+  }
+  ch_must(pdl_value(core, "profilesOverview", ws).contains("\"total\":2"), "its pools count it no more at once: " + pdl_value(core, "profilesOverview", ws))
+  ch_must(pdl_value(core, "profileModels", models).contains("\"absent\""), "its models' page absent: " + pdl_value(core, "profileModels", models))
+  ch_must(st1.count("DELETE", "/profiles/p1") == 1, "one write")
+  ch_must(core.doing.count() == 0, "nothing waits on it to be drawn")
+  ch_must(core.profile_puts_shown() && core.profile_removed(ch_st("st1"), "p1"), "held over its station's word")
+}
+
+test "profile.delete answered with its overview inline: stale SSE never flashes it back; clean GET clears SQLite and releases tombstone" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let reads = st1.count("GET", "/overview")
+  let _ = pdl_delete(core, 1, "p1")
+  st1.answer("DELETE", "/profiles/p1", 200, pdl_inline(pdl_without(ch_ov1(), "p1")))
+  let _ = rt.run_ready()
+  ch_must(present::cj_get(pdl_answer(core, 1), "ok").is_some(), "answered")
+  ch_must(pdl_gone(core, "p1") && core.puts_shown(), "tombstone held until clean GET after inline 200")
+  ch_must(st1.count("GET", "/overview") == reads + 1, "follow-up GET queued")
+  // (a stale SSE overview naming p1 arrives right after the inline 200: never flashes p1 back)
+  pdl_event(core, ch_ov1())
+  ch_must(pdl_gone(core, "p1") && core.puts_shown(), "stale SSE never flashes p1 back")
+  // (the first GET was dirtied by the stale SSE, so answering it queues another clean GET)
+  st1.answer("GET", "/overview", 200, ch_ov1())
+  let _ = rt.run_ready()
+  ch_must(pdl_gone(core, "p1") && core.puts_shown() && st1.count("GET", "/overview") == reads + 2, "dirtied GET triggers clean follow-up")
+  // (clean GET without p1 clears SQLite and releases the tombstone)
+  st1.answer("GET", "/overview", 200, pdl_without(ch_ov1(), "p1"))
+  let _ = rt.run_ready()
+  ch_must(pdl_gone(core, "p1") && !core.puts_shown(), "clean GET releases tombstone")
+  ch_must(!base_codec::json_stringify(core.overview_held(ch_st("st1")).unwrap_or(base_codec::Json::Null)).contains("\"id\":\"p1\""), "SQLite cleared of p1")
+}
+
+test "older write X in flight across DELETE 200 (no inline) + clean GET: X's stale inline overview never revives p1" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  // (X: an unrelated write on p3 sent before p1 is deleted)
+  let _ = ch_call(core, 1, "profile.put", "{\"station\":\"" + ch_st("st1") + "\",\"id\":\"p3\",\"input\":{\"name\":\"Home2\"}}")
+  let _ = rt.run_ready()
+  let reads = st1.count("GET", "/overview")
+  let _ = pdl_delete(core, 2, "p1")
+  st1.answer("DELETE", "/profiles/p1", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/overview") == reads + 1, "confirmation GET begun")
+  st1.answer("GET", "/overview", 200, pdl_without(ch_ov1(), "p1"))
+  let _ = rt.run_ready()
+  ch_must(pdl_gone(core, "p1") && !core.profile_removed(ch_st("st1"), "p1"), "clean GET confirmed p1 gone and released tombstone")
+  // (now older write X answers with a stale inline overview that still contains p1: must be skipped)
+  st1.answer("PUT", "/profiles/p3", 200, pdl_inline(ch_ov1()))
+  let _ = rt.run_ready()
+  ch_must(pdl_gone(core, "p1"), "older inline reply never revives p1 in subscriptions")
+  ch_must(!base_codec::json_stringify(core.overview_held(ch_st("st1")).unwrap_or(base_codec::Json::Null)).contains("\"id\":\"p1\""), "older inline reply never revives p1 in SQLite")
+}
+
+test "profile.delete confirmed 200 (state == 1): failed confirmation GET keeps tombstone until a later clean GET confirms it" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let reads = st1.count("GET", "/overview")
+  let _ = pdl_delete(core, 1, "p1")
+  st1.answer("DELETE", "/profiles/p1", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/overview") == reads + 1, "confirmation GET begun")
+  st1.answer("GET", "/overview", 404, "{\"error\":\"no\"}")
+  let _ = rt.run_ready()
+  // (deletion was confirmed 200: a transient/404 confirmation GET never resurrects p1)
+  ch_must(pdl_gone(core, "p1") && core.puts_shown(), "confirmed delete tombstone survives failed confirmation GET")
+  // (later reconnect / reread converges and releases the tombstone)
+  core.station_overview_again(ch_st("st1"))
+  let _ = rt.run_ready()
+  st1.answer("GET", "/overview", 200, pdl_without(ch_ov1(), "p1"))
+  let _ = rt.run_ready()
+  ch_must(pdl_gone(core, "p1") && !core.puts_shown(), "later clean GET releases tombstone")
+}
+
+test "profile.delete answered with no overview: an older event naming it never brings it back; the read after the answer lets it go" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let _ = pdl_delete(core, 1, "p1")
+  // (an event of before the delete, told while it is on its way and after its answer: never shown over it)
+  pdl_event(core, ch_ov1())
+  ch_must(pdl_gone(core, "p1"), "on its way: an older event never brings it back")
+  let reads = st1.count("GET", "/overview")
+  st1.answer("DELETE", "/profiles/p1", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/overview") == reads + 1, "read again after the answer")
+  pdl_event(core, ch_ov1())
+  ch_must(pdl_gone(core, "p1") && core.puts_shown(), "answered: an older event still never brings it back")
+  // (the read begun after the answer, an older event having come while it was out: read again, still gone)
+  st1.answer("GET", "/overview", 200, ch_ov1())
+  let _ = rt.run_ready()
+  ch_must(pdl_gone(core, "p1") && core.puts_shown() && st1.count("GET", "/overview") == reads + 2, "read again, still gone")
+  // (that read: the station naming it no more)
+  st1.answer("GET", "/overview", 200, pdl_without(ch_ov1(), "p1"))
+  let _ = rt.run_ready()
+  ch_must(pdl_gone(core, "p1") && !core.puts_shown(), "the station's word naming it no more: let go of")
+}
+
+test "profile.delete refused: shown again in that turn, said failed where it was asked, the caller told" {
+  for status in [403, 409, 404] {
+    let rt = effect::Runtime::new()
+    let st1 = ChStation::new()
+    let core = ch_core(rt, st1)
+    let _ = pdl_delete(core, 1, "p1")
+    ch_must(pdl_gone(core, "p1"), "gone at once")
+    st1.answer("DELETE", "/profiles/p1", status, "{\"error\":\"no\"}")
+    let _ = rt.run_ready()
+    ch_must(present::cj_get(pdl_answer(core, 1), "error").is_some(), status.to_string() + ": refused")
+    ch_must(!pdl_gone(core, "p1") && !core.puts_shown(), status.to_string() + ": shown again, nothing held")
+    ch_must(core.doing.count() == 1, status.to_string() + ": said failed a moment")
+    rt.advance(doing_failed_shown_ms() + 1)
+    let _ = rt.run_ready()
+    ch_must(core.doing.count() == 0, status.to_string() + ": then let go of")
+  }
+}
+
+test "profile.delete, its answer never coming: still gone, never sent again; its station's read saying it is there shows it again" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let _ = pdl_delete(core, 1, "p1")
+  for i in 0..<st1.asked.length() {
+    let (m, p, _, k) = st1.asked[i]
+    if !st1.answered[i] && m == "DELETE" && p == "/profiles/p1" {
+      st1.answered[i] = true
+      k(effect::Exit::Failed(effect::EffectError::Custom("reset")))
+    }
+  }
+  let _ = rt.run_ready()
+  ch_must(present::cj_get(pdl_answer(core, 1), "error").is_some(), "the caller told")
+  ch_must(pdl_gone(core, "p1") && st1.count("DELETE", "/profiles/p1") == 1, "still gone: it may have been deleted; never sent again")
+  st1.answer("GET", "/overview", 200, ch_ov1())
+  let _ = rt.run_ready()
+  ch_must(!pdl_gone(core, "p1") && !core.puts_shown(), "the station's word: it is there")
+}
+
+test "a profile renamed then deleted: one write on its way at a time; the delete refused shows the name asked, the station's word lets both go" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let _ = sp_put(core, 1, "{\"name\":\"Day\"}")
+  let _ = pdl_delete(core, 2, "p1")
+  ch_must(pdl_gone(core, "p1"), "gone at once")
+  ch_must(st1.count("PUT", "/profiles/p1") == 1 && st1.count("DELETE", "/profiles/p1") == 0, "the delete waits behind the rename")
+  st1.answer("PUT", "/profiles/p1", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("DELETE", "/profiles/p1") == 1 && pdl_gone(core, "p1"), "then the delete, still gone")
+  st1.answer("DELETE", "/profiles/p1", 409, "{\"error\":\"no\"}")
+  let _ = rt.run_ready()
+  ch_must(present::cj_string(sp_profile(core, "p1"), "name") == Some("Day"), "refused: the name asked shown again, not the old: " + base_codec::json_stringify(sp_profile(core, "p1")))
+  st1.answer("GET", "/overview", 200, ch_ov1().replace("\"name\":\"Work\"", "\"name\":\"Day\""))
+  let _ = rt.run_ready()
+  ch_must(!core.puts_shown(), "the station's word: let go of")
+  // (renamed, then deleted for good: the rename answered before is let go of once its station names the profile no more)
+  let _ = sp_put(core, 3, "{\"name\":\"Eve\"}")
+  let _ = pdl_delete(core, 4, "p1")
+  st1.answer("PUT", "/profiles/p1", 200, "{}")
+  let _ = rt.run_ready()
+  st1.answer("DELETE", "/profiles/p1", 200, pdl_inline(pdl_without(ch_ov1(), "p1")))
+  let _ = rt.run_ready()
+  ch_must(pdl_gone(core, "p1"), "gone after inline 200")
+  // (the GET begun for the rename before the inline 200 is superseded; answering it and its clean follow-up clears both)
+  st1.answer("GET", "/overview", 200, pdl_without(ch_ov1(), "p1"))
+  let _ = rt.run_ready()
+  if core.puts_shown() {
+    st1.answer("GET", "/overview", 200, pdl_without(ch_ov1(), "p1"))
+    let _ = rt.run_ready()
+  }
+  ch_must(pdl_gone(core, "p1") && !core.puts_shown(), "gone, nothing held of the rename either")
+}
+
+test "a copy shared from another station, a profile not shown, or one gone already: deleted as any operation, shown till its station answers" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", ch_ov1().replace("\"name\":\"Work\",", "\"name\":\"Work\",\"share\":{\"id\":\"s1\",\"role\":\"user\",\"host\":\"st2\"},").replace("\"name\":\"Home\",", "\"name\":\"Home\",\"sharedFrom\":\"st2\","))
+  core.invalidate_overview_cache(ch_st("st1"))
+  let _ = pdl_delete(core, 1, "p1")
+  ch_must(!pdl_gone(core, "p1") && !core.puts_shown() && st1.count("DELETE", "/profiles/p1") == 1, "a copy shared from another station: as any operation")
+  let _ = pdl_delete(core, 2, "p3")
+  ch_must(!pdl_gone(core, "p3") && !core.puts_shown(), "one sharedFrom another station: as any operation")
+  let _ = pdl_delete(core, 3, "nope")
+  ch_must(!core.puts_shown() && st1.count("DELETE", "/profiles/nope") == 1, "one not shown: as any operation")
+  st1.answer("DELETE", "/profiles/p1", 409, "{\"error\":\"borrowed\"}")
+  let _ = rt.run_ready()
+  ch_must(present::cj_get(pdl_answer(core, 1), "error").is_some() && !pdl_gone(core, "p1"), "the station's refusal")
+}
+
+test "a profile renamed, then deleted, deleted again and given a model while the rename goes: each behind the one before, never ahead of it" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let _ = sp_put(core, 1, "{\"name\":\"Day\"}")
+  let _ = pdl_delete(core, 2, "p1")
+  // (the second delete and the model of one shown gone: neither shows anything, both wait their turn)
+  let _ = pdl_delete(core, 3, "p1")
+  let _ = ch_call(core, 4, "profile.addModel", "{\"station\":\"" + ch_st("st1") + "\",\"id\":\"p1\",\"model\":\"m-x\"}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("PUT", "/profiles/p1") == 1 && st1.count("DELETE", "/profiles/p1") == 0, "the rename alone on its way")
+  st1.answer("PUT", "/profiles/p1", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("DELETE", "/profiles/p1") == 1 && st1.count("PUT", "/profiles/p1") == 1, "then the first delete alone")
+  st1.answer("DELETE", "/profiles/p1", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("DELETE", "/profiles/p1") == 2 && st1.count("PUT", "/profiles/p1") == 1, "then the second delete alone")
+  st1.answer("DELETE", "/profiles/p1", 404, "{\"error\":\"unknown profile p1\"}")
+  let _ = rt.run_ready()
+  ch_must(present::cj_get(pdl_answer(core, 3), "error").is_some(), "the second refused, its caller told")
+  ch_must(st1.count("PUT", "/profiles/p1") == 2 && st1.body_of("PUT", "/profiles/p1").contains("m-x"), "then the model, last")
+  ch_must(pdl_gone(core, "p1"), "the first's still shown gone till its station says")
+}
+
+test "two profiles of a station deleted at once, the second's answer first: the first's older overview never brings the second back" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let _ = pdl_delete(core, 1, "p1")
+  let _ = pdl_delete(core, 2, "p3")
+  ch_must(st1.count("DELETE", "/profiles/p1") == 1 && st1.count("DELETE", "/profiles/p3") == 1, "both on their way at once")
+  // (the station deleted Work then Home; Home's answer comes first, Work's after with what it said before Home went)
+  st1.answer("DELETE", "/profiles/p3", 200, pdl_inline(pdl_without(pdl_without(ch_ov1(), "p1"), "p3")))
+  let _ = rt.run_ready()
+  ch_must(pdl_gone(core, "p1") && pdl_gone(core, "p3"), "both gone")
+  st1.answer("DELETE", "/profiles/p1", 200, pdl_inline(pdl_without(ch_ov1(), "p1")))
+  let _ = rt.run_ready()
+  ch_must(pdl_gone(core, "p3"), "the older overview never brings Home back")
+  ch_must(!base_codec::json_stringify(core.overview_held(ch_st("st1")).unwrap_or(base_codec::Json::Null)).contains("\"id\":\"p3\""), "nor is it kept")
+  // (the reads after: the station's own word confirms both deletions)
+  st1.answer("GET", "/overview", 200, pdl_without(pdl_without(ch_ov1(), "p1"), "p3"))
+  let _ = rt.run_ready()
+  if core.puts_shown() {
+    st1.answer("GET", "/overview", 200, pdl_without(pdl_without(ch_ov1(), "p1"), "p3"))
+    let _ = rt.run_ready()
+  }
+  ch_must(pdl_gone(core, "p1") && pdl_gone(core, "p3") && !core.puts_shown(), "the station's word: both let go of, still gone")
+}
+
+test "a read of the overview out as a profile is deleted, answered after the delete's overview: never written over it, read again" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  core.station_overview_again(ch_st("st1"))
+  let _ = rt.run_ready()
+  let reads = st1.count("GET", "/overview")
+  ch_must(reads >= 1, "a read out")
+  let _ = pdl_delete(core, 1, "p1")
+  st1.answer("DELETE", "/profiles/p1", 200, pdl_inline(pdl_without(ch_ov1(), "p1")))
+  let _ = rt.run_ready()
+  ch_must(pdl_gone(core, "p1") && core.puts_shown(), "inline 200: gone and tombstone held until clean GET")
+  // (the read begun before the delete, saying it is there)
+  for _ in 0..<reads {
+    st1.answer("GET", "/overview", 200, ch_ov1())
+    let _ = rt.run_ready()
+  }
+  ch_must(pdl_gone(core, "p1"), "the older read never brings it back")
+  ch_must(!base_codec::json_stringify(core.overview_held(ch_st("st1")).unwrap_or(base_codec::Json::Null)).contains("\"id\":\"p1\""), "nor is it kept")
+  ch_must(st1.count("GET", "/overview") == reads + 1, "read again in its place")
+  st1.answer("GET", "/overview", 200, pdl_without(ch_ov1(), "p1"))
+  let _ = rt.run_ready()
+  ch_must(pdl_gone(core, "p1") && !core.puts_shown(), "still gone")
+}
+
+test "profile.delete, its answer never coming while a read is out, that read failing: the read after asked and said; it failing too, shown as last said" {
+  for after_fails in [false, true] {
+    let rt = effect::Runtime::new()
+    let st1 = ChStation::new()
+    let core = ch_core(rt, st1)
+    core.station_overview_again(ch_st("st1"))
+    let _ = rt.run_ready()
+    let reads = st1.count("GET", "/overview")
+    let _ = pdl_delete(core, 1, "p1")
+    for i in 0..<st1.asked.length() {
+      let (m, p, _, k) = st1.asked[i]
+      if !st1.answered[i] && m == "DELETE" && p == "/profiles/p1" {
+        st1.answered[i] = true
+        k(effect::Exit::Failed(effect::EffectError::Custom("reset")))
+      }
+    }
+    let _ = rt.run_ready()
+    ch_must(pdl_gone(core, "p1"), "its answer never came: still gone")
+    for _ in 0..<reads {
+      st1.answer("GET", "/overview", 404, "{\"error\":\"no\"}")
+      let _ = rt.run_ready()
+    }
+    ch_must(st1.count("GET", "/overview") == reads + 1, "the read after still asked: " + st1.count("GET", "/overview").to_string())
+    if after_fails {
+      st1.answer("GET", "/overview", 404, "{\"error\":\"no\"}")
+      let _ = rt.run_ready()
+      ch_must(!pdl_gone(core, "p1") && !core.puts_shown(), "every read failed: shown as its station said it last, never hidden for good")
+    } else {
+      st1.answer("GET", "/overview", 200, ch_ov1())
+      let _ = rt.run_ready()
+      ch_must(!pdl_gone(core, "p1") && !core.puts_shown(), "the station's word: it is there")
+    }
+    ch_must(st1.count("DELETE", "/profiles/p1") == 1, "never sent again")
+  }
+}
+
+test "a machine's own profile deleted: gone at once as any other" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", ch_ov1().replace("{\"id\":\"p3\",", "{\"id\":\"machine-claude\",\"machine\":true,"))
+  core.invalidate_overview_cache(ch_st("st1"))
+  ch_must(!pdl_gone(core, "machine-claude"), "there before")
+  let _ = pdl_delete(core, 1, "machine-claude")
+  ch_must(pdl_gone(core, "machine-claude") && st1.count("DELETE", "/profiles/machine-claude") == 1, "gone at once, one write")
+}
+
+test "profile.delete: shown again as the workspace's authorization moves or its station is let go of, the one waiting never sent" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let _ = sp_put(core, 1, "{\"name\":\"Day\"}")
+  let _ = pdl_delete(core, 2, "p1")
+  let _ = core.auth.bump_workspace(CH_WS)
+  ch_must(!pdl_gone(core, "p1") && !core.profile_removed(ch_st("st1"), "p1"), "shown again under another authorization")
+  st1.answer("PUT", "/profiles/p1", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("DELETE", "/profiles/p1") == 0, "the one waiting never sent")
+  ch_must(present::cj_get(pdl_answer(core, 2), "error").is_some(), "its caller told")
+  let _ = pdl_delete(core, 3, "p3")
+  ch_must(pdl_gone(core, "p3"), "gone at once")
+  let _ = core.drop_station_memory([ch_st("st1")], fn(a : String) -> Bool { a == ch_st("st1") })
+  let _ = rt.run_ready()
+  ch_must(!core.puts_shown(), "its station let go of: nothing held")
+}
+
+test "profile.delete's PUT_REMOVED of another list's item: left out of its overview and its parts, written into none, let go of by its station's word" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pst_core(rt, st1)
+  let at = PutAt::Item("connects", "c1")
+  let key = puts_key(ch_st("st1"), at)
+  pdl_removed_shown(core, "st1", "connects", "c1")
+  core.invalidate_overview_cache(ch_st("st1"))
+  ch_must(present::cj_arr(pst_shown(core), "connects").length() == 0, "left out of its overview: " + base_codec::json_stringify(pst_shown(core)))
+  ch_must(core.put_item_removed(ch_st("st1"), "connects", "c1"), "said removed")
+  ch_must(core.put_thing_shown(ch_st("st1"), at) is base_codec::Json::Null, "the item as shown: none")
+  let part = core.puts_overview_shown(ch_st("st1"), base_codec::json_obj([("connects", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("c1"))]), base_codec::json_obj([("id", base_codec::json_str("c2"))])]))]), whole=false)
+  ch_must(base_codec::json_stringify(part) == "{\"connects\":[{\"id\":\"c2\"}]}", "a part of it: the item left out, nothing written: " + base_codec::json_stringify(part))
+  // (on its way: nothing its station says lets it go)
+  core.puts_known(ch_st("st1"))
+  ch_must(core.puts_shown(), "on its way: held")
+  // (answered: its overview still naming it, held; clean GET naming it no more, let go of)
+  core.put_mark(key, 1, 1, 0)
+  core.puts_known(ch_st("st1"))
+  let _ = rt.run_ready()
+  ch_must(core.puts_shown(), "its overview naming it: held")
+  st1.answer("GET", "/overview", 200, ch_ov1())
+  let _ = rt.run_ready()
+  ch_must(!core.puts_shown(), "naming it no more: let go of")
+}
+
+test "on real SQLite: an account's page, its list and what is kept on disk as a profile is deleted, the kept rows never written gone ahead of its station" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st1 = ChStation::new()
+  let core = pst_real_core(rt, s, st1, ov=pdl_station([pdl_profile("p1", "Work", "a@example.com"), pdl_profile("p3", "Home", "b@example.com")]))
+  pst_settle(core)
+  let roster = match core.pc_roster(CH_WS) {
+    Some(r) => r
+    None => panic("no roster")
+  }
+  ch_must(core.pc_standing(CH_WS, roster) == "fresh", "kept accounts fresh")
+  let at = [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1"))]
+  let detail = fn() -> String { pdl_of(core.evaluate_profile_detail_topic(0L, protocol::Topic::{ name: "profileDetail", params: at })) }
+  let places = fn() -> String { pdl_of(core.evaluate_profile_places_topic(0L, protocol::Topic::{ name: "profilePlaces", params: at })) }
+  let list = fn() -> String { pdl_value(core, "profiles", [("scope", base_codec::json_str(CH_WS)), ("rows", base_codec::json_int(10))]) }
+  let kept = fn() -> String {
+    match core.db.all("SELECT key, profiled, " + pir_rows_of("profile_row") + " FROM profile_row ORDER BY address, key", params=[]) {
+      sql::SqlResult::Ok(rows) => {
+        let sb = StringBuilder::new()
+        for r in rows {
+          sb.write_string(base_codec::json_stringify(base_codec::json_arr(r)))
+        }
+        sb.to_string()
+      }
+      sql::SqlResult::Err(e) => panic("kept rows unread: " + e.message)
+    }
+  }
+  ch_must(detail().contains("\"Work\"") && list().contains("\"Work\""), "there before: " + detail())
+  // (the rows each station's part keeps, as the list reads them where what is kept of the accounts is not whole: the
+  // list here reads the accounts kept, `pw_*`, which writes none of them)
+  match core.profile_station_parts_of(CH_WS) {
+    Ok(_) => ()
+    Err(e) => panic("parts unread: " + e)
+  }
+  for _ in 0..<4 {
+    rt.advance(10)
+    let _ = rt.run_ready()
+  }
+  let kept_before = kept()
+  ch_must(kept_before.length() > 0, "rows kept before")
+  let _ = pdl_delete(core, 1, "p1")
+  ch_must(detail().contains("\"absent\""), "its page absent at once: " + detail())
+  ch_must(places().contains("\"absent\""), "where it may be used absent at once: " + places())
+  ch_must(!list().contains("\"Work\"") && list().contains("\"Home\""), "the list without it at once: " + list())
+  ch_must(core.pd_profile(ch_st("st1"), "p1").is_none(), "none read of it")
+  match store::pc_profile_raw(core.db, ch_st("st1"), "p1") {
+    sql::SqlResult::Ok(Some(raw)) => ch_must(raw.contains("\"Work\""), "kept as its station said it")
+    _ => ch_must(false, "kept as its station said it")
+  }
+  for _ in 0..<4 {
+    rt.advance(10)
+    let _ = rt.run_ready()
+  }
+  ch_must(kept() == kept_before, "the kept rows never written gone ahead of its station: " + kept())
+  st1.answer("DELETE", "/profiles/p1", 403, "{\"error\":\"no\"}")
+  let _ = rt.run_ready()
+  ch_must(detail().contains("\"Work\"") && list().contains("\"Work\""), "refused: there again: " + detail())
+  core.stop()
+  s.dispose()
+}
+
+test "on real SQLite: a profile deleted of an account of two stations, one member deleted: its count, its owners and the one standing for it go to the other; both deleted, absent" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st1 = ChStation::new()
+  let core = pst_real_core(rt, s, st1, ov=pdl_station([pdl_profile("p1", "Work", "lin@example.com"), pdl_profile("p3", "Home", "b@example.com")]))
+  ch_overview(core, "st2", pdl_station([pdl_profile("p9", "Work too", "lin@example.com")]))
+  core.invalidate_overview_cache(ch_st("st2"))
+  pst_settle(core)
+  let key = match store::pc_key_of(core.db, ch_st("st1"), "p1") {
+    sql::SqlResult::Ok(Some(k)) => k
+    _ => panic("no key")
+  }
+  ch_must(store::pc_key_of(core.db, ch_st("st2"), "p9") is sql::SqlResult::Ok(Some(_)), "both kept: " + key)
+  let by_key = fn() -> base_codec::Json {
+    match core.evaluate_profile_detail_topic(0L, protocol::Topic::{ name: "profileDetail", params: [("key", base_codec::json_str(key))] }) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      _ => base_codec::Json::Null
+    }
+  }
+  let account = fn() -> base_codec::Json { present::cj_at(by_key(), "account") }
+  ch_must(present::cj_num(account(), "members") == Some(2.0) && present::cj_num(account(), "owners") == Some(2.0) && present::cj_true(account(), "several"), "one account of two: " + base_codec::json_stringify(by_key()))
+  match store::pc_account_of(core.db, CH_WS, key) {
+    sql::SqlResult::Ok(Some(a)) => ch_must(a.rep_address == ch_st("st1") && a.rep_pid == "p1", "Maple's stands for it before: " + a.rep_address)
+    _ => panic("no account")
+  }
+  let _ = pdl_delete(core, 1, "p1")
+  ch_must(present::cj_num(account(), "members") == Some(1.0) && present::cj_num(account(), "owners") == Some(1.0) && !present::cj_true(account(), "several"), "its counts without it: " + base_codec::json_stringify(account()))
+  ch_must(present::cj_arr(account(), "items").length() == 1, "its members' page without it: " + base_codec::json_stringify(account()))
+  ch_must(present::cj_text(present::cj_at(by_key(), "profile"), "id") == Some("p9"), "Elm's stands for it: " + base_codec::json_stringify(present::cj_at(by_key(), "profile")))
+  let places = fn() -> String { pdl_of(core.evaluate_profile_places_topic(0L, protocol::Topic::{ name: "profilePlaces", params: [("key", base_codec::json_str(key))] })) }
+  ch_must(!places().contains("\"absent\""), "where it may be used, of Elm's: " + places())
+  // (Elm's deleted too, as this core shows it: every member gone)
+  pdl_removed_shown(core, "st2", "profiles", "p9")
+  ch_must(present::cj_text(by_key(), "state") == Some("absent"), "both deleted: absent: " + base_codec::json_stringify(by_key()))
+  ch_must(places().contains("\"absent\""), "where it may be used: absent: " + places())
+  core.stop()
+  s.dispose()
+}
+
+test "on real SQLite: a profile deleted answered with its overview, what is kept of the accounts behind it: its page and its places absent in that turn, never the profile again" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st1 = ChStation::new()
+  let ov = pdl_station([pdl_profile("p1", "Work", "a@example.com"), pdl_profile("p3", "Home", "b@example.com")])
+  let core = pst_real_core(rt, s, st1, ov~)
+  pst_settle(core)
+  let roster = match core.pc_roster(CH_WS) {
+    Some(r) => r
+    None => panic("no roster")
+  }
+  ch_must(core.pc_standing(CH_WS, roster) == "fresh", "kept accounts fresh")
+  let at = [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1"))]
+  let key = match store::pc_key_of(core.db, ch_st("st1"), "p1") {
+    sql::SqlResult::Ok(Some(k)) => k
+    _ => panic("no key")
+  }
+  let pages = fn() -> Array[String] {
+    [
+      pdl_of(core.evaluate_profile_detail_topic(0L, protocol::Topic::{ name: "profileDetail", params: at })),
+      pdl_of(core.evaluate_profile_detail_topic(0L, protocol::Topic::{ name: "profileDetail", params: [("key", base_codec::json_str(key))] })),
+      pdl_of(core.evaluate_profile_places_topic(0L, protocol::Topic::{ name: "profilePlaces", params: at })),
+    ]
+  }
+  let _ = pdl_delete(core, 1, "p1")
+  // (answered: the overview kept in that turn, the kept accounts rebuilt only in a turn after)
+  st1.answer("DELETE", "/profiles/p1", 200, pdl_inline(pdl_without(ov, "p1")))
+  let _ = rt.run_ready()
+  // (confirm the follow-up GET without advancing the clock: tombstone stays held for `pc_*` until `pc_settle` runs)
+  st1.answer("GET", "/overview", 200, pdl_without(ov, "p1"))
+  let _ = rt.run_ready()
+  ch_must(core.puts_shown(), "tombstone held until pc_settle catches up")
+  ch_must(core.pc_standing(CH_WS, roster) == "stale", "what is kept of the accounts behind it")
+  match store::pc_profile_raw(core.db, ch_st("st1"), "p1") {
+    sql::SqlResult::Ok(Some(_)) => ()
+    _ => ch_must(false, "its kept row not let go of yet")
+  }
+  for p in pages() {
+    ch_must(!p.contains("\"Work\""), "never the profile again before what is kept is rebuilt: " + p)
+  }
+  for _ in 0..<8 {
+    rt.advance(10)
+    let _ = rt.run_ready()
+  }
+  ch_must(core.pc_standing(CH_WS, roster) == "fresh" && !core.puts_shown(), "pc_settle done: fresh and tombstone released")
+  for p in pages() {
+    ch_must(!p.contains("\"Work\"") && p.contains("\"absent\""), "rebuilt: absent: " + p)
+  }
+  core.stop()
+  s.dispose()
+}
+
+test "a profile shown deleted in another workspace, its account's key the same: nothing of this workspace's account moves" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st1 = ChStation::new()
+  let core = pst_real_core(rt, s, st1, ov=pdl_station([pdl_profile("p1", "Work", "lin@example.com"), pdl_profile("p3", "Home", "b@example.com")]))
+  ch_overview(core, "st2", pdl_station([pdl_profile("p9", "Work too", "lin@example.com")]))
+  core.invalidate_overview_cache(ch_st("st2"))
+  pst_settle(core)
+  let key = match store::pc_key_of(core.db, ch_st("st1"), "p1") {
+    sql::SqlResult::Ok(Some(k)) => k
+    _ => panic("no key")
+  }
+  let account = fn() -> base_codec::Json {
+    match core.evaluate_profile_detail_topic(0L, protocol::Topic::{ name: "profileDetail", params: [("key", base_codec::json_str(key))] }) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => present::cj_at(v, "account")
+      _ => base_codec::Json::Null
+    }
+  }
+  ch_must(present::cj_num(account(), "members") == Some(2.0), "one account of two: " + base_codec::json_stringify(account()))
+  // (the same profiles of another workspace's stations shown deleted there)
+  let other = "01ARZ3NDEKTSV4RRFFQ69G5FZZ"
+  for x in [("st1", "p1"), ("st2", "p9")] {
+    let at = PutAt::Item("profiles", x.1)
+    let fields : Map[String, Array[PutField]] = Map::new()
+    fields.set(PUT_ITEM_GONE, [PutField::{ value: base_codec::Json::Null, how: PUT_REMOVED, seq: 1, state: 0, known_by: 0 }])
+    core.puts.shown.set(puts_key(other + "/" + x.0, at), PutShown::{ at, ws: other, gen: core.auth.workspace_auth_gen(other), fields })
+  }
+  ch_must(core.profiles_removed(other).length() == 2 && core.profiles_removed(CH_WS).length() == 0, "each workspace's own")
+  ch_must(present::cj_num(account(), "members") == Some(2.0) && present::cj_num(account(), "owners") == Some(2.0), "this workspace's account as it was: " + base_codec::json_stringify(account()))
+  core.stop()
+  s.dispose()
+}
+
+test "on real SQLite: 205-member account deleting p204 stays 204 while stale and converges after pc_settle" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st1 = ChStation::new()
+  let profs : Array[base_codec::Json] = []
+  let total = store::PC_PAGE_MOST + 5
+  for i in 0..<total {
+    profs.push(pdl_profile("p" + i.to_string(), "Acc " + i.to_string(), "big@example.com"))
+  }
+  let ov = pdl_station(profs)
+  let core = pst_real_core(rt, s, st1, ov~)
+  pst_settle(core)
+  let roster = match core.pc_roster(CH_WS) {
+    Some(r) => r
+    None => panic("no roster")
+  }
+  let key = match store::pc_key_of(core.db, ch_st("st1"), "p0") {
+    sql::SqlResult::Ok(Some(k)) => k
+    _ => panic("no key")
+  }
+  let detail_members = fn() -> Option[Double] {
+    match core.evaluate_profile_detail_topic(0L, protocol::Topic::{ name: "profileDetail", params: [("key", base_codec::json_str(key))] }) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => present::cj_num(present::cj_at(v, "account"), "members")
+      _ => None
+    }
+  }
+  ch_must(detail_members() == Some(total.to_double()), "seeded 205 members")
+  let last_pid = "p" + (total - 1).to_string()
+  let _ = pdl_delete(core, 1, last_pid)
+  let without_last = pdl_without(ov, last_pid)
+  st1.answer("DELETE", "/profiles/" + last_pid, 200, pdl_inline(without_last))
+  let _ = rt.run_ready()
+  st1.answer("GET", "/overview", 200, without_last)
+  let _ = rt.run_ready()
+  // (after clean GET, before pc_settle: stale, tombstone still held, count is 204 not 205)
+  ch_must(core.pc_standing(CH_WS, roster) == "stale" && core.puts_shown(), "stale and tombstone held for pc_settle")
+  ch_must(detail_members() == Some((total - 1).to_double()), "members == 204 while stale")
+  for _ in 0..<8 {
+    rt.advance(10)
+    let _ = rt.run_ready()
+  }
+  ch_must(core.pc_standing(CH_WS, roster) == "fresh" && !core.puts_shown(), "fresh and tombstone released after pc_settle")
+  ch_must(detail_members() == Some((total - 1).to_double()), "members == 204 after pc_settle")
+  core.stop()
+  s.dispose()
+}
+
+test "on real SQLite: cold start with on-disk pc_view_gen holds tombstone across DELETE + clean GET until pc_settle without flashing p1" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st1 = ChStation::new()
+  let ov = pdl_station([pdl_profile("p1", "Work", "a@example.com"), pdl_profile("p3", "Home", "b@example.com")])
+  let core1 = pst_real_core(rt, s, st1, ov~)
+  pst_settle(core1)
+  ch_must(store::pc_view_of(core1.db, CH_WS) is sql::SqlResult::Ok(Some(_)), "on-disk pc_view_gen seeded")
+  core1.stop()
+  // (second ClientCore on the exact same SQLite DB: cold memory, no profileDetail/profiles/pc_standing called yet)
+  let st2 = ChStation::new()
+  s.seed_empty_account("acct-puts")
+  let h = match store::open_account_db(s.sh, "acct-puts") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("reopen: " + e.message)
+  }
+  let core2 = ClientCore::new(CH_WS, ch_st("st1"), rt, h.db, st2.transport(), fn() -> Unit {})
+  let _ = core2.set_db_account_sub("u-alice")
+  let _ = core2.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L)
+  core2.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  core2.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  core2.set_online(true)
+  ch_must(core2.pc.built.get(CH_WS).is_none() && core2.pc.building.get(CH_WS).is_none(), "cold pc memory")
+  let _ = pdl_delete(core2, 1, "p1")
+  st2.answer("DELETE", "/profiles/p1", 200, pdl_inline(pdl_without(ov, "p1")))
+  let _ = rt.run_ready()
+  st2.answer("GET", "/overview", 200, pdl_without(ov, "p1"))
+  let _ = rt.run_ready()
+  // (without advancing clock: tombstone must stay held for on-disk pc_view_gen, and first reads never flash p1)
+  ch_must(core2.puts_shown(), "cold start holds tombstone for on-disk pc_view_gen until pc_settle")
+  let detail = pdl_of(core2.evaluate_profile_detail_topic(0L, protocol::Topic::{ name: "profileDetail", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1"))] }))
+  let list = pdl_value(core2, "profiles", [("scope", base_codec::json_str(CH_WS)), ("rows", base_codec::json_int(10))])
+  ch_must(!detail.contains("\"Work\"") && !list.contains("\"Work\""), "first reads never flash p1: detail=" + detail + " list=" + list)
+  for _ in 0..<8 {
+    rt.advance(10)
+    let _ = rt.run_ready()
+  }
+  let roster = match core2.pc_roster(CH_WS) {
+    Some(r) => r
+    None => panic("no roster")
+  }
+  ch_must(core2.pc_standing(CH_WS, roster) == "fresh" && !core2.puts_shown(), "settled fresh and tombstone released")
+  let detail2 = pdl_of(core2.evaluate_profile_detail_topic(0L, protocol::Topic::{ name: "profileDetail", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1"))] }))
+  let list2 = pdl_value(core2, "profiles", [("scope", base_codec::json_str(CH_WS)), ("rows", base_codec::json_int(10))])
+  ch_must(!detail2.contains("\"Work\"") && !list2.contains("\"Work\""), "still absent after pc_settle")
+  core2.stop()
+  s.dispose()
+}
+
+test "on real SQLite: 1x (205) vs 3x (615) account rep-replacement uses O(1) covering index reads with zero extra pc_profile_raw reads" {
+  let run_scale = fn(total : Int) -> (Int, Int, Int) {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let st1 = ChStation::new()
+    let profs : Array[base_codec::Json] = []
+    let healthy_idx = total - 4
+    let healthy_pid = "p" + healthy_idx.to_string()
+    // (p0 is healthy initial rep; p1..p{total-1} except healthy_idx are disabled/unusable)
+    profs.push(pdl_profile("p0", "Rep0", "rank@example.com"))
+    for i in 1..<total {
+      let mut p = pdl_profile("p" + i.to_string(), "Acc " + i.to_string(), "rank@example.com")
+      if i != healthy_idx {
+        p = present::cj_with(p, "enabled", base_codec::json_bool(false))
+        p = present::cj_with(p, "serves", base_codec::json_bool(false))
+      }
+      profs.push(p)
+    }
+    let core = pst_real_core(rt, s, st1, ov=pdl_station(profs))
+    pst_settle(core)
+    let key = match store::pc_key_of(core.db, ch_st("st1"), "p0") {
+      sql::SqlResult::Ok(Some(k)) => k
+      _ => panic("no key")
+    }
+    let _ = pdl_delete(core, 1, "p0")
+    let from = s.ran.length()
+    let ev = core.evaluate_profile_detail_topic(0L, protocol::Topic::{ name: "profileDetail", params: [("key", base_codec::json_str(key))] })
+    let to = s.ran.length()
+    let mut raw_reads = 0
+    let mut rank_reads = 0
+    let mut total_selects = 0
+    for i in from..<to {
+      let q = s.ran[i]
+      if q.starts_with("SELECT ") {
+        total_selects += 1
+        if q.contains("SELECT raw FROM pc_profile") { raw_reads += 1 }
+        if q.contains("FROM pc_account_rank") { rank_reads += 1 }
+      }
+    }
+    match ev {
+      Some(protocol::CoreEvent::Value(_, v, _)) => {
+        let got_pid = present::cj_string(present::cj_at(v, "profile"), "id").unwrap_or("")
+        let got_members = present::cj_num(present::cj_at(v, "account"), "members")
+        ch_must(got_pid == healthy_pid, "total=" + total.to_string() + ": picked " + healthy_pid + ", got " + got_pid)
+        ch_must(got_members == Some((total - 1).to_double()), "total=" + total.to_string() + ": members==" + (total - 1).to_string())
+      }
+      _ => panic("missing profileDetail value")
+    }
+    core.stop()
+    s.dispose()
+    (raw_reads, rank_reads, total_selects)
+  }
+  let (raw1, rank1, sel1) = run_scale(205)
+  let (raw3, rank3, sel3) = run_scale(615)
+  ch_must(rank1 == 1 && rank3 == 1, "single covering index query: 1x=" + rank1.to_string() + " 3x=" + rank3.to_string())
+  ch_must(raw1 == raw3 && sel1 == sel3, "O(1) constant reads across 3x scale: 1x=(raw=" + raw1.to_string() + ",sel=" + sel1.to_string() + ") 3x=(raw=" + raw3.to_string() + ",sel=" + sel3.to_string() + ")")
+  cw_say("pc-rank-scale 1x(205)=(raw=" + raw1.to_string() + ",rank=" + rank1.to_string() + ",sel=" + sel1.to_string() + ") 3x(615)=(raw=" + raw3.to_string() + ",rank=" + rank3.to_string() + ",sel=" + sel3.to_string() + ")")
+}
+
+test "non-primary station st2: DELETE in flight -> detach -> reset (state=2, known_by=0) -> reattach converges without resending" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = ch_core(rt, st1)
+  core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  ch_overview(core, "st2", ch_ov1())
+  core.invalidate_overview_cache(ch_st("st2"))
+  let _ = pdl_delete(core, 1, "p1", st="st2")
+  ch_must(core.profile_removed(ch_st("st2"), "p1") && st2.count("DELETE", "/profiles/p1") == 1, "st2 delete in flight")
+  // (detach destroys extra_events for st2; in-flight DELETE then resets -> state=2, known_by=0)
+  core.detach_station_transport(ch_st("st2"))
+  for i in 0..<st2.asked.length() {
+    let (m, p, _, k) = st2.asked[i]
+    if !st2.answered[i] && m == "DELETE" && p == "/profiles/p1" {
+      st2.answered[i] = true
+      k(effect::Exit::Failed(effect::EffectError::Custom("reset")))
+    }
+  }
+  let _ = rt.run_ready()
+  ch_must(core.profile_removed(ch_st("st2"), "p1") && core.puts_shown(), "still hidden after reset while detached")
+  // (reattach creates fresh StationEvents and rebinds settled puts to a fresh GET /overview)
+  let st2b = ChStation::new()
+  core.attach_station_transport(ch_st("st2"), st2b.transport(), workspace=CH_WS)
+  let _ = rt.run_ready()
+  ch_must(st2b.count("GET", "/overview") >= 1, "reattach triggered confirmation GET")
+  st2b.answer("GET", "/overview", 200, ch_ov1())
+  let _ = rt.run_ready()
+  ch_must(!core.profile_removed(ch_st("st2"), "p1") && !core.puts_shown(), "item still on station: restored and tombstone released")
+  ch_must(st2.count("DELETE", "/profiles/p1") == 1 && st2b.count("DELETE", "/profiles/p1") == 0, "DELETE never resent")
+}
+
+test "non-primary station st2: high known_by on old stream -> detach -> reattach resets seq from 1 and converges on first clean GET" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = ch_core(rt, st1)
+  core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  ch_overview(core, "st2", ch_ov1())
+  core.invalidate_overview_cache(ch_st("st2"))
+  // (advance overview_reads_begun on old st2 stream so known_by > 1)
+  for _ in 0..<3 {
+    core.station_overview_again(ch_st("st2"))
+    let _ = rt.run_ready()
+    st2.answer("GET", "/overview", 200, ch_ov1())
+    let _ = rt.run_ready()
+  }
+  let _ = pdl_delete(core, 1, "p1", st="st2")
+  st2.answer("DELETE", "/profiles/p1", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(core.profile_removed(ch_st("st2"), "p1") && core.puts_shown(), "confirmed delete waiting on high known_by")
+  // (detach + reattach recreates StationEvents with seq starting at 0 -> first clean GET seq=1 must release tombstone)
+  core.detach_station_transport(ch_st("st2"))
+  let st2b = ChStation::new()
+  core.attach_station_transport(ch_st("st2"), st2b.transport(), workspace=CH_WS)
+  let _ = rt.run_ready()
+  ch_must(st2b.count("GET", "/overview") >= 1, "reattach triggered fresh GET")
+  st2b.answer("GET", "/overview", 200, pdl_without(ch_ov1(), "p1"))
+  let _ = rt.run_ready()
+  ch_must(!core.profile_removed(ch_st("st2"), "p1") && !core.puts_shown(), "first clean GET on recreated stream released tombstone")
+}

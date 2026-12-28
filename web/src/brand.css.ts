@@ -1,28 +1,10 @@
 import { globalStyle, style } from "@vanilla-extract/css";
 import { LIST_PAD, list, listCardLook, pageNarrow } from "./styles/pages.css.ts";
 import { inNarrow } from "./styles/narrow.ts";
-import { newChat } from "./NewChat.css.ts";
-import { pageBar as onePageBar } from "./styles/sidebar.css.ts";
-import { bar as filesBar } from "./pages/Files.css.ts";
 import { neg, outset } from "@stillfail/ui/styles/align.ts";
 import { vars } from "@stillfail/ui/styles/tokens.css.ts";
 
-// A page's bar, and the files page's over its tabs, which is in the same place.
-const pageBar = `:is(${onePageBar}, ${filesBar})`;
-export const illus = style({
-  display: "block", maxWidth: "100%", height: "auto",
-  selectors: {
-    [`${newChat} &`]: { marginBottom: "4px" },
-  },
-  "@media": {
-    "(max-height: 640px)": {
-      selectors: {
-        [`${newChat} &`]: { display: "none" },
-      },
-    },
-  },
-});
-const wide = "(min-width: 701px)";
+export const illus = style({ display: "block", maxWidth: "100%", height: "auto" });
 /** Another product's name beside the mark, as its site's bar (website/css/10-nav.css): set 1 px high so its x-height
  * centres on the mark. */
 export const ownWordmark = style({ display: "inline-flex", alignItems: "center", gap: "8px", color: vars.text });

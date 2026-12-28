@@ -120,6 +120,13 @@ fn chat_of(session : String) -> Whose { Whose::{key:"chat:" + session,kind:"chat
 // names a chat's directory (`places`: each live chat's own directory, `args`: each process's command line), the
 // longest it names, from the top: a script and all it runs.
 pub fn whose_of(table : Array[WatchedProc], jobs : Array[(String, Int)], runners : Array[RunnerSeen], station : Array[Int], places : Array[(String, String)], args : Map[Int, String], arg_owners : Option[Map[String, String]] = None, is_app : (String) -> Bool = fn(_ : String) -> Bool { false }) -> Map[Int, Whose] {
+  whose_seed(table, jobs, runners, station, is_app=is_app).finish(table, places, args, arg_owners=arg_owners)
+}
+
+// `whose_of` as far as the jobs, runners, apps and the station: what needs no process's command line.
+pub struct WhoseSeed { by_pid : Map[Int, WatchedProc]; children : Map[Int, Array[Int]]; out : Map[Int, Whose] }
+
+pub fn whose_seed(table : Array[WatchedProc], jobs : Array[(String, Int)], runners : Array[RunnerSeen], station : Array[Int], is_app : (String) -> Bool = fn(_ : String) -> Bool { false }) -> WhoseSeed {
   let by_pid : Map[Int, WatchedProc] = Map::new()
   let children : Map[Int, Array[Int]] = Map::new()
   for p in table {
@@ -151,6 +158,34 @@ pub fn whose_of(table : Array[WatchedProc], jobs : Array[(String, Int)], runners
     give(out, by_pid, children, app_roots, Whose::{key:"app",kind:"app",session:None})
   }
   give(out, by_pid, children, station, Whose::{key:"station",kind:"station",session:None})
+  WhoseSeed::{ by_pid: by_pid, children: children, out: out }
+}
+
+// Whether `finish` may read `p`'s command line: neither it nor its parent is anyone's yet. Those it reads are among
+// these (what it gives on the way only takes more out), so these lines alone decide what it gives.
+pub fn WhoseSeed::open(self : WhoseSeed, p : WatchedProc) -> Bool {
+  !self.out.contains(p.pid) && !self.out.contains(p.ppid)
+}
+
+// The command lines of the open processes that name a directory (`/`), each once: all `finish` gives an owner by.
+pub fn WhoseSeed::open_lines(self : WhoseSeed, table : Array[WatchedProc], args : Map[Int, String]) -> Array[String] {
+  let lines : Array[String] = []
+  let taken : Map[String, Bool] = Map::new()
+  for p in table {
+    if !self.open(p) { continue }
+    match args.get(p.pid) {
+      Some(l) if l.contains("/") && !taken.contains(l) => { taken.set(l, true); lines.push(l) }
+      _ => ()
+    }
+  }
+  lines
+}
+
+// The rest of `whose_of`: what is left that names a chat's directory.
+pub fn WhoseSeed::finish(self : WhoseSeed, table : Array[WatchedProc], places : Array[(String, String)], args : Map[Int, String], arg_owners : Option[Map[String, String]] = None) -> Map[Int, Whose] {
+  let out = self.out
+  let by_pid = self.by_pid
+  let children = self.children
   match arg_owners {
     Some(owners) => {
       for p in table {
@@ -641,25 +676,7 @@ fn oom_subtree(root : Int, by_pid : Map[Int, WatchedProc], children : Map[Int, A
   out
 }
 
-fn oom_biggest_program(pids : Array[Int], by_pid : Map[Int, WatchedProc], fallback : Int) -> String {
-  let mut big = fallback
-  let mut best = match by_pid.get(fallback) { Some(p) => p.bytes; None => -1L }
-  for pid in pids {
-    match by_pid.get(pid) {
-      Some(p) if p.bytes > best => { best = p.bytes; big = pid }
-      _ => ()
-    }
-  }
-  match by_pid.get(big) {
-    Some(p) => {
-      let name = program_of(p.command)
-      if name == "?" { "a command" } else { name }
-    }
-    None => "a command"
-  }
-}
-
-// Builds per-PID OOM unit attribution map strictly matching Node `jobs/memory.ts` `unitsOf`:
+// Builds the per-PID OOM unit attribution map from Node `jobs/memory.ts` `unitsOf`:
 // (1) running jobs grouped by pgid, and (2) commands started directly by agent runtimes (`own.contains(p.ppid)`).
 fn oom_units_from_look(table : Array[WatchedProc], whose : Map[Int, Whose], own : Map[Int, Bool], jobs_info : Map[Int, (String, String)]) -> Map[Int, OomUnit] {
   let by_pid : Map[Int, WatchedProc] = Map::new()
@@ -698,8 +715,8 @@ fn oom_units_from_look(table : Array[WatchedProc], whose : Map[Int, Whose], own 
     if w.kind != "chat" && w.kind != "agents" { continue }
     let pids = oom_subtree(p.pid, by_pid, children, taken)
     if pids.length() == 0 { continue }
-    let prog = oom_biggest_program(pids, by_pid, p.pid)
-    let u = OomUnit::{ key: "pid:" + p.pid.to_string(), job_id: None, session: w.session, label: "command " + prog + " (pid " + p.pid.to_string() + ")", pids: pids }
+    let (_, label) = command_usage(pids, by_pid, false)
+    let u = OomUnit::{ key: "pid:" + p.pid.to_string(), job_id: None, session: w.session, label: label, pids: pids }
     for pid in pids { out.set(pid, u) }
   }
   out

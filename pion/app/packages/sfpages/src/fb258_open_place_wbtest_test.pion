@@ -1,0 +1,27 @@
+// Regression tests for FB-258 in `chat_open_place`:
+// without `unreadLine` (first open of a never-read chat), opens at the bottom (`None`),
+// while keeping `unreadLine` ("line"), explicit `at` (`entry=`), and `mine_asks` / `stateAsk` placement unchanged.
+
+///|
+test "fb258 chat_open_place: omits unreadLine -> end, keeps line/at/mine_asks/stateAsk placement" {
+  let no_line = bluedot_list([1, 2, 3, 4], -1)
+  if !(bluedot_opens(no_line, "") == "end") {
+    panic("no unreadLine and no anchor must open at end (None)")
+  }
+  if !(bluedot_opens(no_line, ",\"at\":2") == "m2") {
+    panic("explicit at anchor must still open at m2")
+  }
+  if !(bluedot_opens(no_line, ",\"asks\":[{\"seq\":2,\"card\":true,\"mine\":true,\"text\":\"pick\"}]") == "m2") {
+    panic("mine_asks without unreadLine must open at the waiting card m2")
+  }
+  if !(bluedot_opens(no_line, ",\"stateAsk\":4,\"asks\":[{\"seq\":4,\"card\":false,\"mine\":true,\"text\":\"need\"}]") == "end") {
+    panic("stateAsk on the latest page without unreadLine must open at end (None)")
+  }
+  let with_line = bluedot_list([1, 2, 3, 4], 3)
+  if !(bluedot_opens(with_line, "") == "line") {
+    panic("existing unreadLine must still open at line")
+  }
+  if !(bluedot_opens(with_line, ",\"asks\":[{\"seq\":2,\"card\":true,\"mine\":true,\"text\":\"pick\"}]") == "m2") {
+    panic("mine_asks before unreadLine must still open at m2")
+  }
+}

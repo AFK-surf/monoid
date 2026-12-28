@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { freeUdpPort } from "../../../../station/test/free-port.ts";
 import { createZstdDecompress } from "node:zlib";
 import {
   GOLDEN_PATH,
@@ -170,10 +171,7 @@ test("subprocess(builders-front): live iroh connect/accept/route/openBi handoff,
   await holder.ask("close");
 
   // 4. `fixed_port` rebind (`dscp: 10 -> 20` on same fixed UDP port)
-  const udpRes = createSocket("udp4");
-  await new Promise<void>((r) => udpRes.bind(0, "127.0.0.1", r));
-  const fixedAddr = `127.0.0.1:${udpRes.address().port}`;
-  await new Promise<void>((r) => udpRes.close(r));
+  const fixedAddr = `127.0.0.1:${await freeUdpPort()}`;
 
   const fixed1 = await openClient(sockA);
   const fixed2 = await openClient(sockA);
@@ -273,7 +271,7 @@ test("subprocess(reader-serve): full --serve golden matrix matches station/test/
     for (let i = 0; i < 12; i++) {
       db.prepare("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES (?,?,'message',?,'person','Alice@Example.com',?,?)").run(thread, i + 1, `${10 + i}.000001`, `msg ${i} ${"payload ".repeat(20)}`, (i + 1) * 10);
     }
-    db.prepare("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at, agent_identity) VALUES (?,?,'message','99.000001','agent','s0','agent asks',999,?)").run(thread, agentN, JSON.stringify({ runtime: "claude", model: null, effort: null }));
+    db.prepare("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at, agent_identity) VALUES (?,?,'message','99.000001','agent','s0','agent asks',999,?)").run(thread, agentN, JSON.stringify({ model: null, effort: null, runtime: "claude" }));
     db.prepare("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at, card, options) VALUES (?,?,'message','100.000001','person','Alice@Example.com','legacy opt',1000,NULL,?)").run(thread, loneOptN, '{"items":["bad\\ud800opt"]}');
 
     slackThread = Number(db.prepare("INSERT INTO threads(surface, channel, thread_ts, title, created_by, created_at) VALUES ('slack','C1','1.0','Slack',NULL,?)").run(now).lastInsertRowid);

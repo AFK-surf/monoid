@@ -1,0 +1,92 @@
+import "base_codec"
+import "protocol"
+
+///|
+fn pk_op_is(op : String, extra : Array[(String, base_codec::Json)], method : String, path : String, body : Option[base_codec::Json]) -> Unit {
+  let pairs : Array[(String, base_codec::Json)] = [("account", base_codec::json_str("owner"))]
+  if op != "org.createProvisionKey" && op != "org.provisionTargets" {
+    pairs.push(("workspace", base_codec::json_str("ws1")))
+  }
+  for p in extra {
+    pairs.push(p)
+  }
+  match ops_request(op, base_codec::json_obj(pairs)) {
+    OpResult::Ok(req) => {
+      if req.method != method || req.path != path { panic(op + ": route") }
+      if !(req.target is OpTarget::Cloud("owner")) { panic(op + ": account") }
+      match (req.body, body) {
+        (Some(got), Some(want)) => if !protocol::json_equal(got, want) { panic(op + ": body") }
+        (None, None) => ()
+        _ => panic(op + ": body presence")
+      }
+    }
+    _ => panic(op + ": missing operation")
+  }
+}
+
+test "provision key operations route to cloud and track in-flight doing policy" {
+  pk_op_is(
+    "workspace.createProvisionKey",
+    [("name", base_codec::json_str("Fleet")), ("days", base_codec::json_int(30))],
+    "POST",
+    "/v1/workspaces/ws1/provision-keys",
+    Some(base_codec::json_obj([("name", base_codec::json_str("Fleet")), ("days", base_codec::json_int(30))])),
+  )
+  pk_op_is(
+    "workspace.revokeProvisionKey",
+    [("key", base_codec::json_str("pk_01DEMO"))],
+    "DELETE",
+    "/v1/workspaces/ws1/provision-keys/pk_01DEMO",
+    None,
+  )
+  pk_op_is("workspace.revokeOperatorProvision", [], "DELETE", "/v1/workspaces/ws1/operator-provision", None)
+  pk_op_is("org.provisionTargets", [], "GET", "/v1/orgs/provision-targets", None)
+  for mode in ["agent", "inventory", "compute"] {
+    let body = [
+      ("name", base_codec::json_str("Fleet")),
+      ("mode", base_codec::json_str(if mode == "compute" { "compute" } else { "agent" })),
+      ("days", base_codec::json_int(30)),
+    ]
+    if mode == "agent" { body.push(("workspace", base_codec::json_str("ws1"))) }
+    if mode == "compute" { body.push(("pool", base_codec::json_str("pool1"))) }
+    let params = [("org", base_codec::json_str("acme")), ("lock", base_codec::json_str("ignored"))]
+    for field in body {
+      params.push(field)
+    }
+    pk_op_is("org.createProvisionKey", params, "POST", "/v1/orgs/acme/provision-keys", Some(base_codec::json_obj(body)))
+  }
+  match ops_request("org.createProvisionKey", base_codec::json_obj([("account", base_codec::json_str("owner"))])) {
+    OpResult::Invalid(_) => ()
+    _ => panic("missing org")
+  }
+  for op in ["org.createProvisionKey", "workspace.createProvisionKey", "workspace.revokeProvisionKey", "workspace.revokeOperatorProvision"] {
+    match call_doing_policy(op, base_codec::json_obj([])) {
+      CallDoingPolicy::TrackInFlight => ()
+      _ => panic(op + " must use TrackInFlight doing policy")
+    }
+  }
+}
+
+test "demoting workspace role to member or viewer scrubs cached provision_keys and operator_provision" {
+  let existing = base_codec::json_obj([
+    ("id", base_codec::json_str("ws1")),
+    ("name", base_codec::json_str("Home")),
+    ("role", base_codec::json_str("admin")),
+    ("provision_keys", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("pk_1"))])])),
+    ("operator_provision", base_codec::json_bool(true)),
+  ])
+  for next_role in ["member", "viewer"] {
+    let me_item = base_codec::json_obj([
+      ("id", base_codec::json_str("ws1")),
+      ("name", base_codec::json_str("Home")),
+      ("role", base_codec::json_str(next_role)),
+    ])
+    let merged = merge_me_summary_into_workspace_row(Some(existing), me_item)
+    if base_codec::json_get(merged, "provision_keys").is_some() {
+      panic("demoted " + next_role + " row must not keep cached provision_keys")
+    }
+    if base_codec::json_get(merged, "operator_provision").is_some() {
+      panic("demoted " + next_role + " row must not keep cached operator_provision")
+    }
+  }
+}

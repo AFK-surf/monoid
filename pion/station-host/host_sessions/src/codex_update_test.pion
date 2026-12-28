@@ -1,0 +1,126 @@
+// A turn refused as its Codex is too old (codex_update.pion): what the chat is told, what the updates actor is asked,
+// and how the work goes on.
+
+import "base_codec"
+import "host_mesh"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+let CXU_OLD : String = "The 'gpt-6.2-astra' model requires a newer version of Codex. Please upgrade to the latest app or CLI and try again."
+
+struct CxuRig {
+  st : station_store::Store
+  owner : TurnOwner
+  engine : SessionEngine
+  door : host_upkeep::UpdatesDoor
+  gen : Int
+  starts : Array[String]
+}
+
+fn cxu_rig(tag : String) -> CxuRig {
+  let (st, owner, engine) = borrowed_fixture(tag)
+  let door = host_upkeep::UpdatesDoor::new()
+  let gen = register_read_status_procs(owner.data, StatusProcesses::new(), updates=Some(door))
+  let codex = fake_codex()
+  let account = AccountRunner::{ ..codex.account, assigned: [("s", "t", "")].to_imm(), program: "/opt/codex" }
+  codex_note_version(account, match base_codec::json_parse("{\"result\":{\"userAgent\":\"codex_cli_rs/0.90.0 (test)\"}}") { Ok(j) => j; Err(e) => panic(e) })
+  owner.accounts.set("old", account)
+  CxuRig::{ st, owner, engine, door, gen, starts: [] }
+}
+
+fn CxuRig::end(self : CxuRig, turn : String, at : Int64) -> Unit {
+  let _ = actor_handle_ended_with(None, None, self.engine, self.st.db, self.owner, "s", turn, Some(CXU_OLD), self.owner.data, at, at, on_start=self.on_start())
+}
+
+fn CxuRig::on_start(self : CxuRig) -> Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] {
+  Some(fn(_row, turn, prompt, _tried) {
+    self.starts.push(turn + "|" + prompt + "|" + self.owner.accounts.contains("old").to_string())
+    self.owner.active.set("s", r2_make_run("old", turn, []))
+    Ok(())
+  })
+}
+
+fn CxuRig::ask(self : CxuRig) -> Option[host_upkeep::OldCodexAsk] {
+  match self.door.recv(0L) { Ok(Some(OldCodex(ask))) => Some(ask); _ => None }
+}
+
+fn CxuRig::asked(self : CxuRig) -> host_upkeep::OldCodexAsk {
+  match self.ask() { Some(a) => a; None => panic("no update asked") }
+}
+
+fn CxuRig::answer(self : CxuRig, ask : host_upkeep::OldCodexAsk, said : String, at : Int64) -> Unit {
+  let j = match base_codec::json_parse(said) { Ok(j) => j; Err(e) => panic(e) }
+  ask.reply.tell(Ok(host_mesh::PeerAnswer::of(j, None)))
+  let _ = codex_updates_taken(None, None, self.engine, self.st.db, self.owner, at, on_start=self.on_start())
+}
+
+fn CxuRig::close(self : CxuRig) -> Unit {
+  unregister_read_status_procs(self.owner.data, self.gen)
+  self.door.stop()
+  self.engine.close()
+  self.st.close()
+  jno_rm_dir(self.owner.data)
+}
+
+fn CxuRig::codes(self : CxuRig) -> Array[String] {
+  let out : Array[String] = []
+  for row in fo_notices(self.st.db, "s") {
+    match base_codec::json_parse(row.1) { Ok(j) => out.push(field(j, "key").replace("station.notice.", "")); Err(_) => out.push(row.0) }
+  }
+  out
+}
+
+test "codex too old: the chat is told, Codex is updated, and the chat goes on with its work on the new one" (w : World) {
+  station_sys::set_world(w)
+  let rig = cxu_rig("codex-update")
+  rig.end("t", 100L)
+  let ask = rig.asked()
+  debug_assert(ask.running == "0.90.0" && ask.program == "/opt/codex", "for the Codex the turn ran on")
+  debug_assert(rig.codes() == ["codexUpdating"] && rig.starts.length() == 0, "told, nothing begun meanwhile: " + rig.codes().join(","))
+  rig.answer(ask, "{}", 200L)
+  debug_assert(rig.starts.length() == 1, "one turn goes on")
+  let parts = rig.starts[0].split("|")
+  debug_assert(parts[0] != "t" && parts[1].contains("The station updated Codex and reopened this conversation") && parts[2] == "false", "told to go on, on a new app-server: " + rig.starts[0])
+  debug_assert(rig.codes() == ["codexUpdating"], "no failure said")
+  // (refused again: no second update, said so)
+  rig.end(parts[0], 300L)
+  debug_assert(rig.ask() is None && rig.starts.length() == 1 && rig.codes() == ["codexUpdating", "codexStillOld"], "still too old: " + rig.codes().join(","))
+  rig.close()
+}
+
+test "codex too old: words never given are given again once it is updated" (w : World) {
+  station_sys::set_world(w)
+  let rig = cxu_rig("codex-update-opening")
+  rig.owner.active["s"].opening = true
+  rig.end("t", 100L)
+  rig.answer(rig.asked(), "{}", 200L)
+  debug_assert(rig.starts.length() == 1 && rig.starts[0].split("|")[1] == "hello", "the person's own words: " + rig.starts.join(","))
+  rig.close()
+}
+
+test "codex too old: an update that failed ends the turn, why it did in the thread" (w : World) {
+  station_sys::set_world(w)
+  let rig = cxu_rig("codex-update-failed")
+  rig.end("t", 100L)
+  rig.answer(rig.asked(), "{\"why\":\"npm ERR! ENOSPC\"}", 200L)
+  let rows = fo_notices(rig.st.db, "s")
+  debug_assert(rig.starts.length() == 0 && rig.codes() == ["codexUpdating", "codexUpdateFailed"], rig.codes().join(","))
+  debug_assert(rows[1].0.contains("npm ERR! ENOSPC"), rows[1].0)
+  let turn = ma_row(rig.st.db, "SELECT outcome FROM turns WHERE id='t'")
+  debug_assert(text_column(turn, "outcome") == "failed" && !has_suspended_turn(rig.owner, "s"), "nothing waits")
+  rig.close()
+}
+
+test "codex too old: a stop meanwhile is the person's word, its late answer starts nothing" (w : World) {
+  station_sys::set_world(w)
+  let rig = cxu_rig("codex-update-stopped")
+  rig.end("t", 100L)
+  let ask = rig.asked()
+  debug_assert(take_suspended_turn(rig.owner, "s") == Some("t"), "a stop finds the turn")
+  rig.answer(ask, "{}", 200L)
+  debug_assert(rig.starts.length() == 0 && !rig.owner.active.contains("s"), "nothing begun")
+  rig.close()
+}

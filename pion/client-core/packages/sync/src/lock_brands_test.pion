@@ -1,5 +1,5 @@
 // `cc_lock_brands.pion`: which product a device's name says (`prefs.ts` `deviceBrand`), and the `lock` topic's
-// `mixedBrands` / `monoidHint` as `client/core-ts/src/views/lock.ts` `lockView` says them.
+// `monoidHint`: said of a workspace switched from still.fail to monoid alone.
 
 import "base_codec"
 import "effect"
@@ -19,7 +19,7 @@ test "device_brand: the brand before the app's words, in any language; none for 
   lb_must(device_brand("monoid.zone Android · Pixel") == Some("monoid"), "monoid's beta")
   lb_must(device_brand("still.fail iOS · iPhone") == Some("still.fail"), "still.fail iOS")
   lb_must(device_brand("youdid.wtf 网页版 · Chrome · macOS") == Some("still.fail"), "still.fail's beta, a web page")
-  lb_must(device_brand("still.fail mbui Desktop · Mac") == Some("still.fail"), "an mbui app is still.fail's")
+  lb_must(device_brand("still.fail mbui Desktop · Mac") == Some("still.fail"), "the MoonBit app's devices are still.fail's")
   lb_must(device_brand("monoid Desktop") == Some("monoid"), "no machine said")
   lb_must(device_brand("Chrome · macOS Android").is_none(), "its machine before the app's words")
   lb_must(device_brand("Alice Mac").is_none(), "a name given at approval")
@@ -59,7 +59,9 @@ fn lb_genesis(k : LwKeys, origin : String, labels : Array[String]) -> form::Json
   ]))
 }
 
-fn lb_view(origin : String, labels : Array[String], seen : Option[Array[base_codec::Json]] = None) -> String {
+/// alice's core with her workspace's lock begun at `origin` (`labels` her devices), then, where `switched`, its
+/// `settings` moved to monoid's origin as `lock.switchToMonoid` signs them.
+fn lb_core(origin : String, labels : Array[String], switched : Bool = false) -> ClientCore {
   let rt = effect::Runtime::new()
   let k = lw_keys()
   LW_NOW.clear()
@@ -73,96 +75,78 @@ fn lb_view(origin : String, labels : Array[String], seen : Option[Array[base_cod
   core.set_viewer("alice@example.com", sub="u-alice", role="owner")
   core.membership.set_role(LW_WS, "owner")
   let g = lb_genesis(k, origin, labels)
-  match core.apply_lock_chain([g], lw_hash(g)) {
+  let chain = [g]
+  if switched {
+    chain.push(lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "settings", form::Json::Obj([
+      ("origins", form::Json::Arr([lw_s("https://app.monoid.build")])), ("rp_id", lw_s("app.monoid.build")), ("cloud_keys", form::Json::Obj([])),
+    ])))
+  }
+  match core.apply_lock_chain(chain, lw_hash(g)) {
     Ok(_) => ()
-    Err(e) => panic("genesis: " + e)
+    Err(e) => panic("chain: " + e)
   }
   let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
-  core.lock_seen = match seen { Some(rows) => Some(base_codec::json_arr(rows)); None => None }
+  core
+}
+
+fn lb_view(core : ClientCore) -> String {
   match core.handle_request(protocol::CoreRequest::Subscribe(70L, protocol::Topic::{ name: "lock", params: [] }, false, None, None, protocol::SubGen::none())) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::Value(_, v, _)) => {
+      let said = base_codec::json_stringify(v)
+      lb_must(said.contains("\"locked\":true"), "in safe mode: " + said)
+      said
+    }
     _ => panic("no lock value")
   }
 }
 
-test "lock topic: mixedBrands where the viewer's own devices in safe mode are of both products; monoidHint why it may move" {
-  let mixed = lb_view("https://app.still.fail", ["still.fail 桌面版 · Mac", "monoid iOS · iPhone"])
-  lb_must(mixed.contains("\"locked\":true") && mixed.contains("\"mixedBrands\":true") && mixed.contains("\"monoidHint\":\"mixed\""), "both: " + mixed)
-  // this device's own name said by no app is of the product it is (a still.fail client here)
-  let own = lb_view("https://app.still.fail", ["Alice Mac", "monoid 桌面版 · Mac"])
-  lb_must(own.contains("\"mixedBrands\":true"), "this device of its own product: " + own)
-  let one = lb_view("https://app.still.fail", ["still.fail 桌面版 · Mac", "still.fail iOS · iPhone"])
-  lb_must(!one.contains("mixedBrands") && !one.contains("monoidHint"), "one product, its safe mode still.fail's: " + one)
-  // (another member's monoid device is not the viewer's)
-  let ws = lb_view("https://app.monoid.build/", ["still.fail 桌面版 · Mac", "still.fail iOS · iPhone"])
-  lb_must(!ws.contains("mixedBrands") && ws.contains("\"monoidHint\":\"workspace\""), "its safe mode monoid's: " + ws)
-  let alone = lb_view("https://app.still.fail", ["monoid 桌面版 · Mac"])
-  lb_must(!alone.contains("mixedBrands") && alone.contains("\"monoidHint\":\"mixed\""), "one device alone mixes nothing, but is monoid's: " + alone)
+let LB_OLD : String = "https://app.still.fail"
+
+test "lock topic: monoidHint of a workspace switched from still.fail to monoid" {
+  let said = lb_view(lb_core(LB_OLD, ["still.fail 桌面版 · Mac"], switched=true))
+  lb_must(said.contains("\"monoidHint\":\"workspace\"") && !said.contains("legacyOrigin"), "switched: " + said)
+  // (its beta's name is still.fail's too)
+  let beta = lb_view(lb_core("https://app.youdid.wtf", ["still.fail 桌面版 · Mac"], switched=true))
+  lb_must(beta.contains("\"monoidHint\":\"workspace\""), "switched from its beta: " + beta)
 }
 
-test "a station's cloud as its overview says it, not where it was removed from it" {
-  let rt = effect::Runtime::new()
-  let k = lw_keys()
-  let core = lw_core(rt, "lb-origin", k, Some(k.a1_sign), LwStation::new(rt))
-  let at = LW_WS + "/" + LW_ST
-  let put = fn(o : String) -> Unit {
-    match store::upsert_station_doc(core.db, at, "overview", o) {
-      sql::SqlResult::Ok(_) => ()
-      sql::SqlResult::Err(e) => panic(e.to_string())
-    }
+test "lock topic: no monoidHint of a workspace never switched, whatever its people or stations use" {
+  let still = lb_view(lb_core(LB_OLD, ["still.fail 桌面版 · Mac", "still.fail iOS · iPhone"]))
+  lb_must(still.contains("legacyOrigin") && !still.contains("monoidHint"), "still.fail's alone: " + still)
+  let mine = lb_view(lb_core(LB_OLD, ["still.fail 桌面版 · Mac", "monoid iOS · iPhone"]))
+  lb_must(!mine.contains("monoidHint") && !mine.contains("mixedBrands"), "a monoid device of the viewer's own: " + mine)
+  let core = lb_core(LB_OLD, ["still.fail 桌面版 · Mac"])
+  match store::upsert_station_doc(core.db, LW_WS + "/" + LW_ST, "overview", "{\"mesh\":{\"origin\":\"https://app.monoid.build\",\"state\":\"on\"}}") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
   }
-  put("{\"mesh\":{\"origin\":\"https://app.monoid.build/\",\"state\":\"on\"}}")
-  lb_must(core.station_origin(at) == Some("https://app.monoid.build/"), "its cloud")
-  put("{\"mesh\":{\"origin\":\"https://app.monoid.build\",\"state\":\"removed\"}}")
-  lb_must(core.station_origin(at).is_none(), "removed from it")
-  put("{\"mesh\":{\"origin\":3}}")
-  lb_must(core.station_origin(at).is_none(), "no words")
-  lb_must(core.station_origin("nowhere").is_none(), "no overview")
-  lb_must(monoid_lock_origin(["https://example.com", "https://app.monoid.zone/"]) && !monoid_lock_origin(["https://app.youdid.wtf", "https://app.monoid.build"]), "the first public origin decides")
+  let station = lb_view(core)
+  lb_must(!station.contains("monoidHint"), "a station on monoid's cloud: " + station)
+  let born = lb_view(lb_core("https://app.monoid.build/", ["still.fail 桌面版 · Mac"]))
+  lb_must(!born.contains("monoidHint"), "begun on monoid: " + born)
+  let other = lb_view(lb_core("https://example.com", ["still.fail 桌面版 · Mac"], switched=true))
+  lb_must(!other.contains("monoidHint"), "not still.fail's to begin with: " + other)
 }
 
-test "a station's overview written: the lock topic told again only as the cloud it says moves, its monoidHint then workspace" {
-  let rt = effect::Runtime::new()
-  let k = lw_keys()
-  let core = lw_core(rt, "lb-told", k, Some(k.a1_sign), LwStation::new(rt))
-  let at = LW_WS + "/" + LW_ST
-  let put = fn(o : String) -> Unit {
-    match store::upsert_station_doc(core.db, at, "overview", o) {
-      sql::SqlResult::Ok(_) => ()
-      sql::SqlResult::Err(e) => panic(e.to_string())
-    }
+test "lock topic: monoidHint is each workspace's own" {
+  let hint = fn(core : ClientCore, ws : String) -> Bool {
+    let v = core.brands_in_lock_view(ws, base_codec::json_obj([("locked", base_codec::json_bool(true))]))
+    base_codec::json_get(v, "monoidHint").is_some()
   }
-  let lock_now = fn() -> String {
-    match core.handle_request(protocol::CoreRequest::Subscribe(71L, protocol::Topic::{ name: "lock", params: [] }, false, None, None, protocol::SubGen::none())) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
-      _ => panic("no lock value")
-    }
+  let slot = fn(of : ClientCore) -> WorkspaceLockSlot {
+    WorkspaceLockSlot::{ ..empty_lock_slot(), lock_kept_entries: of.lock_kept_entries, lock_effective: of.lock_effective }
   }
-  put("{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\",\"mesh\":{\"origin\":\"https://app.still.fail\",\"state\":\"on\"}}")
-  core.station_origin_noted(at)
-  lb_must(core.take_lock_brands_touched() && !core.take_lock_brands_touched(), "its cloud first said: told once")
-  core.station_origin_noted(at)
-  lb_must(!core.take_lock_brands_touched(), "the same cloud again: nothing told")
-  lb_must(!lock_now().contains("monoidHint"), "still.fail's cloud: no hint")
-  put("{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\",\"mesh\":{\"origin\":\"https://app.monoid.build/\",\"state\":\"on\"}}")
-  core.station_origin_noted(at)
-  lb_must(core.take_lock_brands_touched(), "moved to monoid's: told")
-  let after = lock_now()
-  lb_must(after.contains("\"monoidHint\":\"workspace\""), "a station of it monoid's: " + after)
-  put("{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\",\"mesh\":{\"origin\":\"https://app.monoid.build/\",\"state\":\"removed\"}}")
-  core.station_origin_noted(at)
-  lb_must(core.take_lock_brands_touched(), "removed from it: told")
+  let switched = lb_core(LB_OLD, ["still.fail 桌面版 · Mac"], switched=true)
+  let plain = lb_core(LB_OLD, ["still.fail 桌面版 · Mac"])
+  switched.extra_locks.set("ws-other", slot(plain))
+  lb_must(hint(switched, LW_WS) && !hint(switched, "ws-other"), "another one never switched")
+  plain.extra_locks.set("ws-other", slot(switched))
+  lb_must(!hint(plain, LW_WS) && hint(plain, "ws-other"), "another one switched")
 }
 
-test "lock topic: mixedBrands by the label each of the viewer's devices says of itself now, not the one it was approved under" {
-  let said = fn(label : String) -> Option[Array[base_codec::Json]] {
-    Some([base_codec::json_obj([
-      ("sub", base_codec::json_str("u-alice")), ("base", base_codec::json_str(lw_pub_hex(lw_seed(29)))),
-      ("label", base_codec::json_str(label)), ("last_seen", base_codec::json_int(1000)),
-    ])])
-  }
-  let now_monoid = lb_view("https://app.still.fail", ["still.fail 桌面版 · Mac", "Alice Phone"], seen=said("monoid iOS · iPhone"))
-  lb_must(now_monoid.contains("\"mixedBrands\":true"), "the phone says it is monoid's now: " + now_monoid)
-  let now_still = lb_view("https://app.still.fail", ["still.fail 桌面版 · Mac", "monoid iOS · iPhone"], seen=said("still.fail iOS · iPhone"))
-  lb_must(!now_still.contains("mixedBrands"), "the phone says it is still.fail's now: " + now_still)
+test "lock topic: monoidHint is never said on monoid" {
+  let core = lb_core(LB_OLD, ["monoid 桌面版 · Mac"], switched=true)
+  core.cloud_origin = "https://app.monoid.build"
+  let said = lb_view(core)
+  lb_must(!said.contains("monoidHint"), "on monoid: " + said)
 }

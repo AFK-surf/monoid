@@ -168,18 +168,18 @@ void *host_owner_only_security(void) {
 /* A child's whole tree, to end from any thread: std/proc's handle of it (a slot taken by generation, so one closed
    since is none), whose Job Object std/proc made and put the child in before it ran: what the child started is in it,
    whichever of them exited since. */
-int32_t pion_proc_signal_tree(void *h, int32_t force, char *err_buf, int32_t err_cap);
+int32_t pion_proc_signal_tree(int64_t h, int32_t force, char *err_buf, int32_t err_cap);
 
-int64_t host_tree_open(void *proc, int pid) {
+int64_t host_tree_open(int64_t proc, int pid) {
     (void)pid;
-    return (int64_t)(intptr_t)proc;
+    return proc;
 }
 
 /* Ends it: TerminateJobObject (std/proc's, the child not reaped yet: its owner reaps it after). */
 int host_tree_kill(int64_t tree, int pid) {
     (void)pid;
     char error[128];
-    return pion_proc_signal_tree((void *)(intptr_t)tree, 1, error, (int32_t)sizeof error) == 0 ? 0 : -1;
+    return pion_proc_signal_tree(tree, 1, error, (int32_t)sizeof error) == 0 ? 0 : -1;
 }
 
 /* (std/proc's to let go, with the child) */
@@ -264,7 +264,7 @@ int host_keep_from_children(int fd) {
 }
 
 /* (Windows' Job Object above) The child's process group, SIGKILLed: what it started is in it. */
-int64_t host_tree_open(void *proc, int pid) {
+int64_t host_tree_open(int64_t proc, int pid) {
     (void)proc;
     return pid;
 }
@@ -308,5 +308,24 @@ int host_macos_pgrp_is_empty(int pgid) {
     (void)pgid;
     return 0;
 #endif
+}
+#endif
+
+#ifndef HOST_STANDALONE_TEST
+// Mailbox operations without a World use the same descriptors as host_wake_open.
+int32_t pion_poll_wakeup_signal(void *, int32_t);
+int32_t pion_poll_wakeup_drain(void *, int32_t);
+void pion_poll_wakeup_close(void *, int32_t, int32_t);
+
+int32_t host_wake_signal(int32_t fd) {
+    return pion_poll_wakeup_signal(NULL, fd);
+}
+
+int32_t host_wake_drain(int32_t fd) {
+    return pion_poll_wakeup_drain(NULL, fd);
+}
+
+void host_wake_close(int32_t reader, int32_t writer) {
+    pion_poll_wakeup_close(NULL, reader, writer);
 }
 #endif

@@ -1,0 +1,33 @@
+// A drive's refusal is said in the words of who asked, by its code (api/routes/drive.ts `refused`).
+
+import "base_codec"
+import "host_http"
+import "host_upkeep"
+import "station_sys"
+
+fn drw_ask(w : World, data : String, state : DriveHttpState, lang : String, read_only : Bool, action : String, params : Map[String, String], body : String) -> (Int, base_codec::Json) {
+  let answers : Channel[host_http::Reply] = Channel::new(1)
+  let viewer = DriveViewer::member("ws1", true, !read_only, !read_only, "lin@example.com", lang)
+  execute_drive_http(w, data, viewer, state, action, params, body, host_http::Pending::waiting(answers))
+  match answers.try_recv() {
+    Ok(Some(r)) => (r.status, match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => panic(r.body) })
+    _ => panic("no answer to " + action)
+  }
+}
+
+test "drive: a refusal is said in the asker's language, its code as ever" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("drv-words")
+  debug_assert(write_atomic_bytes(data + "/config.json", "{}".to_bytes()), "config")
+  let state = DriveHttpState::open(data, 0L)
+  for lang in ["en", "zh"] {
+    let words = host_upkeep::words_for(lang)
+    let at : Map[String, String] = Map::new()
+    at.set("root", data + "/nowhere")
+    let (s1, listed) = drw_ask(w, data, state, lang, true, "list", at, "")
+    debug_assert(s1 >= 400 && j_str(listed, "error") == words.tr("station.drive." + j_str(listed, "code"), []) && !j_str(listed, "error").starts_with("station."), base_codec::json_stringify(listed))
+    let (s2, pinned) = drw_ask(w, data, state, lang, true, "put_roots", Map::new(), "{\"roots\":[]}")
+    debug_assert(s2 == 403 && j_str(pinned, "code") == "permission" && j_str(pinned, "error") == words.tr("station.drive.manage", []), base_codec::json_stringify(pinned))
+  }
+  debug_assert(remove_path_tree_strict(data, []).is_ok(), "cleanup")
+}

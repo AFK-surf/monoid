@@ -3,6 +3,8 @@ name = "host_devices_integration"
 version = "0.1.0"
 
 [dependencies]
+station_sys = { path = "../../../../station-main/packages/station_sys" }
+host_shim = { path = "../../../../station/packages/host_shim" }
 host_devices = { path = "../.." }
 adb_proto = { path = "../../proto/adb_proto" }
 adb_wire_proto = { path = "../../proto/adb_wire_proto" }
@@ -11,13 +13,14 @@ rig_proto = { path = "../../proto/rig_proto" }
 rig_signed_proto = { path = "../../proto/rig_signed_proto" }
 rig_use_proto = { path = "../../proto/rig_use_proto" }
 host_runtime = { path = "../../../host_runtime" }
+sql_db = { path = "../../../../station/packages/sql_db" }
 sqlite_ffi = { path = "../../../../station/packages/sqlite_ffi" }
 base_codec = { path = "../../../../base/packages/base_codec" }
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.0", subdir = "packages/crypto" }
-net = { git = "https://github.com/AFK-surf/pion.git", rev = "bec1de0f2d339506bc37bad778c25e523b38447b", subdir = "std/net" }
-proc = { git = "https://github.com/AFK-surf/pion.git", rev = "bec1de0f2d339506bc37bad778c25e523b38447b", subdir = "std/proc" }
-base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
-flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.0", subdir = "packages/flate" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "924997c0ce5a013dd70c4ade44af41bcb9ac74bf", subdir = "std/net" }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "924997c0ce5a013dd70c4ade44af41bcb9ac74bf", subdir = "std/proc" }
+base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.2", subdir = "packages/base64" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.17", subdir = "packages/flate" }
 
 [link.linux]
 libs = ["pthread"]
@@ -27,3 +30,6 @@ libs = ["pthread"]
 
 [link.windows]
 libs = ["ws2_32"]
+
+[native]
+allow_deps = ["crypto_accel", "fs", "ioerr", "os", "proc", "rand", "udp"]

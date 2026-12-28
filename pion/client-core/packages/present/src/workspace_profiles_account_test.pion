@@ -1,0 +1,63 @@
+import "base_codec"
+
+// `workspaceProfiles` and an account's page (`account_key`) of an address signed in to two subscriptions of one
+// runtime: two accounts as their stations mark them (`account`); one subscription on two stations stays one (FB-170).
+
+fn wpac_codex(id : String, account : String, more : String) -> String {
+  let mark = if account == "" { "" } else { ",\"account\":\"" + account + "\"" }
+  "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"email\":\"Lin@Example.com\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"checkTone\":\"green\"" + mark + more + "}"
+}
+
+fn wpac_keys(sts : Array[ProfilesStation]) -> String {
+  let keys : Array[String] = []
+  for it in cj_arr(workspace_profiles(sts, "zh", ""), "items") { keys.push(cj_string(it, "key").unwrap_or("")) }
+  keys.sort()
+  keys.join(" ")
+}
+
+fn wpac_must(got : String, want : String, what : String) -> Unit {
+  if got != want { panic(what + ": got " + got) }
+}
+
+test "workspace profiles: one address's two subscriptions on one station are two accounts" {
+  let st = wprs_station("s1", "One", true, wpac_codex("team", "aaaa", "") + "," + wpac_codex("team-2", "bbbb", ""))
+  wpac_must(wpac_keys([st]), "sub:codex:lin@example.com:aaaa sub:codex:lin@example.com:bbbb", "two accounts")
+  let p = wprs_json(wpac_codex("team-2", "bbbb", ""))
+  wpac_must(account_key(p, "w/s1", None), "sub:codex:lin@example.com:bbbb", "an account's page keys it alike")
+}
+
+test "workspace profiles: one subscription lent to another station stays one account, two lent stay two" {
+  let host = fn(id : String, acc : String, share : String) -> String { wpac_codex(id, acc, ",\"share\":{\"id\":\"" + share + "\",\"role\":\"host\",\"host\":\"s1\"}") }
+  let copy = fn(id : String, acc : String, share : String) -> String { wpac_codex(id, acc, ",\"share\":{\"id\":\"" + share + "\",\"role\":\"user\",\"host\":\"s1\"}") }
+  let one = [wprs_station("s1", "One", true, host("team", "aaaa", "x1")), wprs_station("s2", "Two", true, copy("copy", "aaaa", "x1"))]
+  wpac_must(wpac_keys(one), "sub:codex:lin@example.com:aaaa", "one account")
+  let two = [
+    wprs_station("s1", "One", true, host("team", "aaaa", "x1") + "," + host("team-2", "bbbb", "x2")),
+    wprs_station("s2", "Two", true, copy("copy", "aaaa", "x1") + "," + copy("copy-2", "bbbb", "x2")),
+  ]
+  wpac_must(wpac_keys(two), "sub:codex:lin@example.com:aaaa sub:codex:lin@example.com:bbbb", "two accounts")
+}
+
+test "workspace profiles: a station saying no account keys a subscription by its address alone" {
+  let st = wprs_station("s1", "One", true, wpac_codex("old", "", ""))
+  wpac_must(wpac_keys([st]), "sub:codex:lin@example.com", "its address")
+}
+
+test "workspace profiles: the rows a station's part keeps (`profile_kept`'s `listed`) still tell its two accounts apart" {
+  let listed = fn(raw : String) -> String {
+    base_codec::json_stringify(cj_at(profile_kept(wprs_json(raw), "zh"), "listed"))
+  }
+  let st = wprs_station("s1", "One", true, listed(wpac_codex("team", "aaaa", "")) + "," + listed(wpac_codex("team-2", "bbbb", "")))
+  wpac_must(wpac_keys([st]), "sub:codex:lin@example.com:aaaa sub:codex:lin@example.com:bbbb", "two accounts of the kept rows")
+}
+
+test "workspace profiles: one subscription lent between a station marking its account and one from before stays one account" {
+  let host = fn(acc : String) -> String { wpac_codex("team", acc, ",\"share\":{\"id\":\"x1\",\"role\":\"host\",\"host\":\"s1\"}") }
+  let copy = fn(acc : String) -> String { wpac_codex("copy", acc, ",\"share\":{\"id\":\"x1\",\"role\":\"user\",\"host\":\"s1\"}") }
+  let marked_host = [wprs_station("s1", "One", true, host("aaaa")), wprs_station("s2", "Two", true, copy(""))]
+  wpac_must(wpac_keys(marked_host), "sub:codex:lin@example.com:aaaa", "a host marking it, a borrower from before")
+  let marked_copy = [wprs_station("s1", "One", true, host("")), wprs_station("s2", "Two", true, copy("aaaa"))]
+  wpac_must(wpac_keys(marked_copy), "sub:codex:lin@example.com", "a host from before, a borrower marking it")
+  let share = account_share_of([wprs_json(host("")), wprs_json(copy("aaaa"))])
+  wpac_must(account_key(wprs_json(copy("aaaa")), "w/s2", Some(share)), "sub:codex:lin@example.com", "an account's page keys the copy as its host")
+}

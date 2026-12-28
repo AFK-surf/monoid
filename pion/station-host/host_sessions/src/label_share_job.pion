@@ -1,0 +1,638 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+
+// `scheduling_policy`'s labels and shares (label_share.pion) on a wait pool's thread: the workspace's full stations
+// asked what they and their accounts say (`sched.labels` `read`, this station's read here), each change judged by
+// whom it lends a shared account to, then made by the stations that have it or, where it lends one to a station it was
+// not lent to, carried to the actor for a card (`LabelShareSaid` "card"). A card confirmed comes back here ("run").
+
+// How long the workspace's stations are waited for, all together.
+let LBL_ASK_MS : Int64 = 15000L
+
+pub struct LabelShareJob {
+  here : LblHere
+  ws : String
+  station : String
+  home : String
+  session : String
+  // read (profile_labels_read), station_set, profile_labels_set, share_set; run: a confirmed card's `ops`.
+  action : String
+  args : String
+  // The stations as the directory says them (`sched_stations_said`), for those that do not answer.
+  stations : String
+  ops : String
+  by : String
+  rid : String
+  done : Option[host_http::Pending]
+  // Why no card could be posted for this chat (`sched_unposted`, `sched_unconfirmable`), read on the actor: "" where one can.
+  no_card : String
+}
+
+// What the workspace's stations said: each full station's labels and egress group (`said`, in order), its name,
+// the accounts they have, and those that did not answer.
+struct LblWorld {
+  said : Array[(String,base_codec::Json)]
+  names : Map[String,String]
+  full : Array[String]
+  profiles : Array[base_codec::Json]
+  unreachable : Array[String]
+  // Those that said they are in more than one workspace (`multiWorkspace`).
+  multi : Array[String]
+}
+
+fn LblWorld::said_of(self : LblWorld, id : String) -> base_codec::Json {
+  for kv in self.said { if kv.0 == id { return kv.1 } }
+  base_codec::json_null()
+}
+
+fn LblWorld::set_said(self : LblWorld, id : String, said : base_codec::Json) -> Unit {
+  for i in 0..<self.said.length() { if self.said[i].0 == id { self.said[i] = (id,said); return } }
+  self.said.push((id,said))
+}
+
+fn LblWorld::profile(self : LblWorld, station : String, id : String) -> Option[base_codec::Json] {
+  for p in self.profiles { if field(p,"station") == station && field(p,"id") == id { return Some(p) } }
+  None
+}
+
+fn LabelShareJob::answer_tool(self : LabelShareJob, r : Result[String,String]) -> Unit {
+  match self.done { Some(d) => answer(self.rid,r,d); None => () }
+}
+
+// A change (anything but a read) holds its workspace's queue on this station until it ends (`label_share_free`): one
+// at a time, so no two calls of a chat, nor a call and a confirmed card, are judged over the same stations apart.
+fn LabelShareJob::run(self : LabelShareJob, w : World) -> Unit {
+  self.run_once(w)
+  if self.action != "profile_labels_read" {
+    let said = LabelShareSaid::{kind:"free",session:self.session,ws:self.ws,rid:"",done:None,text:"",ops:"",by:""}
+    if self.here.box.send(Request::LabelShare(said)) { wake() }
+  }
+}
+
+fn LabelShareJob::run_once(self : LabelShareJob, w : World) -> Unit {
+  let args = match base_codec::json_parse(self.args) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let world = match self.gather(w) { Ok(v) => v; Err(e) => { self.finish(Err(e)); return } }
+  let r = match self.action {
+    "profile_labels_read" => Ok(self.read(world,field(args,"station")))
+    "station_set" => self.station_set(w,world,args)
+    "profile_labels_set" => self.profile_labels_set(w,world,args)
+    "share_set" => self.share_set(w,world,args)
+    "run" => self.run_card(w,world)
+    _ => Err("unknown action")
+  }
+  match r { Err(e) if e == LBL_CARRIED => return; _ => () }
+  self.finish(match r { Ok(v) => Ok(base_codec::json_stringify(v)); Err(e) => Err(e) })
+}
+
+// A confirmed card's change, judged again over the stations as they are now (`lbl_run_plan`) and made only within
+// what its card showed.
+fn LabelShareJob::run_card(self : LabelShareJob, w : World, world : LblWorld) -> Result[base_codec::Json,String] {
+  let carried = match base_codec::json_parse(self.ops) { Ok(Obj(f)) => base_codec::json_obj(f); _ => return Err("its card is from before this station judged confirmed cards again: propose it again") }
+  let ops = lbl_run_plan(world,values(prop(carried,"ops")),values(prop(carried,"affectedShares")),string_items(prop(carried,"unchecked")),multi=string_items(prop(carried,"multi")))?
+  Ok(base_codec::json_obj([("results",base_codec::json_arr(self.execute(w,world,ops)))]))
+}
+
+// The tool answered, or a card's agent told what its change came to: where each station's part failed, by name.
+fn LabelShareJob::finish(self : LabelShareJob, r : Result[String,String]) -> Unit {
+  if self.action != "run" { self.answer_tool(r); return }
+  let text = match r {
+    Ok(v) => {
+      let (failed,all) = lbl_failed(match base_codec::json_parse(v) { Ok(j) => values(prop(j,"results")); Err(_) => [] })
+      if failed.length() == 0 { "The labels and shares change confirmed on your card was made: " + v }
+      else if failed.length() >= all { "The labels and shares change confirmed on your card was not made on any station (" + failed.join(", ") + "): " + v }
+      else { "The labels and shares change confirmed on your card was made only in part: it failed on " + failed.join(", ") + ". Read the labels and shares again before you propose the rest: " + v }
+    }
+    Err(e) => "The labels and shares change confirmed on your card was not made: " + e
+  }
+  let said = LabelShareSaid::{kind:"told",session:self.session,ws:self.ws,rid:self.rid,done:None,text:text,ops:"",by:self.by}
+  if self.here.box.send(Request::LabelShare(said)) { wake() }
+}
+
+// The stations (by name) whose part of a change failed, wholly or in part, of how many were asked.
+fn lbl_failed(results : Array[base_codec::Json]) -> (Array[String],Int) {
+  let failed : Array[String] = []
+  for r in results {
+    let name = if field(r,"name") != "" { field(r,"name") } else { field(r,"station") }
+    let mut bad = field(r,"error") != ""
+    let res = prop(r,"result")
+    if prop(prop(res,"station"),"ok") is Bool(false) { bad = true }
+    for key in ["profiles","shares"] { for x in values(prop(res,key)) { if prop(prop(x,"result"),"ok") is Bool(false) { bad = true } } }
+    if bad && !failed.contains(name) { failed.push(name) }
+  }
+  (failed,results.length())
+}
+
+// The roster's full stations, each asked what it and its accounts say (this one read here).
+fn LabelShareJob::gather(self : LabelShareJob, w : World) -> Result[LblWorld,String] {
+  let world = LblWorld::{said:[],names:Map::new(),full:[],profiles:[],unreachable:[],multi:[]}
+  let plane = match self.here.plane { Some(p) => p; None => return Err("the station mesh is not running") }
+  let deadline = clock_monotonic_us() / 1000L + LBL_ASK_MS
+  let left = fn() -> Int64 { deadline - clock_monotonic_us() / 1000L }
+  let q = host_mesh::ReplyQueue::new()
+  if !plane.input.try_send(host_mesh::PlaneMessage::Roster(Some(self.ws),host_mesh::Reply::{queue:q,token:-1L,wake:0L})) { return Err("station mesh busy") }
+  let roster = match q.recv_until(self.here.stop,left()) {
+    host_runtime::Waited::Got(r) => match r.result { Ok(a) => a.json(); Err(e) => return Err("the workspace's stations could not be listed: " + e) }
+    _ => return Err("the workspace's stations could not be listed in time")
+  }
+  for id in full_station_ids(roster) { world.full.push(id) }
+  for row in values(match base_codec::json_parse(self.stations) { Ok(j) => j; Err(_) => base_codec::json_null() }) {
+    let id = field(row,"id")
+    if id == "" || !world.full.contains(id) { continue }
+    world.said.push((id,lbl_said(row)))
+    if field(row,"name") != "" { world.names.set(id,field(row,"name")) }
+  }
+  for x in values(prop(roster,"stations")) { if field(x,"name") != "" && !world.names.contains(field(x,"id")) { world.names.set(field(x,"id"),field(x,"name")) } }
+  let here = lbl_read_here(base_codec::json_obj(read_config_obj(w,self.here.data)),self.station,self.ws,self.home,multi=lbl_multi_workspace(self.here.data))
+  self.take_read(world,here)
+  let request = base_codec::json_stringify(base_codec::json_obj([("method",base_codec::json_str("sched.labels")),("workspace",base_codec::json_str(self.ws)),("op",base_codec::json_str("read"))]))
+  let asked : Map[Int64,String] = Map::new()
+  for i in 0..<world.full.length() {
+    let peer = world.full[i]
+    if peer == self.station { continue }
+    if plane.input.try_send(host_mesh::PlaneMessage::Ask(Some(self.ws),peer,request,None,false,host_mesh::Reply::{queue:q,token:i.to_int64(),wake:0L})) { asked.set(i.to_int64(),peer) } else { world.unreachable.push(peer) }
+  }
+  let mut n = asked.length()
+  while n > 0 {
+    match q.recv_until(self.here.stop,left()) {
+      host_runtime::Waited::Got(r) => {
+        let peer = match asked.get(r.token) { Some(p) => p; None => continue }
+        let _ = asked.remove(r.token)
+        n -= 1
+        match r.result { Ok(a) if field(a.json(),"station") == peer => self.take_read(world,a.json()); _ => world.unreachable.push(peer) }
+      }
+      _ => break
+    }
+  }
+  for k in asked.keys() { match asked.get(k) { Some(p) => world.unreachable.push(p); None => () } }
+  Ok(world)
+}
+
+fn LabelShareJob::take_read(self : LabelShareJob, world : LblWorld, read : base_codec::Json) -> Unit {
+  let id = field(read,"station")
+  world.set_said(id,prop(read,"scheduling"))
+  if prop(read,"multiWorkspace") is Bool(true) && !world.multi.contains(id) { world.multi.push(id) }
+  for p in values(prop(read,"profiles")) { if field(p,"station") == id { world.profiles.push(p) } }
+}
+
+// `profile_labels_read`: the stations with their labels and egress group, the accounts with who each is lent to now.
+fn LabelShareJob::read(self : LabelShareJob, world : LblWorld, only : String) -> base_codec::Json {
+  let stations : Array[base_codec::Json] = []
+  for kv in world.said {
+    if only != "" && kv.0 != only { continue }
+    let row : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(kv.0))]
+    match world.names.get(kv.0) { Some(n) => row.push(("name",base_codec::json_str(n))); None => () }
+    match prop(kv.1,"labels") { Null => (); l => row.push(("labels",l)) }
+    match prop(kv.1,"egressGroup") { Null => (); g => row.push(("egressGroup",g)) }
+    stations.push(base_codec::json_obj(row))
+  }
+  let profiles : Array[base_codec::Json] = []
+  for p in world.profiles {
+    if only != "" && field(p,"station") != only { continue }
+    let f = match p { Obj(fs) => fs.copy(); _ => [] }
+    let share = prop(p,"share")
+    if !(share is Null) {
+      f.push(("matchedStations",strs_json(lbl_lent_to(share,field(p,"station"),world.said))))
+      // (only stations of this workspace are named to the agent; world.profiles keeps the host's own list for judging)
+      match prop(share,"allow") {
+        Arr(_) => {
+          let kept : Array[String] = []
+          for st in string_items(prop(share,"allow")) { if world.full.contains(st) { kept.push(st) } }
+          let sf = match share { Obj(sfs) => sfs.copy(); _ => [] }
+          base_codec::json_obj_set(sf,"allow",strs_json(kept))
+          base_codec::json_obj_set(f,"share",base_codec::json_obj(sf))
+        }
+        _ => ()
+      }
+    }
+    profiles.push(base_codec::json_obj(f))
+  }
+  base_codec::json_obj([("stations",base_codec::json_arr(stations)),("profiles",base_codec::json_arr(profiles)),("unreachable",strs_json(world.unreachable))])
+}
+
+// The items of a batch argument, checked: at most `LBL_MOST`, each naming a full station of the workspace.
+fn lbl_items(world : LblWorld, args : base_codec::Json, key : String) -> Result[Array[base_codec::Json],String] {
+  let items = match prop(args,key) { Arr(xs) => xs; Obj(_) => [prop(args,key)]; _ => return Err(key + " is a list of changes") }
+  if items.length() == 0 { return Err(key + " names no change") }
+  if items.length() > LBL_MOST { return Err("at most " + LBL_MOST.to_string() + " changes at once") }
+  for it in items {
+    if !world.full.contains(field(it,"station")) { return Err("station " + field(it,"station") + " is no full station of this workspace (scheduling_policy read lists them)") }
+    if world.unreachable.contains(field(it,"station")) { return Err("station " + field(it,"station") + " did not answer: nothing was changed, try again") }
+  }
+  Ok(items)
+}
+
+// The changes of a batch put together by station (`ops`: `[{station, set?, profiles?, shares?}]`).
+fn lbl_op(ops : Array[base_codec::Json], station : String) -> Array[(String,base_codec::Json)] {
+  for o in ops { if field(o,"station") == station { match o { Obj(f) => return f; _ => () } } }
+  let f : Array[(String,base_codec::Json)] = [("station",base_codec::json_str(station))]
+  ops.push(base_codec::json_obj(f))
+  match ops[ops.length() - 1] { Obj(g) => g; _ => f }
+}
+
+fn lbl_push(o : Array[(String,base_codec::Json)], key : String, v : base_codec::Json) -> Unit {
+  match base_codec::json_obj_get(o,key) {
+    Some(Arr(xs)) => xs.push(v)
+    _ => base_codec::json_obj_set(o,key,base_codec::json_arr([v]))
+  }
+}
+
+// `station_set` judged: each station's labels (a patch) and egress group put by station (`ops`, each with what they
+// were judged by, `expect`, which the station holds them to), the shares it changes (`affected`), and whether it waits
+// for a card: where it lends a shared account to a station it was not lent to, where a full station did not answer,
+// whose shared accounts (and what a selector of theirs would read) are unknown, or where a station changed is in
+// another workspace too, whose shares this workspace's stations cannot judge.
+fn lbl_station_plan(world : LblWorld, args : base_codec::Json) -> Result[(Array[base_codec::Json],Array[base_codec::Json],Bool),String] {
+  let items = lbl_items(world,args,"items")?
+  let after : Array[(String,base_codec::Json)] = world.said.copy()
+  let ops : Array[base_codec::Json] = []
+  let seen : Array[String] = []
+  for it in items {
+    let id = field(it,"station")
+    if seen.contains(id) { return Err("station " + id + " is named twice: give its change once") }
+    seen.push(id)
+    let set : Array[(String,base_codec::Json)] = []
+    match prop(it,"labels") { Null => (); l => set.push(("labels",l)) }
+    match prop(it,"egressGroup") { Null => (); g => set.push(("egressGroup",g)) }
+    if set.length() == 0 { return Err("station " + id + ": give labels or egressGroup") }
+    let now = lbl_station_patched(world.said_of(id),base_codec::json_obj(set))?
+    for i in 0..<after.length() { if after[i].0 == id { after[i] = (id,lbl_said(now)) } }
+    let op = lbl_op(ops,id)
+    base_codec::json_obj_set(op,"set",base_codec::json_obj(set))
+    base_codec::json_obj_set(op,"expect",world.said_of(id))
+  }
+  let (affected,widened) = lbl_affected(world.profiles,world.said,after)
+  Ok((ops,affected,widened || world.unreachable.length() > 0 || lbl_multi_of(world,ops).length() > 0))
+}
+
+// The stations a change names that are in another workspace too.
+fn lbl_multi_of(world : LblWorld, ops : Array[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  for o in ops { if (!(prop(o,"set") is Null) || !(prop(o,"shares") is Null)) && world.multi.contains(field(o,"station")) { out.push(field(o,"station")) } }
+  out
+}
+
+// `station_set`: made at once where `lbl_station_plan` says no card is needed, else put on one. Says which shares it
+// changes (`affectedShares`).
+fn LabelShareJob::station_set(self : LabelShareJob, w : World, world : LblWorld, args : base_codec::Json) -> Result[base_codec::Json,String] {
+  let (ops,affected,card) = lbl_station_plan(world,args)?
+  if card {
+    if self.no_card != "" { return Err(self.no_card + ": nothing was changed") }
+    return self.card(w,world,ops,affected,[],unchecked=world.unreachable)
+  }
+  Ok(base_codec::json_obj([("status",base_codec::json_str("done")),("results",base_codec::json_arr(self.execute(w,world,ops))),("affectedShares",base_codec::json_arr(affected))]))
+}
+
+// `profile_labels_set`: accounts' labels (a patch each), made at once: no share reads them.
+fn LabelShareJob::profile_labels_set(self : LabelShareJob, w : World, world : LblWorld, args : base_codec::Json) -> Result[base_codec::Json,String] {
+  let items = lbl_items(world,args,"items")?
+  let ops : Array[base_codec::Json] = []
+  let seen : Array[String] = []
+  for it in items {
+    let id = field(it,"profile")
+    if seen.contains(field(it,"station") + "\n" + id) { return Err("account " + id + " of station " + field(it,"station") + " is named twice: give its change once") }
+    seen.push(field(it,"station") + "\n" + id)
+    let p = match world.profile(field(it,"station"),id) { Some(p) => p; None => return Err("no account " + id + " of station " + field(it,"station") + " serves this workspace") }
+    let _ = lbl_patched(prop(p,"labels"),prop(it,"labels"),"labels")?
+    lbl_push(lbl_op(ops,field(it,"station")),"profiles",base_codec::json_obj([("id",base_codec::json_str(id)),("labels",prop(it,"labels"))]))
+  }
+  Ok(base_codec::json_obj([("status",base_codec::json_str("done")),("results",base_codec::json_arr(self.execute(w,world,ops)))]))
+}
+
+// What a share becomes with `body` (as share_serve.pion `share_profile` reads it), null where it is turned off. Its
+// `allow` is what `body` gives, never what it had: `share_profile` writes an `allow` not given as null, every station.
+fn lbl_share_after(cur : base_codec::Json, body : base_codec::Json) -> base_codec::Json {
+  if prop(body,"on") is Bool(false) { return base_codec::json_null() }
+  let given = match body { Obj(f) => f; _ => [] }
+  let selector = match base_codec::json_obj_get(given,"selector") {
+    Some(s) => s
+    None => if prop(body,"allowAuto") is Bool(true) { host_upkeep::whitelist_selector() } else { prop(cur,"selector") }
+  }
+  let allow = if !(selector is Null) { base_codec::json_null() } else { match base_codec::json_obj_get(given,"allow") { Some(a) => a; None => base_codec::json_null() } }
+  let out : Array[(String,base_codec::Json)] = [("allow",allow)]
+  if !(selector is Null) { out.push(("selector",selector)) }
+  base_codec::json_obj(out)
+}
+
+// Whether changing a share from `cur` (null: not shared) to `after` (null: off) may lend it to a station it was not
+// lent to: turned on, a selector given or changed, every station (`allow` null, which names those to come too), or
+// a station it was not lent to now.
+fn lbl_share_widens(cur : base_codec::Json, after : base_codec::Json, host : String, said : Array[(String,base_codec::Json)]) -> Bool {
+  if after is Null { return false }
+  if cur is Null { return true }
+  if base_codec::json_stringify(prop(cur,"selector")) != base_codec::json_stringify(prop(after,"selector")) { return true }
+  if prop(cur,"allowAuto") is Bool(true) { return true }
+  if prop(after,"selector") is Null && prop(after,"allow") is Null && !(prop(cur,"allow") is Null) { return true }
+  // (a station named that was not, whether or not it answered now: one offline, not yet joined or of another
+  // workspace is lent to as it comes)
+  match (prop(cur,"allow"),prop(after,"allow")) {
+    (Arr(_),Arr(_)) if prop(after,"selector") is Null => {
+      let had = string_items(prop(cur,"allow"))
+      for x in string_items(prop(after,"allow")) { if x != host && !had.contains(x) { return true } }
+    }
+    _ => ()
+  }
+  lbl_widens(lbl_lent_to(cur,host,said),lbl_lent_to(after,host,said))
+}
+
+// A `share_set` item's body for the share actor (`POST /admin-api/profiles/:id/share`'s), checked against the share it
+// changes (`cur`): `allow` null (every station, those to come too) or a list of station ids, never anything read as
+// every station; a list given to an account with a selector only with `selector: null`, the selector being its rule;
+// never a list beside a selector given, which would replace it.
+fn lbl_share_body(cur : base_codec::Json, it : base_codec::Json) -> Result[base_codec::Json,String] {
+  let id = field(it,"profile")
+  let body : Array[(String,base_codec::Json)] = [("on",base_codec::json_bool(!(prop(it,"on") is Bool(false))))]
+  let given = match it { Obj(f) => f; _ => [] }
+  let selector = base_codec::json_obj_get(given,"selector")
+  match selector {
+    Some(Null) => body.push(("selector",base_codec::json_null()))
+    Some(s) => { match host_upkeep::selector_problem(s) { Some(e) => return Err(id + ": " + e); None => () }; body.push(("selector",s)) }
+    None => ()
+  }
+  match base_codec::json_obj_get(given,"allow") {
+    Some(a) => {
+      match host_upkeep::share_allow_problem(a) { Some(e) => return Err(id + ": " + e); None => () }
+      match selector {
+        Some(Null) => ()
+        Some(_) => return Err(id + ": give selector or allow, not both: a selector replaces the list")
+        None => if !(prop(cur,"selector") is Null) { return Err(id + ": it is shared by a selector, which stands over a list: give selector: null with allow to share it by the list") }
+      }
+      body.push(("allow",a))
+    }
+    // (turned on with no list and no selector of its own: written as every station, so said outright or refused)
+    None => match selector {
+      _ if prop(it,"on") is Bool(false) => ()
+      Some(Obj(_)) => ()
+      _ => return Err(id + ": give allow (null: every station, those to come too; or a list of station ids) or a selector: nothing is shared with every station unless allow: null says so")
+    }
+  }
+  Ok(base_codec::json_obj(body))
+}
+
+// The rule a share would follow, said on its card where its list alone does not say it: its selector, or every station.
+fn lbl_share_rule(after : base_codec::Json) -> Array[(String,base_codec::Json)] {
+  if after is Null { return [] }
+  match prop(after,"selector") {
+    Null => if prop(after,"allow") is Null { [("every",base_codec::json_bool(true))] } else { [] }
+    s => [("selector",s)]
+  }
+}
+
+// `share_set` judged: shares turned off or narrowed to make at once (`now`), those turned on or that may lend an account
+// to a station it was not lent to for a card (`card`), each of those with whom it is lent to now and would be.
+fn lbl_share_plan(world : LblWorld, args : base_codec::Json) -> Result[(Array[base_codec::Json],Array[base_codec::Json],Array[base_codec::Json]),String] {
+  let items = lbl_items(world,args,"items")?
+  let now_ops : Array[base_codec::Json] = []
+  let card_ops : Array[base_codec::Json] = []
+  let affected : Array[base_codec::Json] = []
+  let seen : Array[String] = []
+  for it in items {
+    let host = field(it,"station")
+    let id = field(it,"profile")
+    if seen.contains(host + "\n" + id) { return Err("account " + id + " of station " + host + " is named twice: give its change once") }
+    seen.push(host + "\n" + id)
+    let p = match world.profile(host,id) { Some(p) => p; None => return Err("no account " + id + " of station " + host + " serves this workspace") }
+    let cur = prop(p,"share")
+    let body = lbl_share_body(cur,it)?
+    match prop(body, "allow") {
+      Arr(_) => {
+        for st in string_items(prop(body, "allow")) {
+          if !world.full.contains(st) {
+            return Err(id + ": station " + st + " is no full station of this workspace (scheduling_policy read lists them)")
+          }
+        }
+      }
+      _ => ()
+    }
+    let after = lbl_share_after(cur,body)
+    let was = lbl_lent_to(cur,host,world.said)
+    let will = lbl_lent_to(after,host,world.said)
+    let change : Array[(String,base_codec::Json)] = [("station",base_codec::json_str(host)),("profile",base_codec::json_str(id)),("name",base_codec::json_str(field(p,"name"))),("before",strs_json(was)),("after",strs_json(will))]
+    for kv in lbl_share_rule(after) { change.push(kv) }
+    // (a list is scoped to this workspace's stations via `among`, so narrowing never drops another workspace's)
+    let send_body = match prop(body,"allow") {
+      Arr(_) => {
+        let f = match body { Obj(fs) => fs.copy(); _ => [] }
+        base_codec::json_obj_set(f,"among",strs_json(world.full))
+        base_codec::json_obj(f)
+      }
+      _ => body
+    }
+    let op = base_codec::json_obj([("profile",base_codec::json_str(id)),("body",send_body)])
+    let multi_wide = world.multi.contains(host) && !(prop(body,"allow") is Arr(_))
+    if lbl_share_widens(cur,after,host,world.said) || multi_wide { affected.push(base_codec::json_obj(change)); lbl_push(lbl_op(card_ops,host),"shares",op) } else { lbl_push(lbl_op(now_ops,host),"shares",op) }
+  }
+  Ok((now_ops,card_ops,affected))
+}
+
+// `share_set`: shares turned off or narrowed are changed at once; those turned on or that may lend an account to a
+// station it was not lent to go on a card.
+fn LabelShareJob::share_set(self : LabelShareJob, w : World, world : LblWorld, args : base_codec::Json) -> Result[base_codec::Json,String] {
+  let (now_ops,card_ops,affected) = lbl_share_plan(world,args)?
+  if card_ops.length() > 0 && self.no_card != "" { return Err(self.no_card + ": nothing was changed") }
+  let done = self.execute(w,world,now_ops)
+  if card_ops.length() == 0 { return Ok(base_codec::json_obj([("status",base_codec::json_str("done")),("results",base_codec::json_arr(done))])) }
+  self.card(w,world,card_ops,affected,done,unchecked=world.unreachable)
+}
+
+// A change that lends an account to a station it was not lent to, carried to the actor for its card (posted there,
+// where the store is written): the tool answered once it is.
+fn LabelShareJob::card(self : LabelShareJob, w : World, world : LblWorld, ops : Array[base_codec::Json], affected : Array[base_codec::Json], done : Array[base_codec::Json], unchecked~ : Array[String] = []) -> Result[base_codec::Json,String] {
+  let text = lbl_card_text(host_upkeep::config_lang(w,self.here.data),world,ops,affected,unchecked=unchecked,multi=lbl_multi_of(world,ops))
+  let carried = base_codec::json_obj([("ops",base_codec::json_arr(ops)),("affectedShares",base_codec::json_arr(affected)),("done",base_codec::json_arr(done)),("unchecked",strs_json(unchecked)),("multi",strs_json(lbl_multi_of(world,ops)))])
+  let said = LabelShareSaid::{kind:"card",session:self.session,ws:self.ws,rid:self.rid,done:self.done,text:text,ops:base_codec::json_stringify(carried),by:self.by}
+  if self.here.box.send(Request::LabelShare(said)) { wake(); Err(LBL_CARRIED) } else { Err("station stopping") }
+}
+
+// A confirmed card's `ops` judged again over the stations as they are now: refused where a station not heard from then
+// (`unchecked`) or named by the change does not answer, or where it lends a shared account to a station its card did not
+// show it lent to (`approved`, the card's accounts with whom each would be lent to) or by a rule it did not show; else
+// the `ops` with what each station's labels are now (`expect`), which it holds them to.
+fn lbl_run_plan(world : LblWorld, ops : Array[base_codec::Json], approved : Array[base_codec::Json], unchecked : Array[String], multi~ : Array[String] = []) -> Result[Array[base_codec::Json],String] {
+  let name = fn(id : String) -> String { world.names.get(id).unwrap_or(id) }
+  // (a station changed that joined another workspace since: its card did not say so)
+  for m in lbl_multi_of(world,ops) { if !multi.contains(m) { return Err("station " + name(m) + " is in another workspace too now, which its card did not say: nothing was changed; propose it again") } }
+  for u in world.unreachable { if !unchecked.contains(u) { return Err("station " + name(u) + " did not answer, so what the change lends now could not be judged: nothing was changed; propose it again") } }
+  let after : Array[(String,base_codec::Json)] = world.said.copy()
+  let fresh : Array[base_codec::Json] = []
+  for o in ops {
+    let station = field(o,"station")
+    if world.unreachable.contains(station) || !world.full.contains(station) { return Err("station " + name(station) + " did not answer: nothing was changed; propose it again") }
+    let f = match o { Obj(fs) => fs.copy(); _ => [] }
+    match prop(o,"set") {
+      Null => ()
+      set => {
+        let now = lbl_station_patched(world.said_of(station),set)?
+        for i in 0..<after.length() { if after[i].0 == station { after[i] = (station,lbl_said(now)) } }
+        base_codec::json_obj_set(f,"expect",world.said_of(station))
+      }
+    }
+    fresh.push(base_codec::json_obj(f))
+  }
+  let refused = fn(p : base_codec::Json, why : String) -> Result[Array[base_codec::Json],String] {
+    Err("account " + (if field(p,"name") != "" { field(p,"name") } else { field(p,"id") }) + " of station " + name(field(p,"station")) + " " + why + ": the stations or shares changed since the card was posted, so nothing was changed; read them again and propose anew")
+  }
+  for p in world.profiles {
+    let host = field(p,"station")
+    let id = field(p,"id")
+    let cur = prop(p,"share")
+    let mut next = cur
+    let mut changed = false
+    for o in ops {
+      if field(o,"station") != host { continue }
+      for op in values(prop(o,"shares")) { if field(op,"profile") == id { next = lbl_share_after(cur,prop(op,"body")); changed = true } }
+    }
+    let mut grant : Option[base_codec::Json] = None
+    for a in approved { if field(a,"station") == host && field(a,"profile") == id { grant = Some(a) } }
+    let shown = match grant { Some(a) => string_items(prop(a,"after")); None => [] }
+    let was = lbl_lent_to(cur,host,world.said)
+    for st in lbl_lent_to(next,host,after) { if !was.contains(st) && !shown.contains(st) { return refused(p,"would be lent to " + name(st) + ", which its card did not show") } }
+    if changed {
+      match grant {
+        None => if lbl_share_widens(cur,next,host,world.said) { return refused(p,"would be shared more widely than its card showed") }
+        Some(a) => {
+          let rule = base_codec::json_obj(lbl_share_rule(next))
+          let every = prop(rule,"every") is Bool(true)
+          if every != (prop(a,"every") is Bool(true)) || base_codec::json_stringify(prop(rule,"selector")) != base_codec::json_stringify(prop(a,"selector")) { return refused(p,"would follow another rule than its card showed") }
+        }
+      }
+    }
+  }
+  Ok(fresh)
+}
+
+// (not an error: the actor answers the tool)
+let LBL_CARRIED : String = "(carried to a card)"
+
+// Each station's part of `ops` made by that station: this one here, another asked (`sched.labels` `apply`).
+fn LabelShareJob::execute(self : LabelShareJob, w : World, world : LblWorld, ops : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let plane = self.here.plane
+  for o in ops {
+    let station = field(o,"station")
+    let r = if station == self.station { Ok(self.here.apply(w,o,self.by,self.ws,self.home)) } else {
+      match plane {
+        None => Err("the station mesh is not running")
+        Some(p) => {
+          let q = host_mesh::ReplyQueue::new()
+          let request = base_codec::json_stringify(base_codec::json_obj([("method",base_codec::json_str("sched.labels")),("workspace",base_codec::json_str(self.ws)),("op",base_codec::json_str("apply")),("ops",o),("by",base_codec::json_str(self.by))]))
+          if !p.input.try_send(host_mesh::PlaneMessage::Ask(Some(self.ws),station,request,None,false,host_mesh::Reply::{queue:q,token:0L,wake:0L})) { Err("station mesh busy") } else {
+            match q.recv_until(self.here.stop,LBL_ASK_MS + LBL_SHARE_WAIT_MS) {
+              host_runtime::Waited::Got(r) => match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(e) }
+              _ => Err("that station did not answer in time: the change may have been made")
+            }
+          }
+        }
+      }
+    }
+    let name = world.names.get(station).unwrap_or(station)
+    out.push(match r {
+      Ok(v) => base_codec::json_obj([("station",base_codec::json_str(station)),("name",base_codec::json_str(name)),("result",v)])
+      Err(e) => base_codec::json_obj([("station",base_codec::json_str(station)),("name",base_codec::json_str(name)),("error",base_codec::json_str(e))])
+    })
+  }
+  out
+}
+
+// Another full station's `sched.labels` (its roster checked on the actor): what this station and its accounts say,
+// or its part of a change made.
+pub struct LabelSharePeerJob {
+  here : LblHere
+  req : host_mesh::PeerRequest
+  request : String
+  station : String
+  home : String
+}
+
+fn LabelSharePeerJob::run(self : LabelSharePeerJob, w : World) -> Unit {
+  let request = match base_codec::json_parse(self.request) { Ok(j) => j; Err(_) => { self.req.answer(Err("invalid request")); return } }
+  match field(request,"op") {
+    "read" => self.req.answer(Ok(host_mesh::PeerAnswer::of(lbl_read_here(base_codec::json_obj(read_config_obj(w,self.here.data)),self.station,self.req.workspace,self.home,multi=lbl_multi_workspace(self.here.data)),None)))
+    "apply" => self.req.answer(Ok(host_mesh::PeerAnswer::of(self.here.apply(w,prop(request,"ops"),field(request,"by"),self.req.workspace,self.home),None)))
+    _ => self.req.answer(Err("sched.labels: op is read or apply"))
+  }
+}
+
+// What a change made on this station tells, from the actor's handles.
+fn Remoting::lbl_here(self : Remoting, owner : TurnOwner, pool : WaitPool) -> LblHere {
+  LblHere::{data:owner.data,plane:self.plane,share:owner.borrow.share,box:owner.box,stop:pool.stop_tok}
+}
+
+fn Remoting::lbl_job(self : Remoting, w : World, owner : TurnOwner, pool : WaitPool, session : String, ws : String, action : String, args : String, stations : String, ops : String, by : String, rid : String, done : Option[host_http::Pending], no_card~ : String = "") -> LabelShareJob {
+  LabelShareJob::{
+    here:self.lbl_here(owner,pool),ws:ws,station:sched_here(owner.data).0,home:home_workspace(w,owner.data).unwrap_or(""),session:session,
+    action:action,args:args,stations:stations,ops:ops,by:by,rid:rid,done:done,no_card:no_card,
+  }
+}
+
+// The most changes of one workspace waiting behind the one under way.
+let LBL_QUEUED_MOST : Int = 16
+
+// A job on the wait pool: a read at once, a change after the one of its workspace under way (`lbl_queue`), the actor's
+// alone. False: not taken (the pool or the queue full).
+fn Remoting::lbl_submit(self : Remoting, pool : WaitPool, job : LabelShareJob) -> Bool {
+  if job.action == "profile_labels_read" { return pool.submit(LabelShareRun(job)) }
+  match self.lbl_queue.get(job.ws) {
+    Some(waiting) => { if waiting.length() >= LBL_QUEUED_MOST { return false }; waiting.push(job); true }
+    None => {
+      self.lbl_queue.set(job.ws,[])
+      if pool.submit(LabelShareRun(job)) { true } else { let _ = self.lbl_queue.remove(job.ws); false }
+    }
+  }
+}
+
+// A change of workspace `ws` ended: the next waiting begun, or the queue let go.
+fn Remoting::label_share_free(self : Remoting, owner : TurnOwner, pool : WaitPool, ws : String) -> Unit {
+  let waiting = match self.lbl_queue.get(ws) { Some(q) => q; None => return }
+  while waiting.length() > 0 {
+    let job = waiting.remove(0)
+    if pool.submit(LabelShareRun(job)) { return }
+    lbl_refused_busy(self.db,owner,job)
+  }
+  let _ = self.lbl_queue.remove(ws)
+}
+
+// A job not taken: its tool answered, or a card's agent told, that nothing was made.
+fn lbl_refused_busy(db : sql_db::Db, owner : TurnOwner, job : LabelShareJob) -> Unit {
+  match job.done {
+    Some(d) => answer(job.rid,Err("the station is busy; ask again shortly"),d)
+    None => { let _ = tell_agent(db,owner,job.session,"The labels and shares change confirmed on your card was not made: the station is busy. Propose it again.") }
+  }
+}
+
+// `scheduling_policy`'s labels and shares (`station_set`, `profile_labels_read`, `profile_labels_set`, `share_set`):
+// the stations as the directory says them, then the rest on the wait pool. Why no card would reach people here is read
+// now and held to only where a change needs one, before any of it is made.
+fn Remoting::label_share_tool(self : Remoting, w : World, owner : TurnOwner, pool : WaitPool, session : String, ws : String, action : String, args : base_codec::Json, rid : String, done : host_http::Pending) -> Unit {
+  let no_card = match sched_unposted(self.db,session) { Some(why) => why; None => match sched_unconfirmable(owner.data) { Some(why) => why; None => "" } }
+  let by = "an agent (" + session + ")"
+  self.station_directory(Some(ws),fn(rows : Result[Array[base_codec::Json],String]) -> Unit {
+    let rs = match rows { Ok(rs) => rs; Err(e) => { answer(rid,Err("the workspace's stations could not be listed: " + e + ". Nothing was changed: try again"),done); return } }
+    let stations = base_codec::json_stringify(base_codec::json_arr(sched_stations_said(sched_live_input(w,self.db,owner,ws,rs))))
+    let job = self.lbl_job(w,owner,pool,session,ws,action,base_codec::json_stringify(args),stations,"",by,rid,Some(done),no_card~)
+    if !self.lbl_submit(pool,job) { answer(rid,Err("the station is busy; ask again shortly"),done) }
+  })
+}
+
+// A confirmed card's change, made on the wait pool.
+fn Remoting::label_share_run(self : Remoting, owner : TurnOwner, pool : WaitPool, s : LabelShareSaid) -> Unit {
+  let w = self.world()
+  let job = self.lbl_job(w,owner,pool,s.session,s.ws,"run","{}","[]",s.ops,s.by,"",None)
+  if !self.lbl_submit(pool,job) { lbl_refused_busy(self.db,owner,job) }
+}
+
+// Another station's `sched.labels`: answered only to a full station of the workspace it was asked in, on the wait pool.
+fn Remoting::label_share_heard(self : Remoting, owner : TurnOwner, pool : WaitPool, req : host_mesh::PeerRequest, request : base_codec::Json) -> Unit {
+  let ws = req.workspace
+  if ws == "" || field(request,"workspace") != ws { req.answer_from_actor(Err("sched.labels: asked in another workspace")); return }
+  let plane = match self.plane { Some(p) => p; None => { req.answer_from_actor(Err("station mesh stopped")); return } }
+  let w = self.world()
+  let _ = plane.try_roster_to(Some(ws),self.pending(fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
+    let roster = match r { Ok(a) => a.json(); Err(e) => { req.answer_from_actor(Err(e)); return } }
+    if !full_station_ids(roster).contains(req.peer) { req.answer_from_actor(Err("sched.labels: not a full station of this workspace")); return }
+    let job = LabelSharePeerJob::{here:self.lbl_here(owner,pool),req:req,request:base_codec::json_stringify(request),station:sched_here(owner.data).0,home:home_workspace(w,owner.data).unwrap_or("")}
+    if !pool.submit(LabelSharePeer(job)) { job.req.answer_from_actor(Err("station busy")) }
+  }))
+}

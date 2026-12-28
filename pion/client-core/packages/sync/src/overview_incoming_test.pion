@@ -1,0 +1,190 @@
+import "base_codec"
+import "effect"
+import "outbox"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn incoming_check(raw : String) -> Unit {
+  let fs = ots_obj(raw)
+  let (text, fields, index, profiles) = serialize_overview_fields(fs, None, None, raw=Some(raw))
+  let expected = base_codec::json_stringify(base_codec::Json::Obj(fs))
+  ots_must(text == expected, raw)
+  if raw == expected { ots_must(physical_equal(text, raw), "canonical source reused") }
+  ots_must(fields.length() == fs.length() && index.length() == fs.length(), "field count")
+  for i in 0..<fs.length() {
+    let (k,v) = fs[i]
+    let f = fields[i]
+    ots_must(index.get(k) == Some(i) && f.key == k && f.key_text == base_codec::json_stringify(base_codec::json_str(k)), "key")
+    ots_must(physical_equal(v, f.value) && f.text == base_codec::json_stringify(v), "field")
+    match v {
+      base_codec::Json::Arr(ps) if k == "profiles" => {
+        let items = match profiles { Some(xs) => xs; None => panic("missing profiles") }
+        ots_must(items.length() == ps.length(), "profile count")
+        for j in 0..<ps.length() {
+          ots_must(physical_equal(ps[j], items[j].value) && items[j].id == j_opt_str(ps[j], "id") && items[j].text == base_codec::json_stringify(ps[j]), "profile")
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
+test "incoming overview: exact compact text, numbers, escapes, duplicate keys and profile slices" {
+  for t in [
+    "0", "-0", "-1", "1.0", "1e5", "-2E-3", "0.000001", "999999999999999", "-9007199254740991",
+    "9007199254740992", "-9223372036854775808", "18446744073709551615", "null", "false", "true",
+    "\"雪🌲\"", "\"\\\"\\\\\\/\"", "\"\\u001f\"", "\"\\u001F\"", "\"\\u0041\"", "\"\\n\\t\\b\\r\\f\"",
+    "[]", "{}", "{\"a\":1,\"a\":2}", "[{\"key\":0,\"\\u006bey\":3}]", "[ 1 , 2 ]",
+  ] {
+    incoming_check("{\"v\":" + t + ",\"profiles\":[{\"id\":\"p\",\"v\":" + t + "},null]}")
+  }
+  for i in 0..<32 {
+    let byte = StringBuilder::new()
+    byte.write_byte(i as Byte)
+    incoming_check("{\"v\":" + base_codec::json_stringify(base_codec::json_str(byte.to_string())) + "}")
+  }
+  for raw in ["{}", "{\"profiles\":[]}", "{\"a\":0,\"b\":1,\"a\":2}", " { \"b\": 2, \"a\": 1 } ", "{\"\\u0061\":1}", "{\"profiles\":[1],\"v\":\"\\u0041\"}"] {
+    incoming_check(raw)
+  }
+  let fs = ots_obj("{\"a\":1,\"b\":2}")
+  ots_must(ots_slice_canonical("{\"b\":2,\"a\":1}", fs).is_none(), "order")
+  ots_must(ots_slice_canonical("{\"a\":1,\"b\":2}x", fs).is_none(), "tail")
+}
+
+test "incoming overview: share only complete values, parse profile insertions and removals, reject bad boundaries" {
+  let raw = "{\"a\":1,\"profiles\":[{\"id\":\"a\"},{\"id\":\"b\"}]}"
+  let prev = ots_obj(raw)
+  let (_, fields, index, profiles) = serialize_overview_fields(prev, None, None)
+  let k = OverviewJsonKept::{ db_id: 0, gen: 0L, fields, index, profiles }
+  for t in [raw, "{\"a\":2,\"profiles\":[{\"id\":\"a\"}]}", "{\"a\":1,\"profiles\":[{\"id\":\"a\"},null,3]}", "{\"a\":1,\"profiles\":[]}"] {
+    let next = match ots_read_fields(t,prev,k) { Some(base_codec::Json::Obj(xs)) => xs; _ => panic("not sliced") }
+    ots_must(!physical_equal(next,prev) && json_exact_eq(base_codec::Json::Obj(next),ots_parse_test(t)), "new outer array")
+    match (prev[1].1,next[1].1) {
+      (base_codec::Json::Arr(ps),base_codec::Json::Arr(qs)) => {
+        if qs.length() > 0 { ots_must(physical_equal(ps[0],qs[0]), "first borrowed") }
+        if t != raw { ots_must(!physical_equal(ps,qs), "new list") }
+      }
+      _ => panic("profiles")
+    }
+    next[0] = ("a",base_codec::json_int(77))
+    ots_must(base_codec::json_stringify(base_codec::Json::Obj(prev)) == raw, "source intact")
+  }
+  for bad in ["", "{}", raw + "x", raw + " ", "{\"a\":1,\"a\":1}", "{\"a\":1}", "{\"profiles\":[],\"a\":1}", "{\"a\":1,\"profiles\":[],\"z\":0}", "{\"a\":1,\"profiles\":[0,]}", "{\"a\":1,\"profiles\":[{ }]}", "{\"a\":trueX,\"profiles\":[]}", "{\"a\":1,\"profiles\":[1]"] {
+    ots_must(ots_read_fields(bad,prev,k).is_none(), "fallback " + bad)
+  }
+  let deep = StringBuilder::new()
+  deep.write_string("{\"a\":1,\"profiles\":")
+  for _ in 0..<base_codec::JSON_PARSE_MAX_DEPTH { deep.write_string("[") }
+  for _ in 0..<base_codec::JSON_PARSE_MAX_DEPTH { deep.write_string("]") }
+  deep.write_string("}")
+  ots_must(ots_read_fields(deep.to_string(),prev,k).is_none(), "depth includes root")
+}
+
+fn incoming_event(data : String, patch : Bool = false) -> wire::Event {
+  wire::Event::{ name: if patch { "overview-patch" } else { "overview" }, id: None, data }
+}
+
+fn incoming_link(rt : effect::Runtime, db : sql::Sql, i : Int) -> StationEvents {
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  StationEvents::new("ws", "ws/maple" + i.to_string(), db, ob, SimStation::new(rt).transport())
+}
+
+fn incoming_apply(e : StationEvents, ev : wire::Event) -> String {
+  let parsed = e.prepare_sse_chunk_parsed([ev])
+  ots_must(parsed.length() == 1, "valid frame")
+  let n = pcb_ok(e.apply_sse_batch_parsed(parsed, already_coalesced=true))
+  let sent = [n.to_string()]
+  for event in e.outbox.take() {
+    match event {
+      CoreEvent::OverviewChanged(_, cols) => sent.push(cols.join(","))
+      _ => panic("unexpected event")
+    }
+  }
+  sent.join("/")
+}
+
+test "incoming overview: equal reconnect warms the row, rollback and an outside writer invalidate it" {
+  let rt = effect::Runtime::new()
+  let (sh,db) = scp_db(rt,"incoming")
+  let t = "{\"workspace\":\"ws\",\"machine\":{\"cpu\":1},\"move\":{\"offered\":false}}"
+  let full = incoming_event(t)
+  let read = incoming_event("{\"set\":{\"machine\":{\"cpu\":2}}}",patch=true)
+  let moved = incoming_event("{\"set\":{\"move\":{\"offered\":true}}}",patch=true)
+  let seed = incoming_link(rt,db,0)
+  let a = seed.station
+  let _ = incoming_apply(seed,full)
+  let g = store::station_overview_row_gen_sync(db,a)
+  let link = incoming_link(rt,db,0)
+  ots_must(pcb_ok(db.run("INSERT INTO sync_tag VALUES (?, 'overview', 'tag', 'scope')", params=[base_codec::json_str(a)])) == 1, "tag")
+  ots_must(incoming_apply(link,full) == "0" && link.ots_read(t).is_some(), "equal reconnect")
+  ots_must(pcb_ok(db.all("SELECT * FROM sync_tag")).length() == 0, "tag cleared")
+  ots_must(pcb_ok(db.all("SELECT * FROM pc_dirty")).length() == 1, "existing mark")
+  let start = sh.ran.length()
+  ots_must(incoming_apply(link,full) == "0" && sh.ran.length() == start, "warm equal")
+  ots_must(incoming_apply(link,read) == "0" && link.rd.held.of(db.id,a).length() == 1, "patch over equal")
+  ots_must(incoming_apply(link,full) == "0" && link.rd.held.of(db.id,a).length() == 0, "full clears overlay")
+  ots_must(store::station_overview_row_gen_sync(db,a) == g && spki_count_station_doc_reads(sh.ran,start) == 0, "row reused")
+  let bad = incoming_event("{\"workspace\":\"oak\",\"machine\":{\"cpu\":1},\"move\":{\"offered\":false}}")
+  ots_must(link.ots_read(bad.data).is_some() && link.parse_sse_event_for_ws(bad).is_none(), "workspace still checked")
+  let rb = incoming_link(rt,db,0)
+  sh.fail_commits = 1
+  ots_must(rb.apply_sse_batch([full]) is sql::SqlResult::Err(_), "commit failure")
+  ots_must(rb.rd.kept.is_none() && rb.rd.kept_json.is_none(), "rollback clears both")
+  let cold = incoming_link(rt,db,0)
+  ots_must(incoming_apply(cold,full) == "0", "equal again")
+  let at = sh.ran.length()
+  ots_must(incoming_apply(cold,moved) != "0" && spki_count_station_doc_reads(sh.ran,at) == 0, "no full row read")
+  ots_must(pcb_ok(db.all("SELECT * FROM pc_dirty")).length() == 1, "move preserves existing mark")
+  ots_must(pcb_ok(db.run("UPDATE station SET json=? WHERE address=? AND kind='overview'",params=[base_codec::json_str(t),base_codec::json_str(a)])) == 1, "outside write")
+  ots_must(cold.ots_read(t).is_none(), "stale text")
+  let again = sh.ran.length()
+  let _ = incoming_apply(cold,read)
+  ots_must(spki_count_station_doc_reads(sh.ran,again) == 1, "reload once")
+  db.close()
+  sh.dispose()
+}
+
+/// Compare the complete databases, row generations, overlays and notifications against the ordinary parser.
+test "incoming overview: cold burst and warm whole and patch writes match the full decoder" {
+  let rt = effect::Runtime::new()
+  let (s1,a) = scp_db(rt,"maple")
+  let (s2,b) = scp_db(rt,"willow")
+  let both = fn(x : StationEvents, y : StationEvents, event : wire::Event) -> Unit {
+    let sent = incoming_apply(x,event)
+    let other = incoming_apply(y,wire::Event::{ id: None,name:event.name,data:" " + event.data })
+    ots_must(sent == other, "same events")
+    ots_must(store::station_overview_row_gen_sync(a,x.station) == store::station_overview_row_gen_sync(b,y.station), "same generation")
+    let held = base_codec::json_obj(x.rd.held.of(a.id,x.station))
+    ots_must(json_exact_eq(held,base_codec::json_obj(y.rd.held.of(b.id,y.station))), "same overlay")
+  }
+  let base = "{\"machine\":{\"cpu\":1},\"move\":false,\"profiles\":[{\"id\":\"p\",\"enabled\":true}]}"
+  let read = "{\"machine\":{\"cpu\":2},\"move\":false,\"profiles\":[{\"id\":\"p\",\"enabled\":true}]}"
+  let profile = "{\"machine\":{\"cpu\":1},\"move\":false,\"profiles\":[{\"id\":\"p\",\"enabled\":false}]}"
+  let move_text = "{\"machine\":{\"cpu\":1},\"move\":true,\"profiles\":[{\"id\":\"p\",\"enabled\":true}]}"
+  for i in 0..<16 {
+    both(incoming_link(rt,a,i),incoming_link(rt,b,i),incoming_event(base))
+  }
+  ots_must(scp_dump(a) == scp_dump(b), "first full")
+  for i in 0..<16 {
+    let t = if i < 10 {base} else if i < 14 {read} else {profile}
+    both(incoming_link(rt,a,i),incoming_link(rt,b,i),incoming_event(t))
+  }
+  ots_must(scp_dump(a) == scp_dump(b), "reconnect")
+  let left = incoming_link(rt,a,0)
+  let right = incoming_link(rt,b,0)
+  for event in [
+    incoming_event(base),incoming_event(base),incoming_event(read),incoming_event(base),incoming_event(move_text),
+    incoming_event(profile),incoming_event("{\"set\":{\"machine\":{\"cpu\":3}}}",patch=true),
+    incoming_event("{\"set\":{\"move\":true}}",patch=true),
+    incoming_event("{\"profilesPatch\":{\"set\":[{\"id\":\"p\",\"enabled\":true}]}}",patch=true),
+  ] {
+    both(left,right,event)
+    ots_must(scp_dump(a) == scp_dump(b), "warm write " + event.data)
+  }
+  a.close()
+  b.close()
+  s1.dispose()
+  s2.dispose()
+}

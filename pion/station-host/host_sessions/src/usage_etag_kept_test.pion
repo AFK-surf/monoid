@@ -1,0 +1,255 @@
+// GET /usage's 304 asked again with nothing read since changed (`usage_etag_kept.pion`): answered on the actor with no
+// read dispatched and no statement but the store's counter, read again once the store, a file the read reads or the
+// names given it change, never another asker's or another request's tag.
+
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "readops_core"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn uek_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("usage_etag_kept_test failed: " + msg) }
+}
+
+fn uek_hex64(c : String) -> String {
+  let out = StringBuilder::new()
+  for _ in 0..<64 { out.write_string(c) }
+  out.to_string()
+}
+
+struct UekEnv {
+  dir : String
+  db : sql_db::Db
+  owner : TurnOwner
+  inbox : host_mesh::PlaneInbox
+  mut token : Int64
+}
+
+fn uek_env(name : String) -> UekEnv {
+  let dir = station_sys::tmpdir() + "/usage-etag-kept-" + host_shim::pid().to_string() + "-" + name
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  uek_must(station_store::init_schema(db, now_ms=1000L).is_ok(), "init_schema")
+  let _ = take_kept_reads(dir)
+  UekEnv::{ dir: dir, db: db, owner: wt_test_owner(dir), inbox: host_mesh::PlaneInbox::new(), token: 0L }
+}
+
+fn uek_viewer(workspace : String, home : Bool) -> host_mesh::Viewer {
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: workspace, device: "d1", home: home, lock_base: None, lock_proof: None }
+}
+
+fn uek_heads(inm : Option[String], sse : Bool) -> String {
+  let fs : Array[(String, base_codec::Json)] = []
+  match inm { Some(t) => fs.push(("If-None-Match", base_codec::json_str(t))); None => () }
+  if sse { fs.push(("accept", base_codec::json_str("text/event-stream"))) }
+  base_codec::json_stringify(base_codec::json_obj(fs))
+}
+
+/// One GET /usage of `pairs` as the actor takes it: what it answered at once (status, etag) and the reads it kept.
+fn UekEnv::ask(self : UekEnv, pairs : Array[(String, String)], inm : Option[String], v~ : host_mesh::Viewer = uek_viewer("w1", true), sse~ : Bool = false) -> (Option[(Int, String)], Array[LaneRead]) {
+  self.token += 1L
+  let ask = host_mesh::MemberAsk::new(v, "GET", "/usage", uek_heads(inm, sse), "", self.token, self.inbox)
+  let r = match get_usage(self.db, self.owner, ask, pairs) { Some(r) => r; None => panic("GET /usage answered") }
+  uek_must(is_later(r), "answered through the door, status " + r.status.to_string())
+  (self.told(), take_kept_reads(self.dir))
+}
+
+/// What the door was told last: its status and etag.
+fn UekEnv::told(self : UekEnv) -> Option[(Int, String)] {
+  let mut out : Option[(Int, String)] = None
+  while true {
+    match self.inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Told(_, st, kind, _))) => {
+        let tag = match base_codec::json_parse(kind) {
+          Ok(h) => match base_codec::json_get(h, "etag") { Some(Str(s)) => s; _ => "" }
+          Err(_) => ""
+        }
+        out = Some((st, tag))
+      }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  out
+}
+
+/// A kept read answered as the lane would with `raw` (the real read where None), and what the door was told.
+fn UekEnv::lane(self : UekEnv, reads : Array[LaneRead], raw~ : Option[host_http::Reply] = None) -> (Int, String) {
+  uek_must(reads.length() == 1, "one read dispatched, got " + reads.length().to_string())
+  let r = reads[0]
+  let got = match raw {
+    Some(x) => x
+    None => match r.what {
+      Op(op, text, lang) => {
+        let fields = match base_codec::json_parse(text) { Ok(Obj(fs)) => fs; _ => [] }
+        if !host_shim::shell_active() { let _ = host_shim::start(station_sys::tmpdir(), false) }
+        let conn = match ReadConn::attach(self.dir + "/stillfail.db") { Ok(c) => c; Err(e) => panic(e) }
+        let x = answer_read_at_with_cancel(conn, self.dir, names_of(r.names), lang, op, fields, 5000L, host_runtime::CancelToken::new())
+        uek_must(x.status == 200, "the usage read: " + x.status.to_string() + " " + x.body)
+        x
+      }
+      _ => panic("an op read")
+    }
+  }
+  match r.to {
+    Member(ask, LaneAfter::Usage(sse, extra, key, db_sig, aux_sig)) => answer_usage_read(ask, got, sse, extra, key, db_sig, aux_sig)
+    _ => panic("a usage read")
+  }
+  match self.told() { Some(t) => t; None => panic("the lane answered") }
+}
+
+fn UekEnv::key_of(self : UekEnv, reads : Array[LaneRead]) -> String {
+  match reads[0].to {
+    Member(_, LaneAfter::Usage(_, _, key, _, _)) => key
+    _ => panic("a usage read")
+  }
+}
+
+let UEK_WINDOW : Array[(String, String)] = [("from", "1000"), ("to", "90000000"), ("tz", "0")]
+
+test "GET /usage: a tag held and nothing changed is 304 on the actor, no read dispatched, no statement but the counter" (w : World) {
+  host_shim::set_world(w)
+  let env = uek_env("hit")
+  let (now1, reads1) = env.ask(UEK_WINDOW, None)
+  uek_must(now1.is_none(), "first ask read on the lane")
+  let (st1, tag1) = env.lane(reads1)
+  uek_must(st1 == 200 && tag1.starts_with("\""), "read: 200 with its etag, got " + st1.to_string())
+  // (held: 304 at once, nothing dispatched, only the store's counter read on the actor's connection)
+  let ran : Array[String] = []
+  env.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit { ran.push(sql) }))
+  let (now2, reads2) = env.ask(UEK_WINDOW, Some(tag1))
+  env.db.set_query_observer(None)
+  uek_must(now2 == Some((304, tag1)), "held: 304 with the same tag on the actor")
+  uek_must(reads2.length() == 0, "held: no read dispatched")
+  for s in ran { uek_must(s.contains("data_version"), "only the store's counter read on the actor, ran: " + s) }
+  uek_must(ran.length() <= 1, "one statement at most, ran " + ran.length().to_string())
+  // (a list naming it among others too)
+  let (now3, reads3) = env.ask(UEK_WINDOW, Some("\"other\", " + tag1))
+  uek_must(now3 == Some((304, tag1)) && reads3.length() == 0, "a list holding it: 304")
+  // (not held, another tag held, or a stream: read)
+  let (now4, reads4) = env.ask(UEK_WINDOW, None)
+  uek_must(now4.is_none() && reads4.length() == 1, "not held: read")
+  let (st4, tag4) = env.lane(reads4)
+  uek_must(st4 == 200 && tag4 == tag1, "read again: 200, the same tag")
+  let (now5, reads5) = env.ask(UEK_WINDOW, Some("\"stale\""))
+  uek_must(now5.is_none() && reads5.length() == 1, "another tag held: read")
+  let (now6, reads6) = env.ask(UEK_WINDOW, Some(tag1), sse=true)
+  uek_must(now6.is_none() && reads6.length() == 1, "a stream: read, never 304 on the actor")
+  uek_must(env.key_of(reads6) == "", "a stream keeps no tag")
+  env.db.close()
+}
+
+test "GET /usage: daily=index with prefix and owners is 304 only to the asker holding the tag, never another body" (w : World) {
+  host_shim::set_world(w)
+  let env = uek_env("index")
+  let day = 86400000L
+  let from = 100L * day
+  let pairs : Array[(String, String)] = [
+    ("from", from.to_string()), ("tz", "0"), ("history", "1"), ("historyFrom", from.to_string()),
+    ("historyTo", (from + 60L * day).to_string()), ("daily", "index"),
+    ("prefix", uek_hex64("a")), ("owners", uek_hex64("b")),
+  ]
+  let sha = uek_hex64("c")
+  let body = "{\"indexSha\":\"" + sha + "\",\"rows\":[\"elided for this prefix\"]}"
+  let (now1, reads1) = env.ask(pairs, None)
+  uek_must(now1.is_none(), "first ask read")
+  let (st1, tag1) = env.lane(reads1, raw=Some(host_http::Reply::{ status: 200, body: body }))
+  uek_must(st1 == 200, "read: 200")
+  let (now2, reads2) = env.ask(pairs, None)
+  uek_must(now2.is_none() && reads2.length() == 1, "not held: read again, no kept body answered")
+  let (now3, reads3) = env.ask(pairs, Some(tag1))
+  uek_must(now3 == Some((304, tag1)) && reads3.length() == 0, "held: 304")
+  // (another body under the same index digest keeps the tag: only its 304 is the same for every asker)
+  let (st4, tag4) = env.lane(reads2, raw=Some(host_http::Reply::{ status: 200, body: "{\"indexSha\":\"" + sha + "\",\"rows\":[]}" }))
+  uek_must(st4 == 200 && tag4 == tag1, "the tag is the index digest's")
+  env.db.close()
+}
+
+test "GET /usage: a write to the store, here or on another connection, is read again" (w : World) {
+  host_shim::set_world(w)
+  let env = uek_env("write")
+  let (_, reads1) = env.ask(UEK_WINDOW, None)
+  let (_, tag) = env.lane(reads1)
+  let (held, none) = env.ask(UEK_WINDOW, Some(tag))
+  uek_must(held == Some((304, tag)) && none.length() == 0, "held before the write")
+  uek_must(env.db.exec("CREATE TABLE poke (x INTEGER); INSERT INTO poke VALUES (1)").is_ok(), "write here")
+  let (now2, reads2) = env.ask(UEK_WINDOW, Some(tag))
+  uek_must(now2.is_none() && reads2.length() == 1, "written here: read again")
+  let (_, tag2) = env.lane(reads2)
+  let (held2, _) = env.ask(UEK_WINDOW, Some(tag2))
+  uek_must(held2 == Some((304, tag2)), "kept again as of the write")
+  let other = match sql_db::Db::create(env.dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  uek_must(other.exec("INSERT INTO poke VALUES (2)").is_ok(), "write on another connection")
+  other.close()
+  let (now3, reads3) = env.ask(UEK_WINDOW, Some(tag2))
+  uek_must(now3.is_none() && reads3.length() == 1, "written on another connection: read again")
+  env.db.close()
+}
+
+test "GET /usage: the configuration, the model catalog, a names file or the names given the read changed are read again" (w : World) {
+  host_shim::set_world(w)
+  let env = uek_env("aux")
+  // (the configuration last: one written a moment ago has no stable stamp yet, so nothing is kept until it settles)
+  let changes : Array[(String, () -> Unit)] = [
+    ("model catalog", fn() -> Unit { let _ = station_sys::write_file_atomic(env.dir + "/model-catalog.json", "{\"models\":{}}".to_bytes()) }),
+    ("slack names", fn() -> Unit { let _ = station_sys::write_file_atomic(env.dir + "/slack-names.json", "{\"U1\":\"Lin\"}".to_bytes()) }),
+    ("accounts known", fn() -> Unit {
+      let _ = station_sys::mkdir_p(env.dir + "/move")
+      let _ = station_sys::write_file_atomic(env.dir + "/move/accounts-known.json", "{}".to_bytes())
+    }),
+    ("names", fn() -> Unit { env.owner.names.set("lin@example.com", "Lin") }),
+    ("a name", fn() -> Unit { env.owner.names.set("lin@example.com", "Lin Two") }),
+    ("configuration", fn() -> Unit { let _ = station_sys::write_file_atomic(env.dir + "/config" + ".json", "{\"language\":\"en\"}".to_bytes()) }),
+  ]
+  for c in changes {
+    let (_, reads) = env.ask(UEK_WINDOW, None)
+    let (_, tag) = env.lane(reads)
+    let (held, _) = env.ask(UEK_WINDOW, Some(tag))
+    uek_must(held == Some((304, tag)), c.0 + ": held before the change")
+    (c.1)()
+    let (now, again) = env.ask(UEK_WINDOW, Some(tag))
+    uek_must(now.is_none() && again.length() == 1, c.0 + " changed: read again")
+  }
+  env.db.close()
+}
+
+test "GET /usage: another workspace, home or request never takes another's tag" (w : World) {
+  host_shim::set_world(w)
+  let env = uek_env("keys")
+  let (_, reads) = env.ask(UEK_WINDOW, None)
+  let (_, tag) = env.lane(reads)
+  let (held, _) = env.ask(UEK_WINDOW, Some(tag))
+  uek_must(held == Some((304, tag)), "held by its asker")
+  let (n1, r1) = env.ask(UEK_WINDOW, Some(tag), v=uek_viewer("w2", true))
+  uek_must(n1.is_none() && r1.length() == 1, "another workspace: read")
+  let (n2, r2) = env.ask(UEK_WINDOW, Some(tag), v=uek_viewer("w1", false))
+  uek_must(n2.is_none() && r2.length() == 1, "not the home workspace: read")
+  uek_must(env.key_of(r1) != env.key_of(r2), "keyed apart")
+  let (n3, r3) = env.ask([("from", "1000"), ("to", "90000000"), ("tz", "60")], Some(tag))
+  uek_must(n3.is_none() && r3.length() == 1, "another request: read")
+  let (n4, r4) = env.ask([("from", "1000"), ("to", "90000000"), ("tz", "0"), ("remoteRuns", "0")], Some(tag))
+  uek_must(n4.is_none() && r4.length() == 1, "remoteRuns=0: read")
+  env.db.close()
+}
+
+test "GET /usage's kept tags: at most 32, the one used longest ago let go of first" {
+  let sig = "1:1"
+  let aux = "0\u{0}-"
+  usage_etag_kept_put("lru\u{0}first", sig, aux, "\"first\"")
+  for i in 0..<31 { usage_etag_kept_put("lru\u{0}k" + i.to_string(), sig, aux, "\"k\"") }
+  // (the first used again: the oldest is now k0)
+  uek_must(usage_etag_kept_get("lru\u{0}first", sig, aux) == Some("\"first\""), "kept")
+  uek_must(usage_etag_kept_get("lru\u{0}first", sig, aux + "x").is_none(), "another aux signature: none")
+  uek_must(usage_etag_kept_get("lru\u{0}first", "1:2", aux).is_none(), "another store counter: none")
+  for i in 0..<32 { usage_etag_kept_put("lru\u{0}n" + i.to_string(), sig, aux, "\"n\"") }
+  uek_must(usage_etag_kept_get("lru\u{0}k0", sig, aux).is_none(), "the oldest let go of")
+  uek_must(usage_etag_kept_get("lru\u{0}n31", sig, aux).is_some(), "the latest kept")
+  let mut kept = 0
+  for i in 0..<32 { if usage_etag_kept_get("lru\u{0}n" + i.to_string(), sig, aux).is_some() { kept += 1 } }
+  uek_must(kept == 32, "32 kept, got " + kept.to_string())
+}

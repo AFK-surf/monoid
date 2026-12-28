@@ -60,7 +60,8 @@ fn tp_field(e : base_codec::Json, k : String) -> String {
   }
 }
 
-test "parity(transcripts): chunked pagination, partial-line tail resume, multi-runtime continuity, and missing-chain-entry boundary" {
+test "parity(transcripts): chunked pagination, partial-line tail resume, multi-runtime continuity, and missing-chain-entry boundary" (w : World) {
+  host_shim::set_world(w)
   let dir = tp_temp_dir("tp-chunk-multi")
   let _ = host_shim::start(dir, false)
   let client = builders_core::ShellClient::new()
@@ -78,7 +79,7 @@ test "parity(transcripts): chunked pagination, partial-line tail resume, multi-r
     i = i + 1
   }
   let initial_bytes = sb.to_string().to_bytes()
-  tp_must(station_sys::write_file_atomic(p1, initial_bytes), "write chunked.jsonl")
+  tp_must(station_sys::write_file_mode(p1, initial_bytes, 420, false), "write chunked.jsonl")
 
   let cache = builders_search::TranscriptCache::new()
   let chain1 = match builders_search::chain_of(cache, client, "/", [(p1, "claude")], None) {
@@ -97,7 +98,7 @@ test "parity(transcripts): chunked pagination, partial-line tail resume, multi-r
   let half_a = half.slice(0, 20)
   let half_b = half.slice(20, half.length())
   let with_half = sb.to_string() + half_a
-  tp_must(station_sys::write_file_atomic(p1, with_half.to_bytes()), "append half line")
+  tp_must(station_sys::write_file_mode(p1, with_half.to_bytes(), 420, false), "append half line")
   let r_half = match builders_search::tail_read(client, "claude", st1) {
     Ok(v) => v
     Err(e) => panic("tail_read half: " + e)
@@ -106,7 +107,7 @@ test "parity(transcripts): chunked pagination, partial-line tail resume, multi-r
   tp_must(half_entries.length() == 0, "half-written line yields 0 entries")
   let st_after_half = match base_codec::json_get(r_half, "state") { Some(s) => s; None => st1 }
 
-  tp_must(station_sys::write_file_atomic(p1, (with_half + half_b).to_bytes()), "finish half line")
+  tp_must(station_sys::write_file_mode(p1, (with_half + half_b).to_bytes(), 420, false), "finish half line")
   let r_full = match builders_search::tail_read(client, "claude", st_after_half) {
     Ok(v) => v
     Err(e) => panic("tail_read full: " + e)
@@ -117,8 +118,8 @@ test "parity(transcripts): chunked pagination, partial-line tail resume, multi-r
   // 2. Multi-runtime history continuity (Claude -> Codex) + live tail_read resume on Codex.
   let p_cl = dir + "/claude.jsonl"
   let p_cx = dir + "/codex.jsonl"
-  tp_must(station_sys::write_file_atomic(p_cl, tp_said("before", "a").to_bytes()), "write claude.jsonl")
-  tp_must(station_sys::write_file_atomic(p_cx, tp_codex_said("after").to_bytes()), "write codex.jsonl")
+  tp_must(station_sys::write_file_mode(p_cl, tp_said("before", "a").to_bytes(), 420, false), "write claude.jsonl")
+  tp_must(station_sys::write_file_mode(p_cx, tp_codex_said("after").to_bytes(), 420, false), "write codex.jsonl")
   let cache2 = builders_search::TranscriptCache::new()
   let chain2 = match builders_search::chain_of(cache2, client, "/", [(p_cl, "claude"), (p_cx, "codex")], None) {
     Ok(c) => c
@@ -127,7 +128,7 @@ test "parity(transcripts): chunked pagination, partial-line tail resume, multi-r
   let both = tp_texts(builders_search::entries_of(cache2, client, "codex", chain2, 0.0, 2.0, false))
   tp_must(both.length() == 2 && both[0] == "before" && both[1] == "after", "multi-runtime chain reads both")
   let cx_state = builders_search::state_json(chain2[1].state)
-  tp_must(station_sys::write_file_atomic(p_cx, (tp_codex_said("after") + tp_codex_said("later")).to_bytes()), "append codex")
+  tp_must(station_sys::write_file_mode(p_cx, (tp_codex_said("after") + tp_codex_said("later")).to_bytes(), 420, false), "append codex")
   let r_cx = match builders_search::tail_read(client, "codex", cx_state) {
     Ok(v) => v
     Err(e) => panic("tail_read codex: " + e)
@@ -138,8 +139,8 @@ test "parity(transcripts): chunked pagination, partial-line tail resume, multi-r
   // 3. Removed transcript in a chain ends the page without shifting later transcripts into its slots.
   let pa = dir + "/a.jsonl"
   let pb = dir + "/b.jsonl"
-  tp_must(station_sys::write_file_atomic(pa, (tp_said("a1", "a1") + tp_said("a2", "a2")).to_bytes()), "write a.jsonl")
-  tp_must(station_sys::write_file_atomic(pb, tp_said("b1", "b1").to_bytes()), "write b.jsonl")
+  tp_must(station_sys::write_file_mode(pa, (tp_said("a1", "a1") + tp_said("a2", "a2")).to_bytes(), 420, false), "write a.jsonl")
+  tp_must(station_sys::write_file_mode(pb, tp_said("b1", "b1").to_bytes(), 420, false), "write b.jsonl")
   let cache3 = builders_search::TranscriptCache::new()
   let chain3 = match builders_search::chain_of(cache3, client, "/", [(pa, "claude"), (pb, "claude")], None) {
     Ok(c) => c
@@ -158,7 +159,8 @@ test "parity(transcripts): chunked pagination, partial-line tail resume, multi-r
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(transcripts): on-disk marks resume, archived zstd fallback, BOM handling, queued attachments, Codex script marks, and ACP/AGY tool metadata" {
+test "parity(transcripts): on-disk marks resume, archived zstd fallback, BOM handling, queued attachments, Codex script marks, and ACP/AGY tool metadata" (w : World) {
+  host_shim::set_world(w)
   let dir = tp_temp_dir("tp-marks-zst")
   let marks = dir + "/marks"
   tp_must(station_sys::mkdir_p(marks), "mkdir marks")
@@ -176,7 +178,7 @@ test "parity(transcripts): on-disk marks resume, archived zstd fallback, BOM han
     }
   }
   let big_text = sb.to_string()
-  tp_must(station_sys::write_file_atomic(p_big, big_text.to_bytes()), "write big.jsonl")
+  tp_must(station_sys::write_file_mode(p_big, big_text.to_bytes(), 420, false), "write big.jsonl")
   let c_plain = builders_search::TranscriptCache::new()
   let ch_plain = match builders_search::chain_of(c_plain, client, "/", [(p_big, "claude")], Some(marks)) {
     Ok(c) => c
@@ -192,7 +194,7 @@ test "parity(transcripts): on-disk marks resume, archived zstd fallback, BOM han
     Ok((_, Some(b))) => b
     _ => panic("zstd.compress failed")
   }
-  tp_must(station_sys::write_file_atomic(p_big + ".zst", compressed), "write big.jsonl.zst")
+  tp_must(station_sys::write_file_mode(p_big + ".zst", compressed, 420, false), "write big.jsonl.zst")
   let _ = station_sys::unlink(p_big)
   let c_zst = builders_search::TranscriptCache::new()
   let ch_zst = match builders_search::chain_of(c_zst, client, "/", [(p_big, "claude")], None) {
@@ -208,7 +210,7 @@ test "parity(transcripts): on-disk marks resume, archived zstd fallback, BOM han
   let p_bom = dir + "/bom.jsonl"
   let bom = "\u{FEFF}"
   let bom_content = bom + tp_said("first", "m1") + tp_said("two", "m2") + bom + tp_said("three", "m3") + tp_said("four", "m4")
-  tp_must(station_sys::write_file_atomic(p_bom, bom_content.to_bytes()), "write bom.jsonl")
+  tp_must(station_sys::write_file_mode(p_bom, bom_content.to_bytes(), 420, false), "write bom.jsonl")
   let c_bom = builders_search::TranscriptCache::new()
   let ch_bom = match builders_search::chain_of(c_bom, client, "/", [(p_bom, "claude")], None) {
     Ok(c) => c
@@ -223,7 +225,7 @@ test "parity(transcripts): on-disk marks resume, archived zstd fallback, BOM han
   "{\"type\":\"attachment\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"queued-one\"}}\n" +
   "{\"type\":\"attachment\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":[{\"type\":\"text\",\"text\":\"queued-two\"}],\"commandMode\":\"task-notification\"}}\n" +
   "{\"type\":\"attachment\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"attachment\":{\"type\":\"total_tokens_reminder\",\"text\":\"1 tokens left\"}}\n"
-  tp_must(station_sys::write_file_atomic(p_att, att_content.to_bytes()), "write att.jsonl")
+  tp_must(station_sys::write_file_mode(p_att, att_content.to_bytes(), 420, false), "write att.jsonl")
   let c_att = builders_search::TranscriptCache::new()
   let ch_att = match builders_search::chain_of(c_att, client, "/", [(p_att, "claude")], None) {
     Ok(c) => c
@@ -245,7 +247,7 @@ test "parity(transcripts): on-disk marks resume, archived zstd fallback, BOM han
     cx_sb.write_string(tp_codex_said(k.to_string()))
   }
   cx_sb.write_string("{\"type\":\"response_item\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"x1\",\"output\":\"done\"}}\n")
-  tp_must(station_sys::write_file_atomic(p_cx, cx_sb.to_string().to_bytes()), "write rollout.jsonl")
+  tp_must(station_sys::write_file_mode(p_cx, cx_sb.to_string().to_bytes(), 420, false), "write rollout.jsonl")
   let c_cx = builders_search::TranscriptCache::new()
   let ch_cx = match builders_search::chain_of(c_cx, client, "/", [(p_cx, "codex")], None) {
     Ok(c) => c
@@ -267,7 +269,7 @@ test "parity(transcripts): on-disk marks resume, archived zstd fallback, BOM han
   let agy_lines =
   "{\"time\":1794521282000,\"type\":\"tool\",\"id\":\"call_1\",\"name\":\"File a.ts\",\"status\":\"completed\",\"args\":{\"Path\":\"/w/a.ts\",\"StartLine\":1,\"EndLine\":120,\"ExtraNoise\":\"" + tp_repeat("x", 700) + "\"},\"result\":\"Created At: 2026-11-13T04:28:00+08:00\\nCompleted At: 2026-11-13T04:28:02+08:00\\nShowing lines 1-120\"}\n" +
   "{\"time\":1794521290500,\"startedAt\":1794521289100,\"type\":\"tool\",\"id\":\"call_2\",\"name\":\"git status\",\"status\":\"completed\",\"args\":{\"CommandLine\":\"git status\",\"toolSummary\":\"Git status check\",\"ExtraNoise\":\"" + tp_repeat("y", 700) + "\"},\"result\":\"ok\"}\n"
-  tp_must(station_sys::write_file_atomic(p_agy, agy_lines.to_bytes()), "write agy.jsonl")
+  tp_must(station_sys::write_file_mode(p_agy, agy_lines.to_bytes(), 420, false), "write agy.jsonl")
   let c_agy = builders_search::TranscriptCache::new()
   let ch_agy = match builders_search::chain_of(c_agy, client, "/", [(p_agy, "agy")], None) {
     Ok(c) => c

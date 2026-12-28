@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { adminRouteTemplate } from "../src/admin.ts";
 import { harness } from "./harness.ts";
 
 test("console creates, lists, and revokes admin API keys; plaintext is returned once and never listed", async () => {
@@ -90,6 +91,7 @@ test("admin API key works on PUBLIC_ORIGIN across all admin endpoints, enforces 
     assert.equal(meRes.status, 200);
     assert.deepEqual(await meRes.json(), {
       email: "alice@example.test",
+      pages: true,
       key: { id: made.id, name: "Automation", prefix: made.prefix, scopes: ["*"] },
     });
 
@@ -124,8 +126,12 @@ test("admin API key works on PUBLIC_ORIGIN across all admin endpoints, enforces 
     // Invite codes
     const codeRes = await call("POST", "/v1/admin/invite-codes", { note: "cli test", days: 7 });
     assert.equal(codeRes.status, 200);
-    const code = (await codeRes.json()) as { code: string };
-    assert.equal((await call("GET", "/v1/admin/invite-codes")).status, 200);
+    const code = (await codeRes.json()) as { code: string; note: string; beta: boolean; used_by: unknown; workspace: unknown };
+    assert.deepEqual([code.note, code.beta, code.used_by, code.workspace], ["cli test", false, null, null]);
+    const listRes = await call("GET", "/v1/admin/invite-codes");
+    assert.equal(listRes.status, 200);
+    // createInviteCode reads back only its own code: the view it answers is the list's row of it.
+    assert.deepEqual(((await listRes.json()) as { codes: { code: string }[] }).codes.find((c) => c.code === code.code), code);
     assert.equal((await call("POST", `/v1/admin/invite-codes/${code.code}/revoke`)).status, 200);
 
     // Feedback (blocking bob signed out his prior session, so sign him in again)
@@ -344,7 +350,7 @@ test("admin API workspace provision-keys manage keys for workspaces the actor ow
       assert.deepEqual(await deniedRes.json(), { error: "forbidden" }, `plain member ${method} ${path}`);
     }
 
-    // 4. Promoted to workspace admin -> allowed; demoted back -> issued sfpk_ stops working via #provisionKey
+    // 4. Promoted to workspace admin -> allowed; demoted back -> workspace-level sfpk_ keeps working until revoked
     assert.equal((await bob("PATCH", `/v1/workspaces/${otherWs}/members/${aliceTokens.subject}`, { role: "admin" })).status, 200);
     const adminIssuedRes = await call("POST", otherPath, { name: "Admin Managed" });
     assert.equal(adminIssuedRes.status, 200);
@@ -352,6 +358,8 @@ test("admin API workspace provision-keys manage keys for workspaces the actor ow
     assert.equal(adminIssued.expires_at, null);
     assert.equal((await withProvisionKey(adminIssued.key, "GET", "/v1/provision/verify")).status, 200);
     assert.equal((await bob("PATCH", `/v1/workspaces/${otherWs}/members/${aliceTokens.subject}`, { role: "member" })).status, 200);
+    assert.equal((await withProvisionKey(adminIssued.key, "GET", "/v1/provision/verify")).status, 200);
+    assert.equal((await bob("DELETE", `/v1/workspaces/${otherWs}/provision-keys/${adminIssued.id}`)).status, 200);
     assert.equal((await withProvisionKey(adminIssued.key, "GET", "/v1/provision/verify")).status, 401);
 
     // 5. Non-existent workspace -> 404
@@ -369,6 +377,82 @@ test("admin API workspace provision-keys manage keys for workspaces the actor ow
     assert.ok(audit.some((e) => e.actor === expectedActor && e.action === "workspace.provision_key_revoke" && e.target === "Acme Fleet" && e.detail === `${created.prefix} · ${created.id} · Elastic Group`));
     assert.ok(audit.some((e) => e.actor === expectedActor && e.action === "workspace.provision_key_create" && e.target === "Other Customer" && e.detail === `${adminIssued.prefix} · ${adminIssued.id} · never · Admin Managed`));
     assert.equal(audit.some((e) => e.detail.includes("Unauthorized") || e.detail.includes("Member Attempt")), false);
+  } finally {
+    await h.close();
+  }
+});
+
+test("GET /v1/admin/workspaces/:id/devices returns flushed devices and active member sessions with read scope", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const bobTokens = await h.login("bob");
+    const aliceAdmin = h.as(aliceTokens, "admin");
+    const alice = h.as(aliceTokens);
+    const bob = h.as(bobTokens);
+
+    assert.equal(adminRouteTemplate("/v1/admin/workspaces/ws_123/devices"), "/v1/admin/workspaces/:id/devices");
+
+    const wsRes = await alice("POST", "/v1/workspaces", { name: "Acme Devices" });
+    assert.equal(wsRes.status, 200);
+    const ws = ((await wsRes.json()) as { id: string }).id;
+    const invite = ((await (await alice("POST", `/v1/workspaces/${ws}/invitations`, { role: "member", email: "bob@example.test" })).json()) as { token: string });
+    assert.equal((await bob("POST", "/v1/invitations/accept", { token: invite.token })).status, 200);
+
+    const aliceDevice = "a".repeat(64);
+    const bobDevice = "b".repeat(64);
+    assert.equal((await alice("POST", `/v1/workspaces/${ws}/credential`, { device: aliceDevice, kind: "app", label: "Alice Mac" })).status, 200);
+    assert.equal((await bob("POST", `/v1/workspaces/${ws}/credential`, { device: bobDevice, kind: "web", label: "Bob Browser" })).status, 200);
+
+    const readKey = ((await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Read Devices", scopes: ["read"] })).json()) as { key: string });
+    const fbKey = ((await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Feedback Only", scopes: ["feedback"] })).json()) as { key: string });
+    const callWith = (key: string, path: string) => h.fetch(path, { method: "GET", headers: { authorization: `Bearer ${key}` } });
+
+    const denied = await callWith(fbKey.key, `/v1/admin/workspaces/${ws}/devices`);
+    assert.equal(denied.status, 403);
+    assert.deepEqual(await denied.json(), { error: "insufficient_scope", required: "read" });
+
+    assert.equal((await callWith(readKey.key, "/v1/admin/workspaces/01NONEXISTENTWORKSPACE0000/devices")).status, 404);
+
+    const okRes = await callWith(readKey.key, `/v1/admin/workspaces/${ws}/devices`);
+    assert.equal(okRes.status, 200);
+    const body = (await okRes.json()) as {
+      devices: { sub: string; email: string; device: string; kind: string | null; label: string | null; first_seen: number; last_seen: number }[];
+      sessions: { sub: string; email: string; role: string; id: string; name: string; created_at: number; expires_at: number; refresh_expires_at: number }[];
+    };
+    assert.deepEqual(
+      body.devices.map((d) => [d.email, d.device, d.kind, d.label]).sort(),
+      [
+        ["alice@example.test", aliceDevice, "app", "Alice Mac"],
+        ["bob@example.test", bobDevice, "web", "Bob Browser"],
+      ],
+    );
+    const sessionEmails = new Set(body.sessions.map((s) => s.email));
+    assert.ok(sessionEmails.has("alice@example.test"));
+    assert.ok(sessionEmails.has("bob@example.test"));
+    for (const s of body.sessions) {
+      assert.equal("token" in s, false);
+      assert.equal("refresh_token" in s, false);
+      assert.equal(typeof s.id, "string");
+      assert.equal(typeof s.name, "string");
+      assert.equal(typeof s.created_at, "number");
+      assert.equal(typeof s.expires_at, "number");
+      assert.equal(typeof s.refresh_expires_at, "number");
+    }
+
+    // Console admin session also works.
+    assert.equal((await aliceAdmin("GET", `/v1/admin/workspaces/${ws}/devices`)).status, 200);
+
+    // Optional `days` query parameter (1..365); invalid values are rejected with 400.
+    for (const bad of ["0", "366", "-1", "abc", "1.5"]) {
+      const res = await callWith(readKey.key, `/v1/admin/workspaces/${ws}/devices?days=${bad}`);
+      assert.equal(res.status, 400, bad);
+      assert.deepEqual(await res.json(), { error: "invalid_days" }, bad);
+    }
+    const sixtyRes = await callWith(readKey.key, `/v1/admin/workspaces/${ws}/devices?days=60`);
+    assert.equal(sixtyRes.status, 200);
+    const sixtyBody = (await sixtyRes.json()) as { devices: { email: string; device: string }[] };
+    assert.equal(sixtyBody.devices.length, 2);
   } finally {
     await h.close();
   }

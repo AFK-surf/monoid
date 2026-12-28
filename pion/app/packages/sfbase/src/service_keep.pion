@@ -1,0 +1,454 @@
+import "collections"
+import "signals"
+import "ui"
+import "utf16"
+
+// A service's page after it is closed, and what of it a page opened later need not ask again.
+//
+// Closed, a page that is up is not let go of at once: its view stands where it was (its place, what was typed in it), at
+// most service_kept_most of them, service_kept_ms each, so opened again it shows as it was with nothing loaded. It is
+// apart from service_pages, so what asks whether a page is open is told no. It is let go of for good as another takes
+// its room, as its time is over, as its service stopped or was started again (what it shows is of a run that ended), and
+// every one as any account leaves or a workspace changes hands: one of theirs still open then is
+// closed where it stands (service_pages_revoke). A page that got no answer is never kept: opened again it asks again.
+//
+// Its static files (service_cache_*) outlive the view: a host keeps no HTTP cache for a scheme the app answers, so every
+// page opened anew asked its station for each script and picture. The rules are the web's (web/src/previewCache.ts): what
+// the service says of freshness and validators is followed, a page itself (HTML) is never kept, and all of it is in
+// memory alone.
+
+///|
+/// A page closed and kept: what it asks its station by, and when it was closed (ui::wall_ms).
+struct ServiceKept {
+  src : Source
+  page : ServicePage
+  since : Double
+}
+
+///|
+/// Whether a made-up page is drawn as one not come yet (the fixture's service-loading: its host has every view at once).
+// monoid-process-global: a picture's, of its whole run; put back by service_pages_reset
+pub let service_undrawn : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+pub let service_kept_most : Int = 3
+
+///|
+pub let service_kept_ms : Double = 600000.0
+
+///|
+/// The pages kept, by their service_key, the one closed longest ago first.
+// monoid-process-global: the process's own, whichever window opened the page; put back by service_pages_reset
+let service_kept : collections::OrderedMap[String, ServiceKept] = collections::ordered_map_new()
+
+///|
+/// Told as a page is kept: what has the frame that lets them go in time asked for (service_kept_wake).
+// monoid-process-global: the process's own, whichever window opened the page; put back by service_pages_reset
+let service_kept_told : signals::Signal[Int] = signals::signal(0)
+
+///|
+/// Whether a page closed now is kept: one with a view that is up (no visualization's: its file is served from here).
+fn service_keeps(key : String, p : ServicePage) -> Bool {
+  p.site is Some(_) && p.up && !p.closed.untracked() && p.unanswered.untracked() is None && !p.restarting && !p.job.starts_with("file:") && !service_files.contains(key)
+}
+
+///|
+fn service_keep(src : Source, key : String, p : ServicePage) -> Unit {
+  service_kept.remove(key)
+  service_kept.set(key, ServiceKept::{ src: src, page: p, since: ui::wall_ms() })
+  while service_kept.length() > service_kept_most {
+    service_kept_drop(service_kept.keys()[0])
+  }
+  service_kept_told.set(service_kept_told.untracked() + 1)
+}
+
+///|
+/// `station`'s `job` said to be down: a page of it kept, or closed from now on, shows a run that is over.
+pub fn service_stopped(station : String, job : String) -> Unit {
+  let key = service_key(station, job)
+  service_kept_drop(key)
+  service_files_drop(key)
+  match service_pages.get(key) {
+    Some(p) => {
+      p.up = false
+      service_run_over(p)
+    }
+    None => ()
+  }
+}
+
+///|
+/// The page kept under `key`, taken back to be shown.
+fn service_kept_take(key : String) -> Option[ServicePage] {
+  match service_kept.get(key) {
+    Some(k) => {
+      service_kept.remove(key)
+      Some(k.page)
+    }
+    None => None
+  }
+}
+
+///|
+/// The page kept under `key` let go of for good.
+pub fn service_kept_drop(key : String) -> Unit {
+  match service_kept.get(key) {
+    Some(k) => {
+      service_kept.remove(key)
+      service_page_close(k.src, k.page)
+    }
+    None => ()
+  }
+}
+
+///|
+/// Who may see what changed (an account left; a workspace is another account's now, both signed in, or its access was
+/// taken back): each page open that `whose` says is theirs closed where it stands (what draws it shows nothing of it
+/// from then: its closed), what was typed in the app's own fields for it and the marks being put in a draft gone too, and
+/// never the page of that name again, so one opened under it now is made anew; every page and file kept let go of.
+pub fn service_pages_revoke(whose : (ServicePage) -> Bool) -> Unit {
+  service_starts.clear()
+  let gone = collections::arr_filter(service_pages.values(), fn(p) { !p.job.starts_with("file:") && whose(p) })
+  for p in gone {
+    let key = service_key(p.station, p.job)
+    service_pages.remove(key)
+    service_files.remove(key)
+    p.marks.shot = None
+    p.marks.marks.clear()
+    p.marks.editing = None
+    p.marks.note.set("")
+    p.find_field.set("")
+    p.find_open.set(false)
+    p.address.set("")
+    p.closed.set(true)
+    match link_src.v {
+      Some(src) => service_page_close(src, p)
+      None => match p.site { Some(v) => v.close(); None => () }
+    }
+  }
+  service_kept_clear()
+}
+
+///|
+/// Page `p`'s service is of another run now (started again, moved to another port, said to be down): the files kept of
+/// the one before let go of, those still on their way never kept.
+pub fn service_run_over(p : ServicePage) -> Unit {
+  p.run += 1
+  service_files_drop(service_key(p.station, p.job))
+}
+
+///|
+/// Every file kept of the service under `service` (its service_key) let go of.
+fn service_files_drop(service : String) -> Unit {
+  let mine = service + "\n"
+  for key in service_cache.keys() {
+    if key.starts_with(mine) {
+      service_file_drop(key)
+    }
+  }
+}
+
+///|
+/// Every page kept, and every file, let go of.
+pub fn service_kept_clear() -> Unit {
+  for key in service_kept.keys() {
+    service_kept_drop(key)
+  }
+  service_cache.clear()
+  service_cache_bytes.v = 0
+}
+
+///|
+/// How many pages are kept, and whether `key`'s is.
+pub fn service_kept_count() -> Int {
+  service_kept.length()
+}
+
+///|
+pub fn service_is_kept(key : String) -> Bool {
+  service_kept.contains(key)
+}
+
+///|
+/// The pages whose time is over let go of, and a frame asked for when the next one's is (each frame of the process's
+/// host shell; nothing shown waits for it).
+pub fn service_kept_wake(c : ui::Ctx) -> Unit {
+  service_kept_told.get() |> ignore
+  let now = ui::wall_ms()
+  for key in service_kept.keys() {
+    match service_kept.get(key) {
+      Some(k) if now - k.since >= service_kept_ms || now < k.since => service_kept_drop(key)
+      _ => ()
+    }
+  }
+  for k in service_kept.values() {
+    c.wake_in(k.since + service_kept_ms - now, later=true)
+    break
+  }
+}
+
+// ── its static files ─────────────────────────────────────────────────────────
+
+///|
+struct ServiceFile {
+  headers : Array[(String, String)]
+  body : Bytes
+  stored : Double
+  lifetime : Double
+  validate : Bool
+}
+
+///|
+let service_file_most : Int = 16777216
+
+///|
+let service_cache_most : Int = 67108864
+
+///|
+let service_cache_entries : Int = 256
+
+///|
+/// The files kept, by their page's service_key, port and run (how often its job was started
+/// again), their path and what they were asked with, the oldest first.
+// monoid-process-global: the process's own, whichever window opened the page; put back by service_pages_reset
+let service_cache : collections::OrderedMap[String, ServiceFile] = collections::ordered_map_new()
+
+///|
+// monoid-process-global: what service_cache holds, in bytes
+let service_cache_bytes : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// Header `name` of `headers`, those said in several lines as one list.
+fn header_of(headers : Array[(String, String)], name : String) -> Option[String] {
+  let mut said : Option[String] = None
+  for h in headers {
+    if utf16::to_lower(h.0) == name {
+      said = Some(match said { Some(before) => before + ", " + h.1; None => h.1 })
+    }
+  }
+  said
+}
+
+///|
+fn directives(v : Option[String]) -> Array[String] {
+  collections::arr_map(utf16::to_lower(v.unwrap_or("")).split(","), fn(d) { d.trim() })
+}
+
+///|
+fn says(parts : Array[String], name : String) -> Bool {
+  collections::arr_any(parts, fn(p) { p == name || p.starts_with(name + "=") })
+}
+
+///|
+/// Whether an answer is a static file that may be kept.
+fn service_file_kept(status : Int, headers : Array[(String, String)]) -> Bool {
+  let kind = header_of(headers, "content-type").unwrap_or("")
+  let mime = utf16::to_lower((match utf16::find(kind, ";") { Some(i) => utf16::slice(kind, 0, i); None => kind }).trim())
+  let static_kind = mime == "text/css" || mime == "text/javascript" || mime == "application/javascript" || mime == "application/x-javascript" || mime == "application/wasm" || mime.starts_with("image/") || mime.starts_with("font/")
+  status == 200 && static_kind && !says(directives(header_of(headers, "cache-control")), "no-store") &&
+  header_of(headers, "set-cookie") is None && !directives(header_of(headers, "vary")).contains("*")
+}
+
+///|
+/// How long an answer is fresh for (ms), 0 where it is asked again each time.
+fn service_file_life(headers : Array[(String, String)]) -> Double {
+  for p in directives(header_of(headers, "cache-control")) {
+    if p.starts_with("max-age=") {
+      let n = utf16::slice(p, 8, utf16::len(p))
+      let age = seconds_of(header_of(headers, "age").unwrap_or("0").trim()).unwrap_or(0.0)
+      return match seconds_of(n) { Some(s) if s > age => (s - age) * 1000.0; _ => 0.0 }
+    }
+  }
+  0.0
+}
+
+///|
+fn seconds_of(s : String) -> Option[Double] {
+  if s == "" || utf16::len(s) > 12 {
+    return None
+  }
+  let mut n = 0.0
+  for c in utf16::scalars(s) {
+    if c < '0' || c > '9' {
+      return None
+    }
+    n = n * 10.0 + (c.to_int() - 48).to_double()
+  }
+  Some(n)
+}
+
+///|
+/// What asking for `path` with `headers` need not wait for: `fresh`, the answer as it is; else `asked`, the headers to
+/// ask with (a validator of the one kept in them, `had`: none where it has no validator). `keeps`: whether the one who asked
+/// and the run asked are the same still as the answer comes. `key` "" where the answer is not to be kept.
+struct ServiceLook {
+  key : String
+  fresh : Option[ServiceFile]
+  had : Option[ServiceFile]
+  asked : Array[(String, String)]
+  keeps : () -> Bool
+}
+
+///|
+fn service_look(p : ServicePage, verb : String, path : String, headers : Array[(String, String)]) -> ServiceLook {
+  let run = p.run
+  let keeps = fn() { run == p.run && !p.closed.untracked() }
+  let plain = ServiceLook::{ key: "", fresh: None, had: None, asked: headers, keeps: keeps }
+  let policy = directives(header_of(headers, "cache-control"))
+  if verb != "GET" || !keeps() || says(policy, "no-store") {
+    return plain
+  }
+  for h in ["range", "if-range", "if-match", "if-none-match", "if-modified-since", "if-unmodified-since", "authorization"] {
+    if header_of(headers, h) is Some(_) {
+      return plain
+    }
+  }
+  // (all it is asked with is of the key, the cookies the app sends along too: more than any Vary, and what was answered
+  // to one signed in is never another's; what only says how fresh it must be is not)
+  let key = StringBuilder()
+  key.write_string(service_key(p.station, p.job) + "\n" + p.port.to_string() + " " + p.restarts.to_string() + "\n" + path)
+  for h in headers {
+    let name = utf16::to_lower(h.0)
+    if name != "cache-control" && name != "pragma" {
+      key.write_string("\n" + name + ":" + h.1)
+    }
+  }
+  for name in p.cookies.keys() {
+    key.write_string("\n=" + name + "=" + p.cookies.get(name).unwrap_or(""))
+  }
+  let key = key.to_string()
+  let had = service_cache.get(key)
+  // (a port no job has: nothing says when what serves it was started again, so a file is only as good as its validator)
+  let force = p.job.starts_with("port:") || says(policy, "no-cache") || says(policy, "max-age") || header_of(headers, "pragma") is Some(_)
+  match had {
+    Some(f) => {
+      let gone = ui::wall_ms() - f.stored
+      if !force && !f.validate && gone >= 0.0 && gone < f.lifetime {
+        return ServiceLook::{ key: key, fresh: had, had: had, asked: headers, keeps: keeps }
+      }
+      let asked = headers.copy()
+      let told = match (header_of(f.headers, "etag"), header_of(f.headers, "last-modified")) {
+        (Some(tag), _) => {
+          asked.push(("If-None-Match", tag))
+          true
+        }
+        (None, Some(at)) => {
+          asked.push(("If-Modified-Since", at))
+          true
+        }
+        _ => false
+      }
+      ServiceLook::{ key: key, fresh: None, had: if told { had } else { None }, asked: asked, keeps: keeps }
+    }
+    None => ServiceLook::{ key: key, fresh: None, had: None, asked: headers, keeps: keeps }
+  }
+}
+
+///|
+fn service_file_drop(key : String) -> Unit {
+  match service_cache.get(key) {
+    Some(f) => {
+      service_cache_bytes.v -= f.body.length()
+      service_cache.remove(key)
+    }
+    None => ()
+  }
+}
+
+///|
+fn service_file_put(key : String, headers : Array[(String, String)], body : Bytes) -> Unit {
+  service_file_drop(key)
+  let lifetime = service_file_life(headers)
+  // (nothing to tell it by later: asked whole again anyway)
+  if body.length() > service_file_most || (lifetime <= 0.0 && header_of(headers, "etag") is None && header_of(headers, "last-modified") is None) {
+    return
+  }
+  while service_cache.length() > 0 && (service_cache.length() >= service_cache_entries || service_cache_bytes.v + body.length() > service_cache_most) {
+    service_file_drop(service_cache.keys()[0])
+  }
+  service_cache.set(key, ServiceFile::{ headers: headers, body: body, stored: ui::wall_ms(), lifetime: lifetime, validate: says(directives(header_of(headers, "cache-control")), "no-cache") })
+  service_cache_bytes.v += body.length()
+}
+
+///|
+/// The headers of the file kept with those a 304 said over them.
+fn headers_over(kept : Array[(String, String)], said : Array[(String, String)]) -> Array[(String, String)] {
+  let out = collections::arr_filter(kept, fn(h) { header_of(said, utf16::to_lower(h.0)) is None })
+  for h in said {
+    if utf16::to_lower(h.0) != "content-length" {
+      out.push(h)
+    }
+  }
+  match header_of(kept, "content-length") {
+    Some(n) if header_of(out, "content-length") is None => out.push(("Content-Length", n))
+    _ => ()
+  }
+  out
+}
+
+///|
+/// `sink` told of the answer to what was looked for (`look`): a 304 to the validator asked with as the whole file, a
+/// static file kept as it comes whole. A redirect followed is told as it is, never kept under the path asked.
+fn service_cached_sink(look : ServiceLook, sink : Sink) -> Sink {
+  if look.key == "" {
+    return sink
+  }
+  let headed : signals::Ref[Array[(String, String)]] = signals::ref_new([])
+  let pieces : signals::Ref[Option[Array[Bytes]]] = signals::ref_new(None)
+  let size = signals::ref_new(0)
+  let whole = signals::ref_new(false)
+  Sink::{
+    head: fn(status, hs, at, hopped) {
+      match look.had {
+        Some(f) if status == 304 && !hopped => {
+          let merged = headers_over(f.headers, hs)
+          whole.v = true
+          // (kept on only as an answer whole would be: the 304 may say no-store, or set a cookie)
+          if (look.keeps)() && service_file_kept(200, merged) {
+            service_file_put(look.key, merged, f.body)
+          } else {
+            service_file_drop(look.key)
+          }
+          (sink.head)(200, merged, at, hopped)
+          (sink.chunk)(f.body)
+          return
+        }
+        _ => ()
+      }
+      if !hopped && service_file_kept(status, hs) {
+        headed.v = hs
+        pieces.v = Some([])
+      } else {
+        service_file_drop(look.key)
+      }
+      (sink.head)(status, hs, at, hopped)
+    },
+    chunk: fn(b) {
+      if whole.v {
+        return
+      }
+      match pieces.v {
+        Some(got) => {
+          size.v += b.length()
+          if size.v > service_file_most { pieces.v = None } else { got.push(b) }
+        }
+        None => ()
+      }
+      (sink.chunk)(b)
+    },
+    end: fn(error) {
+      match pieces.v {
+        Some(got) if error == "" && (look.keeps)() => {
+          let all = collections::bytes_buf_new_with_capacity(size.v)
+          for b in got {
+            all.write_bytesview(b)
+          }
+          service_file_put(look.key, headed.v, all.to_bytes())
+        }
+        _ => ()
+      }
+      (sink.end)(error)
+    },
+    gone: sink.gone,
+  }
+}

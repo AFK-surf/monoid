@@ -1,0 +1,121 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "wire"
+
+test "letter batches write changed keys only and read sparse keys by number" {
+  let (core, sh, _) = gap_core(effect::Runtime::new(), ChStation::new())
+  let db = core.db
+  let put = fn(items : Array[(Int, String)], expected : Int) -> Unit {
+    let start = sh.ran.length()
+    let gen = db.table_generation("letter")
+    if store::log_put(db, "letter", core.station, 7, items) is sql::SqlResult::Err(e) { panic(e.message) }
+    ch_must(co_ran(sh, start, "INSERT OR REPLACE INTO letter ") == expected && db.table_generation("letter") == gen + expected.to_int64(), "letter statement count")
+  }
+  let items : Array[(Int, String)] = []
+  let mut bytes = 0L
+  for n in 1..=20 {
+    let raw = gw_entry(n, "letter")
+    items.push((n, raw))
+    bytes += raw.length().to_int64()
+  }
+  put(items, 2)
+  let changes = gw_changes(db)
+  put(items, 0)
+  put([(2, "{}"), items[1]], 1)
+  ch_must(changes == gw_changes(db), "identical replay and last value win")
+  ch_must(store::log_range(db, "letter", core.station, 7, 1, 20) is sql::SqlResult::Ok(all) && all == items, "all letters intact")
+  ch_must(gw_int(db, "SELECT sum(length(json)) FROM letter") == bytes && gw_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'letter'") == 0L, "letters are outside log_bytes")
+  let start = sh.ran.length()
+  put([items[0], (100000, "{}")], 1)
+  ch_must(co_ran(sh, start, "FROM letter WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?))") == 1 && co_ran(sh, start, "BETWEEN") == 0, "sparse read")
+  sh.dispose()
+}
+
+fn batch_message(th : Int, n : Int, text : String) -> String {
+  "{\"thread\":" + th.to_string() + ",\"n\":" + n.to_string() + ",\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"" + text + "\",\"at\":1000,\"attachments\":[{\"name\":\"a.html\",\"path\":\"/a.html\",\"size\":4,\"inlinePreview\":\"blue\"},{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":4}]}"
+}
+
+test "a page of fifty maintains every entry index and preserves unrelated cached spans" {
+  let (core, sh, _) = gap_core(effect::Runtime::new(), ChStation::new())
+  let db = core.db
+  ch_must(store::ensure_said(db) is sql::SqlResult::Ok(_), "said")
+  while store::count_logs_step(db) { continue }
+  let gen = db.table_generation("entry")
+  for th in 1..=10688 { core.entry_span_put(core.station, th, gen, None) }
+  let rows : Array[String] = []
+  for n in 1..=50 { rows.push(batch_message(7, n, "hello")) }
+  let page = ca_json(quote_test_page("1", rows, "50"))
+  let start = sh.ran.length()
+  ch_must(core.events.apply_thread_entries(7, page, quiet=true) is sql::SqlResult::Ok(50), "page")
+  ch_must(quote_puts(sh.ran, start) == (50, 4) && db.table_generation("entry") == gen + 4L, "page writes")
+  ch_must(core.entry_span_cached(core.station, 7) == Some(Some((1, 50, 50))) && core.history.entry_spans.length() == 10688, "span cache")
+  ch_must(gw_int(db, "SELECT count(*) FROM said WHERE text = 'hello'") == 50L && gw_int(db, "SELECT cnt FROM entry_span WHERE thread = 7 AND min_n = 1 AND max_n = 50") == 50L, "said and span")
+  ch_must(gw_int(db, "SELECT count(*) FROM entry_media") == 50L && gw_int(db, "SELECT count(*) FROM entry_preview WHERE json = '{\"0\":\"blue\"}'") == 50L, "media and originals")
+  for tbl in ["entry", "entry_preview"] {
+    ch_must(gw_int(db, "SELECT bytes FROM log_bytes WHERE tbl = '" + tbl + "' AND id = 7") == gw_int(db, "SELECT sum(length(json)) FROM " + tbl), "bytes " + tbl)
+  }
+  let changes = gw_changes(db)
+  let replay = sh.ran.length()
+  ch_must(core.events.apply_thread_entries(7, page, quiet=true) is sql::SqlResult::Ok(50), "replay")
+  ch_must(quote_puts(sh.ran, replay) == (0, 0) && gw_changes(db) == changes && db.table_generation("entry") == gen + 4L, "no replay writes")
+  ch_must(core.history.entry_spans.length() == 10688 && core.events.last_entry_write_stmts == -1, "cache retained after replay")
+  let before = db.table_generation("entry")
+  ch_must(store::log_put(db, "entry", core.station, 9, [(1, "{}")]) is sql::SqlResult::Ok(_), "external write")
+  core.history.entry_span_committed_pairs(db, core.station, before, db.table_generation("entry"), [(7, 1)], writes=0)
+  ch_must(core.history.entry_spans.length() == 0, "unaccounted write invalidates cache")
+  sh.dispose()
+}
+
+test "one SSE read distinguishes unchanged rows, replacements and new entries" {
+  let (core, sh, _) = gap_core(effect::Runtime::new(), ChStation::new())
+  let rows : Array[String] = []
+  for n in 1..=10 { rows.push(quote_test_row(n, n.to_string())) }
+  cr_thread(core, 5, [rows[0], rows[1], rows[2], quote_test_row(4, "old"), quote_test_row(5, "old")])
+  let _ = core.outbox.take()
+  let written : Array[Int] = []
+  core.events.on_entry_written = fn(_, n, _) { written.push(n) }
+  let ev = wire::Event::{ id: Some("abcdef.1"), name: "thread", data: "{\"id\":7,\"last\":10,\"entries\":[" + rows.join(",") + "]}" }
+  let start = sh.ran.length()
+  ch_must(core.events.apply_sse_batch([ev]) is sql::SqlResult::Ok(_), "SSE")
+  ch_must(co_ran(sh, start, "SELECT n, json FROM entry WHERE") == 1 && quote_puts(sh.ran, start) == (7, 3), "one read and three inserts")
+  ch_must(written == [4, 5, 6, 7, 8, 9, 10] && quote_events(core).0 == "6,7,8,9,10", "replace then append")
+  sh.dispose()
+}
+
+test "a snapshot writes the last of each key across threads and announces all in order" {
+  let (core, sh, _) = gap_core(effect::Runtime::new(), ChStation::new())
+  let rows = [batch_message(7, 1, "first"), batch_message(8, 1, "other"), batch_message(7, 1, "final")]
+  let snap = ca_json("{\"entries\":[" + rows.join(",") + "]}")
+  let _ = core.outbox.take()
+  let start = sh.ran.length()
+  ch_must(core.events.apply_snapshot(snap) is sql::SqlResult::Ok(3), "snapshot")
+  ch_must(quote_puts(sh.ran, start) == (2, 1) && co_ran(sh, start, "SELECT n, json FROM entry WHERE") == 2, "cross-thread batch")
+  let added : Array[String] = []
+  for ev in core.outbox.take() {
+    if ev is CoreEvent::EntryAdded(_, th, item, _) { added.push(th.to_string() + item.text) }
+  }
+  ch_must(added == ["7first", "8other", "7final"], "snapshot event order")
+  ch_must(gw_int(core.db, "SELECT count(*) FROM entry WHERE (thread = 7 AND json_extract(json, '$.text') = 'final') OR (thread = 8 AND json_extract(json, '$.text') = 'other')") == 2L, "final rows")
+  let replay = sh.ran.length()
+  ch_must(core.events.apply_snapshot(snap) is sql::SqlResult::Ok(3) && quote_puts(sh.ran, replay) == (0, 0), "snapshot replay")
+  sh.dispose()
+}
+
+test "SSE repeated keys see the previous version and retire its preview" {
+  let (core, sh, _) = gap_core(effect::Runtime::new(), ChStation::new())
+  cr_thread(core, 100000, [])
+  let first = batch_message(7, 1, "first")
+  let final = quote_test_row(1, "final")
+  let rows = [first, first, quote_test_row(100000, "far"), final, final]
+  let ev = wire::Event::{ id: Some("abcdef.1"), name: "thread", data: "{\"id\":7,\"entries\":[" + rows.join(",") + "]}" }
+  let _ = core.outbox.take()
+  let start = sh.ran.length()
+  ch_must(core.events.apply_sse_batch([ev]) is sql::SqlResult::Ok(_), "repeated SSE")
+  ch_must(co_ran(sh, start, "FROM entry WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?))") == 1, "sparse SSE lookup")
+  ch_must(quote_puts(sh.ran, start) == (3, 2) && quote_events(core).0 == "1,100000", "two new entries and one replacement")
+  ch_must(store::log_range(core.db, "entry", core.station, 7, 1, 1) is sql::SqlResult::Ok(held) && held == [(1, final)], "last row")
+  ch_must(gw_int(core.db, "SELECT count(*) FROM entry_preview") == 0L && gw_int(core.db, "SELECT count(*) FROM entry_media") == 0L, "retire original and media")
+  sh.dispose()
+}

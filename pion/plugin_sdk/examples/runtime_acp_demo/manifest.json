@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "monoid.example.runtime-acp",
+  "version": "0.1.0",
+  "name": "ACP runtime adapter",
+  "summary": "Maps ACP NDJSON sessions to normalized monoid-runtime-v1 events in a resident Wasm instance.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "provider.runtime": "v1alpha1" },
+  "wasm": { "file": "plugin.wasm", "sha256": "4ba18373d0ed24cad1a67fc86a9eab90d6e06eef568bbcfabda28f0eb4cbc696", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "provider": {
+      "kind": "runtime",
+      "label": "ACP Demo",
+      "transports": ["stdio"],
+      "framing": "ndjson",
+      "capabilities": ["cancel", "usage", "tools", "mcp"]
+    }
+  },
+  "limits": { "maxMemoryPages": 256, "fuelPerCall": 20000000, "maxAsyncSteps": 4, "maxConcurrentOps": 2 }
+}

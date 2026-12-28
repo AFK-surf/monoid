@@ -1,0 +1,112 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "host_vault"
+
+// secret_run on another station (secrets.ts `#elsewhere`): the command and its grant sent there, its end told back with
+// `vault.done`. It may run an hour, and nothing here waits for it: each answer is kept by `PeerForwards` (peer_work.pion).
+
+// As the station stops, a command sent may go on there.
+let AWAY_STOPPED : String = "station stopping"
+
+struct VaultAway {
+  runs : VaultRuns
+  ask : RunAsk
+  box : host_runtime::Mailbox[Request]
+  rooms : RoomUses
+  rid : String
+  done : host_http::Pending
+  remote : host_vault::Remote
+}
+
+// What is waited for: whether that station keeps to a timed grant, or the end of the command sent as this id.
+enum VaultAwaited {
+  AwayAble
+  AwayEnd(String)
+}
+
+fn VaultAway::said(self : VaultAway, ran : Result[String,String]) -> Unit {
+  self.runs.run_said(self.ask,self.box,self.rooms,self.rid,self.done,ran)
+}
+
+fn VaultAway::start(self : VaultAway, w : World, forwards : PeerForwards) -> Unit {
+  let plane = match self.runs.plane { Some(p) => p; None => { self.said(Err("this station does not reach the workspace's other stations")); return } }
+  if !self.remote.timed { self.send(w,plane,forwards); return }
+  let ws = self.ask.caller.workspace
+  let request = base_codec::json_obj([("method",base_codec::json_str("vault.capabilities")),("workspace",base_codec::json_str(ws))])
+  if !forwards.work(plane,self.remote.station,ws,request,None,WorkVault(self,AwayAble),allow_rig=true) { self.said(Err("the station is stopping: run it again once it is back")) }
+}
+
+fn VaultAway::next(self : VaultAway, w : World, awaited : VaultAwaited, got : Result[host_mesh::PeerAnswer,String], forwards : Option[PeerForwards]) -> Unit {
+  let on = self.remote.name
+  match awaited {
+    AwayAble => match (got,self.runs.plane,forwards) {
+      (Err(e),_,_) => self.said(Err(if from_before(e) { on + " needs an update before a timed grant can run there" } else { on + " could not be reached (" + e + "): try again once it is back online" }))
+      (Ok(a),_,_) if !(base_codec::json_get(a.json(),"timeouts") is Some(Bool(true))) => self.said(Err(on + " needs an update before a timed grant can run there"))
+      (Ok(_),Some(plane),Some(f)) => self.send(w,plane,f)
+      _ => self.said(Err("the station is stopping: run it again once it is back"))
+    }
+    AwayEnd(id) => {
+      self.runs.forget(id)
+      self.said(match got {
+        Ok(a) => match host_vault::Ran::from_json(a.json()) { Some(ran) => Ok(ran.said()); None => Err(on + " said nothing of how the command ended") }
+        Err(e) if e == AWAY_STOPPED || e == PEER_OVERDUE => Err(on + " did not say how the command ended; it may still have run")
+        Err(e) => Err(e)
+      })
+    }
+  }
+}
+
+fn VaultAway::send(self : VaultAway, w : World, plane : host_mesh::PlaneInbox, forwards : PeerForwards) -> Unit {
+  // (the grant as it is now, after the wait for that station's answer: archived, revoked or run out, not sent; its use
+  // renews it, so that station is told the second it lasts to as kept here now, not as it was claimed)
+  let until = match self.runs.door.used(w,self.remote,foreground=true) { Some(t) => t; None => { self.said(Err("this grant ran out or was taken back: ask again")); return } }
+  self.sent(w,plane,forwards,until)
+}
+
+fn VaultAway::sent(self : VaultAway, w : World, plane : host_mesh::PlaneInbox, forwards : PeerForwards, until : Int64) -> Unit {
+  let remote = self.remote
+  let ws = self.ask.caller.workspace
+  let request = match base_codec::json_parse(remote.request) { Ok(Obj(fields)) => fields; _ => { self.said(Err("the grant's command could not be sent")); return } }
+  let id = "x_" + host_vault::ulid(host_shim::wall_ms())
+  for kv in [("method",base_codec::json_str("vault.run")),("workspace",base_codec::json_str(ws)),("session",base_codec::json_str(self.ask.session)),("id",base_codec::json_str(id)),("expires",base_codec::json_int64(until))] {
+    let (k,v) = kv
+    base_codec::json_obj_set(request,k,v)
+  }
+  let runs = self.runs
+  // (whoever takes the command out of those away tells how it ended, once)
+  let kept = forwards.keep(KeptWork(WorkVault(self,AwayEnd(id))),fn(to : host_mesh::Reply) -> Unit {
+    let stopping = runs.away.with_lock(fn(away) {
+      let stopping = runs.stopped.load() != 0
+      if !stopping { away.set(id,Away::{station:remote.station,ws:ws,session:self.ask.session,done:to,remote:Some(remote)}) }
+      stopping
+    })
+    if stopping { to.tell(Err("the station is stopping: run it again once it is back")) }
+  },until=gather_now()+self.ask.seconds*1000L+120000L)
+  if !kept { self.said(Err("the station is stopping: run it again once it is back")); return }
+  forwards.ask(w,plane,remote.station,ws,base_codec::json_obj(request),KeptVaultRun(VaultSent::{runs:runs,id:id,on:remote.name}),allow_rig=true)
+}
+
+// A command sent, as its station is to say that it started.
+struct VaultSent {
+  runs : VaultRuns
+  id : String
+  on : String
+}
+
+fn VaultSent::told(self : VaultSent, got : Result[host_mesh::PeerAnswer,String]) -> Unit {
+  let why = match got {
+    Ok(a) if base_codec::json_get(a.json(),"started") is Some(Bool(true)) => return
+    Ok(_) => self.on + " did not start it (a station from before this cannot: update it)"
+    Err(e) => self.on + " did not start it: " + e + (if from_before(e) { " (a station from before this cannot: update it)" } else { "" })
+  }
+  let id = self.id
+  let away = self.runs.away.with_lock(fn(held) {
+    let away = held.get(id)
+    let _ = held.remove(id)
+    away
+  })
+  match away { Some(a) => a.done.tell(Err(why)); None => () }
+}

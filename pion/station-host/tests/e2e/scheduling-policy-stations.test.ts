@@ -13,9 +13,9 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import type { WebSocket } from "ws";
-import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon, type Connection } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminCall, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { binOf, closers, fresh, given, http, launch, type Launched, readJson, rows, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 
@@ -40,6 +40,10 @@ async function plane(stateOf: (station: string) => object, withHub: boolean) {
   const hubs = new Map<WebSocket, string>();
   const items = new Map<string, Item>();
   const puts: Item[] = [];
+  // (each put's hub connection, by the welcome that opened it: a station welcomed again puts its describe again)
+  const welcomed = new Map<WebSocket, number>();
+  const putOn = new Map<Item, number>();
+  let welcomes = 0;
   const syncs: { station: string; kinds: string[]; afterSeq: number }[] = [];
   const asked = new Map<string, { from: WebSocket; id: string; fan?: { id: string; answers: Record<string, object>; left: number }; station?: string }>();
   let seq = 0;
@@ -78,6 +82,7 @@ async function plane(stateOf: (station: string) => object, withHub: boolean) {
         const say = (frame: object) => { if (ws.readyState === 1) ws.send(JSON.stringify(frame)); };
         if (f.type === "hello") {
           hubs.set(ws, f.station);
+          welcomed.set(ws, ++welcomes);
           say({ type: "welcome", protocol: 1, hubId: "test", station: f.station, epoch: f.epoch, caps: ["streams-v1"] });
         } else if (f.type === "ping") say({ type: "pong", id: f.id });
         else if (f.type === "state.sync") {
@@ -89,6 +94,7 @@ async function plane(stateOf: (station: string) => object, withHub: boolean) {
           const item: Item = { kind: f.kind, key: f.key, from, seq: ++seq, value: f.value, deleted: false };
           items.set(`${f.kind}\n${f.key}`, item);
           puts.push(item);
+          putOn.set(item, welcomed.get(ws) ?? 0);
           say({ type: "state.put.ok", id: f.id, seq: item.seq });
           for (const [other] of hubs) if (other !== ws && other.readyState === 1) other.send(JSON.stringify({ type: "state.event", workspace: f.workspace, ...item }));
         } else if (f.type === "ask") {
@@ -132,7 +138,9 @@ async function plane(stateOf: (station: string) => object, withHub: boolean) {
   const recordsOf = (station: string) => puts.filter((i) => i.kind === KIND && i.key === station);
   /// What `station` said of itself to the hub, each time it changed: its `describe` records.
   const describesOf = (station: string) => puts.filter((i) => i.kind === "describe" && i.key === station).map((i) => i.value);
-  return { origin: `http://${authority}`, state, push, puts, syncs, recordsOf, describesOf, onHub: (station: string) => [...hubs.values()].includes(station) };
+  /// Those, each with the hub connection it was put on.
+  const describedOn = (station: string) => puts.filter((i) => i.kind === "describe" && i.key === station).map((i) => ({ value: i.value, conn: putOn.get(i) ?? 0 }));
+  return { origin: `http://${authority}`, state, push, puts, syncs, recordsOf, describesOf, describedOn, onHub: (station: string) => [...hubs.values()].includes(station) };
 }
 
 /// A fake Claude Code whose every turn stays under way until `<out>/release` is there (then ends as answered), or, while
@@ -142,8 +150,8 @@ function heldClaude(dir: string) {
   writeFileSync(join(dir, "claude"), `#!/bin/sh
 sid=""; cfg=""; listed=0
 while [ $# -gt 0 ]; do case "$1" in --session-id|--resume) sid="$2"; shift ;; --mcp-config) cfg="$2"; shift ;; esac; shift; done
-url=$(printf '%s' "$cfg" | /usr/bin/sed -n 's/.*"url":"\\([^"]*\\)".*/\\1/p')
-[ -z "$url" ] && [ -f "$cfg" ] && url=$(/usr/bin/sed -n 's/.*"url":"\\([^"]*\\)".*/\\1/p' "$cfg")
+url=$(printf '%s' "$cfg" | /usr/bin/sed -n 's/.*"stillfail":{[^}]*"url":"\\([^"]*\\)".*/\\1/p')
+[ -z "$url" ] && [ -f "$cfg" ] && url=$(/usr/bin/sed -n 's/.*"stillfail":{[^}]*"url":"\\([^"]*\\)".*/\\1/p' "$cfg")
 while IFS= read -r line; do
   case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
   if [ "$listed" = "0" ] && [ -n "$url" ] && [ -n "$STILLFAIL_MCP_TOKEN" ]; then
@@ -199,7 +207,7 @@ async function workspace(withHub: boolean, configs: [object, object] = [{}, {}],
   };
   const stopAll = async () => {
     await device.close();
-    for (const up of running) await up.stop();
+    await Promise.all(running.map((up) => up.stop()));
   };
   return { a, b, p, out, start, door, stopAll, detail: () => running.map((up, i) => `[${i}] ${up.err()}`).join("\n") };
 }
@@ -207,16 +215,17 @@ async function workspace(withHub: boolean, configs: [object, object] = [{}, {}],
 const kept = async (conn: Connection) => {
   const r = await adminCall(conn, "GET", "/scheduling/policy");
   assert.equal(r.status, 200, r.body);
-  return JSON.parse(r.body) as { epoch: number; policyHash: string; policy: any };
+  return JSON.parse(r.body) as { epoch: number; policyHash: string; policy: any; defaultPolicy?: any };
 };
 const write = (conn: Connection, policy: object, expectedEpoch?: number) =>
   adminCall(conn, "PUT", "/scheduling/policy", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ policy, ...(expectedEpoch === undefined ? {} : { expectedEpoch }) })));
 
+describe("scheduling-policy-stations", { concurrency: 2 }, () => {
 test("a scheduling policy an owner writes on one station stands on the other, and a station back from a stop catches up (iroh alone)", { skip, timeout: 90_000 }, async () => {
   const w = await workspace(false);
   try {
-    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
-    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    const [ra, rb] = await Promise.all([w.start(w.a), w.start(w.b)]);
+    const [toA, toB] = await Promise.all([w.door(w.a, ra.port), w.door(w.b, rb.port)]);
     assert.deepEqual([(await kept(toA)).epoch, (await kept(toB)).epoch], [0, 0], "none kept at first");
     // Only an owner or admin writes it.
     const member = await w.door(w.a, ra.port, "member");
@@ -248,6 +257,16 @@ test("a scheduling policy an owner writes on one station stands on the other, an
     const third = JSON.parse((await write(toB2, policyOf("third"), 2)).body);
     assert.equal(third.epoch, 3);
     await given("A keeps B's policy", async () => (await kept(toA)).policyHash === third.policyHash, w.detail);
+
+    // Turned off: what is kept stays as it is, and the default is shown and tried, as with none kept.
+    const off = JSON.parse((await write(toA, { ...policyOf("third"), mode: "off" }, 3)).body);
+    assert.equal(off.epoch, 4);
+    const shown = await kept(toA);
+    assert.deepEqual([shown.epoch, shown.policyHash, shown.policy.mode, shown.policy.rules[0].id], [4, off.policyHash, "off", "third"]);
+    assert.ok(shown.defaultPolicy.rules.some((r: any) => r.id === "default:chat"), JSON.stringify(shown.defaultPolicy));
+    const tried = await adminCall(toA, "POST", "/scheduling/explain", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ request: { kind: "chat_placement", runtime: "claude" } })));
+    assert.equal(tried.status, 200, tried.body);
+    assert.equal(JSON.parse(tried.body).trace.matchedRuleId, "default:chat", tried.body);
   } finally {
     await w.stopAll();
   }
@@ -333,8 +352,8 @@ const stationOf = (role: string, account: string) => ({ maxNudges: 0, scheduling
 test("a chat is placed on the main station while its account has a session free, on the standby once it is full or away, and nowhere across egress groups", { skip, timeout: 120_000 }, async () => {
   const w = await workspace(true, [stationOf("main", "acct-main"), stationOf("standby", "acct-standby")], true);
   try {
-    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
-    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    const [ra, rb] = await Promise.all([w.start(w.a), w.start(w.b)]);
+    const [toA, toB] = await Promise.all([w.door(w.a, ra.port), w.door(w.b, rb.port)]);
     assert.equal((await write(toA, mainFirst)).status, 200);
     await given("the standby keeps the policy", async () => (await kept(toB)).epoch === 1, w.detail);
     // What the standby station's scheduler decides for a new chat, over the stations as they describe themselves now.
@@ -363,6 +382,8 @@ test("a chat is placed on the main station while its account has a session free,
       assert.ok(sent.status < 300, sent.text);
     };
     const running = () => rows<{ n: number }>(w.a.data, "SELECT COUNT(*) AS n FROM sessions WHERE running = 1")[0]!.n;
+    // (what the main station said before its first turn: counted below from the idle summary on)
+    const before = w.p.describesOf(w.a.id).length;
     for (let i = 0; i < 7; i++) await begin();
     await given("seven turns under way", () => running() === 7, w.detail);
     await given("7 of 8 said", () => summaryOf(w.a.id)?.[0]?.activeSessions === 7, () => `${JSON.stringify(summaryOf(w.a.id))}\n${w.detail()}`);
@@ -376,9 +397,23 @@ test("a chat is placed on the main station while its account has a session free,
     assert.ok(why !== undefined && why.detail.startsWith("8/8 "), JSON.stringify(spilled.trace.filteredOut));
     assert.equal(await placed(toA), w.b.id, "the main station itself sends the chat away");
     // (told to the hub as the count changed, turns begun together told together: never more than once a turn, and
-    // never the same count twice)
-    const counts = w.p.describesOf(w.a.id).map((d) => d.scheduling?.accountSummary?.[0]?.activeSessions).filter((n) => typeof n === "number") as number[];
-    assert.ok(counts[0] === 0 && counts.at(-1) === 8 && counts.every((n, i) => i === 0 || n > counts[i - 1]!), `each describe a new count, rising to 8: ${JSON.stringify(counts)}`);
+    // never the same count twice). A describe is the station's whole word: on one hub connection never put twice the
+    // same, its load apart (a load "first sample pending" is no moment's load); put again only as the connection is
+    // welcomed again, or for another of its fields. From the idle summary before the first turn on, the summary changes
+    // only by a count higher than the last, up to 8.
+    const said = w.p.describedOn(w.a.id);
+    const word = (d: any) => { const { load, ...rest } = d; return JSON.stringify(load?.unavailable === undefined ? rest : d); };
+    const summary = (d: any) => JSON.stringify(d.scheduling?.accountSummary ?? null);
+    const others = (d: any) => { const { scheduling, ...rest } = JSON.parse(word(d)); const { accountSummary: _s, ...sched } = scheduling ?? {}; return JSON.stringify([rest, sched]); };
+    const twice = said.findIndex((d, i) => i > 0 && d.conn === said[i - 1]!.conn && word(d.value) === word(said[i - 1]!.value));
+    assert.equal(twice, -1, `a describe put twice the same on one hub connection: ${JSON.stringify(said.slice(twice - 1, twice + 1))}`);
+    const counts: unknown[] = [said[before - 1]?.value.scheduling?.accountSummary?.[0]?.activeSessions];
+    for (let i = before; i < said.length; i++) {
+      const [d, last] = [said[i]!, said[i - 1]!];
+      if (summary(d.value) !== summary(last.value)) counts.push(d.value.scheduling?.accountSummary?.[0]?.activeSessions);
+      else assert.ok(d.conn !== last.conn || others(d.value) !== others(last.value), `a describe put again with nothing new: ${JSON.stringify([last, d])}`);
+    }
+    assert.ok(counts[0] === 0 && counts.at(-1) === 8 && counts.every((n, i) => typeof n === "number" && (i === 0 || n > (counts[i - 1] as number))), `each describe a new count, rising to 8: ${JSON.stringify(counts)}`);
 
     // The standby moves to another egress group while its account stays bound to the east: no station may run the
     // chat, and it is refused rather than run across egress groups.
@@ -407,8 +442,8 @@ test("a chat is placed on the main station while its account has a session free,
 test("an account whose provider fails three turns is said open by its station: a chat goes to the standby for circuit_open alone, and back once one turn tried it", { skip, timeout: 120_000 }, async () => {
   const w = await workspace(true, [stationOf("main", "acct-main"), stationOf("standby", "acct-standby")], true);
   try {
-    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
-    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    const [ra, rb] = await Promise.all([w.start(w.a), w.start(w.b)]);
+    const [toA, toB] = await Promise.all([w.door(w.a, ra.port), w.door(w.b, rb.port)]);
     // Spills over on an open circuit alone; three failures open it, for 6 s give or take a fifth, and one success closes it.
     const policy = {
       ...mainFirst, rules: [{ ...mainFirst.rules[0]!, spilloverOn: ["circuit_open"] }],
@@ -512,8 +547,8 @@ async function slack() {
 test("a policy in shadow places nothing: a chat asked of a station is made where it was to be made, and what the policy would have done there is counted and its last divergences said by GET /scheduling/policy", { skip, timeout: 90_000 }, async () => {
   const w = await workspace(true, [stationOf("main", "acct-main"), stationOf("standby", "acct-standby")]);
   try {
-    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
-    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    const [ra, rb] = await Promise.all([w.start(w.a), w.start(w.b)]);
+    const [toA, toB] = await Promise.all([w.door(w.a, ra.port), w.door(w.b, rb.port)]);
     assert.equal((await write(toA, { ...mainFirst, mode: "shadow" })).status, 200);
     await given("the standby keeps the policy", async () => (await kept(toB)).epoch === 1, w.detail);
     const place = async (conn: Connection) => {
@@ -557,8 +592,8 @@ test("a connect's mentions are begun as real chats where the policy places them,
   const standby = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "standby" }, egressGroup: "egress-east" }, profiles: [account("acct-standby-west", "egress-west"), account("acct-standby", "egress-east")], connects: [connect] };
   const w = await workspace(true, [main, standby], true, [{}, { STILLFAIL_SLACK_API: chat.api }]);
   try {
-    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
-    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    const [ra, rb] = await Promise.all([w.start(w.a), w.start(w.b)]);
+    const [toA, toB] = await Promise.all([w.door(w.a, ra.port), w.door(w.b, rb.port)]);
     await given("the connect's socket", () => chat.connected(), w.detail);
     assert.equal((await write(toA, mainFirstStrict)).status, 200);
     await given("the standby keeps the policy", async () => (await kept(toB)).epoch === 1, w.detail);
@@ -638,8 +673,8 @@ test("a connect on the main station itself keeps its chats there to the eighth s
   const standby = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "standby" }, egressGroup: "egress-east" }, profiles: [account("acct-standby-west", "egress-west"), account("acct-standby", "egress-east")] };
   const w = await workspace(true, [main, standby], true, [{ STILLFAIL_SLACK_API: chat.api }, {}]);
   try {
-    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
-    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    const [ra, rb] = await Promise.all([w.start(w.a), w.start(w.b)]);
+    const [toA, toB] = await Promise.all([w.door(w.a, ra.port), w.door(w.b, rb.port)]);
     await given("the connect's socket", () => chat.connected(), w.detail);
     assert.equal((await write(toA, mainFirstStrict)).status, 200);
     await given("the standby keeps the policy", async () => (await kept(toB)).epoch === 1, w.detail);
@@ -681,7 +716,7 @@ test("a connect on the main station itself keeps its chats there to the eighth s
     // offline alone. The chat is begun nowhere (never on the standby as though a session were short) and its thread
     // is told.
     const off = chat.mention("model-off-here");
-    await given("the thread of the model turned off is told", () => chat.said(off).some((t) => /can't be reached/.test(t)), state);
+    await given("the thread of the model turned off is told", () => chat.said(off).some((t) => /can't be reached/.test(t)), () => `${JSON.stringify(chat.said(off))}\n${state()}`);
     assert.deepEqual([sessions(w.a.data).length, sessions(w.b.data).length, started().length], [8, 2, 10], "no chat was begun for it, on either station");
   } finally {
     await w.stopAll();
@@ -698,8 +733,8 @@ test("a chat the policy places on its connect's own station, which then has no a
   const standby = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "standby" }, egressGroup: "egress-east" }, profiles: [account("acct-bound", "egress-east")] };
   const w = await workspace(true, [main, standby], true, [{ STILLFAIL_SLACK_API: chat.api }, {}]);
   try {
-    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
-    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    const [ra, rb] = await Promise.all([w.start(w.a), w.start(w.b)]);
+    const [toA, toB] = await Promise.all([w.door(w.a, ra.port), w.door(w.b, rb.port)]);
     await given("the connect's socket", () => chat.connected(), w.detail);
     assert.equal((await write(toA, mainFirst)).status, 200);
     await given("the standby keeps the policy", async () => (await kept(toB)).epoch === 1, w.detail);
@@ -716,7 +751,7 @@ test("a chat the policy places on its connect's own station, which then has no a
     const bound = chat.mention();
     await given("begun on the standby", () => running(w.b.data) === 1, () => `${JSON.stringify(chat.said(bound))}\n${state()}`);
     assert.deepEqual([made(w.a.data), made(w.b.data)], [[], ["acct-bound"]], "placed again: on the standby's account of that name");
-    assert.match(ra.up.err(), /has no account for it; asking the policy again/, "the main station said it asked the policy again");
+    await given("the main station said it asked the policy again", () => /has no account for it; asking the policy again/.test(ra.up.said()), state);
     assert.deepEqual(chat.said(bound).filter((t) => /can't be reached/.test(t)), [], "its thread is not told a station is away");
     // Two messages at once that name their model (so they keep to no account the connect binds): the main station
     // has an account for them with 8 sessions free, and a cap of 1 session of its own. Each is placed while the
@@ -732,4 +767,78 @@ test("a chat the policy places on its connect's own station, which then has no a
   } finally {
     await w.stopAll();
   }
+});
+
+test("a policy an agent proposes on one station stands nowhere until an owner confirms its card there, then on both; one the other station wrote over voids the card, and the one before is proposed again", { skip, timeout: 120_000 }, async () => {
+  const profiles = [account("acct-main", "egress-east")];
+  const w = await workspace(false, [{ maxNudges: 0, profiles }, { maxNudges: 0, profiles: [account("acct-standby", "egress-east")] }], true);
+  try {
+    const [ra, rb] = await Promise.all([w.start(w.a), w.start(w.b)]);
+    const [toA, toB, member] = await Promise.all([w.door(w.a, ra.port), w.door(w.b, rb.port), w.door(w.a, ra.port, "member")]);
+    const made = await adminCall(toA, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ runtime: "claude", title: "Policy" })));
+    assert.equal(made.status, 200, made.body);
+    const { key, thread } = JSON.parse(made.body) as { key: string; thread: { id: number } };
+    // The chat's agent, by its own token on the agents' door.
+    const tool = async (args: object) => {
+      const token = rows<{ token: string }>(w.a.data, `SELECT token FROM sessions WHERE key = '${key}'`)[0]!.token;
+      const res = await fetch(`http://127.0.0.1:${ra.up.door}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "scheduling_policy", arguments: args } }),
+      });
+      const said: any = await res.json();
+      return { refused: said.error !== undefined || said.result?.isError === true, text: String(said.result?.content?.[0]?.text ?? JSON.stringify(said)) };
+    };
+    const cards = () => rows<{ n: number; card: string; text: string }>(w.a.data, `SELECT n, card, text FROM entries WHERE thread = ${thread.id} AND card LIKE '%schedulingPolicy%' ORDER BY n`);
+    const press = (conn: Connection, n: number, optionId: string) => {
+      const { options } = JSON.parse(cards().find((c) => c.n === n)!.card) as { options: { id: string; label: string }[] };
+      const option = options.find((o) => o.id === optionId)!.label;
+      return adminCall(conn, "PUT", `/threads/${thread.id}/closed-card`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ n, option, optionId })));
+    };
+    const everyKind = (id: string) => ({
+      ...policyOf(id),
+      rules: ["chat_placement", "turn_account_route", "compute_task"].map((kind) => ({ id: `${id}-${kind}`, match: { kind }, tiers: [{ name: "any" }], spilloverOn: ["any"] })),
+    });
+
+    const read = await tool({ action: "read" });
+    assert.equal(read.refused, false, read.text);
+    const proposed = await tool({ action: "propose", policy: everyKind("first"), hash: "", note: "Try the edge first" });
+    assert.equal(proposed.refused, false, proposed.text);
+    const [first] = cards();
+    assert.ok(first, w.detail());
+    assert.match(first.text, /first-chat_placement/, "the card names what changes");
+    assert.deepEqual([(await kept(toA)).epoch, (await kept(toB)).epoch], [0, 0], "proposed, not written");
+    assert.equal((await press(member, first.n, "confirm")).status, 403, "a member confirms nothing");
+    assert.equal((await kept(toA)).epoch, 0);
+
+    const confirmed = await press(toA, first.n, "confirm");
+    assert.equal(confirmed.status, 200, confirmed.body);
+    const onA = await kept(toA);
+    assert.deepEqual([onA.epoch, onA.policy.rules[0].id], [1, "first-chat_placement"]);
+    await given("B keeps what was confirmed on A", async () => (await kept(toB)).policyHash === onA.policyHash, w.detail);
+
+    // Proposed over the one that stands, which the other station then writes over: the card is void, and says so.
+    assert.equal((await tool({ action: "propose", policy: everyKind("second"), hash: onA.policyHash, note: "" })).refused, false);
+    const second = cards().at(-1)!;
+    assert.notEqual(second.n, first.n);
+    const over = await write(toB, everyKind("other"), 1);
+    assert.equal(over.status, 200, over.body);
+    await given("A keeps B's", async () => (await kept(toA)).epoch === 2, w.detail);
+    const stale = await press(toA, second.n, "confirm");
+    assert.deepEqual([stale.status, JSON.parse(stale.body).errorCode?.key], [409, "station.refused.scheduling.changed"], stale.body);
+    assert.deepEqual([(await kept(toA)).epoch, (await kept(toB)).epoch], [2, 2], "nothing written by a void card");
+
+    // Back to the one before, whichever station wrote over it.
+    const back = await tool({ action: "revert", note: "Back" });
+    assert.equal(back.refused, false, back.text);
+    const again = await press(toA, cards().at(-1)!.n, "confirm");
+    assert.equal(again.status, 200, again.body);
+    const reverted = await kept(toA);
+    assert.deepEqual([reverted.epoch, reverted.policyHash], [3, onA.policyHash]);
+    await given("B is back too", async () => { const k = await kept(toB); return k.epoch === 3 && k.policyHash === onA.policyHash; }, w.detail);
+  } finally {
+    writeFileSync(join(w.out, "release"), "");
+    await w.stopAll();
+  }
+});
 });

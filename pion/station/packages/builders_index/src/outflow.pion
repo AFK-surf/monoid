@@ -74,8 +74,8 @@ pub fn outflow_schema() -> String {
 }
 
 fn outflow_installed(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'outflow_chat_progress'", []) {
-    Ok(rows) => Ok(rows.length() > 0)
+  match db.has_schema("table", "outflow_chat_progress") {
+    Ok(b) => Ok(b)
     Err(e) => Err(builders_core::StepError::Sql(e))
   }
 }
@@ -104,29 +104,33 @@ pub fn outflow_install(db : sql_db::Db) -> Result[Unit, builders_core::StepError
   )
 }
 
+// Each of its writes is of `thread`'s rows alone (`sql_db::Db::run_outflow_thread`): what is kept of other chats'
+// answers stands.
 fn outflow_refresh(db : sql_db::Db, thread : base_codec::Json) -> Result[Unit, builders_core::StepError] {
   let sc = outflow_scope_expr("s.ws")
-  let _ = match db.run(
+  let _ = match db.run_outflow_thread_json(
     "DELETE FROM outflow_chat_order WHERE thread = ?1 AND (NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = ?1) OR NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = ?1 AND " +
     sc +
     " = outflow_chat_order.scope))",
     [thread],
+    thread,
   ) {
     Ok(n) => n
     Err(e) => return Err(builders_core::StepError::Sql(e))
   }
-  let _ = match db.run(
+  let _ = match db.run_outflow_thread_json(
     "UPDATE outflow_chat_order SET at = (SELECT " +
     OUTFLOW_LAST_AT +
     " FROM threads t WHERE t.id = ?1), dirty = 0 WHERE thread = ?1 AND (dirty <> 0 OR at IS NOT (SELECT " +
     OUTFLOW_LAST_AT +
     " FROM threads t WHERE t.id = ?1))",
     [thread],
+    thread,
   ) {
     Ok(n) => n
     Err(e) => return Err(builders_core::StepError::Sql(e))
   }
-  let _ = match db.run(
+  let _ = match db.run_outflow_thread_json(
     "INSERT INTO outflow_chat_order (thread, scope, at) SELECT DISTINCT m.thread, " +
     sc +
     ", " +
@@ -135,6 +139,7 @@ fn outflow_refresh(db : sql_db::Db, thread : base_codec::Json) -> Result[Unit, b
     sc +
     ")",
     [thread],
+    thread,
   ) {
     Ok(n) => n
     Err(e) => return Err(builders_core::StepError::Sql(e))
@@ -200,10 +205,11 @@ pub fn outflow_step(
         } else {
           cursor
         }
-        let _ = match tx_db.run(
-          "UPDATE outflow_chat_progress SET cursor = ?1, done = ?2 WHERE id = 1",
-          [reached, base_codec::json_int(if rows.length() < limit { 1 } else { 0 })],
-        ) {
+        let _ = match (if rows.length() < limit {
+          tx_db.run("UPDATE outflow_chat_progress SET cursor = ?1, done = 1 WHERE id = 1", [reached])
+        } else {
+          tx_db.run("UPDATE outflow_chat_progress SET cursor = ?1 WHERE id = 1", [reached])
+        }) {
           Ok(n) => n
           Err(e) => return Err(builders_core::StepError::Sql(e))
         }

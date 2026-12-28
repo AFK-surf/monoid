@@ -1,0 +1,125 @@
+// Wave 25 tests of the replica export's transcripts packed or unpacked where they lie (real SQLite + real
+// builders_replica + libstillfail_shell): cold storage's `.jsonl` → `.jsonl.zst` and back lets go of the one gone (its
+// row, its chunks, a `tr_del` in the tail) without folding the generation whole; one gone whose twin is gone too or is
+// not a file still folds whole at once. A brain's undelivered messages are never exported, a delivered one is, and a
+// row of one an export from before kept is let go of. Node holds the same in station/test/mb-replica.test.ts.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "js_json"
+import "sql_db"
+import "station_sys"
+import "host_shim"
+
+test "W25 builders-replica: is_pruned_brain_path leaves out undelivered messages alone" {
+  let files = builders_replica::Files::new(builders_core::ShellClient::new(), "/")
+  let brain = "/d/homes/p1/agy/.gemini/antigravity-cli/brain/cid/.system_generated/messages/"
+  debug_assert(files.is_pruned_brain_path("/d", brain + "undelivered/0f1e2d3c"), "an undelivered message")
+  debug_assert(files.is_pruned_brain_path("/d", brain + "undelivered"), "their directory")
+  debug_assert(!files.is_pruned_brain_path("/d", brain + "m1.json"), "a delivered message kept")
+  debug_assert(!files.is_pruned_brain_path("/d", brain + "undelivered.json"), "a file named alike kept")
+  debug_assert(!files.is_pruned_brain_path("/d", "/d/homes/p1/agy/.gemini/antigravity-cli/brain/cid/messages/undelivered/x"), "outside .system_generated kept")
+}
+
+test "W25 builders-replica: a transcript packed or unpacked where it lies folds nothing whole; its twin gone or not a file, at once" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w25-zst")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = rw3_insert_chat(db, data, "chat:a", None, 600)
+  let (_conv, _wal, _ann, note) = rw20_agy(db, data, "chat:a", "cid-w25")
+  let brain = note.slice(0, note.length() - "/notes.md".length())
+  let plain = brain + "/.system_generated/logs/transcript.jsonl"
+  let packed = plain + ".zst"
+  let delivered = brain + "/.system_generated/messages/m1.json"
+  let undelivered = brain + "/.system_generated/messages/undelivered/0f1e2d3c"
+  debug_assert(station_sys::mkdir_p(brain + "/.system_generated/logs") && station_sys::mkdir_p(brain + "/.system_generated/messages/undelivered"), "mkdir")
+  rw20_write(plain, "plain " + rw3_str_repeat("t", 200), 1700000000.0)
+  rw20_write(delivered, "delivered", 1700000000.0)
+  rw20_write(undelivered, "undelivered", 1700000000.0)
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  let exp = rw20_exporter(client, db_path, rep, data, batch_bytes=4096)
+  let first = rw3_drain(exp, rw3_nothing_told())
+  debug_assert(rw3_jarr(rw7_head(first, RW3_HOME), "batches").length() > 4, "a history of batches")
+  let history = rw20_first_batch(first)
+  debug_assert(rw20_rows(rep, plain) == 1 && rw20_rows(rep, delivered) == 1, "the transcript and a delivered message exported")
+  debug_assert(rw20_rows(rep, undelivered) == 0, "an undelivered message never exported")
+  let plain_chunks = rw7_chunks_of_row(rep, plain)
+
+  // Packed where it lies.
+  rw20_write(packed, "packed " + rw3_str_repeat("z", 120), 1700000100.0)
+  debug_assert(station_sys::unlink(plain), "rm plain")
+  let p1 = rw3_drain(exp, rw20_whole())
+  debug_assert(rw20_rows(rep, plain) == 0 && rw20_rows(rep, packed) == 1, "packed: the packed one's row alone")
+  debug_assert(!js_json::stringify(rw7_head(p1, RW3_HOME)).contains(plain_chunks[0]), "packed: the head no longer names the plain one's chunk")
+  debug_assert(rw20_first_batch(p1) == history, "packed: the history kept (no fold whole)")
+
+  // Unpacked where it lies.
+  rw20_write(plain, "unpacked again", 1700000200.0)
+  debug_assert(station_sys::unlink(packed), "rm packed")
+  let p2 = rw3_drain(exp, rw20_whole())
+  debug_assert(rw20_rows(rep, packed) == 0 && rw20_row_size(rep, plain) == "unpacked again".length(), "unpacked: the plain one's row alone")
+  debug_assert(rw20_first_batch(p2) == history, "unpacked: the history kept (no fold whole)")
+
+  // Its twin there but unreadable (packed short): deleted, at once.
+  rw20_write(packed, "unreadable", 1700000250.0)
+  debug_assert(station_sys::chmod(packed, 0), "chmod 000")
+  debug_assert(station_sys::unlink(plain), "rm plain")
+  let p25 = rw3_drain(exp, rw20_whole())
+  debug_assert(rw20_rows(rep, plain) == 0 && rw20_rows(rep, packed) == 0, "the row gone, the unreadable twin not exported")
+  let mut after = rw20_first_batch(p25)
+  debug_assert(after != history, "a twin not packed: folded whole at once")
+  debug_assert(station_sys::chmod(packed, 420) && station_sys::unlink(packed), "rm unreadable twin")
+  rw20_write(plain, "plain again", 1700000260.0)
+  let _ = rw3_drain(exp, rw20_whole())
+
+  // Its twin a directory: deleted, at once.
+  debug_assert(station_sys::mkdir_p(packed), "mkdir twin")
+  debug_assert(station_sys::unlink(plain), "rm plain")
+  let p3 = rw3_drain(exp, rw20_whole())
+  debug_assert(rw20_rows(rep, plain) == 0, "the row gone")
+  debug_assert(rw20_first_batch(p3) != after, "a twin not a file: folded whole at once")
+  after = rw20_first_batch(p3)
+  debug_assert(station_sys::rmdir(packed), "rm twin directory")
+
+  // Both gone: deleted, at once.
+  rw20_write(plain, "plain once more", 1700000300.0)
+  let p4 = rw3_drain(exp, rw20_whole())
+  debug_assert(rw20_first_batch(p4) == after, "a new file folds nothing whole")
+  debug_assert(station_sys::unlink(plain), "rm plain again")
+  let p5 = rw3_drain(exp, rw20_whole())
+  debug_assert(rw20_rows(rep, plain) == 0, "both gone: the row gone")
+  debug_assert(rw20_first_batch(p5) != after, "both gone: folded whole at once")
+  after = rw20_first_batch(p5)
+
+  // Packed where it lies as the transcripts are no longer wanted: every row let go of, folded whole.
+  rw20_write(plain, "plain for the last time", 1700000400.0)
+  after = rw20_first_batch(rw3_drain(exp, rw20_whole()))
+  rw20_write(packed, "packed for the last time", 1700000410.0)
+  debug_assert(station_sys::unlink(plain), "rm plain once more")
+  let p6 = rw3_drain(exp, rw20_told("noTranscripts", js_json::JValue::Bool(true)))
+  debug_assert(rw20_rows(rep, plain) == 0 && rw20_rows(rep, packed) == 0, "no transcripts: none kept")
+  debug_assert(rw20_first_batch(p6) != after, "no transcripts: folded whole")
+  debug_assert(station_sys::unlink(packed), "rm packed once more")
+  let _ = rw3_drain(exp, rw20_told("noTranscripts", js_json::JValue::Bool(false)))
+  exp.close()
+
+  // A row of an undelivered message an export from before kept: let go of by the next sweep.
+  let st = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    st.run("INSERT INTO transcript_files (ws, path, room, size, mtime, mode, chunks_json) VALUES (?1, ?2, NULL, 1, 1, 420, '[]')", [base_codec::json_str(RW3_HOME), base_codec::json_str(undelivered)]).is_ok(),
+    "an old row",
+  )
+  st.close()
+  let exp2 = rw20_exporter(client, db_path, rep, data, batch_bytes=4096)
+  let _ = rw3_drain(exp2, rw20_whole())
+  debug_assert(rw20_rows(rep, undelivered) == 0, "the old row let go of")
+  debug_assert(rw20_rows(rep, delivered) == 1, "a delivered message kept")
+  exp2.close()
+  db.close()
+  host_native::release_shell()
+}

@@ -1,0 +1,37 @@
+// The words of the web's app: it carries none of the tables in words_tables.pion, but is given the language it says as
+// the page fetched it (sfbase's words_fetched.pion takes the file apart). Every other app: words_built_in.pion.
+
+import "signals"
+
+///|
+/// Where `lang`'s table is kept once it came.
+fn words_kept(lang : String) -> signals::Ref[Option[WordsTable]] {
+  match lang {
+    "en" => en_cache
+    "zh-TW" => zh_tw_cache
+    "ja" => ja_cache
+    "ko" => ko_cache
+    _ => zh_cache
+  }
+}
+
+///|
+/// The table of a language whose words have not come: no entry (looked in for each word it would have said).
+let words_none : WordsTable = lazy_words_table(signals::ref_new(Option::None), "", "")
+
+///|
+/// This package's words in `lang` (@sf.language), none of them till they came (words_given).
+fn words_in(lang : String) -> WordsTable {
+  match words_kept(lang).v {
+    Some(t) => t
+    Option::None => words_none
+  }
+}
+
+///|
+/// `lang`'s words as its file says them: `packed` beside `keys` (lazy_words_table).
+pub fn words_given(lang : String, keys : String, packed : String) -> Unit {
+  let kept = words_kept(lang)
+  kept.v = Option::None
+  lazy_words_table(kept, keys, packed) |> ignore
+}

@@ -1,0 +1,218 @@
+// A making of the workspace's kept accounts (`cc_pc_accounts.pion` `pc_settle`) on real SQLite (`sqlite_shell`), every
+// statement counted: a turn reads again at most `PC_SETTLE_STATIONS` stations marked and gives way, the turns after
+// making all of it as a making whole makes it; a profile written again with its share's list as kept (its quota moved)
+// writes none of that list, whether its list as kept is held in memory or read (once a station); and the lists an
+// account's count reads of profiles the making did not write are read a batch a turn, never one an account.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+
+/// A profile station 1 lends, `n` its place, allowing `allow` by name (none said where `None`), its quota at `used`.
+fn psf_lent(n : Int, allow : Option[Array[String]], used : Int) -> base_codec::Json {
+  let id = "team-" + n.to_string()
+  let share : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(id)), ("role", base_codec::json_str("host")), ("host", base_codec::json_str("st1"))]
+  match allow {
+    Some(xs) => {
+      let names : Array[base_codec::Json] = []
+      for x in xs {
+        names.push(base_codec::json_str(x))
+      }
+      share.push(("allow", base_codec::json_arr(names)))
+    }
+    None => ()
+  }
+  let p = pcs_sub(id, "Team " + n.to_string(), id + "@example.com", true)
+  let p2 = j_set_field(p, "share", base_codec::json_obj(share))
+  j_set_field(p2, "quota", base_codec::json_obj([("used", base_codec::json_int(used)), ("limit", base_codec::json_int(100))]))
+}
+
+/// How many statements asked from `from` begin with `head` and say `has`.
+fn psf_asked(s : sqlite_shell::SqliteShell, from : Int, head : String, has : String) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].starts_with(head) && s.ran[i].contains(has) {
+      n += 1
+    }
+  }
+  n
+}
+
+/// A making and the turns after it that its accounts left take (`PC_REGROUP_KEYS` a turn): how many turns.
+fn psf_settle(core : ClientCore) -> Int {
+  core.pc_settle(OPS_WS)
+  let mut turns = 1
+  while core.pc.regroup_left.contains(OPS_WS) && turns < 64 {
+    core.pc_settle(OPS_WS)
+    turns += 1
+  }
+  turns
+}
+
+fn psf_count(core : ClientCore, pid : String) -> Int {
+  pcs_int(core, "SELECT json_extract(seed, '$.shareStationCount') FROM pc_account WHERE rep_pid = '" + pid + "'")
+}
+
+/// Station 1's overview of `n` profiles it lends, each allowing st2 and st3, quota at `used`; `allow` in place of the
+/// list of those it names.
+fn psf_host(n : Int, used : Int, allow : Map[Int, Array[String]]) -> String {
+  let ps : Array[base_codec::Json] = [pcs_own(1)]
+  for i in 0..<n {
+    ps.push(psf_lent(i, Some(allow.get(i).unwrap_or(["st2", "st3"])), used))
+  }
+  pcs_overview(ps, 0)
+}
+
+test "pc settle fast: a turn reads again one station marked, gives way, and the turns after make it as whole" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 4)
+  for i in 1..<5 {
+    match core.db.run("UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(pcs_overview([pcs_sub("p-" + i.to_string(), "Moved " + i.to_string(), i.to_string() + "@example.com", true), pcs_sub("team", "Team", "team@example.com", true)], 1)), base_codec::json_str(pcs_address(i))]) {
+      sql::SqlResult::Err(e) => panic("pc settle fast: write: " + e.message)
+      _ => ()
+    }
+  }
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 4, "four stations marked")
+  let mut left = 4
+  while left > 0 {
+    core.pc_settle(OPS_WS)
+    let now = pcs_int(core, "SELECT count(*) FROM pc_dirty")
+    pcs_must(now == left - PC_SETTLE_STATIONS || (left < PC_SETTLE_STATIONS && now == 0), "one turn read again " + (left - now).to_string() + " stations, of " + left.to_string())
+    pcs_must(now == 0 || core.pc.scheduled.contains(OPS_WS), "more left: another turn asked")
+    left = now
+  }
+  pcs_turns(rt)
+  pcs_same_as_whole(core, rt, "four stations a turn each")
+  core.stop()
+}
+
+test "pc settle fast: 35 shares' quota moved writes none of their lists, two lists moved write those alone" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 4)
+  pcs_write(core, 1, psf_host(35, 1, Map::new()))
+  pcs_turns(rt)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow") == 70, "35 lists of two kept")
+  pcs_must(psf_count(core, "team-0") == 3, "the host and the two it allows")
+  // (every profile's quota moved: its lists as held)
+  pcs_write(core, 1, psf_host(35, 2, Map::new()))
+  let from = s.ran.length()
+  let _ = psf_settle(core)
+  let held_writes = psf_asked(s, from, "DELETE FROM pc_share_allow", "") + psf_asked(s, from, "INSERT OR IGNORE INTO pc_share_allow", "")
+  let held_reads = psf_asked(s, from, "SELECT ", "pc_share_allow")
+  pcs_must(held_writes == 0 && held_reads == 0, "held: lists written " + held_writes.to_string() + ", read " + held_reads.to_string())
+  pcs_same_as_whole(core, rt, "quota moved, lists held")
+  // (again, nothing held: the station's lists read once)
+  core.pc.forget_parsed_all()
+  pcs_write(core, 1, psf_host(35, 3, Map::new()))
+  let from2 = s.ran.length()
+  let _ = psf_settle(core)
+  let cold_writes = psf_asked(s, from2, "DELETE FROM pc_share_allow", "") + psf_asked(s, from2, "INSERT OR IGNORE INTO pc_share_allow", "")
+  let cold_station = psf_asked(s, from2, "SELECT pid, station FROM pc_share_allow", "")
+  let cold_one = psf_asked(s, from2, "SELECT station FROM pc_share_allow", "")
+  pcs_must(cold_writes == 0 && cold_station == 1 && cold_one == 0, "read: lists written " + cold_writes.to_string() + ", station reads " + cold_station.to_string() + ", one reads " + cold_one.to_string())
+  pcs_same_as_whole(core, rt, "quota moved, lists read")
+  // (one list grown, one cut short, one said again out of order and twice: two written)
+  let allow : Map[Int, Array[String]] = Map::new()
+  allow.set(0, ["st4", "st2", "st3"])
+  allow.set(1, ["st2"])
+  allow.set(2, ["st3", "st2", "st3"])
+  pcs_write(core, 1, psf_host(35, 4, allow))
+  let from3 = s.ran.length()
+  let _ = psf_settle(core)
+  let deletes = psf_asked(s, from3, "DELETE FROM pc_share_allow", "")
+  let inserts = psf_asked(s, from3, "INSERT OR IGNORE INTO pc_share_allow", "")
+  pcs_must(deletes == 1 && inserts == 1, "two lists moved in one batch: " + deletes.to_string() + " deleted, " + inserts.to_string() + " inserted")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow WHERE pid = 'team-0'") == 3, "grown")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow WHERE pid = 'team-1'") == 1, "cut short")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow WHERE pid = 'team-2'") == 2, "as it was")
+  pcs_must(psf_count(core, "team-0") == 4 && psf_count(core, "team-1") == 2 && psf_count(core, "team-2") == 3, "counted of the lists as kept")
+  pcs_same_as_whole(core, rt, "two lists moved")
+  // (one list taken off, `allow` said no more: its rows let go of)
+  let none : Map[Int, Array[String]] = Map::new()
+  none.set(1, [])
+  pcs_write(core, 1, psf_host(35, 5, none))
+  let _ = psf_settle(core)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow WHERE pid = 'team-1'") == 0, "emptied")
+  pcs_same_as_whole(core, rt, "a list emptied")
+  core.stop()
+}
+
+test "pc settle fast: accounts counted again whose representative this making did not read read their lists a batch a turn" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 4)
+  // (station 1 lends 30 shares, 29 allowing st2 and st3, one none at all; station 2 holds a copy of each)
+  let host : Array[base_codec::Json] = [pcs_own(1)]
+  let copy : Array[base_codec::Json] = [pcs_own(2)]
+  for i in 0..<30 {
+    host.push(psf_lent(i, Some(if i == 0 { [] } else { ["st2", "st3"] }), 1))
+    let c = psf_lent(i, None, 1)
+    copy.push(j_set_field(c, "share", base_codec::json_obj([("id", base_codec::json_str("team-" + i.to_string())), ("role", base_codec::json_str("user")), ("host", base_codec::json_str("st1"))])))
+  }
+  pcs_write(core, 1, pcs_overview(host, 0))
+  pcs_turns(rt)
+  pcs_write(core, 2, pcs_overview(copy, 0))
+  pcs_turns(rt)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 2 AND rep_pid LIKE 'team-%'") == 30, "each share of its host and its copy")
+  // (each stands for by its host's member: the copies' station moved, every account counted again of a list it did not
+  // write)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 2 AND rep_pid LIKE 'team-%' AND rep_address = '" + pcs_address(1) + "'") == 30, "the host stands for each")
+  let moved = 2
+  let next : Array[base_codec::Json] = []
+  for p in copy {
+    next.push(j_set_field(p, "quota", base_codec::json_obj([("used", base_codec::json_int(9)), ("limit", base_codec::json_int(100))])))
+  }
+  pcs_write(core, moved, pcs_overview(next, 0))
+  let from = s.ran.length()
+  let turns = psf_settle(core)
+  let one = psf_asked(s, from, "SELECT station FROM pc_share_allow", "")
+  let batch = psf_asked(s, from, "SELECT a.address, a.pid, a.station FROM pc_share_allow", "")
+  cw_say("pc-settle-fast regroup moved=st" + moved.to_string() + " allowed-one=" + one.to_string() + " allowed-batch=" + batch.to_string())
+  pcs_must(one == 0, "no list read one an account: " + one.to_string())
+  pcs_must(batch >= 1 && batch <= turns, "one batch for the accounts a turn: " + batch.to_string() + " in " + turns.to_string() + " turns")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 2 AND json_extract(seed, '$.shareStationCount') = 3") == 29, "host, st2 and st3")
+  pcs_must(psf_count(core, "team-0") == 1, "an empty list: the host alone")
+  pcs_same_as_whole(core, rt, "counted of lists read a batch")
+  core.stop()
+}
+
+/// What the cases above cost, printed (`pc-settle-fast-bench`): statements on `pc_share_allow` and the slowest turn,
+/// asserting nothing, so the same lines can be read of the code before.
+test "pc settle fast bench: quota moved across 35 shares, and four stations marked at once" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 4)
+  pcs_write(core, 1, psf_host(35, 1, Map::new()))
+  pcs_turns(rt)
+  let mut slowest = 0L
+  let mut writes = 0
+  for round in 2..<7 {
+    pcs_write(core, 1, psf_host(35, round, Map::new()))
+    let from = s.ran.length()
+    let t0 = clock_monotonic_us()
+    core.pc_settle(OPS_WS)
+    let us = clock_monotonic_us() - t0
+    if us > slowest { slowest = us }
+    writes += psf_asked(s, from, "DELETE FROM pc_share_allow", "") + psf_asked(s, from, "INSERT OR IGNORE INTO pc_share_allow", "")
+    pcs_turns(rt)
+  }
+  cw_say("pc-settle-fast-bench case=quota35 rounds=5 allow-writes=" + writes.to_string() + " slowest-us=" + slowest.to_string())
+  for i in 1..<5 {
+    let ov = if i == 1 { psf_host(35, 20 + i, Map::new()) } else { pcs_overview([pcs_own(i), pcs_sub("team", "Team", "team@example.com", true)], 20 + i) }
+    match core.db.run("UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(ov), base_codec::json_str(pcs_address(i))]) {
+      sql::SqlResult::Err(e) => panic("pc settle fast bench: " + e.message)
+      _ => ()
+    }
+  }
+  let mut turns = 0
+  let mut turn_slowest = 0L
+  let from = s.ran.length()
+  while pcs_int(core, "SELECT count(*) FROM pc_dirty") > 0 && turns < 16 {
+    let t0 = clock_monotonic_us()
+    core.pc_settle(OPS_WS)
+    let us = clock_monotonic_us() - t0
+    if us > turn_slowest { turn_slowest = us }
+    turns += 1
+  }
+  cw_say("pc-settle-fast-bench case=four-marked turns=" + turns.to_string() + " slowest-turn-us=" + turn_slowest.to_string() + " statements=" + (s.ran.length() - from).to_string())
+  core.stop()
+}

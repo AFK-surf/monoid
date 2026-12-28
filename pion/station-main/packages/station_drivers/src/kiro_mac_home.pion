@@ -227,7 +227,7 @@ pub fn prepare_kiro_mac_home_for_spec(
   }
   let ph = profile.home.trim()
   let auth_home = kiro_mac_auth_home(ph, sep)
-  match env_get(spec.env, "HOME") {
+  match spec.env_var("HOME") {
     Some(h) if h == auth_home =>
     if prepare_kiro_mac_auth_home_with(kiro_auth_fs(fs), ph, sep) {
       Ok(())

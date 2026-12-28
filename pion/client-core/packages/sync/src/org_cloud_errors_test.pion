@@ -1,0 +1,13 @@
+// An organization's refusals reach the person in their words, never as the cloud's bare code (`cloud_ops.pion`).
+
+test "an organization's refusals are said in each language's words" {
+  let codes = ["org_iam_managed_member", "org_guests_disabled", "org_seats_full", "org_suspended", "org_managed_stations_only", "org_managed_workspace", "org_managed_no_lock", "org_station_boundary", "org_workspaces_full", "last_org_owner", "invalid_role", "agent_station_single_workspace", "compute_station_pool_managed"]
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    for code in codes {
+      let e = cloud_error(lang, "https://stillfail.test", code)
+      if e.code != code || e.message == code || e.message == "" || e.message.starts_with("core-misc.") {
+        panic(lang + " " + code + " in words: " + e.message)
+      }
+    }
+  }
+}

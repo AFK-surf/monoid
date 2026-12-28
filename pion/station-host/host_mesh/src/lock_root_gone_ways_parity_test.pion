@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "form"
 import "lock"
@@ -107,7 +108,8 @@ fn lrgw_left_approvers(refusal_line : base_codec::Json) -> (Array[String], Optio
   }
 }
 
-test "lock-moved parity: waiting station with rotated cloud_keys recovers via peer person/bodies sync and admits new-key hellos" {
+test "lock-moved parity: waiting station with rotated cloud_keys recovers via peer person/bodies sync and admits new-key hellos" (w : World) {
+  station_sys::set_world(w)
   let ws = "ws-lm-peer-rot"
   let now = 1700000700L
   let now_d = now.to_double()
@@ -419,7 +421,8 @@ test "lock-root-gone-ways A1: moved refusal left (alice lost app before/after ~r
   }
 }
 
-test "lock-root-gone-ways A3: moved/unmoved owner operations (member/station/device/web, bob off/open no-op moved vs disable unmoved)" {
+test "lock-root-gone-ways A3: moved/unmoved owner operations (member/station/device/web, bob off/open no-op moved vs disable unmoved)" (w : World) {
+  station_sys::set_world(w)
   let ws = "ws-rgw-a3"
   let now = 1700000700L
   let now_d = now.to_double()
@@ -561,7 +564,8 @@ test "lock-root-gone-ways A3: moved/unmoved owner operations (member/station/dev
   debug_assert(st_dis == 200 && s_u.locked(now_d).is_none(), "unmoved bob disable turns lock off")
 }
 
-test "lock-root-gone-ways B1 & B2: unmoved reset+repin, sync directions, B2 full device re-add own-flag, and alice-alone reset+genesis" {
+test "lock-root-gone-ways B1 & B2: unmoved reset+repin, sync directions, B2 full device re-add own-flag, and alice-alone reset+genesis" (w : World) {
+  station_sys::set_world(w)
   let ws = "ws-rgw-b12"
   let now = 1700000700L
   let now_d = now.to_double()

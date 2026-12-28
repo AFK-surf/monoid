@@ -1,4 +1,6 @@
 import "hostapi"
+import "sf"
+import "sfbase"
 import "ui"
 
 // Verifies native floating button deduplication and preservation across full-window `bare` overlays.
@@ -60,5 +62,51 @@ test "native_workspace_placed preserves native_floating during bare overlays and
   t.run_for(ui::move_most_ms)
   if !(native_floating.v == []) { panic("assertion failed at rail_native_wbtest.mbt:58: expected true") }
   if !(native_floating_sent.v == Some([])) { panic("assertion failed at rail_native_wbtest.mbt:59: expected true") }
+  rail_native_reset()
+}
+
+///|
+/// The icons of a bar handed to the host: its items', their menus' rows' and its ⋯'s.
+fn bar_icons(bar : hostapi::NavBar) -> Array[String] {
+  let out : Array[String] = [bar.more_icon]
+  for g in bar.groups {
+    for i in g.items {
+      out.push(i.icon)
+      for row in i.menu {
+        out.push(row.3)
+      }
+    }
+  }
+  out
+}
+
+///|
+test "the system's bars built again hand the icons they had: none is written out again" {
+  sfbase::reset()
+  rail_native_reset()
+  let src = sfbase::made_source(topic=fn(_, _) { Option::None })
+  let w = sfbase::Workspace::{ id: "ws1", name: "W", emoji: "", icon: "", email: "lin@example.com" }
+  let bars : Array[hostapi::NavBar] = []
+  let t = ui::Tester::new(fn(c) {
+    nav_frame(fn() {
+      sf::begin(c) |> ignore
+      nav_want.v = Some((src, w, [w]))
+    })
+    if floating_bar.v is Some(bar) { bars.push(bar) }
+  }, w=692.0, h=763.0, platform=2, loc="src/sfdesk/rail_native_wbtest_test.pion@stillfail")
+  t.draw()
+  t.resize(700.0, 763.0)
+  t.draw()
+  if bars.length() < 2 { panic("the bars built \{bars.length()} times, not twice") }
+  let was = bar_icons(bars[0])
+  let now = bar_icons(bars[bars.length() - 1])
+  if was.length() < 8 || was.length() != now.length() { panic("\{was.length()} icons, then \{now.length()}") }
+  let mut again = 0
+  for i, icon in now {
+    if icon == "" { panic("icon \{i} is none") }
+    if !physical_equal(icon, was[i]) { again += 1 }
+  }
+  if again != 0 { panic("\{again} of \{now.length()} icons written out again") }
+  t.dispose()
   rail_native_reset()
 }

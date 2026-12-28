@@ -1,0 +1,303 @@
+// The decoder and the SSE reader as they were before they read in place (each valid run copied whole, an event's
+// values decoded where they stand), held against what they are now: every short byte string over the bytes that
+// matter to UTF-8, and random streams of them cut at random. A failure panics (`--release` keeps no debug_assert).
+
+fn ref_lossy(data : Bytes, ignore_bom : Bool = false) -> String {
+  let n = data.length()
+  let mut i = 0
+  if ignore_bom && n >= 3 && data[0].to_int() == 0xEF && data[1].to_int() == 0xBB && data[2].to_int() == 0xBF {
+    i = 3
+  }
+  let out = StringBuilder::new()
+  while i < n {
+    let b0 = data[i].to_int()
+    if b0 < 0x80 {
+      out.write_byte(b0 as Byte)
+      i += 1
+    } else if b0 >= 0xC2 && b0 <= 0xDF {
+      if i + 1 < n {
+        let b1 = data[i + 1].to_int()
+        if (b1 & 0xC0) == 0x80 {
+          out.write_byte(b0 as Byte)
+          out.write_byte(b1 as Byte)
+          i += 2
+          continue
+        }
+      }
+      out.write_byte(0xEF as Byte)
+      out.write_byte(0xBF as Byte)
+      out.write_byte(0xBD as Byte)
+      i += 1
+    } else if b0 >= 0xE0 && b0 <= 0xEF {
+      if i + 1 < n {
+        let b1 = data[i + 1].to_int()
+        let valid_b1 = if b0 == 0xE0 {
+          b1 >= 0xA0 && b1 <= 0xBF
+        } else if b0 == 0xED {
+          b1 >= 0x80 && b1 <= 0x9F
+        } else {
+          (b1 & 0xC0) == 0x80
+        }
+        if valid_b1 {
+          if i + 2 < n {
+            let b2 = data[i + 2].to_int()
+            if (b2 & 0xC0) == 0x80 {
+              out.write_byte(b0 as Byte)
+              out.write_byte(b1 as Byte)
+              out.write_byte(b2 as Byte)
+              i += 3
+              continue
+            }
+          }
+          out.write_byte(0xEF as Byte)
+          out.write_byte(0xBF as Byte)
+          out.write_byte(0xBD as Byte)
+          i += 2
+          continue
+        }
+      }
+      out.write_byte(0xEF as Byte)
+      out.write_byte(0xBF as Byte)
+      out.write_byte(0xBD as Byte)
+      i += 1
+    } else if b0 >= 0xF0 && b0 <= 0xF4 {
+      if i + 1 < n {
+        let b1 = data[i + 1].to_int()
+        let valid_b1 = if b0 == 0xF0 {
+          b1 >= 0x90 && b1 <= 0xBF
+        } else if b0 == 0xF4 {
+          b1 >= 0x80 && b1 <= 0x8F
+        } else {
+          (b1 & 0xC0) == 0x80
+        }
+        if valid_b1 {
+          if i + 2 < n {
+            let b2 = data[i + 2].to_int()
+            if (b2 & 0xC0) == 0x80 {
+              if i + 3 < n {
+                let b3 = data[i + 3].to_int()
+                if (b3 & 0xC0) == 0x80 {
+                  out.write_byte(b0 as Byte)
+                  out.write_byte(b1 as Byte)
+                  out.write_byte(b2 as Byte)
+                  out.write_byte(b3 as Byte)
+                  i += 4
+                  continue
+                }
+              }
+              out.write_byte(0xEF as Byte)
+              out.write_byte(0xBF as Byte)
+              out.write_byte(0xBD as Byte)
+              i += 3
+              continue
+            }
+          }
+          out.write_byte(0xEF as Byte)
+          out.write_byte(0xBF as Byte)
+          out.write_byte(0xBD as Byte)
+          i += 2
+          continue
+        }
+      }
+      out.write_byte(0xEF as Byte)
+      out.write_byte(0xBF as Byte)
+      out.write_byte(0xBD as Byte)
+      i += 1
+    } else {
+      out.write_byte(0xEF as Byte)
+      out.write_byte(0xBF as Byte)
+      out.write_byte(0xBD as Byte)
+      i += 1
+    }
+  }
+  out.to_string()
+}
+
+fn ref_event_of(block : String) -> Option[Event] {
+  let mut name = "message"
+  let mut id : Option[String] = None
+  let data_lines : Array[String] = []
+  let n = block.length()
+  let mut pos = 0
+  while true {
+    let mut nl = -1
+    for i in pos..<n {
+      if block.code_unit_at(i) == 10 {
+        nl = i
+        break
+      }
+    }
+    let line = if nl >= 0 { block.slice(pos, nl) } else { block.slice(pos, n) }
+    if line.starts_with("data:") {
+      let from = if line.length() > 5 && line.code_unit_at(5) == 32 { 6 } else { 5 }
+      data_lines.push(line.slice(from, line.length()))
+    } else if line.starts_with("event:") {
+      name = js_trim(line.slice(6, line.length()))
+    } else if line.starts_with("id:") {
+      id = Some(js_trim(line.slice(3, line.length())))
+    }
+    if nl < 0 {
+      break
+    }
+    pos = nl + 1
+  }
+  if data_lines.length() > 0 {
+    Some(Event::{ name: name, data: data_lines.join("\n"), id: id })
+  } else {
+    match id {
+      Some(_) => Some(Event::{ name: "", data: "", id: id })
+      None => None
+    }
+  }
+}
+
+fn lr_check(cond : Bool, what : String) -> Unit {
+  if !cond { panic(what) }
+}
+
+// (a fixed LCG: the same cases every run)
+struct LrRng {
+  mut s : Int64
+}
+
+fn LrRng::next(self : LrRng, n : Int) -> Int {
+  self.s = self.s * 6364136223846793005L + 1442695040888963407L
+  let v = ((self.s >> 33) & 0x7FFFFFFFL).to_int()
+  v % n
+}
+
+// The bytes a UTF-8 decoder tells apart: ASCII, LF, CR, the BOM's, every lead's range ends, continuation ends, bad.
+let LR_ALPHABET : Array[Int] = [
+  0x00, 0x20, 0x41, 0x0A, 0x0D, 0x3A, 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBB, 0xBF, 0xC0, 0xC1, 0xC2, 0xDF, 0xE0,
+  0xE1, 0xED, 0xEE, 0xEF, 0xF0, 0xF1, 0xF4, 0xF5, 0xFF,
+]
+
+fn lr_bytes(xs : Array[Int]) -> Bytes {
+  let b = Bytes::new(xs.length())
+  for i in 0..<xs.length() { b[i] = xs[i] as Byte }
+  b
+}
+
+fn lr_same_lossy(b : Bytes, what : String) -> Unit {
+  lr_check(utf8_decode_lossy(b) == ref_lossy(b), "lossy " + what)
+  lr_check(utf8_decode_lossy(b, ignore_bom=true) == ref_lossy(b, ignore_bom=true), "lossy bom " + what)
+  // (a slice read in place is its copy read whole)
+  let n = b.length()
+  for from in 0..<(n + 1) {
+    for to in from..<(n + 1) {
+      lr_check(
+        utf8_decode_lossy_slice(b, from, to, ignore_bom=true) == ref_lossy(b.slice(from, to), ignore_bom=true),
+        "slice " + what,
+      )
+    }
+  }
+}
+
+test "lossy UTF-8: every string of up to 3 bytes over the alphabet, and random ones to 12, as before" {
+  let a = LR_ALPHABET
+  lr_same_lossy(Bytes::new(0), "empty")
+  for x in a {
+    lr_same_lossy(lr_bytes([x]), "1")
+    for y in a {
+      lr_same_lossy(lr_bytes([x, y]), "2")
+      for z in a { lr_same_lossy(lr_bytes([x, y, z]), "3") }
+    }
+  }
+  let rng = LrRng::{ s: 7L }
+  for _ in 0..<20000 {
+    let n = 4 + rng.next(9)
+    let xs : Array[Int] = []
+    for _ in 0..<n { xs.push(if rng.next(4) == 0 { rng.next(256) } else { a[rng.next(a.length())] }) }
+    lr_same_lossy(lr_bytes(xs), "random")
+  }
+  // (BOM at the head, not at the head, alone, cut short; ASCII, CJK and four-byte runs between bad bytes)
+  let text = "a中🙂\u{FEFF}b"
+  let tb = Bytes::new(text.length())
+  for i in 0..<text.length() { tb[i] = text.code_unit_at(i) as Byte }
+  lr_same_lossy(tb, "text")
+  lr_same_lossy(lr_bytes([0xEF, 0xBB, 0xBF]), "bom")
+  lr_same_lossy(lr_bytes([0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, 0x41]), "bom twice")
+  lr_same_lossy(lr_bytes([0xEF, 0xBB]), "bom short")
+  // (a range past the data read as the part within it)
+  let cut = lr_bytes([0x41, 0xE4, 0xB8, 0xAD, 0x42])
+  lr_check(utf8_decode_lossy_slice(cut, -3, 99) == ref_lossy(cut), "clamped whole")
+  lr_check(utf8_decode_lossy_slice(cut, 4, 2) == "" && utf8_decode_lossy_slice(cut, 9, 12) == "", "clamped empty")
+  lr_same_lossy(lr_bytes([0xED, 0xA0, 0x80, 0xF0, 0x9F, 0x99, 0x82, 0xF4, 0x90, 0x80, 0x80, 0xC0, 0xAF]), "surrogates")
+}
+
+// The SSE reader before: CRs dropped, each block before a blank line decoded whole (BOM off) and read by event_of.
+fn lr_ref_events(stream : Bytes) -> Array[Event] {
+  let kept : Array[Int] = []
+  for i in 0..<stream.length() {
+    if stream[i].to_int() != 13 { kept.push(stream[i].to_int()) }
+  }
+  let b = lr_bytes(kept)
+  let out : Array[Event] = []
+  let mut start = 0
+  let mut i = 0
+  while i + 1 < b.length() {
+    if b[i].to_int() == 10 && b[i + 1].to_int() == 10 {
+      match ref_event_of(ref_lossy(b.slice(start, i), ignore_bom=true)) {
+        Some(e) => out.push(e)
+        None => ()
+      }
+      start = i + 2
+      i = start
+    } else {
+      i += 1
+    }
+  }
+  out
+}
+
+fn lr_fed(stream : Bytes, rng : LrRng) -> Array[Event] {
+  let sse = Sse::new()
+  let out : Array[Event] = []
+  let mut at = 0
+  while at < stream.length() {
+    let to = at + 1 + rng.next(9)
+    let cut = if to > stream.length() { stream.length() } else { to }
+    match sse.feed(stream.slice(at, cut)) {
+      FeedResult::Ok(evs) => { for e in evs { out.push(e) } }
+      FeedResult::Err(_) => panic("too long")
+    }
+    at = cut
+  }
+  out
+}
+
+fn lr_events_same(a : Array[Event], b : Array[Event]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() { if !a[i].eq(b[i]) { return false } }
+  true
+}
+
+test "SSE read in place: random streams of fields, BOMs, CRs, bad bytes and blank lines cut at random, as before" {
+  let pieces : Array[String] = [
+    "data:", "data: ", "data", "event:", "event: \u{3000}x\u{A0}", "id:", "id: 7 ", ":c", "x", "中", "🙂", "\n", "\n",
+    "\n", "\r", "\r\n", " ", "\u{2028}", "\u{FEFF}",
+  ]
+  let bad : Array[Array[Int]] = [[0xEF, 0xBB, 0xBF], [0xEF, 0xBB], [0xE2, 0x82], [0xF0, 0x9F], [0xFF], [0xC0, 0xAF], [0xED, 0xA0, 0x80]]
+  let rng = LrRng::{ s: 11L }
+  for _ in 0..<4000 {
+    let xs : Array[Int] = []
+    let n = 1 + rng.next(24)
+    for _ in 0..<n {
+      if rng.next(5) == 0 {
+        for v in bad[rng.next(bad.length())] { xs.push(v) }
+      } else {
+        let p = pieces[rng.next(pieces.length())]
+        for k in 0..<p.length() { xs.push(p.code_unit_at(k)) }
+      }
+    }
+    let stream = lr_bytes(xs)
+    lr_check(lr_events_same(lr_fed(stream, rng), lr_ref_events(stream)), "sse random stream")
+  }
+  // (one data line and several, with and without the space, at a stream's head after a BOM)
+  let s = "\u{FEFF}data: a\ndata:b\nid: 1\nevent:\u{3000}e \n\ndata:  x \n\n"
+  let sb = Bytes::new(s.length())
+  for i in 0..<s.length() { sb[i] = s.code_unit_at(i) as Byte }
+  let got = lr_fed(sb, LrRng::{ s: 3L })
+  lr_check(lr_events_same(got, lr_ref_events(sb)), "sse fixed")
+  lr_check(got.length() == 2 && got[0].data == "a\nb" && got[0].name == "e" && got[1].data == " x ", "sse fixed values")
+}

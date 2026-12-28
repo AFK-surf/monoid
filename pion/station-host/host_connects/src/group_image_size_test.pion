@@ -1,0 +1,33 @@
+// A picture's sides read of its head (group-connect.test.ts, "a picture's size read of its head (PNG, GIF, JPEG,
+// WebP)"), said to a group's anchor with the file.
+
+fn gis_bytes(xs : Array[Int], len : Int) -> Bytes {
+  let b = Bytes::new(if len > xs.length() { len } else { xs.length() })
+  for i in 0..<xs.length() { b[i] = xs[i] as Byte }
+  b
+}
+
+fn gis_png(w : Int, h : Int) -> Bytes {
+  gis_bytes([0x89, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, w >> 8, w & 255, 0, 0, h >> 8, h & 255], 33)
+}
+
+fn gis_webp(kind : Int, body : Array[Int]) -> Bytes {
+  let xs = [82, 73, 70, 70, 32, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, kind, 0, 0, 0, 0]
+  for x in body { xs.push(x) }
+  gis_bytes(xs, 40)
+}
+
+test "parity(group-connect): a picture's sides are read of its head (PNG, GIF, JPEG, WebP), none of what is no picture" {
+  debug_assert(group_image_size(gis_png(120, 60)) == Some((120, 60)), "PNG")
+  debug_assert(group_image_size(gis_bytes([71, 73, 70, 56, 57, 97, 31, 0, 17, 0], 13)) == Some((31, 17)), "GIF")
+  let app0 = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0]
+  for x in [0xff, 0xc2, 0x00, 0x11, 0x08, 0x01, 0xe0, 0x02, 0x80, 0x03, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1] { app0.push(x) }
+  debug_assert(group_image_size(gis_bytes(app0, 0)) == Some((640, 480)), "a progressive JPEG, its height before its width")
+  debug_assert(group_image_size(gis_webp(32, [0, 0, 0, 0x9d, 0x01, 0x2a, 0x90, 0x01, 0xc8, 0x00])) == Some((400, 200)), "WebP, lossy")
+  let bits = 99 | (49 << 14)
+  debug_assert(group_image_size(gis_webp(76, [0x2f, bits & 255, (bits >> 8) & 255, (bits >> 16) & 255, (bits >> 24) & 255])) == Some((100, 50)), "WebP, lossless")
+  debug_assert(group_image_size(gis_webp(88, [0, 0, 0, 0, 0x1f, 0x4e, 0x00, 0x0f, 0x27, 0x00])) == Some((20000, 10000)), "WebP, extended")
+  debug_assert(group_image_size("png-bytes".to_bytes()) is None, "no picture")
+  debug_assert(group_image_size(gis_png(0, 60)) is None, "a side of none is no size")
+  debug_assert(group_image_size(gis_bytes([0xff, 0xd8, 0xff, 0xd9], 0)) is None, "a JPEG with no frame")
+}

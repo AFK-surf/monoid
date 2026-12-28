@@ -18,6 +18,8 @@ final class ScreenInput {
   let gamepadMouse: Bool
   /// Told of each of the viewer's absolute moves posted (PointerLock.swift's detector of them).
   var moved: (() -> Void)?
+  /// Told of each of the viewer's relative moves/drags posted at the current cursor position.
+  var relativeMoved: (() -> Void)?
 
   init(channel: Channel, displayID: CGDirectDisplayID, gamepadMouse: Bool = false) {
     self.channel = channel
@@ -145,6 +147,8 @@ final class ScreenInput {
         event?.setIntegerValueField(.mouseEventDeltaX, value: carry.x.take(dx))
         event?.setIntegerValueField(.mouseEventDeltaY, value: carry.y.take(dy))
       }
+      let isMotion = type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged || type == .otherMouseDragged
+      if event != nil && relative && isMotion { relativeMoved?() }
       send(event, flags: flags)
       if !relative && type == .mouseMoved && place != pointer { moved?() }
       pointer = place

@@ -82,6 +82,8 @@ test "what was sent from here with files still going up: each a card, how far it
 /// A picture and a video of a message's (`files_place`'s), in a column as wide as `width` says as it changes: files its
 /// station has none of (no picture decoded: what is looked at is their boxes).
 fn audit_media_by_width(width : signals::Signal[Double]) -> ui::Tester {
+  // (its buttons found by what they say: the words set here, never left to a test run before it)
+  sf::set_words(sfbase::fill)
   let list = [
     sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("here.png")), ("path", codec::Json::String("/tmp/audit-none.png")), ("size", codec::Json::Number(Double::from_bits(0x40D81A0000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4082C00000000000UL.reinterpret_as_int64()), Option::None))]))),
     sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("clip.mp4")), ("path", codec::Json::String("/tmp/audit-none.mp4")), ("size", codec::Json::Number(Double::from_bits(0x410E208000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4086800000000000UL.reinterpret_as_int64()), Option::None)), ("duration", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None))]))),

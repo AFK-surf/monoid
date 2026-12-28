@@ -1,0 +1,70 @@
+// What chat_history and chat_read show an agent of a conversation (instructions.ts `formatHistory`, others.ts `chatRead`):
+// a message's files, quotes and pasted text, people by name, and a card's own words.
+
+import "base_codec"
+import "sql_db"
+
+fn chp_db() -> sql_db::Db {
+  let db = history_db()
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','s1','claude','cc','/w','tok',1,1,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1.1',1,'s1');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);",
+    ).is_ok(),
+    "seed",
+  )
+  db
+}
+
+fn chp_put(db : sql_db::Db, n : Int, ts : String, kind : String, author : String, text : String, attachments : String, quotes : String, card : String) -> Unit {
+  let opt = fn(s : String) -> base_codec::Json { if s == "" { base_codec::json_null() } else { base_codec::json_str(s) } }
+  match db.run(
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,quotes,card,at) VALUES(1,?1,'message',?2,?3,?4,?5,?6,?7,?8,?1)",
+    [base_codec::json_int(n), base_codec::json_str(ts), base_codec::json_str(kind), base_codec::json_str(author), base_codec::json_str(text), opt(attachments), opt(quotes), opt(card)],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+}
+
+fn chp_read(db : sql_db::Db, tool : String) -> String {
+  match chat_query(db, "s1", tool, base_codec::json_obj([(if tool == "chat_read" { "chat" } else { "to" }, base_codec::json_str("CHAT/1.1"))]), caller_ws="ws1", home_ws="ws1") {
+    Ok(s) => s
+    Err(e) => panic(e.message)
+  }
+}
+
+test "chat history: a message shows its files with their paths and what it quotes, so the agent can open them" {
+  let db = chp_db()
+  chp_put(db, 1, "1.1", "person", "lin@example.com", "see this",
+    "[{\"id\":\"a1\",\"name\":\"plan.pdf\",\"mime\":\"application/pdf\",\"size\":2048,\"path\":\"/w/uploads/plan.pdf\"}]",
+    "[{\"text\":\"ship it on Friday\",\"author\":\"ada@example.com\",\"comment\":\"\"}]", "")
+  for tool in ["chat_history", "chat_read"] {
+    let got = chp_read(db, tool)
+    debug_assert(got.contains("plan.pdf"), tool + " names the file: " + got)
+    debug_assert(got.contains("ship it on Friday"), tool + " says what is quoted: " + got)
+  }
+  db.close()
+}
+
+test "chat history: a card shows what it offers, waits for and asks, not that there is one alone" {
+  let db = chp_db()
+  chp_put(db, 1, "1.1", "agent", "s1", "Which build?", "", "", "{\"type\":\"options\",\"options\":[{\"label\":\"Beta\",\"detail\":\"today\"}]}")
+  chp_put(db, 2, "1.2", "agent", "s1", "The key?", "", "", "{\"type\":\"text\",\"placeholder\":\"sk_test_...\"}")
+  chp_put(db, 3, "1.3", "agent", "s1", "May I use it?", "", "", "{\"type\":\"options\",\"options\":[{\"label\":\"Once\"}],\"vault\":{\"request\":\"req-7\",\"items\":[\"x\"]}}")
+  let got = chp_read(db, "chat_history")
+  debug_assert(got.contains("{\"label\":\"Beta\",\"detail\":\"today\"}"), "its options: " + got)
+  debug_assert(got.contains("\"placeholder\":\"sk_test_...\""), "its hint: " + got)
+  debug_assert(got.contains("\"request\":\"req-7\""), "the request it is for: " + got)
+  db.close()
+}
+
+test "chat history: a card a choice closed says who chose what, there being no message of it" {
+  let db = chp_db()
+  chp_put(db, 1, "1.1", "agent", "s1", "Deploy?", "", "", "{\"type\":\"options\",\"options\":[{\"label\":\"No deploy\",\"action\":\"close\"}]}")
+  debug_assert(db.run("INSERT INTO card_choices(thread,n,session,viewer,option,at) VALUES(1,1,'s1','lin@example.com','No deploy',2)", []).is_ok(), "choice")
+  let got = chp_read(db, "chat_history")
+  debug_assert(got.contains("lin@example.com chose \"No deploy\", which closed it without a message"), got)
+  db.close()
+}

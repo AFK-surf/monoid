@@ -1,0 +1,333 @@
+// What the `notify` topic says beside its settings of old, 1:1 with `client/core-ts/src/attend.ts` and
+// `client/core-ts/src/presence.ts`: 临时免打扰 (`dndUntil`: nothing pops up, sounds or is answered shown to a push till
+// then, what comes kept all the same), whether a push to this device waits while its person is at a desktop or the web
+// (`suppressWhenActive`, said with its registration), the chats whose notifications are to be taken off (`withdraw`:
+// read, archived or put aside on any device), and this desktop or web app's word to the cloud that its person is here
+// (`POST /v1/presence`).
+
+import "base_codec"
+import "present"
+import "protocol"
+
+/// How many chats' notifications taken off are said at once (`attend.ts` `WITHDRAW_KEPT`).
+let NOTIFY_WITHDRAW_KEPT : Int = 16
+/// How long a focus change settles before it is said, and how often a window in front says it again
+/// (`presence.ts` `PRESENCE_SETTLE_MS`, `PRESENCE_AGAIN_MS`).
+let PRESENCE_SETTLE_MS : Int = 1000
+let PRESENCE_AGAIN_MS : Int = 60000
+
+/// The device's rest and what the app is told to take off (held on the core that answers the device, as the other
+/// notify settings are).
+pub struct NotifyRest {
+  pub mut dnd_until : Int64
+  pub mut suppress_when_active : Bool
+  withdrawn : Array[String]
+  mut withdraw_seq : Int64
+  /// What was last said to the cloud: in front, its workspace and chat.
+  mut said_focused : Bool
+  mut said_workspace : Option[String]
+  mut said_chat : Option[String]
+  /// Whether the cloud was last told this window is in front (a word sent, not one still settling).
+  mut sent_focused : Bool
+  /// Moved on as each focus change or stop lets the timers before it go.
+  mut presence_gen : Int64
+  /// The accounts whose cloud took no presence (404): asked nothing more this run.
+  without : Array[String]
+  /// Moved on as a rest is set again or let go, so the wake at its end set before says nothing (`notify_rest_arm`).
+  mut rest_gen : Int64
+}
+
+pub fn NotifyRest::new() -> NotifyRest {
+  NotifyRest::{
+    dnd_until: 0L,
+    suppress_when_active: true,
+    withdrawn: [],
+    withdraw_seq: 0L,
+    said_focused: false,
+    said_workspace: None,
+    said_chat: None,
+    sent_focused: false,
+    presence_gen: 0L,
+    without: [],
+    rest_gen: 0L,
+  }
+}
+
+/// `attend.ts` `dndOf`: a whole epoch ms, or 0 for none (at or below 0 clears it).
+fn notify_dnd_of(v : base_codec::Json) -> Int64 {
+  match v {
+    base_codec::Json::Num(n, _) => if n > 0.0 { n.to_int64() } else { 0L }
+    _ => 0L
+  }
+}
+
+/// `attend.ts` `resting`: nothing pops up or sounds now.
+pub fn ClientCore::notify_resting(self : ClientCore) -> Bool {
+  self.notify_rest.dnd_until > 0L && self.choose_now() < self.notify_rest.dnd_until
+}
+
+/// `notify.set`'s `dndUntil` and `suppressWhenActive`, and the device's kept settings as they are read: whether either
+/// was given.
+pub fn ClientCore::notify_rest_read(self : ClientCore, j : base_codec::Json) -> Bool {
+  let mut given = false
+  match base_codec::json_get(j, "dndUntil") {
+    Some(v) => match v {
+      base_codec::Json::Num(_, _) => {
+        self.notify_rest.dnd_until = notify_dnd_of(v)
+        given = true
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  match base_codec::json_get(j, "suppressWhenActive") {
+    Some(base_codec::Json::Bool(b)) => {
+      self.notify_rest.suppress_when_active = b
+      given = true
+    }
+    _ => ()
+  }
+  given
+}
+
+/// The longest a wake waits at once (a timer's whole milliseconds): a rest further off woken on the way, again.
+let NOTIFY_REST_WAKE_MOST : Int64 = 2147483647L
+
+/// `attention.ts` `#armRest`: the rest's end woken at, `notify` said again then (its `dndUntil` 0); the wake before let
+/// go. None while not resting.
+pub fn ClientCore::notify_rest_arm(self : ClientCore) -> Unit {
+  let r = self.notify_rest
+  r.rest_gen = r.rest_gen + 1L
+  let left = r.dnd_until - self.choose_now()
+  if r.dnd_until <= 0L || left <= 0L {
+    return
+  }
+  let gen = r.rest_gen
+  let wait = if left > NOTIFY_REST_WAKE_MOST { NOTIFY_REST_WAKE_MOST } else { left }
+  // timer: deadline to refresh notify topic when temporary DND expires
+  self.rt.after(wait.to_int(), fn() -> Unit {
+    if self.notify_rest.rest_gen != gen {
+      return
+    }
+    if self.notify_rest.dnd_until > self.choose_now() {
+      self.notify_rest_arm()
+      return
+    }
+    self.push_topic_changes("notify")
+  })
+}
+
+/// The fields of the rest kept with the device's settings and said with its push registration (`attend.ts` `shows`).
+pub fn ClientCore::notify_rest_fields(self : ClientCore) -> Array[(String, base_codec::Json)] {
+  [
+    ("dndUntil", base_codec::json_int64(self.notify_rest.dnd_until)),
+    ("suppressWhenActive", base_codec::json_bool(self.notify_rest.suppress_when_active)),
+  ]
+}
+
+/// The `notify` topic's value with its rest put in (`attend.ts` `value`): `dndUntil` while it holds, else 0.
+pub fn ClientCore::notify_with_rest(self : ClientCore, j : base_codec::Json) -> base_codec::Json {
+  let fs = match j {
+    base_codec::Json::Obj(fs) => fs
+    _ => return j
+  }
+  let now = self.choose_now()
+  let dnd = if self.notify_rest.dnd_until > now { self.notify_rest.dnd_until } else { 0L }
+  let tags : Array[base_codec::Json] = []
+  for t in self.notify_rest.withdrawn {
+    tags.push(base_codec::json_str(t))
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  for f in fs {
+    if f.0 == "dndUntil" || f.0 == "suppressWhenActive" || f.0 == "withdraw" {
+      continue
+    }
+    if f.0 == "show" {
+      out.push(("dndUntil", base_codec::json_int64(dnd)))
+      out.push(("suppressWhenActive", base_codec::json_bool(self.notify_rest.suppress_when_active)))
+    }
+    out.push(f)
+  }
+  out.push(("withdraw", base_codec::json_obj([
+    ("seq", base_codec::json_int64(self.notify_rest.withdraw_seq)),
+    ("tags", base_codec::json_arr(tags)),
+  ])))
+  base_codec::json_obj(out)
+}
+
+/// `attend.ts` `withdrew`: a chat read, archived, dismissed or snoozed elsewhere: its base tag said for the app to
+/// take both of its notifications off, what shows of it now let go of.
+pub fn ClientCore::notify_withdrew(self : ClientCore, tag : String) -> Unit {
+  if tag == "" {
+    return
+  }
+  // (the device's one list, kept by the core that answers the device: another account's core hands it there)
+  if !self.answers_device() {
+    match self.all_cores() {
+      Some(cs) => {
+        for c in cs {
+          if !physical_equal(c, self) && c.answers_device() {
+            c.notify_withdrew(tag)
+            return
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  let kept : Array[String] = []
+  for t in self.notify_rest.withdrawn {
+    if t != tag {
+      kept.push(t)
+    }
+  }
+  kept.push(tag)
+  // (the latest NOTIFY_WITHDRAW_KEPT alone, the oldest let go)
+  let from = if kept.length() > NOTIFY_WITHDRAW_KEPT { kept.length() - NOTIFY_WITHDRAW_KEPT } else { 0 }
+  self.notify_rest.withdrawn.clear()
+  for i in from..<kept.length() {
+    self.notify_rest.withdrawn.push(kept[i])
+  }
+  self.notify_rest.withdraw_seq = self.notify_rest.withdraw_seq + 1L
+  let urgent = tag + "#urgent"
+  let shows : Array[NotifyShown] = []
+  for s in self.notices.show {
+    if s.notice.tag != tag && s.notice.tag != urgent {
+      shows.push(s)
+    }
+  }
+  self.notices.show.clear()
+  for s in shows {
+    self.notices.show.push(s)
+  }
+  self.push_topic_changes("notify")
+}
+
+/// `notices.ts` `withdrawn`: a row's change that takes its notifications off: read (no longer unread) or archived.
+pub fn notice_row_withdrawn(before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Bool {
+  match (before, after) {
+    (Some(b), Some(a)) => {
+      let flag = fn(j : base_codec::Json, k : String) -> Bool {
+        match base_codec::json_get(j, k) {
+          Some(base_codec::Json::Bool(true)) => true
+          _ => false
+        }
+      }
+      (flag(b, "unread") && !flag(a, "unread")) || (!flag(b, "archived") && flag(a, "archived"))
+    }
+    _ => false
+  }
+}
+
+/// `presence.ts` `#speaks`: a desktop app, or the web on a computer.
+fn ClientCore::presence_speaks(self : ClientCore) -> Bool {
+  self.device_app == "desktop" || (self.device_app == "web" && !self.device_phone)
+}
+
+/// `presence.ts` `moved`: a window's focus or what it shows changed.
+pub fn ClientCore::presence_moved(self : ClientCore) -> Unit {
+  if !self.presence_speaks() || !self.answers_device() {
+    return
+  }
+  let mut focused = false
+  let mut workspace : Option[String] = None
+  let mut chat : Option[String] = None
+  // (this device's `suppressWhenActive` off: it says nothing, what it said in front taken back)
+  let speaks = self.notify_rest.suppress_when_active
+  for f in self.focus_windows_all() {
+    if !speaks || focused || !f.visible || !f.focused {
+      continue
+    }
+    focused = true
+    workspace = f.ws()
+    match f.chat {
+      Some(c) => match c.session {
+        Some(s) if s.length() > 0 && !s.starts_with("new:") => chat = Some(c.station + "/" + s)
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  let r = self.notify_rest
+  if focused == r.said_focused && workspace == r.said_workspace && chat == r.said_chat {
+    return
+  }
+  r.presence_gen = r.presence_gen + 1L
+  r.said_focused = focused
+  r.said_workspace = workspace
+  r.said_chat = chat
+  if !focused {
+    // (behind: said at once, so the phones hear again without waiting; nothing where no word of in front went)
+    if r.sent_focused {
+      r.sent_focused = false
+      self.presence_tell()
+    }
+    return
+  }
+  let gen = r.presence_gen
+  // timer: debounce a burst of focus changes, then a heartbeat each minute while in front
+  self.rt.after(PRESENCE_SETTLE_MS, fn() -> Unit { self.presence_beat(gen) })
+}
+
+/// Says where the person is, then again each minute while this focus holds.
+fn ClientCore::presence_beat(self : ClientCore, gen : Int64) -> Unit {
+  if self.notify_rest.presence_gen != gen {
+    return
+  }
+  self.notify_rest.sent_focused = true
+  self.presence_tell()
+  // timer: a heartbeat each minute while in front (the cloud lets a word go after 90 s)
+  self.rt.after(PRESENCE_AGAIN_MS, fn() -> Unit { self.presence_beat(gen) })
+}
+
+/// `presence.ts` `#tell`: what was last said, to every signed-in account but a console's, each on its own; what fails
+/// is let go, a cloud from before (404) asked nothing more.
+fn ClientCore::presence_tell(self : ClientCore) -> Unit {
+  let exec = match self.cloud_op_exec {
+    Some(e) => e
+    None => return
+  }
+  let r = self.notify_rest
+  let opt = fn(v : Option[String]) -> base_codec::Json {
+    match v {
+      Some(s) => base_codec::json_str(s)
+      None => base_codec::json_null()
+    }
+  }
+  let body = base_codec::json_obj([
+    ("focused", base_codec::json_bool(r.said_focused)),
+    ("app", base_codec::json_str(self.device_app)),
+    ("workspace", opt(r.said_workspace)),
+    ("chat", opt(r.said_chat)),
+  ])
+  for a in self.auth_store.accounts {
+    let sub = a.sub
+    if r.without.contains(sub) || self.push_console(sub) {
+      continue
+    }
+    exec(sub, "POST", "/v1/presence", Some(body), false, fn() -> Bool { true }, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      match res {
+        // (a cloud from before, or one that keeps no presence: Comma's)
+        Err(e) => if (e.status() == Some(404) || e.code == "unsupported" || e.code == "comma_unsupported") && !r.without.contains(sub) {
+          r.without.push(sub)
+        }
+        Ok(_) => ()
+      }
+    })
+  }
+}
+
+/// Lets the presence timers go (the account let go of, the core stopping): nothing more said till a focus moves.
+pub fn ClientCore::presence_let_go(self : ClientCore) -> Unit {
+  let r = self.notify_rest
+  r.presence_gen = r.presence_gen + 1L
+  r.said_focused = false
+  r.said_workspace = None
+  r.said_chat = None
+  r.sent_focused = false
+}
+
+/// `notices.ts` `chatTag` (present's `notice_chat_tag`), here for the tests of this package.
+pub fn notify_chat_tag(base : String, kind : String) -> String {
+  present::notice_chat_tag(base, kind)
+}

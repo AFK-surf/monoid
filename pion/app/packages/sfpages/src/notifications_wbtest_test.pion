@@ -7,8 +7,10 @@ import "dmath"
 test "通知, at each width and with either hand: the ways, each kind with what tells of it (the core's kinds and badge's), a kind opened" {
   for case in page_cases {
     let (w, platform) = case
-    let t = setting_tester(.Notifications, w, platform=platform)
+    // (tall enough for 临时免打扰 over the ways and the kinds under them)
+    let t = setting_tester(.Notifications, w, platform=platform, h=2400.0)
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    if !(t.find("临时免打扰") is Some(_)) { panic("临时免打扰's block: " + at) }
     if !(t.find("提醒方式") is Some(_)) { panic("assertion failed at notifications_wbtest.mbt:9: " + at) }
     if !(t.find("通知类别") is Some(_)) { panic("assertion failed at notifications_wbtest.mbt:10: " + at) }
     if !(t.find("待你决定") is Some(_)) { panic("assertion failed at notifications_wbtest.mbt:11: " + at) }

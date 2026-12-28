@@ -123,6 +123,11 @@ struct AdbState {
   /// The accounts signed out here this run (`adb_account_left`): a row of theirs read late is let go of, never taken
   /// back up; every account's core holds the same map. One signed in again leaves it.
   mut left_subs : Map[String, Bool]
+  /// The stations whose stream opened with their grants left unread till something here wants them
+  /// (`cc_adb_open.pion`).
+  deferred : Map[String, Int]
+  /// The last stream opening noted in `deferred`: a read taken clears only the opening it began after.
+  mut deferred_seq : Int
 }
 
 fn AdbState::new() -> AdbState {
@@ -164,6 +169,8 @@ fn AdbState::new() -> AdbState {
     load_seq: 0,
     left: false,
     left_subs: Map::new(),
+    deferred: Map::new(),
+    deferred_seq: 0,
   }
 }
 
@@ -171,6 +178,7 @@ fn AdbState::new() -> AdbState {
 fn AdbState::clear_account(self : AdbState) -> Unit {
   self.buckets = form::OrderedMap::new()
   self.refreshing.clear()
+  self.deferred.clear()
   self.pending_revokes = []
   self.pending_checked = None
   self.old.clear()

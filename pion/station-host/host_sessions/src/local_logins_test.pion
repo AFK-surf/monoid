@@ -1,0 +1,229 @@
+import "base_codec"
+import "host_mesh"
+import "station_drivers"
+import "station_sys"
+
+fn ll_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+fn ll_viewer(ws : String, home : Bool) -> host_mesh::Viewer {
+  host_mesh::Viewer::{ ..host_mesh::local_viewer(), workspace: ws, home }
+}
+
+test "a login is taken up once, where it is signed in, readable and on no profile" {
+  let logins = match ll_json("[{\"runtime\":\"claude\",\"loggedIn\":true,\"usable\":true},{\"runtime\":\"codex\",\"loggedIn\":true,\"usable\":false}]") { Arr(xs) => xs; _ => [] }
+  if local_logins_due(ll_json("{}"), logins) != ["claude"] { panic("the readable one alone") }
+  if local_logins_due(ll_json("{\"localLogins\":[\"claude\"]}"), logins).length() != 0 { panic("one its person removed stays removed") }
+  if local_logins_due(ll_json("{\"profiles\":[{\"id\":\"machine-claude\",\"runtime\":\"claude\",\"machine\":true}]}"), logins).length() != 0 { panic("one a profile is on already") }
+}
+
+test "a login taken up for this machine's own chats serves no workspace joined later, till it is given" (w : World) {
+  let _ = station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-local-logins-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let logins = match ll_json("[{\"runtime\":\"claude\",\"loggedIn\":true,\"usable\":true,\"email\":\"lin@example.com\"}]") { Arr(xs) => xs; _ => [] }
+  if take_local_logins(w, dir, logins) != ["machine-claude"] { panic("not taken up") }
+  if take_local_logins(w, dir, logins).length() != 0 { panic("taken up twice") }
+  let one = fn() -> base_codec::Json { values(prop(base_codec::json_obj(read_config_obj(w, dir)), "profiles"))[0] }
+  let home = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  let p = one()
+  if !profile_serves_ws(p, Some(host_mesh::LOCAL_WORKSPACE), Some(home)) { panic("not for this machine's own chats") }
+  if profile_serves_ws(p, Some(home), Some(home)) || profile_serves_ws(p, None, Some(home)) { panic("the home workspace runs on it") }
+  if profile_allowed_in_workspace(p, home, home) { panic("told to the home workspace") }
+  if profile_allowed_in_pace(p, ll_viewer(home, true), home) { panic("its pace shown in the home workspace") }
+  if give_local_login(w, dir, "claude", host_mesh::LOCAL_WORKSPACE) != Ok(None) { panic("given by its own space") }
+  if give_local_login(w, dir, "claude", home, labels=Some(ll_json("{\"vip\":\"true\"}"))) != Ok(Some("machine-claude")) { panic("not given") }
+  if field(prop(one(), "labels"), "vip") != "true" { panic("missing labels on the existing login") }
+  if !profile_serves_ws(one(), Some(home), Some(home)) { panic("still kept from it") }
+  if take_back_logins(w, dir) != Ok(()) { panic("not taken back") }
+  if profile_serves_ws(one(), Some(home), Some(home)) || !profile_serves_ws(one(), Some(host_mesh::LOCAL_WORKSPACE), None) { panic("not its own chats' alone again") }
+  aas_rm(dir)
+}
+
+test "one taken off and used again here is this machine's own chats' alone, as before; asked in a workspace it is that one's" (w : World) {
+  let _ = station_sys::set_world(w)
+  let home = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  let list = "[{\"runtime\":\"claude\",\"loggedIn\":true,\"usable\":true}]"
+  for ws in [host_mesh::LOCAL_WORKSPACE, home] {
+    let dir = station_sys::tmpdir() + "/sf-local-again-" + clock_monotonic_us().to_string()
+    let _ = station_sys::mkdir_p(dir)
+    let body = asked_profile_body(ll_json("{\"runtime\":\"claude\",\"localOnly\":" + (if ws == home { "true" } else { "false" }) + "}"), ws)
+    if finish_adopt_machine_profile_id(w, dir, "claude", list, body_raw=body) != Ok("machine-claude") { panic("not used again") }
+    let p = values(prop(base_codec::json_obj(read_config_obj(w, dir)), "profiles"))[0]
+    if profile_serves_ws(p, Some(home), Some(home)) != (ws == home) { panic("whose it is, asked in " + ws) }
+    aas_rm(dir)
+  }
+}
+
+test "this machine's own chats are none of a workspace's, its home one's neither" {
+  let local = base_codec::json_str(host_mesh::LOCAL_WORKSPACE)
+  let home = ll_viewer("01ARZ3NDEKTSV4RRFFQ69G5FAV", true)
+  if sees_ws(home, local) { panic("the home workspace reads them") }
+  if !sees_ws(host_mesh::local_viewer(), local) { panic("their own person does not") }
+  if sees_ws(host_mesh::local_viewer(), base_codec::json_null()) { panic("the home workspace's rows read here") }
+}
+
+test "take_local_logins writes profiles and localLogins in one config update" (w : World) {
+  let _ = station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-local-atomic-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let logins = match ll_json("[{\"runtime\":\"claude\",\"loggedIn\":true,\"usable\":true,\"email\":\"lin@example.com\"}]") { Arr(xs) => xs; _ => [] }
+  let before = host_upkeep::config_generation()
+  let made = take_local_logins(w, dir, logins)
+  let delta = host_upkeep::config_generation() - before
+  let cfg = base_codec::json_obj(read_config_obj(w, dir))
+  let profiles = values(prop(cfg, "profiles"))
+  let taken = string_items(prop(cfg, "localLogins"))
+  aas_rm(dir)
+  debug_assert(made == ["machine-claude"], "expected machine-claude adopted")
+  debug_assert(delta == 1, "expected exactly 1 config write, got " + delta.to_string())
+  debug_assert(profiles.length() == 1 && field(profiles[0], "id") == "machine-claude" && prop(profiles[0], "localOnly") is Bool(true), "expected localOnly profile")
+  debug_assert(taken == ["claude"], "expected localLogins [claude], got " + base_codec::json_stringify(prop(cfg, "localLogins")))
+}
+
+test "adopt_machine_profile_config records localLogins atomically and only on success when requested" {
+  let run = fn(initial : String, record : Bool, write_ok : Bool) -> (Result[String, (Int, String)], Int, Int, base_codec::Json) {
+    let calls : Array[Int] = [0]
+    let writes : Array[Int] = [0]
+    let saved : Array[base_codec::Json] = [ll_json(initial)]
+    let r = adopt_machine_profile_config(
+      "/unused",
+      "machine-claude",
+      "claude",
+      "Claude Code",
+      ll_json("{\"localOnly\":true,\"labels\":{\"vip\":\"true\"}}"),
+      "",
+      "already",
+      fn(change : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {
+        calls[0] = calls[0] + 1
+        let fs = match ll_json(initial) { Obj(kvs) => kvs; _ => [] }
+        match change(fs) {
+          Ok(true) => {
+            if !write_ok { return Err("disk full") }
+            writes[0] = writes[0] + 1
+            saved[0] = base_codec::json_obj(fs)
+            Ok(())
+          }
+          Ok(false) => Ok(())
+          Err(e) => Err(e)
+        }
+      },
+      record_local_login=record,
+    )
+    (r, calls[0], writes[0], saved[0])
+  }
+  // record_local_login=true writes profiles and localLogins in a single callback.
+  let (r1, c1, w1, s1) = run("{}", true, true)
+  debug_assert(r1 == Ok("machine-claude") && c1 == 1 && w1 == 1, "expected 1 call and 1 write")
+  if field(prop(values(prop(s1, "profiles"))[0], "labels"), "vip") != "true" { panic("machine labels missing") }
+  debug_assert(values(prop(s1, "profiles")).length() == 1, "expected 1 profile")
+  debug_assert(string_items(prop(s1, "localLogins")) == ["claude"], "expected [claude]")
+  // Existing runtime in localLogins is not duplicated.
+  let (r2, c2, w2, s2) = run("{\"localLogins\":[\"claude\"]}", true, true)
+  debug_assert(r2 == Ok("machine-claude") && c2 == 1 && w2 == 1, "expected 1 call and 1 write for dedup")
+  debug_assert(string_items(prop(s2, "localLogins")) == ["claude"], "expected deduplicated [claude]")
+  // Duplicate profile fails with 409 without writing or modifying localLogins.
+  let (r3, c3, w3, s3) = run("{\"profiles\":[{\"id\":\"machine-claude\",\"runtime\":\"claude\"}]}", true, true)
+  debug_assert(r3 == Err((409, "already")) && c3 == 1 && w3 == 0, "expected 409 without write")
+  debug_assert(base_codec::json_get(s3, "localLogins").is_none(), "expected localLogins untouched on 409")
+  // Write failure returns 500 without persisting profiles or localLogins.
+  let (r4, c4, w4, s4) = run("{}", true, false)
+  debug_assert(r4 == Err((500, "disk full")) && c4 == 1 && w4 == 0, "expected 500 without write")
+  debug_assert(values(prop(s4, "profiles")).length() == 0 && base_codec::json_get(s4, "localLogins").is_none(), "expected nothing persisted on write error")
+  // Default record_local_login=false does not touch localLogins.
+  let (r5, c5, w5, s5) = run("{}", false, true)
+  debug_assert(r5 == Ok("machine-claude") && c5 == 1 && w5 == 1, "expected 1 call and 1 write for default")
+  debug_assert(values(prop(s5, "profiles")).length() == 1 && base_codec::json_get(s5, "localLogins").is_none(), "expected localLogins omitted when false")
+  // Explicit default parameter omission matches false.
+  let calls6 : Array[Int] = [0]
+  let saved6 : Array[base_codec::Json] = [ll_json("{}")]
+  let r6 = adopt_machine_profile_config(
+    "/unused",
+    "machine-claude",
+    "claude",
+    "Claude Code",
+    ll_json("{}"),
+    "",
+    "already",
+    fn(change : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {
+      calls6[0] = calls6[0] + 1
+      let fs : Array[(String, base_codec::Json)] = []
+      match change(fs) { Ok(_) => { saved6[0] = base_codec::json_obj(fs); Ok(()) }; Err(e) => Err(e) }
+    },
+  )
+  debug_assert(r6 == Ok("machine-claude") && calls6[0] == 1 && base_codec::json_get(saved6[0], "localLogins").is_none(), "expected omitted default not to write localLogins")
+}
+
+test "Cursor's and GitHub Copilot's own command lines are taken up over ACP, once, for this machine's own space" (w : World) {
+  let _ = station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-local-acp-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let logins = match ll_json("[{\"runtime\":\"cursor\",\"loggedIn\":true,\"usable\":true,\"email\":\"lin@example.com\"},{\"runtime\":\"copilot\",\"loggedIn\":true,\"usable\":true}]") { Arr(xs) => xs; _ => [] }
+  if take_local_logins(w, dir, logins) != ["machine-cursor", "machine-copilot"] { panic("not taken up") }
+  let all = fn() -> Array[base_codec::Json] { values(prop(base_codec::json_obj(read_config_obj(w, dir)), "profiles")) }
+  let p = all()[0]
+  if field(p, "runtime") != "acp" || field(p, "name") != "Cursor" || field(prop(p, "acp"), "command") != "cursor-agent" || string_items(prop(prop(p, "acp"), "args")) != ["--trust", "acp"] { panic("made as " + base_codec::json_stringify(p)) }
+  if field(prop(p, "access"), "kind") != "env" || prop(p, "machine") is Bool(true) || !on_machine_login(p, "cursor") || on_machine_login(p, "copilot") { panic("whose login it is") }
+  // (forgotten as taken up, a profile still on it: not made twice)
+  let kept = base_codec::json_obj([("profiles", base_codec::json_arr(all()))])
+  if local_logins_due(kept, logins).length() != 0 { panic("due while a profile is on it") }
+  let home = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  let other = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+  if !profile_serves_ws(p, Some(host_mesh::LOCAL_WORKSPACE), Some(home)) || profile_serves_ws(p, Some(home), Some(home)) { panic("whom it serves") }
+  if give_local_login(w, dir, "cursor", home) != Ok(Some("machine-cursor")) { panic("not given") }
+  if !profile_serves_ws(all()[0], Some(home), Some(home)) || profile_serves_ws(all()[0], Some(other), Some(home)) { panic("a command of its owner's serves the home workspace alone") }
+  if !acp_managed_by(host_mesh::local_viewer()) || acp_managed_by(ll_viewer(other, false)) { panic("who may edit it") }
+  aas_rm(dir)
+}
+
+test "a machine profile's home is linked to the machine's login directory, and one with a login of its own is left" (w : World) {
+  let _ = station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-local-link-" + clock_monotonic_us().to_string()
+  let src = dir + "/machine/devin"
+  let _ = station_sys::mkdir_p(src)
+  if !machine_dir_linked(src, dir + "/h1/devin/data", "devin") || !machine_dir_linked(src, dir + "/h1/devin/data", "devin") { panic("not linked") }
+  if station_sys::readlink(dir + "/h1/devin/data/devin") != Some(src) { panic("linked elsewhere") }
+  let _ = station_sys::mkdir_p(dir + "/h2/devin/data/devin")
+  if machine_dir_linked(src, dir + "/h2/devin/data", "devin") { panic("a login of its own replaced") }
+  let _ = station_sys::unlink(dir + "/h1/devin/data/devin")
+  aas_rm(dir)
+}
+
+test "a login of a terminal's key makes a profile on it, and one follows its terminal from a key to a sign-in" (w : World) {
+  let _ = station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-local-keyed-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let said = fn(kinds : String) -> Array[base_codec::Json] { match ll_json("[{\"runtime\":\"claude\",\"loggedIn\":true,\"usable\":true,\"kinds\":" + kinds + "}]") { Arr(xs) => xs; _ => [] } }
+  let one = fn() -> base_codec::Json { values(prop(base_codec::json_obj(read_config_obj(w, dir)), "profiles"))[0] }
+  let kind = fn() -> String { field(prop(one(), "access"), "kind") }
+  debug_assert(take_local_logins(w, dir, said("[\"env\",\"subscription\"]")) == ["machine-claude"] && kind() == "env", "what its terminal does first: " + kind())
+  debug_assert(on_terminal_key(one()), "not on the terminal's key")
+  debug_assert(local_claude_login(w, dir, "machine-claude") == Some(("", true)), "its login not the key")
+  // Both there: kept to, whichever its terminal does first.
+  debug_assert(move_local_kinds(w, dir, said("[\"subscription\",\"env\"]")).length() == 0 && kind() == "env", "moved with its key there")
+  // A reading that says none (one from before, or signed out) moves nothing.
+  debug_assert(move_local_kinds(w, dir, said("[]")).length() == 0 && kind() == "env", "moved by nothing said")
+  debug_assert(move_local_kinds(w, dir, said("[\"subscription\"]")) == ["machine-claude"] && kind() == "subscription" && !on_terminal_key(one()), "its key gone")
+  debug_assert(prop(one(), "localOnly") is Bool(true) && field(one(), "home") == "homes/machine-claude", "the rest of it changed")
+  // One given to a workspace is that one's: its chats never go to a key by themselves.
+  debug_assert(give_local_login(w, dir, "claude", "01ARZ3NDEKTSV4RRFFQ69G5FAV") == Ok(Some("machine-claude")), "not given")
+  debug_assert(move_local_kinds(w, dir, said("[\"env\"]")).length() == 0 && kind() == "subscription", "a workspace's moved to a key")
+  aas_rm(dir)
+}
+
+test "a process on the terminal's key is given it whole, apart from any token, and none is started without" {
+  let p = station_drivers::Profile::default("machine-claude", Some(station_drivers::RuntimeKind::Claude), "/h")
+  let entry = ll_json("{\"id\":\"machine-claude\",\"runtime\":\"claude\",\"machine\":true,\"access\":{\"kind\":\"env\"}}")
+  let text = "{\"env\":[[\"ANTHROPIC_API_KEY\",\"k\"]],\"helper\":\"\",\"overrides\":[]}"
+  match keyed_profile(entry, p, Some(text)) {
+    Ok((q, token)) => debug_assert(token.is_none() && q.env == [("ANTHROPIC_API_KEY", "k")], "not its key alone")
+    Err(e) => panic(e)
+  }
+  for none in [None, Some("sk-ant-oat")] { debug_assert(keyed_profile(entry, p, none) is Err(_), "started with no key") }
+  let subscription = ll_json("{\"id\":\"machine-claude\",\"runtime\":\"claude\",\"machine\":true,\"access\":{\"kind\":\"subscription\"}}")
+  match keyed_profile(subscription, p, Some("sk-ant-oat")) {
+    Ok((q, token)) => debug_assert(token == Some("sk-ant-oat") && q.env.length() == 0, "a subscription's token read as a key")
+    Err(e) => panic(e)
+  }
+}

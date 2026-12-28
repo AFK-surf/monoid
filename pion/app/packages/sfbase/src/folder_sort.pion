@@ -1,0 +1,89 @@
+import "codec"
+import "collections"
+import "settings"
+import "signals"
+
+// How this device orders the chats of the sidebar's folders (its prefs' `folderSort` and `folderStatusOrder`, the core's
+// `store::folder_sort_parse`): said here at once over what the core says till it says the same, as `list_compact`'s.
+
+///|
+/// Every status a chat's row says (`row_status`), first to last before a person moves one.
+pub fn folder_statuses() -> Array[String] {
+  ["wait", "alert", "done", "busy", "waiting", "watch", "idle", "settled"]
+}
+
+///|
+/// Which of `folder_statuses` a chat's row says: its mark, else what its line leads with (watching, waiting, offered to
+/// archive); `idle` where it says none. As the core sorts by it (`views::folder_row_status`).
+pub fn row_status(item : ChatItem) -> String {
+  match row_tone(item) {
+    "" => match item.state_lead {
+      "need" => "wait"
+      "wait" => "waiting"
+      "watch" => "watch"
+      _ => if item.settled { "settled" } else { "idle" }
+    }
+    tone => tone
+  }
+}
+
+///|
+/// The sort and the statuses' order as the prefs keep them, "" each where they keep none.
+pub fn folder_sort_kept(src : Source) -> (String, String) {
+  projects_prefs_tick.get() |> ignore
+  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+  let live = (settings::text(prefs, "folderSort"), settings::text(prefs, "folderStatusOrder"))
+  match folder_sort_said.v {
+    Some((said, _, settled)) => {
+      if settled && said == live { folder_sort_said.v = Option::None }
+      said
+    }
+    Option::None => live
+  }
+}
+
+///|
+/// The sort chosen: "" by hand, `created:asc|desc`, `updated:asc|desc` or `status`.
+pub fn folder_sort_now(src : Source) -> String {
+  folder_sort_kept(src).0
+}
+
+///|
+/// The statuses first to last, as sorting by status puts them: one the order kept does not name (kept by an app from
+/// before it) after the one it comes after unmoved.
+pub fn folder_status_order(src : Source) -> Array[String] {
+  let all = folder_statuses()
+  let out : Array[String] = []
+  for s in folder_sort_kept(src).1.split(",") { if all.contains(s) && !out.contains(s) { out.push(s) } }
+  for i, s in all {
+    if out.contains(s) { continue }
+    out.insert(if i == 0 { 0 } else { collections::arr_search(out, all[i - 1]).unwrap_or(-1) + 1 }, s)
+  }
+  out
+}
+
+///|
+/// Both as `folder_sort_kept` says them: at once here, kept by `prefs.set`; refused, back as they were, why said.
+pub fn set_folder_sort(src : Source, to : (String, String)) -> Unit {
+  let was = signals::untracked(fn() { folder_sort_kept(src) })
+  if was == to { return }
+  let before = folder_sort_said.v
+  folder_sort_gen.v += 1
+  let gen = folder_sort_gen.v
+  folder_sort_said.v = Some((to, gen, false))
+  bump_prefs_tick()
+  let field = fn(s : String) { if s == "" { codec::Json::Null } else { codec::Json::String(s) } }
+  (src.call)("prefs.set", settings::obj([("folderSort", field(to.0)), ("folderStatusOrder", field(to.1))]), fn(res) {
+    match folder_sort_said.v {
+      Some((said, g, _)) if g == gen => {
+        match res {
+          Ok(_) => folder_sort_said.v = Some((said, gen, true))
+          Err(_) => folder_sort_said.v = before
+        }
+        bump_prefs_tick()
+      }
+      _ => ()
+    }
+    if res is Err(e) { folder_order_refused(e) }
+  })
+}

@@ -36,11 +36,8 @@ test "parity(multi-workspace): enroll, --stay join/enroll routing, stays_in, ide
   let env : Map[String, String] = Map::new()
   let data = "/tmp/mw-cli-1"
 
-  // 1) Empty directory: stays_in is false; enroll --stay enrolls into ws1.
-  if stays_in(data, ports) { panic("empty dir must not stay in") }
   let r1 = run_enroll_command(["enroll", "https://cloud.test", "tok-1", "--stay"], data, env, i18n, false, ports)
   if r1.exit_code != 0 { panic("initial enroll failed: " + r1.stderr) }
-  if !stays_in(data, ports) { panic("enrolled station must report stays_in=true") }
 
   // 2) Already enrolled: --stay routes to /v1/stations/join, preserving home ws1 and adding joined w2.
   asked.clear()
@@ -117,7 +114,6 @@ test "parity(multi-workspace): enroll, --stay join/enroll routing, stays_in, ide
     _ => panic("parse cloud.json")
   }
   let _ = (ports.cloud_fs.write_private_text)(state_file, removed_json)
-  if stays_in(data, ports) { panic("removed station must report stays_in=false") }
 
   // 7) Non-ENOENT cloud.json read error fails closed on --stay / --join BEFORE making any HTTP request.
   asked.clear()
@@ -137,4 +133,29 @@ test "parity(multi-workspace): enroll, --stay join/enroll routing, stays_in, ide
   if r_join_err.exit_code == 0 || asked.length() != 0 {
     panic("expected fail-closed non-ENOENT error on --join with 0 HTTP calls")
   }
+}
+
+test "enroll --stay again in the workspace it is in, by another token: the same station, in it once" {
+  let mem = MemFs::new()
+  let ids : Array[String] = []
+  let http_fn = fn(req : CliHttpRequest) -> Result[CliHttpResponse, String] {
+    let sent = match req.body { Some(b) => b.to_string(); None => "" }
+    match base_codec::json_parse(sent) {
+      Ok(j) => ids.push(cli_json_str(base_codec::json_get(j, "station"), ""))
+      Err(e) => panic(e)
+    }
+    Ok(CliHttpResponse::{ status: 200, body: "{\"workspace\":\"ws1\",\"workspace_name\":\"Team\",\"name\":\"studio\",\"home\":\"ws1\",\"relay_urls\":[]}".to_bytes(), headers: [] })
+  }
+  let now = 1_790_000_000_000L
+  let ports = make_test_ports(mem, http_fn, fn() -> Int64 { now })
+  let env : Map[String, String] = Map::new()
+  let data = "/tmp/mw-cli-again"
+  for token in ["tok-1", "tok-2"] {
+    let r = run_enroll_command(["enroll", "https://cloud.test", token, "--stay"], data, env, station_ops::I18nState::new(), false, ports)
+    if r.exit_code != 0 { panic(token + ": " + r.stderr) }
+  }
+  if ids.length() != 2 || ids[0] == "" || ids[0] != ids[1] { panic("the same key both times: " + ids.join(" ")) }
+  let store = station_cloud::CloudStore::open(data, ports.cloud_fs)
+  let ms = store.memberships(now.to_double() / 1000.0)
+  if ms.length() != 1 || ms[0].workspace != "ws1" || store.home() != Some("ws1") { panic("in it once: " + ms.length().to_string()) }
 }

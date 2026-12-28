@@ -1,0 +1,47 @@
+/// Where `text` is topic `topic`'s: what it reads as goes back as itself, each of `moved` tells another view, and one
+/// without a field of `needs` is none.
+fn tv_whole(topic : String, text : String, moved : Array[(String, String)], needs : Array[(String, String)]) -> TypedView {
+  guard is_view_topic(topic) && view_read(topic, text) is Some(a) else { panic(topic + " not read") }
+  if view_text(a) != (topic, text) { panic("text: " + view_text(a).1) }
+  guard view_read(topic, text) is Some(again) && typed_view_same(a, again) else { panic("not the same") }
+  for m in moved {
+    let other = text.replace(m.0, m.1)
+    guard other != text && view_read(topic, other) is Some(b) else { panic("not read: " + m.1) }
+    if typed_view_same(a, b) { panic("taken for the same: " + m.1) }
+  }
+  for n in needs {
+    let cut = text.replace(n.0, n.1)
+    if cut == text || view_read(topic, cut) is Some(_) { panic("read without " + n.0) }
+  }
+  a
+}
+
+test "the changelog is read as its text says, and tells a change of any of it" {
+  let text = "{\"build\":7,\"tabs\":[{\"part\":\"android\",\"label\":\"Android\",\"days\":[{\"day\":20,\"label\":\"Today\",\"entries\":[" +
+  "{\"version\":9007199254740991,\"versionName\":\"0.1.12\",\"lines\":[{\"kind\":\"fix\",\"label\":\"L\",\"text\":\"T\"}],\"has\":false,\"note\":\"soon\"}]}]}]," +
+  "\"more\":3,\"news\":{\"build\":\"0.1.11\",\"entries\":[{\"version\":11,\"text\":[\"a\",\"b\"]}]},\"loading\":false,\"error\":\"E\"}"
+  let v = tv_whole("changelog", text, [
+    ("\"build\":7", "\"build\":8"), ("android", "station"), ("Android", "A"), ("\"day\":20", "\"day\":21"), ("Today", "Now"), ("740991", "740990"), ("0.1.12", "0.1.13"),
+    ("fix", "new"), ("\"L\"", "\"M\""), ("\"T\"", "\"S\""), ("\"has\":false", "\"has\":true"), ("\"has\":false", "\"has\":null"), ("soon", ""), ("\"more\":3", "\"more\":4"),
+    ("0.1.11", "0.1.10"), ("\"version\":11", "\"version\":10"), ("\"b\"]", "\"c\"]"), ("\"loading\":false", "\"loading\":true"), ("\"E\"", "\"F\""),
+  ], [("\"part\":\"android\",", ""), ("\"versionName\":\"0.1.12\",", ""), (",\"note\":\"soon\"", "")])
+  guard v is TypedView::Changelog(c) && c.tabs.items[0].days.items[0].entries.items[0].version == 9007199254740991L else { panic("version") }
+  // (what an answer without them leaves out: nothing more, no news, no error)
+  guard view_read("changelog", "{\"build\":null,\"tabs\":[]}") is Some(TypedView::Changelog(n)) else { panic("the least") }
+  if n.build is Some(_) || n.more != 0 || n.news is Some(_) || n.loading || n.error is Some(_) { panic("defaults") }
+  if view_read("changelog", "{\"build\":1e400,\"tabs\":[]}") is Some(_) || view_read("changelog", "null") is Some(_) { panic("read of no changelog") }
+}
+
+test "a connect's candidates are one where every field is, and read back of their text" {
+  let read = fn(t : String) { view_read("connectCandidates", t) }
+  let text = "{\"candidates\":[{\"key\":\"a\",\"titleText\":\"B\",\"description\":\"d\",\"current\":true}]}"
+  guard read(text) is Some(a) else { panic("not read") }
+  if view_text(a) != ("connectCandidates", text) || !(read(text) is Some(b) && typed_view_same(a, b)) { panic("text") }
+  for v in [("\"a\"", "\"c\""), ("\"B\"", "\"C\""), ("\"d\"", "\"e\""), ("true", "false")] {
+    guard read(text.replace(v.0, v.1)) is Some(b) else { panic("not read " + v.1) }
+    if typed_view_same(a, b) { panic("visible " + v.0) }
+  }
+  guard read("{\"candidates\":[]}") is Some(TypedView::ConnectCandidates(none)) && none.candidates.items.length() == 0 else { panic("none") }
+  // (no such connect as an older recording says it, the Hub's models, a candidate cut short: no view)
+  for t in ["null", "{\"hubModels\":[]}", "{\"candidates\":[{\"key\":\"a\"}]}"] { if read(t) is Some(_) { panic("read of " + t) } }
+}

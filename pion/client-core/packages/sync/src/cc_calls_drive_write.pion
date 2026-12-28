@@ -125,9 +125,9 @@ fn ClientCore::drive_up_send(self : ClientCore, id : Int64, p : Map[String, base
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
   let stale = protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") })
-  let sent = self.station_bytes_k(st, "PUT", asked, body, bulk, "drive-upload-part", fn(got : StationGot) -> Unit {
+  let sent = self.station_bytes_k(st, "PUT", asked, body, bulk, "drive-upload-part", fn(got : StationReply) -> Unit {
     match got {
-      StationGot::Answered(status, data) => {
+      StationReply::Answered(status, data) => {
         let have_said = match base_codec::json_get(data, "have") {
           Some(base_codec::Json::Num(n, _)) => Some(n)
           _ => None
@@ -162,7 +162,8 @@ fn ClientCore::drive_up_send(self : ClientCore, id : Int64, p : Map[String, base
           }
         }
       }
-      StationGot::NotAnswered(why) => self.reply_later(protocol::CoreEvent::Err(id, self.drive_transfer_unreached(st, why)))
+      StationReply::Refused(ce) => self.reply_later(protocol::CoreEvent::Err(id, ce))
+      StationReply::NotAnswered(why) => self.reply_later(protocol::CoreEvent::Err(id, self.drive_transfer_unreached(st, why)))
     }
   }, on_drop=fn() -> Unit { self.reply_later(stale) })
   // (not sent: the station not to be read or written now, or its link not mounted; answered, never left waiting)
@@ -193,7 +194,7 @@ fn ClientCore::station_bytes_k(
   bytes : Bytes,
   bulk : Bool,
   label : String,
-  k : (StationGot) -> Unit,
+  k : (StationReply) -> Unit,
   on_drop~ : () -> Unit = fn() -> Unit { () },
 ) -> Bool {
   if !self.station_read_open(st) || self.write_refused(st).is_some() {
@@ -231,9 +232,13 @@ fn ClientCore::station_bytes_k(
               base_codec::JsonParseResult::Err(_) => base_codec::json_obj([("error", base_codec::json_str(bytes_to_str(r.body)))])
             }
           }
-          k(StationGot::Answered(r.status, said))
+          k(StationReply::Answered(r.status, said))
         }
-        effect::Exit::Failed(e) => k(StationGot::NotAnswered(effect_error_text(e)))
+        effect::Exit::Failed(e) =>
+        match handshake_refusal_core_error(e, self.lang, self.cloud_origin) {
+          Some(ce) => k(StationReply::Refused(ce))
+          None => k(StationReply::NotAnswered(effect_error_text(e)))
+        }
         effect::Exit::Interrupted => on_drop()
       }
     })

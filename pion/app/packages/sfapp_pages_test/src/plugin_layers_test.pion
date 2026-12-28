@@ -1,0 +1,511 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfapp"
+import "sfbase"
+import "sfdesk"
+import "sffixture"
+import "signals"
+import "ui"
+
+// The second page of a workspace plugin's view (`WorkspacePluginLayer`, sfbase's plugin_view_pages.pion) among the app's
+// other pages, its history and its windows: closed by the plugin it leaves nothing behind it, forward opens no page that
+// was closed, a view embedded on a phone has it once, a panel behind another takes no back, and what is done in one
+// window is that window's.
+
+let pvl_list : String = "monoid.example.view-list"
+
+let pvl_first : sfbase::Page = sfbase::Page::Setting(settings::Route::WorkspacePluginView("st1#monoid.example.view-list", "drafts"))
+
+let pvl_second : sfbase::Page = sfbase::Page::Setting(settings::Route::WorkspacePluginLayer("st1#monoid.example.view-list", "drafts"))
+
+let pvl_chat : sfbase::Page = sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" })
+
+fn pvl_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn pvl_app(mode : String, src : sfbase::Source, w : Double, h : Double, platform : Int) -> ui::Tester {
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, env=[("STILLFAIL_LOCALE", "zh")], windows_beside=platform == 0, loc="src/sfapp_pages_test/plugin_layers_test.pion:1@stillfail")
+  t.draw()
+  sfapp::open_fixture_over(mode, src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+fn pvl_view() -> sfbase::PluginView {
+  sfbase::plugin_view_of("ws1", "st1", pvl_list, "drafts")
+}
+
+fn pvl_pages() -> Array[sfbase::Page] {
+  signals::untracked(fn() { sfbase::app.nav.pages() })
+}
+
+fn pvl_said(t : ui::Tester) -> String {
+  collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
+}
+
+/// Goes back once, as the app's own back does.
+fn pvl_back(t : ui::Tester) -> Unit {
+  sfbase::go_back() |> ignore
+  t.run_for(ui::move_most_ms)
+}
+
+/// The list opened as a page of the settings, on a phone's stack or a wide frame's (`tab`: a browser's, of either).
+fn pvl_opened(wide : Bool, tab? : Bool) -> (ui::Tester, sfbase::Source) {
+  let mode = "settings-plugin-view:st1#" + pvl_list + "/drafts"
+  let src = sffixture::fixture(mode)
+  let t = if wide { pvl_app(mode, src, 1440.0, 900.0, if tab is Some(true) { 4 } else { 0 }) } else { pvl_app(mode, src, 390.0, 844.0, if tab is Some(true) { 4 } else { 2 }) }
+  // (over a page a person went to it from, so there is somewhere back goes)
+  sfbase::app.nav.pop() |> ignore
+  t.run_for(ui::move_most_ms)
+  sfbase::history_act(fn() { sfbase::app.nav.push(pvl_first) })
+  t.run_for(ui::move_most_ms)
+  pvl_must(sfbase::app.nav.top() == pvl_first && t.find("周报模板") is Some(_), "the list: " + pvl_said(t))
+  (t, src)
+}
+
+/// A row of it pressed.
+fn pvl_pressed(t : ui::Tester) -> Unit {
+  t.tap_text("周报模板")
+  t.run_for(ui::move_most_ms)
+  pvl_must(pvl_pages().contains(pvl_second) && pvl_said(t).contains("weekly.md"), "its second page: " + pvl_said(t))
+}
+
+test "plugin layers: closed by the view stopping, the next back leaves the list, on a phone and on a wide frame" {
+  for wide in [true, false] {
+    let at = if wide { "wide: " } else { "phone: " }
+    let (t, _) = pvl_opened(wide)
+    let before = sfbase::history_tops().0.length()
+    let under = pvl_pages().length()
+    pvl_pressed(t)
+    sfbase::plugin_view_stop(pvl_view(), "disabled")
+    t.run_for(ui::move_most_ms)
+    pvl_must(pvl_pages().length() == under && sfbase::app.nav.top() == pvl_first, at + "on the list")
+    pvl_must(sfbase::history_tops().0.length() == before, at + "no entry more: " + sfbase::history_tops().0.length().to_string() + " for " + before.to_string())
+    pvl_back(t)
+    pvl_must(!pvl_pages().contains(pvl_first), at + "one back leaves it")
+  }
+}
+
+test "plugin layers: forward opens no second page that back closed" {
+  for wide in [true, false] {
+    let at = if wide { "wide: " } else { "phone: " }
+    let (t, src) = pvl_opened(wide)
+    pvl_pressed(t)
+    pvl_back(t)
+    pvl_must(sfbase::app.nav.top() == pvl_first, at + "back on the list")
+    let before = sfbase::history_tops().0.length()
+    pvl_must(!sfbase::go_forward(src), at + "nothing ahead")
+    pvl_must(sfbase::app.nav.top() == pvl_first && sfbase::history_tops().0.length() == before, at + "as it was")
+    pvl_back(t)
+    pvl_must(!pvl_pages().contains(pvl_first), at + "one back leaves it")
+  }
+}
+
+test "plugin layers: the view stopped while its second page is under another, back from that one is the list" {
+  for wide in [true, false] {
+    let at = if wide { "wide: " } else { "phone: " }
+    // (left open, it is there as it is come back to)
+    for stopped in [false, true] {
+      let (t, _) = pvl_opened(wide)
+      pvl_pressed(t)
+      sfbase::history_act(fn() { sfbase::app.nav.push(pvl_chat) })
+      t.run_for(ui::move_most_ms)
+      if stopped {
+        sfbase::plugin_view_stop(pvl_view(), "disabled")
+        t.run_for(ui::move_most_ms)
+        pvl_must(sfbase::app.nav.top() == pvl_chat && !pvl_pages().contains(pvl_second), at + "what is over it stays, it is off the stack")
+      }
+      // (every page on the way back: none of them the closed one)
+      sfbase::go_back() |> ignore
+      let seen = sfbase::app.nav.top()
+      t.run_for(ui::move_most_ms)
+      if stopped {
+        pvl_must(seen == pvl_first && sfbase::app.nav.top() == pvl_first && !pvl_pages().contains(pvl_second), at + "straight to the list")
+        pvl_back(t)
+        pvl_must(!pvl_pages().contains(pvl_first), at + "one back leaves it")
+      } else {
+        pvl_must(sfbase::app.nav.top() == pvl_second && sfbase::plugin_view_layered(pvl_view()), at + "still open under it")
+        pvl_back(t)
+        pvl_must(sfbase::app.nav.top() == pvl_first, at + "then the list")
+      }
+    }
+  }
+}
+
+/// One step back along the history (a wide frame's back, a browser's on any), and every page on top from the step to its
+/// end, frame by frame.
+fn pvl_history_back(t : ui::Tester, src : sfbase::Source) -> Array[sfbase::Page] {
+  match signals::untracked(fn() { sfbase::history_back_step(src) }) {
+    Some(f) => f()
+    Option::None => panic("an entry before")
+  }
+  let seen = [sfbase::app.nav.top()]
+  let end = t.time() + ui::move_most_ms
+  while t.time() < end {
+    t.run_for(16.0)
+    if seen[seen.length() - 1] != sfbase::app.nav.top() {
+      seen.push(sfbase::app.nav.top())
+    }
+  }
+  seen
+}
+
+test "plugin layers: gone elsewhere from the second page, the whole stack another, back is the list at once and the next leaves it" {
+  let ways : Array[(String, () -> Unit)] = [
+    ("a place", fn() { sfbase::go_place("board") |> ignore }),
+    ("a place, the page kept", fn() { sfbase::go_place("board", kept=true) |> ignore }),
+    ("every page taken off, another put on", fn() {
+      sfbase::history_act(fn() {
+        while sfbase::app.nav.depth() > 1 && sfbase::app.nav.pop() { () }
+        sfbase::app.nav.push(pvl_chat)
+      })
+    }),
+    ("the stack brought as another", fn() { sfbase::history_act(fn() { sfbase::history_apply_pages([sfbase::Page::Home, pvl_chat]) }) }),
+  ]
+  for wide in [true, false] {
+    for way in ways {
+      let at = (if wide { "wide, " } else { "phone, " }) + way.0 + ": "
+      let (t, src) = pvl_opened(wide)
+      pvl_pressed(t)
+      (way.1)()
+      t.run_for(ui::move_most_ms)
+      pvl_must(!pvl_pages().contains(pvl_second) && !pvl_pages().contains(pvl_first), at + "elsewhere")
+      pvl_must(!sfbase::history_tops().0.contains(pvl_second), at + "no entry of the closed page")
+      pvl_must(pvl_history_back(t, src) == [pvl_first] && !pvl_pages().contains(pvl_second), at + "the list at once, and stays")
+      pvl_must(!sfbase::plugin_view_layered(pvl_view()), at + "its second closed")
+      pvl_history_back(t, src) |> ignore
+      pvl_must(!pvl_pages().contains(pvl_first), at + "the next leaves it")
+    }
+  }
+}
+
+/// What the app has told the browser's tab of its place, in order: how, and by how many entries.
+fn pvl_told(t : ui::Tester) -> Array[String] {
+  collections::arr_map(t.app_told("stillfail.page.place"), fn(said) {
+    match codec::parse_json(said) {
+      Ok(j) => settings::text(Some(j), "kind") + settings::number(Some(j), "by").to_int().to_string()
+      Err(_) => said
+    }
+  })
+}
+
+/// What it is told more as `f` is done.
+fn pvl_told_by(t : ui::Tester, f : () -> Unit) -> String {
+  let before = pvl_told(t).length()
+  f()
+  t.run_for(ui::move_most_ms)
+  collections::arr_drop(pvl_told(t), before).join(" ")
+}
+
+fn pvl_tab_back(t : ui::Tester) -> String {
+  pvl_told_by(t, fn() { t.post(sfbase::web_page_channel, "{\"go\":-1,\"link\":\"https://app.still.fail/\"}") })
+}
+
+/// Whether the tab was moved by none of `told`.
+fn pvl_unmoved(told : String) -> Bool {
+  !told.contains("push") && !told.contains("go")
+}
+
+fn pvl_goes(p : sfbase::Page) -> () -> Unit {
+  fn() { sfbase::history_act(fn() { sfbase::app.nav.push(p) }) }
+}
+
+test "plugin layers: gone elsewhere from the second page in a browser's tab, that is an entry of the tab's, and its back is the list" {
+  let (t, _) = pvl_opened(true, tab=true)
+  let pressed = pvl_told_by(t, fn() { pvl_pressed(t) })
+  pvl_must(pressed == "push1", "the second is an entry: " + pressed)
+  let went = pvl_told_by(t, fn() { sfbase::history_act(fn() { sfbase::history_apply_pages([sfbase::Page::Home, pvl_chat]) }) })
+  pvl_must(went == "push1", "where it went is another: " + went)
+  let back = pvl_tab_back(t)
+  pvl_must(sfbase::app.nav.top() == pvl_first && !pvl_pages().contains(pvl_second), "the browser's back is the list")
+  pvl_must(pvl_unmoved(back), "the tab is not moved again: " + back)
+}
+
+test "plugin layers: the view stopped under a chat in a browser's tab, the next chat is an entry more and the browser's back is one step" {
+  let other : sfbase::Page = sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "" })
+  for c in [(true, false), (true, true), (false, false), (false, true)] {
+    let (wide, back_first) = c
+    let at = (if wide { "wide, " } else { "narrow, " }) + (if back_first { "back first: " } else { "a chat first: " })
+    let (t, _) = pvl_opened(wide, tab=true)
+    pvl_pressed(t)
+    let chat = pvl_told_by(t, pvl_goes(pvl_chat))
+    pvl_must(chat == "push1", at + "the chat over it: " + chat)
+    let stopped = pvl_told_by(t, fn() { sfbase::plugin_view_stop(pvl_view(), "disabled") })
+    pvl_must(sfbase::app.nav.top() == pvl_chat && pvl_unmoved(stopped), at + "stopped, the tab stays: " + stopped)
+    if !back_first {
+      let next = pvl_told_by(t, pvl_goes(other))
+      pvl_must(next == "push1", at + "the next is an entry more: " + next)
+      let back = pvl_tab_back(t)
+      pvl_must(sfbase::app.nav.top() == pvl_chat && pvl_unmoved(back), at + "back is the chat: " + back)
+    }
+    let back = pvl_tab_back(t)
+    pvl_must(sfbase::app.nav.top() == pvl_first && pvl_unmoved(back), at + "then the list, the tab not moved again: " + back)
+    let again = pvl_told_by(t, pvl_goes(pvl_chat))
+    pvl_must(again == "push1", at + "a chat from the list is an entry: " + again)
+  }
+}
+
+test "plugin layers: the view stopped with its second page on top in a browser's tab, the tab goes back with it, once" {
+  let (t, _) = pvl_opened(true, tab=true)
+  pvl_pressed(t)
+  let stopped = pvl_told_by(t, fn() { sfbase::plugin_view_stop(pvl_view(), "disabled") })
+  pvl_must(sfbase::app.nav.top() == pvl_first && stopped == "go-1", "back on the list: " + stopped)
+  let next = pvl_told_by(t, pvl_goes(pvl_chat))
+  pvl_must(next == "push1", "a chat is an entry: " + next)
+  let back = pvl_tab_back(t)
+  pvl_must(sfbase::app.nav.top() == pvl_first && pvl_unmoved(back), "the browser's back is the list: " + back)
+}
+
+test "plugin layers: closed and gone back from in one change, forward from there has no closed page" {
+  for wide in [true, false] {
+    let at = if wide { "wide: " } else { "phone: " }
+    let (t, src) = pvl_opened(wide)
+    pvl_pressed(t)
+    pvl_goes(pvl_chat)()
+    t.run_for(ui::move_most_ms)
+    signals::start_batch()
+    sfbase::close_page_alone(pvl_second)
+    match signals::untracked(fn() { sfbase::history_back_step(src) }) {
+      Some(f) => f()
+      Option::None => panic(at + "an entry before")
+    }
+    signals::end_batch()
+    t.run_for(ui::move_most_ms)
+    pvl_must(sfbase::app.nav.top() == pvl_first, at + "on the list")
+    pvl_must(sfbase::go_forward(src), at + "the chat is ahead")
+    let on = pvl_pages().contains(pvl_second)
+    t.run_for(ui::move_most_ms)
+    pvl_must(!on && sfbase::app.nav.top() == pvl_chat && !pvl_pages().contains(pvl_second), at + "the chat, over no closed page")
+  }
+}
+
+test "plugin layers: on a phone a view with an embed has its second page over the first, not in it too" {
+  let (t, _) = pvl_opened(false)
+  pvl_pressed(t)
+  pvl_view().embed.set(sfbase::PluginViewEmbed::File("st1", "docs", "a.html"))
+  t.run_for(ui::move_most_ms)
+  // (a back gesture held midway shows the page under it)
+  let at = t.time()
+  t.back_raw(0, 0.0, at)
+  t.back_raw(1, 120.0, at)
+  t.draw()
+  let said = pvl_said(t)
+  pvl_must(said.contains("weekly.md") && said.contains("发布清单"), "the list under it: " + said)
+}
+
+/// The view list's plugin among `base`'s as one whose view is a sidebar's applet.
+fn pvl_as_applet(base : sfbase::Source) -> sfbase::Source {
+  let turned = fn(j : codec::Json) {
+    match codec::parse_json(j.stringify().replace("\"views\":[],\"mainPages\":[{\"id\":\"drafts\",\"title\":\"Drafts\",\"icon\":\"file\"}]", "\"views\":[\"drafts\"]")) {
+      Ok(v) => v
+      Err(_) => j
+    }
+  }
+  sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let x = (base.topic_read)(name, params)
+      match x.value {
+        Some(v) if name == "plugins" || name == "plugin" => sfbase::Topic::{ ..x, value: Some(turned(v)) }
+        _ => x
+      }
+    },
+    read_bytes: fn(name, params, done) {
+      (base.read_bytes)(name, params, fn(r) {
+        done(match r {
+          Ok((said, b)) if name == "plugin.module" =>
+          match codec::parse_json(said.stringify().replace("main_page", "sidebar_applet")) {
+            Ok(j) => Ok((j, b))
+            Err(_) => r
+          }
+          _ => r
+        })
+      })
+    },
+  }
+}
+
+// (a main page has no sidebar beside it, so it is never one panel of the tape: only a sidebar's applet is.)
+test "plugin layers: on the tape a sidebar's applet keeps its second page as back is asked of the page in use" {
+  let t = pvl_app("plugin-view-list", pvl_as_applet(sffixture::fixture("plugin-view-list")), 768.0, 1024.0, 2)
+  let bring = fn(p : sfdesk::TapePane) {
+    sfdesk::wide.tape_ask.set(Some(p))
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    pvl_must(sfdesk::wide.tape.get() && sfdesk::wide.tape_at.get() == p, "the panel is brought over: " + pvl_said(t))
+  }
+  bring(sfdesk::TapePane::Side)
+  t.tap_text("周报模板")
+  t.run_for(ui::move_most_ms)
+  pvl_must(sfbase::plugin_view_layered(pvl_view()), "its second page: " + pvl_said(t))
+  bring(sfdesk::TapePane::Page)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  pvl_must(sfbase::plugin_view_layered(pvl_view()), "the page in use has back")
+  bring(sfdesk::TapePane::Side)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  pvl_must(!sfbase::plugin_view_layered(pvl_view()), "in use, it is its own")
+}
+
+/// `base` with workspace ws2 having ws1's plugins.
+fn pvl_both(base : sfbase::Source) -> sfbase::Source {
+  sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name != "plugins" && name != "plugin" { return (base.topic_read)(name, params) }
+      let p = params.copy()
+      p.set("workspace", codec::Json::String("ws1"))
+      (base.topic_read)(name, p)
+    },
+  }
+}
+
+/// How many pages window `wid`'s stack has, whether a second one of the list's is on it and open, and the draft it shows.
+fn pvl_window(t : ui::Tester, wid : Int, ws : String) -> String {
+  let out = signals::ref_new("")
+  t.in_window(wid, fn() {
+    let v = sfbase::plugin_view_of(ws, "st1", pvl_list, "drafts")
+    let on = pvl_pages().contains(pvl_second)
+    let open = signals::untracked(fn() { sfbase::plugin_view_layered(v) })
+    out.v = (if on { "on" } else { "off" }) + "/" + (if open { "open" } else { "closed" }) + "/" + sfbase::plugin_view_value(v, "at").stringify()
+  })
+  out.v
+}
+
+test "plugin layers: each window has its own second page, of one workspace in two windows or of two workspaces" {
+  for other in ["ws1", "ws2"] {
+    let mode = "settings-plugin-view:st1#" + pvl_list + "/drafts"
+    let src = sfbase::shell_answers(pvl_both(sffixture::fixture(mode)))
+    let t = pvl_app(mode, src, 1280.0, 800.0, 0)
+    // (ws2's managers said nothing of its plugins: on as the person turned them on)
+    sfbase::plugins_feature.set(true)
+    t.set_window_opens(true)
+    t.set_windows_in_process(true)
+    t.set_window_beside_size(1, 1280.0, 800.0)
+    let wid = sfbase::open_workspace_window(other)
+    t.run_for(ui::move_most_ms)
+    t.in_window(wid, fn() { sfbase::history_act(fn() { sfbase::app.nav.push(pvl_first) }) })
+    t.run_for(ui::move_most_ms)
+    let both = fn() { pvl_window(t, 0, "ws1") + " " + pvl_window(t, wid, other) }
+    let shows = fn(want : String, at : String) { pvl_must(both() == want, other + ", " + at + ": " + both()) }
+    shows("off/closed/\"-1\" off/closed/\"-1\"", "both on the list")
+    t.tap_text("周报模板")
+    t.run_for(ui::move_most_ms)
+    shows("on/open/\"0\" off/closed/\"-1\"", "a row pressed in the first")
+    t.in_window(wid, fn() { t.tap_text("把 {name} 换成真名") })
+    t.run_for(ui::move_most_ms)
+    shows("on/open/\"0\" on/open/\"2\"", "another in the second")
+    t.back()
+    t.run_for(ui::move_most_ms)
+    shows("off/closed/\"-1\" on/open/\"2\"", "back in the first")
+    // (the app's back in a second window of one workspace goes to the first window's history, any page's: closed from the
+    // view's own side there)
+    t.in_window(wid, fn() { if other == "ws1" { sfbase::plugin_view_back(sfbase::plugin_view_of(other, "st1", pvl_list, "drafts")) } else { sfbase::go_back() |> ignore } })
+    t.run_for(ui::move_most_ms)
+    shows("off/closed/\"-1\" off/closed/\"-1\"", "back in the second")
+    // (closed, a window leaves none of its views running)
+    let held : signals::Ref[Option[sfbase::PluginView]] = signals::ref_new(None)
+    t.in_window(wid, fn() { held.v = Some(sfbase::plugin_view_of(other, "st1", pvl_list, "drafts")) })
+    let live = fn() { held.v is Some(v) && v.state.untracked() == sfbase::PluginViewState::Live }
+    pvl_must(live(), other + ", it runs in the second")
+    t.close_window_beside(wid)
+    t.run_for(ui::move_most_ms)
+    pvl_must(!live() && pvl_view().state.untracked() == sfbase::PluginViewState::Live, other + ", the second closed: its own stopped, the first's runs on")
+  }
+}
+
+/// The list's view of workspace `ws`, in the window in place.
+fn pvl_view_of(ws : String) -> sfbase::PluginView {
+  sfbase::plugin_view_of(ws, "st1", pvl_list, "drafts")
+}
+
+fn pvl_open(ws : String) -> Bool {
+  signals::untracked(fn() { sfbase::plugin_view_layered(pvl_view_of(ws)) })
+}
+
+/// The list as the rail shows it in ws1, its second page open in place, then its page of the settings in ws2, the second
+/// of that one on the stack.
+fn pvl_two_workspaces() -> (ui::Tester, sfbase::Source) {
+  let src = pvl_both(sffixture::fixture("plugin-view-list"))
+  let t = pvl_app("plugin-view-list", src, 1440.0, 900.0, 0)
+  // (ws2's managers said nothing of its plugins: on as the person turned them on)
+  sfbase::plugins_feature.set(true)
+  t.tap_text("周报模板")
+  t.run_for(ui::move_most_ms)
+  pvl_must(pvl_open("ws1") && !pvl_pages().contains(pvl_second), "in place in ws1: " + pvl_said(t))
+  sfbase::switch_workspace_to(src, "ws2")
+  t.run_for(ui::move_most_ms * 4.0)
+  pvl_goes(pvl_first)()
+  t.run_for(ui::move_most_ms)
+  pvl_pressed(t)
+  pvl_must(pvl_open("ws2") && pvl_open("ws1") && sfbase::plugin_view_value(pvl_view_of("ws1"), "at").stringify() == "\"0\"", "one in each workspace")
+  (t, src)
+}
+
+test "plugin layers: of one view in two workspaces of a window, one stopped closes its own second page alone" {
+  let (t, _) = pvl_two_workspaces()
+  sfbase::plugin_view_stop(pvl_view_of("ws2"), "disabled")
+  t.run_for(ui::move_most_ms)
+  pvl_must(!pvl_pages().contains(pvl_second) && sfbase::app.nav.top() == pvl_first, "ws2's is off the stack")
+  pvl_must(pvl_open("ws1"), "ws1's stays")
+}
+
+test "plugin layers: of one view in two workspaces of a window, back in one is told to that one alone" {
+  let (t, _) = pvl_two_workspaces()
+  pvl_back(t)
+  pvl_must(sfbase::app.nav.top() == pvl_first && !pvl_open("ws2"), "back on ws2's list")
+  pvl_must(pvl_open("ws1") && sfbase::plugin_view_value(pvl_view_of("ws1"), "at").stringify() == "\"0\"", "ws1's was told nothing")
+}
+
+test "plugin layers: the workspace switched with a second page on the stack, it is closed, and the other workspace's open in place stays" {
+  let (t, src) = pvl_two_workspaces()
+  let left = pvl_view_of("ws2")
+  sfbase::switch_workspace_to(src, "ws1")
+  t.run_for(ui::move_most_ms * 4.0)
+  let at = fn(v : sfbase::PluginView) { sfbase::plugin_view_value(v, "at").stringify() }
+  pvl_must(!pvl_pages().contains(pvl_second), "off the stack")
+  pvl_must(!signals::untracked(fn() { sfbase::plugin_view_layered(left) }) && at(left) == "\"-1\"", "ws2's closed and told: " + at(left))
+  pvl_must(pvl_open("ws1") && at(pvl_view_of("ws1")) == "\"0\"", "ws1's is none of it: " + at(pvl_view_of("ws1")))
+}
+
+test "plugin layers: the workspace switched with a second page open, it is closed and told, on a phone and on a wide frame" {
+  for wide in [true, false] {
+    let at = if wide { "wide: " } else { "phone: " }
+    let mode = "settings-plugin-view:st1#" + pvl_list + "/drafts"
+    let src = pvl_both(sffixture::fixture(mode))
+    let t = if wide { pvl_app(mode, src, 1440.0, 900.0, 0) } else { pvl_app(mode, src, 390.0, 844.0, 2) }
+    pvl_pressed(t)
+    let one = pvl_view_of("ws1")
+    sfbase::switch_workspace_to(src, "ws2")
+    t.run_for(ui::move_most_ms * 4.0)
+    pvl_must(!pvl_pages().contains(pvl_second), at + "off the stack")
+    pvl_must(!signals::untracked(fn() { sfbase::plugin_view_layered(one) }) && sfbase::plugin_view_value(one, "at").stringify() == "\"-1\"", at + "closed and told: " + sfbase::plugin_view_value(one, "at").stringify())
+  }
+}
+
+test "plugin layers: another account's with the second page on top, the view made again is the one held and opens its own" {
+  for wide in [true, false] {
+    let at = if wide { "wide: " } else { "phone: " }
+    let (t, _) = pvl_opened(wide)
+    pvl_pressed(t)
+    let before = pvl_view()
+    sfbase::workspace_owner_set("ws1", "acct-other")
+    t.run_for(ui::move_most_ms)
+    pvl_must(!pvl_pages().contains(pvl_second) && sfbase::app.nav.top() == pvl_first, at + "on the list: " + pvl_said(t))
+    let now = pvl_view()
+    pvl_must(!physical_equal(before, now), at + "another view")
+    pvl_must(now.state.untracked() == sfbase::PluginViewState::Live, at + "the one the page shows is the one held")
+    pvl_pressed(t)
+    t.run_for(ui::move_most_ms)
+    pvl_must(pvl_pages().contains(pvl_second) && signals::untracked(fn() { sfbase::plugin_view_layered(pvl_view()) }), at + "its second stays")
+    pvl_must(physical_equal(now, pvl_view()), at + "still the same one")
+  }
+}

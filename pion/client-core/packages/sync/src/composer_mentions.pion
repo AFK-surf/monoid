@@ -1,0 +1,93 @@
+// Legacy draft projection and text write acknowledgements.
+
+import "base_codec"
+import "effect"
+import "protocol"
+
+/// Encoding version for serialized-form drafts (`[title](chat_link)` inline, never expanded via legacy title->link table).
+pub let DRAFT_ENCODING_SERIALIZED : Int = 1
+
+/// Parse persisted draft `encoding` field (`1` for serialized-form drafts, `0` for legacy / absent).
+fn composer_encoding_of(kept : base_codec::Json) -> Int {
+  match base_codec::json_get(kept, "encoding") {
+    Some(base_codec::Json::Num(n, _)) => if n.to_int() >= DRAFT_ENCODING_SERIALIZED { DRAFT_ENCODING_SERIALIZED } else { 0 }
+    _ => 0
+  }
+}
+
+/// Read-only legacy projection for a draft opened from an older app (`encoding == 0`): expands `@[title]` via the
+/// legacy title->link table without mutating SQLite or advancing `content_rev`. Serialized drafts (`encoding >= 1`)
+/// never touch the legacy table.
+fn ComposerManager::shown_text_of(self : ComposerManager, key : String, s : ComposerState) -> String {
+  if s.encoding >= DRAFT_ENCODING_SERIALIZED || !s.text.contains("@[") {
+    return s.text
+  }
+  (self.expand_legacy)(key, s.text)
+}
+
+pub fn ComposerManager::text_checked(
+  self : ComposerManager,
+  key : String,
+  text : String,
+  encoding : Option[Int] = None,
+  soon : Option[effect::Runtime] = None,
+) -> Result[(Int, String, Int, Int), protocol::CoreError] {
+  let keys = self.alias_keys(key)
+  let canon = keys[0]
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return Err(protocol::CoreError::{ code: "sql_error", message: "draft read failed" })
+  }
+  if self.unseen_read_err.contains(canon) {
+    let _ = self.unseen_read_err.remove(canon)
+    if s.text != "" && s.text != text {
+      s.rev += 1
+      if !self.telling {
+        self.telling = true
+        (self.on_tell)(keys)
+        self.telling = false
+      }
+      return Err(protocol::CoreError::{ code: "sql_error", message: "draft read failed" })
+    }
+  }
+  let next_enc = match encoding {
+    Some(e) => if e >= DRAFT_ENCODING_SERIALIZED { DRAFT_ENCODING_SERIALIZED } else { s.encoding }
+    None => s.encoding
+  }
+  let text_changed = s.text != text
+  let enc_changed = s.encoding != next_enc
+  if !text_changed && !enc_changed {
+    return Ok((s.version, self.ensure_id(s), s.content_rev, s.encoding))
+  }
+  s.text = text
+  s.encoding = next_enc
+  let ver = self.changed(key, s, count=false, soon=soon)
+  Ok((ver, self.ensure_id(s), s.content_rev, s.encoding))
+}
+
+/// What draft `key` is at now, as its topic says it (`project_value`): its `draftId` (made where it has none) and
+/// `contentRev`. `None` where it cannot be read.
+pub fn ComposerManager::rev_of(self : ComposerManager, key : String) -> Option[(String, Int)] {
+  match self.try_state_for(key, allow_uncommitted=true) {
+    Some(s) => Some((self.ensure_id(s), s.content_rev))
+    None => None
+  }
+}
+
+/// What draft `key` is at before a write, of what is held in memory alone (`rev_of`'s fields): a draft not held is not
+/// read for it, so a write refused leaves what is held as it was (no other draft let go of for its room). `None` there:
+/// the page has nothing of it newer than its topic, which says what it is.
+pub fn ComposerManager::held_rev_of(self : ComposerManager, key : String) -> Option[(String, Int)] {
+  match self.states.get(self.alias_keys(key)[0]) {
+    Some(s) => Some((self.ensure_id(s), s.content_rev))
+    None => None
+  }
+}
+
+/// Draft `key`'s `version` now, as its topic says it. `None` where it cannot be read.
+pub fn ComposerManager::version_of(self : ComposerManager, key : String) -> Option[Int] {
+  match self.try_state_for(key, allow_uncommitted=true) {
+    Some(s) => Some(s.version)
+    None => None
+  }
+}

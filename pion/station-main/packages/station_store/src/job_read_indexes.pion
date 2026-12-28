@@ -7,9 +7,6 @@
 import "base_codec"
 import "sql_db"
 
-let JOB_INDEX_VERSION : Int = 1
-pub let JOB_ENDS_BATCH : Int = 64
-
 fn job_ends_installed(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
   if !db.has_schema("table", "job_ends_meta")? {
     return Ok(false)

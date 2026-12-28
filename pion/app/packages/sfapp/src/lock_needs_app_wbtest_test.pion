@@ -1,12 +1,10 @@
 import "collections"
-import "dmath"
-import "halt"
 import "sf"
 import "ui"
 
 // A web page left out of an upgraded workspace that nobody can approve there (the core's `me.needsAppText`: its person
 // has no app in the list; the owner, 2026-11-13: 「开了安全模式那就需要 app」): in the workspace's place (the waiting
-// page, sfpages' lock_wait_node.mbt) and on 安全 (security.mbt), under the title 请先安装客户端 the
+// page, sfpages' lock_wait_node.mbt) and on 安全 (security.mbt), under the title 需要一台已批准的客户端 the
 // core's words in place of the ask to be approved, no word of waiting or of a trusted device (there is none) and no
 // button that asks (nobody could answer it), on every screen; every rule of the Tester's audit
 // clean in what those pages make (the frame's own faults around them, its rail's and its edges', are those its other
@@ -28,7 +26,7 @@ test "a web page nobody can approve: the core's words where the ask would be, no
       if !(!words.contains(sf::t("web-pages.security.request"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:22: \{at}: no button that asks") }
       if !(!words.contains(sf::t("web-pages.security.notAsked"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:23: \{at}: no word of asking") }
       // (nothing waits and this person has no trusted device: the page says neither, its title says what to do)
-      if !(words.contains(sf::t("web-pages.security.needsAppTitle"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:25: \{at}: 请先安装客户端 its title (\{words})") }
+      if !(words.contains(sf::t("web-pages.security.needsAppTitle"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:25: \{at}: 需要一台已批准的客户端 its title (\{words})") }
       if !(!words.contains(sf::t("web-pages.security.waitingTitle"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:26: \{at}: not 等待批准此设备") }
       if !(!words.contains("新设备需由你的受信任设备批准")) { panic("assertion failed at lock_needs_app_wbtest.mbt:27: \{at}: no word of a trusted device") }
       // (no dead end: where the app is got, one press from here, and which machines it runs on)
@@ -48,7 +46,7 @@ test "a web page nobody can approve: the core's words where the ask would be, no
     }
   }
   if faults.length() > 0 {
-    halt::println((faults.join("\n")).to_string())
+    ui::log((faults.join("\n")).to_string())
   }
   if !(faults == []) { panic("assert_eq failed at lock_needs_app_wbtest.mbt:38") }
 }
@@ -68,7 +66,7 @@ test "its person taken out of an upgraded workspace: who and when, and whom to a
       if !(words.contains(out_piece)) { panic("assertion failed at lock_needs_app_wbtest.mbt:53: \{at}: the core's words drawn (\{words})") }
       // (the ask still there: once added back, it is how this device comes in again)
       if !(words.contains(sf::t("web-pages.security.request"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:55: \{at}: the ask (\{words})") }
-      if !(!words.contains(sf::t("web-pages.security.needsAppTitle"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:56: \{at}: not 请先安装客户端") }
+      if !(!words.contains(sf::t("web-pages.security.needsAppTitle"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:56: \{at}: not 需要一台已批准的客户端") }
       for f in t.audit() {
         if f.contains("sfpages/lock_wait") || f.contains("sfpages/security") {
           faults.push("\{at}: \{f}")
@@ -77,7 +75,7 @@ test "its person taken out of an upgraded workspace: who and when, and whom to a
     }
   }
   if faults.length() > 0 {
-    halt::println((faults.join("\n")).to_string())
+    ui::log((faults.join("\n")).to_string())
   }
   if !(faults == []) { panic("assert_eq failed at lock_needs_app_wbtest.mbt:67") }
 }
@@ -126,7 +124,7 @@ fn lock_own_faults(t : ui::Tester, at : String, faults : Array[String]) -> Unit 
 }
 
 ///|
-test "none of its person's devices answering: they are listed, a phone and a computer, and 我的其它设备都不在了 offered beside the ask; pressed on the waiting page, it says whom to ask and asks nothing, on every screen" {
+test "none of its person's devices answering: they are listed, a phone and a computer, and 我的其它设备都不在了 offered below the ask; pressed on the waiting page, it says whom to ask and asks nothing, on every screen" {
   let faults : Array[String] = []
   for mode in ["lock-restart", "lock-restart-security"] {
     for win in corner_windows {
@@ -135,19 +133,13 @@ test "none of its person's devices answering: they are listed, a phone and a com
       let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
       if !(words.contains(sf::t("web-pages.security.request"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:121: \{at}: the ask (\{words})") }
       if !(words.contains("我的其它设备都不在了")) { panic("assertion failed at lock_needs_app_wbtest.mbt:122: \{at}: the way out offered (\{words})") }
-      if !(words.contains(restart_piece)) { panic("assertion failed at lock_needs_app_wbtest.mbt:123: \{at}: what it does (\{words})") }
+      if words.contains(restart_piece) { panic("assertion failed at lock_needs_app_wbtest.mbt:123: \{at}: reset consequences shown before confirmation (\{words})") }
       if !(words.contains("Pixel 9") && words.contains("林的 MacBook Pro")) { panic("assertion failed at lock_needs_app_wbtest.mbt:124: \{at}: whom it asked (\{words})") }
       scroll_seen(t, win, "林的 MacBook Pro")
       if !(t.locate("icon:phone").length() >= 1 && t.locate("icon:monitor").length() >= 1) { panic("assertion failed at lock_needs_app_wbtest.mbt:126: \{at}: a phone and a computer") }
       lock_own_faults(t, at, faults)
-      // (the ask kept at the card's foot, the way out over it where the two have not the room side by side)
       match (t.find(sf::t("web-pages.security.request")), t.find("我的其它设备都不在了")) {
-        (Some((rx, ry)), Some((ox, oy))) =>
-        if mode.ends_with("-security") {
-          if !(oy <= ry + 0.5) { panic("assertion failed at lock_needs_app_wbtest.mbt:132: \{at}: the ask not over the way out (\{dmath::format_double_shortest(rx)},\{dmath::format_double_shortest(ry)} \{dmath::format_double_shortest(ox)},\{dmath::format_double_shortest(oy)})") }
-        } else {
-          if !(oy >= ry - 0.5) { panic("assertion failed at lock_needs_app_wbtest.mbt:134: \{at}: the ask first (\{dmath::format_double_shortest(rx)},\{dmath::format_double_shortest(ry)} \{dmath::format_double_shortest(ox)},\{dmath::format_double_shortest(oy)})") }
-        }
+        (Some((_, ry)), Some((_, oy))) => if oy <= ry { panic("\{at}: restart must be below the request") }
         _ => { panic("abort: fail at lock_needs_app_wbtest.mbt:136: \{at}: both drawn") }
       }
       // (pressed on the waiting page here; on 安全 by the page's own harness, security_wbtest.mbt)
@@ -158,7 +150,7 @@ test "none of its person's devices answering: they are listed, a phone and a com
       t.run_for(ui::move_most_ms)
       // (never at one press: what it costs asked first, with the ask again beside it; nothing done till 确认重置)
       let asked = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
-      if !(asked.contains(sf::t("android-misc.personal.restart.confirmTitle")) && asked.contains(sf::t("android-misc.personal.restart.confirmVault")) && asked.contains(sf::t("android-misc.personal.restart.confirmWorkspaces"))) { panic("\{at}: what it costs asked first (\{asked})") }
+      if !(asked.contains(sf::t("android-misc.personal.restart.confirmTitle")) && asked.contains(sf::t("android-misc.personal.restart.confirmDevices")) && asked.contains(sf::t("android-misc.personal.restart.confirmVault")) && asked.contains(sf::t("android-misc.personal.restart.confirmWorkspaces")) && asked.contains(sf::t("android-misc.personal.restart.confirmRigs"))) { panic("\{at}: what it costs asked first (\{asked})") }
       if !(t.find(sf::t("android-misc.personal.restart.confirmRetry")) is Some(_)) { panic("\{at}: the ask again offered beside it") }
       lock_own_faults(t, "\{at} asked", faults)
       t.click(.Button, label=sf::t("android-misc.personal.restart.confirmGo"))
@@ -171,9 +163,85 @@ test "none of its person's devices answering: they are listed, a phone and a com
     }
   }
   if faults.length() > 0 {
-    halt::println((faults.join("\n")).to_string())
+    ui::log((faults.join("\n")).to_string())
   }
   if !(faults == []) { panic("assert_eq failed at lock_needs_app_wbtest.mbt:154") }
+}
+
+///|
+test "lock-restart-hint shows merged cross-brand lead without stacking hint and confirmLead, on every screen" {
+  let faults : Array[String] = []
+  let hint = "没连上你的 monoid，打开 monoid 后重试。"
+  let dialog_lead = "先打开 monoid 批准就行，不用重置。只有旧设备都用不了时才继续，重置后无法撤销。"
+  for mode in ["lock-restart-hint", "lock-restart-hint-security"] {
+    for win in corner_windows {
+      let t = screen_in(mode, win, "zh", loc="src/sfapp/lock_needs_app_wbtest.mbt:158:15-158:41@stillfail")
+      let at = "\{mode} \{win.0}"
+      let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+      if !(words.contains(hint)) { panic("\{at}: cross-brand hint shown on page (\{words})") }
+      if !(words.contains("我的其它设备都不在了")) { panic("\{at}: restart button offered (\{words})") }
+      if words.contains(restart_piece) { panic("\{at}: consequences omitted before confirmation (\{words})") }
+      lock_own_faults(t, at, faults)
+      if mode.ends_with("-security") {
+        continue
+      }
+      tap_seen(t, win, "我的其它设备都不在了")
+      t.run_for(ui::move_most_ms)
+      let asked = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+      if !(asked.contains(dialog_lead)) { panic("\{at}: dialog shows merged cross-brand lead (\{asked})") }
+      if asked.contains(sf::t("android-misc.personal.restart.confirmLead")) { panic("\{at}: dialog must not stack confirmLead (\{asked})") }
+      if !(asked.contains(sf::t("android-misc.personal.restart.confirmTitle")) && asked.contains(sf::t("android-misc.personal.restart.confirmDevices")) && asked.contains(sf::t("android-misc.personal.restart.confirmVault")) && asked.contains(sf::t("android-misc.personal.restart.confirmWorkspaces")) && asked.contains(sf::t("android-misc.personal.restart.confirmRigs"))) { panic("\{at}: dialog shows all four consequences (\{asked})") }
+      if !(t.find(sf::t("android-misc.personal.restart.confirmRetry")) is Some(_) && t.find(sf::t("android-misc.personal.restart.confirmGo")) is Some(_)) { panic("\{at}: dialog offers retry and confirm") }
+      lock_own_faults(t, "\{at} asked", faults)
+    }
+  }
+  if faults.length() > 0 {
+    ui::log((faults.join("\n")).to_string())
+  }
+  if !(faults == []) { panic("lock-restart-hint: the audit's faults") }
+}
+
+///|
+test "settings-adb-lock-outside-hint click flow: dialog shows single merged lead, retry triggers adb.personalJoin, confirm triggers adb.personalRestart" {
+  let hint = "没连上你的 monoid，打开 monoid 后重试。"
+  let dialog_lead = "先打开 monoid 批准就行，不用重置。只有旧设备都用不了时才继续，重置后无法撤销。"
+  // Retry branch -> lock-finding (`adb.personalJoin`).
+  for win in corner_windows {
+    let t = screen_in("settings-adb-lock-outside-hint", win, "zh", loc="src/sfapp/lock_needs_app_wbtest.mbt:195:15-195:41@stillfail")
+    let at = "adb-hint-retry \{win.0}"
+    let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+    if !(words.contains(hint)) { panic("\{at}: cross-brand hint shown (\{words})") }
+    if words.contains(sf::t("android-misc.personal.none.found")) { panic("\{at}: contradictory none.found hidden (\{words})") }
+    if words.contains("重设后") { panic("\{at}: duplicate restart note hidden (\{words})") }
+    tap_seen(t, win, "我的其它设备都不在了")
+    t.run_for(ui::move_most_ms)
+    let asked = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+    if !(asked.contains(dialog_lead)) {
+      panic("\{at}: dialog shows merged lead (\{asked})")
+    }
+    if asked.contains(sf::t("android-misc.personal.restart.confirmLead")) {
+      panic("\{at}: dialog must not stack confirmLead (\{asked})")
+    }
+    t.click(.Button, label=sf::t("android-misc.personal.restart.confirmRetry"))
+    t.run_for(ui::move_most_ms)
+    let after_retry = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+    if !(after_retry.contains(sf::t("android-misc.personal.finding"))) {
+      panic("\{at}: retry triggered adb.personalJoin (\{after_retry})")
+    }
+  }
+  // Confirm branch -> lock-member (`adb.personalRestart`).
+  for win in corner_windows {
+    let t = screen_in("settings-adb-lock-outside-hint", win, "zh", loc="src/sfapp/lock_needs_app_wbtest.mbt:215:15-215:41@stillfail")
+    let at = "adb-hint-confirm \{win.0}"
+    tap_seen(t, win, "我的其它设备都不在了")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label=sf::t("android-misc.personal.restart.confirmGo"))
+    t.run_for(ui::move_most_ms)
+    let after_reset = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+    if after_reset.contains("我的其它设备都不在了") || after_reset.contains(sf::t("android-misc.adb.lock.join")) {
+      panic("\{at}: confirm triggered adb.personalRestart (\{after_reset})")
+    }
+  }
 }
 
 ///|
@@ -191,7 +259,7 @@ test "made its person's only trusted device: whom to ask, no button, on every sc
     }
   }
   if faults.length() > 0 {
-    halt::println((faults.join("\n")).to_string())
+    ui::log((faults.join("\n")).to_string())
   }
   if !(faults == []) { panic("assert_eq failed at lock_needs_app_wbtest.mbt:174") }
 }
@@ -220,7 +288,7 @@ test "its person's own lock begun anew on another device: what happened, never �
     }
   }
   if faults.length() > 0 {
-    halt::println((faults.join("\n")).to_string())
+    ui::log((faults.join("\n")).to_string())
   }
   if !(faults == []) { panic("assert_eq failed at lock_needs_app_wbtest.mbt:203") }
 }
@@ -265,7 +333,7 @@ test "its safe mode reset and begun anew under this device: what happened, no ap
     }
   }
   if faults.length() > 0 {
-    halt::println((faults.join("\n")).to_string())
+    ui::log((faults.join("\n")).to_string())
   }
   if !(faults == []) { panic("root reset: the audit's faults") }
 }
@@ -297,7 +365,7 @@ test "a try to be approved, its code asked for, with the root replaced since: ne
     }
   }
   if faults.length() > 0 {
-    halt::println((faults.join("\n")).to_string())
+    ui::log((faults.join("\n")).to_string())
   }
   if !(faults == []) { panic("a try to be approved under a replaced root: the audit's faults") }
 }
@@ -326,7 +394,7 @@ test "made its person's only trusted device, the workspace's root replaced since
     }
   }
   if faults.length() > 0 {
-    halt::println((faults.join("\n")).to_string())
+    ui::log((faults.join("\n")).to_string())
   }
   if !(faults == []) { panic("rebound with a replaced root: the audit's faults") }
 }
@@ -349,7 +417,7 @@ test "a try that verifies a root still under way, the root it was begun for offe
     }
   }
   if faults.length() > 0 {
-    halt::println((faults.join("\n")).to_string())
+    ui::log((faults.join("\n")).to_string())
   }
   if !(faults == []) { panic("a stale root's try under the ask: the audit's faults") }
 }

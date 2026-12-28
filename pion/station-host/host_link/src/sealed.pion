@@ -1,0 +1,44 @@
+/// The secrets of a room's file as one sealed text: AES-256-GCM under a key made of this station's own
+/// (`mesh/secret.key`) for this use alone, with a fresh salt and nonce each time it is written, bound to the session, its
+/// workspace and its person. It keeps the secrets out of whatever prints or copies the file; it is no fence against a
+/// program of the same user that reads the station's key too and opens them on purpose.
+
+import "crypto"
+import "link_core"
+import "station_common"
+import "station_sys"
+
+let SEAL_INFO : String = "monoid-link-room/1"
+let SEAL_SALT : Int = 16
+let SEAL_NONCE : Int = 12
+let SEAL_TAG : Int = 16
+
+/// What the station's key is made of; none where it cannot be read now.
+fn station_seed(data : String) -> Option[Bytes] {
+  match station_sys::read_file_under_nofollow_capped(data, "mesh/secret.key", 32L) {
+    Ok(seed) if seed.length() == 32 => Some(seed)
+    _ => None
+  }
+}
+
+/// `owner`: whose secrets they are; only the same opens them.
+fn seal(seed : Bytes, owner : String, text : String) -> Option[String] {
+  let (salt, nonce) = match (station_sys::random_bytes(SEAL_SALT), station_sys::random_bytes(SEAL_NONCE)) {
+    (Ok(s), Ok(n)) if s.length() == SEAL_SALT && n.length() == SEAL_NONCE => (s, n)
+    _ => return None
+  }
+  let key = match crypto::hkdf_sha256(salt, seed, SEAL_INFO.to_bytes(), 32) { Ok(k) => k; Err(_) => return None }
+  match crypto::aes256_gcm_seal(key, nonce, owner.to_bytes(), text.to_bytes()) {
+    Ok(hidden) => Some(link_core::b64url_encode(station_common::bytes_concat_all([salt, nonce, hidden])))
+    Err(_) => None
+  }
+}
+
+fn unseal(seed : Bytes, owner : String, sealed : String) -> Option[String] {
+  let raw = match link_core::b64url_decode(sealed) { Ok(b) if b.length() >= SEAL_SALT + SEAL_NONCE + SEAL_TAG => b; _ => return None }
+  let key = match crypto::hkdf_sha256(raw.slice(0, SEAL_SALT), seed, SEAL_INFO.to_bytes(), 32) { Ok(k) => k; Err(_) => return None }
+  match crypto::aes256_gcm_open(key, raw.slice(SEAL_SALT, SEAL_SALT + SEAL_NONCE), owner.to_bytes(), raw.slice(SEAL_SALT + SEAL_NONCE, raw.length())) {
+    Ok(text) => Some(text.to_string())
+    Err(_) => None
+  }
+}

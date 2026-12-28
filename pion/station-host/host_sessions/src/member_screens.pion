@@ -48,9 +48,22 @@ fn project_member_screens(connects : host_connects::ConnectsHandle, db : sql_db:
   Ok(sources)
 }
 
-fn MemberScreens::read(self : MemberScreens, w : World) -> host_http::Reply {
+fn member_screen_verb_route(closable : Bool, owner : String, method : String, parts_len : Int, verb : String) -> String {
+  if !(closable && method == "POST" && parts_len == 4) {
+    return ""
+  }
+  if verb == "close" {
+    return if owner != "" { "close-agent" } else { "close-login" }
+  }
+  if owner == "" && (verb == "open-url" || verb == "reload" || verb == "back" || verb == "forward") {
+    return "login-action"
+  }
+  ""
+}
+
+// `stop` is the station's: a wait for adb ends with it.
+fn MemberScreens::read(self : MemberScreens, w : World, stop : host_runtime::CancelToken) -> host_http::Reply {
   let ask = self.ask
-  let stop = host_runtime::CancelToken::new()
   let words = host_upkeep::config_lang(w,self.data)
   let parts = self.path.split("/")
   if host_connects::is_android_screen_close(ask.method,self.path) {
@@ -70,17 +83,42 @@ fn MemberScreens::read(self : MemberScreens, w : World) -> host_http::Reply {
   let sources = match sources { Ok(shown) => shown; Err(e) => return said(503,e) }
   if self.path == "/screens" && ask.method == "GET" {
     let drop_folder = host_connects::screen_drop_folder(host_connects::screen_home_dir(w))
-    return reply(200,base_codec::json_stringify(self.connects.screen_listing(sources,simulators=self.connects.simulator_listing(w,stop),drop_folder=drop_folder)))
+    // (a device is not missing from the first list read after a cold start: its first look is waited for, a little)
+    self.connects.android_look(w,stop)
+    self.connects.desktop_look(w,stop)
+    return reply(200,base_codec::json_stringify(self.connects.screen_listing(words.in_lang(ask_lang(ask)),sources,simulators=self.connects.simulator_listing(w,stop),drop_folder=drop_folder)))
   }
   let raw = parts[2]
   let id = host_connects::agent_browser_screen_id(raw).unwrap_or("")
   for source in sources {
     if source.id == id {
-      if source.closable && ask.method == "POST" && self.path.split("/").length() == 4 && self.path.ends_with("/close") {
+      let verb = if parts.length() == 4 { parts[3] } else { "" }
+      let route = member_screen_verb_route(source.closable,source.owner,ask.method,parts.length(),verb)
+      if route == "close-agent" {
+        if ask.viewer.read_only() { return said(403,"read-only") }
+        return match self.connects.close_agent_screen(id,source.owner) {
+          Ok(_) => reply(200,"{}")
+          Err((status,e)) => said(status,e)
+        }
+      }
+      if route == "close-login" {
         if ask.viewer.read_only() { return said(403,"read-only") }
         return match self.connects.close_login_screen(id,ask.viewer.workspace) {
           Ok(_) => reply(200,"{}")
           Err(e) => said(502,e)
+        }
+      }
+      if route == "login-action" {
+        if ask.viewer.read_only() { return said(403,"read-only") }
+        let raw_url = if verb == "open-url" {
+          match base_codec::json_get(ask.json(),"url") {
+            Some(Str(u)) => u
+            _ => return said(400,words.tr("station.screen.badUrl",[]))
+          }
+        } else { "" }
+        return match self.connects.login_screen_action(id,ask.viewer.workspace,verb,raw_url) {
+          Ok(_) => reply(200,"{}")
+          Err((status,e)) => said(status,if e == "station.screen.badUrl" { words.tr("station.screen.badUrl",[]) } else { e })
         }
       }
       let name = if ask.viewer.name != "" { ask.viewer.name } else { ask.viewer.email }
@@ -90,7 +128,7 @@ fn MemberScreens::read(self : MemberScreens, w : World) -> host_http::Reply {
   said(404,words.tr("station.screen.notFound",[]))
 }
 
-fn MemberScreens::run(self : MemberScreens, w : World) -> Unit {
-  let rep = self.read(w)
+fn MemberScreens::run(self : MemberScreens, w : World, stop : host_runtime::CancelToken) -> Unit {
+  let rep = self.read(w,stop)
   self.ask.answer(rep.status,"application/json",rep.body)
 }

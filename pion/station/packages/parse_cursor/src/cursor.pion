@@ -114,11 +114,6 @@ pub fn cursor_output_with(
   }
 }
 
-/// live.ts `cursorOutput`: what a call gave back, as lossless UTF-16 text.
-pub fn cursor_output(result : Option[js_json::JValue]) -> Array[Int] {
-  cursor_output_with(result, js_json::num_text)
-}
-
 /// A session's live steps (live.ts `LiveFromCursor`, lossless UTF-16).
 pub struct Live {
   pub open : Array[(Array[Int], Array[Int])]

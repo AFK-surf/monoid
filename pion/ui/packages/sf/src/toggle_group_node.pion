@@ -11,7 +11,7 @@ import "view"
 // its words, its icon and words, or its icon alone; those on lifted out of the track (the theme's lifted, a hairline
 // round it), another under the hand on a faint ground. The track and its buttons follow the corner rule: a track a
 // small corner round, its buttons as far in as the rule lets them stand and concentric with it (`Rounded`), or a capsule
-// track round capsules (`Pill`). What it is to the hand, the keyboard and a screen reader is mbui's toggle group
+// track round capsules (`Pill`). What it is to the hand, the keyboard and a screen reader is Invar's toggle group
 // (@headless.toggle_group: a group of toggle buttons read out pressed while on, one stop of Tab's, the arrow keys, Home
 // and End along it, Space or Enter turning the one the keyboard is on; at most one on at a time, `Single`, or each its
 // own); here its look.
@@ -73,33 +73,18 @@ pub fn toggle_group_node[K](parent : view::View, label : () -> String, items : A
     .Regular => toggle_group_h
   }
   let has_words = collections::arr_iter(items).any(fn(it) { !it.icon_only })
-  headless::toggle_group(made_for=loc, parent, label, is_on, turn, kind=kind, disabled=disabled, fn(track, g) {
-    let h_now = fn() {
-      if has_words {
-        track.words_redone() |> ignore
-        dmax(h, node_sp(track, theme().t.ui_line).ceil() + 2.0)
-      } else {
-        h
-      }
+  // (its buttons' height in `track`: as tall as their words where they have any)
+  let h_in = fn(track : view::View) {
+    if has_words {
+      track.words_redone() |> ignore
+      dmax(h, node_sp(track, theme().t.ui_line).ceil() + 2.0)
+    } else {
+      h
     }
-    // (the track's corner, and its buttons' concentric with it toggle_group_in in)
-    let outer = fn() {
-      match shape {
-        .Rounded => small_corner
-        ToggleGroupShape::Pill => h_now() / 2.0 + toggle_group_in
-      }
-    }
-    let inner = fn() {
-      match shape {
-        .Rounded => paint::concentric(small_corner, toggle_group_in)
-        ToggleGroupShape::Pill => h_now() / 2.0
-      }
-    }
-    style_node(track, fn() { toggle_group_track() }, loc="src/controls/toggle_group_node.pion@ui")
-    track
-    .radius(.By(outer), loc="src/controls/toggle_group_node.pion@ui")
-    .alpha(.By(fn() { if g.disabled() { toggle_group_off_alpha } else { 1.0 } }), loc="src/controls/toggle_group_node.pion@ui")
-    |> ignore
+  }
+  // (its buttons in `track`, each `inner` round, concentric with the track's corner)
+  let buttons = fn(track : view::View, g : headless::ToggleGroup[K], inner : () -> Double) {
+    let h_now = fn() { h_in(track) }
     for item in items {
       g.item(track, item.key, item.label, disabled=item.disabled, made_for=loc, fn(b, t) {
         let lit = fn() { !t.disabled() && (t.hovered() || t.pressed()) }
@@ -156,6 +141,33 @@ pub fn toggle_group_node[K](parent : view::View, label : () -> String, items : A
       }, loc="src/controls/toggle_group_node.pion@ui")
       |> ignore
     }
+  }
+  if comma_look_set.untracked() {
+    // (Comma's segmented track, radius-lg whatever shape is asked: Comma has no capsule track)
+    return comma_ui::toggle_group_node(parent, label, is_on, turn, kind=kind, disabled=disabled, radius=comma_group_corner, loc=loc, fn(track, g) {
+      buttons(track, g, fn() { paint::concentric(comma_group_corner, comma_tokens::space_xxs) })
+    })
+  }
+  headless::toggle_group(made_for=loc, parent, label, is_on, turn, kind=kind, disabled=disabled, fn(track, g) {
+    let h_now = fn() { h_in(track) }
+    // (the track's corner, and its buttons' concentric with it toggle_group_in in)
+    let outer = fn() {
+      match shape {
+        ToggleGroupShape::Rounded => small_corner
+        ToggleGroupShape::Pill => h_now() / 2.0 + toggle_group_in
+      }
+    }
+    style_node(track, fn() { toggle_group_track() }, loc="src/controls/toggle_group_node.pion@ui")
+    track
+    .radius(.By(outer), loc="src/controls/toggle_group_node.pion@ui")
+    .alpha(.By(fn() { if g.disabled() { toggle_group_off_alpha } else { 1.0 } }), loc="src/controls/toggle_group_node.pion@ui")
+    |> ignore
+    buttons(track, g, fn() {
+      match shape {
+        ToggleGroupShape::Rounded => paint::concentric(small_corner, toggle_group_in)
+        ToggleGroupShape::Pill => h_now() / 2.0
+      }
+    })
   }, loc="src/controls/toggle_group_node.pion@ui")
 }
 

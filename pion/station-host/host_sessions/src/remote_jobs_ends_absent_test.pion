@@ -1,0 +1,245 @@
+// Adversarial tests for `RemoteJobsEndsDesk` negative caching (`absent_ends`), surgical `jobs_added` invalidation,
+// in-flight race safety, live `JobManager` overlay precedence, and 20,000-row scale beyond the old 16,384 cliff.
+
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn rja_store_job(id : String, state : String, ended_at : Option[Int64]) -> station_store::JobRecord {
+  station_store::JobRecord::{
+    id,
+    session_key: "s1",
+    name: "n",
+    command: "",
+    cwd: "",
+    port: None,
+    token: "tok-" + id,
+    state,
+    pgid: None,
+    exit_code: None,
+    started_at: 100L,
+    ended_at,
+    restarts: 0L,
+    log: "",
+    watch: false,
+    queued: None,
+    screen: None,
+    size: None,
+    small: None,
+    ran_at: None,
+  }
+}
+
+test "remote_jobs_ends absent: missing ids hit negative cache with 0 SQL and surgical insert_job invalidates only that id" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("absent-surgical")
+  let absent_ids : Array[String] = []
+  for i in 0..<250 { absent_ids.push("j-miss-" + i.to_string()) }
+  let sql = [0]
+  let (v1, n1) = rig.ask(absent_ids, false, sql)
+  debug_assert(n1 == 250, "first ask reads all 250 absent ids, read " + n1.to_string())
+  rjc_same(v1, rig.direct(absent_ids, false), "first absent batch")
+
+  // Repeat ask (both without and with notices) must hit negative cache with 0 SQL and 0 lane jobs.
+  for with_notices in [false, true] {
+    let sql2 = [0]
+    let (v2, n2) = rig.ask(absent_ids, with_notices, sql2)
+    debug_assert(n2 == -1 && sql2[0] == 0, "repeat absent batch must queue 0 lane jobs and 0 SQL, got " + n2.to_string())
+    rjc_same(v2, rig.direct(absent_ids, with_notices), "cached absent batch notices=" + with_notices.to_string())
+  }
+
+  // Insert one previously absent id via station_store::insert_job (run_job_insert).
+  // Only that single id is invalidated; the other 249 remain 0 SQL hits.
+  let target = absent_ids[42]
+  match station_store::insert_job(rig.db, rja_store_job(target, "exited", Some(777L))) {
+    Ok(_) => ()
+    Err(e) => panic("insert_job: " + e.message)
+  }
+  let (v3, n3) = rig.ask(absent_ids, false, sql)
+  debug_assert(n3 == 1, "surgical insert_job must re-read only 1 id, read " + n3.to_string())
+  debug_assert(rjc_state(v3, target) == "exited", "inserted id visible immediately")
+  rjc_same(v3, rig.direct(absent_ids, false), "after surgical insert")
+
+  // Subsequent ask hits both terminal_ends (for target) and absent_ends (for the other 249).
+  let sql4 = [0]
+  let (v4, n4) = rig.ask(absent_ids, false, sql4)
+  debug_assert(n4 == -1 && sql4[0] == 0, "all 250 answered from memory again")
+  rjc_same(v4, rig.direct(absent_ids, false), "after surgical re-cache")
+  rig.done()
+}
+
+test "remote_jobs_ends absent: raw INSERT, UPDATE id, and DDL invalidate absent_ends immediately; UPDATE state and DELETE do not" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("absent-inval")
+  rig.insert("j-exist", "running", None)
+  rig.insert("j-del", "exited", Some(50L))
+  let absent_ids = ["j-a1", "j-a2", "j-a3"]
+  let sql = [0]
+  let (_, n0) = rig.ask(absent_ids, false, sql)
+  debug_assert(n0 == 3, "warm absent")
+  debug_assert(rig.ask(absent_ids, false, sql).1 == -1, "cached")
+
+  // High-frequency UPDATE state/ended_at and DELETE must NOT falsely invalidate absent_ends.
+  for i in 0..<10 {
+    match rig.db.run("UPDATE jobs SET state = 'exited', ended_at = ?1 WHERE id = 'j-exist'", [sql_db::int64_to_json(100L + i.to_int64())]) {
+      Ok(_) => ()
+      Err(e) => panic("update state: " + e.message)
+    }
+  }
+  match rig.db.run("DELETE FROM jobs WHERE id = 'j-del'", []) {
+    Ok(_) => ()
+    Err(e) => panic("delete job: " + e.message)
+  }
+  debug_assert(rig.ask(absent_ids, false, sql).1 == -1, "UPDATE state and DELETE must not invalidate absent_ends")
+
+  // 1. Raw INSERT INTO jobs invalidates absent_ends at 0ms.
+  rig.insert("j-a1", "exited", Some(200L))
+  let (v1, n1) = rig.ask(absent_ids, false, sql)
+  debug_assert(n1 == 3 && rjc_state(v1, "j-a1") == "exited", "raw INSERT invalidates all absent_ends")
+  rjc_same(v1, rig.direct(absent_ids, false), "after raw INSERT")
+  debug_assert(rig.ask(absent_ids, false, sql).1 == -1, "re-cached after raw INSERT")
+
+  // 2. UPDATE jobs SET id = ... invalidates absent_ends at 0ms.
+  match rig.db.run("UPDATE jobs SET id = 'j-a2' WHERE id = 'j-exist'", []) {
+    Ok(_) => ()
+    Err(e) => panic("update id: " + e.message)
+  }
+  let (v2, n2) = rig.ask(["j-a2", "j-a3"], false, sql)
+  debug_assert(n2 == 2 && rjc_state(v2, "j-a2") == "exited", "UPDATE id invalidates absent_ends")
+  rjc_same(v2, rig.direct(["j-a2", "j-a3"], false), "after UPDATE id")
+  debug_assert(rig.ask(["j-a3"], false, sql).1 == -1, "j-a3 re-cached")
+
+  // 3. DDL invalidates absent_ends at 0ms.
+  match rig.db.exec("CREATE TABLE IF NOT EXISTS rja_ddl_probe (x INTEGER)") {
+    Ok(_) => ()
+    Err(e) => panic("ddl: " + e.message)
+  }
+  debug_assert(rig.ask(["j-a3"], false, sql).1 == 1, "DDL invalidates absent_ends")
+  rig.done()
+}
+
+test "remote_jobs_ends absent: in-flight insert_job or committing barrier never pollutes absent_ends" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("absent-race")
+  let ids = ["j-race-new", "j-race-still-absent"]
+
+  // Start a read while both ids are absent in DB.
+  let mut replied = false
+  rig.desk.start(rig.dir, rig.db, rig.jobs, rig.box, [rjc_ids_json(ids)], fn(res) { replied = res.is_ok() })
+  let job = rig.take_job()
+  // The read-lane query executes BEFORE j-race-new is inserted.
+  job.run()
+  // Before the actor receives RemoteJobsEndsDone, j-race-new is inserted via insert_job.
+  match station_store::insert_job(rig.db, rja_store_job("j-race-new", "exited", Some(333L))) {
+    Ok(_) => ()
+    Err(e) => panic("insert_job race: " + e.message)
+  }
+  // Actor now processes the stale read response.
+  match rig.box.receive() {
+    Some(Request::RemoteJobsEndsDone(req_id, res)) => rig.desk.finish(rig.jobs, req_id, res)
+    _ => panic("expected RemoteJobsEndsDone")
+  }
+  debug_assert(replied, "in-flight read replied")
+  debug_assert(!rig.desk.absent_ends.contains("j-race-new"), "in-flight inserted id must NOT be cached as absent")
+  debug_assert(rig.desk.absent_ends.contains("j-race-still-absent"), "untouched absent id may be cached")
+
+  // Next ask must immediately read j-race-new from DB and see its exited state (and 0 read for j-race-still-absent).
+  let sql = [0]
+  let (v1, n1) = rig.ask(ids, false, sql)
+  debug_assert(n1 == 1 && rjc_state(v1, "j-race-new") == "exited", "j-race-new read immediately, read " + n1.to_string())
+  rjc_same(v1, rig.direct(ids, false), "after in-flight race")
+
+  // Simulated committing barrier: when waiter has added_gen = None, keep_ended must not cache any absent ids.
+  let w_barrier = JobsEndsWaiter::{
+    ids: ["j-barrier-absent"],
+    asked: ["j-barrier-absent"],
+    hits: Map::new(),
+    with_notices: false,
+    del_gen: rig.desk.del_gen,
+    notices_gen: rig.desk.notices_gen,
+    added_gen: None,
+    del_committing: false,
+    reply: fn(_r) { () },
+  }
+  rig.desk.keep_ended(rig.jobs, w_barrier, base_codec::json_obj([]))
+  debug_assert(!rig.desk.absent_ends.contains("j-barrier-absent"), "waiter with added_gen=None must not pollute absent_ends")
+  rig.done()
+}
+
+test "remote_jobs_ends absent: live JobManager entry overrides absent_ends immediately" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("absent-live")
+  let sql = [0]
+  let (_, n1) = rig.ask(["j-mem"], false, sql)
+  debug_assert(n1 == 1 && rig.desk.absent_ends.contains("j-mem"), "j-mem cached as absent")
+
+  // Job enters JobManager without touching SQLite yet.
+  rig.live("j-mem", station_jobs::JobState::Running, None)
+  let sql2 = [0]
+  let (v2, n2) = rig.ask(["j-mem"], false, sql2)
+  debug_assert(n2 == -1 && sql2[0] == 0, "live JobManager answers with 0 SQL")
+  debug_assert(rjc_state(v2, "j-mem") == "running", "live state overrides absent_ends")
+  debug_assert(!rig.desk.absent_ends.contains("j-mem"), "absent_ends entry removed when seen live")
+  rjc_same(v2, rig.direct(["j-mem"], false), "live overrides absent")
+  rig.done()
+}
+
+test "remote_jobs_ends scale: 20000 ended jobs stay cached without clear cliff and absent_ends stays bounded" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("scale-20k")
+  let total = 20000
+  let ids : Array[String] = []
+  for i in 0..<total { ids.push("js-" + i.to_string()) }
+  match rig.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    t.exec(
+      "WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<" + (total - 1).to_string() + ") " +
+      "INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) " +
+      "SELECT 'js-'||i, 'tok-js-'||i, 's1', 'exited', 'n', '', '', 100, 500, '' FROM seq;",
+    )
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("fill 20k: " + e.message)
+  }
+
+  // Warm in 40 batches of 500 (matching #remote EXPIRE_BATCH_SIZE = 500).
+  let sql = [0]
+  for b in 0..<40 {
+    let batch : Array[String] = []
+    for k in 0..<500 { batch.push(ids[b * 500 + k]) }
+    let (_, n) = rig.ask(batch, false, sql)
+    debug_assert(n == 500, "warm batch " + b.to_string() + " read " + n.to_string())
+  }
+  debug_assert(rig.desk.terminal_ends.length() == total, "all 20000 ended jobs kept without cliff: " + rig.desk.terminal_ends.length().to_string())
+
+  // Second full pass must hit memory with 0 SQL and 0 lane jobs.
+  let sql2 = [0]
+  for b in 0..<40 {
+    let batch : Array[String] = []
+    for k in 0..<500 { batch.push(ids[b * 500 + k]) }
+    let (v, n) = rig.ask(batch, false, sql2)
+    debug_assert(n == -1 && sql2[0] == 0, "second pass batch " + b.to_string() + " must be 0 SQL / 0 lane jobs, got " + n.to_string())
+    debug_assert(rjc_state(v, batch[0]) == "exited" && rjc_state(v, batch[499]) == "exited", "cached values intact")
+  }
+
+  // Verify absent_ends bounded eviction at ABSENT_ENDS_MOST.
+  for i in 0..<ABSENT_ENDS_MOST {
+    rig.desk.absent_ends.set("cap-" + i.to_string(), true)
+  }
+  debug_assert(rig.desk.absent_ends.length() == ABSENT_ENDS_MOST, "filled to ABSENT_ENDS_MOST")
+  let w_cap = JobsEndsWaiter::{
+    ids: ["cap-overflow"],
+    asked: ["cap-overflow"],
+    hits: Map::new(),
+    with_notices: false,
+    del_gen: rig.desk.del_gen,
+    notices_gen: rig.desk.notices_gen,
+    added_gen: sql_db::capture_jobs_added_gen(),
+    del_committing: false,
+    reply: fn(_r) { () },
+  }
+  rig.desk.keep_ended(rig.jobs, w_cap, base_codec::json_obj([]))
+  debug_assert(rig.desk.absent_ends.length() == 1 && rig.desk.absent_ends.contains("cap-overflow"), "absent_ends cleared at bound and kept newest")
+  rig.done()
+}

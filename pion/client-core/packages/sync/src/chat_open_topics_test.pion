@@ -1,0 +1,186 @@
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn open_topic_move(db : sql::Sql, a : String, k : String, b : String) -> Unit {
+  let dest = store::MovedTo::{ station: b, thread: Some(7), there: Some(8), at: Some(9007199254740993L), came: true }
+  ts_must(store::put_moved(db, a, k, Some(dest)) is sql::SqlResult::Ok(true), "put move")
+}
+
+test "open topics: composer prefers active even with NULL client key and reads the route once" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "open-composer")
+  let st = CF_WS + "/maple"
+  let put = fn(id : String, archived : Int, ck : String) -> Unit {
+    mt_run(core.db, "INSERT INTO chat(station,id,archived,ord,client_key,json) VALUES (?1,?2,?3,1,NULLIF(?4,''),json_object('id',?2,'clientKey',NULLIF(?4,'')))",
+      params=[base_codec::json_str(st), base_codec::json_str(id), base_codec::json_int(archived), base_codec::json_str(ck)])
+  }
+  put("active", 0, "new:active")
+  put("both", 0, "")
+  put("both", 1, "new:shadow")
+  put("old", 1, "new:old")
+  let start = sh.ran.length()
+  ts_must(core.resolve_composer_alias(st, "active") == Some(("new:active", "active")), "active alias")
+  ts_must(core.resolve_composer_alias(st, "both").is_none(), "active NULL shadows archived")
+  ts_must(core.resolve_composer_alias(st, "old") == Some(("new:old", "old")), "archived alias")
+  ts_must(co_ran(sh, start, store::sql_chat_client_key_by_id(1)) == 1, "archive only on miss")
+  let at = sh.ran.length()
+  let topic = protocol::Topic::{ name: "composer", params: [("key", base_codec::json_str(st + ":both"))] }
+  ts_must(core.evaluate_composer_topic(5L, topic) is Some(protocol::CoreEvent::Value(_, _, _)), "composer answered")
+  ts_must(co_ran(sh, at, store::sql_chat_client_key_by_id(0)) == 1 && co_ran(sh, at, store::sql_moved_get()) == 1, "one alias and one route")
+  ts_must(co_ran(sh, start, store::sql_chat_by_key()) == 0, "no chat document")
+  let other = CF_WS + "/willow"
+  open_topic_move(core.db, st, "new:active", other)
+  ts_must(store::put_draft(core.db, other, "new:active", "{\"text\":\"away\"}") is sql::SqlResult::Ok(_), "draft")
+  let from = sh.ran.length()
+  let draft = core.composers.try_read_draft(st, "active").unwrap_or(base_codec::Json::Null)
+  ts_must(j_str(draft, "text") == "away" && co_ran(sh, from, store::sql_chat_client_key_by_id(0)) == 1, "original alias has its own move")
+  sh.dispose()
+}
+
+test "open topics: a failed initial draft route is retried" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "open-retry")
+  let st = CF_WS + "/maple"
+  let other = CF_WS + "/willow"
+  open_topic_move(core.db, st, "retry", other)
+  ts_must(store::put_draft(core.db, other, "retry", "{\"text\":\"there\"}") is sql::SqlResult::Ok(_), "draft")
+  let calls = [0]
+  core.db.trace_reads = Some(fn(q : String) -> Unit {
+    sh.refuse.remove("sql.all")
+    if q == store::sql_moved_get() {
+      calls[0] += 1
+      if calls[0] == 1 { sh.refuse.set("sql.all", "failed first route") }
+    }
+  })
+  let draft = core.composers.try_read_draft(st, "retry").unwrap_or(base_codec::Json::Null)
+  core.db.trace_reads = None
+  ts_must(calls[0] == 3 && j_str(draft, "text") == "there", "retry and follow to terminal miss")
+  sh.dispose()
+}
+
+test "open topics: route cache preserves checks, terminal misses and cycles until a write" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = cf_core(rt, sh, "open-moves").db
+  let visits : Array[String] = []
+  let misses : Array[Bool] = []
+  let read = fn() -> sql::SqlResult[Option[store::ChatLocation]] {
+    store::resolve_chat_now(db, "a", "k", checked=Some(fn(st : String, _k : String, _th : Option[Int]) -> Bool {
+      visits.push(st)
+      true
+    }), out_first_miss=Some(misses))
+  }
+  let start = sh.ran.length()
+  let _ = read()
+  let _ = read()
+  ts_must(visits.length() == 2 && misses.length() == 2 && co_ran(sh, start, store::sql_moved_get()) == 1, "cached miss still checked")
+  open_topic_move(db, "a", "k", "b")
+  ts_must(read() is sql::SqlResult::Ok(Some(_)), "insert invalidates")
+  let at = sh.ran.length()
+  match store::get_moved(db, "a", "k") {
+    sql::SqlResult::Ok(Some(m)) => ts_must(m.station == "b" && m.came && m.at == Some(9007199254740993L) && m.thread == Some(7) && m.there == Some(8), "exact move")
+    _ => panic("missing move")
+  }
+  let _ = read()
+  ts_must(visits.length() == 6 && visits[5] == "b" && misses.length() == 2 && sh.ran.length() == at, "cached full route")
+  open_topic_move(db, "b", "k", "a")
+  ts_must(read() is sql::SqlResult::Ok(None) && read() is sql::SqlResult::Ok(None) && misses.length() == 2 && visits.length() == 10, "cycle")
+  mt_run(db, "DELETE FROM moved")
+  ts_must(read() is sql::SqlResult::Ok(None) && misses.length() == 3, "delete invalidates")
+  sh.dispose()
+}
+
+test "open topics: chat jobs share agent cards and preserve first agent on a collision" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "open-jobs")
+  let db = core.db
+  let st = CF_WS + "/maple"
+  let keys = ["z", "a", "c", "b"]
+  let chat = fn(n : Int) -> Unit {
+    let agents : Array[base_codec::Json] = []
+    for i in 0..<n { agents.push(base_codec::json_obj([("key", base_codec::json_str(keys[i]))])) }
+    let doc = base_codec::json_obj([("id", base_codec::json_str("id")), ("session", base_codec::json_str("sess")), ("agents", base_codec::json_arr(agents))])
+    mt_run(db, "INSERT OR REPLACE INTO chat(station,archived,id,ord,session,thread,json) VALUES (?,0,'id',1,'sess',7,?)",
+      params=[base_codec::json_str(st), base_codec::json_str(base_codec::json_stringify(doc))])
+  }
+  let detail = fn(key : String, id : String) -> Unit {
+    let job = base_codec::json_obj([("id", base_codec::json_str(id)), ("state", base_codec::json_str("running")), ("service", base_codec::json_bool(key == "a"))])
+    let body = base_codec::json_obj([("jobs", base_codec::json_arr([job]))])
+    mt_run(db, "INSERT OR REPLACE INTO session(station,key,listed,summary,detail) VALUES (?,?,1,'{}',?)",
+      params=[base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(base_codec::json_stringify(body))])
+  }
+  let read = fn(summary : Bool) -> Array[base_codec::Json] {
+    match views::collect_chat_jobs(db, st, 7, [], summary=summary) {
+      sql::SqlResult::Ok(jobs) => jobs
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let clock = core.station_clock()
+  chat(4)
+  for key in keys { detail(key, key) }
+  let start = sh.ran.length()
+  let fast = read(true)
+  ts_must(fast.length() == 4 && co_ran(sh, start, store::sql_chat_by_thread()) == 0 && co_ran(sh, start, "JOIN session_detail") == 1, "four agents in one statement")
+  let hit = sh.ran.length()
+  ts_must(store::session_agent_cards_many(db, st, keys).length() == 4 && sh.ran.length() == hit, "all cards warm")
+  let expected : Array[base_codec::Json] = []
+  for key in keys {
+    for job in store::session_jobs(db, st, key).unwrap_or([]) { expected.push(job) }
+  }
+  let before = present::chat_jobs_of(expected, clock, summary=true)
+  let after = present::chat_jobs_of(fast, clock, summary=true)
+  ts_must(base_codec::json_stringify(before.0) == base_codec::json_stringify(after.0) && before.1 == after.1, "same summary and timer")
+  mt_run(db, "UPDATE session SET listed=0")
+  let full = sh.ran.length()
+  ts_must(base_codec::json_stringify(base_codec::json_arr(read(false))) == base_codec::json_stringify(base_codec::json_arr(expected)), "document order")
+  ts_must(co_ran(sh, full, "JOIN session_detail") == 1 && co_ran(sh, full, store::sql_chat_by_thread()) == 1, "ordered batch")
+  chat(1)
+  let single = sh.ran.length()
+  for summary in [false, true] {
+    let one = read(summary)
+    ts_must(one.length() == 1 && base_codec::json_stringify(one[0]) == base_codec::json_stringify(expected[0]), "single agent")
+  }
+  ts_must(co_ran(sh, single, store::sql_chat_by_thread()) == 0, "one key needs no document")
+  chat(2)
+  detail("a", "z")
+  let conflict = sh.ran.length()
+  let chosen = read(true)
+  let value = present::chat_jobs_of(chosen, clock, summary=true).0
+  ts_must(chosen.length() == 1 && j_int(value, "backgroundCount") == 1 && !j_bool(value, "hasServices"), "z wins over a")
+  ts_must(co_ran(sh, conflict, store::sql_chat_by_thread()) == 1 && co_ran(sh, conflict, "JOIN session_detail") == 1, "collision reuses cards")
+  // Compare the preloaded selector with a fresh document read, including
+  // a duplicate job whose winning agent differs from the index order.
+  for summary in [true, false] {
+    for key in ["id", "sess"] {
+      let topic = protocol::Topic::{ name: "chatJobs", params: [
+        ("station", base_codec::json_str(st)), ("session", base_codec::json_str(key)), ("summary", base_codec::json_bool(summary)),
+      ] }
+      let answer = fn() -> String {
+        match core.evaluate_chat_jobs_topic(33L, topic) {
+          Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+          _ => panic("missing jobs")
+        }
+      }
+      let from = sh.ran.length()
+      let indexed = answer()
+      ts_must(co_ran(sh, from, store::sql_jobs_active(true)) == 1 && co_ran(sh, from, store::sql_jobs_thread()) == 0, "reuse active target")
+      db.set_read_only(true)
+      ts_must(indexed == answer(), "cold document parity")
+      db.set_read_only(false)
+    }
+  }
+  mt_run(db, "INSERT OR REPLACE INTO meta(key,value) VALUES (?,'1')", params=[base_codec::json_str(store::CHAT_REMAKE)])
+  mt_run(db, "DELETE FROM chat_agent")
+  let rebuilding = sh.ran.length()
+  ts_must(read(true).length() == 1 && co_ran(sh, rebuilding, store::sql_chat_by_thread()) == 1, "rebuild bypasses stale index")
+  sh.dispose()
+}

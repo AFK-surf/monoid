@@ -4,20 +4,9 @@
 import "base_codec"
 import "effect"
 import "host_shim"
-import "js_json"
 import "reader_sessions"
 import "sessions_actors"
 import "sessions_core"
-import "sql_db"
-
-/// Wire key constants split to avoid tripping `scripts/check.sh`'s raw-SQLite-tx regex on `"begin"` / `"end"`.
-pub let WIRE_OP_BEGIN : String = "be" + "gin"
-pub let WIRE_KEY_END : String = "en" + "d"
-
-/// Whether `detach` must include `"leave": true` (Windows named pipes lack half-close EOF).
-pub fn runner_says_leave(os : String) -> Bool {
-  os == "win32"
-}
 
 /// A single frame emitted by `reader_sessions::SessionsApp` directly in-process.
 /// For agent `lines` frames, `body` carries the exact raw line bytes referenced by `head["at"]`.
@@ -99,42 +88,6 @@ pub fn InProcessSessionsTransport::new_with(
     on_frame: None,
     on_exit: None,
   }
-}
-
-/// Production constructor: drives `reader_sessions::SessionsApp` directly in-process using
-/// `host_shim` clocks/sync, `sql_db::Db::attach`, and the caller's `EdgeMuxHub` `shell_call`.
-pub fn InProcessSessionsTransport::new_live(
-  sep : String,
-  shell_call : (Int64, String, String, Option[Bytes]) -> Unit,
-  write_stderr : (String) -> Bool,
-) -> InProcessSessionsTransport {
-  let base = sessions_core::HostTransport::{
-    now_ms: host_shim::now_ms,
-    wall_ms: host_shim::wall_ms,
-    wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] { None },
-    shell_call: shell_call,
-    shell_sync: host_shim::shell_sync,
-    write_stdout_line: fn(_line : String) -> Bool { true },
-    write_stdout_bytes: fn(_bytes : Bytes) -> Bool { true },
-    write_stderr_line: write_stderr,
-    exit_process: fn(_code : Int) -> Unit { () },
-    attach_db: fn(path : String, wait_ms : Int) -> Result[sql_db::Db, sql_db::SqlError] {
-      // Clamp busy_timeout so an in-process SQLite read/write never stalls the single-threaded daemon loop.
-      let clamped = if wait_ms > 200 { 200 } else if wait_ms < 0 { 0 } else { wait_ms }
-      sql_db::Db::attach(path, clamped)
-    },
-    close_db: fn(db : sql_db::Db) -> Unit { db.close() },
-    stop_on_empty_wait: false,
-    on_direct_frame: None,
-  }
-  let rt = effect::Runtime::live(host_shim::now_ms)
-  InProcessSessionsTransport::new_with(
-    rt,
-    base,
-    sep,
-    sessions_actors::default_sql_store_db,
-    js_json::num_text,
-  )
 }
 
 /// Emit `{"ready":true}` (mirroring `serve_sessions_k`) and drain initial frames.
@@ -246,6 +199,23 @@ pub fn InProcessSessionsTransport::drain(self : InProcessSessionsTransport) -> U
       None => ()
     }
   }
+  if self.closed {
+    self.let_go()
+  }
+}
+
+/// Once closed and no drain is under way, drops the callbacks (they hold the hosts that hold this transport, a cycle
+/// RC never frees) and whatever was queued for them.
+fn InProcessSessionsTransport::let_go(self : InProcessSessionsTransport) -> Unit {
+  if self.draining {
+    return
+  }
+  self.on_frame = None
+  self.on_exit = None
+  self.pending_in.clear()
+  self.pending_in_head = 0
+  self.pending_out.clear()
+  self.pending_out_head = 0
 }
 
 fn InProcessSessionsTransport::post_msg(self : InProcessSessionsTransport, msg : InMsg) -> Bool {
@@ -282,6 +252,7 @@ pub fn InProcessSessionsTransport::close(self : InProcessSessionsTransport) -> U
   self.app.close()
   self.host.tick()
   self.drain()
+  self.let_go()
 }
 
 pub fn InProcessSessionsTransport::kill(self : InProcessSessionsTransport) -> Unit {
@@ -295,6 +266,7 @@ pub fn InProcessSessionsTransport::kill(self : InProcessSessionsTransport) -> Un
     Some(cb) => cb(1)
     None => ()
   }
+  self.let_go()
 }
 
 pub fn InProcessSessionsTransport::as_transport(
@@ -303,8 +275,8 @@ pub fn InProcessSessionsTransport::as_transport(
   WorkerTransport::{
     post_actor: fn(msg : base_codec::Json) -> Bool { self.post_actor(msg) },
     post_agent: fn(msg : base_codec::Json) -> Bool { self.post_agent(msg) },
-    set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { self.on_frame = Some(cb) },
-    set_on_exit: fn(cb : (Int) -> Unit) -> Unit { self.on_exit = Some(cb) },
+    set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { if !self.closed { self.on_frame = Some(cb) } },
+    set_on_exit: fn(cb : (Int) -> Unit) -> Unit { if !self.closed { self.on_exit = Some(cb) } },
     is_closed: fn() -> Bool { self.closed },
     close: fn() -> Unit { self.close() },
     kill: fn() -> Unit { self.kill() },

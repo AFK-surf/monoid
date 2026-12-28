@@ -45,11 +45,23 @@ fn ChromeScreenPasskeys::clear(self : ChromeScreenPasskeys) -> Unit {
   if self.asked.is_some() { self.asked = None; self.changed = true }
 }
 
-fn ChromeScreenPasskeys::hear(self : ChromeScreenPasskeys, sid : String, event : base_codec::Json) -> Unit {
+fn ChromeScreenPasskeys::hear(self : ChromeScreenPasskeys, sid : String, event : base_codec::Json, enqueue : Option[(String,Array[(String,base_codec::Json)]) -> Int] = None) -> Unit {
   if !self.listening || tab_string(event,"sessionId") != sid { return }
   let method = tab_string(event,"method")
   if method == "Runtime.executionContextsCleared" { self.clear(); return }
   let params = base_codec::json_get(event,"params").unwrap_or(base_codec::json_null())
+  if method == "Page.frameNavigated" {
+    if let Some(frame) = base_codec::json_get(params,"frame") {
+      if base_codec::json_get(frame,"parentId").is_none() {
+        self.clear()
+        if let Some(enq) = enqueue {
+          let _ = enq("Runtime.addBinding",[input_word("name",self.binding())])
+          let _ = enq("Runtime.evaluate",[input_word("expression","window.__stillfailPasskeyFlush?.('"+self.owner+"')")])
+        }
+      }
+    }
+    return
+  }
   if method == "Runtime.executionContextDestroyed" {
     let context = station_common::json_int_field(params,"executionContextId").unwrap_or(0)
     if self.asked is Some(ask) && ask.context == context { self.asked = None; self.changed = true }
@@ -219,7 +231,7 @@ fn chrome_screen_passkeys(
     state.changed = false
     state.delivered = false
     if driving {
-      if request("Page.enable",[]).is_err() || request("Runtime.addBinding",[name]).is_err() || request("Runtime.enable",[]).is_err() { return }
+      if request("Page.enable",[]).is_err() || request("Runtime.addBinding",[name]).is_err() { return }
       let hook = CHROME_PASSKEY_HOOK+"('"+state.owner+"',"+(if device { "true" } else { "false" })+")"
       if let Ok(added) = request("Page.addScriptToEvaluateOnNewDocument",[input_word("source",hook)]) { script = tab_string(added,"identifier") }
       let _ = request("Runtime.evaluate",[input_word("expression",hook)])

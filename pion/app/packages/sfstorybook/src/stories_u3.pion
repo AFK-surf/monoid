@@ -9,7 +9,7 @@ import "ui"
 ///|
 /// The faces a stack story shows.
 fn stack_sample(n : Int) -> Array[sf::StackFace] {
-  let names = ["左子健", "Ada Lovelace", "Grace Hopper", "林青", "Linus", "王小明", "Ken Thompson", "陈默"]
+  let names = ["周知远", "Ada Lovelace", "Grace Hopper", "林青", "Linus", "王小明", "Ken Thompson", "陈默"]
   let count : Int = names.length()
   collections::arr_makei(n, fn(i : Int) {
     let name = names[i % count]
@@ -108,7 +108,7 @@ fn stories_u3(tips : sf::TipLayer) -> Array[Story] {
       })
     }), ("超过上限 More", fn(card) {
       sf::avatar_stack_node(card, stack_sample(8), 16.0, fn() { sf::theme().p.bg }, over=7.0, most=5, tips=tips, tip=fn() {
-        "左子健、Ada Lovelace 等 8 人"
+        "周知远、Ada Lovelace 等 8 人"
       }, loc="src/sfstorybook/stories_u3.mbt:186:13-188:15@stillfail")
       |> ignore
     })],

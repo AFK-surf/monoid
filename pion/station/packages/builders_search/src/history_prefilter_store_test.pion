@@ -1,0 +1,50 @@
+// Pure-Pion unit tests for `history_prefilter_store.pion` (no C FFI calls so
+// `pionc test --package builders_search` links cleanly; real-SQLite round-trip, tamper,
+// corruption fail-closed, and cap-pruning tests live in
+// `pion/station-host/host_sessions/src/history_prefilter_store_db_test.pion`).
+
+fn hps_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_prefilter_store_test: " + msg)
+  }
+}
+
+fn hps_stamp(
+  is_zst~ : Bool = false,
+  size~ : Int64 = 128L,
+  ino~ : Int64 = 10L,
+  mtime_ms~ : Int64 = 10000L,
+  mtime_nsec~ : Int = 11,
+  ctime_ms~ : Int64 = 10000L,
+  ctime_nsec~ : Int = 22,
+) -> HistFileStamp {
+  HistFileStamp::{ is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec }
+}
+
+test "history_prefilter_store: path naming, salted CRC32 sensitivity, and zero-IO guards" {
+  hps_expect(history_bloom_dir_for_db("/data/stillfail.db") == sidecar_dir_for_db("/data/stillfail.db"), "reuses sidecar_dir_for_db")
+  hps_expect(history_bloom_db_path("/data/search-index") == "/data/search-index/history-bloom-v1.db", "standalone db name")
+
+  let st = hps_stamp()
+  let bits = Bytes::new(512)
+  bits[0] = 0x5A as Byte
+  let base_crc = history_bloom_salted_crc32(HIST_BLOOM_FORMAT_VERSION, "/p/a.jsonl", st, bits)
+  hps_expect(base_crc >= 0L && base_crc <= 0xFFFFFFFFL, "CRC32 fits u32")
+  hps_expect(history_bloom_salted_crc32(HIST_BLOOM_FORMAT_VERSION + 1L, "/p/a.jsonl", st, bits) != base_crc, "format_version salted")
+  hps_expect(history_bloom_salted_crc32(HIST_BLOOM_FORMAT_VERSION, "/p/b.jsonl", st, bits) != base_crc, "path salted")
+  hps_expect(history_bloom_salted_crc32(HIST_BLOOM_FORMAT_VERSION, "/p/a.jsonl", hps_stamp(is_zst=true), bits) != base_crc, "is_zst salted")
+  hps_expect(history_bloom_salted_crc32(HIST_BLOOM_FORMAT_VERSION, "/p/a.jsonl", hps_stamp(size=129L), bits) != base_crc, "size salted")
+  hps_expect(history_bloom_salted_crc32(HIST_BLOOM_FORMAT_VERSION, "/p/a.jsonl", hps_stamp(ino=11L), bits) != base_crc, "ino salted")
+  hps_expect(history_bloom_salted_crc32(HIST_BLOOM_FORMAT_VERSION, "/p/a.jsonl", hps_stamp(mtime_ms=10001L), bits) != base_crc, "mtime_ms salted")
+  hps_expect(history_bloom_salted_crc32(HIST_BLOOM_FORMAT_VERSION, "/p/a.jsonl", hps_stamp(mtime_nsec=12), bits) != base_crc, "mtime_nsec salted")
+  hps_expect(history_bloom_salted_crc32(HIST_BLOOM_FORMAT_VERSION, "/p/a.jsonl", hps_stamp(ctime_ms=10001L), bits) != base_crc, "ctime_ms salted")
+  hps_expect(history_bloom_salted_crc32(HIST_BLOOM_FORMAT_VERSION, "/p/a.jsonl", hps_stamp(ctime_nsec=23), bits) != base_crc, "ctime_nsec salted")
+  let flipped = copy_bytes(bits)
+  flipped[0] = ((flipped[0].to_int() ^ 0x01) as Byte)
+  hps_expect(history_bloom_salted_crc32(HIST_BLOOM_FORMAT_VERSION, "/p/a.jsonl", st, flipped) != base_crc, "bit flip detected")
+
+  hps_expect(is_bloom_corruption_msg("SQLITE_CORRUPT: database disk image is malformed"), "corrupt msg")
+  hps_expect(is_bloom_corruption_msg("file is not a database"), "notadb msg")
+  hps_expect(!is_bloom_corruption_msg("SQLITE_BUSY: database is locked"), "busy is not corrupt")
+  hps_expect(is_valid_nsec(0L) && is_valid_nsec(999999999L) && !is_valid_nsec(-1L) && !is_valid_nsec(1000000000L), "nsec bounds")
+}

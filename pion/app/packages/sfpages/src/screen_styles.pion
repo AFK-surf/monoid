@@ -83,7 +83,7 @@ fn screen_corner_end(style : ui::Style, top? : Bool) -> ui::Style {
 // moved to 00_init_order.pion: round_side
 
 ///|
-/// Upright: the bar, 56 high, 6 in at its start and 10 at its end, 8 between.
+/// Upright: the bar, 56 high (higher where its words are set larger), 6 in at its start and 10 at its end, 8 between.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: screen_bar
 
@@ -243,11 +243,6 @@ fn screen_corner_end(style : ui::Style, top? : Bool) -> ui::Style {
 // ── the stage ─────────────────────────────────────────────────────────────
 
 ///|
-/// Over: the screen's place gone dark, what happened in its middle.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: over_box
-
-///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: stage_center
 
@@ -295,44 +290,6 @@ fn screen_corner_end(style : ui::Style, top? : Bool) -> ui::Style {
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: wait_pill_words
-
-///|
-/// What happened (16 on 22, semibold, white) and why (13 on 18, white at 70%, 4 under), 24 in, 320 at most.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: ended_box
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: ended_title
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: ended_why
-
-///|
-/// Its capsules side by side, 8 between; one a line of its own where the box is too narrow for both (English on a
-/// phone).
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: ended_keys
-
-///|
-/// 重新打开 (16 in, 12 more under the words): the ink with the page's colour on it in
-/// the dark theme, a solid light grey with the ink on it in the light one (on the screen's dark veil, not the page: the
-/// neutral ground, the ink at an opacity, came out as dark as the veil, 1.2 to 1 under its words).
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: again_solid
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: again_soft
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: again_solid_words
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: again_soft_words
 
 // ── the files sent ────────────────────────────────────────────────────────
 
@@ -484,18 +441,12 @@ fn screen_corner_end(style : ui::Style, top? : Bool) -> ui::Style {
 
 ///|
 // kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: debug_body
+// moved to 00_init_order.pion: debug_logs_room
 
 ///|
-/// What App, 日志 or 设备 holds in 日志's panel made of nodes, as one: as far apart as what debug_body holds.
+/// What the log's lines are in: apart, as one goes over several lines of its own, with room under the last.
 // kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: debug_tab_box
-
-///|
-/// Rows of a panel's group that come and go together (matched or not, the app started again), as far apart as the
-/// group's (panel_group_box's).
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: debug_rows_box
+// moved to 00_init_order.pion: debug_lines_box
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -587,12 +538,10 @@ fn screen_corner_end(style : ui::Style, top? : Bool) -> ui::Style {
 // moved to 00_init_order.pion: debug_pane_box
 
 ///|
+/// 日志 over its lines in 调试 beside the device, 复制日志 at its end, whose words end where the rows' do: as tall as that
+/// from before there is anything to copy.
 // kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: debug_device_box
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: debug_pane_head
+// moved to 00_init_order.pion: debug_logs_head
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -692,10 +641,6 @@ fn screen_corner_end(style : ui::Style, top? : Bool) -> ui::Style {
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: key_tile_gap
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: key_tile_words
 
 ///|
 // kept across runs: a value (no field of it changes)

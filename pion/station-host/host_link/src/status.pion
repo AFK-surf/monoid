@@ -1,0 +1,67 @@
+/// Where the chat is by now, as the agent tells its own person beside what it says: what waits for them, what is done,
+/// what is not. It is kept in the room's file and given to that person's apps, no other member's; the room never has it.
+
+import "base_codec"
+import "link_core"
+
+let STATUS_PARTS : Array[String] = ["waiting", "done", "open"]
+pub let STATUS_ITEMS_MOST : Int = 8
+/// In characters, not bytes.
+pub let STATUS_ITEM_MOST : Int = 120
+
+pub struct RoomStatus {
+  /// The three lists, as `status_said` made them.
+  pub said : String
+  /// When it was written: the time of the message it came with.
+  pub at : Int64
+  /// The last message it takes into account, by the room's own number: its own where nothing was unread as it went.
+  pub up_to : Int64
+}
+
+/// One line as a person sees it, by link_core's rules: a line break is a space.
+fn status_line(s : String) -> String {
+  link_core::clean_message_text(s).replace("\r", " ").replace("\n", " ").replace("\t", " ").trim()
+}
+
+fn characters(s : String) -> Int {
+  let b = s.to_bytes()
+  let mut n = 0
+  for i in 0..<b.length() { if (b[i].to_int() & 0xC0) != 0x80 { n += 1 } }
+  n
+}
+
+/// The three lists of what an agent gave as `status`, cleaned, a list left out being empty. None for anything else than
+/// it is asked for: nothing is cut or passed over unsaid.
+pub fn status_said(j : base_codec::Json) -> Option[String] {
+  let given = match j { Obj(f) => f; _ => return None }
+  for f in given { if !STATUS_PARTS.contains(f.0) { return None } }
+  let out : Array[(String, base_codec::Json)] = []
+  for part in STATUS_PARTS {
+    let lines : Array[base_codec::Json] = []
+    match base_codec::json_get(j, part) {
+      Some(Arr(items)) => {
+        if items.length() > STATUS_ITEMS_MOST { return None }
+        for it in items {
+          let line = match it { Str(s) => status_line(s); _ => return None }
+          if characters(line) > STATUS_ITEM_MOST { return None }
+          if line != "" { lines.push(base_codec::json_str(line)) }
+        }
+      }
+      Some(_) => return None
+      None => ()
+    }
+    out.push((part, base_codec::json_arr(lines)))
+  }
+  Some(base_codec::json_stringify(base_codec::json_obj(out)))
+}
+
+/// What the person's apps are given; None where nothing is said any more.
+pub fn RoomStatus::to_json(self : RoomStatus) -> Option[base_codec::Json] {
+  let f = match base_codec::json_parse(self.said) { Ok(Obj(f)) => f; _ => return None }
+  let mut empty = true
+  for part in f { if part.1 is Arr(items) && items.length() > 0 { empty = false } }
+  if empty { return None }
+  f.push(("at", base_codec::json_int64(self.at)))
+  f.push(("upTo", base_codec::json_int64(self.up_to)))
+  Some(base_codec::json_obj(f))
+}

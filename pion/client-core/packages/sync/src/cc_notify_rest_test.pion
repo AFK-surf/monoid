@@ -1,0 +1,257 @@
+import "base_codec"
+import "protocol"
+import "views"
+import "effect"
+import "present"
+
+fn nr_notify(core : ClientCore) -> base_codec::Json {
+  match ch_wire(core, "{\"id\":90,\"subscribe\":{\"topic\":\"notify\"}}") {
+    Some(frame) => present::cj_at(frame, "value")
+    None => panic("notify has no value")
+  }
+}
+
+test "临时免打扰 is said, kept and pushed with the registration, nothing popping up till it ends (attend.ts set / resting)" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let v0 = nr_notify(core)
+  ch_must(ch_s(v0, "dndUntil") == "0" && ch_s(v0, "suppressWhenActive") == "true", "defaults: " + base_codec::json_stringify(v0))
+  ch_must(base_codec::json_stringify(present::cj_at(v0, "withdraw")) == "{\"seq\":0,\"tags\":[]}", "nothing taken off yet")
+  let _ = ch_call(core, 1, "notify.set", "{\"dndUntil\":4600000,\"suppressWhenActive\":false}")
+  ch_must(core.notify_resting(), "resting till then")
+  let v1 = nr_notify(core)
+  ch_must(ch_s(v1, "dndUntil") == "4600000" && ch_s(v1, "suppressWhenActive") == "false", "said: " + base_codec::json_stringify(v1))
+  let shows = base_codec::json_stringify(core.push_shows())
+  ch_must(shows.contains("\"dndUntil\":4600000") && shows.contains("\"suppressWhenActive\":false"), "with the registration: " + shows)
+  let _ = ch_call(core, 2, "notify.set", "{\"dndUntil\":-1}")
+  ch_must(!core.notify_resting() && ch_s(nr_notify(core), "dndUntil") == "0", "立即恢复 clears it")
+}
+
+test "a chat read, archived or put aside is said to be taken off, the latest 16 with a count (attend.ts withdrew)" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  core.notify_withdrew("ws/st/k")
+  for i in 0..<20 {
+    core.notify_withdrew("ws/st/s" + i.to_string())
+  }
+  core.notify_withdrew("ws/st/s19")
+  let w = present::cj_at(nr_notify(core), "withdraw")
+  ch_must(ch_s(w, "seq") == "22", "counted: " + base_codec::json_stringify(w))
+  let tags = present::cj_arr(w, "tags")
+  ch_must(tags.length() == 16 && base_codec::json_stringify(tags[15]) == "\"ws/st/s19\"", "the latest 16: " + base_codec::json_stringify(w))
+}
+
+test "a wait or a failure keeps a slot of its own (notices.ts chatTag) and a read or an archive takes a chat off (withdrawn)" {
+  ch_must(notify_chat_tag("w/s/k", "block") == "w/s/k#urgent" && notify_chat_tag("w/s/k", "failed") == "w/s/k#urgent", "urgent")
+  ch_must(notify_chat_tag("w/s/k", "done") == "w/s/k" && notify_chat_tag("w/s/k", "message") == "w/s/k", "the chat's own")
+  let j = fn(t : String) -> Option[base_codec::Json] {
+    match base_codec::json_parse(t) { base_codec::JsonParseResult::Ok(v) => Some(v); _ => None }
+  }
+  ch_must(notice_row_withdrawn(j("{\"unread\":true}"), j("{\"unread\":false}")), "read")
+  ch_must(notice_row_withdrawn(j("{}"), j("{\"archived\":true}")), "archived")
+  ch_must(!notice_row_withdrawn(j("{\"unread\":false}"), j("{\"unread\":false}")), "nothing moved")
+  ch_must(!notice_row_withdrawn(None, j("{\"archived\":true}")), "a first row")
+}
+
+test "a chat newly dismissed or snoozed is put aside once (inbox-state.ts newlyAsideKeys)" {
+  let was = InboxState::{ dismissed: Map::new(), snoozed: Map::new(), kept: Map::new(), kept_ctx: Map::new() }
+  was.dismissed.set("chat:w1/st/old", InboxDismissed::{ at: 1L, deleted: false })
+  was.snoozed.set("chat:w1/st/later", InboxSnoozed::{ until: 9000L, at: 1L, wake_seq: None })
+  let now = InboxState::{ dismissed: Map::new(), snoozed: Map::new(), kept: Map::new(), kept_ctx: Map::new() }
+  now.dismissed.set("chat:w1/st/old", InboxDismissed::{ at: 1L, deleted: false })
+  now.dismissed.set("chat:w1/st/k", InboxDismissed::{ at: 2L, deleted: false })
+  now.dismissed.set("chat:w1/st/thread:4", InboxDismissed::{ at: 2L, deleted: false })
+  now.dismissed.set("fail:w1/st/1@1", InboxDismissed::{ at: 2L, deleted: false })
+  now.dismissed.set("chat:w1/st/undone", InboxDismissed::{ at: 2L, deleted: true })
+  now.snoozed.set("chat:w1/st/later", InboxSnoozed::{ until: 9000L, at: 1L, wake_seq: None })
+  now.snoozed.set("chat:w1/st/z", InboxSnoozed::{ until: 9000L, at: 2L, wake_seq: None })
+  now.snoozed.set("chat:w1/st/woke", InboxSnoozed::{ until: 0L, at: 2L, wake_seq: None })
+  let got = inbox_newly_aside_keys(Some(was), now, 5000L)
+  ch_must(got.length() == 2 && got[0] == "chat:w1/st/k" && got[1] == "chat:w1/st/z", "k and z")
+  ch_must(inbox_newly_aside_keys(Some(now), now, 5000L).length() == 0, "the same again: none")
+}
+
+test "a desktop in front says so a second after it settles, each minute while, at once as it goes behind; a cloud from before is asked no more (presence.ts)" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  core.auth_store.register_account(views::StoredAccount::{ sub: "u-alice", email: "lin@example.com", name: "Lin", picture: "", access: "a", refresh: "r", access_expires: 0L })
+  let said : Array[String] = []
+  let missing = [false]
+  core.set_cloud_op_executor(fn(sub : String, method : String, path : String, body : Option[base_codec::Json], _w : Bool, _still : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    if path == "/v1/presence" {
+      said.push(sub + " " + method + " " + base_codec::json_stringify(body.unwrap_or(base_codec::json_null())))
+      if missing[0] {
+        k(Err(protocol::CoreError::{ code: "http_404", message: "not_found" }))
+        return
+      }
+    }
+    k(Ok(base_codec::json_null()))
+  })
+  let _ = ch_call(core, 1, "client.device", "{\"app\":\"desktop\",\"build\":\"0.1.9000\",\"client\":\"still.fail mbui\",\"userAgent\":\"Mac OS X\"}")
+  let _ = ch_call(core, 2, "client.focus", "{\"visible\":true,\"focused\":true,\"workspace\":\"w1\"}")
+  let _ = ch_call(core, 3, "client.focus", "{\"chat\":{\"station\":\"w1/st\",\"session\":\"chat:c-1\",\"thread\":7}}")
+  let _ = rt.run_ready()
+  ch_must(said.length() == 0, "not before it settles")
+  rt.advance(1000)
+  let _ = rt.run_ready()
+  ch_must(said.length() == 1 && said[0] == "u-alice POST {\"focused\":true,\"app\":\"desktop\",\"workspace\":\"w1\",\"chat\":\"w1/st/chat:c-1\"}", "a burst says one: " + said.join(" | "))
+  rt.advance(60000)
+  let _ = rt.run_ready()
+  ch_must(said.length() == 2, "again each minute: " + said.join(" | "))
+  let _ = ch_call(core, 4, "client.focus", "{\"focused\":false}")
+  let _ = rt.run_ready()
+  ch_must(said.length() == 3 && said[2] == "u-alice POST {\"focused\":false,\"app\":\"desktop\",\"workspace\":null,\"chat\":null}", "behind: at once: " + said.join(" | "))
+  rt.advance(120000)
+  let _ = rt.run_ready()
+  ch_must(said.length() == 3, "nothing while behind")
+  missing[0] = true
+  let _ = ch_call(core, 5, "client.focus", "{\"focused\":true}")
+  rt.advance(1000)
+  let _ = rt.run_ready()
+  let _ = ch_call(core, 6, "client.focus", "{\"focused\":false}")
+  let _ = rt.run_ready()
+  ch_must(said.length() == 4, "a 404 asks nothing more: " + said.join(" | "))
+}
+
+test "a phone says nothing of where its person is (presence.ts #speaks)" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let said = [0]
+  core.set_cloud_op_executor(fn(_s : String, _m : String, path : String, _b : Option[base_codec::Json], _w : Bool, _st : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    if path == "/v1/presence" {
+      said[0] = said[0] + 1
+    }
+    k(Ok(base_codec::json_null()))
+  })
+  let _ = ch_call(core, 1, "client.device", "{\"app\":\"android\",\"build\":\"0.1.9000\",\"client\":\"still.fail mbui\"}")
+  let _ = ch_call(core, 2, "client.focus", "{\"visible\":true,\"focused\":true,\"workspace\":\"w1\"}")
+  rt.advance(61000)
+  let _ = rt.run_ready()
+  ch_must(said[0] == 0, "none")
+}
+
+test "a rest said by notify ends by itself at its time, notify said again with none (attention.ts #armRest)" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let now = [1000000L]
+  core.set_choose_host(fn(_st : String) -> Bool { true }, fn() -> Int64 { now[0] })
+  let _ = nr_notify(core)
+  let until = now[0] + 3600000L
+  let _ = ch_call(core, 1, "notify.set", "{\"dndUntil\":" + until.to_string() + "}")
+  let said = fn() -> Array[String] {
+    let out : Array[String] = []
+    for e in core.pending_wire_events {
+      if e.json.contains("dndUntil") {
+        out.push(e.json)
+      }
+    }
+    out
+  }
+  core.pending_wire_events.clear()
+  now[0] = until - 1000L
+  rt.advance(3599000)
+  let _ = rt.run_ready()
+  ch_must(said().length() == 0, "nothing said before: " + said().join(" | "))
+  now[0] = until
+  rt.advance(1000)
+  let _ = rt.run_ready()
+  let told = said()
+  ch_must(told.length() == 1 && told[0].contains("\"set\":0"), "said over at its time: " + told.join(" | "))
+}
+
+test "a desktop whose suppressWhenActive is off says nothing and takes back what it said; a flash of focus says nothing (presence.ts)" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  core.auth_store.register_account(views::StoredAccount::{ sub: "u-alice", email: "lin@example.com", name: "Lin", picture: "", access: "a", refresh: "r", access_expires: 0L })
+  let said : Array[String] = []
+  core.set_cloud_op_executor(fn(_sub : String, _m : String, path : String, body : Option[base_codec::Json], _w : Bool, _still : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    if path == "/v1/presence" {
+      said.push(base_codec::json_stringify(body.unwrap_or(base_codec::json_null())))
+    }
+    k(Ok(base_codec::json_null()))
+  })
+  let _ = ch_call(core, 1, "client.device", "{\"app\":\"desktop\",\"build\":\"0.1.9000\",\"client\":\"still.fail mbui\",\"userAgent\":\"Mac OS X\"}")
+  let _ = ch_call(core, 2, "client.focus", "{\"visible\":true,\"focused\":true,\"workspace\":\"w1\"}")
+  rt.advance(1000)
+  let _ = rt.run_ready()
+  ch_must(said.length() == 1, "in front: " + said.join(" | "))
+  let _ = ch_call(core, 3, "notify.set", "{\"suppressWhenActive\":false}")
+  let _ = rt.run_ready()
+  ch_must(said.length() == 2 && said[1] == "{\"focused\":false,\"app\":\"desktop\",\"workspace\":null,\"chat\":null}", "taken back at once: " + said.join(" | "))
+  rt.advance(121000)
+  let _ = ch_call(core, 4, "client.focus", "{\"workspace\":\"w2\"}")
+  rt.advance(2000)
+  let _ = rt.run_ready()
+  ch_must(said.length() == 2, "nothing while off: " + said.join(" | "))
+  let _ = ch_call(core, 5, "notify.set", "{\"suppressWhenActive\":true}")
+  rt.advance(1000)
+  let _ = rt.run_ready()
+  ch_must(said.length() == 3 && said[2] == "{\"focused\":true,\"app\":\"desktop\",\"workspace\":\"w2\",\"chat\":null}", "on again: " + said.join(" | "))
+  let _ = ch_call(core, 6, "client.focus", "{\"focused\":false}")
+  let _ = rt.run_ready()
+  let n = said.length()
+  let _ = ch_call(core, 7, "client.focus", "{\"focused\":true}")
+  rt.advance(500)
+  let _ = ch_call(core, 8, "client.focus", "{\"focused\":false}")
+  rt.advance(2000)
+  let _ = rt.run_ready()
+  ch_must(said.length() == n, "a flash inside the settle says nothing: " + said.join(" | "))
+}
+
+test "a core stopped says no presence and its rest's wake says nothing (ClientCore::stop)" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  core.auth_store.register_account(views::StoredAccount::{ sub: "u-alice", email: "lin@example.com", name: "Lin", picture: "", access: "a", refresh: "r", access_expires: 0L })
+  let said = [0]
+  core.set_cloud_op_executor(fn(_s : String, _m : String, path : String, _b : Option[base_codec::Json], _w : Bool, _st : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    if path == "/v1/presence" {
+      said[0] = said[0] + 1
+    }
+    k(Ok(base_codec::json_null()))
+  })
+  let now = [1000000L]
+  core.set_choose_host(fn(_st : String) -> Bool { true }, fn() -> Int64 { now[0] })
+  let _ = nr_notify(core)
+  let _ = ch_call(core, 1, "client.device", "{\"app\":\"desktop\",\"build\":\"0.1.9000\",\"client\":\"still.fail mbui\",\"userAgent\":\"Mac OS X\"}")
+  let _ = ch_call(core, 2, "client.focus", "{\"visible\":true,\"focused\":true,\"workspace\":\"w1\"}")
+  let until = now[0] + 3600000L
+  let _ = ch_call(core, 3, "notify.set", "{\"dndUntil\":" + until.to_string() + "}")
+  rt.advance(1000)
+  let _ = rt.run_ready()
+  ch_must(said[0] == 1, "in front once")
+  core.stop()
+  core.pending_wire_events.clear()
+  now[0] = until
+  rt.advance(3600000)
+  let _ = rt.run_ready()
+  ch_must(said[0] == 1, "no heartbeat after a stop: " + said[0].to_string())
+  let mut rest_said = false
+  for e in core.pending_wire_events {
+    if e.json.contains("dndUntil") {
+      rest_said = true
+    }
+  }
+  ch_must(!rest_said, "the rest's wake let go")
+}
+
+test "a cloud keeping no presence (Comma's unsupported) is asked no more (presence.ts supports)" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  core.auth_store.register_account(views::StoredAccount::{ sub: "u-alice", email: "lin@example.com", name: "Lin", picture: "", access: "a", refresh: "r", access_expires: 0L })
+  let said = [0]
+  core.set_cloud_op_executor(fn(_s : String, _m : String, path : String, _b : Option[base_codec::Json], _w : Bool, _st : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    if path == "/v1/presence" {
+      said[0] = said[0] + 1
+      k(Err(protocol::CoreError::{ code: "unsupported", message: "Comma" }))
+      return
+    }
+    k(Ok(base_codec::json_null()))
+  })
+  let _ = ch_call(core, 1, "client.device", "{\"app\":\"desktop\",\"build\":\"0.1.9000\",\"client\":\"still.fail mbui\",\"userAgent\":\"Mac OS X\"}")
+  let _ = ch_call(core, 2, "client.focus", "{\"visible\":true,\"focused\":true,\"workspace\":\"w1\"}")
+  rt.advance(1000)
+  let _ = rt.run_ready()
+  rt.advance(120000)
+  let _ = rt.run_ready()
+  ch_must(said[0] == 1, "asked once: " + said[0].to_string())
+}

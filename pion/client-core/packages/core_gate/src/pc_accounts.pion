@@ -1,0 +1,215 @@
+// Compare windows, members and lending stations to the whole workspace before and after a rebuild.
+import "base_codec"
+import "protocol"
+
+fn pc_forget(s : gate_session::ViewWorkSession) -> Result[Unit, String] {
+  s.gs.exec("DELETE FROM pc_view_gen")?
+  s.db.invalidate_caches()
+  Ok(())
+}
+
+fn whole_before(s : gate_session::ViewWorkSession) -> Result[base_codec::Json, String] {
+  pc_forget(s)?
+  let v = pc_read(s, pc_topic("profiles"))?.first()
+  let _ = pc_read(s, detail())?
+  Ok(v)
+}
+
+fn pc_windows(s : gate_session::ViewWorkSession, start : base_codec::Json, whole : base_codec::Json, check : Bool) -> Result[Unit, String] {
+  let out : Array[base_codec::Json] = []
+  let mut page = start
+  for _ in 0..<100 {
+    if check {
+      ensure(j_i(page, "total") == get_arr(whole, "items").length() && base_codec::json_eq(j_get(page, "attention"), j_get(whole, "attention")),
+        "window total and attention")?
+    }
+    append_frames(out, get_arr(page, "items"))
+    if !has(page, "cursor") || j_get(page, "cursor") is base_codec::Json::Null { break }
+    let next = pc_read(s, window(5, j_get(page, "cursor")))?
+    page = if check { next.last() } else { next.first() }
+  }
+  ensure(protocol::json_equal(jarr(out), j_get(whole, "items")), "list windows")
+}
+
+fn lent(member : base_codec::Json, shown : base_codec::Json) -> base_codec::Json {
+  let about = j_s(shown, "about")
+  if j_s(member, "about").starts_with(about) && about.split("、").length() >= 8 { // non-ui: station separator
+    return patch(member, [("about", js(about))])
+  }
+  member
+}
+
+fn pc_places(places : base_codec::Json, whole : base_codec::Json) -> Result[Unit, String] {
+  let items : Array[base_codec::Json] = []
+  for item in get_arr(places, "items") { items.push(omit(item, "allowed")) }
+  ensure(protocol::json_equal(jarr(items), j_get(whole, "stations")), "stations where usable")
+}
+
+fn account_as_whole(s : gate_session::ViewWorkSession, key : base_codec::Json) -> Result[Unit, String] {
+  let whole = pc_read(s, patch(pc_topic("profile"), [("key", key)]))?.first()
+  let kept = pc_read(s, patch(pc_topic("profileDetail"), [("key", key)]))?.last()
+  ensure(j_s(kept, "state") == "fresh", "fresh " + encoded(key))?
+  let a = j_get(kept, "account")
+  let members = get_arr(whole, "members")
+  let items = get_arr(a, "items")
+  let shown : Array[base_codec::Json] = []
+  let mut owners = 0
+  let mut lender = base_codec::json_null()
+  for i in 0..<members.length() {
+    let m = members[i]
+    if i < 8 { shown.push(if i < items.length() { lent(m, items[i]) } else { m }) }
+    if j_s(m, "role") != "user" { owners += 1 }
+    if j_s(m, "role") == "host" && lender is base_codec::Json::Null { lender = lent(m, j_get(a, "lender")) }
+  }
+  for k in ["key", "group", "title"] { ensure(protocol::json_equal(j_get(a, k), j_get(whole, k)), k + " of " + encoded(key))? }
+  ensure(j_i(a, "members") == members.length() && j_i(a, "owners") == owners && base_codec::json_eq(j_get(a, "several"), jb(owners > 1)),
+    "account owners")?
+  ensure(protocol::json_equal(jarr(shown), j_get(a, "items")) && protocol::json_equal(lender, j_get(a, "lender")), "members or lender " + encoded(key))?
+  ensure(j_s(j_get(kept, "station"), "station") == j_s(whole, "station") && j_s(j_get(kept, "profile"), "id") == j_s(j_get(whole, "profile"),
+    "id"), "account station and profile")?
+  let places = pc_read(s, patch(pc_topic("profilePlaces"), [("key", key), ("rows", ji(200))]))?.last()
+  pc_places(places, whole)?
+  for i in 0..<members.length() {
+    if members.length() > 3 && i != 0 && i != members.length() / 2 && i != members.length() - 1 { continue }
+    let m = members[i]
+    let topic = patch(pc_topic("profileDetail"), [("station", j_get(m, "station")), ("id", j_get(m, "profileId"))])
+    ensure(base_codec::json_eq(j_get(pc_read(s, topic)?.last(), "key"), key), "member of " + encoded(key))?
+  }
+  Ok(())
+}
+
+fn same_whole(s : gate_session::ViewWorkSession, f : PcFixture, xs : Array[base_codec::Json], only : Array[String]) -> Result[Unit, String] {
+  let rows = whole_before(s)?
+  let kept = pc_read(s, pc_topic("profiles"))?.last()
+  ensure(get_arr(rows, "items").length() > 0 && get_arr(rows, "machineLogins").length() > 0 && protocol::json_equal(kept, rows),
+    "whole list and machine logins")?
+  pc_windows(s, pc_read(s, window(5, base_codec::json_null()))?.last(), rows, true)?
+  let runs = [s]
+  if only.length() == 0 {
+    for i in 0..<2 {
+      let copy = gate_session::GateSql::open(f.dir + "/beside" + i.to_string())?
+      match copy.db.backup_from(s.gs.db) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      runs.push(pc_open(copy, xs, f.now)?)
+    }
+  }
+  let mut n = 0
+  for row in get_arr(rows, "items") {
+    if only.length() > 0 && !in_list(only, j_s(row, "key")) { continue }
+    account_as_whole(runs[n % runs.length()], j_get(row, "key"))?
+    n += 1
+  }
+  ensure(n >= only.length(), "restored accounts")?
+  for i in 1..<runs.length() { runs[i].close() }
+  Ok(())
+}
+
+fn pc_accounts(f : PcFixture) -> Result[Unit, String] {
+  let xs = workspace_of(f, "members", 12)?
+  let maple = pc_overview(xs, "maple")
+  let id = "claude-maple-1"
+  let auto = pc_by_id(get_arr(maple, "profiles"), id)
+  put_field(auto, "share", patch(omit(j_get(auto, "share"), "allow"), [("allowAuto", jb(true))]))
+  let path = f.dir + "/same"
+  let gs = pc_db(f, xs, path)?
+  let s = pc_open(gs, xs, f.now)?
+  let first = window(5, base_codec::json_null())
+  let cold = pc_read(s, first)?.first()
+  ensure(has(cold, "cursor") && get_arr(cold, "items").length() == 5, "not ready window")?
+  ensure(j_s(pc_read(s, detail())?.last(), "state") == "fresh", "made whole")?
+  let rows = whole_before(s)?
+  pc_windows(s, cold, rows, false)?
+  let warm = pc_read(s, first)?.first()
+  pc_forget(s)?
+  pc_windows(s, warm, rows, false)?
+  let _ = pc_read(s, detail())?
+  same_whole(s, f, xs, [])?
+  let cedar = pc_overview(xs, "cedar")
+  let chats = j_get(cedar, "autoChats")
+  let enabled = jb(!j_b(chats, "enabled"))
+  let changed = patch(cedar, [("autoChats", patch(chats, [("enabled", enabled)]))])
+  let _ = s.send("stationEvent", event("ws/cedar", "overview", changed))?
+  let after = pc_read(s, pc_target("profile", id))?.first()
+  let ask = patch(pc_target("profilePlaces", id), [("rows", ji(200))])
+  pc_places(pc_read(s, ask)?.last(), after)?
+  let follows = pc_read(s, ask)?.last()
+  ensure(base_codec::json_eq(j_get(pc_by_id(get_arr(follows, "items"), "cedar"), "allowed"), enabled), "automatic whitelist")?
+  let renamed = decoded(encoded(maple))?
+  put_field(pc_by_id(get_arr(renamed, "profiles"), gate_session::PC_ID), "name", js("Renamed"))
+  let _ = gs.run("UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'", [js(encoded(renamed)), js(gate_session::PC_MAPLE)])?
+  s.db.invalidate_caches()
+  let stale = pc_read(s, detail())?
+  ensure(j_s(stale.first(), "state") == "stale" && j_s(stale.last(), "state") == "fresh" && j_s(j_get(stale.last(), "profile"),
+    "name") == "Renamed", "other core rename")?
+  s.close()
+  let db = gate_session::GateSql::open(path)?
+  let cut : Array[String] = []
+  for row in db.all("SELECT key FROM pc_account ORDER BY ws, key LIMIT 3", [])? { cut.push(as_text(as_arr(row)[0])) }
+  db.exec("DELETE FROM pc_view_gen;INSERT OR IGNORE INTO pc_dirty (address) SELECT address FROM station WHERE kind = 'overview';DELETE FROM pc_account WHERE key IN (SELECT key FROM pc_account ORDER BY ws, key LIMIT 3)")?
+  let again = pc_open(db, xs, f.now)?
+  let a = pc_read(again, detail())?
+  ensure(j_s(a.first(), "state") == "notReady" && j_s(a.last(), "state") == "fresh", "interrupted rebuild")?
+  same_whole(again, f, xs, cut)?
+  again.close()
+  let later = pc_open(gate_session::GateSql::open(path)?, xs, f.now)?
+  let _ = later.send("link", jobj([("station", js(gate_session::PC_MAPLE)), ("state", js("offline"))]))?
+  let down = pc_read(later, detail())?
+  ensure(j_s(down.first(), "state") == "stale" && j_s(down.last(),
+    "state") == "fresh" && base_codec::json_eq(j_get(j_get(down.last(), "station"), "online"), jb(false)), "offline at startup")?
+  same_whole(later, f, xs, [j_s(down.last(), "key")])?
+  later.close()
+  Ok(())
+}
+
+fn pc_models(f : PcFixture) -> Result[Unit, String] {
+  let xs = workspace_of(f, "stations", 5)?
+  let o = pc_overview(xs, "maple")
+  let id = "openrouter-maple-0"
+  let p = pc_by_id(get_arr(o, "profiles"), id)
+  let all : Array[base_codec::Json] = []
+  let enabled : Array[base_codec::Json] = []
+  let expected : Map[String, Bool] = Map::new()
+  for i in 0..<334 {
+    let name = "example/openrouter-model-" + i.to_string()
+    all.push(js(name))
+    if i > 0 { enabled.push(js(name)) }
+    expected.set(name, true)
+  }
+  put_field(p, "models", jarr(enabled))
+  put_field(p, "named", jarr([all[0]]))
+  put_field(p, "check", patch(j_get(p, "check"), [("models", jarr(all))]))
+  put_field(p, "disabledModels", jarr([all[0]]))
+  put_field(o, "profileModelDelta", jb(true))
+  let s = pc_open(pc_db(f, xs, f.dir + "/models")?, xs, f.now)?
+  let d = pc_read(s, pc_target("profileDetail", id))?.last()
+  let profile = j_get(d, "profile")
+  ensure(j_s(profile, "id") == id && j_i(profile, "availableCount") == 334 && !has(j_get(profile, "check"),
+    "models") && wire_size(d) <= DETAIL_BYTES, "model detail")?
+  let mut cursor = base_codec::json_null()
+  let mut previous = 0L
+  let disabled : Array[base_codec::Json] = []
+  while true {
+    let page = pc_read(s, with_cursor(pc_target("profileModels", id), cursor))?.last()
+    ensure(j_s(page, "state") == "fresh" && j_b(page, "profileModelDelta") && wire_size(page) <= 24576, "model page")?
+    if previous == 0L { ensure(j_i(page, "totalCount") == 334 && j_i(page, "enabledCount") == 333, "catalog counts")? }
+    else { ensure(!has(page, "totalCount") && !has(page, "enabledCount"), "repeated counts")? }
+    for row in get_arr(page, "items") {
+      let name = j_s(row, "id")
+      ensure(expected.contains(name), "unexpected model " + name)?
+      expected.remove(name)
+      if j_b(row, "disabled") { disabled.push(js(name)) }
+    }
+    cursor = j_get(page, "nextCursor")
+    let more = !(cursor is base_codec::Json::Null) && !base_codec::json_eq(cursor, js(""))
+    ensure(base_codec::json_eq(j_get(page, "hasMore"), jb(more)), "model continuation")?
+    if !more { break }
+    let next = base_codec::parse_int64_str(if cursor is base_codec::Json::Str(_) { as_text(cursor) } else { encoded(cursor) }).unwrap_or(0L)
+    ensure(next > previous, "model cursor")?
+    previous = next
+  }
+  ensure(expected.length() == 0 && protocol::json_equal(jarr(disabled), jarr([all[0]])), "catalog and disabled model")?
+  s.close()
+  Ok(())
+}

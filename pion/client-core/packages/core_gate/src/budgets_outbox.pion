@@ -1,0 +1,285 @@
+import "base_codec"
+import "protocol"
+
+/// message marks keep their historical model and runtime as a session becomes available
+fn budget_historical_marks(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(0,50)?
+  let key = js("worker")
+  let thread = ji(18)
+  let at = ji64(1791100800000L)
+  d.put("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,5,?)",[js(BA_ST),thread,js(encoded(jobj([("id", thread),("last", ji(5)),("sessions", jarr([jobj([("session", key)])])),("title", js("History"))])))])?
+  let marks = jarr([jobj([("authorName", js("Worker")),("authorModel", js("gpt-5.5")),("authorRuntime", js("codex"))]),jobj([("agentIdentity", jobj([("model", js("gpt-6-sol")),("effort", js("high"))]))]),jobj([("agentIdentity", jobj([("model", js("claude-opus-5-5")),("runtime", js("claude"))]))]),jobj([("agentIdentity", jobj([("model", base_codec::Json::Null),("effort", base_codec::Json::Null),("runtime", js("claude"))]))]),jobj([])])
+  for index,item_value in ba_array(marks) {
+    let i = ji(index)
+    let mark = item_value
+    let n = ji64(ba_long(i) + 1L)
+    d.put("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)",[js(BA_ST),thread,n,js(encoded(patch(jobj([("thread", thread),("n", n),("kind", js("message")),("at", at),("authorKind", js("agent")),("author", key),("text", js("Entry " + ba_text(n)))]),fields(mark))))])?
+  }
+  let subscribe = jobj([("topic", js("chat")),("station", js(BA_ST)),("thread", thread)])
+  let first = d.sub(261,subscribe)?
+  let authors = ba_column(ba_array(ba_prop(ba_prop(first,"value"),"messages")),"by")
+  ba_eq(jarr([ba_prop(ba_at(authors,0),"name"),ba_optional(ba_prop(ba_at(authors,0),"maker"),"id"),ba_prop(ba_at(authors,0),"runtime")]),jarr([js("Worker"),js("openai"),js("codex")]),"[by[0].name, by[0].maker?.id, by[0].runtime]")?
+  ba_eq(jarr([ba_optional(ba_prop(ba_at(authors,1),"maker"),"id"),ba_prop(ba_at(authors,1),"runtime")]),jarr([js("openai"),ba_absent()]),"the historical identity supplies the model before a session is read")?
+  ba_eq(jarr([ba_optional(ba_prop(ba_at(authors,2),"maker"),"id"),ba_prop(ba_at(authors,2),"runtime")]),jarr([js("anthropic"),js("claude")]),"[by[2].maker?.id, by[2].runtime]")?
+  ba_eq(jarr([ba_prop(ba_at(authors,3),"maker"),ba_prop(ba_at(authors,3),"runtime")]),jarr([ba_absent(),js("claude")]),"[by[3].maker, by[3].runtime]")?
+  ba_eq(jarr([ba_prop(ba_at(authors,4),"maker"),ba_prop(ba_at(authors,4),"runtime"),ba_prop(ba_at(authors,4),"name")]),jarr([ba_absent(),ba_absent(),js("agent")]),"[by[4].maker, by[4].runtime, by[4].name]")?
+  ba_eq(ba_prop(ba_at(authors,4),"agent"),ba_absent(),"by[4].agent")?
+  let _ = d.save_detail(jobj([("key", key),("value", jobj([("session", jobj([("key", key),("runtime", js("claude")),("model", js("claude-opus-5-5")),("lastActiveAt", at)])),("threads", jarr([])),("turns", jarr([]))]))]))?
+  let later = d.sub(262,subscribe)?
+  let refreshed = ba_column(ba_array(ba_prop(ba_prop(later,"value"),"messages")),"by")
+  ba_eq(ba_prop(ba_at(refreshed,0),"agent"),key,"refreshed[0].agent")?
+  ba_eq(jarr([ba_prop(ba_at(refreshed,0),"name"),ba_optional(ba_prop(ba_at(refreshed,0),"maker"),"id"),ba_prop(ba_at(refreshed,0),"runtime")]),jarr([js("Worker"),js("openai"),js("codex")]),"[refreshed[0].name, refreshed[0].maker?.id, refreshed[0].runtime]")?
+  ba_eq(jarr([ba_prop(ba_at(refreshed,1),"name"),ba_optional(ba_prop(ba_at(refreshed,1),"maker"),"id"),ba_prop(ba_at(refreshed,1),"runtime")]),jarr([ba_prop(ba_at(authors,1),"name"),js("openai"),js("claude")]),"[refreshed[1].name, refreshed[1].maker?.id, refreshed[1].runtime]")?
+  ba_eq(jarr([ba_prop(ba_at(refreshed,4),"name"),ba_optional(ba_prop(ba_at(refreshed,4),"maker"),"id"),ba_prop(ba_at(refreshed,4),"runtime")]),jarr([ba_prop(ba_prop(ba_at(ba_prop(ba_prop(later,"value"),"agents"),0),"session"),"agentText"),js("anthropic"),js("claude")]),"[refreshed[4].name, refreshed[4].maker?.id, refreshed[4].runtime]")?
+  Ok(())
+}
+
+/// an old notification waits for its archived thread without an active chat row
+fn budget_old_notification(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(0,50)?
+  let key = js("retired")
+  let thread = ji(29)
+  let subscribe = jobj([("topic", js("chat")),("station", js(BA_ST)),("session", key)])
+  d.put("INSERT INTO list(station,list) VALUES (?,'chats')",[js(BA_ST)])?
+  let _ = d.save_detail(jobj([("key", key),("value", jobj([("session", jobj([("key", key),("runtime", js("claude")),("connect", js("ember")),("archivedAt", ji(42))])),("threads", jarr([])),("turns", jarr([]))]))]))?
+  let first = d.sub(271,subscribe)?
+  ba_eq(ba_optional(first,"waiting"),jb(true),"do not show an empty agent while resolving its archived thread")?
+  let archived = jobj([("id", thread),("title", js("Retired")),("hiddenAt", ji(42)),("sessions", jarr([jobj([("session", key)])])),("surface", js("chat"))])
+  let put = "INSERT INTO thread(station,id,listed,last,sort_at,surface,first_member,json) VALUES (?,?,?,?,?,?,?,?)"
+  d.put(put,[js(BA_ST),thread,ji(1),ji(1),ji(100),js("chat"),key,js(encoded(archived))])?
+  d.put(put,[js(BA_ST),ji64(ba_long(thread) + 1L),ji(1),ji(0),ji(200),js("slack"),key,js(encoded(patch(archived,[("id", ji64(ba_long(thread) + 1L)),("surface", js("slack"))])))])?
+  d.put(put,[js(BA_ST),ji64(ba_long(thread) + 2L),ji(0),ji(0),ji(300),js("chat"),key,js(encoded(patch(archived,[("id", ji64(ba_long(thread) + 2L))])))])?
+  d.put("INSERT INTO list(station,list) VALUES (?,'threads')",[js(BA_ST)])?
+  d.put("INSERT INTO entry(station,thread,n,json) VALUES (?,?,1,?)",[js(BA_ST),thread,js(encoded(jobj([("n", ji(1)),("kind", js("message")),("authorKind", js("agent")),("author", key),("text", js("Kept message"))])))])?
+  let after = d.sub(272,subscribe)?
+  ba_eq(ba_optional(ba_optional(ba_optional(after,"value"),"thread"),"id"),thread,"resolve the newest listed own thread")?
+  ba_eq(ba_prop(ba_prop(after,"value"),"archived"),jb(true),"after.value.archived")?
+  ba_eq(ba_column(ba_array(ba_prop(ba_prop(after,"value"),"messages")),"text"),jarr([js("Kept message")]),"kept message")?
+  Ok(())
+}
+
+/// whole rows ask before a swipe archives a colleague's chat
+fn budget_swipe_confirmation(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(7,10)?
+  let colleague = jobj([("id", js("kai@example.com")),("email", js("kai@example.com")),("name", js("Kai")),("via", js("web"))])
+  let viewer = jobj([("id", js(BA_EMAIL)),("email", js("LIN@EXAMPLE.COM")),("name", js("Lin")),("via", js("web"))])
+  let states = jarr([jobj([("creator", colleague)]),jobj([("creator", colleague),("hidden", jb(false))]),jobj([("creator", viewer)]),jobj([("creator", colleague),("process", js("running"))]),jobj([]),jobj([("creator", colleague),("watch", jobj([("names", jarr([js("CI")])),("since", ji(1)),("at", ji(2))]))]),jobj([("creator", viewer),("process", js("running"))])])
+  d.put("UPDATE workspace SET json=json_set(json, '$.stations[0].online', json('true')) WHERE id=?",[js("ws")])?
+  for index,item_value in ba_array(states) {
+    let i = ji(index)
+    let state = item_value
+    let proc = ba_prop(state,"process")
+    let watch = ba_prop(state,"watch")
+    let chat = d.row(ba_int(i))
+    for f in fields(omit(omit(state,"process"),"watch")) { put_field(chat,f.0,f.1) }
+    if ba_truth(proc) {
+      put_field(ba_at(ba_prop(chat,"agents"),0),"process",proc)
+    }
+    if ba_truth(watch) {
+      put_field(ba_at(ba_prop(chat,"agents"),0),"watch",watch)
+    }
+    d.put("UPDATE chat SET json=? WHERE station=? AND id=?",[js(encoded(chat)),js(BA_ST),ba_prop(chat,"id")])?
+  }
+  let list = d.value(281,ba_chats_topic())?
+  ba_eq(ji(ba_len(jarr(ba_items(list)))),ji(7),"listItems(list).length")?
+  ensure(ba_truth(ba_every(jarr(ba_items(list)),fn(x : base_codec::Json) -> Bool { !has(x,"swipeAsk") })),"confirmation text is never kept on the list")?
+  let ask = jarr([])
+  for index in 0..<ba_len(states) {
+    let i = ji(index)
+    let subscribe = jobj([("topic", js("chatRow")),("station", js(BA_ST)),("session", ba_prop(d.row(ba_int(i)),"session"))])
+    let result = d.value(282 + ba_int(i),subscribe)?
+    ba_eq(ba_prop(result,"swipeArchive"),jb(true),"result.swipeArchive")?
+    ba_array(ask).push(ba_prop(result,"swipeAsk"))
+  }
+  let others = js("这是Kai发起的对话。归档后，workspace 里所有人的列表都不再显示它，agent 也不再接收新消息。") // non-ui: wire fixture
+  let running = js("此对话正在进行中。归档后，agent 完成当前回复即停止，等待中的任务也会停止。") // non-ui: wire fixture
+  ba_eq(ask,jarr([others,js(ba_text(others) + "只想从自己的列表移走，可以长按选「隐藏」。"),ba_absent(),js(ba_text(others) + ba_text(running)),ba_absent(),js(ba_text(others) + "「CI」仍在监控。归档会停止监控。"),running]),"a colleague's archive confirmation precedes any running or watch warning")? // non-ui: wire fixture
+  Ok(())
+}
+
+/// a chat joins close viewer messages and a sending outbox row until another message interrupts
+fn budget_viewer_joins(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(0,10)?
+  let thread = ji(33)
+  let minute = ji(60000)
+  let times = ba_map(jarr([ji(0),ji(1),ji(5),ji(11),ji(12),ji(13),ji(14),ji(15)]),fn(m : base_codec::Json) -> base_codec::Json { ji64(BA_NOW - ((15L - ba_long(m)) * ba_long(minute))) })
+  d.put("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,7,?)",[js(BA_ST),thread,js(encoded(jobj([("id", thread),("last", ji(7))])))])?
+  let put = fn(i : base_codec::Json,author : base_codec::Json) -> Result[Unit,String] {
+    d.put("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)",[js(BA_ST),thread,ji64(ba_long(i) + 1L),js(encoded(jobj([("thread", thread),("n", ji64(ba_long(i) + 1L)),("kind", js("message")),("authorKind", js("person")),("author", author),("at", ba_at(times,ba_int(i))),("text", js("Message " + ba_text(ji64(ba_long(i) + 1L))))])))])?
+    Ok(())
+  }
+  for index in 0..<7 {
+    let i = ji(index)
+    put(i,if protocol::json_equal(i,ji(4)) { js("kai@example.com") } else { js("LIN@EXAMPLE.COM") })?
+  }
+  let read_page = fn(i : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.restart(account=true)?
+    return d.value(300 + ba_int(i),jobj([("topic", js("chat")),("station", js(BA_ST)),("thread", thread)]))
+  }
+  let followed = fn(v : base_codec::Json) -> base_codec::Json {
+    ba_map(ba_prop(v,"messages"),fn(x : base_codec::Json) -> base_codec::Json { ba_default(ba_prop(x,"followed"),jb(false)) })
+  }
+  let first = read_page(ji(1))?
+  ba_eq(ba_column(ba_arr(first,"messages"),"mine"),jarr([jb(true),jb(true),jb(true),jb(true),jb(false),jb(true),jb(true)]),"viewer messages")?
+  ba_eq(followed(first),jarr([jb(true),jb(true),jb(false),jb(false),jb(false),jb(true),jb(false)]),"followed(first)")?
+  ba_eq(ba_map(ba_prop(first,"messages"),fn(x : base_codec::Json) -> base_codec::Json { ba_default(ba_prop(x,"joined"),jb(false)) }),jarr([jb(false),jb(true),jb(true),jb(false),jb(false),jb(false),jb(true)]),"joined messages")?
+  ba_eq(ba_prop(first,"joinsUntil"),ji64(ba_long(ba_at(times,6)) + (5L * ba_long(minute))),"first.joinsUntil")?
+  let outbox = jobj([("id", js("queued")),("text", js("Next")),("after", ji(7)),("createdAt", ba_at(times,7)),("attachments", jarr([])),("quotes", jarr([]))])
+  let set_outbox = fn(value : base_codec::Json) -> Result[Unit,String] {
+    d.put("INSERT OR REPLACE INTO outbox(station,thread,json) VALUES (?,?,?)",[js(BA_ST),thread,js(encoded(jarr([patch(outbox,fields(value))])))])?
+    Ok(())
+  }
+  set_outbox(jobj([("state", js("sending"))]))?
+  let sending = read_page(ji(2))?
+  ba_eq(followed(sending),jarr([jb(true),jb(true),jb(false),jb(false),jb(false),jb(true),jb(true)]),"followed(sending)")?
+  ba_eq(jarr([ba_prop(ba_at(ba_prop(sending,"outbox"),0),"joined"),ba_prop(ba_at(ba_prop(sending,"outbox"),0),"followed"),ba_prop(sending,"joinsUntil")]),jarr([jb(true),ba_absent(),ji64(ba_long(ba_at(times,7)) + (5L * ba_long(minute)))]),"sending joins")?
+  set_outbox(jobj([("state", js("failed")),("error", js("Offline"))]))?
+  let failed = read_page(ji(3))?
+  ba_eq(followed(failed),followed(first),"followed(failed)")?
+  ba_eq(ba_prop(ba_at(ba_prop(failed,"outbox"),0),"joined"),ba_absent(),"failed.outbox[0].joined")?
+  ba_eq(ba_prop(failed,"joinsUntil"),ba_absent(),"failed.joinsUntil")?
+  d.put("DELETE FROM outbox WHERE station=? AND thread=?",[js(BA_ST),thread])?
+  ba_eq(ba_prop(read_page(ji(4))?,"joinsUntil"),ba_prop(first,"joinsUntil"),"(read(4)).joinsUntil")?
+  put(ji(7),js("kai@example.com"))?
+  d.put("UPDATE thread SET last=8 WHERE station=? AND id=?",[js(BA_ST),thread])?
+  ba_eq(ba_prop(read_page(ji(5))?,"joinsUntil"),ba_absent(),"(read(5)).joinsUntil")?
+  Ok(())
+}
+
+/// restarting the core does not reuse a generated chat.send key from the same request id
+fn budget_send_keys(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(1,10)?
+  let msg = jobj([("id", ji(311)),("call", js("chat.send")),("params", jobj([("station", js(BA_ST)),("thread", ji(1)),("text", js("Same text"))]))])
+  let send = fn() -> Result[base_codec::Json,String] {
+    let result = d.wire(msg)?
+    ensure(ba_truth(ba_optional(ba_optional(result,"ok"),"clientKey")),"generated client key")?
+    return Ok(ba_prop(ba_prop(result,"ok"),"clientKey"))
+  }
+  let before = send()?
+  d.restart(account=true)?
+  let after = send()?
+  ensure(!protocol::json_equal(after,before),"the next core must allocate a different station idempotency key")?
+  let saved = ba_at(ba_at(jarr(d.gs.all("SELECT json FROM outbox WHERE station=? AND thread=1",[js(BA_ST)])?),0),0)
+  ba_eq(ba_map(ba_json(ba_text(saved)),fn(entry : base_codec::Json) -> base_codec::Json { ba_default(ba_prop(entry,"clientKey"),ba_prop(entry,"id")) }),jarr([before,after]),"persisted send keys")?
+  Ok(())
+}
+
+/// a chat settles a trimmed old-writer echo and a coalesced numbered acknowledgement
+fn budget_trimmed_echo(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(1,10)?
+  let thread = ji(1)
+  d.put("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,5,?)",[js(BA_ST),thread,js(encoded(jobj([("id", thread),("last", ji(5))])))])?
+  let put = fn(n : base_codec::Json,text : base_codec::Json,author : base_codec::Json) -> Result[Unit,String] {
+    d.put("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)",[js(BA_ST),thread,n,js(encoded(jobj([("thread", thread),("n", n),("kind", js("message")),("authorKind", js("person")),("author", author),("at", ji64(BA_NOW)),("text", text)])))])?
+    Ok(())
+  }
+  put(ji(5),js("Earlier"),js(BA_EMAIL))?
+  let subscribe = jobj([("topic", js("chat")),("station", js(BA_ST)),("thread", thread)])
+  let first = d.value(312,subscribe)?
+  ba_eq(ji(ba_len(ba_prop(first,"messages"))),ji(1),"first.messages.length")?
+  let write = fn(rows : base_codec::Json,last : base_codec::Json) -> Result[Unit,String] {
+    d.put("INSERT OR REPLACE INTO outbox(station,thread,json) VALUES (?,?,?)",[js(BA_ST),thread,js(encoded(rows))])?
+    d.put("UPDATE thread SET last=? WHERE station=? AND id=?",[last,js(BA_ST),thread])?
+    Ok(())
+  }
+  let open_page = fn(id : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.restart(account=true)?
+    return d.value(ba_int(id),subscribe)
+  }
+  let old = jobj([("id", js("old-writer")),("text", js("  Keep going \n")),("after", ji(5)),("state", js("sending"))])
+  let repeated = patch(old,[("id", js("next-old-writer"))])
+  write(jarr([old,repeated]),ji(5))?
+  ba_eq(ba_column(ba_array(ba_prop(open_page(ji(313))?,"outbox")),"id"),jarr([ba_prop(old,"id"),ba_prop(repeated,"id")]),"outbox before echo")?
+  put(ji(6),js("Keep going"),js("kai@example.com"))?
+  put(ji(7),js("Keep going"),js(BA_EMAIL))?
+  write(jarr([old,repeated]),ji(7))?
+  let mut view = open_page(ji(314))?
+  ba_eq(ba_column(ba_arr(view,"outbox"),"id"),jarr([ba_prop(repeated,"id")]),"the viewer's first old echo consumes only one queued message")?
+  ba_eq(ba_project(ba_prop(view,"messages"),["seq","outgoing"]),jarr([jarr([ji(5),ba_absent()]),jarr([ji(6),ba_absent()]),jarr([ji(7),ba_prop(old,"id")])]),"old echo sequence")?
+  let numbered = jobj([("id", js("numbered")),("clientKey", js("numbered")),("text", js("Final")),("seq", ji(8)),("after", ji(7)),("state", js("sent"))])
+  write(jarr([numbered]),ji(7))?
+  ba_eq(ba_project(ba_prop(open_page(ji(316))?,"outbox"),["id","text","state","seq"]),jarr([jarr([ba_prop(numbered,"id"),ba_prop(numbered,"text"),js("sent"),ji(8)])]),"a numbered acknowledgement stays visible until its entry arrives")?
+  put(ji(8),js("Final"),js(BA_EMAIL))?
+  write(jarr([numbered]),ji(8))?
+  view = open_page(ji(315))?
+  ba_eq(ba_prop(view,"outbox"),jarr([]),"view.outbox")?
+  ba_eq(ba_project(ba_prop(view,"messages"),["seq","outgoing"]),jarr([jarr([ji(5),ba_absent()]),jarr([ji(6),ba_absent()]),jarr([ji(7),ba_absent()]),jarr([ji(8),ba_prop(numbered,"id")])]),"numbered echo sequence")?
+  Ok(())
+}
+
+/// an outbox keeps its media shape before upload and matches the kept upload irrespective of message text
+fn budget_media_echo(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(1,10)?
+  let thread = ji(1)
+  d.put("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,5,?)",[js(BA_ST),thread,js(encoded(jobj([("id", thread),("last", ji(5)),("sessions", jarr([jobj([("thread", thread),("session", js("maple-0"))])]))])))])?
+  let put = fn(n : base_codec::Json,text : base_codec::Json,attachments : base_codec::Json) -> Result[Unit,String] {
+    d.put("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)",[js(BA_ST),thread,n,js(encoded(jobj([("thread", thread),("n", n),("kind", js("message")),("authorKind", js("person")),("author", js(BA_EMAIL)),("at", ji64(BA_NOW + ba_long(n))),("text", text),("attachments", attachments)])))])?
+    Ok(())
+  }
+  put(ji(5),js("Earlier"),jarr([]))?
+  let queued = jobj([("id", js("outgoing")),("text", js("看看")),("after", ji(5)),("createdAt", ji64(BA_NOW)),("state", js("sending")),("quotes", jarr([]))]) // non-ui: wire fixture
+  let save = fn(rows : base_codec::Json,last : base_codec::Json) -> Result[Unit,String] {
+    d.put("INSERT OR REPLACE INTO outbox(station,thread,json) VALUES (?,?,?)",[js(BA_ST),thread,js(encoded(rows))])?
+    d.put("UPDATE thread SET last=? WHERE station=? AND id=?",[last,js(BA_ST),thread])?
+    Ok(())
+  }
+  let read_page = fn(id : base_codec::Json,reopen : base_codec::Json) -> Result[base_codec::Json,String] {
+    if ba_truth(reopen) {
+      d.restart(account=true)?
+    }
+    return d.value(ba_int(id),jobj([("topic", js("chat")),("station", js(BA_ST)),("thread", thread)]))
+  }
+  let doc = jobj([("name", js("a.txt")),("path", js("/w/uploads/a.txt")),("size", ji(2))])
+  let image = jobj([("id", js("u1")),("name", js("shot.PNG")),("size", ji(300)),("width", ji(1200)),("height", ji(800)),("sent", ji(100))])
+  let pdf = jobj([("id", js("u2")),("name", js("notes.pdf")),("size", ji(50)),("sent", ji(10))])
+  save(jarr([patch(queued,[("attachments", jarr([doc])),("uploads", jarr([image,pdf]))])]),ji(5))?
+  let shown = ba_at(ba_prop(read_page(ji(458),jb(false))?,"outbox"),0)
+  ba_eq(ba_prop(shown,"attachments"),jarr([patch(doc,[("owner", js("maple-0"))]),jobj([("name", ba_prop(image,"name")),("path", js("upload:u1")),("size", ji(300)),("width", ji(1200)),("height", ji(800)),("upload", js("u1"))])]),"the queued image includes its size and upload token")?
+  ba_eq(ba_optional_map(ba_prop(shown,"uploads"),fn(f : base_codec::Json) -> base_codec::Json { jarr([ba_prop(f,"id"),ba_prop(f,"sent")]) }),jarr([jarr([js("u2"),ji(10)])]),"upload progress")?
+  ba_eq(jarr([ba_prop(shown,"waits"),ba_prop(shown,"progress")]),jarr([js("正在上传 31%"),base_codec::json_num(110.0 / 350.0)]),"[shown.waits, shown.progress]")? // non-ui: wire fixture
+  let video = jobj([("id", js("v1")),("name", js("clip.MP4")),("size", ji(900)),("width", ji(1080)),("height", ji(1920)),("sent", ji(0))])
+  save(jarr([patch(queued,[("text", js("")),("attachments", jarr([])),("uploads", jarr([video]))])]),ji(5))?
+  let clip = ba_at(ba_prop(read_page(ji(459),jb(false))?,"outbox"),0)
+  ba_eq(jarr([ba_prop(clip,"attachments"),ba_prop(clip,"uploads")]),jarr([jarr([jobj([("name", ba_prop(video,"name")),("path", js("upload:v1")),("size", ji(900)),("width", ji(1080)),("height", ji(1920)),("upload", js("v1"))])]),ba_absent()]),"the queued video is a preview with its dimensions")?
+  let progress = fn(id : base_codec::Json,a : base_codec::Json,b : base_codec::Json) -> Result[base_codec::Json,String] {
+    save(jarr([patch(queued,[("attachments", jarr([])),("uploads", jarr([patch(image,[("sent", a)]),if ba_missing(b) { omit(patch(pdf,[("size", ji(100)),("sent", b)]),"sent") } else { patch(pdf,[("size", ji(100)),("sent", b)]) }]))])]),ji(5))?
+    let following = ba_at(ba_prop(read_page(id,jb(false))?,"outbox"),0)
+    return Ok(jarr([ba_prop(following,"waits"),ba_prop(following,"progress")]))
+  }
+  ba_eq(progress(ji(467),ji(0),ji(50))?,jarr([js("正在上传 12%"),base_codec::json_num(50.0 / 400.0)]),"progress(467, 0, 50)")? // non-ui: wire fixture
+  ba_eq(progress(ji(468),ji(300),ji(50))?,jarr([js("正在上传 87%"),base_codec::json_num(350.0 / 400.0)]),"progress(468, 300, 50)")? // non-ui: wire fixture
+  ba_eq(progress(ji(469),ji(300),ji(100))?,jarr([js("等待 station 确认收到"),ji(1)]),"progress(469, 300, 100)")? // non-ui: wire fixture
+  ba_eq(progress(ji(470),ji(0),ba_absent())?,jarr([js("正在上传"),ba_absent()]),"progress(470, 0, undefined)")? // non-ui: wire fixture
+  let finished = jarr([jobj([("name", ba_prop(image,"name")),("path", js("/w/uploads/shot.png")),("size", ji(300)),("width", ji(1200)),("height", ji(800)),("upload", js("u1"))]),jobj([("name", ba_prop(pdf,"name")),("path", js("/w/uploads/notes.pdf")),("size", ji(50)),("upload", js("u2"))])])
+  save(jarr([patch(queued,[("attachments", ba_flat(jarr([jarr([doc]),finished])))])]),ji(5))?
+  let uploaded = ba_at(ba_prop(read_page(ji(465),jb(true))?,"outbox"),0)
+  ba_eq(ba_project(ba_prop(uploaded,"attachments"),["path","upload"]),ba_flat(jarr([jarr([jarr([ba_prop(doc,"path"),ba_absent()])]),ba_project(finished,["path","upload"])])),"uploaded paths and tokens")?
+  ba_eq(jarr([ba_prop(uploaded,"uploads"),ba_prop(uploaded,"waits"),ba_prop(uploaded,"progress")]),jarr([ba_absent(),ba_absent(),ba_absent()]),"[uploaded.uploads, uploaded.waits, uploaded.progress]")?
+  save(jarr([patch(queued,[("attachments", jarr([])),("uploads", jarr([jobj([("id", js("u3")),("name", js("b.jpg")),("size", ji(9))])])),("state", js("failed")),("error", js("连不上"))])]),ji(5))? // non-ui: wire fixture
+  let failed_image = ba_at(ba_prop(read_page(ji(466),jb(true))?,"outbox"),0)
+  ba_eq(jarr([ba_column(ba_arr(failed_image,"attachments"),"path"),ba_prop(failed_image,"uploads"),ba_prop(failed_image,"waits")]),jarr([jarr([js("upload:u3")]),ba_absent(),ba_absent()]),"failed image fields")?
+  let staged = jobj([("name", js("shot.png")),("path", js("/d/.stillfail/uploads/2026-11-26T03-54-40-a1b2c3-shot.png")),("size", ji(6400000))])
+  let other = patch(staged,[("path", js("/w/workspace/uploads/2026-11-26T03-50-00-ffeedd-shot.png"))])
+  let received = patch(staged,[("path", js("/w/workspace/uploads/" + ba_text(ba_last(ba_ids(ba_text(ba_prop(staged,"path")).split("/"))))))])
+  let failed = patch(queued,[("state", js("failed")),("error", js("stream reset")),("attachments", jarr([staged]))])
+  save(jarr([failed]),ji(5))?
+  ba_eq(ba_project(ba_prop(read_page(ji(460),jb(true))?,"outbox"),["state","error"]),jarr([jarr([js("failed"),js("stream reset")])]),"failed upload state")?
+  put(ji(6),ba_prop(queued,"text"),jarr([other]))?
+  save(jarr([failed]),ji(6))?
+  ba_eq(ba_column(ba_array(ba_prop(read_page(ji(461),jb(true))?,"outbox")),"id"),jarr([ba_prop(queued,"id")]),"queued media")?
+  put(ji(7),js(""),jarr([received]))?
+  save(jarr([failed]),ji(7))?
+  let reconciled = read_page(ji(462),jb(true))?
+  ba_eq(ba_prop(reconciled,"outbox"),jarr([]),"a matching staged file reconciles even when the station kept different words")?
+  ba_eq(ba_project(ba_range(ba_prop(reconciled,"messages"),-2),["seq","outgoing"]),jarr([jarr([ji(6),ba_absent()]),jarr([ji(7),ba_prop(queued,"id")])]),"reconciled sequences")?
+  let only_words = patch(queued,[("id", js("only-words")),("text", js("Finished")),("after", ji(7)),("attachments", jarr([]))])
+  put(ji(8),ba_prop(only_words,"text"),jarr([other]))?
+  save(jarr([only_words]),ji(8))?
+  ba_eq(ba_column(ba_array(ba_prop(read_page(ji(463),jb(true))?,"outbox")),"id"),jarr([ba_prop(only_words,"id")]),"plain text queue")?
+  put(ji(9),ba_prop(only_words,"text"),jarr([]))?
+  save(jarr([only_words]),ji(9))?
+  let plain = read_page(ji(464),jb(true))?
+  ba_eq(ba_prop(plain,"outbox"),jarr([]),"plain.outbox")?
+  ba_eq(ba_prop(ba_last(ba_prop(plain,"messages")),"outgoing"),ba_prop(only_words,"id"),"plain.messages.at(-1).outgoing")?
+  Ok(())
+}

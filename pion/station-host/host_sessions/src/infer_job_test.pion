@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_drivers"
@@ -30,7 +31,8 @@ fn ij_session_row(key : String, runtime : String, profile : String, model : Stri
   m
 }
 
-test "parity(regenerate-title): title_revision, retitled race, and title_candidate cross-runtime/completion fallback" {
+test "parity(regenerate-title): title_revision, retitled race, and title_candidate cross-runtime/completion fallback" (w : World) {
+  station_sys::set_world(w)
   // 1. title_revision increments on manual rename (retitled) even when writing the same name.
   let tid = 990101L
   let r0 = title_revision(tid)
@@ -82,7 +84,8 @@ test "parity(regenerate-title): title_revision, retitled race, and title_candida
   lrm_rm_dir(data)
 }
 
-test "parity(selection-intent): pick_candidates_at filters disabled/exhausted/borrowed profiles and orders tiers with fallbacks" {
+test "parity(selection-intent): pick_candidates_at filters disabled/exhausted/borrowed profiles and orders tiers with fallbacks" (w : World) {
+  station_sys::set_world(w)
   let db = lrm_open_mem()
   let data = lrm_tmp_dir("sel-intent")
   let cfg_str =
@@ -147,7 +150,8 @@ test "parity(selection-intent): pick_candidates_at filters disabled/exhausted/bo
   lrm_rm_dir(data)
 }
 
-test "parity(regenerate-title): late rename/generation arbitration, failure preserving old title, and tool-call immediate abort" {
+test "parity(regenerate-title): late rename/generation arbitration, failure preserving old title, and tool-call immediate abort" (w : World) {
+  station_sys::set_world(w)
   let db = lrm_open_mem()
   let data = lrm_tmp_dir("sf-regen-arb")
   debug_assert(db.run("INSERT INTO threads(id, surface, channel, thread_ts, title, created_at) VALUES(77, 'chat', 'CHAT', '77.1', 'manual', 1000)", []).is_ok(), "insert thread")
@@ -196,7 +200,8 @@ test "parity(regenerate-title): late rename/generation arbitration, failure pres
   lrm_rm_dir(data)
 }
 
-test "parity(selection-intent): rate_limit failover to next healthy profile skipping unreachable borrowed profile" {
+test "parity(selection-intent): rate_limit failover to next healthy profile skipping unreachable borrowed profile" (w : World) {
+  station_sys::set_world(w)
   let db = lrm_open_mem()
   let data = lrm_tmp_dir("sf-intent-failover")
   let cfg_str =
@@ -258,7 +263,8 @@ test "parity(selection-intent): rate_limit failover to next healthy profile skip
   lrm_rm_dir(data)
 }
 
-test "parity(selection-intent): a chosen model is tried first, its automatic equal kept apart, and the reply says effort and tier" {
+test "parity(selection-intent): a chosen model is tried first, its automatic equal kept apart, and the reply says effort and tier" (w : World) {
+  station_sys::set_world(w)
   debug_assert(chosen_model("codex", "gpt-6.2") == Some(("codex", "gpt-6.2")), "valid choice")
   debug_assert(chosen_model("devin", "gpt-6.2") is None, "a runtime not of the four is ignored")
   debug_assert(chosen_model("", "gpt-6.2") is None && chosen_model("codex", "") is None, "one of the two alone is ignored")
@@ -352,19 +358,22 @@ fn ij_chosen_fails(ids : Array[String], failure : Attempt) -> (Array[String], ba
   match res { Ok(ans) => (asked, ans); Err(e) => panic("expected an answer, got: " + e) }
 }
 
-test "parity(selection-intent): a chosen model that fails for its model leaves Poke to the small tier" {
+test "parity(selection-intent): a chosen model that fails for its model leaves Poke to the small tier" (w : World) {
+  station_sys::set_world(w)
   let (asked, ans) = ij_chosen_fails(["c1"], attempt_failed("model", "no such model"))
   debug_assert(asked.length() == 2 && asked[0] == "c1:claude-opus-5-5:chosen" && asked[1] == "c1:claude-haiku-5-5:small", "chosen, then haiku: " + asked.join(","))
   debug_assert(field(ans, "model") == "claude-haiku-5-5" && field(ans, "tier") == "small" && field(ans, "effort") == "low", "small reply")
 }
 
-test "parity(selection-intent): a chosen model is tried once whatever profiles run it, and a failure not retried still leaves the small tier" {
+test "parity(selection-intent): a chosen model is tried once whatever profiles run it, and a failure not retried still leaves the small tier" (w : World) {
+  station_sys::set_world(w)
   let (asked, ans) = ij_chosen_fails(["c1", "c2", "c3"], attempt_failed("network", "down"))
   debug_assert(asked.length() == 2 && asked[0] == "c1:claude-opus-5-5:chosen" && asked[1] == "c1:claude-haiku-5-5:small", "one chosen attempt: " + asked.join(","))
   debug_assert(field(ans, "tier") == "small", "small reply")
 }
 
-test "parity(selection-intent): a chosen model's failure that passes a profile over still leaves that profile's small tier" {
+test "parity(selection-intent): a chosen model's failure that passes a profile over still leaves that profile's small tier" (w : World) {
+  station_sys::set_world(w)
   let (asked, ans) = ij_chosen_fails(["c1"], attempt_failed("exited", "exited 1"))
   debug_assert(asked.length() == 2 && asked[1] == "c1:claude-haiku-5-5:small", "same profile's haiku: " + asked.join(","))
   debug_assert(field(ans, "tier") == "small", "small reply")
@@ -379,7 +388,8 @@ fn ij_claude_cfg(entries : Array[(String, String)]) -> base_codec::Json {
   match base_codec::json_parse("{\"profiles\":[" + out.join(",") + "]}") { Ok(j) => j; Err(_) => panic("cfg") }
 }
 
-test "parity(selection-intent): a model no profile lists gets no chosen attempt, and the one that lists it gets it" {
+test "parity(selection-intent): a model no profile lists gets no chosen attempt, and the one that lists it gets it" (w : World) {
+  station_sys::set_world(w)
   let db = lrm_open_mem()
   let data = lrm_tmp_dir("sel-intent-listed")
   let allow_all = fn(_ : String, _ : Option[String], _ : Option[String]) -> Bool { true }
@@ -434,7 +444,8 @@ fn ij_chosen_stalls(past_request : Bool) -> (Array[Int64], Result[base_codec::Js
   (untils, res)
 }
 
-test "parity(selection-intent): a chosen model that does not answer in its own time leaves the small tier the rest of the request's" {
+test "parity(selection-intent): a chosen model that does not answer in its own time leaves the small tier the rest of the request's" (w : World) {
+  station_sys::set_world(w)
   let (untils, res) = ij_chosen_stalls(false)
   debug_assert(untils.length() == 2 && untils[0] == 1000L + CHOSEN_TIMEOUT_US && untils[1] == 1000L + INTENT_TIMEOUT_US, "chosen given 15 s, then the request's deadline")
   match res {
@@ -443,7 +454,8 @@ test "parity(selection-intent): a chosen model that does not answer in its own t
   }
 }
 
-test "parity(selection-intent): the request's own deadline still ends Poke with a timeout" {
+test "parity(selection-intent): the request's own deadline still ends Poke with a timeout" (w : World) {
+  station_sys::set_world(w)
   let (untils, res) = ij_chosen_stalls(true)
   debug_assert(untils.length() == 1, "nothing tried after the deadline")
   debug_assert(match res { Err(e) => e == "timeout"; Ok(_) => false }, "timeout")

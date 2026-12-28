@@ -22,6 +22,7 @@ pub fn reconcile_person_chain(
   expected_genesis : String,
   owner : String,
   lc : lock::Crypto,
+  allow_same_as_kept~ : Bool = false,
 ) -> Result[(Array[form::Json], Bool, Array[String]), Refusal] {
   if brought.length() == 0 {
     return Err(refusal_err(RefusalCode::LockChainInvalid, "the lock brought is empty"))
@@ -81,10 +82,10 @@ pub fn reconcile_person_chain(
       }
     }
   }
-  if same_as_kept || !rig_preserves_revocations(kept, chosen, lc) {
+  if (same_as_kept && !allow_same_as_kept) || !rig_preserves_revocations(kept, chosen, lc) {
     return Err(refusal_err(RefusalCode::LockChainInvalid, "the lock brought is at odds with the one this rig has of its person"))
   }
-  Ok((chosen, true, keys))
+  Ok((chosen, !same_as_kept, keys))
 }
 
 struct RigPersonStanding {

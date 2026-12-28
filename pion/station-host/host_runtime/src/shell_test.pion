@@ -1,0 +1,152 @@
+test "Git shell accepts quoted PATH entries and trailing separators in saved paths" {
+  let value = fn(key : String) -> String { if key == "PATH" { "  \"C:\\Program Files\\Git\\cmd\"  " } else { "" } }
+  let exists = fn(p : String) -> Bool { p == "C:\\Program Files\\Git\\cmd\\git.exe" || p == "C:\\Program Files\\Git\\bin\\sh.exe" }
+  debug_assert(git_shell(value, exists) == Some("C:\\Program Files\\Git\\bin\\sh.exe"), "quoted Git cmd")
+  let saved = fn() -> Option[Array[String]] { Some([" \"C:\\Git\\cmd\\\" "]) }
+  let found = git_shell_with_saved(fn(_ : String) -> String { "" }, saved, fn(p : String) -> Bool {
+    p == "C:\\Git\\cmd\\git.exe" || p == "C:\\Git\\bin\\sh.exe"
+  })
+  debug_assert(found == Some("C:\\Git\\bin\\sh.exe"), "saved directory with trailing separator")
+}
+
+test "Git shell skips System32 with either separator" {
+  for dir in ["C:/Windows/System32", "C:/Windows/System32/", "C:\\Windows\\system32", "C:\\Windows\\SYSTEM32\\"] {
+    let value = fn(key : String) -> String { if key == "PATH" { "\"" + dir + "\"" } else { "" } }
+    debug_assert(git_shell(value, fn(_ : String) -> Bool { true }).is_none(), "skip " + dir)
+  }
+}
+
+test "Windows shell uses Unicode LOCALAPPDATA and prefers command overrides regardless of case" {
+  let local = "C:\\Users\\小明\\AppData\\Local"
+  let get = fn(key : String) -> Option[String] { if key == "LOCALAPPDATA" { Some(local) } else { None } }
+  let suffix = "\\Programs\\Git\\bin\\sh.exe"
+  let exists = fn(p : String) -> Bool { p == local + suffix || p == "D:\\应用" + suffix }
+  let env : Map[String, String] = Map::new()
+  debug_assert(posix_shell_with(env, true, get, exists) == Ok(local + suffix), "station environment")
+  env.set("LocalAppData", "D:\\应用")
+  debug_assert(posix_shell_with(env, true, get, exists) == Ok("D:\\应用" + suffix), "command environment")
+  debug_assert(posix_shell_with(env, false, get, exists) == Ok("/bin/sh"), "POSIX shell")
+}
+
+fn push_u32_le(out : Array[Byte], v : Int) -> Unit {
+  out.push((v & 0xFF) as Byte)
+  out.push(((v >> 8) & 0xFF) as Byte)
+  out.push(((v >> 16) & 0xFF) as Byte)
+  out.push(((v >> 24) & 0xFF) as Byte)
+}
+
+fn encode_env_pairs(pairs : Array[(String, String)]) -> Bytes {
+  let out : Array[Byte] = []
+  push_u32_le(out, pairs.length())
+  for kv in pairs {
+    let kb = kv.0.to_bytes()
+    let vb = kv.1.to_bytes()
+    push_u32_le(out, kb.length())
+    for i in 0..<kb.length() { out.push(kb[i]) }
+    push_u32_le(out, vb.length())
+    for i in 0..<vb.length() { out.push(vb[i]) }
+  }
+  let raw = Bytes::new(out.length())
+  for i in 0..<out.length() { raw[i] = out[i] }
+  raw
+}
+
+test "windows_saved_path_of matches Node savedPathOf expansion, filtering, order, and dedup" {
+  let env : Map[String, String] = Map::new()
+  env.set("SystemRoot", "C:\\Windows")
+  env.set("LocalAppData", "C:\\Users\\小明\\AppData\\Local")
+  let machine : Map[String, String] = Map::new()
+  machine.set("BASE", "%SYSTEMROOT%\\SysDir")
+  machine.set("Path", " %base% ; C:\\Program Files\\Git\\cmd ; \\relative-root ; /unix ; relative\\bin ; C:drive-rel ; %%FOO%% ; %MISSING%\\bin ; \\\\server\\share\\bin ")
+  let user : Map[String, String] = Map::new()
+  user.set("FOO", "bar")
+  user.set("PATH", "c:\\program files\\git\\cmd ; %localappdata%\\Programs\\Tools ; %FOO% ; %BASE%\\sub ; %MISSING%FOO% ; D:\\Tools")
+  let got = windows_saved_path_of(machine, user, env)
+  debug_assert(
+    got == [
+      "C:\\Windows\\SysDir",
+      "C:\\Program Files\\Git\\cmd",
+      "\\\\server\\share\\bin",
+      "C:\\Users\\小明\\AppData\\Local\\Programs\\Tools",
+      "C:\\Windows\\SysDir\\sub",
+      "D:\\Tools",
+    ],
+    "got: " + got.join(" | "),
+  )
+  // parse_win_env_pairs round-trip and truncation rejection.
+  let encoded = encode_env_pairs([("PATH", "C:\\Users\\小明\\bin"), ("FOO", "bar")])
+  match parse_win_env_pairs(encoded) {
+    Some(m) => debug_assert(m.get("PATH") == Some("C:\\Users\\小明\\bin") && m.get("FOO") == Some("bar"), "decoded pairs")
+    None => panic("expected valid env buffer")
+  }
+  debug_assert(parse_win_env_pairs(Bytes::new(2)).is_none(), "short header rejected")
+  debug_assert(parse_win_env_pairs(encoded.slice(0, encoded.length() - 1)).is_none(), "truncated buffer rejected")
+}
+
+test "SavedPathCache keeps results for 30s, caches None, and clears on forget" {
+  let cache = SavedPathCache::new()
+  let mut calls = 0
+  let r1 = cache.get(1000L, fn() -> Option[Array[String]] { calls = calls + 1; Some(["C:\\Git\\cmd"]) })
+  let r2 = cache.get(1000L + 29999L, fn() -> Option[Array[String]] { calls = calls + 1; Some(["C:\\Other"]) })
+  debug_assert(calls == 1 && r1 == Some(["C:\\Git\\cmd"]) && r2 == Some(["C:\\Git\\cmd"]), "cached hit")
+  let r3 = cache.get(1000L + 30000L, fn() -> Option[Array[String]] { calls = calls + 1; None })
+  let r4 = cache.get(1000L + 30001L, fn() -> Option[Array[String]] { calls = calls + 1; Some(["C:\\After"]) })
+  debug_assert(calls == 2 && r3.is_none() && r4.is_none(), "negative result cached")
+  cache.forget()
+  let r5 = cache.get(1000L + 30002L, fn() -> Option[Array[String]] { calls = calls + 1; Some(["C:\\Fresh"]) })
+  debug_assert(calls == 3 && r5 == Some(["C:\\Fresh"]), "forget invalidates cache")
+}
+
+test "posix_shell_with reads Windows saved PATH fallback when PATH lacks Git Bash" {
+  let env : Map[String, String] = Map::new()
+  let saved = fn() -> Option[Array[String]] { Some(["C:\\Git\\cmd"]) }
+  let exists = fn(p : String) -> Bool { p == "C:\\Git\\cmd\\git.exe" || p == "C:\\Git\\bin\\sh.exe" }
+  let got = posix_shell_with(env, true, fn(_ : String) -> Option[String] { None }, exists, read_saved=saved)
+  debug_assert(got == Ok("C:\\Git\\bin\\sh.exe"), "found via read_saved fallback")
+}
+
+test "PosixShellCache re-resolves when a cached Git shell path disappears" {
+  let cache = PosixShellCache::new()
+  let value = fn(key : String) -> String {
+    if key == "PATH" { "C:\\GitOld\\cmd;C:\\GitNew\\cmd" } else { "" }
+  }
+  let saved = fn() -> Option[Array[String]] { None }
+  let mut old_here = true
+  let mut new_here = true
+  let there = fn(p : String) -> Bool {
+    if p == "C:\\GitOld\\cmd\\git.exe" || p == "C:\\GitOld\\bin\\sh.exe" { return old_here }
+    if p == "C:\\GitNew\\cmd\\git.exe" || p == "C:\\GitNew\\bin\\sh.exe" { return new_here }
+    false
+  }
+  debug_assert(cache.resolve(value, saved, there) == Ok("C:\\GitOld\\bin\\sh.exe"), "initial resolve")
+  old_here = false
+  debug_assert(cache.resolve(value, saved, there) == Ok("C:\\GitNew\\bin\\sh.exe"), "re-resolved to relocated Git")
+  new_here = false
+  debug_assert(cache.resolve(value, saved, there) == Err(NO_SHELL), "returns NO_SHELL once all vanished")
+}
+
+test "windows_saved_path_of and posix_shell_with preserve UTF-8 and fold Unicode case safely" {
+  let env : Map[String, String] = Map::new()
+  env.set("über_dir", "C:\\Users\\张三\\AppData\\Local")
+  env.set("журнал", "D:\\Журнал")
+  let machine : Map[String, String] = Map::new()
+  machine.set("Path", "C:\\Users\\张三\\AppData\\Local;%ÜBER_DIR%;C:\\Users\\Über\\bin;%ЖУРНАЛ%\\logs")
+  let user : Map[String, String] = Map::new()
+  user.set("PATH", "c:\\users\\über\\bin;D:\\журнал\\logs;C:\\Users\\张三\\bin")
+  let got = windows_saved_path_of(machine, user, env)
+  debug_assert(
+    got == [
+      "C:\\Users\\张三\\AppData\\Local",
+      "C:\\Users\\Über\\bin",
+      "D:\\Журнал\\logs",
+      "C:\\Users\\张三\\bin",
+    ],
+    "got: " + got.join(" | "),
+  )
+  let shell_env : Map[String, String] = Map::new()
+  shell_env.set("CLAUDE_CODE_GIT_BASH_PATH", "C:\\Users\\张三\\Git\\bin\\sh.exe")
+  let got_sh = posix_shell_with(shell_env, true, fn(_ : String) -> Option[String] { None }, fn(p : String) -> Bool {
+    p == "C:\\Users\\张三\\Git\\bin\\sh.exe"
+  })
+  debug_assert(got_sh == Ok("C:\\Users\\张三\\Git\\bin\\sh.exe"), "UTF-8 bash path preserved")
+}

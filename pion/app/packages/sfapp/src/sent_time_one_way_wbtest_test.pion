@@ -2,6 +2,7 @@ import "collections"
 import "dmath"
 import "sf"
 import "sfpages"
+import "signals"
 import "ui"
 
 // One's own message sent on the chat's page made as nodes, on 大屏 and 小屏: what is under its words (its time) comes in
@@ -18,6 +19,9 @@ import "ui"
 /// opaque the most opaque ground round its words is (none: 0).
 struct SentFrame {
   at : Double
+  /// The last frame before its words are first drawn (the same in every frame of a run): the press that sent them came
+  /// after it was drawn, and what counts from the press (sending_shows_ms) counts from no earlier.
+  unsent : Double
   words : (Double, Double, Double, Double)
   times : Array[(Double, Double, Double, Double)]
   sendings : Array[(Double, Double, Double, Double)]
@@ -46,10 +50,16 @@ fn sent_under(drawn : Array[(Double, Double, Double, Double)], right : Double) -
 fn sent_time_frames(screen : (String, Double, Double, Int), script : String, text : String, delivered_in : Double) -> Array[SentFrame] {
   let (_, w, h, platform) = screen
   let out : Array[SentFrame] = []
+  let unsent = signals::ref_new(0.0)
   dk_host_each("chat", w, h, platform, script, delivered_in=delivered_in, fn(_t, at) {
     guard ui::view_tree() is Some(tr) else { return }
     let drawn = tr.drawn()
-    guard collections::arr_search_by(drawn, fn(d) { d.words == text && d.alpha > 0.05 }) is Some(i) else { return }
+    guard collections::arr_search_by(drawn, fn(d) { d.words == text && d.alpha > 0.05 }) is Some(i) else {
+      if out.is_empty() {
+        unsent.v = at
+      }
+      return
+    }
     let wd = drawn[i]
     let all = fn(words : String) {
       collections::arr_map(collections::arr_filter(drawn, fn(d) { d.words == words }), fn(d) { (d.x, d.y, d.w, d.alpha) })
@@ -74,6 +84,7 @@ fn sent_time_frames(screen : (String, Double, Double, Int), script : String, tex
     }
     out.push(SentFrame::{
       at: at,
+      unsent: unsent.v,
       words: (wd.x, wd.y, wd.w, wd.h),
       times: all("刚刚"),
       sendings: all(sf::t("web-main.chat.sending")),
@@ -124,6 +135,9 @@ fn sent_time_faults(name : String, frames : Array[SentFrame], delivered_in : Dou
   let bad = []
   guard frames.length() > 2 else { return ["\{name}: its words drawn in \{frames.length()} frames"] }
   let at0 = frames[0].at
+  // (its words are drawn from the frame after the press: the press is within one frame, not looser)
+  let unsent = frames[0].unsent
+  guard at0 - unsent < 1000.0 / 60.0 + 0.5 else { return ["\{name}: its words first drawn \{dmath::format_double_shortest(at0 - unsent)}ms after the frame before"] }
   let landed = sent_landed(frames)
   guard landed > 0 else { return ["\{name}: its words never at rest"] }
   let late = delivered_in > sfpages::sending_shows_ms
@@ -141,7 +155,7 @@ fn sent_time_faults(name : String, frames : Array[SentFrame], delivered_in : Dou
     let sending = collections::opt_map(sent_under(f.sendings, right), fn(d) { d.3 }).unwrap_or(0.0)
     // (正在发送 only once it has been on its way that long with the station not having it)
     let sends = late && f.at - at0 >= sfpages::sending_shows_ms + sf::leave_ms
-    if sending > 0.05 && !(late && f.at - at0 >= sfpages::sending_shows_ms) {
+    if sending > 0.05 && !(late && f.at - unsent >= sfpages::sending_shows_ms) {
       bad.push("\{name} @\{dmath::format_double_shortest(ms)}ms: 正在发送 seen at \{dmath::format_double_shortest(sending)}")
     }
     if sends {
@@ -150,7 +164,7 @@ fn sent_time_faults(name : String, frames : Array[SentFrame], delivered_in : Dou
       }
       continue
     }
-    if late && f.at - at0 >= sfpages::sending_shows_ms {
+    if late && f.at - unsent >= sfpages::sending_shows_ms {
       continue
     }
     let a = match time {

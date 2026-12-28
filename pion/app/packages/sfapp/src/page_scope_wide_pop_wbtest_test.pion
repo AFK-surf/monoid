@@ -101,24 +101,19 @@ fn independent_wide_pop_case(pop : Bool, intermediate : Bool, legacy : Bool, cov
               if !(sfbase::app.nav.top() == sfbase::Page::Chat(sfbase::chat_ref("ws1/st1", "s-c2"))) { panic("assertion failed at page_scope_wide_pop_wbtest.mbt:92: another chat's link opens it over the chat") }
             }
             if render_cover {
-              // (an agent's web service asked as a page from its chat: on 大屏 handed over to the chat's side panel as it comes
-              // on top, sfdesk's beside_follow, before any frame: the chat on top again, the service's tab asked in front of the
-              // core, at once)
+              // (an agent's web service asked as a page from its chat: on 大屏, asked with no ⌘ held, over the whole window
+              // alone as it comes on top, sfdesk's beside_follow, before any frame: the chat on top again, the panel's tabs
+              // never asked of the core)
               let link = sfbase::link_target(codec::Json::Object(collections::ordered_map_from_array([("opens", codec::Json::String("item")), ("workspace", codec::Json::String("ws1")), ("station", codec::Json::String("st1")), ("session", codec::Json::String("child-session")), ("service", codec::Json::String("j-web"))])))
               let asked = calls.length()
               if !(sfbase::open_target(src, link, false, Option::None)) { panic("assertion failed at page_scope_wide_pop_wbtest.mbt:100: expected true") }
               if !(sfbase::app.nav.top() is .Chat(c) && c.station == chat.station && c.session == chat.session) { panic("assertion failed at page_scope_wide_pop_wbtest.mbt:101: an agent's service is handed over to its chat at once") }
               let opened = signals::ref_new(0)
               for let mut k = asked; k < calls.length(); k = k + 1 {
-                if calls[k].0 == "chat.tabs.open" && settings::text(Some(calls[k].1), "tab") == "service:j-web" { opened.v += 1 }
+                if calls[k].0 == "chat.tabs.open" { opened.v += 1 }
               }
-              if !(opened.v == 1) { panic("assert_eq failed at page_scope_wide_pop_wbtest.mbt:106: the service's tab asked in front beside its chat at once") }
-              // The Client is isolated from the fixture's core: give it the tab update a real core would publish.
-              t.frame()
-              t.frame()
-              let with_tabs = chat_value.copy()
-              with_tabs.set("tabs", codec::Json::Object(collections::ordered_map_from_array([("open", codec::Json::Array([codec::Json::String("service:j-web")])), ("shown", codec::Json::String("service:j-web")), ("auto", codec::Json::True)])))
-              client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(chat_sub.id.to_double(), Option::None)), ("value", codec::Json::Object(with_tabs))])))
+              if !(opened.v == 0) { panic("assert_eq failed at page_scope_wide_pop_wbtest.mbt:106: the panel's tabs never asked of the core") }
+              if !(sfbase::tab_full_is(chat.station, chat.session, "service:j-web") && sfbase::tab_full_lone()) { panic("assertion failed: the service over the whole window alone at once") }
               t.run_for(ui::move_most_ms)
               if !(collections::ordered_map_contains_mapkey(sfbase::service_pages, sfbase::service_key("ws1/st1", "j-web"))) { panic("assertion failed at page_scope_wide_pop_wbtest.mbt:114: the service page was actually built") }
               if !(t.query(.Button, label="刷新") is Some(_)) { panic("assertion failed at page_scope_wide_pop_wbtest.mbt:115: the service page's controls are present") }

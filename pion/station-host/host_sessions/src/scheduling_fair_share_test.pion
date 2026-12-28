@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_http"
 import "host_mesh"
@@ -119,7 +120,8 @@ test "fair share: describe says the asking workspace's turns alone, beside its a
   sched_must(w2 == "{\"accountSummary\":[]}", "never another workspace's: " + w2)
 }
 
-test "fair share: what the plane is told counts the turns of a workspace held to a fair share alone" {
+test "fair share: what the plane is told counts the turns of a workspace held to a fair share alone" (w : World) {
+  station_sys::set_world(w)
   let (db, owner) = summary_station("fair-share", summary_cfg(), joined=",\"joined\":[{\"workspace\":\"w2\"}]")
   let chat = fn(key : String, ws : String, who : String) -> Unit {
     sched_must(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES(?1,'local','all',?3,'claude','acct-a','',?2,?1,1,1)", [base_codec::json_str(key), base_codec::json_str(ws), base_codec::json_str(who)]) is Ok(_), "chat " + key)
@@ -142,7 +144,8 @@ test "fair share: what the plane is told counts the turns of a workspace held to
   sched_must(prop(told(), "fairShare") is Null, "off: none")
 }
 
-test "fair share: nothing read where no workspace is held to one, and a store that cannot be read leaves what was said" {
+test "fair share: nothing read where no workspace is held to one, and a store that cannot be read leaves what was said" (w : World) {
+  station_sys::set_world(w)
   let bare = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   sched_must(fair_share_summary(bare, ["c1"], "w1", []) is Ok(None), "no workspace held to one: no table read")
   sched_must(fair_share_summary(bare, ["c1"], "w1", ["w1"]) is Err(_), "read and failed: said")
@@ -155,7 +158,8 @@ test "fair share: nothing read where no workspace is held to one, and a store th
   sched_must(account_summaries_text(None, db, owner, 1800000000000L) is None, "unread: nothing told, what was said stands")
 }
 
-test "fair share: a task placed beside a policy in shadow keeps where the fair share would have sent it" {
+test "fair share: a task placed beside a policy in shadow keeps where the fair share would have sent it" (w : World) {
+  station_sys::set_world(w)
   let book = SchedShadow::new()
   let rows = [task_row("node-linux-a", "linux", "x64", "{\"labels\":{\"zone\":\"lab\"}" + fs_said(4, [(FS_LIN, 3)]) + "}")]
   let input = sched_world_input(sched_task_rows(rows), sched_j("{\"profiles\":[]}"), "node-linux-a", "w1", Some("w1"))
@@ -164,7 +168,7 @@ test "fair share: a task placed beside a policy in shadow keeps where the fair s
     let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
     let call = task_call("")
     let shadow = sched_kept(fs_policy(share).replace("\"enforce\"", "\"shadow\"")).policy()
-    let job = SchedTaskJob::{ box: box, plugins: None, ws: "w1", session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", FS_LIN)), now_ms: FS_NOW, done: host_http::Pending::waiting(Channel::new(1)), shadow_policy: base_codec::json_stringify(shadow), shadow_mark: mark, shadow: book }
+    let job = SchedTaskJob::{ box: box, plugins: None, ws: "w1", session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", FS_LIN)), now_ms: FS_NOW, done: host_http::Pending::waiting(Channel::new(1)), call: 0L, shadow_policy: base_codec::json_stringify(shadow), shadow_mark: mark, shadow: book }
     job.run_with(None)
     match box.try_recv() { Ok(Some(TaskPlaced(p))) => match p.placed { Ok(t) => field(sched_j(t), "station"); Err(t) => panic("refused: " + t) }; _ => panic("no placement") }
   }
@@ -214,7 +218,8 @@ test "fair share: a placement reads every station up, and gives pion/sched the a
   sched_must(base_codec::json_stringify(sched_fair_world(plain, policy, input, "w1", sched_j("{\"requester\":\" \"}"))) == "{\"targets\":[]}", "no one named: as it was")
 }
 
-test "fair share: a chat over its share is refused, a task queued, one under it placed, as pion/sched judges them" {
+test "fair share: a chat over its share is refused, a task queued, one under it placed, as pion/sched judges them" (w : World) {
+  station_sys::set_world(w)
   let input = fs_input(fs_said(4, [(FS_LIN, 3), (FS_MO, 1)]))
   let limit = sched_kept(fs_policy("0.5"))
   let (status, over) = fs_place(limit, input, FS_LIN)
@@ -235,7 +240,8 @@ test "fair share: a chat over its share is refused, a task queued, one under it 
   sched_must(field(fine, "station") == "node-linux-a", "under its share: placed")
 }
 
-test "fair share: with none in the policy, a placement's trace says none and it goes as it did" {
+test "fair share: with none in the policy, a placement's trace says none and it goes as it did" (w : World) {
+  station_sys::set_world(w)
   let input = fs_input(fs_said(4, [(FS_LIN, 4)]))
   let request = "{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"requester\":\"" + FS_LIN + "\"}"
   for p in [fs_policy(""), fs_policy("1")] {
@@ -249,7 +255,8 @@ test "fair share: with none in the policy, a placement's trace says none and it 
   sched_must(prop(prop(traced, "trace"), "fairShare") is Null && field(traced, "station") == "node-linux-a", base_codec::json_stringify(traced))
 }
 
-test "station_task auto: a task held before its station's slots grew by others' is still held, and once both are said none" {
+test "station_task auto: a task held before its station's slots grew by others' is still held, and once both are said none" (w : World) {
+  station_sys::set_world(w)
   let sync = SchedSync::new()
   let row = fn(busy : Int) -> base_codec::Json {
     let rows = sync.held_rows([task_row("node-linux-a", "linux", "x64", "{\"taskCpuSlots\":8,\"busyCpuSlots\":" + busy.to_string() + "}")], FS_NOW + 1L, false)

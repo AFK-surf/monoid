@@ -11,10 +11,6 @@ import { PANEL_PILL, TEXT_IN } from "./styles/align.ts";
 /** What a choice or a switch's row says under its title: quieter. */
 export const note = style({ color: vars.muted });
 export const dialogLead = style({});
-export const empty = style({
-  flex: "1", display: "grid", placeContent: "center", justifyItems: "center", gap: "6px", padding: "40px",
-  textAlign: "center", color: vars.muted,
-});
 export const field = style({ display: "grid", gap: "6px" });
 export const fieldTop = style({ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: "8px" });
 export const fieldLabel = style({ fontSize: vars.textUi, fontWeight: "500" });
@@ -25,7 +21,7 @@ export const select = style({
   width: "100%", minHeight: "36px", padding: "7px 16px", border: `1px solid ${vars.lineStrong}`,
   borderRadius: "999px", background: vars.canvas, fontSize: vars.textInput,
   transition: `border-color ${vars.dur} ${vars.easeOut}`, cornerShape: "round", display: "flex",
-  alignItems: "center", justifyContent: "space-between", gap: "8px", textAlign: "left", cursor: "pointer",
+  alignItems: "center", justifyContent: "space-between", gap: "8px", textAlign: "left", cursor: "default",
   selectors: {
     "&:hover": { borderColor: vars.fieldHover },
     "&:focus": { outline: "none", borderColor: vars.fieldHover },
@@ -54,7 +50,7 @@ export const segmentedOption = style({
   display: "grid", placeItems: "center",
   height: "30px", padding: "0 12px", border: "0", borderRadius: "999px", background: "transparent", color: vars.muted,
   whiteSpace: "nowrap",
-  fontSize: vars.textUi, cursor: "pointer", transition: `color ${vars.dur} ${vars.easeOut}`,
+  fontSize: vars.textUi, cursor: "default", transition: `color ${vars.dur} ${vars.easeOut}`,
   selectors: {
     "&:hover:not([data-state=\"on\"]):not(:disabled)": { color: vars.text },
     "&[data-state=\"on\"]": { color: vars.text, fontWeight: "500" },
@@ -69,7 +65,7 @@ export const segmentedLabel = style({ gridArea: "1 / 1" });
 export const segmentedSizer = style({ gridArea: "1 / 1", fontWeight: "500", visibility: "hidden" });
 export const switch_ = style({
   position: "relative", flex: "none", width: "36px", height: "22px", padding: "0", border: "0", borderRadius: "999px",
-  background: vars.lineStrong, cursor: "pointer", transition: `background ${vars.dur} ${vars.easeOut}`,
+  background: vars.lineStrong, cursor: "default", transition: `background ${vars.dur} ${vars.easeOut}`,
   selectors: {
     "&[data-state=\"checked\"]": { background: vars.accent },
     "&:disabled": { opacity: ".5", cursor: "default" },
@@ -90,8 +86,8 @@ export const switchThumbSmall = style({
   selectors: { "&[data-state=\"checked\"]": { transform: "translateX(12px)" } },
 });
 /** Its switch beside the first line of the words, however many lines they take (22px, the switch's height). */
-export const switchRow = style({ display: "flex", alignItems: "flex-start", gap: "16px" });
-export const switchRowText = style({ flex: "1", display: "grid", gap: "2px", fontSize: vars.textUi, lineHeight: "22px", cursor: "pointer" });
+export const switchRow = style({ display: "flex", alignItems: "flex-start", gap: "16px", flexShrink: 0 });
+export const switchRowText = style({ flex: "1", minWidth: "0", display: "grid", gap: "2px", fontSize: vars.textUi, lineHeight: "22px", cursor: "default" });
 /** Its switch as tall as the title's line, so it is centred on that line however many the description takes. */
 export const switchRowBox = style({ flex: "none", height: "22px", display: "flex", alignItems: "center", gap: "8px" });
 /** A line among a panel's lines (an admin's detail): on their ground, as tall as one, 8 between. */
@@ -105,14 +101,14 @@ export const search = style({ position: "relative", minWidth: "0", display: "fle
 export const searchClear = style({
   position: "absolute", right: "6px", top: "50%", transform: "translateY(-50%)", width: "24px", height: "24px",
   display: "grid", placeItems: "center", padding: "0", border: "0", borderRadius: "999px", background: "none",
-  color: vars.subtle, cursor: "pointer", cornerShape: "round", transition: `background ${vars.dur} ${vars.easeOut}`,
+  color: vars.subtle, cursor: "default", cornerShape: "round", transition: `background ${vars.dur} ${vars.easeOut}`,
   selectors: { "&:hover": { background: vars.hover, color: vars.text } },
 });
 /** Pills to narrow a list by: one row, wrapping where it is narrow. */
 export const filterPills = style({ display: "flex", gap: "4px", flexWrap: "wrap" });
 export const filterPill = style({
   height: "28px", padding: "0 10px", border: "0", borderRadius: "999px", background: "none", color: vars.muted,
-  fontSize: vars.textUi, display: "inline-flex", alignItems: "center", gap: "6px", cursor: "pointer", cornerShape: "round",
+  fontSize: vars.textUi, display: "inline-flex", alignItems: "center", gap: "6px", cursor: "default", cornerShape: "round",
   transition: `background ${vars.dur} ${vars.easeOut}`,
   selectors: {
     "&:hover": { background: vars.hover },
@@ -169,16 +165,6 @@ export const avatar = style({
   cornerShape: vars.cornerShape,
 });
 export const tooltip = style({});
-/** A tip's keys, after what it says: quieter. */
-export const tipKeys = style({ marginLeft: "8px", opacity: ".6" });
-/** Keys (parts.tsx Keys): each a cap, a shade of the text on whatever it stands, its foot a little deeper as a key's. */
-export const keys = style({ display: "inline-flex", alignItems: "center", gap: "3px", flex: "none" });
-export const cap = style({
-  display: "inline-grid", placeItems: "center", minWidth: "20px", height: "20px", padding: "0 5px", boxSizing: "border-box",
-  borderRadius: "4px", background: `color-mix(in srgb, ${vars.text} 6%, transparent)`,
-  boxShadow: `inset 0 -1px 0 color-mix(in srgb, ${vars.text} 12%, transparent)`, cornerShape: vars.cornerShape,
-  fontFamily: "inherit", fontSize: vars.textCaption, fontWeight: "500", lineHeight: "1", color: vars.muted, whiteSpace: "nowrap",
-});
 export const command = style({
   display: "flex", alignItems: "center", gap: "8px", padding: "6px 6px 6px 14px", borderRadius: vars.rField,
   background: vars.paper, cornerShape: vars.cornerShape,
@@ -263,8 +249,6 @@ export const edgeTip = style({
   selectors: { "&[data-edge=\"left\"]": { translate: "-100% 0" } },
 });
 globalStyle(`${edgeTip} > *`, { transform: "translateY(-50%)" });
-globalStyle(`${empty} h2`, { margin: "10px 0 0", fontSize: vars.textTitle, color: vars.text });
-globalStyle(`${empty} p`, { margin: "0", maxWidth: "34em", fontSize: vars.textUi });
 globalStyle(`${switchRowText} ${note}`, { fontSize: vars.textMeta, lineHeight: "18px" });
 globalStyle(`${search} > svg`, { position: "absolute", left: "12px", top: "50%", transform: "translateY(-50%)", color: vars.subtle, pointerEvents: "none" });
 /** (`[type="search"]`: over the round field's own inset, controls.css.ts's `input.input`, whichever sheet comes last;
@@ -295,7 +279,7 @@ export const panelText = style({ paddingInline: TEXT_IN });
 export const panelButton = style({
   display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 4, height: PANEL_PILL, padding: "0 10px", border: 0,
   borderRadius: 999, background: "none", color: vars.text, font: "inherit",
-  fontSize: vars.textMeta, fontWeight: 500, lineHeight: `${PANEL_PILL}px`, textDecoration: "none", whiteSpace: "nowrap", cursor: "pointer", flex: "none",
+  fontSize: vars.textMeta, fontWeight: 500, lineHeight: `${PANEL_PILL}px`, textDecoration: "none", whiteSpace: "nowrap", cursor: "default", flex: "none",
   selectors: {
     "&:hover:not(:disabled)": { background: vars.hover },
     '&[data-tone="accent"]': { color: vars.accentText },

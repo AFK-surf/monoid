@@ -1,0 +1,239 @@
+// What another device did to the inbox (`inboxState`), told on a station's real stream (`apply_sse_batch`): read again
+// from the station (`GET /inbox-state`) and taken in, live, told again as the stream resumed and after `missed`; never
+// for another workspace; read again where a stream goes on from a cursor a run before kept, and owed while the carry
+// asked last has not settled, whatever an older one answers; and where such a stream waited its turn, read by the one in
+// front of the person that takes its place.
+
+import "base_codec"
+import "effect"
+import "store"
+import "wire"
+
+fn ss_events(core : ClientCore) -> StationEvents {
+  match core.station_events(OPS_WS + "/st1") {
+    Some(ev) => ev
+    None => panic("no events of st1")
+  }
+}
+
+fn ss_count(st : CarryStation, what : String) -> Int {
+  let mut n = 0
+  for s in st.seen {
+    if s == what { n += 1 }
+  }
+  n
+}
+
+fn ss_inbox(id : String, ws : String) -> wire::Event {
+  wire::Event::{ id: Some(id), name: "inboxState", data: "{\"workspace\":\"" + ws + "\"}" }
+}
+
+/// What the station keeps: another device's chat kept, a dismissal and a snooze.
+fn ss_there() -> String {
+  "{\"state\":{\"v\":1,\"dismissed\":{\"fail:x@1\":{\"at\":500}},\"snoozed\":{\"chat:" + OPS_WS +
+  "/st1/s9\":{\"until\":9999999999999,\"at\":500}},\"kept\":{\"chat:" + OPS_WS + "/st1/s1\":{\"at\":600,\"dots\":[[\"bbbbbbbbbbbbbbbb\",1,600]]}}}}"
+}
+
+/// The same after the other device cleared what it kept read.
+fn ss_cleared() -> String {
+  "{\"state\":{\"v\":1,\"dismissed\":{\"fail:x@1\":{\"at\":500}},\"snoozed\":{\"chat:" + OPS_WS +
+  "/st1/s9\":{\"until\":9999999999999,\"at\":500}},\"keptCtx\":{\"bbbbbbbbbbbbbbbb\":1}}}"
+}
+
+test "inbox_state_sse: inboxState told live is read from the station and taken in, workspaceMarks told, a clear elsewhere taken out" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let ev = ss_events(core)
+  let _ = core.take_device_touched()
+  let _ = ev.apply_sse_batch([ss_inbox("a1.5", OPS_WS)])
+  let _ = rt.run_ready()
+  bp_must(ss_count(st, "GET /inbox-state") == 1, "read as told: " + st.seen.join(" | "))
+  st.answer("GET /inbox-state", 200, ss_there())
+  let _ = rt.run_ready()
+  let shown = core.inbox_state_shown(OPS_WS)
+  bp_must(shown.kept.contains("chat:" + OPS_WS + "/st1/s1"), "the other device's kept chat taken in")
+  bp_must(shown.dismissed.contains("fail:x@1") && shown.snoozed.contains("chat:" + OPS_WS + "/st1/s9"), "its dismissal and snooze taken in")
+  bp_must(core.take_device_touched().contains("workspaceMarks"), "workspaceMarks told")
+  // (the other device cleared what it kept read: told again, taken out here)
+  let _ = ev.apply_sse_batch([ss_inbox("a1.6", OPS_WS)])
+  let _ = rt.run_ready()
+  bp_must(ss_count(st, "GET /inbox-state") == 2, "read again: " + st.seen.join(" | "))
+  st.answer("GET /inbox-state", 200, ss_cleared())
+  let _ = rt.run_ready()
+  bp_must(core.inbox_state_shown(OPS_WS).kept.length() == 0, "taken out as cleared there")
+  bp_must(core.take_device_touched().contains("workspaceMarks"), "workspaceMarks told of the clear")
+}
+
+test "inbox_state_sse: inboxState told again as the stream resumed is read all the same" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let ev = ss_events(core)
+  // (`stillfail-resumed: 1` with the head past this event: told again)
+  bp_must(store::cursor_up_to("a1.7", "a1.9"), "a cursor the head is past")
+  ev.woke.told_head = Some("a1.9")
+  let again : Array[Bool] = []
+  ev.set_on_memory_event(fn(n : String, d : base_codec::Json) -> Unit {
+    if n == "inboxState" { again.push(ev.event_told_again()) }
+    core.station_memory_told(OPS_WS + "/st1", n, d)
+  })
+  let _ = ev.apply_sse_batch([ss_inbox("a1.7", OPS_WS)])
+  let _ = rt.run_ready()
+  bp_must(again == [true], "handed on as told again: " + again.length().to_string())
+  bp_must(ss_count(st, "GET /inbox-state") == 1, "read though told again: " + st.seen.join(" | "))
+  st.answer("GET /inbox-state", 200, ss_there())
+  let _ = rt.run_ready()
+  bp_must(core.inbox_state_shown(OPS_WS).kept.contains("chat:" + OPS_WS + "/st1/s1"), "taken in")
+}
+
+test "inbox_state_sse: inboxState of another workspace reads nothing" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let ev = ss_events(core)
+  let _ = ev.apply_sse_batch([ss_inbox("a1.5", "ws-other")])
+  let _ = rt.run_ready()
+  bp_must(ss_count(st, "GET /inbox-state") == 0, "nothing read for another workspace: " + st.seen.join(" | "))
+  // (its own workspace's, on the same stream: read)
+  let _ = ev.apply_sse_batch([ss_inbox("a1.6", OPS_WS)])
+  let _ = rt.run_ready()
+  bp_must(ss_count(st, "GET /inbox-state") == 1, "read for its own workspace: " + st.seen.join(" | "))
+}
+
+test "inbox_state_sse: a stream that missed some reads the inbox again" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let ev = ss_events(core)
+  let _ = ev.apply_sse_batch([wire::Event::{ id: Some("a1.8"), name: "missed", data: "{}" }])
+  let _ = rt.run_ready()
+  bp_must(ss_count(st, "GET /inbox-state") == 1, "read after missed: " + st.seen.join(" | "))
+  st.answer("GET /inbox-state", 200, ss_there())
+  let _ = rt.run_ready()
+  bp_must(core.inbox_state_shown(OPS_WS).kept.contains("chat:" + OPS_WS + "/st1/s1"), "taken in")
+}
+
+/// The `n`th request (from 0) whose `METHOD path` is `what`, answered.
+fn ss_answer_nth(st : CarryStation, what : String, n : Int, status : Int, body : String) -> Unit {
+  let mut seen = 0
+  for i in 0..<st.held.length() {
+    let (w, k) = st.held[i]
+    if w == what {
+      if seen == n {
+        bp_must(!st.done[i], "answered once: " + what)
+        st.done[i] = true
+        k(effect::Exit::Succeeded(HttpReply::{ status, headers: [], body: body.to_bytes() }))
+        return
+      }
+      seen += 1
+    }
+  }
+  panic("no such request: " + what)
+}
+
+/// Every request still held answered `404` (none served), and what those answers asked, till none is held.
+fn ss_settle_all(rt : effect::Runtime, st : CarryStation) -> Unit {
+  let mut more = true
+  while more {
+    more = false
+    for i in 0..<st.held.length() {
+      if !st.done[i] {
+        st.done[i] = true
+        let (_, k) = st.held[i]
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"not found\"}".to_bytes() }))
+        more = true
+      }
+    }
+    let _ = rt.run_ready()
+  }
+}
+
+/// A core whose inbox st1 met and owes nothing, every request it asked answered.
+fn ss_met(rt : effect::Runtime, st : CarryStation) -> ClientCore {
+  let core = bp_core(rt, st)
+  core.inbox_carry(OPS_WS + "/st1")
+  let _ = rt.run_ready()
+  st.answer("GET /inbox-state", 200, "{\"state\":null}")
+  ss_settle_all(rt, st)
+  bp_must(!core.inbox_owed_to(OPS_WS + "/st1"), "met, owing nothing")
+  core
+}
+
+test "inbox_state_sse: a stream going on from a cursor kept a run before reads the inbox again, one gone on in this run not" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = ss_met(rt, st)
+  let at = OPS_WS + "/st1"
+  core.station_stream_opened(at, resumed=true)
+  let _ = rt.run_ready()
+  bp_must(ss_count(st, "GET /inbox-state") == 1, "gone on in this run: not read again: " + st.seen.join(" | "))
+  ss_settle_all(rt, st)
+  core.station_stream_opened(at, resumed=true, restored=true)
+  let _ = rt.run_ready()
+  bp_must(ss_count(st, "GET /inbox-state") == 2, "gone on from a kept cursor: read again: " + st.seen.join(" | "))
+  st.answer("GET /inbox-state", 200, ss_there())
+  let _ = rt.run_ready()
+  bp_must(core.inbox_state_shown(OPS_WS).kept.contains("chat:" + OPS_WS + "/st1/s1"), "taken in")
+}
+
+test "inbox_state_sse: a carry out is owed till the one asked last settles, an older answer clearing nothing" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = ss_met(rt, st)
+  let at = OPS_WS + "/st1"
+  let ev = ss_events(core)
+  let base = ss_count(st, "GET /inbox-state")
+  let _ = ev.apply_sse_batch([ss_inbox("a1.5", OPS_WS)])
+  let _ = rt.run_ready()
+  bp_must(ss_count(st, "GET /inbox-state") == base + 1, "read as told")
+  bp_must(core.inbox_owed_to(at), "owed while its read is out")
+  core.station_stream_opened(at, resumed=true)
+  let _ = rt.run_ready()
+  bp_must(ss_count(st, "GET /inbox-state") == base + 2, "a stream gone on reads it again: " + st.seen.join(" | "))
+  // (the later read fails, then the older answers: still owed)
+  ss_answer_nth(st, "GET /inbox-state", base + 1, 500, "{\"error\":\"busy\"}")
+  let _ = rt.run_ready()
+  ss_answer_nth(st, "GET /inbox-state", base, 200, ss_there())
+  let _ = rt.run_ready()
+  bp_must(core.inbox_owed_to(at), "an older answer clears nothing asked after it")
+  // (told again: read, answered, settled)
+  let _ = ev.apply_sse_batch([ss_inbox("a1.6", OPS_WS)])
+  let _ = rt.run_ready()
+  st.answer("GET /inbox-state", 200, ss_cleared())
+  let _ = rt.run_ready()
+  bp_must(!core.inbox_owed_to(at), "settled by the one asked last")
+  bp_must(core.inbox_state_shown(OPS_WS).kept.length() == 0, "its state the latest")
+}
+
+test "inbox_state_sse: a stream gone on from a kept cursor waiting its turn is read by one in front taking its place" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = ss_met(rt, st)
+  let at = OPS_WS + "/st1"
+  let base = ss_count(st, "GET /inbox-state")
+  // (every background place taken)
+  for k in ["x1", "x2", "x3"] {
+    bp_must(core.reconnect_bg_slots.take(k), "a place for " + k)
+  }
+  core.station_stream_opened(at, resumed=true, restored=true)
+  let _ = rt.run_ready()
+  bp_must(core.reconnect_bg_queued.contains(at), "waits its turn")
+  bp_must(ss_count(st, "GET /inbox-state") == base, "not read while it waits: " + st.seen.join(" | "))
+  bp_must(core.inbox_owed_to(at), "owed while it waits")
+  // (its chat shown: the stream opening again goes at once, the kept cursor's read with it)
+  let _ = core.focus_window_said(base_codec::json_obj([
+    ("window", base_codec::json_int(1)),
+    ("visible", base_codec::json_bool(true)),
+    ("chat", base_codec::json_obj([("station", base_codec::json_str(at)), ("thread", base_codec::json_int(1))])),
+  ]))
+  bp_must(core.focus_shows_station(at), "shown")
+  core.station_stream_opened(at, resumed=true)
+  let _ = rt.run_ready()
+  bp_must(ss_count(st, "GET /inbox-state") == base + 1, "read by the one in front: " + st.seen.join(" | "))
+  st.answer("GET /inbox-state", 200, ss_there())
+  let _ = rt.run_ready()
+  bp_must(core.inbox_state_shown(OPS_WS).kept.contains("chat:" + OPS_WS + "/st1/s1"), "taken in")
+  ss_settle_all(rt, st)
+  bp_must(!core.inbox_owed_to(at), "owes nothing once settled")
+}

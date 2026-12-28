@@ -1,0 +1,45 @@
+// Overrides belong to one exact parent array. A write by any other writer retires them.
+import "sql"
+
+pub fn has_chat_opened_delta(db : sql::Sql) -> Bool {
+  db.verified_tables.contains("chat_opened_delta")
+}
+
+fn chat_opened_delta_defs() -> Array[(String, String)] {
+  [
+    ("chat_opened_delta", "CREATE TABLE chat_opened_delta (station TEXT NOT NULL, id TEXT NOT NULL, archived INTEGER NOT NULL, ord INTEGER NOT NULL, item TEXT NOT NULL CHECK(length(CAST(item AS BLOB)) <= 512), PRIMARY KEY (station, id, archived, ord)) WITHOUT ROWID"),
+    ("chat_drop_opened_delta", "CREATE TRIGGER chat_drop_opened_delta AFTER DELETE ON chat BEGIN DELETE FROM chat_opened_delta WHERE station = old.station AND id = old.id AND archived = old.archived; END"),
+    ("chat_opened_delta_del", "CREATE TRIGGER chat_opened_delta_del AFTER DELETE ON chat_opened BEGIN DELETE FROM chat_opened_delta WHERE station = old.station AND id = old.id AND archived = old.archived; END"),
+    ("chat_opened_delta_ins", "CREATE TRIGGER chat_opened_delta_ins AFTER INSERT ON chat_opened BEGIN DELETE FROM chat_opened_delta WHERE station = new.station AND id = new.id AND archived = new.archived; END"),
+    ("chat_opened_delta_upd", "CREATE TRIGGER chat_opened_delta_upd AFTER UPDATE OF json ON chat_opened BEGIN DELETE FROM chat_opened_delta WHERE station = new.station AND id = new.id AND archived = new.archived; END"),
+  ]
+}
+
+fn verify_chat_opened_delta(db : sql::Sql, defs : Map[String, String]) -> Unit {
+  for pair in chat_opened_delta_defs() {
+    if defs.get(pair.0) != Some(pair.1) { return }
+  }
+  db.verified_tables.set("chat_opened_delta", true)
+}
+
+fn chat_opened_delta_install(names : Map[String, Bool], defs : Map[String, String]) -> String {
+  let changes : Array[String] = []
+  for pair in chat_opened_delta_defs() {
+    if defs.get(pair.0) == Some(pair.1) { continue }
+    if names.contains(pair.0) {
+      if pair.0 == "chat_opened_delta" { return "" }
+      changes.push("DROP TRIGGER " + pair.0 + ";")
+    }
+    changes.push(pair.1 + ";")
+  }
+  if changes.length() > 0 && names.contains("chat_opened_delta") {
+    changes.push("DELETE FROM chat_opened_delta;")
+  }
+  changes.join(" ")
+}
+
+pub let CHAT_OPENED_DELTA_PUT : String = sql_guarded_upsert("chat_opened_delta", ["station", "id", "archived", "ord"], ["item"])
+
+pub let CHAT_OPENED_DELTA_PUT2 : String = "INSERT INTO chat_opened_delta (station, id, archived, ord, item) VALUES (?1,?2,?3,?4,?5),(?1,?2,?3,?6,?7) ON CONFLICT(station, id, archived, ord) DO UPDATE SET item = excluded.item WHERE chat_opened_delta.item IS NOT excluded.item"
+
+pub let CHAT_OPENED_DELTA_BATCH : String = "INSERT INTO chat_opened_delta (station, id, archived, ord, item) SELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]') FROM json_each(?4) AS j WHERE true ON CONFLICT(station, id, archived, ord) DO UPDATE SET item = excluded.item WHERE chat_opened_delta.item IS NOT excluded.item"

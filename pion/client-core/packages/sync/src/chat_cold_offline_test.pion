@@ -1,0 +1,39 @@
+// Cold-opened existing chat deep links answered through `answer_chat_topic`: when offline with
+// no cached `thread` or `chat` row, `title` is not "新对话", `pending` is false, `offline` is true,
+// `link.cause` reflects `unreached` vs `network`, and `offlineNote` does not falsely claim cached
+// history is being displayed.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "protocol"
+import "views"
+
+test "cold offline existing chat deep link reports unreachable state without fake cached-content copy" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let (core, _) = th_core(rt, sim_db)
+  let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str("ws-h/st2")), ("session", base_codec::json_str("sess-cold-existing"))] }
+  let host = th_host(core, rt, "ws-h/st2")
+  let want_title = i18n::tr("zh", "core-views.chat.unavailable")
+
+  // Station unreachable while device is online.
+  core.note_station_link("ws-h/st2", ConnectionState::Reconnecting(2000))
+  let unreached = th_text(core.answer_chat_topic(1L, topic, host))
+  th_must(unreached.contains("\"title\":\"" + want_title + "\""), "title must be unavailable: " + unreached)
+  th_must(!unreached.contains("\"title\":\"" + views::chat_untitled("zh") + "\""), "title must not be new-chat: " + unreached)
+  th_must(unreached.contains("\"offline\":true") && unreached.contains("\"pending\":false"), "offline=true pending=false: " + unreached)
+  th_must(unreached.contains("\"cause\":\"unreached\""), "cause=unreached: " + unreached)
+  th_must(!unreached.contains("之前读取的内容"), "offlineNote must not claim previously loaded content when uncached: " + unreached)
+  th_must(unreached.contains("暂无法加载此对话历史"), "offlineNote must say history could not be loaded: " + unreached)
+
+  // Device itself offline (`link.cause == "network"`).
+  core.status_socket_down("network gone", rt.now() + 1000L)
+  let network = th_text(core.answer_chat_topic(2L, topic, host))
+  th_must(network.contains("\"title\":\"" + want_title + "\""), "network title must be unavailable: " + network)
+  th_must(!network.contains("\"title\":\"" + views::chat_untitled("zh") + "\""), "network title must not be new-chat: " + network)
+  th_must(network.contains("\"offline\":true") && network.contains("\"pending\":false"), "network offline=true pending=false: " + network)
+  th_must(network.contains("\"cause\":\"network\""), "cause=network: " + network)
+  th_must(!network.contains("之前读取的内容"), "network offlineNote must not claim previously loaded content when uncached: " + network)
+  th_must(network.contains("暂无法加载此对话历史"), "network offlineNote must say history could not be loaded: " + network)
+}

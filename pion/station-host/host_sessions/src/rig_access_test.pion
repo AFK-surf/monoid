@@ -1,0 +1,106 @@
+// station_list says of each task-only station whether this chat may use it now, or how it asks.
+import "base_codec"
+import "host_devices"
+import "host_mesh"
+import "host_runtime"
+import "station_jobs"
+import "station_sys"
+
+fn rat_j(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(j) => j; Err(_) => panic("bad json: " + text) }
+}
+
+test "station_list says open and thisChat of task-only stations alone" {
+  let listed = rat_j(
+    "{\"stations\":[{\"id\":\"s1\",\"name\":\"Laptop\"}," +
+    "{\"id\":\"r1\",\"name\":\"build-box\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\"}," +
+    "{\"id\":\"r2\",\"name\":\"gpu\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\"}," +
+    "{\"id\":\"r3\",\"name\":\"mini\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\"}," +
+    "{\"id\":\"r4\",\"name\":\"new\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\",\"waiting\":true}," +
+    "{\"id\":\"r5\",\"name\":\"pool\",\"mode\":\"tasks\",\"owner\":\"u1\",\"managed\":\"org\"}," +
+    "{\"id\":\"r6\",\"name\":\"away\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\"}," +
+    "{\"id\":\"r7\",\"name\":\"quiet\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\",\"unanswered\":\"could not be reached\"}]}",
+  )
+  debug_assert(has_rig_row(listed) && access_rig_ids(listed).join(",") == "r1,r2,r3,r6,r7", "asked of the rigs a grant is for")
+  say_rig_access(listed, rat_j("{\"r1\":{\"open\":true},\"r2\":{\"open\":false,\"grant\":\"granted to this chat (for 2 h)\"},\"r3\":{\"open\":false},\"r7\":{\"open\":true}}"))
+  let rows = access_rows(listed)
+  let this_chat = fn(i : Int) -> String { field(rows[i], "thisChat") }
+  debug_assert(this_chat(0) == "" && prop(rows[0], "open") is Null, "a whole station says nothing of it")
+  debug_assert(this_chat(1).starts_with("open to every chat") && prop(rows[1], "open") is Bool(true), this_chat(1))
+  debug_assert(this_chat(2) == "granted to this chat (for 2 h)" && prop(rows[2], "open") is Bool(false), this_chat(2))
+  debug_assert(this_chat(3) == "no grant: ask with station_use {station: \"mini\", reason}; its card goes to lin@example.com", this_chat(3))
+  debug_assert(this_chat(4).contains("security code") && prop(rows[4], "open") is Null, this_chat(4))
+  debug_assert(this_chat(5).starts_with("open to every chat") && prop(rows[5], "open") is Bool(true), this_chat(5))
+  debug_assert(this_chat(6).contains("does not say now") && prop(rows[6], "open") is Null, this_chat(6))
+  debug_assert(this_chat(7).contains("does not say now") && prop(rows[7], "open") is Null, "what one said before it went quiet is no word of now: " + this_chat(7))
+}
+
+test "station_list of one named station says it too" {
+  let one = rat_j("{\"id\":\"r1\",\"name\":\"build-box\",\"mode\":\"tasks\",\"owner\":\"u1\"}")
+  debug_assert(has_rig_row(one) && access_rig_ids(one).join(",") == "r1", "one")
+  say_rig_access(one, rat_j("{\"r1\":{\"open\":true}}"))
+  debug_assert(field(one, "thisChat").contains("use it as a station, by its name"), field(one, "thisChat"))
+  debug_assert(!has_rig_row(rat_j("{\"id\":\"s1\",\"name\":\"Laptop\"}")), "a whole station")
+}
+
+test "station_list that could not read a chat's access says so, never that it has none" {
+  let one = rat_j("{\"id\":\"r1\",\"name\":\"build-box\",\"mode\":\"tasks\",\"owner\":\"u1\"}")
+  say_rig_access(one, base_codec::json_null())
+  debug_assert(field(one, "thisChat") == "not read this time: list it again" && prop(one, "open") is Null, field(one, "thisChat"))
+}
+
+// What the list says of rig-1's access, or station_use of it, on a thread of its own, the plane here answering what it asks
+// as the mesh would: a rig is asked only by an asker that says it may be one (peer_admit.pion `resolve_ask_target`), and
+// `said` (none: away) is its answer. With how often the rig was asked.
+fn rat_with_rig(s : Scope, svc : host_devices::DevicesService, plane : host_mesh::PlaneInbox, said : Option[String], list : Bool) -> (String, Int) {
+  let done : Channel[String] = Channel::new(1)
+  spawn(s, fn() -> Unit {
+    let stop = host_runtime::CancelToken::new()
+    let _ = done.send(if list {
+      base_codec::json_stringify(rig_access_now(plane, svc, stop, "ws-w1", "sess-a", ["rig-1"], []))
+    } else {
+      open_rig_words(plane, svc, stop, "ws-w1", "sess-a", "rig-1", "build-box").unwrap_or("card")
+    })
+  })
+  let mut asked = 0
+  while true {
+    match done.try_recv() { Ok(Some(out)) => return (out, asked); _ => () }
+    match plane.recv_next(20L) {
+      Ok(Some(host_mesh::PlaneMessage::Ask(ws, peer, request, _, allow_rig, reply))) => {
+        debug_assert(ws == Some("ws-w1") && peer == "rig-1" && request.contains("rig.describe"), request)
+        asked += 1
+        if !allow_rig { reply.tell(Err("station has no current admitted peer")) } else {
+          match said { Some(text) => reply.tell(Ok(host_mesh::PeerAnswer::of(rat_j(text), None))); None => reply.tell_unreached("the other station could not be reached") }
+        }
+      }
+      _ => ()
+    }
+  }
+  ("", asked)
+}
+
+test "whether a rig takes every chat is asked of it: anew for station_use, and for the list where it is not known" (w : World) {
+  station_sys::set_world(w)
+  let root = rsd_tmp("rig-access")
+  let db_path = root + "/stillfail.db"
+  ucp_open(db_path).close()
+  let open = Some("{\"boot\":\"b1\",\"rev\":1,\"rig\":{\"open\":true,\"grants\":[],\"devices\":[]}}")
+  let closed = Some("{\"boot\":\"b1\",\"rev\":2,\"rig\":{\"open\":false,\"grants\":[],\"devices\":[]}}")
+  scope(w, fn(s : Scope) -> Unit {
+    let stop = host_runtime::CancelToken::new()
+    let svc = match host_devices::DevicesService::start(w, s, host_devices::DevicesConfig::{ db_path: db_path, home_workspace: "ws-w1", self_pid: 0 }, stop) { Ok(v) => v; Err(e) => panic(e) }
+    let plane = host_mesh::PlaneInbox::new()
+    let first = rat_with_rig(s, svc, plane, open, true)
+    debug_assert(first == ("{\"rig-1\":{\"open\":true}}", 1), "one never heard from is asked: " + first.0)
+    let known = rat_with_rig(s, svc, plane, None, true)
+    debug_assert(known == ("{\"rig-1\":{\"open\":true}}", 0), "one heard from is not asked again: " + known.0)
+    let used = rat_with_rig(s, svc, plane, open, false)
+    debug_assert(used.0.contains("takes every chat of this workspace with no grant") && used.1 == 1, used.0)
+    debug_assert(rat_with_rig(s, svc, plane, None, false) == ("card", 1), "one away now is not vouched for by what it said")
+    debug_assert(rat_with_rig(s, svc, plane, closed, false) == ("card", 1), "one whose owner turned it off since")
+    let after = rat_with_rig(s, svc, plane, None, true)
+    debug_assert(after == ("{\"rig-1\":{\"open\":false}}", 0), "and the list knows it then: " + after.0)
+    svc.stop()
+  })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

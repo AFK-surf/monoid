@@ -1,0 +1,989 @@
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "js_json"
+import "jscase"
+import "reader_data"
+import "readops_chats"
+import "readops_core"
+import "sql_db"
+
+fn viewer_sees_ws(ws : base_codec::Json, viewer : base_codec::Json) -> Bool {
+  match ws {
+    base_codec::Json::Str(w) => {
+      match builders_core::json_get_last(viewer, "workspace") {
+        Some(base_codec::Json::Str(vw)) => w == vw
+        _ => false
+      }
+    }
+    _ => {
+      match builders_core::json_get_last(viewer, "home") {
+        Some(base_codec::Json::Bool(false)) => false
+        _ => true
+      }
+    }
+  }
+}
+
+fn ServeRunner::unseen(
+  self : ServeRunner,
+  route : String,
+  viewer : base_codec::Json,
+  write : Bool,
+  words : base_codec::Json,
+) -> Result[Option[(Int, String)], String] {
+  let msg = match self.elsewhere(route, viewer) {
+    Ok(Some(m)) => m
+    Ok(None) => return Ok(None)
+    Err(e) => return Err(e)
+  }
+  if write {
+    match self.went(route, viewer) {
+      Ok(Some(moved)) => {
+        let said = match builders_core::json_get_last(words, "movedThere") {
+          Some(base_codec::Json::Str(w)) => w
+          _ => ""
+        }
+        let body = sql_db::stringify_json(
+          base_codec::json_obj([
+            ("error", base_codec::json_str(said)),
+            ("moved", moved),
+          ]),
+        )
+        return Ok(Some((409, body)))
+      }
+      Ok(None) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(Some((404, not_here(msg))))
+}
+
+fn ServeRunner::went(
+  self : ServeRunner,
+  route : String,
+  viewer : base_codec::Json,
+) -> Result[Option[base_codec::Json], String] {
+  let parts = split_ascii(route, 47)
+  if parts.length() < 5 || parts[1] != "admin" || parts[2] != "api" {
+    return Ok(None)
+  }
+  let id = segment(parts[4])
+  let db = match self.reader.db_now() {
+    Ok(d) => d
+    Err(e) => return Err(readops_core::read_error_message(e))
+  }
+  let keys : Array[base_codec::Json] = if parts[3] == "sessions" {
+    [base_codec::json_str(id)]
+  } else if parts[3] == "threads" {
+    if signed_digits(id) && host_shim::abs_double(signed_number(id)) <= SAFE_INT_MAX {
+      let rows = match db.all(
+        "SELECT session FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid",
+        [sql_db::double_to_json(signed_number(id))],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(e.message)
+      }
+      let out : Array[base_codec::Json] = []
+      for i in 0..<rows.length() {
+        out.push(sql_db::row_val(rows[i], "session"))
+      }
+      out
+    } else {
+      []
+    }
+  } else {
+    []
+  }
+  for i in 0..<keys.length() {
+    let key = keys[i]
+    let rows = match db.all(
+      "SELECT h.station AS station, h.ws AS hws, h.thread AS thread, h.there AS there, s.ws AS ws FROM handed_over h JOIN sessions s ON s.key = h.session WHERE h.session = ?",
+      [key],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+    if rows.length() == 0 {
+      continue
+    }
+    let r = rows[0]
+    match sql_db::row_val(r, "ws") {
+      base_codec::Json::Str(ws) => {
+        if !(ws).starts_with("handed:") {
+          continue
+        }
+      }
+      _ => continue
+    }
+    if !viewer_sees_ws(sql_db::row_val(r, "hws"), viewer) {
+      continue
+    }
+    return Ok(
+      Some(
+        base_codec::json_obj([
+          ("session", key),
+          ("station", sql_db::row_val(r, "station")),
+          ("thread", sql_db::row_val(r, "thread")),
+          ("there", sql_db::row_val(r, "there")),
+        ]),
+      ),
+    )
+  }
+  Ok(None)
+}
+
+fn ServeRunner::elsewhere(
+  self : ServeRunner,
+  route : String,
+  viewer : base_codec::Json,
+) -> Result[Option[String], String] {
+  let parts = split_ascii(route, 47)
+  if parts.length() < 5 || parts[1] != "admin" || parts[2] != "api" {
+    return Ok(None)
+  }
+  let id = segment(parts[4])
+  let db = match self.reader.db_now() {
+    Ok(d) => d
+    Err(e) => return Err(readops_core::read_error_message(e))
+  }
+  if parts[3] == "sessions" {
+    let rows = match db.all("SELECT ws FROM sessions WHERE key = ?", [base_codec::json_str(id)]) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+    if rows.length() > 0 && !viewer_sees_ws(sql_db::row_val(rows[0], "ws"), viewer) {
+      return Ok(Some("unknown session " + id))
+    }
+    return Ok(None)
+  }
+  if parts[3] == "threads" {
+    if !signed_digits(id) {
+      return Ok(None)
+    }
+    let n = signed_number(id)
+    if host_shim::abs_double(n) > SAFE_INT_MAX {
+      return Ok(None)
+    }
+    let n_j = sql_db::double_to_json(n)
+    let found = match db.all("SELECT 1 AS x FROM threads WHERE id = ?", [n_j]) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+    if found.length() == 0 {
+      return Ok(None)
+    }
+    let members = match db.all(
+      "SELECT s.ws AS ws FROM thread_sessions t LEFT JOIN sessions s ON s.key = t.session WHERE t.thread = ?",
+      [n_j],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+    let seen = if members.length() == 0 {
+      viewer_sees_ws(base_codec::json_null(), viewer)
+    } else {
+      let mut any_seen = false
+      for i in 0..<members.length() {
+        if viewer_sees_ws(sql_db::row_val(members[i], "ws"), viewer) {
+          any_seen = true
+          break
+        }
+      }
+      any_seen
+    }
+    if seen {
+      return Ok(None)
+    }
+    return Ok(Some("unknown thread " + id))
+  }
+  if parts[3] == "jobs" {
+    let jobs = match db.all("SELECT session_key FROM jobs WHERE id = ?", [base_codec::json_str(id)]) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+    if jobs.length() == 0 {
+      return Ok(None)
+    }
+    let srows = match db.all("SELECT ws FROM sessions WHERE key = ?", [sql_db::row_val(jobs[0], "session_key")]) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+    let ws = if srows.length() > 0 { sql_db::row_val(srows[0], "ws") } else { base_codec::json_null() }
+    if viewer_sees_ws(ws, viewer) {
+      return Ok(None)
+    }
+    return Ok(Some("no job " + id))
+  }
+  Ok(None)
+}
+
+// ── Local Read Path (`serve.mbt:528-599`) ──
+
+fn has_chat_scope_param(pairs : Array[(String, String)]) -> Bool {
+  for i in 0..<pairs.length() {
+    let k = pairs[i].0
+    if k == "session" || k == "thread" {
+      return true
+    }
+  }
+  false
+}
+
+fn ServeRunner::read_path(
+  self : ServeRunner,
+  who : Member,
+  lang : String,
+  words : base_codec::Json,
+  path : String,
+  posted : Option[(Bytes, Array[String])],
+  req_headers : base_codec::Json = base_codec::json_null(),
+  runtimes : Array[String] = [],
+  allow_get_etag : Bool = true,
+) -> Result[Done, String] {
+  let (route, query) = split_query(path)
+  let pairs = query_pairs(query)
+  match self.unseen(route, who.viewer, false, words) {
+    Ok(Some((status, said))) => return Ok(Done::Text(status, said))
+    Ok(None) => ()
+    Err(e) => return Err(e)
+  }
+  let slim = header_ci(req_headers, "stillfail-shared-slim") == Some("1")
+  let routed = match posted {
+    Some((body, runtimes)) => changed_read(route, pairs, who.viewer, lang, body, runtimes, slim~)
+    None => route_read(route, pairs, who.viewer, lang, slim~)
+  }
+  let (op, args_raw) = match routed {
+    Route::Read(op, args) => (op, args)
+    Route::Missing(m) => return Ok(Done::Text(404, gone_json(m)))
+    Route::Refuse(status, m) => return Ok(Done::Text(status, generic_json(status, m)))
+    Route::Not => return Ok(Done::Give)
+  }
+  match args_raw {
+    base_codec::Json::Obj(_) => ()
+    _ => return Ok(Done::Give)
+  }
+  let now_j = sql_db::int64_to_json(self.now())
+  let args = if op == "changed" {
+    match builders_core::json_get_last(args_raw, "args") {
+      Some(base_codec::Json::Obj(inner)) => {
+        let updated_inner = obj_set_field(base_codec::Json::Obj(inner), "now", now_j)
+        obj_set_field(args_raw, "args", updated_inner)
+      }
+      _ => return Ok(Done::Give)
+    }
+  } else if op != "timeline" {
+    obj_set_field(args_raw, "now", now_j)
+  } else {
+    args_raw
+  }
+  let ask = build_read_path_ask(op, args, lang, self.names, self.name_order, self.client_keys, self.client_key_order)
+  let signals = readops_core::ReadSignals::new()
+  let begun = host_shim::now_ms()
+  let (us0, cpu0) = (clock_monotonic_us(), sql_db::thread_cpu_ns())
+  let read = self.reader.read_text(op, ask, signals)
+  let took = clock_monotonic_us() - us0
+  let waited = if self.ready_at >= 0L && begun > self.ready_at { begun - self.ready_at } else { 0L }
+  if took + waited * 1000L >= reader_data::READ_SLOW_US {
+    let sql = match self.reader.reading { Some(db) => db.turn_line(took); None => "" }
+    match slow_read(op, took, (sql_db::thread_cpu_ns() - cpu0) / 1000000L, self.ready_at, begun, sql) {
+      Some(slow) => self.say(base_codec::json_obj([("slow", slow)]))
+      None => ()
+    }
+  }
+  match read {
+    Ok(text) => {
+      if posted.is_none() && route == "/admin/api/chats" && !has_chat_scope_param(pairs) && !param_is(pairs, "archived", "1") {
+        let inm = match req_headers {
+          base_codec::Json::Obj(_) => header_ci(req_headers, "if-none-match")
+          _ => None
+        }
+        if param_is(pairs, "marks", "1") && param_is(pairs, "own", "1") {
+          let tag = readops_core::s1a_etag("marks", who.viewer, lang, text)
+          if readops_core::if_none_match_hit(inm, tag) {
+            return Ok(Done::Tagged(304, tag, ""))
+          }
+          return Ok(Done::Tagged(200, tag, text))
+        }
+        if param_is(pairs, "shared", "1") {
+          let rt_csv = readops_core::sorted_runtimes_csv(runtimes)
+          let tag = readops_core::s1a_etag("shared", who.viewer, readops_core::shared_scope(lang, rt_csv, slim), text)
+          if readops_core::if_none_match_hit(inm, tag) {
+            return Ok(Done::Tagged(304, tag, ""))
+          }
+          if param_is(pairs, "check", "1") {
+            return Ok(Done::Tagged(200, tag, "{\"changed\":true}"))
+          }
+          return Ok(Done::Tagged(200, tag, text))
+        }
+      }
+      if posted.is_some() && route == "/admin/api/changed/shared" {
+        match signals.shared_etag {
+          Some(tag) => return Ok(Done::Tagged(200, tag, text))
+          None => ()
+        }
+      }
+      if posted.is_none() && allow_get_etag {
+        let canonical = readops_core::canonical_s1a_path(path)
+        let clean_route = readops_core::canonical_s1a_path(route)
+        if canonical.length() > 0 && clean_route != "/events" {
+          let inm = match req_headers {
+            base_codec::Json::Obj(_) => header_ci(req_headers, "if-none-match")
+            _ => None
+          }
+          let req_lang = match req_headers {
+            base_codec::Json::Obj(_) => readops_core::normalize_s1a_lang(header_ci(req_headers, "stillfail-lang"))
+            _ => readops_core::normalize_s1a_lang(Some(lang))
+          }
+          let tag = readops_core::s1a_get_etag(who.viewer, canonical, req_lang, text)
+          if readops_core::if_none_match_hit(inm, tag) {
+            return Ok(Done::Tagged(304, tag, ""))
+          }
+          return Ok(Done::Tagged(200, tag, text))
+        }
+      }
+      Ok(Done::Text(200, text))
+    }
+    // (a refusal whose words a pending read gives, coded or not, is Node's to answer: `Done::Give`)
+    Err(e) => {
+      let m = readops_core::read_error_message(e)
+      match read_refusal(e) {
+        Some((status, j)) => if read_pending(self.set, m) {
+          Ok(Done::Give)
+        } else {
+          Ok(Done::Text(status, sql_db::stringify_json(j)))
+        }
+        None => Err(m)
+      }
+    }
+  }
+}
+
+/// Whether a read refused with `m` waits on something Node has yet to build (`set.pending`'s prefixes, Node
+/// `READS_PENDING`; none said: every refusal).
+fn read_pending(set : base_codec::Json, m : String) -> Bool {
+  match builders_core::json_get_last(set, "pending") {
+    Some(base_codec::Json::Arr(all)) => {
+      for i in 0..<all.length() {
+        match all[i] {
+          base_codec::Json::Str(p) => if m.starts_with(p) {
+            return true
+          }
+          _ => ()
+        }
+      }
+      false
+    }
+    _ => true
+  }
+}
+
+// ── Person's Message (`POST /threads/:id/messages`) (`serve.mbt:1426-1733`) ──
+
+fn ServeRunner::pending_card(
+  self : ServeRunner,
+  db : sql_db::Db,
+  thread : base_codec::Json,
+) -> Result[PendingCard, String] {
+  let _ = self
+  let scopes = match db.all("SELECT phase FROM card_post_scopes WHERE thread = ?", [thread]) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  let ready_phase = if scopes.length() > 0 {
+    match sql_db::row_val(scopes[0], "phase") {
+      base_codec::Json::Num(p, _) => p == 2.0
+      _ => false
+    }
+  } else {
+    false
+  }
+  if !ready_phase {
+    return Ok(PendingCard::NotReady)
+  }
+  let posts = match db.all("SELECT n FROM card_posts WHERE thread=? ORDER BY n DESC LIMIT 1", [thread]) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  if posts.length() == 0 {
+    return Ok(PendingCard::Ready(None))
+  }
+  let n_val = sql_db::row_val(posts[0], "n")
+  match n_val {
+    base_codec::Json::Num(_, _) => ()
+    _ => return Ok(PendingCard::Ready(None))
+  }
+  let answered = match db.all(
+    "SELECT 1 AS x FROM entries WHERE thread = ? AND kind = 'message' AND author_kind = 'person' AND n > ? LIMIT 1",
+    [thread, n_val],
+  ) {
+    Ok(rs) => rs.length() > 0
+    Err(e) => return Err(e.message)
+  }
+  let closed = match db.all("SELECT 1 AS x FROM closed_cards WHERE thread = ? AND n = ?", [thread, n_val]) {
+    Ok(rs) => rs.length() > 0
+    Err(e) => return Err(e.message)
+  }
+  if answered || closed {
+    return Ok(PendingCard::Ready(None))
+  }
+  let erows = match db.all(
+    "SELECT ts, card, options FROM entries WHERE thread = ? AND n = ? AND kind = 'message'",
+    [thread, n_val],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  if erows.length() == 0 {
+    return Ok(PendingCard::Ready(None))
+  }
+  let row = erows[0]
+  let parse_col_jv = fn(v : Option[base_codec::Json]) -> Option[js_json::JValue] {
+    match v {
+      Some(base_codec::Json::Str(t)) => {
+        match js_json::parse(t) {
+          Ok(jv) => Some(jv)
+          Err(_) => None
+        }
+      }
+      _ => None
+    }
+  }
+  let card_opt : Option[js_json::JValue] = match parse_col_jv(row.get("card")) {
+    Some(c) => Some(c)
+    None => {
+      match parse_col_jv(row.get("options")) {
+        Some(o) => Some(
+          js_json::JValue::Obj([
+            (js_json::utf16_units("type"), js_json::JValue::Str(js_json::utf16_units("options"))),
+            (js_json::utf16_units("options"), o),
+          ]),
+        )
+        None => None
+      }
+    }
+  }
+  let card = match card_opt {
+    Some(c) => c
+    None => return Ok(PendingCard::Ready(None))
+  }
+  let ts = match sql_db::row_val(row, "ts") {
+    base_codec::Json::Str(t) => t
+    _ => ""
+  }
+  Ok(PendingCard::Ready(Some((n_val, ts, card))))
+}
+
+fn ServeRunner::prepare_say(
+  self : ServeRunner,
+  who : Member,
+  raw : String,
+  headers : base_codec::Json,
+  body : Bytes,
+  words : base_codec::Json,
+  lang : String,
+) -> Result[SayPrep, String] {
+  let word = fn(k : String) -> String {
+    match builders_core::json_get_last(words, k) {
+      Some(base_codec::Json::Str(w)) => w
+      _ => ""
+    }
+  }
+  let viewer = who.viewer
+  if opt_is_json_str(builders_core::json_get_last(viewer, "role"), "viewer") {
+    return Ok(SayPrep::Immediate(403, error_coded_json("read-only members cannot change this station", readops_core::refusal_code("station.refused.readOnly"))))
+  }
+  let route = "/admin/api/threads/" + raw + "/messages"
+  match self.unseen(route, viewer, true, words) {
+    Ok(Some((status, said))) => return Ok(SayPrep::Immediate(status, said))
+    Ok(None) => ()
+    Err(e) => return Err(e)
+  }
+  let db = match self.reader.db_now() {
+    Ok(d) => d
+    Err(e) => return Err(readops_core::read_error_message(e))
+  }
+  let id = segment(raw)
+  if !signed_digits(id) || host_shim::abs_double(signed_number(id)) > SAFE_INT_MAX {
+    return Ok(SayPrep::Immediate(404, gone_json("unknown thread " + id)))
+  }
+  let thread = sql_db::double_to_json(signed_number(id))
+  let found = match db.all("SELECT surface, hidden_at, home FROM threads WHERE id = ?", [thread]) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  if found.length() == 0 {
+    return Ok(SayPrep::Immediate(404, gone_json("unknown thread " + id)))
+  }
+  let t = found[0]
+  if !is_json_str(sql_db::row_val(t, "surface"), "chat") {
+    return Ok(SayPrep::Immediate(400, worded_json(word("postOnlyStillfail"), "station.admin.postOnlyStillfail")))
+  }
+  if body.length() > 1000000 {
+    return Ok(SayPrep::Immediate(413, generic_json(413, "request too large")))
+  }
+  let body_str = host_shim::decode_utf8_lossy_bytes(body)
+  let input = if body.length() == 0 {
+    base_codec::json_obj([])
+  } else {
+    match parse_json_strict(body_str) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(m)) => base_codec::Json::Obj(m)
+      base_codec::JsonParseResult::Ok(_) => base_codec::json_obj([])
+      base_codec::JsonParseResult::Err(_) => return Ok(SayPrep::Immediate(400, generic_json(400, "invalid JSON")))
+    }
+  }
+  let is_listed = fn(k : String) -> Bool {
+    match builders_core::json_get_last(input, k) {
+      None => false
+      Some(base_codec::Json::Null) => false
+      Some(base_codec::Json::Arr(a)) => a.length() > 0
+      Some(_) => true
+    }
+  }
+  if is_listed("attachments") || is_listed("cc") {
+    return Ok(SayPrep::Fallback)
+  }
+  let js = if body.length() == 0 {
+    js_json::JValue::Obj([])
+  } else {
+    match js_json::parse(body_str) {
+      Ok(js_json::JValue::Obj(entries)) => js_json::JValue::Obj(entries)
+      _ => js_json::JValue::Obj([])
+    }
+  }
+  let said = match jval_get(js, "text") {
+    None => ""
+    Some(js_json::JValue::Null) => ""
+    Some(js_json::JValue::Str(u)) => jscase::trim(js_json::sanitize_str(u))
+    Some(v) => jscase::trim(js_json::stringify(v))
+  }
+  let given_quotes = jval_get(js, "quotes")
+  let quotes = match quotes_for_say(given_quotes, words, lang) {
+    Ok(qs) => qs
+    Err(_) => {
+      let msg = word("tooManyQuotes")
+      let fallback = if lang == "en" { "Too many quotes (at most 20)" } else { "引用数量过多（最多 20 条）" }
+      return Ok(SayPrep::Immediate(400, worded_json(if msg != "" { msg } else { fallback }, "station.admin.tooManyQuotes")))
+    }
+  }
+  if said == "" && quotes.length() == 0 {
+    return Ok(SayPrep::Immediate(400, worded_json(word("emptyMessage"), "station.admin.emptyMessage")))
+  }
+  let original : Array[js_json::JValue] = match given_quotes {
+    Some(js_json::JValue::Arr(all)) => all
+    _ => []
+  }
+  let mut named = false
+  for i in 0..<original.length() {
+    match original[i] {
+      js_json::JValue::Obj(_) => {
+        match jval_get(original[i], "ts") {
+          Some(js_json::JValue::Str(_)) => {
+            named = true
+            break
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  let mut answered : Option[base_codec::Json] = None
+  if named {
+    match self.pending_card(db, thread) {
+      Ok(PendingCard::Ready(Some((asked_n, at_ts, card)))) => {
+        let options : Array[js_json::JValue] = match jval_get(card, "options") {
+          Some(js_json::JValue::Arr(o)) => o
+          _ => []
+        }
+        let mut selected = false
+        for i in 0..<options.length() {
+          let o = options[i]
+          if is_jval_str(jval_get(o, "label"), said) && is_jval_str(jval_get(o, "action"), "close") {
+            selected = true
+            break
+          }
+        }
+        let mut quoted = false
+        for i in 0..<original.length() {
+          if is_jval_str(jval_get(original[i], "ts"), at_ts) {
+            quoted = true
+            break
+          }
+        }
+        if selected && quoted {
+          return Ok(SayPrep::Immediate(409, worded_json(word("updateClientForOption"), "station.admin.updateClientForOption")))
+        }
+        if quoted {
+          answered = Some(asked_n)
+        }
+      }
+      Ok(PendingCard::Ready(None)) => ()
+      Ok(PendingCard::NotReady) => return Ok(SayPrep::Fallback)
+      Err(e) => return Err(e)
+    }
+  }
+  let hidden_out = match sql_db::row_val(t, "hidden_at") {
+    base_codec::Json::Num(_, _) => true
+    _ => false
+  }
+  let archived_out = if hidden_out {
+    true
+  } else {
+    match db.all(
+      "SELECT 1 AS x FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ? AND s.archived_at IS NOT NULL LIMIT 1",
+      [thread],
+    ) {
+      Ok(rs) => rs.length() > 0
+      Err(e) => return Err(e.message)
+    }
+  }
+  if archived_out {
+    return Ok(SayPrep::Fallback)
+  }
+  let client = client_of(js)
+  let email = field_or_null(viewer, "email")
+  Ok(
+    SayPrep::NeedClaim(
+      SayPending::{
+        thread: thread,
+        home: sql_db::row_val(t, "home"),
+        viewer: viewer,
+        headers: headers,
+        lang: lang,
+        said: said,
+        quotes: quotes,
+        client: client,
+        answered: answered,
+        email: email,
+      },
+    ),
+  )
+}
+
+// The claim can wait for another request. Check the chat and its members again
+// under the write lock. A missing session must never get a delivery.
+fn enqueue_say(
+  tx : sql_db::Db,
+  pending : SayPending,
+  n : base_codec::Json,
+  at : base_codec::Json,
+  command : Bool,
+) -> Result[Array[base_codec::Json], String] {
+  let rows = match tx.all(
+    "SELECT m.left_at, s.key, s.ws, s.archived_by FROM threads t LEFT JOIN thread_sessions m ON m.thread = t.id LEFT JOIN sessions s ON s.key = m.session WHERE t.id = ? AND t.surface = 'chat' AND t.hidden_at IS NULL AND t.home IS ? ORDER BY m.joined_at, m.rowid",
+    [pending.thread, pending.home],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  if rows.length() == 0 {
+    return Err("chat changed; retry the write")
+  }
+  let targets : Array[base_codec::Json] = []
+  let mut visible = false
+  let delivered = if command { at } else { base_codec::json_null() }
+  for i in 0..<rows.length() {
+    let row = rows[i]
+    let key = sql_db::row_val(row, "key")
+    let ws = sql_db::row_val(row, "ws")
+    // As in elsewhere, one visible membership suffices. The empty chat belongs to the home workspace.
+    let seen = viewer_sees_ws(ws, pending.viewer)
+    if seen {
+      visible = true
+    }
+    if sql_db::is_json_null(key) || !sql_db::is_json_null(sql_db::row_val(row, "left_at")) ||
+    is_json_str(sql_db::row_val(row, "archived_by"), "manual") {
+      continue
+    }
+    if !seen {
+      return Err("chat changed; retry the write")
+    }
+    match tx.run_thread_entry_json(
+      "INSERT INTO deliveries (thread, n, session, delivered_at) VALUES (?, ?, ?, ?)",
+      [pending.thread, n, key, delivered],
+      pending.thread,
+    ) {
+      Ok(1) => ()
+      Ok(_) => return Err("delivery was not written")
+      Err(e) => return Err(e.message)
+    }
+    match tx.run("UPDATE sessions SET last_active_at = MAX(last_active_at, ?) WHERE key = ?", [at, key]) {
+      Ok(1) => ()
+      Ok(_) => return Err("session was not updated")
+      Err(e) => return Err(e.message)
+    }
+    targets.push(base_codec::json_obj([("key", key), ("ws", ws)]))
+  }
+  if !visible {
+    return Err("chat changed; retry the write")
+  }
+  Ok(targets)
+}
+
+fn ServeRunner::finish_say_claim(
+  self : ServeRunner,
+  stream_id : Int,
+  req_id : Int,
+  claimed : base_codec::Json,
+) -> Unit {
+  let st = match self.streams.get(stream_id) {
+    Some(s) => s
+    None => return
+  }
+  let pending = match st.say_pending {
+    Some(p) => {
+      st.say_pending = None
+      p
+    }
+    None => {
+      self.close_stream(stream_id)
+      return
+    }
+  }
+  let check_given = fn(k : String) -> Option[(base_codec::Json, Bytes)] {
+    match builders_core::json_get_last(claimed, k) {
+      Some(base_codec::Json::Obj(a)) => {
+        let obj = base_codec::Json::Obj(a)
+        let h = match builders_core::json_get_last(obj, "headers") {
+          Some(base_codec::Json::Obj(hf)) => base_codec::Json::Obj(hf)
+          _ => base_codec::json_obj([])
+        }
+        let text = match builders_core::json_get_last(obj, "text") {
+          Some(base_codec::Json::Str(t)) => t
+          _ => ""
+        }
+        let status = match builders_core::json_get_last(obj, "status") {
+          Some(s) => s
+          None => base_codec::json_int(500)
+        }
+        Some((base_codec::json_obj([("status", status), ("headers", h)]), text.to_bytes()))
+      }
+      _ => None
+    }
+  }
+  match check_given("kept") {
+    Some((head, body)) => {
+      self.send_framed_and_close(stream_id, head, body)
+      return
+    }
+    None => ()
+  }
+  match check_given("refused") {
+    Some((head, body)) => {
+      self.send_framed_and_close(stream_id, head, body)
+      return
+    }
+    None => ()
+  }
+  let ts_str = match builders_core::json_get_last(claimed, "ts") {
+    Some(base_codec::Json::Str(t)) => t
+    _ => {
+      self.say(base_codec::json_obj([("said", base_codec::json_null()), ("of", base_codec::json_int(req_id))]))
+      self.send_raw_json_and_close(stream_id, 500, error_json("no timestamp"))
+      return
+    }
+  }
+  let ts_j = base_codec::json_str(ts_str)
+  let at_ms = match ts_ms(ts_str) {
+    Some(ms) => ms
+    None => self.now()
+  }
+  let at_j = sql_db::int64_to_json(at_ms)
+  let kept_quotes = if pending.quotes.length() == 0 {
+    base_codec::json_null()
+  } else {
+    base_codec::json_str(js_json::stringify(js_json::JValue::Arr(pending.quotes)))
+  }
+  let db = match self.reader.db_now() {
+    Ok(d) => d
+    Err(e) => {
+      let m = readops_core::read_error_message(e)
+      let body = match readops_core::read_error_code(e) {
+        Some(c) => error_coded_json(m, c)
+        None => error_json(m)
+      }
+      self.say(base_codec::json_obj([("said", base_codec::json_null()), ("of", base_codec::json_int(req_id))]))
+      self.send_raw_json_and_close(stream_id, 500, body)
+      return
+    }
+  }
+  let last_known_sql : Option[String] = match builders_core::json_get_last(self.set, "lastKnown") {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+  let now = sql_db::int64_to_json(self.now())
+  let changes : Array[base_codec::Json] = []
+  let written = db.tx_err(
+    fn(tx : sql_db::Db) -> Result[base_codec::Json, String] {
+      match tx.all("SELECT n FROM entries WHERE thread = ? AND ts = ? AND kind = 'message'", [pending.thread, ts_j]) {
+        Ok(rs) => {
+          if rs.length() > 0 {
+            return Err("message timestamp already used; retry the write")
+          }
+        }
+        Err(e) => return Err(e.message)
+      }
+      let last : Double = match tx.all("SELECT MAX(n) AS n FROM entries WHERE thread = ?", [pending.thread]) {
+        Ok(rs) => {
+          let mut found_last : Option[Double] = None
+          if rs.length() > 0 {
+            match sql_db::row_val(rs[0], "n") {
+              base_codec::Json::Num(k, _) => found_last = Some(k)
+              _ => ()
+            }
+          }
+          match found_last {
+            Some(k) => k
+            None => {
+              match last_known_sql {
+                Some(sql) => {
+                  match tx.all(sql, [pending.thread]) {
+                    Ok(lrs) => {
+                      if lrs.length() > 0 {
+                        match sql_db::row_val(lrs[0], "n") {
+                          base_codec::Json::Num(k, _) => k
+                          _ => 0.0
+                        }
+                      } else {
+                        0.0
+                      }
+                    }
+                    Err(e) => return Err(e.message)
+                  }
+                }
+                None => 0.0
+              }
+            }
+          }
+        }
+        Err(e) => return Err(e.message)
+      }
+      let k = sql_db::double_to_json(last + 1.0)
+      match tx.run_thread_entry_json(
+        "INSERT INTO entries (thread, n, kind, target, ts, author_kind, author, text, attachments, quotes, declared, client, profile, runtime, options, card, at, agent_identity, letter, change) VALUES (?, ?, 'message', NULL, ?, 'person', ?, ?, NULL, ?, NULL, ?, NULL, NULL, NULL, NULL, ?, NULL, NULL, NULL)",
+        [
+          pending.thread,
+          k,
+          ts_j,
+          pending.email,
+          base_codec::json_str(pending.said),
+          kept_quotes,
+          pending.client,
+          at_j,
+        ],
+        pending.thread,
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      if pending.said.contains("[@") {
+        let tid_i64 = match pending.thread { base_codec::Json::Num(d, _) => d.to_int64(); _ => 0L }
+        let n_i64 = (last + 1.0).to_int64()
+        let at_i64 = match at_j { base_codec::Json::Num(d, _) => d.to_int64(); _ => 0L }
+        let author_str = match pending.email { base_codec::Json::Str(s) => s; _ => "" }
+        if tid_i64 > 0L {
+          match readops_chats::record_thread_mentions_in_tx(tx, tid_i64, n_i64, at_i64, "person", author_str, pending.said) {
+            Ok(mvs) => {
+              for mv in mvs {
+                changes.push(
+                  base_codec::json_obj([
+                    ("type", base_codec::json_str("mentioned")),
+                    ("viewer", base_codec::json_str(mv)),
+                    ("thread", pending.thread),
+                    ("n", k),
+                  ]),
+                )
+              }
+            }
+            Err(e) => return Err(e.message)
+          }
+        }
+      }
+      let message : Array[(String, base_codec::Json)] = [
+        ("thread", pending.thread),
+        ("n", k),
+        ("text", base_codec::json_str(pending.said)),
+      ]
+      match builders_core::json_get_last(claimed, "command") {
+        Some(base_codec::Json::Bool(command)) => {
+          match enqueue_say(tx, pending, k, at_j, command) {
+            Ok(targets) => message.push(("targets", base_codec::json_arr(targets)))
+            Err(e) => return Err(e)
+          }
+        }
+        // An older Node process still writes the deliveries itself.
+        _ => ()
+      }
+      match (pending.answered, pending.email) {
+        (Some(card_n), base_codec::Json::Str(_)) => {
+          let read_n = match tx.all_outflow_thread(
+            "INSERT INTO reads (viewer, thread, n, at) VALUES (?, ?, ?, ?) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at RETURNING n",
+            [pending.email, pending.thread, card_n, now],
+            pending.thread,
+          ) {
+            Ok(rs) => {
+              if rs.length() == 0 {
+                return Err("read was not written")
+              }
+              sql_db::row_val(rs[0], "n")
+            }
+            Err(e) => return Err(e.message)
+          }
+          changes.push(
+            base_codec::json_obj([
+              ("type", base_codec::json_str("read")),
+              ("viewer", pending.email),
+              ("thread", pending.thread),
+              ("n", read_n),
+            ]),
+          )
+        }
+        _ => ()
+      }
+      match tx.all_ordered(
+        "SELECT thread, n, kind, target, ts, author_kind, author, text, attachments, quotes, declared, client, profile, runtime, options, card, at, agent_identity, letter, change FROM entries WHERE thread = ? AND n = ?",
+        [pending.thread, k],
+      ) {
+        Ok(rs) => {
+          if rs.length() > 0 {
+            message.push(("row", base_codec::json_obj(rs[0])))
+            Ok(base_codec::json_obj(message))
+          } else {
+            Err("the message was not written")
+          }
+        }
+        Err(e) => Err(e.message)
+      }
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  )
+  match written {
+    Ok(message) => {
+      let k = field_or_null(message, "n")
+      let answer = sql_db::stringify_json(base_codec::json_obj([("n", k)]))
+      self.say(
+        base_codec::json_obj([
+          ("said", message),
+          ("of", base_codec::json_int(req_id)),
+          (
+            "answer",
+            base_codec::json_obj([
+              ("status", base_codec::json_int(200)),
+              ("headers", base_codec::json_obj([("content-type", base_codec::json_str("application/json"))])),
+              ("text", base_codec::json_str(answer)),
+            ]),
+          ),
+        ]),
+      )
+      if changes.length() > 0 {
+        self.emit_changes(changes)
+      }
+      self.send_whole_and_close(stream_id, pending.headers, 200, answer.to_bytes())
+    }
+    Err(m) => {
+      self.say(base_codec::json_obj([("said", base_codec::json_null()), ("of", base_codec::json_int(req_id))]))
+      self.send_raw_json_and_close(stream_id, 500, error_json(m))
+    }
+  }
+}

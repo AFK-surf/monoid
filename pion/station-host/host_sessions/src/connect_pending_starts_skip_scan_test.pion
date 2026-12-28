@@ -1,0 +1,271 @@
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+fn cps_exec(db : sql_db::Db, sql : String) -> Unit {
+  match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message + " in " + sql) }
+}
+
+fn cps_seed(db : sql_db::Db, count : Int) -> Unit {
+  cps_exec(db, "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<" + count.to_string() +
+    ") INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) SELECT i,'chat','CHAT','s'||i,'s'||i,1 FROM ids;" +
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) SELECT home,'chat','CHAT/'||home,'claude','cc','/w',home,0,1,1,'ws1' FROM threads;" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT id,home,'chat',1 FROM threads")
+}
+
+fn cps_wait(db : sql_db::Db, table : String, first : Int, last : Int, n : Int) -> Unit {
+  cps_exec(db, "WITH RECURSIVE nums(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM nums WHERE i<" + n.to_string() +
+    ") INSERT INTO " + table + "(thread,n,session) SELECT id,i,home FROM threads,nums WHERE id BETWEEN " + first.to_string() + " AND " + last.to_string())
+}
+
+fn cps_check(db : sql_db::Db, owner : TurnOwner, expected : Int) -> Array[(String, Array[base_codec::Json], Int)] {
+  let asked : Array[(String, Array[base_codec::Json], Int)] = []
+  db.set_query_observer(Some(fn(sql : String, args : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+    if sql.contains("deliveries") && (sql.contains("RECURSIVE") || sql.contains("thread_sessions")) { asked.push((sql, args, vm)) }
+  }))
+  let (total, counts) = connect_pending_starts(db, owner)
+  db.set_query_observer(None)
+  debug_assert(total == expected && counts.get("cc").unwrap_or(0) == expected && counts.length() == (if expected == 0 { 0 } else { 1 }), "starts expected " + expected.to_string() + ", got " + total.to_string())
+  asked
+}
+
+test "connect_pending plans seek past backlogs before and after ANALYZE" (w : World) {
+  station_sys::set_world(w)
+  for batch in [false, true] {
+    let costs : Map[String, Int] = Map::new()
+    for n in [100, 500, 5000] {
+      let (dir, db) = dpp_open()
+      let owner = tar_owner(dir)
+      cps_seed(db, 16)
+      cps_exec(db, "UPDATE sessions SET archived_at=1 WHERE key NOT IN ('s7','s8','s9','s10','s11','s12')")
+      for table in ["deliveries", "letter_deliveries"] {
+        cps_wait(db, table, 1, 6, n)
+        cps_wait(db, table, 13, 16, n)
+        let first = if table == "deliveries" { 7 } else { 9 }
+        cps_wait(db, table, first, if batch { first + 1 } else { first }, 1)
+      }
+      for analyzed in [false, true] {
+        if analyzed { cps_exec(db, "ANALYZE") }
+        let asked = cps_check(db, owner, if batch { 4 } else { 2 })
+        debug_assert(asked.length() == 4, "two probes per table")
+        for q in asked {
+          let (sql, args, vm) = q
+          let table = if sql.contains("letter_deliveries") { "letter_deliveries" } else { "deliveries" }
+          let plan = match db.all("EXPLAIN QUERY PLAN " + sql, args) { Ok(r) => r; Err(e) => panic(e.message) }
+          let mut accesses = 0
+          for r in plan {
+            let d = text_column(r, "detail")
+            debug_assert(!d.contains("TEMP B-TREE") && !d.starts_with("SCAN s ") && !d.starts_with("SCAN t ") && !d.starts_with("SCAN ts "), d)
+            if dpp_is_delivery_step(d) {
+              debug_assert(d.contains("USING INDEX " + table + "_pending"), d)
+              if !sql.contains("RECURSIVE") { debug_assert(d.starts_with("SEARCH "), d) }
+              accesses += 1
+            }
+          }
+          if sql.contains("RECURSIVE") {
+            debug_assert(accesses == 2 && sql.contains("INDEXED BY " + table + "_pending"), "pin both seeks to the pending index")
+            let key = table + (if analyzed { "-analyzed" } else { "" })
+            debug_assert(vm > 0 && vm == costs.get(key).unwrap_or(vm), "backlog changed VM steps " + key + " " + vm.to_string())
+            costs.set(key, vm)
+          } else {
+            debug_assert(accesses == 1 && sql.contains("json_each") == batch, "membership probe")
+          }
+        }
+      }
+      db.close()
+      clone_rm_rf(dir)
+    }
+  }
+}
+
+fn cps_busy(db : sql_db::Db, owner : TurnOwner, key : String, state : Int) -> Unit {
+  match state {
+    0 => owner.active.set(key, nac_fake_running("cc", key, 1L))
+    1 => {
+      let paused = CapPausedInfo::{ queued_auto: None, profile_id: "cc", profile_name: "cc", active: 1, cap: 1, protection: false, newest: "", turn: "", offered: false, choice: None, switch_wanted: None }
+      debug_assert(owner.failover.cap_queue.enqueue(key, paused), "queued")
+    }
+    2 => owner.failed_input.set(key, "failed")
+    3 => owner.failover.handoff_in_flight.set(key, 1L)
+    4 => {
+      let row = ma_row(db, "SELECT * FROM sessions WHERE key='" + key + "'")
+      owner.failover.pending_afresh_carry.set(key, ("job", failover_launch(row, nac_fake_running("cc", key, 1L), [], None)))
+    }
+    _ => ()
+  }
+}
+
+test "connect_pending skips membership for busy and unsupported sessions" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = dpp_open()
+  let owner = tar_owner(dir)
+  cps_seed(db, 7)
+  for table in ["deliveries", "letter_deliveries"] { cps_wait(db, table, 1, 7, 10) }
+  for i in 1..=5 { cps_busy(db, owner, "s" + i.to_string(), i - 1) }
+  cps_exec(db, "UPDATE sessions SET runtime='shell' WHERE key='s6'; UPDATE sessions SET runtime='' WHERE key='s7'")
+  let asked = cps_check(db, owner, 0)
+  debug_assert(asked.length() == 2 && asked[0].0.contains("RECURSIVE") && asked[1].0.contains("RECURSIVE"), "no membership reads")
+  db.close()
+  clone_rm_rf(dir)
+}
+
+test "connect_pending batches twenty candidates across four profiles" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = dpp_open()
+  let owner = tar_owner(dir)
+  cps_seed(db, 20)
+  cps_wait(db, "deliveries", 1, 20, 4)
+  cps_exec(db, "UPDATE sessions SET profile='p'||(CAST(substr(key,2) AS INT)%4)")
+  let probes : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.contains("thread_sessions") { probes.push(sql) }
+  }))
+  let (total, counts) = connect_pending_starts(db, owner)
+  db.set_query_observer(None)
+  debug_assert(total == 20 && counts.length() == 4, "twenty starts")
+  for i in 0..<4 { debug_assert(counts.get("p" + i.to_string()).unwrap_or(0) == 5, "five per profile") }
+  debug_assert(probes.length() == 1 && probes[0].contains("json_each"), "one batch")
+  db.close()
+  clone_rm_rf(dir)
+}
+
+test "connect_pending retries an unmatched session for letters but counts it only once" (w : World) {
+  station_sys::set_world(w)
+  for n in [65, 1] {
+    let (dir, db) = dpp_open()
+    let owner = tar_owner(dir)
+    cps_seed(db, 5)
+    cps_wait(db, "deliveries", 1, 1, n)
+    cps_exec(db, "UPDATE threads SET hidden_by='manual' WHERE id=1; INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'s1','chat',1)")
+    let _ = cps_check(db, owner, 0)
+    cps_exec(db, "INSERT INTO letter_deliveries(thread,n,session) VALUES(2,1,'s1')")
+    if n == 65 { cps_exec(db, "WITH RECURSIVE nums(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM nums WHERE i<65) INSERT INTO letter_deliveries(thread,n,session) SELECT 2,i,'s1' FROM nums") }
+    let _ = cps_check(db, owner, 1)
+    cps_wait(db, "deliveries", 2, 5, n)
+    cps_wait(db, "letter_deliveries", 2, 5, n)
+    cps_exec(db, "UPDATE thread_sessions SET left_at=1 WHERE session='s3'; UPDATE sessions SET runtime='shell' WHERE key='s4'")
+    cps_busy(db, owner, "s5", 0)
+    let _ = cps_check(db, owner, 2)
+    cps_exec(db, "DELETE FROM letter_deliveries WHERE session IN ('s1','s3')")
+    let asked = cps_check(db, owner, 1)
+    if n == 65 { debug_assert(asked.length() == 3 && !asked[2].0.contains("thread_sessions"), "no letter probe after exclusions and a match") }
+    db.close()
+    clone_rm_rf(dir)
+  }
+}
+
+test "connect_pending excludes moved and archived sessions with or without indexes" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = dpp_open()
+  let owner = tar_owner(dir)
+  cps_seed(db, 6)
+  cps_wait(db, "deliveries", 1, 5, 1)
+  cps_wait(db, "letter_deliveries", 1, 6, 1)
+  cps_exec(db, "UPDATE sessions SET archived_at=1 WHERE key='s1'; UPDATE sessions SET ws='handed:x' WHERE key='s2'; UPDATE sessions SET ws='coming:x' WHERE key='s3'; INSERT INTO handed_over(session,station,at) VALUES('s4','peer',1)")
+  let _ = cps_check(db, owner, 2)
+  cps_exec(db, "DROP INDEX deliveries_pending; DROP INDEX letter_deliveries_pending")
+  let _ = cps_check(db, owner, 2)
+  db.close()
+  clone_rm_rf(dir)
+}
+
+// Reference the old joined query, independently of the seek and probe split.
+fn cps_oracle(db : sql_db::Db, owner : TurnOwner) -> (Int, Map[String, Int]) {
+  let by_prof : Map[String, Int] = Map::new()
+  let joins = " d JOIN sessions s ON s.key=d.session AND " + INBOX_SESSION_LIVE + " JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL WHERE d.delivered_at IS NULL"
+  let seen : Map[String, Bool] = Map::new()
+  let mut total = 0
+  for table in ["deliveries", "letter_deliveries"] {
+    let rows = match db.all("SELECT DISTINCT s.key AS key,COALESCE(s.runtime,'') AS runtime,COALESCE(s.profile,'') AS profile FROM " + table + joins, []) { Ok(r) => r; Err(e) => panic(e.message) }
+    for row in rows {
+      let key = text_column(row, "key")
+      if key == "" || seen.contains(key) { continue }
+      seen.set(key, true)
+      if owner.active.contains(key) || owner.failover.cap_queue.is_queued(key) || owner.failed_input.contains(key) || moving_here(owner, key) || has_suspended_turn(owner, key) { continue }
+      let rt = text_column(row, "runtime")
+      if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
+      total += 1
+      let prof = text_column(row, "profile")
+      if prof != "" { by_prof.set(prof, by_prof.get(prof).unwrap_or(0) + 1) }
+    }
+  }
+  (total, by_prof)
+}
+
+test "connect_pending agrees with joined deliveries for mixed session states" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = dpp_open()
+  let owner = tar_owner(dir)
+  cps_seed(db, 60)
+  cps_wait(db, "deliveries", 1, 60, 3)
+  cps_wait(db, "letter_deliveries", 1, 60, 2)
+  let mut seed = 37
+  for i in 1..=60 {
+    seed = (seed * 48271 + 17) % 32749
+    let k = "s" + i.to_string()
+    let rt = ["shell", "claude", "codex", "claude", "codex"][seed % 5]
+    let prof = ["", "a", "b", "c"][(seed / 5) % 4]
+    cps_exec(db, "UPDATE sessions SET runtime='" + rt + "',profile='" + prof + "' WHERE key='" + k + "'")
+    cps_busy(db, owner, k, (seed / 20) % 14)
+  }
+  cps_exec(db, "UPDATE sessions SET archived_at=1 WHERE rowid%11=0; UPDATE sessions SET ws='handed:x' WHERE rowid%11=1;" +
+    "UPDATE sessions SET ws='coming:x' WHERE rowid%11=2; INSERT INTO handed_over(session,station,at) SELECT key,'peer',1 FROM sessions WHERE rowid%11=3;" +
+    "UPDATE threads SET hidden_by='manual' WHERE id%7=0; UPDATE thread_sessions SET left_at=1 WHERE thread%7=1;" +
+    "UPDATE deliveries SET delivered_at=1 WHERE thread%3=1 OR n=2; UPDATE letter_deliveries SET delivered_at=1 WHERE thread%3=2")
+  let (want, profiles) = cps_oracle(db, owner)
+  let (got, counts) = connect_pending_starts(db, owner)
+  debug_assert(want > 0 && got == want && profiles.length() == counts.length(), "mixed total")
+  for p in profiles.keys() { debug_assert(profiles[p] == counts.get(p).unwrap_or(0), "mixed profile " + p) }
+  db.close()
+  clone_rm_rf(dir)
+}
+
+test "connect_pending counts once and skips empty tables at the 64 row boundary" (w : World) {
+  station_sys::set_world(w)
+  for table in ["deliveries", "letter_deliveries"] {
+    let (dir, db) = dpp_open()
+    let owner = tar_owner(dir)
+    cps_seed(db, 2)
+    let empty = dpp_asked(db, fn() -> Unit {
+      let (total, _) = connect_pending_starts(db, owner)
+      debug_assert(total == 0, "empty")
+    })
+    debug_assert(empty.length() == 1, "only the bounded count")
+    cps_wait(db, table, 1, 1, 64)
+    for analyzed in [false, true] {
+      if analyzed { cps_exec(db, "ANALYZE") }
+      let asked = dpp_asked(db, fn() -> Unit {
+        let (total, _) = connect_pending_starts(db, owner)
+        debug_assert(total == 1, "one session")
+      })
+      dpp_plans_pending(db, "short queue", asked)
+      debug_assert(asked.length() == 2 && asked[0].0.contains("LIMIT 65") && asked[1].0.starts_with("SELECT DISTINCT") && asked[1].0.contains("INDEXED BY " + table + "_pending") && !asked[1].0.contains("LIMIT"), "one count and one join")
+    }
+    cps_wait(db, table, 2, 2, 1)
+    let large = cps_check(db, owner, 2)
+    debug_assert(large.length() == 2 && large[0].0.contains("RECURSIVE") && large[1].0.contains("json_each"), "65 rows switch to seeks")
+    let other = if table == "deliveries" { "letter_deliveries" } else { "deliveries" }
+    cps_exec(db, "DROP TABLE " + other)
+    let _ = cps_check(db, owner, 2)
+    db.close()
+    clone_rm_rf(dir)
+  }
+}
+
+test "connect_pending bounded counts stay on pending indexes after ANALYZE" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = dpp_open()
+  let owner = tar_owner(dir)
+  cps_seed(db, 2050)
+  cps_exec(db, "UPDATE sessions SET archived_at=1 WHERE CAST(substr(key,2) AS INT)<=2000")
+  for table in ["deliveries", "letter_deliveries"] { cps_wait(db, table, 1, 10, 500) }
+  cps_exec(db, "ANALYZE")
+  let asked = dpp_asked(db, fn() -> Unit {
+    let (total, _) = connect_pending_starts(db, owner)
+    debug_assert(total == 0, "archived")
+  })
+  debug_assert(asked.length() == 3 && asked[0].0.contains("LIMIT 65"), "bounded count and two seeks")
+  dpp_plans_pending(db, "bounded counts", [asked[0]])
+  db.close()
+  clone_rm_rf(dir)
+}

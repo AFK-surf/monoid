@@ -1,0 +1,62 @@
+// The auto-archive timer's retry after a prep's end: 0 ms through the three prep stages, then
+// `AUTO_ARCHIVE_CONTINUE_MS` while passes still lack prep and archive nothing; and only a pass waiting
+// on prep is moved by the read index builder's generation.
+
+import "builders_stateful"
+import "host_runtime"
+import "station_store"
+import "station_sys"
+
+test "autoarchive: passes lacking prep with no progress back off after three, and reset on progress" (w : World) {
+  station_sys::set_world(w)
+  let d = scratch("aal-streak")
+  let db = wt_setup_db(d)
+  debug_assert(station_store::install_archive_mark_index(db).is_ok(), "marks")
+  debug_assert(station_store::install_session_binding_index(db).is_ok(), "bindings")
+  aal_seed_long_thread(db, 31L, 150)
+  let jobs = abp_jobs(d)
+  let owner = wt_test_owner(d)
+  let timer = AutoArchiveTimer::new()
+  let now = 10L * 86400000L
+  let fire = fn() -> Unit { timer.fire(db, jobs, owner, 1.0, now, fn(_c : host_runtime::CancelToken) -> Bool { true }) }
+  for i in 1..=3 {
+    fire()
+    debug_assert(timer.prep_streak == i, "streak " + i.to_string())
+    timer.on_bindings_ready()
+    debug_assert(timer.next_delay_ms == Some(0L), "0 ms retry within the prep stages")
+  }
+  fire()
+  debug_assert(timer.prep_streak == 4, "streak 4")
+  timer.on_bindings_ready()
+  debug_assert(timer.next_delay_ms == Some(AUTO_ARCHIVE_CONTINUE_MS), "backs off to 5000 ms past three passes")
+  // Once the thread's last message is known the pass needs no prep and archives: the streak resets.
+  let arch = builders_stateful::Archive::new(db)
+  for _ in 0..<20 {
+    if arch.step(31L, limit=64).unwrap_or(false) { break }
+  }
+  timer.prep_in_flight = true
+  fire()
+  debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id=31 AND hidden_by='auto'") == 1L, "thread 31 hidden")
+  debug_assert(!timer.prep_in_flight, "a pass needing no prep waits on none")
+  debug_assert(timer.prep_streak == 0, "streak reset when no prep is needed")
+  timer.on_bindings_ready()
+  debug_assert(timer.next_delay_ms == Some(0L), "0 ms again after a reset")
+  timer.stop()
+  db.close()
+}
+
+test "autoarchive: the bindings generation moves only a pass waiting on prep" (_w : World) {
+  let timer = AutoArchiveTimer::new()
+  let before = timer.next_delay_ms
+  debug_assert(timer.on_bindings_gen(1000L, 61000L) == 61000L, "no pass waiting: next pass stays due")
+  debug_assert(timer.next_delay_ms == before && !timer.prep_in_flight, "timer untouched")
+  timer.prep_in_flight = true
+  debug_assert(timer.on_bindings_gen(1000L, 61000L) == 1000L, "a waiting pass runs again at once")
+  debug_assert(!timer.prep_in_flight, "the wait is over")
+  timer.prep_in_flight = true
+  timer.prep_streak = AUTO_ARCHIVE_PREP_STREAK + 1
+  debug_assert(timer.on_bindings_gen(1000L, 61000L) == 1000L + AUTO_ARCHIVE_CONTINUE_MS, "a stuck pass backs off")
+  timer.prep_in_flight = true
+  timer.stop()
+  debug_assert(timer.on_bindings_gen(1000L, 61000L) == 61000L, "a stopped timer keeps its due time")
+}

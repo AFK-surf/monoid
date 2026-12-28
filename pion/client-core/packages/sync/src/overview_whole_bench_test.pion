@@ -1,0 +1,123 @@
+// An `overview` told whole by a station of 100 profiles, as it is after each stream comes up again (`sse:apply`), on
+// real SQLite (`sqlite_shell`) with its accounts' rows kept (`profile_row`) and what is made of it held warm: what each
+// costs and asks SQLite, printed (`overview-whole-bench`), where one or two profiles' quota moved a time, where every
+// profile moved, and told first to a station nothing is kept of; each text parsed anew as the stream's is.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sqlite_shell"
+import "views"
+
+fn owb_parse(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("overview whole bench: unreadable: " + text)
+  }
+}
+
+/// A station's overview as one says it, its profiles' quota at `used` but those named in `moved`.
+fn owb_fields(ps : Array[base_codec::Json], running : Int) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("a")), ("name", base_codec::json_str("Station A"))]
+  for f in sab_fields(ps) {
+    out.push(if f.0 == "counts" { ("counts", base_codec::json_obj([("sessions", base_codec::json_int(0)), ("running", base_codec::json_int(running)), ("warm", base_codec::json_int(0))])) } else { f })
+  }
+  out.push(("mcpServers", owb_parse("[{\"name\":\"files\",\"transport\":\"stdio\",\"enabled\":true,\"command\":\"files-mcp\",\"status\":\"ok\",\"toolCount\":0}]")))
+  out.push(("archiving", owb_parse("{\"days\":7,\"slackDays\":7,\"reviewed\":true,\"canEdit\":true}")))
+  out.push(("modelMakers", owb_parse("[{\"id\":\"anthropic\",\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"]}]")))
+  out.push(("updates", base_codec::json_arr([])))
+  out.push(("processesText", base_codec::json_str(running.to_string() + " running")))
+  out
+}
+
+fn owb_station(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, n : Int) -> (ClientCore, Array[base_codec::Json]) {
+  let core = owf_core(rt, sh, name)
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<n {
+    ps.push(sab_profile(i, i, "ok"))
+  }
+  owf_whole(core, owb_fields(ps, 1))
+  let _ = kept_profile_rows_made(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
+  sab_must(owf_profile_rows(core) != "", "the accounts' rows kept")
+  ps[0] = sab_profile(0, 500, "ok")
+  owf_whole(core, owb_fields(ps, 1))
+  sab_must(sab_fits(core), "the overview fits, as a station's does")
+  (core, ps)
+}
+
+/// `rounds` overviews told whole, each moving `moving` profiles' quota (all where `moving` is every one): each one's
+/// microseconds, the text's parse alone, and the statements asked in all.
+fn owb_rounds(core : ClientCore, sh : sqlite_shell::SqliteShell, ps : Array[base_codec::Json], rounds : Int, moving : Int) -> (Array[Int64], Array[Int64], Int) {
+  let times : Array[Int64] = []
+  let parses : Array[Int64] = []
+  let start = sh.ran.length()
+  for r in 0..<rounds {
+    for m in 0..<moving {
+      let at = (r * 7 + m * 37 + 3) % ps.length()
+      ps[at] = sab_profile(at, 1000 + r * 10 + m, "ok")
+    }
+    let text = base_codec::json_stringify(base_codec::json_obj(owb_fields(ps, 1)))
+    let p0 = clock_monotonic_us()
+    let _ = owb_parse(text)
+    parses.push(clock_monotonic_us() - p0)
+    let t0 = clock_monotonic_us()
+    owf_event(core, "overview", text)
+    times.push(clock_monotonic_us() - t0)
+  }
+  (times, parses, sh.ran.length() - start)
+}
+
+fn owb_sum(xs : Array[Int64]) -> Int64 {
+  let mut t = 0L
+  for x in xs {
+    t += x
+  }
+  t
+}
+
+fn owb_list(xs : Array[Int64]) -> String {
+  let out : Array[String] = []
+  for x in xs {
+    out.push(x.to_string())
+  }
+  out.join(",")
+}
+
+test "overview whole bench: 100 profiles told whole, one or two moving, every one moving, and told first" {
+  let n = 100
+  let rounds = 10
+  for scene in [("warm-one", 1), ("warm-two", 2), ("warm-all", n)] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let (core, ps) = owb_station(rt, sh, "owb-" + scene.0, n)
+    let (times, parses, asked) = owb_rounds(core, sh, ps, rounds, scene.1)
+    sab_same_as_reference(core, scene.0)
+    sab_must(sab_fits(core), scene.0 + ": the overview still fits")
+    cw_say(
+      "overview-whole-bench scene=" + scene.0 + " profiles=" + n.to_string() + " rounds=" + rounds.to_string() + " median-us=" +
+      sab_median(times).to_string() + " total-us=" + owb_sum(times).to_string() + " parse-median-us=" + sab_median(parses).to_string() +
+      " statements=" + asked.to_string() + " each-us=" + owb_list(times),
+    )
+    sh.dispose()
+  }
+  // (told first: nothing kept of the station)
+  let colds : Array[Int64] = []
+  let mut cold_asked = 0
+  for c in 0..<5 {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let core = owf_core(rt, sh, "owb-cold-" + c.to_string())
+    let ps : Array[base_codec::Json] = []
+    for i in 0..<n {
+      ps.push(sab_profile(i, i + c, "ok"))
+    }
+    let text = base_codec::json_stringify(base_codec::json_obj(owb_fields(ps, 1)))
+    let start = sh.ran.length()
+    let t0 = clock_monotonic_us()
+    owf_event(core, "overview", text)
+    colds.push(clock_monotonic_us() - t0)
+    cold_asked = sh.ran.length() - start
+    sh.dispose()
+  }
+  cw_say("overview-whole-bench scene=cold profiles=" + n.to_string() + " rounds=5 median-us=" + sab_median(colds).to_string() + " statements=" + cold_asked.to_string() + " each-us=" + owb_list(colds))
+}

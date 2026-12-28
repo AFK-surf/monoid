@@ -1,0 +1,196 @@
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+// (an npm that puts the package VERSION and its command's file BIN say into the prefix it is given, as npm lays them out;
+// asked for its settings' file, it says the prefix' own)
+let SI_NPM : String = "#!/bin/sh\nhere=$(dirname \"$0\")\nprefix=\nprev=\nfor a in \"$@\"; do [ \"$prev\" = --prefix ] && prefix=$a; prev=$a; done\nif [ \"$1\" = config ]; then echo \"$prefix/etc/npmrc\"; exit 0; fi\nprintf '%s\\n' \"$*\" >> \"$here/asked\"\nversion=$(cat \"$here/version\") bin=$(cat \"$here/bin\")\np=$prefix/lib/node_modules/@openai/codex\nmkdir -p \"$prefix/bin\" \"$p/bin\"\necho '{}' > \"$p/package.json\"\nprintf '#!/bin/sh\\n%s\\n' \"$version\" > \"$p/bin/$bin\"\nchmod 755 \"$p/bin/$bin\"\nln -sf \"../lib/node_modules/@openai/codex/bin/$bin\" \"$prefix/bin/codex\"\n"
+
+struct SiHere { root : String; prefix : String; npm : String; stop : host_runtime::CancelToken }
+
+fn si_new(w : World, name : String) -> SiHere {
+  station_sys::set_world(w)
+  let root = oc_dir("side-" + name)
+  let h = SiHere::{ root, prefix: root + "/global", npm: root + "/tools/npm", stop: host_runtime::CancelToken::new() }
+  cs_program(h.npm, SI_NPM)
+  h
+}
+
+fn SiHere::says(self : SiHere, version : String, bin : String) -> Unit {
+  cs_program(self.root + "/tools/version", version)
+  cs_program(self.root + "/tools/bin", bin)
+}
+
+fn SiHere::plan(self : SiHere) -> How { How::{ program: self.npm, args: ["install", "-g", "@openai/codex@latest", "--prefix", self.prefix].to_imm(), node: None, no_update: None } }
+
+fn SiHere::path(self : SiHere) -> String { self.prefix + "/bin:/usr/bin:/bin" }
+
+/// npm run as it is without this: into the prefix itself.
+fn SiHere::npm_alone(self : SiHere, w : World) -> Unit {
+  let (ok, out, _) = run_lines(w, self.stop, self.plan(), self.path(), [], 20000L, fn(_line : String) -> Unit { () })
+  debug_assert(ok, "npm: " + out)
+}
+
+fn SiHere::beside(self : SiHere, w : World) -> Side {
+  match side_plan(w, self.stop, self.plan(), "codex", self.path()) { Some(x) => x; None => panic("made beside") }
+}
+
+/// One installed beside and put in place: what is said of it.
+fn SiHere::update(self : SiHere, w : World, heal : Bool) -> Option[String] {
+  let side = self.beside(w)
+  let (ok, out, _) = run_lines(w, self.stop, side.how, self.path(), [], 20000L, fn(_line : String) -> Unit { () })
+  debug_assert(ok, "npm: " + out)
+  match side.place(w, self.stop, self.root, "codex", self.path(), heal) { Some(why) => Some(why.say(host_upkeep::config_lang(w, self.root))); None => None }
+}
+
+fn SiHere::runs(self : SiHere, w : World) -> String {
+  let (ok, out, _) = run_lines(w, self.stop, How::{ program: self.prefix + "/bin/codex", args: ["--version"].to_imm(), node: None, no_update: None }, self.path(), [], 20000L, fn(_line : String) -> Unit { () })
+  if ok { out.trim() } else { "does not run" }
+}
+
+/// What is in lib/node_modules, @openai and bin.
+fn SiHere::names(self : SiHere) -> String {
+  let all : Array[String] = []
+  for dir in ["/lib/node_modules", "/lib/node_modules/@openai", "/bin"] { for name in station_sys::read_dir(self.prefix + dir).unwrap_or([]) { all.push(name) } }
+  all.sort()
+  all.join(" ")
+}
+
+fn SiHere::end(self : SiHere) -> Unit { let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), self.root) }
+
+test "side install: the new version is put in the old one's place, npm told where its settings were" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let h = si_new(w, "swap")
+  h.says("echo codex-cli 1.0.0", "codex.js")
+  h.npm_alone(w)
+  cs_program(h.prefix + "/lib/node_modules/@openai/codex/old-file", "old")
+  h.says("echo codex-cli 1.1.0", "codex.js")
+  let side = h.beside(w)
+  debug_assert(side.dir.starts_with(h.prefix + "/lib/node_modules/" + SIDE_NEW), "on the same filesystem: " + side.dir)
+  debug_assert(side.how.args.to_array().join(" ") == "install -g @openai/codex@latest --prefix " + side.dir + " --globalconfig " + h.prefix + "/etc/npmrc", side.how.args.to_array().join(" "))
+  side.drop()
+  debug_assert(h.runs(w) == "codex-cli 1.0.0", "nothing changed yet")
+  debug_assert(h.update(w, false) is None, "put in place")
+  debug_assert(h.runs(w) == "codex-cli 1.1.0", h.runs(w))
+  debug_assert(station_sys::lstat_raw(h.prefix + "/lib/node_modules/@openai/codex/old-file") is None, "whole: nothing of the old one in it")
+  debug_assert(h.names() == "@openai codex codex", "nothing left beside: " + h.names())
+  h.end()
+}
+
+test "side install: a new version that does not run is not put in place" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let h = si_new(w, "bad")
+  h.says("echo codex-cli 1.0.0", "codex.js")
+  h.npm_alone(w)
+  h.says("echo no such library >&2; exit 1", "codex.js")
+  let why = h.update(w, false)
+  debug_assert(why == Some(host_upkeep::config_lang(w, h.root).tr("station.updates.newCopyFailed", [("name", "Codex")])), why.unwrap_or("nothing said"))
+  debug_assert(h.runs(w) == "codex-cli 1.0.0" && h.names() == "@openai codex codex", "as it was: " + h.names())
+  h.end()
+}
+
+test "side install: a command whose file has another name in the new version" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let h = si_new(w, "renamed")
+  h.says("echo codex-cli 1.0.0", "codex.js")
+  h.npm_alone(w)
+  // (a command only the old version has, and a program of someone's beside it)
+  debug_assert(station_sys::symlink("../lib/node_modules/@openai/codex/bin/codex.js", h.prefix + "/bin/codex-old"), "another of its commands")
+  cs_program(h.prefix + "/bin/theirs", "#!/bin/sh\n")
+  h.says("echo codex-cli 2.0.0", "codex")
+  debug_assert(h.update(w, false) is None, "put in place")
+  debug_assert(h.runs(w) == "codex-cli 2.0.0", h.runs(w))
+  debug_assert(station_sys::readlink(h.prefix + "/bin/codex") == Some("../lib/node_modules/@openai/codex/bin/codex"), "its own place")
+  debug_assert(h.names() == "@openai codex codex theirs", h.names())
+  h.end()
+}
+
+test "side install: stopped while the command runs from beside, it goes on, and the next install puts it in place" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let h = si_new(w, "stopped")
+  h.says("echo codex-cli 1.0.0", "codex.js")
+  h.npm_alone(w)
+  h.says("echo codex-cli 2.0.0", "codex")
+  let side = h.beside(w)
+  let _ = run_lines(w, h.stop, side.how, h.path(), [], 20000L, fn(_line : String) -> Unit { () })
+  // (told to stop as it copies)
+  host_runtime::cancel(h.stop)
+  debug_assert(side.put(w, h.stop, h.path()) is Ok(_), "it runs")
+  side.drop()
+  let again = SiHere::{ ..h, stop: host_runtime::CancelToken::new() }
+  debug_assert(again.runs(w) == "codex-cli 2.0.0", "from beside: " + again.runs(w))
+  sweep_sides(w, h.prefix, 0L)
+  debug_assert(again.runs(w) == "codex-cli 2.0.0", "what it runs from is not taken away")
+  again.says("echo codex-cli 2.1.0", "codex")
+  debug_assert(again.update(w, false) is None, "the next one")
+  debug_assert(again.runs(w) == "codex-cli 2.1.0", again.runs(w))
+  sweep_sides(w, h.prefix, 0L)
+  debug_assert(again.names() == "@openai codex codex", "nothing left: " + again.names())
+  h.end()
+}
+
+test "side install: a program of someone's at the command is left to npm, which says why" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let h = si_new(w, "theirs")
+  cs_program(h.prefix + "/bin/codex", "#!/bin/sh\n")
+  debug_assert(side_plan(w, h.stop, h.plan(), "codex", h.path()) is None, "not over it")
+  debug_assert(side_plan(w, h.stop, How::{ ..h.plan(), args: ["install", "-g", "@openai/codex@latest"].to_imm() }, "codex", h.path()) is None, "npm's own prefix is not known")
+  h.end()
+}
+
+test "half installed: found where npm was stopped, and installed again; not where a person removed it" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let h = si_new(w, "half")
+  let half = fn() -> Option[How] { half_installed(w, h.path() + ":" + h.root + "/tools", h.root, h.root, "codex") }
+  let place = h.prefix + "/lib/node_modules/@openai/codex"
+  let retired = h.prefix + "/lib/node_modules/@openai/.codex-Ab3dE_f9"
+  h.says("echo codex-cli 1.0.0", "codex.js")
+  h.npm_alone(w)
+  debug_assert(half() is None, "it is there")
+  // npm took the old version away and was stopped: with the new one not written, partly written, and its link left
+  let _ = station_sys::unlink(h.prefix + "/bin/codex")
+  debug_assert(half() is Some(_), "the package without its command")
+  debug_assert(station_sys::rename(place, retired), "taken away")
+  match half() {
+    Some(plan) => debug_assert(plan.program == h.npm && plan.args.to_array().join(" ") == "install -g @openai/codex@latest --prefix " + h.prefix, plan.args.to_array().join(" "))
+    None => panic("the version npm took away")
+  }
+  debug_assert(station_sys::symlink("../lib/node_modules/@openai/codex/bin/codex.js", h.prefix + "/bin/codex"), "its link leads nowhere")
+  debug_assert(half() is Some(_), "a link that leads nowhere")
+  // a removal from here that was stopped
+  note_removing(h.root, "codex", true)
+  debug_assert(half() is None, "it was being removed")
+  note_removing(h.root, "codex", false)
+  // installed again: as one never stopped
+  debug_assert(h.update(w, true) is None && h.runs(w) == "codex-cli 1.0.0", h.runs(w))
+  debug_assert(station_sys::lstat_raw(retired) is None && h.names() == "@openai codex codex", h.names())
+  // a person's `npm uninstall`
+  let _ = station_sys::unlink(h.prefix + "/bin/codex")
+  let _ = host_upkeep::remove_tree_under_root(h.root, place)
+  debug_assert(half() is None, "a person removed it")
+  // removed while the new one was being installed: not put in place
+  debug_assert(h.update(w, true) is None && h.runs(w) == "does not run", "left removed")
+  h.end()
+}
+
+test "half installed: installed again as the station starts, once, and only where it is still missing" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let h = si_new(w, "heal")
+  let door = host_upkeep::UpdatesDoor::new()
+  // (stopped before it begins: what is looked at is that it was begun)
+  host_runtime::cancel(h.stop)
+  let u = Updates::new(w, h.root, h.root + "/app", door, h.stop, host_upkeep::MachineLogins::new())
+  let begun = fn() -> Bool { u.items.get("codex").unwrap_or(empty_item()).updating is Some(_) }
+  scope(w, fn(s : Scope) -> Unit {
+    u.set(w, "codex", fn(i : Item) -> Unit { i.installed = true })
+    u.worked(w, s, Work::HalfInstalled("codex", 0, h.plan()))
+    debug_assert(!begun(), "installed meanwhile")
+    u.set(w, "codex", fn(i : Item) -> Unit { i.installed = false })
+    u.worked(w, s, Work::HalfInstalled("codex", 7, h.plan()))
+    debug_assert(!begun(), "another task's")
+    u.worked(w, s, Work::HalfInstalled("codex", 0, h.plan()))
+    debug_assert(begun(), "installed again")
+  })
+  door.stop()
+  h.end()
+}

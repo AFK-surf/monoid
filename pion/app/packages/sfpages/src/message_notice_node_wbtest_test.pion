@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
-import "dmath"
-import "halt"
+import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
@@ -11,876 +10,616 @@ import "ui"
 import "utf16"
 import "view"
 
-// What still.fail said as nodes (message_notice_node.mbt's notice_said_node) set beside the old view's (message.mbt
-// message_row: system_notice) on the same fixture: closed on one line and open, a failure in red with what failed said
-// of it, · 安装 and · 上报 (and each under way), 取消 while its agent waits to retry and 重试 on a failed turn (and under
-// way, and read only), a chat's run changed (whole, what changed, open), a profile's link, a chat opened; wide and
-// narrow, at 1.3; and what each press asks of the core.
+// What still.fail said in a chat that has gone by (message_notice_node): a quiet line in its middle, pressed open and
+// closed, what stands behind it copied and reported, and many in a row folded into the newest. The notices and their
+// frame here are those of an agent's own row too (message_standing_node_wbtest_test.pion).
 
 ///|
-/// One of the fixture's notices (seq 9, ts9): `words` (its Markdown's tree, `md`), a failure (`failed`), what failed
-/// said (`detail`); about `profile` (`link` where its link starts, or `profile_action`, what to do of it at its end); a runtime the station lacks (`install`); reportable;
-/// its agent waiting to retry (`retry`), or its failed turn to try again (`again`); a chat's run changed (`short`, `lines`,
-/// `sides`); failures said alike folded into it (`count` of them, the last at `last`).
-fn nt_msg(words? : String, md? : Option[codec::Json], failed? : Bool, detail? : String, link? : Int, profile_action? : String, profile? : String, software? : Option[codec::Json], install? : Bool, reportable? : Bool, retry? : Bool, again? : Bool, cont? : Bool, reassign? : Bool, short? : String, lines? : Array[String], sides? : Option[codec::Json], count? : Int, last? : Int) -> sfbase::Message {
-  let words = match words { Some(v) => v, None => "Willow 的 codex 这一轮超时了，已经停下" }
-  let md = match md { Some(v) => v, None => Option::None }
-  let failed = match failed { Some(v) => v, None => false }
-  let detail = match detail { Some(v) => v, None => "" }
-  let link = match link { Some(v) => v, None => -1 }
-  let profile_action = match profile_action { Some(v) => v, None => "" }
-  let profile = match profile { Some(v) => v, None => "p1" }
-  let software = match software { Some(v) => v, None => Option::None }
-  let install = match install { Some(v) => v, None => false }
-  let reportable = match reportable { Some(v) => v, None => false }
-  let retry = match retry { Some(v) => v, None => false }
-  let again = match again { Some(v) => v, None => false }
-  let cont = match cont { Some(v) => v, None => false }
-  let reassign = match reassign { Some(v) => v, None => false }
-  let short = match short { Some(v) => v, None => "" }
-  let lines = match lines { Some(v) => v, None => [] }
-  let sides = match sides { Some(v) => v, None => Option::None }
-  let count = match count { Some(v) => v, None => 1 }
-  let last = match last { Some(v) => v, None => 9 }
+fn nt_num(n : Double) -> codec::Json {
+  codec::Json::Number(n, Option::None)
+}
 
-  let n : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("failed", (if failed { codec::Json::True } else { codec::Json::False })), ("words", codec::Json::String(words))])
+///|
+fn nt_flag(on : Bool) -> codec::Json {
+  if on { codec::Json::True } else { codec::Json::False }
+}
+
+///|
+/// `words` as the core reads them where they say no other: one paragraph.
+fn nt_paragraph(words : String) -> codec::Json {
+  codec::Json::Array([codec::Json::Array([settings::str("p"), codec::Json::Array([codec::Json::Array([nt_num(0.0), nt_num(utf16::len(words).to_double())])])])])
+}
+
+///|
+/// A notice of the fixture's chat (its message `seq`, `ts`), as the core says it: `words` (their Markdown's tree, `md`), a
+/// failure (`failed`), what failed said (`detail`), what to do or expect (`note`), what its agent had written (`said`);
+/// about `profile` (`link`: where its link starts; `profile_action`: what to do of it), or a runtime the station lacks
+/// (`install`) or that needs mending (`software`); `reportable`; how its agent stands (`state`, till `at`, `then`) and
+/// what may be done about that (`retry`, `again`, `cont`, `compact`, `reassign`); a chat's run changed (`lines`,
+/// `sides`); failures said alike folded into it (`count` of them, the last at `last`); a chat it opened (`opened`).
+fn nt_msg(
+  words~ : String = "Willow 的 codex 这一轮超时了，已经停下",
+  md~ : codec::Json = codec::Json::Null,
+  failed~ : Bool = false,
+  detail~ : String = "",
+  note~ : String = "",
+  said~ : String = "",
+  link~ : Int = -1,
+  profile_action~ : String = "",
+  profile~ : String = "",
+  install~ : codec::Json = codec::Json::Null,
+  software~ : codec::Json = codec::Json::Null,
+  reportable~ : Bool = false,
+  state~ : String = "",
+  failure~ : String = "",
+  dismissed~ : Bool = false,
+  at~ : Double = 0.0,
+  then~ : String = "",
+  retry~ : Bool = false,
+  again~ : Bool = false,
+  cont~ : Bool = false,
+  compact~ : Bool = false,
+  reassign~ : Bool = false,
+  lines~ : Array[String] = [],
+  sides~ : codec::Json = codec::Json::Null,
+  count~ : Int = 1,
+  last~ : Int = 9,
+  opened~ : Bool = false,
+  seq~ : Int = 9,
+  ts~ : String = "ts9",
+) -> sfbase::Message {
+  let n : Array[(String, codec::Json)] = [
+    ("failed", nt_flag(failed)),
+    ("words", settings::str(words)),
+    ("md", if md is codec::Json::Null { nt_paragraph(words) } else { md }),
+  ]
+  for field in [("detail", detail), ("note", note), ("profileAction", profile_action)] {
+    if field.1 != "" { n.push((field.0, settings::str(field.1))) }
+  }
+  if said != "" {
+    n.push(("said", settings::str(said)))
+    n.push(("saidMd", nt_paragraph(said)))
+  }
+  for offer in [("retrySession", retry), ("againSession", again), ("continueSession", cont), ("compactSession", compact), ("reassignSession", reassign)] {
+    if offer.1 { n.push((offer.0, settings::str("s-c1"))) }
+  }
+  if state != "" {
+    let standing : Array[(String, codec::Json)] = [("session", settings::str("s-c1")), ("state", settings::str(state))]
+    if at > 0.0 { standing.push(("at", nt_num(at))) }
+    if then != "" { standing.push(("then", settings::str(then))) }
+    if failure != "" { standing.push(("failure", settings::str(failure))) }
+    if dismissed { standing.push(("dismissed", codec::Json::True)) }
+    n.push(("standing", settings::obj(standing)))
+  }
+  if link >= 0 { n.push(("linkAt", nt_num(link.to_double()))) }
+  if !(software is codec::Json::Null) { n.push(("software", software)) }
+  if lines.length() > 0 { n.push(("lines", codec::Json::Array(collections::arr_map(lines, settings::str)))) }
+  if !(sides is codec::Json::Null) { n.push(("sides", sides)) }
+  if opened { n.push(("openedChat", codec::Json::True)) }
   if count > 1 {
-    n.set("count", codec::Json::Number(count.to_double(), Option::None))
-    n.set("lastSeq", codec::Json::Number(last.to_double(), Option::None))
+    n.push(("count", nt_num(count.to_double())))
+    n.push(("lastSeq", nt_num(last.to_double())))
   }
-  // (as the core reads its words: one paragraph, where it says no other)
-  n.set("md", md.unwrap_or(codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number((utf16::len(words)).to_double(), Option::None)])])])])))
-  if detail != "" {
-    n.set("detail", codec::Json::String(detail))
-  }
-  if link >= 0 {
-    n.set("linkAt", codec::Json::Number(link.to_double(), Option::None))
-  }
-  if profile_action != "" {
-    n.set("profileAction", codec::Json::String(profile_action))
-  }
-  if software is Some(sw) {
-    n.set("software", sw)
-  }
-  if retry {
-    n.set("retrySession", codec::Json::String("s-c1"))
-  }
-  if again {
-    n.set("againSession", codec::Json::String("s-c1"))
-  }
-  if cont {
-    n.set("continueSession", codec::Json::String("s-c1"))
-  }
-  if reassign {
-    n.set("reassignSession", codec::Json::String("s-c1"))
-  }
-  if short != "" {
-    n.set("short", codec::Json::String(short))
-  }
-  if lines.length() > 0 {
-    n.set("lines", codec::Json::Array(collections::arr_map(lines, fn(l) { codec::Json::String(l) })))
-  }
-  if sides is Some(d) {
-    n.set("sides", d)
-  }
-  sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None)), ("thread", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("ts9")), ("authorKind", codec::Json::String("ember")), ("system", codec::Json::True), ("author", codec::Json::String("still.fail")), ("text", codec::Json::String(words)), ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))]))), ("profile", if link >= 0 || profile_action != "" { codec::Json::String(profile) } else { codec::Json::String("") }), ("install", if install {
-    codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("state", codec::Json::String("missing")), ("title", codec::Json::String("Willow 上没有 codex")), ("action", codec::Json::String("安装"))]))
-  } else {
-    codec::Json::Null
-  }), ("reportable", (if reportable { codec::Json::True } else { codec::Json::False })), ("notice", codec::Json::Object(n)), ("chats", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String("https://app.still.fail/o/ws1/st1/s-c2")), ("title", codec::Json::String("共享调试：配对后连不上"))]))])), ("createdAt", codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None)), ("time", sffixture::ago("1 分钟前", "2026-11-11 21:07"))])))
+  sfbase::message_of(settings::obj([
+    ("seq", nt_num(seq.to_double())),
+    ("thread", nt_num(7.0)),
+    ("ts", settings::str(ts)),
+    ("authorKind", settings::str("ember")),
+    ("system", codec::Json::True),
+    ("author", settings::str("still.fail")),
+    ("text", settings::str(words)),
+    ("by", settings::obj([("name", settings::str("still.fail"))])),
+    ("profile", settings::str(if profile == "" && (link >= 0 || profile_action != "") { "p1" } else { profile })),
+    ("install", install),
+    ("reportable", nt_flag(reportable)),
+    ("notice", settings::obj(n)),
+    ("chats", codec::Json::Array([settings::obj([("href", settings::str(nt_chat_href)), ("title", settings::str("共享调试：配对后连不上"))])])),
+    ("createdAt", nt_num(9.0)),
+    ("time", sffixture::ago("1 分钟前", "2026-11-11 21:07")),
+  ]))
 }
 
 ///|
-/// The core's tree of a notice that a chat was opened (sessions/opened.ts sayOpened): its link to the chat.
+let nt_chat_href : String = "https://app.still.fail/o/ws1/st1/s-c2"
+
+///|
+/// The core's tree of a notice that a chat was opened: its link to the chat.
 fn nt_opened() -> sfbase::Message {
-  let link = "https://app.still.fail/o/ws1/st1/s-c2"
-  let words = "已创建对话：[共享调试：配对后连不上](\{link})"
-  nt_msg(words=words, md=Some(codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)]), codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4032000000000000UL.reinterpret_as_int64()), Option::None)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String(link)), ("to", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::True)])))]))])])])])))
+  let span = fn(from : Double, to : Double) { codec::Json::Array([nt_num(from), nt_num(to)]) }
+  let link = codec::Json::Array([settings::str("a"), codec::Json::Array([span(7.0, 18.0)]), settings::obj([("href", settings::str(nt_chat_href)), ("to", settings::obj([("chat", codec::Json::True)]))])])
+  nt_msg(words="已创建对话：[共享调试：配对后连不上](" + nt_chat_href + ")", md=codec::Json::Array([codec::Json::Array([settings::str("p"), codec::Json::Array([span(0.0, 6.0), link])])]), opened=true)
 }
 
 ///|
-/// The core's doing with `call` (session.cancelRetry, chat.report, software.update) on the fixture's notice.
-fn nt_doing(call : String, seq? : String) -> codec::Json {
-  let seq = match seq { Some(v) => v, None => "9" }
+/// A chat's run changed, its two sides as the core gives them, and a line for each.
+fn nt_changed(now~ : String = "Codex · GPT-6", ts~ : String = "ts9", seq~ : Int = 9) -> sfbase::Message {
+  nt_msg(words="Claude Code · Opus 5.6 → " + now, lines=["之前：Claude Code · Opus 5.6 · 高 · 自动 · lin@example.com", "现在：" + now + " · 高 · 自动 · lin@example.com"], sides=settings::obj([
+    ("was", settings::str("Claude Code · Opus 5.6")),
+    ("now", settings::str(now)),
+    ("to", settings::str("换成")),
+    ("wasMaker", settings::str("anthropic")),
+    ("wasRuntime", settings::str("claude")),
+    ("nowMaker", settings::str("openai")),
+    ("nowRuntime", settings::str("codex")),
+  ]), ts=ts, seq=seq)
+}
 
-  let params : codec::Json = match call {
-    "session.cancelRetry" | "session.retry" | "session.reassign" => codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String("s-c1"))]))
-    "software.update" => codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("codex"))]))
-    _ => codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::String("7")), ("seq", codec::Json::String(seq))]))
+///|
+/// The core's doing with `call` on the fixture's notice, or the last failure it folds (`seq`).
+fn nt_doing(call : String, seq~ : String = "9") -> codec::Json {
+  let of = match call {
+    "software.update" => [("station", settings::str("ws1/st1")), ("id", settings::str("codex"))]
+    "chat.report" => [("station", settings::str("ws1/st1")), ("thread", settings::str("7")), ("seq", settings::str(seq))]
+    _ => [("station", settings::str("ws1/st1")), ("key", settings::str("s-c1"))]
   }
-  codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(call)), ("stage", codec::Json::String("running")), ("params", params)]))]))]))
+  settings::obj([("doing", codec::Json::Array([settings::obj([("call", settings::str(call)), ("stage", settings::str("running")), ("params", settings::obj(of))])]))])
 }
 
 ///|
-/// The fixture's source, its `doing` as `doing` says, its calls kept in `calls` (answered `answer`), read only where
-/// `read_only`.
-fn nt_src(doing : Option[codec::Json], calls : Array[(String, codec::Json)], answer? : codec::Json, read_only? : Bool) -> sfbase::Source {
-  let answer = match answer { Some(v) => v, None => codec::Json::Object(collections::ordered_map_new()) }
-  let read_only = match read_only { Some(v) => v, None => false }
-
+/// The fixture's source, its `doing` as `doing` says as it changes, its calls kept in `calls` (answered `answer`), read
+/// only where `read_only`, its clock at `now`.
+fn nt_src(calls~ : Array[(String, codec::Json)] = [], doing~ : () -> Option[codec::Json] = fn() { Option::None }, answer~ : codec::Json = codec::Json::Null, read_only~ : Bool = false, now? : () -> Double) -> sfbase::Source {
   let base = sffixture::fixture("history")
-  sfbase::Source::{ ..base, read_only: read_only, topic_read: fn(name, params) {
-    if name == "doing" {
-      sfbase::Topic::{ value: Some(doing.unwrap_or(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([]))])))), error: Option::None, version: 1 }
-    } else {
-      (base.topic_read)(name, params)
-    }
-  }, call: fn(name, params, done) {
-    calls.push((name, params))
-    done(Ok(answer))
-  } }
+  sfbase::Source::{
+    ..base,
+    read_only,
+    now: now.unwrap_or(base.now),
+    topic_read: fn(name, params) {
+      if name == "doing" {
+        sfbase::Topic::{ value: Some(doing().unwrap_or(settings::obj([("doing", codec::Json::Array([]))]))), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+    call: fn(name, params, done) {
+      calls.push((name, params))
+      done(Ok(if answer is codec::Json::Null { settings::obj([]) } else { answer }))
+    },
+  }
 }
 
 ///|
-/// The fixture's chat's view (offline where `offline`).
-fn nt_view(offline? : Bool) -> sfbase::ChatView {
-  let offline = match offline { Some(v) => v, None => false }
-
-  sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("发布")), ("messages", codec::Json::Array([])), ("offline", (if offline { codec::Json::True } else { codec::Json::False })), ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c1"))])))]))]))])))
+/// The fixture's chat's view: one agent, `s-c1`, its turn's notice that of `about`; its station not reached where
+/// `offline`.
+fn nt_view(offline~ : Bool = false, about~ : Double = 9.0) -> sfbase::ChatView {
+  sfbase::chat_view_made(settings::obj([
+    ("title", settings::str("发布")),
+    ("messages", codec::Json::Array([])),
+    ("offline", nt_flag(offline)),
+    ("agents", codec::Json::Array([settings::obj([("session", settings::obj([
+      ("key", settings::str("s-c1")),
+      ("runtime", settings::str("claude")),
+      ("maker", settings::obj([("id", settings::str("anthropic"))])),
+      ("lastTurn", settings::obj([("id", settings::str("t1")), ("about", settings::obj([("seq", nt_num(about))]))])),
+    ]))])])),
+  ]))
 }
 
 ///|
-/// The notice as the nodes draw it in its row (notice_said_node), `m` as it changes, kept open in `opened`; what
-/// is presented over it drawn; `row`, the row's node and key as it is made.
-fn nt_new(w : Double, src : sfbase::Source, m : () -> sfbase::Message, opened? : sf::LiveMap[String, Bool], copied? : sf::LiveMap[String, Double], view? : sfbase::ChatView, platform? : Int, row? : signals::Ref[Option[(view::View, String)]]) -> ui::Tester {
-  let opened = match opened { Some(x) => x, None => sf::LiveMap::new() }
-  let copied = match copied { Some(x) => x, None => sf::LiveMap::new() }
-  let view = match view { Some(x) => x, None => nt_view() }
-  let platform = match platform { Some(x) => x, None => 0 }
-  let row = match row { Some(x) => x, None => signals::ref_new(Option::None) }
-
+/// A row of a chat's list made by `body`, `w` wide in the window, the chat's view as `view` says, in Comma's look where
+/// `comma`; what is presented over it drawn.
+fn nt_frame(w : Double, body : (view::View, MessageNodeHere) -> Unit, view~ : () -> sfbase::ChatView = fn() { nt_view() }, platform~ : Int = 0, comma~ : Bool = false, h~ : Double = 480.0, picture? : MessagePicture) -> ui::Tester {
   sf::set_words(sfbase::fill)
   sfbase::absolute_times.set(false)
   ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
+    sf::set_comma_look(comma)
     c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
   }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     let tips = sf::TipLayer::new(fn() { Some(root) })
-    let here : MessageNodeHere = MessageNodeHere::{
-      station: "ws1/st1",
-      session: "s1",
-      view: fn() { view },
-      width: fn() { w },
-      tips: tips,
-      stint: fn() { 0 },
-      jump: Option::None,
-      picture: Option::None,
-    }
+    let here : MessageNodeHere = MessageNodeHere::{ station: "ws1/st1", session: "s1", view, width: fn() { w }, tips, stint: fn() { 0 }, jump: Option::None, picture }
     root.box(fn(f) {
-      sf::style_node(f, fn() { head_frame }, loc="src/sfpages/message_notice_node_wbtest.mbt:182:9-182:47@stillfail")
-      let made = notice_said_node(f, src, here, fn() { "m:ts9" }, fn() { row_side(w) }, fn() { 0.0 }, m, opened, copied)
-      row.v = Some((made.node, (made.key)()))
-    }, loc="src/sfpages/message_notice_node_wbtest.mbt:181:7-185:9@stillfail")
+      sf::style_node(f, fn() { head_frame }, loc="src/sfpages/message_notice_node_wbtest_test.pion:206@stillfail")
+      body(f, here)
+    }, loc="src/sfpages/message_notice_node_wbtest_test.pion:205@stillfail")
     |> ignore
-    sf::presented_nodes(root, loc="src/sfpages/message_notice_node_wbtest.mbt:187:7-187:32@stillfail")
-  }, w=w, h=420.0, platform=platform, loc="src/sfpages/message_notice_node_wbtest.mbt:163:3-192:4@stillfail")
+    sf::presented_nodes(root, loc="src/sfpages/message_notice_node_wbtest_test.pion:210@stillfail")
+  }, w=w, h=h, platform=platform, loc="src/sfpages/message_notice_node_wbtest_test.pion:197@stillfail")
 }
 
 ///|
-/// The fixture's states by name: the notice, what the core's doing says, whether it is opened, the chat read only.
-fn nt_cases() -> Array[(String, sfbase::Message, Option[codec::Json], Bool)] {
-  let detail = "Error: request timed out after 600s\n  at Session.run (session.ts:412)"
-  let run = nt_msg(words="Claude Code · Sonnet 5.5 · 中 · 标准 → Codex · GPT-6 Astra · 高 · Fast", short="换成 Codex · GPT-6 Astra · 高 · Fast", lines=["之前：Claude Code · Sonnet 5.5 · 中 · 标准 · 自动 · lin@example.com", "现在：Codex · GPT-6 Astra · 高 · Fast · 自动 · lin@example.com"])
-  let sided = nt_msg(words="Claude Code · Opus 5.5 → Codex · GPT-6", short="换成 Codex · GPT-6", lines=["之前：Claude Code · Opus 5.5 · 高 · 自动 · lin@example.com", "现在：Codex · GPT-6 · 高 · 自动 · lin@example.com"], sides=Some(codec::Json::Object(collections::ordered_map_from_array([("was", codec::Json::String("Claude Code · Opus 5.5")), ("now", codec::Json::String("Codex · GPT-6")), ("to", codec::Json::String("换成")), ("wasMaker", codec::Json::String("anthropic")), ("wasRuntime", codec::Json::String("claude")), ("nowMaker", codec::Json::String("openai")), ("nowRuntime", codec::Json::String("codex"))]))))
-  let lost = "与模型服务的连接中断，回复即可重试"
-  let report_long = "本轮 agent 未在对话中回复，以下是它最后输出的文字，由 station 代为转发（并非它发出的消息），请留意"
-  [("closed", nt_msg(), Option::None, false), ("open", nt_msg(), Option::None, true), ("failed", nt_msg(failed=true, detail=detail), Option::None, false), ("failed open", nt_msg(failed=true, detail=detail), Option::None, true), ("install", nt_msg(install=true), Option::None, false), ("installing", nt_msg(install=true), Some(nt_doing("software.update")), false), ("report", nt_msg(failed=true, reportable=true), Option::None, false), ("report long", nt_msg(words=report_long, failed=true, reportable=true), Option::None, false), ("reporting", nt_msg(failed=true, reportable=true), Some(nt_doing("chat.report")), false), ("retry", nt_msg(words="模型满载，自动重试，与额度无关", failed=true, retry=true), Option::None, false), ("cancelling", nt_msg(words="模型满载，自动重试，与额度无关", failed=true, retry=true), Some(nt_doing("session.cancelRetry")), false), // (the model's failure's words: the connection's, longer, are cut otherwise by the nodes than by the old view at
-    // 390 and 1.3, as 取消's are with words as long, with or without either)
-    ("again", nt_msg(words="模型服务出错，回复即可重试", failed=true, again=true), Option::None, false), ("trying again", nt_msg(words="模型服务出错，回复即可重试", failed=true, again=true), Some(nt_doing("session.retry")), false), ("continue", nt_msg(words="额度已用完，恢复后自动继续", failed=true, cont=true), Option::None, false), ("continuing", nt_msg(words="额度已用完，恢复后自动继续", failed=true, cont=true), Some(nt_doing("session.retry")), false), ("reassign", nt_msg(words="Fable 额度已用完", failed=true, reassign=true), Option::None, false), ("reassigning", nt_msg(words="Fable 额度已用完", failed=true, reassign=true), Some(nt_doing("session.reassign")), false), ("run changed", run, Option::None, false), ("run changed open", run, Option::None, true), ("run changed sides", sided, Option::None, false), ("run changed sides open", sided, Option::None, true), ("profile", nt_msg(words="Willow 上 codex 的登录已失效：请在设置里重新登录", failed=true, link=22), Option::None, false), ("profile open", nt_msg(words="Willow 上 codex 的登录已失效：请在设置里重新登录", failed=true, link=22), Option::None, true), // (one the station says what to do of: that at its end, · 重新登录, · 设置代理, before · 上报 would be)
-    ("profile action", nt_msg(words="「Gemini-Pro」认证失败", failed=true, detail="401 UNAUTHENTICATED", profile_action="重新登录"), Option::None, false), ("profile action open", nt_msg(words="「Gemini-Pro」认证失败", failed=true, detail="401 UNAUTHENTICATED", profile_action="重新登录"), Option::None, true), ("profile action reportable", nt_msg(words="「Gemini-Pro」认证失败", failed=true, reportable=true, profile_action="重新登录"), Option::None, false), ("profile proxy", nt_msg(words="模型服务不支持此 station 所在地区", failed=true, profile_action="设置代理"), Option::None, false), ("software repair", nt_msg(words="无法启动 agent：Codex 缺少执行组件，无法使用工具", failed=true, reportable=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("repair")), ("action", codec::Json::String("用 npm 修复"))])))), Option::None, false), ("software updating", nt_msg(words="无法启动 agent：Codex 缺少执行组件，无法使用工具", failed=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("updating")), ("action", codec::Json::String("正在修复…"))])))), Option::None, false), ("software settings", nt_msg(words="无法启动 agent：Codex 缺少执行组件，无法使用工具", failed=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("settings")), ("action", codec::Json::String("软件设置"))])))), Option::None, false), ("chat opened", nt_opened(), Option::None, false), // (eleven failures said alike, folded: ×11 after its words, before what it ends in; its words cut short, never ×11
-    // nor 重试 or 上报)
-    ("folded", nt_msg(words=lost, failed=true, count=11, last=19), Option::None, false), ("folded again", nt_msg(words=lost, failed=true, again=true, count=11, last=19), Option::None, false), ("folded again open", nt_msg(words=lost, failed=true, detail=detail, again=true, count=11, last=19), Option::None, true), ("folded trying again", nt_msg(words=lost, failed=true, again=true, count=11, last=19), Some(nt_doing("session.retry")), false), ("folded report", nt_msg(words=lost, failed=true, reportable=true, count=11, last=19), Option::None, false), ("folded report long", nt_msg(words=report_long, failed=true, reportable=true, count=11, last=19), Option::None, false), ("folded report long open", nt_msg(words=report_long, failed=true, reportable=true, count=11, last=19), Option::None, true)]
+/// Notice `m` as it changes, in its row (notice_said_node), open and copied as `opened` and `copied` keep it; `row`: the
+/// row's node and key as it is made; `ink`: how its window says a glyph's ink stands (hostapi::glyph_ink_bbox), where it does.
+fn nt_new(w : Double, src : sfbase::Source, m : () -> sfbase::Message, opened~ : sf::LiveMap[String, Bool] = sf::LiveMap::new(), copied~ : sf::LiveMap[String, Double] = sf::LiveMap::new(), view~ : () -> sfbase::ChatView = fn() { nt_view() }, platform~ : Int = 0, comma~ : Bool = false, picture? : MessagePicture, row? : signals::Ref[Option[(view::View, String)]], ink? : (String, Double, Int, Int, FixedArray[Double]) -> Int) -> ui::Tester {
+  let t = nt_frame(w, fn(f, here) {
+    if ink is Some(says) { hostapi::host_ext().glyph_ink_bbox = says }
+    let made = notice_said_node(f, src, here, fn() { "m:" + m().ts }, fn() { row_side(w) }, fn() { 0.0 }, m, opened, copied)
+    if row is Some(r) { r.v = Some((made.node, (made.key)())) }
+  }, view=view, platform=platform, comma=comma, picture?=picture)
+  t.run_for(ui::move_most_ms)
+  t
 }
 
 ///|
-/// The fixture's notice's pill pressed open (both views): at the start of its words, the first drawn.
-fn nt_open(t : ui::Tester) -> Unit {
-  let (_, x, y, _, h, _) = match collections::arr_get(t.words(), 0) {
-    Some(w) => w
-    Option::None => halt::saying("no notice's words drawn", loc="src/sfpages/message_notice_node_wbtest.mbt:300:13-300:52@stillfail")
-  }
-  t.tap(x + 2.0, y + h / 2.0)
+/// The notices of `g` as they change, that follow each other in the list, in their row (notice_group_said_node).
+fn nt_run(w : Double, g : () -> sfbase::NoticeGroupInfo, opened~ : sf::LiveMap[String, Bool] = sf::LiveMap::new(), platform~ : Int = 0, comma~ : Bool = false, h~ : Double = 480.0) -> ui::Tester {
+  let copied : sf::LiveMap[String, Double] = sf::LiveMap::new()
+  let t = nt_frame(w, fn(f, here) {
+    notice_group_said_node(f, nt_src(), here, fn() { "ng:" + g().first_ts }, fn() { row_side(w) }, fn() { 0.0 }, g, fn() { Option::None }, opened, copied) |> ignore
+  }, platform=platform, comma=comma, h=h)
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// `t` pressed where it says `words`, and at rest again.
+fn nt_press(t : ui::Tester, words : String) -> Unit {
+  t.tap_text(words)
   t.run_for(ui::move_most_ms)
 }
 
 ///|
-/// What `t.audit()` says of a notice's row, but what the old notice's row was laid out with, said exactly so many times
-/// each (xfer/ra5-notice-rooms.md: the old view checks no press's room; all of it to go before the row is in the app,
-/// its way the owner's to say, the coordinator 2026-11-11), one more or one fewer a fault:
-/// - `time`: its time under the open pill, 18 high, the pill a neighbour 4 over it that takes presses: their rooms
-///   parted between them, 29 (a keyboard and mouse's 36);
-/// - `copy`: 复制 at the open pill's foot, 22 high, in the pill that takes presses (opening and closing it), its room
-///   cut at the pill's edge: 35;
-/// - `act`: · 安装 or · 上报 in the pill, 22 high, cut to the pill's 34;
-/// - `dot`: the · before them, the ink at 60% the old one's (3.95:1 on the pill, 3.05:1 failed), the product's colour.
-fn nt_audit(t : ui::Tester, time : Int, copy : Int, act : Int, dot : Int) -> Array[String] {
-  let room = fn(f : String, words : Array[String], file : String) {
-    collections::arr_iter(words).any(fn(w) { f.starts_with("room: 「" + w + "」") }) &&
-    f.contains("stillfail/src/sfpages/" + file) &&
-    f.contains("to be pressed in, under 36")
+/// The button of `t` that says `label` pressed, and `t` at rest again.
+fn nt_click(t : ui::Tester, label : String) -> Unit {
+  t.click(.Button, label=label)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+/// What `t` draws now, a line of words each, in the order they stand: what a check says as it fails.
+fn nt_drawn(t : ui::Tester) -> String {
+  collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
+}
+
+///|
+fn nt_says(t : ui::Tester, words : String) -> Bool {
+  t.find(words) is Some(_)
+}
+
+///|
+/// Whether the button of `t` that says `label` is at work: a spinner turning where its words were, none of them seen.
+fn nt_at_work(t : ui::Tester, label : String) -> Bool {
+  guard t.query(.Button, label=label) is Some(b) else { return false }
+  let (x, y, w, h) = b.rect
+  let holds = fn(at : Double, down : Double) { at >= x && at <= x + w && down >= y && down <= y + h }
+  collections::arr_any(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && holds(a.0, a.1) }) && !collections::arr_any(t.glyphs_shown(), fn(g) { holds((g.0 + g.2) / 2.0, (g.1 + g.3) / 2.0) })
+}
+
+///|
+/// What is wrong with how `t` draws a chat's row `w` wide, at rest: what every page is held to (Tester::audit), words
+/// squeezed or over each other, and words past the row's sides.
+fn nt_faults(t : ui::Tester, w : Double) -> Array[String] {
+  let faults = t.audit()
+  for more in [t.squeeze_faults(), t.words_over_now()] {
+    for f in more { faults.push(f) }
   }
-  let kinds : Array[(String, (String) -> Bool, Int)] = [("time", fn(f) { room(f, ["1 分钟前"], "message_head_node.pion") }, time), ("copy", fn(f) { room(f, ["复制"], "message_notice_node.pion") }, copy), ("act", fn(f) { room(f, ["安装", "上报", "取消", "重试", "继续", "重新分配账号", "重新登录", "设置代理", "用 npm 修复", "更新", "软件设置"], "message_notice_node.pion") }, act), ("dot", // (the dot is the library's notice_end_action_node's, asked for by the notice's page)
-    fn(f) {
-      f.starts_with("words \"·\"") &&
-      f.contains("ui/src/controls/chat_notice_pill_node.pion") &&
-      f.contains(":1, under 4.5")
-    }, dot)]
-  let all = t.audit()
-  let faults = collections::arr_filter(all, fn(f) { !collections::arr_iter(kinds).any(fn(k) { (k.1)(f) }) })
-  for k in kinds {
-    let n = collections::arr_filter(all, k.1).length()
-    if n != k.2 {
-      faults.push("\{k.0} said \{n} times, \{k.2} known: " + collections::arr_filter(all, k.1).join(" | "))
-    }
+  for one in t.words() {
+    let (said, x, _, width, _, _) = one
+    if x < 0.0 - 0.5 || x + width > w + 0.5 { faults.push("past the row's sides: " + said + " from \{x} to \{x + width} of \{w}") }
   }
   faults
 }
 
 ///|
-/// How many times each of nt_audit's is said of case `c` drawn (open or not) at the system's size of words `scale`:
-/// time, copy, act, dot. At 1.3 复制 is 25 high and the pill 40.6: those in it have their room.
-fn nt_known(c : (String, sfbase::Message, Option[codec::Json], Bool), scale : Double) -> (Int, Int, Int, Int) {
-  let (_, m, doing, open) = c
-  let small = scale == 1.0
-  let sw_active = match m.notice_software {
-    Some(sw) => sw.action != "" && sw.kind != "updating"
-    Option::None => false
-  }
-  let sw_shown = match m.notice_software {
-    Some(sw) => sw.action != ""
-    Option::None => false
-  }
-  let ends = (m.install is Some(_) || sw_shown || notice_after(m) is Some(_) || m.notice_profile_action != "" || m.reportable) &&
-  m.notice_short == "" &&
-  m.notice_lines.is_empty()
-  let interactive = (m.install is Some(_) || sw_active || notice_after(m) is Some(_) || m.notice_profile_action != "" || m.reportable) &&
-  m.notice_short == "" &&
-  m.notice_lines.is_empty()
-  (0, 0, // (open, the pill is as tall as what it holds: its end has its room)
-    if small && interactive && doing is Option::None && !open { 1 } else { 0 }, if ends { 1 } else { 0 })
+/// The rooms a chat's row is drawn in here: how wide, how large the system's words are, and whose look it wears.
+fn nt_rooms() -> Array[(Double, Double, Bool)] {
+  [(760.0, 1.0, false), (760.0, 1.0, true), (390.0, 1.0, false), (390.0, 1.3, true), (320.0, 1.3, false), (320.0, 1.3, true)]
 }
 
 ///|
-test "what still.fail said, made once as nodes: closed and open, failed, · 安装, · 上报, 取消, a run changed, a profile's link, a chat opened; wide and narrow, at 1.3" {
-  for c in nt_cases() {
-    for pair in [(760.0, 1.0), (390.0, 1.0), (390.0, 1.3)] { let (w, scale) = pair;
-      let at = "\{c.0} at \{dmath::format_double_shortest(w)}, \{dmath::format_double_shortest(scale)}"
-      let t = nt_new(w, nt_src(c.2, []), fn() { c.1 })
-      t.set_font_scale(scale)
-      t.run_for(ui::move_most_ms)
-      if c.3 {
-        nt_open(t)
+/// Each of `cases` (its name, the notice, what the core's doing says, whether what stands behind it is shown) in every
+/// room of chat `view`, with nothing wrong with it.
+fn nt_sweep(cases : Array[(String, sfbase::Message, Option[codec::Json], Bool)], view~ : sfbase::ChatView = nt_view()) -> Unit {
+  let wrong : Array[String] = []
+  for c in cases {
+    let (name, m, doing, open) = c
+    for room in nt_rooms() {
+      let (w, scale, comma) = room
+      let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+      if open { opened.put(m.ts, true) }
+      let t = nt_new(w, nt_src(doing=fn() { doing }), fn() { m }, opened=opened, view=fn() { view }, platform=if w < 700.0 { 2 } else { 0 }, comma=comma)
+      if scale != 1.0 {
+        t.set_font_scale(scale)
+        t.run_for(ui::move_most_ms)
       }
-      if !(t.words().length() > 0) { panic("assertion failed at message_notice_node_wbtest.mbt:388: " + at) }
-      let (time, copy, act, dot) = nt_known(c, scale)
-      let faults = nt_audit(t, time, copy, act, dot)
-      if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:391: " + at + ": " + faults.join(" | ")) }
+      if t.words().length() == 0 { wrong.push(name + ": nothing drawn") }
+      let faults = nt_faults(t, w)
+      if !faults.is_empty() { wrong.push(name + " at \{w}, \{scale}, comma \{comma}: " + faults.join("; ")) }
     }
   }
+  if !wrong.is_empty() { panic("\{wrong.length()} wrong:\n" + wrong.join("\n")) }
 }
 
 ///|
-test "pressed, a notice opens, kept open by its message: all its words, its time under it; pressed again, closed" {
+/// The only call `calls` holds, `name`'s, its params: for the message (`seq`) and the agent it was asked for.
+fn nt_one_call(calls : Array[(String, codec::Json)], name : String, seq~ : Double = 9.0) -> Unit {
+  if calls.length() != 1 || calls[0].0 != name { panic("asked " + collections::arr_map(calls, fn(c) { c.0 }).join(", ") + ", not " + name + " alone") }
+  let p = Some(calls[0].1)
+  let said = (settings::text(p, "station"), settings::text(p, "key"), settings::number(p, "thread"), settings::number(p, "seq"))
+  if said != ("ws1/st1", "s-c1", 7.0, seq) { panic(name + " asked of \{said.0} \{said.1}, thread \{said.2}, seq \{said.3}") }
+}
+
+///|
+/// What failed, as it was said, of the fixture's failures.
+let nt_failed_said : String = "Error: request timed out after 600s\n  at Session.run (session.ts:412)"
+
+///|
+test "a fact of the chat's is a line in its middle, open and closed, whole at every width and size of words" {
+  let long = "本轮 agent 未在对话中回复，以下是它最后输出的文字，由 station 代为转发（并非它发出的消息），请留意"
+  nt_sweep([
+    ("said", nt_msg(), Option::None, false),
+    ("said, open", nt_msg(), Option::None, true),
+    ("said long", nt_msg(words=long), Option::None, false),
+    ("failed", nt_msg(failed=true, detail=nt_failed_said), Option::None, false),
+    ("failed, open", nt_msg(failed=true, detail=nt_failed_said, reportable=true), Option::None, true),
+    ("reportable, open", nt_msg(failed=true, reportable=true), Option::None, true),
+    ("being reported, open", nt_msg(failed=true, reportable=true), Some(nt_doing("chat.report")), true),
+    ("run changed", nt_changed(), Option::None, false),
+    ("run changed, open", nt_changed(), Option::None, true),
+    ("run changed to a long name", nt_changed(now="Antigravity CLI · Gemini 4 Hydrogen"), Option::None, false),
+    ("a profile's link", nt_msg(words="Willow 上 codex 的登录已失效：请在设置里重新登录", failed=true, link=22), Option::None, false),
+    ("a chat opened", nt_opened(), Option::None, false),
+    ("eleven alike", nt_msg(words="与模型服务的连接中断", failed=true, count=11, last=19), Option::None, false),
+    ("eleven alike, long, open", nt_msg(words=long, failed=true, detail=nt_failed_said, count=11, last=19), Option::None, true),
+  ])
+}
+
+///|
+test "a fact's words take another line as their row has not the room, at every width: never over the arrow, nor past the row" {
+  let wrong : Array[String] = []
+  for c in [
+    ("said", nt_msg(words="已换新上下文，下一条消息将先读回需要的内容再接着做", detail=nt_failed_said)),
+    ("a profile's link", nt_msg(words="Willow 上 codex 的登录已失效：请在设置里重新登录", failed=true, link=22, detail=nt_failed_said)),
+    ("run changed", nt_changed(now="Antigravity CLI · Gemini 4 Hydrogen")),
+  ] {
+    let (name, m) = c
+    let mut w = 240.0
+    while w <= 420.0 {
+      let t = nt_new(w, nt_src(), fn() { m }, platform=2, comma=true)
+      let faults = nt_faults(t, w)
+      if !faults.is_empty() { wrong.push(name + " at \{w}: " + faults[0]) }
+      w = w + 5.0
+    }
+  }
+  if !wrong.is_empty() { panic("\{wrong.length()} wrong:\n" + wrong.join("\n")) }
+}
+
+///|
+test "a fact pressed opens under its line, kept open by its message: when it was, what changed, what failed; pressed again it closes" {
   let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-  let m = nt_msg()
-  let t = nt_new(760.0, nt_src(Option::None, []), fn() { m }, opened=opened)
-  t.run_for(ui::move_most_ms)
-  if !(t.find("1 分钟前") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:402: closed: no time") }
-  nt_open(t)
-  if !(opened.get("ts9") == Some(true)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:404") }
-  if !(t.find("1 分钟前") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:405: open: its time under it") }
-  nt_open(t)
-  if !(opened.get("ts9") == Some(false)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:407") }
-  if !(t.find("1 分钟前") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:408: closed again") }
-  let faults = nt_audit(t, 0, 0, 0, 0)
-  if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:410: " + faults.join(" | ")) }
+  let words = "Willow 的 codex 这一轮超时了，已经停下"
+  let t = nt_new(760.0, nt_src(), fn() { nt_msg(failed=true, detail=nt_failed_said, lines=["之前：标准", "现在：Fast"]) }, opened=opened)
+  let behind = ["1 分钟前", "之前：标准", "现在：Fast", "Error: request timed out after 600s", "复制"]
+  for one in behind {
+    if nt_says(t, one) { panic("closed, it says " + one) }
+  }
+  let (_, top, _, h) = t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0))
+  nt_press(t, words)
+  if opened.get("ts9") != Some(true) { panic("not kept open by its message") }
+  let mut under = top + h
+  for one in behind {
+    match t.rect_of(one) {
+      Some((_, y, _, high)) if y >= under - 0.5 => under = y + high
+      _ => panic("open, " + one + " is not under what is before it: " + nt_drawn(t))
+    }
+  }
+  if t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0)).1 != top { panic("its line moved as it opened") }
+  nt_press(t, words)
+  if opened.get("ts9") != Some(false) { panic("not kept closed by its message") }
+  for one in behind {
+    if nt_says(t, one) { panic("closed again, it says " + one) }
+  }
 }
 
 ///|
-test "what failed said, copied: 已复制 till copied_ms from the press, then 复制; the notice stays open" {
+test "a fact with something behind it says so with an arrow, one with nothing more than when it was does not" {
+  let shown = fn(m : sfbase::Message) { nt_new(760.0, nt_src(), fn() { m }).get(.Button, label=m.notice_words).rect.2 }
+  let plain = shown(nt_msg())
+  for m in [nt_msg(detail=nt_failed_said), nt_msg(lines=["之前：标准"]), nt_msg(reportable=true)] {
+    if shown(m) < plain + notice_chevron { panic("no room for an arrow after its words") }
+  }
+  // (what failed said no more than its words do)
+  if shown(nt_msg(detail="Willow 的 codex 这一轮超时了，已经停下")) != plain { panic("an arrow with nothing behind it") }
+}
+
+///|
+test "what failed is copied as it was said: 已复制 for copied_ms from the press, kept by its message, then 复制 again" {
   let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
   let copied : sf::LiveMap[String, Double] = sf::LiveMap::new()
   opened.put("ts9", true)
-  let detail = "Error: request timed out after 600s"
-  let t = nt_new(760.0, nt_src(Option::None, []), fn() { nt_msg(failed=true, detail=detail) }, opened=opened, copied=copied)
-  t.run_for(ui::move_most_ms)
-  t.tap_run("复制")
+  let t = nt_new(760.0, nt_src(), fn() { nt_msg(failed=true, detail=nt_failed_said) }, opened=opened, copied=copied)
+  t.click(.Button, label="复制")
   t.frame()
-  if !(t.clipboard() == detail) { panic("assert_eq failed at message_notice_node_wbtest.mbt:423") }
-  if !(t.find("已复制") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:424: said copied") }
-  if !(opened.get("ts9") == Some(true)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:425: the press its own, the pill not closed") }
-  if !(copied.get("ts9") is Option::Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:426: kept by its message") }
+  if t.clipboard() != nt_failed_said { panic("copied: " + t.clipboard()) }
+  if !nt_says(t, "已复制") { panic("not said copied") }
+  if opened.get("ts9") != Some(true) { panic("the press closed the fact") }
+  if copied.get("ts9") is Option::None { panic("not kept by its message") }
   t.run_for(sf::copied_ms)
-  if !(t.find("已复制") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:428: no more after copied_ms") }
-  if !(t.find("复制") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:429: expected true") }
-  let faults = nt_audit(t, 0, 0, 0, 0)
-  if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:431: " + faults.join(" | ")) }
+  if nt_says(t, "已复制") || !nt_says(t, "复制") { panic("said copied past copied_ms: " + nt_drawn(t)) }
+  // (its row made again meanwhile says so till then)
+  let again = nt_new(760.0, nt_src(), fn() { nt_msg(failed=true, detail=nt_failed_said) }, opened=opened, copied=copied)
+  if !nt_says(again, "已复制") { panic("made again, not said copied: " + nt_drawn(again)) }
+  again.run_for(sf::copied_ms)
+  if nt_says(again, "已复制") || !nt_says(again, "复制") { panic("made again, said copied past copied_ms: " + nt_drawn(again)) }
 }
 
 ///|
-test "· 安装 installs the runtime (software.update), not offered while it installs; the pill not opened" {
-  let calls : Array[(String, codec::Json)] = []
-  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-  let t = nt_new(760.0, nt_src(Option::None, calls), fn() { nt_msg(install=true) }, opened=opened)
-  t.run_for(ui::move_most_ms)
-  t.tap_run("安装")
-  t.frame()
-  if !(collections::arr_filter(calls, fn(c) { c.0 == "software.update" }).length() == 1) { panic("assert_eq failed at message_notice_node_wbtest.mbt:442") }
-  if !(opened.get("ts9") == Option::None) { panic("assert_eq failed at message_notice_node_wbtest.mbt:443: the pill not opened") }
-  let busy : Array[(String, codec::Json)] = []
-  let t = nt_new(760.0, nt_src(Some(nt_doing("software.update")), busy), fn() { nt_msg(install=true) })
-  t.run_for(ui::move_most_ms)
-  t.tap_run("安装")
-  t.run_for(ui::move_most_ms)
-  if !(collections::arr_filter(busy, fn(c) { c.0 == "software.update" }).length() == 0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:449: not while it installs") }
-  // (not offered: a press there is the pill's, which opens; closed again)
-  if !(t.find("1 分钟前") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:451: the pill's press") }
-  nt_open(t)
-  let faults = nt_audit(t, 0, 0, 0, 1)
-  if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:454: " + faults.join(" | ")) }
-}
-
-///|
-test "· 上报 asks first, then reports the failure (chat.report) and says what it was filed as" {
-  sf::presenters_reset()
-  let calls : Array[(String, codec::Json)] = []
-  let t = nt_new(760.0, nt_src(Option::None, calls, answer=codec::Json::Object(collections::ordered_map_from_array([("number", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("duplicate", codec::Json::False)]))), fn() {
-    nt_msg(failed=true, reportable=true)
-  })
-  t.run_for(ui::move_most_ms)
-  t.tap_run("上报")
-  t.frame()
-  if !(sf::presenting()) { panic("assertion failed at message_notice_node_wbtest.mbt:467: asked first") }
-  if !(calls.length() == 0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:468") }
-  t.run_for(ui::move_most_ms)
-  let ok = t.get(.Button, label="上报", within=t.get(.Dialog))
-  t.tap(ok.rect.0 + ok.rect.2 / 2.0, ok.rect.1 + ok.rect.3 / 2.0)
-  t.frame()
-  let sent = collections::arr_filter(calls, fn(c) { c.0 == "chat.report" })
-  if !(sent.length() == 1) { panic("assert_eq failed at message_notice_node_wbtest.mbt:474") }
-  if !(settings::text(Some(sent[0].1), "station") == "ws1/st1") { panic("assert_eq failed at message_notice_node_wbtest.mbt:475") }
-  if !(settings::number(Some(sent[0].1), "seq") == 9.0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:476") }
-  if !(settings::number(Some(sent[0].1), "thread") == 7.0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:477") }
-  t.frame()
-  if !(sfbase::toast_words() == "已上报为 FB-42") { panic("assert_eq failed at message_notice_node_wbtest.mbt:479") }
-  t.run_for(ui::move_most_ms)
-  if !(!sf::presenting()) { panic("assertion failed at message_notice_node_wbtest.mbt:481: closed once it went") }
-  // (· 上报's room as nt_known's `act` says it, no 取消 beside the pill any more)
-  let faults = nt_audit(t, 0, 0, 1, 1)
-  if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:484: " + faults.join(" | ")) }
-}
-
-///|
-test "取消 while its agent waits to retry cancels it (session.cancelRetry); not offered read only or offline; gone once the retry is over" {
-  let calls : Array[(String, codec::Json)] = []
-  let retry = signals::signal(true)
-  let m = fn() { nt_msg(words="模型满载，自动重试，与额度无关", failed=true, retry=retry.get()) }
-  let t = nt_new(760.0, nt_src(Option::None, calls), m)
-  t.run_for(ui::move_most_ms)
-  t.tap_text("取消")
-  t.frame()
-  let sent = collections::arr_filter(calls, fn(c) { c.0 == "session.cancelRetry" })
-  if !(sent.length() == 1) { panic("assert_eq failed at message_notice_node_wbtest.mbt:497") }
-  if !(settings::text(Some(sent[0].1), "key") == "s-c1") { panic("assert_eq failed at message_notice_node_wbtest.mbt:498") }
-  if !(settings::number(Some(sent[0].1), "seq") == 9.0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:499") }
-  retry.set(false)
-  t.run_for(ui::move_most_ms)
-  if !(t.find("取消") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:502: gone once the retry is over") }
-  for pair in [(true, false), (false, true)] { let (ro, off) = pair;
+test "上报 asks first, saying what goes, then reports the failure and says what it was filed as; busy while it goes, none read only" {
+  for behind in [true, false] {
+    // (of a fact it stands under it; of an agent's row, beside what may be done, where nothing is folded)
     let calls : Array[(String, codec::Json)] = []
-    let t = nt_new(760.0, nt_src(Option::None, calls, read_only=ro), fn() {
-      nt_msg(words="模型满载，自动重试，与额度无关", failed=true, retry=true)
-    }, view=nt_view(offline=off))
+    let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+    if behind { opened.put("ts9", true) }
+    let m = fn() { nt_msg(failed=true, reportable=true, state=if behind { "" } else { "stopped" }, again=!behind, count=3, last=19) }
+    let t = nt_new(760.0, nt_src(calls=calls, answer=settings::obj([("number", nt_num(42.0))])), m, opened=opened)
+    t.click(.Button, label="上报")
     t.run_for(ui::move_most_ms)
-    if !(t.get(.Button, label="取消").disabled) { panic("assertion failed at message_notice_node_wbtest.mbt:509: read only \{ro}, offline \{off}") }
-    t.tap_text("取消")
-    t.frame()
-    if !(calls.length() == 0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:512") }
-    let faults = nt_audit(t, 0, 0, 0, 1)
-    if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:514: " + faults.join(" | ")) }
+    if calls.length() != 0 { panic("reported before it was asked") }
+    if !nt_says(t, "上报给 still.fail 团队？") { panic("not asked first: " + nt_drawn(t)) }
+    let buttons = t.all(.Button, label="上报")
+    if buttons.length() == 0 { panic("no way to go on") }
+    let (x, y, w, h) = buttons[buttons.length() - 1].rect
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    if calls.length() != 1 || calls[0].0 != "chat.report" { panic("not reported once") }
+    let p = Some(calls[0].1)
+    if settings::text(p, "station") != "ws1/st1" || settings::number(p, "thread") != 7.0 || settings::number(p, "seq") != 19.0 { panic("reported another failure") }
+    let going = nt_new(760.0, nt_src(doing=fn() { Some(nt_doing("chat.report", seq="19")) }), m, opened=opened)
+    if !nt_at_work(going, "上报") || !going.get(.Button, label="上报").disabled { panic("not at work while it goes: " + nt_drawn(going)) }
+    let reads : Array[(String, codec::Json)] = []
+    let read = nt_new(760.0, nt_src(calls=reads, read_only=true), m, opened=opened)
+    nt_press(read, "上报")
+    if nt_says(read, "上报给 still.fail 团队？") || reads.length() != 0 { panic("reported read only") }
   }
 }
 
 ///|
-test "重试 on a failed turn's notice tries it again (session.retry); gone once its agent goes on" {
-  let calls : Array[(String, codec::Json)] = []
-  let again = signals::signal(true)
-  let m = fn() { nt_msg(words="与模型服务的连接中断，回复即可重试", failed=true, again=again.get()) }
-  let t = nt_new(760.0, nt_src(Option::None, calls), m)
-  t.run_for(ui::move_most_ms)
-  if !(t.query(.Button, label="取消") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:525: expected true") }
-  t.click(.Button, label="重试")
-  t.frame()
-  let sent = collections::arr_filter(calls, fn(c) { c.0 == "session.retry" })
-  if !(sent.length() == 1) { panic("assert_eq failed at message_notice_node_wbtest.mbt:529") }
-  if !(settings::text(Some(sent[0].1), "key") == "s-c1") { panic("assert_eq failed at message_notice_node_wbtest.mbt:530") }
-  if !(settings::number(Some(sent[0].1), "thread") == 7.0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:531") }
-  if !(settings::number(Some(sent[0].1), "seq") == 9.0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:532") }
-  again.set(false)
-  t.run_for(ui::move_most_ms)
-  if !(t.query(.Button, label="重试") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:535: gone once its agent goes on") }
-  if !(t.query(.Button, label="取消") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:536: never 取消 on its way out") }
-  let faults = nt_audit(t, 0, 0, 0, 0)
-  if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:538: " + faults.join(" | ")) }
-}
-
-///|
-test "继续 on an external-limit notice takes precedence over 上报 and resumes via session.retry" {
-  let calls : Array[(String, codec::Json)] = []
-  let cont = signals::signal(true)
-  let rep = signals::signal(true)
-  let m = fn() { nt_msg(words="额度已用完，恢复后自动继续", failed=true, cont=cont.get(), reportable=rep.get()) }
-  let t = nt_new(760.0, nt_src(Option::None, calls), m)
-  t.run_for(ui::move_most_ms)
-  if !(t.query(.Button, label="上报") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:549: continueSession takes precedence over reportable") }
-  t.click(.Button, label="继续")
-  t.frame()
-  let sent = collections::arr_filter(calls, fn(c) { c.0 == "session.retry" })
-  if !(sent.length() == 1) { panic("assert_eq failed at message_notice_node_wbtest.mbt:553") }
-  if !(settings::text(Some(sent[0].1), "key") == "s-c1") { panic("assert_eq failed at message_notice_node_wbtest.mbt:554") }
-  if !(settings::number(Some(sent[0].1), "thread") == 7.0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:555") }
-  if !(settings::number(Some(sent[0].1), "seq") == 9.0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:556") }
-  cont.set(false)
-  rep.set(false)
-  t.run_for(ui::move_most_ms)
-  if !(t.query(.Button, label="继续") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:560: gone once its agent goes on") }
-  if !(t.query(.Button, label="上报") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:561: external notice has no 上报 once cont clears") }
-  let faults = nt_audit(t, 0, 0, 0, 0)
-  if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:563: " + faults.join(" | ")) }
-}
-
-///|
-test "a notice about a profile: what went wrong leads to the profile's page" {
+test "a fact that names a profile's page leads there, the fact not opened by that press" {
   let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-  let t = nt_new(760.0, nt_src(Option::None, []), fn() {
-    nt_msg(words="Willow 上 codex 的登录已失效：请在设置里重新登录", failed=true, link=22)
-  }, opened=opened)
-  t.run_for(ui::move_most_ms)
+  let t = nt_new(760.0, nt_src(), fn() { nt_msg(words="Willow 上 codex 的登录已失效：请在设置里重新登录", failed=true, link=22, profile="p-fact") }, opened=opened)
   t.tap_run("请在设置里重新登录")
   t.frame()
-  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p1"))) { panic("assertion failed at message_notice_node_wbtest.mbt:575: expected true") }
-  if !(opened.get("ts9") == Option::None) { panic("assert_eq failed at message_notice_node_wbtest.mbt:576: the pill not opened") }
-  let faults = nt_audit(t, 0, 0, 0, 0)
-  if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:578: " + faults.join(" | ")) }
+  if sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p-fact")) { panic("its page not opened") }
+  if opened.get("ts9") is Some(_) { panic("the fact opened too") }
 }
 
 ///|
-test "a notice about a profile the station says what to do of: · 重新登录 opens the profile's page, its words open what failed said, never · 上报 beside it" {
-  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-  let m = fn() {
-    // (a profile of its own: the app's pages are the run's, another test's press may have left p1's open)
-    nt_msg(words="「Gemini-Pro」认证失败", failed=true, detail="401 UNAUTHENTICATED", reportable=true, profile_action="重新登录", profile="p2")
+test "a fact's row is as wide as the list, its words about its middle, its node and key told as it is made" {
+  for w in [760.0, 390.0] {
+    let row : signals::Ref[Option[(view::View, String)]] = signals::ref_new(Option::None)
+    let t = nt_new(w, nt_src(), fn() { nt_msg() }, row=row)
+    guard row.v is Some((node, key)) else { panic("no row told") }
+    if key != "m:ts9" { panic("its key: " + key) }
+    let (_, _, wide, high) = node.rect()
+    let (x, _, words_w, words_h) = t.rect_of("Willow 的 codex 这一轮超时了，已经停下").unwrap_or((0.0, 0.0, 0.0, 0.0))
+    if (wide - w).abs() > 0.5 || high < words_h { panic("the row \{wide} by \{high} of a list \{w} wide") }
+    if (x + words_w / 2.0 - w / 2.0).abs() > 1.0 { panic("its words from \{x}, \{words_w} wide, not in the middle of \{w}") }
   }
-  let t = nt_new(760.0, nt_src(Option::None, []), m, opened=opened)
-  t.run_for(ui::move_most_ms)
-  if !(t.query(.Button, label="上报") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:597: what to do of it, not 上报") }
-  if !(t.find("401 UNAUTHENTICATED") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:598: closed: what failed said not shown") }
-  // (its words: the pill's press, which opens what failed said; once more, closed)
-  nt_open(t)
-  if !(opened.get("ts9") == Some(true)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:601") }
-  if !(t.find("401 UNAUTHENTICATED") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:602: open: what failed said") }
-  if !(sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p2"))) { panic("assertion failed at message_notice_node_wbtest.mbt:603: the words open the pill, not the page") }
-  nt_open(t)
-  if !(opened.get("ts9") == Some(false)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:605") }
-  t.click(.Button, label="重新登录")
-  t.frame()
-  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p2"))) { panic("assertion failed at message_notice_node_wbtest.mbt:608: expected true") }
-  if !(opened.get("ts9") == Some(false)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:609: the pill not opened by it") }
-  let faults = nt_audit(t, 0, 0, 1, 1)
-  if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:611: " + faults.join(" | ")) }
 }
 
 ///|
-test "the row's node, with the row's key as it is made, across the list round its pill" {
-  let row : signals::Ref[Option[(view::View, String)]] = signals::ref_new(Option::None)
-  let t = nt_new(760.0, nt_src(Option::None, []), fn() { nt_msg() }, row=row)
-  t.run_for(ui::move_most_ms)
-  match row.v {
-    Some((r, k)) => {
-      if !(k == "m:ts9") { panic("assert_eq failed at message_notice_node_wbtest.mbt:621") }
-      let (_, _, w, h) = r.rect()
-      let (_, ty, _, th) = t.rect_of("Willow 的 codex 这一轮超时了，已经停下").unwrap_or((0.0, 0.0, 0.0, 0.0))
-      if !((w - 760.0).abs() < 0.5 && h >= th && ty > 0.0) { panic("assertion failed at message_notice_node_wbtest.mbt:624: the row across the list round its pill") }
+test "a change of run says both sides where a line has the room, else only what it runs on now, whole; pressed, both runs under it" {
+  let now = "Codex · GPT-6 Astra · 极高 · Fast"
+  // (what a row left out is of no size)
+  let drawn = fn(t : ui::Tester) { collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.3 > 0.0 }), fn(w) { w.0 }).join(" | ") }
+  let at = fn(w : Double) { nt_new(w, nt_src(), fn() { nt_changed(now~) }, platform=2) }
+  let wide = drawn(at(760.0))
+  if wide != "Claude Code · Opus 5.6 | → | " + now { panic("wide: " + wide) }
+  // (a room too narrow for what it runs on now alone: on more lines, never cut)
+  let lines = at(160.0).lines_of(now)
+  if lines.length() < 2 || lines.join("").split(" ").join("") != now.split(" ").join("") { panic("at the narrowest: " + lines.join(" / ")) }
+  let t = at(320.0)
+  if drawn(t) != "换成 | " + now { panic("narrow: " + drawn(t)) }
+  if t.lines_of(now) != [now] { panic("narrow, on lines: " + t.lines_of(now).join(" / ")) }
+  nt_press(t, now)
+  if !nt_says(t, "之前：Claude Code · Opus 5.6 · 高 · 自动 · lin@example.com") || !nt_says(t, "现在：" + now + " · 高 · 自动 · lin@example.com") { panic("pressed: " + drawn(t)) }
+}
+
+///|
+/// How the messages `said` stand in a chat's list, its unread line before the message `unread`: a run of notices by how
+/// many (`3`), any other by its `ts`, the line `|`.
+fn nt_listed(said : Array[sfbase::Message], unread? : Double) -> String {
+  collections::arr_filter(collections::arr_map(sfbase::entries_of(sfbase::ChatView::{ ..nt_view(), messages: said, unread_line: unread }), fn(e) {
+    match e {
+      .NoticeGroup(g) => g.count.to_string()
+      .Said(m) => m.ts
+      .Line => "|"
+      _ => ""
     }
-    Option::None => { panic("abort: fail at message_notice_node_wbtest.mbt:626: no row told") }
+  }), fn(s) { s != "" }).join(" ")
+}
+
+///|
+test "facts that follow each other are one run of the list; an agent's row, a chat opened and the unread line stand between them" {
+  let fact = fn(i : Int) { nt_msg(words="已压缩上下文", seq=i, ts="t" + i.to_string()) }
+  let opened = sfbase::Message::{ ..nt_opened(), seq: 3.0, ts: "opened" }
+  let row = nt_msg(words="登录已失效", failed=true, state="stopped", profile_action="重新登录", seq=5, ts="row")
+  let listed = nt_listed([fact(1), fact(2), opened, fact(4), row, fact(6), fact(7), fact(8)])
+  if listed != "2 opened t4 row 3" { panic("listed: " + listed) }
+  // (a failure gone by is a fact as any other)
+  let failures = nt_listed([nt_msg(failed=true, seq=1, ts="t1"), nt_msg(failed=true, detail=nt_failed_said, seq=2, ts="t2")])
+  if failures != "2" { panic("listed: " + failures) }
+  let split = nt_listed([fact(1), fact(2)], unread=2.0)
+  if split != "t1 | t2" { panic("listed: " + split) }
+}
+
+///|
+/// A run of `n` facts, each saying which it is, a change of run at the end where `changed`.
+fn nt_group(n : Int, changed~ : Bool = false) -> sfbase::NoticeGroupInfo {
+  let items : Array[sfbase::Message] = []
+  for i in 1..=n {
+    items.push(if changed && i == n { nt_changed(ts="run" + i.to_string(), seq=i) } else { nt_msg(words="第 " + i.to_string() + " 件事", seq=i, ts="run" + i.to_string()) })
   }
-  let faults = nt_audit(t, 0, 0, 0, 0)
-  if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:629: " + faults.join(" | ")) }
+  let last = items[n - 1]
+  sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: last.seq, last_notice_seq: last.notice_last_seq, total: n, count: n, failed: false, last_said: false, items }
 }
 
 ///|
-test "取消 comes at the end of the pill's line as a retry begins and goes as it ends, as · 安装 does" {
-  let calls : Array[(String, codec::Json)] = []
-  let retry = signals::signal(false)
-  let words = "模型满载，自动重试，与额度无关"
-  let m = fn() { nt_msg(words=words, failed=true, retry=retry.get()) }
-  let t = nt_new(760.0, nt_src(Option::None, calls), m)
-  t.run_for(ui::move_most_ms)
-  if !(t.find("取消") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:640: expected true") }
-  retry.set(true)
-  t.run_for(ui::move_most_ms)
-  let (wx, wy, ww, _) = collections::opt_unwrap(t.rect_of(words))
-  let (cx, cy, _, _) = collections::opt_unwrap(t.rect_of("取消"))
-  if !(cx > wx + ww && (cy - wy).abs() < 2.0) { panic("assertion failed at message_notice_node_wbtest.mbt:645: 取消 after its words, on their line: \{{ let tup = (wx, wy, ww, cx, cy); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), dmath::format_double_shortest(tup.4)]) }}") }
-  retry.set(false)
-  t.run_for(ui::move_most_ms)
-  if !(t.find("取消") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:648: gone once the retry is over") }
-  let faults = nt_audit(t, 0, 0, 0, 0)
-  if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:650: " + faults.join(" | ")) }
+test "up to three facts in a row are shown whole, a line each, and more fold into the newest: pressed, all of them under it, pressed again none" {
+  let few = nt_run(390.0, fn() { nt_group(3) }, platform=2)
+  if nt_drawn(few) != "第 1 件事 | 第 2 件事 | 第 3 件事" { panic("three: " + nt_drawn(few)) }
+  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+  let t = nt_run(390.0, fn() { nt_group(5) }, opened=opened, platform=2)
+  if nt_drawn(t) != "第 5 件事 | 另有 4 条" { panic("five, folded: " + nt_drawn(t)) }
+  nt_click(t, "第 5 件事 另有 4 条")
+  if nt_drawn(t) != "收起 | 第 1 件事 | 第 2 件事 | 第 3 件事 | 第 4 件事 | 第 5 件事" { panic("five, open: " + nt_drawn(t)) }
+  if opened.get("ng:run1") != Some(true) { panic("not kept open by its run") }
+  nt_press(t, "收起")
+  if nt_drawn(t) != "第 5 件事 | 另有 4 条" { panic("five, folded again: " + nt_drawn(t)) }
 }
 
 ///|
-test "重新分配账号 on a notice whose allowance showed a limit moves it (session.reassign); gone once it goes on" {
-  let calls : Array[(String, codec::Json)] = []
-  let offered = signals::signal(true)
-  let m = fn() { nt_msg(words="查了额度：Fable 在这个账号上已用完", failed=true, reassign=offered.get()) }
-  let t = nt_new(760.0, nt_src(Option::None, calls), m)
+test "a run folded says its newest as one more comes, and unfolds nothing by itself" {
+  let n = signals::signal(3)
+  let t = nt_run(390.0, fn() { nt_group(n.get()) }, platform=2)
+  n.set(4)
   t.run_for(ui::move_most_ms)
-  if !(t.query(.Button, label="重试") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:660: expected true") }
-  t.click(.Button, label="重新分配账号")
-  t.frame()
-  let sent = collections::arr_filter(calls, fn(c) { c.0 == "session.reassign" })
-  if !(sent.length() == 1) { panic("assert_eq failed at message_notice_node_wbtest.mbt:664") }
-  if !(settings::text(Some(sent[0].1), "key") == "s-c1") { panic("assert_eq failed at message_notice_node_wbtest.mbt:665") }
-  if !(settings::number(Some(sent[0].1), "thread") == 7.0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:666") }
-  if !(settings::number(Some(sent[0].1), "seq") == 9.0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:667") }
-  offered.set(false)
+  if nt_drawn(t) != "第 4 件事 | 另有 3 条" { panic("four: " + nt_drawn(t)) }
+  n.set(6)
   t.run_for(ui::move_most_ms)
-  if !(t.query(.Button, label="重新分配账号") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:670: gone once its agent goes on") }
-  let faults = nt_audit(t, 0, 0, 0, 0)
-  if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:672: " + faults.join(" | ")) }
+  if nt_drawn(t) != "第 6 件事 | 另有 5 条" { panic("six: " + nt_drawn(t)) }
 }
 
 ///|
-test "a notice's action at the end of its first line, closed and opened: it never changes its place" {
-  let said = "You've hit your Fable limit · resets Nov 20 at 9am (Asia/Tokyo). Switch to another model to continue."
-  let words = "这个账号的 Fable 额度已用完"
-  let t = nt_new(390.0, nt_src(Option::None, []), fn() { nt_msg(words=words, detail=said, failed=true, reassign=true) })
-  t.run_for(ui::move_most_ms)
-  let (wx, wy, ww, _) = collections::opt_unwrap(t.rect_of(words))
-  let (ax, ay, _, _) = collections::opt_unwrap(t.rect_of("重新分配账号"))
-  if !(ax > wx + ww && (ay - wy).abs() < 2.0) { panic("assertion failed at message_notice_node_wbtest.mbt:683: closed, after its words on their line: \{{ let tup = (wx, wy, ww, ax, ay); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), dmath::format_double_shortest(tup.4)]) }}") }
-  nt_open(t)
-  let (ox, oy, ow, _) = collections::opt_unwrap(t.rect_of(words))
-  let (bx, by, _, _) = collections::opt_unwrap(t.rect_of("重新分配账号"))
-  if !(bx > ox + ow && (by - oy).abs() < 2.0) { panic("assertion failed at message_notice_node_wbtest.mbt:687: opened, still after its words on their line: \{{ let tup = (ox, oy, ow, bx, by); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), dmath::format_double_shortest(tup.4)]) }}") }
-  // (what was pressed never moves across as it opens: its first line in the middle of the pill, which opens about its
-  // middle; its action with it)
-  if !((ox - wx).abs() < 0.5 && (bx - ax).abs() < 0.5) { panic("assertion failed at message_notice_node_wbtest.mbt:690: opened, its first line where it was: \{{ let tup = (wx, ox, ax, bx); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
-  let faults = nt_audit(t, 0, 0, 0, 1)
-  if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:692: " + faults.join(" | ")) }
-  // Even when a long notice wraps onto multiple lines once opened, its trailing action stays aligned with the first line.
-  let long_words = "与模型服务的连接中断，回复即可重试；同一报错连续出现时请检查中转节点"
-  let t_long = nt_new(390.0, nt_src(Option::None, []), fn() { nt_msg(words=long_words, detail=said, failed=true, again=true) })
-  t_long.run_for(ui::move_most_ms)
-  nt_open(t_long)
-  let first_y = collections::arr_iter(t_long.words()).fold(init=1.0e9, fn(m, w) { if w.2 < m { w.2 } else { m } })
-  let (_, ry, _, _) = collections::opt_unwrap(t_long.rect_of("重试"))
-  if !((ry - first_y).abs() < 2.0) { panic("assertion failed at message_notice_node_wbtest.mbt:700: wrapped open notice keeps action on first line: \{dmath::format_double_shortest(ry)} vs \{dmath::format_double_shortest(first_y)}") }
-}
-
-///|
-/// A drawn words' place and size (Tester::words's).
-fn nt_rect(w : (String, Double, Double, Double, Double, Double)) -> (Double, Double, Double, Double) {
-  (w.1, w.2, w.3, w.4)
-}
-
-///|
-/// Where words drawn exactly `s` are (a word at a notice's end, not the words that hold it): x, y, w, h.
-fn nt_word(t : ui::Tester, s : String) -> (Double, Double, Double, Double) {
-  match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == s }) {
-    Some(w) => (w.1, w.2, w.3, w.4)
-    None => halt::saying("no words drawn " + s, loc="src/sfpages/message_notice_node_wbtest.mbt:714:13-714:48@stillfail")
-  }
-}
-
-///|
-test "failures said alike folded: ×11 after their words and before 重试, both whole where the words are cut short, at 390 and 1.3" {
-  let lost = "与模型服务的连接中断，回复即可重试"
-  let long = "本轮 agent 未在对话中回复，以下是它最后输出的文字，由 station 代为转发（并非它发出的消息），请留意"
-  for c in [(lost, true, false), (long, true, false), (long, false, true)] {
-    let (words, again, reportable) = c
-    let end = if again { "重试" } else { "上报" }
-    for pair in [(760.0, 1.0), (390.0, 1.0), (390.0, 1.3)] { let (w, scale) = pair;
-      let at = "\{words} at \{dmath::format_double_shortest(w)}, \{dmath::format_double_shortest(scale)}"
-      let t = nt_new(w, nt_src(Option::None, []), fn() { nt_msg(words=words, failed=true, again=again, reportable=reportable, count=11, last=19) })
-      t.set_font_scale(scale)
-      t.run_for(ui::move_most_ms)
-      let (nx, ny, nw, nh) = nt_word(t, "×11")
-      let (ex, ey, _, eh) = nt_word(t, end)
-      let (_, wy, _, wh) = t.words()[0] |> nt_rect
-      // (on the words' line, at its foot as what it ends in always stood)
-      if !(ex >= nx + nw && ny >= wy - 0.5 && (ny + nh - (wy + wh)).abs() < 0.5 && (ey + eh - (ny + nh)).abs() < 0.5) { panic("assertion failed at message_notice_node_wbtest.mbt:734: " + at + ": ×11 then " + end + " on the words' line: \{{ let tup = (nx, ny, nw, nh, ex, ey, wy, wh); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), dmath::format_double_shortest(tup.4), dmath::format_double_shortest(tup.5), dmath::format_double_shortest(tup.6), dmath::format_double_shortest(tup.7)]) }}") }
-      // (only the words give way: what they end in is drawn whole, inside the row)
-      let runs = collections::arr_filter(t.words(), fn(x) { x.0 != words && x.0.ends_with("…") })
-      if !(collections::arr_iter(runs).all(fn(x) { words.starts_with(utf16::clamped_view(x.0, end=utf16::len(x.0) - 1)) })) { panic("assertion failed at message_notice_node_wbtest.mbt:737: " + at + ": cut short only its words: \{repr_array(collections::arr_map(collections::arr_map(runs, fn(x) { x.0 }), fn(e) { utf16::debug_quote(e) }))}") }
-      if !(nx + nw <= w && ex <= w) { panic("assertion failed at message_notice_node_wbtest.mbt:738: " + at) }
-      // (read out with how many it folds)
-      if !(t.query(.Button, label=words + " ×11") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:740: " + at + ": read out with ×11") }
-      let faults = nt_audit(t, 0, 0, if scale == 1.0 { 1 } else { 0 }, 1)
-      if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:742: " + at + ": " + faults.join(" | ")) }
+test "a run of facts is drawn with nothing wrong, folded and open, at every width and size of words" {
+  let wrong : Array[String] = []
+  for n in [2, 4, 9] {
+    for open in [false, true] {
+      for room in nt_rooms() {
+        let (w, scale, comma) = room
+        let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+        if open { opened.put("ng:run1", true) }
+        let t = nt_run(w, fn() { nt_group(n, changed=true) }, opened=opened, platform=if w < 700.0 { 2 } else { 0 }, comma=comma, h=900.0)
+        if scale != 1.0 {
+          t.set_font_scale(scale)
+          t.run_for(ui::move_most_ms)
+        }
+        let faults = nt_faults(t, w)
+        if !faults.is_empty() { wrong.push("\{n} facts, open \{open}, at \{w}, \{scale}, comma \{comma}: " + faults.join("; ")) }
+      }
     }
   }
+  if !wrong.is_empty() { panic(wrong.join("\n")) }
 }
 
 ///|
-test "opened on several lines, a folded notice's ×11 and 重试 stay on its first line" {
-  let long = "本轮 agent 未在对话中回复，以下是它最后输出的文字，由 station 代为转发（并非它发出的消息），请留意"
-  for pair in [(390.0, 1.0), (390.0, 1.3)] { let (w, scale) = pair;
-    let at = "\{dmath::format_double_shortest(w)}, \{dmath::format_double_shortest(scale)}"
-    let t = nt_new(w, nt_src(Option::None, []), fn() { nt_msg(words=long, failed=true, again=true, detail="request r19: ECONNRESET", count=11, last=19) })
-    t.set_font_scale(scale)
-    t.run_for(ui::move_most_ms)
-    // (closed: its words on one line, cut short)
-    let (_, _, _, line) = t.words()[0] |> nt_rect
-    let (_, closed_n, _, _) = nt_word(t, "×11")
-    let (_, closed_e, _, _) = nt_word(t, "重试")
-    nt_open(t)
-    let (_, first, _, bh) = nt_word(t, long)
-    let (_, ny, _, nh) = nt_word(t, "×11")
-    let (_, ey, _, eh) = nt_word(t, "重试")
-    if !(bh > line * 1.5) { panic("assertion failed at message_notice_node_wbtest.mbt:763: " + at + ": opened on several lines: \{{ let tup = (bh, line); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1)]) }}") }
-    // (at the foot of its first line, where they stood closed: never moved down to its last)
-    if !((ny - closed_n).abs() < 0.01 && (ey - closed_e).abs() < 0.01 && (ny + nh - (first + line)).abs() < 0.5 && (ey + eh - (first + line)).abs() < 0.5) { panic("assertion failed at message_notice_node_wbtest.mbt:765: " + at + ": on the first line \{dmath::format_double_shortest(first)}+\{dmath::format_double_shortest(line)}: \{{ let tup = (ny, nh, ey, eh, closed_n, closed_e); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), dmath::format_double_shortest(tup.4), dmath::format_double_shortest(tup.5)]) }}") }
-    if !(t.find("request r19: ECONNRESET") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:766: " + at + ": the last's failure in words under it") }
-    let faults = nt_audit(t, 0, 0, 0, 1)
-    if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:768: " + at + ": " + faults.join(" | ")) }
-  }
-}
-
-///|
-test "one failure, then two, then eleven said alike: the same pill, ×2 then ×11 after its words, its words on their line, whole" {
-  let count = signals::signal(1)
-  let lost = "与模型服务的连接中断，回复即可重试"
-  let t = nt_new(390.0, nt_src(Option::None, []), fn() { nt_msg(words=lost, failed=true, again=true, count=count.get(), last=8 + count.get()) })
-  t.run_for(ui::move_most_ms)
-  if !(t.find("×1") is Option::None && t.find("×2") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:778: one: no count") }
-  let (_, wy, ww, _) = nt_word(t, lost)
-  for n in [2, 11] {
-    count.set(n)
-    t.run_for(ui::move_most_ms)
-    let (nx, ny, _, _) = nt_word(t, "×\{n}")
-    let (x, y, w, _) = nt_word(t, lost)
-    // (the pill widened round them, centred as it is: its words on their line, not cut, ×n after them)
-    if !((y - wy).abs() < 0.01 && (w - ww).abs() < 0.01 && nx >= x + w && (ny - y).abs() < 2.0) { panic("assertion failed at message_notice_node_wbtest.mbt:786: at ×\{n}: \{{ let tup = (x, y, w, wy, ww, nx, ny); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), dmath::format_double_shortest(tup.4), dmath::format_double_shortest(tup.5), dmath::format_double_shortest(tup.6)]) }}") }
-    if !(t.query(.Button, label="重试") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:787: expected true") }
-  }
-  let faults = nt_audit(t, 0, 0, 1, 1)
-  if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:790: " + faults.join(" | ")) }
-}
-
-///|
-test "重试 and · 上报 on a folded notice act on the last failure it folds (its lastSeq)" {
-  let lost = "与模型服务的连接中断，回复即可重试"
-  // (the nodes)
-  let calls : Array[(String, codec::Json)] = []
-  let t = nt_new(760.0, nt_src(Option::None, calls), fn() { nt_msg(words=lost, failed=true, again=true, count=11, last=19) })
-  t.run_for(ui::move_most_ms)
-  t.click(.Button, label="重试")
-  t.frame()
-  let sent = collections::arr_filter(calls, fn(c) { c.0 == "session.retry" })
-  if !(sent.length() == 1) { panic("assert_eq failed at message_notice_node_wbtest.mbt:803") }
-  if !(settings::number(Some(sent[0].1), "seq") == 19.0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:804") }
-  // · 上报, asked first, the last's seq; under way by it
-  sf::presenters_reset()
-  let calls : Array[(String, codec::Json)] = []
-  let t = nt_new(760.0, nt_src(Option::None, calls, answer=codec::Json::Object(collections::ordered_map_from_array([("number", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("duplicate", codec::Json::False)]))), fn() {
-    nt_msg(words=lost, failed=true, reportable=true, count=11, last=19)
-  })
-  t.run_for(ui::move_most_ms)
-  t.tap_run("上报")
-  t.run_for(ui::move_most_ms)
-  let ok = t.get(.Button, label="上报", within=t.get(.Dialog))
-  t.tap(ok.rect.0 + ok.rect.2 / 2.0, ok.rect.1 + ok.rect.3 / 2.0)
-  t.frame()
-  let sent = collections::arr_filter(calls, fn(c) { c.0 == "chat.report" })
-  if !(sent.length() == 1) { panic("assert_eq failed at message_notice_node_wbtest.mbt:818") }
-  if !(settings::number(Some(sent[0].1), "seq") == 19.0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:819") }
-  t.run_for(ui::move_most_ms)
-  let busy : Array[(String, codec::Json)] = []
-  let t = nt_new(760.0, nt_src(Some(nt_doing("chat.report", seq="19")), busy), fn() {
-    nt_msg(words=lost, failed=true, reportable=true, count=11, last=19)
-  })
-  t.run_for(ui::move_most_ms)
-  if !(t.get(.Button, label="上报").disabled) { panic("assertion failed at message_notice_node_wbtest.mbt:826: under way by its last's seq") }
-}
-
-///|
-test "a harness failure notice's software shortcut repairs, updates, disables while running, or opens station settings" {
-  // repair: sends software.update with repair=true, wins over 上报, and does not open the pill.
-  let calls : Array[(String, codec::Json)] = []
-  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-  let words = "无法启动 agent：Codex 缺少执行组件，无法使用工具"
-  let t = nt_new(760.0, nt_src(Option::None, calls), fn() {
-    nt_msg(words=words, failed=true, reportable=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("repair")), ("action", codec::Json::String("用 npm 修复"))]))))
-  }, opened=opened)
-  t.run_for(ui::move_most_ms)
-  if !(t.query(.Button, label="上报") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:839: expected true") }
-  t.click(.Button, label="用 npm 修复")
-  t.frame()
-  let sent = collections::arr_filter(calls, fn(c) { c.0 == "software.update" })
-  if !(sent.length() == 1) { panic("assert_eq failed at message_notice_node_wbtest.mbt:843") }
-  if !(settings::text(Some(sent[0].1), "station") == "ws1/st1") { panic("assert_eq failed at message_notice_node_wbtest.mbt:844") }
-  if !(settings::text(Some(sent[0].1), "id") == "codex") { panic("assert_eq failed at message_notice_node_wbtest.mbt:845") }
-  if !(settings::flag(Some(sent[0].1), "repair")) { panic("assertion failed at message_notice_node_wbtest.mbt:846: expected true") }
-  if !(opened.get("ts9") == Option::None) { panic("assert_eq failed at message_notice_node_wbtest.mbt:847") }
-
-  // update: sends software.update without repair.
-  let up_calls : Array[(String, codec::Json)] = []
-  let t = nt_new(760.0, nt_src(Option::None, up_calls), fn() {
-    nt_msg(words="Codex 更新后仍不支持此模型", failed=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("update")), ("action", codec::Json::String("更新"))]))))
-  })
-  t.run_for(ui::move_most_ms)
-  t.click(.Button, label="更新")
-  t.frame()
-  let up_sent = collections::arr_filter(up_calls, fn(c) { c.0 == "software.update" })
-  if !(up_sent.length() == 1) { panic("assert_eq failed at message_notice_node_wbtest.mbt:858") }
-  if !(settings::text(Some(up_sent[0].1), "id") == "codex") { panic("assert_eq failed at message_notice_node_wbtest.mbt:859") }
-  if settings::flag(Some(up_sent[0].1), "repair") { panic("assertion failed at message_notice_node_wbtest.mbt:860: expected false") }
-
-  // updating: disabled and sends nothing.
-  let prog_calls : Array[(String, codec::Json)] = []
-  let t = nt_new(760.0, nt_src(Option::None, prog_calls), fn() {
-    nt_msg(words=words, failed=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("updating")), ("action", codec::Json::String("正在修复…"))]))))
-  })
-  t.run_for(ui::move_most_ms)
-  if !(t.get(.Button, label="正在修复…").disabled) { panic("assertion failed at message_notice_node_wbtest.mbt:868: expected true") }
-  if !(prog_calls.length() == 0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:869") }
-
-  // settings: opens the station's page without calling software.update.
-  let set_calls : Array[(String, codec::Json)] = []
-  let t = nt_new(760.0, nt_src(Option::None, set_calls), fn() {
-    nt_msg(words=words, failed=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("settings")), ("action", codec::Json::String("软件设置"))]))))
-  })
-  t.run_for(ui::move_most_ms)
-  t.click(.Button, label="软件设置")
-  t.frame()
-  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("ws1/st1"))) { panic("assertion failed at message_notice_node_wbtest.mbt:879: expected true") }
-  if !(set_calls.length() == 0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:880") }
-
-  // offline disables repair/update, while settings stays openable.
-  let off_calls : Array[(String, codec::Json)] = []
-  let t = nt_new(760.0, nt_src(Option::None, off_calls), fn() {
-    nt_msg(words=words, failed=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("repair")), ("action", codec::Json::String("用 npm 修复"))]))))
-  }, view=nt_view(offline=true))
-  t.run_for(ui::move_most_ms)
-  if !(t.get(.Button, label="用 npm 修复").disabled) { panic("assertion failed at message_notice_node_wbtest.mbt:888: expected true") }
-}
-
-///|
-test "account cap queued notice shows full pill on wide, short pill on narrow and 1.3x, expands to lines, and retries" {
-  let words = "⏳ 排队中 · 「alice.chen@example.com」并发已满（8/8）"
-  let short = "⏳ 排队中 · 并发已满（8/8）"
-  let full = "⏳ 排队中：账号「alice.chen@example.com」已达并发上限（8/8），有空位后自动启动。回复或点重试可插队，也可在账号设置调整上限"
-  let m = nt_msg(words=words, short=short, lines=[full], again=true)
-
-  // Wide (desktop): keeps account name in one line with 重试, no ellipsis.
-  let calls : Array[(String, codec::Json)] = []
-  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-  let t = nt_new(760.0, nt_src(Option::None, calls), fn() { m }, opened=opened)
-  t.run_for(ui::move_most_ms)
-  if !(t.find(words) is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:903: wide closed should draw full pill words") }
-  if !(t.find("重试") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:904: wide closed should show 重试") }
-  if !(collections::arr_iter(t.words()).all(fn(w) { !w.0.contains("…") })) { panic("assertion failed at message_notice_node_wbtest.mbt:905: wide closed should not truncate") }
-  t.click(.Button, label="重试")
-  t.frame()
-  let sent = collections::arr_filter(calls, fn(c) { c.0 == "session.retry" })
-  if !(sent.length() == 1) { panic("assert_eq failed at message_notice_node_wbtest.mbt:909") }
-  if !(settings::text(Some(sent[0].1), "key") == "s-c1") { panic("assert_eq failed at message_notice_node_wbtest.mbt:910") }
-  if !(opened.get("ts9") == Option::None) { panic("assert_eq failed at message_notice_node_wbtest.mbt:911: clicking 重试 must not toggle pill open") }
-
-  // Opening the pill expands to the full explanation lines and timestamp while keeping 重试.
-  nt_open(t)
-  if !(opened.get("ts9") == Some(true)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:915") }
-  if !(t.find("1 分钟前") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:916: open pill shows time") }
-  if !(t.find("重试") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:917: open pill keeps 重试") }
-  let joined = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
-  if !(joined.contains("有空位后自动启动")) { panic("assertion failed at message_notice_node_wbtest.mbt:919: open pill draws full line: \{joined}") }
-
-  // Narrow (390) at 1.0x and 1.3x: zero unexpected audit faults and 重试 stays tight beside the short text.
-  for scale in [1.0, 1.3] {
-    let tn = nt_new(390.0, nt_src(Option::None, []), fn() { m })
-    tn.set_font_scale(scale)
-    tn.run_for(ui::move_most_ms)
-    if !(tn.find(short) is Some(_) || tn.find(words) is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:926: narrow \{dmath::format_double_shortest(scale)}x draws pill words") }
-    let r = tn.get(.Button, label="重试").rect
-    if !(r.2 > 0.0 && r.0 + r.2 <= 390.0) { panic("assertion failed at message_notice_node_wbtest.mbt:928: narrow \{dmath::format_double_shortest(scale)}x 重试 fits in viewport") }
-    let faults = nt_audit(tn, 0, 0, if scale == 1.0 { 1 } else { 0 }, 1)
-    if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:930: narrow \{dmath::format_double_shortest(scale)}x audit: " + faults.join(" | ")) }
-  }
-  // Boundary case: full words fit alone inside the pill, but words + 重试 overflows — must step to short AND shrink the pill tightly with zero dead space.
-  let edge_m = nt_msg(words="⏳ 排队中 · 「alice.chen@example.com」并发已满（8/8）", short=short, lines=[full], again=true)
-  let tedge = nt_new(370.0, nt_src(Option::None, []), fn() { edge_m })
-  tedge.run_for(ui::move_most_ms)
-  if !(tedge.find(short) is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:941: boundary width should step to short when words + 重试 overflows") }
-  let er = tedge.get(.Button, label="重试").rect
-  let edge_pill = tedge.get(.Button, label=edge_m.notice_words).rect
-  if !(edge_pill.2 < 270.0) { panic("assertion failed at message_notice_node_wbtest.mbt:944: boundary stepped short pill must shrink tightly, pill_w=\{dmath::format_double_shortest(edge_pill.2)}") }
-  match collections::arr_iter(tedge.words()).find_first(fn(w) { w.0 == short }) {
-    Some((_, wx, _, ww, _, _)) =>
-    if !(er.0 - (wx + ww) <= 24.0) { panic("assertion failed at message_notice_node_wbtest.mbt:947: boundary 重试 must sit tightly after short text, gap=\{dmath::format_double_shortest(er.0 - (wx + ww))}") }
-    None => { if !(false) { panic("assertion failed at message_notice_node_wbtest.mbt:948: boundary short text should be drawn") } }
-  }
-  let edge_faults = nt_audit(tedge, 0, 0, 1, 1)
-  if !(edge_faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:951: boundary audit: " + edge_faults.join(" | ")) }
-  // A long account name on narrow 390 at 1.0x also steps cleanly to short copy with 重试 right beside it (zero dead space).
-  let long_m = nt_msg(words="⏳ 排队中 · 「very.long.account.name@example.com」并发已满（8/8）", short=short, lines=[full], again=true)
-  let tlong = nt_new(390.0, nt_src(Option::None, []), fn() { long_m })
-  tlong.run_for(ui::move_most_ms)
-  if !(tlong.find(short) is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:961: narrow long account steps to short") }
-  let lr = tlong.get(.Button, label="重试").rect
-  if !(lr.2 > 0.0 && lr.0 + lr.2 <= 390.0) { panic("assertion failed at message_notice_node_wbtest.mbt:963: narrow long account 重试 fits in viewport") }
-  let pill_rect = tlong.get(.Button, label=long_m.notice_words).rect
-  if !(pill_rect.2 < 280.0) { panic("assertion failed at message_notice_node_wbtest.mbt:965: stepped short pill must shrink tightly instead of stretching full width, pill_w=\{dmath::format_double_shortest(pill_rect.2)}") }
-  match collections::arr_iter(tlong.words()).find_first(fn(w) { w.0 == short }) {
-    Some((_, wx, _, ww, _, _)) =>
-    if !(lr.0 - (wx + ww) <= 24.0) { panic("assertion failed at message_notice_node_wbtest.mbt:968: 重试 must sit tightly after short text, gap=\{dmath::format_double_shortest(lr.0 - (wx + ww))}") }
-    None => { if !(false) { panic("assertion failed at message_notice_node_wbtest.mbt:969: short text should be drawn") } }
-  }
-  let long_faults = nt_audit(tlong, 0, 0, 1, 1)
-  if !(long_faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:972: narrow long account audit: " + long_faults.join(" | ")) }
-}
-
-///|
-test "account cap queued notice too narrow for its short words and 重试: the pill and 重试 stay within the width, the short words cut short" {
-  let words = "⏳ 排队中 · 「alice.chen@example.com」并发已满（8/8）"
-  let short = "⏳ 排队中 · 并发已满（8/8）"
-  let full = "⏳ 排队中：账号「alice.chen@example.com」已达并发上限（8/8），有空位后自动启动。回复或点重试可插队，也可在账号设置调整上限"
-  let m = nt_msg(words=words, short=short, lines=[full], again=true)
-  for c in [(170.0, 1.0), (240.0, 1.3), (300.0, 1.6)] {
-    let (w, scale) = c
-    let t = nt_new(w, nt_src(Option::None, []), fn() { m })
-    t.set_font_scale(scale)
-    t.run_for(ui::move_most_ms)
-    let pill = t.get(.Button, label=words).rect
-    if !(pill.0 >= 0.0 && pill.0 + pill.2 <= w) { panic("assertion failed at message_notice_node_wbtest.mbt:987: \{dmath::format_double_shortest(w)} at \{dmath::format_double_shortest(scale)}x: pill within [0, \{dmath::format_double_shortest(w)}], x=\{dmath::format_double_shortest(pill.0)} right=\{dmath::format_double_shortest(pill.0 + pill.2)}") }
-    let r = t.get(.Button, label="重试").rect
-    if !(r.2 > 0.0 && r.0 >= 0.0 && r.0 + r.2 <= w) { panic("assertion failed at message_notice_node_wbtest.mbt:989: \{dmath::format_double_shortest(w)} at \{dmath::format_double_shortest(scale)}x: 重试 within [0, \{dmath::format_double_shortest(w)}], x=\{dmath::format_double_shortest(r.0)} right=\{dmath::format_double_shortest(r.0 + r.2)}") }
-    if !(r.0 + r.2 <= pill.0 + pill.2) { panic("assertion failed at message_notice_node_wbtest.mbt:990: \{dmath::format_double_shortest(w)} at \{dmath::format_double_shortest(scale)}x: 重试 inside its pill") }
-  }
-}
-
-///|
-test "wide Sides notice pill wraps tightly around both sides with no trailing dead space from the dropped lead" {
-  let sided = nt_msg(words="Claude Code · Opus 5.5 → Codex · GPT-6", short="换成 Codex · GPT-6", lines=["之前：Claude Code · Opus 5.5 · 高 · 自动 · lin@example.com", "现在：Codex · GPT-6 · 高 · 自动 · lin@example.com"], sides=Some(codec::Json::Object(collections::ordered_map_from_array([("was", codec::Json::String("Claude Code · Opus 5.5")), ("now", codec::Json::String("Codex · GPT-6")), ("to", codec::Json::String("换成")), ("wasMaker", codec::Json::String("anthropic")), ("wasRuntime", codec::Json::String("claude")), ("nowMaker", codec::Json::String("openai")), ("nowRuntime", codec::Json::String("codex"))]))))
-  let t = nt_new(760.0, nt_src(Option::None, []), fn() { sided })
-  t.run_for(ui::move_most_ms)
-  if !(t.find("换成") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:1012: wide Sides hides the dropped lead") }
-  let pill = t.get(.Button, label=sided.notice_words).rect
-  let now_w = match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "Codex · GPT-6" }) {
-    Some((_, wx, _, ww, _, _)) => wx + ww
-    None => {
-      if !(false) { panic("assertion failed at message_notice_node_wbtest.mbt:1017: wide Sides draws now side") }
-      0.0
+test "sixty facts in a row open twenty at a time from the newest, the rest a press each further back" {
+  let t = nt_run(390.0, fn() { nt_group(60) }, platform=2, h=2400.0)
+  if nt_drawn(t) != "第 60 件事 | 另有 59 条" { panic("folded: " + nt_drawn(t)) }
+  nt_click(t, "第 60 件事 另有 59 条")
+  let shows = fn(from : Int, older : String) {
+    let mut count = 0
+    for w in t.words() {
+      if w.0.starts_with("第 ") { count += 1 }
     }
+    if count != 60 - from + 1 || !nt_says(t, "第 " + from.to_string() + " 件事") || !nt_says(t, "第 60 件事") { panic("from \{from}: \{count} shown") }
+    if older != "" && !nt_says(t, older) { panic("no way to " + older) }
+    if older == "" && t.words().length() != count + 1 { panic("more offered than there are: " + nt_drawn(t)) }
   }
-  let right_pad = pill.0 + pill.2 - now_w
-  if !(right_pad >= 10.0 && right_pad <= 18.0) { panic("assertion failed at message_notice_node_wbtest.mbt:1022: wide Sides pill must have ~14px trailing padding, not dead space from dropped lead: pill=(\{dmath::format_double_shortest(pill.0)}, w=\{dmath::format_double_shortest(pill.2)}), right_pad=\{dmath::format_double_shortest(right_pad)}") }
-  // Narrow width drops `was` and shows `换成` tightly inside the viewport.
-  let tn = nt_new(220.0, nt_src(Option::None, []), fn() { sided })
-  tn.run_for(ui::move_most_ms)
-  if !(tn.find("换成") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:1029: narrow Sides shows lead") }
-  let npill = tn.get(.Button, label=sided.notice_words).rect
-  if !(npill.0 >= 0.0 && npill.0 + npill.2 <= 220.0) { panic("assertion failed at message_notice_node_wbtest.mbt:1031: narrow Sides pill stays in [0, 220]") }
+  shows(41, "显示更早的 40 条")
+  nt_press(t, "显示更早的 40 条")
+  shows(21, "显示更早的 20 条")
+  nt_press(t, "显示更早的 20 条")
+  shows(1, "")
+}
+
+///|
+test "a picture of the chat offers nothing: each notice a fact, what its agent wrote last under it" {
+  let words = "没有回复到对话里，只在后台写了这段："
+  let m = nt_msg(words=words, state="stopped", said="四项都查完了，等你确认上线时间。", cont=true, note="让它继续，它会把回复发出来", reportable=true)
+  let picture = MessagePicture::{ taking: true, file: fn(at, _key, _a, draw) { draw(at) }, viz: fn(at, _key, _a, draw) { draw(at) } }
+  let t = nt_new(390.0, nt_src(), fn() { m }, platform=2, picture=picture)
+  if nt_drawn(t) != words + " | 四项都查完了，等你确认上线时间。" { panic("drawn: " + nt_drawn(t)) }
+  if t.all(.Button).length() != 0 { panic("something to press in a picture") }
 }

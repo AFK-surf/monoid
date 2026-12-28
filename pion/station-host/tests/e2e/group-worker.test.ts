@@ -8,12 +8,34 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadMesh } from "../../../../station/src/mesh/native.ts";
-import { door } from "../../../../station/src/mesh/door.ts";
-import { send } from "../../../../station/src/mesh/wire.ts";
+import { loadMesh } from "../../../../station/test/support/mesh/native.ts";
+import type { Connection, Stream } from "../../../../station/test/support/mesh/endpoint.ts";
+import { Reader, send, writeLine } from "../../../../station/test/support/mesh/wire.ts";
 import { ImServer } from "../../../../station/test/group-im.ts";
 
 type Json = any;
+
+/// A server's side of a connection whose hello is let in whoever says it: the hello's line answered `hello`, each later
+/// line of the control stream `renewal`, and each other stream (a request) by `answer`; one that fails is reset.
+async function letIn(conn: Connection, hello: Json, renewal: Json, answer: (asked: { head: Json; reader: Reader; stream: Stream }) => Promise<void>): Promise<void> {
+  const control = await conn.acceptBi();
+  if (!control) return;
+  const lines = new Reader(control);
+  assert.notEqual(await lines.line(), null, "a hello");
+  await writeLine(control, hello);
+  (async () => {
+    while ((await lines.line()) !== null) await writeLine(control, renewal);
+    await control.finish();
+  })().catch(() => {});
+  for (let stream = await conn.acceptBi(); stream; stream = await conn.acceptBi()) {
+    const asked = stream, reader = new Reader(asked);
+    (async () => {
+      const head = await reader.line();
+      if (head === null) await asked.finish();
+      else await answer({ head, reader, stream: asked });
+    })().catch(() => asked.reset(0).catch(() => {}));
+  }
+}
 
 async function waitFor<T>(label: string, fn: () => T | Promise<T>, timeoutMs = 20_000): Promise<T> {
   const end = Date.now() + timeoutMs;
@@ -366,9 +388,12 @@ setTimeout(main, 120);
     // Verify P1-1 (`surface = 'group:grp'`) and P1-4 (`deferred_files` populated with distinct upload_name).
     const dbCheck1 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     const threadRow = dbCheck1
-      .prepare("SELECT id, surface FROM threads WHERE channel=? AND thread_ts=? LIMIT 1")
-      .get(spaceId, spaceId) as { id: number; surface: string } | undefined;
+      .prepare("SELECT id, surface, home, title FROM threads WHERE channel=? AND thread_ts=? LIMIT 1")
+      .get(spaceId, spaceId) as { id: number; surface: string; home: string | null; title: string | null } | undefined;
     assert.equal(threadRow?.surface, "group:grp", "thread surface must be group:<connectId>");
+    // A group's thread is no session's own chat and has no title (hub.ts `openSlackThread`, store.ts `openThread`).
+    assert.equal(threadRow?.home, null, "a group thread has no home");
+    assert.equal(threadRow?.title, null, "a group thread has no title");
     const defRows = dbCheck1
       .prepare("SELECT file_id, name, upload_name, resolved_at FROM deferred_files WHERE thread=? ORDER BY ord ASC")
       .all(threadRow!.id) as { file_id: string; name: string; upload_name: string; resolved_at: number | null }[];
@@ -856,6 +881,9 @@ setTimeout(main, 120);
     let r5DelayDecisionRefuseMs = 0;
     let r5DelayEventAcceptMs = 0;
     const r5PostedEvents: string[] = [];
+    // Delayed answers the mock wrote out in full: what a part below waits for before it posts behind them.
+    let r5UploadsAnswered = 0;
+    let r5RefusalsAnswered = 0;
     let r5AcceptOpen = true;
     (async () => {
       while (r5AcceptOpen) {
@@ -866,10 +894,8 @@ setTimeout(main, 120);
           break;
         }
         r5ActiveConn = c;
-        door(c, () => ({
-          line: { ok: true, member: "u_r5_bot", name: "Claude", owner: false, joined: true },
-          renew: () => ({ ok: true, member: "u_r5_bot" }),
-          stream: () => async (asked: Json) => {
+        letIn(c, { ok: true, member: "u_r5_bot", name: "Claude", owner: false, joined: true }, { ok: true, member: "u_r5_bot" },
+          async (asked) => {
             const m = asked.head.method;
             const p = asked.head.path;
             const body = await asked.reader.rest();
@@ -896,6 +922,7 @@ setTimeout(main, 120);
                 body: Buffer.from(JSON.stringify({ file: { sha256: sha, name: "slow.txt", mime: "text/plain", size: body.length } })),
               });
               await asked.stream.finish().catch(() => {});
+              if (r5DelayUploadsMs > 0) r5UploadsAnswered++;
             } else if (m === "POST" && p === "/events") {
               const rawEv = body.toString("utf8");
               if (r5DelayDecisionRefuseMs > 0 && rawEv.includes('"decision.ask"')) {
@@ -907,6 +934,7 @@ setTimeout(main, 120);
                   body: Buffer.from(JSON.stringify({ results: [{ why: "unsupported" }] })),
                 });
                 await asked.stream.finish().catch(() => {});
+                r5RefusalsAnswered++;
                 return;
               }
               if (r5DelayEventAcceptMs > 0) {
@@ -924,7 +952,7 @@ setTimeout(main, 120);
               await asked.stream.finish().catch(() => {});
             }
           },
-        })).catch(() => {});
+        ).catch(() => {});
       }
     })().catch(() => {});
 
@@ -1019,12 +1047,17 @@ setTimeout(main, 120);
       const slowMs = Date.now() - tSlow;
       assert.equal(timedOutPost.result?.isError, true, `delayed upload must time out, got ${JSON.stringify(timedOutPost)}`);
       assert.ok(slowMs < 2200, `timeout must return near 1200ms deadline, took ${slowMs}ms`);
-      // Wait for the delayed POST /files response to return to aux worker; verify NO ghost POST /events is ever sent!
-      await new Promise((r) => setTimeout(r, 1800));
-      assert.equal(r5PostedEvents.length, 1, `timed-out post must NOT land ghost message (events=${r5PostedEvents.length})`);
+      // Wait for the delayed POST /files response to be written to the aux worker, then post a file behind it: the aux
+      // worker uploads one at a time and the outbound worker takes their posts in that order, so once it lands the
+      // timed-out post was settled, and NO ghost POST /events was ever sent!
+      await waitFor("delayed upload answered", () => r5UploadsAnswered >= 1, 6000);
+      r5DelayUploadsMs = 0;
+      const afterUpload = await mcpCall(r5Host.mcpPort, r5Token, "chat_post", { to: "sp_r5/sp_r5", text: "barrier after upload", files: [slowFile] });
+      assert.equal(afterUpload.result?.isError, undefined, `post behind the timed-out upload must succeed, got ${JSON.stringify(afterUpload)}`);
+      assert.equal(r5PostedEvents.length, 2, `timed-out post must NOT land ghost message (events=${r5PostedEvents.length})`);
+      assert.equal(r5PostedEvents.filter((ev) => ev.includes("ghost message must never land")).length, 0, "no ghost message landed");
 
       // (c) P1 (R6): delayed decision.ask refusal after caller timeout must NOT send fallback msg.post!
-      r5DelayUploadsMs = 0;
       r5DelayDecisionRefuseMs = 1800;
       const cardTimeoutPost = await mcpCall(r5Host.mcpPort, r5Token, "chat_post", {
         to: "sp_r5/sp_r5",
@@ -1032,12 +1065,16 @@ setTimeout(main, 120);
         card: { type: "options", assignee: "ada@example.com", options: [{ label: "Yes" }, { label: "No" }] },
       });
       assert.equal(cardTimeoutPost.result?.isError, true, `delayed decision.ask must time out, got ${JSON.stringify(cardTimeoutPost)}`);
-      await new Promise((r) => setTimeout(r, 1200));
+      // The worker waits on the delayed refusal past the caller's deadline: wait until the mock wrote it, then post
+      // behind it, so the refusal was settled (and any fallback sent) before (d) is queued with its own deadline.
+      await waitFor("delayed decision.ask refusal answered", () => r5RefusalsAnswered >= 1, 6000);
+      r5DelayDecisionRefuseMs = 0;
+      const afterRefusal = await mcpCall(r5Host.mcpPort, r5Token, "chat_post", { to: "sp_r5/sp_r5", text: "barrier after refusal" });
+      assert.equal(afterRefusal.result?.isError, undefined, `post behind the timed-out decision.ask must succeed, got ${JSON.stringify(afterRefusal)}`);
       const fallbackPosts = r5PostedEvents.filter((ev) => ev.includes("Proceed with rollout?") && ev.includes('"msg.post"'));
       assert.equal(fallbackPosts.length, 0, `timed-out decision.ask must NOT emit fallback msg.post (got ${fallbackPosts.length})`);
 
       // (d) P1-1 (R7): multi-part long post where part 0 is accepted late after caller timeout -> part 1 aborts, part 0 persists locally with full author & agent_identity!
-      r5DelayDecisionRefuseMs = 0;
       r5DelayEventAcceptMs = 1600;
       const beforeChunkCount = r5PostedEvents.length;
       const longText = "A".repeat(10_500);

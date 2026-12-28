@@ -1,0 +1,168 @@
+// Cloud revocation mailbox WebSocket bridge on `Plane` (`stillfail` provider only).
+import "base_codec"
+import "station_cloud"
+import "station_common"
+
+let RIG_REVOKE_SINK_CAP : Int = 1024
+
+pub enum RigRevokePlaneEvent {
+  CloudOpened
+  CloudClosed
+  Overflow
+  Ack(String)
+  Push(String)
+  Batch(String)
+}
+
+struct RigRevokeSinkInner {
+  mut conn_open : Bool
+  mut conn_dirty : Bool
+  mut overflowed : Bool
+  mut closed : Bool
+  mut wake_queued : Bool
+  frames : station_common::FifoQueue[RigRevokePlaneEvent]
+}
+
+/// Non-blocking, non-dropping bridge from `Plane` to `DevicesActor` for cloud revocation mailbox events.
+/// `CloudOpened` / `CloudClosed` are tracked as latest state bits (never dropped); inbound frames use a bounded
+/// FIFO queue (`RIG_REVOKE_SINK_CAP`) and coalesce overflow into `Overflow` to trigger a replay + sync catch-up.
+pub struct RigRevokeSink {
+  inner : Mutex[RigRevokeSinkInner]
+  wake : Channel[Bool]
+}
+
+pub fn RigRevokeSink::new() -> RigRevokeSink {
+  RigRevokeSink::{
+    inner: Mutex::new(RigRevokeSinkInner::{
+      conn_open: false,
+      conn_dirty: false,
+      overflowed: false,
+      closed: false,
+      wake_queued: false,
+      frames: station_common::FifoQueue::new(),
+    }),
+    wake: Channel::new(1),
+  }
+}
+
+pub fn RigRevokeSink::close(self : RigRevokeSink) -> Unit {
+  self.inner.with_lock(fn(st) {
+    if st.closed { return }
+    st.closed = true
+    self.wake.close()
+  })
+}
+
+pub fn RigRevokeSink::push(self : RigRevokeSink, ev : RigRevokePlaneEvent) -> Unit {
+  self.inner.with_lock(fn(st) {
+    if st.closed { return }
+    match ev {
+      RigRevokePlaneEvent::CloudOpened => {
+        st.conn_open = true
+        st.conn_dirty = true
+        st.overflowed = false
+        st.frames.clear()
+      }
+      RigRevokePlaneEvent::CloudClosed => {
+        st.conn_open = false
+        st.conn_dirty = true
+        st.overflowed = false
+        st.frames.clear()
+      }
+      RigRevokePlaneEvent::Overflow => {
+        st.overflowed = true
+      }
+      _ => {
+        if st.frames.length() < RIG_REVOKE_SINK_CAP {
+          st.frames.push(ev)
+        } else {
+          st.overflowed = true
+        }
+      }
+    }
+    if !st.wake_queued {
+      st.wake_queued = true
+      let _ = self.wake.send(true)
+    }
+  })
+}
+
+pub fn RigRevokeSink::next(self : RigRevokeSink) -> Option[RigRevokePlaneEvent] {
+  while true {
+    let mut out : Option[RigRevokePlaneEvent] = None
+    let mut done = false
+    self.inner.with_lock(fn(st) {
+      if st.conn_dirty {
+        st.conn_dirty = false
+        out = Some(if st.conn_open { RigRevokePlaneEvent::CloudOpened } else { RigRevokePlaneEvent::CloudClosed })
+      } else {
+        match st.frames.pop() {
+          Some(ev) => { out = Some(ev) }
+          None => {
+            if st.overflowed {
+              st.overflowed = false
+              out = Some(RigRevokePlaneEvent::Overflow)
+            } else if st.closed {
+              done = true
+            }
+          }
+        }
+      }
+    })
+    match out {
+      Some(ev) => return Some(ev)
+      None => if done { return None }
+    }
+    match self.wake.recv() {
+      Some(_) => self.inner.with_lock(fn(st) { st.wake_queued = false })
+      None => ()
+    }
+  }
+  None
+}
+
+pub fn PlaneInbox::send_cloud_frame(self : PlaneInbox, frame_json : String) -> Bool {
+  if self.stopping.load() != 0 { return false }
+  self.input.try_send(PlaneMessage::SendCloudFrame(frame_json))
+}
+
+pub fn PlaneInbox::set_rig_revoke_sink(self : PlaneInbox, sink : RigRevokeSink) -> Bool {
+  if self.stopping.load() != 0 { return false }
+  self.input.send(PlaneMessage::SetRigRevokeSink(sink))
+}
+
+fn Plane::emit_rig_revoke_event(self : Plane, ev : RigRevokePlaneEvent) -> Unit {
+  match self.mesh_ops.rig_revoke_sink {
+    Some(sink) => sink.push(ev)
+    None => ()
+  }
+}
+
+fn Plane::handle_set_rig_revoke_sink(self : Plane, sink : RigRevokeSink) -> Unit {
+  match self.mesh_ops.rig_revoke_sink {
+    Some(old) => old.close()
+    None => ()
+  }
+  self.mesh_ops.rig_revoke_sink = Some(sink)
+  if self.client.ws_handle.is_some()
+  && station_cloud::provider_eq(self.client.store.provider(), station_cloud::Provider::Stillfail) {
+    sink.push(RigRevokePlaneEvent::CloudOpened)
+  }
+}
+
+fn Plane::handle_send_cloud_frame(self : Plane, frame_json : String, now : Int64, secs : Int64) -> Unit {
+  if !station_cloud::provider_eq(self.client.store.provider(), station_cloud::Provider::Stillfail) {
+    return
+  }
+  match self.client.ws_handle {
+    Some(id) => {
+      self.queued.push(frame_json)
+      if self.queued.length() > 256 {
+        self.disconnect(None, "presence send queue full", now, secs)
+      } else {
+        self.send_next(id)
+      }
+    }
+    None => ()
+  }
+}

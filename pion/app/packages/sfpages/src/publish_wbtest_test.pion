@@ -1,0 +1,217 @@
+import "collections"
+import "comma_ui"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "view"
+
+///|
+test "publish_message_block (Comma): dimmed outgoing bubble and tail share one unclipped group_alpha layer and align checkbox" {
+  let cleanup = fn() {
+    publish_reset()
+    sf::set_comma_look(false)
+  }
+  let fail = fn(msg : String) {
+    cleanup()
+    panic(msg)
+  }
+  publish_reset()
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  // Select `m2` (seq=6.0) so `m` (seq=5.0) renders unselected and dimmed to 0.45.
+  pictures.v.selected.put(6.0, true)
+  let m = said_msg(mine=true, followed=false)
+  let m2 = sfbase::Message::{ ..said_msg(mine=false, long=true, followed=false), seq: 6.0, ts: "ts6" }
+  let src = sffixture::fixture("history")
+  let v = said_view()
+  let probe_view : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    sf::set_comma_look(true)
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    let here : MessageNodeHere = MessageNodeHere::{
+      station: "ws1/st1",
+      session: "s1",
+      view: fn() { v },
+      width: fn() { 390.0 },
+      tips: tips,
+      stint: fn() { 0 },
+      jump: Option::None,
+      picture: Option::None,
+    }
+    root.box(fn(f) {
+      sf::style_node(f, fn() { head_frame }, loc="src/sfpages/publish_wbtest_test.pion@stillfail")
+      probe_view.v = Some(f)
+      f.box(fn(r1) {
+        r1.fills_across(.Is(true), loc="src/sfpages/publish_wbtest_test.pion@stillfail") |> ignore
+        publish_message_block(r1, src, here, fn() { 390.0 }, m, collections::ordered_map_new(), true)
+      }, loc="src/sfpages/publish_wbtest_test.pion@stillfail")
+      |> ignore
+      f.box(fn(r2) {
+        r2.fills_across(.Is(true), loc="src/sfpages/publish_wbtest_test.pion@stillfail") |> ignore
+        publish_message_block(r2, src, here, fn() { 390.0 }, m2, collections::ordered_map_new(), false)
+      }, loc="src/sfpages/publish_wbtest_test.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/publish_wbtest_test.pion@stillfail")
+    |> ignore
+  }, w=390.0, h=480.0, platform=2, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfpages/publish_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  if !sf::comma_look_now() {
+    fail("expected Comma look to be active")
+  }
+  if !publish_message_left_out(m.seq) {
+    fail("expected outgoing message (seq=\{m.seq}) to start unselected and dimmed")
+  }
+  // 1. Verify checkboxes align with the Comma bubble's first text line and the incoming message's author line,
+  // and the dimmed message's checkbox stays at opacity 1.0.
+  let ticks = t.all(.Checkbox, label="放进图片")
+  if ticks.length() != 2 {
+    fail("expected 2 checkboxes, got \{ticks.length()}")
+  }
+  let (tx, ty, tw, th) = ticks[0].rect
+  let (words_y, words_h) = match t.rect_of("好，就这么办") {
+    Some((_, wy, _, wh)) => (wy, wh)
+    Option::None => {
+      cleanup()
+      panic("outgoing bubble words not found")
+    }
+  }
+  let words_line = t.ctx().style_size(sf::theme().t.words).1
+  let tick_mid_y = ty + th / 2.0
+  let first_line_mid_y = words_y + sf::dmin(words_h, words_line) / 2.0
+  if (tick_mid_y - first_line_mid_y).abs() >= 0.5 {
+    fail("Comma checkbox misaligned: tick_mid_y=\{tick_mid_y} first_line_mid_y=\{first_line_mid_y}")
+  }
+  let (t2x, t2y, _, t2h) = ticks[1].rect
+  let (ana_y, ana_h) = match collections::arr_iter(t.words()).find_first(fn(n) { n.0 == "Ana" && n.1 > t2x }) {
+    Some((_, _, ay, _, ah, _)) => (ay, ah)
+    Option::None => {
+      cleanup()
+      panic("incoming message author Ana not found")
+    }
+  }
+  let tick2_mid_y = t2y + t2h / 2.0
+  let ana_mid_y = ana_y + ana_h / 2.0
+  if (tick2_mid_y - ana_mid_y).abs() >= 0.5 {
+    fail("Comma incoming checkbox misaligned: tick2_mid_y=\{tick2_mid_y} ana_mid_y=\{ana_mid_y}")
+  }
+  let laid = t.boxes_held()
+  let by_index : collections::OrderedMap[Int, ui::Laid] = collections::ordered_map_new()
+  for b in laid {
+    by_index.set(b.index, b)
+  }
+  let mut tick_alpha = 0.0
+  for b in laid {
+    if (b.x - tx).abs() < 0.5 && (b.y - ty).abs() < 0.5 && (b.w - tw).abs() < 0.5 && (b.h - th).abs() < 0.5 {
+      let mut a = 1.0
+      let mut at = Some(b)
+      while at is Some(n) {
+        a = a * n.opacity
+        at = collections::ordered_map_get_mapkey(by_index, n.parent)
+      }
+      tick_alpha = sf::dmax(tick_alpha, a)
+    }
+  }
+  if tick_alpha != 1.0 {
+    fail("dimmed message checkbox faded: alpha=\{tick_alpha}")
+  }
+  // 2. Verify one passthrough group_alpha (0.45) layer wraps both bubble (kind 0) and tail (kind 11)
+  // at full internal alpha 1.0 without clipping the hanging tail.
+  let bubble_color = comma_ui::colors().button_primary_bg
+  let want_r = ((bubble_color >> 24) & 0xFFL).to_double() / 255.0
+  let want_g = ((bubble_color >> 16) & 0xFFL).to_double() / 255.0
+  let want_b = ((bubble_color >> 8) & 0xFFL).to_double() / 255.0
+  let has_dim_layer = fn() -> (Bool, Bool) {
+    let sc = t.scene()
+    let is_bubble_rgb = fn(b : Int) -> Bool {
+      (sc.inst[b + 8].to_double() - want_r).abs() < 0.02 &&
+      (sc.inst[b + 9].to_double() - want_g).abs() < 0.02 &&
+      (sc.inst[b + 10].to_double() - want_b).abs() < 0.02
+    }
+    let mut saw_any_dim_layer = false
+    let mut found_wrapped = false
+    let stack : Array[Int] = []
+    let mut i = 0
+    while i < sc.ninst {
+      let b = i * ui::inst_size
+      let kind = sc.inst[b + 5].to_double()
+      if kind == 14.0 {
+        stack.push(i)
+      } else if kind == 15.0 && !stack.is_empty() {
+        let push_i = collections::opt_unwrap(stack.pop())
+        let pb = push_i * ui::inst_size
+        let pop_a = sc.inst[b + 11].to_double()
+        if (sc.inst[pb + 6].to_double() - 1.0).abs() < 0.01 &&
+        sc.inst[pb + 7].to_double().abs() < 0.01 &&
+        (pop_a - 0.45).abs() < 0.02 {
+          saw_any_dim_layer = true
+          let mut saw_bubble = false
+          let mut saw_tail = false
+          let mut bubble_a = -1.0
+          let mut tail_a = -1.0
+          let mut tail_bottom = -1.0
+          let mut j = push_i + 1
+          while j < i {
+            let jb = j * ui::inst_size
+            let jk = sc.inst[jb + 5].to_double()
+            if jk == 0.0 && sc.inst[jb + 2].to_double() > 80.0 && is_bubble_rgb(jb) {
+              saw_bubble = true
+              bubble_a = sc.inst[jb + 11].to_double()
+            } else if jk == 11.0 && is_bubble_rgb(jb) {
+              saw_tail = true
+              tail_a = sc.inst[jb + 11].to_double()
+              let tb = sc.inst[jb + 1].to_double() + sc.inst[jb + 3].to_double()
+              if tb > tail_bottom { tail_bottom = tb }
+            }
+            j += 1
+          }
+          if saw_bubble && saw_tail {
+            if (bubble_a - 1.0).abs() > 0.01 || (tail_a - 1.0).abs() > 0.01 {
+              fail("bubble/tail inside group_alpha layer were pre-faded: bubble=\{bubble_a} tail=\{tail_a}")
+            }
+            let layer_bottom = sc.inst[pb + 1].to_double() + sc.inst[pb + 3].to_double()
+            if layer_bottom < tail_bottom - 0.5 {
+              fail("group_alpha layer clips hanging tail: layer_bottom=\{layer_bottom} tail_bottom=\{tail_bottom}")
+            }
+            found_wrapped = true
+          }
+        }
+      }
+      i += 1
+    }
+    (saw_any_dim_layer, found_wrapped)
+  }
+  let (_, wrapped) = has_dim_layer()
+  if !wrapped {
+    fail("missing passthrough group_alpha (0.45) layer wrapping Comma dimmed bubble and tail")
+  }
+  // 3. When selected (alpha 1.0), no passthrough 0.45 group_alpha layer is emitted.
+  pictures.v.selected.put(m.seq, true)
+  t.run_for(ui::move_most_ms)
+  let (still_dimmed, _) = has_dim_layer()
+  if still_dimmed {
+    fail("selected message at alpha 1.0 unexpectedly kept a 0.45 group_alpha layer")
+  }
+  // 4. first_line_h reflects Comma vs Apple bubble vertical padding difference (4.0 pt).
+  let v_node = match probe_view.v {
+    Some(vn) => vn
+    Option::None => {
+      cleanup()
+      panic("missing captured view node")
+    }
+  }
+  sf::set_comma_look(true)
+  let comma_h = first_line_h(v_node, m)
+  sf::set_comma_look(false)
+  let apple_h = first_line_h(v_node, m)
+  let want_diff = 2.0 * (comma_bubble_in_y - bubble_in_y)
+  if (comma_h - apple_h - want_diff).abs() > 0.01 {
+    fail("first_line_h Comma/Apple delta mismatch: comma=\{comma_h} apple=\{apple_h} want_diff=\{want_diff}")
+  }
+  cleanup()
+}

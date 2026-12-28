@@ -1,14 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="paper">#F6F4F0</color>
+    <color name="paper">#FFFFFF</color>
     <!-- The window before the first frame draws: the app's paper with a centered 56dp brand mark (288dp canvas) that
          matches MoonBit's Android splash_of_tree in color, position, and size for seamless continuity into Home. -->
     <style name="Theme.StillFail" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/paper</item>
         <item name="android:windowSplashScreenBackground">@color/paper</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_mark</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">always</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
     </style>
-    <!-- Over the app something is shared from (mbui's OverActivity, as still.fail's ShareActivity): nothing of its own
+    <!-- Over the app something is shared from (Invar's OverActivity, as still.fail's ShareActivity): nothing of its own
          until its sheet comes up, which draws its own scrim and motion. -->
     <style name="Theme.StillFail.Share" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>

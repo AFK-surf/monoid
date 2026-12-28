@@ -1,0 +1,173 @@
+import "collections"
+import "sfapp"
+import "sfbase"
+import "sfdesk"
+import "sffixture"
+import "signals"
+import "ui"
+
+// The phone's bottom bar's places switched away from and back (351×805, Android at 3×, 120 Hz): Home ↔ 待处理, 收件箱 off
+// (its page of before, over the workspace of real size) and on (its page of now, triage-place), and Home ↔ 工作站.
+// Each place left for Home is put by on the root's shelf (sfbase's nav_root_kept, shelf_kind_allowed) and taken back
+// as it was: nothing made again, almost nothing laid out, its list scrolled where it was left. 待处理 at rest on the
+// shelf or under a chat is no panel open (sfdesk's attention_page_shown: the bell reads the marks' counts alone), and
+// shows what it held while the marks' items are asked again as it is taken back (attention_marks_items_reader).
+// Each step is checked as done (where the app stands, what it shows), so a switch that missed fails here rather than
+// passing every bar at nothing.
+
+///|
+/// What is drawn of words in the window's middle (clear of its bars): each words and how far down.
+fn nk_middle(t : ui::Tester, h : Double) -> Array[(String, Double)] {
+  let out : Array[(String, Double)] = []
+  for wd in t.words() {
+    if wd.5 > 0.5 && wd.1 >= 0.0 && wd.2 >= 160.0 && wd.2 + wd.4 <= h - 160.0 {
+      out.push((wd.0, wd.2))
+    }
+  }
+  out
+}
+
+///|
+fn nk_open(inbox : Bool, plain? : Bool) -> (ui::Tester, sfbase::Source) {
+  let plain = plain.unwrap_or(false)
+  sfapp::new_run()
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.is_empty() {
+      kept.push(if inbox { sffixture::fixture("triage-place") } else if plain { sffixture::fixture("home") } else { sd_source(25.0) })
+    }
+    kept[0]
+  }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=351.0, h=805.0, platform=2, scale=3.0, corners_held=false, loc="src/sfapp_realsize/nav_tabs_keep_gate_test.pion:1@stillfail")
+  t.frames_unjudged(true)
+  t.set_groups(true)
+  t.draw()
+  t.run_for(sd_opening_ms)
+  let src = made()
+  if sfbase::inbox_on(src) != inbox { panic("收件箱 \{sfbase::inbox_on(src)}, not \{inbox}") }
+  if signals::untracked(fn() { sfbase::app.nav.pages() }) != [.Home] { panic("not opened on Home") }
+  (t, src)
+}
+
+///|
+fn nk_go(t : ui::Tester, place : String) -> Unit {
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::go_place(place, kept=true) |> ignore })
+}
+
+///|
+fn nk_top() -> (Int, sfbase::Page) {
+  signals::untracked(fn() { (sfbase::app.nav.top_stay().0, sfbase::app.nav.top()) })
+}
+
+///|
+/// Home → `place` → scrolled → Home → `place` again: the step back to it, and whether it came back scrolled where it
+/// was left (`scroll`: its list longer than the window). `att`: 待处理, its panels counted at each step. `plain`: over
+/// the fixture answering at once, not the workspace of real size answering late.
+fn nk_walk(tag : String, inbox : Bool, place : String, page : sfbase::Page, att : Bool, scroll? : Bool, plain? : Bool) -> (AnStep, Array[String]) {
+  let scroll = scroll.unwrap_or(true)
+  let plain = plain.unwrap_or(false)
+  let w = 351.0
+  let h = 805.0
+  let (t, _src) = nk_open(inbox, plain=plain)
+  let over : Array[String] = []
+  an_step(t, w, h, fn() { nk_go(t, place) }) |> ignore
+  let (serial, top) = nk_top()
+  if top != page { panic("\{tag}: \{place} not opened") }
+  if att && sfdesk::attention_panels_shown() != 1 {
+    over.push("\{tag}: 待处理 shown counts \{sfdesk::attention_panels_shown()} panels open")
+  }
+  let first = nk_middle(t, h)
+  t.drag(175.0, 600.0, 175.0, 300.0, steps=20)
+  t.run_for(ui::move_most_ms * 2.0)
+  let left = nk_middle(t, h)
+  if left.length() < 3 { panic("\{tag}: \{place} shows \{left.length()} words in its middle") }
+  // (a list that fits the window does not move: triage-place's 收件箱)
+  if scroll && left == first { over.push("\{tag}: \{place} did not scroll before it was left") }
+  an_step(t, w, h, fn() { nk_go(t, "chats") }) |> ignore
+  if nk_top().1 != .Home { panic("\{tag}: Home not taken back") }
+  if signals::untracked(fn() { sfbase::app.nav.shelved(page) }) != Some(serial) {
+    over.push("\{tag}: \{place} not on the root's shelf as Home shows")
+  }
+  if att && sfdesk::attention_panels_shown() != 0 {
+    over.push("\{tag}: 待处理 on the shelf counts \{sfdesk::attention_panels_shown()} panels open")
+  }
+  let back = an_step(t, w, h, fn() { nk_go(t, place) })
+  let (serial2, top2) = nk_top()
+  if top2 != page { panic("\{tag}: \{place} not taken back") }
+  if serial2 != serial { over.push("\{tag}: \{place} made anew (\{serial2}, not \{serial})") }
+  if att && sfdesk::attention_panels_shown() != 1 {
+    over.push("\{tag}: 待处理 taken back counts \{sfdesk::attention_panels_shown()} panels open")
+  }
+  let again = nk_middle(t, h)
+  if again != left { over.push("\{tag}: \{place} not scrolled where it was left: \{again.length()} words, \{left.length()} left") }
+  // (one node: the stack's slot for the page shown again, as for every place taken back off the shelf)
+  if back.made > 1 { over.push("\{tag}: taken back made \{back.made}") }
+  if back.laid > 7 { over.push("\{tag}: taken back laid out \{back.laid}") }
+  if back.tree_frames < 30 { over.push("\{tag}: the tree's work told for \{back.tree_frames} frames") }
+  if back.frames < 30 { over.push("\{tag}: frame stats told for \{back.frames} frames") }
+  if att {
+    // (let go at rest: switched away from, not kept, it goes; it counts no panel open after)
+    collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::go_place("usage") |> ignore })
+    t.run_for(ui::move_most_ms * 2.0)
+    if sfdesk::attention_panels_shown() != 0 {
+      over.push("\{tag}: 待处理 let go counts \{sfdesk::attention_panels_shown()} panels open")
+    }
+  }
+  ui::run_let_go()
+  if att && sfdesk::attention_panels_shown() != 0 {
+    over.push("\{tag}: 待处理 let go with the tree counts \{sfdesk::attention_panels_shown()} panels open")
+  }
+  ui::log("nav tabs keep \{tag}: back \{an_step_said(back)}")
+  (back, over)
+}
+
+///|
+fn nk_held(tag : String, r : (AnStep, Array[String])) -> Unit {
+  let (back, over) = r
+  if !over.is_empty() {
+    panic("\n" + over.join("\n") + "\n" + tag + ": " + an_step_said(back))
+  }
+}
+
+///|
+test "nav tabs keep gate: 351×805 Home ↔ 待处理 (收件箱 off) takes it back off the shelf, scrolled as left" {
+  nk_held("待处理 (收件箱 off)", nk_walk("待处理 (收件箱 off)", false, "attention", .Place("attention"), true))
+}
+
+///|
+test "nav tabs keep gate: 351×805 Home ↔ 待处理 (收件箱 on) takes it back off the shelf as left" {
+  nk_held("待处理 (收件箱 on)", nk_walk("待处理 (收件箱 on)", true, "attention", .Place("attention"), true, scroll=false))
+}
+
+///|
+// (over the fixture answering at once, whose stations fit the window: over the workspace of real size its 设备
+// section, of the core's sensitive `devices` that nothing keeps while unread, goes as the page is taken back and comes
+// again as the core answers)
+test "nav tabs keep gate: 351×805 Home ↔ 工作站 takes it back off the shelf as left" {
+  nk_held("工作站", nk_walk("工作站", false, "stations", .Place("stations"), false, scroll=false, plain=true))
+}
+
+///|
+/// 待处理 (收件箱 off) covered by a chat of it: no panel open while the chat shows, one again as it is gone back to,
+/// none once it is let go.
+test "nav tabs keep gate: 351×805 待处理 under a chat counts no panel open" {
+  let w = 351.0
+  let h = 805.0
+  let (t, src) = nk_open(false)
+  an_step(t, w, h, fn() { nk_go(t, "attention") }) |> ignore
+  if nk_top().1 != .Place("attention") { panic("待处理 not opened") }
+  if sfdesk::attention_panels_shown() != 1 { panic("待处理 shown counts \{sfdesk::attention_panels_shown()}") }
+  let (target, tx, ty) = an_target(t, an_items(src), false, h)
+  an_step(t, w, h, fn() { t.tap(tx + 4.0, ty + 4.0) }) |> ignore
+  match nk_top().1 {
+    .Chat(r) => if r.station != target.1 || r.session != target.2 { panic(target.0 + " pressed opened another chat") }
+    _ => panic(target.0 + " pressed opened no chat")
+  }
+  if sfdesk::attention_panels_shown() != 0 { panic("待处理 under a chat counts \{sfdesk::attention_panels_shown()}") }
+  an_step(t, w, h, fn() { t.back() }) |> ignore
+  if nk_top().1 != .Place("attention") { panic("back from the chat not on 待处理") }
+  if sfdesk::attention_panels_shown() != 1 { panic("待处理 gone back to counts \{sfdesk::attention_panels_shown()}") }
+  sfbase::review_reset()
+  ui::run_let_go()
+  if sfdesk::attention_panels_shown() != 0 { panic("待处理 let go counts \{sfdesk::attention_panels_shown()}") }
+}

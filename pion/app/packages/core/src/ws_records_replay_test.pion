@@ -1,0 +1,41 @@
+import "codec"
+import "collections"
+
+fn station_record_params() -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("kinds", codec::Json::String("station_folder,station_item"))])
+}
+
+///|
+test "legacy replay ignores station record subscriptions without losing accounts" {
+  let r = Replay::parse((
+    #|{"out":{"id":7,"subscribe":{"topic":"accounts"},"keyed":true}}
+    #|{"in":{"id":7,"value":[]},"w":1}
+  ))
+  let c = r.client()
+  let records = c.subscribe("wsRecords", params=station_record_params())
+  let accounts = c.subscribe("accounts")
+  if r.diverged().length() != 0 { panic("unexpected subscription") }
+  if r.deliver() != 1 { panic("expected only the accounts reply") }
+  if collections::opt_unwrap(accounts.value).stringify() != "[]" { panic("wrong accounts") }
+  if !(records.value is Option::None) { panic("unrecorded topic received a value") }
+  c.unsubscribe(records)
+  let again = c.subscribe("wsRecords", params=station_record_params())
+  c.unsubscribe(again)
+  if r.diverged().length() != 0 { panic("station records diverged on resubscription") }
+}
+
+///|
+test "replay matches recorded station records and their unsubscribe exactly" {
+  let r = Replay::parse((
+    #|{"out":{"id":7,"subscribe":{"topic":"wsRecords","workspace":"ws1","kinds":"station_folder,station_item"},"keyed":true}}
+    #|{"in":{"id":7,"value":{"records":[]}},"w":1}
+    #|{"out":{"id":7,"unsubscribe":true}}
+  ))
+  let c = r.client()
+  let records = c.subscribe("wsRecords", params=station_record_params())
+  if r.diverged().length() != 0 || r.fuzzy().length() != 0 { panic("expected an exact subscription") }
+  if r.deliver() != 1 { panic("missing station records reply") }
+  if collections::opt_unwrap(records.value).stringify() != "{\"records\":[]}" { panic("wrong station records") }
+  c.unsubscribe(records)
+  if r.diverged().length() != 0 || r.fuzzy().length() != 0 || r.unmade().length() != 0 { panic("expected an exact unsubscribe") }
+}

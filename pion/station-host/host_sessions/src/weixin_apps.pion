@@ -31,35 +31,35 @@ fn WeixinRegistrations::new(data : String) -> WeixinRegistrations {
 }
 
 fn WeixinRegistrations::set_poll_cancel(self : WeixinRegistrations, id : String, tok : host_runtime::CancelToken) -> Unit {
-  let m = self.poll_cancels.lock()
-  m.set(id, tok)
-  self.poll_cancels.unlock()
+  self.poll_cancels.with_lock(fn(m) {
+    m.set(id, tok)
+  })
 }
 
 fn WeixinRegistrations::clear_poll_cancel(self : WeixinRegistrations, id : String) -> Unit {
-  let m = self.poll_cancels.lock()
-  let _ = m.remove(id)
-  self.poll_cancels.unlock()
+  self.poll_cancels.with_lock(fn(m) {
+    let _ = m.remove(id)
+  })
 }
 
 fn WeixinRegistrations::cancel_poll(self : WeixinRegistrations, id : String) -> Unit {
-  let m = self.poll_cancels.lock()
-  match m.get(id) {
-    Some(tok) => host_runtime::cancel(tok)
-    None => ()
-  }
-  self.poll_cancels.unlock()
-}
-
-fn WeixinRegistrations::cancel_all_polls(self : WeixinRegistrations) -> Unit {
-  let m = self.poll_cancels.lock()
-  for id in m.keys() {
+  self.poll_cancels.with_lock(fn(m) {
     match m.get(id) {
       Some(tok) => host_runtime::cancel(tok)
       None => ()
     }
-  }
-  self.poll_cancels.unlock()
+  })
+}
+
+fn WeixinRegistrations::cancel_all_polls(self : WeixinRegistrations) -> Unit {
+  self.poll_cancels.with_lock(fn(m) {
+    for id in m.keys() {
+      match m.get(id) {
+        Some(tok) => host_runtime::cancel(tok)
+        None => ()
+      }
+    }
+  })
 }
 
 fn WeixinRegistrations::path(self : WeixinRegistrations) -> String {
@@ -67,30 +67,32 @@ fn WeixinRegistrations::path(self : WeixinRegistrations) -> String {
 }
 
 fn WeixinRegistrations::set_verify_pin(self : WeixinRegistrations, id : String, pin : String) -> Unit {
-  let m = self.verify_pins.lock()
-  m.set(id, pin)
-  self.verify_pins.unlock()
+  self.verify_pins.with_lock(fn(m) {
+    m.set(id, pin)
+  })
 }
 
 fn WeixinRegistrations::take_verify_pin(self : WeixinRegistrations, id : String) -> Option[String] {
-  let m = self.verify_pins.lock()
-  let out = m.get(id)
-  let _ = m.remove(id)
-  self.verify_pins.unlock()
+  let out = self.verify_pins.with_lock(fn(m) {
+    let out = m.get(id)
+    let _ = m.remove(id)
+    out
+  })
   out
 }
 
 fn WeixinRegistrations::peek_verify_pin(self : WeixinRegistrations, id : String) -> Option[String] {
-  let m = self.verify_pins.lock()
-  let out = m.get(id)
-  self.verify_pins.unlock()
+  let out = self.verify_pins.with_lock(fn(m) {
+    let out = m.get(id)
+    out
+  })
   out
 }
 
 fn WeixinRegistrations::clear_verify_pin(self : WeixinRegistrations, id : String) -> Unit {
-  let m = self.verify_pins.lock()
-  let _ = m.remove(id)
-  self.verify_pins.unlock()
+  self.verify_pins.with_lock(fn(m) {
+    let _ = m.remove(id)
+  })
 }
 
 fn WeixinRegistrations::read_disk(self : WeixinRegistrations) -> Result[Array[base_codec::Json], String] {

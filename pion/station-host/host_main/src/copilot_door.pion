@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_http"
 import "host_runtime"
@@ -20,6 +21,8 @@ extern "C" fn hn_http_stream_to_fd(
   wake : Int,
   fd : Int,
   stop_on_401 : Int,
+  proxy_mode : Int,
+  proxy : Ptr,
 ) -> Int
 
 let COPILOT_REPLAY_MAX : Int = 1048576
@@ -71,8 +74,8 @@ fn extract_copilot_bearer(auth : String) -> Option[String] {
 }
 
 fn read_json_disk(path : String) -> Option[base_codec::Json] {
-  match station_sys::read_file_strict(path) {
-    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(v) => Some(v); Err(_) => None }
+  match host_native::station_disk_text(path) {
+    Ok(raw) => match base_codec::json_parse(raw) { Ok(v) => Some(v); Err(_) => None }
     Err(_) => None
   }
 }
@@ -354,6 +357,7 @@ fn stream_copilot_once(
   lease : host_upkeep::CopilotLease,
   body_bytes : Bytes,
   stop_on_401 : Int,
+  via~ : (Int, String) = (0, ""),
 ) -> Int {
   let sb = StringBuilder()
   sb.write_string("authorization: Bearer " + lease.token + "\n")
@@ -365,7 +369,7 @@ fn stream_copilot_once(
     sb.write_string(kv.0 + ": " + kv.1 + "\n")
   }
   let url = lease.api + parsed.rest
-  hn_http_stream_to_fd(
+  unsafe { hn_http_stream_to_fd(
     method.as_cstr(),
     url.as_cstr(),
     sb.to_string().as_cstr(),
@@ -374,7 +378,29 @@ fn stream_copilot_once(
     cfd,
     fd,
     stop_on_401,
-  )
+    via.0,
+    via.1.as_cstr(),
+  ) }
+}
+
+/// `stream_copilot_once` by the account's own way out. Where it has one that cannot be taken nothing is sent, and the
+/// agent is answered why.
+fn send_copilot_once(
+  w : World,
+  data : String,
+  fd : Int,
+  cfd : Int,
+  method : String,
+  parsed : CopilotDoorRoute,
+  headers : Array[(String, String)],
+  lease : host_upkeep::CopilotLease,
+  body_bytes : Bytes,
+  stop_on_401 : Int,
+) -> Int {
+  match host_upkeep::account_egress_via(w, data, parsed.profile, lease.api) {
+    Ok(via) => stream_copilot_once(fd, cfd, method, parsed, headers, lease, body_bytes, stop_on_401, via=via)
+    Err(why) => { write_copilot_plain(fd, 502, "Bad Gateway", why, cfd); 0 }
+  }
 }
 
 fn handle_copilot_hijack(
@@ -393,7 +419,7 @@ fn handle_copilot_hijack(
 ) -> Unit {
   let cfd = host_runtime::subscribe(stop)
   let ask_lease = fn(rejected : String) -> Result[host_upkeep::CopilotLease, String] {
-    let ch : Channel[Result[host_upkeep::CopilotLease, String]] = Channel::new(1)
+    let ch : host_runtime::WaitChan[Result[host_upkeep::CopilotLease, String]] = host_runtime::WaitChan::new(1)
     if !share.send(host_upkeep::ShareMsg::CopilotLease(parsed.profile, rejected, ch)) {
       return Err("station stopping")
     }
@@ -401,7 +427,7 @@ fn handle_copilot_hijack(
   }
   let stream_once = fn(lease : host_upkeep::CopilotLease, body_bytes : Bytes, stop_on_401 : Int) -> Int {
     if host_runtime::cancelled(stop) { return -1 }
-    stream_copilot_once(fd, cfd, method, parsed, headers, lease, body_bytes, stop_on_401)
+    send_copilot_once(w, data, fd, cfd, method, parsed, headers, lease, body_bytes, stop_on_401)
   }
   run_copilot_door_request(fd, leftover, cfd, data, method, parsed, bearer, content_length, chunked, ask_lease, stream_once)
   if cfd >= 0 { host_runtime::unsubscribe(w, stop, cfd) }
@@ -429,8 +455,13 @@ fn register_copilot_door(routes : host_http::Routes, data : String, share : host
     }
     let cl = req.head.content_length().unwrap_or(0L)
     let chunked = req.head.is_chunked()
-    host_http::HijackDecision::Accept(fn(hw : World, fd : Int, leftover : Bytes, stop : host_runtime::CancelToken) -> Unit {
-      handle_copilot_hijack(hw, fd, leftover, stop, data, share, method, parsed, bearer, hdrs, cl, chunked)
+    let headers = hdrs.to_imm()
+    host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
+      spawn(workers, fn() -> Unit {
+        conn.serve(fn(hw : World, fd : Int, leftover : Bytes, stop : host_runtime::CancelToken) -> Unit {
+          handle_copilot_hijack(hw, fd, leftover, stop, data, share, method, parsed, bearer, headers.to_array(), cl, chunked)
+        })
+      })
     })
   }))
 }

@@ -1,26 +1,26 @@
-// The tenth review's cases (an independent reviewer's, kept as they were written): the Hub row and its raw link wait
+// The tenth review's cases (an independent reviewer's, kept as they were written): two pages of the Hub row wait
 // together for a shown page, and a signed-out slot's Hub sampler goes with it.
 
-test "main chain review R10: the Hub row and the raw link share the first visible reading" {
+test "main chain review R10: two pages of the Hub row share the first visible reading" {
   let x = Mcx::new()
   x.step(Mc::ReadMe)
   x.settle_all(4)
   x.step(Mc::Focus(false))
   if x.dev().core.attend_shown() { panic("fixture window visible") }
-  let row = x.subscribe(r6_hub_ask("hub"))
-  let raw = x.subscribe(r6_hub_ask("hubNet"))
+  let row = x.subscribe(r6_hub_ask())
+  let again = x.subscribe(r6_hub_ask())
   let _ = x.take_frames()
   let row_early = row.framed && !row.waiting
-  let raw_early = raw.framed && !raw.waiting
+  let again_early = again.framed && !again.waiting
   x.step(Mc::Advance(2100))
   x.step(Mc::Focus(true))
   let _ = drain_and_emit(x.dev())
   let _ = x.take_frames()
-  if !mc_shown(row).contains("\"online\":true") || !mc_shown(raw).contains("\"online\":true") {
-    panic("row or raw did not become online: " + mc_shown(row) + " / " + mc_shown(raw))
+  if !mc_shown(row).contains("\"online\":true") || !mc_shown(again).contains("\"online\":true") {
+    panic("row or the second did not become online: " + mc_shown(row) + " / " + mc_shown(again))
   }
-  if row_early || raw_early || r8_times(raw).length() != 0 {
-    panic("hidden row first value=" + row_early.to_string() + ", hidden raw first value=" + raw_early.to_string() + ", history points on show=" + r8_times(raw).length().to_string())
+  if row_early || again_early || r8_times(x).length() != 0 {
+    panic("hidden row first value=" + row_early.to_string() + ", hidden second first value=" + again_early.to_string() + ", history points on show=" + r8_times(x).length().to_string())
   }
 }
 
@@ -30,7 +30,7 @@ fn r10_retired(retire_open : Bool) -> (Int, Int) {
   x.step(Mc::ReadMe)
   x.settle_all(8)
   let old = match slot_of(x.dev(), "u-b") { Some(slot) => slot; None => panic("second account not mounted") }
-  let s = x.subscribe("{\"topic\":\"hubNet\",\"workspace\":\"" + MC_WB1 + "\"}")
+  let s = x.subscribe("{\"topic\":\"hub\",\"scope\":\"" + MC_WB1 + "\"}")
   let _ = x.take_frames()
   if !is_held_by(old, s.id) { panic("second slot did not own the subscription") }
   if !retire_open { x.unsubscribe(0) }

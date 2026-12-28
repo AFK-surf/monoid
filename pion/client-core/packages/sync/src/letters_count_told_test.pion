@@ -1,0 +1,23 @@
+import "base_codec"
+import "store"
+
+test "letters count: a summary that cannot be read is asked again, one read is told once" {
+  let t = gap_rig(3)
+  let _ = batch_ok(t.core.events.apply_sse_batch([lc_event(11, 4)]))
+  cws_must(t.core.take_letter_counts_moved().is_none(), "nothing told of a chat not open")
+  page_test_sub(t.core, 4, "chat", OR_ST, 11)
+  let _ = t.core.rt.run_ready()
+  cws_must(t.core.take_letter_counts_moved().is_none(), "nothing told of a count its page said")
+  let _ = batch_ok(t.core.events.apply_sse_batch([lc_event(11, 5)]))
+  batch_ok(t.core.db.flush_soon())
+  prb_exec(t.core.db, "ALTER TABLE thread RENAME TO thread_away")
+  cws_must(t.core.take_letter_counts_moved().is_none(), "nothing told of what cannot be read")
+  prb_exec(t.core.db, "ALTER TABLE thread_away RENAME TO thread")
+  cws_must(t.core.take_letter_counts_moved() is Some(m) && m.contains(chat_thread_key(OR_ST, 11)), "told once it can")
+  let start = t.sh.ran.length()
+  cws_must(t.core.take_letter_counts_moved().is_none() && t.sh.ran.length() == start, "and not again")
+  cws_must(t.core.chat_sub_targets.letters.length() == 1, "one page's count held")
+  t.core.chat_sub_targets.remove(4L)
+  cws_must(t.core.chat_sub_targets.letters.length() == 0, "let go of with its page")
+  t.close()
+}

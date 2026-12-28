@@ -1,0 +1,448 @@
+// Disconnected-direct E2E tests for Hub `streams-v1` + `duplex-v1` routing through real `ClientCore`
+// (`/v1/me` `transport_mode: "hub_only"` + `org`), loopback Hub relay, and panic-on-dial P2P stubs.
+import "base_codec"
+import "effect"
+
+fn e2e_panic_p2p(
+  h : FakeHub,
+  ws : String,
+  station : String,
+  core : ClientCore,
+  p2p_hits : Array[Int],
+) -> Transport {
+  let tr = StationTransport::{
+    request_k: fn(m : String, p : String, _hs : Array[(String, String)], _b : Bytes, _k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      p2p_hits[0] += 1
+      panic("P2P MUST NOT BE DIALED (http " + m + " " + p + ")")
+    },
+    stream_k: fn(p : String, _hs : Array[(String, String)], _piece : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      p2p_hits[0] += 1
+      panic("P2P MUST NOT BE DIALED (stream " + p + ")")
+    },
+  }
+  let sx = StationStreams::{
+    note_answering: None,
+    bulk_lanes: fn() -> Int { 1 },
+    read_k: fn(m : String, p : String, _hs : Array[(String, String)], _b : Bytes, _oh : (Int, Array[(String, String)]) -> Unit, _op : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      p2p_hits[0] += 1
+      panic("P2P MUST NOT BE DIALED (read " + m + " " + p + ")")
+    },
+    duplex_k: Some(fn(m : String, p : String, _hs : Array[(String, String)], _more : Array[(String, base_codec::Json)], _k : (effect::Exit[StationDuplex]) -> Unit) -> Unit {
+      p2p_hits[0] += 1
+      panic("P2P MUST NOT BE DIALED (duplex " + m + " " + p + ")")
+    }),
+    screen_k: Some(fn(p : String, _hs : Array[(String, String)], _peek : Bool, _ask : (Bool, Int64) -> base_codec::Json, _k : (effect::Exit[ScreenSocket]) -> Unit) -> Unit {
+      p2p_hits[0] += 1
+      panic("P2P MUST NOT BE DIALED (screen " + p + ")")
+    }),
+  }
+  let ev = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p : String, _hs : Array[(String, String)], _oh : (Array[(String, String)]) -> Unit, _op : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      p2p_hits[0] += 1
+      panic("P2P MUST NOT BE DIALED (events " + p + ")")
+    },
+  }
+  let trust = TrustPort::new(
+    ws,
+    station,
+    fn() -> Bool { true },
+    mode=fn() -> TrustMode { core.trust_mode_of(ws) },
+  )
+  Transport::new(
+    h.pool, ws, station, fn() -> Bool { true },
+    fn(_fresh, k) -> Unit { k(effect::Exit::Succeeded("ent-cred")) },
+    tr, sx, ev, trust=Some(trust),
+  )
+}
+
+fn e2e_feed_me(db : SimAccountDb, ws_id : String, station_id : String, org_id : String, transport_mode : String, locked : Bool) -> Unit {
+  let org_json = if org_id != "" {
+    ",\"org\":{\"id\":\"" + org_id + "\",\"name\":\"Acme\"}"
+  } else {
+    ""
+  }
+  let mode_json = if transport_mode != "" {
+    ",\"transport_mode\":\"" + transport_mode + "\""
+  } else {
+    ""
+  }
+  let lock_json = if locked { ",\"locked\":true" } else { ",\"locked\":false" }
+  db.account_docs.set(
+    "me",
+    "{\"user\":{\"sub\":\"lin\"},\"workspaces\":[{\"id\":\"" + ws_id + "\",\"hub_url\":\"wss://hub.example.com/v1/hub/ws\"" + mode_json + lock_json + org_json + "}]}",
+  )
+  db.workspaces.set(ws_id, ("{\"id\":\"" + ws_id + "\"" + lock_json + ",\"stations\":[{\"id\":\"" + station_id + "\"}]}", None))
+}
+
+fn e2e_routes(ws : String) -> Map[String, String] {
+  let routes : Map[String, String] = Map::new()
+  routes.set(ws, "wss://hub.example.com/v1/hub/ws")
+  routes
+}
+
+fn e2e_slice(frames : Array[HubFrame], start : Int, end : Int) -> Array[HubFrame] {
+  let out : Array[HubFrame] = []
+  for i in start..<end {
+    out.push(frames[i])
+  }
+  out
+}
+
+test "duplex-v1 disconnected-direct E2E: HTTP, SSE, duplex_k >256KiB WIN backpressure, FIN, RST, screen_k, and revocation" {
+  let h = FakeHub::new(workspace="ent")
+  let db = SimAccountDb::new(h.rt)
+  let core = ops_core(h.rt, db, HeldStation::new())
+  let ws = "ent"
+  let st_id = "station"
+  e2e_feed_me(db, ws, st_id, "org_1", "hub_only", false)
+  w4_must(match core.trust_mode_of(ws) { TrustMode::EnterpriseHubOnly => true; _ => false }, "real /v1/me resolved EnterpriseHubOnly")
+  let p2p_hits = [0]
+  let ep = e2e_panic_p2p(h, ws, st_id, core, p2p_hits)
+  let tr = ep.transport()
+  let sx = ep.streams()
+  let ev = ep.event_stream()
+  // Bring Hub up with streams-v1 + duplex-v1 caps.
+  w4_bring_hub_up(h, ws, st_id, caps="[\"streams-v1\",\"duplex-v1\"]")
+  // Verify ClientCore hello advertises duplex-v1.
+  w4_must(json_strs(h.text[0], "caps").contains("duplex-v1"), "client hello must advertise duplex-v1")
+
+  // (a) HTTP GET and POST over Hub-only, zero P2P.
+  let get_status = [0]
+  let post_status = [0]
+  let _ = h.rt.fork_quiet_named("e2e-get", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("GET", "/chats", [], Bytes::new(0), fn(ex) -> Unit {
+      match ex { effect::Exit::Succeeded(r) => get_status[0] = r.status; _ => () }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.fork_quiet_named("e2e-post", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("POST", "/chats", [], "{\"title\":\"hi\"}".to_bytes(), fn(ex) -> Unit {
+      match ex { effect::Exit::Succeeded(r) => post_status[0] = r.status; _ => () }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain()
+  w4_must(h.sent.length() == 2, "GET and POST sent over Hub")
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "[]".to_bytes()))
+  h.frame(hub_test_res(h.sent[1].sid, HUB_FIN, "{\"status\":201,\"headers\":[]}", "{\"ok\":true}".to_bytes()))
+  h.drain()
+  w4_must(get_status[0] == 200 && post_status[0] == 201 && p2p_hits[0] == 0, "(a) HTTP GET/POST via Hub-only, zero P2P")
+
+  // (b) SSE (events_k) over Hub-only, zero P2P.
+  let sse_heads = [0]
+  let sse_data : Array[String] = []
+  let sse_done = [false]
+  let _ = h.rt.fork_quiet_named("e2e-sse", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (ev.open_k)("/events", [], fn(_hs) -> Unit { sse_heads[0] += 1 }, fn(b) -> Unit { sse_data.push(b.to_string()) }, fn(_ex) -> Unit {
+      sse_done[0] = true
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain()
+  let sse_sid = h.sent[h.sent.length() - 1].sid
+  h.frame(HubFrame::{ kind: HUB_RES, flags: HUB_SSE_PRIO, sid: sse_sid, payload: hub_res_payload("{\"status\":200,\"headers\":[[\"content-type\",\"text/event-stream\"]]}", Bytes::new(0)) })
+  h.frame(HubFrame::{ kind: HUB_DATA, flags: HUB_SSE_PRIO, sid: sse_sid, payload: "data: ping\n\n".to_bytes() })
+  h.frame(HubFrame::{ kind: HUB_DATA, flags: HUB_SSE_PRIO | HUB_FIN, sid: sse_sid, payload: Bytes::new(0) })
+  h.drain()
+  w4_must(sse_heads[0] == 1 && sse_data.length() == 1 && sse_done[0] && p2p_hits[0] == 0, "(b) SSE via Hub-only, zero P2P")
+
+  // (c) duplex_k: /admin/api/terminals/new/view with "terminal", >256KiB bidirectional WIN backpressure, FIN/FIN.
+  let dup_ref : Array[Option[StationDuplex]] = [None]
+  let dk = match sx.duplex_k { Some(f) => f; None => panic("missing duplex_k") }
+  let _ = h.rt.fork_quiet_named("e2e-dup", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    dk("POST", "/terminals/new/view", [], [("terminal", base_codec::json_obj([("cols", base_codec::json_int(80))]))], fn(ex) -> Unit {
+      match ex { effect::Exit::Succeeded(d) => dup_ref[0] = Some(d); _ => panic("duplex_k open failed") }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain()
+  let dup_idx = h.sent.length() - 1
+  let dup_sid = h.sent[dup_idx].sid
+  let dup_meta = w4_meta_of(h.sent[dup_idx])
+  w4_must(j_bool(dup_meta, "duplex"), "HUB_OPEN MUST contain duplex:true")
+  w4_must(base_codec::json_get(dup_meta, "terminal").is_some(), "HUB_OPEN MUST preserve terminal field")
+  w4_must(h.sent[dup_idx].flags == 0, "HUB_OPEN MUST have flags=0 (no HUB_FIN)")
+  h.frame(hub_test_res(dup_sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  h.drain()
+  let d = match dup_ref[0] { Some(x) => x; None => panic("duplex missing after RES") }
+
+  // Inbound backpressure: Hub sends 8 x 32 KiB = 256 KiB BEFORE consumer calls take_k -> ZERO HUB_WIN!
+  let sent_mark = h.sent.length()
+  let rx_chunk = w4_fill_bytes(HUB_CHUNK, 0x41)
+  for _ in 0..<8 {
+    h.frame(hub_test_frame(HUB_DATA, dup_sid, 0, rx_chunk))
+  }
+  h.drain()
+  let mut wins_before = 0L
+  for i in sent_mark..<h.sent.length() {
+    if h.sent[i].kind == HUB_WIN && h.sent[i].sid == dup_sid { wins_before += hub_be(h.sent[i].payload, 0, 4) }
+  }
+  w4_must(wins_before == 0L, "ZERO HUB_WIN before consumer take_k")
+
+  // Consumer reads all 8 chunks via take_k -> HUB_WIN totals 256 KiB!
+  let mut rx_total = 0
+  for _ in 0..<8 {
+    let piece_len = [0]
+    let _ = h.rt.fork_quiet_named("e2e-take", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      (d.take_k)(fn(ex) -> Unit {
+        match ex { effect::Exit::Succeeded(Some(b)) => piece_len[0] = b.length(); _ => panic("expected data") }
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+    h.drain()
+    rx_total += piece_len[0]
+  }
+  let mut wins_after = 0L
+  for i in sent_mark..<h.sent.length() {
+    if h.sent[i].kind == HUB_WIN && h.sent[i].sid == dup_sid { wins_after += hub_be(h.sent[i].payload, 0, 4) }
+  }
+  w4_must(rx_total == HUB_WINDOW && wins_after == HUB_WINDOW.to_int64(), "take_k drained 256KiB and returned full HUB_WIN")
+
+  // Outbound backpressure: write_k > 256 KiB (HUB_WINDOW + 100 bytes) stalls at 256 KiB until HUB_WIN!
+  let up_mark = h.sent.length()
+  let up_done = [false]
+  let _ = h.rt.fork_quiet_named("e2e-write", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (d.write_k)(w4_fill_bytes(HUB_WINDOW + 100, 0x42), fn(ex) -> Unit {
+      match ex { effect::Exit::Succeeded(_) => up_done[0] = true; _ => panic("upload failed") }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain()
+  let mut up_bytes = 0
+  for i in up_mark..<h.sent.length() {
+    if h.sent[i].kind == HUB_DATA && h.sent[i].sid == dup_sid { up_bytes += h.sent[i].payload.length() }
+  }
+  w4_must(up_bytes == HUB_WINDOW && !up_done[0], "outbound write_k blocks at HUB_WINDOW before HUB_WIN")
+  h.frame(hub_test_frame(HUB_WIN, dup_sid, 0, hub_number(100L, 4)))
+  h.drain()
+  let mut up_bytes2 = 0
+  for i in up_mark..<h.sent.length() {
+    if h.sent[i].kind == HUB_DATA && h.sent[i].sid == dup_sid { up_bytes2 += h.sent[i].payload.length() }
+  }
+  w4_must(up_bytes2 == HUB_WINDOW + 100 && up_done[0], "outbound write_k resumes after HUB_WIN")
+
+  // Clean server FIN closes consumer without sending HUB_RST.
+  let rst_mark = h.sent.length()
+  h.frame(hub_test_frame(HUB_DATA, dup_sid, HUB_FIN, Bytes::new(0)))
+  let eof_seen = [false]
+  let _ = h.rt.fork_quiet_named("e2e-fin", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (d.take_k)(fn(ex) -> Unit {
+      match ex { effect::Exit::Succeeded(None) => eof_seen[0] = true; _ => panic("expected EOF") }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain()
+  w4_must(eof_seen[0] && w4_count_kind(e2e_slice(h.sent, rst_mark, h.sent.length()), HUB_RST, sid=dup_sid) == 0, "clean FIN emits zero HUB_RST")
+
+  // Mid-stream close() sends HUB_RST(HUB_CANCEL).
+  let dup2_ref : Array[Option[StationDuplex]] = [None]
+  let _ = h.rt.fork_quiet_named("e2e-dup2", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    dk("POST", "/terminals/t1/view", [], [("terminal", base_codec::json_obj([]))], fn(ex) -> Unit {
+      match ex { effect::Exit::Succeeded(x) => dup2_ref[0] = Some(x); _ => panic("dup2 open failed") }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain()
+  let dup2_sid = h.sent[h.sent.length() - 1].sid
+  h.frame(hub_test_res(dup2_sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  h.drain()
+  let c_mark = h.sent.length()
+  match dup2_ref[0] { Some(d2) => (d2.close)(); None => panic("dup2 missing") }
+  h.drain()
+  w4_must(
+    h.sent.length() == c_mark + 1 && h.sent[c_mark].kind == HUB_RST && h.sent[c_mark].sid == dup2_sid && hub_be(h.sent[c_mark].payload, 0, 2) == HUB_CANCEL.to_int64(),
+    "(c) mid-stream close() sends HUB_RST(HUB_CANCEL)",
+  )
+
+  // (d) screen_k: /admin/api/screens/s1/view via ask_of -> real ScreenSocket, bidirectional frames, cancel.
+  let sk = match sx.screen_k { Some(f) => f; None => panic("missing screen_k") }
+  let scr_ref : Array[Option[ScreenSocket]] = [None]
+  let _ = h.rt.fork_quiet_named("e2e-scr", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sk("/screens/s1/view", [], false, fn(opus, dgram) -> base_codec::Json {
+      base_codec::json_obj([("opus", base_codec::json_bool(opus)), ("dgram", base_codec::json_int64(dgram))])
+    }, fn(ex) -> Unit {
+      match ex { effect::Exit::Succeeded(s) => scr_ref[0] = Some(s); _ => panic("screen_k failed") }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain()
+  let scr_idx = h.sent.length() - 1
+  let scr_sid = h.sent[scr_idx].sid
+  let scr_meta = w4_meta_of(h.sent[scr_idx])
+  w4_must(j_bool(scr_meta, "duplex") && base_codec::json_get(scr_meta, "screen").is_some(), "(d) screen OPEN carries duplex:true and screen")
+  h.frame(hub_test_res(scr_sid, 0, "{\"status\":200,\"headers\":[]}", "srv-frame".to_bytes()))
+  h.drain()
+  let scr = match scr_ref[0] { Some(s) => s; None => panic("screen socket missing") }
+  let scr_rx = [""]
+  let _ = h.rt.fork_quiet_named("e2e-scr-rx", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (scr.d.take_k)(fn(ex) -> Unit {
+      match ex { effect::Exit::Succeeded(Some(b)) => scr_rx[0] = b.to_string(); _ => panic("screen rx failed") }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let scr_tx = [false]
+  let _ = h.rt.fork_quiet_named("e2e-scr-tx", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (scr.d.write_k)("cli-input".to_bytes(), fn(ex) -> Unit {
+      match ex { effect::Exit::Succeeded(_) => scr_tx[0] = true; _ => panic("screen tx failed") }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain()
+  w4_must(scr_rx[0] == "srv-frame" && scr_tx[0], "(d) ScreenSocket bidirectional frame exchange")
+  let scr_c_mark = h.sent.length()
+  (scr.d.close)()
+  h.drain()
+  w4_must(h.sent[scr_c_mark].kind == HUB_RST && h.sent[scr_c_mark].sid == scr_sid, "(d) ScreenSocket cancel sends HUB_RST")
+
+  // (f) Active Hub duplex stream under HUB_RST(HUB_AUTH_REVOKED) and HUB_RST(HUB_WORKSPACE_LOCKED).
+  for code in [HUB_AUTH_REVOKED, HUB_WORKSPACE_LOCKED] {
+    let rev_ref : Array[Option[StationDuplex]] = [None]
+    let _ = h.rt.fork_quiet_named("e2e-rev-open", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      dk("POST", "/terminals/r1/view", [], [("terminal", base_codec::json_obj([]))], fn(ex) -> Unit {
+        match ex { effect::Exit::Succeeded(x) => rev_ref[0] = Some(x); _ => panic("rev open failed") }
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+    h.drain()
+    let rev_sid = h.sent[h.sent.length() - 1].sid
+    h.frame(hub_test_res(rev_sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+    h.drain()
+    let rd = match rev_ref[0] { Some(x) => x; None => panic("rev duplex missing") }
+    let take_err = [""]
+    let _ = h.rt.fork_quiet_named("e2e-rev-take", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      (rd.take_k)(fn(ex) -> Unit {
+        if ex is effect::Exit::Failed(effect::EffectError::Custom(s)) { take_err[0] = s }
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+    h.drain()
+    h.frame(hub_test_frame(HUB_RST, rev_sid, 0, hub_number(code.to_int64(), 2)))
+    h.drain()
+    w4_must(take_err[0] == "hub_rst:" + code.to_string(), "(f) HUB_RST closes StationDuplex with hub_rst:" + code.to_string())
+  }
+  w4_must(p2p_hits[0] == 0, "ZERO P2P dials across (a)-(d),(f)")
+  h.stop()
+}
+
+fn hub_res_payload(meta : String, body : Bytes) -> Bytes {
+  let mb = meta.to_bytes()
+  let out = Bytes::new(4 + mb.length() + body.length())
+  let ml = mb.length().to_int64()
+  out[0] = ((ml >> 24) & 255L).to_int().to_byte()
+  out[1] = ((ml >> 16) & 255L).to_int().to_byte()
+  out[2] = ((ml >> 8) & 255L).to_int().to_byte()
+  out[3] = (ml & 255L).to_int().to_byte()
+  for i in 0..<mb.length() { out[4 + i] = mb[i] }
+  for i in 0..<body.length() { out[4 + mb.length() + i] = body[i] }
+  out
+}
+
+test "duplex-v1 legacy isolation (e) and Personal Locked zero-Hub-relay (g)" {
+  // (e)(i) EnterpriseHubOnly with Hub welcome missing duplex-v1 -> typed "unsupported", zero P2P, zero HUB_OPEN.
+  let h1 = FakeHub::new(workspace="ent")
+  let db1 = SimAccountDb::new(h1.rt)
+  let core1 = ops_core(h1.rt, db1, HeldStation::new())
+  e2e_feed_me(db1, "ent", "station", "org_1", "hub_only", false)
+  let p2p1 = [0]
+  let ep1 = e2e_panic_p2p(h1, "ent", "station", core1, p2p1)
+  w4_bring_hub_up(h1, "ent", "station", caps="[\"streams-v1\"]")
+  let sx1 = ep1.streams()
+  let dk1 = match sx1.duplex_k { Some(f) => f; None => panic("missing dk1") }
+  let sk1 = match sx1.screen_k { Some(f) => f; None => panic("missing sk1") }
+  let s1_mark = h1.sent.length()
+  let e1_d = [""]
+  let e1_s = [""]
+  let _ = h1.rt.fork_quiet_named("e1-d", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    dk1("POST", "/terminals/new/view", [], [("terminal", base_codec::json_obj([]))], fn(ex) -> Unit {
+      if ex is effect::Exit::Failed(effect::EffectError::Custom(s)) { e1_d[0] = s }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h1.rt.fork_quiet_named("e1-s", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sk1("/screens/s1/view", [], false, fn(_o, _d) -> base_codec::Json { base_codec::json_obj([]) }, fn(ex) -> Unit {
+      if ex is effect::Exit::Failed(effect::EffectError::Custom(s)) { e1_s[0] = s }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h1.drain()
+  w4_must(e1_d[0] == "unsupported" && e1_s[0] == "unsupported" && h1.sent.length() == s1_mark && p2p1[0] == 0, "(e)(i) EnterpriseHubOnly without duplex-v1 fails fast unsupported")
+  h1.stop()
+
+  // (e)(ii) Hybrid with Hub welcome missing duplex-v1 -> falls back cleanly to iroh (duplex_unnegotiated).
+  let h2 = FakeHub::new(workspace="hyb")
+  let dc2 : Array[String] = []
+  let dd2 : Array[String] = []
+  let ds2 : Array[String] = []
+  let ep2 = w4_endpoint(h2, [TrustMode::Hybrid], ["hyb"], [1L], [true], dc2, dd2, ds2, workspace="hyb", station="station")
+  w4_bring_hub_up(h2, "hyb", "station", caps="[\"streams-v1\"]")
+  let sx2 = ep2.streams()
+  let dk2 = match sx2.duplex_k { Some(f) => f; None => panic("missing dk2") }
+  let sk2 = match sx2.screen_k { Some(f) => f; None => panic("missing sk2") }
+  let s2_mark = h2.sent.length()
+  let _ = h2.rt.fork_quiet_named("e2-d", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    dk2("POST", "/terminals/new/view", [], [("terminal", base_codec::json_obj([]))], fn(_ex) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h2.rt.fork_quiet_named("e2-s", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sk2("/screens/s1/view", [], false, fn(_o, _d) -> base_codec::Json { base_codec::json_obj([]) }, fn(_ex) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h2.drain()
+  w4_must(dd2.length() == 1 && ds2.length() == 1 && h2.sent.length() == s2_mark, "(e)(ii) Hybrid without duplex-v1 falls back cleanly to iroh")
+  h2.stop()
+
+  // (e)(iii) EnterpriseHubOnly with duplex-v1 in Hub welcome, legacy station replies RST(HUB_UNSUPPORTED) -> hub_rst:6, zero P2P.
+  let h3 = FakeHub::new(workspace="ent")
+  let db3 = SimAccountDb::new(h3.rt)
+  let core3 = ops_core(h3.rt, db3, HeldStation::new())
+  e2e_feed_me(db3, "ent", "station", "org_1", "hub_only", false)
+  let p2p3 = [0]
+  let ep3 = e2e_panic_p2p(h3, "ent", "station", core3, p2p3)
+  w4_bring_hub_up(h3, "ent", "station", caps="[\"streams-v1\",\"duplex-v1\"]")
+  let dk3 = match ep3.streams().duplex_k { Some(f) => f; None => panic("missing dk3") }
+  let e3_err = [""]
+  let _ = h3.rt.fork_quiet_named("e3-d", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    dk3("POST", "/terminals/new/view", [], [("terminal", base_codec::json_obj([]))], fn(ex) -> Unit {
+      if ex is effect::Exit::Failed(effect::EffectError::Custom(s)) { e3_err[0] = s }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h3.drain()
+  let e3_sid = h3.sent[h3.sent.length() - 1].sid
+  h3.frame(hub_test_frame(HUB_RST, e3_sid, 0, hub_number(HUB_UNSUPPORTED.to_int64(), 2)))
+  h3.drain()
+  w4_must(e3_err[0] == "hub_rst:6" && p2p3[0] == 0, "(e)(iii) EnterpriseHubOnly legacy station RST(HUB_UNSUPPORTED) -> hub_rst:6, zero P2P")
+  h3.stop()
+
+  // (g) Personal Locked workspace (no org, locked) -> HTTP/SSE/duplex_k/screen_k emit ZERO Hub business relay frames.
+  let h4 = FakeHub::new(workspace="pers")
+  let db4 = SimAccountDb::new(h4.rt)
+  let core4 = ops_core(h4.rt, db4, HeldStation::new())
+  e2e_feed_me(db4, "pers", "station", "", "", true)
+  w4_must(match core4.trust_mode_of("pers") { TrustMode::PersonalLocked => true; _ => false }, "no org + locked resolves PersonalLocked")
+  let dc4 : Array[String] = []
+  let dd4 : Array[String] = []
+  let ds4 : Array[String] = []
+  let ep4 = w4_endpoint(h4, [core4.trust_mode_of("pers")], ["pers"], [1L], [false], dc4, dd4, ds4, workspace="pers", station="station")
+  let dk4 = match ep4.streams().duplex_k { Some(f) => f; None => panic("missing dk4") }
+  let sk4 = match ep4.streams().screen_k { Some(f) => f; None => panic("missing sk4") }
+  let s4_mark = h4.sent.length()
+  let _ = h4.rt.fork_quiet_named("g-http", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (ep4.transport().request_k)("GET", "/chats", [], Bytes::new(0), fn(_ex) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = h4.rt.fork_quiet_named("g-sse", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (ep4.event_stream().open_k)("/events", [], fn(_hs) -> Unit { () }, fn(_b) -> Unit { () }, fn(_ex) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = h4.rt.fork_quiet_named("g-dup", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    dk4("POST", "/terminals/new/view", [], [("terminal", base_codec::json_obj([]))], fn(_ex) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = h4.rt.fork_quiet_named("g-scr", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sk4("/screens/s1/view", [], false, fn(_o, _d) -> base_codec::Json { base_codec::json_obj([]) }, fn(_ex) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  h4.drain()
+  w4_must(h4.sent.length() == s4_mark && dc4.length() == 2 && dd4.length() == 1 && ds4.length() == 1, "(g) Personal Locked: ZERO Hub relay frames, all 4 go direct P2P")
+  h4.stop()
+}

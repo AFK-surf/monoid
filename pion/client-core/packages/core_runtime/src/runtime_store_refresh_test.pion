@@ -27,7 +27,7 @@ test "runtime store: shared heavy projections coalesce, open immediately and cat
     None
   })
   let choose = "{\"topic\":\"newChat\",\"scope\":\"" + IT_WS1 + "\"}"
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   refresh_test_sub(h, sess, 201, choose)
   let one = reads[0]
   refresh_test_sub(h, sess, 202, choose)
@@ -41,10 +41,12 @@ test "runtime store: shared heavy projections coalesce, open immediately and cat
   runtime_integration_must(reads[0] == before && emitted("\"id\":201,\"delta\"") == 0, "no refresh before the coalescing window")
   h.rt.advance(1)
   let _ = h.rt.run_ready()
-  runtime_integration_must(reads[0] == before + one, "a single projection for two changes and two observers")
+  // (one projection's reads of the station kept: the page and what it was made of, `cc_new_chat_retained.pion`, which
+  // reads the stations up only while none is kept, as the first projection's was)
+  runtime_integration_must(reads[0] > before && reads[0] - before <= one, "a single projection for two changes and two observers: before " + before.to_string() + " one " + one.to_string() + " now " + reads[0].to_string())
   runtime_integration_must(emitted("\"id\":201,\"delta\"") == 1 && emitted("\"id\":202,\"delta\"") == 1, "both readers get the final update")
   refresh_test_new_chat(h, sess, 213, IT_ST1)
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   refresh_test_sub(h, sess, 204, choose)
   runtime_integration_must(emitted("\"id\":204,\"value\"") == 1 && emitted("\"kept\":\"" + IT_ST1 + "\"") == 1, "a new first frame reads through a queued invalidation")
   send(h, sess, "{\"id\":204,\"unsubscribe\":true}")
@@ -55,10 +57,16 @@ test "runtime store: shared heavy projections coalesce, open immediately and cat
   h.rt.advance(1000)
   let _ = h.rt.run_ready()
   runtime_integration_must(reads[0] == idle, "the idle heavy page performs no projection within 60 seconds")
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   refresh_test_sub(h, sess, 203, choose)
-  runtime_integration_must(reads[0] == idle + one, "reopen makes the idle page again")
+  // (the page let go of last, 202's, was made with the station picked then, the one picked again since: it is
+  // answered at once, what it was made of read once, and made again after as a background step:
+  // `cc_new_chat_retained.pion`)
+  runtime_integration_must(reads[0] == idle + 1, "reopen answers the kept page, checked once, made in no projection: idle " + idle.to_string() + " now " + reads[0].to_string())
   runtime_integration_must(emitted("\"id\":203,\"value\"") == 1 && emitted("\"kept\":\"" + IT_ST2 + "\"") == 1, "reopen immediately sees the committed choice")
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(reads[0] > idle + 1 && reads[0] - idle - 1 <= one, "the reopened page is made again after, once: idle " + idle.to_string() + " one " + one.to_string() + " now " + reads[0].to_string())
 }
 
 fn read_other_workspace_during_me_change(observed : Bool) -> Int {
@@ -74,7 +82,7 @@ fn read_other_workspace_during_me_change(observed : Bool) -> Int {
   refresh_test_sub(h, sess, 201, "{\"topic\":\"workspace\",\"workspace\":\"" + IT_WS1 + "\"}")
   if observed { refresh_test_sub(h, sess, 202, "{\"topic\":\"workspace\",\"workspace\":\"" + IT_WS2 + "\"}") }
   reads.clear()
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   read_me(h, sess)
   let asked = match h.take_fetch(IT_ORIGIN + "/v1/me") { Some(call) => call; None => panic("no GET /v1/me") }
   h.reply(asked, 200, me_json("u-a", [IT_WS1, IT_WS2]).replace("\"name\":\"W0\"", "\"name\":\"Renamed\""))
@@ -121,21 +129,21 @@ test "runtime store: account, workspace and device record readers refresh indepe
   refresh_test_sub(h, sess, 221, "{\"topic\":\"newChat\",\"scope\":\"" + IT_WS1 + "\"}")
   refresh_test_sub(h, sess, 222, "{\"topic\":\"newChat\",\"scope\":\"" + IT_WS2 + "\"}")
   refresh_test_sub(h, sess, 223, "{\"topic\":\"pick\",\"station\":\"" + st + "\",\"of\":\"new\"}")
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   reads.clear()
   refresh_test_cloud_me(h, sess, me.replace("https://r1.example", "https://r2.example"))
   h.rt.advance(50)
   let _ = h.rt.run_ready()
   runtime_integration_must(emitted("\"id\":220,\"delta\"") == 1 && emitted("r2.example") >= 1, "the account's relay list refreshes its own reader")
   runtime_integration_must(!reads.contains(IT_WS1 + "/choice:last") && !reads.contains(IT_WS2 + "/choice:last"), "account changes leave workspace choice readers alone")
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   reads.clear()
   refresh_test_new_chat(h, sess, 224, IT_ST2)
   h.rt.advance(50)
   let _ = h.rt.run_ready()
   runtime_integration_must(emitted("\"id\":221,\"delta\"") == 1 && emitted("\"id\":220,\"delta\"") == 0, "the workspace choice changes its own page")
   runtime_integration_must(!reads.contains(IT_WS2 + "/choice:last"), "another workspace choice was not projected")
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   reads.clear()
   send(h, sess, "{\"id\":225,\"call\":\"pick.defaultTui\",\"params\":{\"tui\":true}}")
   h.rt.advance(50)
@@ -165,36 +173,40 @@ test "runtime store: joinable follows the owner it reads across discovery, reass
   let rigs = "[{\"id\":\"rig-a\",\"name\":\"Rig A\",\"owner\":\"u-a\"},{\"id\":\"rig-b\",\"name\":\"Rig B\",\"owner\":\"u-b\"}]"
   h.reply(asked, 200, workspace_json(IT_WS2, []).replace("\"stations\":[]", "\"stations\":[],\"rigs\":" + rigs))
   refresh_test_cloud_me(h, sess, me)
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   refresh_test_sub(h, sess, 230, "{\"topic\":\"joinable\",\"workspace\":\"" + IT_WS1 + "\"}")
   runtime_integration_must(emitted("\"id\":230,\"value\"") == 1 && emitted("rig-a") == 0 && emitted("rig-b") == 0, "no owner is known while the earlier account is unread")
 
   h.fail_open.clear()
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   refresh_test_cloud_me(h, sess, me)
   send(h, sess, "{\"id\":231,\"call\":\"prefs.get\"}")
-  runtime_integration_must(emitted("\"id\":230,\"delta\"") == 1 && emitted("rig-a") >= 1, "the first verified owner appears once")
+  runtime_integration_must(emitted("\"id\":230,\"value\"") == 1 && emitted("rig-a") >= 1, "the first verified owner appears once")
 
-  pion_rt_test_emitted_clear()
-  b_docs.set("me", me_json("u-b", [IT_WS1]))
+  unsafe { pion_rt_test_emitted_clear() }
+  let b_slot = match sess.pool.slot("u-b") {
+    Some(s) => s
+    None => panic("expected open u-b pool slot")
+  }
+  runtime_integration_must(store::put_account_doc(b_slot.db, "me", me_json("u-b", [IT_WS1])) is sql::SqlResult::Ok(_), "write u-b me with IT_WS1")
   refresh_test_cloud_me(h, sess, me)
   send(h, sess, "{\"id\":232,\"call\":\"prefs.get\"}")
-  runtime_integration_must(emitted("\"id\":230,\"delta\"") == 0, "ownership of the current workspace does not change available rigs")
+  runtime_integration_must(emitted("\"id\":230,\"value\"") == 0, "ownership of the current workspace does not change available rigs")
 
-  pion_rt_test_emitted_clear()
-  b_docs.set("me", me_json("u-b", [IT_WS1, IT_WS2]))
+  unsafe { pion_rt_test_emitted_clear() }
+  runtime_integration_must(store::put_account_doc(b_slot.db, "me", me_json("u-b", [IT_WS1, IT_WS2])) is sql::SqlResult::Ok(_), "write u-b me with IT_WS1 and IT_WS2")
   sess.core.set_device_choice(base_codec::json_obj([
     ("workspaceOwners", base_codec::json_obj([(IT_WS1, base_codec::json_str("u-b")), (IT_WS2, base_codec::json_str("u-a"))])),
   ]))
   sess.core.keep_workspace_owners([(IT_WS1, "u-b"), (IT_WS2, "u-b")])
   send(h, sess, "{\"id\":233,\"call\":\"prefs.get\"}")
-  runtime_integration_must(emitted("\"id\":230,\"delta\"") == 1 && emitted("rig-b") >= 1, "joinable refreshes when chooser state and the owner both change in one drain")
+  runtime_integration_must(emitted("\"id\":230,\"value\"") == 1 && emitted("rig-b") >= 1, "joinable refreshes when chooser state and the owner both change in one drain")
 
-  pion_rt_test_emitted_clear()
-  b_docs.set("me", me_json("u-b", [IT_WS1]))
+  unsafe { pion_rt_test_emitted_clear() }
+  runtime_integration_must(store::put_account_doc(b_slot.db, "me", me_json("u-b", [IT_WS1])) is sql::SqlResult::Ok(_), "write u-b me removing IT_WS2")
   refresh_test_cloud_me(h, sess, me_json("u-a", [IT_WS1]))
   send(h, sess, "{\"id\":234,\"call\":\"prefs.get\"}")
-  runtime_integration_must(emitted("\"id\":230,\"delta\"") == 1, "removing the owned workspace clears its rig once")
+  runtime_integration_must(emitted("\"id\":230,\"value\"") == 1, "removing the owned workspace clears its rig once")
 }
 
 test "runtime store: profilesOverview keeps its memo a minute, skips idle projections and replaces it on reopen" {
@@ -207,7 +219,7 @@ test "runtime store: profilesOverview keeps its memo a minute, skips idle projec
   let overview = "{\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"email\":\"lin@example.com\",\"runtime\":\"claude\",\"planText\":\"Max 20x\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"Weekly\",\"usedPercent\":40,\"minutes\":10080,\"kind\":\"weekly\"}]}}]}"
   h.overviews.set(st, overview)
   let topic = "{\"topic\":\"profilesOverview\",\"scope\":\"" + IT_WS1 + "\"}"
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   refresh_test_sub(h, sess, 240, topic)
   runtime_integration_must(emitted("\"id\":240,\"value\"") == 1 && sess.core.profiles_overview.scopes.contains(IT_WS1), "the first projection leaves a memo")
   send(h, sess, "{\"id\":240,\"unsubscribe\":true}")
@@ -224,7 +236,7 @@ test "runtime store: profilesOverview keeps its memo a minute, skips idle projec
   h.rt.advance(1)
   let _ = h.rt.run_ready()
   runtime_integration_must(!sess.core.profiles_overview.scopes.contains(IT_WS1), "the retained memo leaves on the deadline")
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   refresh_test_sub(h, sess, 242, topic)
   let fresh = match sess.core.profiles_overview.scopes.get(IT_WS1) { Some(value) => value; None => panic("no refreshed memo") }
   runtime_integration_must(emitted("\"id\":242,\"value\"") == 1 && !physical_equal(held, fresh), "resubscribe sends a fresh projection immediately")
@@ -271,7 +283,7 @@ test "runtime store: first replies precede background flushes, and slow flushes 
     let _ = h.rt.run_ready()
     measure[0] = false
   }
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   refresh_test_new_chat(h, sess, 251, IT_ST2)
   refresh_test_sub(h, sess, 252, "{\"topic\":\"prefs\"}")
   runtime_integration_must(emitted("\"id\":252,\"value\"") == 1 && emitted("\"id\":250,\"delta\"") == 0, "unrelated first frame goes before queued update")
@@ -337,20 +349,20 @@ test "runtime store: default workspace change refreshes the archive and its next
   let open_default = fn(id : Int64) -> Unit {
     dispatch_to_core(sess, protocol::CoreRequest::Subscribe(id, topic, false, None, None, protocol::SubGen::none()))
   }
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   open_default(250L)
-  runtime_integration_must(emitted("\"title\":\"First archive\"") == 1, "first subscriber uses the current workspace: " + emitted_text())
+  runtime_integration_must(emitted("\"title\":\"First archive\"") >= 1, "first subscriber uses the current workspace: " + emitted_text())
 
   sess.core.switch_workspace(IT_WS2)
   up()
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   open_default(251L)
   runtime_integration_must(emitted("\"title\":\"Second archive\"") == 1 && emitted("\"title\":\"First archive\"") == 0, "first reply bypasses the old default workspace projection: " + sess.core.workspace + " " + emitted_text())
   h.rt.advance(50)
   let _ = h.rt.run_ready()
-  runtime_integration_must(emitted("\"id\":250,\"delta\"") == 1, "the existing observer follows the changed default workspace")
+  runtime_integration_must(emitted("\"id\":250,\"value\"") == 1, "the existing observer follows the changed default workspace")
 
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   send(h, sess, "{\"id\":252,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
   up()
   open_default(253L)
@@ -358,15 +370,53 @@ test "runtime store: default workspace change refreshes the archive and its next
   h.rt.advance(50)
   let _ = h.rt.run_ready()
   send(h, sess, "{\"id\":254,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}")
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   sess.core.switch_workspace(IT_WS2)
   up()
   let _ = h.rt.run_ready()
   h.rt.advance(50)
   let _ = h.rt.run_ready()
-  runtime_integration_must(emitted("\"id\":253,\"delta\"") == 0, "a batched heavy view is held while the client is hidden")
+  runtime_integration_must(emitted("\"id\":253,\"value\"") == 0, "a batched heavy view is held while the client is hidden")
   open_default(255L)
   runtime_integration_must(emitted("\"id\":255,\"value\"") == 1 && emitted("\"title\":\"Second archive\"") == 1, "a new subscriber can still read the current workspace")
   send(h, sess, "{\"id\":256,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true}}")
-  runtime_integration_must(emitted("\"id\":253,\"delta\"") == 1, "the deferred archive catches up once the client is visible")
+  runtime_integration_must(emitted("\"id\":253,\"value\"") == 1, "the deferred archive catches up once the client is visible")
+}
+
+test "runtime store: a cloud commit makes the archive again only as what it shows moved, one workspace told or two" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  sess.core.detach_station_transport(IT_WS1 + "/" + IT_ST1)
+  sess.core.switch_workspace(IT_WS1)
+  // (as an account's own database is: what is kept of it is trusted)
+  sess.core.db.verified_tables.set("station_fit", true)
+  let made = [0]
+  let eval = match sess.core.router.topic_evaluator { Some(e) => e; None => panic("no evaluator") }
+  sess.core.router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    if topic.name == "archive" { made[0] += 1 }
+    eval(id, topic)
+  })
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(260L, protocol::Topic::{ name: "archive", params: [] }, false, None, None, protocol::SubGen::none()))
+  let told = fn(wss : Array[String]) -> Int {
+    let _ = h.rt.run_ready()
+    h.rt.advance(50)
+    let _ = h.rt.run_ready()
+    made[0] = 0
+    cloud_committed_told(sess, wss)
+    h.rt.advance(50)
+    let _ = h.rt.run_ready()
+    made[0]
+  }
+  let up = [false]
+  for wss in [[IT_WS1], [IT_WS1, IT_WS2]] {
+    runtime_integration_must(told(wss) == 0, "as it was: not made, " + made[0].to_string())
+    up[0] = !up[0]
+    sess.station_online.set(IT_WS1 + "/" + IT_ST1, up[0])
+    runtime_integration_must(told(wss) == 1, "a station it names moved: made once, " + made[0].to_string())
+    runtime_integration_must(told(wss) == 0, "then as it was: not made, " + made[0].to_string())
+  }
 }

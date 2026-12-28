@@ -1,0 +1,223 @@
+// Test-only JSON conversion helpers so `sync` unit tests can build and inspect typed chat views.
+
+fn st_json[T : json::WriteJson](v : T) -> base_codec::Json {
+  match base_codec::json_parse(core_bus::strip_null_fields(json::to_string(v), keep_md_in_content=true)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("st_json: " + e.to_string())
+  }
+}
+
+fn st_fill(j : base_codec::Json, defaults : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let out = fs.copy()
+      for d in defaults {
+        if base_codec::json_get(base_codec::Json::Obj(out), d.0).is_none() {
+          out.push(d)
+        }
+      }
+      base_codec::Json::Obj(out)
+    }
+    _ => j
+  }
+}
+
+fn st_set_field(j : base_codec::Json, k : String, v : base_codec::Json) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      let mut found = false
+      for f in fs {
+        if f.0 == k {
+          out.push((k, v))
+          found = true
+        } else {
+          out.push(f)
+        }
+      }
+      if !found { out.push((k, v)) }
+      base_codec::Json::Obj(out)
+    }
+    _ => j
+  }
+}
+
+fn st_fill_field(j : base_codec::Json, k : String, defaults : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  match base_codec::json_get(j, k) {
+    Some(sub) => st_set_field(j, k, st_fill(sub, defaults))
+    None => j
+  }
+}
+
+fn st_norm_msg(j : base_codec::Json) -> base_codec::Json {
+  let mut norm = st_fill(j, [
+    ("seq", base_codec::json_int(0)),
+    ("thread", base_codec::json_int(0)),
+    ("ts", base_codec::json_str("")),
+    ("authorKind", base_codec::json_str("person")),
+    ("author", base_codec::json_str("")),
+    ("text", base_codec::json_str("")),
+    ("attachments", base_codec::json_arr([])),
+    ("quotes", base_codec::json_arr([])),
+    ("createdAt", base_codec::json_int(0)),
+    ("mine", base_codec::json_bool(false)),
+    ("system", base_codec::json_bool(false)),
+    ("by", base_codec::json_obj([("name", base_codec::json_str(""))])),
+    ("waiting", base_codec::json_bool(false)),
+  ])
+  norm = st_fill_field(norm, "by", [("name", base_codec::json_str(""))])
+  norm = st_fill_field(norm, "notice", [("failed", base_codec::json_bool(false)), ("words", base_codec::json_str(""))])
+  norm = st_fill_field(norm, "install", [("runtime", base_codec::json_str("")), ("state", base_codec::json_str("pending")), ("title", base_codec::json_str(""))])
+  if let Some(card) = base_codec::json_get(norm, "card") {
+    let mut cn = st_fill(card, [("type", base_codec::json_str("options"))])
+    cn = st_fill_field(cn, "rigAsk", [
+      ("request", base_codec::json_str("")), ("rig", base_codec::json_str("")), ("name", base_codec::json_str("")),
+      ("owner", base_codec::json_str("")), ("reason", base_codec::json_str("")), ("timeoutKind", base_codec::json_str("idle")),
+      ("timeoutSeconds", base_codec::json_int(0)), ("session", base_codec::json_str("")), ("chat", base_codec::json_str("")),
+      ("title", base_codec::json_str("")), ("by", base_codec::json_str("")),
+    ])
+    cn = st_fill_field(cn, "vaultAsk", [
+      ("name", base_codec::json_str("")), ("reason", base_codec::json_str("")),
+      ("mode", base_codec::json_str("env")), ("hosts", base_codec::json_arr([])),
+    ])
+    cn = st_fill_field(cn, "passwordAsk", [
+      ("request", base_codec::json_str("")), ("reason", base_codec::json_str("")),
+      ("mode", base_codec::json_str("env")),
+    ])
+    norm = st_set_field(norm, "card", cn)
+  }
+  if let Some(base_codec::Json::Arr(ats)) = base_codec::json_get(norm, "attachments") {
+    let out : Array[base_codec::Json] = []
+    for a in ats {
+      out.push(st_fill(a, [("name", base_codec::json_str("")), ("path", base_codec::json_str("")), ("size", base_codec::json_int(0))]))
+    }
+    norm = st_set_field(norm, "attachments", base_codec::json_arr(out))
+  }
+  norm
+}
+
+fn st_norm_agent(j : base_codec::Json) -> base_codec::Json {
+  let sess_defaults : Array[(String, base_codec::Json)] = [
+    ("key", base_codec::json_str("")),
+    ("runtime", base_codec::json_str("claude")),
+    ("process", base_codec::json_str("cold")),
+    ("pending", base_codec::json_int(0)),
+    ("statusText", base_codec::json_str("")),
+    ("tone", base_codec::json_str("quiet")),
+    ("titleText", base_codec::json_str("")),
+    ("agentText", base_codec::json_str("")),
+    ("runtimeText", base_codec::json_str("")),
+    ("efforts", base_codec::json_arr([])),
+  ]
+  let mut norm = st_fill(j, [
+    ("session", base_codec::json_obj(sess_defaults)),
+    ("status", base_codec::json_str("")),
+    ("attention", base_codec::json_arr([])),
+    ("jobs", base_codec::json_arr([])),
+  ])
+  norm = st_fill_field(norm, "session", sess_defaults)
+  if let Some(sess) = base_codec::json_get(norm, "session") {
+    let mut sn = st_fill_field(sess, "lastTurn", [("kind", base_codec::json_str("end"))])
+    if let Some(lt) = base_codec::json_get(sn, "lastTurn") {
+      sn = st_set_field(sn, "lastTurn", st_fill_field(lt, "about", [("thread", base_codec::json_int(0))]))
+    }
+    norm = st_set_field(norm, "session", sn)
+  }
+  norm = st_fill_field(norm, "wait", [("since", base_codec::json_int(0))])
+  if let Some(base_codec::Json::Arr(ats)) = base_codec::json_get(norm, "attachments") {
+    let out : Array[base_codec::Json] = []
+    for a in ats {
+      out.push(st_fill(a, [("name", base_codec::json_str("")), ("path", base_codec::json_str("")), ("size", base_codec::json_int(0))]))
+    }
+    norm = st_set_field(norm, "attachments", base_codec::json_arr(out))
+  }
+  norm
+}
+
+fn st_view_of(j : base_codec::Json) -> core_bus::TypedChatView {
+  let mut norm = st_fill(j, [
+    ("archived", base_codec::json_bool(false)),
+    ("me", base_codec::json_obj([])),
+    ("title", base_codec::json_str("")),
+    ("people", base_codec::json_arr([])),
+    ("agents", base_codec::json_arr([])),
+    ("messages", base_codec::json_arr([])),
+    ("more", base_codec::json_bool(false)),
+    ("outbox", base_codec::json_arr([])),
+    ("link", base_codec::json_obj([("state", base_codec::json_str("online"))])),
+    ("offline", base_codec::json_bool(false)),
+  ])
+  norm = st_fill_field(norm, "link", [("state", base_codec::json_str("online"))])
+  norm = st_fill_field(norm, "thread", [("id", base_codec::json_int(0)), ("surface", base_codec::json_str("web")), ("unread", base_codec::json_int(0))])
+  norm = st_fill_field(norm, "decision", [("seq", base_codec::json_int(0)), ("options", base_codec::json_arr([]))])
+  if let Some(base_codec::Json::Arr(asks)) = base_codec::json_get(norm, "asks") {
+    let out : Array[base_codec::Json] = []
+    for a in asks {
+      out.push(st_fill(a, [("seq", base_codec::json_int(0)), ("card", base_codec::json_bool(false)), ("mine", base_codec::json_bool(false)), ("text", base_codec::json_str(""))]))
+    }
+    norm = st_set_field(norm, "asks", base_codec::json_arr(out))
+  }
+  if let Some(base_codec::Json::Arr(obs)) = base_codec::json_get(norm, "outbox") {
+    let out : Array[base_codec::Json] = []
+    for o in obs {
+      out.push(st_fill(o, [
+        ("id", base_codec::json_str("")), ("text", base_codec::json_str("")),
+        ("attachments", base_codec::json_arr([])), ("quotes", base_codec::json_arr([])),
+        ("createdAt", base_codec::json_int(0)), ("state", base_codec::json_str("sending")),
+      ]))
+    }
+    norm = st_set_field(norm, "outbox", base_codec::json_arr(out))
+  }
+  if let Some(base_codec::Json::Arr(ms)) = base_codec::json_get(norm, "messages") {
+    let out : Array[base_codec::Json] = []
+    for m in ms { out.push(st_norm_msg(m)) }
+    norm = st_set_field(norm, "messages", base_codec::json_arr(out))
+  }
+  if let Some(base_codec::Json::Arr(as_)) = base_codec::json_get(norm, "agents") {
+    let out : Array[base_codec::Json] = []
+    for a in as_ { out.push(st_norm_agent(a)) }
+    norm = st_set_field(norm, "agents", base_codec::json_arr(out))
+  }
+  let res : Result[core_bus::TypedChatView, json::DecodeError] = json::from_str(base_codec::json_stringify(norm))
+  match res {
+    Result::Ok(v) => v
+    Result::Err(e) => panic("st_view_of: " + e.to_string() + " on " + base_codec::json_stringify(norm))
+  }
+}
+
+fn st_view_json(v : core_bus::TypedChatView) -> base_codec::Json {
+  st_json(v)
+}
+
+fn st_msg_of(j : base_codec::Json) -> core_bus::TypedChatMessage {
+  let norm = st_norm_msg(j)
+  let res : Result[core_bus::TypedChatMessage, json::DecodeError] = json::from_str(base_codec::json_stringify(norm))
+  match res {
+    Result::Ok(m) => m
+    Result::Err(e) => panic("st_msg_of: " + e.to_string() + " on " + base_codec::json_stringify(norm))
+  }
+}
+
+fn st_agent_of(j : base_codec::Json) -> core_bus::TypedChatAgent {
+  let norm = st_norm_agent(j)
+  let res : Result[core_bus::TypedChatAgent, json::DecodeError] = json::from_str(base_codec::json_stringify(norm))
+  match res {
+    Result::Ok(a) => a
+    Result::Err(e) => panic("st_agent_of: " + e.to_string() + " on " + base_codec::json_stringify(norm))
+  }
+}
+
+fn st_msgs_of(xs : Array[base_codec::Json]) -> Array[core_bus::TypedChatMessage] {
+  let out : Array[core_bus::TypedChatMessage] = []
+  for x in xs { out.push(st_msg_of(x)) }
+  out
+}
+
+fn st_ev_json(ev : protocol::CoreEvent) -> base_codec::Json {
+  match ev {
+    protocol::CoreEvent::Value(_, j, _) => j
+    protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v)) => st_json(v)
+    protocol::CoreEvent::View(_, core_bus::TypedView::ChatLetters(v)) => st_json(v)
+    _ => base_codec::json_null()
+  }
+}

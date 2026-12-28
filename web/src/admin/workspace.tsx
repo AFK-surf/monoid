@@ -1,15 +1,17 @@
 // A workspace's pane and what the admin does to one: who made it, its plan, its people, stations, machines that only
 // run tasks and invitations; owners put in, an email added taken back, a station's install command for each system, its
 // limits (or back to its creator's plan), deleting it. And a workspace made for a company.
+import { useAdminEnterprise } from "./enterprise.ts";
 import { useState } from "preact/hooks";
 import { Link, useLocation } from "wouter-preact";
 import { ChevronRight, Close, Plus, UserPlus } from "@stillfail/ui/icons.tsx";
 import { useToast } from "@stillfail/ui/toast.tsx";
-import { stamp } from "../api.ts";
-import type { Account } from "../cloud/accounts.ts";
-import { admin, useAction } from "../cloud/api.ts";
+import { stamp } from "./time.ts";
+import type { Account } from "./auth.ts";
+import { admin } from "./api.ts";
+import { useAction } from "./action.ts";
 import { Avatar } from "../cloud/gate.tsx";
-import { Button, Confirm, CopyCommand, Dialog, Field, ICON, IconButton, Segmented, StatusDot, SwitchRow, Time, ErrorLine, TextInput } from "../ui.tsx";
+import { Button, Confirm, CopyCommand, Dialog, Field, ICON, IconButton, Pill, Segmented, StatusDot, SwitchRow, Time, ErrorLine, TextInput } from "../ui.tsx";
 import * as shellCss from "../styles/shell.css.ts";
 import { t } from "../i18n.ts";
 import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../../client/limits.ts";
@@ -20,7 +22,7 @@ import type { Machine, WorkspacePage } from "./types.ts";
 export function WorkspaceDetail({ account, id, close }: { account: Account; id: string; close: string }) {
   const { value: w, error } = useKept<WorkspacePage>({ topic: "adminItem", account: account.sub, list: "workspaces", id });
   if (!w) return error ? <aside className={css.detail}><Failed error={error} /></aside> : <WorkspaceShown account={account} id={id} close={close} w={SAMPLE_WORKSPACE} bones />;
-  return <WorkspaceShown account={account} id={id} close={close} w={w} />;
+  return <WorkspaceShown key={id} account={account} id={id} close={close} w={w} />;
 }
 
 /** A station's line, or a rig's (whose it is before its version): how it last stood, its version, when it last came. */
@@ -30,9 +32,11 @@ function MachineLine({ m, owner }: { m: Machine; owner?: string }) {
     <div className={css.line}>
       <StatusDot state={m.state} />
       <span className={css.grow}>{m.name}</span>
+      {m.managed === "org" && <Pill tone="green">{t("web-pages.admin.ws.stationManaged")}</Pill>}
       <span className={css.lineAside}>
-        {owner && <>{owner} · </>}
-        <span data-off={m.outdated || undefined}>{m.version ?? t("web-pages.admin.ws.versionUnknown")}</span> · {stamp(m, "last_seen") ? <Time stamp={stamp(m, "last_seen")} fixed /> : t("web-pages.admin.ws.neverConnected")}
+        {owner && <span>{owner}</span>}
+        <span data-off={m.outdated || undefined}>{m.version ?? t("web-pages.admin.ws.versionUnknown")}</span>
+        {stamp(m, "last_seen") ? <Time stamp={stamp(m, "last_seen")} fixed /> : t("web-pages.admin.ws.neverConnected")}
       </span>
     </div>
   );
@@ -41,14 +45,17 @@ function MachineLine({ m, owner }: { m: Machine; owner?: string }) {
 function WorkspaceShown({ account, id, close, w, bones = false }: { account: Account; id: string; close: string; w: WorkspacePage; bones?: boolean }) {
   const toast = useToast();
   const [, navigate] = useLocation();
+  const enterprise = useAdminEnterprise();
   const [deleting, setDeleting] = useState(false);
   const [enrolling, setEnrolling] = useState(false);
   const [limiting, setLimiting] = useState(false);
   const [owning, setOwning] = useState(false);
   const [unadding, setUnadding] = useState<string | null>(null);
-  const remove = useAction(() => admin.deleteWorkspace(account.sub, id), () => toast(t("web-pages.settings.workspace.deleted")));
+  // (its page left as it is asked: said all the same, while this console is the one shown)
+  const remove = useAction(() => admin.deleteWorkspace(account.sub, id), () => toast(t("web-pages.settings.workspace.deleted")), { outlive: true });
   const unadd = useAction((email: string) => admin.removeAdded(account.sub, id, email), () => toast(t("web-pages.admin.ws.addedRemoved")));
   const setHub = useAction((enabled: boolean) => admin.workspaceSetHub(account.sub, id, enabled), (_r, enabled) => toast(t(enabled ? "web-pages.admin.ws.hubOn" : "web-pages.admin.ws.hubOff")));
+  const setMineOnly = useAction((on: boolean) => admin.workspaceSetUiConfig(account.sub, id, { chats_mine_only: on }), (_r, on) => toast(t(on ? "web-pages.admin.ws.chatsMineOnlyOn" : "web-pages.admin.ws.chatsMineOnlyOff")));
   const rigs = w.rigs ?? [];
   return (
     <Detail close={close} bones={bones} head={<>
@@ -56,11 +63,13 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
       <span className={css.detailTitle}><b>{w.title}</b><span className={shellCss.mono}>{w.id}</span></span>
     </>}>
       <dl className={css.kv}>
-        <dt>{t("web-pages.chat.info.created")}</dt><dd>{w.creator ? <Link className={css.link} to={`${PATH.users}/${encodeURIComponent(w.creator.id)}`}>{w.creator.title}</Link> : t("web-pages.admin.ws.gone")} · <Time stamp={stamp(w, "created_at")} /></dd>
+        <dt>{t("web-pages.chat.info.created")}</dt><dd className={css.metadata}>{w.creator ? <Link className={css.link} to={`${PATH.users}/${encodeURIComponent(w.creator.id)}`}>{w.creator.title}</Link> : t("web-pages.admin.ws.gone")}<Time stamp={stamp(w, "created_at")} /></dd>
+        {w.org && <><dt>{t("web-pages.admin.ws.org")}</dt><dd>{enterprise.route ? <Link className={css.link} to={enterprise.route.path}>{w.org.name || w.org.id}</Link> : w.org.name || w.org.id}</dd></>}
         {w.plan && <><dt>{t("web-pages.admin.ws.plan")}</dt><dd>{w.plan}</dd></>}
         <dt>{t("web-pages.admin.ws.people")}</dt><dd>{w.people}</dd>
         {w.stationCount !== undefined && <><dt>Station</dt><dd>{w.stationCount}</dd></>}
         {w.rigCount !== undefined && <><dt>Rig</dt><dd>{w.rigCount}</dd></>}
+        {w.operatorProvision && <><dt>{t("web-pages.admin.ws.operatorProvision")}</dt><dd>{t("web-pages.admin.ws.operatorProvisionOn")}</dd></>}
       </dl>
       {w.l4es && <dl className={css.kv}>
         <dt>{t("web-pages.settings.l4es.title")}</dt><dd>{w.l4es.org_name}</dd>
@@ -71,12 +80,16 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
         <SwitchRow compact title={t("web-pages.admin.ws.hub")} description={t("web-pages.admin.ws.hubHint")} label={t("web-pages.admin.ws.hub")}
           checked={setHub.busy ? Boolean(setHub.arg) : w.hubEnabled} disabled={setHub.busy} onChange={(on) => setHub.run(on)} />
       )}
+      {w.uiConfig !== undefined && (
+        <SwitchRow compact title={t("web-pages.admin.ws.chatsMineOnly")} description={t("web-pages.admin.ws.chatsMineOnlyHint")} label={t("web-pages.admin.ws.chatsMineOnly")}
+          checked={setMineOnly.busy ? Boolean(setMineOnly.arg) : w.uiConfig.chatsMineOnly} disabled={setMineOnly.busy} onChange={(on) => setMineOnly.run(on)} />
+      )}
       <div className={css.group}>{t("web-pages.admin.ws.members", { n: w.members.length })}</div>
       {w.members.map((m) => (
         <Link key={m.id} className={css.line} to={`${PATH.users}/${encodeURIComponent(m.id)}`}>
           <Avatar account={m.person} size={20} />
           <span className={css.grow}>{m.title}</span>
-          <span className={css.lineAside}>{m.role}{stamp(m, "last_seen") && <> · <Time stamp={stamp(m, "last_seen")} fixed /></>}</span>
+          <span className={css.lineAside}><span>{m.role}</span>{stamp(m, "last_seen") && <Time stamp={stamp(m, "last_seen")} fixed />}</span>
           <ChevronRight {...ICON} />
         </Link>
       ))}
@@ -102,11 +115,12 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
         {w.invitations.map((i) => (
           <div key={i.id} className={css.line}>
             <span className={css.grow}>{i.email}</span>
-            <span className={css.lineAside}>{i.line} · {t("web-pages.admin.expires", { until: stamp(i, "expires_at")?.until ?? "" })}</span>
+            <span className={css.lineAside}><span>{i.line}</span><span>{t("web-pages.admin.expires", { until: stamp(i, "expires_at")?.until ?? "" })}</span></span>
           </div>
         ))}
       </>}
       <div className={css.actions}>
+        {enterprise.WorkspaceOrgActions && <enterprise.WorkspaceOrgActions account={account} id={id} workspace={w} bones={bones} />}
         {w.enrollable && <Button icon={Plus} onClick={() => setEnrolling(true)}>{t("web-pages.admin.ws.addStation")}</Button>}
         {/* (a core from before says no plan: nor would its cloud take owners put in) */}
         {w.customLimits !== undefined && <Button icon={UserPlus} onClick={() => setOwning(true)}>{t("web-pages.admin.ws.addOwners")}</Button>}
@@ -151,7 +165,10 @@ function LimitFields({ members, setMembers, stations, setStations, submit }: { m
   );
 }
 
-/** Makes a workspace for a company: its name, its owners by email, its limits; opens its page. */
+/**
+ * Makes a workspace for a company: its name, its owners by email, its limits, and (when asked, off by default) whether
+ * platform operators may make its provisioning keys without being its owners; opens its page.
+ */
 export function NewWorkspaceDialog({ account, search, onClose }: { account: Account; search: string; onClose(): void }) {
   const toast = useToast();
   const [, navigate] = useLocation();
@@ -159,13 +176,17 @@ export function NewWorkspaceDialog({ account, search, onClose }: { account: Acco
   const [owners, setOwners] = useState("");
   const [members, setMembers] = useState("20");
   const [stations, setStations] = useState(String(STATIONS_PER_WORKSPACE));
+  const [operatorProvision, setOperatorProvision] = useState(false);
   const emails = emailsIn(owners);
   const cap = limit(members, MAX.members);
   const stationCap = limit(stations, MAX.stations);
-  const create = useAction(() => admin.createWorkspace(account.sub, { name: name.trim(), owners: emails, members: cap!, stations: stationCap! }), (made) => {
-    toast(t("web-pages.admin.ws.created"));
-    navigate(`${PATH.workspaces}/${encodeURIComponent(made.id)}${search}`);
+  const open = (id: string) => {
+    navigate(`${PATH.workspaces}/${encodeURIComponent(id)}${search}`);
     onClose();
+  };
+  const create = useAction(() => admin.createWorkspace(account.sub, { name: name.trim(), owners: emails, members: cap!, stations: stationCap!, ...(operatorProvision ? { operator_provision: true } : {}) }), (made) => {
+    toast(t("web-pages.admin.ws.created"));
+    open(made.id);
   });
   const ready = name.trim() !== "" && emails.length > 0 && cap !== null && stationCap !== null && !create.busy;
   const submit = () => { if (ready) create.run(); };
@@ -184,6 +205,8 @@ export function NewWorkspaceDialog({ account, search, onClose }: { account: Acco
           onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) submit(); }} />
       </Field>
       <LimitFields members={members} setMembers={setMembers} stations={stations} setStations={setStations} submit={submit} />
+      <SwitchRow title={t("web-pages.admin.ws.operatorProvisionSwitch")} description={t("web-pages.admin.ws.operatorProvisionHint")} label={t("web-pages.admin.ws.operatorProvisionSwitch")}
+        checked={operatorProvision} disabled={create.busy} onChange={setOperatorProvision} />
       {create.error && <ErrorLine>{create.error.message}</ErrorLine>}
     </Dialog>
   );
@@ -274,7 +297,7 @@ function EnrollDialog({ account, workspace, onClose }: { account: Account; works
       {made && shown ? (
         <>
           {offered.length > 1 && <Segmented<Platform> label={t("web-pages.admin.ws.platform")} value={shown.value} onChange={setPlatform} options={offered.map((c) => ({ value: c.value, label: c.label }))} />}
-          <Field label={t("web-pages.settings.enroll.run")}><div className={css.command}><CopyCommand text={shown.text} /></div></Field>
+          <Field label={t("web-pages.settings.enroll.run")} hint={shown.value === "windows" ? t("web-pages.settings.enroll.windowsNote") : undefined}><div className={css.command}><CopyCommand text={shown.text} /></div></Field>
         </>
       ) : (
         <Field label={t("web-pages.admin.ws.stationName")} htmlFor="station-name">

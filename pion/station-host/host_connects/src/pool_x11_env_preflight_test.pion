@@ -1,0 +1,138 @@
+import "base_codec"
+import "station_sys"
+
+fn x11_test_jfield_eq(obj : base_codec::Json, key : String, want : base_codec::Json) -> Bool {
+  match base_codec::json_get(obj, key) {
+    Some(v) => base_codec::json_eq(v, want)
+    None => false
+  }
+}
+
+test "x11_pool_write_preferences sets cookie_controls_mode, WebRTC, intl languages and preserves existing fields" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-x11-prefs-" + station_sys::random_hex(6).unwrap_or("p")
+  let def_dir = root + "/Default"
+  let prefs_path = def_dir + "/Preferences"
+  debug_assert(station_sys::mkdir_p(def_dir), "mkdir Default")
+  let seed = "{\"custom_keep\":\"yes\",\"profile\":{\"name\":\"keep\",\"cookie_controls_mode\":2},\"webrtc\":{\"extra\":true}}\n"
+  debug_assert(station_sys::write_file_mode(prefs_path, seed.to_bytes(), 384), "seed Preferences")
+
+  match x11_pool_write_preferences(root, egress_lang="vi-VN") {
+    Ok(_) => ()
+    Err(e) => panic("x11_pool_write_preferences failed: " + e)
+  }
+  let raw = match station_sys::read_file_strict(prefs_path) {
+    Ok(b) => b.to_string()
+    Err(_) => panic("read Preferences failed")
+  }
+  let doc = match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(e) => panic("parse Preferences failed: " + e)
+  }
+  debug_assert(x11_test_jfield_eq(doc, "custom_keep", base_codec::json_str("yes")), "preserves top-level field")
+  let prof = base_codec::json_get(doc, "profile").unwrap_or(base_codec::json_null())
+  debug_assert(x11_test_jfield_eq(prof, "name", base_codec::json_str("keep")), "preserves profile.name")
+  debug_assert(x11_test_jfield_eq(prof, "cookie_controls_mode", base_codec::json_int(0)), "cookie_controls_mode=0")
+  let wrtc = base_codec::json_get(doc, "webrtc").unwrap_or(base_codec::json_null())
+  debug_assert(x11_test_jfield_eq(wrtc, "extra", base_codec::json_bool(true)), "preserves webrtc.extra")
+  debug_assert(x11_test_jfield_eq(wrtc, "ip_handling_policy", base_codec::json_str("disable_non_proxied_udp")), "webrtc.ip_handling_policy")
+  debug_assert(x11_test_jfield_eq(wrtc, "multiple_routes_enabled", base_codec::json_bool(false)), "webrtc.multiple_routes_enabled")
+  debug_assert(x11_test_jfield_eq(wrtc, "nonproxied_udp_enabled", base_codec::json_bool(false)), "webrtc.nonproxied_udp_enabled")
+  let intl = base_codec::json_get(doc, "intl").unwrap_or(base_codec::json_null())
+  debug_assert(x11_test_jfield_eq(intl, "accept_languages", base_codec::json_str("vi-VN,vi,en-US,en")), "intl.accept_languages")
+  debug_assert(x11_test_jfield_eq(intl, "selected_languages", base_codec::json_str("vi-VN,vi,en-US,en")), "intl.selected_languages")
+  debug_assert(x11_pool_accept_languages("en-US") == "en-US,en", "en-US accept languages")
+  debug_assert(x11_pool_accept_languages("en") == "en", "en accept languages")
+  x11_pool_remove_tree(w, root)
+  debug_assert(!fs_exists(w, root), "x11_pool_remove_tree removes ephemeral profile tree")
+}
+
+test "x11_pool_launch_args injects WebRTC flag, TZ, --lang, and POSIX locale with en_US.UTF-8 fallback" {
+  let cargs = x11_pool_chromium_args("/tmp/p", "https://example.com")
+  debug_assert(cargs.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"), "WebRTC flag always set")
+  debug_assert(!cargs.contains("--incognito"), "never incognito")
+
+  let (p1, l1) = x11_pool_resolve_posix_locale("vi-VN", available_locales=Some(["C", "en_US.utf8", "vi_VN.utf8"]))
+  debug_assert(p1 == "vi_VN.UTF-8" && l1 == "vi_VN:vi", "matching locale picked")
+  let (p2, l2) = x11_pool_resolve_posix_locale("vi-VN", available_locales=Some(["C", "en_US.utf8"]))
+  debug_assert(p2 == "en_US.UTF-8" && l2 == "vi_VN:vi", "missing locale falls back to en_US.UTF-8")
+  let (p3, l3) = x11_pool_resolve_posix_locale("vi-VN", available_locales=Some(["C", "POSIX"]))
+  debug_assert(p3 == "C.UTF-8" && l3 == "vi_VN:vi", "missing en_US falls back to C.UTF-8")
+
+  let (_, argv) = x11_pool_launch_args(
+    "/usr/lib/monoid/pool-netns",
+    1000L,
+    1000L,
+    "/tmp/egress.sock",
+    "/usr/bin/chromium",
+    "/tmp/run/profile",
+    "https://example.com/login",
+    ":101",
+    "/tmp/xauth",
+    egress_timezone="Asia/Ho_Chi_Minh",
+    egress_lang="vi-VN",
+    available_locales=Some(["C", "en_US.utf8"]),
+  )
+  debug_assert(argv.contains("TZ=Asia/Ho_Chi_Minh"), "TZ injected")
+  debug_assert(argv.contains("LANG=en_US.UTF-8"), "LANG fallback injected")
+  debug_assert(argv.contains("LC_ALL=en_US.UTF-8"), "LC_ALL fallback injected")
+  debug_assert(argv.contains("LANGUAGE=vi_VN:vi"), "LANGUAGE injected")
+  debug_assert(argv.contains("--lang=vi-VN"), "--lang injected")
+  debug_assert(argv.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"), "WebRTC flag injected")
+  debug_assert(!argv.contains("--incognito"), "never --incognito")
+}
+
+test "x11_pool_run_egress_preflight_with fails closed and redacts proxy password" {
+  let proxy = "http://acct:TOP_SECRET_PWD@10.77.1.1:12360"
+  let no_env = fn(_ : String) -> Option[String] { None }
+
+  // 1. Loopback returns 200 -> refused
+  match x11_pool_run_egress_preflight_with(proxy, None, no_env, fn(url : String, _ : String, _ : Int) -> Result[(Int, String), String] {
+    if url.starts_with("http://127.0.0.1") { return Ok((200, "ok")) }
+    Ok((200, "ip=203.0.113.9\n"))
+  }) {
+    Err(e) => {
+      debug_assert(e == "egress proxy preflight failed: loopback target was reachable", "loopback error: " + e)
+      debug_assert(!e.contains("TOP_SECRET_PWD"), "password redacted")
+    }
+    Ok(_) => panic("loopback 200 must be rejected")
+  }
+
+  // 2. Upstream unreachable -> refused
+  match x11_pool_run_egress_preflight_with(proxy, None, no_env, fn(url : String, _ : String, _ : Int) -> Result[(Int, String), String] {
+    if url.starts_with("http://127.0.0.1") { return Ok((403, "denied")) }
+    Err("connect refused")
+  }) {
+    Err(e) => {
+      debug_assert(e.contains("upstream trace unreachable"), "upstream error: " + e)
+      debug_assert(!e.contains("TOP_SECRET_PWD"), "password redacted")
+    }
+    Ok(_) => panic("unreachable upstream must be rejected")
+  }
+
+  // 3. IP mismatch -> refused
+  match x11_pool_run_egress_preflight_with(proxy, Some("198.51.100.7"), no_env, fn(url : String, _ : String, _ : Int) -> Result[(Int, String), String] {
+    if url.starts_with("http://127.0.0.1") { return Ok((403, "denied")) }
+    Ok((200, "fl=1\nip=203.0.113.9\n"))
+  }) {
+    Err(e) => {
+      debug_assert(e.contains("did not match expected"), "mismatch error: " + e)
+      debug_assert(!e.contains("TOP_SECRET_PWD"), "password redacted")
+    }
+    Ok(_) => panic("IP mismatch must be rejected")
+  }
+
+  // 4. Loopback blocked + matching IP -> Ok
+  match x11_pool_run_egress_preflight_with(proxy, Some("203.0.113.9"), no_env, fn(url : String, _ : String, _ : Int) -> Result[(Int, String), String] {
+    if url.starts_with("http://127.0.0.1") { return Ok((403, "denied")) }
+    Ok((200, "fl=1\nip=203.0.113.9\n"))
+  }) {
+    Ok(ip) => debug_assert(ip == "203.0.113.9", "matched IP returned")
+    Err(e) => panic("expected preflight success, got: " + e)
+  }
+
+  // 5. Canonical IPv6 comparison (compressed vs expanded and IPv4-mapped)
+  debug_assert(x11_pool_same_ip("2001:0db8:0000:0000:0000:0000:0000:0001", "2001:db8::1"), "IPv6 compressed == expanded")
+  debug_assert(x11_pool_same_ip("::ffff:192.0.2.1", "0:0:0:0:0:ffff:c000:0201"), "IPv4-mapped IPv6 canonical match")
+  debug_assert(!x11_pool_same_ip("2001:db8::1", "2001:db8::2"), "distinct IPv6 mismatch")
+}

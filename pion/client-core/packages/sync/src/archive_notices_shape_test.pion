@@ -1,0 +1,51 @@
+// The archive (`archive`) and the notices (`notices`) as sent are what `shared/shapes/search.ts` and
+// `shared/shapes/common.ts` declare: empty, plain and whole, and read back as they were.
+
+import "core_bus"
+import "views"
+
+fn ans_is(shape : String, topic : String, view : core_bus::TypedView, what : String, full : Bool = false) -> Unit {
+  cst_is(shape, view, what, full=full)
+  guard core_bus::view_read(topic, core_bus::view_text(view).1) is Some(back) else { panic(what + " does not read back") }
+  if !core_bus::typed_view_same(back, view) { panic(what + " does not read back as it was") }
+}
+
+test "the archive as sent is ArchiveView: none, a row with nothing it may lack, everything" {
+  let wait = core_bus::TypedUsageWait::{ reading: false, text: None, failing: core_bus::Rows::of([]), empty: false }
+  let none = core_bus::TypedArchiveView::{
+    days: core_bus::Rows::of([]), errors: core_bus::Rows::of([]), wait, note: None, total: 0, more: false, projects: None, unclassified: false,
+    tags: None, more_filters: false, filters_version: None, subchats_hidden: 0,
+  }
+  let sent = fn(v : core_bus::TypedArchiveView, what : String, full : Bool) { ans_is("ArchiveView", "archive", core_bus::TypedView::Archive(v), what, full=full) }
+  sent(none, "none", false)
+  let row = core_bus::TypedArchiveItem::{
+    station: "ws/s", id: "c", session: "c", thread: None, title: "a \"b\"\n中文😀", last: "", at: 0L, clock: "09:00", how: "", deletable: false, // non-ui: letters of any kind
+    has_opened: false, place: None, station_emoji: None, station_icon: None,
+  }
+  let days = fn(r : core_bus::TypedArchiveItem) { core_bus::Rows::of([core_bus::TypedArchiveDay::{ label: "today", items: core_bus::Rows::of([r]) }]) }
+  sent(core_bus::TypedArchiveView::{ ..none, days: days(row), total: 1 }, "a plain row", false)
+  let whole = core_bus::TypedArchiveItem::{
+    ..row, thread: Some(9007199254740991L), at: 1791277080000L, deletable: true, has_opened: true, place: Some("p"), station_emoji: Some("e"), station_icon: Some("i"),
+  }
+  sent(core_bus::TypedArchiveView::{
+    days: days(whole), errors: core_bus::Rows::of([core_bus::TypedArchiveError::{ station: "ws/s", text: "off" }]),
+    wait: core_bus::TypedUsageWait::{ ..wait, reading: true, text: Some("reading") }, note: Some("n"), total: 9, more: true, projects: Some(core_bus::Rows::of(["p"])),
+    unclassified: true, tags: Some(core_bus::Rows::of(["t"])), more_filters: true, filters_version: Some("v"), subchats_hidden: 2,
+  }, "whole", true)
+}
+
+test "the notices as sent are NoticesView: none, a message's, an account's with where it leads" {
+  let of = fn(items : Array[views::NoticeItemInput], what : String, full : Bool) {
+    ans_is("NoticesView", "notices", core_bus::TypedView::Notices(views::notices_in_order(items)), what, full=full)
+  }
+  of([], "none", false)
+  let plain = views::NoticeItemInput::{
+    id: "n", kind: "billed", station: "", workspace: "ws", station_id: "", session: "", thread: None, seq: None, title: "t", body: "b", tag: "g", url: "",
+    at: 0L, station_name: None, target: None,
+  }
+  of([plain], "plain", false)
+  let target = cst_parse("{\"route\":\"profile\",\"station\":\"ws/s\",\"id\":\"p\"}")
+  of([views::NoticeItemInput::{
+    ..plain, station: "ws/s", station_id: "s", session: "c", thread: Some(2), seq: Some(3), url: "/c", at: 1791277080000L, station_name: Some("S"), target: Some(target),
+  }], "whole", true)
+}

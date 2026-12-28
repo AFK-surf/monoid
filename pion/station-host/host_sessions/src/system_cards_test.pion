@@ -20,6 +20,7 @@ fn sc_db() -> sql_db::Db {
   dh_check(db.exec(
     "CREATE TABLE IF NOT EXISTS password_requests (id TEXT PRIMARY KEY, ws TEXT NOT NULL, session TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL);" +
     "CREATE TABLE IF NOT EXISTS signin_asks (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
+    "CREATE TABLE IF NOT EXISTS vault_requests (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, id));" +
     "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','c','1.1',1);",
   ).is_ok(), "tables")
   db
@@ -167,5 +168,96 @@ test "as the station starts, a card left a day or more is closed with no word; o
   let settled = settle_system_cards(d, now)
   dh_check(settled.closed == 2 && seen.closed == ["login:old", "login:new"], "both closed")
   dh_check(seen.told.length() == 1 && seen.told[0].starts_with("s1: Your card for login new was closed"), "the new one's agent told, the old one's not")
+  db.close()
+}
+
+test "a finished sign-in waiting on keep:true vault save expires on deadline or lost secret and closes its card" {
+  let db = sc_db()
+  dh_check(station_store::install_card_outbox(db).is_ok(), "outbox")
+  sc_card(db, 1, "{\"type\":\"options\",\"signin\":{\"id\":\"ask_exp\"}}")
+  sc_card(db, 2, "{\"type\":\"options\",\"signin\":{\"id\":\"ask_lost\"}}")
+  dh_check(db.run("INSERT INTO signin_asks VALUES('ask_exp','s1','o@x','done','{\"id\":\"ask_exp\",\"session\":\"s1\",\"owner\":\"o@x\",\"site\":\"x.test\",\"thread\":1,\"cardTs\":\"t1\",\"status\":\"done\",\"save\":\"vs_exp\"}')", []).is_ok(), "ask_exp")
+  dh_check(db.run("INSERT INTO signin_asks VALUES('ask_lost','s1','o@x','done','{\"id\":\"ask_lost\",\"session\":\"s1\",\"owner\":\"o@x\",\"site\":\"y.test\",\"thread\":1,\"cardTs\":\"t2\",\"status\":\"done\",\"save\":\"vs_lost\"}')", []).is_ok(), "ask_lost")
+  dh_check(db.run("INSERT INTO vault_requests VALUES('w','vs_exp','s1','pending','{\"id\":\"vs_exp\",\"at\":1000}')", []).is_ok(), "vs_exp")
+  dh_check(db.run("INSERT INTO vault_requests VALUES('w','vs_lost','s1','pending','{\"id\":\"vs_lost\",\"at\":2000}')", []).is_ok(), "vs_lost")
+  let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match opened { Ok(b) => b; Err(e) => panic(e) }
+  let seen = ScSeen::{ closed: [], told: [], expired: [] }
+  let quiet_told : Array[String] = []
+  let always_told : Array[String] = []
+  let expire_fn = fn(card : WaitingCard, now : Int64) -> Bool {
+    signin_expire_due(
+      db,
+      now,
+      card.request.id,
+      box,
+      fn(session : String, text : String) -> Unit { quiet_told.push(session + ": " + text) },
+      home="w",
+      tell=Some(fn(session : String, text : String) -> Unit { always_told.push(session + ": " + text) }),
+      expire_vault=Some(fn(ws : String, save_id : String) -> Option[(String, Bool)] {
+        if db.run("UPDATE vault_requests SET status='expired' WHERE ws=?1 AND id=?2", [base_codec::json_str(ws), base_codec::json_str(save_id)]).is_err() {
+          return None
+        }
+        Some(("expired " + save_id, save_id == "vs_lost"))
+      }),
+    )
+  }
+  let d = SystemCardsDeps::{
+    ..sc_deps(db, seen, expire_fn),
+    vault_save_lost: fn(_ws : String, id : String, _b : base_codec::Json) -> Bool { id == "vs_lost" },
+  }
+  let clock = SystemCardsClock::new()
+  let _ = clock.tick(d, 2500L * 1000L)
+  // vs_lost settled immediately on lost secret; vs_exp still waits until 1000 + 86400.
+  dh_check(sc_waiting(db) == [1L], "lost save closed immediately while live save waits")
+  dh_check(always_told == ["s1: expired vs_lost"], "lost save uses always_notify tell")
+  dh_check(field(signin_by_id(db, "ask_lost").unwrap_or(base_codec::json_null()), "kept") == "expired", "ask_lost records kept=expired")
+  dh_check(clock.delay(2500L * 1000L) == (1000L + 86400L - 2500L) * 1000L, "clock wakes at vault save deadline")
+  let _ = clock.tick(d, (1000L + 86400L) * 1000L)
+  dh_check(sc_waiting(db).length() == 0, "vs_exp card closed at deadline")
+  dh_check(quiet_told == ["s1: expired vs_exp"], "deadline expiry uses notify")
+  dh_check(field(signin_by_id(db, "ask_exp").unwrap_or(base_codec::json_null()), "status") == "done", "ask_exp keeps status=done")
+  dh_check(field(signin_by_id(db, "ask_exp").unwrap_or(base_codec::json_null()), "kept") == "expired", "ask_exp records kept=expired")
+  dh_check(match db.first("SELECT COUNT(*) AS n FROM card_outbox WHERE thread=1 AND field='signin'", []) { Ok(Some(r)) => int_column(r, "n") == 2L; _ => false }, "both outcomes queued")
+  box.stop()
+  db.close()
+}
+
+test "a finished sign-in whose linked vault save settled outside HTTP or disappeared closes its card" {
+  let db = sc_db()
+  dh_check(station_store::install_card_outbox(db).is_ok(), "outbox")
+  sc_card(db, 1, "{\"type\":\"options\",\"signin\":{\"id\":\"ask_settled\"}}")
+  sc_card(db, 2, "{\"type\":\"options\",\"signin\":{\"id\":\"ask_missing\"}}")
+  dh_check(db.run("INSERT INTO signin_asks VALUES('ask_settled','s1','o@x','done','{\"id\":\"ask_settled\",\"session\":\"s1\",\"owner\":\"o@x\",\"site\":\"x.test\",\"thread\":1,\"cardTs\":\"t1\",\"status\":\"done\",\"save\":\"vs_settled\"}')", []).is_ok(), "ask_settled")
+  dh_check(db.run("INSERT INTO signin_asks VALUES('ask_missing','s1','o@x','done','{\"id\":\"ask_missing\",\"session\":\"s1\",\"owner\":\"o@x\",\"site\":\"y.test\",\"thread\":1,\"cardTs\":\"t2\",\"status\":\"done\",\"save\":\"vs_missing\"}')", []).is_ok(), "ask_missing")
+  dh_check(db.run("INSERT INTO vault_requests VALUES('w','vs_settled','s1','cancelled','{\"id\":\"vs_settled\",\"at\":1000}')", []).is_ok(), "vs_settled")
+  let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match opened { Ok(b) => b; Err(e) => panic(e) }
+  let seen = ScSeen::{ closed: [], told: [], expired: [] }
+  let d = sc_deps(db, seen, fn(card : WaitingCard, now : Int64) -> Bool {
+    signin_expire_due(db, now, card.request.id, box, fn(s : String, t : String) -> Unit { seen.told.push(s + ": " + t) }, home="w")
+  })
+  let settled = settle_system_cards(d, 2000L * 1000L)
+  dh_check(settled.expired == 1 && settled.closed == 1, "settled save recorded via expire, missing save closed as stranded")
+  dh_check(sc_waiting(db).length() == 0, "no cards left waiting")
+  dh_check(field(signin_by_id(db, "ask_settled").unwrap_or(base_codec::json_null()), "kept") == "cancelled", "kept reflects settled vault status")
+  dh_check(seen.closed == ["signin:ask_missing"], "missing vault request closed as stranded")
+  box.stop()
+  db.close()
+}
+
+test "archiving a chat closes a finished sign-in waiting on keep:true vault save" {
+  let db = sc_db()
+  dh_check(station_store::install_card_outbox(db).is_ok(), "outbox")
+  sc_card(db, 1, "{\"type\":\"options\",\"signin\":{\"id\":\"ask_arch\"}}")
+  dh_check(db.run("INSERT INTO signin_asks VALUES('ask_arch','s1','o@x','done','{\"id\":\"ask_arch\",\"session\":\"s1\",\"owner\":\"o@x\",\"site\":\"x.test\",\"thread\":1,\"cardTs\":\"t1\",\"status\":\"done\",\"save\":\"vs_arch\"}')", []).is_ok(), "ask_arch")
+  let owner = vsp_owner()
+  let errs = end_archived_site_signins_at(db, owner, "s1", 5000L)
+  dh_check(errs.length() == 0, "no archive errors")
+  dh_check(sc_waiting(db).length() == 0, "done+save sign-in card closed on archive")
+  let saved = signin_by_id(db, "ask_arch").unwrap_or(base_codec::json_null())
+  dh_check(field(saved, "status") == "done" && field(saved, "kept") == "cancelled", "status stays done and kept becomes cancelled")
+  dh_check(match db.first("SELECT COUNT(*) AS n FROM card_outbox WHERE thread=1 AND field='signin'", []) { Ok(Some(r)) => int_column(r, "n") == 1L; _ => false }, "card outcome queued")
+  owner.box.stop()
   db.close()
 }

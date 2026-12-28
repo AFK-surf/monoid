@@ -45,7 +45,7 @@ fn ClientCore::lock_on_own_lock(self : ClientCore, ws : String, id : String) -> 
     Some(d) => if d.sub != sub || d.kind != "app" { return None }
     None => return None
   }
-  match personal_check(self.personal_pinned(), sub) {
+  match personal_check(self.personal_pinned(), sub, self.verified_person_crypto()) {
     Some(devs) => {
       for e in devs.entries() {
         if e.1.id == id {
@@ -236,7 +236,7 @@ fn ClientCore::lock_took_out_moved_all(self : ClientCore, id : String) -> Unit {
 /// itself is taken off alone.
 fn ClientCore::personal_remove_leveled_k(self : ClientCore, fence : PersonalFence, key : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
   let stands = fn() -> Bool { self.personal_fence_broken(fence).is_none() }
-  let target = match personal_check(self.personal_pinned(), fence.sub) {
+  let target = match personal_check(self.personal_pinned(), fence.sub, self.verified_person_crypto()) {
     Some(devs) => match devs.get(key) {
       Some(d) => Some(d.id)
       None => None
@@ -282,7 +282,7 @@ fn ClientCore::personal_remove_leveled_k(self : ClientCore, fence : PersonalFenc
 
 /// Whether the person's own lock pinned here lets device `id` in now, under any key.
 fn ClientCore::personal_id_on_own(self : ClientCore, sub : String, id : String) -> Bool {
-  match personal_check(self.personal_pinned(), sub) {
+  match personal_check(self.personal_pinned(), sub, self.verified_person_crypto()) {
     Some(devs) => {
       for d in devs.values() {
         if d.id == id {
@@ -368,7 +368,8 @@ fn ClientCore::personal_take_off_each(
     self.personal_take_off_each(fence, id, wss, i + 1, failed, k)
     return
   }
-  let lf = self.lock_fence(ws, fence.sub)
+  // (asked by the person, as `lock.removeDevice` is: a write the cloud limited is sent again within its deadline)
+  let lf = self.lock_fence(ws, fence.sub, by_hand=true)
   // (looked at again as it is signed, its turn come, and as it is signed again after a conflict: one their own lock
   // lets in again meanwhile, or no longer theirs here, skipped as above)
   let body_of = fn(st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
@@ -413,7 +414,7 @@ fn ClientCore::personal_remove_carried_k(
     None => ()
   }
   let on_own = fn() -> Bool {
-    match personal_check(self.personal_pinned(), fence.sub) {
+    match personal_check(self.personal_pinned(), fence.sub, self.verified_person_crypto()) {
       Some(devs) => {
         for d in devs.values() {
           if d.id == id {

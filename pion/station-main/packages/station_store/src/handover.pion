@@ -6,6 +6,7 @@ import "station_common"
 
 import "base_codec"
 import "sql_db"
+import "station_conv"
 
 pub let HANDOVER_PAGE : Int = 500
 
@@ -30,6 +31,8 @@ pub fn usage_columns() -> Array[String] {
     "calls",
     "context",
     "context_window",
+    "unattributed_tokens",
+    "breakdown_known",
   ]
 }
 
@@ -119,6 +122,50 @@ pub fn moved_path(path : String, from_data : String, to_data : String) -> String
   if rest.length() == 0 { to_data } else { base + (if to_win { "\\" } else { "/" }) + rest }
 }
 
+/// What a chat handed here is told once, as its next turn starts: where it runs now, where its files are
+/// (`handover.ts` `movedHere`, word for word: words for its agent, not a station notice).
+pub fn moved_here(from : String, workspace : String, from_data : String, to_data : String) -> String {
+  let lines = ["<chat-moved>This chat was handed here from station " + from + ": it goes on on this station."]
+  if from_data != "" && from_data != to_data {
+    lines.push(
+      "Its files were under " + from_data + " and are under " + to_data +
+      " now: a path you noted under the old one is the same under the new one (your working directory is " +
+      moved_path(workspace, from_data, to_data) + ").",
+    )
+  }
+  lines.push(
+    "Its background jobs are started again here as they move; nobody asked anything of you by this, and it is said once.</chat-moved>",
+  )
+  lines.join("\n")
+}
+
+/// A chat handed here, to be told of it once as its next turn starts; said anew where it came here before
+/// (`store.ts` `setMovedNote`).
+pub fn set_moved_note(db : sql_db::Db, session : String, text : String) -> Result[Unit, sql_db::SqlError] {
+  let _ = db.run(
+    "INSERT INTO moved_notes (session, text, told_at) VALUES (?1, ?2, NULL) ON CONFLICT (session) DO UPDATE SET text = ?2, told_at = NULL",
+    [base_codec::json_str(session), base_codec::json_str(text)],
+  )?
+  Ok(())
+}
+
+/// What it is to be told of its chat having moved here, not told yet (`store.ts` `untoldMovedNote`).
+pub fn untold_moved_note(db : sql_db::Db, session : String) -> Result[Option[String], sql_db::SqlError] {
+  match db.first("SELECT text FROM moved_notes WHERE session = ?1 AND told_at IS NULL", [base_codec::json_str(session)])? {
+    Some(r) => Ok(row_str_opt(r, "text"))
+    None => Ok(None)
+  }
+}
+
+/// It was told (`store.ts` `markMovedNoteTold`).
+pub fn mark_moved_note_told(db : sql_db::Db, session : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+  let _ = db.run(
+    "UPDATE moved_notes SET told_at = ?1 WHERE session = ?2 AND told_at IS NULL",
+    [base_codec::json_int64(now_ms), base_codec::json_str(session)],
+  )?
+  Ok(())
+}
+
 pub struct HandedRecord {
   pub session : String
   pub station : String
@@ -128,11 +175,137 @@ pub struct HandedRecord {
   pub at : Int64
 }
 
+/// Parse a JSON array of vault owner strings stored in `handed_over.vault_owners`.
+pub fn parse_vault_owners_json(raw : String) -> Array[String] {
+  let out : Array[String] = []
+  if raw.length() == 0 { return out }
+  match base_codec::json_parse(raw) {
+    Ok(base_codec::Json::Arr(items)) => {
+      for item in items {
+        match item {
+          base_codec::Json::Str(s) if s.length() > 0 && !out.contains(s) => out.push(s)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn encode_vault_owners_json(owners : Array[String]) -> Option[String] {
+  if owners.length() == 0 { return None }
+  let arr : Array[base_codec::Json] = []
+  for o in owners {
+    arr.push(base_codec::json_str(o))
+  }
+  Some(base_codec::json_stringify(base_codec::json_arr(arr)))
+}
+
+/// Snapshot the distinct vault owners currently held in `vault_grants` for `session` as a JSON array string
+/// (or `None` when the chat holds no vault grants). Called inside the move commit transaction before grants are revoked.
+pub fn session_vault_owners_json(db : sql_db::Db, session : String) -> Result[Option[String], sql_db::SqlError] {
+  if !db.has_schema("table", "vault_grants")? {
+    return Ok(None)
+  }
+  let rows = db.all("SELECT body FROM vault_grants WHERE session = ?1 LIMIT 500", [base_codec::json_str(session)])?
+  let owners : Array[String] = []
+  for r in rows {
+    let owner = match row_str_opt(r, "body") {
+      Some(b) => match base_codec::json_parse(b) {
+        Ok(j) => match base_codec::json_get(j, "request") {
+          Some(req) => match base_codec::json_get(req, "owner") {
+            Some(base_codec::Json::Str(o)) => o
+            _ => ""
+          }
+          None => ""
+        }
+        Err(_) => ""
+      }
+      None => ""
+    }
+    if owner.length() > 0 && !owners.contains(owner) {
+      owners.push(owner)
+    }
+  }
+  Ok(encode_vault_owners_json(owners))
+}
+
+/// Saved vault owners recorded on `handed_over` for a moved-out chat (`chat_needs` / `back`).
+pub fn handed_over_vault_owners(db : sql_db::Db, session : String) -> Result[Array[String], sql_db::SqlError] {
+  match db.first("SELECT vault_owners FROM handed_over WHERE session = ?1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => Ok(parse_vault_owners_json(row_str(r, "vault_owners", "")))
+    Ok(None) => Ok([])
+    Err(e) => if e.message.contains("no such column") || e.message.contains("no such table") { Ok([]) } else { Err(e) }
+  }
+}
+
+/// Batched PK lookup of saved `handed_over.vault_owners` for a page of session keys (0 table SCAN).
+pub fn handed_over_vault_owners_batch(
+  db : sql_db::Db,
+  keys : Array[String],
+) -> Result[Map[String, Array[String]], sql_db::SqlError] {
+  let out : Map[String, Array[String]] = Map::new()
+  if keys.length() == 0 { return Ok(out) }
+  let arr : Array[base_codec::Json] = []
+  for k in keys { arr.push(base_codec::json_str(k)) }
+  let rows = match db.all(
+    "SELECT session, vault_owners FROM handed_over WHERE session IN (SELECT value FROM json_each(?1)) AND vault_owners IS NOT NULL",
+    [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr)))],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return if e.message.contains("no such column") || e.message.contains("no such table") { Ok(out) } else { Err(e) }
+  }
+  for r in rows {
+    let sk = row_str(r, "session", "")
+    if sk.length() == 0 { continue }
+    let owners = parse_vault_owners_json(row_str(r, "vault_owners", ""))
+    if owners.length() > 0 {
+      out.set(sk, owners)
+    }
+  }
+  Ok(out)
+}
+
+/// The plain library kept under `from` in `ws` stands under `to` now (host_vault `move_library`): so do the owners kept
+/// for the chats that moved away, whose way back would else name the library of whoever has `from` next.
+pub fn handed_over_vault_owner_moved(db : sql_db::Db, ws : String, from : String, to : String) -> Result[Unit, sql_db::SqlError] {
+  for t in ["handed_over", "station_home_ws"] { if !db.has_schema("table", t)? { return Ok(()) } }
+  match db.run(
+    "UPDATE handed_over SET vault_owners=(SELECT json_group_array(v) FROM (SELECT DISTINCT CASE WHEN lower(value)=?2 THEN ?3 ELSE value END AS v FROM json_each(handed_over.vault_owners))) WHERE COALESCE(ws,(SELECT home FROM station_home_ws WHERE id=1))=?1 AND CASE WHEN json_valid(vault_owners) THEN EXISTS(SELECT 1 FROM json_each(handed_over.vault_owners) WHERE lower(value)=?2) ELSE 0 END",
+    [base_codec::json_str(ws), base_codec::json_str(from), base_codec::json_str(to)],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => if e.message.contains("no such column") { Ok(()) } else { Err(e) }
+  }
+}
+
+/// Preserve `owner` in `handed_over.vault_owners` if `session` already has a `handed_over` row (upgrade/restart backfill
+/// before purging a stale `vault_grants` row).
+pub fn backfill_handed_over_vault_owner(db : sql_db::Db, session : String, owner : String) -> Result[Unit, sql_db::SqlError] {
+  if session.length() == 0 || owner.length() == 0 { return Ok(()) }
+  match db.first("SELECT vault_owners FROM handed_over WHERE session = ?1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => {
+      let owners = parse_vault_owners_json(row_str(r, "vault_owners", ""))
+      if owners.contains(owner) { return Ok(()) }
+      owners.push(owner)
+      let _ = db.run(
+        "UPDATE handed_over SET vault_owners = ?1 WHERE session = ?2",
+        [opt_str_to_json(encode_vault_owners_json(owners)), base_codec::json_str(session)],
+      )?
+      Ok(())
+    }
+    Ok(None) => Ok(())
+    Err(e) => if e.message.contains("no such column") || e.message.contains("no such table") { Ok(()) } else { Err(e) }
+  }
+}
+
 pub fn record_handed_over(db : sql_db::Db, rec : HandedRecord) -> Result[Unit, sql_db::SqlError] {
   with_write_tx(db, "st_record_handed_over", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    match t.run(
-      "INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)" +
-      " ON CONFLICT (session) DO UPDATE SET station = excluded.station, ws = excluded.ws, thread = excluded.thread, there = excluded.there, at = excluded.at",
+    let vault_owners = session_vault_owners_json(t, rec.session)?
+    match t.run_projects_live_session(
+      "INSERT INTO handed_over (session, station, ws, thread, there, at, vault_owners) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)" +
+      " ON CONFLICT (session) DO UPDATE SET station = excluded.station, ws = excluded.ws, thread = excluded.thread, there = excluded.there, at = excluded.at, vault_owners = COALESCE(excluded.vault_owners, handed_over.vault_owners)",
       [
         base_codec::json_str(rec.session),
         base_codec::json_str(rec.station),
@@ -140,7 +313,9 @@ pub fn record_handed_over(db : sql_db::Db, rec : HandedRecord) -> Result[Unit, s
         opt_i64_to_json(rec.thread),
         opt_i64_to_json(rec.there),
         sql_db::int64_to_json(rec.at),
+        opt_str_to_json(vault_owners),
       ],
+      rec.session,
     ) {
       Ok(_) => Ok(())
       Err(e) => Err(e)
@@ -165,18 +340,6 @@ pub fn get_handed_over(db : sql_db::Db, session : String) -> Result[Option[Hande
     Ok(None) => Ok(None)
     Err(e) => Err(e)
   }
-}
-
-pub fn handed_stations(db : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
-  let rows = db.all("SELECT DISTINCT station FROM handed_over ORDER BY station", [])?
-  let out : Array[String] = []
-  for i in 0..<rows.length() {
-    let s = row_str(rows[i], "station", "")
-    if s.length() > 0 {
-      out.push(s)
-    }
-  }
-  Ok(out)
 }
 
 /// Save handover-in context using `ON CONFLICT DO UPDATE` so extra/future columns on `handover_in` are preserved.
@@ -274,7 +437,9 @@ pub fn chat_page(
   after_cursor : Option[base_codec::Json] = None,
 ) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
   if table == "threads" {
-    return db.all("SELECT * FROM threads WHERE id = ?1", [target_id])
+    let rows = db.all("SELECT * FROM threads WHERE id = ?1", [target_id])?
+    for r in rows { say_agent_numbers(db, r)? }
+    return Ok(rows)
   }
   if table == "sessions" {
     return db.all("SELECT * FROM sessions WHERE key = ?1", [target_id])
@@ -316,7 +481,7 @@ pub fn chat_page(
       [target_id, sql_db::int64_to_json(n_val), base_codec::json_str(fid), base_codec::json_int(limit)],
     )
   }
-  if table == "reads" || table == "hidden_chats" || table == "shown_chats" || table == "muted_chats" || table == "kept_chats" {
+  if table == "reads" || table == "hidden_chats" || table == "shown_chats" || table == "muted_chats" || table == "thread_mentions" || table == "kept_chats" {
     let after_v = cursor_str(after_cursor)
     return db.all(
       "SELECT * FROM " + table + " WHERE thread = ?1 AND viewer > ?2 ORDER BY viewer LIMIT ?3",
@@ -354,7 +519,7 @@ pub fn chat_page(
   if table == "deliveries" {
     let (t, n) = cursor_i64_i64(after_cursor, -1.to_int64(), -1.to_int64())
     return db.all(
-      "SELECT * FROM deliveries WHERE session = ?1 AND delivered_at IS NULL AND (thread > ?2 OR (thread = ?2 AND n > ?3)) ORDER BY thread, n LIMIT ?4",
+      "SELECT * FROM (" + NOT_GIVEN_SQL + ") WHERE +thread > ?2 OR (+thread = ?2 AND n > ?3) ORDER BY thread, n LIMIT ?4",
       [target_id, sql_db::int64_to_json(t), sql_db::int64_to_json(n), base_codec::json_int(limit)],
     )
   }
@@ -372,7 +537,7 @@ pub fn chat_page(
     )
   }
   if table == "usage" {
-    let (at, id) = cursor_i64_str(after_cursor, -9007199254740991.to_int64())
+    let (at, id) = cursor_i64_str(after_cursor, -9007199254740991L)
     let have = match table_columns(db, "usage") { Ok(c) => c, Err(e) => return Err(e) }
     let want = usage_columns()
     let sb = StringBuilder::new()
@@ -395,6 +560,9 @@ pub fn chat_page(
   if table == "session_usage" {
     return db.all("SELECT * FROM session_usage WHERE session = ?1", [target_id])
   }
+  if table == "cut_off_let_be" {
+    return db.all("SELECT * FROM cut_off_let_be WHERE session = ?1", [target_id])
+  }
   Err(sql_db::sql_error(1, "unsupported handover table: " + table))
 }
 
@@ -405,6 +573,7 @@ pub fn insert_row_tolerant(
   table : String,
   row : Map[String, base_codec::Json],
   or_ignore : Bool = false,
+  outflow_thread~ : Option[base_codec::Json] = None,
 ) -> Result[Int, sql_db::SqlError] {
   let have = table_columns(db, table)?
   let cols : Array[String] = []
@@ -433,43 +602,37 @@ pub fn insert_row_tolerant(
     q_sb.write_string("?")
   }
   let verb = if or_ignore { "INSERT OR IGNORE INTO " } else { "INSERT INTO " }
-  db.run(verb + table + " (" + col_sb.to_string() + ") VALUES (" + q_sb.to_string() + ")", args)
+  let sql = verb + table + " (" + col_sb.to_string() + ") VALUES (" + q_sb.to_string() + ")"
+  match outflow_thread {
+    Some(t) => db.run_outflow_thread_json(sql, args, t)
+    None => db.run(sql, args)
+  }
 }
 
+/// Every column of `row` this store has, written over the row of `table` with its primary key `keys`.
 fn update_row_tolerant(
   db : sql_db::Db,
   table : String,
-  pk_col : String,
-  pk_val : base_codec::Json,
+  keys : Array[String],
   row : Map[String, base_codec::Json],
 ) -> Result[Int, sql_db::SqlError] {
-  let have = table_columns(db, table)?
-  let sets = StringBuilder::new()
+  let sets : Array[String] = []
   let args : Array[base_codec::Json] = []
-  let mut count = 0
-  for i in 0..<have.length() {
-    let col = have[i]
-    if col == pk_col {
-      continue
-    }
+  for col in table_columns(db, table)? {
     match row.get(col) {
-      Some(v) => {
-        if count > 0 {
-          sets.write_string(", ")
-        }
-        sets.write_string(col)
-        sets.write_string(" = ?")
-        args.push(v)
-        count = count + 1
-      }
-      None => ()
+      Some(v) if !station_common::str_array_contains(keys, col) => { sets.push(col + " = ?"); args.push(v) }
+      _ => ()
     }
   }
-  if count == 0 {
-    return Ok(0)
-  }
-  args.push(pk_val)
-  db.run("UPDATE " + table + " SET " + sets.to_string() + " WHERE " + pk_col + " = ?", args)
+  if sets.length() == 0 { return Ok(0) }
+  db.run("UPDATE " + table + " SET " + sets.join(", ") + " WHERE " + key_is(keys, row, args), args)
+}
+
+/// Where a row with primary key `keys` of `row` is, their values put after `args`.
+fn key_is(keys : Array[String], row : Map[String, base_codec::Json], args : Array[base_codec::Json]) -> String {
+  let at : Array[String] = []
+  for k in keys { at.push(k + " = ?"); args.push(sql_db::row_val(row, k)) }
+  at.join(" AND ")
 }
 
 pub struct HandoverThreadMap {
@@ -529,8 +692,11 @@ pub struct HandoverImportState {
   pub from_data : String
   pub to_data : String
   pub ws : String
+  pub home_ws : String
   pub connects : Map[String, String]
   pub profiles : Map[String, String]
+  pub console_rebound : Array[String]
+  pub console_runtime_profiles : Map[String, String]
   pub threads : Array[HandoverThreadMap]
   pub added_sessions : Array[String]
   pub session_befores : Array[(String, Option[Map[String, base_codec::Json]])]
@@ -540,6 +706,9 @@ pub struct HandoverImportState {
   pub added_rows : Array[(String, Array[(String, base_codec::Json)])]
   pub before_rows : Array[(String, Map[String, base_codec::Json])]
   pub thread_written_class : Array[(Int64, Option[String], Int64, Option[String])]
+  // Whether this hand-over is shown here, only what was said where the chat was meanwhile to come yet (its step says it, so it
+  // is not kept).
+  pub mut shown : Bool
 }
 
 pub fn HandoverImportState::new(
@@ -548,6 +717,7 @@ pub fn HandoverImportState::new(
   to_data : String,
   ws : String,
   here_station : Option[String] = None,
+  home_ws : String = "",
 ) -> HandoverImportState {
   HandoverImportState::{
     from_station: from_station,
@@ -555,8 +725,11 @@ pub fn HandoverImportState::new(
     from_data: from_data,
     to_data: to_data,
     ws: ws,
+    home_ws: home_ws,
     connects: Map::new(),
     profiles: Map::new(),
+    console_rebound: [],
+    console_runtime_profiles: Map::new(),
     threads: [],
     added_sessions: [],
     session_befores: [],
@@ -566,6 +739,7 @@ pub fn HandoverImportState::new(
     added_rows: [],
     before_rows: [],
     thread_written_class: [],
+    shown: false,
   }
 }
 
@@ -606,14 +780,21 @@ pub fn HandoverImportState::clone(self : HandoverImportState) -> HandoverImportS
   for i in 0..<self.thread_written_class.length() {
     thread_written_class.push(self.thread_written_class[i])
   }
+  let console_rebound : Array[String] = []
+  for i in 0..<self.console_rebound.length() {
+    console_rebound.push(self.console_rebound[i])
+  }
   HandoverImportState::{
     from_station: self.from_station,
     here_station: self.here_station,
     from_data: self.from_data,
     to_data: self.to_data,
     ws: self.ws,
+    home_ws: self.home_ws,
     connects: self.connects,
     profiles: self.profiles,
+    console_rebound: console_rebound,
+    console_runtime_profiles: self.console_runtime_profiles,
     threads: threads,
     added_sessions: added_sessions,
     session_befores: session_befores,
@@ -623,6 +804,7 @@ pub fn HandoverImportState::clone(self : HandoverImportState) -> HandoverImportS
     added_rows: added_rows,
     before_rows: before_rows,
     thread_written_class: thread_written_class,
+    shown: self.shown,
   }
 }
 
@@ -701,6 +883,33 @@ fn record_before_row_keys(
     if t == table && same(old) { return }
   }
   state.before_rows.push((table, was))
+}
+
+/// A chat back where it was finds the rows it left there. Row `copy` of it (primary key `keys`) says how it went on
+/// meanwhile, so while it is on its way here that stands here too: what waits, or was put aside, does so again though it was
+/// marked given as it left, and a wait given up there is not taken up here. What was here is kept for a hand-over called off.
+/// Once it is shown here what becomes of its rows is this station's to say: one sent again changes nothing of them, though the
+/// chat be on its way here once more by then, by another hand-over.
+pub fn take_row_back(
+  db : sql_db::Db,
+  next : HandoverImportState,
+  table : String,
+  keys : Array[String],
+  copy : Map[String, base_codec::Json],
+) -> Result[Unit, sql_db::SqlError] {
+  if next.shown { return Ok(()) }
+  let args : Array[base_codec::Json] = []
+  let was = match db.first("SELECT * FROM " + table + " WHERE " + key_is(keys, copy, args), args)? { Some(r) => r; None => return Ok(()) }
+  let mut same = true
+  for col in was.keys() {
+    match copy.get(col) { Some(v) => if base_codec::json_stringify(v) != base_codec::json_stringify(was[col]) { same = false }; None => () }
+  }
+  if same { return Ok(()) }
+  let session = sql_db::row_val(copy, if table == "turns" { "session_key" } else { "session" })
+  if db.first("SELECT 1 FROM sessions WHERE key = ?1 AND ws = ?2", [session, base_codec::json_str(next.ws)])? is None { return Ok(()) }
+  record_before_row_keys(next, table, keys, was)
+  let _ = update_row_tolerant(db, table, keys, copy)?
+  Ok(())
 }
 
 fn rewrite_attachments_json(raw : String, from_data : String, to_data : String) -> String {
@@ -784,9 +993,10 @@ fn merge_existing_thread_classification(
   let next_locked_i64 = if next_locked { 1.to_int64() } else { 0.to_int64() }
   if !opt_str_eq(next_proj, cur_proj) || next_locked != cur_locked || !opt_str_eq(next_tags, cur_tags) {
     record_before_row(next, "threads", "id", local_id.to_string(), cur)
-    let _ = db.run(
-      "UPDATE threads SET project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
+    let _ = db.run_projects_live_thread(
+      "UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
       [opt_str_to_json(next_proj), sql_db::int64_to_json(next_locked_i64), opt_str_to_json(next_tags), sql_db::int64_to_json(local_id)],
+      local_id,
     )?
   }
   next.thread_written_class.push((local_id, next_proj, next_locked_i64, next_tags))
@@ -825,6 +1035,80 @@ fn copy_known_columns(
   copy
 }
 
+fn thread_has_other_ws(
+  db : sql_db::Db,
+  thread_id : Int64,
+  home_ws : String,
+  target_ws : String,
+) -> Result[Bool, sql_db::SqlError] {
+  let params = [
+    sql_db::int64_to_json(thread_id),
+    base_codec::json_str(home_ws),
+    base_codec::json_str(target_ws),
+    base_codec::json_str("handed:" + target_ws),
+    base_codec::json_str("coming:" + target_ws),
+  ]
+  match db.first(
+    "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = ?1 AND COALESCE(NULLIF(s.ws, ''), ?2) <> ?3 AND COALESCE(s.ws, '') <> ?4 AND COALESCE(s.ws, '') <> ?5 LIMIT 1",
+    params,
+  ) {
+    Ok(Some(_)) => return Ok(true)
+    Ok(None) => ()
+    Err(e) => return Err(e)
+  }
+  match db.first(
+    "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = ?1 LIMIT 1",
+    [sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(Some(_)) => return Ok(false)
+    Ok(None) => ()
+    Err(e) => return Err(e)
+  }
+  let has_letters = db.has_schema("table", "letters")?
+  if !has_letters { return Ok(false) }
+  match db.first(
+    "SELECT 1 FROM letters l LEFT JOIN sessions s ON s.key = l.author WHERE l.thread = ?1 AND (s.key IS NULL OR (COALESCE(NULLIF(s.ws, ''), ?2) <> ?3 AND COALESCE(s.ws, '') <> ?4 AND COALESCE(s.ws, '') <> ?5)) LIMIT 1",
+    params,
+  ) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+fn strip_ws_scoped_surface(surf : String, target_ws : String) -> String {
+  if target_ws.length() == 0 {
+    return surf
+  }
+  let suffix = "@" + target_ws
+  let sb = surf.to_bytes()
+  let sufb = suffix.to_bytes()
+  if surf.ends_with(suffix) && sb.length() > sufb.length() {
+    return station_common::slice_bytes_str(sb, 0, sb.length() - sufb.length())
+  }
+  // Check for `<base>@<target_ws>:<digits>` where `<digits>` is 1+ ASCII decimal digits.
+  let mut colon = sb.length() - 1
+  while colon >= 0 {
+    let c = sb[colon].to_int() & 0xFF
+    if c == 58 {
+      break
+    }
+    if c < 48 || c > 57 {
+      return surf
+    }
+    colon = colon - 1
+  }
+  if colon <= sufb.length() || colon == sb.length() - 1 {
+    return surf
+  }
+  let head = station_common::slice_bytes_str(sb, 0, colon)
+  if head.ends_with(suffix) {
+    let hb = head.to_bytes()
+    return station_common::slice_bytes_str(hb, 0, hb.length() - sufb.length())
+  }
+  surf
+}
+
 fn import_thread_row(
   db : sql_db::Db,
   next : HandoverImportState,
@@ -834,40 +1118,136 @@ fn import_thread_row(
   let existing_idx = find_mapped_thread_idx(next, remote_id)
   if existing_idx >= 0 {
     let _ = catchup_mapped_thread_classification(db, next, existing_idx, r)?
+    take_agent_numbers_in_tx(db, next.threads[existing_idx].local_id, row_str(r, "agent_numbers"))?
     return Ok(0)
   }
-  let surf = surface_here(row_str(r, "surface", STILLFAIL_SURFACE), next.connects)
+  let mut surf = surface_here(row_str(r, "surface", STILLFAIL_SURFACE), next.connects)
   let ch = row_str(r, "channel", "")
   let mut ts = row_str(r, "thread_ts", "")
   let home_opt = row_str_opt(r, "home")
-  let existing = db.first(
-    "SELECT id, home FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
-    [base_codec::json_str(surf), base_codec::json_str(ch), base_codec::json_str(ts)],
-  )?
+  let target_ws = if next.ws.starts_with("coming:") {
+    let b = next.ws.to_bytes()
+    station_common::slice_bytes_str(b, 7, b.length())
+  } else {
+    next.ws
+  }
   let mut use_existing : Option[Int64] = None
-  match existing {
-    Some(ex) => {
-      let ex_home = row_str_opt(ex, "home")
-      if surf == STILLFAIL_SURFACE && !opt_str_eq(ex_home, home_opt) {
-        let mut next_ts = bump_ts(ts)
-        while true {
-          match db.first(
-            "SELECT 1 FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
-            [base_codec::json_str(surf), base_codec::json_str(ch), base_codec::json_str(next_ts)],
-          ) {
-            Ok(Some(_)) => next_ts = bump_ts(next_ts)
-            Ok(None) => break
-            Err(e) => return Err(e)
+  // If migrating back a workspace-scoped surface (`<base>@<ws>` or `<base>@<ws>:<n>`),
+  // reuse an existing compatible `<base>` thread on the destination instead of creating a duplicate.
+  if surf != STILLFAIL_SURFACE && target_ws != "" {
+    let base_surf = strip_ws_scoped_surface(surf, target_ws)
+    if base_surf != surf {
+      match db.first(
+        "SELECT id FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
+        [base_codec::json_str(base_surf), base_codec::json_str(ch), base_codec::json_str(ts)],
+      )? {
+        Some(ex_base) => {
+          let ex_base_id = row_i64(ex_base, "id", 0.to_int64())
+          if !thread_has_other_ws(db, ex_base_id, next.home_ws, target_ws)? {
+            use_existing = Some(ex_base_id)
           }
         }
-        ts = next_ts
-      } else {
-        use_existing = Some(row_i64(ex, "id", 0.to_int64()))
+        None => ()
       }
     }
-    None => ()
   }
-  match use_existing {
+  if use_existing is None {
+    let existing = db.first(
+      "SELECT id, home FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
+      [base_codec::json_str(surf), base_codec::json_str(ch), base_codec::json_str(ts)],
+    )?
+    match existing {
+      Some(ex) => {
+        let ex_id = row_i64(ex, "id", 0.to_int64())
+        let ex_home = row_str_opt(ex, "home")
+        if surf == STILLFAIL_SURFACE && !opt_str_eq(ex_home, home_opt) {
+          let mut next_ts = bump_ts(ts)
+          while true {
+            match db.first(
+              "SELECT 1 FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
+              [base_codec::json_str(surf), base_codec::json_str(ch), base_codec::json_str(next_ts)],
+            ) {
+              Ok(Some(_)) => next_ts = bump_ts(next_ts)
+              Ok(None) => break
+              Err(e) => return Err(e)
+            }
+          }
+          ts = next_ts
+        } else if surf != STILLFAIL_SURFACE && target_ws != "" && thread_has_other_ws(db, ex_id, next.home_ws, target_ws)? {
+          // Never reuse a platform thread already occupied by another workspace:
+          // isolate under `<surf>@<target_ws>` (or `<surf>@<target_ws>:<n>`).
+          let base_scoped = surf + "@" + target_ws
+          let mut cand = base_scoped
+          let mut n = 2
+          while true {
+            match db.first(
+              "SELECT id FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
+              [base_codec::json_str(cand), base_codec::json_str(ch), base_codec::json_str(ts)],
+            )? {
+              Some(ex2) => {
+                let ex2_id = row_i64(ex2, "id", 0.to_int64())
+                if !thread_has_other_ws(db, ex2_id, next.home_ws, target_ws)? {
+                  surf = cand
+                  use_existing = Some(ex2_id)
+                  break
+                }
+                cand = base_scoped + ":" + n.to_string()
+                n = n + 1
+              }
+              None => {
+                surf = cand
+                break
+              }
+            }
+          }
+        } else {
+          use_existing = Some(ex_id)
+        }
+      }
+      None => {
+        // Avoid splitting a Feishu thread across `feishu` / `feishu:<connect>` / `feishu:<tenant_key>`
+        // when the destination already holds a compatible same-workspace thread for the same connect.
+        if (surf == "feishu" || surf.starts_with("feishu:") || surf.starts_with("feishu@")) && home_opt is None && ch != "" && ts != "" {
+          let mapped_connects : Array[String] = []
+          for k in next.connects.keys() {
+            let v = next.connects[k]
+            if k != "" && !mapped_connects.contains(k) { mapped_connects.push(k) }
+            if v != "" && !mapped_connects.contains(v) { mapped_connects.push(v) }
+          }
+          if mapped_connects.length() > 0 {
+            let incoming_tenant = fm_surface_tenant(surf, mapped_connects)
+            let cands = db.all(
+              "SELECT id, surface FROM threads WHERE home IS NULL AND channel=?1 AND thread_ts=?2 AND (surface='feishu' OR surface LIKE 'feishu:%' OR surface LIKE 'feishu@%') ORDER BY id DESC",
+              [base_codec::json_str(ch), base_codec::json_str(ts)],
+            )?
+            for cand in cands {
+              let cid = row_i64(cand, "id", 0.to_int64())
+              let csurf = row_str(cand, "surface", "")
+              if target_ws != "" && thread_has_other_ws(db, cid, next.home_ws, target_ws)? {
+                continue
+              }
+              let mut shares_conn = false
+              let mrows = db.all("SELECT connect FROM thread_sessions WHERE thread=?1", [sql_db::int64_to_json(cid)])?
+              for mr in mrows {
+                let mc = row_str(mr, "connect", "")
+                if mc != "" && mapped_connects.contains(mc) { shares_conn = true; break }
+              }
+              if !shares_conn { continue }
+              let cand_tenant = fm_surface_tenant(csurf, mapped_connects)
+              match (incoming_tenant, cand_tenant) {
+                (Some(a), Some(b)) if a != b => continue
+                _ => {
+                  use_existing = Some(cid)
+                  break
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  let local = match use_existing {
     Some(local_id) => {
       let _ = merge_existing_thread_classification(db, next, local_id, r)?
       next.threads.push(
@@ -881,10 +1261,12 @@ fn import_thread_row(
           ls: [],
         },
       )
+      local_id
     }
     None => {
       let cols = match table_columns(db, "threads") { Ok(c) => c, Err(e) => return Err(e) }
       let copy = copy_known_columns(cols, r, skip_col="id")
+      let _ = copy.remove("agent_numbers")
       copy.set("surface", base_codec::json_str(surf))
       copy.set("thread_ts", base_codec::json_str(ts))
       let _ = insert_row_tolerant(db, "threads", copy)?
@@ -897,8 +1279,10 @@ fn import_thread_row(
         Err(e) => return Err(e)
       }
       push_fresh_thread_map(next, remote_id, inserted, r)
+      inserted
     }
   }
+  take_agent_numbers_in_tx(db, local, row_str(r, "agent_numbers"))?
   Ok(1)
 }
 
@@ -932,13 +1316,54 @@ fn import_session_row(
     copy.set("began_on", base_codec::json_str(began))
     copy.set("came_from", base_codec::json_str(next.from_station))
   }
-  match row_str_opt(r, "profile") {
-    Some(p) => match next.profiles.get(p) { Some(mp) => copy.set("profile", base_codec::json_str(mp)), None => () }
-    None => ()
+  let src_prof = row_str_opt(r, "profile")
+  let src_rt = row_str(r, "runtime", "")
+  let rebound_active = match src_prof {
+    Some(p) => next.console_rebound.contains(p)
+    None => false
   }
-  match row_str_opt(r, "profiles") {
-    Some(ps) => copy.set("profiles", base_codec::json_str(remap_profiles_json(ps, next.profiles)))
-    None => ()
+  if rebound_active {
+    match src_prof {
+      Some(p) => match next.console_runtime_profiles.get(src_rt) {
+        Some(mp) => copy.set("profile", base_codec::json_str(mp))
+        None => match next.profiles.get(p) { Some(mp) => copy.set("profile", base_codec::json_str(mp)), None => () }
+      }
+      None => ()
+    }
+    copy.set("profile_pinned", base_codec::json_int(0))
+    copy.set("profiles", base_codec::json_null())
+  } else {
+    match src_prof {
+      Some(p) => match next.profiles.get(p) { Some(mp) => copy.set("profile", base_codec::json_str(mp)), None => () }
+      None => ()
+    }
+    match row_str_opt(r, "profiles") {
+      Some(ps) => {
+        let mut has_rebound = false
+        let mut has_remaining = false
+        match base_codec::json_parse(ps) {
+          Ok(Arr(items)) => {
+            for item in items {
+              match item {
+                Str(pid) if next.console_rebound.contains(pid) => has_rebound = true
+                Str(pid) if next.profiles.contains(pid) => has_remaining = true
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        if has_rebound {
+          copy.set("profiles", base_codec::json_null())
+          if row_i64(r, "profile_pinned", 0L) == 1L && !has_remaining {
+            copy.set("profile_pinned", base_codec::json_int(0))
+          }
+        } else {
+          copy.set("profiles", base_codec::json_str(remap_profiles_json(ps, next.profiles)))
+        }
+      }
+      None => ()
+    }
   }
   // (marked put in here, whatever the packet said of where it began: schema.ts moved_in_sessions; never cleared)
   let _ = db.run("INSERT OR IGNORE INTO moved_in_sessions (session) VALUES (?1)", [base_codec::json_str(key)])?
@@ -946,21 +1371,14 @@ fn import_session_row(
   record_session_before(next, key, before)
   match before {
     None => {
-      match insert_row_tolerant(db, "sessions", copy) {
-        Ok(_) => {
-          push_unique_str(next.added_sessions, key)
-          Ok(1)
-        }
-        Err(e) => Err(e)
-      }
+      let _ = insert_row_tolerant(db, "sessions", copy)?
+      push_unique_str(next.added_sessions, key)
     }
     Some(_) => {
-      match update_row_tolerant(db, "sessions", "key", base_codec::json_str(key), copy) {
-        Ok(_) => Ok(1)
-        Err(e) => Err(e)
-      }
+      let _ = update_row_tolerant(db, "sessions", ["key"], copy)?
     }
   }
+  Ok(1)
 }
 
 fn import_entry_or_letter_row(
@@ -1172,7 +1590,7 @@ fn import_usage_file_row(
       let cols = match table_columns(db, "usage_files") { Ok(c) => c, Err(e) => return Err(e) }
       let copy = copy_known_columns(cols, r)
       copy.set("path", path_j)
-      match update_row_tolerant(db, "usage_files", "path", path_j, copy) {
+      match update_row_tolerant(db, "usage_files", ["path"], copy) {
         Ok(_) => {
           record_before_row(next, "usage_files", "path", base_codec::json_stringify(path_j), old)
           Ok(1)
@@ -1219,6 +1637,8 @@ fn import_opened_row(
     false
   }
   let ours = fn(station : String) -> Bool { opt_str_eq(next.here_station, Some(station)) }
+  // (kept here by a station from before `opener_owed`: the one it comes from owes what it owes on)
+  let _ = copy.remove("owed")
   // (a row here as it was before this put it so, put back if it fails: `drop_import`)
   let before = fn(sql : String, args : Array[base_codec::Json]) -> Result[Bool, sql_db::SqlError] {
     match db.first("SELECT * FROM opened_chats WHERE " + sql, args)? {
@@ -1230,6 +1650,10 @@ fn import_opened_row(
     }
   }
   if child_station.length() == 0 && coming(child) {
+    // (one of when it was here before says nothing of who leads it since)
+    if before("child_station = '' AND child = ?1", [base_codec::json_str(child)])? {
+      let _ = db.run("DELETE FROM opened_chats WHERE child_station = '' AND child = ?1", [base_codec::json_str(child)])?
+    }
     if parent_station.length() == 0 {
       copy.set("parent_station", base_codec::json_str(from))
     } else if ours(parent_station) {
@@ -1250,6 +1674,11 @@ fn import_opened_row(
     if child_station.length() == 0 {
       copy.set("child_station", base_codec::json_str(from))
     }
+    // (one this opener left here as it went says nothing of whether it leads that chat since)
+    let at = [sql_db::row_val(copy, "child_station"), base_codec::json_str(child), base_codec::json_str(parent)]
+    if before("child_station = ?1 AND child = ?2 AND parent = ?3", at)? {
+      let _ = db.run("DELETE FROM opened_chats WHERE child_station = ?1 AND child = ?2 AND parent = ?3", at)?
+    }
   } else if parent_station.length() == 0 {
     copy.set("parent_station", base_codec::json_str(from))
   }
@@ -1259,6 +1688,32 @@ fn import_opened_row(
     return Ok(1)
   }
   Ok(0)
+}
+
+/// A person's letting be of a chat a restart cut off put in (1:1 with `handover.ts` `importRows`): the one of its
+/// session as it was let be there, what was here of it before put back if the hand-over fails. Counted as it came.
+fn import_let_be_row(
+  db : sql_db::Db,
+  next : HandoverImportState,
+  r : Map[String, base_codec::Json],
+) -> Result[Int, sql_db::SqlError] {
+  let (sess_j, turn_j, at_j) = match (sql_db::row_val(r, "session"), sql_db::row_val(r, "turn"), sql_db::row_val(r, "at")) {
+    (Str(s), Str(t), Num(a, _)) => (base_codec::json_str(s), base_codec::json_str(t), base_codec::json_num(a))
+    _ => return Ok(0)
+  }
+  let was = db.first("SELECT * FROM cut_off_let_be WHERE session = ?1", [sess_j])?
+  let same = match was {
+    Some(old) => base_codec::json_stringify(sql_db::row_val(old, "turn")) == base_codec::json_stringify(turn_j) && base_codec::json_stringify(sql_db::row_val(old, "at")) == base_codec::json_stringify(at_j)
+    None => false
+  }
+  if !same {
+    let _ = db.run("INSERT OR REPLACE INTO cut_off_let_be (session, turn, at) VALUES (?1, ?2, ?3)", [sess_j, turn_j, at_j])?
+    match was {
+      None => next.added_rows.push(("cut_off_let_be", [("session", sess_j)]))
+      Some(old) => record_before_row(next, "cut_off_let_be", "session", base_codec::json_stringify(sess_j), old)
+    }
+  }
+  Ok(1)
 }
 
 fn import_other_row(
@@ -1284,8 +1739,27 @@ fn import_other_row(
     return Ok(0)
   }
   if table == "turns" {
-    let cols = match table_columns(db, "turns") { Ok(c) => c, Err(e) => return Err(e) }
+    let mut cols = match table_columns(db, "turns") { Ok(c) => c, Err(e) => return Err(e) }
+    if !cols.contains("held_stamped") && (match r.get("held_stamped") { Some(v) => !(v is Null); None => false }) {
+      match db.exec("ALTER TABLE turns ADD COLUMN held_stamped INTEGER") {
+        Ok(_) => ()
+        Err(e) if e.message.contains("duplicate column name") => ()
+        Err(e) => return Err(e)
+      }
+      cols = match table_columns(db, "turns") { Ok(c) => c, Err(e) => return Err(e) }
+    }
     let copy = copy_known_columns(cols, r)
+    match row_i64_opt(r, "thread") {
+      Some(rt) => {
+        let tidx = find_mapped_thread_idx(next, rt)
+        if tidx < 0 {
+          copy.set("thread", base_codec::json_null())
+        } else {
+          copy.set("thread", sql_db::int64_to_json(next.threads[tidx].local_id))
+        }
+      }
+      None => ()
+    }
     match row_i64_opt(r, "about_thread") {
       Some(rt) => {
         let tidx = find_mapped_thread_idx(next, rt)
@@ -1308,13 +1782,25 @@ fn import_other_row(
       next.added_rows.push(("turns", [("id", sql_db::row_val(copy, "id"))]))
       return Ok(1)
     }
+    // (a thread this hand-over does not name stays as it is here)
+    if copy.get("thread") is Some(Null) { let _ = copy.remove("thread") }
+    if copy.get("about_thread") is Some(Null) { for col in ["about_thread", "about_n", "about_ts"] { let _ = copy.remove(col) } }
+    take_row_back(db, next, "turns", ["id"], copy)?
     return Ok(0)
   }
   if table == "closed_cards" || table == "entry_proposals" || table == "proposal_outcomes" || table == "deferred_files" || table == "dismissed" || table == "deliveries" {
     let tidx = find_mapped_thread_idx(next, row_i64(r, "thread", 0.to_int64()))
     if tidx < 0 { return Ok(0) }
     let tm = next.threads[tidx]
-    let cols = match table_columns(db, table) { Ok(c) => c, Err(e) => return Err(e) }
+    let mut cols = match table_columns(db, table) { Ok(c) => c, Err(e) => return Err(e) }
+    if table == "deliveries" && !cols.contains("held_turn") && (match r.get("held_turn") { Some(Str(s)) => s != ""; _ => false }) {
+      match db.exec("ALTER TABLE deliveries ADD COLUMN held_turn TEXT") {
+        Ok(_) => ()
+        Err(e) if e.message.contains("duplicate column name") => ()
+        Err(e) => return Err(e)
+      }
+      cols = match table_columns(db, table) { Ok(c) => c, Err(e) => return Err(e) }
+    }
     let copy = copy_known_columns(cols, r)
     let tid_j = sql_db::int64_to_json(tm.local_id)
     copy.set("thread", tid_j)
@@ -1322,7 +1808,8 @@ fn import_other_row(
       Some(rn) => { let v = sql_db::int64_to_json(map_entry_n(tm, rn)); copy.set("n", v); v }
       None => sql_db::row_val(copy, "n")
     }
-    if table == "deliveries" {
+    // (waiting here too, or aside still)
+    if table == "deliveries" && row_i64(r, "delivered_at", 0L) >= 0L {
       copy.set("delivered_at", base_codec::json_null())
     }
     let chg = match insert_row_tolerant(db, table, copy, or_ignore=true) { Ok(c) => c, Err(e) => return Err(e) }
@@ -1339,8 +1826,47 @@ fn import_other_row(
       return Ok(1)
     } else if table == "proposal_outcomes" {
       let _ = catchup_proposal_outcome_synced(db, next, cols, copy, tid_j, n_j)?
+    } else if table == "deliveries" {
+      take_row_back(db, next, table, ["thread", "n", "session"], copy)?
     }
     return Ok(0)
+  }
+  if table == "thread_mentions" {
+    let tidx = find_mapped_thread_idx(next, row_i64(r, "thread", 0.to_int64()))
+    if tidx < 0 { return Ok(0) }
+    let tm = next.threads[tidx]
+    let viewer = jscase::lower(row_str(r, "viewer", ""))
+    if viewer == "" { return Ok(0) }
+    let rn = match row_i64_opt(r, "n") { Some(v) => map_entry_n(tm, v); None => return Ok(0) }
+    let at = row_i64(r, "at", 0.to_int64())
+    let vj = base_codec::json_str(viewer)
+    let tid_j = sql_db::int64_to_json(tm.local_id)
+    let n_j = sql_db::int64_to_json(rn)
+    let at_j = sql_db::int64_to_json(at)
+    match db.first("SELECT * FROM thread_mentions WHERE viewer = ?1 AND thread = ?2", [vj, tid_j])? {
+      None => {
+        let chg = db.run(
+          "INSERT OR IGNORE INTO thread_mentions (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4)",
+          [vj, tid_j, n_j, at_j],
+        )?
+        if chg > 0 {
+          next.added_rows.push(("thread_mentions", [("viewer", vj), ("thread", tid_j)]))
+          return Ok(1)
+        }
+        return Ok(0)
+      }
+      Some(was) => {
+        let prev_n = row_i64(was, "n", 0.to_int64())
+        if prev_n < rn {
+          record_before_row_keys(next, "thread_mentions", ["viewer", "thread"], was)
+          let _ = db.run(
+            "UPDATE thread_mentions SET n = ?1, at = ?2 WHERE viewer = ?3 AND thread = ?4",
+            [n_j, at_j, vj, tid_j],
+          )?
+        }
+        return Ok(1)
+      }
+    }
   }
   if table == "reads" || table == "hidden_chats" || table == "shown_chats" || table == "muted_chats" || table == "kept_chats" {
     let tidx = find_mapped_thread_idx(next, row_i64(r, "thread", 0.to_int64()))
@@ -1353,10 +1879,25 @@ fn import_other_row(
     if table == "reads" {
       match row_i64_opt(r, "n") { Some(rn) => copy.set("n", sql_db::int64_to_json(map_entry_n(tm, rn))), None => () }
     }
-    let chg = match insert_row_tolerant(db, table, copy, or_ignore=true) { Ok(c) => c, Err(e) => return Err(e) }
+    let ot = if table == "reads" { Some(tid_j) } else { None }
+    let chg = match insert_row_tolerant(db, table, copy, or_ignore=true, outflow_thread=ot) { Ok(c) => c, Err(e) => return Err(e) }
     if chg > 0 {
       next.added_rows.push((table, [("viewer", sql_db::row_val(copy, "viewer")), ("thread", tid_j)]))
       return Ok(1)
+    } else if table == "reads" {
+      match row_i64_opt(copy, "n") {
+        Some(mapped_n) => {
+          let vj = sql_db::row_val(copy, "viewer")
+          match db.first("SELECT * FROM reads WHERE viewer = ?1 AND thread = ?2", [vj, tid_j])? {
+            Some(was) if row_i64(was, "n", 0.to_int64()) < mapped_n => {
+              record_before_row_keys(next, "reads", ["viewer", "thread"], was)
+              let _ = db.run_outflow_thread_json("UPDATE reads SET n = ?1 WHERE viewer = ?2 AND thread = ?3", [sql_db::int64_to_json(mapped_n), vj, tid_j], tid_j)?
+            }
+            _ => ()
+          }
+        }
+        None => ()
+      }
     }
     return Ok(0)
   }
@@ -1379,6 +1920,9 @@ fn import_other_row(
     }
     return Ok(1)
   }
+  if table == "cut_off_let_be" {
+    return import_let_be_row(db, next, r)
+  }
   if table == "opened_chats" {
     return import_opened_row(db, next, r)
   }
@@ -1393,14 +1937,61 @@ fn import_other_row(
         }
         None => ()
       }
+    }
+    // (a call's account and the account a runtime session ran on, as this station names it: store/handover.ts)
+    let mut rebound_cleared = false
+    if table == "usage" || table == "runtime_sessions" {
       match row_str_opt(r, "profile") {
-        Some(p) => match next.profiles.get(p) { Some(mp) => copy.set("profile", base_codec::json_str(mp)), None => () }
+        Some(p) => {
+          if table == "runtime_sessions" && next.console_rebound.contains(p) {
+            let src_rt = row_str(r, "runtime", "")
+            if src_rt != "" {
+              match next.console_runtime_profiles.get(src_rt) {
+                Some(mp) => copy.set("profile", base_codec::json_str(mp))
+                None => {
+                  copy.set("profile", base_codec::json_null())
+                  rebound_cleared = true
+                }
+              }
+            } else {
+              match next.profiles.get(p) {
+                Some(mp) => copy.set("profile", base_codec::json_str(mp))
+                None => ()
+              }
+            }
+          } else {
+            match next.profiles.get(p) {
+              Some(mp) => copy.set("profile", base_codec::json_str(mp))
+              None => ()
+            }
+          }
+        }
         None => ()
       }
     }
+    let runtime = if table == "runtime_sessions" { station_conv::run_runtime(db, sql_db::row_val(copy, "session_key"), row_str(r, "runtime", ""))? } else { "" }
+    if runtime != "" { copy.set("runtime", base_codec::json_str(runtime)) }
     let chg = match insert_row_tolerant(db, table, copy, or_ignore=true) { Ok(c) => c, Err(e) => return Err(e) }
+    // (one already here takes the account it is handed with, one handed with none keeping its own;
+    // an explicit console_rebound clear overwrites stale profile with NULL; and one that came in before with none, as
+    // `run_came_in` left it, was opened here no more than it was then)
+    if chg == 0 && table == "runtime_sessions" {
+      if rebound_cleared {
+        let _ = db.run(
+          "UPDATE runtime_sessions SET profile = NULL WHERE session_key = ?1 AND id = ?2",
+          [sql_db::row_val(copy, "session_key"), sql_db::row_val(copy, "id")],
+        )?
+      } else {
+        let _ = db.run(
+          "UPDATE runtime_sessions SET profile = COALESCE(?1, profile) WHERE session_key = ?2 AND id = ?3" +
+          (if station_conv::keeps_own_store(runtime) { " AND profile IS NOT NULL" } else { "" }),
+          [sql_db::row_val(copy, "profile"), sql_db::row_val(copy, "session_key"), sql_db::row_val(copy, "id")],
+        )?
+      }
+    }
     if chg > 0 {
       if table == "runtime_sessions" {
+        station_conv::run_came_in(db, sql_db::row_val(copy, "session_key"), sql_db::row_val(copy, "id"), runtime)?
         next.added_rows.push((table, [("session_key", sql_db::row_val(copy, "session_key")), ("id", sql_db::row_val(copy, "id"))]))
       } else if table == "pins" {
         next.added_rows.push((table, [("viewer", sql_db::row_val(copy, "viewer")), ("session", sql_db::row_val(copy, "session"))]))
@@ -1444,6 +2035,31 @@ pub fn import_rows_in_tx(
   Ok((imported, next))
 }
 
+/// Every row of the chats put in has come: the run each is in is kept where no record of it came (`run_unrecorded`). One it
+/// was in here before it left, no record of it here, was opened here, on the account it had here; any other came from there.
+pub fn import_runs_unrecorded(db : sql_db::Db, state : HandoverImportState) -> Result[HandoverImportState, sql_db::SqlError] {
+  let next = state.clone()
+  for b in next.session_befores {
+    let (k, before) = b
+    let key = base_codec::json_str(k)
+    let run = match db.first("SELECT COALESCE(original_runtime, runtime) AS runtime, runtime_session_id AS id FROM sessions WHERE key = ?1", [key])? { Some(r) => r; None => continue }
+    let id = sql_db::row_val(run, "id")
+    let account = match before {
+      Some(was) if row_str(was, "runtime_session_id", "") == row_str(run, "id", "") && row_str(was, "runtime", "") == row_str(run, "runtime", "") => sql_db::row_val(was, "profile")
+      _ => base_codec::json_null()
+    }
+    let row = [("session_key", key), ("id", id)]
+    let mut came_now = false
+    for a in next.added_rows { if a.0 == "runtime_sessions" && base_codec::json_stringify(base_codec::json_obj(a.1)) == base_codec::json_stringify(base_codec::json_obj(row)) { came_now = true } }
+    if station_conv::run_unrecorded(db, key, account)? {
+      next.added_rows.push(("runtime_sessions", row))
+    } else if !(account is Null) && station_conv::keeps_own_store(row_str(run, "runtime", "")) && came_now {
+      let _ = db.run("UPDATE runtime_sessions SET profile = ?3 WHERE session_key = ?1 AND id = ?2 AND profile IS NULL", [key, id, account])?
+    }
+  }
+  Ok(next)
+}
+
 /// Transactional wrapper around `import_rows_in_tx`: runs inside a write transaction and returns
 /// `(imported, next_state)` ONLY if the transaction commits, preventing state pollution on rollback.
 pub fn import_rows_tx(
@@ -1452,6 +2068,9 @@ pub fn import_rows_tx(
   table : String,
   rows : Array[Map[String, base_codec::Json]],
 ) -> Result[(Int, HandoverImportState), sql_db::SqlError] {
+  if table == "turns" || table == "deliveries" || table == "letter_deliveries" {
+    let _ = ensure_held_columns(db)
+  }
   with_write_tx(db, "st_import_rows", fn(t : sql_db::Db) -> Result[(Int, HandoverImportState), sql_db::SqlError] {
     import_rows_in_tx(t, state, table, rows)
   })
@@ -1506,7 +2125,28 @@ fn replace_row_tolerant(
     q_sb.write_string("?")
   }
   match db.run("INSERT OR REPLACE INTO " + table + " (" + col_sb.to_string() + ") VALUES (" + q_sb.to_string() + ")", args) {
-    Ok(_) => Ok(())
+    Ok(_) => {
+      if table == "entries" {
+        match db.has_schema("table", "search_sidecar_epoch") {
+          Ok(true) => match db.run("UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1", []) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+          Ok(false) => ()
+          Err(e) => return Err(e)
+        }
+      } else if table == "jobs" {
+        match db.has_schema("table", "search_jobs_sidecar_epoch") {
+          Ok(true) => match db.run("UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1", []) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+          Ok(false) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      Ok(())
+    }
     Err(e) => Err(e)
   }
 }
@@ -1543,14 +2183,15 @@ fn restore_thread_if_untouched(
   if !untouched {
     return Ok(())
   }
-  match db.run(
-    "UPDATE threads SET project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
+  match db.run_projects_live_thread(
+    "UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
     [
       opt_str_to_json(row_str_opt(old_row, "project")),
       sql_db::int64_to_json(row_i64(old_row, "project_locked", 0.to_int64())),
       opt_str_to_json(row_str_opt(old_row, "tags")),
       sql_db::int64_to_json(tid),
     ],
+    tid,
   ) {
     Ok(_) => Ok(())
     Err(e) => Err(e)
@@ -1573,13 +2214,21 @@ pub fn drop_import_in_tx(
     let (tid, n_val) = state.added_letters[i]
     let _ = db.run("DELETE FROM letters WHERE thread = ?1 AND n = ?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n_val)])?
   }
+  let has_turn_sync_seq = db.has_schema("table", "turn_sync_seq")?
   for i in 0..<state.added_rows.length() {
     let (tbl, kvs) = state.added_rows[i]
     let _ = delete_row_by_pk(db, tbl, kvs)?
+    if tbl == "turns" && has_turn_sync_seq {
+      for kv in kvs {
+        if kv.0 == "id" {
+          let _ = db.run("DELETE FROM turn_sync_seq WHERE turn_id = ?1", [kv.1])?
+        }
+      }
+    }
   }
   for i in 0..<state.added_members.length() {
     let (tid, sess) = state.added_members[i]
-    let _ = db.run("DELETE FROM thread_sessions WHERE thread = ?1 AND session = ?2", [sql_db::int64_to_json(tid), base_codec::json_str(sess)])?
+    let _ = db.run_projects_live_thread("DELETE FROM thread_sessions WHERE thread = ?1 AND session = ?2", [sql_db::int64_to_json(tid), base_codec::json_str(sess)], tid)?
   }
   for i in 0..<state.before_rows.length() {
     let (tbl, old_row) = state.before_rows[i]
@@ -1594,17 +2243,17 @@ pub fn drop_import_in_tx(
       let (sess, before_opt) = state.session_befores[i]
       match before_opt {
         Some(old_sess) => {
-          let _ = update_row_tolerant(db, "sessions", "key", base_codec::json_str(sess), old_sess)?
+          let _ = update_row_tolerant(db, "sessions", ["key"], old_sess)?
         }
         None => {
-          let _ = delete_session_in_tx(db, sess)?
+          let _ = delete_session_in_tx(db, sess, rollback=true)?
         }
       }
     }
   } else {
     for i in 0..<state.added_sessions.length() {
       let sess = state.added_sessions[i]
-      let _ = delete_session_in_tx(db, sess)?
+      let _ = delete_session_in_tx(db, sess, rollback=true)?
     }
   }
   for i in 0..<state.threads.length() {
@@ -1618,7 +2267,10 @@ pub fn drop_import_in_tx(
       Err(e) => return Err(e)
     }
     if !has_mem {
-      let _ = db.run("DELETE FROM threads WHERE id = ?1", [sql_db::int64_to_json(tm.local_id)])?
+      if has_turn_sync_seq {
+        let _ = db.run("DELETE FROM turn_sync_seq WHERE thread_id = ?1", [sql_db::int64_to_json(tm.local_id)])?
+      }
+      let _ = db.run_projects_live_thread("DELETE FROM threads WHERE id = ?1", [sql_db::int64_to_json(tm.local_id)], tm.local_id)?
     }
   }
   Ok(())

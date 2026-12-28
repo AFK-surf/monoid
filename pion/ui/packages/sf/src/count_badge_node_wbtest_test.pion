@@ -4,7 +4,7 @@ import "ui"
 import "utf16"
 import "view"
 
-// The library's count (count_badge_node.mbt): a mark 16 high whatever the system's size of words, its figures held in
+// The library's count (count_badge_node.mbt): a mark 12 high whatever the system's size of words, its figures held in
 // it, a dot 8 across with no count, `max+` past its most; a count in a line growing with its words.
 
 ///|
@@ -24,7 +24,7 @@ fn count_case(make : (view::View, Array[view::View]) -> Unit, scale? : Double) -
 }
 
 ///|
-test "a count's mark: 16 high and round at any size of words, its figures in it, 99+ past 99, a dot 8 across with no count" {
+test "a count's mark: 12 high and round at any size of words, its figures in it, 99+ past 99, a dot 8 across with no count" {
   for scale in [1.0, 1.3] {
     let (t, nodes) = count_case(scale=scale, fn(r, nodes) {
       nodes.push(count_badge_node(r, count=fn() { 3 }, loc="src/controls/count_badge_node_wbtest.mbt:22:18-22:55@ui"))
@@ -36,8 +36,8 @@ test "a count's mark: 16 high and round at any size of words, its figures in it,
     let (_, _, w3, h3) = nodes[0].placed_window_now()
     let (_, _, wmax, hmax) = nodes[1].placed_window_now()
     let (_, _, wd, hd) = nodes[2].placed_window_now()
-    if !((w3, h3, hmax, wd, hd) == (16.0, 16.0, 16.0, 8.0, 8.0)) { panic("assert_eq failed at count_badge_node_wbtest.mbt:31: " + at) }
-    if !(wmax > 16.0) { panic("assertion failed at count_badge_node_wbtest.mbt:32: \{at}: \{dmath::format_double_shortest(wmax)}") }
+    if !((w3, h3, hmax, wd, hd) == (12.0, 12.0, 12.0, 8.0, 8.0)) { panic("assert_eq failed at count_badge_node_wbtest.mbt:31: " + at) }
+    if !(wmax > 12.0) { panic("assertion failed at count_badge_node_wbtest.mbt:32: \{at}: \{dmath::format_double_shortest(wmax)}") }
     let said = collections::arr_map(t.words(), fn(w) { w.0 })
     if !(said.contains("3") && said.contains("99+")) { panic("assertion failed at count_badge_node_wbtest.mbt:34: \{at}: \{repr_array(collections::arr_map(said, fn(x) { utf16::debug_quote(x) }))}") }
   }
@@ -58,4 +58,29 @@ test "a count in a line: as tall as its words, taller as the system's words are 
 ///|
 test "count_words: the count as it is, past max said max+" {
   if !((count_words(5), count_words(99, max=99), count_words(100, max=99), count_words(1000)) == ("5", "99", "99+", "1000")) { panic("assert_eq failed at count_badge_node_wbtest.mbt:52") }
+}
+
+///|
+test "a count's amber and blue marks: 12 high, a dot 8 across, their figures at 4.5:1 and more in either theme" {
+  let (t, nodes) = count_case(fn(r, nodes) {
+    nodes.push(count_badge_node(r, count=fn() { 4 }, tone=.CountWarn, loc="src/controls/count_badge_node_wbtest_test.pion@ui"))
+    nodes.push(count_badge_node(r, count=fn() { 120 }, max=99, tone=.CountBlue, loc="src/controls/count_badge_node_wbtest_test.pion@ui"))
+    nodes.push(count_badge_node(r, tone=.CountWarn, loc="src/controls/count_badge_node_wbtest_test.pion@ui"))
+    nodes.push(count_badge_node(r, tone=.CountBlue, loc="src/controls/count_badge_node_wbtest_test.pion@ui"))
+    nodes.push(count_badge_node(r, count=fn() { 2 }, look=.Inline, tone=.CountWarn, loc="src/controls/count_badge_node_wbtest_test.pion@ui"))
+    nodes.push(count_badge_node(r, count=fn() { 3 }, look=.Inline, tone=.CountBlue, loc="src/controls/count_badge_node_wbtest_test.pion@ui"))
+  })
+  if !(t.fixed_outgrown() == []) { panic("outgrown") }
+  let (_, _, w4, h4) = nodes[0].placed_window_now()
+  let (_, _, _, hmax) = nodes[1].placed_window_now()
+  let (_, _, wd, hd) = nodes[2].placed_window_now()
+  let (_, _, wb, hb) = nodes[3].placed_window_now()
+  if !((w4, h4, hmax, wd, hd, wb, hb) == (12.0, 12.0, 12.0, 8.0, 8.0, 8.0, 8.0)) { panic("sizes") }
+  let said = collections::arr_map(t.words(), fn(w) { w.0 })
+  if !(said.contains("4") && said.contains("99+") && said.contains("2") && said.contains("3")) { panic("words") }
+  for th in [ui::Theme::light(), ui::Theme::dark(), ui::Theme::ios_light(), ui::Theme::ios_dark()] {
+    let warn = ui::contrast_ratio(th.color(.Warn), th.color(.Exact(0x2B1D00FFL)))
+    let blue = ui::contrast_ratio(th.color(count_blue_deep), 0xFFFFFFFFL)
+    if warn < 4.5 || blue < 4.5 { panic("contrast: warn \{dmath::format_double_shortest(warn)} blue \{dmath::format_double_shortest(blue)}") }
+  }
 }

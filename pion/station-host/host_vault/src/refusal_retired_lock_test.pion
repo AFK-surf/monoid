@@ -1,0 +1,8 @@
+test "parity(vault-personal-lock): a member whose own lock is retired is told so with the way on, only outside security mode" {
+  for text in ["lock is retired", "this personal lock has been retired"] {
+    let own = key_of(vault_refusal_code("vault_invalid", text, personal=true))
+    debug_assert(own == "station.refused.vault.personalLockRetired", text + " -> " + own)
+    let secure = key_of(vault_refusal_code("vault_invalid", text))
+    debug_assert(secure == "", text + " in security mode -> " + secure)
+  }
+}

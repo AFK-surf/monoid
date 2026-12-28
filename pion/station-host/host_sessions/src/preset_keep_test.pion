@@ -1,0 +1,174 @@
+// What a preset gives a chat, as its agent gets it (preset_keep.pion): the instruction files and skills of its folders
+// however the chat is opened, the accounts it keeps to, the one station it opens on, and where its folders are.
+
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn pk_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic("json " + text) }
+}
+
+/// A folder with instructions and a skill for each runtime.
+fn pk_folder(dir : String) -> String {
+  let at = dir + "/proj"
+  ds_write(at + "/AGENTS.md", "Run the linter before you push.\n")
+  ds_write(at + "/.claude/skills/deploy/SKILL.md", "deploy steps")
+  ds_write(at + "/.agents/skills/triage/SKILL.md", "triage steps")
+  at
+}
+
+fn pk_newest_workspace(db : sql_db::Db) -> String {
+  match db.first("SELECT workspace FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+    Ok(Some(r)) => text_column(r, "workspace")
+    _ => panic("no session")
+  }
+}
+
+/// The agent of the chat in `workspace` is told the folder's instructions, and finds its skills in its own directory.
+fn pk_told(workspace : String, how : String) -> Unit {
+  let told = match station_sys::read_file_strict(workspace + "/.stillfail-preset.json") { Ok(b) => preset_copy_instructions(b.to_string()); Err(_) => panic(how + ": no preset kept") }
+  ds_must(told.contains("Run the linter before you push."), how + ": the folder's AGENTS.md is told: " + told)
+  ds_must(told.contains("linked into your workspace") && told.contains("deploy, triage"), how + ": its skills are named: " + told)
+  for at in [".claude/skills/deploy", ".agents/skills/deploy", ".claude/skills/triage", ".agents/skills/triage"] {
+    ds_must(station_sys::read_file_strict(workspace + "/" + at + "/SKILL.md").is_ok(), how + ": " + at + " is linked")
+  }
+}
+
+fn pk_preset(path : String) -> String {
+  "{\"id\":\"p-1\",\"name\":\"Repo work\",\"dirs\":[{\"path\":\"" + path + "\"}],\"instructions\":\"\"}"
+}
+
+fn pk_add(w : World, dir : String, text : String) -> Unit {
+  let at = match presets_at(w, dir, Some("ws1")) { Ok(a) => a; Err(e) => panic("presets_at: " + e) }
+  match presets_add(at, pk_json(text), "lin@example.com", "", clock_now_ms(w), dir) { Ok(_) => (); Err(e) => panic("presets_add: " + e) }
+}
+
+test "a preset's folders: their AGENTS.md is told and their skills linked, opened in the app, by an agent here or from another station" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("preset-keep")
+  let folder = pk_folder(dir)
+  let db = ccpp_setup(dir, ccpp_two_claude_cfg())
+  let owner = wt_test_owner(dir)
+
+  let rep = open_local(w, db, owner, "{\"runtime\":\"claude\",\"model\":\"claude-opus-5-6\",\"presetCopy\":" + pk_preset(folder) + "}", "lin@example.com", Some("ws1"))
+  ds_must(rep.status == 200, "POST /sessions: " + rep.body)
+  pk_told(pk_newest_workspace(db), "POST /sessions")
+
+  pk_add(w, dir, pk_preset(folder))
+  match create_chat(w, db, dir, "parent", ccpp_args("here", [("preset", base_codec::json_str("Repo work"))]), owner=Some(owner)) {
+    Ok(_) => pk_told(pk_newest_workspace(db), "chat_create here")
+    Err(e) => panic("chat_create: " + e.message)
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+
+  let harness = DsHarness::open("preset-keep-peer")
+  let there = pk_folder(harness.b.data)
+  ds_write(harness.b.data + "/config.json", ccpp_two_claude_cfg())
+  let ask = pk_json("{\"method\":\"session.create.preset\",\"session\":\"p1\",\"key\":\"k1\",\"runtime\":\"claude\",\"choose\":true,\"createdBy\":\"lin@example.com\",\"presetCopy\":" + pk_preset(there) + "}")
+  match peer_create(w, harness.b.remoting, ccpp_cloud("ws1", "station-b"), "ws1", "station-a", ask, owner=Some(wt_test_owner(harness.b.data))) {
+    Ok(_) => pk_told(pk_newest_workspace(harness.b.db), "from another station")
+    Err(e) => panic("peer_create: " + e.message)
+  }
+  harness.close()
+}
+
+test "a preset's accounts: chat_create picks among them alone and the chat keeps to them, here and from another station" (w : World) {
+  station_sys::set_world(w)
+  let acct = fn(id : String) -> String { "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}" }
+  let cfg = "{\"profiles\":[" + acct("other") + "," + acct("spent") + "," + acct("free") + "]}"
+  let model = "{\"runtime\":\"claude\",\"model\":\"claude-opus-5-6\",\"profiles\":[\"spent\",\"free\"]}"
+  let preset = "{\"id\":\"p-2\",\"name\":\"Pool work\",\"dirs\":[],\"instructions\":\"\",\"model\":" + model + "}"
+  let now = clock_now_ms(w)
+  let opus = "[\"claude-opus-5-6\"]"
+  let seed = fn(db : sql_db::Db) -> Unit {
+    fo_set_status(db, "other", ccpp_check_ok(now, opus, "sub-o"), ccpp_quota_ok(now, 0, 0))
+    fo_set_status(db, "spent", ccpp_check_ok(now, opus, "sub-s"), ccpp_quota_ok(now, 100, 100))
+    fo_set_status(db, "free", ccpp_check_ok(now, opus, "sub-f"), ccpp_quota_ok(now, 50, 50))
+  }
+  let kept = fn(db : sql_db::Db, how : String) -> Unit {
+    match db.first("SELECT profile, profiles, profile_pinned FROM sessions ORDER BY rowid DESC LIMIT 1", []) {
+      Ok(Some(r)) => {
+        ds_must(text_column(r, "profile") == "free", how + ": runs on " + text_column(r, "profile"))
+        ds_must(text_column(r, "profiles") == "[\"spent\",\"free\"]", how + ": keeps to " + text_column(r, "profiles"))
+        ds_must(int_column(r, "profile_pinned") == 0L, how + ": free to move among them")
+      }
+      _ => panic("no session")
+    }
+  }
+  let dir = fo_temp("preset-pool")
+  let db = ccpp_setup(dir, cfg)
+  seed(db)
+  pk_add(w, dir, preset)
+  match create_chat(w, db, dir, "parent", ccpp_args("pool", [("preset", base_codec::json_str("Pool work"))]), owner=Some(wt_test_owner(dir))) {
+    Ok(_) => kept(db, "here")
+    Err(e) => panic("chat_create: " + e.message)
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+
+  let harness = DsHarness::open("preset-pool-peer")
+  ds_write(harness.b.data + "/config.json", cfg)
+  seed(harness.b.db)
+  let ask = pk_json("{\"method\":\"session.create.preset\",\"session\":\"p1\",\"key\":\"k2\",\"runtime\":\"claude\",\"createdBy\":\"lin@example.com\",\"presetCopy\":" + preset + "}")
+  match peer_create(w, harness.b.remoting, ccpp_cloud("ws1", "station-b"), "ws1", "station-a", ask, owner=Some(wt_test_owner(harness.b.data))) {
+    Ok(_) => kept(harness.b.db, "from another station")
+    Err(e) => panic("peer_create: " + e.message)
+  }
+  harness.close()
+}
+
+test "a preset bound to one station: chat_create asks that station, says where its folders are, and is refused elsewhere" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("preset-bound")
+  let db = ccpp_setup(dir, ccpp_two_claude_cfg())
+  let preset = pk_json("{\"id\":\"p-3\",\"name\":\"Far work\",\"stations\":[\"ws1/st-far\"],\"dirs\":[{\"path\":\"/srv/here\",\"station\":\"ws1/st1\"},{\"path\":\"/srv/far\",\"station\":\"ws1/st-far\"},{\"path\":\"/srv/third\",\"station\":\"ws1/st-third\"}],\"instructions\":\"\"}")
+  let find = fn(name : String) -> Option[base_codec::Json] { if name == "Far work" { Some(preset) } else { None } }
+  let args = with_preset_station(ccpp_args("far", [("preset", base_codec::json_str("Far work"))]), find)
+  let done : Channel[host_http::Headed] = Channel::new(1)
+  let call = StationTool::{ stop: host_runtime::CancelToken::new(), data: dir, assets: "", name: "chat_create", session: "parent", workspace: Some("ws1"), args: "{}", id: "2", done: host_http::Pending::headed(done), box: None, plane: None, upkeep: None, xshare: None }
+  let asked : Array[(String, base_codec::Json)] = []
+  match create_peer_chat_with(
+    call, ccpp_cloud("ws1", "st1"), "ws1", args,
+    fn(named : String) -> Result[String, String] { Ok(named) },
+    find,
+    fn(station : String, body : base_codec::Json) -> Result[base_codec::Json, String] { asked.push((station, body)); Ok(pk_json("{\"session\":\"far-1\",\"link\":\"https://still.fail/c/far-1\",\"said\":false}")) },
+    fn(_t : PeerChatTarget, _f : base_codec::Json, _d : String) -> Result[Unit, String] { Ok(()) },
+    clock_now_ms(w),
+  ) { Ok(_) => (); Err(e) => panic("chat_create there: " + e) }
+  ds_must(asked.length() == 1 && asked[0].0 == "st-far", "the station it is bound to is asked")
+  let at = fn(path : String) -> String {
+    for d in values(prop(prop(asked[0].1, "presetCopy"), "dirs")) { if field(d, "path") == path { return field(d, "elsewhere") } }
+    panic("no folder " + path)
+  }
+  ds_must(at("/srv/far") == "", "its own folder is there, not elsewhere: " + at("/srv/far"))
+  ds_must(at("/srv/here") != "" && at("/srv/third") != "" && at("/srv/here") != at("/srv/third"), "the others are said to be on their stations")
+
+  // (the same preset opened here is refused, and makes no chat)
+  pk_add(w, dir, base_codec::json_stringify(preset))
+  match create_chat(w, db, dir, "parent", ccpp_args("here", [("preset", base_codec::json_str("Far work"))]), owner=Some(wt_test_owner(dir))) {
+    Ok(s) => panic("opened here: " + s)
+    Err(e) => ds_must(e.message.contains("the preset Far work opens its chats only on station st-far: name one of them as station"), e.message)
+  }
+  ds_must(!ccpp_has_opened(db, "here"), "no chat was made")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "two folders with a skill of one name: the second's is under its folder's name, its path ending in a slash or not" (w : World) {
+  station_sys::set_world(w)
+  for tail in ["", "/"] {
+    let dir = fo_temp("preset-names")
+    for at in ["one", "two"] { ds_write(dir + "/" + at + "/.claude/skills/deploy/SKILL.md", at) }
+    let workspace = dir + "/chat"
+    ds_must(station_sys::mkdir_p(workspace), "workspace")
+    ds_must(preset_keep(workspace, pk_json("{\"id\":\"p-1\",\"name\":\"Two\",\"dirs\":[{\"path\":\"" + dir + "/one" + tail + "\"},{\"path\":\"" + dir + "/two" + tail + "\"}]}")), "kept")
+    for of in [("deploy", "one"), ("two-deploy", "two")] {
+      let said = match station_sys::read_file_strict(workspace + "/.claude/skills/" + of.0 + "/SKILL.md") { Ok(b) => b.to_string(); Err(_) => "" }
+      ds_must(said == of.1, of.0 + " with '" + tail + "': " + said)
+    }
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}

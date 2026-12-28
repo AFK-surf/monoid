@@ -2,7 +2,7 @@ import "sfapp"
 import "sfreplay"
 import "ui"
 
-// 31-places (e2e/traces/places.trace): the bottom bar's places: 文件 tapped (its page in place of the chats', the ball
+// 31-places (e2e/traces/places.trace): the bottom bar's places: Profile tapped (its page in place of the chats', the ball
 // going to it); the bar's last slot pressed, its glass grown into the menu of the places past the first three, 用量
 // picked there (用量's page, the last slot standing for it); the menu again and 已归档 picked; the chats tapped on the
 // bar.
@@ -12,10 +12,10 @@ test "31-places" {
   sfreplay::orders(fn(seed) {
     let f = sfreplay::Flow::start(sfreplay::trace("places"), seed=seed, loc="src/sfreplay/flows/places_test.mbt:9:13-9:68@stillfail")
     f.see("端到端测试", loc="src/sfreplay/flows/places_test.mbt:10:5-10:19@stillfail")
-    f.tap("icon:folder", loc="src/sfreplay/flows/places_test.mbt:11:5-11:25@stillfail")
-    // 文件's page in from the side the ball goes to; the ball there
+    f.tap("icon:quota", loc="src/sfreplay/flows/places_test.mbt:11:5-11:25@stillfail")
+    // Profile's page in from the side the ball goes to; the ball there
     f.run_for(ui::move_most_ms)
-    f.see("=文件", loc="src/sfreplay/flows/places_test.mbt:14:5-14:17@stillfail")
+    f.see("=Profile", loc="src/sfreplay/flows/places_test.mbt:14:5-14:17@stillfail")
     f.gone("端到端测试", loc="src/sfreplay/flows/places_test.mbt:15:5-15:20@stillfail")
     f.tap("icon:chats", loc="src/sfreplay/flows/places_test.mbt:16:5-16:24@stillfail")
     f.run_for(ui::move_most_ms)

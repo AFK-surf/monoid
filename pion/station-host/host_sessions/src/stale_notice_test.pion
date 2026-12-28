@@ -1,0 +1,23 @@
+// A failure notice's 取消重试 and 重试 (hub.ts `cancelRetry`, `retryFailed`): only the notice the last turn is about.
+import "station_sys"
+
+test "stale notice: neither cancels a retry nor starts a turn; the last turn's own cancels it" (w : World) {
+  station_sys::set_world(w)
+  bpr_run(w, "stale-notice", ["s1"], fn(s, engine, db, owner, told) {
+    br_hold_message(w, engine, db, owner)
+    let seq = int_column(ma_row(db, "SELECT about_n FROM turns WHERE id='t-s1'"), "about_n")
+    let at = fn(n : Int64) -> String { "{\"thread\":1,\"seq\":" + n.to_string() + "}" }
+    let waits = borrow_retry_delay_ms(owner, 0L)
+    debug_assert(waits >= 0L, "it is tried again by itself")
+    debug_assert(cancel_retry(w, db, owner, "s1", at(seq + 1L)).is_ok())
+    debug_assert(borrow_retry_delay_ms(owner, 0L) == waits, "a stale notice cancels nothing")
+    match retry_failed(w, s, engine, db, owner, "s1", at(seq + 1L)) {
+      Err((code,_)) => debug_assert(code == 409)
+      Ok(_) => debug_assert(false, "a stale notice was retried")
+    }
+    debug_assert(retry_failed(w, s, engine, db, owner, "s1", at(0L)) is Err(_))
+    debug_assert(bpr_launched(told).length() == 0, "and starts nothing")
+    debug_assert(cancel_retry(w, db, owner, "s1", at(seq)).is_ok())
+    debug_assert(borrow_retry_delay_ms(owner, 0L) == -1L, "its own cancels it")
+  })
+}

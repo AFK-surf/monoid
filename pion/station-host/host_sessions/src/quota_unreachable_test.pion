@@ -1,0 +1,22 @@
+import "base_codec"
+import "station_ops"
+
+fn qu_must(ok : Bool, what : String) -> Unit { if !ok { panic(what) } }
+
+test "an allowance says `unreachable` only where its provider was not reached" {
+  let words = aqt_words(station_ops::Lang::En)
+  let now = 1800000000000L
+  let over = fn(answer : Result[(Int, String), String]) -> base_codec::Json {
+    check_openrouter_quota_core(now, "k", "http://127.0.0.1:1", words, fn(_m : String, _u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] { answer })
+  }
+  let lost = over(Err("connect: refused"))
+  qu_must(prop(lost, "unreachable") is Bool(true) && prop(lost, "unanswered") is Bool(true), "not reached: " + base_codec::json_stringify(lost))
+  for st in [401, 403, 404, 429, 500, 503] {
+    let said = over(Ok((st, "{}")))
+    qu_must(!(prop(said, "unreachable") is Bool(true)), "answered " + st.to_string() + ": " + base_codec::json_stringify(said))
+  }
+  qu_must(prop(codex_failed_said("failed to fetch codex rate limits: error sending request", words, now), "unreachable") is Bool(true), "Codex, not reached")
+  qu_must(!(prop(codex_failed_said("failed to fetch codex rate limits: 503 Service Unavailable", words, now), "unreachable") is Bool(true)), "Codex, answered")
+  // (kept with the allowance, unlike the marks only the station reads)
+  qu_must(prop(strip_quota_internal(lost), "unreachable") is Bool(true) && !(prop(strip_quota_internal(lost), "unanswered") is Bool(true)), "kept")
+}

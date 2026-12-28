@@ -66,12 +66,12 @@ test "usage cost split separates real API, subscription, and other with exact id
   let empty_me = base_codec::json_obj([])
   // Pure API
   let api_src = UsageSource::{ address: "ws/st", name: "studio", online: true, value: UsageRead::Said(uct_station([uct_row("2026-10-02", "lin@example.com", 7, "api1", "claude-opus-5-5", 3, 12.5)])) }
-  let pure_api = usage_view([api_src], 7, now, 480, empty_me, [], accounts=accounts)
+  let pure_api = uv_said(usage_view([api_src], 7, now, 480, empty_me, [], accounts=accounts))
   let cs_api = cj_at(pure_api, "costSplit")
   uct_must(cj_num(cj_at(cs_api, "api"), "cost") == Some(12.5), "pure api cost")
   uct_must(cj_string(cj_at(cs_api, "api"), "costText") == Some("$12.50"), "pure api costText")
   uct_must(cj_num(cj_at(cs_api, "subscription"), "cost") == Some(0.0), "pure api sub=0")
-  uct_must(base_codec::json_get(cs_api, "other").is_none(), "pure api other omitted")
+  uct_must(cj_at(cs_api, "other") is Null, "pure api other omitted")
 
   // Mixed
   let mixed_rows = [
@@ -83,7 +83,7 @@ test "usage cost split separates real API, subscription, and other with exact id
     uct_row("2026-10-01", "ana@example.com", 7, "gone-id", "gpt-6", 2, 6.0),
   ]
   let mixed_src = UsageSource::{ address: "ws/st", name: "studio", online: true, value: UsageRead::Said(uct_station(mixed_rows)) }
-  let mixed = usage_view([mixed_src], 7, now, 480, empty_me, [], accounts=accounts)
+  let mixed = uv_said(usage_view([mixed_src], 7, now, 480, empty_me, [], accounts=accounts))
   let cs_mix = cj_at(mixed, "costSplit")
   let api_c = cj_num(cj_at(cs_mix, "api"), "cost").unwrap_or(-1.0)
   let sub_c = cj_num(cj_at(cs_mix, "subscription"), "cost").unwrap_or(-1.0)
@@ -156,7 +156,7 @@ test "usage billing kimi-code/opencode-go keys, row.billing override, 6 copy com
   let empty_me = base_codec::json_obj([])
   let mk_view = fn(rs : Array[base_codec::Json]) -> base_codec::Json {
     let s = UsageSource::{ address: "ws/st", name: "studio", online: true, value: UsageRead::Said(uct_station(rs)) }
-    usage_view([s], 7, now, 480, empty_me, [], accounts=accs)
+    uv_said(usage_view([s], 7, now, 480, empty_me, [], accounts=accs))
   }
 
   // row.billing override
@@ -240,7 +240,7 @@ test "usage billing kimi-code/opencode-go keys, row.billing override, 6 copy com
   let mv2 = mk_view([r_sub, r_api])
   let mp1 = cj_arr(cj_arr(mv1, "lists")[2], "items")[0]
   let mp2 = cj_arr(cj_arr(mv2, "lists")[2], "items")[0]
-  uct_must(base_codec::json_get(mp1, "billing").is_none() && base_codec::json_get(mp2, "billing").is_none(), "mixed account omits UI billing regardless of order")
+  uct_must(cj_at(mp1, "billing") is Null && cj_at(mp2, "billing") is Null, "mixed account omits UI billing regardless of order")
   let s_m1 = UsageSource::{ address: "ws/st", name: "studio", online: true, value: UsageRead::Said(uct_station([r_api, r_sub])) }
   let s_m2 = UsageSource::{ address: "ws/st", name: "studio", online: true, value: UsageRead::Said(uct_station([r_sub, r_api])) }
   let mc1 = cj_string(usage_csv([s_m1], "ws1", 7, now, 480, empty_me, [], accounts=accs), "csv").unwrap_or("")

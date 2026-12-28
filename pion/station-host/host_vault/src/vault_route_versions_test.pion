@@ -1,0 +1,251 @@
+// What a vault's routes keep, answer and tell as its versions come (station/test/vault.test.ts, "routes: …"): the
+// lock's alice (owner), bob and carol, each with a device of theirs.
+
+import "base_codec"
+import "crypto"
+import "form"
+import "lock"
+import "station_vault"
+
+fn vrv_must(ok : Bool, why : String) -> Unit { if !ok { panic("vault_route_versions_test: " + why) } }
+
+struct VrvStation {
+  st : lock::LockState
+  store : station_vault::VaultStore
+  told : Array[station_vault::VaultRouteEvent]
+  ctx : station_vault::VaultRouteCtx
+  devs : Map[String, String]
+  seeds : Map[String, Bytes]
+}
+
+let VRV_WS : String = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+let VRV_ID : String = "v_01HZZZZZZZZZZZZZZZZZZZZZ01"
+let VRV_ITEM : String = "i_01HZZZZZZZZZZZZZZZZZZZZZ01"
+
+fn vrv_station() -> VrvStation {
+  let devs : Map[String, String] = Map::new()
+  let seeds : Map[String, Bytes] = Map::new()
+  let (st, _, alice_dev, _) = test_make_signed_genesis(VRV_WS, "alice", "alice@example.com", p_rep("11", 32), test_seed32(71))
+  devs.set("alice", alice_dev)
+  seeds.set("alice", test_seed32(71))
+  for m in [("bob", 72), ("carol", 73)] {
+    let seed = test_seed32(m.1)
+    let dev = match crypto::ed25519_public_key(seed) { Ok(k) => base_codec::hex_encode(k); Err(_) => panic("a device's key") }
+    p_add_member_device(st, m.0, m.0 + "@example.com", "member", dev, "ed25519:" + dev)
+    devs.set(m.0, dev)
+    seeds.set(m.0, seed)
+  }
+  let (_, store) = p_db()
+  let told : Array[station_vault::VaultRouteEvent] = []
+  let ctx = p_ctx(store, fn(w : String) -> Option[lock::LockState] { if w == VRV_WS { Some(st) } else { None } }, on_event=Some(fn(e : station_vault::VaultRouteEvent) -> Unit { told.push(e) }))
+  VrvStation::{ st, store, told, ctx, devs, seeds }
+}
+
+fn VrvStation::who(self : VrvStation, sub : String) -> station_vault::VaultViewer {
+  p_viewer(VRV_WS, sub, if sub == "alice" { "owner" } else { "member" }, self.devs.get(sub).unwrap_or(""))
+}
+
+fn VrvStation::seed(self : VrvStation, sub : String) -> Bytes {
+  match self.seeds.get(sub) { Some(s) => s; None => panic("no " + sub) }
+}
+
+fn VrvStation::cert(self : VrvStation, sub : String, at : Double, box_key : Int = 81) -> form::Json {
+  p_make_box_cert(VRV_WS, self.devs.get(sub).unwrap_or(""), p_box_pub(box_key), at, self.seed(sub))
+}
+
+fn VrvStation::vault(self : VrvStation, seq : Double, epoch : Double, members : Array[String], by : String = "alice", id : String = VRV_ID, keys : Array[form::Json] = [], deleted : Bool = false) -> form::Json {
+  let ms : Array[form::Json] = []
+  for m in members { ms.push(form::Json::Str(m)) }
+  let ks : Array[form::Json] = []
+  for c in keys { ks.push(form::Json::Obj([("cert", c), ("wrapped", form::Json::Str("AAAA"))])) }
+  let fs : Array[(String, form::Json)] = [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(VRV_WS)), ("id", form::Json::Str(id)), ("seq", form::Json::Num(seq)),
+    ("owner", form::Json::Str("alice")), ("name", form::Json::Str("Team")), ("members", form::Json::Arr(ms)),
+    ("epoch", form::Json::Num(epoch)), ("keys", form::Json::Arr(ks)), ("at", form::Json::Num(1000.0)),
+  ]
+  if deleted { fs.push(("deleted", form::Json::Bool(true))) }
+  p_sign(form::Json::Obj(fs), station_vault::TAG_VAULT, self.seed(by))
+}
+
+fn VrvStation::item(self : VrvStation, by : String, version : Double, epoch : Double = 0.0, vault_id : String = VRV_ID) -> form::Json {
+  let listing = form::Json::Obj([
+    ("name", form::Json::Str("GitHub")), ("kind", form::Json::Str("token")),
+    ("modes", form::Json::Arr([form::Json::Str("env")])), ("hosts", form::Json::Arr([])),
+  ])
+  let body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(VRV_WS)), ("vault", form::Json::Str(vault_id)), ("id", form::Json::Str(VRV_ITEM)),
+    ("version", form::Json::Num(version)), ("epoch", form::Json::Num(epoch)), ("ct", form::Json::Str(p_rep("A", 64))),
+    ("listing", listing), ("at", form::Json::Num(1000.0)),
+  ])
+  p_sign(body, station_vault::TAG_ITEM, self.seed(by))
+}
+
+fn VrvStation::put(self : VrvStation, sub : String, v : form::Json, copy : Bool = false) -> (Int, String) {
+  vrv_said(station_vault::handle_put_vault(self.ctx, self.who(sub), v, if copy { [("copy", "1")] } else { [] }))
+}
+
+fn VrvStation::put_item(self : VrvStation, sub : String, i : form::Json, copy : Bool = false) -> (Int, String) {
+  vrv_said(station_vault::handle_put_item(self.ctx, self.who(sub), i, if copy { [("copy", "1")] } else { [] }))
+}
+
+fn VrvStation::vaults(self : VrvStation, sub : String) -> String { vrv_said(station_vault::handle_get_vaults(self.ctx, self.who(sub))).1 }
+
+fn VrvStation::items(self : VrvStation, sub : String) -> (Int, String) {
+  vrv_said(station_vault::handle_get_items(self.ctx, self.who(sub), [("vault", VRV_ID)]))
+}
+
+fn vrv_said(r : station_vault::VaultRouteResponse) -> (Int, String) { (r.status, form::json_stringify(r.body)) }
+
+fn vrv_text(j : form::Json) -> String { form::json_stringify(j) }
+
+// What was told since the last look: each event, the people it goes to (the vault's members where it names a vault) and
+// its words.
+fn VrvStation::heard(self : VrvStation) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  for e in self.told {
+    let to : Array[String] = []
+    for sub in ["alice", "bob", "carol"] {
+      let named = match e.target.subs { Some(xs) => xs.contains(sub); None => true }
+      let inside = match e.target.vault { Some(id) => self.store.in_vault(e.target.workspace, sub, id); None => true }
+      if e.target.workspace == VRV_WS && named && inside { to.push(sub) }
+    }
+    out.push((e.event, to.join(","), form::json_stringify(e.data)))
+  }
+  self.told.clear()
+  out
+}
+
+test "a member sees the vaults they are in and their items, is told of them as they change, and one taken out is told by the version doing so" {
+  let s = vrv_station()
+  let v0 = s.vault(0.0, 0.0, ["alice", "bob"])
+  vrv_must(s.put("alice", v0).0 == 200, "a first version")
+  vrv_must(s.heard() == [("vault", "alice,bob", vrv_text(v0))], "its members told, as it is signed")
+  let own = s.vault(0.0, 0.0, ["alice"], id="v_01HZZZZZZZZZZZZZZZZZZZZZ02")
+  vrv_must(s.put("bob", own).0 == 200, "whoever brings it: the signature counts")
+  let _ = s.heard()
+  vrv_must(s.vaults("alice").contains(VRV_ID) && s.vaults("alice").contains("ZZ02"), "alice's two")
+  vrv_must(s.vaults("bob") == "{\"vaults\":[" + vrv_text(v0) + "]}", s.vaults("bob"))
+  vrv_must(s.vaults("carol") == "{\"vaults\":[]}", s.vaults("carol"))
+  let i0 = s.item("bob", 0.0)
+  vrv_must(s.put_item("bob", i0).0 == 200, "a member writes an item")
+  vrv_must(s.heard() == [("vault-item", "alice,bob", vrv_text(i0))], "the vault's members told of it")
+  vrv_must(s.items("alice") == (200, "{\"items\":[" + vrv_text(i0) + "]}"), s.items("alice").1)
+  vrv_must(s.items("carol").0 == 404 && s.items("carol").1.contains("vault_unknown"), "no such vault for carol")
+  vrv_must(s.put_item("carol", s.item("carol", 0.0)).1.contains("vault_unknown") && s.told.is_empty(), "nor to write in")
+  // Bob taken out under a new epoch.
+  let v1 = s.vault(1.0, 1.0, ["alice"])
+  vrv_must(s.put("alice", v1).0 == 200, "bob taken out")
+  vrv_must(s.heard() == [("vault", "alice", vrv_text(v1)), ("vault-gone", "bob", "{\"id\":\"" + VRV_ID + "\",\"vault\":" + vrv_text(v1) + "}")], "bob told with the version taking him out")
+  vrv_must(s.vaults("bob") == "{\"vaults\":[]}" && s.items("bob").0 == 404, "and sees it no more")
+  // A device away as it happened asks by the version it holds.
+  let latest = fn(sub : String, held : form::Json) -> String {
+    vrv_said(station_vault::handle_post_vaults_latest(s.ctx, s.who(sub), form::Json::Obj([("held", form::Json::Arr([held]))]))).1
+  }
+  vrv_must(latest("bob", v0) == "{\"vaults\":[" + vrv_text(v1) + "]}", latest("bob", v0))
+  vrv_must(latest("carol", v0) == "{\"vaults\":[]}", "a version naming her not: nothing")
+  let changed = match v0 { Obj(fs) => { let out : Array[(String, form::Json)] = []; for f in fs { out.push(if f.0 == "owner" { ("owner", form::Json::Str("bob")) } else { f }) }; form::Json::Obj(out) }; _ => panic("v0") }
+  vrv_must(latest("bob", changed) == "{\"vaults\":[]}", "one changed after signing: nothing")
+}
+
+test "a version out of order is a conflict sent the one held; one signed by another is refused why" {
+  let s = vrv_station()
+  let v0 = s.vault(0.0, 0.0, ["alice"])
+  vrv_must(s.put("alice", v0).0 == 200, "a first version")
+  let _ = s.heard()
+  for seq in [0.0, 2.0] {
+    let r = s.put("alice", s.vault(seq, 0.0, ["alice"]))
+    vrv_must(r.0 == 409 && r.1.contains("\"code\":\"vault_conflict\"") && r.1.contains("\"vault\":" + vrv_text(v0)), r.1)
+  }
+  let probe = s.put("bob", s.vault(1.0, 0.0, ["alice"], by="bob"))
+  vrv_must(probe.0 == 404 && probe.1.contains("vault_unknown") && !probe.1.contains("\"vault\":"), "no member learns nothing: " + probe.1)
+  let forged = s.put("alice", s.vault(1.0, 0.0, ["alice"], by="bob"))
+  vrv_must(forged.0 == 400 && forged.1.contains("vault_invalid") && forged.1.contains("owner's devices"), forged.1)
+  vrv_must(s.vaults("alice") == "{\"vaults\":[" + vrv_text(v0) + "]}" && s.told.is_empty(), "the one held stays, nothing told")
+  let i0 = s.item("alice", 0.0)
+  vrv_must(s.put_item("alice", i0).0 == 200, "an item")
+  let stale = s.put_item("alice", i0)
+  vrv_must(stale.0 == 409 && stale.1.contains("vault_conflict") && stale.1.contains("\"item\":" + vrv_text(i0)), stale.1)
+  vrv_must(s.put_item("alice", s.item("alice", 1.0)).0 == 200, "the next one")
+}
+
+test "a vault its owner deleted is kept as its last version, sealed to no one, its items gone; it stays deleted" {
+  let s = vrv_station()
+  let cert = s.cert("alice", 1000.0)
+  vrv_must(s.put("alice", s.vault(0.0, 0.0, ["alice"], keys=[cert])).0 == 200 && s.put_item("alice", s.item("alice", 0.0)).0 == 200, "a vault and its item")
+  let sealed = s.put("alice", s.vault(1.0, 1.0, ["alice"], keys=[cert], deleted=true))
+  vrv_must(sealed.0 == 400 && sealed.1.contains("sealed to no one"), sealed.1)
+  let same = s.put("alice", s.vault(1.0, 0.0, ["alice"], deleted=true))
+  vrv_must(same.0 == 400 && same.1.contains("new epoch"), same.1)
+  let gone = s.vault(1.0, 1.0, ["alice"], deleted=true)
+  vrv_must(s.put("alice", gone).0 == 200, "deleted")
+  vrv_must(s.vaults("alice") == "{\"vaults\":[" + vrv_text(gone) + "]}", "kept, so a station holding an older one is brought it")
+  vrv_must(s.items("alice") == (200, "{\"items\":[]}"), s.items("alice").1)
+  let late = s.put_item("alice", s.item("alice", 1.0, epoch=1.0))
+  vrv_must(late.0 == 404 && late.1.contains("vault_unknown"), late.1)
+  let back = s.put("alice", s.vault(2.0, 2.0, ["alice"]))
+  vrv_must(back.0 == 400 && back.1.contains("stays deleted"), back.1)
+}
+
+test "a copy brought from another station is kept where later and told; where earlier the one held is answered and nothing told" {
+  let s = vrv_station()
+  let v2 = s.vault(2.0, 0.0, ["alice", "bob"])
+  vrv_must(s.put("alice", v2).1.contains("vault_conflict"), "no copy: a conflict where none is held")
+  vrv_must(s.put("bob", v2, copy=true).0 == 200, "a copy, brought by any member")
+  vrv_must(s.heard() == [("vault", "alice,bob", vrv_text(v2))], "told as one written here")
+  let back = s.put("alice", s.vault(1.0, 0.0, ["alice", "bob"]), copy=true)
+  vrv_must(back == (200, "{\"vault\":" + vrv_text(v2) + "}") && s.told.is_empty(), back.1)
+  vrv_must(s.put("bob", s.vault(3.0, 0.0, ["alice", "bob"], by="bob"), copy=true).1.contains("vault_invalid"), "a forged one refused")
+  let i3 = s.item("bob", 3.0)
+  vrv_must(s.put_item("alice", i3, copy=true).0 == 200, "an item's copy")
+  let older = s.put_item("alice", s.item("bob", 1.0), copy=true)
+  vrv_must(older == (200, "{\"item\":" + vrv_text(i3) + "}"), older.1)
+  let i4 = s.item("alice", 4.0)
+  vrv_must(s.put_item("alice", i4).0 == 200 && s.items("bob").1 == "{\"items\":[" + vrv_text(i4) + "]}", "the next write follows the copy")
+  let other = s.put_item("alice", s.item("alice", 0.0, vault_id="v_01HZZZZZZZZZZZZZZZZZZZZZ03"), copy=true)
+  vrv_must(other.0 == 404 && other.1.contains("vault_unknown"), other.1)
+}
+
+test "a box certificate is its own device's to publish, told to the workspace; an older one changes nothing, a newer takes its place" {
+  let s = vrv_station()
+  let publish = fn(sub : String, c : form::Json) -> (Int, String) { vrv_said(station_vault::handle_put_box(s.ctx, s.who(sub), c)) }
+  let boxes = fn(sub : String) -> String { vrv_said(station_vault::handle_get_boxes(s.ctx, s.who(sub))).1 }
+  let c1 = s.cert("bob", 1000.0)
+  vrv_must(publish("bob", c1).0 == 200, "bob's own")
+  vrv_must(s.heard() == [("vault-box", "alice,bob,carol", vrv_text(c1))], "told to all of the workspace")
+  let forged = publish("bob", p_make_box_cert(VRV_WS, s.devs.get("alice").unwrap_or(""), p_box_pub(82), 1000.0, s.seed("bob")))
+  vrv_must(forged.0 == 400 && forged.1.contains("own device's key"), forged.1)
+  let stranger = publish("bob", p_make_box_cert(VRV_WS, p_rep("9", 64), p_box_pub(82), 1000.0, s.seed("bob")))
+  vrv_must(stranger.0 == 400 && stranger.1.contains("not an app device"), stranger.1)
+  vrv_must(publish("alice", s.cert("bob", 1050.0)).1.contains("vault_not_device"), "brought by another device")
+  vrv_must(s.told.is_empty(), "nothing told of those refused")
+  vrv_must(publish("bob", s.cert("bob", 900.0, box_key=83)).0 == 200 && boxes("carol").contains(vrv_text(c1)) && s.told.is_empty(), "an older one changes nothing")
+  let c2 = s.cert("bob", 1100.0, box_key=84)
+  vrv_must(publish("bob", c2).0 == 200 && boxes("alice").contains(vrv_text(c2)) && !boxes("alice").contains(vrv_text(c1)), boxes("alice"))
+}
+
+test "a device in the lock again under a new signing key keeps the vault key it was given, while its old certificate is published no more" {
+  let s = vrv_station()
+  let bob_dev = s.devs.get("bob").unwrap_or("")
+  let old = s.cert("bob", 1000.0)
+  let mine = s.cert("alice", 1000.0)
+  vrv_must(s.put("alice", s.vault(0.0, 0.0, ["alice", "bob"], keys=[mine, old])).0 == 200, "bob's device given its key")
+  // The app installed anew: the same device, another signing key; the lock still names the one before.
+  let seed = test_seed32(75)
+  let renewed = match crypto::ed25519_public_key(seed) { Ok(k) => "ed25519:" + base_codec::hex_encode(k); Err(_) => panic("a key") }
+  s.st.devices.set(bob_dev, p_dev(bob_dev, "bob", renewed))
+  s.st.sign_keys.set(bob_dev, ["ed25519:" + bob_dev, renewed])
+  let third = s.put("alice", s.vault(1.0, 0.0, ["alice", "bob", "carol"], keys=[mine, old, s.cert("carol", 1000.0)]))
+  vrv_must(third.0 == 200, "a version carrying the old certificate is taken: " + third.1)
+  let again = vrv_said(station_vault::handle_put_box(s.ctx, s.who("bob"), old))
+  vrv_must(again.0 == 400 && again.1.contains("own device's key"), again.1)
+  let fresh = p_make_box_cert(VRV_WS, bob_dev, p_box_pub(85), 1200.0, seed)
+  vrv_must(vrv_said(station_vault::handle_put_box(s.ctx, s.who("bob"), fresh)).0 == 200, "its fresh one is")
+  // One the lock never named for the device.
+  let never = p_make_box_cert(VRV_WS, bob_dev, p_box_pub(86), 1200.0, test_seed32(76))
+  let refused = s.put("alice", s.vault(2.0, 0.0, ["alice", "bob", "carol"], keys=[mine, never, s.cert("carol", 1000.0)]))
+  vrv_must(refused.0 == 400 && refused.1.contains("own device's key"), refused.1)
+  // Out of the lock: its key is no key.
+  s.st.devices.remove(bob_dev)
+  let out = s.put("alice", s.vault(2.0, 0.0, ["alice", "bob", "carol"], keys=[mine, old, s.cert("carol", 1000.0)]))
+  vrv_must(out.0 == 400 && out.1.contains("not an app device in the lock"), out.1)
+}

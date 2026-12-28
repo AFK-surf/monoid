@@ -1,0 +1,703 @@
+// Plain-text single-line message preview (`plain_text_preview`), 1:1 with `client/core-ts/src/plain.ts` `plainText` and
+// `titles.ts` `cleanText`, and the string helpers `format_view` shares (`fv_index_of`, `fv_replace_literal`, `s_code`).
+// Scan Markdown in replacement order. The original patterns live in format_preview_fastpath_test.
+
+import "i18n"
+import "regex"
+
+fn fv_compile_re(pat : String) -> regex::Regex {
+  match regex::compile(pat) {
+    Ok(r) => r
+    Err(_) => panic("invalid static regex: " + pat)
+  }
+}
+
+fn fv_is_digit(c : Int) -> Bool {
+  c >= 48 && c <= 57
+}
+
+fn fv_is_word_byte(c : Int) -> Bool {
+  (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+}
+
+/// Whether `s[at .. at + needle.length())` is `needle`, read in place.
+fn fv_bytes_at(s : String, at : Int, needle : String) -> Bool {
+  let m = needle.length()
+  if at < 0 || at + m > s.length() {
+    return false
+  }
+  for k in 0..<m {
+    if s.code_unit_at(at + k) != needle.code_unit_at(k) {
+      return false
+    }
+  }
+  true
+}
+
+/// The first `needle` in `s` at or after `from`, or -1, compared in place (no slice per position).
+fn fv_index_of_from(s : String, needle : String, from : Int) -> Int {
+  let n = s.length()
+  let m = needle.length()
+  if m == 0 {
+    return from
+  }
+  if m > n - from {
+    return -1
+  }
+  let first = needle.code_unit_at(0)
+  let mut i = from
+  let last = n - m
+  while i <= last {
+    if s.code_unit_at(i) == first && fv_bytes_at(s, i, needle) {
+      return i
+    }
+    i += 1
+  }
+  -1
+}
+
+fn fv_index_of(s : String, needle : String) -> Int {
+  if needle.length() == 0 {
+    return 0
+  }
+  fv_index_of_from(s, needle, 0)
+}
+
+/// Whether `s[at .. at + lit.length())` equals `lit` (lower-case ASCII) with `s`'s ASCII letters folded: what
+/// `ascii_lower(s)` read there would say, without making it.
+fn fv_ci_at(s : String, at : Int, lit : String) -> Bool {
+  let m = lit.length()
+  if at < 0 || at + m > s.length() {
+    return false
+  }
+  for k in 0..<m {
+    let mut c = s.code_unit_at(at + k)
+    if c >= 65 && c <= 90 {
+      c += 32
+    }
+    if c != lit.code_unit_at(k) {
+      return false
+    }
+  }
+  true
+}
+
+fn fv_is_image_url(url : String) -> Bool {
+  // `ascii_lower` keeps every byte's place, so the first `?` and each suffix are read on `url` itself.
+  let qi = fv_index_of_from(url, "?", 0)
+  let q = if qi >= 0 { qi } else { url.length() }
+  fv_ci_at(url, q - 4, ".png") ||
+  fv_ci_at(url, q - 4, ".jpg") ||
+  fv_ci_at(url, q - 5, ".jpeg") ||
+  fv_ci_at(url, q - 4, ".gif") ||
+  fv_ci_at(url, q - 5, ".webp") ||
+  fv_ci_at(url, q - 4, ".svg") ||
+  fv_ci_at(url, q - 5, ".heic") ||
+  fv_ci_at(url, q - 5, ".avif")
+}
+
+fn fv_starts_with_scheme(url : String) -> Bool {
+  fv_starts_with_http_or_mailto(url) || fv_ci_at(url, 0, "www.")
+}
+
+fn fv_starts_with_http_or_mailto(url : String) -> Bool {
+  fv_ci_at(url, 0, "http://") || fv_ci_at(url, 0, "https://") || fv_ci_at(url, 0, "mailto:")
+}
+
+fn s_code(s : String, idx : Int) -> Int {
+  s.code_unit_at(idx)
+}
+
+fn fv_replace_literal(s : String, needle : String, repl : String) -> String {
+  let nlen = needle.length()
+  if nlen == 0 {
+    return s
+  }
+  let mut idx = fv_index_of_from(s, needle, 0)
+  if idx < 0 {
+    return s
+  }
+  let sb = StringBuilder::new()
+  let slen = s.length()
+  let mut pos = 0
+  while idx >= 0 {
+    if idx > pos {
+      sb.write_substring(s, pos, idx)
+    }
+    sb.write_string(repl)
+    pos = idx + nlen
+    idx = fv_index_of_from(s, needle, pos)
+  }
+  if pos < slen {
+    sb.write_substring(s, pos, slen)
+  }
+  sb.to_string()
+}
+
+// What a text holds that a mark of `fv_strip_inline_marks` needs to be there at all (each pattern's one literal).
+let FV_HAS_BRACKET : Int = 1 // `[`: an image or a link
+let FV_HAS_LT : Int = 2 // `<`: Slack's links, channels, people and specials
+let FV_HAS_COLON : Int = 4 // `:`: a bare `http(s)://` link
+let FV_HAS_STAR : Int = 8
+let FV_HAS_UNDER : Int = 16
+let FV_HAS_TILDE : Int = 32
+let FV_HAS_BACKSLASH : Int = 64
+let FV_HAS_AMP : Int = 128
+
+fn fv_mark_bits(s : String) -> Int {
+  let mut bits = 0
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c == 91 {
+      bits = bits | FV_HAS_BRACKET
+    } else if c == 60 {
+      bits = bits | FV_HAS_LT
+    } else if c == 58 {
+      bits = bits | FV_HAS_COLON
+    } else if c == 42 {
+      bits = bits | FV_HAS_STAR
+    } else if c == 95 {
+      bits = bits | FV_HAS_UNDER
+    } else if c == 126 {
+      bits = bits | FV_HAS_TILDE
+    } else if c == 92 {
+      bits = bits | FV_HAS_BACKSLASH
+    } else if c == 38 {
+      bits = bits | FV_HAS_AMP
+    }
+  }
+  bits
+}
+
+/// `plain.ts`'s inline marks taken off, each pattern run only where the letter it cannot match without is in the
+/// text. A step only drops letters or puts in a capture of the text, `#`, `@` or one of the three words, so the
+/// letters it is read for are the text's and, once a word could have been put in, the words'.
+fn fv_strip_inline_marks(part : String, lang : String) -> String {
+  let mut bits = fv_mark_bits(part)
+  if bits == 0 {
+    return part
+  }
+  let mut s = part
+  if (bits & (FV_HAS_BRACKET | FV_HAS_LT | FV_HAS_COLON)) != 0 {
+    let w_link = i18n::tr(lang, "core-views.plain.link")
+    let w_image = i18n::tr(lang, "core-views.plain.image")
+    let w_file = i18n::tr(lang, "core-views.plain.file")
+    if (bits & FV_HAS_BRACKET) != 0 {
+      s = fv_markdown_links(s, true, false, w_link, w_image, w_file)
+      s = fv_markdown_links(s, false, false, w_link, w_image, w_file)
+      if fv_index_of_from(s, "](", 0) >= 0 {
+        s = fv_markdown_links(s, true, true, w_link, w_image, w_file)
+        s = fv_markdown_links(s, false, true, w_link, w_image, w_file)
+      }
+    }
+    bits = bits | fv_mark_bits(w_link) | fv_mark_bits(w_image) | fv_mark_bits(w_file)
+    if (bits & FV_HAS_LT) != 0 {
+      s = fv_slack(s, FvSlack::Label, w_link)
+      s = fv_slack(s, FvSlack::Bare, w_link)
+      if (bits & FV_HAS_COLON) != 0 && fv_index_of_from(s, "<", 0) >= 0 {
+        s = fv_slack(s, FvSlack::CutLabel, w_link)
+        s = fv_slack(s, FvSlack::CutBare, w_link)
+      }
+      s = fv_slack(s, FvSlack::Channel, w_link)
+      s = fv_slack(s, FvSlack::User, w_link)
+      s = fv_slack(s, FvSlack::Special, w_link)
+    }
+    if (bits & FV_HAS_COLON) != 0 {
+      s = fv_bare_urls(s, w_link)
+    }
+  }
+  if (bits & FV_HAS_STAR) != 0 {
+    s = fv_emphasis(s, "**")
+  }
+  if (bits & FV_HAS_UNDER) != 0 {
+    s = fv_emphasis(s, "__")
+  }
+  if (bits & FV_HAS_TILDE) != 0 {
+    s = fv_emphasis(s, "~~")
+  }
+  if (bits & FV_HAS_STAR) != 0 {
+    s = fv_emphasis(s, "*")
+  }
+  if (bits & FV_HAS_UNDER) != 0 {
+    s = fv_emphasis(s, "_")
+  }
+  if (bits & FV_HAS_BACKSLASH) != 0 {
+    s = fv_unescape(s)
+  }
+  if (bits & FV_HAS_AMP) != 0 {
+    s = fv_replace_literal(s, "&lt;", "<")
+    s = fv_replace_literal(s, "&gt;", ">")
+    s = fv_replace_literal(s, "&amp;", "&")
+  }
+  s
+}
+
+/// One Unicode scalar of `s` at byte `i` (as `jc_decode_utf8_at` reads it from `s.to_bytes()`), read in place.
+fn fv_decode_at(s : String, i : Int, end : Int) -> (Int, Int) {
+  let b0 = s.code_unit_at(i)
+  if b0 < 0x80 {
+    return (b0, i + 1)
+  }
+  if b0 >= 0xC2 && b0 <= 0xDF {
+    if i + 1 < end {
+      let b1 = s.code_unit_at(i + 1)
+      if jc_is_utf8_cont(b1) {
+        return (((b0 & 0x1F) << 6) | (b1 & 0x3F), i + 2)
+      }
+    }
+    return (0xFFFD, i + 1)
+  }
+  if b0 >= 0xE0 && b0 <= 0xEF {
+    let lo1 = if b0 == 0xE0 { 0xA0 } else { 0x80 }
+    let hi1 = if b0 == 0xED { 0x9F } else { 0xBF }
+    if i + 1 < end {
+      let b1 = s.code_unit_at(i + 1)
+      if b1 >= lo1 && b1 <= hi1 {
+        if i + 2 < end {
+          let b2 = s.code_unit_at(i + 2)
+          if jc_is_utf8_cont(b2) {
+            return (((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F), i + 3)
+          }
+        }
+        return (0xFFFD, i + 2)
+      }
+    }
+    return (0xFFFD, i + 1)
+  }
+  if b0 >= 0xF0 && b0 <= 0xF4 {
+    let lo1 = if b0 == 0xF0 { 0x90 } else { 0x80 }
+    let hi1 = if b0 == 0xF4 { 0x8F } else { 0xBF }
+    if i + 1 < end {
+      let b1 = s.code_unit_at(i + 1)
+      if b1 >= lo1 && b1 <= hi1 {
+        if i + 2 < end {
+          let b2 = s.code_unit_at(i + 2)
+          if jc_is_utf8_cont(b2) {
+            if i + 3 < end {
+              let b3 = s.code_unit_at(i + 3)
+              if jc_is_utf8_cont(b3) {
+                let cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+                return (cp, i + 4)
+              }
+            }
+            return (0xFFFD, i + 3)
+          }
+        }
+        return (0xFFFD, i + 2)
+      }
+    }
+    return (0xFFFD, i + 1)
+  }
+  (0xFFFD, i + 1)
+}
+
+/// `regex`'s `\s` (Unicode White_Space), which every `^\s*` and `\s+` here reads.
+fn fv_is_space_point(cp : Int) -> Bool {
+  (cp >= 0x09 && cp <= 0x0D) ||
+  cp == 0x20 ||
+  cp == 0x85 ||
+  cp == 0xA0 ||
+  cp == 0x1680 ||
+  (cp >= 0x2000 && cp <= 0x200A) ||
+  cp == 0x2028 ||
+  cp == 0x2029 ||
+  cp == 0x202F ||
+  cp == 0x205F ||
+  cp == 0x3000
+}
+
+fn fv_byte(s : String, i : Int) -> Int {
+  if i < s.length() { s.code_unit_at(i) } else { -1 }
+}
+
+fn fv_spaces(s : String, from : Int) -> Int {
+  let mut i = from
+  while i < s.length() {
+    let w = fv_space_len_at(s, i, s.length())
+    if w == 0 { break }
+    i += w
+  }
+  i
+}
+
+fn fv_indent(s : String) -> Int {
+  let mut i = 0
+  while i < 3 && fv_byte(s, i) == 32 { i += 1 }
+  i
+}
+
+// Use the same Unicode decimal ranges as the pattern, including mixed scripts.
+let fv_digits : Array[regex::CharRange] = regex::digit_ranges(true)
+
+fn fv_decimal(cp : Int) -> Bool {
+  if cp < 128 { return fv_is_digit(cp) }
+  let mut lo = 0
+  let mut hi = fv_digits.length()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let r = fv_digits[mid]
+    if cp < r.lo { hi = mid } else if cp > r.hi { lo = mid + 1 } else { return true }
+  }
+  false
+}
+
+fn fv_list_end(s : String, first : Int) -> Int {
+  if first == s.length() { return 0 }
+  let (cp, next) = fv_decode_at(s, first, s.length())
+  let mut i = next
+  if cp != 45 && cp != 42 && cp != 43 && cp != 0x2022 {
+    if !fv_decimal(cp) { return 0 }
+    while i < s.length() {
+      let (d, end) = fv_decode_at(s, i, s.length())
+      if !fv_decimal(d) { break }
+      i = end
+    }
+    if fv_byte(s, i) != 46 && fv_byte(s, i) != 41 { return 0 }
+    i += 1
+  }
+  let end = fv_spaces(s, i)
+  if end == i { return 0 }
+  if fv_byte(s, end) == 91 && fv_byte(s, end + 2) == 93 {
+    let mark = fv_byte(s, end + 1)
+    if mark == 32 || mark == 120 || mark == 88 {
+      let after = fv_spaces(s, end + 3)
+      if after > end + 3 { return after }
+    }
+  }
+  end
+}
+
+fn fv_heading_end(s : String, indent : Int) -> Int {
+  let mut i = indent
+  let mut end = 0
+  while i < s.length() {
+    let c = s_code(s, i)
+    if c == 62 {
+      i += 1
+      if i < s.length() { i += fv_space_len_at(s, i, s.length()) }
+    } else if c == 35 {
+      let start = i
+      while i - start < 6 && fv_byte(s, i) == 35 { i += 1 }
+      let after = fv_spaces(s, i)
+      if after == i { break }
+      i = after
+    } else { break }
+    end = i
+  }
+  end
+}
+
+fn fv_separator(s : String) -> Bool {
+  let mut i = fv_spaces(s, 0)
+  if fv_byte(s, i) == 124 { i = fv_spaces(s, i + 1) }
+  while i < s.length() {
+    if s_code(s, i) == 58 { i += 1 }
+    let start = i
+    while fv_byte(s, i) == 45 { i += 1 }
+    if i - start < 3 { return false }
+    if fv_byte(s, i) == 58 { i += 1 }
+    i = fv_spaces(s, i)
+    if i == s.length() { return true }
+    if s_code(s, i) != 124 { return false }
+    i = fv_spaces(s, i + 1)
+    if i == s.length() { return true }
+  }
+  false
+}
+
+fn fv_rule(s : String) -> Bool {
+  let mut i = fv_indent(s)
+  let mut marks = 0
+  while i < s.length() {
+    let c = s_code(s, i)
+    if c != 45 && c != 42 && c != 95 { return false }
+    marks += 1
+    i = fv_spaces(s, i + 1)
+  }
+  marks >= 3
+}
+
+fn fv_table_row(s : String, from : Int) -> String {
+  // The lazy capture excludes trailing Unicode space and at most one final pipe.
+  let mut end = from
+  let mut i = from
+  while i < s.length() {
+    let w = fv_space_len_at(s, i, s.length())
+    if w == 0 { i += 1; end = i } else { i += w }
+  }
+  if end > from && s_code(s, end - 1) == 124 { end -= 1 }
+  let sb = StringBuilder::new()
+  let mut cell = from
+  for j in from..<(end + 1) {
+    if j == end || s_code(s, j) == 124 {
+      if cell > from { sb.write_string(" ") }
+      sb.write_string(s.slice(cell, j).trim())
+      cell = j + 1
+    }
+  }
+  sb.to_string()
+}
+
+fn fv_preview_line(line : String) -> Option[String] {
+  let indent = fv_indent(line)
+  let head = fv_byte(line, indent)
+  if (head == 96 || head == 126) && fv_byte(line, indent + 1) == head && fv_byte(line, indent + 2) == head { return None }
+  if fv_index_of_from(line, "---", 0) >= 0 && fv_separator(line) { return None }
+  let start = fv_heading_end(line, indent)
+  let first = fv_spaces(line, start)
+  let list = fv_list_end(line, first)
+  let offset = if list > 0 { list } else { start }
+  let pipe = if list > 0 { list } else { first }
+  let stripped = if fv_byte(line, pipe) == 124 {
+    fv_table_row(line, pipe + 1)
+  } else if offset > 0 { line.slice(offset, line.length()) } else { line }
+  if fv_rule(stripped) { Some("") } else { Some(stripped) }
+}
+
+/// The text's lines as `plain.ts` keeps them, joined by `\n`; the text itself where no line changes.
+fn fv_preview_lines(text : String) -> String {
+  let n = text.length()
+  let mut cleaned : Option[StringBuilder] = None
+  let mut start = 0
+  let mut line_idx = 0
+  while start <= n {
+    let mut end = start
+    while end < n && s_code(text, end) != 10 {
+      end += 1
+    }
+    let cut = end > start && s_code(text, end - 1) == 13
+    let line_end = if cut { end - 1 } else { end }
+    let line = if start == 0 && line_end == n { text } else { text.slice(start, line_end) }
+    let kept = fv_preview_line(line)
+    let same = match kept {
+      Some(k) => !cut && k.length() == line.length() && k == line
+      None => false
+    }
+    if !same && cleaned.is_none() {
+      // Every line before this one was kept as it was: they are the text up to the `\n` before it.
+      let sb = StringBuilder::new()
+      if start > 0 {
+        sb.write_substring(text, 0, start - 1)
+      }
+      cleaned = Some(sb)
+    }
+    match cleaned {
+      Some(sb) => match kept {
+        Some(k) => {
+          if line_idx > 0 {
+            sb.write_string("\n")
+          }
+          sb.write_string(k)
+          line_idx += 1
+        }
+        None => ()
+      }
+      None => line_idx += 1
+    }
+    if end >= n {
+      break
+    }
+    start = end + 1
+  }
+  match cleaned {
+    Some(sb) => sb.to_string()
+    None => text
+  }
+}
+
+/// As in plain.ts, hold each code span and original private-use character as one letter so emphasis and link
+/// labels can cross code (each held in `kept`). Marks can discard letters (e.g. an image label).
+fn fv_hold_code(joined : String, kept : Array[String]) -> String {
+  let held = StringBuilder::new()
+  let jn = joined.length()
+  let mut pos = 0
+  let mut seg_start = 0
+  while pos < jn {
+    let c0 = joined.code_unit_at(pos)
+    if c0 < 0x80 && c0 != 96 {
+      pos += 1
+      continue
+    }
+    let (cp, next) = fv_decode_at(joined, pos, jn)
+    let mut end = next
+    let mut ticks = 0
+    if cp == 96 {
+      let mut max_ticks = 0
+      while pos + max_ticks < jn && s_code(joined, pos + max_ticks) == 96 {
+        max_ticks += 1
+      }
+      // Match JS `/(`+)([^`]*?)\1/` with greedy-then-backtrack tick count.
+      ticks = max_ticks
+      let mut close_at = -1
+      while ticks >= 1 && close_at < 0 {
+        let mut p = pos + ticks
+        while p + ticks <= jn {
+          if s_code(joined, p) == 96 {
+            let mut t2 = 0
+            while p + t2 < jn && s_code(joined, p + t2) == 96 {
+              t2 += 1
+            }
+            if t2 >= ticks {
+              close_at = p
+            }
+            break
+          } else {
+            p += 1
+          }
+        }
+        if close_at < 0 {
+          ticks -= 1
+        }
+      }
+      if close_at < 0 {
+        pos += max_ticks
+        continue
+      }
+      end = close_at + ticks
+    } else if cp < 0xE000 || cp > 0xF8FF {
+      pos = next
+      continue
+    }
+    if pos > seg_start {
+      held.write_substring(joined, seg_start, pos)
+    }
+    let key = 0xE000 + kept.length()
+    if key <= 0xF8FF {
+      jc_write_point(held, key)
+      kept.push(joined.slice(pos + ticks, end - ticks))
+    } else if ticks > 0 {
+      // Past the last letter, plain.ts drops private-use characters and strips marks from code too.
+      held.write_substring(joined, pos + ticks, end - ticks)
+    }
+    pos = end
+    seg_start = end
+  }
+  if seg_start > 0 && seg_start < jn {
+    held.write_substring(joined, seg_start, jn)
+  }
+  if kept.length() == 0 { joined } else { held.to_string() }
+}
+
+/// Whether `s` holds a backtick or a lead byte of a private-use letter (`U+E000..U+F8FF` is `EE 80 80..EF A3 BF`):
+/// where it holds neither, `fv_hold_code` would keep nothing.
+fn fv_may_hold_code(s : String) -> Bool {
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c == 96 || c == 0xEE || c == 0xEF {
+      return true
+    }
+  }
+  false
+}
+
+/// The byte length of the `\s` letter at `i` (`fv_is_space_point`), or 0.
+fn fv_space_len_at(s : String, i : Int, n : Int) -> Int {
+  let c = s.code_unit_at(i)
+  if c < 0x80 {
+    return if (c >= 0x09 && c <= 0x0D) || c == 0x20 { 1 } else { 0 }
+  }
+  if c != 0xC2 && c != 0xE1 && c != 0xE2 && c != 0xE3 {
+    return 0
+  }
+  let (cp, next) = fv_decode_at(s, i, n)
+  if cp != 0xFFFD && fv_is_space_point(cp) { next - i } else { 0 }
+}
+
+/// `g_re_ws.replace_all(s, " ").trim()`: each run of `\s` one space, none at either end; `s` itself where that
+/// changes nothing.
+fn fv_squeeze_space(s : String) -> String {
+  let n = s.length()
+  // Changes nothing where no run is other than one ASCII space between two other letters.
+  let mut clean = true
+  let mut i = 0
+  let mut prev_space = true
+  while i < n {
+    let w = fv_space_len_at(s, i, n)
+    if w > 0 {
+      if prev_space || w != 1 || s.code_unit_at(i) != 32 {
+        clean = false
+        break
+      }
+      prev_space = true
+      i += 1
+    } else {
+      prev_space = false
+      i += 1
+    }
+  }
+  if clean && !prev_space {
+    return s
+  }
+  if clean && n == 0 {
+    return s
+  }
+  let sb = StringBuilder::new()
+  let mut pos = 0
+  let mut wrote = false
+  while pos < n {
+    let w = fv_space_len_at(s, pos, n)
+    if w > 0 {
+      let mut e = pos + w
+      while e < n {
+        let w2 = fv_space_len_at(s, e, n)
+        if w2 == 0 {
+          break
+        }
+        e += w2
+      }
+      if e < n && wrote {
+        sb.write_string(" ")
+      }
+      pos = e
+    } else {
+      let mut e = pos + 1
+      while e < n && fv_space_len_at(s, e, n) == 0 {
+        e += 1
+      }
+      sb.write_substring(s, pos, e)
+      wrote = true
+      pos = e
+    }
+  }
+  sb.to_string()
+}
+
+fn fv_plain_marks(text : String, lang : String) -> String {
+  let joined = fv_preview_lines(text)
+  let kept : Array[String] = []
+  let part = if fv_may_hold_code(joined) { fv_hold_code(joined, kept) } else { joined }
+  let stripped = fv_strip_inline_marks(part, lang)
+  fv_restore_code(stripped, kept)
+}
+
+/// Raw message Markdown text as `shared/plain.ts` `plainText` says it, whitespace collapsed: a bare `<@U12345>` stays
+/// (a push's words keep it, as the web's do; a list row's preview drops it: `plain_text_preview`).
+pub fn plain_text(text : String, lang : String = "zh") -> String {
+  fv_squeeze_space(fv_plain_marks(text, lang))
+}
+
+/// Convert raw message Markdown text into single-line plain preview text
+/// (1:1 port of `format.cleanText(format.plainText(text))`).
+pub fn plain_text_preview(text : String, lang : String = "zh") -> String {
+  let restored = fv_plain_marks(text, lang)
+  let no_mentions = if fv_index_of_from(restored, "<@", 0) >= 0 { fv_slack(restored, FvSlack::Mention, "") } else { restored }
+  fv_squeeze_space(no_mentions)
+}
+
+fn fv_restore_code(text : String, kept : Array[String]) -> String {
+  if kept.length() == 0 { return text }
+  let n = text.length()
+  let out = StringBuilder::new()
+  let mut pos = 0
+  while pos < n {
+    let (cp, next) = fv_decode_at(text, pos, n)
+    let index = cp - 0xE000
+    if index >= 0 && index < kept.length() {
+      out.write_string(kept[index])
+    } else {
+      jc_write_point(out, cp)
+    }
+    pos = next
+  }
+  out.to_string()
+}

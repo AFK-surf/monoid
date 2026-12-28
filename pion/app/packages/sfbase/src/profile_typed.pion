@@ -1,0 +1,244 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+
+fn pt_i64s_of(j : codec::Json) -> ImmArray[Int64] {
+  match j {
+    codec::Json::Array(rows) => {
+      let out : Array[Int64] = Array::with_capacity(rows.length())
+      for row in rows {
+        match ct_finite_num(Some(row)) {
+          Some(d) => out.push(d.to_int64())
+          Option::None => ()
+        }
+      }
+      out.take_imm()
+    }
+    _ => ImmArray::new()
+  }
+}
+
+fn pt_opt_i64s(v : Option[codec::Json], key : String) -> Option[ImmArray[Int64]] {
+  match settings::field(v, key) {
+    Some(j) if j is codec::Json::Array(_) => Some(pt_i64s_of(j))
+    _ => Option::None
+  }
+}
+
+fn pt_str_entries_of(j : codec::Json) -> ImmArray[core_bus::TypedStrEntry] {
+  match j {
+    codec::Json::Object(fields) => {
+      let out : Array[core_bus::TypedStrEntry] = Array::with_capacity(fields.length())
+      let it = collections::ordered_map_iter_lazy(fields)
+      while true {
+        match (it.next)() {
+          Some((k, codec::Json::String(s))) => out.push(core_bus::TypedStrEntry::{ key: k, value: s })
+          Some(_) => ()
+          Option::None => break
+        }
+      }
+      out.take_imm()
+    }
+    _ => ImmArray::new()
+  }
+}
+
+/// The words under `key` of `v` by name, in order.
+pub fn str_entries_of(v : Option[codec::Json], key : String) -> ImmArray[core_bus::TypedStrEntry] {
+  match settings::field(v, key) {
+    Some(j) => pt_str_entries_of(j)
+    Option::None => ImmArray::new()
+  }
+}
+
+fn pt_opt_agos(v : Option[codec::Json], key : String) -> Option[ImmArray[core_bus::TypedAgoEntry]] {
+  match settings::field(v, key) {
+    Some(codec::Json::Object(fields)) => {
+      let out : Array[core_bus::TypedAgoEntry] = Array::with_capacity(fields.length())
+      let it = collections::ordered_map_iter_lazy(fields)
+      while true {
+        match (it.next)() {
+          Some((k, entry)) =>
+          if entry is codec::Json::Object(_) {
+            out.push(core_bus::TypedAgoEntry::{ key: k, ago: core_bus::TypedAgo::{ ago: settings::text(Some(entry), "ago") } })
+          }
+          Option::None => break
+        }
+      }
+      Some(out.take_imm())
+    }
+    _ => Option::None
+  }
+}
+
+fn pt_opt_rows[T](xs : Option[ImmArray[T]]) -> Option[core_bus::Rows[T]] {
+  match xs { Some(a) => Some(core_bus::Rows::{ items: a }); Option::None => Option::None }
+}
+
+fn pt_opt_fields[T](xs : Option[ImmArray[T]]) -> Option[core_bus::Fields[T]] {
+  match xs { Some(a) => Some(core_bus::Fields::{ items: a }); Option::None => Option::None }
+}
+
+/// One window of an allowance said by itself (a chat's notice of it).
+pub fn quota_window_of(row : codec::Json) -> core_bus::TypedPickQuotaWindow {
+  let rv = Some(row)
+  core_bus::TypedPickQuotaWindow::{
+    label: settings::text(rv, "label"),
+    window_scope: ct_opt_text(rv, "scope"),
+    mark: settings::text(rv, "mark"),
+    left: ct_i64(rv, "left"),
+    level: settings::text(rv, "level"),
+    refills: ct_opt_text(rv, "refills"),
+    refill_short: ct_opt_text(rv, "refillShort"),
+  }
+}
+
+fn pt_quota_resets_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedQuotaReset]] {
+  match settings::field(v, "resets") {
+    Some(codec::Json::Array(rows)) => {
+      let out : Array[core_bus::TypedQuotaReset] = Array::with_capacity(rows.length())
+      for row in rows {
+        let rv = Some(row)
+        out.push(core_bus::TypedQuotaReset::{
+          id: ct_opt_text(rv, "id"),
+          kind: settings::text(rv, "kind"),
+          model: ct_opt_text(rv, "model"),
+          left: ct_i64(rv, "left"),
+          expiries: pt_opt_rows(pt_opt_i64s(rv, "expiries")),
+          usable: settings::flag(rv, "usable"),
+          title: settings::text(rv, "title"),
+          left_text: settings::text(rv, "leftText"),
+          text: settings::text(rv, "text"),
+          refills: ct_opt_text(rv, "refills"),
+        })
+      }
+      Some(out.take_imm())
+    }
+    _ => Option::None
+  }
+}
+
+fn pt_profile_machine_chat_of(v : Option[codec::Json]) -> Option[core_bus::TypedProfileMachineChat] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedProfileMachineChat::{
+    station: settings::text(v, "station"),
+    session: settings::text(v, "session"),
+    title: settings::text(v, "title"),
+  })
+}
+
+fn pt_profile_machines_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedProfileMachine]] {
+  match settings::field(v, "machines") {
+    Some(codec::Json::Array(rows)) => {
+      let out : Array[core_bus::TypedProfileMachine] = Array::with_capacity(rows.length())
+      for row in rows {
+        let rv = Some(row)
+        out.push(core_bus::TypedProfileMachine::{
+          id: settings::text(rv, "id"),
+          title: settings::text(rv, "title"),
+          note: settings::text(rv, "note"),
+          usage: settings::text(rv, "usage"),
+          chat: pt_profile_machine_chat_of(settings::field(rv, "chat")),
+        })
+      }
+      Some(out.take_imm())
+    }
+    _ => Option::None
+  }
+}
+
+/// An allowance as a JSON page has it (a `quota` of the core's), read typed for quota_chips_node and its kin.
+pub fn profile_quota_of(v : Option[codec::Json]) -> Option[core_bus::TypedProfileQuota] {
+  if !ct_is_obj(v) { return Option::None }
+  let rows = settings::items(v, "windows")
+  let windows : Array[core_bus::TypedPickQuotaWindow] = Array::with_capacity(rows.length())
+  // (a window that does not say what is left is not known: left out, never read as one with none left)
+  for row in rows { if ct_opt_i64(Some(row), "left") is Some(_) { windows.push(quota_window_of(row)) } }
+  Some(core_bus::TypedProfileQuota::{
+    state: settings::text(v, "state"),
+    windows: core_bus::Rows::of(windows),
+    detail: ct_opt_text(v, "detail"),
+    credits_text: ct_opt_text(v, "creditsText"),
+    reset_count: ct_opt_i64(v, "resetCount"),
+    resets: pt_opt_rows(pt_quota_resets_of(v)),
+    machines: pt_opt_rows(pt_profile_machines_of(v)),
+    time: pt_opt_fields(pt_opt_agos(v, "time")),
+    last: quota_last_of(settings::field(v, "last")),
+  })
+}
+
+fn quota_last_of(v : Option[codec::Json]) -> Option[core_bus::TypedQuotaLast] {
+  if !ct_is_obj(v) { return Option::None }
+  let windows : Array[core_bus::TypedPickQuotaWindow] = []
+  for row in settings::items(v, "windows") { if ct_opt_i64(Some(row), "left") is Some(_) { windows.push(quota_window_of(row)) } }
+  Some(core_bus::TypedQuotaLast::{ ago: settings::text(v, "ago"), windows: core_bus::Rows::of(windows) })
+}
+
+/// The same of a profile whole: what a chip shows of its allowance.
+pub fn quota_shown_of(q : core_bus::TypedQuota) -> core_bus::TypedProfileQuota {
+  core_bus::TypedProfileQuota::{
+    state: q.state,
+    windows: core_bus::Rows::of(collections::arr_map(q.windows.to_array(), fn(w) {
+      core_bus::TypedPickQuotaWindow::{ label: w.label, window_scope: w.window_scope, mark: w.mark, left: w.left, level: w.level, refills: w.refills, refill_short: w.refill_short }
+    })),
+    detail: q.detail,
+    credits_text: q.credits_text,
+    reset_count: q.reset_count,
+    resets: q.resets,
+    machines: Option::None,
+    time: Option::None,
+    last: q.last,
+  }
+}
+
+pub fn login_job_of(v : Option[codec::Json]) -> Option[core_bus::TypedLoginJob] {
+  if !ct_is_obj(v) { return Option::None }
+  Some(core_bus::TypedLoginJob::{
+    profile: settings::text(v, "profile"),
+    runtime: ct_opt_text(v, "runtime"),
+    service: ct_opt_text(v, "service"),
+    provider: ct_opt_text(v, "provider"),
+    state: settings::text(v, "state"),
+    url: ct_opt_text(v, "url"),
+    user_code: ct_opt_text(v, "userCode"),
+    error: ct_opt_text(v, "error"),
+    started_at: ct_i64(v, "startedAt"),
+    expires_at: ct_i64(v, "expiresAt"),
+    browser: ct_opt_bool(v, "browser"),
+    screen: ct_opt_text(v, "screen"),
+  })
+}
+
+/// How an account is, in a few words and their tone.
+pub fn profile_state_of(v : Option[codec::Json]) -> core_bus::TypedProfileState {
+  core_bus::TypedProfileState::{
+    text: settings::text(v, "text"),
+    tone: settings::text(v, "tone"),
+    kind: ct_opt_text(v, "kind"),
+  }
+}
+
+pub fn machine_logins_from_json(j : codec::Json) -> ImmArray[core_bus::TypedMachineLogin] {
+  match j {
+    codec::Json::Array(rows) => {
+      let out : Array[core_bus::TypedMachineLogin] = Array::with_capacity(rows.length())
+      for row in rows {
+        let rv = Some(row)
+        out.push(core_bus::TypedMachineLogin::{
+          runtime: settings::text(rv, "runtime"),
+          installed: ct_opt_bool(rv, "installed"),
+          logged_in: ct_opt_bool(rv, "loggedIn"),
+          keyed: ct_opt_bool(rv, "keyed"),
+          email: ct_opt_text(rv, "email"),
+          plan_text: settings::text(rv, "planText"),
+          usable: settings::flag(rv, "usable"),
+          quota: profile_quota_of(settings::field(rv, "quota")),
+          offered: settings::flag(rv, "offered"),
+        })
+      }
+      out.take_imm()
+    }
+    _ => [].take_imm()
+  }
+}

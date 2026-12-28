@@ -1,0 +1,663 @@
+// Safe arithmetic expression engine, float cleanup (`sig12`), URL gate, and ISO-8601 local-time formatter
+// for `.mbui` generative UI widgets.
+
+import "codec"
+import "collections"
+import "dmath"
+import "ui"
+import "utf16"
+
+///|
+fn viz_is_finite(x : Double) -> Bool {
+  x == x && x < 1.0e308 && x > -1.0e308
+}
+
+///|
+fn viz_pow10(exp : Int) -> Double {
+  let mut r = 1.0
+  if exp >= 0 {
+    let n = if exp > 300 { 300 } else { exp }
+    for _ in 0..<n {
+      r = r * 10.0
+    }
+  } else {
+    let n = if -exp > 300 { 300 } else { -exp }
+    for _ in 0..<n {
+      r = r / 10.0
+    }
+  }
+  r
+}
+
+///|
+/// Round a finite floating-point number to 12 significant digits to eliminate binary representation noise
+/// (e.g. `0.1 + 0.2 -> 0.3`).
+pub fn viz_sig12(x : Double) -> Double {
+  if !viz_is_finite(x) || x == 0.0 {
+    return 0.0
+  }
+  let ax = x.abs()
+  if ax < 1.0e-12 {
+    return 0.0
+  }
+  let exp = dmath::floor(dmath::log10(ax)).to_int()
+  let shift = 11 - exp
+  if shift >= 0 {
+    if shift > 15 {
+      return x
+    }
+    let f = viz_pow10(shift)
+    let r = (x * f).round() / f
+    if r == 0.0 { 0.0 } else { r }
+  } else {
+    let f = viz_pow10(-shift)
+    let r = (x / f).round() * f
+    if r == 0.0 { 0.0 } else { r }
+  }
+}
+
+///|
+/// Format a finite number cleanly after `sig12` cleanup (`0.1 + 0.2 -> "0.3"`, `12.0 -> "12"`).
+pub fn viz_fmt_clean_double(x : Double) -> String {
+  if !viz_is_finite(x) {
+    return ""
+  }
+  let c = viz_sig12(x)
+  if c == 0.0 {
+    return "0"
+  }
+  if (c - c.round()).abs() < 1.0e-9 && c.abs() < 1.0e15 {
+    return c.round().to_int64().to_string()
+  }
+  let s = c.to_string()
+  if s.contains("e") || s.contains("E") || !s.contains(".") {
+    return s
+  }
+  let chars = utf16::scalars(s)
+  let mut end = chars.length()
+  while end > 0 && chars[end - 1] == '0' {
+    end = end - 1
+  }
+  if end > 0 && chars[end - 1] == '.' {
+    end = end - 1
+  }
+  if end <= 0 {
+    "0"
+  } else {
+    utf16::from_chars(collections::array_slice_clamp(chars, 0, end))
+  }
+}
+
+///|
+fn viz_parse_double(raw : String) -> Option[Double] {
+  let s = raw.trim()
+  if s == "" {
+    return Option::None
+  }
+  match codec::parse_json(s) {
+    Ok(codec::Json::Number(n, _)) if viz_is_finite(n) => Some(n)
+    _ => Option::None
+  }
+}
+
+///|
+fn viz_json_to_num(v : codec::Json) -> Double {
+  match v {
+    codec::Json::Number(n, _) => if viz_is_finite(n) { n } else { 0.0 }
+    codec::Json::True => 1.0
+    codec::Json::False | codec::Json::Null => 0.0
+    codec::Json::String(s) => match viz_parse_double(s) { Some(n) => n, Option::None => 0.0 }
+    _ => 0.0
+  }
+}
+
+///|
+struct VizExprParser {
+  chars : Array[Char]
+  mut pos : Int
+  store : VizWidgetStore
+  // Only whether it is written as an expression: what its numbers come to (a division by zero, a result too big)
+  // does not count.
+  checking : Bool
+}
+
+///|
+fn VizExprParser::skip_ws(self : VizExprParser) -> Unit {
+  let n = self.chars.length()
+  while self.pos < n {
+    let c = self.chars[self.pos]
+    if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+      self.pos = self.pos + 1
+    } else {
+      break
+    }
+  }
+}
+
+///|
+fn viz_is_ident_start(c : Char) -> Bool {
+  (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+///|
+fn viz_is_ident_cont(c : Char) -> Bool {
+  viz_is_ident_start(c) || (c >= '0' && c <= '9')
+}
+
+///|
+fn viz_is_digit(c : Char) -> Bool {
+  c >= '0' && c <= '9'
+}
+
+///|
+fn VizExprParser::parse_add(self : VizExprParser, depth : Int) -> Option[Double] {
+  if depth > 32 {
+    return Option::None
+  }
+  let mut left = match self.parse_mul(depth + 1) { Some(v) => v, Option::None => return Option::None }
+  while true {
+    self.skip_ws()
+    if self.pos >= self.chars.length() {
+      break
+    }
+    let op = self.chars[self.pos]
+    if op == '+' || op == '-' {
+      self.pos = self.pos + 1
+      let right = match self.parse_mul(depth + 1) { Some(v) => v, Option::None => return Option::None }
+      left = if op == '+' { left + right } else { left - right }
+      if !viz_is_finite(left) {
+        if !self.checking { return Option::None }
+        left = 0.0
+      }
+    } else {
+      break
+    }
+  }
+  Some(left)
+}
+
+///|
+fn VizExprParser::parse_mul(self : VizExprParser, depth : Int) -> Option[Double] {
+  if depth > 32 {
+    return Option::None
+  }
+  let mut left = match self.parse_unary(depth + 1) { Some(v) => v, Option::None => return Option::None }
+  while true {
+    self.skip_ws()
+    if self.pos >= self.chars.length() {
+      break
+    }
+    let op = self.chars[self.pos]
+    if op == '*' || op == '/' {
+      self.pos = self.pos + 1
+      let right = match self.parse_unary(depth + 1) { Some(v) => v, Option::None => return Option::None }
+      if op == '/' {
+        if right == 0.0 || right.abs() < 1.0e-300 {
+          if !self.checking { return Option::None }
+          left = 0.0
+        } else {
+          left = left / right
+        }
+      } else {
+        left = left * right
+      }
+      if !viz_is_finite(left) {
+        if !self.checking { return Option::None }
+        left = 0.0
+      }
+    } else {
+      break
+    }
+  }
+  Some(left)
+}
+
+///|
+fn VizExprParser::parse_unary(self : VizExprParser, depth : Int) -> Option[Double] {
+  if depth > 32 {
+    return Option::None
+  }
+  self.skip_ws()
+  if self.pos >= self.chars.length() {
+    return Option::None
+  }
+  let c = self.chars[self.pos]
+  if c == '+' {
+    self.pos = self.pos + 1
+    return self.parse_unary(depth + 1)
+  }
+  if c == '-' {
+    self.pos = self.pos + 1
+    match self.parse_unary(depth + 1) {
+      Some(v) => return if viz_is_finite(-v) { Some(-v) } else if self.checking { Some(0.0) } else { Option::None }
+      Option::None => return Option::None
+    }
+  }
+  self.parse_primary(depth + 1)
+}
+
+///|
+fn VizExprParser::parse_primary(self : VizExprParser, depth : Int) -> Option[Double] {
+  if depth > 32 {
+    return Option::None
+  }
+  self.skip_ws()
+  let n = self.chars.length()
+  if self.pos >= n {
+    return Option::None
+  }
+  let c = self.chars[self.pos]
+  if c == '(' {
+    self.pos = self.pos + 1
+    let v = match self.parse_add(depth + 1) { Some(x) => x, Option::None => return Option::None }
+    self.skip_ws()
+    if self.pos >= n || self.chars[self.pos] != ')' {
+      return Option::None
+    }
+    self.pos = self.pos + 1
+    return Some(v)
+  }
+  if viz_is_digit(c) || c == '.' {
+    let start = self.pos
+    let mut saw_dot = false
+    let mut saw_digit = false
+    while self.pos < n {
+      let ch = self.chars[self.pos]
+      if viz_is_digit(ch) {
+        saw_digit = true
+        self.pos = self.pos + 1
+      } else if ch == '.' && !saw_dot {
+        saw_dot = true
+        self.pos = self.pos + 1
+      } else {
+        break
+      }
+    }
+    if !saw_digit {
+      return Option::None
+    }
+    let raw = utf16::from_chars(collections::array_slice_clamp(self.chars, start, self.pos))
+    let normalized = if raw.starts_with(".") { "0" + raw } else { raw }
+    return viz_parse_double(normalized)
+  }
+  if viz_is_ident_start(c) {
+    let start = self.pos
+    while self.pos < n && viz_is_ident_cont(self.chars[self.pos]) {
+      self.pos = self.pos + 1
+    }
+    let name = utf16::from_chars(collections::array_slice_clamp(self.chars, start, self.pos))
+    self.skip_ws()
+    if self.pos < n && self.chars[self.pos] == '(' {
+      self.pos = self.pos + 1
+      let args : Array[Double] = []
+      self.skip_ws()
+      if self.pos < n && self.chars[self.pos] == ')' {
+        self.pos = self.pos + 1
+      } else {
+        while true {
+          let arg = match self.parse_add(depth + 1) { Some(x) => x, Option::None => return Option::None }
+          args.push(arg)
+          if args.length() > 32 {
+            return Option::None
+          }
+          self.skip_ws()
+          if self.pos < n && self.chars[self.pos] == ',' {
+            self.pos = self.pos + 1
+            continue
+          }
+          if self.pos < n && self.chars[self.pos] == ')' {
+            self.pos = self.pos + 1
+            break
+          }
+          return Option::None
+        }
+      }
+      // (checking: whether it is a function this app has, given as many as it takes)
+      return viz_eval_func(name, if self.checking { collections::arr_map(args, fn(_) { 1.0 }) } else { args })
+    }
+    return Some(viz_json_to_num(viz_state_get(self.store, name)))
+  }
+  Option::None
+}
+
+///|
+fn viz_eval_func(name : String, args : Array[Double]) -> Option[Double] {
+  match name {
+    "round" =>
+    if args.length() == 1 {
+      Some(args[0].round())
+    } else if args.length() == 2 {
+      let d = collections::int_clamp(args[1].round().to_int(), min=0, max=10)
+      let f = viz_pow10(d)
+      let r = (args[0] * f).round() / f
+      if viz_is_finite(r) { Some(r) } else { Option::None }
+    } else {
+      Option::None
+    }
+    "floor" => if args.length() == 1 { Some(args[0].floor()) } else { Option::None }
+    "ceil" => if args.length() == 1 { Some(args[0].ceil()) } else { Option::None }
+    "abs" => if args.length() == 1 { Some(args[0].abs()) } else { Option::None }
+    "min" =>
+    if args.length() >= 1 {
+      let mut m = args[0]
+      for i in 1..<args.length() {
+        if args[i] < m {
+          m = args[i]
+        }
+      }
+      Some(m)
+    } else {
+      Option::None
+    }
+    "max" =>
+    if args.length() >= 1 {
+      let mut m = args[0]
+      for i in 1..<args.length() {
+        if args[i] > m {
+          m = args[i]
+        }
+      }
+      Some(m)
+    } else {
+      Option::None
+    }
+    _ => Option::None
+  }
+}
+
+///|
+/// Evaluate a safe arithmetic expression against `store`'s reactive signals.
+/// Returns `None` on syntax error, division by zero, NaN, or Infinity.
+pub fn viz_eval_expr(store : VizWidgetStore, expr : String) -> Option[Double] {
+  let trimmed = expr.trim()
+  if trimmed == "" || utf16::len(trimmed) > 512 {
+    return Option::None
+  }
+  let p = VizExprParser::{ chars: utf16::scalars(trimmed), pos: 0, store: store, checking: false }
+  let v = match p.parse_add(0) { Some(x) => x, Option::None => return Option::None }
+  p.skip_ws()
+  if p.pos != p.chars.length() || !viz_is_finite(v) {
+    return Option::None
+  }
+  Some(viz_sig12(v))
+}
+
+///|
+/// Whether `expr` is written as an expression this app evaluates (whatever its numbers come to): what is not (a code
+/// block's `{ return x; }`, a style's `{ fill: red; }`) is words, never an expression gone wrong.
+pub fn viz_expr_well_formed(store : VizWidgetStore, expr : String) -> Bool {
+  let trimmed = expr.trim()
+  if trimmed == "" || utf16::len(trimmed) > 512 {
+    return false
+  }
+  let p = VizExprParser::{ chars: utf16::scalars(trimmed), pos: 0, store: store, checking: true }
+  match p.parse_add(0) {
+    Some(_) => {
+      p.skip_ws()
+      p.pos == p.chars.length()
+    }
+    Option::None => false
+  }
+}
+
+///|
+fn viz_is_plain_ident(s : String) -> Bool {
+  let chars = utf16::scalars(s)
+  if chars.length() == 0 || !viz_is_ident_start(chars[0]) {
+    return false
+  }
+  for i in 1..<chars.length() {
+    if !viz_is_ident_cont(chars[i]) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Resolve `{expr}` / `${expr}` token: exact state key match first (preserving legacy keys with `-` or `.`),
+/// then safe arithmetic expression evaluation with `sig12` float cleanup.
+fn viz_resolve_placeholder(store : VizWidgetStore, raw : String) -> Option[String] {
+  if collections::ordered_map_contains_mapkey(store.signals, raw) {
+    return Some(viz_state_words(viz_state_get(store, raw)))
+  }
+  let trimmed = raw.trim()
+  if trimmed != raw && collections::ordered_map_contains_mapkey(store.signals, trimmed) {
+    return Some(viz_state_words(viz_state_get(store, trimmed)))
+  }
+  // (`{}` and `{ }` are words; a name not kept says nothing only written tight, `{name}`: `import { foo }` is words)
+  if trimmed == "" {
+    return None
+  }
+  if viz_is_plain_ident(trimmed) {
+    return if trimmed == raw { Some(viz_state_words(viz_state_get(store, trimmed))) } else { None }
+  }
+  match viz_eval_expr(store, trimmed) {
+    Some(v) => Some(viz_fmt_clean_double(v))
+    // (an expression gone wrong, a division by zero, says nothing; braces round what is no expression are words)
+    Option::None => if viz_expr_well_formed(store, trimmed) { Some("") } else { None }
+  }
+}
+
+///|
+/// A state's value as interpolated words: a number as an expression gives it (sig12, `0.001` kept, `0.1 + 0.2` as
+/// `0.3`), so `{x}` and `{x * 1}` read alike.
+fn viz_state_words(v : codec::Json) -> String {
+  match v {
+    codec::Json::Number(n, _) if viz_is_finite(n) => viz_fmt_clean_double(viz_sig12(n))
+    _ => viz_json_val_str(v)
+  }
+}
+
+///|
+/// Evaluate a numeric JSON field that may be a literal number or an interpolated/expression string.
+pub fn viz_eval_num_json(store : VizWidgetStore, v : Option[codec::Json], fallback : Double) -> Double {
+  match v {
+    Some(codec::Json::Number(n, _)) => if viz_is_finite(n) { n } else { fallback }
+    Some(codec::Json::String(s)) => {
+      let trimmed = s.trim()
+      if trimmed == "" {
+        return fallback
+      }
+      let inner : Option[String] = if trimmed.starts_with("${") && trimmed.ends_with("}") && utf16::len(trimmed) > 3 {
+        Some(utf16::substr(trimmed, start=2, end=utf16::len(trimmed) - 1))
+      } else if trimmed.starts_with("{") && trimmed.ends_with("}") && utf16::len(trimmed) > 2 {
+        Some(utf16::substr(trimmed, start=1, end=utf16::len(trimmed) - 1))
+      } else {
+        Option::None
+      }
+      match inner {
+        Some(tok) => {
+          if collections::ordered_map_contains_mapkey(store.signals, tok) {
+            return viz_json_to_num(viz_state_get(store, tok))
+          }
+          let t2 = tok.trim()
+          if t2 != tok && collections::ordered_map_contains_mapkey(store.signals, t2) {
+            return viz_json_to_num(viz_state_get(store, t2))
+          }
+          match viz_eval_expr(store, t2) {
+            Some(n) => n
+            Option::None => fallback
+          }
+        }
+        Option::None =>
+        if trimmed.contains("{") {
+          match viz_parse_double(viz_interp(store, trimmed)) {
+            Some(n) => n
+            Option::None => fallback
+          }
+        } else {
+          match viz_parse_double(trimmed) {
+            Some(n) => n
+            Option::None =>
+            match viz_eval_expr(store, trimmed) {
+              Some(n) => n
+              Option::None => fallback
+            }
+          }
+        }
+      }
+    }
+    _ => fallback
+  }
+}
+
+///|
+/// Deterministic HTTPS-only URL gate for `link` and `button.openUrl`.
+/// Accepts only `https://` (trimmed, case-insensitive) with a non-empty host and no whitespace or control chars.
+pub fn viz_is_safe_https_url(raw : String) -> Option[String] {
+  let trimmed = raw.trim()
+  let n = utf16::len(trimmed)
+  if n <= 8 || n > 2048 {
+    return Option::None
+  }
+  let chars = utf16::scalars(trimmed)
+  for c in chars {
+    let code = c.to_int()
+    if code <= 0x20 || code == 0x7f {
+      return Option::None
+    }
+  }
+  let prefix = utf16::to_lower(utf16::substr(trimmed, start=0, end=8))
+  if prefix != "https://" {
+    return Option::None
+  }
+  let rest = utf16::substr(trimmed, start=8, end=n)
+  let rest_chars = utf16::scalars(rest)
+  let mut host_end = rest_chars.length()
+  for i in 0..<rest_chars.length() {
+    let ch = rest_chars[i]
+    if ch == '/' || ch == '?' || ch == '#' {
+      host_end = i
+      break
+    }
+  }
+  if host_end == 0 {
+    return Option::None
+  }
+  let host_port = utf16::from_chars(collections::array_slice_clamp(rest_chars, 0, host_end))
+  // Reject userinfo (`user@host`) or empty host before `:port`
+  if host_port.contains("@") || host_port.starts_with(":") || host_port.starts_with(".") {
+    return Option::None
+  }
+  Some("https://" + rest)
+}
+
+///|
+fn viz_parse_2d(chars : Array[Char], i : Int) -> Option[Int] {
+  if i + 2 > chars.length() {
+    return Option::None
+  }
+  let a = chars[i]
+  let b = chars[i + 1]
+  if !viz_is_digit(a) || !viz_is_digit(b) {
+    return Option::None
+  }
+  Some((a.to_int() - 48) * 10 + (b.to_int() - 48))
+}
+
+///|
+fn viz_parse_4d(chars : Array[Char], i : Int) -> Option[Int] {
+  match (viz_parse_2d(chars, i), viz_parse_2d(chars, i + 2)) {
+    (Some(hi), Some(lo)) => Some(hi * 100 + lo)
+    _ => Option::None
+  }
+}
+
+///|
+fn viz_days_from_civil(y : Int, m : Int, d : Int) -> Int64 {
+  let yr = (if m <= 2 { y - 1 } else { y }).to_int64()
+  let era = (if yr >= 0L { yr } else { yr - 399L }) / 400L
+  let yoe = yr - era * 400L
+  let mp = (if m > 2 { m - 3 } else { m + 9 }).to_int64()
+  let doy = (153L * mp + 2L) / 5L + d.to_int64() - 1L
+  let doe = yoe * 365L + yoe / 4L - yoe / 100L + doy
+  era * 146097L + doe - 719468L
+}
+
+///|
+/// Format an ISO-8601 timestamp into viewer's local timezone (`YYYY-MM-DD HH:MM`).
+/// Non-ISO strings are returned verbatim.
+pub fn viz_format_observed_at(raw : String) -> String {
+  let s = raw.trim()
+  let chars = utf16::scalars(s)
+  let n = chars.length()
+  // Minimum: YYYY-MM-DDTHH:MMZ (17 chars) or YYYY-MM-DDTHH:MM (16 chars)
+  if n < 16 {
+    return s
+  }
+  if chars[4] != '-' || chars[7] != '-' || (chars[10] != 'T' && chars[10] != 't' && chars[10] != ' ') || chars[13] != ':' {
+    return s
+  }
+  let year = match viz_parse_4d(chars, 0) { Some(v) => v, Option::None => return s }
+  let month = match viz_parse_2d(chars, 5) { Some(v) if v >= 1 && v <= 12 => v, _ => return s }
+  let day = match viz_parse_2d(chars, 8) { Some(v) if v >= 1 && v <= 31 => v, _ => return s }
+  let hour = match viz_parse_2d(chars, 11) { Some(v) if v >= 0 && v <= 23 => v, _ => return s }
+  let minute = match viz_parse_2d(chars, 14) { Some(v) if v >= 0 && v <= 59 => v, _ => return s }
+  let mut idx = 16
+  let mut sec = 0
+  if idx < n && chars[idx] == ':' {
+    idx = idx + 1
+    sec = match viz_parse_2d(chars, idx) { Some(v) if v >= 0 && v <= 60 => v, _ => return s }
+    idx = idx + 2
+    if idx < n && chars[idx] == '.' {
+      idx = idx + 1
+      while idx < n && viz_is_digit(chars[idx]) {
+        idx = idx + 1
+      }
+    }
+  }
+  let mut tz_off_min = 0
+  let mut has_tz = false
+  if idx < n {
+    let tz = chars[idx]
+    if tz == 'Z' || tz == 'z' {
+      if idx + 1 != n {
+        return s
+      }
+      has_tz = true
+      tz_off_min = 0
+    } else if tz == '+' || tz == '-' {
+      let sign = if tz == '+' { 1 } else { -1 }
+      idx = idx + 1
+      let tzh = match viz_parse_2d(chars, idx) { Some(v) if v >= 0 && v <= 23 => v, _ => return s }
+      idx = idx + 2
+      if idx < n && chars[idx] == ':' {
+        idx = idx + 1
+      }
+      let tzm = match viz_parse_2d(chars, idx) { Some(v) if v >= 0 && v <= 59 => v, _ => return s }
+      idx = idx + 2
+      if idx != n {
+        return s
+      }
+      has_tz = true
+      tz_off_min = sign * (tzh * 60 + tzm)
+    } else {
+      return s
+    }
+  }
+  let pad2 = fn(v : Int) { if v < 10 { "0" + v.to_string() } else { v.to_string() } }
+  if !has_tz {
+    return year.to_string() + "-" + pad2(month) + "-" + pad2(day) + " " + pad2(hour) + ":" + pad2(minute)
+  }
+  let days = viz_days_from_civil(year, month, day)
+  let utc_sec = days * 86400L + (hour * 3600 + minute * 60 + sec - tz_off_min * 60).to_int64()
+  let utc_ms = utc_sec.to_double() * 1000.0
+  let local_off = ui::utc_offset_min(utc_ms)
+  let local_sec = utc_sec + (local_off * 60).to_int64()
+  let local_days = if local_sec >= 0L { local_sec / 86400L } else { (local_sec - 86399L) / 86400L }
+  let rem = (local_sec - local_days * 86400L).to_int()
+  let lh = rem / 3600
+  let lm = (rem % 3600) / 60
+  let z = local_days + 719468L
+  let era = (if z >= 0L { z } else { z - 146096L }) / 146097L
+  let doe = z - era * 146097L
+  let yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+  let ly = (yoe + era * 400L).to_int()
+  let doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+  let mp = (5L * doy + 2L) / 153L
+  let ld = (doy - (153L * mp + 2L) / 5L + 1L).to_int()
+  let lmo = (mp + (if mp < 10L { 3L } else { -9L })).to_int()
+  let fy = if lmo <= 2 { ly + 1 } else { ly }
+  fy.to_string() + "-" + pad2(lmo) + "-" + pad2(ld) + " " + pad2(lh) + ":" + pad2(lm)
+}

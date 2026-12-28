@@ -119,23 +119,11 @@ test "vault W6D-1: a station keeping an ask to another approver at or after this
   vt_must(st3.count("PUT /vault/asks") == 1, "sent once: " + st3.seen.join(" | "))
 }
 
-test "vault W6D-1: an ask of one approver a station from before cannot take is said so; a target it refuses said in words" {
+test "vault W6D-1: a target a station refuses is said in words; a missing receipt holds nothing" {
   let rt = effect::Runtime::new()
   let id = "v_01J00000000000000000000002"
-  let old_shape = base_codec::json_obj([("code", base_codec::json_str("vault_invalid")), ("error", base_codec::json_str("a key ask is {v: 1, ws, vault, device, box, at, sig}"))])
   let st = VtStation::new()
   let core = vt_core(rt, "w6-old", st, VtHost::new())
-  st.ask_said.push((400, old_shape))
-  match w6_publish(rt, core, w6_ask(core, id, Some("u-bob"), 10), w6_attempt(core, id, Some("u-bob"), 1)) {
-    Ok(_) => panic("taken")
-    Err(e) => vt_must(e.code == "vault_station_old", "a station from before: " + e.code)
-  }
-  // (the same refusal of an ask to everyone is the lock's refusal, never masked)
-  st.ask_said.push((400, old_shape))
-  match w6_publish(rt, core, w6_ask(core, id, None, 11), w6_attempt(core, id, None, 2)) {
-    Ok(_) => panic("taken")
-    Err(e) => vt_must(e.code == "vault_ask_refused", "refused: " + e.code)
-  }
   st.ask_said.push((400, base_codec::json_obj([("code", base_codec::json_str("vault_ask_target_invalid")), ("error", base_codec::json_str("not an approver"))])))
   match w6_publish(rt, core, w6_ask(core, id, Some("u-bob"), 12), w6_attempt(core, id, Some("u-bob"), 3)) {
     Ok(_) => panic("taken")
@@ -146,6 +134,37 @@ test "vault W6D-1: an ask of one approver a station from before cannot take is s
   match w6_publish(rt, core, w6_ask(core, id, Some("u-bob"), 13), w6_attempt(core, id, Some("u-bob"), 4)) {
     Ok(_) => panic("taken")
     Err(e) => vt_must(e.code == "vault_ask_unconfirmed", "no receipt: " + e.code)
+  }
+}
+
+test "compat: uncoded old key-ask shape is vault_ask_refused, not vault_station_old" {
+  let rt = effect::Runtime::new()
+  let id = "v_01J00000000000000000000002"
+  let old_shape = base_codec::json_obj([("code", base_codec::json_str("vault_invalid")), ("error", base_codec::json_str("a key ask is {v: 1, ws, vault, device, box, at, sig}"))])
+  let st = VtStation::new()
+  let core = vt_core(rt, "compat-old-shape", st, VtHost::new())
+  st.ask_said.push((400, old_shape))
+  match w6_publish(rt, core, w6_ask(core, id, Some("u-bob"), 10), w6_attempt(core, id, Some("u-bob"), 1)) {
+    Ok(_) => panic("taken")
+    Err(e) => vt_must(e.code == "vault_ask_refused", "must be vault_ask_refused: " + e.code)
+  }
+  st.ask_said.push((404, base_codec::json_obj([("code", base_codec::json_str("http_404")), ("error", base_codec::json_str("no route"))])))
+  match w6_publish(rt, core, w6_ask(core, id, Some("u-bob"), 11), w6_attempt(core, id, Some("u-bob"), 2)) {
+    Ok(_) => panic("taken")
+    Err(e) => vt_must(e.code == "vault_station_old", "404 non-vault_unknown stays vault_station_old: " + e.code)
+  }
+}
+
+test "vault W6D-1: a key ask only stations below OLDEST_STATION answer says to update them, never that none is online" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let core = vt_core(rt, "w6-too-old", st, VtHost::new())
+  let reply = station_too_old_reply()
+  let said = match base_codec::json_parse(bytes_to_str(reply.body)) { base_codec::JsonParseResult::Ok(x) => x; _ => panic("no json") }
+  st.ask_said.push((reply.status, said))
+  match w6_publish(rt, core, w6_ask(core, "v_01J00000000000000000000002", Some("u-bob"), 14), w6_attempt(core, "v_01J00000000000000000000002", Some("u-bob"), 5)) {
+    Ok(_) => panic("taken")
+    Err(e) => vt_must(e.code == "station_too_old" && e.message == i18n::tr(core.lang, "station.core.stationTooOld"), "told to update: " + e.code + " " + e.message)
   }
 }
 

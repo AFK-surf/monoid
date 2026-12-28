@@ -46,7 +46,8 @@ fn sm_assert_near(got : ImmArray[Double], want : Array[Double], label : String) 
   }
 }
 
-test "parity(sim-mask): panel corners, clip skipping, Apple curves, overshoot, multi-stream, Illustrator cm/v/y, invalid/uncompressed, and file read" {
+test "parity(sim-mask): panel corners, clip skipping, Apple curves, overshoot, multi-stream, Illustrator cm/v/y, invalid/uncompressed, and file read" (w : World) {
+  station_sys::set_world(w)
   // 1. A panel's corners, each the circle its shape comes as near as, as shares of its width.
   let cover = match sim_mask_panel_of(sm_pdf("0 0 466 678", "q Q q " + sm_round(466.0, 678.0, 10.25, 75.6, 75.6, 10.25))) {
     Some(p) => p
@@ -198,7 +199,8 @@ test "parity(sim-mask): panel corners, clip skipping, Apple curves, overshoot, m
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(sim-mask): sim_device_type_from enumerates bundle PDF masks, skips sensor_bar, and populates SimulatorScreen panels" {
+test "parity(sim-mask): sim_device_type_from enumerates bundle PDF masks, skips sensor_bar, and populates SimulatorScreen panels" (w : World) {
+  station_sys::set_world(w)
   let tag = match station_sys::random_hex(6) { Ok(h) => h; Err(_) => "smdev" }
   let bundle = station_sys::tmpdir() + "/sim-devtype-" + tag + ".simdevicetype"
   let res = bundle + "/Contents/Resources"

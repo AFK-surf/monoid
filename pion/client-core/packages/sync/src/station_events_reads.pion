@@ -2,6 +2,11 @@
 // write answered waits on to be known in what is kept (`cc_puts.pion`).
 
 /// What is told as a whole read of the overview is answered: the station and the read's number.
+/// What is told as a read of the overview fails for good: the last read number given up on (`overview_read_failed`).
+pub fn StationEvents::set_on_overview_failed(self : StationEvents, cb : (String, Int) -> Unit) -> Unit {
+  self.on_overview_failed = cb
+}
+
 pub fn StationEvents::set_on_overview_read(self : StationEvents, cb : (String, Int) -> Unit) -> Unit {
   self.on_overview_read = cb
 }
@@ -15,7 +20,134 @@ pub fn StationEvents::overview_read_after(self : StationEvents) -> Int {
   }
 }
 
+/// Whether a whole read of the overview is out now (begun, not yet answered), whether or not one is asked after it.
+pub fn StationEvents::overview_read_in_flight(self : StationEvents) -> Bool {
+  match self.overview_fetch {
+    Some(read) => read.stands(self)
+    None => false
+  }
+}
+
 /// The number of the last whole read of the overview answered.
 pub fn StationEvents::overview_read_answered(self : StationEvents) -> Int {
   self.overview_read_done
+}
+
+/// A handover or a fast reopen can retire an outstanding read without taking the link down.
+/// Replace a lost confirmation or an overview read that was active when the handover occurred.
+fn StationEvents::resume_overview_confirmation(self : StationEvents) -> Unit {
+  let pending = self.handoff.overview_pending
+  let needs = self.needs_overview_confirmation
+  if !pending && !needs(self.station, self.overview_reads_begun + 1) { return }
+  match self.overview_fetch {
+    Some(read) if read.stands(self) => self.handoff.overview_pending = false
+    _ => self.read_overview_again()
+  }
+}
+
+/// The overview read whole again after a write that changed it (`afterWrite`'s `overview`), as where a patch found
+/// none to patch.
+pub fn StationEvents::read_overview_again(self : StationEvents) -> Unit {
+  self.overview_unread = true
+  self.read_overview_unread()
+}
+
+/// The overview read whole (`GET /overview`) where a patch found none to patch, written as `overview` writes it; an
+/// answer that comes after the stream, its workspace's access or its account moved on is dropped.
+fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
+  if !self.overview_unread || self.stopped {
+    return
+  }
+  match self.overview_fetch {
+    Some(read) if read.stands(self) => return
+    _ => ()
+  }
+  self.overview_unread = false
+  self.handoff.overview_pending = false
+  // (one that no longer stands, let go of: what it waited on goes with it)
+  match self.overview_fetch {
+    Some(was) => overview_fiber_stop(was)
+    None => ()
+  }
+  self.overview_reads_begun += 1
+  let read = OverviewRead::{
+    seq: self.overview_reads_begun,
+    epoch: self.stream_epoch,
+    auth: self.overview_auth(),
+    account: self.current_account_epoch(),
+    whole: None,
+    edits: Map::new(),
+    profile_edits: ProfileEdits::new(),
+    profile_patch_failed: false,
+    fiber: None,
+  }
+  self.overview_fetch = Some(read)
+  self.fetch_overview_k(read, 0)
+}
+
+/// Whole read `seq` of the overview answered (what it said written, where it said anything new): told.
+fn StationEvents::overview_answered(self : StationEvents, seq : Int) -> Unit {
+  if seq > self.overview_read_done {
+    self.overview_read_done = seq
+  }
+  let cb = self.on_overview_read
+  cb(self.station, seq)
+}
+
+/// Repeat the same numbered request without a tag. Only events after this attempt can supersede its answer.
+/// A forced read cannot produce another conditional retry. Server errors keep the existing retry budget.
+fn StationEvents::retry_overview_confirmation(self : StationEvents, read : OverviewRead, attempt : Int) -> Unit {
+  read.whole = None
+  read.edits.clear()
+  read.profile_edits = ProfileEdits::new()
+  read.profile_patch_failed = false
+  self.fetch_overview_k(read, attempt, force_whole=true)
+}
+
+/// `GET /overview` of `read` asked on a fiber of its own, as `station_read_k` asks each read (`k` told its answer): the
+/// mesh's waits take the task they are asked on as theirs (`effect`'s `Waiters::wait_k`), so asked on the stream's
+/// own (its `take_k`), on a fiber that ends as it asks (`overview-missed`) or on none, its answer was never told and
+/// the read stood for good, every later one waiting behind it. The fiber is the read's: let go of as a read in its
+/// place begins (`read_overview_unread`) or the stream stops.
+fn StationEvents::overview_get_k(self : StationEvents, read : OverviewRead, hdrs : Array[(String, String)], k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+  let req_fn = self.transport.request_k
+  overview_fiber_stop(read)
+  let ended = [false]
+  let fiber = self.db.shell.rt.fork_quiet_named("overview-fetch:" + self.station, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if !read.stands(self) {
+      ended[0] = true
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    req_fn("GET", "/overview", hdrs, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      ended[0] = true
+      read.fiber = None
+      k(ex)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  if !ended[0] {
+    read.fiber = Some(fiber)
+  }
+}
+
+/// The fiber `read`'s `GET /overview` waits on, interrupted (none: nothing).
+fn overview_fiber_stop(read : OverviewRead) -> Unit {
+  match read.fiber {
+    Some(f) => {
+      read.fiber = None
+      f.interrupt()
+    }
+    None => ()
+  }
+}
+
+/// The read out let go of, what it waits on with it (the stream stopped, paused, reset, or a read in its place).
+pub fn StationEvents::clear_overview_fetch(self : StationEvents) -> Unit {
+  match self.overview_fetch {
+    Some(read) => overview_fiber_stop(read)
+    None => ()
+  }
+  self.overview_fetch = None
+  self.handoff.overview_pending = false
 }

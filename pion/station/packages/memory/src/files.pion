@@ -602,6 +602,7 @@ pub fn scan(blobs : Blobs, ask : ScanAsk) -> Result[base_codec::Json, String] {
           Err(err) => return Err(err)
         }
         if own_mode(st.mode) {
+          held.push(base_codec::json_str(prefix + sub))
           continue
         }
         bytes = bytes + st.size

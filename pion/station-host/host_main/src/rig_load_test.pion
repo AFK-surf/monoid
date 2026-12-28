@@ -1,0 +1,31 @@
+import "base_codec"
+
+// What a rig tells a station of itself (`rig_snapshot_of`, rig/module.ts `#tell`): how it is, with how busy its machine
+// is where the sampler said it.
+
+fn rlt_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("check failed: " + msg) }
+}
+
+fn rlt_get(fields : Array[(String, base_codec::Json)], k : String) -> String {
+  match base_codec::json_obj_get(fields, k) { Some(v) => base_codec::json_stringify(v); None => "absent" }
+}
+
+test "rig_snapshot_of: rig.hello says the load beside how the rig is, none where the sampler said none" {
+  let described = "{\"boot\":\"b1\",\"rev\":3,\"rig\":{\"open\":false,\"grants\":[]}}"
+  let load = base_codec::json_obj([("os", base_codec::json_str("linux")), ("cpus", base_codec::json_int(8))])
+  match rig_snapshot_of(described, "ws", "rig.hello", Some(load)) {
+    Some(fs) => {
+      rlt_must(rlt_get(fs, "method") == "\"rig.hello\"" && rlt_get(fs, "workspace") == "\"ws\"" && rlt_get(fs, "boot") == "\"b1\"" && rlt_get(fs, "rev") == "3", "how it is: " + base_codec::json_stringify(base_codec::json_obj(fs)))
+      rlt_must(rlt_get(fs, "load") == base_codec::json_stringify(load), "its load: " + base_codec::json_stringify(base_codec::json_obj(fs)))
+    }
+    None => panic("a rig's snapshot")
+  }
+  match rig_snapshot_of(described, "ws", "rig.changed", None) {
+    Some(fs) => rlt_must(rlt_get(fs, "load") == "absent" && rlt_get(fs, "method") == "\"rig.changed\"", "no load: " + base_codec::json_stringify(base_codec::json_obj(fs)))
+    None => panic("a rig's snapshot")
+  }
+  // (a rig of another workspace says `{}`: no boot, nothing told, its load neither)
+  rlt_must(rig_snapshot_of("{}", "ws", "rig.hello", Some(load)).is_none(), "another workspace's")
+  rlt_must(rig_snapshot_of("not json", "ws", "rig.hello", Some(load)).is_none(), "unreadable")
+}

@@ -11,14 +11,33 @@ import "view"
 /// then what it is (`label`, `note` quieter under it), the whole row pressed to tick it or not, its ground lit under the
 /// hand. Its room, its words and its box the theme's rows' (Rows: a finger's with touch, a list row's with keyboard and
 /// mouse), as each changes. `on`, `turn`: what it is now, told what it is to be as it is pressed (its box or the row
-/// past it); none of it pressed while `disabled`. Its box read out a checkbox named `label`, on or off.
+/// past it); none of it pressed while `disabled`. Its box read out a checkbox named `label`, on or off. `card_words`:
+/// in a card's foot tray (ask_tray_node), its box's left edge aligned with the card's text column (`card_pad`).
+/// `note_warn`: render `note` in warning ink (`lacking`).
 
-pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool, turn : (Bool) -> Unit, note? : () -> String, disabled? : () -> Bool, lead? : (view::View) -> Unit, loc~ : String = "") -> Unit {
+pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool, turn : (Bool) -> Unit, note? : () -> String, disabled? : () -> Bool, lead? : (view::View) -> Unit, card_words? : Bool, note_warn? : Bool, loc~ : String = "") -> Unit {
   let note = match note { Some(x) => x, None => fn() { "" } }
   let disabled = match disabled { Some(x) => x, None => fn() { false } }
+  let card_words = match card_words { Some(x) => x, None => false }
+  let note_warn = match note_warn { Some(x) => x, None => false }
 
   parent.box(made_for=loc, fn(r) {
-    style_node(r, fn() { check_row_box().then(ui::style(min_h=.Fixed(theme().items.least))) }, loc="src/controls/check_row_node.pion@ui")
+    style_node(r, fn() {
+      let base = check_row_box().then(ui::style(min_h=.Fixed(theme().items.least)))
+      if card_words {
+        let x = if comma_look_set.untracked() { 8.0 } else { card_foot_words_in(button_height()) }
+        base.then(ui::style(pl=room(x), pr=room(x), radius=look_radius(small_radius)))
+      } else if parent.lent(panel_in_lent) is Some(p) && !p.small {
+        if comma_look_set.untracked() {
+          let r = dmax(look_concentric(dialog_card_corner, corner_inset), corner_fit.least)
+          base.then(ui::style(radius=.Exact(r)))
+        } else {
+          base.then(ui::style(radius=rounded(look_corner(look_concentric(dialog_card_corner, corner_inset)))))
+        }
+      } else {
+        base
+      }
+    }, loc="src/controls/check_row_node.pion@ui")
     // (check_row_box's hovered{bg=Hover} pressed{bg=Hover}: a mouse over any of it, or it pressed)
     hover_ground_node(r, on=fn() { !disabled() }, lit=Some(fn() { hovered_in_node(r) || r.press_shown() || r.focus_shown() }))
     // (the row pressed, past its box: ticked or not as its box would be)
@@ -27,21 +46,17 @@ pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool
         turn(!signals::untracked(on))
       }
     })
-    // (its box and its lead on its first line where a note is under it: as tall as that line at least, across its
-    // middle, never across the middle of both lines (the user, 2026-11-14); across the row's middle where it is one)
-    r.lines_up(.By(fn() { Some(if note() != "" { view::Along::Start } else { .Middle }) }), loc="src/controls/check_row_node.pion@ui") |> ignore
-    let first_line = fn(v : view::View) {
-      v.words_redone() |> ignore
-      // (its title's line as its words say it: so many points, or so many times their size where it is said so)
-      let w = ui::style_words(theme().rows.title)
-      node_sp(v, if w.line > 0.0 { w.line } else { -w.line * w.size })
-    }
+    // (its box and its lead on its first line where a note is under it or in a card's foot tray (`card_words`): as tall
+    // as that line at least, across its middle, never across the middle of both lines (the user, 2026-11-14); across
+    // the row's middle elsewhere)
+    let on_start = fn() { note() != "" || card_words }
+    r.lines_up(.By(fn() { Some(if on_start() { view::Along::Start } else { .Middle }) }), loc="src/controls/check_row_node.pion@ui") |> ignore
     let on_first_line = fn(make : (view::View) -> Unit) {
       r.box(fn(l) {
         l
         .row(.Is(true), loc="src/controls/check_row_node.pion@ui")
         .lines_up(.Is(Some(.Middle)), loc="src/controls/check_row_node.pion@ui")
-        .min_height(.By(fn() { if note() != "" { Some(first_line(l)) } else { Option::None } }), loc="src/controls/check_row_node.pion@ui")
+        .min_height(.By(fn() { if on_start() { Some(row_title_line(l)) } else { Option::None } }), loc="src/controls/check_row_node.pion@ui")
         |> ignore
         make(l)
       }, loc="src/controls/check_row_node.pion@ui")
@@ -59,7 +74,7 @@ pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool
     r.box(fn(words) {
       style_node(words, fn() { switch_row_words() }, in_row=true, loc="src/controls/check_row_node.pion@ui")
       words_node(words, label, fn() { theme().rows.title }, loc="src/controls/check_row_node.pion@ui") |> ignore
-      words.show(fn() { note() != "" }, fn(n) { styled_words(n, note, fn() { theme().rows.note }) |> ignore }, loc="src/controls/check_row_node.pion@ui")
+      words.show(fn() { note() != "" }, fn(n) { styled_words(n, note, fn() { if note_warn { theme().rows.note.then(lacking) } else { theme().rows.note } }) |> ignore }, loc="src/controls/check_row_node.pion@ui")
     }, loc="src/controls/check_row_node.pion@ui")
     |> ignore
   }, loc="src/controls/check_row_node.pion@ui")
@@ -70,29 +85,30 @@ pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool
 /// A tick row's mark in `parent` where the row itself takes the press (choice_row_node's `lead`): its side and corner
 /// the theme's rows' (`check`, `check_corner`), standing `row_corner` in from a rounded row's edge (as
 /// check_row_box's `pl=room(row_corner)`), filled in the primary ink with its tick (drawn by its stroke as it is ticked) when `on` (or quiet on
-/// `neutral_bg` in `muted` when `dimmed`, as the last ticked row that cannot be unticked).
+/// `neutral_bg` in `muted` when `dimmed`, as the last ticked row that cannot be unticked). `small`: that
+/// wide in a column of a row's own (a menu's), standing in from nothing.
 
-pub fn check_mark_node(parent : view::View, on : () -> Bool, mixed? : () -> Bool, dimmed? : () -> Bool, loc~ : String = "") -> Unit {
+pub fn check_mark_node(parent : view::View, on : () -> Bool, mixed? : () -> Bool, dimmed? : () -> Bool, small? : Double, loc~ : String = "") -> Unit {
   let mixed = match mixed { Some(v) => v, None => fn() { false } }
   let dimmed = match dimmed { Some(v) => v, None => fn() { false } }
 
-  let side = fn() { theme().rows.check }
-  let corner = fn() { theme().rows.check_corner }
+  let side = fn() { small.unwrap_or(theme().rows.check) }
+  let corner = fn() { if small is Some(w) { w * 0.25 } else { theme().rows.check_corner } }
   let narrow = look_node(parent) is .Narrow
   let at = panel_in_of(parent)
   let card = on_card_node(parent)
   // (a narrow row in a panel is round where it stands in from the panel's sides (panel_row_corner): its mark stands
   // out of its corner there, as on a card)
-  let panel_round = narrow && !card && !at.small && (match panel_row_at(at, own=card_pad - corner_inset, card=card) {
+  let panel_round = narrow && !card && !at.small && (match panel_row_at(at, own=card_pad_now() - corner_inset, card=card) {
     Some(p) => panel_row_corner(at, p.out) > 0.0
     Option::None => at.sides > 0.5 && panel_row_corner(at, 0.0) > 0.0
   })
   // (a row of a pane's list on a card reaching out to its edge is round all the same, row_corner, corner_inset in from
   // the card's corner: its mark stands out of both as anywhere else)
-  let inset = if narrow && !card && !at.small && !panel_round {
+  let inset = if small is Some(_) || narrow && !card && !at.small && !panel_round {
     0.0
   } else {
-    let pad = match panel_row_at(at, own=if narrow { card_pad - corner_inset } else { desk_list_out }, card=card) {
+    let pad = match panel_row_at(at, own=if narrow { card_pad_now() - corner_inset } else { desk_list_out }, card=card) {
       Some(p) => p.side
       Option::None => if narrow && !card { pg_room_in } else { text_in }
     }

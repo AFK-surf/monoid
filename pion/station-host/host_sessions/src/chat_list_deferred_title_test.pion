@@ -1,0 +1,123 @@
+import "base_codec"
+import "sql_db"
+
+fn list_fixture() -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  // Leave created_by untyped to exercise numeric and blob bindings as well as text.
+  alb_exec(db,"CREATE TABLE sessions(key TEXT PRIMARY KEY,ws TEXT,title TEXT,model TEXT,created_by,archived_at INTEGER,last_active_at INTEGER); CREATE TABLE threads(id INTEGER PRIMARY KEY,home TEXT,title TEXT,auto_title TEXT); CREATE INDEX threads_home ON threads(home) WHERE home IS NOT NULL; CREATE INDEX sessions_of_ws ON sessions(COALESCE(ws,''),key); CREATE INDEX sessions_live ON sessions(last_active_at) WHERE archived_at IS NULL; CREATE INDEX sessions_models ON sessions(created_by,model);")
+  alb_exec(db,"INSERT INTO sessions VALUES ('a',NULL,'fallback','MoDel',NULL,NULL,10),('b','','session','MODEL','',NULL,10),('c','home','old','Model','alice',0,10),('d','other','Needle','x','bob',NULL,20),('key-hit','home',NULL,NULL,'alice',NULL,9),('f','home','Needle','model','bob',4,8),('g','home',NULL,'x',42,NULL,7),('h','home','real','x',1.5,NULL,6),('i','home','blob','x',X'CAFE',NULL,5),('j','home','text','x','42',NULL,4); INSERT INTO threads VALUES(1,'a','ignored',NULL),(2,'a','','Needle auto'),(3,'c','Needle current','ignored'),(4,'f','','');")
+  db
+}
+
+fn list_args(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+fn list_actual(db : sql_db::Db, key : String, args : base_codec::Json, home : String = "home") -> String {
+  match chat_query(db,key,"chat_list",args,home_ws=home) { Ok(s) => s; Err(e) => panic(e.message) }
+}
+
+// The original self-join is the oracle, including SQLite's comparison rules.
+fn list_original(db : sql_db::Db, key : String, args : base_codec::Json, home_ws : String) -> Result[String,sql_db::SqlError] {
+  let caller = base_codec::json_str(key)
+  let count = match prop(args,"limit") { Null => base_codec::json_int(30); v => v }
+  let lines = StringBuilder()
+  let rows = db.all("SELECT s.key,COALESCE((SELECT COALESCE(NULLIF(t.title,''),NULLIF(t.auto_title,'')) FROM threads t WHERE t.home=s.key ORDER BY t.id DESC LIMIT 1),s.title) title FROM sessions c JOIN sessions s ON COALESCE(NULLIF(s.ws,''),?7) IS COALESCE(NULLIF(c.ws,''),?7) WHERE c.key=?1 AND (?2='' OR instr(lower(COALESCE(s.model,'')),lower(?2))>0) AND (?3='' OR instr(lower(COALESCE(COALESCE((SELECT COALESCE(NULLIF(t.title,''),NULLIF(t.auto_title,'')) FROM threads t WHERE t.home=s.key ORDER BY t.id DESC LIMIT 1),s.title),s.key)),lower(?3))>0) AND (?4='' OR s.created_by=CASE ?4 WHEN 'me' THEN c.created_by ELSE ?4 END) AND (?5 IS NULL OR (s.archived_at IS NOT NULL)=?5) ORDER BY s.last_active_at DESC,s.key LIMIT ?6",[caller,base_codec::json_str(field(args,"model")),base_codec::json_str(field(args,"query")),base_codec::json_str(field(args,"created_by")),prop(args,"archived"),count,base_codec::json_str(home_ws)])?
+  for r in rows { lines.write_string(text_column(r,"key")+" "+text_column(r,"title")+"\n") }
+  Ok(lines.to_string())
+}
+
+test "chat_list deferred titles match the original query across filters" {
+  let db = list_fixture()
+  for home in ["","home"] {
+    for model in ["","mOd"] {
+      for query in ["","NeEdLe","key-HIT","ignored","session"] {
+        for by in ["","me","alice","bob"] {
+          for archived in ["null","false","true","0","1","2","\"true\"","\"0\"","[]","{}"] {
+            for limit in ["null","1","200"] {
+              let raw = "{\"model\":\"" + model + "\",\"query\":\"" + query + "\",\"created_by\":\"" + by + "\",\"archived\":" + archived + ",\"limit\":" + limit + "}"
+              let args = list_args(raw)
+              for key in ["a","b","c","d","absent"] {
+                let expected = match list_original(db,key,args,home) { Ok(s) => s; Err(e) => panic(e.message) }
+                debug_assert(list_actual(db,key,args,home) == expected, "list oracle " + key + "/" + home + raw)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  for invalid in ["0","201","1.5"] {
+    match chat_query(db,"a","chat_list",list_args("{\"limit\":" + invalid + "}")) { Err(_) => (); Ok(_) => panic("accepted invalid limit") }
+  }
+  db.close()
+}
+
+test "chat_list deferred titles keep empty and missing creators distinct" {
+  let db = list_fixture()
+  let me = list_args("{\"created_by\":\"me\"}")
+  debug_assert(list_actual(db,"a",me) == "", "NULL creator matches nobody")
+  debug_assert(list_actual(db,"b",me) == "b session\n", "empty creator matches only empty")
+  debug_assert(list_actual(db,"absent",me) == "", "missing caller")
+  for key in ["g","h","i","j"] {
+    let expected = match list_original(db,key,me,"home") { Ok(s) => s; Err(e) => panic(e.message) }
+    debug_assert(list_actual(db,key,me) == expected && expected != "", "creator storage class " + key)
+  }
+  db.close()
+}
+
+fn list_plan(db : sql_db::Db, key : String, raw : String) -> (String,Int,String) {
+  let observed : Array[(String,Array[base_codec::Json])] = []
+  let mut steps = 0
+  db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    if sql.contains("FROM threads t") {
+      observed.push((sql,params))
+      steps += vm
+    }
+  }))
+  let output = list_actual(db,key,list_args(raw))
+  db.set_query_observer(None)
+  debug_assert(observed.length() == 1, "one list query")
+  let (sql,params) = observed[0]
+  let plan = alb_plan(db,sql,params)
+  debug_assert(plan.split("CORRELATED SCALAR SUBQUERY").length() == 2, "one title lookup " + plan)
+  (plan,steps,output)
+}
+
+test "chat_list deferred titles keep the limit before the lookup and stream live results" {
+  let db = list_fixture()
+  alb_exec(db,"WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<2500) INSERT INTO sessions SELECT 's'||i,'home',NULL,NULL,'alice',CASE WHEN i<2401 THEN 1 END,i FROM x; INSERT INTO threads(home,title) SELECT key,'needle' FROM sessions WHERE key LIKE 's%';")
+  for analyze in ["","ANALYZE"] {
+    if analyze != "" { alb_exec(db,analyze) }
+    let (plain,steps,_) = list_plan(db,"c","{}")
+    debug_assert(plain.contains("CO-ROUTINE") && plain.contains("threads_home") && plain.index_of("SCAN s | CORRELATED") >= 0,"title runs outside the sort " + plain)
+    debug_assert(steps < 75000,"only the first 30 need titles " + steps.to_string())
+    for raw in ["{\"archived\":false}","{\"archived\":false,\"query\":\"needle\"}"] {
+      let (plan,live_steps,_) = list_plan(db,"c",raw)
+      debug_assert(plan.contains("sessions_live") && plan.contains("LAST TERM OF ORDER BY"),"stream live " + plan)
+      debug_assert(live_steps < 5000,"live limit " + live_steps.to_string())
+    }
+    let _ = list_plan(db,"c","{\"query\":\"needle\"}")
+  }
+  alb_exec(db,"DROP INDEX sessions_live")
+  for raw in ["{\"archived\":false}","{\"archived\":false,\"query\":\"needle\"}"] {
+    let args = list_args(raw)
+    let expected = match list_original(db,"c",args,"home") { Ok(s) => s; Err(e) => panic(e.message) }
+    debug_assert(list_actual(db,"c",args) == expected,"missing live index")
+  }
+  db.close()
+}
+
+test "chat_list deferred titles seek only the caller workspace" {
+  let db = list_fixture()
+  alb_exec(db,"WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<5000) INSERT INTO sessions SELECT 's'||i,'ws'||(i%500),'private',NULL,'alice',NULL,i FROM x;")
+  for analyze in ["","ANALYZE"] {
+    if analyze != "" { alb_exec(db,analyze) }
+    for raw in ["{}","{\"archived\":false}"] {
+      let (plan,steps,output) = list_plan(db,"d",raw)
+      debug_assert(output == "d Needle\n","workspace boundary")
+      debug_assert(plan.contains("SEARCH s USING INDEX sessions_of_ws") && steps < 300,"workspace seek " + plan)
+    }
+  }
+  db.close()
+}

@@ -1,3 +1,4 @@
+import "station_sys"
 // Phase2-Card parity tests for:
 // - station/test/card-outbox-legacy-bounded.test.ts
 // - station/test/card-outbox-scan.test.ts
@@ -11,7 +12,7 @@ import "sql_db"
 import "station_store"
 
 fn crs_tmp_path(name : String) -> String {
-  "/tmp/pion_card_rs_" + name + "_" + host_shim::wall_ms().to_string() + ".db"
+  station_sys::tmpdir() + "/pion_card_rs_" + name + "_" + host_shim::wall_ms().to_string() + ".db"
 }
 
 fn crs_open(path : String) -> sql_db::Db {
@@ -89,7 +90,8 @@ fn crs_read_card_pages(db : sql_db::Db, scan : station_store::CardEditScan) -> O
   None
 }
 
-test "parity(card-outbox-legacy-bounded): long/short/recent legacy restate, pre-post edit, inconclusive probe & snapshot invalidation" {
+test "parity(card-outbox-legacy-bounded): long/short/recent legacy restate, pre-post edit, inconclusive probe & snapshot invalidation" (w : World) {
+  station_sys::set_world(w)
   // 1. long / short / recent shapes on old legacy DB.
   for shape in ["long", "short", "recent"] {
     let db = crs_open(":memory:")
@@ -230,7 +232,8 @@ test "parity(card-outbox-legacy-bounded): long/short/recent legacy restate, pre-
   let _ = station_sys::unlink(spath + "-shm")
 }
 
-test "parity(card-outbox-scan): card_scan_guard lifecycle, rowid/ts/schema invalidation, trigger restore & busy_timeout yield" {
+test "parity(card-outbox-scan): card_scan_guard lifecycle, rowid/ts/schema invalidation, trigger restore & busy_timeout yield" (w : World) {
+  station_sys::set_world(w)
   let path = crs_tmp_path("scan_guard")
   let db = crs_open(path)
   let other = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -343,7 +346,8 @@ test "parity(card-outbox-scan): card_scan_guard lifecycle, rowid/ts/schema inval
   let _ = station_sys::unlink(path + "-shm")
 }
 
-test "parity(card-outbox-worker): busy retry, handover gating, stale reread, 4-slot concurrency, guard cleanup & actor_card_tick E2E" {
+test "parity(card-outbox-worker): busy retry, handover gating, stale reread, 4-slot concurrency, guard cleanup & actor_card_tick E2E" (w : World) {
+  station_sys::set_world(w)
   // 1. Busy retry on virtual clock: 249ms -> still 1 attempt; 250ms -> retries and completes.
   let db1 = crs_open(":memory:")
   crs_short_card(db1, 1L)
@@ -359,14 +363,14 @@ test "parity(card-outbox-worker): busy retry, handover gating, stale reread, 4-s
   let noop_prep = fn(item : station_store::CardOutcome, p : station_store::CardEditPrepared) -> Result[station_store::RestateResult, sql_db::SqlError] {
     station_store::restate_queued_card(db1, item, 1250L, prepared=Some(p))
   }
-  let noop_scan = fn(_k : String, _item : station_store::CardOutcome) -> Bool { false }
-  let _ = w1.tick(db1, 1000L, restate_busy, noop_prep, noop_scan)
+  let noop_scan = fn(_ : Option[Scope], _k : String, _item : station_store::CardOutcome) -> Bool { false }
+  let _ = w1.tick(db1, 1000L, restate_busy, noop_prep, None, noop_scan)
   debug_assert(attempts == 1, "first attempt happened at t=1000")
-  let _ = w1.tick(db1, 1249L, restate_busy, noop_prep, noop_scan)
+  let _ = w1.tick(db1, 1249L, restate_busy, noop_prep, None, noop_scan)
   debug_assert(attempts == 1, "at +249ms still deferred")
   debug_assert(station_store::card_outcome_heads(db1, "0").unwrap_or([]).length() == 1, "still queued at +249ms")
   for _ in 0..<4 {
-    let _ = w1.tick(db1, 1250L, restate_busy, noop_prep, noop_scan)
+    let _ = w1.tick(db1, 1250L, restate_busy, noop_prep, None, noop_scan)
   }
   debug_assert(attempts == 2, "retried at +250ms")
   debug_assert(station_store::card_outcome_heads(db1, "0").unwrap_or([]).length() == 0, "completed after retry")
@@ -387,7 +391,8 @@ test "parity(card-outbox-worker): busy retry, handover gating, stale reread, 4-s
     db2, 1000L,
     fn(item : station_store::CardOutcome) -> Result[station_store::RestateResult, sql_db::SqlError] { station_store::restate_queued_card(db2, item, 1000L) },
     fn(item : station_store::CardOutcome, p : station_store::CardEditPrepared) -> Result[station_store::RestateResult, sql_db::SqlError] { station_store::restate_queued_card(db2, item, 1000L, prepared=Some(p)) },
-    fn(_k : String, _item : station_store::CardOutcome) -> Bool { true },
+    None,
+    fn(_ : Option[Scope], _k : String, _item : station_store::CardOutcome) -> Bool { true },
   )
   debug_assert(w2.scanning.length() == 0 && station_store::card_outcome_heads(db2, "0").unwrap_or([]).length() == 5, "nothing written or scanned before handover ready")
   // Now handover completes -> 4 long cards take the 4 scan slots, 5th short card finishes!
@@ -398,7 +403,8 @@ test "parity(card-outbox-worker): busy retry, handover gating, stale reread, 4-s
       db2, 1000L,
       fn(item : station_store::CardOutcome) -> Result[station_store::RestateResult, sql_db::SqlError] { station_store::restate_queued_card(db2, item, 1000L) },
       fn(item : station_store::CardOutcome, p : station_store::CardEditPrepared) -> Result[station_store::RestateResult, sql_db::SqlError] { station_store::restate_queued_card(db2, item, 1000L, prepared=Some(p)) },
-      fn(_k : String, _item : station_store::CardOutcome) -> Bool { scans_started = scans_started + 1; true },
+      None,
+      fn(_ : Option[Scope], _k : String, _item : station_store::CardOutcome) -> Bool { scans_started = scans_started + 1; true },
     )
   }
   debug_assert(scans_started == 4, "4 scan slots filled")
@@ -452,13 +458,12 @@ test "parity(card-outbox-worker): busy retry, handover gating, stale reread, 4-s
   let stop_e = host_runtime::CancelToken::new()
   let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
   let box_e = match box_r { Ok(b) => b; Err(e) => panic("box_e: " + e) }
-  let run_inline = fn(task : () -> Unit) -> Unit { task() }
   // Before serving=true: nothing runs.
-  let _ = actor_card_tick(run_inline, dbe, epath, 5000L, false, true, aw, stop_e, box_e)
+  let _ = actor_card_tick(None, dbe, epath, 5000L, false, true, aw, stop_e, box_e)
   debug_assert(station_store::card_outcome_heads(dbe, "0").unwrap_or([]).length() == 3, "no work before serving")
   // After serving=true: drive actor_card_tick until outbox drains.
   for tick_i in 0..<20 {
-    let _ = actor_card_tick(run_inline, dbe, epath, 5000L + (tick_i * 5).to_int64(), true, true, aw, stop_e, box_e)
+    let _ = actor_card_tick(None, dbe, epath, 5000L + (tick_i * 5).to_int64(), true, true, aw, stop_e, box_e)
     if station_store::card_outcome_heads(dbe, "0").unwrap_or([]).length() == 0 && aw.scanning.length() == 0 {
       break
     }

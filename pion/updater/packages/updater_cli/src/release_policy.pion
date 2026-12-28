@@ -1,0 +1,300 @@
+// still.fail's release policy over `AFK-surf/pion-packages` `updater`: which keys sign, which kinds there are, the
+// `0.<minor>.<build>` binding, ML-DSA-87 failing closed, and the station feed's addresses.
+
+import "base_codec"
+import "updater"
+
+/// Production Ed25519 release signing keys (base64 raw 32-byte public keys).
+/// Mirrors `shared/release-keys.ts` (`RELEASE_KEYS`).
+let RELEASE_KEYS : Array[String] = [
+  "vJeYSXYJW04ANrn49w+I7nzS/8NFsh1MKwRCiJ8PVPI=",
+  "pvYJzkDfZGPRIPSLQ0jQDTXwhkwfbMsUtXxdVavugxc=",
+]
+
+let KIND_DESKTOP_MAC : String = "stillfail-desktop-mac"
+let KIND_DESKTOP_WIN : String = "stillfail-desktop-win"
+let KIND_DESKTOP_LINUX : String = "stillfail-desktop-linux"
+let KIND_STATION : String = "stillfail-station-release"
+let KIND_RESCUE : String = "stillfail-rescue-release"
+
+fn is_all_digits(s : String) -> Bool {
+  if s.length() == 0 {
+    return false
+  }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i) & 0xFF
+    if c < 48 || c > 57 {
+      return false
+    }
+  }
+  true
+}
+
+fn parse_nonneg_i64(s : String) -> Option[Int64] {
+  if !is_all_digits(s) || s.length() > 18 {
+    return None
+  }
+  let mut acc = 0L
+  for i in 0..<s.length() {
+    acc = acc * 10L + ((s.code_unit_at(i) & 0xFF) - 48).to_int64()
+  }
+  Some(acc)
+}
+
+/// Extract positive 64-bit build number from `0.<minor>.<build>`, rejecting leading zeros.
+fn parse_version_build(version : String) -> Option[Int64] {
+  if !version.starts_with("0.") {
+    return None
+  }
+  let rest = version.slice(2, version.length())
+  let mut dot = -1
+  for i in 0..<rest.length() {
+    if (rest.code_unit_at(i) & 0xFF) == 46 {
+      dot = i
+      break
+    }
+  }
+  if dot <= 0 || dot + 1 >= rest.length() {
+    return None
+  }
+  let minor = rest.slice(0, dot)
+  let build = rest.slice(dot + 1, rest.length())
+  if !is_all_digits(minor) || !is_all_digits(build) {
+    return None
+  }
+  if (minor.length() > 1 && minor.starts_with("0")) ||
+  (build.length() > 1 && build.starts_with("0")) {
+    return None
+  }
+  parse_nonneg_i64(build)
+}
+
+fn check_build_and_version(version : String, build : Int64) -> Result[Unit, String] {
+  if build <= 0L {
+    return Err("manifest build must be positive")
+  }
+  match parse_version_build(version) {
+    Some(vb) =>
+    if vb == build {
+      Ok(())
+    } else {
+      Err("manifest version (" + version + ") does not match build (" + build.to_string() + ")")
+    }
+    None => Err("manifest version must match 0.<minor>.<build>, got " + version)
+  }
+}
+
+fn strip_ed25519_prefix(raw : String) -> Option[String] {
+  let trimmed = updater::trim_ascii(raw)
+  if trimmed.length() == 0 || trimmed.starts_with("__") {
+    return None
+  }
+  if trimmed.starts_with("ed25519:") {
+    let rest = trimmed.slice(8, trimmed.length())
+    if rest.length() > 0 { Some(rest) } else { None }
+  } else if trimmed.starts_with("ml-dsa-87:") {
+    None
+  } else {
+    Some(trimmed)
+  }
+}
+
+fn trusted_keys(extra_keys_csv : String = "") -> Map[String, String] {
+  let m : Map[String, String] = Map::new()
+  for i in 0..<RELEASE_KEYS.length() {
+    let k = updater::trim_ascii(RELEASE_KEYS[i])
+    if k.starts_with("ml-dsa-87:") {
+      // Preserve ML-DSA-87 entries so verification fails closed rather than silently downgrading.
+      m.set("ml-dsa-87:" + i.to_string(), k)
+    } else {
+      match strip_ed25519_prefix(k) {
+        Some(b64) => match updater::key_id_from_base64(b64) {
+          Ok(id) => m.set(id, b64)
+          Err(_) => ()
+        }
+        None => ()
+      }
+    }
+  }
+  if extra_keys_csv.length() > 0 {
+    let mut start = 0
+    let mut pq_idx = 0
+    for i in 0..<(extra_keys_csv.length() + 1) {
+      let at_end = i == extra_keys_csv.length()
+      let c = if at_end { 44 } else { extra_keys_csv.code_unit_at(i) & 0xFF }
+      if c == 44 || c == 59 || c == 10 || c == 13 {
+        let part = updater::trim_ascii(extra_keys_csv.slice(start, i))
+        if part.length() > 0 {
+          if part.starts_with("ml-dsa-87:") {
+            m.set("ml-dsa-87:extra:" + pq_idx.to_string(), part)
+            pq_idx = pq_idx + 1
+          } else {
+            match strip_ed25519_prefix(part) {
+              Some(b64) => match updater::key_id_from_base64(b64) {
+                Ok(id) => m.set(id, b64)
+                Err(_) => ()
+              }
+              None => ()
+            }
+          }
+        }
+        start = i + 1
+      }
+    }
+  }
+  m
+}
+
+fn keyring_from_map(trusted : Map[String, String]) -> Result[updater::KeyRing, String] {
+  let keys : Array[String] = []
+  let ids = trusted.keys()
+  for i in 0..<ids.length() {
+    match trusted.get(ids[i]) {
+      Some(entry) => {
+        if updater::trim_ascii(entry).starts_with("ml-dsa-87:") {
+          return Err("ML-DSA-87 release verification is not yet supported in standalone stillfail-updater")
+        }
+        match strip_ed25519_prefix(entry) {
+          Some(b64) => keys.push(b64)
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  match updater::KeyRing::from_base64_keys(keys) {
+    Ok(ring) => Ok(ring)
+    Err(e) => Err(e.to_string())
+  }
+}
+
+fn verify_desktop_feed(
+  feed : base_codec::Json,
+  expected_kind : String,
+  trusted : Map[String, String],
+  current_build : Int64,
+  current_os : String = "",
+  now_unix : Int64 = 0L,
+  bad_builds : Array[Int64] = [],
+  allow_downgrade : Bool = false,
+) -> Result[updater::DesktopManifest, String] {
+  let ring = keyring_from_map(trusted)?
+  let feed_str = base_codec::json_stringify(feed)
+  let policy = updater::VerifyPolicy::new(
+    expected_kind,
+    "0.0.0",
+    current_build=current_build,
+    current_os=current_os,
+    now_unix=now_unix,
+    require_expiry=false,
+    allow_downgrade=allow_downgrade,
+    quarantined_builds=bad_builds,
+  )
+  match updater::verify_desktop_feed(feed_str, ring, policy) {
+    Ok(updater::UpdateDecision::UpToDate) => Err("build is not newer than current")
+    Ok(updater::UpdateDecision::UpdateAvailable(_)) =>
+    match updater::verify_desktop_manifest(feed_str, ring) {
+      Ok((m, _)) => {
+        check_build_and_version(m.version, m.build)?
+        Ok(m)
+      }
+      Err(e) => Err(e.to_string())
+    }
+    Err(e) => Err(e.to_string())
+  }
+}
+
+fn verify_station_feed(
+  feed : base_codec::Json,
+  platform : String,
+  trusted : Map[String, String],
+  current_build : Int64,
+  bad_builds : Array[Int64] = [],
+  allow_downgrade : Bool = false,
+) -> Result[updater::PlatformManifest, String] {
+  match verify_station_feed_status(feed, platform, trusted, current_build, bad_builds=bad_builds, allow_downgrade=allow_downgrade)? {
+    StationFeedOutcome::Update(m) => Ok(m)
+    StationFeedOutcome::UpToDate => Err("build is not newer than current")
+  }
+}
+
+enum StationFeedOutcome {
+  Update(updater::PlatformManifest)
+  UpToDate
+}
+
+fn verify_station_feed_status(
+  feed : base_codec::Json,
+  platform : String,
+  trusted : Map[String, String],
+  current_build : Int64,
+  bad_builds : Array[Int64] = [],
+  allow_downgrade : Bool = false,
+) -> Result[StationFeedOutcome, String] {
+  let ring = keyring_from_map(trusted)?
+  let feed_str = base_codec::json_stringify(feed)
+  let policy = updater::VerifyPolicy::new(
+    KIND_STATION,
+    "0.0.0",
+    current_build=current_build,
+    target=platform,
+    require_expiry=false,
+    allow_downgrade=allow_downgrade,
+    quarantined_builds=bad_builds,
+  )
+  match updater::verify_platform_feed(feed_str, ring, policy) {
+    Ok(None) => Ok(StationFeedOutcome::UpToDate)
+    Ok(Some(m)) => {
+      check_build_and_version(m.version, m.build)?
+      Ok(StationFeedOutcome::Update(m))
+    }
+    Err(e) => Err(e.to_string())
+  }
+}
+
+fn station_origin(origin : String) -> String {
+  let base = updater::trim_ascii(origin)
+  let mut end = base.length()
+  while end > 0 && base.code_unit_at(end - 1) == 47 {
+    end -= 1
+  }
+  base.slice(0, end)
+}
+
+fn station_feed_url(origin : String, channel : String) -> Result[String, String] {
+  let base = station_origin(origin)
+  if base == "" { return Err("missing --origin") }
+  match channel {
+    "stable" => Ok(base + "/releases/station.json")
+    "beta" => Ok(base + "/releases/station-beta.json")
+    _ => Err("expected --channel stable or beta")
+  }
+}
+
+fn parse_station_build(s : String) -> Result[Int64, String] {
+  if s == "" { return Err("empty build") }
+  let mut n = 0L
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 || n > 922337203685477580L || (n == 922337203685477580L && c > 55) {
+      return Err("expected a nonnegative 64-bit build")
+    }
+    n = n * 10L + (c - 48).to_int64()
+  }
+  Ok(n)
+}
+
+fn parse_bad_builds_csv(csv : String) -> Result[Array[Int64], String] {
+  let builds : Array[Int64] = []
+  if csv == "" { return Ok(builds) }
+  let mut start = 0
+  for i in 0..<(csv.length() + 1) {
+    if i == csv.length() || csv.code_unit_at(i) == 44 {
+      let build = parse_station_build(csv.slice(start, i))?
+      if build == 0L { return Err("expected positive builds in --bad-builds") }
+      builds.push(build)
+      start = i + 1
+    }
+  }
+  Ok(builds)
+}

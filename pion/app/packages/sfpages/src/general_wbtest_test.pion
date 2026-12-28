@@ -1,7 +1,12 @@
 import "codec"
 import "dmath"
+import "hostapi"
 import "settings"
+import "sf"
 import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
 import "view"
 
 ///|
@@ -73,6 +78,287 @@ test "通用: 左滑归档对话 on every platform, on until turned off (prefs s
     }
     if t.get(.Switch, label="左滑归档对话").check != Some(view::Check::On) {
       panic("expected 左滑归档对话 on again: " + at)
+    }
+  }
+}
+
+///|
+/// The host's 开机自启 answered by `state` (what the system holds), its writes kept in `sets` and answered `ok`; what it
+/// answered before given back by the returned closure.
+fn fake_auto_launch(state : signals::Ref[Bool], sets : Array[Bool], ok : signals::Ref[Bool], reads? : signals::Ref[Int]) -> () -> Unit {
+  let host = hostapi::host()
+  let prev_read = host.auto_launch
+  let prev_set = host.set_auto_launch
+  host.auto_launch = fn() {
+    match reads {
+      Some(r) => r.v += 1
+      None => ()
+    }
+    state.v
+  }
+  host.set_auto_launch = fn(on) {
+    sets.push(on)
+    if ok.v {
+      state.v = on
+    }
+    ok.v
+  }
+  fn() {
+    host.auto_launch = prev_read
+    host.set_auto_launch = prev_set
+  }
+}
+
+///|
+test "通用: 提示归档 on every platform, on until turned off (prefs archiveHint: off, null back on), whatever a device from before kept" {
+  for case in [(390.0, 2), (1280.0, 0), (1280.0, 4)] {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let sets : Array[codec::Json] = []
+    let t = setting_tester(.General, w, platform=platform, over=fn(s) {
+      { ..s, call: fn(name, params, done) {
+        if name == "prefs.set" { sets.push(params) }
+        (s.call)(name, params, done)
+      } }
+    })
+    if t.get(.Switch, label="提示归档").check != Some(view::Check::On) { panic("on by default: " + at) }
+    t.click(.Switch, label="提示归档")
+    t.frame()
+    t.frame()
+    if sets.length() != 1 || sets[0].stringify() != "{\"archiveHint\":\"off\"}" { panic("turned off: " + at) }
+    if t.get(.Switch, label="提示归档").check != Some(view::Check::Off) { panic("off as set: " + at) }
+    t.click(.Switch, label="提示归档")
+    t.frame()
+    t.frame()
+    if t.get(.Switch, label="提示归档").check != Some(view::Check::On) { panic("on again: " + at) }
+  }
+}
+
+///|
+test "通用: 开机自启 on a computer's alone (macOS, Windows, Linux, wide and narrow), never a phone's or a browser's" {
+  for case in [(390.0, 0), (1280.0, 0), (390.0, 3), (1280.0, 3), (390.0, 5), (1280.0, 5), (390.0, 1), (1280.0, 1), (390.0, 2), (1280.0, 2), (390.0, 4), (1280.0, 4)] {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let desktop = platform == 0 || platform == 3 || platform == 5
+    let t = setting_tester(.General, w, platform=platform)
+    if (t.find("开机自启") is Some(_)) != desktop {
+      panic("expected 开机自启 \{if desktop { "shown" } else { "not shown" }}: " + at + " / " + t.drawn_text())
+    }
+    if desktop && t.find("登录系统后自动启动此应用") is Option::None {
+      panic("expected its note: " + at)
+    }
+  }
+}
+
+///|
+test "通用: 开机自启 switched off, on and off again through the host, shown as the host took it" {
+  for case in [(390.0, 0), (1280.0, 0), (1280.0, 3), (1280.0, 5)] {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let state = signals::ref_new(false)
+    let ok = signals::ref_new(true)
+    let sets : Array[Bool] = []
+    let restore : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+    let t = setting_tester(.General, w, platform=platform, host=fn(_) { restore.v = fake_auto_launch(state, sets, ok) })
+    if t.get(.Switch, label="开机自启").check != Some(view::Check::Off) {
+      panic("expected 开机自启 off as the host says: " + at)
+    }
+    t.click(.Switch, label="开机自启")
+    t.frame()
+    t.frame()
+    if sets.length() != 1 || !sets[0] || !state.v {
+      panic("expected set_auto_launch(true): " + at)
+    }
+    if t.get(.Switch, label="开机自启").check != Some(view::Check::On) {
+      panic("expected 开机自启 on as set: " + at)
+    }
+    t.click(.Switch, label="开机自启")
+    t.frame()
+    t.frame()
+    if sets.length() != 2 || sets[1] || state.v {
+      panic("expected set_auto_launch(false): " + at)
+    }
+    if t.get(.Switch, label="开机自启").check != Some(view::Check::Off) {
+      panic("expected 开机自启 off again: " + at)
+    }
+    if sfbase::toast_words() != "" {
+      panic("expected no toast: " + at)
+    }
+    (restore.v)()
+  }
+}
+
+///|
+test "通用: 开机自启 the system refuses: shown as the system holds it, with a word of why" {
+  for platform in [0, 3, 5] {
+    let at = "platform \{platform}"
+    let state = signals::ref_new(false)
+    let ok = signals::ref_new(false)
+    let sets : Array[Bool] = []
+    let restore : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+    let t = setting_tester(.General, 1280.0, platform=platform, host=fn(_) { restore.v = fake_auto_launch(state, sets, ok) })
+    t.click(.Switch, label="开机自启")
+    t.frame()
+    t.frame()
+    if sets.length() != 1 || !sets[0] {
+      panic("expected set_auto_launch(true) asked: " + at)
+    }
+    if t.get(.Switch, label="开机自启").check != Some(view::Check::Off) {
+      panic("expected 开机自启 off as the system still holds it: " + at)
+    }
+    if sfbase::toast_words() != "未能更改开机自启设置" {
+      panic("expected the refusal's toast: " + at + " / " + sfbase::toast_words())
+    }
+    state.v = true
+    (restore.v)()
+    if hostapi::auto_launch() {
+      panic("expected the host's own answer back: " + at)
+    }
+  }
+}
+
+///|
+test "通用: 开机自启 on macOS follows the system while the page shows (its host's probe), and lets go as it goes" {
+  let state = signals::ref_new(false)
+  let ok = signals::ref_new(true)
+  let reads = signals::ref_new(0)
+  let sets : Array[Bool] = []
+  let restore : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let t = setting_tester(.General, 1280.0, platform=0, host=fn(_) { restore.v = fake_auto_launch(state, sets, ok, reads~) })
+  if t.get(.Switch, label="开机自启").check != Some(view::Check::Off) {
+    panic("expected 开机自启 off at first")
+  }
+  // (turned on in System Settings meanwhile: macOS's host says so as its probe comes back)
+  state.v = true
+  t.frame()
+  t.frame()
+  if t.get(.Switch, label="开机自启").check != Some(view::Check::On) {
+    panic("expected 开机自启 on as the system now says")
+  }
+  sfbase::app.nav.pop() |> ignore
+  t.run_for(ui::move_most_ms)
+  let gone = reads.v
+  t.frame()
+  t.frame()
+  t.frame()
+  if reads.v != gone {
+    panic("expected no reads after the page went: \{gone} then \{reads.v}")
+  }
+  (restore.v)()
+}
+
+///|
+test "通用: 开机自启 on Windows and Linux read as the page shows, never each frame" {
+  for platform in [3, 5] {
+    let state = signals::ref_new(true)
+    let ok = signals::ref_new(true)
+    let reads = signals::ref_new(0)
+    let sets : Array[Bool] = []
+    let restore : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+    let t = setting_tester(.General, 1280.0, platform=platform, host=fn(_) { restore.v = fake_auto_launch(state, sets, ok, reads~) })
+    let shown = reads.v
+    if t.get(.Switch, label="开机自启").check != Some(view::Check::On) {
+      panic("expected 开机自启 on at first: platform \{platform}")
+    }
+    if shown != 1 {
+      panic("expected one read on show: platform \{platform}: \{shown}")
+    }
+    t.frame()
+    t.frame()
+    t.frame()
+    if reads.v != shown {
+      panic("expected no reads frame by frame: platform \{platform}: \{shown} then \{reads.v}")
+    }
+    (restore.v)()
+  }
+}
+
+///|
+test "通用: 开机自启 reads the system while covered on Tape and again on each reveal" {
+  for platform in [0, 3, 5] {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+    let covered = signals::signal(true)
+    let state = signals::ref_new(true)
+    let reads = signals::ref_new(0)
+    let restore : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+    let t = ui::Tester::tree(fn(root) {
+      restore.v = fake_auto_launch(state, [], signals::ref_new(true), reads~)
+      ui::set_tree_theme(sf::ui_theme_now)
+      sf::look_lent(root, sf::look_for(600.0))
+      root.covered_box(fn() { covered.get() }, fn(slot) {
+        slot.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+        general_node(slot, core, on_back=fn() { }, frame=fn() { sf::no_frame })
+      })
+      |> ignore
+    }, w=600.0, h=900.0, platform=platform, loc="src/sfpages/general_wbtest_test.pion:265@stillfail")
+    t.draw()
+    if reads.v != 1 {
+      panic("expected one read while covered: platform \{platform}: \{reads.v}")
+    }
+    covered.set(false)
+    t.draw()
+    // macOS also reads before each frame once the page wakes.
+    if reads.v < 2 || (platform != 0 && reads.v != 2) {
+      panic("expected a fresh read on reveal: platform \{platform}: \{reads.v}")
+    }
+    if t.get(.Switch, label="开机自启").check != Some(view::Check::On) {
+      panic("expected 开机自启 on at first reveal: platform \{platform}")
+    }
+    covered.set(true)
+    t.draw()
+    state.v = false
+    covered.set(false)
+    t.draw()
+    if t.get(.Switch, label="开机自启").check != Some(view::Check::Off) {
+      panic("expected 开机自启 off on return: platform \{platform}")
+    }
+    (restore.v)()
+    ui::run_let_go()
+  }
+}
+
+///|
+test "通用: 开机自启 found in the settings' search on a computer's alone" {
+  for platform in [0, 1, 2, 3, 4, 5] {
+    let at = "platform \{platform}"
+    let desktop = platform == 0 || platform == 3 || platform == 5
+    let source : Array[sfbase::Source] = []
+    setting_tester(.Home, 1280.0, platform=platform, h=2400.0, over=fn(src) {
+      source.push(src)
+      src
+    })
+    |> ignore
+    let core = sfbase::settings_core(source[0], rig_workspace)
+    let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+    let rows = settings_everywhere(core, here)
+    let mut hits = 0
+    for row in rows {
+      if row.key == "find/general/autoLaunch" {
+        hits += 1
+        if row.route != .General || row.title != sf::t("web-pages.general.autoLaunch.title") {
+          panic("wrong 开机自启 search entry: " + at)
+        }
+      }
+    }
+    if hits != (if desktop { 1 } else { 0 }) {
+      panic("wrong 开机自启 search count: " + at + ": \{hits}")
+    }
+    for query in ["开机自启", "login", "autostart"] {
+      let mut found = false
+      for row in rows {
+        if (row.key == "find/general/autoLaunch" || row.key == "general") && settings_search_matches(row, settings_search_words(query), true) {
+          found = true
+        }
+      }
+      if found != desktop {
+        panic("expected \{query} \{if desktop { "found" } else { "not found" }}: " + at)
+      }
     }
   }
 }

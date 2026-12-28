@@ -1,0 +1,404 @@
+import "plugin_proto" as proto
+
+// What is asked of GitHub, and what is made of its answers. A list is one GraphQL question, a pull request up to four
+// (its files, then its checks, fifty at a time: each answer is read on fuel of its own), and a file's changes are GitHub's own list of files, one file
+// a page, in the same order GraphQL says them. The questions name what they ask in a letter or two: an answer is read
+// several times over, and its names are most of it.
+
+let API : String = "https://api.github.com"
+
+/// The pull requests listed.
+let PRS_MOST : Int = 30
+
+/// Where the person says which private repositories the app may read.
+let INSTALL_URL : String = "https://github.com/apps/monoid-gh/installations/new"
+
+/// Where the person takes back what they allowed.
+let REVOKE_URL : String = "https://github.com/settings/apps/authorizations"
+
+let ALL_PRS_URL : String = "https://github.com/pulls"
+
+/// Of a pull request: `i` its number, `t` its title, `f` a draft, `s` its state, `u` when it was updated, `a` and `d` its
+/// lines, `r.n` its repository, `c` its last commit's checks together.
+let HEAD : String = "i:number t:title f:isDraft s:state u:updatedAt a:additions d:deletions r:repository{n:nameWithOwner} c:commits(last:1){n:nodes{c:commit{r:statusCheckRollup{s:state x:contexts(first:1){a:checkRunCountsByState{s:state n:count} b:statusContextCountsByState{s:state n:count}}}}}}"
+
+let LIST_QUERY : String = "query{v:viewer{l:login p:pullRequests(first:30,orderBy:{field:UPDATED_AT,direction:DESC}){c:totalCount n:nodes{" + HEAD + "}}}}"
+
+let ONE : String = "query($o:String!,$r:String!,$n:Int!,$c:String){r:repository(owner:$o,name:$r){p:pullRequest(number:$n){"
+
+/// Read so many at a time, or an answer takes more fuel than there is for it.
+let FILES : String = "l:files(first:50,after:$c){e:pageInfo{c:endCursor m:hasNextPage} n:nodes{p:path a:additions d:deletions k:changeType}}"
+
+let FILES_QUERY : String = ONE + FILES + "}}}"
+
+let PR_QUERY : String = ONE + HEAD + " m:changedFiles " + FILES + "}}}"
+
+let CHECKS_QUERY : String = ONE + "c:commits(last:1){n:nodes{c:commit{r:statusCheckRollup{x:contexts(first:50,after:$c){c:totalCount e:pageInfo{c:endCursor m:hasNextPage} n:nodes{... on CheckRun{t:name s:status c:conclusion b:startedAt e:completedAt u:detailsUrl} ... on StatusContext{t:context k:state u:targetUrl}}}}}}}}}}"
+
+fn at(j : proto::Json, path : Array[String]) -> proto::Json {
+  let mut v = j
+  for k in path {
+    v = match proto::jget(v, k) {
+      Some(x) => x
+      None => return proto::Json::Null
+    }
+  }
+  v
+}
+
+fn first(xs : Array[proto::Json]) -> proto::Json {
+  if xs.length() > 0 { xs[0] } else { proto::Json::Null }
+}
+
+fn list_ask() -> proto::Json {
+  proto::obj([("query", proto::js(LIST_QUERY))])
+}
+
+/// `after`: where the page before it ended ("": the first).
+fn pr_ask(p : Pr, query : String, after : String) -> proto::Json {
+  let (owner, name) = split_last(p.repo)
+  proto::obj([
+    ("query", proto::js(query)),
+    ("variables", proto::obj([("o", proto::js(owner)), ("r", proto::js(name)), ("n", proto::ji(p.number)), ("c", if after == "" { proto::Json::Null } else { proto::js(after) })])),
+  ])
+}
+
+fn patch_url(p : Pr) -> String {
+  API + "/repos/" + p.repo + "/pulls/" + p.number.to_string() + "/files?per_page=1&page=" + (p.place + 1).to_string()
+}
+
+fn pr_url(p : Pr) -> String {
+  "https://github.com/" + p.repo + "/pull/" + p.number.to_string()
+}
+
+/// The repository and number `pr/owner/name#12` says.
+fn pr_of_id(id : String) -> (String, Int64) {
+  let mut i = id.length() - 1
+  let mut n = 0L
+  let mut place = 1L
+  while i >= 3 {
+    let c = id.code_unit_at(i) & 0xFF
+    if c == 35 {
+      return (id.slice(3, i), n)
+    }
+    n += (c - 48).to_int64() * place
+    place = place * 10L
+    i -= 1
+  }
+  ("", 0L)
+}
+
+/// What is before the last `/` of `s`, and after it.
+fn split_last(s : String) -> (String, String) {
+  let mut i = s.length() - 1
+  while i >= 0 {
+    if (s.code_unit_at(i) & 0xFF) == 47 {
+      return (s.slice(0, i), s.slice(i + 1, s.length()))
+    }
+    i -= 1
+  }
+  ("", s)
+}
+
+/// The data of a GraphQL answer, or why there is none (`rate`, `denied`, `odd`). Some of it may be missing beside `errors`: a
+/// repository its organisation keeps from the person's token is left out, the rest told.
+fn graph_data(body : String) -> Result[proto::Json, String] {
+  let j = match proto::parse_json_within(body) {
+    Ok(j) => j
+    Err(_) => return Err("odd")
+  }
+  match proto::jget(j, "data") {
+    Some(proto::Json::Obj(fs)) => Ok(proto::Json::Obj(fs))
+    _ => Err(refusal(j, "odd"))
+  }
+}
+
+/// Why GraphQL answer `j` leaves out what was asked; `other` where it is none of what is known.
+fn refusal(j : proto::Json, other : String) -> String {
+  match proto::jstr_or(first(proto::jarr(j, "errors")), "type", "") {
+    "RATE_LIMITED" | "RATE_LIMIT" => "rate"
+    "FORBIDDEN" => "denied"
+    _ => other
+  }
+}
+
+/// The pull request of a GraphQL answer, or why there is none (`denied`: its organisation keeps it from the person's token;
+/// `gone`: not to be seen any more; graph_data's).
+fn graph_pr(body : String) -> Result[proto::Json, String] {
+  match at(graph_data(body)?, ["r", "p"]) {
+    proto::Json::Null => Err(refusal(proto::parse_json_within(body).unwrap_or(proto::Json::Null), "gone"))
+    n => Ok(n)
+  }
+}
+
+/// How a check that ended so is told: `ok`, `bad`, `skip`.
+fn ended(state : String) -> String {
+  match state {
+    "SUCCESS" => "ok"
+    "NEUTRAL" | "SKIPPED" => "skip"
+    _ => "bad"
+  }
+}
+
+/// A pull request as an answer says it.
+struct Head {
+  repo : String
+  number : Int64
+  title : String
+  /// How it stands: `draft`, `open`, `merged`, `closed`.
+  stands : String
+  updated : Int64
+  added : Int64
+  removed : Int64
+  /// Its checks as one (`bad`, `run`, `ok`, ""), and how many of them failed.
+  checks : String
+  failed : Int64
+}
+
+fn head_of(n : proto::Json) -> Option[Head] {
+  let repo = proto::jstr_or(at(n, ["r"]), "n", "")
+  if repo == "" {
+    return None
+  }
+  let stands = match proto::jstr_or(n, "s", "") {
+    "MERGED" => "merged"
+    "CLOSED" => "closed"
+    _ => if proto::jbool(n, "f").unwrap_or(false) { "draft" } else { "open" }
+  }
+  let rollup = at(first(proto::jarr(at(n, ["c"]), "n")), ["c", "r"])
+  let mut failed = 0L
+  let counts = at(rollup, ["x"])
+  for x in proto::jarr(counts, "a") {
+    match proto::jstr_or(x, "s", "") {
+      "FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE" | "ACTION_REQUIRED" | "CANCELLED" | "STALE" => failed += proto::jint_or(x, "n", 0L)
+      _ => ()
+    }
+  }
+  for x in proto::jarr(counts, "b") {
+    match proto::jstr_or(x, "s", "") {
+      "FAILURE" | "ERROR" => failed += proto::jint_or(x, "n", 0L)
+      _ => ()
+    }
+  }
+  let checks = match proto::jstr_or(rollup, "s", "") {
+    "SUCCESS" => "ok"
+    "PENDING" | "EXPECTED" => "run"
+    "FAILURE" | "ERROR" => "bad"
+    _ => ""
+  }
+  Some(Head::{
+    repo,
+    number: proto::jint_or(n, "i", 0L),
+    title: short(proto::jstr_or(n, "t", ""), TITLE_BYTES_MOST),
+    stands,
+    updated: time_of(proto::jstr_or(n, "u", "")),
+    added: proto::jint_or(n, "a", 0L),
+    removed: proto::jint_or(n, "d", 0L),
+    checks: if failed > 0L { "bad" } else { checks },
+    failed,
+  })
+}
+
+/// The list read into `st`. Err: why it could not be.
+fn list_read(st : St, body : String, now : Int64) -> Result[Unit, String] {
+  let viewer = at(graph_data(body)?, ["v"])
+  let login = proto::jstr_or(viewer, "l", "")
+  if login == "" {
+    return Err("odd")
+  }
+  let prs = rows_text(PRS_BYTES_MOST)
+  for n in proto::jarr(at(viewer, ["p"]), "n") {
+    match head_of(n) {
+      Some(h) => pr_text(prs, st, h, now)
+      None => ()
+    }
+  }
+  st.me = login
+  st.list(prs.rows())
+  // (told only where there is none)
+  st.scopes = []
+  st.total = proto::jint_or(at(viewer, ["p"]), "c", 0L)
+  Ok(())
+}
+
+/// Pull request `p` and its files read, and its checks as one. Err: why they could not be.
+fn pr_read(st : St, p : Pr, body : String) -> Result[Head, String] {
+  let n = graph_pr(body)?
+  let head = match head_of(n) {
+    Some(h) => h
+    None => return Err("gone")
+  }
+  p.title = head.title
+  p.stands = head.stands
+  p.updated = head.updated
+  p.files_total = proto::jint_or(n, "m", 0L)
+  p.files = no_rows()
+  files_of(st, p, n)
+  p.read = true
+  p.err = ""
+  Ok(head)
+}
+
+/// The files of `n` put after those `p` has: two pages of them at most.
+fn files_of(st : St, p : Pr, n : proto::Json) -> Unit {
+  let had = proto::json_len(p.files.text)
+  let files = rows_text(FILES_BYTES_MOST - had)
+  for i, f in proto::jarr(at(n, ["l"]), "n") {
+    let path = proto::jstr_or(f, "p", "")
+    if path.length() > PATH_BYTES_MOST {
+      files.full = true
+    }
+    if files.full {
+      break
+    }
+    file_text(files, p.files.n + i, path, proto::jint_or(f, "a", 0L), proto::jint_or(f, "d", 0L), proto::jstr_or(f, "k", ""))
+  }
+  let more = files.rows()
+  p.files = Rows::{ text: joined(p.files.text, more), n: p.files.n + more.n }
+  p.next = if files.full || had > 2 { "" } else { next_of(at(n, ["l"])) }
+  p.files_foot = if p.next == "" { files_foot(st, p) } else { [] }
+  st.new_files = true
+}
+
+/// Where the page after `list` begins; "" where there is none.
+fn next_of(list : proto::Json) -> String {
+  let e = at(list, ["e"])
+  if proto::jbool(e, "m").unwrap_or(false) { proto::jstr_or(e, "c", "") } else { "" }
+}
+
+/// The next page of `p`'s files read.
+fn more_files_read(st : St, p : Pr, body : String) -> Result[Unit, String] {
+  files_of(st, p, graph_pr(body)?)
+  Ok(())
+}
+
+/// One check: how it stands (`bad`, `run`, `ok`, `skip`), its name, GitHub's word for how it stands, when it began and
+/// ended (0: not said), its page ("" where its row opens none: no `https` one, or one too long to keep).
+struct Check {
+  kind : String
+  name : String
+  word : String
+  from : Int64
+  to : Int64
+  url : String
+}
+
+fn check_of(c : proto::Json) -> Check {
+  let name = short(proto::jstr_or(c, "t", ""), CHECK_BYTES_MOST)
+  let page = proto::jstr_or(c, "u", "")
+  let url = if page.starts_with("https://") && page.length() < 600 { page } else { "" }
+  match proto::jstr(c, "k") {
+    // (a commit status, not a check run)
+    Some(state) => return Check::{ kind: if state == "PENDING" || state == "EXPECTED" { "run" } else { ended(state) }, name, word: state, from: 0L, to: 0L, url }
+    None => ()
+  }
+  let done = proto::jstr_or(c, "s", "") == "COMPLETED"
+  let state = proto::jstr_or(c, if done { "c" } else { "s" }, "")
+  Check::{ kind: if done { ended(state) } else { "run" }, name, word: state, from: time_of(proto::jstr_or(c, "b", "")), to: if done { time_of(proto::jstr_or(c, "e", "")) } else { 0L }, url }
+}
+
+/// The most a check's row takes beside its name and its address: its icon, how it ended and its keys.
+let ROW_BYTES : Int = 200
+
+/// `p`'s checks read, or the second page of them (`more`), each put after those that stand as it does.
+fn checks_read(st : St, p : Pr, body : String, more : Bool, now : Int64) -> Result[Unit, String] {
+  let n = graph_pr(body)?
+  let rolled = at(first(proto::jarr(at(n, ["c"]), "n")), ["c", "r", "x"])
+  if !more {
+    for i in 0..<p.checks.length() {
+      p.checks[i] = proto::Json::Arr([])
+    }
+    p.checks_bytes = 0
+    p.checks_n = 0
+  }
+  let by = [rows_text(STATE_BYTES), rows_text(STATE_BYTES), rows_text(STATE_BYTES), rows_text(STATE_BYTES)]
+  for c in proto::jarr(rolled, "n") {
+    let k = check_of(c)
+    // (what its row takes beside its name and address: ROW_BYTES)
+    let most = if k.kind == "bad" { CHECKS_BYTES_MOST + CHECKS_BYTES_OVER } else { CHECKS_BYTES_MOST }
+    if p.checks_bytes + proto::json_len(proto::js(k.name)) + k.url.length() + ROW_BYTES > most {
+      continue
+    }
+    let to = by[match k.kind { "bad" => 0, "run" => 1, "ok" => 2, _ => 3 }]
+    let had = to.sb.length()
+    check_text(to, st, k, now)
+    p.checks_bytes += to.sb.length() - had
+  }
+  for i, to in by {
+    let rows = to.rows()
+    p.checks[i] = joined(p.checks[i], rows)
+    p.checks_n += rows.n
+  }
+  p.next = if more { "" } else { next_of(rolled) }
+  let left = proto::jint_or(rolled, "c", p.checks_n.to_int64()) - p.checks_n.to_int64()
+  p.checks_foot = if p.next == "" { checks_foot(st, p, left) } else { checks_coming(st) }
+  st.new_checks = true
+  Ok(())
+}
+
+/// The changes of the file at `path` in GitHub's answer for its place, left as the JSON text they came in: they are only
+/// handed on. Err: why there are none to show (`moved`: another file is there now; `none`: GitHub gives none).
+fn patch_read(body : String, path : String) -> Result[proto::Json, String] {
+  let f = match proto::json_item(proto::Json::Kept(body), 0) {
+    Some(file) => proto::obj(proto::json_fields(file))
+    None => return Err("odd")
+  }
+  // (a long one is text yet, as any long string is)
+  match proto::json_read(proto::jget(f, "filename").unwrap_or(proto::Json::Null)) {
+    proto::Json::Str(name) if name == path => ()
+    _ => return Err("moved")
+  }
+  match proto::jget(f, "patch") {
+    Some(proto::Json::Str("")) => Err("none")
+    Some(proto::Json::Str(t)) => Ok(proto::js(t))
+    Some(proto::Json::Kept(t)) if t.starts_with("\"") => Ok(proto::Json::Kept(t))
+    _ => Err("none")
+  }
+}
+
+/// The accounts whose private repositories the app may read: `t` the account's name, `all` whether all of them. None
+/// where the answer is not one.
+fn scopes_read(body : String) -> Option[Array[proto::Json]] {
+  let j = match proto::parse_json_within(body) {
+    Ok(j) => j
+    Err(_) => return None
+  }
+  let out : Array[proto::Json] = []
+  for x in proto::jarr(j, "installations") {
+    let name = proto::jstr_or(at(x, ["account"]), "login", "")
+    if name != "" {
+      out.push(proto::obj([("t", proto::js(name)), ("all", proto::Json::Bool(proto::jstr_or(x, "repository_selection", "") == "all"))]))
+    }
+  }
+  Some(within(out, 1500))
+}
+
+/// Milliseconds since 1970 of `2026-12-25T10:20:30Z`, the one way GitHub writes a time; 0 for anything else.
+fn time_of(s : String) -> Int64 {
+  if s.length() < 19 {
+    return 0L
+  }
+  let num = fn(from : Int, n : Int) -> Int64 {
+    let mut v = 0L
+    for i in from..<(from + n) {
+      let c = s.code_unit_at(i) & 0xFF
+      if c < 48 || c > 57 {
+        return -1L
+      }
+      v = v * 10L + (c - 48).to_int64()
+    }
+    v
+  }
+  let (y0, mo, d) = (num(0, 4), num(5, 2), num(8, 2))
+  let (h, mi, sec) = (num(11, 2), num(14, 2), num(17, 2))
+  if y0 < 1970L || mo < 1L || mo > 12L || d < 1L || h < 0L || mi < 0L || sec < 0L {
+    return 0L
+  }
+  // (days since 1970-01-01, a year taken from March so a leap day is its last)
+  let y = if mo <= 2L { y0 - 1L } else { y0 }
+  let era = y / 400L
+  let yoe = y - era * 400L
+  let doy = (153L * (if mo > 2L { mo - 3L } else { mo + 9L }) + 2L) / 5L + d - 1L
+  let days = era * 146097L + yoe * 365L + yoe / 4L - yoe / 100L + doy - 719468L
+  (((days * 24L + h) * 60L + mi) * 60L + sec) * 1000L
+}

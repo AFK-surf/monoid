@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { appScheme, handoffTarget, isAppLinkPath, planLinkHandoff } from "../web/src/mbui/link-handoff.ts";
+import { appScheme, handoffTarget, isAppLinkPath, planLinkHandoff } from "../web/src/app/link-handoff.ts";
 
 const DESKTOP_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36";
 
@@ -60,6 +60,22 @@ test("an external link is offered to the desktop app, never opened there unasked
   });
   assert.equal(invite.desktopUrl, null);
   assert.equal(invite.offerUrl, "monoid://invite#tok1");
+
+  // a monoid.link chat's link: its key stays after the "#", all the way to the app of the page's own channel
+  const join = planLinkHandoff({
+    href: "https://app.monoid.zone/join#made-up-key",
+    hostname: "app.monoid.zone",
+    pathname: "/join",
+    search: "",
+    hash: "#made-up-key",
+    beta: true,
+    initial: true,
+    webdriver: false,
+    userAgent: DESKTOP_UA,
+    linkOpens: null,
+  });
+  assert.equal(join.desktopUrl, null);
+  assert.equal(join.offerUrl, "monoid-beta://join#made-up-key");
 });
 
 test("the offer once taken, this browser hands links over at once", () => {
@@ -194,6 +210,8 @@ test("root pages, popstate, mobile, and webdriver never launch desktop app", () 
   assert.equal(isAppLinkPath("/o/ws1/st1/s-c1"), true);
   assert.equal(isAppLinkPath("/w/ws1/s/st1/chats/c1"), true);
   assert.equal(isAppLinkPath("/invite"), true);
+  assert.equal(isAppLinkPath("/join"), true);
+  assert.equal(isAppLinkPath("/joining"), false);
   assert.equal(isAppLinkPath("/"), false);
 
   const root = planLinkHandoff({
@@ -240,6 +258,71 @@ test("root pages, popstate, mobile, and webdriver never launch desktop app", () 
   });
   assert.equal(mobile.desktopUrl, null);
   assert.equal(mobile.offerUrl, null);
+
+  const ipod = planLinkHandoff({
+    href: "https://app.still.fail/o/ws1/st1/s-c1",
+    hostname: "app.still.fail",
+    pathname: "/o/ws1/st1/s-c1",
+    search: "",
+    hash: "",
+    beta: false,
+    initial: true,
+    webdriver: false,
+    userAgent: "Mozilla/5.0 (iPod; U; CPU like Mac OS X; en-us) AppleWebKit/605.1.15",
+    linkOpens: "app",
+  });
+  assert.equal(ipod.desktopUrl, null);
+  assert.equal(ipod.offerUrl, null);
+
+  for (const linkOpens of [null, "app"]) {
+    const ipados = planLinkHandoff({
+      href: "https://app.still.fail/o/ws1/st1/s-c1",
+      hostname: "app.still.fail",
+      pathname: "/o/ws1/st1/s-c1",
+      search: "",
+      hash: "",
+      beta: false,
+      initial: true,
+      webdriver: false,
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+      maxTouchPoints: 5,
+      linkOpens,
+    });
+    assert.equal(ipados.desktopUrl, null);
+    assert.equal(ipados.offerUrl, null);
+  }
+
+  for (const maxTouchPoints of [0, 1]) {
+    const macDesktop = planLinkHandoff({
+      href: "https://app.still.fail/o/ws1/st1/s-c1",
+      hostname: "app.still.fail",
+      pathname: "/o/ws1/st1/s-c1",
+      search: "",
+      hash: "",
+      beta: false,
+      initial: true,
+      webdriver: false,
+      userAgent: DESKTOP_UA,
+      maxTouchPoints,
+    });
+    assert.equal(macDesktop.desktopUrl, null);
+    assert.equal(macDesktop.offerUrl, "stillfail://o/ws1/st1/s-c1");
+  }
+
+  const winTouchDesktop = planLinkHandoff({
+    href: "https://app.still.fail/o/ws1/st1/s-c1",
+    hostname: "app.still.fail",
+    pathname: "/o/ws1/st1/s-c1",
+    search: "",
+    hash: "",
+    beta: false,
+    initial: true,
+    webdriver: false,
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
+    maxTouchPoints: 10,
+  });
+  assert.equal(winTouchDesktop.desktopUrl, null);
+  assert.equal(winTouchDesktop.offerUrl, "stillfail://o/ws1/st1/s-c1");
 
   const webdriver = planLinkHandoff({
     href: "https://app.youdid.wtf/o/ws1/st1/s-c1",

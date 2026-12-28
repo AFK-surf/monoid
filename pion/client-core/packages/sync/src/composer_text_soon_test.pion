@@ -1,0 +1,194 @@
+// `composer.text` saves a draft's edit in the account's deferred batch (`save_soon`, `in_soon_tx`), on real SQLite
+// (`sqlite_shell`): with a station's write left in the batch, typing commits nothing and leaves the batch open, the draft
+// read at once on the core's own handle and durable once the batch commits (its deadline, the core stopping); a batch
+// lost puts the draft back to be saved again; a draft taken (`composer.take`) is never brought back by a later batch
+// lost. With `COMPOSER_TEXT_SOON_BENCH=1`, the same typing on a WAL file on disk (`WciShell`) as it was (each edit a
+// bare write) and as it is, one `CTS` line each (`COMPOSER_TEXT_SOON_SYNC=FULL` syncs each commit).
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn cts_key(chat : String) -> String {
+  draft_key_for(DL_ST, chat)
+}
+
+fn cts_text(core : ClientCore, id : Int, chat : String, text : String, extra : String = "") -> base_codec::Json {
+  let msg = "{\"id\":" + id.to_string() + ",\"call\":\"composer.text\",\"params\":{\"key\":\"" + cts_key(chat) + "\",\"text\":\"" + text + "\"" + extra + "}}"
+  let raw = match core.handle_wire(msg) {
+    Some((txt, _)) => txt
+    None => ""
+  }
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "ok") {
+      Some(v) => v
+      None => panic("composer text soon: not ok: " + raw)
+    }
+    base_codec::JsonParseResult::Err(_) => panic("composer text soon: no reply: " + raw)
+  }
+}
+
+fn cts_draft_text(db : sql::Sql, chat : String) -> String {
+  match store::get_draft(db, DL_ST, chat) {
+    sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) => proto_str(j, "text").unwrap_or("")
+      base_codec::JsonParseResult::Err(_) => panic("composer text soon: draft not JSON: " + row.json)
+    }
+    sql::SqlResult::Ok(None) => ""
+    sql::SqlResult::Err(e) => panic("composer text soon: get_draft: " + e.message)
+  }
+}
+
+/// What another connection reads of the disk: the draft's text of `chat`.
+fn cts_disk(r : FstRig, chat : String) -> String {
+  let other = prb_open(r.s, r.name)
+  let t = cts_draft_text(other, chat)
+  other.close()
+  t
+}
+
+test "composer.text with a batch open: no commit, read at once, durable as the batch commits by its deadline" {
+  let r = fst_rig("cts-typing")
+  let core = r.core
+  fst_pending(core, "heard:cts")
+  let from = r.s.ran.length()
+  let commits_before = core.db.soon_commit_count()
+  let typed = ["h", "he", "hel", "hell", "hello"]
+  for i in 0..<typed.length() {
+    let _ = cts_text(core, 10 + i, "k8", typed[i])
+    fst_must(cts_draft_text(core.db, "k8") == typed[i], "read at once: " + cts_draft_text(core.db, "k8"))
+  }
+  // (the checked form: its encoding, then on the draft id and content revision it was told)
+  let told = cts_text(core, 20, "k8", "hello w", extra=",\"encoding\":1")
+  let did = proto_str(told, "draftId").unwrap_or("")
+  let crev = match base_codec::json_get(told, "contentRev") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => panic("composer text soon: no contentRev")
+  }
+  fst_must(did.length() > 0, "a draft id told")
+  let _ = cts_text(core, 21, "k8", "hello world", extra=",\"ifDraftId\":\"" + did + "\",\"ifContentRev\":" + crev.to_string())
+  fst_must(cts_draft_text(core.db, "k8") == "hello world", "the checked edit read at once")
+  fst_must(fst_commits(r.s, from, true) == 0, "typing: no commit, got " + fst_commits(r.s, from, true).to_string())
+  fst_must(core.db.has_soon_open() && core.db.soon_commit_count() == commits_before, "the batch still open")
+  fst_must(core.composers.draft_saves.length() == 0, "nothing left pending")
+  // (its deadline: `HISTORY_FLUSH_MS` after the edit, committed on the owner's turn, `core_runtime`'s `flush_due_soon`)
+  fst_ok(core.db.flush_due_soon(), "not due")
+  fst_must(core.db.has_soon_open(), "not due before its deadline")
+  r.rt.advance(HISTORY_FLUSH_MS)
+  let _ = r.rt.run_ready()
+  fst_ok(core.db.flush_due_soon(), "due")
+  fst_must(!core.db.has_soon_open(), "committed by its deadline")
+  fst_must(fst_commits(r.s, from, true) == 1, "one commit in all, got " + fst_commits(r.s, from, true).to_string())
+  fst_must(cts_disk(r, "k8") == "hello world", "durable: " + cts_disk(r, "k8"))
+  core.composers.draft_soon_settle()
+  fst_must(core.composers.draft_soon.length() == 0, "let go of as it commits")
+  // (with no batch open, an edit opens one, committed as the core stops)
+  let from2 = r.s.ran.length()
+  let _ = cts_text(core, 30, "k7", "stopping")
+  fst_must(fst_commits(r.s, from2, false) == 0 && core.db.has_soon_open(), "no batch open: one opened, nothing committed")
+  core.stop()
+  fst_must(!core.db.has_soon_open() && cts_disk(r, "k7") == "stopping", "the core stopping commits it")
+  r.s.dispose()
+}
+
+test "composer.text in a batch lost: the draft put back, saved again by the next focus" {
+  let r = fst_rig("cts-lost")
+  let core = r.core
+  fst_pending(core, "heard:ctl")
+  let _ = cts_text(core, 10, "k8", "lost draft")
+  fst_must(cts_draft_text(core.db, "k8") == "lost draft", "written in the batch")
+  let noop = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }
+  let lost = core.db.in_soon_tx(noop, fn(b : sql::Burst) -> sql::SqlResult[Int] { b.run("INSERT INTO no_such_table (k) VALUES (1)") })
+  fst_must(lost is sql::SqlResult::Err(_) && !core.db.has_soon_open(), "the batch rolled back")
+  fst_must(cts_draft_text(core.db, "k8") == "", "no draft left of the batch")
+  let _ = core.handle_wire(fst_focus(11, true, "k8"))
+  fst_must(cts_draft_text(core.db, "k8") == "lost draft", "saved again")
+  fst_must(core.composers.draft_saves.length() == 0, "nothing left pending")
+  fst_ok(core.db.flush_soon(), "commit")
+  fst_must(cts_disk(r, "k8") == "lost draft", "durable after: " + cts_disk(r, "k8"))
+  r.s.dispose()
+}
+
+test "composer.take after an edit in the batch: a later batch lost never brings the draft back" {
+  let r = fst_rig("cts-take")
+  let core = r.core
+  fst_pending(core, "heard:ctt")
+  let _ = cts_text(core, 10, "k8", "to send")
+  fst_must(cts_draft_text(core.db, "k8") == "to send", "written in the batch")
+  match core.composers.take(core.composers.alias_keys(cts_key("k8"))[0]) {
+    Some(_) => ()
+    None => panic("composer text soon: take refused")
+  }
+  fst_must(cts_draft_text(core.db, "k8") == "", "taken: cleared")
+  // (the clear is in the batch too: what it holds of the draft is the cleared one, never the words taken)
+  match core.composers.draft_soon.get(core.composers.alias_keys(cts_key("k8"))[0]) {
+    Some(s) => fst_must(s.text == "" && core.composers.draft_soon.length() == 1, "the batch holds the clear alone")
+    None => panic("composer text soon: the clear not in the batch")
+  }
+  // (another batch, lost)
+  fst_pending(core, "heard:ctt2")
+  let noop = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }
+  let lost = core.db.in_soon_tx(noop, fn(b : sql::Burst) -> sql::SqlResult[Int] { b.run("INSERT INTO no_such_table (k) VALUES (1)") })
+  fst_must(lost is sql::SqlResult::Err(_), "the later batch rolled back")
+  let _ = core.handle_wire(fst_focus(11, true, "k8"))
+  fst_ok(core.db.flush_soon(), "commit")
+  fst_must(core.composers.draft_saves.length() == 0, "nothing pending")
+  fst_must(cts_draft_text(core.db, "k8") == "" && cts_disk(r, "k8") == "", "still cleared: " + cts_disk(r, "k8"))
+  r.s.dispose()
+}
+
+let CTS_ROUNDS : Int = 200
+let CTS_KEYS : Int = 20
+
+/// `CTS_ROUNDS` rounds of `CTS_KEYS` edits, each round with a station's write left in the batch: the µs in the calls,
+/// the µs with the batch committed after, the commits made by the calls (the batch's own among them).
+fn cts_run(soon : Bool) -> (Int64, Int64, Int) {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let s = wci_shell(rt)
+  let core = fsb_core(rt, s, if soon { "acct-cts-soon" } else { "acct-cts-bare" })
+  if fsb_on("COMPOSER_TEXT_SOON_SYNC") {
+    let _ = core.db.exec("PRAGMA synchronous = FULL")
+  }
+  // (as it was: each edit a bare write)
+  if !soon {
+    core.composers.soon = None
+  }
+  let key = core.composers.alias_keys(cts_key("k8"))[0]
+  let noop = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }
+  let mut fg = 0L
+  let mut total = 0L
+  let mut commits = 0
+  for i in 0..<CTS_ROUNDS {
+    let _ = core.db.run_soon("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [base_codec::json_str("heard:cts"), base_codec::json_str(i.to_string())], noop)
+    let from = s.ran.length()
+    let batches = core.db.soon_commit_count()
+    let t0 = clock_monotonic_us()
+    for k in 0..<CTS_KEYS {
+      let t = "round " + i.to_string() + " key " + k.to_string()
+      let _ = if soon { core.composers.text(key, t, soon=Some(rt)) } else { core.composers.text(key, t) }
+    }
+    let t1 = clock_monotonic_us()
+    // (the batch committed under a bare write is not in `ran`: counted by the handle)
+    commits += fsb_commits(s.ran, from, true) + (core.db.soon_commit_count() - batches).to_int()
+    let _ = core.db.flush_soon()
+    let t2 = clock_monotonic_us()
+    fg += t1 - t0
+    total += t2 - t0
+    let _ = rt.run_ready()
+  }
+  s.dispose()
+  (fg, total, commits)
+}
+
+test "composer text soon bench: typing on a WAL file with a batch open" {
+  if !fsb_on("COMPOSER_TEXT_SOON_BENCH") {
+    return
+  }
+  for soon in [false, true] {
+    let (fg, total, commits) = cts_run(soon)
+    let edits = CTS_ROUNDS * CTS_KEYS
+    fsb_say("CTS mode=" + (if soon { "soon" } else { "bare" }) + " edits=" + edits.to_string() + " fg_us=" + fg.to_string() + " fg_per_edit_us=" + (fg / edits.to_int64()).to_string() + " total_us=" + total.to_string() + " commits=" + commits.to_string())
+  }
+}

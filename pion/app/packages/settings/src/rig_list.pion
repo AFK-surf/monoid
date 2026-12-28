@@ -28,6 +28,7 @@ pub fn rig_at(core : Core, here : Here, address : String) -> Option[codec::Json]
 ///|
 /// Whose rig `r` is, to the viewer: 我的, or its owner's name.
 pub fn rig_whose(r : Option[codec::Json]) -> String {
+  if text(r, "managed") == "org" { return fill("web-pages.rigs.orgManaged", [("org", text(r, "ownerName"))]) }
   if flag(r, "mine") {
     tr("web-pages.rigs.mine")
   } else {
@@ -53,5 +54,6 @@ pub fn rig_state(r : Option[codec::Json]) -> String {
 ///|
 /// What a list's row says of rig `r`: that it only runs tasks, whose it is, how it is.
 pub fn rig_said(r : Option[codec::Json]) -> String {
-  join([tr("web-pages.rigs.mode.tasks"), rig_whose(r), rig_state(r)], " · ")
+  let mode = if text(r, "managed") == "org" { tr("web-pages.rigs.mode.org") } else { tr("web-pages.rigs.mode.tasks") }
+  join([mode, rig_whose(r), rig_state(r)], " · ")
 }

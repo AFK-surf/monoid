@@ -1,6 +1,6 @@
 import "codec"
 import "collections"
-import "halt"
+import "ui"
 import "utf16"
 
 // The real core's answers to its pure calls, kept for the app's runs without a core: the Tester's tests (src/sf,
@@ -17,34 +17,41 @@ import "utf16"
 /// The kept answers as kept.mbt has them (an answer a line), by call: `markdown` by the text; `code.ink` by the language and the code (a \u{1}
 /// between); `reader.book` by "md" or "txt" and the text, each with its answer, its text as joined (where joining
 /// changed it) and its searches by their words.
-// moved to 00_init_order.pion: table
+/// answers_read (00_init_order.pion) is those read so far, by how their lines begin, None for one looked for and not kept.
 
 ///|
-fn kept(call : String) -> collections::OrderedMap[String, codec::Json] {
-  let t = match table.v {
-    Some(t) => t
+/// The kept answer of `call` to `key`, None where it is not kept. Its line alone is found and read, once a run: a run asks
+/// a few of some thousands, and reading them all was the first thing most tests paid for. An answer's line begins with its
+/// call and key as JSON writes them (kept_test.pion holds every line to it), and no line break stands inside a line.
+fn kept(call : String, key : String) -> Option[codec::Json] {
+  let begins = "[" + codec::Json::String(call).stringify() + "," + codec::Json::String(key).stringify() + ","
+  match answers_read.get(begins) {
+    Some(read) => read
     Option::None => {
-      // an answer a line: [call, key, answer]
-      let t : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-      for line in kept_answers.split("\n") {
-        match (match codec::parse_json(line) { Ok(x) => x, Err(_) => codec::Json::Null }) {
-          j => match j { codec::Json::Array(xs) => if xs.length() == 3 { let el = xs[0]; let item = xs[1]; let first = xs[2]; match (el, item, first) { (codec::Json::String(call0), codec::Json::String(key0), answer0) => { let call = call0; let key = key0; let answer = answer0; match t.get(call) {
-            Some(codec::Json::Object(m)) => m.set(key, answer)
-            _ => {
-              let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-              m.set(key, answer)
-              t.set(call, codec::Json::Object(m))
-            }
-          } }, _ => match j { _ => () } } } else { match j { _ => () } }, _ => match j { _ => () } }
-        }
-      }
-      table.v = Some(t)
-      t
+      let read = kept_line(begins)
+      answers_read.set(begins, read)
+      read
     }
   }
-  match t.get(call) {
-    Some(codec::Json::Object(m)) => m
-    _ => collections::ordered_map_new()
+}
+
+///|
+/// The answer on the line of kept_answers that begins with `begins`.
+fn kept_line(begins : String) -> Option[codec::Json] {
+  let all = kept_answers.length()
+  let from = if kept_answers.starts_with(begins) {
+    0
+  } else {
+    let at = simd_find_str(kept_answers, 0, all, "\n" + begins)
+    if at < 0 {
+      return Option::None
+    }
+    at + 1
+  }
+  let end = simd_find_str(kept_answers, from, all, "\n")
+  match codec::parse_json(kept_answers.slice(from, if end < 0 { all } else { end })) {
+    Ok(codec::Json::Array(xs)) if xs.length() == 3 => Some(xs[2])
+    _ => Option::None
   }
 }
 
@@ -78,8 +85,8 @@ fn flag(params : codec::Json, key : String) -> Bool {
 ///|
 /// An answer not kept: said on the output for scripts/kept, an error for the asker.
 fn not_kept(ask : collections::OrderedMap[String, codec::Json]) -> Option[Result[(codec::Json, Option[Bytes]), codec::Json]] {
-  halt::println(((if asks_kept.v { "kept-answers-ask " } else { "PACE-UNKEPT " }) + codec::Json::Object(ask).stringify()).to_string())
-  Some(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("not_kept")), ("message", codec::Json::String("the core's answer to \{match collections::opt_unwrap(ask.get("call")) { codec::Json::String(s) => "String(\{s})"; call => call.stringify() }} is not kept: apps/mbui/scripts/kept"))]))))
+  ui::log(((if asks_kept.v { "kept-answers-ask " } else { "PACE-UNKEPT " }) + codec::Json::Object(ask).stringify()).to_string())
+  Some(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("not_kept")), ("message", codec::Json::String("the core's answer to \{match collections::opt_unwrap(ask.get("call")) { codec::Json::String(s) => "String(\{s})"; call => call.stringify() }} is not kept: add it to sfkept's table"))]))))
 }
 
 ///|
@@ -102,8 +109,8 @@ fn book_key(markdown : Bool, text : String) -> String {
 /// chat's tabs). Nothing is said on the output of one that is not.
 pub fn has(name : String, params : codec::Json) -> Bool {
   match name {
-    "markdown" => collections::ordered_map_contains_mapkey(kept("markdown"), word(params, "text"))
-    "code.ink" => collections::ordered_map_contains_mapkey(kept("code.ink"), word(params, "lang") + "\u{1}" + word(params, "code"))
+    "markdown" => kept("markdown", word(params, "text")) is Some(_)
+    "code.ink" => kept("code.ink", word(params, "lang") + "\u{1}" + word(params, "code")) is Some(_)
     "reader.book" | "reader.text" | "reader.search" => true
     // what is written, read (refLinks.ts, pasted.ts): a pure function of the words, answered here whatever a run's
     // tape has of it (a field's edits ask it as they come, in an order of their own)
@@ -118,7 +125,7 @@ pub fn has(name : String, params : codec::Json) -> Bool {
     // answered here once kept, by what is asked as said (answer): never the run's core's to give then, so never
     // waited for in its tape either (⌘K's `commands.find` is the tape's: src/sfreplay source.mbt asks it of the run)
     "railView" | "chat.tabs" | "history.tool" | "chat.find.go" | "chat.relayView" =>
-    collections::ordered_map_contains_mapkey(kept(name), params.stringify())
+    kept(name, params.stringify()) is Some(_)
     _ => false
   }
 }
@@ -132,14 +139,14 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
     // the rail as drawn from the prefs kept (`rail`, `rails`: rail.ts railView), by them as JSON
     "railView" => {
       let key = params.stringify()
-      match collections::ordered_map_get_mapkey(kept("railView"), key) {
+      match kept("railView", key) {
         Some(v) => Some(Ok((v, Option::None)))
         Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("railView")), ("prefs", params)]; collections::ordered_map_from_array(pairs) }))
       }
     }
     "markdown" => {
       let text = word(params, "text")
-      match collections::ordered_map_get_mapkey(kept("markdown"), text) {
+      match kept("markdown", text) {
         Some(md) => Some(Ok((codec::Json::Object(collections::ordered_map_from_array([("md", md)])), Option::None)))
         Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("markdown")), ("text", codec::Json::String(text))]; collections::ordered_map_from_array(pairs) }))
       }
@@ -147,7 +154,7 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
     "code.ink" => {
       let code = word(params, "code")
       let lang = word(params, "lang")
-      match collections::ordered_map_get_mapkey(kept("code.ink"), lang + "\u{1}" + code) {
+      match kept("code.ink", lang + "\u{1}" + code) {
         Some(ink) => Some(Ok((codec::Json::Object(collections::ordered_map_from_array([("ink", ink)])), Option::None)))
         Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("code.ink")), ("code", codec::Json::String(code)), ("lang", codec::Json::String(lang))]; collections::ordered_map_from_array(pairs) }))
       }
@@ -160,7 +167,7 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
       }
       let markdown = flag(params, "markdown")
       let key = book_key(markdown, text)
-      match collections::ordered_map_get_mapkey(kept("reader.book"), key) {
+      match kept("reader.book", key) {
         Some(codec::Json::Object(entry)) => {
           let id = next_book.v
           next_book.v += 1
@@ -188,7 +195,7 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
     // what ⌘K lists of what the app offers (the made-up core says in which language: `lang`), by what is asked as said
     "commands.find" => {
       let key = params.stringify()
-      match collections::ordered_map_get_mapkey(kept("commands.find"), key) {
+      match kept("commands.find", key) {
         Some(found) => Some(Ok((found, Option::None)))
         Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("commands.find")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
       }
@@ -199,7 +206,7 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
     // (`kept`, its `agents`, `noChat`, `session`), or what is kept after a `change` (`next`), as asked
     "chat.tabs" => {
       let key = params.stringify()
-      match collections::ordered_map_get_mapkey(kept("chat.tabs"), key) {
+      match kept("chat.tabs", key) {
         Some(v) => Some(Ok((v, Option::None)))
         Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("chat.tabs")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
       }
@@ -209,7 +216,7 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
     // what a history step's call and result are (tool-step.ts), by what is asked as said
     "history.tool" => {
       let key = params.stringify()
-      match collections::ordered_map_get_mapkey(kept("history.tool"), key) {
+      match kept("history.tool", key) {
         Some(v) => Some(Ok((v, Option::None)))
         Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("history.tool")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
       }
@@ -231,14 +238,14 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
         h => ask.set("here", codec::Json::String(h))
       }
       let key = codec::Json::Object(ask).stringify()
-      match collections::ordered_map_get_mapkey(kept("words"), key) {
+      match kept("words", key) {
         Some(v) => Some(Ok((v, Option::None)))
         Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("words")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
       }
     }
     "chat.find.go" => {
       let key = params.stringify()
-      match collections::ordered_map_get_mapkey(kept("chat.find.go"), key) {
+      match kept("chat.find.go", key) {
         Some(v) => Some(Ok((v, Option::None)))
         Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("chat.find.go")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
       }
@@ -247,7 +254,7 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
     // what a chat's relay picker shows (relay-pick.ts): from the connects read, what was typed, the bot picked
     "chat.relayView" => {
       let key = params.stringify()
-      match collections::ordered_map_get_mapkey(kept("chat.relayView"), key) {
+      match kept("chat.relayView", key) {
         Some(v) => Some(Ok((v, Option::None)))
         Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("chat.relayView")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
       }
@@ -264,7 +271,7 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
     match book_of(params) {
       Some(key) => {
         let query = word(params, "query")
-        match collections::ordered_map_get_mapkey(kept("reader.book"), key) {
+        match kept("reader.book", key) {
           Some(codec::Json::Object(entry)) =>
           match collections::ordered_map_get_mapkey(entry, "search") {
             Some(codec::Json::Object(s)) if collections::ordered_map_get_mapkey(s, query) is Some(at) => Some(Ok((codec::Json::Object(collections::ordered_map_from_array([("at", at)])), Option::None)))
@@ -296,7 +303,7 @@ fn book_of(params : codec::Json) -> Option[String] {
 ///|
 /// A kept book's text as joined: its own where joining changed it, else the text it was asked with.
 fn book_text(key : String) -> String {
-  match collections::ordered_map_get_mapkey(kept("reader.book"), key) {
+  match kept("reader.book", key) {
     Some(codec::Json::Object(entry)) if collections::ordered_map_get_mapkey(entry, "text") is Some(codec::Json::String(t)) => t
     _ =>
     match utf16::str_split_first(key, "\u{1}") {

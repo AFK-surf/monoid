@@ -1,0 +1,202 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+// What a labels and shares change is held to (label_share_job.pion, label_share_card.pion): a whitelist kept from
+// before read as the label's selector, a station of several workspaces, a confirmed card judged again within what it
+// showed, a chat no card reaches, and a card's lifecycle. Made-up stations, accounts and workspaces (label_share_test's).
+
+let LSG_WL : String = "{\"station\":\"s-a\",\"id\":\"p-wl\",\"name\":\"whitelisted\",\"share\":{\"allow\":null,\"selector\":{\"matchLabels\":{\"工作区白名单\":\"true\"}}}}"
+let LSG_LIST : String = "{\"station\":\"s-a\",\"id\":\"p-list\",\"name\":\"listed\",\"share\":{\"allow\":[\"s-b\"]}}"
+let LSG_ONTO_WL : String = "[{\"station\":\"s-b\",\"labels\":{\"工作区白名单\":\"true\"}}]"
+
+fn lsg_has(j : base_codec::Json, key : String) -> Bool { match j { Obj(f) => base_codec::json_obj_get(f, key).is_some(); _ => false } }
+
+test "label share: a station labelled onto the whitelist lends an account kept on allowAuto, so it waits for a card saying the rule" {
+  let profiles = [lst_j("{\"station\":\"s-a\",\"id\":\"p-auto\",\"name\":\"kept\",\"share\":{\"allow\":null,\"allowAuto\":true}}")]
+  let world = lst_world(profiles, [])
+  match lbl_station_plan(world, lst_items(LSG_ONTO_WL)) {
+    Ok((_, affected, card)) => {
+      sched_must(card && affected.length() == 1 && field(affected[0], "profile") == "p-auto", "a card: " + lst_s(base_codec::json_arr(affected)))
+      sched_must(lst_s(prop(affected[0], "before")) == "[\"s-c\"]" && lst_s(prop(affected[0], "after")) == "[\"s-b\",\"s-c\"]", "lent to s-b too: " + lst_s(affected[0]))
+      sched_must(lst_s(prop(affected[0], "selector")) == lst_s(host_upkeep::whitelist_selector()), "its rule: the whitelist label's")
+      let text = lbl_card_text(lst_words(), world, [], affected)
+      sched_must(text.contains("Rule: {\"matchLabels\":{\"工作区白名单\":\"true\"}}"), "card: " + text)
+    }
+    Err(e) => panic(e)
+  }
+}
+
+test "label share: a station that is in another workspace too waits for a card when changed, which says so" {
+  let world = LblWorld::{ ..lst_world([lst_j(LSG_WL)], []), multi: ["s-b"] }
+  let team = "[{\"station\":\"s-b\",\"labels\":{\"team\":\"x\"}}]"
+  match lbl_station_plan(world, lst_items(team)) {
+    Ok((ops, affected, card)) => {
+      sched_must(card && affected.length() == 0, "no share here widened, a card all the same")
+      sched_must(lbl_multi_of(world, ops) == ["s-b"], "it is named")
+      let text = lbl_card_text(lst_words(), world, ops, affected, multi=lbl_multi_of(world, ops))
+      sched_must(text.contains("s-b also belong to other workspaces"), "card: " + text)
+    }
+    Err(e) => panic(e)
+  }
+  match lbl_station_plan(world, lst_items("[{\"station\":\"s-d\",\"labels\":{\"team\":\"x\"}}]")) {
+    Ok((_, _, card)) => sched_must(!card, "a station of this workspace alone: made at once")
+    Err(e) => panic(e)
+  }
+  let cfg = lst_j("{\"profiles\":[]}")
+  sched_must(prop(lbl_read_here(cfg, "s-a", "ws-1", "ws-1", multi=true), "multiWorkspace") is Bool(true), "its read says it")
+  sched_must(!lsg_has(lbl_read_here(cfg, "s-a", "ws-1", "ws-1"), "multiWorkspace"), "one workspace: not said")
+}
+
+test "label share: a confirmed card is made only within what it showed, judged again over the stations as they are now" {
+  let wl = lst_j(LSG_WL)
+  let world = lst_world([wl], [])
+  let ops = values(lst_j(LST_OPS))
+  let affected = match lbl_station_plan(world, lst_items(LSG_ONTO_WL)) { Ok((_, a, _)) => a; Err(e) => panic(e) }
+  match lbl_run_plan(world, ops, affected, []) {
+    Ok(fresh) => sched_must(fresh.length() == 1 && lsg_has(fresh[0], "expect") && prop(fresh[0], "expect") is Null, "as shown: made, held to s-b's labels now: " + lst_s(base_codec::json_arr(fresh)))
+    Err(e) => panic(e)
+  }
+  // s-b's labels changed since: held to what they are now, which its station checks again as it writes
+  let moved = LblWorld::{ ..world, said: lst_set(world.said, "s-b", "{\"labels\":{\"team\":\"x\"}}") }
+  match lbl_run_plan(moved, ops, affected, []) {
+    Ok(fresh) => sched_must(lst_s(prop(fresh[0], "expect")) == "{\"labels\":{\"team\":\"x\"}}", "expect now: " + lst_s(fresh[0]))
+    Err(e) => panic(e)
+  }
+  // an account shared by the same selector since: the change would lend it to s-b, which the card did not show
+  let more = lst_world([wl, lst_j("{\"station\":\"s-a\",\"id\":\"p-new\",\"name\":\"newer\",\"share\":{\"allow\":null,\"selector\":{\"matchLabels\":{\"工作区白名单\":\"true\"}}}}")], [])
+  match lbl_run_plan(more, ops, affected, []) {
+    Err(e) => sched_must(e.contains("newer") && e.contains("did not show"), "refused: " + e)
+    Ok(_) => panic("an account the card did not show was lent")
+  }
+  // a station not heard now that was heard then: refused; one the card said it could not reach: as then
+  sched_must(lbl_run_plan(lst_world([wl], ["s-d"]), ops, affected, []) is Err(_), "s-d not heard now: refused")
+  sched_must(lbl_run_plan(lst_world([wl], ["s-d"]), ops, affected, ["s-d"]) is Ok(_), "s-d not heard then either: made")
+  sched_must(lbl_run_plan(lst_world([wl], ["s-b"]), ops, affected, ["s-b"]) is Err(_), "the station changed not heard: refused")
+  // s-b joined another workspace since the card, which did not say so: refused; one the card said it of: made
+  let joined = LblWorld::{ ..world, multi: ["s-b"] }
+  match lbl_run_plan(joined, ops, affected, []) {
+    Err(e) => sched_must(e.contains("another workspace"), "refused: " + e)
+    Ok(_) => panic("a station of another workspace changed with no card saying so")
+  }
+  sched_must(lbl_run_plan(joined, ops, affected, [], multi=["s-b"]) is Ok(_), "said on its card: made")
+  // a share confirmed for every station is made by that rule alone
+  let listed = lst_world([lst_j(LSG_LIST)], [])
+  let every = "[{\"station\":\"s-a\",\"profile\":\"p-list\",\"on\":true,\"allow\":null}]"
+  let (_, card_ops, shown) = match lbl_share_plan(listed, lst_items(every)) { Ok(v) => v; Err(e) => panic(e) }
+  sched_must(card_ops.length() == 1 && prop(shown[0], "every") is Bool(true), "every station: a card that says so")
+  sched_must(lbl_run_plan(listed, card_ops, shown, []) is Ok(_), "as shown: made")
+  let other = base_codec::json_obj([("station", base_codec::json_str("s-a")), ("profile", base_codec::json_str("p-list")), ("after", prop(shown[0], "after")), ("selector", lst_j("{\"matchLabels\":{\"gpu\":\"1\"}}"))])
+  match lbl_run_plan(listed, card_ops, [other], []) {
+    Err(e) => sched_must(e.contains("another rule"), "refused: " + e)
+    Ok(_) => panic("made by a rule its card did not show")
+  }
+  sched_must(lbl_run_plan(listed, card_ops, [], []) is Err(_), "an account its card did not show at all: refused")
+}
+
+test "label share: where no card reaches people a change needing one is refused before any of it is made; an account is named once" (w : World) {
+  station_sys::set_world(w)
+  let root = ace_root("{\"profiles\":[]}")
+  let owner = wt_test_owner(root)
+  let here = LblHere::{ data: root, plane: None, share: None, box: owner.box, stop: host_runtime::CancelToken::new() }
+  let job = LabelShareJob::{ here: here, ws: "ws-1", station: "s-a", home: "ws-1", session: "CHAT/9.1", action: "station_set", args: "{}", stations: "[]", ops: "", by: "an agent", rid: "", done: None, no_card: "this chat is archived" }
+  let world = lst_world([lst_j(LSG_WL), lst_j(LSG_LIST)], [])
+  match job.station_set(w, world, lst_items(LSG_ONTO_WL)) {
+    Err(e) => sched_must(e.contains("this chat is archived") && e.contains("nothing was changed"), "station_set: " + e)
+    Ok(v) => panic("made with no card: " + lst_s(v))
+  }
+  // one narrowed beside one widened: neither made, the narrowed one too
+  let both = "[{\"station\":\"s-a\",\"profile\":\"p-wl\",\"on\":false},{\"station\":\"s-a\",\"profile\":\"p-list\",\"on\":true,\"allow\":null}]"
+  match job.share_set(w, world, lst_items(both)) {
+    Err(e) => sched_must(e.contains("this chat is archived"), "share_set: " + e)
+    Ok(v) => panic("made with no card: " + lst_s(v))
+  }
+  sched_must(prop(base_codec::json_obj(read_config_obj(w, root)), "scheduling") is Null, "config.json as it was")
+  // turned on with neither allow nor selector, even for one shared by a selector now (a person may give it a list
+  // before it is made): refused, never written as every station
+  sched_must(lbl_share_body(prop(lst_j(LSG_WL), "share"), lst_j("{\"profile\":\"p-wl\",\"on\":true}")) is Err(_), "on alone beside a selector: refused")
+  let twice = "[{\"station\":\"s-a\",\"profile\":\"p-list\",\"labels\":{\"team\":\"a\"}},{\"station\":\"s-a\",\"profile\":\"p-list\",\"labels\":{\"team\":\"b\"}}]"
+  match job.profile_labels_set(w, world, lst_items(twice)) {
+    Err(e) => sched_must(e.contains("named twice"), "profile_labels_set: " + e)
+    Ok(v) => panic("an account named twice was changed: " + lst_s(v))
+  }
+  ace_gone(root)
+}
+
+test "label share: a confirmed card's result names the stations whose part failed, all or some" {
+  let results = values(lst_j("[{\"station\":\"s-a\",\"name\":\"alpha\",\"result\":{\"station\":{\"ok\":true}}},{\"station\":\"s-b\",\"result\":{\"shares\":[{\"profile\":\"p\",\"result\":{\"ok\":false,\"error\":\"x\"}}]}},{\"station\":\"s-c\",\"error\":\"did not answer\"}]"))
+  let (failed, all) = lbl_failed(results)
+  sched_must(failed == ["s-b", "s-c"] && all == 3, "failed: " + failed.join(","))
+  let (none, _) = lbl_failed([results[0]])
+  sched_must(none.length() == 0, "all made")
+}
+
+test "label share card: a chat's new card withdraws its earlier one, as archiving, deleting or cancel withdraw it" (w : World) {
+  let (db, owner, _) = fp_test_setup(w)
+  let now = clock_now_ms(w)
+  let (first, n1) = lst_post(db, owner, LST_OPS, now)
+  let (second, _) = lst_post(db, owner, LST_OPS, now)
+  sched_must(lst_status(db, first) == "withdrawn" && lst_status(db, second) == "pending", "the earlier withdrawn, the new one waits")
+  let _ = lst_runs(owner)
+  let late = lst_press(w, db, owner, lst_viewer("admin"), n1, "confirm")
+  sched_must(late.status == 409 && lst_runs(owner).length() == 0, "the withdrawn card makes nothing: " + late.body)
+  sched_must(label_share_withdraw_session(db, owner.box, "CHAT/2000.1", now) == 1 && lst_status(db, second) == "withdrawn", "withdrawn with its chat")
+  sched_must(label_share_withdraw_session(db, owner.box, "CHAT/2000.1", now) == 0, "none left")
+  sched_must(match label_share_card_ask(lst_j("{\"labelShare\":{\"ask\":\"lp_1\"}}")) { Some(a) => a == "lp_1"; None => false } && label_share_card_ask(lst_j("{\"scheduling\":{}}")) is None, "a labels and shares card known by its ask")
+  sched_must(db.has_schema("index", "label_share_proposals_by_session") is Ok(true), "session+status index exists")
+  db.close()
+}
+
+test "label share: share_set carries unchecked stations, rejects foreign allow ids, scopes allow via among, guards multi-workspace shares, filters read, and notifies on shutdown" (w : World) {
+  station_sys::set_world(w)
+  let root = ace_root("{\"language\":\"en\",\"profiles\":[]}")
+  let owner = wt_test_owner(root)
+  let here = LblHere::{ data: root, plane: None, share: None, box: owner.box, stop: host_runtime::CancelToken::new() }
+  let job = LabelShareJob::{ here: here, ws: "ws-1", station: "s-a", home: "ws-1", session: "CHAT/9.1", action: "share_set", args: "{}", stations: "[]", ops: "", by: "an agent", rid: "", done: None, no_card: "" }
+  // P0-1: share_set with unreachable station carries unchecked on its card and passes lbl_run_plan when confirmed.
+  let w_unreach = lst_world([lst_j(LSG_LIST)], ["s-d"])
+  let widen = "[{\"station\":\"s-a\",\"profile\":\"p-list\",\"on\":true,\"allow\":null}]"
+  match job.share_set(w, w_unreach, lst_items(widen)) {
+    Err(e) => sched_must(e == LBL_CARRIED, "carried to card: " + e)
+    Ok(v) => panic("expected card: " + lst_s(v))
+  }
+  let cards = lst_runs(owner)
+  sched_must(cards.length() == 1 && cards[0].kind == "card" && cards[0].text.contains("Not reached: s-d"), "card carries unchecked text")
+  let carried = lst_j(cards[0].ops)
+  sched_must(string_items(prop(carried, "unchecked")) == ["s-d"], "carried has unchecked: " + lst_s(carried))
+  sched_must(lbl_run_plan(w_unreach, values(prop(carried, "ops")), values(prop(carried, "affectedShares")), string_items(prop(carried, "unchecked")), multi=string_items(prop(carried, "multi"))) is Ok(_), "confirmed card passes lbl_run_plan with same unreachable station")
+  // P0-3: allow array naming a station outside world.full is rejected.
+  let w_clean = lst_world([lst_j(LSG_LIST)], [])
+  match lbl_share_plan(w_clean, lst_items("[{\"station\":\"s-a\",\"profile\":\"p-list\",\"on\":true,\"allow\":[\"s-b\",\"s-other-ws\"]}]")) {
+    Err(e) => sched_must(e.contains("s-other-ws") && e.contains("no full station"), "foreign allow id rejected: " + e)
+    Ok(_) => panic("foreign allow id must be rejected")
+  }
+  // P1-2 (1) & (2): allow array attaches among=world.full; multi-workspace host forces card on on:false/selector/allow:null, while narrowed allow stays direct.
+  let p_two = lst_j("{\"station\":\"s-a\",\"id\":\"p-two\",\"name\":\"two\",\"share\":{\"allow\":[\"s-b\",\"s-c\",\"s-other-ws\"]}}")
+  let w_multi = LblWorld::{ ..lst_world([p_two], []), multi: ["s-a"] }
+  let (now_n, card_n, _) = match lbl_share_plan(w_multi, lst_items("[{\"station\":\"s-a\",\"profile\":\"p-two\",\"on\":true,\"allow\":[\"s-b\"]}]")) { Ok(v) => v; Err(e) => panic(e) }
+  sched_must(now_n.length() == 1 && card_n.length() == 0, "narrowing allow on multi-workspace host stays direct")
+  let body_n = prop(values(prop(now_n[0], "shares"))[0], "body")
+  sched_must(string_items(prop(body_n, "among")) == ["s-a", "s-b", "s-c", "s-d"], "among=world.full attached: " + lst_s(body_n))
+  let (now_off, card_off, aff_off) = match lbl_share_plan(w_multi, lst_items("[{\"station\":\"s-a\",\"profile\":\"p-two\",\"on\":false}]")) { Ok(v) => v; Err(e) => panic(e) }
+  sched_must(now_off.length() == 0 && card_off.length() == 1 && lbl_multi_of(w_multi, card_off) == ["s-a"], "on:false on multi-workspace host waits for card")
+  let off_text = lbl_card_text(lst_words(), w_multi, card_off, aff_off, multi=lbl_multi_of(w_multi, card_off))
+  sched_must(off_text.contains("s-a also belong to other workspaces"), "card warns multiWorkspace: " + off_text)
+  // P1-2 (3): read filters share.allow to world.full without mutating world.profiles.
+  let read_out = job.read(w_multi, "")
+  let read_allow = string_items(prop(prop(values(prop(read_out, "profiles"))[0], "share"), "allow"))
+  sched_must(read_allow == ["s-b", "s-c"], "read filters foreign allow ids: " + lst_s(read_out))
+  sched_must(string_items(prop(prop(w_multi.profiles[0], "share"), "allow")) == ["s-b", "s-c", "s-other-ws"], "world.profiles kept intact")
+  // P1-3: refuse_wait_job on confirmed card run notifies agent and drain_stopping_request persists it to owner.notices.
+  let (db, sd_owner, _) = fp_test_setup(w)
+  let run_job = LabelShareJob::{ ..job, here: LblHere::{ ..here, box: sd_owner.box }, session: "CHAT/2000.1", action: "run", done: None }
+  refuse_wait_job(Job::LabelShareRun(run_job))
+  let notices = lst_runs(sd_owner)
+  sched_must(notices.length() == 1 && notices[0].kind == "told" && notices[0].text.contains("station stopping"), "shutdown notifies agent: " + (if notices.length() > 0 { notices[0].text } else { "none" }))
+  drain_stopping_request(None, db, sd_owner, Request::LabelShare(notices[0]))
+  let saved = sd_owner.notices.pending.get("CHAT/2000.1").unwrap_or([])
+  sched_must(saved.length() == 1 && saved[0].text.contains("station stopping"), "shutdown drain persists label share notice")
+  db.close()
+  ace_gone(root)
+}

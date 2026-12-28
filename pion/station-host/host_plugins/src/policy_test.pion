@@ -157,7 +157,8 @@ fn test_cloud_fs() -> station_cloud::CloudFs {
   }
 }
 
-test "policy: a workspace the control plane says is locked, its lock not here yet, approves nothing" {
+test "policy: a workspace the control plane says is locked, its lock not here yet, approves nothing" (w : World) {
+  station_sys::set_world(w)
   let data = temp_data("policy")
   ck(station_sys::mkdir_p(data + "/mesh"), "mesh dir")
   let me = rep("a", 64)
@@ -174,7 +175,8 @@ test "policy: a workspace the control plane says is locked, its lock not here ye
   remove_tree(data)
 }
 
-test "policy: a lock being taken up here (its pending file on disk) approves nothing" {
+test "policy: a lock being taken up here (its pending file on disk) approves nothing" (w : World) {
+  station_sys::set_world(w)
   let data = temp_data("pending")
   ck(station_sys::mkdir_p(data + "/mesh"), "mesh dir")
   let me = rep("a", 64)

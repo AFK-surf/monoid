@@ -1,0 +1,337 @@
+// What an account's open asks SQLite of `chat`'s triggers, its checked indexes and `chat_counts` (`store`'s
+// shared schema read) and of the logs' and trees' triggers, on real SQLite: an object
+// kept as this core makes it answers 'match' in place of its statement; one differing in white space alone answers its
+// own statement and is made again by no one; one changed answers its statement and is made again (or upgraded) as
+// before. Each statement binds as many values as it has places.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "store"
+
+let CTL_SCHEMA_HEAD : String = "SELECT type, tbl_name, name, sql FROM sqlite_master"
+let CTL_CHAT_HEAD : String = "SELECT name, CASE WHEN type <> 'index'"
+let CTL_LOG_HEAD : String = "SELECT type, name, CASE WHEN type = 'trigger' AND (name GLOB 'log_bytes_*'"
+
+/// The indexes whose statements an open reads of `chat` and `chat_tag`.
+let CTL_INDEXES : Array[String] = ["chat_pin_folder", "chat_project_folder", "chat_mine", "chat_group", "chat_project_active", "chat_tag_active", "chat_unmade", "chat_named_id", "chat_session", "chat_thread", "chat_archive", "chat_tag_archive", "chat_summary_plain"]
+
+/// What the shared read answered for each group at the last open: each name's answer ("" for none), its places, values and bytes.
+struct CtlRead {
+  answers : Map[String, String]
+  mut places : Int
+  mut values : Int
+  mut bytes : Int
+  mut asked : Int
+}
+
+/// What the last open asked of `chat`'s objects and of the logs' triggers.
+struct CtlAsked {
+  chat : CtlRead
+  log : CtlRead
+}
+
+fn ctl_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("chat tag log match: " + msg) }
+}
+
+fn ctl_read() -> CtlRead {
+  CtlRead::{ answers: Map::new(), places: 0, values: 0, bytes: 0, asked: 0 }
+}
+
+fn ctl_asked() -> CtlAsked {
+  CtlAsked::{ chat: ctl_read(), log: ctl_read() }
+}
+
+/// `read` told what `stmt` asked with `args` and SQLite answered (`res`), its name in column `at`.
+fn ctl_note(read : CtlRead, stmt : String, args : base_codec::Json, res : shell::AskResult, at : Int, group : String = "") -> Unit {
+  read.answers.clear()
+  read.bytes = 0
+  read.asked += 1
+  let b = stmt.to_bytes()
+  let mut places = 0
+  for i in 0..<b.length() { if b[i].to_int() == 63 { places += 1 } }
+  read.places = places
+  read.values = match base_codec::json_get(args, "params") {
+    Some(base_codec::Json::Arr(ps)) => ps.length()
+    _ => 0
+  }
+  let names : Map[String, Bool] = Map::new()
+  if group == "chat_" {
+    for n in ctl_chat_names() { names.set(n, true) }
+    for n in ["chat_unread", "chat_watched", "chat_hidden", "chat_visible", "chat_listed_id", "chat_at_work", "chat_listed", "chat_ws_group", "chat_tag_unread", "chat_station_active", "chat_station_archive", "chat_station_archive_project", "chat_archive_top", "chat_station_archive_top", "chat_station_archive_project_top", "chat_tag_archive_top", "chat_archived_at", "chat_origin_thread", "chat_running", "chat_desk", "chat_counts_rebuild"] { names.set(n, true) }
+  }
+  match res {
+    shell::AskResult::Ok(base_codec::Json::Arr(rows)) => { for r in rows {
+      match r {
+        base_codec::Json::Arr(cols) => {
+          let (n, v) = if at == 0 && (group == "chat_" || group == "log_") {
+            let typ = match cols[0] { base_codec::Json::Str(t) => t; _ => "" }
+            let tbl = match cols[1] { base_codec::Json::Str(t) => t; _ => "" }
+            let nm = match cols[2] { base_codec::Json::Str(t) => t; _ => "" }
+            let raw = match cols[3] { base_codec::Json::Str(t) => t; _ => "" }
+            match store::schema_object_state(typ, tbl, nm, raw) {
+              Some(s) => (nm, s)
+              None => continue
+            }
+          } else {
+            let nm = match cols[at] { base_codec::Json::Str(t) => t; _ => "" }
+            let raw_val = match cols[at + 1] { base_codec::Json::Str(t) => t; _ => "" }
+            (nm, raw_val)
+          }
+          if group == "chat_" && !names.contains(n) { continue }
+          if group == "log_" && !n.starts_with("log_bytes_") && !n.starts_with("entry_preview_") { continue }
+          read.bytes += n.to_bytes().length() + v.to_bytes().length()
+          read.answers.set(n, v)
+        }
+        _ => ()
+      }
+    } }
+    _ => ()
+  }
+}
+
+fn ctl_open(s : SqliteShell, name : String, asked : CtlAsked) -> sql::Sql {
+  let counted = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = s.answer(op, args)
+      match base_codec::json_get(args, "sql") {
+        Some(base_codec::Json::Str(stmt)) => if op == "sql.all" && stmt.starts_with(CTL_SCHEMA_HEAD) {
+          ctl_note(asked.chat, stmt, args, res, 0, "chat_")
+          ctl_note(asked.log, stmt, args, res, 0, "log_")
+        } else if op == "sql.all" && stmt.starts_with(CTL_CHAT_HEAD) {
+          ctl_note(asked.chat, stmt, args, res, 0)
+        } else if op == "sql.all" && stmt.starts_with(CTL_LOG_HEAD) {
+          ctl_note(asked.log, stmt, args, res, 1)
+        }
+        _ => ()
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  match store::open_account_db(counted, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("chat tag log match: open " + name + ": " + e.message)
+  }
+}
+
+/// An account's database opened with `md_kept` kept (`MdStore`'s), its triggers made by the open after.
+fn ctl_open_kept(s : SqliteShell, name : String, asked : CtlAsked) -> sql::Sql {
+  let db = ctl_open(s, name, asked)
+  match store::ensure_md_kept(db) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("chat tag log match: ensure_md_kept: " + e.message)
+  }
+  db.close()
+  ctl_open(s, name, asked)
+}
+
+fn ctl_reopen(s : SqliteShell, db : sql::Sql, name : String, asked : CtlAsked) -> (sql::Sql, Int) {
+  db.close()
+  asked.chat.asked = 0
+  asked.log.asked = 0
+  let at = s.ran.length()
+  (ctl_open(s, name, asked), at)
+}
+
+fn ctl_sql(db : sql::Sql, name : String) -> String {
+  match db.all("SELECT sql FROM sqlite_master WHERE name = ?", params=[base_codec::json_str(name)]) {
+    sql::SqlResult::Ok(rows) => if rows.length() == 1 { sql::col_text(rows[0], 0) } else { "" }
+    sql::SqlResult::Err(e) => panic("chat tag log match: " + name + ": " + e.message)
+  }
+}
+
+fn ctl_exec(db : sql::Sql, q : String) -> Unit {
+  match db.exec(q) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("chat tag log match: " + q + ": " + e.message)
+  }
+}
+
+/// `name` made again as `ddl` (a trigger or an index, by `kind`).
+fn ctl_replace(db : sql::Sql, kind : String, name : String, ddl : String) -> Unit {
+  ctl_exec(db, "DROP " + kind + " " + name + "; " + ddl)
+}
+
+/// Every object of `chat` an open reads by its statement: its triggers, the indexes checked and `chat_counts`.
+fn ctl_chat_names() -> Array[String] {
+  let out : Array[String] = []
+  for t in store::chat_tag_triggers() { out.push(t.0) }
+  for n in CTL_INDEXES { out.push(n) }
+  out.push("chat_counts")
+  out
+}
+
+/// Every log or tree trigger an open reads by its statement (the trees' where `md_kept` is kept).
+fn ctl_log_names(md : Bool) -> Array[String] {
+  let out : Array[String] = []
+  for t in store::log_triggers() { out.push(t.0) }
+  if md { for t in store::md_kept_triggers() { out.push(t.0) } }
+  out
+}
+
+fn ctl_ran(s : SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+test "a current account's open reads chat's and the logs' objects as 'match', as many values as places" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let asked = ctl_asked()
+  let db = ctl_open_kept(s, "ctl-steady", asked)
+  let md = ctl_sql(db, "md_kept") != ""
+  ctl_must(md, "md_kept kept")
+  let (again, at) = ctl_reopen(s, db, "ctl-steady", asked)
+  ctl_must(ctl_ran(s, at, "FROM sqlite_master") == 1, "one shared schema scan")
+  ctl_must(asked.chat.asked == 1 && asked.log.asked == 1, "each read once: " + asked.chat.asked.to_string() + " " + asked.log.asked.to_string())
+  ctl_must(asked.chat.places == 0 && asked.chat.values == 0, "chat places " + asked.chat.places.to_string() + " values " + asked.chat.values.to_string())
+  ctl_must(asked.log.places == 0 && asked.log.values == 0, "log places " + asked.log.places.to_string() + " values " + asked.log.values.to_string())
+  for n in ctl_chat_names() {
+    ctl_must(asked.chat.answers.get(n) == Some("match"), n + ": " + asked.chat.answers.get(n).unwrap_or("(none)"))
+  }
+  for n in ctl_log_names(md) {
+    ctl_must(asked.log.answers.get(n) == Some("match"), n + ": " + asked.log.answers.get(n).unwrap_or("(none)"))
+  }
+  // (no statement read whole: names, 'match' and the indexes only their presence tells of)
+  ctl_must(asked.chat.bytes < 2500, "chat bytes " + asked.chat.bytes.to_string())
+  ctl_must(asked.log.bytes < 1500, "log bytes " + asked.log.bytes.to_string())
+  ctl_must(ctl_ran(s, at, "DROP ") == 0 && ctl_ran(s, at, "CREATE ") == 0, "nothing made again")
+  again.close()
+  s.dispose()
+}
+
+test "a statement differing in white space alone is answered as it is kept and made again by no one" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let asked = ctl_asked()
+  let db = ctl_open_kept(s, "ctl-spaced", asked)
+  let wide : Array[(String, String, String)] = []
+  for item in [("TRIGGER", "chat_made_set", "\n      BEGIN", "\n\t  BEGIN"), ("TRIGGER", "chat_tag_set", " ON chat\n", "  ON chat \n"), ("INDEX", "chat_unmade", " WHERE ", "\n  WHERE  "), ("INDEX", "chat_group", " ON chat ", "  ON  chat "), ("TABLE", "chat_counts", "\n  PRIMARY KEY", "\n\tPRIMARY  KEY"), ("TRIGGER", "log_bytes_transcript_put", "\n      BEGIN", "  \n BEGIN"), ("TRIGGER", "entry_preview_set", " BEGIN ", "\n\tBEGIN  "), ("TRIGGER", "log_bytes_md_kept_drop", "\n      END", "\n  END")] {
+    let (kind, name, from, to) = item
+    let was = ctl_sql(db, name)
+    ctl_must(was.contains(from), name + " made as this core makes it")
+    let spread = was.replace(from, to)
+    ctl_must(spread != was, name + " spread")
+    // (`chat_counts` is empty here: made again as an older core's spacing would have left it, its own triggers with it)
+    let own : Array[String] = []
+    if kind == "TABLE" {
+      match db.all("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?", params=[base_codec::json_str(name)]) {
+        sql::SqlResult::Ok(rows) => { for r in rows { own.push(sql::col_text(r, 0)) } }
+        sql::SqlResult::Err(e) => panic("chat tag log match: " + name + ": " + e.message)
+      }
+    }
+    ctl_replace(db, kind, name, spread)
+    for t in own { ctl_exec(db, t) }
+    wide.push((kind, name, spread))
+  }
+  let (again, at) = ctl_reopen(s, db, "ctl-spaced", asked)
+  for item in wide {
+    let (_, name, spread) = item
+    let answer = if name.starts_with("chat_") { asked.chat.answers.get(name) } else { asked.log.answers.get(name) }
+    ctl_must(answer == Some(spread), name + " told by its statement: " + answer.unwrap_or("(none)"))
+    ctl_must(ctl_ran(s, at, "DROP TRIGGER " + name) == 0 && ctl_ran(s, at, "DROP INDEX " + name) == 0 && ctl_ran(s, at, "DROP TABLE " + name) == 0, name + " made again by no one")
+    ctl_must(ctl_sql(again, name) == spread, name + " kept as it was")
+  }
+  ctl_must(ctl_ran(s, at, "DROP ") == 0 && ctl_ran(s, at, "CREATE ") == 0, "nothing made again")
+  // (the rest still 'match')
+  ctl_must(asked.chat.answers.get("chat_tag_put") == Some("match") && asked.log.answers.get("log_bytes_entry_set") == Some("match"), "the rest match")
+  again.close()
+  s.dispose()
+}
+
+test "a changed chat trigger, an index from before or a changed log trigger is told by its statement and made again" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let asked = ctl_asked()
+  let db = ctl_open_kept(s, "ctl-drift", asked)
+  let tag_set = ctl_sql(db, "chat_tag_set")
+  let group = ctl_sql(db, "chat_group")
+  let log_set = ctl_sql(db, "log_bytes_entry_set")
+  let preview = ctl_sql(db, "entry_preview_drop")
+  ctl_must(tag_set.contains("\n      BEGIN\n") && group != "" && log_set.contains("\n      BEGIN\n") && preview.contains(" BEGIN "), "made")
+  ctl_replace(db, "TRIGGER", "chat_tag_set", tag_set.replace("\n      BEGIN\n", "\n      BEGIN\n        SELECT 1;\n"))
+  ctl_replace(db, "INDEX", "chat_group", "CREATE INDEX chat_group ON chat (station, archived, project, state, mine, hidden, watched, last_active) WHERE archived = 0")
+  ctl_replace(db, "TRIGGER", "log_bytes_entry_set", log_set.replace("\n      BEGIN\n", "\n      BEGIN\n        SELECT 1;\n"))
+  ctl_replace(db, "TRIGGER", "entry_preview_drop", preview.replace(" BEGIN ", " BEGIN SELECT 1; "))
+  // (a trigger of `CHAT_MADE` 5: told by its statement, so `chat_trigger_same_rows` reads it, and made again)
+  let mut v5_name = ""
+  let mut v5 = ""
+  let mut v5_now = ""
+  for t in store::chat_tag_triggers_v5() {
+    let now = ctl_sql(db, t.0)
+    if v5 == "" && t.0 != "chat_tag_set" && now != "" && now != t.1 {
+      v5_name = t.0
+      v5 = t.1
+      v5_now = now
+    }
+  }
+  ctl_must(v5 != "", "a trigger of CHAT_MADE 5")
+  ctl_replace(db, "TRIGGER", v5_name, v5)
+  let (again, at) = ctl_reopen(s, db, "ctl-drift", asked)
+  ctl_must(asked.chat.answers.get(v5_name) == Some(v5), v5_name + " told by its statement")
+  ctl_must(ctl_ran(s, at, "DROP TRIGGER " + v5_name) == 1 && ctl_sql(again, v5_name) == v5_now, v5_name + " made again")
+  ctl_must(asked.chat.answers.get("chat_tag_set").unwrap_or("").contains("SELECT 1;"), "chat_tag_set told by its statement")
+  ctl_must(asked.chat.answers.get("chat_group").unwrap_or("").contains("(station, archived, project"), "chat_group told by its statement")
+  ctl_must(asked.log.answers.get("log_bytes_entry_set").unwrap_or("").contains("SELECT 1;"), "log_bytes_entry_set told by its statement")
+  ctl_must(asked.log.answers.get("entry_preview_drop").unwrap_or("").contains("SELECT 1;"), "entry_preview_drop told by its statement")
+  ctl_must(ctl_ran(s, at, "DROP TRIGGER chat_tag_set") == 1, "chat_tag_set made again")
+  ctl_must(ctl_ran(s, at, "DROP INDEX chat_group") == 1, "chat_group made again")
+  ctl_must(ctl_ran(s, at, "DROP TRIGGER log_bytes_entry_set") == 1 && ctl_ran(s, at, "DROP TRIGGER entry_preview_drop") == 1, "log triggers made again")
+  ctl_must(ctl_sql(again, "chat_tag_set") == tag_set && ctl_sql(again, "chat_group") == group, "chat's made as this core makes them")
+  ctl_must(ctl_sql(again, "log_bytes_entry_set") == log_set && ctl_sql(again, "entry_preview_drop") == preview, "the logs' made as this core makes them")
+  let (third, at3) = ctl_reopen(s, again, "ctl-drift", asked)
+  for n in ctl_chat_names() {
+    ctl_must(asked.chat.answers.get(n) == Some("match"), n + " after: " + asked.chat.answers.get(n).unwrap_or("(none)"))
+  }
+  for n in ctl_log_names(true) {
+    ctl_must(asked.log.answers.get(n) == Some("match"), n + " after: " + asked.log.answers.get(n).unwrap_or("(none)"))
+  }
+  ctl_must(ctl_ran(s, at3, "DROP ") == 0, "nothing made again after")
+  third.close()
+  s.dispose()
+}
+
+test "query-only current accounts open without writes only when the required indexes exist" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "query-only-indexes"
+  let db = ctl_open(s, name, ctl_asked())
+  // query_only belongs to the connection, so set it on each new handle before the first read.
+  let reader = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = s.answer(op, args)
+      if op == "sql.open" && res is shell::AskResult::Ok(info) {
+        guard id_arg(info) is Some(id) else { panic("missing connection id") }
+        guard s.db_of(id) is Some(conn) else { panic("missing connection") }
+        if conn.exec("PRAGMA query_only=ON") is Err(e) { panic(e.message) }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let at = s.ran.length()
+  match store::open_account_db(reader, name) {
+    sql::SqlResult::Ok(h) => {
+      ctl_must(h.read_only && h.db.is_read_only(), "current account is read-only")
+      h.db.close()
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  for i in at..<s.ran.length() {
+    let stmt = s.ran[i]
+    ctl_must(stmt.starts_with("SELECT ") || stmt == "PRAGMA user_version", "unexpected statement: " + stmt)
+  }
+  ctl_exec(db, "DROP INDEX pending_unlisted")
+  match store::open_account_db(reader, name) {
+    sql::SqlResult::Ok(_) => panic("opened without pending_unlisted")
+    sql::SqlResult::Err(e) => ctl_must(e.message.contains("readonly database"), e.message)
+  }
+  db.close()
+  s.dispose()
+}

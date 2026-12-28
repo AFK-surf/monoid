@@ -1,0 +1,117 @@
+// What a few words find (`search`, the `@` menu's `chatSearch`) as view structs (`shared/shapes/search.ts`):
+// made directly by `views`/`sync`, sent whole as `CoreEvent::View` to native hosts, and normalized in `protocol`
+// to `CoreEvent::Value` + `diff_keyed` on JSON wires. Pure `#derive(Eq, Json)`; `view_text` strips nulls while
+// preserving `SearchView`'s `note` and `wait.text`.
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedItemTime {
+  #json(rename = "createdAt")
+  pub created_at : Option[TypedStamp]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedFoundMessage {
+  pub station : String
+  pub thread : Int64
+  pub seq : Int64
+  pub chat : TypedChatItem
+  pub by : String
+  pub text : String
+  pub marks : Rows[TypedTextMark]
+  pub created_at : Option[Int64]
+  pub time : Option[TypedItemTime]
+  pub more_in_chat : Option[Int]
+  pub more_in_chat_at_least : Option[Bool]
+}
+
+#derive(Eq, Json)
+pub struct TypedFoundOpen {
+  pub to : String
+  pub station : String
+  pub chat : Option[String]
+  pub job : Option[String]
+  pub root : Option[String]
+  pub path : Option[String]
+  pub how : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedFoundItem {
+  pub kind : String
+  pub key : String
+  pub station : String
+  pub station_name : String
+  pub station_emoji : Option[String]
+  pub station_icon : Option[String]
+  pub title : String
+  pub text : String
+  pub marks : Rows[TypedTextMark]
+  pub chat : Option[String]
+  pub chat_title : Option[String]
+  pub thread : Option[Int64]
+  pub job : Option[String]
+  pub port : Option[Int]
+  pub path : Option[String]
+  pub root : Option[String]
+  pub rel : Option[String]
+  pub dir : Option[Bool]
+  pub file_kind : Option[String]
+  pub size : Option[Double]
+  pub size_text : Option[String]
+  pub email : Option[String]
+  pub archived : Option[Bool]
+  pub created_at : Option[Int64]
+  pub time : Option[TypedItemTime]
+  pub open : Option[TypedFoundOpen]
+}
+
+#derive(Eq, Json)
+pub struct TypedFoundGroup {
+  pub kind : String
+  pub title : String
+  pub items : Rows[TypedFoundItem]
+  pub more : Bool
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSearchView {
+  pub items : Rows[TypedChatItem]
+  pub chats_more : Bool
+  pub words : Rows[String]
+  pub messages : Rows[TypedFoundMessage]
+  pub messages_more : Bool
+  pub groups : Rows[TypedFoundGroup]
+  pub wait : TypedListNote
+  pub note : Option[String]
+  pub local_reading : Option[Bool]
+  pub recent_queries : Option[Rows[String]]
+}
+
+#derive(Eq, Json)
+pub struct TypedChatSearchView {
+  pub items : Rows[TypedChatItem]
+  pub words : Rows[String]
+  pub messages : Rows[TypedFoundMessage]
+  pub reading : Bool
+}
+
+pub fn search_view_to_json(v : TypedSearchView) -> String {
+  strip_null_fields_keeping(json::to_string(v), ["wait"], ["note"])
+}
+
+pub fn chat_search_view_to_json(v : TypedChatSearchView) -> String {
+  strip_null_fields_keeping(json::to_string(v), [], [])
+}
+
+pub fn typed_search_same(a : TypedSearchView, b : TypedSearchView) -> Bool {
+  physical_equal(a, b) || a == b
+}
+
+pub fn typed_chat_search_same(a : TypedChatSearchView, b : TypedChatSearchView) -> Bool {
+  physical_equal(a, b) || a == b
+}

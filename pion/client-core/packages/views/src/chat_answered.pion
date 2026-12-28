@@ -1,68 +1,117 @@
 // A reply keeps its agent queued until the next turn starts or the station refuses the start.
 import "base_codec"
-import "i18n"
+import "core_bus"
+import "session_state"
 
-fn answer_card_agent(message : base_codec::Json) -> String {
-  match base_codec::json_get(message, "card") {
-    Some(base_codec::Json::Obj(_)) => j_str(base_codec::json_get(message, "by").unwrap_or(base_codec::Json::Null), "agent")
-    _ => ""
-  }
+fn answer_card_agent(message : core_bus::TypedChatMessage) -> String {
+  if message.card.is_some() { message.by.agent.unwrap_or("") } else { "" }
 }
 
-fn mark_answered_agents(message : base_codec::Json, under : base_codec::Json, cards : Map[String, String], waiting : Map[String, Int64], until : Int64) -> Unit {
-  let agent = answer_card_agent(under)
-  if agent != "" && waiting.get(agent).is_none() {
-    waiting.set(agent, until)
+/// `cards`: each card's agent and seq by its `ts`; `latest`: each agent's latest card's seq. A quote of a card its agent
+/// asked again after answers it no more.
+fn mark_answered_agents(quotes : ImmArray[core_bus::TypedQuote], under : Option[core_bus::TypedChatMessage], cards : Map[String, (String, Int64)], latest : Map[String, Int64],
+  waiting : Map[String, Int64], until : Int64) -> Unit {
+  if let Some(u) = under {
+    let agent = answer_card_agent(u)
+    if agent != "" && waiting.get(agent).is_none() {
+      waiting.set(agent, until)
+    }
   }
-  for quote in j_arr(message, "quotes") {
-    if j_str(quote, "role") == "agent" {
-      match cards.get(j_str(quote, "ts")) {
-        Some(key) if waiting.get(key).is_none() => waiting.set(key, until)
+  for quote in quotes {
+    if quote.role == Some("agent") {
+      match cards.get(quote.ts.unwrap_or("")) {
+        Some((key, seq)) if waiting.get(key).is_none() && seq >= latest.get(key).unwrap_or(0L) => waiting.set(key, until)
         _ => ()
       }
     }
   }
 }
 
-fn chat_agents_answered(agents : Array[base_codec::Json], raw_agents : Array[base_codec::Json], messages : Array[base_codec::Json], outbox : Array[base_codec::Json]) -> Unit {
-  let cards : Map[String, String] = Map::new()
-  let mut last = base_codec::Json::Null
-  let mut before = base_codec::Json::Null
+fn scan_answer_cards_and_last(messages : Array[core_bus::TypedChatMessage]) -> (Map[String, (String, Int64)], Map[String, Int64], Option[core_bus::TypedChatMessage], Option[core_bus::TypedChatMessage]) {
+  let cards : Map[String, (String, Int64)] = Map::new()
+  let latest : Map[String, Int64] = Map::new()
+  let mut last : Option[core_bus::TypedChatMessage] = None
+  let mut before : Option[core_bus::TypedChatMessage] = None
   for message in messages {
     let key = answer_card_agent(message)
-    let ts = j_str(message, "ts")
-    if key != "" && ts != "" {
-      cards.set(ts, key)
+    if key != "" && message.ts != "" {
+      cards.set(message.ts, (key, message.seq))
+      if message.seq > latest.get(key).unwrap_or(0L) { latest.set(key, message.seq) }
     }
-    if !j_bool(message, "system") {
+    if !message.system {
       before = last
-      last = message
+      last = Some(message)
     }
   }
+  (cards, latest, last, before)
+}
+
+/// Returns the agent keys that transition to `waiting` (`queued`) for one newly queued non-failed outbox item.
+pub fn answered_agents_for_new_outbox(
+  messages : Array[core_bus::TypedChatMessage],
+  outbox_item : core_bus::TypedOutgoing,
+  outbox_raw : base_codec::Json,
+) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  if outbox_item.state == "failed" {
+    return out
+  }
+  let (cards, latest, last, _) = scan_answer_cards_and_last(messages)
+  if cards.length() == 0 {
+    return out
+  }
+  let waiting : Map[String, Int64] = Map::new()
+  let under = match last {
+    Some(l) if outbox_answers(outbox_raw, l.seq.to_int(), l.ts) => Some(l)
+    _ => None
+  }
+  mark_answered_agents(outbox_item.quotes.items, under, cards, latest, waiting, 9007199254740992L)
+  for key in waiting.keys() {
+    out.set(key, true)
+  }
+  out
+}
+
+/// Whether an answer to one of its cards sets `agent` going: none at work already, nor one its station holds back whatever
+/// is said to it (`held`).
+pub fn answer_sets_going(agent : core_bus::TypedChatAgent) -> Bool {
+  agent.status != "running" && agent.status != "queued" && agent.held != Some(true)
+}
+
+/// `outbox_raw`: each of `outbox` as its outbox keeps it, so words sent before the last card are not taken as its
+/// answer (`outbox_answers`).
+fn chat_agents_answered(agents : Array[ShownChatAgent], raw_agents : Array[session_state::RawSession], messages : Array[core_bus::TypedChatMessage], outbox : Array[core_bus::TypedOutgoing],
+  outbox_raw~ : Array[base_codec::Json] = []) -> Unit {
+  let (cards, latest, last, before) = scan_answer_cards_and_last(messages)
   if cards.length() == 0 {
     return
   }
   let waiting : Map[String, Int64] = Map::new()
   let on_its_way = 9007199254740992L
-  for message in outbox {
-    if j_str(message, "state") != "failed" {
-      mark_answered_agents(message, last, cards, waiting, on_its_way)
+  for i, message in outbox {
+    if message.state != "failed" {
+      // (the last post answered only by words sent after it)
+      let under = match last {
+        Some(l) if i >= outbox_raw.length() || outbox_answers(outbox_raw[i], l.seq.to_int(), l.ts) => Some(l)
+        _ => None
+      }
+      mark_answered_agents(message.quotes.items, under, cards, latest, waiting, on_its_way)
     }
   }
-  if j_bool(last, "mine") {
-    mark_answered_agents(last, before, cards, waiting, j_opt_int64(last, "createdAt").unwrap_or(0L))
+  if let Some(l) = last {
+    if l.mine {
+      mark_answered_agents(l.quotes.items, before, cards, latest, waiting, l.created_at)
+    }
   }
   for i in 0..<agents.length() {
     let agent = agents[i]
-    let session = base_codec::json_get(agent, "session").unwrap_or(base_codec::Json::Null)
-    let status = j_str(agent, "status")
-    match waiting.get(j_str(session, "key")) {
-      Some(since) if status != "running" && status != "queued" => {
-        let raw = raw_agents[i]
-        let refused = status == "failed" && j_bool(raw, "startFailed") && j_opt_int64(raw, "pending").unwrap_or(0L) > 0L
+    match waiting.get(agent.key()) {
+      Some(since) if answer_sets_going(agent.as_typed()) => {
+        let raw = raw_agents[i].as_json()
+        let refused = agent.status() == "failed" && j_bool(raw, "startFailed") && j_opt_int64(raw, "pending").unwrap_or(0L) > 0L
         let began = j_opt_int64(base_codec::json_get(raw, "lastTurn").unwrap_or(base_codec::Json::Null), "startedAt")
         if !(since != on_its_way && refused) && began.unwrap_or(-1L) < since {
-          agents[i] = nv_set(agent, "status", base_codec::json_str("queued"))
+          agents[i] = shown_chat_agent_typed(core_bus::TypedChatAgent::{ ..agent.as_typed(), status: "queued" })
         }
       }
       _ => ()

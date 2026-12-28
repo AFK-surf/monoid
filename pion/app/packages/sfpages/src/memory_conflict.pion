@@ -1,11 +1,11 @@
 import "codec"
 import "collections"
+import "crypto"
 import "settings"
 import "sf"
 import "signals"
 import "utf16"
 import "view"
-import "zip"
 
 // A team skill's copies kept beside its SKILL.md (SKILL.conflict-<station>.md: what another station wrote at the same
 // time and the stations could not merge), on its page (memory_doc's) between its head and its text: whose version
@@ -57,7 +57,7 @@ fn memory_conflict_settle(core : settings::Core, address : String, skill : Strin
   let name = settings::text(Some(c), "name")
   let text = settings::text(Some(c), "text")
   let copy = "skills/" + skill + "/" + name
-  let sha = fn(s : String) { zip::sha256(utf16::encode_utf8(s)) }
+  let sha = fn(s : String) { crypto::sha256_hex(utf16::encode_utf8(s)) }
   let (call, params) = if how == "take" {
     ("memory.put", collections::ordered_map_from_array([("station", settings::str(address)), ("path", settings::str("skills/" + skill + "/SKILL.md")), ("text", settings::str(text)), ("baseHash", settings::str(sha(skill_text))), ("resolveConflict", settings::str(copy))]))
   } else {
@@ -111,6 +111,7 @@ fn memory_conflicts_node(v : view::View, core : settings::Core, address : String
           // what it is: its head with how many there are, and why they are there
           col.box(fn(h) {
             sf::style_node(h, fn() { mc_head() }, loc="src/sfpages/memory_conflict.pion@stillfail")
+            h.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
             sf::words_node(h, fn() { sf::t("web-main.memory.conflict.title") }, fn() { mc_title }, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
             memory_conflict_badge_node(h, fn() { sf::t("web-main.memory.conflict.count", args=[("n", all().length().to_string())]) })
           }, loc="src/sfpages/memory_conflict.pion@stillfail")
@@ -166,12 +167,12 @@ fn memory_conflicts_node(v : view::View, core : settings::Core, address : String
             }
           }, loc="src/sfpages/memory_conflict.pion@stillfail")
           |> ignore
-          col.show(fn() { state.open.get() }, fn(t) {
+          sf::fold_part_node(col, fn() { state.open.get() }, fn(t) {
             sf::style_node(t, fn() { mc_text() }, loc="src/sfpages/memory_conflict.pion@stillfail")
             sf::markdown_node(t, fn() {
               let b = field("body")
               if b == "" { sf::t("web-main.memory.empty") } else { b }
-            }, size=fn() { sf::text_scale.base.0 }, loc="src/sfpages/memory_conflict.pion@stillfail")
+            }, chat_agents=fn(h) { sfbase::refs_known_agents(h) }, size=fn() { sf::text_scale.base.0 }, loc="src/sfpages/memory_conflict.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/memory_conflict.pion@stillfail")
           // where the viewer may not settle it, why not
@@ -185,15 +186,20 @@ fn memory_conflicts_node(v : view::View, core : settings::Core, address : String
         if can {
           sf::card_foot_node(k, fn(f) {
             f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
+            // (the one pressed turns while its settling is on its way, the other kept still)
+            let settling = signals::signal("")
             let settle = fn(how : String) {
               match signals::untracked(shown) {
-                Some(c) => memory_conflict_settle(core, address, skill, signals::untracked(fn() { settings::text(kv(), "text") }), c, how, state)
+                Some(c) => {
+                  settling.set(how)
+                  memory_conflict_settle(core, address, skill, signals::untracked(fn() { settings::text(kv(), "text") }), c, how, state)
+                }
                 Option::None => ()
               }
             }
             let off = fn() { state.busy.get() }
-            sf::button_node(f, fn() { sf::t("web-main.memory.conflict.keep") }, fn() { settle("keep") }, busy=off, disabled=off, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
-            sf::button_node(f, fn() { sf::t("web-main.memory.conflict.take") }, fn() { settle("take") }, disabled=off, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
+            sf::button_node(f, fn() { sf::t("web-main.memory.conflict.keep") }, fn() { settle("keep") }, busy=fn() { off() && settling.get() == "keep" }, disabled=off, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
+            sf::button_node(f, fn() { sf::t("web-main.memory.conflict.take") }, fn() { settle("take") }, busy=fn() { off() && settling.get() == "take" }, disabled=off, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
           }, loc="src/sfpages/memory_conflict.pion@stillfail")
         }
       }, loc="src/sfpages/memory_conflict.pion@stillfail")

@@ -1,0 +1,73 @@
+// A CMFT connect's notices queued while Comma's socket is down (comma_notices.pion).
+import "base_codec"
+
+fn cn_draft(chat : String, status : String) -> QueuedOutbound {
+  let p = base_codec::json_stringify(base_codec::json_obj([("chat_key", base_codec::json_str(chat)), ("status", base_codec::json_str(status))]))
+  QueuedOutbound::{ gen: 1L, workspace: "", deadline_ms: comma_notice_timeout_ms("cmft.draft", p), cmd: CommaOutboundCmd::Notify("cmft.draft", p) }
+}
+
+fn cn_statuses(queued : Array[QueuedOutbound]) -> Array[String] {
+  let out : Array[String] = []
+  for q in queued { match q.cmd { Notify(_, p) => out.push(comma_notice_field(p, "chat_key") + ":" + comma_notice_field(p, "status")); _ => () } }
+  out
+}
+
+test "a turn's last draft (idle) is kept until Comma takes it, and a session's newer draft lets go of its idle still queued" {
+  let idle = base_codec::json_stringify(base_codec::json_obj([("chat_key", base_codec::json_str("a")), ("status", base_codec::json_str("idle"))]))
+  let working = base_codec::json_stringify(base_codec::json_obj([("chat_key", base_codec::json_str("a")), ("status", base_codec::json_str("working"))]))
+  debug_assert(comma_notice_kept("cmft.draft", idle) && comma_notice_timeout_ms("cmft.draft", idle) == 0L, "idle kept, no deadline")
+  debug_assert(!comma_notice_kept("cmft.draft", working) && comma_notice_timeout_ms("cmft.draft", working) == CMFT_DRAFT_SEND_MS, "working let go when not sent at once")
+  let queued : Array[QueuedOutbound] = []
+  queued.push(cn_draft("a", "idle"))
+  comma_notices_bound(queued)
+  queued.push(cn_draft("b", "idle"))
+  comma_notices_bound(queued)
+  queued.push(cn_draft("a", "working"))
+  comma_notices_bound(queued)
+  debug_assert(cn_statuses(queued) == ["b:idle", "a:working"], "a's next turn's working in place of its idle: " + cn_statuses(queued).join(","))
+  // (a turn's working still queued as its idle comes: both go, in order, its stream seen)
+  queued.push(cn_draft("a", "idle"))
+  comma_notices_bound(queued)
+  debug_assert(cn_statuses(queued) == ["b:idle", "a:working", "a:idle"], "working kept before its idle: " + cn_statuses(queued).join(","))
+}
+
+fn cn_usage(n : Int) -> QueuedOutbound {
+  let p = base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str("u-" + n.to_string()))]))
+  QueuedOutbound::{ gen: 1L, workspace: "", deadline_ms: 0L, cmd: CommaOutboundCmd::Notify("cmft.usage", p) }
+}
+
+test "an idle draft that names its turn's messages is sent before the session's next draft, not let go of" {
+  let named = base_codec::json_stringify(base_codec::json_obj([("chat_key", base_codec::json_str("a")), ("status", base_codec::json_str("idle")), ("source_message_ids", base_codec::json_arr([base_codec::json_str("m-1")]))]))
+  let queued : Array[QueuedOutbound] = []
+  queued.push(QueuedOutbound::{ ..cn_draft("a", "idle"), cmd: CommaOutboundCmd::Notify("cmft.draft", named) })
+  comma_notices_bound(queued)
+  queued.push(cn_draft("a", "working"))
+  comma_notices_bound(queued)
+  queued.push(cn_draft("a", "idle"))
+  comma_notices_bound(queued)
+  queued.push(cn_draft("a", "working"))
+  comma_notices_bound(queued)
+  debug_assert(cn_statuses(queued) == ["a:idle", "a:working", "a:working"], "the named idle first, the other let go of: " + cn_statuses(queued).join(","))
+  match queued[0].cmd { Notify(_, p) => debug_assert(p == named, "with its messages"); _ => panic("a notice") }
+}
+
+test "kept usage reports and idle drafts are each bounded on their own: idles never push a usage out" {
+  let queued : Array[QueuedOutbound] = []
+  for i in 0..<129 {
+    queued.push(cn_draft("c" + i.to_string(), "idle"))
+    comma_notices_bound(queued)
+    queued.push(cn_usage(i))
+    comma_notices_bound(queued)
+  }
+  debug_assert(queued.length() == 258, "129 of each kept: " + queued.length().to_string())
+  let q2 : Array[QueuedOutbound] = []
+  for i in 0..<256 { q2.push(cn_usage(i)); comma_notices_bound(q2) }
+  q2.push(cn_draft("x", "idle"))
+  comma_notices_bound(q2)
+  let mut usages = 0
+  for q in q2 { match q.cmd { Notify(m, _) if m == "cmft.usage" => usages = usages + 1; _ => () } }
+  debug_assert(usages == 256 && q2.length() == 257, "every usage kept beside the idle")
+  q2.push(cn_usage(999))
+  comma_notices_bound(q2)
+  match q2[0].cmd { Notify(_, p) => debug_assert(comma_notice_field(p, "id") == "u-1", "the oldest usage let go past its own bound"); _ => panic("usage") }
+}

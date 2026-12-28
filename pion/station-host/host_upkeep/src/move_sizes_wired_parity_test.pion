@@ -3,6 +3,7 @@ import "sql_db"
 import "station_ops"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 // End-to-end production-wired parity tests for `station/test/move-sizes.test.ts`:
 // - incremental stamp-based `MoveSizes` caching via `chat_items` (`move_plan`) across restarts, turn/job changes,
@@ -94,7 +95,8 @@ fn msw_plan_chats(db : sql_db::Db, sizes : MoveSizes) -> Array[base_codec::Json]
   }
 }
 
-test "move-sizes-wired parity: incremental stamp cache across chat_items, restart, turn/job updates, mid-turn quiet suppression, and handed-over prune" {
+test "move-sizes-wired parity: incremental stamp cache across chat_items, restart, turn/job updates, mid-turn quiet suppression, and handed-over prune" (w : World) {
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir()
   let dir = msw_tmp_dir("incremental")
   let db = msw_open_db(dir)
@@ -198,7 +200,8 @@ test "move-sizes-wired parity: incremental stamp cache across chat_items, restar
   debug_assert(station_sys::lstat_raw(dir).is_none(), "incremental dir removed")
 }
 
-test "move-sizes-wired parity: settle tolerates unreadable subdir and missing session, and logs + clears stale on batch error" {
+test "move-sizes-wired parity: settle tolerates unreadable subdir and missing session, and logs + clears stale on batch error" (w : World) {
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir()
   let dir = msw_tmp_dir("resilient")
   let db = msw_open_db(dir)
@@ -256,7 +259,8 @@ test "move-sizes-wired parity: settle tolerates unreadable subdir and missing se
   debug_assert(station_sys::lstat_raw(dir).is_none(), "resilient dir removed")
 }
 
-test "move-sizes-wired parity: multi-batch (>MOVE_SIZES_BATCH) settles all sessions once, reuses sizes.log across restart, and re-measures single changed session" {
+test "move-sizes-wired parity: multi-batch (>MOVE_SIZES_BATCH) settles all sessions once, reuses sizes.log across restart, and re-measures single changed session" (w : World) {
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir()
   let dir = msw_tmp_dir("multibatch")
   let db = msw_open_db(dir)
@@ -308,7 +312,8 @@ test "move-sizes-wired parity: multi-batch (>MOVE_SIZES_BATCH) settles all sessi
   debug_assert(station_sys::lstat_raw(dir).is_none(), "multibatch dir removed")
 }
 
-test "move-sizes-wired parity: move_room_for_all enforces HEADROOM refusal, subtracts target copy, allows below FLOOR_MIN, and falls back on legacy peer" {
+test "move-sizes-wired parity: move_room_for_all enforces HEADROOM refusal, subtracts target copy, allows below FLOOR_MIN, and falls back on legacy peer" (w : World) {
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir()
   let src_dir = msw_tmp_dir("room-src")
   let dst_dir = msw_tmp_dir("room-dst")
@@ -412,7 +417,8 @@ test "move-sizes-wired parity: move_room_for_all enforces HEADROOM refusal, subt
   debug_assert(station_sys::lstat_raw(src_dir).is_none(), "src_dir removed")
 }
 
-test "move-sizes-wired parity: summarize_move_modules room and roomWords report belowFloor reminder, FLOOR_SHARE 10%, and jobs_mark_of 0-SCAN" {
+test "move-sizes-wired parity: summarize_move_modules room and roomWords report belowFloor reminder, FLOOR_SHARE 10%, and jobs_mark_of 0-SCAN" (w : World) {
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir()
   let dir = msw_tmp_dir("summary-room")
   let db = msw_open_db(dir)
@@ -460,7 +466,8 @@ test "move-sizes-wired parity: summarize_move_modules room and roomWords report 
   debug_assert(station_sys::lstat_raw(dir).is_none(), "summary-room dir removed")
 }
 
-test "move-sizes-wired parity: move_room_for_all 1/20 headroom boundary refuses below adds+ceil_twentieth and allows at exact threshold" {
+test "move-sizes-wired parity: move_room_for_all 1/20 headroom boundary refuses below adds+ceil_twentieth and allows at exact threshold" (w : World) {
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir()
   let src_dir = msw_tmp_dir("twentieth-src")
   let empty_dst = msw_tmp_dir("twentieth-dst")
@@ -515,7 +522,8 @@ test "move-sizes-wired parity: move_room_for_all 1/20 headroom boundary refuses 
   debug_assert(station_sys::lstat_raw(src_dir).is_none(), "twentieth-src removed")
 }
 
-test "move-sizes-wired parity: mid-measurement stamp update preserves newer stale stamp for re-measurement" {
+test "move-sizes-wired parity: mid-measurement stamp update preserves newer stale stamp for re-measurement" (w : World) {
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir()
   let dir = msw_tmp_dir("stamp-race")
   let sizes = MoveSizes::open(dir)

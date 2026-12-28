@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `station/test/vault-signin.test.ts` against production
 // `site_signin.pion`, `site_signin_member.pion`, `site_signin_outbox.pion`,
 // and `site_signin_save_index.pion`.
@@ -58,6 +59,8 @@ fn vsp_owner() -> TurnOwner {
   let rq_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
   let req_box = match rq_r { Ok(b) => b; Err(e) => panic(e) }
   TurnOwner::{
+    vault: None,
+    runners_stop: host_runtime::CancelToken::new(),
     signin_values: Map::new(),
     memory: None,
     mcp: None,
@@ -66,15 +69,15 @@ fn vsp_owner() -> TurnOwner {
     cmft: CmftState::new(),
     tiers: TierWaits::new(),
     told: None,
-    connect_bots: Map::new(),
-    projects_told: Map::new(),
-    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(),
+    connect_bots: Map::new(), people: None,
+    tags_told: Map::new(),
+    failover: FailoverState::new(), chat_made: None, sayer: None, model_servers: ModelServersHub::new(), said_turns: Map::new(), device_tunnels: LocalDeviceTunnels::new(), link: LinkRooms::new(), retries: SessionRetries::new(),
     site_instructions: "",
-    rooms: RoomUses::new(),
+    rooms: RoomUses::new(), cascades: Map::new(),
     inbox_changed: false,
     assets: "",
     notices: InboxNotices::new(),
-    failed_input: Map::new(),
+    status_procs: None, failed_input: Map::new(),
     quota_generation: Map::new(),
     warm: Map::new(),
     left: Map::new(),
@@ -86,12 +89,12 @@ fn vsp_owner() -> TurnOwner {
     box: req_box,
     data: "",
     port: 0,
-    nudging: Map::new(),
-    stopping: Map::new(),clearing: Map::new(),waited: Map::new(), suspending: Map::new(),
+    nudging: Map::new(), asked_to_name: Map::new(),
+    stopping: Map::new(),clearing: Map::new(),switching: Map::new(),waited: Map::new(), suspending: Map::new(),
     progress_reminded: Map::new(),
     active_progress: Map::new(),
     interrupted: Map::new(),
-    read_back: Map::new(), long_chat_pending: Map::new(), hooks: None,
+    read_back: Map::new(), afresh_pending: Map::new(), long_chat_pending: Map::new(), hooks: None,
     waiting: Map::new(),
     archived: [],
     borrow: Borrowing::new(None),
@@ -241,8 +244,8 @@ test "parity(vault-signin): active lookup and archive sweep use signin_asks_by_s
   vsp_post_ask(db_err, owner_err, "g_fail", "github.com", "https://github.com", false, 1800000000000L)
   vsp_post_ask(db_err, owner_err, "g_ok", "gitlab.com", "https://gitlab.com", false, 1800000000100L)
   let dummy_vals = host_connects::SigninValues::{ username: "pat", password: "pw", code: "" }
-  owner_err.signin_values.set("g_fail", SigninHeld::{ attempt: "a1", values: dummy_vals, rule: None, used: [].to_imm(), until: 1900000000000L, stop: host_runtime::CancelToken::new() })
-  owner_err.signin_values.set("g_ok", SigninHeld::{ attempt: "a2", values: dummy_vals, rule: None, used: [].to_imm(), until: 1900000000000L, stop: host_runtime::CancelToken::new() })
+  owner_err.signin_values.set("g_fail", SigninHeld::{ attempt: "a1", values: dummy_vals, rule: None, used: ImmArray::new(), until: 1900000000000L, stop: host_runtime::CancelToken::new() })
+  owner_err.signin_values.set("g_ok", SigninHeld::{ attempt: "a2", values: dummy_vals, rule: None, used: ImmArray::new(), until: 1900000000000L, stop: host_runtime::CancelToken::new() })
   vsp_assert(
     db_err.exec("CREATE TRIGGER fail_first_archive BEFORE UPDATE ON signin_asks WHEN OLD.id = 'g_fail' BEGIN SELECT RAISE(ABORT, 'first_row_fail'); END;").is_ok(),
     "install first-row failure trigger",
@@ -255,7 +258,8 @@ test "parity(vault-signin): active lookup and archive sweep use signin_asks_by_s
   db_err.close()
 }
 
-test "parity(vault-signin): expiry, reask card-occupied guard, cancel, and fresh ask lifecycle" {
+test "parity(vault-signin): expiry, reask card-occupied guard, cancel, and fresh ask lifecycle" (w : World) {
+  station_sys::set_world(w)
   let db = vsp_db()
   let owner = vsp_owner()
   let words = vsp_words()
@@ -345,7 +349,8 @@ test "parity(vault-signin): expiry, reask card-occupied guard, cancel, and fresh
   db.close()
 }
 
-test "parity(vault-signin): member fill, code, left, self, stuck, deny, and fill-for (Farview, plain HTTP, expiry) isolation" {
+test "parity(vault-signin): member fill, code, left, self, stuck, deny, and fill-for (Farview, plain HTTP, expiry) isolation" (w : World) {
+  station_sys::set_world(w)
   let db = vsp_db()
   let owner = vsp_owner()
   let words = vsp_words()
@@ -541,6 +546,7 @@ test "parity(vault-cross-workspace): cross-workspace secret_use card includes so
     timeout: ("idle", 3600),
     cross: Some((ws_a, "Work A", "Personal A")),
     mine: false,
+    mine_ask: false,
     reused: "",
     run_on: "",
     reply: "Asked",
@@ -563,6 +569,7 @@ test "parity(vault-cross-workspace): cross-workspace secret_use card includes so
     timeout: ("idle", 3600),
     cross: None,
     mine: false,
+    mine_ask: false,
     reused: "",
     run_on: "",
     reply: "Asked",
@@ -572,6 +579,10 @@ test "parity(vault-cross-workspace): cross-workspace secret_use card includes so
   vsp_assert(!base_codec::json_stringify(local_card).contains("\"mine\":"), "a card not offered for all the owner's chats says no mine")
   let (_, mine_card) = vault_use_card_payload(words, host_vault::UseAsked::{ ..local_asked, mine: true })
   vsp_assert(base_codec::json_stringify(mine_card).contains("\"mine\":true"), "the card offered for all the owner's chats says vault.mine")
+  vsp_assert(!base_codec::json_stringify(mine_card).contains("\"mineAsk\":"), "a card of an item shared already says no mineAsk")
+  let (_, ask_card) = vault_use_card_payload(words, host_vault::UseAsked::{ ..local_asked, mine_ask: true })
+  let ask_raw = base_codec::json_stringify(ask_card)
+  vsp_assert(ask_raw.contains("\"mineAsk\":true") && !ask_raw.contains("\"mine\":"), "the card of an item not shared yet says vault.mineAsk alone: " + ask_raw)
   // One asked for another station says where its commands run (secrets.ts `#post`: runOn words, vault.station).
   let (there_text, there_card) = vault_use_card_payload(words, host_vault::UseAsked::{ ..local_asked, run_on: "orchard" })
   vsp_assert(there_text.contains(words.tr("station.vault.card.runOn", [("station", "orchard")])), "the card's words say where it runs: " + there_text)
@@ -594,7 +605,8 @@ fn vsp_ready_req(session : String, site : String, reason : String, tab : String)
   }
 }
 
-test "parity(vault-signin-latest-bounded): concurrent two-ask dedupe, removed session during prep/inspection, and failed preparation post nothing" {
+test "parity(vault-signin-latest-bounded): concurrent two-ask dedupe, removed session during prep/inspection, and failed preparation post nothing" (w : World) {
+  station_sys::set_world(w)
   let words = vsp_words()
   let t0 = 1800000000000L
   let noop_ext = fn(_row : base_codec::Json, _target : Map[String, base_codec::Json], _ok : String) -> Result[Unit, String] { Ok(()) }
@@ -677,7 +689,8 @@ test "parity(vault-signin-latest-bounded): concurrent two-ask dedupe, removed se
   }
 }
 
-test "parity(vault-signin): external Slack non-card post includes screen/browser%3AT1 link without card and rolls back on failure" {
+test "parity(vault-signin): external Slack non-card post includes screen/browser%3AT1 link without card and rolls back on failure" (w : World) {
+  station_sys::set_world(w)
   let db = vsp_db()
   let owner = vsp_owner()
   vsp_assert(db.run("UPDATE sessions SET created_by='pat@example.com' WHERE key='s1'", []).is_ok(), "set starter")

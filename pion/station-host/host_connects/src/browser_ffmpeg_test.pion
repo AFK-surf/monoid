@@ -1,14 +1,115 @@
+import "base_codec"
+import "host_runtime"
+import "proc"
+import "station_common"
+
+fn bft_flv_header() -> Bytes {
+  // FLV signature + version 1 + video flag (0x01) + header size 9 + PreviousTagSize0 (0)
+  let h = Bytes::new(13)
+  h[0] = 70.to_byte() // 'F'
+  h[1] = 76.to_byte() // 'L'
+  h[2] = 86.to_byte() // 'V'
+  h[3] = 1.to_byte()
+  h[4] = 1.to_byte()
+  h[8] = 9.to_byte()
+  h
+}
+
+fn bft_flv_tag(tag_type : Int, payload : Bytes) -> Bytes {
+  let n = payload.length()
+  let out = Bytes::new(11 + n + 4)
+  out[0] = (tag_type & 255).to_byte()
+  out[1] = ((n >> 16) & 255).to_byte()
+  out[2] = ((n >> 8) & 255).to_byte()
+  out[3] = (n & 255).to_byte()
+  for i in 0..<n { out[11 + i] = payload[i] }
+  let prev = 11 + n
+  out[11 + n] = ((prev >> 24) & 255).to_byte()
+  out[11 + n + 1] = ((prev >> 16) & 255).to_byte()
+  out[11 + n + 2] = ((prev >> 8) & 255).to_byte()
+  out[11 + n + 3] = (prev & 255).to_byte()
+  out
+}
+
+fn bft_flv_avc_tag(is_key : Bool, avc_type : Int, body : Bytes) -> Bytes {
+  let payload = Bytes::new(5 + body.length())
+  payload[0] = (if is_key { 0x17 } else { 0x27 }).to_byte()
+  payload[1] = (avc_type & 255).to_byte()
+  for i in 0..<body.length() { payload[5 + i] = body[i] }
+  bft_flv_tag(9, payload)
+}
+
+fn bft_avcc_nalu(nalu : Bytes) -> Bytes {
+  let out = Bytes::new(4 + nalu.length())
+  screen_put_be(out, 0, 4, nalu.length().to_int64())
+  for i in 0..<nalu.length() { out[4 + i] = nalu[i] }
+  out
+}
+
+fn bft_run_stdout(w : World, argv : Array[String]) -> Option[Bytes] {
+  let chunks : Array[Bytes] = []
+  let out = host_runtime::with_child(w, argv, proc::spawn_options(), fn(child : proc::Child) -> Result[Unit, String] {
+    proc::child_close_stdin(w, child)
+    let end = clock_monotonic_us() + 10000000L
+    while clock_monotonic_us() < end {
+      match proc::child_read_stdout_timeout(w, child, 65536, 100)? {
+        Data(c) => chunks.push(c)
+        Eof => break
+        Timeout => ()
+      }
+    }
+    let st = proc::child_wait(w, child)?
+    if st is Exited(0) { Ok(()) } else { Err("command failed") }
+  })
+  match out {
+    Ok(()) => Some(station_common::bytes_concat_all(chunks))
+    Err(_) => None
+  }
+}
+
+fn bft_has_ffmpeg(w : World) -> Bool {
+  let enc = match bft_run_stdout(w, ["ffmpeg", "-hide_banner", "-encoders"]) {
+    Some(b) => b.to_string()
+    None => return false
+  }
+  if !enc.contains("libx264") { return false }
+  match bft_run_stdout(w, ["ffmpeg", "-hide_banner", "-h", "long"]) {
+    Some(b) => b.to_string().contains("-fps_mode")
+    None => false
+  }
+}
+
 test "browser FFmpeg peak bitrate stays positive at 15, 20, and 25 Mbps" {
-  debug_assert(browser_max_rate(15000000) == 17250000L,"15 Mbps")
-  debug_assert(browser_max_rate(20000000) == 23000000L,"20 Mbps")
-  debug_assert(browser_max_rate(25000000) == 28750000L,"25 Mbps")
+  debug_assert(browser_max_rate(15000000) == 17250000L, "15 Mbps")
+  debug_assert(browser_max_rate(20000000) == 23000000L, "20 Mbps")
+  debug_assert(browser_max_rate(25000000) == 28750000L, "25 Mbps")
 }
 
 test "browser FFmpeg changes its active bitrate after the threshold and cooldown" {
-  debug_assert(!browser_rate_changed(13000000,20000000,2999999L),"cooldown")
-  debug_assert(!browser_rate_changed(13000001,20000000,3000000L),"35 percent threshold")
-  debug_assert(browser_rate_changed(13000000,20000000,3000000L),"restart when eligible")
-  debug_assert(browser_target_rate(100000) == 200000 && browser_target_rate(27000000) == 25000000,"bounds")
+  debug_assert(!browser_rate_changed(13000000, 20000000, 2999999L), "cooldown")
+  debug_assert(!browser_rate_changed(13000001, 20000000, 3000000L), "35 percent threshold")
+  debug_assert(browser_rate_changed(13000000, 20000000, 3000000L), "restart when eligible")
+  debug_assert(browser_target_rate(100000) == 200000 && browser_target_rate(27000000) == 25000000, "bounds")
+}
+
+test "browser FFmpeg uses zero-wait FLV muxing args" {
+  let args = browser_ffmpeg_args(4000000)
+  let mut has_flvflags = false
+  let mut has_no_dur = false
+  let mut has_flv_fmt = false
+  let mut has_h264_fmt = false
+  for i in 0..<args.length() {
+    if args[i] == "-flvflags" && i + 1 < args.length() && args[i + 1] == "no_duration_filesize" {
+      has_flvflags = true
+      has_no_dur = true
+    }
+    if args[i] == "-f" && i + 1 < args.length() {
+      if args[i + 1] == "flv" { has_flv_fmt = true }
+      if args[i + 1] == "h264" { has_h264_fmt = true }
+    }
+  }
+  debug_assert(has_flvflags && has_no_dur, "must set -flvflags no_duration_filesize")
+  debug_assert(has_flv_fmt && !has_h264_fmt, "must mux -f flv instead of -f h264")
 }
 
 test "parity(browser-video-encode): Matroska V_MJPEG packetizer wraps header and JPEG frames with EBML/SimpleBlock framing" {
@@ -21,4 +122,286 @@ test "parity(browser-video-encode): Matroska V_MJPEG packetizer wraps header and
   debug_assert(pkt.starts_with("\x1f\x43\xb6\x75"), "Cluster element ID")
   debug_assert(pkt.contains("\xa3"), "SimpleBlock element ID")
   debug_assert(pkt.contains(fake_jpeg), "complete JPEG payload preserved inside SimpleBlock")
+}
+
+test "LinuxFlvParser handles arbitrary chunk splits, skips non-video tags, and emits IDR/P immediately with exact wire format" {
+  let parser = LinuxFlvParser::new()
+  let avcc = "\x01\x64\x00\x28\xff\xe1\x00\x05\x67\x64\x00\x28\x01\x01\x00\x04\x68\xee\x3c\x80".to_bytes()
+  let idr_nalu = "\x65\x88\x01\x02\x03".to_bytes()
+  let p_nalu = "\x41\x9a\x04\x05".to_bytes()
+  let idr_avcc = bft_avcc_nalu(idr_nalu)
+  let p_avcc = bft_avcc_nalu(p_nalu)
+
+  let stream = station_common::bytes_concat_all([
+    bft_flv_header(),
+    bft_flv_tag(18, "onMetaData".to_bytes()),
+    bft_flv_avc_tag(true, 0, avcc),
+    bft_flv_avc_tag(true, 1, idr_avcc),
+    bft_flv_avc_tag(false, 1, p_avcc),
+  ])
+
+  let frames : Array[(Bool, Bytes, Option[Bytes])] = []
+  let mut i = 0
+  while i < stream.length() {
+    let end = if i + 7 < stream.length() { i + 7 } else { stream.length() }
+    debug_assert(parser.push(stream.slice(i, end)).is_ok(), "push chunk")
+    while true {
+      match parser.take_frame() {
+        Ok(Some(f)) => frames.push(f)
+        Ok(None) => break
+        Err(e) => panic("take_frame failed: " + e)
+      }
+    }
+    i = end
+  }
+
+  debug_assert(frames.length() == 2, "must emit IDR and P-frame immediately")
+  debug_assert(frames[0].0 && frames[0].1 == idr_avcc && frames[0].2 == Some(avcc), "frame 1 IDR + avcC")
+  debug_assert(!frames[1].0 && frames[1].1 == p_avcc && frames[1].2 == Some(avcc), "frame 2 P-frame")
+
+  // Wire format parity with avc_screen_sample
+  let wire_flv = browser_avcc_screen_sample(frames[0].1, 123456L, true)
+  let wire_ref = avc_screen_sample([idr_nalu], 123456L, true)
+  debug_assert(wire_flv == wire_ref, "browser_avcc_screen_sample matches avc_screen_sample byte-for-byte")
+}
+
+test "LinuxFlvParser and browser_validate_avcc_nalus reject malformed FLV headers, tags, avcC, and AVCC NALUs" {
+  let valid_avcc = "\x01\x64\x00\x28\xff\xe1\x00\x05\x67\x64\x00\x28\x01\x01\x00\x04\x68\xee\x3c\x80".to_bytes()
+  let valid_idr = bft_avcc_nalu("\x65\x88\x01".to_bytes())
+
+  // 1. Bad FLV version (2 != 1)
+  let bad_ver = bft_flv_header()
+  bad_ver[3] = 2.to_byte()
+  let p1 = LinuxFlvParser::new()
+  debug_assert(p1.push(bad_ver).is_ok() && p1.take_frame().is_err(), "reject bad FLV version")
+
+  // 2. Non-zero PreviousTagSize0
+  let bad_prev0 = bft_flv_header()
+  bad_prev0[12] = 4.to_byte()
+  let p2 = LinuxFlvParser::new()
+  debug_assert(p2.push(bad_prev0).is_ok() && p2.take_frame().is_err(), "reject non-zero PreviousTagSize0")
+
+  // 3. Mismatched PreviousTagSize on tag
+  let bad_tag = bft_flv_avc_tag(true, 0, valid_avcc)
+  bad_tag[bad_tag.length() - 1] = 0.to_byte()
+  let p3 = LinuxFlvParser::new()
+  debug_assert(p3.push(station_common::bytes_concat_all([bft_flv_header(), bad_tag])).is_ok() && p3.take_frame().is_err(), "reject bad PreviousTagSize")
+
+  // 4. Short avcC (< 7 bytes)
+  let p4 = LinuxFlvParser::new()
+  debug_assert(p4.push(station_common::bytes_concat_all([bft_flv_header(), bft_flv_avc_tag(true, 0, "\x01\x02\x03".to_bytes())])).is_ok() && p4.take_frame().is_err(), "reject short avcC")
+
+  // 5. Video frame before avcC sequence header
+  let p5 = LinuxFlvParser::new()
+  debug_assert(p5.push(station_common::bytes_concat_all([bft_flv_header(), bft_flv_avc_tag(true, 1, valid_idr)])).is_ok() && p5.take_frame().is_err(), "reject video before avcC")
+
+  // 6. Empty NALU payload
+  let p6 = LinuxFlvParser::new()
+  debug_assert(p6.push(station_common::bytes_concat_all([bft_flv_header(), bft_flv_avc_tag(true, 0, valid_avcc), bft_flv_avc_tag(true, 1, Bytes::new(0))])).is_ok() && p6.take_frame().is_err(), "reject empty NALU payload")
+
+  // 7. AVCC NALU framing validation (truncated length, 0xffffffff overflow guard, & keyframe missing IDR type 5)
+  debug_assert(browser_validate_avcc_nalus(valid_idr, true).is_ok(), "valid IDR passes")
+  debug_assert(browser_validate_avcc_nalus("\x00\x00\x00\x64\x65\x88".to_bytes(), true).is_err(), "truncated NALU length rejected")
+  debug_assert(browser_validate_avcc_nalus("\xff\xff\xff\xff\x65\x88".to_bytes(), true).is_err(), "u32 max NALU length rejected without overflow")
+  debug_assert(browser_validate_avcc_nalus(bft_avcc_nalu("\x41\x9a\x01".to_bytes()), true).is_err(), "keyframe without IDR type 5 rejected")
+}
+
+test "LinuxFlvParser reassembles >40KB IDR split across 32768-byte chunks without truncation" {
+  let parser = LinuxFlvParser::new()
+  let avcc = "\x01\x64\x00\x28\xff\xe1\x00\x05\x67\x64\x00\x28\x01\x01\x00\x04\x68\xee\x3c\x80".to_bytes()
+  let big_idr_nalu = Bytes::new(44000)
+  big_idr_nalu[0] = 0x65.to_byte()
+  for i in 1..<44000 { big_idr_nalu[i] = ((i & 255) ^ 0x5a).to_byte() }
+  let big_avcc = bft_avcc_nalu(big_idr_nalu)
+
+  let stream = station_common::bytes_concat_all([
+    bft_flv_header(),
+    bft_flv_avc_tag(true, 0, avcc),
+    bft_flv_avc_tag(true, 1, big_avcc),
+  ])
+  debug_assert(stream.length() > 44000, "stream > 44KB")
+
+  // Feed first 32768 bytes -> incomplete FLV tag, must NOT return partial frame
+  debug_assert(parser.push(stream.slice(0, 32768)).is_ok(), "push first 32768B")
+  match parser.take_frame() {
+    Ok(None) => ()
+    _ => panic("must not emit truncated >40KB IDR before FLV tag completes")
+  }
+
+  // Feed remaining bytes -> immediate complete >40KB IDR
+  debug_assert(parser.push(stream.slice(32768, stream.length())).is_ok(), "push remainder")
+  match parser.take_frame() {
+    Ok(Some((key, payload, desc))) => {
+      debug_assert(key, "large frame is IDR")
+      debug_assert(desc == Some(avcc), "avcC present")
+      debug_assert(payload.length() == big_avcc.length(), "exact 44004-byte AVCC payload preserved")
+      debug_assert(payload == big_avcc, "every byte of >40KB IDR intact")
+    }
+    _ => panic("expected complete >40KB IDR immediately once tag completes")
+  }
+}
+
+test "BrowserFfmpeg real ffmpeg FLV encode, static IDR cache hit without restart, and P-frame cache invalidation" (w : World) {
+  if !bft_has_ffmpeg(w) { return }
+  let jpg1 = match bft_run_stdout(w, ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x241:d=0.04", "-frames:v", "1", "-f", "mjpeg", "pipe:1"]) {
+    Some(b) => b
+    None => panic("failed to generate jpg1")
+  }
+  let jpg2 = match bft_run_stdout(w, ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x241:d=0.04,drawbox=x=10:y=10:w=40:h=40:color=red:t=fill", "-frames:v", "1", "-f", "mjpeg", "pipe:1"]) {
+    Some(b) => b
+    None => panic("failed to generate jpg2")
+  }
+  let opts = desktop_video_options(base_codec::json_obj([
+    ("codecs", base_codec::json_arr([base_codec::json_str("h264")])),
+    ("fps", base_codec::json_int(30)),
+  ]))
+  let stop = host_runtime::CancelToken::new()
+  let enc = BrowserFfmpeg::new(opts, 2000000)
+
+  // 1. Frame 1 (odd height 241 -> even 240): spawns ffmpeg, emits IDR + avcC, caches static IDR.
+  let f1 = match enc.encode(w, stop, jpeg_screen_video(320, 241, jpg1), false) {
+    Ok(v) => v
+    Err(e) => { enc.close(w); panic("f1 failed: " + e) }
+  }
+  let p1 = f1.payload.to_bytes()
+  let ts1 = (screen_u32(p1, 1) << 32) | screen_u32(p1, 5)
+  debug_assert(p1[0].to_int() == 1, "f1 must be IDR")
+  debug_assert(f1.config.contains("\"width\":320") && f1.config.contains("\"height\":240"), "f1 even crop 320x240")
+  debug_assert(enc.last_idr_config != "" && enc.last_idr_payload.length() > 0, "static IDR cached")
+  let origin1 = enc.origin
+
+  // 2. Static keyframe request with identical JPEG: hits IDR cache without restarting ffmpeg!
+  let f_cached = match enc.encode(w, stop, jpeg_screen_video(320, 241, jpg1), true) {
+    Ok(v) => v
+    Err(e) => { enc.close(w); panic("f_cached failed: " + e) }
+  }
+  let pc = f_cached.payload.to_bytes()
+  let tsc = (screen_u32(pc, 1) << 32) | screen_u32(pc, 5)
+  debug_assert(pc[0].to_int() == 1, "cached frame is IDR")
+  debug_assert(enc.origin == origin1, "static IDR cache hit must NOT restart ffmpeg")
+  debug_assert(tsc > ts1, "cached IDR carries strictly increasing timestamp")
+  debug_assert(f_cached.config == f1.config, "cached IDR config matches")
+  debug_assert(pc.slice(9, pc.length()) == p1.slice(9, p1.length()), "cached IDR payload matches")
+
+  // 2b. Target bitrate change bypasses static IDR cache on explicit force=true!
+  enc.target_rate = 3000000
+  let f_rate = match enc.encode(w, stop, jpeg_screen_video(320, 241, jpg1), true) {
+    Ok(v) => v
+    Err(e) => { enc.close(w); panic("f_rate failed: " + e) }
+  }
+  debug_assert(f_rate.payload.to_bytes()[0].to_int() == 1, "bitrate change keyframe is IDR")
+  debug_assert(enc.origin > origin1 && enc.active_rate == 3000000, "bitrate change must restart ffmpeg at new target rate")
+  let origin2 = enc.origin
+
+  // 2c. Cancelled stop token must fail immediately before static IDR cache fast path!
+  let cancelled_stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(cancelled_stop)
+  debug_assert(enc.encode(w, cancelled_stop, jpeg_screen_video(320, 241, jpg1), true).is_err(), "cancelled stop must not return cached IDR")
+
+  // 3. Frame 2 (different JPEG): encodes P-frame on same ffmpeg process and invalidates IDR cache!
+  let f2 = match enc.encode(w, stop, jpeg_screen_video(320, 241, jpg2), false) {
+    Ok(v) => v
+    Err(e) => { enc.close(w); panic("f2 failed: " + e) }
+  }
+  let p2 = f2.payload.to_bytes()
+  debug_assert(p2[0].to_int() == 0, "f2 must be P-frame")
+  debug_assert(enc.origin == origin2, "P-frame reuses ffmpeg")
+  debug_assert(enc.last_idr_config == "" && enc.last_idr_payload.length() == 0, "P-frame must invalidate IDR cache")
+
+  // 4. Keyframe request after P-frame: cache miss -> restarts ffmpeg and emits fresh IDR for jpg2!
+  let f3 = match enc.encode(w, stop, jpeg_screen_video(320, 241, jpg2), true) {
+    Ok(v) => v
+    Err(e) => { enc.close(w); panic("f3 failed: " + e) }
+  }
+  let p3 = f3.payload.to_bytes()
+  debug_assert(p3[0].to_int() == 1, "f3 must be fresh IDR")
+  debug_assert(enc.origin > origin2, "keyframe after P-frame must restart ffmpeg")
+  debug_assert(enc.last_idr_config != "" && enc.last_idr_jpeg == jpg2, "fresh IDR repopulates cache for jpg2")
+
+  // 5. close() clears IDR cache cleanly.
+  enc.close(w)
+  debug_assert(enc.last_idr_config == "" && enc.last_idr_payload.length() == 0, "close clears IDR cache")
+}
+
+test "BrowserFfmpeg unexpected exit between frames returns error and falls back to JPEG via wrap_browser_h264_fallback" (w : World) {
+  if !bft_has_ffmpeg(w) { return }
+  let jpg1 = match bft_run_stdout(w, ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.04", "-frames:v", "1", "-f", "mjpeg", "pipe:1"]) {
+    Some(b) => b
+    None => panic("failed to generate jpg1")
+  }
+  let jpg2 = match bft_run_stdout(w, ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.04,drawbox=x=8:y=8:w=32:h=32:color=blue:t=fill", "-frames:v", "1", "-f", "mjpeg", "pipe:1"]) {
+    Some(b) => b
+    None => panic("failed to generate jpg2")
+  }
+  let opts = desktop_video_options(base_codec::json_obj([
+    ("codecs", base_codec::json_arr([base_codec::json_str("h264"), base_codec::json_str("jpeg")])),
+    ("fps", base_codec::json_int(30)),
+  ]))
+  let stop = host_runtime::CancelToken::new()
+  let enc = BrowserFfmpeg::new(opts, 2000000)
+  let mut idx = 0
+  let raw_cap = ScreenCapture::{
+    access: None,
+    made: None,
+    next: fn(_first : Bool, _force : Bool) -> Result[Option[ScreenVideo], String] {
+      idx += 1
+      let data = if idx == 1 { jpg1 } else { jpg2 }
+      Ok(Some(jpeg_screen_video(320, 240, data)))
+    },
+    input: fn(_a, _b, _c) { Ok(()) },
+    volume: None,
+    desktop: None,
+    browser_clip: None,
+    browser_mic: None,
+    browser_login: None,
+    browser_passkeys: None,
+    rate: None,
+    screen: "browser:fv_ffmpeg_exit",
+    title: "fv",
+    address: "https://example.com",
+    owner: "",
+    farview: true,
+    meta: None,
+    gone: None,
+    wake: None,
+  }
+  let mut closed = 0
+  let wrapped = wrap_browser_h264_fallback(
+    stop,
+    true,
+    raw_cap,
+    fn(jpeg, force) { enc.encode(w, stop, jpeg, force) },
+    fn(bps) { enc.target_rate = browser_target_rate(bps) },
+    fn() {
+      closed += 1
+      enc.close(w)
+    },
+  )
+  match (wrapped.next)(true, false) {
+    Ok(Some(f1)) => debug_assert(f1.config.contains("\"codec\":\"h264\""), "frame 1 encoded as H.264")
+    _ => {
+      enc.close(w)
+      panic("expected H.264 frame 1")
+    }
+  }
+  // Close stdin and wait for ffmpeg to exit between frames so child_try_wait observes the unexpected exit.
+  match enc.child {
+    Some(child) => {
+      proc::child_close_stdin(w, child)
+      let _ = proc::child_wait(w, child)
+    }
+    None => panic("expected live ffmpeg child after frame 1")
+  }
+  match (wrapped.next)(false, false) {
+    Ok(Some(f2)) => {
+      debug_assert(f2.config.contains("\"codec\":\"jpeg\""), "frame 2 must fall back to JPEG when ffmpeg exited unexpectedly")
+      debug_assert(closed == 1, "encoder close callback runs once on fallback")
+      debug_assert(enc.child.is_none(), "ffmpeg child cleared on unexpected exit")
+    }
+    _ => {
+      enc.close(w)
+      panic("expected JPEG fallback on frame 2 after unexpected ffmpeg exit")
+    }
+  }
+  enc.close(w)
 }

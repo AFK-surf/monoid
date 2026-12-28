@@ -190,7 +190,7 @@ fn suite_peer_handover_nonblocking(w : World) -> Unit {
         }
       }
     })
-    let mv_b = host_sessions::MoveHandle::start(w, s, data_b, plane_b, box_b)
+    let mv_b = host_sessions::MoveHandle::start(w, s, s, data_b, plane_b, box_b)
     let qb = match qb_ch.recv_timeout(4000L) { Ok(Some(q)) => q; _ => panic("expected B PeerQueue") }
     let _ = qb_slot.send(qb)
     let _ = qb_ready.send(qb)
@@ -229,7 +229,7 @@ fn suite_peer_handover_nonblocking(w : World) -> Unit {
         }
       }
     })
-    let mv_a = host_sessions::MoveHandle::start(w, s, data_a, plane_a, box_a)
+    let mv_a = host_sessions::MoveHandle::start(w, s, s, data_a, plane_a, box_a)
     let qa = match qa_ch.recv_timeout(4000L) { Ok(Some(q)) => q; _ => panic("expected A PeerQueue") }
     let _ = qa_slot.send(qa)
     let _ = qa_ready.send(qa)
@@ -254,8 +254,7 @@ fn suite_peer_handover_nonblocking(w : World) -> Unit {
     rig_assert(match base_codec::json_get(open_res, "on") { Some(Bool(true)) => true; _ => false }, "move.open returned on:true while slow forward blocked")
 
     // 3. Saturated bidirectional A <-> B forwarding: fire 6 A->B and 6 B->A forwards simultaneously
-    // (exceeding the 4-worker PeerForwardPool on BOTH stations!). Because local final delivery runs
-    // independently of the forward pool, all 12 MUST succeed with zero deadlock.
+    // (kept by `PeerForwards` on both stations). Because no thread waits for a forward, all 12 MUST succeed with zero deadlock.
     let bidir_done : Channel[Result[String, String]] = Channel::new(16)
     for i in 0..<6 {
       let idx = i

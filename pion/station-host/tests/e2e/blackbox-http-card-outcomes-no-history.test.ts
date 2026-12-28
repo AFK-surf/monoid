@@ -2,7 +2,7 @@
 // statistics (card_outcomes, read as GET /usage?history=1 `cards`/`picked` or `cardsIncomplete`) on a database from
 // before they existed. The binary opening a store whose derived tables are gone keeps new decisions from then on but
 // never says the missing history is complete, across restarts; a store at version 12 whose chats were filed away in
-// archive files (the Rust station's way, archived-before.ts) is brought back by the binary with its entries but no
+// archive files (the Rust station's way, `fileAway`) is brought back by the binary with its entries but no
 // rebuilt decisions; one whose archive holds no decision leaves the statistics available; and an answer in an archive
 // never changes an outcome already kept. What only the process sees (the install reading no entry's column, under an
 // SQLite authorizer; Node's MinuteReader) is held by the Pion unit tests the parity table names.
@@ -12,11 +12,11 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
-import { Store, newMessage } from "../../../../station/src/store/store.ts";
-import { fileAway } from "../../../../station/test/archived-before.ts";
+import { constants, zstdCompressSync } from "node:zlib";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
-import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { emptyStore, stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { TestStore } from "./test-store.ts";
 
 setupRetireHarness();
 
@@ -79,13 +79,34 @@ async function run(d: ReturnType<typeof stationData>) {
 }
 
 /// A store at version 12 with chats filed away to archive files, as the Rust station left it.
-function v12(d: ReturnType<typeof stationData>, write: (store: Store) => void) {
-  const store = Store.open(join(d.a.data, "stillfail.db"), join(d.a.data, "archive"));
+async function v12(d: ReturnType<typeof stationData>, write: (store: TestStore, db: DatabaseSync) => void) {
+  await emptyStore(d.a.data);
+  const store = new TestStore(d.a.data);
+  const db = new DatabaseSync(join(d.a.data, "stillfail.db"), { timeout: 5000 });
   try {
-    write(store);
+    write(store, db);
+    db.exec("PRAGMA user_version = 12");
   } finally {
+    db.close();
     store.close();
   }
+}
+
+/// A thread archived as stations before 2026-10-25 did it: its entries written to its archive file, a line of JSON
+/// each as serde wrote EntryRow (what is none left out, but for target and declared), zstd at level 3, and taken out of
+/// the database.
+function fileAway(d: ReturnType<typeof stationData>, db: DatabaseSync, thread: number) {
+  const entries = db.prepare("SELECT n, ts, author_kind, author, text, options, card, at FROM entries WHERE thread = ? ORDER BY n").all(thread) as
+    { n: number; ts: string; author_kind: string; author: string; text: string; options: string | null; card: string | null; at: number }[];
+  const lines = entries.map((e) => `${JSON.stringify({
+    thread, n: e.n, kind: "message", target: null, ts: e.ts, authorKind: e.author_kind, author: e.author, text: e.text, attachments: [], quotes: [], declared: null,
+    ...(e.options === null ? {} : { options: JSON.parse(e.options) }), ...(e.card === null ? {} : { card: JSON.parse(e.card) }), at: e.at,
+  })}\n`);
+  const dir = join(d.a.data, "archive", "threads");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${thread}.jsonl.zst`), zstdCompressSync(Buffer.from(lines.join("")), { params: { [constants.ZSTD_c_compressionLevel]: 3 } }));
+  db.prepare("DELETE FROM entries WHERE thread = ?").run(thread);
+  db.prepare("UPDATE threads SET archived_at = ? WHERE id = ?").run(Date.now(), thread);
 }
 
 test("blackbox: an old database keeps new decisions but never reports its missing history as complete", { skip, timeout: 120000 }, async () => {
@@ -163,12 +184,12 @@ test("blackbox: an old database keeps new decisions but never reports its missin
 test("blackbox: restoring old archived chats does not reconstruct their decision statistics", { skip, timeout: 120000 }, async () => {
   const d = stationData();
   let threads: number[] = [];
-  v12(d, (store) => {
-    threads = ["a", "b"].map((name) => store.openThread("chat", "CHAT", name, null, null).id);
+  await v12(d, (store, db) => {
+    threads = ["a", "b"].map((name) => store.openThread("CHAT", name));
     for (const thread of threads) {
-      store.insertMessage({ ...newMessage(thread, "1", "agent", "agent", "pick"), card });
-      store.insertMessage(newMessage(thread, "2", "person", "person", "yes"));
-      fileAway(store, thread);
+      store.insertMessage({ thread, ts: "1", authorKind: "agent", author: "agent", text: "pick", card });
+      store.insertMessage({ thread, ts: "2", authorKind: "person", author: "person", text: "yes" });
+      fileAway(d, db, thread);
     }
   });
   let s = await run(d);
@@ -200,11 +221,11 @@ test("blackbox: restoring old archived chats does not reconstruct their decision
 test("blackbox: an old archive without decisions leaves existing decision statistics available", { skip, timeout: 120000 }, async () => {
   const d = stationData();
   let thread = 0;
-  v12(d, (store) => {
-    thread = store.openThread("chat", "CHAT", "plain", null, null).id;
-    store.insertMessage(newMessage(thread, "1", "person", "person", "hello"));
-    store.insertMessage(newMessage(thread, "2", "agent", "agent", "hello"));
-    fileAway(store, thread);
+  await v12(d, (store, db) => {
+    thread = store.openThread("CHAT", "plain");
+    store.insertMessage({ thread, ts: "1", authorKind: "person", author: "person", text: "hello" });
+    store.insertMessage({ thread, ts: "2", authorKind: "agent", author: "agent", text: "hello" });
+    fileAway(d, db, thread);
   });
   const s = await run(d);
   try {
@@ -224,13 +245,13 @@ test("blackbox: an old archive without decisions leaves existing decision statis
 test("blackbox: an archived answer does not change an existing decision outcome", { skip, timeout: 120000 }, async () => {
   const d = stationData();
   let thread = 0;
-  v12(d, (store) => {
-    thread = store.openThread("chat", "CHAT", "plain", null, null).id;
-    store.insertMessage(newMessage(thread, "1", "agent", "agent", "question"));
-    store.insertMessage(newMessage(thread, "2", "person", "person", "yes"));
-    fileAway(store, thread);
+  await v12(d, (store, db) => {
+    thread = store.openThread("CHAT", "plain");
+    store.insertMessage({ thread, ts: "1", authorKind: "agent", author: "agent", text: "question" });
+    store.insertMessage({ thread, ts: "2", authorKind: "person", author: "person", text: "yes" });
+    fileAway(d, db, thread);
     // An earlier decision may still be in a legacy store while its answer is in the archived log.
-    store.db.prepare("INSERT INTO card_outcomes (thread, n, author, labels, answered, said) VALUES (?, 1, 'agent', '[\"yes\"]', 0, 0)").run(thread);
+    db.prepare("INSERT INTO card_outcomes (thread, n, author, labels, answered, said) VALUES (?, 1, 'agent', '[\"yes\"]', 0, 0)").run(thread);
   });
   const s = await run(d);
   try {

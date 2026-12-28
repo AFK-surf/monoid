@@ -1,0 +1,45 @@
+import "codec"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+
+///|
+test "remote sidebar lists watched screens and keeps idle devices available to connect" {
+  sf::presenters_reset()
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let check = fn(kind : String, views : Array[codec::Json], watched : Bool) {
+    let address = "ws1/st1"
+    let station = settings::obj([("station", settings::str(address)), ("online", codec::Json::True)])
+    let screen = settings::obj([
+      ("id", settings::str(if kind == "browser" { "browser:shared" } else { "android:pixel" })),
+      ("kind", settings::str(kind)),
+      ("views", codec::Json::Array(views)),
+    ])
+    let src = sfbase::made_source(topic=fn(name, _) {
+      match name {
+        "stations" => Some(codec::Json::Array([station]))
+        "screens" => Some(settings::obj([("screens", codec::Json::Array([screen]))]))
+        _ => Option::None
+      }
+    })
+    let query = signals::computed(fn(_) { "" }, same=fn(a : String, b : String) { a == b }, loc="src/sfpages/remote_mine_wbtest_test.pion@stillfail")
+    let m = RemoteMachines::new(src, fn() { "ws1" }, query)
+    let other_tab = kind == "browser" && !watched
+    if m.all() || m.others() != other_tab { panic("filter: \{kind}") }
+    if m.running().length() != (if watched { 1 } else { 0 }) { panic("sidebar: \{kind}") }
+    if remote_connect_views(m, address).is_empty() != other_tab { panic("connect: \{kind}") }
+    sfbase::remote_show_all("ws1", true)
+    if m.running().length() != 1 || remote_connect_views(m, address).length() != 1 { panic("all: \{kind}") }
+    sfbase::remote_show_all("ws1", false)
+  }
+  for kind in ["simulator", "browser"] {
+    check(kind, [settings::obj([("mine", codec::Json::True)])], true)
+    check(kind, [settings::obj([("here", codec::Json::True)])], true)
+  }
+  check("simulator", [settings::obj([("agent", codec::Json::True), ("here", codec::Json::True)])], false)
+  check("browser", [settings::obj([("agent", codec::Json::True), ("here", codec::Json::True)])], false)
+  check("simulator", [], false)
+  check("browser", [settings::obj([("name", settings::str("Sam"))])], false)
+}

@@ -1,5 +1,6 @@
 import "base_codec"
 import "station_sys"
+import "host_shim"
 
 // Wave 2 Memory multi-station sync part 2 parity tests (`station/test/memory-sync.test.ts`):
 // 1. Symlinked skill stays local (:245)
@@ -13,7 +14,8 @@ import "station_sys"
 // (Note: :418 slow memory.blobs lane isolation & :474 concurrent memory.get coalescing are N/A
 //  in Pion's single-exchange memory actor design.)
 
-test "wave2 memory-sync part2: symlink skill, empty peer, edit-vs-delete, copied-skill merge, and 3-order convergence" {
+test "wave2 memory-sync part2: symlink skill, empty peer, edit-vs-delete, copied-skill merge, and 3-order convergence" (w : World) {
+  host_shim::set_world(w)
   let a_id = mp_hex("a", 64)
   let b_id = mp_hex("b", 64)
   let c_id = mp_hex("c", 64)
@@ -103,7 +105,8 @@ test "wave2 memory-sync part2: symlink skill, empty peer, edit-vs-delete, copied
   debug_assert(results[0] == results[1] && results[1] == results[2], "all 3 orders converge to the same set of lines")
 }
 
-test "wave2 memory-sync part2: in-flight put edit, dirty re-look edit, and inbound put propagation + revert-cycle decide" {
+test "wave2 memory-sync part2: in-flight put edit, dirty re-look edit, and inbound put propagation + revert-cycle decide" (w : World) {
+  host_shim::set_world(w)
   let a_id = mp_hex("a", 64)
   let b_id = mp_hex("b", 64)
   let c_id = mp_hex("c", 64)

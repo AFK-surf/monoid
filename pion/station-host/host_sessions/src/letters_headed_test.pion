@@ -1,0 +1,40 @@
+// How a letter between chats is headed and kept (messages.ts `header`, `headedAs`, `keptOut`).
+
+let LETTERS_CLOUD : String = "{\"origin\":\"https://app.example.com\",\"station\":\"st-a\",\"workspace\":\"ws1\"}"
+
+fn letter_text(db : sql_db::Db, thread : Int) -> String {
+  match db.first("SELECT text FROM letters WHERE thread=?1 ORDER BY n DESC LIMIT 1", [base_codec::json_int(thread)]) { Ok(Some(r)) => text_column(r, "text"); _ => "" }
+}
+
+test "a letter is headed with the chat it came from and the one it went to, each linked" (w : World) {
+  station_sys::set_world(w)
+  let dir = zh_dir("letters-headed", cloud=LETTERS_CLOUD)
+  let db = letter_store()
+  debug_assert(db.run("UPDATE threads SET title='发版' WHERE id=1", []).is_ok() && db.run("UPDATE threads SET title='评审' WHERE id=2", []).is_ok(), "titles")
+  debug_assert(letter_here(db, "a", "b", "see the report", 10L, base_codec::json_null(), home_ws="ws1", data=dir).is_ok(), "sent")
+  let came = letter_text(db, 2)
+  debug_assert(came.starts_with("来自 [发版](https://app.example.com/o/ws1/st-a/a)：\n\n") && came.ends_with("see the report"), came)
+  let went = letter_text(db, 1)
+  debug_assert(went.starts_with("发给 [评审](https://app.example.com/o/ws1/st-a/b)：\n\n") && went.ends_with("see the report"), went)
+}
+
+test "a letter to another workspace names its sender's chat only by what is shared there" {
+  let db = letter_store()
+  match headed_as(db, "a", "秘密计划", "ws1", "ws1", 10L) { Ok(t) => debug_assert(t == "秘密计划", "its own workspace"); Err(e) => panic(e.message) }
+  match headed_as(db, "a", "秘密计划", "ws1", "ws2", 10L) { Ok(t) => debug_assert(t == "a", "another: its key alone"); Err(e) => panic(e.message) }
+  debug_assert(db.run("UPDATE threads SET title='对外' WHERE id=1", []).is_ok(), "title")
+  debug_assert(db.run("INSERT INTO chat_shares(session,shared,write,by,at,thread) VALUES('a','[{\"workspace\":\"ws2\"}]',1,'u',1,1)", []).is_ok(), "shared")
+  match headed_as(db, "a", "秘密计划", "ws1", "ws2", 10L) { Ok(t) => debug_assert(t != "秘密计划", t); Err(e) => panic(e.message) }
+  match headed_as(db, "a", "秘密计划", "ws1", "ws3", 10L) { Ok(t) => debug_assert(t == "a", "not one it is shared with"); Err(e) => panic(e.message) }
+}
+
+test "a letter to a chat of another station is kept in its sender's own chat" (w : World) {
+  station_sys::set_world(w)
+  let dir = zh_dir("letters-out", cloud=LETTERS_CLOUD)
+  let db = letter_store()
+  let sent = parsed_json("{\"session\":\"a\",\"text\":\"over there\",\"title\":\"远处\",\"link\":\"https://app.example.com/o/ws1/st-b/z\"}")
+  match keep_letter_out(db, letter_heads(dir), sent, 10L) { Ok(told) => debug_assert(told.length() > 0, "its page is told"); Err(e) => panic(e.message) }
+  let kept = letter_text(db, 1)
+  debug_assert(kept == "发给 [远处](https://app.example.com/o/ws1/st-b/z)：\n\nover there", kept)
+  debug_assert(db.first("SELECT 1 FROM letter_deliveries WHERE thread=1", []) is Ok(None), "delivered to no one here")
+}

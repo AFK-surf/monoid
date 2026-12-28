@@ -1,0 +1,302 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "sf"
+import "sfapp"
+import "sfapptest"
+import "sfbase"
+import "sffixture"
+import "ui"
+import "utf16"
+import "view"
+
+// Phone reader (`sf::reader_node`), phone player (`sf::player_node`), and chat attachment context menus
+// offer native system sharing where supported (iOS/Android for reader/player, non-Windows/Linux for chat menus).
+
+fn share_call_count(calls : Array[(String, codec::Json)]) -> Int {
+  let mut n = 0
+  for c in calls {
+    if c.0 == "download.start" && settings::text(Some(c.1), "purpose") == "share" {
+      n += 1
+    }
+  }
+  n
+}
+
+fn watch_calls(calls : Array[(String, codec::Json)]) -> (sfbase::Source) -> sfbase::Source {
+  fn(base : sfbase::Source) -> sfbase::Source {
+    sfbase::Source::{
+      ..base,
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        (base.call)(name, params, done)
+      },
+    }
+  }
+}
+
+///|
+test "iOS DriveRead phone reader bar renders Share button and starts a share download" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = sfapptest::screen_in(
+    "reader-bars",
+    ("phone", 390.0, 844.0, 1, ""),
+    "zh",
+    source=Some(watch_calls(calls)),
+    loc="src/sfapp_pages_test/reader_chat_share_test.pion:39:11-39:70@stillfail",
+  )
+  t.run_for(sf::reader_place_ms)
+  if t.corner_faults() != [] {
+    panic("unexpected corner_faults in DriveRead: " + t.corner_faults().join("; "))
+  }
+  let share_btn = t.get(.Button, label="分享")
+  let dl_btn = t.get(.Button, label="下载")
+  if !(share_btn.rect.0 < dl_btn.rect.0) {
+    panic("Share button must appear before Download in reader top bar")
+  }
+  sfapptest::pressed(t, .Button, "分享")
+  t.run_for(ui::move_most_ms)
+  if share_call_count(calls) != 1 {
+    panic("expected 1 download.start with purpose=share from DriveRead, got \{share_call_count(calls)}")
+  }
+}
+
+///|
+test "iOS chat .txt opened in reader renders Share button and shares via system sheet" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let sample = utf16::encode_utf8("第一章 样例报告\n\n这是用于验证聊天 TXT 阅读器分享按钮的合成正文。\n")
+  let src = sfbase::Source::{
+    ..base,
+    read_going: fn(name, params, on_value, done) {
+      if name == "station.file" && settings::text(Some(params), "name") == "report.txt" {
+        let head = codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("text/plain"))]))
+        done(Ok((head, sample)))
+      } else {
+        (base.read_going)(name, params, on_value, done)
+      }
+    },
+  }
+  let t = ui::Tester::new(
+    fn(c) { sfapp::view(c, src) },
+    tree=sfapp::app_tree(src),
+    w=390.0,
+    h=844.0,
+    platform=1,
+    loc="src/sfapp_pages_test/reader_chat_share_test.pion:76:11-76:70@stillfail",
+  )
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.draw()
+  sfbase::open_preview(
+    "ws1/st1",
+    "s-c1",
+    sfbase::Attachment::{
+      ..sfbase::attachment_of(sffixture::file("report.txt", 0, 0, sample.length())),
+      name: "report.txt",
+      path: "report.txt",
+    },
+  )
+  t.run_for(sf::reader_place_ms + ui::move_most_ms)
+  // Tap body to show the phone reader chrome bars
+  if t.all(.Button, label="分享").length() == 0 {
+    t.tap(195.0, 420.0)
+    t.run_for(sf::reader_bars_ms + ui::move_most_ms)
+  }
+  let share_btn = t.get(.Button, label="分享")
+  let dl_btn = t.get(.Button, label="下载")
+  if !(share_btn.rect.0 < dl_btn.rect.0) {
+    panic("Share button must appear before Download in chat .txt reader top bar")
+  }
+  if t.corner_faults() != [] {
+    panic("unexpected corner_faults in chat .txt reader: " + t.corner_faults().join("; "))
+  }
+  sfapptest::pressed(t, .Button, "分享")
+  t.run_for(ui::move_most_ms)
+  if t.shared_out().is_empty() {
+    panic("expected chat .txt reader Share button to invoke ui::share")
+  }
+}
+
+///|
+test "iOS DrivePlay phone player bar renders Share button and starts a share download" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = sfapptest::screen_in(
+    "player-video",
+    ("phone", 390.0, 844.0, 1, ""),
+    "zh",
+    source=Some(watch_calls(calls)),
+    loc="src/sfapp_pages_test/reader_chat_share_test.pion:116:11-116:70@stillfail",
+  )
+  if t.corner_faults() != [] {
+    panic("unexpected corner_faults in DrivePlay: " + t.corner_faults().join("; "))
+  }
+  let share_btn = t.get(.Button, label="分享")
+  let dl_btn = t.get(.Button, label="下载")
+  if !(share_btn.rect.0 < dl_btn.rect.0) {
+    panic("Share button must appear before Download in player top bar")
+  }
+  sfapptest::pressed(t, .Button, "分享")
+  t.run_for(ui::move_most_ms)
+  if share_call_count(calls) != 1 {
+    panic("expected 1 download.start with purpose=share from DrivePlay, got \{share_call_count(calls)}")
+  }
+}
+
+///|
+test "chat inline file link menu offers Share on iOS and omits it on Windows and Linux" {
+  let ios_calls : Array[(String, codec::Json)] = []
+  let t = sfapptest::screen_in(
+    "chat-file-links",
+    ("phone", 390.0, 844.0, 1, ""),
+    "zh",
+    source=Some(watch_calls(ios_calls)),
+    loc="src/sfapp_pages_test/reader_chat_share_test.pion:140:11-140:70@stillfail",
+  )
+  match t.rect_of("界面草图") {
+    Some((fx, fy, fw, fh)) => {
+      t.press_at(fx + fw / 2.0, fy + fh / 2.0)
+      t.run_for(ui::long_press_ms)
+      t.release(fx + fw / 2.0, fy + fh / 2.0)
+      t.run_for(ui::move_most_ms)
+      let _ = t.get(.Button, label="分享")
+      sfapptest::pressed(t, .Button, "分享")
+      t.run_for(ui::move_most_ms)
+      if share_call_count(ios_calls) != 1 {
+        panic("expected 1 download.start with purpose=share from chat file link menu, got \{share_call_count(ios_calls)}")
+      }
+    }
+    None => panic("expected inline file link 界面草图 on screen")
+  }
+  for plat in [3, 5] {
+    let desk_calls : Array[(String, codec::Json)] = []
+    let dt = sfapptest::screen_in(
+      "chat-file-links",
+      ("desk", 1280.0, 800.0, plat, ""),
+      "zh",
+      source=Some(watch_calls(desk_calls)),
+      loc="src/sfapp_pages_test/reader_chat_share_test.pion:163:11-163:70@stillfail",
+    )
+    let runs = dt.run_rects("界面草图")
+    if runs.length() == 0 {
+      panic("expected inline file link 界面草图 on platform \{plat}")
+    }
+    let (fx, fy, fw, fh) = runs[0]
+    dt.right_click(fx + fw / 2.0, fy + fh / 2.0)
+    dt.run_for(ui::move_most_ms)
+    if dt.find("下载") is None {
+      panic("expected Download in chat file link menu on platform \{plat}")
+    }
+    if dt.find("分享") is Some(_) {
+      panic("Share must be omitted on platform \{plat} where native file sharing is unavailable")
+    }
+  }
+}
+
+///|
+test "chat attachment card menu offers Share on iOS and starts a share download" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = sfapptest::screen_in(
+    "chat",
+    ("phone", 390.0, 844.0, 1, ""),
+    "zh",
+    source=Some(watch_calls(calls)),
+    loc="src/sfapp_pages_test/reader_chat_share_test.pion:191:11-191:70@stillfail",
+  )
+  // Scroll up to message 5 which carries `build.log` attachment card
+  sfapptest::scroll_to_words(t, "build.log")
+  match t.rect_of("build.log") {
+    Some((fx, fy, fw, fh)) => {
+      t.press_at(fx + fw / 2.0, fy + fh / 2.0)
+      t.run_for(ui::long_press_ms)
+      t.release(fx + fw / 2.0, fy + fh / 2.0)
+      t.run_for(ui::move_most_ms)
+      let _ = t.get(.Button, label="分享")
+      sfapptest::pressed(t, .Button, "分享")
+      t.run_for(ui::move_most_ms)
+      if share_call_count(calls) != 1 {
+        panic("expected 1 download.start with purpose=share from chat attachment card menu, got \{share_call_count(calls)}")
+      }
+    }
+    None => panic("expected build.log attachment card on screen")
+  }
+}
+
+///|
+test "iOS native overlay bar emits Share for chat video and starts a share download when triggered" {
+  let calls : Array[(String, codec::Json)] = []
+  sfapp::new_run()
+  let src = (watch_calls(calls))(sffixture::fixture("chat-preview-video"))
+  let t = ui::Tester::new(
+    fn(c) { sfapp::view(c, src) },
+    tree=sfapp::app_tree(src),
+    w=951.0,
+    h=669.0,
+    platform=1,
+    nav_able=true,
+    loc="src/sfapp_pages_test/reader_chat_share_test.pion:218:11-218:70@stillfail",
+  )
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
+  t.run_for(ui::move_most_ms)
+  let said = t.nav_said()
+  if !said.contains("over/share") {
+    panic("expected native overlay bar to emit Share action for chat video, got: " + said)
+  }
+  let nav_id = if said.contains("\"act/over/share\"") { "act/over/share" } else { "over/share" }
+  t.post(hostapi::system_channel, "{\"nav\":\"\{nav_id}\"}")
+  t.run_for(ui::move_most_ms)
+  if share_call_count(calls) != 1 {
+    panic("expected 1 download.start with purpose=share from native media overlay bar, got \{share_call_count(calls)}")
+  }
+}
+
+///|
+test "narrow 360px phone chat .md reader with Source + Share + Find + Download keeps title readable without squeeze faults" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let sample = utf16::encode_utf8("# 发布清单\n\n## 第一节\n\n正文内容。\n\n## 第二节\n\n更多内容。\n")
+  let src = sfbase::Source::{
+    ..base,
+    read_going: fn(name, params, on_value, done) {
+      if name == "station.file" && settings::text(Some(params), "name") == "notes.md" {
+        let head = codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("text/markdown"))]))
+        done(Ok((head, sample)))
+      } else {
+        (base.read_going)(name, params, on_value, done)
+      }
+    },
+  }
+  let t = ui::Tester::new(
+    fn(c) { sfapp::view(c, src) },
+    tree=sfapp::app_tree(src),
+    w=360.0,
+    h=740.0,
+    platform=2,
+    loc="src/sfapp_pages_test/reader_chat_share_test.pion:244:11-244:70@stillfail",
+  )
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.draw()
+  sfbase::open_preview(
+    "ws1/st1",
+    "s-c1",
+    sfbase::Attachment::{
+      ..sfbase::attachment_of(sffixture::file("notes.md", 0, 0, sample.length())),
+      name: "notes.md",
+      path: "notes.md",
+    },
+  )
+  t.run_for(sf::reader_place_ms + ui::move_most_ms)
+  if t.all(.Button, label="分享").length() == 0 {
+    t.tap(180.0, 370.0)
+    t.run_for(sf::reader_bars_ms + ui::move_most_ms)
+  }
+  let _ = t.get(.Button, label="源码")
+  let _ = t.get(.Button, label="分享")
+  let _ = t.get(.Button, label="下载")
+  if t.squeeze_faults() != [] {
+    panic("unexpected squeeze_faults on 360px .md reader with 4-key pill: " + t.squeeze_faults().join("; "))
+  }
+  if t.corner_faults() != [] {
+    panic("unexpected corner_faults on 360px .md reader: " + t.corner_faults().join("; "))
+  }
+}

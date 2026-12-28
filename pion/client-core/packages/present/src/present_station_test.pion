@@ -4,7 +4,19 @@
 // whole, fuzzed, in all five languages).
 
 import "base_codec"
+import "core_bus"
+import "json"
 import "protocol"
+
+fn pst_att_json(att : core_bus::TypedAttention) -> base_codec::Json {
+  pst_parse(core_bus::strip_null_fields(json::to_string(att)))
+}
+
+fn pst_atts_json(atts : core_bus::Rows[core_bus::TypedAttention]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for a in atts.items { out.push(pst_att_json(a)) }
+  base_codec::json_arr(out)
+}
 
 fn pst_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -47,9 +59,8 @@ fn output_fixture(spec : protocol::KeyedSpec) -> base_codec::Json {
 test "every keyed topic can reword a source without writing to its original items" {
   let clock = PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "en", origin: "" }
   let later = PresentClock::{ ..clock, now: clock.now + 60000L }
-  for name in ["chats", "chatSearch", "search", "chat", "archive", "chatRows", "archivedRows",
-    "threads", "sessions", "jobs", "history", "chatOutline", "changelog", "vaults", "vaultItems",
-    "driveTransfers", "downloads", "jobLog", "stations", "newChat"] {
+  for name in ["chats", "chatSearch", "search", "chat", "sessions", "jobs", "history", "chatOutline", "vaults",
+    "driveTransfers", "jobLog", "stations", "newChat"] {
     let spec = match protocol::spec_for_topic(name) { Some(s) => s; None => panic("missing keyed topic " + name) }
     let raw = output_fixture(spec)
     let before = base_codec::json_stringify(raw)
@@ -97,7 +108,7 @@ test "present_profile: #9773's sign-in, its kind of account, its check and troub
   )
   pst_has(
     p("{\"id\":\"c\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"},\"quota\":{\"state\":\"blocked\"}}"),
-    "{\"group\":\"colab\",\"signInProvider\":\"Google Colab\",\"signInKind\":\"colab\",\"kindText\":\"Google Colab\",\"checkText\":\"Refused\",\"checkTone\":\"red\",\"checkLine\":\"Not checked yet\",\"usesText\":\"Google Colab GPU compute\",\"providerName\":\"Google Colab\",\"providerMark\":\"colab\",\"trouble\":{\"title\":\"Provider refused this account\",\"detail\":\"The provider gave no reason\",\"next\":\"Resolve it with the provider as the reason above says (lift a suspension, verify the account, …), then recheck quota\",\"action\":\"quota\",\"label\":\"Recheck quota\"}}",
+    "{\"group\":\"colab\",\"signInProvider\":\"Google Colab\",\"signInKind\":\"colab\",\"kindText\":\"Google Colab\",\"checkText\":\"Disabled by provider\",\"checkTone\":\"red\",\"checkLine\":\"Not checked yet\",\"usesText\":\"Google Colab GPU compute\",\"providerName\":\"Google Colab\",\"providerMark\":\"colab\",\"trouble\":{\"title\":\"Provider refused this account\",\"detail\":\"The provider gave no reason\",\"next\":\"Resolve it with the provider as the reason above says (lift a suspension, verify the account, …), then recheck quota\",\"action\":\"quota\",\"label\":\"Recheck quota\"}}",
     "Colab blocked",
   )
   pst_has(
@@ -117,9 +128,34 @@ test "present_profile: #9773's sign-in, its kind of account, its check and troub
   )
   pst_has(
     p("{\"id\":\"x\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"quota\":{\"state\":\"unavailable\",\"detail\":\"codex {\\\"status\\\":401}\"},\"enabled\":false}"),
-    "{\"group\":\"chatgpt\",\"signInKind\":\"chatgpt\",\"checkText\":\"Disabled\",\"checkTone\":\"neutral\",\"checkLine\":\"\",\"trouble\":null}",
+    "{\"group\":\"chatgpt\",\"signInKind\":\"chatgpt\",\"checkText\":\"Manually disabled\",\"checkTone\":\"neutral\",\"checkLine\":\"\",\"trouble\":null}",
     "disabled: no trouble",
   )
+}
+
+test "present_profile: a provider not reached names the station's proxy setting, to who may set it" {
+  let raw = fn(quota : String, share : String) -> base_codec::Json {
+    pst_parse("{\"id\":\"a\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"}," + share + "\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"the station's words\"" + quota + "}}")
+  }
+  let trouble = fn(p : base_codec::Json, lang : String, may_set : Bool) -> base_codec::Json { cj_at(present_profile(p, lang, may_set~), "trouble") }
+  let lost = raw(",\"unreachable\":true", "")
+  for x in [
+    ("zh", "额度查询失败", "连不上服务商。要走代理的话，在这台 station 的设置里填「Agent 环境变量」。"),
+    ("zh-TW", "額度查詢失敗", "連不上服務商。要走代理的話，在這台 station 的設定裡填「Agent 環境變數」。"),
+    ("en", "Quota check failed", "Couldn't reach the provider. To go through a proxy, set it in this station's settings under “Agent environment variables”."),
+  ] {
+    let t = trouble(lost, x.0, true)
+    pst_must(cj_string(t, "title") == Some(x.1) && cj_string(t, "detail") == Some(x.2), x.0 + ": " + base_codec::json_stringify(t))
+    pst_must(cj_string(t, "next") == Some("") && cj_string(t, "action") == Some("quota"), "nothing said twice, the check again offered")
+  }
+  // As before: who may not set it, one answered with an error, one its host asked for, a station from before.
+  let as_before = fn(p : base_codec::Json, may_set : Bool, what : String) -> Unit {
+    let t = trouble(p, "en", may_set)
+    pst_must(cj_string(t, "detail") == Some("the station's words") && cj_string(t, "next") != Some(""), what + ": " + base_codec::json_stringify(t))
+  }
+  as_before(lost, false, "a member")
+  as_before(raw("", ""), true, "answered, or an older station")
+  as_before(raw(",\"unreachable\":true", "\"share\":{\"role\":\"user\"},"), true, "lent")
 }
 
 test "present_connect: a connect's state and how it runs, in words" {
@@ -201,7 +237,7 @@ fn pst_info(online : Bool) -> StationInfo {
 }
 
 fn pst_page(overview : Option[base_codec::Json], online : Bool, block : base_codec::Json) -> base_codec::Json {
-  station_page_view(
+  let sv = station_page_view(
     StationPageIn::{
       ws: "ws",
       station: pst_info(online),
@@ -213,18 +249,20 @@ fn pst_page(overview : Option[base_codec::Json], online : Bool, block : base_cod
       legacy_lock_wait: false,
       link_retrying: false,
       link_old: None,
-      link_cause: None,
+      link_cause: None, link_late: 0,
       safe_mode_block: block,
       mine: false,
       in_beta: false,
       home: None,
-      host: base_codec::Json::Null,
+      host: None,
       host_unreadable: false,
       way: base_codec::Json::Null,
       silent: fn(_u : Bool) -> Bool { false },
     },
     pst_clock(),
   )
+  let (_, text) = core_bus::view_text(core_bus::TypedView::Station(sv))
+  pst_parse(text)
 }
 
 test "station_page: no host reading asked here: no host, no way, never silent; an overview not read: connecting; one not readable: incompatible" {
@@ -282,28 +320,62 @@ fn pst_agent_overview(check : String) -> base_codec::Json {
 
 test "chat_agent_overview_parts: an agent on a profile that does not run its runtime runs on that profile still; its sign-in, quota and disk worth a look" {
   let session = pst_parse("{\"key\":\"k\",\"runtime\":\"codex\",\"profile\":\"p\",\"connect\":\"ember\",\"model\":\"gpt-6-astra\",\"process\":\"cold\",\"pending\":0}")
-  let parts = base_codec::json_obj(chat_agent_overview_parts(pst_agent_overview("{\"state\":\"login\",\"plan\":\"max_20x\"}"), session, None, pst_clock()))
+  let parts_res = chat_agent_overview_parts(pst_agent_overview("{\"state\":\"login\",\"plan\":\"max_20x\"}"), session, None, pst_clock())
+  let att = pst_atts_json(parts_res.attention)
   pst_must(
     cj_eq(
-      cj_at(parts, "attention"),
+      att,
       pst_parse(
         "[{\"kind\":\"account\",\"text\":\"“Lin's Max” needs sign-in\"},{\"kind\":\"quota\",\"text\":\"5 hours: 8% left\",\"more\":\"Refills in 1 hr\",\"quota\":{\"left\":8,\"mark\":\"5H\",\"level\":\"red\",\"until\":1795445600000}},{\"kind\":\"disk\",\"text\":\"5 GB disk free\"}]",
       ),
     ),
-    "attention: " + base_codec::json_stringify(cj_at(parts, "attention")),
+    "attention: " + base_codec::json_stringify(att),
   )
-  pst_has(cj_at(parts, "account"), "{\"id\":\"p\",\"name\":\"Lin's Max\",\"current\":true,\"kind\":\"subscription\",\"mark\":\"anthropic\",\"runtime\":\"claude\",\"planText\":null}", "its account, as its profile says it")
-  pst_must(cj_none(cj_at(parts, "connect")), "no such connect")
+  let acct = match parts_res.account { Some(a) => pst_parse(core_bus::strip_null_fields(json::to_string(a))); None => panic("missing fallback account") }
+  pst_has(acct, "{\"id\":\"p\",\"name\":\"Lin's Max\",\"current\":true,\"kind\":\"subscription\",\"mark\":\"anthropic\",\"runtime\":\"claude\",\"planText\":null}", "its account, as its profile says it")
+  pst_must(parts_res.connect is None, "no such connect")
+  pst_must(match parts_res.account { Some(a) => a.efforts is None && a.spent is None && a.quota_line is None; None => false }, "fallback account leaves runnable-only fields unset")
   // its check passed: its tier said
-  let ok = base_codec::json_obj(chat_agent_overview_parts(pst_agent_overview("{\"state\":\"ok\",\"plan\":\"max_20x\"}"), session, None, pst_clock()))
-  pst_has(cj_at(ok, "account"), "{\"id\":\"p\",\"planText\":\"Max 20x\"}", "its tier")
-  pst_must(cj_arr(ok, "attention").length() == 2, "no sign-in asked: " + base_codec::json_stringify(cj_at(ok, "attention")))
+  let ok_res = chat_agent_overview_parts(pst_agent_overview("{\"state\":\"ok\",\"plan\":\"max_20x\"}"), session, None, pst_clock())
+  let ok_acct = match ok_res.account { Some(a) => pst_parse(core_bus::strip_null_fields(json::to_string(a))); None => panic("missing ok fallback account") }
+  pst_has(ok_acct, "{\"id\":\"p\",\"planText\":\"Max 20x\"}", "its tier")
+  pst_must(ok_res.attention.items.length() == 2, "no sign-in asked: " + base_codec::json_stringify(pst_atts_json(ok_res.attention)))
+  // runnable_on path: spent, efforts, quota_line, mark, plan_text and quota all preserved directly without tv_decode
+  let run_ov = pst_parse(
+    "{\"viewer\":{\"via\":\"m\"},\"connects\":[{\"id\":\"ember\",\"name\":\"Ember\",\"state\":\"connected\"}],\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"profiles\":[{\"id\":\"p\",\"name\":\"Lin's Max\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-4-6\"],\"providerMark\":\"anthropic\",\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"check\":{\"state\":\"ok\",\"plan\":\"max_20x\",\"modelEfforts\":{\"claude\":{\"claude-opus-4-6\":[\"low\",\"high\"]}}},\"quota\":{\"state\":\"ok\",\"checkedAt\":1,\"plan\":\"max_20x\",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":100,\"resetsAt\":1795445600000}]}}]}",
+  )
+  let run_s = pst_parse("{\"key\":\"k\",\"runtime\":\"claude\",\"profile\":\"p\",\"connect\":\"ember\",\"model\":\"claude-opus-4-6\",\"process\":\"cold\",\"pending\":0}")
+  let run_parts = chat_agent_overview_parts(run_ov, run_s, None, pst_clock())
+  pst_must(run_parts.connect == Some(core_bus::TypedAgentConnect::{ name: "Ember" }), "connect typed directly")
+  pst_must(match run_parts.profile { Some(p) => p.name == "Lin's Max" && p.quota is Some(_); None => false }, "profile typed directly")
+  match run_parts.account {
+    Some(a) => {
+      pst_must(a.id == "p" && a.current && a.kind == Some("subscription") && a.runtime == Some("claude") && a.mark == Some("anthropic") && a.plan_text == Some("Max 20x"), "runnable account scalars")
+      pst_must(a.efforts == Some(core_bus::Rows::of(["low", "high"])), "runnable efforts")
+      pst_must(match a.spent { Some(sp) => sp.until == Some(1795445600000.0) && sp.back is Some(_) && sp.text.length() > 0; None => false }, "runnable spent")
+      pst_must(match a.quota_line { Some(ql) => ql.level == Some("red") && ql.text.length() > 0; None => false }, "runnable quota_line")
+      pst_must(match a.quota { Some(q) => q.state == "ok" && q.checked_at == 1L && q.plan == Some("max_20x") && q.windows.items.length() == 1 && q.windows.items[0].left == 0L && q.windows.items[0].mark == "5H" && q.windows.items[0].level == "red"; None => false }, "runnable quota fields")
+      pst_must(match run_parts.profile { Some(p) => p.quota == a.quota; None => false }, "profile and runnable quota match")
+    }
+    None => panic("missing runnable account")
+  }
+  // invalid AccessKind, unknown RuntimeKind, and quota missing checkedAt drop cleanly without losing valid sibling fields (fallback + runnable paths)
+  let bad_ov = pst_parse(
+    "{\"viewer\":{\"via\":\"m\"},\"connects\":[],\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"profiles\":[{\"id\":\"p\",\"name\":\"Custom\",\"runtime\":\"nova\",\"runtimes\":[\"nova\"],\"models\":[\"nova-1\"],\"access\":{\"kind\":\"bogus\",\"key\":\"\"},\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":50}]}}]}",
+  )
+  let bad_s = pst_parse("{\"key\":\"k\",\"runtime\":\"codex\",\"profile\":\"p\",\"model\":\"gpt-6-astra\",\"process\":\"cold\",\"pending\":0}")
+  let bad_parts = chat_agent_overview_parts(bad_ov, bad_s, None, pst_clock())
+  pst_must(match bad_parts.profile { Some(p) => p.name == "Custom" && p.quota is None; None => false }, "quota missing checkedAt dropped while keeping profile.name")
+  pst_must(match bad_parts.account { Some(a) => a.id == "p" && a.name == "Custom" && a.kind is None && a.runtime is None && a.quota is None; None => false }, "fallback: invalid kind/runtime/quota dropped on account")
+  let bad_run_s = pst_parse("{\"key\":\"k\",\"runtime\":\"nova\",\"profile\":\"p\",\"model\":\"nova-1\",\"process\":\"cold\",\"pending\":0}")
+  let bad_run_parts = chat_agent_overview_parts(bad_ov, bad_run_s, None, pst_clock())
+  pst_must(match bad_run_parts.account { Some(a) => a.id == "p" && a.name == "Custom" && a.current && a.kind is None && a.runtime is None && a.quota is None && a.efforts is Some(_); None => false }, "runnable: unknown runtime and invalid kind/quota dropped without losing account")
 }
 
 test "agent_attention: a disk worth a look by its share free as much as by its bytes free" {
   let session = pst_parse("{\"key\":\"k\",\"runtime\":\"claude\"}")
   let of = fn(free : String, total : String) -> Int {
-    agent_attention(pst_parse("{\"disk\":{\"freeBytes\":" + free + ",\"totalBytes\":" + total + "}}"), session, pst_clock()).length()
+    agent_attention(pst_parse("{\"disk\":{\"freeBytes\":" + free + ",\"totalBytes\":" + total + "}}"), session, pst_clock()).items.length()
   }
   pst_must(of("42949672960", "1073741824000") == 1, "4% free of a large disk")
   pst_must(of("21474836480", "107374182400") == 0, "20% free, 20 GB")
@@ -334,6 +406,10 @@ test "station_page: a station too old offers its one-click update only while it 
     ),
   )
   pst_must(cj_true(cj_at(pst_page(updatable, true, block), "safeModeBlock"), "canUpdate"), "up, offered")
+  let ov = updatable.unwrap_or(base_codec::json_null())
+  let held = cj_with(cj_arr(ov, "updates")[0], "overridden", base_codec::json_bool(true))
+  let local = Some(cj_with(ov, "updates", base_codec::json_arr([held])))
+  pst_must(!cj_true(cj_at(pst_page(local, true, block), "safeModeBlock"), "canUpdate"), "no restore from safe mode")
   pst_must(!cj_true(cj_at(pst_page(None, true, block), "safeModeBlock"), "canUpdate"), "no overview read")
   pst_must(
     !cj_true(cj_at(pst_page(Some(pst_parse("{\"updates\":[{\"id\":\"station\",\"updatable\":true}]}")), true, block), "safeModeBlock"), "canUpdate"),
@@ -344,14 +420,16 @@ test "station_page: a station too old offers its one-click update only while it 
   pst_must(!cj_true(cj_at(pst_page(updatable, true, pst_parse("{\"reason\":\"unprotected\",\"canManage\":true,\"canUpdate\":true}")), "safeModeBlock"), "canUpdate"), "not too old")
 }
 
-test "station_part: a part's times put in words again as its topic goes out, as decorate does (a Traditional Chinese window then marked by its name)" {
+test "station_part: a part's times put in words once, with its overview (a window marked by its length in every language)" {
   let o = pst_parse(
     "{\"viewer\":{\"via\":\"mesh\"},\"connects\":[],\"profiles\":[{\"id\":\"p-max\",\"name\":\"Lin's Max\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"env\":[],\"usedBy\":[],\"loginCommand\":\"claude /login\",\"models\":[\"claude-opus-5-5\"],\"check\":{\"state\":\"ok\",\"plan\":\"max_20x\",\"detail\":\"\",\"checkedAt\":1},\"quota\":{\"state\":\"ok\",\"checkedAt\":1,\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":10}]}}],\"processes\":[],\"counts\":{\"sessions\":3,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[]}",
   )
   let window = fn(lang : String) -> base_codec::Json {
     cj_arr(cj_at(cj_arr_of(station_part(Some(o), "ws/st", "profiles", pst_clock(lang=lang)))[0], "quota"), "windows")[0]
   }
-  pst_has(window("zh-TW"), "{\"label\":\"5 小時\",\"mark\":\"5 小時\"}", "zh-TW, its mark its name the second time")
+  pst_has(window("zh-TW"), "{\"label\":\"5 小時\",\"mark\":\"5H\"}", "zh-TW")
+  pst_has(window("ja"), "{\"mark\":\"5H\"}", "ja")
+  pst_has(window("ko"), "{\"mark\":\"5H\"}", "ko")
   pst_has(window("zh"), "{\"label\":\"5 小时\",\"mark\":\"5H\"}", "zh")
   pst_has(window("en"), "{\"label\":\"5 hours\",\"mark\":\"5H\"}", "en")
 }
@@ -361,11 +439,10 @@ test "station_part decorates archiving from the narrow settings projection" {
     #|{"archiving":{"days":7,"slackDays":14,"reviewed":true,"canEdit":true},"automaticDecisions":{"canEdit":true,"canReview":true,"settings":{"completion":{"enabled":true,"model":"model-a"}},"models":[{"id":"model-a","name":"Example model","profiles":[]}],"recent":[]}}
   )
   let value = station_part(Some(settings), "ws/st", "archiving", pst_clock(lang="en"), settings_only=true)
-  pst_must(cj_num(value, "days") == Some(7.0) && cj_string(value, "mode") == Some("reviewed"), "the settings row supplies an archiving policy")
-  pst_must(cj_arr(value, "modes").length() == 3 && cj_true(value, "canEdit"), "the projected policy offers all modes and preserves editability")
-  let decisions = station_part(Some(settings), "ws/st", "automaticDecisions", pst_clock(lang="en"), settings_only=true)
-  pst_must(cj_true(cj_at(cj_at(decisions, "settings"), "completion"), "enabled"), "the settings row supplies the completion rule")
-  pst_must(cj_arr(decisions, "models").length() == 1, "the decision model remains available")
+  // (a station from before still says `reviewed` and its archive review: read as idle, the review gone)
+  pst_must(cj_num(value, "days") == Some(7.0) && cj_string(value, "mode") == Some("idle"), "the settings row supplies an archiving policy")
+  pst_must(cj_arr(value, "modes").length() == 2 && cj_true(value, "canEdit"), "the projected policy offers both modes and preserves editability")
+  pst_must(cj_get(value, "reviewed") is None, "the review's mark is not said on")
 }
 
 test "wire conformance keeps a valid chat after dropping a malformed optional field and its malformed sibling" {
@@ -428,7 +505,7 @@ test "B6e views: beta switch requires a station release channel and the account 
 
 test "B6e views: a healthy account, quota and disk have no attention marks" {
   let overview = pst_parse("{\"profiles\":[{\"id\":\"a\",\"name\":\"A\",\"check\":{\"state\":\"ok\",\"detail\":\"Ready\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":10,\"resetsAt\":1795445600000},{\"label\":\"Week\",\"usedPercent\":50,\"resetsAt\":1795445600000}]}}],\"disk\":{\"freeBytes\":500000000000,\"totalBytes\":1000000000000}}")
-  pst_must(agent_attention(overview, pst_parse("{\"profile\":\"a\"}"), pst_clock()).length() == 0, "a healthy runtime has no account, quota or disk warning")
+  pst_must(agent_attention(overview, pst_parse("{\"profile\":\"a\"}"), pst_clock()).items.length() == 0, "a healthy runtime has no account, quota or disk warning")
 }
 
 test "account choices and attention use the same names for old profiles" {
@@ -439,9 +516,26 @@ test "account choices and attention use the same names for old profiles" {
   pst_has(profiles[0], "{\"id\":\"p-label\",\"name\":\"Named via label\",\"runtime\":null,\"kind\":null}", "label fallback")
   pst_has(profiles[1], "{\"id\":\"p-null\",\"name\":\"p-null\",\"runtime\":null,\"kind\":null}", "id fallback")
   let clock = PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
-  let attention = agent_attention(overview, session, clock)
+  let attention = agent_attention(overview, session, clock).items
   pst_must(attention.length() == 1, "one profile needs attention")
-  pst_has(attention[0], "{\"kind\":\"account\",\"text\":\"「Named via label」需要重新登录\"}", "the warning uses the same label")
+  pst_has(pst_att_json(attention[0]), "{\"kind\":\"account\",\"text\":\"「Named via label」需要重新登录\"}", "the warning uses the same label")
+}
+
+test "agent_attention reports failed profile checks with their detail instead of key refused" {
+  let detail = "登录该账号的 station account-pool-1 无响应，暂时无法使用"
+  let overview = pst_parse("{\"profiles\":[{\"id\":\"p-off\",\"name\":\"lin@example.com\",\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"failed\",\"detail\":\"" + detail + "\"}},{\"id\":\"p-bare\",\"name\":\"bare@example.com\",\"check\":{\"state\":\"failed\",\"detail\":\"   \"}}]}")
+  let zh = PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  let en = PresentClock::{ now: 0L, offset_min: 0, lang: "en", origin: "" }
+  let off_zh = agent_attention(overview, pst_parse("{\"profile\":\"p-off\"}"), zh).items
+  pst_must(off_zh.length() == 1, "one failed-check warning")
+  pst_has(pst_att_json(off_zh[0]), "{\"kind\":\"account\",\"text\":\"「lin@example.com」检查失败\",\"more\":\"" + detail + "\"}", "zh failed check keeps check.detail in more")
+  let off_en = agent_attention(overview, pst_parse("{\"profile\":\"p-off\"}"), en).items
+  pst_must(off_en.length() == 1, "one failed-check warning in en")
+  pst_has(pst_att_json(off_en[0]), "{\"kind\":\"account\",\"text\":\"“lin@example.com” check failed\",\"more\":\"" + detail + "\"}", "en failed check keeps check.detail in more")
+  let bare = agent_attention(overview, pst_parse("{\"profile\":\"p-bare\"}"), zh).items
+  pst_must(bare.length() == 1, "one bare failed-check warning")
+  pst_has(pst_att_json(bare[0]), "{\"kind\":\"account\",\"text\":\"「bare@example.com」检查失败\"}", "bare failed check omits key refused")
+  pst_must(bare[0].more is None, "whitespace-only detail omits more")
 }
 
 test "model quotas stay with the selected model or the profile default" {
@@ -462,10 +556,10 @@ test "model quotas stay with the selected model or the profile default" {
   pst_has(by_model.get("claude-opus-5-5").unwrap_or(base_codec::Json::Null), "{\"spent\":null}", "the station's Opus option")
   pst_has(cj_at(by_model.get("claude-fable-5-1").unwrap_or(base_codec::Json::Null), "spent"), "{\"until\":9000}", "the station's Fable option")
   let clock = PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
-  pst_must(agent_attention(overview, opus, clock).length() == 0, "the account's other model has no quota warning")
-  let warnings = agent_attention(overview, fable, clock)
+  pst_must(agent_attention(overview, opus, clock).items.length() == 0, "the account's other model has no quota warning")
+  let warnings = agent_attention(overview, fable, clock).items
   pst_must(warnings.length() == 1, "only the exhausted model gets a warning")
-  pst_has(warnings[0], "{\"kind\":\"quota\",\"text\":\"每周 · Fable剩余 0%\",\"more\":\"即将刷新\",\"quota\":{\"left\":0,\"mark\":\"Fable\",\"level\":\"red\",\"until\":9000,\"refillShort\":\"0m\"}}", "Fable warning")
+  pst_has(pst_att_json(warnings[0]), "{\"kind\":\"quota\",\"text\":\"每周 · Fable剩余 0%\",\"more\":\"即将刷新\",\"quota\":{\"left\":0,\"mark\":\"Fable\",\"level\":\"red\",\"until\":9000,\"refillShort\":\"0m\"}}", "Fable warning")
 
   let agy = pst_parse("{\"profiles\":[{\"id\":\"g\",\"name\":\"G\",\"runtimes\":[\"agy\"],\"model\":\"gemini-4-argon-medium\",\"models\":[\"gemini-4-argon-medium\",\"gemini-4-hydrogen-medium\",\"gemini-4-carbon-medium\",\"google/gemini-3.1-pro\",\"claude-opus-5-5-medium\",\"anthropic/claude-opus-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时 · Gemini\",\"scope\":\"gemini\",\"usedPercent\":10,\"resetsAt\":9000},{\"label\":\"每周 · Gemini\",\"scope\":\"gemini\",\"usedPercent\":20,\"resetsAt\":9000},{\"label\":\"5 小时 · Claude / GPT\",\"scope\":\"3p\",\"usedPercent\":100,\"resetsAt\":9000},{\"label\":\"每周 · Claude / GPT\",\"scope\":\"3p\",\"usedPercent\":40,\"resetsAt\":9000}],\"scoped\":[{\"label\":\"每周 · Argon\",\"usedPercent\":100,\"resetsAt\":9500,\"scope\":\"Argon\"}]}}]}")
   let session = pst_parse("{\"runtime\":\"agy\",\"profile\":\"g\"}")
@@ -547,4 +641,169 @@ test "station list words cover connecting, never seen, away, silent and busy" {
   }
   let (busy, busy_flag) = station_state(true, false, "", None, true, 2.0, c)
   pst_must(busy == "2 个 agent 正在运行" && busy_flag, "a read station names its running agents")
+}
+
+test "station_page and station_row project profileMode console_only and omit it in standard mode" {
+  let base_ov = "{\"viewer\":{\"via\":\"m\"},\"connects\":[],\"profiles\":[],\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[]}"
+  let std_page = pst_page(Some(pst_parse(base_ov)), true, base_codec::Json::Null)
+  pst_must(cj_get(std_page, "profileMode").is_none(), "standard StationView omits profileMode")
+  pst_must(cj_get(std_page, "consoleManaged").is_none(), "standard StationView omits consoleManaged")
+  pst_must(cj_get(cj_at(std_page, "overview"), "profileMode").is_none(), "standard StationOverview omits profileMode")
+  pst_must(cj_get(cj_at(std_page, "overview"), "consoleManaged").is_none(), "standard StationOverview omits consoleManaged")
+  let co_ov = cj_with(cj_with(pst_parse(base_ov), "profileMode", base_codec::json_str("console_only")), "consoleManaged", base_codec::json_bool(true))
+  let co_page = pst_page(Some(co_ov), true, base_codec::Json::Null)
+  pst_must(cj_string(co_page, "profileMode") == Some("console_only"), "console_only StationView projects top-level profileMode")
+  pst_must(cj_true(co_page, "consoleManaged"), "console_only StationView projects top-level consoleManaged")
+  pst_must(cj_string(cj_at(co_page, "overview"), "profileMode") == Some("console_only"), "console_only StationOverview keeps profileMode")
+  pst_must(cj_true(cj_at(co_page, "overview"), "consoleManaged"), "console_only StationOverview keeps consoleManaged")
+  let cm_ov = cj_with(pst_parse(base_ov), "consoleManaged", base_codec::json_bool(true))
+  let cm_page = pst_page(Some(cm_ov), true, base_codec::Json::Null)
+  pst_must(cj_get(cm_page, "profileMode").is_none(), "consoleManaged standard StationView omits profileMode")
+  pst_must(cj_true(cm_page, "consoleManaged"), "consoleManaged standard StationView projects top-level consoleManaged")
+  let page_in = StationPageIn::{
+    ws: "ws",
+    station: pst_info(true),
+    stations: [pst_info(true)],
+    overview: None,
+    link_state: "online",
+    link_last: None,
+    link_message: None,
+    legacy_lock_wait: false,
+    link_retrying: false,
+    link_old: None,
+    link_cause: None, link_late: 0,
+    safe_mode_block: base_codec::Json::Null,
+    mine: false,
+    in_beta: false,
+    home: None,
+    host: None,
+    host_unreadable: false,
+    way: base_codec::Json::Null,
+    silent: fn(_u : Bool) -> Bool { false },
+  }
+  let std_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0}}")), overview_unreadable: false, updatable: false }, pst_clock())
+  pst_must(cj_get(std_row, "profileMode").is_none(), "standard StationRow omits profileMode")
+  pst_must(cj_get(std_row, "consoleManaged").is_none(), "standard StationRow omits consoleManaged")
+  let cm_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"consoleManaged\":true}")), overview_unreadable: false, updatable: false }, pst_clock())
+  pst_must(cj_get(cm_row, "profileMode").is_none(), "consoleManaged standard StationRow omits profileMode")
+  pst_must(cj_true(cm_row, "consoleManaged"), "consoleManaged standard StationRow projects top-level consoleManaged")
+  let co_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profileMode\":\"console_only\",\"consoleManaged\":true}")), overview_unreadable: false, updatable: false }, pst_clock())
+  pst_must(cj_string(co_row, "profileMode") == Some("console_only"), "console_only StationRow projects top-level profileMode")
+  pst_must(cj_true(co_row, "consoleManaged"), "console_only StationRow projects top-level consoleManaged")
+  pst_must(cj_get(std_row, "labels").is_none() && cj_get(std_row, "egressGroup").is_none(), "a StationRow saying no scheduling has no labels or egressGroup")
+  let sched_part = "{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"a100\"},\"egressGroup\":\"hk\",\"maxSessions\":4},\"canEdit\":true}}"
+  let sched_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse(sched_part)), overview_unreadable: false, updatable: false }, pst_clock())
+  pst_must(cj_string(cj_at(sched_row, "labels"), "gpu") == Some("a100") && cj_string(sched_row, "egressGroup") == Some("hk"), "StationRow carries its scheduling labels and egressGroup")
+  pst_must(share_selector_matches(pst_parse("{\"matchLabels\":{\"gpu\":\"a100\"},\"egressGroup\":\"hk\"}"), cj_at(sched_row, "labels"), cj_string(sched_row, "egressGroup").unwrap_or("")), "a selector matches a StationRow by what it carries")
+  let shaped_sched = as_shaped("StationRow", sched_row)
+  pst_must(cj_string(cj_at(shaped_sched, "labels"), "gpu") == Some("a100") && cj_string(shaped_sched, "egressGroup") == Some("hk") && cj_get(shaped_sched, "scheduling").is_none(), "StationRow shape keeps labels and egressGroup alone")
+  let unread_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse(sched_part)), overview_unreadable: true, updatable: false }, pst_clock())
+  pst_must(cj_get(unread_row, "labels").is_none(), "an unreadable overview's row says no labels")
+  let empty_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"scheduling\":{\"station\":{\"labels\":{},\"egressGroup\":\"\"}}}")), overview_unreadable: false, updatable: false }, pst_clock())
+  pst_must(cj_get(empty_row, "labels").is_none() && cj_get(empty_row, "egressGroup").is_none(), "empty labels and egress group stay absent")
+  // NewChatStation shape preserves both consoleManaged and profileMode while omitting them on standard stations
+  let shaped_co = as_shaped("NewChatStation", co_row)
+  pst_must(cj_string(shaped_co, "profileMode") == Some("console_only") && cj_true(shaped_co, "consoleManaged"), "NewChatStation preserves profileMode and consoleManaged")
+  let shaped_std = as_shaped("NewChatStation", std_row)
+  pst_must(cj_get(shaped_std, "profileMode").is_none() && cj_get(shaped_std, "consoleManaged").is_none(), "standard NewChatStation omits profileMode and consoleManaged")
+  let draft = FormProfile::{ value: { ..fm_profile_blank(), provider: "anthropic", method: "key", key: "sk-test" }, pending: false, rev: 1 }
+  let std_form = fm_profile_view(draft, pst_parse("{\"updates\":[],\"apiProviders\":[\"anthropic\"]}"), true, "en")
+  pst_must(std_form.can_submit, "standard form allows submit")
+  let co_form = fm_profile_view(draft, pst_parse("{\"updates\":[],\"apiProviders\":[\"anthropic\"],\"profileMode\":\"console_only\"}"), true, "en")
+  pst_must(!co_form.can_submit, "console_only form blocks submit")
+}
+
+test "station page: not back since its update, for how long and what to look at" {
+  let c = pst_clock()
+  let summary = station_down_summary(Some("update_late"), None, c, late=3)
+  let problems = base_codec::json_stringify(station_problems(false, false, None, true, false, false, Some("update_late"), c))
+  pst_must(summary == i18n::tr(c.lang, "core-views.station.update_late_short", args=[("n", "3")]) && summary.contains("3"), "summary: " + summary)
+  pst_must(problems.contains("\"key\":\"away\"") && problems.contains(i18n::tr(c.lang, "core-views.station.update_late_check")), "problem: " + problems)
+}
+
+test "present_times: what was last read of an allowance that cannot be read now, with its age, till it refills" {
+  let now = pst_clock().now
+  let at = now - 720000L
+  let q = fn(resets : Int64) {
+    pst_parse("{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"no\",\"checkedAt\":" + now.to_string() + ",\"last\":{\"checkedAt\":" + at.to_string() + ",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":38,\"resetsAt\":" + resets.to_string() + "}]}}")
+  }
+  let shown = as_shaped("ProfileQuota", present_times(q(now + 3600000L), pst_clock()), tolerant=true)
+  let last = cj_at(shown, "last")
+  pst_must(cj_string(last, "ago") == Some("12 min ago"), "its age: " + base_codec::json_stringify(shown))
+  let ws = cj_arr(last, "windows")
+  pst_must(ws.length() == 1 && cj_num(ws[0], "left") == Some(62.0) && cj_string(ws[0], "mark") == Some("5H"), "its window: " + base_codec::json_stringify(shown))
+  pst_must(cj_arr(shown, "windows").length() == 0 && cj_string(shown, "state") == Some("unavailable"), "none of now")
+  let refilled = as_shaped("ProfileQuota", present_times(q(now - 1L), pst_clock()), tolerant=true)
+  pst_must(!cj_is_obj(cj_at(refilled, "last")), "refilled: " + base_codec::json_stringify(refilled))
+  // (a station from before says no `last`)
+  let before = as_shaped("ProfileQuota", present_times(pst_parse("{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"no\"}"), pst_clock()), tolerant=true)
+  pst_must(!cj_is_obj(cj_at(before, "last")) && cj_string(before, "detail") == Some("no"), "as before")
+}
+
+/// The windows of `v` as a chip draws them: mark, what is left and name of each, in their order.
+fn pst_marks(v : base_codec::Json) -> String {
+  let out : Array[String] = []
+  for w in cj_arr(v, "windows") {
+    out.push(cj_string(w, "mark").unwrap_or("-") + " " + (match cj_num(w, "left") { Some(n) => n.to_int().to_string(); None => "-" }) + " " + cj_string(w, "label").unwrap_or("-"))
+  }
+  out.join(", ")
+}
+
+test "a station's own list of accounts keeps what was last read of one that cannot be read now" {
+  let now = pst_clock().now
+  // (its windows the longer first, as a station may say them)
+  let last = "{\"checkedAt\":" + (now - 720000L).to_string() + ",\"windows\":[{\"label\":\"每周\",\"usedPercent\":70,\"resetsAt\":" + (now + 90000000L).to_string() + "},{\"label\":\"5 小时\",\"usedPercent\":38,\"resetsAt\":" + (now + 3600000L).to_string() + "}]}"
+  let profile = "{\"id\":\"p\",\"name\":\"P\",\"quota\":{\"state\":\"unavailable\",\"windows\":[],\"checkedAt\":" + now.to_string() + ",\"last\":" + last + "}}"
+  let shown = present_times(pst_parse("{\"profiles\":[" + profile + "]}"), pst_clock())
+  // (as the list's shape sends it: a field it does not name is left out)
+  let quota = as_shaped("Quota", cj_at(cj_arr(shown, "profiles")[0], "quota"), tolerant=true)
+  let kept = cj_at(quota, "last")
+  pst_must(cj_string(kept, "ago") == Some("12 min ago") && pst_marks(kept) == "5H 62 5 hours, W 30 Weekly", "the list's: " + base_codec::json_stringify(quota))
+  let row = cj_at(cj_at(views::conform_profile_row(pst_parse(profile), lang="en", times=true), "quota"), "last")
+  pst_must(pst_marks(row) == "5H 62 5 hours, W 30 Weekly", "a row's: " + base_codec::json_stringify(row))
+}
+
+test "a listed row keeps what was last read as it is, said of now as the row is read" {
+  let now = pst_clock().now
+  let quota = "{\"state\":\"unavailable\",\"windows\":[],\"last\":{\"checkedAt\":" + (now - 720000L).to_string() + ",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":38,\"resetsAt\":" + (now + 3600000L).to_string() + "}],\"scoped\":[{\"label\":\"每周\",\"scope\":\"Fable\",\"usedPercent\":100,\"resetsAt\":" + (now + 90000L).to_string() + "}]}}"
+  let row = cj_at(profile_listed_row(pst_parse("{\"id\":\"p\",\"name\":\"P\",\"quota\":" + quota + "}"), "en"), "quota")
+  let again = views::conform_profile_row(pst_parse("{\"id\":\"p\",\"name\":\"P\",\"quota\":" + quota + "}"), lang="en", times=true)
+  for kept in [row, cj_at(again, "quota")] {
+    pst_must(pst_marks(cj_at(kept, "last")) == "5H 62 5 hours, W 0 Weekly", "marked: " + base_codec::json_stringify(kept))
+    let sig : Array[String] = []
+    let said = cj_at(as_shaped("RowQuota", quota_row_last_said(kept, pst_clock(), sig), tolerant=true), "last")
+    pst_must(cj_string(said, "ago") == Some("12 min ago") && cj_arr(said, "windows").length() == 2 && sig.length() == 3, "now: " + base_codec::json_stringify(kept))
+    let later = PresentClock::{ ..pst_clock(), now: now + 120000L }
+    let after = quota_row_last_said(kept, later, [])
+    pst_must(cj_arr(cj_at(after, "last"), "windows").length() == 1 && cj_string(cj_at(after, "last"), "ago") == Some("14 min ago"), "two minutes on: " + base_codec::json_stringify(after))
+  }
+}
+
+test "chat_agent_overview_parts: a quota not of its shape is none, never read as one with all of it left" {
+  let s = pst_parse("{\"key\":\"k\",\"runtime\":\"claude\",\"profile\":\"p\",\"model\":\"claude-opus-4-6\",\"process\":\"cold\",\"pending\":0}")
+  for w in ["{\"label\":\"5h\",\"usedPercent\":40,\"resetsAt\":null}", "{\"label\":\"5h\",\"resetsAt\":null}", "{\"label\":\"5h\",\"usedPercent\":\"40\",\"resetsAt\":null}", "5"] {
+    let ov = pst_parse(
+      "{\"viewer\":{\"via\":\"m\"},\"connects\":[],\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"profiles\":[{\"id\":\"p\",\"name\":\"Work\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-4-6\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"checkedAt\":1,\"windows\":[" + w + ",{\"label\":\"7d\",\"usedPercent\":95,\"resetsAt\":null}]}}]}",
+    )
+    let good = w.contains("40,")
+    let parts = chat_agent_overview_parts(ov, s, None, pst_clock())
+    let said = match parts.profile { Some(p) => match p.quota { Some(q) => q.windows.items[0].left.to_string() + "% left"; None => "no quota" }; None => "no profile" }
+    let quota = pst_parse("{\"state\":\"ok\",\"checkedAt\":1,\"windows\":[" + w + "]}")
+    let why = "window " + w + ": the chat's agent says " + said + "; the shape check says " + (if conforms_shape("Quota", present_times(quota, pst_clock())) { "it fits" } else { "it does not fit" })
+    pst_must(match parts.profile { Some(p) => p.name == "Work" && p.quota is Some(_) == good; None => false }, why)
+    pst_must(match parts.account { Some(a) => a.name == "Work" && a.quota is Some(_) == good && a.quota_line is Some(_) == good; None => false }, "account, " + why)
+  }
+}
+
+test "pp_access_kind matches AccessKind shape" {
+  match shape_of("AccessKind") {
+    Some(Shape::Words(words, _, _)) => {
+      let expected = ["subscription", "opencode-go", "anthropic-api", "env", "api-provider", "service"]
+      pst_must(words.length() == expected.length() && pp_access_kind(Some("unknown")) is None && pp_access_kind(None) is None, "AccessKind count or unknown")
+      for i in 0..<words.length() {
+        pst_must(words[i] == expected[i] && pp_access_kind(Some(words[i])) == Some(words[i]), "AccessKind " + words[i])
+      }
+    }
+    _ => panic("expected AccessKind words")
+  }
 }

@@ -1,0 +1,97 @@
+import "base_codec"
+import "effect"
+import "present"
+
+test "new chat pool respects permission, fit generations, read-only handles and dependencies" {
+  let (core, dbs, topic) = ns_open(3)
+  ns_true_cold(core)
+  let addr = pcs_address(1)
+  let _ = ns_page(core, dbs, topic, expect_pool=3)
+  ch_must(core.overview_cache.pool_profiles.get(addr) == Some(true), "batch found profiles")
+  let start = dbs.ran.length()
+  let _ = ns_page(core, dbs, topic, expect_pool=3)
+  ch_must(pcs_asked(dbs, start, dbs.ran.length(), "SELECT readable FROM station_fit ") == 0, "warm fits")
+  for i in 1..<4 { ch_must(core.new_chat_read(OPS_WS, pcs_address(i)), "warm dependency") }
+  let gen = core.auth.workspace_auth_gen(OPS_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen, 2L)
+  ch_must(core.pool_presence(addr).is_none() && core.choose_readable_profiles(addr).is_none(), "authorization precedes reuse")
+  core.membership.clear_pending_auth_confirm(OPS_WS)
+  mt_run(core.db, "UPDATE station_fit SET readable = 0 WHERE address = ?", params=[base_codec::json_str(addr)])
+  ch_must(core.choose_readable_profiles(addr).is_none(), "fit write invalidates")
+  ch_must(!core.overview_cache.pool_profiles.contains(addr), "unaccounted write drops presence")
+  core.db.set_read_only(true)
+  ch_must(core.overview_readable_cached(addr) == Some(false) && !core.overview_cache.fit_readable.contains(addr), "read-only fit not kept")
+  dbs.dispose()
+}
+
+test "new chat pool retries a failed fit read" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let core = ch_core(rt, ChStation::new(), backing=Some(sim))
+  let addr = ch_st("st1")
+  core.db.verified_tables.set("station_fit", true)
+  sim.fail_sql_contains = "FROM station_fit"
+  ch_must(core.overview_readable_cached(addr).is_none() && !core.overview_cache.fit_readable.contains(addr), "failed point read")
+  ch_must(!core.preload_fits([addr, ch_st("st2")]) && core.overview_cache.fit_readable.length() == 0, "failed batch")
+}
+
+test "a retained binding distinguishes runtime, overlay and language" {
+  let (core, dbs, _) = ns_open(3)
+  let addr = pcs_address(1)
+  let pm = dk_parse("{\"runtime\":\"codex\",\"model\":\"custom-overlay-model\"}")
+  ch_must(!core.choose_runs_bound(addr, pm), "not yet offered")
+  core.profile_models.edits.set(pm_key(addr, "p5"), [dk_parse("{\"addModels\":[\"custom-overlay-model\"]}")])
+  ch_must(core.choose_runs_bound(addr, pm), "edit visible")
+  core.profile_models.edits.remove(pm_key(addr, "p5"))
+  ch_must(!core.choose_runs_bound(addr, pm), "edit removed")
+  let offered = dk_parse("{\"runtime\":\"codex\",\"model\":\"gpt-6-sol\"}")
+  ch_must(core.choose_runs_bound(addr, offered), "bound")
+  ch_must(!core.choose_runs_bound(addr, present::cj_with(offered, "runtime", base_codec::json_str("missing"))), "runtime differs")
+  core.lang = if core.lang == "zh" { "en" } else { "zh" }
+  ch_must(core.choose_runs_bound(addr, offered), "new language")
+  dbs.dispose()
+}
+
+test "model lists follow the minute, language, joined flag and exact projection" {
+  let (core, dbs, _) = ns_open(3)
+  let addr = pcs_address(1)
+  let ov = core.choose_model_overview_or_null(addr)
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { 119999L })
+  let start = core.choose.models_runs
+  let list = core.choose_models_of(addr, ov, OPS_WS, Some(false))
+  let copy = dk_parse(base_codec::json_stringify(ov))
+  ch_must(physical_equal(list, core.choose_models_of(addr, copy, OPS_WS, Some(false))), "equal projection")
+  // All profiles in `ov` serve both joined=false and joined=true, so `None` shares the same entry;
+  // on an overview with an unserved profile, `None` and `Some(true)` must not share a cache slot.
+  ch_must(physical_equal(list, core.choose_models_of(addr, ov, OPS_WS, None)), "all-serving shares None key")
+  let unserved_ov = present::cj_with(ov, "profiles", base_codec::json_arr([
+    present::cj_without(present::cj_arr(ov, "profiles")[0], "serves"),
+  ]))
+  let unserved_none = core.choose_models_of(addr, unserved_ov, OPS_WS, None)
+  let runs_after_none = core.choose.models_runs
+  let unserved_joined = core.choose_models_of(addr, unserved_ov, OPS_WS, Some(true))
+  ch_must(core.choose.models_runs == runs_after_none + 1, "joined=Some(true) does not reuse None cache slot")
+  ch_must(!physical_equal(unserved_none, unserved_joined), "unserved None and joined=Some(true) are distinct")
+  ch_must(unserved_none.length() > 0 && unserved_joined.length() == 0, "None includes unserved profile while Some(true) filters it out")
+  core.lang = if core.lang == "zh" { "en" } else { "zh" }
+  let _ = core.choose_models_of(addr, ov, OPS_WS, Some(false))
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { 120000L })
+  let _ = core.choose_models_of(addr, ov, OPS_WS, Some(false))
+  let empty = present::cj_with(ov, "profiles", base_codec::json_arr([]))
+  ch_must(core.choose_models_of(addr, empty, OPS_WS, Some(false)).length() == 0 && core.choose.models_runs == start + 6, "every change rebuilds")
+  dbs.dispose()
+}
+
+test "otherPresets station rows still read one fit at the rotating sample" {
+  let (core, dbs, _) = ns_open(3)
+  let _ = core.station_rows_of(OPS_WS, srm_host())
+  for i in 1..<4 { ch_must(core.overview_readable_cached(pcs_address(i)) == Some(true), "warm fits") }
+  core.overview_cache.station_rows.kept_by_ws.set(OPS_WS, 318)
+  for expected in [0, 1, 0] {
+    let start = dbs.ran.length()
+    let rows = core.station_rows_of(OPS_WS, srm_host()).unwrap_or([])
+    let n = pcs_asked(dbs, start, dbs.ran.length(), "SELECT readable FROM station_fit ")
+    ch_must(rows.length() == 3 && n == expected, "sample count " + n.to_string())
+  }
+  dbs.dispose()
+}

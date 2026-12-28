@@ -1,0 +1,532 @@
+// Regression tests for Pion cutover batch B2:
+// F-02 (overview.mesh), F-03 (profileServices), F-04 (search.files), F-07 (disk_space_json),
+// F-09 (comma/group flags), F-10 (feedback), F-13 (overview.copies full fields + non-admin visibility),
+// F-17 (elevation propagation across overview builders/publishers), F-18 (GET /status enrolled check).
+
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn b2_setup_db(data : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(data + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("b2_setup_db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+  debug_assert(session_counts_worker_step(db) is Ok(true), "session_counts_worker_step")
+  db
+}
+
+fn b2_write_json(path : String, raw : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(path, raw.to_bytes()), "write " + path)
+}
+
+fn b2_viewer(role : String, ws : String, home : Bool) -> host_mesh::Viewer {
+  host_mesh::Viewer::{
+    managed_by_org: false,
+    org_mode: "",
+    sub: "u-1",
+    email: "lin@example.com",
+    name: "Lin",
+    role: role,
+    workspace: ws,
+    device: "dev-1",
+    home: home,
+    lock_base: None,
+    lock_proof: None,
+  }
+}
+
+fn b2_build_overview(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  owner : TurnOwner,
+  viewer : Option[host_mesh::Viewer] = None,
+  elevation : Option[host_upkeep::ElevationDoor] = None,
+) -> base_codec::Json {
+  let ws = match viewer { Some(v) => Some(v.workspace); None => None }
+  match build_overview_json(w, db, data, ws, None, owner, viewer=viewer, elevation=elevation) {
+    Ready(j) => j
+    NotReady => panic("overview not ready")
+    Err(e) => panic("overview err: " + e)
+  }
+}
+
+test "b2(F-02): overview.mesh reports off, running (home & joined), and removed states with full fields" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "b2-f02")
+  let db = b2_setup_db(data)
+  let owner = wt_test_owner(data)
+
+  // 1. No cloud.json -> state: "off", all identity fields null, no removedAt.
+  let ov_off = b2_build_overview(w, db, data, owner)
+  let mesh_off = prop(ov_off, "mesh")
+  debug_assert(field(mesh_off, "state") == "off", "off state: " + base_codec::json_stringify(mesh_off))
+  debug_assert(matches_null(prop(mesh_off, "origin")), "off origin null")
+  debug_assert(matches_null(prop(mesh_off, "station")), "off station null")
+  debug_assert(matches_null(prop(mesh_off, "workspace")), "off workspace null")
+  debug_assert(matches_null(prop(mesh_off, "workspaceId")), "off workspaceId null")
+  debug_assert(matches_null(prop(mesh_off, "name")), "off name null")
+  debug_assert(base_codec::json_get(mesh_off, "removedAt").is_none(), "off has no removedAt")
+
+  // 2. Enrolled with joined workspace + presence online -> state: "running" with full fields.
+  debug_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
+  debug_assert(station_sys::mkdir_p(data + "/run"), "mkdir run")
+  b2_write_json(
+    data + "/mesh/cloud.json",
+    "{\"origin\":\"https://cloud.example\",\"station\":\"st-home\",\"workspace\":\"w1\",\"workspace_name\":\"Home\",\"name\":\"Box One\",\"joined\":[{\"workspace\":\"w2\",\"workspace_name\":\"Joined\",\"name\":\"Box Joined\"}]}",
+  )
+  b2_write_json(data + "/run/presence.json", "{\"online\":true}")
+
+  let ov_home = b2_build_overview(w, db, data, owner, viewer=Some(b2_viewer("admin", "w1", true)))
+  let mesh_home = prop(ov_home, "mesh")
+  debug_assert(field(mesh_home, "state") == "running", "home running")
+  debug_assert(field(mesh_home, "origin") == "https://cloud.example", "home origin")
+  debug_assert(field(mesh_home, "station") == "st-home", "home station")
+  debug_assert(field(mesh_home, "workspace") == "Home", "home workspace")
+  debug_assert(field(mesh_home, "workspaceId") == "w1", "home workspaceId")
+  debug_assert(field(mesh_home, "workspaceName") == "Home", "home workspaceName compat")
+  debug_assert(field(mesh_home, "name") == "Box One", "home name")
+  debug_assert(prop(mesh_home, "reached") is Bool(true), "home reached")
+  debug_assert(base_codec::json_get(mesh_home, "removedAt").is_none(), "home has no removedAt")
+
+  let ov_joined = b2_build_overview(w, db, data, owner, viewer=Some(b2_viewer("member", "w2", false)))
+  let mesh_joined = prop(ov_joined, "mesh")
+  debug_assert(field(mesh_joined, "state") == "running", "joined running")
+  debug_assert(field(mesh_joined, "workspace") == "Joined", "joined workspace")
+  debug_assert(field(mesh_joined, "workspaceId") == "w2", "joined workspaceId")
+  debug_assert(field(mesh_joined, "workspaceName") == "Joined", "joined workspaceName compat")
+  debug_assert(field(mesh_joined, "name") == "Box Joined", "joined station name")
+
+  // 3. Removed from cloud (timestamp) -> state: "removed" + removedAt.
+  b2_write_json(
+    data + "/mesh/cloud.json",
+    "{\"origin\":\"https://cloud.example\",\"station\":\"st-home\",\"workspace\":\"w1\",\"workspace_name\":\"Home\",\"name\":\"Box One\",\"removed_at\":1700000000000}",
+  )
+  let ov_rem = b2_build_overview(w, db, data, owner, viewer=Some(b2_viewer("admin", "w1", true)))
+  let mesh_rem = prop(ov_rem, "mesh")
+  debug_assert(field(mesh_rem, "state") == "removed", "removed state")
+  match prop(mesh_rem, "removedAt") {
+    Num(n, _) => debug_assert(n.to_int64() == 1700000000000L, "removedAt timestamp")
+    _ => panic("expected numeric removedAt")
+  }
+
+  // 4. Explicit removed_at: null -> still treated as removed (key presence matches Node `"removed_at" in cloud`).
+  b2_write_json(
+    data + "/mesh/cloud.json",
+    "{\"origin\":\"https://cloud.example\",\"station\":\"st-home\",\"workspace\":\"w1\",\"workspace_name\":\"Home\",\"name\":\"Box One\",\"removed_at\":null}",
+  )
+  let ov_rem_null = b2_build_overview(w, db, data, owner, viewer=Some(b2_viewer("admin", "w1", true)))
+  let mesh_rem_null = prop(ov_rem_null, "mesh")
+  debug_assert(field(mesh_rem_null, "state") == "removed", "explicit removed_at: null -> state=removed")
+  debug_assert(match base_codec::json_get(mesh_rem_null, "removedAt") { Some(Null) => true; _ => false }, "explicit removed_at: null -> removedAt: null")
+
+  db.close()
+  lw_rm(data)
+}
+
+test "b2(F-03,F-04,F-09): overview emits profileServices, platform search.files, and comma/group flags" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "b2-f03-f04-f09")
+  let db = b2_setup_db(data)
+  let owner = wt_test_owner(data)
+  let ov = b2_build_overview(w, db, data, owner)
+
+  // F-03: profileServices includes "colab".
+  match prop(ov, "profileServices") {
+    Arr(items) => {
+      debug_assert(items.length() == 1, "profileServices length")
+      debug_assert(match items[0] { Str(s) => s == "colab"; _ => false }, "profileServices[0] == colab")
+    }
+    _ => panic("expected profileServices array")
+  }
+
+  // F-04: search.files matches platform (spotlight on darwin, walk otherwise).
+  debug_assert(search_files_mode("darwin") == "spotlight", "darwin uses spotlight")
+  debug_assert(search_files_mode("linux") == "walk", "linux uses walk")
+  debug_assert(search_files_mode("win32") == "walk", "win32 uses walk")
+  let expected_files = if station_sys::os_name() == "darwin" { "spotlight" } else { "walk" }
+  debug_assert(field(prop(ov, "search"), "files") == expected_files, "overview.search.files matches runtime os")
+
+  // F-09: comma and group connect platform flags.
+  debug_assert(prop(ov, "comma") is Bool(true), "overview.comma == true")
+  debug_assert(prop(ov, "group") is Bool(true), "overview.group == true")
+
+  db.close()
+  lw_rm(data)
+}
+
+test "b2(F-07): disk_space_json returns null on probe failure and preserves freeBytes == 0" (w : World) {
+  station_sys::set_world(w)
+  // Probe failure returns null (never fabricated 1 GiB / 10 GiB).
+  debug_assert(matches_null(disk_space_from_probe(-1, 0L, 0L)), "rc != 0 returns null")
+  // Real zero free bytes is preserved (not overwritten with 1 GiB).
+  let zero = disk_space_from_probe(0, 0L, 10000L)
+  match (prop(zero, "freeBytes"), prop(zero, "totalBytes")) {
+    (Num(f, _), Num(t, _)) => {
+      debug_assert(f.to_int64() == 0L, "freeBytes == 0 preserved")
+      debug_assert(t.to_int64() == 10000L, "totalBytes == 10000 preserved")
+    }
+    _ => panic("expected disk object for rc == 0")
+  }
+  // Real syscall failure on nonexistent path returns null.
+  let missing = "/nonexistent-stillfail-b2-disk-probe-path"
+  debug_assert(matches_null(disk_space_json(missing)), "nonexistent path returns null")
+}
+
+test "b2(F-10): overview.feedback follows feedback_offered and cloud enrollment" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "b2-f10")
+  let db = b2_setup_db(data)
+  let owner = wt_test_owner(data)
+  debug_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
+
+  // Stable default + no cloud.json -> feedback: false.
+  let ov_off = b2_build_overview(w, db, data, owner)
+  debug_assert(prop(ov_off, "feedback") is Bool(false), "stable unenrolled -> feedback=false")
+
+  // Stable + still.fail cloud -> feedback: true.
+  b2_write_json(data + "/mesh/cloud.json", "{\"origin\":\"https://cloud.example\",\"station\":\"st-1\",\"workspace\":\"w1\"}")
+  let ov_on = b2_build_overview(w, db, data, owner)
+  debug_assert(prop(ov_on, "feedback") is Bool(true), "stable enrolled -> feedback=true")
+
+  // Beta channel -> feedback omitted.
+  b2_write_json(data + "/config.json", "{\"updateChannel\":\"beta\"}")
+  let ov_beta = b2_build_overview(w, db, data, owner)
+  debug_assert(base_codec::json_get(ov_beta, "feedback").is_none(), "beta -> feedback omitted")
+
+  // Stable + comma provider -> feedback omitted.
+  b2_write_json(data + "/config.json", "{\"updateChannel\":\"stable\"}")
+  b2_write_json(data + "/mesh/cloud.json", "{\"origin\":\"https://comma.example\",\"station\":\"st-1\",\"workspace\":\"w1\",\"provider\":\"comma\"}")
+  let ov_comma = b2_build_overview(w, db, data, owner)
+  debug_assert(base_codec::json_get(ov_comma, "feedback").is_none(), "comma provider -> feedback omitted")
+
+  db.close()
+  lw_rm(data)
+}
+
+test "b2(F-13): overview.copies exposes full contract to both admins and non-admin members" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "b2-f13")
+  let db = b2_setup_db(data)
+  debug_assert(station_sys::mkdir_p(data + "/replica") && station_sys::mkdir_p(data + "/mesh"), "mkdir replica")
+  let old_st = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  b2_write_json(
+    data + "/config.json",
+    "{\"backup\":{\"s3\":[{\"id\":\"r2\",\"name\":\"R2\",\"endpoint\":\"https://r2.example.com\",\"region\":\"auto\",\"bucket\":\"bk-test\",\"accessKeyId\":\"AKIA1234\",\"secretAccessKey\":\"secret\",\"encryptionKey\":\"" + old_st + "\"}]},\"workspaceBackups\":{\"owners\":{\"r2\":\"w1\"}}}",
+  )
+  b2_write_json(data + "/replica/formerly.json", "[\"" + old_st + "\"]")
+  b2_write_json(data + "/mesh/cloud.json", "{\"workspace\":\"w1\"}")
+  b2_write_json(
+    data + "/replica/restored.json",
+    "{\"origin\":\"" + old_st + "\",\"name\":\"Old\",\"from\":\"s3:r2\",\"at\":5,\"rows\":{\"sessions\":2,\"entries\":10},\"files\":0,\"missing\":0,\"error\":null,\"reason\":null,\"pending\":false,\"left\":0}",
+  )
+  let admin = b2_viewer("admin", "w1", true)
+  let member = b2_viewer("member", "w1", true)
+
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    let exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(16)
+    let copies = host_upkeep::CopiesHandle::start(w, s, data, plane, exports)
+    let owner = TurnOwner::{ ..wt_test_owner(data), copies: Some(copies) }
+
+    for pair in [(admin, true), (member, false)] {
+      let (v, expected_manage) = pair
+      let ov = b2_build_overview(w, db, data, owner, viewer=Some(v))
+      let cp = prop(ov, "copies")
+      debug_assert(prop(cp, "manage") is Bool(b) && b == expected_manage, "manage matches role")
+      debug_assert(base_codec::json_get(cp, "to").is_some(), "copies.to present")
+      debug_assert(base_codec::json_get(cp, "chats").is_some(), "copies.chats present")
+      debug_assert(prop(cp, "keepers") is Arr(_), "copies.keepers is array")
+      let bk = prop(cp, "backup")
+      debug_assert(base_codec::json_get(cp, "backup").is_some(), "copies.backup present")
+      if expected_manage {
+        debug_assert(base_codec::json_get(bk, "canCompact") is Some(Bool(true)), "copies.backup.canCompact true for manager when S3 configured")
+      } else {
+        debug_assert(base_codec::json_get(bk, "canCompact").is_none(), "copies.backup.canCompact omitted for non-admin member")
+      }
+      debug_assert(matches_null(prop(cp, "stopped")), "copies.stopped null when healthy")
+      debug_assert(field(prop(cp, "restored"), "origin") == old_st, "copies.restored loaded")
+      debug_assert(prop(cp, "empty") is Bool(_), "copies.empty is bool")
+      debug_assert(matches_null(prop(cp, "restoring")), "copies.restoring null when idle")
+      debug_assert(matches_null(prop(cp, "restorable")), "copies.restorable present")
+      match prop(cp, "formerly") {
+        Arr(fs) => debug_assert(fs.length() == 1 && match fs[0] { Str(x) => x == old_st; _ => false }, "copies.formerly loaded")
+        _ => panic("expected copies.formerly array")
+      }
+      debug_assert(matches_null(prop(cp, "retiring")), "copies.retiring null")
+      debug_assert(prop(cp, "taking") is Arr(_), "copies.taking is array")
+    }
+
+    // P1-2: CopiesHandle::next_change wakes subscriber publication loop so subscribed clients receive updated overview.copies.
+    let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+    let admin_box = match admin_res { Ok(b) => b; Err(e) => panic(e) }
+    let events_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+    let events_box = match events_res { Ok(b) => b; Err(e) => panic(e) }
+    let gen = "mx6n7cai-99887766"
+    debug_assert(copies.restore_begins(data, "w1", old_st, gen, from="s3:r2").is_ok(), "restore_begins triggers change")
+    debug_assert(copies.next_change(), "copies.next_change wakes on restore_begins")
+    publish_overview(w, db, data, None, owner, admin_box, events_box)
+    match events_box.receive() {
+      Some(pub_ev) => debug_assert(pub_ev.name == "overview" && pub_ev.data.contains("\"origin\":\"" + old_st + "\""), "subscriber receives updated overview.copies")
+      None => panic("expected overview publication for copies change")
+    }
+    admin_box.release(w)
+    events_box.release(w)
+
+    copies.stop()
+    exports.close()
+    plane.input.close()
+  })
+
+  db.close()
+  lw_rm(data)
+}
+
+test "b2(F-13): forward_copies_changes blocks on full mailbox, delivers on drain, and exits cleanly on stop" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "b2-f13-fullbox")
+  let db = b2_setup_db(data)
+  db.close()
+  b2_write_json(data + "/config.json", "{}")
+  let origin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let gen = "mx6n7cai-77665544"
+
+  // (a) Full mailbox blocks production forward_copies_changes until a slot frees, then delivers PublishOverview.
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
+  let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(box.try_send(Request::Serving), "fill capacity-1 mailbox")
+  let sending : Channel[Bool] = Channel::new(1)
+  let sent : Channel[Bool] = Channel::new(1)
+  let exited : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    let exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(4)
+    let copies = host_upkeep::CopiesHandle::start(w, s, data, plane, exports)
+    spawn(s, fn() -> Unit {
+      forward_copies_changes(
+        copies,
+        box,
+        on_before_send=Some(fn() { let _ = sending.send(true) }),
+        on_after_send=Some(fn(ok) { let _ = sent.send(ok) }),
+      )
+      let _ = exited.send(true)
+    })
+
+    debug_assert(copies.restore_begins(data, "w1", origin, gen, from="s3:r2").is_ok(), "trigger copies change")
+    // Confirm forwarder woke from next_change() and entered blocking box.send().
+    debug_assert(sending.recv() == Some(true), "forwarder reached blocking send")
+    debug_assert(sent.try_recv() is Err(_), "forwarder is blocked on full mailbox, not dropped")
+    debug_assert(!box.try_send(Request::Serving), "mailbox still full while forwarder blocks")
+
+    // Drain pre-filled item so blocked forwarder delivers PublishOverview.
+    match box.recv_timeout(2000L) {
+      Ok(Some(Request::Serving)) => ()
+      _ => panic("expected pre-filled Serving request")
+    }
+    debug_assert(sent.recv() == Some(true), "forwarder delivered PublishOverview after slot freed")
+    match box.recv_timeout(2000L) {
+      Ok(Some(Request::PublishOverview)) => ()
+      _ => panic("expected PublishOverview delivered without dropping when mailbox was full")
+    }
+
+    copies.stop()
+    exports.close()
+    plane.input.close()
+    debug_assert(exited.recv() == Some(true), "forwarder exits cleanly on copies.stop()")
+  })
+  box.release(w)
+
+  // (b) Stopping/closing a full mailbox unblocks the waiting forwarder and exits cleanly.
+  let data2 = lw_temp_dir(w, "b2-f13-fullbox-stop")
+  let db2 = b2_setup_db(data2)
+  db2.close()
+  b2_write_json(data2 + "/config.json", "{}")
+  let box2_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
+  let box2 = match box2_res { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(box2.try_send(Request::Serving), "fill capacity-1 mailbox2")
+  let sending2 : Channel[Bool] = Channel::new(1)
+  let sent2 : Channel[Bool] = Channel::new(1)
+  let exited2 : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let plane2 = host_mesh::PlaneInbox::new()
+    let exports2 : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(4)
+    let copies2 = host_upkeep::CopiesHandle::start(w, s, data2, plane2, exports2)
+    spawn(s, fn() -> Unit {
+      forward_copies_changes(
+        copies2,
+        box2,
+        on_before_send=Some(fn() { let _ = sending2.send(true) }),
+        on_after_send=Some(fn(ok) { let _ = sent2.send(ok) }),
+      )
+      let _ = exited2.send(true)
+    })
+
+    debug_assert(copies2.restore_begins(data2, "w1", origin, gen, from="s3:r2").is_ok(), "trigger copies2 change")
+    debug_assert(sending2.recv() == Some(true), "forwarder2 reached blocking send")
+    debug_assert(sent2.try_recv() is Err(_), "forwarder2 is blocked on full mailbox2")
+
+    // Close/stop the full mailbox while forwarder2 is blocked inside send().
+    box2.stop()
+    debug_assert(sent2.recv() == Some(false), "stopped mailbox unblocks send() with false")
+    debug_assert(exited2.recv() == Some(true), "forwarder2 exits cleanly when mailbox stops")
+
+    copies2.stop()
+    exports2.close()
+    plane2.input.close()
+  })
+  box2.release(w)
+
+  lw_rm(data2)
+  lw_rm(data)
+}
+
+test "b2(F-17): admin_get_overview_full, admin_put_connect, and publish_overview forward elevation" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "b2-f17")
+  let db = b2_setup_db(data)
+  b2_write_json(
+    data + "/config.json",
+    "{\"connects\":[{\"id\":\"c1\",\"kind\":\"slack\",\"enabled\":true,\"mode\":\"multi-session\",\"bind\":{\"runtime\":\"claude\"}}]}",
+  )
+  let owner = wt_test_owner(data)
+  let elev = host_upkeep::ElevationDoor::new(data, "")
+
+  // 1. admin_get_overview_full forwards elevation.
+  let full_rep = admin_get_overview_full(w, db, data, None, None, owner, elevation=Some(elev))
+  debug_assert(full_rep.status == 200, "admin_get_overview_full 200")
+  debug_assert(full_rep.body.contains("\"elevation\":"), "admin_get_overview_full includes elevation")
+
+  // 2. publish_overview forwards elevation.
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin_box = match admin_res { Ok(b) => b; Err(e) => panic(e) }
+  let events_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let events_box = match events_res { Ok(b) => b; Err(e) => panic(e) }
+  publish_overview(w, db, data, None, owner, admin_box, events_box, elevation=Some(elev))
+  match events_box.receive() {
+    Some(pub_ev) => debug_assert(pub_ev.name == "overview" && pub_ev.data.contains("\"elevation\":"), "publish_overview includes elevation")
+    None => panic("expected overview publication")
+  }
+
+  // 3. admin_put_connect forwards elevation to both published overview and HTTP response.
+  let put_rep = admin_put_connect(
+    w, db, data, "c1", "{\"enabled\":false}", None, owner, admin_box, events_box, elevation=Some(elev),
+  )
+  debug_assert(put_rep.status == 200, "admin_put_connect 200: " + put_rep.body)
+  debug_assert(put_rep.body.contains("\"elevation\":"), "admin_put_connect response includes elevation")
+  match events_box.receive() {
+    Some(pub_ev) => debug_assert(pub_ev.name == "overview" && pub_ev.data.contains("\"elevation\":"), "admin_put_connect published overview includes elevation")
+    None => panic("expected overview publication from admin_put_connect")
+  }
+  // 4. Real actor dispatch forwards ops.elevation on Request::PublishOverview (and copies change notifications).
+  let actor_data = lw_temp_dir(w, "b2-f17-actor")
+  let actor_db = b2_setup_db(actor_data)
+  actor_db.close()
+  debug_assert(station_sys::mkdir_p(actor_data + "/mesh"), "mkdir actor mesh")
+  b2_write_json(actor_data + "/config.json", "{}")
+  b2_write_json(actor_data + "/mesh/cloud.json", "{\"origin\":\"https://cloud.example\",\"station\":\"st-1\",\"workspace\":\"w1\",\"workspace_name\":\"Home\"}")
+  let actor_elev = host_upkeep::ElevationDoor::new(actor_data, "")
+  let a_admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let a_admin = match a_admin_res { Ok(b) => b; Err(e) => panic(e) }
+  let a_events_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let a_events = match a_events_res { Ok(b) => b; Err(e) => panic(e) }
+  let a_box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let a_box = match a_box_res { Ok(b) => b; Err(e) => panic(e) }
+  let a_ready : Channel[Bool] = Channel::new(1)
+  let a_stop = host_runtime::CancelToken::new()
+  let a_ops = MemberOps::{ ..MemberOps::none(), elevation: Some(actor_elev) }
+  scope(w, fn(s : Scope) -> Unit {
+    let a_plane = host_mesh::PlaneInbox::new()
+    let a_exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(4)
+    let a_copies = host_upkeep::CopiesHandle::start(w, s, actor_data, a_plane, a_exports)
+    spawn(s, fn() -> Unit {
+      let _ = run(w, actor_data, "", 0, a_admin, a_events, a_box, a_ready, a_stop, copies=Some(a_copies), ops=a_ops)
+    })
+    debug_assert(a_ready.recv() == Some(true), "actor ready")
+    debug_assert(a_box.try_send(Request::Serving), "send Request::Serving to actor")
+    wake()
+    // Trigger a real copies change and forward it into the actor as main.pion's copies_changes loop does.
+    let origin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let gen = "mx6n7cai-12345678"
+    debug_assert(a_copies.restore_begins(actor_data, "w1", origin, gen, from="s3:r2").is_ok(), "actor restore_begins")
+    debug_assert(a_copies.next_change(), "actor copies.next_change fired")
+    debug_assert(a_box.try_send(Request::PublishOverview), "send Request::PublishOverview to actor")
+    wake()
+    let mut saw_elev_and_copies = false
+    // Request::Serving's publish_overview sets rest_until up to OVERVIEW_SOON_MS (10s) when
+    // contended (took_ms * 9); match overview_paced_test's 20s wait so pacing does not flake.
+    for _ in 0..<8 {
+      match a_events.recv_timeout(20000L) {
+        Ok(Some(pub_ev)) if pub_ev.name == "overview" => {
+          if pub_ev.data.contains("\"elevation\":") && pub_ev.data.contains("\"origin\":\"" + origin + "\"") {
+            saw_elev_and_copies = true
+            break
+          }
+        }
+        Ok(Some(_)) => continue
+        _ => break
+      }
+    }
+    debug_assert(saw_elev_and_copies, "actor PublishOverview forwards ops.elevation and copies to subscribers")
+    host_runtime::cancel(a_stop)
+    wake()
+    a_copies.stop()
+    a_exports.close()
+    a_plane.input.close()
+  })
+  a_admin.release(w)
+  a_events.release(w)
+  a_box.release(w)
+  lw_rm(actor_data)
+
+  admin_box.release(w)
+  events_box.release(w)
+  owner.events.release(w)
+  owner.box.release(w)
+
+  db.close()
+  lw_rm(data)
+}
+
+test "b2(F-18): GET /status enrolled requires non-empty workspace and absent removed_at" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "b2-f18")
+  let db = b2_setup_db(data)
+  let owner = wt_test_owner(data)
+  let viewer = b2_viewer("admin", "w1", true)
+  debug_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
+
+  // 1. station + workspace, no removed_at -> enrolled: true.
+  b2_write_json(data + "/mesh/cloud.json", "{\"origin\":\"https://cloud.example\",\"station\":\"st-1\",\"workspace\":\"w1\",\"workspace_name\":\"Home\"}")
+  let r1 = member_status(w, db, data, viewer, owner, None, true)
+  debug_assert(r1.status == 200, "status 1 ok")
+  let j1 = match base_codec::json_parse(r1.body) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(prop(j1, "enrolled") is Bool(true), "active workspace -> enrolled=true")
+
+  // 2. station set but workspace missing/empty -> enrolled: false.
+  b2_write_json(data + "/mesh/cloud.json", "{\"origin\":\"https://cloud.example\",\"station\":\"st-1\",\"workspace\":\"\"}")
+  let r2 = member_status(w, db, data, viewer, owner, None, true)
+  let j2 = match base_codec::json_parse(r2.body) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(prop(j2, "enrolled") is Bool(false), "empty workspace -> enrolled=false")
+
+  // 3. station + workspace + removed_at (number) -> enrolled: false.
+  b2_write_json(data + "/mesh/cloud.json", "{\"origin\":\"https://cloud.example\",\"station\":\"st-1\",\"workspace\":\"w1\",\"removed_at\":1700000000000}")
+  let r3 = member_status(w, db, data, viewer, owner, None, true)
+  let j3 = match base_codec::json_parse(r3.body) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(prop(j3, "enrolled") is Bool(false), "removed_at set -> enrolled=false")
+
+  // 4. station + workspace + explicit removed_at: null -> enrolled: false (key presence matches Node status.ts:109 & diagnostics.pion:301).
+  b2_write_json(data + "/mesh/cloud.json", "{\"origin\":\"https://cloud.example\",\"station\":\"st-1\",\"workspace\":\"w1\",\"removed_at\":null}")
+  let r4 = member_status(w, db, data, viewer, owner, None, true)
+  let j4 = match base_codec::json_parse(r4.body) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(prop(j4, "enrolled") is Bool(false), "explicit removed_at: null -> enrolled=false")
+
+  db.close()
+  lw_rm(data)
+}

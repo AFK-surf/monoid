@@ -1,0 +1,61 @@
+// `ConnectsCtlQueue`: what the sessions actor tells the live connects never waits, also with nothing taking it yet
+// (2026-12-14, an actor stood still on a ninth `Reload` before the connects started, until the watch ended it).
+
+fn ctl_name(c : Option[ConnectsCtl]) -> String {
+  match c {
+    None => "none"
+    Some(Reload) => "reload"
+    Some(ReloadSync(_)) => "reload-sync"
+    Some(Pause(ids, token)) => "pause:" + ids + ":" + token
+    Some(Resume) => "resume"
+    Some(ResumeOne(id)) => "resume-one:" + id
+    Some(Reconnect(id)) => "reconnect:" + id
+  }
+}
+
+test "connects ctl queue: a hundred reloads with no taker never wait, and are taken as one" {
+  let q = ConnectsCtlQueue::new()
+  for _ in 0..<100 {
+    debug_assert(q.send(ConnectsCtl::Reload), "queued at once, nothing taking it")
+  }
+  debug_assert(ctl_name(q.recv()) == "reload", "the hundred taken as one reload")
+  q.close()
+  debug_assert(ctl_name(q.recv()) == "none", "and no other: closed and empty")
+}
+
+test "connects ctl queue: the others keep their order ahead of the one reload for all" {
+  let q = ConnectsCtlQueue::new()
+  let done : Channel[Bool] = Channel::new(1)
+  debug_assert(q.send(ConnectsCtl::Pause("a\nb", "t1")), "pause queued")
+  for _ in 0..<10 {
+    debug_assert(q.send(ConnectsCtl::Reload), "reload queued")
+  }
+  debug_assert(q.send(ConnectsCtl::Reconnect("c")), "reconnect queued")
+  debug_assert(q.send(ConnectsCtl::ReloadSync(done)), "reload-sync queued")
+  debug_assert(q.send(ConnectsCtl::ResumeOne("a")), "resume-one queued")
+  debug_assert(q.send(ConnectsCtl::Resume), "resume queued")
+  let got : Array[String] = []
+  for _ in 0..<6 {
+    got.push(ctl_name(q.recv()))
+  }
+  debug_assert(got.join(",") == "pause:a\nb:t1,reconnect:c,reload-sync,resume-one:a,resume,reload", "in order, the reload not lost: " + got.join(","))
+  // (one sent after all were taken is taken again)
+  debug_assert(q.send(ConnectsCtl::Reload), "a later reload queued")
+  debug_assert(ctl_name(q.recv()) == "reload", "and taken")
+  q.close()
+  debug_assert(ctl_name(q.recv()) == "none", "nothing more")
+}
+
+test "connects ctl queue: closed, nothing more is taken, what was queued is still had, then none" {
+  let q = ConnectsCtlQueue::new()
+  debug_assert(q.send(ConnectsCtl::Reconnect("x")), "queued before the close")
+  debug_assert(q.send(ConnectsCtl::Reload), "reload queued before the close")
+  q.close()
+  debug_assert(!q.send(ConnectsCtl::Reload), "a reload after the close refused")
+  debug_assert(!q.send(ConnectsCtl::Pause("y", "t2")), "a pause after the close refused")
+  debug_assert(ctl_name(q.recv()) == "reconnect:x", "queued before the close still had")
+  debug_assert(ctl_name(q.recv()) == "reload", "its reload too")
+  // (a taker waiting on the empty queue waits on its wake, which the close ended: none at once, never waiting again)
+  debug_assert(ctl_name(q.recv()) == "none", "then none, at once")
+  debug_assert(ctl_name(q.recv()) == "none", "and none again")
+}

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -101,6 +102,117 @@ fn safe_mode_action_kind(block : Option[codec::Json], on_station_page : Bool) ->
   } else {
     0
   }
+}
+
+fn safe_mode_block_is_old_t(block : Option[core_bus::TypedSafeModeBlock]) -> Bool {
+  match block { Some(b) => b.reason == "tooOld"; Option::None => false }
+}
+
+fn safe_mode_block_can_manage_t(block : Option[core_bus::TypedSafeModeBlock]) -> Bool {
+  match block { Some(b) => b.can_manage; Option::None => false }
+}
+
+fn safe_mode_banner_body_t(block : Option[core_bus::TypedSafeModeBlock], names? : String) -> String {
+  let names = match names { Some(x) => x, None => "" }
+  let old = safe_mode_block_is_old_t(block)
+  let manage = safe_mode_block_can_manage_t(block)
+  if old && manage {
+    sf::t("web-pages.stations.unprotected.bannerBodyTooOld")
+  } else if old && names != "" {
+    sf::t("web-pages.stations.unprotected.bannerBodyTooOldNamed", args=[("names", names)])
+  } else if old {
+    sf::t("web-pages.stations.unprotected.bannerBodyTooOldMember")
+  } else if manage {
+    sf::t("web-pages.stations.unprotected.bannerBody")
+  } else if names != "" {
+    sf::t("web-pages.stations.unprotected.bannerBodyNamed", args=[("names", names)])
+  } else {
+    sf::t("web-pages.stations.unprotected.bannerBodyMember")
+  }
+}
+
+fn safe_mode_action_kind_t(block : Option[core_bus::TypedSafeModeBlock], on_station_page : Bool) -> Int {
+  let can_protect = match block { Some(b) => b.can_protect.unwrap_or(false); Option::None => false }
+  let can_update = match block { Some(b) => b.can_update.unwrap_or(false); Option::None => false }
+  let is_old = safe_mode_block_is_old_t(block)
+  let can_manage = safe_mode_block_can_manage_t(block)
+  if can_protect {
+    1
+  } else if is_old && can_update {
+    2
+  } else if is_old && can_manage {
+    if on_station_page { 4 } else { 3 }
+  } else if can_manage {
+    4
+  } else {
+    0
+  }
+}
+
+fn safe_mode_strip_node_t(parent : view::View, kind : () -> Int, words : () -> String, on_protect : () -> Unit, on_update : () -> Unit, on_open_station : () -> Unit, on_open_security : () -> Unit, busy : () -> Bool, compact? : Bool) -> Unit {
+  let compact = match compact { Some(v) => v, None => false }
+  parent.box(fn(row) {
+    sf::style_node(row, fn() { if compact { sm_strip_compact() } else { sm_strip() } }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
+    row.box(fn(left) {
+      left.grow(.Is(1.0), loc="src/sfpages/safe_mode_hint.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/safe_mode_hint.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/safe_mode_hint.pion@stillfail") |> ignore
+      sf::words_node(left, words, fn() { if compact { sm_strip_words_compact } else { sm_strip_words } }, loc="src/sfpages/safe_mode_hint.pion@stillfail") |> ignore
+    }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
+    |> ignore
+    row.pick(kind, at_once=true, fn(act, k) {
+      match k {
+        1 =>
+        sf::button_node(act, fn() { sf::t("web-pages.security.join") }, on_protect, tone=.Primary, busy=busy, loc="src/sfpages/safe_mode_hint.pion@stillfail") |> ignore
+        2 =>
+        sf::button_node(act, fn() { sf::t("web-main.versions.update") }, on_update, tone=.Primary, busy=busy, loc="src/sfpages/safe_mode_hint.pion@stillfail") |> ignore
+        3 =>
+        sf::button_node(act, fn() { sf::t("web-pages.stations.unprotected.goUpdate") }, on_open_station, tone=.Plain, loc="src/sfpages/safe_mode_hint.pion@stillfail")
+        |> ignore
+        4 =>
+        sf::button_node(act, fn() { sf::t("web-pages.stations.unprotected.securityAction") }, on_open_security, tone=.Plain, loc="src/sfpages/safe_mode_hint.pion@stillfail")
+        |> ignore
+        _ => ()
+      }
+    }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
+  }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Compact top status strip on an unprotected station's detail page (typed `TypedSafeModeBlock`).
+fn safe_mode_banner_card_node_t(parent : view::View, core : settings::Core, here : () -> settings::Here, station_id : () -> String, station_name : () -> String, block : () -> Option[core_bus::TypedSafeModeBlock], on_station_page? : Bool) -> Unit {
+  let on_station_page = match on_station_page { Some(v) => v, None => false }
+  let addr = fn() {
+    let ws = here().workspace
+    let id = station_id()
+    if ws != "" && id != "" { ws + "/" + id } else { "" }
+  }
+  let busy = fn() {
+    settings::is_doing(core, ["lock.joinStation"], [("workspace", here().workspace), ("station", station_id())]) ||
+    settings::is_doing(core, ["software.update"], [("station", addr()), ("id", "station")])
+  }
+  let on_protect = fn() {
+    let ws = signals::untracked(here).workspace
+    let id = signals::untracked(station_id)
+    let name = signals::untracked(station_name)
+    settings::lock_call(core, ws, "joinStation", sf::t("web-pages.security.join"), [("station", id)], done=sf::t("web-pages.security.joined", args=[("name", name)]))
+  }
+  let on_update = fn() {
+    let a = signals::untracked(addr)
+    if a != "" {
+      settings::act(core, sf::t("web-main.versions.update"), "software.update", settings::obj([("station", settings::str(a)), ("id", settings::str("station"))]))
+    }
+  }
+  let on_open_station = fn() {
+    let a = signals::untracked(addr)
+    if a != "" { (core.push)(.Station(a)) } else { (core.push)(.Security) }
+  }
+  let on_open_security = fn() { (core.push)(.Security) }
+  parent.box(fn(room) {
+    sf::style_node(room, fn() { sm_banner_room() }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
+    let names = fn() { if safe_mode_block_can_manage_t(block()) { "" } else { settings::manager_names(roles=["owner"], settings::workspace_view(core, here()).value, here().sub) } }
+    safe_mode_strip_node_t(room, fn() { safe_mode_action_kind_t(block(), on_station_page) }, fn() { safe_mode_banner_body_t(block(), names=names()) }, on_protect, on_update, on_open_station, on_open_security, busy)
+  }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
+  |> ignore
 }
 
 ///|
@@ -250,6 +362,32 @@ fn safe_mode_banner_card_node(parent : view::View, core : settings::Core, here :
     sf::style_node(room, fn() { sm_banner_room() }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
     let names = fn() { if safe_mode_block_can_manage(block()) { "" } else { settings::manager_names(roles=["owner"], settings::workspace_view(core, here()).value, here().sub) } }
     safe_mode_strip_node(room, block, fn() { safe_mode_banner_body(block(), names=names()) }, on_protect, on_update, on_open_station, on_open_security, busy, on_station_page=on_station_page)
+  }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Over the stations' list, while safe mode leaves `count()` of them out: how many, and to an owner 安全设置 (where each
+/// is protected; a row of the list offers 加入安全模式 itself where this device can), to anyone else whom to ask.
+fn safe_mode_list_banner_node(parent : view::View, core : settings::Core, here : () -> settings::Here, count : () -> Int) -> Unit {
+  let owner = fn() { settings::text(settings::workspace_view(core, here()).value, "role") == "owner" }
+  // (the strip's own action as a station's for an owner: 安全设置; none for anyone else)
+  let block = fn() { Some(settings::obj([("reason", settings::str("unprotected")), ("canManage", if owner() { codec::Json::True } else { codec::Json::False })])) }
+  let words = fn() {
+    let n = count().to_string()
+    if owner() {
+      sf::t("web-pages.stations.unprotected.list", args=[("n", n)])
+    } else {
+      match settings::manager_names(roles=["owner"], settings::workspace_view(core, here()).value, here().sub) {
+        "" => sf::t("web-pages.stations.unprotected.listMember", args=[("n", n)])
+        names => sf::t("web-pages.stations.unprotected.listMemberNamed", args=[("n", n), ("names", names)])
+      }
+    }
+  }
+  let open_security = fn() { (core.push)(.Security) }
+  parent.box(fn(room) {
+    sf::style_node(room, fn() { sm_banner_room() }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
+    safe_mode_strip_node(room, block, words, fn() { }, fn() { }, open_security, open_security, fn() { false })
   }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
   |> ignore
 }

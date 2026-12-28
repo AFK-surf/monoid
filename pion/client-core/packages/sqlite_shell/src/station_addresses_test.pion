@@ -1,0 +1,201 @@
+// A workspace's stations on real SQLite: `store::list_workspace_station_addresses` lists the addresses
+// `list_workspace_stations_merged` lists, in its order, reading no `station` row where the workspace's roster is kept and
+// only the overview rows' keys where it is not; `list_workspace_stations_merged` projects each kept key's value as the
+// statement before it did (every JSON type) and reads a workspace's rows by the key's range.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn sa_ok[T](res : sql::SqlResult[T]) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("station addresses: " + e.message)
+  }
+}
+
+fn sa_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("station addresses: " + what) }
+}
+
+fn sa_overview(db : sql::Sql, address : String, json : String) -> Unit {
+  let _ = sa_ok(db.run("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", params=[base_codec::json_str(address), base_codec::json_str(json)]))
+}
+
+fn sa_fit(db : sql::Sql, address : String, readable : Int) -> Unit {
+  let _ = sa_ok(db.run("INSERT OR REPLACE INTO station_fit (address, shapes, readable) VALUES (?, ?, ?)", params=[base_codec::json_str(address), base_codec::json_str(store::OVERVIEW_FIT_KEY), base_codec::json_int(readable)]))
+}
+
+fn sa_addresses(rows : Array[store::StationDocRow]) -> Array[String] {
+  let out : Array[String] = []
+  for r in rows { out.push(r.address) }
+  out
+}
+
+/// A plan's details, none a temporary B-tree.
+fn sa_plan(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  for r in sa_ok(db.all("EXPLAIN QUERY PLAN " + stmt, params=params)) {
+    let d = sql::col_text(r, 3)
+    sa_must(!d.contains("TEMP B-TREE"), "a temporary B-tree: " + d)
+    out.push(d)
+  }
+  out
+}
+
+/// The statement of `ran` since `from` that says `mark`.
+fn sa_ran(ran : Array[String], from : Int, mark : String) -> String {
+  for k in from..<ran.length() {
+    if ran[k].contains(mark) { return ran[k] }
+  }
+  panic("station addresses: no statement says " + mark)
+}
+
+/// Workspaces `w1` (a roster: one gone, one twice, one empty, one naming `/`, one without an id), `w2` (no row),
+/// `w3` (a row with no `stations`), `w4` (an empty roster), `w5` (a row that is not JSON) and their neighbours' keys
+/// (`w1.x`, `w10/…`: outside `w1`'s range), each with overview rows of its own.
+fn sa_seed(db : sql::Sql) -> Unit {
+  let roster = "{\"id\":\"w1\",\"stations\":[{\"id\":\"b\",\"name\":\"B\"},{\"id\":\"gone\"},{\"id\":\"b\"},{\"id\":\"\"},{\"id\":\"x/y\"},{\"name\":\"none\"},{\"id\":\"a\"},{\"id\":7}]}"
+  let _ = sa_ok(store::upsert_workspace(db, "w1", roster, confirmed=Some(1L)))
+  let _ = sa_ok(store::upsert_workspace(db, "w3", "{\"id\":\"w3\",\"name\":\"Three\"}", confirmed=Some(1L)))
+  let _ = sa_ok(store::upsert_workspace(db, "w4", "{\"id\":\"w4\",\"stations\":[]}", confirmed=Some(1L)))
+  let _ = sa_ok(store::upsert_workspace(db, "w5", "{not json", confirmed=Some(1L)))
+  for a in ["w1/a", "w1/b", "w1/stale", "w1.x/q", "w10/z", "w2/c", "w2/a", "w3/m", "w4/old", "w5/p", "orphan/o"] {
+    sa_overview(db, a, "{\"id\":\"" + a + "\",\"name\":\"N " + a + "\",\"online\":true}")
+  }
+  sa_fit(db, "w1/a", 1)
+  sa_fit(db, "w2/c", 0)
+}
+
+test "list_workspace_station_addresses lists what list_workspace_stations_merged lists, in its order" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("station-addresses")
+  let db = sa_ok(store::open_account_db(s.sh, "station-addresses")).db
+  sa_must(db.verified_tables.contains("station_fit"), "station_fit kept")
+  sa_seed(db)
+  for ws in ["w1", "w2", "w3", "w4", "w5", "w10", "w1.x", "none", ""] {
+    let merged = sa_addresses(sa_ok(store::list_workspace_stations_merged(db, ws)))
+    let documents = sa_addresses(sa_ok(store::list_workspace_station_documents(db, ws)))
+    let addresses = sa_ok(store::list_workspace_station_addresses(db, ws))
+    sa_must(merged == documents, ws + ": merged " + merged.join(",") + " documents " + documents.join(","))
+    sa_must(addresses == merged, ws + ": addresses " + addresses.join(",") + " merged " + merged.join(","))
+  }
+  sa_must(sa_ok(store::list_workspace_station_addresses(db, "w1")) == ["w1/b", "w1/gone", "w1/a"], "w1's roster, in its order")
+  sa_must(sa_ok(store::list_workspace_station_addresses(db, "w2")) == ["w2/a", "w2/c"], "w2's overview rows")
+  sa_must(sa_ok(store::list_workspace_station_addresses(db, "w4")).length() == 0, "an empty roster lists none")
+  // (all known: every workspace's, then the overview rows of none)
+  let all = sa_ok(store::list_workspace_station_addresses(db, ""))
+  sa_must(all.contains("w1/b") && all.contains("w1/gone") && all.contains("orphan/o") && all.contains("w1/stale"), "all: " + all.join(","))
+  db.close()
+  s.dispose()
+}
+
+test "list_workspace_station_addresses reads no station row where the roster is kept and the keys alone where not" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("station-addresses-reads")
+  let db = sa_ok(store::open_account_db(s.sh, "station-addresses-reads")).db
+  sa_seed(db)
+  for ws in ["w1", "w4"] {
+    let from = s.ran.length()
+    let _ = sa_ok(store::list_workspace_station_addresses(db, ws))
+    for k in from..<s.ran.length() {
+      sa_must(!s.ran[k].contains("station") || s.ran[k].contains("FROM workspace"), ws + ": read " + s.ran[k])
+    }
+  }
+  // (the roster read of the database, no row cache: still no station row)
+  let _ = sa_ok(store::upsert_workspace(db, "w1", "{\"id\":\"w1\",\"stations\":[{\"id\":\"a\"}]}", confirmed=Some(2L)))
+  let from = s.ran.length()
+  sa_must(sa_ok(store::list_workspace_station_addresses(db, "w1")) == ["w1/a"], "the roster written")
+  for k in from..<s.ran.length() {
+    sa_must(!s.ran[k].contains("FROM station"), "read " + s.ran[k])
+  }
+  // (no roster: the overview rows' keys of `w2`'s range, of the key's index alone)
+  let from2 = s.ran.length()
+  let _ = sa_ok(store::list_workspace_station_addresses(db, "w2"))
+  let stmt = sa_ran(s.ran, from2, "FROM station")
+  sa_must(stmt == store::sql_station_overview_addresses_ws(), "the ranged read: " + stmt)
+  let plan = sa_plan(db, stmt, [base_codec::json_str("w2/"), base_codec::json_str("w20")])
+  // (`station_kind_addr_confirmed` on 3.45, or narrower covering `station_kind_address` on 3.51+: the kind and the key's range)
+  sa_must(plan == ["SEARCH station USING COVERING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)"] || plan == ["SEARCH station USING COVERING INDEX station_kind_address (kind=? AND address>? AND address<?)"], "plan: " + plan.join(" | "))
+  let plan_all = sa_plan(db, store::sql_station_overview_addresses(), [])
+  sa_must(plan_all == ["SEARCH station USING COVERING INDEX station_kind_addr_confirmed (kind=?)"] || plan_all == ["SEARCH station USING COVERING INDEX station_kind_address (kind=?)"], "plan of all: " + plan_all.join(" | "))
+  db.close()
+  s.dispose()
+}
+
+/// `list_workspace_stations_merged`'s statement before it read each kept key's value as `json_each` read it.
+fn sa_merged_before() -> String {
+  "SELECT s.address,s.confirmed,CASE WHEN f.readable IS NULL THEN s.json ELSE " +
+  "json_set((SELECT json_group_object(o.key, s.json -> o.fullkey) FROM json_each(s.json) o " +
+  "WHERE o.key IN ('id','name','online','reconnecting','stateBusy','stateText','summary','problems','joined','mine','emoji','icon','face','line','blocked','protect','lastSeen','version','way','home','host') " +
+  "OR (f.readable=1 AND o.key IN ('acceptAutoChats','counts','viewer','autoChats','features','disk','drive','overview'))), '$._overviewUnreadable', json(CASE f.readable WHEN 0 THEN 'true' ELSE 'false' END)) END " +
+  "FROM station s LEFT JOIN station_fit f ON f.address=s.address AND f.shapes=? WHERE s.kind='overview' AND (?2='' OR substr(s.address,1,length(?2)+1)=?2||'/') ORDER BY s.address"
+}
+
+fn sa_flag(j : base_codec::Json) -> String {
+  match base_codec::json_get(j, "_overviewUnreadable") { Some(v) => base_codec::json_stringify(v); None => "" }
+}
+
+fn sa_canon(text : String) -> String {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => base_codec::json_stringify(j)
+    base_codec::JsonParseResult::Err(_) => panic("station addresses: not JSON: " + text)
+  }
+}
+
+test "list_workspace_stations_merged projects every JSON type as before and reads a workspace by the key's range" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("stations-merged")
+  let db = sa_ok(store::open_account_db(s.sh, "stations-merged")).db
+  let doc = "{\"id\":\"st\",\"name\":\"N \\\"q\\\" \\\\ \\n \\u00e9 \\/ 😀 名\",\"online\":true,\"reconnecting\":false,\"stateBusy\":null," +
+  "\"stateText\":\"\",\"joined\":1712345678901,\"lastSeen\":-42,\"face\":0.30000000000000004,\"line\":12345678901234567890,\"icon\":1e5," +
+  "\"emoji\":-0.0,\"version\":2.50,\"summary\":{\"a\":[1,2.5,{\"b\":null}],\"c\":\"d\",\"e\":true},\"problems\":[],\"mine\":{}," +
+  "\"counts\":{\"running\":3,\"x\":[false]},\"disk\":{\"free\":0.1},\"features\":[\"f\"],\"overview\":{\"deep\":{\"deeper\":[[]]}}," +
+  "\"secret\":\"not kept\",\"processes\":[{\"pid\":1}],\"blocked\":false,\"protect\":true,\"way\":\"w\",\"home\":\"/h\",\"host\":\"h\"}"
+  for ws in ["w1", "w2"] {
+    for st in ["read", "unread", "unfit"] {
+      sa_overview(db, ws + "/" + st, doc)
+    }
+    sa_fit(db, ws + "/read", 1)
+    sa_fit(db, ws + "/unread", 0)
+  }
+  sa_overview(db, "w10/read", doc)
+  sa_fit(db, "w10/read", 1)
+  for ws in ["w1", "w2", "w10", ""] {
+    let before = sa_ok(db.all(sa_merged_before(), params=[base_codec::json_str(store::OVERVIEW_FIT_KEY), base_codec::json_str(ws)]))
+    let rows : Array[store::StationDocRow] = []
+    for r in before {
+      rows.push(store::StationDocRow::{ address: sql::col_text(r, 0), kind: "overview", json: sql::col_text(r, 2), confirmed: sql::col_opt_int64(r, 1) })
+    }
+    let expected = sa_ok(store::list_workspace_station_documents(db, ws, overviews=Some(rows)))
+    let from = s.ran.length()
+    let merged = sa_ok(store::list_workspace_stations_merged(db, ws))
+    sa_must(merged.length() == expected.length() && merged.length() > 0, ws + ": " + merged.length().to_string() + " rows, " + expected.length().to_string() + " before")
+    for i in 0..<merged.length() {
+      sa_must(merged[i].address == expected[i].address && merged[i].confirmed == expected[i].confirmed, ws + ": row " + i.to_string())
+      sa_must(sa_canon(merged[i].json) == sa_canon(expected[i].json), ws + ": " + merged[i].address + "\n" + merged[i].json + "\n" + expected[i].json)
+    }
+    let stmt = sa_ran(s.ran, from, "LEFT JOIN station_fit f")
+    let plan = if ws.length() > 0 {
+      sa_plan(db, stmt, [base_codec::json_str(store::OVERVIEW_FIT_KEY), base_codec::json_str(ws + "/"), base_codec::json_str(ws + "0")])
+    } else {
+      sa_plan(db, stmt, [base_codec::json_str(store::OVERVIEW_FIT_KEY)])
+    }
+    if ws.length() > 0 {
+      sa_must(plan[0] == "SEARCH s USING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)" || plan[0] == "SEARCH s USING INDEX station_kind_address (kind=? AND address>? AND address<?)", ws + ": plan " + plan.join(" | "))
+      for d in plan { sa_must(!d.starts_with("SCAN s"), ws + ": plan scans the stations: " + plan.join(" | ")) }
+    }
+  }
+  // (the projection: the kept keys alone, each as written, the unreadable told)
+  let w1 = sa_ok(store::list_workspace_stations_merged(db, "w1"))
+  let read = match base_codec::json_parse(w1[0].json) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("read") }
+  sa_must(w1[0].address == "w1/read" && base_codec::json_get(read, "secret").is_none() && base_codec::json_get(read, "processes").is_none(), "kept keys alone: " + w1[0].json)
+  sa_must(base_codec::json_get(read, "counts").is_some() && sa_flag(read) == "false", "readable keys: " + w1[0].json)
+  sa_must(w1[0].json.contains("0.30000000000000004") && w1[0].json.contains("12345678901234567890") && w1[0].json.contains("\"stateBusy\":null") && w1[0].json.contains("\"reconnecting\":false"), "values as written: " + w1[0].json)
+  let unread = match base_codec::json_parse(w1[2].json) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("unread") }
+  sa_must(w1[2].address == "w1/unread" && base_codec::json_get(unread, "counts").is_none() && sa_flag(unread) == "true", "unreadable: " + w1[2].json)
+  sa_must(w1[1].address == "w1/unfit" && w1[1].json == doc, "no fit: the row whole")
+  db.close()
+  s.dispose()
+}

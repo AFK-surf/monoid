@@ -397,9 +397,9 @@ fn code_of(ch : Char) -> String {
 let screen_text_max : Int = 16384
 
 ///|
-/// Split `line` into chunks of at most `limit` UTF-16 code units without cutting a surrogate pair.
+/// Keep each chunk within the UTF-16 limit. A scalar wider than the limit travels alone.
 fn split_screen_text(line : String, limit : Int) -> Array[String] {
-  let n = utf16::len(line)
+  let n = line.length()
   if n == 0 {
     return []
   }
@@ -407,26 +407,24 @@ fn split_screen_text(line : String, limit : Int) -> Array[String] {
     return [line]
   }
   let out : Array[String] = []
-  let mut start = 0
+  let mut start_byte = 0
   let mut at = 0
+  let mut chunk_u16 = 0
   while at < n {
-    let (_, next) = utf16::cursor_step(line, at)
-    if next - start > limit {
-      if at > start {
-        out.push(utf16::slice(line, start, at))
-        start = at
-      } else {
-        out.push(utf16::slice(line, start, next))
-        start = next
-        at = next
-        continue
-      }
+    let (ch, next) = utf16::cursor_step(line, at)
+    let width = if ch.to_int() > 0xFFFF { 2 } else { 1 }
+    if chunk_u16 > 0 && chunk_u16 + width > limit {
+      out.push(line.slice(start_byte, at))
+      start_byte = at
+      chunk_u16 = 0
     }
+    chunk_u16 = chunk_u16 + width
     at = next
   }
-  if start < n {
-    out.push(utf16::slice(line, start, n))
+  if start_byte == 0 {
+    return [line]
   }
+  out.push(line.slice(start_byte, n))
   out
 }
 
@@ -458,7 +456,7 @@ fn type_words(send : (codec::Json) -> Unit, held : sf::KeyPadMods, words : Strin
 }
 
 ///|
-/// The frame's own zoom, on this device only (never sent): mbui's @motion.Zoom, the frame fitted edge to edge (larger
+/// The frame's own zoom, on this device only (never sent): Invar's @motion.Zoom, the frame fitted edge to edge (larger
 /// than its pixels where the stage has room), zoomed from the fitted size to `screen_max_zoom` times it. Kept within
 /// the stage: smaller than it, centred; larger, no gap at its edges.
 fn screen_zoom() -> motion::Zoom {

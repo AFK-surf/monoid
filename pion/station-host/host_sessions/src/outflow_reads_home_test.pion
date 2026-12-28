@@ -1,0 +1,33 @@
+import "host_mesh"
+
+// `answer_outflow_reads` (remote.pion): another station's chat read, finished by the index keeper, goes out only where
+// the home workspace is still the one it was asked in.
+
+test "another station's chat read is held to the home workspace as it is once that read is in" {
+  let plane = host_mesh::PlaneInbox::new()
+  let answers : Array[Channel[Result[String, String]]] = []
+  let reads : Array[(host_mesh::PeerRequest, Channel[Result[String, String]], String, Int64)] = []
+  for _i in 0..<3 {
+    let ch : Channel[Result[String, String]] = Channel::new(1)
+    answers.push(ch)
+    reads.push((host_mesh::PeerRequest::local("ws-a", "st-b", "{}", plane), ch, "ws-a", 1L))
+  }
+  debug_assert(answers[0].send(Ok("first")), "the first read is in")
+  // The home changes as the first is judged, and the second comes in only then; the third is still being read.
+  let mut looks = 0
+  let waiting = answer_outflow_reads(reads, fn() -> (String, Int64) {
+    looks += 1
+    if looks > 1 { return ("ws-a", 2L) }
+    debug_assert(answers[1].send(Ok("second")), "the second read is in")
+    ("ws-a", 1L)
+  })
+  let next = fn() -> Result[host_mesh::PeerAnswer, String] {
+    match plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, res, _))) => res
+      _ => panic("no answer")
+    }
+  }
+  match next() { Ok(a) => debug_assert(a.raw == Some("first"), "the first as it was read"); Err(e) => panic(e) }
+  match next() { Err(e) => debug_assert(e == "workspace changed", "the second: " + e); Ok(_) => panic("a read of the home from before went out") }
+  debug_assert(waiting.length() == 1 && looks == 2, "the third waits, looked at only once it is in")
+}

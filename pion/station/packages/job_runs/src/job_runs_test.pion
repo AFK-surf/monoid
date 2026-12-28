@@ -1,0 +1,59 @@
+import "sql_db"
+import "base_codec"
+
+test "a waiting notice carries its run past its words, and gives both back" {
+  let marked = notice_with_run("reflect says: tick", "ab12")
+  if notice_run_of(marked) != ("reflect says: tick", "ab12") { panic(marked) }
+  if notice_with_run("a job ended", "") != "a job ended" { panic("none carried: its words as they are") }
+  if notice_run_of("a job ended") != ("a job ended", "") { panic("none") }
+}
+
+test "a turn's end says why it stopped in a person's words" {
+  if aborted_words(Some("user")) != "stopped" || aborted_words(None) != "stopped" { panic("a person's stop") }
+  if aborted_words(Some("other: cut off by restart")) != "cut off by restart" { panic("a restart's cut") }
+}
+
+test "choose the post query once per search and bind the window limits" {
+  for tier in [1, 2, 3] {
+    let probes : Array[Int] = []
+    let threads : Array[Int] = []
+    let reads : Array[String] = []
+    let all = fn(sql : String, args : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+      if sql.contains("FROM thread_sessions") {
+        let rows : Array[Map[String, base_codec::Json]] = []
+        for id in threads {
+          let row : Map[String, base_codec::Json] = Map::new()
+          row.set("thread", base_codec::json_int(id))
+          rows.push(row)
+        }
+        return Ok(rows)
+      }
+      if sql.contains("FROM legacy_agent_meta") { return Ok([Map::new()]) }
+      if sql.contains("FROM threads") { return Ok([]) }
+      reads.push(sql)
+      let count = if tier == 3 { 4 } else { 5 }
+      if args.length() != count || post_limit(args[count - 1]) != 400 { panic("window limit") }
+      if count == 5 && post_limit(args[3]) != 399 { panic("window offset") }
+      Ok([])
+    }
+    let run = fn(_sql : String, _args : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { panic("unexpected write") }
+    let has = fn(want : Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError] {
+      if want.length() != 2 || want[0] != ("index", "entries_agent_at") || want[1] != ("table", "legacy_agent_meta") { panic("schema probe") }
+      probes.push(1)
+      Ok([tier == 1, tier != 3])
+    }
+    let db = RunsDb::with_schemas(all, run, Some(has))
+    match post_query(RunsDb::new(all, run)) { Ok(s) if s == POST_WINDOW => (); _ => panic("missing schema adapter") }
+    match newest_post_since(db, "a", 3000L) { Ok(None) => (); _ => panic("empty threads") }
+    if probes.length() != 0 { panic("probe without threads") }
+    threads.push(1)
+    threads.push(2)
+    match newest_post_since(db, "a", 3000L) { Ok(None) => (); _ => panic("empty posts") }
+    let expected = if tier == 1 { POST_INDEXED } else if tier == 2 { POST_LEGACY } else { POST_WINDOW }
+    if probes.length() != 1 || reads.length() != 2 || reads[0] != expected || reads[1] != expected { panic("post query selection") }
+  }
+}
+
+fn post_limit(value : base_codec::Json) -> Int {
+  match value { base_codec::Json::Num(n, _) => n.to_int(); _ => panic("integer expected") }
+}

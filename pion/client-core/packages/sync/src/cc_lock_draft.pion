@@ -48,6 +48,58 @@ pub fn ClientCore::set_lock_signer_maker(self : ClientCore, make : ((Result[Stri
   self.lock_writes.make_signer = Some(make)
 }
 
+/// Set how this device signs with a specific key id other than the default (the staged next one, the retired one).
+pub fn ClientCore::set_lock_signer_with(self : ClientCore, sign_with : Option[(String, Bytes) -> Option[Bytes]]) -> Unit {
+  self.lock_writes.sign_with = sign_with
+}
+
+/// Set explicit `lock-signer-next` load state (`"unloaded" | "absent" | "loaded" | "failed"`).
+pub fn ClientCore::set_next_signer_status(self : ClientCore, status : String) -> Unit {
+  self.lock_writes.next_signer_status = status
+}
+
+/// Set explicit `lock-signer-prev` load state, as `set_next_signer_status`'s.
+pub fn ClientCore::set_prev_signer_status(self : ClientCore, status : String) -> Unit {
+  self.lock_writes.prev_signer_status = status
+}
+
+/// Set how `lock-signer-next` is read again (a verification pressed while it was not read): told here, then answered.
+pub fn ClientCore::set_next_signer_reread(self : ClientCore, reread : Option[(() -> Unit) -> Unit]) -> Unit {
+  self.lock_writes.reread_next_signer = reread
+}
+
+/// Set device-level `secure/v2` retry hook invoked by `lock.confirmSigner` when `secure_fault` is set.
+pub fn ClientCore::set_secure_retry_hook(self : ClientCore, retry : Option[((Result[Unit, String]) -> Unit) -> Unit]) -> Unit {
+  self.lock_writes.retry_secure_bootstrap = retry
+}
+
+/// Set provider listing all mounted account slots so self-healing scans and promotes across the whole device.
+pub fn ClientCore::set_all_slots_for_heal(self : ClientCore, provider : Option[() -> Array[ClientCore]]) -> Unit {
+  self.lock_writes.all_slots_for_heal = provider
+}
+
+/// Set provider reporting whether every persisted account is mounted in an active slot (fail-closed gate).
+pub fn ClientCore::set_all_accounts_mounted(self : ClientCore, provider : Option[() -> Bool]) -> Unit {
+  self.lock_writes.all_accounts_mounted = provider
+}
+
+/// Share one device-level `self_heal_busy` box across all mounted account slots.
+pub fn ClientCore::set_self_heal_busy_box(self : ClientCore, busy : Array[Bool]) -> Unit {
+  if busy.length() > 0 {
+    self.lock_writes.self_heal_busy_box = busy
+  }
+}
+
+/// Set two-phase shared-`sign_key` self-healing hooks (`lock-signer-next` persistence and atomic promotion).
+pub fn ClientCore::set_self_heal_hooks(
+  self : ClientCore,
+  ensure_next : ((Result[String, String]) -> Unit) -> Unit,
+  promote_next : (String, (Result[String, String]) -> Unit) -> Unit,
+) -> Unit {
+  self.lock_writes.ensure_next_signer = Some(ensure_next)
+  self.lock_writes.promote_next_signer = Some(promote_next)
+}
+
 /// Whether a draft changed since this was last asked (the `lockDraft` topic to be told), cleared by asking.
 pub fn ClientCore::take_lock_draft_touched(self : ClientCore) -> Bool {
   let t = self.lock_writes.draft_touched
@@ -325,15 +377,17 @@ fn json_num_or(j : base_codec::Json, k : String, d : Double) -> Double {
   }
 }
 
-/// The devices each station said came to it, one per person and device (`mergeSeen`): what a later list says over
-/// what an earlier did, their base, kind and label kept where it says none, first seen the earliest, last the latest.
+/// The devices each station said came to it, one per person and device (`mergeSeen`): what the row seen latest says over
+/// what the other did (of two seen at once, the later list's), their base, kind and label kept where it says none, first
+/// seen the earliest, last the latest. A device is its base key (`seen_row_key`): an app comes from another endpoint
+/// each time it starts, which the TypeScript core kept as a row of its own.
 fn lock_merge_seen(lists : Array[Array[base_codec::Json]]) -> Array[base_codec::Json] {
   let order : Array[String] = []
   let by : Map[String, base_codec::Json] = Map::new()
   for i in 0..<lists.length() {
     for j in 0..<lists[i].length() {
       let r = lists[i][j]
-      let key = j_str(r, "sub") + "\n" + j_str(r, "device")
+      let key = seen_row_key(r)
       match by.get(key) {
         None => {
           order.push(key)
@@ -360,26 +414,20 @@ fn lock_merge_seen(lists : Array[Array[base_codec::Json]]) -> Array[base_codec::
               _ => ()
             }
           }
-          put_all(had)
-          put_all(r)
-          let keep = ["base", "kind", "label"]
-          for x in 0..<keep.length() {
-            let f = keep[x]
-            match base_codec::json_get(r, f) {
-              Some(base_codec::Json::Null) | None =>
-              match base_codec::json_get(had, f) {
-                Some(v) => put(f, v)
-                None => ()
-              }
-              _ => ()
+          let l1 = json_num_or(had, "last_seen", 0.0)
+          let l2 = json_num_or(r, "last_seen", 0.0)
+          let (older, newer) = if l1 > l2 { (r, had) } else { (had, r) }
+          put_all(older)
+          put_all(newer)
+          for f in ["base", "kind", "label"] {
+            if j_str(newer, f).length() == 0 && j_str(older, f).length() > 0 {
+              put(f, base_codec::json_str(j_str(older, f)))
             }
           }
           let inf = 1.0e308
           let f1 = json_num_or(had, "first_seen", inf)
           let f2 = json_num_or(r, "first_seen", inf)
           put("first_seen", base_codec::json_num(if f1 < f2 { f1 } else { f2 }))
-          let l1 = json_num_or(had, "last_seen", 0.0)
-          let l2 = json_num_or(r, "last_seen", 0.0)
           put("last_seen", base_codec::json_num(if l1 > l2 { l1 } else { l2 }))
           by.set(key, base_codec::json_obj(fields))
         }
@@ -398,13 +446,9 @@ fn lock_merge_seen(lists : Array[Array[base_codec::Json]]) -> Array[base_codec::
 
 /// The workspace's view as the cloud last gave it, None where it is not kept or not readable.
 fn ClientCore::lock_workspace_view(self : ClientCore, ws : String) -> Option[base_codec::Json] {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => Some(j)
-      base_codec::JsonParseResult::Err(_) => None
-    }
-    _ => None
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(_) => None
   }
 }
 

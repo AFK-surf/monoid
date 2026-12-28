@@ -1,0 +1,35 @@
+import "sf"
+import "ui"
+
+// Comma's look's keys on a web service's page (its size, its turn, marking's close and a mark's delete) and 前往文件夹's
+// keycap: Comma's corners, still.fail's capsules and discs as they were.
+
+///|
+test "Comma's look: a service's keys are rounded-sm as keys of an icon, rounded-md once their words show; still.fail's round" {
+  for comma in [true, false] {
+    sf::set_comma_look(comma)
+    let icon : ui::Radius = if comma { .Exact(6.0) } else { .Full }
+    let words : ui::Radius = if comma { .Exact(8.0) } else { .Full }
+    for s in [("size_key", size_key()), ("custom_turn", custom_turn()), ("mark_close", mark_close()), ("mark_note_remove", mark_note_remove())] {
+      if s.1.base.radius != Some(icon) { panic("comma \{comma}: \{s.0} not a key of an icon's corner") }
+    }
+    for s in [("size_key_sized", size_key_sized()), ("size_key_moving", size_key_moving())] {
+      if s.1.base.radius != Some(words) { panic("comma \{comma}: \{s.0} not a key of words' corner") }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "Comma's look: 前往文件夹's Tab a keycap as Comma's (rounded-xs, filled, no line); still.fail's a capsule with its line" {
+  for comma in [true, false] {
+    sf::set_comma_look(comma)
+    let k = go_key_box()
+    if comma {
+      if k.base.radius != Some(.Exact(4.0)) || k.base.border is Some(_) { panic("comma: the keycap's corner or line") }
+    } else if k.base.radius != Some(.Full) || k.base.border != Some(.B0_5) {
+      panic("still.fail: the keycap's capsule and line")
+    }
+  }
+  sf::set_comma_look(false)
+}

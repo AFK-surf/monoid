@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "builders_legacy"
+import "builders_search"
 import "host_runtime"
 import "sql_db"
 import "station_jobs"
@@ -410,7 +411,8 @@ test "awake deadlines parity: recursive_triggers OFF/ON replacement, 3-seed fuzz
   db_u.close()
 }
 
-test "awake deadlines parity: non-blocking legacy install and two-connection upgrade while old writer mutates" {
+test "awake deadlines parity: non-blocking legacy install and two-connection upgrade while old writer mutates" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("awake-deadlines-upgrade")
   let path = dir + "/station.db"
   let db = match sql_db::Db::create(path) {
@@ -478,7 +480,8 @@ test "awake deadlines parity: non-blocking legacy install and two-connection upg
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "awake deadlines parity: awake_check_needs_hold branches, awake_any_running_db, and ReadIndexBuilder AwakeWaits backfill" {
+test "awake deadlines parity: awake_check_needs_hold branches, awake_any_running_db, and ReadIndexBuilder AwakeWaits backfill" (w : World) {
+  station_sys::set_world(w)
   // 1. P2-3: active_count == 0 but DB sessions.running == 1 holds awake and short-circuits jobs.
   let db_run = ad_open_fresh(":memory:")
   ad_seed_session(db_run, "r1", "tok-r1")
@@ -558,6 +561,8 @@ test "awake deadlines parity: awake_check_needs_hold branches, awake_any_running
       )
     }
     debug_assert(!ad_meta_complete(bdb, "session_awake_wait_meta"), "awake starts incomplete")
+    // The files queued for a filter are the process's: ones another test left would keep the builder at work.
+    builders_search::clear_history_prefilter_warm_queue()
     let builder = ReadIndexBuilder::new(bpath, host_runtime::CancelToken::new(), handover_open=true)
     builder.enqueue_keys(startup_preenqueue_keys())
     let mut guard_steps = 0
@@ -581,7 +586,8 @@ test "awake deadlines parity: awake_check_needs_hold branches, awake_any_running
   }
 }
 
-test "awake deadlines parity: mid-backfill behind-cursor mutation, NULL/failed/unended waits, and single-statement WAL snapshot" {
+test "awake deadlines parity: mid-backfill behind-cursor mutation, NULL/failed/unended waits, and single-statement WAL snapshot" (w : World) {
+  station_sys::set_world(w)
   // 1. awake-waits-index.test.ts:26-43: seed pre-install DB, backfill in slices of 2, mutate behind-cursor ('a','aa') + ahead ('c','d')
   let db1 = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic("create db1: " + e.message) }
   debug_assert(station_store::init_schema(db1, wait_ms=5000, now_ms=1000L).is_ok(), "init db1")
@@ -653,5 +659,58 @@ test "awake deadlines parity: mid-backfill behind-cursor mutation, NULL/failed/u
   debug_assert(station_store::awake_wait(db3, 60600L, 60000L) is Ok(Some(false)), "0.5 releases at 60600")
   old3.close()
   db3.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "store_needs_hold: a turn, a live wait or a job with no port holds the store of a data dir; an idle one lets go; one not read holds" (w : World) {
+  station_sys::set_world(w)
+  let data = "/tmp/needs-hold-" + station_sys::random_hex(12).unwrap_or("0")
+  debug_assert(store_needs_hold(data, 1000L), "a store that is not there must hold")
+  debug_assert(station_sys::mkdir_p(data), "make " + data)
+  let db = ad_open_fresh(data + "/stillfail.db")
+  debug_assert(!store_needs_hold(data, 1000L), "an idle store held")
+  ad_seed_session(db, "s", "tok-s")
+  ad_seed_turn(db, "t1", "s", 0L, Some(1L), "completed", "waiting", Some(600L))
+  debug_assert(store_needs_hold(data, 100000L), "a live wait let go")
+  debug_assert(!store_needs_hold(data, 5000000L), "a wait long over held")
+  debug_assert(
+    db.run("INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES('j','s','build','make','/w',NULL,'tok-j','running',4000000,'/w/log')", []).is_ok(),
+    "seed job",
+  )
+  debug_assert(store_needs_hold(data, 5000000L), "a job with no port let go")
+  db.close()
+}
+
+test "awake check on the caller's connection reads that store alone, never stillfail.db" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("awake-check-conn")
+  let file = dir + "/stillfail.db"
+  let conn = ad_open_fresh(":memory:")
+  ad_seed_session(conn, "w1", "tok-w1")
+  ad_seed_turn(conn, "tw1", "w1", 0L, Some(1000L), "completed", "waiting", Some(60L))
+  debug_assert(ad_deadlines_actual(conn) == "w1=61000", "the wait's deadline is in the caller's store")
+  let owner = wt_test_owner(dir)
+  let jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  let errs : Array[String] = []
+  let on_err = fn(msg : String) -> Unit { errs.push(msg) }
+  debug_assert(station_sys::stat_raw(file).is_none(), "no store on disk")
+  // 1000 + 60000 waited + 60000 linger = 121000, exclusive.
+  debug_assert(awake_check_needs_hold(jobs, owner, 120999L, on_err, db=Some(conn)), "the caller's wait holds")
+  debug_assert(!awake_check_needs_hold(jobs, owner, 121000L, on_err, db=Some(conn)), "the caller's wait is over")
+  debug_assert(!awake_check_needs_hold(jobs, owner, 120999L, on_err), "with no connection given, no store: nothing holds")
+  debug_assert(station_sys::stat_raw(file).is_none(), "no store made on disk")
+  // A file no connection can read as a store: the caller's is read all the same, and left open.
+  debug_assert(station_sys::write_file_mode(file, "not a store, not a store, not a store".to_bytes(), 384, false), "write a bad store")
+  debug_assert(awake_check_needs_hold(jobs, owner, 120999L, on_err, db=Some(conn)), "a bad store on disk is not looked at")
+  debug_assert(errs.length() == 0, "no error said")
+  debug_assert(conn.first("SELECT 1 FROM sessions", []) is Ok(Some(_)), "the caller's connection stays open")
+  conn.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

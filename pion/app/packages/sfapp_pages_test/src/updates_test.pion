@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "motion"
 import "sf"
 import "sfapp"
@@ -66,7 +67,7 @@ test "the combined updates list says each downloaded version once and keeps the 
   t.frame()
   sfbase::update_version.v = 11005
   t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\",\"away\":false}")
-  if !(sfbase::update_as_row() == Some(("0.1.11005 → 0.1.11013 已下载", Option::None, "重启更新"))) { panic("assert_eq failed at updates_test.mbt:66") }
+  if !(sfbase::update_as_row() == Some(("0.1.11005 → 0.1.11013 已下载", Option::None, "重启"))) { panic("assert_eq failed at updates_test.mbt:66") }
   t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\",\"away\":true}")
   if !(sfbase::update_as_row() == Some(("0.1.11005 → 0.1.11013 已下载，将自动安装", Option::None, ""))) { panic("assert_eq failed at updates_test.mbt:68") }
 }
@@ -187,6 +188,7 @@ test "none newer: the row offers to check, and asked now says 已是最新" {
 ///|
 test "no source: nothing is asked; asked now, it says why" {
   sfapp::fresh_app()
+  sf::set_words(sfbase::fill)
   sfbase::update_version.v = 1
   let said = []
   sfbase::update_check(sffixture::fixture("home"), false, done=fn(w) { said.push(w) })
@@ -223,9 +225,21 @@ test "still.fail cloud's feed asked with the release keys the app's environment 
 
 ///|
 test "an update's download answered otherwise: its status in Updates.kt's words" {
+  sf::set_words(sfbase::fill)
   if !(sfbase::update_error("status 404") == "下载返回 404") { panic("assert_eq failed at updates_test.mbt:247") }
   if !(sfbase::update_error("incomplete") == "下载的文件不完整，请重试") { panic("assert_eq failed at updates_test.mbt:248") }
   if !(sfbase::update_error("no space") == "no space") { panic("assert_eq failed at updates_test.mbt:249") }
+}
+
+///|
+/// FB-138: a cache's copy of a build put again under its name, not the feed's file: told as such, never as a network
+/// cut (网络中断，正在继续下载) nor as bare English.
+test "an update's bytes not the feed's file: told so in the person's words" {
+  sf::set_words(sfbase::fill)
+  let said = "下载的更新包校验失败（与发布的版本不一致），请稍后重试"
+  if !(sfbase::update_error("mismatch") == said) { panic("mismatch: " + sfbase::update_error("mismatch")) }
+  if !(sfbase::update_error("not the signed one (SHA-256)") == said) { panic("a Windows host from before") }
+  if sfbase::update_error("mismatch") == sf::t("android-misc.updates.retrying") { panic("never a network cut") }
 }
 
 ///|
@@ -416,4 +430,442 @@ test "perf57: update_on_release_node activates reactively when set_update_source
   told.set(11)
   t.frame()
   if !(asked == ["1 false"]) { panic("assert_eq failed at updates_test.mbt:465") }
+}
+
+///|
+test "update_go: past the interactive deadline, checking unlocks and a late answer never forces update_apply" {
+  sfapp::new_run()
+  let src = sffixture::fixture("home")
+  let initial = release(["修复卡顿"])
+  let pending : Array[(Result[codec::Json, String]) -> Unit] = []
+  sfbase::update_version.v = 1
+  sfbase::set_update_source(Some(sfbase::UpdateSource::{
+    check: fn(_, now, done) {
+      if now {
+        pending.push(done)
+      } else {
+        done(Ok(initial))
+      }
+    },
+    url: fn(file) { "https://example.test/releases/" + file },
+  }))
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/updates_test.pion@stillfail")
+  t.frame()
+  t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\",\"away\":false}")
+  t.frame()
+
+  sfbase::update_go(src)
+  if !sfbase::update.checking.get() { panic("checking should be true while interactive check is in flight") }
+  if !(pending.length() == 1) { panic("expected 1 in-flight now:true check") }
+
+  // Past the interactive deadline, checking unlocks automatically without calling apply.
+  t.frame(ms=sfbase::update_go_deadline_ms + 100.0)
+  if sfbase::update.checking.get() { panic("checking should unlock after update_go_deadline_ms") }
+  if t.update_asked().contains("apply") { panic("must not apply on deadline expiry") }
+
+  // Late failure answer (e.g. core timeout) must never trigger update_apply.
+  (pending[0])(Err("timed out"))
+  if t.update_asked().contains("apply") { panic("late error must not trigger update_apply") }
+
+  // Second press starts a fresh check; a late Ok for a newer build past deadline updates available/fetch without apply.
+  sfbase::update_go(src)
+  if !(pending.length() == 2) { panic("expected 2nd in-flight check") }
+  t.frame(ms=sfbase::update_go_deadline_ms + 100.0)
+  if sfbase::update.checking.get() { panic("2nd check should unlock after deadline") }
+  let newer : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("versionCode", codec::Json::Number(3.0, Option::None)), ("versionName", codec::Json::String("0.1.2")), ("file", codec::Json::String("android/stillfail-3.apk")), ("sha256", codec::Json::String("cd")), ("size", codec::Json::Number(1000.0, Option::None)), ("news", codec::Json::Array([]))]))
+  (pending[1])(Ok(newer))
+  if t.update_asked().contains("apply") { panic("late ok must not trigger update_apply") }
+  if !(t.update_asked().contains("fetch stillfail-3.apk false")) { panic("late newer build should still refresh and background-fetch") }
+}
+
+///|
+test "update_go: navigating away before a fast answer skips update_apply" {
+  sfapp::new_run()
+  let src = sffixture::fixture("home")
+  let initial = release(["修复卡顿"])
+  let pending : Array[(Result[codec::Json, String]) -> Unit] = []
+  sfbase::update_version.v = 1
+  sfbase::set_update_source(Some(sfbase::UpdateSource::{
+    check: fn(_, now, done) {
+      if now {
+        pending.push(done)
+      } else {
+        done(Ok(initial))
+      }
+    },
+    url: fn(file) { "https://example.test/releases/" + file },
+  }))
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/updates_test.pion@stillfail")
+  t.frame()
+  t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\",\"away\":false}")
+  t.frame()
+
+  sfbase::update_go(src)
+  if !(pending.length() == 1) { panic("expected 1 in-flight check") }
+  // User moves to another page well before the 3s deadline.
+  t.frame(ms=500.0)
+  sfbase::app.nav.push(.Settings)
+  t.frame()
+  (pending[0])(Ok(initial))
+  if sfbase::update.checking.get() { panic("checking should clear when fast answer arrives") }
+  if t.update_asked().contains("apply") { panic("must not force update_apply after user navigated away") }
+}
+
+///|
+test "stale_build_action: past the interactive deadline, late answer neither applies nor pops dialog" {
+  sfapp::new_run()
+  let src = sffixture::fixture("home")
+  let pending : Array[(Result[codec::Json, String]) -> Unit] = []
+  sfbase::update_version.v = 1
+  sfbase::set_update_source(Some(sfbase::UpdateSource::{
+    check: fn(_, now, done) {
+      if now {
+        pending.push(done)
+      } else {
+        done(Ok(codec::Json::Null))
+      }
+    },
+    url: fn(file) { "https://example.test/releases/" + file },
+  }))
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/updates_test.pion@stillfail")
+  t.frame()
+  sfbase::stale_build.set(true)
+  sfbase::stale_build_action(src)
+  if !sfbase::update.checking.get() { panic("stale_build_action should enter checking") }
+  if !(pending.length() == 1) { panic("expected 1 in-flight stale_build check") }
+  t.frame(ms=sfbase::update_go_deadline_ms + 100.0)
+  if sfbase::update.checking.get() { panic("stale_build_action checking should unlock after deadline") }
+  (pending[0])(Ok(codec::Json::Null))
+  if sfbase::update_dialog_open() { panic("late stale_build answer must not pop update dialog") }
+  if t.update_asked().contains("apply") { panic("late stale_build answer must not apply") }
+}
+
+///|
+test "update_go: the wide rail's 重启更新 pressed with the mouse applies once a later answer comes, the focus it let go as it checked no move of the person's" {
+  sfapp::new_run()
+  let src = sffixture::fixture("home")
+  let initial = release(["修复卡顿"])
+  let pending : Array[(Result[codec::Json, String]) -> Unit] = []
+  sfbase::update_version.v = 1
+  sfbase::set_update_source(Some(sfbase::UpdateSource::{
+    check: fn(_, now, done) {
+      if now {
+        pending.push(done)
+      } else {
+        done(Ok(initial))
+      }
+    },
+    url: fn(file) { "https://example.test/releases/" + file },
+  }))
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/updates_test.pion@stillfail")
+  t.frame()
+  t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\",\"away\":false}")
+  t.run_for(ui::move_most_ms)
+  let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="重启更新")).rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  if !(pending.length() == 1) { panic("expected the press to ask still.fail cloud once: \{pending.length()}") }
+  if !sfbase::update.checking.get() { panic("checking while still.fail cloud is asked") }
+  // still.fail cloud answers a while later, as it does: the key was disabled while it asked
+  t.run_for(300.0)
+  (pending[0])(Ok(initial))
+  t.frame()
+  if sfbase::update.checking.get() { panic("checking should clear as the answer comes") }
+  if !(t.update_asked().contains("apply")) { panic("the ready build is put in place at the press: \{t.update_asked().join("|")}") }
+}
+
+///|
+test "update_error: a build the updater quarantined (the hosts' \"quarantined\", said at the person's press) is told why and what to wait for" {
+  sfapp::new_run()
+  sf::set_words(sfbase::fill)
+  let said = sfbase::update_error("quarantined")
+  if said == "quarantined" || said == "android-misc.updates.quarantined" { panic("quarantined said in words, not its code: \{said}") }
+  if !said.contains("下一个版本") { panic("what to wait for: \{said}") }
+}
+
+///|
+/// The wide frame at 1400 over Home with a build ready, the focus put in a field of the page first (what ⌘K gives it
+/// back to as it goes), still.fail cloud's answers held till the test gives them.
+fn update_go_switcher_tester(pending : Array[(Result[codec::Json, String]) -> Unit]) -> (ui::Tester, sfbase::Source, codec::Json) {
+  sfapp::new_run()
+  let src = sffixture::fixture("home")
+  let initial = release(["修复卡顿"])
+  sfbase::update_version.v = 1
+  sfbase::set_update_source(Some(sfbase::UpdateSource::{
+    check: fn(_, now, done) {
+      if now {
+        pending.push(done)
+      } else {
+        done(Ok(initial))
+      }
+    },
+    url: fn(file) { "https://example.test/releases/" + file },
+  }))
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1400.0, h=800.0, platform=0, loc="src/sfapp_pages_test/updates_test.pion:600")
+  t.frame()
+  t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\",\"away\":false}")
+  t.run_for(ui::move_most_ms)
+  (t, src, initial)
+}
+
+///|
+/// The page's field the focus is put in before ⌘K opens, and the node it is.
+fn update_go_focus_field(t : ui::Tester) -> Option[view::NodeId] {
+  let (x, y, w, h) = collections::opt_unwrap(t.query(.TextField)).rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  collections::opt_unwrap(ui::view_tree()).focused_now().0
+}
+
+///|
+/// ⌘K opened over the page and its 更新到 … pressed (`by_key`: chosen with ↓ and Enter, else tapped).
+fn update_go_from_switcher(t : ui::Tester, by_key : Bool) -> Unit {
+  // (the core's `commands.find` of what is offered, as the real core says 更新到 …: the made-up core keeps none for it)
+  let was = sf::kept_call.v
+  sf::kept_call.v = Some(fn(name, params, bytes) {
+    if name == "commands.find" {
+      let cmd = fn(id : String, label : String) { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("label", codec::Json::String(label))])) }
+      let group = codec::Json::Object(collections::ordered_map_from_array([("group", codec::Json::String("update")), ("title", codec::Json::String("更新")), ("commands", codec::Json::Array([cmd("update.app", "更新到 0.1.1"), cmd("update.check", "检查更新")]))]))
+      return Some(Ok((codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array([group]))])), Option::None)))
+    }
+    match was {
+      Some(k) => k(name, params, bytes)
+      Option::None => Option::None
+    }
+  })
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.frame()
+  t.type_text("update")
+  t.run_for(ui::move_most_ms)
+  let rows = collections::arr_filter(t.words(), fn(w) { w.0.contains("0.1.1") })
+  if rows.length() != 1 { panic("⌘K offers 更新到 0.1.1 once: \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+  let (_, x, y, w, h, _) = rows[0]
+  if by_key {
+    // (the line chosen as the pointer goes over it, then Enter in the search's field)
+    t.move_to(x + w / 2.0, y + h / 2.0)
+    t.frame()
+    t.key(ui::key_enter)
+  } else {
+    t.tap(x + w / 2.0, y + h / 2.0)
+  }
+  sf::kept_call.v = was
+}
+
+///|
+test "update_go: ⌘K's 更新到 … pressed with the focus in a field of the page applies once a later answer comes, the focus ⌘K gives back as it goes no move of the person's" {
+  for by_key in [false, true] {
+    let pending : Array[(Result[codec::Json, String]) -> Unit] = []
+    let (t, _, initial) = update_go_switcher_tester(pending)
+    let field = update_go_focus_field(t)
+    if field is Option::None { panic("the page's field takes the focus") }
+    update_go_from_switcher(t, by_key)
+    if !(pending.length() == 1) { panic("by_key=\{by_key}: expected the press to ask still.fail cloud once: \{pending.length()}") }
+    t.run_for(300.0)
+    if !(collections::opt_unwrap(ui::view_tree()).focused_now().0 == field) { panic("by_key=\{by_key}: ⌘K gives the focus back to the field") }
+    (pending[0])(Ok(initial))
+    t.frame()
+    if sfbase::update.checking.get() { panic("by_key=\{by_key}: checking should clear as the answer comes") }
+    if !(t.update_asked().contains("apply")) { panic("by_key=\{by_key}: the ready build is put in place at the press: \{t.update_asked().join("|")}") }
+  }
+}
+
+///|
+test "update_go: ⌘K's 更新到 … pressed, then the person goes on before still.fail cloud answers (a key of the page pressed, a key typed in the field): nothing put in place" {
+  for went in ["press", "type"] {
+    let pending : Array[(Result[codec::Json, String]) -> Unit] = []
+    let (t, _, initial) = update_go_switcher_tester(pending)
+    let field = update_go_focus_field(t)
+    update_go_from_switcher(t, false)
+    if !(pending.length() == 1) { panic("\{went}: expected the press to ask still.fail cloud once: \{pending.length()}") }
+    t.run_for(100.0)
+    if !(collections::opt_unwrap(ui::view_tree()).focused_now().0 == field) { panic("\{went}: ⌘K gives the focus back to the field") }
+    if went == "press" {
+      let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="预设")).rect
+      t.tap(x + w / 2.0, y + h / 2.0)
+    } else {
+      t.key(ui::key_of_char('a'))
+    }
+    t.run_for(200.0)
+    (pending[0])(Ok(initial))
+    t.frame()
+    if sfbase::update.checking.get() { panic("\{went}: checking should clear as the answer comes") }
+    if t.update_asked().contains("apply") { panic("\{went}: the person went on: nothing put in place under them: \{t.update_asked().join("|")}") }
+  }
+}
+
+///|
+/// The wide frame on a Mac at 1280 over Home, build 1 running, build 2 (0.1.1) known, which the host's updater left out
+/// (its record is of an update from build 1) and holds while `holds`; what still.fail cloud is asked noted in `asked`.
+fn left_out_tester(asked : Array[Bool], holds : signals::Ref[Bool], env : Array[(String, String)]) -> (ui::Tester, sfbase::Source) {
+  sfapp::new_run()
+  let src = sffixture::fixture("home")
+  sfbase::update_version.v = 1
+  sfbase::update_held.v = Some(fn(_, _) { holds.v })
+  sfbase::update_left_out.v = Some(fn(build, here) { build == 2 && here == 1 })
+  sfbase::set_update_source(Some(sfbase::UpdateSource::{
+    check: fn(version, now, done) {
+      asked.push(now)
+      done(Ok(if version < 2 { release(["修复卡顿"]) } else { codec::Json::Null }))
+    },
+    url: fn(file) { "https://example.test/releases/" + file },
+  }))
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, env=env, loc="src/sfapp_pages_test/updates_test.pion@stillfail")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  (t, src)
+}
+
+///|
+test "a build the updater left out: never fetched by itself while held, said with the way to get it, its download opened at the press; 检查更新 tries it here; gone once another build runs" {
+  let asked : Array[Bool] = []
+  let holds = signals::ref_new(true)
+  let (t, src) = left_out_tester(asked, holds, [("STILLFAIL_UPDATE_FEED", "mac"), ("STILLFAIL_APP_CLOUD", "https://app.monoid.build")])
+  // (each check, by the hour or as a release is out, for as long as the host holds it: nothing downloaded)
+  let mut n = 0
+  while n < 48 {
+    sfbase::update_check(src, false)
+    n += 1
+  }
+  if !(asked.length() >= 48 && t.update_asked().is_empty()) { panic("fetched by itself while held: \{t.update_asked().join("|")}") }
+  let stands = sfbase::update_stands()
+  if !(stands.newer && stands.label == "更新没装上" && stands.note == "现在的版本可以继续用。想用新版，请到官网下载后替换。") { panic("关于 says: \{stands.label} / \{stands.note}") }
+  if !(sfbase::update_as_row() is Some((_, Option::None, "下载"))) { panic("the updates list's row offers its download") }
+  // the rail's key: its download, nothing fetched or put in place here
+  t.click(.Button, label="更新没装上")
+  t.frame()
+  if !(t.opened() == ["https://app.monoid.build/releases/latest/mac-beta"]) { panic("the key opens: \{t.opened().join("|")}") }
+  if !(t.update_asked().is_empty()) { panic("the key fetches nothing: \{t.update_asked().join("|")}") }
+  // 检查更新: tried here at once, hold or no hold
+  t.post(hostapi::system_channel, "{\"menu\":\"update.check\"}")
+  t.draw()
+  t.run_for(motion::dialog_ms)
+  if !(t.update_asked() == ["fetch stillfail-2.apk true"]) { panic("检查更新 fetches it now: \{t.update_asked().join("|")}") }
+  t.tells_update("{\"phase\":\"downloading\",\"percent\":40,\"error\":\"\",\"file\":\"stillfail-2.apk\"}")
+  t.draw()
+  if !(sfbase::update_now() is sfbase::UpdateNow::Coming(_, _)) { panic("said as it comes") }
+  // refused again: the same words, never the helper's own
+  t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"updater helper rejected handoff (status 3)\",\"file\":\"stillfail-2.apk\",\"code\":3}")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  if words.contains("updater") || words.contains("handoff") { panic("the helper's words shown: \{words}") }
+  if !(t.find("更新没装上") is Some(_) && t.find("现在的版本可以继续用。想用新版，请到官网下载后替换。") is Some(_) && t.query(.Button, label="去下载") is Some(_)) { panic("the dialog says it: \{words}") }
+  if sfbase::update_put_why() != "refused_3" { panic("the reports have its kind") }
+  t.click(.Button, label="去下载")
+  t.frame()
+  if !(t.opened().length() == 2) { panic("the dialog's button opens the download") }
+  // (a download cut short is that, not this: 重试)
+  t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"incomplete\",\"file\":\"stillfail-2.apk\"}")
+  if !(sfbase::update_now() is sfbase::UpdateNow::Failed(_, _)) { panic("a cut download is a failed one") }
+  // the newer build put in by hand: it runs now, nothing more to say
+  sfbase::update_version.v = 2
+  sfbase::update_check(src, false)
+  t.frame()
+  if !(sfbase::update_now() is sfbase::UpdateNow::Quiet) { panic("gone once the newer build runs") }
+}
+
+///|
+test "a build the updater left out is fetched by itself once when its hold ends, a refusal known from the last run alone said till then" {
+  let holds = signals::ref_new(true)
+  let (t, src) = left_out_tester([], holds, [("STILLFAIL_UPDATE_FEED", "mac")])
+  if !(sfbase::update_now() is sfbase::UpdateNow::LeftOut(_) && t.update_asked().is_empty()) { panic("said from the record, held") }
+  holds.v = false
+  sfbase::update_check(src, false)
+  if !(t.update_asked() == ["fetch stillfail-2.apk false"]) { panic("fetched once as the hold ends: \{t.update_asked().join("|")}") }
+}
+
+///|
+test "an updater's failure that may pass: 更新没装上 with 重试, never the host's words, a failed download or the download page; status 3, no updater in the app and a folder it may not write say 去下载" {
+  for why in [
+    "updater helper rejected handoff (status 1)",
+    "updater helper did not confirm preflight in time",
+    "failed to launch updater helper (5)",
+    "could not launch updater",
+    "the installer did not start (1223)",
+  ] {
+    let (t, _) = left_out_tester([], signals::ref_new(false), [("STILLFAIL_UPDATE_FEED", "mac")])
+    t.post(hostapi::system_channel, "{\"menu\":\"update.check\"}")
+    t.draw()
+    t.run_for(motion::dialog_ms)
+    t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"\{why}\",\"file\":\"stillfail-2.apk\"}")
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::update_now() is sfbase::UpdateNow::Failed(_, "更新没装上")) { panic("\{why}: stands as one to try again") }
+    let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+    if words.contains(why) || words.contains("下载失败") || words.contains("去下载") || !words.contains("更新没装上") { panic("\{why}: shown as: \{words}") }
+    if sfbase::update_put_why() == "" { panic("\{why}: the reports have its kind") }
+    let before = t.update_asked().length()
+    t.click(.Button, label="重试")
+    t.frame()
+    if !(t.update_asked().length() > before && t.update_asked()[t.update_asked().length() - 1] == "fetch stillfail-2.apk true") { panic("\{why}: 重试 tries it here: \{t.update_asked().join("|")}") }
+    if !t.opened().is_empty() { panic("\{why}: opens \{t.opened().join("|")}") }
+  }
+  let (t, _) = left_out_tester([], signals::ref_new(false), [("STILLFAIL_UPDATE_FEED", "mac")])
+  for row in [("updater helper missing from app bundle", 0), ("cannot write to /Applications", 0), ("updater helper rejected handoff (status 3)", 3)] {
+    let (why, code) = row
+    t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"\{why}\",\"file\":\"stillfail-2.apk\",\"code\":\{code}}")
+    if !(sfbase::update_now() is sfbase::UpdateNow::LeftOut(_)) { panic("\{why}: got by hand") }
+  }
+}
+
+///|
+test "a build left out for its mark is said so at the next start too: the host's status 3 with other words, 去下载 and never 重试" {
+  let (t, _) = left_out_tester([], signals::ref_new(true), [("STILLFAIL_UPDATE_FEED", "mac"), ("STILLFAIL_APP_CLOUD", "https://app.monoid.build")])
+  t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"updater helper left this build out: its quarantine mark stays\",\"file\":\"stillfail-2.apk\",\"code\":3}")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::update_now() is sfbase::UpdateNow::LeftOut(_)) { panic("left out, as in the run before") }
+  if sfbase::update_put_why() != "refused_3" { panic("told by the updater's record alone: \{sfbase::update_put_why()}") }
+  t.click(.Button, label="更新没装上")
+  t.frame()
+  if !(t.opened() == ["https://app.monoid.build/releases/latest/mac-beta"] && t.update_asked().is_empty()) { panic("its key opens the download: \{t.opened().join("|")} \{t.update_asked().join("|")}") }
+}
+
+///|
+test "an app in a folder this account may not write: 去下载 with no path shown, not fetched again by itself, 检查更新 tries it here, the next build is fetched" {
+  let (t, src) = left_out_tester([], signals::ref_new(false), [("STILLFAIL_UPDATE_FEED", "mac"), ("STILLFAIL_APP_CLOUD", "https://app.monoid.build")])
+  sfbase::update_left_out.v = Some(fn(_, _) { false })
+  let refused = fn(file : String) { t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"cannot write to /Users/lin/Shared Apps\",\"file\":\"\{file}\",\"code\":0}") }
+  refused("stillfail-2.apk")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let stands = sfbase::update_stands()
+  if !(stands.label == "更新没装上" && stands.note == "现在的版本可以继续用。想用新版，请到官网下载后替换。") { panic("关于 says: \{stands.label} / \{stands.note}") }
+  let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  if words.contains("Shared Apps") || words.contains("cannot write") { panic("the host's words shown: \{words}") }
+  if sfbase::update_put_why() != "place_not_writable" { panic("the reports have its kind: \{sfbase::update_put_why()}") }
+  t.click(.Button, label="更新没装上")
+  t.frame()
+  if !(t.opened() == ["https://app.monoid.build/releases/latest/mac-beta"]) { panic("its key opens the download: \{t.opened().join("|")}") }
+  // (the hourly check, and as a release is out: it would come and be refused again)
+  let before = t.update_asked().length()
+  sfbase::update_check(src, false)
+  if t.update_asked().length() != before { panic("fetched again by itself: \{t.update_asked().join("|")}") }
+  t.post(hostapi::system_channel, "{\"menu\":\"update.check\"}")
+  t.draw()
+  t.run_for(motion::dialog_ms)
+  if !(t.update_asked().length() == before + 1 && t.update_asked()[before] == "fetch stillfail-2.apk true") { panic("检查更新 fetches it: \{t.update_asked().join("|")}") }
+  // the failure is of another build than the one known: that one is fetched
+  refused("stillfail-1.apk")
+  sfbase::update_check(src, false)
+  if !(t.update_asked().length() == before + 2) { panic("the next build is fetched: \{t.update_asked().join("|")}") }
+}
+
+///|
+test "a folder that could not be written as an update downloads: a failed download, its path never shown nor reported" {
+  for why in [
+    "can't create staging dir /Users/lin/Library/Application Support/x/updater/staged: No space left",
+    "can't write stage /Users/lin/Library/Application Support/x/updater/staged/stage-1-2: No space left",
+  ] {
+    let (t, _) = left_out_tester([], signals::ref_new(false), [("STILLFAIL_UPDATE_FEED", "mac")])
+    t.post(hostapi::system_channel, "{\"menu\":\"update.check\"}")
+    t.draw()
+    t.run_for(motion::dialog_ms)
+    t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"\{why}\",\"file\":\"stillfail-2.apk\"}")
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+    if !(sfbase::update_now() is sfbase::UpdateNow::Failed(_, "更新下载失败")) { panic("a failed download: \{words}") }
+    if words.contains("/Users") || words.contains("staging") || words.contains("更新没装上") || !words.contains("更新下载失败") { panic("shown as: \{words}") }
+    if sfbase::update_put_why() != "" { panic("not reported as one not put in place: \{sfbase::update_put_why()}") }
+  }
 }

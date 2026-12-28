@@ -1,0 +1,129 @@
+import "host_runtime"
+import "station_sys"
+
+// A machine of made-up files: `files` run, `others` are there and do not (a directory, a file without its x bit).
+fn desktop_disk(files : Array[String], sep : String, asked~ : Array[String] = []) -> DesktopDisk {
+  DesktopDisk::{
+    list: fn(dir : String) -> Array[String] {
+      let out : Array[String] = []
+      for f in files {
+        if !f.starts_with(dir + sep) { continue }
+        let name = f.slice(dir.length() + 1, f.length()).split(sep)[0]
+        if !out.contains(name) { out.push(name) }
+      }
+      out
+    },
+    runs: fn(path : String) -> Bool { asked.push(path); files.contains(path) },
+  }
+}
+
+fn no_env(_name : String) -> Option[String] { None }
+
+fn mac_cli(runtime : String, files : Array[String]) -> Option[String] {
+  desktop_cli_in(runtime, "darwin", "/Users/lin", no_env, desktop_disk(files, "/"))
+}
+
+let MAC_CLAUDE : String = "/Users/lin/Library/Application Support/Claude/claude-code"
+let MAC_CLAUDE_3P : String = "/Users/lin/Library/Application Support/Claude-3p/claude-code"
+let MAC_BIN : String = "/claude.app/Contents/MacOS/claude"
+
+test "desktop apps: Codex.app of the machine, then of the user" {
+  let all = "/Applications/Codex.app/Contents/Resources/codex"
+  let own = "/Users/lin/Applications/Codex.app/Contents/Resources/codex"
+  debug_assert(mac_cli("codex", [own, all]) == Some(all), "the machine's first")
+  debug_assert(mac_cli("codex", [own]) == Some(own), "the user's")
+  debug_assert(mac_cli("codex", ["/Applications/Codex.app/Contents/Info.plist"]).is_none(), "an app with no CLI")
+  debug_assert(mac_cli("codex", ["/Users/lin/.codex/sessions/a.jsonl"]).is_none(), "sessions are no CLI")
+}
+
+test "desktop apps: Claude Desktop's newest version by number, either layout, its spaces kept" {
+  let nested = MAC_CLAUDE + "/2.1.12/8f3a" + MAC_BIN
+  let flat = MAC_CLAUDE + "/2.1.4/claude"
+  debug_assert(mac_cli("claude", [flat, nested]) == Some(nested), "2.1.12 after 2.1.4")
+  debug_assert(mac_cli("claude", [MAC_CLAUDE + "/2.1.4/8f3a" + MAC_BIN, MAC_CLAUDE + "/2.1.12/claude"]) == Some(MAC_CLAUDE + "/2.1.12/claude"), "flat and newer")
+  debug_assert(mac_cli("claude", [flat, MAC_CLAUDE + "/.DS_Store"]) == Some(flat), "a hidden file passed over")
+  debug_assert(mac_cli("claude", [flat, MAC_CLAUDE + "/2.1.12/8f3a/claude.app/Contents/Info.plist"]) == Some(flat), "a newer empty app passed over")
+  debug_assert(mac_cli("claude", [MAC_CLAUDE + "/2.1.12/8f3a/deeper" + MAC_BIN]).is_none(), "no deeper than a build")
+  debug_assert(mac_cli("claude", ["/Users/lin/.claude/projects/p/a.jsonl"]).is_none(), "projects are no CLI")
+  let other = MAC_CLAUDE_3P + "/2.2.0/8f3a" + MAC_BIN
+  debug_assert(mac_cli("claude", [other]) == Some(other), "Claude-3p")
+  debug_assert(mac_cli("claude", [other, flat]) == Some(flat), "Claude before Claude-3p")
+}
+
+test "desktop apps: Windows' places, read of the environment" {
+  let env = fn(name : String) -> Option[String] {
+    match name {
+      "LOCALAPPDATA" => Some("C:\\Users\\林 a\\AppData\\Local")
+      "APPDATA" => Some("C:\\Users\\林 a\\AppData\\Roaming")
+      _ => None
+    }
+  }
+  let codex = "C:\\Users\\林 a\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe"
+  let root = "C:\\Users\\林 a\\AppData\\Roaming\\Claude\\claude-code\\"
+  let other = "C:\\Users\\林 a\\AppData\\Roaming\\Claude-3p\\claude-code\\3.0.0\\claude.exe"
+  let ask = fn(runtime : String, files : Array[String]) -> Option[String] { desktop_cli_in(runtime, "win32", "", env, desktop_disk(files, "\\")) }
+  debug_assert(ask("codex", [codex]) == Some(codex), "codex")
+  debug_assert(ask("claude", [root + "2.1.4\\claude.exe", root + "2.1.12\\claude.exe", other]) == Some(root + "2.1.12\\claude.exe"), "claude")
+  debug_assert(ask("claude", [other]) == Some(other), "Claude-3p")
+  let asked : Array[String] = []
+  debug_assert(desktop_cli_in("codex", "win32", "", no_env, desktop_disk([codex], "\\", asked~)).is_none(), "no LOCALAPPDATA")
+  debug_assert(desktop_cli_in("claude", "win32", "", no_env, desktop_disk([other], "\\", asked~)).is_none(), "no APPDATA")
+  debug_assert(asked.length() == 0, "no relative path looked at")
+}
+
+test "desktop apps: none on Linux, for another runtime, or without a home" {
+  let asked : Array[String] = []
+  let files = ["/Applications/Codex.app/Contents/Resources/codex", MAC_CLAUDE + "/2.1.12/claude"]
+  for runtime in ["codex", "claude"] {
+    debug_assert(desktop_cli_in(runtime, "linux", "/Users/lin", no_env, desktop_disk(files, "/", asked~)).is_none(), "linux " + runtime)
+  }
+  debug_assert(desktop_cli_in("agy", "darwin", "/Users/lin", no_env, desktop_disk(files, "/", asked~)).is_none(), "another runtime")
+  debug_assert(desktop_cli_in("claude", "darwin", "", no_env, desktop_disk(files, "/", asked~)).is_none(), "no home")
+  debug_assert(asked.length() == 0, "nothing looked at")
+}
+
+test "desktop apps: the versions and builds looked at are bounded, the newest first" {
+  let names : Array[String] = []
+  for i in 0..<500 { names.push("2.1." + i.to_string()) }
+  let kept = newest_versions(names, DESKTOP_VERSIONS_MOST)
+  debug_assert(kept.length() == DESKTOP_VERSIONS_MOST && kept[0] == "2.1.499" && kept[1] == "2.1.498", "newest kept")
+  let mut looked = 0
+  let disk = DesktopDisk::{ list: fn(_d : String) -> Array[String] { names }, runs: fn(_p : String) -> Bool { looked = looked + 1; false } }
+  debug_assert(desktop_cli_in("claude", "darwin", "/Users/lin", no_env, disk).is_none(), "none runs")
+  debug_assert(looked == 2 * DESKTOP_VERSIONS_MOST * (DESKTOP_BUILDS_MOST + 1), "bounded: " + looked.to_string())
+  debug_assert(compare_versions("2.1", "2.1.0") < 0 && compare_versions("2.1.007", "2.1.7") == 0, "shorter first, zeros")
+  debug_assert(compare_versions("2.1.99999999999999999999", "2.1.100000000000000000000") < 0, "longer than an integer")
+  debug_assert(compare_versions("tmp", "0.1") < 0, "no version last")
+}
+
+test "desktop apps: a real file runs only with its x bit, a directory never" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = station_sys::tmpdir() + "/stillfail desktop " + station_sys::random_hex(4).unwrap_or("0000")
+  let bin = root + "/claude"
+  debug_assert(station_sys::mkdir_p(root + "/dir"), "mkdir")
+  debug_assert(station_sys::write_file_atomic(bin, "#!/bin/sh\n".to_bytes()), "write")
+  debug_assert(station_sys::chmod(bin, 420) && !desktop_runs("darwin", bin), "no x bit")
+  debug_assert(station_sys::chmod(bin, 493) && desktop_runs("darwin", bin), "runs, its path with spaces")
+  debug_assert(!desktop_runs("darwin", root + "/dir") && !desktop_runs("darwin", root + "/none"), "a directory, nothing")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "desktop apps: a login asked of a path with spaces runs that file, PATH left as it was" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = station_sys::tmpdir() + "/stillfail desktop $x " + station_sys::random_hex(4).unwrap_or("0000")
+  let bin = root + "/codex"
+  debug_assert(station_sys::mkdir_p(root), "mkdir")
+  debug_assert(station_sys::write_file_atomic(bin, "#!/bin/sh\necho \"$1 $2 $PATH\" >&2\n".to_bytes()), "write")
+  debug_assert(station_sys::chmod(bin, 493), "chmod")
+  let args = ["env", "PATH=/usr/bin:/bin"]
+  for a in codex_status_argv(Some(bin), false) { args.push(a) }
+  match command(w, host_runtime::CancelToken::new(), args, 20000) {
+    Ok(text) => debug_assert(text.trim() == "login status /usr/bin:/bin", text)
+    Err(e) => panic(e)
+  }
+  debug_assert(codex_status_argv(None, false) == ["/bin/sh", "-c", "codex login status 2>&1"], "on PATH")
+  debug_assert(codex_status_argv(Some("C:\\a b\\codex.exe"), true) == ["C:\\a b\\codex.exe", "login", "status", "2>&1"], "windows")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}

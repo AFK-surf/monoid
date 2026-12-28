@@ -1,0 +1,85 @@
+// A v13 store whose `usage_15m_replace` and 6 `usage_15m_*` triggers predate `gen_ms`/`gen_output`
+// (including one already poisoned with `usage_15m.gen_ms` alone) is upgraded in place by usage maintenance:
+// refused while a hot handover holds the write lock, done once released, and performs 0 writes once current.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_common"
+import "station_store"
+import "station_sys"
+
+let U15MH_OLD_KEPT : String = "DROP TRIGGER IF EXISTS usage_15m_before_add;" +
+"DROP TRIGGER IF EXISTS usage_15m_add;" +
+"DROP TRIGGER IF EXISTS usage_15m_change;" +
+"DROP TRIGGER IF EXISTS usage_15m_grow;" +
+"DROP TRIGGER IF EXISTS usage_15m_updated;" +
+"DROP TRIGGER IF EXISTS usage_15m_drop;" +
+"DROP TABLE IF EXISTS usage_15m_replace;" +
+"CREATE TABLE usage_15m_replace (id TEXT PRIMARY KEY, at, session, thread, person, profile, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, counted INTEGER NOT NULL, scope TEXT NOT NULL) WITHOUT ROWID;" +
+"CREATE TRIGGER usage_15m_before_add BEFORE INSERT ON usage WHEN EXISTS (SELECT 1 FROM usage_15m_replace) OR EXISTS (SELECT 1 FROM usage WHERE id = NEW.id) BEGIN DELETE FROM usage_15m_replace; INSERT INTO usage_15m_replace SELECT id, at, session, thread, person, profile, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, rollup_counted, '' FROM usage WHERE id = NEW.id; END;" +
+"CREATE TRIGGER usage_15m_add AFTER INSERT ON usage BEGIN INSERT INTO usage_15m (scope, quarter, session, thread, person, profile, runtime, model, fast, records, calls, input, cache_read, cache_write, cache_write_long, output) SELECT '', NEW.at / 900000, NEW.session, COALESCE(NEW.thread, 0), COALESCE(NEW.person, ''), COALESCE(NEW.profile, ''), NEW.runtime, COALESCE(NEW.model, ''), (CASE WHEN NEW.fast != 0 THEN 1 ELSE 0 END), 1, NEW.calls, NEW.input, NEW.cache_read, NEW.cache_write, NEW.cache_write_long, NEW.output WHERE NEW.rollup_counted = 1 ON CONFLICT (scope, quarter, session, thread, person, profile, runtime, model, fast) DO UPDATE SET records = records + 1, calls = calls + excluded.calls, input = input + excluded.input, cache_read = cache_read + excluded.cache_read, cache_write = cache_write + excluded.cache_write, cache_write_long = cache_write_long + excluded.cache_write_long, output = output + excluded.output; DELETE FROM usage_15m_replace; UPDATE usage SET rollup_counted = 1 WHERE id = NEW.id AND NEW.rollup_counted = 0; END;" +
+"CREATE TRIGGER usage_15m_change AFTER UPDATE ON usage WHEN (OLD.rollup_counted = 1 OR NEW.rollup_counted = 1) AND OLD.rollup_counted IS NOT NEW.rollup_counted BEGIN INSERT INTO usage_15m (scope, quarter, session, thread, person, profile, runtime, model, fast, records, calls, input, cache_read, cache_write, cache_write_long, output) SELECT '', NEW.at / 900000, NEW.session, COALESCE(NEW.thread, 0), COALESCE(NEW.person, ''), COALESCE(NEW.profile, ''), NEW.runtime, COALESCE(NEW.model, ''), (CASE WHEN NEW.fast != 0 THEN 1 ELSE 0 END), 1, NEW.calls, NEW.input, NEW.cache_read, NEW.cache_write, NEW.cache_write_long, NEW.output WHERE NEW.rollup_counted = 1 ON CONFLICT (scope, quarter, session, thread, person, profile, runtime, model, fast) DO UPDATE SET records = records + 1, calls = calls + excluded.calls, input = input + excluded.input, cache_read = cache_read + excluded.cache_read, cache_write = cache_write + excluded.cache_write, cache_write_long = cache_write_long + excluded.cache_write_long, output = output + excluded.output; END;" +
+"CREATE TRIGGER usage_15m_grow AFTER UPDATE ON usage WHEN OLD.rollup_counted = 1 AND NEW.rollup_counted = 1 AND OLD.output IS NOT NEW.output BEGIN UPDATE usage_15m SET output = output + NEW.output - OLD.output WHERE session = NEW.session; END;" +
+"CREATE TRIGGER usage_15m_updated AFTER UPDATE ON usage WHEN EXISTS (SELECT 1 FROM usage_15m_replace) BEGIN DELETE FROM usage_15m_replace; END;" +
+"CREATE TRIGGER usage_15m_drop AFTER DELETE ON usage BEGIN UPDATE usage_15m_replace SET counted = 0 WHERE id = OLD.id; END;"
+
+test "usage_15m_host_upgrade: maintenance heals poisoned usage_15m after hot handover lock, then writes nothing" (w : World) {
+  station_sys::set_world(w)
+  let dir = uc_tmp_dir("usage-15m-host-upgrade")
+  let path = dir + "/stillfail.db"
+  let t0 = 1795860000000L
+  let db = uc_open(path)
+  debug_assert(db.exec(U15MH_OLD_KEPT).is_ok(), "seed poisoned usage_15m_replace and triggers")
+  debug_assert(db.exec("PRAGMA user_version = 13").is_ok(), "v13")
+  db.close()
+
+  let old_writer = match sql_db::Db::attach(path, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
+  let maint_db = match sql_db::Db::attach(path, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(!uc_ok_bool(station_store::has_usage_15m_gen(maint_db)), "poisoned store reports has_usage_15m_gen=false")
+
+  // 1. Under a former writer's BEGIN IMMEDIATE, install fails busy and never half-upgrades.
+  let _ = old_writer.tx(fn(_ : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match usage_maint_install_all(maint_db, t0) {
+      Ok(_) => panic("install under handover lock must be refused busy")
+      Err(e) => debug_assert(sql_db::is_busy(e), "refused busy: " + e.message)
+    }
+    Ok(())
+  })
+  debug_assert(!uc_ok_bool(station_store::has_usage_15m_gen(maint_db)), "still un-upgraded after busy refusal")
+
+  // 2. After lock release, usage_maintenance_loop heals the triggers and staging table in place.
+  let tok = host_runtime::CancelToken::new()
+  let mut ready = 0
+  usage_maintenance_loop(maint_db, tok, fn() -> Unit { () }, fn() -> Unit { ready += 1 }, now_ms=t0)
+  debug_assert(ready >= 1, "readers notified once upgraded")
+  debug_assert(uc_ok_bool(station_store::has_usage_15m_gen(maint_db)), "has_usage_15m_gen=true after maintenance")
+
+  // 3. New usage writes now populate usage_15m.gen_ms and gen_output.
+  debug_assert(
+    maint_db.run(
+      "INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls, gen_ms, gen_output, rollup_counted) VALUES ('m-u1', ?1, 's1', 'p1', 'claude', 'opus', 10, 0, 0, 0, 120, 1, 600, 120, 0)",
+      [sql_db::int64_to_json(t0 + 1000L)],
+    ).is_ok(),
+    "insert call after maintenance upgrade",
+  )
+  debug_assert(uc_i64(maint_db, "SELECT gen_ms AS n FROM usage_15m WHERE session = 's1'") == 600L, "gen_ms=600 tracked")
+  debug_assert(uc_i64(maint_db, "SELECT gen_output AS n FROM usage_15m WHERE session = 's1'") == 120L, "gen_output=120 tracked")
+
+  // 4. Current store: usage_maint_install_all returns Ok(false) with 0 write/DDL/BEGIN statements.
+  let mut write_sqls = 0
+  maint_db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+    let s = station_common::ascii_lower(sql.trim())
+    if s.starts_with("begin") || s.starts_with("insert") || s.starts_with("update") || s.starts_with("delete") || s.starts_with("create") || s.starts_with("drop") || s.starts_with("alter") {
+      write_sqls += 1
+    }
+  }))
+  let again = match usage_maint_install_all(maint_db, t0) { Ok(b) => b; Err(e) => panic(e.message) }
+  maint_db.set_query_observer(None)
+  debug_assert(!again, "current store: Ok(false)")
+  debug_assert(write_sqls == 0, "current store: 0 write/DDL/BEGIN statements (write_sqls=" + write_sqls.to_string() + ")")
+
+  old_writer.close()
+  maint_db.close()
+  uc_rm_rf(dir)
+}

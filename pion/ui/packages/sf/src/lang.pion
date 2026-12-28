@@ -4,7 +4,7 @@ import "utf16"
 
 // The language the app's words are said in, as still.fail's Android app has it: the core's (its prefs'
 // `lang`: as chosen, else as the device is, which it is told: sfcore's client.device `locale`), and until the core
-// says, the device's (MBUI_LOCALE, its host's: CoreHost.java, apple_engine.m). Chinese for a locale that is (zh…) or
+// says, the device's (STILLFAIL_LOCALE, its host's: CoreHost.java, apple_engine.m). Chinese for a locale that is (zh…) or
 // none, else English.
 
 ///|
@@ -16,7 +16,7 @@ import "utf16"
 /// What the core said of the language and the product forgotten as each Tester starts: a run begins with the core
 /// having said neither, in whichever package's test program (the language was put back by sfapp's reset alone, the
 /// product by none: in a program with no app, sfpages' and sfdesk's, what one test set stayed the next's, 2026-11-11).
-/// A test that wants another language gives its Tester the device's (MBUI_LOCALE) or its core the prefs that say it.
+/// A test that wants another language gives its Tester the device's (STILLFAIL_LOCALE) or its core the prefs that say it.
 // moved to 00_init_order.pion: init_lang
 
 ///|
@@ -53,7 +53,7 @@ pub fn language() -> String {
   if said != "" {
     said
   } else {
-    language_of(ui::env("MBUI_LOCALE"))
+    language_of(ui::env("STILLFAIL_LOCALE"))
   }
 }
 
@@ -82,10 +82,10 @@ pub fn set_product(said : String) -> Unit {
 }
 
 ///|
-/// The product's name: the core's; until it says, the build's (its variant's MBUI_PRODUCT: monoid's apps), else
+/// The product's name: the core's; until it says, the build's (its variant's STILLFAIL_PRODUCT: monoid's apps), else
 /// still.fail.
 pub fn product() -> String {
-  match (product_said.get(), ui::env("MBUI_PRODUCT")) {
+  match (product_said.get(), ui::env("STILLFAIL_PRODUCT")) {
     ("", "") => "still.fail"
     ("", built) => built
     (p, _) => p

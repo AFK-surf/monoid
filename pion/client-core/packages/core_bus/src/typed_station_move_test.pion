@@ -1,0 +1,28 @@
+fn tsm_text() -> String {
+  "{\"to\":\"willow\",\"toName\":\"Willow\",\"targets\":[{\"station\":\"willow\",\"name\":\"Willow\",\"free\":\"2 GB\",\"why\":\"\",\"light\":\"spent\"}],\"canMove\":true," +
+  "\"moving\":{\"module\":\"chats\",\"line\":\"L\",\"paused\":false,\"held\":true,\"stopping\":false},\"active\":true,\"title\":\"T\",\"count\":\"1 / 2\",\"note\":\"\"," +
+  "\"allThere\":false,\"allMove\":\"1 item\",\"allBack\":null,\"modules\":[{\"id\":\"chats\",\"needs\":[\"accounts\"],\"count\":\"1 / 2\",\"opens\":true,\"action\":\"\"," +
+  "\"items\":[{\"id\":\"a\",\"label\":\"A\",\"state\":\"moving\",\"stateText\":\"S\",\"note\":\"\",\"progress\":{\"done\":1.0,\"total\":4.0,\"text\":\"P\"},\"action\":\"\"}],\"more\":false}]," +
+  "\"nothing\":\"\",\"fullOnly\":false,\"canSkipModules\":false,\"size\":null}"
+}
+
+test "a station's move is read of the text it is written as, whole" {
+  let text = tsm_text()
+  guard view_read("stationMove", text) is Some(v) else { panic("unread") }
+  if view_text(v) != ("stationMove", text) { panic("written: " + view_text(v).1) }
+  guard v is TypedView::StationMove(a) else { panic("another view") }
+  if a.targets.items[0].light != "spent" { panic("light") }
+  let x = a.modules.items[0].items.items[0]
+  if x.state_text != "S" || !(x.progress is Some(p) && p.total == 4.0) || !(a.moving is Some(m) && m.held) { panic("fields") }
+}
+
+test "a station's move cut inside is not read, one of an older recording without what may be missing is" {
+  for cut in ["\"canMove\":true,", ",\"why\":\"\"", "\"stateText\":\"S\",", "\"modules\":[", "\"line\":\"L\","] {
+    let short = tsm_text().replace(cut, "")
+    if short == tsm_text() || view_read("stationMove", short) is Some(_) { panic("read without " + cut) }
+  }
+  for cut in [",\"size\":null", ",\"light\":\"spent\"", "\"allBack\":null,", "\"paused\":false,\"held\":true,", "\"fullOnly\":false,", "\"canSkipModules\":false,"] {
+    let short = tsm_text().replace(cut, "")
+    if short == tsm_text() || view_read("stationMove", short) is None { panic("unread without " + cut) }
+  }
+}

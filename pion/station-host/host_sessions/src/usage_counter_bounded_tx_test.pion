@@ -1,0 +1,450 @@
+import "base_codec"
+import "builders_usage"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// The usage counter's write transactions (`record_all_paced`, `record_timed`) on a real store in WAL: the rows they look
+// at read before the writer's lock, looked up again under it only when another connection wrote between, and a
+// transaction holding the lock past its budget committed with what it wrote, the rest written after the lock was left
+// free (a file's position saved only with its last call). Every clock here is the test's own: a write it watches moves
+// it.
+
+struct BtxClock {
+  mut now : Int64
+}
+
+/// What ran on the counter's connection: its transactions, the rows it looked up one by one under the lock, and its
+/// writes to `usage`.
+struct BtxLog {
+  mut begins : Int
+  mut commits : Int
+  mut in_tx : Bool
+  mut looked_up_in_tx : Int
+  mut usage_writes : Int
+  mut timed_writes : Int
+  mut yields : Int
+}
+
+fn btx_log() -> BtxLog {
+  BtxLog::{ begins: 0, commits: 0, in_tx: false, looked_up_in_tx: 0, usage_writes: 0, timed_writes: 0, yields: 0 }
+}
+
+/// Watches `db`: each write to `usage` moves `clock` by `step`, then `also(sql)` runs.
+fn btx_watch(db : sql_db::Db, clock : BtxClock, step : Int64, log : BtxLog, also : (String) -> Unit) -> Unit {
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql == "BEGIN IMMEDIATE" {
+      log.begins = log.begins + 1
+      log.in_tx = true
+    } else if sql == "COMMIT" {
+      log.commits = log.commits + 1
+      log.in_tx = false
+    } else if sql == "ROLLBACK" {
+      log.in_tx = false
+    } else if sql.starts_with("SELECT output, gen_ms FROM usage WHERE id") {
+      if log.in_tx {
+        log.looked_up_in_tx = log.looked_up_in_tx + 1
+      }
+    } else if sql.starts_with("INSERT INTO usage (") || sql.starts_with("UPDATE usage SET output") {
+      log.usage_writes = log.usage_writes + 1
+      clock.now = clock.now + step
+    } else if sql.starts_with("UPDATE usage SET gen_ms") {
+      log.timed_writes = log.timed_writes + 1
+      clock.now = clock.now + step
+    }
+    also(sql)
+  }))
+}
+
+fn btx_pace(budget : Int64, clock : BtxClock, log : BtxLog, on_yield : () -> Unit = fn() -> Unit { () }) -> builders_usage::TxPace {
+  builders_usage::TxPace::{
+    budget_ms: budget,
+    now_ms: fn() -> Int64 { clock.now },
+    on_yield: fn() -> Unit {
+      log.yields = log.yields + 1
+      on_yield()
+    },
+  }
+}
+
+/// A store with compact recent contexts as the station keeps them, and sessions `s` and `s2`.
+fn btx_open(dir : String, name : String) -> sql_db::Db {
+  let db = ucp_open(dir + "/" + name + ".db")
+  uc_ins_session(db, "s", Some("A"))
+  uc_ins_session(db, "s2", Some("A"))
+  debug_assert(station_store::install_compact_usage(db).is_ok(), "install_compact_usage")
+  ucp_retire_all(db)
+  db
+}
+
+fn btx_write(path : String, session : String, offset : Double, calls : Array[(builders_usage::Call, builders_usage::For)]) -> builders_usage::Write {
+  builders_usage::Write::{
+    path: path,
+    file: builders_usage::File::{ session: Some(session), offset: offset, model: Some("m"), speed: Some(",,,") },
+    runtime: "claude",
+    calls: calls,
+    min_new_at: None,
+    changed: builders_usage::DoubleCell::{ value: 1.0 / 0.0 },
+    cutoff: offset,
+    anchor: "",
+  }
+}
+
+fn btx_call(id : String, at : Double, context : Option[Double], output : Double, gen_ms : Double = 0.0) -> builders_usage::Call {
+  builders_usage::Call::{ ..ucp_call(id, at, "m", context, output=output), gen_ms: gen_ms }
+}
+
+fn btx_record(db : sql_db::Db, writes : Array[builders_usage::Write], pace : builders_usage::TxPace) -> Result[Array[Int], String] {
+  builders_usage::record_all_paced(db, builders_usage::Schema::new(), writes, pace)
+}
+
+fn btx_whole() -> builders_usage::TxPace {
+  builders_usage::TxPace::{ ..builders_usage::TxPace::new(), budget_ms: 0L }
+}
+
+fn btx_added(r : Result[Array[Int], String]) -> String {
+  match r {
+    Ok(xs) => {
+      let parts : Array[String] = []
+      for x in xs {
+        parts.push(x.to_string())
+      }
+      parts.join(",")
+    }
+    Err(e) => panic("record_all_paced: " + e)
+  }
+}
+
+/// Every row the counter keeps (its calls, positions, totals, recent contexts and compactions), in one order.
+fn btx_dump(db : sql_db::Db) -> String {
+  let out = StringBuilder::new()
+  for t in ["usage", "usage_files", "usage_totals", "usage_minute_scope", "usage_contexts", "session_compactions", "usage_15m"] {
+    match db.has_schema("table", t) {
+      Ok(true) => ()
+      Ok(false) => continue
+      Err(e) => panic(e.message)
+    }
+    let rows = match db.all("SELECT * FROM " + t, []) {
+      Ok(rs) => rs
+      Err(e) => panic(e.message)
+    }
+    let lines : Array[String] = []
+    for r in rows {
+      let keys = r.keys()
+      keys.sort()
+      let parts : Array[String] = []
+      for k in keys {
+        parts.push(k + "=" + sql_db::stringify_json(sql_db::row_val(r, k)))
+      }
+      lines.push(t + ": " + parts.join(","))
+    }
+    lines.sort()
+    for l in lines {
+      out.write_string(l + "\n")
+    }
+  }
+  out.to_string()
+}
+
+fn btx_offset(db : sql_db::Db, path : String) -> Int64 {
+  uc_i64(db, "SELECT offset AS n FROM usage_files WHERE path = ?1", [base_codec::json_str(path)])
+}
+
+/// One call counted before, at offset 100 of `/s`.
+fn btx_prime(db : sql_db::Db) -> Unit {
+  let _ = btx_added(btx_record(db, [btx_write("/s", "s", 100.0, [(btx_call("c-pre", 500.0, Some(1000.0), 1.0), ucp_for(turn=Some("t0")))])], btx_whole()))
+}
+
+/// Six calls of one file, two turns, compacted twice: once between the 2nd and 3rd, once between the 5th and 6th.
+fn btx_six() -> Array[(builders_usage::Call, builders_usage::For)] {
+  let out : Array[(builders_usage::Call, builders_usage::For)] = []
+  let contexts = [60000.0, 70000.0, 20000.0, 30000.0, 80000.0, 10000.0]
+  for i in 0..<6 {
+    let turn = if i < 3 { "t1" } else { "t2" }
+    out.push((btx_call("c" + i.to_string(), (1000 * (i + 1)).to_double(), Some(contexts[i]), (i + 1).to_double(), gen_ms=(10 * i).to_double()), ucp_for(turn=Some(turn))))
+  }
+  out
+}
+
+test "usage-counter-tx: a transaction past its budget commits mid-file, the position saved with the last call; a stop mid-way reads on to the same store" (w : World) {
+  station_sys::set_world(w)
+  let dir = uc_tmp_dir("btx-split")
+  let whole = btx_open(dir, "whole")
+  let split = btx_open(dir, "split")
+  let crash = btx_open(dir, "crash")
+  for db in [whole, split, crash] {
+    btx_prime(db)
+  }
+  debug_assert(btx_added(btx_record(whole, [btx_write("/s", "s", 700.0, btx_six())], btx_whole())) == "6", "whole: six added")
+  let want = btx_dump(whole)
+  debug_assert(uc_i64(whole, "SELECT COUNT(*) AS n FROM session_compactions WHERE session = 's'") == 1L, "the six calls hold compactions")
+  debug_assert(want.contains("compact_context="), "the six calls keep a recent context")
+
+  // 50 ms a call, 100 ms the budget: two calls a transaction, the file's position left at 100 between them.
+  let clock = BtxClock::{ now: 0L }
+  let log = btx_log()
+  btx_watch(split, clock, 50L, log, fn(_s : String) -> Unit { () })
+  let seen_offsets : Array[Int64] = []
+  let pace = btx_pace(100L, clock, log, on_yield=fn() -> Unit { seen_offsets.push(btx_offset(split, "/s")) })
+  debug_assert(btx_added(btx_record(split, [btx_write("/s", "s", 700.0, btx_six())], pace)) == "6", "split: six added")
+  split.set_query_observer(None)
+  debug_assert(log.begins == 3 && log.commits == 3, "three transactions, got " + log.begins.to_string() + "/" + log.commits.to_string())
+  debug_assert(log.yields == 2, "the lock left free twice, got " + log.yields.to_string())
+  debug_assert(seen_offsets.length() == 2 && seen_offsets[0] == 100L && seen_offsets[1] == 100L, "the position stays at 100 till the last call")
+  debug_assert(btx_offset(split, "/s") == 700L, "the position saved with the last call")
+  debug_assert(log.looked_up_in_tx == 0, "no row looked up under the lock")
+  debug_assert(btx_dump(split) == want, "split store is the whole one's:\n" + btx_dump(split) + "\nwant:\n" + want)
+
+  // The fifth call's write fails: the first four stay, the position too; read again, the store is the whole one's.
+  let clock2 = BtxClock::{ now: 0L }
+  let log2 = btx_log()
+  btx_watch(crash, clock2, 50L, log2, fn(_s : String) -> Unit { () })
+  mb2_exec(crash, "CREATE TRIGGER btx_boom BEFORE INSERT ON usage WHEN NEW.id = 'c4' BEGIN SELECT RAISE(ABORT, 'boom'); END;")
+  match btx_record(crash, [btx_write("/s", "s", 700.0, btx_six())], btx_pace(100L, clock2, log2)) {
+    Ok(_) => panic("the fifth call's write should fail")
+    Err(e) => debug_assert(e.contains("boom"), "failed on the fifth call: " + e)
+  }
+  debug_assert(log2.commits == 2, "two transactions committed before the failure")
+  debug_assert(uc_i64(crash, "SELECT COUNT(*) AS n FROM usage") == 5L, "the first four calls stay")
+  debug_assert(btx_offset(crash, "/s") == 100L, "the position stays at 100")
+  mb2_exec(crash, "DROP TRIGGER btx_boom;")
+  debug_assert(btx_added(btx_record(crash, [btx_write("/s", "s", 700.0, btx_six())], btx_pace(100L, clock2, log2))) == "2", "read again: the two calls left added")
+  crash.set_query_observer(None)
+  debug_assert(btx_dump(crash) == want, "crashed then read again is the whole one's:\n" + btx_dump(crash) + "\nwant:\n" + want)
+  whole.close()
+  split.close()
+  crash.close()
+  uc_rm_rf(dir)
+}
+
+/// Two files: five calls counted before and not grown, five grown, five new, and a new and a grown one said twice.
+fn btx_mixed() -> Array[builders_usage::Write] {
+  let a : Array[(builders_usage::Call, builders_usage::For)] = []
+  let owner = ucp_for(turn=Some("t1"))
+  for i in 0..<5 {
+    a.push((btx_call("k" + i.to_string(), (100 + i).to_double(), Some(1000.0), 5.0, gen_ms=10.0), owner))
+  }
+  for i in 5..<10 {
+    a.push((btx_call("k" + i.to_string(), (100 + i).to_double(), Some(1000.0), 6.0, gen_ms=12.0), owner))
+  }
+  for i in 0..<5 {
+    a.push((btx_call("n" + i.to_string(), (200 + i).to_double(), Some(2000.0), 3.0, gen_ms=4.0), owner))
+  }
+  a.push((btx_call("n0", 200.0, Some(2000.0), 8.0, gen_ms=9.0), owner))
+  a.push((btx_call("k5", 105.0, Some(1000.0), 7.0, gen_ms=3.0), owner))
+  let b : Array[(builders_usage::Call, builders_usage::For)] = []
+  for i in 0..<3 {
+    b.push((btx_call("b" + i.to_string(), (300 + i).to_double(), Some(500.0), 2.0), owner))
+  }
+  b.push((btx_call("n1", 201.0, Some(2000.0), 9.0, gen_ms=1.0), owner))
+  [btx_write("/s", "s", 900.0, a), btx_write("/s2", "s2", 50.0, b)]
+}
+
+fn btx_prime_mixed(db : sql_db::Db) -> Unit {
+  let calls : Array[(builders_usage::Call, builders_usage::For)] = []
+  for i in 0..<10 {
+    calls.push((btx_call("k" + i.to_string(), (100 + i).to_double(), Some(1000.0), 5.0, gen_ms=10.0), ucp_for(turn=Some("t1"))))
+  }
+  let _ = btx_added(btx_record(db, [btx_write("/s", "s", 100.0, calls)], btx_whole()))
+}
+
+test "usage-counter-tx: rows read before the lock decide alike, none looked up under it; another connection's write between brings each lookup back" (w : World) {
+  station_sys::set_world(w)
+  let dir = uc_tmp_dir("btx-seen")
+  let read_before = btx_open(dir, "read-before")
+  let looked_up = btx_open(dir, "looked-up")
+  btx_prime_mixed(read_before)
+  btx_prime_mixed(looked_up)
+
+  let clock = BtxClock::{ now: 0L }
+  let log = btx_log()
+  btx_watch(read_before, clock, 0L, log, fn(_s : String) -> Unit { () })
+  let got = btx_added(btx_record(read_before, btx_mixed(), btx_pace(100L, clock, log)))
+  read_before.set_query_observer(None)
+  debug_assert(log.begins == 1 && log.yields == 0, "one transaction on a fast disk, got " + log.begins.to_string())
+  debug_assert(log.looked_up_in_tx == 0, "no row looked up under the lock, got " + log.looked_up_in_tx.to_string())
+
+  // Another connection writes after the rows were read: each is looked up under the lock, as before rows were read.
+  let other = match sql_db::Db::attach(dir + "/looked-up.db", wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let clock2 = BtxClock::{ now: 0L }
+  let log2 = btx_log()
+  let mut bumped = false
+  btx_watch(looked_up, clock2, 0L, log2, fn(sql : String) -> Unit {
+    if !bumped && sql.starts_with("SELECT u.id, u.output, u.gen_ms FROM json_each") {
+      bumped = true
+      mb2_run(other, "UPDATE sessions SET last_active_at = last_active_at + 1 WHERE key = 's'")
+    }
+  })
+  let want = btx_added(btx_record(looked_up, btx_mixed(), btx_pace(100L, clock2, log2)))
+  looked_up.set_query_observer(None)
+  debug_assert(bumped, "the other connection wrote between")
+  debug_assert(log2.looked_up_in_tx == 21, "each call of a file with a session looked up under the lock, got " + log2.looked_up_in_tx.to_string())
+  debug_assert(got == want && got == "5,3", "added alike: " + got + " vs " + want)
+  debug_assert(log.usage_writes == log2.usage_writes, "the same writes: " + log.usage_writes.to_string() + " vs " + log2.usage_writes.to_string())
+  debug_assert(btx_dump(read_before) == btx_dump(looked_up), "stores alike:\n" + btx_dump(read_before) + "\nvs:\n" + btx_dump(looked_up))
+  debug_assert(uc_i64(read_before, "SELECT output * 1000 + gen_ms AS n FROM usage WHERE id = 'n0'") == 8009L, "n0 said twice keeps the larger")
+  debug_assert(uc_i64(read_before, "SELECT output * 1000 + gen_ms AS n FROM usage WHERE id = 'k5'") == 7012L, "k5 grown twice keeps each larger")
+  other.close()
+  read_before.close()
+  looked_up.close()
+  uc_rm_rf(dir)
+}
+
+test "usage-counter-tx: a call another connection counted after the rows were read is grown, never counted twice" (w : World) {
+  station_sys::set_world(w)
+  let dir = uc_tmp_dir("btx-raced")
+  let db = btx_open(dir, "raced")
+  btx_prime(db)
+  let other = match sql_db::Db::attach(dir + "/raced.db", wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let clock = BtxClock::{ now: 0L }
+  let log = btx_log()
+  let mut raced = false
+  btx_watch(db, clock, 0L, log, fn(sql : String) -> Unit {
+    if !raced && sql.starts_with("SELECT u.id, u.output, u.gen_ms FROM json_each") {
+      raced = true
+      mb2_run(
+        other,
+        "INSERT INTO usage (id, at, session, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls, gen_ms, gen_output, rollup_counted, compact_counted) VALUES ('k', 2000, 's', 'claude', 'm', 10, 0, 0, 0, 5, 1, 7, 5, 1, 1)",
+      )
+    }
+  })
+  let owner = ucp_for(turn=Some("t1"))
+  let calls = [(btx_call("x0", 1500.0, Some(900.0), 2.0), owner), (btx_call("k", 2000.0, Some(900.0), 3.0, gen_ms=9.0), owner)]
+  let got = btx_added(btx_record(db, [btx_write("/s", "s", 800.0, calls)], btx_pace(100L, clock, log)))
+  db.set_query_observer(None)
+  debug_assert(raced, "the other connection counted k between")
+  debug_assert(got == "1", "only x0 added, got " + got)
+  debug_assert(uc_i64(db, "SELECT COUNT(*) AS n FROM usage WHERE id = 'k'") == 1L, "k counted once")
+  debug_assert(uc_i64(db, "SELECT output * 1000000 + gen_ms * 1000 + gen_output AS n FROM usage WHERE id = 'k'") == 5009005L, "k keeps the larger output and time")
+  other.close()
+  db.close()
+  uc_rm_rf(dir)
+}
+
+fn btx_prime_timed(db : sql_db::Db) -> Unit {
+  let calls : Array[(builders_usage::Call, builders_usage::For)] = []
+  for i in 0..<70 {
+    calls.push((btx_call("r" + i.to_string(), (1000 + i).to_double(), Some(1000.0), 5.0, gen_ms=100.0), ucp_for(turn=Some("t1"))))
+  }
+  let _ = btx_added(btx_record(db, [btx_write("/s", "s", 100.0, calls)], btx_whole()))
+}
+
+fn btx_speed(db : sql_db::Db) -> String {
+  match db.first("SELECT speed FROM usage_files WHERE path = '/s'", []) {
+    Ok(Some(r)) => sql_db::stringify_json(sql_db::row_val(r, "speed"))
+    Ok(None) => "none"
+    Err(e) => panic(e.message)
+  }
+}
+
+test "usage-counter-tx: times already kept take no lock but the speed's; past the budget they commit in parts, the speed with the last" (w : World) {
+  station_sys::set_world(w)
+  let dir = uc_tmp_dir("btx-timed")
+  let kept = btx_open(dir, "kept")
+  let whole = btx_open(dir, "whole")
+  let split = btx_open(dir, "split")
+  for db in [kept, whole, split] {
+    btx_prime_timed(db)
+  }
+
+  // Every time as large already: one transaction, for the speed alone.
+  let none_new : Array[(String, Double, Double)] = []
+  for i in 0..<70 {
+    none_new.push(("r" + i.to_string(), (1000 + i).to_double(), if i % 2 == 0 { 100.0 } else { 50.0 }))
+  }
+  let clock = BtxClock::{ now: 0L }
+  let log = btx_log()
+  btx_watch(kept, clock, 50L, log, fn(_s : String) -> Unit { () })
+  let earliest = match builders_usage::record_timed(kept, none_new, "v9", "/s", "/s", 100.0, btx_pace(100L, clock, log)) {
+    Ok(e) => e
+    Err(e) => panic(e)
+  }
+  kept.set_query_observer(None)
+  debug_assert(log.timed_writes == 0, "no time written, got " + log.timed_writes.to_string())
+  debug_assert(log.begins == 1, "one transaction for the speed, got " + log.begins.to_string())
+  debug_assert(earliest == 1.0 / 0.0, "nothing changed")
+  debug_assert(btx_speed(kept) == "\"v9\"", "speed saved: " + btx_speed(kept))
+
+  // Every other time larger: 35 written, two a transaction past the 100 ms budget, the speed with the last.
+  let half_new : Array[(String, Double, Double)] = []
+  for i in 0..<70 {
+    half_new.push(("r" + i.to_string(), (1000 + i).to_double(), if i % 2 == 0 { 200.0 } else { 50.0 }))
+  }
+  let wclock = BtxClock::{ now: 0L }
+  let wlog = btx_log()
+  btx_watch(whole, wclock, 50L, wlog, fn(_s : String) -> Unit { () })
+  let whole_earliest = match builders_usage::record_timed(whole, half_new, "v9", "/s", "/s", 100.0, btx_pace(0L, wclock, wlog)) {
+    Ok(e) => e
+    Err(e) => panic(e)
+  }
+  whole.set_query_observer(None)
+  debug_assert(wlog.begins == 2 && wlog.timed_writes == 35, "unbounded: a transaction a batch of 64, 35 written")
+
+  let sclock = BtxClock::{ now: 0L }
+  let slog = btx_log()
+  btx_watch(split, sclock, 50L, slog, fn(_s : String) -> Unit { () })
+  let speeds : Array[String] = []
+  let split_earliest = match builders_usage::record_timed(split, half_new, "v9", "/s", "/s", 100.0, btx_pace(100L, sclock, slog, on_yield=fn() -> Unit { speeds.push(btx_speed(split)) })) {
+    Ok(e) => e
+    Err(e) => panic(e)
+  }
+  split.set_query_observer(None)
+  debug_assert(slog.timed_writes == 35, "35 written, got " + slog.timed_writes.to_string())
+  debug_assert(slog.begins == 18 && slog.yields == 17, "two a transaction: " + slog.begins.to_string() + " transactions, " + slog.yields.to_string() + " yields")
+  for s in speeds {
+    debug_assert(s == "\",,,\"", "the speed stays till the last: " + s)
+  }
+  debug_assert(btx_speed(split) == "\"v9\"", "speed saved with the last")
+  debug_assert(split_earliest == 1000.0 && whole_earliest == 1000.0, "earliest changed call")
+  debug_assert(btx_dump(split) == btx_dump(whole), "split store is the whole one's")
+  kept.close()
+  whole.close()
+  split.close()
+  uc_rm_rf(dir)
+}
+
+test "usage-counter-tx: another connection with no busy wait writes at each split, never inside a transaction" (w : World) {
+  station_sys::set_world(w)
+  let dir = uc_tmp_dir("btx-lock")
+  let results : Array[String] = []
+  for budget in [0L, 100L] {
+    let name = "lock-" + budget.to_string()
+    let db = btx_open(dir, name)
+    btx_prime(db)
+    let other = match sql_db::Db::attach(dir + "/" + name + ".db", wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+    let mut busy_in_tx = 0
+    let mut wrote_in_tx = 0
+    let mut busy_between = 0
+    let mut wrote_between = 0
+    let try_write = fn() -> Bool {
+      match other.run("UPDATE sessions SET last_active_at = last_active_at + 1 WHERE key = 's2'", []) {
+        Ok(_) => true
+        Err(e) => {
+          debug_assert(sql_db::is_busy(e), "only busy: " + e.message)
+          false
+        }
+      }
+    }
+    let clock = BtxClock::{ now: 0L }
+    let log = btx_log()
+    btx_watch(db, clock, 50L, log, fn(sql : String) -> Unit {
+      if sql.starts_with("INSERT INTO usage (") {
+        if try_write() { wrote_in_tx = wrote_in_tx + 1 } else { busy_in_tx = busy_in_tx + 1 }
+      }
+    })
+    let pace = btx_pace(budget, clock, log, on_yield=fn() -> Unit {
+      if try_write() { wrote_between = wrote_between + 1 } else { busy_between = busy_between + 1 }
+    })
+    debug_assert(btx_added(btx_record(db, [btx_write("/s", "s", 700.0, btx_six())], pace)) == "6", "six added")
+    db.set_query_observer(None)
+    debug_assert(log.looked_up_in_tx == 0, "rows read again before each part: none looked up under the lock")
+    results.push(
+      "budget=" + budget.to_string() + " busy_in_tx=" + busy_in_tx.to_string() + " wrote_in_tx=" + wrote_in_tx.to_string() + " busy_between=" + busy_between.to_string() + " wrote_between=" + wrote_between.to_string(),
+    )
+    other.close()
+    db.close()
+  }
+  debug_assert(results[0] == "budget=0 busy_in_tx=6 wrote_in_tx=0 busy_between=0 wrote_between=0", results[0])
+  debug_assert(results[1] == "budget=100 busy_in_tx=6 wrote_in_tx=0 busy_between=0 wrote_between=2", results[1])
+  uc_rm_rf(dir)
+}

@@ -1,5 +1,6 @@
 import "base_codec"
 import "locate"
+import "readops_chats"
 import "readops_core"
 import "sql_db"
 import "station_store"
@@ -33,7 +34,8 @@ fn rs_find_original(db : sql_db::Db, key : String, id : String) -> Option[locate
   None
 }
 
-test "parity(starts-afresh-source): bounded point-lookup across 513 rows, runtime/profile mismatch, and NUL/UTF-8/emoji identity parity" {
+test "parity(starts-afresh-source): bounded point-lookup across 513 rows, runtime/profile mismatch, and NUL/UTF-8/emoji identity parity" (w : World) {
+  station_sys::set_world(w)
   let db = rs_test_db()
   debug_assert(
     db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('one','ember','s','claude','cc','/w','t',1,1,'mine')", []).is_ok(),
@@ -133,8 +135,9 @@ test "parity(starts-afresh-source): bounded point-lookup across 513 rows, runtim
   db.close()
 }
 
-test "parity(transcript-current-source): single-snapshot isolation under concurrent write and legacy schema fallback" {
-  let base = "/tmp/host-sessions-tr-cur-" + clock_monotonic_us().to_string()
+test "parity(transcript-current-source): single-snapshot isolation under concurrent write and legacy schema fallback" (w : World) {
+  station_sys::set_world(w)
+  let base = station_sys::tmpdir() + "/host-sessions-tr-cur-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir")
   let path = base + "/stillfail.db"
   let writer = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -195,8 +198,9 @@ test "parity(transcript-current-source): single-snapshot isolation under concurr
   old_db.close()
 }
 
-test "parity(transcript-main-thread): locate::claude_project and shared/home/symlinked Claude+Codex transcript discovery" {
-  let data = "/tmp/host-sessions-tr-main-" + clock_monotonic_us().to_string()
+test "parity(transcript-main-thread): locate::claude_project and shared/home/symlinked Claude+Codex transcript discovery" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-tr-main-" + clock_monotonic_us().to_string()
   let home = data + "/homes/a"
   let work = data + "/work"
   let claude_root = data + "/transcripts/claude"
@@ -226,4 +230,94 @@ test "parity(transcript-main-thread): locate::claude_project and shared/home/sym
   debug_assert(station_sys::stat_raw(claude_root + "/-old-place/before.jsonl").is_some(), "before exists")
   debug_assert(station_sys::stat_raw(claude_root + "/" + proj + "/now.jsonl").is_some(), "now exists")
   debug_assert(station_sys::stat_raw(codex_root + "/link/rollout-linked.jsonl").is_some(), "symlinked rollout reachable")
+}
+
+fn history_plan(db : sql_db::Db, sql : String, arg : String) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, [base_codec::json_str(arg)]) {
+    Ok(rs) => rs
+    Err(e) => panic(e.message)
+  }
+  let parts : Array[String] = []
+  for row in rows { parts.push(readops_core::js_text(readops_core::field(row, "detail"))) }
+  parts.join("\n")
+}
+
+test "opened chats preserve the SQL order of parents and children with duplicate keys and tombstones" {
+  let db = rs_test_db()
+  let ids = "[\"p1\",\"p1\",\"p2\"]"
+  let plan = history_plan(db, readops_core::OPENED_OF_SQL, ids)
+  debug_assert(plan.contains("SEARCH o USING INDEX opened_chats_by_key (parent_station=? AND parent=?)"), plan)
+  debug_assert(!plan.contains("SCAN o") && !plan.contains("LIST SUBQUERY") && !plan.contains("USE TEMP B-TREE"), plan)
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,title) VALUES('local','ember','s','claude','cc','/w','t',1,1,'Local');" +
+    "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,created_at) VALUES " +
+    "('','gone','','p1','0',NULL,0),('r','late','','p2','a',NULL,4),('r','z','','p1','z',NULL,2)," +
+    "('','local','','p2','z',NULL,1),('r','a','','p1','a',NULL,2),('r','other','','p3','x',NULL,3)"
+  ).is_ok(), "opened fixture")
+  let cases : Array[Option[Array[String]]] = [Some(["p1", "p1", "p2"]), None]
+  for keys in cases {
+    let (where_ids, args) = match keys {
+      Some(_) => (" AND o.parent IN (SELECT value FROM json_each(?))", [base_codec::json_str(ids)])
+      None => ("", [])
+    }
+    let sql = "SELECT o.parent,o.child_station,o.child,c.title FROM opened_chats o LEFT JOIN sessions c ON o.child_station='' AND c.key=o.child WHERE o.parent_station='' AND (o.child_station<>'' OR c.key IS NOT NULL)" + where_ids + " ORDER BY o.created_at,o.rowid"
+    let parents : Array[String] = []
+    let children : Map[String, Array[base_codec::Json]] = Map::new()
+    debug_assert(db.each_row(sql, args, fn(cur : sql_db::RowCursor) -> Unit {
+      let k = cur.str(0)
+      let fields : Array[(String, base_codec::Json)] = []
+      if cur.str(1) != "" { fields.push(("station", cur.json(1))) }
+      fields.push(("session", cur.json(2)))
+      if !cur.is_null(3) { fields.push(("title", cur.json(3))) }
+      let item = base_codec::json_obj(fields)
+      match children.get(k) {
+        Some(xs) => xs.push(item)
+        None => { parents.push(k); children.set(k, [item]) }
+      }
+    }).is_ok(), "old SQL")
+    let expected : Array[(String, base_codec::Json)] = []
+    for k in parents { expected.push((k, base_codec::json_arr(children.get(k).unwrap_or([])))) }
+    let (_, opened) = match readops_chats::openers_opened_ordered(db, keys) {
+      Ok(pair) => pair
+      Err(e) => panic(readops_core::read_error_message(e))
+    }
+    let actual : Array[(String, base_codec::Json)] = []
+    for pair in opened { actual.push((pair.0, base_codec::json_arr(pair.1))) }
+    let got = sql_db::stringify_json(base_codec::json_obj(actual))
+    debug_assert(got == sql_db::stringify_json(base_codec::json_obj(expected)), got)
+  }
+  db.close()
+}
+
+test "runtime history uses one index and keeps runtime, profile and current in time and rowid order" {
+  let db = rs_test_db()
+  let plan = history_plan(db, readops_core::RUNTIME_SESSION_ROWS_SQL, "s")
+  debug_assert(plan.contains("SEARCH runtime_sessions USING INDEX sqlite_autoindex_runtime_sessions_1 (session_key=?)"), plan)
+  debug_assert(!plan.contains(" sessions ") && !plan.contains("USE TEMP B-TREE") && !plan.contains("SCAN "), plan)
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,original_runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id) VALUES('s','ember','s','codex','claude','cx','/w','t',1,1,'b');" +
+    "INSERT INTO runtime_sessions(session_key,id,at,runtime,profile) VALUES ('s','a',3,'agy','ag'),('s','z',2,NULL,'cc'),('s','y',2,'codex',NULL),('s','b',1,'claude','old'),('gone','x',1,NULL,NULL)"
+  ).is_ok(), "runtime fixture")
+  let key = base_codec::json_str("s")
+  let check = fn(cols : String, expected : String) -> Unit {
+    let row = match db.first("SELECT " + cols + " FROM sessions WHERE key='s'", []) {
+      Ok(Some(r)) => r
+      _ => panic("session")
+    }
+    let sources = match readops_core::runtime_session_sources(db, key, row) {
+      Ok(xs) => xs
+      Err(e) => panic(readops_core::read_error_message(e))
+    }
+    let values : Array[String] = []
+    for src in sources { values.push(rs_src_sig(Some(src))) }
+    debug_assert(values.join(",") == expected, values.join(","))
+  }
+  check("*", "z|claude|cc,y|codex|<null>,a|agy|ag,b|claude|old")
+  check("runtime, profile, runtime_session_id", "z|claude|cc,y|codex|<null>,a|agy|ag,b|claude|old")
+  debug_assert(readops_core::original_source(db, base_codec::json_str("gone"), "x") is Ok(None), "orphan history")
+  debug_assert(db.exec("UPDATE sessions SET original_runtime=NULL,runtime_session_id='new'").is_ok(), "switch")
+  check("*", "b|claude|old,z|codex|cc,y|codex|<null>,a|agy|ag,new|codex|cx")
+  debug_assert(db.exec("DROP TABLE runtime_sessions").is_ok(), "remove history")
+  check("*", "new|codex|cx")
+  db.close()
 }

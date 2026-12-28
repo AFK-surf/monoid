@@ -19,7 +19,7 @@
 // Zero PII: uses strictly fictional identities (`lin@example.com`, `ws-sessions-e2e`).
 // Safe PID hygiene: confirmed-exited PIDs are removed from cleanup sets before `after()`.
 import assert from "node:assert/strict";
-import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes, sign as cryptoSign } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -29,7 +29,8 @@ import type { Duplex } from "node:stream";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { loadAddon, type Connection, type Endpoint, type Stream } from "../src/mesh/endpoint.ts";
+import { loadAddon, type Connection, type Endpoint, type Stream } from "../test/support/mesh/endpoint.ts";
+import { childProcesses, psField } from "../test/child-processes.ts";
 
 const PEER_BYTES_ALPN = Buffer.from("stillfail/station/2");
 const ADMIN_ALPN = Buffer.from("stillfail/admin/1");
@@ -75,9 +76,7 @@ function readProcCmdline(pid: number): string | null {
       return null;
     }
   }
-  const r = spawnSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" });
-  if (r.status !== 0) return null;
-  const out = r.stdout.trim();
+  const out = psField(pid, "args");
   return out.length > 0 ? out : null;
 }
 
@@ -143,14 +142,8 @@ function findSessionsWorkerChildPid(parentPid: number): number | null {
     } catch {}
     return null;
   }
-  const r = spawnSync("ps", ["-eo", "pid=,ppid=,args="], { encoding: "utf8" });
-  if (r.status !== 0) return null;
-  for (const line of r.stdout.split("\n")) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
-    if (!m) continue;
-    if (Number(m[2]) === parentPid && m[3]!.includes("stillfail-pion") && m[3]!.includes("--sessions")) {
-      return Number(m[1]);
-    }
+  for (const row of childProcesses(parentPid)) {
+    if (row.command.includes("stillfail-pion") && row.command.includes("--sessions")) return row.pid;
   }
   return null;
 }
@@ -215,13 +208,49 @@ function resolveMeshAddon() {
   return loadAddon([path]);
 }
 
+const RPC_TIMEOUT_MS = 15_000;
+
+function withDeadline<T>(
+  what: string,
+  ms: number,
+  work: Promise<T>,
+  onTimeout?: () => void,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return new Promise<T>((resolve, reject) => {
+    let done = false;
+    timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      try { onTimeout?.(); } catch {}
+      reject(new Error(`timeout after ${ms}ms waiting for ${what}`));
+    }, ms);
+    timer.unref?.();
+    work.then(
+      (value) => {
+        if (done) return;
+        done = true;
+        if (timer !== undefined) clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        if (done) return;
+        done = true;
+        if (timer !== undefined) clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 class LineReader {
   private stream: Stream;
   private buf = Buffer.alloc(0);
   constructor(stream: Stream) {
     this.stream = stream;
   }
-  async line(): Promise<any> {
+  async line(timeoutMs = RPC_TIMEOUT_MS): Promise<any> {
+    const deadline = Date.now() + timeoutMs;
     for (;;) {
       const nl = this.buf.indexOf(10);
       if (nl >= 0) {
@@ -229,16 +258,21 @@ class LineReader {
         this.buf = this.buf.subarray(nl + 1);
         return JSON.parse(raw);
       }
-      const chunk = await this.stream.read();
+      const left = deadline - Date.now();
+      if (left <= 0) throw new Error(`timeout after ${timeoutMs}ms waiting for JSON line`);
+      const chunk = await withDeadline("stream.read (line)", left, this.stream.read());
       if (chunk === null) throw new Error("unexpected EOF waiting for JSON line");
       this.buf = Buffer.concat([this.buf, chunk]);
     }
   }
-  async rest(): Promise<Buffer> {
+  async rest(timeoutMs = RPC_TIMEOUT_MS): Promise<Buffer> {
+    const deadline = Date.now() + timeoutMs;
     const parts: Buffer[] = this.buf.length > 0 ? [this.buf] : [];
     this.buf = Buffer.alloc(0);
     for (;;) {
-      const chunk = await this.stream.read();
+      const left = deadline - Date.now();
+      if (left <= 0) throw new Error(`timeout after ${timeoutMs}ms waiting for stream EOF`);
+      const chunk = await withDeadline("stream.read (rest)", left, this.stream.read());
       if (chunk === null) break;
       parts.push(chunk);
     }
@@ -285,12 +319,17 @@ function httpCall(
   path: string,
   headers: Record<string, string> = {},
   body?: string,
+  timeoutMs = RPC_TIMEOUT_MS,
 ): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const req = httpRequest({ host: "127.0.0.1", port, path, method, headers }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (c) => chunks.push(c));
       res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+      res.on("error", reject);
+    });
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error(`http ${method} ${path} timed out after ${timeoutMs}ms`));
     });
     req.on("error", reject);
     if (body !== undefined) req.write(body);
@@ -329,11 +368,18 @@ function startStation(
     ["run", "--whole-daemon", "--data", data, "--port", "0", "--control-fd", "5"],
     {
       stdio: ["ignore", "pipe", "pipe", "ignore", "ignore", "pipe"],
+      detached: true,
       env,
     },
   );
   liveChildren.add(child);
   const ctrl = (child.stdio as unknown[])[5] as Duplex;
+  child.stdout?.resume();
+  const destroyPipes = () => {
+    try { ctrl?.destroy(); } catch {}
+    try { child.stdout?.destroy(); } catch {}
+    try { child.stderr?.destroy(); } catch {}
+  };
   const messages: Record<string, unknown>[] = [];
   let ctrlBuf = "";
   ctrl.on("data", (chunk: Buffer) => {
@@ -353,6 +399,7 @@ function startStation(
   const exitPromise = new Promise<number | null>((resolve) => {
     child.once("exit", (code) => {
       liveChildren.delete(child);
+      destroyPipes();
       resolve(code);
     });
   });
@@ -385,13 +432,22 @@ function startStation(
   };
 }
 
-async function openAdminConn(ep: Endpoint, stationId: string, addr: string, credential: string) {
-  const conn = await ep.connect({ id: stationId, relays: [], ips: [addr] }, ADMIN_ALPN);
-  const ctrl = await conn.openBi();
-  await writeLine(ctrl, { credential });
-  const ctrlReader = new LineReader(ctrl);
-  const helloReply = await ctrlReader.line();
-  return { conn, ctrl, ctrlReader, helloReply };
+async function openAdminConn(
+  ep: Endpoint,
+  stationId: string,
+  addr: string,
+  credential: string,
+  timeoutMs = RPC_TIMEOUT_MS,
+) {
+  let conn: Connection | undefined;
+  return withDeadline("openAdminConn", timeoutMs, (async () => {
+    conn = await ep.connect({ id: stationId, relays: [], ips: [addr] }, ADMIN_ALPN);
+    const ctrl = await conn.openBi();
+    await writeLine(ctrl, { credential });
+    const ctrlReader = new LineReader(ctrl);
+    const helloReply = await ctrlReader.line(timeoutMs);
+    return { conn, ctrl, ctrlReader, helloReply };
+  })(), () => { try { Promise.resolve(conn?.close(0, "timeout")).catch(() => {}); } catch {} });
 }
 
 async function adminCall(
@@ -400,16 +456,19 @@ async function adminCall(
   path: string,
   headers: Record<string, string> = {},
   body?: Buffer,
+  timeoutMs = RPC_TIMEOUT_MS,
 ): Promise<{ status: number; body: string }> {
-  const stream = await conn.openBi();
-  await writeLine(stream, { method, path, headers });
-  if (body && body.length > 0) await stream.write(body);
-  await stream.finish();
-  const reader = new LineReader(stream);
-  const head = await reader.line();
-  assert.ok(head && typeof head.status === "number", `expected admin head, got ${JSON.stringify(head)}`);
-  const respBody = await reader.rest();
-  return { status: head.status, body: respBody.toString("utf8") };
+  return withDeadline(`adminCall ${method} ${path}`, timeoutMs, (async () => {
+    const stream = await conn.openBi();
+    await writeLine(stream, { method, path, headers });
+    if (body && body.length > 0) await stream.write(body);
+    await stream.finish();
+    const reader = new LineReader(stream);
+    const head = await reader.line(timeoutMs);
+    assert.ok(head && typeof head.status === "number", `expected admin head, got ${JSON.stringify(head)}`);
+    const respBody = await reader.rest(timeoutMs);
+    return { status: head.status, body: respBody.toString("utf8") };
+  })());
 }
 
 async function peerRpcRaw(
@@ -419,27 +478,39 @@ async function peerRpcRaw(
   workspace: string,
   request: Record<string, unknown>,
   binaryTail?: Buffer,
+  timeoutMs = RPC_TIMEOUT_MS,
 ): Promise<Record<string, unknown>> {
-  const conn = await ep.connect({ id: stationId, relays: [], ips: [addr] }, PEER_BYTES_ALPN);
+  const deadline = Date.now() + timeoutMs;
+  const left = (label: string) => {
+    const ms = deadline - Date.now();
+    if (ms <= 0) throw new Error(`timeout after ${timeoutMs}ms waiting for peerRpcRaw ${label}`);
+    return ms;
+  };
+  let conn: Connection | undefined;
   try {
-    const stream = await conn.openBi();
-    const env: Record<string, unknown> = { workspace, request };
-    if (binaryTail) env.bytes = true;
-    await stream.write(Buffer.from(JSON.stringify(env) + "\n"));
-    if (binaryTail && binaryTail.length > 0) await stream.write(binaryTail);
-    await stream.finish();
-    const chunks: Buffer[] = [];
-    for (;;) {
-      const c = await stream.read();
-      if (c === null) break;
-      chunks.push(c);
-    }
-    const all = Buffer.concat(chunks);
-    const nl = all.indexOf(10);
-    const headerStr = (nl >= 0 ? all.subarray(0, nl) : all).toString("utf8").trim();
-    return JSON.parse(headerStr);
+    return await withDeadline("peerRpcRaw", timeoutMs, (async () => {
+      conn = await ep.connect({ id: stationId, relays: [], ips: [addr] }, PEER_BYTES_ALPN);
+      const stream = await conn.openBi();
+      const env: Record<string, unknown> = { workspace, request };
+      if (binaryTail) env.bytes = true;
+      await stream.write(Buffer.from(JSON.stringify(env) + "\n"));
+      if (binaryTail && binaryTail.length > 0) await stream.write(binaryTail);
+      await stream.finish();
+      const chunks: Buffer[] = [];
+      for (;;) {
+        const c = await withDeadline("peerRpcRaw stream.read", left("read"), stream.read());
+        if (c === null) break;
+        chunks.push(c);
+      }
+      const all = Buffer.concat(chunks);
+      const nl = all.indexOf(10);
+      const headerStr = (nl >= 0 ? all.subarray(0, nl) : all).toString("utf8").trim();
+      return JSON.parse(headerStr);
+    })(), () => { try { Promise.resolve(conn?.close(0, "timeout")).catch(() => {}); } catch {} });
   } finally {
-    await conn.close(0, "done");
+    if (conn) {
+      try { await withDeadline("peerRpcRaw conn.close", 2000, Promise.resolve(conn.close(0, "done"))); } catch {}
+    }
   }
 }
 
@@ -469,11 +540,17 @@ after(async () => {
   const childExits: Promise<void>[] = [];
   for (const c of Array.from(liveChildren)) {
     liveChildren.delete(c);
+    const safeChildPid = typeof c.pid === "number" && Number.isInteger(c.pid) && c.pid > 1 && c.pid !== process.pid && c.pid !== process.ppid;
     if (c.exitCode === null && c.signalCode === null) {
       childExits.push(new Promise<void>((resolve) => c.once("exit", () => resolve())));
-      try { if (c.pid) process.kill(-c.pid, "SIGKILL"); } catch {}
+      if (safeChildPid) {
+        try { process.kill(-c.pid!, "SIGKILL"); } catch {}
+      }
       try { c.kill("SIGKILL"); } catch {}
     }
+    try { (c.stdio as Array<{ destroy?: () => void }>)[5]?.destroy?.(); } catch {}
+    try { c.stdout?.destroy(); } catch {}
+    try { c.stderr?.destroy(); } catch {}
   }
   // Wait for every killed process/group to finish exiting before `after()` returns so `setup-env.mjs`'s
   // `process.on("exit")` orphan detector never races with asynchronous kernel teardown.
@@ -485,14 +562,27 @@ after(async () => {
     ).catch(() => {});
   }
   if (childExits.length > 0) {
-    await Promise.race([Promise.allSettled(childExits), new Promise<void>((r) => setTimeout(r, 3_000))]);
+    let t: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(childExits),
+        new Promise<void>((r) => { t = setTimeout(r, 3_000); t.unref?.(); }),
+      ]);
+    } finally {
+      if (t !== undefined) clearTimeout(t);
+    }
   }
   const toClose = endpoints.splice(0);
   if (toClose.length > 0) {
-    await Promise.race([
-      Promise.allSettled(toClose.map((ep) => ep.close())),
-      new Promise<void>((r) => setTimeout(r, 2000)),
-    ]);
+    let t: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(toClose.map((ep) => ep.close())),
+        new Promise<void>((r) => { t = setTimeout(r, 2000); t.unref?.(); }),
+      ]);
+    } finally {
+      if (t !== undefined) clearTimeout(t);
+    }
   }
   for (const d of dirs.splice(0)) {
     rmSync(d, { recursive: true, force: true, maxRetries: 3, retryDelay: 30 });
@@ -502,8 +592,6 @@ after(async () => {
 function resolveRunnerBinary(): string | null {
   const fromEnv = process.env.STILLFAIL_RUNNER?.trim();
   if (fromEnv && existsSync(fromEnv)) return fromEnv;
-  const local = join(root, "station/native/runner/target/release/stillfail-runner");
-  if (existsSync(local)) return local;
   const home = process.env.HOME ?? "";
   if (home) {
     const cacheDir = join(home, ".cache/stillfail-native/runner");
@@ -611,6 +699,8 @@ rl.on("line", async (line) => {
   log("stdin=" + line);
   try {
     const msg = JSON.parse(line);
+    // (asked before a steered message to move what it waits on to the background: no message)
+    if (msg?.type === "control_request") return;
     const text = String(msg?.message?.content?.[0]?.text || msg?.message?.content || "");
     if (waitingSteerTo) {
       log("received_steer=" + text);
@@ -1422,7 +1512,10 @@ rl.on("line", async (line) => {
     await postMcp(mcpUrl, mcpToken, "chat_post", { to, text: "codex-ok" });
     await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: "codex turn ok" });
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "cx-thread-1", turn: { id: tid, status: "completed" } } }) + "\\n");
+    return;
   }
+  // (whatever else is asked, its MCP servers' state among it: Codex answers every request)
+  if (msg.id !== undefined && msg.method) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
 });
 `,
     { mode: 0o755 },
@@ -1590,7 +1683,7 @@ rl.on("line", async (line) => {
       step = `create_${runtime}`;
       const bodyObj: Record<string, unknown> = { title: `Wave4 ${runtime}`, runtime };
       if (opts?.model) bodyObj.model = opts.model;
-      if (opts?.effort) bodyObj.effort = opts.effort;
+      // (its level is put in the store below: a mock account reports none, and a level no account offers is refused)
       const cr = await adminCall(admin1, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify(bodyObj)));
       assert.ok(cr.status === 200 || cr.status === 201, `${runtime} create failed: ${cr.body}`);
       const obj = JSON.parse(cr.body);

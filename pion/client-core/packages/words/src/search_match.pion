@@ -1,0 +1,380 @@
+// Search offsets are UTF-16, even though Pion string slices use UTF-8 bytes.
+fn sm_han(c : Int) -> Bool {
+  (c >= 0x3400 && c <= 0x9FFF) || (c >= 0x20000 && c <= 0x323AF)
+}
+
+fn sm_letter(c : Int) -> Bool { c >= 97 && c <= 122 }
+
+fn sm_ascii(c : Int) -> Bool { sm_letter(c) || (c >= 48 && c <= 57) }
+
+pub fn search_query_words(query : String) -> Array[String] {
+  let u = words_units(rl_lower_ascii(query))
+  let out : Array[String] = []
+  let mut start = 0
+  for i, c in u {
+    if (c >= 9 && c <= 13) || c == 32 || c == 160 || c == 0x3000 {
+      if i > start { out.push(words_str(u, start, i)) }
+      start = i + 1
+    }
+  }
+  if start < u.length() { out.push(words_str(u, start, u.length())) }
+  out
+}
+
+fn sm_scalars(u : Array[Int]) -> Array[(Int, Int, Int)] {
+  let out : Array[(Int, Int, Int)] = []
+  let mut at = 0
+  while at < u.length() {
+    let c = u[at]
+    if c >= 0xD800 && c <= 0xDBFF && at + 1 < u.length() {
+      out.push((0x10000 + (c - 0xD800) * 1024 + u[at + 1] - 0xDC00, at, at + 2))
+      at += 2
+    } else {
+      out.push((c, at, at + 1))
+      at += 1
+    }
+  }
+  out
+}
+
+fn sm_alpha(s : String) -> Bool {
+  if s.length() < 2 { return false }
+  for i in 0..<s.length() { if !sm_letter(s.code_unit_at(i)) { return false } }
+  true
+}
+
+// Keep each reachable token offset once per reading mode. The first complete
+// spelling wins, otherwise remember the earliest abbreviation.
+pub fn pinyin_match(text : String, token : String) -> Option[(Int, Int, Int)] {
+  if token.length() < 2 || token.length() > 32 { return None }
+  let token = rl_lower_ascii(token).replace("ü", "v")
+  if !sm_alpha(token) { return None }
+  let u = words_units(rl_lower_ascii(text))
+  let n = token.length()
+  let mut best : Option[(Int, Int, Int)] = None
+  for start, first in u {
+    if !sm_han(first) && !sm_letter(first) { continue }
+    let mut states = [(0, false, false)]
+    let mut han = 0
+    let mut crossed = false
+    for i in start..<u.length() {
+      let c = u[i]
+      if c == 0x203A { crossed = true; continue }
+      if js_space_unit(c) || c == 47 || c == 45 || c == 95 || c == 46 { continue }
+      let chinese = sm_han(c)
+      if !chinese && !sm_ascii(c) { break }
+      if chinese { han += 1 }
+      let readings = if chinese { pinyin_polyphones(c) } else { [] }
+      let primary = if chinese { pinyin_primary(c) } else { words_str(u, i, i + 1) }
+      readings.push(primary)
+      // CoreFoundation strips the diaeresis with the tone marks.
+      if primary == "lu" || primary == "nu" || primary == "lue" || primary == "nue" {
+        readings.push(primary.replace("u", "v"))
+      }
+      let next : Array[(Int, Bool, Bool)] = []
+      for state in states {
+        let (at, full, abbreviated) = state
+        if crossed && abbreviated { continue }
+        for sound in readings {
+          if sound == "" || sound.code_unit_at(0) != token.code_unit_at(at) { continue }
+          let mut k = 1
+          while k < sound.length() && at + k < n && token.code_unit_at(at + k) == sound.code_unit_at(k) { k += 1 }
+          let whole = k == sound.length()
+          if at + k == n && (han > 1 || (han == 1 && !abbreviated)) && (whole || (full && han >= 2)) {
+            if !abbreviated { return Some((start, i + 1, 2)) }
+            if best.is_none() { best = Some((start, i + 1, 1)) }
+          }
+          if whole && at + k < n {
+            let entry = (at + k, full || chinese, abbreviated)
+            if !next.contains(entry) { next.push(entry) }
+          }
+          if !crossed && chinese && sound.length() > 1 {
+            if at + 1 == n && han >= 2 && best.is_none() { best = Some((start, i + 1, 1)) }
+            if at + 1 < n && !next.contains((at + 1, full, true)) { next.push((at + 1, full, true)) }
+          }
+        }
+      }
+      if next.is_empty() { break }
+      states = next
+    }
+  }
+  best
+}
+
+fn sm_merge(xs : Array[(Int, Int)]) -> Array[(Int, Int)] {
+  let out : Array[(Int, Int)] = []
+  for x in xs {
+    let mut i = out.length()
+    out.push(x)
+    while i > 0 && out[i - 1].0 > x.0 {
+      out[i] = out[i - 1]
+      i -= 1
+    }
+    out[i] = x
+  }
+  let merged : Array[(Int, Int)] = []
+  for x in out {
+    let i = merged.length() - 1
+    if i < 0 || merged[i].1 < x.0 { merged.push(x) }
+    else if merged[i].1 < x.1 { merged[i] = (merged[i].0, x.1) }
+  }
+  merged
+}
+
+pub fn fuzzy_match(text : String, token : String) -> Option[(Int, Array[(Int, Int)])] {
+  let q = sm_scalars(words_units(rl_lower_ascii(token)))
+  if q.length() < 2 { return None }
+  let mut han = false
+  for t in q { if sm_han(t.0) { han = true } else if t.0 > 127 { return None } }
+  let orig = words_units(text)
+  let s = sm_scalars(words_units(rl_lower_ascii(text)))
+  let mut best = 0
+  let mut hits : Array[(Int, Int)] = []
+  for start, first in s {
+    if first.0 != q[0].0 || start + q.length() > s.length() { continue }
+    let ranges : Array[(Int, Int)] = []
+    let mut score = 0
+    let mut last = start
+    for i in start..<s.length() {
+      if i - last > (if han { 12 } else { 32 }) { break }
+      let (c, a, b) = s[i]
+      if c != q[ranges.length()].0 { continue }
+      let boundary = i == 0 || !sm_ascii(s[i - 1].0) || (orig[a] != c && orig[a - 1] == s[i - 1].0)
+      if !han && q.length() == 2 && !boundary { continue }
+      score += if i == 0 { 20 } else if boundary { 16 } else { 0 }
+      if i > start { score += if i == last + 1 { 12 } else { -2 * (i - last - 1) } }
+      ranges.push((a, b))
+      last = i
+      if ranges.length() == q.length() {
+        if score > best { best = score; hits = ranges }
+        break
+      }
+    }
+  }
+  if best > 0 { Some((best, sm_merge(hits))) } else { None }
+}
+
+fn sm_literal(s : Array[Int], q : Array[Int]) -> Array[(Int, Int)] {
+  let hits : Array[(Int, Int)] = []
+  if q.is_empty() || q.length() > s.length() { return hits }
+  for i in 0..<(s.length() - q.length() + 1) {
+    if s[i] != q[0] { continue }
+    let mut k = 1
+    while k < q.length() && s[i + k] == q[k] { k += 1 }
+    if k == q.length() { hits.push((i, i + k)) }
+  }
+  hits
+}
+
+// A mixed token needs every run. For a Han token use overlapping pairs to
+// measure coverage, disjoint pairs for the index (including both ends).
+fn sm_parts(token : String, anchors : Bool) -> (Array[String], Int) {
+  let u = words_units(rl_lower_ascii(token))
+  let s = sm_scalars(u)
+  let parts : Array[String] = []
+  let mut start = 0
+  let mut han = false
+  for i, item in s {
+    if !sm_han(item.0) && !sm_ascii(item.0) { return ([], 0) }
+    if i > 0 && sm_han(item.0) != han {
+      parts.push(words_str(u, start, item.1))
+      start = item.1
+    }
+    han = sm_han(item.0)
+  }
+  if start > 0 {
+    parts.push(words_str(u, start, u.length()))
+    return (parts, 0)
+  }
+  if !han || s.length() < 4 { return ([], 0) }
+  let mut i = 0
+  while i + 1 < s.length() {
+    if !anchors || i == s.length() - 2 || (i % 2 == 0 && i + 3 < s.length()) {
+      parts.push(words_str(u, s[i].1, s[i + 1].2))
+    }
+    i += 1
+  }
+  (parts, s.length())
+}
+
+pub fn cjk_fallback_terms(words : Array[String]) -> Option[Array[String]] {
+  let terms : Array[String] = []
+  let mut changed = false
+  for w in words {
+    let (parts, _) = sm_parts(w, true)
+    if parts.is_empty() { terms.push(w) } else {
+      changed = true
+      for p in parts { if !terms.contains(p) { terms.push(p) } }
+    }
+  }
+  if changed { Some(terms) } else { None }
+}
+
+pub fn cjk_fallback_match(text : String, token : String) -> Option[(Int, Array[(Int, Int)])] {
+  let (parts, size) = sm_parts(token, false)
+  if parts.is_empty() { return None }
+  let s = words_units(rl_lower_ascii(text))
+  let hits : Array[(Int, Int)] = []
+  let mut last = -2
+  let mut covered = 0
+  let mut count = 0
+  for i, part in parts {
+    let matches = sm_literal(s, words_units(part))
+    if matches.is_empty() {
+      if size == 0 { return None }
+      continue
+    }
+    count += 1
+    covered += if i == last + 1 { 1 } else { 2 }
+    last = i
+    for hit in matches { hits.push(hit) }
+  }
+  if size > 0 && (count < 2 || covered * 4 < size * 3) { return None }
+  Some((210, sm_merge(hits)))
+}
+
+pub fn matches_all_with_cjk_fallback(text : String, words : Array[String], folded : Option[String] = None) -> Bool {
+  let s = match folded { Some(value) => value; None => rl_lower_ascii(text) }
+  for w in words {
+    if !s.contains(rl_lower_ascii(w)) && cjk_fallback_match(s, w).is_none() { return false }
+  }
+  true
+}
+
+fn sm_fallback(text : String, token : String) -> Option[(Int, Array[(Int, Int)])] {
+  match pinyin_match(text, token) {
+    Some((a, b, tier)) => return Some((if tier == 2 { 250 } else { 220 }, [(a, b)]))
+    None => ()
+  }
+  match cjk_fallback_match(text, token) {
+    Some(m) => return Some(m)
+    None => ()
+  }
+  match fuzzy_match(text, token) {
+    Some((_, ranges)) => Some((120, ranges))
+    None => None
+  }
+}
+
+pub fn match_text_ranges(text : String, words : Array[String], folded : Option[String] = None) -> Array[(Int, Int)] {
+  sm_ranges(text, words, folded, true)
+}
+
+pub fn cjk_fallback_ranges(text : String, words : Array[String], folded : Option[String] = None) -> Array[(Int, Int)] {
+  sm_ranges(text, words, folded, false)
+}
+
+fn sm_ranges(text : String, words : Array[String], folded : Option[String], title : Bool) -> Array[(Int, Int)] {
+  let s = words_units(match folded { Some(value) => value; None => rl_lower_ascii(text) })
+  if folded.is_some() && s.length() != words_utf16_len(text) { return [] }
+  let hits : Array[(Int, Int)] = []
+  for word in words {
+    let w = rl_lower_ascii(word)
+    let found = sm_literal(s, words_units(w))
+    if found.is_empty() {
+      let fallback = if title { sm_fallback(text, w) } else { cjk_fallback_match(text, w) }
+      match fallback {
+        Some((_, ranges)) => { for r in ranges { hits.push(r) } }
+        None => ()
+      }
+    } else { for r in found { hits.push(r) } }
+  }
+  sm_merge(hits)
+}
+
+pub fn has_fallback_query(words : Array[String]) -> Bool {
+  for w in words {
+    if sm_alpha(w) { return true }
+    let s = sm_scalars(words_units(w))
+    if s.length() < 2 { continue }
+    let mut han = 0
+    let mut ascii = 0
+    for item in s {
+      if sm_han(item.0) { han += 1 }
+      if item.0 < 128 { ascii += 1 }
+    }
+    if han >= 4 || (han > 0 && ascii > 0) || (ascii == s.length() && ascii >= 3) { return true }
+  }
+  false
+}
+
+pub fn match_title_score(title : String, words : Array[String], folded : Option[String] = None) -> Int {
+  if words.is_empty() { return 0 }
+  let s = match folded { Some(value) => value; None => rl_lower_ascii(title) }
+  let mut score = 300
+  for word in words {
+    let w = rl_lower_ascii(word)
+    if s.contains(w) { continue }
+    match sm_fallback(title, w) {
+      Some((rank, _)) => if rank < score { score = rank }
+      None => return 0
+    }
+  }
+  if score < 300 { return score }
+  let query = rl_lower_ascii(words.join(" "))
+  if s == query { 400 } else if s.starts_with(query) { 350 } else { 300 }
+}
+
+pub fn cmd_match_score(tokens : Array[String], q : String, label : String, id : String, words : String, folded_label : Option[String] = None) -> Int {
+  if tokens.is_empty() { return 0 }
+  let l = match folded_label { Some(value) => value; None => rl_lower_ascii(label) }
+  let d = rl_lower_ascii(id)
+  let w = rl_lower_ascii(words)
+  if l == q || d == q { return 400 }
+  if l.starts_with(q) || (q.contains(".") && d.starts_with(q)) { return 300 }
+  let mut score = 250
+  let mut literal = false
+  let mut other = false
+  for tok in tokens {
+    if l.contains(tok) { literal = true; continue }
+    match sm_fallback(label, tok) {
+      Some((rank, _)) => {
+        let tier = match rank { 250 => 230; 220 => 215; 210 => 210; _ => 180 }
+        if tier < score { score = tier }
+      }
+      None => {
+        if !d.contains(tok) && !w.contains(tok) { return 0 }
+        other = true
+      }
+    }
+  }
+  if other { return if literal || score < 250 { 200 } else { 100 } }
+  if score == 250 && l.starts_with(tokens[0]) { 300 } else { score }
+}
+
+pub fn cmd_is_strong(words : Array[String], label : String, id : String, folded_label : Option[String] = None) -> Bool {
+  if words.is_empty() { return false }
+  let q = rl_lower_ascii(words.join(" "))
+  let d = rl_lower_ascii(id)
+  if d == q || (q.contains(".") && d.starts_with(q)) { return true }
+  let l = match folded_label { Some(value) => value; None => rl_lower_ascii(label) }
+  for word in words {
+    let w = rl_lower_ascii(word)
+    if l.contains(w) || cjk_fallback_match(l, w).is_some() { return true }
+    match pinyin_match(label, w) {
+      Some((a, b, _)) => {
+        let u = words_units(label)
+        let mut han = 0
+        for i in a..<b { if sm_han(u[i]) { han += 1 } }
+        if han >= 2 { return true }
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+/// Recent opens break ties within one search relevance tier.
+pub fn frecency_score(count : Int, last_ms : Int64, now_ms : Int64) -> Int {
+  if count <= 0 { return 0 }
+  let eff = if count > 20 { 20 } else { count }
+  let age = if now_ms > last_ms { now_ms - last_ms } else { 0L }
+  let weight = if age <= 14400000L { 100 } else if age <= 86400000L { 70 } else if age <= 604800000L { 40 } else if age <= 2592000000L { 20 } else { 10 }
+  eff * weight
+}
+
+pub fn search_activity_bonus(last_active_ms : Int64, now_ms : Int64) -> Int {
+  if last_active_ms <= 0L { return 0 }
+  let age = if now_ms > last_active_ms { now_ms - last_active_ms } else { 0L }
+  if age <= 3600000L { 60 } else if age <= 86400000L { 30 } else if age <= 604800000L { 10 } else { 0 }
+}

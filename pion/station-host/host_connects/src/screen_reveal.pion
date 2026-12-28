@@ -28,8 +28,8 @@ fn screen_home_dir_from(os : String, home : String, user_profile : String) -> St
 pub fn screen_home_dir(w : World) -> String {
   screen_home_dir_from(
     station_sys::os_name(),
-    env_get(w, "HOME").unwrap_or(""),
-    env_get(w, "USERPROFILE").unwrap_or(""),
+    connects_env_get(w, "HOME").unwrap_or(""),
+    connects_env_get(w, "USERPROFILE").unwrap_or(""),
   )
 }
 

@@ -1,0 +1,88 @@
+import "base_codec"
+import "form"
+import "sched_core"
+import "station_rules_bridge"
+
+// scheduling_cover.pion against sched_core's own matching: small policies made at random (a fixed seed), every request
+// there can be over their values asked of both.
+
+struct ScvDice {
+  mut at : Int64
+}
+
+fn ScvDice::roll(self : ScvDice, n : Int) -> Int {
+  self.at = (self.at * 1103515245L + 12345L) % 2147483648L
+  (self.at / 65536L % n.to_int64()).to_int()
+}
+
+let SCV_FIELDS : ImmArray[(String, Int)] = [("runtime", 2), ("project", 3), ("channel", 2), ("model", 2)]
+
+fn scv_value(field : String, i : Int) -> String { field + "-" + i.to_string() }
+
+fn scv_policy(d : ScvDice) -> base_codec::Json {
+  let rules : Array[String] = []
+  for i in 0..<(2 + d.roll(4)) {
+    let parts = ["\"kind\":\"chat_placement\""]
+    for f in SCV_FIELDS {
+      if d.roll(2) == 0 { continue }
+      let given : Array[String] = []
+      for v in 0..<f.1 { if d.roll(2) == 0 { given.push("\"" + scv_value(f.0, v) + "\"") } }
+      parts.push("\"" + f.0 + "\":[" + given.join(",") + "]")
+    }
+    if d.roll(3) == 0 { parts.push("\"timeWindow\":{\"fromMinute\":" + (d.roll(3) * 480).to_string() + ",\"toMinute\":" + (d.roll(4) * 480).to_string() + "}") }
+    rules.push("{\"id\":\"r" + d.roll(1000).to_string() + "-" + i.to_string() + "\",\"match\":{" + parts.join(",") + "},\"tiers\":[{\"name\":\"t\",\"pool\":\"\"}]}")
+  }
+  sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[" + rules.join(",") + "]}").policy()
+}
+
+// The rule a request meets, as sched_core says.
+fn scv_met(policy : base_codec::Json, runtime : String, named : Array[(String, String)], minute : Int) -> String {
+  let fields = [("kind", form::Json::Str("chat_placement")), ("runtime", form::Json::Str(runtime))]
+  for kv in named { fields.push((kv.0, form::Json::Str(kv.1))) }
+  let request = sched_core::request_of(form::Json::Obj(fields))
+  for r in values(prop(policy, "rules")) {
+    if sched_core::rule_matches(sched_core::rule_of(station_rules_bridge::base_to_form(r)), request, minute.to_double() * 60000.0) { return field(r, "id") }
+  }
+  "builtin:chat_placement"
+}
+
+test "scheduling policy cover: every pair of rules a request can meet is asked, each by a request that meets it" (_w : World) {
+  let d = ScvDice::{ at: 20261225L }
+  let now = 700
+  let mut pairs = 0
+  for _round in 0..<150 {
+    let before = scv_policy(d)
+    let after = scv_policy(d)
+    let runtimes = [scv_value("runtime", 0), scv_value("runtime", 1)]
+    let asks = match sched_cover(before, after, "chat_placement", SCHED_CHAT_FIELDS, runtimes, now, SchedRoom::{ left: 1000000 }) { Some(a) => a; None => panic("room enough") }
+    let said : Map[String, Bool] = Map::new()
+    for a in asks {
+      let minute = a.minute.unwrap_or(now)
+      sched_must(scv_met(before, a.runtime, a.named, minute) == a.before && scv_met(after, a.runtime, a.named, minute) == a.after, "meets " + a.before + " then " + a.after)
+      let mut model = ""
+      for kv in a.named { if kv.0 == "model" { model = kv.1 } }
+      said.set(a.runtime + " " + a.before + " " + a.after + " " + model, true)
+      said.set(a.runtime + " " + a.before + " " + a.after, true)
+    }
+    for r in runtimes { for p in 0..<4 { for c in 0..<3 { for m in 0..<3 { for minute in [now, 0, 480, 960] {
+      let named : Array[(String, String)] = []
+      if p > 0 { named.push(("project", scv_value("project", p - 1))) }
+      if c > 0 { named.push(("channel", scv_value("channel", c - 1))) }
+      if m > 0 { named.push(("model", scv_value("model", m - 1))) }
+      let (b, a) = (scv_met(before, r, named, minute), scv_met(after, r, named, minute))
+      if b == a { continue }
+      pairs += 1
+      sched_must(said.contains(r + " " + b + " " + a), "never asked: " + r + " " + b + " then " + a)
+    } } } } }
+  }
+  sched_must(pairs > 10000, "enough of them: " + pairs.to_string())
+}
+
+test "scheduling policy cover: a policy against itself asks nothing, and a search past its room says so" (_w : World) {
+  let d = ScvDice::{ at: 7L }
+  let one = scv_policy(d)
+  let two = scv_policy(d)
+  let ask = fn(b : base_codec::Json, a : base_codec::Json, left : Int) -> Option[Array[SchedAsk]] { sched_cover(b, a, "chat_placement", SCHED_CHAT_FIELDS, ["runtime-0"], 0, SchedRoom::{ left: left }) }
+  match ask(one, one, 100000) { Some(a) => sched_must(a.length() == 0, "one policy"); None => panic("room enough") }
+  sched_must(ask(one, two, 3) is None, "no room")
+}

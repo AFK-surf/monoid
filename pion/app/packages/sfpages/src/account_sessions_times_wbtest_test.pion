@@ -1,0 +1,61 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+
+// Verifies the logged-in devices section renders formatted login and expiry
+// timestamps from `time.created_at.ago` / `time.expires_at.until`, not bare
+// prefixes (`登录 · 过期`).
+
+test "account logged-in devices renders formatted login and expiry times instead of bare prefix" {
+  let decorated = codec::Json::Array([
+    settings::obj([
+      ("id", settings::str("l1")),
+      ("name", settings::str("Pixel 9 · still.fail")),
+      ("current", codec::Json::True),
+      ("created_at", codec::Json::Number(1797740800.0, Option::None)),
+      ("expires_at", codec::Json::Number(1800332800.0, Option::None)),
+      (
+        "time",
+        settings::obj([
+          ("created_at", settings::obj([("past", codec::Json::True), ("at", codec::Json::Number(1797740800000.0, Option::None)), ("ago", settings::str("12月20日 04:26")), ("full", settings::str("12/20 04:26:40")), ("until", settings::str("1 分钟内"))])),
+          ("expires_at", settings::obj([("past", codec::Json::False), ("at", codec::Json::Number(1800332800000.0, Option::None)), ("ago", settings::str("刚刚")), ("full", settings::str("1/19 04:26:40")), ("until", settings::str("27 天后"))])),
+        ]),
+      ),
+    ]),
+    settings::obj([
+      ("id", settings::str("l2")),
+      ("name", settings::str("Chrome · macOS")),
+      ("current", codec::Json::False),
+      ("created_at", codec::Json::Number(1796790400.0, Option::None)),
+      ("expires_at", codec::Json::Number(1799382400.0, Option::None)),
+      (
+        "time",
+        settings::obj([
+          ("created_at", settings::obj([("past", codec::Json::True), ("at", codec::Json::Number(1796790400000.0, Option::None)), ("ago", settings::str("12月9日 04:26")), ("full", settings::str("12/9 04:26:40")), ("until", settings::str("1 分钟内"))])),
+          ("expires_at", settings::obj([("past", codec::Json::False), ("at", codec::Json::Number(1799382400000.0, Option::None)), ("ago", settings::str("刚刚")), ("full", settings::str("1/8 04:26:40")), ("until", settings::str("16 天后"))])),
+        ]),
+      ),
+    ]),
+  ])
+  let t = setting_tester(.Me, 390.0, platform=2, over=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let got = s.topic(name, params).get().snapshot()
+      if name == "loginSessions" {
+        sfbase::Topic::{ ..got, value: Some(decorated) }
+      } else {
+        got
+      }
+    } }
+  })
+  scrolled_to(t, 390.0, "Chrome · macOS")
+  if !(t.find("12月20日 04:26登录 · 27 天后过期") is Some(_)) {
+    panic("expected formatted login/expiry line for current device")
+  }
+  if !(t.find("12月9日 04:26登录 · 16 天后过期") is Some(_)) {
+    panic("expected formatted login/expiry line for second device")
+  }
+  if t.find("登录 · 过期") is Some(_) {
+    panic("unexpected bare login/expiry prefix")
+  }
+}

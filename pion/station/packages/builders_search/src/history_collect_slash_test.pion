@@ -1,0 +1,76 @@
+// A query word with `/` rules a raw line out like any other allowed word, while every `/` behind
+// a backslash run (`\/`, or `\\/` a second JSON decode turns into `/`) sends the line to the
+// full parse.
+
+fn slash_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn slash_fast(runtime : String, line : String, cs : Bool) -> Option[Int] {
+  try_count_line_entries_fast_with(runtime, line, 0, line.length(), ReadState::new(), [], false, false, false, false, cs)
+}
+
+/// The escaped forms of `a/b` as raw JSON string content: `\/`, `\\/`, `\\\/` and `\\\\/`.
+fn slash_escapes() -> Array[String] {
+  ["a\\/b", "a\\\\/b", "a\\\\\\/b", "a\\\\\\\\/b"]
+}
+
+fn slash_lines() -> String {
+  let lines = [
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"see src/foo.pion for the fix\"}}",
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"src\\/foo.pion written with an escaped slash\"}}",
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"src\\\\/foo.pion as a literal backslash\"}}",
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"src\\\\\\/foo.pion three backslashes\"}}",
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"lib/bar.pion is another file\"}}",
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"no path at all\"}}",
+    "{\"type\":\"user\",\"message\":{\"content\":\"open src/foo.pion please\"}}",
+  ]
+  let sb = StringBuilder::new()
+  for l in lines {
+    sb.write_string(l)
+    sb.write_string("\n")
+  }
+  sb.to_string()
+}
+
+test "every scanner falls back on a slash behind any backslash run when the word has a slash" {
+  for x in slash_escapes() {
+    let lines = [
+      // Claude tool input: `skip_string_body` outside its plain fast loop.
+      ("claude", "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"cmd\":\"" + x + "\"}}]}}"),
+      // Claude user text: `scan_claude_user_str`.
+      ("claude", "{\"type\":\"user\",\"message\":{\"content\":\"" + x + "\"}}"),
+      // Cursor text: `classify_str_trimmed`.
+      ("cursor", "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"" + x + "\"}"),
+    ]
+    for rl in lines {
+      let (rt, line) = rl
+      slash_expect(slash_fast(rt, line, false) != None, "fast without the slash flag: " + line)
+      slash_expect(slash_fast(rt, line, true) == None, "fall back with the slash flag: " + line)
+    }
+    // Codex tool name: `read_plain_str`.
+    let name = "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"" + x + "\",\"input\":\"y\"}}"
+    slash_expect(slash_fast("codex", name, true) == None, "read_plain_str falls back: " + name)
+  }
+  // Codex `function_call.arguments` is JSON again: its `\\/` decodes twice into `/`.
+  let args = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"arguments\":\"{\\\"path\\\":\\\"a\\\\/b\\\"}\"}}"
+  slash_expect(slash_fast("codex", args, false) == Some(1), "function_call arguments fast without the slash flag")
+  slash_expect(slash_fast("codex", args, true) == None, "function_call arguments fall back with the slash flag")
+  // Plain slashes and other escapes stay fast with the flag.
+  let plain = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"cmd\":\"lib/bar.pion\\nnext\"}}]}}"
+  slash_expect(slash_fast("claude", plain, true) != None, "plain slash stays fast")
+}
+
+test "a slash query takes the fast path and finds every escaped form" {
+  let body = slash_lines()
+  for q in [["src/foo.pion"], ["foo.pion", "src/"], ["/"], ["src/foo.pion", "16311"], ["https://example"]] {
+    let _ = mixed_same_body(body, q)
+  }
+  slash_expect(mixed_same_body(body, ["src/foo.pion"]) > 0, "src/foo.pion takes the fast path")
+  // The raw line and the `\/` one hold the path; the literal backslash ones do not, and the user
+  // line is counted but not searched.
+  let (hits, _) = mixed_collect_body(body, ["src/foo.pion"], true)
+  slash_expect(hits.length() == 2, "src/foo.pion hits: " + hits.length().to_string())
+}

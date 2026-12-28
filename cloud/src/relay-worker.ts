@@ -74,7 +74,11 @@ export class Relay extends Container<RelayEnv> {
   async metrics(): Promise<string | null> {
     if (!this.ctx.container?.running) return null;
     const response = await this.containerFetch(new Request("http://relay/metrics", { signal: AbortSignal.timeout(5_000) }), 9090);
-    return response.ok ? response.text() : null;
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`relay metrics returned ${response.status}`);
+    }
+    return response.text();
   }
 }
 

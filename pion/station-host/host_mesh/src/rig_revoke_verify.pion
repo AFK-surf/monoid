@@ -1,0 +1,254 @@
+// Cryptographic & lock-anchored verification for inbound `rig.revoke.carry` peer RPCs,
+// executed serially on `Plane`'s authoritative `CloudStore` (1:1 with Node `verifyCarriedRigRevoke`).
+import "form"
+import "lock"
+import "station_cloud"
+import "station_rig"
+
+let RIG_REVOKE_SIGNED_MAX : Int = 524288
+let RIG_CANNOT_DELEGATE : String = "tasks-only stations cannot delegate rig requests"
+let RIG_CANNOT_CARRY_REVOKE : String = "tasks-only stations cannot carry rig revocations"
+let NOT_GIVEN_LOCK_ERR : String = "this machine has not been given the workspace's lock yet"
+let ROSTER_NOT_CURRENT_ERR : String = "workspace peer roster is not current; waiting for the control plane"
+
+fn workspace_missing_lock_chain(store : station_cloud::CloudStore, ws : String, secs : Int64) -> Bool {
+  let _ = secs
+  match store.state {
+    Some(st) => {
+      for j in st.joined {
+        if j.workspace == ws {
+          return j.locked && store.chain(ws=Some(ws)).is_none()
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+fn rig_station_only_refusal(method : String) -> Option[String] {
+  if method == "rig.child.info" || method == "rig.delegate.grant" || method == "rig.delegate.release" { Some(RIG_CANNOT_DELEGATE) }
+  else if method == "rig.revoke.carry" { Some(RIG_CANNOT_CARRY_REVOKE) }
+  else { None }
+}
+
+fn parse_brought_person_chain(chain_json_opt : Option[String]) -> Result[Option[Array[form::Json]], String] {
+  match chain_json_opt {
+    None => Ok(None)
+    Some(raw) if raw == "" || raw == "null" => Ok(None)
+    Some(raw) => match form::parse_json(raw) {
+      Ok(form::Json::Arr(xs)) if xs.length() > 0 => Ok(Some(xs))
+      _ => Err("the lock brought is malformed")
+    }
+  }
+}
+
+fn check_anchored_revoke_key(
+  anchor : String,
+  owner : String,
+  sig_key : String,
+  kept_opt : Option[Array[form::Json]],
+  brought_opt : Option[Array[form::Json]],
+  lc : lock::Crypto,
+) -> Result[Array[form::Json], (Bool, String)] {
+  match brought_opt {
+    Some(brought) => {
+      let kept = kept_opt.unwrap_or([])
+      match station_rig::reconcile_person_chain(kept, brought, anchor, owner, lc, allow_same_as_kept=true) {
+        Err(refusal) => Err((false, refusal.message))
+        Ok((chosen, _, active_keys)) => {
+          for k in active_keys { if k == sig_key { return Ok(chosen) } }
+          Err((false, "signed by a key that is not on this rig's person's own lock"))
+        }
+      }
+    }
+    None => match kept_opt {
+      None => Err((true, "waiting for owner's personal lock"))
+      Some(kept) if kept.length() == 0 => Err((true, "waiting for owner's personal lock"))
+      Some(kept) => match station_rig::active_person_keys(kept, owner, lc) {
+        Err(_) => Err((false, "the lock kept does not hold"))
+        Ok(active_keys) => {
+          for k in active_keys { if k == sig_key { return Ok(kept) } }
+          Err((false, "signed by a key that is not on this rig's person's own lock"))
+        }
+      }
+    }
+  }
+}
+
+fn own_app_device_in_lock(lock_state : lock::LockState, owner : String, sig_key : String, now_secs : Int64) -> Bool {
+  let now_d = now_secs.to_double()
+  let own_by_signer = match lock::signer(lock_state, sig_key, Some(now_d)) {
+    Some(by) => by.sub == owner && by.own && !by.passkey
+    None => false
+  }
+  if own_by_signer { return true }
+  for k in lock_state.devices.keys() {
+    match lock_state.devices.get(k) {
+      Some(d) => {
+        let sk_match = match d.sign_key { Some(sk) => sk == sig_key; None => false }
+        let live = match d.exp { Some(e) => e > now_d; None => true }
+        if d.sub == owner && d.kind == "app" && d.own && sk_match && live { return true }
+      }
+      None => ()
+    }
+  }
+  for ei in 0..<lock_state.extra_devices.length() {
+    let d = lock_state.extra_devices[ei].0
+    let sk_match = match d.sign_key { Some(sk) => sk == sig_key; None => false }
+    let live = match d.exp { Some(e) => e > now_d; None => true }
+    if d.sub == owner && d.kind == "app" && d.own && sk_match && live { return true }
+  }
+  false
+}
+
+fn find_roster_rig_in_store(store : station_cloud::CloudStore, ws : String, rig_id : String, secs : Int64) -> Option[station_cloud::Rig] {
+  for m in store.memberships(secs.to_double()) {
+    if m.workspace != ws { continue }
+    match m.rigs {
+      Some(rs) => {
+        for r in rs {
+          if r.id == rig_id { return Some(r) }
+        }
+      }
+      None => ()
+    }
+  }
+  None
+}
+
+fn serialize_chain_opt(chain : Array[form::Json]) -> Option[String] {
+  if chain.length() == 0 { None } else { Some(form::json_stringify(form::Json::Arr(chain))) }
+}
+
+/// Verify an inbound `rig.revoke.carry` payload against `CloudStore`.
+/// Returns `Ok((req_id, merged_chain_json_opt))` when valid, or `Err((transient, reason))` on refusal.
+pub fn verify_rig_revoke_in_store(
+  store : station_cloud::CloudStore,
+  ws : String,
+  rig_id : String,
+  signed_json_str : String,
+  chain_json_opt : Option[String],
+  heard_person : String,
+  req_chain_genesis : String,
+  secs : Int64,
+) -> Result[(String, Option[String]), (Bool, String)] {
+  if store.rig_in(ws).is_some() {
+    return Err((false, "this station is a tasks-only station in this workspace"))
+  }
+  if ws == "" || rig_id == "" {
+    return Err((false, "not a rig's revoke"))
+  }
+  let chain_bytes = match chain_json_opt { Some(c) => c.to_bytes().length(); None => 0 }
+  if signed_json_str.to_bytes().length() + chain_bytes > RIG_REVOKE_SIGNED_MAX {
+    return Err((false, "too large"))
+  }
+  let signed_json = match form::parse_json(signed_json_str) {
+    Ok(v) => v
+    Err(_) => return Err((false, "not a rig's revoke"))
+  }
+  let s = match station_rig::parse_signed_revoke(signed_json) {
+    Some(parsed) => parsed
+    None => return Err((false, "not a rig's revoke"))
+  }
+  let b = s.body
+  if b.request == "" || b.request.length() > 128 {
+    return Err((false, "invalid request id"))
+  }
+  if b.ws != ws || b.rig != rig_id {
+    return Err((false, "signed for another rig or workspace"))
+  }
+  let rig = match find_roster_rig_in_store(store, ws, rig_id, secs) {
+    Some(r) => r
+    None => return Err((false, "no such rig in this workspace"))
+  }
+  if b.sub != rig.owner {
+    return Err((false, "not signed by this rig's person"))
+  }
+  let rc = station_rig::default_rig_crypto()
+  if !station_rig::signature_holds(station_rig::Kind::Revoke, signed_json, rc) {
+    return Err((false, "the signature does not hold"))
+  }
+  if waiting_for_lock(store, ws, secs) {
+    return Err((true, "waiting for workspace lock"))
+  }
+  let brought_opt = match parse_brought_person_chain(chain_json_opt) {
+    Ok(v) => v
+    Err(e) => return Err((false, e))
+  }
+  let fallback_chain = match brought_opt {
+    Some(xs) => serialize_chain_opt(xs)
+    None => None
+  }
+  let lc = rc.lock_crypto
+  let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
+  let anchor_hint = if heard_person != "" { heard_person } else { req_chain_genesis }
+  match store.locked(secs.to_double(), ws=ws_opt) {
+    Some(eff) => {
+      let ls = match eff.state {
+        Some(st) => st
+        None => return Err((true, "waiting for workspace lock"))
+      }
+      match ls.persons.get(rig.owner) {
+        Some(bound) => {
+          let chosen = check_anchored_revoke_key(bound, rig.owner, s.sig.key, store.person_chain_by_genesis(bound), brought_opt, lc)?
+          return Ok((b.request, serialize_chain_opt(chosen)))
+        }
+        None => {
+          if own_app_device_in_lock(ls, rig.owner, s.sig.key, secs) {
+            return Ok((b.request, fallback_chain))
+          }
+          if anchor_hint != "" {
+            let chosen = check_anchored_revoke_key(anchor_hint, rig.owner, s.sig.key, store.person_chain_by_genesis(anchor_hint), brought_opt, lc)?
+            return Ok((b.request, serialize_chain_opt(chosen)))
+          }
+          return Err((false, "signed by a key that is not on this rig's person's own lock"))
+        }
+      }
+    }
+    None => {
+      if anchor_hint != "" {
+        let chosen = check_anchored_revoke_key(anchor_hint, rig.owner, s.sig.key, store.person_chain_by_genesis(anchor_hint), brought_opt, lc)?
+        return Ok((b.request, serialize_chain_opt(chosen)))
+      }
+      // Unlocked workspace with no trusted anchor (`heard_person` or local active request chain genesis):
+      // never trust unanchored incoming chains or `store.person_chains` (which accepts self-signed `lock.person.offer`).
+      Err((true, "waiting for owner's personal lock"))
+    }
+  }
+}
+
+pub fn PlaneInbox::verify_rig_revoke(
+  self : PlaneInbox,
+  ws : String,
+  rig_id : String,
+  signed_json : String,
+  chain_json : Option[String],
+  heard_person : String,
+  req_chain_genesis : String,
+) -> Result[(String, Option[String]), (Bool, String)] {
+  let reply : Channel[Result[(String, Option[String]), (Bool, String)]] = Channel::new(1)
+  let msg = PlaneMessage::VerifyRigRevoke(ws, rig_id, signed_json, chain_json, heard_person, req_chain_genesis, reply)
+  if !self.input.send(move msg) { return Err((true, "station busy")) }
+  match reply.recv_timeout(10000L) {
+    Ok(Some(r)) => r
+    Ok(None) => Err((true, "station busy"))
+    Err(_) => Err((true, "verify_rig_revoke timed out"))
+  }
+}
+
+fn Plane::handle_verify_rig_revoke(
+  self : Plane,
+  store : station_cloud::CloudStore,
+  ws : String,
+  rig_id : String,
+  signed_json : String,
+  chain_json : Option[String],
+  heard_person : String,
+  req_chain_genesis : String,
+  secs : Int64,
+  reply : Channel[Result[(String, Option[String]), (Bool, String)]],
+) -> Unit {
+  let _ = self
+  let _ = reply.send(verify_rig_revoke_in_store(store, ws, rig_id, signed_json, chain_json, heard_person, req_chain_genesis, secs))
+}

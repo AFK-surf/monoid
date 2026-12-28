@@ -1,0 +1,269 @@
+// One profile of a station's part kept slim, on real SQLite (`sqlite_shell`): sought by `station_profile_pid`, never by
+// walking the station's slots; its part's `profiled` and slots' bounds asked once a read; and, once the part was read
+// kept slim with its slots standing, every other profile of it read of its slot alone till anything that could move that
+// moves (the part, a slot, the overview's `made`, a rollback, a read-only handle). Every read says what the same overview
+// kept whole by an older writer's triggers says (`ws/ref`), byte for byte.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn ssr_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("station profile slim read: " + what) }
+}
+
+/// The statements since `from` that read the station's profiles' part.
+fn ssr_part_reads(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() { if sh.ran[i].contains("FROM station_part_profiles") { n += 1 } }
+  n
+}
+
+/// The statements since `from` that read a slot alone (a part held kept slim).
+fn ssr_slot_reads(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() { if sh.ran[i].starts_with("SELECT (SELECT CASE WHEN json_valid(sp.json)") { n += 1 } }
+  n
+}
+
+fn ssr_text(db : sql::Sql, address : String, id : String) -> Option[String] {
+  spp_source(db, address, "profiles", profile=Some(id)).0
+}
+
+/// `id` of `ws/a` as the reference says it (read first, so what is counted since is `ws/a`'s alone): whether it is, and
+/// where its statements began.
+fn ssr_same(db : sql::Sql, sh : sqlite_shell::SqliteShell, id : String) -> (Bool, Int) {
+  let reference = ssr_text(db, "ws/ref", id)
+  let at = sh.ran.length()
+  (ssr_text(db, "ws/a", id) == reference, at)
+}
+
+/// Sixty profiles as a station says them: one saying an id said before, one of no id, one naming pool machines.
+fn ssr_profiles() -> Array[base_codec::Json] {
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<60 { ps.push(sab_profile(i, i, "ok")) }
+  ps[20] = sab_profile(5, 77, "login")
+  ps[21] = base_codec::json_obj([("name", base_codec::json_str("no id"))])
+  ps[22] = spp_machine_profile(1)
+  ps
+}
+
+fn ssr_ids() -> Array[String] {
+  let ids : Array[String] = []
+  for i in 0..<60 { ids.push("p-" + i.to_string()) }
+  for id in ["m-1", "p-missing", ""] { ids.push(id) }
+  ids
+}
+
+/// `ws/a` written by the split writer (its part kept slim), its reference whole, and its part read once kept slim (held).
+fn ssr_station(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> (ClientCore, Array[base_codec::Json]) {
+  let core = or_core(rt, sh, name)
+  let ps = ssr_profiles()
+  owf_whole(core, sab_fields(ps))
+  ssr_must(pcs_int(core, "SELECT count(*) FROM station_part_profiles WHERE address = 'ws/a' AND profiles IS NULL AND json_extract(profiled, '$.profiles') = 60") == 1, "kept slim")
+  spp_reference(core)
+  ssr_hold(core, sh, "p-10", "held")
+  (core, ps)
+}
+
+/// Read `id` of the part (once), then another profile of it of its slot alone.
+fn ssr_hold(core : ClientCore, sh : sqlite_shell::SqliteShell, id : String, step : String) -> Unit {
+  let (same, at) = ssr_same(core.db, sh, id)
+  ssr_must(same, step + ": " + id)
+  ssr_must(ssr_part_reads(sh, at) >= 1, step + ": " + id + " read of the part")
+  let (same11, next) = ssr_same(core.db, sh, "p-11")
+  ssr_must(same11, step + ": p-11")
+  ssr_must(ssr_part_reads(sh, next) == 0 && ssr_slot_reads(sh, next) == 1, step + ": p-11 of its slot alone")
+}
+
+/// The plan of `stmt` (as run with `params`): `station_profile` sought by `station_profile_pid` where a slot is read,
+/// nothing sorted, no table read whole. `whole`: the statement reads the overview where the part cannot be read, its
+/// profiles whole of their slots in order and walked by `json_each` (`overview_profiles.pion`), as that branch must.
+fn ssr_plan_ok(db : sql::Sql, stmt : String, params : Array[base_codec::Json], what : String, whole : Bool = false) -> Unit {
+  let rows = pcb_ok(db.all("EXPLAIN QUERY PLAN " + stmt, params~))
+  let mut by_pid = 0
+  for row in rows {
+    let d = sql::col_text(row, 3)
+    if whole && (d == "SEARCH sp USING PRIMARY KEY (address=?)" || d.contains(" VIRTUAL TABLE ")) { continue }
+    ssr_must(!d.contains("TEMP B-TREE"), what + ": " + d)
+    // (a subquery read whole is its one row; `CONSTANT ROW` a select of no table)
+    ssr_must(!d.starts_with("SCAN ") || d.starts_with("SCAN (subquery") || d == "SCAN CONSTANT ROW", what + ": " + d)
+    if d.starts_with("SEARCH sp ") {
+      ssr_must(d.contains("USING INDEX station_profile_pid (address=? AND pid=?)"), what + ": " + d)
+      by_pid += 1
+    }
+  }
+  ssr_must(by_pid >= 1, what + ": its slot sought by station_profile_pid")
+}
+
+/// The first statement since `from` that `pick` names.
+fn ssr_ran(sh : sqlite_shell::SqliteShell, from : Int, pick : (String) -> Bool) -> String {
+  for i in from..<sh.ran.length() { if pick(sh.ran[i]) { return sh.ran[i] } }
+  panic("station profile slim read: no statement ran")
+}
+
+fn ssr_count(s : String, part : String) -> Int {
+  s.split(part).length() - 1
+}
+
+test "station profile slim read: one profile read by station_profile_pid, the part asked once, others of their slots alone" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "ssr-plans")
+  let db = core.db
+  owf_whole(core, sab_fields(ssr_profiles()))
+  spp_reference(core)
+  // (a profile late in the station: the part read once, its count and bounds each asked once, its slot by its id)
+  let (same55, at) = ssr_same(db, sh, "p-55")
+  ssr_must(same55, "p-55")
+  ssr_must(ssr_part_reads(sh, at) == 1 && ssr_slot_reads(sh, at) == 0, "p-55: the part read once")
+  let part = ssr_ran(sh, at, fn(s : String) -> Bool { s.contains("FROM station_part_profiles") })
+  ssr_must(ssr_count(part, "json_extract(station_part_profiles.profiled") == 1 && ssr_count(part, "json_valid(station_part_profiles.profiled)") == 1 && ssr_count(part, "FROM station s9") == 1, "the part's profiled asked once: " + part)
+  ssr_must(ssr_count(part, "FROM station_profile spb") == 4 && ssr_count(part, "FROM station_profile sp ") == 1, "its bounds and slot asked once each")
+  let path = fn(id : String) -> base_codec::Json { base_codec::json_str("$." + base_codec::json_stringify(base_codec::json_str(id))) }
+  for id in ["p-55", "p-missing"] { ssr_plan_ok(db, part, [base_codec::json_str("ws/a"), path(id), base_codec::json_str(id)], "the part's read of " + id) }
+  // (the four profiles of a page of agents: each of its slot alone, never of the part again; one read again held)
+  for id in ["p-10", "p-30", "p-50", "p-59", "p-missing"] {
+    let (same, from) = ssr_same(db, sh, id)
+    ssr_must(same, id)
+    ssr_must(ssr_part_reads(sh, from) == 0 && ssr_slot_reads(sh, from) == 1, id + ": of its slot alone")
+  }
+  let slot = ssr_ran(sh, at, fn(s : String) -> Bool { s.starts_with("SELECT (SELECT CASE WHEN json_valid(sp.json)") })
+  for id in ["p-30", "p-missing"] { ssr_plan_ok(db, slot, [base_codec::json_str("ws/a"), base_codec::json_str(id)], "a slot's read of " + id) }
+  let held = sh.ran.length()
+  let _ = ssr_text(db, "ws/a", "p-30")
+  ssr_must(sh.ran.length() == held, "p-30 held: no statement")
+  // (every profile, an id said twice (its first), one of none, one gone, one not an id: as the reference says)
+  for id in ssr_ids() { ssr_must(ssr_text(db, "ws/a", id) == ssr_text(db, "ws/ref", id), "same as the reference: " + id) }
+  ssr_must(ssr_text(db, "ws/a", "p-5").unwrap_or("").contains("\"usedPercent\":5,"), "an id twice: its first")
+  ssr_must(ssr_text(db, "ws/a", "p-missing") == Some(""), "an id of none: none")
+  // (the model panel's reads: by station_profile_pid, as the reference says)
+  let models = sh.ran.length()
+  let m = store::station_profile_models_part(db, "ws/a", "p-55")
+  ssr_must(m.is_some() && m == store::station_profile_models_part(db, "ws/ref", "p-55"), "models part")
+  ssr_plan_ok(db, ssr_ran(sh, models, fn(s : String) -> Bool { s.starts_with("WITH profile AS") }), [base_codec::json_str("ws/a"), path("p-55"), base_codec::json_str("p-55")], "models part", whole=true)
+  let src = sh.ran.length()
+  match (store::station_profile_models_source(db, "ws/a", "p-55"), store::station_profile_models_source(db, "ws/ref", "p-55")) {
+    (sql::SqlResult::Ok(Some(x)), sql::SqlResult::Ok(Some(y))) => ssr_must(x.0.is_some() && x.0 == y.0 && x.1 == y.1 && x.4 == y.4, "models source")
+    _ => ssr_must(false, "models source read")
+  }
+  ssr_plan_ok(db, ssr_ran(sh, src, fn(s : String) -> Bool { s.contains("profileModelDelta") }), [base_codec::json_str("ws/a"), path("p-55"), base_codec::json_str("p-55")], "models source", whole=true)
+  // (a slot not JSON: none, read alone as of the part)
+  mt_run(db, "UPDATE station_profile SET json = '{' WHERE address = 'ws/a' AND pid = 'p-40'")
+  ssr_must(ssr_text(db, "ws/a", "p-40") == Some(""), "a slot not JSON reads none")
+  sh.dispose()
+}
+
+test "station profile slim read: a profile patched by the split writer read of its slot alone, as it now says" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = ssr_station(rt, sh, "ssr-patch")
+  let db = core.db
+  ps[7] = sab_profile(7, 99, "login")
+  owf_event(core, "overview-patch", sab_profiles_patch(ps[7]))
+  let at = sh.ran.length()
+  let read = ssr_text(db, "ws/a", "p-7")
+  ssr_must(ssr_part_reads(sh, at) == 0 && ssr_slot_reads(sh, at) == 1, "p-7 after its patch: of its slot alone")
+  ssr_must(read.unwrap_or("").contains("\"login\""), "p-7: as patched")
+  let other = sh.ran.length()
+  ssr_must(ssr_text(db, "ws/a", "p-12").is_some() && ssr_part_reads(sh, other) == 0, "p-12 after the patch: of its slot alone")
+  spp_reference(core)
+  for id in ssr_ids() { ssr_must(ssr_text(db, "ws/a", id) == ssr_text(db, "ws/ref", id), "after the patch: " + id) }
+  sh.dispose()
+}
+
+/// After `change`, `id` read of the part again (never of a slot held), as the reference made after says.
+fn ssr_let_go(core : ClientCore, sh : sqlite_shell::SqliteShell, id : String, step : String, reference : Bool = true) -> Option[String] {
+  if reference { spp_reference(core) }
+  let at = sh.ran.length()
+  let text = ssr_text(core.db, "ws/a", id)
+  ssr_must(ssr_part_reads(sh, at) >= 1 && ssr_slot_reads(sh, at) == 0, step + ": " + id + " read of the part again")
+  if reference { ssr_must(text == ssr_text(core.db, "ws/ref", id), step + ": " + id + " as the reference") }
+  text
+}
+
+test "station profile slim read: whatever could move the part or its slots lets the part held go" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  // (a profile added: its count moved)
+  let (c1, ps) = ssr_station(rt, sh, "ssr-count")
+  ps.push(sab_profile(60, 3, "ok"))
+  owf_whole(c1, sab_fields(ps))
+  let _ = ssr_let_go(c1, sh, "p-60", "a profile added", reference=false)
+  spp_reference(c1)
+  for id in ["p-0", "p-59", "p-60"] { ssr_must(ssr_text(c1.db, "ws/a", id) == ssr_text(c1.db, "ws/ref", id), "added: " + id) }
+  // (a profile removed)
+  let _ = ps.pop()
+  let _ = ps.pop()
+  owf_whole(c1, sab_fields(ps))
+  let _ = ssr_let_go(c1, sh, "p-59", "a profile removed", reference=false)
+  spp_reference(c1)
+  for id in ["p-58", "p-59"] { ssr_must(ssr_text(c1.db, "ws/a", id) == ssr_text(c1.db, "ws/ref", id), "removed: " + id) }
+  // (an overview written by another writer than the split one (`made` 1): let go of as it is written)
+  let (c2, ps2) = ssr_station(rt, sh, "ssr-unsplit")
+  let value = base_codec::json_obj(sab_fields(ps2))
+  let text = base_codec::json_stringify(value)
+  let wrote = sql::Burst::new(c2.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match store::upsert_overview_with_parts(b, "ws/a", value, text, store::station_part_revisions(b, "ws/a").0, None, None, sql_station_overview_upsert()) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  })
+  ssr_must(wrote is sql::SqlResult::Ok(_), "another writer's overview written")
+  ssr_must(pcs_int(c2, "SELECT made FROM station WHERE address = 'ws/a' AND kind = 'overview'") == 1, "made 1")
+  match c2.db.row_caches.get("station_part_slim_ok") {
+    Some((_, map)) => ssr_must(map.get("ws/a").is_none(), "another writer's overview: the part held let go of")
+    None => ()
+  }
+  let _ = ssr_let_go(c2, sh, "p-30", "another writer's overview")
+  // (raw statements on its slots, its overview and its part)
+  let raws = [
+    ("DELETE FROM station_profile WHERE address = 'ws/a' AND ord = 59", "p-59"),
+    ("UPDATE station_profile SET json = json_set(json, '$.name', 'Raw') WHERE address = 'ws/a' AND pid = 'p-3'", "p-3"),
+    ("UPDATE station SET made = 1 WHERE address = 'ws/a' AND kind = 'overview'", "p-30"),
+    ("UPDATE station_part_profiles SET profiled = json_set(profiled, '$.profiles', 59) WHERE address = 'ws/a'", "p-30"),
+  ]
+  let mut k = 0
+  for raw in raws {
+    let (c, _) = ssr_station(rt, sh, "ssr-raw-" + k.to_string())
+    k += 1
+    mt_run(c.db, raw.0)
+    let read = ssr_let_go(c, sh, raw.1, raw.0, reference=false)
+    if raw.1 == "p-3" { ssr_must(read.unwrap_or("").contains("\"Raw\""), "a raw slot write read") }
+    if raw.1 == "p-59" || raw.0.contains("station_part_profiles") || raw.0.contains("made = 1") {
+      ssr_must(!spp_source(c.db, "ws/a", "profiles", profile=Some(raw.1)).1, raw.0 + ": read of the overview")
+    }
+  }
+  // (an older writer's whole part since: read of it)
+  let (c3, _) = ssr_station(rt, sh, "ssr-whole")
+  mt_run(c3.db, "UPDATE station_part_profiles SET profiles = (SELECT profiles FROM station_part_profiles WHERE address = 'ws/ref') WHERE address = 'ws/a'")
+  let whole = ssr_let_go(c3, sh, "p-30", "a whole part", reference=false)
+  ssr_must(whole == ssr_text(c3.db, "ws/ref", "p-30"), "a whole part: as the reference")
+  // (a slot written in a transaction read in it, of the part; the committed one after its rollback, of the part)
+  let (c4, _) = ssr_station(rt, sh, "ssr-tx")
+  let lost = sql::Burst::new(c4.db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+    match tx.run("UPDATE station_profile SET json = json_set(json, '$.name', 'Rolled') WHERE address = 'ws/a' AND pid = 'p-4'") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    let at = sh.ran.length()
+    ssr_must(ssr_text(tx.db, "ws/a", "p-4").unwrap_or("").contains("Rolled") && ssr_slot_reads(sh, at) == 0, "the transaction's own slot, of the part")
+    sql::SqlResult::Err(shell::ShellError::{ message: "abandoned" })
+  })
+  ssr_must(lost is sql::SqlResult::Err(_), "rolled back")
+  let after = ssr_let_go(c4, sh, "p-4", "rolled back")
+  ssr_must(!after.unwrap_or("Rolled").contains("Rolled"), "rolled back: the committed slot")
+  // (a read-only handle holds nothing: each profile of the part)
+  let (c5, _) = ssr_station(rt, sh, "ssr-ro")
+  c5.db.set_read_only(true)
+  for id in ["p-20", "p-21"] {
+    let at = sh.ran.length()
+    ssr_must(ssr_text(c5.db, "ws/a", id) == ssr_text(c5.db, "ws/ref", id) && ssr_slot_reads(sh, at) == 0, "read-only: " + id)
+  }
+  c5.db.set_read_only(false)
+  let _ = ssr_let_go(c5, sh, "p-25", "read-only toggled")
+  sh.dispose()
+}

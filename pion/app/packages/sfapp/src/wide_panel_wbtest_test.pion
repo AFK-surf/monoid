@@ -35,14 +35,14 @@ test "wide: the chat's \"…\" opens under its button; agent 往来 from it open
   // (the popover goes as a popover does: gone once its going is over; the panel slid in)
   t.run_for(sf::dmax(motion::presence_out_ms, ui::move_most_ms))
   // beside the chat, at its right: the chats written with
-  let (x, _) = collections::opt_unwrap(t.find("接手监督 mbui"))
+  let (x, _) = collections::opt_unwrap(t.find("接手监督 Pion"))
   if !(x > 800.0) { panic("assertion failed at wide_panel_wbtest.mbt:25: at the pane's right") }
   if !(t.find("BFT 备份尺寸分析") is Some(_)) { panic("assertion failed at wide_panel_wbtest.mbt:26: expected true") }
   if !(t.find("参与") is Option::None) { panic("assertion failed at wide_panel_wbtest.mbt:27: the popover gone") }
   // its switch closes it; the bar's opens it again, at the first agent's history
   t.click(.Button, label="收起侧栏")
   t.run_for(ui::move_most_ms)
-  if !(t.find("接手监督 mbui") is Option::None) { panic("assertion failed at wide_panel_wbtest.mbt:31: expected true") }
+  if !(t.find("接手监督 Pion") is Option::None) { panic("assertion failed at wide_panel_wbtest.mbt:31: expected true") }
   t.click(.Button, label="打开侧栏")
   t.run_for(ui::move_most_ms)
   if !(t.find("只看收发") is Some(_)) { panic("assertion failed at wide_panel_wbtest.mbt:34: its history's head") }

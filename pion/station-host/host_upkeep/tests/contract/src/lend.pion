@@ -35,10 +35,10 @@ fn lend_with(w : World, a : String, db : sql_db::Db, case : String, calls : Arra
     debug_assert(host_upkeep::chat_movable(db,"w1","w1",key).is_err(),"one handed away")
     return Ok(())
   }
-  fs_write(w,a + "/config.json","{\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\"}]}")?
+  fs_write(w,a + "/config.json","{\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"share\":{\"id\":\"" + share + "\",\"allow\":[\"A\",\"B\"]}}]}")?
   if case == "lend-back" {
     let l = host_upkeep::lend_for_chat(w,a,db,"A","w1","w1","B",key,ask,lend,unlend)?
-    debug_assert(l.names.length() == 1 && l.names[0] == "accounts own:cc@A" && l.fresh == [share] && l.added == [share],"lent, first now: " + l.names.join(","))
+    debug_assert(l.names.length() == 1 && l.names[0] == "accounts share:" + share && l.fresh == [share] && l.added == [share],"lent, first now: " + l.names.join(","))
     debug_assert(lent_now(w,a) == share + "=1","kept lent for the chat: " + lent_now(w,a))
     // (it did not go, the other not answering: first lent now, taken back)
     host_upkeep::lent_left(w,a,key,[],fn(_ : String, _ : String, _ : String) -> Result[Int,String] { Err("unanswered") },fn(_ : host_upkeep::LentShare, _ : String) -> Bool { calls.push("unlend"); true })?
@@ -131,6 +131,7 @@ fn lend_with(w : World, a : String, db : sql_db::Db, case : String, calls : Arra
       ("share", base_codec::json_obj([("id", base_codec::json_str(share)), ("borrowed", base_codec::json_bool(true)), ("host", base_codec::json_str("A"))])),
     ])
     debug_assert(!host_upkeep::account_lendable(borrowed), "borrowed profile on B cannot be re-lent as host")
+    fs_write(w,a + "/config.json","{\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\"}]}")?
     debug_assert(host_upkeep::move_uses_answer(w,a,db,share)? == 0, "0 uses of unmapped share on B")
     return Ok(())
   }

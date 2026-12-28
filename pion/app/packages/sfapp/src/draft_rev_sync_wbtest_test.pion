@@ -1,0 +1,459 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "view"
+import "words"
+
+// Delay topic delivery independently of write replies, as the core does during a drag.
+
+struct RevCore {
+  mut id : String
+  mut content : Int
+  mut version : Int
+  mut rev : Int
+  mut text : String
+  mut files : Int
+  mut taken_text : String
+  mut taken_files : Int
+  mut said : Int
+  mut takes_ok : Int
+  mut probes : Int
+  mut fail_restore : Bool
+  mut lands : Option[(String, String)]
+  mut hold : String
+  mut fail : String
+  held : Array[() -> Unit]
+  topic : signals::Signal[(Int, codec::Json)]
+}
+
+///|
+fn rev_num(i : Int) -> codec::Json {
+  codec::Json::Number(i.to_double(), Option::None)
+}
+
+///|
+fn rev_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+///|
+/// The draft as its topic says it now.
+fn RevCore::value(self : RevCore) -> codec::Json {
+  let files : Array[codec::Json] = []
+  for i in 0..<self.files {
+    files.push(rev_obj([("id", codec::Json::String("f" + i.to_string())), ("name", codec::Json::String("f" + i.to_string() + ".txt"))]))
+  }
+  rev_obj([
+    ("text", codec::Json::String(self.text)),
+    ("rev", rev_num(self.rev)),
+    ("version", rev_num(self.version)),
+    ("draftId", codec::Json::String(self.id)),
+    ("contentRev", rev_num(self.content)),
+    ("encoding", rev_num(1)),
+    ("quotes", codec::Json::Array([])),
+    ("files", codec::Json::Array(files)),
+    ("ready", if self.text != "" || self.files > 0 { codec::Json::True } else { codec::Json::False }),
+  ])
+}
+
+///|
+/// The core tells the draft's topic (what the test holds back till it says).
+fn RevCore::publish(self : RevCore) -> Unit {
+  self.said += 1
+  self.topic.set((self.said, self.value()))
+}
+
+///|
+/// Another window writes the draft's words: its content moves, no `version` and no `rev`, its topic not said yet.
+fn RevCore::written_elsewhere(self : RevCore, words : String) -> Unit {
+  self.text = words
+  self.content += 1
+}
+
+///|
+/// What a write answers: its version, what the draft is at and what it was at before (`prev`).
+fn RevCore::answer(self : RevCore, prev : (String, Int)) -> codec::Json {
+  rev_obj([
+    ("version", rev_num(self.version)),
+    ("draftId", codec::Json::String(self.id)),
+    ("contentRev", rev_num(self.content)),
+    ("prevDraftId", codec::Json::String(prev.0)),
+    ("prevContentRev", rev_num(prev.1)),
+  ])
+}
+
+///|
+fn RevCore::call(self : RevCore, calls : Array[Made], name : String, params : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
+  calls.push(Made::{ name, params, bytes: Option::None, done })
+  // (held: answered, and done, as the test lets it)
+  if self.hold == name {
+    self.hold = ""
+    self.held.push(fn() { self.answer_call(name, params, done) })
+    return
+  }
+  self.answer_call(name, params, done)
+}
+
+///|
+fn RevCore::answer_call(self : RevCore, name : String, params : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
+  // (refused, nothing done)
+  if self.fail == name {
+    self.fail = ""
+    done(Err(rev_obj([("code", codec::Json::String("sql_error")), ("message", codec::Json::String("Could not remove the file"))])))
+    return
+  }
+  // (another window's write landing just before this call)
+  match self.lands {
+    Some((call, words)) if call == name => {
+      self.lands = Option::None
+      self.written_elsewhere(words)
+    }
+    _ => ()
+  }
+  let prev = (self.id, self.content)
+  match name {
+    "composer.text" => {
+      if settings::field(Some(params), "ifDraftId").is_some() || settings::field(Some(params), "ifContentRev").is_some() { panic("conditional text") }
+      let next = settings::text(Some(params), "text")
+      if next != self.text {
+        self.text = next
+        self.content += 1
+      }
+      done(Ok(self.answer(prev)))
+    }
+    "composer.append" => {
+      self.text = if self.text == "" { settings::text(Some(params), "words") } else { self.text + "\n" + settings::text(Some(params), "words") }
+      self.rev += 1
+      self.content += 1
+      self.version += 1
+      done(Ok(self.answer(prev)))
+    }
+    "composer.add" | "composer.attach" => {
+      self.files += 1
+      self.content += 1
+      self.version += 1
+      done(Ok(self.answer(prev)))
+    }
+    "composer.quote" | "composer.mode" | "composer.remove" => {
+      self.content += 1
+      self.version += 1
+      done(Ok(self.answer(prev)))
+    }
+    "composer.restore" =>
+    if self.fail_restore {
+      done(Err(rev_obj([("code", codec::Json::String("auth_stale")), ("message", codec::Json::String("授权或锁定状态已变化，请重试"))])))
+    } else {
+      // (what was taken back, its id as it was taken)
+      self.id = "d-back"
+      self.text = self.taken_text
+      self.files = self.taken_files
+      self.rev += 1
+      self.content += 1
+      self.version += 1
+      let a = self.answer(prev)
+      match a {
+        codec::Json::Object(m) => m.set("back", codec::Json::True)
+        _ => ()
+      }
+      done(Ok(a))
+    }
+    "composer.carry" => {
+      // (its words gone on to another draft, this one left empty under a new id; `version` and the rest the other's)
+      self.text = ""
+      self.files = 0
+      self.id = "d-left"
+      self.rev += 1
+      self.content += 1
+      self.version += 1
+      done(Ok(rev_obj([
+        ("version", rev_num(self.version + 40)),
+        ("draftId", codec::Json::String("d-there")),
+        ("contentRev", rev_num(self.content + 40)),
+        ("fromVersion", rev_num(self.version)),
+        ("fromDraftId", codec::Json::String(self.id)),
+        ("fromContentRev", rev_num(self.content)),
+        ("fromPrevDraftId", codec::Json::String(prev.0)),
+        ("fromPrevContentRev", rev_num(prev.1)),
+      ])))
+    }
+    "composer.take" => {
+      for field in ["draftId", "contentRev", "expectedText", "expectedFiles", "expectedQuotes"] {
+        if settings::field(Some(params), field).is_some() { panic("unexpected take field " + field) }
+      }
+      let text = self.text
+      self.takes_ok += 1
+      self.taken_text = text
+      self.taken_files = self.files
+      self.text = ""
+      self.files = 0
+      self.id = "d-" + (self.takes_ok + 1).to_string()
+      self.rev += 1
+      self.content += 1
+      self.version += 1
+      done(Ok(rev_obj([
+        ("text", codec::Json::String(text)),
+        ("attachments", codec::Json::Array([])),
+        ("quotes", codec::Json::Array([])),
+        ("uploads", codec::Json::Array([])),
+        ("version", rev_num(self.version)),
+        ("draftId", codec::Json::String(self.id)),
+        ("contentRev", rev_num(self.content)),
+        ("prevDraftId", codec::Json::String(prev.0)),
+        ("prevContentRev", rev_num(prev.1)),
+      ])))
+    }
+    "draft.get" => {
+      // (read: nothing said of it here)
+      self.probes += 1
+      done(Ok(rev_obj([])))
+    }
+    _ => done(Ok(rev_obj([])))
+  }
+}
+
+///|
+/// A draft `key` over the fake core `core`, its page drawn by a tester that follows its words.
+fn rev_rig(core : RevCore, calls : Array[Made], key : String) -> (ui::Tester, sfbase::Source) {
+  new_run()
+  let raw = sffixture::fixture("chat")
+  let src = sfbase::Source::{
+    ..raw,
+    topic_read: fn(name, params) {
+      if name == "composer" && settings::text(Some(codec::Json::Object(params)), "key") == key {
+        let (said, value) = core.topic.get()
+        sfbase::Topic::{ value: Some(value), error: Option::None, version: said }
+      } else {
+        (raw.topic_read)(name, params)
+      }
+    },
+    call: fn(name, params, done) { core.call(calls, name, params, done) },
+    call_bytes: fn(name, params, _bytes, done) { core.call(calls, name, params, done) },
+  }
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let w = sfbase::writing(src, key)
+    let _ = ui::field(root, w.field, label="composer")
+    root.reacts(fn() { w.text.get() }, fn(_) { })
+  }, w=400.0, h=200.0, loc="src/sfapp/draft_rev_sync_wbtest_test.pion@stillfail")
+  t.frame()
+  (t, src)
+}
+
+///|
+fn rev_core(text : String) -> RevCore {
+  let c = RevCore::{
+    id: "d-1",
+    content: 1,
+    version: 1,
+    rev: 1,
+    text,
+    files: 0,
+    taken_text: "",
+    taken_files: 0,
+    said: 0,
+    takes_ok: 0,
+    probes: 0,
+    fail_restore: false,
+    lands: Option::None,
+    hold: "",
+    fail: "",
+    held: [],
+    topic: signals::signal((0, codec::Json::Null)),
+  }
+  c.publish()
+  c
+}
+
+///|
+/// Send draft `w` as the composer does (send_sharing, then writing_take): what `on_error` was told, if anything.
+fn rev_send(t : ui::Tester, src : sfbase::Source, w : sfbase::Writing, words : String) -> String {
+  let said = signals::ref_new("")
+  sfbase::send_sharing(src, w.key, "ws1/st1", words, fn(_) {
+    sfbase::writing_take(src, w, on_error=fn(e) { said.v = e }, fn(_) { })
+  })
+  t.frame()
+  said.v
+}
+
+///|
+/// What draft `w`'s field says, as sent.
+fn refs_text(key : String, w : sfbase::Writing) -> String {
+  sfbase::refs_serialized(key, w.field)
+}
+
+///|
+/// The writes a page makes of a draft holding words (`f0` its file where one is), each with what it leaves written.
+fn rev_acts() -> Array[(String, (sfbase::Source, sfbase::Writing) -> Unit, String)] {
+  [
+    ("attach", fn(src, w) { sfbase::writing_attach(src, w, [rev_obj([("name", codec::Json::String("held.txt"))])]) }, ""),
+    ("add", fn(src, w) { sfbase::writing_add(src, w, "ws1/st1", "a.txt", "hello".to_bytes()) }, ""),
+    ("quote", fn(src, w) { sfbase::writing_quote(src, w, rev_obj([("author", codec::Json::String("Opus")), ("text", codec::Json::String("引用")), ("comment", codec::Json::String("看这里"))])) }, ""),
+    ("mode", fn(src, w) { sfbase::writing_mode(src, w, "f0", "file") }, ""),
+    ("remove", fn(src, w) { sfbase::writing_remove(src, w, "f0") }, ""),
+    ("append", fn(src, w) { sfbase::writing_append(src, w, "再补一句") }, "\n再补一句"),
+  ]
+}
+
+///|
+test "composer sends before the topic catches up after attach, add, quote, mode, remove or append" {
+  for act in rev_acts() {
+    let calls : Array[Made] = []
+    let core = rev_core("带上这个")
+    let key = "ws1/st1:s-rev-" + act.0
+    let (t, src) = rev_rig(core, calls, key)
+    let w = sfbase::writing(src, key)
+    (act.1)(src, w)
+    t.frame()
+    // (the core has moved past what its topic said, which it has not said again)
+    if core.said != 1 || core.content < 2 {
+      panic(act.0 + ": the topic was said again or the write did not move the draft")
+    }
+    let said = rev_send(t, src, w, words::js_space_trim(refs_text(key, w)))
+    let takes = named(calls, "composer.take")
+    if takes.length() != 1 || core.takes_ok != 1 || said != "" || core.taken_text != "带上这个" + act.2 {
+      panic(act.0 + ": expected one take of what shows, got takes=" + takes.length().to_string() + " ok=" + core.takes_ok.to_string() + " said=" + said + " taken=" + core.taken_text)
+    }
+  }
+}
+
+///|
+/// A draft `key` sent once, its message then not sent: put back, the core's restore refused and the page's own kept,
+/// so the draft is out of step with the core (`NeedText`, or `NeedRestore` with a file).
+fn rev_out_of_step(core : RevCore, calls : Array[Made], key : String, with_file : Bool) -> (ui::Tester, sfbase::Source, sfbase::Writing) {
+  let (t, src) = rev_rig(core, calls, key)
+  let w = sfbase::writing(src, key)
+  sfbase::writing_text(src, w, "恢复后再发")
+  if with_file {
+    sfbase::writing_add(src, w, "ws1/st1", "b.txt", "hello".to_bytes())
+  }
+  t.frame()
+  if rev_send(t, src, w, "恢复后再发") != "" || core.takes_ok != 1 {
+    panic("the first send taken")
+  }
+  core.fail_restore = true
+  sfbase::writing_back_or_said(src, w, "发送失败：授权或锁定状态已变化，请重试")
+  t.frame()
+  if w.text.untracked() != "恢复后再发" {
+    panic("put back here: " + w.text.untracked())
+  }
+  core.fail_restore = false
+  (t, src, w)
+}
+
+///|
+test "a draft brought back in step after a failed restore (NeedText, NeedRestore) expects what its own writes left and is taken" {
+  for with_file in [false, true] {
+    let calls : Array[Made] = []
+    let core = rev_core("")
+    let key = if with_file { "ws1/st1:s-rev-restore" } else { "ws1/st1:s-rev-text" }
+    let (t, src, w) = rev_out_of_step(core, calls, key, with_file)
+    let said = rev_send(t, src, w, "恢复后再发")
+    let takes = named(calls, "composer.take")
+    if takes.length() != 2 || core.takes_ok != 2 || said != "" || core.taken_text != "恢复后再发" {
+      panic("brought back in step then taken: takes=" + takes.length().to_string() + " ok=" + core.takes_ok.to_string() + " said=" + said)
+    }
+    if with_file && named(calls, "composer.restore").length() != 2 {
+      panic("restored in the core before taking")
+    }
+  }
+}
+
+///|
+test "composer sends after resync across intervening writes" {
+  // (another window's write before the take (both ways back), or between the restore and the words told (a file's))
+  let cases : Array[(Bool, String)] = [(false, "composer.take"), (true, "composer.take"), (true, "composer.text")]
+  for c in cases {
+    let (with_file, at) = c
+    let calls : Array[Made] = []
+    let core = rev_core("")
+    let key = "ws1/st1:s-rev-race-" + at + (if with_file { "-file" } else { "" })
+    let (t, src, w) = rev_out_of_step(core, calls, key, with_file)
+    core.lands = Some((at, "另一个窗口刚写的"))
+    let said = rev_send(t, src, w, "恢复后再发")
+    let expected = if at == "composer.take" { "另一个窗口刚写的" } else { "恢复后再发" }
+    if core.takes_ok != 2 || said != "" || core.taken_text != expected { panic(at + ": resync failed " + said) }
+  }
+}
+
+///|
+test "composer.carry answers the draft it left apart from the one it went to: what it left adopted empty, written and sent again" {
+  let calls : Array[Made] = []
+  let core = rev_core("带过去的话")
+  let key = "ws1/st1:s-rev-carry"
+  let (t, src) = rev_rig(core, calls, key)
+  let w = sfbase::writing(src, key)
+  // (carried on to a draft whose version is far past this one's)
+  sfbase::writing_carry(src, key, "ws1/st1:s-rev-carried")
+  core.publish()
+  t.frame()
+  if w.text.untracked() != "" || w.field.text() != "" {
+    panic("the draft left adopted empty: text=" + w.text.untracked() + " field=" + w.field.text())
+  }
+  sfbase::writing_text(src, w, "回来再写")
+  t.frame()
+  let said = rev_send(t, src, w, "回来再写")
+  if said != "" || core.takes_ok != 1 || core.taken_text != "回来再写" {
+    panic("written and sent again: " + said)
+  }
+}
+
+///|
+test "composer takes once after a pending quote succeeds" {
+  let calls : Array[Made] = []
+  let core = rev_core("这里看到的 A")
+  let key = "ws1/st1:s-rev-held"
+  let (t, src) = rev_rig(core, calls, key)
+  let w = sfbase::writing(src, key)
+  core.written_elsewhere("另一窗口改过的 B")
+  core.hold = "composer.quote"
+  sfbase::writing_quote(src, w, rev_obj([("author", codec::Json::String("Opus")), ("text", codec::Json::String("引用")), ("comment", codec::Json::String("看这里"))]))
+  t.frame()
+  let said = signals::ref_new("")
+  sfbase::send_sharing(src, key, "ws1/st1", "这里看到的 A", fn(_) {
+    sfbase::writing_take(src, w, on_error=fn(e) { said.v = e }, fn(_) { })
+  })
+  t.frame()
+  if !named(calls, "composer.take").is_empty() { panic("take preceded quote reply") }
+  (core.held[0])()
+  t.frame()
+  if core.takes_ok != 1 || named(calls, "composer.take").length() != 1 || said.v != "" { panic("send repeated or failed") }
+}
+
+///|
+test "a plain send waiting on a file's removal that is refused goes no further: nothing taken, the file shown again, said why" {
+  let calls : Array[Made] = []
+  let core = rev_core("带着附件")
+  core.files = 1
+  core.publish()
+  let key = "ws1/st1:s-rev-removal-refused"
+  let (t, src) = rev_rig(core, calls, key)
+  let w = sfbase::writing(src, key)
+  if w.files.untracked().length() != 1 {
+    panic("the file shown first")
+  }
+  core.hold = "composer.remove"
+  core.fail = "composer.remove"
+  sfbase::writing_remove(src, w, "f0")
+  t.frame()
+  let said = signals::ref_new("")
+  sfbase::send_sharing(src, key, "ws1/st1", "带着附件", fn(_) {
+    sfbase::writing_take(src, w, on_error=fn(e) { said.v = e }, fn(_) { })
+  })
+  t.frame()
+  if !named(calls, "composer.take").is_empty() { panic("take preceded removal reply") }
+  (core.held[0])()
+  t.frame()
+  t.frame()
+  if named(calls, "composer.take").length() != 0 || core.takes_ok != 0 {
+    panic("a send waiting on a refused removal took the draft")
+  }
+  if w.files.untracked().length() != 1 || core.probes != 1 {
+    panic("the file shown again as the core keeps it: files=" + w.files.untracked().length().to_string() + " probes=" + core.probes.to_string())
+  }
+  if sfbase::toast_words() != "Could not remove the file" {
+    panic("said why: " + sfbase::toast_words())
+  }
+}

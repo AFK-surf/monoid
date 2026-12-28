@@ -1,0 +1,23 @@
+// What is asked of Comma and never answered (comma.test.ts, "an ask Comma never answers"): it ends at its deadline with
+// words, and is let go.
+
+test "parity(comma): an ask never answered ends at its deadline with words and is let go; another goes on" {
+  let pending : Map[String, PendingAsk] = Map::new()
+  let posting : Map[String, PostingEntry] = Map::new()
+  let late : Channel[Result[String, String]] = Channel::new(1)
+  let later : Channel[Result[String, String]] = Channel::new(1)
+  let post : Channel[Result[String, String]] = Channel::new(1)
+  pending.set("1", PendingAsk::{ deadline_ms: 1000L, kind: PendingKind::Raw(late) })
+  pending.set("2", PendingAsk::{ deadline_ms: 2000L, kind: PendingKind::Raw(later) })
+  pending.set("3", PendingAsk::{ deadline_ms: 1000L, kind: PendingKind::Post("post-1", post) })
+  posting.set("post-1", PostingEntry::{ task: "t", files: [] })
+  expire_pending(999L, pending, posting)
+  debug_assert(pending.length() == 3 && late.try_recv() is Err(_), "nothing before the deadline")
+  expire_pending(1000L, pending, posting)
+  debug_assert(late.try_recv() is Ok(Some(Err("comma request timed out"))), "the one asked is told it timed out")
+  debug_assert(post.try_recv() is Ok(Some(Err("comma request timed out"))), "and a message being posted")
+  debug_assert(posting.get("post-1") is None, "whose post may be tried again")
+  debug_assert(pending.length() == 1 && later.try_recv() is Err(_), "the one with time left waits on")
+  expire_pending(1001L, pending, posting)
+  debug_assert(late.try_recv() is Err(_), "told once")
+}

@@ -1,0 +1,74 @@
+import "base_codec"
+import "protocol"
+
+struct PairCodeCheck {
+  code : String
+  prove_until : Int64
+  wait_until : Int64
+  checked : Array[PairMet]
+  answering : Array[String]
+  results : Array[(PairMet, PairTried)]
+  on_asking : () -> Unit
+  done : (Result[base_codec::Json, protocol::CoreError]) -> Unit
+}
+
+/// Check replies to requests already sent when the code was entered. A new dial can show a new code for the next input.
+fn ClientCore::pair_code_continue_k(self : ClientCore, y : PairTry, check : PairCodeCheck) -> Unit {
+  let conclude = fn() -> Unit { self.pair_conclude_k(y, check.results, check.checked, check.done) }
+  for item in check.results {
+    let (_, result) = item
+    if result is PairTried::Approved(_) {
+      conclude()
+      return
+    }
+  }
+  let now = self.rt.now()
+  if !self.pair_current(y) || now >= check.prove_until {
+    conclude()
+    return
+  }
+  let seen : Map[Int, Bool] = Map::new()
+  for m in check.checked {
+    seen.set(m.uid, true)
+  }
+  let more : Array[PairMet] = []
+  for m in y.met_list() {
+    if check.answering.contains(m.id) && !seen.contains(m.uid) {
+      more.push(m)
+    }
+  }
+  if more.length() > 0 {
+    for m in more {
+      check.checked.push(m)
+    }
+    self.pair_try_all_k(y, more, check.code, check.prove_until, check.on_asking, fn(results : Array[(PairMet, PairTried)]) -> Unit {
+      for r in results {
+        check.results.push(r)
+      }
+      self.pair_code_continue_k(y, check)
+    })
+    return
+  }
+  let until = if check.wait_until < check.prove_until { check.wait_until } else { check.prove_until }
+  let mut pending = false
+  for id in check.answering {
+    if y.answering.contains(id) {
+      pending = true
+      break
+    }
+  }
+  if !pending || now >= until {
+    conclude()
+    return
+  }
+  let waited = [false]
+  let late = fn() -> Unit {
+    if !waited[0] {
+      waited[0] = true
+      y.answered.clear()
+      self.pair_code_continue_k(y, check)
+    }
+  }
+  y.answered.push(late)
+  self.pair_after((until - now).to_int(), "pair late code", late)
+}

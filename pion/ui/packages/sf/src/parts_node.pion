@@ -1,6 +1,5 @@
 import "collections"
 import "motion"
-import "paint"
 import "signals"
 import "ui"
 import "view"
@@ -113,14 +112,17 @@ pub fn verify_ok_node(parent : view::View, words : () -> String, loc~ : String =
 pub fn said_row_node(parent : view::View, title : () -> String, value : (view::View) -> Unit, loc~ : String = "") -> Unit {
   let at = part_of(parent)
   let narrow = at.look is .Narrow
+  list_row_rule_node(parent)
   parent.box(made_for=loc, fn(r) {
     r
     .row(.Is(true), loc="src/controls/parts_node.pion@ui")
     .gap(.Is(12.0), loc="src/controls/parts_node.pion@ui")
     .padding(.Is(if narrow { (text_in, text_in, text_in, text_in) } else { (text_in, wide_row_over, text_in, wide_row_over) }), loc="src/controls/parts_node.pion@ui")
     .radius(.By(fn() {
-      if narrow {
-        paint::concentric(group_corner, list_pad)
+      if list_row_flush(parent) {
+        0.0
+      } else if narrow {
+        look_concentric(group_corner, list_pad)
       } else if at.list {
         list_row_corner(r)
       } else {

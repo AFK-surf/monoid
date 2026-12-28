@@ -1,0 +1,39 @@
+// What a waiting chat takes an account its provider blocked for: one to look at again later, never one to go on on now.
+
+test "refill: an account blocked by its provider is none to go on on now, whatever its windows say is left" {
+  let now : Int64 = 1700000000000L
+  let hour : Int64 = 3600000L
+  let quota = fn(state : String, windows : String) -> Option[ProfileQuota] {
+    parse_stored_profile_quota("{\"state\":\"" + state + "\",\"checkedAt\":" + now.to_string() + ",\"windows\":[" + windows + "]}")
+  }
+  let window = fn(used : Int, hours : Int64) -> String {
+    "{\"label\":\"5h\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":" + (now + hours * hour).to_string() + ",\"minutes\":300}"
+  }
+  let health = fn(quota : Option[ProfileQuota]) -> ProfileHealth {
+    ProfileHealth::{ check: Some(ProfileCheck::{ state: "ok", detail: "", models: ["gemini-4-argon"], checked_at: now }), quota, spent: false, host_unreachable: false }
+  }
+  let other = Profile::{ ..make_profile("other", Some(RuntimeKind::Claude), "homes/other", true, false, Some("gemini-4-argon"), AccessKind::Subscription, "", None, None, [], None), models: ["gemini-4-argon"] }
+  let own = health(quota("ok", window(100, 3L)))
+  // (what the other account's quota says; when the chat goes on, its own being back in three hours)
+  for item in [
+    ("ok", window(10, 2L), 0L), ("ok", window(100, 2L), 2L * hour), ("blocked", window(100, 2L), 2L * hour),
+    ("blocked", window(10, 2L), SPENT_FOR_MS), ("blocked", "", SPENT_FOR_MS), ("unavailable", "", SPENT_FOR_MS),
+  ] {
+    let (state, windows, expected) = item
+    let signals = PoolSignals::{
+      now_ms: now,
+      health_fn: fn(_ : String) -> ProfileHealth { health(quota(state, windows)) },
+      load_fn: fn(_ : String) -> Int { 0 },
+      local_active_fn: fn(_ : String) -> Int { 0 },
+      remote_active_fn: fn(_ : String) -> Int { 0 },
+      last_picked_fn: fn(_ : String) -> Int64 { 0L },
+      max_sessions_fn: fn(_ : String) -> Option[Int] { None },
+    }
+    // Of the chat's own runtime, and of another it may go on on.
+    for runtime in ["claude", "codex"] {
+      let (same, across) = if runtime == "claude" { ([other], []) } else { ([], [other]) }
+      let at = refills_at_for_candidates(own, runtime, Some("gemini-4-argon"), now, now, same, across, signals, [], fn(_, _) -> Bool { false }, fn(_) -> Array[String] { ["claude"] })
+      if at - now != expected { panic(runtime + " with the other " + state + " " + windows + ": in " + (at - now).to_string()) }
+    }
+  }
+}

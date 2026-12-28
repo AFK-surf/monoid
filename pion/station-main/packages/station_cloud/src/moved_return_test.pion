@@ -1,0 +1,340 @@
+// A moved workspace back on a chain of its own: the station pinned to the moved chain takes a whole linear chain only
+// as an owner's `succeed` in their own log says (`CloudStore::accept_moved_return`, `lock::moved_return_ok`), then
+// never pins the moved genesis again; what it lacks is waited for and taken as the log is saved, never on a timer
+// (1:1 with station/test/lock-moved-return.test.ts). u1 is the root's person, on the owner's key.
+
+import "base_codec"
+import "form"
+
+let mr_ws : String = "ws_mr"
+let mr_now : Double = 1700000100.0
+
+struct MrWorld {
+  store : CloudStore
+  fs : CloudFs
+  mem : MemCloudFs
+  old_chain : Array[form::Json]
+  new_chain : Array[form::Json]
+  from : String
+  to : String
+  pgen : form::Json
+  root : String
+}
+
+fn mr_owner_id() -> String {
+  "ed25519:" + test_owner_pub
+}
+
+/// `fail_lock`: while its one flag is set, the next write of a lock file fails (once).
+fn mr_world(fail_lock : Array[Bool] = [], fail_off : Array[Bool] = []) -> MrWorld {
+  let mem = MemCloudFs::new()
+  let base = mem.as_fs()
+  let fs = CloudFs::{
+    ..base,
+    write_private_text: fn(p : String, text : String) -> Result[Unit, String] {
+      if fail_lock.length() > 0 && fail_lock[0] && p.ends_with("lock.json") {
+        fail_lock[0] = false
+        return Err("EIO: " + p)
+      }
+      if fail_off.length() > 0 && fail_off[0] && p.ends_with(".off") {
+        fail_off[0] = false
+        return Err("EIO: " + p)
+      }
+      (base.write_private_text)(p, text)
+    },
+  }
+  let _ = write_state("/d", sample_cloud_state(mr_ws), fs)
+  let store = CloudStore::open("/d", fs)
+  store.wall_secs = Some(fn() -> Double { mr_now })
+  let pgen = linear_entry("person:u1", 0.0, None, 1700000000.0, "genesis", form::Json::Obj([
+    ("sub", form::Json::Str("u1")),
+    ("device", form::Json::Obj([
+      ("key", form::Json::Str(mr_owner_id())),
+      ("id", form::Json::Str(test_owner_pub)),
+      ("label", form::Json::Str("Mac")),
+      ("sign_key", form::Json::Str(mr_owner_id())),
+    ])),
+  ]))
+  let root = hash_of_entry(pgen)
+  let gen = make_genesis_entry(mr_ws)
+  let from = hash_of_entry(gen)
+  let mv = linear_entry(mr_ws, 1.0, Some(from), 1700000010.0, "moved", form::Json::Obj([("root", form::Json::Str(root))]))
+  match store.take_lock([gen, mv], Some(mr_now)) {
+    Ok(n) => assert_true(n == 2)
+    Err(e) => panic("pin: " + e)
+  }
+  let body = match form::json_field(Some(gen), "body") {
+    Some(b) => b
+    None => form::Json::Null
+  }
+  let next = linear_entry(mr_ws, 0.0, None, 1700000050.0, "genesis", body)
+  MrWorld::{ store, fs, mem, old_chain: [gen, mv], new_chain: [next], from, to: hash_of_entry(next), pgen, root }
+}
+
+fn mr_succeed(ws : String, from : String, to : String) -> form::Json {
+  form::Json::Obj([
+    ("ws", form::Json::Str(ws)),
+    ("kind", form::Json::Str("succeed")),
+    ("from", form::Json::Str(from)),
+    ("successor", form::Json::Str(to)),
+    ("prev", form::Json::Null),
+    ("salt", form::Json::Str("0123456789abcdef0123456789abcdef")),
+  ])
+}
+
+/// u1's log with each of `bodies` committed under `mr_ws`'s tag, in order.
+fn mr_log(w : MrWorld, bodies : Array[form::Json]) -> Array[form::Json] {
+  let tag = station_rules_bridge::ws_tag(mr_ws, w.root)
+  let out = [w.pgen]
+  for b in bodies {
+    let h = match station_rules_bridge::body_hash(b) {
+      Some(x) => x
+      None => ""
+    }
+    let prev = hash_of_entry(out[out.length() - 1])
+    out.push(linear_entry("person:u1", out.length().to_double(), Some(prev), 1700000020.0, "ws", form::Json::Obj([("t", form::Json::Str(tag)), ("h", form::Json::Str(h))])))
+  }
+  out
+}
+
+fn mr_return(from : String, body : form::Json) -> Option[form::Json] {
+  Some(form::Json::Obj([("from", form::Json::Str(from)), ("body", body)]))
+}
+
+fn mr_pinned(w : MrWorld) -> String {
+  mr_pinned_of(w.store)
+}
+
+fn mr_pinned_of(store : CloudStore) -> String {
+  match store.chain(ws=None) {
+    Some(kl) => match kl.state {
+      Some(s) => s.genesis
+      None => ""
+    }
+    None => ""
+  }
+}
+
+test "an owner's succeed: the new chain pinned, the moved genesis turned off here for good" {
+  let w = mr_world()
+  let sb = mr_succeed(mr_ws, w.from, w.to)
+  w.store.set_person_chains([(w.root, mr_log(w, [sb]))])
+  match w.store.accept_moved_return(w.new_chain, mr_now, moved_return=mr_return(w.from, sb)) {
+    Ok(taken) => assert_true(taken)
+    Err(e) => panic(e)
+  }
+  assert_true(mr_pinned(w) == w.to)
+  match w.store.chain(ws=None) {
+    Some(kl) => match kl.state {
+      Some(s) => assert_true(s.moved.is_none())
+      None => panic("no state")
+    }
+    None => panic("no chain")
+  }
+  match read_off(lock_path("/d"), w.fs) {
+    Ok(Some(off)) => {
+      assert_true(off.genesis.contains(w.from))
+      assert_true(!off.logs.contains(w.from))
+    }
+    _ => panic("no .off")
+  }
+  // A store opened again reads the new chain, and the moved one is never pinned again by it.
+  let again = CloudStore::open("/d", w.fs)
+  match again.chain(ws=None) {
+    Some(kl) => match kl.state {
+      Some(s) => assert_true(s.genesis == w.to)
+      None => panic("no state again")
+    }
+    None => panic("no chain again")
+  }
+  let _ = again.take_lock(w.old_chain, Some(mr_now), fork=true)
+  assert_true(mr_pinned_of(again) == w.to)
+}
+
+test "the owner's latest log not yet here: the moved chain stays, and the return is taken as the log is saved" {
+  let w = mr_world()
+  let sb = mr_succeed(mr_ws, w.from, w.to)
+  w.store.set_person_chains([(w.root, [w.pgen])])
+  match w.store.accept_moved_return(w.new_chain, mr_now, moved_return=mr_return(w.from, sb)) {
+    Ok(taken) => assert_true(!taken)
+    Err(e) => panic(e)
+  }
+  assert_true(mr_pinned(w) == w.from)
+  w.store.set_person_chains([(w.root, mr_log(w, [sb]))])
+  match w.store.save_person_chains() {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  assert_true(mr_pinned(w) == w.to)
+}
+
+test "refused: after off, another workspace's body, another chain than the one said; the presence path asks whole and takes it" {
+  let w = mr_world()
+  let sb = mr_succeed(mr_ws, w.from, w.to)
+  let off = form::Json::Obj([
+    ("ws", form::Json::Str(mr_ws)),
+    ("kind", form::Json::Str("off")),
+    // (a succession is no statement's `prev`: none before it here)
+    ("prev", form::Json::Null),
+    ("salt", form::Json::Str("fedcba9876543210fedcba9876543210")),
+  ])
+  w.store.set_person_chains([(w.root, mr_log(w, [sb, off]))])
+  let commits = fn(h : String) -> Array[lock::Commit] {
+    match station_rules_bridge::body_hash(off) {
+      Some(x) if x == h => [lock::Commit::{ genesis: w.root, chain: mr_log(w, [sb, off]) }]
+      _ => []
+    }
+  }
+  match w.store.bodies(ws=None).take(mr_ws, [off], commits, fs=Some(w.fs)) {
+    Ok(t) => assert_true(t.taken == 1)
+    Err(e) => panic(e)
+  }
+  match w.store.accept_moved_return(w.new_chain, mr_now, moved_return=mr_return(w.from, sb)) {
+    Ok(taken) => assert_true(!taken)
+    Err(e) => panic(e)
+  }
+  assert_true(mr_pinned(w) == w.from)
+
+  let w2 = mr_world()
+  let other_ws = mr_succeed("ws_other", w2.from, w2.to)
+  w2.store.set_person_chains([(w2.root, mr_log(w2, [other_ws]))])
+  match w2.store.accept_moved_return(w2.new_chain, mr_now, moved_return=mr_return(w2.from, other_ws)) {
+    Ok(taken) => assert_true(!taken)
+    Err(e) => panic(e)
+  }
+  assert_true(mr_pinned(w2) == w2.from)
+
+  let w3 = mr_world()
+  let sb3 = mr_succeed(mr_ws, w3.from, w3.to)
+  w3.store.set_person_chains([(w3.root, mr_log(w3, [sb3]))])
+  let gbody = match form::json_field(Some(w3.old_chain[0]), "body") {
+    Some(b) => b
+    None => form::Json::Null
+  }
+  let another = [linear_entry(mr_ws, 0.0, None, 1700000060.0, "genesis", gbody)]
+  match w3.store.accept_moved_return(another, mr_now, moved_return=mr_return(w3.from, sb3)) {
+    Ok(taken) => assert_true(!taken)
+    Err(e) => panic(e)
+  }
+  assert_true(mr_pinned(w3) == w3.from)
+  // The plane's head on another genesis: asked whole, with no genesis named (its return comes with the chain).
+  let out : Array[base_codec::Json] = []
+  sync_lock(w3.store, Some(base_codec::json_obj([("seq", base_codec::json_int(0)), ("hash", base_codec::json_str(w3.to)), ("genesis", base_codec::json_str(w3.to))])), None, mr_now, out)
+  assert_true(out.length() == 1)
+  let asked = base_codec::json_stringify(out[0])
+  assert_true(asked.contains("\"after\":-1") && !asked.contains("genesis"))
+  take_from_plane_form(w3.store, w3.new_chain, None, mr_now, [], moved_return=mr_return(w3.from, sb3))
+  assert_true(mr_pinned(w3) == w3.to)
+}
+
+test "the owner's log carried with the return proves it where this store has an older one; one cut short to hide an off proves nothing" {
+  let w = mr_world()
+  let sb = mr_succeed(mr_ws, w.from, w.to)
+  w.store.set_person_chains([(w.root, [w.pgen])])
+  let ret = form::Json::Obj([("from", form::Json::Str(w.from)), ("body", sb), ("log", form::Json::Arr(mr_log(w, [sb])))])
+  match w.store.accept_moved_return(w.new_chain, mr_now, moved_return=Some(ret)) {
+    Ok(taken) => assert_true(taken)
+    Err(e) => panic(e)
+  }
+  assert_true(mr_pinned(w) == w.to)
+
+  let w2 = mr_world()
+  let sb2 = mr_succeed(mr_ws, w2.from, w2.to)
+  let off = form::Json::Obj([
+    ("ws", form::Json::Str(mr_ws)),
+    ("kind", form::Json::Str("off")),
+    ("prev", form::Json::Null),
+    ("salt", form::Json::Str("fedcba9876543210fedcba9876543210")),
+  ])
+  let whole = mr_log(w2, [sb2, off])
+  w2.store.set_person_chains([(w2.root, whole)])
+  let commits = fn(h : String) -> Array[lock::Commit] {
+    match station_rules_bridge::body_hash(off) {
+      Some(x) if x == h => [lock::Commit::{ genesis: w2.root, chain: whole }]
+      _ => []
+    }
+  }
+  match w2.store.bodies(ws=None).take(mr_ws, [off], commits, fs=Some(w2.fs)) {
+    Ok(t) => assert_true(t.taken == 1)
+    Err(e) => panic(e)
+  }
+  let cut = form::Json::Obj([("from", form::Json::Str(w2.from)), ("body", sb2), ("log", form::Json::Arr(mr_log(w2, [sb2])))])
+  match w2.store.accept_moved_return(w2.new_chain, mr_now, moved_return=Some(cut)) {
+    Ok(taken) => assert_true(!taken)
+    Err(e) => panic(e)
+  }
+  assert_true(mr_pinned(w2) == w2.from)
+}
+
+test "a write that fails keeps the moved chain and the return, said and taken once the next log is saved" {
+  let fail = [false]
+  let w = mr_world(fail_lock=fail)
+  let sb = mr_succeed(mr_ws, w.from, w.to)
+  w.store.set_person_chains([(w.root, mr_log(w, [sb]))])
+  let warned : Array[String] = []
+  w.store.warn_lock = fn(line : String) -> Unit { warned.push(line) }
+  fail[0] = true
+  match w.store.accept_moved_return(w.new_chain, mr_now, moved_return=mr_return(w.from, sb)) {
+    Ok(_) => panic("written")
+    Err(_) => ()
+  }
+  assert_true(warned.length() == 1)
+  assert_true(mr_pinned(w) == w.from)
+  match w.store.save_person_chains() {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  assert_true(mr_pinned(w) == w.to)
+  assert_true(w.store.lock_returned)
+}
+
+test "the new chain written but its moved genesis not turned off yet: taken, and turned off as the lock is next read; never pinned again" {
+  let fail = [false]
+  let w = mr_world(fail_off=fail)
+  let sb = mr_succeed(mr_ws, w.from, w.to)
+  w.store.set_person_chains([(w.root, mr_log(w, [sb]))])
+  fail[0] = true
+  match w.store.accept_moved_return(w.new_chain, mr_now, moved_return=mr_return(w.from, sb)) {
+    Ok(taken) => assert_true(taken)
+    Err(e) => panic(e)
+  }
+  assert_true(mr_pinned(w) == w.to)
+  let not_yet = match read_off(lock_path("/d"), w.fs) {
+    Ok(Some(off)) => !off.genesis.contains(w.from)
+    _ => true
+  }
+  assert_true(not_yet)
+  let again = CloudStore::open("/d", w.fs)
+  assert_true(mr_pinned_of(again) == w.to)
+  match read_off(lock_path("/d"), w.fs) {
+    Ok(Some(off)) => assert_true(off.genesis.contains(w.from))
+    _ => panic("not turned off as it was read again")
+  }
+  let _ = again.take_lock(w.old_chain, Some(mr_now), fork=true)
+  assert_true(mr_pinned_of(again) == w.to)
+}
+
+test "its moved genesis not turned off yet and the new chain then turned off: both turned off together, the moved one never pinned again" {
+  let fail = [false]
+  let w = mr_world(fail_off=fail)
+  let sb = mr_succeed(mr_ws, w.from, w.to)
+  w.store.set_person_chains([(w.root, mr_log(w, [sb]))])
+  fail[0] = true
+  match w.store.accept_moved_return(w.new_chain, mr_now, moved_return=mr_return(w.from, sb)) {
+    Ok(taken) => assert_true(taken)
+    Err(e) => panic(e)
+  }
+  let off_entry = linear_entry(mr_ws, 1.0, Some(w.to), 1700000051.0, "disable", form::Json::Obj([]))
+  match w.store.take_lock([off_entry], Some(mr_now)) {
+    Ok(n) => assert_true(n == 1)
+    Err(e) => panic("disable: " + e)
+  }
+  assert_true(w.store.chain(ws=None) is None)
+  match read_off(lock_path("/d"), w.fs) {
+    Ok(Some(off)) => assert_true(off.genesis.contains(w.from) && off.genesis.contains(w.to))
+    _ => panic("no .off")
+  }
+  let again = CloudStore::open("/d", w.fs)
+  assert_true(again.take_lock(w.old_chain, Some(mr_now), fork=true) is Err(_))
+  assert_true(again.chain(ws=None) is None)
+}

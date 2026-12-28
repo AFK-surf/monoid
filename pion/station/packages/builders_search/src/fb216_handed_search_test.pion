@@ -1,0 +1,35 @@
+// FB-216 regression tests (pure-Pion): handed:<ws> visibility, coming:<ws>/retired:<ws> isolation,
+// and history snapshot SQL inclusion of handed:<ws>.
+
+test "fb216: sees includes handed:<ws> for own workspace and isolates other workspaces, coming:, retired:" {
+  let asker_w1 = Asker::{ workspace: "ws-alpha", home: true, scopes: ["write"] }
+  let asker_w2 = Asker::{ workspace: "ws-beta", home: false, scopes: ["write"] }
+  let asker_empty = Asker::{ workspace: "", home: false, scopes: ["write"] }
+
+  // Own workspace handed session is visible to its own workspace.
+  expect_bs(sees(Some("handed:ws-alpha"), None, asker_w1), "handed:ws-alpha visible to ws-alpha")
+  expect_bs(sees(Some("handed:ws-beta"), None, asker_w2), "handed:ws-beta visible to ws-beta")
+
+  // Cross-workspace handed session is strictly isolated.
+  expect_bs(!sees(Some("handed:ws-beta"), None, asker_w1), "handed:ws-beta hidden from ws-alpha")
+  expect_bs(!sees(Some("handed:ws-alpha"), None, asker_w2), "handed:ws-alpha hidden from ws-beta")
+
+  // Empty workspace or malformed handed: prefix must not match.
+  expect_bs(!sees(Some("handed:"), None, asker_empty), "handed: must not match empty workspace")
+  expect_bs(!sees(Some("handed:*"), None, asker_w1), "handed:* must not match ws-alpha")
+
+  // In-flight coming: and departed retired: sessions must never be exposed.
+  expect_bs(!sees(Some("coming:ws-alpha"), None, asker_w1), "coming:ws-alpha hidden from ws-alpha")
+  expect_bs(!sees(Some("coming:ws-beta"), None, asker_w2), "coming:ws-beta hidden from ws-beta")
+  expect_bs(!sees(Some("retired:ws-alpha"), None, asker_w1), "retired:ws-alpha hidden from ws-alpha")
+  expect_bs(!sees(Some("coming:ws-alpha"), None, Asker::{ workspace: "coming:ws-alpha", home: false, scopes: [] }), "coming: literal asker never exposes coming:")
+}
+
+test "fb216: history_session_snapshot_sql includes handed:<ws> for own workspace and guards handed_over" {
+  let sql = history_session_snapshot_sql()
+  expect_bs(sql.contains("'handed:' || ?1"), "history snapshot SQL must include handed:<ws>: " + sql)
+  expect_bs(sql.contains("s.ws"), "history snapshot SQL must select s.ws for handedOver annotation: " + sql)
+  expect_bs(sql.contains("NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key)"), "history snapshot SQL must exclude handed_over rows: " + sql)
+  let legacy_sql = history_session_snapshot_sql(exclude_handed_over=false)
+  expect_bs(!legacy_sql.contains("handed_over"), "legacy SQL omits handed_over table: " + legacy_sql)
+}

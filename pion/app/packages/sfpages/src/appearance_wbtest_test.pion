@@ -1,3 +1,4 @@
+import "sffixture"
 import "codec"
 import "collections"
 import "dmath"
@@ -140,27 +141,6 @@ test "外观: 界面材质 is one of 液态玻璃, 磨砂玻璃, 实色 (prefs g
     t.draw()
     if !(sets[sets.length() - 1].stringify() == "{\"glass\":null}") { panic("assert_eq failed at appearance_wbtest.mbt:118: " + at) }
     if !(t.get(.Radio, label="液态玻璃").check == Some(view::Check::On)) { panic("assert_eq failed at appearance_wbtest.mbt:119: " + at) }
-  }
-}
-
-///|
-test "外观: the frost an older app set stands for its glass (100 实色, above 0 磨砂玻璃) till a material is chosen" {
-  for pair in [("100", "实色"), ("40", "磨砂玻璃"), ("0", "液态玻璃")] { let (frost, shown) = pair;
-    let sets : Array[codec::Json] = []
-    let t = setting_tester(.Appearance, 390.0, platform=2, h=2400.0, over=fn(s) {
-      (s.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("glassFrost", codec::Json::String(frost))]; collections::ordered_map_from_array(pairs) })), fn(_) { })
-      sfbase::Source::{ ..s, call: fn(name, params, done) { if name == "prefs.set" { sets.push(params) }; (s.call)(name, params, done) } }
-    })
-    if !(t.get(.Radio, label=shown).check == Some(view::Check::On)) { panic("assert_eq failed at appearance_wbtest.mbt:131: " + frost) }
-    // chosen here: the old frost let go of with it
-    t.click(.Radio, label="液态玻璃")
-    t.draw()
-    if frost == "0" {
-      if !(sets.is_empty()) { panic("assertion failed at appearance_wbtest.mbt:136: \{frost}: \{repr_array(collections::arr_map(collections::arr_map(sets, fn(j) { j.stringify() }), fn(x) { utf16::debug_quote(x) }))}") }
-    } else {
-      if !(collections::arr_map(sets, fn(j) { j.stringify() }) == ["{\"glass\":null,\"glassFrost\":null}"]) { panic("assert_eq failed at appearance_wbtest.mbt:138: " + frost) }
-      if !(t.get(.Radio, label="液态玻璃").check == Some(view::Check::On)) { panic("assert_eq failed at appearance_wbtest.mbt:139: " + frost) }
-    }
   }
 }
 
@@ -314,6 +294,7 @@ test "下方栏, at each width on either screen: removing Station takes it off t
     // (its row leaves the list card as a row goes: gone once that is done)
     t.run_for(ui::move_most_ms)
     if !(t.query(.Button, label="从此栏移除Station") is Option::None) { panic("assertion failed at appearance_wbtest.mbt:291: " + at) }
+    t.dispose(keep_glyph_atlas=true)
   }
 }
 
@@ -453,5 +434,74 @@ test "外观's 字体 row is a link named with the faces chosen, and 缩放's a 
         panic("\{at}: no button 缩放, 100%")
       }
     }
+  }
+}
+
+test "Comma Studio standalone appearance reveals theme and scheme changes only and commits the drag once" {
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    let sets : Array[String] = []
+    sfbase::reset()
+    settings::reset()
+    reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    let base = sffixture::fixture("settings")
+    let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "prefs.set" { sets.push(params.stringify()) }
+      (base.call)(name, params, done)
+    } }
+    let t = ui::Tester::new(fn(_) { }, w=1280.0, h=900.0, platform=0, tree=fn(root) {
+      sf::set_words(sfbase::fill)
+      sf::set_comma_look(true)
+      sf::set_dark(Some(false))
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.box(fn(p) { setting_made(p, src, .Appearance, fn() { 1280.0 }) }) |> ignore
+      sf::presented_nodes(root)
+    }, loc="src/sfpages/appearance_wbtest_test.pion:500@stillfail")
+    t.set_frame_period(1000.0 / fps)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if t.find("主题色").is_some() || t.find("背景着色").is_some() { panic("original controls in Comma") }
+    // (Comma's frame is solid whatever 界面材质 says: no row for it)
+    if t.find("界面材质").is_some() || t.query(.Radio, label="液态玻璃") is Some(_) { panic("a glass row in Comma") }
+    let check_spread = fn(expected : Bool, action : String) {
+      t.draw()
+      t.run_for(50.0)
+      if ui::reveal_spreading() != expected { panic("unexpected reveal after " + action) }
+      t.run_for(ui::reveal_ms + ui::move_most_ms)
+      if ui::reveal_spreading() { panic("reveal did not finish") }
+    }
+    for pick in [("默认", "信号浅"), ("信号浅", "信号浅"), ("信号浅", "自定义")] {
+      t.click(.Radio, label=pick.1)
+      check_spread(pick.0 != pick.1, pick.0 + " to " + pick.1)
+    }
+    for scheme in ["深色", "浅色"] {
+      let flip = sf::theme().dark != (scheme == "深色")
+      t.click(.Button, label=scheme)
+      check_spread(flip, scheme)
+      if sf::theme().dark != (scheme == "深色") { panic("wrong scheme") }
+    }
+    for hue in [263, 300, 348, 22, 48, 145, 188] {
+      t.click(.Button, label="色相 " + hue.to_string() + "°")
+      check_spread(false, "swatch")
+    }
+    let (x, y, w, h) = t.get(.Group, label="色相、色度和明度画板").rect
+    let before = sf::theme().p.sidebar
+    let count = sets.length()
+    t.press_at(x + w * 0.7, y + h * 0.9)
+    t.move_to(x + w * 0.4, y + h * 0.4)
+    t.frame()
+    if ui::reveal_spreading() { panic("reveal during drag") }
+    if sets.length() != count || sf::theme().p.sidebar == before || sfbase::comma_theme_preview() is None { panic("missing live preview or wrote during drag") }
+    t.release(x + w * 0.4, y + h * 0.4)
+    check_spread(false, "drag release")
+    if sets.length() != count + 1 || sfbase::comma_theme_preview().is_some() { panic("expected one commit and no preview") }
+    for field in ["commaTheme", "commaCustomScheme", "commaCustomHue", "commaCustomLightness", "commaCustomChroma"] {
+      if !sets[count].contains(field) { panic("missing " + field) }
+    }
+    sf::close_all_presented()
+    t.run_for(ui::move_most_ms)
+    sf::set_comma_theme(None)
+    sf::set_comma_look(false)
   }
 }

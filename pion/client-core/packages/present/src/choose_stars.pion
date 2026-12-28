@@ -1,0 +1,94 @@
+import "base_codec"
+
+// The configurations starred (`pick.like {combo:true}`): kept among a person's starred models under a key of their own,
+// which the stations carry as any other and an app from before, knowing no model of that name, shows nothing of.
+
+let combo_star_head : String = "combo:"
+
+/// The key a configuration is starred under: its model, then what it runs with, none of which holds a `|`.
+pub fn combo_star_key(v : base_codec::Json) -> String {
+  let or_none = fn(x : Option[String]) -> String { match x { Some(s) => s; None => "" } }
+  combo_star_head + mn_join([
+    or_none(cj_text(v, "model")),
+    or_none(cj_text(v, "runtime")),
+    or_none(cj_text(v, "effort")),
+    or_none(chosen_speed(v)),
+    if cj_true(v, "tui") { "tui" } else { "" },
+    match context_of(cj_get(v, "context")) { Some(c) => ch_num_text(c); None => "" },
+  ], "|")
+}
+
+/// Whether `key` is a configuration's star, not a model's.
+pub fn is_combo_star(key : String) -> Bool {
+  key.starts_with(combo_star_head)
+}
+
+/// The configuration starred under `key`; none where it does not read (a later app's).
+pub fn combo_of_star(key : String) -> Option[base_codec::Json] {
+  if !is_combo_star(key) { return None }
+  let parts = key.slice(combo_star_head.length(), key.length()).split("|")
+  let n = parts.length()
+  if n < 6 { return None }
+  let mut model = parts[0]
+  for i in 1..<(n - 5) { model = model + "|" + parts[i] }
+  let runtime = parts[n - 5]
+  if model == "" || runtime == "" { return None }
+  let some = fn(s : String) -> Option[String] { if s == "" { None } else { Some(s) } }
+  let speed = parts[n - 3]
+  let fields : Array[(String, base_codec::Json)] = [
+    ("model", base_codec::json_str(model)),
+    ("runtime", base_codec::json_str(runtime)),
+    ("effort", cj_opt_str(some(parts[n - 4]))),
+    ("fast", cj_opt_bool(if speed == "" { None } else { Some(speed != "standard") })),
+  ]
+  push_speed(fields, if speed == "ultrafast" { Some(speed) } else { None })
+  if parts[n - 2] == "tui" { fields.push(("tui", base_codec::json_bool(true))) }
+  fields.push(("context", cj_opt_num(context_of(Some(base_codec::json_str(parts[n - 1]))))))
+  Some(base_codec::json_obj(fields))
+}
+
+/// The stars `keys` parted: the models', and the configurations, each the first starred first.
+pub fn part_stars(keys : Array[String]) -> (Array[String], Array[base_codec::Json]) {
+  let models : Array[String] = []
+  let combos : Array[base_codec::Json] = []
+  for k in keys {
+    match combo_of_star(k) {
+      Some(c) => combos.push(c)
+      None => if !is_combo_star(k) { models.push(k) }
+    }
+  }
+  (models, combos)
+}
+
+/// The most configurations starred a panel is told: as many as its history keeps, a page's bytes bounded by them.
+let combo_stars_most : Int = 64
+
+/// The configurations a control's panel offers: those used most and not starred, at most `CHOOSE_NEAR`, and those
+/// `starred` that still run, the last `combo_stars_most` of them, the first starred first.
+pub fn offered_combos(
+  history : Array[base_codec::Json],
+  starred : Array[base_codec::Json],
+  options : Array[base_codec::Json],
+  current : Resolved,
+  fixed : Option[String],
+  show_runtime : Bool,
+  ultrafast_available : (String) -> Bool,
+  overview_known : Bool,
+  lang : String,
+) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+  // (the last starred first, so the most kept are the last that run here; then told the first starred first)
+  let ranked : Array[base_codec::Json] = []
+  for i in 0..<starred.length() {
+    ranked.push(cj_with(starred[i], "count", base_codec::json_int(i + 1)))
+  }
+  let latest = frequent_combos(ranked, options, current, fixed, show_runtime, ultrafast_available, overview_known, lang, most=combo_stars_most)
+  let pins : Array[base_codec::Json] = []
+  for i in 0..<latest.length() { pins.push(latest[latest.length() - 1 - i]) }
+  let used : Array[base_codec::Json] = []
+  for c in frequent_combos(history, options, current, fixed, show_runtime, ultrafast_available, overview_known, lang, most=CHOOSE_NEAR + pins.length()) {
+    let mut pinned = false
+    for p in pins { if same_combo(p, c) { pinned = true } }
+    if !pinned && used.length() < CHOOSE_NEAR { used.push(c) }
+  }
+  (used, pins)
+}

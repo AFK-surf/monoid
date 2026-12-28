@@ -252,9 +252,7 @@ test "live upload/download speed ticks keep ↑ and ↓ positions steady across 
           _ => key
         }
       })
-      let make_net = fn(up : String, down : String) -> codec::Json {
-        codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("23 ms")), ("level", codec::Json::String("ok"))]))), ("up", codec::Json::String(up)), ("down", codec::Json::String(down))]; collections::ordered_map_from_array(pairs) }))
-      }
+      let make_net = fn(up : String, down : String) { net_of("直连", net_figure("23 ms", "ok"), up, down) }
       let live = signals::signal(make_net(samples[0].0, samples[0].1))
       let t = ui::Tester::new(fn(_c) { }, w=600.0, h=400.0, platform=platform, loc="src/sfapp/settings/station_net_node_wbtest.mbt:283:15-283:72@stillfail")
       t.check_looks(false)
@@ -331,31 +329,8 @@ test "live upload/download speed ticks keep ↑ and ↓ positions steady across 
 
 ///|
 test "a Hub station carrying a live P2P reading shows both lines cleanly with zero audit faults across Card, Peek, and Page" {
-  let hub_short_p2p = codec::Json::Object(collections::ordered_map_from_array([
-    ("path", codec::Json::String("Hub hub.monoid.build")),
-    ("via", codec::Json::String("hub")),
-    ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("801 ms")), ("level", codec::Json::String("amber"))]))),
-    ("up", codec::Json::String("12 KB/s")),
-    ("down", codec::Json::String("48 KB/s")),
-    ("p2p", codec::Json::Object(collections::ordered_map_from_array([
-      ("path", codec::Json::String("直连")),
-      ("via", codec::Json::String("direct")),
-      ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("23 ms")), ("level", codec::Json::String("ok"))]))),
-    ]))),
-  ]))
-  let hub_long_p2p = codec::Json::Object(collections::ordered_map_from_array([
-    ("path", codec::Json::String("Hub hub.monoid.build")),
-    ("via", codec::Json::String("hub")),
-    ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("801 ms")), ("level", codec::Json::String("amber"))]))),
-    ("up", codec::Json::String("12 KB/s")),
-    ("down", codec::Json::String("48 KB/s")),
-    ("p2p", codec::Json::Object(collections::ordered_map_from_array([
-      ("path", codec::Json::String("中继 relay.pvg-office-4.monoid-afk.dev")),
-      ("via", codec::Json::String("relay")),
-      ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("145 ms")), ("level", codec::Json::String("ok"))]))),
-      ("loss", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("丢包 2.5%")), ("level", codec::Json::String("amber"))]))),
-    ]))),
-  ]))
+  let hub_short_p2p = net_of("Hub hub.monoid.build", net_figure("801 ms", "amber"), "12 KB/s", "48 KB/s", p2p=net_p2p("直连", "direct", net_figure("23 ms", "ok")))
+  let hub_long_p2p = net_of("Hub hub.monoid.build", net_figure("801 ms", "amber"), "12 KB/s", "48 KB/s", p2p=net_p2p("中继 relay.pvg-office-4.monoid-afk.dev", "relay", net_figure("145 ms", "ok"), loss=net_figure("丢包 2.5%", "amber")))
   for each in [(NetLook::Card, "Card"), (NetLook::Peek, "Peek"), (NetLook::Page, "Page")] {
     let (look, name) = each
     for scale in [1.0, 1.3] {
@@ -397,18 +372,7 @@ test "a Hub station carrying a live P2P reading shows both lines cleanly with ze
 ///|
 test "a station's own page keeps how it goes, its round trip and where it leaves whole, each under the one before short of room" {
   // (Hub hub.monoid.build cut to Hub hub.mono… and 出口 美国 to 出口… on a phone's page, nowhere else to read them)
-  let hub = codec::Json::Object(collections::ordered_map_from_array([
-    ("path", codec::Json::String("Hub hub.monoid.build")),
-    ("via", codec::Json::String("hub")),
-    ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("225 ms")), ("level", codec::Json::String("ok"))]))),
-    ("up", codec::Json::String("24 B/s")),
-    ("down", codec::Json::String("16 KB/s")),
-    ("p2p", codec::Json::Object(collections::ordered_map_from_array([
-      ("path", codec::Json::String("绍兴-物语云中继")),
-      ("via", codec::Json::String("relay")),
-      ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("284 ms")), ("level", codec::Json::String("ok"))]))),
-    ]))),
-  ]))
+  let hub = net_of("Hub hub.monoid.build", net_figure("225 ms", "ok"), "24 B/s", "16 KB/s", p2p=net_p2p("绍兴-物语云中继", "relay", net_figure("284 ms", "ok")))
   let eg = "出口 阿拉伯联合酋长国"
   let wrong : Array[String] = []
   for scale in [1.0, 1.3] {
@@ -435,19 +399,7 @@ test "a station's own page keeps how it goes, its round trip and where it leaves
     }
   }
   // (a relay of the workspace's own on the P2P line, packets lost, where it leaves not said)
-  let long_p2p = codec::Json::Object(collections::ordered_map_from_array([
-    ("path", codec::Json::String("Hub hub.monoid.build")),
-    ("via", codec::Json::String("hub")),
-    ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("225 ms")), ("level", codec::Json::String("ok"))]))),
-    ("up", codec::Json::String("24 B/s")),
-    ("down", codec::Json::String("16 KB/s")),
-    ("p2p", codec::Json::Object(collections::ordered_map_from_array([
-      ("path", codec::Json::String("中继 relay.pvg-office-4.monoid-afk.dev")),
-      ("via", codec::Json::String("relay")),
-      ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("145 ms")), ("level", codec::Json::String("ok"))]))),
-      ("loss", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("丢包 2.5%")), ("level", codec::Json::String("amber"))]))),
-    ]))),
-  ]))
+  let long_p2p = net_of("Hub hub.monoid.build", net_figure("225 ms", "ok"), "24 B/s", "16 KB/s", p2p=net_p2p("中继 relay.pvg-office-4.monoid-afk.dev", "relay", net_figure("145 ms", "ok"), loss=net_figure("丢包 2.5%", "amber")))
   let room = net_case(fn(b) { station_net_line_node(b, fn() { Some(long_p2p) }, look=NetLook::Page, loc="station_net_node_wbtest.page:p2p-whole") }, w=900.0)
   let whole = net_words_inside(room, 900.0, "p2p 900")
   for w in [326.0, 360.0, 400.0] {
@@ -467,5 +419,173 @@ test "a station's own page keeps how it goes, its round trip and where it leaves
   }
   if wrong != [] {
     halt::saying(wrong.join("\n"), loc="station_net_node_wbtest.page")
+  }
+}
+
+///|
+test "peek_screen_items puts 打开浏览器 before agent browser tabs and formats chat title and agent role" {
+  let core = first_core(["ws1/st1"], "member")
+  let screens = Some(obj([
+    ("known", codec::Json::True),
+    ("confirmed", codec::Json::True),
+    ("outdated", codec::Json::False),
+    ("control", codec::Json::True),
+    ("browser", codec::Json::True),
+    ("screens", codec::Json::Array([
+      obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕"))]),
+      obj([
+        ("id", str("browser:a1")),
+        ("kind", str("browser")),
+        ("title", str("新标签页")),
+        ("agent", codec::Json::True),
+        ("chat", obj([("title", str("整理发布清单"))])),
+      ]),
+      obj([
+        ("id", str("browser:a2")),
+        ("kind", str("browser")),
+        ("title", str("Sign in")),
+        ("agent", codec::Json::True),
+      ]),
+      obj([
+        ("id", str("browser:a3")),
+        ("kind", str("browser")),
+        ("title", str("Docs")),
+        ("chat", obj([("title", str("调研文档"))])),
+      ]),
+    ])),
+  ]))
+  let out = peek_screen_items(core, "ws1/st1", Read::{ value: screens, error: Option::None, version: 1 }, Option::None, fn() { })
+  let labels : Array[String] = []
+  for entry in out {
+    match entry {
+      Some(item) => labels.push(item.label)
+      Option::None => ()
+    }
+  }
+  let idx_of = fn(needle : String) -> Int {
+    for i = 0; i < labels.length(); i = i + 1 {
+      if labels[i] == needle {
+        return i
+      }
+    }
+    -1
+  }
+  let i_heading = idx_of(tr("web-pages.screen.browser"))
+  let i_open = idx_of(tr("web-pages.screen.openBrowserRow"))
+  let i_a1 = idx_of("新标签页 · 整理发布清单 · " + tr("web-pages.chat.screenAgent"))
+  let i_a2 = idx_of("Sign in · " + tr("web-pages.chat.screenAgent"))
+  let i_a3 = idx_of("Docs · 调研文档")
+  if !(i_heading >= 0 && i_open == i_heading + 1 && i_a1 == i_open + 1 && i_a2 == i_a1 + 1 && i_a3 == i_a2 + 1) {
+    panic("unexpected browser group order/labels: " + labels.join(" | "))
+  }
+}
+
+///|
+test "the card's 屏幕 before its station answers: what it said last opens at one press, each as itself; 打开浏览器 with no tab of the person's to open says what it waits for" {
+  let said_last = fn(more : Array[(String, codec::Json)]) {
+    let all : Array[(String, codec::Json)] = [("known", codec::Json::True), ("confirmed", codec::Json::False), ("outdated", codec::Json::False)]
+    for m in more { all.push(m) }
+    obj(all)
+  }
+  let tab = fn(id : String, title : String) { obj([("id", str(id)), ("kind", str("browser")), ("title", str(title))]) }
+  let screens = signals::signal(said_last([
+    ("control", codec::Json::True),
+    ("browser", codec::Json::True),
+    ("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕"))]), tab("browser:a1", "Docs")])),
+  ]))
+  let terminals = said_last([("open", codec::Json::True), ("terminals", codec::Json::Array([obj([("id", str("term-1")), ("cwd", str("/work/proj")), ("ended", codec::Json::False)])]))])
+  let read = fn(v : () -> codec::Json) { signals::computed(fn(_) { Read::{ value: Some(v()), error: Option::None, version: 1 } }, loc="src/settings/station_net_node_wbtest_test.pion@stillfail") }
+  let base = first_core(["ws1/st1"], "member")
+  let did : Array[String] = []
+  let core = Core::{
+    ..base,
+    topic: fn(name, params) {
+      match name {
+        "screens" => read(fn() { screens.get() })
+        "terminals" => read(fn() { terminals })
+        _ => (base.topic)(name, params)
+      }
+    },
+    call: fn(name, _, done) {
+      did.push("asked " + name)
+      done(Ok(obj([])))
+    },
+    say: fn(words) { did.push("said " + words) },
+    terminals_on: fn() { true },
+  }
+  let (screen_was, terminal_was) = (open_screen_of.v, open_terminal_of.v)
+  open_screen_of.v = fn(station, screen, title) { did.push("screen \{station} \{screen} \{title}") }
+  open_terminal_of.v = fn(station, terminal, cwd, watch) { did.push("terminal \{station} \{terminal} \{cwd} watch \{watch}") }
+  let press = fn(label : String) {
+    did.clear()
+    let told = fn(v : codec::Json) { Read::{ value: Some(v), error: Option::None, version: 1 } }
+    for entry in peek_screen_items(core, "ws1/st1", told(screens.untracked()), Some(told(terminals)), fn() { did.push("closed") }) {
+      if entry is Some(item) && !item.heading && item.label == label { (item.select)() }
+    }
+    did.join("; ")
+  }
+  let browser = tr("web-pages.screen.openBrowserRow")
+  let cases = [
+    ("Willow 的屏幕", "closed; screen ws1/st1 desktop Willow 的屏幕"),
+    ("Docs", "closed; screen ws1/st1 browser:a1 Docs"),
+    (terminal_name("/work/proj"), "closed; terminal ws1/st1 term-1 /work/proj watch false"),
+    (sf::t("web-pages.terminal.new"), "closed; terminal ws1/st1 new  watch false"),
+    (browser, "said " + station_wait_words(Some(codec::Json::Array([obj([("id", str("ws1/st1")), ("name", str("ws1/st1"))])])), "ws1/st1", Read::{ value: Some(screens.untracked()), error: Option::None, version: 1 })),
+  ]
+  for c in cases {
+    let (label, does) = c
+    let now = press(label)
+    if now != does { halt::saying(label + ": " + now, loc="station_net_node_wbtest.kept") }
+  }
+  // (a tab of the person's listed: the one it opens on, at once)
+  screens.set(said_last([("control", codec::Json::True), ("browser", codec::Json::True), ("screens", codec::Json::Array([tab("browser:u_1", "Mail")]))]))
+  let now = press(browser)
+  open_screen_of.v = screen_was
+  open_terminal_of.v = terminal_was
+  if now != "closed; screen ws1/st1 browser:u_1 " { halt::saying(browser + ": " + now, loc="station_net_node_wbtest.kept_tab") }
+}
+
+///|
+test "a press that needs a station's word says why it comes to nothing: not answered in this run, to be pressed again; refused or only to look, who lets the person in; too old, to be updated, in its own words where it has them; no browser there, whatever else it has, to be installed first" {
+  let stations = Some(codec::Json::Array([obj([("id", str("ws1/st1")), ("name", str("Willow"))])]))
+  let of = fn(known : Bool, confirmed : Bool, more : Array[(String, codec::Json)]) {
+    let bool_ = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
+    let all : Array[(String, codec::Json)] = [("known", bool_(known)), ("confirmed", bool_(confirmed)), ("control", codec::Json::True), ("browser", codec::Json::True)]
+    for m in more { all.push(m) }
+    Some(obj(all))
+  }
+  let old = ("outdated", codec::Json::True)
+  let note = ("note", str("此 station 需要更新才能远程查看屏幕"))
+  let waits = sf::t("web-pages.remote.connectWaiting", args=[("name", "Willow")])
+  let denied = sf::t("web-pages.remote.connectDenied", args=[("name", "Willow")])
+  let now = fn(value : Option[codec::Json]) { Read::{ value, error: Option::None, version: 1 } }
+  // (what the core shows of a run before while its answer comes)
+  let kept = fn(value : Option[codec::Json]) { Read::{ value, error: Option::None, version: -3 } }
+  let cases : Array[(String, Read, String)] = [
+    ("nothing said", now(Option::None), waits),
+    ("not heard, the person's role alone", now(of(false, false, [])), waits),
+    ("what it said last", now(of(true, false, [])), waits),
+    ("too old as it said last", now(of(true, false, [old, note])), waits),
+    ("answered in a run before", kept(of(true, true, [("browser", codec::Json::False)])), waits),
+    ("refused in a run before", kept(of(false, false, [("denied", codec::Json::True)])), waits),
+    ("refused", now(of(false, false, [("denied", codec::Json::True)])), denied),
+    ("the core may not read it", Read::{ value: Option::None, error: Some(obj([("code", str("access_revoked"))])), version: 1 }, denied),
+    ("only to look", now(of(true, true, [("control", codec::Json::False)])), denied),
+    ("too old, in its words", now(of(true, true, [old, note])), "此 station 需要更新才能远程查看屏幕"),
+    ("too old", now(of(true, true, [old])), sf::t("web-pages.remote.why.outdated")),
+    ("no browser there, a display", now(of(true, true, [("browser", codec::Json::False), ("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop"))])]))])), sf::t("web-pages.remote.noBrowser", args=[("name", "Willow")])),
+  ]
+  for c in cases {
+    let (what, read, words) = c
+    let now = station_wait_words(stations, "ws1/st1", read)
+    if now != words { halt::saying(what + ": " + now, loc="station_net_node_wbtest.wait_words") }
+  }
+  // (a browser with no tab of the person's asked for a new one only where the answer lets it be, else said why)
+  for x in [(false, false, 0, 1), (true, false, 0, 1), (true, true, 1, 0)] {
+    let (answered, control, asks, says) = x
+    let did = signals::ref_new((0, 0))
+    let screens = of(true, answered, [("control", if control { codec::Json::True } else { codec::Json::False })])
+    let opened = browser_screen_to_open(fn(_, _, _) { did.v = (did.v.0 + 1, did.v.1) }, "ws1/st1", screens, answered=answered, wait=fn() { did.v = (did.v.0, did.v.1 + 1) }, fn(_) { })
+    if did.v != (asks, says) || (opened is Some(_)) != (asks == 1) { halt::saying("asked \{did.v.0}, said \{did.v.1}", loc="station_net_node_wbtest.new_tab") }
   }
 }

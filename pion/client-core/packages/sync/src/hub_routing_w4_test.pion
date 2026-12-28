@@ -1,0 +1,1287 @@
+// W4 verification tests: peer TrustMode / Transport ports, SSOT routing table,
+// real dual-end streams-v1 wire frames for EnterpriseHubOnly (HTTP/SSE/duplex_k/screen_k + cancel + backpressure),
+// PersonalLocked zero relay frames, cross-workspace forced iroh, late callback invalidation,
+// and Contract C structured failure classification (`code == "too_large"` only, no English sniffing, no write replay).
+import "base_codec"
+import "effect"
+
+fn w4_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w4_hub_routing_test failed: " + msg)
+  }
+}
+
+fn w4_endpoint(
+  h : FakeHub,
+  mode_ref : Array[TrustMode],
+  hub_ws_ref : Array[String],
+  epoch_ref : Array[Int64],
+  eligible_ref : Array[Bool],
+  direct_calls : Array[String],
+  direct_duplex_calls : Array[String],
+  direct_screen_calls : Array[String],
+  workspace : String = "ent",
+  station : String = "st-ent",
+  mesh_warm_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit] = None,
+  mesh_measure_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit] = None,
+  mesh_hold_k : Option[(String, ((effect::Exit[Unit]) -> Unit) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit] = None,
+) -> Transport {
+  let tr = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      direct_calls.push(m + " " + p)
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "iroh".to_bytes() }))
+    },
+    stream_k: fn(p : String, _h : Array[(String, String)], _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      direct_calls.push("STREAM " + p)
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+  let sx = StationStreams::{
+    note_answering: None,
+    bulk_lanes: fn() -> Int { 1 },
+    read_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, on_head : (Int, Array[(String, String)]) -> Unit, on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      direct_calls.push("READ " + m + " " + p)
+      on_head(200, [])
+      on_piece("iroh".to_bytes())
+      k(effect::Exit::Succeeded(()))
+    },
+    duplex_k: Some(fn(m : String, p : String, _h : Array[(String, String)], _more : Array[(String, base_codec::Json)], k : (effect::Exit[StationDuplex]) -> Unit) -> Unit {
+      direct_duplex_calls.push(m + " " + p)
+      k(effect::Exit::Succeeded(StationDuplex::{
+        status: 200,
+        headers: [],
+        take_k: fn(tk) -> Unit { tk(effect::Exit::Succeeded(None)) },
+        write_k: fn(_b, wk) -> Unit { wk(effect::Exit::Succeeded(())) },
+        close: fn() -> Unit { () },
+      }))
+    }),
+    screen_k: Some(fn(p : String, _h : Array[(String, String)], _peek : Bool, _ask : (Bool, Int64) -> base_codec::Json, k : (effect::Exit[ScreenSocket]) -> Unit) -> Unit {
+      direct_screen_calls.push("SCREEN " + p)
+      k(effect::Exit::Succeeded(ScreenSocket::{
+        d: StationDuplex::{
+          status: 200,
+          headers: [],
+          take_k: fn(tk) -> Unit { tk(effect::Exit::Succeeded(None)) },
+          write_k: fn(_b, wk) -> Unit { wk(effect::Exit::Succeeded(())) },
+          close: fn() -> Unit { () },
+        },
+        tap_k: None,
+        datagrams: false,
+        replaced_k: None,
+        link: None,
+      }))
+    }),
+  }
+  let ev = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p : String, _h : Array[(String, String)], on_head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      direct_calls.push("EVENTS " + p)
+      on_head([])
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+  let trust = TrustPort::new(
+    workspace,
+    station,
+    fn() -> Bool { eligible_ref[0] },
+    mode=fn() -> TrustMode { mode_ref[0] },
+    hub_workspace=Some(fn() -> String { hub_ws_ref[0] }),
+    account_epoch=Some(fn() -> Int64 { epoch_ref[0] }),
+  )
+  Transport::new(
+    h.pool,
+    workspace,
+    station,
+    fn() -> Bool { eligible_ref[0] },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("ent-cred")) },
+    tr,
+    sx,
+    ev,
+    trust=Some(trust),
+    mesh_warm_k=mesh_warm_k,
+    mesh_measure_k=mesh_measure_k,
+    mesh_hold_k=mesh_hold_k,
+  )
+}
+
+fn w4_bring_hub_up(
+  h : FakeHub,
+  workspace : String,
+  station : String,
+  caps : String = "[\"streams-v1\"]",
+) -> Unit {
+  let routes : Map[String, String] = Map::new()
+  routes.set(workspace, "wss://hub.example.com/v1/hub/ws")
+  h.pool.configure(routes)
+  h.pool.probe_connectors(workspace)
+  h.drain()
+  h.control("{\"type\":\"challenge\",\"nonce\":\"nonce-w4\"}")
+  h.drain()
+  h.control("{\"type\":\"welcome\",\"caps\":" + caps + "}")
+  h.drain()
+  let mut req_id = ""
+  for msg in h.text {
+    if j_str(msg, "type") == "client.stations" && j_str(msg, "workspace") == workspace {
+      req_id = j_str(msg, "id")
+    }
+  }
+  w4_must(req_id != "", "client.stations sent for " + workspace)
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"" + req_id + "\",\"workspace\":\"" + workspace + "\",\"stations\":[{\"station\":\"" + station + "\",\"status\":\"online\"}]}")
+  h.drain()
+}
+
+fn w4_meta_of(frame : HubFrame) -> base_codec::Json {
+  match hub_open_payload(frame.payload) {
+    Some(open) => hub_test_json(open.meta.text)
+    None => panic("expected valid HUB_OPEN payload")
+  }
+}
+
+fn w4_count_kind(frames : Array[HubFrame], kind : Int, sid : Int64 = -1L) -> Int {
+  let mut n = 0
+  for f in frames {
+    if f.kind == kind && (sid < 0L || f.sid == sid) {
+      n += 1
+    }
+  }
+  n
+}
+
+test "w4 SSOT: HUB_ROUTE_RULES and hub_decide_route agree across all TrustModes" {
+  w4_must(HUB_ROUTE_RULES.length() == 12, "single declarative route table has 12 rules")
+  // PersonalLocked always routes to Iroh regardless of path.
+  for path in ["/chats", "/events", "/terminals/t1/view", "/screens/s1/view", "/preview/5180/live", "/adb", "/lock"] {
+    match hub_decide_route(TrustMode::PersonalLocked, false, path, [], method_name="POST") {
+      HubRouteTarget::Iroh(why) => w4_must(why == "personal_locked", "locked -> personal_locked for " + path)
+      HubRouteTarget::Hub(_) => panic("PersonalLocked must never route to Hub: " + path)
+      HubRouteTarget::Unsupported(_) => panic("PersonalLocked must route to Iroh: " + path)
+    }
+  }
+  // Cross-workspace always routes to Iroh even under EnterpriseHubOnly.
+  for path in ["/chats", "/events", "/terminals/t1/view", "/screens/s1/view", "/preview/5180/live"] {
+    match hub_decide_route(TrustMode::EnterpriseHubOnly, true, path, [], method_name="POST") {
+      HubRouteTarget::Iroh(why) => w4_must(why == "cross_workspace", "cross-ws -> iroh for " + path)
+      HubRouteTarget::Hub(_) => panic("cross-workspace must never tunnel via Hub: " + path)
+      HubRouteTarget::Unsupported(_) => panic("cross-workspace must route to Iroh: " + path)
+    }
+  }
+  // EnterpriseHubOnly routes HTTP, SSE, duplex_k, screen_k, and preview all over Hub with NO P2P fallback.
+  for path in ["/chats", "/events", "/terminals/t1/view", "/screens/s1/view", "/preview/5180/live", "/farview/main"] {
+    match hub_decide_route(TrustMode::EnterpriseHubOnly, false, path, [], method_name="POST") {
+      HubRouteTarget::Hub(fb) => w4_must(!fb, "EnterpriseHubOnly forbids P2P fallback for " + path)
+      HubRouteTarget::Iroh(_) => panic("EnterpriseHubOnly must route via Hub: " + path)
+      HubRouteTarget::Unsupported(_) => panic("EnterpriseHubOnly HTTP must route via Hub: " + path)
+    }
+  }
+  // Hybrid matches hub_iroh_only for every route.
+  w4_must(match hub_decide_route(TrustMode::Hybrid, false, "/adb", [], method_name="POST") { HubRouteTarget::Iroh("iroh_only") => true; _ => false }, "Hybrid /adb -> iroh")
+  w4_must(match hub_decide_route(TrustMode::Hybrid, false, "/preview/5180/live", [], method_name="GET") { HubRouteTarget::Iroh("iroh_only") => true; _ => false }, "Hybrid /preview -> iroh")
+  w4_must(match hub_decide_route(TrustMode::Hybrid, false, "/vault/boxes", [], method_name="PUT") { HubRouteTarget::Iroh("iroh_only") => true; _ => false }, "Hybrid PUT /vault/boxes -> iroh")
+  w4_must(match hub_decide_route(TrustMode::Hybrid, false, "/vault/boxes", [], method_name="GET") { HubRouteTarget::Hub(true) => true; _ => false }, "Hybrid GET /vault/boxes -> Hub with fallback")
+  w4_must(match hub_decide_route(TrustMode::Hybrid, false, "/terminals/t1/view", [], method_name="POST") { HubRouteTarget::Hub(true) => true; _ => false }, "Hybrid duplex -> Hub with fallback")
+  w4_must(match hub_decide_route(TrustMode::Hybrid, false, "/screens/s1/view", [], method_name="POST") { HubRouteTarget::Hub(true) => true; _ => false }, "Hybrid screen -> Hub with fallback")
+  // P2-5: known_sleeping=true never returns Iroh("bypass").
+  w4_must(match hub_decide_route(TrustMode::Hybrid, false, "/chats", [(HUB_BYPASS_HEADER, "1")], method_name="GET", known_sleeping=false) { HubRouteTarget::Iroh("bypass") => true; _ => false }, "awake station allows bypass")
+  w4_must(match hub_decide_route(TrustMode::Hybrid, false, "/chats", [(HUB_BYPASS_HEADER, "1")], method_name="GET", known_sleeping=true) { HubRouteTarget::Hub(true) => true; _ => false }, "sleeping station never bypasses Hub")
+}
+
+test "w4 EnterpriseHubOnly: HTTP, SSE, duplex_k (with WIN backpressure & cancel), screen_k, and preview all flow over real Hub frames" {
+  let h = FakeHub::new(workspace="ent")
+  let direct_calls : Array[String] = []
+  let direct_duplex : Array[String] = []
+  let direct_screen : Array[String] = []
+  let ep = w4_endpoint(
+    h, [TrustMode::EnterpriseHubOnly], ["ent"], [1L], [true],
+    direct_calls, direct_duplex, direct_screen,
+  )
+  w4_bring_hub_up(h, "ent", "st-ent", caps="[\"streams-v1\",\"duplex-v1\"]")
+
+  // 1) HTTP GET /chats
+  let http_out : Array[effect::Exit[HttpReply]] = []
+  let _ = h.rt.fork_quiet_named("w4-http", fn(k) -> Unit {
+    (ep.transport().request_k)("GET", "/chats", [], Bytes::new(0), fn(ex) { http_out.push(ex); k(effect::Exit::Succeeded(())) })
+  })
+  h.drain()
+  w4_must(h.sent.length() == 1 && h.sent[0].kind == HUB_OPEN && (h.sent[0].flags & HUB_FIN) != 0, "HTTP OPEN+FIN sent on Hub")
+  w4_must(j_str(w4_meta_of(h.sent[0]), "path") == "/admin/api/chats", "HTTP path normalized")
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "{\"ok\":true}".to_bytes()))
+  w4_must(hub_test_status(http_out, 0) == 200, "HTTP 200 received over Hub")
+
+  // 2) SSE GET /events
+  let sse_pieces : Array[String] = []
+  let _ = h.rt.fork_quiet_named("w4-sse", fn(k) -> Unit {
+    (ep.event_stream().open_k)("/events", [], fn(_hs) {}, fn(b) { sse_pieces.push(bytes_to_str(b)) }, fn(_ex) { k(effect::Exit::Succeeded(())) })
+  })
+  h.drain()
+  let sse_open = h.sent[1]
+  w4_must(sse_open.kind == HUB_OPEN && (sse_open.flags & HUB_SSE_PRIO) != 0 && (sse_open.flags & HUB_FIN) != 0, "SSE OPEN with SSE_PRIO|FIN")
+  w4_must(j_bool(w4_meta_of(sse_open), "sse") && j_str(w4_meta_of(sse_open), "path") == "/admin/api/events?noping=1", "SSE meta + noping=1")
+  h.frame(hub_test_res(sse_open.sid, HUB_SSE_PRIO, "{\"status\":200,\"headers\":[[\"content-type\",\"text/event-stream\"]]}", "event: made\ndata: {}\n\n".to_bytes()))
+  w4_must(sse_pieces.length() == 1 && sse_pieces[0].contains("event: made"), "SSE event delivered over Hub")
+
+  // 3) duplex_k POST /terminals/t1/view — full duplex (flags=0), RES trailer, WIN backpressure on BOTH read & write, idempotent cancel RST
+  let opened_duplex : Array[StationDuplex] = []
+  let _ = h.rt.fork_quiet_named("w4-duplex", fn(k) -> Unit {
+    match ep.streams().duplex_k {
+      Some(dk) => dk("POST", "/terminals/t1/view", [], [("terminal", base_codec::json_obj([("cols", base_codec::json_int(80))]))], fn(ex) {
+        match ex {
+          effect::Exit::Succeeded(d) => opened_duplex.push(d)
+          other => panic("duplex_k failed: " + (match other { effect::Exit::Failed(e) => effect::effect_error_to_string(e); _ => "interrupted" }))
+        }
+        k(effect::Exit::Succeeded(()))
+      })
+      None => panic("duplex_k missing")
+    }
+  })
+  h.drain()
+  let dup_open = h.sent[2]
+  w4_must(dup_open.kind == HUB_OPEN && dup_open.flags == 0, "duplex OPEN must have flags=0 (no HUB_FIN)")
+  let dup_meta = w4_meta_of(dup_open)
+  w4_must(j_str(dup_meta, "path") == "/admin/api/terminals/t1/view" && !j_bool(dup_meta, "sse"), "duplex meta path & sse=false")
+  w4_must(match base_codec::json_get(dup_meta, "terminal") { Some(t) => j_int(t, "cols") == 80; None => false }, "duplex more merged into meta")
+  // Reply with RES carrying initial trailing bytes (consumer has NOT called take_k yet -> NO HUB_WIN sent yet!).
+  let wins_before = w4_count_kind(h.sent, HUB_WIN, sid=dup_open.sid)
+  h.frame(hub_test_res(dup_open.sid, 0, "{\"status\":200,\"headers\":[]}", "hello".to_bytes()))
+  w4_must(opened_duplex.length() == 1 && opened_duplex[0].status == 200, "duplex opened over Hub")
+  w4_must(w4_count_kind(h.sent, HUB_WIN, sid=dup_open.sid) == wins_before, "no HUB_WIN before consumer reads (backpressure)")
+  // Consumer pulls initial trailing bytes -> emits HUB_WIN for 5 bytes!
+  let pulled : Array[Option[Bytes]] = []
+  let _ = h.rt.fork_quiet_named("w4-dup-read", fn(k) -> Unit {
+    (opened_duplex[0].take_k)(fn(ex) {
+      match ex {
+        effect::Exit::Succeeded(b) => pulled.push(b)
+        _ => panic("take_k failed")
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain()
+  w4_must(pulled.length() == 1 && pulled[0] == Some("hello".to_bytes()), "RES trailing bytes returned first")
+  w4_must(w4_count_kind(h.sent, HUB_WIN, sid=dup_open.sid) == wins_before + 1, "consumer take_k emits HUB_WIN credit")
+
+  // Upload backpressure: write HUB_WINDOW + 100 bytes; first HUB_WINDOW bytes go out immediately in chunks,
+  // final 100 bytes wait until peer sends HUB_WIN!
+  let big = Bytes::new(HUB_WINDOW + 100)
+  let write_done = [false]
+  let _ = h.rt.fork_quiet_named("w4-dup-write", fn(k) -> Unit {
+    (opened_duplex[0].write_k)(big, fn(ex) {
+      match ex {
+        effect::Exit::Succeeded(()) => write_done[0] = true
+        _ => panic("write_k failed")
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain()
+  let mut sent_data_bytes = 0
+  for f in h.sent {
+    if f.kind == HUB_DATA && f.sid == dup_open.sid {
+      w4_must(f.flags == 0, "duplex DATA keeps flags=0 (no premature FIN)")
+      sent_data_bytes += f.payload.length()
+    }
+  }
+  w4_must(sent_data_bytes == HUB_WINDOW && !write_done[0], "write_k pauses at HUB_WINDOW credit: sent=" + sent_data_bytes.to_string())
+  // Peer grants 100 bytes of WIN -> remaining 100 bytes flush and write completes!
+  h.frame(hub_test_frame(HUB_WIN, dup_open.sid, 0, hub_number(100L, 4)))
+  sent_data_bytes = 0
+  for f in h.sent {
+    if f.kind == HUB_DATA && f.sid == dup_open.sid {
+      sent_data_bytes += f.payload.length()
+    }
+  }
+  w4_must(sent_data_bytes == HUB_WINDOW + 100 && write_done[0], "HUB_WIN resumes write_k to completion: sent=" + sent_data_bytes.to_string())
+
+  // Idempotent close sends exactly ONE HUB_RST(HUB_CANCEL).
+  let rsts_before = w4_count_kind(h.sent, HUB_RST, sid=dup_open.sid)
+  (opened_duplex[0].close)()
+  (opened_duplex[0].close)()
+  h.drain()
+  w4_must(w4_count_kind(h.sent, HUB_RST, sid=dup_open.sid) == rsts_before + 1, "idempotent close sends exactly one HUB_RST")
+  for f in h.sent {
+    if f.kind == HUB_RST && f.sid == dup_open.sid {
+      w4_must(hub_be(f.payload, 0, 2) == HUB_CANCEL.to_int64(), "close sends HUB_CANCEL")
+    }
+  }
+
+  // 4) screen_k POST /screens/s1/view
+  let opened_screen : Array[ScreenSocket] = []
+  let _ = h.rt.fork_quiet_named("w4-screen", fn(k) -> Unit {
+    match ep.streams().screen_k {
+      Some(sk) => sk("/screens/s1/view", [], false, fn(opus, dgram) {
+        base_codec::json_obj([("opus", base_codec::json_bool(opus)), ("dgram", base_codec::json_int(dgram.to_int()))])
+      }, fn(ex) {
+        match ex {
+          effect::Exit::Succeeded(s) => opened_screen.push(s)
+          _ => panic("screen_k failed")
+        }
+        k(effect::Exit::Succeeded(()))
+      })
+      None => panic("screen_k missing")
+    }
+  })
+  h.drain()
+  let mut scr_open : Option[HubFrame] = None
+  for f in h.sent {
+    if f.kind == HUB_OPEN && j_str(w4_meta_of(f), "path") == "/admin/api/screens/s1/view" {
+      scr_open = Some(f)
+    }
+  }
+  let scr_f = match scr_open { Some(f) => f; None => panic("screen_k did not send HUB_OPEN") }
+  w4_must(scr_f.flags == 0 && base_codec::json_get(w4_meta_of(scr_f), "screen").is_some(), "screen_k OPEN flags=0 with screen meta")
+  h.frame(hub_test_res(scr_f.sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  w4_must(opened_screen.length() == 1, "screen_k opened over Hub")
+  (opened_screen[0].d.close)()
+  h.drain()
+  w4_must(w4_count_kind(h.sent, HUB_RST, sid=scr_f.sid) == 1, "screen_k close emits HUB_RST(HUB_CANCEL)")
+
+  // 5) Preview socket also flows over Hub under EnterpriseHubOnly (no P2P fallback!).
+  let opened_prev : Array[StationDuplex] = []
+  let _ = h.rt.fork_quiet_named("w4-preview", fn(k) -> Unit {
+    match ep.streams().duplex_k {
+      Some(dk) => dk("GET", "/preview/5180/live", [], [("socket", base_codec::json_bool(true))], fn(ex) {
+        match ex {
+          effect::Exit::Succeeded(d) => opened_prev.push(d)
+          _ => panic("preview duplex_k failed")
+        }
+        k(effect::Exit::Succeeded(()))
+      })
+      None => panic("duplex_k missing")
+    }
+  })
+  h.drain()
+  let mut prev_open : Option[HubFrame] = None
+  for f in h.sent {
+    if f.kind == HUB_OPEN && j_str(w4_meta_of(f), "path") == "/admin/api/preview/5180/live" {
+      prev_open = Some(f)
+    }
+  }
+  let prev_f = match prev_open { Some(f) => f; None => panic("preview socket bypassed Hub under EnterpriseHubOnly") }
+  h.frame(hub_test_res(prev_f.sid, 0, "{\"status\":101,\"headers\":[]}", Bytes::new(0)))
+  w4_must(opened_prev.length() == 1 && opened_prev[0].status == 101, "preview socket 101 over Hub")
+  (opened_prev[0].close)()
+  h.drain()
+
+  // ZERO direct P2P calls across HTTP, SSE, duplex_k, screen_k, and preview!
+  w4_must(direct_calls.length() == 0 && direct_duplex.length() == 0 && direct_screen.length() == 0,
+    "EnterpriseHubOnly made zero direct P2P calls")
+
+  // Close SSE cleanly too and verify no fallback when Hub fails under EnterpriseHubOnly.
+  h.frame(hub_test_frame(HUB_RST, sse_open.sid, HUB_SSE_PRIO, hub_number(HUB_STATION_OFFLINE.to_int64(), 2)))
+  h.drain()
+  w4_must(direct_calls.length() == 0, "EnterpriseHubOnly must NOT fall back to P2P on Hub RST")
+  h.stop()
+}
+
+test "w4 PersonalLocked & cross-workspace: zero Hub business relay frames in or out" {
+  let h = FakeHub::new(workspace="ent")
+  let direct_calls : Array[String] = []
+  let direct_duplex : Array[String] = []
+  let direct_screen : Array[String] = []
+  let mode_ref = [TrustMode::PersonalLocked]
+  let hub_ws_ref = ["ent"]
+  let ep = w4_endpoint(
+    h, mode_ref, hub_ws_ref, [1L], [true],
+    direct_calls, direct_duplex, direct_screen,
+  )
+  w4_bring_hub_up(h, "ent", "st-ent")
+  let sent_baseline = h.sent.length()
+
+  // 1) PersonalLocked: HTTP, SSE, duplex_k, screen_k all go direct, ZERO Hub frames.
+  let _ = h.rt.fork_quiet_named("w4-lock-http", fn(k) -> Unit {
+    (ep.transport().request_k)("GET", "/chats", [], Bytes::new(0), fn(_ex) { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = h.rt.fork_quiet_named("w4-lock-sse", fn(k) -> Unit {
+    (ep.event_stream().open_k)("/events", [], fn(_hs) {}, fn(_b) {}, fn(_ex) { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = h.rt.fork_quiet_named("w4-lock-dup", fn(k) -> Unit {
+    match ep.streams().duplex_k {
+      Some(dk) => dk("POST", "/terminals/t1/view", [], [], fn(_ex) { k(effect::Exit::Succeeded(())) })
+      None => panic("duplex_k missing")
+    }
+  })
+  let _ = h.rt.fork_quiet_named("w4-lock-scr", fn(k) -> Unit {
+    match ep.streams().screen_k {
+      Some(sk) => sk("/screens/s1/view", [], false, fn(_o, _d) { base_codec::json_obj([]) }, fn(_ex) { k(effect::Exit::Succeeded(())) })
+      None => panic("screen_k missing")
+    }
+  })
+  h.drain()
+  w4_must(h.sent.length() == sent_baseline, "PersonalLocked sent ZERO Hub business relay frames")
+  w4_must(direct_calls.length() == 2 && direct_duplex.length() == 1 && direct_screen.length() == 1,
+    "PersonalLocked routed all 4 call types directly to iroh")
+
+  // 2) Cross-workspace under EnterpriseHubOnly: hub_workspace ("other-ws") != workspace ("ent") => forced iroh!
+  mode_ref[0] = TrustMode::EnterpriseHubOnly
+  hub_ws_ref[0] = "other-ws"
+  direct_calls.clear()
+  direct_duplex.clear()
+  direct_screen.clear()
+  let _ = h.rt.fork_quiet_named("w4-xws-http", fn(k) -> Unit {
+    (ep.transport().request_k)("GET", "/chats", [], Bytes::new(0), fn(_ex) { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = h.rt.fork_quiet_named("w4-xws-dup", fn(k) -> Unit {
+    match ep.streams().duplex_k {
+      Some(dk) => dk("POST", "/terminals/t1/view", [], [], fn(_ex) { k(effect::Exit::Succeeded(())) })
+      None => panic("duplex_k missing")
+    }
+  })
+  let _ = h.rt.fork_quiet_named("w4-xws-scr", fn(k) -> Unit {
+    match ep.streams().screen_k {
+      Some(sk) => sk("/screens/s1/view", [], false, fn(_o, _d) { base_codec::json_obj([]) }, fn(_ex) { k(effect::Exit::Succeeded(())) })
+      None => panic("screen_k missing")
+    }
+  })
+  h.drain()
+  w4_must(h.sent.length() == sent_baseline, "cross-workspace sent ZERO Hub frames on other workspace's Hub link")
+  w4_must(direct_calls.length() == 1 && direct_duplex.length() == 1 && direct_screen.length() == 1,
+    "cross-workspace forced all calls onto direct iroh")
+  h.stop()
+}
+
+test "w4 late callbacks invalidated after lock transition and account switch" {
+  let h = FakeHub::new(workspace="ent")
+  let direct_calls : Array[String] = []
+  let direct_duplex : Array[String] = []
+  let direct_screen : Array[String] = []
+  let mode_ref = [TrustMode::EnterpriseHubOnly]
+  let epoch_ref = [1L]
+  let eligible_ref = [true]
+  let ep = w4_endpoint(
+    h, mode_ref, ["ent"], epoch_ref, eligible_ref,
+    direct_calls, direct_duplex, direct_screen,
+  )
+  w4_bring_hub_up(h, "ent", "st-ent", caps="[\"streams-v1\",\"duplex-v1\"]")
+
+  // Case 1: Lock transition before HTTP RES arrives -> callback must NOT deliver reply!
+  let http_succeeded = [false]
+  let http_exits : Array[effect::Exit[HttpReply]] = []
+  let _ = h.rt.fork_quiet_named("w4-late-lock", fn(k) -> Unit {
+    (ep.transport().request_k)("GET", "/chats", [], Bytes::new(0), fn(ex) {
+      if ex is effect::Exit::Succeeded(_) { http_succeeded[0] = true }
+      http_exits.push(ex)
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain()
+  let sid1 = h.sent[0].sid
+  mode_ref[0] = TrustMode::PersonalLocked
+  h.frame(hub_test_res(sid1, HUB_FIN, "{\"status\":200,\"headers\":[]}", "{\"secret\":1}".to_bytes()))
+  h.drain()
+  w4_must(!http_succeeded[0], "late HTTP reply after lock must never succeed")
+  w4_must(match http_exits[0] { effect::Exit::Interrupted => true; _ => false }, "late HTTP reply after lock ends Interrupted")
+
+  // Case 2: Account switch (epoch bump) before duplex_k RES arrives -> must NOT open duplex!
+  mode_ref[0] = TrustMode::EnterpriseHubOnly
+  let dup_succeeded = [false]
+  let dup_exits : Array[effect::Exit[StationDuplex]] = []
+  let _ = h.rt.fork_quiet_named("w4-late-switch", fn(k) -> Unit {
+    match ep.streams().duplex_k {
+      Some(dk) => dk("POST", "/terminals/t1/view", [], [], fn(ex) {
+        if ex is effect::Exit::Succeeded(_) { dup_succeeded[0] = true }
+        dup_exits.push(ex)
+        k(effect::Exit::Succeeded(()))
+      })
+      None => panic("duplex_k missing")
+    }
+  })
+  h.drain()
+  let sid2 = h.sent[h.sent.length() - 1].sid
+  epoch_ref[0] = 2L
+  h.frame(hub_test_res(sid2, 0, "{\"status\":200,\"headers\":[]}", "stale".to_bytes()))
+  h.drain()
+  w4_must(!dup_succeeded[0], "late duplex_k reply after account switch must never open")
+  w4_must(match dup_exits[0] { effect::Exit::Interrupted => true; _ => false }, "late duplex_k reply after account switch ends Interrupted")
+  w4_must(direct_calls.length() == 0 && direct_duplex.length() == 0, "no P2P leak on invalidated late callbacks")
+  h.stop()
+}
+
+test "w4 Contract C: structured code==too_large only, unknown English never triggers retry/fallback, written non-idempotent never replayed" {
+  // 1) English message sniffing forbidden: missing code or unknown English text => HubFailureKind::Other => no retry/fallback.
+  let old_english = "a reply of 524308 bytes is past the hub's 262144"
+  w4_must(match hub_classify_failure_code("", message=old_english) { HubFailureKind::Other => true; _ => false },
+    "missing code with old English too_large message MUST be Other")
+  w4_must(match hub_classify_failure_code(old_english) { HubFailureKind::Other => true; _ => false },
+    "raw English message as code MUST be Other")
+  w4_must(!hub_failure_may_fallback(hub_classify_failure_code("", message=old_english), false, false, "GET", [], true, true),
+    "missing code must NEVER trigger fallback even for GET")
+  w4_must(!hub_failure_may_fallback(hub_classify_failure_code("too_large"), false, false, "GET", [], true, true),
+    "structured code==too_large must NEVER trigger fallback")
+  w4_must(match hub_classify_failure_code("too_large") { HubFailureKind::TooLarge => true; _ => false },
+    "structured code==too_large classifies as TooLarge")
+  // P2-8: strict wire codes only; unreachable literal aliases classify as Other.
+  for alias in ["workspace_locked", "unsupported", HUB_FALLBACK_DOWN, HUB_FALLBACK_OFFLINE] {
+    w4_must(match hub_classify_failure_code(alias) { HubFailureKind::Other => true; _ => false },
+      "unreachable literal alias must classify as Other: " + alias)
+  }
+  w4_must(match hub_classify_failure_code("hub_rst:4") { HubFailureKind::Transport("workspace_locked") => true; _ => false }, "hub_rst:4 -> workspace_locked")
+  w4_must(match hub_classify_failure_code("hub_rst:6") { HubFailureKind::Transport("unsupported") => true; _ => false }, "hub_rst:6 -> unsupported")
+  w4_must(match hub_classify_failure_code("hub_rst:1") { HubFailureKind::Transport("station_offline") => true; _ => false }, "hub_rst:1 -> station_offline")
+  w4_must(match hub_classify_failure_code(HUB_UNAVAILABLE) { HubFailureKind::Transport("hub_down") => true; _ => false }, "hub_unavailable -> hub_down")
+  w4_must(match hub_classify_failure_code(HUB_TIMEOUT) { HubFailureKind::Transport("hub_timeout") => true; _ => false }, "hub_timeout -> hub_timeout")
+
+  // 2) Already-written non-idempotent POST never replays on Hub disconnect/timeout/offline.
+  let post_req = HubRequest::{
+    workspace: "a", station: "s", method_name: "POST", path: "/threads/1/messages",
+    headers: [], trace: None, body: "{}".to_bytes(), sse: false, body_idle_ms: 0, buffered: true,
+  }
+  for err_code in [HUB_UNAVAILABLE, "hub_rst:1", HUB_TIMEOUT, "too_large", old_english] {
+    w4_must(!hub_can_fallback(effect::Exit::Failed(hub_error(err_code)), true, false, post_req, allow_p2p_fallback=true),
+      "written non-idempotent POST must NOT replay on " + err_code)
+  }
+
+  // 3) Wire-level check: started non-idempotent POST failing with Hub RST makes ZERO P2P fallback calls.
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.request("POST", "/threads/1/messages", out, headers=[])
+  h.welcome()
+  let sid = h.sent[0].sid
+  h.frame(hub_test_frame(HUB_RST, sid, 0, hub_number(HUB_STATION_OFFLINE.to_int64(), 2)))
+  h.drain()
+  w4_must(h.fallback.length() == 0, "started non-idempotent POST must NOT replay to P2P after Hub RST")
+  w4_must(match out[0] { effect::Exit::Failed(_) => true; _ => false }, "failed POST surfaced directly")
+  h.stop()
+}
+
+fn w4_fill_bytes(len : Int, fill : Int) -> Bytes {
+  let b = Bytes::new(len)
+  let byte = fill.to_byte()
+  for i in 0..<len {
+    b[i] = byte
+  }
+  b
+}
+
+test "w4 P0-1 duplex-v1 capability negotiation gates Hybrid duplex/screen routing" {
+  // SSOT route table check with duplex flag and hub_duplex_cap.
+  w4_must(
+    match hub_decide_route(TrustMode::Hybrid, false, "/terminals/t1/view", [], method_name="POST", duplex=true, hub_duplex_cap=false) {
+      HubRouteTarget::Iroh("duplex_unnegotiated") => true
+      _ => false
+    },
+    "Hybrid duplex without duplex-v1 must route Iroh(duplex_unnegotiated)",
+  )
+  w4_must(
+    match hub_decide_route(TrustMode::Hybrid, false, "/terminals/t1/view", [], method_name="POST", duplex=true, hub_duplex_cap=true) {
+      HubRouteTarget::Hub(true) => true
+      _ => false
+    },
+    "Hybrid duplex with duplex-v1 routes Hub(true)",
+  )
+  w4_must(
+    match hub_decide_route(TrustMode::EnterpriseHubOnly, false, "/terminals/t1/view", [], method_name="POST", duplex=true, hub_duplex_cap=false) {
+      HubRouteTarget::Unsupported("duplex_unnegotiated") => true
+      _ => false
+    },
+    "EnterpriseHubOnly duplex without duplex-v1 must return Unsupported(duplex_unnegotiated)",
+  )
+  w4_must(
+    match hub_decide_route(TrustMode::EnterpriseHubOnly, false, "/terminals/t1/view", [], method_name="POST", duplex=true, hub_duplex_cap=true) {
+      HubRouteTarget::Hub(false) => true
+      _ => false
+    },
+    "EnterpriseHubOnly duplex with duplex-v1 routes Hub(false)",
+  )
+
+  // Case A0 (P1-5): EnterpriseHubOnly when Hub lacks duplex-v1 -> immediate typed "unsupported",
+  // zero HUB_OPEN, zero 30s hang, zero link suspicion.
+  let h0 = FakeHub::new(workspace="ent")
+  let dd0 : Array[String] = []
+  let ds0 : Array[String] = []
+  let ep0 = w4_endpoint(h0, [TrustMode::EnterpriseHubOnly], ["ent"], [1L], [true], [], dd0, ds0, workspace="ent", station="st-ent")
+  w4_bring_hub_up(h0, "ent", "st-ent", caps="[\"streams-v1\"]")
+  let sent0 = h0.sent.length()
+  let dup0_err : Array[String] = []
+  let scr0_err : Array[String] = []
+  let _ = h0.rt.fork_quiet_named("w4-p15-dup-unsup", fn(k) -> Unit {
+    match ep0.streams().duplex_k {
+      Some(dk) => dk("POST", "/terminals/t1/view", [], [], fn(ex) {
+        match ex {
+          effect::Exit::Failed(effect::EffectError::Custom(s)) => dup0_err.push(s)
+          _ => dup0_err.push("unexpected")
+        }
+        k(effect::Exit::Succeeded(()))
+      })
+      None => panic("duplex_k missing")
+    }
+  })
+  let _ = h0.rt.fork_quiet_named("w4-p15-scr-unsup", fn(k) -> Unit {
+    match ep0.streams().screen_k {
+      Some(sk) => sk("/screens/s1/view", [], false, fn(_o, _d) { base_codec::json_obj([]) }, fn(ex) {
+        match ex {
+          effect::Exit::Failed(effect::EffectError::Custom(s)) => scr0_err.push(s)
+          _ => scr0_err.push("unexpected")
+        }
+        k(effect::Exit::Succeeded(()))
+      })
+      None => panic("screen_k missing")
+    }
+  })
+  h0.drain()
+  w4_must(dup0_err.length() == 1 && dup0_err[0] == "unsupported", "EnterpriseHubOnly duplex_k without duplex-v1 fails fast unsupported")
+  w4_must(scr0_err.length() == 1 && scr0_err[0] == "unsupported", "EnterpriseHubOnly screen_k without duplex-v1 fails fast unsupported")
+  w4_must(h0.sent.length() == sent0, "EnterpriseHubOnly without duplex-v1 emitted ZERO HUB_OPEN frames")
+  w4_must(dd0.length() == 0 && ds0.length() == 0, "EnterpriseHubOnly without duplex-v1 made ZERO P2P calls")
+  match h0.pool.active_link("ent") {
+    Some(l) => w4_must(!l.is_suspect(), "EnterpriseHubOnly without duplex-v1 did NOT mark link suspect")
+    None => panic("expected active link")
+  }
+  h0.stop()
+
+  // Case A: Hybrid with welcome caps=["streams-v1"] (NO duplex-v1) -> zero Hub frames, direct mesh_streams, zero timeout.
+  let h1 = FakeHub::new(workspace="hyb")
+  let dc1 : Array[String] = []
+  let dd1 : Array[String] = []
+  let ds1 : Array[String] = []
+  let ep1 = w4_endpoint(h1, [TrustMode::Hybrid], ["hyb"], [1L], [true], dc1, dd1, ds1, workspace="hyb", station="st-hyb")
+  w4_bring_hub_up(h1, "hyb", "st-hyb", caps="[\"streams-v1\"]")
+  let sent1 = h1.sent.length()
+  let dup1_ok = [false]
+  let scr1_ok = [false]
+  let _ = h1.rt.fork_quiet_named("w4-p01-dup-off", fn(k) -> Unit {
+    match ep1.streams().duplex_k {
+      Some(dk) => dk("POST", "/terminals/t1/view", [], [], fn(ex) {
+        if ex is effect::Exit::Succeeded(_) { dup1_ok[0] = true }
+        k(effect::Exit::Succeeded(()))
+      })
+      None => panic("duplex_k missing")
+    }
+  })
+  let _ = h1.rt.fork_quiet_named("w4-p01-scr-off", fn(k) -> Unit {
+    match ep1.streams().screen_k {
+      Some(sk) => sk("/screens/s1/view", [], false, fn(_o, _d) { base_codec::json_obj([]) }, fn(ex) {
+        if ex is effect::Exit::Succeeded(_) { scr1_ok[0] = true }
+        k(effect::Exit::Succeeded(()))
+      })
+      None => panic("screen_k missing")
+    }
+  })
+  h1.drain()
+  w4_must(dup1_ok[0] && scr1_ok[0], "Hybrid without duplex-v1 succeeds immediately via mesh_streams")
+  w4_must(dd1.length() == 1 && ds1.length() == 1 && dc1.length() == 0, "Hybrid without duplex-v1 hit direct duplex_k and screen_k")
+  w4_must(h1.sent.length() == sent1, "Hybrid without duplex-v1 emitted ZERO Hub frames")
+  h1.stop()
+
+  // Case B: Hybrid with welcome caps=["streams-v1","duplex-v1"] -> flows over Hub streams-v1 (OPEN flags=0, WIN, RST cancel).
+  let h2 = FakeHub::new(workspace="hyb")
+  let dc2 : Array[String] = []
+  let dd2 : Array[String] = []
+  let ds2 : Array[String] = []
+  let ep2 = w4_endpoint(h2, [TrustMode::Hybrid], ["hyb"], [1L], [true], dc2, dd2, ds2, workspace="hyb", station="st-hyb")
+  w4_bring_hub_up(h2, "hyb", "st-hyb", caps="[\"streams-v1\",\"duplex-v1\"]")
+  let opened_d : Array[StationDuplex] = []
+  let opened_s : Array[ScreenSocket] = []
+  let _ = h2.rt.fork_quiet_named("w4-p01-dup-on", fn(k) -> Unit {
+    match ep2.streams().duplex_k {
+      Some(dk) => dk("POST", "/terminals/t1/view", [], [], fn(ex) {
+        match ex {
+          effect::Exit::Succeeded(d) => opened_d.push(d)
+          _ => panic("Hybrid duplex-v1 duplex_k failed")
+        }
+        k(effect::Exit::Succeeded(()))
+      })
+      None => panic("duplex_k missing")
+    }
+  })
+  let _ = h2.rt.fork_quiet_named("w4-p01-scr-on", fn(k) -> Unit {
+    match ep2.streams().screen_k {
+      Some(sk) => sk("/screens/s1/view", [], false, fn(_o, _d) { base_codec::json_obj([]) }, fn(ex) {
+        match ex {
+          effect::Exit::Succeeded(s) => opened_s.push(s)
+          _ => panic("Hybrid duplex-v1 screen_k failed")
+        }
+        k(effect::Exit::Succeeded(()))
+      })
+      None => panic("screen_k missing")
+    }
+  })
+  h2.drain()
+  w4_must(h2.sent.length() == 2, "Hybrid duplex-v1 opened 2 Hub streams")
+  w4_must(h2.sent[0].kind == HUB_OPEN && h2.sent[0].flags == 0, "duplex OPEN flags=0")
+  w4_must(h2.sent[1].kind == HUB_OPEN && h2.sent[1].flags == 0, "screen OPEN flags=0")
+  h2.frame(hub_test_res(h2.sent[0].sid, 0, "{\"status\":200,\"headers\":[]}", "ok".to_bytes()))
+  h2.frame(hub_test_res(h2.sent[1].sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  w4_must(opened_d.length() == 1 && opened_s.length() == 1, "Hybrid duplex-v1 opened both streams on Hub")
+  w4_must(dd2.length() == 0 && ds2.length() == 0, "Hybrid duplex-v1 made zero direct P2P calls")
+  let wins0 = w4_count_kind(h2.sent, HUB_WIN, sid=h2.sent[0].sid)
+  let _ = h2.rt.fork_quiet_named("w4-p01-take", fn(k) -> Unit {
+    (opened_d[0].take_k)(fn(_ex) { k(effect::Exit::Succeeded(())) })
+  })
+  h2.drain()
+  w4_must(w4_count_kind(h2.sent, HUB_WIN, sid=h2.sent[0].sid) == wins0 + 1, "take_k emits HUB_WIN on negotiated Hybrid duplex")
+  (opened_d[0].close)()
+  (opened_s[0].d.close)()
+  h2.drain()
+  w4_must(w4_count_kind(h2.sent, HUB_RST, sid=h2.sent[0].sid) == 1, "duplex close emits HUB_RST")
+  w4_must(w4_count_kind(h2.sent, HUB_RST, sid=h2.sent[1].sid) == 1, "screen close emits HUB_RST")
+  h2.stop()
+}
+
+test "w4 P0-2 concurrent duplex write_k calls preserve FIFO order and resume on HUB_WIN without Interrupted" {
+  let h = FakeHub::new(workspace="ent")
+  let ep = w4_endpoint(h, [TrustMode::EnterpriseHubOnly], ["ent"], [1L], [true], [], [], [])
+  w4_bring_hub_up(h, "ent", "st-ent", caps="[\"streams-v1\",\"duplex-v1\"]")
+  let opened : Array[StationDuplex] = []
+  let _ = h.rt.fork_quiet_named("w4-p02-open", fn(k) -> Unit {
+    match ep.streams().duplex_k {
+      Some(dk) => dk("POST", "/terminals/t1/view", [], [], fn(ex) {
+        match ex {
+          effect::Exit::Succeeded(d) => opened.push(d)
+          _ => panic("duplex open failed")
+        }
+        k(effect::Exit::Succeeded(()))
+      })
+      None => panic("duplex_k missing")
+    }
+  })
+  h.drain()
+  let sid = h.sent[0].sid
+  h.frame(hub_test_res(sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  w4_must(opened.length() == 1, "duplex stream opened")
+
+  // Three concurrent writes totaling 262144 + 1000 bytes (HUB_WINDOW = 262144).
+  let part_a = w4_fill_bytes(131072, 65) // 'A'
+  let part_b = w4_fill_bytes(131072, 66) // 'B'
+  let part_c = w4_fill_bytes(1000, 67) // 'C'
+  let done_a : Array[String] = []
+  let done_b : Array[String] = []
+  let done_c : Array[String] = []
+  let note = fn(out : Array[String], ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(()) => out.push("ok")
+      effect::Exit::Failed(e) => out.push("fail:" + effect::effect_error_to_string(e))
+      effect::Exit::Interrupted => out.push("interrupted")
+    }
+  }
+  let _ = h.rt.fork_quiet_named("w4-p02-wa", fn(k) -> Unit {
+    (opened[0].write_k)(part_a, fn(ex) { note(done_a, ex); k(effect::Exit::Succeeded(())) })
+  })
+  let _ = h.rt.fork_quiet_named("w4-p02-wb", fn(k) -> Unit {
+    (opened[0].write_k)(part_b, fn(ex) { note(done_b, ex); k(effect::Exit::Succeeded(())) })
+  })
+  let _ = h.rt.fork_quiet_named("w4-p02-wc", fn(k) -> Unit {
+    (opened[0].write_k)(part_c, fn(ex) { note(done_c, ex); k(effect::Exit::Succeeded(())) })
+  })
+  h.drain()
+
+  let mut sent_before = 0
+  for f in h.sent {
+    if f.kind == HUB_DATA && f.sid == sid {
+      sent_before += f.payload.length()
+    }
+  }
+  w4_must(sent_before == HUB_WINDOW, "first HUB_WINDOW bytes sent before pause: " + sent_before.to_string())
+  w4_must(done_a.length() == 1 && done_a[0] == "ok", "write A succeeded cleanly")
+  w4_must(done_b.length() == 1 && done_b[0] == "ok", "write B succeeded cleanly")
+  w4_must(done_c.length() == 0, "write C waits for HUB_WIN without Interrupted")
+
+  // Grant credit for write C -> completes cleanly and all bytes match strict FIFO order!
+  h.frame(hub_test_frame(HUB_WIN, sid, 0, hub_number(1000L, 4)))
+  w4_must(done_c.length() == 1 && done_c[0] == "ok", "write C succeeded after HUB_WIN: " + done_c.join(","))
+
+  let mut total = 0
+  for f in h.sent {
+    if f.kind == HUB_DATA && f.sid == sid {
+      for i in 0..<f.payload.length() {
+        let pos = total + i
+        let want = if pos < 131072 { 65 } else if pos < 262144 { 66 } else { 67 }
+        if f.payload[i].to_int() != want {
+          panic("FIFO byte mismatch at " + pos.to_string())
+        }
+      }
+      total += f.payload.length()
+    }
+  }
+  w4_must(total == 262144 + 1000, "exact total bytes delivered: " + total.to_string())
+  (opened[0].close)()
+  h.drain()
+  h.stop()
+}
+
+test "w4 P1-1 & P0-3 EnterpriseHubOnly blocks warm_p2p/measure_k; x-stillfail-workspace & link guard block cross-workspace frames" {
+  let h = FakeHub::new(workspace="ent")
+  let direct_calls : Array[String] = []
+  let direct_duplex : Array[String] = []
+  let direct_screen : Array[String] = []
+  let warm_hits = [0]
+  let measure_hits = [0]
+  let ep = w4_endpoint(
+    h, [TrustMode::EnterpriseHubOnly], ["ent"], [1L], [true],
+    direct_calls, direct_duplex, direct_screen,
+    mesh_warm_k=Some(fn(k) -> Unit { warm_hits[0] += 1; k(effect::Exit::Succeeded(())) }),
+    mesh_measure_k=Some(fn(k) -> Unit { measure_hits[0] += 1; k(effect::Exit::Succeeded(())) }),
+    mesh_hold_k=Some(fn(_r, body, k) -> Unit { warm_hits[0] += 1; body(k) }),
+  )
+  w4_bring_hub_up(h, "ent", "st-ent", caps="[\"streams-v1\",\"duplex-v1\"]")
+  let sent_base = h.sent.length()
+
+  // P1-1: EnterpriseHubOnly must trigger zero mesh_warm_k / mesh_measure_k.
+  let release = ep.warm_p2p()
+  release()
+  let meas_out : Array[String] = []
+  let _ = h.rt.fork_quiet_named("w4-p11-meas", fn(k) -> Unit {
+    ep.measure_k(fn(ex) {
+      match ex {
+        effect::Exit::Failed(effect::EffectError::Custom(s)) => meas_out.push(s)
+        effect::Exit::Failed(e) => meas_out.push(effect::effect_error_to_string(e))
+        effect::Exit::Succeeded(()) => meas_out.push("ok")
+        effect::Exit::Interrupted => meas_out.push("interrupted")
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain()
+  w4_must(warm_hits[0] == 0 && measure_hits[0] == 0, "EnterpriseHubOnly triggered zero warm_p2p/measure_k calls")
+  w4_must(meas_out.length() == 1 && meas_out[0] == "unsupported", "measure_k returns unsupported under EnterpriseHubOnly: " + meas_out.join(","))
+
+  // P0-3 (c): SharedHubLink refuses to emit frames for a workspace outside `link.workspaces`.
+  let link = match h.pool.active_link("ent") {
+    Some(l) => l
+    None => panic("expected active Hub link for ent")
+  }
+  let ex_err : Array[String] = []
+  let dx_err : Array[String] = []
+  let foreign_req = HubRequest::{
+    workspace: "foreign-ws", station: "st-for", method_name: "GET", path: "/chats",
+    headers: [], trace: None, body: Bytes::new(0), sse: false, body_idle_ms: 0, buffered: true,
+  }
+  let _ = h.rt.fork_quiet_named("w4-p03-ex", fn(k) -> Unit {
+    link.exchange_k(foreign_req, "ent-cred", fn(_s, _h) { true }, fn(_b) { true }, [false], fn() -> Bool { true }, fn(ex) {
+      match ex {
+        effect::Exit::Failed(effect::EffectError::Custom(s)) => ex_err.push(s)
+        effect::Exit::Failed(e) => ex_err.push(effect::effect_error_to_string(e))
+        _ => ex_err.push("unexpected")
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.fork_quiet_named("w4-p03-dx", fn(k) -> Unit {
+    link.open_duplex_k("foreign-ws", "st-for", "POST", "/terminals/t1/view", [], [], "ent-cred", [false], fn() -> Bool { true }, fn(ex) {
+      match ex {
+        effect::Exit::Failed(effect::EffectError::Custom(s)) => dx_err.push(s)
+        effect::Exit::Failed(e) => dx_err.push(effect::effect_error_to_string(e))
+        _ => dx_err.push("unexpected")
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain()
+  w4_must(h.sent.length() == sent_base, "SharedHubLink emitted ZERO frames for foreign workspace")
+  w4_must(ex_err.length() == 1 && ex_err[0] == "cross_workspace", "exchange_k rejected foreign workspace")
+  w4_must(dx_err.length() == 1 && dx_err[0] == "cross_workspace", "open_duplex_k rejected foreign workspace")
+  h.stop()
+}
+
+struct W4RefreshHub {
+  rt : effect::Runtime
+  sh : shell::Shell
+  pool : HubClientPool
+  calls : Array[FakeHubCall]
+  receives : Map[Int64, Int64]
+  sent_frames : Array[(Int64, HubFrame)]
+  sent_text : Array[(Int64, base_codec::Json)]
+  opened : Array[Int64]
+  closed : Array[Int64]
+  mut scanned : Int
+  mut next_handle : Int64
+}
+
+fn W4RefreshHub::new(
+  read_token_k : (String, () -> Bool, (() -> Unit) -> Unit, (effect::Exit[base_codec::Json]) -> Unit) -> Unit,
+  rt : effect::Runtime,
+) -> W4RefreshHub {
+  let calls : Array[FakeHubCall] = []
+  let keys = [0]
+  let sh = shell::Shell::stood_in(rt, fn(id : Int64, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit {
+    calls.push(FakeHubCall::{ id: id, op: op, args: args, bytes: bytes })
+  }, fn(op : String, args : base_codec::Json) -> shell::AskResult {
+    if op == "crypto.mldsa87Keygen" {
+      // (a key of its own each time, as the shell makes them: a token used with another key than its own shows)
+      keys[0] += 1
+      let seed = Bytes::new(32)
+      seed[0] = keys[0].to_byte()
+      let public_key = Bytes::new(2592)
+      public_key[0] = keys[0].to_byte()
+      return shell::AskResult::Ok(base_codec::json_obj([
+        ("seed", base_codec::json_str(base_codec::hex_encode(seed))),
+        ("publicKey", base_codec::json_str(base_codec::hex_encode(public_key))),
+      ]))
+    }
+    if op == "crypto.mldsa87Sign" {
+      // (the signature carries its seed's mark, the public key's too: one signed with another seed, or a wiped one, shows)
+      let signature = Bytes::new(4627)
+      match hub_hex_field(args, "seed", 32) {
+        Some(seed) => { signature[0] = seed[0] }
+        None => panic("the shell takes a 32-byte seed as hex")
+      }
+      return shell::AskResult::Ok(base_codec::json_obj([
+        ("signature", base_codec::json_str(base_codec::hex_encode(signature))),
+      ]))
+    }
+    shell::AskResult::Ok(base_codec::json_obj([]))
+  }, fn(n : Int) -> Bytes { Bytes::new(n) })
+  let pool = HubClientPool::new(sh, read_token_k)
+  let routes : Map[String, String] = Map::new()
+  routes.set("ent", "wss://hub.example.com/v1/hub/ws")
+  routes.set("pers", "wss://hub.example.com/v1/hub/ws")
+  pool.configure(routes)
+  W4RefreshHub::{
+    rt: rt,
+    sh: sh,
+    pool: pool,
+    calls: calls,
+    receives: Map::new(),
+    sent_frames: [],
+    sent_text: [],
+    opened: [],
+    closed: [],
+    scanned: 0,
+    next_handle: 10L,
+  }
+}
+
+fn W4RefreshHub::drain(self : W4RefreshHub, auto_pong : Bool = false) -> Unit {
+  for _ in 0..<300 {
+    let _ = self.rt.run_ready()
+    if self.scanned == self.calls.length() { return }
+    let pongs : Array[(Int64, String)] = []
+    while self.scanned < self.calls.length() {
+      let call = self.calls[self.scanned]
+      self.scanned += 1
+      match call.op {
+        "ws.open" => {
+          let h = self.next_handle
+          self.next_handle += 1L
+          self.opened.push(h)
+          self.sh.answer(call.id, base_codec::json_obj([("id", base_codec::json_int(h.to_int()))]))
+        }
+        "ws.next" => {
+          let h = j_int64(call.args, "id")
+          self.receives.set(h, call.id)
+        }
+        "ws.send" => {
+          let h = j_int64(call.args, "id")
+          match call.bytes {
+            Some(bytes) => match hub_decode(bytes) {
+              Some(frame) => self.sent_frames.push((h, frame))
+              None => panic("invalid Hub frame in W4RefreshHub")
+            }
+            None => {
+              let msg = hub_test_json(j_str(call.args, "text"))
+              self.sent_text.push((h, msg))
+              if auto_pong && j_str(msg, "type") == "ping" {
+                pongs.push((h, j_str(msg, "id")))
+              }
+            }
+          }
+          self.sh.answer(call.id, base_codec::json_obj([]))
+        }
+        "ws.close" => {
+          let h = j_int64(call.args, "id")
+          self.closed.push(h)
+          match self.receives.get(h) {
+            Some(cid) => {
+              self.receives.remove(h)
+              self.sh.answer(cid, base_codec::json_obj([("end", base_codec::json_bool(true))]))
+            }
+            None => ()
+          }
+        }
+        _ => panic("unexpected shell op in W4RefreshHub: " + call.op)
+      }
+    }
+    for item in pongs {
+      let (h, pid) = item
+      if self.receives.get(h).is_some() {
+        self.control(h, "{\"type\":\"pong\",\"id\":\"" + pid + "\"}")
+      }
+    }
+  }
+  panic("W4RefreshHub did not settle")
+}
+
+fn W4RefreshHub::control(self : W4RefreshHub, handle : Int64, text : String) -> Unit {
+  let cid = match self.receives.get(handle) {
+    Some(id) => id
+    None => panic("no ws.next waiter on handle " + handle.to_string())
+  }
+  self.receives.remove(handle)
+  self.sh.answer(cid, base_codec::json_obj([("text", base_codec::json_str(text))]))
+  let _ = self.rt.run_ready()
+}
+
+fn W4RefreshHub::frame(self : W4RefreshHub, handle : Int64, frame : HubFrame) -> Unit {
+  let cid = match self.receives.get(handle) {
+    Some(id) => id
+    None => panic("no ws.next waiter on handle " + handle.to_string())
+  }
+  self.receives.remove(handle)
+  self.sh.answer(cid, base_codec::json_obj([("binary", base_codec::json_bool(true))]), bytes=Some(hub_test_encoded(frame)))
+  let _ = self.rt.run_ready()
+}
+
+fn W4RefreshHub::complete_handshake(self : W4RefreshHub, handle : Int64) -> String {
+  self.drain(auto_pong=true)
+  self.control(handle, "{\"type\":\"challenge\",\"nonce\":\"n-" + handle.to_string() + "\"}")
+  self.drain(auto_pong=true)
+  let mut hello_token = ""
+  for item in self.sent_text {
+    let (h, msg) = item
+    if h == handle && j_str(msg, "type") == "hello" {
+      hello_token = j_str(msg, "token")
+    }
+  }
+  w4_must(hello_token != "", "hello sent on handle " + handle.to_string())
+  self.control(handle, "{\"type\":\"welcome\",\"caps\":[\"streams-v1\",\"duplex-v1\"]}")
+  self.drain(auto_pong=true)
+  for item in self.sent_text {
+    let (h, msg) = item
+    if h == handle && j_str(msg, "type") == "client.stations" {
+      let ws = j_str(msg, "workspace")
+      let rid = j_str(msg, "id")
+      self.control(handle, "{\"type\":\"client.stations.ok\",\"id\":\"" + rid + "\",\"workspace\":\"" + ws + "\",\"stations\":[{\"station\":\"st-" + ws + "\",\"status\":\"online\"}]}")
+      self.drain(auto_pong=true)
+    }
+  }
+  hello_token
+}
+
+fn W4RefreshHub::advance_secs(self : W4RefreshHub, secs : Int) -> Unit {
+  let mut rem = secs
+  while rem > 0 {
+    let step = if rem > 10 { 10 } else { rem }
+    self.rt.advance(step * 1000)
+    self.drain(auto_pong=true)
+    rem -= step
+  }
+}
+
+fn w4_grant_json(token : String, expires_at : Int64, org_exp : Option[Int64]) -> base_codec::Json {
+  let oe = match org_exp {
+    Some(v) => ",\"org_exp\":" + v.to_string()
+    None => ""
+  }
+  hub_test_json(
+    "{\"hub_url\":\"wss://hub.example.com/v1/hub/ws\",\"client_id\":\"c1\",\"token\":\"" + token
+    + "\",\"workspaces\":[\"ent\",\"pers\"],\"expires_at\":" + expires_at.to_string() + oe + "}",
+  )
+}
+
+test "w4 org_exp boundary: hub_client_token_needs_refresh 601 / 600 / 599 and pure personal token" {
+  let now = 1_700_000_000L
+  let exp12h = now + 43200L
+  let oe30m = Some(now + 1800L)
+
+  // Mixed token driven by org_exp = now + 1800 -> refresh margin is exactly 600s (T+1200s).
+  // Verified via unified SSOT `hub_token_refresh_plan` as well as `hub_client_token_needs_refresh`.
+  let p601 = match hub_token_refresh_plan(exp12h, oe30m, now + 1199L) { Some(p) => p; None => panic("missing plan 601") }
+  let p600 = match hub_token_refresh_plan(exp12h, oe30m, now + 1200L) { Some(p) => p; None => panic("missing plan 600") }
+  let p599 = match hub_token_refresh_plan(exp12h, oe30m, now + 1201L) { Some(p) => p; None => panic("missing plan 599") }
+  w4_must(!p601.needs_refresh && p601.wait_ms == 1000, "601s before org_exp -> false, wait_ms=1000")
+  w4_must(p600.needs_refresh && p600.wait_ms == 5000, "600s before org_exp -> true, bounded floor 5000ms")
+  w4_must(p599.needs_refresh && p599.wait_ms == 5000, "599s before org_exp -> true, bounded floor 5000ms")
+  w4_must(!hub_client_token_needs_refresh(exp12h, oe30m, now + 1199L), "601s before org_exp -> false")
+  w4_must(hub_client_token_needs_refresh(exp12h, oe30m, now + 1200L), "600s before org_exp -> true")
+  w4_must(hub_client_token_needs_refresh(exp12h, oe30m, now + 1201L), "599s before org_exp -> true")
+
+  // min(expires_at, org_exp): when expires_at is sooner than org_exp, expires_at governs.
+  let oe_late = Some(now + 5000L)
+  w4_must(!hub_client_token_needs_refresh(now + 601L, oe_late, now), "601s before expires_at -> false")
+  w4_must(hub_client_token_needs_refresh(now + 600L, oe_late, now), "600s before expires_at -> true")
+  w4_must(hub_client_token_needs_refresh(now + 599L, oe_late, now), "599s before expires_at -> true")
+
+  // Pure personal token (org_exp == None) keeps existing behavior — no forced early refresh.
+  w4_must(!hub_client_token_needs_refresh(now + 600L, None, now), "org_exp=None at 600s -> false")
+  w4_must(!hub_client_token_needs_refresh(now + 10L, None, now), "org_exp=None at 10s -> false")
+  w4_must(!hub_client_token_needs_refresh(now, None, now), "org_exp=None at 0s -> false")
+
+  // Grant JSON timestamp parsing (handles 64-bit Unix epoch seconds and missing/zero).
+  let g = w4_grant_json("tok", 1_797_795_288L, Some(1_797_753_888L))
+  w4_must(hub_grant_opt_secs(g, "expires_at") == Some(1_797_795_288L), "parsed expires_at")
+  w4_must(hub_grant_opt_secs(g, "org_exp") == Some(1_797_753_888L), "parsed org_exp")
+  let gp = w4_grant_json("tok", 1_797_795_288L, None)
+  w4_must(hub_grant_opt_secs(gp, "org_exp").is_none(), "absent org_exp -> None")
+}
+
+test "w4 org_exp proactive refresh rotates mixed-token WS seamlessly at T+1200s" {
+  let rt = effect::Runtime::new()
+  let t0 = rt.now() / 1000L
+  let token_calls = [0]
+  let h = W4RefreshHub::new(fn(_hash, may, _abort, k) -> Unit {
+    w4_must(may(), "refresh fetch allowed while link is open")
+    token_calls[0] += 1
+    if token_calls[0] == 1 {
+      k(effect::Exit::Succeeded(w4_grant_json("grant-1", t0 + 43200L, Some(t0 + 1800L))))
+    } else {
+      k(effect::Exit::Succeeded(w4_grant_json("grant-2", t0 + 44400L, Some(t0 + 3000L))))
+    }
+  }, rt)
+  h.pool.probe_connectors("ent")
+  let tok1 = h.complete_handshake(10L)
+  w4_must(tok1 == "grant-1" && token_calls[0] == 1, "initial WS authenticated with grant-1")
+
+  // At T+1199s (601s before org_exp): still NO proactive refresh!
+  h.advance_secs(1199)
+  w4_must(token_calls[0] == 1 && h.opened.length() == 1 && h.closed.length() == 0, "no refresh at T+1199s")
+
+  // At T+1200s (600s before org_exp): fetches grant-2 and opens handle 11 BEFORE closing handle 10!
+  h.advance_secs(1)
+  w4_must(token_calls[0] == 2, "proactive refresh fired at exact T+1200s")
+  w4_must(h.opened.length() == 2 && h.opened[1] == 11L, "replacement WS opened before old WS closes")
+  w4_must(h.closed.length() == 0, "old WS kept open during replacement handshake")
+
+  let tok2 = h.complete_handshake(11L)
+  w4_must(tok2 == "grant-2", "replacement WS authenticated with grant-2")
+  w4_must(h.closed.length() == 1 && h.closed[0] == 10L, "old WS closed atomically after new WS ready")
+  match h.pool.active_link("ent") {
+    Some(cur) => w4_must(cur.handle == 11L, "active_link swapped to handle 11")
+    None => panic("expected active_link after rotation")
+  }
+  match h.pool.hub_status("ent") {
+    Some(st) => w4_must(j_bool(st, "online"), "hub_status remains online after rotation")
+    None => panic("expected hub_status")
+  }
+  h.pool.close()
+  h.drain()
+  w4_must(h.closed.length() == 2, "pool.close closed replacement WS and cancelled refresh timer")
+}
+
+test "w4 org_exp transient failure keeps mixed-token WS alive for personal workspace; refusal closes" {
+  let rt = effect::Runtime::new()
+  let t0 = rt.now() / 1000L
+  let token_calls = [0]
+  let mode = ["unavailable"]
+  let h = W4RefreshHub::new(fn(_hash, _may, _abort, k) -> Unit {
+    token_calls[0] += 1
+    if token_calls[0] == 1 {
+      k(effect::Exit::Succeeded(w4_grant_json("grant-1", t0 + 43200L, Some(t0 + 1800L))))
+    } else if mode[0] == "unavailable" {
+      k(effect::Exit::Failed(effect::EffectError::Custom(HUB_UNAVAILABLE)))
+    } else {
+      k(effect::Exit::Failed(effect::EffectError::Custom(HUB_TOKEN_REFUSED)))
+    }
+  }, rt)
+  h.pool.probe_connectors("ent")
+  let _ = h.complete_handshake(10L)
+
+  // At T+1200s, Cloud returns hub_unavailable -> MUST keep handle 10 OPEN!
+  h.advance_secs(1200)
+  w4_must(token_calls[0] == 2, "refresh attempted at T+1200s")
+  w4_must(h.closed.length() == 0, "transient Cloud failure kept existing WS open")
+
+  // Personal workspace traffic continues flowing cleanly on the existing open WS (handle 10).
+  let link = match h.pool.active_link("pers") {
+    Some(l) => l
+    None => panic("pers active link missing after transient refresh failure")
+  }
+  w4_must(link.handle == 10L, "pers still served by handle 10")
+  let req = HubRequest::{
+    workspace: "pers", station: "st-pers", method_name: "GET", path: "/chats",
+    headers: [], trace: None, body: Bytes::new(0), sse: false, body_idle_ms: 0, buffered: true,
+  }
+  let got_status = [0]
+  let got_err = [""]
+  let _ = h.rt.fork_quiet_named("w4-pers-keepalive", fn(k) -> Unit {
+    link.exchange_k(req, "pers-cred", fn(status, _hs) { got_status[0] = status; true }, fn(_b) { true }, [false], fn() -> Bool { true }, fn(ex) {
+      match ex {
+        effect::Exit::Failed(effect::EffectError::Custom(s)) => got_err[0] = s
+        effect::Exit::Failed(e) => got_err[0] = effect::effect_error_to_string(e)
+        effect::Exit::Interrupted => got_err[0] = "interrupted"
+        effect::Exit::Succeeded(()) => got_err[0] = "ok"
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain(auto_pong=true)
+  let mut req_sid = -1L
+  for item in h.sent_frames {
+    let (fh, f) = item
+    if fh == 10L && f.kind == HUB_OPEN { req_sid = f.sid }
+  }
+  w4_must(req_sid >= 0L, "personal workspace HTTP OPEN sent on existing handle 10")
+  h.frame(10L, hub_test_res(req_sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "{\"ok\":true}".to_bytes()))
+  h.drain(auto_pong=true)
+  w4_must(got_status[0] == 200, "personal workspace received 200 on kept WS: status=" + got_status[0].to_string() + " err=" + got_err[0] + " closed=" + h.closed.length().to_string())
+
+  // Bounded backoff retries after 5s; switch to HUB_TOKEN_REFUSED -> marks token_refused and closes WS.
+  mode[0] = "refused"
+  h.advance_secs(5)
+  w4_must(token_calls[0] == 3, "bounded backoff retry fired at +5s")
+  w4_must(h.closed.length() == 1 && h.closed[0] == 10L, "HUB_TOKEN_REFUSED closed WS cleanly")
+  w4_must(link.token_refused, "HUB_TOKEN_REFUSED set token_refused=true")
+  h.pool.close()
+  h.drain()
+}
+
+test "w4 org_exp=None pure personal token schedules no early refresh timer" {
+  let rt = effect::Runtime::new()
+  let t0 = rt.now() / 1000L
+  let token_calls = [0]
+  let h = W4RefreshHub::new(fn(_hash, _may, _abort, k) -> Unit {
+    token_calls[0] += 1
+    k(effect::Exit::Succeeded(w4_grant_json("grant-pers", t0 + 43200L, None)))
+  }, rt)
+  h.pool.probe_connectors("pers")
+  let _ = h.complete_handshake(10L)
+  match h.pool.active_link("pers") {
+    Some(l) => w4_must(l.token_refresh.is_none(), "pure personal token has no token_refresh fiber")
+    None => panic("expected active link")
+  }
+  h.advance_secs(1260)
+  w4_must(token_calls[0] == 1 && h.opened.length() == 1 && h.closed.length() == 0,
+    "pure personal token made zero early refresh fetches past T+1200s")
+  h.pool.close()
+  h.drain()
+}
+
+/// The hash of the key the hello on `handle` was signed with, as the Hub holds it to the token's `pk_sha256`: the
+/// hello's public key, once its signature is seen to be by that key's own seed.
+fn W4RefreshHub::hello_key_hash(self : W4RefreshHub, handle : Int64) -> String {
+  for item in self.sent_text {
+    let (h, msg) = item
+    if h == handle && j_str(msg, "type") == "hello" {
+      return match (base_codec::base64url_decode(j_str(msg, "publicKey")), base_codec::base64url_decode(j_str(msg, "signature"))) {
+        (Some(pk), Some(signature)) => {
+          w4_must(signature[0] == pk[0], "hello signed with the seed of the public key it carries")
+          crypto::sha256_hex(pk)
+        }
+        _ => panic("hello publicKey or signature is not base64url")
+      }
+    }
+  }
+  panic("no hello on handle " + handle.to_string())
+}
+
+test "w4 org_exp refresh signs the replacement hello with the key its token was fetched for" {
+  let rt = effect::Runtime::new()
+  let t0 = rt.now() / 1000L
+  let asked : Array[String] = []
+  let h = W4RefreshHub::new(fn(hash, _may, _abort, k) -> Unit {
+    asked.push(hash)
+    let n = asked.length().to_int64()
+    // The second fetch fails: the retry after it makes a key again, never the one let go of.
+    if n == 2L {
+      k(effect::Exit::Failed(effect::EffectError::Custom(HUB_UNAVAILABLE)))
+    } else {
+      let at = rt.now() / 1000L
+      k(effect::Exit::Succeeded(w4_grant_json("grant-" + n.to_string(), at + 43200L, Some(at + 1800L))))
+    }
+  }, rt)
+  h.pool.probe_connectors("ent")
+  let _ = h.complete_handshake(10L)
+  w4_must(asked.length() == 1 && h.hello_key_hash(10L) == asked[0], "first hello signed with its token's key")
+
+  h.advance_secs(1205)
+  w4_must(asked.length() == 3 && h.opened.length() == 2, "refresh failed once, then dialed the replacement")
+  w4_must(h.complete_handshake(11L) == "grant-3", "replacement hello carries the refreshed token")
+  w4_must(h.hello_key_hash(11L) == asked[2], "replacement hello signed with its token's key")
+  w4_must(asked[0] != asked[1] && asked[1] != asked[2] && asked[0] != asked[2], "each token fetched for a new key")
+
+  // The replacement's own refresh does the same.
+  h.advance_secs(1200)
+  w4_must(asked.length() == 4 && h.opened.length() == 3, "the replacement refreshes in its turn")
+  w4_must(h.complete_handshake(12L) == "grant-4", "second replacement hello carries its token")
+  w4_must(h.hello_key_hash(12L) == asked[3], "second replacement hello signed with its token's key")
+  w4_must(rt.now() / 1000L >= t0 + 2405L, "past the first token's org_exp")
+  h.pool.close()
+  h.drain()
+}

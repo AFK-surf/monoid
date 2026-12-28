@@ -3,13 +3,13 @@
 // idle process ended, the session archived and answered with its summary. Under scripts/native.ts run (mesh runner), as
 // drive-members.test.ts.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
@@ -37,6 +37,8 @@ done
   return dir;
 }
 
+// Each case owns its station, data, grant keys, fake bin directory and loopback ports.
+describe("hub actions", { concurrency: 2 }, () => {
 test("a member stops a session's turn under way, ends its idle process and archives it", { skip, timeout: 60000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
@@ -175,7 +177,7 @@ test("a member stops a session's turn under way, ends its idle process and archi
 test("sessions a restart cut off are offered to be taken up again or let be, of the viewer's workspace", { skip, timeout: 90000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
-    language: "en", maxNudges: 0,
+    language: "en", maxNudges: 0, resumeAfterCrash: false,
     profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
   });
   const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
@@ -233,6 +235,11 @@ test("sessions a restart cut off are offered to be taken up again or let be, of 
     assert.equal(overview.interrupted?.count, 2, JSON.stringify(overview.interrupted));
     assert.deepEqual(new Set(overview.interrupted.items.map((i: any) => i.key)), new Set(keys));
     assert.equal((await askOn(conns.joined)("GET", "/overview")).json.interrupted, undefined, "another workspace's are none of theirs");
+    // (all of them, as their card reads them open: the overview's order, another workspace's none)
+    const all = (await ask("GET", "/interrupted")).json;
+    assert.equal(all.count, 2);
+    assert.deepEqual(all.items.map((i: any) => i.key), overview.interrupted.items.map((i: any) => i.key));
+    assert.deepEqual((await askOn(conns.joined)("GET", "/interrupted")).json, { count: 0, items: [] });
     assert.deepEqual((await askOn(conns.joined)("POST", "/sessions/dismiss-interrupted", {})).json, { ok: true, dismissed: 0 });
     // (one that can no longer be taken up is still its workspace's: another's members neither let it go nor count it)
     assert.equal((await ask("POST", `/sessions/${keys[0]}/archive`)).status, 200);
@@ -255,8 +262,8 @@ function keepingClaude(): string {
 mode=new; case " $* " in *" --resume "*) mode=resume ;; esac
 sid=""; cfg=""; listed=0
 while [ $# -gt 0 ]; do case "$1" in --session-id|--resume) sid="$2"; shift ;; --mcp-config) cfg="$2"; shift ;; esac; shift; done
-url=$(printf '%s' "$cfg" | /usr/bin/sed -n 's/.*"url":"\\([^"]*\\)".*/\\1/p')
-[ -z "$url" ] && [ -f "$cfg" ] && url=$(/usr/bin/sed -n 's/.*"url":"\\([^"]*\\)".*/\\1/p' "$cfg")
+url=$(printf '%s' "$cfg" | /usr/bin/sed -n 's/.*"stillfail":{[^}]*"url":"\\([^"]*\\)".*/\\1/p')
+[ -z "$url" ] && [ -f "$cfg" ] && url=$(/usr/bin/sed -n 's/.*"stillfail":{[^}]*"url":"\\([^"]*\\)".*/\\1/p' "$cfg")
 printf '%s %s\\n' "$mode" "$sid" >> "$FAKE_OUT/started"
 while IFS= read -r line; do
   case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
@@ -335,6 +342,19 @@ test("a session's process started ahead of a message, and its context cleared to
     assert.ok(prompts[prompts.length - 1]!.includes("People cleared your context"), prompts[prompts.length - 1]);
     assert.ok(!prompts[0]!.includes("People cleared your context"), "the first was told nothing of it");
     assert.equal(starts().at(-1)!.split(" ")[0], "new", "a new conversation, not the one it left");
+
+    // A chat an app makes for its first message (`clientKey`) starts its process at once, once however often it is
+    // asked; one made otherwise starts none.
+    const before = starts().length;
+    assert.equal((await ask("POST", "/sessions", { runtime: "claude", profile: "p", title: "Waits" })).status, 200);
+    const forFirst = { runtime: "claude", profile: "p", title: "First message", clientKey: "new:first-message" };
+    const first = await ask("POST", "/sessions", forFirst);
+    assert.equal(first.status, 200);
+    await given("started for its first message", () => starts().length > before, station.err);
+    assert.equal((await ask("POST", "/sessions", forFirst)).json.key, first.json.key);
+    assert.equal((await ask("POST", `/threads/${first.json.thread.id}/messages`, { text: "third" })).status, 200);
+    await given("the first message's turn done", () => (one<{ n: number }>("SELECT COUNT(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NOT NULL", first.json.key)?.n ?? 0) === 1, station.err);
+    assert.equal(starts().length, before + 1, "its process took it, and the chat made otherwise has none");
   } finally {
     ep.close();
   }
@@ -398,4 +418,5 @@ test("a Claude TUI session (POST /sessions tui:true) runs a full turn end-to-end
   } finally {
     ep.close();
   }
+});
 });

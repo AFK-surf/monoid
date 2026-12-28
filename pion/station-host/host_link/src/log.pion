@@ -1,0 +1,122 @@
+/// The room's log read whole and checked, and what one that was not taken in means: an answer that is not all there is
+/// asked for again, a record that does not check out stops the room until the log is looked at anew. The checks are
+/// link_agent's; here it is only told apart whose fault it was.
+
+import "host_runtime"
+import "json"
+import "link_agent"
+import "link_core"
+
+struct CheckedLog {
+  entries : Array[link_core::RosterEntry]
+  people : Array[link_core::VerifiedMemberChain]
+  room : link_agent::Room
+}
+
+enum LogFault {
+  /// No answer, a refused one, or one that is not all there: nothing is known of the records.
+  Later(link_agent::AgentError)
+  /// Every record came, and they do not check out.
+  Records(StopWhy, String)
+}
+
+/// The records `answer` gives under `key`, all of them: numbered on from 0 where the server says their numbers, each
+/// with its bytes, and more than `past`. Fewer or others are an answer cut short, never a false record.
+fn whole_records(answer : json::Json, key : String, number : String, past : Int64) -> Result[Array[json::Json], LogFault] {
+  let short = fn(why : String) -> Result[Array[json::Json], LogFault] {
+    Err(LogFault::Later(link_agent::AgentError::Again("a log came incomplete: " + why)))
+  }
+  let rows = match answer.get_array(key) { Some(a) => a; None => return short("no " + key) }
+  if rows.length().to_int64() <= past { return short("it ends before what was seen of it") }
+  for i in 0..<rows.length() {
+    if rows[i].get_str("entry_b64").is_none() { return short("a record without its bytes") }
+    match rows[i].get_i64(number) { Some(n) if n != i.to_int64() => return short("a record is missing"); _ => () }
+  }
+  Ok(rows)
+}
+
+/// Whether a record is of a kind made after this station: its kind, or a word in it, is one link_core does not know.
+fn is_newer(row : json::Json, person : Bool) -> Bool {
+  let raw = match link_core::b64url_decode(row.get_str("entry_b64").unwrap_or("")) { Ok(b) => b; Err(_) => return false }
+  // (looked at by itself: a new kind has fields of its own, refused before its name is read)
+  let kind = match link_core::decode_cbor_map_det(raw) {
+    Ok(pairs) => match link_core::cbor_req_text(pairs, "kind") { Ok(k) => k; Err(_) => return false }
+    Err(_) => return false
+  }
+  let known = if person { link_core::PersonEntryKind::parse(kind).is_ok() } else { link_core::RosterEntryKind::parse(kind).is_ok() }
+  if !known { return true }
+  let fault = if person { match link_core::person_entry_from_cbor_bytes(raw) { Ok(_) => return false; Err(e) => e } }
+  else { match link_core::roster_entry_from_cbor_bytes(raw) { Ok(_) => return false; Err(e) => e } }
+  match fault { InvalidEncoding(m) => m.starts_with("unknown "); _ => false }
+}
+
+/// What `got`, made of `rows`, means where it was refused.
+fn judged[T](got : Result[T, link_agent::AgentError], rows : Array[json::Json], person : Bool) -> Result[T, LogFault] {
+  match got {
+    Ok(v) => Ok(v)
+    Err(Refused(why)) => {
+      for r in rows { if is_newer(r, person) { return Err(LogFault::Records(StopWhy::Newer, why)) } }
+      Err(LogFault::Records(StopWhy::Untrusted, why))
+    }
+    Err(e) => Err(LogFault::Later(e))
+  }
+}
+
+fn Live::log_answer(self : Live, invite : link_agent::Invite, target : String) -> Result[json::Json, LogFault] {
+  match self.wire.read(invite, self.keys, target) { Ok(j) => Ok(j); Err(e) => Err(LogFault::Later(e)) }
+}
+
+/// One reading of the room's log, with the key logs of everyone it names.
+fn Live::checked_log(self : Live, invite : link_agent::Invite) -> Result[CheckedLog, LogFault] {
+  let answer = self.log_answer(invite, link_agent::roster_target(invite))?
+  if answer.get_str("channel_id") != Some(invite.channel_id) {
+    return Err(LogFault::Later(link_agent::AgentError::Again("the answer is about another room")))
+  }
+  let seen = match self.saved.known { Some((seq, _)) if seq > invite.roster_seq => seq; _ => invite.roster_seq }
+  let rows = whole_records(answer, "roster_entries", "roster_seq", seen)?
+  let entries = judged(link_agent::roster_entries(invite.channel_id, answer), rows, false)?
+  let people : Array[link_core::VerifiedMemberChain] = []
+  for user in link_agent::people_named(entries) {
+    let target = judged(link_agent::person_target(user), [], true)?
+    let log = self.log_answer(invite, target)?
+    let last = match log.get("head") { Some(h) => h.get_i64("head_seq").unwrap_or(0L); None => 0L }
+    let records = whole_records(log, "entries", "seq", last)?
+    people.push(judged(link_agent::person_of(user, log), records, true)?)
+  }
+  let room = judged(link_agent::verify_room(invite, entries, people, self.saved.known), rows, false)?
+  Ok(CheckedLog::{ entries, people, room })
+}
+
+/// The room's log, taken in once it checks out. Records that do not are read a second time before they are believed to
+/// be so; then the room stops, and `Waiting` says that nothing is tried again before the room says something.
+fn Live::read_log(self : Live) -> Result[Unit, link_agent::AgentError] {
+  let invite = match self.invite { Some(i) => i; None => return Err(link_agent::AgentError::Refused("no invite")) }
+  let first = self.checked_log(invite)
+  let read = match first { Err(Records(_, _)) if self.stopped.is_none() => self.checked_log(invite); r => r }
+  match read {
+    Ok(log) => self.take_log(invite, log)
+    Err(Later(e)) => Err(e)
+    Err(Records(why, said)) => { self.stop(why, said); Err(link_agent::AgentError::Waiting) }
+  }
+}
+
+/// The room's records do not check out: the agent neither reads, sends nor is woken until they do. Nothing is let go of.
+fn Live::stop(self : Live, why : StopWhy, said : String) -> Unit {
+  io_eprintln(self.w, "link: the room's records do not check out, it stands still: " + said)
+  self.stopped = Some(why)
+  match self.kept { Some(k) => k.rung = false; None => () }
+  self.say_stands(Standing::Stopped(why))
+}
+
+/// Why the agent can do nothing in the room now, in its words: out of it, or the room stands still. What it wanted is
+/// remembered in the second case, to wake it as the room goes on.
+fn Live::barred(self : Live) -> Option[String] {
+  if is_out(self) { return Some(self.over_words()) }
+  match self.stopped {
+    Some(why) => {
+      if !self.saved.turned_away { self.saved.turned_away = true; let _ = self.keep() }
+      Some(stopped_words(self.saved.lang, why))
+    }
+    None => None
+  }
+}

@@ -1,0 +1,97 @@
+import "base_codec"
+import "host_upkeep"
+import "station_sessions_host"
+import "station_sys"
+
+// Hold a pass open without queuing disk work that pump_waits would also complete.
+fn watchdog_active(remote : Remoting) -> host_upkeep::ReliefDone {
+  let old = host_upkeep::ReliefDone::new()
+  remote.upkeep_active = Some(rig_pressure(old))
+  remote.upkeep_active_since = clock_monotonic_us() / 1000L - REMOTE_UPKEEP_TIMEOUT_MS - 1L
+  remote.upkeep_progress_at = remote.upkeep_active_since
+  old
+}
+
+fn watchdog_op(st : DsStation, op : String, path : String, async_reply : Bool, upkeep~ : Bool = false) -> Unit {
+  let answered = [false]
+  let args = [base_codec::json_str(path)]
+  if upkeep { args.push(base_codec::json_bool(true)) }
+  st.remoting.remote_node(op, args, fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+    answered[0] = r.is_ok()
+  })
+  if async_reply {
+    ds_must(!answered[0] && DsHarness::pump_waits(st), op + " ran on the worker")
+  }
+  ds_must(answered[0], op + " answered")
+}
+
+test "remote upkeep: room info keeps a long pass active" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("watchdog-room")
+  let st = ds_open_station("rig", root + "/data", [1700000000000L], 0L, 1L)
+  let remote = st.remoting
+  let old = watchdog_active(remote)
+  let gen = remote.upkeep_gen
+  watchdog_op(st, "roomInfo", st.data, true, upkeep=true)
+  ds_must(remote.upkeep_progress_at > remote.upkeep_active_since, "room walk made progress")
+  remote.remote_upkeep(rig_pressure(host_upkeep::ReliefDone::new()))
+  ds_must(remote.upkeep_gen == gen && old.result().is_none(), "active relief kept its turn")
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote upkeep: a session size walk cannot hide a stalled pass" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("watchdog-size")
+  let st = ds_open_station("rig", root + "/data", [1700000000000L], 0L, 1L)
+  let remote = st.remoting
+  let old = watchdog_active(remote)
+  let gen = remote.upkeep_gen
+  watchdog_op(st, "treeBytes", st.data, true)
+  ds_must(remote.upkeep_progress_at == remote.upkeep_active_since, "size did not count")
+  remote.remote_upkeep(rig_pressure(host_upkeep::ReliefDone::new()))
+  ds_must(remote.upkeep_gen == gen + 1L && old.result() == Some(false), "stalled relief retired")
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote upkeep: progress cannot extend a pass past thirty minutes" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("watchdog-limit")
+  let st = ds_open_station("rig", root + "/data", [1700000000000L], 0L, 1L)
+  let remote = st.remoting
+  let old = watchdog_active(remote)
+  let gen = remote.upkeep_gen
+  remote.upkeep_progress_at = clock_monotonic_us() / 1000L
+  remote.upkeep_active_since = remote.upkeep_progress_at - REMOTE_UPKEEP_MAX_MS - 1L
+  remote.remote_upkeep(rig_pressure(host_upkeep::ReliefDone::new()))
+  ds_must(remote.upkeep_gen == gen + 1L && old.result() == Some(false), "time limit retired relief")
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote upkeep: disk checks count only during relief and closing a room counts during a round" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("watchdog-disk")
+  let st = ds_open_station("rig", root + "/data", [1700000000000L], 0L, 1L)
+  let remote = st.remoting
+  let stale = clock_monotonic_us() / 1000L - REMOTE_UPKEEP_TIMEOUT_MS
+  remote.upkeep_active = Some(host_upkeep::RemoteMaintenance::Round(1700000000000L, None))
+  remote.upkeep_active_since = stale
+  remote.upkeep_progress_at = stale
+  watchdog_op(st, "diskLow", "", false)
+  ds_must(remote.upkeep_progress_at == stale, "sync disk check ignored")
+  watchdog_op(st, "diskLow", st.data, true)
+  ds_must(remote.upkeep_progress_at == stale, "worker disk check ignored")
+  watchdog_op(st, "closeRoom", root + "/room", false)
+  ds_must(remote.upkeep_progress_at > stale, "room close counted")
+  let _ = watchdog_active(remote)
+  remote.relieve_below = Some(1L)
+  watchdog_op(st, "diskLow", "", false)
+  ds_must(remote.upkeep_progress_at > remote.upkeep_active_since, "sync relief check counted")
+  remote.upkeep_progress_at = stale
+  watchdog_op(st, "diskLow", st.data, true)
+  ds_must(remote.upkeep_progress_at > stale, "worker relief check counted")
+  st.close()
+  ds_rm_rf(root)
+}

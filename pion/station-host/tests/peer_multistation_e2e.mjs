@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createRequire } from "node:module";
 import { connect as tcpConnect, createServer as createTcpServer } from "node:net";
@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { freePort } from "../../../station/test/free-port.ts";
 
 const { WebSocket, WebSocketServer } = createRequire(new URL("../../../station/package.json", import.meta.url))("ws");
 const binary = process.env.STILLFAIL_MB_STATION_BIN || process.argv[2];
@@ -24,6 +25,12 @@ function later() {
   const promise = new Promise((r) => { resolve = r; });
   return { promise, resolve };
 }
+
+// A station here finds no agent of the machine's: one found would be run, and outlive the station that ran it.
+const stationEnv = (home) => ({
+  ...process.env, HOME: home, PATH: "/usr/bin:/bin",
+  STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+});
 
 async function until(check, ms = 12000) {
   const deadline = Date.now() + ms;
@@ -39,13 +46,6 @@ async function listen(server, host = "127.0.0.1") {
   server.listen(0, host);
   await once(server, "listening");
   return server.address().port;
-}
-
-async function freePort() {
-  const s = createTcpServer();
-  const port = await listen(s, "127.0.0.1");
-  await new Promise((r) => s.close(r));
-  return port;
 }
 
 async function hasV6() {
@@ -161,7 +161,7 @@ async function bootPair(tag) {
     presence.delete(p.id);
     let stderrText = "";
     p.child = spawn(binary, ["run", "--data", p.dir, "--app", p.dir], {
-      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
+      env: stationEnv(root),
       stdio: ["ignore", "ignore", "pipe"],
     });
     p.child.stderr.on("data", (chunk) => { stderrText += String(chunk); });
@@ -607,7 +607,7 @@ test("workspace-activity & workspace-up-jobs-reader E2E: real ReadIndexBuilder b
   }));
   const spawnHost = () => {
     const child = spawn(binary, ["run", "--data", dir, "--app", dir], {
-      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
+      env: stationEnv(root),
       stdio: ["ignore", "ignore", "pipe"],
     });
     return { child, ended: once(child, "exit") };
@@ -624,14 +624,15 @@ test("workspace-activity & workspace-up-jobs-reader E2E: real ReadIndexBuilder b
 
     // 2. Seed active session, waiting turn, and running jobs; reset meta tables to incomplete.
     const seed = new DatabaseSync(join(dir, "stillfail.db"), { timeout: 5000 });
+    const nowMs = Date.now();
     try {
-      seed.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,running,created_at,last_active_at) VALUES('act-1','chat','thread','claude','local','/w','tok-act','team',0,1,100)").run();
+      // (active a moment ago: one quiet for days is archived as the station starts)
+      seed.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,running,created_at,last_active_at) VALUES('act-1','chat','thread','claude','local','/w','tok-act','team',0,1,?)").run(nowMs);
       seed.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(101,'chat','CHAT','101.0','act',1,'act-1')").run();
       seed.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(101,'act-1','chat',1)").run();
       seed.prepare("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(101,1,'101.1','message','person','u','pending',1)").run();
       seed.prepare("INSERT INTO deliveries(thread,n,session) VALUES(101,1,'act-1')").run();
-      seed.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,running,created_at,last_active_at) VALUES('wait-1','chat','thread','claude','local','/w','tok-wait','team',0,1,90)").run();
-      const nowMs = Date.now();
+      seed.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,running,created_at,last_active_at) VALUES('wait-1','chat','thread','claude','local','/w','tok-wait','team',0,1,?)").run(nowMs);
       seed.prepare("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds) VALUES('t-wait','wait-1','user',?,?,'completed','waiting',600)").run(nowMs - 1000, nowMs);
       seed.prepare("INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,pgid,exit_code,started_at,ended_at,restarts,log,watch) VALUES('job-mine','act-1','job','true','/',NULL,'jt-1','running',NULL,NULL,1,NULL,0,'/dev/null',0)").run();
       seed.exec("DELETE FROM workspace_activity; UPDATE workspace_activity_meta SET cursor=NULL, complete=0 WHERE id=1");
@@ -670,22 +671,39 @@ test("workspace-activity & workspace-up-jobs-reader E2E: real ReadIndexBuilder b
     assert.deepEqual(await proc.ended, [0, null]);
     proc = null;
 
-    // 4. Closing an unfinished ReadIndexBuilder under an active write lock settles and exits cleanly with 0.
-    const reset = new DatabaseSync(join(dir, "stillfail.db"), { timeout: 5000 });
-    try {
-      reset.exec("DELETE FROM workspace_activity; UPDATE workspace_activity_meta SET cursor=NULL, complete=0 WHERE id=1");
-    } finally { reset.close(); }
-    locker = new DatabaseSync(join(dir, "stillfail.db"), { timeout: 5000 });
-    locker.exec("BEGIN IMMEDIATE");
-    proc = spawnHost();
-    await delay(250);
-    proc.child.kill("SIGTERM");
-    const status = await Promise.race([proc.ended, delay(8000).then(() => { throw new Error("station hung on SIGTERM under write lock"); })]);
-    assert.deepEqual(status, [0, null]);
-    proc = null;
-    locker.exec("ROLLBACK");
-    locker.close();
-    locker = null;
+    // 4. Closing an unfinished ReadIndexBuilder under an active write lock settles and exits cleanly with 0,
+    //    even when startup has both a dead running job and non-empty seen-devices.json attempting SQLite writes: with
+    //    nothing left of the last stop (stop_lookback.pion), as mostly, then with an agent gone before it.
+    const write = (sql) => {
+      const store = new DatabaseSync(join(dir, "stillfail.db"), { timeout: 5000 });
+      try { store.exec(sql); } finally { store.close(); }
+    };
+    write("DELETE FROM workspace_activity; UPDATE workspace_activity_meta SET cursor=NULL, complete=0 WHERE id=1");
+    await mkdir(join(dir, "mesh"), { recursive: true });
+    await writeFile(join(dir, "mesh/seen-devices.json"), JSON.stringify([
+      { workspace: "team", sub: "acct-lin", email: "lin@example.com", device: "d1", last_seen: Math.floor(Date.now() / 1000) },
+    ]));
+    // (told so as soon as it takes signals, and as it serves: its sessions actor is ready by then, and still starting)
+    const starts = () => until(() => access(join(dir, "run/status.sock")));
+    const serves = () => until(async () => JSON.parse(await readFile(join(dir, "run/mcp.json"), "utf8")).port);
+    const stopsWhileHeld = async (left) => {
+      locker = new DatabaseSync(join(dir, "stillfail.db"), { timeout: 5000 });
+      locker.exec("BEGIN IMMEDIATE");
+      for (const [when, begun] of [["as it starts", starts], ["as it serves", serves]]) {
+        proc = spawnHost();
+        await begun();
+        proc.child.kill("SIGTERM");
+        const hung = delay(8000, null, { ref: false }).then(() => { throw new Error(`station hung on SIGTERM under write lock, ${when}, ${left}`); });
+        assert.deepEqual(await Promise.race([proc.ended, hung]), [0, null], `${when}, ${left}`);
+        proc = null;
+      }
+      locker.exec("ROLLBACK");
+      locker.close();
+      locker = null;
+    };
+    await stopsWhileHeld("with nothing left of the last stop");
+    write("INSERT INTO agents_gone(session,turn,run,exit,mono,said,lettered) VALUES('act-1','t-gone',NULL,'',0,0,0)");
+    await stopsWhileHeld("with an agent gone before the last stop");
   } finally {
     if (locker) { try { locker.exec("ROLLBACK"); } catch {} locker.close(); }
     if (proc && proc.child.exitCode === null && proc.child.signalCode === null) {

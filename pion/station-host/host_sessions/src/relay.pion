@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_connects"
+import "host_mesh"
 import "sql_db"
 import "station_common"
 import "station_ops"
@@ -16,7 +17,8 @@ pub struct RelayClaimReq {
   key : String
   token : String
   surface : String
-  scoped_surface : String
+  ws_scope : String
+  home : String
   channel : String
   thread_ts : String
   connect : String
@@ -37,17 +39,44 @@ pub struct RelayWrite {
   by : String
   opening : String
   opening_code : String
-  from_thread : Int64
-  from_posted : Bool
-  from_ts : String
-  from_text : String
-  from_code : String
   notify : String
   to : String
   place : String
   link : String
   claim_key : String
   claim_token : String
+  open_thread_id : String
+  message_position : String
+}
+
+// Synchronous target-thread commit on the sessions actor (`Request::RelayCommitTarget`),
+// run strictly BEFORE posting any back-link to the origin thread.
+// `gate` coordinates timeout handoff: [0]=pending, [1]=caller_timed_out, [2]=actor_committing.
+pub struct RelayCommitTargetReq {
+  write : RelayWrite
+  // Its answer kept with it, where it came under a key the store keeps.
+  receipt : Option[host_mesh::WriteReceipt]
+  gate : Mutex[Array[Int]]
+  reply : Channel[Result[Int64,String]]
+}
+
+// Persist the real platform `ts` of the origin back-link after it was posted (`Request::RelayOriginPosted`).
+pub struct RelayOriginPostedReq {
+  from_thread : Int64
+  from_ts : String
+  from_text : String
+  from_code : String
+  open_thread_id : String
+  message_position : String
+  reply : Channel[Result[Unit,String]]
+}
+
+enum RelayPostFail {
+  RelayRefused(Refusal)
+  RelayOutcomeUnknown(String)
+  RelayRouteFailed(String,String,String,String)
+  RelayLocalCommitFailed(RelayWrite,String)
+  RelayLocalCommitUnconfirmed(RelayWrite,String)
 }
 
 // What the relay reads of the store for the chat: its thread, its agent and that session's run and workspace.
@@ -79,17 +108,23 @@ fn relay_chat(db : sql_db::Db, home : String, id : String) -> Result[RelayChat,R
   Ok(RelayChat::{thread:thread,session:text_column(member,"session"),ws:text_column(member,"ws"),runtime:text_column(member,"runtime"),profile:text_column(member,"profile"),model:text_column(member,"model"),connect:text_column(member,"connect"),here:text_column(member,"here")})
 }
 
-// The connects of the chat's workspace that are on and can start a conversation (`connectsFor`).
-fn relay_connects(cfg : base_codec::Json, home : String, ws : String, groups : host_connects::GroupBridge) -> Array[RelayVia] {
-  let out : Array[RelayVia] = []
-  for c in connects_of(cfg) {
-    if prop(c,"enabled") is Bool(false) { continue }
-    let at = host_connects::connect_workspace(c)
-    if home != "" && (if at == "" { home } else { at }) != ws { continue }
-    let kind = match field(c,"kind") { "" | "slack" => if field(prop(c,"slack"),"botToken") != "" { "slack" } else { "" }; "feishu" => if field(prop(c,"feishu"),"appId") == "" { "" } else if field(prop(c,"feishu"),"domain") == "lark" { "lark" } else { "feishu" }; "group" => if groups.has_worker(field(c,"id")) { "group" } else { "" }; _ => "" }
-    if kind != "" { out.push(RelayVia::{id:field(c,"id"),kind:kind,entry:c}) }
-  }
-  out
+// The connects of the chat's workspace that are on and can start a conversation (`connectsFor`),
+// merging `remote-connects.json` (remote/Hub wins, strict workspace match) with local `config.json`.
+fn relay_connects(
+  w : World,
+  cfg : base_codec::Json,
+  data : String,
+  home : String,
+  ws : String,
+  groups : host_connects::GroupBridge,
+  stop : host_runtime::CancelToken,
+  plane : Option[host_mesh::PlaneInbox],
+  filter_id~ : String = "",
+  filter_kind~ : String = "",
+) -> Array[RelayVia] {
+  let kept = remote_connects_kept(data)
+  let here = field(remote_connects_here(data), "station")
+  relay_connects_with(cfg, kept, data, here, home, ws, groups, stop, relay_rpc_from_plane(plane), w=Some(w), plane=plane, filter_id~, filter_kind~)
 }
 
 // The bot a chat goes on through unless another is picked (`preferredOf`).
@@ -104,11 +139,35 @@ fn relay_preferred(chat : RelayChat, vias : Array[RelayVia]) -> String {
 
 // A connect as the relay's picker shows it (`RelayConnect` but its places).
 fn relay_shown(v : RelayVia, preferred : String) -> Array[(String,base_codec::Json)] {
-  let own = v.own()
   let or_null = fn(s : String) -> base_codec::Json { if s == "" { base_codec::json_null() } else { base_codec::json_str(s) } }
+  if v.route.is_remote() {
+    let desc = v.entry
+    let ident = prop(desc, "identity")
+    let name = if field(ident, "botName") != "" { field(ident, "botName") } else if field(desc, "botName") != "" { field(desc, "botName") } else { v.id }
+    let bot_image = if field(ident, "botImage") != "" { field(ident, "botImage") } else { field(desc, "botImage") }
+    let team_name = field(ident, "team")
+    let team_id = relay_described_team(desc)
+    return [
+      ("id", base_codec::json_str(v.id)),
+      ("kind", base_codec::json_str(v.kind)),
+      ("name", base_codec::json_str(name)),
+      ("team", or_null(team_name)),
+      ("botImage", or_null(bot_image)),
+      ("teamId", or_null(team_id)),
+      ("preferred", base_codec::json_bool(v.id == preferred)),
+    ]
+  }
+  let own = v.own()
   let (team,team_id) = match v.kind { "slack" => (at_path(own,["team","name"]),field(prop(own,"team"),"id")); "group" => (base_codec::json_null(),field(own,"server")); _ => (at_path(own,["tenant","name"]),field(prop(own,"tenant"),"key")) }
   let name = if field(own,"botName") != "" { field(own,"botName") } else { v.id }
   [("id",base_codec::json_str(v.id)),("kind",base_codec::json_str(v.kind)),("name",base_codec::json_str(name)),("team",match team { Str(s) if s != "" => team; _ => base_codec::json_null() }),("botImage",or_null(field(own,"botImage"))),("teamId",or_null(team_id)),("preferred",base_codec::json_bool(v.id == preferred))]
+}
+
+fn relay_read_cancel(job : MemberConnects) -> host_runtime::CancelToken {
+  match job.cancel {
+    Some(c) => host_runtime::CancelToken::any(job.stop, c)
+    None => job.stop
+  }
 }
 
 // GET /threads/:id/relay: each connect's places, those relayed to before first (the latest first), then by name.
@@ -121,24 +180,31 @@ fn relay_places(w : World, job : MemberConnects, asker : Asker, id : String) -> 
     m
   }
   let c = match chat { Ok(c) => c; Err(e) => { db.close(); return Err(e) } }
-  let vias = relay_connects(base_codec::json_obj(read_config_obj(w,job.data)),asker.home,c.ws,job.groups)
+  let cfg = base_codec::json_obj(read_config_obj(w,job.data))
+  let read_cancel = relay_read_cancel(job)
+  let vias = relay_connects(w,cfg,job.data,asker.home,c.ws,job.groups,read_cancel,job.plane)
   let preferred = relay_preferred(c,vias)
+  let here = field(remote_connects_here(job.data),"station")
+  let open_fetched : Array[Option[Result[Array[base_codec::Json],String]]] = []
+  let fetched = relay_places_collect_async(w,job.groups,vias,c.ws,here,job.stop,job.plane,timeout_ms=RELAY_READ_TIMEOUT_MS,cancel=job.cancel,open_out=Some(open_fetched),read_pool=Some(job.relay_read_pool))
   let out : Array[base_codec::Json] = []
-  for v in vias {
+  for i in 0..<vias.length() {
+    let v = vias[i]
     let shown = relay_shown(v,preferred)
-    match relay_places_of(w,job.groups,v,stop=Some(job.stop)) {
+    match fetched[i] {
       Ok(places) => {
         let used = used_of(v.id)
         let marked : Array[base_codec::Json] = []
         for p in places { marked.push(match used.get(field(p,"id")) { Some(at) => with_key(p,"used",base_codec::json_num(at)); None => p }) }
         shown.push(("places",base_codec::json_arr(sort_places(marked))))
-        if v.kind == "slack" && slack_token_has_scope(field(v.own(),"botToken"),"channels:join") {
-          match relay_open_places(w,v,stop=Some(job.stop)) {
-            Ok(open_places) => {
+        if i < open_fetched.length() {
+          match open_fetched[i] {
+            Some(Ok(open_places)) => {
               shown.push(("joins",base_codec::json_bool(true)))
               shown.push(("open",base_codec::json_arr(open_places)))
             }
-            Err(e) => io_eprintln(w,"relay: open channels for " + v.id + " were not read: " + e)
+            Some(Err(e)) => io_eprintln(w,"relay: open channels for " + v.id + " were not read: " + e)
+            None => ()
           }
         }
       }
@@ -169,43 +235,104 @@ fn sort_places(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
   out
 }
 
+fn relay_url_host(u : String) -> String {
+  let rest = if u.starts_with("https://") { u.slice(8,u.length()) } else if u.starts_with("http://") { u.slice(7,u.length()) } else { return "" }
+  station_common::ascii_lower(rest.split("/")[0].split("?")[0])
+}
+
 // Where a target is (`targetOf`): the connect that takes it, the thread of a message's link ("" none: a new
-// conversation), the channel, the place.
-fn relay_target(w : World, job : MemberConnects, vias : Array[RelayVia], input : base_codec::Json) -> Result[(RelayVia,String,String,base_codec::Json),String] {
+// conversation), the channel, the place. Only queries the selected connect's places.
+fn relay_target_with(
+  w : World,
+  groups : host_connects::GroupBridge,
+  vias : Array[RelayVia],
+  ws : String,
+  here : String,
+  stop : host_runtime::CancelToken,
+  rpc : RelayRpc,
+  input : base_codec::Json,
+  cancel~ : Option[host_runtime::CancelToken] = None,
+) -> Result[(RelayVia,String,String,base_codec::Json),String] {
   let link = jtext(prop(input,"link")).trim()
   let named = jtext(prop(input,"connect")).trim()
   let mut via : Option[RelayVia] = None
   let mut existing = ""
   let mut channel = jtext(prop(input,"channel")).trim()
   if link != "" {
-    let order : Array[RelayVia] = []
-    for v in vias { if v.id == named { order.push(v) } }
-    for v in vias { if v.id != named { order.push(v) } }
-    for v in order {
-      match relay_thread_of(w,v,link,stop=Some(job.stop)) { Some((ch,ts)) => { via = Some(v); channel = ch; existing = ts; break }; None => () }
+    let link_host = relay_url_host(link)
+    if named != "" {
+      for v in vias {
+        if v.id == named && v.route.is_remote() {
+          // If the picker defaulted `connect` to a remote Slack connect from a different workspace host,
+          // let local Slack connects try matching `link` before rejecting.
+          let rhost = if v.kind == "slack" { relay_url_host(field(prop(v.entry,"identity"),"url")) } else { "" }
+          if v.kind != "slack" || link_host == "" || rhost == "" || link_host == rhost {
+            return Err("relaying to an existing thread by link is not yet supported for remote or Hub connects")
+          }
+        }
+      }
     }
-    if via is None { return Err("not a link to a message of a Slack workspace this station's connects are in") }
+    let order : Array[RelayVia] = []
+    for v in vias { if !v.route.is_remote() && v.id == named { order.push(v) } }
+    for v in vias { if !v.route.is_remote() && v.id != named { order.push(v) } }
+    for v in order {
+      match relay_thread_of(w,v,link,stop=Some(stop)) { Some((ch,ts)) => { via = Some(v); channel = ch; existing = ts; break }; None => () }
+    }
+    if via is None {
+      let mut has_remote_slack = false
+      for v in vias {
+        if v.route.is_remote() && v.kind == "slack" {
+          has_remote_slack = true
+          let rhost = relay_url_host(field(prop(v.entry,"identity"),"url"))
+          if link_host != "" && rhost != "" && rhost == link_host {
+            return Err("relaying to an existing thread by link is not yet supported for remote or Hub connects")
+          }
+        }
+      }
+      if has_remote_slack && order.length() == 0 {
+        return Err("relaying to an existing thread by link is not yet supported for remote or Hub connects")
+      }
+      return Err("not a link to a message of a Slack workspace this station's connects are in")
+    }
   } else {
     for v in vias { if v.id == named { via = Some(v) } }
   }
   let v = match via { Some(x) => x; None => return Err("connect " + named + " cannot take this chat") }
+  if v.remote_error != "" { return Err(v.remote_error) }
+  if v.route.is_remote() && prop(input,"join") is Bool(true) {
+    return Err("joining a public channel on relay is not yet supported for remote or Hub connects")
+  }
   let mut place = base_codec::json_null()
-  for p in relay_places_of(w,job.groups,v,stop=Some(job.stop))? { if field(p,"id") == channel { place = p } }
+  for p in relay_fetch_places_one(w,groups,v,ws,here,stop,rpc)? { if field(p,"id") == channel { place = p } }
   // (a public channel it is not in, where it was asked to join it: joined now, as it relays there)
-  if place is Null && link == "" && prop(input,"join") is Bool(true) && v.kind == "slack" {
-    for p in relay_open_places(w,v,stop=Some(job.stop))? { if field(p,"id") == channel { place = p } }
-    if !(place is Null) { relay_join(w,v,channel,stop=Some(job.stop))? }
+  let target_cancelled = fn() -> Bool {
+    host_runtime::cancelled(stop) || match cancel { Some(c) => host_runtime::cancelled(c); None => false }
+  }
+  if place is Null && link == "" && prop(input,"join") is Bool(true) && v.kind == "slack" && !v.route.is_remote() {
+    if target_cancelled() { return Err("request cancelled") }
+    for p in relay_open_places(w,v,stop=Some(stop),cancel=cancel)? { if field(p,"id") == channel { place = p } }
+    if !(place is Null) {
+      if target_cancelled() { return Err("request cancelled") }
+      relay_join(w,v,channel,stop=Some(stop))?
+    }
   }
   if place is Null { return Err("the bot is not in " + channel) }
   Ok((v,existing,channel,place))
 }
 
-fn relay_vias(w : World, job : MemberConnects, asker : Asker, id : String) -> Result[(RelayChat,Array[RelayVia]),Refusal] {
+fn relay_target(w : World, job : MemberConnects, vias : Array[RelayVia], ws : String, input : base_codec::Json) -> Result[(RelayVia,String,String,base_codec::Json),String] {
+  let here = field(remote_connects_here(job.data),"station")
+  relay_target_with(w,job.groups,vias,ws,here,job.stop,relay_rpc_from_plane(job.plane),input,cancel=job.cancel)
+}
+
+fn relay_vias(w : World, job : MemberConnects, asker : Asker, id : String, filter_id~ : String = "", filter_kind~ : String = "") -> Result[(RelayChat,Array[RelayVia]),Refusal] {
   let db = relay_store(job.data)?
   let chat = relay_chat(db,asker.home,id)
   db.close()
   let c = chat?
-  Ok((c,relay_connects(base_codec::json_obj(read_config_obj(w,job.data)),asker.home,c.ws,job.groups)))
+  let cfg = base_codec::json_obj(read_config_obj(w,job.data))
+  let read_cancel = relay_read_cancel(job)
+  Ok((c,relay_connects(w,cfg,job.data,asker.home,c.ws,job.groups,read_cancel,job.plane,filter_id~,filter_kind~)))
 }
 
 fn pick_refused(asker : Asker, input : base_codec::Json) -> Option[Refusal] {
@@ -217,9 +344,20 @@ fn relay_people(w : World, job : MemberConnects, asker : Asker, id : String, que
   let q = fn(k : String) -> base_codec::Json { base_codec::json_str(match query_param("/?" + query,k) { Some(v) => v.trim(); None => "" }) }
   let input = base_codec::json_obj([("connect",q("connect")),("channel",q("channel")),("link",q("link"))])
   match pick_refused(asker,input) { Some(r) => return Err(r); None => () }
-  let (_,vias) = relay_vias(w,job,asker,id)?
-  let (v,_,channel,_) = match relay_target(w,job,vias,input) { Ok(t) => t; Err(e) => return Err(refusal(400,e)) }
-  let people = match relay_people_of(w,job.groups,v,channel,stop=Some(job.stop)) { Ok(p) => p; Err(e) => return Err(refusal(400,e)) }
+  let link_in = jtext(prop(input,"link")).trim()
+  let named_in = jtext(prop(input,"connect")).trim()
+  let (chat,vias) = if link_in != "" {
+    relay_vias(w,job,asker,id,filter_kind="slack")?
+  } else {
+    relay_vias(w,job,asker,id,filter_id=named_in)?
+  }
+  let (v,_,channel,_) = match relay_target(w,job,vias,chat.ws,input) { Ok(t) => t; Err(e) => return Err(refusal(400,e)) }
+  let here = field(remote_connects_here(job.data),"station")
+  let people = if v.route.is_remote() {
+    match relay_remote_people_of(v,chat.ws,here,channel,job.stop,relay_rpc_from_plane(job.plane)) { Ok(p) => p; Err(e) => return Err(refusal(400,e)) }
+  } else {
+    match relay_people_of(w,job.groups,v,channel,stop=Some(job.stop)) { Ok(p) => p; Err(e) => return Err(refusal(400,e)) }
+  }
   Ok(route_answer(base_codec::json_obj([("people",base_codec::json_arr(people))]),"",false))
 }
 
@@ -261,15 +399,19 @@ fn relay_mentioned(note : String, people : Array[base_codec::Json], mention : (S
   sb.to_string()
 }
 
-// The thread's surface as the connect's messages find it there (connects_live.pion): Slack's by its team, Feishu's by
-// its tenant, a group connect's by its id.
+// The thread's surface as the connect's messages find it there (`connect_base_surface`):
+// Slack's by its team, Feishu's by its tenant, a group connect's by its id/team.
 fn relay_surface(v : RelayVia) -> String {
-  let own = v.own()
-  match v.kind {
-    "slack" => "slack:" + field(prop(own,"team"),"id")
-    "group" => "group:" + v.id
-    _ => if field(prop(own,"tenant"),"key") != "" { "feishu:" + field(prop(own,"tenant"),"key") } else { "feishu" }
+  if v.route.is_remote() {
+    return connect_base_surface(v.kind, relay_described_team(v.entry))
   }
+  let own = v.own()
+  let team = match v.kind {
+    "slack" => field(prop(own,"team"),"id")
+    "group" => v.id
+    _ => field(prop(own,"tenant"),"key")
+  }
+  connect_base_surface(v.kind, team)
 }
 
 fn relay_claim_key(ws_scope : String, surface : String, channel : String, thread_ts : String, connect : String) -> String {
@@ -281,40 +423,71 @@ fn is_local_origin_surface(surface : String) -> Bool {
   surface == "chat" || surface == "ember"
 }
 
-// Atomically check existing membership (matching both bare and workspace-suffixed surfaces) and reserve an in-flight
-// slot on the sessions actor before posting externally, preventing concurrent duplicate relays.
-// A claim whose caller already timed out (`cancelled.load() != 0`) aborts immediately without occupying `claims`.
+// Atomically check handoff state + existing membership (matching both bare and workspace-suffixed surfaces)
+// and reserve both the session-level handoff guard and (when `key != ""`) the thread-level duplicate slot
+// on the sessions actor before posting externally.
+// A claim whose caller already timed out (`cancelled.load() != 0`) aborts immediately without occupying maps.
 fn claim_relay_slot(
   db : sql_db::Db,
+  owner : TurnOwner,
   claims : Map[String,(String,String)],
   key : String,
   token : String,
   cancelled : AtomicInt,
   surface : String,
-  scoped_surface : String,
+  ws_scope : String,
+  home : String,
   channel : String,
   thread_ts : String,
   connect : String,
   session : String,
 ) -> Result[Unit,String] {
   if cancelled.load() != 0 { return Err("relay claim timed out") }
-  match claims.get(key) {
-    Some((other,_)) if other == session => return Err("this chat's agent is in that thread already")
-    Some(_) => return Err("another chat's agent is in that thread: it cannot be relayed there")
-    None => ()
+  if owner.failover.handoff_in_flight.contains(session) {
+    return Err("this chat is currently moving to another station")
   }
-  let members = match db.all(
-    "SELECT m.session FROM threads t JOIN thread_sessions m ON m.thread = t.id WHERE (t.surface = ?1 OR t.surface = ?2) AND t.channel = ?3 AND t.thread_ts = ?4 AND m.connect = ?5 AND m.left_at IS NULL",
-    [base_codec::json_str(surface),base_codec::json_str(scoped_surface),base_codec::json_str(channel),base_codec::json_str(thread_ts),base_codec::json_str(connect)],
-  ) { Ok(rows) => rows; Err(e) => return Err(e.message) }
-  for m in members { if text_column(m,"session") == session { return Err("this chat's agent is in that thread already") } }
-  if members.length() > 0 { return Err("another chat's agent is in that thread: it cannot be relayed there") }
-  claims.set(key,(session,token))
+  match db.first("SELECT 1 FROM handed_over WHERE session = ?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(_)) => return Err("this chat has already moved to another station")
+    Ok(None) => ()
+    Err(e) => return Err(e.message)
+  }
+  match db.first("SELECT COALESCE(ws, '') AS ws FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(row)) => if handoff_ws_is_inactive(text_column(row, "ws")) {
+      return Err("this chat has already moved to another station")
+    }
+    Ok(None) => ()
+    Err(e) => return Err(e.message)
+  }
+  if key != "" {
+    match claims.get(key) {
+      Some((other,_)) if other == session => return Err("this chat's agent is in that thread already")
+      Some(_) => return Err("another chat's agent is in that thread: it cannot be relayed there")
+      None => ()
+    }
+    let (found,_) = match find_workspace_thread_in_tx(db,surface,channel,thread_ts,ws_scope,home,connect) {
+      Ok(v) => v
+      Err(e) => return Err(e.message)
+    }
+    match found {
+      Some((tid,_)) => {
+        let members = match db.all(
+          "SELECT session FROM thread_sessions WHERE thread = ?1 AND connect = ?2 AND left_at IS NULL",
+          [sql_db::int64_to_json(tid),base_codec::json_str(connect)],
+        ) { Ok(rows) => rows; Err(e) => return Err(e.message) }
+        for m in members { if text_column(m,"session") == session { return Err("this chat's agent is in that thread already") } }
+        if members.length() > 0 { return Err("another chat's agent is in that thread: it cannot be relayed there") }
+      }
+      None => ()
+    }
+    claims.set(key,(session,token))
+  }
+  relay_session_claim_add(owner, session, token)
   Ok(())
 }
 
-// Release a relay slot only if its owner token matches (no-op if already released or rejected, zero residual state).
-fn release_relay_slot(claims : Map[String,(String,String)], key : String, token : String) -> Unit {
+// Release a relay slot (both session-level handoff guard and optional thread-level slot) only if its owner token matches.
+fn release_relay_slot(owner : TurnOwner, claims : Map[String,(String,String)], session : String, key : String, token : String) -> Unit {
+  relay_session_claim_remove(owner, session, token)
   if key == "" { return }
   match claims.get(key) {
     Some((_,t)) if t == token => { let _ = claims.remove(key) }
@@ -322,40 +495,43 @@ fn release_relay_slot(claims : Map[String,(String,String)], key : String, token 
   }
 }
 
-// POST /threads/:id/relay: the chat relayed by the asker, with their note; what is kept is the actor's.
-fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input : base_codec::Json) -> Result[RelayWrite,Refusal] {
-  match pick_refused(asker,input) { Some(r) => return Err(r); None => () }
-  let (chat,vias) = relay_vias(w,job,asker,id)?
-  let fail = fn(e : String) -> Refusal { refusal(400,e) }
-  let (v,existing,channel,place) = match relay_target(w,job,vias,input) { Ok(t) => t; Err(e) => return Err(fail(e)) }
+// POST /threads/:id/relay: the chat relayed by the asker, with their note.
+// Commits the target thread synchronously on the sessions actor BEFORE posting any back-link to the origin thread.
+fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input : base_codec::Json) -> Result[base_codec::Json,RelayPostFail] {
+  match pick_refused(asker,input) { Some(r) => return Err(RelayPostFail::RelayRefused(r)); None => () }
+  let link_in = jtext(prop(input,"link")).trim()
+  let named_in = jtext(prop(input,"connect")).trim()
+  let (chat,vias) = match (if link_in != "" { relay_vias(w,job,asker,id,filter_kind="slack") } else { relay_vias(w,job,asker,id,filter_id=named_in) }) {
+    Ok(v) => v
+    Err(r) => return Err(RelayPostFail::RelayRefused(r))
+  }
+  let fail = fn(e : String) -> RelayPostFail { RelayPostFail::RelayRefused(refusal(400,e)) }
+  let (v,existing,channel,place) = match relay_target(w,job,vias,chat.ws,input) { Ok(t) => t; Err(e) => return Err(fail(e)) }
   let surface = relay_surface(v)
-  let mut claim_key = ""
-  let mut claim_token = ""
-  if existing != "" {
-    // Atomically check DB (including workspace-suffixed surface) and reserve an in-flight slot on the sessions actor.
-    let ws_scope = if chat.ws != "" { chat.ws } else { v.id }
-    let scoped_surf = surface + "@" + ws_scope
-    claim_key = relay_claim_key(ws_scope,surface,channel,existing,v.id)
-    claim_token = host_upkeep::random_hex(8)
-    let cancelled = AtomicInt::new(0)
-    let ch : Channel[Result[Unit,String]] = Channel::new(1)
-    let req = RelayClaimReq::{key:claim_key,token:claim_token,surface:surface,scoped_surface:scoped_surf,channel:channel,thread_ts:existing,connect:v.id,session:chat.session,cancelled:cancelled,reply:ch}
-    if !job.box.send(Request::RelayClaim(req)) { return Err(refusal(503,"the station is stopping")) }
-    wake()
-    match ch.recv_timeout(15000L) {
-      Ok(Some(Ok(_))) => ()
-      Ok(Some(Err(e))) => return Err(fail(e))
-      _ => {
-        cancelled.store(1)
-        if job.box.send(Request::RelayRelease(claim_key,claim_token)) { wake() }
-        return Err(refusal(503,"the station is stopping"))
-      }
+  // Always claim the session on the sessions actor (and the target thread slot when relaying to an existing thread)
+  // before posting externally, enforcing mutual exclusion with cross-station native-chat handoff.
+  let ws_scope = if chat.ws != "" { chat.ws } else { v.id }
+  let claim_key = if existing != "" { relay_claim_key(ws_scope,surface,channel,existing,v.id) } else { "" }
+  let claim_token = host_upkeep::random_hex(8)
+  let cancelled = AtomicInt::new(0)
+  let claim_ch : Channel[Result[Unit,String]] = Channel::new(1)
+  let claim_req = RelayClaimReq::{key:claim_key,token:claim_token,surface:surface,ws_scope:ws_scope,home:asker.home,channel:channel,thread_ts:existing,connect:v.id,session:chat.session,cancelled:cancelled,reply:claim_ch}
+  if !job.box.send(Request::RelayClaim(claim_req)) { return Err(RelayPostFail::RelayRefused(refusal(503,"the station is stopping"))) }
+  wake()
+  match claim_ch.recv_timeout(15000L) {
+    Ok(Some(Ok(_))) => ()
+    Ok(Some(Err(e))) => return Err(fail(e))
+    _ => {
+      cancelled.store(1)
+      if job.box.send(Request::RelayRelease(chat.session,claim_key,claim_token)) { wake() }
+      return Err(RelayPostFail::RelayRefused(refusal(503,"the station is stopping")))
     }
   }
   let release_claim = fn() -> Unit {
-    if claim_key != "" { if job.box.send(Request::RelayRelease(claim_key,claim_token)) { wake() } }
+    if job.box.send(Request::RelayRelease(chat.session,claim_key,claim_token)) { wake() }
   }
-  let lang = station_ops::lang_of(Some(field(base_codec::json_obj(read_config_obj(w,job.data)),"language")))
+  let cfg_json = base_codec::json_obj(read_config_obj(w,job.data))
+  let lang = station_ops::lang_of(Some(field(cfg_json,"language")))
   let by = if asker.viewer.name.trim() != "" { asker.viewer.name.trim() } else { asker.viewer.email }
   // (its title, or the station's word for a chat with none; in a link, its label without brackets)
   let title_text = text_column(chat.thread,"title")
@@ -364,49 +540,215 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
   let page = peer_chat_link(read_cloud_doc(w,job.data),chat.ws,chat.session)
   let from = if page == "" { titled } else { station_ops::notice_code("station.relay.linked",args=[("label",match titled { Str(s) => base_codec::json_str(s.replace("[","").replace("]","")); code => code }),("link",base_codec::json_str(page))]) }
   let note = first_chars(jtext(prop(input,"note")),2000).trim()
-  let people = if note.contains("@") { match relay_people_of(w,job.groups,v,channel,stop=Some(job.stop)) { Ok(p) => p; Err(_) => [] } } else { [] }
+  let here_station = field(remote_connects_here(job.data),"station")
+  let rpc = relay_rpc_from_plane(job.plane)
+  let people = if note.contains("@") {
+    if v.route.is_remote() {
+      match relay_remote_people_of(v,chat.ws,here_station,channel,job.stop,rpc) { Ok(p) => p; Err(_) => [] }
+    } else {
+      match relay_people_of(w,job.groups,v,channel,stop=Some(job.stop)) { Ok(p) => p; Err(_) => [] }
+    }
+  } else { [] }
   let said = relay_mentioned(note,people,fn(u : String) -> String { relay_mention(v,u,people) })
-  let who = match relay_user_of(w,v,asker.viewer.email,stop=Some(job.stop)) { Some(u) => relay_mention(v,u,people); None => by }
+  let who_id = if v.route.is_remote() {
+    relay_remote_user_of(v,chat.ws,here_station,asker.viewer.email,job.stop,rpc)
+  } else {
+    relay_user_of(w,v,asker.viewer.email,stop=Some(job.stop))
+  }
+  let who = match who_id { Some(u) => relay_mention(v,u,people); None => by }
   let opening_code = station_ops::notice_code("station.relay.opening",args=[("who",base_codec::json_str(who)),("chat",from)])
   let head = station_ops::notice_words(lang,opening_code)
   let opening = head + (if said == "" { "" } else { "\n\n" + said })
+  let from_thread_id = match sql_db::row_val(chat.thread,"id") { Num(n,_) => n.to_int64(); _ => 0L }
+  if job.is_cancelled() {
+    release_claim()
+    return Err(RelayPostFail::RelayRefused(refusal(503,"request cancelled")))
+  }
   let kind_of = field(place,"kind")
-  let (th_channel,th_ts,begun_ts) = if existing != "" {
-    match slack_post_in(w,v,channel,existing,opening,stop=Some(job.stop)) { Ok(ts) => (channel,existing,ts); Err(e) => { release_claim(); return Err(fail(e)) } }
+  // Pre-fetch local Slack workspace URL before posting externally (bounded 2s deadline + cancel) so
+  // zero network calls occur between receiving the target `ts` and `RelayCommitTarget`.
+  let prefetched_home : Option[String] = if !v.route.is_remote() && v.kind == "slack" {
+    let u = field(prop(v.own(),"team"),"url")
+    if u != "" {
+      Some(u)
+    } else {
+      let home_dl = clock_monotonic_us() + 2000000L
+      Some(slack_home(w,v,stop=Some(job.stop),deadline_us=home_dl,cancel=job.cancel))
+    }
   } else {
-    match relay_begin(w,job.data,job.groups,v,chat.ws,channel,kind_of,opening,title,stop=Some(job.stop)) { Ok(b) => b; Err(e) => { release_claim(); return Err(fail(e)) } }
+    None
+  }
+  if job.is_cancelled() {
+    release_claim()
+    return Err(RelayPostFail::RelayRefused(refusal(503,"request cancelled")))
+  }
+  if !write_begun(job.box,job.receipt) {
+    release_claim()
+    return Err(RelayPostFail::RelayRefused(refusal(503,"the station is busy; try again shortly")))
+  }
+  let (th_channel,th_ts,begun_ts,begun_open_thread_id,begun_message_position) = if existing != "" {
+    match slack_post_in(w,v,channel,existing,opening,stop=Some(job.stop),cancel=job.cancel) {
+      Ok(ts) => (channel,existing,ts,"","")
+      Err(e) => {
+        release_claim()
+        match decode_relay_route_failed_err(e) {
+          Some((ch,tts,ts,err)) => return Err(RelayPostFail::RelayRouteFailed(ch,tts,ts,err))
+          None => if is_relay_definite_refusal_err(e) { return Err(fail(e)) } else { return Err(RelayPostFail::RelayOutcomeUnknown(e)) }
+        }
+      }
+    }
+  } else if v.route.is_remote() {
+    let idem = if job.call.idempotency_key != "" {
+      relay_hub_idempotency_key(asker.viewer.email,asker.viewer.sub,chat.ws,from_thread_id,chat.session,v.id,channel,job.call.idempotency_key)
+    } else {
+      hub_idempotency_key("begin",chat.session)
+    }
+    let (exp_station,exp_wire) = match v.route {
+      RelayRoute::Peer(st) => (st,"")
+      RelayRoute::Hub(w_id) => (station_mesh::HUB_PEER,w_id)
+      RelayRoute::Local => ("","")
+    }
+    match remote_connect_begin_checked(job.stop,job.plane,job.data,chat.ws,v.id,channel,opening,title,session=chat.session,want_kind=v.kind,home_ws=asker.home,idempotency_key=idem,expected_station=exp_station,expected_wire_id=exp_wire) {
+      Some(Ok(out)) => match out.begun {
+        Some(b) => (b.channel,b.thread_ts,out.ts,out.open_thread_id,out.message_position)
+        None => { release_claim(); return Err(RelayPostFail::RelayOutcomeUnknown("remote connect begin returned no thread")) }
+      }
+      Some(Err(RemotePostFail::RemoteFailUnknown(e))) => { release_claim(); return Err(RelayPostFail::RelayOutcomeUnknown(e)) }
+      Some(Err(RemotePostFail::RemoteFailRoute(ch,tts,ts,e))) => { release_claim(); return Err(RelayPostFail::RelayRouteFailed(ch,tts,ts,e)) }
+      Some(Err(RemotePostFail::RemoteFailRefused(e))) => { release_claim(); return Err(fail(e)) }
+      None => { release_claim(); return Err(fail("remote connect " + v.id + " is no longer available")) }
+    }
+  } else {
+    match relay_begin(w,job.data,job.groups,v,chat.ws,channel,kind_of,opening,title,stop=Some(job.stop),cancel=job.cancel) {
+      Ok(b) => (b.channel,b.thread_ts,b.ts,b.open_thread_id,b.message_position)
+      Err(e) => {
+        release_claim()
+        match decode_relay_route_failed_err(e) {
+          Some((ch,tts,ts,err)) => return Err(RelayPostFail::RelayRouteFailed(ch,tts,ts,err))
+          None => if is_relay_definite_refusal_err(e) { return Err(fail(e)) } else { return Err(RelayPostFail::RelayOutcomeUnknown(e)) }
+        }
+      }
+    }
   }
   let kept_code = if said == "" { opening_code } else { station_ops::notice_code("station.relay.opening",args=[("who",base_codec::json_str(who)),("chat",from)],rest_at=utf16_len(head) + 2) }
   let to = th_channel + "/" + th_ts
-  let link = relay_permalink(w,v,th_channel,th_ts,stop=Some(job.stop))
+  let link = relay_permalink(w,v,th_channel,th_ts,stop=Some(job.stop),prefetched_home=prefetched_home)
   let place_name = if kind_of == "channel" { "#" + field(place,"name") } else { field(place,"name") }
   let name = if existing != "" { station_ops::notice_code("station.relay.threadIn",args=[("place",base_codec::json_str(place_name))]) } else { base_codec::json_str(place_name) }
   let place_arg = match link { Some(l) => station_ops::notice_code("station.relay.linked",args=[("label",name),("link",base_codec::json_str(l))]); None => name }
-  // (said in the chat it came from, for its people: where it went on; a platform's thread there told on it too)
   let from_code = station_ops::notice_code("station.relay.relayed",args=[("who",base_codec::json_str(by)),("place",place_arg)])
   let from_text = "↗ " + station_ops::notice_words(lang,from_code)
-  let (from_posted,from_ts) = match relay_origin(vias,chat.here) {
-    Some(o) => match relay_post_in(w,job.data,job.groups,o,chat.ws,text_column(chat.thread,"channel"),text_column(chat.thread,"thread_ts"),from_text,stop=Some(job.stop)) {
-      Ok(ts) => (true,ts)
-      Err(e) => { io_eprintln(w,"relay: not said in the chat it came from: " + e); (false,"") }
-    }
-    None => (is_local_origin_surface(text_column(chat.thread,"surface")),"")
-  }
+  let origin_surf = text_column(chat.thread,"surface")
+  let origin_ch = text_column(chat.thread,"channel")
+  let origin_tts = text_column(chat.thread,"thread_ts")
   let where_said = if existing != "" { "a Slack thread people were already talking in, in #" + field(place,"name") } else if kind_of == "channel" { "a new thread in Slack channel #" + field(place,"name") } else if kind_of == "topics" { "a new topic in Feishu topic group " + field(place,"name") } else if kind_of == "space" { "a new topic in the group space " + field(place,"name") } else { "Feishu group " + field(place,"name") + ", whose conversation is now yours" }
-  let addr = text_column(chat.thread,"channel") + "/" + text_column(chat.thread,"thread_ts")
+  let addr = origin_ch + "/" + origin_tts
   let notify = by + " relayed the chat " + addr + " to " + where_said + ": " + to + " is now one of your conversations, and replies there come to you. " +
   "The station posted its first message (who relayed it, a link to this chat" + (if said == "" { "" } else { ", and their note" }) + "). " +
   (if existing != "" { "Read what was said there before first (slack_api conversations.replies with channel " + th_channel + " and ts " + th_ts + "). " } else { "" }) +
   "Post there now with chat_post to=" + to + ": what this conversation is about, what is decided and what is open, so the people there can take part without reading it. " +
   (if said == "" { "" } else { "Their note: " + base_codec::json_stringify(base_codec::json_str(said)) + ". " }) + "Keep answering the chat it came from too."
   let shown_place = match name { Str(s) => s; code => station_ops::notice_words(lang,code) }
-  Ok(RelayWrite::{session:chat.session,connect:v.id,surface:surface,channel:th_channel,thread_ts:th_ts,begun_ts:begun_ts,by:by,opening:opening,opening_code:base_codec::json_stringify(kept_code),from_thread:match sql_db::row_val(chat.thread,"id") { Num(n,_) => n.to_int64(); _ => 0L },from_posted:from_posted,from_ts:from_ts,from_text:from_text,from_code:base_codec::json_stringify(from_code),notify:notify,to:to,place:shown_place,link:link.unwrap_or(""),claim_key:claim_key,claim_token:claim_token})
+  let rwrite = RelayWrite::{session:chat.session,connect:v.id,surface:surface,channel:th_channel,thread_ts:th_ts,begun_ts:begun_ts,by:by,opening:opening,opening_code:base_codec::json_stringify(kept_code),notify:notify,to:to,place:shown_place,link:link.unwrap_or(""),claim_key:claim_key,claim_token:claim_token,open_thread_id:begun_open_thread_id,message_position:begun_message_position}
+  // 1. Commit the target thread + session binding synchronously on the sessions actor BEFORE posting to origin.
+  let commit_gate : Mutex[Array[Int]] = Mutex::new([0])
+  let commit_ch : Channel[Result[Int64,String]] = Channel::new(1)
+  if !job.box.send(Request::RelayCommitTarget(RelayCommitTargetReq::{write:rwrite,receipt:job.receipt,gate:commit_gate,reply:commit_ch})) {
+    release_claim()
+    return Err(RelayPostFail::RelayLocalCommitFailed(rwrite,"the station is stopping"))
+  }
+  wake()
+  let tid = match relay_commit_wait_outcome(commit_ch,commit_gate,15000L) {
+    Ok(id) => id
+    Err((false,e)) => {
+      release_claim()
+      return Err(RelayPostFail::RelayLocalCommitFailed(rwrite,e))
+    }
+    Err((true,e)) => return Err(RelayPostFail::RelayLocalCommitUnconfirmed(rwrite,e))
+  }
+  // 2. Only after the target association is durably committed, post the back-link notice in the origin chat.
+  let (from_posted,from_ts,origin_post_error,origin_open_thread_id,origin_message_position) = if job.is_cancelled() {
+    (false,"","request cancelled before posting origin notice","","")
+  } else {
+    match relay_origin_with(cfg_json,remote_connects_kept(job.data),here_station,asker.home,chat.ws,chat.here,job.groups) {
+      Some(o) if o.route.is_remote() => match remote_connect_post_out(job.stop,job.plane,job.data,chat.ws,o.id,origin_ch,origin_tts,from_text,None,[],edit_ts=None,session=chat.session,want_kind=o.kind,home_ws=asker.home) {
+        Some(Ok(out)) => (true,out.ts,"",out.open_thread_id,out.message_position)
+        Some(Err(e)) => { io_eprintln(w,"relay: not said in the remote chat it came from: " + e); (false,"",e,"","") }
+        None => { let e = "origin remote connect " + o.id + " not found"; io_eprintln(w,"relay: " + e); (false,"",e,"","") }
+      }
+      Some(o) => match relay_post_in(w,job.data,job.groups,o,chat.ws,origin_ch,origin_tts,from_text,stop=Some(job.stop)) {
+        Ok(p) => (true,p.ts,"",p.open_thread_id,p.message_position)
+        Err(e) => { io_eprintln(w,"relay: not said in the chat it came from: " + e); (false,"",e,"","") }
+      }
+      None => if is_local_origin_surface(origin_surf) { (true,"","","","") } else { let e = "origin connect " + chat.here + " not found"; io_eprintln(w,"relay: " + e); (false,"",e,"","") }
+    }
+  }
+  let mut origin_record_error = ""
+  let mut origin_record_unconfirmed = false
+  // 3. Persist the origin entry (with real platform `ts`) without ever rolling back the committed target thread.
+  if from_posted && from_thread_id > 0L {
+    let orig_ch : Channel[Result[Unit,String]] = Channel::new(1)
+    let orig_req = RelayOriginPostedReq::{from_thread:from_thread_id,from_ts:from_ts,from_text:from_text,from_code:base_codec::json_stringify(from_code),open_thread_id:origin_open_thread_id,message_position:origin_message_position,reply:orig_ch}
+    if job.box.send(Request::RelayOriginPosted(orig_req)) {
+      wake()
+      match orig_ch.recv_timeout(10000L) {
+        Ok(Some(Ok(_))) => ()
+        Ok(Some(Err(e))) => { io_eprintln(w,"relay: failed to store origin notice: " + e); origin_record_error = e }
+        _ => { let e = "storing origin notice timed out"; io_eprintln(w,"relay: " + e); origin_record_error = e; origin_record_unconfirmed = true }
+      }
+    } else {
+      let e = "station stopping while storing origin notice"
+      io_eprintln(w,"relay: " + e)
+      origin_record_error = e
+    }
+  }
+  Ok(relay_post_response_json(tid,rwrite,origin_post_error,origin_record_error,origin_record_unconfirmed~))
 }
 
-// The connect the chat came from (the agent's there, `here`), where it is a platform's (none for still.fail's own chat).
-fn relay_origin(vias : Array[RelayVia], here : String) -> Option[RelayVia] {
-  for v in vias { if v.id == here { return Some(v) } }
-  None
+// Waits for the sessions actor's `RelayCommitTarget` reply and arbitrates the timeout gate:
+// returns `Err((false, e))` when the commit definitely failed or was aborted before the actor entered,
+// or `Err((true, e))` when the actor had already entered commit (`gate == 2`, unconfirmed -> 504).
+fn relay_commit_wait_outcome(
+  commit_ch : Channel[Result[Int64,String]],
+  commit_gate : Mutex[Array[Int]],
+  timeout_ms : Int64,
+) -> Result[Int64,(Bool,String)] {
+  match commit_ch.recv_timeout(timeout_ms) {
+    Ok(Some(Ok(id))) => Ok(id)
+    Ok(Some(Err(e))) => Err((false,e))
+    _ => {
+      let aborted = commit_gate.with_lock(fn(st) {
+        if st[0] == 0 { st[0] = 1; true } else { false }
+      })
+      if aborted {
+        Err((false,"local relay commit timed out"))
+      } else {
+        Err((true,"local relay commit timed out while actor was committing"))
+      }
+    }
+  }
+}
+
+fn relay_post_response_json(tid : Int64, r : RelayWrite, origin_post_error : String, origin_record_error : String, origin_record_unconfirmed~ : Bool = false) -> base_codec::Json {
+  let out_fields : Array[(String,base_codec::Json)] = [
+    ("thread",sql_db::int64_to_json(tid)),
+    ("to",base_codec::json_str(r.to)),
+    ("place",base_codec::json_str(r.place)),
+    ("link",if r.link == "" { base_codec::json_null() } else { base_codec::json_str(r.link) }),
+  ]
+  if origin_post_error != "" {
+    out_fields.push(("originNotified",base_codec::json_bool(false)))
+    out_fields.push(("originError",base_codec::json_str(origin_post_error)))
+  } else if origin_record_unconfirmed {
+    out_fields.push(("originNotified",base_codec::json_bool(true)))
+    out_fields.push(("originRecordUnconfirmed",base_codec::json_bool(true)))
+    out_fields.push(("originRecordError",base_codec::json_str(origin_record_error)))
+  } else if origin_record_error != "" {
+    out_fields.push(("originNotified",base_codec::json_bool(true)))
+    out_fields.push(("originRecorded",base_codec::json_bool(false)))
+    out_fields.push(("originRecordError",base_codec::json_str(origin_record_error)))
+  }
+  base_codec::json_obj(out_fields)
 }
 
 fn utf16_len(s : String) -> Int {
@@ -416,32 +758,100 @@ fn utf16_len(s : String) -> Int {
   n
 }
 
-// What a relay keeps, on the actor (relay.ts `relay`'s store writes): its thread `{thread, to, place, link}`.
-fn keep_relay(w : World, db : sql_db::Db, owner : TurnOwner, home : String, r : RelayWrite) -> Result[base_codec::Json,String] {
+// Actor-side gate-checked handler for `Request::RelayCommitTarget`:
+// if the caller already timed out (`gate == 1`), aborts without touching DB or waking the agent.
+fn handle_relay_commit_target_req(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  claims : Map[String,(String,String)],
+  home : String,
+  req : RelayCommitTargetReq,
+  on_enter~ : Option[() -> Unit] = None,
+) -> Result[Int64,String] {
+  let proceed = req.gate.with_lock(fn(st) {
+    if st[0] == 1 { false } else { st[0] = 2; true }
+  })
+  if !proceed {
+    release_relay_slot(owner,claims,req.write.session,req.write.claim_key,req.write.claim_token)
+    let res : Result[Int64,String] = Err("aborted after timeout")
+    let _ = req.reply.send(res)
+    return res
+  }
+  match on_enter { Some(f) => f(); None => () }
+  let res = keep_relay_target(w,db,owner,home,req.write,receipt=req.receipt)
+  release_relay_slot(owner,claims,req.write.session,req.write.claim_key,req.write.claim_token)
+  let _ = req.reply.send(res)
+  res
+}
+
+// Commits the target thread, `relayed_to`, `thread_sessions`, opening entry, relay opening registry,
+// and agent notice on the sessions actor (re-verifying inside the transaction that the session has not
+// been handed over and no other active session already owns the target thread).
+fn keep_relay_target(w : World, db : sql_db::Db, owner : TurnOwner, home : String, r : RelayWrite, receipt~ : Option[host_mesh::WriteReceipt] = None) -> Result[Int64,String] {
   let now = clock_now_ms(w)
   let ws = match db.first("SELECT COALESCE(ws, ?2) AS ws FROM sessions WHERE key = ?1",[base_codec::json_str(r.session),base_codec::json_str(home)]) { Ok(Some(row)) => text_column(row,"ws"); _ => home }
-  let kept = db.tx(fn(t : sql_db::Db) -> Result[Int64,sql_db::SqlError] {
-    let (found,surf) = find_workspace_thread_in_tx(t,r.surface,r.channel,r.thread_ts,ws,home,r.connect)?
-    let tid = match found {
-      Some((id,_)) => id
-      None => match t.first("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES(?1,?2,?3,NULL,?4,?5,?6) RETURNING id",[base_codec::json_str(surf),base_codec::json_str(r.channel),base_codec::json_str(r.thread_ts),base_codec::json_str(r.by),sql_db::int64_to_json(now),base_codec::json_str(r.session)])? {
-        Some(row) => row_id(row,"id")?
-        None => return Err(reject("could not open the relayed thread"))
-      }
+  let kept = db.tx_err(fn(t : sql_db::Db) -> Result[Int64,String] {
+    match t.first("SELECT 1 FROM handed_over WHERE session = ?1 LIMIT 1",[base_codec::json_str(r.session)]) {
+      Ok(Some(_)) => return Err("this chat has already moved to another station")
+      Ok(None) => ()
+      Err(e) => return Err(e.message)
     }
-    let _ = t.run("INSERT INTO relayed_to (connect, channel, at) VALUES (?1, ?2, ?3) ON CONFLICT (connect, channel) DO UPDATE SET at = ?3",[base_codec::json_str(r.connect),base_codec::json_str(r.channel),sql_db::int64_to_json(now)])?
-    let _ = station_store::join_thread(t,tid,r.session,r.connect,now)?
+    match t.first("SELECT COALESCE(ws, '') AS ws FROM sessions WHERE key = ?1 LIMIT 1",[base_codec::json_str(r.session)]) {
+      Ok(Some(row)) => if handoff_ws_is_inactive(text_column(row,"ws")) {
+        return Err("this chat has already moved to another station")
+      }
+      Ok(None) => ()
+      Err(e) => return Err(e.message)
+    }
+    let (found,surf) = match find_workspace_thread_in_tx(t,r.surface,r.channel,r.thread_ts,ws,home,r.connect) { Ok(v) => v; Err(e) => return Err(e.message) }
+    let tid = match found {
+      Some((id,_)) => {
+        match t.first("SELECT session FROM thread_sessions WHERE thread = ?1 AND connect = ?2 AND left_at IS NULL AND session != ?3 LIMIT 1",[sql_db::int64_to_json(id),base_codec::json_str(r.connect),base_codec::json_str(r.session)]) {
+          Ok(Some(_)) => return Err("another chat's agent is in that thread already")
+          Ok(None) => id
+          Err(e) => return Err(e.message)
+        }
+      }
+      // (relay.ts: `openThread`)
+      None => match station_store::open_thread(t,surf,r.channel,r.thread_ts,Some(r.by),now) { Ok(id) => id; Err(e) => return Err(e.message) }
+    }
+    match t.run("INSERT INTO relayed_to (connect, channel, at) VALUES (?1, ?2, ?3) ON CONFLICT (connect, channel) DO UPDATE SET at = ?3",[base_codec::json_str(r.connect),base_codec::json_str(r.channel),sql_db::int64_to_json(now)]) { Ok(_) => (); Err(e) => return Err(e.message) }
+    let links_patch = station_store::thread_links_patch_json(r.open_thread_id,r.message_position)
+    if links_patch != "" {
+      match station_store::merge_thread_links_in_tx(t,tid,links_patch) { Ok(_) => (); Err(e) => return Err(e.message) }
+    }
+    match station_store::join_thread(t,tid,r.session,r.connect,now) { Ok(_) => (); Err(e) => return Err(e.message) }
     let opening = station_store::NewMessage::{thread:tid,ts:Some(r.begun_ts),author_kind:"station",author:"station",agent_identity:None,text:Some(r.opening),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
-    let _ = station_store::insert_message_in_tx(t,opening,notice=Some(station_store::EntryNotice::{profile:None,runtime:None,change:None,notice:station_store::notice_kept(r.opening,r.opening_code)}))?
-    if r.from_thread > 0L && r.from_posted {
-      let back = station_store::NewMessage::{thread:r.from_thread,ts:if r.from_ts == "" { None } else { Some(r.from_ts) },author_kind:"station",author:"station",agent_identity:None,text:Some(r.from_text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
-      let _ = station_store::insert_message_in_tx(t,back,notice=Some(station_store::EntryNotice::{profile:None,runtime:None,change:None,notice:station_store::notice_kept(r.from_text,r.from_code)}))?
+    match station_store::insert_message_in_tx(t,opening,notice=Some(station_store::EntryNotice::{profile:None,runtime:None,change:None,notice:station_store::notice_kept(r.opening,r.opening_code)})) { Ok(_) => (); Err(e) => return Err(e.message) }
+    if let Some(k) = receipt {
+      match k.put(t,now,200,base_codec::json_stringify(relay_post_response_json(tid,r,"",""))) { Ok(_) => (); Err(e) => return Err(e.message) }
     }
     Ok(tid)
-  })
-  let tid = match kept { Ok(id) => id; Err(e) => return Err(e.message) }
+  }, fn(e : sql_db::SqlError) -> String { e.message })
+  let tid = match kept { Ok(id) => id; Err(e) => return Err(e) }
   register_relay_opening(tid,r.session,r.begun_ts,r.opening,r.opening_code)
-  match owner.notices.push(db,r.session,r.notify,now) { Ok(true) => owner.inbox_changed = true; _ => () }
+  match owner.notices.push(db,r.session,r.notify,now) {
+    Ok(true) => owner.inbox_changed = true
+    Ok(false) => ()
+    Err(e) => io_eprintln(w,"relay: failed to push agent notice for " + r.session + ": " + e.message)
+  }
   told_session(owner,r.session)
-  Ok(base_codec::json_obj([("thread",sql_db::int64_to_json(tid)),("to",base_codec::json_str(r.to)),("place",base_codec::json_str(r.place)),("link",if r.link == "" { base_codec::json_null() } else { base_codec::json_str(r.link) })]))
+  Ok(tid)
+}
+
+// Persists the origin back-link entry after the origin platform post succeeded (never rolls back the target thread).
+fn keep_relay_origin(w : World, db : sql_db::Db, req : RelayOriginPostedReq) -> Result[Unit,String] {
+  if req.from_thread <= 0L { return Ok(()) }
+  let now = clock_now_ms(w)
+  let kept = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let back = station_store::NewMessage::{thread:req.from_thread,ts:if req.from_ts == "" { None } else { Some(req.from_ts) },author_kind:"station",author:"station",agent_identity:None,text:Some(req.from_text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
+    let _ = station_store::insert_message_in_tx(t,back,notice=Some(station_store::EntryNotice::{profile:None,runtime:None,change:None,notice:station_store::notice_kept(req.from_text,req.from_code)}))?
+    let links_patch = station_store::thread_links_patch_json(req.open_thread_id,req.message_position)
+    if links_patch != "" {
+      let _ = station_store::merge_thread_links_in_tx(t,req.from_thread,links_patch)?
+    }
+    Ok(())
+  })
+  match kept { Ok(_) => Ok(()); Err(e) => Err(e.message) }
 }

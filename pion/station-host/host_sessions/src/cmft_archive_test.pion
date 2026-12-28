@@ -1,0 +1,41 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+test "CMFT isolated archive checks the local home, sender mirror and peer leader" (w : World) {
+  station_sys::set_world(w)
+  let dir = ltb_tmp_dir("cmft-archive")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  let owner = tar_owner(dir)
+  let jobs = parity_jobs(dir)
+  let cloud = parity_cloud("w1","far")
+  debug_assert(db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+    "('caller','ember','caller','claude','cc','.','t0',1,1,'w1')," +
+    "('child','ember','child','claude','cc','.','t1',1,1,'w1')," +
+    "('remote','ember','remote','claude','cc','.','t2',1,1,'w1');" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES" +
+    "(1,'chat','CHAT','1.1',1,'caller'),(2,'chat','CHAT','2.1',1,'child'),(3,'chat','CHAT','3.1',1,'remote');" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+    "(1,'caller','ember',1),(2,'child','ember',1),(3,'remote','ember',1);" +
+    "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,led) VALUES" +
+    "('','child','','caller','a',1,0),('far','remote','','caller','b',1,1),('','remote','near','caller','c',1,1);"
+  ).is_ok(), "seed")
+  debug_assert(archive_chat_tool_at(db,jobs,owner,cloud,"caller","child",1000L,isolated=true).is_err(), "not led")
+  debug_assert(archive_chat_tool_at(db,jobs,owner,cloud,"caller","remote",1000L,isolated=true).is_err(), "other station")
+  debug_assert(db.run_opened_view_child("UPDATE opened_chats SET led=1 WHERE child='child'", [], "child", true).is_ok(), "adopt")
+  debug_assert(archive_chat_tool_at(db,jobs,owner,cloud,"caller","child",1000L,isolated=true).is_ok(), "local leader")
+  let link = "https://still.fail/o/w1/far/remote"
+  debug_assert(led_archive_args(db,"other",link).is_err(), "different caller")
+  debug_assert(led_archive_args(db,"caller","https://still.fail/o/w1/else/remote").is_err(), "different station")
+  debug_assert(led_archive_args(db,"caller","https://still.fail/o/w1/far/other?history=remote").is_err(), "history is not the target")
+  let args = match led_archive_args(db,"caller",link) { Ok(a) => a; Err(e) => panic(e.message) }
+  debug_assert(prop(args,"led_only") is Bool(true), "ask peer to check")
+  debug_assert(archive_for_peer_at(db,jobs,owner,cloud,"w1",link,2000L,leader=Some(("else","caller"))).is_err(), "wrong peer")
+  debug_assert(archive_for_peer_at(db,jobs,owner,cloud,"w1",link,2000L,leader=Some(("near","other"))).is_err(), "wrong session")
+  debug_assert(archive_for_peer_at(db,jobs,owner,cloud,"w1",link,2000L,leader=Some(("near","caller"))).is_ok(), "remote leader")
+  db.close()
+  ltb_rm_dir(dir)
+}

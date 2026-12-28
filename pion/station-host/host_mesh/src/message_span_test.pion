@@ -1,0 +1,103 @@
+// The span of a posted message (traces.pion `record_message_span`, member.pion `message_trace_of`, `Plane::message_refused`).
+
+fn told_message(tr : Traces, parent : String, attrs : Array[(String, base_codec::Json)], keep : Bool) -> Unit {
+  record_trace_payload(Some(tr), base_codec::json_obj([
+    ("name", base_codec::json_str("station.message")),
+    ("parent", base_codec::json_str(parent)),
+    ("startMs", base_codec::json_int(1000)),
+    ("endMs", base_codec::json_int(9000)),
+    ("attributes", base_codec::json_obj(attrs)),
+    ("failed", base_codec::json_bool(false)),
+    ("alwaysKeep", base_codec::json_bool(keep)),
+  ]))
+}
+
+test "a posted message's span is its request's child and says only the names and times on its list" (w : World) {
+  station_sys::set_world(w)
+  let tr = Traces::new(true, tail_only=true, slow_ms=1000)
+  let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+  told_message(tr, parent, [
+    ("stillfail.path", base_codec::json_str("hub")),
+    ("stillfail.outcome", base_codec::json_str("began")),
+    ("stillfail.hold", base_codec::json_str("account")),
+    ("stillfail.hold_ms", base_codec::json_int(4000)),
+    ("stillfail.queue_ms", base_codec::json_int(12)),
+    ("stillfail.login_ms", base_codec::json_int(13)),
+    ("stillfail.renew_ms", base_codec::json_int(14)),
+    ("stillfail.init_ms", base_codec::json_int(15)),
+    ("stillfail.session_ms", base_codec::json_int(16)),
+    ("stillfail.setup_ms", base_codec::json_int(17)),
+    ("stillfail.opening", base_codec::json_str("load")),
+    ("stillfail.runtime", base_codec::json_str("claude")),
+    ("http.response.status_code", base_codec::json_int(200)),
+    ("stillfail.step", base_codec::json_str("/home/lin/secret")),
+    ("error.type", base_codec::json_str("secret words")),
+    ("stillfail.session", base_codec::json_str("chat:c-secret")),
+    ("stillfail.path", base_codec::json_str("relay")),
+  ], true)
+  debug_assert(tr.spans.length() == 1, "kept")
+  let said = base_codec::json_stringify(tr.spans[0])
+  for want in ["station.message", "4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "\"hub\"", "began", "account", "stillfail.hold_ms", "stillfail.queue_ms", "stillfail.login_ms", "stillfail.renew_ms", "stillfail.init_ms", "stillfail.session_ms", "stillfail.setup_ms", "\"load\"", "claude", "http.response.status_code"] {
+    debug_assert(said.contains(want), want + ": " + said)
+  }
+  debug_assert(!said.contains("secret") && !said.contains("relay"), "nothing else, and each once: " + said)
+
+  // Not slow or failed: one in 16 by its trace's own id, marked; the length of the whole makes none kept.
+  told_message(tr, parent, [], false)
+  debug_assert(tr.spans.length() == 1, "not one of the 16th")
+  told_message(tr, "00-4bf92f3577b34da6a3ce929d0e0e4730-00f067aa0ba902b7-01", [], false)
+  debug_assert(tr.spans.length() == 2 && base_codec::json_stringify(tr.spans[1]).contains("stillfail.sampled"), "one of the 16th")
+
+  // A sender whose app sends no reports.
+  told_message(tr, "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00", [], true)
+  told_message(tr, "", [], true)
+  debug_assert(tr.spans.length() == 2, "nothing of them")
+
+  told_message(tr, parent, [("stillfail.runtime", base_codec::json_str("lin's own"))], true)
+  debug_assert(tr.spans.length() == 3 && !base_codec::json_stringify(tr.spans[2]).contains("lin's own"), "a runtime of no kind it knows is left out")
+
+  // However the sender's app spells the header.
+  let came = MemberCame::{ at: 5L, way: "direct", parent: "" }
+  for name in ["traceparent", "Traceparent", "TRACEPARENT"] {
+    let headers = base_codec::json_stringify(base_codec::json_obj([(name, base_codec::json_str(parent))]))
+    debug_assert(message_trace_of("POST", "/threads/7/messages", headers, came) == Some((5L, "direct", parent)), name)
+  }
+}
+
+test "a message the plane refuses is kept for the part that tells traces, with the way it came" (w : World) {
+  station_sys::set_world(w)
+  let p = hub_test_plane()
+  let sampled = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+  let hear = fn(id : Int64, method : String, path : String, parent : String) -> Unit {
+    let made = hub_test_member(p, id, 1000L, method)
+    let st = HubMember::{ ..made, meta: station_mesh::HubOpenMeta::{ ..made.meta, path, headers: [("Traceparent", parent)] } }
+    p.hub.streams.set(id, st)
+    p.hub_use_body(st, "{}".to_bytes(), true, 0L, 0L)
+  }
+  // No part serves members yet.
+  hear(1L, "POST", "/admin/api/threads/7/messages", sampled)
+  hear(2L, "POST", "/admin/api/threads/7/read", sampled)
+  hear(3L, "GET", "/admin/api/threads/7/messages", sampled)
+  hear(4L, "POST", "/admin/api/threads/7/messages", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00")
+  let q = MemberQueue::new()
+  p.install_members(q, 0L)
+  let early = q.take_refused()
+  debug_assert(early.length() == 1 && early[0].why == "starting" && early[0].way == "hub" && early[0].parent == sampled, "the one message, as it started")
+  debug_assert(q.take_refused().length() == 0, "once")
+
+  // Taken: its trace is with the ask, its headers without it.
+  hear(5L, "POST", "/admin/api/threads/7/messages", sampled)
+  match q.try_take() {
+    Some(Asked(ask)) => {
+      debug_assert(!ask.headers.contains("traceparent"), "its headers go on without the sender's trace")
+      debug_assert(match ask.message_trace() { Some((_, "hub", t)) => t == sampled; _ => false }, "its trace")
+    }
+    _ => panic("expected the ask")
+  }
+
+  // As many waiting as it holds.
+  let _ = q.asked_queued.fetch_add(MEMBER_QUEUED_MOST)
+  for i in 0..<(REFUSED_MESSAGES_MOST + 3) { hear(10L + i.to_int64(), "POST", "/admin/api/threads/7/messages", sampled) }
+  let busy = q.take_refused()
+  debug_assert(busy.length() == REFUSED_MESSAGES_MOST && busy[0].why == "busy", "the first of them, no more than are kept")
+}

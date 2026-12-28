@@ -1,0 +1,124 @@
+// A model control's runtimes and models the station cannot run now: runtimes its overview's `updates` say are not
+// installed (`runtimesMissing`), and models none of whose runtimes is installed (`unrunnable`).
+
+import "base_codec"
+
+/// `runtimesMissing`: those of `rts` the station's overview says are not installed, in their order.
+pub fn runtimes_missing(overview : base_codec::Json, rts : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for r in rts {
+    if !runtime_installed(overview, Some(r)) {
+      out.push(r)
+    }
+  }
+  out
+}
+
+/// Pre-indexed set of runtimes the station's overview `updates` report as not installed (`installed: false`).
+/// Empty (`missing: None`) in the common case where every runtime is installed, giving O(1) zero-allocation checks.
+pub struct UninstalledRuntimes {
+  missing : Option[Map[String, Bool]]
+}
+
+/// Build the set of uninstalled runtimes once from `overview.updates` (first entry per runtime id wins, matching `runtime_installed`).
+pub fn uninstalled_runtimes(overview : base_codec::Json) -> UninstalledRuntimes {
+  let updates = cj_arr(overview, "updates")
+  let mut any_false = false
+  for i in 0..<updates.length() {
+    if cj_false(updates[i], "installed") {
+      any_false = true
+      break
+    }
+  }
+  if !any_false {
+    return UninstalledRuntimes::{ missing: None }
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let mut missing : Option[Map[String, Bool]] = None
+  for i in 0..<updates.length() {
+    match cj_string(updates[i], "id") {
+      Some(id) if id.length() > 0 && !seen.contains(id) => {
+        seen.set(id, true)
+        if cj_false(updates[i], "installed") {
+          let m = match missing {
+            Some(x) => x
+            None => {
+              let x : Map[String, Bool] = Map::new()
+              missing = Some(x)
+              x
+            }
+          }
+          m.set(id, true)
+        }
+      }
+      _ => ()
+    }
+  }
+  UninstalledRuntimes::{ missing }
+}
+
+/// Whether every runtime reported by `overview.updates` is installed.
+pub fn UninstalledRuntimes::is_empty(self : UninstalledRuntimes) -> Bool {
+  self.missing.is_none()
+}
+
+/// Whether `overview.updates` says `runtime` is not installed.
+pub fn UninstalledRuntimes::has(self : UninstalledRuntimes, runtime : String) -> Bool {
+  match self.missing {
+    Some(m) => m.contains(runtime)
+    None => false
+  }
+}
+
+/// Whether model option `o` runs on no installed runtime, using pre-indexed `uninstalled`.
+pub fn option_unrunnable_in(uninstalled : UninstalledRuntimes, o : base_codec::Json) -> Bool {
+  let missing = match uninstalled.missing {
+    Some(m) => m
+    None => return false
+  }
+  let rts = cj_arr(o, "runtimes")
+  let mut any = false
+  for i in 0..<rts.length() {
+    match rts[i] {
+      base_codec::Json::Str(r) => {
+        any = true
+        if !missing.contains(r) {
+          return false
+        }
+      }
+      _ => ()
+    }
+  }
+  any
+}
+
+/// Whether model option `o` runs on no runtime installed on the station (an option naming none runs as ever).
+pub fn option_unrunnable(overview : base_codec::Json, o : base_codec::Json) -> Bool {
+  let rts = ch_strings(cj_arr(o, "runtimes"))
+  if rts.length() == 0 {
+    return false
+  }
+  for r in rts {
+    if runtime_installed(overview, Some(r)) {
+      return false
+    }
+  }
+  true
+}
+
+/// Mark options in `views` that cannot run on any installed runtime using pre-indexed `uninstalled`.
+pub fn mark_unrunnable_in(uninstalled : UninstalledRuntimes, views : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  if uninstalled.is_empty() {
+    return views
+  }
+  let out : Array[base_codec::Json] = []
+  for v in views {
+    out.push(if option_unrunnable_in(uninstalled, v) { cj_with(v, "unrunnable", base_codec::json_bool(true)) } else { v })
+  }
+  out
+}
+
+/// A control's `options` (`ModelOption` views) with those that cannot run on the station marked `unrunnable`.
+pub fn mark_unrunnable(overview : base_codec::Json, views : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  mark_unrunnable_in(uninstalled_runtimes(overview), views)
+}

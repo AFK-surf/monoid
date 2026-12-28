@@ -1,0 +1,305 @@
+import "base_codec"
+import "crypto"
+import "host_mesh"
+import "station_ops"
+import "station_replica"
+import "station_sys"
+
+test "replica spool paths match Windows drive and UNC roots only on Windows" {
+  let root = "C:/Users/u/.stillfail/replicas"
+  for path in [
+    "\\\\?\\C:\\Users\\u\\.stillfail/replicas/.spool/1-2.part",
+    "C:\\Users\\u\\.stillfail/replicas/.spool/1-2.part",
+    "C:\\Users\\u\\.stillfail\\replicas\\.spool\\1-2.part",
+    "c:\\Users\\u\\.stillfail/replicas/.spool/1-2.part"
+  ] {
+    debug_assert(spool_part_name(root,path,true) == Some("1-2.part"),path)
+    debug_assert(spool_part_name(root,path,false) is None,path)
+  }
+  for unc in [
+    "\\\\?\\UNC\\srv\\share\\data/replicas/.spool/1-2.part",
+    "\\\\?\\unc\\srv\\share\\data\\replicas\\.spool\\1-2.part",
+    "\\\\?\\Unc\\srv\\share\\data\\replicas\\.spool\\1-2.part"
+  ] {
+    debug_assert(spool_part_name("//srv/share/data/replicas",unc,true) == Some("1-2.part"),unc)
+    debug_assert(spool_part_name("//srv/share/data/replicas",unc,false) is None,unc)
+  }
+  for path in [
+    "\\\\.\\C:\\Users\\u\\.stillfail\\replicas\\.spool\\1-2.part",
+    "\\\\?\\Volume{abc}\\Users\\u\\.stillfail\\replicas\\.spool\\1-2.part",
+    "\\\\?\\C:Users\\u\\.stillfail\\replicas\\.spool\\1-2.part"
+  ] {
+    debug_assert(spool_part_name(root,path,true) is None,path)
+  }
+  let path = "c:/users/u/.stillfail/replicas/.spool/Ab.part"
+  debug_assert(spool_part_name(root,path,true) == Some("Ab.part"),"keep filename case")
+  debug_assert(spool_part_name(root,path,false) is None,"POSIX root case")
+}
+
+test "replica spool paths require one named part under the expected root" {
+  let root = "/data/replicas"
+  for win in [true,false] {
+    debug_assert(spool_part_name(root,root + "/.spool/1-2.part",win) == Some("1-2.part"),"direct child")
+    debug_assert(spool_part_name(root,"/other/replicas/.spool/1-2.part",win) is None,"wrong root")
+    for file in ["","../1-2.part","sub/1-2.part","sub\\1-2.part","1-2.tmp","1-2.PART",".part"] {
+      debug_assert(spool_part_name(root,root + "/.spool/" + file,win) is None,"invalid part " + file)
+    }
+  }
+}
+
+test "replica spooled CAS and batches publish once, reject bad input and remove every part" (w : World) {
+  station_sys::set_world(w)
+  let (parent,data) = rw3_tmp("copies-spool")
+  debug_assert(station_sys::write_file_atomic(data + "/config.json","{\"backup\":{\"acceptOthers\":true}}".to_bytes()),"accept copies")
+  let root = kept_root(data)
+  let h = rw3_make_handle(data)
+  let inbox = host_mesh::PlaneInbox::new()
+  let dir = root + "/.spool"
+  debug_assert(station_sys::mkdir_p(dir),"spool directory")
+  let path = dir + "/1-2.part"
+  let gen = "mx6n7cah-11223344"
+  let batch = "0000000001-0000000005-8da28525.ndjson.zst"
+  let put = fn(kind : String, name : String, bytes : Bytes) -> Result[host_mesh::PeerAnswer,String] {
+    debug_assert(station_sys::write_file_atomic(path,bytes),"stage")
+    let sp = host_mesh::Spooled::{path,sha256:crypto::sha256_hex(bytes),error:""}
+    let request = req("replica.put",RW3_HOME,RW3_ORIGIN,[("kind",base_codec::json_str(kind)),("name",base_codec::json_str(name)),("gen",base_codec::json_str(gen))])
+    let r = host_mesh::PeerRequest::local(RW3_HOME,RW3_ORIGIN,base_codec::json_stringify(request),inbox,spool=Some(sp))
+    serve_replica(data,root,r,h,fn() -> Int64 { RG_T0 })
+    debug_assert(station_sys::read_dir(dir).unwrap_or(["?"]).length() == 0,"no spool left")
+    rw3_recv_answer(inbox)
+  }
+  let big = Bytes::new(19 * 1048576)
+  big[0] = (1 as Byte)
+  big[big.length()-1] = (255 as Byte)
+  let hash = crypto::sha256_hex(big)
+  match put("file",hash,big) { Ok(_) => (); Err(e) => panic(e) }
+  match put("file",hash,"wrong".to_bytes()) { Err(e) => debug_assert(e.contains("sha256 mismatch"),e); _ => panic("accepted bad digest") }
+  let get = req("replica.get",RW3_HOME,RW3_ORIGIN,[("name",base_codec::json_str(hash))])
+  serve_replica(data,root,host_mesh::PeerRequest::local(RW3_HOME,RW3_ORIGIN,base_codec::json_stringify(get),inbox),h,fn() -> Int64 { RG_T0 })
+  match rw3_recv_answer(inbox) {
+    Ok(a) => debug_assert(crypto::sha256_hex(a.bytes().unwrap_or(Bytes::new(0))) == hash,"large copy round trip")
+    Err(e) => panic(e)
+  }
+  debug_assert(put("batch",batch,"first".to_bytes()).is_ok() && put("batch",batch,"second".to_bytes()).is_ok(),"duplicate batch")
+  debug_assert(rw3_read_text(root + "/" + RW3_HOME + "/" + RW3_ORIGIN + "/" + gen + "/log/" + batch) == "first","no overwrite")
+  debug_assert(put("batch","../bad","bad".to_bytes()).is_err(),"unsafe batch")
+  debug_assert(put("head","head.json","invalid".to_bytes()).is_err(),"bad head")
+  debug_assert(station_sys::write_file_atomic(data + "/config.json","{\"backup\":{\"acceptOthers\":false}}".to_bytes()),"decline copies")
+  match put("file",hash,big) { Err(e) => debug_assert(e == "not accepting copies",e); _ => panic("accepted copy") }
+  let _ = remove_tree_under_root(parent,data)
+}
+
+test "replica wire refusals skip hello, timeouts send one probe and incoming probes preserve retry state" (w : World) {
+  station_sys::set_world(w)
+  let (parent,data) = rw3_tmp("copies-probe")
+  let ws = RW3_HOME
+  let peer = rw3_str_repeat("b",64)
+  let c = rg_copies(data,ws,[RW3_ORIGIN,peer])
+  let input = c.plane.input
+  let probes = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit {
+      while true {
+        match input.recv() {
+          Some(host_mesh::PlaneMessage::Ask(_,_,raw,_,_,reply)) => {
+            let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => panic("bad request") }
+            if jstr(j,"method") == "replica.hello" {
+              debug_assert(jtrue(j,"probe"),"only a probe")
+              let _ = probes.fetch_add(1)
+              reply.tell(Ok(ps_answer()))
+            } else { reply.tell_refused(jstr(j,"why")) }
+          }
+          _ => break
+        }
+      }
+    })
+    for why in ["peer message too large","head conflict: held","disk is low","no such replica request"] {
+      let request = req("replica.put",ws,RW3_ORIGIN,[("why",base_codec::json_str(why))])
+      let f = match ask_place(c.plane,c.stop,ws,peer,request,None) { Err(e) => e; Ok(_) => panic("expected refusal") }
+      let (reason,answers) = c.failed_why(w,ws,peer,f,false)
+      let old = why == "no such replica request"
+      debug_assert(f.refused && !answers && reason == (if old { "old" } else { "error" }) && c.old.contains(peer) == old,"typed refusal")
+    }
+    debug_assert(probes.load() == 0,"no hello on refusal")
+    let _ = c.old.remove(peer)
+    let (reason,answers) = c.failed_why(w,ws,peer,Failed::{why:"peer request timed out",refused:false,unreached:false},false)
+    debug_assert(reason == "error" && answers && probes.load() == 1,"one probe on timeout")
+    input.close()
+  })
+  let key = ws + "\nstation:" + peer
+  let gate = c.handle.s3.retry_gate
+  let before = gate.note_failure(key,"",RG_T0)
+  c.old.set(peer,true)
+  let hello = c.hello_request(w,ws,probe=true)
+  debug_assert(station_sys::write_file_atomic(data + "/config.json","{\"backup\":{\"acceptOthers\":true}}".to_bytes()),"accept copies")
+  let inbox = host_mesh::PlaneInbox::new()
+  let r = host_mesh::PeerRequest::local(ws,peer,base_codec::json_stringify(hello),inbox)
+  serve_replica(data,kept_root(data),r,c.handle,fn() -> Int64 { RG_T0 })
+  let answer = match rw3_recv_answer(inbox) { Ok(a) => a.json(); Err(e) => panic(e) }
+  for field in ["formerly","acceptCopies","encodings","heads"] { debug_assert(base_codec::json_get(answer,field).is_some(),field) }
+  let item = c.handle.said.with_lock(fn(items) { items[items.length()-1] })
+  c.said(w,item,RG_T0)
+  debug_assert(!c.old.contains(peer) && c.online.contains(peer) && c.accepts.get(peer) == Some(true),"liveness updated")
+  debug_assert(c.peer_zstd.get(peer) == Some(true) && c.peer_patch.get(peer) == Some(true) && c.peer_manifest.get(peer) == Some(true),"capabilities updated")
+  debug_assert(gate.get(key,"",RG_T0) == Some(before) && c.keeping.length() == 0,"probe left transfer alone")
+  debug_assert(!jtrue(c.hello_request(w,ws),"probe"),"ordinary hello")
+  let _ = remove_tree_under_root(parent,data)
+}
+
+test "replica refusal doubles retry delay and warns once through station logs" (w : World) {
+  station_sys::set_world(w)
+  let (parent,data) = rw3_tmp("copies-logs")
+  debug_assert(station_sys::mkdir_p(data + "/mesh"),"mesh directory")
+  debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json","{\"station\":\"st1\"}".to_bytes()),"enrolled")
+  debug_assert(station_sys::write_file_atomic(data + "/config.json","{\"telemetry\":{\"logs\":true}}".to_bytes()),"enable logs")
+  let logs = new_log_export_handle(data,"0.1.9",LOG_TEST_HOME,"linux","x64","pion","station")
+  set_station_log(Some(logs))
+  let ws = RW3_HOME
+  let peer = rw3_str_repeat("b",64)
+  let c = rg_copies(data,ws,[RW3_ORIGIN,peer])
+  let k = c.keeping_of(ws + "\n" + peer)
+  let f = Failed::{why:"peer message too large",refused:true,unreached:false}
+  for at in [RG_T0,RG_T0 + 5000L] {
+    c.on_level_error(ws,peer,k,f,fn() -> Int64 { at },k.error,k.reason,"peer",
+      fn(away : Bool) -> (String,Bool) { c.failed_why(w,ws,peer,f,away) },fn(_m : String) -> Unit { () },fn() -> Unit { () })
+  }
+  set_station_log(None)
+  debug_assert(k.tries == 2 && k.again_at == RG_T0 + 15000L,"5 then 10 seconds")
+  let sent : Array[String] = []
+  let _ = drain_handle_with(logs, fn() -> Int64 { RG_T0 }, 0L, fn(body : String, _now : Int64, _ms : Int) -> LogSendResult { sent.push(body); LogSendResult::Sent })
+  debug_assert(sent.length() == 1,"one batch")
+  let records = extract_records(sent[0])
+  debug_assert(records.length() == 1 && record_body(records[0]) == "a place not brought level","one warning")
+  let attrs = record_attrs_map(records[0])
+  debug_assert(attrs.get("log.target") == Some("copies") && attrs.get("log.ws") == Some(ws) && attrs.get("log.place") == Some(peer) && attrs.get("log.error") == Some(f.why),sent[0])
+  let _ = remove_tree_under_root(parent,data)
+}
+
+test "replica Windows realpath normalization feeds spool_part_name" {
+  let drive = "\\\\?\\C:\\Users\\用户\\.stillfail\\replicas"
+  let unc = "\\\\?\\UNC\\srv\\share\\data\\replicas"
+  let part = fn(root : String, path : String) -> Option[String] {
+    let norm_root = station_sys::normalize_realpath_for_os(true,root)
+    let norm_spool = station_sys::normalize_realpath_for_os(true,path)
+    spool_part_name(norm_root,norm_spool,true)
+  }
+  for path in [
+    drive + "\\.spool\\1-2.part",
+    "\\\\?\\c:\\Users\\用户\\.stillfail\\replicas\\.spool\\1-2.part",
+    "C:/Users\\用户/.stillfail\\replicas/.spool\\1-2.part"
+  ] {
+    debug_assert(part(drive,path) == Some("1-2.part"),path)
+  }
+  debug_assert(part("//srv/share/data/replicas",unc + "\\.spool\\3-4.part") == Some("3-4.part"),"UNC part")
+  for path in [
+    "D:/Users/用户/.stillfail/replicas/.spool/1-2.part",
+    drive + "\\.spool\\..\\1-2.part",
+    "\\\\.\\C:\\Users\\用户\\.stillfail\\replicas\\.spool\\1-2.part",
+    "\\\\?\\Volume{abc}\\Users\\用户\\.stillfail\\replicas\\.spool\\1-2.part"
+  ] {
+    debug_assert(part(drive,path) is None,path)
+  }
+}
+
+test "replica inbound spool publish, head patch and cold restart readback" (w : World) {
+  station_sys::set_world(w)
+  let (parent,data) = rw3_tmp("inbound")
+  debug_assert(station_sys::write_file_atomic(data + "/config.json","{\"backup\":{\"acceptOthers\":true}}".to_bytes()),"accept copies")
+  let root = kept_root(data)
+  let dir = root + "/.spool"
+  debug_assert(station_sys::mkdir_p(dir),"create spool")
+  let call = fn(h : CopiesHandle, inbox : host_mesh::PlaneInbox, method : String, fields : Array[(String,base_codec::Json)], body : Option[Bytes]) -> Result[host_mesh::PeerAnswer,String] {
+    let spool = match body {
+      Some(bytes) => {
+        let path = dir + "/1-2.part"
+        debug_assert(station_sys::write_file_atomic(path,bytes),"stage part")
+        Some(host_mesh::Spooled::{path,sha256:crypto::sha256_hex(bytes),error:""})
+      }
+      None => None
+    }
+    let request = req(method,RW3_HOME,RW3_ORIGIN,fields)
+    let r = host_mesh::PeerRequest::local(RW3_HOME,RW3_ORIGIN,base_codec::json_stringify(request),inbox,spool=spool)
+    // A missing probe path keeps the injected disk state independent of the host's free space.
+    serve_replica_with(data,data + "/missing",root,r,h,fn() -> Int64 { RG_T0 })
+    debug_assert(station_sys::read_dir(dir).unwrap_or(["?"]).length() == 0,method + " left a part")
+    rw3_recv_answer(inbox)
+  }
+  let h = rw3_make_handle(data)
+  let inbox = host_mesh::PlaneInbox::new()
+  let hello = fn() -> Bool {
+    match call(h,inbox,"replica.hello",[],None) {
+      Ok(a) => jtrue(a.json(),"acceptCopies")
+      Err(e) => panic(e)
+    }
+  }
+  debug_assert(hello(),"accept incoming copies")
+  let gen = "mx6n7cah-11223344"
+  let batch = "0000000001-0000000005-8da28525.ndjson.zst"
+  let file_bytes = "first file".to_bytes()
+  let hash = crypto::sha256_hex(file_bytes)
+  let batch_bytes = "first batch".to_bytes()
+  let put = fn(kind : String, name : String, bytes : Bytes, extra : Array[(String,base_codec::Json)]) -> Result[String,String] {
+    let fields = [("kind",base_codec::json_str(kind)),("name",base_codec::json_str(name)),("gen",base_codec::json_str(gen))]
+    for field in extra { fields.push(field) }
+    let a = call(h,inbox,"replica.put",fields,Some(bytes))?
+    debug_assert(jtrue(a.json(),"ok"),kind)
+    Ok(jstr(a.json(),"digest"))
+  }
+  debug_assert(put("file",hash,file_bytes,[]).is_ok(),"publish file")
+  debug_assert(put("batch",batch,batch_bytes,[]).is_ok(),"publish batch")
+  let files : Map[String,Int64] = Map::new()
+  files.set(hash,file_bytes.length().to_int64())
+  let head = fn(seq : Int64) -> Bytes {
+    station_replica::head_to_bytes(station_replica::Head::{
+      v:1,origin:RW3_ORIGIN,workspace:RW3_HOME,gen:gen,name:"alpha",data_dir:"/d",
+      made:5L,to:seq,batches:[batch],files:files,light_files:None,transcript_files:None,
+      transcript_manifest:None,partial:false,chats:1,messages:1,bytes:100L,runs:[],
+    })
+  }
+  let first = head(5L)
+  let next = head(6L)
+  let base = crypto::sha256_hex(first)
+  let target = crypto::sha256_hex(next)
+  match put("head","head.json",first,[]) {
+    Ok(d) => debug_assert(d == base,"initial digest")
+    Err(e) => panic(e)
+  }
+  match put("head-patch","head.json",station_replica::make_patch(first,next),[
+    ("base",base_codec::json_str(base)),("target",base_codec::json_str(target)),("size",base_codec::json_int(next.length()))
+  ]) {
+    Ok(d) => debug_assert(d == target,"patched digest")
+    Err(e) => panic(e)
+  }
+  debug_assert(put("file",hash,file_bytes,[]).is_ok(),"repeat file")
+  debug_assert(put("batch",batch,"second batch".to_bytes(),[]).is_ok(),"repeat batch")
+  let total = 100L * 1073741824L
+  debug_assert(disk_low_now_with(data,h,Some(station_ops::DiskSpace::{free:0L,total:total})) && !hello(),"pause copies")
+  match put("file",hash,file_bytes,[]) {
+    Err(e) => debug_assert(e == DISK_LOW_REFUSAL,e)
+    Ok(_) => panic("accepted a part on low disk")
+  }
+  debug_assert(!disk_low_now_with(data,h,Some(station_ops::DiskSpace::{free:total,total:total})) && hello(),"resume copies")
+  debug_assert(put("file",hash,file_bytes,[]).is_ok(),"accept after recovery")
+
+  kept_leaves_forget()
+  let cold = rw3_make_handle(data)
+  let fresh = host_mesh::PlaneInbox::new()
+  let read = fn(method : String, fields : Array[(String,base_codec::Json)]) -> Bytes {
+    match call(cold,fresh,method,fields,None) {
+      Ok(a) => match a.bytes() { Some(b) => b; None => panic(method) }
+      Err(e) => panic(e)
+    }
+  }
+  let listed = "[{\"origin\":\"" + RW3_ORIGIN + "\",\"heads\":[" + next.to_string() + "]}]"
+  let held = "{\"gens\":[{\"gen\":\"" + gen + "\",\"head\":" + next.to_string() + ",\"batches\":[\"" + batch + "\"]}],\"files\":[\"" + hash + "\"]}"
+  debug_assert(cp_bytes_eq(read("replica.list",[]),listed.to_bytes()),"list patched head")
+  debug_assert(cp_bytes_eq(read("replica.held",[]),held.to_bytes()),"held head, batch and file")
+  let get = fn(g : String, name : String) -> Bytes {
+    read("replica.get",[("gen",base_codec::json_str(g)),("name",base_codec::json_str(name))])
+  }
+  debug_assert(cp_bytes_eq(get("",hash),file_bytes),"first file bytes")
+  debug_assert(cp_bytes_eq(get(gen,batch),batch_bytes),"first batch bytes")
+  let stored = get(gen,"head.json")
+  debug_assert(cp_bytes_eq(stored,next) && crypto::sha256_hex(stored) == target,"patched head bytes and digest")
+  debug_assert(remove_tree_under_root(parent,data).is_ok(),"clean inbound data")
+}

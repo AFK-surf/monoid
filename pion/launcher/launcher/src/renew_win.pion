@@ -1,0 +1,146 @@
+// Windows renew frames and ownership transitions. State never contains an
+// OS pointer in this process: control is already a handle in the receiver.
+import "json"
+
+struct Transfer {
+  from : Int
+  mcp : Int
+  admin : Int
+  mcp_info : String
+  admin_info : String
+  control : Int64
+  station : Child
+  queued : Array[json::JsonValue]
+}
+
+fn hex_bytes(raw : String) -> String {
+  let digits = "0123456789abcdef"
+  let out = StringBuilder()
+  let bytes = raw.to_bytes()
+  for i in 0..bytes.length() {
+    let n = bytes[i].to_int()
+    out.write_byte(digits.code_unit_at(n / 16).to_byte())
+    out.write_byte(digits.code_unit_at(n % 16).to_byte())
+  }
+  out.to_string()
+}
+
+fn nibble(c : Int) -> Int {
+  if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { -1 }
+}
+
+fn unhex(text : String, size : Int) -> String {
+  if size <= 0 || text.length() != size * 2 { return "" }
+  let out = StringBuilder()
+  let mut i = 0
+  while i < text.length() {
+    let a = nibble(text.code_unit_at(i))
+    let b = nibble(text.code_unit_at(i + 1))
+    if a < 0 || b < 0 { return "" }
+    out.write_byte((a * 16 + b).to_byte())
+    i = i + 2
+  }
+  out.to_string()
+}
+
+fn transfer_line(v : Transfer) -> String {
+  let a = v.station
+  let label = if a.engine.kind.starts_with("pion") { "Pion" } else { "Node" }
+  let out = StringBuilder()
+  out.write_string("{\"from\":" + v.from.to_string() + ",\"ports\":[" + v.mcp.to_string() + "," + v.admin.to_string() + "]")
+  out.write_string(",\"mcp\":" + quote(hex_bytes(v.mcp_info)) + ",\"admin\":" + quote(hex_bytes(v.admin_info)))
+  out.write_string(",\"node\":{\"pid\":" + a.id.to_string() + ",\"control\":" + v.control.to_string())
+  out.write_string(",\"pending\":" + encode_bytes(a.pending) + ",\"said\":[")
+  let mut sep = ""
+  for message in v.queued {
+    out.write_string(sep + json::stringify(message))
+    sep = ","
+  }
+  out.write_string("],\"version\":" + quote(a.version) + ",\"engine\":" + quote(label))
+  out.write_string(",\"served\":[[\"mcp\"," + a.mcp.to_string() + "],[\"admin\"," + a.admin.to_string() + "]]")
+  out.write_string(",\"heartbeats\":" + (if a.heartbeat != never { "true" } else { "false" }) + "}}\n")
+  out.to_string()
+}
+
+fn tcp_port(v : json::JsonValue) -> Int {
+  let p = json::as_int(v).unwrap_or(0L)
+  if p > 0L && p <= 65535L { p.to_int() } else { 0 }
+}
+
+fn decode_transfer(v : json::JsonValue, size : Int, t : Int64, interval : Int64) -> Option[Transfer] {
+  let p = json::as_arr(get(v, "ports")).unwrap_or([])
+  if p.length() != 2 { return None }
+  let m = tcp_port(p[0])
+  let a = tcp_port(p[1])
+  let from = num(v, "from")
+  let n = get(v, "node")
+  let id = num(n, "pid")
+  let control = json::as_int(get(n,"control")).unwrap_or(-1L)
+  if m == 0 || a == 0 || m == a || from <= 1 || id <= 1 || id == from || control <= 0L { return None }
+  let mi = unhex(str(v, "mcp"), size)
+  let ai = unhex(str(v, "admin"), size)
+  if mi == "" || ai == "" || json::as_str(get(n,"version")).is_none() { return None }
+  let e = Engine::{
+    kind : if str(n,"engine") == "Pion" { "pion" } else { "node" },
+    program : "", key : "", version : str(n,"version")
+  }
+  let station = child(id, -1, e, 0L, never)
+  station.pending = match decode_bytes(get(n,"pending")) {
+    None => return None
+    Some(x) => x
+  }
+  let queued = match json::as_arr(get(n,"said")) {
+    None => return None
+    Some(x) => x
+  }
+  for pair in json::as_arr(get(n,"served")).unwrap_or([]) {
+    let items = json::as_arr(pair).unwrap_or([])
+    if items.length() != 2 { return None }
+    let name = json::as_str(items[0]).unwrap_or("")
+    let port = tcp_port(items[1])
+    if port == 0 || port == m || port == a { return None }
+    if name == "mcp" { station.mcp = port }
+    if name == "admin" { station.admin = port }
+  }
+  if station.mcp < 1 || station.admin < 1 { return None }
+  station.version = e.version
+  station.ready = t
+  station.taken = true
+  station.saved = true
+  if yes(n,"heartbeats") && interval > 0L { station.heartbeat = t + interval }
+  Some(Transfer::{ from : from, mcp : m, admin : a, mcp_info : mi, admin_info : ai, control : control, station : station, queued : queued })
+}
+
+enum LockStep {
+  Retain
+  ReleaseLegacy
+  ReleaseConfirm
+  Recover
+  Transferred
+  Recovered
+  Lost
+}
+
+fn after_take(reply : json::JsonValue) -> LockStep {
+  if !yes(reply,"took") { LockStep::Retain }
+  else if yes(reply,"confirmLock") { LockStep::ReleaseConfirm }
+  else { LockStep::ReleaseLegacy }
+}
+
+fn after_release(step : LockStep, written : Bool, reply : json::JsonValue) -> LockStep {
+  match step {
+    LockStep::ReleaseConfirm => if written && yes(reply,"locked") { LockStep::Transferred } else { LockStep::Recover }
+    LockStep::ReleaseLegacy => if written { LockStep::Transferred } else { LockStep::Recover }
+    _ => step
+  }
+}
+
+fn after_recovery(acquired : Bool, attempts : Int) -> LockStep {
+  if acquired { LockStep::Recovered } else if attempts >= 5 { LockStep::Lost } else { LockStep::Recover }
+}
+
+fn lock_reply(unlocked : Bool, result : Int) -> String {
+  if unlocked && result >= 0 { return "{\"locked\":true}\n" }
+  let error = if !unlocked { "not-unlocked" } else if result == -2 { "held" } else { "io" }
+  "{\"locked\":false,\"error\":" + quote(error) + "}\n"
+}

@@ -1,0 +1,10 @@
+test "a vault item's uses are read as their text says, and tell a change of any of it" {
+  let row = "{\"at\":{\"full\":\"now\"},\"session\":\"s\",\"station\":\"st\",\"chatTitle\":\"C\",\"mode\":\"env\",\"command\":\"x\",\"denied\":true,\"workspace\":\"w\",\"workspaceName\":\"N\",\"howText\":\"how\"}"
+  let _ = tv_whole("vaultUses", "{\"uses\":[" + row + "]}", [
+    ("now", "then"), ("\"s\"", "\"r\""), ("\"st\"", "\"su\""), ("\"C\"", "\"D\""), ("\"env\"", "\"proxy\""), ("\"x\"", "\"\""), ("\"x\"", "null"), ("true", "false"), ("\"w\"", "\"v\""),
+    ("\"N\"", "\"M\""), ("\"how\"", "\"why\""), (row, row + "," + row), (row, ""),
+  ], [("{\"full\":\"now\"}", "{}"), ("\"session\":\"s\",", ""), (",\"howText\":\"how\"", "")])
+  guard view_read("vaultUses", "{\"uses\":[{\"at\":{\"full\":\"now\"},\"session\":\"\",\"mode\":\"env\",\"howText\":\"\"}]}") is Some(TypedView::VaultUses(v)) else { panic("the least") }
+  let u = v.uses.items[0]
+  if u.station != "" || u.chat_title != "" || u.command is Some(_) || u.denied || u.workspace != "" || u.workspace_name != "" { panic("defaults") }
+}

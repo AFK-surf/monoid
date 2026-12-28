@@ -23,10 +23,6 @@ pub fn own_name(name : String) -> String {
   }
 }
 
-pub fn coming_ws(ws : String) -> String {
-  "coming:" + ws
-}
-
 fn str_index_of_byte(s : String, target : Int) -> Int {
   let b = s.to_bytes()
   for i in 0..<b.length() {
@@ -91,15 +87,15 @@ pub fn normalize_tags(raw : Array[String], strict : Bool = false) -> Result[Arra
     if s.length() == 0 {
       continue
     }
-    if has_forbidden_label_char(s) {
-      if strict {
-        return Err("tag must not contain control characters or commas")
-      }
-      continue
-    }
     if js_json::utf16_len(s) > MAX_TAG_LENGTH {
       if strict {
         return Err("tag must be at most " + MAX_TAG_LENGTH.to_string() + " characters")
+      }
+      continue
+    }
+    if has_forbidden_label_char(s) {
+      if strict {
+        return Err("tag must not contain control characters or commas")
       }
       continue
     }

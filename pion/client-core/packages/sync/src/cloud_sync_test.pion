@@ -271,22 +271,42 @@ test "CloudSync /v1/events WebSocket event refresh and virtual-clock exponential
   let (open_id1, open_op1, open_args1) = calls[0]
   cloud_sync_must(open_op1 == "ws.open" && j_str(open_args1, "url") == "ws://127.0.0.1:8080/v1/events", "ws url")
 
-  // First connect fails -> sleeps 1000ms before retry
+  // First connect fails -> triggers cold-start /v1/me fallback AND sleeps 1000ms before WS retry
   sh.refuse(open_id1, "connection refused")
   let _ = rt.run_ready()
-  cloud_sync_must(calls.length() == 1, "waiting for 1000ms backoff")
+  let mut ws_opens = 0
+  let mut fallback_me_id = 0.to_int64()
+  for i in 0..<calls.length() {
+    let (cid, cop, cargs) = calls[i]
+    if cop == "ws.open" {
+      ws_opens += 1
+    }
+    if cop == "fetch" && j_str(cargs, "url") == "http://127.0.0.1:8080/v1/me" {
+      fallback_me_id = cid
+    }
+  }
+  cloud_sync_must(ws_opens == 1 && fallback_me_id > 0.to_int64(), "waiting for 1000ms backoff with first-open-fail /v1/me fallback")
+  // Settle the fallback /v1/me before the second WS connect opens
+  sh.answer(
+    fallback_me_id,
+    base_codec::json_obj([("status", base_codec::json_int(200)), ("headers", base_codec::json_arr([])), ("redirected", base_codec::json_bool(false))]),
+    bytes=Some("{\"user\":{\"sub\":\"u-ws\",\"email\":\"ws@example.com\"},\"workspaces\":[],\"invitations\":[]}".to_bytes()),
+  )
+  let _ = rt.run_ready()
+  let calls_before_retry = calls.length()
   rt.advance(999)
-  cloud_sync_must(calls.length() == 1, "not yet at 999ms")
+  cloud_sync_must(calls.length() == calls_before_retry, "not yet at 999ms")
   rt.advance(1)
-  cloud_sync_must(calls.length() == 2, "retried ws.open at 1000ms")
+  cloud_sync_must(calls.length() == calls_before_retry + 1 && calls[calls_before_retry].1 == "ws.open", "retried ws.open at 1000ms")
 
   // Second connect succeeds -> triggers initial `/v1/me` reconcile AND enters ws.next loop
-  let (open_id2, _, _) = calls[1]
+  let (open_id2, _, _) = calls[calls_before_retry]
+  let calls_after_open2 = calls.length()
   sh.answer(open_id2, base_codec::json_obj([("id", base_codec::json_int(55))]))
   let _ = rt.run_ready()
   let mut saw_initial_me = false
   let mut next_id1 = 0.to_int64()
-  for i in 2..<calls.length() {
+  for i in calls_after_open2..<calls.length() {
     let (cid, cop, cargs) = calls[i]
     if cop == "fetch" && j_str(cargs, "url") == "http://127.0.0.1:8080/v1/me" {
       saw_initial_me = true
@@ -354,7 +374,7 @@ test "shell_http_transport streams real SSE chunks into StationEvents and closes
 
   cloud_sync_must(calls.length() == 1, "stream.open issued")
   let (open_id, open_op, open_args) = calls[0]
-  cloud_sync_must(open_op == "stream.open" && j_str(open_args, "url") == "http://127.0.0.1:9999/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&profilePatch=1&spare=1", "SSE stream.open url")
+  cloud_sync_must(open_op == "stream.open" && j_str(open_args, "url") == "http://127.0.0.1:9999/events?running=1&overviewPatch=1&profilePatch=1&spare=1", "SSE stream.open url")
 
   // Answer stream.open -> stream.read #1
   sh.answer(
@@ -1891,4 +1911,55 @@ test "cloud: a member credential brings its relay token where the cloud gives on
     Ok(c) => if c.relay_token != "" { panic("a malformed token is none") }
     Err(e) => panic(e)
   }
+}
+
+test "cloud: a signed-out bearer asks the cloud nothing, from a reconcile or an event queued before" {
+  let rt = effect::Runtime::new()
+  let mock_db = MockCloudDb::new()
+  let calls : Array[(Int64, String, base_codec::Json)] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      calls.push((id, op, args))
+    },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      mock_db.handle_sql(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, "ws-signed-out") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let cs = CloudSync::new(sh, db, "http://127.0.0.1:8080", token="tok-live")
+  cs.start_events_ws(fn(_ev : CloudEvent) -> Unit { () })
+  let _ = rt.run_ready()
+  let (open_id, open_op, _) = calls[0]
+  cloud_sync_must(open_op == "ws.open", "ws.open called")
+  sh.answer(open_id, base_codec::json_obj([("id", base_codec::json_int(7))]))
+  let _ = rt.run_ready()
+  let mut next_id = 0.to_int64()
+  let mut me_live = 0
+  for i in 1..<calls.length() {
+    let (cid, cop, cargs) = calls[i]
+    if cop == "ws.next" { next_id = cid }
+    if cop == "fetch" && j_str(cargs, "url") == "http://127.0.0.1:8080/v1/me" { me_live += 1 }
+  }
+  cloud_sync_must(me_live == 1 && next_id > 0.to_int64(), "signed in: the socket's open reconciles /v1/me once")
+
+  // The slot signs out (`account_slots.pion`): the bearer goes before the socket is stopped.
+  cs.clear_token()
+  let before = calls.length()
+  cs.trigger_me_reconcile()
+  let _ = rt.run_ready()
+  sh.answer(next_id, base_codec::json_obj([("text", base_codec::json_str("{\"type\":\"workspace\",\"id\":\"ws-gone\"}"))]))
+  let _ = rt.run_ready()
+  for i in before..<calls.length() {
+    let (_, cop, cargs) = calls[i]
+    if cop == "fetch" {
+      panic("signed out, yet the cloud was asked: " + j_str(cargs, "url"))
+    }
+  }
+  cs.stop()
+  let _ = rt.run_ready()
 }

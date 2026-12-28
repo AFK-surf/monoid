@@ -1,0 +1,356 @@
+import "base_codec"
+import "host_mesh"
+import "readops_core"
+import "sql_db"
+import "station_common"
+import "station_store"
+
+// A person's own marks (what they read, pinned, hid …) are kept by email, and an email changes or goes to another
+// account (station `store/account-marks.ts`, the same statements). As `account_emails` first says so, in its
+// transaction, they are given to who made them: never as they are read, and never without a sign they are another's.
+//
+// - An account comes with a new email: its marks are copied there, the old ones left.
+// - An email comes to another account: what the one before left under it goes to that account's email of now, else is
+//   put by under `PARKED` + its id until it comes with one.
+// - Whose they are cannot be told: they are put by under `UNCLAIMED` + the email, nobody's, and not deleted.
+//
+// Marks are read by the email in the very case a member's credential says it (`shown`), so that is where they go.
+
+let PARKED : String = "account:"
+/// Among the emails to tell: everyone, as what the station says of who wrote and began what changed.
+let EVERYONE : String = "*"
+
+// A table of marks: its statement copying what ?1 has to ?2, a row there already keeping (`{of}`: `ROW` or none), and
+// whether a row says when it was made. In this order: a mention is not brought to one who read past it.
+struct MarkTable {
+  name : String
+  copy : String
+  timed : Bool
+  // Kept by the email in lower case, whatever case the member's comes in.
+  lower : Bool
+}
+
+let MARK_TABLES : Array[MarkTable] = [
+  MarkTable::{ name: "reads", timed: true, lower: false, copy: "INSERT INTO reads(viewer,thread,n,at) SELECT ?2,thread,n,at FROM reads m WHERE m.viewer=?1{of} ON CONFLICT(viewer,thread) DO UPDATE SET n=MAX(n,excluded.n),at=MAX(at,excluded.at)" },
+  MarkTable::{ name: "pins", timed: true, lower: false, copy: "INSERT OR IGNORE INTO pins(viewer,session,at,folder) SELECT ?2,session,at,folder FROM pins m WHERE m.viewer=?1{of}" },
+  // (what was hidden and what is shown are one choice: the one made with the new email stands)
+  MarkTable::{ name: "hidden_chats", timed: false, lower: false, copy: "INSERT OR IGNORE INTO hidden_chats(viewer,thread) SELECT ?2,thread FROM hidden_chats m WHERE m.viewer=?1{of} AND NOT EXISTS(SELECT 1 FROM shown_chats o WHERE o.viewer=?2 AND o.thread=m.thread)" },
+  MarkTable::{ name: "shown_chats", timed: false, lower: false, copy: "INSERT OR IGNORE INTO shown_chats(viewer,thread) SELECT ?2,thread FROM shown_chats m WHERE m.viewer=?1{of} AND NOT EXISTS(SELECT 1 FROM hidden_chats o WHERE o.viewer=?2 AND o.thread=m.thread)" },
+  MarkTable::{ name: "muted_chats", timed: false, lower: true, copy: "INSERT OR IGNORE INTO muted_chats(viewer,thread) SELECT ?2,thread FROM muted_chats m WHERE m.viewer=?1{of}" },
+  MarkTable::{ name: "kept_chats", timed: false, lower: false, copy: "INSERT OR IGNORE INTO kept_chats(viewer,thread) SELECT ?2,thread FROM kept_chats m WHERE m.viewer=?1{of}" },
+  MarkTable::{ name: "dismissed", timed: true, lower: false, copy: "INSERT OR IGNORE INTO dismissed(viewer,thread,n,at) SELECT ?2,thread,n,at FROM dismissed m WHERE m.viewer=?1{of}" },
+  MarkTable::{ name: "thread_mentions", timed: true, lower: true, copy: "INSERT INTO thread_mentions(viewer,thread,n,at) SELECT ?2,thread,n,at FROM thread_mentions m WHERE m.viewer=?1{of} AND NOT EXISTS(SELECT 1 FROM reads r WHERE r.viewer IN (?2,?3) AND r.thread=m.thread AND r.n>=m.n) ON CONFLICT(viewer,thread) DO UPDATE SET n=MAX(n,excluded.n),at=MAX(at,excluded.at)" },
+  MarkTable::{ name: "identities", timed: true, lower: false, copy: "INSERT OR IGNORE INTO identities(viewer,slack_user,at) SELECT ?2,slack_user,at FROM identities m WHERE m.viewer=?1{of}" },
+]
+
+// The names `email` is kept by in `table`, in whatever case its member's came: by a seek a viewer, never every row.
+fn mark_names(db : sql_db::Db, table : String, email : String) -> Result[Array[String], sql_db::SqlError] {
+  if email.starts_with(PARKED) {
+    let any = db.first("SELECT 1 FROM " + table + " WHERE viewer=?1 LIMIT 1", [base_codec::json_str(email)])? is Some(_)
+    return Ok(if any { [email] } else { [] })
+  }
+  let rows = db.all(
+    "WITH RECURSIVE v(viewer) AS (SELECT (SELECT viewer FROM " + table + " ORDER BY viewer LIMIT 1) UNION ALL SELECT (SELECT viewer FROM " + table + " WHERE viewer>v.viewer ORDER BY viewer LIMIT 1) FROM v WHERE v.viewer IS NOT NULL) SELECT viewer FROM v WHERE lower(trim(viewer))=?1",
+    [base_codec::json_str(email)],
+  )?
+  let out : Array[String] = []
+  for r in rows { out.push(text_column(r, "viewer")) }
+  Ok(out)
+}
+
+// An account with an email, in every workspace here (an account is one in all of them).
+struct AccountPair {
+  sub : String
+  email : String
+  mut first : Int64
+  mut last : Int64
+  mut iat : Int64
+  mut settled : Bool
+  // The email as the newest credential with it says it ("": none did).
+  mut shown : String
+  mut shown_by : (Int64, Int64)
+}
+
+fn AccountPair::newer(self : AccountPair, than : AccountPair) -> Bool { readops_core::account_newer(self.iat.to_double(), self.last.to_double(), than.iat.to_double(), than.last.to_double()) }
+
+struct AccountPairs {
+  // By account, then email.
+  all : Array[AccountPair]
+  // The newest account of each email, and the newest email of each account.
+  holds : Map[String, AccountPair]
+  now : Map[String, AccountPair]
+}
+
+fn pairs_made(all : Array[AccountPair]) -> AccountPairs {
+  let (holds, now) : (Map[String, AccountPair], Map[String, AccountPair]) = (Map::new(), Map::new())
+  for p in all {
+    match holds.get(p.email) { Some(b) if !p.newer(b) => (); _ => holds.set(p.email, p) }
+    match now.get(p.sub) { Some(b) if !p.newer(b) => (); _ => now.set(p.sub, p) }
+  }
+  AccountPairs::{ all, holds, now }
+}
+
+fn account_pairs(db : sql_db::Db) -> Result[AccountPairs, sql_db::SqlError] {
+  let by : Map[String, AccountPair] = Map::new()
+  let all : Array[AccountPair] = []
+  let int = fn(r : Map[String, base_codec::Json], k : String) -> Int64 { station_store::json_i64(sql_db::row_val(r, k)).unwrap_or(0L) }
+  for r in db.all("SELECT sub,email,first_at,last_at,cred_iat,settled,shown FROM account_emails ORDER BY sub,email", [])? {
+    let (sub, email, first, last, iat, settled, shown) = (text_column(r, "sub"), text_column(r, "email"), int(r, "first_at"), int(r, "last_at"), int(r, "cred_iat"), int(r, "settled") != 0L, text_column(r, "shown"))
+    let p = match by.get(sub + "\u{0}" + email) {
+      Some(p) => p
+      None => {
+        let p = AccountPair::{ sub, email, first, last, iat, settled, shown, shown_by: (iat, last) }
+        by.set(sub + "\u{0}" + email, p)
+        all.push(p)
+        p
+      }
+    }
+    if first > 0L && (p.first <= 0L || first < p.first) { p.first = first }
+    if last > p.last { p.last = last }
+    if iat > p.iat { p.iat = iat }
+    if settled { p.settled = true }
+    if shown != "" && (p.shown == "" || iat > p.shown_by.0 || (iat == p.shown_by.0 && last > p.shown_by.1)) { p.shown = shown; p.shown_by = (iat, last) }
+  }
+  Ok(pairs_made(all))
+}
+
+// As it is once `sub` comes with `email` by a credential issued at `iat`.
+fn AccountPairs::with(self : AccountPairs, sub : String, email : String, iat : Int64, now : Int64) -> AccountPairs {
+  let all : Array[AccountPair] = []
+  let mut there = false
+  for p in self.all {
+    if p.sub == sub && p.email == email {
+      there = true
+      all.push(AccountPair::{ ..p, last: if now > p.last { now } else { p.last }, iat: if iat > p.iat { iat } else { p.iat } })
+    } else { all.push(p) }
+  }
+  if !there { all.push(AccountPair::{ sub, email, first: now, last: now, iat, settled: true, shown: "", shown_by: (0L, 0L) }) }
+  pairs_made(all)
+}
+
+fn AccountPairs::of(self : AccountPairs, email : String) -> Array[AccountPair] {
+  let out : Array[AccountPair] = []
+  for p in self.all { if p.email == email { out.push(p) } }
+  out
+}
+
+fn newest_pair(ps : Array[AccountPair]) -> Option[AccountPair] {
+  let mut best : Option[AccountPair] = None
+  for p in ps { match best { Some(b) if !p.newer(b) => (); _ => best = Some(p) } }
+  best
+}
+
+// The account `email` is of now.
+fn AccountPairs::holder(self : AccountPairs, email : String) -> String { match self.holds.get(email) { Some(p) => p.sub; None => "" } }
+
+// The email account `sub` has now ("": none known).
+fn AccountPairs::current(self : AccountPairs, sub : String) -> String { match self.now.get(sub) { Some(p) => p.email; None => "" } }
+
+// Where the marks of account `sub` go: by its email of now while that is its own, else put by.
+fn AccountPairs::place(self : AccountPairs, sub : String) -> String {
+  match self.now.get(sub) {
+    Some(p) if self.holder(p.email) == sub => if p.shown != "" { p.shown } else { p.email }
+    _ => PARKED + sub
+  }
+}
+
+// The case the marks of `sub` by its `email` are kept in, as its newest credential says it ("": not said).
+fn AccountPairs::shown(self : AccountPairs, sub : String, email : String) -> String {
+  for p in self.all { if p.sub == sub && p.email == email { return p.shown } }
+  ""
+}
+
+// The account the marks under `email` were of before `next` came with it; none where it cannot be told among several.
+fn AccountPairs::left_by(self : AccountPairs, email : String, next : String) -> Option[String] {
+  let others : Array[AccountPair] = []
+  for p in self.of(email) { if p.sub != next { others.push(p) } }
+  if others.length() == 1 { return Some(others[0].sub) }
+  let top = match newest_pair(others) { Some(p) => p; None => return None }
+  for p in others {
+    // (one had it, and nothing says when: it may be the last)
+    if (p.iat <= 0L && p.last <= 0L) || (p.sub != top.sub && !top.newer(p)) { return None }
+  }
+  Some(top.sub)
+}
+
+// Who the station says rows are by, as far as an email alone does not: changed, every list says them anew.
+fn AccountPairs::naming(self : AccountPairs) -> String {
+  let had : Map[String, Int] = Map::new()
+  for p in self.all { had.set(p.email, had.get(p.email).unwrap_or(0) + 1) }
+  let out = StringBuilder::new()
+  for p in self.all {
+    if had[p.email] > 1 || self.current(p.sub) != p.email { out.write_string([p.sub, p.email, self.holder(p.email), station_common::ascii_lower(self.place(p.sub)), ""].join("\n")) }
+  }
+  out.to_string()
+}
+
+// What moves marks in one transaction, and whom to tell of it.
+struct MarkMover {
+  db : sql_db::Db
+  // Who each email refused to be bound to (`identities-optout.json`, read before the transaction); none: unreadable.
+  refused : Option[Map[String, Array[String]]]
+  told : Array[String]
+}
+
+fn MarkMover::tell(self : MarkMover, name : String) -> Unit {
+  if name != EVERYONE && (!name.contains("@") || name.contains(":")) { return }
+  for t in self.told { if station_common::ascii_lower(t) == station_common::ascii_lower(name) { return } }
+  self.told.push(name)
+}
+
+// Whether the account that has `email` refused `user`, with this email or one it had before.
+fn MarkMover::refuses(self : MarkMover, pairs : AccountPairs, email : String, user : String) -> Bool {
+  let by = match self.refused { Some(m) => m; None => return true }
+  let has = fn(e : String) -> Bool { match by.get(e) { Some(us) => us.contains(user.trim()); None => false } }
+  let sub = pairs.holder(email)
+  if has(email) { return true }
+  for p in pairs.all { if sub != "" && p.sub == sub && has(p.email) { return true } }
+  false
+}
+
+fn MarkMover::slack_users(self : MarkMover, name : String) -> Result[Array[String], sql_db::SqlError] {
+  let out : Array[String] = []
+  for r in self.db.all("SELECT slack_user FROM identities WHERE viewer=?1", [base_codec::json_str(name)])? { out.push(text_column(r, "slack_user")) }
+  Ok(out)
+}
+
+// Brings the marks kept by the very name `name` to `to`, `row` alone where one is named; `leave`: those stay there too.
+fn MarkMover::bring_name(self : MarkMover, pairs : AccountPairs, t : MarkTable, name : String, to : String, leave~ : Bool, row~ : Option[base_codec::Json] = None) -> Result[Unit, sql_db::SqlError] {
+  let real = to.contains("@") && !to.contains(":")
+  let dest = if t.lower && !to.starts_with(PARKED) { station_common::ascii_lower(to) } else { to }
+  if name == dest { return Ok(()) }
+  let (of, by) = match row { Some(id) => (" AND m.rowid=?4", [id]); None => ("", []) }
+  let args = [base_codec::json_str(name), base_codec::json_str(dest), base_codec::json_str(to)]
+  for b in by { args.push(b) }
+  let bound = if real && t.name == "identities" { self.slack_users(dest)? } else { [] }
+  // (?3 is named in every statement so each takes the same list)
+  let mut into = self.db.run(t.copy.replace("{of}", of + " AND ?3=?3"), args)? > 0
+  if into && real && t.name == "identities" {
+    // (a platform user the person refused is not bound by what is brought; one bound there already stays, and one bound to
+    // the same email in another case is bound already)
+    let same = station_common::ascii_lower(name) == station_common::ascii_lower(dest)
+    into = false
+    for user in self.slack_users(dest)? {
+      if bound.contains(user) { continue }
+      if !same && self.refuses(pairs, station_common::ascii_lower(to.trim()), user) {
+        let _ = self.db.run("DELETE FROM identities WHERE viewer=?1 AND slack_user=?2", [base_codec::json_str(dest), base_codec::json_str(user)])?
+      } else { into = true }
+    }
+  }
+  if into { self.tell(to) }
+  if leave { return Ok(()) }
+  let what = [base_codec::json_str(name)]
+  for b in by { what.push(b) }
+  let _ = self.db.run("DELETE FROM " + t.name + " WHERE viewer=?1" + (if row is Some(_) { " AND rowid=?2" } else { "" }), what)?
+  self.tell(name)
+  Ok(())
+}
+
+// Brings all the marks of `from`, in whatever case they are kept, to `to`.
+fn MarkMover::bring(self : MarkMover, pairs : AccountPairs, from : String, to : String, leave~ : Bool) -> Result[Unit, sql_db::SqlError] {
+  for t in MARK_TABLES { for name in mark_names(self.db, t.name, from)? { self.bring_name(pairs, t, name, to, leave~)? } }
+  Ok(())
+}
+
+// The accounts that began chats with `email` (`session_creators`) had it at least as those chats began: noted as if seen
+// then and dealt with, but for `next`'s own, which `settle_noted` deals with. One known already keeps its last time: a chat
+// begun on a device with a credential from before says nothing newer.
+fn note_creators(db : sql_db::Db, email : String, next : String, home : String) -> Result[Unit, sql_db::SqlError] {
+  let _ = db.run(
+    "INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat,settled) SELECT COALESCE(NULLIF(s.ws,''),?3),c.sub,c.email_lower,MIN(s.created_at),MAX(s.created_at),0,c.sub<>?2 FROM session_creators c JOIN sessions s ON s.key=c.session_key WHERE c.email_lower=?1 AND c.sub<>'' AND instr(c.sub,'@')=0 AND COALESCE(NULLIF(s.ws,''),?3) NOT IN ('',?4) GROUP BY 1,2 ON CONFLICT(ws,sub,email) DO UPDATE SET first_at=CASE WHEN first_at=0 THEN excluded.first_at ELSE MIN(first_at,excluded.first_at) END,last_at=CASE WHEN last_at=0 THEN excluded.last_at ELSE last_at END",
+    [base_codec::json_str(email), base_codec::json_str(next), base_codec::json_str(home), base_codec::json_str(host_mesh::LOCAL_WORKSPACE)],
+  )?
+  Ok(())
+}
+
+// Two accounts had `email` before the station told their marks apart: those that say when they were made go by when each
+// had it, the others to nobody.
+fn MarkMover::split(self : MarkMover, pairs : AccountPairs, email : String) -> Result[Unit, sql_db::SqlError] {
+  let holder = pairs.holder(email)
+  let uses : Array[readops_core::AccountUse] = []
+  for p in pairs.of(email) { uses.push(readops_core::AccountUse::{ sub: p.sub, first: p.first.to_double(), last: p.last.to_double(), has: p.sub == holder }) }
+  let nobody = readops_core::UNCLAIMED + email
+  for t in MARK_TABLES {
+    for name in mark_names(self.db, t.name, email)? {
+      if !t.timed { self.bring_name(pairs, t, name, nobody, leave=false)?; continue }
+      for r in self.db.all("SELECT rowid AS id,at FROM " + t.name + " WHERE viewer=?1", [base_codec::json_str(name)])? {
+        let to = match readops_core::account_at(uses, readops_core::num(sql_db::row_val(r, "at"))) {
+          Some(sub) if sub == holder => continue
+          Some(sub) => pairs.place(sub)
+          None => nobody
+        }
+        self.bring_name(pairs, t, name, to, leave=false, row=Some(sql_db::row_val(r, "id")))?
+      }
+    }
+  }
+  Ok(())
+}
+
+// What was noted before it was dealt with (by a station from before, or by the mesh): an email two had is split, and an
+// account's marks under its emails of before are copied to its email of now.
+fn MarkMover::settle_noted(self : MarkMover, home : String) -> Result[Unit, sql_db::SqlError] {
+  let db = self.db
+  if db.first("SELECT 1 FROM account_emails WHERE settled=0 LIMIT 1", [])? is None { return Ok(()) }
+  let emails : Map[String, Bool] = Map::new()
+  let subs : Map[String, Bool] = Map::new()
+  for p in account_pairs(db)?.all { if !p.settled { emails.set(p.email, true); subs.set(p.sub, true) } }
+  for e in emails.keys() { note_creators(db, e, "", home)? }
+  let pairs = account_pairs(db)?
+  for e in emails.keys() { if pairs.of(e).length() > 1 { self.split(pairs, e)? } }
+  for sub in subs.keys() {
+    let to = pairs.current(sub)
+    if pairs.holder(to) != sub { continue }
+    // (the newest first: a mark there already stays)
+    let done = [to]
+    while true {
+      let left : Array[AccountPair] = []
+      for p in pairs.all { if p.sub == sub && !done.contains(p.email) && pairs.holder(p.email) == sub { left.push(p) } }
+      match newest_pair(left) {
+        Some(p) => { self.bring(pairs, p.email, pairs.place(sub), leave=true)?; done.push(p.email) }
+        None => break
+      }
+    }
+  }
+  let _ = db.run("UPDATE account_emails SET settled=1 WHERE settled=0", [])?
+  Ok(())
+}
+
+/// Account `sub` came to `ws` with `email` (`shown`: as its member's credential says it) by a credential issued at `iat`:
+/// kept, and the marks of whoever it changes for given to them. In the caller's transaction. Whom to tell: the emails
+/// whose marks changed, and `EVERYONE` where who rows are by did.
+fn settle_account(db : sql_db::Db, ws : String, sub : String, shown : String, email : String, now : Int64, iat : Int64, home : String, refused : Option[Map[String, Array[String]]]) -> Result[Array[String], sql_db::SqlError] {
+  let mover = MarkMover::{ db, refused, told: [] }
+  let naming = account_pairs(db)?.naming()
+  let known = db.first("SELECT 1 FROM account_emails WHERE ws=?1 AND sub=?2 AND email=?3 AND settled=1", [base_codec::json_str(ws), base_codec::json_str(sub), base_codec::json_str(email)])? is Some(_)
+  if !known { note_creators(db, email, sub, home)? }
+  mover.settle_noted(home)?
+  let was = account_pairs(db)?
+  // (a credential from before a change says no use of now: the next to have the email has it from then on)
+  let next = was.with(sub, email, iat, now)
+  let live = next.holder(email) == sub && next.current(sub) == email
+  let issued = iat * 1000L
+  keep_account_email(db, ws, sub, email, if live || iat <= 0L || issued > now { now } else { issued }, iat~, settled=true, shown~, live~)?
+  let pairs = account_pairs(db)?
+  mover.hand_over(was, pairs, sub, email)?
+  if pairs.naming() != naming { mover.tell(EVERYONE) }
+  Ok(mover.told)
+}
+
+// The marks that go to another as `sub` came with `email`.
+fn MarkMover::hand_over(self : MarkMover, was : AccountPairs, pairs : AccountPairs, sub : String, email : String) -> Result[Unit, sql_db::SqlError] {
+  let (before, holder) = (was.holder(email), pairs.holder(email))
+  if before != "" && before != holder {
+    // (one known to have it already, who has it now only as the other's credential proved older: both kept marks by it)
+    if holder != sub { self.split(pairs, email)? } else {
+      self.bring(pairs, email, match was.left_by(email, sub) { Some(left) => pairs.place(left); None => readops_core::UNCLAIMED + email }, leave=false)?
+    }
+  }
+  let now = pairs.current(sub)
+  if pairs.holder(now) != sub { return Ok(()) }
+  let to = pairs.place(sub)
+  if now == email && was.shown(sub, email) != to { self.bring(pairs, email, to, leave=false)? }
+  self.bring(pairs, PARKED + sub, to, leave=false)?
+  let from = was.current(sub)
+  if from != "" && from != now && pairs.holder(from) == sub { self.bring(pairs, from, to, leave=true)? }
+  Ok(())
+}

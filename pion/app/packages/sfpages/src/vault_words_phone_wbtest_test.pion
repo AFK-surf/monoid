@@ -1,0 +1,17 @@
+import "settings"
+import "ui"
+
+///|
+test "phone vault recovery word numbers stay readable at large text sizes" {
+  for scale in [1.0, 1.6] {
+    let td = setting_tester(settings::Route::Vault, 360.0, platform=2, mode="settings-vault-words", h=740.0)
+    td.set_font_scale(scale)
+    td.frame()
+    td.run_for(ui::move_most_ms)
+    if td.find("10") is Option::None { panic("The tenth recovery word needs its index") }
+    let fd = td.audit()
+    if !fd.is_empty() { panic("vault words audit failed: " + fd.join(" | ")) }
+    let sf = td.squeeze_faults()
+    if !sf.is_empty() { panic("vault words squeeze failed: " + sf.join(" | ")) }
+  }
+}

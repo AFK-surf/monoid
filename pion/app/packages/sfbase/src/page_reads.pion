@@ -5,7 +5,7 @@ import "settings"
 // What each page and each settings' page reads of the core as it is first drawn at rest, every one of it read there
 // whatever the core answers (a topic read only for some answers is not said, or is said by `then` after what decides
 // it): what a page opening waits for where a card, a panel or a sheet waits for what it reads too (gates_opens,
-// MBUI_OPEN_WHOLE), the screen as it was meanwhile: a press through open_answered (route_open_asks, route_open_then),
+// STILLFAIL_OPEN_WHOLE), the screen as it was meanwhile: a press through open_answered (route_open_asks, route_open_then),
 // a page come on top by any way through the pane's or the stack's wait (sfapp's page_opens_by, sfdesk's pane_opens).
 // One table, matched whole: a page or a route added says what it reads here or the compiler stops it.
 
@@ -19,7 +19,7 @@ pub struct OpenReads {
 
 ///|
 /// `asks`, and what a page deciding of the lock asks besides (`lockLive`, sfpages `lock_live`): nothing more where
-/// `MBUI_LOCK_LIVE` is off.
+/// `STILLFAIL_LOCK_LIVE` is off.
 fn with_lock_live(asks : Array[(String, collections::OrderedMap[String, codec::Json])], of : codec::Json) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
   if (lock_live_enabled.v)() {
     let pairs : Array[(String, codec::Json)] = [("workspace", of)]
@@ -96,6 +96,39 @@ pub fn reads_told(reads : OpenReads, ask : (String, collections::OrderedMap[Stri
 }
 
 ///|
+/// The topics of `reads` not told as `ask` has them now (open_told), each name once, asked as reads_told asks them:
+/// what it asks first, then what its `then` gives once all asked so far is told.
+pub fn reads_untold(reads : OpenReads, ask : (String, collections::OrderedMap[String, codec::Json]) -> TopicState) -> Array[String] {
+  let key = fn(a : (String, collections::OrderedMap[String, codec::Json])) { a.0 + "\u{1}" + codec::Json::Object(a.1).stringify() }
+  let keys = collections::arr_map(reads.asks, key)
+  let out : Array[String] = []
+  let note = fn(a : (String, collections::OrderedMap[String, codec::Json])) {
+    if !open_told(ask(a.0, a.1)) && !out.contains(a.0) {
+      out.push(a.0)
+    }
+  }
+  for a in reads.asks {
+    note(a)
+  }
+  while out.is_empty() {
+    let more = match reads.then {
+      Some(after) => collections::arr_filter(after(fn(a) { ask(a.0, a.1).value }), fn(a) { !keys.contains(key(a)) })
+      Option::None => []
+    }
+    if more.is_empty() {
+      break
+    }
+    for a in more {
+      if !keys.contains(key(a)) {
+        keys.push(key(a))
+        note(a)
+      }
+    }
+  }
+  out
+}
+
+///|
 /// Whether each picture at `urls` (a person's face) that a page shows as it opens (chat_opens') is in to be drawn,
 /// each said by `waits` (Source.picture_waits): none that the device holds being read by the core, or its decode not
 /// done; each asked, so all come at once. Waited for as what the page reads is, `page_local_ms` at most (2026-11-16: a
@@ -115,7 +148,7 @@ fn pictures_in(waits : (String) -> Bool, urls : Array[String]) -> Bool {
 }
 
 ///|
-/// What the settings' list reads (sfpages' settings_parts_of: 小屏's settings page, the settings' sidebar on 中屏 and
+/// What the settings' list reads (sfpages' settings_rows_of: 小屏's settings page, the settings' sidebar on 中屏 and
 /// 大屏): the workspace, its stations' rows, its connects, its vaults, its accounts (its lock is every shell's).
 pub fn settings_list_asks(ws : String) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
   let of = codec::Json::String(ws)
@@ -148,7 +181,8 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     .Me => {
       let accounts : (String, collections::OrderedMap[String, codec::Json]) = ("workspaces", collections::ordered_map_new())
       OpenReads::{
-        asks: [accounts],
+        // (its Git identity is the settings': sfpages git_personal_node)
+        asks: [accounts, ("settings", scope_)],
         then: Some(fn(read) {
           for a in settings::items(read(accounts), "workspaces") {
             for w in settings::items(Some(a), "workspaces") {
@@ -176,13 +210,17 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
         }),
       }
     }
+    // (its people are in the workspace's view alone: how their devices reach its stations is the workspace page's to read)
+    .Members => reads_of([("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))])
     .SecurityOpen => reads_of(with_lock_live([("lockDraft", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))], of))
     .Vault => reads_of(with_lock_live([("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))], of))
     // (how each station up is reached, sampled, is asked by its card alone; the workspace's devices are listed under
     // the stations, a block made as it comes into view: neither waited for)
     // (how each station up is reached, sampled, is asked by its card alone; the workspace's devices are listed under
     // the stations, a block made as it comes into view: neither waited for)
-    .Stations | .StationsOverview | .Hub | .Scheduling => reads_of([stations, ("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))])
+    .Stations | .Hub | .Scheduling => reads_of([stations, ("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))])
+    // (the overview counts what runs long on the machines too, as 后台任务 reads it: sfpages' stations_overview.pion)
+    .StationsOverview => reads_of([stations, ("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) })), ("longJobs", ({ let pairs : Array[(String, codec::Json)] = [("scope", of), ("every", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))])
     // (its station whole, then what its part shown reads as it is first drawn: sfpages' station_open_more)
     // (its station whole, then what its part shown reads as it is first drawn: sfpages' station_open_more)
     .Station(address) => {
@@ -191,8 +229,8 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
         asks: [("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) })), ask],
         then: Some(fn(read) {
           match read(ask) {
-            s if (match s { Some(codec::Json::Object(_)) => true, _ => false }) => // (the workspace's devices, its overview's last block, made as it comes into view: not waited for)
-            collections::arr_filter((station_open_more.v)(src, Workspace::{ id: ws, name: "", emoji: "", icon: "", email: "" }, address, collections::opt_unwrap(s)), fn(a) {
+            Some(v) if station_view_of(Some(v)) is Some(_) => // (the workspace's devices, its overview's last block, made as it comes into view: not waited for)
+            collections::arr_filter((station_open_more.v)(src, Workspace::{ id: ws, name: "", emoji: "", icon: "", email: "" }, address, v), fn(a) {
               a.0 != "devices"
             })
             _ => []
@@ -230,24 +268,23 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     // (its first page: sfbase bars.mbt place_reads')
     .Archive => reads_of([("archive", ({ let pairs : Array[(String, codec::Json)] = [("scope", of), ("limit", codec::Json::Number(60.0, Option::None))]; collections::ordered_map_from_array(pairs) }))])
     .AdbShare(_) => reads_of([("adbShare", collections::ordered_map_new())])
-    // (the built-in plugins' view; with 实验性功能's `plugins` on, the workspace's plugins of the station plugins_station
-    // picks of its rows, and nothing of them where it is off)
-    .Plugins => {
-      let passwords = ("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))
-      let prefs = ("prefs", collections::ordered_map_new())
+    // (the built-in plugins' view, and the prefs its rows are offered by)
+    .Plugins => reads_of([("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) })), ("prefs", collections::ordered_map_new())])
+    // (the workspace's plugins of the station plugins_station picks of its rows, nothing of them where they are off)
+    .WsPlugins =>
+    if !signals::untracked(fn() { plugins_on(ws) }) {
+      reads_of([stations])
+    } else {
       OpenReads::{
-        asks: [passwords, prefs],
+        asks: [stations],
         then: Some(fn(read) {
-          if !settings::feature_from(read(prefs), "plugins") {
-            return []
-          }
           match read(stations) {
             Some(codec::Json::Array(rows)) =>
             match plugins_station(rows) {
-              "" => [stations]
-              station => [stations, plugins_ask(ws, station, 0)]
+              "" => []
+              station => [plugins_ask(ws, station, 0)]
             }
-            _ => [stations]
+            _ => []
           }
         }),
       }
@@ -255,16 +292,16 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     .Plugin(arg) =>
     match plugin_route_of(arg) {
       // (a workspace's plugin of the station its route names; the workspace's role says who may lift a quarantine)
-      // (with 实验性功能's `plugins` off, nothing of it)
-      Some(_) if !plugins_feature.untracked() => reads_of([stations])
+      // (with the workspace's plugins off, nothing of it)
+      Some(_) if !signals::untracked(fn() { plugins_on(ws) }) => reads_of([stations])
       Some((station, id)) => reads_of([plugin_ask(ws, station, id), stations, ("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))])
       Option::None => reads_of([("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))])
     }
     // (a plugin's view as a page: its plugin of the station its route names, and the stations it is read with; its
     // module is the view's own, asked as it is shown)
-    .WorkspacePluginView(arg, _) =>
+    .WorkspacePluginView(arg, _) | .WorkspacePluginLayer(arg, _) =>
     match plugin_route_of(arg) {
-      Some((station, id)) if plugins_feature.untracked() => reads_of([plugin_ask(ws, station, id), stations])
+      Some((station, id)) if signals::untracked(fn() { plugins_on(ws) }) => reads_of([plugin_ask(ws, station, id), stations])
       _ => reads_of([stations])
     }
     // (the draft of the account it makes is the page's own, opened as it is made: never asked ahead)
@@ -274,13 +311,11 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     // (the vault picked in it, the page's own choice: its items read as it is made)
     // (the vault picked in it, the page's own choice: its items read as it is made)
     .VaultItems => reads_of(with_lock_live([("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) })), ("profiles", scope_)], of))
+    .VaultGrants => reads_of(with_lock_live([("vaultGrants", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))], of))
     .VaultItem(vault, item) =>
     reads_of(with_lock_live([("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) })), ("vaultItems", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of), ("vault", codec::Json::String(vault))]; collections::ordered_map_from_array(pairs) })), ("vaultUses", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of), ("vault", codec::Json::String(vault)), ("item", codec::Json::String(item))]; collections::ordered_map_from_array(pairs) }))], of))
-    .AutoDecisions | .Progress => reads_of([("settings", scope_)])
-    // (the station whose rule it shows, the page's own choice among them)
-    // (the station whose rule it shows, the page's own choice among them)
-    .AutoCompletion => reads_of([stations])
-    .AutoPolicy(address) | .StationArchiving(address) | .StationBackup(address) => reads_of([station_ask(ws, address)])
+    .Progress => reads_of([("settings", scope_)])
+    .StationArchiving(address) | .StationBackup(address) => reads_of([station_ask(ws, address)])
     // (each station's archiving is its row's, as it comes)
     // (each station's archiving is its row's, as it comes)
     .Archiving => reads_of([("settings", scope_), stations])
@@ -297,11 +332,10 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     // core's waited for)
     // (what this device keeps and its own settings, the build's own words, the lock every shell reads: nothing of the
     // core's waited for)
-    .Projects => reads_of([("projects", ({ let pairs : Array[(String, codec::Json)] = [("scope", of)]; collections::ordered_map_from_array(pairs) }))])
-    .Project(name) => reads_of([("project", ({ let pairs : Array[(String, codec::Json)] = [("scope", of), ("name", codec::Json::String(name))]; collections::ordered_map_from_array(pairs) }))])
+    .Tags => reads_of([("tags", ({ let pairs : Array[(String, codec::Json)] = [("scope", of)]; collections::ordered_map_from_array(pairs) }))])
     // (安全 decides of the lock, the one every shell reads: what says so, `lockLive`, answered at once)
     .Security => reads_of(with_lock_live([], of))
-    .Appearance | .General | .Experimental | .BarSettings | .KeptFiles | .KeptChat(_, _) | .About | .Shortcuts | settings::Route::Network | .LocalStation | .Permissions => reads_of([])
+    .Appearance | .General | .Experimental | .Classic | .BarSettings | .KeptFiles | .KeptChat(_, _) | .About | .Shortcuts | settings::Route::Network | .LocalStation | .Skydive | .Permissions => reads_of([])
   }
 }
 
@@ -343,10 +377,13 @@ pub fn page_reads(src : Source, ws : String, p : Page, wide : Bool) -> OpenReads
     // in them are the wide frame's own, sfdesk's pane_opens)
     // (a place of the rail's that is a settings' page: that page's; the stations' and the profiles' with what is picked
     // in them are the wide frame's own, sfdesk's pane_opens)
-    Page::Place("remote") => {
+    // (连接远程, a phone's page of 远程's machines: what 远程's own reads of them)
+    Page::Place("remote") | .RemoteConnect => {
       let terms_on = (src.asks_terminals)()
       OpenReads::{
-        asks: ({ let joined : Array[(String, collections::OrderedMap[String, codec::Json])] = []; joined.push(stations); let rest : Array[(String, collections::OrderedMap[String, codec::Json])] = if wide { [("prefs", collections::ordered_map_new())] } else { [] }; for x in rest { joined.push(x) }; joined }),
+        // (the prefs too: 实验性功能's remoteWorkspace says which 远程 is drawn; the wide frame's workbench's tabs, as it
+        // was, kept in them)
+        asks: [stations, ("prefs", collections::ordered_map_new())],
         then: Some(fn(read) {
           let out : Array[(String, collections::OrderedMap[String, codec::Json])] = []
           match read(stations) {

@@ -53,7 +53,22 @@ export function Callback() {
     return () => clearTimeout(timer);
   }, []);
   if (error !== null) {
-    return <Page title={t("web-login.failed")} lead={error}><Button variant="primary" onClick={() => void start(to)}>{t("web-login.again")}</Button></Page>;
+    return (
+      <Page title={t("web-login.failed")} lead={error}>
+        <Button
+          variant="primary"
+          onClick={() => {
+            setError(null);
+            setSlow(false);
+            start(to).catch((e: unknown) => {
+              setError(e instanceof SignInError ? t(`web-login.${e.key}`) : t("web-login.unreachable", { name: NAME, error: String(e) }));
+            });
+          }}
+        >
+          {t("web-login.again")}
+        </Button>
+      </Page>
+    );
   }
   if (!slow) return <Page title={t("web-login.signingIn")} />;
   return (

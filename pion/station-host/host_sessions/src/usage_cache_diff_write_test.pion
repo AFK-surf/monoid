@@ -1,0 +1,307 @@
+// A session's cache quarters made again whole of its calls (`usage_cache_of_session`) and written as what they change
+// of those kept: what is kept after is the whole remake's, row for row and column for column, in every case (a call
+// added to the last quarter or a new one, noted again for nothing, quarters slid out, a stale scope, an old call
+// changed or deleted, every call gone, another connection writing between the snapshot and the write), while a call
+// added writes one row and a note for nothing none. The reads and drops it adds seek by their index (`EXPLAIN QUERY
+// PLAN`).
+
+import "base_codec"
+import "builders_usage"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let UCD_Q : Int64 = 900000L
+
+let UCD_NOW : Int64 = 1791273600000L
+
+fn ucd_call(db : sql_db::Db, id : String, session : String, at : Int64, cache_read : Int64, context : Int64) -> Unit {
+  br_run(
+    db,
+    "INSERT INTO usage (id, at, session, profile, runtime, model, subagent, input, cache_read, cache_write, cache_write_long, output, context) VALUES (?1, ?2, ?3, 'p', 'claude', 'claude-opus-5-5', 0, 10, ?4, 5, 0, 1, ?5)",
+    [base_codec::json_str(id), sql_db::int64_to_json(at), base_codec::json_str(session), sql_db::int64_to_json(cache_read), sql_db::int64_to_json(context)],
+  )
+}
+
+fn ucd_line(ws : String, quarter : Int64, profile : String, runtime : String, model : String, fast : Int64, m : Array[Int64]) -> String {
+  let out = StringBuilder::new()
+  out.write_string(ws + "|" + quarter.to_string() + "|" + profile + "|" + runtime + "|" + model + "|" + fast.to_string() + "|")
+  for v in m {
+    out.write_string(v.to_string() + ",")
+  }
+  out.to_string()
+}
+
+fn ucd_joined(lines : Array[String]) -> String {
+  lines.sort()
+  let out = StringBuilder::new()
+  for l in lines {
+    out.write_string(l + "\n")
+  }
+  out.to_string()
+}
+
+/// What is kept of `session`, every column.
+fn ucd_kept(db : sql_db::Db, session : String) -> String {
+  let lines : Array[String] = []
+  match db.each_row(builders_usage::UC_EXISTING_READ, [base_codec::json_str(session)], fn(c : sql_db::RowCursor) -> Unit {
+    let m : Array[Int64] = []
+    for i in 0..<14 {
+      m.push(c.raw_i64(6 + i))
+    }
+    lines.push(ucd_line(c.str(0), c.raw_i64(1), c.str(2), c.str(3), c.str(4), c.raw_i64(5), m))
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("kept: " + e.message)
+  }
+  ucd_joined(lines)
+}
+
+/// What a whole remake of `session` at `now` keeps.
+fn ucd_made(db : sql_db::Db, session : String, now : Int64) -> String {
+  let rows = match builders_usage::usage_cache_of_session(db, session, builders_usage::usage_cache_kept_from(now) * UCD_Q) {
+    Ok(r) => r
+    Err(e) => panic("made: " + e.message)
+  }
+  let lines : Array[String] = []
+  for r in rows {
+    lines.push(ucd_line(r.ws, r.quarter, r.profile, r.runtime, r.model, r.fast, r.m))
+  }
+  ucd_joined(lines)
+}
+
+fn ucd_whole(db : sql_db::Db, session : String, now : Int64, label : String) -> Unit {
+  let kept = ucd_kept(db, session)
+  let made = ucd_made(db, session, now)
+  debug_assert(kept == made, label + ": kept is the whole remake's\n kept=" + kept + "\n made=" + made)
+  debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM usage_cache_dirty WHERE session = ?1", [base_codec::json_str(session)]) == 0, label + ": unnoted")
+}
+
+/// The writes `f` made of usage_cache_15m: (whole session drops, drops by key, plain puts, plain put rows, upserts,
+/// upsert rows, any other).
+struct UcdWrites {
+  mut session_drops : Int
+  mut key_drops : Int
+  mut puts : Int
+  mut put_rows : Int
+  mut upserts : Int
+  mut upsert_rows : Int
+  other : Array[String]
+}
+
+fn ucd_writes(db : sql_db::Db, f : () -> Unit) -> UcdWrites {
+  let w = UcdWrites::{ session_drops: 0, key_drops: 0, puts: 0, put_rows: 0, upserts: 0, upsert_rows: 0, other: [] }
+  db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+    if !sql.contains("usage_cache_15m") || sql.starts_with("SELECT") || sql.starts_with("EXPLAIN") {
+      return
+    }
+    if sql == builders_usage::USAGE_CACHE_SESSION_DROP {
+      w.session_drops = w.session_drops + 1
+    } else if sql == builders_usage::UC_ROW_DROP {
+      w.key_drops = w.key_drops + 1
+    } else if sql.starts_with("INSERT INTO usage_cache_15m") && sql.contains("ON CONFLICT") {
+      w.upserts = w.upserts + 1
+      w.upsert_rows = w.upsert_rows + params.length() / 21
+    } else if sql.starts_with("INSERT INTO usage_cache_15m") {
+      w.puts = w.puts + 1
+      w.put_rows = w.put_rows + params.length() / 21
+    } else {
+      w.other.push(sql)
+    }
+  }))
+  f()
+  db.set_query_observer(None)
+  w
+}
+
+fn ucd_step(db : sql_db::Db, now : Int64) -> UcdWrites {
+  ucd_writes(db, fn() {
+    match builders_usage::usage_cache_step(db, now) {
+      Ok(_) => ()
+      Err(e) => panic("step: " + e.message)
+    }
+  })
+}
+
+fn ucd_write_in_tx(db : sql_db::Db, session : String, now : Int64) -> UcdWrites {
+  ucd_writes(db, fn() {
+    match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { builders_usage::usage_cache_write_session(t, session, now) }) {
+      Ok(_) => ()
+      Err(e) => panic("write: " + e.message)
+    }
+  })
+}
+
+fn ucd_plan(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> String {
+  let out = StringBuilder::new()
+  let rs = match db.all("EXPLAIN QUERY PLAN " + sql, params) {
+    Ok(rs) => rs
+    Err(e) => panic("plan: " + e.message)
+  }
+  for p in rs {
+    match sql_db::row_val(p, "detail") {
+      base_codec::Json::Str(s) => out.write_string(s + ";")
+      _ => ()
+    }
+  }
+  out.to_string()
+}
+
+/// A session of `n` quarters, a call each (every other quarter two), made and kept.
+fn ucd_session(db : sql_db::Db, s : String, n : Int) -> Unit {
+  for k in 0..<n {
+    let at = UCD_NOW - (n - k).to_int64() * UCD_Q
+    ucd_call(db, s + "-" + k.to_string(), s, at, 30L, 40000L)
+    if k % 2 == 0 {
+      ucd_call(db, s + "-" + k.to_string() + "b", s, at + 60000L, 39000L, 41000L)
+    }
+  }
+  let _ = ucd_step(db, UCD_NOW)
+  debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM usage_cache_15m WHERE session = ?1", [base_codec::json_str(s)]) == n, s + ": made")
+  ucd_whole(db, s, UCD_NOW, s + " made")
+}
+
+test "usage-cache diff write: its read and drop seek by index, no table scanned or sorted" {
+  let db = w15c_usage_db()
+  let read = ucd_plan(db, builders_usage::UC_EXISTING_READ, [base_codec::json_str("s")])
+  debug_assert(read.contains("SEARCH usage_cache_15m USING INDEX usage_cache_15m_session (session=?)"), "read by session: " + read)
+  debug_assert(!read.contains("SCAN") && !read.contains("TEMP B-TREE"), "read scans nothing: " + read)
+  let drop = ucd_plan(
+    db,
+    builders_usage::UC_ROW_DROP,
+    [base_codec::json_str("w"), sql_db::int64_to_json(1L), base_codec::json_str("s"), base_codec::json_str("p"), base_codec::json_str("claude"), base_codec::json_str("m"), sql_db::int64_to_json(0L)],
+  )
+  debug_assert(drop.contains("SEARCH usage_cache_15m USING PRIMARY KEY"), "drop by key: " + drop)
+  debug_assert(!drop.contains("SCAN"), "drop scans nothing: " + drop)
+  db.close()
+}
+
+test "usage-cache diff write: a call added writes its quarter alone, a note for nothing writes none" {
+  let db = w15c_usage_db()
+  let s = "ucd-steady"
+  ucd_session(db, s, 120)
+  // Another session kept beside it, never touched.
+  ucd_session(db, "ucd-other", 3)
+  let other_before = ucd_kept(db, "ucd-other")
+  // A call in the last quarter: that quarter's row changes, no other.
+  ucd_call(db, s + "-more", s, UCD_NOW - UCD_Q + 120000L, 39500L, 41000L)
+  let w = ucd_step(db, UCD_NOW)
+  debug_assert(w.session_drops == 0 && w.key_drops == 0, "nothing let go of: " + w.session_drops.to_string() + "/" + w.key_drops.to_string())
+  debug_assert(w.puts == 0, "no plain put")
+  debug_assert(w.upserts == 1 && w.upsert_rows == 1, "one row written: " + w.upserts.to_string() + "x, " + w.upsert_rows.to_string() + " rows")
+  debug_assert(w.other.length() == 0, "no other write")
+  ucd_whole(db, s, UCD_NOW, "a call in the last quarter")
+  // A call in a quarter of its own: one new row put.
+  ucd_call(db, s + "-new", s, UCD_NOW + 1000L, 39500L, 41000L)
+  let w2 = ucd_step(db, UCD_NOW + 2000L)
+  debug_assert(w2.session_drops == 0 && w2.key_drops == 0 && w2.puts == 0, "a new quarter: nothing let go of")
+  debug_assert(w2.upserts == 1 && w2.upsert_rows == 1, "a new quarter: one row")
+  ucd_whole(db, s, UCD_NOW + 2000L, "a call in a new quarter")
+  debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM usage_cache_15m WHERE session = ?1", [base_codec::json_str(s)]) == 121, "121 quarters")
+  // Noted again with nothing changed: no quarter written, the note let go of.
+  br_run(db, "INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (?1)", [base_codec::json_str(s)])
+  let w3 = ucd_step(db, UCD_NOW + 2000L)
+  debug_assert(w3.session_drops == 0 && w3.key_drops == 0 && w3.puts == 0 && w3.upserts == 0 && w3.other.length() == 0, "a note for nothing writes no quarter")
+  ucd_whole(db, s, UCD_NOW + 2000L, "noted for nothing")
+  debug_assert(ucd_kept(db, "ucd-other") == other_before, "the other session's quarters untouched")
+  db.close()
+}
+
+test "usage-cache diff write: slid out, stale scope, old calls changed or deleted, every call gone: the whole remake's" {
+  let db = w15c_usage_db()
+  let s = "ucd-edit"
+  ucd_session(db, s, 40)
+  // Quarters slid out of the window, written by the session alone (no step's letting go of old quarters first).
+  let later = UCD_NOW + builders_usage::USAGE_CACHE_KEEP_MS - 30L * UCD_Q
+  let made_later = ucd_made(db, s, later)
+  let slid = 40 - made_later.split("\n").length() + 1
+  debug_assert(slid > 0 && slid < 40, "some quarters slide out: " + slid.to_string())
+  let w = ucd_write_in_tx(db, s, later)
+  debug_assert(w.session_drops == 0 && w.key_drops == slid, "each slid quarter let go of by its key: " + w.key_drops.to_string())
+  debug_assert(w.puts == 0, "no plain put")
+  ucd_whole(db, s, later, "slid out")
+  // A kept row of a stale scope: let go of by its key, the right one put.
+  let q0 = br_count(db, "SELECT MAX(quarter) AS n FROM usage_cache_15m WHERE session = ?1", [base_codec::json_str(s)]).to_int64()
+  br_run(db, "UPDATE usage_cache_15m SET scope = 'ws-old' WHERE session = ?1 AND quarter = ?2", [base_codec::json_str(s), sql_db::int64_to_json(q0)])
+  let w2 = ucd_write_in_tx(db, s, later)
+  debug_assert(w2.key_drops == 1 && w2.upserts == 1 && w2.upsert_rows == 1 && w2.session_drops == 0, "a stale scope's row swapped alone")
+  ucd_whole(db, s, later, "a stale scope")
+  // Every kept row of a stale scope: made again whole.
+  br_run(db, "UPDATE usage_cache_15m SET scope = 'ws-old' WHERE session = ?1", [base_codec::json_str(s)])
+  let w3 = ucd_write_in_tx(db, s, later)
+  debug_assert(w3.session_drops == 1 && w3.key_drops == 0 && w3.upserts == 0 && w3.puts > 0, "every row stale: made again whole")
+  ucd_whole(db, s, later, "every scope stale")
+  // A kept metric off: set back in place.
+  br_run(db, "UPDATE usage_cache_15m SET lost_in = lost_in + 7 WHERE session = ?1 AND quarter = ?2", [base_codec::json_str(s), sql_db::int64_to_json(q0 - 3L)])
+  let w4 = ucd_write_in_tx(db, s, later)
+  debug_assert(w4.upserts == 1 && w4.upsert_rows == 1 && w4.key_drops == 0 && w4.session_drops == 0, "a metric off: its row alone")
+  ucd_whole(db, s, later, "a metric off")
+  // An old call changed: its quarter and the next's continuation change.
+  br_run(db, "UPDATE usage SET cache_read = 41000, context = 60000 WHERE id = ?1", [base_codec::json_str(s + "-30")])
+  let w5 = ucd_step(db, later)
+  debug_assert(w5.session_drops == 0 && w5.key_drops == 0 && w5.upserts == 1 && w5.upsert_rows >= 1 && w5.upsert_rows <= 3, "an old call changed: its quarters alone, " + w5.upsert_rows.to_string())
+  ucd_whole(db, s, later, "an old call changed")
+  // An old call deleted: a quarter of one call let go of by its key.
+  br_run(db, "DELETE FROM usage WHERE id = ?1", [base_codec::json_str(s + "-33")])
+  let w6 = ucd_step(db, later)
+  debug_assert(w6.session_drops == 0 && w6.key_drops == 1, "a quarter's only call deleted: let go of by key")
+  ucd_whole(db, s, later, "an old call deleted")
+  // Every call gone: every quarter let go of.
+  br_run(db, "DELETE FROM usage WHERE session = ?1", [base_codec::json_str(s)])
+  let w7 = ucd_step(db, later)
+  debug_assert(w7.session_drops == 1 && w7.puts == 0 && w7.upserts == 0, "every call gone: let go of whole")
+  debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM usage_cache_15m WHERE session = ?1", [base_codec::json_str(s)]) == 0, "none kept")
+  ucd_whole(db, s, later, "every call gone")
+  // A session never kept: put plainly, as before.
+  let fresh = "ucd-fresh"
+  ucd_call(db, fresh + "-0", fresh, later - UCD_Q, 30L, 40000L)
+  ucd_call(db, fresh + "-1", fresh, later - 2L * UCD_Q, 30L, 40000L)
+  let w8 = ucd_step(db, later)
+  debug_assert(w8.session_drops == 0 && w8.key_drops == 0 && w8.upserts == 0 && w8.puts == 1 && w8.put_rows == 2, "a new session put plainly")
+  ucd_whole(db, fresh, later, "a new session")
+  db.close()
+}
+
+test "usage-cache diff write: another connection writing between snapshot and write still leaves the whole remake's" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/ucd-diff-" + station_sys::random_hex(6).unwrap_or("t")
+  debug_assert(station_sys::mkdir_p(dir), "dir")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  match db.exec("PRAGMA journal_mode = WAL") { Ok(_) => (); Err(e) => panic(e.message) }
+  let s = "ucd-race"
+  ucd_session(db, s, 30)
+  let other = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  // 1) The other corrupts a kept row and adds a call while the first snapshot is read: the retry's snapshot reads
+  //    both, and its diff alone is written.
+  ucd_call(other, s + "-r0", s, UCD_NOW - UCD_Q + 200000L, 39500L, 41000L)
+  let r1 = match builders_usage::uc_step_session_observed(db, s, UCD_NOW, fn(attempt : Int) {
+    if attempt == 0 {
+      br_run(other, "UPDATE usage_cache_15m SET records = 999 WHERE session = ?1 AND quarter = ?2", [base_codec::json_str(s), sql_db::int64_to_json(UCD_NOW / UCD_Q - 10L)])
+      ucd_call(other, s + "-r1", s, UCD_NOW - 5L * UCD_Q + 200000L, 39500L, 41000L)
+    }
+  }) {
+    Ok(r) => r
+    Err(e) => panic("race 1: " + e.message)
+  }
+  debug_assert(r1.0 == 2 && !r1.1, "retried once locklessly")
+  ucd_whole(db, s, UCD_NOW, "a write between snapshot and write")
+  // 2) Two collisions: the remake and its diff inside the write.
+  ucd_call(other, s + "-r2", s, UCD_NOW - 7L * UCD_Q + 200000L, 39500L, 41000L)
+  let r2 = match builders_usage::uc_step_session_observed(db, s, UCD_NOW, fn(attempt : Int) {
+    br_run(other, "UPDATE usage_cache_15m SET lost_tok = lost_tok + 1 WHERE session = ?1 AND quarter = ?2", [base_codec::json_str(s), sql_db::int64_to_json(UCD_NOW / UCD_Q - 12L - attempt.to_int64())])
+    ucd_call(other, s + "-r3-" + attempt.to_string(), s, UCD_NOW - 9L * UCD_Q + 200000L + attempt.to_int64(), 39500L, 41000L)
+  }) {
+    Ok(r) => r
+    Err(e) => panic("race 2: " + e.message)
+  }
+  debug_assert(r2.0 == 2 && r2.1, "fell back into the write")
+  ucd_whole(db, s, UCD_NOW, "two collisions")
+  other.close()
+  db.close()
+  for f in [path, path + "-wal", path + "-shm", path + "-journal"] {
+    let _ = station_sys::unlink(f)
+  }
+  debug_assert(station_sys::rmdir(dir), "scratch removed")
+}

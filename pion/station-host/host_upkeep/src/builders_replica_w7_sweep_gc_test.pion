@@ -8,8 +8,10 @@ import "builders_replica"
 import "host_native"
 import "js_json"
 import "station_sys"
+import "host_shim"
 
-test "w7 builders-replica: dual-exporter A->B->A cross-gen, same-gen, and multi-workspace paginated sweep handovers" {
+test "w7 builders-replica: dual-exporter A->B->A cross-gen, same-gen, and multi-workspace paginated sweep handovers" (w : World) {
+  host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("w7-dual-sweep")
   let data = root + "/data"
   debug_assert(station_sys::mkdir_p(data), "mkdir data")
@@ -29,7 +31,7 @@ test "w7 builders-replica: dual-exporter A->B->A cross-gen, same-gen, and multi-
     for name in names {
       let body = tag + "-" + name + "-" + rw3_str_repeat("x", 1600)
       payloads.set(name, body)
-      debug_assert(station_sys::write_file_atomic(tr_dir + "/" + name, body.to_bytes()), "write " + name)
+      debug_assert(station_sys::write_file_mode(tr_dir + "/" + name, body.to_bytes()), "write " + name)
     }
     debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:a','cid-sweep4','p1',1,'agy')", []).is_ok(), "ins rs")
     db.close()
@@ -106,10 +108,11 @@ test "w7 builders-replica: dual-exporter A->B->A cross-gen, same-gen, and multi-
       let body = "sgen-v2-" + name + "-" + rw3_str_repeat("q", 1800)
       v2.set(name, body)
       let fp = tr_dir + "/" + name
-      debug_assert(station_sys::write_file_atomic(fp, body.to_bytes()), "write v2 " + name)
+      debug_assert(station_sys::write_file_mode(fp, body.to_bytes()), "write v2 " + name)
       debug_assert(builders_replica::c_utimes(fp, 1700000015.0) == 0, "utimes v2")
     }
-    let exp_b = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { 1700000015000.0 }, chunk_bytes=1024, transcript_pass_files=1, compact_heads=true) {
+    // (the run's first pass sweeps whole however soon after A's: `full_transcript_sweep_ms=0.0`)
+    let exp_b = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { 1700000015000.0 }, chunk_bytes=1024, transcript_pass_files=1, compact_heads=true, full_transcript_sweep_ms=0.0) {
       Ok(e) => e
       Err(e) => panic(e)
     }
@@ -156,8 +159,8 @@ test "w7 builders-replica: dual-exporter A->B->A cross-gen, same-gen, and multi-
     debug_assert(station_sys::mkdir_p(w_dir) && station_sys::mkdir_p(z_dir), "mkdir w/z")
     let w_file = w_dir + "/w1.md"
     let z_names = ["z1.md", "z2.md", "z3.md"]
-    debug_assert(station_sys::write_file_atomic(w_file, ("mw-v1-w-" + rw3_str_repeat("a", 1600)).to_bytes()), "write w1")
-    for zn in z_names { debug_assert(station_sys::write_file_atomic(z_dir + "/" + zn, ("mw-v1-" + zn + "-" + rw3_str_repeat("b", 1600)).to_bytes()), "write " + zn) }
+    debug_assert(station_sys::write_file_mode(w_file, ("mw-v1-w-" + rw3_str_repeat("a", 1600)).to_bytes()), "write w1")
+    for zn in z_names { debug_assert(station_sys::write_file_mode(z_dir + "/" + zn, ("mw-v1-" + zn + "-" + rw3_str_repeat("b", 1600)).to_bytes()), "write " + zn) }
     debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:a','cid-mw-w','p1',1,'agy'),('chat:o','cid-mw-z','p1',1,'agy')", []).is_ok(), "ins mw rs")
     db.close()
 
@@ -178,17 +181,18 @@ test "w7 builders-replica: dual-exporter A->B->A cross-gen, same-gen, and multi-
     let prev_w_to = rw3_jnum(rw7_head(pa, RW3_HOME), "to").to_int()
     let prev_z_to = rw3_jnum(rw7_head(pa, RW3_OTHER), "to").to_int()
 
-    debug_assert(station_sys::write_file_atomic(w_file, ("mw-v2-w-" + rw3_str_repeat("c", 1800)).to_bytes()), "write w v2")
+    debug_assert(station_sys::write_file_mode(w_file, ("mw-v2-w-" + rw3_str_repeat("c", 1800)).to_bytes()), "write w v2")
     debug_assert(builders_replica::c_utimes(w_file, 1700000015.0) == 0, "utimes w v2")
     let z_v2 : Map[String, String] = Map::new()
     for zn in z_names {
       let body = "mw-v2-" + zn + "-" + rw3_str_repeat("d", 1800)
       z_v2.set(zn, body)
       let fp = z_dir + "/" + zn
-      debug_assert(station_sys::write_file_atomic(fp, body.to_bytes()), "write z v2")
+      debug_assert(station_sys::write_file_mode(fp, body.to_bytes()), "write z v2")
       debug_assert(builders_replica::c_utimes(fp, 1700000015.0) == 0, "utimes z v2")
     }
-    let exp_b = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { 1700000015000.0 }, chunk_bytes=1024, transcript_pass_files=1, compact_heads=true) {
+    // (the run's first pass sweeps whole however soon after A's: `full_transcript_sweep_ms=0.0`)
+    let exp_b = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { 1700000015000.0 }, chunk_bytes=1024, transcript_pass_files=1, compact_heads=true, full_transcript_sweep_ms=0.0) {
       Ok(e) => e
       Err(e) => panic(e)
     }
@@ -227,7 +231,8 @@ test "w7 builders-replica: dual-exporter A->B->A cross-gen, same-gen, and multi-
   brd_rm_rf(root)
 }
 
-test "w7 builders-replica: chunk GC shared foreign-workspace preservation, empty-ws scan skip, chmod 0555 & 0444 grace sweeps" {
+test "w7 builders-replica: chunk GC shared foreign-workspace preservation, empty-ws scan skip, chmod 0555 & 0444 grace sweeps" (w : World) {
+  host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("w7-chunk-gc")
   let data = root + "/data"
   debug_assert(station_sys::mkdir_p(data), "mkdir data")
@@ -262,7 +267,7 @@ test "w7 builders-replica: chunk GC shared foreign-workspace preservation, empty
   {
     let (sub, db_path, w_file, z_file) = make_two("shared")
     let body = "same transcript in two workspaces " + rw3_str_repeat("s", 1500)
-    debug_assert(station_sys::write_file_atomic(w_file, body.to_bytes()), "write w")
+    debug_assert(station_sys::write_file_mode(w_file, body.to_bytes()), "write w")
     let rep = sub + "/rep"
     let mut now_a = 1700000000000.0
     let exp_a = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { now_a }, chunk_bytes=1024, chunk_gc_grace_ms=0.0) {
@@ -274,7 +279,7 @@ test "w7 builders-replica: chunk GC shared foreign-workspace preservation, empty
     let shared = rw7_chunks_of_row(rep, w_file)
     debug_assert(shared.length() > 0, "A wrote shared chunks")
 
-    debug_assert(station_sys::write_file_atomic(z_file, body.to_bytes()), "write z")
+    debug_assert(station_sys::write_file_mode(z_file, body.to_bytes()), "write z")
     let exp_b = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { 1700000001000.0 }, chunk_bytes=1024, chunk_gc_grace_ms=0.0) {
       Ok(e) => e
       Err(e) => panic(e)
@@ -295,7 +300,7 @@ test "w7 builders-replica: chunk GC shared foreign-workspace preservation, empty
   // (b) Workspace without a head does not make later sweeps scan whole chunks/; fresh exporter collects stray.
   {
     let (sub, db_path, w_file, _z_file) = make_two("emptyws")
-    debug_assert(station_sys::write_file_atomic(w_file, ("home transcript " + rw3_str_repeat("h", 1500)).to_bytes()), "write w")
+    debug_assert(station_sys::write_file_mode(w_file, ("home transcript " + rw3_str_repeat("h", 1500)).to_bytes()), "write w")
     let rep = sub + "/rep"
     let mut now = 1700000000000.0
     let exp = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { now }, chunk_bytes=1024, chunk_gc_grace_ms=0.0) {
@@ -305,7 +310,7 @@ test "w7 builders-replica: chunk GC shared foreign-workspace preservation, empty
     rw7_ask_places(exp, rw3_places([(RW3_HOME, "Home"), (RW3_OTHER, "Other"), ("wsempty", "empty")]))
     let _ = rw7_drain_bounded(exp, told_tr)
     let stray = rep + "/chunks/" + rw3_str_repeat("f", 64)
-    debug_assert(station_sys::write_file_atomic(stray, "stray".to_bytes()), "plant stray")
+    debug_assert(station_sys::write_file_mode(stray, "stray".to_bytes()), "plant stray")
     now = 1700000001000.0
     let _ = rw7_drain_bounded(exp, told_tr)
     now = 1700000002000.0
@@ -327,7 +332,7 @@ test "w7 builders-replica: chunk GC shared foreign-workspace preservation, empty
   for spec in [("ro0", 0.0, 365), ("ro60", 60000.0, 365), ("nx0", 0.0, 292), ("nx600", 600000.0, 292)] {
     let (tag, grace, mode) = spec
     let (sub, db_path, w_file, _z_file) = make_two(tag)
-    debug_assert(station_sys::write_file_atomic(w_file, ("gc perm " + tag + " " + rw3_str_repeat("r", 1500)).to_bytes()), "write w")
+    debug_assert(station_sys::write_file_mode(w_file, ("gc perm " + tag + " " + rw3_str_repeat("r", 1500)).to_bytes()), "write w")
     let rep = sub + "/rep"
     let mut now = 1700000000000.0
     let exp = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { now }, chunk_bytes=1024, chunk_gc_grace_ms=grace) {

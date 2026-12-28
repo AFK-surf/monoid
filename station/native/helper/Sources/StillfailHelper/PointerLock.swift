@@ -132,7 +132,7 @@ struct RemoteMoveDetector {
       reset()
     }
     self.foreground = foreground
-    if !hidden || appHidden == false {
+    if !hidden || appHidden != true {
       lastHidden = false
       physical()
       if releaseSince == nil { releaseSince = at }
@@ -141,8 +141,37 @@ struct RemoteMoveDetector {
     }
     lastHidden = true
     releaseSince = nil
-    if let first = firstMove, moves >= 1, at - first >= PointerLockDetector.enterMs { locked = true }
+    if let first = firstMove, moves >= 2, at - first >= PointerLockDetector.enterMs { locked = true }
     return locked
+  }
+}
+
+/// Tracks external session motion counts by filtering out this helper's own stationary `relative` posts,
+/// handling wrap-around and brief post-vs-counter skew without fabricating stationary-motion evidence.
+struct ExternalMotionFilter {
+  private var lastRaw: UInt32?
+  private var lastSelf: UInt32 = 0
+  private var credit: Int64 = 0
+  private(set) var serial: UInt32 = 0
+
+  mutating func take(raw: UInt32, selfRelative: UInt32) -> UInt32 {
+    guard let prev = lastRaw else {
+      lastRaw = raw
+      lastSelf = selfRelative
+      return serial
+    }
+    let rawDelta = Int64(raw &- prev)
+    let selfDelta = Int64(selfRelative &- lastSelf)
+    lastRaw = raw
+    lastSelf = selfRelative
+    let net = rawDelta - selfDelta - credit
+    if net > 0 {
+      serial &+= UInt32(truncatingIfNeeded: net)
+      credit = 0
+    } else {
+      credit = min(-net, 8)
+    }
+    return serial
   }
 }
 
@@ -198,10 +227,10 @@ final class PointerLockWatch {
   }
 
   /// Whether the pointer is hidden and why, read where `CGCursorIsVisible` reads it so its offsets follow the
-  /// system's; nil where `CGCursorIsVisible` is not had.
+  /// system's; nil when SkyLight's scoreboard cannot be decoded (fail open: never confuse typing's
+  /// `setHiddenUntilMouseMoves` with an app hiding the pointer, since posted `CGEvent`s never clear it).
   private static let cursorState: (() -> (hidden: Bool, appHidden: Bool?))? = {
     guard let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGCursorIsVisible") else { return nil }
-    let visible = unsafeBitCast(f, to: (@convention(c) () -> Int32).self)
     #if arch(arm64)
     // Only for a plain arm64 build (`scripts/native.ts --arch arm64`), not arm64e: its pointers here carry no PAC.
     let insns = UnsafePointer<UInt32>(OpaquePointer(f))
@@ -220,7 +249,7 @@ final class PointerLockWatch {
         let scoreboard = unsafeBitCast(p, to: (@convention(c) () -> UnsafePointer<UnsafePointer<UInt8>?>?).self)
         if let sb = scoreboard(), sb.pointee != nil {
           return {
-            guard let sb = scoreboard(), let sh = sb.pointee else { return (visible() == 0, nil) }
+            guard let sb = scoreboard(), let sh = sb.pointee else { return (false, false) }
             let byApp = (sh[layout.appOffset] & 1) != 0
             let byTyping = (sh[layout.typingOffset] & 1) != 0
             return (byApp || byTyping, byApp ? true : (byTyping ? false : nil))
@@ -229,13 +258,15 @@ final class PointerLockWatch {
       }
     }
     #endif
-    return { (visible() == 0, nil) }
+    return nil
   }()
 
   let channel: Channel
   private let lock = NSLock()
   private var passive = PointerLockDetector()
   private var remote = RemoteMoveDetector()
+  private var externalMotion = ExternalMotionFilter()
+  private var selfRelativeMoves: UInt32 = 0
   private var said = false
   private var timer: DispatchSourceTimer?
   private let start = DispatchTime.now().uptimeNanoseconds
@@ -250,6 +281,13 @@ final class PointerLockWatch {
   func moved() {
     lock.lock()
     remote.moved(at: now())
+    lock.unlock()
+  }
+
+  /// One of the viewer's relative moves/drags posted at the current cursor position (on the input's queue).
+  func relativeMoved() {
+    lock.lock()
+    selfRelativeMoves &+= 1
     lock.unlock()
   }
 
@@ -285,9 +323,13 @@ final class PointerLockWatch {
   }
 
   private func look() {
-    let s = Self.sample()
+    var s = Self.sample()
     let at = now()
     lock.lock()
+    if var sample = s {
+      sample.motionSerial = externalMotion.take(raw: sample.motionSerial, selfRelative: selfRelativeMoves)
+      s = sample
+    }
     let held = passive.take(s, eligible: true, at: at)
     let moved = s.map { remote.take(hidden: $0.hidden, appHidden: $0.appHidden, foreground: $0.foreground, at: at) } ?? remote.locked
     lock.unlock()

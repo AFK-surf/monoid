@@ -382,20 +382,3 @@ test "parity(notice-last-bounded): native tail readable without guard, missing-l
 }
 
 // ── local-status.test.ts (waiting sessions SQLite contract) ───────────────────
-
-test "parity(local-status): waiting_for_people returns open sessions whose latest turn asked and nobody answered" {
-  let store = match station_store::Store::open(":memory:", now_ms=1000L) {
-    Ok(s) => s
-    Err(e) => panic(e.message)
-  }
-  let db = store.db
-  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s-wait','ember','thread','claude','cc','/w','t1',1,1000,'w1'),('s-done','ember','thread','claude','cc','/w','t2',1,1000,'w1'),('s-arch','ember','thread','claude','cc','/w','t3',1,1000,'w1')", []).is_ok(), "sessions")
-  debug_assert(db.run("UPDATE sessions SET archived_at=500 WHERE key='s-arch'", []).is_ok(), "archive s-arch")
-  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need) VALUES('t1','s-wait','input',100,900,'completed','need_human','approve deploy'),('t2','s-done','input',100,900,'completed','all_done',NULL),('t3','s-arch','input',100,900,'completed','need_human','old')", []).is_ok(), "turns")
-  let waiting = match store.waiting_for_people(0L, 10) {
-    Ok(ws) => ws
-    Err(e) => panic(e.message)
-  }
-  debug_assert(waiting.length() == 1 && waiting[0].key == "s-wait", "only open unarchived need_human session waits")
-  store.close()
-}

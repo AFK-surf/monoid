@@ -3,6 +3,7 @@ name = "station_readops_harness"
 version = "0.1.0"
 
 [dependencies]
+station_sys = { path = "../../../station-main/packages/station_sys" }
 base_codec = { workspace = true }
 builders_core = { workspace = true }
 builders_legacy = { workspace = true }
@@ -23,3 +24,4 @@ readops_views = { workspace = true }
 sessions_actors = { workspace = true }
 sessions_core = { workspace = true }
 sql_db = { workspace = true }
+sqlite_ffi = { workspace = true }

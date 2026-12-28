@@ -7,10 +7,10 @@ fn user_tab_idle_due(previous : Option[Int64], viewed : Bool, now : Int64) -> Op
 fn BrowserManager::sweep_chrome_user_tabs(self : BrowserManager, w : World, children : Scope) -> Int {
   let chrome = self.chrome
   let now = clock_monotonic_us()/1000L
-  let records = chrome.users.tabs.lock()
   let tabs : Array[UserBrowserTab] = []
-  for id in records.keys() { if records[id].target != "" { tabs.push(records[id]) } }
-  chrome.users.tabs.unlock()
+  chrome.users.tabs.with_lock(fn(records) {
+    for id in records.keys() { if records[id].target != "" { tabs.push(records[id]) } }
+  })
   let active : Map[String,Int64] = Map::new()
   let mut next = -1
   for tab in tabs {

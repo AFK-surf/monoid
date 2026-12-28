@@ -1,0 +1,96 @@
+import "base_codec"
+import "station_sys"
+
+fn sf_must(ok : Bool, what : String) -> Unit { if !ok { panic(what) } }
+
+fn sf_files(text : String) -> base_codec::Json { skill_files_json([("SKILL.md", text.to_bytes())]) }
+
+fn sf_text(dir : String) -> String {
+  match station_sys::read_file_strict(dir + "/SKILL.md") { Ok(b) => b.to_string(); Err(_) => "" }
+}
+
+// Nothing hidden left beside the skills of `root`.
+fn sf_clean(root : String) -> Bool {
+  for name in station_sys::read_dir(root).unwrap_or([]) { if name.starts_with(".") { return false } }
+  true
+}
+
+test "a skill replaced is there at every moment, and where names cannot change places it is replaced all the same" (w : World) {
+  station_sys::set_world(w)
+  let root = at_scratch("skill-write")
+  let dir = root + "/ember"
+  sf_must(skill_write(dir, sf_files("one"), false).is_ok() && sf_text(dir) == "one", "written first")
+  // (the one step that changes what is at the skill's name: the old one is there before it, the new one after it)
+  let mut steps = 0
+  let put = skill_write(dir, sf_files("two"), false, exchange=fn(a : String, b : String) -> Bool {
+    steps += 1
+    sf_must(b == dir && sf_text(dir) == "one" && sf_text(a) == "two", "both whole before")
+    let done = station_sys::rename_exchange(a, b)
+    sf_must(!done || (sf_text(dir) == "two" && sf_text(a) == "one"), "both whole after")
+    done
+  })
+  sf_must(put.is_ok() && steps == 1 && sf_text(dir) == "two" && sf_clean(root), "replaced in one step, nothing left")
+  sf_must(skill_write(dir, sf_files("three"), false, exchange=fn(_ : String, _ : String) -> Bool { false }).is_ok(), "no such step here")
+  sf_must(sf_text(dir) == "three" && sf_clean(root), "replaced, nothing left")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+let SF_ID : String = "sh-1234567890"
+
+// A station that shares its skill `ember`, seen once.
+fn sf_shares(root : String) -> Sharing {
+  sf_must(station_sys::mkdir_p(root + "/agent/skills/ember") && station_sys::write_file_atomic(root + "/agent/skills/ember/SKILL.md", "mine".to_bytes()), "a skill")
+  sf_must(station_sys::write_file_atomic(root + "/config.json", ("{\"sharedSkills\":{\"ember\":\"" + SF_ID + "\"}}").to_bytes()), "shared")
+  let sh = sp_sharing(root)
+  let _ = sh.sync_skills(None)
+  sh
+}
+
+fn sf_shared(root : String) -> Bool { shared_skills(None, root).length() == 1 }
+
+test "a shared skill a stop left aside is put back as the station starts, and stays shared" (w : World) {
+  station_sys::set_world(w)
+  let root = at_scratch("skill-back")
+  let skills = root + "/agent/skills"
+  let sh = sf_shares(root)
+  // (ended between the two renames: the old one aside, the new one still beside it; another skill's leftover too)
+  sf_must(station_sys::rename(skills + "/ember", skills + "/.stillfail-bak-7-1"), "aside")
+  for left in ["/.stillfail-tmp-7-1", "/.stillfail-bak-8-1"] {
+    sf_must(station_sys::mkdir_p(skills + left) && station_sys::write_file_atomic(skills + left + "/SKILL.md", "other".to_bytes()), "left")
+  }
+  sh.settle_skills(None)
+  sh.follow_skills(None)
+  sf_must(sf_text(skills + "/ember") == "mine" && sf_shared(root), "back in its place, still shared")
+  sf_must(entry_kind(skills + "/.stillfail-bak-7-1") == "" && sf_text(skills + "/.stillfail-bak-8-1") == "other", "what is not known as this skill's stays")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "a shared skill replaced as the station stopped keeps the new one, and one a person deleted does not come back" (w : World) {
+  station_sys::set_world(w)
+  let root = at_scratch("skill-new")
+  let skills = root + "/agent/skills"
+  let sh = sf_shares(root)
+  // (ended after the new one was in place: the old one is only still to be taken away)
+  sf_must(station_sys::rename(skills + "/ember", skills + "/.stillfail-tmp-7-1") && station_sys::mkdir_p(skills + "/ember") && station_sys::write_file_atomic(skills + "/ember/SKILL.md", "new".to_bytes()), "replaced")
+  sh.settle_skills(None)
+  sf_must(sf_text(skills + "/ember") == "new" && sf_clean(skills), "the new one stays, the old one is gone")
+  let _ = sh.sync_skills(None)
+  sf_must(remove_tree_under_root(skills, skills + "/ember").is_ok(), "deleted")
+  sh.settle_skills(None)
+  sh.follow_skills(None)
+  sf_must(entry_kind(skills + "/ember") == "" && !sf_shared(root), "gone, no longer shared")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "a copy of a skill a stop left aside is put back as the station starts" (w : World) {
+  station_sys::set_world(w)
+  let root = at_scratch("skill-copy")
+  let sh = sp_sharing(root)
+  sh.state.borrowed.set(SF_ID, [("kind", base_codec::json_str("skill")), ("name", base_codec::json_str("ember"))])
+  let dir = sh.mirror(SF_ID)
+  sf_must(skill_write(dir, sf_files("copy"), false).is_ok() && station_sys::rename(dir, parent_of(dir) + "/.stillfail-bak-7-2"), "aside")
+  sf_must(station_sys::mkdir_p(parent_of(dir) + "/.stillfail-tmp-7-1"), "half written")
+  sh.settle_skills(None)
+  sf_must(sf_text(dir) == "copy" && sf_clean(parent_of(dir)), "back, nothing left beside it")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}

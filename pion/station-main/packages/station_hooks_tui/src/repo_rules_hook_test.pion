@@ -181,14 +181,8 @@ test "shell command collects repo rules root-down once and ignores outside-repo 
   assert(str_contains(first, "x rule OSPREY"), "contains subdir rule")
   assert(!str_contains(first, "not a repository's"), "excludes non-repo rules")
   // Root must come before subdir.
-  let idx_root = match js_json::utf16_find_from(first, "root rule HERON", 0) {
-    Some(i) => i
-    None => -1
-  }
-  let idx_sub = match js_json::utf16_find_from(first, "x rule OSPREY", 0) {
-    Some(i) => i
-    None => -1
-  }
+  let idx_root = first.index_of("root rule HERON")
+  let idx_sub = first.index_of("x rule OSPREY")
   assert(idx_root >= 0 && idx_sub > idx_root, "root before subdir")
 
   // Second touch in same dir produces nothing.
@@ -433,6 +427,8 @@ test "Antigravity CLI PostToolUse queues rules and PostInvocation injects them; 
     "{\"conversationId\":\"c-1\",\"cwd\":\"/root/workspace\",\"hookEventName\":\"PostToolUse\",\"toolCall\":{\"args\":{\"CommandLine\":\"cat cc-only/web/src/page.tsx\"}}}",
   )
   assert(q_out == "{}", "agy PostToolUse returns {}")
+  let mark = "/tmp/stillfail-repo-rules/agy-waiting/agy-c-1-main"
+  assert((env.exists)(mark), "a conversation with rules queued is marked for PostInvocation's shell")
 
   let inv_out = eval_repo_rules_hook(
     env,
@@ -447,6 +443,7 @@ test "Antigravity CLI PostToolUse queues rules and PostInvocation injects them; 
     "dot-claude scope strips .claude",
   )
   assert(str_contains(msg, "web rule SWIFT"), "web CLAUDE.md injected")
+  assert(!(env.exists)(mark), "its mark goes once its line is told")
 
   // Next PostInvocation has nothing left.
   assert(

@@ -1,0 +1,62 @@
+// Session notices for phone debugging grants (`station/src/adb/grants.ts` `said`, `linkSaid`, `scopeSaid`):
+// sent to the asking session's station inbox via `DeviceEventsQueue::push_notice`, never as chat entries.
+
+import "grant_proto"
+import "host_upkeep"
+
+fn phone_scope_said(grant_scope : Option[grant_proto::GrantScope]) -> String {
+  match grant_scope {
+    Some(grant_proto::GrantScope::Hour) => "for an hour"
+    Some(grant_proto::GrantScope::Idle) => "until this chat has used it for nothing for an hour"
+    Some(grant_proto::GrantScope::Eight) => "for eight hours"
+    Some(grant_proto::GrantScope::Chat) | None => "until this chat is archived"
+  }
+}
+
+fn phone_link_said(r : grant_proto::PhoneRequestRecord) -> String {
+  match r.link {
+    Some("connected") => r.owner + "'s phone (your grant " + r.id + ") is connected to this station's adb now: call phone_use for its adb server and serial."
+    Some("unpaired") => r.owner + "'s phone (your grant " + r.id + ") is lent to this station, but pairing is still needed. A card under the phone request in the still.fail app on the phone shows its person how; you are told here when it connects. Do not send them to the phone's settings yourself."
+    Some("gone") => r.owner + "'s phone (your grant " + r.id + ") is not offered to this station now; it offers itself again while its 共享调试 switch is on." // non-ui: matches station/src/adb/grants.ts linkSaid text
+    _ => r.owner + "'s phone (your grant " + r.id + "): this station's adb holds it as " + r.link.unwrap_or("not yet heard") + "."
+  }
+}
+
+fn phone_said(r : grant_proto::PhoneRequestRecord, words : host_upkeep::Words) -> String {
+  match r.status {
+    grant_proto::GrantStatus::Granted => {
+      let tail = match r.link {
+        Some(lk) if lk != "" && lk != "connected" => " " + phone_link_said(r)
+        _ => ""
+      }
+      "Your request " + r.id + " to debug " + r.owner + "'s phone was granted (" + phone_scope_said(r.grant_scope) + "). Call phone_use again for how to reach it." + tail
+    }
+    grant_proto::GrantStatus::Denied => {
+      let why_part = match r.why {
+        Some(w) if w != "" && w != "denied" => " (" + adb_ended_why_text(words, w) + ")"
+        _ => ""
+      }
+      "Your request " + r.id + " to debug " + r.owner + "'s phone was refused" + why_part + "."
+    }
+    grant_proto::GrantStatus::Ended => {
+      let why = match r.why {
+        Some(w) if w != "" => adb_ended_why_text(words, w)
+        _ => "ended"
+      }
+      "Your grant " + r.id + " of " + r.owner + "'s phone ended (" + why + "): adb no longer reaches it."
+    }
+    grant_proto::GrantStatus::Pending => ""
+  }
+}
+
+fn emit_phone_notice(store : DevicesStore, event_subs : Array[DeviceEventsQueue], r : grant_proto::PhoneRequestRecord) -> Unit {
+  let words = match store.words { Some(f) => f(); None => default_adb_words() }
+  let text = phone_said(r, words)
+  if text == "" { return }
+  for q in event_subs { q.push_notice(r.session, text) }
+}
+
+fn emit_phone_link_notice(event_subs : Array[DeviceEventsQueue], r : grant_proto::PhoneRequestRecord) -> Unit {
+  let text = phone_link_said(r)
+  for q in event_subs { q.push_notice(r.session, text) }
+}

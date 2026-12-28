@@ -1,0 +1,104 @@
+// Every file in the block filters' directory counts, and room is made of what no search can use first: what could not be
+// read or removed, or was not written to its end. A healthy filter goes only where that makes the room.
+
+import "fs"
+
+fn br_hour(n : Int64) -> Int64 { n * 3600000L }
+
+fn br_bytes() -> Int64 { block_filter_stats().disk_bytes }
+
+test "block filter: one a start could not read goes before any other once room is needed, and not before" (w : World) {
+  if fs::is_windows() { return }
+  let dir = bf_dir(w)
+  let now = br_hour(10L)
+  let st = pf_stamp(size=2000000L, ino=5L)
+  // In use no longer than the other, and larger.
+  let odd = bo_put(dir, "/t/odd", st, 262144, now)
+  let one = bo_put(dir, "/t/1", st, 131072, 1L)
+  let file = bo_file(dir, "/t/odd")
+  let stamps : Map[String, HistFileStamp] = Map::new()
+  stamps.set("/t/odd", st)
+  stamps.set("/t/1", st)
+  let start = fn() -> Unit {
+    bf_expect(fs::set_permissions(w, file, 0) is Ok(_), "not to be read")
+    bf_expect(bf_load(dir, stamps) == (1, 0) && br_bytes() == odd + one, "passed over, and counted")
+    bf_expect(fs::set_permissions(w, file, 384) is Ok(_), "to be read again")
+  }
+  start()
+  bf_expect(block_filters_make_room(1000L, Some((odd + one + 1000L) * 50L), now) && bf_exists(w, file) && br_bytes() == odd + one, "with room it stays")
+  bf_expect(!block_filters_make_room(odd + one + 1L, Some((odd + one) * 50L), now) && bf_exists(w, file), "nor does it go for what would not fit")
+  bf_expect(block_filters_make_room(1L, Some((odd + one) * 50L), now) && !bf_exists(w, file), "it goes")
+  bf_expect(block_filter_has("/t/1") && br_bytes() == one, "and it alone")
+  let _ = bo_put(dir, "/t/odd", st, 262144, now)
+  start()
+  bf_expect(block_filters_make_room(0L, Some(0L), now) && !bf_exists(w, file) && br_bytes() == 0L, "on a full disk nothing stays")
+  bf_done(w, dir)
+}
+
+test "block filter: one not written to its end counts after a start, and may go once it is ten minutes old" (w : World) {
+  let dir = bf_dir(w)
+  let st = pf_stamp(size=2000000L, ino=5L)
+  let one = bo_put(dir, "/t/1", st, 131072, 1000L)
+  let tmp = block_filter_dir(dir) + "/x.1-1" + BLOCK_FILTER_TMP
+  let part = 65536L
+  bf_write(w, tmp, Bytes::new(part.to_int()))
+  let written = 1000000000000L
+  bf_expect(fs::set_times(w, tmp, written, written) is Ok(_), "its time")
+  let stamps : Map[String, HistFileStamp] = Map::new()
+  stamps.set("/t/1", st)
+  let full = Some((one + part) * 50L)
+  bf_expect(bf_load(dir, stamps, wall_ms=written + 5000L) == (1, 0) && br_bytes() == one + part, "counted")
+  bf_expect(!block_filters_make_room(one + 1L, full, written + 5000L), "no part of what could go")
+  bf_expect(bf_exists(w, tmp) && block_filter_has("/t/1"), "so nothing goes for it")
+  bf_expect(!block_filters_make_room(1L, Some(part * 50L), written + BLOCK_FILTER_TMP_MS - 1L) && bf_exists(w, tmp) && !block_filter_has("/t/1"), "young, it stays all the same")
+  let one = bo_put(dir, "/t/1", st, 131072, written)
+  bf_expect(br_bytes() == one + part, "both again")
+  bf_expect(block_filters_make_room(1L, full, written + BLOCK_FILTER_TMP_MS) && !bf_exists(w, tmp), "ten minutes old, it goes")
+  bf_expect(block_filter_has("/t/1") && br_bytes() == one, "and it alone")
+  // A time yet to come does not keep it for good; one moved to its place by who wrote it counts no more.
+  bf_write(w, tmp, Bytes::new(part.to_int()))
+  bf_expect(fs::set_times(w, tmp, written * 2L, written * 2L) is Ok(_), "a wrong clock's")
+  bf_expect(bf_load(dir, stamps, wall_ms=written) == (1, 0) && br_bytes() == one + part, "counted too")
+  bf_expect(block_filters_make_room(1L, full, written + BLOCK_FILTER_TMP_MS) && !bf_exists(w, tmp), "ten minutes on, it goes")
+  bf_write(w, tmp, Bytes::new(part.to_int()))
+  let _ = bf_load(dir, stamps, wall_ms=0L)
+  bf_expect(br_bytes() == one + part && fs::remove_file(w, tmp) is Ok(_), "one more")
+  bf_expect(block_filters_make_room(1L, full, 1L) && br_bytes() == one, "gone by itself")
+  // Whatever else is there counts as well, and goes first.
+  let other = block_filter_dir(dir) + "/some.other"
+  bf_write(w, other, Bytes::new(part.to_int()))
+  bf_expect(bf_load(dir, stamps) == (1, 0) && br_bytes() == one + part && bf_exists(w, other), "another file")
+  bf_expect(block_filters_make_room(1L, full, 1L) && !bf_exists(w, other) && block_filter_has("/t/1"), "is no filter")
+  bf_done(w, dir)
+}
+
+test "block filter: a file that cannot be removed is no part of the room there could be" (w : World) {
+  let dir = bf_dir(w)
+  let now = br_hour(10L)
+  let st = pf_stamp(size=2000000L, ino=5L)
+  let one = bo_put(dir, "/t/0", st, 262144, br_hour(1L))
+  let _ = bo_put(dir, "/t/1", st, 262144, br_hour(2L))
+  let _ = bo_put(dir, "/t/2", st, 262144, br_hour(3L))
+  bo_unremovable(w, bo_file(dir, "/t/0"))
+  let share = Some(3L * one * 50L)
+  bf_expect(!block_filters_make_room(2L * one + 1L, share, now), "it would take all three")
+  bf_expect(block_filter_stats().entries == 3 && br_bytes() == 3L * one, "so the other two stay")
+  bf_expect(block_filters_make_room(one + 1L, share, now), "two are enough")
+  bf_expect(block_filter_stats().entries == 1 && block_filter_has("/t/0"), "so those two go")
+  // So too for one no filter is known of: it is tried first, and asking alone says as much.
+  let _ = bo_put(dir, "/t/1", st, 262144, br_hour(2L))
+  let stamps : Map[String, HistFileStamp] = Map::new()
+  stamps.set("/t/1", st)
+  bf_expect(fs::set_times(w, bo_file(dir, "/t/1"), br_hour(2L), br_hour(2L)) is Ok(_), "long unused")
+  let left = bf_load(dir, stamps)
+  let stuck = br_bytes() - one
+  bf_expect(left == (1, 0) && stuck >= 0L, "one of each")
+  if stuck > 0L {
+    for only_ask in [true, false] {
+      bf_expect(!block_filters_make_room(one + 1L, Some((one + stuck) * 50L), now, only_ask~), "no room")
+      bf_expect(block_filter_has("/t/1") && br_bytes() == one + stuck, "and nothing goes")
+    }
+  }
+  bf_expect(block_filters_make_room(one, Some((one + stuck) * 50L), now, only_ask=true) && block_filter_has("/t/1"), "it would fit")
+  bf_done(w, dir)
+}

@@ -8,13 +8,13 @@ import "utf16"
 // move, and a bar over it to quote it into the chat's draft, copy it, or take all of the message; a tap anywhere else
 // lets go of it, as going back does. With a mouse on the desktop (web Chat.tsx useSelectionQuote, Chat.css.ts
 // quotePop): the page's selection (Ctx::selectable), and once it is let go a small dark pill over what is picked, 引用,
-// quoting it. How a finger picks is mbui's (@kit.Pick, over @ui.Ctx::words: a message's paragraphs as one text, where
+// quoting it. How a finger picks is Invar's (@kit.Pick, over @ui.Ctx::words: a message's paragraphs as one text, where
 // each is, the passage drawn behind them); what is here is the chat's: which message, its handles', its bar's and its
 // pill's look. Where the words go is the frame's (`quote`). A message of a chat's list offers its turn shared as a
 // picture too (`share`): on the finger's bar, and in the menu a right click on it opens (share_offered).
 
 ///|
-/// What is picked in the chat: one passage of one message at a time (mbui's @kit.Pick), the message it is of, who
+/// What is picked in the chat: one passage of one message at a time (Invar's @kit.Pick), the message it is of, who
 /// said it and as what (agent | person), what shares its turn (None: it is not a chat's list's), the link to it ("":
 /// none); the press something else in the message took (a link's menu, an image quoted: its frame), which picks nothing.
 pub struct ChatPick {
@@ -75,16 +75,44 @@ fn pick_told_gone() -> Unit {
 }
 
 ///|
-/// A message right clicked: where (the right click's place, which says the right click it is: sfdesk's
-/// context_opened_at), its share, link and complete text, and its row's key, for the window's menu. None once its menu
-/// closes, or another right click elsewhere opens it. What shows the menu (built apart from the message: another old
-/// view's) follows it: told as another is offered, not as the same one is offered again (its turn's action aside).
+/// The bubble includes its tail. A quote or file name can extend farther left.
+/// content_top is the upper edge of that content or the bubble itself.
+#derive(Eq)
+pub struct ShareBubble {
+  pub rect : (Double, Double, Double, Double)
+  pub content_top : Double
+  pub followed : Bool
+}
+
+///|
+/// The click identifies the request and the selection. Only a whole-message menu may use the bubble's
+/// window rectangle for placement and light the bubble in place of the row.
+pub struct ShareOffer {
+  pub x : Double
+  pub y : Double
+  pub go : () -> Unit
+  pub link : String
+  pub words : String
+  pub key : String
+  pub bubble : Option[ShareBubble]
+}
+
+///|
+/// Offering the same turn again with a fresh callback does not reopen its menu.
+pub impl Eq for ShareOffer {
+  fn equal(a : ShareOffer, b : ShareOffer) -> Bool {
+    a.x == b.x && a.y == b.y && a.key == b.key && a.link == b.link && a.words == b.words && a.bubble == b.bubble
+  }
+}
+
+///|
+/// The window's offer until its menu closes or another click replaces it.
 // kept across runs: none as a run begins (pick_reset)
 // moved to 00_init_order.pion: share_offered
 
 ///|
 /// The message whose right click's menu is open (its row's key, as share_offered says it; "" none), told by what shows
-/// that menu: its row lit meanwhile (message_menu_on).
+/// that menu: its row or its bubble lit meanwhile.
 // kept across runs: none as a run begins (pick_reset)
 // moved to 00_init_order.pion: message_menu
 
@@ -96,15 +124,22 @@ fn pick_told_gone() -> Unit {
 // moved to 00_init_order.pion: message_more
 
 ///|
-/// Whether message `key`'s menu is open: its right click's, or its ⋯'s (share_turn_tool's, message_more's).
+/// The right-click menu that lights a whole row, including when a jump also draws a band for it.
+pub fn message_row_menu() -> String {
+  let key = message_menu.get()
+  if key != "" && share_offered.get() is Some(o) && o.key == key && o.bubble is Some(_) { "" } else { key }
+}
+
+///|
+/// Whether message `key`'s row is lit by its right click's menu or its ⋯'s.
 pub fn message_menu_on(key : String) -> Bool {
-  message_menu.get() == key || message_more.get() == key || sf::menu_shown(key + "/message-menu")
+  message_row_menu() == key || message_more.get() == key || sf::menu_shown(key + "/message-menu")
 }
 
 ///|
 /// The turn of a message right clicked offered (share_offered).
-pub fn share_offer(x : Double, y : Double, go : () -> Unit, link : String, words : String, key : String) -> Unit {
-  share_offered.set(Some((x, y, go, link, words, key)))
+pub fn share_offer(x : Double, y : Double, go : () -> Unit, link : String, words : String, key : String, bubble? : ShareBubble) -> Unit {
+  share_offered.set(Some(ShareOffer::{ x, y, go, link, words, key, bubble }))
 }
 
 ///|
@@ -121,12 +156,21 @@ pub fn message_items(link : String, words : String, go : () -> Unit) -> Array[Op
       copy_out(link, said=sf::t("common.link.copied"))
     }),))
   }
-  items.push(Some(sf::menu_item_of(sf::t("web-main.chat.selectMessages"), icon="check-circle", fn() {
-    pick_clear()
-    go()
-  }),))
+  // (多选 none where its turn is offered no picture: message_pick_none)
+  if !physical_equal(go, message_pick_none) {
+    items.push(Some(sf::menu_item_of(sf::t("web-main.chat.selectMessages"), icon="check-circle", fn() {
+      pick_clear()
+      go()
+    }),))
+  }
   items
 }
+
+///|
+/// A message's turn offered with no 多选 to share it as a picture (its workspace's org hid `chat_share` from the
+/// person): its words and link alone in its menus (message_items, a right click's).
+// monoid-process-global: a constant compared by identity, never written.
+pub let message_pick_none : () -> Unit = fn() { }
 
 ///|
 /// Let go of what is picked.

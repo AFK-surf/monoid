@@ -1,0 +1,207 @@
+import "base_codec"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn pscr_summary_sources(batches : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for batch in batches {
+    let doc = match base_codec::json_parse(batch) {
+      Ok(v) => v
+      Err(e) => panic("invalid OTLP JSON: " + e)
+    }
+    let rls = match base_codec::json_get(doc, "resourceLogs") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => []
+    }
+    for rl in rls {
+      let sls = match base_codec::json_get(rl, "scopeLogs") {
+        Some(base_codec::Json::Arr(xs)) => xs
+        _ => []
+      }
+      for sl in sls {
+        let recs = match base_codec::json_get(sl, "logRecords") {
+          Some(base_codec::Json::Arr(xs)) => xs
+          _ => []
+        }
+        for rec in recs {
+          let body = match base_codec::json_get(rec, "body") {
+            Some(b) => match base_codec::json_get(b, "stringValue") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            }
+            None => ""
+          }
+          if body != "search summary" { continue }
+          let mut src = ""
+          match base_codec::json_get(rec, "attributes") {
+            Some(base_codec::Json::Arr(items)) => {
+              for item in items {
+                match (base_codec::json_get(item, "key"), base_codec::json_get(item, "value")) {
+                  (Some(base_codec::Json::Str("log.source")), Some(v)) => {
+                    match base_codec::json_get(v, "stringValue") {
+                      Some(base_codec::Json::Str(s)) => { src = s }
+                      _ => ()
+                    }
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+          out.push(src)
+        }
+      }
+    }
+  }
+  out
+}
+
+fn pscr_take_reply(plane : host_mesh::PlaneInbox) -> Result[host_mesh::PeerAnswer, String] {
+  match plane.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Answered(_, res, _))) => res
+    _ => panic("expected PlaneMessage::Answered on PlaneInbox")
+  }
+}
+
+test "w118 PeerRead search.query reuses verified SearchReadConn, tags source=peer, cleans on Err, and leaves other methods untouched" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-pscr-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = host_upkeep::remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/mesh/cloud.json",
+      "{\"provider\":\"stillfail\",\"workspace\":\"ws-p\",\"station\":\"st-log-test\",\"origin\":\"http://127.0.0.1:4318\"}".to_bytes(),
+    ),
+    "write cloud.json",
+  )
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/config.json",
+      "{\"telemetry\":{\"logs\":true}}".to_bytes(),
+    ),
+    "write config.json",
+  )
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'ember','CHAT','t-pscr',1,1);" +
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,1,'message',NULL,'person','p','warm needle match',1);",
+    ).is_ok(),
+    "seed",
+  )
+  db.close()
+
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let log_h = host_upkeep::new_log_export_handle(dir, "1.0.0", "/home/test", "linux", "x64", "pion", "station")
+  host_upkeep::set_station_log(Some(log_h))
+  host_upkeep::refresh_station_log_config(dir)
+
+  let stop = host_runtime::CancelToken::new()
+  let forwards = PeerForwards::new()
+  let poster = PosterFlight::new()
+  let rc = host_upkeep::SearchReadConn::new()
+  let search_req = "{\"method\":\"search.query\",\"query\":\"needle\",\"kinds\":[\"message\"],\"limit\":5}"
+
+  let run_peer = fn(data_dir : String, body : String, conn : Option[host_upkeep::SearchReadConn]) -> Result[host_mesh::PeerAnswer, String] {
+    let plane = host_mesh::PlaneInbox::new()
+    let ask = host_mesh::PeerRequest::local("ws-p", "st-caller", body, plane)
+    let job = PeerRead::{ ask: ask, data: data_dir, assets: dir, stop: stop, plane: Some(plane), poster_flight: poster }
+    job.run(w, forwards, read_conn=conn)
+    pscr_take_reply(plane)
+  }
+
+  // Warm-up run finishes fallback search_scope_step DDL if unindexed (closing a tainted handle).
+  match run_peer(dir, search_req, Some(rc)) {
+    Ok(ans) => debug_assert(base_codec::json_stringify(ans.json()).contains("warm needle match"), "warmup search hit")
+    Err(e) => panic("warmup search failed: " + e)
+  }
+
+  // Two consecutive search.query calls must keep and reuse the exact same verified SearchReadConn.
+  match run_peer(dir, search_req, Some(rc)) {
+    Ok(ans) => debug_assert(base_codec::json_stringify(ans.json()).contains("warm needle match"), "search 1 hit")
+    Err(e) => panic("search 1 failed: " + e)
+  }
+  debug_assert(rc.is_open() && rc.is_verified() && rc.verified_file_id().is_some(), "search 1 keeps verified open rc")
+  let tok1 = match rc.acquire(db_path, wait_ms=500) { Ok(d) => d.conn_token(); Err(e) => panic(e.message) }
+
+  match run_peer(dir, search_req, Some(rc)) {
+    Ok(ans) => debug_assert(base_codec::json_stringify(ans.json()).contains("warm needle match"), "search 2 hit")
+    Err(e) => panic("search 2 failed: " + e)
+  }
+  debug_assert(rc.is_open() && rc.is_verified() && rc.verified_file_id().is_some(), "search 2 keeps verified open rc")
+  let tok2 = match rc.acquire(db_path, wait_ms=500) { Ok(d) => d.conn_token(); Err(e) => panic(e.message) }
+  debug_assert(tok1 == tok2, "consecutive peer search.query calls reuse the same SearchReadConn")
+
+  // Default read_conn=None fallback keeps working and leaves rc untouched.
+  match run_peer(dir, search_req, None) {
+    Ok(ans) => debug_assert(base_codec::json_stringify(ans.json()).contains("warm needle match"), "fallback None search hit")
+    Err(e) => panic("fallback None search failed: " + e)
+  }
+
+  // Assert all 4 search summaries emitted source="peer".
+  let captured : Array[String] = []
+  let _ = host_upkeep::drain_handle_with(log_h, fn() -> Int64 { 20000L }, 0L, fn(body : String, _now : Int64, _tms : Int) -> host_upkeep::LogSendResult {
+    captured.push(body)
+    host_upkeep::LogSendResult::Sent
+  })
+  let sources = pscr_summary_sources(captured)
+  debug_assert(sources.length() == 4, "expected 4 search summary logs, got " + sources.length().to_string())
+  for src in sources {
+    debug_assert(src == "peer", "expected source=peer, got " + src)
+  }
+
+  // Non-search.query methods must neither close nor replace rc.
+  let _ = run_peer(dir, "{\"method\":\"skill.read\",\"name\":\"nonexistent\"}", Some(rc))
+  debug_assert(rc.is_open() && rc.is_verified(), "skill.read keeps rc open and verified")
+  match run_peer(dir, "{\"method\":\"session.list\",\"args\":{}}", Some(rc)) {
+    Ok(_) => ()
+    Err(e) => panic("session.list failed: " + e)
+  }
+  debug_assert(rc.is_open() && rc.is_verified(), "session.list keeps rc open and verified")
+  let _ = run_peer(dir, "{\"method\":\"projects.names\"}", Some(rc))
+  debug_assert(rc.is_open() && rc.is_verified(), "projects.names keeps rc open and verified")
+  match run_peer(dir, "{\"method\":\"no.such\"}", Some(rc)) {
+    Err(e) => debug_assert(e.contains("unknown peer read method"), "unknown method error: " + e)
+    Ok(_) => panic("unknown method must error")
+  }
+  debug_assert(rc.is_open() && rc.is_verified(), "unknown method keeps rc open and verified")
+  let tok_after_other = match rc.acquire(db_path, wait_ms=500) { Ok(d) => d.conn_token(); Err(e) => panic(e.message) }
+  debug_assert(tok_after_other == tok1, "non-search methods must reuse same untouched rc")
+
+  // Error from run_local_search (empty query) closes rc via after_search(false).
+  match run_peer(dir, "{\"method\":\"search.query\",\"query\":\"   \"}", Some(rc)) {
+    Err(e) => debug_assert(e.contains("search requires a query"), "empty query error: " + e)
+    Ok(_) => panic("empty query must error")
+  }
+  debug_assert(!rc.is_open() && !rc.is_verified() && rc.verified_file_id().is_none(), "error search closes rc")
+
+  // Re-open verified rc, then verify acquire error closes rc cleanly.
+  match run_peer(dir, search_req, Some(rc)) {
+    Ok(_) => ()
+    Err(e) => panic("re-warm search failed: " + e)
+  }
+  debug_assert(rc.is_open() && rc.is_verified(), "re-warmed rc is open and verified")
+  match run_peer(dir + "/missing-db", search_req, Some(rc)) {
+    Err(_) => ()
+    Ok(_) => panic("missing db must error")
+  }
+  debug_assert(!rc.is_open() && !rc.is_verified() && rc.verified_file_id().is_none(), "acquire error closes rc")
+
+  host_upkeep::set_station_log(None)
+  host_native::release_shell()
+  let _ = host_upkeep::remove_tree_under_root(root, dir)
+}

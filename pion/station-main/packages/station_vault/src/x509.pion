@@ -4,25 +4,17 @@
 // DER/PEM codecs, PKCS#8 private key export, and a bounded in-memory `LeafCache`.
 
 import "base64"
-import "base_codec"
-import "builders_core"
 import "crypto"
 import "js_json"
 import "station_common"
-
-pub let DEFAULT_CA_NAME : String = "still.fail station vault"
 
 pub let DAY_MS : Int64 = 86400000.to_int64()
 
 /// Leaf certificates are valid for 7 days and regenerated after 6 days.
 pub let LEAF_VALIDITY_MS : Int64 = 7.to_int64() * 86400000.to_int64()
 
-pub let LEAF_CACHE_TTL_MS : Int64 = 6.to_int64() * 86400000.to_int64()
-
 /// CA certificates are valid for 10 years.
 pub let CA_VALIDITY_MS : Int64 = 3650.to_int64() * 86400000.to_int64()
-
-pub let DEFAULT_LEAF_CACHE_MAX : Int = 512
 
 fn concat_list(parts : Array[Bytes]) -> Bytes {
   station_common::bytes_concat_all(parts)
@@ -289,33 +281,6 @@ pub fn p256_key_id(pub_uncompressed : Bytes) -> Bytes {
   crypto::sha1(pub_uncompressed)
 }
 
-/// Request `count` cryptographically secure random bytes from the OS CSPRNG
-/// via `client/shell`'s `crypto.random` (`getrandom::fill`).
-pub fn os_random_bytes(mux : builders_core::ShellMux, count : Int) -> Result[Bytes, String] {
-  if count <= 0 || count > 1024 {
-    return Err("invalid random byte count")
-  }
-  // sync: OS CSPRNG via non-blocking getrandom in client/shell
-  let raw = mux.call_sync_raw("crypto.random", "{\"bytes\":" + count.to_string() + "}")
-  let hex_str = match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(v) => {
-      match base_codec::json_get(v, "value") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => return Err("OS CSPRNG returned invalid response")
-      }
-    }
-    _ => return Err("OS CSPRNG returned malformed JSON")
-  }
-  let out = match crypto::hex_to_bytes(hex_str) {
-    Some(b) => b
-    None => return Err("OS CSPRNG returned invalid hex")
-  }
-  if out.length() != count {
-    return Err("OS CSPRNG returned unexpected byte length")
-  }
-  Ok(out)
-}
-
 /// Derive a valid 32-byte P-256 private scalar from at least 32 bytes of high-entropy input
 /// using SHA-256 domain separation. Never falls back to a constant scalar; fails explicitly
 /// if input entropy is insufficient or no valid scalar is found.
@@ -413,24 +378,6 @@ fn sign_certificate(
   })
 }
 
-/// Generate a self-signed P-256 CA certificate using OS CSPRNG entropy (`crypto.random`),
-/// valid for 10 years from `now_ms`. Use this in production.
-pub fn make_ca_random(
-  mux : builders_core::ShellMux,
-  now_ms : Int64,
-  cn : String = DEFAULT_CA_NAME,
-) -> Result[CertKeyPair, String] {
-  let key_entropy = match os_random_bytes(mux, 32) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
-  let serial_entropy = match os_random_bytes(mux, 16) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
-  make_ca(now_ms, cn, key_entropy, serial_entropy)
-}
-
 /// Generate a self-signed P-256 CA certificate from explicit entropy (`key_entropy >= 32` bytes,
 /// `serial_entropy >= 16` bytes), valid for 10 years from `now_ms`.
 /// Explicit-seed entrypoint is intended for deterministic unit tests (never persist test seeds).
@@ -471,25 +418,6 @@ pub fn make_ca(
     now_ms + CA_VALIDITY_MS,
     serial_entropy,
   )
-}
-
-/// Generate a P-256 TLS leaf certificate for `host` signed by `ca` using OS CSPRNG entropy,
-/// valid for 7 days from `now_ms`. Use this in production.
-pub fn make_leaf_random(
-  mux : builders_core::ShellMux,
-  ca : CertKeyPair,
-  host : String,
-  now_ms : Int64,
-) -> Result[CertKeyPair, String] {
-  let key_entropy = match os_random_bytes(mux, 32) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
-  let serial_entropy = match os_random_bytes(mux, 16) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
-  make_leaf(ca, host, now_ms, key_entropy, serial_entropy)
 }
 
 /// Generate a P-256 TLS leaf certificate for `host` signed by `ca` from explicit entropy
@@ -549,94 +477,4 @@ pub fn make_leaf(
     now_ms + LEAF_VALIDITY_MS,
     serial_entropy,
   )
-}
-
-/// Cached TLS leaf certificate entry ready for `tls.upgrade_server`.
-pub struct CachedLeaf {
-  pub host : String
-  pub cert_pem : String
-  pub chain_pem : String
-  pub key_pem : String
-  pub cert_der : Bytes
-  pub made_ms : Int64
-}
-
-/// Bounded in-memory cache of dynamically issued TLS leaf certificates.
-pub struct LeafCache {
-  pub ca : CertKeyPair
-  pub max_entries : Int
-  mut entries : Map[String, CachedLeaf]
-  mut order : Array[String]
-  mut seq : Int64
-}
-
-pub fn LeafCache::new(ca : CertKeyPair, max_entries : Int = DEFAULT_LEAF_CACHE_MAX) -> LeafCache {
-  let cap = if max_entries < 1 { 1 } else { max_entries }
-  LeafCache::{
-    ca: ca,
-    max_entries: cap,
-    entries: Map::new(),
-    order: [],
-    seq: 0.to_int64(),
-  }
-}
-
-pub fn LeafCache::len(self : LeafCache) -> Int {
-  self.entries.length()
-}
-
-/// Return a cached fresh leaf for `host` (within `LEAF_CACHE_TTL_MS`), or issue and cache a new one.
-/// Requires `entropy_seed.length() >= 32`.
-pub fn LeafCache::get_or_issue(
-  self : LeafCache,
-  host : String,
-  now_ms : Int64,
-  entropy_seed : Bytes,
-) -> Result[CachedLeaf, String] {
-  if entropy_seed.length() < 32 {
-    return Err("LeafCache entropy_seed must be at least 32 bytes")
-  }
-  let norm = match normalize_host(host) {
-    Some(h) => h
-    None => return Err("invalid host for leaf certificate")
-  }
-  match self.entries.get(norm) {
-    Some(existing) => {
-      if now_ms >= existing.made_ms && now_ms - existing.made_ms < LEAF_CACHE_TTL_MS {
-        return Ok(existing)
-      }
-    }
-    None => ()
-  }
-  self.seq = self.seq + 1.to_int64()
-  let salt = (norm + ":" + now_ms.to_string() + ":" + self.seq.to_string()).to_bytes()
-  let key_ent = concat_list([entropy_seed, "k:".to_bytes(), salt])
-  let ser_ent = concat_list([entropy_seed, "s:".to_bytes(), salt])
-  let leaf = match make_leaf(self.ca, norm, now_ms, key_ent, ser_ent) {
-    Ok(l) => l
-    Err(e) => return Err(e)
-  }
-  let cert_pem = leaf.cert_pem()
-  let cached = CachedLeaf::{
-    host: norm,
-    cert_pem: cert_pem,
-    chain_pem: cert_pem + self.ca.cert_pem(),
-    key_pem: leaf.key_pem(),
-    cert_der: leaf.cert_der,
-    made_ms: now_ms,
-  }
-  if !self.entries.contains(norm) {
-    if self.entries.length() >= self.max_entries && self.order.length() > 0 {
-      let oldest = self.order[0]
-      let next_order : Array[String] = []
-      for i in 1..<self.order.length() {
-        next_order.push(self.order[i])
-      }
-      self.order = next_order
-      self.entries.remove(oldest)
-    }
-    self.order.push(norm)
-  }
-  self.entries.set(norm, cached)
-  Ok(cached)
 }

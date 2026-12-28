@@ -1,0 +1,147 @@
+// What a browser's page is sent of the connect list and of a connect's page (`core_bus::view_text`) is the shape the
+// contract declares of them (`shared/shapes/connect.ts`, `present::as_shaped`): no field it asks for left out, none it
+// does not name.
+
+import "base_codec"
+import "core_bus"
+import "present"
+import "views"
+
+fn cst_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("not JSON: " + s)
+  }
+}
+
+/// `v` without the fields that say null, which a shape leaves out.
+fn cst_said(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fields {
+        let (k, x) = f
+        if !(x is base_codec::Json::Null) { out.push((k, cst_said(x))) }
+      }
+      base_codec::Json::Obj(out)
+    }
+    base_codec::Json::Arr(xs) => {
+      let out : Array[base_codec::Json] = []
+      for x in xs { out.push(cst_said(x)) }
+      base_codec::Json::Arr(out)
+    }
+    _ => v
+  }
+}
+
+/// `view` as sent is `shape`: whole where every field is `full`, else but for those that say null.
+fn cst_is(shape : String, view : core_bus::TypedView, what : String, full : Bool = false) -> Unit {
+  let sent = cst_parse(core_bus::view_text(view).1)
+  let shaped = present::as_shaped(shape, sent)
+  if shaped is base_codec::Json::Null { panic(what + " is not a " + shape + ": " + base_codec::json_stringify(sent)) }
+  let same = if full { base_codec::json_eq(shaped, sent) } else { base_codec::json_eq(cst_said(shaped), cst_said(sent)) }
+  if !same { panic(what + " has a field " + shape + " does not name: " + base_codec::json_stringify(sent) + " / " + base_codec::json_stringify(shaped)) }
+}
+
+fn cst_raw(kind : String, more : String) -> base_codec::Json {
+  cst_parse(
+    "{\"id\":\"c1\",\"name\":\"Bot\",\"kind\":\"" + kind + "\",\"mode\":\"multi-session\",\"enabled\":true,\"requireMention\":true," +
+    "\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"auto\":{\"decisionModel\":\"m1\",\"tiers\":{\"high\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}}}}," +
+    "\"autoModels\":[{\"id\":\"m1\",\"name\":\"M1\"}],\"connection\":{\"state\":\"connected\"}," +
+    "\"createdBy\":{\"id\":\"lin@example.com\",\"name\":\"Lin\"},\"sessions\":2" + more + "}",
+  )
+}
+
+fn cst_page(raw : base_codec::Json) -> core_bus::TypedView {
+  let c = match present::cv_connect_shown(raw, Some("lin@example.com"), views::Members::none(), false, "zh") { Some(c) => c; None => panic("no connect") }
+  if c.created_by is None { panic("no owner") }
+  let auto = present::connect_auto(raw, lang="zh")
+  if !(auto is Some(a) && a.run is Some(r) && r.tiers is Some(_)) { panic("no tiers") }
+  core_bus::TypedView::Connect(core_bus::TypedConnectView::{ ..core_bus::TypedConnectView::of("ws/st1", "Maple", c), auto })
+}
+
+let CST_SLACK : String = ",\"slack\":{\"appToken\":\"xapp-***\",\"botToken\":\"xoxb-***\"},\"connection\":{\"state\":\"connected\",\"workspace\":{\"team\":\"Acme\",\"teamId\":\"T1\",\"url\":\"https://acme.example.com/\"}}"
+
+test "each platform's connect page as a browser is sent it is the shape the contract declares" {
+  for row in [
+    ("slack", CST_SLACK),
+    ("feishu", ",\"feishu\":{\"appId\":\"cli_1\",\"appSecret\":\"***\",\"domain\":\"feishu\",\"threads\":true}"),
+    ("weixin", ",\"weixin\":{\"botId\":\"b1\",\"userId\":\"u1\",\"hasToken\":true}"),
+    ("telegram", ",\"telegram\":{\"botId\":\"123\",\"username\":\"my_bot\",\"hasToken\":true,\"link\":\"https://t.me/my_bot\",\"users\":[{\"id\":\"7\",\"name\":\"Lin\"}]}"),
+    ("group", ",\"group\":{\"server\":\"ab\",\"relays\":[\"https://relay.example.com\"],\"botName\":\"Bot\",\"joining\":false}"),
+    ("comma", ",\"comma\":{\"product\":\"cft\",\"server\":\"https://comma.example.com\"},\"workerBind\":null"),
+  ] {
+    let (kind, more) = row
+    cst_is("ConnectView", cst_page(cst_raw(kind, more)), kind)
+  }
+}
+
+test "the page of a connect whose station is down is the shape the contract declares" {
+  for kind in ["slack", "lark", "weixin", "telegram", "group", "comma"] {
+    let claim = present::DirectoryClaim::{ id: "c1", origin: "st2", local: "c1", kind, name: "Bot", bot_image: None, team: None, mode: "multi-session", holder: "st2", epoch: 1.0 }
+    let view = core_bus::TypedConnectView::{
+      ..core_bus::TypedConnectView::of("ws/st2", "Oak", present::directory_connect_of(claim, "zh")),
+      offline: Some(true), origin: Some("st2"), directory_id: Some("c1"), can_takeover: Some(true),
+      targets: Some(core_bus::Rows::of([core_bus::TypedConnectTarget::{ station: "ws/st1", station_name: "Maple" }])), runtime_changes: false,
+    }
+    cst_is("ConnectView", core_bus::TypedView::Connect(view), "offline " + kind)
+  }
+}
+
+test "the connect list as a browser is sent it is the shape the contract declares" {
+  let overview = base_codec::Json::Obj([("profiles", cst_parse("[{\"id\":\"p1\"}]")), ("connects", base_codec::Json::Arr([cst_raw("slack", CST_SLACK), cst_raw("feishu", "")]))])
+  for overview in [Some(overview), None] {
+    let list = present::connects_view(
+      [present::ConnectsStation::{ station: "ws/st1", name: "Maple", online: true, overview, refused: None }],
+      Some("lin@example.com"), views::Members::none(), false, "zh",
+    )
+    if list.items.items.length() != (if overview is None { 0 } else { 2 }) { panic("the rows") }
+    cst_is("ConnectsView", core_bus::TypedView::Connects(list), "the list")
+  }
+}
+
+fn cst_full() -> core_bus::TypedConnect {
+  let word = fn(s : String) { core_bus::TypedModeWord::{ label: s, description: s + "." } }
+  core_bus::TypedConnect::{
+    id: "c1", name: "Bot", team: Some("Acme"), bot_image: Some("i"), enabled: true, kind: "slack", mode: "single-session", require_mention: true,
+    bind: Some(core_bus::TypedConnectBind::{ runtime: "claude", model: Some("m"), effort: Some("high") }), worker_bind_on: Some(true),
+    slack: Some(core_bus::TypedSlackTokens::{ app_token: "a", bot_token: "b" }),
+    feishu: Some(core_bus::TypedFeishuApp::{ app_id: "a", app_secret: "s", domain: "lark", threads: Some(true), direct_threads: Some(false), console: Some("c") }),
+    weixin: Some(core_bus::TypedWeixinConnect::{ bot_id: Some("b"), user_id: Some("u") }),
+    telegram: Some(core_bus::TypedTelegramConnect::{ username: "u", bot_name: Some("n"), link: "l", users: core_bus::Rows::of([core_bus::TypedTelegramUser::{ id: "7", name: "Lin", by: Some("Lin") }]) }),
+    group: Some(core_bus::TypedGroupConnect::{ server: "s", relays: core_bus::Rows::of(["r"]), joining: true }),
+    connection: Some(core_bus::TypedConnectState::{ state: "error", last_error: Some("l"), workspace: Some(core_bus::TypedSlackIdentity::{ url: "u" }), error: Some("e") }),
+    created_by: Some(core_bus::TypedConnectOwner::{ id: "lin@example.com", name: "Lin", shown: Some(core_bus::TypedPersonShown::{ name: "Lin", picture: Some("p"), mine: true }) }),
+    sessions: 9007199254740991L, session: Some("s"), starts_on: Some("st1"), starts_on_stations: Some(core_bus::Rows::of(["st1"])), starts_on_auto: Some(false),
+    moves: Some(true), hub_transfer_pending: Some(true), status_text: "s", presence: "error", mode_text: "m", mode_short: "m", runtime_text: "r", run_text: "r",
+    model_name: Some("M"), mode_words: Some(core_bus::TypedModeWords::{ multi: word("a"), threads: Some(word("b")), single: word("c"), mention_on: "on", mention_off: "off" }),
+    mode_label: "l", mode_sentence: "s", place_text: "p",
+  }
+}
+
+test "a connect's page and the list with every field said are sent whole" {
+  let session = core_bus::TypedConnectSession::{
+    key: "k", title: Some("t"), title_text: "t", status_text: "s", status_lead: Some("l"), status_rest: Some("r"), tone: "ok",
+    time: core_bus::TypedConnectSessionTime::{ last_active_at: Some(core_bus::TypedConnectAgo::{ ago: "1m" }) },
+  }
+  let run = core_bus::TypedConnectAutoRun::{ decision_model: "m", decision_name: "M", tiers: Some(core_bus::TypedConnectTiers::{ high: Some("h"), medium: Some("m"), low: Some("l") }) }
+  let page = core_bus::TypedConnectView::{
+    station: "ws/st1", station_name: "Maple", connect: cst_full(), hub_hosted: Some(true), revision: Some(3L), allowlist: Some(core_bus::Rows::of(["st1"])),
+    auto_station: Some(true), hub_can_manage: Some(true), hub_can_resume: Some(true), offline: Some(true), origin: Some("st2"), directory_id: Some("d"),
+    can_takeover: Some(true), targets: Some(core_bus::Rows::of([core_bus::TypedConnectTarget::{ station: "ws/st1", station_name: "Maple" }])), runtime_changes: true,
+    telegram_pairing: Some(core_bus::TypedTelegramPairing::{ connect: "c1", code: "AAAA1111", link: "l", expires_at: 1796997600000L }),
+    telegram_pairing_qr: Some(core_bus::TypedQrCode::{ size: 1, rows: core_bus::Rows::of(["1"]) }),
+    auto: Some(core_bus::TypedConnectAuto::{ models: core_bus::Rows::of([core_bus::TypedConnectAutoModel::{ id: "m", name: "M" }]), run: Some(run), worker: Some(run) }),
+    default_visibility: Some("show"), sessions: core_bus::Rows::of([session]), bound: Some(session),
+    changes: core_bus::Rows::of([core_bus::TypedModeChange::{ mode: "multi-session", require_mention: true, threads: Some(true), changed: true, effects: core_bus::Rows::of(["e"]), action: "a" }]),
+  }
+  cst_is("ConnectView", core_bus::TypedView::Connect(page), "the page", full=true)
+  let list = core_bus::TypedConnectsView::{
+    items: core_bus::Rows::of([core_bus::TypedConnectRow::{ station: "ws/st1", station_name: "Maple", connect: core_bus::TypedConnectBrief::of(cst_full()), hub_hosted: Some(true), offline: Some(true) }]),
+    hub_can_manage: Some(true),
+    wait: Some(core_bus::TypedUsageWait::{ reading: true, text: Some("t"), failing: core_bus::Rows::of([core_bus::TypedUsageFailing::{ station: "s", text: "t", message: Some("m") }]), empty: false }),
+    slack_apps: core_bus::Rows::of([core_bus::TypedWaitingSlackApp::{ station: "ws/st1", station_name: "Maple", app: core_bus::TypedMadeSlackApp::{ app_id: "a", name: "n", team: Some("t"), install: Some("i"), installed: true, installed_team: Some("t") } }]),
+    no_profile: true, offered: core_bus::Rows::of([core_bus::TypedConnectPlatforms::{ station: "ws/st1", platforms: core_bus::Rows::of(["slack"]) }]),
+  }
+  cst_is("ConnectsView", core_bus::TypedView::Connects(list), "the list", full=true)
+}

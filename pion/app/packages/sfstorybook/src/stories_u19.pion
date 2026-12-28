@@ -1,8 +1,8 @@
 import "collections"
 import "sf"
 
-// The library's lines of a chat's list, its notice's pill, the words pressed to say them the other way, marking's
-// colours and the cards over a chats' list (chat_notice_pill_node.mbt), each beside its states, what can be pressed
+// The library's lines of a chat's list, the words pressed to say them the other way, marking's colours and the cards over
+// a chats' list (chat_notice_pill_node.mbt), each beside its states, what can be pressed
 // answering as it does in the app.
 
 ///|
@@ -27,23 +27,14 @@ fn stories_u19(tips : sf::TipLayer) -> Array[Story] {
       }, loc="src/sfstorybook/stories_u19.mbt:37:13-39:15@stillfail")
     })],
   }, Story::{
-    key: "notice-pill",
+    key: "words-button",
     group: "对话",
-    name: "系统通知胶囊 NoticePill",
+    name: "可按的文字 WordsButton",
     file: "chat_notice_pill_node.mbt",
-    api: [("chat_notice_pill_node.mbt", "notice_pill_node"), ("chat_notice_pill_node.mbt", "notice_end_action_node"), ("chat_notice_pill_node.mbt", "words_button_node")],
+    api: [("chat_notice_pill_node.mbt", "words_button_node")],
     play: Option::None,
-    about: "still.fail 在对话里说的话：居中的胶囊，一行字放不下就截短；同样的话折叠成 ×n 跟在字后；末尾可接一个「· 动作」；按一下展开，下面是出错的原文，再按收起。失败的胶囊是红底。时间是可按的字，按一下所有时间换一种说法。",
-    cases: [("收起 · 展开（失败，×3）", fn(card) {
-      let open = kept(false)
-      card.lines_up(.Is(Some(.Middle)), loc="src/sfstorybook/stories_u19.mbt:61:13-61:44@stillfail") |> ignore
-      sf::notice_pill_node(card, fn() { "智能体出错了：请求太频繁 ×3" }, fn() { open.get() }, fn() { true }, fn() { 3 }, fn() { open.set(!open.get()) }, fn(room) { sf::words_node(room, fn() { "智能体出错了：请求太频繁" }, fn() { story_notice_words }, loc="src/sfstorybook/stories_u19.mbt:69:26-69:100@stillfail") |> ignore }, detailed=fn() { true }, detail=fn(d) { sf::words_node(d, fn() { "429 rate_limit_error" }, fn() { story_fact_words_wrap }, loc="src/sfstorybook/stories_u19.mbt:71:30-71:112@stillfail") |> ignore }, loc="src/sfstorybook/stories_u19.mbt:62:13-72:14@stillfail")
-      |> ignore
-    }), ("普通通知", fn(card) {
-      card.lines_up(.Is(Some(.Middle)), loc="src/sfstorybook/stories_u19.mbt:79:13-79:44@stillfail") |> ignore
-      sf::notice_pill_node(card, fn() { "已切换到 claude-opus-5-5" }, fn() { false }, fn() { false }, fn() { 1 }, fn() { }, fn(room) { sf::words_node(room, fn() { "已切换到 claude-opus-5-5" }, fn() { story_notice_words }, loc="src/sfstorybook/stories_u19.mbt:87:26-87:108@stillfail") |> ignore }, loc="src/sfstorybook/stories_u19.mbt:80:13-88:14@stillfail")
-      |> ignore
-    }), ("可按的时间", fn(card) {
+    about: "按一下换个说法的一小段字：消息的时间，在多久以前和具体时刻之间切换。",
+    cases: [("可按的时间", fn(card) {
       let full = kept(false)
       sf::words_button_node(card, fn() { if full.get() { "11月18日 14:56" } else { "3 分钟前" } }, fn() {
         story_time_words
@@ -96,11 +87,6 @@ fn stories_u19(tips : sf::TipLayer) -> Array[Story] {
     })],
   }]
 }
-
-///|
-/// A notice's words in the stories: small, one line.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: story_notice_words
 
 ///|
 /// A time in the stories: small and muted.

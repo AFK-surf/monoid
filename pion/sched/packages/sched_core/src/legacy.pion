@@ -273,21 +273,21 @@ fn legacy_policy(legacy : form::Json, pools : Array[form::Json], rules : Array[f
 
 // ── Today's default placement ─────────────────────────────────────────────────────────────────────────────────────
 
-///| What a connect's new chat is placed by today (`connect_peer_routing.pion` `candidate_cmp`): stations not full
-///| first, the less busy, the more memory free, then its round-robin order.
+///| What a connect's new chat is placed by today: stations not full first, then core-normalized busy weight
+///| (`agents * 4 / effCores + floor(cpu * 4)`), then three-tier memory pressure (matching `connect_peer_routing`'s
+///| low-memory guard instead of exact `free_mem_ratio`), then the connect's round-robin cursor (`station_order`).
 fn default_connect_scorers() -> form::Json {
   scorers_json([
     ("legacy_not_full", 100.0),
     ("legacy_busy_weight", 80.0),
-    ("free_mem_ratio", 20.0),
+    ("least_mem_pressure", 20.0),
     ("station_order", 10.0),
   ])
 }
 
-///| What the app places a new chat by automatically today (`client/core-ts/src/choose.ts` `#pickBest`): stations not
-///| full first, the less busy (the one shown last ahead by a step and a half), the one not just used, then its order.
-///| Full is `shared/station-busy.ts`'s one rule (CPU at 0.9, or load a core at 1.5) for chats and connects alike: the
-///| app's `busyOf` reads the CPU gauge alone, a difference unified here on purpose.
+///| What the app places a new chat by automatically today: stations not full first, then core-normalized busy weight
+///| (`agents * 4 / effCores + floor(cpu * 4)` with the shown station ahead by 1.5), then avoiding the just-used
+///| station, then the caller's order (`station_order`).
 fn default_chat_scorers() -> form::Json {
   scorers_json([
     ("legacy_not_full", 100.0),
@@ -297,7 +297,7 @@ fn default_chat_scorers() -> form::Json {
   ])
 }
 
-///| A rule placing a chat's station alone, by its scorers' keys one after another, with no spillover.
+///| A rule placing a chat's station alone, by its scorers' own order (`strictScorerOrder`), with no spillover.
 fn default_chat_rule(id : String, matcher : Array[(String, form::Json)], tier : String, pool : String, scorers : form::Json) -> form::Json {
   form::Json::Obj([
     ("id", form::Json::Str(id)),

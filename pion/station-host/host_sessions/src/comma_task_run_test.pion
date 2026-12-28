@@ -1,0 +1,125 @@
+// A Comma Task's new session runs on what its connect binds (comma_task_run.pion; surface.ts `choice`), and a new chat
+// of a connect naming no account goes to the one with the fewest turns, never config.json's first (pool.ts `pick`),
+// whichever way it comes: a platform's message, a group's, a Task, a chat another station handed on. Made-up accounts.
+
+import "base_codec"
+import "host_connects"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+let CTR_MSGS : String = "[{\"seq\":1,\"id\":\"m1\",\"text\":\"design it all\",\"author\":{\"kind\":\"person\",\"id\":\"lin@example.com\"}}]"
+let CTR_TWO : String = "{\"id\":\"cc-1\",\"runtime\":\"claude\",\"home\":\"homes/cc-1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\",\"claude-sonnet-5-6\",\"claude-haiku-5-5\"]},{\"id\":\"cc-2\",\"runtime\":\"claude\",\"home\":\"homes/cc-2\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\",\"claude-sonnet-5-6\",\"claude-haiku-5-5\"]}"
+
+fn ctr_station(tag : String, profiles : String, connects : String) -> (String, sql_db::Db, TurnOwner) {
+  let dir = fo_temp("task-run-" + tag)
+  s1_write_cfg(dir, "{\"profiles\":[" + profiles + "],\"connects\":[" + connects + "]}")
+  (dir, s1_open_db(dir), wt_test_owner(dir))
+}
+
+fn ctr_row(db : sql_db::Db, key : String) -> String {
+  let r = match db.first("SELECT runtime, profile, COALESCE(model,'-') AS model, COALESCE(effort,'-') AS effort, COALESCE(profiles,'-') AS profiles, profile_pinned FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("no session " + key) }
+  let pinned = match sql_db::row_val(r, "profile_pinned") { Num(n, _) if n == 1.0 => "pinned"; _ => "free" }
+  [text_column(r, "runtime"), text_column(r, "profile"), text_column(r, "model"), text_column(r, "effort"), text_column(r, "profiles"), pinned].join(" ")
+}
+
+// The row of the session a Task's first put began. It is held as for a tier first, so no agent is started here.
+fn ctr_put(w : World, dir : String, db : sql_db::Db, owner : TurnOwner, task : String, start : String, bind_profile : String, hold : Bool = true) -> String {
+  let engine = r2_test_engine(dir, owner.events)
+  let key = "cm1:TASK:" + task
+  if hold { let _ = owner.tiers.hold(key, owner.mono_ms()) }
+  scope(w, fn(s : Scope) -> Unit {
+    match handle_comma_put(w, s, engine, db, dir, owner, "cm1", task, task, "ws1", start, CTR_MSGS, "[]", "claude", bind_profile, 0L) { Ok(_) => (); Err(e) => panic("put: " + e) }
+  })
+  engine.close()
+  ctr_row(db, key)
+}
+
+fn ctr_done(dir : String, db : sql_db::Db) -> Unit {
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a Comma Task runs on its connect's model, effort and accounts, and one naming its runtime on that alone" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner) = ctr_station("bind", CTR_TWO + ",{\"id\":\"cc-3\",\"runtime\":\"claude\",\"home\":\"homes/cc-3\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\",\"claude-sonnet-5-6\",\"claude-haiku-5-5\"]}", "{\"id\":\"cm1\",\"kind\":\"comma\",\"workspace\":\"ws1\",\"enabled\":true,\"comma\":{},\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-6\",\"effort\":\"high\",\"profiles\":[\"cc-2\",\"cc-3\"]}}")
+  let pool = ctr_put(w, dir, db, owner, "1.1", "{}", "")
+  debug_assert(pool == "claude cc-2 claude-opus-5-6 high [\"cc-2\",\"cc-3\"] free", "the connect's own run: " + pool)
+  cas_turn(owner, "busy", "cc-2")
+  let next = ctr_put(w, dir, db, owner, "1.2", "{}", "")
+  debug_assert(next == "claude cc-3 claude-opus-5-6 high [\"cc-2\",\"cc-3\"] free", "the freer of its accounts: " + next)
+  let named = ctr_put(w, dir, db, owner, "1.3", "{\"runtime\":\"claude\"}", "")
+  debug_assert(named.contains(" - "), "a start naming its runtime and no model keeps none: " + named)
+  ctr_done(dir, db)
+}
+
+test "a Comma Task of a connect bound to one account is pinned to it" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner) = ctr_station("pin", CTR_TWO, "{\"id\":\"cm1\",\"kind\":\"comma\",\"workspace\":\"ws1\",\"enabled\":true,\"comma\":{},\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc-2\",\"effort\":\"low\"}}")
+  let one = ctr_put(w, dir, db, owner, "2.1", "{}", "cc-2")
+  debug_assert(one == "claude cc-2 - low [\"cc-2\"] pinned", "its one account: " + one)
+  ctr_done(dir, db)
+}
+
+test "a Comma Task of an automatic connect begins on medium and is held for the tier its first Message is asked of" (w : World) {
+  station_sys::set_world(w)
+  let dec = "{\"id\":\"dec\",\"runtime\":\"codex\",\"home\":\"homes/dec\",\"access\":{\"kind\":\"env\"},\"env\":{\"OPENAI_API_KEY\":\"k\",\"OPENAI_BASE_URL\":\"http://127.0.0.1:1\"},\"models\":[\"qwen-flash\"]}"
+  let tiers = "{\"low\":{\"runtime\":\"claude\",\"model\":\"claude-haiku-5-5\"},\"medium\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-6\"},\"high\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-6\",\"effort\":\"high\"}}"
+  let (dir, db, owner) = ctr_station("auto", CTR_TWO + "," + dec, "{\"id\":\"cm1\",\"kind\":\"comma\",\"workspace\":\"ws1\",\"enabled\":true,\"comma\":{},\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-6\",\"auto\":{\"decisionModel\":\"qwen-flash\",\"tiers\":" + tiers + "}}}")
+  let check = "{\"state\":\"ok\",\"decision\":{\"state\":\"ready\",\"provider\":\"chat_logprobs\",\"model\":\"qwen-flash\",\"models\":[\"qwen-flash\"],\"fingerprint\":\"" + decision_fingerprint_fs(dir, s1_jp(dec)) + "\"}}"
+  debug_assert(db.run("INSERT INTO profile_status(profile, check_json, checked_at) VALUES('dec', ?1, 1000)", [base_codec::json_str(check)]).is_ok(), "a decision model verified")
+  // (one thread's pool, none started: the question it is given waits there)
+  let pool = WaitPool::new(1, 4)
+  owner.tiers.pool = Some(pool)
+  let began = ctr_put(w, dir, db, owner, "3.1", "{}", "", hold=false)
+  debug_assert(began.starts_with("claude cc-1 claude-sonnet-5-6 "), "begun on medium: " + began)
+  debug_assert(owner.tiers.holds("cm1:TASK:3.1"), "nothing handed to it before its tier is known")
+  pool.stop()
+  ctr_done(dir, db)
+}
+
+test "a new chat of a connect that names no account goes to the least busy one, whichever way it comes" (w : World) {
+  station_sys::set_world(w)
+  let bind = "\"workspace\":\"ws1\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\"}}"
+  let (dir, db, owner) = ctr_station("spread", CTR_TWO, "{\"id\":\"cm1\",\"kind\":\"comma\",\"comma\":{}," + bind + ",{\"id\":\"sl1\",\"kind\":\"slack\"," + bind + ",{\"id\":\"grp1\",\"kind\":\"group\"," + bind)
+  cas_turn(owner, "busy", "cc-1")
+  let task = ctr_put(w, dir, db, owner, "4.1", "{}", "")
+  debug_assert(task.starts_with("claude cc-2 "), "a Task: " + task)
+  // A platform's message.
+  let ev = host_connects::ConnectInboundEvent::{ ..cas_event("400.1"), connect_id: "sl1", workspace: "ws1" }
+  debug_assert(handle_connect_inbound(Some(w), db, owner, ev), "taken")
+  let slack = ctr_row(db, "sl1:chan-1:400.1")
+  debug_assert(slack.starts_with("claude cc-2 "), "a platform's message: " + slack)
+  // A group's message, the account given it as its connector resolved it: the first.
+  let cfg = base_codec::json_obj(read_config_obj(w, dir))
+  match group_account(Some(w), db, owner, cfg, "grp1", Some("ws1"), "claude", "cc-1", None, 1800000000000L) {
+    Ok(run) => debug_assert(run.profile == "cc-2", "a group's: " + run.profile)
+    Err(e) => panic(e)
+  }
+  // A chat another station handed on, whose connect is not this one's: its bind as said.
+  let away = host_connects::ConnectInboundEvent::{ ..cas_event("400.2"), connect_id: "elsewhere", workspace: "ws1" }
+  match connect_picked(Some(w), db, owner, cfg, Some("ws1"), Some("ws1"), away, None, said_bind=Some(s1_jp("{\"runtime\":\"claude\"}"))) {
+    Some(run) => debug_assert(run.profile == "cc-2", "one handed on: " + run.profile)
+    None => panic("one handed on is picked too")
+  }
+  ctr_done(dir, db)
+}
+
+test "a new chat of a connect runs on an API account of several runtimes, whichever of them it asks" (w : World) {
+  station_sys::set_world(w)
+  let both = fn(id : String) -> String { "{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"opencode\",\"key\":\"demo-key\"},\"models\":[\"demo-model\"]}" }
+  let (dir, db, owner) = ctr_station("several", both("or-1") + "," + both("or-2"), "{\"id\":\"sl1\",\"kind\":\"slack\",\"workspace\":\"ws1\",\"enabled\":true,\"bind\":{\"runtime\":\"codex\",\"model\":\"demo-model\",\"profiles\":[\"or-2\"]}}")
+  let cfg = base_codec::json_obj(read_config_obj(w, dir))
+  let bind = s1_jp("{\"runtime\":\"codex\",\"model\":\"demo-model\",\"profiles\":[\"or-2\"]}")
+  match local_bind_pick(Some(w), db, owner, cfg, Some("ws1"), Some("ws1"), bind, "codex") {
+    Some(run) => debug_assert(run.runtime == "codex" && run.profile == "or-2", "the account it binds: " + run.runtime + " " + run.profile)
+    None => panic("no account for its runtime")
+  }
+  let ev = host_connects::ConnectInboundEvent::{ ..cas_event("500.1"), connect_id: "sl1", workspace: "ws1" }
+  debug_assert(handle_connect_inbound(Some(w), db, owner, ev), "taken")
+  let row = ctr_row(db, "sl1:chan-1:500.1")
+  debug_assert(row.starts_with("codex or-2 demo-model "), "its chat: " + row)
+  ctr_done(dir, db)
+}

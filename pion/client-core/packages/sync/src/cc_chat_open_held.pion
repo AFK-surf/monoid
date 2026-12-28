@@ -1,0 +1,158 @@
+// What a chat's page (`answer_chat_view`) reads once and hands on to its later steps: its thread's record as its
+// opening or projection read it (`store::ThreadRead`), that record's JSON parsed once for the steps that read it
+// (`with_xshare`, `with_chat_cc`), and its chat's row as the projection read it by thread (`views::ThreadChatRead`,
+// for `chat_row_agents`). Each is taken only where it still holds: read of the same, nothing having written its
+// table since, on a trusted handle; else read again, as each step read it alone.
+
+import "base_codec"
+import "sql"
+import "store"
+import "views"
+
+struct ChatOpenHeld {
+  entry_max : Array[(String, Int, Int64, Int)]
+  thread : Array[store::ThreadRead]
+  active : Array[store::OpenChatRead]
+  chat : Array[views::ThreadChatRead]
+  // (the JSON of `thread`'s last record, as parsed for that read: `None` where it does not parse)
+  parsed : Array[(store::ThreadRead, Option[base_codec::Json])]
+  // (a weighted window at a place as its opening read it, by chat and `entry`'s generation: `cc_chat_open_at.pion`)
+  at_window : Array[(String, Int, Int64, store::WeightedAtWindow)]
+}
+
+fn ChatOpenHeld::new() -> ChatOpenHeld {
+  ChatOpenHeld::{ entry_max: [], active: [], thread: [], chat: [], parsed: [], at_window: [] }
+}
+
+fn ChatOpenHeld::last_thread(self : ChatOpenHeld) -> Option[store::ThreadRead] {
+  if self.thread.length() == 0 { None } else { Some(self.thread[self.thread.length() - 1]) }
+}
+
+fn ChatOpenHeld::last_chat(self : ChatOpenHeld) -> Option[views::ThreadChatRead] {
+  if self.chat.length() == 0 { None } else { Some(self.chat[self.chat.length() - 1]) }
+}
+
+/// A thread's record read for `held` (`store::read_thread`), what it held taken where it still holds.
+fn held_thread_read(db : sql::Sql, held : Option[ChatOpenHeld], st : String, th : Int) -> sql::SqlResult[store::ThreadRead] {
+  match held {
+    None => store::read_thread(db, st, th)
+    Some(h) =>
+    match store::read_thread(db, st, th, held=h.last_thread()) {
+      sql::SqlResult::Ok(r) => {
+        h.thread.push(r)
+        sql::SqlResult::Ok(r)
+      }
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  }
+}
+
+/// A thread's record as kept here and its JSON parsed (`None` where it does not parse); `None` where there is none
+/// or it cannot be read. Parsed once for each record `held` holds.
+fn ClientCore::page_thread(self : ClientCore, st : String, th : Int, held : Option[ChatOpenHeld] = None) -> Option[(store::ThreadRecord, Option[base_codec::Json])] {
+  let read = match held_thread_read(self.db, held, st, th) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(_) => return None
+  }
+  let rec = match read.rec {
+    Some(r) => r
+    None => return None
+  }
+  match held {
+    Some(h) if h.parsed.length() > 0 && h.parsed[0].0.gen == read.gen && store::thread_read_holds(self.db, h.parsed[0].0, st, th) =>
+    return Some((rec, h.parsed[0].1))
+    _ => ()
+  }
+  let parsed = match base_codec::json_parse(rec.json) {
+    base_codec::JsonParseResult::Ok(j) => Some(j)
+    base_codec::JsonParseResult::Err(_) => None
+  }
+  match held {
+    Some(h) => {
+      h.parsed.clear()
+      h.parsed.push((read, parsed))
+    }
+    None => ()
+  }
+  Some((rec, parsed))
+}
+
+// Held only for one projection, on its account's handle.
+fn ChatOpenHeld::last_entry_max(self : ChatOpenHeld, db : sql::Sql, st : String, th : Int) -> Option[Int] {
+  if self.entry_max.length() == 0 || db.is_closed() || !store::row_cache_trusted(db) { return None }
+  let r = self.entry_max[self.entry_max.length() - 1]
+  if r.0 == st && r.1 == th && r.2 == db.table_generation("entry") { Some(r.3) } else { None }
+}
+
+fn held_entry_max_read(db : sql::Sql, held : Option[ChatOpenHeld], st : String, th : Int) -> sql::SqlResult[Int] {
+  let h = match held {
+    Some(h) => h
+    None => return store::log_max_n(db, "entry", st, th)
+  }
+  if h.last_entry_max(db, st, th) is Some(n) { return sql::SqlResult::Ok(n) }
+  let gen = db.table_generation("entry")
+  match store::log_max_n(db, "entry", st, th) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => {
+      if !db.is_closed() && store::row_cache_trusted(db) && db.table_generation("entry") == gen {
+        h.entry_max.clear()
+        h.entry_max.push((st, th, gen, n))
+      }
+      sql::SqlResult::Ok(n)
+    }
+  }
+}
+
+/// O(log N) 1-row PK lookup of the highest locally held `entry` sequence for `(st, th)` (`0` when empty),
+/// never scanning or copying full `0..INT_MAX` entry lists!
+fn ClientCore::held_entry_max_n(self : ClientCore, st : String, th : Int, held : Option[ChatOpenHeld] = None) -> Int {
+  let max_n = match held_entry_max_read(self.db, held, st, th) {
+    sql::SqlResult::Ok(n) => n
+    _ => 0
+  }
+  self.held_entry_max_from(st, th, max_n)
+}
+
+/// `held_entry_max_n` given what `store::log_max_n` read of it (`max_n`), so one opening reads it once.
+fn ClientCore::held_entry_max_from(self : ClientCore, st : String, th : Int, max_n : Int) -> Int {
+  if max_n > 0 {
+    return max_n
+  }
+  match self.db.all("SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?", params=[
+    base_codec::json_str(st),
+    base_codec::json_int(th),
+    base_codec::json_int(1),
+  ]) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => {
+      let top_n = sql::col_int(rows[0], 0)
+      if top_n > 0 { return top_n }
+    }
+    _ => ()
+  }
+  let win = self.entry_window_numbers(st, th, 0, 2147483647, true)
+  if win.length() > 0 { win[win.length() - 1] } else { 0 }
+}
+
+fn ClientCore::held_entry_min_n(self : ClientCore, st : String, th : Int) -> Int {
+  match self.db.all("SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n ASC LIMIT 1", params=[
+    base_codec::json_str(st),
+    base_codec::json_int(th),
+  ]) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => {
+      let min_n = sql::col_int(rows[0], 0)
+      if min_n > 0 { return min_n }
+    }
+    _ => ()
+  }
+  let all_nums = self.entry_window_numbers(st, th, 0, 2147483647, true)
+  if all_nums.length() > 0 { all_nums[0] } else { 1 }
+}
+
+fn ClientCore::preload_chat_open_head(self : ClientCore, held : Option[ChatOpenHeld], st : String, th : Int) -> Unit {
+  guard held is Some(h) && h.thread.is_empty() && h.entry_max.is_empty() && h.active.is_empty() else { return }
+  let ws = self.chat_place_workspace(st)
+  if store::read_chat_open_head(self.db, st, th, h.active, place_ws=ws, place_key=chat_place_pref_key(st, th)) is Some((tr, n, gen)) {
+    h.thread.push(tr)
+    h.entry_max.push((st, th, gen, n))
+  }
+}

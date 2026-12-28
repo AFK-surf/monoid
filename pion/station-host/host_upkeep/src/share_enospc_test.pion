@@ -25,7 +25,8 @@ fn enospc_text(path : String) -> String {
   match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => "" }
 }
 
-test "share state: saved as it is, not written again; one not written, written next time; one written by Node, written over once" {
+test "share state: saved as it is, not written again; one not written, written next time; one written by Node, written over once" (w : World) {
+  station_sys::set_world(w)
   let root = wqu_tmp_dir("share-state")
   let st = load_state(None, root)
   st.auto_peers.set("b", true)
@@ -59,7 +60,8 @@ test "share state: saved as it is, not written again; one not written, written n
   let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }
 
-test "a copy that cannot be written into a full config.json is tried again with the backoff alone, the state not rewritten" {
+test "a copy that cannot be written into a full config.json is tried again with the backoff alone, the state not rewritten" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"

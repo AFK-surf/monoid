@@ -545,3 +545,28 @@ test "小屏: an AirPlay and an Android TV device's panel, its last row 重新�
     { let f = t.lit_all_faults(); if !(f == []) { panic(name + " lit: " + f.join("; ")) } }
   }
 }
+
+///|
+/// Where the words `text` begin across, as drawn.
+fn words_left(t : ui::Tester, text : String) -> Double {
+  for r in t.text_runs() {
+    if r.text == text {
+      return r.x0
+    }
+  }
+  panic("not drawn: " + text)
+}
+
+///|
+test "小屏: the second line of a station away, of one that only runs tasks and of a device begins under its name" {
+  for case in [("place-stations", "Maple", "离线 · 2 天前"), ("place-stations-tasks", "build-box", "只执行任务 · 我的 · 在线"), ("place-stations-devices", "开发板", "串口设备 · 在 build-box 上 · 我的 · 需要批准")] {
+    let (mode, name, said) = case
+    let calls : Array[sfapptest::Made] = []
+    let t = sfapptest::wide_tester(calls, mode=mode, w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/devices_test.pion:430@stillfail")
+    sfbase::app.nav.replace(.Place("stations"))
+    t.run_for(ui::move_most_ms)
+    let off = words_left(t, said) - words_left(t, name)
+    // (within a point: a glyph's own room at its left)
+    if !(off.abs() <= 1.0) { panic("\{mode}: 「\{said}」 begins \{off} from 「\{name}」") }
+  }
+}

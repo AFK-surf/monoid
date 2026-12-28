@@ -1,0 +1,196 @@
+import "host_runtime"
+import "station_connects"
+
+// (one thread of a connect of its own for each test: the table is the whole station's)
+fn tgr_run(connect : String, stop : host_runtime::CancelToken, calls : Array[String], outcome : station_connects::TgReactOutcome) -> Unit {
+  telegram_react_run_with(stop, tg_react_key(connect, "tg_5", "tg_5"), fn(chat, message, on) {
+    calls.push((if on { "set " } else { "clear " }) + chat + ":" + message)
+    outcome
+  })
+}
+
+fn tgr_state(connect : String) -> String { telegram_react_state(connect, "tg_5", "tg_5") }
+
+fn tgr_want(connect : String, ts : String, status : String) -> Bool { telegram_react_want(connect, "tg_5", "tg_5", ts, status) }
+
+fn tgr_joined(calls : Array[String]) -> String {
+  let mut out = ""
+  for c in calls { out = out + c + ";" }
+  out
+}
+
+test "telegram reactions: a clear before the run starts asks Telegram nothing and leaves nothing" {
+  let stop = host_runtime::CancelToken::new()
+  let calls : Array[String] = []
+  debug_assert(tgr_want("r1", "42", "thinking"), "the first call begins a run")
+  debug_assert(!tgr_want("r1", "42", ""), "a clear while a run is begun begins none")
+  tgr_run("r1", stop, calls, station_connects::TgReactOutcome::Landed)
+  debug_assert(calls.length() == 0, "no request: " + tgr_joined(calls))
+  debug_assert(tgr_state("r1") == "none", "no entry left: " + tgr_state("r1"))
+}
+
+test "telegram reactions: a clear that comes while the 👀 is going on takes it off after" {
+  let stop = host_runtime::CancelToken::new()
+  let calls : Array[String] = []
+  debug_assert(tgr_want("r2", "42", "thinking"), "run")
+  telegram_react_run_with(stop, tg_react_key("r2", "tg_5", "tg_5"), fn(chat, message, on) {
+    calls.push((if on { "set " } else { "clear " }) + chat + ":" + message)
+    // (the work ends while the first request is out)
+    if on { debug_assert(!tgr_want("r2", "42", ""), "the run holds the thread") }
+    station_connects::TgReactOutcome::Landed
+  })
+  debug_assert(tgr_joined(calls) == "set 5:42;clear 5:42;", "set then clear: " + tgr_joined(calls))
+  debug_assert(tgr_state("r2") == "none", "nothing left: " + tgr_state("r2"))
+}
+
+test "telegram reactions: a newer message gets the 👀 once the old one has lost it" {
+  let stop = host_runtime::CancelToken::new()
+  let calls : Array[String] = []
+  debug_assert(tgr_want("r3", "42", "thinking"), "first")
+  tgr_run("r3", stop, calls, station_connects::TgReactOutcome::Landed)
+  debug_assert(tgr_state("r3") == "42|42||false", "42 shown: " + tgr_state("r3"))
+  debug_assert(!tgr_want("r3", "42", "thinking"), "the same message again: nothing to ask")
+  debug_assert(tgr_want("r3", "43", "thinking"), "a newer message")
+  tgr_run("r3", stop, calls, station_connects::TgReactOutcome::Landed)
+  debug_assert(tgr_joined(calls) == "set 5:42;clear 5:42;set 5:43;", "moved: " + tgr_joined(calls))
+  // (a newer message and then the end while the old one's clear is out: only the old one comes off)
+  let more : Array[String] = []
+  debug_assert(tgr_want("r3", "44", "thinking"), "another")
+  telegram_react_run_with(stop, tg_react_key("r3", "tg_5", "tg_5"), fn(chat, message, on) {
+    more.push((if on { "set " } else { "clear " }) + chat + ":" + message)
+    if !on {
+      let _ = tgr_want("r3", "45", "thinking")
+      let _ = tgr_want("r3", "45", "")
+    }
+    station_connects::TgReactOutcome::Landed
+  })
+  debug_assert(tgr_joined(more) == "clear 5:43;", "only the old one off: " + tgr_joined(more))
+  debug_assert(tgr_state("r3") == "none", "nothing left: " + tgr_state("r3"))
+}
+
+test "telegram reactions: a refused 👀 is not asked for again, and nothing is taken off after it" {
+  let stop = host_runtime::CancelToken::new()
+  let calls : Array[String] = []
+  debug_assert(tgr_want("r4", "42", "thinking"), "run")
+  tgr_run("r4", stop, calls, station_connects::TgReactOutcome::Refused)
+  debug_assert(tgr_joined(calls) == "set 5:42;", "one request: " + tgr_joined(calls))
+  debug_assert(!tgr_want("r4", "42", "thinking"), "the same message again: not asked again")
+  debug_assert(tgr_want("r4", "43", "thinking"), "another message is asked for")
+  tgr_run("r4", stop, calls, station_connects::TgReactOutcome::Refused)
+  debug_assert(!tgr_want("r4", "43", ""), "the end: nothing to take off")
+  debug_assert(tgr_joined(calls) == "set 5:42;set 5:43;", "no clear: " + tgr_joined(calls))
+  debug_assert(tgr_state("r4") == "none", "nothing left: " + tgr_state("r4"))
+}
+
+test "telegram reactions: a request that may have landed is taken off, a stopped connect asks nothing and mends itself" {
+  let stop = host_runtime::CancelToken::new()
+  let calls : Array[String] = []
+  debug_assert(tgr_want("r5", "42", "thinking"), "run")
+  tgr_run("r5", stop, calls, station_connects::TgReactOutcome::Unknown)
+  debug_assert(tgr_state("r5") == "42|42||false", "taken as on: " + tgr_state("r5"))
+  debug_assert(tgr_want("r5", "42", ""), "the end asks to take it off")
+  host_runtime::cancel(stop)
+  tgr_run("r5", stop, calls, station_connects::TgReactOutcome::Landed)
+  debug_assert(tgr_joined(calls) == "set 5:42;", "a stopped connect asks nothing: " + tgr_joined(calls))
+  debug_assert(tgr_state("r5") == "|42||false", "the entry stays: " + tgr_state("r5"))
+  // (the connect runs again: the next call takes the old one off)
+  let again = host_runtime::CancelToken::new()
+  debug_assert(tgr_want("r5", "43", "thinking"), "the next call")
+  tgr_run("r5", again, calls, station_connects::TgReactOutcome::Landed)
+  debug_assert(tgr_joined(calls) == "set 5:42;clear 5:42;set 5:43;", "mended: " + tgr_joined(calls))
+  // (a stop that comes with a request: the 👀 asked off may not have gone)
+  debug_assert(tgr_want("r5", "", ""), "the end")
+  tgr_run("r5", again, calls, station_connects::TgReactOutcome::Stopped)
+  debug_assert(tgr_state("r5") == "|43||false", "kept as on: " + tgr_state("r5"))
+}
+
+test "telegram reactions: a release lets the thread be asked for again, and keeps what is shown" {
+  let stop = host_runtime::CancelToken::new()
+  let calls : Array[String] = []
+  debug_assert(tgr_want("r6", "42", "thinking"), "run")
+  telegram_react_release("r6", "tg_5", "tg_5")
+  debug_assert(tgr_state("r6") == "42|||false", "idle with a want: " + tgr_state("r6"))
+  debug_assert(tgr_want("r6", "42", "thinking"), "asked for again")
+  tgr_run("r6", stop, calls, station_connects::TgReactOutcome::Landed)
+  telegram_react_release("r6", "tg_5", "tg_5")
+  debug_assert(tgr_state("r6") == "42|42||false", "what is shown stays: " + tgr_state("r6"))
+  debug_assert(tgr_want("r6", "42", ""), "the end")
+  tgr_run("r6", stop, calls, station_connects::TgReactOutcome::Landed)
+  telegram_react_release("r6", "tg_5", "tg_5")
+  debug_assert(tgr_state("r6") == "none", "nothing left: " + tgr_state("r6"))
+}
+
+test "telegram reactions: no 👀 for a button, an id that is no number, or a thread that is not Telegram's" {
+  debug_assert(!tgr_want("r7", "cb-77", "thinking"), "button")
+  debug_assert(!tgr_want("r7", "", "thinking"), "no ts")
+  debug_assert(!tgr_want("r7", "1234567890123456", "thinking"), "too long")
+  debug_assert(!telegram_react_want("r7", "C123", "1.2", "42", "thinking"), "not Telegram")
+  debug_assert(tgr_state("r7") == "none", "no entry: " + tgr_state("r7"))
+  debug_assert(tgr_want("r7", "42", "thinking"), "run")
+  debug_assert(!tgr_want("r7", "cb-1", "thinking"), "a button keeps the message")
+  debug_assert(tgr_state("r7") == "42|||true", "kept: " + tgr_state("r7"))
+}
+
+test "telegram reactions: at most 500 threads are kept, the oldest idle one let go" {
+  let t = TgReactTable::{ entries: Map::new(), order: [] }
+  for i in 1..=500 {
+    debug_assert(tg_react_want_in(t, "k" + i.to_string(), "5", "42", "thinking"), "thread " + i.to_string())
+  }
+  debug_assert(t.entries.length() == 500, "full")
+  debug_assert(!tg_react_want_in(t, "k501", "5", "42", "thinking"), "every one is running: none more")
+  debug_assert(t.entries.length() == 500 && !t.entries.contains("k501"), "not kept")
+  match t.entries.get("k2") { Some(e) => { e.running = false }; None => () }
+  match t.entries.get("k3") { Some(e) => { e.running = false }; None => () }
+  debug_assert(tg_react_want_in(t, "k501", "5", "42", "thinking"), "room made")
+  debug_assert(t.entries.length() == 500 && !t.entries.contains("k2") && t.entries.contains("k3") && t.entries.contains("k501"), "the oldest idle one went")
+  debug_assert(t.order.length() == 500, "the order follows")
+}
+
+test "telegram reactions: a late refusal after the end leaves no entry, an old one stays through a button and the same message, a new message ends it" {
+  let stop = host_runtime::CancelToken::new()
+  let calls : Array[String] = []
+  // the end comes while the first request is out, and Telegram then refuses it
+  debug_assert(tgr_want("r8", "42", "thinking"), "run")
+  telegram_react_run_with(stop, tg_react_key("r8", "tg_5", "tg_5"), fn(chat, message, on) {
+    calls.push((if on { "set " } else { "clear " }) + chat + ":" + message)
+    let _ = tgr_want("r8", "42", "")
+    station_connects::TgReactOutcome::Refused
+  })
+  debug_assert(tgr_joined(calls) == "set 5:42;", "one request: " + tgr_joined(calls))
+  debug_assert(tgr_state("r8") == "none", "no entry: " + tgr_state("r8"))
+  debug_assert(tgr_want("r8", "42", "thinking"), "asked for again later")
+  tgr_run("r8", stop, calls, station_connects::TgReactOutcome::Refused)
+  debug_assert(tgr_state("r8") == "||42|false", "refused again, remembered: " + tgr_state("r8"))
+}
+
+test "telegram reactions: a refused message stays refused through a button and itself, and goes back on after another message" {
+  let stop = host_runtime::CancelToken::new()
+  let calls : Array[String] = []
+  debug_assert(tgr_want("r9", "42", "thinking"), "run")
+  tgr_run("r9", stop, calls, station_connects::TgReactOutcome::Refused)
+  debug_assert(!tgr_want("r9", "cb-1", "thinking"), "a button")
+  debug_assert(!tgr_want("r9", "", "thinking"), "no id")
+  debug_assert(!tgr_want("r9", "42", "thinking"), "the same message")
+  debug_assert(tgr_state("r9") == "||42|false", "still refused: " + tgr_state("r9"))
+  debug_assert(tgr_want("r9", "43", "thinking"), "another message")
+  tgr_run("r9", stop, calls, station_connects::TgReactOutcome::Landed)
+  debug_assert(tgr_want("r9", "42", "thinking"), "back to the first")
+  tgr_run("r9", stop, calls, station_connects::TgReactOutcome::Landed)
+  debug_assert(tgr_joined(calls) == "set 5:42;set 5:43;clear 5:43;set 5:42;", "asked again: " + tgr_joined(calls))
+}
+
+test "telegram reactions: a full table lets go of an idle thread with no 👀 on before one with it" {
+  let t = TgReactTable::{ entries: Map::new(), order: [] }
+  for i in 1..=500 {
+    debug_assert(tg_react_want_in(t, "k" + i.to_string(), "5", "42", "thinking"), "thread " + i.to_string())
+  }
+  match t.entries.get("k2") { Some(e) => { e.running = false; e.shown = "42" }; None => () }
+  match t.entries.get("k3") { Some(e) => { e.running = false }; None => () }
+  debug_assert(tg_react_want_in(t, "k501", "5", "42", "thinking"), "room made")
+  debug_assert(t.entries.contains("k2") && !t.entries.contains("k3"), "the one with no 👀 went")
+  match t.entries.get("k4") { Some(e) => { e.running = false; e.shown = "42" }; None => () }
+  match t.entries.get("k501") { Some(e) => { e.running = false; e.shown = "42" }; None => () }
+  for k in t.order { match t.entries.get(k) { Some(e) => { e.shown = "42" }; None => () } }
+  debug_assert(tg_react_want_in(t, "k502", "5", "42", "thinking"), "room made again")
+  debug_assert(!t.entries.contains("k2"), "then the oldest idle one")
+}

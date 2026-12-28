@@ -1,3 +1,4 @@
+import "comma_ui"
 import "glass"
 import "paint"
 import "view"
@@ -11,7 +12,7 @@ import "view"
 /// A capsule floating over the list (mFloating, the composer's): iOS 27 liquid glass (`ios27Dark` / `ios27Light`
 /// neutral tint when `tint` is `None`, or caller-supplied `tint` such as drag-over accent), its blur, bezel and
 /// refraction the small screen's bottom bar's (`glass_tab_bar`) so the composer and the bar read as one glass;
-/// `solid` preserves the opaque raised fallback under `MBUI_GLASS=solid`; `spot`, where a press lights it (points from
+/// `solid` preserves the opaque raised fallback under `INVAR_GLASS=solid`; `spot`, where a press lights it (points from
 /// its top left: float_pill_group_node's).
 pub fn glass_floating(tint? : Int64, spot? : Option[(Double, Double)]) -> paint::Glass {
   let spot = match spot { Some(v) => v, None => Option::None }
@@ -152,7 +153,7 @@ fn track_glass_ink() -> Int64 {
 ///|
 /// A sheet over the page: single-layer symmetric 80% dense liquid glass (`@glass.liquid_sheet_glass`: `0xFDFCFDCC` in
 /// Light, `0x202020CC` in Dark; `blur=14`, `bezel=20`, `refraction=20`, no dispersion). Degrades to opaque `t.p.bg`
-/// under `MBUI_GLASS=solid`.
+/// under `INVAR_GLASS=solid`.
 pub fn glass_sheet() -> paint::Glass {
   glass::liquid_sheet_glass(solid=theme().p.bg)
 }
@@ -165,6 +166,7 @@ pub fn floating_capsule_decorate(v : view::View, sharing? : Bool, tint? : () -> 
   let with_edge = match with_edge { Some(x) => x, None => true }
   let with_shadow = match with_shadow { Some(x) => x, None => true }
   let clips = match clips { Some(x) => x, None => false }
+  let comma_made = comma_look_set.untracked()
 
   glass::liquid_capsule_decorate(v, tone=glass::LiquidCapsuleTone::Floating, sharing=sharing, glass=fn(spot) {
     let custom = match tint {
@@ -177,7 +179,7 @@ pub fn floating_capsule_decorate(v : view::View, sharing? : Bool, tint? : () -> 
     } else {
       g
     }
-  }, extra_blur?=extra_blur, active?=active, shadow=glass_control_shadow, solid_edge=fn() { (control_edge_w, panel_edge()) }, with_edge=with_edge, with_shadow=with_shadow, clips=clips)
+  }, extra_blur?=extra_blur, active?=active, shadow=glass_control_shadow, solid_edge=fn() { (if comma_made && comma_look() { 1.0 } else { control_edge_w }, panel_edge()) }, with_edge=with_edge, with_shadow=with_shadow, clips=clips)
 }
 
 ///|
@@ -187,6 +189,9 @@ pub fn panel_surface_decorate(v : view::View, radius? : Double, solid? : () -> I
   let active = match active { Some(x) => x, None => fn() { true } }
   let clips = match clips { Some(x) => x, None => false }
 
+  if comma_look_set.untracked() {
+    return comma_active_surface(v, solid.unwrap_or(panel_ground), active, radius?=radius, clips=clips)
+  }
   glass::liquid_panel_surface_decorate(v, radius?=radius, solid=match solid {
     Some(f) => f
     Option::None => panel_ground
@@ -195,15 +200,29 @@ pub fn panel_surface_decorate(v : view::View, radius? : Double, solid? : () -> I
 
 ///|
 /// Thin `@sf` floating side-drawer surface decorator delegating to `@glass.liquid_drawer_surface_decorate` with
-/// `panel_ground()`, `glass_overlay_shadow`, and 1pt `panel_edge()` fallback under `MBUI_GLASS=solid`.
-pub fn drawer_surface_decorate(v : view::View, radius? : Double, solid? : () -> Int64, active? : () -> Bool, strength? : () -> Double, clips? : Bool) -> view::View {
+/// `panel_ground()`, `glass_overlay_shadow`, and `surface_edge_w()` `panel_edge()` fallback under `INVAR_GLASS=solid`
+/// (pass `with_edge=false` when a separate top overlay node paints the drawer's border above sibling content layers).
+pub fn drawer_surface_decorate(v : view::View, radius? : Double, solid? : () -> Int64, base_ground? : () -> Int64, active? : () -> Bool, strength? : () -> Double, clips? : Bool, with_edge? : Bool) -> view::View {
   let active = match active { Some(x) => x, None => fn() { true } }
   let clips = match clips { Some(x) => x, None => false }
+  let with_edge = match with_edge { Some(x) => x, None => true }
 
+  if comma_look_set.untracked() {
+    let fill = solid.unwrap_or(panel_ground)
+    let level = strength.unwrap_or(fn() { 1.0 })
+    comma_active_surface(v, fill, active, radius?=radius, clips=clips, large=true, strength=level, with_edge=with_edge) |> ignore
+    if base_ground is Some(base) {
+      v.ground(.By(fn() {
+        let k = level()
+        if !active() || k <= 0.001 { base() } else if k >= 0.999 { fill() } else { mix(fill(), k, base()) }
+      }), loc="src/controls/glass.pion@ui") |> ignore
+    }
+    return v
+  }
   glass::liquid_drawer_surface_decorate(v, radius?=radius, active=active, strength?=strength, solid=match solid {
     Some(f) => f
     Option::None => panel_ground
-  }, shadow=glass_overlay_shadow, solid_edge=fn() { (1.0, panel_edge()) }, clips=clips)
+  }, shadow=glass_overlay_shadow, solid_edge=if with_edge { fn() { (surface_edge_w(), panel_edge()) } } else { fn() { (0.0, 0L) } }, clips=clips)
 }
 
 ///|
@@ -212,6 +231,7 @@ pub fn drawer_surface_decorate(v : view::View, radius? : Double, solid? : () -> 
 pub fn search_capsule_decorate(v : view::View, active? : () -> Bool, solid? : () -> Int64, clips? : Bool) -> view::View {
   let clips = match clips { Some(x) => x, None => false }
 
+  if comma_look_set.untracked() { return v }
   glass::liquid_capsule_decorate(v, tone=glass::LiquidCapsuleTone::Floating, sharing=false, glass=fn(_) {
     match solid {
       Some(f) => search_capsule_glass(solid=f())
@@ -254,4 +274,16 @@ pub fn tab_bar_menu_surface_decorate(v : view::View, glass_spec : () -> (Option[
 /// in the held lens's glass as far as `press()` lifts it, its solid ground the theme's raised.
 pub fn tab_lens_still_surface_decorate(v : view::View, press : () -> Double) -> view::View {
   glass::liquid_tab_lens_still_surface_decorate(v, press, solid=fn() { theme().p.raised })
+}
+
+///|
+fn comma_active_surface(v : view::View, ground : () -> Int64, active : () -> Bool, radius? : Double, clips~ : Bool, large~ : Bool = false, with_edge~ : Bool = true, strength? : () -> Double) -> view::View {
+  let level : comma_ui::Elevation = if large { .Lg } else { .Md }
+  let r = match radius { Some(n) => Some(look_corner(n)), None => None }
+  let k = strength.unwrap_or(fn() { 1.0 })
+  if with_edge {
+    comma_ui::host_surface_decorate(v, level=level, ground=ground, active=active, strength=k, radius?=r, clips=clips)
+  } else {
+    comma_ui::host_surface_decorate(v, level=level, ground=ground, active=active, strength=k, radius?=r, clips=clips, edge_w=0.0, edge_color=fn() { 0L })
+  }
 }

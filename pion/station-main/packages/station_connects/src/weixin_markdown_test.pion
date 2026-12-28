@@ -1,0 +1,20 @@
+test "weixin markdown: a shorter fence inside an example keeps the image source" {
+  let example = "````md\n```\n![map](map.png)\n```\n````"
+  let chunks = weixin_split_text(example + "\n![photo](photo.jpg)")
+  debug_assert(chunks == [example + "\nphoto"], "sent: " + chunks.join("\n"))
+}
+
+test "weixin markdown: a tilde fence ends only on a matching line" {
+  let example = "~~~md\n```\n~~~text\n##### Heading\n![](map.png)\n~~~~"
+  assert_eq_str(filter_weixin_markdown(example + "\n##### After"), example + "\nAfter", "tilde fence")
+}
+
+test "weixin markdown: collapse blank lines only outside code" {
+  let code = "```text\none\n\n\ntwo\n```"
+  assert_eq_str(filter_weixin_markdown(code + "\n\n\nend"), code + "\n\nend", "blank lines")
+}
+
+test "weixin markdown: a single line of backtick code does not start a block" {
+  let code = "```![map](map.png)```"
+  assert_eq_str(filter_weixin_markdown(code + "\n##### After"), code + "\nAfter", "one line")
+}

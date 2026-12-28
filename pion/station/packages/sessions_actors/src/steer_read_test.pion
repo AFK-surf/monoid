@@ -1,0 +1,355 @@
+// Regression tests for `steerRead` FIFO per-batch unread clearing (FB-174 / FB-176).
+
+import "base_codec"
+import "effect"
+import "sessions_core"
+
+fn sr_make_msg(thread : Int, n : Int, ts : String, handed : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("handed", sessions_core::jstr(handed)),
+    (
+      "message",
+      base_codec::json_obj([
+        ("thread", sessions_core::jint(thread)),
+        ("n", sessions_core::jint(n)),
+        ("ts", sessions_core::jstr(ts)),
+      ]),
+    ),
+  ])
+}
+
+fn sr_make_turn(id : String, declared : Option[base_codec::Json]) -> Turn {
+  Turn::{
+    id: id,
+    declared: declared,
+    auth_retried: false,
+    codex_retried: false,
+    passive: false,
+    by: base_codec::json_null(),
+    asked_before: None,
+    started_at: 1000.0,
+    first_live_at: None,
+    tools_count: 0,
+    last_tool_at: 0.0,
+    wait_watch: false,
+    last_live_at: 1000.0,
+    open_tools: [],
+  }
+}
+
+fn sr_ok_handler(f : String, _args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+  if f == "node.withChoices" {
+    return Some(
+      Ok(
+        base_codec::json_obj([
+          ("text", sessions_core::jstr("handed")),
+          ("told", base_codec::json_null()),
+        ]),
+      ),
+    )
+  }
+  if f == "node.timed" {
+    return Some(Ok(sessions_core::jstr("timed")))
+  }
+  if f == "agent.steer" {
+    return Some(Ok(sessions_core::jbool(true)))
+  }
+  Some(Ok(base_codec::json_null()))
+}
+
+fn sr_mirror_count(s : NodeScript) -> Int {
+  let mut count = 0
+  for i in 0..<s.mem.stdout_lines.length() {
+    match sessions_core::parse_json_strict(s.mem.stdout_lines[i]) {
+      Ok(j) => {
+        if is_some(sessions_core::jget(j, "mirror")) {
+          count = count + 1
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  count
+}
+
+test "steer_read: clears oldest batch unread/steered_unread, undeclares turn, and mirrors" {
+  let s = r2_new()
+  let a = s.actors.actor("s1", "codex")
+  let g = Agent::{ generation: 1, handle: 4 }
+  a.agent = Some(g)
+  a.turn = Some(sr_make_turn("t1", Some(base_codec::json_obj([("kind", sessions_core::jstr("all_done"))]))))
+  let cur = s.actors.current
+  let d1 = Delivery::{
+    pending: [sr_make_msg(1, 10, "100.1", "h1")],
+    text: "steer 1",
+    widgets: base_codec::json_null(),
+  }
+  cur.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cur.enqueue_k(a, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      cur.pump_steer_k(a, g, Some(g), d1, tk)
+    }, k)
+  })
+  s.drive(sr_ok_handler)
+
+  assert_run(a.unread.length() == 1, "expected 1 unread after steer")
+  assert_run(a.steered_unread.length() == 1, "expected 1 steered_unread after steer")
+  let mirrors_before = sr_mirror_count(s)
+
+  s.actors.heard("{\"event\":{\"type\":\"steerRead\"},\"actor\":\"s1\",\"generation\":1,\"now\":2000}", s.disp)
+  s.drive(sr_ok_handler)
+
+  assert_run(a.unread.length() == 0, "steerRead must clear unread, got " + a.unread.length().to_string())
+  assert_run(
+    a.steered_unread.length() == 0,
+    "steerRead must clear steered_unread, got " + a.steered_unread.length().to_string(),
+  )
+  assert_run(sr_mirror_count(s) > mirrors_before, "steerRead must emit mirror")
+  assert_run(s.has_rpc("store.declareTurn"), "steerRead must undeclare prior turn state")
+  match a.turn {
+    Some(t) => assert_run(!is_some(t.declared), "turn.declared must be cleared")
+    None => assert_run(false, "turn missing")
+  }
+}
+
+test "steer_read: two batches in flight clear FIFO one by one and unread second requeues on turn end" {
+  let s = r2_new()
+  let a = s.actors.actor("s1", "codex")
+  let g = Agent::{ generation: 1, handle: 4 }
+  a.agent = Some(g)
+  a.turn = Some(sr_make_turn("t1", None))
+  let cur = s.actors.current
+
+  let d1 = Delivery::{
+    pending: [sr_make_msg(1, 10, "100.1", "h1")],
+    text: "steer 1",
+    widgets: base_codec::json_null(),
+  }
+  let d2 = Delivery::{
+    pending: [sr_make_msg(1, 11, "100.2", "h2")],
+    text: "steer 2",
+    widgets: base_codec::json_null(),
+  }
+  cur.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cur.enqueue_k(a, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      cur.pump_steer_k(a, g, Some(g), d1, tk)
+    }, k)
+  })
+  cur.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cur.enqueue_k(a, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      cur.pump_steer_k(a, g, Some(g), d2, tk)
+    }, k)
+  })
+  s.drive(sr_ok_handler)
+
+  assert_run(a.unread.length() == 2, "expected 2 unread after two steers")
+  assert_run(a.steered_unread.length() == 2, "expected 2 steered_unread after two steers")
+
+  // First steerRead clears ONLY batch 1; batch 2 stays unread.
+  s.actors.heard("{\"event\":{\"type\":\"steerRead\"},\"actor\":\"s1\",\"generation\":1,\"now\":2000}", s.disp)
+  s.drive(sr_ok_handler)
+
+  assert_run(a.unread.length() == 1, "expected 1 unread left after first steerRead, got " + a.unread.length().to_string())
+  assert_run(
+    sessions_core::str_of(sessions_core::jget(a.unread[0], "handed")) == Some("h2"),
+    "remaining unread must be h2",
+  )
+  assert_run(a.steered_unread.length() == 1, "expected 1 steered_unread left")
+  assert_run(sessions_core::str_of(Some(a.steered_unread[0].handed)) == Some("h2"), "remaining steered_unread must be h2")
+
+  // Requeue unread steered at turn end: only h2 must be passed to markUndelivered.
+  let undel_handed : Array[String] = []
+  let mut rq_done = false
+  cur.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cur.enqueue_k(a, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      cur.requeue_unread_steered_k(a, fn(ex : effect::Exit[(Int, Int)]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded((n_msg, _)) => {
+            assert_run(n_msg == 1, "expected 1 lost message requeued, got " + n_msg.to_string())
+            rq_done = true
+            tk(effect::Exit::Succeeded(()))
+          }
+          effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+          effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+        }
+      })
+    }, k)
+  })
+  s.drive(fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "store.markUndelivered" && args.length() >= 2 {
+      match args[1] {
+        base_codec::Json::Arr(items) => {
+          for i in 0..<items.length() {
+            match sessions_core::str_of(Some(items[i])) {
+              Some(h) => undel_handed.push(h)
+              None => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    sr_ok_handler(f, args)
+  })
+  assert_run(rq_done, "requeue_unread_steered_k must complete")
+  assert_run(undel_handed.length() == 1 && undel_handed[0] == "h2", "only h2 must be requeued")
+}
+
+test "steer_read: early race while agent.steer RPC is in flight still clears batch" {
+  let s = r2_new()
+  let a = s.actors.actor("s1", "codex")
+  let g = Agent::{ generation: 1, handle: 4 }
+  a.agent = Some(g)
+  a.turn = Some(sr_make_turn("t1", None))
+  let cur = s.actors.current
+  let d1 = Delivery::{
+    pending: [sr_make_msg(1, 10, "100.1", "h1")],
+    text: "steer 1",
+    widgets: base_codec::json_null(),
+  }
+  cur.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cur.enqueue_k(a, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      cur.pump_steer_k(a, g, Some(g), d1, tk)
+    }, k)
+  })
+
+  // Hold agent.steer RPC in flight.
+  let mut steer_rpc_id = 0
+  s.drive(fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "agent.steer" {
+      return None
+    }
+    sr_ok_handler(f, args)
+  })
+  for i in 0..<s.rpcs.length() {
+    let (id, fname, _) = s.rpcs[i]
+    if fname == "agent.steer" {
+      steer_rpc_id = id
+    }
+  }
+  assert_run(steer_rpc_id > 0, "agent.steer RPC must be in flight")
+
+  // Early steerRead arrives BEFORE agent.steer RPC reply.
+  s.actors.heard("{\"event\":{\"type\":\"steerRead\"},\"actor\":\"s1\",\"generation\":1,\"now\":2000}", s.disp)
+  s.actors.host.tick()
+
+  // Now reply true to agent.steer and drive remaining RPCs.
+  s.actors.heard("{\"answer\":" + steer_rpc_id.to_string() + ",\"value\":true,\"now\":2001}", s.disp)
+  s.drive(sr_ok_handler)
+
+  assert_run(a.unread.length() == 0, "early steerRead must clear unread once pump_steer_k finishes")
+  assert_run(a.steered_unread.length() == 0, "early steerRead must clear steered_unread")
+}
+
+test "steer_read: phase requesting clears in-flight unbatched unread alongside existing notice batch" {
+  let s = r2_new()
+  let a = s.actors.actor("s1", "codex")
+  let g = Agent::{ generation: 1, handle: 4 }
+  a.agent = Some(g)
+  a.turn = Some(sr_make_turn("t1", None))
+  let cur = s.actors.current
+
+  // Batch 1: already committed notice batch with unread_count = 0.
+  a.steer_batch_seq = a.steer_batch_seq + 1
+  a.steered_seq = a.steered_seq + 1
+  a.steered_notices.push(SteeredNotice::{ seq: a.steered_seq, text: "station notice" })
+  a.steer_batches.push(SteerBatch::{
+    id: a.steer_batch_seq,
+    unread_count: 0,
+    steered_upto: 0,
+    notices_upto: a.steered_seq,
+  })
+
+  // Batch 2: pump_steer_k past markDelivered (unread_preparing == 0), paused at agent.steer RPC.
+  let d2 = Delivery::{
+    pending: [sr_make_msg(1, 12, "100.3", "h2")],
+    text: "steer 2",
+    widgets: base_codec::json_null(),
+  }
+  cur.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cur.enqueue_k(a, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      cur.pump_steer_k(a, g, Some(g), d2, tk)
+    }, k)
+  })
+  let mut steer_rpc_id = 0
+  s.drive(fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "agent.steer" {
+      return None
+    }
+    sr_ok_handler(f, args)
+  })
+  for i in 0..<s.rpcs.length() {
+    let (id, fname, _) = s.rpcs[i]
+    if fname == "agent.steer" {
+      steer_rpc_id = id
+    }
+  }
+  assert_run(steer_rpc_id > 0, "agent.steer RPC must be in flight")
+  assert_run(a.unread_preparing == 0, "unread_preparing must be 0 after markDelivered")
+  assert_run(a.unread.length() == 1, "batch 2 must be in a.unread")
+
+  // phase: requesting arrives while batch 2 is in flight (not yet in a.steer_batches).
+  s.actors.heard(
+    "{\"event\":{\"type\":\"live\",\"event\":{\"kind\":\"phase\",\"phase\":\"requesting\"}},\"actor\":\"s1\",\"generation\":1,\"now\":2000}",
+    s.disp,
+  )
+  s.actors.host.tick()
+
+  // Complete agent.steer RPC and drain queued phase: requesting task.
+  s.actors.heard("{\"answer\":" + steer_rpc_id.to_string() + ",\"value\":true,\"now\":2001}", s.disp)
+  s.drive(sr_ok_handler)
+
+  assert_run(a.unread.length() == 0, "phase requesting must not leak in-flight unbatched unread, got " + a.unread.length().to_string())
+  assert_run(a.steered_unread.length() == 0, "phase requesting must clear steered_unread")
+  assert_run(a.steer_batches.length() == 0, "phase requesting must retire covered in-flight batch, got " + a.steer_batches.length().to_string())
+}
+
+test "steer_read: concurrent steerRead before queued phase requesting does not over-drop batch 2" {
+  let s = r2_new()
+  let a = s.actors.actor("s1", "codex")
+  let g = Agent::{ generation: 1, handle: 4 }
+  a.agent = Some(g)
+  a.turn = Some(sr_make_turn("t1", None))
+  let cur = s.actors.current
+
+  // Commit batch 1.
+  let d1 = Delivery::{
+    pending: [sr_make_msg(1, 10, "100.1", "h1")],
+    text: "steer 1",
+    widgets: base_codec::json_null(),
+  }
+  cur.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cur.enqueue_k(a, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      cur.pump_steer_k(a, g, Some(g), d1, tk)
+    }, k)
+  })
+  s.drive(sr_ok_handler)
+  assert_run(a.unread.length() == 1, "expected 1 unread after batch 1")
+
+  // Queue steerRead for batch 1, then immediately phase: requesting (seeing batch 1),
+  // then start batch 2 behind them.
+  s.actors.heard("{\"event\":{\"type\":\"steerRead\"},\"actor\":\"s1\",\"generation\":1,\"now\":2000}", s.disp)
+  s.actors.heard(
+    "{\"event\":{\"type\":\"live\",\"event\":{\"kind\":\"phase\",\"phase\":\"requesting\"}},\"actor\":\"s1\",\"generation\":1,\"now\":2001}",
+    s.disp,
+  )
+  // Also simulate batch 2 already committed after phase: requesting was snapshotted:
+  // steerRead pops batch 1, phase: requesting must drop 0 (never touching batch 2).
+  let d2 = Delivery::{
+    pending: [sr_make_msg(1, 11, "100.2", "h2")],
+    text: "steer 2",
+    widgets: base_codec::json_null(),
+  }
+  cur.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cur.enqueue_k(a, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      cur.pump_steer_k(a, g, Some(g), d2, tk)
+    }, k)
+  })
+  s.drive(sr_ok_handler)
+
+  assert_run(a.unread.length() == 1, "batch 2 unread must remain untouched, got " + a.unread.length().to_string())
+  assert_run(
+    sessions_core::str_of(sessions_core::jget(a.unread[0], "handed")) == Some("h2"),
+    "remaining unread must be h2",
+  )
+  assert_run(a.steer_batches.length() == 1, "batch 2 must remain in steer_batches")
+}

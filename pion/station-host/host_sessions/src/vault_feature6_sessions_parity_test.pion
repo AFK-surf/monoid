@@ -28,7 +28,7 @@ test "parity(vault-elsewhere): save_secret_non_browser remote capture RPC -> inc
     if given == "orchard" { Ok(Some(("st-orchard", "orchard"))) } else { Err("no station " + given) }
   }
   let saved_args : Array[base_codec::Json] = []
-  let fake_save = fn(final_args : base_codec::Json) -> Result[host_vault::MutationCard, String] {
+  let fake_save = fn(final_args : base_codec::Json, _captured : Option[host_vault::CapturedSave]) -> Result[host_vault::MutationCard, String] {
     saved_args.push(final_args)
     Ok(host_vault::MutationCard::{ request_id: "r_cap1", owner: "bob@example.test", text: "save", card_json: "{}", reply_text: "ok" })
   }
@@ -58,9 +58,7 @@ test "parity(vault-elsewhere): save_secret_non_browser remote capture RPC -> inc
     debug_assert(incoming_capture_refusal(req).is_none(), "valid capture request admitted")
     let id = field(req, "id")
     let key = sent_key("ws1", "st-cedar", id)
-    let sm = recv_sent.lock()
-    sm.set(key, Sent::{ until: Mutex::new(9007199254740991L) })
-    recv_sent.unlock()
+    recv_sent.with_lock(fn(sm) { sm.set(key, Sent::{ until: Mutex::new(9007199254740991L) }) })
     // Wrong peer / wrong ws MUST NOT settle sender's away entry!
     debug_assert(taken_from(away, id, "st-other", "ws1", true).is_none(), "wrong peer rejected")
     debug_assert(taken_from(away, id, "st-orchard", "ws2", true).is_none(), "wrong ws rejected")
@@ -73,7 +71,7 @@ test "parity(vault-elsewhere): save_secret_non_browser remote capture RPC -> inc
       ("code", base_codec::json_int(0)), ("out", base_codec::json_str(token)), ("raw", base_codec::json_str("dG9r")),
       ("err", base_codec::json_str("")), ("timedOut", base_codec::json_bool(false)), ("tooLong", base_codec::json_bool(false)),
     ])
-    let _ = a.done.send(base_codec::json_stringify(reply))
+    a.done.tell(Ok(host_mesh::PeerAnswer::of(reply, None)))
     Ok(base_codec::json_obj([("started", base_codec::json_bool(true))]))
   }, fake_save), "remote save_secret_non_browser succeeds")
   debug_assert(card.request_id == "r_cap1", "returned mutation card")
@@ -89,10 +87,11 @@ test "parity(vault-elsewhere): save_secret_non_browser remote capture RPC -> inc
   ])
   debug_assert(incoming_capture_refusal(bad_trav).is_some(), "capture traversal refused")
   let rk = sent_key("ws1", "st-cedar", "x_01HZZZZZZZZZZZZZZZZZZZZZZY")
-  let sm2 = recv_sent.lock()
-  let rev_until = Mutex::new(9007199254740991L)
-  sm2.set(rk, Sent::{ until: rev_until })
-  recv_sent.unlock()
+  let rev_until = recv_sent.with_lock(fn(sm2) {
+    let rev_until = Mutex::new(9007199254740991L)
+    sm2.set(rk, Sent::{ until: rev_until })
+    rev_until
+  })
   revoke(rev_until)
   debug_assert(!claim_capture_delivery(recv_sent, rk, 1000L), "revoked capture refuses delivery")
 
@@ -101,7 +100,7 @@ test "parity(vault-elsewhere): save_secret_non_browser remote capture RPC -> inc
     capture_elsewhere_on(away, stopped, "ws1", "s1", "st-orchard", "orchard", "printf ok", kind, fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
       let id = field(req, "id")
       let a = match taken_from(away, id, "st-orchard", "ws1", true) { Some(v) => v; None => panic("expected away") }
-      let _ = a.done.send(base_codec::json_stringify(reply_json))
+      a.done.tell(Ok(host_mesh::PeerAnswer::of(reply_json, None)))
       Ok(base_codec::json_obj([("started", base_codec::json_bool(true))]))
     })
   }

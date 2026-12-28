@@ -1,0 +1,72 @@
+// What was said in a chat besides words (`chatThings`), as the core makes it and the app reads it, whole
+// (`view_pipe.pion`). The names are `shared/shapes/chat.ts`' own, and so is what each field says. Every number is finite.
+
+import "json"
+
+/// A picture, a video or a file as its message has it: what sfbase's Attachment reads of one.
+#derive(Eq, Json)
+pub struct TypedThingFile {
+  pub name : String
+  pub path : String
+  pub size : Double
+  pub width : Double
+  pub height : Double
+  pub thumbhash : String
+  pub owner : String
+  pub upload : String
+  pub duration : Double
+  pub frames : Int
+  pub held : Bool
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedChatThing {
+  pub key : String
+  pub seq : Double
+  pub by : String
+  pub url : String
+  pub site : String
+  pub title : String
+  pub repository : String
+  pub number : Int
+  pub count : Int
+  pub state : String
+  pub checks_failed : Int
+  pub created_ago : String
+  pub updated_ago : String
+  pub file : Option[TypedThingFile]
+}
+
+#derive(Eq, Json)
+pub struct TypedThingGroup {
+  pub clock : String
+  pub by : String
+  pub words : String
+  pub items : Rows[TypedChatThing]
+}
+
+#derive(Eq, Json)
+pub struct TypedThingDay {
+  pub day : String
+  pub groups : Rows[TypedThingGroup]
+}
+
+#derive(Eq, Json)
+pub struct TypedThingCounts {
+  pub media : Int
+  pub files : Int
+  pub links : Int
+  pub pulls : Int
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedChatThingsView {
+  pub whole : Bool
+  pub counts : TypedThingCounts
+  pub files : Rows[TypedChatThing]
+  pub links : Rows[TypedChatThing]
+  pub pulls : Rows[TypedChatThing]
+  pub media_days : Rows[TypedThingDay]
+}

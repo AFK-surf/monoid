@@ -1,0 +1,280 @@
+// The accounts' lists made a slice a turn (`profiles_resume.pion`), on real SQLite, with a message always waiting: both
+// ways the list is made (of what is kept, and of every station's part) give way again and again, go on from where they
+// stopped and answer byte for byte what one never stopped answers; what moves meanwhile is said as it is now, and
+// one whose list keeps moving is answered all the same; what a list was made of so far is let go of with who asked it.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+
+let PRZ_STATIONS : Int = 20
+
+fn prz_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("profiles resume: " + what) }
+}
+
+/// Station `i`'s overview: nine accounts of its own, the one every station shares, and a login of the machine's own.
+/// Its first is named by `round`.
+fn prz_overview(i : Int, round : Int) -> String {
+  let ps = pf_many(i, 9)
+  ps[0] = pcs_sub("p-" + i.to_string() + "-0", "Round " + round.to_string(), "s" + i.to_string() + "-0@example.com", true)
+  let login = base_codec::json_obj([
+    ("id", base_codec::json_str("ml" + i.to_string())), ("loggedIn", base_codec::json_bool(true)),
+    ("runtime", base_codec::json_str("codex")), ("email", base_codec::json_str("own" + i.to_string() + "@example.com")), ("plan", base_codec::json_str("plus")),
+    ("quota", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", base_codec::json_int(1)), ("windows", base_codec::json_arr([]))])),
+  ])
+  match base_codec::json_parse(pcs_overview(ps, 0)) {
+    base_codec::JsonParseResult::Ok(o) => base_codec::json_stringify(present::cj_with(o, "machineLogins", base_codec::json_arr([login])))
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+}
+
+fn prz_write(core : ClientCore, i : Int, round : Int) -> Unit {
+  let _ = pcb_ok(core.db.run("UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(prz_overview(i, round)), base_codec::json_str(pcs_address(i))]))
+}
+
+/// The workspace's accounts kept whole (`kept`: `fresh`, its list made of them), or every station marked and none made
+/// again: its list made of every station's part.
+fn prz_open(rt : effect::Runtime, kept : Bool) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let (core, s) = pcs_open(rt, PRZ_STATIONS)
+  for i in 1..<(PRZ_STATIONS + 1) { prz_write(core, i, 0) }
+  if kept {
+    core.pc_station_written(OPS_WS)
+    pcs_turns(rt)
+    prz_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "kept whole")
+  } else {
+    prz_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == PRZ_STATIONS, "every station marked")
+  }
+  core.set_viewer("alice@example.com", role="owner")
+  prz_cold(core)
+  (core, s)
+}
+
+/// Nothing held of a list made before.
+fn prz_cold(core : ClientCore) -> Unit {
+  core.pc.forget_lists()
+  core.pc.forget_parsed_all()
+  core.clear_profile_rows_memos()
+}
+
+fn prz_msg(id : Int, name : String) -> String {
+  "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"" + name + "\",\"scope\":\"" + OPS_WS + "\"}}"
+}
+
+/// List `name` asked by `id` and never stopped, said as subscription `as_id`'s; let go of after.
+fn prz_whole(core : ClientCore, id : Int, name : String, as_id : Int) -> String {
+  let text = match core.handle_wire(prz_msg(id, name)) { Some((t, _)) => t; None => panic("profiles resume: no answer") }
+  prz_must(!core.take_profiles_yielded(), "never stopped")
+  let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
+  let head = "\"id\":" + id.to_string() + ","
+  prz_must(text.contains(head), "an answer of its own: " + text.slice(0, 80))
+  text.replace(head, "\"id\":" + as_id.to_string() + ",")
+}
+
+/// One turn of `id`'s list with a message waiting all along: its answer, none where it gave way.
+fn prz_turn(core : ClientCore, id : Int, name : String, resumed : Bool) -> Option[String] {
+  core.set_profiles_yield(Some(fn() { true }), resumed=resumed)
+  let r = core.handle_wire(prz_msg(id, name))
+  core.set_profiles_yield(None)
+  let gave = core.take_profiles_yielded()
+  match r {
+    Some((t, _)) => { prz_must(!gave, "answered, and gave way"); Some(t) }
+    None => { prz_must(gave, "neither answered nor gave way"); None }
+  }
+}
+
+/// How far the workspace's lists are made: what each turn must move. (One begun again is made beside the whole one
+/// before it, which stands till then: counted of the one being made.)
+fn prz_made(core : ClientCore) -> Int {
+  let mut n = pcs_int(core, "SELECT count(*) FROM profile_item")
+  match (core.pc.partial.get(OPS_WS), core.pc.whole.get(OPS_WS)) {
+    (Some(p), _) => n += p.items.length() + p.offers.length()
+    (None, Some(w)) => n += 1000000 + w.shaped.length()
+    _ => ()
+  }
+  for x in [("profiles", core.profile_rows_memo), ("profilesOverview", core.profiles_overview_rows_memo)] {
+    let (name, cache) = x
+    match (core.profiles_resume.rows.get(pr_list_key(name, OPS_WS)), cache.get(OPS_WS)) {
+      (Some(p), _) => n += 1000000 + p.memo.stations.length() + p.memo.made
+      (None, Some(k)) => n += 2000000 + k.shaped_rows.length()
+      _ => ()
+    }
+  }
+  for k in core.profiles_resume.said.keys() {
+    match core.profiles_resume.said.get(k) { Some(s) => n += 1000000 + s.next; None => () }
+  }
+  n
+}
+
+fn prz_nothing_held(core : ClientCore, what : String) -> Unit {
+  let r = core.profiles_resume
+  prz_must(core.pc.partial.length() == 0 && r.rows.length() == 0 && r.said.length() == 0 && r.waiting.length() == 0, what + ": nothing part made held")
+}
+
+/// `id`'s list turn by turn to its answer: how many turns gave way, and it. Each turn past the first makes some of it
+/// (looked at up to the turn `moved`, which begins it again beside what was made of it before).
+fn prz_run(core : ClientCore, id : Int, name : String, what : String, each : (Int) -> Unit, moved : Int = -1) -> (Int, String) {
+  let mut turns = 0
+  while turns < 200 {
+    let was = prz_made(core)
+    match prz_turn(core, id, name, turns > 0) {
+      Some(t) => return (turns, t)
+      None => ()
+    }
+    if turns > 0 && (moved < 0 || turns < moved) { prz_must(prz_made(core) > was, what + ": turn " + turns.to_string() + " made nothing") }
+    turns += 1
+    each(turns)
+  }
+  panic("profiles resume: " + what + ": never answered")
+}
+
+test "profiles resume: the list of what is kept gives way slice by slice, never made the other way, and is the one never stopped" {
+  let rt = effect::Runtime::new()
+  let (core, s) = prz_open(rt, true)
+  let want = prz_whole(core, 5, "profiles", 6)
+  prz_must(want.contains("Round 0") && want.contains("own7@example.com") && core.profile_rows_memo.length() == 0, "the list of what is kept")
+  prz_cold(core)
+  let from = s.ran.length()
+  let first = [0]
+  let parsed = core.profile_parts.parsed
+  let (turns, got) = prz_run(core, 6, "profiles", "kept", fn(turn) {
+    if turn == 1 { first[0] = s.ran.length() }
+    prz_must(core.profile_rows_memo.length() == 0 && core.profile_parts.parsed == parsed, "no station's part read: turn " + turn.to_string())
+    // (what is part made is nobody's list)
+    if core.pc.partial.length() > 0 { prz_must(core.pc.whole.length() == 0, "a part taken for the list: turn " + turn.to_string()) }
+  })
+  for i in from..<first[0] { prz_must(!s.ran[i].contains("FROM pc_account a"), "read before what waits went: " + s.ran[i]) }
+  // (181 accounts and 20 logins read, 181 rows shaped, 20 logins said: sixteen a turn)
+  prz_must(turns >= 24 && turns <= 32, "turns: " + turns.to_string())
+  prz_must(got == want, "as one never stopped")
+  prz_nothing_held(core, "answered")
+  core.stop()
+}
+
+test "profiles resume: the lists of every station's part give way slice by slice and are the ones never stopped" {
+  for name in ["profiles", "profilesOverview"] {
+    let rt = effect::Runtime::new()
+    let (alone, _) = prz_open(rt, false)
+    let want = prz_whole(alone, 5, name, 6)
+    alone.stop()
+    let rt = effect::Runtime::new()
+    let (core, _) = prz_open(rt, false)
+    let (turns, got) = prz_run(core, 6, name, name, fn(_) { () })
+    prz_must(core.pc.whole.length() == 0, name + ": not of what is kept")
+    prz_must(turns >= 18, name + " turns: " + turns.to_string())
+    prz_must(got == want, name + ": as one never stopped")
+    prz_nothing_held(core, name + ": answered")
+    core.stop()
+  }
+}
+
+test "profiles resume: what moves between two turns is said as it is now, whichever turn it moves in" {
+  for kept in [true, false] {
+    let mut at = 1
+    while at < 30 {
+      let rt = effect::Runtime::new()
+      let (core, _) = prz_open(rt, kept)
+      let moved = [false]
+      let (turns, got) = prz_run(core, 6, "profiles", "moved", fn(turn) {
+        if turn != at { return }
+        moved[0] = true
+        prz_write(core, 11, 1)
+        if kept {
+          core.pc_station_written(OPS_WS)
+          pcs_turns(rt)
+        }
+      }, moved=at)
+      let what = (if kept { "kept" } else { "parts" }) + ", moved at " + at.to_string() + " of " + turns.to_string()
+      if moved[0] {
+        prz_must(turns <= at + 40, what + ": begun again more than once")
+        prz_must(got.contains("Round 1"), what + ": the account as it was")
+        prz_cold(core)
+        let _ = core.handle_wire("{\"id\":6,\"unsubscribe\":true}")
+        prz_must(got == prz_whole(core, 5, "profiles", 6), what + ": as one asked after")
+      }
+      prz_nothing_held(core, what)
+      core.stop()
+      at += 7
+    }
+  }
+}
+
+test "profiles resume: a list that moves before every turn is answered after three beginnings" {
+  for kept in [true, false] {
+    let rt = effect::Runtime::new()
+    let (core, _) = prz_open(rt, kept)
+    let what = if kept { "kept" } else { "parts" }
+    let last = [0]
+    let (turns, got) = prz_run_moving(core, 6, fn(turn) {
+      last[0] = turn
+      prz_write(core, 1 + turn, turn)
+      if kept {
+        core.pc_station_written(OPS_WS)
+        pcs_turns(rt)
+      }
+    })
+    prz_must(turns <= 5, what + ": gave way " + turns.to_string() + " times")
+    prz_must(got.contains("Round " + last[0].to_string()), what + ": the last of it")
+    prz_nothing_held(core, what)
+    core.stop()
+  }
+}
+
+/// `prz_run`, its list moved by `each` before every turn after the first: no turn need go on from the one before.
+fn prz_run_moving(core : ClientCore, id : Int, each : (Int) -> Unit) -> (Int, String) {
+  for turn in 0..<40 {
+    if turn > 0 { each(turn) }
+    match prz_turn(core, id, "profiles", turn > 0) {
+      Some(t) => return (turn, t)
+      None => ()
+    }
+  }
+  panic("profiles resume: a list that keeps moving is never answered")
+}
+
+test "profiles resume: what a list was made of so far goes with who asked it, its workspace and its account" {
+  for kept in [true, false] {
+    for how in ["let go", "another waits", "all", "workspace", "account"] {
+      let rt = effect::Runtime::new()
+      let (core, _) = prz_open(rt, kept)
+      for turn in 0..<24 {
+        prz_must(prz_turn(core, 6, "profiles", turn > 0) is None, "gives way")
+        if turn >= 2 && core.pc.partial.length() + core.profiles_resume.rows.length() > 0 { break }
+      }
+      let held = fn() { core.pc.partial.length() + core.profiles_resume.rows.length() + core.profiles_resume.said.length() }
+      prz_must(held() > 0, how + ": part made")
+      match how {
+        "let go" => core.profiles_let_go(6L)
+        "another waits" => {
+          prz_must(prz_turn(core, 7, "profiles", false) is None, "another gives way")
+          core.profiles_let_go(6L)
+          prz_must(held() > 0, "held for the other")
+          core.profiles_let_go(7L)
+        }
+        "all" => core.profiles_let_go_all()
+        "workspace" => {
+          core.forget_profile_rows_workspace(OPS_WS, drop_parts=true)
+          core.pc.forget_parsed(OPS_WS)
+        }
+        _ => core.clear_account_scoped_runtime_state()
+      }
+      prz_must(held() == 0, how + ": let go of")
+      // (a workspace's parts gone, who asked still waits, and begins again)
+      prz_must(core.profiles_waits(6L) == (how == "workspace") && !core.profiles_waits(7L), how + ": who waits")
+      core.stop()
+    }
+  }
+}
+
+test "profiles resume: no more than a few workspaces' lists are held part made" {
+  let m : Map[String, Int] = Map::new()
+  for i in 0..<20 {
+    pr_partial_room(m, i.to_string())
+    m.set(i.to_string(), i)
+    prz_must(m.length() <= PROFILES_PARTIAL_MOST, "held: " + m.length().to_string())
+  }
+  pr_partial_room(m, "19")
+  prz_must(m.contains("19"), "one held stays as it is made on")
+}

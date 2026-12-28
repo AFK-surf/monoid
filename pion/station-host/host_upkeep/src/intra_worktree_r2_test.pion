@@ -1,0 +1,246 @@
+// Round 2 offline tests for D8b minimal intra-room linked git worktrees:
+// 1. `localGits` capability negotiation in `send_files`
+// 2. `localPtrs` partial creation rollback + union merge across records
+// 3. Bare repo nested worktree (`workspace/r.git/topic`) with gitignored file
+// 4. Empty worktree (`git worktree add --no-checkout`) + symlink ancestor refusal
+// 5. `git init --separate-git-dir` is NOT treated as a linked worktree
+
+import "base_codec"
+import "builders_replica"
+import "host_shim"
+import "js_json"
+import "station_ops"
+import "station_sys"
+
+test "D8b R2: send_files refuses intra-room worktree when peer lacks localGits capability" (w : World) {
+  host_shim::set_world(w)
+  let (parent, base) = rw3_tmp("iwm2-r2-cap")
+  let data = base + "/data"
+  let ws = data + "/sessions/chat/k1/workspace"
+  let repo = ws + "/repo"
+  let wt = ws + "/wt"
+  iwm2_init_repo(repo, "", "cap")
+  let _ = iwm2_git_ok(repo, ["worktree", "add", "-q", "-b", "feat", wt], "add wt")
+  let db_path = data + "/stillfail.db"
+  iwm2_seed_db(db_path, "chat:k1", ws)
+  let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let begun_old = base_codec::json_obj([
+    ("ok", base_codec::json_bool(true)),
+    ("git", base_codec::json_bool(true)),
+    ("free", base_codec::json_int64(10737418240L)),
+  ])
+  let res = send_files(
+    w,
+    data,
+    "ho-cap-1",
+    "ws-1",
+    ["chat:k1"],
+    begun_old,
+    lang,
+    "peer-old",
+    false,
+    fn(_r : base_codec::Json, _raw : Option[String]) -> Result[base_codec::Json, String] { Err("must not send") },
+    sent_plain(fn(_r : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] { Err("must not send file") }),
+  )
+  match res {
+    Err(msg) => iwm2_must(msg.contains("Update peer-old") && msg.contains("intra-room linked git worktree"), "unexpected refusal: " + msg)
+    Ok(_) => panic("expected send_files to refuse old peer without localGits")
+  }
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "D8b R2: localPtrs rollback deletes only created pointers and merges unions across records" (w : World) {
+  host_shim::set_world(w)
+  let (parent, base) = rw3_tmp("iwm2-r2-ptrs")
+  let data = base + "/data"
+  let room = data + "/sessions/chat/k1"
+  let ws = room + "/workspace"
+  let repo = ws + "/repo"
+  let wt = ws + "/wt"
+  iwm2_init_repo(repo, "", "ptrs")
+  let _ = iwm2_git_ok(repo, ["worktree", "add", "-q", "-b", "feat", wt], "add wt")
+  let admin = repo + "/.git/worktrees/wt"
+  // Keep valid pre-existing `wt/.git`, delete only `admin/gitdir`.
+  iwm2_must(station_sys::unlink(admin + "/gitdir"), "unlink gitdir")
+  let entry = base_codec::json_obj([
+    ("dir", base_codec::json_str(wt)),
+    ("remote", base_codec::json_str("")),
+    ("branch", base_codec::json_null()),
+    ("head", base_codec::json_str("")),
+    ("bundle", base_codec::json_null()),
+    ("localAdmin", base_codec::json_str(admin)),
+  ])
+  let _ = with_files(data, fn(files : builders_replica::Files) -> Result[Unit, String] {
+    let rec : Array[MadeGit] = []
+    let (m, f) = rebuild_gits(
+      files, data, data + "/repos", data, [entry], base,
+      fn(_r : String, _a : Array[String]) -> Result[String, String] { panic("no git") },
+      Some([room]),
+      fn(mg : MadeGit) -> Result[Unit, String] { rec.push(mg); Ok(()) },
+    )
+    iwm2_must(m == 1 && f == 0, "rebuild ok")
+    iwm2_must(rec.length() == 1, "one record")
+    match rec[0].local_ptrs {
+      Some(ps) => iwm2_must(ps.length() == 1 && ps[0] == admin + "/gitdir", "only created gitdir recorded")
+      None => panic("expected local_ptrs")
+    }
+    let id = "ho-ptrs-1"
+    iwm2_must(record_made_git(data, id, rec[0]).is_ok(), "record line 1")
+    // Second record adds a bogus outside path (must be filtered out) and union-merges cleanly.
+    iwm2_must(record_made_git(data, id, MadeGit::{
+      dir: wt, repo: "", branch: None, ref_name: None, beside: None,
+      local_admin: Some(admin), local_common: None, local_ptrs: Some([admin + "/gitdir", base + "/outside.txt"]), local_dirs: None,
+    }).is_ok(), "record line 2")
+    iwm2_must(station_sys::write_file_atomic(base + "/outside.txt", "KEEP".to_bytes()), "write outside")
+    iwm2_must(drop_made_gits(files, data, id, fn(_r : String, _a : Array[String]) -> Result[String, String] { panic("no git") }).is_ok(), "drop ok")
+    iwm2_must(files.exists(wt + "/.git"), "pre-existing valid wt/.git preserved")
+    iwm2_must(!files.exists(admin + "/gitdir"), "created admin/gitdir removed")
+    iwm2_must(files.exists(base + "/outside.txt"), "outside file preserved")
+    Ok(())
+  })
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "D8b R2: bare repo nested worktree, empty --no-checkout worktree, and separate-git-dir" (w : World) {
+  host_shim::set_world(w)
+  let (parent, base) = rw3_tmp("iwm2-r2-edge")
+  let src = base + "/src"
+  let dst = base + "/dst"
+  let scratch = base + "/scratch"
+  let from_dir = base + "/from"
+  let src_room = src + "/sessions/chat/k1"
+  let src_ws = src_room + "/workspace"
+  let dst_room = dst + "/sessions/chat/k1"
+  let dst_ws = dst_room + "/workspace"
+
+  // 1. Bare repo `r.git` with nested worktree `r.git/topic` containing a gitignored file.
+  let seed = base + "/seed"
+  let bare_rem = base + "/bare-rem.git"
+  iwm2_init_repo(seed, bare_rem, "nested")
+  let bare_repo = src_ws + "/r.git"
+  iwm2_must(station_sys::mkdir_p(src_ws), "mkdir src_ws")
+  let _ = iwm2_git_ok(src_ws, ["clone", "-q", "--bare", bare_rem, bare_repo], "clone bare")
+  let _ = iwm2_git_ok(bare_repo, ["config", "user.name", "Lin"], "bare config name")
+  let _ = iwm2_git_ok(bare_repo, ["config", "user.email", "lin@example.com"], "bare config email")
+  let nested_wt = bare_repo + "/topic"
+  let _ = iwm2_git_ok(bare_repo, ["worktree", "add", "-q", "-b", "topic", nested_wt, "main"], "add nested topic")
+  iwm2_must(station_sys::write_file_atomic(nested_wt + "/.gitignore", "secret.tmp\n".to_bytes()), "write gitignore")
+  let _ = iwm2_git_ok(nested_wt, ["add", ".gitignore"], "add gitignore")
+  let _ = iwm2_git_ok(nested_wt, ["commit", "-q", "-m", "ignore"], "commit gitignore")
+  iwm2_must(station_sys::write_file_atomic(nested_wt + "/secret.tmp", "IGNORED".to_bytes()), "write ignored file")
+
+  // 2. Empty `--no-checkout` worktree `../review`.
+  let rev_repo = src_ws + "/rev-repo"
+  let rev_wt = src_ws + "/review"
+  iwm2_init_repo(rev_repo, "", "review")
+  let _ = iwm2_git_ok(rev_repo, ["worktree", "add", "-q", "--no-checkout", "-b", "review", rev_wt, "HEAD"], "add empty review wt")
+
+  // 3. `git init --separate-git-dir` must NOT be treated as a linked worktree.
+  let sep_git = src_ws + "/meta/repo.git"
+  let sep_co = src_ws + "/checkout"
+  iwm2_must(station_sys::mkdir_p(src_ws + "/meta") && station_sys::mkdir_p(sep_co) && station_sys::mkdir_p(src_ws + "/other/node_modules"), "mkdir sep")
+  let _ = iwm2_git_ok(sep_co, ["init", "-q", "--separate-git-dir=" + sep_git, "-b", "main"], "init separate-git-dir")
+  iwm2_must(station_sys::write_file_atomic(sep_co + "/.gitignore", "ignored.bin\n".to_bytes()), "sep gitignore")
+  iwm2_must(station_sys::write_file_atomic(sep_co + "/a.txt", "ok\n".to_bytes()), "sep a.txt")
+  iwm2_must(station_sys::write_file_atomic(sep_co + "/ignored.bin", "NO\n".to_bytes()), "sep ignored.bin")
+  iwm2_must(station_sys::write_file_atomic(src_ws + "/other/node_modules/pkg.js", "NO\n".to_bytes()), "other node_modules")
+  let _ = iwm2_git_ok(sep_co, ["config", "user.name", "Lin"], "sep name")
+  let _ = iwm2_git_ok(sep_co, ["config", "user.email", "lin@example.com"], "sep email")
+  let _ = iwm2_git_ok(sep_co, ["add", ".gitignore", "a.txt"], "sep add")
+  let _ = iwm2_git_ok(sep_co, ["commit", "-q", "-m", "sep"], "sep commit")
+
+  // Gather & verify lists.
+  let db_path = src + "/stillfail.db"
+  iwm2_seed_db(db_path, "chat:k1", src_ws)
+  let _ = with_files(src, fn(files : builders_replica::Files) -> Result[Unit, String] {
+    let g = match builders_replica::carry_gather(files, src, db_path, "ws-1", false, scratch, None, Some(["chat:k1"]), []) {
+      Ok(v) => v
+      Err(e) => panic("gather failed: " + e)
+    }
+    let ip = rw3_jstr(g, "index")
+    let idx = match base_codec::json_parse(match station_sys::read_file_strict(ip) { Ok(b) => b.to_string(); Err(_) => "" }) { Ok(j) => j; Err(_) => panic("parse idx") }
+    let gits = match base_codec::json_get(idx, "gits") { Some(Arr(gs)) => gs; _ => panic("gits") }
+    let intra_gits : Array[base_codec::Json] = []
+    let mut saw_topic = false
+    let mut saw_review = false
+    for entry in gits {
+      let d = jstr(entry, "dir")
+      let la = jstr(entry, "localAdmin")
+      if d == nested_wt && la != "" { saw_topic = true; intra_gits.push(entry) }
+      if d == rev_wt && la != "" { saw_review = true; intra_gits.push(entry) }
+      iwm2_must(d != sep_co, "separate-git-dir must not appear in gits")
+    }
+    iwm2_must(saw_topic && saw_review && intra_gits.length() == 2, "expected topic and review intra-room entries")
+    let listed = iwm2_list_paths(ip)
+    for forbidden in [
+      nested_wt + "/.git",
+      bare_repo + "/worktrees/topic/gitdir",
+      nested_wt + "/secret.tmp",
+      rev_wt + "/.git",
+      rev_repo + "/.git/worktrees/review/gitdir",
+      sep_co + "/ignored.bin",
+      src_ws + "/other/node_modules/pkg.js",
+    ] {
+      iwm2_must(!listed.contains(forbidden), "must omit " + forbidden)
+    }
+
+    // Place & rebuild to dst (note: `dst_ws/review` does NOT exist yet!).
+    iwm2_stage_from(files, ip, from_dir)
+    let _ = match builders_replica::carry_place(files, dst, ip, from_dir, None, None, None, false) {
+      Ok(v) => v
+      Err(e) => panic("place failed: " + e)
+    }
+    iwm2_must(!files.exists(dst_ws + "/review"), "review dir missing before rebuild")
+    let rec : Array[MadeGit] = []
+    let (m1, f1) = rebuild_gits(
+      files, dst, dst + "/repos", src, intra_gits, from_dir,
+      fn(_r : String, _a : Array[String]) -> Result[String, String] { panic("no git") },
+      Some([dst_room]),
+      fn(mg : MadeGit) -> Result[Unit, String] { rec.push(mg); Ok(()) },
+    )
+    iwm2_must(m1 == 2 && f1 == 0, "rebuild expected 2/0, got " + m1.to_string() + "/" + f1.to_string())
+
+    // Delete source and run real git on both migrated worktrees.
+    let _ = remove_tree_under_root(base, src)
+    let _ = iwm2_git_ok(dst_ws + "/r.git/topic", ["status", "--short"], "nested topic status")
+    let _ = iwm2_git_ok(dst_ws + "/review", ["status", "--short"], "empty review status")
+
+    // Idempotent retry writes nothing new.
+    let (m2, f2) = rebuild_gits(
+      files, dst, dst + "/repos", src, intra_gits, from_dir,
+      fn(_r : String, _a : Array[String]) -> Result[String, String] { panic("no git") },
+      Some([dst_room]),
+      fn(_mg : MadeGit) -> Result[Unit, String] { panic("retry must be idempotent") },
+    )
+    iwm2_must(m2 == 2 && f2 == 0, "retry expected 2/0")
+
+    // Drop rollback removes pointers and reclaims empty `review/`.
+    let ho_id = "ho-r2-rb"
+    for mg in rec { iwm2_must(record_made_git(dst, ho_id, mg).is_ok(), "record") }
+    iwm2_must(drop_made_gits(files, dst, ho_id, fn(_r : String, _a : Array[String]) -> Result[String, String] { panic("no git") }).is_ok(), "drop ok")
+    iwm2_must(!files.exists(dst_ws + "/review"), "empty review dir reclaimed on rollback")
+    iwm2_must(!files.exists(dst_ws + "/rev-repo/.git/worktrees/review/gitdir"), "review gitdir removed")
+    iwm2_must(files.exists(dst_ws + "/rev-repo/.git/worktrees/review/HEAD"), "review HEAD preserved")
+
+    // Symlink ancestor refusal for missing worktree dir.
+    let sym_parent = dst_ws + "/sym-parent"
+    iwm2_must(station_sys::symlink(base, sym_parent), "symlink parent")
+    let bad_missing = base_codec::json_obj([
+      ("dir", base_codec::json_str(sym_parent + "/missing-wt")),
+      ("remote", base_codec::json_str("")),
+      ("branch", base_codec::json_null()),
+      ("head", base_codec::json_str("")),
+      ("bundle", base_codec::json_null()),
+      ("localAdmin", base_codec::json_str(dst_ws + "/rev-repo/.git/worktrees/review")),
+    ])
+    let (mb, fb) = rebuild_gits(
+      files, dst, dst + "/repos", dst, [bad_missing], from_dir,
+      fn(_r : String, _a : Array[String]) -> Result[String, String] { panic("no git") },
+      Some([dst_room]),
+      fn(_mg : MadeGit) -> Result[Unit, String] { panic("must fail before recording") },
+    )
+    iwm2_must(mb == 0 && fb == 1, "symlink ancestor must fail closed")
+    Ok(())
+  })
+  let _ = remove_tree_under_root(parent, base)
+}

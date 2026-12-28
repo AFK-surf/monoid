@@ -1,0 +1,55 @@
+import "base_codec"
+
+// Which shared logins were lent lately, kept for the next process (`<data>/share/lent-active.json`): without them a
+// station started again would renew none ahead (share_pre_renew.pion) until each was lent once more, and that lend would
+// wait for its renewal. The file has each profile's id and when it was last lent, never a credential. It is written as a
+// login joins or leaves those kept, once LENT_KEPT_LAG_MS passed since what it says of one, and as the share actor
+// stops: a process that crashed leaves one hardly behind.
+
+// How far behind a login's last lend the file may fall, small beside PRE_RENEW_ACTIVE_MS: lends write no file each.
+let LENT_KEPT_LAG_MS : Int64 = 1800000L
+
+fn lent_kept_path(data : String) -> String { data + "/share/lent-active.json" }
+
+// Whether the file says other logins than those kept now, or one's last lend `lag` or more behind (0: any).
+fn Lending::lent_unsaid(self : Lending, lag : Int64) -> Bool {
+  if self.lent_said.length() != self.lent_active.length() { return true }
+  for id in self.lent_active.keys() {
+    match self.lent_said.get(id) {
+      Some(said) => { let behind = self.lent_active[id] - said; if behind > 0L && behind >= lag { return true } }
+      None => return true
+    }
+  }
+  false
+}
+
+fn Sharing::save_lent_active(self : Sharing, w : Option[World], lag~ : Int64 = 0L) -> Unit {
+  if self.data == "" || !self.lending.lent_unsaid(lag) { return }
+  let lent : Array[(String, base_codec::Json)] = []
+  self.lending.lent_said.clear()
+  for id in self.lending.lent_active.keys() {
+    let at = self.lending.lent_active[id]
+    lent.push((id, base_codec::json_int64(at)))
+    // (said even when the write below fails: tried again with the next change, never at every message)
+    self.lending.lent_said.set(id, at)
+  }
+  let wrote = if sh_mkdir_p(w, self.data + "/share") {
+    write_private(lent_kept_path(self.data), base_codec::json_stringify(base_codec::json_obj([("lent", base_codec::json_obj(lent))])) + "\n")
+  } else {
+    Err("cannot create share directory")
+  }
+  match wrote { Ok(_) => (); Err(why) => sh_log(w, "share: the logins lent lately not kept: " + why) }
+}
+
+// As the share actor starts: those lent within PRE_RENEW_ACTIVE_MS are kept renewed ahead again, looked at at once.
+fn Sharing::load_lent_active(self : Sharing, now : Int64) -> Unit {
+  if self.data == "" { return }
+  let kept = match read_json_disk(lent_kept_path(self.data)) { Some(j) => jget(j, "lent"); None => return }
+  for kv in obj_fields(kept) {
+    let at = kept_ms(kept, kv.0)
+    self.lending.lent_said.set(kv.0, at)
+    if kv.0 == "" || at <= 0L || at > now || now - at > PRE_RENEW_ACTIVE_MS { continue }
+    self.lending.lent_active.set(kv.0, at)
+  }
+  if !self.lending.lent_active.is_empty() { self.lending.pre_renew_at(now) }
+}

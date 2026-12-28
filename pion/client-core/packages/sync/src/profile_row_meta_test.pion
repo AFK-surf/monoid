@@ -1,0 +1,203 @@
+// `profile_row` as the accounts' rows keep it (`kept_rows.pion`, its making version 12), on real SQLite: what a read
+// of them asks first (the rows' digest, the revision of the profiles' part they were made of, what the list reads of
+// that part beside them) stands before the rows' text, so a read whose memo holds every station's rows asks none of
+// their pages, none of the profiles' part and none of the overview; a database of the rows as made before is emptied
+// as it opens, its rows made again as they are read; a station's part written drops its row; and every way a part is
+// read without what is kept (no brief, no meta, no rows, no accounts, a read-only database) says what the kept read
+// says.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "views"
+
+fn prm_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("profile_row meta: " + what) }
+}
+
+/// The accounts' rows of `ws` as a page reads them, with `memo` as the core keeps it: each station's address, part and
+/// rows.
+fn prm_parts(db : sql::Sql, ws : String, memo : views::ProfilePartsMemo) -> String {
+  let decorate = fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p, "en") }
+  match views::profile_station_parts(db, ws, present::fm_served, lang="en", decorate=Some(decorate), keep_rows=true, memo=Some(memo)) {
+    sql::SqlResult::Ok(parts) => {
+      let out : Array[String] = []
+      for p in parts {
+        let rows : Array[String] = []
+        for r in p.2 { rows.push(base_codec::json_stringify(r)) }
+        out.push(p.0 + "\u{1}" + base_codec::json_stringify(p.1) + "\u{1}" + rows.join("\u{2}"))
+      }
+      out.join("\n")
+    }
+    sql::SqlResult::Err(e) => panic("profile_row meta: parts: " + e.message)
+  }
+}
+
+/// An overview of station `i` of `ws` whose accounts' part says what the list reads beside its rows (sharing, reach,
+/// the machine's logins) and `pad` bytes more of each of its two accounts.
+fn prm_overview(ws : String, i : Int, pad : Int) -> String {
+  let filler = StringBuilder::new()
+  for _ in 0..<pad { filler.write_char('n') }
+  let profiles : Array[String] = []
+  for k in 0..<2 {
+    let id = "p" + i.to_string() + "-" + k.to_string()
+    profiles.push("{\"id\":\"" + id + "\",\"name\":\"Account " + id + "\",\"runtime\":\"claude\",\"email\":\"" + id + "@example.com\",\"enabled\":true,\"serves\":true,\"machine\":" + (if k == 1 { "true" } else { "false" }) + ",\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\",\"checkedAt\":1000},\"note\":\"" + filler.to_string() + "\"}")
+  }
+  "{\"id\":\"s" + i.to_string() + "\",\"name\":\"S" + i.to_string() + "\",\"online\":true,\"workspaces\":[\"" + ws + "\"],\"profiles\":[" + profiles.join(",") +
+  "],\"sharing\":{\"on\":true,\"with\":[\"lin@example.com\"]},\"shareAllowAuto\":" + (if i % 2 == 0 { "true" } else { "false" }) +
+  ",\"autoChats\":{\"enabled\":true},\"mesh\":{\"reached\":[\"a\"],\"origin\":\"o\"},\"machineLogins\":[{\"runtime\":\"claude\",\"email\":\"m" + i.to_string() + "@example.com\"}]}"
+}
+
+fn prm_count(db : sql::Sql, q : String) -> Int {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) => sql::col_int(rows[0], 0)
+    sql::SqlResult::Err(e) => panic("profile_row meta: " + q + ": " + e.message)
+  }
+}
+
+test "profile_row keeps the digest, revision and meta before the rows, and an older table is made again as it opens" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = sci_open(s, "prm-made")
+  let cols = match db.all("PRAGMA table_info(profile_row)") {
+    sql::SqlResult::Ok(rows) => {
+      let names : Array[String] = []
+      for r in rows { names.push(sql::col_text(r, 1)) }
+      names.join(",")
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  prm_must(cols == "address,key,profiled,profiled_rev,meta,rows", "the columns in order: " + cols)
+  for i in 0..<3 { sci_station(db, "w1/s" + i.to_string(), prm_overview("w1", i, 0), 1000 + i) }
+  let memo = views::ProfilePartsMemo::new()
+  let made = prm_parts(db, "w1", memo)
+  prm_must(prm_count(db, "SELECT count(*) FROM profile_row r JOIN station_part_profiles p ON p.address = r.address WHERE r.profiled_rev = p.profiled_rev AND r.meta IS NOT NULL AND length(r.profiled) = 64") == 3, "each row kept with its part's revision, meta and digest")
+  // (the meta is what the statement reads of the part: each field as `->` reads it, none where it says none)
+  prm_must(prm_count(db, "SELECT count(*) FROM profile_row r JOIN station_part_profiles p ON p.address = r.address WHERE r.meta IS json_object('sharing',p.profiled->'$.sharing','shareAllowAuto',p.profiled->'$.shareAllowAuto','autoChats',p.profiled->'$.autoChats','mesh',p.profiled->'$.mesh','machineLogins',p.profiled->'$.machineLogins','profileMode',p.profiled->'$.profileMode')") == 3, "the meta as the part says it")
+  // (a station's accounts written: its row dropped by the trigger, the others kept)
+  sci_run(db, "UPDATE station SET json = ? WHERE address = 'w1/s1'", params=[base_codec::json_str(prm_overview("w1", 1, 5))])
+  prm_must(prm_count(db, "SELECT count(*) FROM profile_row") == 2 && prm_count(db, "SELECT count(*) FROM profile_row WHERE address = 'w1/s1'") == 0, "the written station's row dropped")
+  let again = prm_parts(db, "w1", memo)
+  prm_must(again == made && prm_count(db, "SELECT count(*) FROM profile_row") == 3, "made again as it is read, what the list reads of it the same")
+  // (a table as the version before made it: emptied and made again as the database opens, read as a fresh one reads)
+  sci_run(db, "DROP TABLE profile_row")
+  sci_run(db, "CREATE TABLE profile_row (address TEXT NOT NULL, key TEXT NOT NULL, rows TEXT NOT NULL, profiled TEXT, PRIMARY KEY (address))")
+  sci_run(db, "CREATE INDEX profile_row_key ON profile_row (key)")
+  sci_run(db, "INSERT INTO profile_row (address, key, rows, profiled) VALUES ('w1/s0', 'pion/1/en/accounts-v5', '[]', 'x')")
+  sci_run(db, "UPDATE meta SET value = '9' WHERE key = 'kept profile_row'")
+  db.close()
+  let older = sci_open(s, "prm-made")
+  prm_must(prm_count(older, "SELECT count(*) FROM pragma_table_info('profile_row') WHERE name = 'meta'") == 1, "made again with its meta")
+  prm_must(prm_count(older, "SELECT count(*) FROM profile_row") == 0, "nothing of the older rows kept")
+  prm_must(prm_count(older, "SELECT count(*) FROM meta WHERE key = 'kept profile_row' AND value = '13'") == 1, "its making version")
+  prm_must(prm_parts(older, "w1", views::ProfilePartsMemo::new()) == again, "read as before")
+  older.close()
+  s.dispose()
+}
+
+test "a read whose memo holds every station's rows asks one statement and parses nothing, and says what a fresh read says" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = sci_open(s, "prm-memo")
+  for i in 0..<6 { sci_station(db, "w1/s" + i.to_string(), prm_overview("w1", i, 0), 1000 + i) }
+  let memo = views::ProfilePartsMemo::new()
+  // (the first read makes the rows; the part made of the brief and the meta as it reads them and after alike)
+  let first = prm_parts(db, "w1", memo)
+  let parsed = memo.parsed()
+  let from = s.ran.length()
+  // (a station's counts written: its row and part kept as they were)
+  sci_run(db, "UPDATE station SET json = json_set(json, '$.counts', json('{\"running\":3}')) WHERE address = 'w1/s2'")
+  let warm = prm_parts(db, "w1", memo)
+  prm_must(warm == first, "the same parts")
+  prm_must(memo.parsed() == parsed, "nothing parsed: " + (memo.parsed() - parsed).to_string())
+  prm_must(sci_ran(s, from, "FROM profile_row WHERE address IN").length() == 0, "no rows' text asked")
+  let reads = sci_ran(s, from, "LEFT JOIN profile_row r")
+  prm_must(reads.length() == 1 && !reads[0].contains("instr(") && !reads[0].contains("r.rows"), "one read, no rows in it: " + reads.join(" ; "))
+  // (one station's accounts written: its rows alone asked, and parsed)
+  let at = s.ran.length()
+  sci_run(db, "UPDATE station SET json = ? WHERE address = 'w1/s4'", params=[base_codec::json_str(prm_overview("w1", 4, 3))])
+  let moved = prm_parts(db, "w1", memo)
+  let asked = sci_ran(s, at, "FROM profile_row WHERE address IN")
+  prm_must(asked.length() == 0, "a row dropped is made, not asked: " + asked.length().to_string())
+  // (a memo let go of: the rows' text asked of every station once, the same said)
+  let fresh = views::ProfilePartsMemo::new()
+  let at2 = s.ran.length()
+  prm_must(prm_parts(db, "w1", fresh) == moved, "a fresh memo says the same")
+  prm_must(sci_ran(s, at2, "FROM profile_row WHERE address IN").length() == 1, "the rows' text asked once")
+  // (and as a read with no memo says)
+  prm_must(sci_parts(db, "w1") == moved, "as a read with no memo says")
+  db.close()
+  s.dispose()
+}
+
+test "every part read without what is kept says what the kept read says" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = sci_open(s, "prm-fallback")
+  for i in 0..<4 { sci_station(db, "w1/s" + i.to_string(), prm_overview("w1", i, 0), 1000 + i) }
+  // (a station of no accounts: its overview read whole, the roster's merge as before)
+  sci_station(db, "w1/z", "{\"id\":\"z\",\"name\":\"Z\",\"online\":true,\"workspaces\":[\"w1\"],\"profiles\":[]}", 7)
+  let kept = prm_parts(db, "w1", views::ProfilePartsMemo::new())
+  prm_must(sci_parts(db, "w1") == kept, "no memo")
+  // (no meta kept: of the profiles' part, asked for them alone)
+  sci_run(db, "UPDATE profile_row SET meta = NULL WHERE address IN ('w1/s0', 'w1/s2')")
+  let from = s.ran.length()
+  prm_must(prm_parts(db, "w1", views::ProfilePartsMemo::new()) == kept, "no meta")
+  prm_must(sci_ran(s, from, "FROM station_part_profiles WHERE address=s.address").length() == 1, "the part asked where it is wanted")
+  // (no revision kept: the part's)
+  sci_run(db, "UPDATE profile_row SET profiled_rev = NULL WHERE address = 'w1/s1'")
+  prm_must(prm_parts(db, "w1", views::ProfilePartsMemo::new()) == kept, "no revision")
+  // (no brief kept, as an older core's part: of the overview, the meta kept)
+  sci_run(db, "UPDATE station_part SET brief_rev = NULL WHERE address = 'w1/s3'")
+  prm_must(prm_parts(db, "w1", views::ProfilePartsMemo::new()) == kept, "no brief")
+  // (no rows kept at all)
+  sci_run(db, "DELETE FROM profile_row")
+  sci_run(db, "UPDATE station_part SET brief_rev = NULL")
+  prm_must(prm_parts(db, "w1", views::ProfilePartsMemo::new()) == kept, "nothing kept")
+  db.close()
+  s.dispose()
+}
+
+test "a warm read of the accounts' rows reads none of the overviews', profiles' parts' or rows' pages" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = sci_open(s, "prm-pages")
+  let n = 40
+  // (each overview of 200 KB, its accounts' part of some 30 KB)
+  for i in 0..<n { sci_station(db, "w1/s" + i.to_string(), prm_overview("w1", i, 15000).replace("\"online\":true,", "\"online\":true,\"pad\":\"" + prm_fill(170000) + "\","), 1000 + i) }
+  let memo = views::ProfilePartsMemo::new()
+  let _ = prm_parts(db, "w1", memo)
+  let from = s.ran.length()
+  let _ = prm_parts(db, "w1", memo)
+  let reads = sci_ran(s, from, "LEFT JOIN profile_row r")
+  prm_must(reads.length() == 1, "one statement")
+  let key = sci_key(db)
+  let part_bytes = prm_count(db, "SELECT sum(length(profiled) + length(profiles)) FROM station_part_profiles")
+  let rows_bytes = prm_count(db, "SELECT sum(length(rows)) FROM profile_row")
+  db.close()
+  let page = prm_count(sci_open(s, "prm-pages"), "PRAGMA page_size")
+  let keeper = sci_copy(s, "prm-pages", "prm-pages-copy")
+  let (misses, rows_n) = sci_misses("prm-pages-copy", reads[0], [key, "w1/", "w10"])
+  prm_must(rows_n == n, "every station: " + rows_n.to_string())
+  let parts_pages = part_bytes / page
+  let rows_pages = rows_bytes / page
+  let said = "pages read " + misses.to_string() + ", the parts' " + parts_pages.to_string() + ", the rows' " + rows_pages.to_string()
+  prm_must(misses.to_int() * 10 < parts_pages, said)
+  prm_must(misses.to_int() < n * 2 + 8, "some pages a station at most: " + said)
+  let _ = keeper.close()
+  s.dispose()
+}
+
+fn prm_fill(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_char('x') }
+  sb.to_string()
+}
+
+test "the stations the accounts' members name are said once each, in the order named" {
+  let item = fn(stations : Array[String]) -> base_codec::Json {
+    let ms : Array[base_codec::Json] = []
+    for st in stations { ms.push(base_codec::json_obj([("station", base_codec::json_str(st))])) }
+    base_codec::json_obj([("members", base_codec::json_arr(ms))])
+  }
+  let got = listed_stations([item(["w/b", "w/a"]), item([]), item(["w/a", "w/c", "w/b"]), base_codec::json_obj([]), item(["w/d"])])
+  prm_must(got.join(",") == "w/b,w/a,w/c,w/d", "named: " + got.join(","))
+}

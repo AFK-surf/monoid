@@ -1,0 +1,130 @@
+// h binds the current primary bytes; host device/prefs reconciles at startup, including a legacy restore of identical bytes.
+import "base_codec"
+import "sql"
+
+let PREFS_OVERLAY_DOC_NAME : String = "prefs:overlay"
+let PREFS_BASE_CACHE_NAME : String = "prefs:base"
+let PREFS_OVERLAY_MIN_BASE : Int = 4096
+let PREFS_OVERLAY_MAX_BYTES : Int = 4096
+
+fn prefs_base_sig(raw : String) -> String {
+  let bytes = raw.to_bytes()
+  let mut h = 0xcbf29ce484222325UL
+  for i in 0..<bytes.length() { h = (h ^ bytes[i].to_int().to_int64().reinterpret_as_uint64()) * 0x100000001b3UL }
+  bytes.length().to_string() + ":" + h.to_string()
+}
+
+// At the second level null denotes removal, so a map containing a literal null is replaced whole.
+fn prefs_edits(base : base_codec::Json, doc : base_codec::Json, signature : Option[String], scopes : Array[base_codec::Json], field : String) -> Option[base_codec::Json] {
+  guard base is base_codec::Json::Obj(_) && doc is base_codec::Json::Obj(fields) else { return None }
+  let (old, order) = obj_to_map(base)
+  let mut at = 0
+  let mut reorder = false
+  let seen : Map[String, Bool] = Map::new()
+  let sets = []
+  let dels = []
+  let maps = []
+  for pair in fields {
+    let (k, v) = pair
+    if seen.contains(k) || (signature.is_none() && v is base_codec::Json::Null) { return None }
+    seen.set(k, true)
+    if old.get(k) is Some(prior) {
+      while at < order.length() && order[at] != k { at += 1 }
+      if at == order.length() { reorder = true }
+      old.remove(k)
+      if physical_equal(prior, v) || base_codec::json_eq(prior, v) { continue }
+      if signature.is_some() && (k == "openChat" || is_map_pref_field(k)) && prefs_edits(prior, v, None, scopes, k) is Some(edits) {
+        maps.push((k, edits))
+        continue
+      }
+    } else { at = order.length() }
+    sets.push(pair)
+  }
+  for k in old.keys() {
+    if signature.is_none() { sets.push((k, base_codec::Json::Null)) } else { dels.push(base_codec::json_str(k)) }
+  }
+  if reorder {
+    for i in 1..<fields.length() { if fields[i-1].0 >= fields[i].0 { return None } }
+    scopes.push(base_codec::json_str(field))
+  }
+  guard signature is Some(h) else { return Some(base_codec::json_obj(sets)) }
+  if sets.length() + dels.length() + maps.length() + scopes.length() == 0 { return Some(base_codec::json_obj([])) }
+  let ov = [("h", base_codec::json_str(h))]
+  if scopes.length() > 0 { ov.push(("o", base_codec::json_arr(scopes))) }
+  if sets.length() > 0 { ov.push(("s", base_codec::json_obj(sets))) }
+  if maps.length() > 0 { ov.push(("m", base_codec::json_obj(maps))) }
+  if dels.length() > 0 { ov.push(("d", base_codec::json_arr(dels))) }
+  Some(base_codec::json_obj(ov))
+}
+
+// Apply edits to a private map, restoring the base's ordering before appending new keys.
+fn prefs_overlay_apply(base : base_codec::Json, ov : base_codec::Json, raw : String) -> base_codec::Json {
+  guard ov is base_codec::Json::Obj(parts) && base is base_codec::Json::Obj(_) &&
+  base_codec::json_get(ov, "h") is Some(base_codec::Json::Str(h)) && h == prefs_base_sig(raw) else { return base }
+  let sorted : Map[String, Bool] = Map::new()
+  if base_codec::json_get(ov, "o") is Some(scopes) {
+    guard scopes is base_codec::Json::Arr(keys) else { return base }
+    for key in keys {
+      guard key is base_codec::Json::Str(k) && !sorted.contains(k) else { return base }
+      sorted.set(k, true)
+    }
+  }
+  let (values, order) = obj_to_map(base)
+  let seen : Map[String, Bool] = Map::new()
+  for entry in parts {
+    match entry {
+      ("h", base_codec::Json::Str(_)) | ("o", base_codec::Json::Arr(_)) => ()
+      ("d", base_codec::Json::Arr(keys)) => { for key in keys {
+        guard key is base_codec::Json::Str(k) && !seen.contains(k) && values.contains(k) else { return base }
+        seen.set(k, true)
+        values.remove(k)
+      } }
+      ("s", base_codec::Json::Obj(groups)) | ("m", base_codec::Json::Obj(groups)) => { for pair in groups {
+        let (k, v) = pair
+        if seen.contains(k) { return base }
+        seen.set(k, true)
+        if entry.0 == "s" {
+          if !values.contains(k) { order.push(k) }
+          values.set(k, v)
+          continue
+        }
+        guard (k == "openChat" || is_map_pref_field(k)) && v is base_codec::Json::Obj(edits) &&
+        values.get(k) is Some(old) && old is base_codec::Json::Obj(_) else { return base }
+        let (children, keys) = obj_to_map(old)
+        for pair in edits {
+          let (child, v) = pair
+          if v is base_codec::Json::Null {
+            if !children.contains(child) { return base }
+            children.remove(child)
+          } else {
+            if !children.contains(child) { keys.push(child) }
+            children.set(child, v)
+          }
+        }
+        values.set(k, prefs_ordered(children, keys, sorted.contains(k)))
+        sorted.remove(k)
+      } }
+      _ => return base
+    }
+  }
+  if sorted.length() > (if sorted.contains("") { 1 } else { 0 }) { return base }
+  prefs_ordered(values, order, sorted.contains(""))
+}
+
+fn prefs_ordered(values : Map[String, base_codec::Json], keys : Array[String], sorted : Bool) -> base_codec::Json {
+  if sorted { sort_strings_asc(keys) }
+  let pairs = []
+  for k in keys { if values.get(k) is Some(v) { pairs.push((k, v)) } }
+  base_codec::json_obj(pairs)
+}
+
+fn prefs_read_overlay(db : sql::Sql, gen : Int64, raw : String) -> sql::SqlResult[base_codec::Json] {
+  guard parsed_opt(Some(raw)) is Some(base) else { return sql::SqlResult::Ok(base_codec::json_obj([])) }
+  if !has_overview_fields(db) || raw.to_bytes().length() < PREFS_OVERLAY_MIN_BASE { return sql::SqlResult::Ok(base) }
+  row_cache_put_account_doc_json(db, gen, PREFS_BASE_CACHE_NAME, base)
+  match get_account_doc(db, PREFS_OVERLAY_DOC_NAME) {
+    sql::SqlResult::Ok(Some(text)) => sql::SqlResult::Ok(prefs_overlay_apply(base, station_part_parsed(text), raw))
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(base)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}

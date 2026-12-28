@@ -119,7 +119,7 @@ pub fn font_cjk_of(c : Array[(String, Option[String])]) -> (String, String, Stri
 }
 
 /// `shown`: the faces as they go out (`faces`): each place's, whole, every face there is and each place's CJK face by id.
-pub fn fonts_shown(kept : base_codec::Json, origin : String, lang : String, path_of : (String) -> Option[String] = fn(_ : String) -> Option[String] { None }) -> base_codec::Json {
+pub fn fonts_shown(kept : base_codec::Json, origin : String, lang : String, path_of : (String) -> Option[String] = fn(_ : String) -> Option[String] { None }, extra_cjk : Array[String] = []) -> base_codec::Json {
   let c = store::font_choices_of(kept)
   let ui = font_resolve(choice_at(c, "ui"), "ui", origin, lang, path_of)
   let text = match choice_at(c, "text") {
@@ -139,8 +139,12 @@ pub fn fonts_shown(kept : base_codec::Json, origin : String, lang : String, path
   }
   let cjk_paths : Array[(String, base_codec::Json)] = []
   let seen : Array[String] = []
-  for id in [ui_cjk, text_cjk, code_cjk] {
-    if seen.contains(id) {
+  let ids = [ui_cjk, text_cjk, code_cjk]
+  for id in extra_cjk {
+    ids.push(id)
+  }
+  for id in ids {
+    if id == "" || seen.contains(id) {
       continue
     }
     seen.push(id)

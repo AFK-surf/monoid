@@ -1,0 +1,51 @@
+import "base_codec"
+
+fn effort_diag_must(ok : Bool, msg : String) -> Unit { if !ok { panic(msg) } }
+
+test "pick effort diagnostics distinguish the catalog, tool and account and resolve the lending host" {
+  let parse = fn(raw : String) { match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => panic(e) } }
+  let nil = base_codec::Json::Null
+  let host = ChooseStation::{ station: "ws/h", id: "h", name: "Host-A", online: true, joined: false, unprotected: false, overview: nil, emoji: None, icon: None }
+  let here = ChooseStation::{ ..host, station: "ws/st", id: "st", name: "Willow" }
+  let run = fn(rt : String, checks : Array[String]) {
+    let accounts : Array[base_codec::Json] = []
+    let profiles : Map[String, base_codec::Json] = Map::new()
+    for i in 0..<checks.length() {
+      let id = i.to_string()
+      let row = parse("{\"name\":\"Example " + id + "\",\"id\":\"" + id + "\",\"share\":{\"role\":\"user\",\"host\":\"h\"},\"check\":" + checks[i] + "}")
+      accounts.push(row)
+      profiles.set(id, row)
+    }
+    pick_effort_diag([], false, Some(rt), Some(parse("{\"model\":\"gemini-4-neon\"}")), nil, nil, accounts, fn(_) { true }, fn(id) { profiles.get(id).unwrap_or(nil) }, "en", "ws/st", [here, host])
+  }
+  let pending = "{\"state\":\"ok\",\"checkedAt\":0}"
+  let missing = "{\"state\":\"ok\",\"checkedAt\":11}"
+  let failed = "{\"state\":\"login\",\"detail\":\"Sign in\"}"
+  let probe = "{\"state\":\"ok\",\"modelEffortErrors\":{\"agy\":\"agy acp did not answer in time\"}}"
+  let catalog = fn(k : String, xs : String) { "{\"state\":\"ok\",\"modelEfforts\":{\"agy\":{\"" + k + "\":" + xs + "}}}" }
+  let empty = catalog("gemini-4-neon", "[]")
+  let high = catalog("gemini-4-neon", "[\"high\"]")
+  let other = catalog("other", "[\"high\"]")
+  let value = fn(r : base_codec::Json) { cj_text(r, "value").unwrap_or("") }
+  let (note, rows) = run("agy", [probe])
+  effort_diag_must(note.contains("could not load") && rows.length() == 4, "failed catalog")
+  effort_diag_must(value(rows[0]) == "Willow · AGY" && value(rows[1]) == "gemini-4-neon", "station address and raw id")
+  effort_diag_must(value(rows[2]).contains("Host-A") && value(rows[3]) == "agy acp did not answer in time", "borrowed probe")
+  effort_diag_must(run("codex", [probe.replace("agy", "codex")]).0.contains("could not load"), "probe before fallback")
+  let (login, agy) = run("agy", ["{\"state\":\"login\",\"detail\":\"Sign in\",\"modelEffortErrors\":{\"agy\":\"authentication required\"}}"])
+  effort_diag_must(login.contains("check failed") && value(agy[3]) == "login · Sign in" && cj_text(agy[3], "label") == Some("Catalog"), "login instructions before probe error")
+  let (needs, vibe) = run("vibe", ["{\"state\":\"needs_login\",\"detail\":\"\",\"modelEffortErrors\":{\"vibe\":\"authentication required\"}}"])
+  effort_diag_must(needs.contains("check failed") && value(vibe[3]) == "needs_login · authentication required", "use probe error when login detail is empty")
+  let (unknown, codex) = run("codex", ["{\"state\":\"unknown\",\"modelEffortErrors\":{\"codex\":\"codex app-server timed out\"}}"])
+  effort_diag_must(unknown.contains("could not load") && value(codex[3]) == "codex app-server timed out" && cj_text(codex[3], "label") == Some("Probe"), "unknown status preserves the probe diagnosis")
+  let (why, many) = run("agy", [high, empty, pending, missing])
+  effort_diag_must(why.contains("4 selected") && many.length() == 6 && value(many[0]).contains("Host-A"), "common lender")
+  effort_diag_must(value(many[2]) == "high" && value(many[3]) == "0 levels" && !value(many[4]).contains("+1") && value(many[5]) == "+1", "bounded conflict")
+  let (tool, capability) = run("cursor", [missing])
+  effort_diag_must(tool.contains("Cursor") && capability.length() == 3, "unsupported tool")
+  effort_diag_must(value(run("agy", [empty]).1[3]).contains("0 levels"), "explicitly empty")
+  effort_diag_must(run("agy", [failed]).0.contains("check failed") && value(run("agy", [failed]).1[3]) == "login · Sign in", "check failed")
+  effort_diag_must(run("agy", [other]).0.contains("no levels") && value(run("agy", [other]).1[3]).contains("model not listed"), "catalog omits model")
+  effort_diag_must(run("agy", [pending]).0.contains("not finished"), "not checked")
+  effort_diag_must(run("agy", [missing]).0.contains("not reported"), "old station")
+}

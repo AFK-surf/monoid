@@ -1,0 +1,154 @@
+// A shared profile's `share.selector` (shared/shapes `ShareSelector`): which stations may use it, by the labels and egress
+// group each says of its scheduling (its overview's `scheduling.station`, which the core keeps in a station's head as
+// `scheduling`). It is judged as pion/sched judges it (`sched_core::matches_share_selector_json`, the station's own
+// judgment, share_selector.pion of host_upkeep), and fails closed as it does: one that is no object, names nothing, has a
+// key or operator it does not know or a value not a string matches no station. A station whose labels were not read has
+// none, so only a selector asking a label be absent matches it. Its host may always use it.
+
+import "base_codec"
+
+/// A share's selector: its `selector` where that is an object, else null (shared by its `allow` or `allowAuto`).
+pub fn share_selector_of(share : base_codec::Json) -> base_codec::Json {
+  match cj_get(share, "selector") {
+    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => base_codec::Json::Null
+  }
+}
+
+/// Whether a share is shared by its selector (`share_selector_of` an object).
+pub fn share_has_selector(share : base_codec::Json) -> Bool {
+  share_selector_of(share) is base_codec::Json::Obj(_)
+}
+
+/// A station's scheduling labels as its overview (or head) says them: an object of strings, else null.
+pub fn station_labels_of(overview : base_codec::Json) -> base_codec::Json {
+  match cj_get(cj_at(cj_at(overview, "scheduling"), "station"), "labels") {
+    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => base_codec::Json::Null
+  }
+}
+
+/// A station's egress group as its overview (or head) says it; "" where none.
+pub fn station_egress_of(overview : base_codec::Json) -> String {
+  cj_string(cj_at(cj_at(overview, "scheduling"), "station"), "egressGroup").unwrap_or("")
+}
+
+/// What a station's head keeps of its overview's scheduling: its labels and egress group alone (`{station: {labels,
+/// egressGroup}}`), null where it says neither.
+pub fn scheduling_said_of(overview : base_codec::Json) -> base_codec::Json {
+  let st : Array[(String, base_codec::Json)] = []
+  match station_labels_of(overview) {
+    base_codec::Json::Obj(fs) => st.push(("labels", base_codec::Json::Obj(fs)))
+    _ => ()
+  }
+  let egress = station_egress_of(overview)
+  if egress != "" {
+    st.push(("egressGroup", base_codec::json_str(egress)))
+  }
+  if st.length() == 0 { base_codec::Json::Null } else { base_codec::json_obj([("station", base_codec::json_obj(st))]) }
+}
+
+fn ss_only_keys(v : base_codec::Json, allowed : Array[String]) -> Bool {
+  match v {
+    base_codec::Json::Obj(fs) => {
+      for kv in fs {
+        if !allowed.contains(kv.0) { return false }
+      }
+      true
+    }
+    _ => true
+  }
+}
+
+fn ss_label(labels : base_codec::Json, key : String) -> Option[String] {
+  match cj_get(labels, key) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn ss_expression_holds(e : base_codec::Json, labels : base_codec::Json) -> Bool {
+  if !(e is base_codec::Json::Obj(_)) || !ss_only_keys(e, ["key", "operator", "values"]) {
+    return false
+  }
+  let key = match cj_get(e, "key") { Some(base_codec::Json::Str(k)) if k != "" => k; _ => return false }
+  let have = ss_label(labels, key)
+  let values = match cj_get(e, "values") {
+    None | Some(base_codec::Json::Null) => []
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return false
+  }
+  let op = match cj_get(e, "operator") { Some(base_codec::Json::Str(o)) => o; _ => "" }
+  if op == "Exists" || op == "DoesNotExist" {
+    if values.length() > 0 { return false }
+    return if op == "Exists" { have is Some(_) } else { have is None }
+  }
+  if values.length() == 0 { return false }
+  let mut found = false
+  for v in values {
+    match v {
+      base_codec::Json::Str(s) => if have == Some(s) { found = true }
+      _ => return false
+    }
+  }
+  if op == "In" { found } else if op == "NotIn" { !found } else { false }
+}
+
+/// Whether a share's selector lets a station with these labels (an object of strings, or null) and egress group use
+/// it (`sched_core::matches_share_selector_json`): it is an object of only `matchLabels`, `matchExpressions` and
+/// `egressGroup`, names at least one of them (a non-empty egress group), and all of it holds.
+pub fn share_selector_matches(sel : base_codec::Json, labels : base_codec::Json, egress : String) -> Bool {
+  if !(sel is base_codec::Json::Obj(_)) || !ss_only_keys(sel, ["matchLabels", "matchExpressions", "egressGroup"]) {
+    return false
+  }
+  let mut named = 0
+  match cj_get(sel, "matchLabels") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Obj(fs)) => {
+      for kv in fs {
+        match (kv.1, ss_label(labels, kv.0)) {
+          (base_codec::Json::Str(want), Some(have)) => if want != have { return false }
+          _ => return false
+        }
+        named += 1
+      }
+    }
+    Some(_) => return false
+  }
+  match cj_get(sel, "matchExpressions") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Arr(xs)) => {
+      for e in xs {
+        if !ss_expression_holds(e, labels) { return false }
+        named += 1
+      }
+    }
+    Some(_) => return false
+  }
+  match cj_get(sel, "egressGroup") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Str(g)) => {
+      if g == "" || g != egress { return false }
+      named += 1
+    }
+    Some(_) => return false
+  }
+  named > 0
+}
+
+/// Whether a share's selector lets station `x` use it: its host always, else as its labels and egress group say.
+pub fn share_selector_lets(sel : base_codec::Json, host : String, x : ProfilesStation) -> Bool {
+  x.id == host || share_selector_matches(sel, station_labels_of(x.overview), station_egress_of(x.overview))
+}
+
+/// A station row's labels and egress group as a ShareStation or AccountPlace says them, pushed onto `r`.
+pub fn push_station_scheduling(r : Array[(String, base_codec::Json)], x : ProfilesStation) -> Unit {
+  match station_labels_of(x.overview) {
+    base_codec::Json::Obj(fs) if fs.length() > 0 => r.push(("labels", base_codec::Json::Obj(fs)))
+    _ => ()
+  }
+  let egress = station_egress_of(x.overview)
+  if egress != "" {
+    r.push(("egressGroup", base_codec::json_str(egress)))
+  }
+}

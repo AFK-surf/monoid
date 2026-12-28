@@ -1,0 +1,184 @@
+// `opened.layout` on real SQLite: an older database's `chat_opened` moved a step at a time, read and written between any
+// two of them, the app stopped at each, by this version or an older one.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let OL_OLD : String = "(station TEXT NOT NULL, id TEXT NOT NULL, archived INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, id, archived)) WITHOUT ROWID"
+
+let OL_TRIGGERS : String = "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND (sql LIKE '%chat_opened%' OR name LIKE 'chat_opened%') ORDER BY name"
+
+fn ol_text(db : sql::Sql, q : String) -> String {
+  let out : Array[base_codec::Json] = []
+  for r in mt_rows(db, q) { out.push(base_codec::json_arr(r)) }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+/// `chat_opened` as the version before made it, its triggers as they stand.
+fn ol_older(db : sql::Sql) -> Unit {
+  let triggers = mt_rows(db, "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat_opened'")
+  oct_must(triggers.length() == 3, "the edits' three triggers")
+  mt_exec(db, "DROP TABLE chat_opened")
+  mt_exec(db, "CREATE TABLE chat_opened " + OL_OLD)
+  for t in triggers { mt_exec(db, sql::col_text(t, 0)) }
+}
+
+/// What a version before does as it opens a database where `chat_opened` stands, then as a list comes.
+fn ol_older_open(db : sql::Sql) -> Unit {
+  mt_exec(db, "CREATE TABLE IF NOT EXISTS chat_opened " + OL_OLD)
+  mt_exec(db, "DROP TRIGGER IF EXISTS chat_drop_opened; CREATE TRIGGER IF NOT EXISTS chat_drop_opened AFTER DELETE ON chat BEGIN DELETE FROM chat_opened WHERE station = OLD.station AND id = OLD.id AND archived = OLD.archived; END")
+}
+
+fn ol_id(i : Int) -> String { "c" + (1000 + i * 10).to_string() }
+
+fn ol_put(db : sql::Sql, model : Map[String, String], id : String, size : Int) -> Unit {
+  let json = "[\"" + id + om_repeat("x", size) + "\"]"
+  om_run(db, "INSERT OR IGNORE INTO chat (station, id, archived, ord, json) VALUES ('ws/a', '" + id + "', 0, 0, '{}')")
+  om_run(db, "INSERT INTO chat_opened (station,id,archived,json) VALUES ('ws/a','" + id + "',0,'" + json + "') ON CONFLICT(station,id,archived) DO UPDATE SET json=excluded.json WHERE chat_opened.json IS NOT excluded.json")
+  model.set(id, json)
+}
+
+fn ol_same(db : sql::Sql, model : Map[String, String], what : String) -> Unit {
+  let rows = mt_rows(db, "SELECT id, json FROM chat_opened ORDER BY id")
+  oct_must(rows.length() == model.length(), what + ": " + rows.length().to_string() + " rows of " + model.length().to_string())
+  for r in rows { oct_must(model.get(sql::col_text(r, 0)) == Some(sql::col_text(r, 1)), what + ": " + sql::col_text(r, 0)) }
+}
+
+test "opened layout: a list reads the same after every step, whatever is written and whoever opens the database meanwhile" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("ol-new")
+  sh.seed_empty_account("ol-old")
+  let fresh = css_real_db(sh, "ol-new")
+  oct_must(!fresh.tasks_later.contains("opened.layout") && !ol_text(fresh, "SELECT sql FROM sqlite_master WHERE name = 'chat_opened'").contains("WITHOUT ROWID"), "a new database has nothing to move")
+  let triggers = ol_text(fresh, OL_TRIGGERS)
+  let mut db = css_real_db(sh, "ol-old")
+  let model : Map[String, String] = Map::new()
+  for i in 0..<40 { ol_put(db, model, ol_id(i), if i % 7 == 0 { 150000 } else { i * 40 }) }
+  ol_older(db)
+  model.clear()
+  for i in 0..<40 { ol_put(db, model, ol_id(i), if i % 7 == 0 { 150000 } else { i * 40 }) }
+  om_run(db, "INSERT INTO chat_opened_delta VALUES ('ws/a','" + ol_id(20) + "',0,0,'1')")
+  let mut steps = 0
+  let mut swapped = false
+  while true {
+    db.close()
+    db = css_real_db(sh, "ol-old")
+    oct_must(db.tasks_later.contains("opened.layout"), "still to do at step " + steps.to_string())
+    if steps % 2 == 0 { ol_older_open(db) }
+    let gen = opened_table_gen(db)
+    let before = mt_rows(db, "SELECT 1 FROM sqlite_master WHERE name = 'chat_opened_was'").length()
+    let stepped = store::maint_opened_layout(db, None, 3)
+    let after = mt_rows(db, "SELECT 1 FROM sqlite_master WHERE name = 'chat_opened_was'").length()
+    if before == 0 && after == 1 {
+      swapped = true
+      oct_must(opened_table_gen(db) > gen, "what is held of the lists is read again")
+      oct_must(ol_text(db, OL_TRIGGERS) == triggers, "the triggers of a new database")
+    }
+    ol_same(db, model, "after step " + steps.to_string())
+    oct_must(od_count(db) == 1, "the edit stands at step " + steps.to_string())
+    if stepped is store::MaintStepped::More(false) { break }
+    oct_must(stepped is store::MaintStepped::More(true), "goes on at step " + steps.to_string())
+    // (one moved or not yet: a list changed, one more at either end and between, one let go of, one whose chat goes)
+    if steps < 16 {
+      let at = steps * 2
+      if at != 20 { ol_put(db, model, ol_id(at), 90 + steps) }
+      ol_put(db, model, "c" + (1005 + at * 10).to_string(), 50)
+      ol_put(db, model, "a" + steps.to_string(), 10)
+      ol_put(db, model, "z" + steps.to_string(), 10)
+      om_run(db, "DELETE FROM chat_opened WHERE id = '" + ol_id(39 - steps) + "' AND id <> '" + ol_id(20) + "'")
+      if 39 - steps != 20 { model.remove(ol_id(39 - steps)) }
+      om_run(db, "DELETE FROM chat WHERE id = '" + ol_id(at + 1) + "'")
+      model.remove(ol_id(at + 1))
+    }
+    ol_same(db, model, "written at step " + steps.to_string())
+    steps += 1
+    oct_must(steps < 200, "ends")
+  }
+  oct_must(swapped && steps > 20, "moved in " + steps.to_string() + " steps")
+  oct_must(!db.tasks_later.contains("opened.layout"), "done")
+  db.close()
+  db = css_real_db(sh, "ol-old")
+  oct_must(!db.tasks_later.contains("opened.layout") && store::has_chat_opened_delta(db), "nothing left at the next open")
+  oct_must(mt_rows(db, "SELECT 1 FROM sqlite_master WHERE name LIKE 'chat_opened_next%' OR name LIKE 'chat_opened_was%' OR name LIKE 'chat_opened_copy%'").length() == 0 && mt_rows(db, "SELECT 1 FROM meta WHERE key = 'chat_opened_copy'").length() == 0, "nothing left behind")
+  oct_must(ol_text(db, OL_TRIGGERS) == triggers && ol_text(db, "PRAGMA integrity_check") == "[[\"ok\"]]", "whole")
+  oct_must(!ol_text(db, "SELECT sql FROM sqlite_master WHERE name = 'chat_opened'").contains("WITHOUT ROWID"), "a rowid table")
+  om_run(db, "UPDATE chat_opened SET json = '[]' WHERE id = '" + ol_id(20) + "'")
+  oct_must(od_count(db) == 0, "a list written whole lets go of its edits")
+  fresh.close()
+  db.close()
+  sh.dispose()
+}
+
+test "opened layout: a disk that fills at any step leaves the lists as they were, and the next open goes on" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("ol-full")
+  let mut db = css_real_db(sh, "ol-full")
+  ol_older(db)
+  let model : Map[String, String] = Map::new()
+  for i in 0..<12 { ol_put(db, model, ol_id(i), 30000) }
+  let mut failed = 0
+  let mut steps = 0
+  while true {
+    db.close()
+    db = css_real_db(sh, "ol-full")
+    if !db.tasks_later.contains("opened.layout") { break }
+    let _ = mt_rows(db, "PRAGMA max_page_count = 1")
+    let stepped = store::maint_opened_layout(db, None, 3)
+    let _ = mt_rows(db, "PRAGMA max_page_count = 1073741823")
+    if stepped is store::MaintStepped::Failed(kind) {
+      failed += 1
+      oct_must(kind == "full", "a full disk: " + kind)
+      oct_must(db.tasks_later.contains("opened.layout"), "still to do")
+      ol_same(db, model, "failed at step " + steps.to_string())
+      oct_must(store::maint_opened_layout(db, None, 3) is store::MaintStepped::More(_), "goes on with room")
+    }
+    ol_same(db, model, "after step " + steps.to_string())
+    steps += 1
+    oct_must(steps < 100, "ends")
+  }
+  oct_must(failed >= 4, "failed as it began and as rows moved: " + failed.to_string())
+  db.close()
+  sh.dispose()
+}
+
+test "opened layout: the register moves it in steps that give way, and a workspace dropped meanwhile leaves none of its lists" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("ol-reg")
+  let db0 = css_real_db(sh, "ol-reg")
+  ol_older(db0)
+  let model : Map[String, String] = Map::new()
+  for i in 0..<30 { ol_put(db0, model, ol_id(i), 20000) }
+  db0.close()
+  let db = css_real_db(sh, "ol-reg")
+  let core = ClientCore::new("ws", "ws/a", rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.maint_open()
+  mt_must(core.maint_has("opened.layout"), "registered: " + core.maint_names().join(","))
+  core.maint_only("opened.layout")
+  core.maint_begin()
+  let now = rt.now()
+  oct_must(core.maint_turn(now, Some(maint_quiet_of(now, false, false)), false) == Some(store::MAINT_IDLE_MS), "waits for the app to be quiet: the change of names cannot give way")
+  mt_waiting(sh, true)
+  for _ in 0..<3 { let _ = core.maint_run() }
+  ol_same(db, model, "given way")
+  mt_waiting(sh, false)
+  let mut steps = 0
+  while mt_rows(db, "SELECT 1 FROM sqlite_master WHERE name = 'chat_opened_was'").length() == 0 {
+    oct_must(!(store::maint_opened_layout(db, None, 4) is store::MaintStepped::Failed(_)), "goes on")
+    steps += 1
+    oct_must(steps < 60, "renamed")
+  }
+  oct_must(mt_rows(db, "SELECT 1 FROM chat_opened_was").length() == 30, "the old rows wait")
+  for plan in drop_workspace_sql_plan("ws", ["ws/a"], optional_tables=["chat_opened", "chat_opened_was"]) {
+    if plan.0.contains("chat_opened") {
+      match db.run(plan.0, params=plan.1) { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+    }
+  }
+  oct_must(mt_rows(db, "SELECT 1 FROM chat_opened_was").length() == 0 && mt_rows(db, "SELECT 1 FROM chat_opened").length() == 0, "none of its lists")
+  db.close()
+  sh.dispose()
+}

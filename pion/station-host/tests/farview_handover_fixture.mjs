@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 
@@ -65,19 +65,6 @@ export function farviewHandoverFixture(data, release) {
       for (const [n, expected] of snapshots) assert.deepEqual(await snapshot(n), expected);
       assert.match(await page("eval:window.handoverState"), /same document/);
       console.log("Farview kept both host PIDs, screen IDs, ports and live document state across the launcher handover");
-    },
-    async nodeAdopted() {
-      const { FarviewTabs } = await import("../../../station/src/browser/farview.ts");
-      const node = new FarviewTabs({ dir: join(data, "browser", "farview"),
-        config: () => ({ dir: dirname(dirname(agent)), host: join(dirname(agent), "host.exe"), agent, engine: "farview", sessions: [] }) });
-      try {
-        await node.resume();
-        assert.ok(node.tabs(key).some(item => item.id === tab && item.agent === snapshots.get(1).agent));
-        assert.match(await page("eval:window.handoverState"), /same document/);
-        console.log("Node Farview took up the existing Pion tab and its live document state");
-        await node.closeOf(key);
-        snapshots.clear();
-      } finally { node.close(); }
     },
     async close() {
       source.close();

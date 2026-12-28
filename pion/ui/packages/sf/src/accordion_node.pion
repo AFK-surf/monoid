@@ -7,7 +7,7 @@ import "view"
 // each and the next and none before the first or after the last (its sections are fixed as it is made, none hidden
 // after), each a header (its title, a chevron at its end on the title's first line, turned up while it is open) over
 // its panel, which opens and closes under it as what comes into a column and goes from it does (View::show). What it
-// is to the hand, the keyboard and a screen reader is mbui's accordion (@headless.accordion: each header a disclosure
+// is to the hand, the keyboard and a screen reader is Invar's accordion (@headless.accordion: each header a disclosure
 // pressed by the pointer, Enter or Space, ↓ ↑ Home End along the headers, a disabled one passed by; each panel a
 // region); here its look.
 
@@ -55,7 +55,7 @@ pub fn accordion_node[K](parent : view::View, sections : Array[AccordionSection[
         accordion_head(h, d, s.title, open)
       }, loc="src/controls/accordion_node.pion@ui")
       |> ignore
-      card.show(open, fn(p) {
+      fold_part_node(card, open, fn(p) {
         a.panel(p, key, s.title, made_for=loc, fn(body) {
           style_node(body, fn() { accordion_panel() }, loc="src/controls/accordion_node.pion@ui")
           (s.content)(body)

@@ -47,7 +47,10 @@ pub struct StationMesh {
   backup_timing : Option[mesh::BackupTiming]
   dht : Option[() -> Bool]
   dscp : Option[() -> Option[Int]]
+  // (what it was last told to look up and mark by, `follow_lookup`; none before its first make)
+  mut looked_by : Option[(Bool, Option[Int])]
   mut relook_pending : Bool
+  mut rtt_hint_ms : Int
 }
 
 /// This device's identity on the mesh without its endpoint (`identity_k`): its id and what signs as it, its base key
@@ -98,7 +101,9 @@ pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store, takes : Array[St
     backup_timing: backup_timing,
     dht: dht,
     dscp: dscp,
+    looked_by: None,
     relook_pending: false,
+    rtt_hint_ms: 0,
   }
 }
 
@@ -334,6 +339,7 @@ pub fn StationMesh::get_k(self : StationMesh, k : (effect::Exit[mesh::Mesh]) -> 
 fn StationMesh::begin_make(self : StationMesh) -> effect::Deferred[mesh::Mesh] {
   let d : effect::Deferred[mesh::Mesh] = effect::Deferred::new()
   self.making = Some(d)
+  self.looked_by = Some(self.lookup_now())
   let gen = self.gen
   let relays = self.relays
   let entries = self.entries
@@ -355,7 +361,7 @@ fn StationMesh::begin_make(self : StationMesh) -> effect::Deferred[mesh::Mesh] {
       // (the station's word as the link's error: each station's transport reads its own, never another's)
       refusal=Some(fn(ans : base_codec::Json, reason : String) -> Option[effect::EffectError] { station_mesh_refusal(ans, reason) }),
       prepare=Some(fn(address : String, endpoint : base_codec::Json, trace : Option[mesh::PrepareTrace], pk : (effect::Exit[Option[String]]) -> Unit) -> Unit {
-        leaf.prepare_k(address, endpoint, pk, trace=trace)
+        leaf.prepare_dial_k(address, endpoint, pk, trace=trace)
       }),
       linked=Some(fn(address : String, link : mesh::Link, endpoint : base_codec::Json, answer : base_codec::Json, lk : (effect::Exit[Unit]) -> Unit) -> Unit {
         leaf.linked_k(address, link, endpoint, answer, lk)
@@ -427,6 +433,9 @@ fn StationMesh::came(self : StationMesh, gen : Int, d : effect::Deferred[mesh::M
         m.relook()
       }
       m.set_background(self.background)
+      if self.rtt_hint_ms > 0 {
+        m.note_rtt_hint(self.rtt_hint_ms)
+      }
       match self.token {
         Some((key, token, ends)) => m.relay_token(key, token, ends)
         None => ()
@@ -448,6 +457,33 @@ fn StationMesh::came(self : StationMesh, gen : Int, d : effect::Deferred[mesh::M
 
 /// Told its DHT or DSCP preference changed (`execute.ts` `prefsSet` -> `meshNow()?.relook()`): rebinds the main
 /// endpoint if up, or queues a relook if the initial bind is still in flight.
+/// Record an external RTT hint (from Hub welcome/pong) and forward it to the active mesh if up.
+pub fn StationMesh::note_rtt_hint(self : StationMesh, rtt_ms : Int) -> Unit {
+  self.rtt_hint_ms = if rtt_ms > 0 { rtt_ms } else { 0 }
+  self.leaf.note_rtt_hint(self.rtt_hint_ms)
+  match self.mesh_inst {
+    Some(m) => m.note_rtt_hint(self.rtt_hint_ms)
+    None => ()
+  }
+}
+
+fn StationMesh::lookup_now(self : StationMesh) -> (Bool, Option[Int]) {
+  (match self.dht { Some(f) => f(); None => true }, match self.dscp { Some(f) => f(); None => None })
+}
+
+/// Told whatever its DHT lookup or DSCP marking is said by may have moved (a choice here or on another of the account's
+/// devices, an account signed in or out beside): bound anew only where either is another than it was last told.
+pub fn StationMesh::follow_lookup(self : StationMesh) -> Unit {
+  let now = self.lookup_now()
+  match self.looked_by {
+    Some(was) if !self.closed && was != now => {
+      self.looked_by = Some(now)
+      self.relook()
+    }
+    _ => ()
+  }
+}
+
 pub fn StationMesh::relook(self : StationMesh) -> Unit {
   if self.closed {
     return
@@ -475,7 +511,8 @@ pub fn StationMesh::retune(self : StationMesh, relays : Array[String], entries :
   }
 }
 
-/// A wake told to the mesh, once whatever the stations on it (`Mesh::wake`); whether a mesh was up to tell.
+/// A wake told to the mesh, once whatever the stations on it (`Mesh::wake`, its links in `order`, `batch` at a time
+/// every `step_ms` where `batch` > 0); whether a mesh was up to tell.
 pub fn StationMesh::wake(
   self : StationMesh,
   network : Bool,
@@ -483,14 +520,28 @@ pub fn StationMesh::wake(
   away_ms : Int64,
   checks : Bool,
   target : String = "",
+  order : Array[String] = [],
+  batch : Int = 0,
+  step_ms : Int = 150,
 ) -> Bool {
   if self.closed {
     return false
   }
+  // A short wake invalidates old deadlines without declaring the network lost.
+  if target.length() == 0 { self.leaf.wake_gen += 1 }
+  if network {
+    self.rtt_hint_ms = 0
+    self.leaf.note_rtt_hint(0)
+  }
   match self.mesh_inst {
     Some(m) => {
       self.wakes += 1
-      m.wake(network=network, retry=retry, away_ms=away_ms, checks=checks, target=target)
+      // (a wake of every station that takes the network for changed: the leaf links from before it may be half-open
+      // and silent, `MeshEnv.onNetworkWake`; 600000: `LONG_SLEEP_RECONNECT_RELAYS_MS`)
+      if !checks && target.length() == 0 && (network || retry || away_ms >= 600000L) {
+        self.leaf.note_network_change()
+      }
+      m.wake(network=network, retry=retry, away_ms=away_ms, checks=checks, target=target, order=order, batch=batch, step_ms=step_ms)
       true
     }
     None => false

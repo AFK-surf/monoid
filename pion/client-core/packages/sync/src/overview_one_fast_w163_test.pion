@@ -1,0 +1,215 @@
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn one_load(db : sql::Sql) -> store::StationOverviewLoaded {
+  match pcb_ok(store::get_station_overview_split(db, OR_ST)) {
+    Some(x) => x
+    None => panic("missing overview")
+  }
+}
+
+fn one_reads(sh : sqlite_shell::SqliteShell, at : Int, primary : Int, edits : Int, slots : Int) -> Unit {
+  let end = sh.ran.length()
+  for pair in [(store::OVERVIEW_ONE, primary), (store::OVERVIEW_FIELDS_LIST, edits), (store::STATION_PROFILES_LIST, slots)] {
+    let n = pcs_asked(sh, at, end, pair.0)
+    ocs_must(n == pair.1, pair.0 + " asked " + n.to_string() + " times")
+  }
+}
+
+test "overview one: readings defer slots until one profile changes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let warm = or_core(rt, sh, "one")
+  let ps = ocs_profiles(40)
+  owf_whole(warm, ocs_fields(ps, "one", 1, 3))
+  let cold = ocs_reopen(rt, sh, "one", warm)
+  let at = sh.ran.length()
+  or_patch(cold, or_readings(2, 501, 2, []))
+  one_reads(sh, at, 1, 0, 0)
+  let mut steps = 0L
+  for i in at..<sh.ran.length() { steps += sh.ran_steps[i] }
+  ocs_must(steps < 100L && cold.events.rd.kept_base.is_some() && cold.events.rd.kept.is_none(), "only the primary")
+  let next = sh.ran.length()
+  or_patch(cold, or_readings(3, 502, 3, []))
+  or_patch(cold, or_readings(3, 502, 3, []))
+  ocs_must(sh.ran.length() == next && !cold.events.overview_unread, "held and unchanged ask nothing")
+  let held = cold.events.rd.held.of(cold.db.id, OR_ST)
+  ocs_must(oph_text(base_codec::json_obj_get(held, "machine")) == "{\"cpu\":3,\"memory\":9}", "latest reading")
+  ps[7] = ocs_slot_profile(7, 90, "ok")
+  owf_event(cold, "overview-patch", ocs_profiles_patch([ps[7]]))
+  one_reads(sh, next, 0, 0, 1)
+  ocs_must(cold.events.rd.kept_base.is_none() && cold.events.rd.kept.is_some() && cold.events.rd.profiles_split_proven, "promoted")
+  ocs_must(ocs_profile_updates(sh, next) == 1 && ocs_station_writes(sh, next) == 0, "one slot")
+  ocs_must(oph_slot(cold, 7) == base_codec::json_stringify(ps[7]), "updated slot")
+  let again = ocs_reopen(rt, sh, "one", cold)
+  let start = sh.ran.length()
+  or_patch(again, [("name", base_codec::json_str("changed"))])
+  one_reads(sh, start, 1, 0, 1)
+  ocs_must(ocs_overview_json(again.db).contains("\"name\":\"changed\""), "durable edit promoted once")
+  sh.dispose()
+}
+
+test "overview one: ordered overrides, hot text reuse and malformed edits" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let warm = or_core(rt, sh, "one-fields")
+  let ps = ocs_profiles(40)
+  let raw = "{\"builtAt\":1,\"profiles\":" + base_codec::json_stringify(base_codec::json_arr(ps)) + ",\"mesh\":{}}"
+  owf_event(warm, "overview", raw)
+  let cold = ocs_reopen(rt, sh, "one-fields", warm)
+  mt_run(cold.db, "INSERT INTO station_overview_field VALUES ('ws/a','mesh',0,NULL),('ws/a','builtAt',1,'2'),('ws/a','permissions',1,'null'),('ws/a','updates',1,'[]'),('ws/a','future',1,'{')")
+  let expected = "{\"builtAt\":2,\"profiles\":" + base_codec::json_stringify(base_codec::json_arr(ps)) + ",\"updates\":[],\"permissions\":null}"
+  let l = one_load(cold.db)
+  ocs_must(l.merged == expected && l.split_proven && ocs_overview_json(cold.db) == expected, "same bytes")
+  let at = sh.ran.length()
+  or_patch(cold, [("builtAt", base_codec::json_int(2))])
+  one_reads(sh, at, 1, 1, 0)
+  let fs = pcb_ok(cold.events.overview_kept_fields(sql::Burst::new(cold.db))).unwrap_or([])
+  one_reads(sh, at, 1, 1, 1)
+  ocs_must(base_codec::json_stringify(base_codec::json_obj(fs)) == expected, "direct object")
+  match cold.events.rd.kept_json {
+    Some(k) => ocs_must(ots_read_fields(expected, fs, k).is_some() && k.fields[1].text == l.profiles_json.unwrap_or(""), "whole text reused")
+    None => panic("missing seed")
+  }
+  mt_run(cold.db, "UPDATE station_overview_field SET present=1.5 WHERE field='updates'")
+  ocs_must(!one_load(cold.db).split_proven && one_load(cold.db).merged == raw, "invalid presence")
+  mt_run(cold.db, "UPDATE station_overview_field SET present=1, json='{' WHERE field='updates'")
+  let bad = one_load(cold.db)
+  ocs_must(!bad.split_proven && bad.merged == raw, "discard entire malformed overlay")
+  let _ = pcb_ok(cold.events.overview_kept_fields(sql::Burst::new(cold.db)))
+  ocs_must(!cold.events.rd.profiles_split_proven && cold.events.rd.kept_json.is_none(), "drop stale proof")
+  sh.dispose()
+}
+
+test "overview one: marker type, exact ordinal and slot proof" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("one-marker")
+  let db = css_real_db(sh, "one-marker")
+  let put = fn(raw : String) -> Unit {
+    mt_run(db, "INSERT OR REPLACE INTO station(address,kind,json,made) VALUES('ws/a','overview',?,2)", params=[base_codec::json_str(raw)])
+  }
+  for raw in ["{", "[]", "{\"profiles\":3.0}", "{\"profiles\":3e0}", "{\"profiles\":-1}"] {
+    put(raw)
+    let at = sh.ran.length()
+    let l = one_load(db)
+    one_reads(sh, at, 1, 0, 0)
+    ocs_must(!l.split_proven && l.profiles_json.is_none() && l.merged == raw, raw)
+  }
+  for pair in [("{\"profiles\":0}", "{\"profiles\":[]}"), ("{ \"profiles\":0}", "{ \"profiles\":[]}"), ("{\"\\u0070rofiles\":0}", "{\"\\u0070rofiles\":0}")] {
+    put(pair.0)
+    let l = one_load(db)
+    ocs_must(l.split_proven && l.profiles_json == Some("[]") && l.merged == pair.1, pair.0)
+  }
+  put("{\"profiles\":0,\"profiles\":3.0}")
+  let duplicate = one_load(db)
+  ocs_must(duplicate.profiles_json == Some("[]") && duplicate.merged == "{\"profiles\":[],\"profiles\":3.0}", "first count")
+  put("{\"profiles\":0.0,\"profiles\":0}")
+  ocs_must(one_load(db).profiles_json.is_none(), "first non-integer")
+  put("{\"profiles\":0}")
+  mt_run(db, "INSERT INTO station_profile VALUES ('ws/a',0,NULL,'1')")
+  ocs_must(one_load(db).profiles_json.is_none(), "unexpected slot")
+  mt_run(db, "DELETE FROM station_profile WHERE address='ws/a'")
+  put("{\"profiles\":3}")
+  mt_run(db, "INSERT INTO station_profile(address,ord,pid,json) VALUES ('ws/a',0,NULL,'{}'),('ws/a',CAST(0.5 AS REAL),NULL,'{}'),('ws/a',2,NULL,'{}')")
+  let real = one_load(db)
+  ocs_must(!real.split_proven && real.profiles_json == Some("[{},{},{}]") && real.merged == "{\"profiles\":[{},{},{}]}", "real ordinal")
+  mt_run(db, "UPDATE station_profile SET ord=1, pid='bad' WHERE ord=0.5")
+  ocs_must(!one_load(db).split_proven, "pid mismatch")
+  mt_run(db, "UPDATE station_profile SET pid=NULL")
+  ocs_must(one_load(db).split_proven, "repaired ord and pid")
+  mt_run(db, "UPDATE station_profile SET json=CAST(ord+1 AS TEXT)")
+  let scalar = one_load(db)
+  ocs_must(!scalar.split_proven && scalar.profiles_json == Some("[1,2,3]"), "read scalars without proving object slots")
+  mt_run(db, "UPDATE station_profile SET json='{\"id\":4,\"nested\":[true,null]}'")
+  ocs_must(one_load(db).split_proven, "non-string id requires null pid")
+  mt_run(db, "UPDATE station_profile SET json='{\"id\":4,\"nested\":[true,]}'")
+  ocs_must(one_load(db).profiles_json.is_none(), "validate skipped values")
+  mt_run(db, "UPDATE station_profile SET json='{'")
+  ocs_must(one_load(db).profiles_json.is_none(), "invalid slot")
+  sh.dispose()
+}
+
+test "overview one: base generation isolates stations and rejects raw writes, rollback, read-only and delete" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let warm = or_core(rt, sh, "one-gen")
+  owf_whole(warm, ocs_fields(ocs_profiles(3), "one", 1, 0))
+  let c = ocs_reopen(rt, sh, "one-gen", warm)
+  let read = fn() -> Unit { or_patch(c, [("name", base_codec::json_str("one"))]) }
+  read()
+  let other = StationEvents::new("ws", "ws/b", c.db, c.outbox, SimStation::new(rt).transport())
+  let _ = pcb_ok(other.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: "{\"profiles\":[],\"name\":\"B\"}" }]))
+  let at = sh.ran.length()
+  read()
+  one_reads(sh, at, 0, 0, 0)
+  mt_run(c.db, "INSERT INTO station_overview_field VALUES ('ws/a','builtAt',1,'27')")
+  let raw = sh.ran.length()
+  or_patch(c, [("builtAt", base_codec::json_int(27))])
+  one_reads(sh, raw, 1, 1, 0)
+  let lost = sql::Burst::new(c.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = pcb_ok(b.run("UPDATE station_overview_field SET json='42'"))
+    let _ = pcb_ok(c.events.overview_kept_fields(b, defer_profiles=true))
+    sql::SqlResult::Err(shell::ShellError::{ message: "abort override" })
+  })
+  ocs_must(lost is sql::SqlResult::Err(_), "abort")
+  let rb = sh.ran.length()
+  or_patch(c, [("builtAt", base_codec::json_int(27))])
+  one_reads(sh, rb, 1, 1, 0)
+  c.db.set_read_only(true)
+  let ro = sh.ran.length()
+  for _ in 0..<2 { let _ = pcb_ok(c.events.overview_kept_fields(sql::Burst::new(c.db), defer_profiles=true)) }
+  one_reads(sh, ro, 2, 2, 0)
+  c.db.set_read_only(false)
+  read()
+  mt_run(c.db, "DELETE FROM station WHERE address='ws/a' AND kind='overview'")
+  let _ = pcb_ok(c.events.apply_overview_patch(sql::Burst::new(c.db), occ_json("{}"), [], None))
+  ocs_must(c.events.overview_unread && c.events.rd.kept_base.is_none(), "deleted")
+  sh.dispose()
+}
+
+test "overview one: overlays normalize the marker before slot replacement" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = or_core(rt, sh, "one-normalized")
+  let expected = "{\"profiles\":[{\"id\":\"a\"},{\"id\":\"b\"},{\"id\":\"c\"}],\"name\":\"A\",\"builtAt\":2}"
+  for raw in ["{\"profiles\" :3,\"name\":\"A\"}", "{\"\\u0070rofiles\":3,\"name\":\"A\"}"] {
+    mt_run(c.db, "DELETE FROM station WHERE address='ws/a' AND kind='overview'")
+    mt_run(c.db, "INSERT INTO station(address,kind,json,made) VALUES('ws/a','overview',?,2)", params=[base_codec::json_str(raw)])
+    mt_run(c.db, "INSERT INTO station_profile VALUES ('ws/a',0,'a','{\"id\":\"a\"}'),('ws/a',1,'b','{\"id\":\"b\"}'),('ws/a',2,'c','{\"id\":\"c\"}')")
+    mt_run(c.db, "INSERT INTO station_overview_field VALUES ('ws/a','builtAt',1,'2')")
+    ocs_must(ocs_overview_json(c.db) == expected && one_load(c.db).merged == expected, raw)
+    let fields = pcb_ok(c.events.overview_kept_fields(sql::Burst::new(c.db))).unwrap_or([])
+    ocs_must(base_codec::json_stringify(base_codec::json_obj(fields)) == expected && c.events.rd.kept_json.is_none(), "replaced but not canonical")
+  }
+  sh.dispose()
+}
+
+test "overview one: whole readers promote once and chat uses its part" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let warm = or_core(rt, sh, "one-readers")
+  owf_whole(warm, ofo_fields(ocs_profiles(40), -1))
+  or_patch(warm, [("builtAt", base_codec::json_int(2))])
+  let c = ocs_reopen(rt, sh, "one-readers", warm)
+  or_patch(c, or_readings(2, 501, 2, []))
+  let at = sh.ran.length()
+  let shown = c.overview_raw_cached(OR_ST)
+  one_reads(sh, at, 0, 0, 1)
+  ocs_must(c.events.rd.kept.is_some() && c.events.rd.kept_base.is_none() && c.events.rd.profiles_split_proven, "promoted by raw reader")
+  let next = sh.ran.length()
+  ocs_must(c.model_overview_read(OR_ST).is_some() && next == sh.ran.length(), "model reuses the promoted fields")
+  ocs_must(owr_text(shown) == owr_text(c.overview_with_held(OR_ST, owr_row(c, OR_ST))), "raw with held readings")
+  let chat = ocs_reopen(rt, sh, "one-readers", c)
+  or_patch(chat, or_readings(3, 501, 2, []))
+  let before = sh.ran.length()
+  ocs_must(chat.db.verified_tables.contains("station_part") && chat.chat_overview_warm(OR_ST).is_some(), "chat part present")
+  one_reads(sh, before, 0, 0, 0)
+  ocs_must(chat.events.rd.kept_base.is_some() && chat.events.rd.kept.is_none(), "chat does not promote")
+  sh.dispose()
+}

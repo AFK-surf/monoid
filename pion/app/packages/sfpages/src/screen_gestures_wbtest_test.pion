@@ -489,6 +489,209 @@ test "two fingers tapped 150 ms apart, the first still: the two fingers' right c
 }
 
 ///|
+test "two fingers after losing control and regaining it before lift stay local across trackpad, direct touch, simulator hold, active scroll, and modifiers" {
+  // Scenario A (trackpad): finger 1 down -> lose control -> finger 2 down (4 -> 3) -> regain control -> fast lift -> 0 remote inputs;
+  // after all fingers lift, a fresh tap clicks normally.
+  let r = pad_rig()
+  let (ax, ay) = r.at(0.3, 0.5)
+  let (bx, by) = r.at(0.6, 0.5)
+  r.t.press_at(ax, ay)
+  r.t.run_for(40.0)
+  let at_loss = r.inputs().length()
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  if r.ui().gesture.drives || r.ui().gesture.pad { panic("A: drives/pad stayed true after loss") }
+  r.t.touch(4, bx, by)
+  r.t.run_for(40.0)
+  r.state("live", control=true, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.t.touch(6, bx, by)
+  r.t.release(ax, ay)
+  r.t.run_for(500.0)
+  if r.inputs().length() != at_loss { panic("A: lost control batch sent remote input after regain: \{r.inputs().length() - at_loss}") }
+  r.t.run_for(screen_double_tap_ms)
+  let fresh = r.inputs().length()
+  r.tap_at(0.5, 0.5)
+  if !(presses_of(r.pointer_since(fresh)) == [("down", btn_primary), ("up", btn_primary)]) { panic("A: fresh tap did not resume remote control") }
+  screen_done(r.t)
+
+  // Scenario A2 (trackpad two-finger parallel slide after regain): behavioral guard for g.pad = false
+  let r = pad_rig()
+  let (ax, ay) = r.at(0.35, 0.6)
+  let (bx, by) = r.at(0.65, 0.6)
+  r.t.press_at(ax, ay)
+  r.t.run_for(40.0)
+  let at_loss = r.inputs().length()
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.t.touch(4, bx, by)
+  r.t.draw()
+  r.state("live", control=true, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  for i in 1..=6 {
+    let d = i.to_double() * 18.0
+    r.t.touch(1, ax, ay - d)
+    r.t.touch(5, bx, by - d)
+    r.t.run_for(finger_step_ms)
+  }
+  r.t.touch(6, bx, by - 108.0)
+  r.t.release(ax, ay - 108.0)
+  r.t.run_for(500.0)
+  if r.inputs().length() != at_loss { panic("A2: trackpad degraded two-finger slide sent remote scroll or fling: \{r.inputs().length() - at_loss}") }
+  screen_done(r.t)
+
+  // Scenario B (direct touch: desktop direct and simulator hold mode 7):
+  // finger 1 down (simulator holds into mode 7) -> lose control -> finger 2 down -> regain control -> same-direction drag + fast lift + 500 ms -> 0 remote inputs & no fling;
+  // pinch in a degraded batch still grows local zoom with 0 remote inputs; fresh tap after all lift resumes remote control.
+  for is_sim in [false, true] {
+    let tag = if is_sim { "B-sim" } else { "B-desktop" }
+    let sid = if is_sim { "simulator:ios-1" } else { "screen:desktop-1" }
+    let kind = if is_sim { "simulator" } else { "desktop" }
+    let r = screen_rig(touch="direct", screen=sid)
+    r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String(kind))]))
+    r.config()
+    r.frame(1000.0)
+    r.t.run_for(screen_double_tap_ms)
+    let (ax, ay) = r.at(0.35, 0.6)
+    let (bx, by) = r.at(0.65, 0.6)
+    r.t.press_at(ax, ay)
+    if is_sim {
+      r.t.run_for(screen_hold_ms)
+      if r.ui().gesture.mode != 7 { panic(tag + ": expected mode 7 after simulator hold") }
+    } else {
+      r.t.move_to(ax + 30.0, ay)
+      if r.ui().gesture.mode != 1 { panic(tag + ": expected mode 1 after direct drag") }
+    }
+    let cur_ax = if is_sim { ax } else { ax + 30.0 }
+    let at_loss = r.inputs().length()
+    r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String(kind))]))
+    if r.ui().gesture.drives || r.ui().gesture.pad { panic(tag + ": drives/pad stayed true after loss") }
+    r.t.touch(4, bx, by)
+    r.t.draw()
+    r.state("live", control=true, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String(kind))]))
+    for i in 1..=8 {
+      let d = i.to_double() * 18.0
+      r.t.touch(1, cur_ax, ay - d)
+      r.t.touch(5, bx, by - d)
+      r.t.run_for(finger_step_ms)
+    }
+    r.t.touch(6, bx, by - 144.0)
+    r.t.release(cur_ax, ay - 144.0)
+    r.t.run_for(500.0)
+    if r.inputs().length() != at_loss { panic(tag + ": degraded two-finger scroll sent remote input or fling: \{r.inputs().length() - at_loss}") }
+    if r.ui().fling.goes_at(r.t.time()) { panic(tag + ": fling still active") }
+    // Fresh tap resumes remote control
+    r.t.run_for(screen_double_tap_ms)
+    let fresh = r.inputs().length()
+    r.tap_at(0.5, 0.5)
+    if !(presses_of(r.pointer_since(fresh)) == [("down", btn_primary), ("up", btn_primary)]) { panic(tag + ": fresh tap did not resume remote control") }
+    screen_done(r.t)
+
+    // Pinch still zooms locally in the degraded batch with 0 remote inputs
+    let r = screen_rig(touch="direct", screen=sid)
+    r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String(kind))]))
+    r.config()
+    r.frame(1000.0)
+    r.t.run_for(screen_double_tap_ms)
+    let (pax, pay) = r.at(0.4, 0.5)
+    let (pbx, pby) = r.at(0.6, 0.5)
+    let scale0 = r.ui().zoom.scale_at(r.t.time())
+    r.t.press_at(pax, pay)
+    if is_sim {
+      r.t.run_for(screen_hold_ms)
+    }
+    let at_loss = r.inputs().length()
+    r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String(kind))]))
+    r.t.touch(4, pbx, pby)
+    r.t.draw()
+    r.state("live", control=true, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String(kind))]))
+    for i in 1..=6 {
+      let d = i.to_double() * 14.0
+      r.t.touch(1, pax - d, pay)
+      r.t.touch(5, pbx + d, pby)
+      r.t.run_for(finger_step_ms)
+    }
+    let scale1 = r.ui().zoom.scale_at(r.t.time())
+    r.t.touch(6, pbx + 84.0, pby)
+    r.t.release(pax - 84.0, pay)
+    if r.inputs().length() != at_loss { panic(tag + "-pinch: sent remote input: \{r.inputs().length() - at_loss}") }
+    if !(scale1 > scale0 * 1.1) { panic(tag + "-pinch: local zoom did not grow: \{scale0} -> \{scale1}") }
+    screen_done(r.t)
+  }
+
+  // Scenario C1 (already in mode 3 on trackpad): two fingers down -> lose control -> regain control -> quick lift -> 0 right click
+  let r = pad_rig()
+  let (ax, ay) = r.at(0.35, 0.5)
+  let (bx, by) = r.at(0.65, 0.5)
+  r.t.press_at(ax, ay)
+  r.t.touch(4, bx, by)
+  r.t.run_for(40.0)
+  if r.ui().gesture.mode != 3 { panic("C1: expected mode 3") }
+  let at_loss = r.inputs().length()
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.state("live", control=true, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.t.touch(6, bx, by)
+  r.t.release(ax, ay)
+  r.t.run_for(500.0)
+  if r.inputs().length() != at_loss { panic("C1: sent right click or input after mode 3 loss/regain: \{r.inputs().length() - at_loss}") }
+  screen_done(r.t)
+
+  // Scenario C2 (already scrolling in mode 3 with two_scrolls & velocity): lose control -> regain control -> lift within fling_still_ms + 500 ms -> 0 wheel and 0 fling
+  let r = pad_rig()
+  let (cx, cy) = r.at(0.5, 0.6)
+  r.t.press_at(cx - 50.0, cy)
+  r.t.touch(4, cx + 50.0, cy)
+  r.t.draw()
+  for i in 1..=6 {
+    let d = i.to_double() * 20.0
+    r.t.touch(1, cx - 50.0, cy - d)
+    r.t.touch(5, cx + 50.0, cy - d)
+    r.t.run_for(finger_step_ms)
+  }
+  if !r.ui().gesture.two_scrolls || r.ui().gesture.two_v is Option::None { panic("C2: scroll velocity not established") }
+  let at_loss = r.inputs().length()
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  if r.ui().gesture.two_scrolls || r.ui().gesture.two_v is Some(_) { panic("C2: scroll state not cleared on loss") }
+  r.state("live", control=true, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.t.run_for(10.0)
+  r.t.touch(6, cx + 50.0, cy - 120.0)
+  r.t.release(cx - 50.0, cy - 120.0)
+  r.t.run_for(500.0)
+  if r.inputs().length() != at_loss { panic("C2: sent wheel or fling after mode 3 loss/regain: \{r.inputs().length() - at_loss}") }
+  screen_done(r.t)
+
+  // Scenario D (modifier Shift consumed before loss): lose control -> finger 2 down -> regain control -> lift -> no stray Shift up or click
+  let r = screen_rig(screen="simulator:ios-1")
+  simulator_touch_live(r)
+  r.ui().held.press(mod_shift)
+  let (px, py) = r.at(0.4, 0.5)
+  let (qx, qy) = r.at(0.6, 0.5)
+  let from = r.inputs().length()
+  r.t.press_at(px, py)
+  r.t.run_for(screen_hold_ms)
+  if !r.ui().gesture.mods_down { panic("D: expected Shift consumed during hold") }
+  let at_loss = r.inputs().length()
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("simulator"))]))
+  r.t.touch(4, qx, qy)
+  r.t.draw()
+  r.state("live", control=true, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("simulator"))]))
+  r.t.touch(6, qx, qy)
+  r.t.release(px, py)
+  if r.inputs().length() != at_loss { panic("D: sent stray input or Shift up after loss/regain: \{r.inputs().length() - at_loss}") }
+  if !(r.key_names_since(from) == [("down", "Shift")]) { panic("D: unexpected key events") }
+  screen_done(r.t)
+
+  // Scenario E (tap_open cleared on loss from driving): remote tap -> lose control -> watch-only tap does not double-tap zoom
+  let r = pad_rig()
+  let (tx, ty) = r.at(0.5, 0.5)
+  r.tap_at(0.5, 0.5)
+  if !r.ui().gesture.tap_open { panic("E: expected tap_open after remote tap") }
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  if r.ui().gesture.tap_open { panic("E: tap_open stayed true after losing control") }
+  r.t.press_at(tx, ty)
+  r.t.release(tx, ty)
+  r.t.run_for(500.0)
+  if r.ui().zoom.zoomed_at(r.t.time()) { panic("E: remote tap paired with watch-only tap to zoom") }
+  screen_done(r.t)
+}
+
+///|
 test "a second finger's tap while the first slides clicks once; the first let go after sliding on clicks nothing more" {
   let r = pad_rig()
   let (ax, ay) = r.at(0.3, 0.6)
@@ -671,4 +874,71 @@ test "控制中心's rows, upright in a sheet and on its side in a panel: their 
       screen_done(r.t)
     }
   }
+}
+
+///|
+/// Whether `text` appears as an exact visible words item (not merely a substring of a note).
+fn gesture_has_exact_words(r : ScreenRig, text : String) -> Bool {
+  for w in r.t.words() {
+    if w.5 > 0.0 && w.0 == text {
+      return true
+    }
+  }
+  false
+}
+
+///|
+test "手势说明 for simulator and Android direct touch, upright and sideways, in all five languages: driving and watch-only omit zoom/map and mouse wording" {
+  for sid in ["simulator:ios-1", "android:emu-5554"] {
+    for pose in [(390.0, 844.0), (844.0, 390.0)] {
+      for lang in ["zh", "en", "zh-TW", "ja", "ko"] {
+        let (w, h) = pose
+        for control in [true, false] {
+          let mode = if control { "driving" } else { "watch-only" }
+          let at = "\{sid} \{w}×\{h} \{lang} \{mode}"
+          let r = screen_rig(w=w, h=h, screen=sid)
+          sf::set_language(Some(lang))
+          r.state("live", control=control, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("simulator"))]))
+          r.config()
+          r.frame(1000.0)
+          open_gestures(r)
+          if control {
+            for k in ["touchTap", "touchHold", "touchDrag", "pinch", "doubleTap", "keyboard", "mods"] {
+              if r.t.find(tr("web-pages.screen.gestures." + k + ".title")) is Option::None { panic("missing " + k + " at " + at) }
+              if r.t.find(tr("web-pages.screen.gestures." + k + ".note")) is Option::None { panic("missing " + k + " note at " + at) }
+            }
+            for grp in ["direct", "zoomOnly", "keys"] {
+              if !gesture_has_exact_words(r, tr("web-pages.screen.gestures." + grp)) { panic("missing " + grp + " group at " + at) }
+            }
+            if r.t.find(tr("web-pages.screen.gestures.zoom")) is Some(_) { panic("unexpected zoom group at " + at) }
+            if r.labelled(tr("web-pages.screen.holdMenu")) is Some(_) { panic("holdMenu shown for simulator at " + at) }
+            for k in ["minimap", "directTap", "directDrag", "directHold", "leftLock", "holdMenu"] {
+              if r.t.find(tr("web-pages.screen.gestures." + k + ".note")) is Some(_) { panic("unexpected " + k + " note at " + at) }
+            }
+            if r.t.find(tr("web-pages.screen.gestures.minimap.title")) is Some(_) { panic("unexpected minimap title at " + at) }
+          } else {
+            if !gesture_has_exact_words(r, tr("web-pages.screen.gestures.zoomOnly")) { panic("missing zoomOnly group at " + at) }
+            for k in ["pinch", "doubleTap"] {
+              if r.t.find(tr("web-pages.screen.gestures." + k + ".title")) is Option::None { panic("missing " + k + " at " + at) }
+              if r.t.find(tr("web-pages.screen.gestures." + k + ".note")) is Option::None { panic("missing " + k + " note at " + at) }
+            }
+            for grp in ["zoom", "direct", "keys", "pad", "drag"] {
+              if r.t.find(tr("web-pages.screen.gestures." + grp)) is Some(_) { panic("unexpected " + grp + " group at " + at) }
+            }
+            if r.t.find(tr("web-pages.screen.gestures.minimap.title")) is Some(_) || r.t.find(tr("web-pages.screen.gestures.minimap.note")) is Some(_) { panic("unexpected minimap at " + at) }
+            if r.labelled(tr("web-pages.screen.holdMenu")) is Some(_) || r.t.find(tr("web-pages.screen.gestures.holdMenu.note")) is Some(_) { panic("unexpected holdMenu at " + at) }
+          }
+          { let f = r.t.squeeze_faults(); if f != [] { panic(at + " squeeze: " + f.join("; ")) } }
+          { let f = r.t.words_over_now(); if f != [] { panic(at + " words over: " + f.join("; ")) } }
+          { let f = r.t.fixed_outgrown(); if f != [] { panic(at + " outgrown: " + f.join("; ")) } }
+          { let f = r.t.corner_faults(); if f != [] { panic(at + " corners: " + f.join("; ")) } }
+          { let f = r.t.audit(); if f != [] { panic(at + " audit: " + f.length().to_string()) } }
+          shut(r)
+          { if r.t.find(tr("web-pages.screen.quick")) is Some(_) { shut(r) } }
+          screen_done(r.t)
+        }
+      }
+    }
+  }
+  sf::set_language(Option::None)
 }

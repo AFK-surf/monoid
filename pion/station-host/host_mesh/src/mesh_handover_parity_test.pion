@@ -31,7 +31,8 @@ fn mh_plane_in(dir : String) -> Plane {
   Plane::{ ..p, client: station_cloud::PresenceClient::new(disk, p.client.key) }
 }
 
-test "parity(mesh-handover): handover reads existing device_builds_since epoch while another writer holds BEGIN IMMEDIATE" {
+test "parity(mesh-handover): handover reads existing device_builds_since epoch while another writer holds BEGIN IMMEDIATE" (w : World) {
+  station_sys::set_world(w)
   let dir = mh_mk_dir("read-existing")
   let db_path = dir + "/stillfail.db"
   let old = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -52,7 +53,8 @@ test "parity(mesh-handover): handover reads existing device_builds_since epoch w
   mh_rm_dir(dir)
 }
 
-test "parity(mesh-handover): locked first device-build write backs off before binding and binds once after lock clears" {
+test "parity(mesh-handover): locked first device-build write backs off before binding and binds once after lock clears" (w : World) {
+  station_sys::set_world(w)
   let dir = mh_mk_dir("locked-retry")
   let db_path = dir + "/stillfail.db"
   let old = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -91,7 +93,8 @@ test "parity(mesh-handover): locked first device-build write backs off before bi
   mh_rm_dir(dir)
 }
 
-test "parity(mesh-handover): stopping the station during mesh backoff does not bind after lock release" {
+test "parity(mesh-handover): stopping the station during mesh backoff does not bind after lock release" (w : World) {
+  station_sys::set_world(w)
   let dir = mh_mk_dir("stop-backoff")
   let db_path = dir + "/stillfail.db"
   let old = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -116,7 +119,8 @@ test "parity(mesh-handover): stopping the station during mesh backoff does not b
   mh_rm_dir(dir)
 }
 
-test "parity(mesh-handover): existing DB open failure keeps loaded=false and backs off instead of binding" {
+test "parity(mesh-handover): existing DB open failure keeps loaded=false and backs off instead of binding" (w : World) {
+  station_sys::set_world(w)
   let dir = mh_mk_dir("open-error")
   let db_path = dir + "/stillfail.db"
   // Make `stillfail.db` exist as a directory so `exists(path)` is true while `sql_db::Db::create` fails.
@@ -140,7 +144,8 @@ test "parity(mesh-handover): existing DB open failure keeps loaded=false and bac
   mh_rm_dir(dir)
 }
 
-test "parity(mesh-handover): fixed-port first bind failure backs off until predecessor exits, and stopped station skips front retry" {
+test "parity(mesh-handover): fixed-port first bind failure backs off until predecessor exits, and stopped station skips front retry" (w : World) {
+  station_sys::set_world(w)
   let dir = mh_mk_dir("fixed-port")
   let front = FrontLink::new(dir + "/front.sock", 1)
   front.control = 1L

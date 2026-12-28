@@ -1,0 +1,331 @@
+// Regression tests for `comma/session` cleanup across delete-retry, unknown pending sign-out,
+// and partial-save failure paths in `comma_accounts.pion`.
+
+test "Comma session cleanup: retry after comma/account deleted removes matching leftover comma/session" {
+  let r = CommaRig::new()
+  r.start()
+  comma_test_must(r.disk.get(COMMA_ACCOUNT_KEY).is_some() && r.disk.get(COMMA_SESSION_KEY).is_some(), "initial account and session persisted")
+  r.faults.push(("storage.delete", COMMA_SESSION_KEY))
+  send(r.h, r.sess, "{\"id\":71,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  r.storage()
+  comma_test_must(emitted("\"code\":\"storage_error\"") == 1, "signOut surfaces storage_error when comma/session delete fails")
+  comma_test_must(r.disk.get(COMMA_ACCOUNT_KEY).is_none(), "comma/account already deleted before comma/session failed")
+  comma_test_must(r.disk.get(COMMA_SESSION_KEY).is_some(), "comma/session remains after failed delete")
+  comma_test_must(r.disk.get(COMMA_PENDING_SIGNOUT_KEY).is_some(), "pending sign-out marker retained while comma/session remains")
+
+  let snapshot : Map[String, Bytes] = Map::new()
+  for k in r.disk.keys() {
+    match r.disk.get(k) { Some(v) => snapshot.set(k, v); None => () }
+  }
+  stop_runtime_session(r.sess)
+
+  // If comma/session delete still fails on retry, the pending-signout marker MUST stay intact.
+  let r_still_failing = CommaRig::new(setup=fn(rig : CommaRig) -> Unit {
+    for k in snapshot.keys() {
+      match snapshot.get(k) { Some(v) => rig.disk.set(k, v); None => () }
+    }
+    rig.faults.push(("storage.delete", COMMA_SESSION_KEY))
+  })
+  comma_test_must(r_still_failing.disk.get(COMMA_PENDING_SIGNOUT_KEY).is_some(), "pending sign-out marker kept while comma/session delete keeps failing")
+  comma_test_must(r_still_failing.disk.get(COMMA_SESSION_KEY).is_some(), "leftover comma/session still present after second failed delete")
+  stop_runtime_session(r_still_failing.sess)
+
+  let r2 = CommaRig::new(setup=fn(rig : CommaRig) -> Unit {
+    for k in snapshot.keys() {
+      match snapshot.get(k) { Some(v) => rig.disk.set(k, v); None => () }
+    }
+  })
+  comma_test_must(r2.disk.get(COMMA_PENDING_SIGNOUT_KEY).is_none(), "pending sign-out marker cleared on retry")
+  comma_test_must(r2.disk.get(COMMA_SESSION_KEY).is_none(), "leftover comma/session removed on delete-retry")
+  stop_runtime_session(r2.sess)
+}
+
+test "Comma session cleanup: delete-retry drops orphaned comma/session without comma/account and preserves paired newer login" {
+  // Without comma/account, any leftover comma/session is orphaned and deleted directly.
+  let r1 = CommaRig::new(setup=fn(rig : CommaRig) -> Unit {
+    rig.disk.set(COMMA_PENDING_SIGNOUT_KEY, "{\"kind\":\"sub\",\"sub\":\"usr_1\",\"session\":\"old-sid\",\"dbDeleted\":true}".to_bytes())
+    rig.disk.set(COMMA_SESSION_KEY, "{\"sub\":\"usr_1\",\"session\":\"orphaned-sid\"}".to_bytes())
+  })
+  comma_test_must(r1.disk.get(COMMA_PENDING_SIGNOUT_KEY).is_none(), "stale marker cleared")
+  comma_test_must(r1.disk.get(COMMA_SESSION_KEY).is_none(), "orphaned comma/session without comma/account removed directly")
+  stop_runtime_session(r1.sess)
+
+  // With a re-logged-in comma/account + comma/session pair, the newer session stays untouched.
+  let r2 = CommaRig::new(kept=true, setup=fn(rig : CommaRig) -> Unit {
+    rig.disk.set(COMMA_PENDING_SIGNOUT_KEY, "{\"kind\":\"sub\",\"sub\":\"usr_1\",\"session\":\"old-sid\",\"dbDeleted\":true}".to_bytes())
+    rig.disk.set(COMMA_SESSION_KEY, "{\"sub\":\"usr_1\",\"session\":\"new-sid\"}".to_bytes())
+  })
+  comma_test_must(r2.disk.get(COMMA_PENDING_SIGNOUT_KEY).is_none(), "stale marker cleared beside re-logged-in account")
+  comma_test_must(r2.sess.core.db_account_sub == Some("usr_1"), "re-logged-in account stays mounted")
+  let kept_sess2 = bytes_to_str(comma_test_some(r2.disk.get(COMMA_SESSION_KEY), "re-logged-in comma/session preserved"))
+  comma_test_must(kept_sess2.contains("\"new-sid\""), "re-logged-in comma/session untouched")
+  stop_runtime_session(r2.sess)
+}
+
+test "Comma session cleanup: unknown pending sign-out without comma/account removes orphaned comma/session" {
+  let r = CommaRig::new(setup=fn(rig : CommaRig) -> Unit {
+    rig.disk.set(COMMA_PENDING_SIGNOUT_KEY, "{\"kind\":\"unknown\"}".to_bytes())
+    rig.disk.set(COMMA_SESSION_KEY, "{\"sub\":\"usr_1\",\"session\":\"stale-sid\"}".to_bytes())
+  })
+  comma_test_must(r.disk.get(COMMA_PENDING_SIGNOUT_KEY).is_none(), "unknown pending marker cleared")
+  comma_test_must(r.disk.get(COMMA_SESSION_KEY).is_none(), "orphaned comma/session removed under unknown pending sign-out")
+  stop_runtime_session(r.sess)
+}
+
+test "Comma session cleanup: failed comma/account write on fresh adopt rolls back comma/session" {
+  let r = CommaRig::new(setup=fn(rig : CommaRig) -> Unit {
+    rig.faults.push(("storage.set", COMMA_ACCOUNT_KEY))
+  })
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  comma_test_must(r.disk.get(COMMA_ACCOUNT_KEY).is_none(), "comma/account write failed as injected")
+  comma_test_must(r.disk.get(COMMA_SESSION_KEY).is_none(), "comma/session rolled back when comma/account write failed")
+  stop_runtime_session(r.sess)
+
+  // Double fault: both comma/account write and comma/session rollback fail during outage;
+  // a later 401 forget after storage recovers still sweeps the orphaned comma/session.
+  let r2 = CommaRig::new(setup=fn(rig : CommaRig) -> Unit {
+    rig.faults.push(("storage.set", COMMA_ACCOUNT_KEY))
+    rig.faults.push(("storage.delete", COMMA_SESSION_KEY))
+  })
+  let _ = r2.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  comma_test_must(r2.disk.get(COMMA_ACCOUNT_KEY).is_none() && r2.disk.get(COMMA_SESSION_KEY).is_some(), "double fault leaves orphaned comma/session")
+  r2.faults.clear()
+  set_current_session(Some(r2.sess))
+  refresh_comma_runtime()
+  let _ = r2.answer("/v1/comma/stations/me", "{\"error\":\"unauthorized\"}", status=401)
+  comma_test_must(r2.disk.get(COMMA_SESSION_KEY).is_none(), "401 forget sweeps orphaned comma/session when no kept account exists")
+  stop_runtime_session(r2.sess)
+}
+
+test "Comma session cleanup: failed comma/account write on same-account refresh preserves kept comma/session" {
+  let r = CommaRig::new(kept=true, setup=fn(rig : CommaRig) -> Unit {
+    rig.disk.set(COMMA_SESSION_KEY, "{\"sub\":\"usr_1\",\"session\":\"kept-sid\"}".to_bytes())
+  })
+  comma_test_must(r.sess.core.db_account_sub == Some("usr_1"), "kept account mounted")
+  r.faults.push(("storage.set", COMMA_ACCOUNT_KEY))
+  let updated_me = "{\"user\":{\"id\":\"usr_1\",\"email\":\"ada@example.com\",\"name\":\"Ada Updated\"},\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Team\",\"role\":\"owner\"}],\"relay_urls\":[\"https://relay.comma.test\"]}"
+  let _ = r.answer("/v1/comma/stations/me", updated_me)
+  comma_test_must(r.disk.get(COMMA_ACCOUNT_KEY).is_some(), "existing kept comma/account stays on disk")
+  let kept_sess = bytes_to_str(comma_test_some(r.disk.get(COMMA_SESSION_KEY), "kept comma/session must stay on same-account refresh failure"))
+  comma_test_must(kept_sess.contains("\"kept-sid\""), "existing kept comma/session preserved")
+  stop_runtime_session(r.sess)
+}
+
+fn csc_storage_with_partial_set(r : CommaRig, partial_set_key : String) -> Unit {
+  let _ = r.h.rt.run_ready()
+  let mut pending = true
+  while pending {
+    pending = false
+    for c in r.h.held {
+      if c.taken || !c.op.starts_with("storage.") { continue }
+      let key = opt_str_param(c.args, "key").unwrap_or("")
+      c.taken = true
+      pending = true
+      if c.op == "storage.set" && key == partial_set_key {
+        // Simulates storage.rs:119-121 rename succeeding before parent dir fsync fails.
+        match c.bytes { Some(b) => r.disk.set(key, b); None => panic("storage.set bytes") }
+        r.h.sh.refuse(c.id, "dir fsync failed after rename: " + key)
+        continue
+      }
+      if r.faults.contains((c.op, key)) {
+        r.h.sh.refuse(c.id, "test storage failure: " + key)
+        continue
+      }
+      if c.op == "storage.get" {
+        match r.disk.get(key) {
+          Some(b) => r.h.sh.answer(c.id, base_codec::json_obj([]), bytes=Some(b))
+          None => r.h.sh.answer(c.id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+        }
+      } else {
+        if c.op == "storage.set" {
+          match c.bytes { Some(b) => r.disk.set(key, b); None => panic("storage.set bytes") }
+        } else if c.op == "storage.delete" { r.disk.remove(key) }
+        r.h.sh.answer(c.id, base_codec::json_obj([]))
+      }
+    }
+    let _ = r.h.rt.run_ready()
+  }
+}
+
+test "Comma session cleanup: partial comma/account write rollback deletes account first and keeps pair consistent on delete failure" {
+  // Sub-case A: comma/account renamed onto disk then fsync fails; delete comma/account succeeds -> BOTH deleted (no orphan comma/account).
+  let ra = CommaRig::new()
+  let req_a = ra.fetch("/v1/comma/stations/me")
+  ra.h.reply(req_a, 200, TEST_COMMA_ME)
+  csc_storage_with_partial_set(ra, COMMA_ACCOUNT_KEY)
+  comma_test_must(ra.disk.get(COMMA_ACCOUNT_KEY).is_none() && ra.disk.get(COMMA_SESSION_KEY).is_none(), "sub-case A: partial write rollback deletes comma/account first then comma/session")
+  stop_runtime_session(ra.sess)
+
+  // Sub-case B: comma/account renamed onto disk then fsync fails; delete comma/account ALSO fails -> BOTH kept paired (never strip comma/session under persisted comma/account).
+  let rb = CommaRig::new(setup=fn(rig : CommaRig) -> Unit {
+    rig.faults.push(("storage.delete", COMMA_ACCOUNT_KEY))
+  })
+  let req_b = rb.fetch("/v1/comma/stations/me")
+  rb.h.reply(req_b, 200, TEST_COMMA_ME)
+  csc_storage_with_partial_set(rb, COMMA_ACCOUNT_KEY)
+  comma_test_must(rb.disk.get(COMMA_ACCOUNT_KEY).is_some() && rb.disk.get(COMMA_SESSION_KEY).is_some(), "sub-case B: failed comma/account delete keeps comma/session paired")
+  stop_runtime_session(rb.sess)
+}
+
+test "Comma session cleanup: corrupt comma/session without comma/account never wedges sign-out drain or re-login" {
+  let r = CommaRig::new(setup=fn(rig : CommaRig) -> Unit {
+    rig.disk.set(COMMA_PENDING_SIGNOUT_KEY, "{\"kind\":\"sub\",\"sub\":\"usr_1\",\"session\":\"old-sid\",\"dbDeleted\":true}".to_bytes())
+    rig.disk.set(COMMA_SESSION_KEY, "{not valid json".to_bytes())
+  })
+  comma_test_must(r.disk.get(COMMA_PENDING_SIGNOUT_KEY).is_none(), "pending sign-out marker drained despite corrupt comma/session")
+  comma_test_must(r.disk.get(COMMA_SESSION_KEY).is_none(), "corrupt orphaned comma/session deleted directly")
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer("/v1/comma/workspaces/ws1/stations", TEST_COMMA_STATIONS)
+  comma_test_must(r.sess.core.db_account_sub == Some("usr_1"), "re-login succeeds after clearing corrupt comma/session")
+  send(r.h, r.sess, "{\"id\":77,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  r.storage()
+  comma_test_must(emitted("\"id\":77,\"ok\":null") == 1 && r.sess.core.db_account_sub.is_none(), "subsequent sign-out succeeds cleanly")
+  stop_runtime_session(r.sess)
+}
+
+test "Comma session cleanup: failed comma/account write on pre-session same-account refresh preserves kept comma/account" {
+  // Pre-#8890 kept account: comma/account exists on disk with no comma/session (session == "").
+  let r = CommaRig::new(kept=true)
+  comma_test_must(r.sess.core.db_account_sub == Some("usr_1"), "pre-session kept account mounted")
+  comma_test_must(r.disk.get(COMMA_ACCOUNT_KEY).is_some() && r.disk.get(COMMA_SESSION_KEY).is_none(), "initial state has comma/account without comma/session")
+  r.faults.push(("storage.set", COMMA_ACCOUNT_KEY))
+  let updated_me = "{\"user\":{\"id\":\"usr_1\",\"email\":\"ada+new@example.com\",\"name\":\"Ada Updated\"},\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Team\",\"role\":\"owner\"}],\"relay_urls\":[\"https://relay.comma.test\"]}"
+  let _ = r.answer("/v1/comma/stations/me", updated_me)
+  let kept_acct = bytes_to_str(comma_test_some(r.disk.get(COMMA_ACCOUNT_KEY), "previously persisted comma/account must not be deleted on failed same-account update"))
+  comma_test_must(kept_acct.contains("\"usr_1\""), "kept comma/account still holds usr_1")
+  comma_test_must(r.disk.get(COMMA_SESSION_KEY).is_none(), "no spurious comma/session created")
+
+  let snap : Map[String, Bytes] = Map::new()
+  for k in r.disk.keys() {
+    match r.disk.get(k) { Some(v) => snap.set(k, v); None => () }
+  }
+  stop_runtime_session(r.sess)
+
+  // Next offline start still mounts usr_1 instead of appearing signed out or orphaning its DB.
+  let r_off = CommaRig::new(setup=fn(rig : CommaRig) -> Unit {
+    for k in snap.keys() {
+      match snap.get(k) { Some(v) => rig.disk.set(k, v); None => () }
+    }
+    rig.lease[0] = None
+  })
+  comma_test_must(r_off.sess.core.db_account_sub == Some("usr_1"), "offline restart keeps pre-session account mounted")
+  send(r_off.h, r_off.sess, "{\"id\":79,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  r_off.storage()
+  comma_test_must(emitted("\"id\":79,\"ok\":null") == 1 && r_off.sess.core.db_account_sub.is_none(), "subsequent sign-out succeeds cleanly")
+  comma_test_must(r_off.disk.get(COMMA_ACCOUNT_KEY).is_none() && r_off.disk.get(COMMA_SESSION_KEY).is_none(), "sign-out cleans up kept account")
+  stop_runtime_session(r_off.sess)
+}
+
+fn csc_drain_until_held_storage(r : CommaRig, target_op : String, target_key : String) -> HeldCall {
+  let _ = r.h.rt.run_ready()
+  let mut progress = true
+  while progress {
+    progress = false
+    for c in r.h.held {
+      if c.taken || !c.op.starts_with("storage.") { continue }
+      let key = opt_str_param(c.args, "key").unwrap_or("")
+      if c.op == target_op && key == target_key {
+        return c
+      }
+      c.taken = true
+      progress = true
+      if r.faults.contains((c.op, key)) {
+        r.h.sh.refuse(c.id, "test storage failure: " + key)
+        continue
+      }
+      if c.op == "storage.get" {
+        match r.disk.get(key) {
+          Some(b) => r.h.sh.answer(c.id, base_codec::json_obj([]), bytes=Some(b))
+          None => r.h.sh.answer(c.id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+        }
+      } else {
+        if c.op == "storage.set" {
+          match c.bytes { Some(b) => r.disk.set(key, b); None => panic("storage.set bytes") }
+        } else if c.op == "storage.delete" { r.disk.remove(key) }
+        r.h.sh.answer(c.id, base_codec::json_obj([]))
+      }
+    }
+    let _ = r.h.rt.run_ready()
+  }
+  panic("expected pending " + target_op + " for " + target_key)
+}
+
+fn csc_has_pending_storage(r : CommaRig, target_op : String, target_key : String) -> Bool {
+  for c in r.h.held {
+    if !c.taken && c.op == target_op && opt_str_param(c.args, "key").unwrap_or("") == target_key {
+      return true
+    }
+  }
+  false
+}
+
+test "Comma session cleanup: same-account update interrupted during comma/session write preserves kept session until purge and blocks offline resurrection" {
+  let r = CommaRig::new(kept=true, setup=fn(rig : CommaRig) -> Unit {
+    rig.disk.set(COMMA_SESSION_KEY, "{\"sub\":\"usr_1\",\"session\":\"kept-sid\"}".to_bytes())
+  })
+  comma_test_must(r.sess.core.db_account_sub == Some("usr_1"), "kept account mounted")
+  // Same-account profile update arrives; advance past comma_load_k reads and hold storage.set for comma/session.
+  let updated_me = "{\"user\":{\"id\":\"usr_1\",\"email\":\"ada@example.com\",\"name\":\"Ada V2\"},\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Team\",\"role\":\"owner\"}],\"relay_urls\":[\"https://relay.comma.test\"]}"
+  let req = r.fetch("/v1/comma/stations/me")
+  r.h.reply(req, 200, updated_me)
+  let sess_write = csc_drain_until_held_storage(r, "storage.set", COMMA_SESSION_KEY)
+  comma_test_must(!sess_write.taken && sess_write.op == "storage.set" && opt_str_param(sess_write.args, "key") == Some(COMMA_SESSION_KEY), "storage.set for comma/session is held pending")
+
+  // Interrupt while storage.set(comma/session) is in flight: refresh_comma_runtime flips identify_again,
+  // and auth.signOut queues local purge.
+  set_current_session(Some(r.sess))
+  refresh_comma_runtime()
+  send(r.h, r.sess, "{\"id\":78,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  let _ = r.h.rt.run_ready()
+
+  // Complete only the held storage.set(comma/session) call; comma_save_and_mount_k hits `if comma.identify_again { rollback_session(); return }`.
+  sess_write.taken = true
+  match sess_write.bytes { Some(b) => r.disk.set(COMMA_SESSION_KEY, b); None => panic("storage.set bytes") }
+  r.h.sh.answer(sess_write.id, base_codec::json_obj([]))
+  let _ = r.h.rt.run_ready()
+
+  // rollback_session must preserve kept comma/session (no rollback delete, no comma/account write) and hand off to comma_purge_k.
+  comma_test_must(!csc_has_pending_storage(r, "storage.delete", COMMA_SESSION_KEY), "rollback_session must NOT delete kept comma/session on interrupted same-account update")
+  comma_test_must(!csc_has_pending_storage(r, "storage.set", COMMA_ACCOUNT_KEY), "interrupted update must stop before writing comma/account")
+  comma_test_must(csc_has_pending_storage(r, "storage.set", COMMA_PENDING_SIGNOUT_KEY), "sign-out purge started via comma/pending-signout write")
+  let kept_before_purge = bytes_to_str(comma_test_some(r.disk.get(COMMA_SESSION_KEY), "kept comma/session still on disk until comma_drop_kept_k"))
+  comma_test_must(kept_before_purge.contains("\"kept-sid\""), "existing comma/session preserved before purge")
+
+  // Now let comma_purge_k -> comma_delete_db_k -> comma_drop_kept_k finish cleanly.
+  r.storage()
+  comma_test_must(emitted("\"id\":78,\"ok\":null") == 1, "sign-out completes cleanly")
+  comma_test_must(r.sess.core.db_account_sub.is_none(), "account unmounted after sign-out")
+  comma_test_must(r.disk.get(COMMA_ACCOUNT_KEY).is_none() && r.disk.get(COMMA_SESSION_KEY).is_none() && r.disk.get(COMMA_PENDING_SIGNOUT_KEY).is_none(), "comma_drop_kept_k removed both account and session plus marker")
+  let snap : Map[String, Bytes] = Map::new()
+  for k in r.disk.keys() {
+    match r.disk.get(k) { Some(v) => snap.set(k, v); None => () }
+  }
+  stop_runtime_session(r.sess)
+
+  // Offline restart from the resulting disk state must NOT resurrect usr_1.
+  let r_off = CommaRig::new(setup=fn(rig : CommaRig) -> Unit {
+    for k in snap.keys() {
+      match snap.get(k) { Some(v) => rig.disk.set(k, v); None => () }
+    }
+    rig.lease[0] = None
+  })
+  comma_test_must(r_off.sess.core.db_account_sub.is_none(), "offline restart does not resurrect signed-out account")
+  stop_runtime_session(r_off.sess)
+
+  // Contrast: a fresh adopt interrupted during storage.set(comma/session) DOES roll back comma/session.
+  let rf = CommaRig::new()
+  let req_f = rf.fetch("/v1/comma/stations/me")
+  rf.h.reply(req_f, 200, TEST_COMMA_ME)
+  let fresh_write = csc_drain_until_held_storage(rf, "storage.set", COMMA_SESSION_KEY)
+  set_current_session(Some(rf.sess))
+  refresh_comma_runtime()
+  let _ = rf.h.rt.run_ready()
+  fresh_write.taken = true
+  match fresh_write.bytes { Some(b) => rf.disk.set(COMMA_SESSION_KEY, b); None => panic("storage.set bytes") }
+  rf.h.sh.answer(fresh_write.id, base_codec::json_obj([]))
+  let _ = rf.h.rt.run_ready()
+  comma_test_must(csc_has_pending_storage(rf, "storage.delete", COMMA_SESSION_KEY), "fresh adopt interrupted during comma/session write must queue rollback delete")
+  rf.storage()
+  comma_test_must(rf.disk.get(COMMA_ACCOUNT_KEY).is_none() && rf.disk.get(COMMA_SESSION_KEY).is_none(), "fresh adopt rollback leaves neither comma/account nor comma/session")
+  stop_runtime_session(rf.sess)
+}

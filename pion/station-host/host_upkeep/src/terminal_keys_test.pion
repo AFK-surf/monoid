@@ -1,0 +1,140 @@
+import "host_runtime"
+import "station_drivers"
+import "station_sys"
+
+fn tk_expect(ok : Bool, what : String) -> Unit { if !ok { panic(what) } }
+
+// What a shell exports, as one would answer for the names asked.
+fn tk_shell(vars : Array[(String, String)]) -> (Array[String]) -> Array[(String, String)] {
+  fn(names : Array[String]) -> Array[(String, String)] {
+    let out : Array[(String, String)] = []
+    for kv in vars { if names.contains(kv.0) { out.push(kv) } }
+    out
+  }
+}
+
+fn tk_no_shell(_names : Array[String]) -> Array[(String, String)] { panic("a shell asked for nothing") }
+
+fn tk_env(k : Option[TerminalKey], name : String) -> String {
+  match k { Some(t) => { for kv in t.env { if kv.0 == name { return kv.1 } } }; None => panic("no key read") }
+  ""
+}
+
+fn tk_set(k : Option[TerminalKey], name : String) -> String {
+  match k { Some(t) => { for kv in t.overrides { if kv.0 == name { return kv.1 } } }; None => panic("no key read") }
+  ""
+}
+
+test "Claude Code's key is settings.json's, with its endpoint and model, the station's own variables left out" {
+  let k = claude_terminal_key("{\"model\":\"m-1\",\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"t\",\"ANTHROPIC_BASE_URL\":\"https://gw.example.com\",\"API_TIMEOUT_MS\":600000,\"PATH\":\"/x\",\"CLAUDE_CONFIG_DIR\":\"/y\"}}", "", tk_no_shell)
+  tk_expect(tk_env(k, "ANTHROPIC_AUTH_TOKEN") == "t" && tk_env(k, "ANTHROPIC_BASE_URL") == "https://gw.example.com", "its key and endpoint")
+  tk_expect(tk_env(k, "ANTHROPIC_MODEL") == "m-1" && tk_env(k, "API_TIMEOUT_MS") == "600000", "its model and a number")
+  tk_expect(tk_env(k, "PATH") == "" && tk_env(k, "CLAUDE_CONFIG_DIR") == "", "the station's own said for it")
+}
+
+test "a key command of settings.json is a key, its endpoint the shell's" {
+  let k = claude_terminal_key("{\"apiKeyHelper\":\"cat ~/k\"}", "", tk_shell([("ANTHROPIC_BASE_URL", "https://gw.example.com")]))
+  tk_expect(match k { Some(t) => t.helper == "cat ~/k"; None => false }, "no key command")
+  tk_expect(tk_env(k, "ANTHROPIC_BASE_URL") == "https://gw.example.com", "its endpoint lost")
+}
+
+test "a key the shell exports is read, settings.json's variables over it; one kept by an approval too; else none" {
+  let k = claude_terminal_key("{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://b.example.com\"}}", "", tk_shell([("ANTHROPIC_API_KEY", "k"), ("ANTHROPIC_BASE_URL", "https://a.example.com")]))
+  tk_expect(tk_env(k, "ANTHROPIC_API_KEY") == "k" && tk_env(k, "ANTHROPIC_BASE_URL") == "https://b.example.com", "the shell's")
+  tk_expect(tk_env(claude_terminal_key("", "{\"primaryApiKey\":\"p\"}", tk_shell([])), "ANTHROPIC_API_KEY") == "p", "~/.claude.json's")
+  for settings in ["", "not json", "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://b.example.com\"}}", "{\"env\":{\"CLAUDE_CODE_USE_BEDROCK\":\"0\"}}"] {
+    tk_expect(claude_terminal_key(settings, "{}", tk_shell([])) is None, "a key of none: " + settings)
+    tk_expect(claude_settings_key(settings) is None, "a key in settings: " + settings)
+  }
+}
+
+test "Codex's own key, never beside a sign-in that replaced it" {
+  tk_expect(codex_auth_key("{\"OPENAI_API_KEY\":\"k\"}") == "k", "a key alone")
+  tk_expect(codex_auth_key("{\"OPENAI_API_KEY\":\"k\",\"auth_mode\":\"apikey\",\"tokens\":{\"access_token\":\"a\"}}") == "k", "a key chosen")
+  tk_expect(codex_auth_key("{\"OPENAI_API_KEY\":\"k\",\"tokens\":{\"access_token\":\"a\"}}") == "", "a sign-in's")
+  for text in ["", "{}", "{\"OPENAI_API_KEY\":null}"] { tk_expect(codex_auth_key(text) == "", "a key of none: " + text) }
+  let k = codex_terminal_key("{\"OPENAI_API_KEY\":\"k\"}", "model = \"m\"\nopenai_base_url = \"https://o.example.com\"\nnotify = [\"x\"]\n", tk_no_shell)
+  tk_expect(tk_set(k, "model") == "\"m\"" && tk_set(k, "openai_base_url") == "\"https://o.example.com\"" && tk_set(k, "notify") == "", "its settings")
+  tk_expect(codex_terminal_key("{\"tokens\":{\"access_token\":\"a\"}}", "model = \"m\"\n", tk_no_shell) is None, "a sign-in taken for a key")
+}
+
+test "Codex's own provider goes with it whole, its secrets in variables and never in its settings" {
+  let config = "model_provider = \"gw\"\nmodel = \"m\"\n[model_providers.gw]\nname = \"GW\"\nbase_url = \"https://gw.example.com/v1\"\nwire_api = \"responses\"\nenv_key = \"GW_KEY\"\nhttp_headers = { \"X-Team\" = \"secret-team\" }\nenv_http_headers = { \"X-Id\" = \"GW_ID\" }\n[mcp_servers.x]\ncommand = \"y\"\n"
+  let k = codex_terminal_key("", config, tk_shell([("GW_KEY", "secret-key"), ("GW_ID", "secret-id"), ("OTHER", "o")]))
+  tk_expect(tk_env(k, "GW_KEY") == "secret-key" && tk_env(k, "GW_ID") == "secret-id" && tk_env(k, "OTHER") == "", "its variables")
+  tk_expect(tk_set(k, "model_provider") == "\"gw\"" && tk_set(k, "model_providers.gw.base_url") == "\"https://gw.example.com/v1\"" && tk_set(k, "model_providers.gw.env_key") == "\"GW_KEY\"", "its provider")
+  let headers = tk_set(k, "model_providers.gw.env_http_headers")
+  tk_expect(headers.contains("\"X-Id\"=\"GW_ID\"") && headers.contains("\"X-Team\"=\"STILLFAIL_TERMINAL_HEADER_"), "its headers: " + headers)
+  match k {
+    Some(t) => {
+      let mut team = false
+      for kv in t.env { if kv.1 == "secret-team" { team = true } }
+      tk_expect(team, "a header's value lost")
+      for kv in t.overrides {
+        tk_expect(!kv.1.contains("secret-"), "a secret on the command line: " + kv.0)
+        tk_expect(!kv.0.contains("mcp_servers"), "a terminal's MCP server taken")
+      }
+    }
+    None => ()
+  }
+  tk_expect(codex_terminal_key("", config, tk_shell([])) is None, "a provider whose key is nowhere")
+}
+
+test "Codex's provider by a token of its file, by a profile, by a sign-in, or by none" {
+  let k = codex_terminal_key("", "profile = \"work\"\nmodel = \"a\"\n[profiles.work]\nmodel = \"b\"\nmodel_provider = \"gw.one\"\n[model_providers.\"gw.one\"]\nbase_url = \"https://gw.example.com\"\nexperimental_bearer_token = \"secret\"\n", tk_no_shell)
+  tk_expect(tk_env(k, "STILLFAIL_TERMINAL_KEY") == "secret" && tk_set(k, "model") == "\"b\"", "the profile's")
+  tk_expect(tk_set(k, "model_provider") == "\"terminal\"" && tk_set(k, "model_providers.terminal.env_key") == "\"STILLFAIL_TERMINAL_KEY\"" && tk_set(k, "model_providers.terminal.experimental_bearer_token") == "", "its token")
+  let signed = "model_provider = \"p\"\n[model_providers.p]\nbase_url = \"https://p.example.com\"\nrequires_openai_auth = true\n"
+  tk_expect(codex_terminal_key("", signed, tk_no_shell) is None, "one that needs a sign-in, with none")
+  tk_expect(codex_terminal_key("{\"tokens\":{\"access_token\":\"a\"}}", signed, tk_no_shell) is Some(_), "one that has it")
+  tk_expect(codex_terminal_key("", "model_provider = \"ollama\"\n", tk_no_shell) is Some(_), "a provider Codex knows")
+  tk_expect(codex_terminal_key("", "model_provider = \"lost\"\n", tk_no_shell) is None, "a provider nobody knows")
+  tk_expect(codex_terminal_key("", "model_provider = [", tk_no_shell) is None, "a file that does not parse")
+}
+
+test "no key stands on a command line: a key command's words in a variable, a key in an address not taken" {
+  let p = station_drivers::Profile::{ ..station_drivers::Profile::default("machine-claude", Some(station_drivers::RuntimeKind::Claude), "/h") }
+  let with = with_terminal_key(p, TerminalKey::{ env: [], helper: "echo secret", overrides: [] })
+  tk_expect(!with.key_command.contains("secret") && with.env.contains(("STILLFAIL_TERMINAL_HELPER", "echo secret")), "Claude Code's: " + with.key_command)
+  let of = fn(more : String) -> Option[TerminalKey] { codex_terminal_key("", "model_provider = \"gw\"\n[model_providers.gw]\n" + more, tk_no_shell) }
+  tk_expect(tk_set(of("base_url = \"https://gw.example.com\"\nquery_params = { api-version = \"1\" }\n"), "model_providers.gw.query_params").contains("\"1\""), "a version not said")
+  for more in ["base_url = \"https://gw.example.com\"\nquery_params = { key = \"secret\" }\n", "base_url = \"https://gw.example.com?key=secret\"\n", "base_url = \"https://u:secret@gw.example.com\"\n"] {
+    tk_expect(of(more) is None, "a key in an address taken: " + more)
+  }
+  tk_expect(codex_terminal_key("{\"OPENAI_API_KEY\":\"k\"}", "openai_base_url = \"https://o.example.com?key=secret\"\n", tk_no_shell) is None, "one of Codex's own provider")
+  for named in ["gw", "ollama"] {
+    let left = codex_terminal_key("", "openai_base_url = \"https://o.example.com?key=secret\"\nmodel_provider = \"" + named + "\"\n[model_providers.gw]\nbase_url = \"https://gw.example.com\"\n", tk_no_shell)
+    tk_expect(tk_set(left, "model_provider") == "\"" + named + "\"" && tk_set(left, "openai_base_url") == "", "an address left of another provider: " + named)
+  }
+  let k = of("base_url = \"https://gw.example.com\"\nnew_secret = \"secret\"\nauth = { command = \"echo\", args = [\"it's secret\"], timeout_ms = 5000 }\n")
+  if windows() { tk_expect(k is None, "a key command's words on Windows"); return }
+  tk_expect(tk_env(k, "STILLFAIL_TERMINAL_AUTH") == "'echo' 'it'\\''s secret'", "its words: " + tk_env(k, "STILLFAIL_TERMINAL_AUTH"))
+  tk_expect(tk_set(k, "model_providers.gw.auth").contains("timeout_ms") && tk_set(k, "model_providers.gw.auth").contains("STILLFAIL_TERMINAL_AUTH"), "its command")
+  match k { Some(t) => { for kv in t.overrides { tk_expect(!kv.1.contains("secret"), "a secret on the command line: " + kv.0) } }; None => () }
+}
+
+test "a key goes to a process as it was read, the profile's own variables over it" {
+  let k = TerminalKey::{ env: [("A", "1"), ("B", "x\ny")], helper: "h", overrides: [("model", "\"m\"")] }
+  let back = match terminal_key_of_text(k.to_text()) { Some(t) => t; None => panic("not read back") }
+  tk_expect(back.env == k.env && back.helper == "h" && back.overrides == k.overrides, "changed on its way")
+  tk_expect(terminal_key_of_text("sk-ant-oat") is None && terminal_key_of_text("") is None, "a token read as a key")
+  let p = station_drivers::Profile::{ ..station_drivers::Profile::default("machine-claude", Some(station_drivers::RuntimeKind::Claude), "/h"), env: [("A", "own")] }
+  let with = with_terminal_key(p, back)
+  tk_expect(with.env == [("A", "own"), ("B", "x\ny"), ("STILLFAIL_TERMINAL_HELPER", "h")] && with.key_command == command_of_var("STILLFAIL_TERMINAL_HELPER", windows()) && with.terminal_overrides == k.overrides, "not the profile's")
+}
+
+test "a shell's variables are read past what it prints, a line end in one kept; those asked alone" (w : World) {
+  tk_expect(parse_shell_vars("welcome\n__M__A=1=2\n__M__B=x\u{1}y\nA=no\n__M__=z\n", "__M__") == [("A", "1=2"), ("B", "x\ny")], "parsed")
+  if windows() { return }
+  let _ = station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-shell-vars-" + clock_monotonic_us().to_string()
+  tk_expect(station_sys::mkdir_p(dir), "no directory")
+  // (a shell whose start file says a greeting and exports a key, as a person's does)
+  let shell = dir + "/sh"
+  tk_expect(fs_write(w, shell, "#!/bin/sh\necho hello\nTK_KEY='a\nb'; TK_OTHER=o; export TK_KEY TK_OTHER\nwhile [ $# -gt 1 ]; do shift; done\neval \"$1\"\n") is Ok(_), "not written")
+  let _ = station_sys::chmod(shell, 493)
+  let said = match command(w, host_runtime::CancelToken::new(), shell_argv(shell, true, "__M__", "STILLFAIL_VARS_SCRIPT", VARS_SCRIPT, fn(k : String) -> Option[String] { env_get(w, k) }, more=["STILLFAIL_VARS=TK_KEY TK_NONE"]), SHELL_MS) { Ok(t) => t; Err(e) => panic("not run: " + e) }
+  let _ = station_sys::unlink(shell)
+  let _ = station_sys::rmdir(dir)
+  tk_expect(parse_shell_vars(said, "__M__") == [("TK_KEY", "a\nb")], "read: " + said)
+}

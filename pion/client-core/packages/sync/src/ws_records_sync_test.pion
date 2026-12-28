@@ -1,0 +1,447 @@
+// A workspace's records as this core keeps them (cc_ws_records.pion), as client/core-ts/test/ws-records.test.ts holds
+// the TypeScript core's: read as the link opens and again from where it was read as the station tells `wsRecords`;
+// a write shown at once and what the station kept taking its place; a plan for the 远程 page made here where the
+// station is one from before.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "store"
+import "ws_records"
+
+fn wsr_value(core : ClientCore, id : Int) -> base_codec::Json {
+  b6b_wire_value(ch_wire(core, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"wsRecords\",\"workspace\":\"" + CH_WS + "\"}}"), "value")
+}
+
+fn wsr_ids(v : base_codec::Json) -> String {
+  let out : Array[String] = []
+  match base_codec::json_get(v, "folders") {
+    Some(base_codec::Json::Arr(rows)) => { for r in rows { out.push(j_str(r, "id")) } }
+    _ => ()
+  }
+  out.join(",")
+}
+
+let WSR_ROWS : String = "{\"rev\":2,\"viewer\":\"ana@x\",\"rows\":[" +
+"{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"t1\",\"rank\":\"V\",\"body\":{\"name\":\"Team\"},\"updatedAt\":5,\"updatedBy\":\"st1\"}," +
+"{\"kind\":\"remote_folder\",\"scope\":\"personal\",\"owner\":\"ana@x\",\"id\":\"f1\",\"rank\":\"V\",\"body\":{\"name\":\"Mine\"},\"updatedAt\":6,\"updatedBy\":\"st1\"}]}"
+
+test "wsRecords: read as the link opens, then from where it was read as the station tells; deletions taken" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let stream = SimStation::new(rt)
+  let core = ch_core(rt, station)
+  core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
+  core.start()
+  rt.advance(10)
+  station.answer("GET", "/ws-records", 200, WSR_ROWS)
+  let _ = rt.run_ready()
+  let v = wsr_value(core, 100)
+  ch_must(wsr_ids(v) == "f1,t1", "kept and shown in order: " + base_codec::json_stringify(v))
+  b6b_event(core, "wsRecords", "{\"workspace\":\"" + CH_WS + "\",\"rev\":3}")
+  station.answer("GET", "/ws-records?sinceRev=2", 200, "{\"rev\":3,\"viewer\":\"ana@x\",\"rows\":[{\"kind\":\"remote_folder\",\"scope\":\"personal\",\"owner\":\"ana@x\",\"id\":\"f1\",\"rank\":\"\",\"body\":{},\"updatedAt\":9,\"updatedBy\":\"st1\",\"deletedAt\":9}]}")
+  let _ = rt.run_ready()
+  ch_must(wsr_ids(wsr_value(core, 101)) == "t1", "the deletion taken")
+  core.stop()
+}
+
+test "wsRecords.batch: the station's rows kept; a refused op never sent" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let stream = SimStation::new(rt)
+  let core = ch_core(rt, station)
+  core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
+  core.start()
+  rt.advance(10)
+  station.answer("GET", "/ws-records", 200, WSR_ROWS)
+  let _ = rt.run_ready()
+  ch_start(core, 7, "wsRecords.batch", "{\"workspace\":\"" + CH_WS + "\",\"ops\":[{\"op\":\"upsert\",\"kind\":\"remote_folder\",\"scope\":\"personal\",\"id\":\"f2\",\"body\":{\"name\":\"Two\"}}]}")
+  let _ = rt.run_ready()
+  ch_must(wsr_ids(wsr_value(core, 102)) == "f2,f1,t1", "shown at once (its rank none, first)")
+  station.answer("POST", "/ws-records/batch", 200, "{\"rev\":3,\"rows\":[{\"kind\":\"remote_folder\",\"scope\":\"personal\",\"owner\":\"ana@x\",\"id\":\"f2\",\"rank\":\"\",\"body\":{\"name\":\"Two\"},\"updatedAt\":20,\"updatedBy\":\"st1\"}]}")
+  let _ = rt.run_ready()
+  ch_must(base_codec::json_get(ch_later(core, 7), "ok").is_some(), "answered")
+  ch_must(wsr_ids(wsr_value(core, 103)) == "f2,f1,t1" && core.ws_records_pending.length() == 0, "kept as the station kept it")
+  let refused = ch_call(core, 8, "wsRecords.batch", "{\"workspace\":\"" + CH_WS + "\",\"ops\":[{\"op\":\"upsert\",\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i1\",\"body\":{\"folderId\":\"t1\",\"title\":\"x\",\"until_gone\":true,\"target\":{}}}]}")
+  ch_must(base_codec::json_stringify(b6b_required(refused)).contains("untilGone") || base_codec::json_stringify(b6b_required(refused)).contains("sign-in"), "refused here")
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/ws-records/batch") == 1, "the refused one never sent")
+  core.stop()
+}
+
+test "remote.organizePlan: a station from before (404) leaves the plan to the same rules here" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let stream = SimStation::new(rt)
+  let core = ch_core(rt, station)
+  core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
+  core.start()
+  rt.advance(10)
+  ch_start(core, 9, "remote.organizePlan", "{\"workspace\":\"" + CH_WS + "\",\"folders\":[],\"items\":[{\"key\":\"k\",\"title\":\"t\",\"station\":\"abcdef99\",\"targetKind\":\"screen\"}]}")
+  let _ = rt.run_ready()
+  station.answer("POST", "/ws-records/organize-remote", 404, "{\"error\":\"no route\"}")
+  let _ = rt.run_ready()
+  let plan = base_codec::json_stringify(ch_later(core, 9))
+  ch_must(plan.contains("new-1") && plan.contains("abcdef"), "a plan made here: " + plan)
+  core.stop()
+}
+
+fn wsr_names(v : base_codec::Json) -> String {
+  let out : Array[String] = []
+  match base_codec::json_get(v, "folders") {
+    Some(base_codec::Json::Arr(rows)) => { for r in rows { out.push(j_str(r, "name")) } }
+    _ => ()
+  }
+  out.join(",")
+}
+
+test "wsRecords.batch: two writes of one row on their way, the first answered leaves the second shown" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let stream = SimStation::new(rt)
+  let core = ch_core(rt, station)
+  core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
+  core.start()
+  rt.advance(10)
+  station.answer("GET", "/ws-records", 200, "{\"rev\":0,\"viewer\":\"ana@x\",\"rows\":[]}")
+  let _ = rt.run_ready()
+  let op = fn(name : String) -> String {
+    "{\"workspace\":\"" + CH_WS + "\",\"ops\":[{\"op\":\"upsert\",\"kind\":\"remote_folder\",\"scope\":\"personal\",\"id\":\"f1\",\"body\":{\"name\":\"" + name + "\"}}]}"
+  }
+  ch_start(core, 7, "wsRecords.batch", op("One"))
+  let _ = rt.run_ready()
+  ch_start(core, 8, "wsRecords.batch", op("Two"))
+  let _ = rt.run_ready()
+  ch_must(wsr_names(wsr_value(core, 110)) == "Two", "the later write shown")
+  station.answer("POST", "/ws-records/batch", 200, "{\"rev\":1,\"rows\":[{\"kind\":\"remote_folder\",\"scope\":\"personal\",\"owner\":\"ana@x\",\"id\":\"f1\",\"rank\":\"\",\"body\":{\"name\":\"One\"},\"updatedAt\":5,\"updatedBy\":\"st1\"}]}")
+  let _ = rt.run_ready()
+  ch_must(core.ws_records_pending.length() == 1 && wsr_names(wsr_value(core, 111)) == "Two", "the first's answer leaves the second's row")
+  station.answer("POST", "/ws-records/batch", 200, "{\"rev\":2,\"rows\":[{\"kind\":\"remote_folder\",\"scope\":\"personal\",\"owner\":\"ana@x\",\"id\":\"f1\",\"rank\":\"\",\"body\":{\"name\":\"Two\"},\"updatedAt\":6,\"updatedBy\":\"st1\"}]}")
+  let _ = rt.run_ready()
+  ch_must(core.ws_records_pending.length() == 0 && wsr_names(wsr_value(core, 112)) == "Two", "as the station kept it")
+  core.stop()
+}
+
+fn wsr_page(from : Int, n : Int, rev : Int) -> String {
+  let rows : Array[String] = []
+  for i in from..<(from + n) {
+    rows.push("{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"r" + i.to_string() + "\",\"rank\":\"V\",\"body\":{\"name\":\"n\"},\"updatedAt\":5,\"updatedBy\":\"st1\"}")
+  }
+  "{\"rev\":" + rev.to_string() + ",\"viewer\":\"ana@x\",\"rows\":[" + rows.join(",") + "]}"
+}
+
+fn wsr_count(v : base_codec::Json) -> Int {
+  match base_codec::json_get(v, "folders") { Some(base_codec::Json::Arr(rows)) => rows.length(); _ => 0 }
+}
+
+test "wsRecords: a first read cut at the limit keeps no rev and is read on from the first change, a page at a time, never cut" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let stream = SimStation::new(rt)
+  let core = ch_core(rt, station)
+  core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
+  core.start()
+  rt.advance(10)
+  let most = ws_records::WS_RECORDS_READ_MOST
+  // (the live rows in their order, the workspace's rev: cut at the limit)
+  station.answer("GET", "/ws-records", 200, wsr_page(0, most, most + 2))
+  let _ = rt.run_ready()
+  ch_must(station.count("GET", "/ws-records?sinceRev=" + (most + 2).to_string()) == 0, "never read on from the workspace's rev")
+  // (every row in rev's order from the first: a page cut at its last row's rev, then the rest)
+  station.answer("GET", "/ws-records?sinceRev=0", 200, wsr_page(0, most, most))
+  let _ = rt.run_ready()
+  station.answer("GET", "/ws-records?sinceRev=" + most.to_string(), 200, wsr_page(most, 2, most + 2))
+  let _ = rt.run_ready()
+  ch_must(wsr_count(wsr_value(core, 120)) == most + 2, "every row kept: " + wsr_count(wsr_value(core, 121)).to_string())
+  // (read on from where it reached at last)
+  b6b_event(core, "wsRecords", "{\"workspace\":\"" + CH_WS + "\",\"rev\":" + (most + 3).to_string() + "}")
+  let _ = rt.run_ready()
+  ch_must(station.count("GET", "/ws-records?sinceRev=" + (most + 2).to_string()) == 1, "its rev kept at last")
+  core.stop()
+}
+
+test "wsRecords: a first read under the limit keeps the workspace's rev and reads no more" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let stream = SimStation::new(rt)
+  let core = ch_core(rt, station)
+  core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
+  core.start()
+  rt.advance(10)
+  station.answer("GET", "/ws-records", 200, wsr_page(0, 3, 9))
+  let _ = rt.run_ready()
+  ch_must(station.count("GET", "/ws-records?sinceRev=0") == 0 && wsr_count(wsr_value(core, 130)) == 3, "read once")
+  b6b_event(core, "wsRecords", "{\"workspace\":\"" + CH_WS + "\",\"rev\":10}")
+  let _ = rt.run_ready()
+  ch_must(station.count("GET", "/ws-records?sinceRev=9") == 1, "read on from the rev it said")
+  core.stop()
+}
+
+// ── store's ws_records.pion's statements, as SimAccountDb answers them ──
+
+fn wsr_sim_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { base_codec::JsonParseResult::Ok(v) => v; _ => base_codec::json_null() }
+}
+
+fn wsr_sim_text(j : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(j, k) { Some(base_codec::Json::Str(s)) => s; _ => "" }
+}
+
+fn wsr_sim_row_key(ws : String, kind : String, realm : String, owner : String, id : String) -> String {
+  "r\u{1}" + ws + "\u{1}" + kind + "\u{1f}" + realm + "\u{1f}" + owner + "\u{1f}" + id
+}
+
+/// The rows of `ws` kept (each as it was put), for tests.
+fn SimAccountDb::ws_rows(self : SimAccountDb, ws : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let prefix = "r\u{1}" + ws + "\u{1}"
+  for k in self.ws_recs.keys() {
+    if k.starts_with(prefix) { out.push(wsr_sim_json(self.ws_recs.get(k).unwrap_or("null"))) }
+  }
+  out
+}
+
+// Intern the exact statements once. Aliases share an ID so an earlier
+// prefix check or a state-dependent branch still takes precedence.
+struct SimWsAnswerQueries {
+  index : Map[String, Int]
+  q_ws_records_made : Int
+  q_ws_record_stamps : Int
+  q_ws_record_put : Int
+  q_ws_record_live : Int
+  q_ws_records_has_any : Int
+  q_ws_records_query_only : Int
+  q_ws_record_rev_get : Int
+  q_ws_record_rev_put : Int
+  q_ws_record_viewer_get : Int
+  q_ws_record_viewer_put : Int
+  q_delete_from_ws_record_where_ws : Int
+  q_delete_from_ws_record_rev_where_ws : Int
+  q_delete_from_ws_record_meta_where_ws : Int
+}
+
+let SIM_WS_ANSWER_QUERIES : Array[SimWsAnswerQueries] = []
+
+fn sim_ws_answer_queries() -> SimWsAnswerQueries {
+  if SIM_WS_ANSWER_QUERIES.length() == 0 {
+    let index : Map[String, Int] = Map::new()
+    let add = fn(text : String) -> Int {
+      if index.get(text) is Some(id) { return id }
+      let id = index.length()
+      index.set(text, id)
+      id
+    }
+    SIM_WS_ANSWER_QUERIES.push(SimWsAnswerQueries::{
+      index,
+      q_ws_records_made: add(store::WS_RECORDS_MADE),
+      q_ws_record_stamps: add(store::WS_RECORD_STAMPS),
+      q_ws_record_put: add(store::WS_RECORD_PUT),
+      q_ws_record_live: add(store::WS_RECORD_LIVE),
+      q_ws_records_has_any: add(store::WS_RECORDS_HAS_ANY),
+      q_ws_records_query_only: add(store::WS_RECORDS_QUERY_ONLY),
+      q_ws_record_rev_get: add(store::WS_RECORD_REV_GET),
+      q_ws_record_rev_put: add(store::WS_RECORD_REV_PUT),
+      q_ws_record_viewer_get: add(store::WS_RECORD_VIEWER_GET),
+      q_ws_record_viewer_put: add(store::WS_RECORD_VIEWER_PUT),
+      q_delete_from_ws_record_where_ws: add("DELETE FROM ws_record WHERE ws = ?"),
+      q_delete_from_ws_record_rev_where_ws: add("DELETE FROM ws_record_rev WHERE ws = ?"),
+      q_delete_from_ws_record_meta_where_ws: add("DELETE FROM ws_record_meta WHERE ws = ?"),
+    })
+  }
+  SIM_WS_ANSWER_QUERIES[0]
+}
+
+fn SimAccountDb::ws_answer(self : SimAccountDb, op : String, stmt : String, p : Array[base_codec::Json]) -> Option[shell::AskResult] {
+  let queries = sim_ws_answer_queries()
+  let stmt_id = queries.index.get(stmt).unwrap_or(-1)
+  let rows : Array[base_codec::Json] = []
+  let mut changed = 0
+  if stmt_id == queries.q_ws_records_made {
+    if self.ws_recs.contains("made") { rows.push(base_codec::json_arr([base_codec::json_int(1)])) }
+  } else if stmt_id == queries.q_ws_record_stamps {
+    let ws = p_str(p, 0)
+    match wsr_sim_json(p_str(p, 1)) {
+      base_codec::Json::Arr(keys) => {
+        for k in keys {
+          match k {
+            base_codec::Json::Arr(parts) if parts.length() == 4 => {
+              let t = fn(i : Int) -> String { match parts[i] { base_codec::Json::Str(s) => s; _ => "" } }
+              match self.ws_recs.get(wsr_sim_row_key(ws, t(0), t(1), t(2), t(3))) {
+                Some(raw) => {
+                  let r = wsr_sim_json(raw)
+                  rows.push(base_codec::json_arr([
+                    base_codec::json_str(t(0)), base_codec::json_str(t(1)), base_codec::json_str(t(2)), base_codec::json_str(t(3)),
+                    base_codec::json_get(r, "updatedAt").unwrap_or(base_codec::json_int(0)), base_codec::json_str(wsr_sim_text(r, "updatedBy")),
+                  ]))
+                }
+                None => ()
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  } else if stmt_id == queries.q_ws_record_put {
+    let ws = p_str(p, 0)
+    match wsr_sim_json(p_str(p, 1)) {
+      base_codec::Json::Arr(list) => {
+        for r in list {
+          self.ws_recs.set(wsr_sim_row_key(ws, wsr_sim_text(r, "kind"), wsr_sim_text(r, "scope"), wsr_sim_text(r, "owner"), wsr_sim_text(r, "id")), base_codec::json_stringify(r))
+          changed += 1
+        }
+      }
+      _ => ()
+    }
+  } else if stmt_id == queries.q_ws_record_live {
+    let ws = p_str(p, 0)
+    let kinds : Array[String] = []
+    match wsr_sim_json(p_str(p, 1)) {
+      base_codec::Json::Arr(ks) => { for k in ks { match k { base_codec::Json::Str(s) => kinds.push(s); _ => () } } }
+      _ => ()
+    }
+    let viewer = p_str(p, 2)
+    for r in self.ws_rows(ws) {
+      let realm = wsr_sim_text(r, "scope")
+      if !kinds.contains(wsr_sim_text(r, "kind")) || base_codec::json_get(r, "deletedAt") is Some(base_codec::Json::Num(_, _)) { continue }
+      if !(realm == "team" || (realm == "personal" && wsr_sim_text(r, "owner") == viewer)) { continue }
+      rows.push(base_codec::json_arr([
+        base_codec::json_str(wsr_sim_text(r, "kind")), base_codec::json_str(realm), base_codec::json_str(wsr_sim_text(r, "owner")),
+        base_codec::json_str(wsr_sim_text(r, "id")), base_codec::json_str(wsr_sim_text(r, "rank")),
+        base_codec::json_str(base_codec::json_stringify(base_codec::json_get(r, "body").unwrap_or(base_codec::json_obj([])))),
+        base_codec::json_get(r, "updatedAt").unwrap_or(base_codec::json_int(0)),
+      ]))
+    }
+  } else if stmt_id == queries.q_ws_records_has_any {
+    if !self.ws_rows(p_str(p, 0)).is_empty() { rows.push(base_codec::json_arr([base_codec::json_int(1)])) }
+  } else if stmt_id == queries.q_ws_records_query_only {
+    rows.push(base_codec::json_arr([base_codec::json_int(0)]))
+  } else if stmt_id == queries.q_ws_record_rev_get {
+    match self.ws_recs.get("v\u{1}" + p_str(p, 0) + "\u{1}" + p_str(p, 1)) {
+      Some(v) => rows.push(base_codec::json_arr([wsr_sim_json(v)]))
+      None => ()
+    }
+  } else if stmt_id == queries.q_ws_record_rev_put {
+    self.ws_recs.set("v\u{1}" + p_str(p, 0) + "\u{1}" + p_str(p, 1), base_codec::json_stringify(p[2]))
+    changed = 1
+  } else if stmt_id == queries.q_ws_record_viewer_get {
+    match self.ws_recs.get("m\u{1}" + p_str(p, 0)) {
+      Some(v) => rows.push(base_codec::json_arr([base_codec::json_str(v)]))
+      None => ()
+    }
+  } else if stmt_id == queries.q_ws_record_viewer_put {
+    self.ws_recs.set("m\u{1}" + p_str(p, 0), p_str(p, 1))
+    changed = 1
+  } else if stmt_id == queries.q_delete_from_ws_record_where_ws || stmt_id == queries.q_delete_from_ws_record_rev_where_ws || stmt_id == queries.q_delete_from_ws_record_meta_where_ws {
+    let mark = if stmt.contains("ws_record_rev") { "v" } else if stmt.contains("ws_record_meta") { "m" } else { "r" }
+    let prefix = mark + "\u{1}" + p_str(p, 0)
+    for k in self.ws_recs.keys() {
+      if k == prefix || k.starts_with(prefix + "\u{1}") {
+        self.ws_recs.remove(k)
+        changed += 1
+      }
+    }
+  } else {
+    return None
+  }
+  Some(if op == "sql.run" { shell::AskResult::Ok(base_codec::json_int(changed)) } else { shell::AskResult::Ok(base_codec::json_arr(rows)) })
+}
+
+fn wsr_retry_case(n : Int, status : Int, code : String, second : String) -> Unit {
+  let rt = effect::Runtime::new()
+  let first = ChStation::new()
+  let next = ChStation::new()
+  let core = ch_core(rt, first)
+  core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(SimStation::new(rt), first))
+  core.attach_station_transport(ch_st("st2"), b6b_sim_with_http(SimStation::new(rt), next))
+  core.start()
+  rt.advance(10)
+  let ops : Array[String] = []
+  for i in 0..<n {
+    ops.push("{\"op\":\"delete\",\"kind\":\"remote_folder\",\"scope\":\"team\",\"id\":\"f" + i.to_string() + "\"}")
+  }
+  ch_start(core, 77, "wsRecords.batch", "{\"workspace\":\"" + CH_WS + "\",\"ops\":[" + ops.join(",") + "]}")
+  let _ = rt.run_ready()
+  let path = "/ws-records/batch"
+  let body = first.body_of("POST", path)
+  if status == 0 {
+    rt.advance(10)
+    ch_must(next.count("POST", path) == 0, "no replay without an answer")
+    core.stop()
+    return
+  }
+  if second == "offline" { core.detach_station_transport(ch_st("st2")) }
+  first.answer("POST", path, status, "{\"code\":\"station.refused.records." + code + "\"}")
+  let _ = rt.run_ready()
+  if second == "" || second == "offline" {
+    ch_must(next.count("POST", path) == 0, "no retry on " + code)
+  } else {
+    ch_must(next.count("POST", path) == 1 && next.body_of("POST", path) == body, "same atomic batch")
+    ch_must(core.ws_records_pending.length() == n, "pending until final reply")
+    if second == "ok" {
+      next.answer("POST", path, 200, "{\"rev\":1,\"rows\":[]}")
+    } else {
+      next.answer("POST", path, 400, "{\"code\":\"station.refused.records." + second + "\"}")
+    }
+    let _ = rt.run_ready()
+  }
+  let reply = ch_later(core, 77)
+  ch_must(base_codec::json_get(reply, "ok").is_some() == (second == "ok"), "final response " + base_codec::json_stringify(reply))
+  if second == "offline" {
+    ch_must(base_codec::json_stringify(reply).contains("station_offline"), "the next station went offline")
+  } else if second != "" && second != "ok" {
+    ch_must(base_codec::json_stringify(reply).contains("station.refused.records.badKind"), "upgrade requested")
+  }
+  ch_must(core.ws_records_pending.length() == 0, "settled once")
+  core.stop()
+}
+
+test "wsRecords reports offline if the next station disconnects before retry" {
+  wsr_retry_case(1, 400, "badKind", "offline")
+}
+
+test "wsRecords retries only explicit old-version refusals on the next full station" {
+  wsr_retry_case(201, 400, "tooMany", "ok")
+  wsr_retry_case(201, 400, "tooMany", "badKind")
+  wsr_retry_case(201, 400, "badKind", "tooMany")
+  wsr_retry_case(1, 400, "badKind", "ok")
+  wsr_retry_case(200, 400, "tooMany", "")
+  wsr_retry_case(201, 400, "badBody", "")
+  wsr_retry_case(201, 500, "badKind", "")
+  wsr_retry_case(201, 0, "", "")
+}
+
+test "wsRecords: the stations' folders where only their kinds are asked, in any order or alone, else 远程's kinds alone" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let stream = SimStation::new(rt)
+  let core = ch_core(rt, station)
+  core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
+  core.start()
+  rt.advance(10)
+  station.answer("GET", "/ws-records", 200, "{\"rev\":1,\"viewer\":\"ana@x\",\"rows\":[" +
+    "{\"kind\":\"station_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"sf1\",\"rank\":\"V\",\"body\":{\"name\":\"GPU\"},\"updatedAt\":5,\"updatedBy\":\"st1\"}," +
+    "{\"kind\":\"station_item\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"st1\",\"rank\":\"V\",\"body\":{\"folderId\":\"sf1\",\"station\":\"st1\"},\"updatedAt\":6,\"updatedBy\":\"st1\"}," +
+    "{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"rf1\",\"rank\":\"V\",\"body\":{\"name\":\"Ops\"},\"updatedAt\":7,\"updatedBy\":\"st1\"}]}")
+  let _ = rt.run_ready()
+  let told = fn(id : Int, kinds : String) {
+    let wire = base_codec::json_stringify(b6b_required(ch_wire(core, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"wsRecords\",\"workspace\":\"" + CH_WS + "\",\"kinds\":\"" + kinds + "\"}}")))
+    let mut out = if wire.contains("\"view\":\"stationRecords\"") { "stations" } else if wire.contains("\"view\":\"wsRecords\"") { "remote" } else { wire }
+    for id in ["sf1", "rf1"] { if wire.contains("\"id\":\"" + id + "\"") { out += " " + id } }
+    if wire.contains("\"station\":\"st1\"") { out += " st1" }
+    out
+  }
+  let cases = [
+    ("station_folder,station_item", "stations sf1 st1"), ("station_item,station_folder", "stations sf1 st1"), ("station_folder", "stations sf1"),
+    ("remote_folder,remote_item", "remote rf1"), ("", "remote rf1"), ("station_folder,remote_folder", "remote rf1"),
+    // (kinds no page knows: a list of nothing)
+    ("other_kind", "remote"), ("Not a kind", "remote"),
+  ]
+  for i in 0..<cases.length() {
+    let (kinds, want) = cases[i]
+    let got = told(201 + i, kinds)
+    ch_must(got == want, "kinds=" + kinds + ": " + got)
+  }
+  core.stop()
+}

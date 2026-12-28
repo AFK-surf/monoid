@@ -1,0 +1,597 @@
+// A session only added to since it was noted (`usage_cache_dirty.since_at`) is made again from the quarter of the
+// earliest call added on alone, its quarters before kept as they are: a long session's new call reads its last calls,
+// not its days of them, and what is kept after is still the whole remake's, row for row and column for column, in every
+// case (a call in the last quarter or a new one, one written late, one replaced in its session or another's, changed,
+// deleted, the fill under way, quarters slid out). A write of another table or session between a step's snapshot and
+// its write costs no retry; one of the session's own (a subagent's call too) still does, told by its note, workspace or
+// calls before what its kept quarters add up to is read, which the snapshot adds up of those it read. An older
+// `usage_cache_dirty` is upgraded in place, its notes made again whole. The reads it adds seek by their index (`EXPLAIN
+// QUERY PLAN`), its calls by the index alone.
+
+import "base_codec"
+import "builders_usage"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+/// What `f` read of usage by `USAGE_CACHE_CALLS_READ`: (rows, VM steps).
+fn uci_calls_cost(db : sql_db::Db, f : () -> Unit) -> (Int, Int) {
+  let mut rows = 0
+  let mut steps = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], r : Int, vm : Int) -> Unit {
+    if sql == builders_usage::USAGE_CACHE_CALLS_READ {
+      rows = rows + r
+      steps = steps + vm
+    }
+  }))
+  f()
+  db.set_query_observer(None)
+  (rows, steps)
+}
+
+fn uci_step_cost(db : sql_db::Db, now : Int64) -> (Int, Int) {
+  uci_calls_cost(db, fn() {
+    match builders_usage::usage_cache_step(db, now) {
+      Ok(_) => ()
+      Err(e) => panic("step: " + e.message)
+    }
+  })
+}
+
+/// What a whole remake of `session` at `now` reads.
+fn uci_whole_cost(db : sql_db::Db, session : String, now : Int64) -> (Int, Int) {
+  uci_calls_cost(db, fn() {
+    match builders_usage::usage_cache_of_session(db, session, builders_usage::usage_cache_kept_from(now) * UCD_Q) {
+      Ok(_) => ()
+      Err(e) => panic("whole: " + e.message)
+    }
+  })
+}
+
+/// A session of `n` quarters, five calls each, made and kept.
+fn uci_long_session(db : sql_db::Db, s : String, n : Int) -> Unit {
+  for k in 0..<n {
+    let at = UCD_NOW - (n - k).to_int64() * UCD_Q
+    for j in 0..<5 {
+      ucd_call(db, s + "-" + k.to_string() + "-" + j.to_string(), s, at + j.to_int64() * 60000L, 39000L - j.to_int64(), 41000L + j.to_int64())
+    }
+  }
+  let _ = ucd_step(db, UCD_NOW)
+  debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM usage_cache_15m WHERE session = ?1", [base_codec::json_str(s)]) == n, s + ": made")
+  ucd_whole(db, s, UCD_NOW, s + " made")
+}
+
+fn uci_since(db : sql_db::Db, s : String) -> Int64 {
+  match db.first("SELECT COALESCE(since_at, -1) AS n FROM usage_cache_dirty WHERE session = ?1", [base_codec::json_str(s)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") {
+      base_codec::Json::Num(n, _) => n.to_int64()
+      _ => -2L
+    }
+    _ => -2L
+  }
+}
+
+fn uci_has_since(db : sql_db::Db, s : String) -> Bool {
+  br_count(db, "SELECT COUNT(*) AS n FROM usage_cache_dirty WHERE session = ?1 AND since_at IS NOT NULL", [base_codec::json_str(s)]) == 1
+}
+
+test "usage-cache incremental: its reads seek by index, no table scanned or sorted" {
+  let db = w15c_usage_db()
+  let s = base_codec::json_str("s")
+  let q = sql_db::int64_to_json(5L)
+  for pair in [
+    (builders_usage::UC_EXISTING_READ_FROM, [s, q], "SEARCH usage_cache_15m USING INDEX usage_cache_15m_session (session=?)"),
+    (builders_usage::UC_EXISTING_MIN_Q, [s], "SEARCH usage_cache_15m USING COVERING INDEX usage_cache_15m_session (session=?)"),
+    (builders_usage::UC_EXISTING_SIG_FROM, [s, q], "SEARCH usage_cache_15m USING INDEX usage_cache_15m_session (session=?)"),
+    (builders_usage::UC_DIRTY_META_READ, [s], "SEARCH usage_cache_dirty USING PRIMARY KEY (session=?)"),
+    (builders_usage::UC_SESSION_CALLS_SIG_FROM, [s, q], "SEARCH usage USING COVERING INDEX usage_session (session=? AND at>?)"),
+  ] {
+    let (sql, params, want) = pair
+    let plan = ucd_plan(db, sql, params)
+    debug_assert(plan.contains(want), sql + ": " + plan)
+    debug_assert(!plan.contains("SCAN") && !plan.contains("TEMP B-TREE"), sql + " scans nothing: " + plan)
+  }
+  db.close()
+}
+
+test "usage-cache incremental: a long session's new call reads its last quarter's calls, not its days of them" {
+  let db = w15c_usage_db()
+  let s = "uci-long"
+  uci_long_session(db, s, 120)
+  debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM usage WHERE session = ?1", [base_codec::json_str(s)]) == 600, "600 calls")
+  // A call in the last quarter: noted from its time on.
+  ucd_call(db, s + "-more", s, UCD_NOW - UCD_Q + 290000L, 39500L, 41000L)
+  debug_assert(uci_has_since(db, s), "a call added notes its time")
+  let whole = uci_whole_cost(db, s, UCD_NOW)
+  let part = uci_step_cost(db, UCD_NOW)
+  debug_assert(whole.0 == 601, "a whole remake reads every call: " + whole.0.to_string())
+  debug_assert(part.0 <= 6, "the last quarter's calls alone: " + part.0.to_string())
+  debug_assert(part.1 * 20 < whole.1, "under 5% of the steps: " + part.1.to_string() + " of " + whole.1.to_string())
+  ucd_whole(db, s, UCD_NOW, "a call in the last quarter")
+  // A call in a quarter of its own.
+  ucd_call(db, s + "-new", s, UCD_NOW + 1000L, 39500L, 41000L)
+  let whole2 = uci_whole_cost(db, s, UCD_NOW + 2000L)
+  let part2 = uci_step_cost(db, UCD_NOW + 2000L)
+  debug_assert(part2.0 <= 1 && part2.1 * 20 < whole2.1, "the new quarter's call alone: " + part2.0.to_string())
+  ucd_whole(db, s, UCD_NOW + 2000L, "a call in a new quarter")
+  debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM usage_cache_15m WHERE session = ?1", [base_codec::json_str(s)]) == 121, "121 quarters")
+  db.close()
+}
+
+test "usage-cache incremental: written late, replaced, changed, deleted, the fill under way, slid out: the whole remake's" {
+  let db = w15c_usage_db()
+  let s = "uci-edit"
+  uci_long_session(db, s, 40)
+  ucd_session(db, "uci-b", 6)
+  let n_calls = br_count(db, "SELECT COUNT(*) AS n FROM usage WHERE session = ?1", [base_codec::json_str(s)])
+  // Written late, in a quarter long kept: made from it on, the continuation of the next call after it too.
+  ucd_call(db, s + "-late", s, UCD_NOW - 20L * UCD_Q + 30000L, 20000L, 60000L)
+  debug_assert(uci_since(db, s) == UCD_NOW - 20L * UCD_Q + 30000L, "noted from the late call's time")
+  let late = uci_step_cost(db, UCD_NOW)
+  debug_assert(late.0 == 101 && late.0 < n_calls, "from its quarter on alone: " + late.0.to_string())
+  ucd_whole(db, s, UCD_NOW, "written late")
+  // Two added, the later first: noted from the earlier.
+  ucd_call(db, s + "-a2", s, UCD_NOW - 3L * UCD_Q + 1000L, 39500L, 41000L)
+  ucd_call(db, s + "-a1", s, UCD_NOW - 9L * UCD_Q + 1000L, 39500L, 41000L)
+  debug_assert(uci_since(db, s) == UCD_NOW - 9L * UCD_Q + 1000L, "the earlier of two")
+  let _ = ucd_step(db, UCD_NOW)
+  ucd_whole(db, s, UCD_NOW, "two written late")
+  let all_calls = br_count(db, "SELECT COUNT(*) AS n FROM usage WHERE session = ?1", [base_codec::json_str(s)])
+  // Replaced in its session, at another time: made again whole.
+  br_run(
+    db,
+    "INSERT OR REPLACE INTO usage (id, at, session, profile, runtime, model, subagent, input, cache_read, cache_write, cache_write_long, output, context) VALUES (?1, ?2, ?1, 'p', 'claude', 'claude-opus-5-5', 0, 10, 100, 5, 0, 1, 50000)",
+    [base_codec::json_str(s + "-30-2"), sql_db::int64_to_json(UCD_NOW - UCD_Q + 5000L)],
+  )
+  br_run(db, "UPDATE usage SET session = ?1 WHERE id = ?2", [base_codec::json_str(s), base_codec::json_str(s + "-30-2")])
+  br_run(db, "DELETE FROM usage_cache_dirty WHERE session = ?1", [base_codec::json_str(s + "-30-2")])
+  br_run(
+    db,
+    "INSERT OR REPLACE INTO usage (id, at, session, profile, runtime, model, subagent, input, cache_read, cache_write, cache_write_long, output, context) VALUES (?1, ?2, ?3, 'p', 'claude', 'claude-opus-5-5', 0, 10, 100, 5, 0, 1, 50000)",
+    [base_codec::json_str(s + "-31-2"), sql_db::int64_to_json(UCD_NOW - UCD_Q + 6000L), base_codec::json_str(s)],
+  )
+  debug_assert(uci_since(db, s) == -1L, "a replaced call makes it whole")
+  let replaced = uci_step_cost(db, UCD_NOW)
+  debug_assert(replaced.0 >= all_calls, "whole: " + replaced.0.to_string())
+  ucd_whole(db, s, UCD_NOW, "replaced in its session")
+  // Replaced into another session: the one it leaves made again whole, the one it joins from its time on.
+  br_run(
+    db,
+    "INSERT OR REPLACE INTO usage (id, at, session, profile, runtime, model, subagent, input, cache_read, cache_write, cache_write_long, output, context) VALUES (?1, ?2, 'uci-b', 'p', 'claude', 'claude-opus-5-5', 0, 10, 100, 5, 0, 1, 50000)",
+    [base_codec::json_str(s + "-35-0"), sql_db::int64_to_json(UCD_NOW - 2L * UCD_Q + 7000L)],
+  )
+  debug_assert(uci_since(db, s) == -1L, "the session left made whole")
+  debug_assert(uci_since(db, "uci-b") == UCD_NOW - 2L * UCD_Q + 7000L, "the session joined from its time")
+  let _ = ucd_step(db, UCD_NOW)
+  ucd_whole(db, s, UCD_NOW, "replaced out of it")
+  ucd_whole(db, "uci-b", UCD_NOW, "replaced into another")
+  // Changed, then deleted: whole.
+  br_run(db, "UPDATE usage SET cache_read = 100 WHERE id = ?1", [base_codec::json_str(s + "-12-1")])
+  debug_assert(uci_since(db, s) == -1L, "changed: whole")
+  let _ = ucd_step(db, UCD_NOW)
+  ucd_whole(db, s, UCD_NOW, "changed")
+  ucd_call(db, s + "-c", s, UCD_NOW - UCD_Q + 200000L, 39500L, 41000L)
+  br_run(db, "DELETE FROM usage WHERE id = ?1", [base_codec::json_str(s + "-15-3")])
+  debug_assert(uci_since(db, s) == -1L, "added then deleted: whole")
+  let _ = ucd_step(db, UCD_NOW)
+  ucd_whole(db, s, UCD_NOW, "deleted")
+  // The fill under way: whole.
+  let now_calls = br_count(db, "SELECT COUNT(*) AS n FROM usage WHERE session = ?1", [base_codec::json_str(s)])
+  br_run(db, "UPDATE usage_cache_fill SET done = 0, after_at = NULL, after_rowid = NULL, until = ?1 WHERE id = 1", [sql_db::int64_to_json(UCD_NOW)])
+  ucd_call(db, s + "-f", s, UCD_NOW - UCD_Q + 250000L, 39500L, 41000L)
+  // (the session alone stepped, the fill left under way)
+  let filling = uci_calls_cost(db, fn() {
+    let _ = uci_observed(db, s, UCD_NOW, "filling", fn(_a : Int) { () })
+  })
+  debug_assert(filling.0 >= now_calls, "the fill under way: whole, " + filling.0.to_string())
+  ucd_whole(db, s, UCD_NOW, "the fill under way")
+  br_run(db, "UPDATE usage_cache_fill SET done = 1 WHERE id = 1", [])
+  // Quarters slid out of the window: let go of first, the session then made from its note's quarter on alone.
+  let later = UCD_NOW + builders_usage::USAGE_CACHE_KEEP_MS - 30L * UCD_Q
+  ucd_call(db, s + "-s", s, later - 1000L, 39500L, 41000L)
+  let slid = uci_step_cost(db, later)
+  let left = br_count(
+    db,
+    "SELECT COUNT(*) AS n FROM usage WHERE session = ?1 AND at >= ?2",
+    [base_codec::json_str(s), sql_db::int64_to_json(builders_usage::usage_cache_kept_from(later) * UCD_Q)],
+  )
+  debug_assert(left > 20, "calls left in the window: " + left.to_string())
+  debug_assert(slid.0 == 1, "slid out: the new call alone, " + slid.0.to_string() + " of " + left.to_string())
+  ucd_whole(db, s, later, "slid out")
+  debug_assert(
+    br_count(db, "SELECT COUNT(*) AS n FROM usage_cache_15m WHERE session = ?1 AND quarter < ?2", [base_codec::json_str(s), sql_db::int64_to_json(builders_usage::usage_cache_kept_from(later))]) ==
+    0,
+    "no slid quarter kept",
+  )
+  db.close()
+}
+
+fn uci_file_db(tag : String) -> (String, String, sql_db::Db) {
+  let dir = station_sys::tmpdir() + "/" + tag + "-" + station_sys::random_hex(6).unwrap_or("t")
+  debug_assert(station_sys::mkdir_p(dir), "dir")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  match db.exec("PRAGMA journal_mode = WAL") { Ok(_) => (); Err(e) => panic(e.message) }
+  (dir, path, db)
+}
+
+fn uci_drop_file_db(dir : String, path : String) -> Unit {
+  for f in [path, path + "-wal", path + "-shm", path + "-journal"] {
+    let _ = station_sys::unlink(f)
+  }
+  debug_assert(station_sys::rmdir(dir), "scratch removed")
+}
+
+fn uci_observed(db : sql_db::Db, s : String, now : Int64, label : String, f : (Int) -> Unit) -> (Int, Bool) {
+  match builders_usage::uc_step_session_observed(db, s, now, f) {
+    Ok(r) => r
+    Err(e) => panic(label + ": " + e.message)
+  }
+}
+
+test "usage-cache incremental: another table's or session's write between snapshot and write costs no retry, the session's own does" (w : World) {
+  station_sys::set_world(w)
+  let (dir, path, db) = uci_file_db("uci-race")
+  let s = "uci-race"
+  uci_long_session(db, s, 30)
+  ucd_session(db, "uci-race-other", 4)
+  let other = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  // 1) Another session's row in `sessions` and another session's call: written as made, at once.
+  ucd_call(other, s + "-n0", s, UCD_NOW - UCD_Q + 290000L, 39500L, 41000L)
+  let r1 = uci_observed(db, s, UCD_NOW, "unrelated", fn(attempt : Int) {
+    if attempt == 0 {
+      br_run(
+        other,
+        "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('uci-elsewhere', 'c', 'x', 'claude', 'p', '/tmp', 'tok-uci', 1, 1, 'ws-x')",
+        [],
+      )
+      ucd_call(other, "uci-race-other-x", "uci-race-other", UCD_NOW - 2L * UCD_Q, 39500L, 41000L)
+    }
+  })
+  debug_assert(r1.0 == 1 && !r1.1, "no retry, no fall back: " + r1.0.to_string())
+  ucd_whole(db, s, UCD_NOW, "another's write between")
+  // 2) The session's own call between: retried once locklessly, whole.
+  ucd_call(other, s + "-n1", s, UCD_NOW - UCD_Q + 295000L, 39500L, 41000L)
+  let r2 = uci_observed(db, s, UCD_NOW, "own", fn(attempt : Int) {
+    if attempt == 0 {
+      ucd_call(other, s + "-n2", s, UCD_NOW - 3L * UCD_Q + 1000L, 39500L, 41000L)
+    }
+  })
+  debug_assert(r2.0 == 2 && !r2.1, "retried once")
+  ucd_whole(db, s, UCD_NOW, "its own write between")
+  // 2b) The session's own call after its note's time between, which leaves the note as it is: told by its calls.
+  ucd_call(other, s + "-n1b", s, UCD_NOW - UCD_Q + 1000L, 39500L, 41000L)
+  let r2b = uci_observed(db, s, UCD_NOW, "own later", fn(attempt : Int) {
+    if attempt == 0 {
+      let rev = br_count(other, "SELECT rev AS n FROM usage_cache_dirty WHERE session = ?1", [base_codec::json_str(s)])
+      ucd_call(other, s + "-n1c", s, UCD_NOW - UCD_Q + 2000L, 39500L, 41000L)
+      debug_assert(br_count(other, "SELECT rev AS n FROM usage_cache_dirty WHERE session = ?1", [base_codec::json_str(s)]) == rev, "the note left as it is")
+    }
+  })
+  debug_assert(r2b.0 == 2 && !r2b.1, "retried once")
+  ucd_whole(db, s, UCD_NOW, "its own later write between")
+  // 3) Its own call between both snapshots: the remake inside the write.
+  ucd_call(other, s + "-n3", s, UCD_NOW - UCD_Q + 296000L, 39500L, 41000L)
+  let r3 = uci_observed(db, s, UCD_NOW, "twice", fn(attempt : Int) {
+    ucd_call(other, s + "-n4-" + attempt.to_string(), s, UCD_NOW - 4L * UCD_Q + 1000L + attempt.to_int64(), 39500L, 41000L)
+  })
+  debug_assert(r3.0 == 2 && r3.1, "fell back into the write")
+  ucd_whole(db, s, UCD_NOW, "two collisions")
+  // 4) Its workspace moved between: retried, its quarters of the new workspace.
+  ucd_call(other, s + "-n5", s, UCD_NOW - UCD_Q + 297000L, 39500L, 41000L)
+  let r4 = uci_observed(db, s, UCD_NOW, "moved", fn(attempt : Int) {
+    if attempt == 0 {
+      br_run(
+        other,
+        "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES (?1, 'c', 'x', 'claude', 'p', '/tmp', 'tok-uci-race', 1, 1, 'ws-moved')",
+        [base_codec::json_str(s)],
+      )
+    }
+  })
+  debug_assert(r4.0 == 2 && !r4.1, "a move between is the session's own")
+  ucd_whole(db, s, UCD_NOW, "moved between")
+  other.close()
+  db.close()
+  uci_drop_file_db(dir, path)
+}
+
+test "usage-cache incremental: an older usage_cache_dirty is upgraded in place, its notes made again whole" {
+  let db = w15c_usage_db()
+  let s = "uci-old"
+  ucd_session(db, s, 12)
+  // The make from before: the session alone, its triggers.
+  br_run(db, "DROP TRIGGER usage_cache_dirty_replace", [])
+  br_run(db, "DROP TRIGGER usage_cache_dirty_add", [])
+  br_run(db, "DROP TRIGGER usage_cache_dirty_chg", [])
+  br_run(db, "DROP TRIGGER usage_cache_dirty_del", [])
+  br_run(db, "DROP TABLE usage_cache_dirty", [])
+  match db.exec(
+    "CREATE TABLE usage_cache_dirty (session TEXT PRIMARY KEY) WITHOUT ROWID;" +
+    "CREATE TRIGGER usage_cache_dirty_add AFTER INSERT ON usage WHEN NEW.subagent = 0 BEGIN INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (NEW.session); END;",
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("old make: " + e.message)
+  }
+  ucd_call(db, s + "-before", s, UCD_NOW - UCD_Q + 100000L, 39500L, 41000L)
+  debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM usage_cache_dirty WHERE session = ?1", [base_codec::json_str(s)]) == 1, "noted by the old make")
+  // An older store steps without a since: whole, no error.
+  let pre = uci_step_cost(db, UCD_NOW)
+  debug_assert(pre.0 >= 19, "the old make's note: whole, " + pre.0.to_string())
+  ucd_whole(db, s, UCD_NOW, "stepped before the upgrade")
+  ucd_call(db, s + "-before2", s, UCD_NOW - UCD_Q + 110000L, 39500L, 41000L)
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { builders_usage::install_usage_cache_in(t, UCD_NOW) }) {
+    Ok(_) => ()
+    Err(e) => panic("upgrade: " + e.message)
+  }
+  for col in ["since_at", "rev"] {
+    debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM pragma_table_info('usage_cache_dirty') WHERE name = ?1", [base_codec::json_str(col)]) == 1, col + " added")
+  }
+  debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'usage_cache_dirty_%'") == 4, "four triggers")
+  debug_assert(
+    br_count(db, "SELECT COUNT(*) AS n FROM usage_cache_dirty WHERE session = ?1 AND since_at IS NULL AND rev = 0", [base_codec::json_str(s)]) ==
+    1,
+    "the old note made again whole",
+  )
+  // Again: nothing to do.
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { builders_usage::install_usage_cache_in(t, UCD_NOW) }) {
+    Ok(_) => ()
+    Err(e) => panic("upgrade again: " + e.message)
+  }
+  let _ = ucd_step(db, UCD_NOW)
+  ucd_whole(db, s, UCD_NOW, "the old note")
+  ucd_call(db, s + "-after", s, UCD_NOW - UCD_Q + 120000L, 39500L, 41000L)
+  debug_assert(uci_since(db, s) == UCD_NOW - UCD_Q + 120000L, "a call after notes its time")
+  debug_assert(br_count(db, "SELECT rev AS n FROM usage_cache_dirty WHERE session = ?1", [base_codec::json_str(s)]) == 1, "rev from 1")
+  let after = uci_step_cost(db, UCD_NOW)
+  debug_assert(after.0 <= 4, "from its quarter on alone: " + after.0.to_string())
+  ucd_whole(db, s, UCD_NOW, "after the upgrade")
+  db.close()
+}
+
+/// How often each of `sqls` ran while `f` ran.
+fn uci_counts(db : sql_db::Db, sqls : Array[String], f : () -> Unit) -> Array[Int] {
+  let counts : Array[Int] = []
+  for _ in sqls {
+    counts.push(0)
+  }
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    for i in 0..<sqls.length() {
+      if sql == sqls[i] {
+        counts[i] = counts[i] + 1
+      }
+    }
+  }))
+  f()
+  db.set_query_observer(None)
+  counts
+}
+
+let UCI_IS_DIRTY : String = "SELECT 1 AS one FROM usage_cache_dirty WHERE session = ?1"
+
+/// The step's reads counted: [what its kept quarters add up to, its note, its workspace, whether it is noted].
+fn uci_sig_reads(db : sql_db::Db, f : () -> Unit) -> Array[Int] {
+  uci_counts(db, [builders_usage::UC_EXISTING_SIG_FROM, builders_usage::UC_DIRTY_META_READ, builders_usage::USAGE_CACHE_SCOPE_READ, UCI_IS_DIRTY], f)
+}
+
+fn uci_rev(db : sql_db::Db, s : String) -> Int {
+  br_count(db, "SELECT rev AS n FROM usage_cache_dirty WHERE session = ?1", [base_codec::json_str(s)])
+}
+
+test "usage-cache sig: a session's calls are told by their index alone, before and after ANALYZE" {
+  let db = w15c_usage_db()
+  let s = "uci-cov"
+  uci_long_session(db, s, 8)
+  w15c_call(db, s + "-sub", s, UCD_NOW - UCD_Q + 1000L, "claude-opus-5-5", 1)
+  let params = [base_codec::json_str(s), sql_db::int64_to_json(UCD_NOW - 4L * UCD_Q)]
+  for analyzed in [false, true] {
+    if analyzed {
+      br_run(db, "ANALYZE", [])
+    }
+    let plan = ucd_plan(db, builders_usage::UC_SESSION_CALLS_SIG_FROM, params)
+    let label = if analyzed { "analyzed: " } else { "not analyzed: " }
+    debug_assert(plan == "SEARCH usage USING COVERING INDEX usage_session (session=? AND at>?);", label + plan)
+    debug_assert(!plan.contains("SCAN") && !plan.contains("TEMP B-TREE"), label + "scans nothing: " + plan)
+  }
+  db.close()
+}
+
+test "usage-cache sig: a step's snapshot reads its note and workspace once and adds its kept quarters up in memory" {
+  let db = w15c_usage_db()
+  let s = "uci-once"
+  uci_long_session(db, s, 30)
+  // Only added to (from its quarter on), then changed (whole): neither adds its quarters up by a read.
+  ucd_call(db, s + "-more", s, UCD_NOW - UCD_Q + 290000L, 39500L, 41000L)
+  debug_assert(uci_has_since(db, s), "only added")
+  let mut got = (0, false)
+  let part = uci_sig_reads(db, fn() { got = uci_observed(db, s, UCD_NOW, "only added", fn(_a : Int) { () }) })
+  debug_assert(got.0 == 1 && !got.1, "one attempt")
+  debug_assert(part[0] == 0, "no kept quarters added up by a read: " + part[0].to_string())
+  debug_assert(part[1] == 1, "the note read once: " + part[1].to_string())
+  debug_assert(part[2] == 1, "the workspace read once: " + part[2].to_string())
+  debug_assert(part[3] == 0, "the note not read again for whether it is there: " + part[3].to_string())
+  ucd_whole(db, s, UCD_NOW, "only added")
+  br_run(db, "UPDATE usage SET cache_read = 7 WHERE id = ?1", [base_codec::json_str(s + "-3-1")])
+  debug_assert(!uci_has_since(db, s), "changed: whole")
+  let whole = uci_sig_reads(db, fn() { got = uci_observed(db, s, UCD_NOW, "changed", fn(_a : Int) { () }) })
+  debug_assert(got.0 == 1 && !got.1, "one attempt")
+  debug_assert(whole[0] == 0 && whole[1] == 1 && whole[2] == 1 && whole[3] == 0, "whole alike: " + whole[0].to_string() + "," + whole[1].to_string() + "," + whole[2].to_string() + "," + whole[3].to_string())
+  ucd_whole(db, s, UCD_NOW, "changed")
+  db.close()
+}
+
+test "usage-cache sig: in the write the session's own write is told by its note, workspace or calls before its quarters are added up" (w : World) {
+  station_sys::set_world(w)
+  let (dir, path, db) = uci_file_db("uci-sig")
+  let s = "uci-sig"
+  uci_long_session(db, s, 30)
+  ucd_session(db, "uci-sig-other", 4)
+  let other = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut got = (0, false)
+  // (a) Its own main call after its note's time: the note as it is, its calls not.
+  ucd_call(other, s + "-a0", s, UCD_NOW - UCD_Q + 1000L, 39500L, 41000L)
+  let a = uci_sig_reads(db, fn() {
+    got = uci_observed(db, s, UCD_NOW, "calls", fn(attempt : Int) {
+      if attempt == 0 {
+        let rev = uci_rev(other, s)
+        ucd_call(other, s + "-a1", s, UCD_NOW - UCD_Q + 2000L, 39500L, 41000L)
+        debug_assert(uci_rev(other, s) == rev, "the note left as it is")
+      }
+    })
+  })
+  debug_assert(got.0 == 2 && !got.1, "(a) retried once")
+  debug_assert(a[0] == 0, "(a) told by its calls: " + a[0].to_string())
+  ucd_whole(db, s, UCD_NOW, "(a) its calls")
+  // (b) Its workspace moved.
+  ucd_call(other, s + "-b0", s, UCD_NOW - UCD_Q + 3000L, 39500L, 41000L)
+  let b = uci_sig_reads(db, fn() {
+    got = uci_observed(db, s, UCD_NOW, "moved", fn(attempt : Int) {
+      if attempt == 0 {
+        br_run(
+          other,
+          "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES (?1, 'c', 'x', 'claude', 'p', '/tmp', 'tok-uci-sig', 1, 1, 'ws-moved')",
+          [base_codec::json_str(s)],
+        )
+      }
+    })
+  })
+  debug_assert(got.0 == 2 && !got.1, "(b) retried once")
+  debug_assert(b[0] == 0, "(b) told by its workspace: " + b[0].to_string())
+  ucd_whole(db, s, UCD_NOW, "(b) its workspace")
+  // (c) One of its calls changed: its note.
+  ucd_call(other, s + "-c0", s, UCD_NOW - UCD_Q + 4000L, 39500L, 41000L)
+  let c = uci_sig_reads(db, fn() {
+    got = uci_observed(db, s, UCD_NOW, "changed", fn(attempt : Int) {
+      if attempt == 0 {
+        br_run(other, "UPDATE usage SET cache_read = 9 WHERE id = ?1", [base_codec::json_str(s + "-20-2")])
+      }
+    })
+  })
+  debug_assert(got.0 == 2 && !got.1, "(c) retried once")
+  debug_assert(c[0] == 0, "(c) told by its note: " + c[0].to_string())
+  ucd_whole(db, s, UCD_NOW, "(c) its note")
+  // (d) Another table's and another session's write: its quarters added up once, written as made.
+  ucd_call(other, s + "-d0", s, UCD_NOW - UCD_Q + 5000L, 39500L, 41000L)
+  let d = uci_sig_reads(db, fn() {
+    got = uci_observed(db, s, UCD_NOW, "another's", fn(attempt : Int) {
+      if attempt == 0 {
+        br_run(
+          other,
+          "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('uci-sig-elsewhere', 'c', 'x', 'claude', 'p', '/tmp', 'tok-uci-sig-x', 1, 1, 'ws-x')",
+          [],
+        )
+        ucd_call(other, "uci-sig-other-x", "uci-sig-other", UCD_NOW - 2L * UCD_Q, 39500L, 41000L)
+      }
+    })
+  })
+  debug_assert(got.0 == 1 && !got.1, "(d) no retry")
+  debug_assert(d[0] == 1, "(d) its quarters added up once, in the write: " + d[0].to_string())
+  ucd_whole(db, s, UCD_NOW, "(d) another's write")
+  // (e) A kept quarter of its own written by another, its note, workspace and calls as they were: told by what its
+  // quarters add up to, retried, the stray quarter let go of.
+  ucd_call(other, s + "-e0", s, UCD_NOW - UCD_Q + 6000L, 39500L, 41000L)
+  let e = uci_sig_reads(db, fn() {
+    got = uci_observed(db, s, UCD_NOW, "quarters", fn(attempt : Int) {
+      if attempt == 0 {
+        br_run(
+          other,
+          "INSERT INTO usage_cache_15m (scope, quarter, session, profile, runtime, model, fast, records, calls, total_in, cache_read, cont, drop_count, drop_hot, drop_ttl, drop_switch, expected_tok, lost_tok, lost_1h, lost_5m, lost_in) VALUES ('ws-moved', ?1, ?2, 'stray', 'claude', 'claude-opus-5-5', 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)",
+          [sql_db::int64_to_json(UCD_NOW / UCD_Q - 1L), base_codec::json_str(s)],
+        )
+      }
+    })
+  })
+  debug_assert(got.0 == 2 && !got.1, "(e) retried once")
+  debug_assert(e[0] == 1, "(e) told by what its quarters add up to: " + e[0].to_string())
+  ucd_whole(db, s, UCD_NOW, "(e) a stray quarter")
+  other.close()
+  db.close()
+  uci_drop_file_db(dir, path)
+}
+
+fn uci_put_row(db : sql_db::Db, s : String, quarter : Int64, profile : String, m : Array[Int64]) -> Unit {
+  let params = [base_codec::json_str("ws"), sql_db::int64_to_json(quarter), base_codec::json_str(s), base_codec::json_str(profile), base_codec::json_str("claude"), base_codec::json_str("m"), sql_db::int64_to_json(0L)]
+  for v in m {
+    params.push(sql_db::int64_to_json(v))
+  }
+  br_run(
+    db,
+    "INSERT INTO usage_cache_15m (scope, quarter, session, profile, runtime, model, fast, records, calls, total_in, cache_read, cont, drop_count, drop_hot, drop_ttl, drop_switch, expected_tok, lost_tok, lost_1h, lost_5m, lost_in) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+    params,
+  )
+}
+
+fn uci_sig_both(db : sql_db::Db, s : String, from_q : Int64, label : String) -> String {
+  let sql = match builders_usage::uc_existing_sig_sql(db, s, from_q) { Ok(t) => t; Err(e) => panic(e.message) }
+  let whole = match builders_usage::uc_existing_session_rows(db, s) { Ok(m) => m; Err(e) => panic(e.message) }
+  let from = match builders_usage::uc_existing_session_rows_from(db, s, from_q) { Ok(m) => m; Err(e) => panic(e.message) }
+  debug_assert(builders_usage::uc_existing_sig_mem(whole, from_q) == sql, label + ": whole read, " + builders_usage::uc_existing_sig_mem(whole, from_q) + " vs " + sql)
+  debug_assert(builders_usage::uc_existing_sig_mem(from, from_q) == sql, label + ": read from it, " + builders_usage::uc_existing_sig_mem(from, from_q) + " vs " + sql)
+  sql
+}
+
+test "usage-cache sig: kept quarters added up in memory are what UC_EXISTING_SIG_FROM reads, byte for byte" {
+  let db = w15c_usage_db()
+  debug_assert(uci_sig_both(db, "uci-none", 0L, "none kept") == "0,0,0,0,0,", "none kept")
+  let s = "uci-sum"
+  uci_long_session(db, s, 12)
+  let first = UCD_NOW / UCD_Q - 12L
+  for from_q in [first - 3L, first, first + 5L, first + 11L, first + 12L] {
+    let _ = uci_sig_both(db, s, from_q, "from " + from_q.to_string())
+  }
+  // Every metric apart, so one taken for another tells: records, calls, total_in, lost_tok and the rest.
+  let big = "uci-big"
+  uci_put_row(db, big, 100L, "a", [3000000000000000000L, 2000000000000000000L, 1000000000000000000L, 5L, 6L, 7L, 8L, 9L, 10L, 11L, 1500000000000000000L, 13L, 14L, 15L])
+  uci_put_row(db, big, 101L, "a", [3000000000000000001L, 2000000000000000003L, 1000000000000000007L, 50L, 60L, 70L, 80L, 90L, 100L, 110L, 1500000000000000013L, 130L, 140L, 150L])
+  uci_put_row(db, big, 99L, "b", [17L, 19L, 23L, 29L, 31L, 37L, 41L, 43L, 47L, 53L, 59L, 61L, 67L, 71L])
+  debug_assert(uci_sig_both(db, big, 100L, "large") == "2,6000000000000000001,4000000000000000003,2000000000000000007,3000000000000000013,", "large")
+  debug_assert(uci_sig_both(db, big, 99L, "with one before") == "3,6000000000000000018,4000000000000000022,2000000000000000030,3000000000000000072,", "with one before")
+  debug_assert(uci_sig_both(db, big, 102L, "none from it") == "0,0,0,0,0,", "none from it")
+  db.close()
+}
+
+test "usage-cache sig: a subagent's call of the session between costs a retry, never a main call missed, and keeps the whole remake's" (w : World) {
+  station_sys::set_world(w)
+  let (dir, path, db) = uci_file_db("uci-sub")
+  let s = "uci-sub"
+  uci_long_session(db, s, 30)
+  let other = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  ucd_call(other, s + "-m0", s, UCD_NOW - UCD_Q + 1000L, 39500L, 41000L)
+  let rev = uci_rev(other, s)
+  let mut got = (0, false)
+  let mut sums = 0
+  let mut calls_read = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], r : Int, _vm : Int) -> Unit {
+    if sql == builders_usage::UC_EXISTING_SIG_FROM {
+      sums = sums + 1
+    }
+    if sql == builders_usage::USAGE_CACHE_CALLS_READ {
+      calls_read = calls_read + r
+    }
+  }))
+  got = uci_observed(db, s, UCD_NOW, "subagent", fn(attempt : Int) {
+    if attempt == 0 {
+      w15c_call(other, s + "-sub0", s, UCD_NOW - UCD_Q + 2000L, "claude-opus-5-5", 1)
+      debug_assert(uci_rev(other, s) == rev, "a subagent's call leaves the note as it is")
+    }
+  })
+  db.set_query_observer(None)
+  debug_assert(got.0 == 2 && !got.1, "retried once, no fall back")
+  debug_assert(sums == 0, "told by its calls: " + sums.to_string())
+  // (the retry made from the note's quarter again, not whole: its main calls read twice, none of the days before)
+  debug_assert(calls_read == 12, "the last quarter's calls alone, twice: " + calls_read.to_string())
+  ucd_whole(db, s, UCD_NOW, "a subagent's call between")
+  // A main call and a subagent's together: the main call made.
+  ucd_call(other, s + "-m1", s, UCD_NOW - UCD_Q + 3000L, 39500L, 41000L)
+  let _ = uci_observed(db, s, UCD_NOW, "both", fn(attempt : Int) {
+    if attempt == 0 {
+      w15c_call(other, s + "-sub1", s, UCD_NOW - UCD_Q + 4000L, "claude-opus-5-5", 1)
+      ucd_call(other, s + "-m2", s, UCD_NOW - UCD_Q + 5000L, 39000L, 42000L)
+    }
+  })
+  ucd_whole(db, s, UCD_NOW, "a main call and a subagent's between")
+  debug_assert(br_count(db, "SELECT records AS n FROM usage_cache_15m WHERE session = ?1 AND quarter = ?2", [base_codec::json_str(s), sql_db::int64_to_json(UCD_NOW / UCD_Q - 1L)]) == 8, "the last quarter's main calls alone")
+  other.close()
+  db.close()
+  uci_drop_file_db(dir, path)
+}

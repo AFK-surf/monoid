@@ -1,0 +1,165 @@
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+test "diskLow accelerates archive eviction cooldown and round cap while keeping seal cap" (w : World) {
+  station_sys::set_world(w)
+  ca_round_must(CLOUD_EVICT_MOST == 64 && CLOUD_EVICT_EVERY_MS == 7200000L, "normal constants unchanged")
+  ca_round_must(CLOUD_DISK_LOW_EVICT_MOST == 256 && CLOUD_DISK_LOW_EVICT_EVERY_MS == 300000L, "diskLow constants")
+  let (rig, _) = ca_round_sealed(8)
+  let mut low = true
+  let cloud = rig.cloud(
+    check_most=2,
+    seal_most=2,
+    evict_most=2,
+    evict_every_ms=CLOUD_EVICT_EVERY_MS,
+    disk_low=fn() -> Bool { low },
+    disk_low_evict_most=4,
+    disk_low_evict_every_ms=CLOUD_DISK_LOW_EVICT_EVERY_MS,
+  )
+  // Under diskLow=true, round 1 evicts 4 (expanded check_most/evict_most).
+  let t0 = rig.now_ref[0]
+  let r1 = match cloud.upkeep(rig.db, t0) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(r1.evicted == 4, "diskLow expands evict_most and check_most to 4, got " + r1.evicted.to_string())
+
+  // At 5m - 1 under diskLow=true: eviction is still held.
+  rig.now_ref[0] = t0 + CLOUD_DISK_LOW_EVICT_EVERY_MS - 1L
+  let r2 = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(r2.evicted == 0, "held at 5m - 1 under diskLow")
+
+  // At 5m under diskLow=true: eviction runs again (4 remaining due conversations).
+  rig.now_ref[0] = t0 + CLOUD_DISK_LOW_EVICT_EVERY_MS
+  let r3 = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(r3.evicted == 4, "evicts at 5m under diskLow, got " + r3.evicted.to_string())
+
+  // Add 3 unsealed archived conversations: under diskLow=true, seal_most stays capped at 2 (not expanded to 4).
+  for i in 1..=3 {
+    let _ = rig.add_archived("u" + i.to_string(), (8 + i).to_int64(), 1000L, "rt-u" + i.to_string())
+  }
+  let t_last = rig.now_ref[0]
+  rig.now_ref[0] = t_last + 1000L
+  let r_seal1 = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(r_seal1.sealed == 2 && r_seal1.evicted == 0, "diskLow keeps seal_most at 2 even with check_most=4, got " + r_seal1.sealed.to_string())
+  rig.now_ref[0] = t_last + 2000L
+  let r_seal2 = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(r_seal2.sealed == 1, "seals 3rd unsealed conversation")
+
+  // Clear diskLow=false: immediately restores 2h cooldown and normal evict_most=2.
+  low = false
+  rig.now_ref[0] = t_last + CLOUD_DISK_LOW_EVICT_EVERY_MS
+  let r4 = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(r4.evicted == 0, "diskLow=false immediately restores 2h cooldown")
+
+  rig.now_ref[0] = t_last + CLOUD_EVICT_EVERY_MS
+  let r5 = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(r5.evicted == 2, "diskLow=false immediately restores evict_most=2, got " + r5.evicted.to_string())
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "cancelled S3 requests and stopping log info instead of warn and still issue abort_send" (w : World) {
+  station_sys::set_world(w)
+  // 1. s3_request maps Cancelled -> reason "cancelled" and Offline -> reason "offline".
+  let target = ca_backup_cfg(true, true, 7, "kept").s3[0]
+  let cancel_cli = station_replica::S3Client::new(
+    target,
+    fn() -> Int64 { 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      Err("S3 request cancelled")
+    },
+  )
+  match s3_request(cancel_cli, "GET", "k", Map::new(), Bytes::new(0)) {
+    Err(f) => ca_round_must(f.reason == "cancelled" && f.why == "S3 request cancelled", "expected cancelled S3Failure, got " + f.reason + ": " + f.why)
+    Ok(_) => panic("expected cancelled S3Failure")
+  }
+  let offline_cli = station_replica::S3Client::new(
+    target,
+    fn() -> Int64 { 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      Err("S3 request failed")
+    },
+  )
+  match s3_request(offline_cli, "GET", "k", Map::new(), Bytes::new(0)) {
+    Err(f) => ca_round_must(f.reason == "offline", "expected offline S3Failure, got " + f.reason)
+    Ok(_) => panic("expected offline S3Failure")
+  }
+
+  // 2. seal_groups and prepare_evict_inner log INFO (zero WARN) on cancel, WARN on real transport failure.
+  let (rig, _) = ca_round_sealed(1)
+  let _ = rig.add_archived("s2", 2L, 1000L, "rt-2")
+  let infos : Array[String] = []
+  let warns : Array[String] = []
+  let cancel_cloud = ca_archive(CloudArchiveConfig::{
+    ..rig.cloud().cfg,
+    send: fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      Err("S3 request cancelled")
+    },
+    log_info: fn(m : String) -> Unit { infos.push(m) },
+    log_warn: fn(m : String) -> Unit { warns.push(m) },
+  })
+  let _ = cancel_cloud.prepare_evict_if_due(rig.db, "s1", rig.now_ref[0], 7)
+  let _ = cancel_cloud.seal_groups(rig.db, ["s2"])
+  ca_round_must(warns.length() == 0, "cancelled seal/verify must emit zero WARN, got: " + warns.join(" | "))
+  ca_round_must(infos.contains("Archive verification cancelled"), "expected INFO Archive verification cancelled")
+  ca_round_must(infos.contains("Archive batch cancelled"), "expected INFO Archive batch cancelled")
+
+  let offline_infos : Array[String] = []
+  let offline_warns : Array[String] = []
+  let offline_cloud = ca_archive(CloudArchiveConfig::{
+    ..rig.cloud().cfg,
+    send: fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      Err("S3 request failed")
+    },
+    log_info: fn(m : String) -> Unit { offline_infos.push(m) },
+    log_warn: fn(m : String) -> Unit { offline_warns.push(m) },
+  })
+  let _ = offline_cloud.prepare_evict_if_due(rig.db, "s1", rig.now_ref[0], 7)
+  let _ = offline_cloud.seal_groups(rig.db, ["s2"])
+  ca_round_must(offline_warns.length() == 2, "real transport failure must still emit WARN for both verify and seal")
+
+  // 3. CloudArchive::client_of wires abort_send so cancelled multipart uploads still issue AbortMultipartUpload.
+  let aborted : Array[String] = []
+  let mut cancelled_part = false
+  let mp_cloud = ca_archive(CloudArchiveConfig::{
+    ..rig.cloud().cfg,
+    send: fn(m : String, u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      if cancelled_part { return Err("S3 request cancelled") }
+      if m == "POST" && u.contains("uploads=") {
+        return Ok(station_replica::S3HttpResponse::{ status: 200, headers: Map::new(), body: "<InitiateMultipartUploadResult><UploadId>ca-up-1</UploadId></InitiateMultipartUploadResult>".to_bytes() })
+      }
+      if m == "PUT" && u.contains("partNumber=1") {
+        cancelled_part = true
+        let rh : Map[String, String] = Map::new()
+        rh.set("ETag", "\"etag-1\"")
+        return Ok(station_replica::S3HttpResponse::{ status: 200, headers: rh, body: Bytes::new(0) })
+      }
+      Err("S3 request cancelled")
+    },
+    abort_send: Some(fn(m : String, u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      if m == "DELETE" && u.contains("uploadId=ca-up-1") { aborted.push("ca-up-1") }
+      Ok(station_replica::S3HttpResponse::{ status: 204, headers: Map::new(), body: Bytes::new(0) })
+    }),
+  })
+  let cli = mp_cloud.client_of(target)
+  let ctx = station_replica::Sfb1Context::{ ws: "ws", origin: CA_ORIGIN, logical_path: "archive/conv/a/chat" }
+  let uploader = match station_replica::S3StreamUploader::new(cli, "p/mp", Bytes::new(32), ctx, Bytes::new(16), part_bytes=262144) {
+    Ok(u) => u
+    Err(e) => panic(e)
+  }
+  let chunk = Bytes::new(262144)
+  match uploader.push_plain(chunk) {
+    Ok(_) => ()
+    Err(e) => panic("first chunk should succeed, got: " + e)
+  }
+  match uploader.push_plain(chunk) {
+    Ok(_) => ()
+    Err(e) => panic("second chunk should upload part 1, got: " + e)
+  }
+  match uploader.push_plain(chunk) {
+    Err(e) => ca_round_must(e == "S3 multipart upload failed: cancelled", "expected multipart cancelled, got: " + e)
+    Ok(_) => panic("expected multipart cancel")
+  }
+  ca_round_must(aborted.length() == 1 && aborted[0] == "ca-up-1", "CloudArchive::client_of must wire abort_send for AbortMultipartUpload")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

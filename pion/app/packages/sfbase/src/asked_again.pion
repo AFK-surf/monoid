@@ -1,5 +1,7 @@
 import "codec"
 import "collections"
+import "core_bus"
+import "settings"
 import "signals"
 
 // What a page put by at rest on the stack's kept left (Nav::try_park_left) shows as it is taken back: its topics asked
@@ -7,15 +9,62 @@ import "signals"
 // till the core's first answer. What a structure is switched by holds what it last read meanwhile, so nothing of the
 // page is let go and made again for that moment; what was never read (a page opened cold) is as the topic says.
 
+fn topic_auth_ws(params : collections::OrderedMap[String, codec::Json]) -> String {
+  match collections::ordered_map_get_mapkey(params, "station") {
+    Some(codec::Json::String(s)) if s != "" => settings::workspace_of(s)
+    _ => match collections::ordered_map_get_mapkey(params, "workspace") {
+      Some(codec::Json::String(w)) => w
+      _ => ""
+    }
+  }
+}
+
 ///|
 /// Topic `name` with `params` as `src` reads it, its value: what it last was while it is asked again (no value, no
-/// error), read as it changes.
+/// error) within the same auth epoch (`workspace_auth_epoch`), read as it changes.
 pub fn topic_value_held(src : Source, name : String, params : collections::OrderedMap[String, codec::Json]) -> signals::Computed[Option[codec::Json]] {
+  let ws = topic_auth_ws(params)
+  let held_epoch = signals::ref_new(-1)
   signals::computed(fn(was) {
+    let epoch = workspace_auth_epoch(ws)
     let t = src.topic(name, params).get()
     match (t.value, t.error, was) {
-      (None, None, Some(Some(v))) => Some(v)
-      _ => t.value
+      (None, None, Some(Some(v))) if epoch == held_epoch.v => Some(v)
+      _ => {
+        held_epoch.v = if t.value is Some(_) && t.error is Option::None { epoch } else { -1 }
+        t.value
+      }
+    }
+  }, same=fn(a, b) {
+    match (a, b) {
+      (Some(x), Some(y)) => settings::json_same(x, y)
+      (None, None) => true
+      _ => false
+    }
+  }, loc="src/sfbase/asked_again.pion@stillfail")
+}
+
+///|
+/// Typed topic `name` with `params` as `src` reads it via `read`, holding the decoded struct across `(None, None)`
+/// re-asks within the same auth epoch (`workspace_auth_epoch`) rather than caching an evictable native `"view N"` mark.
+pub fn topic_typed_held[T : Eq](
+  src : Source,
+  name : String,
+  params : collections::OrderedMap[String, codec::Json],
+  read : (Option[codec::Json]) -> Option[T],
+) -> signals::Computed[Option[T]] {
+  let ws = topic_auth_ws(params)
+  let held_epoch = signals::ref_new(-1)
+  signals::computed(fn(was) {
+    let epoch = workspace_auth_epoch(ws)
+    let t = src.topic(name, params).get()
+    match (t.value, t.error, was) {
+      (None, None, Some(Some(prev))) if epoch == held_epoch.v => Some(prev)
+      _ => {
+        let next = read(t.value)
+        held_epoch.v = if next is Some(_) && t.error is Option::None { epoch } else { -1 }
+        next
+      }
     }
   }, same=fn(a, b) {
     match (a, b) {
@@ -27,11 +76,17 @@ pub fn topic_value_held(src : Source, name : String, params : collections::Order
 }
 
 ///|
-/// Chat `r`'s head JSON (`chat_head_json`, without `messages`): what it last was while the `chat` topic is asked again
+/// Chat `r`'s `chatFeedback` view held across re-asks as its struct.
+pub fn chat_feedback_held(src : Source, r : ChatRef) -> signals::Computed[Option[core_bus::TypedChatFeedbackView]] {
+  topic_typed_held(src, "chatFeedback", chat_params(r), chat_feedback_of)
+}
+
+///|
+/// Chat `r`'s head (`chat_head_raw`, without `messages`): what it last was while the `chat` topic is asked again
 /// (no value, no error), read as it changes.
-pub fn chat_head_json_held(src : Source, r : ChatRef) -> signals::Computed[Option[codec::Json]] {
+pub fn chat_head_raw_held(src : Source, r : ChatRef) -> signals::Computed[Option[core_bus::TypedChatView]] {
   signals::computed(fn(was) {
-    match chat_head_json(src, r) {
+    match chat_head_raw(src, r) {
       Some(v) => Some(v)
       Option::None =>
       match (src.topic("chat", chat_params(r)).get().error, was) {
@@ -41,7 +96,7 @@ pub fn chat_head_json_held(src : Source, r : ChatRef) -> signals::Computed[Optio
     }
   }, same=fn(a, b) {
     match (a, b) {
-      (Some(x), Some(y)) => physical_equal(x, y)
+      (Some(x), Some(y)) => chat_head_raw_same(x, y)
       (None, None) => true
       _ => false
     }
@@ -49,17 +104,57 @@ pub fn chat_head_json_held(src : Source, r : ChatRef) -> signals::Computed[Optio
 }
 
 ///|
-/// The station at `address` as the workspace in view's marks show it (station_marks): what it last was while their rows
-/// are asked again (no value, or only a kept one, and no error), read as it changes.
+/// The station at `address` as its workspace's marks show it (station_marks, falling back to the workspace in view for
+/// an address without a workspace): what it last was while their rows are asked again (no value, or only a kept one,
+/// and no error), read as it changes.
 pub fn station_mark_held(src : Source, address : String) -> signals::Computed[Option[Station]] {
+  station_mark_at_held(src, address, fn() { Option::None })
+}
+
+///|
+/// The chatRow topic follows a move even when the page and its draft still use the original key.
+pub fn chat_station_held(src : Source, r : ChatRef) -> signals::Computed[Option[Station]] {
+  station_mark_at_held(src, r.station, fn() {
+    let held = read_held_found(src)
+    guard held("chatRow", whole_params(r.station, r.session)) is Some(row) else {
+      // The composer can mount before the page holds its row.
+      chat_row_opened.get() |> ignore
+      return Option::None
+    }
+    Some(row)
+  })
+}
+
+///|
+fn station_mark_at_held(src : Source, original : String, chat_row : () -> Option[TopicState]) -> signals::Computed[Option[Station]] {
   signals::computed(fn(was) {
-    let w = match workspace_in_view(src).0 {
-      Some(w) => w.id
-      Option::None => ""
+    let row = chat_row()
+    let station = match row {
+      Some(t) => settings::text(t.value, "station")
+      None => ""
+    }
+    let address = if station == "" { original } else { station }
+    let ws = if address.contains("/") { settings::workspace_of(address) } else { "" }
+    let w = if ws != "" {
+      ws
+    } else {
+      match workspace_in_view(src).0 {
+        Some(w) => w.id
+        Option::None => ""
+      }
     }
     let found = collections::arr_iter(station_marks(src, w)).find_first(fn(s) { s.address == address })
+    // A destination known to the core can be absent from the workspace's station list.
+    if found is None && address != original && w != "" && settings::workspace_of(original) == w && settings::workspace_of(address) == w {
+      if row is Some(t) && !t.is_retained() && t.error is None && !t.waiting {
+        let name = settings::text(t.value, "stationName")
+        if name != "" {
+          return Some(Station::{ address, name, emoji: settings::text(t.value, "stationEmoji"), icon: settings::text(t.value, "stationIcon"), via: "" })
+        }
+      }
+    }
     match (found, was) {
-      (None, Some(Some(prev))) => {
+      (None, Some(Some(prev))) if address == original && prev.address == address => {
         let t = station_rows(src, w)
         if (t.value is Option::None || t.kept()) && t.error is Option::None {
           Some(prev)

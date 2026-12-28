@@ -1,0 +1,170 @@
+///|
+test "folders: organizing keeps the sidebar in place and ignores the answer after cancel" {
+  let (t, _) = folder_desk("projects-arc")
+  let y = fn() { t.get(.Link, label="周报的模板").rect.1 }
+  let before = y()
+  t.click(.Button, label="一键整理")
+  t.run_for(400.0)
+  if (y() - before).abs() > 0.5 { panic("request moved the sidebar") }
+  t.click(.Button, label="取消")
+  t.run_for(1200.0)
+  if t.find("整理建议") is Some(_) || (y() - before).abs() > 0.5 { panic("late plan after cancel") }
+}
+
+///|
+test "folders: a partial plan retries only failed moves and one undo restores both batches" {
+  let (t, src) = folder_desk("projects-arc")
+  sffixture::fx_arc_plan_says.v = "foldersfail"
+  t.click(.Button, label="一键整理")
+  t.run_for(1400.0)
+  let plan = sfpages::organize_chosen()
+  let failed = collections::arr_filter(plan.moves, fn(m) { m.name == "界面打磨" })
+  if failed.is_empty() || failed.length() == plan.moves.length() { panic("need two destinations") }
+  let before = collections::arr_map(plan.moves, fn(m) { folder_of_title(src, m.title) })
+  t.click(.Button, label="应用整理")
+  t.run_for(600.0)
+  if sfpages::organize_chosen().moves != failed { panic("successful chats offered twice") }
+  let lead = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "新建" }))
+  t.tap(lead.1 + lead.3 + 30.0, lead.2 + lead.4 / 2.0)
+  t.type_text("2")
+  t.run_for(100.0)
+  if !sfpages::organize_chosen().new_folders[0].name.contains("2") { panic("retry lost the editable field") }
+  sffixture::fx_arc_plan_says.v = ""
+  t.click(.Button, label="重试")
+  t.run_for(700.0)
+  if sffixture::fx_arc_last_apply.length() < 2 { panic("retry did not apply: " + sfbase::toast_words()) }
+  if settings::items(Some(sffixture::fx_arc_last_apply[1]), "moves").length() != failed.length() { panic("retry sent a successful chat") }
+  t.click(.Button, label="撤销")
+  t.run_for(1000.0)
+  if sffixture::fx_arc_last_apply.length() != 3 { panic("undo did not apply") }
+  if settings::items(Some(sffixture::fx_arc_last_apply[2]), "moves").length() != plan.moves.length() { panic("incomplete undo") }
+  if collections::arr_map(plan.moves, fn(m) { folder_of_title(src, m.title) }) != before { panic("undo did not restore the first batch") }
+}
+
+///|
+test "folders: a long preview scrolls independently and keeps its controls reachable" {
+  let (t, _) = folder_desk("projects-arc")
+  preview_extra_moves(48)
+  let y = fn() { t.get(.Link, label="周报的模板").rect.1 }
+  let before = y()
+  t.click(.Button, label="一键整理")
+  t.run_for(1500.0)
+  if sfpages::organize_chosen().moves.length() != 50 { panic("expected 50 moves") }
+  let apply = t.get(.Button, label="应用整理").rect
+  if apply.1 < 0.0 || apply.1 + apply.3 > 800.0 { panic("footer outside the window") }
+  let row = fn() { t.get(.Checkbox, label="计划内的对话 0").rect.1 }
+  let top = row()
+  t.wheel(apply.0 + 8.0, apply.1 - 120.0, 420.0)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Checkbox, label="计划内的对话 0") is Some(_) && row() >= top - 1.0 { panic("preview body did not scroll") }
+  if (t.get(.Button, label="应用整理").rect.1 - apply.1).abs() > 0.5 { panic("footer scrolled") }
+  t.click(.Button, label="取消")
+  t.run_for(ui::move_most_ms)
+  if (y() - before).abs() > 0.5 { panic("preview changed the sidebar position") }
+}
+
+///|
+test "folders: reduced motion keeps feedback and undo available" {
+  let (t, src) = folder_desk("projects-arc-zero")
+  t.set_reduce_motion(true)
+  t.click(.Button, label="一键整理")
+  t.run_for(1200.0)
+  t.click(.Button, label="应用整理")
+  t.run_for(250.0)
+  if sfpages::flip_armed() || folder_of_title(src, "迁移数据库的演练") != "界面打磨" { panic("not settled after apply") }
+  t.click(.Button, label="撤销")
+  t.run_for(500.0)
+  if folder_of_title(src, "迁移数据库的演练") != "" { panic("undo failed") }
+  t.set_reduce_motion(false)
+}
+
+///|
+test "folders: scrolling away while waiting leaves the plan and offscreen destination for explicit review" {
+  new_run()
+  let src = fixture_app("projects-arc")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=420.0, platform=0, loc="src/sfapp/folder_preview_wbtest_test.pion:85@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let y = fn() { t.get(.Link, label="周报的模板").rect.1 }
+  let start = y()
+  sticky_scroll_by(t, 150.0, 250.0, 900.0)
+  t.click(.Button, label="一键整理")
+  sticky_scroll_by(t, 150.0, 250.0, -900.0)
+  if (y() - start).abs() > 0.5 || t.query(.Button, label="应用整理") is Some(_) { panic("the late preview interrupted the reader") }
+  t.click(.Button, label="查看")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="应用整理")
+  t.run_for(ui::move_most_ms * 2.0)
+  let target = collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.label.starts_with("查看 ") })
+  guard target is Some(button) else { panic("offscreen destination not offered") }
+  t.click(.Button, label=button.label)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=button.label) is Some(_) { panic("destination offered twice") }
+  t.click(.Button, label="撤销")
+  t.run_for(ui::move_most_ms * 3.0)
+  if (y() - start).abs() > 0.5 { panic("undo did not restore the reader") }
+}
+
+///|
+fn preview_extra_moves(count : Int) -> Unit {
+  for i in 0..<count {
+    sffixture::fx_arc_plan_extra.push(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::Number((3000 + i).to_double(), None)), ("project", codec::Json::String("界面打磨")), ("title", codec::Json::String("计划内的对话 " + i.to_string()))])))
+  }
+}
+
+///|
+test "folders: the selection and request agree for one or eight chats" {
+  for size in [1, 8] {
+    let (t, _) = folder_desk("projects-arc")
+    if size == 8 { preview_extra_moves(6) }
+    t.click(.Button, label="一键整理")
+    t.run_for(1400.0)
+    if size == 1 {
+      t.click(.Button, label="不新建这个文件夹")
+      t.run_for(ui::move_most_ms)
+    }
+    if sfpages::organize_chosen().moves.length() != size { panic("selection does not match the preview") }
+    t.click(.Button, label="应用整理")
+    t.run_for(ui::move_most_ms)
+    if sffixture::fx_arc_last_apply.length() != 1 || settings::items(Some(sffixture::fx_arc_last_apply[0]), "moves").length() != size { panic("wrong request size") }
+  }
+}
+
+///|
+test "folders: exiting a partial preview by cancel or outside keeps the successful batch reversible" {
+  for outside in [false, true] {
+    let (t, src) = folder_desk("projects-arc")
+    sffixture::fx_arc_plan_says.v = "foldersfail"
+    t.click(.Button, label="一键整理")
+    t.run_for(1400.0)
+    let plan = sfpages::organize_chosen()
+    let before = collections::arr_map(plan.moves, fn(m) { folder_of_title(src, m.title) })
+    t.click(.Button, label="应用整理")
+    t.run_for(600.0)
+    if before == collections::arr_map(plan.moves, fn(m) { folder_of_title(src, m.title) }) { panic("missing successful batch") }
+    if outside { t.tap(900.0, 300.0) } else { t.click(.Button, label="取消") }
+    t.run_for(ui::move_most_ms)
+    if sfbase::toast_words() != "已整理 1 个对话" { panic("missing undo after dismissal, outside=" + outside.to_string() + ": " + sfbase::toast_words()) }
+    sffixture::fx_arc_plan_says.v = ""
+    t.click(.Button, label="撤销")
+    t.run_for(1000.0)
+    if sffixture::fx_arc_last_apply.length() != 2 || collections::arr_map(plan.moves, fn(m) { folder_of_title(src, m.title) }) != before { panic("dismissed batch not restored") }
+  }
+}
+
+///|
+test "folders: Comma preview footer keeps its corners in light and dark" {
+  for dark in [false, true] {
+    new_run()
+    let src = fixture_app("projects-arc")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, dark=dark, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/folder_preview_wbtest_test.pion:159@stillfail")
+    t.run_for(first_page_ms + ui::move_most_ms)
+    t.click(.Button, label="一键整理")
+    t.run_for(1400.0)
+    if t.get(.Button, label="应用整理").rect.3 != 32.0 { panic("changed Comma button height") }
+    if !t.corner_faults().is_empty() { panic(t.corner_faults().join(", ")) }
+    t.click(.Button, label="应用整理")
+    t.run_for(900.0)
+    t.click(.Button, label="撤销")
+    t.run_for(1000.0)
+  }
+}

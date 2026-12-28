@@ -1,6 +1,7 @@
 // The station as the MoonBit program composes it (station/mb src/station_main), held where it fell short of the
-// TypeScript: what the event streams told goes over to the next process whichever program wrote it (run/events.json,
-// api/events.ts `eventsHandoverFile`), Node's to the program's and back; the launcher asked to start the front again
+// TypeScript: what the event streams told goes over to the next process (run/events.json, api/events.ts
+// `eventsHandoverFile`), the program's own and what a Node station wrote before it was updated to the program
+// (events-handed-by-node.json); the launcher asked to start the front again
 // (`restartFront`, ops/launcher.ts) where it hands its sockets down and hears the heartbeat; a profile's sign-in for a
 // new profile run by the program's own sign-ins (login.ts's LoginManager: `codex login --device-auth`, its page and
 // code in the overview, its end making the profile); the machine's own logins (machine.ts) read and a profile made on
@@ -15,10 +16,13 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { after, test } from "node:test";
-import { Events } from "../../../../station/src/api/events.ts";
+import { after, describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
-import { Store } from "../../../../station/src/store/store.ts";
+import { emptyStore, setupRetireHarness } from "./fault-replica-retire-harness.ts";
+import { TestStore } from "./test-store.ts";
+
+setupRetireHarness();
 
 const binary = mbStationBinary();
 const skip = binary === null ? "the MoonBit program (stillfail-reader) is not built here" : process.platform === "win32" ? "the launcher's descriptors are Unix's" : false;
@@ -69,7 +73,7 @@ async function launch(data: string, app: string, env: Record<string, string>, fl
   const fd = (s: Server) => (s as any)._handle.fd as number;
   const child = spawn(binary!, ["run", "--app", app, "--data", data, "--launcher-fds", "3,4,5", "--launcher-carries", "--launcher-heartbeat", ...flags], {
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
-    env: { HOME: fresh("home"), TMPDIR: tmpdir(), STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", ...env, PATH: env.PATH ?? toolsPath() },
+    env: { HOME: fresh("home"), TMPDIR: tmpdir(), STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", ...env, PATH: env.PATH ?? toolsPath() },
   });
   children.push(child);
   mcp.close();
@@ -147,6 +151,26 @@ function events(port: number, path: string) {
   return { opened, close: () => close(), told: () => toldIn(heard.join("")) };
 }
 
+async function stopped(s: Launched, label: string, ms = 20_000): Promise<number | null> {
+  const ac = new AbortController();
+  const race = await Promise.race([
+    s.ended.then((code) => ({ timedOut: false as const, code })),
+    delay(ms, undefined, { signal: ac.signal }).then(
+      () => ({ timedOut: true as const, code: null }),
+      () => ({ timedOut: false as const, code: null }),
+    ),
+  ]);
+  ac.abort();
+  if (race.timedOut) {
+    if (s.child.exitCode === null && s.child.signalCode === null) s.child.kill("SIGKILL");
+    const acKill = new AbortController();
+    await Promise.race([s.ended, delay(3000, undefined, { signal: acKill.signal }).catch(() => {})]);
+    acKill.abort();
+    throw new Error(`${label} did not exit within ${ms}ms after stop; said=${JSON.stringify(s.said)}; stderr=${s.err()}`);
+  }
+  return race.code;
+}
+
 /// What comes true within `ms` (a real process's doing, which nothing here can be told of).
 async function given<T>(what: string, look: () => Promise<T | null | false | undefined> | T | null | false | undefined, ms = 20_000): Promise<T> {
   const until = Date.now() + ms;
@@ -167,50 +191,33 @@ const readJson = (p: string) => {
 };
 
 /// A station's data directory with a chat of its own, there before it starts.
-function stationData(): { data: string; app: string; thread: number } {
+async function stationData(): Promise<{ data: string; app: string; thread: number }> {
   const data = fresh("data");
   const app = fresh("app");
   writeFileSync(join(app, "BUILD"), "9600\n");
   writeFileSync(join(data, "config.json"), `${JSON.stringify({ language: "en" })}\n`);
-  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
-  const thread = store.openThread("ember", "local", "t1", "first", null).id;
+  await emptyStore(data);
+  const store = new TestStore(data);
+  const thread = store.openThread("local", "t1", { title: "first" });
   store.close();
   return { data, app, thread };
 }
 
-/// Node's event streams (api/events.ts) on `data`, as main.ts makes them, taking up what the process `before` handed over.
-function nodeEvents(data: string, before: number | null) {
-  let listener: (change: any) => void = () => {};
-  const events = new Events({
-    readers: { read: async (op: string) => (op === "sharedOf" ? JSON.stringify({ rows: [], scope: null }) : "null") } as never,
-    said: () => [],
-    subscribe: (l) => ((listener = l), () => {}),
-    host: async () => ({}),
-    jobLog: () => null,
-    logNow: async () => null,
-    sessionExists: () => true,
-    handover: { file: join(data, "run", "events.json"), previous: { pid: before, gone: Promise.resolve() } },
-  });
-  return { events, change: (c: unknown) => listener(c) };
-}
-const owner = { sub: "owner", email: "owner@x", name: "Owner", role: "owner", workspace: "w", device: "d" };
-async function nodeStream(events: Events, since: string | null) {
-  const answer = await events.open(owner as never, "en", false, [], [], since);
-  const heard: string[] = [];
-  const body = answer.body as AsyncIterable<Buffer>;
-  const it = body[Symbol.asyncIterator]();
-  void (async () => {
-    for (;;) {
-      const n = await it.next().catch(() => ({ done: true, value: undefined }));
-      if (n.done) return;
-      heard.push(String(n.value));
-    }
-  })();
-  return { resumed: (answer.headers as Record<string, string>)["stillfail-resumed"] === "1", told: () => toldIn(heard.join("")), close: () => it.return?.() };
+/// What a Node station handed over as it stopped, its streams told of chat 1 twice: events-handed-by-node.json, as its
+/// event streams wrote it (`git show 10c3f902de:station/src/api/events.ts` `handOver`), said by this process, just now.
+function handedByNode(): { pid: number; at: number; log: { run: string; seq: number; forgotten: number; events: { n: number; text: string; at: number }[] }; shared: { until: number } } {
+  const handed = readJson(join(import.meta.dirname, "events-handed-by-node.json"));
+  const later = Date.now() - handed.at;
+  return {
+    ...handed, pid: process.pid, at: handed.at + later,
+    log: { ...handed.log, events: handed.log.events.map((e: { at: number }) => ({ ...e, at: e.at + later })) },
+    shared: { ...handed.shared, until: handed.shared.until + later },
+  };
 }
 
-test("the event streams' handover: the program's to the program's, to Node's, and Node's to the program's, each stream resumed with nothing missed", { skip }, async () => {
-  const { data, app, thread } = stationData();
+describe("live-accounts-handover", { concurrency: 2 }, () => {
+test("the event streams' handover: the program's to the program's, and a Node station's to the program's, each stream resumed with nothing missed", { skip }, async () => {
+  const { data, app, thread } = await stationData();
   // ── the program, then the program again ──
   const a = await launch(data, app, {});
   await a.next("ready", (m) => m.ready === true);
@@ -223,7 +230,7 @@ test("the event streams' handover: the program's to the program's, to Node's, an
   assert.equal((await ask(doorA, `/admin-api/threads/${thread}/title`, { method: "PUT", body: JSON.stringify({ title: "renamed twice" }) })).status, 200);
   await given("the second, told", () => streamA.told().filter((t) => t.event === "chat-changed" && t.id).length >= 2);
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0, a.err());
+  assert.equal(await stopped(a, "handover a"), 0, a.err());
   const handed = readJson(join(data, "run", "events.json"));
   assert.ok(handed !== null, `run/events.json written (${a.err()})`);
   assert.equal(handed.pid, a.child.pid, "written by the process that stopped");
@@ -244,39 +251,39 @@ test("the event streams' handover: the program's to the program's, to Node's, an
   const third = await given("B's own change", () => streamB.told().filter((t) => t.event === "chat-changed" && t.id).at(-1)?.id !== first.id && streamB.told().filter((t) => t.event === "chat-changed" && t.id).at(-1));
   assert.equal(third.id!.split(".")[0], first.id!.split(".")[0], "the same run");
   b.tell({ op: "stop" });
-  assert.equal(await b.ended, 0, b.err());
+  assert.equal(await stopped(b, "handover b"), 0, b.err());
 
-  // ── the program's, taken up by Node's ──
-  const { events: node, change } = nodeEvents(data, b.child.pid!);
-  const fromNode = await nodeStream(node, first.id!);
-  assert.equal(fromNode.resumed, true, `Node resumed the program's log: ${JSON.stringify(fromNode.told())}`);
-  await given("Node told again what came after", () => fromNode.told().filter((t) => t.event === "chat-changed").length >= 2);
-  assert.equal(fromNode.told().some((t) => t.event === "missed"), false, JSON.stringify(fromNode.told()));
+  streamB.close();
+
   // ── Node's, taken up by the program ──
-  // (a chat's rows changed in Node's store: told as `chat-changed`, as the program tells it)
-  const heardBefore = new Set(fromNode.told().map((t) => t.id));
-  change({ type: "thread", id: thread, entries: [] });
-  const nodeSaid = await given("Node's own change", () => fromNode.told().find((t) => t.event === "chat-changed" && t.id && !heardBefore.has(t.id))?.id);
-  await node.handOver();
-  fromNode.close();
-  assert.equal(readJson(join(data, "run", "events.json"))?.pid, process.pid, "Node wrote run/events.json");
+  const byNode = handedByNode();
+  const [heardThere, missedThere] = toldIn(byNode.log.events.map((e) => e.text).join(""));
+  for (const t of [heardThere, missedThere]) assert.ok(t?.event === "chat-changed" && t.data?.thread === thread, JSON.stringify(byNode.log));
+  writeFileSync(join(data, "run", "events.json"), JSON.stringify(byNode), { mode: 0o600 });
   const c = await launch(data, app, {});
   await c.next("ready", (m) => m.ready === true);
   const doorC = (await c.next("the agents' door", (m) => m.serving === "mcp")).port as number;
-  const streamC = events(doorC, `/admin-api/events?since=${encodeURIComponent(third.id!)}`);
+  const streamC = events(doorC, `/admin-api/events?since=${encodeURIComponent(heardThere!.id!)}`);
   const openedC = await streamC.opened;
+  assert.equal(openedC.status, 200);
   assert.equal(openedC.headers["stillfail-resumed"], "1", `the program resumed Node's log: ${JSON.stringify(streamC.told())}`);
-  await given(`Node's change (${nodeSaid}) told again`, () => streamC.told().some((t) => t.event === "chat-changed" && t.id === nodeSaid)).catch((e) => {
+  await given(`Node's change (${missedThere!.id}) told again`, () => streamC.told().some((t) => t.event === "chat-changed" && t.id === missedThere!.id)).catch((e) => {
     throw new Error(`${e.message}: ${JSON.stringify(streamC.told())}`);
   });
   assert.equal(streamC.told().some((t) => t.event === "missed"), false, JSON.stringify(streamC.told()));
+  assert.equal(existsSync(join(data, "run", "events.json")), false, "taken up, then removed");
+  // what C tells goes on from Node's numbers
+  assert.equal((await ask(doorC, `/admin-api/threads/${thread}/title`, { method: "PUT", body: JSON.stringify({ title: "renamed by C" }) })).status, 200);
+  const next = await given("C's own change", () => streamC.told().find((t) => t.event === "chat-changed" && t.id && t.id !== heardThere!.id && t.id !== missedThere!.id));
+  assert.equal(next.id!.split(".")[0], byNode.log.run, "the same run");
+  assert.ok(Number(next.id!.split(".")[1]) > byNode.log.seq, `numbered on: ${next.id}`);
   streamC.close();
   c.tell({ op: "stop" });
-  assert.equal(await c.ended, 0, c.err());
+  assert.equal(await stopped(c, "handover c"), 0, c.err());
 });
 
 test("the page's restart asks the launcher to start the front again where it hands its sockets down and hears the heartbeat", { skip }, async () => {
-  const { data, app } = stationData();
+  const { data, app } = await stationData();
   // The launcher's record (run/station.json): a process of the test's in its place, which a SIGUSR2 would end.
   const stand = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
   children.push(stand);
@@ -290,7 +297,7 @@ test("the page's restart asks the launcher to start the front again where it han
   assert.deepEqual(await a.next("restartFront", (m) => m.restartFront !== undefined), { restartFront: true });
   assert.equal(stand.exitCode === null && stand.signalCode === null, true, "the launcher's process is not signalled");
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0, a.err());
+  assert.equal(await stopped(a, "handover a"), 0, a.err());
 });
 
 /// A Codex id token naming `email` (its signature not checked here).
@@ -323,7 +330,7 @@ exit 0
 `;
 
 test("a sign-in for a new profile run by the program's own sign-ins: its page and code in the overview, its end making the profile", { skip }, async () => {
-  const { data, app } = stationData();
+  const { data, app } = await stationData();
   const approve = join(fresh("approve"), "approved");
   const path = toolsPath({ codex: fakeCodex(approve, "new@example.com") });
   const a = await launch(data, app, { PATH: path });
@@ -364,11 +371,11 @@ test("a sign-in for a new profile run by the program's own sign-ins: its page an
   await given("dropped from the overview", async () => !(JSON.parse((await ask(door, "/admin-api/overview")).body).logins ?? []).some((x: any) => x.id === again.id));
   await given("its home removed", () => !existsSync(join(data, "homes", again.id)));
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0, a.err());
+  assert.equal(await stopped(a, "handover a"), 0, a.err());
 });
 
 test("the machine's own logins read, and a profile made on the machine's Codex login", { skip }, async () => {
-  const { data, app } = stationData();
+  const { data, app } = await stationData();
   const home = fresh("home");
   mkdirSync(join(home, ".codex"), { recursive: true });
   writeFileSync(join(home, ".codex", "auth.json"), authJson("machine@example.com"));
@@ -388,7 +395,7 @@ test("the machine's own logins read, and a profile made on the machine's Codex l
   const profile = (readJson(join(data, "config.json"))?.profiles ?? []).find((p: any) => p.id === "machine-codex");
   assert.equal(profile?.machine, true, JSON.stringify(readJson(join(data, "config.json"))));
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0, a.err());
+  assert.equal(await stopped(a, "handover a"), 0, a.err());
 });
 
 test("a machine that only runs tasks keeps its own release: `stillfail update --beta` answered by SIGHUP", { skip }, async () => {
@@ -420,7 +427,7 @@ test("a machine that only runs tasks keeps its own release: `stillfail update --
   assert.equal(answer, "ok beta\n");
   assert.equal(readJson(join(data, "config.json"))?.updateChannel ?? readJson(join(data, "config.json"))?.channel, "beta", JSON.stringify(readJson(join(data, "config.json"))));
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0, a.err());
+  assert.equal(await stopped(a, "handover a"), 0, a.err());
 });
 
 /// What the parts said to the station, asked through `STILLFAIL_PARTS_DOOR`'s place (live_p5_3.mbt `/parts/…`).
@@ -430,7 +437,7 @@ async function parts(door: number, path: string, body: unknown): Promise<{ statu
 }
 
 test("a session archived keeps its jobs that ended and their logs, and a hand-over's kept sends are kept and given under the thread's id there", { skip }, async () => {
-  const { data, app } = stationData();
+  const { data, app } = await stationData();
   const work = fresh("work");
   // (in a workspace: a station in none refuses a job's start)
   mkdirSync(join(data, "mesh"), { recursive: true });
@@ -438,9 +445,9 @@ test("a session archived keeps its jobs that ended and their logs, and a hand-ov
   const a = await launch(data, app, { STILLFAIL_PARTS_DOOR: "1" });
   await a.next("ready", (m) => m.ready === true);
   const door = (await a.next("the agents' door", (m) => m.serving === "mcp")).port as number;
-  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const store = new TestStore(data);
   try {
-    store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: work, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
+    store.insertSession({ key: "s1", workspace: work, token: "t1" });
     const over = await parts(door, "/ask/jobs.start", ["s1", "over", "echo done", work, null, false, false]);
     assert.equal(over.status, 200, JSON.stringify(over.body));
     await given("the first job ended", () => {
@@ -467,5 +474,6 @@ test("a session archived keeps its jobs that ended and their logs, and a hand-ov
     store.close();
   }
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0, a.err());
+  assert.equal(await stopped(a, "handover a"), 0, a.err());
+});
 });

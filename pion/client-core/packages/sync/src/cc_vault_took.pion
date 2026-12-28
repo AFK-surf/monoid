@@ -147,7 +147,7 @@ fn ClientCore::vault_took_as(self : ClientCore, ws : String, v : base_codec::Jso
   let theirs = sub.length() > 0 && !vault_is_ws(v) && vj_text(v, "owner") == sub
   let current = fn() -> Option[vault::LockView] {
     match lock {
-      Ok(l) => vault_core::signed_by_current(l, codec_to_form(v))
+      Ok(l) => vault_core::signed_by_current(l, codec_to_form(v), checks=self.vault_verify_crypto())
       Err(_) => None
     }
   }
@@ -200,7 +200,7 @@ fn ClientCore::vault_waiting_as(self : ClientCore, ws : String, lock : vault::Lo
     return None
   }
   let fv = codec_to_form(v)
-  if !vault_core::keys_gone(lock, fv) || !vault_core::manager_in(lock, fv) {
+  if !vault_core::keys_gone(lock, fv, checks=self.vault_verify_crypto()) || !vault_core::manager_in(lock, fv) {
     return None
   }
   let owner = vj_text(v, "owner")

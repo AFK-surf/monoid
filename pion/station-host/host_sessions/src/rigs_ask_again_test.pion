@@ -6,26 +6,26 @@ fn raa_assert(ok : Bool, why : String) -> Unit {
 }
 
 fn raa_stopping(msg : String) -> host_mesh::PeerReply {
-  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: true, stopped: true, stopping: true, no_bytes: false }
+  host_mesh::PeerReply::{ token: 0L, result: Err(msg), refused: false, unreached: true, stopped: true, stopping: true, no_bytes: false }
 }
 
 fn raa_timeout_stopped(msg : String) -> host_mesh::PeerReply {
-  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: true, stopped: true, stopping: false, no_bytes: false }
+  host_mesh::PeerReply::{ token: 0L, result: Err(msg), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
 }
 
 fn raa_unreached_not_stopped(msg : String) -> host_mesh::PeerReply {
-  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: true, stopped: false, stopping: false, no_bytes: false }
+  host_mesh::PeerReply::{ token: 0L, result: Err(msg), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false }
 }
 
 fn raa_refusal(msg : String) -> host_mesh::PeerReply {
-  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: false, stopped: false, stopping: false, no_bytes: false }
+  host_mesh::PeerReply::{ token: 0L, result: Err(msg), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
 }
 
 fn raa_run(method : String, failures : Array[host_mesh::PeerReply]) -> (Result[String, String], Int, Array[Int]) {
   let mut idx = 0
   let mut calls = 0
   let waits : Array[Int] = []
-  let res = host_mesh::ask_rig_with_retry(
+  let res = host_mesh::ask_rig_reply_with_retry(
     method,
     fn() -> host_mesh::PeerReply {
       calls = calls + 1
@@ -37,6 +37,7 @@ fn raa_run(method : String, failures : Array[host_mesh::PeerReply]) -> (Result[S
       host_mesh::PeerReply::{
         token: 0L,
         result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("answered", base_codec::json_str(method))]), None)),
+        refused: false,
         unreached: false,
         stopped: false,
         stopping: false,
@@ -44,14 +45,14 @@ fn raa_run(method : String, failures : Array[host_mesh::PeerReply]) -> (Result[S
       }
     },
     fn(ms : Int) -> Unit { waits.push(ms) },
-  )
+  ).result
   let out = match res { Ok(ans) => Ok(field(ans.json(), "answered")); Err(e) => Err(e) }
   (out, calls, waits)
 }
 
 test "parity(rigs-ask-again): idempotent reads and signed statements back off [50, 150, 300] ms only on typed PeerReply.stopping" {
   let cut = raa_stopping("the other station is stopping: the request got no answer from it")
-  for method in ["rig.log", "rig.describe", "rig.proof", "rig.grant", "rig.revoke", "rig.release", "rig.settings", "rig.device", "rig.added"] {
+  for method in ["rig.log", "rig.describe", "rig.proof", "rig.grant", "rig.revoke", "rig.revoke.carry", "rig.release", "rig.delegate.release", "rig.settings", "rig.device", "rig.added"] {
     let (res, calls, waits) = raa_run(method, [cut])
     raa_assert(res == Ok(method), method + " succeeded after typed stopping retry")
     raa_assert(calls == 2 && waits == [50], method + " 1 retry at 50ms")

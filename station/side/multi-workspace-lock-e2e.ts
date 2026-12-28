@@ -4,7 +4,8 @@
 // the station pins Lab's lock there, is taken into it by her signature, and her device reaches it in Lab; joining an
 // unlocked workspace is refused, and nothing of it is taken.
 //
-//   node station/side/multi-workspace-lock-e2e.ts   (a worktree with `pnpm run build` done in station/ and
+//   node scripts/native.ts run station-pion -- node station/side/multi-workspace-lock-e2e.ts
+//                                                   (a worktree with `pnpm run build` done in station/ and
 //                                                    `pnpm run build:cloud` at the top, the iroh dev relay on :3340;
 //                                                    PORT, default 8877, and PORT+1..+4 free)
 //
@@ -13,7 +14,8 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-const CORE = "../../client/core-ts/src/hosts/node.ts";
+import { stationProgram } from "../test/node-engine.ts";
+const CORE = "../../e2e/pion-core-driver.ts";
 type CoreAuth = { needsAuth(name: string): boolean; whenReady(): Promise<void>; takeMessage(m: unknown): boolean; callAuth(name: string, params: unknown): unknown };
 const { start, ClientAuthTracker } = (await import(CORE)) as {
   start: (dir: string, origin: string, listener: (client: number, json: string) => void) => { connect(): number; receive(client: number, json: string): void; close(): Promise<void> };
@@ -78,7 +80,7 @@ async function api(who: Account, method: string, path: string, body?: unknown): 
   return text ? JSON.parse(text) : null;
 }
 
-const env = () => ({ ...process.env, PATH: `${join(ROOT, "station/test/fake")}:${process.env.PATH}`, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner") });
+const env = () => ({ ...process.env, PATH: `${join(ROOT, "station/test/fake")}:${process.env.PATH}`, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_STATION_PION: stationProgram(), STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner") });
 const dir = join(WORK, "station");
 const data = join(dir, "data");
 const app = join(dir, "app");

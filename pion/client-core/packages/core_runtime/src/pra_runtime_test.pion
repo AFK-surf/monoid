@@ -139,7 +139,7 @@ test "P2-1 runtime_wake: >=30s away probes healthy Hub socket without closing; n
   let closes_before = count_op("ws.close")
   let opens_before = count_op("ws.open")
   // 1) Away 31s (> STREAM_AWAY_MS), no network switch / retry: must send ping probe and keep socket open.
-  runtime_wake(sess, Wake::{ at: h.rt.now(), away: 31000L, network: false, retry: false, station: "" })
+  runtime_wake(sess, Wake::{ at: h.rt.now(), away: 31000L, network: false, retry: false, station: "", asleep: "" })
   let _ = h.rt.run_ready()
   let ping_id = hub_ws_sent(h, "ping")
   pra_rt_must(ping_id.length() > 0, "away >= 30s wake sent Hub ping probe")
@@ -148,7 +148,7 @@ test "P2-1 runtime_wake: >=30s away probes healthy Hub socket without closing; n
   hub_ws_reply(h, "{\"type\":\"pong\",\"id\":\"" + ping_id + "\"}")
   let _ = h.rt.run_ready()
   // 2) Explicit network switch: must close stale Hub socket and redial immediately.
-  runtime_wake(sess, Wake::{ at: h.rt.now(), away: 0L, network: true, retry: false, station: "" })
+  runtime_wake(sess, Wake::{ at: h.rt.now(), away: 0L, network: true, retry: false, station: "", asleep: "" })
   let _ = h.rt.run_ready()
   pra_rt_must(count_op("ws.close") == closes_before + 1, "network switch closed stale Hub socket")
   pra_rt_must(h.take_fetch(IT_ORIGIN + "/v1/hub/token").is_some(), "network switch immediately requested fresh Hub grant/redial")

@@ -1,0 +1,27 @@
+import "base_codec"
+import "station_sys"
+
+fn tab_order_ids(users : UserBrowserScreens) -> String {
+  let ids : Array[String] = []
+  for row in users.listed(ScreenViews::new()) { ids.push(tab_string(row,"id")) }
+  ids.join(" ")
+}
+
+test "a person's browser tabs are listed in the order they were opened, over a restart too" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir()+"/sf-tab-order-"+station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(dir+"/browser")
+  let users = UserBrowserScreens::load(dir,true)
+  let opened = ["u_ffffffffffff","u_000000000001","u_aaaaaaaaaaaa","u_000000000002","u_999999999999","u_bbbbbbbbbbbb"]
+  for id in opened { users.put(UserBrowserTab::{id,url:"https://example.com/",title:"T",target:"",popup:false}) }
+  // A tab that went to another page stays where it stood; one closed and opened again is the newest.
+  users.put(UserBrowserTab::{id:"u_000000000001",url:"https://example.com/2",title:"T2",target:"",popup:false})
+  users.tabs.with_lock(fn(rows) { let _ = rows.remove("u_ffffffffffff") })
+  users.put(UserBrowserTab::{id:"u_ffffffffffff",url:"https://example.com/",title:"T",target:"",popup:false})
+  let want = "browser:u_000000000001 browser:u_aaaaaaaaaaaa browser:u_000000000002 browser:u_999999999999 browser:u_bbbbbbbbbbbb browser:u_ffffffffffff"
+  debug_assert(tab_order_ids(users) == want, tab_order_ids(users))
+  debug_assert(users.save(dir).is_ok(), "the tabs are saved")
+  let again = tab_order_ids(UserBrowserScreens::load(dir,true))
+  fb197_rm_dir(w,dir)
+  debug_assert(again == want, again)
+}

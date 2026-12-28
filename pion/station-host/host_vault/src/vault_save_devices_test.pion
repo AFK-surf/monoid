@@ -1,0 +1,239 @@
+// A secret to keep, waiting for its person's devices (station/test/vault-save.test.ts): whom it is sealed to as their
+// certificates come, are replaced or go, and what is left of one that was never written.
+
+import "base_codec"
+import "crypto"
+import "form"
+import "lock"
+import "sql_db"
+import "station_rules_bridge"
+import "station_sys"
+import "station_vault"
+
+fn vsd_must(ok : Bool, why : String) -> Unit { if !ok { panic("vault_save_devices_test: " + why) } }
+
+let VSD_WS : String = "w"
+
+struct VsdWorld {
+  db : sql_db::Db
+  path : String
+  actor : VaultActor
+  st : lock::LockState
+  alice : String
+}
+
+fn vsd_world(w : World, name : String) -> VsdWorld {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/vsd_" + name + "_" + ulid(clock_now_ms(w))
+  let _ = station_sys::mkdir_p(dir)
+  let path = dir + "/stillfail.db"
+  let (st, _, alice, _) = test_make_signed_genesis(VSD_WS, "alice", "alice@example.com", p_rep("11", 32), test_seed32(71))
+  VsdWorld::{ db: f6_setup_vault_db(path), path, actor: f6_actor(path), st, alice }
+}
+
+// Another member of the lock and their device.
+fn VsdWorld::member(self : VsdWorld, sub : String, email : String, seed : Int) -> String {
+  let dev = match crypto::ed25519_public_key(test_seed32(seed)) { Ok(k) => base_codec::hex_encode(k); Err(_) => panic("a device's key") }
+  p_add_member_device(self.st, sub, email, "member", dev, "ed25519:" + dev)
+  dev
+}
+
+fn vsd_priv(box_key : Int) -> Bytes {
+  let raw = Bytes::new(32)
+  for i in 0..<32 { raw[i] = box_key as Byte }
+  raw
+}
+
+// `dev`'s certificate, signed by `seed`, kept here as its put would keep it.
+fn VsdWorld::cert(self : VsdWorld, dev : String, seed : Int, box_key : Int, at : Double = 1000.0) -> form::Json {
+  let cert = p_make_box_cert(VSD_WS, dev, p_box_pub(box_key), at, test_seed32(seed))
+  let said = form::json_stringify(cert)
+  let _ = f6_ok(self.db.run("INSERT OR REPLACE INTO vault_box_signers(ws,device,signer,body) VALUES(?1,?2,json_extract(?3,'$.sig.key'),?3)", [text(VSD_WS), text(dev), text(said)]), "a certificate")
+  cert
+}
+
+fn vsd_write(db : sql_db::Db, id : String, owner : String, status : String) -> Unit {
+  let body = base_codec::json_obj([
+    ("ws", text(VSD_WS)), ("id", text(id)), ("session", text("s")), ("vault", text("")), ("owner", text(owner)), ("at", base_codec::json_int(1)),
+    ("item", text("i")), ("mode", text("env")), ("status", text(status)), ("box", text("")),
+    ("save", base_codec::json_obj([("kind", text("token")), ("name", text(id)), ("modes", strings(["env"])), ("hosts", strings([]))])), ("sealed", base_codec::json_arr([])),
+  ])
+  let _ = f6_ok(db.run("INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?1,?2,'s',?3,?4)", [text(VSD_WS), text(id), text(status), text(base_codec::json_stringify(body))]), "a request")
+}
+
+fn vsd_hold(actor : VaultActor, id : String, owner : String) -> Unit {
+  unsaved_put(Some(actor.unsaved), VSD_WS, id, "{\"value\":\"kept " + id + "\"}", owner=owner)
+}
+
+// A save waiting, its secret in memory alone.
+fn VsdWorld::waiting(self : VsdWorld, id : String, owner : String = "alice@example.com", status : String = "pending") -> Unit {
+  vsd_write(self.db, id, owner, status)
+  vsd_hold(self.actor, id, owner)
+}
+
+fn VsdWorld::body(self : VsdWorld, id : String) -> base_codec::Json {
+  match f6_ok(self.db.first("SELECT body FROM vault_requests WHERE ws=?1 AND id=?2", [text(VSD_WS), text(id)]), "read") {
+    Some(r) => deep_parse_json(row_text(r, "body"), "a request")
+    None => panic("no request " + id)
+  }
+}
+
+// What the device of box `box_key` opens of request `id`, or "" where nothing is sealed to it.
+fn VsdWorld::opens(self : VsdWorld, id : String, box_key : Int) -> String {
+  match base_codec::json_get(self.body(id), "sealed") {
+    Some(Arr(xs)) => {
+      for x in xs {
+        if field(x, "box") != p_box_pub(box_key) { continue }
+        match open_sealed_bytes(vsd_priv(box_key), "stillfail-vault-save/1\x00" + VSD_WS + "\x00" + id, field(x, "secret")) {
+          Ok(b) => return field(deep_parse_json(b.to_string(), "fields"), "value")
+          Err(e) => panic(grant_error(e))
+        }
+      }
+    }
+    _ => ()
+  }
+  ""
+}
+
+fn VsdWorld::held(self : VsdWorld, id : String) -> Bool { unsaved_get(Some(self.actor.unsaved), VSD_WS, id) is Some(_) }
+
+test "vault-save devices: a certificate seals what waits to it and names their vault; a replaced one takes the old one's place, one forged or removed is sealed nothing" (w : World) {
+  let t = vsd_world(w, "certs")
+  let c = t.cert(t.alice, 71, 81)
+  let vault = "{\"id\":\"v_1\",\"owner\":\"alice\",\"members\":[\"alice\"],\"epoch\":0,\"keys\":[{\"cert\":" + form::json_stringify(c) + "}]}"
+  let _ = f6_ok(t.db.run("INSERT INTO vaults(ws,id,body) VALUES(?1,'v_1',?2)", [text(VSD_WS), text(vault)]), "a vault")
+  t.waiting("r_1")
+  t.waiting("r_bob", owner="bob@example.com")
+  vsd_must(t.actor.boxed_in_db(t.db, t.st, c), "sealed")
+  vsd_must(t.opens("r_1", 81) == "kept r_1" && field(t.body("r_1"), "vault") == "v_1", "hers opens it, for her vault: " + base_codec::json_stringify(t.body("r_1")))
+  vsd_must(t.opens("r_bob", 81) == "", "another's is not hers")
+  // A newer certificate, kept already as the older one's news is handled: the newer key alone.
+  let newer = t.cert(t.alice, 71, 82, at=2000.0)
+  vsd_must(t.actor.boxed_in_db(t.db, t.st, c), "the older one's news again")
+  let _ = t.actor.boxed_in_db(t.db, t.st, newer)
+  vsd_must(t.opens("r_1", 82) == "kept r_1" && t.opens("r_1", 81) == "", "the newer key alone")
+  // One signed by a key that is not the device's.
+  let bob = t.member("bob", "bob@example.com", 72)
+  let forged = t.cert(bob, 99, 83)
+  let _ = t.actor.boxed_in_db(t.db, t.st, forged)
+  vsd_must(t.opens("r_bob", 83) == "", "nothing to a forged one")
+  let good = t.cert(bob, 72, 84)
+  vsd_must(t.actor.boxed_in_db(t.db, t.st, good) && t.opens("r_bob", 84) == "kept r_bob", "his own")
+  // His device removed: what is sealed anew leaves it out.
+  let _ = t.st.devices.remove(bob)
+  t.waiting("r_bob2", owner="bob@example.com")
+  let _ = t.actor.boxed_in_db(t.db, t.st, good)
+  vsd_must(t.opens("r_bob2", 84) == "", "nothing to a device removed")
+  t.db.close()
+}
+
+test "vault-save devices: a request decided meanwhile stays decided" (w : World) {
+  let t = vsd_world(w, "decided")
+  t.waiting("r_1", status="denied")
+  let c = t.cert(t.alice, 71, 81)
+  vsd_must(t.actor.boxed_in_db(t.db, t.st, c), "nothing to do")
+  vsd_must(t.opens("r_1", 81) == "" && field(t.body("r_1"), "status") == "denied", "left as decided")
+  t.db.close()
+}
+
+test "vault-save devices: of two members of one address, the save is sealed to its account's devices alone; one that says no account to nobody's" (w : World) {
+  let t = vsd_world(w, "address")
+  let other = t.member("alice-2", "Alice@example.com", 73)
+  t.waiting("r_1")
+  t.waiting("r_unsaid")
+  let _ = f6_ok(t.db.run("UPDATE vault_requests SET body=json_set(body,'$.ownerSub','alice') WHERE id='r_1'", []), "its account")
+  unsaved_put(Some(t.actor.unsaved), VSD_WS, "r_1", "{\"value\":\"kept r_1\"}", owner="alice@example.com", sub="alice")
+  let mine = t.cert(t.alice, 71, 81)
+  vsd_must(t.actor.boxed_in_db(t.db, t.st, mine), "the first's")
+  let theirs = t.cert(other, 73, 83)
+  vsd_must(t.actor.boxed_in_db(t.db, t.st, theirs), "the second's")
+  vsd_must(t.opens("r_1", 81) == "kept r_1" && t.opens("r_1", 83) == "", "its account's alone")
+  vsd_must(t.opens("r_unsaid", 81) == "" && t.opens("r_unsaid", 83) == "", "nobody's")
+  t.db.close()
+}
+
+test "vault-save devices: a save being made as a certificate comes is waited for and sealed to it" (w : World) {
+  let t = vsd_world(w, "race")
+  let c = t.cert(t.alice, 71, 81)
+  let making : Channel[Bool] = Channel::new(1)
+  let (actor, path) = (t.actor, t.path)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let db = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+      // (as `request_save_in_db` does: `held` kept from before the row to after the secret is in memory)
+      actor.held.with_lock(fn(_h) {
+        let _ = making.send(true)
+        vsd_write(db, "r_1", "alice@example.com", "pending")
+        vsd_hold(actor, "r_1", "alice@example.com")
+      })
+      db.close()
+    })
+    let _ = making.recv()
+    vsd_must(t.actor.boxed_in_db(t.db, t.st, c), "sealed")
+  })
+  vsd_must(t.opens("r_1", 81) == "kept r_1", "the save written meanwhile is not missed")
+  t.db.close()
+}
+
+test "vault-save devices: a certificate that met a busy store is sealed to later by the station itself, held to the lock as it is then" (w : World) {
+  let t = vsd_world(w, "later")
+  let bob = t.member("bob", "bob@example.com", 72)
+  t.waiting("r_1")
+  t.waiting("r_bob", owner="bob@example.com")
+  let a = station_rules_bridge::form_to_base(t.cert(t.alice, 71, 81))
+  let b = station_rules_bridge::form_to_base(t.cert(bob, 72, 82))
+  t.actor.rebox_later("", "station", a)
+  t.actor.rebox_later("", "station", a)
+  t.actor.rebox_later("", "station", b)
+  vsd_must(t.actor.handover.reboxes.with_lock(fn(m) { m.length() }) == 2, "one a device")
+  vsd_must(!t.actor.rebox_now(t.db, fn(_ : ReboxLater) -> Option[lock::LockState] { None }), "no lock to be read yet: kept")
+  vsd_must(t.opens("r_1", 81) == "", "nothing sealed")
+  let _ = t.st.devices.remove(bob)
+  vsd_must(t.actor.rebox_now(t.db, fn(x : ReboxLater) -> Option[lock::LockState] { if x.ws == VSD_WS { Some(t.st) } else { None } }), "none left")
+  vsd_must(t.opens("r_1", 81) == "kept r_1", "sealed without the device sending it again")
+  vsd_must(t.opens("r_bob", 82) == "", "nothing to the device removed meanwhile")
+  t.db.close()
+}
+
+test "vault-save devices: the station stopping ends the retry of a certificate, done or not" (w : World) {
+  let t = vsd_world(w, "stop")
+  t.waiting("r_1")
+  t.actor.rebox_later("", "station", station_rules_bridge::form_to_base(t.cert(t.alice, 71, 81)))
+  t.actor.handover.rebox_wake.close()
+  // (no lock is to be read of an empty data directory: only the close ends it)
+  t.actor.retry_reboxes(w)
+  vsd_must(t.opens("r_1", 81) == "", "not sealed once stopped")
+  t.db.close()
+}
+
+test "vault-save devices: a save carried by a handover and never written leaves no secret, scoped or from an older station; one written keeps its own" (w : World) {
+  let t = vsd_world(w, "carried")
+  t.waiting("r_written")
+  vsd_hold(t.actor, "r_gone", "alice@example.com")
+  unsaved_put(Some(t.actor.unsaved), "", "r_old", "{\"value\":\"old\"}")
+  t.actor.held.with_lock(fn(m) { m.set(held_key(VSD_WS, "r_gone"), Held::Pending("key", 9999999999L)) })
+  t.actor.handover.carried_saves.with_lock(fn(ids) { for id in ["r_written", "r_gone", "r_old"] { ids.push(id) } })
+  t.actor.forget_unwritten_saves(t.db)
+  vsd_must(t.held("r_written") && !t.held("r_gone"), "the written one alone")
+  vsd_must(unsaved_get(Some(t.actor.unsaved), "", "r_old") is None, "an older station's too")
+  vsd_must(t.actor.held.with_lock(fn(m) { m.get(held_key(VSD_WS, "r_gone")) is None }), "nor its request's box")
+  vsd_must(t.actor.handover.carried_saves.with_lock(fn(ids) { ids.length() }) == 1, "no more waited for")
+  t.db.close()
+}
+
+test "vault-save devices: sealing a save steps over no other person's certificates" (w : World) {
+  let steps : Array[Int] = []
+  for others in [40, 400] {
+    let t = vsd_world(w, "bounded" + others.to_string())
+    let _ = t.cert(t.alice, 71, 81)
+    let _ = f6_ok(t.db.run("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1) INSERT INTO vault_box_signers(ws,device,signer,body) SELECT ?2,'other-'||i,'k','{}' FROM n", [base_codec::json_int(others), text(VSD_WS)]), "others")
+    let ran = AtomicInt::new(0)
+    t.db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit { let _ = ran.fetch_add(vm) }))
+    let sealed = match seal_save_for_devices(t.db, VSD_WS, "r_1", base_codec::json_obj([("value", text("x"))]), t.st, "alice", [t.alice]) { Ok(xs) => xs.length(); Err(e) => panic(grant_error(e)) }
+    t.db.set_query_observer(None)
+    vsd_must(sealed == 1, "sealed to hers")
+    steps.push(ran.load())
+    t.db.close()
+  }
+  vsd_must(steps[1] <= steps[0] + 16, "the same work with ten times the devices: " + steps[0].to_string() + " → " + steps[1].to_string())
+}

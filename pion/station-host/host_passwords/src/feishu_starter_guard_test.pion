@@ -1,0 +1,28 @@
+import "sql_db"
+import "station_store"
+
+test "passwords(fb226): resolves both prefixed and legacy bare ou_... feishu sessions, and rejects unresolved non-email starters with PLATFORM_STARTER_UNKNOWN" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec(
+    "CREATE TABLE sessions(key TEXT PRIMARY KEY, connect TEXT, created_by TEXT);" +
+    "CREATE TABLE session_creators(session_key TEXT PRIMARY KEY, email_lower TEXT NOT NULL);" +
+    "CREATE TABLE threads(id INTEGER PRIMARY KEY, surface TEXT);" +
+    "CREATE TABLE thread_sessions(thread INTEGER, session TEXT, connect TEXT);" +
+    "CREATE TABLE entries(thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, at INTEGER);" +
+    "INSERT INTO sessions VALUES('s_pw_bare','cf_pw','ou_test_pw'),('s_pw_pref','cf_pw','slack:cf_pw:ou_test_pw');" +
+    "INSERT INTO threads VALUES(1,'feishu:tenant_test'),(2,'feishu:tenant_test');" +
+    "INSERT INTO thread_sessions VALUES(1,'s_pw_bare','cf_pw'),(2,'s_pw_pref','cf_pw');",
+  ).is_ok(), "seed")
+  // Unresolved: both bare ou_... and prefixed slack:... return PLATFORM_STARTER_UNKNOWN
+  debug_assert(person_for(db, "s_pw_bare", "") == Err(PLATFORM_STARTER_UNKNOWN), "bare unknown: refused with PLATFORM_STARTER_UNKNOWN")
+  debug_assert(person_for(db, "s_pw_pref", "") == Err(PLATFORM_STARTER_UNKNOWN), "prefixed unknown: refused with PLATFORM_STARTER_UNKNOWN")
+  // Resolved via PLATFORM_EMAILS: both resolve to alice@example.com
+  station_store::platform_email_put("cf_pw", "ou_test_pw", "Alice@Example.com")
+  debug_assert(person_for(db, "s_pw_bare", "") == Ok("alice@example.com"), "bare resolved via platform_email_put")
+  debug_assert(person_for(db, "s_pw_pref", "") == Ok("alice@example.com"), "prefixed resolved via platform_email_put")
+  // session_creators takes precedence for legacy bare sessions too
+  debug_assert(db.run("INSERT INTO session_creators VALUES('s_pw_bare','pat@example.com')", []).is_ok(), "app account")
+  debug_assert(person_for(db, "s_pw_bare", "") == Ok("pat@example.com"), "session_creators takes precedence")
+  station_store::platform_emails_drop("cf_pw")
+  db.close()
+}

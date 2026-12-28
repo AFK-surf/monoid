@@ -1,0 +1,80 @@
+import "base_codec"
+
+fn wm_station(memo : MarksMemo) -> MarksStation {
+  match memo.stations.get("ws-main/st-1") { Some(s) => s; None => panic("missing station") }
+}
+
+fn wm_card_row(st : MarksStation) -> MarkedRow {
+  match st.rows.get("c-1") { Some(r) => r; None => panic("missing card") }
+}
+
+test "workspace marks keep equivalent dirty rows and rebuild on membership changes" {
+  let (fake, db) = make_marked_chats_db(6)
+  let memo = MarksMemo::new()
+  let before = lw_marks(db, memo, false)
+  let st = wm_station(memo)
+  let row = wm_card_row(st)
+  let rev = st.rev
+  let builds = memo.ordered_rebuilds
+  let entry = fake.chats[1]
+  let raw = parse_json_or_null(entry.json)
+  fake.chats[1] = FakeChatEntry::{ ..entry, json: base_codec::json_stringify(nv_set(raw, "opened", base_codec::json_arr([]))) }
+  memo.changed("ws-main/st-1", ["c-1"])
+  mist_must(lw_marks(db, memo, false) == before, "non-mark edit")
+  mist_must(st.rev == rev && memo.ordered_rebuilds == builds && physical_equal(row, wm_card_row(st)), "kept row")
+  for archived in [1, 0] {
+    let prior = st.rev
+    fake.chats[1] = FakeChatEntry::{ ..entry, archived }
+    memo.changed("ws-main/st-1", ["c-1"])
+    let out = lw_marks(db, memo, false)
+    mist_must(st.rev > prior && st.rows.length() == 6 - archived, "membership")
+    mist_must(out == lw_marks(db, MarksMemo::new(), false), "fresh counts")
+  }
+}
+
+test "workspace marks refresh every indexed or displayed card change" {
+  let (_, db) = make_marked_chats_db(6)
+  let memo = MarksMemo::new()
+  let want = lw_marks(db, memo, false)
+  let st = wm_station(memo)
+  let r = wm_card_row(st)
+  let q = match r.quick { Some(q) => q; None => panic("expected options") }
+  for old in [
+    MarkedRow::{ ..r, title: "Prior" },
+    MarkedRow::{ ..r, at: r.at - 1L },
+    MarkedRow::{ ..r, wait_at: r.wait_at - 1L },
+    MarkedRow::{ ..r, alert_at: r.alert_at - 1L },
+    MarkedRow::{ ..r, tone: Some("prior") },
+    MarkedRow::{ ..r, ask_key: Some("prior") },
+    MarkedRow::{ ..r, quick: Some(Quick::{ ..q, labels: ["Prior"] }) },
+    MarkedRow::{ ..r, quick: Some(Quick::{ ..q, details: Some(["Prior", ""]) }) },
+    MarkedRow::{ ..r, what: Some("Prior") },
+  ] {
+    st.put_row(old)
+    let prior = st.rev
+    memo.changed("ws-main/st-1", ["c-1"])
+    mist_must(lw_marks(db, memo, false) == want, "restored current output")
+    mist_must(st.rev > prior && marked_row_same(r, wm_card_row(st), "zh"), "replaced prior row")
+  }
+}
+
+test "workspace marks compare deferred words before moving from summary to full" {
+  for moved in [false, true] {
+    let (fake, db) = make_marked_chats_db(6)
+    let memo = MarksMemo::new()
+    let _ = lw_marks(db, memo, true)
+    let st = wm_station(memo)
+    let before = st.rev
+    let entry = fake.chats[1]
+    let raw = parse_json_or_null(entry.json)
+    let card = base_codec::json_get(raw, "card").unwrap_or(base_codec::Json::Null)
+    let next = if moved { nv_set(raw, "card", nv_set(card, "text", base_codec::json_str("Choose again"))) } else {
+      nv_set(raw, "opened", base_codec::json_arr([]))
+    }
+    fake.chats[1] = FakeChatEntry::{ ..entry, json: base_codec::json_stringify(next) }
+    memo.changed("ws-main/st-1", ["c-1"])
+    let _ = lw_marks(db, memo, true)
+    mist_must((st.rev > before) == moved, "deferred words")
+    mist_must(lw_marks(db, memo, false) == lw_marks(db, MarksMemo::new(), false), "fresh words")
+  }
+}

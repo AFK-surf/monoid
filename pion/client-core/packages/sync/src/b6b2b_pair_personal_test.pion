@@ -83,7 +83,8 @@ test "b6b2b pair find: a confirmed workspace can share personal approval only fo
       }
     }
     if !owned {
-      w.fresh.set_workspace_owner_reader(fn(ws) { if ws == PT_WS { Some("u-bob") } else { Some("u-alice") } })
+      // Either owned workspace could now supply the personal scope.
+      w.fresh.set_workspace_owner_reader(fn(_ws) { Some("u-bob") })
     }
     let confirmed = pt_or_null(base_codec::json_get(pt_topic(w.fresh, "lock", PT_WS), "me"))
     lw_must(pair_jtrue(confirmed, "confirmed") && pair_jtrue(confirmed, "ownLock"), "the first workspace is confirmed and awaits personal approval")

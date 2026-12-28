@@ -1,0 +1,194 @@
+// The station writes id, thread and session beside the record in the same statement.
+// Read only those columns for selector checks and pool-machine membership.
+import "shell"
+import "sql"
+
+pub fn chat_active_id_session_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[(String, Option[String])]] {
+  row_typed(db, sql_chat_active_id_session_by_thread(),
+    [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> (String, Option[String]) {
+      (r.col_text(0), r.col_opt_text(1))
+  })
+}
+
+fn chat_read_thread(r : sql::SqlRow) -> Option[Int] {
+  match r.col_opt_int64(0) { Some(t) => Some(t.to_int()); None => None }
+}
+
+// A row without a thread still ends the active lookup, before the anchor and detail fallbacks.
+pub fn chat_thread_by_id(db : sql::Sql, station : String, archived : Int, id : String) -> sql::SqlResult[Option[Option[Int]]] {
+  row_typed(db, sql_chat_thread_by_id(),
+    [sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(id)], chat_read_thread)
+}
+
+pub fn chat_thread_by_session(db : sql::Sql, station : String, session : String, any_archive : Bool = false) -> sql::SqlResult[Option[Option[Int]]] {
+  let stmt = if any_archive {
+    sql_chat_thread_by_session_any()
+  } else {
+    sql_chat_thread_by_session()
+  }
+  row_typed(db, stmt, [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], chat_read_thread)
+}
+
+pub fn chat_thread_by_agent(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[Option[Int]]] {
+  // The index groups an agent's chats, but does not carry their display order.
+  let best : Array[(Double, String, Option[Int])] = []
+  match db.query_each(sql_chat_thread_by_agent(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> Bool {
+    let ord = r.col_double(1)
+    let id = r.col_text(2)
+    if best.is_empty() {
+      best.push((ord, id, chat_read_thread(r)))
+    } else if ord < best[0].0 || (ord == best[0].0 && id < best[0].1) {
+      best[0] = (ord, id, chat_read_thread(r))
+    }
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(if best.is_empty() { None } else { Some(best[0].2) })
+  }
+}
+
+fn gpu_chat_row(r : sql::SqlRow) -> (Int, String, Option[String]) {
+  (r.col_int(0), r.col_text(1), r.col_opt_text(2))
+}
+
+// Same priority as chat_opened_record. A failed read defers to that reader.
+fn gpu_chat_target(db : sql::Sql, station : String, thread : Option[Int], session : Option[String]) -> sql::SqlResult[Option[(Int, String, Option[String])]] {
+  let st = sql::SqlParam::Text(station)
+  match thread {
+    Some(th) => match row_typed(db, "SELECT archived, id, session FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1", [st, sql::SqlParam::Int(th)], gpu_chat_row) {
+      sql::SqlResult::Ok(None) => ()
+      result => return result
+    }
+    None => ()
+  }
+  match session {
+    Some(s) => match row_typed(db, "SELECT archived, id, session FROM chat WHERE station = ? AND session = ? ORDER BY archived, ord, id LIMIT 1", [st, sql::SqlParam::Text(s)], gpu_chat_row) {
+      sql::SqlResult::Ok(None) => ()
+      result => return result
+    }
+    None => ()
+  }
+  match thread {
+    Some(th) => row_typed(db, "SELECT archived, id, session FROM chat WHERE station = ? AND thread = ? ORDER BY archived, ord, id LIMIT 1", [st, sql::SqlParam::Int(th)], gpu_chat_row)
+    None => sql::SqlResult::Ok(None)
+  }
+}
+
+pub fn chat_gpus_session_keys(db : sql::Sql, station : String, thread : Option[Int], session : Option[String]) -> sql::SqlResult[Option[Array[String]]] {
+  let (archived, id, sess) = match gpu_chat_target(db, station, thread, session) {
+    sql::SqlResult::Ok(Some(row)) => row
+    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  // A partial rebuild can return plausible but incomplete agent keys.
+  match has_chat_remake(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(true) => return sql::SqlResult::Err(shell::ShellError::{ message: "chat_agent rebuild pending" })
+    _ => ()
+  }
+  let keys : Array[String] = []
+  let add = fn(s : String) -> Unit {
+    if s != "" && !s.starts_with("new:") && !keys.contains(s) { keys.push(s) }
+  }
+  add(id)
+  match sess { Some(s) => add(s); None => () }
+  match db.query_each("SELECT session FROM chat_agent INDEXED BY chat_agent_row WHERE station = ? AND archived = ? AND id = ?",
+    [sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> Bool {
+      add(r.col_text(0))
+      true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(Some(keys))
+  }
+}
+
+pub fn sql_chat_active_id_session_by_thread() -> String {
+  "SELECT id, session FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1"
+}
+
+pub fn sql_chat_thread_by_id() -> String {
+  "SELECT thread FROM chat WHERE station = ? AND archived = ? AND id = ?"
+}
+
+pub fn sql_chat_thread_by_session_any() -> String {
+  "SELECT thread FROM chat WHERE station = ? AND session = ? ORDER BY archived, ord, id LIMIT 1"
+}
+
+pub fn sql_chat_thread_by_session() -> String {
+  "SELECT thread FROM chat WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1"
+}
+
+pub fn sql_chat_thread_by_agent() -> String {
+  "SELECT c.thread, c.ord, c.id FROM chat_agent AS a JOIN chat AS c ON c.station = a.station AND c.archived = a.archived AND c.id = a.id WHERE a.station = ? AND a.session = ? AND a.archived = 0"
+}
+
+// get_meta already guards entries by the handle and meta generation.
+pub fn has_chat_remake(db : sql::Sql) -> sql::SqlResult[Bool] {
+  match get_meta(db, CHAT_REMAKE) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(v) => sql::SqlResult::Ok(v.is_some())
+  }
+}
+
+// Limit the chat before the join. A shell driver can materialize every
+// result row, even when the reader stops at the first different id.
+pub fn sql_jobs_thread() -> String {
+  "SELECT c.thread, c.id, c.session, a.session, 1 FROM chat AS c LEFT JOIN chat_agent AS a INDEXED BY chat_agent_row ON a.station = c.station AND a.archived = c.archived AND a.id = c.id WHERE c.station = ?1 AND c.archived = 0 AND c.id = (SELECT id FROM chat INDEXED BY chat_thread WHERE station = ?1 AND archived = 0 AND thread = ?2 ORDER BY ord, id LIMIT 1)"
+}
+
+// A key may name a later chat of the same thread. Only reuse the winner
+// of the thread lookup. A null thread also requires the normal fallback.
+pub fn sql_jobs_active(by_id : Bool) -> String {
+  if by_id {
+    "SELECT c.thread, c.id, c.session, a.session, c.id = (SELECT t.id FROM chat AS t INDEXED BY chat_thread WHERE t.station = c.station AND t.archived = 0 AND t.thread = c.thread ORDER BY t.ord, t.id LIMIT 1) FROM chat AS c LEFT JOIN chat_agent AS a INDEXED BY chat_agent_row ON a.station = c.station AND a.archived = c.archived AND a.id = c.id WHERE c.station = ?1 AND c.archived = 0 AND c.id = ?2"
+  } else {
+    "SELECT c.thread, c.id, c.session, a.session, c.id = (SELECT t.id FROM chat AS t INDEXED BY chat_thread WHERE t.station = c.station AND t.archived = 0 AND t.thread = c.thread ORDER BY t.ord, t.id LIMIT 1) FROM chat AS c LEFT JOIN chat_agent AS a INDEXED BY chat_agent_row ON a.station = c.station AND a.archived = c.archived AND a.id = c.id WHERE c.station = ?1 AND c.archived = 0 AND c.id = (SELECT id FROM chat INDEXED BY chat_session WHERE station = ?1 AND archived = 0 AND session = ?2 ORDER BY ord, id LIMIT 1)"
+  }
+}
+
+fn jobs_join(db : sql::Sql, stmt : String, station : String, key : sql::SqlParam) -> sql::SqlResult[Option[(Int, String, Option[String], Array[String])]] {
+  let ambiguous = [false]
+  let first : Array[(Int, String, Option[String], Array[String])] = []
+  let keys : Array[String] = []
+  match db.query_each(stmt, [sql::SqlParam::Text(station), key], fn(r : sql::SqlRow) -> Bool {
+    if first.is_empty() {
+      if r.col_opt_int64(4) != Some(1L) || r.col_opt_int64(0) != Some(r.col_int(0).to_int64()) {
+        ambiguous[0] = true
+        return false
+      }
+      first.push((r.col_int(0), r.col_text(1), r.col_opt_text(2), keys))
+    }
+    match r.col_opt_text(3) { Some(k) if k != "" => keys.push(k); _ => () }
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) if ambiguous[0] => sql::SqlResult::Err(shell::ShellError::{ message: "unbound or shadowed chat" })
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(if first.is_empty() { None } else { Some(first[0]) })
+  }
+}
+
+pub fn chat_jobs_target_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[(String, Option[String], Array[String])]] {
+  match has_chat_remake(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(true) => return sql::SqlResult::Err(shell::ShellError::{ message: "chat_agent rebuild pending" })
+    _ => ()
+  }
+  match jobs_join(db, sql_jobs_thread(), station, sql::SqlParam::Int(thread)) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some((_, id, sess, keys))) => sql::SqlResult::Ok(Some((id, sess, keys)))
+  }
+}
+
+pub fn chat_jobs_target_by_active_key(db : sql::Sql, station : String, key : String) -> sql::SqlResult[Option[(Int, String, Option[String], Array[String])]] {
+  if station == "" || key == "" || db.is_closed() || !row_cache_trusted(db) { return sql::SqlResult::Ok(None) }
+  match has_chat_remake(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(true) => return sql::SqlResult::Ok(None)
+    _ => ()
+  }
+  match jobs_join(db, sql_jobs_active(true), station, sql::SqlParam::Text(key)) {
+    sql::SqlResult::Ok(None) => jobs_join(db, sql_jobs_active(false), station, sql::SqlParam::Text(key))
+    other => other
+  }
+}

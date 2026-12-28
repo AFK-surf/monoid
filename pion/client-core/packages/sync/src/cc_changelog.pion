@@ -7,6 +7,7 @@
 // could not be read is never written over.
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 import "vault_core"
@@ -310,7 +311,7 @@ fn ClientCore::call_changelog_seen(self : ClientCore, id : Int64) -> Option[prot
   None
 }
 
-/// The `changelog` topic (`compute`), shaped as `ChangelogView`.
+/// The `changelog` topic (`compute`).
 fn ClientCore::evaluate_changelog_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let news = match topic.param("news") {
     Some(base_codec::Json::Bool(true)) => true
@@ -324,7 +325,7 @@ fn ClientCore::evaluate_changelog_topic(self : ClientCore, id : Int64, topic : p
     Some(base_codec::Json::Num(d, _)) => d.to_int()
     _ => present::CHANGELOG_PAGE
   }
-  let value = present::cl_value(
+  let v = present::cl_view(
     self.changelog_field("device"),
     self.changelog_field("seen"),
     self.changelog_field("feed"),
@@ -334,7 +335,7 @@ fn ClientCore::evaluate_changelog_topic(self : ClientCore, id : Int64, topic : p
     self.utc_offset_min,
     self.lang,
   )
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("ChangelogView", value), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Changelog(v)))
 }
 
 fn ClientCore::changelog_has_feed(self : ClientCore) -> Bool {

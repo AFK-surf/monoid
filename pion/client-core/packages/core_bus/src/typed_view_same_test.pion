@@ -1,0 +1,34 @@
+test "typed views compare by their kind's own same, never across kinds" {
+  let notices = fn(titles : Array[String]) {
+    let out : Array[TypedNotice] = []
+    for title in titles { out.push(TypedNotice::{
+      id: "", kind: "", station: "", workspace: "", station_id: "", station_name: None, session: "", thread: None, seq: None, title, body: "", tag: "", url: "", target: None, at: 1L,
+    }) }
+    TypedView::Notices(TypedNoticesView::{ items: Rows::of(out) })
+  }
+  let letters = fn(text : String) {
+    let m = tch_sample_msg(1L, text)
+    TypedView::ChatLetters(TypedChatLettersView::{
+      title: "",
+      chats: Rows::of([TypedLetterChat::{ key: "k", title: "", link: None, last: "", last_active_at: 0L, time: None, letters: Rows::of([m]) }]),
+      whole: true,
+    })
+  }
+  let a = notices(["T"])
+  if !typed_view_same(a, notices(["T"])) { panic("same notices") }
+  if typed_view_same(a, notices(["U"])) { panic("other notices") }
+  let l = letters("x")
+  if !typed_view_same(l, letters("x")) { panic("same letters") }
+  if typed_view_same(l, letters("y")) { panic("other letters") }
+  if typed_view_same(notices([]), letters("x")) || typed_view_same(letters("x"), notices([])) { panic("across kinds") }
+}
+
+test "bus json == is bus_json_equal" {
+  let j = fn(t : String) { from_base(vi_base(t)) }
+  let a = j("{\"a\":[1,\"x\",null,true],\"b\":{\"c\":1.5}}")
+  if !(a == j("{\"a\":[1,\"x\",null,true],\"b\":{\"c\":1.5}}")) || a != j("{\"a\":[1,\"x\",null,true],\"b\":{\"c\":1.5}}") { panic("equal") }
+  if a == j("{\"a\":[1,\"x\",null,false],\"b\":{\"c\":1.5}}") || !(a != j("{\"b\":{\"c\":1.5},\"a\":[1,\"x\",null,true]}")) { panic("not equal") }
+  let nan = BusJson::Num(0.0 / 0.0, "")
+  if !(nan == BusJson::Num(0.0 / 0.0, "")) || nan == BusJson::Num(0.0 / 0.0, "x") { panic("nan as bus_json_equal") }
+  if !(BusJson::RawJson("[1]", 3) == j("[1]")) || BusJson::RawJson("[1]", 3) == j("[2]") { panic("raw") }
+}

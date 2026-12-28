@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `messages-page-legacy-edits.test.ts`, `messages-page-legacy-said.test.ts`,
 // `messages-page-unprepared-said.test.ts`, and `notice-legacy-edits-bounded.test.ts`
 // against production `readops_core::messages_before`, `readops_chats::last_message`,
@@ -159,7 +160,8 @@ fn lp_assert_503(res : Result[base_codec::Json, readops_core::ReadError], needle
 
 // ── messages-page-legacy-edits.test.ts ──────────────────────────────────────
 
-test "parity(messages-page-legacy-edits): 80/800 pending, short readable, 64-bit key, numeric order, 64 vs 65 dirty, and snapshot" {
+test "parity(messages-page-legacy-edits): 80/800 pending, short readable, 64-bit key, numeric order, 64 vs 65 dirty, and snapshot" (w : World) {
+  station_sys::set_world(w)
   let max_b = lp_max_before()
   for size in [80, 800] {
     let (db, tid) = lp_old_edits_page(":memory:", size)
@@ -431,7 +433,8 @@ fn lp_old_notice_store(path : String, size : Int, prepared : Bool, old_index : B
   (db, tid)
 }
 
-test "parity(notice-legacy-edits-bounded): 80/800 bounded probe, 65-entry tail n=17 vs n=16, 64-bit key, old entries_target 64/65, and snapshot" {
+test "parity(notice-legacy-edits-bounded): 80/800 bounded probe, 65-entry tail n=17 vs n=16, 64-bit key, old entries_target 64/65, and snapshot" (w : World) {
+  station_sys::set_world(w)
   // 1) prepared=false/true across 80 and 800: 503 with 0 unbounded merged reads, then exact 'original' after drain.
   for prepared in [false, true] {
     for size in [80, 800] {

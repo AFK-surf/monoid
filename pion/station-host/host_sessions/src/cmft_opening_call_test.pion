@@ -1,0 +1,61 @@
+import "base_codec"
+import "host_http"
+import "station_sys"
+
+// A call that comes before the turn's first messages were heard written (cmft_opening_call.pion): the order is given
+// here, never raced. Helpers (`cc_*`, `tt_*`) are cmft_carry_test.pion's and cmft_turn_tokens_test.pion's.
+
+fn oc_ask(name : String) -> base_codec::Json {
+  base_codec::json_obj([("name", base_codec::json_str(name)), ("arguments", base_codec::json_obj([]))])
+}
+
+fn oc_park(owner : TurnOwner, rpc_method : String, name : String, scope_ : String, now : Int64) -> Bool {
+  let done : Channel[host_http::Reply] = Channel::new(1)
+  cmft_park_ask(owner, CC_KEY, rpc_method, oc_ask(name), scope_, "Bearer t", "{}", host_http::Pending::waiting(done), now)
+}
+
+// Turn `turn-1` given message 1 (`src-1`), its server `cft` answered, `Written` not heard.
+fn oc_opening(name : String) -> (CcRig, CmftMcpConn, Running) {
+  let rig = cc_rig(name)
+  let conn = tt_mount_cft(rig.old, CC_KEY, "http", CC_URL, "tok-conn", CC_NOW)
+  tt_seed_turn(rig.db, rig.old, CC_KEY, rig.srow, "turn-1", CC_NOW)
+  let m1 = cc_frame(rig, rig.old, 1)
+  let run = Running::{ ..r2_make_run("cc", "turn-1", ["cc"]), steerable: true, opening: true, pending: Some(tt_pending_of([m1])) }
+  rig.old.active.set(CC_KEY, run)
+  (rig, conn, run)
+}
+
+test "cmft opening call: a call before the turn's first messages are heard written waits, and names them" (w : World) {
+  station_sys::set_world(w)
+  let (rig, conn, _) = oc_opening("opening-call")
+  let owner = rig.old
+  debug_assert(cc_token(rig, owner, conn, "") == "refused", "asked at once it would be refused")
+  debug_assert(oc_park(owner, "tools/call", "im_api.internal.task.create", "x:cft", 1000L), "a call on the server's own mount waits")
+  debug_assert(oc_park(owner, "tools/call", "cft__reply_to_user", "", 1000L), "and one on the merged mount")
+  debug_assert(!oc_park(owner, "tools/list", "", "x:cft", 1000L), "a list never waits for them: it comes before the agent reads")
+  debug_assert(!oc_park(owner, "tools/call", "chat_state", "", 1000L), "nor a call of the station's own tool")
+  debug_assert(owner.take_due_cmft_asks(1000L).length() == 0, "still waiting")
+  debug_assert(handle_turn_written(rig.db, owner, CC_KEY, "turn-1", CC_NOW + 100L).is_ok(), "heard written")
+  debug_assert(owner.take_due_cmft_asks(1001L).length() == 2, "both go at once")
+  let ids = match cmft_call_meta(rig.db, owner, CC_KEY, true) { Ok(m) => tt_meta_ids(m); Err(e) => panic(e) }
+  debug_assert(ids == ["src-1"], "the call names its message")
+  debug_assert(cc_token(rig, owner, conn, "") == "Bearer tok-1" && cc_token(rig, owner, conn, "src-1") == "Bearer tok-1", "a task goes with its token")
+  debug_assert(!oc_park(owner, "tools/call", "im_api.internal.task.create", "x:cft", 1002L), "a later call does not wait")
+  rig.db.close()
+}
+
+test "cmft opening call: it never waits past its turn, its limit or for a turn no message began" (w : World) {
+  station_sys::set_world(w)
+  let (rig, _, run) = oc_opening("opening-call-end")
+  let owner = rig.old
+  debug_assert(oc_park(owner, "tools/call", "reply", "x:cft", 1000L), "waits")
+  let _ = owner.active.remove(CC_KEY)
+  debug_assert(owner.take_due_cmft_asks(1000L).length() == 1, "its turn over: it goes")
+  owner.active.set(CC_KEY, run)
+  debug_assert(oc_park(owner, "tools/call", "reply", "x:cft", 2000L), "waits again")
+  debug_assert(owner.take_due_cmft_asks(2000L + CMFT_MCP_WAKE_MS - 1L).length() == 0, "within its limit")
+  debug_assert(owner.take_due_cmft_asks(2000L + CMFT_MCP_WAKE_MS).length() == 1, "at its limit it goes")
+  run.pending = None
+  debug_assert(!oc_park(owner, "tools/call", "reply", "x:cft", 9000L), "no message given: nothing to wait for")
+  rig.db.close()
+}

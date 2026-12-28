@@ -27,14 +27,13 @@ test "main chain review: an unlisted station's diagnostics finish once both acco
   x.settle_all(4)
   if !slots_multi(x.dev()) || !slots_settled(x.dev()) { panic("both accounts must be settled") }
   let wrong : Array[String] = []
-  for name in ["stationNet", "hubNet", "profilePace"] {
-    let param = if name == "hubNet" { "\"workspace\":\"wz\"" } else { "\"station\":\"wz/st\"" }
+  for name in ["stationNet", "hub"] {
+    let param = if name == "hub" { "\"scope\":\"wz\"" } else { "\"station\":\"wz/st\"" }
     let sub = x.subscribe("{\"topic\":\"" + name + "\"," + param + "}")
     let _ = x.take_frames()
     x.settle_all(4)
     let _ = x.take_frames()
-    let want = if name == "profilePace" { "{\"profiles\":{}}" } else { "null" }
-    if sub.waiting || !sub.framed || mc_shown(sub) != want {
+    if sub.waiting || !sub.framed || mc_shown(sub) != "null" {
       wrong.push(name + " waiting=" + sub.waiting.to_string() + " shown=" + mc_shown(sub))
     }
   }

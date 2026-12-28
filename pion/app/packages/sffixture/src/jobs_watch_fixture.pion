@@ -1,0 +1,188 @@
+import "codec"
+import "collections"
+
+// A long-running watch of the fixture's chat, as a reflection loop leaves one: running a day, its notices across two
+// days (today's with the time of day alone, yesterday's with its day: the core's fmt_day_clock), most of them long and
+// one a 12-hour review among them, its command a long path; its runs as the station says what came of each time
+// (wf_runs). "chat-jobs-task-side" is a task building a package alone. "chat-jobs-reflect-side" is it alone in the 任务 tab beside
+// the chat on 大屏, "chat-jobs-many-side" it among a web service, a CI watch and a build that ended, "chat-job-reflect"
+// its sheet on a phone. Every word and path here is made up.
+
+///|
+fn wf_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+///|
+fn wf_str(s : String) -> codec::Json {
+  codec::Json::String(s)
+}
+
+///|
+fn wf_num(n : Double) -> codec::Json {
+  codec::Json::Number(n, Option::None)
+}
+
+///|
+/// `job` with `fields` put over it (a fixture job of decide_fixture's, as it ended otherwise).
+fn wf_with(job : codec::Json, fields : Array[(String, codec::Json)]) -> codec::Json {
+  match job {
+    codec::Json::Object(m) => {
+      let o = m.copy()
+      for f in fields {
+        o.set(f.0, f.1)
+      }
+      codec::Json::Object(o)
+    }
+    _ => job
+  }
+}
+
+///|
+let wf_ledger : String = "/Users/alex/.stillfail/sessions/chat/c-9f2a7e41b8d0c3f5a6e2/workspace/ledger.md"
+
+///|
+fn wf_reflect_words(hour : String) -> String {
+  "定时反思 (" + hour + "): 读 " + wf_ledger + " 与 first-principles-reflect 第 2–3 节；用实测（含最新线上 GCP 数据）与墙钟数据审方向/架构/速度/流程/工具，落地动作、更新 ledger.md，仅在有真进展或纠偏时简报到 CHAT/1795400000.000100。"
+}
+
+///|
+/// The watch's notices, newest first: `clock` as the core says it (today's time of day, an earlier day's `M/D HH:MM`).
+fn wf_notices() -> Array[codec::Json] {
+  let said : Array[(String, String)] = [
+    ("12:05", wf_reflect_words("2026-12-17-12")),
+    ("10:05", wf_reflect_words("2026-12-17-10")),
+    ("08:05", wf_reflect_words("2026-12-17-08")),
+    ("06:05", wf_reflect_words("2026-12-17-06")),
+    ("04:05", "定时反思 (2026-12-17-04): 无新进展，ledger.md 未变。"),
+    ("00:05", wf_reflect_words("2026-12-17-00")),
+    ("12/16 22:05", wf_reflect_words("2026-12-16-22")),
+    ("12/16 21:10", "12h 三方复盘 (2026-12-16-pm): 读 " + wf_ledger + " 与 first-principles-reflect 第 4 节；先落盘自身复盘再开另两模型族独立席，核实拍板、更新 ledger.md、落地提速/流程/工具、发结论到 CHAT/1795400000.000100、归档复盘席后继续。"),
+    ("12/16 20:05", wf_reflect_words("2026-12-16-20")),
+    ("12/16 19:05", wf_reflect_words("2026-12-16-19")),
+    ("12/16 18:05", wf_reflect_words("2026-12-16-18")),
+    ("12/16 16:05", wf_reflect_words("2026-12-16-16")),
+    ("12/16 14:05", wf_reflect_words("2026-12-16-14")),
+  ]
+  collections::arr_mapi(said, fn(i, s) {
+    wf_obj([("at", wf_num((said.length() - i).to_double())), ("text", wf_str(s.1)), ("clock", wf_str(s.0)), ("ago", wf_str(""))])
+  })
+}
+
+///|
+/// What came of each time it woke its agent, newest first, as the core says them (its time of day, how long, its pulse):
+/// a stretch that brought nothing new this morning, a failed one and the 12-hour review yesterday among them.
+fn wf_runs() -> Array[codec::Json] {
+  let said : Array[(String, String, String, String, Int)] = [
+    ("12:05", "changed", "更新 ledger.md 3 项，合入 PR #13428，CI 提速 18%。", "3\u{a0}分\u{a0}12\u{a0}秒", 7),
+    ("10:05", "noop", "", "38\u{a0}秒", 0),
+    ("08:05", "noop", "", "41\u{a0}秒", 0),
+    ("06:05", "noop", "", "35\u{a0}秒", 0),
+    ("04:05", "noop", "", "40\u{a0}秒", 0),
+    ("00:05", "noop", "", "37\u{a0}秒", 0),
+    ("12/16 22:05", "failed", "rate_limit: 账号额度用尽，下一轮换用备用账号", "8\u{a0}秒", 0),
+    ("12/16 21:10", "changed", "12h 三方复盘：定调纯 Pion 路线，更新 ledger 3 项，开 2 个子会话落地提速。", "6\u{a0}分\u{a0}40\u{a0}秒", 5),
+    ("12/16 20:05", "noop", "", "36\u{a0}秒", 0),
+    ("12/16 19:05", "noop", "", "39\u{a0}秒", 0),
+    ("12/16 18:05", "noop", "", "42\u{a0}秒", 0),
+    ("12/16 16:05", "changed", "发现 Windows 构建比 Linux 慢 2 倍，已开子会话排查。", "4\u{a0}分\u{a0}5\u{a0}秒", -1),
+    ("12/16 14:05", "ok", "首轮巡检完成，ledger 已建立。", "1\u{a0}分\u{a0}30\u{a0}秒", 0),
+  ]
+  collections::arr_mapi(said, fn(i, r) {
+    let fields : Array[(String, codec::Json)] = [
+      ("id", wf_str("run-" + i.to_string())),
+      ("triggerKind", wf_str("notify")),
+      ("at", wf_num((said.length() - i).to_double())),
+      ("outcome", wf_str(r.1)),
+      ("summary", wf_str(r.2)),
+      ("clock", wf_str(r.0)),
+      ("ago", wf_str("")),
+      ("durationText", wf_str(r.3)), // (as the core says it: its parts joined by no-break spaces)
+    ]
+    if r.4 > 0 {
+      fields.push(("messageSeq", wf_num(r.4.to_double())))
+    } else if r.4 < 0 {
+      fields.push(("turnId", wf_str("turn-" + i.to_string())))
+    }
+    wf_obj(fields)
+  })
+}
+
+///|
+/// The watch itself.
+pub fn fix_reflect_job() -> codec::Json {
+  wf_obj([
+    ("id", wf_str("j-reflect")),
+    ("session", wf_str("s-c1")),
+    ("name", wf_str("first-principles-reflect-pure-pion")),
+    ("state", wf_str("running")),
+    ("startedAt", wf_num(0.0)),
+    ("command", wf_str("sh /Users/alex/.stillfail/sessions/chat/c-9f2a7e41b8d0c3f5a6e2/workspace/reflect.sh --every 2h --review 12h --ledger ledger.md --report CHAT/1795400000.000100")),
+    ("tone", wf_str("live")),
+    ("watch", codec::Json::True),
+    ("word", wf_str("监控中")),
+    ("age", wf_str("1 天")),
+    ("detail", wf_str("监控中 · 1 天 · 13 条通知")),
+    ("meta", codec::Json::Array([wf_obj([("text", wf_str("监控中")), ("kind", wf_str("word"))]), wf_obj([("text", wf_str(" · 1 天"))])])),
+    ("notices", codec::Json::Array(wf_notices())),
+    ("outputSaid", wf_str("最后输出 · 5 分钟前")),
+    ("kind", wf_str("watch")),
+    ("summary", wf_str("每 2 小时对照 ledger 做一次第一性原理反思，每 12 小时三方复盘；有真进展或纠偏才汇报。")),
+    ("runs", codec::Json::Array(wf_said(wf_runs()))),
+    ("pulse", wf_str(wf_said_pulse("ocnnncfnnnnnc"))),
+  ])
+}
+
+///|
+/// Its runs the station has said yet (fix_reflect_runs: its newest so many, all where -1).
+fn wf_said(runs : Array[codec::Json]) -> Array[codec::Json] {
+  let n = fix_reflect_runs.v
+  if n < 0 || n >= runs.length() { runs } else { collections::array_slice_clamp(runs, 0, n) }
+}
+
+///|
+/// Its pulse of those (oldest first: the last so many).
+fn wf_said_pulse(pulse : String) -> String {
+  let n = fix_reflect_runs.v
+  if n < 0 || n >= pulse.length() { pulse } else { pulse.slice(pulse.length() - n, pulse.length()) }
+}
+
+///|
+/// A task under way: building the app's package, its output growing, nothing said yet.
+pub fn fix_build_task() -> codec::Json {
+  wf_obj([
+    ("id", wf_str("j-pack")),
+    ("session", wf_str("s-c1")),
+    ("name", wf_str("编译安装包")),
+    ("state", wf_str("running")),
+    ("startedAt", wf_num(0.0)),
+    ("command", wf_str("sh pion/app/scripts/film.sh --build-only && scripts/android.sh build --release")),
+    ("tone", wf_str("live")),
+    ("word", wf_str("运行中")),
+    ("age", wf_str("12 分钟")),
+    ("detail", wf_str("运行中 · 12 分钟")),
+    ("kind", wf_str("task")),
+    ("meta", codec::Json::Array([wf_obj([("text", wf_str("运行中")), ("kind", wf_str("word"))]), wf_obj([("text", wf_str(" · 12 分钟"))])])),
+    ("notices", codec::Json::Array([])),
+    ("outputSaid", wf_str("最后输出 · 刚刚")),
+  ])
+}
+
+///|
+/// The chat's 任务 with the build alone.
+pub fn fix_chat_jobs_task() -> codec::Json {
+  wf_obj([("jobs", codec::Json::Array([fix_build_task()])), ("servicesNote", wf_str("")), ("jobsNote", wf_str("1 个运行中")), ("allText", wf_str("全部 1 个"))])
+}
+
+///|
+/// The chat's 任务 with the watch alone.
+pub fn fix_chat_jobs_reflect() -> codec::Json {
+  wf_obj([("jobs", codec::Json::Array([fix_reflect_job()])), ("servicesNote", wf_str("")), ("jobsNote", wf_str("1 个在盯着")), ("allText", wf_str("全部 1 个"))])
+}
+
+///|
+/// The chat's 任务 with the watch among a web service, a CI watch and a build that failed, having said how far it got.
+pub fn fix_chat_jobs_many() -> codec::Json {
+  let build = wf_with(fix_job("j-build"), [("word", wf_str("失败")), ("tone", wf_str("fail")), ("state", wf_str("failed")), ("exitCode", wf_num(1.0)), ("detail", wf_str("失败 · 20 分钟前")), ("meta", codec::Json::Array([wf_obj([("text", wf_str("失败")), ("kind", wf_str("word"))]), wf_obj([("text", wf_str(" · 退出码 1 · 20 分钟前"))])])), ("notices", codec::Json::Array([wf_obj([("at", wf_num(1.0)), ("text", wf_str("签名完成，开始上传")), ("clock", wf_str("13:40")), ("ago", wf_str("25 分钟前"))])]))])
+  wf_obj([("jobs", codec::Json::Array([fix_job("j-web"), fix_reflect_job(), fix_job("j-ci"), fix_build_task(), build])), ("servicesNote", wf_str("1 个在线")), ("jobsNote", wf_str("2 个在盯着")), ("allText", wf_str("全部 4 个"))])
+}

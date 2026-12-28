@@ -1,0 +1,317 @@
+import "base_codec"
+
+fn tst_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json: " + s)
+  }
+}
+
+/// A station with every field said.
+fn tst_whole() -> base_codec::Json {
+  tst_parse(
+    #|{
+    #|  "station": "ws1/st1",
+    #|  "id": "st1",
+    #|  "name": "Willow",
+    #|  "summary": "",
+    #|  "emoji": "",
+    #|  "icon": null,
+    #|  "online": true,
+    #|  "reconnecting": false,
+    #|  "stateText": "空闲",
+    #|  "stateBusy": false,
+    #|  "problems": [{"key": "silent", "level": "amber", "text": "Silent"}],
+    #|  "safeModeBlock": {"reason": "tooOld", "canManage": true, "canProtect": false, "canUpdate": true},
+    #|  "link": {"state": "online", "message": "", "retrying": true},
+    #|  "runtimes": [{"runtime": "claude", "models": ["claude-opus"]}],
+    #|  "overview": {
+    #|    "scheduling": {"station": {"labels": {"env": "prod"}, "taints": [{"key": "k", "value": "", "effect": "NoSchedule", "expiresAtMs": 42}], "egressGroup": "", "taskCpuSlots": 4, "maxSessions": 8, "hasScreen": true}, "canEdit": true},
+    #|    "archiving": {"days": 3.5, "slackDays": 0, "canEdit": true, "mode": "idle", "daysOffered": [1, 3.5], "slackDaysOffered": [0, 3], "daysOfferedText": ["1d", "3.5d"], "slackDaysOfferedText": ["off", "3d"], "lineText": "idle 3.5d", "modes": [{"mode": "idle", "label": "Idle", "days": 3.5}], "modeNote": "note"},
+    #|    "autoChats": {"enabled": true, "canEdit": false},
+    #|    "disabledRuntimes": [],
+    #|    "connects": [{"id": "c1", "name": "Bot", "team": "", "presence": "online", "statusText": "ok", "runText": "Opus", "modelName": null}],
+    #|    "profiles": [{
+    #|      "id": "p1", "name": "Work", "email": "", "runtimes": ["claude"],
+    #|      "access": {"kind": "subscription", "key": "", "login": true},
+    #|      "env": [{"key": "FOO", "secret": true, "value": "***"}],
+    #|      "usedBy": ["c1"], "loginCommand": "claude login", "machine": false,
+    #|      "enabled": false, "serves": false,
+    #|      "check": {"state": "ok", "time": {"checkedAt": {"ago": "1m"}}},
+    #|      "login": {"profile": "p1", "state": "needs_code", "startedAt": 10, "expiresAt": 20, "url": "https://example.com"},
+    #|      "quota": {"state": "ok", "windows": [{"label": "5H", "mark": "5H", "left": 80, "level": "ok"}], "time": {"checkedAt": {"ago": "1m"}}},
+    #|      "makers": {"m1": {"id": "anthropic"}, "m2": null},
+    #|      "names": {"m1": "Model 1"},
+    #|      "series": [{"name": "Opus", "models": ["m1"]}],
+    #|      "modelsText": "1 model", "checkText": "ok", "checkTone": "green",
+    #|      "workspaces": ["ws2"], "withheld": ["ws1"], "group": "claude",
+    #|      "kindText": "Claude", "planText": "Max", "signInProvider": "Claude",
+    #|      "signInKind": "claude", "checkLine": "ok"
+    #|    }],
+    #|    "processes": [{"pgid": 100, "startedAt": 200, "runtime": "claude", "label": "agent", "rssMb": 12.5}],
+    #|    "counts": {"sessions": 2, "running": 1, "warm": 1},
+    #|    "machineLogins": [{"runtime": "claude", "installed": true, "loggedIn": true, "usable": true, "offered": true, "email": "a@example.com", "planText": "Pro"}],
+    #|    "sharing": true, "shareAllowAuto": true,
+    #|    "updates": [{"id": "station", "name": "Station", "installed": true, "newer": false, "downgrade": false, "earlier": ["0.1.0"], "autoWhen": ["#1"], "updatable": true, "uninstallable": false, "repairable": false, "state": "idle", "shownText": "0.2.0", "tipText": "", "updatingText": "", "failedText": ""}],
+    #|    "processesText": "1 running",
+    #|    "agentEnv": [],
+    #|    "mcpServers": [{"name": "srv", "transport": "stdio", "enabled": true, "shared": true, "args": [], "env": {"A": "1"}, "status": "ready", "toolCount": 3, "tools": ["t1"], "toolsTruncated": false}],
+    #|    "drive": {"roots": [{"path": "/x", "name": "x", "state": "ok"}], "anywhere": true, "home": "/home", "trash": true, "watch": false, "zip": true, "transfers": true},
+    #|    "search": {"files": "spotlight", "personal": true},
+    #|    "network": {"congestion": "bbr", "canEdit": true},
+    #|    "context": {"afreshWhenCold": true, "afreshAbove": 1.25, "agyColdAfterHour": false, "afreshAfterCompactions": 2},
+    #|    "diagnostics": {"logs": true},
+    #|    "permissions": {"grants": [{"id": "capture", "name": "Screen", "line": "ok", "granted": true, "asking": false}], "note": "", "canRequest": true},
+    #|    "elevation": {"on": false, "busy": false, "line": "off", "canChange": true},
+    #|    "screenService": {"on": true, "busy": false, "line": "on", "canChange": false},
+    #|    "copies": {"line": "ok", "level": "ok", "keepers": [], "offers": [], "canRestore": true, "formerly": ["old"], "canRetire": true, "taking": [], "backup": {"mode": "manual", "stations": ["s2"], "acceptOthers": true, "uploadMbps": 10.5, "evictArchivedAfterDays": 7, "canCompact": true, "s3Version": "v1", "peers": [], "s3": [], "settingsSummary": "manual"}},
+    #|    "move": {"offered": true},
+    #|    "features": ["scheduling", "terminal"],
+    #|    "automaticDecisions": {"shouldBeIgnored": true}
+    #|  },
+    #|  "profileGroups": [{"group": "claude", "title": "Claude", "profiles": ["p1"], "attention": 0}],
+    #|  "profileStates": {"p1": {"text": "paused", "tone": "neutral", "kind": "manual"}},
+    #|  "betaOffered": true,
+    #|  "host": {"hostname": "willow", "os": "macOS", "arch": "arm64", "cpus": 8, "cpuModel": "M", "load": 0.5, "cpuBusy": 0.2, "uptimeSec": 100, "memory": {"totalBytes": 1000, "usedBytes": 400, "swapUsedBytes": 0}, "disk": {"path": "/", "totalBytes": 2000, "freeBytes": 500}, "stationRssBytes": 50, "checkedAt": 99, "summary": "s", "line": "l", "facts": ["f"], "meters": [], "gpus": [], "identity": "M · 8", "uptimeText": "1m", "madeOf": "M", "usage": "u", "stationText": "50", "egress": {"country": "US", "colo": "SEA"}, "egressText": "US"},
+    #|  "way": {"path": "direct", "via": "direct"},
+    #|  "joined": true, "home": "", "mine": true,
+    #|  "legacyOrigin": "https://app.still.fail",
+    #|  "profileMode": "console_only",
+    #|  "consoleManaged": true
+    #|}
+  )
+}
+
+fn tst_read_station(raw : String) -> TypedStationView {
+  match view_read("station", raw) {
+    Some(TypedView::Station(sv)) => sv
+    _ => panic("station view_read failed: " + raw)
+  }
+}
+
+test "typed_station round-trips full fields via view_text/view_read, preserves empty string vs absent, sanitizes, and normalizes NaN/-0.0/Inf" {
+  let raw = tst_whole()
+  let sv = tst_read_station(base_codec::json_stringify(raw))
+  if sv.emoji != Some("") || sv.icon != None || sv.home != Some("") { panic("empty string vs null") }
+  guard sv.link is Some(lnk) && lnk.message == Some("") else { panic("link message empty vs absent") }
+  guard sv.overview is Some(ov) else { panic("overview") }
+  if ov.disabled_runtimes != Some(Rows::of([])) { panic("disabledRuntimes empty vs absent") }
+  if ov.agent_env != Some(Rows::of([])) { panic("agentEnv empty vs absent") }
+  if ov.connects.items[0].team != Some("") || ov.connects.items[0].model_name != None { panic("connect empty vs null") }
+  if ov.profiles.items[0].email != Some("") || ov.profiles.items[0].enabled != Some(false) || ov.profiles.items[0].serves != Some(false) { panic("profile flags") }
+  if ov.profiles.items[0].makers.items.length() != 2 || ov.profiles.items[0].makers.items[0].maker != Some(TypedMaker::{ id: "anthropic" }) || ov.profiles.items[0].makers.items[1].maker != None { panic("makers null entry") }
+  if ov.mcp_servers.items[0].args != Some(Rows::of([])) || ov.mcp_servers.items[0].headers != None { panic("mcp args/headers") }
+  guard ov.permissions is Some(perm) && perm.note == Some("") else { panic("permissions note") }
+  match sv.profile_states {
+    Some(states) => if states.items.length() != 1 || states.items[0].state.kind != Some("manual") { panic("profileStates") }
+    None => panic("profileStates absent")
+  }
+  let (name, text) = view_text(TypedView::Station(sv))
+  if name != "station" { panic("view_text name: " + name) }
+  if text.contains(":null") && !text.contains("\"m2\":null") { panic("unexpected null field in station wire text") }
+  if tst_read_station(text) != sv { panic("station round-trip mismatch") }
+  if !typed_station_needs_sanitize(sv) { panic("station needs sanitize") }
+  let clean = typed_station_sanitize_kept(sv)
+  if typed_station_needs_sanitize(clean) { panic("cleaned station still needs sanitize") }
+  guard clean.overview is Some(cov) && cov.machine_logins.items.length() == 0 && cov.profiles.items[0].login is None else { panic("sanitize fields") }
+  if cov.profiles.items[0].name != "Work" || ov.machine_logins.items.length() != 1 || ov.profiles.items[0].login is None { panic("sanitize mutated original") }
+  if typed_station_same(sv, clean) { panic("same must detect sanitized diff") }
+  guard view_kept(TypedView::Station(sv)) is TypedView::Station(kv) && kv == clean else { panic("view_kept station") }
+  if !typed_view_same(TypedView::Station(sv), TypedView::Station(tst_read_station(text))) { panic("typed_view_same station") }
+  guard sv.host is Some(sh) else { panic("sv.host") }
+  let nv = TypedStationView::{ ..sv, host: Some(TypedHost::{ ..sh, load: 9.0 }) }
+  if typed_view_same(TypedView::Station(sv), TypedView::Station(nv)) { panic("different stations equal") }
+}
+
+test "TypedView::Host round-trips via view_text and view_read, strips null optionals, and preserves empty collections" {
+  if !is_view_topic("host") { panic("host must be a view topic") }
+  let full_json = "{\"hostname\":\"willow\",\"os\":\"macOS 26\",\"arch\":\"arm64\",\"cpus\":10,\"cpuModel\":\"M4\",\"load\":0.5,\"cpuBusy\":0.2,\"uptimeSec\":100,\"memory\":{\"totalBytes\":1000,\"usedBytes\":400,\"swapUsedBytes\":0},\"disk\":{\"path\":\"/\",\"totalBytes\":2000,\"freeBytes\":500},\"stationRssBytes\":50,\"checkedAt\":99,\"summary\":\"s\",\"line\":\"l\",\"facts\":[],\"meters\":[{\"label\":\"CPU\",\"short\":\"CPU\",\"percent\":20,\"left\":80,\"level\":\"ok\",\"value\":\"20%\",\"remaining\":\"idle 80%\",\"big\":\"80\",\"unit\":\"%\",\"title\":\"CPU idle\",\"total\":\"Load 5.0\"}],\"gpus\":[],\"identity\":\"M4\",\"uptimeText\":\"1h\",\"madeOf\":\"M4\",\"usage\":\"u\",\"stationText\":\"still.fail 0 MB\",\"egress\":{\"country\":\"US\",\"colo\":\"SEA\"},\"egressText\":\"US\"}"
+  guard view_read("host", full_json) is Some(TypedView::Host(fh)) else { panic("host view_read full") }
+  let (name, text) = view_text(TypedView::Host(fh))
+  if name != "host" { panic("host view_text name: " + name) }
+  if text.contains(":null") { panic("host wire text leaked null: " + text) }
+  guard view_read("host", text) is Some(TypedView::Host(fh2)) && fh2 == fh else { panic("host round-trip full") }
+  let min_json = "{\"hostname\":\"willow\",\"os\":\"Linux\",\"arch\":\"x64\",\"cpus\":4,\"cpuModel\":\"\",\"load\":0.0,\"uptimeSec\":0,\"memory\":{\"totalBytes\":1000,\"usedBytes\":0},\"disk\":{\"path\":\"/\",\"totalBytes\":2000,\"freeBytes\":2000},\"stationRssBytes\":0,\"checkedAt\":1,\"summary\":\"s\",\"line\":\"l\",\"facts\":[],\"meters\":[],\"identity\":\"Linux\",\"uptimeText\":\"0h\",\"madeOf\":\"Linux\",\"usage\":\"u\",\"stationText\":\"s\"}"
+  guard view_read("host", min_json) is Some(TypedView::Host(mh)) else { panic("host view_read min") }
+  if mh.cpu_busy.is_some() || mh.egress.is_some() || mh.gpus.items.length() != 0 || mh.egress_text != "" { panic("host min defaults") }
+  let (_, mtext) = view_text(TypedView::Host(mh))
+  if mtext.contains(":null") || mtext.contains("\"cpuBusy\"") || mtext.contains("\"egress\":") || mtext.contains("\"swapUsedBytes\"") { panic("host min omitted optionals: " + mtext) }
+  guard view_read("host", mtext) is Some(TypedView::Host(mh2)) && mh2 == mh else { panic("host round-trip min") }
+  if !typed_view_same(TypedView::Host(fh), TypedView::Host(fh2)) || typed_view_same(TypedView::Host(fh), TypedView::Host(mh)) { panic("typed_view_same host") }
+}
+
+test "strip_null_fields drops object nulls, keeps array nulls and makers map nulls, and ignores string literals" {
+  let raw = "{\"a\":null,\"b\":{\"c\":null,\"d\":1,\"e\":-12.5e+2,\"f\":true,\"g\":false,\"h\":0},\"arr\":[1,null,{\"e\":null,\"f\":2}],\"makers\":{\"m1\":{\"id\":\"x\"},\"m2\":null},\"empty\":{},\"lit\":\"x:null,\\\"k\\\":null\",\"utf8\":\"中文😀\",\"esc\":\"a\\\\\"}"
+  let want = "{\"b\":{\"d\":1,\"e\":-12.5e+2,\"f\":true,\"g\":false,\"h\":0},\"arr\":[1,null,{\"f\":2}],\"makers\":{\"m1\":{\"id\":\"x\"},\"m2\":null},\"empty\":{},\"lit\":\"x:null,\\\"k\\\":null\",\"utf8\":\"中文😀\",\"esc\":\"a\\\\\"}"
+  let got = strip_null_fields(raw)
+  if got != want { panic("strip_null_fields mismatch: " + got) }
+  if strip_null_fields("{}") != "{}" { panic("empty object") }
+  for bad in [
+    "{\"a\":nullx}",
+    "{\"a\":null,\"b\":nullx}",
+    "{\"a\":null,\"b\":tru}",
+    "{\"a\":null,\"b\":12.3.4}",
+    "{\"a\":null,\"b\":01}",
+    "{\"broken\":",
+    "\"a\\",
+    "{\"a\":null,\"b\":\"\\",
+  ] {
+    if strip_null_fields(bad) != bad { panic("malformed json must fall back: " + bad) }
+  }
+  let sb = StringBuilder::new()
+  sb.write_string("{\"a\":null,\"x\":")
+  for _ in 0..<130 { sb.write_char('[') }
+  sb.write_char('0')
+  for _ in 0..<130 { sb.write_char(']') }
+  sb.write_char('}')
+  let deep = sb.to_string()
+  if strip_null_fields(deep) != deep { panic("deep nesting must fall back") }
+}
+
+test "typed_station_part round-trips all 6 known parts, rejects unknown/null/wrong-shape, and sanitizes profiles" {
+  let read_part = fn(part : String, raw : String) -> Option[TypedStationPart] {
+    match view_read("stationPart " + part, raw) {
+      Some(TypedView::StationPart(sp)) => Some(sp)
+      _ => None
+    }
+  }
+  let rt_check = fn(part : String, sp : TypedStationPart) {
+    let (name, text) = view_text(TypedView::StationPart(sp))
+    if name != "stationPart " + part { panic("view_text name: " + name) }
+    match view_read(name, text) {
+      Some(TypedView::StationPart(again)) => if again != sp { panic("round-trip mismatch " + part + ": " + text) }
+      _ => panic("round-trip failed " + part + ": " + text)
+    }
+  }
+
+  let arch_raw = "{\"days\":1,\"slackDays\":3,\"canEdit\":true,\"mode\":\"idle\",\"daysOffered\":[1],\"slackDaysOffered\":[3],\"daysOfferedText\":[\"1d\"],\"slackDaysOfferedText\":[\"3d\"],\"lineText\":\"idle\",\"modes\":[{\"mode\":\"idle\",\"label\":\"Idle\",\"days\":1}],\"modeNote\":\"n\"}"
+  guard read_part("archiving", arch_raw) is Some(av) && av is TypedStationPart::Archiving(a) && a.days == 1.0 && !typed_station_part_is_sensitive(av) && !view_is_sensitive(TypedView::StationPart(av)) else { panic("archiving") }
+  rt_check("archiving", av)
+
+  let prof_raw = "[{\"id\":\"p1\",\"name\":\"One\",\"login\":{\"profile\":\"p1\",\"state\":\"verifying\",\"startedAt\":1,\"expiresAt\":2},\"access\":{\"kind\":\"env\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"runtimes\":[\"claude\"]}]"
+  let pv = TypedStationPart::Profiles(Rows::of([TypedProfile::{
+    labels: None, id: "p1", name: "One", email: None, account: None, runtime: None, service: None,
+    runtimes: Rows::of(["claude"]), supported_runtimes: None, disabled_runtimes: None, runtime_order: None, access: Some(TypedAccess::{ kind: "env", key: "", provider: None, service: None, endpoint: None, protocol: None, login: false }),
+    acp: None, home: "/h", home_exists: true, model: None, models: Rows::of([]), named: Rows::of([]), disabled_models: Rows::of([]),
+    models_saving: None, env: Rows::of([]), used_by: Rows::of([]), login_command: "", machine: false, background_on_message: None,
+    claude_artifacts: None, max_concurrent_sessions: None, context_default: None, new_account_protection: None, priority: None,
+    direct_quota: None, enabled: None, fast: None, check: None,
+    login: Some(TypedLoginJob::{ profile: "p1", runtime: None, service: None, provider: None, state: "verifying", url: None, user_code: None, error: None, started_at: 1L, expires_at: 2L, browser: None, screen: None }),
+    quota: None, team_limit: None, check_text: "", check_tone: "", trouble: None, group: "", group_title: "",
+    makers: Fields::of([]), names: Fields::of([]), series: Rows::of([]), models_text: "", available: Rows::of([]),
+    added: Rows::of([]), models_reading: false, uses: Rows::of([]), uses_text: "", provider_name: None, provider_mark: None,
+    can_add_model: false, decision_only: false, decision_models: Rows::of([]), decision_text: None, share: None, shareable: None,
+    workspaces: Rows::of([]), withheld: Rows::of([]), serves: None, kind_text: "", plan_text: "", sign_in_provider: "",
+    sign_in_kind: "", check_line: "", reauth_at: None, reauth_text: None, reauth_short: None,
+  }]))
+  guard pv is TypedStationPart::Profiles(ps) && ps.length() == 1 else { panic("profiles") }
+  rt_check("profiles", pv)
+  if !typed_station_part_needs_sanitize(pv) || typed_station_part_is_sensitive(pv) { panic("profiles flags") }
+  let cpv = typed_station_part_sanitize_kept(pv)
+  guard cpv is TypedStationPart::Profiles(cps) && cps.items[0].login is None && ps.items[0].login is Some(_) && !typed_station_part_needs_sanitize(cpv) else { panic("profiles sanitize") }
+  if pv == cpv { panic("profiles same after sanitize") }
+  guard view_kept(TypedView::StationPart(pv)) is TypedView::StationPart(kv) && kv == cpv else { panic("view_kept profiles") }
+  if read_part("profiles", prof_raw) is Some(_) { panic("incomplete wire profiles must be rejected by strict view_read") }
+
+  let ml_raw = "[{\"runtime\":\"codex\",\"offered\":true,\"usable\":false,\"planText\":\"\",\"email\":\"\"}]"
+  guard read_part("machineLogins", ml_raw) is Some(mv) && mv is TypedStationPart::MachineLogins(ms) && ms.items[0].email == Some("") && ms.items[0].installed is None && typed_station_part_is_sensitive(mv) && view_is_sensitive(TypedView::StationPart(mv)) else { panic("machineLogins") }
+  rt_check("machineLogins", mv)
+
+  let lg_raw = "[{\"id\":\"l1\",\"runtime\":\"claude\",\"created\":\"\"}]"
+  guard read_part("logins", lg_raw) is Some(lv) && lv is TypedStationPart::Logins(ls) && ls.items[0].created == Some("") && typed_station_part_is_sensitive(lv) && view_is_sensitive(TypedView::StationPart(lv)) else { panic("logins") }
+  rt_check("logins", lv)
+
+  let up_raw = "[{\"id\":\"station\",\"name\":\"Station\",\"installed\":true,\"latest\":\"1.0\",\"newer\":true,\"updatable\":true,\"state\":\"idle\",\"shownText\":\"0.9\"}]"
+  guard read_part("updates", up_raw) is Some(uv) && uv is TypedStationPart::Updates(us) && us.items[0].latest == Some("1.0") && !typed_station_part_is_sensitive(uv) else { panic("updates") }
+  rt_check("updates", uv)
+
+  let cp_raw = "{\"line\":\"ok\",\"level\":\"ok\",\"keepers\":[],\"offers\":[],\"canRestore\":false,\"formerly\":[],\"canRetire\":true,\"taking\":[],\"backup\":{\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":true,\"peers\":[],\"s3\":[{\"id\":\"s1\",\"name\":\"Omitted\",\"endpoint\":\"https://example.com\",\"region\":\"auto\",\"bucket\":\"b1\",\"prefix\":\"\"},{\"id\":\"s2\",\"name\":\"ExplicitFalse\",\"endpoint\":\"https://example.com\",\"region\":\"auto\",\"bucket\":\"b2\",\"prefix\":\"\",\"forcePathStyle\":false,\"includeTranscripts\":false}],\"settingsSummary\":\"auto\"}}"
+  let s3_base = TypedCopyS3Target::{
+    id: "s1", name: "Omitted", endpoint: "https://example.com", region: "auto", bucket: "b1", prefix: "",
+    force_path_style: None, access_key_mask: "", key_fingerprint: "", include_attachments: None, include_transcripts: None,
+    to: 0L, at: None, error: None, reason: None, status_line: "", level: "", others_held: None,
+  }
+  let cp_parsed = TypedStationCopies::{
+    light_only: None, line: "ok", level: "ok", keepers: Rows::of([]), offers: Rows::of([]),
+    can_restore: false, formerly: Rows::of([]), can_retire: true, retire: None, taking: Rows::of([]),
+    backup: Some(TypedCopyBackup::{
+      include_attachments: None, include_transcripts: None, mode: "auto", stations: Rows::of([]),
+      accept_others: true, upload_mbps: None, evict_archived_after_days: None, can_compact: None, can_edit_s3: None,
+      s3_stopped: None, s3_returning: None, s3_version: None, peers: Rows::of([]),
+      s3: Rows::of([s3_base, TypedCopyS3Target::{ ..s3_base, id: "s2", name: "ExplicitFalse", bucket: "b2", force_path_style: Some(false), include_transcripts: Some(false) }]),
+      settings_summary: "auto",
+    }),
+  }
+  let cv = TypedStationPart::Copies(cp_parsed)
+  guard cv is TypedStationPart::Copies(c) && c.can_retire else { panic("copies") }
+  rt_check("copies", cv)
+  if read_part("copies", cp_raw) is Some(_) { panic("incomplete wire copies must be rejected by strict view_read") }
+  guard c.backup is Some(cb) && cb.s3.length() == 2 && cb.include_transcripts is None else { panic("copies backup") }
+  if cb.s3.items[0].force_path_style is Some(_) || cb.s3.items[0].include_transcripts is Some(_) { panic("s3 omitted flags must stay None") }
+  if cb.s3.items[1].force_path_style != Some(false) || cb.s3.items[1].include_transcripts != Some(false) { panic("s3 explicit false flags") }
+
+  if read_part("unknown", "{}") is Some(_) { panic("unknown part must be None") }
+  if read_part("profiles", "null") is Some(_) { panic("null part must be None") }
+  if read_part("profiles", "{}") is Some(_) { panic("obj profiles must be None") }
+  if read_part("archiving", "[]") is Some(_) { panic("arr archiving must be None") }
+  if typed_view_same(TypedView::StationPart(av), TypedView::StationPart(cv)) { panic("different parts equal") }
+}
+
+test "a station saying its accounts' states empty is not one that says none of them" {
+  let of = fn(text : String) {
+    let body = "{\"station\":\"s\",\"id\":\"s\",\"name\":\"S\",\"summary\":\"\",\"online\":true,\"stateText\":\"\"" + (if text == "{}" { "" } else { "," + text.slice(1, text.length() - 1) }) + "}"
+    tst_read_station(body).profile_states
+  }
+  if of("{}") is Some(_) || of("{\"profileStates\":null}") is Some(_) { panic("said none") }
+  guard of("{\"profileStates\":{}}") is Some(xs) && xs.items.length() == 0 else { panic("said empty") }
+}
+
+test "a window of an allowance that does not say what is left is not read as one with none left" {
+  let quota = "{\"state\": \"ok\", \"windows\": [{\"mark\": \"5H\", \"level\": \"ok\"}, {\"mark\": \"D\", \"left\": null}, {\"mark\": \"M\", \"left\": \"12\"}, {\"mark\": \"W\", \"left\": 0, \"level\": \"red\"}]}"
+  match tp_quota_of(Some(tst_parse(quota))) {
+    Some(q) => {
+      if q.windows.items.length() != 1 || q.windows.items[0].mark != "W" || q.windows.items[0].left != 0L { panic("tp_quota_of") }
+      let pq = profile_quota_of_quota(q)
+      if pq.windows.items.length() != 1 || pq.windows.items[0].mark != "W" || pq.windows.items[0].left != 0L { panic("profile_quota_of_quota") }
+    }
+    None => panic("no allowance in tp_quota_of")
+  }
+  let q_opt = tp_quota_of(Some(tst_parse(quota)))
+  let ps = Rows::of([TypedProfile::{
+    labels: None, id: "p", name: "", email: None, account: None, runtime: None, service: None,
+    runtimes: Rows::of([]), supported_runtimes: None, disabled_runtimes: None, runtime_order: None, access: None, acp: None, home: "", home_exists: false, model: None,
+    models: Rows::of([]), named: Rows::of([]), disabled_models: Rows::of([]), models_saving: None,
+    env: Rows::of([]), used_by: Rows::of([]), login_command: "", machine: false, background_on_message: None,
+    claude_artifacts: None, max_concurrent_sessions: None, context_default: None, new_account_protection: None,
+    priority: None, direct_quota: None, enabled: None, fast: None, check: None, login: None, quota: q_opt,
+    team_limit: None, check_text: "", check_tone: "", trouble: None, group: "", group_title: "",
+    makers: Fields::of([]), names: Fields::of([]), series: Rows::of([]), models_text: "", available: Rows::of([]),
+    added: Rows::of([]), models_reading: false, uses: Rows::of([]), uses_text: "", provider_name: None, provider_mark: None,
+    can_add_model: false, decision_only: false, decision_models: Rows::of([]), decision_text: None, share: None, shareable: None,
+    workspaces: Rows::of([]), withheld: Rows::of([]), serves: None, kind_text: "", plan_text: "", sign_in_provider: "",
+    sign_in_kind: "", check_line: "", reauth_at: None, reauth_text: None, reauth_short: None,
+  }])
+  let (_, wire) = view_text(TypedView::StationPart(TypedStationPart::Profiles(ps)))
+  match view_read("stationPart profiles", wire) {
+    Some(TypedView::StationPart(TypedStationPart::Profiles(again))) if again.items[0].quota is Some(q) => if q.windows.items.length() != 1 || q.windows.items[0].mark != "W" || q.windows.items[0].left != 0L { panic("a station's profiles round-trip") }
+    _ => panic("profiles round-trip failed")
+  }
+}
+
+test "software_version_read decodes via derive(Json) and keeps required-field strictness" {
+  let ok = "{\"id\":\"claude\",\"name\":\"Claude Code\",\"installed\":true,\"newer\":false,\"updatable\":true,\"state\":\"idle\",\"percent\":42,\"checkedAt\":1795189320000}"
+  match software_version_read(ok) {
+    Some(sv) => {
+      if sv.id != "claude" || sv.name != "Claude Code" || !sv.installed || sv.newer || !sv.updatable || sv.state != "idle" { panic("required fields mismatch") }
+      if sv.downgrade || sv.uninstallable || sv.repairable || sv.earlier.items.length() != 0 || sv.auto_when.items.length() != 0 { panic("default bool/list mismatch") }
+      if sv.shown_text != "" || sv.tip_text != "" || sv.updating_text != "" || sv.failed_text != "" { panic("default text mismatch") }
+      if sv.percent != Some(42L) || sv.checked_at != Some(1795189320000L) { panic("optional i64 mismatch") }
+    }
+    None => panic("valid software version rejected")
+  }
+  let missing_newer = "{\"id\":\"claude\",\"name\":\"Claude Code\",\"installed\":true,\"updatable\":true,\"state\":\"idle\"}"
+  if software_version_read(missing_newer) is Some(_) { panic("missing required newer must fail") }
+  if software_version_read("{not json") is Some(_) { panic("invalid json must fail") }
+  let bad_percent = "{\"id\":\"claude\",\"name\":\"Claude Code\",\"installed\":true,\"newer\":false,\"updatable\":true,\"state\":\"idle\",\"percent\":\"42\"}"
+  if software_version_read(bad_percent) is Some(_) { panic("wrong optional field type must fail") }
+}

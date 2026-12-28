@@ -1,0 +1,249 @@
+// Regression tests for Hub & Peer feishu_api streaming & multipart (FB-205 / FB-207 / FB-212):
+// - Hub streamed feishuJson response (>32 KiB reassembly, >60K workspace offload, <=32 KiB inline compat)
+// - Hub streamedBody for non-GET >24 KiB (including 36 KiB cliff) and GET never streamedBody
+// - Hub multipart upload (regular file, 0-byte EmptyData, workspace traversal/symlink/non-POST/header guards)
+// - Peer multipart upload staging via connect.call upload + op:api ownership & cleanup
+
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "station_sys"
+
+fn hfa_repeat(s : String, n : Int) -> String {
+  let sb = StringBuilder()
+  for _ in 0..<n { sb.write_string(s) }
+  sb.to_string()
+}
+
+test "hub-feishu-api: streamed feishuJson, streamedBody >24 KiB, GET inline, and multipart upload" (w : World) {
+  station_sys::set_world(w)
+  let base = "/tmp/hub-feishu-api-test-" + clock_monotonic_us().to_string()
+  let ws = base + "/ws"
+  debug_assert(fs_mkdir_p(w, ws), "mkdir ws")
+  debug_assert(station_sys::write_file_atomic(base + "/outside.txt", "secret".to_bytes()), "write outside")
+  debug_assert(station_sys::write_file_atomic(ws + "/doc.bin", "hello\u{0}world".to_bytes()), "write doc.bin")
+  debug_assert(station_sys::write_file_atomic(ws + "/zero.bin", Bytes::new(0)), "write zero.bin")
+  let _ = station_sys::symlink(base + "/outside.txt", ws + "/escape.bin")
+  let uploads_fn = fn() -> Result[String, String] { Ok(ws + "/uploads") }
+
+  // 1. FB-205: small inline <= 32 KiB returned verbatim
+  let r_small = hub_feishu_api_with(
+    ws,
+    uploads_fn,
+    "GET /open-apis/im/v1/chats",
+    base_codec::json_obj([("page_size", base_codec::json_int(10))]),
+    "",
+    "",
+    "",
+    "",
+    fn(args : base_codec::Json, body : host_mesh::HubConnectorBody) -> Result[host_mesh::PeerAnswer, String] {
+      debug_assert(body is Empty, "GET uses Empty body")
+      debug_assert(field(values(args)[0], "") == "" && values(args).length() == 2, "2 args")
+      Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("answer", base_codec::json_obj([("code", base_codec::json_int(0))]))]), None))
+    },
+  )
+  debug_assert(r_small == Ok("{\"code\":0}"), "small inline answer returned verbatim")
+
+  // 2. FB-205: streamed feishuJson (>32 KiB, <=60K chars) returned verbatim
+  let med_json = "{\"code\":0,\"data\":{\"text\":\"" + hfa_repeat("a", 40000) + "\"}}"
+  let r_med = hub_feishu_api_with(
+    ws,
+    uploads_fn,
+    "GET /open-apis/docx/v1/documents/d1/raw_content",
+    base_codec::json_obj([]),
+    "",
+    "",
+    "",
+    "",
+    fn(_args : base_codec::Json, _body : host_mesh::HubConnectorBody) -> Result[host_mesh::PeerAnswer, String] {
+      Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("feishuJson", base_codec::json_bool(true))]), Some(med_json.to_bytes())))
+    },
+  )
+  debug_assert(r_med == Ok(med_json), "40 KiB streamed feishuJson reassembled verbatim")
+
+  // 3. FB-205: huge streamed feishuJson (>60K chars) saved to workspace uploads + preview
+  let huge_json = "{\"code\":0,\"data\":{\"text\":\"" + hfa_repeat("b", 70000) + "\"}}"
+  let r_huge = match hub_feishu_api_with(
+    ws,
+    uploads_fn,
+    "GET /open-apis/docx/v1/documents/d2/raw_content",
+    base_codec::json_obj([]),
+    "",
+    "",
+    "",
+    "",
+    fn(_args : base_codec::Json, _body : host_mesh::HubConnectorBody) -> Result[host_mesh::PeerAnswer, String] {
+      Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("feishuJson", base_codec::json_bool(true))]), Some(huge_json.to_bytes())))
+    },
+  ) {
+    Ok(s) => s
+    Err(e) => panic("huge feishuJson failed: " + e)
+  }
+  let hj = match base_codec::json_parse(r_huge) { Ok(v) => v; Err(e) => panic(e) }
+  let saved_path = field(hj, "saved_to")
+  debug_assert(saved_path.starts_with(ws + "/uploads/"), "huge JSON saved in workspace uploads")
+  debug_assert(prop(hj, "truncated") is Bool(true), "truncated=true")
+  let disk_json = match station_sys::read_file_strict(saved_path) { Ok(b) => b.to_string(); Err(_) => panic("missing saved file") }
+  debug_assert(disk_json == huge_json, "saved JSON matches exact 70K streamed response")
+
+  // 4. FB-207 Part 2: non-GET JSON > 24 KiB (36 KiB) uses streamedBody=true + Raw body (query kept in open frame, stripped from body)
+  let big_text = hfa_repeat("c", 36000)
+  let post_params = base_codec::json_obj([
+    ("query", base_codec::json_obj([("document_revision_id", base_codec::json_int(-1))])),
+    ("children", base_codec::json_arr([base_codec::json_obj([("content", base_codec::json_str(big_text))])])),
+  ])
+  let mut saw_streamed_body = false
+  let r_stream = hub_feishu_api_with(
+    ws,
+    uploads_fn,
+    "POST /open-apis/docx/v1/documents/d1/blocks/b1/children",
+    post_params,
+    "",
+    "",
+    "",
+    "",
+    fn(args : base_codec::Json, body : host_mesh::HubConnectorBody) -> Result[host_mesh::PeerAnswer, String] {
+      let wp = values(args)[1]
+      debug_assert(prop(wp, "streamedBody") is Bool(true), "streamedBody=true set")
+      debug_assert(prop(wp, "query") is Obj(_), "query preserved in open frame")
+      debug_assert(prop(wp, "children") is Null, "body fields moved out of open frame")
+      match body {
+        Raw(raw_s) => {
+          saw_streamed_body = true
+          debug_assert(!raw_s.contains("document_revision_id"), "query stripped from streamed JSON body")
+          debug_assert(raw_s.contains(big_text), "full 36 KiB JSON body streamed")
+        }
+        _ => panic("expected HubConnectorBody::Raw")
+      }
+      Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("answer", base_codec::json_obj([("code", base_codec::json_int(0))]))]), None))
+    },
+  )
+  debug_assert(r_stream.is_ok() && saw_streamed_body, "36 KiB POST streamedBody succeeded")
+
+  // 5. FB-207 Part 2: GET never uses streamedBody even with large params
+  let mut get_inline = false
+  let r_get_big = hub_feishu_api_with(
+    ws,
+    uploads_fn,
+    "GET /open-apis/im/v1/chats",
+    base_codec::json_obj([("filter", base_codec::json_str(big_text))]),
+    "",
+    "",
+    "",
+    "",
+    fn(args : base_codec::Json, body : host_mesh::HubConnectorBody) -> Result[host_mesh::PeerAnswer, String] {
+      let wp = values(args)[1]
+      debug_assert(prop(wp, "streamedBody") is Null, "GET must never send streamedBody")
+      debug_assert(body is Empty, "GET body must be Empty")
+      get_inline = true
+      Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("answer", base_codec::json_obj([("code", base_codec::json_int(0))]))]), None))
+    },
+  )
+  debug_assert(r_get_big.is_ok() && get_inline, "GET stayed inline")
+
+  // 6. FB-212: Hub multipart upload (regular file -> File, 0-byte -> EmptyData)
+  let mut mp_regular_ok = false
+  let r_mp = hub_feishu_api_with(
+    ws,
+    uploads_fn,
+    "POST /open-apis/im/v1/files",
+    base_codec::json_obj([
+      ("file_type", base_codec::json_str("stream")),
+      ("query", base_codec::json_obj([("extra", base_codec::json_str("1"))])),
+    ]),
+    "doc.bin",
+    "file",
+    "custom.bin",
+    "application/octet-stream",
+    fn(args : base_codec::Json, body : host_mesh::HubConnectorBody) -> Result[host_mesh::PeerAnswer, String] {
+      let wp = values(args)[1]
+      let mp = prop(wp, "multipart")
+      debug_assert(field(mp, "field") == "file" && field(mp, "filename") == "custom.bin", "multipart field & filename")
+      debug_assert(match prop(mp, "size") { Num(n, _) => n.to_int() == 11; _ => false }, "exact file size")
+      debug_assert(field(prop(mp, "fields"), "file_type") == "stream", "text fields forwarded")
+      debug_assert(field(prop(wp, "query"), "extra") == "1", "query forwarded")
+      match body {
+        File(f) => {
+          let _ = f.close()
+          mp_regular_ok = true
+        }
+        _ => panic("expected HubConnectorBody::File")
+      }
+      Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("answer", base_codec::json_obj([("code", base_codec::json_int(0))]))]), None))
+    },
+  )
+  debug_assert(r_mp.is_ok() && mp_regular_ok, "Hub multipart regular file ok")
+
+  let mut mp_zero_ok = false
+  let r_mp0 = hub_feishu_api_with(
+    ws,
+    uploads_fn,
+    "POST /open-apis/im/v1/files",
+    base_codec::json_obj([]),
+    "zero.bin",
+    "",
+    "",
+    "",
+    fn(args : base_codec::Json, body : host_mesh::HubConnectorBody) -> Result[host_mesh::PeerAnswer, String] {
+      let mp = prop(values(args)[1], "multipart")
+      debug_assert(match prop(mp, "size") { Num(n, _) => n.to_int() == 0; _ => false }, "0-byte size")
+      debug_assert(body is EmptyData, "0-byte multipart uses HubConnectorBody::EmptyData")
+      mp_zero_ok = true
+      Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("answer", base_codec::json_obj([("code", base_codec::json_int(0))]))]), None))
+    },
+  )
+  debug_assert(r_mp0.is_ok() && mp_zero_ok, "Hub multipart 0-byte ok")
+
+  // 7. Security guards: traversal, symlink, non-POST, header injection
+  let noop_stream = fn(_a : base_codec::Json, _b : host_mesh::HubConnectorBody) -> Result[host_mesh::PeerAnswer, String] {
+    panic("must not invoke stream on invalid multipart")
+  }
+  debug_assert(hub_feishu_api_with(ws, uploads_fn, "POST /open-apis/im/v1/files", base_codec::json_obj([]), "../outside.txt", "", "", "", noop_stream).is_err(), "traversal refused")
+  debug_assert(hub_feishu_api_with(ws, uploads_fn, "POST /open-apis/im/v1/files", base_codec::json_obj([]), "escape.bin", "", "", "", noop_stream).is_err(), "symlink refused")
+  debug_assert(hub_feishu_api_with(ws, uploads_fn, "GET /open-apis/im/v1/files", base_codec::json_obj([]), "doc.bin", "", "", "", noop_stream).is_err(), "non-POST refused")
+  debug_assert(hub_feishu_api_with(ws, uploads_fn, "POST /open-apis/im/v1/files", base_codec::json_obj([]), "doc.bin", "f\r\n", "", "", noop_stream).is_err(), "CRLF field refused")
+
+  // 8. Peer multipart upload: stages file via op:upload then invokes op:api with stagedPath
+  let mut peer_uploaded = false
+  let mut peer_api_called = false
+  let r_peer = peer_feishu_multipart_api_with(
+    base,
+    "s1",
+    ws,
+    "fs@st-b",
+    "ws_a",
+    "POST /open-apis/im/v1/files",
+    base_codec::json_obj([("file_type", base_codec::json_str("stream"))]),
+    "doc.bin",
+    "file",
+    "doc.bin",
+    "application/octet-stream",
+    "st-a",
+    fn(up_req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[host_mesh::PeerAnswer, String] {
+      debug_assert(field(up_req, "op") == "upload", "peer stages via op:upload")
+      debug_assert(file.size == 11L, "staged file size matches")
+      let _ = file.close()
+      peer_uploaded = true
+      Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_obj([("path", base_codec::json_str("/tmp/staged/doc.bin"))]))]), None))
+    },
+    fn(api_req : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
+      debug_assert(field(api_req, "op") == "api", "peer calls op:api")
+      let wp = values(prop(api_req, "args"))[1]
+      let mp = prop(wp, "multipart")
+      debug_assert(field(mp, "stagedPath") == "/tmp/staged/doc.bin", "stagedPath passed to peer")
+      debug_assert(field(prop(mp, "fields"), "file_type") == "stream", "fields passed to peer")
+      peer_api_called = true
+      Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_obj([("answer", base_codec::json_obj([("code", base_codec::json_int(0))]))]))]), None))
+    },
+  )
+  debug_assert(r_peer == Ok("{\"code\":0}") && peer_uploaded && peer_api_called, "Peer multipart upload succeeded")
+
+  let _ = station_sys::unlink(saved_path)
+  let _ = station_sys::rmdir(ws + "/uploads")
+  let _ = station_sys::unlink(ws + "/doc.bin")
+  let _ = station_sys::unlink(ws + "/zero.bin")
+  let _ = station_sys::unlink(ws + "/escape.bin")
+  let _ = station_sys::rmdir(ws)
+  let _ = station_sys::unlink(base + "/outside.txt")
+  let _ = station_sys::rmdir(base)
+}

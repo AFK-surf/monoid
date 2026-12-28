@@ -1,0 +1,94 @@
+import "effect"
+import "i18n"
+
+test "rig software ops: setAutoUpdate, update, checkUpdates sign stillfail-rig-software/1 with monotonic seq" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let pseed = lw_seed(244)
+  let (core, h, g) = rg_core(rt, "ro-sw", pseed, st)
+  ro_heard(core, 1, 1)
+  let now = rt.now() / 1000L
+
+  // 1. rig.setAutoUpdate (action=auto, auto=true)
+  rg_must(lw_call(core, 1, "rig.setAutoUpdate", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"on\":true}").is_none(), "setAutoUpdate async")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  rg_must(h.asked[h.asked.length() - 1] == i18n::tr("zh", "core-misc.rig.reason.software", [("name", "Pi")]), "asked with software reason")
+  let l1 = rg_answer(st, "POST /rigs/" + RG_RIG + "/software", 200, "{\"ok\":true}")
+  let s1 = rg_body(l1, "/rigs/" + RG_RIG + "/software")
+  let b1 = rg_at(rg_at(s1, "signed"), "body")
+  let seq1 = if now >= 1L { now } else { 1L }
+  rg_must(rg_s(b1) == "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"action\":\"auto\",\"seq\":" + seq1.to_string() + ",\"at\":" + now.to_string() + ",\"auto\":true}", "auto body: " + rg_s(b1))
+  rg_must(rg_str(rg_at(rg_at(s1, "signed"), "sig"), "sig") == rg_sig(pseed, "software", b1), "signed with stillfail-rig-software/1")
+  rg_must(rg_s(rg_at(rg_frame(core, 1), "ok")) == "{\"ok\":true}", "setAutoUpdate ok")
+
+  // 2. rig.update in same second increments seq and omits auto
+  rg_must(lw_call(core, 2, "rig.update", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\"}").is_none(), "update async")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  let l2 = rg_answer(st, "POST /rigs/" + RG_RIG + "/software", 200, "{\"ok\":true}")
+  let s2 = rg_body(l2, "/rigs/" + RG_RIG + "/software")
+  let b2 = rg_at(rg_at(s2, "signed"), "body")
+  rg_must(rg_s(b2) == "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"action\":\"update\",\"seq\":" + (seq1 + 1L).to_string() + ",\"at\":" + now.to_string() + "}", "update body: " + rg_s(b2))
+  rg_must(rg_str(rg_at(rg_at(s2, "signed"), "sig"), "sig") == rg_sig(pseed, "software", b2), "update sig valid")
+
+  // 3. rig.checkUpdates increments seq again and omits auto
+  rg_must(lw_call(core, 3, "rig.checkUpdates", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\"}").is_none(), "checkUpdates async")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  let l3 = rg_answer(st, "POST /rigs/" + RG_RIG + "/software", 200, "{\"ok\":true}")
+  let s3 = rg_body(l3, "/rigs/" + RG_RIG + "/software")
+  let b3 = rg_at(rg_at(s3, "signed"), "body")
+  rg_must(rg_s(b3) == "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"action\":\"check\",\"seq\":" + (seq1 + 2L).to_string() + ",\"at\":" + now.to_string() + "}", "check body: " + rg_s(b3))
+  rg_must(rg_str(rg_at(rg_at(s3, "signed"), "sig"), "sig") == rg_sig(pseed, "software", b3), "check sig valid")
+
+  // 4. Invalid params and non-owner refused
+  rg_must(ro_now(core, 4, "rig.setAutoUpdate", "{\"workspace\":\"w\",\"rig\":\"r\",\"on\":\"yes\"}") == ro_missing("on"), "on must be bool")
+  rg_must(ro_now(core, 5, "rig.update", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_THEIRS + "\"}") == ("", ""), "non-owner async")
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 5)).0 == "rig_not_owner", "non-owner refused")
+}
+
+test "rig software ops: advances seq past rig_told softwareSeq (multi-device / restart sync)" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let pseed = lw_seed(245)
+  let (core, _h, g) = rg_core(rt, "ro-sw-seq", pseed, st)
+  let now = rt.now() / 1000L
+  let future_seq = now + 50L
+  let told = "{\"workspace\":\"" + LW_WS + "\",\"rigs\":[{\"id\":\"" + RG_RIG + "\",\"name\":\"Pi\",\"owner\":\"u-alice\",\"ownerEmail\":\"lin@example.com\",\"reached\":true,\"vouched\":true,\"open\":false,\"settings\":1,\"softwareSeq\":" + future_seq.to_string() + ",\"grants\":[],\"requests\":[],\"devices\":[]}]}"
+  core.rigs_devices_heard("rigs", LW_WS + "/" + LW_ST, rg_json(told))
+
+  rg_must(lw_call(core, 1, "rig.setAutoUpdate", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"on\":false}").is_none(), "setAutoUpdate async")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  let l1 = rg_answer(st, "POST /rigs/" + RG_RIG + "/software", 200, "{\"ok\":true}")
+  let s1 = rg_body(l1, "/rigs/" + RG_RIG + "/software")
+  let b1 = rg_at(rg_at(s1, "signed"), "body")
+  let expected_seq = now + 51L
+  rg_must(rg_s(b1) == "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"action\":\"auto\",\"seq\":" + expected_seq.to_string() + ",\"at\":" + now.to_string() + ",\"auto\":false}", "expected seq=" + expected_seq.to_string() + ", got: " + rg_s(b1))
+}
+
+test "rig network op: setDht signs stillfail-rig-network/1 and advances past networkSeq" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let pseed = lw_seed(246)
+  let (core, h, g) = rg_core(rt, "ro-net", pseed, st)
+  let now = rt.now() / 1000L
+  let future_seq = now + 30L
+  let told = "{\"workspace\":\"" + LW_WS + "\",\"rigs\":[{\"id\":\"" + RG_RIG + "\",\"name\":\"Pi\",\"owner\":\"u-alice\",\"ownerEmail\":\"lin@example.com\",\"reached\":true,\"vouched\":true,\"open\":false,\"settings\":1,\"networkSeq\":" + future_seq.to_string() + ",\"grants\":[],\"requests\":[],\"devices\":[]}]}"
+  core.rigs_devices_heard("rigs", LW_WS + "/" + LW_ST, rg_json(told))
+
+  rg_must(ro_now(core, 1, "rig.setDht", "{\"workspace\":\"w\",\"rig\":\"r\",\"dht\":\"yes\"}") == ro_missing("dht"), "dht must be bool")
+  rg_must(lw_call(core, 2, "rig.setDht", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"dht\":false}").is_none(), "setDht async")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  rg_must(h.asked[h.asked.length() - 1] == i18n::tr("zh", "core-misc.rig.reason.network", [("name", "Pi")]), "asked with network reason")
+  let l1 = rg_answer(st, "POST /rigs/" + RG_RIG + "/network", 200, "{\"ok\":true}")
+  let s1 = rg_body(l1, "/rigs/" + RG_RIG + "/network")
+  let b1 = rg_at(rg_at(s1, "signed"), "body")
+  let expected_seq = now + 31L
+  rg_must(rg_s(b1) == "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"dht\":false,\"seq\":" + expected_seq.to_string() + ",\"at\":" + now.to_string() + "}", "network body: " + rg_s(b1))
+  rg_must(rg_str(rg_at(rg_at(s1, "signed"), "sig"), "sig") == rg_sig(pseed, "network", b1), "signed with stillfail-rig-network/1")
+  rg_must(rg_s(rg_at(rg_frame(core, 2), "ok")) == "{\"ok\":true}", "setDht ok")
+}

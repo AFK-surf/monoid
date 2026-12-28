@@ -1,0 +1,71 @@
+// A schedule as people read it (`job_schedule_view`, `jb_word`, `job_changes`): its cadence, next run and countdown, a
+// word for where it stands, never its prompt in a list.
+
+import "base_codec"
+
+fn jsv_job(state : String, sched : String, runs : String) -> base_codec::Json {
+  match base_codec::json_parse("{\"id\":\"job_a\",\"name\":\"reflect\",\"state\":\"" + state + "\",\"kind\":\"schedule\",\"watch\":true,\"startedAt\":1000,\"command\":\"\",\"notices\":[],\"schedule\":" + sched + ",\"runs\":" + runs + ",\"runCount\":13}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("fixture")
+  }
+}
+
+fn jsv_s(v : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(v, k) { Some(base_codec::Json::Str(s)) => s; _ => "" }
+}
+
+test "a running schedule says how often, when next and how long till then, its word green" {
+  let now = 1797500000000L
+  let next = now + 58L * 60000L + 10000L
+  let job = jsv_job("running", "{\"type\":\"interval\",\"everySec\":7200,\"atMs\":1,\"tz\":\"Asia/Shanghai\",\"mode\":\"wake\",\"paused\":false,\"nextRunAt\":" + next.to_string() + "}", "[{\"id\":\"r1\",\"triggerKind\":\"schedule\",\"at\":" + (now - 3600000L).to_string() + ",\"outcome\":\"changed\",\"summary\":\"done\"}]")
+  let shown = job_shown(job, PresentClock::{ now, offset_min: 0, lang: "zh", origin: "" })
+  let v = match base_codec::json_get(shown, "scheduleView") { Some(v) => v; None => panic("no view") }
+  if jsv_s(v, "cadenceText") != "每 2 小时" { panic(jsv_s(v, "cadenceText")) }
+  if jsv_s(v, "nextInText") != "58 分钟后" { panic(jsv_s(v, "nextInText")) }
+  if !jsv_s(v, "nextText").starts_with("下次 ") { panic(jsv_s(v, "nextText")) }
+  if jsv_s(v, "statusText") != "定时运行" || jsv_s(v, "statusTone") != "live" || jsv_s(v, "modeText") != "直接唤醒" { panic("status") }
+  if jsv_s(v, "runsText") != "13 次运行" { panic(jsv_s(v, "runsText")) }
+  if jsv_s(shown, "word") != "定时运行" || jsv_s(shown, "tone") != "live" { panic("word") }
+  // (its countdown told again as its minute turns: within 10 s and a little)
+  match job_changes(job, now.to_double()) {
+    Some(ms) => if ms > 10001.0 || ms < 100.0 { panic("countdown " + ms.to_string()) }
+    None => panic("no change")
+  }
+}
+
+test "a paused schedule is quiet and has no next run; one whose last run failed says so in red" {
+  let now = 1797500000000L
+  let paused = job_shown(jsv_job("paused", "{\"type\":\"cron\",\"expr\":\"0 9 * * 1-5\",\"tz\":\"UTC\",\"mode\":\"command\",\"paused\":true}", "[]"), PresentClock::{ now, offset_min: 0, lang: "zh", origin: "" })
+  let v = match base_codec::json_get(paused, "scheduleView") { Some(v) => v; None => panic("no view") }
+  if jsv_s(v, "cadenceText") != "工作日 09:00" || jsv_s(v, "nextText") != "" || jsv_s(v, "statusText") != "已暂停" || jsv_s(paused, "tone") != "off" { panic("paused") }
+  if jsv_s(v, "modeText") != "执行命令" { panic("mode") }
+  let failed = job_shown(jsv_job("running", "{\"type\":\"cron\",\"expr\":\"30 8 * * 3\",\"tz\":\"UTC\",\"mode\":\"wake\",\"nextRunAt\":" + (now + 1000L).to_string() + "}", "[{\"id\":\"r1\",\"triggerKind\":\"schedule\",\"at\":1,\"outcome\":\"failed\",\"summary\":\"x\"}]"), PresentClock::{ now, offset_min: 0, lang: "en", origin: "" })
+  let f = match base_codec::json_get(failed, "scheduleView") { Some(v) => v; None => panic("no view") }
+  if jsv_s(f, "statusText") != "Last run failed" || jsv_s(f, "statusTone") != "fail" || jsv_s(f, "cadenceText") != "Every Wed 08:30" { panic(jsv_s(f, "cadenceText") + "|" + jsv_s(f, "statusText")) }
+  if cron_words("*/15 * * * *", "en") != "Every 15 min" || cron_words("0 */2 * * *", "zh") != "每 2 小时" || cron_words("5 */2 * * *", "zh") != "Cron 5 */2 * * *" || cron_words("1 2 3 4 5", "en") != "Cron 1 2 3 4 5" || cron_words("*/45 * * * *", "en") != "Cron */45 * * * *" || cron_words("0 */5 * * *", "en") != "Cron 0 */5 * * *" { panic("cron words") }
+}
+
+test "a chat's jobs carry no schedule's prompt, whatever its job came with" {
+  let now = 1797500000000L
+  let job = match base_codec::json_parse("{\"id\":\"job_p\",\"session\":\"s\",\"name\":\"p\",\"state\":\"running\",\"kind\":\"schedule\",\"watch\":true,\"startedAt\":1000,\"command\":\"\",\"notices\":[],\"prompt\":\"beta\",\"runs\":[{\"id\":\"r1\",\"triggerKind\":\"schedule\",\"at\":1,\"outcome\":\"changed\",\"triggerText\":\"alpha\"}],\"schedule\":{\"type\":\"interval\",\"everySec\":3600,\"atMs\":1,\"tz\":\"UTC\",\"mode\":\"wake\",\"paused\":false}}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("fixture")
+  }
+  let (list, _) = chat_jobs_of([job], PresentClock::{ now, offset_min: 0, lang: "en", origin: "" })
+  let text = base_codec::json_stringify(list)
+  if !text.contains("job_p") || text.contains("alpha") || text.contains("beta") { panic(text) }
+}
+
+test "long jobs group running and paused schedules with watches and never remind about them" {
+  let c = PresentClock::{ now: 1797500000000L, offset_min: 0, lang: "en", origin: "" }
+  let paused = cj_without(jsv_job("paused", "{\"type\":\"interval\",\"everySec\":7200,\"paused\":true}", "[]"), "watch")
+  let running = cj_with(jsv_job("running", "{\"type\":\"interval\",\"everySec\":7200,\"paused\":false}", "[]"), "id", base_codec::json_str("job_b"))
+  let stations = [("ws/st", Some("Local"), [paused, running])]
+  let all = long_jobs(stations, c, every=true)
+  let groups = cj_arr(all, "groups")
+  if groups.length() != 1 || jsv_s(groups[0], "key") != "watches" || cj_arr(groups[0], "jobs").length() != 2 { panic(base_codec::json_stringify(all)) }
+  for j in cj_arr(groups[0], "jobs") {
+    if jsv_s(cj_at(j, "scheduleView"), "cadenceText") == "" { panic("no schedule view") }
+  }
+  if !cj_arr(long_jobs(stations, c), "groups").is_empty() { panic("schedule reminder") }
+}

@@ -1,0 +1,444 @@
+// Portable GLSL ES 3.00 fragment shaders for the Monoid Christmas ("Noel") GPU Easter egg.
+// All shaders pass `ui::ShaderSource::lint_portable` across Metal (macOS/iOS), GLES3 (Linux/Android),
+// D3D11 HLSL (Windows), and WebGL2 (Web): no mat2/3/4, no in/out/inout, no precision qualifiers,
+// no backend-reserved identifiers, unified top-left (0,0)->(1,1) UVs.
+
+fn noel_common_glsl() -> String {
+  "float noel_hash12(vec2 p) {\n" +
+  "  vec3 p3 = fract(vec3(p.x, p.y, p.x) * 0.1031);\n" +
+  "  float d = dot(p3, vec3(p3.y + 33.33, p3.z + 33.33, p3.x + 33.33));\n" +
+  "  p3 = p3 + vec3(d, d, d);\n" +
+  "  return fract((p3.x + p3.y) * p3.z);\n" +
+  "}\n" +
+  "float noel_hash13(vec3 p3) {\n" +
+  "  vec3 q = fract(p3 * 0.1031);\n" +
+  "  float d = dot(q, vec3(q.z + 31.32, q.y + 31.32, q.x + 31.32));\n" +
+  "  q = q + vec3(d, d, d);\n" +
+  "  return fract((q.x + q.y) * q.z);\n" +
+  "}\n" +
+  "vec3 noel_hash33(vec3 p3) {\n" +
+  "  vec3 q = fract(p3 * vec3(0.1031, 0.1030, 0.0973));\n" +
+  "  float d = dot(q, vec3(q.y + 33.33, q.x + 33.33, q.z + 33.33));\n" +
+  "  q = q + vec3(d, d, d);\n" +
+  "  return fract((vec3(q.x, q.x, q.y) + vec3(q.y, q.x, q.x)) * vec3(q.z, q.y, q.x));\n" +
+  "}\n" +
+  "float noel_vnoise(vec2 p) {\n" +
+  "  vec2 iv = floor(p);\n" +
+  "  vec2 f = fract(p);\n" +
+  "  vec2 u = f * f * (3.0 - 2.0 * f);\n" +
+  "  float a0 = noel_hash12(iv);\n" +
+  "  float a1 = noel_hash12(iv + vec2(1.0, 0.0));\n" +
+  "  float b0 = noel_hash12(iv + vec2(0.0, 1.0));\n" +
+  "  float b1 = noel_hash12(iv + vec2(1.0, 1.0));\n" +
+  "  return mix(mix(a0, a1, u.x), mix(b0, b1, u.x), u.y);\n" +
+  "}\n" +
+  "float noel_fbm(vec2 p) {\n" +
+  "  float s = 0.0;\n" +
+  "  float a = 0.5;\n" +
+  "  vec2 q = p;\n" +
+  "  for (int i = 0; i < 5; i++) {\n" +
+  "    s += a * noel_vnoise(q);\n" +
+  "    q = vec2(1.6 * q.x - 1.2 * q.y, 1.2 * q.x + 1.6 * q.y);\n" +
+  "    a *= 0.5;\n" +
+  "  }\n" +
+  "  return s;\n" +
+  "}\n" +
+  "float noel_fbm3(vec2 p) {\n" +
+  "  float s = 0.0;\n" +
+  "  float a = 0.5;\n" +
+  "  vec2 q = p;\n" +
+  "  for (int i = 0; i < 3; i++) {\n" +
+  "    s += a * noel_vnoise(q);\n" +
+  "    q = vec2(1.6 * q.x - 1.2 * q.y, 1.2 * q.x + 1.6 * q.y);\n" +
+  "    a *= 0.5;\n" +
+  "  }\n" +
+  "  return s;\n" +
+  "}\n" +
+  "float noel_feathers(vec2 p) {\n" +
+  "  float s = 0.0;\n" +
+  "  float a = 1.0;\n" +
+  "  vec2 q = p * 7.0;\n" +
+  "  for (int i = 0; i < 4; i++) {\n" +
+  "    float nv = noel_vnoise(q);\n" +
+  "    float rv = 1.0 - abs(nv * 2.0 - 1.0);\n" +
+  "    s += a * pow(max(rv, 0.0), 10.0);\n" +
+  "    q = vec2(1.7 * q.x - 1.1 * q.y, 1.1 * q.x + 1.7 * q.y) + vec2(1.3, 1.3);\n" +
+  "    a *= 0.6;\n" +
+  "  }\n" +
+  "  return s;\n" +
+  "}\n" +
+  "vec2 noel_hex_axial(vec2 p, float hr) {\n" +
+  "  float q = (0.57735027 * p.x - 0.33333333 * p.y) / hr;\n" +
+  "  float r = (0.66666667 * p.y) / hr;\n" +
+  "  vec3 c = vec3(q, r, -q - r);\n" +
+  "  vec3 rc = floor(c + vec3(0.5, 0.5, 0.5));\n" +
+  "  vec3 d = abs(rc - c);\n" +
+  "  if (d.x > d.y && d.x > d.z) {\n" +
+  "    rc.x = -rc.y - rc.z;\n" +
+  "  } else if (d.y > d.z) {\n" +
+  "    rc.y = -rc.x - rc.z;\n" +
+  "  }\n" +
+  "  return rc.xy;\n" +
+  "}\n" +
+  "vec2 noel_hex_center(vec2 a, float hr) {\n" +
+  "  return hr * vec2(1.7320508 * a.x + 0.8660254 * a.y, 1.5 * a.y);\n" +
+  "}\n" +
+  "float noel_frost_cover(vec2 p, vec2 orig, float frost_r, float melt) {\n" +
+  "  float d = length(p - orig);\n" +
+  "  float n = noel_fbm(p * 5.0 + vec2(3.7, 3.7)) * 0.45 + noel_fbm3(p * 21.0) * 0.10;\n" +
+  "  float cov = 1.0 - smoothstep(frost_r - 0.28, frost_r, d + n - 0.2);\n" +
+  "  float mv = melt * 1.6 - noel_fbm3(p * 3.3 + vec2(11.0, 11.0)) * 0.55;\n" +
+  "  return cov * (1.0 - smoothstep(0.0, 0.22, mv));\n" +
+  "}\n" +
+  "vec3 noel_ice_surface(vec2 p, float cover, float plane_asp, float anim_t) {\n" +
+  "  vec2 g = vec2(noel_vnoise(p * 16.0 + vec2(3.1, 3.1)), noel_vnoise(p * 16.0 + vec2(7.7, 7.7))) - vec2(0.5, 0.5);\n" +
+  "  vec2 pp = p + g * (0.008 * cover);\n" +
+  "  vec2 tuv = clamp(vec2(pp.x / (2.0 * plane_asp) + 0.5, 0.5 - pp.y * 0.5), vec2(0.0, 0.0), vec2(1.0, 1.0));\n" +
+  "  vec3 ui_srgb = clamp(invar_tex0(tuv).rgb, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));\n" +
+  "  vec3 ui_lin = pow(ui_srgb, vec3(2.2, 2.2, 2.2));\n" +
+  "  if (cover <= 0.001) {\n" +
+  "    return ui_lin;\n" +
+  "  }\n" +
+  "  float lum = dot(ui_lin, vec3(0.2126, 0.7152, 0.0722));\n" +
+  "  vec3 ice_c = vec3(0.66, 0.82, 1.0);\n" +
+  "  vec3 fro = mix(ui_lin, lum * ice_c, 0.38) * 0.92 + ice_c * 0.04;\n" +
+  "  float fv = noel_feathers(p);\n" +
+  "  fro += vec3(0.80, 0.91, 1.0) * (fv * 0.28);\n" +
+  "  fro += ice_c * ((noel_vnoise(p * 150.0) - 0.5) * 0.07);\n" +
+  "  vec2 cell = floor(p * 160.0);\n" +
+  "  float sh = noel_hash12(cell);\n" +
+  "  float tw = pow(0.5 + 0.5 * sin(anim_t * 4.0 + sh * 60.0), 12.0);\n" +
+  "  float sp = step(0.972, sh) * tw * (1.0 - smoothstep(0.06, 0.34, length(fract(p * 160.0) - vec2(0.5, 0.5))));\n" +
+  "  fro += vec3(1.0, 1.0, 1.0) * (sp * 2.0);\n" +
+  "  vec3 col = mix(ui_lin, fro, cover);\n" +
+  "  float rim = cover * (1.0 - cover) * 4.0;\n" +
+  "  col += vec3(0.55, 0.82, 1.0) * (rim * 0.7);\n" +
+  "  return col;\n" +
+  "}\n"
+}
+
+fn noel_bg_shader_src() -> String {
+  noel_common_glsl() +
+  "vec3 noel_aurora(vec3 ro, vec3 rd, float tz, float anim_t) {\n" +
+  "  vec3 acc = vec3(0.0, 0.0, 0.0);\n" +
+  "  if (rd.y < 0.015) {\n" +
+  "    return acc;\n" +
+  "  }\n" +
+  "  for (int i = 0; i < 22; i++) {\n" +
+  "    float fi = float(i) / 22.0;\n" +
+  "    float hgt = 8.0 + fi * 9.0;\n" +
+  "    float dist = (hgt - ro.y) / rd.y;\n" +
+  "    vec3 w = ro + rd * dist;\n" +
+  "    float phi = atan(w.x, w.z - tz);\n" +
+  "    float rho = length(vec2(w.x, w.z - tz));\n" +
+  "    float rc = 36.0 + 7.0 * sin(phi * 3.0 + 0.8 * sin(phi * 7.0 + anim_t * 0.06) + anim_t * 0.025);\n" +
+  "    float v = exp(-abs(rho - rc) * 0.22);\n" +
+  "    float stri = 0.55 + 0.45 * noel_vnoise(vec2(phi * 70.0 + anim_t * 0.3, fi * 0.6));\n" +
+  "    float fold_n = noel_fbm3(vec2(phi * 6.0 + anim_t * 0.04, fi * 1.3));\n" +
+  "    v *= stri * smoothstep(0.25, 0.75, fold_n);\n" +
+  "    vec3 c = mix(vec3(0.10, 0.95, 0.68), vec3(1.0, 0.50, 0.42), smoothstep(0.15, 0.85, fi));\n" +
+  "    acc += c * (v * pow(1.0 - fi, 1.4) * 0.075);\n" +
+  "  }\n" +
+  "  return acc * smoothstep(0.015, 0.2, rd.y);\n" +
+  "}\n" +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec4 u0 = invar_u(0);\n" +
+  "  vec4 u1 = invar_u(1);\n" +
+  "  vec4 u2 = invar_u(2);\n" +
+  "  vec4 u3 = invar_u(3);\n" +
+  "  vec4 u4 = invar_u(4);\n" +
+  "  vec4 u5 = invar_u(5);\n" +
+  "  vec4 u6 = invar_u(6);\n" +
+  "  vec3 eye = u0.xyz;\n" +
+  "  float tan_h = u0.w;\n" +
+  "  vec3 cr = u1.xyz;\n" +
+  "  float asp = u1.w;\n" +
+  "  vec3 cu = u2.xyz;\n" +
+  "  float night = u2.w;\n" +
+  "  vec3 cf = u3.xyz;\n" +
+  "  float glow = u3.w;\n" +
+  "  vec2 orig = u4.xy;\n" +
+  "  float hr = u4.z;\n" +
+  "  float plane_asp = u4.w;\n" +
+  "  float s_t = u5.x;\n" +
+  "  float anim_t = u5.y;\n" +
+  "  float frost_r = u5.z;\n" +
+  "  float melt = u5.w;\n" +
+  "  float gy = u6.x;\n" +
+  "  float tz = u6.y;\n" +
+  "  float plane_vis = u6.z;\n" +
+  "  vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);\n" +
+  "  vec3 rd = normalize(cf + cr * (ndc.x * tan_h * asp) + cu * (ndc.y * tan_h));\n" +
+  "  if (plane_vis > 0.5 && rd.z < -0.0001) {\n" +
+  "    float tp = -eye.z / rd.z;\n" +
+  "    if (tp > 0.0) {\n" +
+  "      vec2 vp = eye.xy + rd.xy * tp;\n" +
+  "      if (abs(vp.x) <= plane_asp && abs(vp.y) <= 1.0) {\n" +
+  "        vec2 ax = noel_hex_axial(vp, hr);\n" +
+  "        vec2 hc = noel_hex_center(ax, hr);\n" +
+  "        float hh = noel_hash12(ax + vec2(37.0, 17.0));\n" +
+  "        float dist_o = min(length(hc - orig), 4.5);\n" +
+  "        float dep = 8.6 + dist_o * 0.55 + hh * 0.45;\n" +
+  "        float arr = 29.05 + dist_o * 0.42 + hh * 0.30;\n" +
+  "        if (!(s_t >= dep && s_t <= arr)) {\n" +
+  "          float cov = noel_frost_cover(vp, orig, frost_r, melt);\n" +
+  "          vec3 pcol = noel_ice_surface(vp, cov, plane_asp, anim_t);\n" +
+  "          vec2 dv = abs(vp - hc);\n" +
+  "          float hd = max(dv.x, dot(dv, vec2(0.5, 0.8660254)));\n" +
+  "          float edge = hr * 0.8660254 - hd;\n" +
+  "          float cr_v = smoothstep(dep - 0.85, dep - 0.05, s_t) * step(s_t, dep) * cov;\n" +
+  "          float cr_line = 1.0 - smoothstep(0.0, 0.0025 + 0.004 * cr_v, edge);\n" +
+  "          pcol += vec3(0.70, 0.88, 1.0) * (cr_line * cr_v * 2.8);\n" +
+  "          pcol *= mix(1.0, 0.72, night);\n" +
+  "          vec3 psrgb = pow(clamp(pcol, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), vec3(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));\n" +
+  "          return vec4(psrgb, 1.0);\n" +
+  "        }\n" +
+  "      }\n" +
+  "    }\n" +
+  "  }\n" +
+  "  if (night <= 0.0005) {\n" +
+  "    return vec4(0.0, 0.0, 0.0, 1.0);\n" +
+  "  }\n" +
+  "  float y = rd.y;\n" +
+  "  vec3 col = mix(vec3(0.030, 0.036, 0.070), vec3(0.004, 0.005, 0.014), smoothstep(-0.05, 0.65, y));\n" +
+  "  col += vec3(0.10, 0.06, 0.08) * (exp(-abs(y) * 9.0) * 0.5);\n" +
+  "  vec3 sq = rd * 230.0;\n" +
+  "  vec3 fl = floor(sq);\n" +
+  "  float hs = noel_hash13(fl);\n" +
+  "  if (hs > 0.986 && y > 0.0) {\n" +
+  "    vec3 sp = fl + vec3(0.5, 0.5, 0.5) + (noel_hash33(fl) - vec3(0.5, 0.5, 0.5)) * 0.6;\n" +
+  "    float sd = length(sq - sp);\n" +
+  "    float tw = 0.6 + 0.4 * sin(anim_t * (1.5 + hs * 3.0) + hs * 90.0);\n" +
+  "    col += vec3(0.85, 0.90, 1.0) * (exp(-sd * sd * 9.0) * tw * (hs - 0.986) * 90.0 * smoothstep(0.0, 0.2, y));\n" +
+  "  }\n" +
+  "  col += noel_aurora(eye, rd, tz, anim_t);\n" +
+  "  if (y < -0.00001 && eye.y > gy - 0.15) {\n" +
+  "    float tg = (gy - 0.15 - eye.y) / y;\n" +
+  "    vec3 gp = eye + rd * tg;\n" +
+  "    float gd = length(gp.xz - vec2(0.0, tz));\n" +
+  "    vec3 gc = vec3(0.020, 0.026, 0.045);\n" +
+  "    gc += vec3(1.0, 0.55, 0.32) * (exp(-gd * 0.55) * glow * 0.25);\n" +
+  "    gc += vec3(0.35, 0.55, 0.90) * (exp(-gd * 0.25) * 0.05);\n" +
+  "    vec2 gcell = floor(gp.xz * 28.0);\n" +
+  "    float gh = noel_hash12(gcell);\n" +
+  "    gc += vec3(0.90, 0.95, 1.0) * (step(0.982, gh) * pow(0.5 + 0.5 * sin(anim_t * 3.0 + gh * 70.0), 10.0) * exp(-tg * 0.06) * 1.4);\n" +
+  "    float fogk = 1.0 - exp(-tg * 0.035);\n" +
+  "    col = mix(gc, col, fogk);\n" +
+  "  }\n" +
+  "  col *= night;\n" +
+  "  vec3 srgb = pow(clamp(col, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), vec3(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));\n" +
+  "  return vec4(srgb, 1.0);\n" +
+  "}\n"
+}
+
+fn noel_ice_shader_src() -> String {
+  noel_common_glsl() +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec4 u0 = invar_u(0);\n" +
+  "  float plane_asp = u0.z;\n" +
+  "  float anim_t = u0.w;\n" +
+  "  vec2 p = vec2((uv.x - 0.5) * 2.0 * plane_asp, (0.5 - uv.y) * 2.0);\n" +
+  "  vec3 col = noel_ice_surface(p, 1.0, plane_asp, anim_t);\n" +
+  "  vec3 srgb = pow(clamp(col, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), vec3(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));\n" +
+  "  return vec4(srgb, 1.0);\n" +
+  "}\n"
+}
+
+fn noel_atlas_shader_src() -> String {
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  if (uv.x < 0.5 && uv.y < 0.5) {\n" +
+  "    vec2 q = (uv * 2.0) * 2.0 - vec2(1.0, 1.0);\n" +
+  "    float r = length(q);\n" +
+  "    if (r > 1.0) { return vec4(0.0, 0.0, 0.0, 0.0); }\n" +
+  "    float g = (exp(-r * r * 6.0) + 0.22 * exp(-r * 3.0)) * (1.0 - smoothstep(0.85, 1.0, r));\n" +
+  "    return vec4(g, g, g, g);\n" +
+  "  }\n" +
+  "  if (uv.x >= 0.5 && uv.y < 0.5) {\n" +
+  "    vec2 q = vec2((uv.x - 0.5) * 4.0 - 1.0, 1.0 - uv.y * 4.0);\n" +
+  "    float r = length(q);\n" +
+  "    if (r > 1.0) { return vec4(0.0, 0.0, 0.0, 0.0); }\n" +
+  "    float rad = 0.45;\n" +
+  "    if (r < rad) {\n" +
+  "      float nz = sqrt(max(1.0 - (r / rad) * (r / rad), 0.0));\n" +
+  "      vec3 n = vec3(q.x / rad, q.y / rad, nz);\n" +
+  "      vec3 lv = normalize(vec3(-0.4, 0.6, 0.7));\n" +
+  "      float dif = max(dot(n, lv), 0.0);\n" +
+  "      vec3 rf = reflect(-lv, n);\n" +
+  "      float spc = pow(max(rf.z, 0.0), 40.0);\n" +
+  "      float rim = pow(1.0 - n.z, 2.0);\n" +
+  "      float body = 0.34 + 0.90 * dif + rim * 0.95;\n" +
+  "      vec3 col = vec3(body, body, body) + vec3(1.0, 1.0, 1.0) * (spc * 1.4);\n" +
+  "      float aa = 1.0 - smoothstep(rad - 0.04, rad, r);\n" +
+  "      vec3 out_c = clamp(col, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));\n" +
+  "      return vec4(out_c * aa, aa);\n" +
+  "    }\n" +
+  "    float halo = exp(-(r - rad) * 7.0) * 0.55 * (1.0 - smoothstep(0.85, 1.0, r));\n" +
+  "    return vec4(halo, halo, halo, 0.0);\n" +
+  "  }\n" +
+  "  if (uv.x < 0.5 && uv.y >= 0.5) {\n" +
+  "    vec2 q = vec2(uv.x * 4.0 - 1.0, (uv.y - 0.5) * 4.0 - 1.0);\n" +
+  "    float r = length(q);\n" +
+  "    if (r > 1.0) { return vec4(0.0, 0.0, 0.0, 0.0); }\n" +
+  "    float disc = 1.0 - smoothstep(0.50, 1.0, r);\n" +
+  "    float rim = smoothstep(0.68, 0.92, r) * (1.0 - smoothstep(0.92, 1.0, r)) * 0.55;\n" +
+  "    float v = clamp(disc * 0.72 + rim, 0.0, 1.0);\n" +
+  "    return vec4(v, v, v, v);\n" +
+  "  }\n" +
+  "  vec2 q = (uv - vec2(0.5, 0.5)) * 4.0 - vec2(1.0, 1.0);\n" +
+  "  float r = length(q);\n" +
+  "  if (r > 1.0) { return vec4(0.0, 0.0, 0.0, 0.0); }\n" +
+  "  float g = exp(-abs(q.x) * 28.0) * exp(-abs(q.y) * 3.0) + exp(-abs(q.y) * 28.0) * exp(-abs(q.x) * 3.0) + exp(-r * r * 40.0) * 1.5;\n" +
+  "  g *= 1.0 - smoothstep(0.85, 1.0, r);\n" +
+  "  g = clamp(g, 0.0, 1.0);\n" +
+  "  return vec4(g, g, g, g);\n" +
+  "}\n"
+}
+
+fn noel_bloom_down_shader_src() -> String {
+  "vec3 noel_bright_tap(vec2 uv, float thr) {\n" +
+  "  vec3 srgb = clamp(invar_tex0(uv).rgb, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));\n" +
+  "  vec3 c = pow(srgb, vec3(2.2, 2.2, 2.2));\n" +
+  "  float b = max(c.r, max(c.g, c.b));\n" +
+  "  return c * smoothstep(thr, thr + 0.45, b);\n" +
+  "}\n" +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec4 u0 = invar_u(0);\n" +
+  "  vec2 h = u0.xy;\n" +
+  "  float thr = u0.z;\n" +
+  "  vec3 acc = noel_bright_tap(uv, thr) * 4.0;\n" +
+  "  acc += noel_bright_tap(uv + vec2(-h.x, -h.y), thr);\n" +
+  "  acc += noel_bright_tap(uv + vec2(h.x, -h.y), thr);\n" +
+  "  acc += noel_bright_tap(uv + vec2(-h.x, h.y), thr);\n" +
+  "  acc += noel_bright_tap(uv + vec2(h.x, h.y), thr);\n" +
+  "  return vec4(clamp(acc * 0.125, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), 1.0);\n" +
+  "}\n"
+}
+
+fn noel_bloom_blur_shader_src() -> String {
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec4 u0 = invar_u(0);\n" +
+  "  vec2 h = u0.xy * 1.65;\n" +
+  "  vec3 c = invar_tex0(uv).rgb * 4.0;\n" +
+  "  c += invar_tex0(uv + vec2(-h.x, -h.y)).rgb * 2.0;\n" +
+  "  c += invar_tex0(uv + vec2(h.x, -h.y)).rgb * 2.0;\n" +
+  "  c += invar_tex0(uv + vec2(-h.x, h.y)).rgb * 2.0;\n" +
+  "  c += invar_tex0(uv + vec2(h.x, h.y)).rgb * 2.0;\n" +
+  "  c += invar_tex0(uv + vec2(-2.0 * h.x, 0.0)).rgb;\n" +
+  "  c += invar_tex0(uv + vec2(2.0 * h.x, 0.0)).rgb;\n" +
+  "  c += invar_tex0(uv + vec2(0.0, -2.0 * h.y)).rgb;\n" +
+  "  c += invar_tex0(uv + vec2(0.0, 2.0 * h.y)).rgb;\n" +
+  "  return vec4(clamp(c / 16.0, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), 1.0);\n" +
+  "}\n"
+}
+
+fn noel_comp_shader_src() -> String {
+  "vec3 noel_aces(vec3 x) {\n" +
+  "  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));\n" +
+  "}\n" +
+  "float noel_h12(vec2 p) {\n" +
+  "  vec3 p3 = fract(vec3(p.x, p.y, p.x) * 0.1031);\n" +
+  "  float d = dot(p3, vec3(p3.y + 33.33, p3.z + 33.33, p3.x + 33.33));\n" +
+  "  p3 = p3 + vec3(d, d, d);\n" +
+  "  return fract((p3.x + p3.y) * p3.z);\n" +
+  "}\n" +
+  "float noel_sd_round_box(vec2 p, vec2 b, float r) {\n" +
+  "  vec2 q = abs(p) - b + vec2(r, r);\n" +
+  "  return length(max(q, vec2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;\n" +
+  "}\n" +
+  "float noel_sd_cap_h(vec2 p, float hl, float r) {\n" +
+  "  vec2 q = vec2(max(abs(p.x) - hl, 0.0), p.y);\n" +
+  "  return length(q) - r;\n" +
+  "}\n" +
+  "vec3 noel_ring_eval(vec2 uv, vec4 rgeo, vec3 rcol, float asp) {\n" +
+  "  if (rgeo.w <= 0.001 || rgeo.z <= 0.0001) {\n" +
+  "    return vec3(0.0, 0.0, 0.0);\n" +
+  "  }\n" +
+  "  vec2 q = vec2((uv.x - rgeo.x) * asp, rgeo.y - uv.y) / rgeo.z;\n" +
+  "  float r = length(q);\n" +
+  "  if (r > 1.0) {\n" +
+  "    return vec3(0.0, 0.0, 0.0);\n" +
+  "  }\n" +
+  "  float d = abs(r - 0.8);\n" +
+  "  float g = (exp(-d * d * 500.0) + 0.3 * exp(-d * d * 40.0)) * (1.0 - smoothstep(0.9, 1.0, r));\n" +
+  "  return rcol * (g * rgeo.w);\n" +
+  "}\n" +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec4 u0 = invar_u(0);\n" +
+  "  vec4 u1 = invar_u(1);\n" +
+  "  vec4 u2 = invar_u(2);\n" +
+  "  vec4 u3 = invar_u(3);\n" +
+  "  vec4 u4 = invar_u(4);\n" +
+  "  vec4 u5 = invar_u(5);\n" +
+  "  vec4 u6 = invar_u(6);\n" +
+  "  vec4 u7 = invar_u(7);\n" +
+  "  float bloom_k = u0.x;\n" +
+  "  float streak_k = u0.y;\n" +
+  "  float tm_k = u0.z;\n" +
+  "  float vig_k = u0.w;\n" +
+  "  float grain_k = u1.x;\n" +
+  "  float ca_k = u1.y;\n" +
+  "  float seed_v = u1.z;\n" +
+  "  float exp_v = u1.w;\n" +
+  "  float asp = u3.z;\n" +
+  "  vec2 dc = uv - vec2(0.5, 0.5);\n" +
+  "  vec3 srgb_c = clamp(invar_tex0(uv).rgb, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));\n" +
+  "  if (ca_k > 0.001) {\n" +
+  "    vec2 off = dc * (ca_k * 0.006);\n" +
+  "    srgb_c.r = clamp(invar_tex0(clamp(uv + off, vec2(0.0, 0.0), vec2(1.0, 1.0))).r, 0.0, 1.0);\n" +
+  "    srgb_c.b = clamp(invar_tex0(clamp(uv - off, vec2(0.0, 0.0), vec2(1.0, 1.0))).b, 0.0, 1.0);\n" +
+  "  }\n" +
+  "  vec3 c = pow(srgb_c, vec3(2.2, 2.2, 2.2));\n" +
+  "  vec3 b = invar_tex1(uv).rgb;\n" +
+  "  vec3 st = vec3(0.0, 0.0, 0.0);\n" +
+  "  if (streak_k > 0.001) {\n" +
+  "    float sx = 1.0 / max(invar_res.x * 0.25, 1.0);\n" +
+  "    float sw = 0.0;\n" +
+  "    for (int i = -6; i <= 6; i++) {\n" +
+  "      float fi = float(i);\n" +
+  "      float wk = exp(-abs(fi) * 0.32);\n" +
+  "      vec2 suv = clamp(uv + vec2(fi * sx * 4.0, 0.0), vec2(0.0, 0.0), vec2(1.0, 1.0));\n" +
+  "      st += invar_tex1(suv).rgb * wk;\n" +
+  "      sw += wk;\n" +
+  "    }\n" +
+  "    st = (st / max(sw, 0.001)) * 1.4;\n" +
+  "  }\n" +
+  "  vec3 hdr = c + b * bloom_k + st * (streak_k * vec3(0.85, 0.75, 1.0));\n" +
+  "  hdr += noel_ring_eval(uv, u4, u5.xyz, asp);\n" +
+  "  hdr += noel_ring_eval(uv, u6, u7.xyz, asp);\n" +
+  "  if (u2.w > 0.001 && u2.z > 0.0001) {\n" +
+  "    vec2 vq = vec2((uv.x - u2.x) * asp, u2.y - uv.y) / u2.z;\n" +
+  "    float rr = length(vq);\n" +
+  "    if (rr < 2.2) {\n" +
+  "      vec2 fq = vq / 0.36;\n" +
+  "      float sd = noel_sd_round_box(fq, vec2(1.0, 1.0), 0.45);\n" +
+  "      float open_e = max(u3.x, 0.06);\n" +
+  "      vec2 e1 = vec2(-0.352, 0.048);\n" +
+  "      vec2 e2 = vec2(0.352, 0.048);\n" +
+  "      float de = min(length((fq - e1) * vec2(1.0, 1.0 / open_e)), length((fq - e2) * vec2(1.0, 1.0 / open_e))) - 0.132;\n" +
+  "      float dc_c = min(noel_sd_cap_h(fq - vec2(-0.576, -0.434), 0.066, 0.078), noel_sd_cap_h(fq - vec2(0.576, -0.434), 0.066, 0.078));\n" +
+  "      float aa = 0.03;\n" +
+  "      float in_f = 1.0 - smoothstep(-aa, aa, sd);\n" +
+  "      vec3 fcol = vec3(0.955, 0.955, 0.96) * 1.25;\n" +
+  "      fcol = mix(fcol, vec3(1.0, 0.38, 0.18), 1.0 - smoothstep(-aa, aa, dc_c));\n" +
+  "      fcol = mix(fcol, vec3(0.010, 0.011, 0.014), 1.0 - smoothstep(-aa, aa, de));\n" +
+  "      float outside = max(sd, 0.0) * 0.36;\n" +
+  "      float fglow = exp(-outside * 11.0) * 0.55 + exp(-outside * 5.0) * 0.16;\n" +
+  "      float rays = exp(-abs(vq.y) * 70.0) * exp(-abs(vq.x) * 1.8) + exp(-abs(vq.x) * 70.0) * exp(-abs(vq.y) * 1.8);\n" +
+  "      vec2 d45 = vec2(0.7071 * (vq.x - vq.y), 0.7071 * (vq.x + vq.y));\n" +
+  "      rays += 0.35 * (exp(-abs(d45.y) * 90.0) * exp(-abs(d45.x) * 3.2) + exp(-abs(d45.x) * 90.0) * exp(-abs(d45.y) * 3.2));\n" +
+  "      float falloff = 1.0 - smoothstep(0.85, 1.35, rr);\n" +
+  "      vec3 star_add = vec3(1.0, 0.70, 0.48) * ((fglow + rays * 1.6) * (1.0 - in_f) * falloff * u3.y);\n" +
+  "      float fa = clamp(u2.w, 0.0, 1.0);\n" +
+  "      hdr = mix(hdr, fcol * u3.y, in_f * fa) + star_add * fa;\n" +
+  "    }\n" +
+  "  }\n" +
+  "  vec3 ldr = pow(clamp(hdr, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), vec3(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));\n" +
+  "  vec3 tm = pow(noel_aces(hdr * exp_v), vec3(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));\n" +
+  "  vec3 col = mix(ldr, tm, tm_k);\n" +
+  "  col *= mix(1.0, 1.0 - 0.4 * (1.0 - smoothstep(0.0, 0.26, 1.0 - uv.y)), tm_k);\n" +
+  "  float vig_r = length(dc * vec2(1.0, 0.85)) * 1.3;\n" +
+  "  col *= mix(1.0, max(0.0, 1.0 - 0.5 * pow(vig_r, 2.4)), vig_k);\n" +
+  "  col += (noel_h12(uv * invar_res + vec2(seed_v * 917.0, seed_v * 521.0)) - 0.5) * (0.035 * grain_k);\n" +
+  "  return vec4(clamp(col, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), 1.0);\n" +
+  "}\n"
+}

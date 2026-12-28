@@ -32,7 +32,7 @@ fn last_kind_at(t : ui::Tester, x : Double, y : Double) -> Int {
 }
 
 ///|
-/// The chat's 演示录屏.mp4 (a long reply after it: MBUI_FIXTURE=chat-download-on) in a window `w` wide (`platform`'s), a
+/// The chat's 演示录屏.mp4 (a long reply after it: STILLFAIL_FIXTURE=chat-download-on) in a window `w` wide (`platform`'s), a
 /// row up at a time from the chat's end until it is drawn; where it is. `answer`: what the host does for the app (Tester's
 /// `finish`) done by it instead, at each frame's start.
 fn film_in_chat(platform? : Int, w? : Double, answer? : Option[(ui::Tester) -> Unit]) -> (ui::Tester, Double, Double) {
@@ -113,6 +113,9 @@ fn picture_under_bar_faults(top : Double, platform : Int, w : Double, film? : Bo
   let frame = signals::ref_new(0)
   let set_out = signals::ref_new(false)
   let flying = signals::ref_new(false)
+  // (closing: from the back that sends it home; its flight in sets out from under the bar and lands full size, its
+  // flight back sets out full size and lands under the bar)
+  let closing = signals::ref_new(false)
   // (the middle of the chat's bar over where the picture lies: its frosted glass across the picture's middle, the
   // highest)
   let mut under = -1.0
@@ -134,13 +137,20 @@ fn picture_under_bar_faults(top : Double, platform : Int, w : Double, film? : Bo
       Option::None => false
     }
     let over = last_kind_at(t, x, under) == 4
-    // (the frame it sets out in: the bar over it)
-    if flies && !flying.v && over {
+    // (the frame it sets out in from under the bar, opening: the bar over it)
+    if !closing.v && flies && !flying.v && over {
       faults.push("frame \{frame.v}: set out over the bar")
     }
-    // (the frame it comes back to rest in: the bar over it again)
-    if !flies && flying.v && over {
+    // (the frame it comes back to rest in under the bar, closing: the bar over it again)
+    if closing.v && !flies && flying.v && over {
       faults.push("frame \{frame.v}: landed over the bar")
+    }
+    // (nor, closing, the viewer's ground over the flying picture: the flight back seen through, never flashed over)
+    if closing.v && flies {
+      match ground_over_flight(t, w0) {
+        Some(a) => faults.push("frame \{frame.v}: the viewer's ground over the flying picture at \{dmath::format_double_shortest(a)}")
+        Option::None => ()
+      }
     }
     if flies {
       set_out.v = true
@@ -157,6 +167,7 @@ fn picture_under_bar_faults(top : Double, platform : Int, w : Double, film? : Bo
     opened += ui::frame_period_default
   }
   // and closed: back in under the bar, the bar over it every frame from the one it has shrunk to its size in
+  closing.v = true
   t.back()
   if film {
     film_frame_answered(t)
@@ -492,7 +503,8 @@ fn high_lift_faults(film : Bool) -> Array[String] {
   if fade < 0.99 {
     faults.push("open: its ground and bars at \{dmath::format_double_shortest(fade)}")
   }
-  // (the viewer's ground: a fill over all the window, whole, drawn over the page's words)
+  // (the viewer's ground: a fill over all the window, whole, drawn over the page's words; or, once a frame drew it whole
+  // and opaque, nothing of the page under it drawn at all, invar's overlay occlusion)
   let inst = t.drawn_instances()
   let mut first_words = inst.length()
   for k, d in inst {
@@ -501,9 +513,10 @@ fn high_lift_faults(film : Bool) -> Array[String] {
       break
     }
   }
+  let page_drawn = first_words < inst.length()
   let mut ground = false
   for k, d in inst {
-    if k > first_words && d[5] == 0.0 && d[0] <= 0.0 && d[1] <= 0.0 && d[2] >= 389.0 && d[3] >= 843.0 && d[11] >= 0.99 {
+    if (k > first_words || !page_drawn) && d[5] == 0.0 && d[0] <= 0.0 && d[1] <= 0.0 && d[2] >= 389.0 && d[3] >= 843.0 && d[11] >= 0.99 {
       ground = true
     }
   }
@@ -515,7 +528,8 @@ fn high_lift_faults(film : Bool) -> Array[String] {
     if !words_show(t, "0:00") {
       faults.push("open: the player's bars not shown")
     }
-  } else if !collections::arr_iter(t.words()).any(fn(w) { w.0 == "compare.png" && w.2 < 60.0 && w.5 >= 0.99 }) {
+  } else if !v.bars_shown() || !collections::arr_iter(t.reachable(sf::t("common.back"))).any(fn(p) { p.1 < 60.0 }) {
+    // (a picture's bar says no name: its way back, at the top, is what shows it)
     faults.push("open: the viewer's bar not shown")
   }
   // and closed: back in under the composer, the ground never over the flying picture, gone at the end

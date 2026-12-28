@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
@@ -88,13 +88,14 @@ test("blackbox HTTP: drive grants, within-station transfers (keep-both/skip/repl
       to: { root: rootDir, path: "dst" },
     });
     assert.equal(missingGrant.status, 400, missingGrant.text);
-    assert.match(String(missingGrant.json?.error ?? ""), /from\.grant/i, missingGrant.text);
+    // (as Node refuses it: the code, and the words the asker reads for it)
+    assert.deepEqual(missingGrant.json, { code: "invalid_request", error: "Invalid request" });
     const nonDir = await ask(alice, "POST", "/drive/transfers", {
       from: { root: rootDir, path: "src", names: ["alpha.txt"] },
       to: { root: rootDir, path: "dst/alpha.txt" },
     });
     assert.equal(nonDir.status, 409, nonDir.text);
-    assert.match(String(nonDir.json?.error ?? ""), /not a folder/i, nonDir.text);
+    assert.deepEqual(nonDir.json, { code: "not_a_directory", error: "That isn't a folder" });
 
     // 3. Positive control: within-station copy with conflicts: { "alpha.txt": "keep" } copies folder + keeps existing alpha.txt beside numbered copy.
     const x1 = await ask(alice, "POST", "/drive/transfers", {

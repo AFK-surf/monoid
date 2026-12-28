@@ -1,0 +1,5 @@
+import "host_runtime"
+
+/// `text`, a line with its end, on the station's stderr: handed to the thread that writes it (host_runtime
+/// log_out.pion), never waited for.
+pub fn write_stderr_raw(text : String) -> Unit { host_runtime::log_out(text) }

@@ -1,0 +1,123 @@
+import "base_codec"
+import "station_replica"
+import "station_sys"
+
+// Bucket size for `overview.copies` keeper `at` comparisons (matches `host_sessions/src/overview_comparable.pion`).
+let COPIES_OVERVIEW_AT_STEP_MS : Int64 = 600000L
+
+fn not_lan_file(data : String) -> String {
+  data + "/replica/not-lan.json"
+}
+
+fn floor_div_step(v : Int64, step : Int64) -> Int64 {
+  let q = v / step
+  if v % step != 0L && v < 0L { q - 1L } else { q }
+}
+
+// Persist active off-LAN peer backoffs across restarts (`<data>/replica/not-lan.json`) so a restart does not
+// re-probe every non-LAN peer one by one and churn overview snapshots.
+fn Copies::save_not_lan(self : Copies) -> Unit {
+  if self.data == "" { return }
+  let fields : Array[(String, base_codec::Json)] = []
+  for peer in station_replica::sort_strings(self.not_lan.keys()) {
+    match self.not_lan.get(peer) {
+      Some(until) => {
+        let tries = self.not_lan_tries.get(peer).unwrap_or(0)
+        fields.push((peer, base_codec::json_obj([
+          ("until", base_codec::json_int64(until)),
+          ("tries", base_codec::json_int(tries)),
+        ])))
+      }
+      None => ()
+    }
+  }
+  let payload = base_codec::json_stringify(base_codec::json_obj(fields))
+  let _ = station_sys::mkdir_p(self.data + "/replica")
+  let _ = station_sys::write_file_atomic(not_lan_file(self.data), payload.to_bytes())
+}
+
+// Load unexpired off-LAN peer backoffs from `<data>/replica/not-lan.json`, discarding expired (`<= 0`),
+// out-of-range (`> NOT_LAN_MS`), malformed entries, or corrupt JSON safely.
+fn Copies::load_not_lan(self : Copies, now : Int64) -> Unit {
+  if self.data == "" { return }
+  let text = match station_sys::read_file_strict(not_lan_file(self.data)) {
+    Ok(b) => b.to_string()
+    Err(_) => return
+  }
+  let fields = match base_codec::json_parse(text) {
+    Ok(Obj(fs)) => fs
+    _ => return
+  }
+  for kv in fields {
+    let (peer, entry) = kv
+    if peer == "" { continue }
+    let until = match base_codec::json_get(entry, "until") {
+      Some(Num(d, _)) if d == d && d - d == 0.0 && d > -9.0e15 && d < 9.0e15 => d.to_int64()
+      _ => continue
+    }
+    let tries = match base_codec::json_get(entry, "tries") {
+      Some(Num(d, _)) if d >= 0.0 && d <= 2147483647.0 && d.to_int64().to_double() == d => d.to_int()
+      _ => continue
+    }
+    let rem = until - now
+    if rem <= 0L || rem > NOT_LAN_MS { continue }
+    self.not_lan.set(peer, until)
+    self.not_lan_tries.set(peer, tries)
+  }
+}
+
+// Canonical comparable key for `Copies::publish_overview_now`, aligned with
+// `host_sessions/src/overview_comparable.pion` (`copies_comparable` / `copies_target_comparable`).
+fn copies_overview_comparable_key(
+  wss : Map[String, CopiesWorkspaceSnap],
+  home : String,
+  empty : Bool,
+  export_error : Option[String],
+  export_tries : Int,
+) -> String {
+  let ws_fields : Array[(String, base_codec::Json)] = []
+  for ws in station_replica::sort_strings(wss.keys()) {
+    let snap = wss[ws]
+    let keepers : Array[base_codec::Json] = []
+    for k in snap.keepers {
+      let synced = if snap.to > 0L { k.to >= snap.to } else { k.to == snap.to }
+      let at_bucket = match k.at {
+        Some(a) => base_codec::json_int64(floor_div_step(a, COPIES_OVERVIEW_AT_STEP_MS))
+        None => base_codec::json_null()
+      }
+      keepers.push(base_codec::json_obj([
+        ("station", base_codec::json_str(k.station)),
+        ("path", base_codec::json_str(k.path)),
+        ("tier", base_codec::json_str(k.tier)),
+        ("synced", base_codec::json_bool(synced)),
+        ("at", at_bucket),
+        ("error", match k.error { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
+        ("reason", match k.reason { Some(r) => base_codec::json_str(r); None => base_codec::json_null() }),
+        ("partial", base_codec::json_bool(k.partial)),
+        ("lacking", base_codec::json_int(k.lacking)),
+      ]))
+    }
+    let peers : Array[base_codec::Json] = []
+    for p in snap.peers {
+      peers.push(base_codec::json_obj([
+        ("station", base_codec::json_str(p.station)),
+        ("accept_others", base_codec::json_bool(p.accept_others)),
+        ("online", base_codec::json_bool(p.online)),
+      ]))
+    }
+    ws_fields.push((ws, base_codec::json_obj([
+      ("hasData", base_codec::json_bool(snap.to > 0L)),
+      ("hasChats", base_codec::json_bool(snap.chats > 0)),
+      ("keepers", base_codec::json_arr(keepers)),
+      ("peers", base_codec::json_arr(peers)),
+    ])))
+  }
+  let effective_tries = if export_error.is_some() { export_tries } else { 0 }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("home", base_codec::json_str(home)),
+    ("empty", base_codec::json_bool(empty)),
+    ("export_error", match export_error { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
+    ("export_tries", base_codec::json_int(effective_tries)),
+    ("workspaces", base_codec::json_obj(ws_fields)),
+  ]))
+}

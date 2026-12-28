@@ -1,0 +1,144 @@
+// A failed opening of a station's `/events` stream (`station.connect`, `station.reconnect`) says beside its
+// `error.type` where its mesh dial failed (`stillfail.cause`): the bounded cause `mesh`'s `connect_cause_of` reads of
+// what failed it (the first of `BothFailed`), kept only where `client_allowed_mesh_cause` allows it; never free text,
+// and none on an opening that opened or was let go of.
+
+import "base_codec"
+import "effect"
+import "mesh"
+
+fn d283_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("d283 reconnect cause: " + msg)
+  }
+}
+
+/// The one opening span said: its name, `error.type` and `stillfail.cause` ("-" where it says none).
+fn d283_said(core : ClientCore) -> (String, String, String) {
+  let roots = churn_open_roots(core)
+  d283_must(roots.length() == 1, "one opening said, got " + roots.length().to_string())
+  let attrs = span_attrs(roots[0])
+  let text = base_codec::json_stringify(roots[0])
+  d283_must(!text.contains(CHURN_PRIVATE) && !text.contains("alice@example.com") && !text.contains("Bearer") &&
+    !text.contains("10.0.0.1"), "nothing the transport said is told: " + text)
+  (j_str(roots[0], "name"), j_str(attrs, "error.type", fallback="-"), j_str(attrs, "stillfail.cause", fallback="-"))
+}
+
+fn d283_core(rt : effect::Runtime, name : String, st : ResumedStation) -> ClientCore {
+  let core = rs_core(rt, rs_open_db(rt, name), st)
+  core.client_reports.enabled = true
+  core.start()
+  let _ = rt.run_ready()
+  core
+}
+
+fn d283_mesh(cause : String, refused : Bool = false) -> effect::EffectError {
+  mesh::MeshError::new("mesh", CHURN_PRIVATE, cause, refused=refused).to_effect_error()
+}
+
+/// (what failed the opening, the `error.type` and the `stillfail.cause` it says, "-": none)
+fn d283_cases() -> Array[(effect::EffectError, String, String)] {
+  [
+    (d283_mesh("leaf_post_timeout"), "mesh", "leaf_post_timeout"),
+    (d283_mesh("leaf_no_ingress"), "mesh", "leaf_no_ingress"),
+    // (a dial timed out, as the mesh hands it back: its `no_answer` words, the stage kept as cause)
+    (mesh::MeshError::new("mesh", mesh::say("no_answer"), "timeout_dial").to_effect_error(), "mesh", "timeout_dial"),
+    (mesh::MeshError::new("mesh", mesh::say("no_answer"), "timeout_frozen").to_effect_error(), "mesh", "timeout_frozen"),
+    (mesh::MeshError::new("mesh", mesh::say("no_answer"), "timeout_onto").to_effect_error(), "mesh", "timeout_onto"),
+    (mesh::MeshError::new("mesh", mesh::say("no_answer"), "timeout_hello").to_effect_error(), "mesh", "timeout_hello"),
+    // (the mesh's own words with free text as cause: their key, never the text)
+    (mesh::MeshError::new("mesh", mesh::say("cut"), "connection closed: alice@example.com").to_effect_error(), "mesh", "cut"),
+    (mesh::MeshError::new("mesh", mesh::say("no_answer")).to_effect_error(), "mesh", "no_answer"),
+    (d283_mesh("", refused=true), "mesh", "refused"),
+    // (the first of two that failed)
+    (effect::EffectError::BothFailed(d283_mesh("timeout_onto"), effect::EffectError::Custom(CHURN_PRIVATE)), "mesh", "timeout_onto"),
+    (effect::EffectError::BothFailed(effect::EffectError::BothFailed(d283_mesh("leaf_post_timeout"), d283_mesh("cut")), d283_mesh("timeout_dial")), "mesh", "leaf_post_timeout"),
+    // (free text, a word not allowed, or none: no cause said)
+    (mesh::MeshError::new("mesh", "boom", "Bearer secret for alice@example.com").to_effect_error(), "mesh", "-"),
+    (mesh::MeshError::new("mesh", "boom", "socket reset by 10.0.0.1").to_effect_error(), "mesh", "-"),
+    (d283_mesh("unknown_cause"), "mesh", "-"),
+    (d283_mesh("TIMEOUT_DIAL"), "mesh", "-"),
+    (d283_mesh(""), "mesh", "-"),
+    (mesh::MeshError::new("host", "boom", "socket reset by 10.0.0.1").to_effect_error(), "host", "-"),
+    (mesh::MeshError::new(CHURN_PRIVATE, "boom", "timeout_dial").to_effect_error(), "stream_open_failed", "-"),
+    (effect::EffectError::Custom("not_connected"), "mesh", "-"),
+    (effect::EffectError::Custom("hub_rst:1"), "station_offline", "-"),
+    (effect::EffectError::Custom(CHURN_PRIVATE), "stream_open_failed", "-"),
+    (effect::EffectError::BothFailed(effect::EffectError::Custom(CHURN_PRIVATE), d283_mesh("timeout_dial")), "stream_open_failed", "-"),
+  ]
+}
+
+test "d283: a failed station.connect says the bounded cause its mesh dial failed with, never free text" {
+  let cases = d283_cases()
+  for i in 0..<cases.length() {
+    let (e, want_type, want_cause) = cases[i]
+    let rt = effect::Runtime::new()
+    let st = ResumedStation::new()
+    let core = d283_core(rt, "acct-d283-connect-" + i.to_string(), st)
+    (st.streams[0].k)(effect::Exit::Failed(e))
+    let _ = rt.run_ready()
+    let (name, typ, cause) = d283_said(core)
+    let shown = "case " + i.to_string() + ": " + name + " " + typ + " " + cause
+    d283_must(name == "station.connect", shown)
+    d283_must(typ == want_type, "error.type " + want_type + ", " + shown)
+    d283_must(cause == want_cause, "stillfail.cause " + want_cause + ", " + shown)
+    core.stop()
+  }
+}
+
+test "d283: a failed station.reconnect says the bounded cause its mesh dial failed with, never free text" {
+  let cases = d283_cases()
+  for i in 0..<cases.length() {
+    let (e, want_type, want_cause) = cases[i]
+    let rt = effect::Runtime::new()
+    let st = ResumedStation::new()
+    let core = d283_core(rt, "acct-d283-reconnect-" + i.to_string(), st)
+    (st.streams[0].k)(effect::Exit::Failed(effect::EffectError::Custom(CHURN_PRIVATE)))
+    let _ = rt.run_ready()
+    let _ = churn_open_roots(core)
+    ds_next_stream(rt, st, 1)
+    (st.streams[1].k)(effect::Exit::Failed(e))
+    let _ = rt.run_ready()
+    let (name, typ, cause) = d283_said(core)
+    let shown = "case " + i.to_string() + ": " + name + " " + typ + " " + cause
+    d283_must(name == "station.reconnect", shown)
+    d283_must(typ == want_type, "error.type " + want_type + ", " + shown)
+    d283_must(cause == want_cause, "stillfail.cause " + want_cause + ", " + shown)
+    core.stop()
+  }
+}
+
+test "d283: an opening that opened or was let go of says no cause" {
+  for scenario in ["opened", "reopened", "stop", "interrupt"] {
+    let rt = effect::Runtime::new()
+    let st = ResumedStation::new()
+    let core = d283_core(rt, "acct-d283-none-" + scenario, st)
+    let mut at = 0
+    if scenario == "reopened" {
+      (st.streams[0].k)(effect::Exit::Failed(d283_mesh("timeout_dial")))
+      let _ = rt.run_ready()
+      let _ = churn_open_roots(core)
+      ds_next_stream(rt, st, 1)
+      at = 1
+    }
+    let s = st.streams[at]
+    match scenario {
+      "opened" | "reopened" => {
+        (s.on_headers)([("content-type", "text/event-stream")])
+        let _ = rt.run_ready()
+        (s.k)(effect::Exit::Failed(d283_mesh("cut")))
+      }
+      "stop" => {
+        core.events.stop()
+        (s.k)(effect::Exit::Failed(d283_mesh("timeout_dial")))
+      }
+      _ => (s.k)(effect::Exit::Interrupted)
+    }
+    let _ = rt.run_ready()
+    let (name, typ, cause) = d283_said(core)
+    let shown = scenario + ": " + name + " " + typ + " " + cause
+    d283_must(name == (if scenario == "reopened" { "station.reconnect" } else { "station.connect" }), shown)
+    d283_must(typ == "-" && cause == "-", "no error.type nor cause, " + shown)
+    core.stop()
+  }
+}

@@ -57,14 +57,14 @@ pub fn Mesh::relay_token(self : Mesh, for_key : String, token : String, expires_
   self.give_relay_token(token)
 }
 
-/// Every relay the endpoint in hand is on given `token`.
-fn Mesh::give_relay_token(self : Mesh, token : String) -> Unit {
+/// Every relay the endpoint in hand is on given `token` (serialized per relay with `hot.pion` membership changes).
+fn Mesh::give_relay_token(self : Mesh, _token : String) -> Unit {
   let endpoint = self.endpoint
   for i in 0..<self.relays.length() {
-    self.sh.tell(
-      "iroh.insertRelay",
-      base_codec::json_obj([("id", endpoint), ("url", base_codec::json_str(self.relays[i])), ("token", base_codec::json_str(token))]),
-    )
+    let relay = self.relays[i]
+    let _ = self.fibers.fork_named("mesh relay token", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      self.sync_relay_k(endpoint, relay, false, fk)
+    })
   }
   // (and each pinned endpoint on a relay, handed it on: the LAN's and the tailnet's are on none)
   let ways = self.pinned.keys()
@@ -112,13 +112,44 @@ fn Mesh::relay_token_for(self : Mesh, key : Bytes) -> String {
   if token.length() == 0 || context.length() == 0 {
     return ""
   }
-  let public_key = match crypto::Ed25519KeyPair::from_seed(key) {
-    Ok(kp) => kp.public_key()
-    Err(_) => return ""
+  let public_hex = self.ed25519_public_key_hex(key)
+  if public_hex.length() == 0 {
+    return ""
   }
-  let (_, signature) = self.sign((context + ":" + hex_bytes(public_key) + ":" + token).to_bytes())
+  let (_, signature) = self.sign((context + ":" + public_hex + ":" + token).to_bytes())
   if signature.length() != 64 {
     return ""
   }
   token + "~" + base_codec::base64url_encode(signature)
+}
+
+/// The public half, in lower-case hex, of the Ed25519 seed `key` (a pinned key; "" for none of 32 bytes): held by the
+/// seed (`pinned_pub_hex`), asked of the host's `ed25519.sign` over an empty message once, and made here only where the
+/// host has none (a stand-in shell), since `Ed25519KeyPair::from_seed` costs tens of milliseconds on a phone.
+fn Mesh::ed25519_public_key_hex(self : Mesh, key : Bytes) -> String {
+  if key.length() != 32 {
+    return ""
+  }
+  let key_hex = hex_bytes(key)
+  match self.pinned_pub_hex.get(key_hex) {
+    Some(held) => return held
+    None => ()
+  }
+  let asked = match self.sh.ask(
+    "ed25519.sign",
+    base_codec::json_obj([("seed", base_codec::json_str(key_hex)), ("message", base_codec::json_str(""))]),
+  ) {
+    shell::AskResult::Ok(j) => json_get_str(j, "publicKey")
+    shell::AskResult::Err(_) => None
+  }
+  let public_hex = match asked {
+    Some(h) if bytes_of_hex(h).length() == 32 => hex_bytes(bytes_of_hex(h))
+    _ =>
+    match crypto::Ed25519KeyPair::from_seed(key) {
+      Ok(kp) => hex_bytes(kp.public_key())
+      Err(_) => return ""
+    }
+  }
+  self.pinned_pub_hex.set(key_hex, public_hex)
+  public_hex
 }

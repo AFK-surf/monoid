@@ -28,37 +28,46 @@ import "view"
 ///|
 /// What the host said of AirDrop, as a signal: read of the host as it is first asked, again each time it says it
 /// changed (airdrop_heard).
+// monoid-process-global: the Mac's one AirDrop, read of its one host
 let airdrop_kept : signals::Ref[Option[signals::Signal[String]]] = signals::ref_new(Option::None)
 
 ///|
 /// The asks shown here (each one's panel, by its request's id), and those answered here the host may not have let go
 /// of yet.
+// monoid-process-global: each ask is shown once, whatever windows there are
 let airdrop_shown : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
 ///|
+// monoid-process-global: each ask is answered once to the one host
 let airdrop_answered : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 ///|
 /// What came of each request accepted, a file at a time, until it is said done.
+// monoid-process-global: the host's files of a request, gathered once
 let airdrop_came : collections::OrderedMap[String, Array[hostapi::Picked]] = collections::ordered_map_new()
 
 ///|
 /// What came with no chat open, for the share sheet: its words (links), its title, its files.
+// monoid-process-global: what came with no chat open waits for the one share sheet, whichever window raises it
 let airdrop_sheet : signals::Ref[Option[(String, String, Array[hostapi::Picked])]] = signals::ref_new(Option::None)
 
 ///|
 /// The send as last heard (its state), and the panel of devices nearby shown for it (0 none).
+// monoid-process-global: this Mac has one send at a time, said once whatever windows there are
 let airdrop_send_was : signals::Ref[String] = signals::ref_new("")
 
 ///|
+// monoid-process-global: the one send's one panel of devices, in the process host's window
 let airdrop_peers_shown : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
 /// How many times the host has said AirDrop changed: what airdrop_node shows its asks and its send on.
+// monoid-process-global: the Mac's one AirDrop, as its one host says it
 let airdrop_told : signals::Signal[Int] = signals::signal(0)
 
 ///|
 /// The language the host's panel was last given words in.
+// monoid-process-global: the host's one panel, given its words once
 let airdrop_words_lang : signals::Ref[String] = signals::ref_new("")
 
 ///|
@@ -168,10 +177,11 @@ pub fn airdrop_heard() -> Unit {
 }
 
 ///|
-/// What shows AirDrop's asks and its send's devices, in the window's tree over all of it (sfapp's app_tree): each
-/// panel presented as a node's reaction, as the host says it changed.
-pub fn airdrop_node(parent : view::View) -> Unit {
-  parent.reacts(fn() { airdrop_told.get() }, fn(n) {
+/// What shows AirDrop's asks and its send's devices, in the tree of window `wid` over all of it (sfapp's
+/// window_shell_tree): each panel presented as a node's reaction, as the host says it changed, by the process's host
+/// shell alone (process_host_is), so a second window shows none again.
+pub fn airdrop_node(parent : view::View, wid~ : Int = 0) -> Unit {
+  parent.reacts(fn() { if process_host_is(wid) { airdrop_told.get() } else { 0 } }, fn(n) {
     if n > 0 {
       airdrop_asks_sync()
       airdrop_send_sync()
@@ -489,7 +499,7 @@ pub fn airdrop_sync_words() -> Unit {
 }
 
 ///|
-/// MBUI_FIXTURE=settings-network-airdrop[-ask|-peers] (sfapp's fixture_open, MBUI_FILM_PLATFORM=0): AirDrop on, as a
+/// STILLFAIL_FIXTURE=settings-network-airdrop[-ask|-peers] (sfapp's fixture_open, STILLFAIL_FILM_PLATFORM=0): AirDrop on, as a
 /// Mac's host would say it; `-ask` an iPhone's request asked (two photos and a link), `-peers` a send of two files
 /// looking for devices, two found so far.
 pub fn airdrop_fixture(mode : String) -> Unit {
@@ -499,7 +509,7 @@ pub fn airdrop_fixture(mode : String) -> Unit {
     ""
   }
   let send = if mode.ends_with("-peers") {
-    "{\"state\":\"finding\",\"files\":[\"发布清单.pdf\",\"截图 2026-12-10.png\"],\"peers\":[{\"id\":\"p1\",\"name\":\"Zanwei's iPhone\",\"model\":\"iPhone\"},{\"id\":\"p2\",\"name\":\"Studio iPad\",\"model\":\"iPad\"}],\"done\":0,\"total\":-1}"
+    "{\"state\":\"finding\",\"files\":[\"发布清单.pdf\",\"截图 2026-12-10.png\"],\"peers\":[{\"id\":\"p1\",\"name\":\"Zanwei's iPhone\",\"model\":\"iPhone\"},{\"id\":\"p2\",\"name\":\"Studio iPad\",\"model\":\"iPad\"}],\"done\":0,\"total\":-1}" // non-ui: the fixture's made-up host
   } else {
     "{\"state\":\"idle\",\"files\":[],\"peers\":[],\"done\":0,\"total\":-1}"
   }

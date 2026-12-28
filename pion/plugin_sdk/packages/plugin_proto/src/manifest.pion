@@ -36,6 +36,10 @@ pub let MAX_FUEL_PER_CALL : Int64 = 100000000L
 /// back to the policy's own ranking (a plugin is a soft constraint), never to a refusal.
 pub let SCHED_MAX_FUEL_PER_CALL : Int64 = 10000000L
 pub let SCHED_MAX_FUEL_PER_DECISION : Int64 = 16000000L
+/// Sandbox and fuel budget dedicated to `provider.runtime` sessions (other surfaces keep `DEFAULT_*`/`MAX_*`).
+pub let RUNTIME_DEFAULT_MEMORY_PAGES : Int64 = 256L
+pub let RUNTIME_DEFAULT_FUEL_PER_CALL : Int64 = 20000000L
+pub let RUNTIME_MAX_FUEL_PER_CALL : Int64 = 500000000L
 /// The schedule hooks' wire a host speaks: 2 hands a hook a whole batch (`targets`, `accounts`, `candidates` as
 /// index pairs). A manifest says the one its module was built for in `contributes.sched.protocol` (none said: 1, one
 /// object per candidate, from before the key). `parse_manifest` takes any, so a registry that still lists an old
@@ -49,13 +53,32 @@ pub let MAX_CONCURRENT_OPS : Int64 = 16L
 pub let DEFAULT_CONCURRENT_OPS : Int64 = 4L
 pub let MAX_KV_BYTES : Int64 = 16777216L
 
-pub let VIEW_SLOTS : Array[String] = ["message_card", "sidebar_applet", "settings_panel"]
-pub let HOOK_EVENTS : Array[String] = [
+pub let VIEW_SLOTS : ImmArray[String] = ["message_card", "sidebar_applet", "main_page", "settings_panel"]
+/// Built-in rail icon names a plugin view may declare (`ViewContrib.icon`).
+pub let VIEW_ICONS : ImmArray[String] = [
+  "boxes", "chart", "watch", "terminal", "folder", "file", "monitor", "server", "plug", "quota", "star", "bell", "list",
+]
+/// File extensions a `main_page` view may ask the host to render via `capabilities.uiFiles`.
+pub let UI_FILE_EXTS : ImmArray[String] = [".html", ".htm", ".md", ".markdown", ".mbui"]
+pub let HOOK_EVENTS : ImmArray[String] = [
   "chat.created", "chat.state_changed", "turn.started", "turn.completed", "job.ended", "card.answered",
 ]
-pub let WORKSPACE_READ : Array[String] = ["projects", "chats.meta", "members.public", "stations.meta"]
-pub let PROVIDER_KINDS : Array[String] = ["credentials", "signal"]
-pub let WASM_FEATURES : Array[String] = ["core1", "bulk", "signext", "satftoi"]
+pub let WORKSPACE_READ : ImmArray[String] = ["projects", "chats.meta", "members.public", "stations.meta"]
+pub let PROVIDER_KINDS : ImmArray[String] = ["credentials", "signal", "stt", "runtime"]
+/// How a runtime provider talks to its external agent process (`stdio` subprocess or `http_sse` HTTP stream).
+pub let RUNTIME_TRANSPORTS : ImmArray[String] = ["stdio", "http_sse"]
+/// Wire framing a runtime provider speaks over its transport (`ndjson` or `sse`).
+pub let RUNTIME_FRAMINGS : ImmArray[String] = ["ndjson", "sse"]
+/// Optional capabilities a runtime provider declares.
+pub let RUNTIME_CAPABILITIES : ImmArray[String] = ["cancel", "steer", "compact", "usage", "tools", "mcp"]
+/// How a speech-to-text provider takes audio: as it is spoken (`stream`) or the whole recording once (`batch`).
+pub let STT_MODES : ImmArray[String] = ["stream", "batch"]
+/// The audio encodings a speech-to-text provider may say it takes.
+pub let STT_FORMATS : ImmArray[String] = ["pcm_s16le", "wav", "ogg/opus", "webm/opus", "mp4", "m4a", "mp3", "flac"]
+/// Longest recording a speech-to-text provider may say it takes, and what one saying none takes.
+pub let MAX_STT_DURATION_SEC : Int64 = 3600L
+pub let DEFAULT_STT_DURATION_SEC : Int64 = 300L
+pub let WASM_FEATURES : ImmArray[String] = ["core1", "bulk", "signext", "satftoi"]
 /// Most extension points this build does not know one manifest may name (`Manifest::unknown_points`).
 pub let MAX_UNKNOWN_POINTS : Int = 16
 
@@ -74,6 +97,7 @@ pub struct WasmRef {
 pub struct SchedContrib {
   pub filter : Bool
   pub score : Bool
+  pub decide : Bool
   pub protocol : Int64
 }
 
@@ -104,6 +128,7 @@ pub struct ViewContrib {
   pub id : String
   pub title : String
   pub mime : String
+  pub icon : String
 }
 
 pub struct ToolContrib {
@@ -114,8 +139,25 @@ pub struct ToolContrib {
 
 pub struct ConnectContrib {
   pub kind : String
-  /// `external` (default: authors are `plugin:<id>:<uid>`) or `claimed` (needs `identityClaim`).
+  /// `external` (default), `claimed` (needs `identityClaim`) or `workspace` (owner-approved shared channels).
   pub identity_mode : String
+}
+
+/// What a `provider` of kind `stt` says of the audio it takes (`contributes.provider`'s `mode`, `formats`,
+/// `maxDurationSec`; a manifest saying none is a `stream` provider of `pcm_s16le` up to `DEFAULT_STT_DURATION_SEC`).
+pub struct SttContrib {
+  pub mode : String
+  pub formats : Array[String]
+  pub max_duration_sec : Int64
+}
+
+/// What a `provider` of kind `runtime` declares (`contributes.provider`'s `label`, `transports`, `framing`,
+/// `capabilities`). Defaults: `label=""`, `transports=["stdio"]`, `framing="ndjson"`, `capabilities=[]`.
+pub struct RuntimeContrib {
+  pub label : String
+  pub transports : Array[String]
+  pub framing : String
+  pub capabilities : Array[String]
 }
 
 pub struct Contributes {
@@ -125,6 +167,24 @@ pub struct Contributes {
   pub connect : Option[ConnectContrib]
   pub hook_events : Array[String]
   pub provider : Option[String]
+  /// Set exactly where `provider` is `stt`.
+  pub stt : Option[SttContrib]
+  /// Set exactly where `provider` is `runtime`.
+  pub runtime : Option[RuntimeContrib]
+  pub chat : Option[ChatContrib]
+}
+
+/// What a plugin bound to a member's own chat says of itself (`contributes.chat`): the sentences it may wake the chat's
+/// agent with. They are its whole say there: `Effect::ChatWake` names one by its key, so nothing the plugin learnt from
+/// outside is ever put before an agent unasked.
+pub struct ChatContrib {
+  pub wake : Array[WakeText]
+}
+
+/// One sentence, by language (`en` always, then any others).
+pub struct WakeText {
+  pub key : String
+  pub texts : Array[(String, String)]
 }
 
 pub struct NetCap {
@@ -143,12 +203,40 @@ pub struct InjectSpec {
   pub prefix : String
 }
 
+/// How a person signs in with their own account for a `signin` secret (OAuth 2.0 device flow, RFC 8628): the host
+/// asks `code_url` for a code, shows it, and asks `token_url` until the person entered it at `site`. Every address,
+/// and every host the token goes to (`inject.hosts`), is `site` or a subdomain of it, so the one name the person is
+/// shown is where their account goes.
+pub struct SigninSpec {
+  /// `device`.
+  pub flow : String
+  pub site : String
+  pub client_id : String
+  pub code_url : String
+  pub token_url : String
+  pub scopes : Array[String]
+}
+
 pub struct SecretDecl {
   pub key : String
   pub label : String
-  /// `inject` (host adds it to outbound headers; the plugin never sees it) or `raw`.
+  /// `inject` (host adds it to outbound headers; the plugin never sees it), `signin` (the token of the person's own
+  /// sign-in, kept on their device and added as an `inject` one is; a view's alone) or `raw`.
   pub mode : String
   pub inject : Option[InjectSpec]
+  /// Set exactly where `mode` is `signin`.
+  pub signin : Option[SigninSpec]
+}
+
+pub struct UiServiceTarget {
+  pub station : String
+  pub job_name : String
+}
+
+pub struct UiFileTarget {
+  pub station : String
+  pub root : String
+  pub path : String
 }
 
 pub struct Capabilities {
@@ -159,6 +247,8 @@ pub struct Capabilities {
   pub workspace_read : Array[String]
   pub sched_signal_prefix : Option[String]
   pub identity_claim : Bool
+  pub ui_services : Array[UiServiceTarget]
+  pub ui_files : Array[UiFileTarget]
 }
 
 pub struct Limits {
@@ -222,7 +312,7 @@ pub fn issue_json(i : Issue) -> Json {
   obj([("path", js(i.path)), ("code", js(i.code)), ("message", js(i.message))])
 }
 
-fn contains_str(xs : Array[String], x : String) -> Bool {
+fn contains_str(xs : ImmArray[String], x : String) -> Bool {
   for y in xs {
     if y == x {
       return true
@@ -239,7 +329,7 @@ fn jp(path : String, key : String) -> String {
   }
 }
 
-fn check_keys(v : V, j : Json, path : String, allowed : Array[String]) -> Bool {
+fn check_keys(v : V, j : Json, path : String, allowed : ImmArray[String]) -> Bool {
   match j {
     Json::Obj(fields) => {
       for f in fields {
@@ -485,6 +575,11 @@ pub fn is_ident(s : String) -> Bool {
   true
 }
 
+/// Built-in rail icon name allowlist for a plugin view (`VIEW_ICONS`).
+pub fn is_icon_name(s : String) -> Bool {
+  contains_str(VIEW_ICONS, s)
+}
+
 fn is_printable_text(s : String, max : Int) -> Bool {
   if s.length() > max || !is_valid_utf8(s) {
     return false
@@ -632,8 +727,8 @@ fn note_unknown(v : V, unknown : Array[String], name : String, path : String) ->
 
 fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Array[String]) -> Contributes {
   let path = "contributes"
-  let empty = Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None }
-  let known = ["sched", "views", "tools", "connect", "hooks", "provider"]
+  let empty = Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None, stt: None, runtime: None, chat: None }
+  let known = ["sched", "views", "tools", "connect", "hooks", "provider", "chat"]
   match j {
     Json::Obj(fields) => {
       for f in fields {
@@ -664,20 +759,23 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
   match jget(j, "sched") {
     Some(s) =>
     if check_keys(v, s, "contributes.sched", ["hooks", "protocol"]) {
-      let hooks = opt_str_list(v, s, "hooks", "contributes.sched", 2)
+      let hooks = opt_str_list(v, s, "hooks", "contributes.sched", 3)
       let mut filter = false
       let mut score = false
+      let mut decide = false
       for h in hooks {
         if h == "filter" {
           filter = true
         } else if h == "score" {
           score = true
+        } else if h == "decide" {
+          decide = true
         } else {
-          v.add("contributes.sched.hooks", "invalid", "unknown hook `" + h + "` (filter, score)")
+          v.add("contributes.sched.hooks", "invalid", "unknown hook `" + h + "` (filter, score, decide)")
         }
       }
-      if !filter && !score {
-        v.add("contributes.sched.hooks", "missing", "name at least one of filter, score")
+      if !filter && !score && !decide {
+        v.add("contributes.sched.hooks", "missing", "name at least one of filter, score, decide")
       }
       let protocol = match jget(s, "protocol") {
         Some(Json::Int(n)) => {
@@ -697,7 +795,7 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
         }
         None => sched_said.unwrap_or(1L)
       }
-      sched = Some(SchedContrib::{ filter, score, protocol })
+      sched = Some(SchedContrib::{ filter, score, decide, protocol })
     }
     None => ()
   }
@@ -716,14 +814,14 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
           }
           _ => ()
         }
-        if check_keys(v, x, p, ["slot", "id", "title", "mime"]) {
+        if check_keys(v, x, p, ["slot", "id", "title", "mime", "icon"]) {
           let slot = req_str(v, x, "slot", p)
           if slot.length() > 0 && !contains_str(VIEW_SLOTS, slot) {
             v.add(p + ".slot", "invalid", "unknown slot `" + slot + "`")
           }
           let id = opt_str(v, x, "id", p, "")
-          if slot == "sidebar_applet" && id.length() == 0 {
-            v.add(p + ".id", "missing", "a sidebar applet names its id")
+          if (slot == "sidebar_applet" || slot == "main_page") && id.length() == 0 {
+            v.add(p + ".id", "missing", "a " + slot + " view names its id")
           } else if id.length() > 0 && !is_ident(id) {
             v.add(p + ".id", "invalid", "must match [a-z][a-z0-9_]{0,63}")
           }
@@ -735,6 +833,7 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
           }
           let title = opt_str(v, x, "title", p, "")
           let mime = opt_str(v, x, "mime", p, "")
+          let icon = opt_str(v, x, "icon", p, "")
           if !is_printable_text(title, 64) {
             v.add(p + ".title", "invalid", "at most 64 bytes of printable text")
           }
@@ -744,7 +843,10 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
           if !is_printable_text(mime, 128) || mime.index_of(" ") >= 0 {
             v.add(p + ".mime", "invalid", "must be a MIME type")
           }
-          views.push(ViewContrib::{ slot, id, title, mime })
+          if icon.length() > 0 && !is_icon_name(icon) {
+            v.add(p + ".icon", "invalid", "unknown view icon `" + icon + "`")
+          }
+          views.push(ViewContrib::{ slot, id, title, mime, icon })
         }
       }
     }
@@ -795,8 +897,8 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
         v.add("contributes.connect.kind", "invalid", "must match [a-z][a-z0-9-]{0,31}")
       }
       let mode = opt_str(v, c, "identityMode", "contributes.connect", "external")
-      if mode != "external" && mode != "claimed" {
-        v.add("contributes.connect.identityMode", "invalid", "must be `external` or `claimed`")
+      if mode != "external" && mode != "claimed" && mode != "workspace" {
+        v.add("contributes.connect.identityMode", "invalid", "must be `external`, `claimed` or `workspace`")
       }
       connect = Some(ConnectContrib::{ kind, identity_mode: mode })
     }
@@ -824,12 +926,24 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
     None => ()
   }
   let mut provider : Option[String] = None
+  let mut stt : Option[SttContrib] = None
+  let mut runtime : Option[RuntimeContrib] = None
   match jget(j, "provider") {
     // (a kind this build does not know, spelled as a name, is a newer host's point: kept by name, nothing else of it read)
     Some(pj) =>
     match jget(pj, "kind") {
       Some(Json::Str(k)) if k.length() > 0 && !contains_str(PROVIDER_KINDS, k) && is_point_word(k) =>
       note_unknown(v, unknown, "provider." + k, "contributes.provider.kind")
+      Some(Json::Str(k)) if k == "stt" =>
+      if check_keys(v, pj, "contributes.provider", ["kind", "mode", "formats", "maxDurationSec"]) {
+        provider = Some(k)
+        stt = Some(parse_stt(v, pj))
+      }
+      Some(Json::Str(k)) if k == "runtime" =>
+      if check_keys(v, pj, "contributes.provider", ["kind", "label", "transports", "framing", "capabilities"]) {
+        provider = Some(k)
+        runtime = Some(parse_runtime(v, pj))
+      }
       _ =>
       if check_keys(v, pj, "contributes.provider", ["kind"]) {
         let k = req_str(v, pj, "kind", "contributes.provider")
@@ -841,11 +955,64 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
     }
     None => ()
   }
-  let c = Contributes::{ sched, views, tools, connect, hook_events, provider }
+  let c = Contributes::{ sched, views, tools, connect, hook_events, provider, stt, runtime, chat: parse_chat(v, jget(j, "chat")) }
   if !has_any_surface(c) && unknown.length() == 0 {
-    v.add("contributes", "missing", "contribute at least one of sched, views, tools, connect, hooks, provider")
+    v.add("contributes", "missing", "contribute at least one of sched, views, tools, connect, hooks, provider, chat")
   }
   c
+}
+
+// A runtime provider's `label`, `transports`, `framing` and `capabilities`, each optional.
+fn parse_runtime(v : V, pj : Json) -> RuntimeContrib {
+  let path = "contributes.provider"
+  let label = opt_str(v, pj, "label", path, "")
+  if !is_printable_text(label, 64) {
+    v.add(path + ".label", "invalid", "at most 64 bytes of printable text")
+  }
+  let said_transports = opt_str_list(v, pj, "transports", path, RUNTIME_TRANSPORTS.length())
+  for i, t in said_transports {
+    if !contains_str(RUNTIME_TRANSPORTS, t) {
+      v.add(path + ".transports[" + i.to_string() + "]", "invalid", "unknown runtime transport `" + t + "`")
+    }
+  }
+  match jget(pj, "transports") {
+    Some(Json::Arr(xs)) if xs.length() == 0 => v.add(path + ".transports", "missing", "name at least one transport")
+    _ => ()
+  }
+  let transports = if said_transports.length() > 0 { said_transports } else { ["stdio"] }
+  let framing = opt_str(v, pj, "framing", path, "ndjson")
+  if !contains_str(RUNTIME_FRAMINGS, framing) {
+    v.add(path + ".framing", "invalid", "must be `ndjson` or `sse`")
+  }
+  let capabilities = opt_str_list(v, pj, "capabilities", path, RUNTIME_CAPABILITIES.length())
+  for i, c in capabilities {
+    if !contains_str(RUNTIME_CAPABILITIES, c) {
+      v.add(path + ".capabilities[" + i.to_string() + "]", "invalid", "unknown runtime capability `" + c + "`")
+    }
+  }
+  RuntimeContrib::{ label, transports, framing, capabilities }
+}
+
+// A speech-to-text provider's `mode`, `formats` and `maxDurationSec`, each optional.
+fn parse_stt(v : V, pj : Json) -> SttContrib {
+  let path = "contributes.provider"
+  let mode = opt_str(v, pj, "mode", path, "stream")
+  if !contains_str(STT_MODES, mode) {
+    v.add(path + ".mode", "invalid", "must be `stream` or `batch`")
+  }
+  let said = opt_str_list(v, pj, "formats", path, STT_FORMATS.length())
+  for i, f in said {
+    if !contains_str(STT_FORMATS, f) {
+      v.add(path + ".formats[" + i.to_string() + "]", "invalid", "unknown audio format `" + f + "`")
+    }
+  }
+  match jget(pj, "formats") {
+    Some(Json::Arr(xs)) if xs.length() == 0 => v.add(path + ".formats", "missing", "name at least one audio format")
+    _ => ()
+  }
+  let formats = if said.length() > 0 { said } else { ["pcm_s16le"] }
+  let max_duration_sec = opt_int(v, pj, "maxDurationSec", path, DEFAULT_STT_DURATION_SEC, 1L, MAX_STT_DURATION_SEC)
+  SttContrib::{ mode, formats, max_duration_sec }
 }
 
 // `apiVersions`: an object of point names (`is_api_point_name`) and versions as spelled (`parse_api_version`),
@@ -907,13 +1074,13 @@ fn is_valid_kind(s : String) -> Bool {
 
 pub fn has_any_surface(c : Contributes) -> Bool {
   c.sched.is_some() || c.views.length() > 0 || c.tools.length() > 0 || c.connect.is_some() ||
-  c.hook_events.length() > 0 || c.provider.is_some()
+  c.hook_events.length() > 0 || c.provider.is_some() || c.chat.is_some()
 }
 
 /// Whether the plugin contributes only pure schedule hooks (no other surface).
 pub fn is_sched_only(c : Contributes) -> Bool {
   c.sched.is_some() && c.views.length() == 0 && c.tools.length() == 0 && c.connect.is_none() &&
-  c.hook_events.length() == 0 && c.provider.is_none()
+  c.hook_events.length() == 0 && c.provider.is_none() && c.chat.is_none()
 }
 
 fn parse_net(v : V, j : Json, key : String, scheme : String) -> NetCap {
@@ -950,6 +1117,100 @@ fn parse_net(v : V, j : Json, key : String, scheme : String) -> NetCap {
   }
 }
 
+/// Whether `station` is a valid workspace-local station id for `capabilities.uiServices` / `uiFiles`
+/// (1..128 printable bytes, no `/` or `\` so manifests cannot address another workspace).
+pub fn is_valid_ui_station(station : String) -> Bool {
+  station.length() > 0 && is_printable_text(station, 128) && station.index_of("/") < 0 && station.index_of("\\") < 0
+}
+
+/// Whether `root` is a valid station drive root name for `capabilities.uiFiles` (1..64 printable bytes, no path separators or `..`).
+pub fn is_valid_ui_root(root : String) -> Bool {
+  root.length() > 0 && is_printable_text(root, 64) && root.index_of("/") < 0 && root.index_of("\\") < 0 && root != "." &&
+  root != ".."
+}
+
+/// Whether `path` is a safe relative POSIX file path with an allowlisted board extension (`UI_FILE_EXTS`).
+pub fn is_valid_ui_file_path(path : String) -> Bool {
+  if path.length() == 0 || !is_printable_text(path, 256) {
+    return false
+  }
+  if path.starts_with("/") || path.ends_with("/") || path.index_of("\\") >= 0 {
+    return false
+  }
+  let segs = path.split("/")
+  for seg in segs {
+    if seg.length() == 0 || seg == "." || seg == ".." {
+      return false
+    }
+  }
+  let low = ascii_lower(path)
+  for ext in UI_FILE_EXTS {
+    if low.ends_with(ext) && low.length() > ext.length() {
+      return true
+    }
+  }
+  false
+}
+
+/// The longest client id and scope a sign-in names, and the most scopes.
+let MAX_SIGNIN_TEXT : Int = 128
+
+let MAX_SIGNIN_SCOPES : Int = 16
+
+fn parse_signin(v : V, j : Option[Json], p0 : String, hosts : Array[String]) -> Option[SigninSpec] {
+  let p = p0 + ".signin"
+  let sj = match j {
+    Some(sj) => sj
+    None => {
+      v.add(p, "missing", "a sign-in names its site, client id and addresses")
+      return None
+    }
+  }
+  if !check_keys(v, sj, p, ["flow", "site", "clientId", "codeUrl", "tokenUrl", "scopes"]) {
+    return None
+  }
+  let flow = req_str(v, sj, "flow", p)
+  if flow.length() > 0 && flow != "device" {
+    v.add(p + ".flow", "invalid", "must be `device`")
+  }
+  let site = req_str(v, sj, "site", p)
+  // (a name whose subdomains are strangers' says nothing of who gets the token)
+  if site.length() > 0 && (!is_valid_hostname(site) || site.index_of(".") < 0 || is_shared_suffix(site)) {
+    v.add(p + ".site", "invalid", "must be the service's own lowercase DNS name (`github.com`)")
+  }
+  let client_id = req_str(v, sj, "clientId", p)
+  if !is_printable_text(client_id, MAX_SIGNIN_TEXT) || client_id.index_of(" ") >= 0 {
+    v.add(p + ".clientId", "invalid", "at most " + MAX_SIGNIN_TEXT.to_string() + " bytes of printable text without spaces")
+  }
+  let address = fn(key : String) -> String {
+    let url = req_str(v, sj, key, p)
+    if url.length() > 0 {
+      let ok = match parse_url(url) {
+        Ok(u) => u.scheme == "https" && u.port == 443 && u.ip.is_none() && u.query.length() == 0 && u.path != "/" && is_site_host(site, u.host)
+        Err(_) => false
+      }
+      if !ok {
+        v.add(p + "." + key, "invalid", "must be an https:// address with a path on `" + site + "` or a subdomain of it")
+      }
+    }
+    url
+  }
+  let code_url = address("codeUrl")
+  let token_url = address("tokenUrl")
+  let scopes = opt_str_list(v, sj, "scopes", p, MAX_SIGNIN_SCOPES)
+  for i, s in scopes {
+    if s.length() == 0 || !is_printable_text(s, MAX_SIGNIN_TEXT) || s.index_of(" ") >= 0 {
+      v.add(p + ".scopes[" + i.to_string() + "]", "invalid", "1.." + MAX_SIGNIN_TEXT.to_string() + " bytes of printable text without spaces")
+    }
+  }
+  for i, h in hosts {
+    if !is_site_host(site, h) {
+      v.add(p0 + ".inject.hosts[" + i.to_string() + "]", "invalid", "a sign-in's token goes only to `" + site + "` and its subdomains")
+    }
+  }
+  Some(SigninSpec::{ flow, site, client_id, code_url, token_url, scopes })
+}
+
 fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
   let none = Capabilities::{
     http: NetCap::{ outbound: [], allow_private_ip: false },
@@ -959,13 +1220,20 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
     workspace_read: [],
     sched_signal_prefix: None,
     identity_claim: false,
+    ui_services: [],
+    ui_files: [],
   }
   let c = match j {
     None => return none
     Some(c) => c
   }
   let path = "capabilities"
-  if !check_keys(v, c, path, ["http", "ws", "kv", "secrets", "workspaceRead", "schedSignal", "identityClaim"]) {
+  if !check_keys(
+    v,
+    c,
+    path,
+    ["http", "ws", "kv", "secrets", "workspaceRead", "schedSignal", "identityClaim", "uiServices", "uiFiles"],
+  ) {
     return none
   }
   let http = parse_net(v, c, "http", "https")
@@ -1006,7 +1274,7 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
       let keys : Map[String, Bool] = Map([])
       for i, x in xs {
         let p = "capabilities.secrets[" + i.to_string() + "]"
-        if !check_keys(v, x, p, ["key", "label", "mode", "inject"]) {
+        if !check_keys(v, x, p, ["key", "label", "mode", "inject", "signin"]) {
           continue
         }
         let key = req_str(v, x, "key", p)
@@ -1023,7 +1291,8 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
         }
         let mode = opt_str(v, x, "mode", p, "inject")
         let mut inject : Option[InjectSpec] = None
-        if mode == "inject" {
+        let mut signin : Option[SigninSpec] = None
+        if mode == "inject" || mode == "signin" {
           match jget(x, "inject") {
             Some(ij) =>
             if check_keys(v, ij, p + ".inject", ["hosts", "header", "prefix"]) {
@@ -1060,9 +1329,18 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
             v.add(p + ".inject", "invalid", "a raw secret has no injection rule")
           }
         } else {
-          v.add(p + ".mode", "invalid", "must be `inject` or `raw`")
+          v.add(p + ".mode", "invalid", "must be `inject`, `signin` or `raw`")
         }
-        secrets.push(SecretDecl::{ key, label, mode, inject })
+        if mode == "signin" {
+          let hosts = match inject {
+            Some(i) => i.hosts
+            None => []
+          }
+          signin = parse_signin(v, jget(x, "signin"), p, hosts)
+        } else if jget(x, "signin").is_some() {
+          v.add(p + ".signin", "invalid", "only a `signin` secret says how a person signs in")
+        }
+        secrets.push(SecretDecl::{ key, label, mode, inject, signin })
       }
     }
     Some(_) => v.add("capabilities.secrets", "type", "must be an array")
@@ -1088,7 +1366,73 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
     None => ()
   }
   let identity_claim = opt_bool(v, c, "identityClaim", path)
-  Capabilities::{ http, ws, kv, secrets, workspace_read, sched_signal_prefix, identity_claim }
+  let ui_services : Array[UiServiceTarget] = []
+  match jget(c, "uiServices") {
+    Some(Json::Arr(all)) => {
+      let xs = capped(v, all, "capabilities.uiServices", 8)
+      let seen : Map[String, Bool] = Map([])
+      for i, x in xs {
+        let p = "capabilities.uiServices[" + i.to_string() + "]"
+        if !check_keys(v, x, p, ["station", "jobName"]) {
+          continue
+        }
+        let station = req_str(v, x, "station", p)
+        let job_name = req_str(v, x, "jobName", p)
+        if station.length() > 0 && !is_valid_ui_station(station) {
+          v.add(p + ".station", "invalid", "1..128 bytes of printable text without `/` or `\\`")
+        }
+        if job_name.length() > 0 && !is_printable_text(job_name, 128) {
+          v.add(p + ".jobName", "invalid", "1..128 bytes of printable text")
+        }
+        let k = station + "\u{0}" + job_name
+        if station.length() > 0 && job_name.length() > 0 {
+          if seen.get(k).is_some() {
+            v.add(p, "duplicate", "duplicate uiService target `" + station + "/" + job_name + "`")
+          }
+          seen.set(k, true)
+        }
+        ui_services.push(UiServiceTarget::{ station, job_name })
+      }
+    }
+    Some(_) => v.add("capabilities.uiServices", "type", "must be an array")
+    None => ()
+  }
+  let ui_files : Array[UiFileTarget] = []
+  match jget(c, "uiFiles") {
+    Some(Json::Arr(all)) => {
+      let xs = capped(v, all, "capabilities.uiFiles", 8)
+      let seen : Map[String, Bool] = Map([])
+      for i, x in xs {
+        let p = "capabilities.uiFiles[" + i.to_string() + "]"
+        if !check_keys(v, x, p, ["station", "root", "path"]) {
+          continue
+        }
+        let station = req_str(v, x, "station", p)
+        let root = req_str(v, x, "root", p)
+        let fpath = req_str(v, x, "path", p)
+        if station.length() > 0 && !is_valid_ui_station(station) {
+          v.add(p + ".station", "invalid", "1..128 bytes of printable text without `/` or `\\`")
+        }
+        if root.length() > 0 && !is_valid_ui_root(root) {
+          v.add(p + ".root", "invalid", "must be a plain drive root name (1..64 printable bytes, no path separators)")
+        }
+        if fpath.length() > 0 && !is_valid_ui_file_path(fpath) {
+          v.add(p + ".path", "invalid", "must be a relative POSIX path ending in .html, .htm, .md, .markdown, or .mbui")
+        }
+        let k = station + "\u{0}" + root + "\u{0}" + fpath
+        if station.length() > 0 && root.length() > 0 && fpath.length() > 0 {
+          if seen.get(k).is_some() {
+            v.add(p, "duplicate", "duplicate uiFile target `" + station + "/" + root + "/" + fpath + "`")
+          }
+          seen.set(k, true)
+        }
+        ui_files.push(UiFileTarget::{ station, root, path: fpath })
+      }
+    }
+    Some(_) => v.add("capabilities.uiFiles", "type", "must be an array")
+    None => ()
+  }
+  Capabilities::{ http, ws, kv, secrets, workspace_read, sched_signal_prefix, identity_claim, ui_services, ui_files }
 }
 
 fn host_reachable(http : NetCap, ws : NetCap, host : String) -> Bool {
@@ -1107,12 +1451,25 @@ fn host_reachable(http : NetCap, ws : NetCap, host : String) -> Bool {
   false
 }
 
-fn parse_limits(v : V, j : Option[Json], sched_only : Bool, has_sched : Bool) -> Limits {
+fn parse_limits(v : V, j : Option[Json], sched_only : Bool, has_sched : Bool, is_runtime : Bool) -> Limits {
   let mem_cap = if sched_only { SCHED_MAX_MEMORY_PAGES } else { MAX_MEMORY_PAGES }
-  let fuel_cap = if sched_only { SCHED_MAX_FUEL_PER_CALL } else { MAX_FUEL_PER_CALL }
-  let fuel_dflt = if has_sched { SCHED_MAX_FUEL_PER_CALL } else { DEFAULT_FUEL_PER_CALL }
+  let mem_dflt = if is_runtime { RUNTIME_DEFAULT_MEMORY_PAGES } else { DEFAULT_MEMORY_PAGES }
+  let fuel_cap = if sched_only {
+    SCHED_MAX_FUEL_PER_CALL
+  } else if is_runtime {
+    RUNTIME_MAX_FUEL_PER_CALL
+  } else {
+    MAX_FUEL_PER_CALL
+  }
+  let fuel_dflt = if has_sched {
+    SCHED_MAX_FUEL_PER_CALL
+  } else if is_runtime {
+    RUNTIME_DEFAULT_FUEL_PER_CALL
+  } else {
+    DEFAULT_FUEL_PER_CALL
+  }
   let dflt = Limits::{
-    max_memory_pages: DEFAULT_MEMORY_PAGES,
+    max_memory_pages: mem_dflt,
     fuel_per_call: fuel_dflt,
     max_async_steps: DEFAULT_ASYNC_STEPS,
     max_concurrent_ops: DEFAULT_CONCURRENT_OPS,
@@ -1124,7 +1481,7 @@ fn parse_limits(v : V, j : Option[Json], sched_only : Bool, has_sched : Bool) ->
         return dflt
       }
       Limits::{
-        max_memory_pages: opt_int(v, l, "maxMemoryPages", "limits", DEFAULT_MEMORY_PAGES, 1L, mem_cap),
+        max_memory_pages: opt_int(v, l, "maxMemoryPages", "limits", mem_dflt, 1L, mem_cap),
         fuel_per_call: opt_int(v, l, "fuelPerCall", "limits", fuel_dflt, 1000L, fuel_cap),
         max_async_steps: opt_int(v, l, "maxAsyncSteps", "limits", DEFAULT_ASYNC_STEPS, 0L, MAX_ASYNC_STEPS),
         max_concurrent_ops: opt_int(v, l, "maxConcurrentOps", "limits", DEFAULT_CONCURRENT_OPS, 1L, MAX_CONCURRENT_OPS),
@@ -1155,7 +1512,7 @@ pub fn parse_manifest(text : String) -> Result[Manifest, Array[Issue]] {
 
 pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
   let v = V::{ issues: [] }
-  let top = [
+  let top : ImmArray[String] = [
     "schema", "id", "version", "name", "summary", "abi", "wasm", "contributes", "capabilities", "limits", "apiVersions",
   ]
   if !check_keys(v, j, "", top) {
@@ -1199,13 +1556,19 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
     Some(c) => parse_contributes(v, c, sched_major(api_versions), unknown_points)
     None => {
       v.add("contributes", "missing", "required")
-      Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None }
+      Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None, stt: None, runtime: None, chat: None }
     }
   }
   let capabilities = parse_capabilities(v, id, jget(j, "capabilities"))
   // (a plugin that also contributes a point this build does not know does more than schedule: held to a schedule-only
   // plugin's limits here, it would be refused where a host that knows the point takes it)
-  let limits = parse_limits(v, jget(j, "limits"), is_sched_only(contributes) && unknown_points.length() == 0, contributes.sched.is_some())
+  let limits = parse_limits(
+    v,
+    jget(j, "limits"),
+    is_sched_only(contributes) && unknown_points.length() == 0,
+    contributes.sched.is_some(),
+    contributes.provider == Some("runtime"),
+  )
   match contributes.connect {
     Some(cc) =>
     if cc.identity_mode == "claimed" && !capabilities.identity_claim {
@@ -1218,18 +1581,47 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
       None => v.add("capabilities.identityClaim", "unused", "only a connect plugin can claim identities")
       Some(cc) =>
       if cc.identity_mode != "claimed" {
-        v.add("capabilities.identityClaim", "identity", "an `external` connect claims no identities; use `identityMode: claimed` or drop the grant")
+        v.add("capabilities.identityClaim", "identity", "only a claimed connect can claim identities; use `identityMode: claimed` or drop the grant")
       }
     }
   }
   if capabilities.sched_signal_prefix.is_some() && unknown_points.length() == 0 && contributes.hook_events.length() == 0 &&
   contributes.provider.is_none() &&
   contributes.connect.is_none() &&
+  contributes.chat.is_none() &&
   contributes.tools.length() == 0 {
     v.add("capabilities.schedSignal", "unused", "schedule signals are written from hooks, tools, connects or providers")
   }
-  if v.issues.length() > 0 {
-    return Err(v.issues)
+  if contributes.views.length() == 0 && unknown_points.length() == 0 {
+    for i, s in capabilities.secrets {
+      if s.signin.is_some() {
+        v.add("capabilities.secrets[" + i.to_string() + "].signin", "unused", "only a view has its person sign in")
+      }
+    }
   }
-  Ok(Manifest::{ id, version, name, summary, wasm, contributes, capabilities, limits, api_versions, unknown_points })
+  if (capabilities.ui_services.length() > 0 || capabilities.ui_files.length() > 0) && unknown_points.length() == 0 {
+    let mut has_main_page = false
+    for vw in contributes.views {
+      if vw.slot == "main_page" {
+        has_main_page = true
+        break
+      }
+    }
+    if !has_main_page {
+      let p = if capabilities.ui_services.length() > 0 { "capabilities.uiServices" } else { "capabilities.uiFiles" }
+      v.add(p, "unused", "host-mediated service/file embeds require a `main_page` view")
+    }
+  }
+  let m = Manifest::{ id, version, name, summary, wasm, contributes, capabilities, limits, api_versions, unknown_points }
+  match contributes.sched {
+    Some(s) if s.decide => {
+      let first = SurfaceApiVersion::{ major: 2L, minor: 1L, stage: ApiStage::Ga, pre: 0L }
+      if api_versions.get("sched").is_none() || api_version_cmp(api_version_of(m, "sched"), first) < 0 {
+        v.add("apiVersions.sched", "invalid", "decide requires an explicit sched API of v2.1 or later")
+      }
+    }
+    _ => ()
+  }
+  if v.issues.length() > 0 { return Err(v.issues) }
+  Ok(m)
 }

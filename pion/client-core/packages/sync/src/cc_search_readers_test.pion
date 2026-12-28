@@ -1,0 +1,126 @@
+import "words"
+import "present"
+// TypeScript sources in client/core-ts/src: store.ts and views/views.ts.
+import "base_codec"
+import "effect"
+import "protocol"
+
+fn entry_search(name : String, st : String, messages : Int) -> protocol::Topic {
+  protocol::Topic::{ name, params: [
+    ("station", base_codec::json_str(st)), ("query", base_codec::json_str("deploy")),
+    ("messages", base_codec::json_int(messages)), ("scope", base_codec::json_str("")),
+  ] }
+}
+
+test "commit readers: interleaved searches, duplicates, old host and a fresh snapshot for pushing" {
+  let c = ch_core(effect::Runtime::new(), ChStation::new())
+  let r = c.router
+  let seen : Array[Int64] = []
+  r.set_topic_evaluator(fn(id, _) {
+    seen.push(id)
+    Some(protocol::CoreEvent::Value(id, base_codec::json_int(seen.length()), None))
+  })
+  let a = entry_search("search", "a", 1)
+  let b = entry_search("chatSearch", "a", 2)
+  for pair in [(9L,a), (8L, entry_search("other","a",1)), (2L,b), (5L, entry_search("search","b",1)), (0L,a), (3L, entry_search("chatSearch","a",0))] {
+    let _ = r.handle(lifetime_sub(pair.0,pair.1))
+  }
+  let calls = [0]
+  c.set_extra_subs_provider(fn() {
+    calls[0] += 1
+    let _ = r.handle(lifetime_sub(10L, b))
+    [a,b]
+  })
+  seen.clear()
+  c.search_entries_changed(["a","a"])
+  c.set_extra_subs_provider(fn() { [] })
+  ch_must(calls[0] == 1 && seen == [10L,9L,2L,0L,10L], "the provider runs once before pushing in router order")
+  let changed = [false]
+  r.set_topic_evaluator(fn(id, _) {
+    seen.push(id)
+    if !changed[0] {
+      changed[0] = true
+      let _ = r.handle(lifetime_sub(2L, b))
+      let _ = r.handle(protocol::CoreRequest::Unsubscribe(0L, true, false))
+    }
+    Some(protocol::CoreEvent::Value(id, base_codec::json_int(seen.length()), None))
+  })
+  seen.clear()
+  c.search_entries_changed(["a"])
+  r.set_topic_evaluator(fn(_, _) { None })
+  ch_must(seen == [9L,2L,10L], "same-topic replacement evaluated only by its subscribe")
+}
+
+test "commit readers: an indexed host materializes only while it has search readers" {
+  let c = ch_core(effect::Runtime::new(), ChStation::new())
+  let calls = [0]
+  let a = entry_search("search", "a", 1)
+  let b = entry_search("chatSearch", "a", 2)
+  c.set_runtime_subs_provider(fn() { calls[0] += 1; [4L,7L,9L] })
+  c.runtime_chat_held(4L, Some(entry_search("other","a",1)))
+  let _ = c.router.handle(lifetime_sub(8L,a))
+  ch_must(c.search_readers().length() == 1 && calls[0] == 0, "no host search")
+  c.runtime_chat_held(7L, Some(b))
+  c.runtime_chat_held(9L, Some(a))
+  let topics = c.search_readers()
+  ch_must(topics.length() == 3 && topics[1].name == "chatSearch" && topics[2].name == "search" && calls[0] == 1, "host order")
+  c.runtime_chat_held(7L, Some(lifetime_topic("decisions","a",1)))
+  c.runtime_chat_held(9L, None)
+  ch_must(c.search_readers().length() == 1 && calls[0] == 1, "last host search gone")
+  let _ = c.router.handle(protocol::CoreRequest::Unsubscribe(8L,true,false))
+  ch_must(c.holders.searches == 0, "no dead readers")
+}
+
+test "search window: station receives only positive terms" {
+  let topic = protocol::Topic::{ name: "search", params: [
+    ("query", base_codec::json_str("deploy from:me -draft")),
+  ] }
+  let actual = station_search_path(search_station_topic("a", topic), false)
+  ch_must(actual == "/search?q=deploy&limit=200", actual)
+}
+
+test "search window: a shallow page ranks the union and a deep page skips at source" {
+  for offset in [50, 200] {
+    let topic = protocol::Topic::{ name: "search", params: [
+      ("query", base_codec::json_str("deploy")), ("kind", base_codec::json_str("chat")),
+      ("offset", base_codec::json_int(offset)),
+    ] }
+    let actual = station_search_path(search_station_topic("a", topic), false)
+    let suffix = if offset == 50 { "100" } else { "50&offset=200" }
+    ch_must(actual == "/search?q=deploy&kinds=chat&limit=" + suffix, actual)
+  }
+}
+
+test "search window: keep indexed rows but never recover an unmatched opened chat" {
+  ch_must(search_rank_candidate(-1,true) == Some(0) && search_rank_candidate(-1,false).is_none() && search_rank_candidate(200,false) == Some(200),"recovery rank")
+}
+
+test "search window: exclude archived parents, filter before grouping and use half-open dates" {
+  let query = words::parse_search_query("from:me in:fb -draft after:1970-01-02 before:1970-01-03")
+  let filters = SearchFilters::{ query, exclude_archived: true, me: "lin@example.com", sub: "" }
+  let hit = search_decode("{\"chatTitle\":\"发布\",\"text\":\"done\",\"at\":86400000}")
+  let accepts = fn(row : base_codec::Json) { filters.accepts(row,"message",remote=true,author="lin@example.com") }
+  ch_must(accepts(hit),"inclusive lower bound")
+  ch_must(!accepts(present::cj_with(hit,"at",base_codec::json_int(172800000))),"exclusive upper bound")
+  ch_must(!accepts(present::cj_with(hit,"text",base_codec::json_str("draft"))),"excluded")
+  ch_must(!accepts(present::cj_with(hit,"archived",base_codec::json_bool(true))),"remote archive")
+  let local = SearchFilters::{ ..filters, query: words::parse_search_query("done") }
+  let chat = search_decode("{\"archived\":true}")
+  ch_must(!local.accepts(chat,"chat") && !local.accepts(base_codec::json_obj([("chat",chat)]),"message"),"archived chat or message")
+}
+
+test "search window: the wire retains both offsets and distinguishes the next subscription" {
+  for name in ["search","stationSearch"] {
+    let raw = search_decode("{\"topic\":\"" + name + "\",\"scope\":\"w\",\"station\":\"w/s\",\"query\":\"go\",\"q\":\"go\",\"kind\":\"message\",\"limit\":50}")
+    guard protocol::parse_topic(raw) is Some(first) else { panic("first") }
+    guard protocol::parse_topic(present::cj_with(raw,"offset",base_codec::json_int(50))) is Some(next) else { panic("next") }
+    ch_must(protocol::topic_key(first) != protocol::topic_key(next) && (next.param("offset") is Some(base_codec::Json::Num(n,_)) && n == 50.0),name)
+  }
+}
+
+test "search readers skip pure filters but still read local messages for phrases" {
+  let reads = fn(q : String) {
+    search_reads_said(protocol::Topic::{ name: "search", params: [("query",base_codec::json_str(q))] })
+  }
+  ch_must(!reads("-draft") && !reads("from:me in:team after:today") && reads("\"deploy now\" -draft"),"search subscription")
+}

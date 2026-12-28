@@ -1,0 +1,234 @@
+// A message edited past the end of the window a chat shows (opened at its unread or kept place, paged up from its
+// latest), on real SQLite: it shows what it says now, whenever the edit came.
+import "base_codec"
+import "sql"
+import "store"
+import "sync"
+
+fn ceb_case(name : String, held : Int, last : Int, read : Int, place : Int, rows : Int) -> ChaCase {
+  ChaCase::{ name, held, last, read, place, rows }
+}
+
+/// What message `n` says on the page of subscription 71: its last edit's words (`now`), its own (`was`), neither (`gone`).
+fn ceb_says(n : Int) -> String {
+  let v = cha_view(71)
+  if v.contains("\"now-" + n.to_string() + "\"") { "now" } else if v.contains("\"msg-" + n.to_string() + "\"") { "was" } else { "gone" }
+}
+
+fn ceb_shows(n : Int, why : String) -> Unit {
+  cha_must(ceb_says(n) == "now", why + ": message " + n.to_string() + " says " + ceb_says(n))
+}
+
+/// The edit comes as the station's stream says it.
+fn ChaRig::edited(self : ChaRig, target : Int, id : String) -> Unit {
+  self.last[0] = self.last[0] + 1
+  self.said.set(self.last[0], ceb_now(self.last[0], target))
+  self.live(id, ceb_now(self.last[0], target))
+}
+
+/// A chat whose entry `n` edits message `target`.
+fn ceb_one(n : Int, target : Int) -> Map[Int, String] {
+  let m : Map[Int, String] = Map::new()
+  m.set(n, ceb_now(n, target))
+  m
+}
+
+fn ceb_now(n : Int, target : Int) -> String { cha_edit(n, target, "now-" + target.to_string()) }
+
+fn ceb_opened_at() -> Array[(ChaCase, Int)] {
+  [
+    (ceb_case("unread", 200, 200, 80, 0, 0), 85),
+    (ceb_case("unread, weighted", 200, 200, 80, 0, 12), 82),
+    (ceb_case("last place", 200, 200, 200, 70, 0), 75),
+    (ceb_case("last place, weighted", 200, 200, 200, 70, 12), 71),
+  ]
+}
+
+test "a chat opened at a place shows a message as an edit past its window left it" {
+  for k in ceb_opened_at() {
+    for ahead in [false, true] {
+      let r = cha_rig(k.0, said=ceb_one(190, k.1))
+      r.sub(71, ahead)
+      if ahead { r.shown(71) }
+      ceb_shows(k.1, k.0.name)
+      r.stop()
+    }
+  }
+}
+
+test "a chat paged up from its latest shows a message as an edit let go of below left it" {
+  // (the edit is by the end: past the 150 messages kept as the page goes up)
+  let r = cha_rig(ceb_case("paged up", 400, 400, 400, 0, 0), said=ceb_one(398, 150))
+  r.sub(71, false)
+  for i in 0..<6 {
+    send(r.h, r.sess, "{\"id\":" + (80 + i).to_string() + ",\"call\":\"chat.older\",\"params\":{\"station\":\"" + CHA_ST + "\",\"thread\":7}}")
+    r.pass(300)
+  }
+  cha_must(!cha_view(71).contains("\"msg-390\""), "its foot let go of")
+  ceb_shows(150, "paged up")
+  r.stop()
+}
+
+test "an edit that comes past the window of an open chat shows at once" {
+  for k in ceb_opened_at() {
+    let r = cha_rig(k.0)
+    r.sub(71, false)
+    cha_must(ceb_says(k.1) == "was", k.0.name + ": before it")
+    r.edited(k.1, "abc.1")
+    r.pass(500)
+    ceb_shows(k.1, k.0.name)
+    r.stop()
+  }
+}
+
+test "an edit made while the station was out of reach shows as the chat opens after" {
+  for k in ceb_opened_at() {
+    let r = cha_rig(k.0)
+    r.link(false)
+    r.pass(300)
+    r.link(true)
+    r.edited(k.1, "abc.1")
+    r.pass(1000)
+    r.sub(71, false)
+    r.pass(1000)
+    ceb_shows(k.1, k.0.name)
+    r.stop()
+  }
+}
+
+test "an edit made while the app is hidden shows as it comes back, a chat read ahead or not" {
+  for k in ceb_opened_at() {
+    for how in ["open", "ahead", "late"] {
+      let r = cha_rig(k.0)
+      r.focus(true)
+      if how != "late" { r.sub(71, how == "ahead") }
+      r.focus(false)
+      r.pass(200)
+      r.edited(k.1, "abc.1")
+      if how == "ahead" { r.shown(71) }
+      if how == "late" { r.sub(71, false) }
+      r.pass(500)
+      r.focus(true)
+      r.pass(1500)
+      ceb_shows(k.1, k.0.name + ", " + how)
+      r.stop()
+    }
+  }
+}
+
+test "the edits of one message in the window and past it are taken in their order" {
+  for k in ceb_opened_at() {
+    let said = ceb_one(195, k.1)
+    said.set(k.1 + 1, cha_edit(k.1 + 1, k.1, "first"))
+    said.set(190, cha_edit(190, k.1, "second"))
+    let r = cha_rig(k.0, said~)
+    r.sub(71, false)
+    ceb_shows(k.1, k.0.name)
+    let v = cha_view(71)
+    cha_must(!v.contains("\"first\"") && !v.contains("\"second\""), k.0.name + ": no earlier words")
+    // (one more of it, and a message after: the last still stands)
+    r.last[0] = 201
+    r.live("abc.1", cha_edit(201, k.1, "third"))
+    r.last[0] = 202
+    r.live("abc.2", cha_entry(202))
+    r.pass(500)
+    cha_must(cha_view(71).contains("\"third\"") && ceb_says(k.1) == "gone", k.0.name + ": the last one's words")
+    r.stop()
+  }
+}
+
+/// Entry `n`, an agent's ask for a phone, or where `target` is given the edit saying how it ended.
+fn ceb_ask(n : Int, target : Option[Int]) -> String {
+  let card = "{\"type\":\"options\",\"options\":[{\"label\":\"Allow\"},{\"label\":\"Deny\"}],\"adb\":{\"request\":\"p1\",\"reason\":\"test\"" +
+  (if target.is_some() { ",\"outcome\":{\"status\":\"granted\",\"scope\":\"chat\"}" } else { "" }) + "}}"
+  let kind = match target { Some(t) => "\"edit\",\"target\":" + t.to_string(); None => "\"message\"" }
+  "{\"n\":" + n.to_string() + ",\"thread\":7,\"kind\":" + kind + ",\"authorKind\":\"agent\",\"author\":\"agent-1\",\"authorName\":\"Agent\",\"text\":\"ask\",\"at\":1700000000000,\"card\":" + card + "}"
+}
+
+/// How the ask of message `n` stands on the page of subscription 71, and what message comes right before it.
+fn ceb_asked(n : Int) -> (String, Int) {
+  let mut before = 0
+  if base_codec::json_get(emitted_view(71L), "messages") is Some(base_codec::Json::Arr(ms)) {
+    for m in ms {
+      let seq = match base_codec::json_get(m, "seq") { Some(base_codec::Json::Num(x, _)) => x.to_int(); _ => 0 }
+      if seq == n {
+        let text = base_codec::json_stringify(m)
+        return (if text.contains("\"status\":\"granted\"") && text.contains("\"resolved\":true") { "answered" } else { "open: " + text }, before)
+      }
+      before = seq
+    }
+  }
+  ("gone", before)
+}
+
+test "an ask answered past the window shows answered, after the reply it was open at" {
+  for k in ceb_opened_at() {
+    for live in [false, true] {
+      let said : Map[Int, String] = Map::new()
+      said.set(k.1, ceb_ask(k.1, None))
+      if !live { said.set(190, ceb_ask(190, Some(k.1))) }
+      let r = cha_rig(k.0, said~)
+      r.sub(71, false)
+      if live {
+        r.last[0] = 201
+        r.live("abc.1", ceb_ask(201, Some(k.1)))
+        r.pass(500)
+      }
+      let (stands, before) = ceb_asked(k.1)
+      cha_must(stands == "answered" && before == k.1 + 1, k.0.name + (if live { ", live: " } else { ": " }) + stands + " after " + before.to_string())
+      r.stop()
+    }
+  }
+}
+
+/// How many times the edits past a page were looked for since asked last.
+fn ceb_looked(r : ChaRig) -> Int {
+  let m = match sql::meter(r.sess.db.shell, take=true) { sql::SqlResult::Ok(m) => m; sql::SqlResult::Err(e) => panic("meter: " + e.message) }
+  let mut looked = 0
+  if base_codec::json_get(m, "entries") is Some(base_codec::Json::Arr(entries)) {
+    for e in entries {
+      if base_codec::json_stringify(e).contains("SELECT n, json FROM entry INDEXED BY entry_edit") && base_codec::json_get(e, "calls") is Some(base_codec::Json::Num(calls, _)) {
+        looked += calls.to_int()
+      }
+    }
+  }
+  looked
+}
+
+test "what goes on at the end of a chat left at an old place looks for no edits; one of its page's, once" {
+  for k in ceb_opened_at() {
+    let r = cha_rig(k.0, said=ceb_one(190, k.1 + 1))
+    // (what other tests of this process counted let go of)
+    let _ = ceb_looked(r)
+    r.sub(71, false)
+    cha_must(ceb_looked(r) == 1, k.0.name + ": looked for as it opens")
+    for i in 1..<16 {
+      let n = 200 + i
+      r.last[0] = n
+      r.live("abc." + i.to_string(), if i <= 10 { cha_entry(n) } else { cha_edit(n, 205, "more-" + n.to_string()) })
+      r.pass(100)
+    }
+    let idle = ceb_looked(r)
+    cha_must(idle == 0, k.0.name + ": looked for " + idle.to_string() + " times for what its page does not show")
+    r.edited(k.1, "abc.16")
+    r.pass(500)
+    let once = ceb_looked(r)
+    cha_must(once == 1, k.0.name + ": looked for " + once.to_string() + " times for an edit of its page")
+    ceb_shows(k.1, k.0.name)
+    ceb_shows(k.1 + 1, k.0.name + ", the one before")
+    r.stop()
+  }
+}
+
+test "a page opened before entry_edit is made shows the edits past it as it is drawn again after" {
+  let r = cha_rig(ceb_case("index later", 200, 200, 80, 0, 0), said=ceb_one(190, 85))
+  let _ = r.sess.db.exec("DROP INDEX IF EXISTS entry_edit")
+  r.sess.db.indexes_later.set("entry_edit", true)
+  r.sub(71, false)
+  cha_must(ceb_says(85) == "was", "without its index")
+  cha_must(store::maint_log_index(r.sess.db, None, "entry_edit") is store::MaintStepped::More(false), "the index made")
+  r.sess.core.outbox.tell(sync::CoreEvent::OverlayApplied(CHA_ST, "thread:7", "chat_window"))
+  r.pass(500)
+  ceb_shows(85, "drawn again")
+  r.stop()
+}

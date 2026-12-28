@@ -1,0 +1,206 @@
+// A turn's account judgments (`maybe_failover_before_turn_with_config` and what it asks: the pool's scope, a return to
+// it, the pre-turn check and the pick across runtimes) read `profile_status` once for all of them, and a pre-turn check
+// asked alone reads its profile's row once: never a statement per profile and field. Each reads what the store holds
+// now, a check changed since the last turn included.
+
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+let PSB_NOW : Int64 = 1700000000000L
+
+fn psb_count(db : sql_db::Db, body : () -> Unit) -> Int {
+  let mut calls = 0
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains("FROM profile_status") { calls += 1 }
+  }))
+  body()
+  db.set_query_observer(None)
+  calls
+}
+
+fn psb_status(db : sql_db::Db, id : String, check : String, quota : String) -> Unit {
+  jno_must_run(db, "INSERT INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES(?1,?2,1,?3,1) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json, quota_json=excluded.quota_json", [
+    base_codec::json_str(id),
+    base_codec::json_str(check),
+    base_codec::json_str(quota),
+  ])
+}
+
+// Twenty profiles of every kind the pick tells apart: well, signed out, failed, with no row, used up, blocked, with
+// their model turned off, a check listing other models, a borrowed copy, Antigravity's groups, Codex's own account.
+fn psb_profiles() -> String {
+  let ps : Array[String] = []
+  let claude = fn(id : String, more : String) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\",\"sonnet\"]" + more + "}"
+  }
+  for i in 0..<12 {
+    let id = "p" + i.to_string()
+    ps.push(claude(id, if i == 6 { ",\"disabledModels\":[\"opus\"]" } else if i == 7 { ",\"share\":{\"borrowed\":true,\"host\":\"peer\"},\"egressGroup\":\"\"" } else { "" }))
+  }
+  for i in 12..<16 {
+    let id = "g" + i.to_string()
+    ps.push("{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"agy\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"}}")
+  }
+  for i in 16..<20 {
+    let id = "x" + i.to_string()
+    ps.push("{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"codex\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6\"]}")
+  }
+  "{\"profiles\":[" + ps.join(",") + "]}"
+}
+
+fn psb_window(used : Int) -> String {
+  "{\"state\":\"ok\",\"checkedAt\":1,\"windows\":[{\"label\":\"w\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":" + (PSB_NOW + 3600000L).to_string() + ",\"minutes\":300}]}"
+}
+
+fn psb_seed(db : sql_db::Db) -> Unit {
+  for i in 0..<12 {
+    let id = "p" + i.to_string()
+    let (check, quota) = match i {
+      1 => ("{\"state\":\"login\",\"account\":\"acc-1\"}", psb_window(10))
+      2 => ("{\"state\":\"failed\",\"account\":\"acc-2\"}", psb_window(10))
+      3 => continue // (no row at all)
+      4 => ("{\"state\":\"ok\",\"account\":\"acc-4\"}", psb_window(100))
+      5 => ("{\"state\":\"ok\",\"account\":\"acc-5\"}", "{\"state\":\"blocked\",\"checkedAt\":1,\"windows\":[]}")
+      8 => ("{\"state\":\"ok\",\"account\":\"acc-8\",\"models\":[\"haiku\"]}", psb_window(10))
+      9 => ("not json", "not json either")
+      10 => ("{\"state\":\"ok\",\"account\":\"  \"}", psb_window(20))
+      _ => ("{\"state\":\"ok\",\"account\":\"shared\"}", psb_window(i * 5))
+    }
+    psb_status(db, id, check, quota)
+  }
+  psb_status(db, "g12", "{\"state\":\"ok\",\"account\":\"agy-a\",\"models\":[\"gemini-pro\",\"claude-opus\"]}", "{\"state\":\"ok\",\"checkedAt\":1,\"windows\":[],\"groups\":[{\"group\":\"gemini\",\"windows\":[{\"label\":\"w\",\"usedPercent\":100,\"resetsAt\":" + (PSB_NOW + 3600000L).to_string() + ",\"minutes\":300}]}]}")
+  psb_status(db, "g13", "{\"state\":\"ok\",\"account\":\"agy-b\",\"models\":[\"gemini-pro\"]}", psb_window(10))
+  psb_status(db, "g14", "{\"state\":\"login\"}", psb_window(10))
+  psb_status(db, "x16", "{\"state\":\"ok\",\"account\":\"cx\"}", psb_window(10))
+  psb_status(db, "x17", "{\"state\":\"ok\"}", psb_window(10))
+}
+
+// The pre-turn check as it was, each field read on its own (`candidate_health_at`, `resolve_account_key`,
+// `live_catalog`): what the one read must answer alike.
+fn psb_preturn_reference(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, rt : String, prof_id : String, model : Option[String], among : Array[station_drivers::Profile]) -> Bool {
+  let prof_raw = match parse_profile_config(cfg, owner.data, prof_id, rt) { Ok(p) => p; Err(_) => return true }
+  if owner.failover.tools.is_tools_out(prof_id, rt, PSB_NOW) { return true }
+  let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof_raw.model }
+  let is_agy = rt == "agy" || (match profile_entry_of(cfg, prof_id) { Some(e) => entry_runs_agy(e); None => false })
+  let health = candidate_health_at(db, prof_id, Some(owner), PSB_NOW, account_key=resolve_account_key(db, prof_raw), agy=is_agy, model=eff_model)
+  if health.spent { return true }
+  match health.check { Some(check) if check.state == "login" || check.state == "failed" => return true; _ => () }
+  let prof = live_catalog(db, prof_raw)
+  if agy_all_live_models_disabled(prof, rt, health.check) || live_check_omits_model(prof, rt, health.check, model) { return true }
+  if among.length() > 0 && !fits_model(among, prof, rt, model) { return true }
+  let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof.model }
+  let eff_quota = station_drivers::quota_for_model(health.quota, eff_model)
+  match eff_quota { Some(q) if q.state == "blocked" => return true; _ => () }
+  station_drivers::quota_used_max(eff_quota, PSB_NOW) >= 100 && !station_drivers::quota_overage_credits(eff_quota)
+}
+
+fn psb_runtime_of(id : String) -> String {
+  if id.starts_with("g") { "agy" } else if id.starts_with("x") { "codex" } else { "claude" }
+}
+
+fn psb_ids() -> Array[String] {
+  let ids : Array[String] = []
+  for i in 0..<12 { ids.push("p" + i.to_string()) }
+  for i in 12..<16 { ids.push("g" + i.to_string()) }
+  for i in 16..<20 { ids.push("x" + i.to_string()) }
+  ids.push("missing")
+  ids
+}
+
+test "a pre-turn check reads its profile's row once and judges as the reads of each field did" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("psb-preturn")
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let cfg = sched_j(psb_profiles())
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  psb_seed(db)
+  // (an account's own circuit open: its marks spend every profile of it)
+  owner.failover.mark_spent_for_limit(db, "shared", false, true, "rate limit", PSB_NOW)
+  let snap = ProfileStatusSnapshot::load(db)
+  let mut judged = 0
+  let mut moves = 0
+  for id in psb_ids() {
+    let rt = psb_runtime_of(id)
+    let among = workspace_runtime_candidates(None, db, cfg, owner.data, rt, None, None)
+    for model in [None, Some("opus"), Some("sonnet"), Some("haiku"), Some("gemini-pro"), Some("claude-opus"), Some("gpt-6")] {
+      for with_among in [false, true] {
+        let a = if with_among { among } else { [] }
+        let want = psb_preturn_reference(db, owner, cfg, rt, id, model, a)
+        let mut got = false
+        let reads = psb_count(db, fn() { got = profile_needs_preturn_failover_with_config(db, owner, cfg, PSB_NOW, rt, id, model, among=a) })
+        let case = id + "/" + rt + "/" + model.unwrap_or("-") + (if with_among { "/among" } else { "" })
+        sched_must(got == want, case + ": " + got.to_string() + " where each read said " + want.to_string())
+        sched_must(reads <= 1, case + ": " + reads.to_string() + " reads of profile_status")
+        let mut shared = false
+        let none = psb_count(db, fn() { shared = profile_needs_preturn_failover_with_config(db, owner, cfg, PSB_NOW, rt, id, model, among=a, snap=Some(snap)) })
+        sched_must(shared == want && none == 0, case + ": with the turn's snapshot " + shared.to_string() + ", " + none.to_string() + " reads")
+        judged += 1
+        if want { moves += 1 }
+      }
+    }
+  }
+  sched_must(judged == 21 * 7 * 2 && moves > 0 && moves < judged, "every case judged, both ways: " + moves.to_string() + " of " + judged.to_string() + " move")
+  // A check changed since is what the next judgment reads.
+  // (p10 names no account of its own: none of the spent `shared`)
+  sched_must(!profile_needs_preturn_failover_with_config(db, owner, cfg, PSB_NOW, "claude", "p10", Some("opus")), "p10 well")
+  psb_status(db, "p10", "{\"state\":\"login\"}", psb_window(10))
+  sched_must(profile_needs_preturn_failover_with_config(db, owner, cfg, PSB_NOW, "claude", "p10", Some("opus")), "p10 signed out now")
+  db.close()
+}
+
+test "a turn's failover judgment reads profile_status once, whether it stays, returns to its pool or moves" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("psb-turn")
+  let st = jno_open_mem()
+  let db = st.db
+  let owner = wt_test_owner(dir)
+  let cfg = sched_j(psb_profiles())
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  psb_seed(db)
+  jno_must_run(db, "INSERT INTO sessions(key, connect, scope, runtime, profile, profile_pinned, profiles, model, workspace, token, created_at, last_active_at, ws) VALUES('s1','chat','s1','claude','p0',0,NULL,'opus','/w','t1',1,1,NULL)", [])
+  let row = fn() -> Map[String, base_codec::Json] { match db.first("SELECT * FROM sessions WHERE key='s1'", []) { Ok(Some(r)) => r; _ => panic("row") } }
+  let run = fn(prof : String) -> (String, Int) {
+    let mut out = ""
+    let reads = psb_count(db, fn() { let (_, p) = maybe_failover_before_turn_with_config(None, db, owner, cfg, None, PSB_NOW, row(), "s1", "claude", prof, false); out = p })
+    (out, reads)
+  }
+  // Well: stays, one read for the candidates and the pre-turn check alike.
+  let (stayed, reads) = run("p0")
+  sched_must(stayed == "p0" && reads == 1, "stays on p0 with " + reads.to_string() + " reads, on " + stayed)
+  // Signed out since: moves to the first well account running opus, still one read for the scope and the pick.
+  psb_status(db, "p0", "{\"state\":\"login\",\"account\":\"shared\"}", psb_window(0))
+  let (moved, reads) = run("p0")
+  sched_must(moved != "p0" && reads == 1, "moves off p0 with " + reads.to_string() + " reads, to " + moved)
+  sched_must(text_column(row(), "profile") == moved, "the session says " + moved)
+  // Borrowing outside its listed accounts: back to the listed one now well, with one read.
+  psb_status(db, "p0", "{\"state\":\"ok\",\"account\":\"shared\"}", psb_window(0))
+  jno_must_run(db, "UPDATE sessions SET profile='p11', profiles='[\"p0\"]', runtime_session_id='' WHERE key='s1'", [])
+  let (back, reads) = run("p11")
+  sched_must(back == "p0" && reads == 1, "back to p0 with " + reads.to_string() + " reads, on " + back)
+  st.close()
+  jno_rm_dir(dir)
+}
+
+test "a pick across runtimes reads profile_status once for every runtime it tries" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("psb-across")
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let cfg = sched_j(psb_profiles())
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  psb_seed(db)
+  let mut got : Result[(String, station_drivers::Profile), String] = Err("")
+  let reads = psb_count(db, fn() { got = select_profile_across_with_config(None, db, owner, cfg, None, PSB_NOW, "claude", Some("gpt-6"), None, [], [], true) })
+  let want = select_profile_with_config(None, db, owner, cfg, None, PSB_NOW, "codex", Some("gpt-6"), None, [], [], true)
+  match (got, want) {
+    (Ok((rt, p)), Ok(w)) => sched_must(rt == "codex" && p.id == w.id, "codex's pick: " + rt + "/" + p.id + " where " + w.id)
+    (Ok((rt, p)), Err(e)) => panic("picked " + rt + "/" + p.id + " where codex alone refuses: " + e)
+    (Err(e), Ok(w)) => panic("refused (" + e + ") where codex alone picks " + w.id)
+    (Err(_), Err(_)) => ()
+  }
+  sched_must(reads == 1, reads.to_string() + " reads across runtimes")
+  db.close()
+}

@@ -1,0 +1,170 @@
+// A shared profile's selector written by a person or an agent (share_serve.pion `share_profile`), kept with its copies
+// (`share.changed`, `share.get`), and the workspace's whitelist made a label once (share_whitelist_label.pion). Real
+// `Sharing` actors on the in-process mesh of share_allow_auto_parity_test.pion. Made-up stations and accounts.
+
+import "base_codec"
+import "station_sys"
+
+fn ls_must(cond : Bool, msg : String) -> Unit { if !cond { panic("label share: " + msg) } }
+
+let LS_ACCOUNT : String = "[{\"id\":\"acct-key\",\"name\":\"Key\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-test\"},\"home\":\"homes/acct-key\",\"env\":{}}]"
+
+fn ls_share(node : ShareNode) -> base_codec::Json { jget(sa_prof(node.data, "acct-key"), "share") }
+
+fn ls_post(node : ShareNode, body : String) -> Int { node.sharing.share_profile(None, "acct-key", body, "lin@example.com").status }
+
+test "a share's selector is written, changed and cleared by POST share, refused whole where invalid, kept where not given, and allowAuto is the whitelist label's selector" (w : World) {
+  station_sys::set_world(w)
+  let mesh = ShareMesh::new()
+  let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  mesh.rosters.set("w", [a_id])
+  let a = mesh.add_station(a_id, "w", LS_ACCOUNT, false, "lsel")
+  // A selector given: shared by it alone, its allow null, no allowAuto.
+  ls_must(ls_post(a, "{\"on\":true,\"allow\":[\"x\"],\"allowAuto\":true,\"selector\":{\"matchLabels\":{\"zone\":\"east\"}}}") == 200, "selector written")
+  let s = ls_share(a)
+  ls_must(base_codec::json_stringify(jget(s, "selector")) == "{\"matchLabels\":{\"zone\":\"east\"}}" && jget(s, "allow") is Null && !jtrue(s, "allowAuto") && jstr(s, "id") != "", "selector alone: " + base_codec::json_stringify(s))
+  let id = jstr(s, "id")
+  // Invalid ones: refused whole, the selector as it was.
+  for bad in [
+    "{}", "{\"matchLabels\":{}}", "{\"matchLabels\":{\"zone\":\"east\"},\"bogus\":1}", "{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"Like\",\"values\":[\"e\"]}]}",
+    "{\"selector\":{\"matchLabels\":{\"zone\":\"east\"}},\"egressGroup\":\"g\"}", "{\"egressGroup\":\"\"}", "\"all\"", "[\"x\"]",
+  ] {
+    ls_must(ls_post(a, "{\"on\":true,\"selector\":" + bad + "}") == 400, "refused: " + bad)
+    ls_must(base_codec::json_stringify(jget(ls_share(a), "selector")) == "{\"matchLabels\":{\"zone\":\"east\"}}", "unchanged after: " + bad)
+  }
+  // Changed.
+  ls_must(ls_post(a, "{\"on\":true,\"selector\":{\"matchLabels\":{\"zone\":\"west\"},\"egressGroup\":\"egress-west\"}}") == 200, "changed")
+  ls_must(base_codec::json_stringify(jget(ls_share(a), "selector")) == "{\"matchLabels\":{\"zone\":\"west\"},\"egressGroup\":\"egress-west\"}" && jstr(ls_share(a), "id") == id, "changed, same share")
+  // Not given (an older app changing its stations): kept, never widened by it.
+  ls_must(ls_post(a, "{\"on\":true,\"allow\":null}") == 200 && base_codec::json_stringify(jget(ls_share(a), "selector")) == "{\"matchLabels\":{\"zone\":\"west\"},\"egressGroup\":\"egress-west\"}", "kept where not given")
+  // Null: none any more, its stations as given.
+  ls_must(ls_post(a, "{\"on\":true,\"selector\":null,\"allow\":[\"" + a_id + "\"]}") == 200, "cleared")
+  ls_must(jget(ls_share(a), "selector") is Null && json_strings(jget(ls_share(a), "allow")) == [a_id], "cleared: its allow: " + base_codec::json_stringify(ls_share(a)))
+  // An allow that is no list of stations is refused, never read as every station.
+  for bad in ["\"all\"", "true", "{}", "[123]", "[\"\"]", "[\"x\",null]"] {
+    ls_must(ls_post(a, "{\"on\":true,\"selector\":null,\"allow\":" + bad + "}") == 400, "allow refused: " + bad)
+    ls_must(jget(ls_share(a), "selector") is Null && json_strings(jget(ls_share(a), "allow")) == [a_id], "unchanged after allow " + bad + ": " + base_codec::json_stringify(ls_share(a)))
+  }
+  // allowAuto from an older app: the whitelist label's selector, never kept as allowAuto.
+  ls_must(ls_post(a, "{\"on\":true,\"allowAuto\":true,\"allow\":null}") == 200, "allowAuto taken")
+  ls_must(base_codec::json_stringify(jget(ls_share(a), "selector")) == "{\"matchLabels\":{\"工作区白名单\":\"true\"}}" && !jtrue(ls_share(a), "allowAuto") && jget(ls_share(a), "allow") is Null, "allowAuto translated: " + base_codec::json_stringify(ls_share(a)))
+  // allowAuto naming stations besides cannot be said by the label: refused, never a station dropped.
+  ls_must(ls_post(a, "{\"on\":true,\"allowAuto\":true,\"allow\":[\"x\"]}") == 400 && ls_post(a, "{\"on\":true,\"allowAuto\":true,\"selector\":null}") == 400, "allowAuto with stations besides: refused")
+  ls_must(base_codec::json_stringify(jget(ls_share(a), "selector")) == "{\"matchLabels\":{\"工作区白名单\":\"true\"}}", "as it was")
+  // A move's own request keeps what a profile not migrated follows.
+  ls_must(a.sharing.share_profile(None, "acct-key", "{\"on\":true,\"allowAuto\":true,\"allow\":[\"x\"],\"selector\":null}", "a move", translate=false).status == 200 && jtrue(ls_share(a), "allowAuto") && json_strings(jget(ls_share(a), "allow")) == ["x"], "a move's own: allowAuto kept")
+  // Off: no share, no selector.
+  ls_must(ls_post(a, "{\"on\":false,\"selector\":{\"matchLabels\":{\"zone\":\"east\"}}}") == 200 && ls_share(a) is Null, "off")
+  mesh.cleanup()
+}
+
+test "a share's selector goes with share.changed and share.get, and each copy's record keeps it as its host has it" (w : World) {
+  station_sys::set_world(w)
+  let (a_id, b_id) = ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+  let mesh = ShareMesh::new()
+  mesh.rosters.set("w", [a_id, b_id])
+  let a = mesh.add_station(a_id, "w", LS_ACCOUNT, false, "lsync")
+  let b = mesh.add_station(b_id, "w", "[]", false, "lsync")
+  sel_says(b, "{\"labels\":{\"zone\":\"east\"}}")
+  ls_must(ls_post(a, "{\"on\":true,\"selector\":{\"matchLabels\":{\"zone\":\"east\"}}}") == 200, "shared by a selector")
+  let sid = jstr(ls_share(a), "id")
+  mesh.settle([a_id, b_id])
+  let kept = fn() -> String { match b.sharing.state.borrowed.get(sid) { Some(h) => base_codec::json_stringify(jget(base_codec::json_obj(h), "selector")); None => "none" } }
+  ls_must(sa_has_copy(b, sid) && kept() == "{\"matchLabels\":{\"zone\":\"east\"}}", "the copy's record keeps the selector: " + kept())
+  ls_must(ls_post(a, "{\"on\":true,\"selector\":{\"matchLabels\":{\"zone\":\"east\"},\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"DoesNotExist\"}]}}") == 200, "changed")
+  mesh.settle([a_id, b_id])
+  ls_must(sa_has_copy(b, sid) && kept() == "{\"matchLabels\":{\"zone\":\"east\"},\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"DoesNotExist\"}]}", "changed with it: " + kept())
+  // The answer to share.get says it too (what a copy fetched anew places).
+  let got = match mesh.direct_ask(b_id, a_id, "w", "{\"method\":\"share.get\",\"id\":\"" + sid + "\"}") { Ok(ans) => ans.json(); Err(e) => panic(e) }
+  ls_must(base_codec::json_stringify(jget(got, "selector")) == kept() && !jtrue(got, "allowAuto"), "share.get says it")
+  mesh.cleanup()
+}
+
+// config.json of a station as given (the share's own state left as it was).
+fn ls_config(node : ShareNode, text : String) -> Unit { ls_must(station_sys::write_file_atomic(node.data + "/config.json", text.to_bytes()), "config written") }
+
+fn ls_cfg(node : ShareNode) -> base_codec::Json { match sh_read_json(None, node.data + "/config.json") { Ok(c) => c; Err(e) => panic(e) } }
+
+fn ls_marked(node : ShareNode) -> Bool { sh_exists(None, node.data + WHITELIST_MIGRATED) }
+
+test "the workspace whitelist becomes a label and a selector once, keeping everything else, and never again after a person changes it" (w : World) {
+  station_sys::set_world(w)
+  let mesh = ShareMesh::new()
+  let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  mesh.rosters.set("w", [a_id])
+  let a = mesh.add_station(a_id, "w", "[]", false, "lmig")
+  let key = "\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-test\"}"
+  ls_config(a, "{\"acceptAutoChats\":true,\"scheduling\":{\"labels\":{\"zone\":\"east\"},\"taints\":[{\"key\":\"gpu\",\"effect\":\"NoSchedule\"}],\"egressGroup\":\"egress-east\",\"taskCpuSlots\":4,\"maxSessions\":8,\"hasScreen\":true},\"profiles\":[" +
+    "{\"id\":\"p-auto\"," + key + ",\"share\":{\"id\":\"sh-aaaaaaaaaa\",\"allow\":null,\"allowAuto\":true}}," +
+    "{\"id\":\"p-both\"," + key + ",\"share\":{\"id\":\"sh-bbbbbbbbbb\",\"allow\":null,\"allowAuto\":true,\"selector\":{\"matchLabels\":{\"zone\":\"east\"}}}}," +
+    "{\"id\":\"p-extra\"," + key + ",\"share\":{\"id\":\"sh-cccccccccc\",\"allow\":[\"x\"],\"allowAuto\":true}}," +
+    "{\"id\":\"p-copy\"," + key + ",\"share\":{\"id\":\"sh-dddddddddd\",\"borrowed\":true,\"allowAuto\":true}}," +
+    "{\"id\":\"p-plain\"," + key + ",\"share\":{\"id\":\"sh-eeeeeeeeee\",\"allow\":[\"x\"]}}]}")
+  ls_must(!ls_marked(a), "not migrated yet")
+  a.sharing.migrate_whitelist_label(None)
+  let cfg = ls_cfg(a)
+  ls_must(base_codec::json_stringify(jget(cfg, "scheduling")) == "{\"labels\":{\"zone\":\"east\",\"工作区白名单\":\"true\"},\"taints\":[{\"key\":\"gpu\",\"effect\":\"NoSchedule\"}],\"egressGroup\":\"egress-east\",\"taskCpuSlots\":4,\"maxSessions\":8,\"hasScreen\":true}", "the label added, the rest kept: " + base_codec::json_stringify(jget(cfg, "scheduling")))
+  ls_must(jtrue(cfg, "acceptAutoChats"), "acceptAutoChats kept, for new chats alone")
+  let share_of = fn(id : String) -> String { for p in (match jget(cfg, "profiles") { Arr(a) => a; _ => [] }) { if jstr(p, "id") == id { return base_codec::json_stringify(jget(p, "share")) } }; "" }
+  ls_must(share_of("p-auto") == "{\"id\":\"sh-aaaaaaaaaa\",\"allow\":null,\"selector\":{\"matchLabels\":{\"工作区白名单\":\"true\"}}}", "allowAuto: the label's selector: " + share_of("p-auto"))
+  ls_must(share_of("p-both") == "{\"id\":\"sh-bbbbbbbbbb\",\"allow\":null,\"selector\":{\"matchLabels\":{\"zone\":\"east\"}}}", "a selector kept, allowAuto dropped: " + share_of("p-both"))
+  ls_must(share_of("p-extra") == "{\"id\":\"sh-cccccccccc\",\"allow\":[\"x\"],\"allowAuto\":true}", "stations besides: left as it was")
+  ls_must(share_of("p-copy") == "{\"id\":\"sh-dddddddddd\",\"borrowed\":true,\"allowAuto\":true}" && share_of("p-plain") == "{\"id\":\"sh-eeeeeeeeee\",\"allow\":[\"x\"]}", "copies and other shares untouched")
+  ls_must(ls_marked(a), "marked")
+  // A person takes the label off; a restart migrates nothing again.
+  let r = sh_update_config(None, a.data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    base_codec::json_obj_set(fields, "scheduling", share_json("{\"labels\":{\"zone\":\"east\"}}"))
+    Ok(true)
+  })
+  ls_must(r.is_ok(), "label taken off")
+  a.sharing.migrate_whitelist_label(None)
+  ls_must(base_codec::json_stringify(jget(ls_cfg(a), "scheduling")) == "{\"labels\":{\"zone\":\"east\"}}", "never given again")
+  mesh.cleanup()
+}
+
+test "a station that took no automatic chats is marked all the same, a task-only or full one gets no label, and a failed write is tried again" (w : World) {
+  station_sys::set_world(w)
+  let mesh = ShareMesh::new()
+  let ids = ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"]
+  mesh.rosters.set("w", ids)
+  let off = mesh.add_station(ids[0], "w", "[]", false, "lmig2")
+  // Off, no profile following the whitelist: marked, nothing changed; turned on later, a restart gives no label.
+  off.sharing.migrate_whitelist_label(None)
+  ls_must(ls_marked(off) && jget(ls_cfg(off), "scheduling") is Null, "off: marked, no label")
+  ls_config(off, "{\"acceptAutoChats\":true,\"profiles\":[]}")
+  off.sharing.migrate_whitelist_label(None)
+  ls_must(jget(ls_cfg(off), "scheduling") is Null, "turned on since: no label")
+  // A task-only station takes no chats: no label.
+  let rig = mesh.add_station(ids[1], "w", "[]", true, "lmig2")
+  ls_config(rig, "{\"acceptAutoChats\":true,\"mode\":\"tasks\",\"profiles\":[]}")
+  rig.sharing.migrate_whitelist_label(None)
+  ls_must(ls_marked(rig) && jget(ls_cfg(rig), "scheduling") is Null, "task-only: no label")
+  // At its most labels: kept as they are, no label.
+  let full = mesh.add_station(ids[2], "w", "[]", true, "lmig2")
+  let labels : Array[String] = []
+  for i in 0..<64 { labels.push("\"k" + i.to_string() + "\":\"v\"") }
+  ls_config(full, "{\"acceptAutoChats\":true,\"scheduling\":{\"labels\":{" + labels.join(",") + "}},\"profiles\":[]}")
+  full.sharing.migrate_whitelist_label(None)
+  ls_must(!ls_marked(full) && obj_fields(jget(jget(ls_cfg(full), "scheduling"), "labels")).length() == 64 && jstr(jget(jget(ls_cfg(full), "scheduling"), "labels"), WHITELIST_LABEL) == "", "full: kept, no label, not marked")
+  // Room made: labelled at the next start, and marked then.
+  let fewer = labels.copy()
+  let _ = fewer.pop()
+  ls_config(full, "{\"acceptAutoChats\":true,\"scheduling\":{\"labels\":{" + fewer.join(",") + "}},\"profiles\":[]}")
+  full.sharing.migrate_whitelist_label(None)
+  ls_must(ls_marked(full) && jstr(jget(jget(ls_cfg(full), "scheduling"), "labels"), WHITELIST_LABEL) == "true", "room made: labelled, marked")
+  // Its workspaces not read: nothing done, not marked.
+  let unread = mesh.add_station(ids[4], "w", "[]", true, "lmig2")
+  ls_config(unread, "{\"acceptAutoChats\":true,\"profiles\":[]}")
+  unread.sharing.rosters_unreadable = true
+  unread.sharing.migrate_whitelist_label(None)
+  ls_must(!ls_marked(unread) && jget(ls_cfg(unread), "scheduling") is Null, "rosters unreadable: not migrated, not marked")
+  // config.json not readable: not marked, so it is migrated once it is.
+  let bad = mesh.add_station(ids[3], "w", "[]", true, "lmig2")
+  ls_config(bad, "{not json")
+  bad.sharing.migrate_whitelist_label(None)
+  ls_must(!ls_marked(bad), "a failed write: not marked")
+  ls_config(bad, "{\"acceptAutoChats\":true,\"profiles\":[]}")
+  bad.sharing.migrate_whitelist_label(None)
+  ls_must(ls_marked(bad) && jstr(jget(jget(ls_cfg(bad), "scheduling"), "labels"), WHITELIST_LABEL) == "true", "tried again: labelled, marked")
+  mesh.cleanup()
+}

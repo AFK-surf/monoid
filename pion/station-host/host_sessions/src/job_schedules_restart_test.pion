@@ -1,0 +1,109 @@
+import "base_codec"
+import "job_runs"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn restart_db(path : String = ":memory:") -> sql_db::Db {
+  let db = da_ok(sql_db::Db::create(path, wait_ms=0), "open")
+  occ_run(db, "CREATE TABLE jobs(id TEXT PRIMARY KEY, state TEXT, command TEXT, session_key TEXT DEFAULT 's', name TEXT DEFAULT 'test', ended_at INTEGER, exit_code INTEGER)")
+  da_ok(job_runs::install_job_runs(db), "install")
+  db
+}
+
+fn restart_plan(db : sql_db::Db, sql : String, args : Array[base_codec::Json], indexed : Bool) -> Unit {
+  let plan : Array[String] = []
+  for row in da_ok(db.all("EXPLAIN QUERY PLAN " + sql, args), "plan") {
+    plan.push(jp_str(row, "detail"))
+  }
+  let text = plan.join(" ")
+  js_must(!text.contains("SCAN jobs") && !text.contains("SCAN j "), text)
+  js_must(text.contains("SEARCH j ") && text.contains("(id=?)") && !text.contains("TEMP B-TREE"), text)
+  if indexed {
+    js_must(text.contains("USING INDEX job_runs_unbound") && !text.contains("SCAN job_runs") && !text.contains("SCAN r "), text)
+  }
+}
+
+test "schedule restart seeks only unbound runs before and after ANALYZE" (w : World) {
+  station_sys::set_world(w)
+  let db = restart_db()
+  occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<5000) INSERT INTO jobs(id,state) SELECT 'h'||i,'exited' FROM n")
+  occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) SELECT id,id,'schedule',1,CASE rowid%2 WHEN 0 THEN 'ok' ELSE 'failed' END FROM jobs")
+  occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,turn_id) SELECT 'b'||id,id,'schedule',1,'running','turn' FROM jobs LIMIT 5")
+  for analyze in [false, true] {
+    if analyze { occ_run(db, "ANALYZE") }
+    let cut = plq_steps(db, fn() -> Unit {
+      js_must(da_ok(job_runs::schedule_runs_cut_off_in_tx(db, 9L), "cut").length() == 0, "no commands")
+    })
+    let wake = plq_steps(db, fn() -> Unit {
+      js_must(job_runs::schedule_wakes_untold(db).length() == 0, "no wakes")
+    })
+    restart_plan(db, job_runs::SCHEDULE_CUT_OFF_SQL, [base_codec::json_int(9)], true)
+    restart_plan(db, job_runs::SCHEDULE_WAKES_SQL, [base_codec::json_int(0), base_codec::json_int(200)], true)
+    js_must(cut > 0 && cut < 200 && wake > 0 && wake < 200, "steps " + cut.to_string() + "/" + wake.to_string())
+  }
+  occ_run(db, "DROP INDEX job_runs_unbound")
+  da_ok(job_runs::install_job_runs(db), "large")
+  restart_plan(db, job_runs::SCHEDULE_CUT_OFF_SQL, [base_codec::json_int(9)], false)
+  restart_plan(db, job_runs::SCHEDULE_WAKES_SQL, [base_codec::json_int(0), base_codec::json_int(200)], false)
+  db.close()
+}
+
+fn restart_read_only(db : sql_db::Db, other : sql_db::Db) -> Unit {
+  let mark = db.meter_mark()
+  da_ok(other.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    station_store::ensure_job_runs(db)
+  }), "v13 while another connection holds the write lock")
+  let (ran, whole) = db.ran_since(mark)
+  js_must(whole, "complete meter")
+  for r in ran {
+    js_must(!r.text.starts_with("CREATE") && !r.text.starts_with("ALTER") && !r.text.starts_with("BEGIN"), r.text)
+  }
+}
+
+test "schedule restart v13 installs a missing index through 512 rows and otherwise takes no write lock" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("schedule-restart")
+  let path = dir + "/stillfail.db"
+  let db = restart_db(path)
+  let other = da_ok(sql_db::Db::attach(path), "other")
+  occ_run(db, "PRAGMA user_version=13")
+  occ_run(db, "DROP INDEX job_runs_unbound")
+  occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<513) INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) SELECT i,i,'schedule',1,'ok' FROM n")
+  restart_read_only(db, other)
+  js_must(!da_ok(db.has_schema("index", "job_runs_unbound"), "513"), "skip large history")
+  occ_run(db, "DELETE FROM job_runs WHERE rowid=513")
+  da_ok(station_store::ensure_job_runs(db), "upgrade")
+  js_must(da_ok(db.has_schema("index", "job_runs_unbound"), "512"), "upgrade small history")
+  restart_read_only(db, other)
+  other.close()
+  db.close()
+  occ_rm(dir)
+}
+
+test "schedule restart settles only interrupted commands and pages wakes with or without the index" (w : World) {
+  station_sys::set_world(w)
+  for indexed in [true, false] {
+    let db = restart_db()
+    if !indexed { occ_run(db, "DROP INDEX job_runs_unbound") }
+    occ_run(db, "INSERT INTO jobs(id,state,kind,command,schedule_json,last_slot) VALUES ('once','running','schedule','run','{\"type\":\"once\",\"atMs\":1}','1'),('manual','running','schedule','run','{\"type\":\"once\",\"atMs\":1}','1'),('repeat','running','schedule','run',NULL,NULL),('wake','running','schedule','',NULL,NULL),('done','running','schedule','run',NULL,NULL),('other','running',NULL,'run',NULL,NULL)")
+    occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text,exit_code) SELECT id,id,CASE id WHEN 'manual' THEN 'manual' ELSE 'schedule' END,1,'running','prompt',CASE id WHEN 'done' THEN 0 END FROM jobs WHERE state='running' ORDER BY rowid")
+    occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,turn_id,exit_code) VALUES ('bound','once','schedule',1,'running','turn',NULL),('error','once','schedule',1,'running',NULL,1)")
+    let cut = da_ok(job_runs::schedule_runs_cut_off_in_tx(db, 9L), "cut")
+    js_must(cut.length() == 3 && cut.contains("once") && cut.contains("manual") && cut.contains("repeat"), "commands")
+    let over = da_ok(db.all("SELECT id FROM jobs WHERE state='exited' AND exit_code=-1", []), "settle")
+    js_must(over.length() == 1 && jp_str(over[0], "id") == "once", "only the scheduled once")
+    let live : Array[String] = []
+    for row in da_ok(db.all("SELECT id FROM job_runs WHERE outcome='running' ORDER BY id", []), "live") {
+      live.push(jp_str(row, "id"))
+    }
+    js_must(live.join(",") == "bound,done,error,other,wake", "remaining runs")
+    let first = job_runs::schedule_wakes_untold(db)
+    js_must(first.length() == 2 && first[0].run_id == "wake" && first[1].run_id == "done", "wake and successful command")
+    occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<199) INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) SELECT 'p'||i,'wake','manual',1,'running','page' FROM n")
+    let page = job_runs::schedule_wakes_untold(db)
+    js_must(page.length() == 201, "second page")
+    for i in 1..<200 { js_must(page[i + 1].run_id == "p" + i.to_string(), "rowid order") }
+    db.close()
+  }
+}

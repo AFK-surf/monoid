@@ -1,0 +1,119 @@
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+
+// Model the inner index LIMIT before the outer exclusion predicate. The
+// kept rows are in index order, with a gap after the first 49.
+fn w181_probe(ties : Int, gap : Int, apart : Bool, need : Int, bound_expected : Int) -> Unit {
+  let probes : Array[Int] = []
+  let fake = FakeDb::new()
+  let sh = shell::Shell::stood_in(effect::Runtime::new(), fn(_, _, _, _) {}, fn(op, args) {
+    if op != "sql.all" { return fake.answer(op, args) }
+    let params = match base_codec::json_get(args, "params") { Some(base_codec::Json::Arr(a)) => a; _ => panic("missing bindings") }
+    let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => panic("missing SQL") }
+    let tail = stmt.contains("last_active <=") && !stmt.contains("chat_visible")
+    let batch = stmt.contains("json_group_array")
+    let seek = stmt.contains("last_active <= ?2") && stmt.contains("INDEXED BY chat_visible")
+    // A cold read that cannot fill its prefix batches or pages each station on chat_visible.
+    let page = stmt.contains("OFFSET ?5") || stmt.contains("OFFSET ?3")
+    let capped = !page && !batch && !seek && params.length() == (if apart { 5 } else { 3 })
+    if batch {
+      let bound = param_int(params, 1)
+      let st_list = match base_codec::json_parse(param_str(params, 0)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(a)) => a
+        _ => panic("bad batch stations")
+      }
+      let out : Array[base_codec::Json] = []
+      for st_j in st_list {
+        let st = match st_j { base_codec::Json::Str(x) => x; _ => "" }
+        if st != "s" {
+          out.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str("[]")]))
+          continue
+        }
+        let items : Array[base_codec::Json] = []
+        for i in 0..<80 {
+          if i >= bound { break }
+          let at = if i >= 49 - ties && i < 49 { 951 } else { 1000 - i }
+          items.push(base_codec::json_arr([
+            base_codec::json_str(i.to_string()),
+            base_codec::json_null(),
+            base_codec::json_str(at.to_string()),
+            base_codec::json_str(i.to_string()),
+          ]))
+        }
+        out.push(base_codec::json_arr([
+          base_codec::json_str(st),
+          base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(items))),
+        ]))
+      }
+      return shell::AskResult::Ok(base_codec::json_arr(out))
+    }
+    if (page || seek) && param_str(params, 0) != "s" { return shell::AskResult::Ok(base_codec::json_arr([])) }
+    if seek {
+      let cur_at = param_int(params, 1)
+      let cur_ord = match params[2] { base_codec::Json::Num(d, _) => d; _ => panic("bad seek ord") }
+      let cur_id = param_str(params, 3)
+      let bound = param_int(params, params.length() - 1)
+      let rows : Array[base_codec::Json] = []
+      for i in 0..<80 {
+        let at = if i >= 49 - ties && i < 49 { 951 } else { 1000 - i }
+        let ord = i.to_double()
+        let id = i.to_string()
+        if at < cur_at || (at == cur_at && (ord > cur_ord || (ord == cur_ord && id > cur_id))) {
+          rows.push(base_codec::json_arr([base_codec::json_str("s"), base_codec::json_int(0), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(at), base_codec::json_int(i)]))
+          if rows.length() == bound { break }
+        }
+      }
+      return shell::AskResult::Ok(base_codec::json_arr(rows))
+    }
+    let page_apart = stmt.contains("OFFSET ?5")
+    let bound = param_int(params, if page { if page_apart { 3 } else { 1 } } else { 1 })
+    if tail { probes.push(bound) }
+    let rows : Array[base_codec::Json] = []
+    let start = if tail { 49 - ties } else if page { param_int(params, if page_apart { 4 } else { 2 }) } else { 0 }
+    for i in start..<80 {
+      if i - start + (if !page && i >= 49 { gap } else { 0 }) >= bound { break }
+      let at = if i >= 49 - ties && i < 49 { 951 } else { 1000 - i }
+      rows.push(base_codec::json_arr([base_codec::json_str("s"), base_codec::json_int(0), base_codec::json_str(i.to_string()), base_codec::json_null(), base_codec::json_int(at), base_codec::json_int(i)]))
+      if (tail || capped) && rows.length() == param_int(params, params.length() - 1) { break }
+    }
+    shell::AskResult::Ok(base_codec::json_arr(rows))
+  }, fn(n) { Bytes::new(n) })
+  let db = unwrap_s(sql::Sql::open(sh, "w181"))
+  let omitted : Array[String] = []
+  if apart { for i in 0..<gap { omitted.push("s\u{1}" + i.to_string()) } }
+  let q = ChatWindowQuery::{ stations: ["s", "t"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: omitted, limit: 49 + need }
+  let place : Map[String, Int] = Map::new()
+  place.set("s", 0)
+  place.set("t", 1)
+  let prefix : Array[ChatWindowRow] = []
+  for i in 0..<49 {
+    let at = if i >= 49 - ties { 951 } else { 1000 - i }
+    prefix.push(ChatWindowRow::{ station: "s", archived: 0, id: i.to_string(), pinned_at: None, last_active: at.to_int64(), ord: i.to_double() })
+  }
+  let density = WindowDensity::new()
+  let got = unwrap_s(visible_after_prefix(db, q, place, q.stations, prefix, -1, apart, Some(density)))
+  if probes != [bound_expected] { panic("probe bounds") }
+  if gap > 512 {
+    if got.is_some() || density.sparse != (!apart && need >= 8) { panic("unsafe sparse result") }
+  } else {
+    let rows = match got { Some(r) => r; None => panic("single probe missed") }
+    let cold = unwrap_s(visible_window(db, q, None, None, None))
+    if rows.length() != 50 || cold.length() != 50 || density.sparse { panic("short window") }
+    for i in 0..<50 {
+      let a = rows[i]
+      let b = cold[i]
+      if a.station != b.station || a.id != b.id || a.archived != b.archived || a.ord != b.ord || a.last_active != b.last_active || a.pinned_at != b.pinned_at { panic("cold mismatch") }
+    }
+  }
+  db.close()
+}
+
+test "w181 visible refill proves tied tails without marking small holes sparse" {
+  for ties in 2..<5 { w181_probe(ties, 64, true, 1, 256) }
+  w181_probe(1, 128, false, 1, 132)
+  w181_probe(2, 600, true, 1, 256)
+  w181_probe(1, 600, false, 1, 132)
+  w181_probe(1, 600, false, 8, 41)
+}

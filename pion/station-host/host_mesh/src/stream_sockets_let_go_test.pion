@@ -1,0 +1,60 @@
+// The front's socket of a stream whose exchange is over is let go while its connection stays: a device's request cut
+// before it was read whole, a streamed answer that could not be written, a tool's answer whose asker sends no end.
+// Each kept its socket, and a file handle, as long as the connection was in use.
+
+import "host_shim"
+import "mesh_door"
+import "mesh_wire"
+import "station_sys"
+
+test "a device's request cut before it is read whole lets its socket go" (w : World) {
+  station_sys::set_world(w)
+  let h = pp_make("sock-ask-cut")
+  let p = h.plane
+  let _ = mac_setup_door(p, 77L)
+  for i in 0..<20 {
+    let sid = 900L + i.to_int64()
+    zz_sock(h.front, 77L, sid)
+    p.members.frames.set(sid, Frame::new())
+    p.members.frame_conns.set(sid, 77L)
+    p.members.calls.set(-5000L - sid, MemberCall::{ conn: 77L, step: AskRead(sid) })
+    debug_assert(p.member_completed(None, zz_done(-5000L - sid, "the stream was reset", "{}"), 1000L, PP_SECS), "its read is answered")
+  }
+  debug_assert(h.front.socks.length() == 0, "no socket left, got " + h.front.socks.length().to_string())
+  debug_assert(p.members.frames.length() == 0 && p.members.doors.contains(77L), "the device's connection is kept")
+}
+
+test "a streamed answer that cannot be written lets its socket go" (w : World) {
+  station_sys::set_world(w)
+  let h = pp_make("sock-stream-cut")
+  let p = h.plane
+  let _ = mac_setup_door(p, 77L)
+  zz_sock(h.front, 77L, 900L)
+  p.members.streams.set(2L, MemberStream::{
+    conn: 77L, sid: 900L, key: "", queue: [], queued: 0, writing: true, ending: false, want: false, zstd_opening: false,
+    zstd_id: -1L, zstd_pushing: false, zstd_finished: false, zstd_head: None, raw_queue: [], raw_queued: 0,
+  })
+  p.members.calls.set(-5000L, MemberCall::{ conn: 77L, step: StreamWrite(2L) })
+  debug_assert(p.member_completed(None, zz_done(-5000L, "the stream was reset", "{}"), 1000L, PP_SECS), "its write is answered")
+  debug_assert(p.members.streams.length() == 0 && h.front.socks.length() == 0, "no socket left, got " + h.front.socks.length().to_string())
+  debug_assert(p.members.doors.contains(77L), "the device's connection is kept")
+}
+
+test "a tool's answer sent whole waits for its asker's end only so long" (w : World) {
+  station_sys::set_world(w)
+  let h = pp_make("sock-tool-end")
+  let p = h.plane
+  zz_sock(h.front, 77L, 900L)
+  let ts = ToolsAlpnStream::{
+    id: 1L, conn_id: 1L, remote: PP_PEER, stream: 900L, stage: ToolsWriteReply, deadline: 0L, call_id: 0L,
+    reader: mesh_wire::LineStreamReader::new(max_line=TOOLS_ALPN_MAX_LINE),
+  }
+  p.mesh_ops.tools_alpn.streams.set(1L, ts)
+  p.tools_alpn_issue_stream(ts, ToolsFinishStream, mesh_door::direct_istream_finish(900L))
+  h.front.calls.set(-9000L, LinkFinish(900L, ts.call_id))
+  debug_assert(p.front_completed(zz_done(-9000L, "", "{}")), "its end went out")
+  debug_assert(h.front.socks.contains(900L), "not cut at once: its asker may still read")
+  let until = match h.front.draining.get(900L) { Some(t) => t; None => panic("nothing lets its socket go") }
+  p.front_tick(until)
+  debug_assert(h.front.socks.length() == 0, "no socket left, got " + h.front.socks.length().to_string())
+}

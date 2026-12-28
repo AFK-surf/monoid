@@ -1,0 +1,55 @@
+// What the pages are told of a workspace's records (`wsr_remote`, `wsr_stations`), and that it is the shape the contract
+// declares of it (`shared/shapes/prefs.ts`, `present::as_shaped`) as a browser is sent it.
+
+import "base_codec"
+import "core_bus"
+import "present"
+
+fn wrv_row(kind : String, realm : String, id : String, body : String) -> WsrShown {
+  WsrShown::{ kind, realm, id, rank: "r", body: match base_codec::json_parse(body) { base_codec::JsonParseResult::Ok(j) => j; base_codec::JsonParseResult::Err(_) => panic("made-up body") } }
+}
+
+fn wrv_shaped(shape : String, v : core_bus::TypedView) -> Unit {
+  let sent = match base_codec::json_parse(core_bus::view_text(v).1) { base_codec::JsonParseResult::Ok(j) => j; base_codec::JsonParseResult::Err(_) => panic("not JSON") }
+  let shaped = present::as_shaped(shape, sent)
+  if !base_codec::json_eq(shaped, sent) { panic("not the shape declared: " + base_codec::json_stringify(shaped)) }
+}
+
+test "远程's records: every field, a bookmark of another realm's folder, of none here or of no known kind left out" {
+  let v = wsr_remote([
+    wrv_row("remote_folder", "team", "f", "{\"name\":\"Ops\",\"note\":\"n\"}"), wrv_row("remote_folder", "personal", "g", "{\"name\":7}"),
+    wrv_row("remote_item", "team", "i1", "{\"folderId\":\"f\",\"title\":\"A\",\"stationName\":\"S\",\"target\":{\"kind\":\"terminal\",\"station\":\"st\",\"cwd\":\"~\"}}"),
+    wrv_row("remote_item", "personal", "i2", "{\"folderId\":\"\",\"title\":\"pinned\",\"target\":{\"kind\":\"screen\",\"station\":\"st\",\"screen\":\"s1\"}}"),
+    wrv_row("remote_item", "personal", "other-realm", "{\"folderId\":\"f\",\"target\":{\"kind\":\"screen\"}}"),
+    wrv_row("remote_item", "team", "orphan", "{\"folderId\":\"gone\",\"target\":{\"kind\":\"screen\"}}"),
+    wrv_row("remote_item", "team", "login", "{\"folderId\":\"f\",\"target\":{\"kind\":\"login\"}}"),
+    wrv_row("remote_item", "team", "no-target", "{\"folderId\":\"f\",\"target\":3}"), wrv_row("station_folder", "team", "sf", "{}"),
+  ])
+  guard v is core_bus::TypedView::WsRecords(r) else { panic("another view") }
+  let folders = [
+    core_bus::TypedRemoteFolder::{ realm: "team", id: "f", rank: "r", name: "Ops", note: "n" },
+    core_bus::TypedRemoteFolder::{ realm: "personal", id: "g", rank: "r", name: "", note: "" },
+  ]
+  let items = [
+    core_bus::TypedRemoteItem::{ realm: "team", id: "i1", rank: "r", folder: "f", title: "A", station_name: "S", kind: "terminal", station: "st", screen: "", cwd: "~" },
+    core_bus::TypedRemoteItem::{ realm: "personal", id: "i2", rank: "r", folder: "", title: "pinned", station_name: "", kind: "screen", station: "st", screen: "s1", cwd: "" },
+  ]
+  if r != (core_bus::TypedWsRecordsView::{ folders: core_bus::Rows::of(folders), items: core_bus::Rows::of(items) }) { panic(core_bus::view_text(v).1) }
+  wrv_shaped("WsRecordsView", v)
+  wrv_shaped("WsRecordsView", wsr_remote([]))
+}
+
+test "the stations' folders: every field, a station of another realm's folder or of none left out" {
+  let v = wsr_stations([
+    wrv_row("station_folder", "team", "f", "{\"name\":\"GPU\",\"icon\":\"i\",\"note\":\"fast\"}"),
+    wrv_row("station_item", "team", "m", "{\"folderId\":\"f\",\"station\":\"exec-01\"}"),
+    wrv_row("station_item", "personal", "other-realm", "{\"folderId\":\"f\",\"station\":\"exec-02\"}"),
+    wrv_row("station_item", "team", "loose", "{\"station\":\"exec-03\"}"), wrv_row("remote_folder", "team", "rf", "{}"),
+  ])
+  guard v is core_bus::TypedView::StationRecords(r) else { panic("another view") }
+  let folders = [core_bus::TypedStationFolder::{ realm: "team", id: "f", rank: "r", name: "GPU", note: "fast", icon: "i" }]
+  let items = [core_bus::TypedStationItem::{ realm: "team", id: "m", rank: "r", folder: "f", station: "exec-01" }]
+  if r != (core_bus::TypedStationRecordsView::{ folders: core_bus::Rows::of(folders), items: core_bus::Rows::of(items) }) { panic(core_bus::view_text(v).1) }
+  wrv_shaped("StationRecordsView", v)
+  wrv_shaped("StationRecordsView", wsr_stations([]))
+}

@@ -1,0 +1,71 @@
+// What is owed a station that never answers for one thing: the rest comes to be asked (settle_order.pion).
+import "base_codec"
+import "station_sys"
+
+// A station that answers nothing for `stuck` ones and, once it did not answer, nothing more until the next settling.
+struct SoPeer {
+  stuck : Array[String]
+  mut gone : Bool
+  settled : Array[String]
+}
+
+fn SoPeer::ask(self : SoPeer, id : String) -> Bool {
+  if self.gone { return false }
+  if self.stuck.contains(id) { self.gone = true; return false }
+  self.settled.push(id)
+  true
+}
+
+test "settle-order: whatever is never answered, each other thing owed is asked within as many settlings as there are of those" (w : World) {
+  station_sys::set_world(w)
+  let order = SettleOrder::new()
+  let peer = SoPeer::{ stuck: ["a", "b"], gone: false, settled: [] }
+  let mut left = ["a", "b", "c", "d"]
+  let settle = fn(only : Array[String]) -> String {
+    peer.gone = false
+    let round = order.round("out")
+    let seen : Array[String] = []
+    for id in round.sorted(only, fn(x : String) -> String { x }) { seen.push(id); round.asked(id, "st-b", peer.ask(id)) }
+    seen.join("")
+  }
+  debug_assert(settle(left) == "abcd" && settle(left) == "bcda", "the first with no answer goes last")
+  // (a settling with others alone, another kind's too, changes nothing of these)
+  debug_assert(settle(["x"]) == "x" && order.round("lent").sorted(["a", "c"], fn(x : String) -> String { x }) == ["a", "c"], "others")
+  debug_assert(settle(left) == "cdab" && peer.settled.join("") == "xcd", "the rest answered: " + peer.settled.join(""))
+  peer.stuck.clear()
+  debug_assert(settle(left) == "cdba", "those put back, the longest ago first")
+  debug_assert(settle(left) == "abcd", "answered: in their places again")
+}
+
+test "settle-order: connects' moves and logins lent to a station that never answers for one are each asked for in turn" (w : World) {
+  station_sys::set_world(w)
+  let data = ch_upkeep_tmpdir("settle-order")
+  let ids = ["f1", "f2"]
+  for id in ids {
+    debug_assert(keep_moving(w, data, ConnectMoving::{ id: id, to: "st-b", ws: "ws1", locals_to: "st-a", transfer: "t-" + id, epoch: 1L }).is_ok(), "kept")
+  }
+  let log = match lent_load(w, data) { Ok(l) => l; Err(e) => panic(e) }
+  for id in ids { log.set_base(id, base_codec::json_obj([("to", base_codec::json_str("st-b")), ("ws", base_codec::json_str("ws1"))])) }
+  debug_assert(log.save(w).is_ok(), "lent")
+  let order = SettleOrder::new()
+  // (the first asked for at all is the one never answered)
+  let run = fn(settle : ((String) -> Bool) -> Unit) -> Array[String] {
+    let peer = SoPeer::{ stuck: [], gone: false, settled: [] }
+    for _ in 0..<2 {
+      peer.gone = false
+      settle(fn(id : String) -> Bool { if peer.stuck.length() == 0 { peer.stuck.push(id) }; peer.ask(id) })
+    }
+    peer.settled
+  }
+  let connects = run(fn(answers : (String) -> Bool) -> Unit {
+    let _ = settle_connect_moves(w, data, "st-a", "", fn(_to : String, _ws : String, req : base_codec::Json) -> Result[base_codec::Json, PeerFail] {
+      if answers(jstr(jget(req, "connect"), "id")) { Ok(base_codec::json_obj([("holds", base_codec::json_bool(true))])) } else { Err(PeerFail::Unreached("no answer")) }
+    }, fn(_p : String, _r : base_codec::Json) -> Unit {}, fn(_ws : String) -> Array[String] { [] }, order=order)
+  })
+  debug_assert(connects.length() == 1, "the other connect asked for: " + connects.join(","))
+  let lent = run(fn(answers : (String) -> Bool) -> Unit {
+    let r = lent_look(w, data, "", "", fn(_to : String, _ws : String, share : String) -> Result[Int, String] { if answers(share) { Ok(1) } else { Err("no answer") } }, fn(_l : LentShare, _to : String) -> Bool { true }, order=order)
+    debug_assert(r.is_ok(), "looked")
+  })
+  debug_assert(lent.length() == 1, "the other login asked for: " + lent.join(","))
+}

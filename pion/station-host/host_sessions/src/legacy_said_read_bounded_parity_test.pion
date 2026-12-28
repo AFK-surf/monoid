@@ -555,7 +555,8 @@ test "parity(legacy-said-read-bounded): dirty drain rollback, bounded vm_steps (
   d4.close()
 }
 
-test "parity(legacy-said-read-bounded): concurrent writer boundary change, WAL snapshot isolation, and ReadIndexBuilder handover resume" {
+test "parity(legacy-said-read-bounded): concurrent writer boundary change, WAL snapshot isolation, and ReadIndexBuilder handover resume" (w : World) {
+  host_shim::set_world(w)
   // 1. External writer modifies already-scanned boundary during said_step folding
   let dir1 = w6ls_temp_dir("w6-said-writer")
   let path1 = dir1 + "/stillfail.db"
@@ -778,7 +779,7 @@ test "parity(legacy-said-read-bounded): concurrent writer boundary change, WAL s
     let _ = host_shim::start(station_sys::tmpdir(), false)
   }
   let rep = answer_read_at_with_cancel(
-    db3,
+    ReadConn::of(db3),
     dir3,
     Map::new(),
     "en",

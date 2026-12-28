@@ -1,0 +1,324 @@
+// A preference or account document written again as the row cache knows it is kept (`store::put_workspace_pref`,
+// `store::put_account_doc`) is not written again, on the app's own SQLite (a WAL file, this driver): no statement, no
+// commit, the table's generation unmoved; and is written whenever what is kept may differ: another `confirmed`, a raw
+// statement, a rollback, a delete, a position held for the batch, a read-only or closed handle.
+
+import "base_codec"
+import "shell"
+import "sql"
+import "store"
+
+fn shell_error(message : String) -> shell::ShellError {
+  shell::ShellError::{ message, }
+}
+
+fn sn_open(r : Rig) -> sql::Sql {
+  match store::open_account_db(r.sh, "acct") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("sql_native: open account: " + e.message)
+  }
+}
+
+/// Every write statement the handle asked from now (and `COMMIT`s) by its head.
+struct SnWrites {
+  stmts : Array[String]
+}
+
+fn sn_watch(db : sql::Sql) -> SnWrites {
+  let w = SnWrites::{ stmts: [] }
+  db.observe_writes(fn(s : String) -> Unit { w.stmts.push(s) })
+  w
+}
+
+fn SnWrites::take(self : SnWrites, head : String) -> Int {
+  let mut n = 0
+  for s in self.stmts {
+    if s.starts_with(head) { n += 1 }
+  }
+  self.stmts.clear()
+  n
+}
+
+fn SnWrites::all(self : SnWrites) -> Int {
+  let n = self.stmts.length()
+  self.stmts.clear()
+  n
+}
+
+let SN_PREF_PUT : String = "INSERT INTO workspace_pref ("
+let SN_DOC_PUT : String = "INSERT INTO account_doc ("
+
+fn sn_pref_row(db : sql::Sql, ws : String, key : String) -> Option[String] {
+  match ok(db.all("SELECT json FROM workspace_pref WHERE workspace = ? AND key = ?", params=[base_codec::json_str(ws), base_codec::json_str(key)])) {
+    rs if rs.length() == 1 => Some(sql::col_text(rs[0], 0))
+    _ => None
+  }
+}
+
+fn sn_doc_row(db : sql::Sql, name : String) -> Option[(String, Option[Int64])] {
+  match ok(db.all("SELECT json, confirmed FROM account_doc WHERE name = ?", params=[base_codec::json_str(name)])) {
+    rs if rs.length() == 1 => Some((sql::col_text(rs[0], 0), sql::col_opt_int64(rs[0], 1)))
+    _ => None
+  }
+}
+
+fn sn_never(_ : () -> Unit) -> () -> Unit {
+  fn() -> Unit {}
+}
+
+test "store on native SQLite: a preference written again as kept writes nothing; one that may differ is written" {
+  let r = rig(under="-pref")
+  let db = sn_open(r)
+  must(store::row_cache_trusted(db), "the account's handle is trusted")
+  let w = sn_watch(db)
+  // (written, then the same: nothing; read, then the same: nothing)
+  let _ = ok(store::put_workspace_pref(db, "ws", "stationOs", "{\"a\":1}"))
+  must(w.take(SN_PREF_PUT) == 1, "first write")
+  let gen = db.table_generation("workspace_pref")
+  for _ in 0..<5 {
+    let _ = ok(store::put_workspace_pref(db, "ws", "stationOs", "{\"a\":1}"))
+  }
+  must(w.all() == 0 && db.table_generation("workspace_pref") == gen, "same written again writes nothing")
+  let _ = ok(store::put_workspace_pref(db, "ws", "links", "[]"))
+  let _ = w.all()
+  db.invalidate_caches()
+  must(ok(store::get_workspace_pref(db, "ws", "links")) == Some("[]"), "read back")
+  let _ = ok(store::put_workspace_pref(db, "ws", "links", "[]"))
+  must(w.all() == 0, "read then the same writes nothing")
+  // (another value is written)
+  let _ = ok(store::put_workspace_pref(db, "ws", "links", "[1]"))
+  must(w.take(SN_PREF_PUT) == 1 && sn_pref_row(db, "ws", "links") == Some("[1]"), "another value written")
+  // (a raw statement: written again)
+  let _ = ok(db.run("UPDATE workspace_pref SET json = ? WHERE workspace = ? AND key = ?", params=[base_codec::json_str("{\"a\":2}"), base_codec::json_str("ws"), base_codec::json_str("stationOs")]))
+  let _ = w.all()
+  let _ = ok(store::put_workspace_pref(db, "ws", "stationOs", "{\"a\":1}"))
+  must(w.take(SN_PREF_PUT) == 1 && sn_pref_row(db, "ws", "stationOs") == Some("{\"a\":1}"), "after a raw write")
+  let _ = ok(db.exec("DELETE FROM workspace_pref WHERE key = 'stationOs'"))
+  let _ = w.all()
+  let _ = ok(store::put_workspace_pref(db, "ws", "stationOs", "{\"a\":1}"))
+  must(w.take(SN_PREF_PUT) == 1 && sn_pref_row(db, "ws", "stationOs") == Some("{\"a\":1}"), "after a raw exec")
+  // (a rollback: what it wrote is gone, so the same is written)
+  let aborted = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    // (the transaction begun by a write of the burst's own; the store's writes go in it)
+    let _ = ok(b.run("DELETE FROM meta WHERE key = '-none-'"))
+    let _ = ok(store::put_workspace_pref(b.db, "ws", "stationOs", "{\"a\":3}"))
+    let _ = ok(store::put_workspace_pref(b.db, "ws", "stationOs", "{\"a\":3}"))
+    sql::SqlResult::Err(shell_error("abort"))
+  })
+  must(aborted is sql::SqlResult::Err(_) && sn_pref_row(db, "ws", "stationOs") == Some("{\"a\":1}"), "rolled back")
+  must(w.take(SN_PREF_PUT) == 1, "the same in one transaction written once")
+  let _ = ok(store::put_workspace_pref(db, "ws", "stationOs", "{\"a\":3}"))
+  must(w.take(SN_PREF_PUT) == 1 && sn_pref_row(db, "ws", "stationOs") == Some("{\"a\":3}"), "after a rollback")
+  // (deleted, then the same: written)
+  let _ = ok(store::delete_workspace_pref(db, "ws", "stationOs"))
+  let _ = w.all()
+  let _ = ok(store::put_workspace_pref(db, "ws", "stationOs", "{\"a\":3}"))
+  must(w.take(SN_PREF_PUT) == 1 && sn_pref_row(db, "ws", "stationOs") == Some("{\"a\":3}"), "after a delete")
+  // (a position held for the batch: the same written)
+  let _ = ok(store::put_workspace_pref(db, "ws", store::heard_pref_key("ws/st1"), "\"af.1\""))
+  let _ = w.all()
+  let _ = ok(db.in_soon_tx(sn_never, fn(b : sql::Burst) -> sql::SqlResult[Int] { b.run("DELETE FROM account_doc WHERE name = '-none-'") }))
+  must(db.has_soon_open() && store::heard_can_hold(db), "a batch open")
+  let _ = ok(store::heard_stage_in_soon(db, "ws", "ws/st1", "af.2"))
+  must(store::heard_pending_count(db) == 1, "held")
+  let _ = w.all()
+  let _ = ok(store::put_workspace_pref(db, "ws", store::heard_pref_key("ws/st1"), "\"af.1\""))
+  must(w.take(SN_PREF_PUT) == 1 && store::heard_pending_count(db) == 0, "held position: written")
+  must(sn_pref_row(db, "ws", store::heard_pref_key("ws/st1")) == Some("\"af.1\"") && !db.has_soon_open(), "committed")
+  // (read-only: nothing sent, as ever; writable again: written)
+  db.set_read_only(true)
+  let _ = w.all()
+  let _ = ok(store::put_workspace_pref(db, "ws", "links", "[2]"))
+  must(w.all() == 0 && sn_pref_row(db, "ws", "links") == Some("[1]"), "read-only writes nothing")
+  db.set_read_only(false)
+  let _ = ok(store::put_workspace_pref(db, "ws", "links", "[1]"))
+  must(w.take(SN_PREF_PUT) == 1, "writable again: written")
+  // (closed: refused)
+  db.close()
+  must(store::put_workspace_pref(db, "ws", "links", "[1]") is sql::SqlResult::Err(_), "closed refuses")
+  r.done()
+}
+
+test "store on native SQLite: an account document written again is skipped only with the same json and confirmed" {
+  let r = rig(under="-doc")
+  let db = sn_open(r)
+  let w = sn_watch(db)
+  let _ = ok(store::put_account_doc(db, "prefs", "{\"x\":1}"))
+  must(w.take(SN_DOC_PUT) == 1, "first write")
+  let gen = db.table_generation("account_doc")
+  let _ = ok(store::put_account_doc(db, "prefs", "{\"x\":1}"))
+  must(w.all() == 0 && db.table_generation("account_doc") == gen, "same: nothing")
+  // (the same json, another confirmed: written each time)
+  let _ = ok(store::put_account_doc(db, "prefs", "{\"x\":1}", confirmed=Some(100L)))
+  must(w.take(SN_DOC_PUT) == 1 && sn_doc_row(db, "prefs") == Some(("{\"x\":1}", Some(100L))), "None to 100")
+  let _ = ok(store::put_account_doc(db, "prefs", "{\"x\":1}", confirmed=Some(100L)))
+  must(w.all() == 0, "100 again: nothing")
+  let _ = ok(store::put_account_doc(db, "prefs", "{\"x\":1}", confirmed=Some(200L)))
+  must(w.take(SN_DOC_PUT) == 1 && sn_doc_row(db, "prefs") == Some(("{\"x\":1}", Some(200L))), "100 to 200")
+  let _ = ok(store::put_account_doc(db, "prefs", "{\"x\":1}"))
+  must(w.take(SN_DOC_PUT) == 1 && sn_doc_row(db, "prefs") == Some(("{\"x\":1}", None)), "200 to None")
+  // (a read alone knows no confirmed: written)
+  let _ = ok(store::put_account_doc(db, "notify", "{}", confirmed=Some(5L)))
+  db.invalidate_caches()
+  must(ok(store::get_account_doc(db, "notify")) == Some("{}"), "read")
+  let _ = w.all()
+  let _ = ok(store::put_account_doc(db, "notify", "{}", confirmed=Some(5L)))
+  must(w.take(SN_DOC_PUT) == 1, "a read's row is written again")
+  let _ = ok(store::put_account_doc(db, "notify", "{}", confirmed=Some(5L)))
+  must(w.all() == 0, "then nothing")
+  must(ok(store::get_account_doc(db, "notify")) == Some("{}") && w.all() == 0, "read of what was written: no statement")
+  // (raw statements, a rollback, a delete, read-only, closed)
+  let _ = ok(db.run("UPDATE account_doc SET confirmed = 6 WHERE name = 'notify'"))
+  let _ = w.all()
+  let _ = ok(store::put_account_doc(db, "notify", "{}", confirmed=Some(5L)))
+  must(w.take(SN_DOC_PUT) == 1 && sn_doc_row(db, "notify") == Some(("{}", Some(5L))), "after a raw write")
+  let _ = ok(db.exec("UPDATE account_doc SET json = '[]' WHERE name = 'notify'"))
+  let _ = w.all()
+  let _ = ok(store::put_account_doc(db, "notify", "{}", confirmed=Some(5L)))
+  must(w.take(SN_DOC_PUT) == 1 && sn_doc_row(db, "notify") == Some(("{}", Some(5L))), "after a raw exec")
+  let aborted = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    // (the transaction begun by a write of the burst's own; the store's writes go in it)
+    let _ = ok(b.run("DELETE FROM meta WHERE key = '-none-'"))
+    let _ = ok(store::put_account_doc(b.db, "notify", "{\"y\":1}", confirmed=Some(7L)))
+    sql::SqlResult::Err(shell_error("abort"))
+  })
+  must(aborted is sql::SqlResult::Err(_) && sn_doc_row(db, "notify") == Some(("{}", Some(5L))), "rolled back")
+  let _ = w.all()
+  let _ = ok(store::put_account_doc(db, "notify", "{\"y\":1}", confirmed=Some(7L)))
+  must(w.take(SN_DOC_PUT) == 1 && sn_doc_row(db, "notify") == Some(("{\"y\":1}", Some(7L))), "after a rollback")
+  let _ = ok(store::delete_account_doc(db, "notify"))
+  let _ = w.all()
+  let _ = ok(store::put_account_doc(db, "notify", "{\"y\":1}", confirmed=Some(7L)))
+  must(w.take(SN_DOC_PUT) == 1 && sn_doc_row(db, "notify") == Some(("{\"y\":1}", Some(7L))), "after a delete")
+  db.set_read_only(true)
+  db.set_read_only(false)
+  let _ = w.all()
+  let _ = ok(store::put_account_doc(db, "notify", "{\"y\":1}", confirmed=Some(7L)))
+  must(w.take(SN_DOC_PUT) == 1, "after read-only toggled")
+  db.close()
+  must(store::put_account_doc(db, "notify", "{\"y\":1}", confirmed=Some(7L)) is sql::SqlResult::Err(_), "closed refuses")
+  r.done()
+}
+
+test "store on native SQLite: the same left unwritten keeps an open deferred batch open only where the row is on disk" {
+  let r = rig(under="-soon")
+  let db = sn_open(r)
+  let w = sn_watch(db)
+  let open_batch = fn(v : String) -> Unit {
+    let _ = ok(db.in_soon_tx(sn_never, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      b.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('sn', ?)", params=[base_codec::json_str(v)])
+    }))
+  }
+  // (A: written before the batch opened, so on disk: the same is left unwritten and the batch stays open)
+  let _ = ok(store::put_workspace_pref(db, "ws", "stationOs", "{\"a\":1}"))
+  let _ = ok(store::put_account_doc(db, "accounts", "[1]", confirmed=Some(9L)))
+  open_batch("1")
+  must(db.has_soon_open(), "a batch open")
+  let commits = db.soon_commit_count()
+  let _ = w.all()
+  let _ = ok(store::put_workspace_pref(db, "ws", "stationOs", "{\"a\":1}"))
+  let _ = ok(store::put_account_doc(db, "accounts", "[1]", confirmed=Some(9L)))
+  must(w.all() == 0 && db.has_soon_open() && db.soon_commit_count() == commits, "on disk: nothing written, nothing committed")
+  let _ = ok(db.flush_soon())
+  // (B: written only in the open batch: the same written outside it commits the batch, and outlives a later batch's
+  // rollback)
+  open_batch("2")
+  let _ = ok(db.in_soon_tx(sn_never, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = ok(store::put_workspace_pref(b.db, "ws", "links", "[7]"))
+    let _ = ok(store::put_account_doc(b.db, "notify", "{\"n\":7}", confirmed=Some(7L)))
+    sql::SqlResult::Ok(0)
+  }))
+  must(db.has_soon_open(), "still open")
+  let _ = w.all()
+  let _ = ok(store::put_workspace_pref(db, "ws", "links", "[7]"))
+  must(w.take(SN_PREF_PUT) == 1 && !db.has_soon_open() && db.soon_commit_count() == commits + 2L, "pref of the open batch: written and committed")
+  open_batch("3")
+  let _ = w.all()
+  let _ = ok(store::put_account_doc(db, "notify", "{\"n\":7}", confirmed=Some(7L)))
+  must(w.all() == 0 && db.has_soon_open(), "doc committed with the batch before: left unwritten")
+  let _ = ok(db.flush_soon())
+  let _ = ok(db.in_soon_tx(sn_never, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = ok(store::put_account_doc(b.db, "notify", "{\"n\":8}", confirmed=Some(8L)))
+    sql::SqlResult::Ok(0)
+  }))
+  let _ = w.all()
+  let _ = ok(store::put_account_doc(db, "notify", "{\"n\":8}", confirmed=Some(8L)))
+  must(w.take(SN_DOC_PUT) == 1 && !db.has_soon_open(), "doc of the open batch: written and committed")
+  // (a later batch rolled back leaves both)
+  let failed = db.in_soon_tx(sn_never, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = b.run("DELETE FROM workspace_pref WHERE key = 'links'")
+    let _ = b.run("DELETE FROM account_doc WHERE name = 'notify'")
+    sql::SqlResult::Err(shell_error("lost"))
+  })
+  must(failed is sql::SqlResult::Err(_) && !db.has_soon_open(), "rolled back")
+  must(sn_pref_row(db, "ws", "links") == Some("[7]") && sn_doc_row(db, "notify") == Some(("{\"n\":8}", Some(8L))), "both kept")
+  db.close()
+  let again = sn_open(r)
+  must(sn_pref_row(again, "ws", "links") == Some("[7]") && sn_doc_row(again, "notify") == Some(("{\"n\":8}", Some(8L))), "both on disk")
+  must(sn_pref_row(again, "ws", "stationOs") == Some("{\"a\":1}") && sn_doc_row(again, "accounts") == Some(("[1]", Some(9L))), "A on disk")
+  again.close()
+  r.done()
+}
+
+test "store on native SQLite: a write that commits held positions leaves none of them read as they were" {
+  let r = rig(under="-held")
+  let db = sn_open(r)
+  let w = sn_watch(db)
+  let key = store::heard_pref_key("ws/st1")
+  let _ = ok(store::put_workspace_pref(db, "ws", key, "\"v1\""))
+  must(ok(store::get_workspace_pref(db, "ws", key)) == Some("\"v1\""), "kept")
+  let _ = ok(db.in_soon_tx(sn_never, fn(b : sql::Burst) -> sql::SqlResult[Int] { b.run("DELETE FROM meta WHERE key = '-none-'") }))
+  let _ = ok(store::heard_stage_in_soon(db, "ws", "ws/st1", "v2"))
+  must(store::heard_pending_count(db) == 1, "held")
+  // (another preference written commits the batch, the held position with it)
+  let _ = ok(store::put_workspace_pref(db, "ws", "other", "\"x\""))
+  must(!db.has_soon_open() && store::heard_pending_count(db) == 0, "committed")
+  must(store::heard_read(db, "ws", "ws/st1") == Some("v2") && ok(store::get_workspace_pref(db, "ws", key)) == Some(store::HEARD_MARK), "the held position read, not the one before")
+  let _ = w.all()
+  let _ = ok(store::put_workspace_pref(db, "ws", key, "\"v1\""))
+  must(w.take(SN_PREF_PUT) == 1, "the one before written again")
+  must(store::heard_read(db, "ws", "ws/st1") == Some("v1"), "and read")
+  db.close()
+  let again = sn_open(r)
+  must(sn_pref_row(again, "ws", key) == Some("\"v1\""), "on disk")
+  again.close()
+  r.done()
+}
+
+test "native workspace preference bursts skip committed equals and settle uncommitted equals" {
+  let r = rig(under="-burst-pref")
+  let db = sn_open(r)
+  let watch = sn_watch(db)
+  let _ = ok(store::put_workspace_pref(db, "ws", "links", "1"))
+  let _ = watch.all()
+  let burst = sql::Burst::new(db)
+  let _ = ok(store::put_workspace_pref_in_burst(burst, "ws", "links", "1"))
+  must(!burst.is_open() && watch.all() == 0, "committed equal opens no burst")
+  let _ = ok(burst.begin())
+  let _ = watch.all()
+  let _ = ok(store::put_workspace_pref_in_burst(burst, "ws", "links", "1"))
+  must(watch.all() == 0, "open burst skips equal")
+  let _ = ok(store::put_workspace_pref_in_burst(burst, "ws", "links", "2"))
+  burst.rollback()
+  let _ = ok(store::pref_put_soon_staged(db, "ws", "links", "2", sn_never))
+  let _ = ok(store::pref_put_soon_staged(db, "ws", "links", "3", sn_never))
+  let _ = ok(db.flush_soon())
+  must(sn_pref_row(db, "ws", "links") == Some("3"), "coalesced")
+  let _ = watch.all()
+  for raw in ["4", "3"] { let _ = ok(store::pref_put_soon_staged(db, "ws", "links", raw, sn_never)) }
+  let _ = ok(db.flush_soon())
+  must(watch.take(SN_PREF_PUT) == 0, "round trip writes no preference")
+  for key in ["vault", "lock", "choice:usual:models"] {
+    let _ = ok(store::pref_put_soon_staged(db, "ws", key, "1", sn_never))
+    must(store::pref_pending_count(db) == 0 && sn_pref_row(db, "ws", key) == Some("1"), "immediate")
+  }
+  let _ = ok(sql::Burst::new(db).in_tx(fn(b) { store::put_workspace_pref_in_burst(b, "ws", "choice:usual:models", "1") }))
+  must(!db.has_soon_open(), "fresh synchronous burst commits")
+  let _ = ok(db.run("UPDATE workspace_pref SET json='5' WHERE key='links'"))
+  let _ = ok(store::put_workspace_pref_in_burst(sql::Burst::in_step(db), "ws", "links", "3"))
+  let _ = ok(store::delete_workspace_pref(db, "ws", "links"))
+  let _ = ok(store::put_workspace_pref_in_burst(sql::Burst::in_step(db), "ws", "links", "3"))
+  must(sn_pref_row(db, "ws", "links") == Some("3"), "rewritten after raw SQL and deletion")
+  db.close()
+  r.done()
+}

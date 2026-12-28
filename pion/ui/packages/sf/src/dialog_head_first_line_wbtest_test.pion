@@ -329,6 +329,19 @@ test "a stepped centred dialog's back key matches its close button's 36pt Liquid
 test "dialog corner ladder stays isolated from global corner_ladder and rejects cross-ladder mixing" {
   if !(corner_ladder == [42.0, 26.0, 24.0, 18.0, 10.0]) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:351") }
   if !(dialog_corner_ladder == [38.0, 22.0, 14.0, 6.0]) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:352") }
+  // A card round a capsule button is the button's corner and the gap out (22 + 8), a run after the others in both looks.
+  if !(button_card_corner == button_corner + corner_inset && button_card_corner == 30.0) { panic("a card round a capsule button is concentric with it") }
+  // So is a board round a capsule field (20 + 8).
+  if !(field_board_corner == round_field_corner + corner_inset && field_board_corner == 28.0) { panic("a board round a capsule field is concentric with it") }
+  for ladder in [theme_corner_ladder, comma_corner_ladder] {
+    let n = ladder.length()
+    if !(ladder[n - 4] == button_card_corner && ladder[n - 3] == button_corner && ladder[n - 5] < button_card_corner) {
+      panic("the capsule button's card is a run of its own")
+    }
+    if !(ladder[n - 2] == field_board_corner && ladder[n - 1] == round_field_corner && ladder[n - 3] < field_board_corner) {
+      panic("the capsule field's board is a run of its own")
+    }
+  }
   // Desktop pane card row-end action keeps (16, 10), unaffected by dialog_small_corner (6).
   if !(corner_step(card_corner, 24.0) == Some((16.0, 10.0))) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:354") }
   if !(corner_step(dialog_card_corner, 16.0, ladder=dialog_corner_ladder) == Some((16.0, 6.0))) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:355") }
@@ -339,7 +352,8 @@ test "dialog corner ladder stays isolated from global corner_ladder and rejects 
       card
       .width(.Is(Some(240.0)), loc="src/controls/dialog_head_first_line_wbtest.mbt:360:7-361:30@ui")
       .height(.Is(Some(140.0)), loc="src/controls/dialog_head_first_line_wbtest.mbt:360:7-362:31@ui")
-      .padding(.Is((12.0, 12.0, 12.0, 12.0)), loc="src/controls/dialog_head_first_line_wbtest.mbt:360:7-363:45@ui")
+      // (6 in: 14 inside 26 wants 20 there (outer = inner + inset, corners.pion); at 12 in it would be concentric)
+      .padding(.Is((6.0, 6.0, 6.0, 6.0)), loc="src/controls/dialog_head_first_line_wbtest.mbt:360:7-363:45@ui")
       .radius(.Is(card_corner), loc="src/controls/dialog_head_first_line_wbtest.mbt:360:7-364:31@ui")
       .ground(.Is(0xFFFFFFFFL), loc="src/controls/dialog_head_first_line_wbtest.mbt:360:7-365:31@ui")
       |> ignore
@@ -360,7 +374,8 @@ test "dialog corner ladder stays isolated from global corner_ladder and rejects 
   t.draw()
   let cf = t.corner_faults()
   if !(cf.length() > 0) { panic("assertion failed at dialog_head_first_line_wbtest.mbt:390: expected cross-ladder corner fault for 14pt inside 26pt card") }
-  if !(cf[0].contains("[42, 26, 24, 18, 10]")) { panic("assertion failed at dialog_head_first_line_wbtest.mbt:391: fault should cite only the global ladder: \{cf[0]}") }
+  // (a fault says no ladder now, only the corner the rule wants: 14 + 6 by the global rule, never a dialog step)
+  if !(cf[0].contains("wants corner 20")) { panic("assertion failed at dialog_head_first_line_wbtest.mbt:391: fault should want only the global rule's corner: \{cf[0]}") }
 
   // Same-ladder nesting (14pt box 8pt inside a 22pt dialog card) passes cleanly.
   let dialog_tree = fn(root : view::View) {
@@ -653,4 +668,79 @@ test "small sheet grabber and modal titles match real iOS 27 geometry and contra
   } else { halt::saying("step sheet missing dialog/title", loc="src/controls/dialog_head_first_line_wbtest.mbt:650:53-650:100@ui") }
   cleanup()
   result
+}
+
+///|
+test "title_one_line keeps phone root sheets and desktop dialogs single-line and ellipsized" {
+  let close_lbl = default_words("common.close", [])
+  let short_title = "查看内容"
+  let long_prefix = "这是一个很长的单行标题用于验证窄屏与桌面弹窗"
+  let long_title = long_prefix + "不会折行而是单行省略号截断并给关闭按钮留出安全间距 012345678901234567890123456789"
+  // Phone root sheet: short title stays centered on one line; long title stays single-line within the sheet.
+  for size in [(390.0, 844.0), (320.0, 568.0)] {
+    let (w, h) = size
+    for scale in [1.0, 1.3] {
+      for title in [short_title, long_title] {
+        let at = "phone \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)} scale=\{dmath::format_double_shortest(scale)} len=\{title.length()}"
+        presenters_reset()
+        let t = ui::Tester::new(fn(c) { c.with_theme(ui_theme(), fn() { ui::old_views_here(c) }) }, tree=fn(root) {
+          ui::set_tree_theme(ui_theme_now)
+          root.box(fn(bg) { bg.over(.Is(true), loc="src/controls/dialog_head_first_line_wbtest.mbt@ui").ground(.By(fn() { theme().p.bg }), loc="src/controls/dialog_head_first_line_wbtest.mbt@ui") |> ignore }, loc="src/controls/dialog_head_first_line_wbtest.mbt@ui") |> ignore
+          presented_nodes(root, loc="src/controls/dialog_head_first_line_wbtest.mbt@ui")
+        }, w=w, h=h, platform=2, loc="src/controls/dialog_head_first_line_wbtest_test.pion:760")
+        t.set_font_scale(scale)
+        t.draw()
+        panel_nodes(title, fn(v, _) {
+          v.box(fn(b) { words_node(b, fn() { "正文内容" }, fn() { dialog_lead }, loc="src/controls/dialog_head_first_line_wbtest.mbt@ui") |> ignore }, loc="src/controls/dialog_head_first_line_wbtest.mbt@ui") |> ignore
+        }, from=.Unanchored, wide=true, tall=0.82, grows=true, hugs=true, title_one_line=true)
+        t.run_for(ui::move_most_ms)
+        let sheets = t.all(.Dialog, label=title)
+        if !(sheets.length() == 1) { panic("\{at}: expected 1 dialog, got \{sheets.length()}") }
+        let (sx, _, sw, _) = sheets[0].rect
+        let needle = if title == short_title { short_title } else { long_prefix }
+        let found = collections::arr_filter(t.words(), fn(x) { x.0.starts_with(needle) })
+        if !(found.length() == 1) { panic("\{at}: expected 1 title word, got \{found.length()}") }
+        let (shown, tx, _, tw, th, _) = found[0]
+        if !(t.lines_of(shown).length() == 1) { panic("\{at}: expected 1 line, got \{t.lines_of(shown).length()} (h=\{th})") }
+        if title == short_title {
+          if !(((tx + tw / 2.0) - (sx + sw / 2.0)).abs() <= 1.0) { panic("\{at}: short title not centered (\{tx + tw / 2.0} vs \{sx + sw / 2.0})") }
+        } else {
+          if !(tx >= sx - 0.5 && tx + tw <= sx + sw + 0.5) { panic("\{at}: long title overflows sheet (\{tx}..\{tx + tw} vs \{sx}..\{sx + sw})") }
+        }
+        let af = t.audit()
+        let cf = t.corner_faults()
+        if !(af == []) { panic("\{at}: audit faults: \{repr_array(collections::arr_map(af, fn(x) { utf16::debug_quote(x) }))}") }
+        if !(cf == []) { panic("\{at}: corner faults: \{repr_array(collections::arr_map(cf, fn(x) { utf16::debug_quote(x) }))}") }
+      }
+    }
+  }
+  // Desktop centered dialog: long title stays single-line and clears the close button.
+  for scale in [1.0, 1.3] {
+    let at = "desktop 1280x800 scale=\{dmath::format_double_shortest(scale)}"
+    presenters_reset()
+    let t = ui::Tester::new(fn(c) { c.with_theme(ui_theme(), fn() { ui::old_views_here(c) }) }, tree=fn(root) {
+      ui::set_tree_theme(ui_theme_now)
+      root.box(fn(bg) { bg.over(.Is(true), loc="src/controls/dialog_head_first_line_wbtest.mbt@ui").ground(.By(fn() { theme().p.bg }), loc="src/controls/dialog_head_first_line_wbtest.mbt@ui") |> ignore }, loc="src/controls/dialog_head_first_line_wbtest.mbt@ui") |> ignore
+      presented_nodes(root, loc="src/controls/dialog_head_first_line_wbtest.mbt@ui")
+    }, w=1280.0, h=800.0, platform=0, loc="src/controls/dialog_head_first_line_wbtest_test.pion:795")
+    t.set_font_scale(scale)
+    t.draw()
+    panel_nodes(long_title, fn(v, _) {
+      v.box(fn(b) { words_node(b, fn() { "正文内容" }, fn() { dialog_lead }, loc="src/controls/dialog_head_first_line_wbtest.mbt@ui") |> ignore }, loc="src/controls/dialog_head_first_line_wbtest.mbt@ui") |> ignore
+    }, from=.Unanchored, wide=true, tall=0.82, grows=true, hugs=true, title_one_line=true)
+    t.run_for(ui::move_most_ms)
+    let dlgs = t.all(.Dialog, label=long_title)
+    let cls = t.all(.Button, label=close_lbl)
+    if !(dlgs.length() == 1 && cls.length() == 1) { panic("\{at}: missing dialog/close: \{dlgs.length()} \{cls.length()}") }
+    let found = collections::arr_filter(t.words(), fn(x) { x.0.starts_with(long_prefix) })
+    if !(found.length() == 1) { panic("\{at}: expected 1 title word, got \{found.length()}") }
+    let (shown, tx, _, tw, th, _) = found[0]
+    if !(t.lines_of(shown).length() == 1) { panic("\{at}: expected 1 line, got \{t.lines_of(shown).length()} (h=\{th})") }
+    if !(tx + tw <= cls[0].rect.0 + 0.5) { panic("\{at}: long title collides with close button (\{tx + tw} vs \{cls[0].rect.0})") }
+    let af = t.audit()
+    let cf = t.corner_faults()
+    if !(af == []) { panic("\{at}: audit faults: \{repr_array(collections::arr_map(af, fn(x) { utf16::debug_quote(x) }))}") }
+    if !(cf == []) { panic("\{at}: corner faults: \{repr_array(collections::arr_map(cf, fn(x) { utf16::debug_quote(x) }))}") }
+  }
+  presenters_reset()
 }

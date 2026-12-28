@@ -249,6 +249,7 @@ fn weixin_begin(
         ("email", base_codec::json_str(v.email)),
         ("name", base_codec::json_str(v.name)),
         ("role", base_codec::json_str(v.role)),
+        ("managedByOrg", base_codec::json_bool(v.managed_by_org)), ("orgMode", base_codec::json_str(v.org_mode)),
         ("workspace", base_codec::json_str(v.workspace)),
         ("device", base_codec::json_str(v.device)),
         ("home", base_codec::json_bool(v.home)),
@@ -370,7 +371,7 @@ fn run_weixin_registrar(w : World, job : MemberConnects) -> Unit {
         }
       } else if st == "done" && !(prop(r, "confirmed") is Null) && !(prop(r, "context") is Null) && field(r, "connectId") == "" {
         let ctx = prop(r, "context")
-        let viewer = scan_viewer_of(prop(ctx, "viewer"))
+        let viewer = scan_viewer_of(prop(ctx, "viewer"), cloud_json_for(Some(w), job.data))
         let asker = Asker::{ viewer: viewer, words: words_in(w, job.data, field(ctx, "lang")), home: home_workspace(w, job.data).unwrap_or(""), decision_models: [], profile_checks: profile_checks_from_data(job.data) }
         match complete_weixin_registration(w, job, asker, id, prop(ctx, "input")) {
           Ok(Some((cid, is_rebind, bot_changed))) => {
@@ -459,6 +460,7 @@ fn weixin_download_inbound_files(
   session : String,
   to_thread : String,
   file_ids : Array[String],
+  edited~ : Array[Int64] = [],
 ) -> Result[Array[String], String] {
   let wdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
@@ -517,7 +519,13 @@ fn weixin_download_inbound_files(
       }
     }
   }
-  let uploads_dir = sess_ws_dir + "/uploads"
+  let uploads_dir = match uploads_of_session(data, session, sess_ws_dir) {
+    Some(u) => u
+    None => {
+      wdb.close()
+      return Err("could not create uploads directory")
+    }
+  }
   if !station_sys::mkdir_p(uploads_dir) {
     wdb.close()
     return Err("could not create uploads directory")
@@ -526,12 +534,11 @@ fn weixin_download_inbound_files(
   let now = clock_now_ms(w)
   for spec in specs {
     let (fid, fname, url, upload_name) = spec
-    let rel_upload = "uploads/" + upload_name
-    let (saved, fsize) = match station_sys::file_open_ro_under_nofollow(sess_ws_dir, rel_upload) {
+    let (saved, fsize) = match station_sys::file_open_ro_under_nofollow(uploads_dir, upload_name) {
       Ok(rf) => {
         let sz = rf.size
         let _ = rf.close()
-        (sess_ws_dir + "/" + rel_upload, sz)
+        (uploads_dir + "/" + upload_name, sz)
       }
       Err(_) => {
         let plain = match host_connects::weixin_download_media(cfg, url) {
@@ -545,12 +552,10 @@ fn weixin_download_inbound_files(
         (saved_path, plain.length().to_int64())
       }
     }
-    let att_obj = base_codec::json_obj([
-      ("name", base_codec::json_str(fname)),
-      ("path", base_codec::json_str(saved)),
-      ("size", sql_db::int64_to_json(fsize)),
-    ])
+    let att_obj = attachment_obj_with_facts(fname, saved, fsize)
+    let wrote : Array[Bool] = []
     let tx_res = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      wrote.clear()
       let ns = t.all(
         "SELECT DISTINCT n FROM deferred_files WHERE thread=?1 AND file_id=?2 AND resolved_at IS NULL ORDER BY n LIMIT 500",
         [sql_db::int64_to_json(tid), base_codec::json_str(fid)],
@@ -574,13 +579,14 @@ fn weixin_download_inbound_files(
         let mut already = false
         for a in cur_atts { if field(a, "path") == saved { already = true; break } }
         if !already {
+          wrote.push(true)
           cur_atts.push(att_obj)
           let next_n = match t.first("SELECT COALESCE(MAX(n),0)+1 AS next_n FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)])? {
             Some(r) => match sql_db::row_val(r, "next_n") { Num(d, _) => d.to_int64(); _ => orig_n + 1L }
             None => orig_n + 1L
           }
           let quotes_v = sql_db::row_val(orig, "quotes")
-          let _ = t.run(
+          let _ = t.run_thread_entry(
             "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,quotes,at,target) VALUES(?1,?2,'edit',NULL,?3,?4,?5,?6,?7,?8,?9)",
             [
               sql_db::int64_to_json(tid),
@@ -593,6 +599,7 @@ fn weixin_download_inbound_files(
               sql_db::int64_to_json(now),
               sql_db::int64_to_json(orig_n),
             ],
+            tid,
           )?
         }
       }
@@ -603,7 +610,10 @@ fn weixin_download_inbound_files(
       Ok(())
     })
     match tx_res {
-      Ok(_) => paths.push(saved)
+      Ok(_) => {
+        paths.push(saved)
+        if wrote.length() > 0 && !edited.contains(tid) { edited.push(tid) }
+      }
       Err(e) => { wdb.close(); return Err("failed to record resolved attachment: " + e.message) }
     }
   }

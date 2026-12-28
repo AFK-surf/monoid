@@ -6,6 +6,8 @@
 #                                                       once had on to still.fail cloud
 #   stillfail status                                    where the station is: its workspace and cloud, whether it is
 #                                                       online, and why it does no work when it does none
+#   stillfail engine                                    which engine the station runs on, why, and when that ends;
+#                                                       it only reads
 #   stillfail update [--beta|--stable]                  updates this station to its cloud's latest release, on its
 #                                                       channel (stable, or the test channel's), once its signature
 #                                                       verifies; --beta/--stable puts it on that channel first (back to
@@ -89,10 +91,12 @@ uninstall() {
       labels=""
       for pair in $pairs; do labels="$labels ${pair#*:}.station ${pair#*:}.rescue"; done
       [ "$product" != stillfail ] || labels="$labels org.3720.ember.station"
+      # (as the installer writes it, cloud/src/install.ts xml: XML text)
+      data_xml=$(printf '%s' "$data" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
       for l in $labels; do
         plist="$HOME/Library/LaunchAgents/$l.plist"
         [ -f "$plist" ] || continue
-        [ -z "$apart" ] || grep -qF "<key>STILLFAIL_DATA</key><string>$data</string>" "$plist" || continue
+        [ -z "$apart" ] || grep -qF "<key>STILLFAIL_DATA</key><string>$data_xml</string>" "$plist" || continue
         launchctl bootout "gui/$(id -u)/$l" 2>/dev/null || true
         # (bootout returns before the service is gone)
         for _ in 1 2 3 4 5; do launchctl print "gui/$(id -u)/$l" >/dev/null 2>&1 || break; sleep 1; done
@@ -165,7 +169,7 @@ local $SIG{ALRM} = sub { exit 0 }; alarm 3; my $b; sysread($s, $b, 1);' "$sock" 
     if [ -L "$data" ]; then there=$(readlink "$data"); case "$there" in /?*) rm -rf "$there" ;; esac; fi
     rm -rf "$data"
   else
-    rm -rf "$data/app" "$data/app.old" "$data/app.new" "$data/app.failed" "$data/app.before-replace" "$data/node" "$data/helper" "$data/run" "$data/stillfail.pid"
+    rm -rf "$data/app" "$data/app.old" "$data/app.new" "$data/app.failed" "$data/app.before-replace" "$data/bundled" "$data/node" "$data/helper" "$data/service" "$data/run" "$data/stillfail.pid"
     [ ! -d "$data" ] || : > "$data/uninstalled"
   fi
   if [ -n "$purge" ]; then echo "stillfail: uninstalled, $data removed"; else echo "stillfail: uninstalled; chats, memory and secrets kept in $data"; fi

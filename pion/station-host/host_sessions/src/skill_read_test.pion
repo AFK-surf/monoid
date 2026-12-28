@@ -1,7 +1,8 @@
 import "station_sys"
 import "station_jobs"
 
-test "skill_file reads shared files beneath root and refuses symlinks, traversal and private files" {
+test "skill_file reads shared files beneath root and refuses symlinks, traversal and private files" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("skill-file")
   let root = dir + "/root"
   let outside = dir + "/outside"

@@ -1,5 +1,5 @@
 // station_home.h's unit test: verifies monoid -> legacy .stillfail fallback, own .monoid preference,
-// and custom MBUI_STATION_ID / MBUI_STATION_LABEL service derivation.
+// and custom STILLFAIL_STATION_ID / STILLFAIL_STATION_LABEL service derivation.
 #include "station_home.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,7 +61,7 @@ int main(void) {
     check(t.is_legacy_fallback == 0, "fresh monoid not fallback");
   }
 
-  // 5. Custom MBUI_STATION_ID / MBUI_STATION_LABEL derives its own systemd unit & macOS rescue label.
+  // 5. Custom STILLFAIL_STATION_ID / STILLFAIL_STATION_LABEL derives its own systemd unit & macOS rescue label.
   {
     station_target t = station_home_resolve("acme", "Acme", "com.acme.station", 0, 1);
     check(strcmp(t.id, "acme") == 0, "custom id preserved");
@@ -73,7 +73,7 @@ int main(void) {
     check(t.is_legacy_fallback == 0, "custom id never triggers monoid fallback");
   }
 
-  // 6. Custom MBUI_STATION_LABEL without .station suffix appends .rescue.
+  // 6. Custom STILLFAIL_STATION_LABEL without .station suffix appends .rescue.
   {
     station_target t = station_home_resolve("monoid", "monoid", "com.custom.agent", 1, 0);
     check(strcmp(t.mac_label, "com.custom.agent") == 0, "non-.station label preserved");

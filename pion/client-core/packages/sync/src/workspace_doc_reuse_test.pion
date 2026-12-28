@@ -1,0 +1,536 @@
+// Regression test for W178: remaining sync/ workspace readers reuse `ClientCore::workspace_doc` /
+// `ClientCore::workspace_kept` on real SQLite (`sqlite_shell`), covering:
+// 1. warm reuse with 0 additional `FROM workspace` SQL statements and 0 additional `workspace_parses`;
+// 2. write invalidation, read-only external-handle fallback (fresh reads, deduplicated parses), and closed-db safety;
+// 3. invalid JSON and missing-row boundary equivalence (preserving `true` for row-presence checks on non-JSON text).
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let WDR_WS : String = "wdr-ws"
+let WDR_ST : String = "wdr-ws/st-a"
+let WDR_SUB : String = "u-alice"
+
+fn wdr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("workspace_doc reuse check failed: " + msg)
+  }
+}
+
+fn wdr_workspace_json(
+  name : String,
+  rev : Int,
+  role : String,
+  locked : Bool,
+  lock_seq : Int,
+  lock_hash : String,
+  lock_genesis : String,
+  station_id : String,
+  station_name : String,
+  last_seen : Int,
+  member_sub : String,
+  member_email : String,
+  member_name : String,
+) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(WDR_WS)),
+    ("name", base_codec::json_str(name)),
+    ("rev", base_codec::json_int(rev)),
+    ("role", base_codec::json_str(role)),
+    ("locked", base_codec::json_bool(locked)),
+    ("lock", base_codec::json_obj([
+      ("seq", base_codec::json_int(lock_seq)),
+      ("hash", base_codec::json_str(lock_hash)),
+      ("genesis", base_codec::json_str(lock_genesis)),
+    ])),
+    ("stations", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str(station_id)),
+        ("name", base_codec::json_str(station_name)),
+        ("last_seen", base_codec::json_int(last_seen)),
+      ]),
+    ])),
+    ("members", base_codec::json_arr([
+      base_codec::json_obj([
+        ("sub", base_codec::json_str(member_sub)),
+        ("email", base_codec::json_str(member_email)),
+        ("name", base_codec::json_str(member_name)),
+        ("role", base_codec::json_str(role)),
+      ]),
+    ])),
+  ]))
+}
+
+fn wdr_rev_event(before : Int, after : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("rev", base_codec::json_arr([base_codec::json_int(before), base_codec::json_int(after)])),
+  ])
+}
+
+fn wdr_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, acct : String, doc : String) -> ClientCore {
+  seed_empty_account(s, acct)
+  let h = match store::open_account_db(s.sh, acct) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("workspace_doc reuse: open: " + e.message)
+  }
+  let core = ClientCore::new(WDR_WS, WDR_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub(WDR_SUB)
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(WDR_WS, WDR_ST)
+  core.keep_workspace_owners([(WDR_WS, WDR_SUB)])
+  core.membership.workspace_event_base.set(WDR_WS, (WDR_SUB, core.auth.workspace_auth_gen(WDR_WS)))
+  core.note_station_link(WDR_ST, ConnectionState::Disconnected("away"))
+  // Leave `core.membership.role_of(WDR_WS)` unset so `choose_ws_held` reaches `workspace_kept`.
+  wdr_must(core.membership.role_of(WDR_WS).is_none(), "role_of must stay unset to exercise workspace_kept")
+  match store::upsert_workspace(core.db, WDR_WS, doc, confirmed=Some(1000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("workspace_doc reuse: seed workspace: " + e.message)
+  }
+  core
+}
+
+fn wdr_pending_rename(core : ClientCore, ws : String, expected_name : String) -> Unit {
+  let params = base_codec::json_obj([
+    ("account", base_codec::json_str(WDR_SUB)),
+    ("workspace", base_codec::json_str(ws)),
+    ("name", base_codec::json_str(expected_name)),
+  ])
+  let op = match ops_request("workspace.rename", params) {
+    OpResult::Ok(op) => op
+    _ => panic("wdr_pending_rename: invalid workspace.rename op")
+  }
+  core.ws_renames.seq += 1
+  core.ws_renames.shown.set(ws, [WsRename::{
+    id: 700L + core.ws_renames.seq.to_int64(),
+    op,
+    params,
+    sub: WDR_SUB,
+    fields: [("name", Some(expected_name))],
+    seq: core.ws_renames.seq,
+    gen: core.auth.workspace_auth_gen(ws),
+    state: 1,
+  }])
+}
+
+fn wdr_rename_station_params(ws : String, sid : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("account", base_codec::json_str(WDR_SUB)),
+    ("workspace", base_codec::json_str(ws)),
+    ("station", base_codec::json_str(sid)),
+    ("name", base_codec::json_str("Renamed")),
+  ])
+}
+
+fn wdr_new_chat_topic(ws : String) -> protocol::Topic {
+  protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(ws))] }
+}
+
+fn wdr_assert_all(
+  core : ClientCore,
+  label : String,
+  name : String,
+  rev : Int,
+  role : String,
+  locked : Bool,
+  lock_seq : Int,
+  lock_hash : String,
+  lock_genesis : String,
+  station_id : String,
+  station_name : String,
+  last_seen : Double,
+  member_sub : String,
+  member_name : String,
+) -> Unit {
+  let rigs = core.rigs_view_of(WDR_WS)
+  wdr_must(present::cj_string(rigs, "name") == Some(name), label + ": rigs_view_of name")
+  wdr_must(core.station_is_accounts(WDR_ST), label + ": station_is_accounts")
+  wdr_must(core.choose_ws_held(WDR_WS), label + ": choose_ws_held")
+  wdr_must(core.newcomers_role(WDR_WS) == role, label + ": newcomers_role")
+  match core.lock_view_says(WDR_WS) {
+    Some(h) => wdr_must(h.seq == lock_seq && h.hash == lock_hash && h.genesis == lock_genesis, label + ": lock_view_says value")
+    None => panic(label + ": lock_view_says returned None")
+  }
+  wdr_must(core.lock_view_cloud_says(WDR_WS) == Some(lock_hash), label + ": lock_view_cloud_says")
+  let people = core.lock_people(WDR_WS)
+  wdr_must(people.length() == 1, label + ": lock_people count")
+  match people.get(member_sub) {
+    Some(m) => wdr_must(present::cj_string(m, "name") == Some(member_name), label + ": lock_people name")
+    None => panic(label + ": lock_people missing member")
+  }
+  let members = core.preset_members(WDR_WS)
+  wdr_must(members.length() == 1 && present::cj_string(members[0], "sub") == Some(member_sub), label + ": preset_members")
+  wdr_must(core.personal_workspace_name(WDR_WS) == name, label + ": personal_workspace_name")
+  let listed = core.personal_listed_named(WDR_WS)
+  wdr_must(listed.length() == 1 && listed[0].0 == station_id && listed[0].1 == Some(last_seen) && listed[0].2 == station_name, label + ": personal_listed_named")
+  match core.vault_ws_read(WDR_WS) {
+    (Some(v), true) => wdr_must(present::cj_string(v, "name") == Some(name), label + ": vault_ws_read name")
+    _ => panic(label + ": vault_ws_read unexpected result")
+  }
+  match core.joinable_listed(WDR_WS, "stations") {
+    Some(xs) => wdr_must(xs.length() == 1 && present::cj_string(xs[0], "id") == Some(station_id), label + ": joinable_listed")
+    None => panic(label + ": joinable_listed returned None")
+  }
+  // `rev: [rev, rev]` returns `Some(false)` iff `held.rev >= rev`, and `rev: [rev + 1, rev + 1]` returns `None`.
+  wdr_must(core.cloud_workspace_patch(WDR_SUB, WDR_WS, wdr_rev_event(rev, rev), 100L) == Some(false), label + ": cloud_workspace_patch current rev")
+  wdr_must(core.cloud_workspace_patch(WDR_SUB, WDR_WS, wdr_rev_event(rev + 1, rev + 1), 100L).is_none(), label + ": cloud_workspace_patch higher rev")
+  wdr_must(core.roster_change_refused(WDR_SUB, WDR_WS) == locked, label + ": roster_change_refused")
+  wdr_must(core.evaluate_new_chat_topic(901L, wdr_new_chat_topic(WDR_WS)) is Some(protocol::CoreEvent::Value(901L, _, _)), label + ": evaluate_new_chat_topic Value")
+  match core.rename_station_mark(902L, wdr_rename_station_params(WDR_WS, station_id)) {
+    Some(protocol::CoreEvent::Err(902L, e)) =>
+    wdr_must(e.code == "station_offline" && e.message.contains(station_name), label + ": rename_station_mark offline name: " + e.code + " " + e.message)
+    _ => panic(label + ": rename_station_mark expected station_offline")
+  }
+  wdr_must(!core.vault_stationless(WDR_WS, "v1"), label + ": vault_stationless with listed station")
+  wdr_pending_rename(core, WDR_WS, name)
+  core.ws_renames_known(WDR_WS)
+  wdr_must(core.ws_renames.shown.get(WDR_WS).is_none(), label + ": ws_renames_known resolves matching rename")
+}
+
+fn wdr_assert_closed_safe(core : ClientCore) -> Unit {
+  wdr_must(base_codec::json_eq(core.rigs_view_of(WDR_WS), base_codec::json_obj([])), "closed: rigs_view_of")
+  wdr_must(!core.station_is_accounts(WDR_ST), "closed: station_is_accounts")
+  wdr_must(!core.choose_ws_held(WDR_WS), "closed: choose_ws_held")
+  wdr_must(core.newcomers_role(WDR_WS) == "", "closed: newcomers_role")
+  wdr_must(core.lock_view_says(WDR_WS).is_none(), "closed: lock_view_says")
+  wdr_must(core.lock_view_cloud_says(WDR_WS).is_none(), "closed: lock_view_cloud_says")
+  wdr_must(core.lock_people(WDR_WS).length() == 0, "closed: lock_people")
+  wdr_must(core.preset_members(WDR_WS).length() == 0, "closed: preset_members")
+  wdr_must(core.personal_workspace_name(WDR_WS) == WDR_WS, "closed: personal_workspace_name")
+  wdr_must(core.personal_listed_named(WDR_WS).length() == 0, "closed: personal_listed_named")
+  wdr_must(core.vault_ws_read(WDR_WS) is (None, false), "closed: vault_ws_read")
+  wdr_must(core.joinable_listed(WDR_WS, "stations").is_none(), "closed: joinable_listed")
+  wdr_must(core.cloud_workspace_patch(WDR_SUB, WDR_WS, wdr_rev_event(1, 1), 100L).is_none(), "closed: cloud_workspace_patch")
+  wdr_must(core.roster_change_refused(WDR_SUB, WDR_WS), "closed: roster_change_refused")
+  wdr_must(core.evaluate_new_chat_topic(901L, wdr_new_chat_topic(WDR_WS)) is Some(protocol::CoreEvent::Err(901L, _)), "closed: evaluate_new_chat_topic")
+  match core.rename_station_mark(902L, wdr_rename_station_params(WDR_WS, "st-a")) {
+    Some(protocol::CoreEvent::Err(902L, e)) => wdr_must(e.code == "invalid", "closed: rename_station_mark " + e.code)
+    _ => panic("closed: rename_station_mark expected invalid")
+  }
+  wdr_must(!core.vault_stationless(WDR_WS, "v1"), "closed: vault_stationless")
+  wdr_pending_rename(core, WDR_WS, "Gamma")
+  core.ws_renames_known(WDR_WS)
+  wdr_must(core.ws_renames.shown.get(WDR_WS).is_some(), "closed: ws_renames_known keeps pending rename")
+}
+
+test "workspace_doc reuse: warm readers issue zero workspace SQL and zero extra parses" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let doc1 = wdr_workspace_json("Alpha", 1, "owner", true, 3, "h-v1", "g-v1", "st-a", "Station A", 1200, "u-alice", "alice@example.com", "Alice")
+  let core = wdr_open(rt, s, "wdr-warm", doc1)
+  // Warm cache once and grab the cached Json instance.
+  let doc1_obj = match core.workspace_doc(WDR_WS) {
+    sql::SqlResult::Ok(Some(j)) => j
+    _ => panic("expected cached doc1 object")
+  }
+  let from = s.ran.length()
+  let p0 = core.station_searches.workspace_parses
+  match core.vault_ws_read(WDR_WS) {
+    (Some(v), true) => wdr_must(physical_equal(v, doc1_obj), "warm: vault_ws_read must reuse exact cached Json object")
+    _ => panic("warm: vault_ws_read unexpected result")
+  }
+  wdr_assert_all(core, "warm", "Alpha", 1, "owner", true, 3, "h-v1", "g-v1", "st-a", "Station A", 1200.0, "u-alice", "Alice")
+  let ws_sql = co_ran(s, from, "FROM workspace ")
+  let parses = core.station_searches.workspace_parses - p0
+  wdr_must(ws_sql == 0, "expected 0 FROM workspace queries, got " + ws_sql.to_string())
+  wdr_must(parses == 0L, "expected 0 workspace_parses delta, got " + parses.to_string())
+  let _ = core.db.close()
+}
+
+test "workspace_doc reuse: write invalidation, read-only fallback, and closed db safety" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let doc1 = wdr_workspace_json("Alpha", 1, "owner", false, 3, "h-v1", "g-v1", "st-a", "Station A", 1200, "u-alice", "alice@example.com", "Alice")
+  let doc2 = wdr_workspace_json("Beta", 2, "admin", true, 7, "h-v2", "g-v2", "st-b", "Station B", 2400, "u-bob", "bob@example.com", "Bob")
+  let doc3 = wdr_workspace_json("Gamma", 3, "member", true, 9, "h-v3", "g-v3", "st-c", "Station C", 3600, "u-carol", "carol@example.com", "Carol")
+  let core = wdr_open(rt, s, "wdr-inval", doc1)
+  wdr_assert_all(core, "v1", "Alpha", 1, "owner", false, 3, "h-v1", "g-v1", "st-a", "Station A", 1200.0, "u-alice", "Alice")
+  let doc1_obj = match core.workspace_doc(WDR_WS) {
+    sql::SqlResult::Ok(Some(j)) => j
+    _ => panic("v1: expected cached doc1")
+  }
+  wdr_must(core.roster_change_refused("other-sub", WDR_WS), "v1: wrong sub refused")
+
+  // In-handle update must immediately invalidate, allocate a distinct Json object, and reflect v2.
+  match store::upsert_workspace(core.db, WDR_WS, doc2, confirmed=Some(2000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("upsert v2: " + e.message)
+  }
+  let doc2_obj = match core.workspace_doc(WDR_WS) {
+    sql::SqlResult::Ok(Some(j)) => j
+    _ => panic("v2: expected cached doc2")
+  }
+  wdr_must(!physical_equal(doc2_obj, doc1_obj), "v2: updated doc must replace cached object")
+  match core.vault_ws_read(WDR_WS) {
+    (Some(v2), true) => wdr_must(physical_equal(v2, doc2_obj) && !physical_equal(v2, doc1_obj), "v2: vault_ws_read returns new cached object")
+    _ => panic("v2: vault_ws_read unexpected result")
+  }
+  wdr_assert_all(core, "v2", "Beta", 2, "admin", true, 7, "h-v2", "g-v2", "st-b", "Station B", 2400.0, "u-bob", "Bob")
+
+  // Non-matching pending rename stays kept until the workspace doc carries that name.
+  wdr_pending_rename(core, WDR_WS, "Gamma")
+  core.ws_renames_known(WDR_WS)
+  wdr_must(core.ws_renames.shown.get(WDR_WS).is_some(), "v2: non-matching rename stays pending")
+
+  // Read-only handle falls back to reading SQLite directly, sees external updates, and avoids re-parsing unchanged text.
+  core.db.set_read_only(true)
+  let from_same = s.ran.length()
+  let p_same = core.station_searches.workspace_parses
+  wdr_assert_all(core, "ro-same-v2", "Beta", 2, "admin", true, 7, "h-v2", "g-v2", "st-b", "Station B", 2400.0, "u-bob", "Bob")
+  wdr_must(co_ran(s, from_same, "FROM workspace ") > 0, "read-only handle must re-read workspace table")
+  wdr_must(core.station_searches.workspace_parses == p_same, "read-only unchanged text must not re-parse")
+
+  let other = match store::open_account_db(s.sh, "wdr-inval") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open other handle: " + e.message)
+  }
+  match store::upsert_workspace(other, WDR_WS, doc3, confirmed=Some(3000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("external upsert v3: " + e.message)
+  }
+  let p_ext = core.station_searches.workspace_parses
+  wdr_assert_all(core, "ro-ext-v3", "Gamma", 3, "member", true, 9, "h-v3", "g-v3", "st-c", "Station C", 3600.0, "u-carol", "Carol")
+  wdr_must(core.station_searches.workspace_parses == p_ext + 1L, "external change must re-parse exactly once")
+  let p_ext_repeat = core.station_searches.workspace_parses
+  wdr_assert_all(core, "ro-ext-v3-repeat", "Gamma", 3, "member", true, 9, "h-v3", "g-v3", "st-c", "Station C", 3600.0, "u-carol", "Carol")
+  wdr_must(core.station_searches.workspace_parses == p_ext_repeat, "repeat read of unchanged external text must not re-parse")
+  let _ = other.close()
+  core.db.set_read_only(false)
+
+  // Closed database returns safe defaults without crashing.
+  let _ = core.db.close()
+  wdr_assert_closed_safe(core)
+}
+
+test "workspace_doc reuse: non-JSON text, non-object JSON, and missing row boundaries" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let doc1 = wdr_workspace_json("Alpha", 1, "owner", false, 3, "h-v1", "g-v1", "st-a", "Station A", 1200, "u-alice", "alice@example.com", "Alice")
+  let core = wdr_open(rt, s, "wdr-boundary", doc1)
+  wdr_assert_all(core, "seed", "Alpha", 1, "owner", false, 3, "h-v1", "g-v1", "st-a", "Station A", 1200.0, "u-alice", "Alice")
+
+  // Empty stations list permits vault_stationless; missing members array still refuses roster changes; missing stations waits newChat.
+  let empty_doc = "{\"id\":\"" + WDR_WS + "\",\"name\":\"Empty\",\"locked\":false,\"stations\":[]}"
+  match store::upsert_workspace(core.db, WDR_WS, empty_doc, confirmed=Some(1500L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("upsert empty_doc: " + e.message)
+  }
+  let _ = core.workspace_doc(WDR_WS)
+  let from_empty = s.ran.length()
+  let p_empty = core.station_searches.workspace_parses
+  wdr_must(core.vault_stationless(WDR_WS, "v1"), "empty stations: vault_stationless true")
+  wdr_must(core.roster_change_refused(WDR_SUB, WDR_WS), "missing members: roster_change_refused true")
+  wdr_must(co_ran(s, from_empty, "FROM workspace ") == 0 && core.station_searches.workspace_parses == p_empty, "empty stations: warm reuse")
+
+  let no_stations_doc = "{\"id\":\"" + WDR_WS + "\",\"name\":\"NoStations\",\"locked\":false,\"members\":[]}"
+  match store::upsert_workspace(core.db, WDR_WS, no_stations_doc, confirmed=Some(1750L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("upsert no_stations_doc: " + e.message)
+  }
+  wdr_must(core.evaluate_new_chat_topic(910L, wdr_new_chat_topic(WDR_WS)) is Some(protocol::CoreEvent::Waiting(910L)), "missing stations: newChat waits")
+  wdr_must(!core.roster_change_refused(WDR_SUB, WDR_WS), "unlocked with members array: roster_change_refused false")
+  wdr_must(!core.vault_stationless(WDR_WS, "v1"), "missing stations: vault_stationless false")
+
+  // Invalid JSON: row-presence checks remain true, document readers match legacy fallbacks.
+  match store::upsert_workspace(core.db, WDR_WS, "{not-json", confirmed=Some(2000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("upsert invalid json: " + e.message)
+  }
+  wdr_must(core.station_is_accounts(WDR_ST), "non-json: station_is_accounts stays true")
+  wdr_must(core.choose_ws_held(WDR_WS), "non-json: choose_ws_held stays true")
+  wdr_must(base_codec::json_eq(core.rigs_view_of(WDR_WS), base_codec::json_obj([])), "non-json: rigs_view_of")
+  wdr_must(core.newcomers_role(WDR_WS) == "", "non-json: newcomers_role")
+  wdr_must(core.lock_view_says(WDR_WS).is_none(), "non-json: lock_view_says")
+  wdr_must(core.lock_view_cloud_says(WDR_WS).is_none(), "non-json: lock_view_cloud_says")
+  wdr_must(core.lock_people(WDR_WS).length() == 0, "non-json: lock_people")
+  wdr_must(core.preset_members(WDR_WS).length() == 0, "non-json: preset_members")
+  wdr_must(core.personal_workspace_name(WDR_WS) == WDR_WS, "non-json: personal_workspace_name")
+  wdr_must(core.personal_listed_named(WDR_WS).length() == 0, "non-json: personal_listed_named")
+  wdr_must(core.vault_ws_read(WDR_WS) is (None, true), "non-json: vault_ws_read")
+  wdr_must(core.joinable_listed(WDR_WS, "stations").is_none(), "non-json: joinable_listed")
+  wdr_must(core.cloud_workspace_patch(WDR_SUB, WDR_WS, wdr_rev_event(1, 1), 100L).is_none(), "non-json: cloud_workspace_patch")
+  wdr_must(core.roster_change_refused(WDR_SUB, WDR_WS), "non-json: roster_change_refused")
+  wdr_must(core.evaluate_new_chat_topic(911L, wdr_new_chat_topic(WDR_WS)) is Some(protocol::CoreEvent::Waiting(911L)), "non-json: newChat waits")
+  match core.rename_station_mark(912L, wdr_rename_station_params(WDR_WS, "st-a")) {
+    Some(protocol::CoreEvent::Err(912L, e)) => wdr_must(e.code == "invalid", "non-json: rename_station_mark " + e.code)
+    _ => panic("non-json: rename_station_mark expected invalid")
+  }
+  wdr_must(!core.vault_stationless(WDR_WS, "v1"), "non-json: vault_stationless")
+  wdr_pending_rename(core, WDR_WS, "Alpha")
+  core.ws_renames_known(WDR_WS)
+  wdr_must(core.ws_renames.shown.get(WDR_WS).is_some(), "non-json: ws_renames_known keeps pending rename")
+
+  // Valid JSON that is not an object: `vault_ws_read` still returns `(None, true)`.
+  match store::upsert_workspace(core.db, WDR_WS, "[1,2]", confirmed=Some(2500L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("upsert array json: " + e.message)
+  }
+  wdr_must(core.station_is_accounts(WDR_ST), "array-json: station_is_accounts stays true")
+  wdr_must(core.choose_ws_held(WDR_WS), "array-json: choose_ws_held stays true")
+  wdr_must(core.vault_ws_read(WDR_WS) is (None, true), "array-json: vault_ws_read")
+  wdr_must(core.roster_change_refused(WDR_SUB, WDR_WS), "array-json: roster_change_refused")
+  wdr_must(!core.vault_stationless(WDR_WS, "v1"), "array-json: vault_stationless")
+
+  // Missing row: row-presence checks return false; `vault_ws_read` returns `(None, true)`.
+  match core.db.run("DELETE FROM workspace WHERE id = ?", params=[base_codec::json_str(WDR_WS)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("delete workspace row: " + e.message)
+  }
+  wdr_must(!core.station_is_accounts(WDR_ST), "missing: station_is_accounts false")
+  wdr_must(!core.choose_ws_held(WDR_WS), "missing: choose_ws_held false")
+  wdr_must(core.vault_ws_read(WDR_WS) is (None, true), "missing: vault_ws_read")
+  wdr_must(base_codec::json_eq(core.rigs_view_of(WDR_WS), base_codec::json_obj([])), "missing: rigs_view_of")
+  wdr_must(core.newcomers_role(WDR_WS) == "", "missing: newcomers_role")
+  wdr_must(core.lock_view_says(WDR_WS).is_none(), "missing: lock_view_says")
+  wdr_must(core.preset_members(WDR_WS).length() == 0, "missing: preset_members")
+  wdr_must(core.joinable_listed(WDR_WS, "stations").is_none(), "missing: joinable_listed")
+  wdr_must(core.roster_change_refused(WDR_SUB, WDR_WS), "missing: roster_change_refused")
+  wdr_must(core.evaluate_new_chat_topic(913L, wdr_new_chat_topic(WDR_WS)) is Some(protocol::CoreEvent::Err(913L, _)), "missing: newChat refuses unheld workspace")
+  match core.rename_station_mark(914L, wdr_rename_station_params(WDR_WS, "st-a")) {
+    Some(protocol::CoreEvent::Err(914L, e)) => wdr_must(e.code == "invalid", "missing: rename_station_mark " + e.code)
+    _ => panic("missing: rename_station_mark expected invalid")
+  }
+  wdr_must(!core.vault_stationless(WDR_WS, "v1"), "missing: vault_stationless")
+  wdr_pending_rename(core, WDR_WS, "Alpha")
+  core.ws_renames_known(WDR_WS)
+  wdr_must(core.ws_renames.shown.get(WDR_WS).is_some(), "missing: ws_renames_known keeps pending rename")
+  let _ = core.db.close()
+}
+
+fn wdr_xs_account(
+  rt : effect::Runtime,
+  s : sqlite_shell::SqliteShell,
+  acct : String,
+  home : String,
+  sub : String,
+  email : String,
+  st : XsStation,
+  places : Array[(String, String, String, String)],
+) -> ClientCore {
+  seed_empty_account(s, acct)
+  let h = match store::open_account_db(s.sh, acct) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("wdr_xs_account open " + acct + ": " + e.message)
+  }
+  let core = ClientCore::new(xshare_ws_of(home), home, rt, h.db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub(sub)
+  let me : Array[(String, String, String)] = []
+  for p in places { me.push((p.0, p.1, p.2)) }
+  match core.commit_cloud_me(mt_make_me(sub, email, me), req_seq=1L) {
+    Ok(true) => ()
+    _ => panic("wdr_xs_account me committed for " + acct)
+  }
+  for p in places {
+    let raw = "{\"id\":\"" + p.0 + "\",\"name\":\"" + p.1 + "\",\"stations\":" + p.3 + "}"
+    match store::upsert_workspace(core.db, p.0, raw, confirmed=Some(1000L)) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("wdr_xs_account upsert " + p.0 + ": " + e.message)
+    }
+  }
+  core.set_online(true)
+  core
+}
+
+test "workspace_doc reuse: xshare reads and caches foreign workspace on owner core without cross-core bleed" {
+  let rt = effect::Runtime::new()
+  let sa = sqlite_shell::SqliteShell::new(rt)
+  let sb = sqlite_shell::SqliteShell::new(rt)
+  let st_a = XsStation::new()
+  let st_b = XsStation::new()
+  let ws_a = "wdr-ws-a"
+  let ws_b = "wdr-ws-b"
+  let a = wdr_xs_account(rt, sa, "wdr-xs-a", ws_a + "/st-a", "u-alice", "alice@example.com", st_a, [
+    (ws_a, "Core", "owner", "[{\"id\":\"st-a\",\"name\":\"Maple\"}]"),
+  ])
+  // Plant a decoy stale row for ws_b inside A's own DB; xshare MUST ignore it and read B's DB/cache.
+  match store::upsert_workspace(a.db, ws_b, "{\"id\":\"" + ws_b + "\",\"name\":\"Stale\",\"stations\":[{\"id\":\"stale-st\",\"name\":\"Stale\"}]}", confirmed=Some(1000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("seed decoy ws_b in A: " + e.message)
+  }
+  let b = wdr_xs_account(rt, sb, "wdr-xs-b", ws_b + "/sb1", "u-bob", "bob@example.com", st_b, [
+    (ws_b, "Beta", "member", "[{\"id\":\"sb1\",\"name\":\"Birch\"}]"),
+  ])
+  let owner = fn(ws : String) -> Option[ClientCore] {
+    if ws == ws_a { Some(a) } else if ws == ws_b { Some(b) } else { None }
+  }
+  a.set_slot_peers(Some(SlotPeers::{ cores: fn() -> Array[ClientCore] { [a, b] }, owner, answers_all: fn() -> Bool { true } }))
+  b.set_slot_peers(Some(SlotPeers::{ cores: fn() -> Array[ClientCore] { [a, b] }, owner, answers_all: fn() -> Bool { false } }))
+  wdr_must(physical_equal(a.core_of_workspace(ws_b), b), "owner of ws_b must be core B")
+  xs_put_thread(a, ws_a + "/st-a", 7, "{\"id\":7,\"home\":\"s-1\"}")
+
+  // 1) Cold xshare_workspace_has_stations reads & caches ws_b on B alone, never touching A's decoy or cache.
+  let sa0 = sa.ran.length()
+  let sb0 = sb.ran.length()
+  let pa0 = a.station_searches.workspace_parses
+  let pb0 = b.station_searches.workspace_parses
+  wdr_must(a.xshare_workspace_has_stations(ws_b), "cold: ws_b has stations on B")
+  let sa_sql0 = co_ran(sa, sa0, "FROM workspace ")
+  let sb_sql0 = co_ran(sb, sb0, "FROM workspace ")
+  wdr_must(
+    sa_sql0 == 0 && a.station_searches.workspace_parses == pa0,
+    "cold: A must not query or parse ws_b (sa_sql=" + sa_sql0.to_string() + ", pa=" + (a.station_searches.workspace_parses - pa0).to_string() + ")",
+  )
+  // `commit_cloud_me` warmed `store`'s `workspace_all` row cache on B, so `upsert_workspace` keeps it hot (0 SQL);
+  // `workspace_kept` still parses `ws_b` exactly once on B (and never on A).
+  wdr_must(
+    sb_sql0 == 0 && b.station_searches.workspace_parses == pb0 + 1L,
+    "cold: B parses ws_b once from row cache (sb_sql=" + sb_sql0.to_string() + ", pb=" + (b.station_searches.workspace_parses - pb0).to_string() + ")",
+  )
+  wdr_must(a.station_searches.workspace_docs.get(ws_b).is_none(), "cold: A cache must not store ws_b")
+  wdr_must(b.station_searches.workspace_docs.get(ws_b).is_some(), "cold: B cache must store ws_b")
+
+  // 2) Warm xshare_workspace_has_stations + xshare_share hit B's cache with 0 workspace SQL and 0 parses.
+  let sa1 = sa.ran.length()
+  let sb1 = sb.ran.length()
+  let pb1 = b.station_searches.workspace_parses
+  wdr_must(a.xshare_workspace_has_stations(ws_b), "warm: ws_b has stations on B")
+  let _ = xs_call(a, 1, "chat.xshare", "{\"station\":\"" + ws_a + "/st-a\",\"session\":\"s-1\",\"thread\":7,\"to\":[\"" + ws_b + "\"]}")
+  let _ = rt.run_ready()
+  wdr_must(co_ran(sa, sa1, "FROM workspace ") == 0 && a.station_searches.workspace_parses == pa0, "warm xshare_share: A does not read decoy ws_b")
+  wdr_must(co_ran(sb, sb1, "FROM workspace ") == 0 && b.station_searches.workspace_parses == pb1, "warm xshare_share: B hits cached ws_b")
+  wdr_must(a.station_searches.workspace_docs.get(ws_b).is_none(), "warm xshare_share: A cache still excludes ws_b")
+  match st_a.body_of("PUT", "/sessions/s-1/xshare") {
+    Some(body) => wdr_must(body.contains("\"stations\":[{\"id\":\"sb1\",\"name\":\"Birch\"}]") && !body.contains("stale-st"), "xshare v1 body: " + body)
+    None => panic("expected PUT /sessions/s-1/xshare v1")
+  }
+  st_a.answer("PUT", "/sessions/s-1/xshare", 200, "{\"xshare\":{\"to\":[{\"workspace\":\"" + ws_b + "\",\"name\":\"Beta\"}],\"write\":false}}")
+  let _ = rt.run_ready()
+  st_b.answer("PUT", "/xshare/hosts", 200, "{}")
+  let _ = rt.run_ready()
+  wdr_must(ok_value(xs_answer_of(a, 1)).is_some(), "xshare v1 answered ok")
+
+  // 3) Updating ws_b in B's DB invalidates B's cache immediately and reflects the new station on next share.
+  match store::upsert_workspace(b.db, ws_b, "{\"id\":\"" + ws_b + "\",\"name\":\"Beta\",\"stations\":[{\"id\":\"sb2\",\"name\":\"Elm\"}]}", confirmed=Some(2000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("update ws_b in B: " + e.message)
+  }
+  let pa2 = a.station_searches.workspace_parses
+  let pb2 = b.station_searches.workspace_parses
+  wdr_must(a.xshare_workspace_has_stations(ws_b), "updated: ws_b still has stations on B")
+  wdr_must(b.station_searches.workspace_parses == pb2 + 1L, "updated: B re-parsed ws_b exactly once")
+  wdr_must(a.station_searches.workspace_parses == pa2 && a.station_searches.workspace_docs.get(ws_b).is_none(), "updated: A remains isolated")
+  let _ = xs_call(a, 2, "chat.xshare", "{\"station\":\"" + ws_a + "/st-a\",\"session\":\"s-1\",\"thread\":7,\"to\":[\"" + ws_b + "\"]}")
+  let _ = rt.run_ready()
+  match st_a.body_of("PUT", "/sessions/s-1/xshare") {
+    Some(body) => wdr_must(body.contains("\"stations\":[{\"id\":\"sb2\",\"name\":\"Elm\"}]") && !body.contains("sb1") && !body.contains("stale-st"), "xshare v2 body: " + body)
+    None => panic("expected PUT /sessions/s-1/xshare v2")
+  }
+  st_a.answer("PUT", "/sessions/s-1/xshare", 200, "{\"xshare\":{\"to\":[{\"workspace\":\"" + ws_b + "\",\"name\":\"Beta\"}],\"write\":false}}")
+  let _ = rt.run_ready()
+  wdr_must(ok_value(xs_answer_of(a, 2)).is_some(), "xshare v2 answered ok")
+
+  // 4) Removing stations from ws_b in B causes xshare_workspace_has_stations to return false and xshare_share to refuse not_ready.
+  match store::upsert_workspace(b.db, ws_b, "{\"id\":\"" + ws_b + "\",\"name\":\"Beta\"}", confirmed=Some(3000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("remove stations from ws_b: " + e.message)
+  }
+  wdr_must(!a.xshare_workspace_has_stations(ws_b), "no stations on B: false despite decoy in A")
+  let _ = xs_call(a, 3, "chat.xshare", "{\"station\":\"" + ws_a + "/st-a\",\"session\":\"s-1\",\"thread\":7,\"to\":[\"" + ws_b + "\"]}")
+  let _ = rt.run_ready()
+  wdr_must(err_code(xs_answer_of(a, 3)) == "not_ready", "no stations on B: xshare_share returns not_ready")
+  let _ = a.db.close()
+  let _ = b.db.close()
+}

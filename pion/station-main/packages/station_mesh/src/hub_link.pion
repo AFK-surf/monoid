@@ -10,15 +10,22 @@ pub enum HubInput {
   Stream(HubFrame)
   InvalidStream(Int64, Int)
   Dropped(String)
+  // The hub refused this connection before its welcome: its `code`, and its `error` words ("" none).
+  Refused(String, String)
   Ignored
 }
 
 pub struct HubLinkMachine {
   pub inbox : HubInbox
   pub mut cursor : HubCursor
+  pub mut hub_id : String
+  pub mut conn_gen : Int64
   pub mut welcomed : Bool
   pub mut streams : Bool
+  pub mut duplex : Bool
   pub mut connectors : Bool
+  // The hub keeps the workspaces' records (`records` in its welcome, hub-protocol.ts `HUB_RECORDS`).
+  pub mut records : Bool
   mut challenged : Bool
   mut heard_at : Int64
   mut ping_at : Int64
@@ -26,19 +33,23 @@ pub struct HubLinkMachine {
 }
 
 pub fn HubLinkMachine::new(cursor : HubCursor) -> HubLinkMachine {
-  HubLinkMachine::{ cursor, inbox: HubInbox::new(cursor), welcomed: false, streams: false, connectors: false, challenged: false, heard_at: 0L, ping_at: 0L, ping_id: 0L }
+  HubLinkMachine::{ cursor, hub_id: "", conn_gen: 0L, inbox: HubInbox::new(cursor), welcomed: false, streams: false, duplex: false, connectors: false, records: false, challenged: false, heard_at: 0L, ping_at: 0L, ping_id: 0L }
 }
 
 pub fn HubLinkMachine::connected(self : HubLinkMachine, now : Int64) -> Unit {
+  self.conn_gen += 1L
   self.heard_at = now
   self.ping_at = now + HUB_PING_MS
 }
 
 pub fn HubLinkMachine::lost(self : HubLinkMachine) -> Unit {
+  self.conn_gen += 1L
   self.challenged = false
   self.welcomed = false
   self.streams = false
+  self.duplex = false
   self.connectors = false
+  self.records = false
   self.inbox.lost()
 }
 
@@ -56,12 +67,15 @@ pub fn HubLinkMachine::text(self : HubLinkMachine, text : String, now : Int64) -
     }
     "welcome" if self.challenged && !self.welcomed => {
       self.welcomed = true
+      self.hub_id = station_common::json_str_field(frame, "hubId").unwrap_or("")
       match base_codec::json_get(frame, "caps") {
         Some(Arr(caps)) => {
           for cap in caps {
             match cap {
               Str(v) if v == HUB_STREAMS_V1 => self.streams = true
+              Str(v) if v == HUB_DUPLEX_V1 => self.duplex = true
               Str("connectors") => self.connectors = true
+              Str("records") => self.records = true
               _ => ()
             }
           }
@@ -73,7 +87,7 @@ pub fn HubLinkMachine::text(self : HubLinkMachine, text : String, now : Int64) -
     "ping" => HubInput::Send(hub_pong(station_common::json_str_field(frame, "id").unwrap_or("")))
     "pong" => HubInput::Ignored
     "kicked" => HubInput::Dropped(station_common::json_str_field(frame, "reason").unwrap_or(""))
-    "error" if !self.welcomed => HubInput::Dropped(station_common::json_str_field(frame, "code").unwrap_or(""))
+    "error" if !self.welcomed => HubInput::Refused(station_common::json_str_field(frame, "code").unwrap_or(""), station_common::json_str_field(frame, "error").unwrap_or(""))
     _ if self.welcomed => HubInput::Control(frame)
     _ => HubInput::Ignored
   }
@@ -123,4 +137,20 @@ pub fn HubCredit::heard(self : HubCredit, bytes : Int, fin : Bool) -> Result[Int
   self.receive += delta
   self.consumed = 0L
   Ok(delta)
+}
+
+pub fn HubCredit::take_receive(self : HubCredit, bytes : Int) -> Result[Unit, String] {
+  let n = bytes.to_int64()
+  if n > self.receive { return Err("Hub stream exceeds receive credit") }
+  self.receive -= n
+  Ok(())
+}
+
+pub fn HubCredit::ack_receive(self : HubCredit, bytes : Int, fin : Bool) -> Int64 {
+  self.consumed += bytes.to_int64()
+  if fin || self.consumed < HUB_WINDOW / 2L { return 0L }
+  let delta = self.consumed
+  self.receive += delta
+  self.consumed = 0L
+  delta
 }

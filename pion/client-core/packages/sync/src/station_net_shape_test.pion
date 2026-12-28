@@ -1,0 +1,67 @@
+// The views of how a station and the Hub are reached (`core_bus`'s typed_station_net.pion) as sent are what
+// `shared/shapes/station.ts` declares: none, plain, whole and at their edges.
+
+import "base_codec"
+import "core_bus"
+
+fn sns_net(raw : String) -> core_bus::TypedStationNet {
+  match present::present_net(cst_parse(raw), fn(h : String) -> Option[String] { if h == "r1" { Some("Relay 1") } else { None } }, "en") {
+    Some(net) => net
+    None => panic("no figures: " + raw)
+  }
+}
+
+let SNS_WHOLE : String = "{\"path\":\"hub\",\"relay\":\"hub.example\",\"rttMs\":320,\"rxBytes\":4096,\"txBytes\":1024,\"todayRxBytes\":8192,\"todayTxBytes\":2048,\"samples\":[{\"rxBps\":1,\"txBps\":1,\"sent\":50,\"lost\":4},{\"rxBps\":2048,\"txBps\":512,\"sent\":50,\"lost\":5}],\"p2p\":{\"path\":\"direct\",\"relay\":null,\"rttMs\":21,\"sent\":100,\"lost\":9}}"
+
+/// Every field said (a P2P link standing by has nothing measured, so none says both: here it says it is not).
+fn sns_whole() -> core_bus::TypedStationNet {
+  let net = sns_net(SNS_WHOLE)
+  match net.p2p {
+    Some(p) => core_bus::TypedStationNet::{ ..net, p2p: Some(core_bus::TypedNetP2p::{ ..p, standby: Some(false) }) }
+    None => panic("no P2P beside it")
+  }
+}
+
+test "stationNet as sent is StationNet: choosing, direct, over the Hub with P2P beside it, standing by" {
+  if present::present_net(base_codec::Json::Null, fn(_ : String) -> Option[String] { None }, "en") is Some(_) { panic("figures of no link") }
+  for raw in [
+    "{}",
+    "{\"path\":\"choosing\"}",
+    "{\"path\":\"direct\",\"rttMs\":0,\"samples\":[{\"rxBps\":0,\"txBps\":0,\"sent\":0,\"lost\":0}],\"rxBytes\":0,\"txBytes\":0}",
+    "{\"path\":\"relay\",\"relay\":\"r1\",\"rttMs\":1e300,\"samples\":[{\"rxBps\":-1,\"txBps\":1e300}]}",
+    "{\"path\":\"hub\",\"relay\":\"hub.example\",\"p2p\":{\"path\":\"standby\",\"standby\":true}}",
+    SNS_WHOLE,
+  ] {
+    cst_is("StationNet", core_bus::TypedView::StationNet(sns_net(raw)), raw)
+  }
+  let whole = sns_whole()
+  cst_is("StationNet", core_bus::TypedView::StationNet(whole), "whole", full=true)
+  if whole.rtt is None || whole.loss is None || whole.hub != Some(true) || whole.down == "—" || whole.up == "—" { panic("not whole") }
+  if !(whole.p2p is Some(p) && p.rtt is Some(_) && p.loss is Some(_)) { panic("P2P beside it not whole") }
+}
+
+test "hub as sent is HubView: up, on its way back, refused" {
+  let up = core_bus::TypedHubView::{
+    host: "hub.example", online: true, reconnecting: false, net: Some(sns_whole()),
+    refused: Some(core_bus::TypedHubRefused::{ code: "unauthorized", why: Some("bad token") }),
+    routed_stations: 2, routed_station_ids: core_bus::Rows::of(["ws/a", "ws/b"]),
+  }
+  cst_is("HubView", core_bus::TypedView::Hub(up), "up", full=true)
+  cst_is("HubView", core_bus::TypedView::Hub(core_bus::TypedHubView::{ ..up, refused: Some(core_bus::TypedHubRefused::{ code: "replaced", why: None }) }), "refused, no words")
+  cst_is("HubView", core_bus::TypedView::Hub(core_bus::TypedHubView::{
+    host: "", online: false, reconnecting: true, net: None, refused: None, routed_stations: 0, routed_station_ids: core_bus::Rows::of([]),
+  }), "on its way back")
+}
+
+test "stationDiag as sent is StationDiag: nothing known, and every field" {
+  let bare = core_bus::TypedStationDiag::{
+    detail: None, cloud_status: "", retry_text: None, last_net_text: None, addresses: core_bus::Rows::of([]), relay_node_text: None,
+    hops_summary: None, hops: core_bus::Rows::of([]), ways_kind: None, ways: core_bus::Rows::of([]), copy_text: "",
+  }
+  cst_is("StationDiag", core_bus::TypedView::StationDiag(bare), "bare")
+  cst_is("StationDiag", core_bus::TypedView::StationDiag(core_bus::TypedStationDiag::{
+    detail: Some("d"), cloud_status: "up", retry_text: Some("r"), last_net_text: Some("l"), addresses: core_bus::Rows::of(["192.0.2.1:1"]),
+    relay_node_text: Some("Relays 1/2"), hops_summary: Some("s"), hops: core_bus::Rows::of([core_bus::TypedDiagHop::{ status: "ok" }, core_bus::TypedDiagHop::{ status: "down" }]),
+    ways_kind: Some("attempts"), ways: core_bus::Rows::of([core_bus::TypedDiagWay::{ name: "Direct \"x\"\n", status: "timeout", result_text: "8 s" }]), copy_text: "c",
+  }), "whole", full=true)
+}

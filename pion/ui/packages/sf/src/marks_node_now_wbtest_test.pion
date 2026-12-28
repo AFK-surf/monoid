@@ -1,3 +1,4 @@
+import "collections"
 import "signals"
 import "ui"
 import "view"
@@ -10,15 +11,36 @@ test "maker_mark_node_now updates mono and color makers in place without node ch
     maker_mark_node_now(root, fn() { maker.get() }, fn() { runtime.get() }, 16.0) |> ignore
   })
   t.draw() |> ignore
-  // Switch mono -> color (agy) and back -> mono (anthropic): 0 nodes created or destroyed.
+  // Switch mono -> unknown (chip icon) -> color (agy) and back -> mono (anthropic): 0 nodes created or destroyed.
+  let drawn_names = fn() {
+    match ui::view_tree() {
+      Some(tree) => collections::arr_map(tree.drawn(), fn(d) { tree.drawn_name(d.id) })
+      Option::None => []
+    }
+  }
+  t.tree_frames_from_now()
+  maker.set("")
+  runtime.set("")
+  t.draw() |> ignore
+  for f in t.tree_frames() {
+    if f.made != 0 || f.let_go != 0 {
+      panic("expected zero node churn on mono->other switch, got made=\{f.made} let_go=\{f.let_go}")
+    }
+  }
+  if !drawn_names().contains("/icon/cpu/") {
+    panic("expected empty maker and runtime to draw /icon/cpu/")
+  }
   t.tree_frames_from_now()
   maker.set("")
   runtime.set("agy")
   t.draw() |> ignore
   for f in t.tree_frames() {
     if f.made != 0 || f.let_go != 0 {
-      panic("expected zero node churn on mono->color switch, got made=\{f.made} let_go=\{f.let_go}")
+      panic("expected zero node churn on other->color switch, got made=\{f.made} let_go=\{f.let_go}")
     }
+  }
+  if drawn_names().contains("/icon/cpu/") {
+    panic("expected agy runtime to clear /icon/cpu/")
   }
   t.tree_frames_from_now()
   maker.set("anthropic")
@@ -28,6 +50,9 @@ test "maker_mark_node_now updates mono and color makers in place without node ch
     if f.made != 0 || f.let_go != 0 {
       panic("expected zero node churn on color->mono switch, got made=\{f.made} let_go=\{f.let_go}")
     }
+  }
+  if drawn_names().contains("/icon/cpu/") {
+    panic("expected anthropic maker to clear /icon/cpu/")
   }
   t.dispose()
 }

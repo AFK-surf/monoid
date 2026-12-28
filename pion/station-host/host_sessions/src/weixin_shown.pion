@@ -1,0 +1,34 @@
+import "host_connects"
+
+// "typing" in a WeChat chat while an agent works there (station/src/weixin/surface.ts `working`; the calls are
+// host_connects' weixin_typing.pion). Best effort, on `connect_pool`: the sessions actor never calls WeChat.
+
+struct WeixinTypingJob {
+  data : String
+  connect_id : String
+  channel : String
+  thread_ts : String
+}
+
+fn WeixinTypingJob::run(self : WeixinTypingJob) -> Unit {
+  host_connects::weixin_typing_run(self.data, self.connect_id, self.channel, self.thread_ts)
+}
+
+/// A job that will not run: the next word of this chat asks for one again.
+fn WeixinTypingJob::refuse(self : WeixinTypingJob) -> Unit {
+  host_connects::weixin_typing_release(self.connect_id, self.channel)
+}
+
+fn weixin_working_submit(pool : WaitPool, waits : WaitPool, data : String, connect_id : String, channel : String, thread_ts : String, status : String) -> Unit {
+  if !host_connects::weixin_typing_want(connect_id, channel, status) { return }
+  let job = WeixinTypingJob::{ data, connect_id, channel, thread_ts }
+  match submit_routed_forward(pool, waits, Job::WeixinTyping(job)) {
+    Handled => ()
+    _ => job.refuse()
+  }
+}
+
+/// Another station's word of a WeChat connect this one holds, on a pool's thread already.
+fn weixin_peer_working(data : String, connect_id : String, channel : String, thread_ts : String, status : String) -> Unit {
+  if host_connects::weixin_typing_want(connect_id, channel, status) { host_connects::weixin_typing_run(data, connect_id, channel, thread_ts) }
+}

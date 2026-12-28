@@ -152,6 +152,7 @@ fn FakeKeep::keep(self : FakeKeep) -> IdentityKeep {
         }
       })
     },
+    verified_id: fn() -> String { "" },
     draw: fn(n : Int) -> Bytes {
       self.draws += 1
       if n == self.drawn.length() {

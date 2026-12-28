@@ -1,0 +1,88 @@
+import "host_mesh"
+
+fn mth_ask(tok : Int64, inbox : host_mesh::PlaneInbox) -> host_mesh::MemberNote {
+  let v = host_mesh::Viewer::{
+    managed_by_org: false, org_mode: "", sub: "lin", email: "lin@example.com", name: "Lin",
+    role: "owner", workspace: "w1", device: "dev-1", home: true, lock_base: None, lock_proof: None,
+  }
+  host_mesh::MemberNote::Asked(host_mesh::MemberAsk::new(v, "GET", "/events", "{}", "", tok, inbox))
+}
+
+fn mth_run_turn(mq : host_mesh::MemberQueue, start_us : Int64, step_hk_us : Int64, step_ask_us : Int64) -> (Int, Int, Bool, Int64) {
+  let mut now_us = start_us
+  let mut hk = 0
+  let mut asked = 0
+  let mut drained = false
+  let turn = MeshTurn::new(now_us)
+  while turn.next(now_us) {
+    match mq.try_take() {
+      Some(Asked(_)) => {
+        asked += 1
+        now_us += step_ask_us
+      }
+      Some(Gone(_)) | Some(Ready(_)) | Some(AgentPromoted(_)) => {
+        hk += 1
+        now_us += step_hk_us
+        turn.note_housekeeping()
+      }
+      Some(_) => {
+        asked += 1
+        now_us += step_ask_us
+      }
+      None => {
+        drained = true
+        break
+      }
+    }
+  }
+  (hk, asked, drained, now_us)
+}
+
+test "mesh_turn: 100 Gone/Ready/AgentPromoted ahead of Asked drain in one round while Asked stays capped at 8" {
+  let mq = host_mesh::MemberQueue::new()
+  let inbox = host_mesh::PlaneInbox::new()
+  for i in 0..<40 { debug_assert(mq.put(host_mesh::MemberNote::Gone(i.to_int64())), "put Gone") }
+  for i in 0..<40 { debug_assert(mq.put(host_mesh::MemberNote::Ready(i.to_int64())), "put Ready") }
+  for i in 0..<20 { debug_assert(mq.put(host_mesh::MemberNote::AgentPromoted(i.to_int64())), "put AgentPromoted") }
+  for i in 0..<10 { debug_assert(mq.put(mth_ask(i.to_int64(), inbox)), "put Asked") }
+  debug_assert(mq.len() == 110 && mq.asked_len() == 10, "seeded 100 housekeeping + 10 Asked")
+
+  let (hk1, asked1, drained1, end1) = mth_run_turn(mq, 0L, 5L, 10L)
+  debug_assert(hk1 == 100, "all 100 housekeeping notes drained in one round")
+  debug_assert(asked1 == MESH_TURN_ITEMS && asked1 == 8, "Asked stays capped at 8 per round")
+  debug_assert(!drained1 && end1 < 2000L, "yielded early on Asked cap within 2ms budget")
+  debug_assert(mesh_turn_needs_rewake(drained1, mq.len()), "triggers MESH_WAKE for remaining 2 Asked")
+  debug_assert(mq.len() == 2 && mq.asked_len() == 2, "2 Asked remain")
+
+  let (hk2, asked2, drained2, _) = mth_run_turn(mq, end1, 5L, 10L)
+  debug_assert(hk2 == 0 && asked2 == 2 && drained2, "round 2 drains remaining 2 Asked")
+  debug_assert(!mesh_turn_needs_rewake(drained2, mq.len()), "no extra MESH_WAKE after drain")
+}
+
+test "mesh_turn: housekeeping storm yields at 256 cap even when clock stands still" {
+  let mq = host_mesh::MemberQueue::new()
+  let inbox = host_mesh::PlaneInbox::new()
+  for i in 0..<300 { debug_assert(mq.put(host_mesh::MemberNote::Gone(i.to_int64())), "put Gone") }
+  for i in 0..<2 { debug_assert(mq.put(mth_ask(i.to_int64(), inbox)), "put Asked") }
+
+  let (hk1, asked1, drained1, _) = mth_run_turn(mq, 1000L, 0L, 0L)
+  debug_assert(hk1 == MESH_TURN_HOUSEKEEPING && hk1 == 256, "yielded at 256 housekeeping cap")
+  debug_assert(asked1 == 0 && !drained1, "did not bypass housekeeping cap")
+  debug_assert(mesh_turn_needs_rewake(drained1, mq.len()), "triggers rewake with 46 remaining")
+  debug_assert(mq.len() == 46 && mq.asked_len() == 2, "44 Gone + 2 Asked remain")
+
+  let (hk2, asked2, drained2, _) = mth_run_turn(mq, 1000L, 0L, 0L)
+  debug_assert(hk2 == 44 && asked2 == 2 && drained2 && mq.len() == 0, "round 2 drains remainder cleanly")
+  debug_assert(!mesh_turn_needs_rewake(drained2, mq.len()), "no extra rewake after full drain")
+}
+
+test "mesh_turn: slow housekeeping yields on 2ms monotonic budget and triggers rewake" {
+  let mq = host_mesh::MemberQueue::new()
+  for i in 0..<50 { debug_assert(mq.put(host_mesh::MemberNote::Gone(i.to_int64())), "put Gone") }
+
+  // Each housekeeping note consumes 500us; 4 notes hit the 2000us budget and must yield.
+  let (hk1, asked1, drained1, end1) = mth_run_turn(mq, 0L, 500L, 0L)
+  debug_assert(hk1 == 4 && asked1 == 0 && end1 == 2000L, "yielded cleanly at 2ms budget")
+  debug_assert(!drained1 && mesh_turn_needs_rewake(drained1, mq.len()), "rewake requested for 46 remaining Gone notes")
+  debug_assert(mq.len() == 46, "46 Gone remain queued")
+}

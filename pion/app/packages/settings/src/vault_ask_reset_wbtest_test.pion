@@ -1,0 +1,35 @@
+import "ui"
+
+///|
+test "vault_ask_reset clears vault_typed, vault_files, and vault_pending and wipes field text" {
+  vault_ask_reset()
+  let secret_field = ui::Field::new(text="sk-top-secret")
+  vault_typed.put("req-1/secret", secret_field)
+  vault_files.put("req-1", ("PRIVATE KEY DATA", "id_ed25519"))
+  vault_pending.put("req-1", true)
+
+  if !vault_typed.contains("req-1/secret") {
+    panic("vault_ask_reset test: expected vault_typed populated")
+  }
+  if !vault_files.contains("req-1") {
+    panic("vault_ask_reset test: expected vault_files populated")
+  }
+  if !vault_pending.contains("req-1") {
+    panic("vault_ask_reset test: expected vault_pending populated")
+  }
+
+  vault_ask_reset()
+
+  if vault_typed.contains("req-1/secret") {
+    panic("vault_ask_reset test: vault_typed must be cleared")
+  }
+  if secret_field.text() != "" {
+    panic("vault_ask_reset test: secret field text must be wiped")
+  }
+  if vault_files.contains("req-1") {
+    panic("vault_ask_reset test: vault_files must be cleared")
+  }
+  if vault_pending.contains("req-1") {
+    panic("vault_ask_reset test: vault_pending must be cleared")
+  }
+}

@@ -4,7 +4,10 @@ import "sql"
 
 pub struct SettledOutbox {
   pub kept : Array[base_codec::Json]
+  /// Each send come as its entry, by the key the page names it by (`outgoing`) and its entry.
   pub arrived : Array[(String, Int)]
+  /// The key each of `arrived` went with (its `idem`, else that key): what the sending queue holds it by.
+  pub arrived_send_keys : Array[String]
   pub changed : Bool
 }
 
@@ -22,12 +25,59 @@ fn files_named_key(item : base_codec::Json, text : String) -> String {
     }
   }
   let files = names.join("\n")
-  if files != "" { "f:" + files } else { "t:" + text.trim() }
+  if files != "" {
+    return "f:" + files
+  }
+  // (what it quotes as its station keeps it (hub.ts quotesOf: a quote with no words of its own dropped, a `ts` kept only
+  // as digits, a point and digits), so a send of quotes alone, or of the same words quoting another, is never taken by
+  // another's entry: before, every send of quotes alone was "t:" and the first such entry past its `after` took it)
+  let quoted : Array[String] = []
+  for q in j_arr(item, "quotes") {
+    let said = j_str(q, "text").trim()
+    if said != "" {
+      let ts = j_str(q, "ts")
+      quoted.push((if settle_quote_ts(ts) { ts } else { "" }) + "\u{1f}" + said + "\u{1f}" + j_str(q, "comment").trim() + "\u{1f}" + j_str(q, "file"))
+    }
+  }
+  let words = text.trim()
+  if quoted.is_empty() {
+    "t:" + words
+  } else if words == "" {
+    "q:" + quoted.join("\n")
+  } else {
+    "t:" + words + "\u{1e}" + quoted.join("\n")
+  }
 }
 
-fn settle_outbox(items : Array[base_codec::Json], mine : Map[String, Array[Int]], exact : Map[String, Int], newest : Int) -> SettledOutbox {
+///|
+/// Whether `ts` is a quote's `ts` its station keeps (hub.ts quotesOf's `/^[0-9]+\.[0-9]+$/`).
+fn settle_quote_ts(ts : String) -> Bool {
+  let mut digits_before = 0
+  let mut digits_after = 0
+  let mut point = false
+  for i = 0; i < ts.length(); i = i + 1 {
+    let c = ts.code_unit_at(i)
+    if c >= 48 && c <= 57 {
+      if point { digits_after = digits_after + 1 } else { digits_before = digits_before + 1 }
+    } else if c == 46 && !point {
+      point = true
+    } else {
+      return false
+    }
+  }
+  point && digits_before > 0 && digits_after > 0
+}
+
+fn settle_outbox(
+  items : Array[base_codec::Json],
+  mine : Map[String, Array[Int]],
+  exact : Map[String, Int],
+  newest : Int,
+  refused_keys~ : Option[Map[String, Bool]] = None,
+) -> SettledOutbox {
   let kept : Array[base_codec::Json] = []
   let arrived : Array[(String, Int)] = []
+  let send_keys : Array[String] = []
   let mut past = 0
   let mut changed = false
   for item in items {
@@ -36,7 +86,11 @@ fn settle_outbox(items : Array[base_codec::Json], mine : Map[String, Array[Int]]
     let mut found = exact.get(ck)
     // An exact echo or an acknowledged sequence takes precedence over an older queue marker.
     let queued = j_bool(item, "queued") && found.is_none() && seq.is_none()
-    if queued || j_arr(item, "uploads").length() > 0 {
+    // (one its station answered with a refusal kept nothing there: no entry of its is it, `local_outbox_refusal.pion`)
+    // (or one refused whose record could not be written yet: `refused_keys`, what the sending queue holds)
+    let held_refused = match refused_keys { Some(rk) => rk.get(ck).is_some(); None => false }
+    let refused = (j_bool(item, "refused") || held_refused) && found.is_none() && seq.is_none()
+    if queued || refused || j_arr(item, "uploads").length() > 0 {
       kept.push(item)
       continue
     }
@@ -46,25 +100,33 @@ fn settle_outbox(items : Array[base_codec::Json], mine : Map[String, Array[Int]]
         if s > past { past = s }
         if newest >= s { found = Some(s) }
       }
-      None if found.is_none() && j_opt_str(item, "clientKey").is_none() => {
-        // A station that already answered with a clientKey acknowledges that exact send.
-        // Older senders kept the newest observed sequence with the words/files they sent.
+      None if found.is_none() => {
+        // Its station's echo names no clientKey (stations answer an entry and `{n}` alone), so before
+        // `{n}` comes back it is the viewer's first message past `after` with the same words or files.
         let was = j_opt_int(item, "after")
         let a = was.unwrap_or(0)
-        let after = if a > past { a } else { past }
-        match mine.get(files_named_key(item, j_str(item, "text"))) {
-          Some(seqs) => {
-            let mut lo = 0
-            let mut hi = seqs.length()
-            while lo < hi {
-              let mid = lo + (hi-lo)/2
-              if seqs[mid] <= after { lo = mid+1 } else { hi = mid }
+        // (an older Pion core wrote `after: 0` whatever its chat held: such a send, its words said before it perhaps,
+        // waits for its clientKey or its `{n}`, an earlier send's entry lending it no `after` of its own; the
+        // TypeScript core's, with no clientKey, kept the newest it knew)
+        let trusted = j_opt_str(item, "clientKey").is_none() || j_bool(item, "afterKnown") || a > 0
+        if trusted {
+          let after = if a > past { a } else { past }
+          match mine.get(files_named_key(item, j_str(item, "text"))) {
+            Some(seqs) => {
+              let mut lo = 0
+              let mut hi = seqs.length()
+              while lo < hi {
+                let mid = lo + (hi-lo)/2
+                if seqs[mid] <= after { lo = mid+1 } else { hi = mid }
+              }
+              if lo < seqs.length() { found = Some(seqs[lo]) }
             }
-            if lo < seqs.length() { found = Some(seqs[lo]) }
+            None => ()
           }
-          None => ()
+          // (written only as it moves forward, or is put right from below 0, so a cold open writes nothing)
+          let fix = match was { Some(w) => w < 0; None => false }
+          if after > a || fix { next = cl_with(item, "after", base_codec::json_int(after)); changed = true }
         }
-        if was != Some(after) { next = cl_with(item, "after", base_codec::json_int(after)); changed = true }
       }
       _ => ()
     }
@@ -72,10 +134,12 @@ fn settle_outbox(items : Array[base_codec::Json], mine : Map[String, Array[Int]]
       Some(n) => {
         if n > past { past = n }
         arrived.push((ck, n))
+        let idem = j_str(item, "idem")
+        send_keys.push(if idem.length() > 0 { idem } else { ck })
         changed = true
       }
       None => kept.push(next)
     }
   }
-  SettledOutbox::{ kept: kept, arrived: arrived, changed: changed }
+  SettledOutbox::{ kept: kept, arrived: arrived, arrived_send_keys: send_keys, changed: changed }
 }

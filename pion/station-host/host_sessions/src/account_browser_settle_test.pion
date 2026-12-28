@@ -1,0 +1,132 @@
+import "base_codec"
+import "host_connects"
+import "host_upkeep"
+import "station_ops"
+import "station_sys"
+
+// A new sign-in's home moves, and one that made no profile is removed, only once its account's own Chrome ended
+// (host_connects chrome_account.pion): the page closed first, the profile made (or the home removed) as its end is told,
+// the home kept where that end was not confirmed (station/test/account-browser-profile.test.ts).
+
+fn account_settle_login(root : String, id : String, home : String, page : host_connects::LoginPageLife) -> ProfileLogin {
+  let now = 1000L
+  ProfileLogin::{
+    id, runtime: "codex", service: "", home, fresh: true, workspace: "ws-1", state: "done", url: None, user_code: None,
+    error: None, callback_error: None, cli_missing: false, started_at: now, expires_at: now + 60000L, created: None, create_error: None, child: None, event_id: 7L,
+    out_eof: true, err_eof: true, exited: true, exit_code: Some(0), raw_output: "", output: "", opened: root + "/opened",
+    page, browser: true, screen: None, kiro: None, agy: None,
+    words: host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }, plan: "",
+  }
+}
+
+test "account browser: a new profile is made only once its sign-in's own Chrome ended; one not ended keeps the home" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-acct-settle-" + station_sys::random_hex(4).unwrap_or("x")
+  let home = root + "/homes/new-login"
+  debug_assert(station_sys::mkdir_p(home), "mkdir")
+  let logins = open_profile_logins(root)
+  let page = host_connects::LoginPageLife::new()
+  page.own.store(1)
+  page.epoch.store(1)
+  let p = account_settle_login(root, "login-1", home, page)
+  logins.pending.set(p.id, p)
+  // The page's Chrome still ending: nothing made, nothing moved, waiting on it.
+  debug_assert(!login_home_may_move(p), "not while its Chrome is there")
+  debug_assert(page.waiting() == 1, "the profile waits on its end")
+  let made : Array[String] = []
+  let settle = fn(q : ProfileLogin) -> Unit {
+    if login_home_may_move(q) {
+      let dest = root + "/homes/codex-subscription"
+      if station_sys::rename(q.home, dest) { q.created = Some("codex-subscription"); made.push("codex-subscription") }
+    }
+  }
+  let (_, none_yet) = logins.tick_with(settle, 2000L)
+  debug_assert(none_yet.length() == 0 && made.length() == 0, "a tick before its end makes nothing")
+  debug_assert(station_sys::lstat_raw(home).is_some(), "the home is where it was")
+  // Its end told: the next tick makes it.
+  page.settle_gone(Ok(()))
+  let (changed, signed_in) = logins.tick_with(settle, 3000L)
+  debug_assert(changed && signed_in.length() == 1 && signed_in[0] == "codex-subscription", "made once its Chrome ended")
+  debug_assert(station_sys::lstat_raw(home).is_none() && station_sys::lstat_raw(root + "/homes/codex-subscription").is_some(), "the home moved")
+  debug_assert(page.waiting() == 0, "nothing waits any more")
+
+  // An end not confirmed: refused, said, the home kept.
+  let stuck_home = root + "/homes/new-stuck"
+  debug_assert(station_sys::mkdir_p(stuck_home), "mkdir")
+  let stuck = host_connects::LoginPageLife::new()
+  stuck.own.store(1)
+  stuck.epoch.store(1)
+  stuck.settle_gone(Err("the sign-in browser (pid 4242) did not end"))
+  let q = account_settle_login(root, "login-2", stuck_home, stuck)
+  debug_assert(!login_home_may_move(q) && q.create_error.is_some(), "refused, said")
+  debug_assert(station_sys::lstat_raw(stuck_home).is_some(), "kept")
+}
+
+test "account browser: a new sign-in's home that made no profile is removed only once its own Chrome ended" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-acct-drop-" + station_sys::random_hex(4).unwrap_or("x")
+  let home = root + "/homes/new-dropped"
+  debug_assert(station_sys::mkdir_p(home + "/.stillfail-browser-profile"), "mkdir")
+  let logins = open_profile_logins(root)
+  let page = host_connects::LoginPageLife::new()
+  page.own.store(1)
+  page.epoch.store(1)
+  let p = account_settle_login(root, "login-3", home, page)
+  logins.drop_login_home(p)
+  debug_assert(station_sys::lstat_raw(home).is_some(), "kept while its Chrome is there")
+  debug_assert(!logins.homes_after_browser_ended(), "nothing yet")
+  page.settle_gone(Ok(()))
+  debug_assert(logins.homes_after_browser_ended(), "its end told")
+  debug_assert(station_sys::lstat_raw(home).is_none(), "removed once it ended")
+  // None opened (the station's browser, or no page): removed at once, as before.
+  let plain_home = root + "/homes/new-plain"
+  debug_assert(station_sys::mkdir_p(plain_home), "mkdir")
+  logins.drop_login_home(account_settle_login(root, "login-4", plain_home, host_connects::LoginPageLife::new()))
+  debug_assert(station_sys::lstat_raw(plain_home).is_none(), "removed at once")
+  // Not confirmed: kept.
+  let kept_home = root + "/homes/new-kept"
+  debug_assert(station_sys::mkdir_p(kept_home), "mkdir")
+  let stuck = host_connects::LoginPageLife::new()
+  stuck.own.store(1)
+  stuck.epoch.store(1)
+  logins.drop_login_home(account_settle_login(root, "login-5", kept_home, stuck))
+  stuck.settle_gone(Err("did not end"))
+  debug_assert(logins.homes_after_browser_ended(), "its end told")
+  debug_assert(station_sys::lstat_raw(kept_home).is_some(), "kept where its end was not confirmed")
+}
+
+test "account browser: an interactive sign-in's commit moves a new home only once its page's own Chrome ended" {
+  let gate = LoginCommitGate::new()
+  debug_assert(gate.browser_gone() is Ok(_), "no page: nothing to wait for")
+  let page = host_connects::LoginPageLife::new()
+  page.own.store(1)
+  page.epoch.store(1)
+  gate.hold_page(page)
+  page.settle_gone(Ok(()))
+  debug_assert(gate.browser_gone() is Ok(_), "ended")
+  let stuck = host_connects::LoginPageLife::new()
+  stuck.own.store(1)
+  stuck.epoch.store(1)
+  stuck.settle_gone(Err("did not end"))
+  let held = LoginCommitGate::new()
+  held.hold_page(stuck)
+  debug_assert(held.browser_gone() is Err(_), "refused: the commit keeps the home")
+}
+
+fn account_entry(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
+}
+
+test "account browser: every local account with a home of its own signs in in its own Chrome; a machine login or a borrowed copy as before" {
+  debug_assert(login_page_own("/data/homes/new-login", base_codec::json_null()), "a new sign-in's pending home")
+  let sub = account_entry("{\"id\":\"a\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/a\"}")
+  let colab = account_entry("{\"id\":\"c\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"},\"home\":\"homes/c\"}")
+  let console = account_entry("{\"id\":\"o\",\"access\":{\"kind\":\"opencode-go\",\"login\":true},\"home\":\"homes/o\"}")
+  let kimi = account_entry("{\"id\":\"k\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"kimi-code\",\"login\":true},\"home\":\"homes/k\"}")
+  let machine = account_entry("{\"id\":\"m\",\"runtime\":\"claude\",\"machine\":true,\"access\":{\"kind\":\"subscription\"}}")
+  let borrowed = account_entry("{\"id\":\"b\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true}}")
+  for entry in [sub, colab, console, kimi] { debug_assert(login_page_own("/data/homes/x", entry), "a local account's own") }
+  debug_assert(!login_page_own("/data/homes/m", machine), "the machine's own login")
+  debug_assert(!login_page_own("/data/homes/b", borrowed), "a borrowed copy")
+  debug_assert(!login_page_own("", sub), "no home")
+}

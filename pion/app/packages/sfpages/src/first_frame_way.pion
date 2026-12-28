@@ -1,0 +1,180 @@
+import "hostapi"
+import "motion"
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+// Ways that go by the frames that draw them. A way's moments are counted from its cause's (a press's own time,
+// motion::NodeWay): the frame after it comes a display's frame or two later on a machine at rest, and tens or hundreds of
+// milliseconds later on a busy one, and a Move goes most of its way at its start (a third of it in 50 ms of 300, over two
+// thirds in 100), so what no frame drew is gone and the rest reads as a jump. Here the clock does not run till a frame draws
+// it, and stands still while a frame is late to the screen, whichever of its frames that is: what comes after goes on from
+// what was last seen, no more than a frame further. Only on a host that says its display's rate: a Tester's frames come
+// at its own clock, and its ways are where their cause's moment has them.
+
+///|
+/// As much of a way as one frame may take, in ms, on a host that says no lateness: a frame of 30 a second and a bit
+/// (a frame and a bit of a display slower than that: `drawn_most_ms`).
+let drawn_most : Double = 40.0
+
+///|
+/// `ways` of `node` that go together to one number, and where they stand till a frame draws them.
+struct FirstFrameWays {
+  node : view::View
+  ways : Array[motion::NodeWay]
+  mut from : Array[Double]
+  mut to : Double
+  mut ms : Double
+  /// Where its clock starts now.
+  mut start : Double
+  /// Set off and drawn by no frame yet.
+  mut undrawn : Bool
+  /// Going, or gone, by the frames that draw it, and when the last of them was.
+  mut by_frames : Bool
+  mut drawn_at : Double
+  /// What waits for them to be over, told the moment they are now over at as a frame has them start later.
+  mut moved : (Double) -> Unit
+  /// Its frame hook (-1: none).
+  mut hook : Int
+}
+
+///|
+fn FirstFrameWays::new(node : view::View, ways : Array[motion::NodeWay]) -> FirstFrameWays {
+  let self = FirstFrameWays::{ node, ways, from: [], to: 0.0, ms: 0.0, start: 0.0, undrawn: false, by_frames: false, drawn_at: 0.0, moved: fn(_) { }, hook: -1 }
+  node.owns(fn() { self.unhook() }) |> ignore
+  self
+}
+
+///|
+fn FirstFrameWays::unhook(self : FirstFrameWays) -> Unit {
+  if self.hook >= 0 {
+    ui::remove_before_frame(self.hook)
+    self.hook = -1
+  }
+}
+
+///|
+/// What was set off and never drawn is still where it stood: put back there, so what is said next goes from there.
+fn FirstFrameWays::stop(self : FirstFrameWays) -> Unit {
+  if self.undrawn {
+    for i, way in self.ways {
+      way.put(self.from[i], loc="src/sfpages/first_frame_way.pion@stillfail")
+    }
+  }
+  self.unhook()
+  self.undrawn = false
+  self.by_frames = false
+  self.start = 0.0
+  self.ms = 0.0
+}
+
+///|
+/// The moment of its clock that was last seen as of `at`: a frame after the last that drew it at most, as what a late
+/// frame would have taken since was not seen.
+fn FirstFrameWays::seen_at(self : FirstFrameWays, at : Double) -> Double {
+  if self.by_frames { sf::dmin(at, self.drawn_at + display_frame_ms()) } else { at }
+}
+
+///|
+/// Where a frame last drew its first way, its node let go since or not.
+fn FirstFrameWays::seen(self : FirstFrameWays) -> Double {
+  if self.undrawn {
+    self.from[0]
+  } else {
+    self.ways[0].value_at(if self.by_frames { self.drawn_at } else { ui::clock_now() })
+  }
+}
+
+///|
+/// Off to `to` over `ms` on a Move from its node's cause's moment; `waits`: by the frames that draw it. Turned back on its
+/// way it goes from where it was last seen (`seen_at`).
+fn FirstFrameWays::go(self : FirstFrameWays, to : Double, ms : Double, waits~ : Bool) -> Unit {
+  let at = self.node.cause_at()
+  let seen = if self.undrawn { at } else { self.seen_at(at) }
+  self.stop()
+  self.from = []
+  for way in self.ways {
+    let from = way.value_at(seen)
+    self.from.push(from)
+    if seen < at {
+      way.put(from, loc="src/sfpages/first_frame_way.pion@stillfail")
+    }
+    way.go_ms(self.node, to, ms, ease=.Move, loc="src/sfpages/first_frame_way.pion@stillfail")
+  }
+  self.to = to
+  self.ms = ms
+  self.start = at
+  guard waits && hostapi::display_hz() > 0.0 && !signals::untracked(ui::reduced_motion) else { return }
+  self.by_frames = true
+  // (set off in a frame, a moment come due: that frame draws it)
+  if self.node.tree.in_frame() {
+    self.drawn_at = ui::clock_now()
+    self.start_at(sf::dmax(at, self.drawn_at))
+  } else {
+    self.undrawn = true
+  }
+  self.hook = ui::on_before_frame(fn() { self.frame() })
+}
+
+///|
+/// How long a frame of the display is, in ms (0: its rate not said).
+fn display_frame_ms() -> Double {
+  let hz = hostapi::display_hz()
+  if hz > 0.0 { 1000.0 / hz } else { 0.0 }
+}
+
+///|
+/// `drawn_most` for the display the frame is for, whose own frames on their time are never late.
+fn drawn_most_ms() -> Double {
+  sf::dmax(drawn_most, display_frame_ms() * 1.2)
+}
+
+///|
+/// Its clock started at `at` instead.
+fn FirstFrameWays::start_at(self : FirstFrameWays, at : Double) -> Unit {
+  guard at > self.start else { return }
+  self.start = at
+  let mut later = false
+  for i, way in self.ways {
+    if way.target() == self.to && self.from[i] != self.to {
+      // (at rest where it stood first: no speed of the way it was on taken with it)
+      way.put(self.from[i], loc="src/sfpages/first_frame_way.pion@stillfail")
+      way.put_at(self.node, self.from[i], self.to, motion::tween(self.ms, ease=.Move), at, loc="src/sfpages/first_frame_way.pion@stillfail")
+      later = true
+    }
+  }
+  if later {
+    (self.moved)(self.over_at())
+  }
+}
+
+///|
+/// When the ways it set off last are over, as far as is known now.
+fn FirstFrameWays::over_at(self : FirstFrameWays) -> Double {
+  self.start + self.ms
+}
+
+///|
+/// A frame begins: its first starts its clock; each after it, till it is over, moves that on by as late as the one before
+/// was, as its host says, and by all past `drawn_most_ms` since that one where it says nothing: never by more than the
+/// clock went past a frame, so one built late but shown on its time moves nothing.
+fn FirstFrameWays::frame(self : FirstFrameWays) -> Unit {
+  // (another window's frame)
+  guard self.node.alive() && self.node.tree.in_frame() else { return }
+  let now = ui::clock_now()
+  let gone = now - self.drawn_at
+  self.drawn_at = now
+  if self.undrawn {
+    self.undrawn = false
+    self.start_at(now)
+    return
+  }
+  let late = sf::dmax(sf::dmin(hostapi::frame_late(), gone - display_frame_ms()), gone - drawn_most_ms())
+  if late > 0.0 {
+    self.start_at(self.start + late)
+  }
+  if now >= self.over_at() {
+    self.unhook()
+  }
+}

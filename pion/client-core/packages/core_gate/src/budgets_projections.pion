@@ -1,0 +1,119 @@
+// Compare selected wire fields, keeping absent keys distinct from JSON null.
+// Only the comparison tuples carry the marker; reject collisions in wire data.
+import "base_codec"
+import "protocol"
+
+fn ba_absent() -> base_codec::Json { js("\u{0}absent") }
+fn ba_missing(x : base_codec::Json) -> Bool { protocol::json_equal(x,ba_absent()) }
+fn ba_optional(v : base_codec::Json,key : String) -> base_codec::Json {
+  match base_codec::json_get(v,key) {
+    None => ba_absent()
+    Some(x) => { if ba_missing(x) { panic("reserved field marker") }; x }
+  }
+}
+fn ba_prop(v : base_codec::Json,key : String) -> base_codec::Json {
+  if ba_missing(v) || v is base_codec::Json::Null { panic("missing parent of "+key) }
+  ba_optional(v,key)
+}
+fn ba_default(x : base_codec::Json,fallback : base_codec::Json) -> base_codec::Json {
+  if ba_missing(x) || x is base_codec::Json::Null { fallback } else { x }
+}
+fn ba_updated(frame : base_codec::Json,old : base_codec::Json) -> base_codec::Json {
+  match base_codec::json_get(frame,"value") {
+    Some(v) if !(v is base_codec::Json::Null) => v
+    _ => protocol::apply_keyed(old,ba_arr(frame,"delta"))
+  }
+}
+fn ba_truth(x : base_codec::Json) -> Bool {
+  match x {
+    base_codec::Json::Bool(v) => v
+    base_codec::Json::Null => false
+    base_codec::Json::Str(s) => s != "" && !ba_missing(x)
+    base_codec::Json::Num(n,_) => n != 0.0
+    _ => true
+  }
+}
+fn ba_long(v : base_codec::Json) -> Int64 {
+  match v { base_codec::Json::Num(n,_) => n.to_int64(); _ => panic("expected number: "+encoded(v)) }
+}
+fn ba_text(v : base_codec::Json) -> String {
+  match v { base_codec::Json::Str(s) => s; base_codec::Json::Num(_,_) => ba_long(v).to_string(); _ => panic("expected text: "+encoded(v)) }
+}
+fn ba_next(id : Array[Int]) -> base_codec::Json { let i = id[0]; id[0] = i+1; ji(i) }
+fn ba_array(v : base_codec::Json) -> Array[base_codec::Json] {
+  match v { base_codec::Json::Arr(a) => a; _ => panic("expected array: "+encoded(v)) }
+}
+fn ba_len(v : base_codec::Json) -> Int {
+  if ba_missing(v) { panic("missing length") }
+  match v { base_codec::Json::Str(s) => u16_len(s); _ => ba_array(v).length() }
+}
+fn ba_at(v : base_codec::Json,i : Int) -> base_codec::Json { ba_array(v)[i] }
+fn ba_last(v : base_codec::Json) -> base_codec::Json { ba_at(v,ba_len(v)-1) }
+fn ba_range(v : base_codec::Json,start : Int,stop : Int = -1) -> base_codec::Json {
+  let n = ba_len(v)
+  jarr(ba_slice(ba_array(v),if start < 0 { n+start } else { start },if stop < 0 { n } else { stop }))
+}
+fn ba_strings(v : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for x in ba_array(v) { out.push(ba_text(x)) }
+  out
+}
+fn ba_sorted(v : base_codec::Json) -> base_codec::Json {
+  let out : Array[String] = []
+  for x in ba_array(v) { out.push(encoded(x)) }
+  out.sort()
+  let rows : Array[base_codec::Json] = []
+  for s in out { rows.push(ba_json(s)) }
+  jarr(rows)
+}
+fn ba_generate(n : Int,f : (base_codec::Json) -> base_codec::Json) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<n { out.push(f(ji(i))) }
+  jarr(out)
+}
+fn ba_map(v : base_codec::Json,f : (base_codec::Json) -> base_codec::Json) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in ba_array(v) { out.push(f(x)) }
+  jarr(out)
+}
+fn ba_optional_map(v : base_codec::Json,f : (base_codec::Json) -> base_codec::Json) -> base_codec::Json {
+  if ba_missing(v) || v is base_codec::Json::Null { ba_absent() } else { ba_map(v,f) }
+}
+fn ba_map_indexed(v : base_codec::Json,f : (base_codec::Json,base_codec::Json) -> base_codec::Json) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i,x in ba_array(v) { out.push(f(x,ji(i))) }
+  jarr(out)
+}
+fn ba_flat(v : base_codec::Json) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for a in ba_array(v) { for x in ba_array(a) { out.push(x) } }
+  jarr(out)
+}
+fn ba_flat_map(v : base_codec::Json,f : (base_codec::Json) -> base_codec::Json) -> base_codec::Json { ba_flat(ba_map(v,f)) }
+fn ba_filter(v : base_codec::Json,f : (base_codec::Json) -> Bool) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in ba_array(v) { if f(x) { out.push(x) } }
+  jarr(out)
+}
+fn ba_every(v : base_codec::Json,f : (base_codec::Json) -> Bool) -> base_codec::Json {
+  for x in ba_array(v) { if !f(x) { return jb(false) } }
+  jb(true)
+}
+fn ba_some(v : base_codec::Json,f : (base_codec::Json) -> Bool) -> base_codec::Json {
+  for x in ba_array(v) { if f(x) { return jb(true) } }
+  jb(false)
+}
+fn ba_find(v : base_codec::Json,f : (base_codec::Json) -> Bool) -> base_codec::Json {
+  for x in ba_array(v) { if f(x) { return x } }
+  ba_absent()
+}
+fn ba_chats_topic() -> base_codec::Json { jobj([("topic",js("chats")),("scope",js("ws"))]) }
+fn ba_project(v : base_codec::Json,keys : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in ba_array(v) {
+    let row : Array[base_codec::Json] = []
+    for k in keys { row.push(ba_prop(x,k)) }
+    out.push(jarr(row))
+  }
+  jarr(out)
+}

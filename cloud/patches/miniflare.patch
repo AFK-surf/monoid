@@ -1,0 +1,12 @@
+diff --git a/dist/src/index.js b/dist/src/index.js
+--- a/dist/src/index.js
++++ b/dist/src/index.js
+@@ -57147,7 +57147,7 @@
+ function allocate$1(minSize, segments, s) {
+   const srcBuffer = segments.length > 0 ? segments[0].buffer : s.buffer;
+   minSize = minSize < MIN_SINGLE_SEGMENT_GROWTH ? MIN_SINGLE_SEGMENT_GROWTH : padToWord$1(minSize);
+-  s.buffer = new ArrayBuffer(srcBuffer.byteLength + minSize);
++  s.buffer = new ArrayBuffer(srcBuffer.byteLength + Math.max(srcBuffer.byteLength, minSize));
+   new Float64Array(s.buffer).set(new Float64Array(srcBuffer));
+   return new ArenaAllocationResult(0, s.buffer);
+ }

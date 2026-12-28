@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 test("down stops a test service under a symlinked station", { skip: process.platform !== "darwin" }, async () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "mbui-cleanup-")));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "e2e-cleanup-")));
   const station = join(root, "station");
   const link = join(root, "station-link");
   const serviceDir = join(station, "data", "sessions", "service");

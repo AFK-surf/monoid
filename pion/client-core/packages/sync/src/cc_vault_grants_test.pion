@@ -1,0 +1,55 @@
+import "base_codec"
+
+// Parity with client/core-ts/test/vault.test.ts's `vaultGrants` tests (cc_vault_grants.pion): the ends a grant may be
+// given within its item's lasts, the shared one's for the chat, one use never; the rows' order and words.
+
+fn vg_row(fields : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let base : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str("r_a")), ("scope", base_codec::json_str("hour")),
+    ("timeout", base_codec::json_obj([("kind", base_codec::json_str("fixed")), ("seconds", base_codec::json_int64(3600L))])),
+    ("maxLasts", base_codec::json_str("chat")), ("canAmend", base_codec::json_bool(true)), ("isPool", base_codec::json_bool(false)),
+  ]
+  for f in fields { base_codec::json_obj_set(base, f.0, f.1) }
+  base_codec::json_obj(base)
+}
+
+fn vg_ids(options : Array[base_codec::Json]) -> String {
+  let out : Array[String] = []
+  for o in options { out.push(gj_text(o, "id").unwrap_or("") + ":" + gj_text(o, "scope").unwrap_or("")) }
+  out.join(",")
+}
+
+test "parity(vault-grants): the ends a grant may be given, within its item's lasts" {
+  let now = 1000000L
+  if vg_ids(grant_amend_options("en", vg_row([]), now)) != "m15:hour,h1:hour,d1:chat,chat:chat" { panic("any end: " + vg_ids(grant_amend_options("en", vg_row([]), now))) }
+  if vg_ids(grant_amend_options("en", vg_row([("maxLasts", base_codec::json_str("hour"))]), now)) != "m15:hour,h1:hour" { panic("an hour at most") }
+  if grant_amend_options("en", vg_row([("scope", base_codec::json_str("once"))]), now).length() != 0 { panic("one use: never changed") }
+  if grant_amend_options("en", vg_row([("canAmend", base_codec::json_bool(false))]), now).length() != 0 { panic("not the viewer's to change") }
+  if vg_ids(grant_amend_options("en", vg_row([("isPool", base_codec::json_bool(true))]), now)) != "m15:chat,h1:chat,d1:chat,chat:chat" { panic("the shared one: for the chat") }
+  // (one taken from a shared one: never past its approval's end)
+  let child = grant_amend_options("en", vg_row([("mineEnd", base_codec::json_int64(now + 7200L))]), now)
+  if vg_ids(child) != "m15:hour,h1:hour" { panic("within its approval: " + vg_ids(child)) }
+  // (its rule kept: idle stays idle; the one it has now marked)
+  let idle = grant_amend_options("en", vg_row([("timeout", base_codec::json_obj([("kind", base_codec::json_str("idle")), ("seconds", base_codec::json_int64(900L))]))]), now)
+  if gj_text(base_codec::json_get(idle[0], "timeout").unwrap_or(base_codec::json_null()), "kind") != Some("idle") || !gj_true(idle[0], "current") || gj_true(idle[1], "current") { panic("idle kept, current marked") }
+}
+
+test "parity(vault-grants): a span and a rule in words" {
+  if grant_span_text("en", 900L) != "15 min" || grant_span_text("en", 3600L) != "1 hr" || grant_span_text("en", 86400L) != "1 d" { panic("spans") }
+  if grant_rule_text("en", "once", None).length() == 0 { panic("once") }
+  let idle = grant_rule_text("en", "hour", Some(base_codec::json_obj([("kind", base_codec::json_str("idle")), ("seconds", base_codec::json_int64(3600L))])))
+  if idle != "Ends after 1 hr idle" { panic("idle: " + idle) }
+  let fixed = grant_rule_text("en", "hour", Some(base_codec::json_obj([("kind", base_codec::json_str("fixed")), ("seconds", base_codec::json_int64(900L))])))
+  if fixed != "Ends 15 min after approval" { panic("fixed: " + fixed) }
+  if grant_rule_text("en", "chat", Some(base_codec::json_obj([("kind", base_codec::json_str("fixed")), ("seconds", base_codec::json_int64(2592000L))]))) != grant_rule_text("en", "chat", None) { panic("the chat") }
+}
+
+test "parity(vault-grants): an item's grants, the shared one first, then the soonest to end" {
+  let row = fn(key : String, pool : Bool, at : Int64) -> base_codec::Json {
+    base_codec::json_obj([("key", base_codec::json_str(key)), ("isPool", base_codec::json_bool(pool)), ("expiresAt", base_codec::json_obj([("at", base_codec::json_int64(at))]))])
+  }
+  let sorted = grant_rows_sorted([row("st/b", false, 900L), row("st/p/pool", true, 5000L), row("st/a", false, 600L), row("st/c", false, 600L)])
+  let keys : Array[String] = []
+  for r in sorted { keys.push(gj_text(r, "key").unwrap_or("")) }
+  if keys.join(",") != "st/p/pool,st/a,st/c,st/b" { panic("order: " + keys.join(",")) }
+}

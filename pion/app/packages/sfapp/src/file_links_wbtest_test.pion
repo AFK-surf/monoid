@@ -4,7 +4,7 @@ import "ui"
 import "utf16"
 
 // A link within a sentence to one of the message's files (messages.mbt agent_words), its address
-// escaped as the station sends it (MBUI_FIXTURE=chat-file-links): a visualization opened over the whole screen, any
+// escaped as the station sends it (STILLFAIL_FIXTURE=chat-file-links): a visualization opened over the whole screen, any
 // other file in the preview.
 
 ///|
@@ -33,14 +33,14 @@ test "file links: an escaped link to the visualization opens it over the whole s
 test "file links: an escaped link to a picture opens it in the preview" {
   let t = chat_tester("chat-file-links")
   t.frame()
-  if !(t.find("界面草图.png") is Option::None) { panic("assertion failed at file_links_wbtest.mbt:31: expected true") }
+  if !(sfbase::viewer.get() is Option::None) { panic("assertion failed at file_links_wbtest.mbt:31: expected true") }
   t.tap_run("界面草图")
   t.run_for(ui::move_most_ms)
-  if !(t.find("界面草图.png") is Some(_)) { panic("assertion failed at file_links_wbtest.mbt:34: expected true") }
+  if !(sfbase::viewer.get() is Some(v) && v.file.name == "界面草图.png") { panic("assertion failed at file_links_wbtest.mbt:34: expected true") }
 }
 
 ///|
-test "a table's cells of the message's pictures (MBUI_FIXTURE=chat-table-images): the pictures, not their names" {
+test "a table's cells of the message's pictures (STILLFAIL_FIXTURE=chat-table-images): the pictures, not their names" {
   let t = chat_tester("chat-table-images")
   t.frame()
   if !(utf16::exact_view(sffixture::table_images_answer, start=7, end=11) == "手机网页") { panic("assert_eq failed at file_links_wbtest.mbt:41") }

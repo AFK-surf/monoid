@@ -1,0 +1,152 @@
+// Deterministic zero-sleep test verifying v1 -> v2 `jobs_sidecar` upgrade does not classify as
+// corruption, skips suspect marking/backoff, builds gen 2, and switches `jobs-current` atomically.
+
+import "base_codec"
+import "builders_search"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn rijl_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-rijl-" + tag + "-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = host_upkeep::remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn rijl_cleanup(dir : String) -> Unit {
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "read_index_jobs_sidecar: v1 to v2 upgrade rebuilds cleanly without corrupt_sidecar or backoff" (w : World) {
+  station_sys::set_world(w)
+  let dir = rijl_tmp("v1-to-v2")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.set_journal_wal().is_ok(), "wal")
+  debug_assert(db.set_synchronous_normal().is_ok(), "sync")
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','thread','claude','cc','/w','tok',1,1,'mine')",
+      [],
+    ).is_ok(),
+    "insert session",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j-1','s1','upgradejob','run upgradeitem','/w','t-1','exited',100,'')",
+      [],
+    ).is_ok(),
+    "insert job",
+  )
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(db).is_ok(), "install epoch")
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  debug_assert(station_sys::mkdir_p(sc_dir), "mkdir sc_dir")
+  let gen1_path = builders_search::jobs_sidecar_gen_path(sc_dir, 1L)
+
+  // Construct a minimal v1 sidecar DB (`format_version = '1'`, no `active_postings` table).
+  let main_fid = match sql_db::file_id_of(db_path) { Some(f) => f; None => panic("main fid") }
+  let main_sv = match db.schema_version_i64() { Ok(v) => v.to_string(); Err(e) => panic(e.message) }
+  let main_sig = match builders_search::compute_jobs_main_schema_sig(db) { Ok(s) => s; Err(e) => panic(e) }
+  let main_ep = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v.to_string(); Err(e) => panic(e) }
+  let v1 = match sql_db::Db::create_isolated(gen1_path, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(v1.set_journal_wal().is_ok(), "v1 wal")
+  debug_assert(
+    v1.exec(
+      "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;" +
+      "CREATE TABLE unindexed_jobs (rowid INTEGER PRIMARY KEY) WITHOUT ROWID;" +
+      "CREATE TABLE postings (gram INTEGER NOT NULL, chunk INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (gram, chunk)) WITHOUT ROWID;",
+    ).is_ok(),
+    "v1 schema",
+  )
+  let put = fn(k : String, v : String) -> Unit {
+    debug_assert(
+      v1.run_args("INSERT INTO meta(key, value) VALUES(?1, ?2)", [sql_db::SqlArg::Str(k), sql_db::SqlArg::Str(v)]).is_ok(),
+      "v1 meta " + k,
+    )
+  }
+  put("format_version", "1")
+  put("ready", "1")
+  put("main_file_id", main_fid)
+  put("main_epoch", main_ep)
+  put("main_schema_version", main_sv)
+  put("main_schema_sig", main_sig)
+  put("has_last_rowid", "1")
+  put("first_rowid", "1")
+  put("last_rowid", "1")
+  put("last_id", "s:j-1")
+  put("unindexed_count", "0")
+  put("unindexed_xor", "0")
+  put("postings_count", "0")
+  put("postings_xor", "0")
+  put("meta_crc", "0")
+  let _ = v1.wal_checkpoint_truncate()
+  let v1_fid = v1.opened_file_id().unwrap_or("")
+  v1.close()
+  debug_assert(builders_search::write_jobs_sidecar_seal(gen1_path, v1_fid, "0").is_ok(), "write v1 seal")
+  debug_assert(
+    station_sys::write_file_atomic(
+      builders_search::jobs_sidecar_current_path(sc_dir),
+      builders_search::jobs_sidecar_gen_filename(1L).to_bytes(),
+      mode=420,
+      sync=true,
+    ),
+    "point jobs-current at gen 1",
+  )
+
+  debug_assert(!sidecar_corruption("format_version_changed"), "format_version_changed is not corruption")
+  match builders_search::open_jobs_sidecar_reader(gen1_path, verify=true) {
+    Err("format_version_changed") => ()
+    Err(e) => panic("expected format_version_changed, got " + e)
+    Ok(d) => { d.close(); panic("expected error opening v1 DB") }
+  }
+
+  let logs : Array[String] = []
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st = JobsSidecarWorkerState::new()
+  // First step detects v1 format_version_changed and schedules gen 2 without suspect/backoff.
+  let r1 = b.step_jobs_search_sidecar(db, st, log_fn=Some(fn(line : String) -> Unit { logs.push(line) }))
+  debug_assert(r1 is Ok(false), "first step triggers immediate rebuild")
+  debug_assert(st.backoff_until_ms == 0L && st.consecutive_rebuilds == 0, "no backoff on format upgrade")
+  debug_assert(!builders_search::is_sidecar_suspect(gen1_path, v1_fid), "v1 gen must not be marked suspect")
+  debug_assert(read_jobs_sidecar_current_gen(sc_dir) == Some(1L), "jobs-current stays on v1 until gen 2 completes")
+  let mut saw_fv_rebuild = false
+  let mut saw_corrupt = false
+  for line in logs {
+    if line.contains("outcome=rebuild") && line.contains("reason=format_version_changed") { saw_fv_rebuild = true }
+    if line.contains("corrupt_sidecar") { saw_corrupt = true }
+  }
+  debug_assert(saw_fv_rebuild && !saw_corrupt, "expected format_version_changed rebuild log without corrupt_sidecar")
+
+  // Subsequent steps build gen 2 (v2), switch jobs-current atomically, and remove gen 1.
+  let mut done = false
+  for _ in 0..<20 {
+    if b.step_jobs_search_sidecar(db, st, log_fn=Some(fn(line : String) -> Unit { logs.push(line) })) is Ok(true) {
+      done = true
+      break
+    }
+  }
+  debug_assert(done, "gen 2 upgrade completed")
+  debug_assert(read_jobs_sidecar_current_gen(sc_dir) == Some(2L), "jobs-current switched to gen 2")
+  debug_assert(sql_db::file_stat_of(gen1_path).is_none(), "old v1 gen cleaned up")
+  let gen2_path = builders_search::jobs_sidecar_gen_path(sc_dir, 2L)
+  let r2 = match builders_search::open_jobs_sidecar_reader(gen2_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(r2) is Ok(true), "gen 2 v2 integrity valid")
+  let mut got_fv = ""
+  debug_assert(
+    r2.each_row_args("SELECT value FROM meta WHERE key='format_version'", [], fn(cur : sql_db::RowCursor) -> Unit {
+      got_fv = cur.str(0)
+    }).is_ok(),
+    "read gen 2 format_version",
+  )
+  debug_assert(got_fv == "2", "gen 2 format_version=2")
+  r2.close()
+
+  b.stop()
+  db.close()
+  rijl_cleanup(dir)
+}

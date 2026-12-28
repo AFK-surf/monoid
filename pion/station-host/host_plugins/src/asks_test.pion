@@ -119,7 +119,8 @@ fn installed[T](r : Result[AskInstalled, AskRefusal]) -> AskInstalled {
   }
 }
 
-test "asks: plugin_install to the registry on disk: listed, its manifest and module read byte for byte, installed by its ask, approved once, nothing left staged" {
+test "asks: plugin_install to the registry on disk: listed, its manifest and module read byte for byte, installed by its ask, approved once, nothing left staged" (w : World) {
+  station_sys::set_world(w)
   let (d, db) = asks_data("aa", 1)
   let w = plugin_module("vn", 600000)
   let m = vn_manifest(crypto::sha256_hex(w), "0.1.0")
@@ -160,7 +161,8 @@ test "asks: plugin_install to the registry on disk: listed, its manifest and mod
   remove_tree(d)
 }
 
-test "asks: an installed plugin approved again by its ask stages nothing; one that waits for no approval is not asked" {
+test "asks: an installed plugin approved again by its ask stages nothing; one that waits for no approval is not asked" (w : World) {
+  station_sys::set_world(w)
   let (d, db) = asks_data("ab", 1)
   let w = plugin_module("vn", 64)
   let m = vn_manifest(crypto::sha256_hex(w), "0.1.0")
@@ -188,7 +190,8 @@ test "asks: an installed plugin approved again by its ask stages nothing; one th
   remove_tree(d)
 }
 
-test "asks: a package that fails its checks, a quota that is full or a chat that cannot take a card stages nothing and posts nothing" {
+test "asks: a package that fails its checks, a quota that is full or a chat that cannot take a card stages nothing and posts nothing" (w : World) {
+  station_sys::set_world(w)
   let (d, db) = asks_data("ac", 5)
   let w = plugin_module("vn", 64)
   let m = vn_manifest(crypto::sha256_hex(w), "0.1.0")
@@ -239,7 +242,8 @@ test "asks: a package that fails its checks, a quota that is full or a chat that
   remove_tree(d)
 }
 
-test "asks: a staged byte changed is 409 plugin_ask_hash; past a day an ask is 410 and unstaged; a reject closes it once" {
+test "asks: a staged byte changed is 409 plugin_ask_hash; past a day an ask is 410 and unstaged; a reject closes it once" (w : World) {
+  station_sys::set_world(w)
   let (d, db) = asks_data("ad", 2)
   let w = plugin_module("vn", 5000)
   let m = vn_manifest(crypto::sha256_hex(w), "0.1.0")
@@ -269,7 +273,8 @@ test "asks: a staged byte changed is 409 plugin_ask_hash; past a day an ask is 4
   remove_tree(d)
 }
 
-test "asks: an installed module is served by its hash only while its plugin is usable here; pruning modules and a start leave a pending ask's bytes" {
+test "asks: an installed module is served by its hash only while its plugin is usable here; pruning modules and a start leave a pending ask's bytes" (w : World) {
+  station_sys::set_world(w)
   let (d, db) = asks_data("ae", 1)
   let w = plugin_module("vn", 300000)
   let sha = crypto::sha256_hex(w)
@@ -311,7 +316,8 @@ test "asks: an installed module is served by its hash only while its plugin is u
   remove_tree(d)
 }
 
-test "asks: an install whose ask cannot be closed keeps what it staged; the same request again closes it and spends no epoch" {
+test "asks: an install whose ask cannot be closed keeps what it staged; the same request again closes it and spends no epoch" (w : World) {
+  station_sys::set_world(w)
   let (d, db) = asks_data("af", 1)
   let w = plugin_module("vn", 5000)
   let m = vn_manifest(crypto::sha256_hex(w), "0.1.0")

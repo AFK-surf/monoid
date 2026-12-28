@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { closers, stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip, http } from "./fault-replica-retire-harness.ts";
 
@@ -74,13 +74,15 @@ test("connects' routes over the member door and the station's own: Slack, Feishu
   s["/open-apis/bot/v3/info"] = () => ({ code: 0, bot: { app_name: "Fei Bot", open_id: "ou_bot", avatar_url: "https://img/fei.png" } });
   s["/open-apis/tenant/v2/tenant/query"] = () => ({ code: 0, data: { tenant: { name: "Acme", tenant_key: "tk1" } } });
   s["/callback/ws/endpoint"] = () => ({ code: 0, data: { URL: "wss://127.0.0.1:1/never", ClientConfig: { PingInterval: 120 } } });
-  let polls = 0;
+  const polls = new Map<string, number>();
   s["/oauth/v1/app/registration"] = (a) => {
     const action = a.form.get("action");
     if (action === "init") return { supported_auth_methods: ["client_secret"] };
     if (action === "begin") return { device_code: `dc-${p0.of("/oauth/v1/app/registration").length}`, verification_uri_complete: "https://open.feishu.cn/page?code=1", expires_in: 600, interval: 1 };
-    polls++;
-    return polls < 2 ? { error: "authorization_pending" } : { client_id: "cli_made1", client_secret: "made-secret", user_info: { open_id: "ou_me" } };
+    const code = a.form.get("device_code") ?? "";
+    const n = (polls.get(code) ?? 0) + 1;
+    polls.set(code, n);
+    return n < 2 ? { error: "authorization_pending" } : { client_id: "cli_made1", client_secret: "made-secret", user_info: { open_id: "ou_me" } };
   };
 
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();

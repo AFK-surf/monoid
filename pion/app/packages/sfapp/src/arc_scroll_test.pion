@@ -1,0 +1,24 @@
+import "ui"
+
+test "Arc reaches the next page on scroll without a group link" {
+  let b = window_bar(140, arc=true)
+  let t = b.t
+  t.wheel(140.0, 400.0, 1500.0)
+  t.run_for(ui::scrollbar_fade_ms)
+  if b.asks != [50] || b.loaded.get() != 50 { panic("expected an Arc page at the foot: \{b.loaded.get()}") }
+}
+
+test "folders: Arc keeps organize off the pinned heading while unclassified is beyond the window" {
+  let b = window_bar(31, arc=true)
+  let t = b.t
+  if t.find("已固定") is None || t.find("未归类") is Some(_) || t.all(.Button, label="一键整理").length() != 0 {
+    panic("the first page must only offer folder creation above the folder")
+  }
+  t.wheel(140.0, 400.0, 1500.0)
+  t.run_for(ui::scrollbar_fade_ms)
+  let buttons = t.all(.Button, label="一键整理")
+  let y = match t.find("未归类") { Some(p) => p.1; None => panic("missing unclassified heading") }
+  if buttons.length() != 1 { panic("expected a single organize action") }
+  let (_, top, _, h) = buttons[0].rect
+  if (top + h / 2.0 - y).abs() > 1.0 { panic("organize must stay with unclassified") }
+}

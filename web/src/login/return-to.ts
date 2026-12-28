@@ -15,9 +15,11 @@ export function returnTo(query: string): string {
 }
 
 /** The sign-in page's address for a page at `at`, which it comes back to whole once signed in: its path, query and
- * fragment (an invitation's token is its fragment, `/invite#<token>`). */
+ * fragment (an invitation's token is its fragment, `/invite#<token>`). A monoid.link chat's link (`/join#<key>`) comes
+ * back without its fragment: that is the chat's key, and an address is sent to the server. */
 export function signInFrom(at: { pathname: string; search: string; hash: string }): string {
-  return `/login?return_to=${encodeURIComponent(at.pathname + at.search + at.hash)}`;
+  const hash = /^\/join\/*$/i.test(at.pathname) ? "" : at.hash;
+  return `/login?return_to=${encodeURIComponent(at.pathname + at.search + hash)}`;
 }
 
 /** Where a sign-in kept as `raw` (signin.ts's pending record, this tab's) began: where trying it again goes back to,

@@ -179,7 +179,7 @@ fn suite_xshare_live_actor_wave4(w : World) -> Unit {
     })
 
     let xh = host_sessions::XshareHandle::start(w, s, rig.data, plane, rig.box)
-    let viewer = host_sessions::XViewer::{ email: "lin@example.com", role: "owner", workspace: "ws", home: true }
+    let viewer = host_sessions::XViewer::{ sub: "acct-lin", email: "lin@example.com", role: "owner", workspace: "ws", home: true }
 
     // Share `key` (writable) with external workspace `w-ext` / station `st-ext` via real `XPage::XShareChat`.
     let share_body = base_codec::json_stringify(base_codec::json_obj([

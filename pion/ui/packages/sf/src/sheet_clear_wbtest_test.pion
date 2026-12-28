@@ -1,7 +1,9 @@
 import "collections"
 import "dmath"
 import "hostapi"
+import "signals"
 import "ui"
+import "view"
 
 // A sheet from the foot (小屏's) between the system's bars down the window's sides (2026-11-17 「还是有问题」: an
 // iPhone Duo on its side, the system's column of the app's tabs down its right side over the sheet of 归档「…」？, its
@@ -41,4 +43,264 @@ test "a sheet from the foot, the old frame's (a confirm) and the window's tree's
       }
     }
   }
+}
+
+// A segmented control first in a phone's sheet under its title (新建无服务器 Station's 标准 / 大, 2026-12-12: its lens
+// held up cut flat at the track's top): what stands out over the top of what the sheet holds, cut by neither the box
+// that holds it at rest nor, where it scrolls, its scroll.
+
+///|
+/// A form sheet of nodes, 新建, its first row a segmented control (标准 / 大), `lines` lines under it, 创建 at its foot.
+fn seg_first_sheet(lines : Int) -> (Anchor) -> Unit {
+  fn(from) {
+    let large = signals::signal(false)
+    panel_nodes("新建", from=from, form=true, fn(v, _) {
+      v.box(fn(line) {
+        line.row(.Is(true), loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore
+        line.box(fn(slot) {
+          segmented_node(slot, fn() { ["标准", "大"] }, fn() { if large.get() { 1 } else { 0 } }, fn(i) { large.set(i == 1) }, said="大小", loc="src/controls/sheet_clear_wbtest.pion@ui")
+        }, loc="src/controls/sheet_clear_wbtest.pion@ui")
+        |> ignore
+      }, loc="src/controls/sheet_clear_wbtest.pion@ui")
+      |> ignore
+      for i in 0..<lines {
+        words_node(v, fn() { "说明第\{i + 1}行" }, fn() { paragraph }, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore
+      }
+    }, foot=fn(f, close) { button_node(f, fn() { "创建" }, close, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore })
+  }
+}
+
+///|
+/// 标准 held till its lens is up in `t`: the lens drawn whole, over the track's top, cut by nothing under it (its
+/// clip's top, and the top of any clip round that, at or over its own).
+fn seg_lens_uncut(t : ui::Tester, label : String) -> Unit {
+  let opt = t.get(.Radio, label="标准")
+  let (x, y, w, h) = opt.rect
+  t.press_at(x + w / 2.0, y + h / 2.0)
+  t.run_for(seg_hold_wait_ms + part_whole_ms)
+  // (the segmented control's lens alone: droplet_role 3, not the sheet's own glass)
+  let lenses = collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 6.0 && (i[7] - -48.0).abs() < 0.01 })
+  if !(lenses.length() == 1) { panic("assert_eq failed at sheet_clear_wbtest: \{label}: holding 标准 must lift 1 lens, got \{lenses.length()}") }
+  let lens = lenses[0]
+  let top = lens[1]
+  if !(top < y - 1.0) { panic("assertion failed at sheet_clear_wbtest: \{label}: lens top \{dmath::format_double_shortest(top)} must stand over the track's top \{dmath::format_double_shortest(y)}") }
+  if !(lens[17] <= top + 0.5) { panic("assertion failed at sheet_clear_wbtest: \{label}: lens cut at \{dmath::format_double_shortest(lens[17])}, under its top \{dmath::format_double_shortest(top)}") }
+  let stacked = lens[44] != 0.0 || lens[45] != 0.0 || lens[46] != 0.0 || lens[47] != 0.0
+  if stacked && !(lens[41] <= top + 0.5) { panic("assertion failed at sheet_clear_wbtest: \{label}: lens cut by the clip round its own at \{dmath::format_double_shortest(lens[41])}, under its top \{dmath::format_double_shortest(top)}") }
+  if !(t.audit() == []) { panic("assert_eq failed at sheet_clear_wbtest: \{label}: held audit") }
+  t.release(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 6.0 && (i[7] - -48.0).abs() < 0.01 }).length() == 0) { panic("assert_eq failed at sheet_clear_wbtest: \{label}: released lens must settle") }
+  if !(t.audit() == []) { panic("assert_eq failed at sheet_clear_wbtest: \{label}: settled audit") }
+  t.assert_idle()
+}
+
+///|
+test "a segmented control first in a phone's sheet at rest: its held lens shows whole over the track's top" {
+  let t = presenting_tester(phone, seg_first_sheet(1))
+  open_it(t)
+  t.run_for(ui::move_most_ms)
+  if !(presented_how == [.AsSheet]) { panic("assert_eq failed at sheet_clear_wbtest: a phone's panel is a sheet") }
+  seg_lens_uncut(t, "at rest")
+}
+
+///|
+test "a segmented control first in a phone's sheet that scrolls: its held lens shows whole over the track's top at the scroll's top" {
+  let lines = 60
+  let t = presenting_tester(phone, seg_first_sheet(lines))
+  open_it(t)
+  t.run_for(ui::move_most_ms)
+  let (_, ly, _, lh) = collections::opt_unwrap(t.rect_of("说明第\{lines}行"))
+  if !(ly + lh > phone.2) { panic("assertion failed at sheet_clear_wbtest: the sheet must scroll: its last line at \{dmath::format_double_shortest(ly)}") }
+  let (_, sy, _, _) = collections::opt_unwrap(t.shown_of("说明第1行"))
+  let (_, ty, _, _) = t.get(.Radio, label="标准").rect
+  seg_lens_uncut(t, "scrolling")
+  // (laid out where it was: the first line where it stood, nothing moved by the room its scroll's cut takes up)
+  let (_, sy2, _, _) = collections::opt_unwrap(t.shown_of("说明第1行"))
+  let (_, ty2, _, _) = t.get(.Radio, label="标准").rect
+  if !((sy2 - sy).abs() < 0.01 && (ty2 - ty).abs() < 0.01) { panic("assertion failed at sheet_clear_wbtest: scrolling sheet moved: \{dmath::format_double_shortest(sy)} -> \{dmath::format_double_shortest(sy2)}") }
+}
+
+///|
+test "a sheet growing over what it holds: what is laid out under its foot drawn back stays cut over it" {
+  let tall_on = signals::signal(false)
+  let t = presenting_tester(phone, fn(_) {
+    panel_nodes("动态", from=.Unanchored, form=true, fn(v, _) {
+      v.reacts(at_start=false, fn() { tall_on.get() }, fn(_) { panel_reshaped_node(v) }) |> ignore
+      words_node(v, fn() { "顶部摘要" }, fn() { paragraph }, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore
+      v.show(fn() { tall_on.get() }, fn(extra) {
+        extra.box(fn(b) { b.height(.Is(Some(420.0)), loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore }, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore
+        words_node(extra, fn() { "异步补齐的详情区域" }, fn() { paragraph }, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore
+      }, loc="src/controls/sheet_clear_wbtest.pion@ui")
+    }, foot=fn(f, close) { button_node(f, fn() { "好" }, close, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore })
+  })
+  open_it(t)
+  t.run_for(ui::move_most_ms)
+  tall_on.set(true)
+  let mut cut = 0
+  for _ in 0..<way_frames {
+    t.run_for(ui::frame_period_default)
+    let (_, fy) = collections::opt_unwrap(t.drawn_of("好"))
+    match t.drawn_of("异步补齐") {
+      Some((_, wy)) if wy > fy => {
+        cut += 1
+        match t.shown_of("异步补齐") {
+          Some((_, sy, _, sh)) if sh > 0.0 => if !(sy + sh <= fy + 0.5) { panic("assertion failed at sheet_clear_wbtest: shown under its foot: \{dmath::format_double_shortest(sy + sh)} past \{dmath::format_double_shortest(fy)}") }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  if !(cut > 0) { panic("assertion failed at sheet_clear_wbtest: its foot was never drawn back over what it holds") }
+  t.run_for(ui::move_most_ms)
+  if !(collections::opt_unwrap(t.shown_of("异步补齐")).3 > 0.0) { panic("assertion failed at sheet_clear_wbtest: at rest what it holds shows") }
+  if !(t.audit() == []) { panic("assert_eq failed at sheet_clear_wbtest: grown audit") }
+}
+
+///|
+/// A phone's sheet that waits for what it reads (`ready`), a button 好 in its foot, its body `grown` by 200.
+fn waiting_sheet(ready : signals::Signal[Bool], grown : signals::Signal[Bool]) -> (Anchor) -> Unit {
+  fn(_) {
+    panel_nodes("动态", from=.Unanchored, form=true, tall=0.72, fn(v, _) {
+      view::hold_note(fn() { ready.get() }, loc="src/controls/sheet_clear_wbtest.pion@ui")
+      v.reacts(at_start=false, fn() { grown.get() }, fn(_) { panel_reshaped_node(v) }) |> ignore
+      words_node(v, fn() { "顶部摘要" }, fn() { paragraph }, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore
+      v.show(fn() { grown.get() }, fn(extra) {
+        extra.box(fn(b) { b.height(.Is(Some(200.0)), loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore }, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore
+      }, loc="src/controls/sheet_clear_wbtest.pion@ui")
+    }, foot=fn(f, close) { button_node(f, fn() { "好" }, close, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore })
+  }
+}
+
+///|
+test "a sheet whose body comes to another height before it rises: at rest its foot and its glass stand where one that opened that tall has them" {
+  let rest_of = fn(before : Bool) {
+    let ready = signals::signal(before)
+    let grown = signals::signal(before)
+    let t = presenting_tester(phone, waiting_sheet(ready, grown))
+    open_it(t)
+    if !before {
+      t.run_for(3.0 * ui::frame_period_default)
+      if !(t.shown_of("顶部摘要") is Option::None) { panic("assertion failed at sheet_clear_wbtest: the sheet is up before what it reads has come") }
+      grown.set(true)
+      t.run_for(ui::frame_period_default)
+      ready.set(true)
+    }
+    t.run_for(2.0 * ui::move_most_ms)
+    if !(t.audit() == []) { panic("assert_eq failed at sheet_clear_wbtest: waited audit") }
+    let (_, gy, _, gh) = sheet_glass_box(t)
+    let foot_at = match t.shown_of("好") {
+      Some((_, y, _, h)) if h > 0.0 => y
+      _ => panic("assertion failed at sheet_clear_wbtest: its foot does not show (grown before it rose: \{!before})")
+    }
+    (foot_at, gy, gh)
+  }
+  let (foot, top, tall) = rest_of(true)
+  let (foot2, top2, tall2) = rest_of(false)
+  if !((foot2 - foot).abs() < 0.5 && (top2 - top).abs() < 0.5 && (tall2 - tall).abs() < 0.5) {
+    panic("assertion failed at sheet_clear_wbtest: at rest foot \{dmath::format_double_shortest(foot2)}, glass \{dmath::format_double_shortest(top2)} + \{dmath::format_double_shortest(tall2)}; opened that tall: \{dmath::format_double_shortest(foot)}, \{dmath::format_double_shortest(top)} + \{dmath::format_double_shortest(tall)}")
+  }
+}
+
+///|
+/// A phone's sheet in steps (`form`: as tall as what it holds, else a share of the window) that waits for what it reads
+/// (`ready`), its first step 第一步 with a tall body; `put` puts on its second, a short one, `grown` by 200.
+fn waiting_steps(form : Bool, ready : signals::Signal[Bool]) -> (Anchor) -> Unit {
+  fn(_) {
+    panel_nodes("动态", from=.Unanchored, form=form, tall=0.72, steps=true, fn(v, _) {
+      view::hold_note(fn() { ready.get() }, loc="src/controls/sheet_clear_wbtest.pion@ui")
+      words_node(v, fn() { "第一步" }, fn() { paragraph }, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore
+      v.box(fn(b) { b.height(.Is(Some(160.0)), loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore }, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore
+    }, foot=fn(f, close) { button_node(f, fn() { "继续" }, close, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore })
+  }
+}
+
+///|
+fn put_second_step(grown : signals::Signal[Bool]) -> Unit {
+  panel_go_nodes("第二页", fn(v, _) {
+    v.reacts(at_start=false, fn() { grown.get() }, fn(_) { panel_reshaped_node(v) }) |> ignore
+    words_node(v, fn() { "第二步" }, fn() { paragraph }, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore
+    v.show(fn() { grown.get() }, fn(extra) {
+      extra.box(fn(b) { b.height(.Is(Some(200.0)), loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore }, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore
+    }, loc="src/controls/sheet_clear_wbtest.pion@ui")
+  }, foot=fn(f, close) { button_node(f, fn() { "好" }, close, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore })
+}
+
+///|
+test "a sheet whose page is another before it rises: it rises from under the window with that page in place, and rests as one whose page was put on once it was up" {
+  let wrong : Array[String] = []
+  for form in [true, false] {
+    // (`back`: that page taken off again before it rises)
+    for back in [false, true] {
+      let body = if back { "第一步" } else { "第二步" }
+      let foot = if back { "继续" } else { "好" }
+      let said = "form \{form}, back \{back}"
+      let rests_of = fn(waits : Bool) {
+        let ready = signals::signal(!waits)
+        let grown = signals::signal(false)
+        let t = presenting_tester(phone, waiting_steps(form, ready))
+        open_it(t)
+        t.run_for(if waits { 2.0 * ui::frame_period_default } else { 2.0 * ui::move_most_ms })
+        let turn = fn(f : () -> Unit) {
+          f()
+          t.run_for(if waits { ui::frame_period_default } else { 2.0 * ui::move_most_ms })
+        }
+        turn(fn() { put_second_step(grown) })
+        if back { turn(fn() { panel_back() |> ignore }) }
+        if waits {
+          if !(t.shown_of(body) is Option::None) { panic("assertion failed at sheet_clear_wbtest: up before what it reads has come (\{said})") }
+          ready.set(true)
+          // (on its way up: every frame no lower than the last, its page straight up with it)
+          let mut last = 1.0e9
+          let mut down = false
+          let mut across = false
+          let mut ways = 0
+          let mut x0 : Option[Double] = Option::None
+          for _ in 0..<60 {
+            t.run_for(ui::frame_period_default)
+            match t.shown_of(body) {
+              Some((x, y, _, _)) => {
+                if y > last + 0.5 { down = true }
+                if y < last - 0.5 { ways += 1 }
+                last = y
+                match x0 {
+                  Some(at) => if (x - at).abs() > 0.5 { across = true }
+                  Option::None => x0 = Some(x)
+                }
+              }
+              Option::None => ()
+            }
+          }
+          if down { wrong.push("\{said}: goes down as it rises") }
+          if across { wrong.push("\{said}: its page slides across as it rises") }
+          if ways < 4 { wrong.push("\{said}: does not rise from under the window: \{ways} steps") }
+        }
+        let rest = fn() {
+          t.run_for(2.0 * ui::move_most_ms)
+          if !(t.audit() == []) { panic("assert_eq failed at sheet_clear_wbtest: put on audit (\{said})") }
+          let (_, gy, _, gh) = sheet_glass_box(t)
+          match t.shown_of(foot) {
+            Some((_, y, _, h)) if h > 0.0 => (y, gy, gh)
+            _ => {
+              wrong.push("\{said}, waits \{waits}: its foot does not show")
+              (0.0, gy, gh)
+            }
+          }
+        }
+        let first = rest()
+        grown.set(true)
+        (first, rest())
+      }
+      let (up, up_grown) = rests_of(false)
+      let (waited, waited_grown) = rests_of(true)
+      for pair in [("at rest", up, waited), ("grown after", up_grown, waited_grown)] {
+        let (when, a, b) = pair
+        if !((a.0 - b.0).abs() < 0.5 && (a.1 - b.1).abs() < 0.5 && (a.2 - b.2).abs() < 0.5) {
+          wrong.push("\{said}, \{when}: foot \{dmath::format_double_shortest(b.0)}, glass \{dmath::format_double_shortest(b.1)} + \{dmath::format_double_shortest(b.2)}; put on once up: \{dmath::format_double_shortest(a.0)}, \{dmath::format_double_shortest(a.1)} + \{dmath::format_double_shortest(a.2)}")
+        }
+      }
+    }
+  }
+  if wrong.length() > 0 { panic("assertion failed at sheet_clear_wbtest: \{wrong.join("\n")}") }
 }

@@ -1,0 +1,286 @@
+// The chat list's side tables (`moved`, `pending`, `changing`) as `project_chats` reads them, each held by its
+// own table's generation, and the moved sessions still holding a listed row on their origin station.
+// A session moved away is dropped from its origin's `chat` as it moves (`store::put_moved`) and kept from coming back
+// there (`sql_chat_upsert`), so only a row left behind is one a window's SQL could meet (it compares `c.session` of
+// listed rows alone): naming every session ever moved apart (`ChatWindowQuery.apart_sessions`) changed no row it read,
+// and kept the list off its one-statement reads (`visible_window`'s `plain`, `ListReads::leave_slot`, the counts'
+// apart pass) for good. What is read as it is filtered (`moved_set`, `ListReads.moved`) still holds every move.
+import "base_codec"
+import "sql"
+import "store"
+
+let overlay_slots_max : Int = 8
+
+pub let MOVED_LISTED_TABLE : String = "SELECT station, session FROM moved_listed WHERE station IN (SELECT value FROM json_each(?1)) ORDER BY station, session"
+
+// The moved sessions with a listed row still on their origin: `moved` by its key, `chat` by `chat_session`.
+pub let MOVED_LISTED : String = "SELECT m.station, m.session FROM moved AS m WHERE m.station IN (SELECT value FROM json_each(?1)) " +
+"AND EXISTS (SELECT 1 FROM chat AS c WHERE c.station = m.station AND c.session = m.session AND c.archived = 0) ORDER BY m.station, m.session"
+
+/// What one read of the list takes of its side tables. The arrays may be held by the memo: a reader never changes them.
+pub struct ListOverlays {
+  pub moved : Array[(String, String)]
+  /// Of `moved`, those (`station\x01session`) a listed row on their origin still names: all of them where that cannot be
+  /// read so (a schema not checked, `chat_session` still to be made).
+  pub apart : Array[String]
+  pub pending : Array[store::PendingRow]
+  pub changing : Array[store::ChangingRow]
+}
+
+// One set of stations' side tables, each with the generation(s) it was read at (-1: none read).
+struct OverlaySlot {
+  mut moved_gen : Int64
+  mut moved : Array[(String, String)]
+  mut apart_moved_gen : Int64
+  mut apart_chat_gen : Int64
+  /// Whether `apart` was narrowed to listed rows (else every move): an index made since moves no generation.
+  mut apart_narrowed : Bool
+  mut apart : Array[String]
+  mut pending_gen : Int64
+  mut pending : Array[store::PendingRow]
+  mut changing_gen : Int64
+  mut changing : Array[store::ChangingRow]
+  mut changing_parsed_gen : Int64
+  mut changing_parsed : Array[(store::ChangingRow, base_codec::Json)]
+}
+
+fn OverlaySlot::new() -> OverlaySlot {
+  OverlaySlot::{
+    moved_gen: -1L, moved: [], apart_moved_gen: -1L, apart_chat_gen: -1L, apart_narrowed: false, apart: [], pending_gen: -1L, pending: [],
+    changing_gen: -1L, changing: [], changing_parsed_gen: -1L, changing_parsed: [],
+  }
+}
+
+/// The side tables last read for up to 8 sets of stations, on one handle, between the deferred commits it lost.
+pub struct ListOverlayMemo {
+  slots : Map[String, OverlaySlot]
+  keys : Array[String]
+  mut next : Int
+  mut db : Option[sql::Sql]
+  mut losses : Int64
+}
+
+pub fn ListOverlayMemo::new() -> ListOverlayMemo {
+  ListOverlayMemo::{ slots: Map::new(), keys: [], next: 0, db: None, losses: 0L }
+}
+
+fn ListOverlayMemo::clear(self : ListOverlayMemo) -> Unit {
+  self.slots.clear()
+  self.keys.clear()
+  self.next = 0
+  self.db = None
+}
+
+// The slot of `stations` on `db`: a fresh one, held by none, where what is read is not to be trusted.
+fn ListOverlayMemo::slot_for(self : ListOverlayMemo, db : sql::Sql, stations : Array[String], trusted : Bool) -> OverlaySlot {
+  if !trusted {
+    self.clear()
+    return OverlaySlot::new()
+  }
+  let same = match self.db { Some(d) => physical_equal(d, db) && d.id == db.id; None => false }
+  if !same || self.losses != db.soon_rollback_count() {
+    self.clear()
+    self.db = Some(db)
+    self.losses = db.soon_rollback_count()
+  }
+  let key = stations.join("\u{1}")
+  match self.slots.get(key) { Some(s) => return s; None => () }
+  let slot = OverlaySlot::new()
+  if self.keys.length() == overlay_slots_max {
+    self.slots.remove(self.keys[self.next])
+    self.keys[self.next] = key
+    self.next = (self.next + 1) % overlay_slots_max
+  } else { self.keys.push(key) }
+  self.slots.set(key, slot)
+  slot
+}
+
+fn overlay_table_gen(db : sql::Sql, table : String) -> Int64 {
+  db.table_generation(table)
+}
+
+/// Station upserts exclude moved sessions. Deletes can remove a residual listed row,
+/// whose SQL session need not agree with the session in its JSON preimage.
+pub fn ListOverlayMemo::advance_over_chat_writes(
+  self : ListOverlayMemo, db : sql::Sql, station : String, gen_before : Int64, gen_after : Int64,
+  preserve_listed_sessions~ : Bool = false,
+) -> Unit {
+  if gen_before < 0L || gen_after <= gen_before { return }
+  match self.db { Some(d) if physical_equal(d, db) && d.id == db.id => (); _ => return }
+  if self.losses != db.soon_rollback_count() || overlay_table_gen(db, "chat") != gen_after { return }
+  let moved_gen = overlay_table_gen(db, "moved")
+  for key in self.keys {
+    match self.slots.get(key) {
+      Some(slot) if slot.apart_narrowed && slot.apart_moved_gen >= 0L && slot.apart_moved_gen == moved_gen && slot.apart_chat_gen == gen_before => {
+        if !preserve_listed_sessions && slot.apart.length() > 0 {
+          if station == "" { continue }
+          let prefix = station + "\u{1}"
+          let mut affected = false
+          for k in slot.apart { if k.starts_with(prefix) { affected = true; break } }
+          if affected { continue }
+        }
+        slot.apart_chat_gen = gen_after
+      }
+      _ => ()
+    }
+  }
+}
+
+pub fn RowsMemo::advance_overlays_over_chat_writes(
+  self : RowsMemo, db : sql::Sql, station : String, gen_before : Int64, gen_after : Int64,
+  preserve_listed_sessions~ : Bool = false,
+) -> Unit {
+  self.overlays.advance_over_chat_writes(db, station, gen_before, gen_after, preserve_listed_sessions~)
+}
+
+fn stations_param(stations : Array[String]) -> sql::SqlParam {
+  let out : Array[base_codec::Json] = []
+  for st in stations { out.push(base_codec::json_str(st)) }
+  sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(out)))
+}
+
+fn moved_apart(db : sql::Sql, moved : Array[(String, String)], narrow : Bool) -> sql::SqlResult[Array[String]] {
+  let out : Array[String] = []
+  if moved.length() == 0 { return sql::SqlResult::Ok(out) }
+  if !narrow {
+    for pair in moved { out.push(pair.0 + "\u{1}" + pair.1) }
+    return sql::SqlResult::Ok(out)
+  }
+  // list_moved_from_stations orders by station, session.
+  let stations = [moved[0].0]
+  for i in 1..<moved.length() {
+    if moved[i].0 != moved[i - 1].0 { stations.push(moved[i].0) }
+  }
+  let query = if db.verified_tables.contains("moved_listed") { MOVED_LISTED_TABLE } else { MOVED_LISTED }
+  store::rows_typed(db, query, [stations_param(stations)], fn(r : sql::SqlRow) -> String { r.col_text(0) + "\u{1}" + r.col_text(1) })
+}
+
+// Built-in `keys.sort()` compares Pion UTF-8 strings by unsigned byte order (`memcmp` + length),
+// matching SQLite `ORDER BY station, id` (`BINARY` collation) including non-BMP characters above U+FFFF.
+fn flatten_changing_by_station(by_station : Map[String, Array[store::ChangingRow]]) -> Array[store::ChangingRow] {
+  let keys : Array[String] = []
+  for st in by_station.keys() {
+    match by_station.get(st) {
+      Some(rows) if rows.length() > 0 => keys.push(st)
+      _ => ()
+    }
+  }
+  if keys.length() == 0 {
+    return []
+  }
+  if keys.length() == 1 {
+    return by_station.get(keys[0]).unwrap_or([])
+  }
+  keys.sort()
+  let out : Array[store::ChangingRow] = []
+  for st in keys {
+    match by_station.get(st) {
+      Some(rows) => {
+        for r in rows { out.push(r) }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+fn read_list_overlays_slot(memo : ListOverlayMemo, db : sql::Sql, stations : Array[String], trusted : Bool) -> sql::SqlResult[OverlaySlot] {
+  let slot = memo.slot_for(db, stations, trusted)
+  let moved_gen = overlay_table_gen(db, "moved")
+  if slot.moved_gen < 0L || slot.moved_gen != moved_gen {
+    slot.moved_gen = -1L
+    match store::list_moved_from_stations(db, stations) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => { slot.moved = rows; slot.moved_gen = moved_gen }
+    }
+  }
+  let chat_gen = overlay_table_gen(db, "chat")
+  // (read by `chat_session` only on a checked schema with that index made: else every move, as before)
+  let narrow = db.verified_tables.contains("chat_visible") && !db.indexes_later.contains("chat_session")
+  if slot.apart_moved_gen < 0L || slot.apart_moved_gen != moved_gen || slot.apart_chat_gen != chat_gen || slot.apart_narrowed != narrow {
+    slot.apart_moved_gen = -1L
+    match moved_apart(db, slot.moved, narrow) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(keys) => { slot.apart = keys; slot.apart_moved_gen = moved_gen; slot.apart_chat_gen = chat_gen; slot.apart_narrowed = narrow }
+    }
+  }
+  let pending_gen = overlay_table_gen(db, "pending")
+  if slot.pending_gen < 0L || slot.pending_gen != pending_gen {
+    slot.pending_gen = -1L
+    match store::list_pending_for_stations(db, stations) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => { slot.pending = rows; slot.pending_gen = pending_gen }
+    }
+  }
+  let changing_gen = overlay_table_gen(db, "changing")
+  if slot.changing_gen < 0L || slot.changing_gen != changing_gen {
+    slot.changing_gen = -1L
+    slot.changing_parsed_gen = -1L
+    slot.changing_parsed = []
+    if trusted {
+      match store::changing_for_chat_rows(db, stations) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(by_station) => {
+          slot.changing = flatten_changing_by_station(by_station)
+          slot.changing_gen = changing_gen
+        }
+      }
+    } else {
+      match store::list_changing_for_stations(db, stations) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => { slot.changing = rows; slot.changing_gen = changing_gen }
+      }
+    }
+  }
+  sql::SqlResult::Ok(slot)
+}
+
+/// The side tables of `stations` for one read of the list, each read again only as its own table's generation moved
+/// (`moved`'s listed rows also as `chat`'s did), and read whole each time where `trusted` is not.
+pub fn read_list_overlays(memo : ListOverlayMemo, db : sql::Sql, stations : Array[String], trusted : Bool) -> sql::SqlResult[ListOverlays] {
+  match read_list_overlays_slot(memo, db, stations, trusted) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(slot) => sql::SqlResult::Ok(ListOverlays::{ moved: slot.moved, apart: slot.apart, pending: slot.pending, changing: slot.changing })
+  }
+}
+
+/// Package-private variant that caches parsed `changing` JSON (skipping `restoreGuard: true` rows) by `changing_gen`
+/// without altering the public `ListOverlays` fields.
+fn read_list_overlays_parsed(memo : ListOverlayMemo, db : sql::Sql, stations : Array[String], trusted : Bool) -> sql::SqlResult[(ListOverlays, Array[(store::ChangingRow, base_codec::Json)])] {
+  match read_list_overlays_slot(memo, db, stations, trusted) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(slot) => {
+      if slot.changing_parsed_gen < 0L || slot.changing_parsed_gen != slot.changing_gen {
+        let parsed : Array[(store::ChangingRow, base_codec::Json)] = []
+        for row in slot.changing {
+          let j = parse_json_or_null(row.json)
+          if j_bool(j, "restoreGuard") { continue }
+          parsed.push((row, j))
+        }
+        slot.changing_parsed = parsed
+        slot.changing_parsed_gen = slot.changing_gen
+      }
+      sql::SqlResult::Ok((ListOverlays::{ moved: slot.moved, apart: slot.apart, pending: slot.pending, changing: slot.changing }, slot.changing_parsed))
+    }
+  }
+}
+
+/// What of `stations`' failures let go (`goneIn`, of each that let some go) a list's body is made with, said after its
+/// other inputs: nothing at all where none let any go, so a list's key is then as it was before any were.
+fn fails_gone_sig(stations : Array[StationBrief], by_station : Map[String, Array[String]]) -> String {
+  if by_station.length() == 0 { return "" }
+  let parts : Array[String] = []
+  for st in stations {
+    match by_station.get(st.address) {
+      Some(fg) if fg.length() > 0 => parts.push(st.address + "=" + fg.join("\u{03}"))
+      _ => ()
+    }
+  }
+  if parts.length() == 0 { "" } else { "|" + parts.join("\u{04}") }
+}
+
+/// `station`'s failures let go of `by_station`, `none` where it let none go.
+fn gone_at(by_station : Map[String, Array[String]], station : String, none : Array[String]) -> Array[String] {
+  if by_station.length() == 0 { return none }
+  match by_station.get(station) { Some(fg) => fg; None => none }
+}

@@ -1,0 +1,169 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "station_sys"
+
+// Regression tests for `maybe_redeliver_taken` in `actor.pion`:
+// `remote_meta_finish_inflight` marks `remote_meta_needs_redeliver` before `try_send(Notified(""))`
+// so full-mailbox drains never lose a wake. When `take_actor_request` pops `Notified(_)` itself,
+// it must clear the flag without invoking `deliver()`, because the actor's `Notified(_)` branch
+// immediately runs `deliver_pending` once. Running `deliver_pending` twice consumes `REMOTE_META_SETTLED`
+// on the first pass and immediately re-enqueues the failed lookup on the second pass.
+
+test "remote_meta_redeliver_dedup: Notified clears flag without extra deliver or PeerGone re-enqueue" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("rmrd-notified")
+  let connect_id = "feishu-rmrd@st-origin"
+  let session_key = "feishu-rmrd@st-origin:oc_1:om_1"
+  let described = base_codec::json_obj([
+    ("kind", base_codec::json_str("feishu")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("team", base_codec::json_str("")),
+  ])
+  debug_assert(remote_connect_learn(dir, connect_id, "st-origin", described).is_ok(), "learn remote connect")
+  remote_meta_invalidate(connect_id)
+  let _ = remote_meta_take_redeliver(dir)
+
+  let db = si_open_store()
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(1, 'feishu:app1', 'oc_1', 'om_1', 1796000000000)",
+      [],
+    ).is_ok(),
+    "seed thread",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,?2,1)",
+      [base_codec::json_str(session_key), base_codec::json_str(connect_id)],
+    ).is_ok(),
+    "seed thread_sessions",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO card_choices(thread, n, session, ts, viewer, option, at) VALUES(1, 1, ?1, 'om_c1', 'ou_alice', 'Option A', 1796000000000)",
+      [base_codec::json_str(session_key)],
+    ).is_ok(),
+    "seed choice",
+  )
+
+  let plane = host_mesh::PlaneInbox::new()
+  let pool = WaitPool::new(1, 8)
+  let owner = wt_test_owner(dir)
+  remote_meta_bind_runtime(dir, pool, Some(plane))
+  let keyarg = base_codec::json_str(session_key)
+
+  // First prepare enqueues RemoteMetaLookup and defers delivery.
+  debug_assert(
+    remote_meta_prepare_choices(db, keyarg, owner.stop, dir, "ws1", connect_id, owner.box),
+    "initial remote_meta_prepare_choices defers",
+  )
+  let job1 = match pool.queue.try_recv() {
+    Ok(Some(Job::RemoteMetaLookup(j))) => j
+    _ => panic("expected RemoteMetaLookup job")
+  }
+  run_remote_meta_lookup_job_with(job1, fn(_st : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+    Err("PeerGone")
+  })
+
+  // take_actor_request pops Notified(""): clears redeliver flag, invokes deliver 0 times.
+  let deliveries = [0]
+  match take_actor_request(owner, owner.box, dir, fn() -> Unit { deliveries[0] = deliveries[0] + 1 }, again=fn() -> Unit {}) {
+    Some(Request::Notified("")) => ()
+    _ => panic("expected Notified from take_actor_request")
+  }
+  debug_assert(deliveries[0] == 0, "Notified must not trigger extra deliver inside take_actor_request, got " + deliveries[0].to_string())
+  debug_assert(!remote_meta_take_redeliver(dir), "redeliver flag cleared after popping Notified")
+
+  // Single deliver_pending pass consumes REMOTE_META_SETTLED without re-enqueuing (even if session stays blocked).
+  debug_assert(
+    !remote_meta_prepare_choices(db, keyarg, owner.stop, dir, "ws1", connect_id, owner.box),
+    "single deliver pass after PeerGone must not defer again",
+  )
+  debug_assert(pool.queue.try_recv().is_err(), "WaitPool must have zero new enqueues after single Notified pass")
+
+  remote_meta_unbind_runtime(dir)
+  pool.stop()
+  plane.input.close()
+  remote_meta_invalidate(connect_id)
+  db.close()
+}
+
+test "remote_meta_redeliver_dedup: full mailbox Lease still triggers single deliver" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("rmrd-lease")
+  let connect_id = "feishu-rmrd-lease@st-origin"
+  let described = base_codec::json_obj([
+    ("kind", base_codec::json_str("feishu")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("team", base_codec::json_str("")),
+  ])
+  debug_assert(remote_connect_learn(dir, connect_id, "st-origin", described).is_ok(), "learn remote connect")
+  remote_meta_invalidate(connect_id)
+  let _ = remote_meta_take_redeliver(dir)
+
+  let plane = host_mesh::PlaneInbox::new()
+  let owner = wt_test_owner(dir)
+  let tiny_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
+  let tiny = match tiny_r { Ok(b) => b; Err(e) => panic(e) }
+  let lease_ch : Channel[Bool] = Channel::new(1)
+  debug_assert(tiny.try_send(Request::Lease("chat:other", 0L, false, lease_ch)), "fill mailbox with Lease")
+
+  let job = RemoteMetaLookupJob::{
+    stop: owner.stop,
+    plane: Some(plane),
+    data: dir,
+    ws: "ws1",
+    connect: connect_id,
+    op: "userName",
+    arg: "ou_bob",
+    gen: remote_meta_generation_of(connect_id),
+    box: tiny,
+  }
+  run_remote_meta_lookup_job_with(job, fn(_st : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+    Ok(base_codec::json_obj([("result", base_codec::json_str("Bob"))]))
+  })
+
+  let deliveries = [0]
+  match take_actor_request(owner, tiny, dir, fn() -> Unit { deliveries[0] = deliveries[0] + 1 }, again=fn() -> Unit {}) {
+    Some(Request::Lease(_, _, _, _)) => ()
+    _ => panic("expected Lease from take_actor_request")
+  }
+  debug_assert(deliveries[0] == 1, "full-mailbox Lease must trigger deliver exactly once, got " + deliveries[0].to_string())
+  debug_assert(!remote_meta_take_redeliver(dir), "redeliver flag cleared after Lease")
+
+  plane.input.close()
+  remote_meta_invalidate(connect_id)
+}
+
+test "remote_meta_redeliver_dedup: mcp_lane yield to Notified skips deliver while non-Notified redelivers once" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("rmrd-mcp-lane")
+  let owner = wt_test_owner(dir)
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
+  let lane = McpLane::new()
+
+  // 1. Burst cap reached -> yields to box holding Notified(""): deliver == 0 and flag cleared.
+  debug_assert(box.try_send(Request::Notified("")), "enqueue Notified in box")
+  let lease_ch1 : Channel[Bool] = Channel::new(1)
+  debug_assert(lane.try_send(Request::Lease("chat:mcp1", 0L, false, lease_ch1)), "enqueue Lease in mcp_lane")
+  lane.burst.store(MCP_BURST_CAP)
+  remote_meta_mark_redeliver(dir)
+  let deliveries = [0]
+  match take_actor_request(owner, box, dir, fn() -> Unit { deliveries[0] = deliveries[0] + 1 }, again=fn() -> Unit {}, mcp_lane=Some(lane)) {
+    Some(Request::Notified("")) => ()
+    _ => panic("expected yield to Notified in box")
+  }
+  debug_assert(deliveries[0] == 0, "yielded Notified must skip deliver, got " + deliveries[0].to_string())
+  debug_assert(!remote_meta_take_redeliver(dir), "redeliver flag cleared after yielded Notified")
+
+  // 2. Non-Notified taken from mcp_lane while redeliver flag is set: deliver == 1 and flag cleared.
+  remote_meta_mark_redeliver(dir)
+  match take_actor_request(owner, box, dir, fn() -> Unit { deliveries[0] = deliveries[0] + 1 }, again=fn() -> Unit {}, mcp_lane=Some(lane)) {
+    Some(Request::Lease(_, _, _, _)) => ()
+    _ => panic("expected Lease from mcp_lane")
+  }
+  debug_assert(deliveries[0] == 1, "non-Notified from mcp_lane must redeliver once, got " + deliveries[0].to_string())
+  debug_assert(!remote_meta_take_redeliver(dir), "redeliver flag cleared after mcp_lane Lease")
+}

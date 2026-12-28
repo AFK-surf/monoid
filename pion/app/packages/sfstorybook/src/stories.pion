@@ -65,11 +65,10 @@ fn stories(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Array[Stor
     }), ("忙 busy（按一下切换）· 不可用 disabled", fn(card) {
       let busy = kept(false)
       side_by_side(card, fn(r) {
-        sf::button_node(r, fn() { if busy.get() { "保存中" } else { "保存" } }, fn() { busy.set(!busy.get()) }, tone=.Primary, busy=fn() {
-          busy.get()
-        }, loc="src/sfstorybook/stories.mbt:90:15-92:17@stillfail")
-        |> ignore
+        sf::button_node(r, fn() { "保存" }, fn() { busy.set(!busy.get()) }, tone=.Primary, busy=fn() { busy.get() }, loc="src/sfstorybook/stories.mbt:90:15-92:17@stillfail") |> ignore
+        sf::button_node(r, fn() { if busy.get() { "正在安装 42%" } else { "安装" } }, fn() { busy.set(!busy.get()) }, busy=fn() { busy.get() }, busy_words=true, loc="src/sfstorybook/stories.mbt:90:15-92:17@stillfail") |> ignore
         sf::button_node(r, fn() { "不可用" }, fn() { }, disabled=fn() { true }, loc="src/sfstorybook/stories.mbt:94:15-94:84@stillfail") |> ignore
+        sf::button_node(r, fn() { "不可用" }, fn() { }, tone=.Primary, disabled=fn() { true }, loc="src/sfstorybook/stories.mbt:94:15-94:84@stillfail") |> ignore
       })
     }), ("撑满一栏 across", fn(card) { sf::button_node(card, fn() { "继续" }, fn() { }, tone=.Primary, across=true, loc="src/sfstorybook/stories.mbt:100:22-100:96@stillfail") |> ignore }), ("发布 → 发布中 → 已发布（按发布开始，按下一步往下走）", fn(card) {
       // (0 at rest, 1 at work, 2 done)
@@ -89,7 +88,7 @@ fn stories(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Array[Stor
           step.get() == 2
         }, loc="src/sfstorybook/stories.mbt:118:15-120:17@stillfail")
         |> ignore
-        sf::button_node(r, words, press, busy=fn() { step.get() == 1 }, done=fn() { step.get() == 2 }, loc="src/sfstorybook/stories.mbt:122:15-122:109@stillfail") |> ignore
+        sf::button_node(r, words, press, busy=fn() { step.get() == 1 }, busy_words=true, done=fn() { step.get() == 2 }, loc="src/sfstorybook/stories.mbt:122:15-122:109@stillfail") |> ignore
         sf::button_node(r, fn() { "下一步" }, fn() { step.set((step.get() + 1) % 3) }, tone=.Ghost, loc="src/sfstorybook/stories.mbt:123:15-123:102@stillfail") |> ignore
       })
     })],
@@ -208,12 +207,18 @@ fn stories(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Array[Stor
     file: "link_node.mbt",
     api: [("link_node.mbt", "link_node")],
     play: Option::None,
-    about: "文字链接，可带图标或箭头。",
+    about: "文字链接，可带图标或箭头。按下的事在办时，字的位置换成转圈，占的地方不变。",
     cases: [("文字、图标、箭头", fn(card) {
       side_by_side(card, fn(r) {
         sf::link_node(r, fn() { "查看详情" }, fn() { }, loc="src/sfstorybook/stories.mbt:306:15-306:59@stillfail") |> ignore
         sf::link_node(r, fn() { "打开网页" }, fn() { }, icon="external", loc="src/sfstorybook/stories.mbt:307:15-307:76@stillfail") |> ignore
         sf::link_node(r, fn() { "全部设置" }, fn() { }, chevron=true, loc="src/sfstorybook/stories.mbt:308:15-308:73@stillfail") |> ignore
+      })
+    }), ("在办（按「停止重试」开始，按「好了」结束）", fn(card) {
+      let busy = kept(false)
+      side_by_side(card, fn(r) {
+        sf::link_node(r, fn() { "停止重试" }, fn() { busy.set(true) }, busy=fn() { busy.get() }, loc="src/sfstorybook/stories.pion@stillfail") |> ignore
+        sf::link_node(r, fn() { "好了" }, fn() { busy.set(false) }, loc="src/sfstorybook/stories.pion@stillfail") |> ignore
       })
     })],
   }, Story::{
@@ -415,10 +420,38 @@ fn stories(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Array[Stor
     about: "agent 提问时给出的几个选项：按下一个，它转圈直到答完，选中的打勾。",
     cases: [("可选（按一个试试）", fn(card) {
       let chosen : signals::Signal[Option[Int]] = kept(Option::None)
-      sf::options_card_node(card, fn() { [("先合并", "CI 已全绿", true), ("再等等", "等 review", false), ("关掉这个 PR", "", false)] }, fn() { chosen.get() is Option::None }, fn() { Option::None }, chosen=fn() { chosen.get() }, on_pick=fn(i) { chosen.set(Some(i)) }, loc="src/sfstorybook/stories.mbt:609:13-616:14@stillfail")
+      sf::options_card_node(card, fn() { [("先合并", "CI 已全绿", true), ("再等等", "等 review", false), ("关掉这个 PR", "", false)] }, fn() { chosen.get() is Option::None }, fn() { Option::None }, chosen=fn() { match chosen.get() { Some(i) => [i]; None => [] } }, on_pick=fn(i) { chosen.set(Some(i)) }, loc="src/sfstorybook/stories.mbt:609:13-616:14@stillfail")
       |> ignore
     }), ("正在答第二个", fn(card) {
       sf::options_card_node(card, fn() { [("是", "", false), ("否", "", false)] }, fn() { true }, fn() { Some(1) }, loc="src/sfstorybook/stories.mbt:623:13-623:120@stillfail")
+      |> ignore
+    }), ("多选卡片（勾选多项后提交）", fn(card) {
+      let picked : signals::Signal[Array[Int]] = kept([0, 2])
+      sf::ask_glass_card_node(card, fn(k) {
+        sf::options_card_node(k, fn() { [("跑全量单测", "包含 sfpages 与 sfapp", true), ("构建发布包", "跳过签名", false), ("同步更新文档", "补齐 i18n 与说明", true)] }, fn() { true }, fn() { Option::None }, multiple=true, picked=fn() { picked.get() }, on_toggle=fn(i) {
+          let cur = picked.get()
+          let next : Array[Int] = []
+          let mut removed = false
+          for x in cur {
+            if x == i { removed = true } else { next.push(x) }
+          }
+          if !removed { next.push(i) }
+          picked.set(next)
+        }, loc="src/sfstorybook/stories.pion@stillfail")
+        |> ignore
+        settings::ask_tray_node(k, fn(tray) {
+          tray.box(fn(f) {
+            sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full")) }, loc="src/sfstorybook/stories.pion@stillfail")
+            f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfstorybook/stories.pion@stillfail") |> ignore
+            sf::button_node(f, fn() {
+              let n = picked.get().length()
+              if n == 0 { sf::t("web-main.decisions.reply") } else { sf::t("web-main.decisions.replyCount", args=[("n", n.to_string())]) }
+            }, fn() { }, tone=.Primary, disabled=fn() { picked.get().length() == 0 }, card_words=true, loc="src/sfstorybook/stories.pion@stillfail")
+            |> ignore
+          }, loc="src/sfstorybook/stories.pion@stillfail")
+          |> ignore
+        })
+      }, loc="src/sfstorybook/stories.pion@stillfail")
       |> ignore
     })],
   }, Story::{
@@ -603,7 +636,7 @@ fn stories(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Array[Stor
     about: "人的头像（没有图时是名字的首字）、station 和 workspace 的标记。",
     cases: [("头像：圆、方", fn(card) {
       side_by_side(card, fn(r) {
-        for p in [("u1", "左子健"), ("u2", "Ada"), ("u3", "Bob")] {
+        for p in [("u1", "周知远"), ("u2", "Ada"), ("u3", "Bob")] {
           let (id, name) = p
           sf::avatar_node(r, fn() { id }, fn() { name }, fn() { "" }, 32.0, loc="src/sfstorybook/stories.mbt:894:17-894:82@stillfail")
         }

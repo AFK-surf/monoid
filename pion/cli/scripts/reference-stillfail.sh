@@ -35,17 +35,10 @@ esac
 data=${STILLFAIL_DATA:-$own}
 station=${STILLFAIL_STATION_BIN:-$here/mesh/target/release/stillfail-station}
 
-# Runs `stillfail-station` (or fallback Node main.js in a checkout without a launcher binary).
+# Runs `stillfail-station`.
 run_station_update() {
-  if [ -x "$station" ]; then
-    "$station" update "$@"
-  else
-    node=${STILLFAIL_NODE:-$here/node/bin/node}
-    [ -f "$here/station/main.js" ] && { [ -x "$node" ] || node=$(command -v node 2>/dev/null || true); } && [ -n "$node" ] || {
-      echo "stillfail: $here is not an installed release (no $station)" >&2; exit 1
-    }
-    "$node" "$here/station/main.js" update "$@"
-  fi
+  [ -x "$station" ] || { echo "stillfail: $here is not an installed release (no $station)" >&2; exit 1; }
+  "$station" update "$@"
 }
 
 # stillfail replace: local bundle or overlay replacement, conditional auto-update wait, status, revert, and restore.
@@ -95,7 +88,7 @@ replace_cmd() {
     while IFS='=' read -r key value; do
       case $key in
         script) script=$value ;;
-        STILLFAIL_ORIGIN|STILLFAIL_CHANNEL|STILLFAIL_RELEASE_SHA256|STILLFAIL_NODE_SHA256|STILLFAIL_INSTALL_LANG|STILLFAIL_ARCHIVE) export "$key=$value" ;;
+        STILLFAIL_ORIGIN|STILLFAIL_CHANNEL|STILLFAIL_RELEASE_SHA256|STILLFAIL_RELEASE_BUILD|STILLFAIL_NODE_SHA256|STILLFAIL_INSTALL_LANG|STILLFAIL_ARCHIVE) export "$key=$value" ;;
       esac
     done <<PLAN
 $plan
@@ -291,19 +284,13 @@ case "${1:-} ${2:-}" in
     # (one flag at most, as Windows' had it: the sh before took `update --beta <anything>` on to the launcher)
     case "$#:${2:-}" in 1:|2:--beta|2:--stable) ;; *) echo "usage: stillfail update [--beta|--stable]" >&2; exit 2 ;; esac
     shift
-    if [ -x "$station" ]; then
-      plan=$("$station" update "$@" --app "$here" --data "$data") || exit $?
-    else
-      # (a clone with no launcher built: Node's station, where it has one)
-      node=${STILLFAIL_NODE:-$here/node/bin/node}
-      [ -f "$here/station/main.js" ] && { [ -x "$node" ] || node=$(command -v node 2>/dev/null); } && [ -n "$node" ] || { echo "stillfail update: $here is not an installed release (no $station)" >&2; exit 1; }
-      plan=$("$node" "$here/station/main.js" update "$@" --app "$here" --data "$data") || exit $?
-    fi
+    [ -x "$station" ] || { echo "stillfail update: $here is not an installed release (no $station)" >&2; exit 1; }
+    plan=$("$station" update "$@" --app "$here" --data "$data") || exit $?
     script=""
     while IFS='=' read -r key value; do
       case $key in
         script) script=$value ;;
-        STILLFAIL_ORIGIN|STILLFAIL_CHANNEL|STILLFAIL_RELEASE_SHA256|STILLFAIL_NODE_SHA256|STILLFAIL_INSTALL_LANG|STILLFAIL_ARCHIVE) export "$key=$value" ;;
+        STILLFAIL_ORIGIN|STILLFAIL_CHANNEL|STILLFAIL_RELEASE_SHA256|STILLFAIL_RELEASE_BUILD|STILLFAIL_NODE_SHA256|STILLFAIL_INSTALL_LANG|STILLFAIL_ARCHIVE) export "$key=$value" ;;
       esac
     done <<PLAN
 $plan
@@ -316,6 +303,7 @@ PLAN
   "station status") shift 2; exec "$station" status "$@" --data "$data" ;;
   "station id") shift 2; exec "$station" id "$@" --data "$data" ;;
   "lock status"|"lock reset") what=$2; shift 2; exec "$station" lock "$what" "$@" --data "$data" ;;
+  "engine "*) shift; exec "$station" engine "$@" --data "$data" ;;
   "heap "*) shift; exec "$station" heap "$@" --data "$data" ;;
   "worktree "*|"worktree"|"-C "*|"-C"*)
     if [ "${1:-}" = "-C" ]; then
@@ -337,28 +325,20 @@ PLAN
       shift
     fi
     pion_bin=${STILLFAIL_STATION_PION:-$here/station/stillfail-station-pion}
-    if [ "${STILLFAIL_STATION_ENGINE:-}" != node ] && [ -x "$pion_bin" ] && [ ! -d "$pion_bin" ]; then
+    if [ -x "$pion_bin" ] && [ ! -d "$pion_bin" ]; then
       exec "$pion_bin" worktree "$@"
     fi
-    node=""
-    for at in "${STILLFAIL_NODE:-}" "$here/node/bin/node"; do
-      [ -n "$at" ] && [ -x "$at" ] && [ ! -d "$at" ] && { node=$at; break; }
-    done
-    [ -n "$node" ] || node=$(command -v node 2>/dev/null || true)
-    entry=""
-    if [ -f "$here/station/main.js" ]; then entry=$here/station/main.js
-    elif [ -f "$here/station/src/main.ts" ]; then entry=$here/station/src/main.ts
-    fi
-    if [ -n "$node" ] && [ -n "$entry" ]; then
-      exec "$node" "$entry" worktree "$@"
-    fi
-    echo "stillfail worktree: neither $pion_bin nor Node with station entry in $here/station is available; reinstall still.fail" >&2
+    echo "stillfail worktree: $pion_bin cannot be run; reinstall still.fail" >&2
     exit 1 ;;
   "admin "*)
-    # Node's admin CLI (station/admin-cli.js in a release, bin/admin-cli.ts in a clone), told the data as
-    # $STILLFAIL_DATA; a --data of the person's own, after it, wins.
+    # The Pion station's admin CLI, else in a clone Node's (bin/admin-cli.ts), told the data as
+    # $STILLFAIL_DATA; a --data of the person's own wins.
     shift
     cmd=${STILLFAIL_CMD:-$(basename "$0")}
+    pion_bin=${STILLFAIL_STATION_PION:-$here/station/stillfail-station-pion}
+    if [ -x "$pion_bin" ] && [ ! -d "$pion_bin" ]; then
+      STILLFAIL_CMD=$cmd STILLFAIL_DATA=$data exec "$pion_bin" admin "$@"
+    fi
     # Node: $STILLFAIL_NODE, else the release's own, else the PATH's.
     node=""
     for at in "${STILLFAIL_NODE:-}" "$here/node/bin/node"; do
@@ -366,13 +346,11 @@ PLAN
     done
     [ -n "$node" ] || node=$(command -v node 2>/dev/null || true)
     entry=""
-    if [ -f "$here/station/admin-cli.js" ]; then entry=$here/station/admin-cli.js
-    elif [ -f "$here/bin/admin-cli.ts" ]; then entry=$here/bin/admin-cli.ts
-    fi
+    [ ! -f "$here/bin/admin-cli.ts" ] || entry=$here/bin/admin-cli.ts
     if [ -n "$node" ] && [ -n "$entry" ]; then
       STILLFAIL_CMD=$cmd STILLFAIL_DATA=$data exec "$node" "$entry" "$@"
     fi
-    echo "stillfail admin: no Node with admin-cli in $here/station or $here/bin; update ($cmd update) or reinstall still.fail" >&2
+    echo "stillfail admin: $pion_bin cannot be run; update ($cmd update) or reinstall still.fail" >&2
     exit 1 ;;
-  *) echo "usage: stillfail start [--port N] | stillfail move <folder> | stillfail status | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] [--lock <hash>] [--join | --stay] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail heap | stillfail [-C <repo>] worktree <args> | stillfail admin <command>" >&2; exit 2 ;;
+  *) echo "usage: stillfail start [--port N] | stillfail move <folder> | stillfail status | stillfail engine | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] [--lock <hash>] [--join | --stay] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail heap | stillfail [-C <repo>] worktree <args> | stillfail admin <command>" >&2; exit 2 ;;
 esac

@@ -1,0 +1,274 @@
+// The filters of long transcripts from the background's step to a search over real files, packed ones too, and what the
+// background does when it cannot write (`read_index_history_prefilter.pion`).
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+fn rfl_begin(w : World, tag : String) -> String {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  rfl_forget()
+  rip_tmp(tag)
+}
+
+/// (`debug_assert` is left out of a release build, what it is given too)
+fn rfl_expect(cond : Bool, msg : String) -> Unit {
+  if !cond { panic(msg) }
+}
+
+fn rfl_forget() -> Unit {
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_history_prefilter_warm_queue()
+  builders_search::clear_block_filters()
+}
+
+/// Transcripts put here were written long ago.
+fn rfl_wall() -> Int64 { host_shim::wall_ms() + 3600000L }
+
+fn rfl_line(text : String) -> String {
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"" + text + "\"}]}}\n"
+}
+
+/// A line over and over, `bytes` long at least.
+fn rfl_same(text : String, bytes : Int) -> Bytes {
+  let one = rfl_line(text).to_bytes()
+  let n = bytes / one.length() + 1
+  let out = Bytes::new(n * one.length())
+  for i in 0..<n { one.blit_to(out, 0, i * one.length(), one.length()) }
+  out
+}
+
+/// A background whose clock and disk are told; `go` queues transcripts and steps until it has nothing left to do or waits.
+struct RflWorker {
+  dir : String
+  builder : ReadIndexBuilder
+  st : HistoryPrefilterWorkerState
+  clock : Array[Int64]
+  free : Array[Int64]
+  logs : Array[String]
+}
+
+fn RflWorker::new(dir : String) -> RflWorker {
+  RflWorker::{
+    dir, builder: ReadIndexBuilder::new(dir + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true),
+    st: HistoryPrefilterWorkerState::new(), clock: [1000000L], free: [1073741824L], logs: [],
+  }
+}
+
+fn RflWorker::go(self : RflWorker, paths : Array[String]) -> Unit {
+  for p in paths { builders_search::hist_prefilter_enqueue_warm(p) }
+  let mut steps = 0
+  while true {
+    let r = self.builder.step_history_prefilter(
+      self.st, now_ms=fn() -> Int64 { self.clock[0] }, wall_override=Some(rfl_wall),
+      disk_free_fn=fn(_p : String) -> Option[Int64] { Some(self.free[0]) }, log_fn=Some(fn(l : String) -> Unit { self.logs.push(l) }),
+    )
+    match r {
+      Ok(true) => break
+      Ok(false) => ()
+      Err(_) => panic("a step failed")
+    }
+    steps = steps + 1
+    rfl_expect(steps < 100, "it comes to an end")
+  }
+}
+
+/// How long it waits from now on.
+fn RflWorker::waits(self : RflWorker) -> Int64 {
+  let ms = self.st.backoff_until_ms - self.clock[0]
+  if ms > 0L { ms } else { 0L }
+}
+
+fn RflWorker::wait_over(self : RflWorker) -> Unit { self.clock[0] = self.st.backoff_until_ms }
+
+fn RflWorker::short(self : RflWorker, name : String) -> String {
+  let p = self.dir + "/short-" + name + ".jsonl"
+  rip_write(p, rfl_line("a short one"))
+  p
+}
+
+fn RflWorker::long(self : RflWorker, name : String) -> String {
+  let p = self.dir + "/long-" + name + ".jsonl"
+  rfl_expect(station_sys::write_file_atomic(p, rfl_same("a long one", 1100000)), "written")
+  p
+}
+
+test "read_index_history_prefilter: a step that fails is waited for once, each kind counts its own failures, and both recover" (w : World) {
+  let dir = rfl_begin(w, "fails")
+  let b = RflWorker::new(dir)
+  let index = builders_search::history_bloom_dir_for_db(dir + "/stillfail.db")
+  let base = HISTORY_PREFILTER_RETRY_BASE_MS
+  b.go([])
+  let entries = fn() -> (Int, Int) { (builders_search::block_filter_stats().entries, b.st.staged.length()) }
+  // A file where the directory should be: neither kind can be written, and both failures are one wait.
+  rip_write(index, "in the way")
+  b.go([b.short("1"), b.long("1")])
+  rfl_expect(b.waits() == base && entries() == (0, 0), "one wait for both: " + b.waits().to_string())
+  b.wait_over()
+  b.go([b.short("2"), b.long("2")])
+  rfl_expect(b.waits() == 2L * base, "the second is twice as long: " + b.waits().to_string())
+  // The small ones can be written now: that says nothing of the others.
+  rfl_expect(station_sys::unlink(index) && station_sys::mkdir_p(index), "a directory")
+  rip_write(index + "/history-filter-v2", "in the way")
+  b.wait_over()
+  b.go([b.short("3"), b.long("3")])
+  rfl_expect(b.waits() == 4L * base, "the third of its kind: " + b.waits().to_string())
+  rfl_expect(b.st.consecutive_backoffs == 0 && b.st.block_write_failures == 3, "each counts its own")
+  rfl_expect(sql_db::file_id_of(builders_search::history_bloom_db_path(index)).is_some(), "the small ones are written")
+  // While it waits, nothing is taken from the queue.
+  b.go([b.long("4")])
+  rfl_expect(builders_search::hist_prefilter_pending_count() == 1, "still queued")
+  // Now the other way round.
+  rfl_expect(station_sys::unlink(index + "/history-filter-v2"), "out of the way")
+  rfl_expect(station_sys::unlink(builders_search::history_bloom_db_path(index)) && station_sys::mkdir_p(builders_search::history_bloom_db_path(index)), "in the way")
+  b.wait_over()
+  b.go([b.short("5")])
+  rfl_expect(entries().0 == 1 && b.st.block_write_failures == 0 && b.waits() == base, "block filters recover: " + b.waits().to_string())
+  b.wait_over()
+  b.go([b.short("6"), b.long("6")])
+  rfl_expect(entries().0 == 2 && b.waits() == 2L * base, "the small ones do not by that: " + b.waits().to_string())
+  // All is well again.
+  rfl_expect(station_sys::rmdir(builders_search::history_bloom_db_path(index)), "out of the way")
+  b.wait_over()
+  b.go([b.short("7"), b.long("7")])
+  rfl_expect(entries() == (3, 0) && b.waits() == 0L && b.st.consecutive_backoffs == 0, "both recover")
+  for line in b.logs { rfl_expect(!line.contains(dir), "a path in a log: " + line) }
+  rfl_forget()
+  rip_cleanup(dir)
+}
+
+test "read_index_history_prefilter: with the disk low nothing is made, and once it is not all is as before" (w : World) {
+  let dir = rfl_begin(w, "low")
+  let b = RflWorker::new(dir)
+  b.go([])
+  b.go([b.long("1")])
+  rfl_expect(builders_search::block_filter_stats().entries == 1, "one made")
+  b.free[0] = HISTORY_PREFILTER_MIN_FREE_BYTES - 1L
+  b.go([b.long("2"), b.short("2")])
+  rfl_expect(b.waits() == HISTORY_PREFILTER_RETRY_BASE_MS && builders_search::hist_prefilter_pending_count() == 2, "it waits")
+  b.wait_over()
+  b.go([])
+  rfl_expect(b.waits() == 2L * HISTORY_PREFILTER_RETRY_BASE_MS && builders_search::block_filter_stats().entries == 1, "longer")
+  b.free[0] = 1073741824L
+  b.go([])
+  rfl_expect(builders_search::hist_prefilter_pending_count() == 2, "until the wait is over")
+  b.wait_over()
+  b.go([])
+  rfl_expect(b.waits() == 0L && builders_search::block_filter_stats().entries == 2, "the long one is made")
+  rfl_expect(builders_search::history_prefilter_stats().entries == 1 && builders_search::hist_prefilter_pending_count() == 0, "and the short one")
+  b.free[0] = 1L
+  b.go([b.long("3")])
+  rfl_expect(b.waits() == HISTORY_PREFILTER_RETRY_BASE_MS, "low again: from the shortest wait")
+  rfl_forget()
+  rip_cleanup(dir)
+}
+
+fn rfl_rand(rng : Array[UInt64], most : Int) -> Int {
+  let mut x = rng[0]
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  rng[0] = x
+  ((x >> 11) % most.to_int64().to_uint64()).to_int()
+}
+
+fn rfl_word(rng : Array[UInt64]) -> String {
+  let pieces = ["filter", "Error", "搜索", "历史", "é", "\\u0000", "\\n", "\\\"", "-", "42"]
+  let sb = StringBuilder::new()
+  for _ in 0..<(2 + rfl_rand(rng, 2)) {
+    if rfl_rand(rng, 2) == 0 { sb.write_string(pieces[rfl_rand(rng, pieces.length())]) } else { sb.write_string((rfl_rand(rng, 1000000) + 1000000).to_string()) }
+  }
+  sb.to_string()
+}
+
+test "read_index_history_prefilter: a search passes over a long transcript, plain or packed, by its block filter, and finds what it found without" (w : World) {
+  let dir = rfl_begin(w, "skip")
+  let db = rip_seed_fixture(dir)
+  rfl_expect(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let rng = [0x2545F4914F6CDD1DUL]
+  // The one read first has no filter: 16 MiB of reading, 2% of which pays for the first block of the other's.
+  rfl_expect(station_sys::write_file_atomic(dir + "/prof/projects/-w-s/rs1.jsonl", rfl_same("nothing of note", 16777216)), "rs1")
+  let long = dir + "/prof/projects/-w-s/rs2.jsonl"
+  let sb = StringBuilder::new()
+  let said : Array[String] = []
+  while sb.length() < 4000000 {
+    let line = StringBuilder::new()
+    for _ in 0..<40 {
+      let x = rfl_word(rng)
+      if said.length() < 4000 { said.push(x) }
+      line.write_string(x)
+      line.write_string(" ")
+    }
+    sb.write_string(rfl_line(line.to_string()))
+  }
+  // NULs, bytes no character has and characters cut in two, here and there.
+  let bytes = sb.to_string().to_bytes()
+  for _ in 0..<2000 {
+    bytes[rfl_rand(rng, bytes.length())] = ([0x00, 0x80, 0xC3, 0xE4, 0xF0, 0xFF][rfl_rand(rng, 6)] as Byte)
+  }
+  rfl_expect(station_sys::write_file_atomic(long, bytes), "rs2")
+  // Packed beside the plain one, which is the one read while it is there.
+  rfl_expect(rdb_pack_seekable_zst(builders_core::ShellClient::new(), long, long + ".zst") > 1, "packed in several frames")
+  let search = fn(q : String) -> (String, base_codec::Json) {
+    let logs : Array[(String, Array[(String, base_codec::Json)])] = []
+    match host_upkeep::run_local_search_with(
+      db, dir, host_runtime::CancelToken::new(), host_upkeep::UpkeepViewer::{ workspace: "W", home: true, scopes: ["write"], email: "", lang: "", manage: false },
+      "{\"query\":\"" + q + "\",\"kinds\":[\"history\"],\"limit\":5}",
+      fn(_p : String) -> Result[String, String] { Err("missing") },
+      fn(_v : host_upkeep::UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] { Ok(None) },
+      fn(_m : String) -> Unit { () },
+      typing_state=host_upkeep::DbSearchTypingState::new(), again_cache=host_upkeep::SearchAgainCache::new(), source="admin_typing",
+      log_info=fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit { logs.push((msg, fields)) },
+      corpus_state=host_upkeep::SearchCorpusState::new(), wall_override=Some(rfl_wall),
+    ) {
+      Ok(s) => (s, rip_hist_stats_from_logs(logs))
+      Err(e) => panic("search: " + e)
+    }
+  }
+  let words : Array[String] = []
+  for i in 0..<12 {
+    let x = if i % 2 == 0 { said[rfl_rand(rng, said.length())] } else { rfl_word(rng) + "zq" }
+    words.push(if i % 3 == 0 { x + " " + said[rfl_rand(rng, said.length())] } else { x })
+  }
+  let b = RflWorker::new(dir)
+  b.go([])
+  for packed in [false, true] {
+    if packed {
+      rfl_expect(station_sys::unlink(long), "the plain one goes")
+    }
+    builders_search::clear_block_filters()
+    let plain : Array[String] = []
+    for q in words { plain.push(search(q).0) }
+    builders_search::clear_history_prefilter_warm_queue()
+    b.go([long])
+    rfl_expect(builders_search::block_filter_stats().entries == 1, "a filter of the long one alone")
+    let (_, hs) = search("absent_everywhere")
+    rfl_expect(
+      rip_num(hs, "prefilterSkips") == 1L && rip_num(hs, "files") == 1L && rip_num(hs, "prefilterMissNone") == 1L && rip_num(hs, "prefilterMissBudget") == 0L,
+      "the long one is passed over: " + base_codec::json_stringify(hs),
+    )
+    let mut found = 0
+    let mut skipped = 0L
+    for i in 0..<words.length() {
+      let (said_now, hs) = search(words[i])
+      rfl_expect(said_now == plain[i], "another answer with the filter: " + words[i])
+      if said_now.contains("\"kind\":\"history\"") {
+        found = found + 1
+        rfl_expect(rip_num(hs, "prefilterSkips") == 0L, "found where it was passed over")
+      }
+      skipped = skipped + rip_num(hs, "prefilterSkips")
+    }
+    rfl_expect(found >= 4 && skipped >= 4L, "both kinds: found " + found.to_string() + " passed over " + skipped.to_string())
+  }
+  db.close()
+  host_native::release_shell()
+  rfl_forget()
+  rip_cleanup(dir)
+}

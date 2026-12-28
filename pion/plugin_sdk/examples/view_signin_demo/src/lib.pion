@@ -1,0 +1,122 @@
+// View example: a page (`contributes.views`, slot `main_page`, `v1alpha2`) that signs its person in with their own
+// account of a site (a `signin` secret) and says who they are there. `OP_UI_INIT` answers the tree and asks whether the
+// person is signed in; `登录` has the host sign them in (the host shows the code and where it goes, the plugin sees
+// neither it nor the token); `刷新` asks the site again and `退出登录` lets go of the token. Every answer comes to
+// `resume`, which patches the state the page draws.
+
+import "plugin_proto" as proto
+import "plugin_sdk" as sdk
+
+/// The manifest's `signin` secret.
+let ACCOUNT : String = "account"
+
+fn button(label : String, id : String, variant : String) -> proto::Json {
+  proto::obj([("type", proto::js("button")), ("label", proto::js(label)), ("id", proto::js(id)), ("variant", proto::js(variant))])
+}
+
+/// The view's tree: who is signed in, then its buttons in a row.
+pub fn tree() -> proto::Json {
+  proto::obj([
+    ("type", proto::js("col")),
+    (
+      "children",
+      proto::Json::Arr([
+        proto::obj([("type", proto::js("stat")), ("label", proto::js("账号")), ("value", proto::js("{who}"))]),
+        proto::obj([
+          ("type", proto::js("row")),
+          ("children", proto::Json::Arr([button("登录", "signin", "primary"), button("刷新", "load", "secondary"), button("退出登录", "signout", "secondary")])),
+        ]),
+      ]),
+    ),
+  ])
+}
+
+fn say(fx : sdk::Effects, who : String) -> Unit {
+  fx.ui_patch(proto::obj([("who", proto::js(who))]))
+}
+
+fn said(who : String) -> proto::InvokeResult {
+  let fx = sdk::effects()
+  say(fx, who)
+  fx.finish()
+}
+
+fn load() -> proto::InvokeResult {
+  let fx = sdk::effects()
+  fx.get("https://api.example.com/user", ACCOUNT) |> ignore
+  fx.then("load")
+}
+
+fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
+  ignore(ctx)
+  let fx = sdk::effects()
+  fx.ui_tree(tree())
+  say(fx, "…")
+  fx.signin_status(ACCOUNT) |> ignore
+  fx.then("status")
+}
+
+fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  let fx = sdk::effects()
+  match proto::jstr_or(ev, "id", "") {
+    "signin" => {
+      fx.signin_begin(ACCOUNT) |> ignore
+      fx.then("begin")
+    }
+    "signout" => {
+      fx.signin_out(ACCOUNT) |> ignore
+      fx.then("status")
+    }
+    "load" => load()
+    id => sdk::fail("unknown_event", "no event `" + id + "`")
+  }
+}
+
+fn rpc_reply(ctx : sdk::Ctx, reply : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(reply)
+  sdk::fail("unsupported", "this view asks its station nothing")
+}
+
+fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  ignore(ctx)
+  // (each of these steps makes one effect that answers: its id is 1)
+  let why = match sdk::failure(results, 1L) {
+    Some((code, _)) => code
+    None => ""
+  }
+  if state == "load" {
+    return match sdk::http_result(results, 1L) {
+      Some((200, body)) =>
+      match proto::parse_json(body) {
+        Ok(j) => said(proto::jstr_or(j, "login", "?"))
+        Err(_) => said("读不懂回答")
+      }
+      Some((status, _)) => said("对方回了 " + status.to_string())
+      None => said(if why == "signin_required" { "没有登录" } else { "没连上：" + why })
+    }
+  }
+  match sdk::signin_result(results, 1L) {
+    Some((true, _)) => load()
+    Some((false, true)) => said("没有登录")
+    Some((false, false)) => said("这里不能登录")
+    None => said("没有登录：" + why)
+  }
+}
+
+pub fn plugin() -> sdk::Plugin {
+  sdk::Plugin::new().with_ui(sdk::UiPlugin::{ init, event, rpc_reply, resume })
+}
+
+pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
+  sdk::ABI_VERSION
+}
+
+pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
+  sdk::serve_init(p, n, plugin())
+}
+
+pub extern "C" fn monoid_plugin_invoke(op : Int, p : Int, n : Int) -> Int64 = "monoid_plugin_invoke" {
+  sdk::serve(plugin(), op, p, n)
+}

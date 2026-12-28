@@ -1,0 +1,127 @@
+// What the station before handed over, taken in on a thread of its own. The vault and the passwords are matched with the
+// store and written there, which waits for the disk, and the launcher tells it to the thread that sends its heartbeats.
+// What waits for it waits as before: the vault's `wait_settled` and `previousGone`, both told by `Finish`.
+
+import "base_codec"
+import "host_passwords"
+import "host_runtime"
+import "host_vault"
+import "json"
+
+// (as text: a document stays on the thread that parsed it)
+enum TakeInJob {
+  Passwords(String)
+  Vault(String)
+  // The end of it, whether anything was handed over.
+  Finish(Bool)
+}
+
+struct TakeInQueue {
+  mut on : Bool
+  jobs : Array[TakeInJob]
+  // The jobs not done yet, the one at work too.
+  mut left : Int
+}
+
+struct TakeIn {
+  queue : Mutex[TakeInQueue]
+  wake : host_runtime::BoundedChan[Int]
+  // Told as a job is done.
+  done : host_runtime::BoundedChan[Int]
+}
+
+fn TakeIn::new() -> TakeIn {
+  TakeIn::{
+    queue: Mutex::new(TakeInQueue::{ on: false, jobs: [], left: 0 }),
+    wake: host_runtime::BoundedChan::new(1),
+    done: host_runtime::BoundedChan::new(1),
+  }
+}
+
+/// Jobs are for the thread from now on, until `end`. Before, as a station starts, each is done where it comes up.
+fn TakeIn::begin(self : TakeIn) -> Unit { self.queue.with_lock(fn(q) { q.on = true }) }
+
+/// Hands `job` to the thread, in the order given. False: there is none, and the caller does it itself.
+fn TakeIn::give(self : TakeIn, job : TakeInJob) -> Bool {
+  let taken = self.queue.with_lock(fn(q) {
+    if q.on {
+      q.jobs.push(job)
+      q.left = q.left + 1
+    }
+    q.on
+  })
+  if taken { let _ = self.wake.try_send(0) }
+  taken
+}
+
+fn TakeIn::take(self : TakeIn) -> Option[TakeInJob] {
+  self.queue.with_lock(fn(q) { if q.jobs.length() == 0 { None } else { Some(q.jobs.remove(0)) } })
+}
+
+/// The thread's work, until `end` and every job given before it is done: a stop loses nothing that was handed over.
+fn TakeIn::run(self : TakeIn, work : (TakeInJob) -> Unit) -> Unit {
+  while true {
+    let open = self.wake.recv().is_some()
+    while true {
+      match self.take() { Some(job) => work(job); None => break }
+      self.queue.with_lock(fn(q) { q.left = q.left - 1 })
+      let _ = self.done.try_send(0)
+    }
+    if !open { break }
+  }
+}
+
+fn TakeIn::end(self : TakeIn) -> Unit {
+  self.queue.with_lock(fn(q) { q.on = false })
+  self.wake.close()
+}
+
+/// Waits until every job given is done, with a `beat` each `every_ms`; no longer once a `beat` answers false.
+fn TakeIn::wait_done(self : TakeIn, every_ms : Int64, beat : () -> Bool) -> Unit {
+  while self.queue.with_lock(fn(q) { q.left > 0 }) {
+    // timer: the launcher's heartbeat, while this thread waits for the disk's
+    if self.done.recv_timeout(every_ms) is Err(_) && !beat() { return }
+  }
+}
+
+/// The hooks of a vault whose takeover this does: `import_now` and `finish_now` only where there is no thread.
+fn TakeIn::vault_hooks(
+  self : TakeIn,
+  handed_over : AtomicInt,
+  export_carried : () -> Option[base_codec::Json],
+  import_now : (base_codec::Json) -> Unit,
+  finish_now : (Bool) -> Unit,
+) -> VaultHandoverHooks {
+  VaultHandoverHooks::{
+    export_carried,
+    import_carried: fn(bj : base_codec::Json) -> Unit { if !self.give(Vault(base_codec::json_stringify(bj))) { import_now(bj) } },
+    finish: fn() -> Unit {
+      let handed = handed_over.load() != 0
+      if !self.give(Finish(handed)) { finish_now(handed) }
+    },
+  }
+}
+
+/// The passwords among what the launcher `carried`, taken in.
+fn TakeIn::passwords(self : TakeIn, carried : json::JsonValue, now : (base_codec::Json) -> Unit) -> Unit {
+  match field_value(carried, "passwords") {
+    JObj(fs) => {
+      let text = json::stringify(obj(fs))
+      if self.give(Passwords(text)) { return }
+      match base_codec::json_parse(text) { Ok(bj) => now(bj); Err(_) => () }
+    }
+    _ => ()
+  }
+}
+
+/// One job, on the thread.
+fn take_in(w : World, door : host_vault::VaultDoor, pw : host_passwords::PasswordsService, on_finish : () -> Unit, job : TakeInJob) -> Unit {
+  match job {
+    Passwords(text) => match base_codec::json_parse(text) { Ok(bj) => pw.carry_json(bj, clock_now_ms(w) / 1000L); Err(_) => () }
+    Vault(text) => match base_codec::json_parse(text) { Ok(bj) => door.carry_handover(w, bj); Err(_) => () }
+    Finish(handed) => {
+      door.finish_handover(w, boot_id(), handed)
+      on_finish()
+    }
+  }
+}

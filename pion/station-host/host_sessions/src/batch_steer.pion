@@ -1,0 +1,279 @@
+import "base_codec"
+import "sql_db"
+
+struct WrittenInput {
+  seq : Int
+  pending : PendingInput
+  // Its own notices are those after this one: those before were given with a write before it, or had been.
+  notices_after : Int64
+  text : String
+  // What its agent knows it by, "" not known: a Claude Code the name it went under (written_ids.pion), a Codex or MAR the
+  // number it took it under (written_marks.pion). What the station said in it is known by that too (owed_written.pion).
+  id : String
+}
+
+struct SteerQueue {
+  enabled : Bool
+  numbered : Bool
+  codex : Bool
+  // Its agent says as it reads a message (Claude Code): what it was given and has not read is kept (written_steers.pion).
+  exact : Bool
+  // Its runner tells what it says of the station's own reminder (`steer_direct`) from what it says of a message, so
+  // neither waits for the other: one held back till the reminder was read came a whole step of the agent later.
+  apart : Bool
+  mut seq : Int
+  // Its turn was taken up and its runner has yet to say what it was written: nothing is sent till then (written_marks.pion).
+  mut asking : Bool
+  // Whether a message was steered into the turn, on any runtime (sessions_actors `had_steered`); a notice alone is none.
+  mut said : Bool
+  // What of it the agent read, each write by itself: all through `read` (a runtime that says how far it read), and those it
+  // named one by one (`echoes`). One before them it never spoke of holds none of them back. `untold`: it read something
+  // since what the turn declared was last let go of for that.
+  mut read : Int
+  echoes : Map[Int, Bool]
+  mut untold : Bool
+  // Of a read the store did not take: the turn's `state_seq` as it was heard. What the turn says after that stands once it
+  // is noted, whoever wrote it (-1, which could not be known: all it said does). None: heard now, all it said is before it.
+  mut read_seq : Option[Int64]
+  mut text : String
+  // What the turn's `pending` was written under, as `WrittenInput::id`: the turn's beginning too.
+  mut id : String
+  mut notices_after : Int64
+  mut written : Array[WrittenInput]
+  // The tool calls the turn waits on, which a new message moves to the background (message_first.pion).
+  mut calls : Array[HeldCall]
+  // The runner whose connection broke under the turn, or that was not seen to end with it ("" none): it may read what it
+  // was written still (written_held.pion `written_steers_ended`).
+  mut lost : String
+}
+
+fn steer_queue(runtime : String = "") -> SteerQueue {
+  let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
+  let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, read_seq: None, text: "", id: "", notices_after: 0L, written: [], calls: [], lost: "" }
+}
+
+fn SteerQueue::was_read(self : SteerQueue, seq : Int) -> Bool { seq <= self.read || self.echoes.contains(seq) }
+
+fn SteerQueue::heard_read(self : SteerQueue) -> Unit { self.untold = true; self.read_seq = None }
+
+fn Running::refresh_unread(self : Running) -> Unit {
+  self.clear_unread()
+  for b in self.queue.written { self.mark_unread_deliveries(b.pending.deliveries) }
+  if !self.queue.was_read(self.queue.seq) {
+    match self.pending { Some(p) => self.mark_unread_deliveries(p.deliveries); None => () }
+  }
+}
+
+// Each write the agent read is delivered, whatever became of those before it: one is kept until its transaction
+// succeeds, and those not read are still pending in SQLite. The station's own notices given with one not read, or
+// refused, stay with that one.
+fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, at : Int64) -> Result[Unit, sql_db::SqlError] {
+  let q = r.queue
+  let mut committed = 0
+  let rest : Array[WrittenInput] = []
+  let mut failure : Option[sql_db::SqlError] = None
+  for b in q.written {
+    let p = b.pending
+    if failure.is_some() || !q.was_read(b.seq) {
+      rest.push(b)
+      continue
+    }
+    let after = b.notices_after
+    let snap_notices = owner.notices.snapshot_through(key, p.notices_upto, after~)
+    let bound_runs = owner.notices.runs_through(key, p.notices_upto, after~)
+    link_took(owner, key, r.turn, p, false)
+    if let Err(e) = owed_read_named(db, owner.notices, key, r.turn, b.id, at, numbered=!q.exact) { failure = Some(e); rest.push(b); continue }
+    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=if q.exact { b.id } else { "" }) {
+      Ok(v) => v
+      Err(e) => {
+        failure = Some(e)
+        rest.push(b)
+        continue
+      }
+    }
+    owner.failover.spans.sends.written(key, p.deliveries)
+    let cmft_frames : Array[CmftFrameToken] = []
+    owner.cmft.confirm_deliveries(key, r.turn, p.deliveries, db=Some(db), confirmed=Some(cmft_frames))
+    if !r.compact {
+      ledger_record_commit(owner, key, r.turn, CommittedInputBatch::{ pending: p, at, notices: snap_notices, bound_runs, cmft_frames, had_read_back: false, initial: false })
+    }
+    match left { Some(n) => told_session_pending(owner, key, n, running=true); None => () }
+    committed += 1
+  }
+  if committed > 0 {
+    q.written = rest
+    borrow_forget(owner, key)
+    clear_failed_input(owner, key)
+    if owner.long_chat_pending.get(key) == Some(r.turn) { let _ = owner.long_chat_pending.remove(key) }
+    background_told(owner, key, r.turn)
+    r.refresh_unread()
+  }
+  if let Some(e) = failure { return Err(e) }
+  Ok(())
+}
+
+fn same_input_row(row : Map[String, base_codec::Json], thread : base_codec::Json, n : base_codec::Json) -> Bool {
+  base_codec::json_stringify(sql_db::row_val(row, "thread")) == base_codec::json_stringify(thread) &&
+  base_codec::json_stringify(sql_db::row_val(row, "n")) == base_codec::json_stringify(n)
+}
+
+fn in_flight_row(run : Option[Running], row : Map[String, base_codec::Json], letter : Bool, choice~ : Bool = false) -> Bool {
+  let r = match run { Some(v) => v; None => return false }
+  for b in r.queue.written {
+    if choice {
+      for c in b.pending.choices {
+        if same_input_row(row, sql_db::row_val(c, "thread"), sql_db::row_val(c, "n")) { return true }
+      }
+    } else {
+      for m in b.pending.deliveries {
+        if letter == m.letter && same_input_row(row, m.thread, m.n) { return true }
+      }
+    }
+  }
+  false
+}
+
+// How far the notices given with what is written go.
+fn SteerQueue::notices_given(self : SteerQueue) -> Int64 {
+  let mut upto = 0L
+  for b in self.written {
+    if b.pending.notices_upto > upto { upto = b.pending.notices_upto }
+  }
+  upto
+}
+
+fn fresh_notices(run : Option[Running], notes : Array[InboxNotice]) -> Array[InboxNotice] {
+  let r = match run { Some(v) => v; None => return notes }
+  let upto = r.queue.notices_given()
+  let out : Array[InboxNotice] = []
+  for n in notes { if n.id > upto { out.push(n) } }
+  out
+}
+
+// The prefix, `seq:N` and what the runner is to name the write by (written_marks.pion), is private to the station
+// mailbox. Strip it before any wire encoding.
+fn unpack_steer(raw : String) -> (Int, String) {
+  if !raw.starts_with("seq:") { return (0, raw) }
+  let end = raw.index_of("\n")
+  if end < 5 { return (0, raw) }
+  let gap = raw.index_of(" ")
+  (parse_pos_int(raw.slice(4, if gap > 4 && gap < end { gap } else { end })).unwrap_or(0), raw.slice(end + 1, raw.length()))
+}
+
+fn steer_mark(raw : String) -> String {
+  let (gap, end) = (raw.index_of(" "), raw.index_of("\n"))
+  if raw.starts_with("seq:") && gap > 4 && gap < end { raw.slice(gap + 1, end) } else { "" }
+}
+
+fn Running::send_batch(self : Running, prompt : String, now : Int64, mark~ : String = "", id~ : String = "") -> Bool {
+  let q = self.queue
+  if !q.numbered { return self.steer(prompt, now) }
+  let line = inbound_timed_line(prompt, now)
+  let text = if q.codex { match UserInput::from_json(line) { Ok(u) => prompt_text(u.message); Err(_) => line } } else { "" }
+  if q.codex {
+    for b in q.written { if codex_same_text(b.text, text) { return false } }
+  }
+  let seq = q.seq + 1
+  if !self.input.send("seq:" + seq.to_string() + (if mark == "" { "" } else { " " + mark }) + "\n" + line) { return false }
+  q.seq = seq
+  q.text = text
+  q.id = id
+  q.notices_after = q.notices_given()
+  true
+}
+
+enum BatchReceipt {
+  Wrote
+  // The same, and what its agent knows it by (`WrittenInput::id`).
+  Took(String)
+  Through
+  Echo
+  Rejected
+}
+
+fn RunnerInput::receipt(self : RunnerInput, seq : Int, receipt : BatchReceipt) -> Bool {
+  if seq > 0 { return self.report(Request::SteerReceipt(self.key, self.turn, seq, receipt)) }
+  match receipt {
+    Wrote | Took(_) => self.report(Request::Written(self.key, self.turn))
+    Through | Echo => self.report(Request::Read(self.key, self.turn))
+    Rejected => self.report(Request::SteerRejected(self.key, self.turn))
+  }
+}
+
+fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, seq : Int, receipt : BatchReceipt, at : Int64) -> Result[Bool, sql_db::SqlError] {
+  let r = match owner.active.get(key) { Some(r) if r.turn == turn => r; _ => return Ok(false) }
+  let q = r.queue
+  if !q.numbered || seq <= 0 || seq > q.seq || r.reminder_hides() { return Ok(false) }
+  match receipt {
+    Wrote | Took(_) => {
+      if seq != q.seq { return Ok(false) }
+      if let Some(p) = r.pending {
+        let kept = if q.exact { written_steers_keep(db, key, turn, p) } else { Ok(()) }
+        let id = match receipt { Took(id) => id; _ => q.id }
+        let noted = owner.notices.written_into(db, key, p.notices_upto, q.notices_after, turn, id, at)
+        q.written.push(WrittenInput::{ seq, pending: p, notices_after: q.notices_after, text: q.text, id })
+        r.pending = None
+        q.text = ""
+        q.message_given()
+        kept?
+        noted?
+      }
+    }
+    Rejected => {
+      if q.was_read(seq) { return Ok(false) }
+      // (taken up as written by the station before, then heard refused: it goes back as any refused one, whatever is
+      // being written meanwhile)
+      let rest : Array[WrittenInput] = []
+      let mut name = q.id
+      for b in q.written { if b.seq != seq { rest.push(b) } else { name = b.id } }
+      if rest.length() < q.written.length() { q.written = rest } else {
+        if seq != q.seq || r.pending.is_none() { return Ok(false) }
+        r.pending = None
+      }
+      r.steerable = false
+      r.refresh_unread()
+      owner.notices.unread_over(db, key, turn, UnreadNotTaken([name]))?
+      return Ok(false)
+    }
+    Through => if seq > q.read { q.read = seq; q.heard_read() }
+    Echo => if !q.was_read(seq) { q.echoes.set(seq, true); q.heard_read() }
+  }
+  steers_read(db, owner, key, r, at)?
+  Ok(should_deliver_after_turn_ack(db, owner, key, r))
+}
+
+// What the agent read delivered, and what the turn declared before it did let go of.
+fn steers_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, at : Int64) -> Result[Unit, sql_db::SqlError] {
+  match commit_read_steers(db, owner, key, r, at) { Err(e) => { read_not_taken(db, key, r); return Err(e) }; Ok(_) => () }
+  if r.queue.untold {
+    r.queue.untold = false
+    r.refresh_unread()
+    undeclare_read(db, owner, key, r)
+  }
+  Ok(())
+}
+
+// The store did not take what was read: how far the turn had said its state by then is kept, once, for when it does.
+fn read_not_taken(db : sql_db::Db, key : String, r : Running) -> Unit {
+  if r.queue.read_seq.is_some() { return }
+  r.queue.read_seq = Some(match db.first("SELECT COALESCE(state_seq,0) AS n FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(r.turn), base_codec::json_str(key)]) {
+    Ok(Some(row)) => int_column(row, "n")
+    _ => -1L
+  })
+}
+
+fn undeclare_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running) -> Unit {
+  let upto = r.queue.read_seq
+  if !r.queue.untold { r.queue.read_seq = None }
+  let sql = "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL"
+  let args = [base_codec::json_str(r.turn), base_codec::json_str(key)]
+  let updated = match upto {
+    None => { cancel_mid_turn_wait(owner, key); db.run_outflow_session(sql, args, key) }
+    Some(n) => { args.push(sql_db::int64_to_json(n)); db.run_outflow_session(sql + " AND COALESCE(state_seq,0)<=?3", args, key) }
+  }
+  if updated is Ok(n) && n > 0 {
+    if upto.is_some() { cancel_mid_turn_wait(owner, key) }
+    told_rows(owner, [comma_session_row(key)])
+  }
+}

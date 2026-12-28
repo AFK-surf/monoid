@@ -1,0 +1,59 @@
+test "pair: a code that arrives during another device's proof is tried even after the last outstanding answer" {
+  let keys = pt_keys()
+  let chain = [pt_genesis(keys, PT_WS, [])]
+  let world = pt_world("pair-late-code", "u-alice", "alice@example.com", "owner", chain, keys)
+  let rt = world.rt
+  let earlier = pt_core(rt, "pair-late-code-earlier", "u-alice", "alice@example.com", "owner", chain,
+    keys.a2_base, Some(keys.a2_sign), LwStation::new(rt))
+  let early_id = lw_pub_hex(keys.a2_base)
+  let late_id = lw_pub_hex(keys.a1_base)
+  let fresh_id = lw_pub_hex(keys.n_base)
+  let late_end : Array[PtEnd] = []
+  world.fresh.set_pair_host(PairHost::new(
+    fn(ws : String, k : (Result[String, PairCredError]) -> Unit) -> Unit {
+      k(Ok(pt_jwt(keys.cloud, ws, fresh_id, "u-alice", "alice@example.com", 4000000000.0)))
+    },
+    fn(id : String, _ : Array[String], k : (Result[PairDuplex, String]) -> Unit) -> Unit {
+      if id == early_id {
+        let (_, _, fresh, trusted) = pt_link(rt, 10)
+        earlier.pair_serve(fresh_id, trusted)
+        k(Ok(fresh))
+      } else if id == late_id {
+        let (out, _, fresh, trusted) = pt_link(rt, 28)
+        late_end.push(out)
+        world.trusted.pair_serve(fresh_id, trusted)
+        k(Ok(fresh))
+      } else {
+        k(Err("unexpected peer"))
+      }
+    },
+  ))
+  pt_call(world.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  for _ in 0..<30 {
+    rt.advance(1)
+  }
+  let trying = match world.fresh.pair.trying {
+    Some(y) => y
+    None => panic("no pairing attempt")
+  }
+  pt_must(trying.met.contains(early_id) && !trying.met.contains(late_id), "only the first code reached the new device")
+  pt_must(trying.answering.length() == 1 && trying.answering.contains(late_id), "the device that displays the correct code is still answering")
+  let code = pt_code(world.trusted)
+  pt_must(code != pt_code(earlier), "the first device shows a different code")
+  pt_call(world.fresh, 2, "lock.pairCode", pt_code_param(PT_WS, code))
+  for _ in 0..<27 {
+    rt.advance(1)
+  }
+  pt_must(trying.met.contains(late_id) && trying.answering.length() == 0, "the right response arrives and ends the wait")
+  pt_must(pt_answer(world.fresh, 2).is_none(), "the first proof is still running")
+  for _ in 0..<220 {
+    rt.advance(1)
+  }
+  pt_must(pt_any_sent(late_end[0], "\"t\":\"pake\""), "the submitted code is also proved to the later device")
+  pt_commit(world)
+  pt_new_reads(world)
+  pt_must(pt_ok(pt_answer(world.fresh, 2)) && pt_signed_in(world).is_some(), "the original submission approves the new device")
+  earlier.stop()
+  world.trusted.stop()
+  world.fresh.stop()
+}

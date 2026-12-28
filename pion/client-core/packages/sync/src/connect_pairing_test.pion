@@ -1,0 +1,184 @@
+// A Telegram connect's page carries the pairing code its viewer holds (`cc_topics_pages.pion` `evaluate_connect_topic`,
+// 1:1 with `client/core-ts/test/core-flows.test.ts` "a_telegram_connects_page_carries_the_pairing_code…"): the station's
+// overview tells it, so a code another device took, let go or made anew reaches a page open on this one.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let CP_LINK : String = "https://t.me/my_bot?start="
+
+fn cp_bot(id : String, users : String) -> String {
+  "{\"id\":\"" + id + "\",\"kind\":\"telegram\",\"name\":\"" + id + "\",\"mode\":\"multi-session\",\"requireMention\":true,\"enabled\":true,\"bind\":{\"runtime\":\"claude\"},\"connection\":{\"state\":\"connected\"},\"slack\":{\"appToken\":\"\",\"botToken\":\"\"},\"sessions\":0," +
+  "\"telegram\":{\"botId\":\"123456789\",\"username\":\"my_bot\",\"hasToken\":true,\"link\":\"https://t.me/my_bot\",\"users\":" + users + "}}"
+}
+
+fn cp_pairing(connect : String, code : String) -> String {
+  "{\"connect\":\"" + connect + "\",\"code\":\"" + code + "\",\"link\":\"" + CP_LINK + code + "\",\"expiresAt\":1790000600000}"
+}
+
+fn cp_overview(pairings : String, users : String) -> String {
+  "{\"telegram\":true,\"telegramPairings\":[" + pairings + "],\"connects\":[" + cp_bot("mybot", users) + "," + cp_bot("otherbot", "[]") + "],\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}"
+}
+
+fn cp_page(core : ClientCore, id : Int, connect : String) -> base_codec::Json {
+  ch_topic(core, id, "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\",\"id\":\"" + connect + "\"}")
+}
+
+fn cp_qr(code : String) -> String {
+  match present::qr_code(CP_LINK + code) {
+    Some(q) => base_codec::json_stringify(q)
+    None => "none"
+  }
+}
+
+test "connect page: a Telegram connect carries its code and the code's QR, made anew, let go of or used as its station says" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", cp_overview(cp_pairing("mybot", "K7Q2M9XA"), "[]"))
+  // C1: its code, its link drawn
+  let first = cp_page(core, 1, "mybot")
+  ch_must(ch_text(first, ["telegramPairing", "code"]) == "K7Q2M9XA", "its code: " + base_codec::json_stringify(first))
+  ch_must(base_codec::json_stringify(ch_at(first, ["telegramPairingQr"])) == cp_qr("K7Q2M9XA"), "its link as a QR code")
+  // C4: another connect's page has none of it
+  let other = cp_page(core, 2, "otherbot")
+  ch_must(ch_s(other, "telegramPairing") == "null" && ch_s(other, "telegramPairingQr") == "null", "another connect's page has none: " + base_codec::json_stringify(other))
+  // C2: made anew on another device
+  ch_overview(core, "st1", cp_overview(cp_pairing("mybot", "SECOND22"), "[]"))
+  let second = cp_page(core, 3, "mybot")
+  ch_must(ch_text(second, ["telegramPairing", "code"]) == "SECOND22" && base_codec::json_stringify(ch_at(second, ["telegramPairingQr"])) == cp_qr("SECOND22"), "the page follows: " + base_codec::json_stringify(second))
+  // C4: only another connect's code: none here
+  ch_overview(core, "st1", cp_overview(cp_pairing("otherbot", "OTHER222"), "[]"))
+  ch_must(ch_s(cp_page(core, 4, "mybot"), "telegramPairing") == "null", "another connect's code is not this one's")
+  ch_must(ch_text(cp_page(core, 5, "otherbot"), ["telegramPairing", "code"]) == "OTHER222", "but is its own")
+  // C3: used: the code is gone, the user is there
+  ch_overview(core, "st1", cp_overview("", "[{\"id\":\"987\",\"name\":\"@alice\",\"by\":\"me@example.com\"}]"))
+  let used = cp_page(core, 6, "mybot")
+  ch_must(ch_s(used, "telegramPairing") == "null" && ch_s(used, "telegramPairingQr") == "null", "no used code is shown again: " + base_codec::json_stringify(used))
+  ch_must(ch_text(used, ["connect", "telegram", "users"]).contains("@alice"), "the paired account shows")
+  // C5: as the shape says it (a code of no link has no QR code)
+  ch_overview(core, "st1", cp_overview("{\"connect\":\"mybot\",\"code\":\"NOLINK22\",\"link\":\"\",\"expiresAt\":1790000600000}", "[]"))
+  let bare = cp_page(core, 7, "mybot")
+  ch_must(ch_text(bare, ["telegramPairing", "code"]) == "NOLINK22" && ch_s(bare, "telegramPairingQr") == "null", "no link, no QR: " + base_codec::json_stringify(bare))
+}
+
+fn cp_column(db : sql::Sql, address : String, column : String) -> String {
+  match db.all("SELECT CAST(" + column + " AS TEXT) FROM station_part WHERE address = ?", params=[base_codec::json_str(address)]) {
+    sql::SqlResult::Ok(rows) => if rows.length() == 1 { sql::col_opt_text(rows[0], 0).unwrap_or("null") } else { "none" }
+    sql::SqlResult::Err(e) => panic("connect pairing: " + e.message)
+  }
+}
+
+test "connect page: the connects part keeps Telegram as a platform and the codes, as SQLite and this core's own writer make it, and only a code changed alone tells it" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, s, "cp-part")
+  let first = cp_overview(cp_pairing("mybot", "K7Q2M9XA"), "[]")
+  let _ = store::upsert_station_doc(core.db, "ws/sql", "overview", first)
+  let by_sql = cp_column(core.db, "ws/sql", "connects")
+  ch_must(by_sql.contains("\"platforms\":[\"slack\",\"telegram\"]") && by_sql.contains("K7Q2M9XA"), "SQLite's: " + by_sql)
+  // (the same overview written by this core's own writer: the same text)
+  ce_send(core, OR_ST, "overview", first)
+  ch_must(cp_column(core.db, OR_ST, "connects") == by_sql, "this core's: " + cp_column(core.db, OR_ST, "connects"))
+  let rev = cp_column(core.db, OR_ST, "connects_rev")
+  let settings = cp_column(core.db, OR_ST, "settings_rev")
+  // only the code changed: the part is made again, the settings' not
+  ce_send(core, OR_ST, "overview", cp_overview(cp_pairing("mybot", "SECOND22"), "[]"))
+  ch_must(cp_column(core.db, OR_ST, "connects").contains("SECOND22") && !cp_column(core.db, OR_ST, "connects").contains("K7Q2M9XA"), "made again: " + cp_column(core.db, OR_ST, "connects"))
+  ch_must(cp_column(core.db, OR_ST, "connects_rev") != rev && cp_column(core.db, OR_ST, "settings_rev") == settings, "its revision moved alone")
+  ce_send(core, OR_ST, "overview", cp_overview("", "[]"))
+  ch_must(cp_column(core.db, OR_ST, "connects").contains("\"telegramPairings\":[]"), "a code let go leaves it")
+  s.dispose()
+}
+
+test "connect page: a database kept by older triggers has the pairing codes made of its overviews as it opens (1:1 with settings-parts.test.ts)" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, s, "cp-migrate", fresh_schema=true)
+  let ov = cp_overview(cp_pairing("mybot", "K7Q2M9XA"), "[]")
+  ce_send(core, OR_ST, "overview", ov)
+  ch_must(cp_column(core.db, OR_ST, "connects").contains("K7Q2M9XA"), "made as it is written")
+  // (what the triggers before made of it: the same without `telegramPairings`)
+  let old : Array[(String, String)] = []
+  match core.db.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%telegramPairings%'") {
+    sql::SqlResult::Ok(rows) => { for r in rows { old.push((sql::col_text(r, 0), sql::col_text(r, 1))) } }
+    sql::SqlResult::Err(e) => panic("connect pairing: " + e.message)
+  }
+  ch_must(old.length() > 0, "a trigger makes the connects column")
+  for t in old {
+    let kept : Array[String] = []
+    for line in t.1.split("\n") {
+      if !line.contains("'telegramPairings', json(CASE") { kept.push(line) }
+    }
+    let was = kept.join("\n").replace("'directory', json('[]'), 'telegramPairings', json('[]'),", "'directory', json('[]'),")
+    mt_run(core.db, "DROP TRIGGER " + t.0)
+    mt_run(core.db, was)
+  }
+  let dropped = "{\"connects\":[],\"slackApps\":[],\"profiled\":true,\"connectRuntimeChange\":false,\"directory\":[],\"platforms\":[\"slack\",\"telegram\"]}"
+  mt_run(core.db, "UPDATE station_part SET connects = ? WHERE address = ?", params=[base_codec::json_str(dropped), base_codec::json_str(OR_ST)])
+  ch_must(!cp_column(core.db, OR_ST, "connects").contains("K7Q2M9XA"), "the older triggers' part has no code")
+  let reopened = or_core(rt, s, "cp-migrate", fresh_schema=true)
+  ch_must(cp_column(reopened.db, OR_ST, "connects").contains("K7Q2M9XA"), "made again of the overview: " + cp_column(reopened.db, OR_ST, "connects"))
+  s.dispose()
+}
+
+test "connect page: telegram.pair answers with an overview, and a page open on the connect is told its code and QR in the same subscription" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", cp_overview(cp_pairing("mybot", "K7Q2M9XA"), "[]"))
+  let first = cp_page(core, 1, "mybot")
+  ch_must(ch_text(first, ["telegramPairing", "code"]) == "K7Q2M9XA", "the code held")
+  let _ = core.drain_pending_wire_events()
+  let next = cp_pairing("mybot", "NEWCODE22")
+  let _ = ch_call(core, 2, "telegram.pair", "{\"station\":\"" + ch_st("st1") + "\",\"id\":\"mybot\"}")
+  let _ = rt.run_ready()
+  st1.answer("POST", "/telegram/connects/mybot/pairings", 200, "{\"connect\":\"mybot\",\"code\":\"NEWCODE22\",\"link\":\"" + CP_LINK + "NEWCODE22\",\"expiresAt\":1790000600000,\"overview\":" + cp_overview(next, "[]") + "}")
+  let _ = rt.run_ready()
+  let _ = rt.run_ready()
+  let evs = core.drain_pending_wire_events()
+  let mut told = false
+  for i in 0..<evs.length() {
+    if evs[i].0.contains("\"id\":1,") && evs[i].0.contains("NEWCODE22") && evs[i].0.contains("telegramPairingQr") { told = true }
+  }
+  let mut all = ""
+  for i in 0..<evs.length() { all = all + evs[i].0.slice(0, 160) + " ## " }
+  ch_must(told, "the open page was told the new code and its QR: " + all)
+}
+
+test "connect page: one subscription waits, is read, follows its connect gone and there again, and says nothing new as a minute goes" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let page = "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st2") + "\",\"id\":\"mybot\"}"
+  ch_must(base_codec::json_stringify(ch_topic(core, 1, page)) == "\"waiting\"", "its station not read yet")
+  let told = fn() -> String {
+    let out = StringBuilder::new()
+    for e in core.router.refresh_topic_name("connect") {
+      match e {
+        protocol::CoreEvent::View(_, core_bus::TypedView::Connect(v)) => out.write_string(v.connect.name + ";")
+        protocol::CoreEvent::Value(_, base_codec::Json::Null, _) => out.write_string("null;")
+        _ => out.write_string("another;")
+      }
+    }
+    out.to_string()
+  }
+  ch_overview(core, "st2", cp_overview("", "[]"))
+  ch_must(told() == "mybot;", "read")
+  ch_must(told() == "", "alike")
+  rt.advance(60000)
+  let _ = rt.run_ready()
+  ch_must(told() == "", "a minute after")
+  ch_overview(core, "st2", "{\"connects\":[" + cp_bot("otherbot", "[]") + "],\"profiles\":[]}")
+  let gone = told()
+  ch_must(gone == "null;", "gone: " + gone)
+  ch_overview(core, "st2", cp_overview("", "[]"))
+  let back = told()
+  ch_must(back == "mybot;", "there again: " + back)
+}

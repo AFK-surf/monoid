@@ -1,0 +1,321 @@
+import "base_codec"
+import "host_connects"
+import "os"
+import "sql_db"
+import "station_sys"
+
+// The rows a build finds unchanged as each station answers (comma_index_settled.pion): the index is written as by a
+// build holding every row, each row by row beside a twin (`wc_oracle`); it stands as it was, whole, when the build is
+// stopped, killed or finds the index written meanwhile; and what a build holds does not grow with the unchanged rows.
+
+struct StBuilt {
+  got : Result[Option[(Int, Int)], String]
+  held : Int
+  settled : Int
+}
+
+// `rows` settled with what `x`'s cache was warmed to know, `between` run as the stations would still be read, then the
+// rest written with them.
+fn st_build(x : Wc, stats_rows : Array[(String, String, String)], task_rows : Array[(String, String, String)], unread : Array[String], between : () -> Unit) -> StBuilt {
+  let stats = bp_index(x.db, "stats_index")
+  let tasks = bp_index(x.db, "task_index")
+  match comma_cache_warm(x.db, x.cache, WC_FROM, true, [], true) { Ok(_) => (); Err(e) => panic(e) }
+  let s = BuildSettled::new(x.cache)
+  let held_stats : Array[(String, String, String)] = []
+  let held_tasks : Array[(String, String, String)] = []
+  for r in stats_rows { if !s.stats.take(x.cache.stats, r.0, r.2) { held_stats.push(r) } }
+  for r in task_rows { if !s.tasks.take(x.cache.tasks, r.0, r.2) { held_tasks.push(r) } }
+  between()
+  x.counts.clear()
+  let got = comma_prepare_and_apply_stats(x.db, stats, tasks, held_stats, held_tasks, unread, WC_FROM, true, fn() -> Bool { true }, fn() -> Unit { () }, fn(_ms : Int64) -> Unit { () }, write_cache=Some(x.cache), settled=Some(s))
+  StBuilt::{ got, held: held_stats.length() + held_tasks.length(), settled: s.stats.keys.length() + s.tasks.keys.length() }
+}
+
+// `st_build` beside the twin given every row.
+fn st_same(x : Wc, stats_rows : Array[(String, String, String)], task_rows : Array[(String, String, String)], unread : Array[String], what : String, between : () -> Unit = fn() -> Unit { () }) -> StBuilt {
+  let b = st_build(x, stats_rows, task_rows, unread, between)
+  let want = match wc_oracle(x.twin, stats_rows, task_rows, None, unread) { Ok(v) => v; Err(e) => panic(e) }
+  match b.got {
+    Ok(Some(v)) => debug_assert(v.0 == want.0 && v.1 == want.1, what + ": counts " + v.0.to_string() + "," + v.1.to_string() + " vs " + want.0.to_string() + "," + want.1.to_string())
+    Ok(None) => panic(what + ": gave up")
+    Err(e) => panic(what + ": " + e)
+  }
+  let (mine, twin) = (wc_dump(x.db), wc_dump(x.twin))
+  debug_assert(mine == twin, what + ": the index differs from one written with every row held")
+  b
+}
+
+fn st_new(tag : String, stats_rows : Array[(String, String, String)], task_rows : Array[(String, String, String)]) -> Wc {
+  let x = wc_new(tag, IndexDbWriteCache::new())
+  wc_seed(x, stats_rows, task_rows)
+  // (its age index made, as the first build does)
+  let _ = wc_build(x, stats_rows, task_rows, None)
+  x.cache.clear()
+  x
+}
+
+test "comma-index-settled: rows changed, new, gone, given twice and of a station not read are written as with every row held" (w : World) {
+  station_sys::set_world(w)
+  let x = st_new("st-same", wc_cat(wc_rows("st-A", 0, 1200, Map::new()), wc_rows("st-B", 0, 800, Map::new())), wc_tasks(400, Map::new()))
+  let r = DtRand::{ s: 29L }
+  for round in 0..<8 {
+    let rows : Array[(String, String, String)] = []
+    for st in ["st-A", "st-B"] {
+      // (in one round of four st-B does not answer: none of its rows given, and none of them tombstoned)
+      if st == "st-B" && round % 4 == 3 { continue }
+      for i in 0..<1250 {
+        if r.next(150) == 0 { continue }
+        let v = if r.next(100) == 0 { 1 + r.next(3) } else { 0 }
+        rows.push((wc_key(st, i), "usage", wc_body(st, i, v)))
+        // (given again: the same, changed after unchanged, or changed back)
+        match r.next(400) {
+          0 => rows.push((wc_key(st, i), "usage", wc_body(st, i, v)))
+          1 => rows.push((wc_key(st, i), "usage", wc_body(st, i, v + 5)))
+          2 => { rows.push((wc_key(st, i), "usage", wc_body(st, i, v + 5))); rows.push((wc_key(st, i), "usage", wc_body(st, i, v))) }
+          _ => ()
+        }
+      }
+    }
+    let ch : Map[Int, Int] = Map::new()
+    for j in 0..<4 { ch.set(j * 97 + round, round + 1) }
+    // (every other round with nothing kept, as in a new process)
+    if round % 2 == 0 { x.cache.clear() }
+    let b = st_same(x, rows, wc_tasks(400 - round, ch), if round % 4 == 3 { ["st-B"] } else { [] }, "round " + round.to_string())
+    if round > 0 { debug_assert(b.held < b.settled, "nearly all settled: " + b.held.to_string() + " held, " + b.settled.to_string() + " settled") }
+    debug_assert(wc_n(x.counts, "cands") == 0 && wc_n(x.counts, "task:scan") == 0, "what was read before the stations is not read again: " + wc_said(x.counts))
+  }
+  // Nothing changed: nothing held, nothing written.
+  let rows = wc_rows("st-A", 0, 1200, Map::new())
+  let _ = st_same(x, rows, [], [], "settle")
+  let before = wc_dump(x.db)
+  let b = st_same(x, rows, [], [], "unchanged")
+  debug_assert(b.held == 0 && b.got == Ok(Some((0, 0))) && wc_dump(x.db) == before, "an unchanged build")
+  wc_done(x)
+}
+
+test "comma-index-settled: another connection's write while the stations are read is never overlooked" (w : World) {
+  station_sys::set_world(w)
+  let rows = wc_rows("st-A", 0, 600, Map::new())
+  let tasks = wc_tasks(200, Map::new())
+  let x = st_new("st-foreign", rows, tasks)
+  let hex = bytes_hex_lower(wc_key("st-A", 7).to_bytes())
+  // A row not given this time is written: every settled row still stands, and that one is tombstoned.
+  let fewer : Array[(String, String, String)] = []
+  for i in 0..<600 { if i != 7 { fewer.push(rows[i]) } }
+  let other = "UPDATE stats_index SET json = '{\"day\":\"2026-12-17\",\"station\":\"st-A\",\"x\":1}' WHERE key = CAST(x'" + hex + "' AS TEXT)"
+  let _ = st_same(x, fewer, tasks, [], "another row's", between=fn() -> Unit { for p in [x.path, x.twin_path] { wc_ext(p, other) } })
+  // A settled row's own body, then its tombstone: the build fails, having written nothing.
+  let _ = st_same(x, rows, tasks, [], "brought back")
+  for sql in [other, "UPDATE stats_index SET removed = 1 WHERE key = CAST(x'" + hex + "' AS TEXT)"] {
+    let mut foreign = ""
+    let b = st_build(x, wc_cat(rows, [(wc_key("st-A", 9000), "usage", wc_body("st-A", 9000, 1))]), tasks, [], fn() -> Unit {
+      wc_ext(x.path, sql)
+      foreign = wc_dump(x.db)
+    })
+    debug_assert(b.got == Err(INDEX_SETTLED_MOVED), "its body is gone: the build cannot write it back")
+    debug_assert(wc_dump(x.db) == foreign, "nothing written")
+    // Held whole, it is put right.
+    wc_ext(x.twin_path, sql)
+    let _ = wc_build(x, rows, tasks, None)
+  }
+  // A connection with nothing kept, or another cache: never taken for rows not given.
+  let s = SettledRows::new(x.cache.stats.seeds)
+  s.keys.push(x.cache.stats.key_id(rows[0].0))
+  s.sums.push(x.cache.stats.digest_of(rows[0].2))
+  let index = bp_index(x.db, "stats_index")
+  debug_assert(index.settled_stand(None, s) == Err(INDEX_SETTLED_MOVED), "no cache")
+  debug_assert(index.settled_stand(Some(IndexDbWriteCache::new().stats), s) == Err(INDEX_SETTLED_MOVED), "another's")
+  debug_assert(index.settled_stand(Some(x.cache.stats), s) == Ok(()), "its own")
+  wc_done(x)
+}
+
+// Station `id`'s answer as its reader gives it.
+fn st_answer(n : Int, v : Int) -> (Option[String], String) {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"people\":{},\"rows\":[")
+  for i in 0..<n {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("{\"day\":\"2026-12-16\",\"session\":\"s" + i.to_string() + "\",\"calls\":" + (if i == 3 { v } else { 1 }).to_string() + "}")
+  }
+  sb.write_string("]}")
+  (Some(sb.to_string()), "[{\"thread\":1,\"title\":\"t" + v.to_string() + "\"}]")
+}
+
+// A build of st-1, st-2 and st-3 through the readers' window, `down` not answering.
+fn st_peers(w : World, x : Wc, down : String, v : Int) -> (Result[(Int, Int), String], Array[String]) {
+  match comma_cache_warm(x.db, x.cache, WC_FROM, true, [], true) { Ok(_) => (); Err(e) => panic(e) }
+  let settled = BuildSettled::new(x.cache)
+  let asks : Channel[(String, Channel[Option[(Option[String], String)]])] = Channel::new(4)
+  let got : Channel[(Result[(Int, Int), String], String)] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        let (id, rep) = match asks.recv() { Some(a) => a; None => break }
+        let _ = rep.send(if id == down { None } else { Some(st_answer(300, v)) })
+      }
+    })
+    let (rows, unread) = comma_fetch_with_pool(w, ["st-1", "st-2", "st-3"], CommaPeerFetcher::Chan(asks), fn(r : StationRows) -> StationIndexRows { r.index_rows(WC_FROM, settled=Some(settled)) })
+    asks.close()
+    let res = comma_apply_index_rows(x.db, rows, unread, WC_FROM, true, write_cache=Some(x.cache), settled=Some(settled))
+    let _ = got.send((res, unread.join(",")))
+  })
+  match got.recv() { Some((r, u)) => (r, if u == "" { [] } else { u.split(",") }); None => panic("no build") }
+}
+
+test "comma-index-settled: a station that does not answer keeps its rows, and the others' changes are written" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("st-down", IndexDbWriteCache::new())
+  let (first, none) = st_peers(w, x, "", 1)
+  debug_assert(first == Ok((903, 3)) && none.length() == 0, "every station's rows: 300 of usage and a chat each")
+  let of = fn(st : String) -> String {
+    let sb = StringBuilder::new()
+    for t in ["stats_index", "task_index"] {
+      match x.db.each_row("SELECT lower(hex(CAST(key AS BLOB))), rev, removed, json FROM " + t + " WHERE json LIKE '%\"station\":\"" + st + "\"%' ORDER BY rowid", [], fn(cur : sql_db::RowCursor) -> Unit {
+        sb.write_string(cur.str(0) + "|" + cur.i64(1, -1L).to_string() + "|" + cur.i64(2, -1L).to_string() + "|" + cur.str(3) + "\n")
+      }) { Ok(_) => (); Err(e) => panic(e.message) }
+    }
+    sb.to_string()
+  }
+  let before = of("st-2")
+  let (second, unread) = st_peers(w, x, "st-2", 2)
+  debug_assert(second == Ok((4, 2)) && unread == ["st-2"], "st-1's and st-3's changed row and chat alone")
+  debug_assert(of("st-2") == before && before.length() > 0, "st-2's rows as they were")
+  let (third, _) = st_peers(w, x, "", 2)
+  debug_assert(third == Ok((2, 1)), "st-2's once it answers")
+  wc_done(x)
+}
+
+test "comma-index-settled: a stop while the digests are loaded reads no further and leaves the index as it was" (w : World) {
+  let x = cis_new(w, "st-stop")
+  let before = cis_dump(x.dir)
+  // (another connection wrote: what was kept is loaded again)
+  wc_ext(comma_index_path(x.dir, "w1"), "UPDATE meta SET value = value WHERE key = 'stats_index.rev'")
+  let loads = AtomicInt::new(0)
+  let after = AtomicInt::new(0)
+  let watch = fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
+    if x.stop.said() { if rows >= 0 && !cis_closes(sql) { let _ = after.fetch_add(1) } }
+    else if sql.contains("json FROM task_index WHERE removed IS 0") { let _ = loads.fetch_add(1); x.stop.say() }
+  }
+  x.index().set_query_observer(Some(watch))
+  match x.conns.store { Some(k) => k.db.set_query_observer(Some(watch)); None => panic("no store connection") }
+  let told = x.build(w)
+  x.conns.close()
+  debug_assert(loads.load() == 1, "stopped as the Task rows' digests were loaded: " + loads.load().to_string())
+  debug_assert(after.load() == 0, "statements run after the stop: " + after.load().to_string())
+  debug_assert(!told, "told nobody")
+  debug_assert(cis_dump(x.dir) == before, "the index as it was")
+  cis_next_builds(w, x)
+  cis_done(x)
+}
+
+fn st_copy(from : String, to : String) -> Unit {
+  match station_sys::read_file_strict(from) {
+    Ok(b) => debug_assert(station_sys::write_file_atomic(to, b), "copied")
+    Err(_) => ()
+  }
+}
+
+test "comma-index-settled: killed at any write, the index is found whole as before the build" (w : World) {
+  let x = cis_new(w, "st-kill")
+  // (a chat of both tables' last write: the Task rows go after the Stats rows, in the one transaction)
+  let at = (clock_now_ms(w) - 1000L).to_string()
+  occ_run(x.writer, "UPDATE threads SET title = 'Renamed' WHERE id = 1")
+  occ_run(x.writer, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','1.2','person','p','again'," + at + ")")
+  let path = comma_index_path(x.dir, "w1")
+  let before = cis_dump(x.dir)
+  // (small, so the write spills into the file's log long before it commits, as a large one does)
+  let _ = x.index().exec("PRAGMA cache_size = 8")
+  let copies : Array[String] = []
+  let writes = AtomicInt::new(0)
+  let of_tasks = AtomicInt::new(0)
+  let taking = AtomicInt::new(1)
+  x.index().set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if taking.load() == 1 && (sql.starts_with("INSERT INTO stats_index") || sql.starts_with("INSERT INTO task_index") || sql.starts_with("INSERT INTO meta")) {
+      let n = writes.fetch_add(1)
+      if sql.starts_with("INSERT INTO task_index") { let _ = of_tasks.fetch_add(1) }
+      if n % 8 != 0 && sql.starts_with("INSERT INTO stats_index") { return }
+      // (what the disk holds as the process dies here: the file and its log)
+      let to = x.dir + "/killed-" + n.to_string() + ".db"
+      st_copy(path, to)
+      st_copy(path + "-wal", to + "-wal")
+      copies.push(to)
+    }
+  }))
+  debug_assert(x.build(w), "built")
+  taking.store(0)
+  let after = cis_dump(x.dir)
+  debug_assert(of_tasks.load() > 0, "looked at between the tables")
+  debug_assert(after != before && copies.length() >= 3, "looked at " + copies.length().to_string() + " points of the write")
+  for p in copies {
+    let db = bp_db(p)
+    let got = wc_dump(db) + "--\n" + bp_index(db, "stats_index").rev().to_string() + " " + bp_index(db, "stats_index").epoch()
+    db.close()
+    debug_assert(got == before, "a part of the build at " + p.slice(x.dir.length(), p.length()))
+  }
+  x.conns.close()
+  cis_done(x)
+}
+
+test "comma-index-settled: a build whose settled rows moved is told as failed, and the next holds every row and puts them right" (w : World) {
+  let x = cis_new(w, "st-moved")
+  debug_assert(x.build(w), "every row written")
+  let path = comma_index_path(x.dir, "w1")
+  let good = cis_dump(x.dir)
+  let store = match x.conns.store { Some(k) => k.db; None => panic("no store connection") }
+  let wrote = AtomicInt::new(0)
+  store.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("usage") && wrote.fetch_add(1) == 0 { wc_ext(path, "UPDATE stats_index SET json = replace(json, '\"calls\":1', '\"calls\":7') WHERE removed = 0") }
+  }))
+  let job = fn() -> Int {
+    index_build(w, x.dir, None, x.bridge, x.stop.stopping, 5000, cis_job(true), None, x.conns, CommaReadCache::new(), Mutex::new(IndexPruneState::{ pending: Map::new(), queued: false }))
+    match x.bridge.index_in.try_recv() { Ok(Some(Built(_, _, unread, _, _, _))) => unread; _ => panic("told nothing") }
+  }
+  debug_assert(job() == -1 && wrote.load() > 0, "a failed build")
+  debug_assert(x.conns.keep_all.contains(path), "the next holds every row")
+  debug_assert(job() == 0 && !x.conns.keep_all.contains(path), "built, and the one after settles again")
+  let bodies = fn(d : String) -> Array[String] { let out : Array[String] = []; for l in d.split("\n") { if l.contains("{") { out.push(l.slice(l.index_of("{"), l.length())) } }; out }
+  debug_assert(bodies(cis_dump(x.dir)) == bodies(good), "every body put right")
+  x.conns.close()
+  cis_done(x)
+}
+
+// `cs_live` after a whole trim: the runtime counts its small blocks as of the last one.
+fn csl_live(w : World) -> Int64 {
+  os::trim_thread_memory(w)
+  os::trim_memory(w)
+  cs_live(w)
+}
+
+fn st_own(s : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(s)
+  sb.to_string()
+}
+
+test "comma-index-settled: what a build holds does not grow with the rows unchanged, nor what is kept with their keys" (w : World) {
+  station_sys::set_world(w)
+  let (given, body_bytes, db, _) = cs_big()
+  // (the other table made changes the schema, so the ages are made anew)
+  match RevIndex::open(db, "task_index") { Ok(_) => (); Err(e) => panic(e) }
+  match install_stats_age(db) { Ok(_) => (); Err(e) => panic(e) }
+  age_test_finish(db, lim=1024)
+  let cache = IndexDbWriteCache::new()
+  let base = csl_live(w)
+  match comma_cache_warm(db, cache, "2026-12-01", true, [], false) { Ok(_) => (); Err(e) => panic(e) }
+  // (SQLite's own memory is not the runtime's: this is the cache alone)
+  let kept = csl_live(w) - base
+  debug_assert(cache.stats.digests == given.length(), "every row's digest kept")
+  debug_assert(kept < given.length().to_int64() * 200L, "bytes kept a row: " + (kept / given.length().to_int64()).to_string())
+  let at = csl_live(w)
+  let s = BuildSettled::new(cache)
+  let held : Array[(String, String, String)] = []
+  // (each row a text of its own, as an answer's are made: one kept anywhere is counted)
+  for r in given {
+    let row = (st_own(r.0), r.1, st_own(r.2))
+    if !s.stats.take(cache.stats, row.0, row.2) { held.push(row) }
+  }
+  let grown = csl_live(w) - at
+  debug_assert(grown < body_bytes / 6L, "a build held " + grown.to_string() + " for " + body_bytes.to_string() + " bytes of unchanged bodies")
+  debug_assert(held.length() == 0 && s.stats.keys.length() == given.length(), "all settled")
+  db.close()
+}

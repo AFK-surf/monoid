@@ -204,10 +204,6 @@ pub fn MemHostTransport::new() -> MemHostTransport {
   }
 }
 
-pub fn MemHostTransport::push_event(self : MemHostTransport, ev : host_shim::HostEvent) -> Unit {
-  self.events.push(ev)
-}
-
 pub fn MemHostTransport::push_stdin(self : MemHostTransport, text : String) -> Unit {
   self.events.push(host_shim::HostEvent::StdinData(text.to_bytes()))
 }

@@ -1,0 +1,789 @@
+// Built-in direct `monoid-runtime-v1` runtime driver (no Wasm adapter required).
+// Reuses `PluginRuntimeState`, `plugin_proto::check_runtime_event`, `plugin_proto::steer_result_accepted`,
+// `host_plugins` egress (`direct_http_fetch` / `direct_http_stream_open`), and `host_plugins` SSE/NDJSON parsers.
+
+import "base_codec"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "host_vault"
+import "net"
+import "plugin_proto" as proto
+import "proc"
+import "station_drivers"
+import "station_sys"
+
+let DIRECT_RUNTIME_PROTO : String = "monoid-runtime-v1"
+let DIRECT_RUNTIME_ID : String = "monoid.builtin.direct-runtime"
+let DIRECT_RUNTIME_ZERO_SHA : String = "0000000000000000000000000000000000000000000000000000000000000000"
+
+fn direct_cfg_str(cfg : Option[proto::Json], key : String) -> String {
+  match cfg {
+    Some(c) => proto::jstr_or(c, key, "")
+    None => ""
+  }
+}
+
+fn direct_cfg_probe_endpoint(cfg : Option[proto::Json]) -> String {
+  let p = direct_cfg_str(cfg, "probeEndpoint")
+  if p != "" { p } else { direct_cfg_str(cfg, "modelsEndpoint") }
+}
+
+fn direct_url_origin_info(raw : String) -> Option[(String, String)] {
+  if raw == "" { return None }
+  match proto::parse_url(raw) {
+    Ok(u) if u.scheme == "https" => {
+      let host_part = if u.host.contains(":") { "[" + u.host + "]" } else { u.host }
+      let port_part = if u.port != 443 { ":" + u.port.to_string() } else { "" }
+      Some(("https://" + host_part + port_part + "/*", u.host))
+    }
+    _ => None
+  }
+}
+
+fn direct_add_unique(xs : Array[String], item : String) -> Unit {
+  if item != "" && !xs.contains(item) { xs.push(item) }
+}
+
+fn direct_runtime_manifest(cfg : Option[proto::Json]) -> Result[proto::Manifest, String] {
+  let origins : Array[String] = []
+  let hosts : Array[String] = []
+  for key in ["endpoint", "probeEndpoint", "modelsEndpoint", "steerEndpoint", "cancelEndpoint", "reopenOnEof"] {
+    let raw = direct_cfg_str(cfg, key)
+    if raw == "" { continue }
+    match direct_url_origin_info(raw) {
+      Some((pat, host)) => {
+        direct_add_unique(origins, pat)
+        direct_add_unique(hosts, host)
+      }
+      None => return Err("direct monoid-runtime-v1 URL for `" + key + "` must be a valid https:// URL")
+    }
+  }
+  if origins.length() == 0 {
+    return Err("direct monoid-runtime-v1 HTTP runtime requires a valid https:// `endpoint`")
+  }
+  let secret_ref = direct_cfg_str(cfg, "secretRef")
+  let outbound_json : Array[proto::Json] = []
+  for o in origins { outbound_json.push(proto::js(o)) }
+  let caps_fs : Array[(String, proto::Json)] = [("http", proto::obj([("outbound", proto::Json::Arr(outbound_json))]))]
+  if secret_ref != "" {
+    let host_json : Array[proto::Json] = []
+    for h in hosts { host_json.push(proto::js(h)) }
+    caps_fs.push((
+      "secrets",
+      proto::Json::Arr([
+        proto::obj([
+          ("key", proto::js(secret_ref)),
+          ("label", proto::js("Runtime Secret")),
+          ("mode", proto::js("inject")),
+          ("inject", proto::obj([("hosts", proto::Json::Arr(host_json)), ("header", proto::js("Authorization")), ("prefix", proto::js("Bearer "))])),
+        ]),
+      ]),
+    ))
+  }
+  let manifest_obj = proto::obj([
+    ("schema", proto::ji(1L)),
+    ("id", proto::js(DIRECT_RUNTIME_ID)),
+    ("version", proto::js("0.1.0")),
+    ("name", proto::js("Direct monoid-runtime-v1")),
+    ("abi", proto::js("monoid-plugin-v1")),
+    ("apiVersions", proto::obj([("provider.runtime", proto::js("v1alpha1"))])),
+    ("wasm", proto::obj([("file", proto::js("direct.wasm")), ("sha256", proto::js(DIRECT_RUNTIME_ZERO_SHA)), ("profile", proto::js("core1+bulk+signext"))])),
+    (
+      "contributes",
+      proto::obj([
+        (
+          "provider",
+          proto::obj([
+            ("kind", proto::js("runtime")),
+            ("label", proto::js("Direct Runtime")),
+            ("transports", proto::Json::Arr([proto::js("http_sse")])),
+            ("framing", proto::js(if direct_cfg_str(cfg, "framing") == "ndjson" { "ndjson" } else { "sse" })),
+            ("capabilities", proto::Json::Arr([proto::js("cancel"), proto::js("steer"), proto::js("usage"), proto::js("tools")])),
+          ]),
+        ),
+      ]),
+    ),
+    ("capabilities", proto::Json::Obj(caps_fs)),
+    ("limits", proto::obj([("maxMemoryPages", proto::ji(256L)), ("fuelPerCall", proto::ji(20000000L)), ("maxAsyncSteps", proto::ji(4L)), ("maxConcurrentOps", proto::ji(2L))])),
+  ])
+  match proto::parse_manifest(proto::json_text(manifest_obj)) {
+    Ok(m) => Ok(m)
+    Err(errs) =>
+    if errs.length() > 0 {
+      Err("invalid direct runtime manifest: " + errs[0].path + ": " + errs[0].message)
+    } else {
+      Err("invalid direct runtime manifest")
+    }
+  }
+}
+
+fn direct_extract_models_from_json(v : Option[proto::Json]) -> Array[String] {
+  let out : Array[String] = []
+  let add = fn(id : String) -> Unit {
+    let t = id.trim()
+    if t != "" && !out.contains(t) { out.push(t) }
+  }
+  match v {
+    Some(proto::Json::Arr(xs)) => {
+      for item in xs {
+        match item {
+          proto::Json::Str(s) => add(s)
+          proto::Json::Obj(_) => add(proto::jstr_or(item, "id", proto::jstr_or(item, "modelId", "")))
+          _ => ()
+        }
+      }
+    }
+    Some(proto::Json::Str(csv)) => {
+      for part in csv.split(",") { add(part) }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn direct_extract_models_body(body : String, fallback : Array[String]) -> Array[String] {
+  match proto::parse_json(body) {
+    Ok(j) => {
+      let from_models = direct_extract_models_from_json(proto::jget(j, "models"))
+      if from_models.length() > 0 { return from_models }
+      let from_data = direct_extract_models_from_json(proto::jget(j, "data"))
+      if from_data.length() > 0 { return from_data }
+      fallback
+    }
+    Err(_) => fallback
+  }
+}
+
+fn direct_with_type(j : proto::Json, typ : String) -> proto::Json {
+  match j {
+    proto::Json::Obj(fs) => {
+      let out : Array[(String, proto::Json)] = [("type", proto::js(typ))]
+      let has_cached_r = proto::jget(j, "cachedReadTokens").is_some()
+      let has_cached_w = proto::jget(j, "cachedWriteTokens").is_some()
+      for kv in fs {
+        if kv.0 == "type" { continue }
+        if typ == "usage" && kv.0 == "cacheReadTokens" && !has_cached_r {
+          out.push(("cachedReadTokens", kv.1))
+        } else if typ == "usage" && kv.0 == "cacheWriteTokens" && !has_cached_w {
+          out.push(("cachedWriteTokens", kv.1))
+        } else {
+          out.push(kv)
+        }
+      }
+      proto::Json::Obj(out)
+    }
+    _ => j
+  }
+}
+
+fn direct_normalize_frame(
+  raw : String,
+  is_sse : Bool,
+  state : PluginRuntimeState,
+  saw_event_ref : Array[Bool],
+  pending_steers : Map[String, (Int, String)],
+  input : RunnerInput,
+  stall : station_drivers::AcpTurnGuard,
+  now_ms : Int64,
+  wall_ms : Int64,
+) -> Result[Unit, String] {
+  let trimmed = if raw.ends_with("\r") { raw.slice(0, raw.length() - 1) } else { raw }
+  if trimmed == "" { return Ok(()) }
+  let (ev_name, data) = if is_sse {
+    let mut i = 0
+    while i < trimmed.length() && trimmed.code_unit_at(i) == 32 { i = i + 1 }
+    if i < trimmed.length() && trimmed.code_unit_at(i) == 123 {
+      ("", trimmed)
+    } else {
+      let tab = trimmed.index_of("\t")
+      if tab >= 0 { (trimmed.slice(0, tab), trimmed.slice(tab + 1, trimmed.length())) } else { ("", trimmed) }
+    }
+  } else {
+    ("", trimmed)
+  }
+  if data == "" {
+    if ev_name == "error" || ev_name == "turn.ended" {
+      state.fatal_error = true
+      state.last_error = Some(("truncated_frame", "truncated " + ev_name + " frame"))
+      state.events_buf.push(proto::obj([("type", proto::js("error")), ("code", proto::js("truncated_frame")), ("message", proto::js("truncated " + ev_name + " frame")), ("fatal", proto::Json::Bool(true))]))
+    }
+    return Ok(())
+  }
+  let j = match proto::parse_json(data) {
+    Ok(v) => v
+    Err(e) => {
+      state.fatal_error = true
+      state.last_error = Some(("bad_json", state.redact(e)))
+      state.events_buf.push(proto::obj([("type", proto::js("error")), ("code", proto::js("bad_json")), ("message", proto::js(e)), ("fatal", proto::Json::Bool(true))]))
+      return Ok(())
+    }
+  }
+  let raw_kind = if ev_name != "" { ev_name } else { proto::jstr_or(j, "type", "") }
+  if raw_kind != "session.ready" {
+    let ev_tid_guard = proto::jstr_or(j, "turnId", "")
+    if ev_tid_guard != "" && ev_tid_guard != state.active_turn_id {
+      return Ok(())
+    }
+  }
+  if raw_kind == "steer.result" {
+    let id = proto::jstr_or(j, "inputId", "")
+    if id == "" { return Ok(()) }
+    match pending_steers.get(id) {
+      Some((seq, text)) => {
+        let _ = pending_steers.remove(id)
+        if proto::steer_result_accepted(j, expected_input_id=id, expected_turn_id=state.active_turn_id) {
+          state.flush_thinking(input)
+          state.flush_text(input)
+          let user_line = base_codec::json_obj([
+            ("type", base_codec::json_str("user")),
+            ("text", base_codec::json_str(state.redact(text))),
+          ])
+          state.kept.keep(base_codec::json_stringify(user_line))
+          state.drain_events(input, stall, now_ms, wall_ms)?
+          if input.receipt(seq, BatchReceipt::Wrote) {
+            let _ = input.receipt(seq, BatchReceipt::Through)
+          }
+        } else {
+          let _ = input.receipt(seq, BatchReceipt::Rejected)
+        }
+      }
+      None => ()
+    }
+    return Ok(())
+  }
+  let norm : proto::Json = if raw_kind == "text.delta" || raw_kind == "text_delta" {
+    saw_event_ref[0] = true
+    proto::obj([("type", proto::js("text_delta")), ("text", proto::js(proto::jstr_or(j, "text", "")))])
+  } else if raw_kind == "thinking.delta" || raw_kind == "thinking_delta" {
+    saw_event_ref[0] = true
+    proto::obj([("type", proto::js("thinking_delta")), ("text", proto::js(proto::jstr_or(j, "text", "")))])
+  } else if raw_kind == "tool.start" || raw_kind == "tool_call" {
+    saw_event_ref[0] = true
+    let fs : Array[(String, proto::Json)] = [
+      ("type", proto::js("tool_call")),
+      ("callId", proto::js(proto::jstr_or(j, "callId", ""))),
+      ("name", proto::js(proto::jstr_or(j, "name", ""))),
+    ]
+    match proto::jget(j, "input") {
+      Some(a) => fs.push(("input", a))
+      None => match proto::jget(j, "args") { Some(a) => fs.push(("input", a)); None => () }
+    }
+    proto::Json::Obj(fs)
+  } else if raw_kind == "tool.end" || raw_kind == "tool_result" {
+    saw_event_ref[0] = true
+    let status = match proto::jstr(j, "status") {
+      Some(st) if st != "" => st
+      _ => if proto::jbool(j, "isError").unwrap_or(false) { "failed" } else { "completed" }
+    }
+    let fs : Array[(String, proto::Json)] = [
+      ("type", proto::js("tool_result")),
+      ("callId", proto::js(proto::jstr_or(j, "callId", ""))),
+      ("status", proto::js(status)),
+      ("output", proto::js(proto::jstr_or(j, "output", ""))),
+    ]
+    let nm = proto::jstr_or(j, "name", "")
+    if nm != "" { fs.push(("name", proto::js(nm))) }
+    proto::Json::Obj(fs)
+  } else if raw_kind == "permission_request" {
+    direct_with_type(j, "permission_request")
+  } else if raw_kind == "usage" {
+    saw_event_ref[0] = true
+    direct_with_type(j, "usage")
+  } else if raw_kind == "session.ready" {
+    direct_with_type(j, "session.ready")
+  } else if raw_kind == "error" {
+    let fatal = proto::jbool(j, "fatal").unwrap_or(true)
+    if fatal { state.fatal_error = true }
+    proto::obj([
+      ("type", proto::js("error")),
+      ("code", proto::js(proto::jstr_or(j, "code", "runtime_error"))),
+      ("message", proto::js(proto::jstr_or(j, "message", "stream error"))),
+      ("fatal", proto::Json::Bool(fatal)),
+    ])
+  } else if raw_kind == "turn.ended" {
+    let ev_tid = proto::jstr_or(j, "turnId", "")
+    let raw_reason = proto::jstr_or(j, "stopReason", "")
+    if ev_tid == "" || raw_reason == "" {
+      state.fatal_error = true
+      state.last_error = Some(("bad_turn_ended", "turn.ended requires non-empty turnId and stopReason"))
+      return Ok(())
+    }
+    if state.active_turn_id != "" && ev_tid != state.active_turn_id {
+      return Ok(())
+    }
+    if state.turn_ended.is_some() {
+      return Ok(())
+    }
+    saw_event_ref[0] = true
+    let reason = if state.fatal_error { "error" } else { raw_reason }
+    proto::obj([
+      ("type", proto::js("turn.ended")),
+      ("turnId", proto::js(ev_tid)),
+      ("stopReason", proto::js(reason)),
+    ])
+  } else {
+    return Ok(())
+  }
+  match proto::check_runtime_event_restored(norm) {
+    Ok(_) => {
+      if proto::jstr_or(norm, "type", "") == "error" && proto::jbool(norm, "fatal") == Some(true) {
+        state.fatal_error = true
+      }
+      state.events_buf.push(norm)
+    }
+    Err(pe) => {
+      state.fatal_error = true
+      state.last_error = Some((pe.code, state.redact(pe.message)))
+      state.events_buf.push(proto::obj([("type", proto::js("error")), ("code", proto::js(pe.code)), ("message", proto::js(pe.message)), ("fatal", proto::Json::Bool(true))]))
+    }
+  }
+  Ok(())
+}
+
+fn reject_pending_steers(input : RunnerInput, pending : Map[String, (Int, String)]) -> Unit {
+  let ids = pending.keys()
+  for id in ids {
+    match pending.get(id) {
+      Some((seq, _)) => { let _ = input.receipt(seq, BatchReceipt::Rejected) }
+      None => ()
+    }
+  }
+  pending.clear()
+}
+
+fn direct_finish_turn(
+  state : PluginRuntimeState,
+  input : RunnerInput,
+  stall : station_drivers::AcpTurnGuard,
+  stop_reason : String,
+  asked_stop : Int64,
+  pending_steers : Map[String, (Int, String)],
+) -> Result[Unit, String] {
+  reject_pending_steers(input, pending_steers)
+  plugin_runtime_finish_turn(state, input, stall, stop_reason, asked_stop)
+}
+
+fn direct_http_exchange(
+  state : PluginRuntimeState,
+  manifest : proto::Manifest,
+  cfg : Option[proto::Json],
+  net : host_plugins::Net,
+  secret : (String, String) -> Result[host_plugins::Secret, proto::PolicyError],
+  given : Array[String],
+  prompt : String,
+  input : RunnerInput,
+  stop : host_runtime::CancelToken,
+  leave : host_runtime::CancelToken,
+  fk : Array[TurnFailKind],
+  stop_grace_ms~ : Int64 = STOP_GRACE_MS,
+  stall_ms~ : Int64 = station_drivers::ACP_STALL_MS,
+  clock~ : () -> Int64 = host_plugins::wall_clock,
+  w~ : Option[World] = None,
+) -> Result[Unit, String] {
+  let endpoint = direct_cfg_str(cfg, "endpoint")
+  let secret_ref = direct_cfg_str(cfg, "secretRef")
+  let steer_ep = direct_cfg_str(cfg, "steerEndpoint")
+  let cancel_ep = direct_cfg_str(cfg, "cancelEndpoint")
+  let reopen_ep = direct_cfg_str(cfg, "reopenOnEof")
+  let is_sse = direct_cfg_str(cfg, "framing") != "ndjson"
+  let framing = if is_sse { "sse" } else { "ndjson" }
+  state.add_redact(input.credential)
+  state.reset_turn_buffers()
+  if !state.ready {
+    state.has_mcp = false
+    let models = direct_extract_models_from_json(match cfg { Some(c) => proto::jget(c, "models"); None => None })
+    let ms_j : Array[proto::Json] = []
+    for m in models { ms_j.push(proto::obj([("id", proto::js(m)), ("name", proto::js(m))])) }
+    state.events_buf.push(proto::obj([("type", proto::js("session.ready")), ("runtimeSessionId", proto::js(input.key)), ("models", proto::Json::Arr(ms_j))]))
+  }
+  let stall = station_drivers::AcpTurnGuard::with_stall_ms(station_drivers::RuntimeKind::Acp, stall_ms)
+  let now_ms = fn() -> Int64 { clock_monotonic_us() / 1000L }
+  let pending_steers : Map[String, (Int, String)] = Map::new()
+  let saw_event_ref : Array[Bool] = [false]
+  let mut reopened_this_turn = false
+  let mut active_answer : Option[host_plugins::HttpAnswer] = None
+  let mut sse_parser = host_plugins::SseStreamParser::new()
+  let mut ndjson_parser = host_plugins::LineSplitter::new()
+  let close_stream = fn() -> Unit {
+    match active_answer {
+      Some(a) => {
+        active_answer = None
+        (a.close)()
+      }
+      None => ()
+    }
+  }
+  let remember_given = fn() -> Unit {
+    for tok in given { state.add_redact(tok) }
+  }
+  let tid = if input.turn != "" { input.turn } else { fresh_id() }
+  state.drain_events(input, stall, now_ms(), clock())?
+  if !state.ready {
+    close_stream()
+    return Err("direct runtime session failed to become ready")
+  }
+  let reported_mcp = state.has_mcp
+  if !input.report(Request::RuntimeMode(input.key, input.turn, reported_mcp)) {
+    return Err("station stopped")
+  }
+  let abort_tok = host_runtime::CancelToken::any(stop, leave)
+  let combined_tok = host_runtime::CancelToken::any(abort_tok, input.stop)
+  let base_text = plugin_runtime_prompt_text(prompt)
+  let effective_text = if state.resume_lost && base_text != "" {
+    let note = acp_resume_lost_from_disk(input.data, input.key, already_has_long=base_text.contains("This chat is long"))
+    state.resume_lost = false
+    note + "\n\n" + base_text
+  } else {
+    base_text
+  }
+  let h = station_drivers::fx_instructions_hash(input.instructions)
+  let send_text = if state.instructions_due || (h != "" && h != state.instructions_hash) {
+    station_drivers::fx_context(input.instructions, effective_text)
+  } else {
+    effective_text
+  }
+  state.active_turn_id = tid
+  let user_line = base_codec::json_obj([("type", base_codec::json_str("user")), ("text", base_codec::json_str(state.redact(effective_text)))])
+  state.kept.keep(base_codec::json_stringify(user_line))
+  let body = proto::json_text(proto::obj([
+    ("protocol", proto::js(DIRECT_RUNTIME_PROTO)),
+    ("sessionId", proto::js(state.runtime_session_id)),
+    ("turnId", proto::js(tid)),
+    ("model", proto::js(input.model)),
+    ("input", proto::js(send_text)),
+  ]))
+  let written_ref : Array[Bool] = [false]
+  let cancel_sent_ref : Array[Bool] = [false]
+  let mut asked_stop : Int64 = -1L
+  let send_cancel_once = fn() -> Unit {
+    if written_ref[0] && cancel_ep != "" && !cancel_sent_ref[0] {
+      cancel_sent_ref[0] = true
+      let cbody = proto::json_text(proto::obj([
+        ("protocol", proto::js(DIRECT_RUNTIME_PROTO)),
+        ("sessionId", proto::js(state.runtime_session_id)),
+        ("turnId", proto::js(state.active_turn_id)),
+        ("reason", proto::js("user_stop")),
+      ]))
+      let _ = host_plugins::direct_http_fetch(
+        manifest,
+        "POST",
+        cancel_ep,
+        [proto::Header::{ name: "Content-Type", value: "application/json" }],
+        cbody,
+        secret_ref,
+        secret,
+        net,
+        given,
+        clock() + host_plugins::HTTP_DEADLINE_MS,
+        abort_tok,
+        clock,
+      )
+      remember_given()
+    }
+  }
+  let on_first_sent = fn() -> Unit {
+    if !written_ref[0] {
+      written_ref[0] = true
+      state.instructions_due = false
+      state.instructions_hash = h
+      let _ = input.report(Request::Written(input.key, input.turn))
+      state.emit_phase(input, "requesting")
+      stall.stop.busy = true
+      let _ = stall.arm_stall(now_ms())
+    }
+  }
+  let open_stream = fn(url : String, payload : String) -> Result[Unit, String] {
+    let res = host_plugins::direct_http_stream_open(
+      manifest,
+      "POST",
+      url,
+      [proto::Header::{ name: "Content-Type", value: "application/json" }],
+      payload,
+      secret_ref,
+      secret,
+      net,
+      given,
+      clock() + host_plugins::RUNTIME_STREAM_OPEN_MS,
+      combined_tok,
+      clock,
+      framing=framing,
+      on_sent=Some(on_first_sent),
+    )
+    remember_given()
+    match res {
+      Ok(host_plugins::StreamOpenOutcome::StreamOpened(_, answer)) => {
+        active_answer = Some(answer)
+        sse_parser = host_plugins::SseStreamParser::new()
+        ndjson_parser = host_plugins::LineSplitter::new()
+        Ok(())
+      }
+      Ok(host_plugins::StreamOpenOutcome::NonStream(status, _, rb)) => {
+        let code = if status == 401 || status == 403 { "auth" } else { "http_" + status.to_string() }
+        state.fatal_error = true
+        state.last_error = Some((code, state.redact(rb)))
+        Err(state.format_error("HTTP " + status.to_string()))
+      }
+      Err(pe) => {
+        state.fatal_error = true
+        state.last_error = Some((pe.code, state.redact(pe.message)))
+        Err(state.format_error(pe.message))
+      }
+    }
+  }
+  if host_runtime::cancelled(leave) {
+    return Err("station stopped")
+  }
+  if host_runtime::cancelled(stop) {
+    return Err("agent stopped")
+  }
+  if host_runtime::cancelled(input.stop) {
+    state.write_end("cancelled", "")
+    state.active_turn_id = ""
+    return Ok(())
+  }
+  match open_stream(endpoint, body) {
+    Ok(_) => {
+      if !written_ref[0] { on_first_sent() }
+    }
+    Err(e) => {
+      close_stream()
+      if host_runtime::cancelled(leave) {
+        return Err("station stopped")
+      }
+      if host_runtime::cancelled(stop) {
+        return Err("agent stopped")
+      }
+      if host_runtime::cancelled(input.stop) {
+        send_cancel_once()
+        state.write_end("cancelled", "")
+        state.active_turn_id = ""
+        return Ok(())
+      }
+      state.write_end("error", e)
+      state.active_turn_id = ""
+      return Err(e)
+    }
+  }
+  let drain_http_steers = fn() -> Result[Unit, String] {
+    if asked_stop >= 0L || state.active_turn_id == "" { return Ok(()) }
+    while true {
+      match input.inbox.receive() {
+        Some(raw) => {
+          let (seq, raw_steer) = unpack_steer(raw)
+          let text = plugin_runtime_prompt_text(raw_steer)
+          if steer_ep == "" {
+            let _ = input.receipt(seq, BatchReceipt::Rejected)
+            continue
+          }
+          let input_id = if seq > 0 {
+            state.active_turn_id + ":" + seq.to_string()
+          } else {
+            state.steer_seq = state.steer_seq + 1L
+            state.active_turn_id + ":s" + state.steer_seq.to_string()
+          }
+          let sbody = proto::json_text(proto::obj([
+            ("protocol", proto::js(DIRECT_RUNTIME_PROTO)),
+            ("sessionId", proto::js(state.runtime_session_id)),
+            ("turnId", proto::js(state.active_turn_id)),
+            ("inputId", proto::js(input_id)),
+            ("input", proto::js(text)),
+          ]))
+          let sres = host_plugins::direct_http_fetch(
+            manifest,
+            "POST",
+            steer_ep,
+            [proto::Header::{ name: "Content-Type", value: "application/json" }],
+            sbody,
+            secret_ref,
+            secret,
+            net,
+            given,
+            clock() + host_plugins::HTTP_DEADLINE_MS,
+            abort_tok,
+            clock,
+          )
+          remember_given()
+          let accepted = match sres {
+            Ok((status, _, rb)) if status >= 200 && status < 300 =>
+            match proto::parse_json(rb) {
+              Ok(j) => proto::steer_result_accepted(j, expected_input_id=input_id, expected_turn_id=state.active_turn_id)
+              Err(_) => false
+            }
+            _ => false
+          }
+          if accepted {
+            state.flush_thinking(input)
+            state.flush_text(input)
+            let ul = base_codec::json_obj([("type", base_codec::json_str("user")), ("text", base_codec::json_str(state.redact(text)))])
+            state.kept.keep(base_codec::json_stringify(ul))
+            state.drain_events(input, stall, now_ms(), clock())?
+            if input.receipt(seq, BatchReceipt::Wrote) {
+              let _ = input.receipt(seq, BatchReceipt::Through)
+            }
+          } else {
+            let _ = input.receipt(seq, BatchReceipt::Rejected)
+          }
+        }
+        None => break
+      }
+    }
+    Ok(())
+  }
+  let feed_items = fn(items : Array[String]) -> Result[Unit, String] {
+    for item in items {
+      direct_normalize_frame(item, is_sse, state, saw_event_ref, pending_steers, input, stall, now_ms(), clock())?
+      state.drain_events(input, stall, now_ms(), clock())?
+    }
+    Ok(())
+  }
+  ignore(w)
+  while true {
+    if state.turn_ended == Some("end_turn") {
+      close_stream()
+      if asked_stop >= 0L || host_runtime::cancelled(input.stop) {
+        send_cancel_once()
+        return direct_finish_turn(state, input, stall, "cancelled", asked_stop, pending_steers)
+      }
+      return direct_finish_turn(state, input, stall, if state.fatal_error { "error" } else { "end_turn" }, asked_stop, pending_steers)
+    }
+    if host_runtime::cancelled(leave) {
+      close_stream()
+      fk[0] = TurnFailKind::Exited
+      reject_pending_steers(input, pending_steers)
+      state.write_end("error", ACP_EXITED)
+      state.active_turn_id = ""
+      return Err(ACP_EXITED)
+    }
+    if host_runtime::cancelled(stop) {
+      close_stream()
+      reject_pending_steers(input, pending_steers)
+      state.write_end("cancelled", "agent stopped")
+      state.active_turn_id = ""
+      return Err("agent stopped")
+    }
+    if host_runtime::cancelled(input.stop) && asked_stop < 0L {
+      asked_stop = now_ms()
+      stall.on_turn_ended()
+      close_stream()
+      send_cancel_once()
+      return direct_finish_turn(state, input, stall, "cancelled", asked_stop, pending_steers)
+    }
+    if asked_stop >= 0L && now_ms() - asked_stop >= stop_grace_ms {
+      close_stream()
+      return direct_finish_turn(state, input, stall, "cancelled", asked_stop, pending_steers)
+    }
+    if asked_stop < 0L {
+      match stall.tick(now_ms()) {
+        Some(why) => {
+          close_stream()
+          fk[0] = TurnFailKind::Silent
+          reject_pending_steers(input, pending_steers)
+          let msg = acp_stalled(stall, why)
+          state.write_end("error", msg)
+          state.active_turn_id = ""
+          return Err(msg)
+        }
+        None => ()
+      }
+    }
+    drain_http_steers()?
+    match state.turn_ended {
+      Some(reason) => {
+        close_stream()
+        return direct_finish_turn(state, input, stall, if state.fatal_error { "error" } else { reason }, asked_stop, pending_steers)
+      }
+      None => ()
+    }
+    let ans = match active_answer {
+      Some(a) => a
+      None => return direct_finish_turn(state, input, stall, if state.fatal_error { "error" } else { "end_turn" }, asked_stop, pending_steers)
+    }
+    let wait_ms = if steer_ep != "" { 200 } else { 5000 }
+    match (ans.read_poll)(wait_ms) {
+      Ok(Some(chunk)) => {
+        let _ = stall.arm_stall(now_ms())
+        let (items, overflow) = if is_sse { sse_parser.push_bytes(chunk) } else { ndjson_parser.push_bytes(chunk) }
+        if overflow {
+          state.fatal_error = true
+          state.last_error = Some(("line_too_large", "runtime line exceeded max size"))
+          state.events_buf.push(proto::obj([("type", proto::js("error")), ("code", proto::js("line_too_large")), ("message", proto::js("runtime line exceeded max size")), ("fatal", proto::Json::Bool(true))]))
+        }
+        feed_items(items)?
+        if asked_stop >= 0L || host_runtime::cancelled(input.stop) {
+          close_stream()
+          send_cancel_once()
+          return direct_finish_turn(state, input, stall, "cancelled", asked_stop, pending_steers)
+        }
+        match state.turn_ended {
+          Some(reason) => {
+            close_stream()
+            return direct_finish_turn(state, input, stall, if state.fatal_error { "error" } else { reason }, asked_stop, pending_steers)
+          }
+          None => ()
+        }
+      }
+      Ok(None) => {
+        let (tail, overflow) = if is_sse {
+          sse_parser.finish()
+        } else {
+          let (t, ov) = ndjson_parser.finish()
+          (match t { Some(s) => [s]; None => [] }, ov)
+        }
+        if overflow {
+          state.fatal_error = true
+          state.last_error = Some(("line_too_large", "runtime line exceeded max size"))
+        }
+        feed_items(tail)?
+        close_stream()
+        if asked_stop >= 0L || host_runtime::cancelled(input.stop) {
+          send_cancel_once()
+          return direct_finish_turn(state, input, stall, "cancelled", asked_stop, pending_steers)
+        }
+        match state.turn_ended {
+          Some(reason) => return direct_finish_turn(state, input, stall, if state.fatal_error { "error" } else { reason }, asked_stop, pending_steers)
+          None => ()
+        }
+        if state.fatal_error {
+          return direct_finish_turn(state, input, stall, "error", asked_stop, pending_steers)
+        }
+        if reopen_ep != "" && !reopened_this_turn {
+          reopened_this_turn = true
+          let rbody = proto::json_text(proto::obj([
+            ("protocol", proto::js(DIRECT_RUNTIME_PROTO)),
+            ("sessionId", proto::js(state.runtime_session_id)),
+            ("turnId", proto::js(state.active_turn_id)),
+          ]))
+          match open_stream(reopen_ep, rbody) {
+            Ok(_) => continue
+            Err(_) => {
+              if asked_stop >= 0L || host_runtime::cancelled(input.stop) {
+                send_cancel_once()
+                return direct_finish_turn(state, input, stall, "cancelled", asked_stop, pending_steers)
+              }
+              return direct_finish_turn(state, input, stall, "error", asked_stop, pending_steers)
+            }
+          }
+        }
+        if !saw_event_ref[0] {
+          state.fatal_error = true
+          state.last_error = Some(("empty_stream", "stream closed without emitting any turn event"))
+          return direct_finish_turn(state, input, stall, "error", asked_stop, pending_steers)
+        }
+        return direct_finish_turn(state, input, stall, "end_turn", asked_stop, pending_steers)
+      }
+      Err(e) => {
+        if e == "timeout" || e.contains("nothing more came within") { continue }
+        close_stream()
+        if asked_stop >= 0L || host_runtime::cancelled(input.stop) {
+          send_cancel_once()
+          return direct_finish_turn(state, input, stall, "cancelled", asked_stop, pending_steers)
+        }
+        state.fatal_error = true
+        state.last_error = Some(("stream_eof", state.redact(e)))
+        return direct_finish_turn(state, input, stall, "error", asked_stop, pending_steers)
+      }
+    }
+  }
+  Err("agent stopped")
+}

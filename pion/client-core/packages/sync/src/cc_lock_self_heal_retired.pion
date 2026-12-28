@@ -1,0 +1,96 @@
+// The retired signing key (`lock-signer-prev`, `device_prev_sign_key`): the one the present key replaced. A lock that
+// comes to name this device with it again (a request approved late, an older chain) is signed with it, and put back on
+// the present key: an unmoved workspace's by itself here, the person's own lock by the same press as a shared key's
+// (`personal_shared_signer_unsaid`). No key is made or promoted for it, and it is chosen for nothing else.
+
+import "base_codec"
+import "protocol"
+
+/// How often in one run a lock is put back on the present key: one that keeps coming back is left as it is, still
+/// signed with the retired key.
+let RETIRED_PUT_MOST : Int = 3
+
+/// Every unmoved workspace lock of this device's accounts that names the retired key put on `present`, its box
+/// certificate signed anew (marked before the lock is written, the mark kept until it goes out, whatever became of the
+/// write: nothing is signed by a key the lock does not name), then `k`.
+fn ClientCore::self_heal_retired_k(self : ClientCore, present : String, k : () -> Unit) -> Unit {
+  let prev = match self.device_prev_sign_key {
+    Some(p) if p != present && self.lock_writes.sign_with.is_some() => p
+    _ => {
+      k()
+      return
+    }
+  }
+  let targets : Array[(ClientCore, String, String)] = []
+  for c in self.heal_peer_cores() {
+    for u in c.slot_locks_using_key(prev) {
+      if !u.2 && c.retired_put_count(u.0) < RETIRED_PUT_MOST {
+        targets.push((c, u.0, u.1))
+      }
+    }
+  }
+  if targets.length() == 0 {
+    k()
+    return
+  }
+  let epoch = self.account_epoch
+  self.set_self_heal_busy(true)
+  self_heal_retired_step_k(targets, 0, prev, present, fn() -> Unit {
+    self.set_self_heal_busy(false)
+    for c in self.heal_peer_cores() {
+      c.pair_told(false, true)
+    }
+    if self.account_epoch == epoch && self.device_sign_key == Some(present) {
+      k()
+    }
+  })
+}
+
+fn ClientCore::retired_put_key(self : ClientCore, ws : String) -> String {
+  self.membership.effective_sub() + "\n" + ws
+}
+
+fn ClientCore::retired_put_count(self : ClientCore, ws : String) -> Int {
+  self.lock_writes.retired_put.get(self.retired_put_key(ws)).unwrap_or(0)
+}
+
+fn self_heal_retired_step_k(
+  targets : Array[(ClientCore, String, String)],
+  idx : Int,
+  prev : String,
+  present : String,
+  done : () -> Unit,
+) -> Unit {
+  if idx >= targets.length() {
+    done()
+    return
+  }
+  let (c, ws, label) = targets[idx]
+  let epoch = c.account_epoch
+  let counted = c.retired_put_key(ws)
+  let next = fn() -> Unit { self_heal_retired_step_k(targets, idx + 1, prev, present, done) }
+  // (marked before the lock is written: past it nothing else would say the certificate is still the retired key's)
+  if !c.put_box_reissue_pref(ws, "", present) {
+    next()
+    return
+  }
+  // (the shared key an earlier mark was for, whose notice is still to come after the certificate)
+  let old_key = match c.read_box_reissue_pref(ws) { Some((o, _)) => o; None => "" }
+  c.self_heal_put_key_k(ws, label, prev, present, fn(put : KeyPut) -> Unit {
+    if c.account_epoch != epoch {
+      next()
+      return
+    }
+    if put != KeyPut::On && c.lock_authorizes_signer(ws, present) is Err(_) {
+      next()
+      return
+    }
+    c.lock_writes.retired_put.set(counted, c.lock_writes.retired_put.get(counted).unwrap_or(0) + 1)
+    c.self_heal_reissue_box_k(ws, old_key, present, fn(_ : Result[Unit, String]) -> Unit { next() })
+  })
+}
+
+/// Whether the person's own lock names the retired key (`was`) and `sk`, to be said now, is the present one.
+fn ClientCore::personal_from_retired(self : ClientCore, sk : String, was : String) -> Bool {
+  self.device_prev_sign_key == Some(was) && self.device_sign_key == Some(sk) && was != sk
+}

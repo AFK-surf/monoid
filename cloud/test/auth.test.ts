@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ulid } from "ulid";
-import { ACCESS_TTL_SEC, bearerToken, nowSeconds, randomSecret, readText, signToken, validRedirect, verifyToken } from "../src/auth.ts";
+import { ACCESS_TTL_SEC, bearerToken, etagMatches, normalizeEtag, nowSeconds, randomSecret, readText, signToken, validRedirect, verifyToken } from "../src/auth.ts";
 import type { Env } from "../src/env.ts";
 
 const env = { AUTH_SIGNING_KEY: randomSecret(), PUBLIC_ORIGIN: "https://relay.example", PUBLIC_ORIGIN_ALIASES: "https://old.relay.example", ADMIN_ORIGIN: "https://admin.relay.example", ADMIN_ORIGIN_ALIASES: "https://admin.old.relay.example" } as Env;
@@ -87,4 +87,29 @@ test("a body is read up to its limit: past it the call is refused and the rest i
   const request = (body: ReadableStream<Uint8Array>) => new Request("https://relay.example/v1/me/picture", { method: "PUT", body, duplex: "half" } as RequestInit);
   assert.equal(await readText(request(sent(3)), 3 * 4096), "A".repeat(3 * 4096));
   await assert.rejects(readText(request(sent(Infinity)), 3 * 4096), /body_too_large/);
+});
+
+test("normalizeEtag and etagMatches handle strong, weak, empty, trimmed, wildcard, and invalid entity-tags", () => {
+  assert.equal(normalizeEtag('"abc"'), '"abc"');
+  assert.equal(normalizeEtag('W/"abc"'), '"abc"');
+  assert.equal(normalizeEtag('  W/"abc"  '), '"abc"');
+  assert.equal(normalizeEtag('""'), '""');
+  assert.equal(normalizeEtag('W/""'), '""');
+  assert.equal(normalizeEtag('"a!#~\x80\xff"'), '"a!#~\x80\xff"');
+  for (const invalid of [null, "", "   ", "*", 'w/"abc"', 'W/ "abc"', '"a b"', 'W/"a b"', '"a\tb"', '" "', '"\n"', '"\x7f"', '"a", "b"', "abc"]) {
+    assert.equal(normalizeEtag(invalid), null, String(invalid));
+  }
+  assert.equal(etagMatches('"abc"', '"abc"'), true);
+  assert.equal(etagMatches('W/"abc"', '"abc"'), true);
+  assert.equal(etagMatches('"abc"', 'W/"abc"'), true);
+  assert.equal(etagMatches('"old", W/"abc"', '"abc"'), true);
+  assert.equal(etagMatches('""', '""'), true);
+  assert.equal(etagMatches('W/""', '""'), true);
+  assert.equal(etagMatches('""', 'W/""'), true);
+  assert.equal(etagMatches("*", '"abc"'), true);
+  assert.equal(etagMatches("*", '""'), true);
+  assert.equal(etagMatches('w/"abc"', '"abc"'), false);
+  assert.equal(etagMatches('"other"', '"abc"'), false);
+  assert.equal(etagMatches('"a b"', '"a b"'), false);
+  assert.equal(etagMatches("*", ""), false);
 });

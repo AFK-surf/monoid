@@ -19,6 +19,7 @@ test("a review account signs in with its password and gets a session like any ot
     const answer = await signIn(" review@EXAMPLE.test ", "correct horse battery");
     assert.equal(answer.status, 200);
     const tokens = (await answer.json()) as Tokens;
+    assert.equal(await h.signInProof(tokens.subject), undefined);
     assert.equal(tokens.email, "review@example.test");
     assert.equal(tokens.name, "App Review");
     assert.match(tokens.subject, /^pw-[A-Za-z0-9_-]{32}$/);
@@ -31,6 +32,29 @@ test("a review account signs in with its password and gets a session like any ot
     // Shared by everyone who reviews: past the account's 16 sessions, the oldest ends instead of the sign-in failing.
     for (let i = 0; i < 16; i++) assert.equal((await signIn("review@example.test", "correct horse battery")).status, 200);
     assert.equal((await h.fetch("/v1/auth/session", { headers: { authorization: "Bearer " + tokens.access_token } })).status, 401, "the first session ended");
+  } finally {
+    await h.close();
+  }
+});
+
+test("a person's sign-in past the account's 16 sessions says so, and goes through once one is removed", async () => {
+  const h = await harness();
+  try {
+    const first = await h.login("alice");
+    // (made on the account itself: signing in has a limit of its own by address)
+    const account = await h.object("ACCOUNTS", first.subject);
+    const identity = { sub: first.subject, email: first.email, name: first.name, picture: "" };
+    for (let i = 1; i < 16; i++) assert.equal((await account.create(identity, ulid(), "iPhone")).status, 200);
+    const signIn = async () => {
+      const flow = await h.begin("alice");
+      return h.exchange(flow, (await h.complete(flow)).code);
+    };
+    const refused = await signIn();
+    assert.deepEqual([refused.status, await refused.json()], [429, { error: "too_many_sessions" }]);
+    assert.equal(refused.headers.get("retry-after"), null, "waiting makes no room");
+    assert.equal((await h.as(first)("GET", "/v1/auth/sessions")).status, 200, "no device is signed out for it");
+    assert.equal((await h.as(first)("DELETE", `/v1/auth/sessions/${first.session_id}`)).status, 200);
+    assert.equal((await signIn()).status, 200);
   } finally {
     await h.close();
   }

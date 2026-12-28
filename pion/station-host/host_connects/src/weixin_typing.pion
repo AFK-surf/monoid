@@ -1,0 +1,128 @@
+import "base_codec"
+import "host_shim"
+import "station_connects"
+
+// What a WeChat chat is shown while an agent works in it, and what WeChat is told of the bot itself
+// (station/src/weixin/surface.ts `working`, `sendTypingBestEffort`; client.ts `getConfig`, `sendTyping`, `notifyStart`,
+// `notifyStop`). All best effort, off the sessions actor.
+//
+// Whether a chat is typed in is one wanted state for each connect and person, changed on the caller's thread before its job
+// is queued, and one run at a time tells it: a "typing" can never come after the "stopped" that followed it.
+
+let WEIXIN_TYPING_TICKET_MS : Int64 = 300000L
+
+struct WeixinTyping {
+  // Whether it is typed in now, and how often that was asked and told.
+  mut on : Bool
+  mut asked : Int
+  mut told : Int
+  mut running : Bool
+  // The ticket WeChat gave for it, and when.
+  mut ticket : String
+  mut ticket_at : Int64
+}
+
+let WEIXIN_TYPINGS : Mutex[Map[String, WeixinTyping]] = Mutex::new(Map::new())
+
+fn weixin_typing_key(connect_id : String, user : String) -> String {
+  connect_id + "\n" + user
+}
+
+/// An agent works in `user`'s chat (`status` says what at), or no longer ("" ). Gives whether a run of
+/// `weixin_typing_run` must be queued for it: one under way takes it along.
+pub fn weixin_typing_want(connect_id : String, user : String, status : String) -> Bool {
+  if user == "" { return false }
+  let mut start = false
+  WEIXIN_TYPINGS.with_lock(fn(m : Map[String, WeixinTyping]) -> Unit {
+    let key = weixin_typing_key(connect_id, user)
+    let t = match m.get(key) {
+      Some(t) => t
+      None => {
+        let t = WeixinTyping::{ on: false, asked: 0, told: 0, running: false, ticket: "", ticket_at: 0L }
+        m.set(key, t)
+        t
+      }
+    }
+    t.on = status.trim() != ""
+    t.asked = t.asked + 1
+    if !t.running { t.running = true; start = true }
+  })
+  start
+}
+
+/// A run asked for that will not come (its pool refused it): the next `weixin_typing_want` asks for one again.
+pub fn weixin_typing_release(connect_id : String, user : String) -> Unit {
+  WEIXIN_TYPINGS.with_lock(fn(m : Map[String, WeixinTyping]) -> Unit {
+    match m.get(weixin_typing_key(connect_id, user)) { Some(t) => t.running = false; None => () }
+  })
+}
+
+/// Tells WeChat what is wanted of `thread_ts`'s chat until nothing newer is.
+pub fn weixin_typing_run(data : String, connect_id : String, user : String, thread_ts : String) -> Unit {
+  let key = weixin_typing_key(connect_id, user)
+  while true {
+    let mut want : Option[(Bool, String)] = None
+    let now = host_shim::wall_ms()
+    WEIXIN_TYPINGS.with_lock(fn(m : Map[String, WeixinTyping]) -> Unit {
+      match m.get(key) {
+        Some(t) if t.told != t.asked => {
+          t.told = t.asked
+          want = Some((t.on, if t.ticket != "" && now - t.ticket_at <= WEIXIN_TYPING_TICKET_MS { t.ticket } else { "" }))
+        }
+        Some(t) => t.running = false
+        None => ()
+      }
+    })
+    let (on, kept) = match want { Some(x) => x; None => return }
+    let cfg = match weixin_typing_config(data, connect_id, user, thread_ts) { Some(c) => c; None => continue }
+    let base_url = match weixin_resolve_base_url(cfg.weixin_base_url) { Ok(u) => u; Err(_) => continue }
+    let ticket = if kept != "" { kept } else {
+      let given = weixin_typing_ticket(cfg, base_url, user, weixin_context_token_for(data, cfg, user))
+      if given != "" {
+        WEIXIN_TYPINGS.with_lock(fn(m : Map[String, WeixinTyping]) -> Unit {
+          match m.get(key) { Some(t) => { t.ticket = given; t.ticket_at = now }; None => () }
+        })
+      }
+      given
+    }
+    if ticket == "" { continue }
+    let _ = weixin_call(cfg, base_url, "/ilink/bot/sendtyping", [
+      ("ilink_user_id", base_codec::json_str(user)),
+      ("typing_ticket", base_codec::json_str(ticket)),
+      ("status", base_codec::json_num(if on { 1.0 } else { 2.0 })),
+    ], 10000)
+  }
+}
+
+// The connect as it is on disk now, where `thread_ts` is still its binding's.
+fn weixin_typing_config(data : String, connect_id : String, user : String, thread_ts : String) -> Option[LiveConnectConfig] {
+  for c in read_connects_config_path(data) {
+    if c.id == connect_id && c.kind == "weixin" {
+      return if c.enabled && c.weixin_bot_token != "" && weixin_assert_thread_binding(c, user, thread_ts) is Ok(_) { Some(c) } else { None }
+    }
+  }
+  None
+}
+
+fn weixin_typing_ticket(cfg : LiveConnectConfig, base_url : String, user : String, context_token : String) -> String {
+  let fields : Array[(String, base_codec::Json)] = [("ilink_user_id", base_codec::json_str(user))]
+  if context_token != "" { fields.push(("context_token", base_codec::json_str(context_token))) }
+  match weixin_call(cfg, base_url, "/ilink/bot/getconfig", fields, 10000) {
+    Some(j) => j_str(j, "typing_ticket")
+    None => ""
+  }
+}
+
+/// The bot's worker begins to listen (told until `cancel_fd` says it is stopped again), or stopped.
+fn weixin_notify(cfg : LiveConnectConfig, base_url : String, started : Bool, cancel_fd : Int) -> Unit {
+  let _ = weixin_call(cfg, base_url, if started { "/ilink/bot/msg/notifystart" } else { "/ilink/bot/msg/notifystop" }, [], if started { 8000 } else { 5000 }, cancel_fd~)
+}
+
+fn weixin_call(cfg : LiveConnectConfig, base_url : String, path : String, fields : Array[(String, base_codec::Json)], timeout_ms : Int, cancel_fd~ : Int = -1) -> Option[base_codec::Json] {
+  fields.push(("base_info", station_connects::weixin_base_info()))
+  let hdrs = weixin_auth_headers(cfg.weixin_bot_token, cfg.weixin_route_tag)
+  match http_request_fd("POST", weixin_api_url(base_url, path, cfg.weixin_route_tag), hdrs, base_codec::json_stringify(base_codec::json_obj(fields)), timeout_ms, cancel_fd) {
+    Ok((status, body, _)) if status >= 200 && status < 300 => match base_codec::json_parse(body) { Ok(j) => Some(j); Err(_) => None }
+    _ => None
+  }
+}

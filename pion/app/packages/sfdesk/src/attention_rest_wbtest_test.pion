@@ -1,0 +1,70 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+
+// 待处理's head's 临时免打扰 (attention_rest.pion): its menu's items as the core says it rests or not, each asking the
+// core (`notify.set {dndUntil}`).
+
+///|
+test "the rest menu: 暂停 1 小时, 3 小时, 至明早 9:00 and 通知设置…; resting, 立即恢复 first; each asked of the core" {
+  let notify : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_new()))
+  let asked : Array[codec::Json] = []
+  let src = sfbase::made_source(topic=fn(name, _) { if name == "notify" { Some(notify.get()) } else { Option::None } }, call=fn(name, params, done) {
+    if name == "notify.set" {
+      asked.push(params)
+    }
+    done(Ok(codec::Json::Null))
+  })
+  let labels = fn() {
+    collections::arr_map(signals::untracked(fn() { attention_rest_items(src) }), fn(i) {
+      match i {
+        Some(m) => m.label
+        None => "—"
+      }
+    })
+  }
+  let shown = labels()
+  let want = [sf::t("web-main.attention.rest.hour1"), sf::t("web-main.attention.rest.hour3"), sf::t("web-main.attention.rest.morning"), "—", sf::t("web-main.attention.rest.settings")]
+  if shown != want {
+    panic("not resting: " + shown.join(" | "))
+  }
+  match signals::untracked(fn() { attention_rest_items(src) })[0] {
+    Some(m) => (m.select)()
+    None => panic("no first item")
+  }
+  let until = match asked[0] {
+    codec::Json::Object(m) =>
+    match collections::ordered_map_get_mapkey(m, "dndUntil") {
+      Some(codec::Json::Number(n, _)) => n
+      _ => -2.0
+    }
+    _ => -2.0
+  }
+  let now = sfbase::src_clock()
+  if until < now + 3599000.0 || until > now + 3601000.0 {
+    panic("an hour from now: " + until.to_string())
+  }
+  notify.set(codec::Json::Object(collections::ordered_map_from_array([("dndUntil", codec::Json::Number(until, Option::None))])))
+  let resting = labels()
+  if resting.length() != 7 || resting[0] != sf::t("web-main.attention.rest.resume") || resting[1] != "—" {
+    panic("resting: " + resting.join(" | "))
+  }
+  if signals::untracked(fn() { attention_rest_until(src) }) != until {
+    panic("until when it rests")
+  }
+}
+
+///|
+test "a rest's end said as its time of day, the next day's said so" {
+  let now = sfbase::src_clock()
+  let morning = sfbase::rest_morning(now)
+  let said = sfbase::rest_time_words(morning, now)
+  if !said.contains("09:00") || !said.contains(sf::t("web-pages.notifications.rest.tomorrowAt", args=[("time", "09:00")])) {
+    panic("the next morning: " + said)
+  }
+  if sfbase::rest_until_of(Some(codec::Json::Object(collections::ordered_map_from_array([("dndUntil", codec::Json::Number(now - 1.0, Option::None))]))), now) != 0.0 {
+    panic("a rest over is none")
+  }
+}

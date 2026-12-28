@@ -1,0 +1,123 @@
+import "base_codec"
+import "present"
+
+fn hca_auto_row(rev : Int, high_model : String, med_model : String, low_model : String) -> String {
+  "{\"connectId\":\"bot\",\"kind\":\"slack\",\"revision\":" + rev.to_string() + ",\"autoStation\":true,\"allowlist\":[],\"mode\":\"multi-session\"," +
+  "\"bind\":{\"runtime\":\"claude\",\"model\":\"" + med_model + "\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{" +
+  "\"high\":{\"runtime\":\"claude\",\"model\":\"" + high_model + "\",\"effort\":\"high\"}," +
+  "\"medium\":{\"runtime\":\"claude\",\"model\":\"" + med_model + "\"}," +
+  "\"low\":{\"runtime\":\"claude\",\"model\":\"" + low_model + "\"}}}}}"
+}
+
+test "hub connect auto: ConnectView.auto aggregates routed stations' verified decision models and supports tier picks + sibling revision sync" {
+  let auto = ",\"autoChats\":{\"enabled\":true,\"canEdit\":true}"
+  let base_ov = mm_overview(auto).replace("\"claude-opus-5-5\"", "\"claude-opus-5-5\",\"claude-sonnet-5-5\",\"claude-haiku-4-5\"")
+  let st1_ov = base_ov.replace(
+    "\"check\":{\"state\":\"ok\",\"detail\":\"\"",
+    "\"check\":{\"state\":\"ok\",\"detail\":\"\",\"decision\":{\"state\":\"ready\",\"models\":[\"gpt-mini\",\"jev-latest\",\"qwen-flash\"]}",
+  )
+  let st2_ov = base_ov.replace(
+    "\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\",\"claude-haiku-4-5\"]",
+    "\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\",\"claude-haiku-4-5\"],\"disabledModels\":[\"qwen-flash\"]",
+  ).replace(
+    "\"check\":{\"state\":\"ok\",\"detail\":\"\"",
+    "\"check\":{\"state\":\"ok\",\"detail\":\"\",\"decision\":{\"state\":\"ready\",\"models\":[\"qwen-flash\",\"gpt-mini\",\"jev-latest\",\"glm-5\"]}",
+  )
+  let refreshed = [0]
+  let (h, core) = hub_pick_rig(st1_ov, st2_ov, hca_auto_row(3, "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"), refreshed)
+  let page = ch_topic(core, 1, "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"hub\",\"id\":\"bot\"}")
+  let auto_view = present::cj_at(page, "auto")
+  hub_must(present::cj_is_obj(auto_view), "ConnectView.auto present: " + base_codec::json_stringify(page))
+  let dm_ids : Array[String] = []
+  for m in present::cj_arr(auto_view, "models") { dm_ids.push(j_str(m, "id")) }
+  // jev-latest and gpt-mini are on 2 stations (jev priority 0 < mini priority 3); qwen-flash (priority 1) and glm-5 (priority 5) on 1 station.
+  hub_must(dm_ids == ["jev-latest", "gpt-mini", "qwen-flash", "glm-5"], "aggregated decision models order: " + dm_ids.join(","))
+  let auto_run = present::cj_at(auto_view, "run")
+  hub_must(j_str(auto_run, "decisionModel") == "jev-latest", "active decisionModel")
+  let tiers_summary = present::cj_at(auto_run, "tiers")
+  hub_must(j_str(tiers_summary, "high").contains("Claude"), "high tier summary present: " + base_codec::json_stringify(tiers_summary))
+  hub_must(j_str(tiers_summary, "medium").contains("Claude"), "medium tier summary present")
+  hub_must(j_str(tiers_summary, "low").contains("Claude"), "low tier summary present")
+
+  let station = CH_WS + "/hub"
+  let pick_tier = fn(n : Int, tier : String) {
+    ch_topic(core, n, "{\"topic\":\"pick\",\"station\":\"" + station + "\",\"of\":\"connect-tier:bot:" + tier + "\"}")
+  }
+  let model_of = fn(v : base_codec::Json) { j_str(present::cj_at(v, "value"), "model") }
+  hub_must(model_of(pick_tier(2, "high")) == "claude-opus-5-5", "high tier value")
+  hub_must(model_of(pick_tier(3, "medium")) == "claude-sonnet-5-5", "medium tier value")
+  hub_must(model_of(pick_tier(4, "low")) == "claude-haiku-4-5", "low tier value")
+
+  // Save high tier clearing effort (empty -> explicit null for Cue merge_tier); rev 3 -> 4.
+  let _ = ch_call(core, 5, "pick.save", "{\"station\":\"" + station + "\",\"of\":\"connect-tier:bot:high\",\"model\":\"claude-sonnet-5-5\",\"runtime\":\"claude\",\"effort\":\"\"}")
+  h.drain()
+  let w1 = h.text[h.text.length() - 1]
+  hub_must(j_str(w1, "type") == "connect.upsert" && j_int64(w1, "expectedRev") == 3L, "high upsert expectedRev 3: " + base_codec::json_stringify(w1))
+  let high_sent = present::cj_at(present::cj_at(present::cj_at(present::cj_at(present::cj_at(w1, "config"), "bind"), "auto"), "tiers"), "high")
+  hub_must(j_str(high_sent, "model") == "claude-sonnet-5-5", "high tier payload: " + base_codec::json_stringify(w1))
+  hub_must(base_codec::json_get(high_sent, "effort") is Some(base_codec::Json::Null), "cleared effort must be explicit null: " + base_codec::json_stringify(high_sent))
+  h.control("{\"type\":\"connect.upsert.ok\",\"id\":\"" + j_str(w1, "id") + "\",\"revision\":4}")
+  h.drain()
+  hub_pick_list(h, hca_auto_row(4, "claude-sonnet-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"))
+
+  // Sequential edit on sibling medium tier succeeds at expectedRev 4 -> 5, and sends explicit null for unset effort.
+  let _ = ch_call(core, 6, "pick.save", "{\"station\":\"" + station + "\",\"of\":\"connect-tier:bot:medium\",\"model\":\"claude-haiku-4-5\",\"runtime\":\"claude\"}")
+  h.drain()
+  let w2 = h.text[h.text.length() - 1]
+  hub_must(j_str(w2, "type") == "connect.upsert" && j_int64(w2, "expectedRev") == 4L, "sibling medium upsert expectedRev 4: " + base_codec::json_stringify(w2))
+  let med_sent = present::cj_at(present::cj_at(present::cj_at(present::cj_at(present::cj_at(w2, "config"), "bind"), "auto"), "tiers"), "medium")
+  hub_must(j_str(med_sent, "model") == "claude-haiku-4-5", "medium tier payload: " + base_codec::json_stringify(med_sent))
+  hub_must(base_codec::json_get(med_sent, "effort") is Some(base_codec::Json::Null), "unset effort must be explicit null: " + base_codec::json_stringify(med_sent))
+  h.control("{\"type\":\"connect.upsert.ok\",\"id\":\"" + j_str(w2, "id") + "\",\"revision\":5}")
+  h.drain()
+  hub_pick_list(h, hca_auto_row(5, "claude-sonnet-5-5", "claude-haiku-4-5", "claude-haiku-4-5"))
+
+  // Sequential edit on sibling low tier succeeds at expectedRev 5 -> 6.
+  let _ = ch_call(core, 7, "pick.save", "{\"station\":\"" + station + "\",\"of\":\"connect-tier:bot:low\",\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"}")
+  h.drain()
+  let w3 = h.text[h.text.length() - 1]
+  hub_must(j_str(w3, "type") == "connect.upsert" && j_int64(w3, "expectedRev") == 5L, "sibling low upsert expectedRev 5: " + base_codec::json_stringify(w3))
+  h.control("{\"type\":\"connect.upsert.ok\",\"id\":\"" + j_str(w3, "id") + "\",\"revision\":6}")
+  h.drain()
+  hub_pick_list(h, hca_auto_row(6, "claude-sonnet-5-5", "claude-sonnet-5-5", "claude-opus-5-5"))
+
+  // External revision jump (6 -> 7): low tier had seen rev 6, so saving it must fail with hub_connector_changed.
+  core.hub_connector_changed(CH_WS, true)
+  h.drain()
+  hub_pick_list(h, hca_auto_row(7, "claude-sonnet-5-5", "claude-haiku-4-5", "claude-haiku-4-5"))
+  let conflict = ch_call(core, 8, "pick.save", "{\"station\":\"" + station + "\",\"of\":\"connect-tier:bot:low\",\"model\":\"claude-sonnet-5-5\",\"runtime\":\"claude\"}")
+  let got_changed = match conflict {
+    Some(f) => j_str(present::cj_at(f, "error"), "code") == "hub_connector_changed"
+    None => false
+  }
+  hub_must(got_changed, "external revision change must reject stale sibling with hub_connector_changed")
+  h.stop()
+}
+
+test "hub connect auto: hub_decision_models respects withheld/allowlist and hub_pick_pool excludes acp for tiers" {
+  let auto = ",\"autoChats\":{\"enabled\":true,\"canEdit\":true}"
+  let st1_ov = "{\"profiles\":[" +
+  "{\"id\":\"p-withheld\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"withheld\":[\"" + CH_WS + "\"],\"check\":{\"state\":\"ok\",\"detail\":\"\",\"decision\":{\"state\":\"ready\",\"models\":[\"jev-withheld\"]}}}," +
+  "{\"id\":\"p-allow\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"qwen-flash\"],\"modelPolicy\":\"allowlist\",\"allowedModels\":[\"qwen-flash\"],\"check\":{\"state\":\"ok\",\"detail\":\"\",\"decision\":{\"state\":\"ready\",\"models\":[\"jev-blocked\",\"qwen-flash\"]}}}," +
+  "{\"id\":\"p-acp\",\"runtime\":\"acp\",\"runtimes\":[\"acp\"],\"models\":[\"acp-agent\"],\"check\":{\"state\":\"ok\",\"detail\":\"\"}}" +
+  "]" + auto + "}"
+  let st2_ov = "{\"profiles\":[" +
+  "{\"id\":\"p-ok\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"check\":{\"state\":\"ok\",\"detail\":\"\",\"decision\":{\"state\":\"ready\",\"models\":[\"qwen-flash\",\"jev-one\"]}}}" +
+  "]" + auto + "}"
+  let refreshed = [0]
+  let (h, core) = hub_pick_rig(st1_ov, st2_ov, hca_auto_row(2, "claude-opus-5-5", "claude-opus-5-5", "claude-opus-5-5"), refreshed)
+  let page = ch_topic(core, 1, "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"hub\",\"id\":\"bot\"}")
+  let dm_ids : Array[String] = []
+  for m in present::cj_arr(present::cj_at(page, "auto"), "models") { dm_ids.push(j_str(m, "id")) }
+  // jev-withheld filtered by withheld; jev-blocked filtered by allowlist; qwen-flash on 2 stations > jev-one on 1 station.
+  hub_must(dm_ids == ["qwen-flash", "jev-one"], "withheld/allowlist filtering & coverage-first sort: " + dm_ids.join(","))
+
+  // Tier pick pool must exclude acp runtime.
+  let tier_pick = ch_topic(core, 2, "{\"topic\":\"pick\",\"station\":\"" + CH_WS + "/hub\",\"of\":\"connect-tier:bot:high\"}")
+  for opt in present::cj_arr(tier_pick, "options") {
+    for rt in json_strs(opt, "runtimes") {
+      hub_must(rt != "acp", "tier pick pool must exclude acp: " + base_codec::json_stringify(opt))
+    }
+  }
+  h.stop()
+}

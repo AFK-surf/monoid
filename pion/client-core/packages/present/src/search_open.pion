@@ -1,67 +1,68 @@
 // A hit's destination, as client/core-ts/src/search-open.ts decides it.
 import "base_codec"
+import "core_bus"
 
-pub fn search_open(item : base_codec::Json) -> Option[base_codec::Json] {
-  let station = base_codec::json_str(cj_text(item, "station").unwrap_or(""))
-  let chat = cj_text(item, "chat")
-  let kind = cj_text(item, "kind").unwrap_or("")
-  let fields = [("station", station)]
+pub fn search_open_typed(
+  kind : String, station : String, chat : Option[String], path : Option[String],
+  dir : Bool, root_in : Option[String], rel_in : Option[String],
+  file_kind : Option[String], job_in : Option[String], has_port : Bool,
+) -> Option[core_bus::TypedFoundOpen] {
+  let mut r_chat : Option[String] = None; let mut r_job : Option[String] = None; let mut r_root : Option[String] = None; let mut r_path : Option[String] = None; let mut r_how : Option[String] = None
   let to = match kind {
     "station" => "station"
     "member" => "members"
     "file" => {
-      let path = match cj_text(item, "path") { Some(p) => p; None => return None }
+      let path = match path { Some(p) => p; None => return None }
       let mut cut = -1
       for i in 0..<path.length() {
         let c = path.code_unit_at(i)
-        if c == 47 || c == 92 {
-          cut = i
-        }
+        if c == 47 || c == 92 { cut = i }
       }
       let drive = path.length() >= 3 && path.code_unit_at(1) == 58 && (path.code_unit_at(2) == 47 || path.code_unit_at(2) == 92) &&
       ((path.code_unit_at(0) >= 65 && path.code_unit_at(0) <= 90) || (path.code_unit_at(0) >= 97 && path.code_unit_at(0) <= 122))
       let root_end = if drive { 3 } else { 1 }
-      let dir = cj_true(item, "dir")
-      let pinned = cj_text(item, "root")
       let folder = if cut < 0 { path } else { path.slice(0, if cut > root_end { cut } else { root_end }) }
-      let root = pinned.unwrap_or(if dir { path } else { folder })
-      let rel = if pinned.is_some() { cj_text(item, "rel").unwrap_or("") } else if dir || cut < 0 { "" } else { path.slice(cut + 1, path.length()) }
-      let file_kind = cj_text(item, "fileKind").unwrap_or("")
-      let how = if dir { "folder" } else { file_kind }
-      fields.push(("root", base_codec::json_str(root)))
+      let root = root_in.unwrap_or(if dir { path } else { folder })
+      let rel = if root_in.is_some() { rel_in.unwrap_or("") } else if dir || cut < 0 { "" } else { path.slice(cut + 1, path.length()) }
+      let how = if dir { "folder" } else { file_kind.unwrap_or("") }
+      r_root = Some(root)
       match how {
         "text" | "markdown" | "audio" | "video" => {
-          fields.push(("path", base_codec::json_str(rel)))
-          fields.push(("how", base_codec::json_str(if how == "text" || how == "markdown" { "read" } else { "play" })))
+          r_path = Some(rel)
+          r_how = Some(if how == "text" || how == "markdown" { "read" } else { "play" })
         }
-        "folder" => fields.push(("path", base_codec::json_str(rel)))
+        "folder" => r_path = Some(rel)
         _ => {
           let mut last = -1
-          for i in 0..<rel.length() {
-            if rel.code_unit_at(i) == 47 {
-              last = i
-            }
-          }
-          fields.push(("path", base_codec::json_str(if last >= 0 { rel.slice(0, last) } else { "" })))
+          for i in 0..<rel.length() { if rel.code_unit_at(i) == 47 { last = i } }
+          r_path = Some(if last >= 0 { rel.slice(0, last) } else { "" })
         }
       }
       "files"
     }
     _ => {
-      match chat {
-        Some(id) => fields.push(("chat", base_codec::json_str(id)))
-        None => return None
-      }
-      match cj_text(item, "job") {
-        Some(job) if kind == "job" => {
-          fields.push(("job", base_codec::json_str(job)))
-          match cj_get(item, "port") { Some(base_codec::Json::Num(_, _)) => "service"; _ => "task" }
-        }
+      match chat { Some(id) => r_chat = Some(id); None => return None }
+      match job_in {
+        Some(job) if kind == "job" => { r_job = Some(job); if has_port { "service" } else { "task" } }
         _ => "chat"
       }
     }
   }
-  let out = [("to", base_codec::json_str(to))]
-  for f in fields { out.push(f) }
-  Some(base_codec::json_obj(out))
+  Some(core_bus::TypedFoundOpen::{ to, station, chat: r_chat, job: r_job, root: r_root, path: r_path, how: r_how })
+}
+
+pub fn search_open(item : base_codec::Json) -> Option[base_codec::Json] {
+  let has_port = match cj_get(item, "port") { Some(base_codec::Json::Num(_, _)) => true; _ => false }
+  match search_open_typed(cj_text(item, "kind").unwrap_or(""), cj_text(item, "station").unwrap_or(""), cj_text(item, "chat"), cj_text(item, "path"), cj_true(item, "dir"), cj_text(item, "root"), cj_text(item, "rel"), cj_text(item, "fileKind"), cj_text(item, "job"), has_port) {
+    Some(o) => {
+      let out = [("to", base_codec::json_str(o.to)), ("station", base_codec::json_str(o.station))]
+      if o.chat is Some(v) { out.push(("chat", base_codec::json_str(v))) }
+      if o.job is Some(v) { out.push(("job", base_codec::json_str(v))) }
+      if o.root is Some(v) { out.push(("root", base_codec::json_str(v))) }
+      if o.path is Some(v) { out.push(("path", base_codec::json_str(v))) }
+      if o.how is Some(v) { out.push(("how", base_codec::json_str(v))) }
+      Some(base_codec::json_obj(out))
+    }
+    None => None
+  }
 }

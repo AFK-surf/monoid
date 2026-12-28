@@ -1,0 +1,1514 @@
+// Background builder tests for generationed sidecar 3-gram message search index
+// (`ReadIndexBuilder` + `read_index_search_sidecar.pion`).
+
+import "builders_requested"
+import "builders_search"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn rss_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-rss-" + tag + "-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = host_upkeep::remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn rss_cleanup(dir : String) -> Unit {
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn rss_seed_db(db : sql_db::Db, msg_count : Int) -> Unit {
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s1','ember','thread','claude','cc','/work','s1','Main',1,1,'mine');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','','1','General',1,'s1');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);",
+    ).is_ok(),
+    "seed thread",
+  )
+  debug_assert(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 1..<(msg_count + 1) {
+        let text = if i == 5 {
+          "uniquealpha needle"
+        } else if i == msg_count {
+          "uniquebeta needle"
+        } else {
+          "filler message number " + i.to_string()
+        }
+        let _ = tx.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,?1,'message','person','lin@example.com',?2,'[]',?3)",
+          [sql_db::int64_to_json(i.to_int64()), base_codec::json_str(text), sql_db::int64_to_json((1000 + i).to_int64())],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed entries",
+  )
+}
+
+fn rss_read_current(dir : String) -> Option[String] {
+  let sc_dir = builders_search::sidecar_dir_for_db(dir + "/stillfail.db")
+  match station_sys::read_file_strict_capped(builders_search::sidecar_current_path(sc_dir), 128L) {
+    Ok(b) => Some(b.to_string().trim())
+    Err(_) => None
+  }
+}
+
+fn rss_drain_sidecar(
+  b : ReadIndexBuilder,
+  db : sql_db::Db,
+  state : SearchSidecarWorkerState,
+  max_steps : Int = 64,
+) -> Int {
+  let mut steps = 0
+  for _ in 0..<max_steps {
+    steps = steps + 1
+    match b.step_search_sidecar(db, state) {
+      Ok(true) => return steps
+      Ok(false) => ()
+      Err(_) => panic("step_search_sidecar returned unexpected error")
+    }
+  }
+  panic("step_search_sidecar did not complete within max_steps")
+}
+
+test "sidecar builder: builds v1-1.db, switches current, rebuilds v1-2.db on DELETE, cleans v1-1.db, closes idle writer" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("build-rebuild")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  // 320 rows (> 256 batch) so build yields at least once before completing.
+  rss_seed_db(db, 320)
+
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let state = SearchSidecarWorkerState::new()
+
+  let steps1 = rss_drain_sidecar(b, db, state)
+  debug_assert(steps1 >= 2, "expected multi-batch build, got steps=" + steps1.to_string())
+  debug_assert(state.db.is_none(), "idle writer handle must be closed after Done")
+  debug_assert(rss_read_current(dir) == Some("v1-1.db"), "current points to v1-1.db")
+
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  let v1_path = sc_dir + "/v1-1.db"
+  let r1 = match builders_search::open_sidecar_reader(v1_path, verify=true) {
+    Ok(d) => d
+    Err(e) => panic("v1-1.db verify failed: " + e)
+  }
+  r1.close()
+
+  // Trigger epoch bump via DELETE of MAX rowid; old v1-1.db must stay readable during rebuild.
+  let ep_before = match builders_search::read_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(db.run("DELETE FROM entries WHERE thread = 1 AND n = 320", []).is_ok(), "delete max entry")
+  let ep_after = match builders_search::read_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ep_after == ep_before + 1L, "DELETE max rowid bumps search_sidecar_epoch")
+
+  let mut saw_v1_kept = false
+  let mut completed = false
+  for _ in 0..<64 {
+    match b.step_search_sidecar(db, state) {
+      Ok(true) => { completed = true; break }
+      Ok(false) => {
+        if rss_read_current(dir) == Some("v1-1.db") { saw_v1_kept = true }
+      }
+      Err(_) => panic("rebuild step failed")
+    }
+  }
+  debug_assert(completed, "rebuild completed")
+  debug_assert(saw_v1_kept, "old current v1-1.db preserved until v1-2.db Done")
+  debug_assert(state.db.is_none(), "writer handle closed after rebuild Done")
+  debug_assert(rss_read_current(dir) == Some("v1-2.db"), "current switched atomically to v1-2.db")
+
+  match station_sys::read_dir_strict(sc_dir) {
+    Ok(Some(names)) => {
+      for name in names {
+        debug_assert(!name.starts_with("v1-1.db"), "old generation v1-1.db artifact left behind: " + name)
+      }
+    }
+    _ => panic("read_dir_strict failed on sidecar dir")
+  }
+
+  let r2 = match builders_search::open_sidecar_reader(sc_dir + "/v1-2.db", verify=true) {
+    Ok(d) => d
+    Err(e) => panic("v1-2.db verify failed: " + e)
+  }
+  r2.close()
+
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder: lowest priority below SessionListAudit, yields to handover/fg_writes, respects low disk and stop" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("priority-gates")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 30)
+
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=false)
+  b.enqueue_keys([KEY_SEARCH_SIDECAR, KEY_SESSION_LIST_AUDIT])
+  debug_assert(b.next_work() is NoneWork, "handover_open=0 blocks SearchSidecar")
+
+  b.release_handover()
+  b.begin_fg_write()
+  debug_assert(b.next_work() is NoneWork, "fg_writes>0 blocks SearchSidecar")
+
+  b.end_fg_write()
+  debug_assert(b.next_work() is JobEnds, "JobEnds pre-populated by ReadIndexBuilder::new runs first")
+  b.finish_work(ReadIndexWork::JobEnds)
+  debug_assert(b.next_work() is SessionListAudit, "SessionListAudit runs strictly before SearchSidecar")
+  b.finish_work(ReadIndexWork::SessionListAudit)
+  debug_assert(b.next_work() is SearchSidecar, "SearchSidecar runs once nothing higher priority is pending")
+
+  // Low disk (< 256 MiB) pauses cleanly without creating sidecar files or leaving writer open.
+  let state = SearchSidecarWorkerState::new()
+  let low_disk = fn(_p : String) -> Option[Int64] { Some(64L * 1024L * 1024L) }
+  match b.step_search_sidecar(db, state, disk_free_fn=low_disk) {
+    Ok(true) => ()
+    _ => panic("low disk should pause cleanly with Ok(true)")
+  }
+  debug_assert(state.db.is_none(), "low disk leaves writer closed")
+  debug_assert(rss_read_current(dir).is_none(), "low disk writes no current pointer")
+
+  // Normal worker session completes and closes writer when stop/idle.
+  let cc = builders_requested::Cc::new()
+  let said_scans : Map[Int64, builders_requested::SaidScan] = Map::new()
+  let turn_scans : Map[String, builders_requested::TurnScan] = Map::new()
+  let db_opt : Array[Option[sql_db::Db]] = [None]
+  let state2 = SearchSidecarWorkerState::new()
+  let mut reached_idle = false
+  for _ in 0..<32 {
+    match b.step_worker_session(Some(w), db_opt, cc, said_scans, turn_scans, None, sidecar_state=Some(state2)) {
+      WorkerStepOutcome::Idle => {
+        state2.close_db()
+        reached_idle = true
+        break
+      }
+      WorkerStepOutcome::Progressed => ()
+      _ => panic("unexpected worker step outcome")
+    }
+  }
+  debug_assert(reached_idle, "worker reached Idle")
+  debug_assert(state2.db.is_none(), "writer handle closed at Idle")
+  debug_assert(rss_read_current(dir) == Some("v1-1.db"), "worker session built v1-1.db")
+
+  // Stop/cancel yields cleanly and keeps writer closed.
+  b.stop()
+  state2.close_db()
+  debug_assert(state2.db.is_none(), "writer handle closed after stop")
+  match db_opt[0] { Some(d) => d.close(); None => () }
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder: empty startup writes nothing and the first message enables indexing" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("empty")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 0)
+  let obs = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let before = match obs.first("PRAGMA data_version", []) { Ok(Some(r)) => int_column(r, "data_version"); _ => -1L }
+  let b = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=true)
+  b.finish_work(ReadIndexWork::JobEnds)
+  // Isolate the sidecar key from the default JobEnds work.
+  b.enqueue_keys([KEY_SEARCH_SIDECAR])
+  debug_assert(b.next_work() is SearchSidecar, "startup schedules the sidecar")
+  debug_assert(rihc_drain(b, db) == 1, "startup drains the sidecar key")
+  let after = match obs.first("PRAGMA data_version", []) { Ok(Some(r)) => int_column(r, "data_version"); _ => -2L }
+  debug_assert(before > 0L && before == after, "no startup writes")
+  debug_assert(db.has_schema("table", builders_search::SIDECAR_EPOCH_TABLE) is Ok(false), "no epoch table")
+  debug_assert(station_sys::read_dir_strict(builders_search::sidecar_dir_for_db(path)) is Ok(None), "no index directory")
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,1,'message','person','lin@example.com','first','[]',1)").is_ok(), "first entry")
+  b.enqueue_keys([KEY_SEARCH_SIDECAR])
+  let _ = rihc_drain(b, db)
+  debug_assert(rss_read_current(dir) == Some("v1-1.db"), "first index published")
+  b.stop()
+  obs.close()
+  db.close()
+  rss_cleanup(dir)
+}
+
+fn rss_watermark(state : SearchSidecarWorkerState) -> Int64 {
+  let d = match state.db { Some(d) => d; None => panic("expected open writer") }
+  match d.first("SELECT CAST(value AS INTEGER) AS n FROM meta WHERE key='last_rowid'", []) {
+    Ok(Some(row)) => int_column(row, "n")
+    _ => panic("no watermark")
+  }
+}
+
+fn rss_only_gen(dir : String, gen : Int64) -> Unit {
+  let sc_dir = builders_search::sidecar_dir_for_db(dir + "/stillfail.db")
+  debug_assert(read_sidecar_current_gen(sc_dir) == Some(gen), "published expected generation")
+  let mut count = 0
+  match station_sys::read_dir_strict(sc_dir) {
+    Ok(Some(names)) => { for name in names {
+      match builders_search::parse_sidecar_gen_artifact(name) {
+        Some(g) => {
+          debug_assert(g == gen, "unexpected artifact " + name)
+          if name.ends_with(".db") { count += 1 }
+        }
+        None => ()
+      }
+    }
+    }
+    _ => panic("read index directory")
+  }
+  debug_assert(count == 1, "one database left")
+  let path = builders_search::sidecar_gen_path(sc_dir, gen)
+  debug_assert(builders_search::is_sidecar_verified(path, sql_db::file_id_of(path).unwrap_or("")), "published file verified")
+}
+
+test "sidecar builder: fg_writes yield preserves open writer and stage, orphan WAL ignored, explicit close resumes" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("resume")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 820)
+  let b = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=true)
+  let state = SearchSidecarWorkerState::new()
+  debug_assert(b.step_search_sidecar(db, state) is Ok(false), "first batch")
+  let first = state.builder.stage_peak_rows
+  debug_assert(first > 0, "first batch staged")
+  b.enqueue_keys([KEY_SEARCH_SIDECAR])
+  b.begin_fg_write()
+  let slot : Array[Option[sql_db::Db]] = [None]
+  match b.step_worker_session(Some(w), slot, builders_requested::Cc::new(), Map::new(), Map::new(), None, sidecar_state=Some(state)) {
+    WorkerStepOutcome::Idle => {
+      if !b.sidecar_keep_open_on_idle() { state.flush_and_close_db() }
+    }
+    _ => panic("foreground write must idle the worker")
+  }
+  debug_assert(state.db.is_some() && state.active_gen == 1L && state.builder.has_staged(), "fg_writes yield preserves open writer and stage")
+  b.end_fg_write()
+  debug_assert(b.step_search_sidecar(db, state) is Ok(false), "resume after fg_writes yield")
+  let second = state.builder.stage_peak_rows
+  debug_assert(second > first && state.active_gen == 1L, "same generation advances in stage")
+  state.flush_and_close_db()
+  let sc_dir = builders_search::sidecar_dir_for_db(path)
+  debug_assert(station_sys::write_file_mode(sc_dir + "/v1-9.db-wal", "orphan".to_bytes(), 384, false), "orphan WAL")
+  let restarted = SearchSidecarWorkerState::new()
+  debug_assert(b.step_search_sidecar(db, restarted) is Ok(false), "resume after restart")
+  debug_assert(restarted.active_gen == 1L && rss_watermark(restarted) > 0L, "resume actual db, ignore orphan WAL")
+  let _ = rss_drain_sidecar(b, db, restarted)
+  rss_only_gen(dir, 1L)
+  debug_assert(db.exec("DELETE FROM entries WHERE n=820").is_ok(), "invalidate current")
+  debug_assert(b.step_search_sidecar(db, restarted) is Ok(false), "schedule replacement")
+  debug_assert(restarted.consecutive_rebuilds == 0, "stale current costs no retry")
+  debug_assert(b.step_search_sidecar(db, restarted) is Ok(false), "replacement first batch")
+  let prev = restarted.builder.stage_peak_rows
+  restarted.flush_and_close_db()
+  debug_assert(b.step_search_sidecar(db, restarted) is Ok(false), "recoverable drop resumes")
+  debug_assert(restarted.active_gen == 2L && restarted.active_is_new && rss_watermark(restarted) >= prev.to_int64(), "replacement advanced")
+  let _ = rss_drain_sidecar(b, db, restarted)
+  rss_only_gen(dir, 2L)
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder: epoch changes across progress back off exponentially" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("backoff")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 320)
+  let b = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=true)
+  let state = SearchSidecarWorkerState::new()
+  let mut now = 1000L
+  for delay in [0L, 0L, 30000L, 60000L, 120000L, 240000L, 480000L, 480000L] {
+    let clock = fn() -> Int64 { now }
+    debug_assert(b.step_search_sidecar(db, state, now_ms=clock) is Ok(false), "first batch")
+    debug_assert(state.builder.stage_peak_rows > 0, "progress before invalidation")
+    debug_assert(db.exec("UPDATE entries SET text=text || 'x' WHERE n=1").is_ok(), "advance epoch")
+    let parked = match b.step_search_sidecar(db, state, now_ms=clock) { Ok(done) => done; Err(_) => panic("epoch step") }
+    debug_assert(parked == (delay > 0L), "bounded retries")
+    debug_assert(state.active_gen == 0L && state.db.is_none(), "discard aborted generation")
+    debug_assert(list_sidecar_max_gen(builders_search::sidecar_dir_for_db(path)) == 0L, "no leaked artifacts")
+    if parked {
+      debug_assert(state.backoff_until_ms == now + delay, "exponential delay")
+      debug_assert(b.step_search_sidecar(db, state, now_ms=clock) is Ok(true), "no spin while parked")
+      now += delay
+    }
+  }
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder: corrupt current is replaced and verified" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("repair")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 20)
+  let b = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=true)
+  let state = SearchSidecarWorkerState::new()
+  let _ = rss_drain_sidecar(b, db, state)
+  rss_only_gen(dir, 1L)
+  let old = builders_search::sidecar_gen_path(builders_search::sidecar_dir_for_db(path), 1L)
+  let fid = sql_db::file_id_of(old).unwrap_or("")
+  debug_assert(station_sys::write_file_mode(old, "not a database".to_bytes(), 384, false), "corrupt current")
+  let _ = rss_drain_sidecar(b, db, state)
+  rss_only_gen(dir, 2L)
+  debug_assert(!builders_search::is_sidecar_verified(old, fid), "old verification evicted")
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder p1c: fg_writes interruption verifies once, steady-state +1 runs 0 verifies, clean restart hits seal, adversarial seal checks reject" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("p1c-seal")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 820)
+  let b = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=true)
+  let state = SearchSidecarWorkerState::new()
+  let logs : Array[String] = []
+  let log_fn = Some(fn(m : String) -> Unit { logs.push(m) })
+
+  // 1. Cold build with frequent fg_writes interruptions -> verify_sidecar_integrity runs ONLY ONCE.
+  debug_assert(b.step_search_sidecar(db, state, log_fn=log_fn) is Ok(false), "batch 1")
+  b.begin_fg_write()
+  debug_assert(b.step_search_sidecar(db, state, log_fn=log_fn) is Ok(false), "yield keeps db open")
+  debug_assert(state.db.is_some() && state.builder.has_staged(), "writer and stage kept across fg_write yield")
+  b.end_fg_write()
+
+  let mut done = false
+  for _ in 0..<64 {
+    b.begin_fg_write()
+    let _ = b.step_search_sidecar(db, state, log_fn=log_fn)
+    debug_assert(state.db.is_some(), "still open during yield")
+    b.end_fg_write()
+    match b.step_search_sidecar(db, state, log_fn=log_fn) {
+      Ok(true) => { done = true; break }
+      Ok(false) => ()
+      Err(_) => panic("unexpected error during cold build")
+    }
+  }
+  debug_assert(done, "cold build finished")
+  debug_assert(state.build_verify_count == 1, "expected exactly 1 verify_sidecar_integrity on cold build, got " + state.build_verify_count.to_string())
+  debug_assert(logs.length() >= 1 && logs[0].contains("outcome=published"), "emitted published build log")
+
+  let sc_dir = builders_search::sidecar_dir_for_db(path)
+  let v1_path = sc_dir + "/v1-1.db"
+  let seal_path = builders_search::sidecar_seal_path(sc_dir, 1L)
+  debug_assert(sql_db::file_stat_of(seal_path).is_some(), "v1-1.seal written on Done")
+  let fid1 = sql_db::file_id_of(v1_path).unwrap_or("")
+  debug_assert(fid1 != "", "v1-1.db file_id present")
+
+  // 2. Steady-state +1 row after Done -> 0 full integrity checks.
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,821,'message','person','lin@example.com','steady_inc_needle','[]',2000)",
+      [],
+    ).is_ok(),
+    "insert +1 row",
+  )
+  let inc_state = SearchSidecarWorkerState::new()
+  let _ = rss_drain_sidecar(b, db, inc_state)
+  debug_assert(inc_state.build_verify_count == 0, "steady-state +1 must run 0 verifies, got " + inc_state.build_verify_count.to_string())
+
+  // 3. Clean restart simulation (builder wakes BEFORE SearchReadConn):
+  //    clear VERIFIED_SIDECARS, insert +1 row, run fresh SearchSidecarWorkerState::new()
+  //    without touching SearchReadConn -> must verify seal before unlink (0 full verifies)
+  //    and recreate the seal after Done.
+  builders_search::clear_verified_sidecars_for_test()
+  debug_assert(!builders_search::is_sidecar_verified(v1_path, fid1), "cache cleared")
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,822,'message','person','lin@example.com','restart_builder_first_needle','[]',2001)",
+      [],
+    ).is_ok(),
+    "insert +1 row before builder-first restart",
+  )
+  let restart_builder_state = SearchSidecarWorkerState::new()
+  let mut rbf_steps = 0
+  let mut rbf_done = false
+  for _ in 0..<64 {
+    rbf_steps = rbf_steps + 1
+    match b.step_search_sidecar(db, restart_builder_state, w_opt=Some(w), log_fn=Some(fn(m : String) -> Unit { logs.push(m) })) {
+      Ok(true) => { rbf_done = true; break }
+      Ok(false) => ()
+      Err(_) => panic("builder-first restart failed")
+    }
+  }
+  debug_assert(rbf_done, "builder-first restart completed")
+  debug_assert(
+    restart_builder_state.build_verify_count == 0,
+    "builder-first clean restart must hit seal before unlink with 0 full verifies, got " +
+    restart_builder_state.build_verify_count.to_string(),
+  )
+  debug_assert(sql_db::file_stat_of(seal_path).is_some(), "v1-1.seal recreated after builder-first restart")
+
+  // 3b. Clean restart simulation (SearchReadConn wakes first): clear cache -> hits v1-1.seal.
+  builders_search::clear_verified_sidecars_for_test()
+  debug_assert(!builders_search::is_sidecar_verified(v1_path, fid1), "cache cleared")
+  let rc = host_upkeep::SearchReadConn::new()
+  match rc.acquire_sidecar(dir) {
+    Some(_) => debug_assert(rc.sidecar_status() == "ok", "read conn hit seal cleanly")
+    None => panic("expected clean restart read conn to hit seal, status=" + rc.sidecar_status())
+  }
+  rc.close()
+  debug_assert(builders_search::is_sidecar_verified(v1_path, fid1), "seal marked verified")
+
+  // 4a. Adversarial: missing .seal must be rejected.
+  builders_search::clear_verified_sidecars_for_test()
+  debug_assert(sql_db::unlink_file(seal_path), "remove seal")
+  debug_assert(!builders_search::try_verify_sidecar_seal(v1_path, fid1), "missing seal rejected")
+
+  // Restore seal by doing one incremental Done cycle (or writing seal).
+  let reseal_state = SearchSidecarWorkerState::new()
+  let _ = rss_drain_sidecar(b, db, reseal_state)
+  debug_assert(sql_db::file_stat_of(seal_path).is_some(), "seal restored")
+
+  // 4b. Adversarial: non-empty -wal must reject seal.
+  builders_search::clear_verified_sidecars_for_test()
+  let wal_path = v1_path + "-wal"
+  debug_assert(station_sys::write_file_mode(wal_path, "dirty-wal".to_bytes(), 384, false), "write fake wal")
+  debug_assert(!builders_search::try_verify_sidecar_seal(v1_path, fid1), "non-empty wal rejects seal")
+  let _ = sql_db::unlink_file(wal_path)
+
+  // 4c. Adversarial: tampered file_size in seal must reject seal.
+  builders_search::clear_verified_sidecars_for_test()
+  debug_assert(sql_db::write_file_atomic(seal_path, "v=1\nfile_id=" + fid1 + "\nfile_size=1\nmtime_ns=1\nmeta_crc=1\n"), "tamper seal")
+  debug_assert(!builders_search::try_verify_sidecar_seal(v1_path, fid1), "tampered seal size/mtime rejected")
+
+  // 4d. Adversarial: tampered posting byte must fail verify_sidecar_integrity / open_sidecar_reader.
+  let w_tamper = match sql_db::Db::attach_isolated(v1_path, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let changed = match w_tamper.run(
+    "UPDATE postings SET data = X'0102030405' WHERE (gram, chunk) = (SELECT gram, chunk FROM postings LIMIT 1)",
+    [],
+  ) {
+    Ok(n) => n
+    Err(e) => panic("tamper update failed: " + e.message)
+  }
+  debug_assert(changed == 1, "tamper update must modify exactly 1 posting row, got " + changed.to_string())
+  let v_tamper = builders_search::verify_sidecar_integrity(w_tamper)
+  w_tamper.close()
+  match v_tamper {
+    Ok(false) | Err(_) => ()
+    Ok(true) => panic("tampered posting byte must fail verify_sidecar_integrity")
+  }
+
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder: cold stage deduplicates large repeating unpublished messages without raw byte flush" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("cold-dedupe")
+  let db_path = dir + "/stillfail.db"
+  let main_db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(main_db, 1).is_ok(), "init_schema")
+  debug_assert(read_indexes(main_db).is_ok(), "read_indexes")
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(main_db).is_ok(), "epoch")
+  debug_assert(
+    main_db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s1','ember','thread','claude','cc','/work','s1','Main',1,1,'mine');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','','1','General',1,'s1');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);",
+    ).is_ok(),
+    "seed thread",
+  )
+  // Build ~60 KB repeating payload; 256 rows => ~15 MiB raw (> 12 MiB legacy byte cap),
+  // which deduplicates in `SidecarColdStage` with raw strings dropped immediately.
+  let mut big = ""
+  for _ in 0..<2400 { big = big + "abcdefghij0123456789xyz! " }
+  debug_assert(big.to_bytes().length() > 55000, "payload > 55 KB")
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 1..<261 {
+        let _ = tx.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,?1,'message','person','lin@example.com',?2,'[]',?3)",
+          [sql_db::int64_to_json(i.to_int64()), base_codec::json_str(big), sql_db::int64_to_json((1000 + i).to_int64())],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed big entries",
+  )
+
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  debug_assert(station_sys::mkdir_p(sc_dir), "mkdir sc_dir")
+  let sc_path = sc_dir + "/v1-1.db"
+  let sc_db = match builders_search::open_sidecar_writer(sc_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let builder = builders_search::SidecarIndexBuilder::new()
+  let fid = sql_db::file_id_of(db_path)
+  match builder.step(main_db, sc_db, builders_search::SIDECAR_DEFAULT_BATCH_ROWS, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarStepResult::Progress(_, _) => ()
+    _ => panic("expected Progress after first 256-row big-text batch")
+  }
+  debug_assert(builder.flush_count == 0, "cold stage must not flush on repeating raw bytes, got " + builder.flush_count.to_string())
+  debug_assert(builder.has_staged(), "stage retained across batch")
+  debug_assert(builder.stage_peak_rows == 256, "stage_peak_rows tracks processed entries")
+  debug_assert(builder.stage_peak_bytes < builders_search::SIDECAR_COLD_STAGE_MAX_EST_BYTES, "raw bytes dropped, stage bytes tiny")
+
+  // Explicit flush_staged commits cleanly with 0 posting SELECTs and leaves ready=0.
+  match builder.flush_staged(sc_db) {
+    builders_search::SidecarStepResult::Progress(_, _) => ()
+    _ => panic("expected Progress from flush_staged")
+  }
+  debug_assert(builder.flush_count == 1, "flush_staged performed 1 flush")
+  debug_assert(builder.postings_select_count == 0, "first cold flush performed 0 posting SELECTs")
+  debug_assert(!builder.has_staged(), "stage cleared after flush_staged")
+  match sc_db.first("SELECT value FROM meta WHERE key='ready'", []) {
+    Ok(Some(row)) => debug_assert(row.get("value") is Some(Str("0")), "flush_staged must leave ready=0")
+    _ => panic("missing ready meta")
+  }
+
+  // Finish remaining rows and verify integrity.
+  match builder.step(main_db, sc_db, builders_search::SIDECAR_DEFAULT_BATCH_ROWS, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarStepResult::Done(_, _) => ()
+    _ => panic("expected Done on final batch")
+  }
+  debug_assert(builders_search::verify_sidecar_integrity(sc_db) is Ok(true), "cold-staged sidecar passes full integrity verify")
+
+  sc_db.close()
+  main_db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder: silent skip logs zero-PII canonical codes once without spam" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("skip-logs")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 4)
+
+  // 1. low_disk logs once per backoff window (never spams inside 30s backoff).
+  let low_logs : Array[String] = []
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st_low = SearchSidecarWorkerState::new()
+  let low_disk = fn(_p : String) -> Option[Int64] { Some(1024L) }
+  let log_low = fn(msg : String) -> Unit { low_logs.push(msg) }
+  debug_assert(b.step_search_sidecar(db, st_low, now_ms=fn() { 1000L }, disk_free_fn=low_disk, log_fn=Some(log_low)) is Ok(true), "low_disk 1")
+  debug_assert(b.step_search_sidecar(db, st_low, now_ms=fn() { 15000L }, disk_free_fn=low_disk, log_fn=Some(log_low)) is Ok(true), "low_disk backoff")
+  debug_assert(low_logs.length() == 1, "low_disk must log once inside backoff window, got " + low_logs.length().to_string())
+  debug_assert(
+    low_logs[0] == "sidecar index build outcome=skipped reason=low_disk gen=0 rows=0 flushes=0 ms=0 verifyMs=0",
+    "unexpected low_disk log: " + low_logs[0],
+  )
+  debug_assert(b.step_search_sidecar(db, st_low, now_ms=fn() { 32000L }, disk_free_fn=low_disk, log_fn=Some(log_low)) is Ok(true), "low_disk after backoff")
+  debug_assert(low_logs.length() == 2, "low_disk logs again after backoff expires, got " + low_logs.length().to_string())
+
+  // 2. mkdir_failed logs zero-PII skipped/mkdir_failed.
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  debug_assert(station_sys::write_file_mode(sc_dir, "blocker".to_bytes(), 420, false), "create file blocking mkdir")
+  let mk_logs : Array[String] = []
+  let st_mk = SearchSidecarWorkerState::new()
+  debug_assert(b.step_search_sidecar(db, st_mk, now_ms=fn() { 1000L }, log_fn=Some(fn(m : String) { mk_logs.push(m) })) is Ok(true), "mkdir_failed")
+  debug_assert(mk_logs.length() == 1, "mkdir_failed logs once")
+  debug_assert(
+    mk_logs[0] == "sidecar index build outcome=skipped reason=mkdir_failed gen=0 rows=0 flushes=0 ms=0 verifyMs=0",
+    "unexpected mkdir_failed log: " + mk_logs[0],
+  )
+  let _ = station_sys::unlink(sc_dir)
+
+  // 3. legacy_said logs once per main_file_id (no repeat spam).
+  let leg_dir = rss_tmp("skip-legacy")
+  let leg_path = leg_dir + "/stillfail.db"
+  let leg_db = match sql_db::Db::create(leg_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(leg_db, 4)
+  debug_assert(
+    leg_db.exec(
+      "CREATE TABLE legacy_said_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,scanned INTEGER NOT NULL) WITHOUT ROWID;" +
+      "INSERT INTO legacy_said_meta(id,version,scanned) VALUES(1,1,0);" +
+      "CREATE VIEW legacy_said AS SELECT thread,n,author_kind,author FROM entries WHERE kind='message';",
+    ).is_ok(),
+    "seed legacy_said",
+  )
+  let leg_logs : Array[String] = []
+  let b_leg = ReadIndexBuilder::new(leg_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st_leg = SearchSidecarWorkerState::new()
+  debug_assert(b_leg.step_search_sidecar(leg_db, st_leg, now_ms=fn() { 1000L }, log_fn=Some(fn(m : String) { leg_logs.push(m) })) is Ok(true), "legacy 1")
+  debug_assert(b_leg.step_search_sidecar(leg_db, st_leg, now_ms=fn() { 2000L }, log_fn=Some(fn(m : String) { leg_logs.push(m) })) is Ok(true), "legacy 2")
+  debug_assert(leg_logs.length() == 1, "legacy_said must log once per main_file_id, got " + leg_logs.length().to_string())
+  debug_assert(
+    leg_logs[0] == "sidecar index build outcome=skipped reason=legacy_said gen=0 rows=0 flushes=0 ms=0 verifyMs=0",
+    "unexpected legacy_said log: " + leg_logs[0],
+  )
+  debug_assert(!leg_logs[0].contains(leg_path) && !leg_logs[0].contains("lin@example.com"), "zero PII in skip log")
+
+  // 4. epoch_error logs zero-PII skipped/epoch_error.
+  let ep_dir = rss_tmp("skip-epoch")
+  let ep_path = ep_dir + "/stillfail.db"
+  let ep_db = match sql_db::Db::create(ep_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(ep_db, 4)
+  debug_assert(ep_db.exec("CREATE VIEW search_sidecar_epoch AS SELECT 1 AS id, 1 AS epoch;").is_ok(), "break epoch table with view")
+  let ep_logs : Array[String] = []
+  let b_ep = ReadIndexBuilder::new(ep_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st_ep = SearchSidecarWorkerState::new()
+  debug_assert(b_ep.step_search_sidecar(ep_db, st_ep, now_ms=fn() { 1000L }, log_fn=Some(fn(m : String) { ep_logs.push(m) })) is Ok(true), "epoch_error")
+  debug_assert(ep_logs.length() == 1, "epoch_error logs once")
+  debug_assert(
+    ep_logs[0] == "sidecar index build outcome=skipped reason=epoch_error gen=0 rows=0 flushes=0 ms=0 verifyMs=0",
+    "unexpected epoch_error log: " + ep_logs[0],
+  )
+
+  b_ep.stop()
+  ep_db.close()
+  rss_cleanup(ep_dir)
+  b_leg.stop()
+  leg_db.close()
+  rss_cleanup(leg_dir)
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder r3: suspect eviction removes seal, blocks re-seal on active writer, and parses seal.tmp" (w : World) {
+  station_sys::set_world(w)
+  // P2-7: strict .seal.tmp.<suffix> parsing
+  debug_assert(builders_search::parse_sidecar_gen_artifact("v1-7.seal.tmp.123.4") == Some(7L), "valid seal.tmp")
+  debug_assert(builders_search::parse_sidecar_gen_artifact("v1-0.seal.tmp.1").is_none(), "zero gen seal.tmp rejected")
+  debug_assert(builders_search::parse_sidecar_gen_artifact("v1-abc.seal.tmp.1").is_none(), "non-digit gen seal.tmp rejected")
+  debug_assert(builders_search::parse_sidecar_gen_artifact("v1-7.seal.tmp.").is_none(), "empty suffix seal.tmp rejected")
+
+  let dir = rss_tmp("r3-suspect")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 64)
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st1 = SearchSidecarWorkerState::new()
+  let _ = rss_drain_sidecar(b, db, st1)
+  debug_assert(rss_read_current(dir) == Some("v1-1.db"), "v1-1.db published")
+
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  let v1_path = sc_dir + "/v1-1.db"
+  let seal1 = builders_search::sidecar_seal_path(sc_dir, 1L)
+  let fid1 = sql_db::file_id_of(v1_path).unwrap_or("")
+  debug_assert(fid1 != "" && sql_db::file_stat_of(seal1).is_some(), "v1-1.seal present")
+
+  // ① Reader eviction deletes .seal, marks suspect, blocks seal fast-verify, and triggers full verify + rebuild.
+  let rc = host_upkeep::SearchReadConn::new()
+  debug_assert(rc.acquire_sidecar(dir).is_some(), "reader acquired v1-1.db")
+  // Corrupt one posting payload in-place while keeping a valid SQLite header (same logical row).
+  let cw = match sql_db::Db::attach_isolated(v1_path, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let chg = match cw.run(
+    "UPDATE postings SET data = X'0102030405' WHERE (gram, chunk) = (SELECT gram, chunk FROM postings LIMIT 1)",
+    [],
+  ) { Ok(n) => n; Err(e) => panic(e.message) }
+  debug_assert(chg == 1, "corrupted 1 posting row")
+  let _ = cw.wal_checkpoint_truncate()
+  cw.close()
+  rc.invalidate_sidecar(evict_verified=true)
+  rc.close()
+  debug_assert(sql_db::file_stat_of(seal1).is_none(), "eviction must unlink v1-1.seal")
+  debug_assert(builders_search::is_sidecar_suspect(v1_path, fid1), "v1-1.db marked suspect")
+  debug_assert(!builders_search::try_verify_sidecar_seal(v1_path, fid1), "suspect sidecar must reject seal")
+
+  let st2 = SearchSidecarWorkerState::new()
+  let _ = rss_drain_sidecar(b, db, st2)
+  debug_assert(st2.build_verify_count >= 1, "builder must run full verify on suspect sidecar")
+  debug_assert(rss_read_current(dir) == Some("v1-2.db"), "corrupt v1-1.db replaced by v1-2.db")
+
+  // ② Active !was_new writer already open when reader marks suspect must NOT re-seal on Done(0,0);
+  //    it must verify, detect corruption, and rebuild to v1-3.db.
+  let v2_path = sc_dir + "/v1-2.db"
+  let fid2 = sql_db::file_id_of(v2_path).unwrap_or("")
+  let seal2 = builders_search::sidecar_seal_path(sc_dir, 2L)
+  let st3 = SearchSidecarWorkerState::new()
+  let sc2 = match builders_search::open_sidecar_writer(v2_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let chg2 = match sc2.run(
+    "UPDATE postings SET data = X'0102030405' WHERE (gram, chunk) = (SELECT gram, chunk FROM postings LIMIT 1)",
+    [],
+  ) { Ok(n) => n; Err(e) => panic(e.message) }
+  debug_assert(chg2 == 1, "corrupted 1 posting row in v1-2.db")
+  st3.db = Some(sc2)
+  st3.active_gen = 2L
+  st3.active_gen_path = v2_path
+  st3.active_is_new = false
+  builders_search::mark_sidecar_suspect(v2_path, fid2)
+  let _ = rss_drain_sidecar(b, db, st3)
+  debug_assert(st3.build_verify_count >= 1, "active !was_new writer must verify suspect sidecar on Done")
+  debug_assert(sql_db::file_stat_of(seal2).is_none(), "corrupt v1-2.db must not be re-sealed")
+  debug_assert(rss_read_current(dir) == Some("v1-3.db"), "corrupt v1-2.db replaced by v1-3.db")
+
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder r2: interleaved multi-block dedupe, high-entropy cross-batch truncation, and multi-flush parity" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("r2-interleaved-entropy")
+  let db_path = dir + "/stillfail.db"
+  let main_db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(main_db, 1).is_ok(), "init_schema")
+  debug_assert(read_indexes(main_db).is_ok(), "read_indexes")
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(main_db).is_ok(), "epoch")
+  debug_assert(
+    main_db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s1','ember','thread','claude','cc','/work','s1','Main',1,1,'mine');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','','1','T1',1,'s1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(2,'chat','','2','T2',1,'s1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(3,'chat','','3','T3',1,'s1');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);",
+    ).is_ok(),
+    "seed threads",
+  )
+
+  let alnum = "abcdefghijklmnopqrstuvwxyz0123456789"
+  let make_tokens = fn(start : Int, count : Int) -> String {
+    let sb = StringBuilder::new()
+    for i in start..<(start + count) {
+      sb.write_byte(alnum[i % 36] as Byte)
+      sb.write_byte(alnum[(i / 36) % 36] as Byte)
+      sb.write_byte(alnum[(i / 1296) % 36] as Byte)
+      sb.write_byte(32 as Byte)
+    }
+    sb.to_string()
+  }
+  let ent1 = make_tokens(0, 10000)
+  let ent2 = make_tokens(10000, 10000)
+  let ent3 = make_tokens(20000, 5000)
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      // Interleave threads 1 & 2 across small batches with repeating tokens (dedupe across batches),
+      // while thread 3 receives disjoint high-entropy chunks crossing 16,384 across separate batches.
+      for r in 0..<24 {
+        let tid = if (r % 2) == 0 { 1L } else { 2L }
+        let txt = "interleaved_tok_alpha interleaved_tok_beta row_" + (r % 4).to_string()
+        let _ = tx.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?1,?2,'message','person','lin@example.com',?3,'[]',?4)",
+          [sql_db::int64_to_json(tid), sql_db::int64_to_json(r.to_int64()), base_codec::json_str(txt), sql_db::int64_to_json((100 + r).to_int64())],
+        )?
+      }
+      let _ = tx.run(
+        "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(3,0,'message','person','lin@example.com',?1,'[]',200)",
+        [base_codec::json_str(ent1)],
+      )?
+      let _ = tx.run(
+        "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(3,1,'message','person','lin@example.com',?1,'[]',201)",
+        [base_codec::json_str(ent2)],
+      )?
+      let _ = tx.run(
+        "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(3,2,'message','person','lin@example.com',?1,'[]',202)",
+        [base_codec::json_str(ent3 + " entropy_tail_needle")],
+      )?
+      Ok(())
+    }).is_ok(),
+    "seed interleaved + entropy",
+  )
+
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  debug_assert(station_sys::mkdir_p(sc_dir), "mkdir sc_dir")
+  let fid = sql_db::file_id_of(db_path)
+
+  // Single-flush cold build.
+  let sc1_path = sc_dir + "/v1-1.db"
+  let sc1 = match builders_search::open_sidecar_writer(sc1_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b1 = builders_search::SidecarIndexBuilder::new()
+  match b1.step(main_db, sc1, 256, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarStepResult::Done(_, _) => ()
+    _ => panic("single-flush expected Done")
+  }
+  debug_assert(b1.flush_count == 1, "single-flush count == 1")
+  debug_assert(builders_search::verify_sidecar_integrity(sc1) is Ok(true), "sc1 integrity ok")
+
+  // High-entropy thread 3 block 0 overflowed during staging -> 0 posting bloat for that block.
+  let mut t3_unidx = -1L
+  let mut t3_gc = -1L
+  debug_assert(
+    sc1.each_row_args("SELECT unindexed, gram_count FROM blocks WHERE thread = 3 AND block = 0", [], fn(c : sql_db::RowCursor) -> Unit {
+      t3_unidx = c.raw_i64(0)
+      t3_gc = c.raw_i64(1)
+    }).is_ok(),
+    "read t3 block",
+  )
+  debug_assert(t3_unidx == 1L && t3_gc == 0L, "single-flush truncated overflowed block before write: unidx=" + t3_unidx.to_string() + " gc=" + t3_gc.to_string())
+
+  // Multi-flush cold build (batch=4, flush_staged after every 2 batches).
+  let sc2_path = sc_dir + "/v1-2.db"
+  let sc2 = match builders_search::open_sidecar_writer(sc2_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b2 = builders_search::SidecarIndexBuilder::new()
+  let mut step_n = 0
+  while true {
+    step_n = step_n + 1
+    match b2.step(main_db, sc2, 4, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+      builders_search::SidecarStepResult::Progress(_, _) => {
+        if (step_n % 2) == 0 {
+          match b2.flush_staged(sc2) {
+            builders_search::SidecarStepResult::Progress(_, _) => ()
+            _ => panic("multi-flush flush_staged expected Progress")
+          }
+        }
+      }
+      builders_search::SidecarStepResult::Done(_, _) => break
+      _ => panic("multi-flush unexpected step result")
+    }
+  }
+  debug_assert(b2.flush_count >= 3, "expected multi-flush >= 3, got " + b2.flush_count.to_string())
+  debug_assert(builders_search::verify_sidecar_integrity(sc2) is Ok(true), "sc2 integrity ok")
+
+  // Interleaved threads 1 & 2 must have identical block metadata between single-flush and multi-flush.
+  let dump_blocks = fn(db : sql_db::Db) -> Array[String] {
+    let out : Array[String] = []
+    debug_assert(
+      db.each_row_args("SELECT thread, block, unindexed, gram_count FROM blocks WHERE thread IN (1, 2) ORDER BY thread, block", [], fn(c : sql_db::RowCursor) -> Unit {
+        out.push(c.raw_i64(0).to_string() + ":" + c.raw_i64(1).to_string() + ":" + c.raw_i64(2).to_string() + ":" + c.raw_i64(3).to_string())
+      }).is_ok(),
+      "dump blocks",
+    )
+    out
+  }
+  let db1 = dump_blocks(sc1)
+  let db2 = dump_blocks(sc2)
+  debug_assert(db1.length() == db2.length(), "block row count match")
+  for i in 0..<db1.length() {
+    debug_assert(db1[i] == db2[i], "block meta mismatch at " + i.to_string() + ": " + db1[i] + " vs " + db2[i])
+  }
+  let mut t3_unidx2 = -1L
+  debug_assert(
+    sc2.each_row_args("SELECT unindexed FROM blocks WHERE thread = 3 AND block = 0", [], fn(c : sql_db::RowCursor) -> Unit {
+      t3_unidx2 = c.raw_i64(0)
+    }).is_ok(),
+    "read t3 block sc2",
+  )
+  debug_assert(t3_unidx2 == 1L, "multi-flush also marks thread 3 block 0 unindexed=1")
+
+  // Both single-flush and multi-flush return exact same candidate hits with 0 false negatives.
+  for q in ["interleaved_tok_alpha", "entropy_tail_needle"] {
+    let ws = builders_search::terms(q)
+    let c1 = builders_search::query_sidecar_candidates(main_db, sc1, ws, builders_search::read_sidecar_epoch, expected_main_file_id=fid)
+    let c2 = builders_search::query_sidecar_candidates(main_db, sc2, ws, builders_search::read_sidecar_epoch, expected_main_file_id=fid)
+    match (c1, c2) {
+      (builders_search::SidecarLookup::Candidates(x1), builders_search::SidecarLookup::Candidates(x2)) => {
+        debug_assert(x1.cand_threads == x2.cand_threads && x1.cand_blocks == x2.cand_blocks, "candidate match for " + q)
+      }
+      _ => panic("expected Candidates for " + q)
+    }
+  }
+
+  sc2.close()
+  sc1.close()
+  main_db.close()
+  rss_cleanup(dir)
+}
+
+fn rss_meta_str(db : sql_db::Db, key : String) -> String {
+  match db.first("SELECT value FROM meta WHERE key = ?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match r.get("value") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    _ => ""
+  }
+}
+
+test "sidecar builder p1e: unrelated DDL skips rebuild and refreshes schema_version; related DDL forces schema_changed" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("p1e-schema-sig")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 32)
+  let fid = sql_db::file_id_of(db_path)
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let state = SearchSidecarWorkerState::new()
+  let _ = rss_drain_sidecar(b, db, state)
+  debug_assert(rss_read_current(dir) == Some("v1-1.db"), "v1-1.db published")
+
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  let v1_path = sc_dir + "/v1-1.db"
+  let sv0 = match db.schema_version_i64() { Ok(v) => v; Err(e) => panic(e.message) }
+
+  // 1. Unrelated table + index bump PRAGMA schema_version but preserve main_schema_sig.
+  debug_assert(
+    db.exec("CREATE TABLE unrelated_foo(id INTEGER PRIMARY KEY, x TEXT); CREATE INDEX unrelated_foo_x ON unrelated_foo(x);").is_ok(),
+    "unrelated DDL",
+  )
+  let sv1 = match db.schema_version_i64() { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(sv1 > sv0, "PRAGMA schema_version bumped")
+
+  let r1 = match builders_search::open_sidecar_reader(v1_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  match builders_search::query_sidecar_candidates(db, r1, builders_search::terms("uniquealpha"), builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarLookup::Candidates(c) => {
+      debug_assert(c.cand_threads >= 1, "hit after unrelated DDL")
+      debug_assert(c.schema_sv_stale, "stale main_schema_version surfaced for refresh")
+    }
+    builders_search::SidecarLookup::Fallback(reason) => panic("unrelated DDL must not fallback, got " + reason)
+  }
+
+  let w1 = match builders_search::open_sidecar_writer(v1_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b1 = builders_search::SidecarIndexBuilder::new()
+  match b1.step(db, w1, 256, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarStepResult::Done(0, 0) => ()
+    _ => panic("unrelated DDL must refresh without rebuild")
+  }
+  debug_assert(rss_meta_str(w1, "main_schema_version") == sv1.to_string(), "main_schema_version refreshed to sv1")
+  debug_assert(b1.commit_count == 1, "meta refresh committed once")
+  debug_assert(builders_search::verify_sidecar_integrity(w1) is Ok(true), "integrity valid after refresh")
+  // Second step hits O(1) fast path with 0 commits.
+  match b1.step(db, w1, 256, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarStepResult::Done(0, 0) => ()
+    _ => panic("fast path step failed")
+  }
+  debug_assert(b1.commit_count == 1, "subsequent step hits O(1) fast path with no extra commit")
+  w1.close()
+
+  // Also confirm read_index_search_sidecar wrapper refreshes cleanly with outcome=incremental and valid seal.
+  debug_assert(db.exec("CREATE TABLE unrelated_bar(id INTEGER PRIMARY KEY);").is_ok(), "second unrelated DDL")
+  let sv2 = match db.schema_version_i64() { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(sv2 > sv1, "sv2 > sv1")
+  let inc_logs : Array[String] = []
+  let inc_state = SearchSidecarWorkerState::new()
+  debug_assert(b.step_search_sidecar(db, inc_state, log_fn=Some(fn(m : String) -> Unit { inc_logs.push(m) })) is Ok(true), "wrapper refresh")
+  debug_assert(inc_logs.length() == 1 && inc_logs[0].contains("outcome=incremental"), "expected incremental log, got " + inc_logs.join(";"))
+  let v1_fid = sql_db::file_id_of(v1_path).unwrap_or("")
+  builders_search::clear_verified_sidecars_for_test()
+  debug_assert(builders_search::try_verify_sidecar_seal(v1_path, v1_fid), "refreshed sidecar seal valid")
+  debug_assert(rss_meta_str(r1, "main_schema_version") == sv2.to_string(), "wrapper persisted sv2")
+  match builders_search::query_sidecar_candidates(db, r1, builders_search::terms("uniquealpha"), builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarLookup::Candidates(c) => debug_assert(!c.schema_sv_stale, "fast path clears schema_sv_stale after refresh")
+    builders_search::SidecarLookup::Fallback(reason) => panic("post-refresh must hit, got " + reason)
+  }
+  r1.close()
+
+  // 2. Unrelated DDL during unpublished cold build (ready=0) continues and publishes without rebuild.
+  let cold_dir = rss_tmp("p1e-cold-ddl")
+  let cold_path = cold_dir + "/stillfail.db"
+  let cold_db = match sql_db::Db::create(cold_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(cold_db, 40)
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(cold_db).is_ok(), "cold epoch")
+  let cold_fid = sql_db::file_id_of(cold_path)
+  let cold_sc_dir = builders_search::sidecar_dir_for_db(cold_path)
+  debug_assert(station_sys::mkdir_p(cold_sc_dir), "mkdir cold_sc_dir")
+  let cold_sc = match builders_search::open_sidecar_writer(cold_sc_dir + "/v1-1.db", cold_path) { Ok(d) => d; Err(e) => panic(e) }
+  let cb = builders_search::SidecarIndexBuilder::new()
+  match cb.step(cold_db, cold_sc, 10, builders_search::read_sidecar_epoch, expected_main_file_id=cold_fid) {
+    builders_search::SidecarStepResult::Progress(10, 0) => ()
+    _ => panic("cold batch 1 expected Progress")
+  }
+  debug_assert(cold_db.exec("CREATE TABLE unrelated_cold(id INTEGER PRIMARY KEY, y TEXT);").is_ok(), "unrelated DDL mid-cold")
+  match cb.step(cold_db, cold_sc, 10, builders_search::read_sidecar_epoch, expected_main_file_id=cold_fid) {
+    builders_search::SidecarStepResult::Progress(10, 0) => ()
+    _ => panic("cold batch 2 must not rebuild on unrelated DDL")
+  }
+  match cb.flush_staged(cold_sc) {
+    builders_search::SidecarStepResult::Progress(_, _) => ()
+    _ => panic("cold flush_staged expected Progress")
+  }
+  let cold_sv_mid = match cold_db.schema_version_i64() { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(rss_meta_str(cold_sc, "main_schema_version") == cold_sv_mid.to_string(), "flush_staged persisted mid-cold sv")
+  debug_assert(cold_db.exec("CREATE TABLE unrelated_cold2(id INTEGER PRIMARY KEY);").is_ok(), "second unrelated DDL mid-cold")
+  let mut cold_done = false
+  for _ in 0..<10 {
+    match cb.step(cold_db, cold_sc, 10, builders_search::read_sidecar_epoch, expected_main_file_id=cold_fid) {
+      builders_search::SidecarStepResult::Progress(_, _) => ()
+      builders_search::SidecarStepResult::Done(_, _) => { cold_done = true; break }
+      builders_search::SidecarStepResult::NeedsRebuild(r) => panic("cold build unexpectedly rebuilt: " + r)
+      _ => panic("cold build unexpected result")
+    }
+  }
+  debug_assert(cold_done, "cold build published")
+  let cold_sv_end = match cold_db.schema_version_i64() { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(rss_meta_str(cold_sc, "main_schema_version") == cold_sv_end.to_string(), "cold build persisted final sv")
+  debug_assert(builders_search::verify_sidecar_integrity(cold_sc) is Ok(true), "cold sidecar integrity ok")
+  cold_sc.close()
+  cold_db.close()
+  rss_cleanup(cold_dir)
+
+  // 3. Narrowed sig: unrelated index or trigger on entries does NOT change sig or trigger rebuild,
+  //    while altering entries or dropping any of the 3 dependency triggers MUST return schema_changed.
+  let assert_ignored_ddl = fn(tag : String, ddl : String) -> Unit {
+    let ad = rss_tmp("p1e-ign-" + tag)
+    let ap = ad + "/stillfail.db"
+    let adb = match sql_db::Db::create(ap) { Ok(d) => d; Err(e) => panic(e.message) }
+    rss_seed_db(adb, 16)
+    let afid = sql_db::file_id_of(ap)
+    let ab = ReadIndexBuilder::new(ap, host_runtime::CancelToken::new(), handover_open=true)
+    let ast = SearchSidecarWorkerState::new()
+    let _ = rss_drain_sidecar(ab, adb, ast)
+    let asc_path = builders_search::sidecar_dir_for_db(ap) + "/v1-1.db"
+    let ar = match builders_search::open_sidecar_reader(asc_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+    let aw = match builders_search::open_sidecar_writer(asc_path, ap) { Ok(d) => d; Err(e) => panic(e) }
+    let sig_before = match builders_search::compute_sidecar_main_schema_sig(adb) { Ok(s) => s; Err(e) => panic(e) }
+    debug_assert(adb.exec(ddl).is_ok(), "apply ignored ddl " + tag)
+    let sig_after = match builders_search::compute_sidecar_main_schema_sig(adb) { Ok(s) => s; Err(e) => panic(e) }
+    debug_assert(sig_after == sig_before, tag + ": unrelated entries DDL must not change sig")
+    match builders_search::query_sidecar_candidates(adb, ar, builders_search::terms("uniquealpha"), builders_search::read_sidecar_epoch, expected_main_file_id=afid) {
+      builders_search::SidecarLookup::Candidates(c) => debug_assert(c.cand_threads >= 1 && c.schema_sv_stale, tag + ": hits with schema_sv_stale")
+      builders_search::SidecarLookup::Fallback(r) => panic(tag + ": must not fallback, got " + r)
+    }
+    let sb = builders_search::SidecarIndexBuilder::new()
+    match sb.step(adb, aw, 256, builders_search::read_sidecar_epoch, expected_main_file_id=afid) {
+      builders_search::SidecarStepResult::Done(0, 0) => ()
+      _ => panic(tag + ": build path must refresh without rebuild")
+    }
+    aw.close()
+    ar.close()
+    ab.stop()
+    adb.close()
+    rss_cleanup(ad)
+  }
+  assert_ignored_ddl("idx", "CREATE INDEX entries_extra_at ON entries(at);")
+  assert_ignored_ddl("trg", "CREATE TRIGGER entries_unrelated_trg AFTER INSERT ON entries BEGIN SELECT 1; END;")
+
+  let assert_schema_changed = fn(tag : String, ddl : String) -> Unit {
+    let ad = rss_tmp("p1e-adv-" + tag)
+    let ap = ad + "/stillfail.db"
+    let adb = match sql_db::Db::create(ap) { Ok(d) => d; Err(e) => panic(e.message) }
+    rss_seed_db(adb, 16)
+    let afid = sql_db::file_id_of(ap)
+    let ab = ReadIndexBuilder::new(ap, host_runtime::CancelToken::new(), handover_open=true)
+    let ast = SearchSidecarWorkerState::new()
+    let _ = rss_drain_sidecar(ab, adb, ast)
+    let asc_path = builders_search::sidecar_dir_for_db(ap) + "/v1-1.db"
+    let ar = match builders_search::open_sidecar_reader(asc_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+    let aw = match builders_search::open_sidecar_writer(asc_path, ap) { Ok(d) => d; Err(e) => panic(e) }
+    debug_assert(adb.exec(ddl).is_ok(), "apply adversarial ddl " + tag)
+    match builders_search::query_sidecar_candidates(adb, ar, builders_search::terms("uniquealpha"), builders_search::read_sidecar_epoch, expected_main_file_id=afid) {
+      builders_search::SidecarLookup::Fallback("schema_changed") => ()
+      _ => panic(tag + ": read path must return Fallback(schema_changed)")
+    }
+    let sb = builders_search::SidecarIndexBuilder::new()
+    match sb.step(adb, aw, 256, builders_search::read_sidecar_epoch, expected_main_file_id=afid) {
+      builders_search::SidecarStepResult::NeedsRebuild("schema_changed") => ()
+      _ => panic(tag + ": build path must return NeedsRebuild(schema_changed)")
+    }
+    aw.close()
+    ar.close()
+    ab.stop()
+    adb.close()
+    rss_cleanup(ad)
+  }
+  assert_schema_changed("alter", "ALTER TABLE entries ADD COLUMN extra TEXT;")
+  assert_schema_changed("trg-upd", "DROP TRIGGER search_sidecar_epoch_entries_update;")
+  assert_schema_changed("trg-del", "DROP TRIGGER search_sidecar_epoch_entries_delete_v2;")
+  assert_schema_changed("trg-att", "DROP TRIGGER attachment_changes_entries;")
+
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder p1e: verifyMs reports ensure_initialized verify time accurately via injected clock" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("p1e-verify-ms")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 20)
+  let fid = sql_db::file_id_of(db_path)
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st0 = SearchSidecarWorkerState::new()
+  let _ = rss_drain_sidecar(b, db, st0)
+
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  let v1_path = sc_dir + "/v1-1.db"
+  let seal1 = builders_search::sidecar_seal_path(sc_dir, 1L)
+
+  // A. Direct SidecarIndexBuilder::step with injected clock_us.
+  builders_search::clear_verified_sidecars_for_test()
+  let _ = sql_db::unlink_file(seal1)
+  let w1 = match builders_search::open_sidecar_writer(v1_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b1 = builders_search::SidecarIndexBuilder::new()
+  let clk_a : Array[Int64] = [0L]
+  let fake_a = fn() -> Int64 {
+    let i = clk_a[0]
+    clk_a[0] = i + 1L
+    if i == 0L { 1000L } else { 18000L }
+  }
+  match b1.step(db, w1, 256, builders_search::read_sidecar_epoch, expected_main_file_id=fid, clock_us=Some(fake_a)) {
+    builders_search::SidecarStepResult::Done(0, 0) => ()
+    _ => panic("expected Done(0, 0) on reopened verified sidecar")
+  }
+  debug_assert(b1.verify_count == 1 && b1.verify_ms == 17L, "expected verify_ms=17, got " + b1.verify_ms.to_string())
+  w1.close()
+
+  // B. Wrapper step_search_sidecar emits exact verifyMs and clears builder.verify_ms after Done.
+  builders_search::clear_verified_sidecars_for_test()
+  let _ = sql_db::unlink_file(seal1)
+  let st1 = SearchSidecarWorkerState::new()
+  let logs : Array[String] = []
+  let clk_b : Array[Int64] = [0L]
+  let fake_b = fn() -> Int64 {
+    clk_b[0] = clk_b[0] + 19000L
+    clk_b[0]
+  }
+  debug_assert(b.step_search_sidecar(db, st1, now_us=Some(fake_b), log_fn=Some(fn(m : String) -> Unit { logs.push(m) })) is Ok(true), "wrapper verify")
+  debug_assert(st1.build_verify_count == 1, "expected 1 verify via ensure_initialized")
+  debug_assert(logs.length() == 1 && logs[0].contains("outcome=incremental") && logs[0].contains("verifyMs=19"), "unexpected log: " + logs.join(";"))
+  debug_assert(st1.builder.verify_ms == 0L && st1.build_verify_ms == 0L, "verify_ms reset after Done")
+
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder p1e: skipped|empty_entries and skipped|backoff log once without spam and clear on recovery" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("p1e-skip-empty-backoff")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let state = SearchSidecarWorkerState::new()
+  let logs : Array[String] = []
+  let log_fn = Some(fn(m : String) -> Unit { logs.push(m) })
+
+  // 1. Missing entries table -> empty_entries logged once.
+  debug_assert(b.step_search_sidecar(db, state, now_ms=fn() { 1000L }, log_fn=log_fn) is Ok(true), "no table 1")
+  debug_assert(b.step_search_sidecar(db, state, now_ms=fn() { 2000L }, log_fn=log_fn) is Ok(true), "no table 2")
+  debug_assert(logs.length() == 1, "empty_entries must log once without spam, got " + logs.length().to_string())
+  debug_assert(
+    logs[0] == "sidecar index build outcome=skipped reason=empty_entries gen=0 rows=0 flushes=0 ms=0 verifyMs=0",
+    "unexpected empty_entries log: " + logs[0],
+  )
+
+  // 2. Empty entries table -> still no spam on same file id.
+  rss_seed_db(db, 0)
+  debug_assert(b.step_search_sidecar(db, state, now_ms=fn() { 3000L }, log_fn=log_fn) is Ok(true), "empty table")
+  debug_assert(logs.length() == 1, "still 1 empty_entries log on same fid")
+
+  // 3. First entry arrives -> clears logged_empty_fid and builds v1-1.db.
+  debug_assert(
+    db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,1,'message','person','lin@example.com','recoveralpha','[]',1)").is_ok(),
+    "insert first entry",
+  )
+  let _ = rss_drain_sidecar(b, db, state)
+  debug_assert(state.logged_empty_fid.is_none(), "logged_empty_fid cleared after entry seen")
+  debug_assert(rss_read_current(dir) == Some("v1-1.db"), "index published after entry arrived")
+
+  // 4. Backoff window logs skipped|backoff exactly once per window.
+  let bo_logs : Array[String] = []
+  let bo_log_fn = Some(fn(m : String) -> Unit { bo_logs.push(m) })
+  state.backoff_until_ms = 50000L
+  debug_assert(b.step_search_sidecar(db, state, now_ms=fn() { 10000L }, log_fn=bo_log_fn) is Ok(true), "backoff 1")
+  debug_assert(b.step_search_sidecar(db, state, now_ms=fn() { 20000L }, log_fn=bo_log_fn) is Ok(true), "backoff 2")
+  debug_assert(bo_logs.length() == 1, "backoff must log once per window, got " + bo_logs.length().to_string())
+  debug_assert(
+    bo_logs[0] == "sidecar index build outcome=skipped reason=backoff gen=0 rows=0 flushes=0 ms=0 verifyMs=0",
+    "unexpected backoff log: " + bo_logs[0],
+  )
+  // After backoff expires, runs normally and clears logged_backoff_until.
+  debug_assert(b.step_search_sidecar(db, state, now_ms=fn() { 51000L }, log_fn=bo_log_fn) is Ok(true), "after backoff")
+  debug_assert(state.logged_backoff_until == 0L, "logged_backoff_until cleared after expiry")
+
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder p1e: v1 sidecar without main_schema_sig upgrades cleanly via format_version_changed" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("p1e-v1-upgrade")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 0)
+  debug_assert(
+    db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,1,'message','person','lin@example.com','upgradealpha','[]',1)").is_ok(),
+    "seed upgradealpha",
+  )
+  let fid = sql_db::file_id_of(db_path)
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st0 = SearchSidecarWorkerState::new()
+  let _ = rss_drain_sidecar(b, db, st0)
+  let v1_path = dir + "/search-index/v1-1.db"
+  let v1_fid = sql_db::file_id_of(v1_path).unwrap_or("")
+  debug_assert(rss_read_current(dir) == Some("v1-1.db"), "seed v1-1.db")
+
+  // Downgrade v1-1.db in place to exact P1d shape: format_version='1' and no main_schema_sig.
+  // Keep v1-1.seal on disk to prove format_version_changed fires before seal reuse.
+  let v1_w = match builders_search::open_sidecar_writer(v1_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(v1_w.exec("UPDATE meta SET value = '1' WHERE key = 'format_version'").is_ok(), "downgrade format_version")
+  debug_assert(v1_w.exec("DELETE FROM meta WHERE key = 'main_schema_sig'").is_ok(), "drop main_schema_sig")
+  v1_w.close()
+
+  // Whitelist & corruption classification checks.
+  debug_assert(
+    builders_search::sidecar_fallback_reason_code("format_version_changed") == "format_version_changed",
+    "reason code preserved",
+  )
+  debug_assert(builders_search::sidecar_reason_needs_build("format_version_changed"), "needs_build true")
+  debug_assert(builders_search::sidecar_reason_invalidates_reader("format_version_changed"), "invalidates_reader true")
+  debug_assert(!sidecar_corruption("format_version_changed"), "not classified as corruption")
+
+  // Reader path returns Fallback("format_version_changed"), not corrupt_meta.
+  let v1_r = match builders_search::open_sidecar_reader(v1_path, verify=false) { Ok(d) => d; Err(e) => panic(e) }
+  match builders_search::query_sidecar_candidates(db, v1_r, ["upgradealpha"], builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarLookup::Fallback("format_version_changed") => ()
+    builders_search::SidecarLookup::Fallback(r) => panic("expected format_version_changed, got " + r)
+    builders_search::SidecarLookup::Candidates(_) => panic("expected fallback on v1 sidecar")
+  }
+  v1_r.close()
+
+  // Builder path emits outcome=rebuild reason=format_version_changed (never corrupt_meta),
+  // does not mark v1-1.db suspect, and publishes v1-2.db with format_version='2'.
+  builders_search::clear_verified_sidecars_for_test()
+  let st1 = SearchSidecarWorkerState::new()
+  let logs : Array[String] = []
+  let log_fn = Some(fn(m : String) -> Unit { logs.push(m) })
+  let mut rebuilt_checked = false
+  for _ in 0..<20 {
+    debug_assert(b.step_search_sidecar(db, st1, log_fn=log_fn) is Ok(_), "upgrade step ok")
+    if !rebuilt_checked {
+      rebuilt_checked = true
+      debug_assert(!builders_search::is_sidecar_suspect(v1_path, v1_fid), "v1 sidecar must not be marked suspect")
+    }
+    if rss_read_current(dir) == Some("v1-2.db") { break }
+  }
+  debug_assert(rss_read_current(dir) == Some("v1-2.db"), "published v1-2.db")
+  let mut saw_fv_rebuild = false
+  for i in 0..<logs.length() {
+    debug_assert(!logs[i].contains("corrupt_meta"), "must not log corrupt_meta: " + logs[i])
+    if logs[i].contains("outcome=rebuild reason=format_version_changed") { saw_fv_rebuild = true }
+  }
+  debug_assert(saw_fv_rebuild, "expected rebuild reason=format_version_changed, got: " + logs.join(";"))
+
+  // Verify v1-2.db carries format_version='2' and non-empty main_schema_sig and serves queries.
+  let v2_path = dir + "/search-index/v1-2.db"
+  let v2_r = match builders_search::open_sidecar_reader(v2_path) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(rss_meta_str(v2_r, "format_version") == "2", "v2 format_version")
+  debug_assert(rss_meta_str(v2_r, "main_schema_sig") != "", "v2 main_schema_sig populated")
+  match builders_search::query_sidecar_candidates(db, v2_r, ["upgradealpha"], builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarLookup::Candidates(c) => debug_assert(c.cand_threads >= 1, "v2 hits thread 1")
+    builders_search::SidecarLookup::Fallback(r) => panic("expected v2 hit, got fallback " + r)
+  }
+  v2_r.close()
+
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder p4f: T4 Layer B zero-change fast path and 5 invalidation triggers" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("p4f-layer-b")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 16)
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let state = SearchSidecarWorkerState::new()
+
+  let _ = rss_drain_sidecar(b, db, state)
+  debug_assert(rss_read_current(dir) == Some("v1-1.db"), "v1-1.db published")
+  debug_assert(state.synced_gen == 1L, "synced_gen set to 1")
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  let seal1 = builders_search::sidecar_seal_path(sc_dir, 1L)
+  debug_assert(sql_db::file_stat_of(seal1).is_some(), "v1-1.seal present")
+
+  // Second zero-change wake hits Layer B: 0 opens, 0 checkpoints, 0 fsyncs, seal intact.
+  let open0 = state.open_writer_count
+  let ckpt0 = state.ckpt_count
+  let fsync0 = state.fsync_count
+  let fp0 = state.fast_path_hit_count
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "layer B hit")
+  debug_assert(state.fast_path_hit_count == fp0 + 1, "fast_path_hit_count incremented")
+  debug_assert(state.open_writer_count == open0, "no writer open on Layer B hit")
+  debug_assert(state.ckpt_count == ckpt0, "no checkpoint on Layer B hit")
+  debug_assert(state.fsync_count == fsync0, "no fsync on Layer B hit")
+  debug_assert(sql_db::file_stat_of(seal1).is_some(), "seal preserved on Layer B hit")
+
+  // ① New entries insert breaks Layer B and updates sidecar.
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,17,'message','person','lin@example.com','p4f_t4_insert_needle','[]',2000)",
+      [],
+    ).is_ok(),
+    "insert entry 17",
+  )
+  let open1 = state.open_writer_count
+  let fp1 = state.fast_path_hit_count
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "penetrate on entry insert")
+  debug_assert(state.fast_path_hit_count == fp1, "Layer B bypassed on entry insert")
+  debug_assert(state.open_writer_count == open1 + 1, "writer opened on entry insert")
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "re-hit Layer B after entry insert")
+  debug_assert(state.fast_path_hit_count == fp1 + 1, "Layer B re-armed after entry insert")
+
+  // ② attachment_changes insert breaks Layer B and updates sidecar.
+  debug_assert(
+    db.run(
+      "UPDATE entries SET attachments = '[{\"name\":\"p4f_att_needle.pdf\"}]' WHERE thread = 1 AND n = 5",
+      [],
+    ).is_ok(),
+    "update attachment",
+  )
+  let open2 = state.open_writer_count
+  let fp2 = state.fast_path_hit_count
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "penetrate on attachment_changes")
+  debug_assert(state.fast_path_hit_count == fp2, "Layer B bypassed on attachment_changes")
+  debug_assert(state.open_writer_count == open2 + 1, "writer opened on attachment_changes")
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "re-hit Layer B after attachment_changes")
+  debug_assert(state.fast_path_hit_count == fp2 + 1, "Layer B re-armed after attachment_changes")
+
+  // ③ non_append_epoch increment breaks Layer B and rebuilds to v1-2.db.
+  debug_assert(db.exec("UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1").is_ok(), "bump epoch")
+  let fp3 = state.fast_path_hit_count
+  let _ = rss_drain_sidecar(b, db, state)
+  debug_assert(state.fast_path_hit_count == fp3, "Layer B bypassed on epoch bump")
+  debug_assert(rss_read_current(dir) == Some("v1-2.db") && state.synced_gen == 2L, "rebuilt to v1-2.db")
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "re-hit Layer B on v1-2.db")
+  debug_assert(state.fast_path_hit_count == fp3 + 1, "Layer B re-armed on v1-2.db")
+
+  // ④a Sidecar marked suspect breaks Layer B and runs full verify.
+  let v2_path = sc_dir + "/v1-2.db"
+  let fid2 = sql_db::file_id_of(v2_path).unwrap_or("")
+  builders_search::mark_sidecar_suspect(v2_path, fid2)
+  let open4a = state.open_writer_count
+  let fp4a = state.fast_path_hit_count
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "penetrate on suspect")
+  debug_assert(state.fast_path_hit_count == fp4a, "Layer B bypassed on suspect")
+  debug_assert(state.open_writer_count == open4a + 1, "writer opened on suspect")
+  debug_assert(state.build_verify_count >= 1, "full verify ran on suspect")
+
+  // ④b Sidecar file replaced externally breaks Layer B and rebuilds to v1-3.db.
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "re-hit Layer B after suspect repair")
+  let fp4b = state.fast_path_hit_count
+  debug_assert(station_sys::unlink(v2_path), "unlink v1-2.db")
+  debug_assert(station_sys::write_file_mode(v2_path, "replaced-corrupt-file".to_bytes(), 384, false), "replace v1-2.db")
+  let _ = rss_drain_sidecar(b, db, state)
+  debug_assert(state.fast_path_hit_count == fp4b, "Layer B bypassed on replaced sidecar")
+  debug_assert(rss_read_current(dir) == Some("v1-3.db") && state.synced_gen == 3L, "rebuilt to v1-3.db")
+
+  // ⑤a Unrelated DDL on main_db breaks Layer B, refreshes schema_version without rebuild.
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "re-hit Layer B on v1-3.db")
+  let open5a = state.open_writer_count
+  let fp5a = state.fast_path_hit_count
+  debug_assert(db.exec("CREATE TABLE p4f_unrelated(id INTEGER PRIMARY KEY)").is_ok(), "unrelated DDL")
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "penetrate on unrelated DDL")
+  debug_assert(state.fast_path_hit_count == fp5a, "Layer B bypassed on unrelated DDL")
+  debug_assert(state.open_writer_count == open5a + 1, "writer opened on unrelated DDL")
+  debug_assert(rss_read_current(dir) == Some("v1-3.db") && state.synced_gen == 3L, "kept v1-3.db on unrelated DDL")
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "re-hit Layer B after schema_version refresh")
+  debug_assert(state.fast_path_hit_count == fp5a + 1, "Layer B re-armed after schema_version refresh")
+
+  // ⑤b Related DDL on main_db breaks Layer B and rebuilds to v1-4.db.
+  let fp5b = state.fast_path_hit_count
+  debug_assert(db.exec("ALTER TABLE entries ADD COLUMN p4f_extra TEXT").is_ok(), "related DDL")
+  let _ = rss_drain_sidecar(b, db, state)
+  debug_assert(state.fast_path_hit_count == fp5b, "Layer B bypassed on related DDL")
+  debug_assert(rss_read_current(dir) == Some("v1-4.db") && state.synced_gen == 4L, "rebuilt to v1-4.db")
+
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder p4f: T5 Layer A post-open zero-write skips checkpoint and fsync while preserving seal" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("p4f-layer-a")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 10)
+  debug_assert(
+    db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,11,'event','person','lin@example.com','non-msg synced','[]',2000)").is_ok(),
+    "seed synced non-message row",
+  )
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st0 = SearchSidecarWorkerState::new()
+  let _ = rss_drain_sidecar(b, db, st0)
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  let v1_path = sc_dir + "/v1-1.db"
+  let seal1 = builders_search::sidecar_seal_path(sc_dir, 1L)
+  let fid1 = sql_db::file_id_of(v1_path).unwrap_or("")
+  debug_assert(fid1 != "" && sql_db::file_stat_of(seal1).is_some(), "v1-1.seal present")
+
+  // Fresh worker instance wakes on caught-up DB (opens sc_db, flush_count == 0, total_changes == 0):
+  // Layer A must skip checkpoint and DB fsync while restoring a valid seal.
+  let st_zero = SearchSidecarWorkerState::new()
+  debug_assert(b.step_search_sidecar(db, st_zero) is Ok(true), "zero-write fresh wake")
+  debug_assert(st_zero.open_writer_count == 1, "opened writer once")
+  debug_assert(st_zero.builder.flush_count == 0, "0 flushes on caught-up wake")
+  debug_assert(st_zero.ckpt_count == 0, "Layer A skipped checkpoint on 0 writes")
+  debug_assert(st_zero.fsync_count == 0, "Layer A skipped DB fsync on 0 writes")
+  debug_assert(sql_db::file_stat_of(seal1).is_some(), "seal restored after Layer A")
+  builders_search::clear_verified_sidecars_for_test()
+  debug_assert(builders_search::try_verify_sidecar_seal(v1_path, fid1), "seal valid on restart after Layer A")
+  let r1 = match builders_search::open_sidecar_reader(v1_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(builders_search::verify_sidecar_integrity(r1) is Ok(true), "integrity valid after Layer A")
+  r1.close()
+
+  // Unsynced non-message row advances meta.last_rowid (total_changes > 0) -> must checkpoint & fsync.
+  debug_assert(
+    db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,12,'event','person','lin@example.com','non-msg unsynced','[]',2001)").is_ok(),
+    "seed unsynced non-message row",
+  )
+  let st_meta = SearchSidecarWorkerState::new()
+  debug_assert(b.step_search_sidecar(db, st_meta) is Ok(true), "meta-advance fresh wake")
+  debug_assert(st_meta.open_writer_count == 1, "opened writer once for meta advance")
+  debug_assert(st_meta.ckpt_count == 1, "checkpoint ran when meta.last_rowid changed")
+  debug_assert(st_meta.fsync_count == 1, "fsync ran when meta.last_rowid changed")
+  builders_search::clear_verified_sidecars_for_test()
+  debug_assert(builders_search::try_verify_sidecar_seal(v1_path, fid1), "seal valid after meta advance")
+
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder p4f: T5b blocked checkpoint leaves dirty WAL, zero-write retry checkpoints, re-seals, and re-arms Layer B" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("p4f-dirty-wal-retry")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 10)
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let state = SearchSidecarWorkerState::new()
+  let _ = rss_drain_sidecar(b, db, state)
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  let v1_path = sc_dir + "/v1-1.db"
+  let seal1 = builders_search::sidecar_seal_path(sc_dir, 1L)
+  let fid1 = sql_db::file_id_of(v1_path).unwrap_or("")
+  debug_assert(fid1 != "" && builders_search::is_sidecar_verified(v1_path, fid1), "v1-1.db verified")
+  debug_assert(state.synced_gen == 1L && sql_db::file_stat_of(seal1).is_some(), "v1-1.seal present")
+
+  // Hold an active WAL read transaction so Tick 1's wal_checkpoint_truncate() cannot complete.
+  let reader = match builders_search::open_sidecar_reader(v1_path, verify=false) {
+    Ok(d) => d
+    Err(e) => panic("open_sidecar_reader failed: " + e)
+  }
+  debug_assert(reader.exec("BEGIN").is_ok(), "reader BEGIN")
+  debug_assert(reader.first("SELECT value FROM meta WHERE key='ready'", []).is_ok(), "reader pin read mark")
+
+  // Tick 1: write a new row while reader pins WAL -> checkpoint fails, dirty -wal remains, seal missing, synced_gen cleared.
+  debug_assert(
+    db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,11,'message','person','lin@example.com','p4f_t5b_blocked_ckpt','[]',2000)").is_ok(),
+    "insert entry 11",
+  )
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "tick 1 with blocked checkpoint")
+  debug_assert(!sidecar_wal_clean(v1_path), "v1-1.db-wal must remain non-empty after blocked checkpoint")
+  debug_assert(sql_db::file_stat_of(seal1).is_none(), "v1-1.seal must be absent after blocked checkpoint")
+  debug_assert(state.synced_gen == 0L, "synced_gen cleared after blocked checkpoint")
+  debug_assert(builders_search::is_sidecar_verified(v1_path, fid1), "v1-1.db stays marked verified")
+
+  // Release concurrent read transaction while keeping the connection open (matching SearchReadConn):
+  // closing an attach_isolated reader as the last connection auto-checkpoints -wal on close.
+  debug_assert(reader.exec("ROLLBACK").is_ok(), "reader ROLLBACK")
+  debug_assert(!sidecar_wal_clean(v1_path), "v1-1.db-wal still dirty after reader releases tx")
+
+  // Tick 2: zero new rows -> must NOT skip checkpoint/fsync because -wal is dirty.
+  let ckpt1 = state.ckpt_count
+  let fsync1 = state.fsync_count
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "tick 2 zero-write retry")
+  debug_assert(state.ckpt_count == ckpt1 + 1, "tick 2 must checkpoint dirty -wal")
+  debug_assert(state.fsync_count == fsync1 + 1, "tick 2 must fsync after checkpoint")
+  debug_assert(sidecar_wal_clean(v1_path), "v1-1.db-wal clean after tick 2")
+  debug_assert(sql_db::file_stat_of(seal1).is_some(), "v1-1.seal restored after tick 2")
+  builders_search::clear_verified_sidecars_for_test()
+  debug_assert(builders_search::try_verify_sidecar_seal(v1_path, fid1), "try_verify_sidecar_seal succeeds after tick 2")
+  debug_assert(state.synced_gen == 1L, "synced_gen restored to 1 after tick 2")
+
+  // Tick 3: zero new rows -> hits Layer B without opening writer.
+  let open2 = state.open_writer_count
+  let fp2 = state.fast_path_hit_count
+  debug_assert(b.step_search_sidecar(db, state) is Ok(true), "tick 3 layer B re-hit")
+  debug_assert(state.fast_path_hit_count == fp2 + 1, "tick 3 hits Layer B")
+  debug_assert(state.open_writer_count == open2, "tick 3 does not open writer")
+
+  reader.close()
+  b.stop()
+  db.close()
+  rss_cleanup(dir)
+}

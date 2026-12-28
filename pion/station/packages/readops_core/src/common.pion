@@ -2,6 +2,7 @@
 // `ReadSignals` for the acyclic 5-package `readops` DAG (`readops_core`).
 
 import "base_codec"
+import "person_match"
 import "host_shim"
 import "builders_core"
 import "builders_search"
@@ -136,6 +137,10 @@ pub struct ReaderState {
   pub tx_cache : builders_search::TranscriptCache
   pub place_cache : PlaceCache
   pub mut model_catalog : Map[String, base_codec::Json]
+  /// What Node keeps of the station that reads use (`Known`), as it last gave this reader.
+  pub known_names : KnownMap
+  pub known_processes : KnownMap
+  pub known_client_keys : KnownMap
 }
 
 pub fn ReaderState::new(client : builders_core::ShellClient, sep : String) -> ReaderState {
@@ -146,6 +151,113 @@ pub fn ReaderState::new(client : builders_core::ShellClient, sep : String) -> Re
     tx_cache: builders_search::TranscriptCache::new(),
     place_cache: PlaceCache::new(),
     model_catalog: Map::new(),
+    known_names: KnownMap::new("names"),
+    known_processes: KnownMap::new("processes"),
+    known_client_keys: KnownMap::new("clientKeys"),
+  }
+}
+
+/// One map Node keeps of the station and gives a reader (`names`, `processes`, `clientKeys`: station/src/read/pool.ts
+/// `give`), held as last given: whole (`<field>`, an array of `[key, value]`), or what changed since
+/// (`<field>Delta`: `[key, value]` set, `[key, null]` gone). An ask that leaves it out reads what was given before; one
+/// that gives it whole reads that, as every ask did before (`--serve`, tests).
+pub struct KnownMap {
+  field : String
+  delta : String
+  mut pairs : Map[String, String]
+  /// The pairs as an ask's array, made again only after they change.
+  mut whole : Option[base_codec::Json]
+}
+
+pub fn KnownMap::new(field : String) -> KnownMap {
+  KnownMap::{ field: field, delta: field + "Delta", pairs: Map::new(), whole: None }
+}
+
+/// The pairs as held, as an ask gives them whole, in key byte order (`Map::keys` follows hashing, not insertion).
+pub fn KnownMap::to_json(self : KnownMap) -> base_codec::Json {
+  match self.whole {
+    Some(w) => w
+    None => {
+      let items : Array[base_codec::Json] = []
+      let keys = stable_sort(self.pairs.keys(), by_bytes)
+      for i in 0..<keys.length() {
+        match self.pairs.get(keys[i]) {
+          Some(v) => items.push(base_codec::json_arr([base_codec::json_str(keys[i]), base_codec::json_str(v)]))
+          None => ()
+        }
+      }
+      let w = base_codec::json_arr(items)
+      self.whole = Some(w)
+      w
+    }
+  }
+}
+
+/// Learn what `ask` gives of this map. `None`: it gave it whole, read as given; else the whole map to read.
+pub fn KnownMap::learn(self : KnownMap, ask : base_codec::Json) -> Option[base_codec::Json] {
+  match json_val(ask, self.field) {
+    Some(given) => {
+      self.pairs = pairs_of(Some(given))
+      self.whole = None
+      return None
+    }
+    None => ()
+  }
+  match json_val(ask, self.delta) {
+    Some(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        match items[i] {
+          base_codec::Json::Arr(pair) => {
+            if pair.length() == 2 {
+              match (pair[0], pair[1]) {
+                (base_codec::Json::Str(k), base_codec::Json::Str(v)) => self.pairs.set(k, v)
+                (base_codec::Json::Str(k), base_codec::Json::Null) => {
+                  let _ = self.pairs.remove(k)
+                }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      self.whole = None
+    }
+    _ => ()
+  }
+  Some(self.to_json())
+}
+
+/// `ask` as a read takes it (`Known::of`): each of Node's maps it left out or gave as a delta, whole as this reader
+/// holds it. Learned before the read begins, kept even if it fails.
+pub fn ReaderState::learn_known(self : ReaderState, ask : base_codec::Json) -> base_codec::Json {
+  learn_known_maps([self.known_names, self.known_processes, self.known_client_keys], ask)
+}
+
+/// `ReaderState::learn_known` over the maps held.
+pub fn learn_known_maps(maps : Array[KnownMap], ask : base_codec::Json) -> base_codec::Json {
+  let added : Array[(String, base_codec::Json)] = []
+  for i in 0..<maps.length() {
+    match maps[i].learn(ask) {
+      Some(v) => added.push((maps[i].field, v))
+      None => ()
+    }
+  }
+  if added.length() == 0 {
+    return ask
+  }
+  match ask {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        out.push(fields[i])
+      }
+      for i in 0..<added.length() {
+        out.push(added[i])
+      }
+      base_codec::Json::Obj(out)
+    }
+    _ => ask
   }
 }
 
@@ -241,6 +353,42 @@ pub fn ids_json(ids : Array[base_codec::Json]) -> base_codec::Json {
   base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(ids)))
 }
 
+/// `ids_json` of `keys` as the set an `IN (SELECT value FROM json_each(?))` list made: each key once, in SQLite
+/// BINARY order (String order is UTF-8 byte order), for statements that drive their join from json_each.
+pub fn key_set_json(keys : Array[String]) -> base_codec::Json {
+  let sorted : Array[String] = []
+  for k in keys {
+    sorted.push(k)
+  }
+  sorted.sort()
+  let js : Array[base_codec::Json] = []
+  for i in 0..<sorted.length() {
+    if i == 0 || sorted[i] != sorted[i - 1] {
+      js.push(base_codec::json_str(sorted[i]))
+    }
+  }
+  ids_json(js)
+}
+
+/// Chat ids as the set an `IN (SELECT value FROM json_each(?))` list of them made, for statements that drive their
+/// join from json_each: each id once (by `id_key`, the first of it kept), in SQLite's order of the values (integers
+/// ascending), so the rows such a join gives come in the order of the integer primary keys the `IN` list sought.
+pub fn id_set(ids : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let seen : Map[String, Bool] = Map::new()
+  let once : Array[base_codec::Json] = []
+  for id in ids {
+    let k = id_key(id)
+    if !seen.contains(k) {
+      seen.set(k, true)
+      once.push(id)
+    }
+  }
+  if once.length() < 2 {
+    return once
+  }
+  stable_sort(once, fn(a : base_codec::Json, b : base_codec::Json) -> Int { time_row_cmp(a, 0L, b, 0L) })
+}
+
 pub fn col(r : Map[String, base_codec::Json], name : String) -> Option[base_codec::Json] {
   r.get(name)
 }
@@ -275,42 +423,9 @@ pub fn or_else(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json {
   }
 }
 
-/// `chatmarks.mbt:85-101` (`views.ts` `isMine`): whether person `p` is the viewer.
+/// `chatmarks.mbt:85-101` (`views.ts` `isMine`): whether person `p` is the viewer (shared with Client Core via `person_match`).
 pub fn is_mine(viewer_email : String, slack : Array[String], p : base_codec::Json) -> Bool {
-  match p {
-    base_codec::Json::Obj(_) => ()
-    _ => return false
-  }
-  let pid = match builders_core::json_get_last(p, "id") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-  if pid == viewer_email {
-    return true
-  }
-  match builders_core::json_get_last(p, "email") {
-    Some(base_codec::Json::Str(e)) => {
-      if jscase::lower(e) == jscase::lower(viewer_email) {
-        return true
-      }
-    }
-    _ => ()
-  }
-  match builders_core::json_get_last(p, "via") {
-    Some(base_codec::Json::Str("slack")) => {
-      let tail = match str_rev_find_byte(pid, 58) {
-        Some(idx) => host_shim::str_slice_bytes(pid, idx + 1, pid.to_bytes().length())
-        None => pid
-      }
-      for i in 0..<slack.length() {
-        if slack[i] == tail {
-          return true
-        }
-      }
-      false
-    }
-    _ => false
-  }
+  person_match::viewer_matches_person(viewer_email, slack, p)
 }
 
 pub fn said_before(d : String) -> String {
@@ -358,6 +473,29 @@ pub fn parsed_thread_links(v : base_codec::Json) -> Option[base_codec::Json] {
             Some(base_codec::Json::Str(a)) => {
               if a != "" {
                 out.push(("app", base_codec::json_str(a)))
+              }
+            }
+            _ => ()
+          }
+          match builders_core::json_get_last(obj, "openThreadId") {
+            Some(base_codec::Json::Str(tid)) => {
+              let t = tid.trim()
+              if t != "" {
+                out.push(("openThreadId", base_codec::json_str(t)))
+              }
+            }
+            _ => ()
+          }
+          match builders_core::json_get_last(obj, "messagePosition") {
+            Some(base_codec::Json::Str(pos)) => {
+              let t = pos.trim()
+              if t != "" {
+                out.push(("messagePosition", base_codec::json_str(t)))
+              }
+            }
+            Some(base_codec::Json::Num(n, _)) => {
+              if n == n && n >= 0.0 && n <= 9007199254740991.0 && n == n.to_int64().to_double() {
+                out.push(("messagePosition", base_codec::json_str(n.to_int64().to_string())))
               }
             }
             _ => ()
@@ -555,7 +693,29 @@ pub fn thread_json(r : Map[String, base_codec::Json]) -> base_codec::Json {
     }
     None => ()
   }
+  put_project_rev(out, col(r, "project_rev"))
+  put_agent_numbers(out, col(r, "agent_numbers"))
   base_codec::json_obj(out)
+}
+
+/// `projectRev` (rows.ts `toThread`): how often its project was written, said only where it was.
+pub fn put_project_rev(out : Array[(String, base_codec::Json)], v : Option[base_codec::Json]) -> Unit {
+  match v {
+    Some(base_codec::Json::Num(n, _)) => if n > 0.0 { out.push(("projectRev", base_codec::json_int(n.to_int()))) }
+    _ => ()
+  }
+}
+
+/// `agentNumbers`: the number each of its agents goes by, those deleted for good too (station_store's
+/// `agent_numbers.pion`), where it keeps them: whoever else is in its `sessions` comes after the last, as they joined.
+pub fn put_agent_numbers(out : Array[(String, base_codec::Json)], v : Option[base_codec::Json]) -> Unit {
+  match v {
+    Some(base_codec::Json::Str(s)) => match base_codec::json_parse(s) {
+      Ok(base_codec::Json::Obj(of)) => if of.length() > 0 { out.push(("agentNumbers", base_codec::json_obj(of))) }
+      _ => ()
+    }
+    _ => ()
+  }
 }
 
 // ── Shared internal helpers for L0/L1/L2 ──
@@ -703,19 +863,6 @@ pub fn array_rev[T](xs : Array[T]) -> Array[T] {
     i = i - 1
   }
   out
-}
-
-pub fn row_to_json(r : Map[String, base_codec::Json]) -> base_codec::Json {
-  let fields : Array[(String, base_codec::Json)] = []
-  let keys = stable_sort(r.keys(), by_bytes)
-  for i in 0..<keys.length() {
-    let k = keys[i]
-    match r.get(k) {
-      Some(v) => fields.push((k, v))
-      None => ()
-    }
-  }
-  base_codec::json_obj(fields)
 }
 
 pub fn row_to_json_cols(

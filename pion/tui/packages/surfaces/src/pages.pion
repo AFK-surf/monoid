@@ -17,6 +17,7 @@ pub enum Page {
   History
   NewChat
   Place
+  RemoteConnect
   Setting
   Screen
   Terminal
@@ -39,6 +40,7 @@ pub fn Page::name(self : Page) -> String {
     Page::History => "History"
     Page::NewChat => "NewChat"
     Page::Place => "Place"
+    Page::RemoteConnect => "RemoteConnect"
     Page::Setting => "Setting"
     Page::Screen => "Screen"
     Page::Terminal => "Terminal"
@@ -123,9 +125,11 @@ pub fn bind_page(page : Page, params : codec::Json, ctx : SurfaceContext) -> Pag
       "usage" => Surface::Configuration(Settings::new(Route::Usage, ctx.settings))
       "archive" => Surface::Configuration(Settings::new(Route::Archive, ctx.settings))
       "vault" => Surface::Configuration(Settings::new(Route::Vault, ctx.settings))
-      "completion" => Surface::Configuration(Settings::new(Route::AutoCompletion, ctx.settings))
+      // (the completion rule, gone with the automatic decisions: its old link opens archiving)
+      "completion" => Surface::Configuration(Settings::new(Route::Archiving, ctx.settings))
       _ => Surface::Configuration(Settings::new(Route::Home, ctx.settings))
     }
+    Page::RemoteConnect => Surface::Remote(RemoteResources::new(st, ctx.station_name))
     Page::Archived => Surface::Configuration(Settings::new(Route::Archive, ctx.settings))
     Page::Settings => Surface::Configuration(Settings::new(Route::Home, ctx.settings))
     Page::Setting => {
@@ -184,6 +188,16 @@ pub fn Surface::close(self : Surface) -> Array[SurfaceEffect] {
     Surface::Configuration(view) => view.close()
     Surface::Terminal(view) => view.close()
     _ => []
+  }
+}
+
+/// The language changed: say again the words of what the surface holds, from the data it keeps, never losing its
+/// scroll, selection or a draft. A surface that makes its words on each render has nothing to do.
+pub fn Surface::relabel(self : Surface) -> Unit {
+  match self {
+    Surface::Configuration(settings) => settings.rebuild()
+    Surface::Finder(search) => search.rebuild()
+    _ => ()
   }
 }
 
@@ -269,7 +283,7 @@ pub fn Surface::render(self : Surface, buf : cellbuf::ScreenBuf, rect : cellbuf:
     Surface::Configuration(view) => view.render(buf, rect, light=light)
     Surface::Finder(view) => view.render(buf, rect, light=light)
     Surface::Tasks(view) => view.render(buf, rect, light=light, embedded=embedded)
-    Surface::Remote(view) => view.list.render(buf, rect, "Remote  /  " + view.name, "↑↓ select   Enter open   Esc back", "No remote screens or terminals", light=light, embedded=embedded)
+    Surface::Remote(view) => view.render(buf, rect, light=light, embedded=embedded)
     Surface::Log(view) => view.render(buf, rect, light=light)
     Surface::Timeline(view) => view.render(buf, rect, light=light, embedded=embedded)
     Surface::Side(view) => view.render(buf, rect, light=light, embedded=embedded)
@@ -328,6 +342,7 @@ pub fn open_surface(id : String, params : codec::Json, ctx : SurfaceContext, sta
         "PreviewFile" => Some(Page::PreviewFile)
         "History" => Some(Page::History)
         "Place" => Some(Page::Place)
+        "RemoteConnect" => Some(Page::RemoteConnect)
         "Setting" => Some(Page::Setting)
         "Screen" => Some(Page::Screen)
         "Terminal" => Some(Page::Terminal)

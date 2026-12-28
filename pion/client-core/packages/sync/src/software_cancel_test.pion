@@ -1,0 +1,223 @@
+import "base_codec"
+import "effect"
+import "i18n"
+import "present"
+
+fn swcancel_core(rt : effect::Runtime, st1 : ChStation) -> ClientCore {
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", pmx_ov0()
+    .replace("{\"id\":\"station\",\"name\":\"still.fail\",\"channel\":\"stable\",\"auto\":true}", "{\"id\":\"station\",\"name\":\"still.fail\",\"channel\":\"stable\",\"auto\":false,\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"}")
+    .replace("{\"id\":\"codex\",\"name\":\"Codex\"}", "{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"}"))
+  core.invalidate_overview_cache(ch_st("st1"))
+  core
+}
+
+fn swc_fresh_updates() -> String {
+  "[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"}]"
+}
+
+test "software.cancel routes POST /updates/cancel, tracks doing, and cancels an active software.updateAll batch" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = swcancel_core(rt, st1)
+
+  // Start updateAll: updates codex first, station second.
+  ch_must(pmx_call(core, 1, "software.updateAll", "\"x\":1").is_none(), "updateAll async")
+  st1.answer("GET", "/overview", 200, "{\"updates\":" + swc_fresh_updates() + "}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("POST", "/updates") == 1 && st1.body_of("POST", "/updates") == "{\"id\":\"codex\"}", "codex update started")
+  st1.answer("POST", "/updates", 200, "[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"updating\"}]")
+  let _ = rt.run_ready()
+
+  // User cancels codex while batch is waiting for it.
+  ch_must(pmx_call(core, 2, "software.cancel", "\"id\":\"codex\"").is_none(), "cancel async")
+  ch_must(pbg_doing(core, "software.cancel"), "software.cancel tracked on doing")
+  ch_must(st1.count("POST", "/updates/cancel") == 1 && st1.body_of("POST", "/updates/cancel") == "{\"id\":\"codex\"}", "routed to POST /updates/cancel")
+
+  // Interleaved idle update arrives before cancel 200: must be held, NOT advance to station.
+  core.software_batch_updates(ch_st("st1"), [rg_json("[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"idle\"}]")])
+  ch_must(st1.count("POST", "/updates") == 1, "station update must NOT start while cancel is pending")
+
+  // Cancel answers 200: batch finishes with station.core.updateCancelled and cancel leaves doing.
+  st1.answer("POST", "/updates/cancel", 200, "[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"idle\"}]")
+  let _ = rt.run_ready()
+  ch_must(!pbg_doing(core, "software.cancel"), "cancel settled on doing")
+  ch_must(st1.count("POST", "/updates") == 1, "station still never started after cancel")
+  ch_must(present::cj_text(pbg_item(core, "codex"), "state") == Some("idle"), "codex refreshed idle")
+  let batch_frame = rg_frame(core, 1)
+  let (code, msg) = rg_err(batch_frame)
+  ch_must(code == "user_cancelled" && msg == i18n::tr("zh", "station.core.updateCancelled"), "batch ended with user_cancelled, got: " + base_codec::json_stringify(batch_frame))
+  core.stop()
+}
+
+test "software.cancel failure releases a held idle update so software.updateAll resumes without wedging" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = swcancel_core(rt, st1)
+
+  let _ = pmx_call(core, 1, "software.updateAll", "\"x\":1")
+  st1.answer("GET", "/overview", 200, "{\"updates\":" + swc_fresh_updates() + "}")
+  let _ = rt.run_ready()
+  st1.answer("POST", "/updates", 200, "[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"updating\"}]")
+  let _ = rt.run_ready()
+
+  let _ = pmx_call(core, 2, "software.cancel", "\"id\":\"codex\"")
+  // Interleaved idle held while cancel is in flight.
+  core.software_batch_updates(ch_st("st1"), [rg_json("[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"idle\"}]")])
+  ch_must(st1.count("POST", "/updates") == 1, "held while cancel in flight")
+
+  // Cancel fails with 500 -> held idle replayed -> batch advances to station.
+  st1.answer("POST", "/updates/cancel", 500, "{\"error\":\"boom\"}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("POST", "/updates") == 2, "batch resumed to next item after failed cancel")
+  core.stop()
+}
+
+test "software.cancel during GET /overview pre-read stops the batch when cancel answers before or after overview" {
+  // (a1) cancel 200 arrives before GET /overview 200.
+  let rt1 = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core1 = swcancel_core(rt1, st1)
+  ch_must(pmx_call(core1, 1, "software.updateAll", "\"x\":1").is_none(), "a1 updateAll async")
+  ch_must(pmx_call(core1, 2, "software.cancel", "\"id\":\"codex\"").is_none(), "a1 cancel async during pre-read")
+  ch_must(st1.count("POST", "/updates/cancel") == 1 && st1.body_of("POST", "/updates/cancel") == "{\"id\":\"codex\"}", "a1 routed cancel")
+  st1.answer("POST", "/updates/cancel", 200, "[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"}]")
+  let _ = rt1.run_ready()
+  let (c1, m1) = rg_err(rg_frame(core1, 1))
+  ch_must(c1 == "user_cancelled" && m1 == i18n::tr("zh", "station.core.updateCancelled"), "a1 batch user_cancelled")
+  st1.answer("GET", "/overview", 200, "{\"updates\":" + swc_fresh_updates() + "}")
+  let _ = rt1.run_ready()
+  ch_must(st1.count("POST", "/updates") == 0, "a1 must not start POST /updates after pre-read cancel")
+  core1.stop()
+
+  // (a2) GET /overview 200 arrives before cancel 200.
+  let rt2 = effect::Runtime::new()
+  let st2 = ChStation::new()
+  let core2 = swcancel_core(rt2, st2)
+  ch_must(pmx_call(core2, 1, "software.updateAll", "\"x\":1").is_none(), "a2 updateAll async")
+  ch_must(pmx_call(core2, 2, "software.cancel", "\"id\":\"codex\"").is_none(), "a2 cancel async during pre-read")
+  st2.answer("GET", "/overview", 200, "{\"updates\":" + swc_fresh_updates() + "}")
+  let _ = rt2.run_ready()
+  ch_must(st2.count("POST", "/updates") == 0, "a2 overview parked while cancel pending")
+  st2.answer("POST", "/updates/cancel", 200, "[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"}]")
+  let _ = rt2.run_ready()
+  ch_must(st2.count("POST", "/updates") == 0, "a2 must never POST /updates after cancel 200")
+  let (c2, m2) = rg_err(rg_frame(core2, 1))
+  ch_must(c2 == "user_cancelled" && m2 == i18n::tr("zh", "station.core.updateCancelled"), "a2 batch user_cancelled")
+  core2.stop()
+
+  // (a3) GET /overview 200 arrives before cancel 500 -> resumes and starts codex update.
+  let rt3 = effect::Runtime::new()
+  let st3 = ChStation::new()
+  let core3 = swcancel_core(rt3, st3)
+  ch_must(pmx_call(core3, 1, "software.updateAll", "\"x\":1").is_none(), "a3 updateAll async")
+  ch_must(pmx_call(core3, 2, "software.cancel", "\"id\":\"codex\"").is_none(), "a3 cancel async during pre-read")
+  st3.answer("GET", "/overview", 200, "{\"updates\":" + swc_fresh_updates() + "}")
+  let _ = rt3.run_ready()
+  ch_must(st3.count("POST", "/updates") == 0, "a3 held while cancel pending")
+  st3.answer("POST", "/updates/cancel", 500, "{\"error\":\"boom\"}")
+  let _ = rt3.run_ready()
+  ch_must(st3.count("POST", "/updates") == 1 && st3.body_of("POST", "/updates") == "{\"id\":\"codex\"}", "a3 resumed to POST /updates codex")
+  core3.stop()
+}
+
+test "stale software.cancel reply from an ended batch never touches a new batch for the same station and tool" {
+  // 200 variant: stale cancel 200 must not finish batch 2.
+  let rt1 = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core1 = swcancel_core(rt1, st1)
+  let _ = pmx_call(core1, 1, "software.updateAll", "\"x\":1")
+  st1.answer("GET", "/overview", 200, "{\"updates\":" + swc_fresh_updates() + "}")
+  let _ = rt1.run_ready()
+  st1.answer("POST", "/updates", 200, "[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"updating\"}]")
+  let _ = rt1.run_ready()
+  let _ = pmx_call(core1, 2, "software.cancel", "\"id\":\"codex\"")
+  // Batch 1 ends via failed update while its cancel POST is still unanswered.
+  core1.software_batch_updates(ch_st("st1"), [rg_json("[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"failed\",\"message\":\"net\"}]")])
+  let (b1c, _) = rg_err(rg_frame(core1, 1))
+  ch_must(b1c != "" && b1c != "user_cancelled", "batch 1 ended with failure")
+  // Start batch 2 for the same station and codex.
+  ch_must(pmx_call(core1, 3, "software.updateAll", "\"x\":1").is_none(), "batch 2 started")
+  st1.answer("GET", "/overview", 200, "{\"updates\":" + swc_fresh_updates() + "}")
+  let _ = rt1.run_ready()
+  ch_must(st1.count("POST", "/updates") == 2, "batch 2 posted codex")
+  st1.answer("POST", "/updates", 200, "[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"updating\"}]")
+  let _ = rt1.run_ready()
+  // Stale cancel 200 from batch 1 arrives: must NOT kill batch 2 or overwrite codex updating.
+  st1.answer("POST", "/updates/cancel", 200, "[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"idle\"}]")
+  let _ = rt1.run_ready()
+  ch_must(core1.software_batches.contains(ch_st("st1")), "batch 2 still active after stale cancel 200")
+  ch_must(present::cj_text(pbg_item(core1, "codex"), "state") == Some("updating"), "codex stays updating after stale batch cancel 200")
+  match core1.overview_held(ch_st("st1")) {
+    Some(o) => match software_item_of(base_codec::json_arr(present::cj_arr(o, "updates")), "codex") {
+      Some(item) => ch_must(present::cj_text(item, "state") == Some("updating"), "held codex row stays updating after stale batch cancel 200")
+      None => ch_must(false, "held codex item missing")
+    }
+    None => ch_must(false, "held overview missing")
+  }
+  // Batch 2 advances normally to station once codex reports idle.
+  core1.software_batch_updates(ch_st("st1"), [rg_json("[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"idle\"}]")])
+  let _ = rt1.run_ready()
+  ch_must(st1.count("POST", "/updates") == 3 && st1.body_of("POST", "/updates") == "{\"id\":\"station\"}", "batch 2 advanced to station")
+  core1.stop()
+
+  // 500 variant: stale cancel 500 must not clear batch 2's active cancel or replay its held idle.
+  let rt2 = effect::Runtime::new()
+  let st2 = ChStation::new()
+  let core2 = swcancel_core(rt2, st2)
+  let _ = pmx_call(core2, 1, "software.updateAll", "\"x\":1")
+  st2.answer("GET", "/overview", 200, "{\"updates\":" + swc_fresh_updates() + "}")
+  let _ = rt2.run_ready()
+  st2.answer("POST", "/updates", 200, "[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"updating\"}]")
+  let _ = rt2.run_ready()
+  let _ = pmx_call(core2, 2, "software.cancel", "\"id\":\"codex\"")
+  core2.software_batch_updates(ch_st("st1"), [rg_json("[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"failed\",\"message\":\"net\"}]")])
+  let _ = pmx_call(core2, 3, "software.updateAll", "\"x\":1")
+  st2.answer("GET", "/overview", 200, "{\"updates\":" + swc_fresh_updates() + "}")
+  let _ = rt2.run_ready()
+  st2.answer("POST", "/updates", 200, "[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"updating\"}]")
+  let _ = rt2.run_ready()
+  let _ = pmx_call(core2, 4, "software.cancel", "\"id\":\"codex\"")
+  core2.software_batch_updates(ch_st("st1"), [rg_json("[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"idle\"}]")])
+  let _ = rt2.run_ready()
+  ch_must(st2.count("POST", "/updates") == 2, "batch 2 idle held")
+  // First POST /updates/cancel is batch 1's stale cancel -> fails 500; batch 2 must keep holding idle.
+  st2.answer("POST", "/updates/cancel", 500, "{\"error\":\"old\"}")
+  let _ = rt2.run_ready()
+  ch_must(st2.count("POST", "/updates") == 2, "stale cancel 500 did not replay batch 2 held idle")
+  // Second POST /updates/cancel is batch 2's own cancel -> 200 finishes batch 2 with user_cancelled.
+  st2.answer("POST", "/updates/cancel", 200, "[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"idle\"}]")
+  let _ = rt2.run_ready()
+  let (b2c, b2m) = rg_err(rg_frame(core2, 3))
+  ch_must(b2c == "user_cancelled" && b2m == i18n::tr("zh", "station.core.updateCancelled"), "batch 2 ended user_cancelled")
+  core2.stop()
+}
+
+test "stale non-batch software.cancel 200 never overwrites a newer software.update updating state" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = swcancel_core(rt, st1)
+
+  // Send software.cancel first (unanswered), then start a new software.update that enters updating.
+  ch_must(pmx_call(core, 1, "software.cancel", "\"id\":\"codex\"").is_none(), "cancel async")
+  ch_must(st1.count("POST", "/updates/cancel") == 1, "cancel posted")
+  ch_must(pmx_call(core, 2, "software.update", "\"id\":\"codex\"").is_none(), "update async")
+  let _ = rt.run_ready()
+  ch_must(st1.count("POST", "/updates") == 1, "update posted")
+  st1.answer("POST", "/updates", 200, "[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"updating\"}]")
+  let _ = rt.run_ready()
+  ch_must(present::cj_text(pbg_item(core, "codex"), "state") == Some("updating"), "codex updating after software.update 200")
+
+  // Old software.cancel 200 idle arrives late: must NOT overwrite codex back to idle.
+  st1.answer("POST", "/updates/cancel", 200, "[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"state\":\"idle\"}]")
+  let _ = rt.run_ready()
+  ch_must(present::cj_text(pbg_item(core, "codex"), "state") == Some("updating"), "stale non-batch cancel 200 must not overwrite codex updating")
+  match core.overview_held(ch_st("st1")) {
+    Some(o) => match software_item_of(base_codec::json_arr(present::cj_arr(o, "updates")), "codex") {
+      Some(item) => ch_must(present::cj_text(item, "state") == Some("updating"), "held codex row stays updating after stale non-batch cancel 200")
+      None => ch_must(false, "held codex item missing")
+    }
+    None => ch_must(false, "held overview missing")
+  }
+  core.stop()
+}

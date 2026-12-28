@@ -1,0 +1,312 @@
+// `chat.folders` (`store`'s chat_folders.pion) on real SQLite: a database an app from before the `pin_folder` column
+// wrote in is opened without its rows looked at, its lists read every filed chat whole until they are, a step at a time,
+// and what is not wrong is not written.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn cfd_ok[T](r : sql::SqlResult[T]) -> T { match r { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => panic("chat folders: " + e.message) } }
+
+/// The account of `s` opened again, as an app started again opens it.
+fn cfd_open(s : sqlite_shell::SqliteShell, rt : effect::Runtime) -> ClientCore {
+  let db = cfd_ok(store::open_account_db(s.sh, "acct-open-kept")).db
+  let core = ClientCore::new(OPS_WS, OPS_WS + "/st1", rt, db, FileStation::new().transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.maint_open()
+  core
+}
+
+/// `n` chats in folder `f1` and as many in none, in an account closed again.
+fn cfd_account(rt : effect::Runtime, n : Int) -> sqlite_shell::SqliteShell {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<n {
+    rows.push(personal_row(gp_chat("in" + i.to_string(), i + 1, "f1", FC_NOW - i.to_int64())))
+    rows.push(gp_chat("out" + i.to_string(), n + i + 1, "", FC_NOW - i.to_int64()))
+  }
+  let (core, shell) = ok_core(rt, rows)
+  for f in ["f1", "f2"] { let _ = gp_call(core, 800, "folder.create", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"" + f + "\",\"name\":\"" + f + "\"}") }
+  gp_must(store::folder_columns_ready(core.db) && !core.maint_has(store::CHAT_FOLDERS_TASK), "a new account has nothing to look through")
+  let _ = core.db.flush_soon()
+  core.db.close()
+  shell
+}
+
+/// The trigger `chat_made_set` as an app from before the column makes it.
+fn cfd_old_trigger(db : sql::Sql) -> String {
+  let now = sql::col_text(cfd_ok(db.all("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'chat_made_set'"))[0], 0)
+  for c in store::chat_columns("new.json") {
+    if c.0 == "pin_folder" {
+      let was = now.replace(", pin_folder = " + c.1, "")
+      gp_must(was != now && !was.contains("pin_folder"), "the trigger of before: " + was)
+      return was
+    }
+  }
+  panic("no pin_folder column")
+}
+
+/// What an app from before the column does of `moves` (a chat's id and its record's folder now): its own trigger put
+/// back as it opens, and each record written with every column it knows (`made` alternated).
+fn cfd_older_app(s : sqlite_shell::SqliteShell, moves : Array[(String, Option[String])]) -> Unit {
+  let db = cfd_ok(sql::Sql::open(s.sh, "acct-open-kept"))
+  let old = cfd_old_trigger(db)
+  let _ = cfd_ok(db.exec("DROP TRIGGER chat_made_set"))
+  let _ = cfd_ok(db.exec(old))
+  for m in moves {
+    let json = match m.1 { Some(f) => "json_set(json, '$.pinFolder', '" + f + "', '$.pinFolderAt', 1)"; None => "json_remove(json, '$.pinFolder', '$.pinFolderAt')" }
+    let _ = cfd_ok(db.run("UPDATE chat SET json = " + json + ", made = -made WHERE id = ?", params=[base_codec::json_str(m.0)]))
+  }
+  db.close()
+}
+
+/// How many rows' column is not what their record says.
+fn cfd_wrong(db : sql::Sql) -> Int {
+  sql::col_int(cfd_ok(db.all("SELECT count(*) FROM chat WHERE pin_folder IS NOT json_extract(json, '$.pinFolder')"))[0], 0)
+}
+
+fn cfd_mark(db : sql::Sql) -> String {
+  let rows = cfd_ok(db.all("SELECT value FROM meta WHERE key = ?", params=[base_codec::json_str(store::CHAT_FOLDERS_KEY)]))
+  if rows.length() == 0 { "" } else { sql::col_text(rows[0], 0) }
+}
+
+/// The Arc list, and the way it was made.
+fn cfd_list(core : ClientCore) -> (String, String) {
+  let side = FcSide::{ rt: core.rt, core, shell: sqlite_shell::SqliteShell::new(core.rt), stations: [], window: 60, call: 100 }
+  let out = side.value([])
+  side.shell.dispose()
+  out
+}
+
+fn cfd_whole(core : ClientCore) -> String {
+  core.chats_windows.filed_whole = true
+  let out = cfd_list(core).0
+  core.chats_windows.filed_whole = false
+  out
+}
+
+test "chat folders: what an app from before the column wrote is read whole until its rows were looked through" {
+  let rt = effect::Runtime::new()
+  let s = cfd_account(rt, 6)
+  let kept = cfd_open(s, rt)
+  gp_must(store::folder_columns_ready(kept.db) && !kept.maint_has(store::CHAT_FOLDERS_TASK), "an open after this app looks at nothing again")
+  gp_must(cfd_list(kept).1 == "narrow", "its list reads what it shows")
+  kept.db.close()
+  // (one moved to another folder, one put in one, one taken out)
+  cfd_older_app(s, [("in0", Some("f2")), ("out1", Some("f1")), ("in2", None)])
+  let from = s.ran.length()
+  let core = cfd_open(s, rt)
+  for i in from..<s.ran.length() { gp_must(!s.ran[i].contains("c.pin_folder IS NOT"), "the open looked through the rows: " + s.ran[i]) }
+  gp_must(cfd_wrong(core.db) == 3, "columns not their records': " + cfd_wrong(core.db).to_string())
+  gp_must(!store::folder_columns_ready(core.db) && core.maint_has(store::CHAT_FOLDERS_TASK), "the rows are to be looked through")
+  let (before, path) = cfd_list(core)
+  gp_must(path == "index", "meanwhile the list is made " + path)
+  gp_must(before == cfd_whole(core), "meanwhile: " + fc_differ(before, cfd_whole(core)))
+  let _ = core.take_chat_remade()
+  core.maint_only(store::CHAT_FOLDERS_TASK)
+  let _ = core.maint_run()
+  gp_must(cfd_wrong(core.db) == 0 && store::folder_columns_ready(core.db) && cfd_mark(core.db) == "1", "put right")
+  gp_must(core.take_chat_remade(), "the lists are read again")
+  let (after, path) = cfd_list(core)
+  gp_must(path == "narrow", "after it the list is made " + path)
+  gp_must(after == cfd_whole(core), "after: " + fc_differ(after, cfd_whole(core)))
+  let shape = arc_shape(gp_parse(after))
+  gp_must(shape.contains("folder:f2=in0") && !arc_shape(gp_parse(after)).split("folder:f1=")[1].split(" ")[0].contains("in2"), "each in its record's folder: " + shape)
+  core.db.close()
+  let again = cfd_open(s, rt)
+  gp_must(store::folder_columns_ready(again.db) && !again.maint_has(store::CHAT_FOLDERS_TASK), "done, for the next open too")
+  again.db.close()
+  s.dispose()
+}
+
+test "chat folders: an app stopped midway goes on from the row it reached, and nothing right is written" {
+  let rt = effect::Runtime::new()
+  let s = cfd_account(rt, 8)
+  cfd_older_app(s, [("out7", Some("f2"))])
+  let core = cfd_open(s, rt)
+  let from = s.ran.length()
+  let (step, changed) = store::maint_chat_folders(core.db, None, 5)
+  gp_must(step is store::MaintStepped::More(true) && !changed, "one step, nothing wrong in it")
+  for i in from..<s.ran.length() { gp_must(!s.ran[i].starts_with("UPDATE chat"), "written though right: " + s.ran[i]) }
+  let mark = cfd_mark(core.db)
+  gp_must(mark.starts_with("r") && !store::folder_columns_ready(core.db), "midway: " + mark)
+  core.db.close()
+  let next = cfd_open(s, rt)
+  gp_must(cfd_mark(next.db) == mark && next.maint_has(store::CHAT_FOLDERS_TASK), "gone on with: " + cfd_mark(next.db))
+  let mut steps = 0
+  let mut put = 0
+  while store::maint_chat_folders_pending(next.db) {
+    let (_, c) = store::maint_chat_folders(next.db, None, 5)
+    steps += 1
+    if c { put += 1 }
+    gp_must(steps < 20, "never done")
+  }
+  // (16 rows, 5 of them seen before)
+  gp_must(steps == 3 && put == 1 && cfd_wrong(next.db) == 0, "steps " + steps.to_string() + ", put right in " + put.to_string())
+  next.db.close()
+  // (the older app opened again: all of it is looked through anew)
+  cfd_older_app(s, [("in0", None)])
+  let last = cfd_open(s, rt)
+  gp_must(cfd_mark(last.db) == "" && !store::folder_columns_ready(last.db), "looked through again")
+  last.maint_only(store::CHAT_FOLDERS_TASK)
+  let _ = last.maint_run()
+  gp_must(cfd_wrong(last.db) == 0, "put right again")
+  last.db.close()
+  s.dispose()
+}
+
+test "chat folders: rows kept before the column was there are given it" {
+  let rt = effect::Runtime::new()
+  let s = cfd_account(rt, 5)
+  let db = cfd_ok(sql::Sql::open(s.sh, "acct-open-kept"))
+  let old = cfd_old_trigger(db)
+  for q in ["DROP TRIGGER chat_made_set", "DROP INDEX chat_pin_folder", "ALTER TABLE chat DROP COLUMN pin_folder", old] { let _ = cfd_ok(db.exec(q)) }
+  let _ = cfd_ok(db.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(store::CHAT_FOLDERS_KEY)]))
+  db.close()
+  let core = cfd_open(s, rt)
+  gp_must(cfd_wrong(core.db) == 5 && cfd_list(core).1 != "narrow", "as added: " + cfd_wrong(core.db).to_string() + " " + cfd_list(core).1)
+  let _ = core.maint_run()
+  let (v, path) = cfd_list(core)
+  gp_must(cfd_wrong(core.db) == 0 && path == "narrow", "given: " + path)
+  gp_must(v == cfd_whole(core) && arc_shape(gp_parse(v)).contains("folder:f1=in4,in3,in2,in1,in0 "), arc_shape(gp_parse(v)))
+  core.db.close()
+  s.dispose()
+}
+
+test "chat folders: personal reorder, folder_one, and folder topic read JSON while folder columns are not ready" {
+  let rt = effect::Runtime::new()
+  let s = cfd_account(rt, 4)
+  cfd_older_app(s, [("in0", Some("f2")), ("out1", Some("f1")), ("in2", None)])
+  // Also give out1 a JSON createdAt while its created_at column stays NULL, as on an older DB before backfill.
+  let raw_db = cfd_ok(sql::Sql::open(s.sh, "acct-open-kept"))
+  let _ = cfd_ok(raw_db.run("UPDATE chat SET json = json_set(json, '$.createdAt', 5000), created_at = NULL, made = -made WHERE id = 'out1'"))
+  raw_db.close()
+  let core = cfd_open(s, rt)
+  gp_must(!core.db.indexes_later.contains("chat_pin_folder"), "index present while columns are stale")
+  gp_must(!store::folder_columns_ready(core.db), "folder columns not yet ready")
+
+  // 1. query_chat_folder_one reads createdAt from JSON rather than stale/NULL created_at.
+  match cfd_ok(store::query_chat_folder_one(core.db, DL_ST, "out1")) {
+    Some((created, _, _)) => gp_must(created == 5000L, "query_chat_folder_one created_at=" + created.to_string())
+    None => panic("missing out1 in query_chat_folder_one")
+  }
+
+  // 2. folder_natural (query_chat_folder_fill personal=true) reads JSON pinFolder and createdAt.
+  gp_must(
+    core.folder_natural(OPS_WS, "f1", personal=true) == [fr_k("out1"), fr_k("in3"), fr_k("in1")],
+    "f1 natural: " + core.folder_natural(OPS_WS, "f1", personal=true).join(","),
+  )
+  gp_must(
+    core.folder_natural(OPS_WS, "f2", personal=true) == [fr_k("in0")],
+    "f2 natural: " + core.folder_natural(OPS_WS, "f2", personal=true).join(","),
+  )
+
+  // 3. folder.reorder freezes the true JSON prefix rather than corrupting order.byFolder from stale columns.
+  let moved = gp_call(core, 801, "folder.reorder", "{\"scope\":\"" + OPS_WS + "\",\"folder\":\"f1\",\"move\":\"" + fr_k("in1") + "\",\"before\":\"" + fr_k("in3") + "\"}")
+  gp_must(j_has(moved, "ok"), "folder.reorder ok: " + base_codec::json_stringify(moved))
+  gp_must(
+    pfd_keys(pfd_order(core), "f1") == [fr_k("out1"), fr_k("in1"), fr_k("in3")],
+    "reordered f1: " + pfd_keys(pfd_order(core), "f1").join(","),
+  )
+
+  // 4. folder detail topic reads JSON pinFolder while folder columns are not ready.
+  let topic_sessions = fn(id : Int, fid : String) -> Array[String] {
+    match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"folder\",\"scope\":\"" + OPS_WS + "\",\"id\":\"" + fid + "\"}}") {
+      Some((txt, _)) => {
+        let out : Array[String] = []
+        match base_codec::json_get(shared_field(gp_parse(txt), "value"), "sessions") {
+          Some(Arr(items)) => { for item in items { if item is Str(k) { out.push(k) } } }
+          _ => ()
+        }
+        out
+      }
+      None => panic("no folder topic reply for " + fid)
+    }
+  }
+  gp_must(topic_sessions(802, "f2") == [fr_k("in0")], "folder topic f2: " + topic_sessions(803, "f2").join(","))
+  gp_must(topic_sessions(804, "f1") == [fr_k("out1"), fr_k("in1"), fr_k("in3")], "folder topic f1: " + topic_sessions(805, "f1").join(","))
+
+  // 5. After chat.folders finishes, columns are ready and all reads still agree.
+  core.maint_only(store::CHAT_FOLDERS_TASK)
+  let _ = core.maint_run()
+  gp_must(store::folder_columns_ready(core.db) && cfd_wrong(core.db) == 0, "backfill completed")
+  gp_must(core.folder_natural(OPS_WS, "f2", personal=true) == [fr_k("in0")], "f2 natural after backfill")
+  gp_must(topic_sessions(806, "f2") == [fr_k("in0")], "folder topic f2 after backfill")
+  core.db.close()
+  s.dispose()
+}
+
+test "chat folders: personal organize reads JSON pinFolder while folder columns are not ready" {
+  let rt = effect::Runtime::new()
+  let s = cfd_account(rt, 4)
+  // Align out1 (ord=3) with in2 (ord=4) and out2 (ord=5) at FC_NOW - 2 so limit=2 exercises the tie-break query too.
+  let raw_db = cfd_ok(sql::Sql::open(s.sh, "acct-open-kept"))
+  let _ = cfd_ok(
+    raw_db.run(
+      "UPDATE chat SET json = json_set(json, '$.lastActiveAt', ?), last_active = ?, made = -made WHERE id = 'out1'",
+      params=[base_codec::json_int64(FC_NOW - 2L), base_codec::json_int64(FC_NOW - 2L)],
+    ),
+  )
+  raw_db.close()
+  cfd_older_app(s, [("out1", Some("f1")), ("in2", None)])
+
+  let core = cfd_open(s, rt)
+  let _ = cfd_ok(
+    core.db.run(
+      sql_station_overview_upsert(),
+      params=[base_codec::json_str(DL_ST), base_codec::json_str("{\"features\":[\"folders\"]}")],
+    ),
+  )
+  gp_must(!core.db.indexes_later.contains("chat_pin_folder"), "index present while columns are stale")
+  gp_must(!store::folder_columns_ready(core.db), "folder columns not yet ready")
+  gp_must(core.folders_enabled(DL_ST), "folders capability enabled")
+
+  let ids_of = fn(rows : Array[(String, String, String)]) -> String {
+    let out : Array[String] = []
+    for r in rows { out.push(r.1) }
+    out.join(",")
+  }
+  let threads_of = fn(chats : Array[base_codec::Json]) -> String {
+    let out : Array[String] = []
+    for c in chats {
+      if base_codec::json_get(c, "thread") is Some(base_codec::Json::Num(n, _)) {
+        out.push(n.to_int().to_string())
+      }
+    }
+    out.join(",")
+  }
+
+  // 1. Primary personal organize scan excludes out1 (filed in JSON, stale pin_folder IS NULL) and includes in2 (unfiled in JSON, stale pin_folder='f1').
+  let primary = ids_of(cfd_ok(store::query_chat_organize_rows(core.db, [DL_ST], false, 80, personal=true)))
+  gp_must(primary == "out0,in2,out2,out3", "primary before backfill: " + primary)
+
+  // 2. Boundary timestamp tie scan (limit=2 at FC_NOW - 2) also filters on JSON pinFolder so out1 (ord=3) cannot displace in2 (ord=4).
+  let from_tie = s.ran.length()
+  let tied = ids_of(cfd_ok(store::query_chat_organize_rows(core.db, [DL_ST], false, 2, personal=true)))
+  gp_must(s.ran.length() - from_tie == 2, "tie query ran before backfill: " + (s.ran.length() - from_tie).to_string())
+  gp_must(tied == "out0,in2", "tie before backfill: " + tied)
+
+  // 3. folders.organizePlan candidate feed (organize_chats personal=true) excludes out1 (thread 6) and includes in2 (thread 3).
+  let plan_threads = threads_of(core.organize_chats(OPS_WS, false, personal=true))
+  gp_must(plan_threads == "5,3,7,8", "organize_chats before backfill: " + plan_threads)
+
+  // 4. After chat.folders finishes, columns are ready, reads switch back to c.pin_folder, and results still match.
+  core.maint_only(store::CHAT_FOLDERS_TASK)
+  let _ = core.maint_run()
+  gp_must(store::folder_columns_ready(core.db) && cfd_wrong(core.db) == 0, "backfill completed")
+  let from_after = s.ran.length()
+  let after = ids_of(cfd_ok(store::query_chat_organize_rows(core.db, [DL_ST], false, 80, personal=true)))
+  gp_must(after == "out0,in2,out2,out3", "primary after backfill: " + after)
+  gp_must(
+    s.ran.length() - from_after == 1 && s.ran[from_after].contains("c.pin_folder IS NULL"),
+    "after backfill uses c.pin_folder: " + s.ran[from_after],
+  )
+  let tied_after = ids_of(cfd_ok(store::query_chat_organize_rows(core.db, [DL_ST], false, 2, personal=true)))
+  gp_must(tied_after == "out0,in2", "tie after backfill: " + tied_after)
+  let plan_after = threads_of(core.organize_chats(OPS_WS, false, personal=true))
+  gp_must(plan_after == "5,3,7,8", "organize_chats after backfill: " + plan_after)
+
+  core.db.close()
+  s.dispose()
+}

@@ -12,7 +12,7 @@ import "view"
 // groups of permissions folded under a line that counts them, each section's head and its groups three to a line; words
 // pressed quietly beside a row (underlined, muted); a place to pick (its mark, its name, what picking it does at its end,
 // on the accent's ground picked); where a connect stands on its head's line; a bot's picture filling its tile. What each
-// is to the hand, the keyboard and a screen reader is mbui's headless part's (action_box_node's, check_node's); here
+// is to the hand, the keyboard and a screen reader is Invar's headless part's (action_box_node's, check_node's); here
 // only their look. What they say and do is their page's, given.
 
 ///|
@@ -152,6 +152,7 @@ pub fn check_groups_node(parent : view::View, sections : () -> Array[CheckSectio
     style_node(loc=loc, b, fn() { check_groups() })
     b.box(fn(l) {
       style_node(loc=loc, l, fn() { check_groups_line() })
+      l.wraps(.Is(Some(ui::Space::S2.px())), loc=loc) |> ignore
       let summary = fn() { (said.summary)(count(), every().length()) }
       action_box_node(loc=loc, l, summary, expanded=open, fn(_) { toggle() }, fn(s) {
         style_node(loc=loc, s, fn() { check_groups_summary() }, in_row=true)
@@ -176,7 +177,7 @@ pub fn check_groups_node(parent : view::View, sections : () -> Array[CheckSectio
       }, loc="src/controls/form_swatch_node.pion@ui")
     }, loc="src/controls/form_swatch_node.pion@ui")
     |> ignore
-    b.show(open, fn(ss) {
+    fold_part_node(b, open, fn(ss) {
       style_node(loc=loc, ss, fn() { check_sections() })
       ss.each(fn() { collections::arr_mapi(sections(), fn(i, s) { (i, s) }) }, fn(x) { x.1.title + "\u{1}" + x.0.to_string() }, fn(sec, x) {
         let section = signals::untracked(fn() { x.get().1 })

@@ -102,7 +102,7 @@ fn feishu_begin(w : World, job : MemberConnects, asker : Asker, call : ConnectsC
   let v = call.viewer
   let context = if is_obj(prop(input,"bind")) {
     base_codec::json_obj([
-      ("viewer",base_codec::json_obj([("sub",base_codec::json_str(v.sub)),("email",base_codec::json_str(v.email)),("name",base_codec::json_str(v.name)),("role",base_codec::json_str(v.role)),("workspace",base_codec::json_str(v.workspace)),("device",base_codec::json_str(v.device)),("home",base_codec::json_bool(v.home))])),
+      ("viewer",base_codec::json_obj([("sub",base_codec::json_str(v.sub)),("email",base_codec::json_str(v.email)),("name",base_codec::json_str(v.name)),("role",base_codec::json_str(v.role)),("workspace",base_codec::json_str(v.workspace)),("device",base_codec::json_str(v.device)),("home",base_codec::json_bool(v.home)),("managedByOrg",base_codec::json_bool(v.managed_by_org)), ("orgMode", base_codec::json_str(v.org_mode))])),
       ("lang",base_codec::json_str(call.lang)),
       ("input",base_codec::json_obj([("bind",prop(input,"bind")),("mode",prop(input,"mode")),("requireMention",prop(input,"requireMention")),("feishu",base_codec::json_obj([("threads",base_codec::json_bool(prop(input,"threads") is Bool(true)))]))])),
     ])
@@ -141,8 +141,18 @@ fn feishu_secret(w : World, data : String, asker : Asker, id : String, input : b
 // ── the registrar ───────────────────────────────────────────────────────────────────────────────────────────────
 
 // The viewer a scan was begun by, as its context keeps them.
-fn scan_viewer_of(j : base_codec::Json) -> host_mesh::Viewer {
-  host_mesh::Viewer::{sub:field(j,"sub"),email:field(j,"email"),name:field(j,"name"),role:field(j,"role"),workspace:field(j,"workspace"),device:field(j,"device"),home:prop(j,"home") is Bool(true),lock_base:None,lock_proof:None}
+fn scan_viewer_of(j : base_codec::Json, current : Option[base_codec::Json]) -> host_mesh::Viewer {
+  let managed = match current {
+    Some(cloud) => prop(prop(cloud, "org"), "managed") is Bool(true)
+    None => true
+  }
+  // The scan must still have the authority it had when it started.
+  let saved = prop(j,"managedByOrg") is Bool(true)
+  let mode = match current {
+    Some(cloud) if managed && saved && field(j,"orgMode") == "agent" => field(prop(cloud,"org"),"mode")
+    _ => ""
+  }
+  host_mesh::Viewer::{ managed_by_org: managed || saved, org_mode: mode,sub:field(j,"sub"),email:field(j,"email"),name:field(j,"name"),role:field(j,"role"),workspace:field(j,"workspace"),device:field(j,"device"),home:prop(j,"home") is Bool(true),lock_base:None,lock_proof:None}
 }
 
 // Every scan still asked, each on its interval, and each app made whose connect waits to be saved, again after a
@@ -177,7 +187,7 @@ fn run_registrar(w : World, job : MemberConnects) -> Unit {
         }
       } else if field(r,"state") == "done" && !(prop(r,"app") is Null) && !(prop(r,"context") is Null) && field(r,"connectId") == "" {
         let ctx = prop(r,"context")
-        let viewer = scan_viewer_of(prop(ctx,"viewer"))
+        let viewer = scan_viewer_of(prop(ctx,"viewer"), cloud_json_for(Some(w), job.data))
         let asker = Asker::{viewer:viewer,words:words_in(w,job.data,field(ctx,"lang")),home:home_workspace(w,job.data).unwrap_or(""),decision_models:[],profile_checks:profile_checks_from_data(job.data)}
         match complete_registration(w,job,asker,id,prop(ctx,"input")) {
           Ok(Some(_)) => { job.told(200,base_codec::json_obj([]),"",true,""); let _ = backoff.remove(id) }

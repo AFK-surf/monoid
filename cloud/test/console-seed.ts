@@ -95,9 +95,9 @@ export function seedConsole(sql: Sql, now: number, admin: { sub: string; email: 
     [4, "云端登录偶尔 502", "早上九点左右登录，连续两次 502，第三次才进去。", "cloud", "", null, null, "seed-chen", null, null, "new", 0.05, 0.05],
   ];
   for (const [n, title, body, area, reporter, st, ws, account, ctx, log, status, ago, updated] of reports) {
-    run(sql, `INSERT OR IGNORE INTO feedback (id, number, key, channel, sender, station, workspace, account, title, body, area, reporter, context, logs, status, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      fb(n), n, `seed-${n}`, n === 2 ? "beta" : "stable", st ?? account ?? "seed", st, ws, account, title, body, area, reporter, ctx, log, status, now - Math.round(ago * DAY), now - Math.round(updated * DAY));
+    run(sql, `INSERT OR IGNORE INTO feedback (id, number, key, channel, sender, station, workspace, chat_workspace, account, title, body, area, reporter, context, logs, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      fb(n), n, `seed-${n}`, n === 2 ? "beta" : "stable", st ?? account ?? "seed", st, ws, ctx ? ws : null, account, title, body, area, reporter, ctx, log, status, now - Math.round(ago * DAY), now - Math.round(updated * DAY));
   }
   run(sql, "UPDATE feedback SET fixed_in = 9890 WHERE id = ?", fb(1));
   const replies: [string, number, string, string, string, number, number | null][] = [

@@ -3,6 +3,8 @@
 // refuses the Visual C++ redistributable), runtimeobject.lib the system's own (api-ms-win-core-winrt-*, combase).
 //   win_hello_check()                 NULL when the person can be asked here (Hello set up: a PIN, a face, a finger),
 //                                     else why not, as the core's hosts say it (client/core-ts/src/host-of.ts secureGet)
+//   win_hello_definitely_no_lock()    1 only where Windows says Hello is surely not here (none, not set up, off by
+//                                     policy, no such class); 0 where it is, is busy, or could not be asked
 //   win_hello_ask(window, reason)     the person asked over `window` (IUserConsentVerifierInterop, the desktop's way:
 //                                     RequestVerificationAsync is a UWP app's), `reason` in the prompt, their answer
 //                                     waited for (so only on a thread that may wait: win_core.c's person thread): NULL
@@ -12,9 +14,9 @@
 // The async operations' completions are waited for on an event their handler sets (agile: called on a pool thread).
 // Each IID is its own here: the SDK's C headers declare the parameterized ones without defining them anywhere, and
 // userconsentverifierinterop.h shows its interface only from NTDDI_WIN10_RS3 (win_core.c is built for 0x0A00). The
-// parameterized ones are WinRT's (pinterface: SHA-1 of its namespace and the signature), checked by core/hello_test_win.c.
-#ifndef MBUI_WIN_HELLO_H
-#define MBUI_WIN_HELLO_H
+// parameterized ones are WinRT's (pinterface: SHA-1 of its namespace and the signature), checked by win_hello_test.c.
+#ifndef STILLFAIL_WIN_HELLO_H
+#define STILLFAIL_WIN_HELLO_H
 #ifndef COBJMACROS
 #define COBJMACROS
 #endif
@@ -203,16 +205,18 @@ static HRESULT win_hello_factory(const IID *iid, void **out) {
 
 // ── the two questions ──
 
-static const char *win_hello_check(void) {
+// Hello's availability asked (`*avail`), its failure if it could not be (`*asked` 0: WinRT not begun on this thread).
+static HRESULT win_hello_availability(int *avail, int *asked) {
+  *asked = 0;
   int mine = 0;
   HRESULT hr = win_hello_begin(&mine);
-  if (FAILED(hr)) return win_hello_hresult_error(hr);
+  if (FAILED(hr)) return hr;
+  *asked = 1;
   win_hello_statics *statics = NULL;
   win_hello_avail_op *op = NULL;
   win_hello_done *done = NULL;
   HANDLE ev = NULL;
-  const char *why = NULL;
-  __x_ABI_CWindows_CSecurity_CCredentials_CUI_CUserConsentVerifierAvailability avail =
+  __x_ABI_CWindows_CSecurity_CCredentials_CUI_CUserConsentVerifierAvailability got =
       UserConsentVerifierAvailability_DeviceNotPresent;
   hr = win_hello_factory(&WIN_HELLO_IID_STATICS, (void **)&statics);
   if (SUCCEEDED(hr)) hr = __x_ABI_CWindows_CSecurity_CCredentials_CUI_CIUserConsentVerifierStatics_CheckAvailabilityAsync(statics, &op);
@@ -223,17 +227,41 @@ static const char *win_hello_check(void) {
   if (SUCCEEDED(hr)) {
     WaitForSingleObject(ev, INFINITE);
     LONG status = InterlockedCompareExchange(&done->status, 0, 0);
-    if (status == Completed) hr = __FIAsyncOperation_1_Windows__CSecurity__CCredentials__CUI__CUserConsentVerifierAvailability_GetResults(op, &avail);
+    if (status == Completed) hr = __FIAsyncOperation_1_Windows__CSecurity__CCredentials__CUI__CUserConsentVerifierAvailability_GetResults(op, &got);
     else hr = win_hello_failed((IUnknown *)op, status);
   }
-  // (no other failure: whatever keeps the question from being asked is no Hello here)
-  why = FAILED(hr) ? "no_device_lock" : win_hello_availability_error((int)avail);
+  *avail = (int)got;
   if (done) win_hello_done_release(done);
   if (op) __FIAsyncOperation_1_Windows__CSecurity__CCredentials__CUI__CUserConsentVerifierAvailability_Release(op);
   if (statics) __x_ABI_CWindows_CSecurity_CCredentials_CUI_CIUserConsentVerifierStatics_Release(statics);
   if (ev) CloseHandle(ev);
   if (mine) RoUninitialize();
-  return why;
+  return hr;
+}
+
+static const char *win_hello_check(void) {
+  int avail = UserConsentVerifierAvailability_DeviceNotPresent, asked = 0;
+  HRESULT hr = win_hello_availability(&avail, &asked);
+  if (!asked) return win_hello_hresult_error(hr);
+  // (no other failure: whatever keeps the question from being asked is no Hello here)
+  return FAILED(hr) ? "no_device_lock" : win_hello_availability_error(avail);
+}
+
+// Whether Hello is surely not here (none on the device, none set up for this person, or turned off by policy; or no
+// such class in this Windows): what was asked as Windows answered it. A failure to ask, busy, available or an answer
+// not known is not that (0): the person may well be asked.
+static int win_hello_absent_for(HRESULT hr, int avail) {
+  if (hr == REGDB_E_CLASSNOTREG || hr == E_NOINTERFACE || hr == CLASS_E_CLASSNOTAVAILABLE) return 1;
+  if (FAILED(hr)) return 0;
+  return avail == UserConsentVerifierAvailability_DeviceNotPresent || avail == UserConsentVerifierAvailability_NotConfiguredForUser ||
+         avail == UserConsentVerifierAvailability_DisabledByPolicy;
+}
+
+// `win_hello_absent_for` of what Windows says now: 1 only where Hello is surely not here.
+static int win_hello_definitely_no_lock(void) {
+  int avail = UserConsentVerifierAvailability_DeviceNotPresent, asked = 0;
+  HRESULT hr = win_hello_availability(&avail, &asked);
+  return asked && win_hello_absent_for(hr, avail);
 }
 
 static const char *win_hello_ask(HWND window, const char *reason_utf8) {
@@ -241,8 +269,8 @@ static const char *win_hello_ask(HWND window, const char *reason_utf8) {
   // app's, as the Mac's prompt comes over whatever is in front)
   if (!window || !IsWindow(window) || !IsWindowVisible(window) || IsIconic(window)) return "not_in_front";
   if (!reason_utf8 || !*reason_utf8) {
-    // (its product's name: MBUI_PRODUCT, monoid's apps; else still.fail)
-    const char *product = getenv("MBUI_PRODUCT");
+    // (its product's name: STILLFAIL_PRODUCT, monoid's apps; else still.fail)
+    const char *product = getenv("STILLFAIL_PRODUCT");
     reason_utf8 = product && *product ? product : "still.fail";
   }
   int mine = 0;

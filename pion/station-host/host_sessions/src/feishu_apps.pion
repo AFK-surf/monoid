@@ -23,18 +23,47 @@ fn feishu_accounts_base(w : World, domain : String) -> String {
 fn domain_of(v : base_codec::Json) -> String { if v is Str("lark") { "lark" } else { "feishu" } }
 
 // A call as Feishu answers it (web.ts `raw`): its JSON with code 0, rate limits waited out, else `feishu <what>: <code> <msg>`.
-fn feishu_raw(w : World, base : String, method : String, path : String, body : base_codec::Json, token : String) -> Result[base_codec::Json,String] {
+fn feishu_raw(w : World, base : String, method : String, path : String, body : base_codec::Json, token : String, deadline_us~ : Int64 = 0L, stop~ : Option[host_runtime::CancelToken] = None, cancel~ : Option[host_runtime::CancelToken] = None, now_us~ : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }) -> Result[base_codec::Json,String] {
   let headers : Array[(String,String)] = []
   if token != "" { headers.push(("Authorization","Bearer " + token)) }
   let payload = if body is Null || method == "GET" { "" } else { headers.push(("Content-Type","application/json; charset=utf-8")); base_codec::json_stringify(body) }
   let what = method + " " + path
+  let eff_cancel = merge_cancel(stop, cancel)
   let mut tries = 0
   while true {
-    let (status,text,_) = host_connects::http_request(method,base + path,headers,payload,30000)?
-    if status == 429 && tries < FEISHU_TRIES { tries = tries + 1; sleep_ms(w,1000); continue }
+    match eff_cancel { Some(tok) if host_runtime::cancelled(tok) => return Err("HTTP request cancelled"); _ => () }
+    let req_timeout = if deadline_us > 0L {
+      let rem = (deadline_us - now_us() + 999L) / 1000L
+      if rem <= 0L { return Err("feishu " + what + ": timed out") }
+      if rem > 30000L { 30000 } else { rem.to_int() }
+    } else {
+      30000
+    }
+    let (status,text,_) = match eff_cancel {
+      Some(tok) => match host_connects::http_request_head_cancel(w,tok,method,base + path,headers,payload,req_timeout) {
+        Ok(r) => r
+        Err(e) => return Err(if host_runtime::cancelled(tok) { "HTTP request cancelled" } else { e })
+      }
+      None => host_connects::http_request(method,base + path,headers,payload,req_timeout)?
+    }
+    if status == 429 && tries < FEISHU_TRIES {
+      if !slack_429_deadline_ok(1000, now_us(), deadline_us) {
+        return Err("feishu " + what + ": rate limited past deadline")
+      }
+      tries = tries + 1
+      if !slack_sleep_cancellable(w, eff_cancel, 1000) { return Err("HTTP request cancelled") }
+      continue
+    }
     let data = if text == "" { base_codec::json_obj([]) } else { match base_codec::json_parse(text) { Ok(j) => j; Err(_) => return Err("feishu " + what + ": " + status.to_string() + " " + station_common::truncate_utf16(text,200)) } }
     let code = match prop(data,"code") { Num(n,_) => n.to_int(); _ => if status >= 200 && status < 300 { 0 } else { status } }
-    if (code == 99991400 || code == 11232 || code == 230020) && tries < FEISHU_TRIES { tries = tries + 1; sleep_ms(w,1000); continue }
+    if (code == 99991400 || code == 11232 || code == 230020) && tries < FEISHU_TRIES {
+      if !slack_429_deadline_ok(1000, now_us(), deadline_us) {
+        return Err("feishu " + what + ": rate limited past deadline")
+      }
+      tries = tries + 1
+      if !slack_sleep_cancellable(w, eff_cancel, 1000) { return Err("HTTP request cancelled") }
+      continue
+    }
     if code != 0 { return Err("feishu " + what + ": " + code.to_string() + " " + match prop(data,"msg") { Str(m) => m; _ => "HTTP " + status.to_string() }) }
     return Ok(data)
   }
@@ -95,8 +124,8 @@ fn feishu_addons() -> base_codec::Json {
 }
 
 // The registrations as kept, one at a time: what reads and writes them holds `lock` (`Registrations.all`).
-// `pending` keeps an app returned by Feishu while storage cannot be written yet (register.ts:285), so the only copy is
-// never lost and Feishu is never polled again for it.
+// `pending` keeps an app returned by Feishu while storage cannot be written yet (register.ts `ask`), with the domain its
+// tenant's brand gave (`{"app", "domain"}`), so the only copy is never lost and Feishu is never polled again for it.
 struct Registrations {
   data : String
   lock : Mutex[Int]
@@ -108,23 +137,24 @@ fn Registrations::new(data : String) -> Registrations {
 }
 
 fn Registrations::has_pending(self : Registrations, id : String) -> Bool {
-  let m = self.pending.lock()
-  let has = m.contains(id)
-  self.pending.unlock()
+  let has = self.pending.with_lock(fn(m) {
+    let has = m.contains(id)
+    has
+  })
   has
 }
 
 fn Registrations::pending_ids(self : Registrations) -> Array[String] {
-  let m = self.pending.lock()
-  let ids = m.keys()
-  self.pending.unlock()
+  let ids = self.pending.with_lock(fn(m) {
+    m.keys()
+  })
   ids
 }
 
-fn Registrations::set_pending(self : Registrations, id : String, app : base_codec::Json) -> Unit {
-  let m = self.pending.lock()
-  m.set(id,base_codec::json_stringify(app))
-  self.pending.unlock()
+fn Registrations::set_pending(self : Registrations, id : String, app : base_codec::Json, domain : String) -> Unit {
+  self.pending.with_lock(fn(m) {
+    m.set(id,base_codec::json_stringify(base_codec::json_obj([("app",app),("domain",base_codec::json_str(domain))])))
+  })
 }
 
 fn Registrations::flush_pending(self : Registrations, w : World, id : String) -> Bool {
@@ -133,13 +163,15 @@ fn Registrations::flush_pending(self : Registrations, w : World, id : String) ->
 
 fn Registrations::flush_pending_with(self : Registrations, id : String, warn : (String) -> Unit) -> Bool {
   let _ = self.lock.lock()
-  let pm = self.pending.lock()
-  let raw = pm.get(id)
-  self.pending.unlock()
-  let app = match raw {
+  let raw = self.pending.with_lock(fn(pm) {
+    let raw = pm.get(id)
+    raw
+  })
+  let kept = match raw {
     Some(s) => match base_codec::json_parse(s) { Ok(j) => j; Err(_) => { self.lock.unlock(); return false } }
     None => { self.lock.unlock(); return false }
   }
+  let app = prop(kept,"app")
   let ok = match self.read_disk() {
     Err(e) => { warn("feishu: registration not stored; retrying: " + e); false }
     Ok(all) => {
@@ -148,12 +180,13 @@ fn Registrations::flush_pending_with(self : Registrations, id : String, warn : (
         warn("feishu: registration " + id + " missing from store; keeping pending credentials")
         false
       } else {
-        all[at] = with_key(with_key(with_key(with_key(all[at],"app",app),"appId",prop(app,"appId")),"deviceCode",base_codec::json_null()),"state",base_codec::json_str("done"))
+        let done = with_key(with_key(with_key(with_key(all[at],"app",app),"appId",prop(app,"appId")),"deviceCode",base_codec::json_null()),"state",base_codec::json_str("done"))
+        all[at] = if field(kept,"domain") == "" { done } else { with_key(done,"domain",prop(kept,"domain")) }
         match self.write(all) {
           Ok(_) => {
-            let pm2 = self.pending.lock()
-            let _ = pm2.remove(id)
-            self.pending.unlock()
+            self.pending.with_lock(fn(pm2) {
+              let _ = pm2.remove(id)
+            })
             true
           }
           Err(e) => { warn("feishu: registration not stored; retrying: " + e); false }
@@ -234,14 +267,45 @@ fn feishu_post(w : World, domain : String, form : Array[(String,String)]) -> Res
   match base_codec::json_parse(text) { Ok(j) => Ok(j); Err(_) => Err("feishu registration: HTTP " + status.to_string() + " " + station_common::truncate_utf16(text,200)) }
 }
 
+// The page the person confirms on (register.ts `confirmLink`): Feishu's CLI page on the brand asked for, with the
+// link's query and its `user_code`, for a link of Feishu's or Lark's own hosts; another's (the stand-in's) as given.
+fn feishu_confirm_link(stand_in : Bool, uri : String, domain : String, user_code : String) -> String {
+  let at = uri.index_of("://")
+  if stand_in || at < 0 { return uri }
+  let rest = uri.slice(at + 3,uri.length())
+  let mut host_end = rest.length()
+  for sep in ["/","?","#"] { let i = rest.index_of(sep); if i >= 0 && i < host_end { host_end = i } }
+  let host = station_common::ascii_lower(rest.slice(0,host_end))
+  if !(host == "feishu.cn" || host.ends_with(".feishu.cn") || host == "larksuite.com" || host.ends_with(".larksuite.com")) { return uri }
+  let after = rest.slice(host_end,rest.length())
+  let frag = after.index_of("#")
+  let path = if frag >= 0 { after.slice(0,frag) } else { after }
+  let q = path.index_of("?")
+  let query = if q >= 0 { path.slice(q + 1,path.length()) } else { "" }
+  let mut has_code = false
+  for p in query.split("&") { if p == "user_code" || p.starts_with("user_code=") { has_code = true } }
+  let parts : Array[String] = []
+  if query != "" { parts.push(query) }
+  if user_code != "" && !has_code { parts.push("user_code=" + host_connects::url_encode_form_part(user_code)) }
+  let base = if domain == "lark" { "https://open.larksuite.com" } else { "https://open.feishu.cn" }
+  base + "/page/cli" + (if parts.length() == 0 { "" } else { "?" + parts.join("&") })
+}
+
 // One begun for `by` (`begin`): its link once Feishu gave it, kept before anyone is told; the asking is the caller's.
+// Feishu's accounts begin every scan, Lark's too, asked on there until the person's tenant says Lark (`tenant_brand`).
 fn begin_registration(w : World, regs : Registrations, by : String, domain : String, name : String, context : base_codec::Json, ws : String) -> Result[base_codec::Json,String] {
-  let init = feishu_post(w,domain,[("action","init")])?
+  let stand_in = match env_get(w,"STILLFAIL_FEISHU_API") { Some(s) if s.trim() != "" => true; _ => false }
+  begin_registration_with(regs,by,domain,name,context,ws,clock_now_ms(w),stand_in,fn(d : String, form : Array[(String,String)]) -> Result[base_codec::Json,String] { feishu_post(w,d,form) })
+}
+
+fn begin_registration_with(regs : Registrations, by : String, domain : String, name : String, context : base_codec::Json, ws : String, now_ms : Int64, stand_in : Bool, post : (String,Array[(String,String)]) -> Result[base_codec::Json,String]) -> Result[base_codec::Json,String] {
+  let init = post("feishu",[("action","init")])?
   if !string_items(prop(init,"supported_auth_methods")).contains("client_secret") { return Err("feishu registration: client_secret is not offered") }
-  let begun = feishu_post(w,domain,[("action","begin"),("archetype","PersonalAgent"),("auth_method","client_secret"),("request_user_info","open_id")])?
+  let begun = post("feishu",[("action","begin"),("archetype","PersonalAgent"),("auth_method","client_secret"),("request_user_info","open_id tenant_brand")])?
   let code = field(begun,"device_code")
-  let uri = field(begun,"verification_uri_complete")
-  if code == "" || uri == "" { return Err("feishu registration: " + match prop(begun,"error_description") { Str(d) => d; _ => match prop(begun,"error") { Str(e) => e; _ => "no device code" } }) }
+  let given = field(begun,"verification_uri_complete")
+  if code == "" || given == "" { return Err("feishu registration: " + match prop(begun,"error_description") { Str(d) => d; _ => match prop(begun,"error") { Str(e) => e; _ => "no device code" } }) }
+  let uri = feishu_confirm_link(stand_in,given,domain,field(begun,"user_code"))
   let addons = base_codec::base64url_encode(flate::gzip_compress_default(base_codec::json_stringify(feishu_addons()).to_bytes()))
   let link = StringBuilder()
   link.write_string(uri + (if uri.contains("?") { "&" } else { "?" }) + "from=sdk&tp=sdk&source=still.fail")
@@ -252,12 +316,12 @@ fn begin_registration(w : World, regs : Registrations, by : String, domain : Str
   if id == "" { return Err("no randomness for a registration's id") }
   let r = base_codec::json_obj([
     ("id",base_codec::json_str(id)),("by",base_codec::json_str(by)),("url",base_codec::json_str(link.to_string())),
-    ("expiresAt",base_codec::json_num(clock_now_ms(w).to_double() + expires * 1000.0)),("state",base_codec::json_str("waiting")),("error",base_codec::json_null()),
-    ("domain",base_codec::json_str(domain)),("app",base_codec::json_null()),("appId",base_codec::json_null()),("deviceCode",base_codec::json_str(code)),
+    ("expiresAt",base_codec::json_num(now_ms.to_double() + expires * 1000.0)),("state",base_codec::json_str("waiting")),("error",base_codec::json_null()),
+    ("domain",base_codec::json_str("feishu")),("app",base_codec::json_null()),("appId",base_codec::json_null()),("deviceCode",base_codec::json_str(code)),
     ("interval",match prop(begun,"interval") { Num(n,_) => base_codec::json_num(n); _ => base_codec::json_int(5) }),
     ("workspace",if ws == "" { base_codec::json_null() } else { base_codec::json_str(ws) }),("context",context),("connectId",base_codec::json_null()),
   ])
-  regs.change(w,fn(all : Array[base_codec::Json]) -> Result[(Bool,Unit),String] { all.push(r); Ok((true,())) })?
+  regs.change_disk(fn(all : Array[base_codec::Json]) -> Result[(Bool,Unit),String] { all.push(r); Ok((true,())) })?
   Ok(r)
 }
 
@@ -290,7 +354,8 @@ fn poll_registration_with(regs : Registrations, r : base_codec::Json, now_ms : I
   let d = match ask(field(r,"domain"),field(r,"deviceCode")) { Ok(d) => d; Err(e) => { warn("feishu: registration not asked: " + e); return false } }
   if prop(d,"client_id") is Str(_) && prop(d,"client_secret") is Str(_) {
     let app = base_codec::json_obj([("appId",prop(d,"client_id")),("appSecret",prop(d,"client_secret")),("openId",match at_path(d,["user_info","open_id"]) { Str(s) => base_codec::json_str(s); _ => base_codec::json_null() })])
-    regs.set_pending(id,app)
+    // The app may come with the first answer naming the tenant's brand: a Lark app's connect speaks to Lark.
+    regs.set_pending(id,app,if field(prop(d,"user_info"),"tenant_brand") == "lark" { "lark" } else { "" })
     return regs.flush_pending_with(id,warn)
   }
   if field(prop(d,"user_info"),"tenant_brand") == "lark" && field(r,"domain") != "lark" && !(prop(r,"switched") is Bool(true)) {

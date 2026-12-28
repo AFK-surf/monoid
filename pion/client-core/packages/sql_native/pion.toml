@@ -1,0 +1,45 @@
+[package]
+name = "sql_native"
+version = "0.1.0"
+
+[dependencies]
+base_codec = { workspace = true }
+shell = { workspace = true }
+shell_native = { workspace = true }
+sql = { workspace = true }
+sqlite_ffi = { workspace = true }
+wire = { workspace = true }
+
+# Every app linking it takes these with it, over the bundled SQLite its `libstillfail_shell` exports as `sf_sqlite3_*`
+# (`-DSTQ_USE_SF_SQLITE3`: a shell `cdylib` exports no `sqlite3_*`): no app links the system's SQLite, only this
+# package's own tests, through `native/sql_native_test_sqlite_bridge.c`.
+[link.macos]
+c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c", "native/sql_native_wal_worker.c"]
+cc_flags = ["-DSTQ_USE_SF_SQLITE3"]
+
+[link.ios]
+c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c", "native/sql_native_wal_worker.c"]
+cc_flags = ["-DSTQ_USE_SF_SQLITE3"]
+
+[link.linux]
+c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c", "native/sql_native_wal_worker.c"]
+cc_flags = ["-DSTQ_USE_SF_SQLITE3"]
+
+[link.windows]
+c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c", "native/sql_native_wal_worker.c"]
+cc_flags = ["-DSTQ_USE_SF_SQLITE3", "-I../../../base/packages/shell/native"]
+
+[link.android]
+c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c", "native/sql_native_wal_worker.c"]
+cc_flags = ["-DSTQ_USE_SF_SQLITE3"]
+
+[link.test.linux]
+c_sources = ["native/sql_native_test_sqlite_bridge.c", "../sqlite_shell/native/sqlite_plain_malloc.c"]
+libs = ["pthread", "sqlite3"]
+
+[link.test.macos]
+c_sources = ["native/sql_native_test_sqlite_bridge.c", "../sqlite_shell/native/sqlite_plain_malloc.c"]
+libs = ["pthread", "sqlite3"]
+
+[dev-dependencies]
+store = { workspace = true }

@@ -6,6 +6,7 @@
 import "base_codec"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
 test "parity(conversation-chat): ensure_conversation_chat_in_db idempotent anchor creation, session_home_thread, left exclusion, and all-left fallback" {
   let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -71,7 +72,8 @@ test "parity(conversation-chat): ensure_conversation_chat_in_db idempotent ancho
   st.close()
 }
 
-test "parity(conversation-review-fixes): Review #1 observer join_thread <=3/<=4 calls, Review #2 O(1) active_conversation_members (5 vs 200), and narrowed home-chat row id" {
+test "parity(conversation-review-fixes): Review #1 observer join_thread <=3/<=4 calls, Review #2 O(1) active_conversation_members (5 vs 200), and narrowed home-chat row id" (w : World) {
+  host_shim::set_world(w)
   // Review #1: join_thread hot path skips tx & settle for scope=all (<=3 SQL calls) and non-birth thread (<=4 SQL calls).
   let s = match station_store::Store::open(":memory:") { Ok(st) => st; Err(e) => panic(e.message) }
   mk_sess(s.db, "single-1", "cl", 100L, sc="all")
@@ -201,7 +203,8 @@ test "parity(conversation-extra): relay_chat selects first joined member over an
   db.close()
 }
 
-test "external connect chat exposes immutable birth origin.thread, reflects hidden marks, and carries visibility into home chat" {
+test "external connect chat exposes immutable birth origin.thread, reflects hidden marks, and carries visibility into home chat" (w : World) {
+  host_shim::set_world(w)
   let db = conv_db()
   let wx = conv_mk_thread(db, "weixin:bot1", "u1@im.wechat", "t1", Some("微信会话"), None, 100L)
   let wx2 = conv_mk_thread(db, "weixin:bot1", "u1@im.wechat", "t2", Some("第二线程"), None, 150L)

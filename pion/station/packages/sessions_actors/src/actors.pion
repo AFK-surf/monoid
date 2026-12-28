@@ -48,6 +48,11 @@ pub struct QueuedRetry {
   pub codex_retried : Bool
   pub passive : Bool
   pub fresh : Bool
+  /// A person's 重试 of a turn given up on: had before what waited with that turn, which follows it in the same turn
+  /// (`start_kept_retry_k`). Any other gives way to what came since.
+  pub held : Bool
+  /// This retry is resuming a runtime-outage `net_waiting` turn, never a silent-timeout retry.
+  pub net_wait_resume : Bool
 }
 
 pub struct DeferredEnd {
@@ -133,6 +138,13 @@ pub struct SteeredNotice {
   pub text : String
 }
 
+pub struct SteerBatch {
+  pub id : Int
+  pub unread_count : Int
+  pub steered_upto : Int
+  pub notices_upto : Int
+}
+
 pub struct Actor {
   pub key : String
   pub gen_epoch : Int
@@ -158,6 +170,19 @@ pub struct Actor {
   pub mut phase : String
   pub mut turn : Option[Turn]
   pub mut clear_after : Option[ClearAfter]
+  /// The turn a person's change of its run stopped (`changed` with `now`): taken up again on the new run as it ends
+  /// stopped (`on_turn_ended_notices_k`).
+  pub mut switch_after : Option[String]
+  /// The turn a person's afresh stopped (`clear` with `readBack` while it ran): its context rotated as it ends, kept
+  /// on the new conversation: its work taken up again there (GO_ON_AFTER_AFRESH) unless it said a state first
+  /// (`on_turn_ended_notices_k`). Never a stop: its jobs, its wait and what waits to be handed stay.
+  pub mut afresh_after : Option[String]
+  /// What was left of the wait of a turn that said it waits as a person's afresh stopped it (ms): its wait goes on
+  /// from there, not anew (`on_turn_ended_finalize_k`).
+  pub mut afresh_wait_ms : Option[Double]
+  /// A person's afresh whose context could not be rotated as its turn ended: rotated before its next turn starts, which
+  /// starts nothing in its old context while it cannot be (`start_turn_k`); let go by a rotation or a person's stop.
+  pub mut afresh_pending : Bool
   pub mut turn_epoch : Int
   pub mut warm : Bool
   pub mut deferred_end : Option[DeferredEnd]
@@ -173,19 +198,25 @@ pub struct Actor {
   pub mut nudges : Int
   pub asked_to_name : Array[String]
   pub mut overloads : Int
-  pub mut stall_retries : Int
-  pub mut stall_reopens : Int
   /// Turns in a row that could not reach the model service, each tried again by itself (`net_retry_of`).
   pub mut net_failures : Int
+  /// Turns in a row ended by the station for silence, each tried again independently (`net_retry_of`).
+  pub mut silent_retries : Int
   /// It waits to try such a turn again: woken sooner once another turn on its runtime reached its model.
   pub mut net_waiting : Bool
-  /// GO_ON_AFTER_NETWORK's words, once asked: a turn of them tries again one that could not reach its model, about
-  /// what that one was about (as one of GO_ON_AFTER_OVERLOADED's), however it came to start.
+  /// GO_ON_AFTER_NETWORK's words, once asked: used only to inherit `last.about` on a network or silent retry
+  /// (as GO_ON_AFTER_OVERLOADED does), never to infer runtime-outage `net_waiting` state.
   pub mut net_words : String
   /// Startups in a row that timed out, each tried again by itself (`after_open_timeout`).
   pub mut open_retries : Int
   /// When the startup that timed out is tried again (`open_retry` armed), for a handover's snapshot.
   pub mut open_retry_at : Double
+  /// Startups that failed and were left to be tried again by themselves, counted for good: a kick heard before the
+  /// last of them (one queued while it opened) waits on that try rather than starting it again at once.
+  pub mut open_fails : Int
+  /// It tries its runtime's model again now, as the startup it waited to try again (`fire_open_retry_k`): until that
+  /// startup is under way or ended, the others waiting on that model wait on it (`net_probe_busy`).
+  pub mut net_trying : Bool
   pub mut tools_lost : Option[String]
   pub mut tools_lost_heard : Option[Double]
   pub mut tools_restarts : Int
@@ -196,8 +227,6 @@ pub struct Actor {
   pub mut saying : Option[(String, String)]
   pub mut last_said : String
   pub mut turn_text : String
-  pub mut turn_had_output : Bool
-  pub mut turn_stall_retries_start : Int
   pub mut posted : Bool
   pub mut stop_requested : Bool
   pub mut resume_lost : Bool
@@ -234,6 +263,8 @@ pub struct Actor {
   pub mut refill : Option[Int]
   pub mut refills : Int
   pub mut refill_at : Double
+  // (the soonest a wait after a failure may end by a reading of an allowance)
+  pub mut refill_floor : Double
   pub mut refill_failures : Int
   pub mut steered : Array[base_codec::Json]
   pub mut steered_for : Array[Working]
@@ -243,14 +274,38 @@ pub struct Actor {
   pub mut steered_unread : Array[SteeredUnread]
   pub mut steered_unread_preparing : Int
   pub mut steered_notices : Array[SteeredNotice]
+  // (the turn each job run its notices carried was handed to, till the next turn begins: what a notice taken back
+  // unread is unbound from, whenever that is; `hand_back_runs_k`)
+  pub mut run_turns : Map[String, String]
+  // (a turn's job runs whose binding the store refused, with when each was handed, bound as it ends: `endTurn`'s runs)
+  pub mut bind_owed : Map[String, Array[(String, Int64)]]
+  // (job runs whose handing back (with the turn they were bound to) or stop the store refused: asked again before the
+  // next binding or turn, `flush_owed_runs_k`)
+  pub mut unbind_owed : Array[(String, String)]
+  pub mut stop_owed : Array[String]
+  pub mut steer_batch_seq : Int
+  pub mut steer_batches : Array[SteerBatch]
   pub mut delivery_interruptions : Int
   pub mut recoveries : Int
   pub mut recovery_deferred : Bool
   pub mut start_failures : Int
   pub mut failed_handed : String
+  // (what was held as its turn was given up on that may be at work still, `unanswered`: the messages, "" for none, and
+  // whatever notices wait or come; none since more was said, or a turn took them, `hold_unanswered_k`)
+  pub mut held_handed : Option[String]
+  // (the agents, by generation, whose turn was given up on so and is not known to be over, `turnGone`: while there is
+  // one a notice that comes is held too, `held_late`, after it one starts a turn as ever)
+  pub mut strays : Array[Int]
+  pub mut held_late : Bool
+  // (whether some of what is held was given into that turn, which did not say whether it read it: a notice then starts a
+  // turn alone, what was said staying held, that turn over or not, until a person says more or presses 重试. As
+  // host_sessions held_said.pion.)
+  pub mut held_read : Bool
   pub mut paused_cap : Bool
   pub mut force_session_cap : Bool
   pub mut cap_wait_notified : Bool
+  pub mut cap_account : String
+  pub mut cap_choice : Bool
   pub mut opening_rpc : Option[Int]
   /// Plain IDs of in-flight non-open RPCs for this actor (value-only; zero RC cycles).
   pub rpc_ids : Array[Int]
@@ -325,15 +380,6 @@ pub fn Actors::new_with_store_provider(
     current: ActorsGen::new_with_store(host, gen, sep, handlers, sdb),
     store_db_provider: store_db_provider,
   }
-}
-
-pub fn Actors::new(
-  host : sessions_core::SessionHost,
-  gen : sessions_core::HubGen,
-  sep : String,
-  handlers : ActorRunHandlers,
-) -> Actors {
-  Actors::new_with_store_provider(host, gen, sep, handlers, default_sql_store_db)
 }
 
 pub fn Actors::has_stubs(self : Actors) -> Bool {
@@ -735,6 +781,10 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         phase: "idle",
         turn: None,
         clear_after: None,
+        switch_after: None,
+        afresh_after: None,
+        afresh_wait_ms: None,
+        afresh_pending: false,
         turn_epoch: 0,
         warm: false,
         deferred_end: None,
@@ -750,13 +800,14 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         nudges: 0,
         asked_to_name: [],
         overloads: 0,
-        stall_retries: 0,
-        stall_reopens: 0,
         net_failures: 0,
+        silent_retries: 0,
         net_waiting: false,
         net_words: "",
         open_retries: 0,
         open_retry_at: 0.0,
+        open_fails: 0,
+        net_trying: false,
         tools_lost: None,
         tools_lost_heard: None,
         tools_restarts: 0,
@@ -767,8 +818,6 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         saying: None,
         last_said: "",
         turn_text: "",
-        turn_had_output: false,
-        turn_stall_retries_start: 0,
         posted: false,
         stop_requested: false,
         resume_lost: false,
@@ -804,6 +853,7 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         refill: None,
         refills: 0,
         refill_at: 0.0,
+        refill_floor: 0.0,
         refill_failures: 0,
         steered: [],
         steered_for: [],
@@ -813,14 +863,26 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         steered_unread: [],
         steered_unread_preparing: 0,
         steered_notices: [],
+        run_turns: Map::new(),
+        bind_owed: Map::new(),
+        unbind_owed: [],
+        stop_owed: [],
+        steer_batch_seq: 0,
+        steer_batches: [],
         delivery_interruptions: 0,
         recoveries: 0,
         recovery_deferred: false,
         start_failures: 0,
         failed_handed: "",
+        held_handed: None,
+        strays: [],
+        held_late: false,
+        held_read: false,
         paused_cap: false,
         force_session_cap: false,
         cap_wait_notified: false,
+        cap_account: "",
+        cap_choice: false,
         opening_rpc: None,
         rpc_ids: [],
         timers: Map::new(),
@@ -886,10 +948,11 @@ pub fn ActorsGen::mirror(self : ActorsGen, a : Actor) -> Unit {
     )
   }
   let start_failed = a.failed_handed != "" && !a.paused_cap
-  let state = base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("queued", sessions_core::jint(a.queued)),
     ("seen", sessions_core::jint(a.seen)),
     ("turn", turn_json),
+    ("stale", sessions_core::jbool(a.stale)),
     ("warm", sessions_core::jbool(a.warm)),
     ("deferredEnd", sessions_core::jbool(is_some(a.deferred_end))),
     ("codexUpdate", sessions_core::jbool(is_some(a.codex_update))),
@@ -904,7 +967,16 @@ pub fn ActorsGen::mirror(self : ActorsGen, a : Actor) -> Unit {
     ("identity", a.running_identity),
     ("runtime", sessions_core::jstr(a.runtime)),
     ("closed", sessions_core::jbool(a.phase == "closed")),
-  ])
+  ]
+  // (an afresh owed is state the next station must have: mb-actor.ts `holdsState`)
+  if a.afresh_pending {
+    fields.push(("afreshPending", sessions_core::jbool(true)))
+  }
+  // Whether this turn wrote ordinary assistant text without posting to the chat (conversations.ts `chatState`).
+  if !a.posted && a.last_said != "" {
+    fields.push(("unpostedText", sessions_core::jbool(true)))
+  }
+  let state = base_codec::json_obj(fields)
   let said = base_codec::json_stringify(builders_core::normalize_json(state))
   if said == a.mirrored {
     return
@@ -1199,6 +1271,8 @@ pub fn ActorsGen::close(self : ActorsGen, a : Actor) -> Unit {
   }
   a.turn = None
   a.clear_after = None
+  a.switch_after = None
+  a.afresh_after = None
   a.turn_epoch = a.turn_epoch + 1
   a.warm = false
   a.deferred_end = None
@@ -1390,8 +1464,37 @@ pub fn ActorsGen::remove_cap_wait(self : ActorsGen, key : String) -> Unit {
   }
 }
 
-/// Serially drain `cap_wait_queue` in strict FIFO order, skipping runtimes already known full
-/// in this pass (`actors.mbt:679-734`).
+/// Upper bound on earlier waiters that could take this account's slots. A pool-wide
+/// waiter on the same runtime might take one, so honor the explicit switch if unsure.
+/// Before recovery a saved choice may have no queue position and a drain cannot resume it.
+fn ActorsGen::cap_wait_ahead(self : ActorsGen, a : Actor) -> Int {
+  if a.cap_account == "" {
+    return -1
+  }
+  let q = self.gen.resources.cap_wait_queue
+  let mut ahead = 0
+  for i in 0..<q.length() {
+    if q[i] == a.key {
+      return ahead
+    }
+    match self.actors.get(q[i]) {
+      Some(other) => {
+        // A drain clears paused_cap before the wake has claimed a slot. Keep its place until a turn exists.
+        let waiting = other.paused_cap || other.cap_wait_notified
+        let pool_waiter = other.cap_account == "" && other.runtime == a.runtime
+        let may_claim = other.cap_account == a.cap_account || pool_waiter
+        if may_claim && waiting && other.phase != "closed" && !is_some(other.turn) {
+          ahead = ahead + 1
+        }
+      }
+      None => ()
+    }
+  }
+  -1
+}
+
+/// Drain in FIFO order. A returning chat can only speak for its own account. A start that tried
+/// the whole pool can block other such starts, but never a chat waiting for a specific account.
 pub fn ActorsGen::drain_cap_queue(self : ActorsGen) -> Unit {
   let gen = self.gen
   if gen.counters.sealed || gen.resources.cap_wait_queue.length() == 0 {
@@ -1403,7 +1506,7 @@ pub fn ActorsGen::drain_cap_queue(self : ActorsGen) -> Unit {
   }
   gen.counters.draining_cap = true
   self.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    let blocked_runtimes : Array[String] = []
+    let blocked : Array[String] = []
     let mut idx = 0
     let mut saw_interrupted = false
     sessions_core::iter_sync_k(
@@ -1429,7 +1532,8 @@ pub fn ActorsGen::drain_cap_queue(self : ActorsGen) -> Unit {
               sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
               return
             }
-            if array_contains_str(blocked_runtimes, actor.runtime) {
+            let group = if actor.cap_account == "" { actor.runtime } else { actor.cap_account }
+            if array_contains_str(blocked, group) {
               idx = idx + 1
               sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
               return
@@ -1445,8 +1549,9 @@ pub fn ActorsGen::drain_cap_queue(self : ActorsGen) -> Unit {
                 _ => ()
               }
               if actor.paused_cap {
-                if !array_contains_str(blocked_runtimes, actor.runtime) {
-                  blocked_runtimes.push(actor.runtime)
+                let full = if actor.cap_account == "" { actor.runtime } else { actor.cap_account }
+                if !array_contains_str(blocked, full) {
+                  blocked.push(full)
                 }
                 match array_index_of_str(gen.resources.cap_wait_queue, key) {
                   Some(pos) => idx = pos + 1

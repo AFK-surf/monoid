@@ -1,0 +1,79 @@
+// An app whose signing key was lost, in an unmoved workspace that binds its person's own lock: the person's own lock names
+// the key it has now (K1), the workspace's the one it lost (K2). `keep_to_person` puts no key over another, so only an
+// approval by another trusted device brings it back.
+
+import "base_codec"
+import "crypto"
+import "form"
+
+/// Alice's Mac trusted and signing, her phone (`fresh`) on both locks: her own names K1 for it, the workspace's `named`.
+fn bk_world(name : String, named : Option[Bytes]) -> PtWorld {
+  let keys = pt_keys()
+  let mac_person = lw_seed(951)
+  let phone_person = lw_seed(952)
+  let phone = lw_pub_hex(keys.n_base)
+  let own = pp_genesis(mac_person, keys.a1_base, keys.a1_sign)
+  let root = lw_hash(own)
+  let on_own = fn(seq : Int, prev : form::Json, person : Bytes, base : Bytes, sign : Bytes, label : String) -> form::Json {
+    lw_entry(mac_person, "person:u-alice", seq, Some(lw_hash(prev)), 0.0, "device", form::Json::Obj([
+      ("key", lw_s(ed25519_key_id(person))), ("id", lw_s(lw_pub_hex(base))), ("label", lw_s(label)), ("sign_key", lw_s(ed25519_key_id(sign))),
+    ]))
+  }
+  // (her other phone too: a device of hers on the workspace's lock and not on her own is taken off it)
+  let other = on_own(1, own, lw_seed(954), keys.a2_base, keys.a2_sign, "Alice Phone")
+  let log = [own, other, on_own(2, other, phone_person, keys.n_base, keys.n_sign, "Phone")]
+  let genesis = pt_genesis(keys, PT_WS, [])
+  let bound = lw_entry(keys.a1_sign, PT_WS, 1, Some(lw_hash(genesis)), 0.0, "person",
+    form::Json::Obj([("sub", lw_s("u-alice")), ("person", lw_s(root))]))
+  let fields = [("id", lw_s(phone)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Phone"))]
+  match named { Some(seed) => fields.push(("sign_key", lw_s(ed25519_key_id(seed)))); None => () }
+  let there = lw_entry(keys.a1_sign, PT_WS, 2, Some(lw_hash(bound)), 0.0, "device", form::Json::Obj(fields))
+  let (w, _, phone_host) = pp_world(name, log, mac_person, phone_person, safe=false)
+  phone_host.id = Some(ed25519_key_id(phone_person))
+  pl_pin(w.fresh, log)
+  for core in [w.trusted, w.fresh] {
+    match core.apply_lock_chain([genesis, bound, there], lw_hash(genesis)) { Ok(_) => (); Err(e) => panic(e) }
+  }
+  w.rt.advance(2000)
+  let seen = w.fresh.safe_mode_view_for(PT_WS)
+  lw_must(w.fresh.personal_standing() == "member" && w.fresh.personal_bound_in(w.fresh.held_effective_lock(PT_WS)), "her own lock is kept here and bound there")
+  lw_must(seen.locked && seen.me.confirmed && !seen.me.waiting, "the phone is on the workspace's lock")
+  w
+}
+
+test "pair: a bound member's app whose workspace lock names a key it lost is approved again and signs with the one it has" {
+  let w = bk_world("bk-lost", Some(lw_seed(953)))
+  let k1 = ed25519_key_id(w.k.n_sign)
+  let phone = lw_pub_hex(w.k.n_base)
+  let before = w.fresh.safe_mode_view_for(PT_WS)
+  lw_must(!before.signs && before.me.unsigned, "it does not sign, and the page has it paired again")
+  let (waiting, approvers) = w.fresh.pair_waiting_in(phone)
+  let ids = approvers.get(PT_WS).unwrap_or([])
+  lw_must(waiting == [PT_WS] && ids.contains(lw_pub_hex(w.k.a1_base)) && !ids.contains(phone) && !ids.contains(lw_pub_hex(w.k.b_base)), "her own other devices approve it")
+  pt_call(w.fresh, 981, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(w.rt)
+  lw_must(pt_ok(pt_answer(w.fresh, 981)) && pt_pair_state(w.fresh, PT_WS) == "code", "a code is shown: " + pt_pair_state(w.fresh, PT_WS))
+  pt_call(w.fresh, 982, "lock.pairCode", pt_code_param(PT_WS, pt_code(w.trusted)))
+  pt_commit(w)
+  pt_new_reads(w)
+  // (what its station knows of the logs bound there is read too: this one never answers, and is waited for no longer)
+  w.rt.advance(LOCK_ASKED_MS)
+  pt_settle(w.rt)
+  lw_must(pt_ok(pt_answer(w.fresh, 982)), "approved")
+  let posted = lw_posted_entries(w.t_cloud.asked[0].3)
+  let body = form::json_field(Some(posted[0]), "body").unwrap_or(form::Json::Null)
+  lw_must(posted.length() == 1 && form_str(posted[0], "kind") == Some("device") && form_str(body, "id") == Some(phone) && form_str(body, "sign_key") == Some(k1), "one entry, naming the key it has")
+  lw_must(pt_signed_in(w) is Some(d) && d.sign_key == Some(k1), "the trusted device's lock names it")
+  let after = w.fresh.safe_mode_view_for(PT_WS)
+  lw_must(after.signs && !after.me.unsigned, "it signs again, nothing more asked")
+  lw_must(w.fresh.pair_waiting_in(phone).0.length() == 0, "it waits nowhere")
+}
+
+test "pair: a bound member's app the workspace lock names no key of, or the one it has, waits for no approval" {
+  for named in [None, Some(pt_keys().n_sign)] {
+    let w = bk_world("bk-none-" + named.is_some().to_string(), named)
+    let seen = w.fresh.safe_mode_view_for(PT_WS)
+    lw_must(!seen.me.unsigned && seen.signs == named.is_some(), "nothing asked on the page")
+    lw_must(w.fresh.pair_waiting_in(lw_pub_hex(w.k.n_base)).0.length() == 0, "nor of another device")
+  }
+}

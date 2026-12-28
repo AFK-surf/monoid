@@ -55,7 +55,7 @@ pub struct StationInfoItem {
   pub address : String
   pub name : String
   pub row : () -> Option[codec::Json]
-  pub net : Option[() -> Option[codec::Json]]
+  pub net : Option[() -> Option[core_bus::TypedStationNet]]
   pub cpu_busy : Option[() -> Bool]
   pub show : StationInfoShow
   pub note : String
@@ -85,9 +85,8 @@ pub fn station_info_from_source(src : sfbase::Source, address : String, name : S
       find_station_row(sfbase::station_rows(src, ws).value, address)
     }
   }
-  let net : Option[() -> Option[codec::Json]] = if show.net && address != "" {
-    let t = src.topic("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) }))
-    Some(fn() { t.get().value })
+  let net : Option[() -> Option[core_bus::TypedStationNet]] = if show.net && address != "" {
+    Some(station_net_from(src, address))
   } else {
     Option::None
   }
@@ -119,9 +118,8 @@ pub fn station_info_from_core(core : settings::Core, address : String, name : St
       }
     }
   }
-  let net : Option[() -> Option[codec::Json]] = if show.net && address != "" {
-    let t = (core.topic)("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) }))
-    Some(fn() { t.get().value })
+  let net : Option[() -> Option[core_bus::TypedStationNet]] = if show.net && address != "" {
+    Some(station_net_in(core, address))
   } else {
     Option::None
   }
@@ -130,53 +128,11 @@ pub fn station_info_from_core(core : settings::Core, address : String, name : St
 }
 
 ///|
-fn station_info_net_text(row : Option[codec::Json], net_topic : Option[() -> Option[codec::Json]]) -> String {
-  let n = match net_topic {
-    Some(get) =>
-    match get() {
-      v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => v
-      _ => settings::field(row, "net")
-    }
-    Option::None => settings::field(row, "net")
-  }
-  match n {
-    Some(codec::Json::Object(_)) => {
-      let path = settings::text(n, "path")
-      let rtt = settings::text(settings::field(n, "rtt"), "text")
-      let primary = if path != "" && rtt != "" {
-        path + " · " + rtt
-      } else if path != "" {
-        path
-      } else {
-        rtt
-      }
-      let p2p = settings::field(n, "p2p")
-      let p2p_text = match p2p {
-        Some(codec::Json::Object(_)) => {
-          let pp = settings::text(p2p, "path")
-          let pr = settings::text(settings::field(p2p, "rtt"), "text")
-          if pp != "" && pr != "" {
-            "P2P " + pp + " " + pr
-          } else if pp != "" {
-            "P2P " + pp
-          } else if pr != "" {
-            "P2P " + pr
-          } else {
-            ""
-          }
-        }
-        _ => ""
-      }
-      if primary != "" && p2p_text != "" {
-        primary + " · " + p2p_text
-      } else if primary != "" {
-        primary
-      } else {
-        p2p_text
-      }
-    }
-    _ => ""
-  }
+fn station_info_net_text(net : Option[() -> Option[core_bus::TypedStationNet]]) -> String {
+  guard net is Some(get) && get() is Some(n) else { return "" }
+  let joined = fn(words : Array[String], by : String) { collections::arr_filter(words, fn(w) { w != "" }).join(by) }
+  let p2p = joined([settings::net_p2p_path(n.p2p), settings::figure_text(settings::net_p2p_rtt(n.p2p))], " ")
+  joined([n.path, settings::figure_text(n.rtt), if p2p != "" { "P2P " + p2p } else { "" }], " · ")
 }
 
 ///|
@@ -258,7 +214,7 @@ fn station_info_item_node(parent : view::View, item : StationInfoItem, loc~ : St
   }
   let net_sig = signals::computed(fn(_) {
     if item.show.net && online() {
-      station_info_net_text(row(), item.net)
+      station_info_net_text(item.net)
     } else {
       ""
     }
@@ -399,9 +355,10 @@ pub fn station_info_card_node(parent : view::View, stations : Array[StationInfoI
         si_card()
       }
     }, loc="src/sfpages/station_info_node.pion@stillfail")
-    card.radius(.Is(if small { sf::row_corner } else { sf::quiet_card_corner }), loc="src/sfpages/station_info_node.pion@stillfail") |> ignore
+    let radius = sf::look_corner(if small { sf::row_corner } else { sf::quiet_card_corner })
+    card.radius(.Is(radius), loc="src/sfpages/station_info_node.pion@stillfail") |> ignore
     if !small {
-      card.min_height(.Is(Some(sf::quiet_card_corner * 2.0)), loc="src/sfpages/station_info_node.pion@stillfail") |> ignore
+      card.min_height(.Is(Some(radius * 2.0)), loc="src/sfpages/station_info_node.pion@stillfail") |> ignore
     }
     for i, item in stations {
       if i > 0 {

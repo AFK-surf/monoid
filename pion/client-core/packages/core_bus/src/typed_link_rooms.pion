@@ -1,0 +1,24 @@
+// Where this person's own AIs say their monoid.link chats stand (`linkRooms`), as the core makes it and the app reads it,
+// whole (`view_pipe.pion`). The names are `shared/shapes/link-rooms.ts`' own, and so is what each field says.
+
+import "json"
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLinkRoom {
+  pub channel : String
+  pub waiting : Rows[String]
+  pub done : Rows[String]
+  pub open : Rows[String]
+  pub at : Int64
+  pub up_to : Int64
+  #json(default = "")
+  pub station : String
+  #json(default = "")
+  pub session : String
+}
+
+#derive(Eq, Json)
+pub struct TypedLinkRoomsView {
+  pub items : Rows[TypedLinkRoom]
+}

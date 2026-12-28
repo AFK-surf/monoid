@@ -1,0 +1,20 @@
+import "host_connects"
+
+test "connect shutdown rejects a buffered group call after the actor stops" (w : World) {
+  let router = GroupShellRouter::new()
+  let transport = host_connects::GroupShellTransport::new()
+  let reply : Channel[host_connects::GroupShellDone] = Channel::new(1)
+  let req = host_connects::GroupShellReq::{ op: "iroh.close", args_json: "{}", bytes_b64: None, reply }
+  debug_assert(transport.req_tx.send(move req))
+  // Force the last request to reach the forwarding thread only after the actor's final drain.
+  transport.req_tx.close()
+  router.close_all()
+  scope(w, fn(s : Scope) -> Unit {
+    router.start_forwarder(s, transport)
+    match reply.recv_timeout(500L) {
+      Ok(Some(done)) => debug_assert(done.error == Some("station stopping"))
+      _ => debug_assert(false, "the stopped actor cannot deliver a shell completion")
+    }
+  })
+  debug_assert(router.state.with_lock(fn(state) { state.waiters.keys().length() == 0 }))
+}

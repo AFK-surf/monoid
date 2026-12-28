@@ -1,5 +1,6 @@
+import "base_codec"
 import "grant_proto"
-import "sqlite_ffi"
+import "sql_db"
 
 // 1:1 parity tests for `station/test/adb-title-notify-bounded.test.ts` (all 9 cases)
 // plus real non-zero `SQLITE_STMTSTATUS_VM_STEP` boundedness checks.
@@ -53,14 +54,10 @@ fn tn_open_world(extra_members : Int) -> DevicesStore {
     let mut n = 0
     while n < extra_members {
       let sess = "other-" + n.to_string()
-      let stmt = match store.db.prepare("INSERT INTO thread_sessions(thread, session, joined_at) VALUES(1, ?1, ?2)") {
-        Ok(s) => s
-        Err(e) => panic("prep join: " + e.message)
-      }
-      let _ = stmt.bind_text(1, sess)
-      let _ = stmt.bind_int64(2, (n + 1).to_int64())
-      debug_assert(stmt.step() == sqlite_ffi::SQLITE_DONE, "insert member")
-      let _ = stmt.finalize()
+      debug_assert(store.db.run(
+        "INSERT INTO thread_sessions(thread, session, joined_at) VALUES(1, ?1, ?2)",
+        [base_codec::json_str(sess), sql_db::int64_to_json((n + 1).to_int64())],
+      ).is_ok(), "insert member")
       n = n + 1
     }
     debug_assert(store.db.exec("COMMIT;").is_ok(), "commit")
@@ -70,38 +67,39 @@ fn tn_open_world(extra_members : Int) -> DevicesStore {
 
 fn tn_add_req(store : DevicesStore, id : String, status : grant_proto::GrantStatus, session : String) -> grant_proto::PhoneRequestRecord {
   let r = tn_make_req(id, status, session)
-  let stmt = match store.db.prepare("INSERT INTO adb_requests(id, session, owner, status, body) VALUES(?1, ?2, ?3, ?4, ?5)") {
-    Ok(s) => s
-    Err(e) => panic("prep req: " + e.message)
-  }
-  let _ = stmt.bind_text(1, r.id)
-  let _ = stmt.bind_text(2, r.session)
-  let _ = stmt.bind_text(3, r.owner)
-  let _ = stmt.bind_text(4, status_to_sql(r.status))
-  let _ = stmt.bind_text(5, r.to_json())
-  debug_assert(stmt.step() == sqlite_ffi::SQLITE_DONE, "insert req")
-  let _ = stmt.finalize()
+  debug_assert(store.db.run(
+    "INSERT INTO adb_requests(id, session, owner, status, body) VALUES(?1, ?2, ?3, ?4, ?5)",
+    [
+      base_codec::json_str(r.id),
+      base_codec::json_str(r.session),
+      base_codec::json_str(r.owner),
+      base_codec::json_str(status_to_sql(r.status)),
+      base_codec::json_str(r.to_json()),
+    ],
+  ).is_ok(), "insert req")
   r
 }
 
-fn tn_explain(db : sqlite_ffi::Db, sql : String, args : Array[(Int, String, Int64, Bool)]) -> String {
-  let stmt = match db.prepare("EXPLAIN QUERY PLAN " + sql) {
-    Ok(s) => s
-    Err(e) => panic("explain: " + e.message)
-  }
+fn tn_explain(db : sql_db::Db, sql : String, args : Array[(Int, String, Int64, Bool)]) -> String {
+  let params : Array[base_codec::Json] = []
   for a in args {
     if a.3 {
-      let _ = stmt.bind_int64(a.0, a.2)
+      params.push(sql_db::int64_to_json(a.2))
     } else {
-      let _ = stmt.bind_text(a.0, a.1)
+      params.push(base_codec::json_str(a.1))
     }
   }
   let parts : Array[String] = []
-  while stmt.step() == sqlite_ffi::SQLITE_ROW {
-    parts.push(stmt.column_text(3))
+  match db.each_row(
+    "EXPLAIN QUERY PLAN " + sql,
+    params,
+    fn(row : sql_db::RowCursor) -> Unit {
+      parts.push(row.str(3))
+    },
+  ) {
+    Ok(_) => parts.join(" | ")
+    Err(e) => panic("explain: " + e.message)
   }
-  let _ = stmt.finalize()
-  parts.join(" | ")
 }
 
 test "parity(adb-title-notify-bounded): a changed chat skips members with no shown phone request (O(1) rows & vm_steps)" {

@@ -1,0 +1,837 @@
+import "codec"
+import "collections"
+import "paint"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// 连接远程: 远程's machines as a page lists them (remote_connect_machines_node, one for every page of them): 在线机器, a
+// line each pressed whole (its mark, its name over how it is), those at work first, so twenty of them are seen at a
+// glance as two are. A line pressed opens at once what its end says: the machine's screen (桌面), else a new terminal,
+// else its browser. What else is on it (its browser, a phone plugged into it, what runs there to take over, 新建终端)
+// opens under it by the arrow at its end, one machine's at a time, the only machine's from the start. One with nothing
+// to open says why at its end; those offline are counted in one line under them, which opens them. A phone's 远程 lists
+// the same machines by the same rules as lines of its own list (remote_machines_node). It is a page of its own
+// as 新建对话 is, never a panel over another: the wide frame's canvas while no tab is shown (remote_hub_node: its
+// sidebar's 连接远程 and ⌘T show it, the tabs kept beside it, remote_connect_show), a phone's page over 远程 (the bottom
+// bar's ＋, Page::RemoteConnect: remote_connect_page_node), which what it opens takes the place of. No search is asked
+// for first: past remote_quiet_most machines a quiet filter's line comes over them.
+
+///|
+/// 连接远程 in workspace `ws` on the wide frame (its sidebar's 连接远程, ⌘T): 远程 in place, no tab shown, its canvas the
+/// machines (remote_hub_node), every tab kept in the list beside it; then `on_pick` (the canvas brought in where the
+/// pane is a tape's).
+pub fn remote_connect_show(ws : String, on_pick? : () -> Unit) -> Unit {
+  if !(sfbase::app.nav.top() is sfbase::Page::Place("remote")) {
+    sfbase::go_place("remote", kept=true) |> ignore
+  }
+  sfbase::remote_space_select(ws, "")
+  match on_pick {
+    Some(f) => f()
+    Option::None => ()
+  }
+}
+
+///|
+/// The new 远程's transient parts put away (its switch turned off: sfbase's remote_workspace_off_reset): 连接远程's page
+/// of a phone closed, 一键整理's plan let go of, what a mouse carries dropped nowhere.
+fn remote_workspace_transient_reset() -> Unit {
+  sfbase::close_page(.RemoteConnect) |> ignore
+  sfbase::remote_plan_set(Option::None)
+  rdrag.what.set(Option::None)
+  rdrag.over.set("")
+}
+
+///|
+/// 连接远程 as a phone's page in `v` (Page::RemoteConnect, over 远程 as a new chat is over the chats), of workspace
+/// `ws`, its frame `frame`, `on_back` where it is gone back from (to 远程): its title, past a few machines a filter's line,
+/// the machines a line each as wide as the page (remote_connect_machines_node); what a line opens takes this page's place
+/// on the stack (sfbase's page_left_under_top), so back from it is 远程. With 实验性功能's remoteWorkspace turned off,
+/// gone.
+pub fn remote_connect_page_node(v : view::View, src : sfbase::Source, ws : () -> String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, tips? : sf::TipLayer) -> Unit {
+  let tips = match tips {
+    Some(t) => t
+    Option::None => sf::TipLayer::new(fn() { Option::None })
+  }
+  let field = ui::Field::new(text="")
+  let query : signals::Computed[String] = signals::computed(fn(_) { sf::lower(utf16::trim(field.text(), chars=" \t\n\r\u{3000}")) }, same=fn(a : String, b : String) { a == b }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  let m = RemoteMachines::new(src, ws, query)
+  v.reacts(fn() { !sfbase::remote_workspace_on(src) }, at_start=false, fn(off) {
+    if off {
+      sfbase::close_page(.RemoteConnect) |> ignore
+    }
+  })
+  let picked = fn() { sfbase::page_left_under_top(.RemoteConnect) }
+  sf::page_node(v, fn() { sf::t("web-pages.remote.connect") }, fn() {
+    if m.stations.get().is_empty() && m.away.get().is_empty() { ["none"] } else { ["machines"] }
+  }, fn(b, key) {
+    if key == "none" {
+      remote_empty_node(b, ws, .Whole)
+      return
+    }
+    // (as wide as the page, past its sides' room: its lines' grounds and hairlines to the screen's sides)
+    b.box(fn(e) {
+      e.margin(.Is((-arc_page_side, 0.0, -arc_page_side, 0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      e.show(fn() { m.filters() }, fn(f) {
+        f.padding(.Is((remote_sheet_in, 0.0, remote_sheet_in, 0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+        sf::search_input_node(f, field, fn() { sf::t("web-pages.remote.hub.search") }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      remote_connect_machines_node(e, src, m, picked, inset=remote_sheet_in)
+      e.show(fn() { m.listed().is_empty() && m.away_listed().is_empty() }, fn(n) {
+        n.padding(.Is((remote_sheet_in, 0.0, remote_sheet_in, 0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+        sf::words_node(n, fn() { sf::t("web-pages.remote.hub.noMatch") }, fn() { ui::text_style(size=.Ui, color=.Muted) }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    |> ignore
+  }, on_back=on_back, frame=frame, tips=tips)
+}
+
+///|
+/// What 远程's machines are as a page lists them: workspace `ws`'s online stations, each one's
+/// views (sessions) that can be taken over (none open now, the person's alone where 与我有关), and those offline
+/// (`away`); the machines those `query` finds by their names.
+struct RemoteMachines {
+  src : sfbase::Source
+  ws : () -> String
+  query : signals::Computed[String]
+  stations : signals::Computed[Array[(String, String)]]
+  away : signals::Computed[Array[RemoteAway]]
+  me : () -> String
+  asks_t : Bool
+}
+
+///|
+fn RemoteMachines::new(src : sfbase::Source, ws : () -> String, query : signals::Computed[String]) -> RemoteMachines {
+  RemoteMachines::{
+    src: src,
+    ws: ws,
+    query: query,
+    stations: signals::computed(fn(_) { remote_online_stations(src, ws()) }, same=fn(a, b) { a == b }, loc="src/sfpages/remote_launcher_node.pion@stillfail"),
+    away: signals::computed(fn(_) { remote_offline_stations(src, ws()) }, same=fn(a, b) { a == b }, loc="src/sfpages/remote_launcher_node.pion@stillfail"),
+    me: fn() {
+      match sfbase::workspace_in_view(src).0 {
+        Some(w) => w.email
+        Option::None => ""
+      }
+    },
+    asks_t: (src.asks_terminals)(),
+  }
+}
+
+///|
+/// Whether 全部 is chosen (every view on the machines, not the person's alone). Followed.
+fn RemoteMachines::all(self : RemoteMachines) -> Bool {
+  sfbase::remote_shows_all((self.ws)())
+}
+
+///|
+/// The name station `address` is shown by. Followed.
+fn RemoteMachines::name_of(self : RemoteMachines, address : String) -> String {
+  match collections::arr_find_first(self.stations.get(), fn(s) { s.0 == address }) {
+    Some(s) => s.1
+    Option::None => remote_station_name(self.src, address)
+  }
+}
+
+///|
+/// Station `address`'s views that can be taken over, `mine_only` the person's alone: none open now (in a tab or a
+/// window of its own: 远程's list's 已打开 lists those), never its display (its 桌面 key opens it). Followed.
+fn RemoteMachines::views(self : RemoteMachines, address : String, mine_only : Bool) -> Array[RemoteRow] {
+  let open = remote_hub_open_pages()
+  collections::arr_filter(remote_station_rows(self.src, address, self.asks_t, me=(self.me)()), fn(r) {
+    r.kind != "desktop" && !remote_hub_open_now(r, open) && (!mine_only || r.mine)
+  })
+}
+
+///|
+/// Those offline listed: all of them, or where words are asked those whose name they find. Followed.
+fn RemoteMachines::away_listed(self : RemoteMachines) -> Array[RemoteAway] {
+  let q = self.query.get()
+  if q == "" { self.away.get() } else { collections::arr_filter(self.away.get(), fn(a) { sf::lower(a.name).contains(q) }) }
+}
+
+///|
+/// What station `address` has said of what is on it: its screens, then its terminals where the app asks for them.
+/// Followed.
+fn RemoteMachines::says(self : RemoteMachines, address : String) -> Array[sfbase::TopicState] {
+  let of : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", settings::str(address))])
+  let out = [self.src.topic("screens", of).get()]
+  if self.asks_t { out.push(self.src.topic("terminals", of).get()) }
+  out
+}
+
+///|
+/// Whether anything on the machines is someone else's (与我有关 / 全部 worth a choice), a device on one never: its
+/// machine's line has it either way (remote_connect_views). Followed.
+fn RemoteMachines::others(self : RemoteMachines) -> Bool {
+  collections::arr_any(self.stations.get(), fn(st) { collections::arr_any(self.views(st.0, false), fn(r) { !r.mine && r.kind != "simulator" }) })
+}
+///|
+/// Whether the filter's line is there: past remote_quiet_most machines, those offline among them as it finds them too,
+/// or words in it. Followed.
+fn RemoteMachines::filters(self : RemoteMachines) -> Bool {
+  self.query.get() != "" || self.stations.get().length() + self.away.get().length() > remote_quiet_most
+}
+
+///|
+/// Whether station `address` is at work: an agent driving a screen of it, or something on it to take over (as chosen,
+/// whatever the words). Followed.
+fn RemoteMachines::busy(self : RemoteMachines, address : String) -> Bool {
+  remote_station_driven(self.src, address) || !self.views(address, !self.all()).is_empty()
+}
+
+///|
+/// The machines listed, those at work first (each in the order they came), the rest after: all of them, or where
+/// words are asked those whose name they find. Followed.
+fn RemoteMachines::listed(self : RemoteMachines) -> Array[(String, String)] {
+  let q = self.query.get()
+  let found = if q == "" {
+    self.stations.get()
+  } else {
+    collections::arr_filter(self.stations.get(), fn(st) { sf::lower(st.1).contains(q) })
+  }
+  let busy = collections::arr_filter(found, fn(st) { self.busy(st.0) })
+  for st in found {
+    if !self.busy(st.0) {
+      busy.push(st)
+    }
+  }
+  busy
+}
+
+///|
+/// What runs on the machines listed to take over (as chosen and found), in their order, each with its machine's name
+/// (`machine`: drawn in a slot of its own beside what it says), the last said so. Followed.
+fn RemoteMachines::running(self : RemoteMachines) -> Array[RemoteRow] {
+  let all : Array[RemoteRow] = []
+  for st in self.listed() {
+    for r in self.views(st.0, !self.all()) {
+      all.push(RemoteRow::{ ..r, machine: st.1 })
+    }
+  }
+  let out : Array[RemoteRow] = []
+  for i, r in all {
+    out.push(RemoteRow::{ ..r, last: i == all.length() - 1 })
+  }
+  out
+}
+
+///|
+/// How station `address` is, under its name: an agent driving its screen, else what its row says of it (its summary,
+/// else its line), else nothing. Followed.
+fn remote_station_said(src : sfbase::Source, ws : String, address : String) -> String {
+  let screens = settings::items(src.topic("screens", collections::ordered_map_from_array([("station", settings::str(address))])).get().value, "screens")
+  if collections::arr_any(screens, fn(sc) { settings::flag(Some(sc), "agent") }) {
+    return sf::t("web-pages.remote.agentDriving")
+  }
+  match sfbase::station_rows(src, ws).value {
+    Some(codec::Json::Array(rows)) =>
+    match collections::arr_find_first(rows, fn(r) { settings::text(Some(r), "station") == address }) {
+      Some(r) => {
+        let s = settings::text(Some(r), "summary")
+        if s != "" { s } else { settings::text(Some(r), "line") }
+      }
+      Option::None => ""
+    }
+    _ => ""
+  }
+}
+
+///|
+/// Whether an agent drives a screen of station `address` now. Followed.
+fn remote_station_driven(src : sfbase::Source, address : String) -> Bool {
+  collections::arr_any(settings::items(src.topic("screens", collections::ordered_map_from_array([("station", settings::str(address))])).get().value, "screens"), fn(sc) { settings::flag(Some(sc), "agent") })
+}
+
+///|
+/// What runs on a machine to take over as a line of 远程's list's 已打开 (`line`, standing `at`), as `item` says it
+/// now: its mark (in the accent while an agent drives it or it is a sign-in's), its name and its machine's name beside
+/// it (cut in proportion where the line is short), how it stands after them; pressed, opened (remote_row_open) then `on_pick`; right clicked or
+/// held, its menu (结束会话 / 关闭标签页 among it): no × of its own.
+fn remote_line_row_node(line : view::View, src : sfbase::Source, ws : () -> String, tips : sf::TipLayer, item : () -> RemoteRow, on_pick : () -> Unit, at? : sf::ListAt) -> Unit {
+  let at = at.unwrap_or(.Side)
+  ignore(tips)
+  let first = signals::untracked(item)
+  line.box(fn(slot) {
+    sf::style_node(slot, fn() { arc_row_slot(at) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    // (no × of its own: what runs on a machine is ended only by its menu's 结束会话 / 关闭标签页, never by a slip of the
+    // hand on its line; its end on its way a ring at its end)
+    let doing = fn() { remote_row_doing(src, item()) }
+    // (right clicked or held by a finger: its menu, 结束会话 / 关闭标签页 there)
+    let open_menu = fn(x : Double, y : Double) {
+      let menu = remote_row_menu_items(src, signals::untracked(ws), signals::untracked(item))
+      if !menu.is_empty() {
+        sf::menu(menu, from=sf::at_point(x, y))
+      }
+    }
+    // (its machine's name beside its title, as a tab's line says its station's: the list's lines alike, how it stands
+    // in a slot of its own after it)
+    let row = arc_line_row_node(slot, at, first.icon, fn() { item().title }, fn() { item().machine }, fn() { false }, fn() { item().agent || item().lit }, fn() {
+      remote_row_open(src, signals::untracked(item))
+      on_pick()
+    }, icon_now=fn() { item().icon }, end_room=fn() { if doing() { sf::row_keys_room(1) } else { 0.0 } }, shares=true, status=fn() { item().status }, compact=true, held=fn(d) { open_menu(d.wx, d.wy) })
+    row.on_menu(fn(m) { open_menu(m.wx, m.wy) }) |> ignore
+    slot.show(doing, fn(o) {
+      // (its ring a key's face across, in the column a key would stand in: remote_ring_box pads a box of its own)
+      rrow_keys_box(o, at)
+      o.box(fn(k) {
+        sf::spinner_node(remote_ring_box(k), size=row_icon, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Station `address`'s display, where it has one. Followed.
+fn remote_station_desktop(src : sfbase::Source, address : String) -> Option[codec::Json] {
+  let screens = settings::items(src.topic("screens", collections::ordered_map_from_array([("station", settings::str(address))])).get().value, "screens")
+  collections::arr_find_first(screens, fn(sc) { settings::text(Some(sc), "kind") == "desktop" })
+}
+
+///|
+/// What a machine's line does as it is pressed (remote_connect_of): `ConnectOpens` opens what its end says ("desktop",
+/// "terminal": a new one, "browser"); `ConnectUnfolds` has nothing it opens itself, but something is on it (a phone
+/// plugged in, what runs there), so that opens under it; `ConnectWaits` its station has not said yet what it has;
+/// `ConnectNone` nothing there to open, its end saying why.
+#derive(Eq)
+enum RemoteConnect {
+  ConnectOpens(String)
+  ConnectUnfolds
+  ConnectWaits
+  ConnectNone
+}
+
+///|
+/// What runs on station `address` that can be taken over (its terminals, its browser's tabs; never its display, which
+/// 查看桌面 opens), as 与我有关 / 全部 chooses: open in a tab or a window of its own too, so it is shown again, never
+/// opened twice. A device on the machine (a phone on its USB, a simulator) is always there as its display is, whatever is
+/// chosen: nobody's view until someone looks at it. Followed.
+fn remote_connect_views(m : RemoteMachines, address : String) -> Array[RemoteRow] {
+  collections::arr_filter(remote_station_rows(m.src, address, m.asks_t, me=(m.me)()), fn(r) { r.kind != "desktop" && (m.all() || r.mine || r.kind == "simulator") })
+}
+
+///|
+/// What station `address`'s line opens as it is pressed: its screen, what people come for, at once where it had one
+/// when last heard from (its page says it where it has gone since); without one a new terminal, else its browser; ""
+/// for none of them, or while the station has not answered whether the one before is there (a machine's screen come a
+/// moment later never finds a terminal opened in its place). Followed.
+fn remote_connect_first(m : RemoteMachines, address : String) -> String {
+  if remote_station_desktop(m.src, address) is Some(_) { return "desktop" }
+  let says = m.says(address)
+  if !sfbase::cap_settled(says[0]) { return "" }
+  if remote_can_term(m.src, address) { return "terminal" }
+  if !collections::arr_all(says, sfbase::cap_settled) { return "" }
+  if remote_can_browse(m.src, address) { "browser" } else { "" }
+}
+
+///|
+/// What else is on station `address`, a line each under its line, in their order, by their keys (remote_connect_item's):
+/// its browser, what runs there to take over (`runs`; without, the devices on it alone, always: 远程's list says the
+/// rest under 已打开), the phones that wait (remote_waiting_phones), a new terminal; never what its line opens itself
+/// (remote_connect_first), so its browser and a new terminal are left out while which of them that is waits for its
+/// answer: no line under it goes as it answers. Followed.
+fn remote_connect_rest(m : RemoteMachines, address : String, runs : Bool) -> Array[String] {
+  let first = remote_connect_first(m, address)
+  let told = first != "" || collections::arr_all(m.says(address), sfbase::cap_settled)
+  let out : Array[String] = []
+  if told && first != "browser" && remote_can_browse(m.src, address) { out.push("browser") }
+  for r in remote_connect_views(m, address) {
+    if runs || r.kind == "simulator" { out.push("v/" + r.key) }
+  }
+  for p in remote_waiting_phones(m.src, address) { out.push(p.key) }
+  if told && first != "terminal" && remote_can_term(m.src, address) { out.push("terminal") }
+  out
+}
+
+///|
+/// What station `address`'s line does as it is pressed (RemoteConnect; `runs` as remote_connect_rest's). Followed.
+fn remote_connect_of(m : RemoteMachines, address : String, runs : Bool) -> RemoteConnect {
+  let first = remote_connect_first(m, address)
+  if first != "" { return .ConnectOpens(first) }
+  if !remote_connect_rest(m, address, runs).is_empty() { return .ConnectUnfolds }
+  if collections::arr_all(m.says(address), sfbase::cap_settled) { .ConnectNone } else { .ConnectWaits }
+}
+
+///|
+/// Station `address`'s line pressed: what it does (remote_connect_of) done, `unfold` where that is what opens under it,
+/// then `on_pick` where something was opened; with nothing to open or its station not heard yet, said so with what to do.
+fn remote_connect_press(m : RemoteMachines, address : String, runs : Bool, unfold : () -> Unit, on_pick : () -> Unit) -> Unit {
+  match signals::untracked(fn() { remote_connect_of(m, address, runs) }) {
+    .ConnectOpens(what) => if remote_connect_open(m.src, address, what) { on_pick() }
+    .ConnectUnfolds => unfold()
+    // (by the first of its answers that has not come)
+    .ConnectWaits =>
+    if collections::arr_find_first(signals::untracked(fn() { m.says(address) }), fn(st) { !sfbase::cap_settled(st) }) is Some(st) {
+      sfbase::station_wait_said(m.src, address, st)
+    }
+    .ConnectNone => sfbase::toast_later(signals::untracked(fn() { remote_connect_why(m, address) }))
+  }
+}
+
+///|
+/// Which machine's line is open under it, among those listed: the one chosen (`open`: its address, "" where it was shut
+/// again), or with none chosen yet the only machine online, all it has seen at once. Followed.
+fn remote_connect_unfolded(m : RemoteMachines, open : signals::Signal[Option[String]]) -> String {
+  match open.get() {
+    Some(address) => address
+    Option::None => {
+      let all = m.stations.get()
+      if all.length() == 1 { all[0].0 } else { "" }
+    }
+  }
+}
+
+///|
+/// What station `address`'s line says at its end, `how` it is connected to: what it opens, or in a few words why it
+/// opens nothing; nothing where the rest opens under it or is not known yet. Followed.
+fn remote_connect_end_words(m : RemoteMachines, address : String, how : RemoteConnect) -> String {
+  match how {
+    .ConnectOpens("desktop") => sf::t("web-pages.remote.openDesktop")
+    .ConnectOpens("terminal") => sf::t("web-pages.remote.connectNewTerminal")
+    .ConnectOpens(_) => sf::t("web-pages.remote.openBrowser")
+    .ConnectUnfolds | .ConnectWaits => ""
+    .ConnectNone => sf::t(if remote_connect_old(m, address) is Some(_) { "web-pages.remote.connectOutdated" } else { "web-pages.remote.why.noAccess" })
+  }
+}
+
+///|
+/// What station `address` opens as `what` ("desktop": its display; "terminal": a new terminal; else its browser), as it
+/// is now. Whether it was opened.
+fn remote_connect_open(src : sfbase::Source, address : String, what : String) -> Bool {
+  match what {
+    "desktop" => {
+      guard signals::untracked(fn() { remote_station_desktop(src, address) }) is Some(sc) else { return false }
+      sfbase::open_screen(address, settings::text(Some(sc), "id"), Some(settings::text(Some(sc), "title")))
+      true
+    }
+    "terminal" => {
+      sfbase::open_terminal(address, "new", "", "")
+      true
+    }
+    _ => remote_browser_view(src, address)
+  }
+}
+
+///|
+/// Station `address`'s answer that it is too old to say what is on it, where that is why it has nothing to open; none
+/// where the person may open nothing there (its station or the core lets them in to none of it, or they are a read-only
+/// member and it has no screen to look at). Followed.
+fn remote_connect_old(m : RemoteMachines, address : String) -> Option[sfbase::TopicState] {
+  let says = m.says(address)
+  if collections::arr_any(says, fn(t) { settings::flag(t.value, "denied") }) { return Option::None }
+  collections::arr_find_first(says, fn(t) { settings::flag(t.value, "outdated") })
+}
+
+///|
+/// Why nothing can be opened on station `address`, whole, with what to do about it: that it is to be updated, in its own
+/// words where it has them, else who can let the person in (remote_connect_old). Followed.
+fn remote_connect_why(m : RemoteMachines, address : String) -> String {
+  match remote_connect_old(m, address) {
+    Some(t) => {
+      let note = settings::text(t.value, "note")
+      if note != "" { note } else { sf::t("web-pages.remote.why.outdated") }
+    }
+    Option::None => sf::t("web-pages.remote.connectDenied", args=[("name", m.name_of(address))])
+  }
+}
+
+///|
+/// 在线机器 (N) in `v`, `m`'s machines a line each (remote_connect_machine_node), those at work first, what else is on
+/// one open under its line, one machine's at a time (remote_connect_unfolded); then those offline, counted in a line of
+/// their own (remote_connect_away_node). What is opened then `on_pick`. `inset`: how far in from `v`'s sides their marks
+/// and the headings' words stand (a finger's: a hairline between two lines, from their words' start).
+fn remote_connect_machines_node(v : view::View, src : sfbase::Source, m : RemoteMachines, on_pick : () -> Unit, inset~ : Double) -> Unit {
+  // (a line's ground where it does not run to its page's sides: a row's corner)
+  let corner = fn() { sf::look_corner(sf::row_corner) }
+  let open : signals::Signal[Option[String]] = signals::signal(Option::None)
+  v.show(fn() { !m.listed().is_empty() }, fn(b) {
+    b.box(fn(h) {
+      sf::style_node(h, fn() { ui::style(row=true, w=.Full, align=.ACenter, pl=sf::room_of(inset), pr=sf::room_of(inset), pt=sf::room_of(remote_sheet_head_over), pb=sf::room_of(remote_sheet_head_under)) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      let words = fn() { sf::t("web-pages.remote.machinesOnline", args=[("count", m.listed().length().to_string())]) }
+      h.says(.By(fn() { Some(view::said(.Heading, label=words())) }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      sf::words_node(h, words, fn() { folder_loose_words }, loc="src/sfpages/remote_launcher_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    |> ignore
+    b.each(fn() { m.listed() }, fn(st) { st.0 }, fn(row, item) {
+      let address = signals::untracked(fn() { item.get().0 })
+      let first = fn() { collections::opt_map(collections::arr_iter(m.listed()).find_first(fn(_) { true }), fn(st) { st.0 }) == Some(address) }
+      remote_connect_machine_node(row, src, m, address, first, open, inset, corner, on_pick)
+    }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  v.show(fn() { !m.away_listed().is_empty() }, fn(b) { remote_connect_away_node(b, src, m, inset, corner) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+}
+
+///|
+/// A line's ground in `l` as it is pointed at (`lit`) or pressed: a pointer's the hover's, a finger's pressed a shade of
+/// the ink; square where it runs to its page's sides (`bleed`), else `corner` round.
+fn remote_connect_ground(l : view::View, finger : Bool, bleed : Bool, corner : () -> Double, lit : () -> Bool) -> Unit {
+  if !bleed {
+    l.radius(.By(corner), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+  }
+  l
+  .ground(.By(fn() {
+    if finger {
+      if l.press_shown() { sf::alpha(sf::theme().p.text, 0.05) } else { 0L }
+    } else if lit() {
+      sf::theme().p.hover
+    } else {
+      0L
+    }
+  }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// A finger's hairline over a line of the machines in `col`, from its words' start, while `on` (none over the first).
+fn remote_connect_rule_node(col : view::View, inset : Double, on : () -> Bool) -> Unit {
+  col.show(at_once=true, on, fn(r) {
+    r
+    .over(.Is(true), edges=(Some(inset + remote_sheet_mark + remote_sheet_mark_gap), Some(0.0), Some(0.0), Option::None), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    .height(.Is(Some(1.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    .presses(.Is(false))
+    .ground(.By(fn() { sf::alpha(sf::theme().p.text, remote_sheet_rule_ink) }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+}
+
+///|
+/// A machine's line as it looks in `l` (one online's, one offline's), its words `inset` in from its sides: station
+/// `address`'s own mark (the accent's while `strong`: an agent drives it) and what `end` makes at its end beside its
+/// name's line alone, how it is (`said`) under its name, each cut short on its line. While `faint` nothing on it can be
+/// opened now: its mark faint, its name as quiet as what is under it.
+fn remote_connect_line_look(l : view::View, src : sfbase::Source, m : RemoteMachines, address : String, inset : Double, name : () -> String, said : () -> String, strong : () -> Bool, faint : () -> Bool, end : (view::View) -> Unit) -> Unit {
+  let t = fn() { sf::theme() }
+  let marks = fn() { remote_station_marks(src, (m.ws)(), address) }
+  l
+  .lies_along(.Is(.Middle), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  .gap(.Is(remote_sheet_words_gap), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  .min_height(.Is(Some(if signals::untracked(remote_key_finger) { remote_sheet_row_h } else { remote_connect_row_h })), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  .padding(.Is((inset, remote_connect_line_pad, inset, remote_connect_line_pad)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  |> ignore
+  l.box(fn(top) {
+    top.row(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail").gap(.Is(remote_sheet_mark_gap), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+    top.box(fn(b) {
+      b.width(.Is(Some(remote_sheet_mark)), loc="src/sfpages/remote_launcher_node.pion@stillfail").height(.Is(Some(remote_sheet_mark)), loc="src/sfpages/remote_launcher_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/remote_launcher_node.pion@stillfail").alpha(.By(fn() { if faint() { remote_connect_off_alpha } else { 1.0 } }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      sfbase::station_mark_at_node(b, fn() { address }, fn() { marks().0 }, fn() { marks().1 }, sfbase::StationMarkAt::Row, words=fn() { if strong() { t().p.accent } else { t().p.text } }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    |> ignore
+    sf::words_node(top, name, fn() { ui::text_style(size=.Ui, weight=.Medium, color=if faint() { .Muted } else { .Fg }, w=.Cut, wrap=false) }, loc="src/sfpages/remote_launcher_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail").cuts(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+    end(top)
+  }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  |> ignore
+  l.show(fn() { said() != "" }, fn(u) {
+    u.min_width(.Is(Some(0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail").padding(.Is((remote_sheet_mark + remote_sheet_mark_gap, 0.0, 0.0, 0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+    // (an agent at work in the ink: the accent too faint for its size on a page's ground at its size; its mark in
+    // the accent says it)
+    sf::words_node(u, said, fn() { ui::text_style(size=.Caption, color=if strong() { .Fg } else { .Muted }, w=.Cut, wrap=false) }, loc="src/sfpages/remote_launcher_node.pion@stillfail").cuts(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+}
+
+///|
+/// Station `address`'s line in `row` (`first`: the list's first; `open`: remote_connect_unfolded's), pressed whole: its
+/// name over how it is, at its end what it opens as it is pressed (桌面, 新建终端, 浏览器), or why nothing (read out as
+/// one that does nothing now, its press kept to say it whole: remote_connect_press); then, where there is more on it, an
+/// arrow in a column of its own, a key beside the line and never in it, which opens under it what each is, a line each
+/// (remote_connect_items_node), the machine's open before shut. `inset` as remote_connect_machines_node's.
+fn remote_connect_machine_node(row : view::View, src : sfbase::Source, m : RemoteMachines, address : String, first : () -> Bool, open : signals::Signal[Option[String]], inset : Double, corner : () -> Double, on_pick : () -> Unit) -> Unit {
+  let t = fn() { sf::theme() }
+  let finger = signals::untracked(remote_key_finger)
+  let name = fn() { m.name_of(address) }
+  let said = fn() { remote_station_said(src, (m.ws)(), address) }
+  let how_c = signals::computed(fn(_) { remote_connect_of(m, address, true) }, same=fn(a, b) { a == b }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  let rest_c = signals::computed(fn(_) { remote_connect_rest(m, address, true) }, same=fn(a : Array[String], b : Array[String]) { a == b }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  row.owns(fn() {
+    how_c.dispose()
+    rest_c.dispose()
+  })
+  |> ignore
+  let how = fn() { how_c.get() }
+  let none = fn() { how() is .ConnectNone }
+  let more = fn() { !rest_c.get().is_empty() }
+  let shown = fn() { more() && remote_connect_unfolded(m, open) == address }
+  let turn = fn() { open.set(Some(if signals::untracked(shown) { "" } else { address })) }
+  let end_words = fn() { remote_connect_end_words(m, address, how()) }
+  // (the arrow's key, over the line's end: the arrow drawn in the line, beside its name, lights as that key is under
+  // the hand)
+  let key : signals::Signal[Option[view::View]] = signals::signal_ref(Option::None)
+  let key_w = sf::dmax(signals::untracked(remote_key_reach), 2.0 * (inset + remote_connect_end / 2.0))
+  row.box(fn(col) {
+    if finger {
+      remote_connect_rule_node(col, inset, fn() { !first() })
+    }
+    col.box(fn(head) {
+      let line = sf::action_box_node(head, name, fn(_) { remote_connect_press(m, address, true, turn, on_pick) }, fn(l) {
+        remote_connect_ground(l, finger, inset >= remote_sheet_in, corner, fn() { sf::lit_in_node(head) })
+        remote_connect_line_look(l, src, m, address, inset, name, said, fn() { remote_station_driven(src, address) }, none, fn(top) {
+          top.show(at_once=true, fn() { end_words() != "" }, fn(e) {
+            // (clear of the arrow's key, which reaches past the arrow)
+            e.shrink(.Is(0.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").margin(.Is((0.0, 0.0, sf::dmax(0.0, key_w - inset - remote_connect_end - remote_sheet_mark_gap), 0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+            sf::words_node(e, end_words, fn() { ui::text_style(size=.Caption, color=.Muted, wrap=false) }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+          // (its arrow's column, kept with no arrow in it: what the lines say at their ends stands in one column)
+          top.box(fn(c) {
+            c.width(.Is(Some(remote_connect_end)), loc="src/sfpages/remote_launcher_node.pion@stillfail").height(.Is(Some(remote_connect_end)), loc="src/sfpages/remote_launcher_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+            let hot = fn() {
+              match key.get() {
+                Some(k) if k.alive() => k.press_shown() || (!finger && sf::lit_node(k))
+                _ => false
+              }
+            }
+            c
+            .rects(.By(fn() {
+              guard hot() else { return [] }
+              let out = (remote_row_key - remote_connect_end) / 2.0
+              let r = if sf::comma_look() { sf::comma_control_corner } else { remote_row_key / 2.0 }
+              [paint::Rect::{ x: -out, y: -out, w: remote_row_key, h: remote_row_key, color: sf::theme().p.hover, corners: (r, r, r, r) }]
+            }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+            |> ignore
+            c.show(at_once=true, more, fn(a) {
+              sf::icon_node(a, "chevron-right", if finger { 14.0 } else { folder_chevron }, .By(fn() { if hot() { t().p.text } else { sf::alpha(t().p.text, folder_chevron_ink) } }), name_now=fn() { if shown() { "chevron-down" } else { "chevron-right" } }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+          }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+          |> ignore
+        })
+      }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      let label = fn() { collections::arr_filter([name(), said(), if none() { remote_connect_why(m, address) } else { end_words() }], fn(w) { w != "" }).join(", ") }
+      line.says(.By(fn() { Some(view::said(.Button, label=label(), disabled=none(), expanded?=if how() is .ConnectUnfolds { Some(shown()) } else { Option::None })) }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      head.show(at_once=true, more, fn(o) {
+        o.over(.Is(true), edges=(Option::None, Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail").width(.Is(Some(key_w)), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+        let k = sf::action_box_node(o, fn() { sf::t(if shown() { "web-pages.files.collapse" } else { "web-pages.files.expand" }, args=[("name", name())]) }, fn(_) { turn() }, fn(b) { b.grow(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore }, expanded=shown, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+        key.set(Some(k))
+      }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    |> ignore
+    sf::fold_part_node(col, shown, fn(body) { remote_connect_items_node(body, m, address, fn() { rest_c.get() }, inset, corner, on_pick) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// One of what is on a machine, as a line under the machine's says it: its mark, its words, how it stands beside them,
+/// whether an agent or a sign-in holds it; opened by `open`, which says whether it was.
+struct RemoteConnectItem {
+  icon : () -> String
+  words : () -> String
+  note : () -> String
+  lit : () -> Bool
+  open : () -> Bool
+}
+
+///|
+/// What key `k` of remote_connect_rest is on station `address`, as it says now: 打开浏览器, 新建终端, or what runs there or
+/// is plugged into it, taken over where it is (shown again where it is open, never opened twice).
+fn remote_connect_item(m : RemoteMachines, address : String, k : String) -> RemoteConnectItem {
+  match k {
+    "browser" => RemoteConnectItem::{ icon: fn() { "web" }, words: fn() { sf::t("web-pages.remote.connectBrowser") }, note: fn() { "" }, lit: fn() { false }, open: fn() { remote_connect_open(m.src, address, "browser") } }
+    "terminal" => RemoteConnectItem::{ icon: fn() { "terminal" }, words: fn() { sf::t("web-pages.remote.connectNewTerminal") }, note: fn() { "" }, lit: fn() { false }, open: fn() { remote_connect_open(m.src, address, "terminal") } }
+    _ => {
+      let view_of = fn() { collections::arr_find_first(remote_connect_views(m, address), fn(r) { "v/" + r.key == k }) }
+      let first = signals::untracked(view_of)
+      let now = fn() { match view_of() { Some(v) => Some(v); Option::None => first } }
+      RemoteConnectItem::{
+        icon: fn() { collections::opt_map_or(now(), "terminal", fn(v) { v.icon }) },
+        words: fn() { collections::opt_map_or(now(), "", fn(v) { v.title }) },
+        // (a device plugged in runs nothing of ours to take over)
+        note: fn() { collections::opt_map_or(now(), "", fn(v) { if v.status != "" { v.status } else if v.id.starts_with("android:") { "" } else { sf::t("web-pages.remote.runningBadge") } }) },
+        lit: fn() { collections::opt_map_or(now(), false, fn(v) { v.agent || v.lit }) },
+        open: fn() {
+          guard signals::untracked(now) is Some(v) else { return false }
+          remote_row_open(m.src, v)
+          true
+        },
+      }
+    }
+  }
+}
+
+///|
+/// Which of station `address`'s phones that wait key `k` of remote_connect_rest is, None where it is none of them.
+/// Followed.
+fn remote_connect_waiting(m : RemoteMachines, address : String, k : String) -> Option[RemoteWaiting] {
+  collections::arr_find_first(remote_waiting_phones(m.src, address), fn(p) { p.key == k })
+}
+
+///|
+/// What else is on station `address` (`rest`: remote_connect_rest), a line each under its line in `body` (open), as far
+/// in as its name; each pressed, opened, then `on_pick` where it was; a phone plugged into it that waits said, never
+/// pressed.
+fn remote_connect_items_node(body : view::View, m : RemoteMachines, address : String, rest : () -> Array[String], inset : Double, corner : () -> Double, on_pick : () -> Unit) -> Unit {
+  let t = fn() { sf::theme() }
+  let finger = signals::untracked(remote_key_finger)
+  body.each(rest, fn(k) { k }, fn(r, key) {
+    let k = signals::untracked(fn() { key.get() })
+    if signals::untracked(fn() { remote_connect_waiting(m, address, k) }) is Some(first) {
+      remote_waiting_item_node(r, fn() { remote_connect_waiting(m, address, k).unwrap_or(first) }, inset, finger)
+      return
+    }
+    let it = remote_connect_item(m, address, k)
+    sf::action_box_node(r, fn() { m.name_of(address) + " " + (it.words)() }, fn(_) { if (it.open)() { on_pick() } }, fn(l) {
+      l
+      .row(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      .gap(.Is(remote_connect_item_gap), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      .min_height(.Is(Some(if finger { remote_key_reach() } else { remote_connect_item_h })), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      .padding(.Is((inset + remote_sheet_mark + remote_sheet_mark_gap, 0.0, inset, 0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      |> ignore
+      remote_connect_ground(l, finger, inset >= remote_sheet_in, corner, fn() { sf::lit_node(l) })
+      sf::icon_node(l, "terminal", remote_connect_item_icon, .By(fn() { if (it.lit)() { t().p.accent } else { t().p.muted } }), name_now=it.icon, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      sf::words_node(l, it.words, fn() { ui::text_style(size=.Ui, w=.Cut, wrap=false) }, loc="src/sfpages/remote_launcher_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail").cuts(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      l.show(fn() { (it.note)() != "" }, fn(n) {
+        n.shrink(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+        sf::words_node(n, it.note, fn() { ui::text_style(size=.Caption, color=if (it.lit)() { .Fg } else { .Muted }, w=.Cut, wrap=false) }, loc="src/sfpages/remote_launcher_node.pion@stillfail").cuts(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+}
+
+///|
+/// N 台离线 in `v`: one line, pressed whole, under `m`'s machines online, which opens a line each of those offline under
+/// it (its name over how long since it was reached): the station's card as it is pressed, which says how it comes back.
+/// Open from the start with none online or while words are asked (what they find is in it); shut or opened by hand, as it
+/// was put. `inset`, `corner` as remote_connect_machine_node's.
+fn remote_connect_away_node(v : view::View, src : sfbase::Source, m : RemoteMachines, inset : Double, corner : () -> Double) -> Unit {
+  let finger = signals::untracked(remote_key_finger)
+  let put : signals::Signal[Option[Bool]] = signals::signal(Option::None)
+  let shown = fn() { remote_away_shown(m, put) }
+  let words = fn() { sf::t("web-pages.remote.machinesOffline", args=[("count", m.away_listed().length().to_string())]) }
+  sf::action_box_node(v, words, fn(_) { put.set(Some(!signals::untracked(shown))) }, expanded=shown, fn(h) {
+    h
+    .row(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    .min_height(.Is(Some(if finger { remote_key_reach() } else { remote_connect_item_h })), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    .padding(.Is((inset, 0.0, inset, 0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    |> ignore
+    remote_connect_ground(h, finger, inset >= remote_sheet_in, corner, fn() { sf::lit_node(h) })
+    sf::words_node(h, words, fn() { folder_loose_words }, loc="src/sfpages/remote_launcher_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+    h.box(fn(c) {
+      c.width(.Is(Some(remote_connect_end)), loc="src/sfpages/remote_launcher_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      remote_away_arrow_node(c, finger, shown, fn() { !finger && sf::lit_node(h) })
+    }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  |> ignore
+  sf::fold_part_node(v, shown, fn(body) {
+    body.each(fn() { m.away_listed() }, fn(a) { a.address }, fn(row, item) {
+      let address = signals::untracked(fn() { item.get().address })
+      row.box(fn(col) {
+        if finger {
+          remote_connect_rule_node(col, inset, fn() { collections::opt_map(collections::arr_iter(m.away_listed()).find_first(fn(_) { true }), fn(a) { a.address }) != Some(address) })
+        }
+        sf::action_box_node(col, fn() { item.get().name + ", " + item.get().said }, fn(k) { settings::open_station_peek(address, from=.Node(k)) }, fn(l) {
+          remote_connect_ground(l, finger, inset >= remote_sheet_in, corner, fn() { sf::lit_node(l) })
+          remote_connect_line_look(l, src, m, address, inset, fn() { item.get().name }, fn() { item.get().said }, fn() { false }, fn() { true }, fn(_) { })
+        }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+}
+
+///|
+/// Whether the machines offline are listed under the line that counts them: as it was put by hand (`put`), else with
+/// none online or while words are asked. Followed.
+fn remote_away_shown(m : RemoteMachines, put : signals::Signal[Option[Bool]]) -> Bool {
+  match put.get() {
+    Some(b) => b
+    Option::None => m.stations.get().is_empty() || m.query.get() != ""
+  }
+}
+
+///|
+/// The arrow in `c` at the end of the line that counts the machines offline, down while they are listed (`shown`), as a
+/// folder's; in the ink while that line is under the hand (`hot`).
+fn remote_away_arrow_node(c : view::View, finger : Bool, shown : () -> Bool, hot : () -> Bool) -> Unit {
+  sf::icon_node(c, "chevron-right", if finger { 14.0 } else { folder_chevron }, .By(fn() { if hot() { sf::theme().p.text } else { sf::alpha(sf::theme().p.text, folder_chevron_ink) } }), name_now=fn() { if shown() { "chevron-down" } else { "chevron-right" } }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+}
+
+///|
+/// 连接远程's lines under a pointer: a machine's least height, a line under it's (what it opens), its mark and the room
+/// after it, its end's width (its arrow's); how far in the canvas's lines stand (their grounds past its words' line);
+/// how faint the mark of a machine with nothing to open now is.
+let remote_connect_row_h : Double = 44.0
+
+///|
+let remote_connect_item_h : Double = 34.0
+
+///|
+/// The room over and under a machine's line's words (its least height holding them in its middle).
+let remote_connect_line_pad : Double = 4.0
+
+///|
+let remote_connect_item_icon : Double = 16.0
+
+///|
+let remote_connect_item_gap : Double = 8.0
+
+///|
+let remote_connect_end : Double = 16.0
+
+///|
+let remote_connect_panel_in : Double = 8.0
+
+///|
+let remote_connect_off_alpha : Double = 0.45
+
+///|
+/// A finger's line of the machines (remote_connect_machine_node, a phone's page of them): its least height, its mark's side, the room after
+/// its mark, between its name and how it is, how much of the ink its hairline is; the room over and under its heading.
+let remote_sheet_row_h : Double = 56.0
+
+///|
+/// How far in from a phone's page's sides its lines' marks, its heading and its search field stand.
+let remote_sheet_in : Double = 16.0
+
+///|
+let remote_sheet_mark : Double = 20.0
+
+///|
+let remote_sheet_mark_gap : Double = 10.0
+
+///|
+let remote_sheet_words_gap : Double = 2.0
+
+///|
+let remote_sheet_rule_ink : Double = 0.08
+
+///|
+let remote_sheet_head_over : Double = 8.0
+
+///|
+let remote_sheet_head_under : Double = 4.0
+
+///|
+/// Whether 远程's keys and lines are pressed by a finger here (sf::native_input's): their room then the least a finger
+/// takes (remote_finger_reach); a pointer's as they were.
+fn remote_key_finger() -> Bool {
+  sf::native_input() is .Finger
+}
+
+///|
+/// The room a key is pressed in, as wide as it is high: a pointer's its face; a finger's the least a finger takes,
+/// Apple's 44, Android's 48, whatever the window.
+fn remote_key_reach() -> Double {
+  if !remote_key_finger() { remote_row_key } else if ui::platform() == 2 { remote_finger_reach_android } else { remote_finger_reach }
+}
+
+///|
+/// Past this many machines a quiet filter's line comes over them (a few: each seen and pressed at once).
+let remote_quiet_most : Int = 6
+
+///|
+/// A key's room under a pointer (a row's ×'s, its face) and under a finger (44, the least a finger takes: Apple's HIG;
+/// Android's 48).
+let remote_row_key : Double = 28.0
+
+///|
+let remote_finger_reach : Double = 44.0
+
+///|
+let remote_finger_reach_android : Double = 48.0

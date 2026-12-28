@@ -1,0 +1,149 @@
+// `chat_find_put` on real SQLite, its reads and writes typed: a batch of 35 rows made, changed (title, rest, both,
+// neither) and dropped leaves exactly the gram rows each row's grams say: each row made has its title's grams (`kind` 0)
+// and its title's and the rest's (`kind` 1), no gram names a row not made or gone, and a row whose last activity alone
+// moved writes no gram.
+
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn cfb_made(n : Int, title : String, rest : String) -> store::ChatFindMade {
+  store::ChatFindMade::{
+    station: CF_WS + "/maple", id: "c-" + n.to_string(), thread: Some(n), last_active: (2000 + n).to_int64(), flags: 0,
+    session: "c-" + n.to_string(), agents: "\n", shared: "\n", title, rest,
+  }
+}
+
+/// Every gram row of row `cid` as `kind:gram`, sorted.
+fn cfb_grams_of(db : sql::Sql, cid : Int64) -> Array[String] {
+  let out : Array[String] = []
+  match db.query_each("SELECT kind, gram FROM chat_find_gram WHERE cid = ?1", [sql::SqlParam::Int64(cid)], fn(r : sql::SqlRow) -> Bool {
+    out.push(r.col_int(0).to_string() + ":" + r.col_text(1))
+    true
+  }) {
+    sql::SqlResult::Err(e) => panic("chat_find_batch_test: grams: " + e.message)
+    _ => ()
+  }
+  out.sort()
+  out
+}
+
+/// What the row-at-a-time writes leave of a row made with `title` and `rest`, as `kind:gram`, sorted.
+fn cfb_expected(title : String, rest : String) -> Array[String] {
+  let k0 : Map[String, Bool] = Map::new()
+  store::chat_find_grams_into(title, k0)
+  // (`kind = 1`: only `rest`'s grams not of `title`, never one under both kinds)
+  let k1 = store::chat_find_rest_grams(rest, k0)
+  let out : Array[String] = []
+  for g in k0.keys() { out.push("0:" + g) }
+  for g in k1.keys() { out.push("1:" + g) }
+  out.sort()
+  out
+}
+
+/// Every row of `chat_find` holds exactly its expected grams, and no gram row names a row not there.
+fn cfb_check(db : sql::Sql, what : String) -> Int {
+  let rows : Array[(Int64, Bool, String, String)] = []
+  match db.query_each("SELECT rowid, gram_made, title, rest FROM chat_find", [], fn(r : sql::SqlRow) -> Bool {
+    rows.push((r.col_int64(0), r.col_int(1) != 0, r.col_opt_text(2).unwrap_or(""), r.col_opt_text(3).unwrap_or("")))
+    true
+  }) {
+    sql::SqlResult::Err(e) => panic("chat_find_batch_test: rows: " + e.message)
+    _ => ()
+  }
+  let mut made = 0
+  for row in rows {
+    let got = cfb_grams_of(db, row.0)
+    let want = if row.1 { cfb_expected(row.2, row.3) } else { [] }
+    if row.1 { made += 1 }
+    cf_must(got.join("|") == want.join("|"), what + ": row " + row.0.to_string() + " grams " + got.join("|") + " want " + want.join("|"))
+  }
+  let orphans : Array[Int] = []
+  match db.query_each("SELECT count(*) FROM chat_find_gram WHERE cid NOT IN (SELECT rowid FROM chat_find)", [], fn(r : sql::SqlRow) -> Bool {
+    orphans.push(r.col_int(0))
+    false
+  }) {
+    sql::SqlResult::Err(e) => panic("chat_find_batch_test: orphans: " + e.message)
+    _ => ()
+  }
+  cf_must(orphans.length() == 1 && orphans[0] == 0, what + ": orphan gram rows")
+  made
+}
+
+fn cfb_put(
+  db : sql::Sql, key : String, made : Array[store::ChatFindMade], gone : Array[(String, String)], prev : Map[String, store::ChatFindPrev],
+) -> Unit {
+  match store::chat_find_put(db, key, made, gone, prev=prev) {
+    sql::SqlResult::Err(e) => panic("chat_find_batch_test: put: " + e.message)
+    _ => ()
+  }
+}
+
+test "chat_find batch: 35 rows made, changed and dropped keep each row's grams exactly, a row met twice in its order" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core(rt, s, "acct-gram-batch", 0)
+  let db = core.db
+  let key = core.chat_find_key()
+  for n in 0..<35 {
+    cf_put(core, CF_WS + "/maple", n, n)
+  }
+  let unmade = match store::chat_find_unmade(db, key, 1000) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("chat_find_batch_test: unmade: " + e.message)
+  }
+  cf_must(unmade.length() == 35, "35 rows marked: " + unmade.length().to_string())
+  let prev : Map[String, store::ChatFindPrev] = Map::new()
+  for r in unmade { prev.set(r.station + "\u{1}" + r.id, r.prev) }
+
+  // 1. Made: 35 new rows (ASCII, CJK, emoji, a quote and backslash, whitespace runs)
+  let titles = ["Deploy plan", "迁移任务 第二步", "Rocket 🚀🔥 launch", "say \"hi\" \\ back", "  spaced\ttitle\n"]
+  let made : Array[store::ChatFindMade] = []
+  for n in 0..<35 {
+    made.push(cfb_made(n, titles[n % titles.length()] + " " + n.to_string(), "rest " + (n % 4).to_string() + " 周报"))
+  }
+  let _ = cw_meter(s, "")
+  cfb_put(db, key, made, [], prev)
+  let (_, full0, _, _) = cw_meter(s, "chat_find_gram")
+  cf_must(full0 == 0L, "made rows scan no table: " + full0.to_string())
+  cf_must(cfb_check(db, "made") == 35, "35 rows made")
+
+  // 2. Changed and dropped, prior state read by each row (no `prev`): 10 titles, 10 rests, 5 both, 5 the same
+  //    (last activity alone), 5 dropped
+  let changed : Array[store::ChatFindMade] = []
+  for n in 0..<30 {
+    let m = made[n]
+    let title = if n < 10 || (n >= 20 && n < 25) { "Renamed 🚀 " + n.to_string() } else { m.title }
+    let rest = if (n >= 10 && n < 25) { "new rest ✨ " + (n % 3).to_string() } else { m.rest }
+    changed.push(cfb_made(n, title, rest))
+  }
+  let gone : Array[(String, String)] = []
+  for n in 30..<35 { gone.push((CF_WS + "/maple", "c-" + n.to_string())) }
+  let _ = cw_meter(s, "")
+  cfb_put(db, key, changed, gone, Map::new())
+  let (_, full1, _, _) = cw_meter(s, "chat_find_gram")
+  cf_must(full1 == 0L, "changes scan no table: " + full1.to_string())
+  cf_must(cfb_check(db, "changed") == 30, "30 rows left")
+
+  // 3. Only last activity moved: no gram statement at all
+  let touched : Array[store::ChatFindMade] = []
+  for n in 0..<30 {
+    let c = changed[n]
+    touched.push(store::ChatFindMade::{
+      station: c.station, id: c.id, thread: c.thread, last_active: c.last_active + 5L, flags: c.flags, session: c.session,
+      agents: c.agents, shared: c.shared, title: c.title, rest: c.rest,
+    })
+  }
+  let _ = cw_meter(s, "")
+  cfb_put(db, key, touched, [], Map::new())
+  let (_, _, calls2, _) = cw_meter(s, "chat_find_gram")
+  cf_must(calls2 == 0L, "last activity alone writes no gram: " + calls2.to_string())
+
+  // 4. One row twice in a batch (made, then made again, then dropped) and one made then dropped: each row's writes
+  //    land in its order, as row by row
+  let twice = [cfb_made(0, "first 一", "r"), cfb_made(0, "second 二", "r2"), cfb_made(1, "made then gone", "x")]
+  cfb_put(db, key, twice, [(CF_WS + "/maple", "c-0"), (CF_WS + "/maple", "c-1")], Map::new())
+  cf_must(cfb_check(db, "twice") == 28, "28 rows left")
+  core.stop()
+}

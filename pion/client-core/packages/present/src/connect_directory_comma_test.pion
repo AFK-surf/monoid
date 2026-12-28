@@ -1,0 +1,31 @@
+// A Comma connect whose station is down is called, and says where it is reached, as while its station is up.
+
+import "base_codec"
+import "core_bus"
+import "i18n"
+import "views"
+
+fn cdc_offline(name : String, lang : String) -> core_bus::TypedConnect {
+  directory_connect_of(DirectoryClaim::{ id: "cm1", origin: "st2", local: "cm1", kind: "comma", name, bot_image: None, team: None, mode: "multi-session", holder: "st2", epoch: 1.0 }, lang)
+}
+
+fn cdc_online(name : String, lang : String) -> core_bus::TypedConnect {
+  let raw = base_codec::Json::Obj([("id", base_codec::Json::Str("cm1")), ("name", base_codec::Json::Str(name)), ("kind", base_codec::Json::Str("comma")), ("mode", base_codec::Json::Str("multi-session"))])
+  match cv_connect_shown(raw, None, views::Members::none(), false, lang) { Some(c) => c; None => panic("no connect") }
+}
+
+test "an offline Comma connect keeps its name in the reader's language and where it is reached" {
+  for lang in ["zh", "en"] {
+    let personal = i18n::tr(lang, "web-pages.connect.comma.personal")
+    let cft = i18n::tr(lang, "web-pages.connect.comma.cft")
+    for row in [("Personal Comma", personal, personal), ("Comma for Teams", cft, cft), ("Lin's Comma", "Lin's Comma", "Comma")] {
+      let (given, name, place) = row
+      let got = cdc_offline(given, lang)
+      if got.name != name { panic(lang + ": " + given + " is called " + got.name) }
+      if got.place_text != place { panic(lang + ": " + given + " is reached at " + got.place_text) }
+      let up = cdc_online(given, lang)
+      if (got.name, got.place_text) != (up.name, up.place_text) { panic(lang + ": " + given + " is another while its station is up") }
+    }
+  }
+  if cdc_offline("Personal Comma", "zh").name == "Personal Comma" { panic("not in Chinese") }
+}

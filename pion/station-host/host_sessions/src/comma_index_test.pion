@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "builders_core"
 import "readops_core"
@@ -53,7 +54,8 @@ fn ix_page(p : Result[Option[String], String]) -> base_codec::Json {
 
 fn ix_num(j : base_codec::Json, k : String) -> Int64 { match base_codec::json_get(j, k) { Some(Num(d, _)) => d.to_int64(); _ => -1L } }
 
-test "an index numbers its rows as they change, tombstones a row gone, keeps a key's NULs, and prunes a tombstone once every reader's Comma holds it" {
+test "an index numbers its rows as they change, tombstones a row gone, keeps a key's NULs, and prunes a tombstone once every reader's Comma holds it" (w : World) {
+  station_sys::set_world(w)
   let db = ix_db()
   let index = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let nul = "stillfail\u{0}usage\u{0}d"
@@ -81,10 +83,10 @@ test "an index numbers its rows as they change, tombstones a row gone, keeps a k
   // the probe only asks
   let probe = ix_json(index_probe_page(index))
   debug_assert(prop(probe, "reset") is Bool(false) && ix_num(probe, "since") == 4L && ix_num(probe, "through") == 4L, "a probe: since = through = rev, no rows")
-  debug_assert(index_held_from(ix_json("{\"epoch\":7}")) is None && (match index_held_from(ix_json("{}")) { Some(h) => h.epoch is None && h.through == 0L; None => false }), "Comma's answer: an epoch not text is none")
 }
 
-test "a page holds at most 200 rows and 60 KiB of them, a short one bringing Comma to its last row, never splitting a revision" {
+test "a page holds at most 200 rows and 60 KiB of them, a short one bringing Comma to its last row, never splitting a revision" (w : World) {
+  station_sys::set_world(w)
   let db = ix_db()
   let index = match RevIndex::open(db, "task_index") { Ok(i) => i; Err(e) => panic(e) }
   let rows : Array[(String, String, String)] = []

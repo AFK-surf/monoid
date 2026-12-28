@@ -344,7 +344,7 @@ test "a waiting device's code approved, no station having taken it yet: the code
     let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let topic = base.topic(name, params).get().snapshot()
       if name == "prefs" {
-        sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("lang", codec::Json::String(lang))]))) }
+        sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("lang", codec::Json::String(lang)), ("christmasRecapSeen", codec::Json::True)]))) }
       } else {
         topic
       }

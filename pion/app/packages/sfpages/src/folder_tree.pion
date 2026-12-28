@@ -1,0 +1,120 @@
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// A folder's lines under its heading, in a list grouped by folder (Linear's and Arc's sidebars): its rows, what it says
+// empty and its 还有 N 个 stand in from the list's start a little, their words in from its folder's mark (a side column's: their rows' grounds in from the line, folder_kid_in; across the whole screen, the
+// rows as wide as the screen, their words in by as much, folder_kid_in_whole), no line drawn beside them, and a little
+// room under its last line before the next folder. The unclassified's, and a list by time, stand as they did.
+
+///|
+/// The lines of `lines` (a list grouped by folder, by their keys) under a folder's heading (its rows, `fempty/`,
+/// `gmore/`), each with whether it is its folder's last. A pinned chat of the Arc sidebar's top (`is_pin`, a row of no
+/// heading) ends the folder before it: under none, that folder's last line before it.
+pub fn folder_kids_of(lines : Array[String], is_pin? : (String) -> Bool) -> collections::OrderedMap[String, Bool] {
+  let is_pin = is_pin.unwrap_or(fn(_) { false })
+  let out : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let mut in_folder = false
+  let mut last = ""
+  for k in lines {
+    if k.starts_with("h/") || (k.starts_with("r/") && is_pin(k)) {
+      if last != "" {
+        out.set(last, true)
+      }
+      last = ""
+      in_folder = k.starts_with("h/folder:")
+    } else if in_folder && (k.starts_with("r/") || k.starts_with("fempty/") || k.starts_with("gmore/")) {
+      out.set(k, false)
+      last = k
+    } else if !k.starts_with("r/") && !k.starts_with("fempty/") && !k.starts_with("gmore/") && !k.starts_with("sub/") {
+      if last != "" {
+        out.set(last, true)
+      }
+      last = ""
+      in_folder = false
+    }
+  }
+  if last != "" {
+    out.set(last, true)
+  }
+  out
+}
+
+///|
+/// How far a folder's row's ground stands in from its line in a side column (`at`): a little, under its heading.
+pub fn folder_kid_in(at : sf::ListAt) -> Double {
+  ignore(at)
+  folder_kid_step
+}
+
+///|
+pub fn folder_end_room(at : sf::ListAt, two_lines : Bool) -> Double {
+  (if at == sf::ListAt::Whole { folder_kid_foot_whole } else { folder_kid_foot }) + (if two_lines { folder_kid_foot_two } else { 0.0 })
+}
+
+///|
+/// A line of a list standing `at`, under a folder's heading or not (`kid`: whether it is its folder's last; None not
+/// under one); `row`: a chat's row (across the whole screen indented in its own words, the row as wide as the screen);
+/// `two_lines`: its rows two lines high, roomy within, so a folder's last one is the more apart from the next folder.
+pub fn folder_line_style(at : sf::ListAt, kid : Option[Bool], row : Bool, two_lines~ : Bool = false) -> ui::Style {
+  let base = sf::list_line(at)
+  match kid {
+    Option::None => base
+    Some(last) => {
+      let indent = match at {
+        sf::ListAt::Whole => if row { 0.0 } else { folder_kid_in_whole }
+        _ => sf::list_line_in(at) + folder_kid_in(at)
+      }
+      let pb = if !last { 0.0 } else { folder_end_room(at, row && two_lines) }
+      base.then(ui::style(pl=sf::room_of(indent), pb=sf::room_of(pb)))
+    }
+  }
+}
+
+///|
+fn folder_has_top(days : Array[sfbase::ChatDay]) -> Bool {
+  collections::arr_iter(days).any(fn(d) { d.group_kind == "folder" || d.group_kind == "pin" })
+}
+
+///|
+/// Keep the organize action here only when the list has no unclassified heading.
+pub fn folder_section_node(line : view::View, src : sfbase::Source, ws : String, at : sf::ListAt, tips : sf::TipLayer, days : () -> Array[sfbase::ChatDay], grouped : () -> Bool, has_more~ : () -> Bool = fn() { false }, compact~ : () -> Bool = fn() { false }) -> Unit {
+  let touch = ui::pointing() is .Finger
+  let has_top = signals::computed(fn(_) { folder_has_top(days()) }, same=fn(a,b) { a == b })
+  let size = if touch { folder_head_touch_least } else { folder_act_btn }
+  line.box(fn(h) {
+    sf::style_node(h, fn() { (if touch { ui::css("row w=Full align=ACenter") } else { folder_section_at }).then(sf::list_row_in(at)).then(if compact() { sf::list_end_column_compact_in(h, size, at) } else { sf::list_end_column_in(size, at) }) }, loc="src/sfpages/folder_tree.pion@stillfail")
+    sf::words_node(h, fn() { sf::t(if has_top.get() { "web-main.folders.view_top" } else { "web-main.folders.add" }) }, fn() { folder_loose_words }, loc="src/sfpages/folder_tree.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfpages/folder_tree.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/folder_tree.pion@stillfail")
+    |> ignore
+    h.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/folder_tree.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/folder_tree.pion@stillfail") |> ignore }, loc="src/sfpages/folder_tree.pion@stillfail") |> ignore
+    h.box(fn(acts) {
+      acts.row(.Is(true), loc="src/sfpages/folder_tree.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/folder_tree.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_tree.pion@stillfail").height(.Is(Some(if touch { size } else { folder_acts_h })), loc="src/sfpages/folder_tree.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_tree.pion@stillfail") |> ignore
+      acts.show(at_once=true, fn() { !grouped() || !has_top.get() || (!has_more() && !collections::arr_iter(days()).any(fn(d) { d.key == "unclassified" })) }, fn(slot) {
+        organize_entry_node(slot, src, ws, tips)
+      }, loc="src/sfpages/folder_tree.pion@stillfail")
+      let add_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      let add = sf::icon_button_node(acts, "folder-plus", fn() { sf::t("web-main.folders.new") }, fn() {
+        open_folder_editor(src, ws, Option::None, from=match add_at.v {
+          Some(n) => .Node(n)
+          Option::None => .Unanchored
+        })
+      }, tips=tips, size=size, icon_size=if touch { 18.0 } else { 13.0 }, loc="src/sfpages/folder_tree.pion@stillfail")
+      add_at.v = Some(add)
+    }, loc="src/sfpages/folder_tree.pion@stillfail")
+  }, loc="src/sfpages/folder_tree.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// How much room is under a folder's last line in a side column (tests read it).
+pub fn folder_kid_foot_now() -> Double {
+  folder_kid_foot
+}
+
+///|
+pub fn folder_row_in_now() -> Double { folder_row_in }

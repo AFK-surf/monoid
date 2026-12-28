@@ -173,33 +173,65 @@ pub fn found_weight(runs : Array[text::Run], words : Array[String]) -> Array[tex
   if ranges.is_empty() {
     return runs
   }
+  // Merge adjacent/overlapping ranges (already sorted by m.0 ascending) into strictly increasing disjoint intervals.
+  let merged : Array[(Int, Int)] = []
+  for m in ranges {
+    if m.1 <= m.0 {
+      continue
+    }
+    let ml = merged.length()
+    if ml > 0 && m.0 <= merged[ml - 1].1 {
+      if m.1 > merged[ml - 1].1 {
+        merged[ml - 1] = (merged[ml - 1].0, m.1)
+      }
+    } else {
+      merged.push(m)
+    }
+  }
+  if merged.is_empty() {
+    return runs
+  }
   let out : Array[text::Run] = []
   let mut off = 0
+  let mut mi = 0
+  let mlen = merged.length()
   for r in runs {
     let n = utf16::len(r.text)
     // An inline drawing is one cluster. Splitting its alternative text would duplicate the drawing.
     if r.drawing is Some(_) { out.push(r); off = off + n; continue }
-    // where in this run the marks start and end
-    let cuts : Array[Int] = [0, n]
-    for m in ranges {
-      for e in [m.0 - off, m.1 - off] {
-        if e > 0 && e < n && !cuts.contains(e) {
-          cuts.push(e)
-        }
+    if n <= 0 {
+      continue
+    }
+    let end = off + n
+    while mi < mlen && merged[mi].1 <= off {
+      mi = mi + 1
+    }
+    let hit_weight = if r.weight < 600 { 600 } else { r.weight }
+    let mut cur = 0
+    while mi < mlen && merged[mi].0 < end {
+      let g = merged[mi]
+      let a = if g.0 > off { g.0 - off } else { 0 }
+      let b = if g.1 < end { g.1 - off } else { n }
+      if a > cur {
+        let piece = utf16::exact_view(r.text, start=cur, end=a)
+        out.push(text::Run::{ ..r, text: piece })
+      }
+      if b > a {
+        let piece = utf16::exact_view(r.text, start=a, end=b)
+        out.push(text::Run::{ ..r, text: piece, weight: hit_weight })
+      }
+      cur = b
+      if g.1 <= end {
+        mi = mi + 1
+      } else {
+        break
       }
     }
-    cuts.sort()
-    for k in 0..<(cuts.length() - 1) {
-      let a = cuts[k]
-      let b = cuts[k + 1]
-      if a >= b {
-        continue
-      }
-      let inside = collections::arr_iter(ranges).any(fn(m) { m.0 <= off + a && off + b <= m.1 })
-      let piece = utf16::exact_view(r.text, start=a, end=b)
-      out.push(text::Run::{ ..r, text: piece, weight: if inside && r.weight < 600 { 600 } else { r.weight } })
+    if cur < n {
+      let piece = utf16::exact_view(r.text, start=cur, end=n)
+      out.push(text::Run::{ ..r, text: piece })
     }
-    off = off + n
+    off = end
   }
   out
 }

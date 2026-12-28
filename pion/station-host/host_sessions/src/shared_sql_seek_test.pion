@@ -1,0 +1,206 @@
+// `readops_core` WAITING_LED_OF_SQL, OPENERS_OF_SQL and SHARES_OF_SQL driven from json_each: the rows and order the
+// `IN (SELECT value FROM json_each(?))` statements they replaced gave (in key order, as an `IN` list's seeks give
+// them; a scan of a tiny table gives them in its own), by index with no list subquery or temp B-tree, a leading chat
+// with many children stopping at its first waiting one.
+import "base_codec"
+import "readops_chats"
+import "readops_core"
+import "sql_db"
+import "station_store"
+
+let SSK_OLD_WAITING_LED_OF_SQL : String = "SELECT DISTINCT o.parent FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child\n  WHERE o.parent_station = '' AND o.led = 1 AND c.archived_at IS NULL\n  AND (o.child_station <> '' OR c.key IS NOT NULL)\n  AND (o.state IS NULL OR o.state NOT IN ('all_done', 'stopped'))\n  AND o.parent IN (SELECT value FROM json_each(?1))"
+
+let SSK_OLD_OPENERS_OF_SQL : String = "SELECT o.child, o.parent_station, o.parent, o.opener_title, o.led, p.title AS parent_title FROM opened_chats o LEFT JOIN sessions p ON o.parent_station = '' AND p.key = o.parent WHERE o.child_station = '' AND o.child IN (SELECT value FROM json_each(?))"
+
+let SSK_OLD_SHARES_OF_SQL : String = "SELECT * FROM chat_shares WHERE session IN (SELECT value FROM json_each(?))"
+
+let SSK_OLD_WATCHING_OF_SQL : String = "SELECT j.* FROM active_watch_jobs w INDEXED BY active_watch_jobs_session\n  CROSS JOIN jobs j ON j.id = w.job WHERE w.session IN (SELECT value FROM json_each(?)) ORDER BY j.started_at DESC, j.rowid"
+
+fn ssk_session(db : sql_db::Db, key : String, archived : Bool = false) -> Unit {
+  let arch = if archived { sql_db::int64_to_json(2000L) } else { base_codec::json_null() }
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,archived_at) VALUES(?1,'chat',?1,'claude','cc','/w',?1,1000,1000,'w',?2,?3)",
+      [base_codec::json_str(key), base_codec::json_str("Title " + key), arch],
+    ).is_ok(),
+    "insert session " + key,
+  )
+}
+
+fn ssk_link(db : sql_db::Db, parent : String, child : String, child_station : String = "", state : Option[String] = None, led : Int = 1) -> Unit {
+  let st = match state { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  debug_assert(
+    db.run(
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES(?1,?2,'',?3,?4,?2,?5,1000,?6,?7)",
+      [base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(parent), base_codec::json_str("k:" + child), st, base_codec::json_str("from " + parent), base_codec::json_int(led)],
+    ).is_ok(),
+    "link " + parent + " -> " + child,
+  )
+}
+
+fn ssk_plan(db : sql_db::Db, sql : String, arg : base_codec::Json) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, [arg]) {
+    Ok(rs) => rs
+    Err(e) => panic("EXPLAIN failed: " + e.message)
+  }
+  let sb = StringBuilder()
+  for i in 0..<rows.length() {
+    if i > 0 { sb.write_string(" | ") }
+    sb.write_string(text_column(rows[i], "detail"))
+  }
+  sb.to_string()
+}
+
+fn ssk_rows(db : sql_db::Db, sql : String, arg : base_codec::Json) -> (Array[String], Int) {
+  let mut steps = 0
+  db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { steps += vm }))
+  let rows = match db.all(sql, [arg]) {
+    Ok(rs) => rs
+    Err(e) => panic("query failed: " + e.message)
+  }
+  db.set_query_observer(None)
+  let out : Array[String] = []
+  for r in rows {
+    let keys = r.keys()
+    keys.sort()
+    let sb = StringBuilder()
+    for k in keys {
+      sb.write_string(k + "=" + base_codec::json_stringify(sql_db::row_val(r, k)) + ";")
+    }
+    out.push(sb.to_string())
+  }
+  (out, steps)
+}
+
+fn ssk_sorted(xs : Array[String]) -> String {
+  let c : Array[String] = []
+  for x in xs { c.push(x) }
+  c.sort()
+  c.join("\n")
+}
+
+fn ssk_db(w : World, tag : String) -> sql_db::Db {
+  let dir = lw_temp_dir(w, tag)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "schema")
+  db
+}
+
+test "shared_sql: WAITING_LED_OF_SQL stops at the first waiting child with the IN statement's parents" (w : World) {
+  let db = ssk_db(w, "ss-led")
+  // A leading chat with 64 live children, behind ones that do not count (archived, deleted, ended, stopped).
+  ssk_session(db, "p-heavy")
+  ssk_session(db, "a-archived", archived=true)
+  ssk_link(db, "p-heavy", "a-archived")
+  ssk_link(db, "p-heavy", "a-deleted")
+  ssk_session(db, "a-done")
+  ssk_link(db, "p-heavy", "a-done", state=Some("all_done"))
+  ssk_session(db, "a-stopped")
+  ssk_link(db, "p-heavy", "a-stopped", state=Some("stopped"))
+  for i in 0..<64 {
+    let c = "c-" + (100 + i).to_string()
+    ssk_session(db, c)
+    ssk_link(db, "p-heavy", c, state=if i % 2 == 0 { None } else { Some("waiting") })
+  }
+  // One with nothing waiting but every kind that does not count.
+  ssk_session(db, "p-idle")
+  ssk_session(db, "b-archived", archived=true)
+  ssk_link(db, "p-idle", "b-archived")
+  ssk_link(db, "p-idle", "b-deleted")
+  ssk_session(db, "b-done")
+  ssk_link(db, "p-idle", "b-done", state=Some("all_done"))
+  ssk_session(db, "b-stopped")
+  ssk_link(db, "p-idle", "b-stopped", state=Some("stopped"))
+  ssk_session(db, "b-unled")
+  ssk_link(db, "p-idle", "b-unled", led=0)
+  // One waiting only on another station's chat, and one with no children.
+  ssk_session(db, "p-remote")
+  ssk_link(db, "p-remote", "r-1", child_station="st-r")
+  ssk_session(db, "p-none")
+  let _ = db.exec("ANALYZE")
+
+  let all = readops_core::key_set_json(["p-none", "p-remote", "p-idle", "p-heavy", "p-remote", "p-missing"])
+  let (old_rows, _) = ssk_rows(db, SSK_OLD_WAITING_LED_OF_SQL, all)
+  let (new_rows, _) = ssk_rows(db, readops_core::WAITING_LED_OF_SQL, all)
+  debug_assert(new_rows.length() == 2, "two parents wait: " + new_rows.join(","))
+  debug_assert(ssk_sorted(new_rows) == ssk_sorted(old_rows), "same parents as IN: " + new_rows.join(",") + " vs " + old_rows.join(","))
+
+  let heavy = readops_core::key_set_json(["p-heavy"])
+  let (old_heavy, old_steps) = ssk_rows(db, SSK_OLD_WAITING_LED_OF_SQL, heavy)
+  let (new_heavy, new_steps) = ssk_rows(db, readops_core::WAITING_LED_OF_SQL, heavy)
+  debug_assert(new_heavy.join(",") == old_heavy.join(",") && new_heavy.length() == 1, "p-heavy waits")
+  debug_assert(new_steps * 4 < old_steps, "stops at the first waiting child: " + new_steps.to_string() + " vs " + old_steps.to_string() + " vm steps")
+
+  let plan = ssk_plan(db, readops_core::WAITING_LED_OF_SQL, all)
+  debug_assert(plan.contains("SEARCH o USING INDEX opened_chats_by_key (parent_station=? AND parent=?)"), "seeks by parent: " + plan)
+  debug_assert(!plan.contains("LIST SUBQUERY") && !plan.contains("TEMP B-TREE") && !plan.contains("SCAN o"), "no list, sort or scan: " + plan)
+  db.close()
+}
+
+test "shared_sql: OPENERS_OF_SQL, SHARES_OF_SQL and WATCHING_OF_SQL give the IN statement's rows once each, in key order" (w : World) {
+  let db = ssk_db(w, "ss-openers")
+  for p in ["p-1", "p-2"] { ssk_session(db, p) }
+  for c in ["c-b", "c-a", "c-d", "c-c"] { ssk_session(db, c) }
+  ssk_link(db, "p-1", "c-b")
+  ssk_link(db, "p-2", "c-a")
+  ssk_link(db, "p-1", "c-d")
+  ssk_link(db, "p-gone", "c-c")
+  ssk_link(db, "p-1", "c-x", child_station="st-r")
+  for s in ["c-d", "c-a", "c-b"] {
+    debug_assert(
+      db.run("INSERT INTO chat_shares(session,shared,write,by,at,thread) VALUES(?1,'[]',0,'lin@example.com',1000,1)", [base_codec::json_str(s)]).is_ok(),
+      "share " + s,
+    )
+  }
+  let _ = db.exec("ANALYZE")
+
+  let asked = ["c-d", "c-b", "c-x", "c-d", "c-missing", "c-a", "c-c", "c-b"]
+  let set = readops_core::key_set_json(asked)
+  let raw_js : Array[base_codec::Json] = []
+  for k in asked { raw_js.push(base_codec::json_str(k)) }
+  let raw = readops_core::ids_json(raw_js)
+
+  let (old_op, _) = ssk_rows(db, SSK_OLD_OPENERS_OF_SQL, raw)
+  let (new_op, _) = ssk_rows(db, readops_core::OPENERS_OF_SQL, set)
+  debug_assert(new_op.length() == 4, "one opener per local child: " + new_op.join(" ; "))
+  debug_assert(ssk_sorted(new_op) == ssk_sorted(old_op), "same openers: " + new_op.join(" ; ") + " vs " + old_op.join(" ; "))
+  debug_assert(new_op.join("\n") == ssk_sorted(new_op), "openers in key order: " + new_op.join(" ; "))
+  let ordered = readops_chats::openers_of_ordered(db, Some(asked))
+  let keys : Array[String] = []
+  for i in 0..<ordered.length() { keys.push(ordered[i].0) }
+  debug_assert(keys.join(",") == "c-a,c-b,c-c,c-d", "openers_of_ordered keeps the IN order: " + keys.join(","))
+  debug_assert(readops_chats::openers_of_ordered(db, Some([])).length() == 0, "no keys, no openers")
+
+  let (old_sh, _) = ssk_rows(db, SSK_OLD_SHARES_OF_SQL, raw)
+  let (new_sh, _) = ssk_rows(db, readops_core::SHARES_OF_SQL, set)
+  debug_assert(new_sh.length() == 3, "one share per key: " + new_sh.join(" ; "))
+  debug_assert(ssk_sorted(new_sh) == ssk_sorted(old_sh), "same shares: " + new_sh.join(" ; ") + " vs " + old_sh.join(" ; "))
+  debug_assert(new_sh.join("\n") == ssk_sorted(new_sh), "shares in key order: " + new_sh.join(" ; "))
+
+  for sql in [readops_core::OPENERS_OF_SQL, readops_core::SHARES_OF_SQL] {
+    let plan = ssk_plan(db, sql, set)
+    debug_assert(plan.contains("USING INDEX sqlite_autoindex_"), "seeks by key: " + plan)
+    debug_assert(!plan.contains("LIST SUBQUERY") && !plan.contains("TEMP B-TREE") && !plan.contains("SCAN o") && !plan.contains("SCAN s"), "no list, sort or scan: " + plan)
+  }
+
+  // Watches, two jobs of one session started at once: the ORDER BY gives the same rows in the same order.
+  let jobs = [("w-1", "c-d", 1003), ("w-2", "c-b", 1001), ("w-3", "c-d", 1001), ("w-4", "c-other", 1002)]
+  for i in 0..<jobs.length() {
+    let (id, sess, at) = jobs[i]
+    debug_assert(
+      db.run(
+        "INSERT INTO jobs(id,session_key,state,watch,token,port,started_at,name,command,cwd,log) VALUES(?1,?2,'running',1,?1,NULL,?3,'','','','')",
+        [base_codec::json_str(id), base_codec::json_str(sess), base_codec::json_int(at)],
+      ).is_ok(),
+      "job " + id,
+    )
+    debug_assert(db.run("INSERT OR IGNORE INTO active_watch_jobs(job,session,token) VALUES(?1,?2,?1)", [base_codec::json_str(id), base_codec::json_str(sess)]).is_ok(), "watch " + id)
+  }
+  let (old_wa, _) = ssk_rows(db, SSK_OLD_WATCHING_OF_SQL, raw)
+  let (new_wa, _) = ssk_rows(db, readops_core::WATCHING_OF_SQL, set)
+  debug_assert(new_wa.length() == 3, "one row per watch of an asked session: " + new_wa.join(" ; "))
+  debug_assert(new_wa.join("\n") == old_wa.join("\n"), "same watches in the same order: " + new_wa.join(" ; ") + " vs " + old_wa.join(" ; "))
+  let wplan = ssk_plan(db, readops_core::WATCHING_OF_SQL, set)
+  debug_assert(wplan.contains("SEARCH w USING COVERING INDEX active_watch_jobs_session (session=?)") && !wplan.contains("LIST SUBQUERY"), "seeks watches by session: " + wplan)
+  db.close()
+}

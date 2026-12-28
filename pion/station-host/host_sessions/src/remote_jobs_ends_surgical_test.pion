@@ -1,0 +1,195 @@
+// What `RemoteJobsEndsDesk` drops as jobs are deleted or given notices: the jobs the store names alone (prune, a
+// person clearing a session's ended jobs, a notice added), all of it where the store names none or its log of named
+// jobs overflowed, and nothing a read overtaken by either would keep of those jobs. Each answer is checked against a
+// read with no memory, byte for byte.
+
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let RJS_DAY : Int64 = 86400000L
+let RJS_NOW : Int64 = 1800000000000L
+
+// `n` ended jobs of `session`, each with one notice, ended `age_days` ago, in one transaction.
+fn rjs_fill(rig : RjcRig, ids : Array[String], session : String, age_days : Int64) -> Unit {
+  let ended = RJS_NOW - age_days * RJS_DAY
+  let arr : Array[base_codec::Json] = []
+  for id in ids { arr.push(base_codec::json_str(id)) }
+  let ids_json = base_codec::json_stringify(base_codec::json_arr(arr))
+  match rig.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) SELECT value, 'tok-' || value, ?2, 'exited', 'n', '', '', 100, ?3, '' FROM json_each(?1)",
+      [base_codec::json_str(ids_json), base_codec::json_str(session), sql_db::int64_to_json(ended)],
+    )?
+    let _ = t.run(
+      "INSERT INTO job_notices (job_id, at, text) SELECT value, ?2, 'done ' || value FROM json_each(?1)",
+      [base_codec::json_str(ids_json), sql_db::int64_to_json(ended)],
+    )?
+    Ok(())
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("fill: " + e.message)
+  }
+}
+
+fn rjs_ids(prefix : String, n : Int) -> Array[String] {
+  let ids : Array[String] = []
+  for i in 0..<n { ids.push(prefix + (10000 + i).to_string()) }
+  ids
+}
+
+// Asks as `#remote` does and checks the answer against a read with no memory; gives how many ids were read.
+fn rjs_ask(rig : RjcRig, ids : Array[String], with_notices : Bool, what : String) -> Int {
+  let sql = [0]
+  let (v, n) = rig.ask(ids, with_notices, sql)
+  rjc_same(v, rig.direct(ids, with_notices), what)
+  n
+}
+
+// The kept notices' units as counted one by one: what `notice_units` must say.
+fn rjs_units(desk : RemoteJobsEndsDesk) -> Int {
+  let mut sum = 0
+  for id in desk.terminal_notices.keys() {
+    match desk.terminal_notices.get(id) { Some(e) => sum += e.units; None => () }
+  }
+  sum
+}
+
+fn rjs_warm(rig : RjcRig, ids : Array[String]) -> Unit {
+  let sql = [0]
+  let want_ends = rig.direct(ids, false)
+  let (v1, _) = rig.ask(ids, false, sql)
+  rjc_same(v1, want_ends, "warm ends")
+  let want_notices = rig.direct(ids, true)
+  let (v2, _) = rig.ask(ids, true, sql)
+  rjc_same(v2, want_notices, "warm notices")
+  let (v3, n3) = rig.ask(ids, false, sql)
+  rjc_same(v3, want_ends, "kept ends")
+  debug_assert(n3 == -1, "all ends kept")
+  let (v4, n4) = rig.ask(ids, true, sql)
+  rjc_same(v4, want_notices, "kept notices")
+  debug_assert(n4 == -1, "all notices kept")
+}
+
+fn rjs_prune(rig : RjcRig, limit : Int) -> Int {
+  match station_store::prune_expired_jobs_step(rig.db, RJS_NOW, limit=limit) {
+    Ok(n) => n
+    Err(e) => panic("prune: " + e.message)
+  }
+}
+
+test "remote_jobs_ends surgical: a prune of 10 of 3000 kept reads the 10 alone, the units exact" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("surg-prune")
+  let ids = rjs_ids("j", 3000)
+  rjs_fill(rig, ids, "s1", 40L)
+  rjs_warm(rig, ids)
+  debug_assert(rig.desk.notice_units == rjs_units(rig.desk), "units before")
+  debug_assert(rjs_prune(rig, 10) == 10, "pruned 10")
+  debug_assert(rig.desk.terminal_ends.length() == 3000, "nothing dropped before asked")
+  debug_assert(rjs_ask(rig, ids, false, "ends after prune") == 10, "only the 10 pruned read")
+  debug_assert(rig.desk.terminal_ends.length() == 2990 && rig.desk.terminal_notices.length() == 2990, "2990 kept")
+  debug_assert(rig.desk.notice_units == rjs_units(rig.desk), "units exact after prune")
+  debug_assert(rjs_ask(rig, ids, true, "notices after prune") == -1, "pruned 10 kept as absent: 0 lane jobs with notices")
+  debug_assert(rjs_ask(rig, ids, false, "ends again") == -1, "pruned 10 kept as absent: 0 lane jobs")
+  debug_assert(rig.desk.notice_units == rjs_units(rig.desk), "units exact")
+  rig.done()
+}
+
+test "remote_jobs_ends surgical: a notice added to one of 3000 kept reads that one alone, with notices only" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("surg-notice")
+  let ids = rjs_ids("j", 3000)
+  rjs_fill(rig, ids, "s1", 1L)
+  rjs_warm(rig, ids)
+  let before = rig.desk.notice_units
+  debug_assert(station_store::add_job_notice(rig.db, ids[0], RJS_NOW, "oom killed").is_ok(), "notice")
+  debug_assert(rjs_ask(rig, ids, false, "ends after notice") == -1, "ends stay kept: 0 read")
+  debug_assert(rjs_ask(rig, ids, true, "notices after notice") == 1, "only the noticed one read")
+  debug_assert(rjc_notices(rig.direct([ids[0]], true), ids[0]) == 2, "its 2 notices")
+  debug_assert(rig.desk.terminal_notices.length() == 3000 && rig.desk.notice_units == rjs_units(rig.desk), "units exact")
+  debug_assert(rig.desk.notice_units == before + 16 + "oom killed".length(), "its new notice counted once")
+  debug_assert(rjs_ask(rig, ids, true, "kept again") == -1, "kept again")
+  rig.done()
+}
+
+test "remote_jobs_ends surgical: a read a prune or a notice overtook keeps all but those jobs" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("surg-overtaken")
+  let ids = rjs_ids("j", 10)
+  rjs_fill(rig, [ids[0]], "s1", 40L)
+  let rest = ids.copy()
+  let _ = rest.remove(0)
+  rjs_fill(rig, rest, "s1", 1L)
+  rig.desk.start(rig.dir, rig.db, rig.jobs, rig.box, [rjc_ids_json(ids), base_codec::json_bool(false), base_codec::json_bool(true)], fn(_res) { () })
+  let job = rig.take_job()
+  job.run()
+  debug_assert(rjs_prune(rig, 64) == 1, "the old one pruned")
+  debug_assert(station_store::add_job_notice(rig.db, ids[1], RJS_NOW, "late").is_ok(), "late notice")
+  match rig.box.receive() {
+    Some(Request::RemoteJobsEndsDone(req_id, res)) => rig.desk.finish(rig.jobs, req_id, res)
+    _ => panic("done")
+  }
+  debug_assert(!rig.desk.terminal_ends.contains(ids[0]) && !rig.desk.terminal_notices.contains(ids[0]), "the pruned one not kept")
+  debug_assert(rig.desk.terminal_ends.contains(ids[1]) && !rig.desk.terminal_notices.contains(ids[1]), "the noticed one's end kept, its notices not")
+  debug_assert(rig.desk.terminal_ends.length() == 9 && rig.desk.terminal_notices.length() == 8, "the rest kept")
+  debug_assert(rig.desk.notice_units == rjs_units(rig.desk), "units exact")
+  debug_assert(rjs_ask(rig, ids, false, "ends") == 1, "the pruned one read again")
+  debug_assert(rjs_ask(rig, ids, true, "notices") == 1, "only the noticed one read; the pruned one is now kept as absent")
+  debug_assert(rjc_notices(rig.direct(ids, true), ids[1]) == 2, "its late notice there")
+  rig.done()
+}
+
+test "remote_jobs_ends surgical: a delete naming no job drops all kept" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("surg-wipe")
+  let ids = rjs_ids("j", 100)
+  rjs_fill(rig, ids, "s1", 1L)
+  rjs_warm(rig, ids)
+  station_store::note_jobs_deleted()
+  debug_assert(rjs_ask(rig, ids, true, "after delete wipe") == 100, "all read after a delete naming no job")
+  debug_assert(rig.desk.terminal_ends.length() == 100, "that read kept their ends again")
+  // (a read under way across it keeps nothing)
+  station_store::note_jobs_deleted()
+  rig.desk.start(rig.dir, rig.db, rig.jobs, rig.box, [rjc_ids_json(ids)], fn(_res) { () })
+  let job = rig.take_job()
+  job.run()
+  station_store::note_jobs_deleted()
+  match rig.box.receive() {
+    Some(Request::RemoteJobsEndsDone(req_id, res)) => rig.desk.finish(rig.jobs, req_id, res)
+    _ => panic("done")
+  }
+  debug_assert(rig.desk.terminal_ends.length() == 0, "nothing kept of an overtaken read")
+  rig.done()
+}
+
+test "remote_jobs_ends surgical: past the log's room every job deleted is still dropped, by dropping all" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("surg-overflow")
+  let cap = station_store::JOB_CACHE_LOG_CAP
+  let over = 88
+  let deleted = cap + over
+  let ids = rjs_ids("j", deleted + 400)
+  rjs_fill(rig, ids, "s1", 1L)
+  rjs_warm(rig, ids)
+  let since = station_store::jobs_deleted_gen()
+  // (`cap + 88` deleted in one write, then said one by one: the first 88 pushed out of the log)
+  let gone : Array[base_codec::Json] = []
+  for i in 0..<deleted { gone.push(base_codec::json_str(ids[i])) }
+  match rig.db.run("DELETE FROM jobs WHERE id IN (SELECT value FROM json_each(?1))", [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(gone)))]) {
+    Ok(n) => if n != deleted { panic("deleted " + n.to_string()) }
+    Err(e) => panic("delete: " + e.message)
+  }
+  for i in 0..<deleted { station_store::note_jobs_deleted_ids([ids[i]]) }
+  debug_assert(rjs_ask(rig, ids, false, "after overflow") == ids.length(), "all read again")
+  for i in 0..<deleted { debug_assert(!rig.desk.terminal_ends.contains(ids[i]), "a deleted one never kept") }
+  debug_assert(rjs_ask(rig, ids, true, "notices after overflow") == 400, "only the 400 remaining read for notices; those gone kept as absent")
+  debug_assert(rjs_ask(rig, ids, false, "kept again") == -1, "all answered from memory (400 terminal, the rest absent)")
+  debug_assert(station_store::jobs_deleted_since(since).is_none(), "the log cannot name them all")
+  match station_store::jobs_deleted_since(station_store::jobs_deleted_gen() - cap) {
+    Some((_, named)) => debug_assert(named.length() == cap && named[0] == ids[over], "the newest cap named")
+    None => panic("the newest cap are in the log")
+  }
+  rig.done()
+}

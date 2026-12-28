@@ -29,7 +29,8 @@ fn w15_rm_rf(path : String) -> Unit {
   }
 }
 
-test "w15 builders-index: session-list embedded NUL + audit, outflow-chats rows, and search-scope mutated ws + reopen" {
+test "w15 builders-index: session-list embedded NUL + audit, outflow-chats rows, and search-scope mutated ws + reopen" (w : World) {
+  host_shim::set_world(w)
   // 1. session-list with embedded NUL keys (`with\0nul-*`) and search_job_session_audit completion
   {
     let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -312,7 +313,8 @@ test "w15 builders-recent: 5 scope shapes, all 14 invalid scopes (no FAILED:), e
   db.close()
 }
 
-test "w15 reader-data: TranscriptCache append, truncate-rewrite, and .zst switch invalidation" {
+test "w15 reader-data: TranscriptCache append, truncate-rewrite, and .zst switch invalidation" (w : World) {
+  host_shim::set_world(w)
   // reader_data TranscriptCache hit, append invalidation, truncate-rewrite invalidation, and switch to .zst
   let tmp = station_sys::tmpdir() + "/w15-rdcache-" + station_sys::random_hex(6).unwrap_or("1")
   let ws = tmp + "/ws"

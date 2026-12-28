@@ -123,10 +123,11 @@ fn ComputerTreeJob::act(self : ComputerTreeJob, w : World, args : base_codec::Js
     Err(e) => return Err("The screen desktop's apps could not be read: "+e)
   }
   if host_connects::desktop_grant_state(status,"control") != "granted" {
-    return Err("Accessibility is not granted to still.fail Helper. Ask for it with the `permissions` tool (request control).")
+    return Err("Accessibility is not granted on this Mac. Ask for it with the `permissions` tool (request control).")
   }
-  let latest = self.trees.lock().get(self.session)
-  self.trees.unlock()
+  let latest = self.trees.with_lock(fn(items) {
+    items.get(self.session)
+  })
   let ref = field(args,"ref").trim()
   let action = self.action
   if action == "tree" {
@@ -180,7 +181,7 @@ fn tree_command(args : base_codec::Json, action : String, ref : String, latest :
       let command = [if action == "type" { "type" } else { "set-value" },target]
       if text.starts_with("-") { command.push("--") }
       command.push(text)
-      let quoted = base_codec::json_stringify(base_codec::json_str(if text.length() > 80 { text.slice(0,80)+"…" } else { text }))
+      let quoted = base_codec::json_stringify(base_codec::json_str(if text.length() > 80 { utf8_prefix_bytes(text, 80) + "…" } else { text }))
       let said = if action == "type" { "Typed "+quoted+" into "+ref+"." } else { "Set "+ref+" to "+quoted+"." }
       Ok((command,said,latest))
     }
@@ -240,8 +241,9 @@ fn ComputerTreeJob::read(self : ComputerTreeJob, w : World, at : TreeAnchor, roo
   let window = prop(data,"window")
   let app = json_word(prop(data,"app"),at.app)
   let window_id = json_word(prop(window,"id"),at.window)
-  self.trees.lock().set(self.session,TreeAnchor::{snapshot,app,window:window_id})
-  self.trees.unlock()
+  self.trees.with_lock(fn(items) {
+    items.set(self.session,TreeAnchor::{snapshot,app,window:window_id})
+  })
   let title = base_codec::json_stringify(base_codec::json_str(field(window,"title")))
   let shown = json_word(prop(window,"id"),"?")
   let under = if root == "" { "" } else { ", under "+tree_bare_ref(root) }
@@ -258,7 +260,7 @@ fn tree_bare_ref(raw : String) -> String {
 }
 
 fn tree_quoted(s : String) -> String {
-  base_codec::json_stringify(base_codec::json_str(if s.length() > 200 { s.slice(0,200)+"…" } else { s }))
+  base_codec::json_stringify(base_codec::json_str(if s.length() > 200 { utf8_prefix_bytes(s, 200) + "…" } else { s }))
 }
 
 fn tree_lines(node : base_codec::Json, depth : Int, parent : String, output : Array[String]) -> Unit {

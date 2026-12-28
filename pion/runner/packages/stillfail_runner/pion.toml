@@ -1,0 +1,10 @@
+[package]
+name = "stillfail_runner"
+version = "0.1.0"
+
+[dependencies]
+json = { workspace = true }
+
+[targets]
+"src/unix.pion" = ["unix"]
+"src/windows.pion" = ["windows"]

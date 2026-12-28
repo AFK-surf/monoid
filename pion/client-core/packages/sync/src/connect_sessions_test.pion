@@ -1,0 +1,143 @@
+// Compare each connect page to the original full-list projection on a real account database.
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn csp_check(db : sql::Sql, id : String, n : Int) -> Unit {
+  csp_compare(db, db, id, n)
+}
+
+fn csp_compare(db : sql::Sql, cold : sql::Sql, id : String, n : Int) -> Unit {
+  let connect = base_codec::json_obj([("id", base_codec::json_str(id)), ("session", base_codec::json_str("k0"))])
+  let shown = fn(x : base_codec::Json) -> base_codec::Json { x }
+  let expected = present::connect_sessions(connect, store::sessions_listed(cold, "s"), shown)
+  let rows = match store::connect_page_rows(db, "s", id, Some("k0")) {
+    Some(r) => r
+    None => panic("missing connect page")
+  }
+  let actual = present::connect_session_page(rows.0, rows.1, rows.2, shown)
+  mt_must(rows.2 == n, id + " running " + rows.2.to_string())
+  mt_must(expected.own == actual.own && expected.bound == actual.bound && expected.running == actual.running, "connect page matches for " + id)
+}
+
+let CSP_DROP_ACTIVE : String = "DROP TRIGGER session_connect_active_put; DROP TRIGGER session_connect_active_set; DROP TRIGGER session_connect_active_drop; DROP TABLE session_connect_active_row"
+
+fn csp_plan(db : sql::Sql) -> Unit {
+  if db.verified_tables.contains("session_connect_active_row") {
+    let plan = mt_rows_p(db, "EXPLAIN QUERY PLAN " + store::CONNECT_LATEST_ROW, [base_codec::json_str("s"), base_codec::json_str("a")])
+    mt_must(plan.length() == 2 && sql::col_text(plan[0], 3) == "SEARCH a USING PRIMARY KEY (station=? AND connect_id=?)" && sql::col_text(plan[1], 3).contains("SEARCH s USING INDEX"), "ordered primary key and one session lookup")
+    return
+  }
+  let plan = mt_rows_p(db, "EXPLAIN QUERY PLAN " + store::CONNECT_LATEST, [base_codec::json_str("s"), base_codec::json_str("a")])
+  mt_must(plan.length() == 1 && sql::col_text(plan[0], 3).contains("SEARCH session USING INDEX session_connect_active"), "one index search without a sort")
+}
+
+test "connect pages count each running session once and keep the bound session outside the latest dozen" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let name = "acct-connect-pages"
+  let fresh = css_real_db(sh, name)
+  mt_must(fresh.verified_tables.contains("session_connect_running") && !fresh.verified_tables.contains("session_connect_running_fill"), "empty database ready")
+  csp_plan(fresh)
+  // The former database import wrote only the JSON. Times tie across the twelfth row.
+  mt_exec(fresh, "WITH RECURSIVE i(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM i WHERE n<14) INSERT INTO session(station,key,listed,ord,summary) SELECT 's','k'||n,1,n,json_object('key','k'||n,'connect','a','lastActiveAt',n/2,'process','idle') FROM i")
+  mt_exec(fresh, "INSERT INTO session(station,key,listed,ord,summary) VALUES ('s','x',1,16,json_object('key','x','connect','b','boundTo',json_array('a','b','a',null,1),'process','running'))")
+  csp_check(fresh, "a", 1)
+  csp_check(fresh, "b", 1)
+  mt_exec(fresh, "DROP TRIGGER session_connect_put; DROP TRIGGER session_connect_set; DROP TRIGGER session_connect_drop; DROP TABLE session_connect_running; " + CSP_DROP_ACTIVE)
+  // Simulate an older writer that explicitly installs the legacy index.
+  let from = fresh.table_generation("chat")
+  let watch = fresh.watch_table("chat", "rows", false)
+  mt_must(watch.finish(), "watch chat rows")
+  mt_must(store::maint_log_index(fresh, None, store::SESSION_CONNECT_ACTIVE) is store::MaintStepped::More(false), "index only")
+  mt_must(fresh.watched_since("chat", "rows", from).is_some(), "index carries continuous chat watch")
+  watch.release()
+  fresh.close()
+  let db = css_real_db(sh, name)
+  mt_must(store::connect_page_rows(db, "s", "a", None) is None, "use full list on a nonempty upgrade")
+  mt_must(store::sessions_listed(db, "s").length() == 16, "fallback has the full list")
+  mt_must(!store::maint_log_indexes_left(db).contains(store::SESSION_CONNECT_ACTIVE), "no atomic install")
+  mt_must(db.verified_tables.contains(store::SESSION_CONNECT_ACTIVE) && mt_rows(db, "SELECT 1 FROM sqlite_master WHERE name IN ('session_connect_active_row','session_connect_active_fill')").length() == 0, "keep only the existing index")
+  mt_must(store::maint_connect_running(db, None, 256) is store::MaintStepped::More(false), "finish counts")
+  csp_plan(db)
+  csp_check(db, "a", 1)
+  csp_check(db, "b", 1)
+  mt_exec(db, "UPDATE session SET process='running', summary=json_remove(summary,'$.boundTo') WHERE key='x'")
+  csp_check(db, "a", 0)
+  mt_exec(db, "UPDATE session SET process='running', summary=json_set(summary,'$.process','running','$.boundTo',json_array('a','b')) WHERE key='k0'")
+  csp_check(db, "a", 1)
+  csp_check(db, "b", 2)
+  mt_exec(db, "UPDATE session SET listed=0 WHERE key='k0'")
+  csp_check(db, "b", 1)
+  mt_exec(db, "UPDATE session SET listed=1, process='running', connect='b', summary=json_set(json_remove(summary,'$.boundTo'),'$.connect','b') WHERE key='k0'")
+  csp_check(db, "a", 0)
+  csp_check(db, "b", 2)
+  mt_exec(db, "UPDATE session SET station='other' WHERE key='x'")
+  csp_check(db, "b", 1)
+  mt_exec(db, "UPDATE session SET process='idle', summary=json_set(summary,'$.process','idle') WHERE key='k0'")
+  csp_check(db, "b", 0)
+  mt_exec(db, "DELETE FROM session WHERE key='x'")
+  mt_must(mt_rows(db, "SELECT n FROM session_connect_running").length() == 0, "no empty counts")
+  db.close()
+  let again = css_real_db(sh, name)
+  csp_check(again, "a", 0)
+  mt_exec(again, "INSERT INTO session(station,key,listed,ord,summary) VALUES ('s','broken',1,17,'{')")
+  mt_exec(again, "UPDATE session SET process='running', connect='b', summary=json_object('key','broken','connect','b','process','running') WHERE key='broken'")
+  csp_check(again, "b", 1)
+  mt_exec(again, "UPDATE session SET process=NULL, connect=NULL, summary='{' WHERE key='broken'")
+  csp_check(again, "b", 0)
+  mt_exec(again, "PRAGMA user_version=1000")
+  again.close()
+  let future = css_real_db(sh, name)
+  mt_must(future.read_only, "newer account opens read-only")
+  csp_check(future, "b", 0)
+  future.close()
+}
+
+test "connect counts resume at the committed prefix across edits and moves in either direction" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let name = "acct-connect-prefix"
+  let old = css_real_db(sh, name)
+  mt_exec(old, "DROP TRIGGER session_connect_put; DROP TRIGGER session_connect_set; DROP TRIGGER session_connect_drop; DROP TABLE session_connect_running")
+  let put = "INSERT INTO session(station,key,ord,listed,process,summary) SELECT 's',value,unicode(value),1,'running',json_object('key',value,'connect','a','boundTo',json_array('a','b','b'),'process','running') FROM json_each("
+  mt_exec(old, put + "json_array('b','d','f','h','j','l'))")
+  old.close()
+  let db = css_real_db(sh, name)
+  mt_must(mt_rows(db, "SELECT * FROM session_connect_running").length() == 0, "no counts on open")
+  mt_must(store::maint_connect_running(db, None, 2) is store::MaintStepped::More(true), "first page")
+  let cursor = "SELECT key FROM session_connect_running_fill WHERE k=1"
+  mt_must(sql::col_text(mt_rows(db, cursor)[0], 0) == "d", "prefix through d")
+  mt_exec(db, put + "json_array('a','c','g','i'))")
+  mt_exec(db, "DELETE FROM session WHERE key IN ('a','g'); UPDATE session SET key='z' WHERE key='b'; UPDATE session SET station='r' WHERE key='h'; UPDATE session SET key='aa' WHERE key='j'")
+  mt_exec(db, "UPDATE session SET listed=0 WHERE key IN ('c','i'); UPDATE session SET process='idle',summary=json_set(summary,'$.process','idle') WHERE key IN ('d','f')")
+  mt_exec(db, "UPDATE session SET summary=json_remove(summary,'$.boundTo') WHERE key IN ('aa','l')")
+  // Only aa and the moved row on r are in the counted prefix.
+  mt_must(mt_rows(db, "SELECT * FROM session_connect_running WHERE station='s' AND connect_id='a' AND n=1").length() == 1, "prefix count")
+  mt_must(mt_rows(db, "SELECT * FROM session_connect_running WHERE station='s' AND connect_id='b'").length() == 0, "prefix bound removed")
+  mt_must(mt_rows(db, "SELECT * FROM session_connect_running WHERE station='r' AND n=1").length() == 2, "station crossed cursor")
+  mt_must(store::maint_connect_running(db, Some(sql::budget(steps=Some(1L))), 2) is store::MaintStepped::Out, "interrupt a page")
+  mt_must(sql::col_text(mt_rows(db, cursor)[0], 0) == "d", "interruption preserved cursor")
+  mt_exec(db, "PRAGMA user_version=1000")
+  db.close()
+  let ro = css_real_db(sh, name)
+  mt_must(ro.read_only && store::connect_page_rows(ro, "s", "a", None) is None, "read-only skips partial counts")
+  ro.close()
+  let bare = match sql::Sql::open(sh.sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  mt_exec(bare, "PRAGMA user_version=1")
+  bare.close()
+  let next = css_real_db(sh, name)
+  mt_must(sql::col_text(mt_rows(next, cursor)[0], 0) == "d", "resume after restart")
+  mt_must(store::maint_connect_running(next, None, 2) is store::MaintStepped::More(true), "second page")
+  mt_must(store::maint_connect_running(next, None, 2) is store::MaintStepped::More(true), "third page")
+  mt_must(store::maint_connect_running(next, None, 2) is store::MaintStepped::More(false), "finish exact multiple")
+  mt_must(!next.verified_tables.contains("session_connect_running_fill"), "cursor retired")
+  csp_check(next, "a", 3)
+  csp_check(next, "b", 1)
+  next.close()
+  sh.dispose()
+}

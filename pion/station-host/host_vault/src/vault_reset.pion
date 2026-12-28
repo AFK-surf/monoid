@@ -1,0 +1,1507 @@
+import "base_codec"
+import "form"
+import "jscase"
+import "lock"
+import "sql_db"
+import "station_cloud"
+import "station_rules_bridge"
+import "station_vault"
+
+// Append-only `vault_resets` Rule 0 handlers (`GET /vault/resets`, `PUT /vault/reset`),
+// unified accept/merge/cleanup layer shared with `move.vault.put`, and per-`(ws, sub)`
+// winning-reset sealing guards across all 4 plaintext sealing points.
+
+let MAX_RESET_EXTRA_CHAINS : Int = 4
+let PERSON_BASE_CHAIN_LIMIT : Int = 8
+let MAX_RESET_ROWS_PER_SUB : Int = 128
+
+fn reset_gen_key(ws : String, sub : String) -> String {
+  ws + "\n" + sub
+}
+
+fn row_i64(row : Map[String, base_codec::Json], k : String) -> Int64 {
+  match row.get(k) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => 0L
+  }
+}
+
+fn is_no_such_table(msg : String) -> Bool {
+  jscase::lower(msg).contains("no such table")
+}
+
+fn load_reset_summaries_in_tx(tx : sql_db::Db, ws : String, sub : String) -> Result[Array[station_cloud::VaultResetSummary], sql_db::SqlError] {
+  let out : Array[station_cloud::VaultResetSummary] = []
+  match tx.all("SELECT ws, sub, gen, hash, prev, from_root, to_root, device, at, body FROM vault_resets WHERE ws=? AND sub=? ORDER BY gen ASC, hash ASC", [text(ws), text(sub)]) {
+    Ok(rows) => {
+      for r in rows {
+        let raw_body = row_text(r, "body")
+        let col_hash = row_text(r, "hash")
+        let (form_body, hash, sig_key) = match base_codec::json_parse(raw_body) {
+          Ok(jb) => {
+            let fb = station_rules_bridge::base_to_form(jb)
+            let h = if col_hash != "" { col_hash } else { station_rules_bridge::vault_reset_hash(fb).unwrap_or("") }
+            let sk = match base_codec::json_get(jb, "sig") { Some(s) => field(s, "key"); None => "" }
+            (fb, h, sk)
+          }
+          Err(_) => (form::Json::Null, col_hash, "")
+        }
+        out.push(station_cloud::VaultResetSummary::{
+          ws: row_text(r, "ws"),
+          sub: row_text(r, "sub"),
+          gen: row_i64(r, "gen"),
+          prev: row_text(r, "prev"),
+          from_root: row_text(r, "from_root"),
+          to_root: row_text(r, "to_root"),
+          device: row_text(r, "device"),
+          at: row_i64(r, "at"),
+          hash,
+          sig_key,
+          body: form_body,
+        })
+      }
+      Ok(out)
+    }
+    Err(e) => {
+      if is_no_such_table(e.message) {
+        Ok([])
+      } else {
+        Err(e)
+      }
+    }
+  }
+}
+
+// Winning reset generation (never raw unvalidated `MAX(gen)` — P2-5).
+fn db_reset_gen(tx : sql_db::Db, ws : String, sub : String) -> Result[Int64, sql_db::SqlError] {
+  if ws == "" || sub == "" { return Ok(0L) }
+  let rows = load_reset_summaries_in_tx(tx, ws, sub)?
+  let (_, win_opt) = station_cloud::select_winning_reset(ws, sub, rows)
+  Ok(match win_opt {
+    Some(w) => w.gen
+    None => 0L
+  })
+}
+
+fn mem_reset_gen(handover : VaultHandover, ws : String, sub : String) -> Int64 {
+  if ws == "" || sub == "" { return 0L }
+  let key = reset_gen_key(ws, sub)
+  handover.reset_gens.with_lock(fn(m) { m.get(key).unwrap_or(0L) })
+}
+
+fn effective_reset_gen(handover : VaultHandover, tx : sql_db::Db, ws : String, sub : String) -> Result[Int64, sql_db::SqlError] {
+  let db_g = db_reset_gen(tx, ws, sub)?
+  let mem_g = mem_reset_gen(handover, ws, sub)
+  Ok(if mem_g > db_g { mem_g } else { db_g })
+}
+
+fn effective_reset_gen_grant(handover : VaultHandover, tx : sql_db::Db, ws : String, sub : String) -> Result[Int64, GrantError] {
+  match effective_reset_gen(handover, tx, ws, sub) {
+    Ok(g) => Ok(g)
+    Err(_) => Err(Storage)
+  }
+}
+
+fn db_reset_gen_grant(tx : sql_db::Db, ws : String, sub : String) -> Result[Int64, GrantError] {
+  match db_reset_gen(tx, ws, sub) {
+    Ok(g) => Ok(g)
+    Err(_) => Err(Storage)
+  }
+}
+
+// Guards against stale `lock_state` snapshots passed into `mutations`/`carry`/`handover`
+// after a reset committed before `gen_before` was sampled (P1-5 / R3 P0-B).
+fn parse_chains_snapshot(raw : String) -> Array[(String, Array[form::Json])] {
+  if raw == "" { return [] }
+  let parsed = match form::parse_json(raw) { Ok(j) => j; Err(_) => return [] }
+  let chains_obj = match form::json_field(Some(parsed), "chains") {
+    Some(form::Json::Obj(m)) => m
+    _ => match parsed {
+      form::Json::Obj(m) => m
+      _ => return []
+    }
+  }
+  let out : Array[(String, Array[form::Json])] = []
+  for i in 0..<chains_obj.length() {
+    let (genesis, val_json) = chains_obj[i]
+    match val_json {
+      form::Json::Arr(es) if es.length() > 0 => out.push((genesis, es))
+      _ => ()
+    }
+  }
+  out
+}
+
+fn lock_person_matches_winning_reset_in_tx(
+  tx : sql_db::Db,
+  ws : String,
+  sub : String,
+  lock_state : lock::LockState,
+  chains : Array[(String, Array[form::Json])] = [],
+  handover : Option[VaultHandover] = None,
+) -> Result[Bool, GrantError] {
+  if lock_state.genesis != "" || ws == "" || sub == "" { return Ok(true) }
+  let rows = match load_reset_summaries_in_tx(tx, ws, sub) {
+    Ok(rs) => rs
+    Err(_) => return Err(Storage)
+  }
+  let (has_reset, win_opt) = station_cloud::select_winning_reset(ws, sub, rows)
+  if !has_reset { return Ok(true) }
+  match win_opt {
+    None => Ok(false)
+    Some(w) => {
+      match lock_state.persons.get(sub) {
+        Some(sel) if sel == w.to_root => Ok(true)
+        Some(sel) if sel != "" => {
+          let eff_chains = if chains.length() > 0 {
+            chains
+          } else {
+            match handover {
+              Some(h) => parse_chains_snapshot(h.chains_json_text())
+              None => []
+            }
+          }
+          Ok(eff_chains.length() > 0 && station_cloud::chains_same_or_succession_descendant(ws, sub, eff_chains, w.to_root, sel))
+        }
+        _ => Ok(false)
+      }
+    }
+  }
+}
+
+fn set_mem_reset_gen(handover : VaultHandover, ws : String, sub : String, gen : Int64) -> Unit {
+  if ws == "" || sub == "" { return }
+  let key = reset_gen_key(ws, sub)
+  handover.reset_gens.with_lock(fn(m) { m.set(key, gen) })
+}
+
+fn reset_rows_json(db : sql_db::Db, ws : String, sub_filter : String) -> Result[Array[base_codec::Json], String] {
+  let rows = if sub_filter != "" {
+    db.all("SELECT body FROM vault_resets WHERE ws=? AND sub=? ORDER BY gen ASC, hash ASC", [text(ws), text(sub_filter)])
+  } else {
+    db.all("SELECT body FROM vault_resets WHERE ws=? ORDER BY sub ASC, gen ASC, hash ASC", [text(ws)])
+  }
+  match rows {
+    Ok(rs) => {
+      let out : Array[base_codec::Json] = []
+      for r in rs {
+        match base_codec::json_parse(row_text(r, "body")) {
+          Ok(j) => out.push(j)
+          Err(_) => ()
+        }
+      }
+      Ok(out)
+    }
+    Err(e) => {
+      if is_no_such_table(e.message) {
+        Ok([])
+      } else {
+        Err(e.message)
+      }
+    }
+  }
+}
+
+fn personal_reset_summaries_for_boxes(
+  db : Option[sql_db::Db],
+  ws : String,
+) -> Result[Array[form::Json], String] {
+  match db {
+    Some(d) => match reset_rows_json(d, ws, "") {
+      Ok(arr) => {
+        let out : Array[form::Json] = []
+        for j in arr { out.push(station_rules_bridge::base_to_form(j)) }
+        Ok(out)
+      }
+      Err(e) => Err(e)
+    }
+    None => Ok([])
+  }
+}
+
+pub enum ResetApplyMode {
+  Interactive
+  Sync
+  Move
+}
+
+fn safe_mode_status(
+  data : String,
+  station : String,
+  ws : String,
+  files : station_cloud::CloudFs,
+  now_ms : Int64,
+  allow_safe_mode : Bool = false,
+) -> Result[(station_cloud::CloudStore, Bool), (Int, String, String)] {
+  if !valid_workspace(ws) {
+    return Err((400, "vault_invalid", "invalid workspace"))
+  }
+  let store = station_cloud::CloudStore::open(data, files)
+  let s = match store.state {
+    Some(s) if s.removed_at.is_none() && (station == "" || s.station == station) => s
+    _ => return Err((403, "vault_not_member", "station is not enrolled in this workspace"))
+  }
+  let pending = if s.workspace == ws {
+    station_cloud::pending_lock_path(data)
+  } else {
+    station_cloud::joined_pending_path(data, ws)
+  }
+  let now = now_ms.to_double() / 1000.0
+  match store.membership(ws, now) {
+    Some(m) if m.rig.is_none() => ()
+    _ => return Err((403, "vault_not_member", "station is not a full member of this workspace"))
+  }
+  let is_pending = (files.exists)(pending) || s.rig_due.contains(ws)
+  let locked_opt = store.locked(now, ws=Some(ws))
+  let is_safe_mode = is_pending || locked_opt.is_some()
+  if !allow_safe_mode {
+    if is_pending {
+      return Err((403, "vault_safe_mode", "personal vault reset is refused while workspace security mode is pending or active"))
+    }
+    match locked_opt {
+      Some(e) => {
+        if e.waiting {
+          return Err((403, "vault_safe_mode", "personal vault reset is refused while workspace security mode is waiting"))
+        }
+        return Err((403, "vault_safe_mode", "personal vault reset is refused while workspace security mode is enabled"))
+      }
+      None => ()
+    }
+  }
+  Ok((store, is_safe_mode))
+}
+
+fn find_store_chain(store : station_cloud::CloudStore, genesis : String) -> Option[Array[form::Json]] {
+  for kv in store.person_chains {
+    if kv.0 == genesis && kv.1.length() > 0 {
+      return Some(kv.1)
+    }
+  }
+  None
+}
+
+fn find_store_aside(store : station_cloud::CloudStore, genesis : String) -> Array[form::Json] {
+  match form::json_field(store.person_chains_aside, genesis) {
+    Some(form::Json::Arr(xs)) => xs
+    _ => []
+  }
+}
+
+fn chain_sub_of(entries : Array[form::Json]) -> String {
+  if entries.length() == 0 { return "" }
+  match form::json_field(Some(entries[0]), "ws") {
+    Some(form::Json::Str(ws)) if ws.starts_with("person:") => ws.slice(7, ws.length())
+    _ => ""
+  }
+}
+
+fn is_retired_entries(entries : Array[form::Json]) -> Bool {
+  if entries.length() == 0 { return false }
+  match form::json_field(Some(entries[entries.length() - 1]), "kind") {
+    Some(form::Json::Str("chain.retire")) => true
+    _ => false
+  }
+}
+
+fn count_active_chains_for_sub(store : station_cloud::CloudStore, sub : String) -> Int {
+  let mut n = 0
+  for kv in store.person_chains {
+    if chain_sub_of(kv.1) == sub && !is_retired_entries(kv.1) {
+      n = n + 1
+    }
+  }
+  n
+}
+
+fn merge_reset_to_chain(
+  store : station_cloud::CloudStore,
+  genesis : String,
+  sub : String,
+  carried_opt : Option[Array[form::Json]],
+) -> Result[(Array[form::Json], Array[form::Json], Bool, Bool, lock::Person), String] {
+  let had_opt = find_store_chain(store, genesis)
+  let had_entries = match had_opt { Some(c) => c; None => [] }
+  let had_aside = find_store_aside(store, genesis)
+  let is_new = had_opt.is_none()
+  if is_new && carried_opt.is_none() {
+    return Err("target personal lock chain is missing; carry toChain with PUT /vault/reset")
+  }
+  let (merged_entries, merged_aside, changed) = match carried_opt {
+    Some(brought) if brought.length() > 0 => {
+      let was = station_cloud::Kept::{ entries: had_entries, aside: had_aside }
+      let raw_took = station_cloud::keep_entries(
+        was,
+        brought,
+        fn(es : Array[form::Json]) -> Result[lock::Chain, lock::LockError] {
+          station_rules_bridge::person_chain(es, genesis)
+        },
+        pre_fn=Some(fn(e : form::Json) -> Option[String] {
+          match form::json_field(Some(e), "ws") {
+            Some(form::Json::Str(w)) if w == "person:" + sub => None
+            _ => Some("an entry of another lock")
+          }
+        }),
+      )?
+      let kept_took = station_cloud::person_took_keeping(was, raw_took)
+      if kept_took.kept.entries.length() == 0 {
+        return Err("invalid target personal lock chain")
+      }
+      (kept_took.kept.entries, kept_took.kept.aside, kept_took.changed)
+    }
+    _ => (had_entries, had_aside, false)
+  }
+  let pf = match station_rules_bridge::person_fold(merged_entries, sub) {
+    Ok(p) => p
+    Err(e) => return Err("invalid target personal lock chain: " + lock::error_msg(e))
+  }
+  if pf.genesis != genesis {
+    return Err("target personal lock chain genesis does not match reset.to")
+  }
+  if is_new && !pf.retired {
+    let active_count = count_active_chains_for_sub(store, sub)
+    if active_count >= PERSON_BASE_CHAIN_LIMIT + MAX_RESET_EXTRA_CHAINS {
+      return Err("personal vault reset chain quota exceeded")
+    }
+  }
+  Ok((merged_entries, merged_aside, changed, is_new, pf))
+}
+
+fn build_chains_snapshot_with_merged(
+  store : station_cloud::CloudStore,
+  staged : Map[String, (Array[form::Json], Array[form::Json], Bool)],
+) -> Array[(String, Array[form::Json])] {
+  let out : Array[(String, Array[form::Json])] = []
+  let seen : Map[String, Bool] = Map::new()
+  for kv in store.person_chains {
+    match staged.get(kv.0) {
+      Some((entries, _, _)) => {
+        out.push((kv.0, entries))
+        seen.set(kv.0, true)
+      }
+      None => {
+        out.push(kv)
+        seen.set(kv.0, true)
+      }
+    }
+  }
+  for k in staged.keys() {
+    if !seen.contains(k) {
+      match staged.get(k) {
+        Some((entries, _, _)) => out.push((k, entries))
+        None => ()
+      }
+    }
+  }
+  out
+}
+
+fn lock_state_of_person(ws : String, sub : String, genesis : String, p : lock::Person) -> lock::LockState {
+  let members : form::OrderedMap[lock::Member] = form::OrderedMap::new()
+  members.set(sub, lock::Member::{ sub, email: "", role: "member" })
+  let devices : form::OrderedMap[lock::Device] = form::OrderedMap::new()
+  let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
+  for d in p.devices.values() {
+    devices.set(d.id, lock::Device::{
+      id: d.id,
+      sub,
+      kind: "app",
+      label: d.label,
+      sign_key: d.sign_key,
+      endpoints: None,
+      exp: None,
+      by: None,
+      own: true,
+    })
+    sign_keys.set(d.id, d.sign_keys)
+  }
+  let persons : form::OrderedMap[String] = form::OrderedMap::new()
+  persons.set(sub, genesis)
+  let signed : form::OrderedMap[Bool] = form::OrderedMap::new()
+  if p.devices.length() > 0 { signed.set(sub, true) }
+  lock::LockState::{
+    ws,
+    seq: 0.0,
+    head: "",
+    genesis: "",
+    origins: [],
+    rp_id: "",
+    cloud_keys: form::Json::Null,
+    members,
+    devices,
+    sign_keys,
+    extra_devices: [],
+    passkeys: form::OrderedMap::new(),
+    signed,
+    stations: form::OrderedMap::new(),
+    gateways: form::OrderedMap::new(),
+    persons,
+    disabled: false,
+    moved: None,
+  }
+}
+
+fn current_root_for_sub(
+  data : String,
+  ws : String,
+  sub : String,
+  store : station_cloud::CloudStore,
+  files : station_cloud::CloudFs,
+  db : sql_db::Db,
+  resets : Array[station_cloud::VaultResetSummary],
+) -> (Int64, String, String) {
+  let safe_roots = match store.lock_off_checked(ws=Some(ws)) {
+    Ok(off) => station_cloud::lock_off_safe_roots(off, ws)
+    Err(_) => Map::new()
+  }
+  let (has_reset, win_opt) = station_cloud::select_winning_reset(ws, sub, resets)
+  if has_reset {
+    match win_opt {
+      Some(w) => {
+        let sources = match personal_lock_sources_from(data, ws, store, files, db=Some(db)) {
+          Ok(s) => s
+          Err(_) => return (w.gen, w.hash, w.to_root)
+        }
+        let pl = station_cloud::personal_vault_lock(ws, sources, safe_roots=safe_roots)
+        let sel = match pl.persons.get(sub) {
+          Some(r) if r != "" => r
+          _ => safe_roots.get(sub).unwrap_or(w.to_root)
+        }
+        (w.gen, w.hash, sel)
+      }
+      None => (0L, "", "")
+    }
+  } else {
+    let sources = match personal_lock_sources_from(data, ws, store, files, db=Some(db)) {
+      Ok(s) => s
+      Err(_) => return (0L, "", "")
+    }
+    let pl = station_cloud::personal_vault_lock(ws, sources, safe_roots=safe_roots)
+    (0L, "", pl.persons.get(sub).unwrap_or(""))
+  }
+}
+
+fn reset_conflict_body(
+  cur_gen : Int64,
+  cur_prev : String,
+  cur_from : String,
+  resets : Array[base_codec::Json],
+  msg : String,
+  winner : Option[base_codec::Json] = None,
+  winner_hash : String = "",
+  safe_root : String = "",
+) -> String {
+  let win_json = match winner { Some(w) => w; None => base_codec::json_null() }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("error", text(msg)),
+    ("code", text("vault_reset_conflict")),
+    ("gen", base_codec::json_int64(cur_gen)),
+    ("prev", text(cur_prev)),
+    ("from", text(cur_from)),
+    ("winner", win_json),
+    ("winnerHash", text(winner_hash)),
+    ("resets", base_codec::json_arr(resets)),
+  ]
+  if safe_root != "" {
+    fields.push(("safeRoot", text(safe_root)))
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+fn caller_active_on_chain_or_descendant(
+  ws : String,
+  sub : String,
+  device_filter : String,
+  target_root : String,
+  target_pf : lock::Person,
+  all_chains : Array[(String, Array[form::Json])],
+) -> Bool {
+  if device_filter == "" { return false }
+  if !target_pf.retired {
+    for dk in target_pf.devices.keys() {
+      match target_pf.devices.get(dk) {
+        Some(dev) if dev.id == device_filter => return true
+        _ => ()
+      }
+    }
+  }
+  for kv in all_chains {
+    if kv.0 == target_root || kv.1.length() == 0 { continue }
+    match form::json_field(Some(kv.1[0]), "ws") {
+      Some(form::Json::Str(pws)) if pws == "person:" + sub => ()
+      _ => continue
+    }
+    let dp = match station_rules_bridge::person_fold(kv.1, sub) {
+      Ok(p) => p
+      Err(_) => continue
+    }
+    if dp.retired { continue }
+    let mut has_dev = false
+    for dk in dp.devices.keys() {
+      match dp.devices.get(dk) {
+        Some(dev) if dev.id == device_filter => { has_dev = true; break }
+        _ => ()
+      }
+    }
+    if !has_dev { continue }
+    if station_cloud::chains_same_or_succession_descendant(ws, sub, all_chains, target_root, kv.0) {
+      return true
+    }
+  }
+  false
+}
+
+fn winner_json_of(w_opt : Option[station_cloud::VaultResetSummary]) -> (base_codec::Json, String) {
+  match w_opt {
+    Some(w) => (station_rules_bridge::form_to_base(w.body), w.hash)
+    None => (base_codec::json_null(), "")
+  }
+}
+
+fn check_batch_links_to_tip(sorted : Array[base_codec::Json]) -> Result[Array[String], String] {
+  let hashes : Array[String] = []
+  let by_hash : Map[String, (Int64, String)] = Map::new()
+  for it in sorted {
+    let f = station_rules_bridge::base_to_form(it)
+    let h = station_rules_bridge::vault_reset_hash(f)?
+    let g = integer(it, "gen").unwrap_or(0L)
+    let p = field(it, "prev")
+    hashes.push(h)
+    by_hash.set(h, (g, p))
+  }
+  if sorted.length() <= 1 {
+    return Ok(hashes)
+  }
+  let tip_idx = sorted.length() - 1
+  let tip_gen = integer(sorted[tip_idx], "gen").unwrap_or(0L)
+  let tip_hash = hashes[tip_idx]
+  let reachable : Map[String, Bool] = Map::new()
+  let mut cur_h = tip_hash
+  let mut steps = 0
+  while cur_h != "" && steps <= sorted.length() {
+    reachable.set(cur_h, true)
+    match by_hash.get(cur_h) {
+      Some((g, prev_h)) if g > 1L && prev_h != "" => cur_h = prev_h
+      _ => break
+    }
+    steps = steps + 1
+  }
+  let mut i = 0
+  while i < tip_idx {
+    let g = integer(sorted[i], "gen").unwrap_or(0L)
+    let h = hashes[i]
+    if g >= tip_gen || !reachable.contains(h) {
+      return Err("vault reset chain contains records that do not link strictly into the tip")
+    }
+    i = i + 1
+  }
+  Ok(hashes)
+}
+
+pub fn VaultActor::handle_get_resets(
+  self : VaultActor,
+  db : sql_db::Db,
+  m : Member,
+  query : Array[(String, String)],
+) -> (Int, String) {
+  let _ = self
+  let mut sub_filter = ""
+  for kv in query {
+    if kv.0 == "sub" { sub_filter = kv.1.trim(); break }
+  }
+  match reset_rows_json(db, m.workspace, sub_filter) {
+    Ok(arr) => (200, base_codec::json_stringify(base_codec::json_obj([
+      ("resets", base_codec::json_arr(arr)),
+      ("serves", strings(["vault-reset"])),
+    ])))
+    Err(e) => said(500, "vault_error", e)
+  }
+}
+
+struct PreparedReset {
+  gen : Int64
+  hash : String
+  prev : String
+  from_root : String
+  to_root : String
+  device : String
+  at : Int64
+  raw : String
+  base : base_codec::Json
+  already_exists : Bool
+}
+
+fn sql_db_str[T](r : Result[T, sql_db::SqlError]) -> Result[T, String] {
+  match r {
+    Ok(v) => Ok(v)
+    Err(e) => Err("db:" + e.message)
+  }
+}
+
+fn zero_leak_cleanup_in_tx(
+  tx : sql_db::Db,
+  ws : String,
+  sub : String,
+  owners : RequestOwners,
+  win : station_cloud::VaultResetSummary,
+  now_ms : Int64,
+) -> Result[Array[String], String] {
+  let now_s = now_ms / 1000L
+  let cancelled_ids : Array[String] = []
+  let detail = base_codec::json_stringify(base_codec::json_obj([
+    ("sub", text(sub)),
+    ("gen", base_codec::json_int64(win.gen)),
+    ("from", text(win.from_root)),
+    ("to", text(win.to_root)),
+    ("device", text(win.device)),
+    ("hash", text(win.hash)),
+  ]))
+  let _ = sql_db_str(tx.run(
+    "INSERT INTO vault_audit (ws, at, request, vault, item, session, kind, detail) VALUES (?, ?, '', '', '', '', 'vault-reset', ?)",
+    [text(ws), base_codec::json_int64(now_s), text(detail)],
+  ))?
+
+  let personal_vault_ids : Array[String] = []
+  let vrows = sql_db_str(tx.all("SELECT id, body FROM vaults WHERE ws=?", [text(ws)]))?
+  for vr in vrows {
+    match base_codec::json_parse(row_text(vr, "body")) {
+      Ok(vb) => {
+        if field(vb, "owner") == sub && field(vb, "scope") != "workspace" {
+          personal_vault_ids.push(row_text(vr, "id"))
+        }
+      }
+      Err(_) => ()
+    }
+  }
+
+  let rrows = sql_db_str(tx.all("SELECT id, session, body FROM vault_requests WHERE ws=? AND status='pending'", [text(ws)]))?
+  for rr in rrows {
+    let rid = row_text(rr, "id")
+    let raw_b = row_text(rr, "body")
+    let jb = match base_codec::json_parse(raw_b) { Ok(v) => v; Err(_) => continue }
+    let r_vault = field(jb, "vault")
+    // (a vault its members share keeps its own: only what is one person's to decide goes with their vault)
+    let personal = is_truthy_json(jb, "save") || has_json_field(jb, "browse") || has_json_field(jb, "cross")
+    let matches = personal_vault_ids.contains(r_vault) || (r_vault != "plain" && personal && owners.is_of(jb, sub))
+    if !matches { continue }
+    let next_fields : Array[(String, base_codec::Json)] = match jb {
+      Obj(fs) => {
+        let copy : Array[(String, base_codec::Json)] = []
+        for kv in fs { copy.push(kv) }
+        copy
+      }
+      _ => continue
+    }
+    base_codec::json_obj_set(next_fields, "status", text("withdrawn"))
+    base_codec::json_obj_set(next_fields, "resetReason", text("vault_reset"))
+    let next_raw = base_codec::json_stringify(base_codec::json_obj(next_fields))
+    let changed = sql_db_str(write_request(
+      tx,
+      "UPDATE vault_requests SET status='withdrawn', body=?1 WHERE ws=?2 AND id=?3 AND status='pending'",
+      [text(next_raw), text(ws), text(rid)],
+    ))?
+    if changed > 0 {
+      let req_session = {
+        let s = field(jb, "session")
+        if s != "" { s } else { row_text(rr, "session") }
+      }
+      match enqueue_vault_outcome_in_tx(tx, now_ms, ws, rid, req_session, base_codec::json_obj([("status", text("withdrawn"))])) {
+        Ok(_) => ()
+        Err(e) => return Err(grant_error(e))
+      }
+      cancelled_ids.push(rid)
+    }
+  }
+
+  let _ = sql_db_str(tx.run("DELETE FROM vault_joins WHERE ws=? AND sub=?", [text(ws), text(sub)]))?
+  for vid in personal_vault_ids {
+    let _ = sql_db_str(tx.run("DELETE FROM vault_renewals WHERE ws=? AND item IN (SELECT id FROM vault_items WHERE ws=? AND vault=?)", [text(ws), text(ws), text(vid)]))?
+    let _ = sql_db_str(tx.run("INSERT INTO vault_mine_ended (ws, vault, item) VALUES (?, ?, '')", [text(ws), text(vid)]))?
+    let _ = sql_db_str(tx.run("DELETE FROM vault_ask_signers WHERE ws=? AND vault=?", [text(ws), text(vid)]))?
+  }
+  Ok(cancelled_ids)
+}
+
+fn VaultActor::post_commit_reset_cleanup(
+  self : VaultActor,
+  db : sql_db::Db,
+  ws : String,
+  sub : String,
+  owners : RequestOwners,
+  cancelled_ids : Array[String],
+  revoked_audits : Array[(String, String, String, String)],
+  win : station_cloud::VaultResetSummary,
+  now_s : Int64,
+  told : Option[(VaultTold) -> Unit],
+  grants_told : Option[() -> Unit],
+) -> Unit {
+  for ra in revoked_audits {
+    let _ = db.run(
+      "INSERT INTO vault_audit (ws, at, request, vault, item, session, kind, detail) VALUES (?, ?, ?, ?, ?, ?, 'revoked', ?)",
+      [text(ra.0), base_codec::json_int64(now_s), text(ra.1), text(ra.2), text(""), text(ra.3), text("vault_reset by " + sub)],
+    )
+  }
+  // (one staged by a station from before says an email alone: it goes with its request, or, not written yet, as the one
+  // account's that ever had that email)
+  let unsaid : Array[(String, String, String)] = []
+  self.unsaved.with_lock(fn(staged) {
+    let drop_keys : Array[String] = []
+    for k in staged.keys() {
+      let (kws, kid) = split_unsaved_key(k)
+      let (entry_owner, entry_sub, _) = unsaved_whose(staged.get(k).unwrap_or(""))
+      if (kws == ws || kws == "") && cancelled_ids.contains(kid) || (kws == ws && entry_sub != "" && entry_sub == sub) {
+        drop_keys.push(k)
+      } else if kws == ws && entry_sub == "" { unsaid.push((k, kid, entry_owner)) }
+    }
+    for dk in drop_keys { let _ = staged.remove(dk) }
+  })
+  let theirs : Array[String] = []
+  for u in unsaid {
+    let unwritten = match db.first("SELECT 1 AS x FROM vault_requests WHERE ws=?1 AND id=?2", [text(ws), text(u.1)]) { Ok(None) => true; _ => false }
+    if unwritten && owners.by_email(u.2) == sub { theirs.push(u.0) }
+  }
+  if theirs.length() > 0 { self.unsaved.with_lock(fn(staged) { for k in theirs { let _ = staged.remove(k) } }) }
+  for rid in cancelled_ids {
+    self.publish_vault_request_from_db(db, ws, rid)
+  }
+  if cancelled_ids.length() > 0 { self.mark_card_outbox() }
+  match grants_told { Some(f) => f(); None => () }
+  match told {
+    Some(f) => {
+      let ev_data = base_codec::json_obj([
+        ("ws", text(ws)),
+        ("sub", text(sub)),
+        ("gen", base_codec::json_int64(win.gen)),
+        ("prev", text(win.prev)),
+        ("from", text(win.from_root)),
+        ("to", text(win.to_root)),
+        ("device", text(win.device)),
+        ("at", base_codec::json_int64(win.at)),
+        ("hash", text(win.hash)),
+      ])
+      f(VaultTold::{
+        name: "vault-reset",
+        data: ev_data,
+        to: base_codec::json_obj([("workspace", text(ws)), ("subs", strings([sub]))]),
+        key: "vault-reset\x00" + ws + "\x00" + sub + "\x00" + win.gen.to_string(),
+      })
+    }
+    None => ()
+  }
+}
+
+fn sort_reset_bases(items : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for it in items { out.push(it) }
+  let n = out.length()
+  let mut i = 1
+  while i < n {
+    let cur = out[i]
+    let cur_gen = integer(cur, "gen").unwrap_or(0L)
+    let mut j = i
+    while j > 0 {
+      let prev_gen = integer(out[j - 1], "gen").unwrap_or(0L)
+      if prev_gen > cur_gen {
+        out[j] = out[j - 1]
+        j = j - 1
+      } else {
+        break
+      }
+    }
+    out[j] = cur
+    i = i + 1
+  }
+  out
+}
+
+// Unified acceptance layer for `PUT /vault/reset` (`Interactive` / `Sync`) and `move.vault.put` (`Move`).
+fn apply_reset_batch(
+  actor_opt : Option[VaultActor],
+  db : sql_db::Db,
+  data : String,
+  station : String,
+  files : station_cloud::CloudFs,
+  ws : String,
+  sub : String,
+  device_filter : String,
+  raw_items : Array[base_codec::Json],
+  carried_chains : Map[String, Array[form::Json]],
+  mode : ResetApplyMode,
+  now_ms : Int64,
+  told : Option[(VaultTold) -> Unit],
+  grants_told : Option[() -> Unit],
+) -> (Int, String) {
+  if sub == "" {
+    return said(403, "vault_not_member", "member identity required")
+  }
+  let allow_safe_mode = mode is ResetApplyMode::Move
+  let (store, is_safe_mode) = match safe_mode_status(data, station, ws, files, now_ms, allow_safe_mode=allow_safe_mode) {
+    Ok(st) => st
+    Err((status, code, msg)) => return said(status, code, msg)
+  }
+  if raw_items.length() == 0 {
+    return said(400, "vault_invalid", "missing vault reset record")
+  }
+  let sorted = sort_reset_bases(raw_items)
+  let _ = match mode {
+    ResetApplyMode::Interactive | ResetApplyMode::Sync => match check_batch_links_to_tip(sorted) {
+      Ok(_) => ()
+      Err(e) => return said(400, "vault_invalid", e)
+    }
+    ResetApplyMode::Move => ()
+  }
+  // (whose a request that says no account is: by the lock too, as it stands before this)
+  let roster = if is_safe_mode { None } else { vault_lock_with(data, station, ws, files, now_ms, db=Some(db)) }
+  let _ = ensure_vault_use_index_schema(db)
+  let _ = station_vault::VaultStore::new_with_port(station_vault::sql_db_vault_port(db))
+
+  let pre_resets = match load_reset_summaries_in_tx(db, ws, sub) {
+    Ok(rs) => rs
+    Err(e) => return said(500, "vault_error", e.message)
+  }
+  let (pre_has_reset, pre_win_opt) = station_cloud::select_winning_reset(ws, sub, pre_resets)
+  let pre_win_gen = match pre_win_opt { Some(w) => w.gen; None => 0L }
+  let (pre_win_json, pre_win_hash) = winner_json_of(pre_win_opt)
+  let safe_roots = match store.lock_off_checked(ws=Some(ws)) {
+    Ok(off) => station_cloud::lock_off_safe_roots(off, ws)
+    Err(_) => Map::new()
+  }
+  let safe_root = safe_roots.get(sub).unwrap_or("")
+  let (_, pre_win_chain) = station_cloud::winning_reset_chain(ws, sub, pre_resets)
+
+  // Index existing valid rows in DB by hash (and gen).
+  let existing_by_hash : Map[String, station_cloud::VaultResetSummary] = Map::new()
+  for rr in pre_resets {
+    if rr.hash != "" {
+      existing_by_hash.set(rr.hash, rr)
+    }
+  }
+
+  // Compute current root BEFORE persisting any new `toChain` (prevents Rule 3 self-conflict — P0-2).
+  let (pre_cur_gen, pre_cur_prev, pre_cur_from) = current_root_for_sub(data, ws, sub, store, files, db, pre_resets)
+
+  let staged_chains : Map[String, (Array[form::Json], Array[form::Json], Bool)] = Map::new()
+  let merged_folded : Map[String, lock::Person] = Map::new()
+  let prepared : Array[PreparedReset] = []
+  let now_s = now_ms / 1000L
+
+  let mut idx = 0
+  while idx < sorted.length() {
+    let rec_base = sorted[idx]
+    let is_tip = idx == sorted.length() - 1
+    let is_primary = (mode is ResetApplyMode::Interactive) && is_tip
+    let is_sync_tip = (mode is ResetApplyMode::Sync) && is_tip
+    let rec_form = station_rules_bridge::base_to_form(rec_base)
+    let rec_ws = field(rec_base, "ws")
+    let rec_sub = field(rec_base, "sub")
+    let rec_gen = integer(rec_base, "gen").unwrap_or(0L)
+    let rec_prev = field(rec_base, "prev")
+    let rec_from = field(rec_base, "from")
+    let rec_to = field(rec_base, "to")
+    let rec_device = field(rec_base, "device")
+    let rec_at = integer(rec_base, "at").unwrap_or(0L)
+
+    if rec_ws != ws || rec_sub != sub {
+      return said(403, "vault_not_self", "a vault reset must be signed by and for the requesting member in this workspace")
+    }
+    if rec_gen < 1L || rec_to == "" || rec_device == "" {
+      return said(400, "vault_invalid", "invalid vault reset record")
+    }
+    if rec_from != "" && rec_from == rec_to {
+      return said(400, "vault_invalid", "vault reset from and to roots cannot be identical")
+    }
+    let rec_hash = match station_rules_bridge::vault_reset_hash(rec_form) {
+      Ok(h) => h
+      Err(e) => return said(400, "vault_invalid", e)
+    }
+
+    // R3 P0-A: Exact `(ws, sub, gen, hash)` already stored -> idempotent 200 ONLY when tip matches actual winner.
+    // If an interactive tip already exists as a LOSING branch, return 409 carrying the real winner!
+    match existing_by_hash.get(rec_hash) {
+      Some(ex) if ex.gen == rec_gen => {
+        if is_primary {
+          if rec_hash == pre_win_hash {
+            return (200, base_codec::json_stringify(base_codec::json_obj([
+              ("ok", base_codec::json_bool(true)),
+              ("idempotent", base_codec::json_bool(true)),
+              ("winnerChanged", base_codec::json_bool(false)),
+              ("winner", pre_win_json),
+              ("winnerHash", text(pre_win_hash)),
+              ("hash", text(pre_win_hash)),
+              ("reset", rec_base),
+              ("accepted", base_codec::json_int(0)),
+              ("resetsAccepted", base_codec::json_int(0)),
+              ("serves", strings(["vault-reset"])),
+              ("cancelled", strings([])),
+            ])))
+          } else {
+            let rows = reset_rows_json(db, ws, sub).unwrap_or([])
+            return (409, reset_conflict_body(pre_cur_gen, pre_cur_prev, pre_cur_from, rows, "vault reset is superseded by the current winner", winner=Some(pre_win_json), winner_hash=pre_win_hash, safe_root=safe_root))
+          }
+        }
+        prepared.push(PreparedReset::{
+          gen: rec_gen, hash: rec_hash, prev: rec_prev, from_root: rec_from, to_root: rec_to,
+          device: rec_device, at: rec_at, raw: base_codec::json_stringify(rec_base), base: rec_base, already_exists: true,
+        })
+        idx = idx + 1
+        continue
+      }
+      _ => ()
+    }
+
+    // R3 P0-A: Direct HTTP `Interactive` `PUT /vault/reset` requires authenticated device to match `rec.device` on tip.
+    if is_primary && device_filter != "" && rec_device != device_filter {
+      return said(403, "vault_not_device", "a vault reset must be sent from the signing device")
+    }
+
+    // P0-2: Merge carried `toChain` with already-stored chain (preserving `aside` and revocations).
+    let carried_opt = carried_chains.get(rec_to)
+    let (merged_entries, merged_aside, changed, pf) = match staged_chains.get(rec_to) {
+      Some((prev_e, prev_a, prev_ch)) => {
+        let tmp_entries = match carried_opt {
+          Some(brought) if brought.length() > 0 => {
+            let was = station_cloud::Kept::{ entries: prev_e, aside: prev_a }
+            match station_cloud::keep_entries(
+              was,
+              brought,
+              fn(es : Array[form::Json]) -> Result[lock::Chain, lock::LockError] {
+                station_rules_bridge::person_chain(es, rec_to)
+              },
+            ) {
+              Ok(rt) => {
+                let kt = station_cloud::person_took_keeping(was, rt)
+                (kt.kept.entries, kt.kept.aside, prev_ch || kt.changed)
+              }
+              Err(e) => return said(400, "vault_invalid", e)
+            }
+          }
+          _ => (prev_e, prev_a, prev_ch)
+        }
+        let folded = match station_rules_bridge::person_fold(tmp_entries.0, sub) {
+          Ok(p) => p
+          Err(e) => return said(400, "vault_invalid", "invalid target personal lock chain: " + lock::error_msg(e))
+        }
+        (tmp_entries.0, tmp_entries.1, tmp_entries.2, folded)
+      }
+      None => {
+        match merge_reset_to_chain(store, rec_to, sub, carried_opt) {
+          Ok((me, ma, ch, _, folded)) => (me, ma, ch, folded)
+          Err(e) => return said(400, "vault_invalid", e)
+        }
+      }
+    }
+    staged_chains.set(rec_to, (merged_entries, merged_aside, changed))
+    merged_folded.set(rec_to, pf)
+
+    // R3 P0-A / R4 P1-2:
+    // - `Interactive` tip: `!pf.retired` and `vault_reset_ok_for_lock == None` (active device).
+    // - `Sync` tip: `vault_reset_history_ok == None`, and EITHER tip signer active on non-retired `to`,
+    //   OR authenticated caller device active on non-retired `to` or a verified non-retired succession descendant.
+    // - Ancestors / `Move`: `vault_reset_history_ok == None`.
+    if is_primary {
+      if pf.retired {
+        return said(400, "vault_invalid", "target personal lock chain is retired")
+      }
+      let to_lock = lock_state_of_person(ws, sub, rec_to, pf)
+      match station_rules_bridge::vault_reset_ok_for_lock(to_lock, rec_form) {
+        Some(why) => return said(400, "vault_invalid", why)
+        None => ()
+      }
+    } else if is_sync_tip {
+      match station_rules_bridge::vault_reset_history_ok(ws, sub, merged_entries, rec_form) {
+        Some(why) => return said(400, "vault_invalid", why)
+        None => ()
+      }
+      let to_lock = lock_state_of_person(ws, sub, rec_to, pf)
+      let tip_signer_active = !pf.retired && station_rules_bridge::vault_reset_ok_for_lock(to_lock, rec_form).is_none()
+      let caller_active = if tip_signer_active {
+        false
+      } else {
+        let check_staged : Map[String, (Array[form::Json], Array[form::Json], Bool)] = Map::new()
+        for k in staged_chains.keys() {
+          match staged_chains.get(k) { Some(v) => check_staged.set(k, v); None => () }
+        }
+        let extra_staged : Map[String, (Array[form::Json], Array[form::Json], Bool)] = Map::new()
+        for cg in carried_chains.keys() {
+          if cg == rec_to || check_staged.contains(cg) { continue }
+          match carried_chains.get(cg) {
+            Some(c_es) if c_es.length() > 0 => {
+              match merge_reset_to_chain(store, cg, sub, Some(c_es)) {
+                Ok((me, ma, ch, _, _)) => {
+                  check_staged.set(cg, (me, ma, ch))
+                  extra_staged.set(cg, (me, ma, ch))
+                }
+                Err(_) => ()
+              }
+            }
+            _ => ()
+          }
+        }
+        let all_chains = build_chains_snapshot_with_merged(store, check_staged)
+        let ok_caller = caller_active_on_chain_or_descendant(ws, sub, device_filter, rec_to, pf, all_chains)
+        if ok_caller {
+          for cg in extra_staged.keys() {
+            if station_cloud::chains_same_or_succession_descendant(ws, sub, all_chains, rec_to, cg) {
+              match extra_staged.get(cg) { Some(v) => staged_chains.set(cg, v); None => () }
+            }
+          }
+        }
+        ok_caller
+      }
+      if !tip_signer_active && !caller_active {
+        return said(400, "vault_invalid", "sync vault reset tip requires active signing device or caller device on active target/descendant chain")
+      }
+    } else {
+      match station_rules_bridge::vault_reset_history_ok(ws, sub, merged_entries, rec_form) {
+        Some(why) => return said(400, "vault_invalid", why)
+        None => ()
+      }
+    }
+
+    // P1-1 / R5 Opus P1-2: Enforce strict `prev` linkage only; `from` is display/revert metadata
+    // (cryptographic authority comes from `to` chain signatures, `from != to`, safe-mode 403 gate,
+    // and Rule 0 `safe_root` lock selection).
+    if rec_gen == 1L {
+      if rec_prev != "" {
+        return said(400, "vault_invalid", "gen=1 vault reset must have empty prev")
+      }
+    } else {
+      if rec_prev == "" {
+        return said(400, "vault_invalid", "gen>1 vault reset must reference parent hash in prev")
+      }
+      match existing_by_hash.get(rec_prev) {
+        Some(p) if p.gen + 1L == rec_gen => ()
+        _ => {
+          let rows = reset_rows_json(db, ws, sub).unwrap_or([])
+          return (409, reset_conflict_body(pre_cur_gen, pre_cur_prev, pre_cur_from, rows, "parent vault reset record is missing; send full chain", winner=Some(pre_win_json), winner_hash=pre_win_hash, safe_root=safe_root))
+        }
+      }
+    }
+
+    // R3 P0-A / R4 P2-1: Interactive tip must advance past current winner AND link directly to `pre_win_hash`.
+    if is_primary && (rec_gen <= pre_win_gen || (pre_win_gen > 0L && rec_prev != pre_win_hash)) {
+      let rows = reset_rows_json(db, ws, sub).unwrap_or([])
+      let msg = if pre_win_gen > 0L && rec_prev != pre_win_hash {
+        "vault reset prev does not match the station's current winner"
+      } else {
+        "vault reset does not advance past the station's current generation"
+      }
+      return (409, reset_conflict_body(pre_cur_gen, pre_cur_prev, pre_cur_from, rows, msg, winner=Some(pre_win_json), winner_hash=pre_win_hash, safe_root=safe_root))
+    }
+
+    // Track in `existing_by_hash` so subsequent items in the same batch link against this one.
+    existing_by_hash.set(rec_hash, station_cloud::VaultResetSummary::{
+      ws, sub, gen: rec_gen, prev: rec_prev, from_root: rec_from, to_root: rec_to,
+      device: rec_device, at: rec_at, hash: rec_hash, sig_key: "", body: rec_form,
+    })
+    prepared.push(PreparedReset::{
+      gen: rec_gen, hash: rec_hash, prev: rec_prev, from_root: rec_from, to_root: rec_to,
+      device: rec_device, at: rec_at, raw: base_codec::json_stringify(rec_base), base: rec_base, already_exists: false,
+    })
+    idx = idx + 1
+  }
+
+  let mut new_count = 0
+  for pr in prepared {
+    if !pr.already_exists { new_count = new_count + 1 }
+  }
+  if new_count == 0 {
+    let last = prepared[prepared.length() - 1]
+    let resp_win_hash = if pre_win_hash != "" { pre_win_hash } else { last.hash }
+    return (200, base_codec::json_stringify(base_codec::json_obj([
+      ("ok", base_codec::json_bool(true)),
+      ("idempotent", base_codec::json_bool(true)),
+      ("winnerChanged", base_codec::json_bool(false)),
+      ("winner", pre_win_json),
+      ("winnerHash", text(pre_win_hash)),
+      ("hash", text(resp_win_hash)),
+      ("reset", last.base),
+      ("accepted", base_codec::json_int(0)),
+      ("resetsAccepted", base_codec::json_int(0)),
+      ("serves", strings(["vault-reset"])),
+      ("cancelled", strings([])),
+    ])))
+  }
+  if pre_resets.length() + new_count > MAX_RESET_ROWS_PER_SUB {
+    return said(429, "vault_reset_limit", "too many vault reset records stored for this member")
+  }
+
+  // R6/R7 Opus P1-2 + Astra P1-4/P2-1/P2-2: Preflight Rule 0 lock selection using in-memory `staged_chains`
+  // BEFORE persisting any candidate chain to disk, so a 409 rejection never consumes `CHAINS_A_PERSON` quota
+  // and `personal_lock_sources_from` read errors propagate as 500.
+  let tip_before_commit = prepared[prepared.length() - 1]
+  if mode is ResetApplyMode::Interactive && !is_safe_mode && !tip_before_commit.already_exists {
+    let cand_resets = pre_resets.copy()
+    let new_summaries : Array[station_cloud::VaultResetSummary] = []
+    for pr in prepared {
+      if !pr.already_exists {
+        let pr_form = match base_codec::json_parse(pr.raw) {
+          Ok(jb) => station_rules_bridge::base_to_form(jb)
+          Err(_) => form::Json::Null
+        }
+        let pr_sk = match base_codec::json_get(pr.base, "sig") {
+          Some(s) => field(s, "key")
+          None => ""
+        }
+        let s = station_cloud::VaultResetSummary::{
+          ws, sub, gen: pr.gen, prev: pr.prev, from_root: pr.from_root, to_root: pr.to_root,
+          device: pr.device, at: pr.at, hash: pr.hash, sig_key: pr_sk, body: pr_form,
+        }
+        cand_resets.push(s)
+        new_summaries.push(s)
+      }
+    }
+    let (_, cand_win_opt) = station_cloud::select_winning_reset(ws, sub, cand_resets)
+    if cand_win_opt.is_some() {
+      let base_src = match personal_lock_sources_from(data, ws, store, files, db=Some(db)) {
+        Ok(bs) => bs
+        Err(e) => return said(500, "vault_error", "could not inspect personal lock state: " + e)
+      }
+      let cand_chains = build_chains_snapshot_with_merged(store, staged_chains)
+      let all_cand_resets = base_src.resets.copy()
+      for s in new_summaries { all_cand_resets.push(s) }
+      let cand_src = station_cloud::PersonalLockSources::{
+        chains: cand_chains,
+        member_emails: base_src.member_emails,
+        member_roles: base_src.member_roles,
+        vaults: base_src.vaults,
+        boxes: base_src.boxes,
+        resets: all_cand_resets,
+        cert_ok: base_src.cert_ok,
+      }
+      let pl = station_cloud::personal_vault_lock(ws, cand_src, safe_roots=safe_roots)
+      match pl.persons.get(sub) {
+        Some(r) if r != "" => ()
+        _ => {
+          let rows = reset_rows_json(db, ws, sub).unwrap_or([])
+          return (409, reset_conflict_body(pre_cur_gen, pre_cur_prev, pre_cur_from, rows, "vault reset conflicted with a concurrent update", winner=Some(pre_win_json), winner_hash=pre_win_hash, safe_root=safe_root))
+        }
+      }
+    }
+  }
+
+  // Persist merged `toChain`s atomically via `persist_person_chain_update` BEFORE committing `vault_resets`,
+  // so a crash immediately after DB commit still has every `to_root` on disk.
+  for g in staged_chains.keys() {
+    match staged_chains.get(g) {
+      Some((me, ma, ch)) => {
+        match station_cloud::persist_person_chain_update(store, g, me, ma, ws, ch, now_s.to_double()) {
+          Ok(_) => ()
+          Err(e) => return said(500, "vault_error", "could not keep target personal lock chain: " + e)
+        }
+      }
+      None => ()
+    }
+  }
+
+  let mut max_batch_gen = pre_win_gen
+  for pr in prepared {
+    if pr.gen > max_batch_gen { max_batch_gen = pr.gen }
+  }
+
+  // Execute atomic SQLite commit + zero-leak cleanup when winning reset hash changes (skipping lock-root cleanup in safe mode during `Move`).
+  let cancelled_ids : Array[String] = []
+  let revoked_audits : Array[(String, String, String, String)] = []
+  let mut final_win : Option[station_cloud::VaultResetSummary] = None
+  let mut inserted_count = 0
+  let mut winner_changed = false
+
+  let run_tx = fn(tx_db : sql_db::Db) -> Result[(Int64, String, String, Array[base_codec::Json], base_codec::Json, String), String] {
+    let cur_resets = sql_db_str(load_reset_summaries_in_tx(tx_db, ws, sub))?
+    let (_, cur_win_opt) = station_cloud::select_winning_reset(ws, sub, cur_resets)
+    let cur_win_gen = match cur_win_opt { Some(w) => w.gen; None => 0L }
+    let (cur_win_json, cur_win_hash) = winner_json_of(cur_win_opt)
+    if mode is ResetApplyMode::Interactive {
+      let tip = prepared[prepared.length() - 1]
+      if !tip.already_exists && (tip.gen <= cur_win_gen || (cur_win_gen > 0L && tip.prev != cur_win_hash)) {
+        let rows : Array[base_codec::Json] = []
+        for rr in cur_resets { rows.push(station_rules_bridge::form_to_base(rr.body)) }
+        let (cg, cp, cf) = current_root_for_sub(data, ws, sub, store, files, tx_db, cur_resets)
+        return Ok((cg, cp, cf, rows, cur_win_json, cur_win_hash))
+      }
+    }
+    for pr in prepared {
+      if pr.already_exists { continue }
+      let changes = sql_db_str(tx_db.run(
+        "INSERT OR IGNORE INTO vault_resets (ws, sub, gen, hash, prev, from_root, to_root, device, at, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+          text(ws),
+          text(sub),
+          base_codec::json_int64(pr.gen),
+          text(pr.hash),
+          text(pr.prev),
+          text(pr.from_root),
+          text(pr.to_root),
+          text(pr.device),
+          base_codec::json_int64(pr.at),
+          text(pr.raw),
+        ],
+      ))?
+      if changes > 0 { inserted_count = inserted_count + 1 }
+    }
+    let after_resets = sql_db_str(load_reset_summaries_in_tx(tx_db, ws, sub))?
+    let (_, after_win_opt) = station_cloud::select_winning_reset(ws, sub, after_resets)
+    match after_win_opt {
+      Some(aw) => {
+        final_win = Some(aw)
+        if aw.hash != cur_win_hash {
+          winner_changed = true
+          // While workspace safe mode is active, the workspace lock is sole authority; `station_move`
+          // importing historical `vault_resets` must not revoke live safe-mode grants/requests.
+          // If safe mode is later disabled and a historically imported reset's `from` happens to
+          // match `safe_root` so it takes effect, any pending requests left from safe mode are
+          // cleaned up by the next reset.
+          if !is_safe_mode {
+            let cids = zero_leak_cleanup_in_tx(tx_db, ws, sub, request_owners(tx_db, ws, roster), aw, now_ms)?
+            for cid in cids { cancelled_ids.push(cid) }
+          }
+        }
+      }
+      None => ()
+    }
+    Ok((-1L, "", "", [], base_codec::json_null(), ""))
+  }
+
+  let tx_outcome : Result[(Int64, String, String, Array[base_codec::Json], base_codec::Json, String), String] = match actor_opt {
+    Some(actor) => {
+      let prev_mem_gen = mem_reset_gen(actor.handover, ws, sub)
+      actor.held.with_lock(fn(entries) {
+        if !is_safe_mode && max_batch_gen > prev_mem_gen {
+          set_mem_reset_gen(actor.handover, ws, sub, max_batch_gen)
+        }
+        let inner = db.tx_err(run_tx, fn(e : sql_db::SqlError) -> String { "db:" + e.message })
+        match inner {
+          Ok((-1L, _, _, _, _, _)) => {
+            if winner_changed && !is_safe_mode {
+              // P1-7 / R3 P2-3: Revoke held and pooled grants matching `ws` OR `cross_ws == ws`.
+              let drop_held : Array[String] = []
+              for k in entries.keys() {
+                let (kws, kid) = split_held_key(k)
+                match entries.get(k) {
+                  Some(Granted(g, _, _)) if g.signer == sub && (kws == ws || g.cross_ws == ws) => {
+                    drop_held.push(k)
+                    actor.handover.ended(k, g.session, revoked_grant)
+                    actor.unindex_held_grant(k, g.session)
+                    revoked_audits.push((kws, kid, g.vault, g.session))
+                  }
+                  _ if kws == ws && cancelled_ids.contains(kid) => drop_held.push(k)
+                  _ => ()
+                }
+              }
+              for dk in drop_held { let _ = entries.remove(dk) }
+              actor.handover.pool.with_lock(fn(pool) {
+                let drop_pool : Array[String] = []
+                for pk in pool.keys() {
+                  match pool.get(pk) {
+                    Some(p) if (p.ws == ws || p.lease.cross_ws == ws) && p.lease.signer == sub => {
+                      drop_pool.push(pk)
+                      revoked_audits.push((p.ws, p.id, p.lease.vault, p.lease.session))
+                    }
+                    _ => ()
+                  }
+                }
+                for dk in drop_pool { let _ = pool.remove(dk) }
+              })
+              match final_win {
+                Some(fw) => set_mem_reset_gen(actor.handover, ws, sub, if fw.gen > prev_mem_gen { fw.gen } else { prev_mem_gen })
+                None => ()
+              }
+            } else {
+              set_mem_reset_gen(actor.handover, ws, sub, prev_mem_gen)
+            }
+            Ok((-1L, "", "", [], base_codec::json_null(), ""))
+          }
+          Ok(conflict) => {
+            set_mem_reset_gen(actor.handover, ws, sub, prev_mem_gen)
+            Ok(conflict)
+          }
+          Err(e) => {
+            set_mem_reset_gen(actor.handover, ws, sub, prev_mem_gen)
+            Err(e)
+          }
+        }
+      })
+    }
+    None => db.tx_err(run_tx, fn(e : sql_db::SqlError) -> String { "db:" + e.message })
+  }
+
+  match tx_outcome {
+    Err(e) => return said(500, "vault_error", e)
+    Ok((cur_gen, cur_prev, cur_from, rows, cur_win_json, cur_win_hash)) if cur_gen >= 0L => {
+      return (409, reset_conflict_body(cur_gen, cur_prev, cur_from, rows, "vault reset conflicted with a concurrent update", winner=Some(cur_win_json), winner_hash=cur_win_hash, safe_root=safe_root))
+    }
+    Ok(_) => ()
+  }
+
+  if winner_changed && !is_safe_mode {
+    match (actor_opt, final_win) {
+      (Some(actor), Some(fw)) => actor.post_commit_reset_cleanup(db, ws, sub, request_owners(db, ws, roster), cancelled_ids, revoked_audits, fw, now_s, told, grants_told)
+      _ => ()
+    }
+  }
+
+  let last = prepared[prepared.length() - 1]
+  let (actual_win_json, actual_win_hash) = winner_json_of(final_win)
+  let resp_hash = if actual_win_hash != "" { actual_win_hash } else { last.hash }
+  (200, base_codec::json_stringify(base_codec::json_obj([
+    ("ok", base_codec::json_bool(true)),
+    ("idempotent", base_codec::json_bool(inserted_count == 0)),
+    ("winnerChanged", base_codec::json_bool(winner_changed)),
+    ("winner", actual_win_json),
+    ("winnerHash", text(actual_win_hash)),
+    ("hash", text(resp_hash)),
+    ("reset", last.base),
+    ("accepted", base_codec::json_int(inserted_count)),
+    ("resetsAccepted", base_codec::json_int(inserted_count)),
+    ("serves", strings(["vault-reset"])),
+    ("cancelled", strings(cancelled_ids)),
+  ])))
+}
+
+fn collect_carried_chains(body : base_codec::Json, primary_to : String) -> Map[String, Array[form::Json]] {
+  let out : Map[String, Array[form::Json]] = Map::new()
+  match base_codec::json_get(body, "chains") {
+    Some(Obj(fs)) => {
+      for kv in fs {
+        match kv.1 {
+          Arr(xs) if xs.length() > 0 => {
+            let cs : Array[form::Json] = []
+            for x in xs { cs.push(station_rules_bridge::base_to_form(x)) }
+            out.set(kv.0, cs)
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(body, "toChain") {
+    Some(Arr(xs)) if xs.length() > 0 && primary_to != "" && !out.contains(primary_to) => {
+      let cs : Array[form::Json] = []
+      for x in xs { cs.push(station_rules_bridge::base_to_form(x)) }
+      out.set(primary_to, cs)
+    }
+    _ => ()
+  }
+  out
+}
+
+pub fn VaultActor::handle_put_reset(
+  self : VaultActor,
+  db : sql_db::Db,
+  data : String,
+  station : String,
+  files : station_cloud::CloudFs,
+  m : Member,
+  body : base_codec::Json,
+  now_ms : Int64,
+  told : Option[(VaultTold) -> Unit] = None,
+  grants_told : Option[() -> Unit] = None,
+) -> (Int, String) {
+  let mode = if field(body, "mode") == "sync" { ResetApplyMode::Sync } else { ResetApplyMode::Interactive }
+  let raw_items : Array[base_codec::Json] = []
+  let mut primary_to = ""
+  let mut explicit_reset_hash = ""
+  let has_chain_arr = match base_codec::json_get(body, "chain") {
+    Some(Arr(xs)) if xs.length() > 0 => true
+    _ => false
+  }
+  if has_chain_arr {
+    match base_codec::json_get(body, "chain") {
+      Some(Arr(xs)) => {
+        for x in xs {
+          raw_items.push(x)
+        }
+      }
+      _ => ()
+    }
+    match base_codec::json_get(body, "reset") {
+      Some(Obj(fs)) => {
+        let rb = base_codec::json_obj(fs)
+        primary_to = field(rb, "to")
+        explicit_reset_hash = station_rules_bridge::vault_reset_hash(station_rules_bridge::base_to_form(rb)).unwrap_or("")
+        let mut seen = false
+        for it in raw_items {
+          if station_rules_bridge::vault_reset_hash(station_rules_bridge::base_to_form(it)).unwrap_or("") == explicit_reset_hash && explicit_reset_hash != "" {
+            seen = true
+            break
+          }
+        }
+        if !seen { raw_items.push(rb) }
+      }
+      _ => ()
+    }
+    if (mode is ResetApplyMode::Interactive) && explicit_reset_hash != "" {
+      let sorted_check = sort_reset_bases(raw_items)
+      let tip_hash = station_rules_bridge::vault_reset_hash(station_rules_bridge::base_to_form(sorted_check[sorted_check.length() - 1])).unwrap_or("")
+      if tip_hash != explicit_reset_hash {
+        return said(400, "vault_invalid", "interactive vault reset must be the highest-generation tip of chain")
+      }
+    }
+  } else {
+    let rec_base = match base_codec::json_get(body, "reset") {
+      Some(Obj(fs)) => base_codec::json_obj(fs)
+      _ => body
+    }
+    primary_to = field(rec_base, "to")
+    raw_items.push(rec_base)
+  }
+  let carried_chains = collect_carried_chains(body, primary_to)
+  apply_reset_batch(
+    Some(self),
+    db,
+    data,
+    station,
+    files,
+    m.workspace,
+    m.sub,
+    m.device,
+    raw_items,
+    carried_chains,
+    mode,
+    now_ms,
+    told,
+    grants_told,
+  )
+}
+
+// Reusable acceptance entry point for `move.vault.put` (P0-4 / R3 P1-2 / R3 P2-3): runs full validation,
+// chain merge, anti-rollback check, allows historical migration while safe mode is active, and passes event sinks when supplied.
+pub fn apply_reset_entries_for_move(
+  actor_opt : Option[VaultActor],
+  db : sql_db::Db,
+  data : String,
+  station : String,
+  files : station_cloud::CloudFs,
+  ws : String,
+  owner_sub : String,
+  resets : Array[base_codec::Json],
+  carried_chains : Map[String, Array[form::Json]],
+  now_ms : Int64,
+  told : Option[(VaultTold) -> Unit] = None,
+  grants_told : Option[() -> Unit] = None,
+) -> Result[Int, String] {
+  if resets.length() == 0 { return Ok(0) }
+  let (st, resp_raw) = apply_reset_batch(
+    actor_opt,
+    db,
+    data,
+    station,
+    files,
+    ws,
+    owner_sub,
+    "",
+    resets,
+    carried_chains,
+    ResetApplyMode::Move,
+    now_ms,
+    told,
+    grants_told,
+  )
+  if st < 200 || st >= 300 {
+    return Err("move vault resets rejected (" + st.to_string() + "): " + resp_raw)
+  }
+  match base_codec::json_parse(resp_raw) {
+    Ok(j) => Ok(integer(j, "resetsAccepted").unwrap_or(0L).to_int())
+    Err(_) => Ok(0)
+  }
+}

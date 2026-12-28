@@ -48,27 +48,6 @@ test "js_json: write_utf8_with_num streams multiple values into one buffer" {
   assert(sb.to_string() == "true,false,[42,\"ok\\n\\\"\\\\\"]")
 }
 
-test "js_json: js_string_with and lossless js_string_u16_with match JS String(v)" {
-  assert(js_string_with(JValue::Null, w8_fmt_num) == "null")
-  assert(js_string_with(JValue::Bool(true), w8_fmt_num) == "true")
-  assert(js_string_with(JValue::Num(42.0), w8_fmt_num) == "42")
-  assert(js_string_with(JValue::Str(utf16_units("hi")), w8_fmt_num) == "hi")
-  assert(js_string_with(JValue::Obj([]), w8_fmt_num) == "[object Object]")
-  assert(
-    js_string_with(JValue::Arr([JValue::Num(1.0), JValue::Null, JValue::Str(utf16_units("a"))]), w8_fmt_num) ==
-    "1,,a",
-  )
-  // Lossless UTF-16 variant preserves lone high/low surrogates
-  let u = js_string_u16_with(
-    JValue::Arr([JValue::Str([0xD800]), JValue::Str([0xDC00])]),
-    w8_fmt_num,
-  )
-  assert(u.length() == 3)
-  assert(u[0] == 0xD800)
-  assert(u[1] == 0x2C)
-  assert(u[2] == 0xDC00)
-}
-
 test "js_json: jval_from_json round-trip, last-write-wins duplicate keys, and 500+ key wide object" {
   let j = base_codec::json_obj([
     ("b", base_codec::json_int(2)),
@@ -105,4 +84,19 @@ test "js_json: js_compare matches UTF-16 code-unit order (non-BMP < U+E000)" {
   assert(js_compare("abc", "abc") == 0)
   assert(js_compare("ab", "abc") < 0)
   assert(js_compare("abc", "ab") > 0)
+}
+
+test "js_json: js_string_u16_with matches JS String(v) and keeps lone surrogates" {
+  let said = fn(v : JValue) -> String { sanitize_str(js_string_u16_with(v, w8_fmt_num)) }
+  assert(said(JValue::Null) == "null")
+  assert(said(JValue::Bool(true)) == "true")
+  assert(said(JValue::Num(42.0)) == "42")
+  assert(said(JValue::Str(utf16_units("hi"))) == "hi")
+  assert(said(JValue::Obj([])) == "[object Object]")
+  assert(said(JValue::Arr([JValue::Num(1.0), JValue::Null, JValue::Str(utf16_units("a"))])) == "1,,a")
+  let u = js_string_u16_with(JValue::Arr([JValue::Str([0xD800]), JValue::Str([0xDC00])]), w8_fmt_num)
+  assert(u.length() == 3)
+  assert(u[0] == 0xD800)
+  assert(u[1] == 0x2C)
+  assert(u[2] == 0xDC00)
 }

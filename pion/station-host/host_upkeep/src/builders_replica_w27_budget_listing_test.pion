@@ -1,0 +1,460 @@
+// Wave 27 tests of the replica export's transcript passes (real SQLite + real builders_replica + libstillfail_shell):
+// a chunk written charges the pass's budget its plain bytes, one found written an eighth of them, so a sweep finding its
+// chunks written goes in one pass where writing them took several, and stays bounded; a directory's regular files are
+// stat'ed with its listing (`Files::listing_with_stats`), each exactly as `Files::lstat` says it, the scan looking at
+// none of them again. Node holds the same in station/test/replica-transcript.test.ts.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "crypto"
+import "host_native"
+import "js_json"
+import "sql_db"
+import "station_sys"
+import "host_shim"
+
+// A file of `chunks` chunks of 1 KiB, each unlike any other (`tag`).
+fn rw27_body(tag : String, chunks : Int) -> String {
+  let sb = StringBuilder::new()
+  for k in 0..<chunks {
+    let head = tag + "-" + k.to_string() + ":"
+    sb.write_string(head)
+    sb.write_string(rw3_str_repeat("x", 1024 - head.length()))
+  }
+  sb.to_string()
+}
+
+// Passes until one says no more; how many.
+fn rw27_passes(exp : builders_replica::Exporter, told : js_json::JValue) -> Int {
+  let mut n = 1
+  let mut p = match exp.pass(told) { Ok(v) => v; Err(e) => panic("pass: " + e) }
+  while rw3_jbool(p, "more") {
+    debug_assert(n < 100, "passes end")
+    p = match exp.pass(rw3_nothing_told()) { Ok(v) => v; Err(e) => panic("pass: " + e) }
+    n = n + 1
+  }
+  n
+}
+
+fn rw27_row_on(db : sql_db::Db, path : String) -> Option[(Double, Double, Int)] {
+  match db.first("SELECT size, mtime, mode FROM transcript_files WHERE path = ?1", [base_codec::json_str(path)]) {
+    Ok(Some(r)) => match (r.get("size"), r.get("mtime"), r.get("mode")) {
+      (Some(Num(s, _)), Some(Num(m, _)), Some(Num(o, _))) => Some((s, m, o.to_int()))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+// The row of `path`: size, mtime and mode, as the export kept them.
+fn rw27_row(rep : String, path : String) -> Option[(Double, Double, Int)] {
+  let db = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let row = rw27_row_on(db, path)
+  db.close()
+  row
+}
+
+test "W27 builders-replica: listing_with_stats lists as listing does, each regular file's stat as lstat says it" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w27-listing")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let dir = data + "/d"
+  debug_assert(station_sys::mkdir_p(dir + "/sub"), "mkdir")
+  for i in 0..<40 {
+    rw20_write(dir + "/m" + i.to_string() + ".json", rw3_str_repeat("y", i), 1700000000.25 + i.to_double())
+  }
+  debug_assert(station_sys::chmod(dir + "/m3.json", 384), "chmod 0600")
+  rw20_write(dir + "/消息.json", "unicode", 1700000100.5)
+  debug_assert(station_sys::symlink("m1.json", dir + "/to-m1"), "symlink")
+  let files = builders_replica::Files::new(builders_core::ShellClient::new(), "/")
+  let stats : Map[String, (String, Double, Int, Double)] = Map::new()
+  let listed = match files.listing_with_stats(dir, stats) { Some(l) => l; None => panic("listed") }
+  let plain = match files.listing(dir) { Some(l) => l; None => panic("plain") }
+  debug_assert(listed == plain, "the same names and kinds, in the same order")
+  debug_assert(listed.length() == 43, "43 entries")
+  let mut said = 0
+  for e in listed {
+    let (name, kind) = e
+    let path = files.join([dir, name])
+    match stats.get(path) {
+      Some(st) => {
+        debug_assert(kind == "file", "a stat only for a file: " + name)
+        match files.lstat(path) {
+          Some(l) => debug_assert(st == l, "the stat as lstat says it: " + name)
+          None => panic("lstat " + name)
+        }
+        said = said + 1
+      }
+      None => debug_assert(kind != "file", "every file stat'ed: " + name)
+    }
+  }
+  debug_assert(said == 41, "41 files")
+  // Nothing there: None, as listing says; a file: None.
+  debug_assert(files.listing_with_stats(data + "/missing", stats).is_none(), "missing")
+  debug_assert(files.listing_with_stats(dir + "/m1.json", stats).is_none(), "a file")
+  // An empty directory: empty.
+  match files.listing_with_stats(dir + "/sub", stats) { Some(l) => debug_assert(l.length() == 0, "empty"); None => panic("empty dir") }
+  // Where looks are counted (the shell answers), the shell's listing, no stat put.
+  let counted = builders_replica::Files::new(builders_core::ShellClient::new(), "/")
+  counted.enable_count_looks()
+  let none : Map[String, (String, Double, Int, Double)] = Map::new()
+  match counted.listing_with_stats(dir, none) { Some(l) => debug_assert(l == plain, "the shell's listing"); None => panic("counted") }
+  debug_assert(none.length() == 0, "no stat put where looks are counted")
+  host_native::release_shell()
+}
+
+test "W27 builders-replica: a brain's files are exported with their listing's stats, none looked at again" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w27-brain")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = rw3_insert_chat(db, data, "chat:a", None, 10)
+  let (conv, wal, ann, note) = rw20_agy(db, data, "chat:a", "cid-w27")
+  let brain = note.slice(0, note.length() - "/notes.md".length())
+  let messages = brain + "/.system_generated/messages"
+  debug_assert(station_sys::mkdir_p(messages), "mkdir messages")
+  let n = 300
+  for i in 0..<n {
+    rw20_write(messages + "/m" + i.to_string() + ".json", "message " + i.to_string() + rw3_str_repeat("m", i % 37), 1700000000.125 + i.to_double())
+  }
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  let exp = rw20_exporter(client, db_path, rep, data)
+  let before = exp.looks()
+  let _ = rw3_drain(exp, rw20_whole())
+  let looks = exp.looks() - before
+  debug_assert(looks < n / 4, "no look a file: " + looks.to_string())
+  let files = builders_replica::Files::new(builders_core::ShellClient::new(), "/")
+  let exp_db = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let check = fn(path : String) -> Unit {
+    match (rw27_row_on(exp_db, path), files.lstat(path)) {
+      (Some((size, mtime, mode)), Some((_, s, m, t))) => {
+        debug_assert(size == s && mtime == t.floor() && mode == (m & 511), "the row as lstat says it: " + path)
+      }
+      _ => panic("a row of " + path)
+    }
+  }
+  for i in 0..<n { check(messages + "/m" + i.to_string() + ".json") }
+  check(conv)
+  check(wal)
+  check(ann)
+  check(note)
+  exp_db.close()
+  // Unchanged, the next sweep writes nothing; one changed is packed anew.
+  rw20_write(messages + "/m7.json", "changed", 1700009999.5)
+  let _ = rw3_drain(exp, rw20_whole())
+  let exp_db2 = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  match (rw27_row_on(exp_db2, messages + "/m7.json"), files.lstat(messages + "/m7.json")) {
+    (Some((size, mtime, mode)), Some((_, s, m, t))) => {
+      debug_assert(size == s && mtime == t.floor() && mode == (m & 511), "the row as lstat says it: " + messages + "/m7.json")
+    }
+    _ => panic("a row of " + messages + "/m7.json")
+  }
+  exp_db2.close()
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}
+
+test "W27 builders-replica: chunks found written charge an eighth: one pass where writing them took several, still bounded" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w27-budget")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = rw3_insert_chat(db, data, "chat:a", None, 10)
+  let (_conv, _wal, _ann, note) = rw20_agy(db, data, "chat:a", "cid-w27b")
+  let brain = note.slice(0, note.length() - "/notes.md".length())
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  let exp = match builders_replica::Exporter::new(client, "/", db_path, rep, data, RW3_ORIGIN, fn() -> Double { 1700000000000.0 }, batch_bytes=16384, chunk_bytes=1024, transcript_pass_bytes=4096) {
+    Ok(e) => e
+    Err(e) => panic("Exporter::new: " + e)
+  }
+  exp.set_places(rw3_places([(RW3_HOME, "laptop")]))
+  let _ = rw3_drain(exp, rw20_whole())
+  // Four files of four chunks, each written: a pass each.
+  for i in 0..<4 { rw20_write(brain + "/f" + i.to_string() + ".md", rw27_body("f" + i.to_string(), 4), 1700000100.0) }
+  debug_assert(rw27_passes(exp, rw20_whole()) == 4, "written: 4096 bytes a file, a pass each")
+  // The same bytes again (touched): every chunk found written, 512 a file, one pass.
+  for i in 0..<4 { rw20_write(brain + "/f" + i.to_string() + ".md", rw27_body("f" + i.to_string(), 4), 1700000200.0) }
+  debug_assert(rw27_passes(exp, rw20_whole()) == 1, "found written: one pass")
+  for i in 0..<4 {
+    match rw27_row(rep, brain + "/f" + i.to_string() + ".md") { Some((_, m, _)) => debug_assert(m == 1700000200000.0, "the new mtime kept"); None => panic("row") }
+  }
+  // Forty such files found written: still bounded, eight (4096 / 512) a pass.
+  for i in 0..<40 { rw20_write(brain + "/g" + i.to_string() + ".md", rw27_body("g" + i.to_string(), 4), 1700000300.0) }
+  let _ = rw3_drain(exp, rw20_whole())
+  for i in 0..<40 { rw20_write(brain + "/g" + i.to_string() + ".md", rw27_body("g" + i.to_string(), 4), 1700000400.0) }
+  debug_assert(rw27_passes(exp, rw20_whole()) == 5, "40 files found written: 5 passes of 8")
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}
+
+test "W27 builders-replica: a transcript is read only as the regular file opened, a link at its name never followed" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w27-nofollow")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let secret = data + "/outside-secret"
+  rw20_write(secret, "SECRET outside the data", 1700000000.0)
+  let path = data + "/t.jsonl"
+  rw20_write(path, rw27_body("t", 3), 1700000000.5)
+  let files = builders_replica::Files::new(builders_core::ShellClient::new(), "/")
+  // A regular file: opened with the stat lstat says, read by offset.
+  let f = match files.open_regular(path) { builders_replica::Opened::File(f) => f; _ => panic("open a regular file") }
+  match files.lstat(path) {
+    Some((_, size, _, mtime)) => debug_assert(f.size == size && f.mtime == mtime, "the stat as lstat says it")
+    None => panic("lstat")
+  }
+  match f.read_at(1024L, 1024) { Some(b) => debug_assert(b.to_string() == rw27_body("t", 3).slice(1024, 2048), "the second KiB"); None => panic("read") }
+  // Its name taken by a link to a file outside after it was found and opened: what is read is the file opened.
+  debug_assert(station_sys::unlink(path) && station_sys::symlink(secret, path), "the name now a link")
+  match f.read_at(0L, 64) { Some(b) => debug_assert(!b.to_string().contains("SECRET"), "never the link's target"); None => panic("read after") }
+  f.close()
+  // Opened at its name, now a link: none, nothing read through it.
+  debug_assert(files.open_regular(path) is builders_replica::Opened::NotRegular, "a link refused")
+  debug_assert(files.open_regular(data) is builders_replica::Opened::NotRegular, "a directory refused")
+  debug_assert(files.open_regular(data + "/missing") is builders_replica::Opened::NotRegular, "nothing there")
+  // Where looks are counted, the shell reads it.
+  let counted = builders_replica::Files::new(builders_core::ShellClient::new(), "/")
+  counted.enable_count_looks()
+  debug_assert(counted.open_regular(secret) is builders_replica::Opened::Elsewhere, "the shell's")
+  host_native::release_shell()
+}
+
+test "W27 builders-replica: a pass's budget charges a tail chunk found written at least a byte, an empty file nothing, a large file whole" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w27-edges")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = rw3_insert_chat(db, data, "chat:a", None, 10)
+  let (_conv, _wal, _ann, note) = rw20_agy(db, data, "chat:a", "cid-w27e")
+  let brain = note.slice(0, note.length() - "/notes.md".length())
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  let exp = match builders_replica::Exporter::new(client, "/", db_path, rep, data, RW3_ORIGIN, fn() -> Double { 1700000000000.0 }, batch_bytes=16384, chunk_bytes=1024, transcript_pass_bytes=4) {
+    Ok(e) => e
+    Err(e) => panic("Exporter::new: " + e)
+  }
+  exp.set_places(rw3_places([(RW3_HOME, "laptop")]))
+  let _ = rw3_drain(exp, rw20_whole())
+  // Ten files of 3 bytes each, written: 3 a file, two a pass (4 reached after the second).
+  for i in 0..<10 { rw20_write(brain + "/tiny" + i.to_string() + ".md", "t" + i.to_string() + "!", 1700000100.0) }
+  debug_assert(rw27_passes(exp, rw20_whole()) == 5, "written: 3 bytes a file, two a pass")
+  // Found written: (3 + 7) / 8 = 1 a file, never 0: four a pass, three passes.
+  for i in 0..<10 { rw20_write(brain + "/tiny" + i.to_string() + ".md", "t" + i.to_string() + "!", 1700000200.0) }
+  debug_assert(rw27_passes(exp, rw20_whole()) == 3, "found written: 1 byte a file, four a pass")
+  // Ten empty files charge nothing: one pass.
+  for i in 0..<10 { rw20_write(brain + "/empty" + i.to_string() + ".md", "", 1700000300.0) }
+  debug_assert(rw27_passes(exp, rw20_whole()) == 1, "empty files: one pass")
+  for i in 0..<10 { debug_assert(rw20_rows(rep, brain + "/empty" + i.to_string() + ".md") == 1, "an empty file's row") }
+  // One file far over the budget goes whole in a pass.
+  rw20_write(brain + "/large.md", rw27_body("large", 20), 1700000400.0)
+  debug_assert(rw27_passes(exp, rw20_whole()) == 1, "a large file whole in one pass")
+  debug_assert(rw20_row_size(rep, brain + "/large.md") == 20 * 1024, "all of it")
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}
+
+test "W27 builders-replica: a transcript changed between being found and opened is not packed under what was found" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w27-changed")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = rw3_insert_chat(db, data, "chat:a", None, 10)
+  let (_conv, _wal, _ann, note) = rw20_agy(db, data, "chat:a", "cid-w27c")
+  let brain = note.slice(0, note.length() - "/notes.md".length())
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  let exp = match builders_replica::Exporter::new(client, "/", db_path, rep, data, RW3_ORIGIN, fn() -> Double { 1700000000000.0 }, batch_bytes=16384, chunk_bytes=1024) {
+    Ok(e) => e
+    Err(e) => panic("Exporter::new: " + e)
+  }
+  exp.set_places(rw3_places([(RW3_HOME, "laptop")]))
+  let _ = rw3_drain(exp, rw20_whole())
+  // Found as 4 KiB, written over with 8 KiB of other bytes before it is opened: nothing of it packed.
+  let path = brain + "/grown.md"
+  rw20_write(path, rw27_body("old", 4), 1700000100.0)
+  let wrote = [false]
+  exp.set_before_open(Some(fn(p : String) -> Unit {
+    if p == path && !wrote[0] {
+      wrote[0] = true
+      rw20_write(path, rw27_body("new", 8), 1700000200.0)
+    }
+  }))
+  let _ = rw3_drain(exp, rw20_whole())
+  debug_assert(wrote[0], "written over between found and opened")
+  debug_assert(rw20_rows(rep, path) == 0, "no row of the old size and mtime over the new bytes")
+  // The next sweep finds it as it is now and packs it whole.
+  exp.set_before_open(None)
+  let _ = rw3_drain(exp, rw20_whole())
+  match rw27_row(rep, path) {
+    Some((size, mtime, _)) => debug_assert(size == 8192.0 && mtime == 1700000200000.0, "as it is now: " + size.to_string())
+    None => panic("a row once found as it is")
+  }
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}
+
+test "W27 builders-replica: a chunk past 2 GiB of a transcript, gone from chunks/, is made again from where it was" (w : World) {
+  host_shim::set_world(w)
+  // (a sparse file of 2 GiB and 4 KiB: no 2 GiB written; NTFS would fill it, so not on Windows)
+  if station_sys::os_name() == "win32" { return }
+  let (_parent, data) = rw3_tmp("w27-past2g")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = rw3_insert_chat(db, data, "chat:a", None, 10)
+  let (_conv, _wal, _ann, note) = rw20_agy(db, data, "chat:a", "cid-w27g")
+  let brain = note.slice(0, note.length() - "/notes.md".length())
+  let path = brain + "/huge.bin"
+  let at = 2147483648L
+  let tail = rw27_body("tail", 4).to_bytes()
+  rw20_write(path, "", 1700000100.0)
+  debug_assert(station_sys::truncate_in_place(path, size=at), "2 GiB of nothing")
+  match station_sys::write_at(path, at, tail, false, None, None, false) {
+    Ok(_) => ()
+    Err(e) => panic("write past 2 GiB: " + e.to_string())
+  }
+  debug_assert(builders_replica::c_utimes(path, 1700000100.0) == 0, "utimes")
+  let rep = data + "/replica"
+  let exporter = fn() -> builders_replica::Exporter {
+    match builders_replica::Exporter::new(builders_core::ShellClient::new(), "/", db_path, rep, data, RW3_ORIGIN, fn() -> Double { 1700000000000.0 }, batch_bytes=16384) {
+      Ok(e) => {
+        e.set_places(rw3_places([(RW3_HOME, "laptop")]))
+        e
+      }
+      Err(e) => panic("Exporter::new: " + e)
+    }
+  }
+  let exp = exporter()
+  let _ = rw3_drain(exp, rw20_whole())
+  let chunks = rw7_chunks_of_row(rep, path)
+  debug_assert(chunks.length() == 513, "512 chunks of 4 MiB and one past 2 GiB: " + chunks.length().to_string())
+  let last = chunks[512]
+  let stored = rw3_read_bytes(rep + "/chunks/" + last)
+  match replica_zstd_decompress_bounded(stored, 1048576) {
+    Ok(plain) => debug_assert(plain == tail, "the last chunk is the bytes past 2 GiB")
+    Err(e) => panic("decompress: " + e)
+  }
+  // Gone from chunks/: made again byte for byte from where it was, as packed (kept) and as the rows say (read anew).
+  let check = fn(e : builders_replica::Exporter, how : String) -> Unit {
+    debug_assert(station_sys::unlink(rep + "/chunks/" + last), "evicted")
+    match rcc_source(rw7_ask_sources(e, [last]), last) {
+      Some(p) => {
+        let got = rw3_read_bytes(p)
+        debug_assert(crypto::sha256_hex(got) == last && got == stored, how + ": made again byte for byte")
+      }
+      None => panic(how + ": not made again")
+    }
+  }
+  check(exp, "where it was packed")
+  exp.close()
+  let again = exporter()
+  check(again, "where the row says")
+  again.close()
+  db.close()
+  let _ = station_sys::unlink(path)
+  host_native::release_shell()
+}
+
+test "W27 builders-replica: mixed sparse holes, unaligned data, and ENXIO trailing holes match byte for byte" (w : World) {
+  host_shim::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let (_parent, data) = rw3_tmp("w27-sparse-mix")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = rw3_insert_chat(db, data, "chat:a", None, 10)
+  let (_conv, _wal, _ann, note) = rw20_agy(db, data, "chat:a", "cid-w27s")
+  let brain = note.slice(0, note.length() - "/notes.md".length())
+  let step = builders_replica::CHUNK_PLAIN_BYTES // 4 MiB
+  let step64 = step.to_int64()
+  // File 1 (mixed): [0, 8 MiB) hole, [8 MiB + 123, +5) unaligned "MID42", [.., 16 MiB) hole, [16 MiB, +4096) tail.
+  let p_mix = brain + "/mixed-sparse.bin"
+  let mid_off = 2L * step64 + 123L
+  let mid_bytes = "MID42".to_bytes()
+  let tail_off = 4L * step64
+  let tail = rw27_body("mixtail", 4).to_bytes()
+  rw20_write(p_mix, "", 1700000100.0)
+  debug_assert(station_sys::truncate_in_place(p_mix, size=tail_off + tail.length().to_int64()), "truncate mixed")
+  match station_sys::write_at(p_mix, mid_off, mid_bytes, false, None, None, false) {
+    Ok(_) => ()
+    Err(e) => panic("write mid: " + e.to_string())
+  }
+  match station_sys::write_at(p_mix, tail_off, tail, false, None, None, false) {
+    Ok(_) => ()
+    Err(e) => panic("write tail: " + e.to_string())
+  }
+  debug_assert(builders_replica::c_utimes(p_mix, 1700000100.0) == 0, "utimes mix")
+  // File 2 (all-hole ENXIO trailing hole): 8 MiB + 4 KiB of zeros (2 full 4 MiB chunks + 1 short 4 KiB chunk).
+  let p_hole = brain + "/all-hole.bin"
+  let short_len = 4096
+  rw20_write(p_hole, "", 1700000100.0)
+  debug_assert(station_sys::truncate_in_place(p_hole, size=2L * step64 + short_len.to_int64()), "truncate all-hole")
+  debug_assert(builders_replica::c_utimes(p_hole, 1700000100.0) == 0, "utimes hole")
+  let rep = data + "/replica"
+  let exp = match builders_replica::Exporter::new(builders_core::ShellClient::new(), "/", db_path, rep, data, RW3_ORIGIN, fn() -> Double { 1700000000000.0 }, batch_bytes=16384) {
+    Ok(e) => {
+      e.set_places(rw3_places([(RW3_HOME, "laptop")]))
+      e
+    }
+    Err(e) => panic("Exporter::new: " + e)
+  }
+  let _ = rw3_drain(exp, rw20_whole())
+  let decomp = fn(ch : String, max_len : Int) -> Bytes {
+    let stored = rw3_read_bytes(rep + "/chunks/" + ch)
+    debug_assert(crypto::sha256_hex(stored) == ch, "chunk sha256 matches content")
+    match replica_zstd_decompress_bounded(stored, max_len) {
+      Ok(b) => b
+      Err(e) => panic("decompress " + ch + ": " + e)
+    }
+  }
+  let mix_chunks = rw7_chunks_of_row(rep, p_mix)
+  debug_assert(mix_chunks.length() == 5, "mixed chunks: " + mix_chunks.length().to_string())
+  let zero_full = Bytes::new(step)
+  let zero_full_sha = crypto::sha256_hex(zero_full)
+  let z0 = decomp(mix_chunks[0], step + 1024)
+  let z1 = decomp(mix_chunks[1], step + 1024)
+  let z3 = decomp(mix_chunks[3], step + 1024)
+  debug_assert(mix_chunks[0] == mix_chunks[1] && mix_chunks[1] == mix_chunks[3], "full hole chunks deduplicate")
+  debug_assert(z0.length() == step && crypto::sha256_hex(z0) == zero_full_sha, "chunk 0 exact 4 MiB zeros")
+  debug_assert(z1.length() == step && z3.length() == step, "chunks 1 and 3 exact 4 MiB zeros")
+  let mid_plain = decomp(mix_chunks[2], step + 1024)
+  debug_assert(mid_plain.length() == step, "mid chunk length")
+  debug_assert(mid_plain.slice(0, 123) == Bytes::new(123), "zeros before unaligned data")
+  debug_assert(mid_plain.slice(123, 128) == mid_bytes, "unaligned middle bytes preserved")
+  debug_assert(mid_plain.slice(128, step) == Bytes::new(step - 128), "zeros after unaligned data")
+  let tail_plain = decomp(mix_chunks[4], 1048576)
+  debug_assert(tail_plain == tail, "mixed tail bytes preserved")
+  let hole_chunks = rw7_chunks_of_row(rep, p_hole)
+  debug_assert(hole_chunks.length() == 3, "all-hole chunks: " + hole_chunks.length().to_string())
+  debug_assert(hole_chunks[0] == mix_chunks[0] && hole_chunks[1] == mix_chunks[0], "all-hole full chunks reuse zero chunk")
+  let hole_short = decomp(hole_chunks[2], 65536)
+  debug_assert(hole_short.length() == short_len && hole_short == Bytes::new(short_len), "trailing short hole chunk exact 4 KiB zeros")
+  debug_assert(hole_chunks[2] != mix_chunks[0], "short zero chunk distinct from 4 MiB zero chunk")
+  // Evict zero, unaligned mid, and trailing short zero chunks; verify byte-for-byte remake via chunk_origins.
+  for ch in [mix_chunks[0], mix_chunks[2], hole_chunks[2]] {
+    let before = rw3_read_bytes(rep + "/chunks/" + ch)
+    debug_assert(station_sys::unlink(rep + "/chunks/" + ch), "evicted " + ch)
+    match rcc_source(rw7_ask_sources(exp, [ch]), ch) {
+      Some(p) => {
+        let got = rw3_read_bytes(p)
+        debug_assert(crypto::sha256_hex(got) == ch && got == before, "remade byte for byte: " + ch)
+      }
+      None => panic("not remade: " + ch)
+    }
+  }
+  exp.close()
+  db.close()
+  let _ = station_sys::unlink(p_mix)
+  let _ = station_sys::unlink(p_hole)
+  host_native::release_shell()
+}

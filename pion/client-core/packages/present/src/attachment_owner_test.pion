@@ -1,0 +1,78 @@
+import "base_codec"
+
+fn ao_agents(rows : Array[(String, String)]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for row in rows {
+    let (key, workspace) = row
+    out.push(base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str(key)), ("workspace", base_codec::json_str(workspace))]))]))
+  }
+  out
+}
+
+fn ao_is(agents : Array[base_codec::Json], path : String, author : Option[String], want : String) -> Unit {
+  let got = attachment_owner(agents)(Some(path), author)
+  if got != Some(want) { panic(path + ": " + got.unwrap_or("none") + ", not " + want) }
+}
+
+test "attachment owner: a moved chat's files another chat's agent sent are its own" {
+  let agents = ao_agents([("chat:c-1", "/data/station/sessions/chat/chat_c-1/workspace")])
+  let leader = Some("chat:c-9")
+  // (the room as its old station named it: by the id alone, by the key, by the key as a file's name)
+  ao_is(agents, "/Users/u/.stillfail/sessions/chat/c-1/workspace/uploads/a.png", leader, "chat:c-1")
+  ao_is(agents, "/old/sessions/chat/chat:c-1/workspace/uploads/a.png", leader, "chat:c-1")
+  ao_is(agents, "/old/sessions/chat/chat_c-1/workspace/uploads/a.png", leader, "chat:c-1")
+  ao_is(agents, "C:\\old\\sessions\\chat\\c-1\\workspace\\uploads\\a.png", leader, "chat:c-1")
+}
+
+test "attachment owner: a moved room is known by every name a station makes for it" {
+  let leader = Some("chat:c-9")
+  let own = fn(key : String, room : String) -> Unit {
+    ao_is(ao_agents([(key, "/new/room/workspace")]), room + "/workspace/uploads/a.png", leader, key)
+  }
+  own("s1:C1:17.25", "/old/sessions/s1/C1-17-25")
+  own("s1:C1:17.25", "/old/sessions/chat/s1_C1_17.25")
+  own("comma-1:TASK:t-1", "/old/sessions/comma-1/TASK-t-1")
+  own("s1:s-1234", "/old/sessions/s1/s-1234")
+  own("bot@hub.W:C1:17.25", "/old/sessions/bot@hub.W/C1-17-25")
+  own("bot@hub.W:C1:17.25", "/old/sessions/bot_hub.W/bot_hub.W_C1_17.25")
+  own("channel:c:cm:t-1", "/old/sessions/channel/c-" + crypto::sha256_hex("channel:c:cm:t-1".to_bytes()).slice(0, 24))
+  own("channel:c:cm:t-1", "/old/sessions/chat/channel_c_cm_t-1")
+  own("stillfail:c-1", "/old/sessions/stillfail/c-1")
+  own("stillfail:c-1", "/old/sessions/chat/stillfail_c-1")
+  own("ember:c-1", "/old/sessions/ember/c-1")
+  own("chat:c-1", "/old/sessions/stillfail/chat_c-1")
+  own("handoff:id1:r1", "/old/sessions/feishu-1/handoff_id1_r1")
+  // (a Windows station's names, whatever their case)
+  ao_is(ao_agents([("chat:c-1", "/new/room/workspace")]), "C:\\Data\\Sessions\\Chat\\C-1\\Workspace\\uploads\\a.png", leader, "chat:c-1")
+  ao_is(ao_agents([("chat:c-1", "D:\\proj")]), "D:\\proj\\uploads\\a.png", leader, "chat:c-1")
+}
+
+test "attachment owner: of several agents, the one whose room it is" {
+  let agents = ao_agents([("s1:C1:5.6", "/new/sessions/s1/C1-5-6/workspace"), ("chat:c-2", "/new/sessions/chat/c-2/workspace")])
+  ao_is(agents, "/old/sessions/chat/c-2/workspace/uploads/a.png", Some("s1:C1:5.6"), "chat:c-2")
+  ao_is(agents, "/old/sessions/s1/C1-5-6/workspace/uploads/a.png", Some("chat:c-2"), "s1:C1:5.6")
+  ao_is(agents, "/old/project/uploads/a.png", None, "s1:C1:5.6")
+}
+
+test "attachment owner: a file in none of the agents' rooms stays its author's" {
+  let agents = ao_agents([("chat:c-1", "/new/sessions/chat/c-1/workspace")])
+  let stays = fn(path : String, author : String) -> Unit { ao_is(agents, path, Some(author), author) }
+  // (another connect's room of the same name; an agent no longer in the chat; an id is no name under another connect)
+  stays("/old/sessions/feishu-1/chat_c-1/workspace/uploads/a.png", "feishu-1:chat_c-1")
+  stays("/old/sessions/chat/c-9/workspace/uploads/a.png", "chat:c-9")
+  stays("/old/sessions/s1/c-1/workspace/uploads/a.png", "chat:c-9")
+  // (a project within a room's workspace, and a file there that is no upload)
+  stays("/old/sessions/chat/c-1/workspace/sub/uploads/a.png", "chat:c-9")
+  stays("/old/sessions/chat/c-1/workspace/a.png", "chat:c-9")
+  stays("/old/sessions/chat/c-1/workspace/uploads/..", "chat:c-9")
+  // (a station's names elsewhere than on Windows keep their case)
+  stays("/old/sessions/chat/C-1/workspace/uploads/a.png", "chat:c-9")
+}
+
+test "attachment owner: a room two agents could have is its author's, else no agent's" {
+  let agents = ao_agents([("bot@hub.W:C1:20.25", "/new/a/workspace"), ("bot@hub.W:C1_20.25", "/new/b/workspace")])
+  let path = "/old/sessions/bot_hub.W/bot_hub.W_C1_20.25/workspace/uploads/a.png"
+  ao_is(agents, path, Some("bot@hub.W:C1:20.25"), "bot@hub.W:C1:20.25")
+  ao_is(agents, path, Some("bot@hub.W:C1_20.25"), "bot@hub.W:C1_20.25")
+  ao_is(agents, path, Some("chat:c-9"), "chat:c-9")
+}

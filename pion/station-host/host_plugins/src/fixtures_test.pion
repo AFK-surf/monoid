@@ -88,16 +88,20 @@ fn section(out : Array[Int], id : Int, body : Array[Int]) -> Unit {
 
 /// A canonical `monoid-plugin-v1` module importing nothing, padded by a custom section `tag` of `pad` bytes.
 fn plugin_module(tag : String, pad : Int) -> Bytes {
-  let out = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
-  let custom : Array[Int] = []
-  put_name(custom, tag)
-  for i in 0..<pad {
-    custom.push(i & 0xFF)
+  let head = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
+  let tag_b = tag.to_bytes()
+  let custom_body_len = {
+    let tmp : Array[Int] = []
+    leb(tmp, tag_b.length())
+    tmp.length() + tag_b.length() + pad
   }
-  section(out, 0, custom)
-  section(out, 1, [5, 0x60, 1, 0x7F, 1, 0x7F, 0x60, 1, 0x7F, 0, 0x60, 0, 1, 0x7F, 0x60, 2, 0x7F, 0x7F, 1, 0x7E, 0x60, 3, 0x7F, 0x7F, 0x7F, 1, 0x7E])
-  section(out, 3, [5, 0, 1, 2, 3, 4])
-  section(out, 5, [1, 0, 1])
+  let custom_hdr : Array[Int] = [0]
+  leb(custom_hdr, custom_body_len)
+  leb(custom_hdr, tag_b.length())
+  let tail : Array[Int] = []
+  section(tail, 1, [5, 0x60, 1, 0x7F, 1, 0x7F, 0x60, 1, 0x7F, 0, 0x60, 0, 1, 0x7F, 0x60, 2, 0x7F, 0x7F, 1, 0x7E, 0x60, 3, 0x7F, 0x7F, 0x7F, 1, 0x7E])
+  section(tail, 3, [5, 0, 1, 2, 3, 4])
+  section(tail, 5, [1, 0, 1])
   let ex : Array[Int] = []
   leb(ex, 6)
   for i, n in ["memory", "pion_plugin_alloc", "pion_plugin_free", "monoid_plugin_abi", "monoid_plugin_init", "monoid_plugin_invoke"] {
@@ -105,12 +109,17 @@ fn plugin_module(tag : String, pad : Int) -> Bytes {
     ex.push(if i == 0 { 2 } else { 0 })
     leb(ex, if i == 0 { 0 } else { i - 1 })
   }
-  section(out, 7, ex)
-  section(out, 10, [5, 4, 0, 0x41, 0, 0x0B, 2, 0, 0x0B, 4, 0, 0x41, 0, 0x0B, 4, 0, 0x42, 0, 0x0B, 4, 0, 0x42, 0, 0x0B])
-  let b = Bytes::new(out.length())
-  for i, x in out {
-    b[i] = x as Byte
-  }
+  section(tail, 7, ex)
+  section(tail, 10, [5, 4, 0, 0x41, 0, 0x0B, 2, 0, 0x0B, 4, 0, 0x41, 0, 0x0B, 4, 0, 0x42, 0, 0x0B, 4, 0, 0x42, 0, 0x0B])
+  let total = head.length() + custom_hdr.length() + tag_b.length() + pad + tail.length()
+  let b = Bytes::new(total)
+  let mut off = 0
+  for x in head { b[off] = x as Byte; off = off + 1 }
+  for x in custom_hdr { b[off] = x as Byte; off = off + 1 }
+  for i in 0..<tag_b.length() { b[off] = tag_b[i]; off = off + 1 }
+  for i in 0..<pad { b[off + i] = (i & 0xFF) as Byte }
+  off = off + pad
+  for x in tail { b[off] = x as Byte; off = off + 1 }
   b
 }
 
@@ -196,9 +205,20 @@ fn blob_files(data : String) -> Int {
 }
 
 fn rep(s : String, n : Int) -> String {
+  if n <= 0 || s.length() == 0 {
+    return ""
+  }
+  let mut chunk = s
+  let mut rem = n
   let sb = StringBuilder::new()
-  for _ in 0..<n {
-    sb.write_string(s)
+  while rem > 0 {
+    if (rem & 1) == 1 {
+      sb.write_string(chunk)
+    }
+    rem = rem >> 1
+    if rem > 0 {
+      chunk = chunk + chunk
+    }
   }
   sb.to_string()
 }

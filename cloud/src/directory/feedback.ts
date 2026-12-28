@@ -4,9 +4,22 @@ import type { Part } from "../changelog";
 import type { FeedbackInput } from "../feedback";
 import type { AdminFeedback, FeedbackReply, FeedbackStatus, WorkspaceFeedback } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { FEEDBACK_LISTED, FEEDBACK_PER_DAY, FEEDBACK_REPLIES_PER_DAY, FEEDBACK_SHOWN, FEEDBACK_SLIM, contextOf, fail, replyOf, sessionOf, type Row } from "./types";
+import { FEEDBACK_LISTED, FEEDBACK_PER_DAY, FEEDBACK_REPLIES_PER_DAY, FEEDBACK_SHOWN, FEEDBACK_SLIM, chatWorkspaceNamed, contextOf, fail, feedbackChatWorkspace, replyOf, sessionOf, type Row } from "./types";
 
 const SQL_BATCH = 90;
+const VALID_PARTS = new Set<string>(["station", "web", "android", "desktop", "cloud"]);
+
+function parseFixedParts(raw: string | null): Part[] | null {
+  if (raw === null) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed) || !parsed.every((p): p is Part => typeof p === "string" && VALID_PARTS.has(p))) return null;
+  return parsed;
+}
 
 function chunked<T>(items: readonly T[], run: (batch: readonly T[], marks: string) => void): void {
   for (let i = 0; i < items.length; i += SQL_BATCH) {
@@ -44,12 +57,13 @@ export class DirectoryFeedback {
     const memberships = input.station ? this.#db.memberships(input.station) : [];
     if (input.workspace && !memberships.includes(input.workspace)) fail(403, "not_in_workspace");
     const workspace = input.station ? (input.workspace ?? memberships[0] ?? null) : null;
+    const chatWorkspace = feedbackChatWorkspace(input.station, input.context);
     const number = ((this.#db.one("SELECT MAX(number) AS n FROM feedback")?.n as number | null) ?? 0) + 1;
     const id = ulid();
     this.#db.run(
-      `INSERT INTO feedback (id, number, key, channel, sender, station, workspace, account, title, body, area, reporter, context, logs, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)`,
-      id, number, input.key, input.channel, input.sender, input.station, workspace, input.account, input.title, input.body, input.area, input.reporter, input.context, input.logs, now, now,
+      `INSERT INTO feedback (id, number, key, channel, sender, station, workspace, chat_workspace, account, title, body, area, reporter, context, logs, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)`,
+      id, number, input.key, input.channel, input.sender, input.station, workspace, chatWorkspace, input.account, input.title, input.body, input.area, input.reporter, input.context, input.logs, now, now,
     );
     // (a changelog may name it already: markFixed runs it again)
     this.#fixesMarked = null;
@@ -93,11 +107,14 @@ export class DirectoryFeedback {
   /** A report's row as the console has it. */
   #feedbackOf(r: Row, replies: FeedbackReply[], slim: boolean): AdminFeedback {
     let context: Record<string, unknown> | null = null;
-    try {
-      context = r.context ? (JSON.parse(r.context as string) as Record<string, unknown>) : null;
-    } catch {
-      // Cut at its limit: shown as it came.
-      context = { text: r.context };
+    if (r.context) {
+      try {
+        const parsed = JSON.parse(r.context as string) as unknown;
+        context = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : { text: r.context };
+      } catch {
+        // Cut at its limit: shown as it came.
+        context = { text: r.context };
+      }
     }
     return {
       id: r.id as string,
@@ -171,22 +188,15 @@ export class DirectoryFeedback {
 
   /** A station's reports that are fixed and it has not told of yet, with where it reported each. */
   fixedUntold(station: string): { desktopPlatform: string | null; id: string; number: number; title: string; channel: "stable" | "beta"; version: number; parts: Part[]; session: string | null; thread: string | null }[] {
-    return this.#db.rows("SELECT id, number, title, channel, fixed_in, fixed_parts, context FROM feedback WHERE station = ? AND fixed_in IS NOT NULL AND told_at IS NULL AND status = 'fixed' ORDER BY number", station).map((r) => {
-      let context: Record<string, unknown> = {};
-      let parts: Part[] = [];
-      try {
-        context = JSON.parse((r.context as string | null) ?? "{}") as Record<string, unknown>;
-      } catch {
-        // Cut at its limit: no session to tell.
-      }
-      try {
-        parts = JSON.parse((r.fixed_parts as string | null) ?? "[]") as Part[];
-      } catch {
-        parts = [];
-      }
+    const out: { desktopPlatform: string | null; id: string; number: number; title: string; channel: "stable" | "beta"; version: number; parts: Part[]; session: string | null; thread: string | null }[] = [];
+    for (const r of this.#db.rows("SELECT id, number, title, channel, fixed_in, fixed_parts, context FROM feedback WHERE station = ? AND fixed_in IS NOT NULL AND told_at IS NULL AND status = 'fixed' ORDER BY number", station)) {
+      const parts = parseFixedParts((r.fixed_parts as string | null) ?? null);
+      if (parts === null) continue;
+      const context = contextOf((r.context as string | null) ?? null);
       const said = (v: unknown) => (typeof v === "string" && v ? v : null);
-      return { desktopPlatform: said(context.desktopPlatform), id: r.id as string, number: r.number as number, title: r.title as string, channel: r.channel === "beta" ? "beta" : "stable", version: r.fixed_in as number, parts, session: said(context.session), thread: said(context.thread) };
-    });
+      out.push({ desktopPlatform: said(context.desktopPlatform), id: r.id as string, number: r.number as number, title: r.title as string, channel: r.channel === "beta" ? "beta" : "stable", version: r.fixed_in as number, parts, session: said(context.session), thread: said(context.thread) });
+    }
+    return out;
   }
 
   /**
@@ -196,8 +206,7 @@ export class DirectoryFeedback {
    */
   #chatWorkspace(station: string | null, context: string | null): string | null {
     if (!station) return null;
-    const said = contextOf(context);
-    const named = typeof said.workspace === "string" ? said.workspace : typeof said.link === "string" ? (/\/o\/([0-9A-HJKMNP-TV-Z]{26})\//.exec(said.link)?.[1] ?? null) : null;
+    const named = chatWorkspaceNamed(context);
     return named && this.#db.memberships(station).includes(named) ? named : null;
   }
 
@@ -251,9 +260,16 @@ export class DirectoryFeedback {
    */
   feedbackOf(sub: string, workspace: string): { feedback: WorkspaceFeedback[] } {
     this.#db.role(sub, workspace);
-    const rows = this.#db.rows(`SELECT f.id, f.number, f.title, f.station, f.context FROM feedback f JOIN station_members s ON s.station = f.station AND s.workspace = ?
-      WHERE EXISTS (SELECT 1 FROM feedback_replies r WHERE r.feedback = f.id AND r.author = 'team') ORDER BY f.number DESC LIMIT ${FEEDBACK_SHOWN}`, workspace)
-      .filter((r) => this.#chatWorkspace(r.station as string, r.context as string | null) === workspace);
+    const rows = this.#db.rows(
+      `SELECT f.id, f.number, f.title, f.station, f.context
+       FROM feedback f
+       JOIN station_members s ON s.station = f.station AND s.workspace = f.chat_workspace
+       WHERE f.chat_workspace = ?
+         AND EXISTS (SELECT 1 FROM feedback_replies r WHERE r.feedback = f.id AND r.author = 'team')
+       ORDER BY f.number DESC
+       LIMIT ${FEEDBACK_SHOWN}`,
+      workspace,
+    );
     if (rows.length === 0) return { feedback: [] };
 
     const feedbackIds = rows.map((r) => r.id as string);
@@ -284,11 +300,13 @@ export class DirectoryFeedback {
 
     if (undelivered.length > 0) {
       const now = nowSeconds();
+      let delivered = 0;
       this.#db.ctx.storage.transactionSync(() => {
         chunked(undelivered, (batch, marks) => {
-          this.#db.run(`UPDATE feedback_replies SET delivered_at = ? WHERE id IN (${marks})`, now, ...batch);
+          delivered += this.#db.ctx.storage.sql.exec(`UPDATE feedback_replies SET delivered_at = ? WHERE id IN (${marks}) AND delivered_at IS NULL`, now, ...batch).rowsWritten;
         });
       });
+      if (delivered > 0) this.#host.adminChanged("feedback");
     }
 
     const feedback = rows.map((r): WorkspaceFeedback => {
@@ -311,6 +329,79 @@ export class DirectoryFeedback {
     return { feedback };
   }
 
+  /**
+   * Compact per-workspace revision tokens (`<reportCount>:<maxNumber>:<replyCount>:<maxReplyId>`) for all workspaces in
+   * `workspaces` that have at least one team-replied feedback report, matching `feedbackOf`'s visibility and
+   * `FEEDBACK_SHOWN` cap. Returned in `GET /v1/me` so clients skip `GET /v1/workspaces/<id>/feedback` on startup and
+   * reconnect for workspaces with no feedback or unchanged replies. Tracks visible report count, max report number,
+   * reply count, and max reply ID (title edits or author display-name renames refresh on the next reply or feedback event).
+   */
+  feedbackLatestFor(workspaces: readonly string[]): Record<string, string> {
+    if (workspaces.length === 0) return {};
+    const wsSet = new Set(workspaces);
+    const visibleByWs = new Map<string, { ids: string[]; maxNumber: number }>();
+    const allFeedbackIds = new Set<string>();
+    const rows: Row[] = [];
+    chunked([...wsSet], (batch, marks) => {
+      rows.push(
+        ...this.#db.rows(
+          `SELECT member_ws, id, number
+           FROM (
+             SELECT f.chat_workspace AS member_ws, f.id, f.number,
+                    ROW_NUMBER() OVER (PARTITION BY f.chat_workspace ORDER BY f.number DESC) AS rn
+             FROM feedback f
+             JOIN station_members s ON s.station = f.station AND s.workspace = f.chat_workspace
+             WHERE f.chat_workspace IN (${marks})
+               AND EXISTS (SELECT 1 FROM feedback_replies r WHERE r.feedback = f.id AND r.author = 'team')
+           )
+           WHERE rn <= ${FEEDBACK_SHOWN}`,
+          ...batch,
+        ),
+      );
+    });
+    if (rows.length === 0) return {};
+
+    for (const r of rows) {
+      const ws = r.member_ws as string;
+      const fid = r.id as string;
+      const num = r.number as number;
+      let entry = visibleByWs.get(ws);
+      if (!entry) {
+        entry = { ids: [], maxNumber: num };
+        visibleByWs.set(ws, entry);
+      } else if (num > entry.maxNumber) {
+        entry.maxNumber = num;
+      }
+      entry.ids.push(fid);
+      allFeedbackIds.add(fid);
+    }
+    if (allFeedbackIds.size === 0) return {};
+
+    const replyStats = new Map<string, { count: number; maxId: string }>();
+    chunked([...allFeedbackIds], (batch, marks) => {
+      for (const r of this.#db.rows(
+        `SELECT feedback, COUNT(*) AS n, MAX(id) AS latest FROM feedback_replies WHERE feedback IN (${marks}) GROUP BY feedback`,
+        ...batch,
+      )) {
+        replyStats.set(r.feedback as string, { count: r.n as number, maxId: (r.latest as string | null) ?? "" });
+      }
+    });
+
+    const out: Record<string, string> = {};
+    for (const [ws, entry] of visibleByWs) {
+      let replyCount = 0;
+      let maxReplyId = "";
+      for (const fid of entry.ids) {
+        const st = replyStats.get(fid);
+        if (!st) continue;
+        replyCount += st.count;
+        if (st.maxId > maxReplyId) maxReplyId = st.maxId;
+      }
+      if (replyCount > 0) out[ws] = `${entry.ids.length}:${entry.maxNumber}:${replyCount}:${maxReplyId}`;
+    }
+    return out;
+  }
+
   /** A member answers, in the app, a report shown in a chat of the workspace: kept as theirs. */
   memberFeedbackReply(sub: string, workspace: string, id: string, text: string): { id: string } {
     this.#db.role(sub, workspace);
@@ -323,7 +414,7 @@ export class DirectoryFeedback {
   toldFixed(station: string, ids: string[]): void {
     const now = nowSeconds();
     let told = 0;
-    for (const id of ids) told += this.#db.ctx.storage.sql.exec("UPDATE feedback SET told_at = ? WHERE id = ? AND station = ? AND fixed_in IS NOT NULL AND told_at IS NULL", now, id, station).rowsWritten;
+    for (const id of ids) told += this.#db.ctx.storage.sql.exec("UPDATE feedback SET told_at = ? WHERE id = ? AND station = ? AND fixed_in IS NOT NULL AND told_at IS NULL AND status = 'fixed'", now, id, station).rowsWritten;
     // (the console shows when each was told)
     if (told > 0) this.#host.adminChanged("feedback");
   }

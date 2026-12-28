@@ -1,0 +1,116 @@
+fn is_utf8_cont(b : Int) -> Bool {
+  (b & 0xC0) == 0x80
+}
+
+fn push_cp_as_utf16(out : Array[Int], cp : Int) -> Unit {
+  if cp <= 0xFFFF {
+    out.push(cp)
+  } else {
+    let v = cp - 0x10000
+    out.push(0xD800 + (v >> 10))
+    out.push(0xDC00 + (v & 0x3FF))
+  }
+}
+
+/// Decode a UTF-8 Pion `String` into UTF-16 code units (WHATWG lossy on ill-formed UTF-8).
+pub fn utf16_units(s : String) -> Array[Int] {
+  let raw = s.to_bytes()
+  let end = raw.length()
+  let out : Array[Int] = []
+  let mut i = 0
+  while i < end {
+    let b0 = raw[i].to_int() & 0xFF
+    if b0 < 0x80 {
+      out.push(b0)
+      i = i + 1
+    } else if b0 >= 0xC2 && b0 <= 0xDF {
+      if i + 1 < end {
+        let b1 = raw[i + 1].to_int() & 0xFF
+        if is_utf8_cont(b1) {
+          let cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+          out.push(cp)
+          i = i + 2
+          continue
+        }
+      }
+      out.push(0xFFFD)
+      i = i + 1
+    } else if b0 >= 0xE0 && b0 <= 0xEF {
+      let lo1 = if b0 == 0xE0 { 0xA0 } else { 0x80 }
+      let hi1 = if b0 == 0xED { 0x9F } else { 0xBF }
+      if i + 1 < end {
+        let b1 = raw[i + 1].to_int() & 0xFF
+        if b1 >= lo1 && b1 <= hi1 {
+          if i + 2 < end {
+            let b2 = raw[i + 2].to_int() & 0xFF
+            if is_utf8_cont(b2) {
+              let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+              out.push(cp)
+              i = i + 3
+              continue
+            }
+          }
+          out.push(0xFFFD)
+          i = i + 2
+          continue
+        }
+      }
+      out.push(0xFFFD)
+      i = i + 1
+    } else if b0 >= 0xF0 && b0 <= 0xF4 {
+      let lo1 = if b0 == 0xF0 { 0x90 } else { 0x80 }
+      let hi1 = if b0 == 0xF4 { 0x8F } else { 0xBF }
+      if i + 1 < end {
+        let b1 = raw[i + 1].to_int() & 0xFF
+        if b1 >= lo1 && b1 <= hi1 {
+          if i + 2 < end {
+            let b2 = raw[i + 2].to_int() & 0xFF
+            if is_utf8_cont(b2) {
+              if i + 3 < end {
+                let b3 = raw[i + 3].to_int() & 0xFF
+                if is_utf8_cont(b3) {
+                  let cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+                  push_cp_as_utf16(out, cp)
+                  i = i + 4
+                  continue
+                }
+              }
+              out.push(0xFFFD)
+              i = i + 3
+              continue
+            }
+          }
+          out.push(0xFFFD)
+          i = i + 2
+          continue
+        }
+      }
+      out.push(0xFFFD)
+      i = i + 1
+    } else {
+      out.push(0xFFFD)
+      i = i + 1
+    }
+  }
+  out
+}
+
+fn fnv1a(lower : String) -> String {
+  let mut h = 0xcbf29ce484222325UL
+  for unit in utf16_units(lower) {
+    h = (h ^ (unit & 255).to_int64().to_uint64()) * 1099511628211UL
+    h = (h ^ (unit >> 8).to_int64().to_uint64()) * 1099511628211UL
+  }
+  let b = Bytes::new(16)
+  let hex = "0123456789abcdef".to_bytes()
+  for i in 0..<16 {
+    b[15 - i] = hex[(h & 15UL).to_int()]
+    h = h >> 4
+  }
+  b.to_string()
+}
+
+test "UTF16LE directory hash" {
+  debug_assert(fnv1a("a") == "089be207b544f1e4", "fnv")
+  debug_assert(utf16_units("😀").length() == 2, "pair")
+}

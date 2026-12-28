@@ -39,6 +39,29 @@ test "place: members only, a policy that cannot be read is a 500, and none or of
   db.close()
 }
 
+test "a policy turned off places chats and tasks and picks accounts as none kept does, whatever rules it holds" {
+  let member = viewer_of("w1", true, "member")
+  let body = "{\"request\":{\"kind\":\"chat\",\"runtime\":\"claude\"}}"
+  let none = sched_db()
+  let off = sched_db()
+  sched_must(sched_policy_merge(off, "w-off", sched_kept(SCHED_T_OFF)) is Ok(_), "off kept")
+  // (a chat: each says off with no decision, so it is begun where it was asked)
+  let asked = fn(db : sql_db::Db, ws : String) -> base_codec::Json { sched_of(sched_place_now(sched_place_asked(db, host_mesh::Viewer::{ ..member, workspace: ws }, body))) }
+  let (a, b) = (asked(none, "w-none"), asked(off, "w-off"))
+  sched_must(field(a, "mode") == "off" && field(b, "mode") == "off" && prop(a, "decision") is Null && prop(b, "decision") is Null, "a chat: " + base_codec::json_stringify(b))
+  // (a task: the built-in policy, nothing judged beside it)
+  match (sched_task_policy(none, "w-none"), sched_task_policy(off, "w-off")) {
+    (Ok((p, s, None)), Ok((q, t, None))) => sched_must(s == "builtin" && t == s && base_codec::json_stringify(p) == base_codec::json_stringify(q), "a task: the built-in one")
+    _ => panic("a task is placed by the built-in policy")
+  }
+  // (an account's pick: no policy in force, no account policy, no share)
+  let picked = match sched_route_kept(off, "w-off") { Ok(Some(k)) => k; _ => panic("the policy kept") }
+  sched_must(picked.enforced is None && picked.said.length() == 0 && !picked.fair, "an account: nothing of the policy read")
+  sched_must(sched_route_kept(none, "w-none") is Ok(None), "none kept")
+  none.close()
+  off.close()
+}
+
 test "place: shadow and enforce decided over the stations, what the body says of the workspace, policy or world ignored" {
   let member = viewer_of("w1", true, "member")
   let db = sched_db()
@@ -47,7 +70,7 @@ test "place: shadow and enforce decided over the stations, what the body says of
   let forged = "{\"workspace\":\"w2\",\"policy\":{\"version\":1,\"mode\":\"off\",\"pools\":[],\"rules\":[]},\"world\":{\"targets\":[]},\"request\":{\"kind\":\"chat\",\"runtime\":\"claude\",\"stickyStation\":\"node-c\",\"workspace\":\"w2\",\"tolerations\":[\"egress=edge-only\"],\"explicitStation\":\"node-c\",\"requester\":\"mallory@example.com\"}}"
   let (kept, request) = sched_place_later(sched_place_asked(db, member, forged))
   sched_must(kept.same(enforce), "the workspace's own policy")
-  sched_must(base_codec::json_stringify(request) == "{\"kind\":\"chat_placement\",\"requester\":\"alice@example.com\",\"runtime\":\"claude\",\"prefer\":{\"stickyStation\":\"node-c\"}}", "what pion/sched takes: " + base_codec::json_stringify(request))
+  sched_must(base_codec::json_stringify(request) == "{\"kind\":\"chat_placement\",\"event\":\"place\",\"requester\":\"alice@example.com\",\"runtime\":\"claude\",\"prefer\":{\"stickyStation\":\"node-c\"}}", "what pion/sched takes: " + base_codec::json_stringify(request))
   let placed = sched_place_answer(kept, sched_j(SCHED_T_WORLD), request, SCHED_PLACE_T_NOW)
   let out = sched_of(placed)
   sched_must(placed.status == 200 && field(out, "mode") == "enforce" && sched_epoch(out) == 1L && field(out, "policyHash") == enforce.hash, "enforce said: " + placed.body)
@@ -115,4 +138,86 @@ test "a workspace's policy in force is said to members' overviews; off, shadowed
   let broken = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   sched_must(!sched_in_force(broken, "w1"), "unreadable: not said")
   broken.close()
+}
+
+test "place validates speed and requires Ultrafast for the requested model locally and remotely" (w : World) {
+  station_sys::set_world(w)
+  let cfg = speed_cfg()
+  let (db, owner) = summary_station("place-speed", cfg)
+  speed_checks(db)
+  let member = viewer_of("w1", true, "member")
+  let invalid = sched_place_now(sched_place_asked(db, member, "{\"request\":{\"speed\":\"turbo\"}}"))
+  sched_must(invalid.status == 400 && invalid.body.contains("speed must be standard, fast or ultrafast"), invalid.body)
+  let request = match sched_place_request(sched_j("{\"request\":{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\",\"speed\":\" ultrafast \"}}"), member) { Ok(r) => r; Err(e) => panic(e) }
+  sched_must(field(request, "speed") == "ultrafast", "speed trimmed")
+  let kept = sched_kept(WIRE_MAIN_POLICY)
+  let row = fn(id : String, models : Array[String]) -> base_codec::Json {
+    let account = SummaryAccount::{ ..wire_subscription("egress-east", 0), runtime: "codex", ultrafast: models }
+    connect_row(id, wire_described("{\"labels\":{\"role\":\"main\"},\"egressGroup\":\"egress-east\"}", "normal", 0, summary=Some([account])), "station-office", 0)
+  }
+  let plain = row("station-main", ["other"])
+  let offered = sched_place_live(kept, [plain, row("station-fast", ["gpt-6-astra"])], request)
+  sched_must(field(prop(prop(offered, "decision"), "selected"), "targetId") == "station-fast", base_codec::json_stringify(offered))
+  let none = sched_place_live(kept, [plain], request)
+  sched_must(field(prop(none, "decision"), "action") == "reject", base_codec::json_stringify(none))
+  let usable = usable_accounts(db, owner, cfg, Some("w1"), "w1", Map::new(), SCHED_PLACE_T_NOW)
+  let input = sched_world_input([sched_j("{\"id\":\"station-a\",\"here\":true,\"scheduling\":{\"labels\":{\"role\":\"main\"}}}")], cfg, "station-a", "w1", Some("w1"), usable=Some(usable))
+  let local = sched_of(sched_place_answer(kept, sched_projected(input, runtime="codex"), request, SCHED_PLACE_T_NOW))
+  sched_must(field(prop(prop(local, "decision"), "selected"), "accountId") == "quick", base_codec::json_stringify(local))
+  db.close()
+}
+
+test "place forwards stickyStation and avoidStation into the compiled default policy end to end" {
+  let member = viewer_of("w1", true, "member")
+  let input = sched_j("{\"stations\":[{\"id\":\"edge-a\",\"acceptAutoChats\":true},{\"id\":\"edge-b\",\"acceptAutoChats\":true}]}")
+  let compiled = station_rules_bridge::form_to_base(sched_core::compile_default_policy_json(station_rules_bridge::base_to_form(input)))
+  sched_must(prop(compiled, "ok") is Bool(true), "default policy compiled")
+  let policy = SchedPolicy::{ epoch: 1L, hash: "def", text: base_codec::json_stringify(prop(compiled, "policy")) }
+  let make_row = fn(id : String, turns : Int, cpus : Int, cpu : Double) -> base_codec::Json {
+    sched_j("{\"id\":\"" + id + "\",\"online\":true,\"acceptAutoChats\":true,\"load\":{\"cpus\":" + cpus.to_string() + ",\"running\":{\"turns\":" + turns.to_string() + "},\"cpuBusy\":{\"share\":" + base_codec::json_stringify(base_codec::json_num(cpu)) + "}}}")
+  }
+  let target_of = fn(out : host_http::Reply) -> String {
+    sched_must(out.status == 200, "place ok: " + out.body)
+    field(prop(prop(sched_of(out), "decision"), "selected"), "targetId")
+  }
+  // 1) Idle tie (4c 7.5% vs 18c 15.2%): avoidStation=edge-a sends to edge-b.
+  let req_avoid = match sched_place_request(sched_j("{\"request\":{\"kind\":\"chat\",\"runtime\":\"claude\",\"avoidStation\":\"edge-a\"}}"), member) { Ok(r) => r; Err(e) => panic(e) }
+  sched_must(field(prop(req_avoid, "prefer"), "avoidStation") == "edge-a", "avoidStation forwarded: " + base_codec::json_stringify(req_avoid))
+  let w_idle = sched_projected(sched_world_input([make_row("edge-a", 0, 4, 0.075), make_row("edge-b", 0, 18, 0.152)], sched_j("{}"), "edge-a", "w1", Some("w1")), runtime="claude")
+  sched_must(target_of(sched_place_answer(policy, w_idle, req_avoid, SCHED_PLACE_T_NOW)) == "edge-b", "avoids edge-a on idle tie")
+  // 2) stickyStation != avoidStation: stickyStation gets the 1.5-step damping while avoidStation does not.
+  let req_both = match sched_place_request(sched_j("{\"request\":{\"kind\":\"chat\",\"runtime\":\"claude\",\"stickyStation\":\"edge-a\",\"avoidStation\":\"edge-b\"}}"), member) { Ok(r) => r; Err(e) => panic(e) }
+  sched_must(field(prop(req_both, "prefer"), "stickyStation") == "edge-a" && field(prop(req_both, "prefer"), "avoidStation") == "edge-b", "both forwarded: " + base_codec::json_stringify(req_both))
+  let w_damp = sched_projected(sched_world_input([make_row("edge-a", 1, 4, 0.0), make_row("edge-b", 0, 4, 0.0)], sched_j("{}"), "edge-a", "w1", Some("w1")), runtime="claude")
+  sched_must(target_of(sched_place_answer(policy, w_damp, req_both, SCHED_PLACE_T_NOW)) == "edge-a", "stickyStation wins via 1.5 damping when != avoidStation")
+  // 3) stickyStation == avoidStation: damping suppressed, moves to edge-b.
+  let req_same = match sched_place_request(sched_j("{\"request\":{\"kind\":\"chat\",\"runtime\":\"claude\",\"stickyStation\":\"edge-a\",\"avoidStation\":\"edge-a\"}}"), member) { Ok(r) => r; Err(e) => panic(e) }
+  sched_must(target_of(sched_place_answer(policy, w_damp, req_same, SCHED_PLACE_T_NOW)) == "edge-b", "no damping when stickyStation == avoidStation")
+}
+
+test "place forwards deduped stationOrder and spreads 3 idle stations across 3 chats without ping-pong" {
+  let member = viewer_of("w1", true, "member")
+  let input = sched_j("{\"stations\":[{\"id\":\"edge-a\",\"acceptAutoChats\":true},{\"id\":\"edge-b\",\"acceptAutoChats\":true},{\"id\":\"edge-c\",\"acceptAutoChats\":true}]}")
+  let compiled = station_rules_bridge::form_to_base(sched_core::compile_default_policy_json(station_rules_bridge::base_to_form(input)))
+  sched_must(prop(compiled, "ok") is Bool(true), "default policy compiled")
+  let policy = SchedPolicy::{ epoch: 1L, hash: "def", text: base_codec::json_stringify(prop(compiled, "policy")) }
+  let make_row = fn(id : String) -> base_codec::Json {
+    sched_j("{\"id\":\"" + id + "\",\"online\":true,\"acceptAutoChats\":true,\"load\":{\"cpus\":18,\"running\":{\"turns\":0},\"cpuBusy\":{\"share\":0.1}}}")
+  }
+  let world = sched_projected(sched_world_input([make_row("edge-a"), make_row("edge-b"), make_row("edge-c")], sched_j("{}"), "edge-a", "w1", Some("w1")), runtime="claude")
+  let pick = fn(avoid : String, order : String) -> String {
+    let body = "{\"request\":{\"kind\":\"chat\",\"runtime\":\"claude\"" + (if avoid == "" { "" } else { ",\"avoidStation\":\"" + avoid + "\"" }) + ",\"stationOrder\":" + order + "}}"
+    let req = match sched_place_request(sched_j(body), member) { Ok(r) => r; Err(e) => panic(e) }
+    let out = sched_place_answer(policy, world, req, SCHED_PLACE_T_NOW)
+    sched_must(out.status == 200, "place ok: " + out.body)
+    field(prop(prop(sched_of(out), "decision"), "selected"), "targetId")
+  }
+  // Empty strings and duplicates stripped from stationOrder.
+  let cleaned = match sched_place_request(sched_j("{\"request\":{\"kind\":\"chat\",\"stationOrder\":[\"\",\"edge-c\",\"edge-a\",\"edge-c\",\"edge-b\"]}}"), member) { Ok(r) => r; Err(e) => panic(e) }
+  sched_must(base_codec::json_stringify(prop(prop(cleaned, "prefer"), "stationOrder")) == "[\"edge-c\",\"edge-a\",\"edge-b\"]", "deduped order: " + base_codec::json_stringify(cleaned))
+  // 3 consecutive idle placements with LRU-updated stationOrder pick all 3 distinct stations.
+  let p1 = pick("", "[\"edge-a\",\"edge-b\",\"edge-c\"]")
+  let p2 = pick(p1, "[\"edge-b\",\"edge-c\",\"edge-a\"]")
+  let p3 = pick(p2, "[\"edge-c\",\"edge-a\",\"edge-b\"]")
+  sched_must(p1 == "edge-a" && p2 == "edge-b" && p3 == "edge-c", "3 idle stations spread 1-each: " + p1 + "," + p2 + "," + p3)
 }

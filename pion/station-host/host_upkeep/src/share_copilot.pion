@@ -4,7 +4,7 @@ import "host_mesh"
 import "host_runtime"
 import "station_common"
 
-extern "C" fn hn_http_bytes(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, status : Ptr, received : Ptr) -> Ptr
+extern "C" fn hn_http_bytes_via(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, proxy_mode : Int, proxy : Ptr, status : Ptr, received : Ptr) -> Ptr
 
 // Borrowed GitHub Copilot subscription leases (station/src/share/copilot.ts, share/index.ts):
 // A subscription's GitHub credential stays at its host. Only the expiring Copilot API credential
@@ -88,26 +88,27 @@ struct PendingCopilotLease {
 }
 
 pub struct CopilotExchanger {
-  jobs : Channel[(String, String)]
+  // (the login's identity and way out, the login, and its account's profile)
+  jobs : Channel[(String, String, String)]
   stopping : host_runtime::CancelToken
 }
 
-fn CopilotExchanger::start(w : World, s : Scope, inbox : Channel[ShareMsg]) -> CopilotExchanger {
-  let jobs : Channel[(String, String)] = Channel::new(64)
+fn CopilotExchanger::start(w : World, s : Scope, data : String, inbox : Channel[ShareMsg]) -> CopilotExchanger {
+  let jobs : Channel[(String, String, String)] = Channel::new(64)
   let stopping = host_runtime::CancelToken::new()
   // Pool of 4 workers so one slow 15s exchange never stalls other Copilot logins.
   for _ in 0..<4 {
-    spawn(s, fn() -> Unit {
+    spawn(s, fn() -> Unit { host_mesh::owner_thread(s, "share_copilot_exchange", fn(s : Scope) -> Unit {
       while true {
         match jobs.recv() {
-          Some((identity, login)) => {
-            let res = exchange_copilot_token(w, stopping, login, clock_now_ms(w))
+          Some((identity, login, pid)) => {
+            let res = exchange_copilot_token(w, stopping, data, pid, login, clock_now_ms(w))
             if !inbox.send(ShareMsg::CopilotExchanged(identity, res)) { break }
           }
           None => break
         }
       }
-    })
+    }) })
   }
   CopilotExchanger::{ jobs: jobs, stopping: stopping }
 }
@@ -156,14 +157,24 @@ struct BorrowedCopilotEntry {
 
 struct BorrowedCopilotLeases {
   entries : Map[String, BorrowedCopilotEntry]
+  gens : Map[String, Int64]
 }
 
 fn BorrowedCopilotLeases::new() -> BorrowedCopilotLeases {
-  BorrowedCopilotLeases::{ entries: Map::new() }
+  BorrowedCopilotLeases::{ entries: Map::new(), gens: Map::new() }
 }
 
 fn BorrowedCopilotLeases::forget(self : BorrowedCopilotLeases, id : String) -> Unit {
   let _ = self.entries.remove(id)
+  self.gens.set(id, self.gens.get(id).unwrap_or(0L) + 1L)
+}
+
+fn BorrowedCopilotLeases::gen_of(self : BorrowedCopilotLeases, id : String) -> Int64 {
+  self.gens.get(id).unwrap_or(0L)
+}
+
+fn BorrowedCopilotLeases::rejected_of(self : BorrowedCopilotLeases, id : String) -> String {
+  match self.entries.get(id) { Some(e) => e.rejected; None => "" }
 }
 
 fn BorrowedCopilotLeases::entry(self : BorrowedCopilotLeases, id : String) -> BorrowedCopilotEntry {
@@ -243,24 +254,25 @@ fn copilot_github_login(w : Option[World], data : String, p : base_codec::Json) 
 }
 
 /// Exchanges a GitHub token for an expiring Copilot API credential (`copilot.ts` `CopilotLeases.get`).
-fn exchange_copilot_token(w : World, stop : host_runtime::CancelToken, login : String, now : Int64) -> Result[CopilotLease, String] {
+fn exchange_copilot_token(w : World, stop : host_runtime::CancelToken, data : String, id : String, login : String, now : Int64) -> Result[CopilotLease, String] {
   if host_runtime::cancelled(stop) { return Err("station stopping") }
   let url = env_get(w, "STILLFAIL_COPILOT_TOKEN_URL").unwrap_or(COPILOT_TOKEN_URL)
+  let (mode, proxy) = account_egress_via(w, data, id, url)?
   let raw_headers = "authorization: Bearer " + login + "\naccept: application/json\nuser-agent: still.fail\n"
   let wake = host_runtime::subscribe(stop)
   if wake < 0 { return Err("cannot watch Copilot token exchange") }
-  let out = ptr_alloc(8L)
+  let out = unsafe { ptr_alloc(8L) }
   let empty = Bytes::new(0)
-  let raw = hn_http_bytes("GET".as_cstr(), url.as_cstr(), raw_headers.as_cstr(), bytes_data_ptr(empty), 0, wake, 15000, 1048576, out, ptr_offset(out, 4L))
+  let raw = unsafe { hn_http_bytes_via("GET".as_cstr(), url.as_cstr(), raw_headers.as_cstr(), bytes_data_ptr(empty), 0, wake, 15000, 1048576, mode, proxy.as_cstr(), out, ptr_offset(out, 4L)) }
   host_runtime::unsubscribe(w, stop, wake)
   if ptr_is_null(raw) {
-    ptr_free(out)
+    unsafe { ptr_free(out) }
     return Err("GitHub Copilot credential exchange failed")
   }
-  let status = ptr_read_i32(out, 0L)
-  let body = bytes_from_ptr(raw, ptr_read_i32(out, 4L)).to_string()
-  ptr_free(out)
-  ptr_free(raw)
+  let status = unsafe { ptr_read_i32(out, 0L) }
+  let body = unsafe { bytes_from_ptr(raw, ptr_read_i32(out, 4L)) }.to_string()
+  unsafe { ptr_free(out) }
+  unsafe { ptr_free(raw) }
   if status < 200 || status >= 300 {
     return Err("GitHub refused the Copilot credential exchange (HTTP " + status.to_string() + ")")
   }
@@ -300,13 +312,14 @@ fn Sharing::serve_copilot_lease(self : Sharing, w : Option[World], req : host_me
   let now = sh_now(w)
   match self.copilot_leases.get_cached(pid, login, now, rejected) {
     Some(lease) => {
+      if req.outside && !pool_lent_ok("copilot", lease.expires_at, now) { req.answer(Err(POOL_TOO_LONG)); return }
       answer_json(req, lease.to_json())
       return
     }
     None => ()
   }
-  // Coalesce concurrent exchanges per login identity and offload to the 4-worker pool.
-  let identity = crypto::sha256_hex(login.to_bytes())
+  // Coalesce concurrent exchanges per login identity and profile (its way out is its own) and offload to the 4-worker pool.
+  let identity = crypto::sha256_hex(login.to_bytes()) + ":" + pid
   self.next += 1L
   let tok = self.next
   self.copilot_leases.pending.set(tok, PendingCopilotLease::{ req: req, share_id: id, profile_id: pid, login: login })
@@ -317,7 +330,7 @@ fn Sharing::serve_copilot_lease(self : Sharing, w : Option[World], req : host_me
     }
     None => self.copilot_leases.in_flight.set(identity, [tok])
   }
-  if !self.copilot_exchanger.jobs.send((identity, login)) {
+  if !self.copilot_exchanger.jobs.send((identity, login, pid)) {
     match self.copilot_leases.in_flight.get(identity) {
       Some(waiters) => {
         let _ = self.copilot_leases.in_flight.remove(identity)
@@ -353,9 +366,12 @@ fn Sharing::copilot_exchanged(self : Sharing, w : Option[World], identity : Stri
           pend.req.answer(Err("Copilot subscription unavailable"))
           continue
         }
-        match self.lendable(w, pend.share_id, pend.req.peer, pend.req.workspace) {
+        match self.lendable(w, pend.share_id, pend.req.peer, pend.req.workspace, as_ws=req_as(pend.req)) {
+          Ok(cur) if !policy_allows_peer(cur, pend.req) => pend.req.answer(Err(HOST_DISABLED))
           Ok(cur) if jstr(cur, "id") == pend.profile_id && !(jget(cur, "enabled") is Bool(false)) => {
             self.copilot_leases.put(pend.profile_id, pend.login, lease)
+            // (to a pool's target: within Copilot's own, share_pool.pion `pool_lent_ok`)
+            if pend.req.outside && !pool_lent_ok("copilot", lease.expires_at, sh_now(w)) { pend.req.answer(Err(POOL_TOO_LONG)); continue }
             answer_json(pend.req, lease.to_json())
           }
           _ => pend.req.answer(Err(NOT_FOR_IT))
@@ -365,7 +381,7 @@ fn Sharing::copilot_exchanged(self : Sharing, w : Option[World], identity : Stri
   }
 }
 
-fn Sharing::borrow_copilot_lease(self : Sharing, w : Option[World], profile_id : String, rejected : String, reply : Channel[Result[CopilotLease, String]]) -> Unit {
+fn Sharing::borrow_copilot_lease(self : Sharing, w : Option[World], profile_id : String, rejected : String, reply : host_runtime::WaitChan[Result[CopilotLease, String]]) -> Unit {
   let (p, host, share_id) = match borrowed_of(w, self.data, profile_id) {
     Some(b) if jstr(b.0, "runtime") == "copilot" => b
     _ => { let _ = reply.send(Err("No borrowed Copilot subscription")); self.wake_sessions(); return }
@@ -398,16 +414,34 @@ fn Sharing::borrow_copilot_lease(self : Sharing, w : Option[World], profile_id :
     Some(lease) => { let _ = reply.send(Ok(lease)); self.wake_sessions(); return }
     None => ()
   }
-  let ws = self.ask_in(w, share_id)
+  let pgen = self.pool_c.pool_gen.get(share_id).unwrap_or(0)
+  let lease_gen = self.borrowed_copilot.gen_of(share_id)
+  let eff_rejected = self.borrowed_copilot.rejected_of(share_id)
   let fields : Array[(String, base_codec::Json)] = [
     ("method", base_codec::json_str("share.copilotLease")),
+    ("caps", model_policy_caps()),
+    ("policyFingerprint", base_codec::json_str(policy_fingerprint(p))),
     ("id", base_codec::json_str(share_id)),
   ]
-  if rejected != "" { fields.push(("rejected", base_codec::json_str(rejected))) }
-  self.ask(host, ws, base_codec::json_obj(fields), CopilotLeaseAsked(share_id, host, reply))
+  if eff_rejected != "" { fields.push(("rejected", base_codec::json_str(eff_rejected))) }
+  let req = base_codec::json_obj(fields)
+  if self.is_pool_borrowed(share_id) {
+    match self.pool_link_of(host, id=share_id) {
+      Some((host_ws, as_ws)) => self.ask(host, Some(host_ws), self.pool_decorate_request(req, as_ws), CopilotLeaseAsked(share_id, host, pgen, lease_gen, reply))
+      None => { let _ = reply.send(Err("The shared Copilot subscription is no longer available")); self.wake_sessions() }
+    }
+    return
+  }
+  let ws = self.ask_in(w, share_id)
+  self.ask(host, ws, req, CopilotLeaseAsked(share_id, host, pgen, lease_gen, reply))
 }
 
-fn Sharing::copilot_lease_answered(self : Sharing, w : Option[World], share_id : String, result : Result[host_mesh::PeerAnswer, String], unreached : Bool, reply : Channel[Result[CopilotLease, String]]) -> Unit {
+fn Sharing::copilot_lease_answered(self : Sharing, w : Option[World], share_id : String, pgen : Int, lease_gen : Int64, result : Result[host_mesh::PeerAnswer, String], unreached : Bool, reply : host_runtime::WaitChan[Result[CopilotLease, String]]) -> Unit {
+  if self.pool_c.pool_gen.get(share_id).unwrap_or(0) != pgen || self.borrowed_copilot.gen_of(share_id) != lease_gen {
+    let _ = reply.send(Err("The shared Copilot subscription is no longer available"))
+    self.wake_sessions()
+    return
+  }
   let now = sh_now(w)
   let res = match result {
     Ok(ans) => self.borrowed_copilot.accept(share_id, ans.json(), now)
@@ -430,5 +464,19 @@ fn Sharing::notify_copilot_invalidate(self : Sharing, share_id : String) -> Unit
       }
     }
     None => ()
+  }
+  match self.pool_lease(share_id) {
+    Some(l) if self.rosters.home != "" => {
+      for t in self.pool_concrete_selected(l) {
+        let req = base_codec::json_obj([
+          ("method", base_codec::json_str("share.copilotInvalidate")),
+          ("id", base_codec::json_str(share_id)),
+          ("from", base_codec::json_str(self.rosters.home)),
+          ("pool", base_codec::json_bool(true)),
+        ])
+        self.ask(t.1, Some(t.0), req, CopilotInvalidated)
+      }
+    }
+    _ => ()
   }
 }

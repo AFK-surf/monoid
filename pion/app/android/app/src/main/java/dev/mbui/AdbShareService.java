@@ -75,16 +75,27 @@ public final class AdbShareService extends Service {
         String action = intent == null ? null : intent.getAction();
         if (AdbShare.START.equals(action)) {
             String s = intent.getStringExtra(AdbShare.STATION);
-            if (s == null || s.isEmpty()) return START_NOT_STICKY;
+            if (s == null || s.isEmpty()) {
+                // Started via startForegroundService(): enter foreground before returning or stopping.
+                if (ports != null) {
+                    promoteForeground(currentNotification());
+                    return START_NOT_STICKY;
+                }
+                android.app.Notification placeholder = AdbShare.notification(this, null, "station", null);
+                if (promoteForeground(placeholder)) stopSelf();
+                return START_NOT_STICKY;
+            }
+            // already lending for the grants: satisfy startForeground() for this startForegroundService() without restarting
+            if (AdbShare.GRANTS.equals(s) && AdbShare.GRANTS.equals(station) && ports != null) {
+                promoteForeground(currentNotification());
+                return START_NOT_STICKY;
+            }
             name = intent.getStringExtra(AdbShare.NAME);
             if (name == null) name = "station";
-            // already lending for the grants: nothing to begin again
-            if (AdbShare.GRANTS.equals(s) && AdbShare.GRANTS.equals(station) && ports != null) return START_NOT_STICKY;
             android.app.Notification shown = AdbShare.GRANTS.equals(s)
                     ? AdbShare.notificationTitled(this, null, AdbShare.t("android-misc.adb.notify.on"), AdbShare.t("android-misc.adb.connecting"), AdbShare.t("android-misc.adb.turnOff"))
                     : AdbShare.notification(this, null, name, null);
-            if (Build.VERSION.SDK_INT >= 34) startForeground(AdbShare.ID, shown, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-            else startForeground(AdbShare.ID, shown);
+            if (!promoteForeground(shown)) return START_NOT_STICKY;
             said = null;
             begin(s);
         } else if (AdbShare.STOP.equals(action) && AdbShare.GRANTS.equals(station)) {
@@ -148,12 +159,39 @@ public final class AdbShareService extends Service {
         });
     }
 
+    private boolean promoteForeground(android.app.Notification shown) {
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(AdbShare.ID, shown, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(AdbShare.ID, shown);
+            }
+            return true;
+        } catch (RuntimeException e) {
+            Host.log("adb share: startForeground failed: " + e);
+            stopSelf();
+            return false;
+        }
+    }
+
+    private android.app.Notification currentNotification() {
+        if (AdbShare.GRANTS.equals(station)) {
+            String title = name == null || name.isEmpty() ? AdbShare.t("android-misc.adb.notify.on") : name;
+            String text = note != null ? note
+                    : view == null ? AdbShare.t("android-misc.adb.connecting")
+                    : idle ? AdbShare.t("android-misc.adb.notify.idle")
+                    : AdbShare.screens(view);
+            return AdbShare.notificationTitled(this, view, title, text, AdbShare.t("android-misc.adb.turnOff"));
+        }
+        String titleName = name == null || name.isEmpty() ? "station" : name;
+        return AdbShare.notification(this, view, titleName, note);
+    }
+
     /** The notifications again, as it stands now (or as `note` and `pairNote` say). */
     private void say() {
         NotificationManager manager = getSystemService(NotificationManager.class);
-        said = post(manager, AdbShare.ID, said, AdbShare.GRANTS.equals(station)
-                ? AdbShare.notificationTitled(this, view, name, note != null ? note : idle ? AdbShare.t("android-misc.adb.notify.idle") : AdbShare.screens(view), AdbShare.t("android-misc.adb.turnOff"))
-                : AdbShare.notification(this, view, name, note));
+        if (manager == null) return;
+        said = post(manager, AdbShare.ID, said, currentNotification());
         boolean pairing = AdbShare.pairing(view);
         int port = view == null ? -1 : view.optInt("pairPort", -1);
         if (pairing) {

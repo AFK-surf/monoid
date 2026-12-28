@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
-import { TAG, grantContext, seal, signedBytes } from "../../../../station/src/vault/crypto.ts";
+import { TAG, grantContext, seal, signedBytes } from "../../../../station/test/support/vault/crypto.ts";
 
 const [program, db] = process.argv.slice(2);
 const key = generateKeyPairSync("ed25519").privateKey;
@@ -32,8 +32,8 @@ try {
     seen.push(request);
   }
   assert.equal((await ended)[0], 0);
-  assert.equal(seen.length, 5);
-  console.log("Node-signed fixed, idle, one-use, denied and member-revoked grants passed");
+  assert.equal(seen.length, 4);
+  console.log("Node-signed fixed, idle, one-use and denied grants passed");
 } finally {
   child.stdin.end();
   if (child.exitCode === null && child.signalCode === null) child.kill();

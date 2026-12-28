@@ -7,7 +7,7 @@ fn fetch_fd(w : World, port : Int, path : String) -> Int {
   debug_assert(fd >= 0, "connect to HTTP actor")
   let request = "GET " + path + " HTTP/1.1\r\nHost: localhost:" + port.to_string() + "\r\n\r\n"
   debug_assert(tcp_write(w, fd, request) == request.length(), "request written")
-  debug_assert(contract_fin(fd) == 0, "peer will only read")
+  debug_assert(unsafe { contract_fin(fd) } == 0, "peer will only read")
   fd
 }
 
@@ -156,7 +156,7 @@ fn body_contract(w : World) -> Unit {
     let later = open_request(w,port,"POST","/later","Content-Length: " + later_body.length().to_string() + "\r\n")
     debug_assert(tcp_write(w,later,later_body) == later_body.length(),"later body written")
     debug_assert(later_arrived.recv().is_some(),"later handler armed")
-    debug_assert(contract_fin(later) == 0,"later client half-close")
+    debug_assert(unsafe { contract_fin(later) } == 0,"later client half-close")
     // Complete an independent request on the same single-threaded HTTP actor so it processes
     // `later`'s FIN event before the async reply is released (no fixed sleep).
     let sync = open_request(w,port,"POST",path,"Content-Length: 2\r\n")
@@ -175,7 +175,7 @@ fn body_contract(w : World) -> Unit {
     // Truncated body + SHUT_WR must still drop the client cleanly.
     let trunc = open_request(w,port,"POST","/later","Content-Length: 20\r\n")
     debug_assert(tcp_write(w,trunc,"short") == 5,"truncated body written")
-    debug_assert(contract_fin(trunc) == 0,"truncated client half-close")
+    debug_assert(unsafe { contract_fin(trunc) } == 0,"truncated client half-close")
     debug_assert(tcp_read(w,trunc,4096) == "", "truncated body dropped on EOF")
     tcp_close(w,trunc)
     later_req.close()
@@ -187,4 +187,75 @@ fn body_contract(w : World) -> Unit {
   inbox.stop()
   inbox.release(w)
   tcp_close(w,fd)
+}
+
+fn read_to_end(w : World, fd : Int) -> String {
+  let got = StringBuilder()
+  while true {
+    let chunk = tcp_read(w, fd, 65536)
+    if chunk == "" { break }
+    got.write_string(chunk)
+  }
+  got.to_string()
+}
+
+// A client's 15 s, on a clock of the test's own: a request not whole by then is dropped; a `Later` answer given after it
+// is sent whole.
+fn late_contract(w : World) -> Unit {
+  let fd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, fd)
+  let token = host_runtime::CancelToken::new()
+  let ready : Channel[Bool] = Channel::new(1)
+  let created : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(1)
+  let inbox = match created { Ok(b) => b; Err(e) => { debug_assert(false, e); return } }
+  let base = clock_monotonic_us()
+  let passed_ms = AtomicInt::new(0)
+  let held : Channel[host_http::Pending] = Channel::new(2)
+  let big = StringBuilder()
+  for _ in 0..<(16 * 1024 * 1024 / 16) { big.write_string("0123456789abcdef") }
+  let big_body = big.to_string()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let routes = host_http::Routes::new()
+      routes.add("POST", "/late", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+        host_http::Handler::Later(fn(_j : json::JsonValue, pending : host_http::Pending) -> Unit { let _ = held.send(pending) })
+      }))
+      routes.add("POST", "/probe", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+        host_http::Handler::Json(fn(j : json::JsonValue) -> host_http::Reply { host_http::Reply::{ status: 200, body: json::stringify(j) } })
+      }))
+      let clock = fn() -> Int64 { base + passed_ms.load().to_int64() * 1000L }
+      let res = host_http::serve_routes(w, None, token, fd, host_http::Door::Admin, inbox, fn() -> String { "" }, ready, routes, clock=clock)
+      debug_assert(res.is_ok(), "server exited")
+    })
+    debug_assert(ready.recv() == Some(true), "HTTP ready")
+    // (an answered request on the one HTTP actor: whatever connected before it was taken in, and the clock read since)
+    let probe = fn() -> Unit {
+      let c = open_request(w, port, "POST", "/probe", "Content-Length: 2\r\n")
+      debug_assert(tcp_write(w, c, "{}") == 2, "probe written")
+      debug_assert(read_until(w, c, "{}").ends_with("{}"), "probe answered")
+      tcp_close(w, c)
+    }
+    // 1. A request still coming in at 15 s is dropped unanswered.
+    let slow = tcp_connect(w, "127.0.0.1", port)
+    debug_assert(tcp_write(w, slow, "POST /late HTTP/1.1\r\n") > 0, "half a request")
+    probe()
+    passed_ms.store(16000)
+    debug_assert(tcp_write(w, slow, "H") == 1, "a byte more, after its 15 s")
+    debug_assert(read_to_end(w, slow) == "", "dropped with no answer")
+    tcp_close(w, slow)
+    // 2. A `Later` answer given 20 s after its request came is sent whole, however long its sending takes.
+    let late = open_request(w, port, "POST", "/late", "Content-Length: 2\r\n")
+    debug_assert(tcp_write(w, late, "{}") == 2, "late request written")
+    let pending = match held.recv() { Some(p) => p; None => { debug_assert(false, "held"); return } }
+    passed_ms.store(36000)
+    debug_assert(pending.send(host_http::Reply::{ status: 200, body: big_body }), "answered late")
+    let got = read_to_end(w, late)
+    debug_assert(got.starts_with("HTTP/1.1 200 ") && got.ends_with(big_body), "the late answer whole")
+    tcp_close(w, late)
+    held.close()
+    host_runtime::cancel(token)
+  })
+  inbox.stop()
+  inbox.release(w)
+  tcp_close(w, fd)
 }

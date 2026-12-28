@@ -1,0 +1,20 @@
+import "base_codec"
+
+test "history raw first line follows the same block and UTF-16 rules" {
+  let source = "汉😀字 [test]"
+  for raw in [
+    " [] ", "[[\"hr\"]]", "[[\"p\",[]],[\"hr\"],[\"h\",[\" Title \"]]]",
+    "[[\"p\",[[0,3], [\"br\"], [3,4]]]]", "[[\"p\",[[0,2]]]]",
+    "[[\"quote\",[[\"list\",[[\"li\",[[\"p\",[\"inside\"]]]]]]]]]",
+    "[[\"table\",[[\"tr\",[[\"td\",[\"a\"]],[\"td\",[\"b\"]]]]]]]",
+    "[[\"pre\",[],{\"code\":[0,3]}]]", "[[\"p\",[[\"code\",[],{\"content\":[0,3]}]]]]", "[[\"p\",[[\"img\",[],{\"alt\":\"alt\"}]]]]",
+    "[[\"pre\",[[\"code\",[\"x\"]]]]]", "[[\"p\",[[\"img\",[\"alt\"]],[\"br\"],\"end\"]]]",
+    " [ [\"hr\"] , [\"p\",[\"a \\\" ] } \\\\ b\"],{\"k\":[1]}] , [\"p\",[\"tail\"]] ] ",
+  ] {
+    guard base_codec::json_parse(raw) is base_codec::JsonParseResult::Ok(j) else { panic(raw) }
+    if md_line_of_raw(raw, source) != Some(md_line_of(j, source)) { panic(raw) }
+  }
+  for raw in ["", "{}", "[", "[[", "[[}]", "[\"oops]", "[,]", "[null,]", "[bad]", "[]x", "[[\"hr\"]"] {
+    if md_line_of_raw(raw, source).is_some() { panic(raw) }
+  }
+}

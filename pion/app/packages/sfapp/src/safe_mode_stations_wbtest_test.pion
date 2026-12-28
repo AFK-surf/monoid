@@ -1,0 +1,191 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+///|
+fn safe_mode_wrapped_src(
+  calls : Array[Made],
+  role : signals::Signal[String],
+  extra_station : signals::Signal[Option[codec::Json]],
+  rev : signals::Signal[Int],
+) -> sfbase::Source {
+  let base = sffixture::fixture("home")
+  sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let tp = base.topic(name, params).get().snapshot()
+      let r = rev.get()
+      if name == "workspace" {
+        match tp.value {
+          Some(codec::Json::Object(m)) => {
+            let o = m.copy()
+            o.set("role", codec::Json::String(role.get()))
+            sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(o)), version: tp.version + r }
+          }
+          _ => tp
+        }
+      } else if name == "stations" {
+        match (tp.value, extra_station.get()) {
+          (Some(codec::Json::Array(xs)), Some(row)) => {
+            let out : Array[codec::Json] = []
+            for x in xs {
+              out.push(x)
+            }
+            out.push(row)
+            sfbase::Topic::{ ..tp, value: Some(codec::Json::Array(out)), version: tp.version + r }
+          }
+          _ => sfbase::Topic::{ ..tp, version: tp.version + r }
+        }
+      } else {
+        tp
+      }
+    },
+    call: fn(name, params, done) {
+      calls.push(Made::{ name, params, bytes: Option::None, done })
+      if name == "workspace.enroll" {
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+          ("install", codec::Json::String("curl -fsSL https://still.fail/i | sh")),
+          ("token", codec::Json::String("tok-test")),
+        ]))))
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+}
+
+///|
+fn safe_mode_station_row(
+  unprotected : Bool,
+  protect : Bool,
+  too_old : Bool,
+) -> codec::Json {
+  let pairs : Array[(String, codec::Json)] = [
+    ("station", codec::Json::String("ws1/st-maple")),
+    ("id", codec::Json::String("st-maple")),
+    ("name", codec::Json::String("Maple")),
+    ("online", codec::Json::True),
+    ("unprotected", if unprotected { codec::Json::True } else { codec::Json::False }),
+    ("protect", if protect { codec::Json::True } else { codec::Json::False }),
+  ]
+  if too_old {
+    pairs.push((
+      "safeModeBlock",
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("reason", codec::Json::String("tooOld")),
+        ("canManage", codec::Json::True),
+      ])),
+    ))
+  }
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+///|
+test "stations list: safe_mode_list_banner_node shows owner security action and member guidance" {
+  new_run()
+  let calls : Array[Made] = []
+  let role = signals::signal("owner", same=fn(a, b) { a == b })
+  let extra : signals::Signal[Option[codec::Json]] = signals::signal(Some(safe_mode_station_row(true, true, false)))
+  let rev = signals::signal(1, same=fn(a, b) { a == b })
+  let src = safe_mode_wrapped_src(calls, role, extra, rev)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/safe_mode_stations_wbtest_test.pion@stillfail")
+  sfbase::app.nav.replace(.Setting(.Stations))
+  t.run_for(ui::move_most_ms)
+  let owner_text = sf::t("web-pages.stations.unprotected.list", args=[("n", "1")])
+  if !(t.find(owner_text) is Some(_)) { panic("owner list banner missing: " + owner_text + " | words=" + collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")) }
+  if !(t.query(.Button, label=sf::t("web-pages.stations.unprotected.securityAction")) is Some(_)) {
+    panic("owner list banner missing openSecurity action")
+  }
+  role.set("member")
+  rev.set(2)
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.Button, label=sf::t("web-pages.stations.unprotected.securityAction")) is Option::None) {
+    panic("member list banner should not offer openSecurity button")
+  }
+  let member_ok = t.find(sf::t("web-pages.stations.unprotected.listMember", args=[("n", "1")])) is Some(_) ||
+  collections::arr_iter(t.words()).any(fn(w) { w.0.contains("1 台 station 未加入安全模式") })
+  if !member_ok { panic("member list banner text missing") }
+}
+
+///|
+test "station add: joined_foot_kind (0/1/2), joined_safe_node, and tooOld bare joined line" {
+  new_run()
+  let calls : Array[Made] = []
+  let role = signals::signal("owner", same=fn(a, b) { a == b })
+  let extra : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let rev = signals::signal(1, same=fn(a, b) { a == b })
+  let src = safe_mode_wrapped_src(calls, role, extra, rev)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/safe_mode_stations_wbtest_test.pion@stillfail")
+  sfbase::app.nav.replace(.Place("stations"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="添加 station")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("android-settings.station.ways"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("android-settings.station.otherWays"))
+  t.run_for(ui::move_most_ms)
+  let name_inputs = collections::arr_filter(t.semantics(), fn(n) { n.role == .TextField })
+  if name_inputs.length() > 0 {
+    t.tap(name_inputs[0].rect.0 + name_inputs[0].rect.2 / 2.0, name_inputs[0].rect.1 + name_inputs[0].rect.3 / 2.0)
+    t.type_text("Maple")
+    t.draw()
+  }
+  t.click(.Button, label=sf::t("android-settings.station.make"))
+  t.run_for(ui::move_most_ms)
+  // 1. Owner on trusted device (protect=true -> joined_foot_kind == 2)
+  extra.set(Some(safe_mode_station_row(true, true, false)))
+  rev.set(2)
+  t.run_for(ui::move_most_ms)
+  let bare_line = sf::t("android-settings.station.joinedBare", args=[("name", "Maple")])
+  let open_line = sf::t("android-settings.station.joined", args=[("name", "Maple")])
+  if !(t.find(bare_line) is Some(_)) { panic("kind=2: missing bare joined line | calls=" + collections::arr_map(calls, fn(c) { c.name }).join(",") + " | words=" + collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")) }
+  if t.find(open_line) is Some(_) { panic("kind=2: should not show open-now joined line") }
+  if !(t.find(sf::t("web-pages.stations.unprotected.leadOwner", args=[("name", "Maple")])) is Some(_)) {
+    panic("kind=2: missing leadOwner note")
+  }
+  if !(t.query(.Button, label=sf::t("android-settings.station.protectSkip")) is Some(_)) {
+    panic("kind=2: missing Skip button")
+  }
+  if !(t.query(.Button, label=sf::t("web-pages.security.joinShort")) is Some(_)) {
+    panic("kind=2: missing joinShort button")
+  }
+  // 2. Owner on untrusted device (protect=false -> joined_foot_kind == 1)
+  extra.set(Some(safe_mode_station_row(true, false, false)))
+  rev.set(3)
+  t.run_for(ui::move_most_ms)
+  if !(t.find(sf::t("web-pages.stations.unprotected.leadOwnerDevice", args=[("name", "Maple")])) is Some(_)) {
+    panic("kind=1: missing leadOwnerDevice note")
+  }
+  if !(t.query(.Button, label=sf::t("android-settings.station.protectSkip")) is Some(_)) {
+    panic("kind=1: missing Skip button")
+  }
+  if !(t.query(.Button, label=sf::t("web-pages.stations.unprotected.toSecurity")) is Some(_)) {
+    panic("kind=1: missing toSecurity button")
+  }
+  // 3. Member (joined_foot_kind == 0)
+  role.set("member")
+  rev.set(4)
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.Button, label=sf::t("common.done")) is Some(_)) { panic("kind=0 member: missing Done button") }
+  if !(t.query(.Button, label=sf::t("android-settings.station.protectSkip")) is Option::None) {
+    panic("kind=0 member: should not show Skip button")
+  }
+  // 4. Unprotected + tooOld: must still use bare joined line (never "You can open it now") and Done foot
+  role.set("owner")
+  extra.set(Some(safe_mode_station_row(true, false, true)))
+  rev.set(5)
+  t.run_for(ui::move_most_ms)
+  if !(t.find(bare_line) is Some(_)) { panic("tooOld+unprotected: missing bare joined line") }
+  if t.find(open_line) is Some(_) { panic("tooOld+unprotected: must not say open-now") }
+  if !(t.query(.Button, label=sf::t("common.done")) is Some(_)) { panic("tooOld+unprotected: missing Done button") }
+  // 5. Protected: shows open-now joined line and Done foot
+  extra.set(Some(safe_mode_station_row(false, false, false)))
+  rev.set(6)
+  t.run_for(ui::move_most_ms)
+  if !(t.find(open_line) is Some(_)) { panic("protected: missing open-now joined line") }
+}

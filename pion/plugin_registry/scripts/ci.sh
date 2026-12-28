@@ -32,7 +32,7 @@ grep -q '"failed":0' "$out/test.json" || {
 
 sdk="$repo/pion/plugin_sdk"
 export PION_WASM_OPT="${PION_WASM_OPT:-$(bash "$sdk/scripts/wasm-opt.sh")}"
-"$PIONC" build --release --target wasm32 --wasm-plugin "$sdk/examples/sched_vn_affinity" -o "$out/sched_vn_affinity.wasm"
+"$PIONC" build --release --no-provenance --target wasm32 --wasm-plugin "$sdk/examples/sched_vn_affinity" -o "$out/sched_vn_affinity.wasm"
 "$PIONC" run --release --locked "$here/packages/registry_e2e" -- \
   "$sdk/examples/sched_vn_affinity/manifest.json" "$out/sched_vn_affinity.wasm" | tee "$out/e2e.json"
 grep -q '"ok":true' "$out/e2e.json"

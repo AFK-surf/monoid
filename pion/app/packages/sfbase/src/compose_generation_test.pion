@@ -1,0 +1,62 @@
+import "codec"
+import "collections"
+
+test "composer drops the previous core revision before a pending write defers adoption" {
+  writings_reset()
+  let w = writing(made_source(), "ws1/st1:restart")
+  let draft = codec::Json::Object(collections::ordered_map_from_array([
+    ("draftId", codec::Json::String("d")),
+    ("contentRev", codec::Json::Number(7.0, Option::None)),
+  ]))
+  writing_adopt(w.key, w.state, Some(draft), 1, 1, true, false) |> ignore
+  if w.state.draft_id != "d" || w.state.content_rev != 7.0 { panic("missing first draft") }
+  w.pending.set(1)
+  writing_adopt(w.key, w.state, Some(draft), 1, 2, true, false) |> ignore
+  if w.state.generation != 2 || w.state.adopted != -1 || w.state.draft_id != "" || w.state.content_rev != -1.0 {
+    panic("a pending write kept a revision from the previous core")
+  }
+  w.pending.set(0)
+  writings_reset()
+}
+
+test "an unmatched acknowledgement advances only the snapshot watermark" {
+  writings_reset()
+  let w = writing(made_source(), "ws1/st1:restart-ack")
+  writing_ack(w.state, codec::Json::Object(collections::ordered_map_from_array([
+    ("draftId", codec::Json::String("d")),
+    ("contentRev", codec::Json::Number(1.0, Option::None)),
+    ("prevDraftId", codec::Json::String("d")),
+    ("prevContentRev", codec::Json::Number(0.0, Option::None)),
+  ])))
+  if w.state.draft_id != "" || w.state.acked_content_rev != 1.0 { panic("unmatched acknowledgement advanced the visible draft") }
+  writings_reset()
+}
+
+test "composer ignores delayed equal-version text and empty take topics after typing" {
+  writings_reset()
+  let w = writing(made_source(), "ws1/st1:late-topic")
+  let snapshot = fn(id : String, version : Double, rev : Double, text : String) {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("draftId", codec::Json::String(id)),
+      ("version", codec::Json::Number(version, Option::None)),
+      ("contentRev", codec::Json::Number(rev, Option::None)),
+      ("rev", codec::Json::Number(version, Option::None)),
+      ("text", codec::Json::String(text)),
+    ]))
+  }
+  let original = snapshot("a", 1.0, 1.0, "first")
+  writing_adopt(w.key, w.state, Some(original), 1, 1, true, false) |> ignore
+  w.state.text.set("edited")
+  refs_apply_serialized(w.key, w.field, "edited") |> ignore
+  writing_ack(w.state, snapshot("a", 1.0, 2.0, "edited"))
+  writing_adopt(w.key, w.state, Some(original), 2, 1, true, false) |> ignore
+  if w.state.adopted != 1 || w.field.text() != "edited" { panic("late text was adopted") }
+  let empty = snapshot("b", 2.0, 3.0, "")
+  writing_ack(w.state, empty)
+  w.state.text.set("next")
+  refs_apply_serialized(w.key, w.field, "next") |> ignore
+  writing_ack(w.state, snapshot("b", 2.0, 4.0, "next"))
+  writing_adopt(w.key, w.state, Some(empty), 3, 1, true, false) |> ignore
+  if w.state.adopted != 1 || w.field.text() != "next" { panic("late take cleared the next message") }
+  writings_reset()
+}

@@ -1,0 +1,129 @@
+// `SyncScheduler` reads of the chats a page's links name that no `chat` row holds: many at once, one request
+// (`GET /chats?archived=1&session=…&thread=…`, the scoped read a chat peek asks for one).
+
+import "base_codec"
+import "effect"
+
+/// The most chats one read asks (its path stays short).
+pub let LINKED_META_BATCH : Int = 24
+
+/// The path asking a station for the chats `ids` name, archived or listed: each by its thread (`t:<n>` or a number) or
+/// its session.
+pub fn linked_meta_path(ids : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("/chats?archived=1")
+  for id in ids {
+    match parse_chat_peek_thread_id_sync(id) {
+      Some(tid) => sb.write_string("&thread=" + tid.to_string())
+      None => sb.write_string("&session=" + encode_uri_component(id))
+    }
+  }
+  sb.to_string()
+}
+
+/// The rows a scoped `/chats` answer holds: `{ rows: [...] }` or the array itself; none where it is neither.
+pub fn linked_meta_rows(j : base_codec::Json) -> Option[Array[base_codec::Json]] {
+  match j {
+    base_codec::Json::Obj(_) => match base_codec::json_get(j, "rows") {
+      Some(base_codec::Json::Arr(xs)) => Some(xs)
+      _ => None
+    }
+    base_codec::Json::Arr(xs) => Some(xs)
+    _ => None
+  }
+}
+
+/// The row of `rows` id `id` names (by its id, session or thread, as a chat peek matches one; else, a session, by one of
+/// its agents: a chat of many agents is one row by the first's key), none where none does.
+pub fn linked_meta_row_of(rows : Array[base_codec::Json], id : String) -> Option[base_codec::Json] {
+  let tid = parse_chat_peek_thread_id_sync(id)
+  for r in rows {
+    if chat_peek_row_matches(r, id, tid) { return Some(r) }
+  }
+  if tid.is_some() {
+    return None
+  }
+  for r in rows {
+    let agents = match base_codec::json_get(r, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+    for a in agents {
+      if j_str(a, "key") == id { return Some(r) }
+    }
+  }
+  None
+}
+
+/// Reads the chats `ids` name of the station in one request, on its lane at `priority`: the rows answered (none where
+/// the station answered no such read, 404), or a failure where the answer could not be taken (a link or credential
+/// changed meanwhile, a status, a body not of its shape): what is never taken as an answer that none was found.
+pub fn SyncScheduler::fetch_linked_meta_k(
+  self : SyncScheduler,
+  ids : Array[String],
+  priority : Int,
+  k : (effect::Exit[Option[Array[base_codec::Json]]]) -> Unit,
+) -> Unit {
+  let req_path = linked_meta_path(ids)
+  let key = self.task_key("linkedMeta:" + ids.join(","))
+  let enqueue_epoch = self.transport_epoch
+  let cred_epoch = self.current_cred_epoch()
+  let lane_key = key + "@" + enqueue_epoch.to_string() + ":" + cred_epoch.to_string()
+  self.lane.run_k(
+    lane_key,
+    priority,
+    fn(_preempt : effect::Preempt, tk : (effect::Exit[Option[Array[base_codec::Json]]]) -> Unit) -> Unit {
+      let stale = fn() -> Option[String] {
+        if self.transport_epoch != enqueue_epoch {
+          Some("transport_epoch_changed")
+        } else if self.current_cred_epoch() != cred_epoch {
+          Some("cred_epoch_changed")
+        } else {
+          None
+        }
+      }
+      match stale() {
+        Some(msg) => {
+          tk(effect::Exit::Failed(effect::EffectError::Custom(msg)))
+          return
+        }
+        None => ()
+      }
+      let (suid, sadm) = self.serving_link_identity()
+      let acct = self.current_account_epoch()
+      let req_fn = self.transport.request_k
+      req_fn("GET", req_path, [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+        match stale() {
+          Some(msg) => {
+            tk(effect::Exit::Failed(effect::EffectError::Custom(msg)))
+            return
+          }
+          None => ()
+        }
+        if !self.is_admitted_for_commit(suid, sadm, acct) {
+          tk(effect::Exit::Failed(effect::EffectError::Custom("admitted_cred_epoch_stale")))
+          return
+        }
+        match ex {
+          effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+          effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+          effect::Exit::Succeeded(reply) => {
+            if reply.status == 404 {
+              tk(effect::Exit::Succeeded(None))
+              return
+            }
+            if reply.status < 200 || reply.status >= 300 {
+              tk(effect::Exit::Failed(effect::EffectError::Custom("http_status:" + reply.status.to_string())))
+              return
+            }
+            match base_codec::json_parse(bytes_to_str(reply.body)) {
+              base_codec::JsonParseResult::Err(e) => tk(effect::Exit::Failed(effect::EffectError::Custom(e)))
+              base_codec::JsonParseResult::Ok(j) => match linked_meta_rows(j) {
+                Some(rows) => tk(effect::Exit::Succeeded(Some(rows)))
+                None => tk(effect::Exit::Failed(effect::EffectError::Custom("malformed_linked_meta")))
+              }
+            }
+          }
+        }
+      })
+    },
+    k,
+  )
+}

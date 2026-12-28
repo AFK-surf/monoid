@@ -1,0 +1,429 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "view"
+
+///|
+fn scu_mutate_first_chat_text(v : codec::Json, next_last : String, next_title : String, next_tone : Option[String]) -> (codec::Json, String, Bool) {
+  match v {
+    .Object(o) => {
+      let out = o.copy()
+      let key = if collections::ordered_map_get_mapkey(o, "groups") is Some(.Array(_)) { "groups" } else { "days" }
+      match collections::ordered_map_get_mapkey(o, key) {
+        Some(.Array(days)) => {
+          let next_days = days.copy()
+          for di in 0..<next_days.length() {
+            match next_days[di] {
+              .Object(day_o) =>
+              match collections::ordered_map_get_mapkey(day_o, "items") {
+                Some(.Array(items)) if !items.is_empty() => {
+                  let next_items = items.copy()
+                  match next_items[0] {
+                    .Object(it_o) => {
+                      let it = it_o.copy()
+                      let id = match collections::ordered_map_get_mapkey(it, "id") {
+                        Some(.String(s)) => s
+                        _ => ""
+                      }
+                      if next_last != "" {
+                        if collections::ordered_map_contains_mapkey(it, "stateText") {
+                          let lead_prefix = match collections::ordered_map_get_mapkey(it, "stateLeadText") {
+                            Some(.String(p)) if p != "" => p + " · "
+                            _ => ""
+                          }
+                          it.set("stateText", codec::Json::String(lead_prefix + next_last))
+                        }
+                        if collections::ordered_map_contains_mapkey(it, "last") || !collections::ordered_map_contains_mapkey(it, "stateText") {
+                          it.set("last", codec::Json::String(next_last))
+                        }
+                        it.set("ago", codec::Json::String("刚刚"))
+                      }
+                      if next_title != "" {
+                        it.set("title", codec::Json::String(next_title))
+                      }
+                      match next_tone {
+                        Some(t) => {
+                          if t == "" {
+                            it.remove("tone")
+                            it.remove("running")
+                            it.remove("waiting")
+                          } else {
+                            it.set("tone", codec::Json::String(t))
+                            if t == "busy" {
+                              it.set("running", codec::Json::True)
+                            } else if t == "alert" {
+                              it.remove("running")
+                            }
+                          }
+                        }
+                        Option::None => ()
+                      }
+                      next_items[0] = codec::Json::Object(it)
+                      let d = day_o.copy()
+                      d.set("items", codec::Json::Array(next_items))
+                      next_days[di] = codec::Json::Object(d)
+                      out.set(key, codec::Json::Array(next_days))
+                      return (codec::Json::Object(out), id, true)
+                    }
+                    _ => ()
+                  }
+                }
+                _ => ()
+              }
+              _ => ()
+            }
+          }
+          (v, "", false)
+        }
+        _ => (v, "", false)
+      }
+    }
+    _ => (v, "", false)
+  }
+}
+
+///|
+fn scu_duplicate_first_chat(v : codec::Json, extra_id : String, extra_title : String) -> (codec::Json, Bool) {
+  match v {
+    .Object(o) => {
+      let out = o.copy()
+      let key = if collections::ordered_map_get_mapkey(o, "groups") is Some(.Array(_)) { "groups" } else { "days" }
+      match collections::ordered_map_get_mapkey(o, key) {
+        Some(.Array(days)) => {
+          let next_days = days.copy()
+          for di in 0..<next_days.length() {
+            match next_days[di] {
+              .Object(day_o) =>
+              match collections::ordered_map_get_mapkey(day_o, "items") {
+                Some(.Array(items)) if !items.is_empty() => {
+                  let next_items = items.copy()
+                  match next_items[0] {
+                    .Object(it_o) => {
+                      let extra = it_o.copy()
+                      extra.set("id", codec::Json::String(extra_id))
+                      extra.set("session", codec::Json::String(extra_id))
+                      extra.set("clientKey", codec::Json::String(""))
+                      extra.set("title", codec::Json::String(extra_title))
+                      next_items.push(codec::Json::Object(extra))
+                      let d = day_o.copy()
+                      d.set("items", codec::Json::Array(next_items))
+                      if collections::ordered_map_get_mapkey(d, "chatCount") is Some(.Number(n, _)) {
+                        d.set("chatCount", codec::Json::Number(n + 1.0, Option::None))
+                      }
+                      next_days[di] = codec::Json::Object(d)
+                      out.set(key, codec::Json::Array(next_days))
+                      return (codec::Json::Object(out), true)
+                    }
+                    _ => ()
+                  }
+                }
+                _ => ()
+              }
+              _ => ()
+            }
+          }
+          (v, false)
+        }
+        _ => (v, false)
+      }
+    }
+    _ => (v, false)
+  }
+}
+
+///|
+fn scu_mount_grouped() -> (ui::Tester, signals::Signal[Option[(codec::Json, Int)]], signals::Ref[Option[codec::Json]]) {
+  sfbase::reset()
+  reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  sffixture::fx_projects_on.v = true
+  let base = sffixture::fixture("projects-arc")
+  let captured : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  let override_chats : signals::Signal[Option[(codec::Json, Int)]] = signals::signal(Option::None)
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chats" {
+        match override_chats.get() {
+          Some((j, ver)) => return sfbase::Topic::{ value: Some(j), error: Option::None, version: ver }
+          Option::None => {
+            let st = (base.topic_read)(name, params)
+            if st.value is Some(j) && captured.v is Option::None {
+              captured.v = Some(j)
+            }
+            return st
+          }
+        }
+      }
+      (base.topic_read)(name, params)
+    },
+  }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    let frame : ListsNodeFrame = ListsNodeFrame::{
+      top: fn() { 0.0 },
+      under: fn() { 0.0 },
+      foot: fn() { 0.0 },
+      ground: fn() { sf::theme().p.bg },
+      before: fn(_, _) { [] },
+      after: fn(_, _) { [] },
+      others: [],
+      shown: fn() { 0 },
+      at: .Side,
+      watched: fn() { true },
+    }
+    root.box(fn(col) {
+      col.grow(.Is(1.0), loc="src/sfpages/sidebar_content_update_wbtest_test.pion:160:7@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_content_update_wbtest_test.pion:160:7@stillfail") |> ignore
+      chats_lists_node(col, src, fn() { Some(rig_workspace) }, frame, tips, fn() { 0 })
+    }, loc="src/sfpages/sidebar_content_update_wbtest_test.pion:159:5@stillfail") |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/sidebar_content_update_wbtest_test.pion:163:5@stillfail")
+  }, w=692.0, h=763.0, platform=0, scale=2.0, loc="src/sfpages/sidebar_content_update_wbtest_test.pion:137:11@stillfail")
+  t.run_for(ui::move_most_ms)
+  (t, override_chats, captured)
+}
+
+///|
+fn scu_apply_and_probe_transition(t : ui::Tester, override_chats : signals::Signal[Option[(codec::Json, Int)]], next : codec::Json, ver : Int) -> Bool {
+  let saw = signals::ref_new(false)
+  let checked = signals::ref_new(false)
+  signals::start_batch()
+  override_chats.set(Some((next, ver)))
+  signals::after_flush(fn() {
+    if !checked.v {
+      checked.v = true
+      saw.v = view::transition_now()
+    }
+  })
+  signals::end_batch()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  saw.v
+}
+
+///|
+test "sidebar content-only update in grouped mode skips view::transition" {
+  let (t, override_chats, captured) = scu_mount_grouped()
+  guard captured.v is Some(initial) else {
+    sffixture::fx_projects_reset()
+    panic("expected captured grouped chats JSON")
+  }
+  let (updated, _, ok) = scu_mutate_first_chat_text(initial, "新摘要 12:34", "新标题", Option::None)
+  if !ok {
+    sffixture::fx_projects_reset()
+    panic("expected at least one chat item in grouped fixture")
+  }
+  let resets_before = sidebar_folder_kids_resets.v
+  let saw_transition = scu_apply_and_probe_transition(t, override_chats, updated, 2)
+  if !(t.find("新标题") is Some(_)) {
+    sffixture::fx_projects_reset()
+    panic("expected updated title to render")
+  }
+  if sidebar_folder_kids_resets.v != resets_before {
+    let delta = sidebar_folder_kids_resets.v - resets_before
+    sffixture::fx_projects_reset()
+    panic("expected 0 real folder_kids resets on content-only update, got \{delta}")
+  }
+  if saw_transition {
+    sffixture::fx_projects_reset()
+    panic("content-only sidebar update must skip view::transition")
+  }
+  sffixture::fx_projects_reset()
+}
+
+///|
+test "sidebar column keeps physical_equal and causes 0 folder_kids rebuilds on content-only update" {
+  let raw_days : signals::Signal[Array[String]] = signals::signal(["top", "h/folder:a", "r/1", "r/2", "foot"])
+  let tick : signals::Signal[Int] = signals::signal(0)
+  let column = signals::computed_by(fn(was : Option[(Array[String], Int, String)]) {
+    tick.get() |> ignore
+    let out = raw_days.get().copy()
+    sidebar_column_keep(was, out, 2, "")
+  }, same=fn(a, b) { a.1 == b.1 && a.2 == b.2 && (physical_equal(a.0, b.0) || a.0 == b.0) })
+  let folder_rebuilds = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    column.get().0 |> ignore
+    folder_rebuilds.v += 1
+  })
+  let first_keys = column.get().0
+  if folder_rebuilds.v != 1 {
+    stop()
+    panic("expected initial folder_kids build count 1, got \{folder_rebuilds.v}")
+  }
+  // Content-only update: new array with identical keys, count, and detached.
+  tick.set(1)
+  if !physical_equal(first_keys, column.get().0) {
+    stop()
+    panic("expected column.0 to preserve physical_equal when structure is unchanged")
+  }
+  if folder_rebuilds.v != 1 {
+    stop()
+    panic("expected 0 folder_kids rebuilds on content-only update, got \{folder_rebuilds.v}")
+  }
+  // Structural update: adding a row must allocate a new array and rebuild folder_kids.
+  raw_days.set(["top", "h/folder:a", "r/1", "r/2", "r/3", "foot"])
+  if physical_equal(first_keys, column.get().0) {
+    stop()
+    panic("expected new column.0 reference on structural row add")
+  }
+  if folder_rebuilds.v != 2 {
+    stop()
+    panic("expected folder_kids rebuild count 2 after row add, got \{folder_rebuilds.v}")
+  }
+  // Detached change must not reuse prev tuple.
+  let kept_res = sidebar_column_keep(Some(column.get()), column.get().0.copy(), 2, "r/2")
+  if kept_res.2 != "r/2" || physical_equal(kept_res.0, column.get().0) {
+    stop()
+    panic("expected detached change to produce a new column tuple")
+  }
+  stop()
+}
+
+///|
+fn scu_item(id : String, tone : String, state_lead : String, state_lead_text : String, state_text : Option[String], state_rest : String, last : Option[String]) -> sfbase::ChatItem {
+  let base = sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([
+    ("station", codec::Json::String("st1")),
+    ("id", codec::Json::String(id)),
+    ("session", codec::Json::String(id)),
+    ("title", codec::Json::String("Title")),
+  ])))
+  sfbase::ChatItem::{
+    ..base,
+    tone: tone,
+    state_lead: state_lead,
+    state_lead_text: state_lead_text,
+    state_text: state_text,
+    state_rest: state_rest,
+    last: last,
+  }
+}
+
+///|
+test "sidebar_update_needs_transition distinguishes content-only edits from structural motion changes" {
+  let a = scu_item("c1", "wait", "decision", "待处理", Some("待处理 · 旧问题"), "旧问题", None)
+  let b_text = sfbase::ChatItem::{ ..a, title: "New Title", state_text: Some("待处理 · 新问题"), state_rest: "新问题", ago: "刚刚", unread: true }
+  if !sidebar_row_same_motion_shape(a, b_text) {
+    panic("pure text/time/unread edit must keep same motion shape")
+  }
+  let mutators : Array[(String, sfbase::ChatItem)] = [
+    ("tone", sfbase::ChatItem::{ ..a, tone: "alert" }),
+    ("state_lead", sfbase::ChatItem::{ ..a, state_lead: "need" }),
+    ("settled", sfbase::ChatItem::{ ..a, settled: true }),
+    ("offline", sfbase::ChatItem::{ ..a, offline: Some("离线") }),
+    ("updating", sfbase::ChatItem::{ ..a, updating: true }),
+    ("mentioned", sfbase::ChatItem::{ ..a, mentioned_seq: Some(3L) }),
+    ("muted", sfbase::ChatItem::{ ..a, muted: Some(true) }),
+    ("station_icon", sfbase::ChatItem::{ ..a, station_icon: "laptop" }),
+    ("state_text_none", sfbase::ChatItem::{ ..a, state_text: None, last: Some("兜底") }),
+    ("decision_prefix_lost", sfbase::ChatItem::{ ..a, state_text: Some("无前缀") }),
+    ("state_rest_empty", sfbase::ChatItem::{ ..a, state_rest: "" }),
+    ("people_added", sfbase::ChatItem::{ ..a, people: [sfbase::Person::{ id: "u1", email: "u1@example.com", name: "U1", display: "", picture: "", mine: false }] }),
+    ("agent_added", sfbase::ChatItem::{ ..a, agents: [sfbase::RowAgent::{ key: "a1", maker: "anthropic", runtime: "claude", text: "Claude" }] }),
+  ]
+  for entry in mutators {
+    if sidebar_row_same_motion_shape(a, entry.1) {
+      panic("expected motion shape change for \{entry.0}")
+    }
+  }
+  let d0 = sfbase::ChatDay::{
+    key: "folder:f1",
+    label: "F1",
+    group_kind: "folder",
+    group_folder: Some("f1"),
+    group_icon: "",
+    collapsed: true,
+    chat_count: 2,
+    running_count: 0,
+    alert_count: 0,
+    asking_count: 0,
+    unread_count: 0,
+    day_breaks: [],
+    items: [a],
+  }
+  let d1_text = sfbase::ChatDay::{ ..d0, items: [b_text] }
+  let rows : signals::KeyedList[String, sfbase::ChatItem] = signals::keyed_list(same=fn(x, y) { physical_equal(x, y) || x == y })
+  let names = ["st1/c1"]
+  let lines = ["h/folder:f1", "r/st1/c1"]
+  rows.reset(names, collections::ordered_map_from_array([("st1/c1", a)]))
+  let by_text = collections::ordered_map_from_array([("st1/c1", b_text)])
+  if sidebar_update_needs_transition([d0], [d1_text], names, names, lines, lines, lines, rows, by_text) {
+    panic("expected false for content-only sidebar update")
+  }
+  if !sidebar_update_needs_transition([d0], [d1_text], names, names, lines, ["h/folder:f1", "r/st1/c1", "r/st1/c2"], lines, rows, by_text) {
+    panic("expected true when day_lines changes")
+  }
+  let d1_collapse = sfbase::ChatDay::{ ..d1_text, collapsed: false }
+  if !sidebar_update_needs_transition([d0], [d1_collapse], names, names, lines, lines, lines, rows, by_text) {
+    panic("expected true when group collapse state changes")
+  }
+  let d1_running = sfbase::ChatDay::{ ..d1_text, running_count: 1 }
+  if !sidebar_update_needs_transition([d0], [d1_running], names, names, lines, lines, lines, rows, by_text) {
+    panic("expected true when collapsed heading running_count flips 0->1")
+  }
+  // Collapsed group running_count 1->2 where day_waits flips true->false (same visible row list) must keep transition.
+  let waiting_item = sfbase::ChatItem::{ ..a, tone: "busy", state_lead: "wait" }
+  let d_wait_1 = sfbase::ChatDay::{ ..d0, running_count: 1, items: [waiting_item] }
+  let d_wait_2 = sfbase::ChatDay::{ ..d0, running_count: 2, items: [waiting_item] }
+  let rows_w : signals::KeyedList[String, sfbase::ChatItem] = signals::keyed_list(same=fn(x, y) { physical_equal(x, y) || x == y })
+  rows_w.reset(names, collections::ordered_map_from_array([("st1/c1", waiting_item)]))
+  let by_w = collections::ordered_map_from_array([("st1/c1", waiting_item)])
+  if !(sfbase::day_waits(d_wait_1) && !sfbase::day_waits(d_wait_2)) {
+    panic("expected day_waits true->false when running_count grows past waiting items")
+  }
+  if !sidebar_update_needs_transition([d_wait_1], [d_wait_2], names, names, lines, lines, lines, rows_w, by_w) {
+    panic("expected true when collapsed heading day_waits flips true->false")
+  }
+  // Single-agent fast path checks maker and runtime without allocating group arrays.
+  let ag_a = [sfbase::RowAgent::{ key: "a1", maker: "anthropic", runtime: "claude", text: "Claude A" }]
+  let ag_b = [sfbase::RowAgent::{ key: "a2", maker: "anthropic", runtime: "claude", text: "Claude B" }]
+  let ag_c = [sfbase::RowAgent::{ key: "a3", maker: "openai", runtime: "codex", text: "Codex" }]
+  if !sidebar_agents_same_motion(ag_a, ag_b) {
+    panic("single-agent edit with same maker/runtime must keep motion shape")
+  }
+  if sidebar_agents_same_motion(ag_a, ag_c) {
+    panic("single-agent switch to another maker/runtime must trigger transition")
+  }
+}
+
+///|
+test "sidebar structural add and tone switch still trigger view::transition" {
+  let (t, override_chats, captured) = scu_mount_grouped()
+  guard captured.v is Some(initial) else {
+    sffixture::fx_projects_reset()
+    panic("expected captured grouped chats JSON")
+  }
+  let (tone_changed, _, ok_tone) = scu_mutate_first_chat_text(initial, "", "", Some("alert"))
+  if !ok_tone {
+    sffixture::fx_projects_reset()
+    panic("expected at least one chat item for tone switch")
+  }
+  let saw_tone = scu_apply_and_probe_transition(t, override_chats, tone_changed, 2)
+  if !saw_tone {
+    sffixture::fx_projects_reset()
+    panic("tone switch must still trigger view::transition")
+  }
+  let (added, ok_add) = scu_duplicate_first_chat(tone_changed, "s-extra-scu", "新增对话项")
+  if !ok_add {
+    sffixture::fx_projects_reset()
+    panic("expected to duplicate chat item")
+  }
+  let resets_before_add = sidebar_folder_kids_resets.v
+  let saw_add = scu_apply_and_probe_transition(t, override_chats, added, 3)
+  if !saw_add {
+    sffixture::fx_projects_reset()
+    panic("adding a chat row must still trigger view::transition")
+  }
+  if sidebar_folder_kids_resets.v <= resets_before_add {
+    sffixture::fx_projects_reset()
+    panic("expected real folder_kids reset count to increase after adding a chat row")
+  }
+  sffixture::fx_projects_reset()
+}

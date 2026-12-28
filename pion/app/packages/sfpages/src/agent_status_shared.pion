@@ -1,4 +1,5 @@
 import "codec"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -28,17 +29,17 @@ pub fn agent_tone_state(tone : String) -> String {
 ///|
 /// For how long agent `a` has stood where it does at `now` (agent_since's words): waiting as long as it has (of at
 /// most), at work since its turn began (agent_waited_words), else when it was last at it.
-pub fn agent_since_words(now : Double, a : Option[codec::Json]) -> String {
+pub fn agent_since_words(now : Double, a : Option[core_bus::TypedChatAgent]) -> String {
   match agent_wait_of(a) {
     Some(_) => agent_waited_words(now, a)
-    Option::None => settings::text(settings::field(settings::field(settings::field(a, "session"), "time"), "lastActiveAt"), "ago")
+    Option::None => match a { Some(x) => match sfbase::ct_stamp(x.session.time, "lastActiveAt") { Some(st) => st.ago; _ => "" }; _ => "" }
   }
 }
 
 ///|
 /// For how long agent `a` (as it is now) has stood where it does (agent_since_words'), read again in `v` each whole
 /// second while it runs on (agent_card_seconds').
-pub fn agent_since_node(v : view::View, src : sfbase::Source, a : () -> Option[codec::Json]) -> () -> String {
+pub fn agent_since_node(v : view::View, src : sfbase::Source, a : () -> Option[core_bus::TypedChatAgent]) -> () -> String {
   let tick = agent_card_seconds(v, src, fn() { agent_wait_of(a()) })
   fn() {
     tick() |> ignore
@@ -50,8 +51,7 @@ pub fn agent_since_node(v : view::View, src : sfbase::Source, a : () -> Option[c
 /// Where agent `a` stands in `v`, as it says it now: the library's dot of its tone (agent_tone_state) on its first
 /// line, in a box as tall as that line at the system's size of words, never on the middle of two; its words and,
 /// muted, for how long (agent_since_node').
-pub fn agent_status_node(v : view::View, src : sfbase::Source, a : () -> Option[codec::Json]) -> Unit {
-  let s = fn() { settings::field(a(), "session") }
+pub fn agent_status_node(v : view::View, src : sfbase::Source, a : () -> Option[core_bus::TypedChatAgent]) -> Unit {
   v.box(fn(row) {
     row.row(.Is(true), loc="src/sfpages/agent_status_shared.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/agent_status_shared.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/agent_status_shared.pion@stillfail") |> ignore
     row.box(fn(d) {
@@ -61,7 +61,7 @@ pub fn agent_status_node(v : view::View, src : sfbase::Source, a : () -> Option[
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/agent_status_shared.pion@stillfail")
       .shrink(.Is(0.0), loc="src/sfpages/agent_status_shared.pion@stillfail")
       |> ignore
-      sf::state_dot_node(d, fn() { agent_tone_state(settings::text(s(), "tone")) }, loc="src/sfpages/agent_status_shared.pion@stillfail")
+      sf::state_dot_node(d, fn() { agent_tone_state(match a() { Some(x) => x.session.tone; _ => "" }) }, loc="src/sfpages/agent_status_shared.pion@stillfail")
     }, loc="src/sfpages/agent_status_shared.pion@stillfail")
     |> ignore
     row.box(fn(w) {
@@ -70,7 +70,7 @@ pub fn agent_status_node(v : view::View, src : sfbase::Source, a : () -> Option[
       w
       .words_runs(.By(fn() {
         let said = since()
-        let runs = [text::span(settings::text(s(), "statusText"))]
+        let runs = [text::span(match a() { Some(x) => x.session.status_text; _ => "" })]
         if said != "" {
           runs.push(text::span(" · " + said, color=ui::style_ink(agent_since_ink_style)))
         }

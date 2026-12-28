@@ -19,20 +19,20 @@ test "runtime: 4H-19b history.tool and chat.publishPreview answered through the 
   answer_workspace(h, IT_WS1, [IT_ST1])
   let station = IT_WS1 + "/" + IT_ST1
   sess.station_online.set(station, true)
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   send(h, sess, "{\"id\":80,\"call\":\"history.tool\",\"params\":{\"name\":\"Bash\",\"call\":\"{\\\"command\\\":\\\"ls -la\\\",\\\"timeout\\\":5}\",\"result\":\"Wall time: 1s\\nOutput:\\nok\\n\"}}")
   let _ = drain_and_emit(sess)
   let tool = emitted_text()
   rst_must(tool.contains("\"id\":80,\"ok\":{\"call\":[{\"kind\":\"code\",\"text\":\"ls -la\",\"lang\":\"sh\"},{\"kind\":\"facts\",\"items\":[{\"key\":\"timeout\",\"value\":\"5\"}]}]"), "its call: " + tool)
   rst_must(tool.contains("\"result\":[{\"kind\":\"facts\",\"items\":[{\"key\":") && tool.contains("{\"kind\":\"output\",\"text\":\"ok\\n\"}"), "its result: " + tool)
-  h.canned.set("SELECT count(*), coalesce(max(n), 0) FROM entry WHERE station = ? AND thread = ?", [
-    base_codec::json_arr([base_codec::json_int(2), base_codec::json_int(2)]),
+  h.canned.set("SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1", [
+    base_codec::json_arr([base_codec::json_int(2)]),
   ])
   h.canned.set("SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n", [
     base_codec::json_arr([base_codec::json_int(1), base_codec::json_str("{\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"a@x.com\",\"text\":\"key sk-ant-aaaaaaaaaaaaaaaaaaaa\",\"at\":1767605400000}")]),
     base_codec::json_arr([base_codec::json_int(2), base_codec::json_str("{\"n\":2,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"done\",\"at\":1767605401000}")]),
   ])
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   send(h, sess, "{\"id\":81,\"call\":\"chat.publishPreview\",\"params\":{\"station\":\"" + station + "\",\"thread\":42}}")
   let _ = drain_and_emit(sess)
   let pic = emitted_text()

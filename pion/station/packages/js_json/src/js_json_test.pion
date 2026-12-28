@@ -65,8 +65,8 @@ test "duplicate keys keep first position and last value (small and large objects
       let (k1, val1) = entries[1]
       expect(k0.length() == 1 && k0[0] == 0xD800, "first key stayed 0xD800")
       expect(k1.length() == 1 && k1[0] == 0xFFFD, "second key stayed 0xFFFD")
-      expect(jvalue_eq(val0, JValue::Num(99.0)), "0xD800 updated to 99")
-      expect(jvalue_eq(val1, JValue::Num(2.0)), "0xFFFD untouched")
+      expect(stringify_with_num(val0, fmt_simple) == "99", "0xD800 updated to 99")
+      expect(stringify_with_num(val1, fmt_simple) == "2", "0xFFFD untouched")
     }
     _ => panic("expected Obj")
   }
@@ -192,7 +192,7 @@ test "numbers: overflow, underflow, 0e999999, -0, 5e-324, 1e21, 1e-7, +-(2^53+1)
   expect(stringify_with_num(JValue::Num(-0.0), fmt_simple) == "0", "-0 -> 0")
 }
 
-test "UTF-16 helpers: utf16_len, utf16_slice, utf16_find_from, utf8_bytes, is_safe_integer" {
+test "UTF-16 helpers: utf16_len, utf16_slice, utf8_bytes, is_safe_integer" {
   let s = "a🚀中b"
   // 'a'(1) + '🚀'(2) + '中'(1) + 'b'(1) = 5 UTF-16 code units
   expect(utf16_len(s) == 5, "utf16_len == 5")
@@ -200,26 +200,6 @@ test "UTF-16 helpers: utf16_len, utf16_slice, utf16_find_from, utf8_bytes, is_sa
   expect(utf16_slice(s, 1, 4) == "🚀中", "slice [1,4)")
   expect(utf16_slice(s, 2, 4) == "\u{FFFD}中", "split surrogate -> U+FFFD")
   expect(utf16_slice(s, 4, 2) == "", "empty inverted slice")
-  match utf16_find_from(s, "中", 0) {
-    Some(3) => ()
-    _ => panic("find 中 at 3")
-  }
-  match utf16_find_from(s, "中", 4) {
-    None => ()
-    _ => panic("find 中 from 4 -> None")
-  }
-  match utf16_find_from("abab", "ab", 1) {
-    Some(2) => ()
-    _ => panic("find ab from 1 -> 2")
-  }
-  match utf16_find_from(s, "", 99) {
-    Some(5) => ()
-    _ => panic("empty needle from > len clamps to len (5)")
-  }
-  match utf16_find_from(s, "", -3) {
-    Some(0) => ()
-    _ => panic("empty needle from < 0 clamps to 0")
-  }
   expect(utf8_bytes(s).length() == 9, "utf8_bytes len == 9")
   expect(is_safe_integer(0.0), "0 safe")
   expect(is_safe_integer(-0.0), "-0 safe")
@@ -230,69 +210,6 @@ test "UTF-16 helpers: utf16_len, utf16_slice, utf16_find_from, utf8_bytes, is_sa
   expect(!is_safe_integer(1.5), "1.5 not safe")
   expect(!is_safe_integer(0.0 / 0.0), "NaN not safe")
   expect(!is_safe_integer(1.0 / 0.0), "Inf not safe")
-}
-
-test "civil dates, js_parse_iso, js_iso_checked: leap years, extended years, and ±8.64e15 ms bounds" {
-  // Epoch and leap year checks
-  expect(days_from_civil(1970, 1, 1) == 0.to_int64(), "1970-01-01 == 0")
-  expect(days_from_civil(2000, 2, 29) == 11016.to_int64(), "2000-02-29")
-  let (y, m, d) = civil_from_days(11016.to_int64())
-  expect(y == 2000 && m == 2 && d == 29, "civil_from_days 2000-02-29")
-  // Non-leap 1900-02-29 rolls over to 1900-03-01 when strict_day=false, rejected when strict_day=true
-  match js_parse_iso("1900-02-29", strict_day=true) {
-    None => ()
-    Some(_) => panic("1900-02-29 strict_day must be None")
-  }
-  match js_parse_iso("1900-02-29", strict_day=false) {
-    Some(t) => expect(js_iso(t) == "1900-03-01T00:00:00.000Z", "1900-02-29 rollover")
-    None => panic("1900-02-29 rollover expected Some")
-  }
-  match js_parse_iso("2024-02-29T12:34:56.78Z", strict_day=true) {
-    Some(t) => expect(js_iso(t) == "2024-02-29T12:34:56.780Z", "2024-02-29 leap")
-    None => panic("2024-02-29 leap expected Some")
-  }
-  // Extended years (+010000, -000001) and forbidden -000000
-  match js_parse_iso("+010000-01-01T00:00:00.000Z") {
-    Some(t) => expect(js_iso(t) == "+010000-01-01T00:00:00.000Z", "+010000")
-    None => panic("+010000 expected Some")
-  }
-  match js_parse_iso("-000001-12-31T23:59:59.000Z") {
-    Some(t) => expect(js_iso(t) == "-000001-12-31T23:59:59.000Z", "-000001")
-    None => panic("-000001 expected Some")
-  }
-  match js_parse_iso("-000000-01-01") {
-    None => ()
-    Some(_) => panic("-000000 must be rejected")
-  }
-  // ±8.64e15 ms boundary (max JS date: +275760-09-13T00:00:00.000Z, min: -271821-04-20T00:00:00.000Z)
-  match js_iso_checked(8.64e15) {
-    Some(s) => expect(s == "+275760-09-13T00:00:00.000Z", "max JS date: " + s)
-    None => panic("8.64e15 should be valid")
-  }
-  match js_iso_checked(-8.64e15) {
-    Some(s) => expect(s == "-271821-04-20T00:00:00.000Z", "min JS date: " + s)
-    None => panic("-8.64e15 should be valid")
-  }
-  match js_iso_checked(8.64e15 + 1.0) {
-    None => ()
-    Some(_) => panic("8.64e15 + 1 must be None")
-  }
-  match js_iso_checked(-8.64e15 - 1.0) {
-    None => ()
-    Some(_) => panic("-8.64e15 - 1 must be None")
-  }
-  match js_iso_checked(0.0 / 0.0) {
-    None => ()
-    Some(_) => panic("NaN must be None")
-  }
-  match js_parse_iso("+275760-09-13T00:00:00.001Z") {
-    None => ()
-    Some(_) => panic("past +8.64e15 must be None")
-  }
-  match js_parse_iso("-271821-04-19T23:59:59.999Z") {
-    None => ()
-    Some(_) => panic("past -8.64e15 must be None")
-  }
 }
 
 test "js_compare, js_less, trim_js, js_utf8_len, points, without_mentions, pretty, and jval accessors" {
@@ -375,6 +292,69 @@ test "utf16_len matches utf16_units(s).length() across valid and ill-formed UTF-
   }
 }
 
+test "civil dates, js_parse_iso, js_iso_checked: leap years, extended years, and ±8.64e15 ms bounds" {
+  // Epoch and leap year checks
+  expect(days_from_civil(1970, 1, 1) == 0.to_int64(), "1970-01-01 == 0")
+  expect(days_from_civil(2000, 2, 29) == 11016.to_int64(), "2000-02-29")
+  let (y, m, d) = civil_from_days(11016.to_int64())
+  expect(y == 2000 && m == 2 && d == 29, "civil_from_days 2000-02-29")
+  // Non-leap 1900-02-29 rolls over to 1900-03-01 when strict_day=false, rejected when strict_day=true
+  match js_parse_iso("1900-02-29", strict_day=true) {
+    None => ()
+    Some(_) => panic("1900-02-29 strict_day must be None")
+  }
+  match js_parse_iso("1900-02-29", strict_day=false) {
+    Some(t) => expect(js_iso_checked(t).unwrap_or("") == "1900-03-01T00:00:00.000Z", "1900-02-29 rollover")
+    None => panic("1900-02-29 rollover expected Some")
+  }
+  match js_parse_iso("2024-02-29T12:34:56.78Z", strict_day=true) {
+    Some(t) => expect(js_iso_checked(t).unwrap_or("") == "2024-02-29T12:34:56.780Z", "2024-02-29 leap")
+    None => panic("2024-02-29 leap expected Some")
+  }
+  // Extended years (+010000, -000001) and forbidden -000000
+  match js_parse_iso("+010000-01-01T00:00:00.000Z") {
+    Some(t) => expect(js_iso_checked(t).unwrap_or("") == "+010000-01-01T00:00:00.000Z", "+010000")
+    None => panic("+010000 expected Some")
+  }
+  match js_parse_iso("-000001-12-31T23:59:59.000Z") {
+    Some(t) => expect(js_iso_checked(t).unwrap_or("") == "-000001-12-31T23:59:59.000Z", "-000001")
+    None => panic("-000001 expected Some")
+  }
+  match js_parse_iso("-000000-01-01") {
+    None => ()
+    Some(_) => panic("-000000 must be rejected")
+  }
+  // ±8.64e15 ms boundary (max JS date: +275760-09-13T00:00:00.000Z, min: -271821-04-20T00:00:00.000Z)
+  match js_iso_checked(8.64e15) {
+    Some(s) => expect(s == "+275760-09-13T00:00:00.000Z", "max JS date: " + s)
+    None => panic("8.64e15 should be valid")
+  }
+  match js_iso_checked(-8.64e15) {
+    Some(s) => expect(s == "-271821-04-20T00:00:00.000Z", "min JS date: " + s)
+    None => panic("-8.64e15 should be valid")
+  }
+  match js_iso_checked(8.64e15 + 1.0) {
+    None => ()
+    Some(_) => panic("8.64e15 + 1 must be None")
+  }
+  match js_iso_checked(-8.64e15 - 1.0) {
+    None => ()
+    Some(_) => panic("-8.64e15 - 1 must be None")
+  }
+  match js_iso_checked(0.0 / 0.0) {
+    None => ()
+    Some(_) => panic("NaN must be None")
+  }
+  match js_parse_iso("+275760-09-13T00:00:00.001Z") {
+    None => ()
+    Some(_) => panic("past +8.64e15 must be None")
+  }
+  match js_parse_iso("-271821-04-19T23:59:59.999Z") {
+    None => ()
+    Some(_) => panic("past -8.64e15 must be None")
+  }
+}
+
 test "StrParser parse matches parse_units on UTF-8, escapes, errors, and ASCII/non-ASCII JValue::get" {
   let samples : Array[String] = [
     "{\"a\":\"hello\",\"中\":\"🚀é\",\"esc\":\"\\n\\t\\uD83D\\uDE80\\u0000\",\"n\":-12.5e+2,\"b\":true,\"f\":false,\"z\":null,\"arr\":[1,2,3]}",
@@ -390,7 +370,7 @@ test "StrParser parse matches parse_units on UTF-8, escapes, errors, and ASCII/n
       Ok(v) => v
       Err(e) => panic("parse_units failed: " + e)
     }
-    expect(jvalue_eq(a, b), "parse vs parse_units parity mismatch at " + i.to_string())
+    expect(stringify_with_num(a, fmt_simple) == stringify_with_num(b, fmt_simple), "parse vs parse_units parity mismatch at " + i.to_string())
   }
   let v = match parse(samples[0]) {
     Ok(x) => x

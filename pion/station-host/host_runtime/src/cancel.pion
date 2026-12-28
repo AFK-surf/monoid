@@ -3,17 +3,24 @@
 pub struct CancelToken {
   stopped : AtomicInt
   wakes : Mutex[Array[Wake]]
+  // Channel waits need no descriptor. Each wait owns one gate, shared with its parents.
+  gates : Mutex[Array[Channel[Unit]]]
   parents : ImmArray[CancelToken]
 }
 
 pub fn CancelToken::new() -> CancelToken {
-  CancelToken::{ stopped: AtomicInt::new(0), wakes: Mutex::new([]), parents: [] }
+  CancelToken::{ stopped: AtomicInt::new(0), wakes: Mutex::new([]), gates: Mutex::new([]), parents: [] }
+}
+
+/// Cancelling the parent also cancels this token. The parent retains only active wakes.
+pub fn CancelToken::child(parent : CancelToken) -> CancelToken {
+  CancelToken::{ stopped: AtomicInt::new(0), wakes: Mutex::new([]), gates: Mutex::new([]), parents: [parent] }
 }
 
 /// Returns a token that is cancelled as soon as either `a` or `b` is cancelled, without storing
 /// references on `a` or `b` (no retention on long-lived station tokens).
 pub fn CancelToken::any(a : CancelToken, b : CancelToken) -> CancelToken {
-  CancelToken::{ stopped: AtomicInt::new(0), wakes: Mutex::new([]), parents: [a, b] }
+  CancelToken::{ stopped: AtomicInt::new(0), wakes: Mutex::new([]), gates: Mutex::new([]), parents: [a, b] }
 }
 
 pub fn cancelled(t : CancelToken) -> Bool {
@@ -25,19 +32,64 @@ pub fn cancelled(t : CancelToken) -> Bool {
 }
 
 pub fn cancel(t : CancelToken) -> Unit {
-  let wakes = t.wakes.lock()
-  if t.stopped.load() == 0 {
-    t.stopped.store(1)
-    for wake in wakes { wake.signal() }
-  }
-  t.wakes.unlock()
+  t.wakes.with_lock(fn(wakes) {
+    if t.stopped.load() == 0 {
+      t.stopped.store(1)
+      for wake in wakes { wake.signal() }
+    }
+  })
+  close_gates(t.gates)
+}
+
+// Closing a channel only signals its waiters. It cannot call back into the owner of this list.
+fn close_gates(list : Mutex[Array[Channel[Unit]]]) -> Unit {
+  list.with_lock(fn(gates) {
+    for gate in gates { gate.close() }
+    gates.clear()
+  })
+}
+
+// Each wait creates a fresh channel, so it can serve as its own registration key.
+fn remove_gate(list : Mutex[Array[Channel[Unit]]], gate : Channel[Unit]) -> Unit {
+  list.with_lock(fn(gates) {
+    for i in 0..<gates.length() {
+      if physical_equal(gates[i], gate) {
+        gates[i] = gates[gates.length() - 1]
+        let _ = gates.pop()
+        break
+      }
+    }
+  })
+}
+
+// A stop before registration closes the gate here. A later one finds it under the same lock.
+// Never take a parent's lock while holding a child's. Two parents may have an ancestor in common.
+fn attach_gate(t : CancelToken, gate : Channel[Unit]) -> Unit {
+  let added = t.gates.with_lock(fn(gates) -> Bool {
+    if t.stopped.load() != 0 { gate.close(); return false }
+    for g in gates { if physical_equal(g, gate) { return false } }
+    gates.push(gate)
+    true
+  })
+  if added { for p in t.parents { attach_gate(p, gate) } }
+}
+
+fn detach_gate(t : CancelToken, gate : Channel[Unit]) -> Unit {
+  remove_gate(t.gates, gate)
+  for p in t.parents { detach_gate(p, gate) }
+}
+
+/// Waits for cancellation. Returns false if the time runs out first.
+pub fn CancelToken::wait_ms(self : CancelToken, ms : Int64) -> Bool {
+  let never : WaitChan[Unit] = WaitChan::new(1)
+  never.recv_until(self, ms) is Stopped
 }
 
 fn attach_wake(t : CancelToken, wake : Wake) -> Unit {
-  let wakes = t.wakes.lock()
-  wakes.push(wake)
-  if t.stopped.load() != 0 { wake.signal() }
-  t.wakes.unlock()
+  t.wakes.with_lock(fn(wakes) {
+    wakes.push(wake)
+    if t.stopped.load() != 0 { wake.signal() }
+  })
   for p in t.parents {
     attach_wake(p, wake)
   }
@@ -45,19 +97,19 @@ fn attach_wake(t : CancelToken, wake : Wake) -> Unit {
 
 fn detach_wake(t : CancelToken, fd : Int) -> Option[Wake] {
   let mut found : Option[Wake] = None
-  let wakes = t.wakes.lock()
-  let mut i = 0
-  while i < wakes.length() {
-    let wake = wakes[i]
-    if wake.reader == fd {
-      wakes[i] = wakes[wakes.length() - 1]
-      let _ = wakes.pop()
-      found = Some(wake)
-      break
+  t.wakes.with_lock(fn(wakes) {
+    let mut i = 0
+    while i < wakes.length() {
+      let wake = wakes[i]
+      if wake.reader == fd {
+        wakes[i] = wakes[wakes.length() - 1]
+        let _ = wakes.pop()
+        found = Some(wake)
+        break
+      }
+      i = i + 1
     }
-    i = i + 1
-  }
-  t.wakes.unlock()
+  })
   for p in t.parents {
     let _ = detach_wake(p, fd)
   }
@@ -75,4 +127,47 @@ pub fn unsubscribe(w : World, t : CancelToken, fd : Int) -> Unit {
     Some(wake) => wake.close(w)
     None => ()
   }
+}
+
+/// Detaches and closes a wake descriptor subscribed via `subscribe` without needing a `World` handle.
+pub fn detach_and_close(t : CancelToken, fd : Int) -> Unit {
+  if fd < 0 { return }
+  match detach_wake(t, fd) {
+    Some(wake) => unsafe { host_wake_close(wake.reader, wake.writer) }
+    None => ()
+  }
+}
+
+/// `run`, given a descriptor that reads once `t` is cancelled and let go of after it: for a call that waits on one, so
+/// the cancel ends it. -1 where none could be made: the call's own time limit is what ends it then.
+pub fn with_wake[T](t : CancelToken, run : (Int) -> T) -> T {
+  let fd = subscribe(t)
+  let out = run(fd)
+  match detach_wake(t, fd) { Some(wake) => unsafe { host_wake_close(wake.reader, wake.writer) }; None => () }
+  out
+}
+
+/// Blocks until `done` is signalled (returns `true`) or `stop` is cancelled (returns `false`).
+pub fn wait_for_done(w : World, done : CancelToken, stop : CancelToken) -> Bool {
+  if cancelled(done) { return true }
+  if cancelled(stop) { return false }
+  let both = CancelToken::any(done, stop)
+  let opened : Result[Reactor[Int], String] = Reactor::open(w, both)
+  match opened {
+    Ok(r) => {
+      while !cancelled(done) && !cancelled(stop) {
+        match r.wait(w, -1) {
+          Ok(_) => ()
+          Err(_) => sleep_ms(w, 10) // timer: fallback only if poll wait fails
+        }
+      }
+      r.close(w)
+    }
+    Err(_) => {
+      while !cancelled(done) && !cancelled(stop) {
+        sleep_ms(w, 10)
+      } // timer: fallback only if poller open fails
+    }
+  }
+  cancelled(done)
 }

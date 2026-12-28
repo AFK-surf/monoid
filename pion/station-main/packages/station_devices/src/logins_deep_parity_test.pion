@@ -2,7 +2,7 @@
 // - 200/80-col wrapped URL reassembly without swallowing codes, rules, prompts, second links, or sentences;
 // - chunked output settling only once screen shows complete page & code;
 // - Wrangler mixed-case device code and paste-on protection against subsequent device-code-like lines;
-// - LoginsManager secret-prompt refusal, answer_for paste gating, LoginPages single-tab reuse/workspace guard/close/no-browser;
+// - LoginsManager secret-prompt refusal, answer_for paste gating;
 // - `last_lines` tail-preserving truncation past long URLs.
 
 test "parity(logins): wrapped URLs at 80 cols reassemble cleanly via LoginRun VT100 without swallowing codes or second links" {
@@ -77,34 +77,9 @@ test "parity(logins): chunked output settles only once screen shows page and cod
   }
 }
 
-test "parity(logins): LoginsManager paste/secret guards, LoginPages single-tab reuse & ws isolation, and last_lines tail preservation" {
-  // 1) LoginPages: unavailable browser returns Err; available browser reuses one tab for same key, refuses cross-ws reuse, and closes cleanly.
-  let no_chrome = LoginPages::new(false)
-  if no_chrome.can() { panic("unavailable browser must report can=false") }
-  match no_chrome.open("lg-0", "https://auth.example.com/start", Some("ws1")) {
-    Err(_) => ()
-    Ok(_) => panic("unavailable browser must refuse open")
-  }
-  let pages = LoginPages::new(true)
-  match pages.open("lg-1", "https://auth.example.com/start", Some("ws1")) {
-    Ok(sc1) => {
-      match pages.open("lg-1", "https://auth.example.com/start", Some("ws1")) {
-        Ok(sc2) => if sc1 != sc2 { panic("same login key must reuse one tab") }
-        Err(e) => panic(e)
-      }
-      match pages.open("lg-1", "https://auth.example.com/start", Some("ws2")) {
-        Err(e) => if !e.contains("another workspace") { panic("unexpected cross-ws err: " + e) }
-        Ok(_) => panic("cross-workspace tab reuse must be refused")
-      }
-    }
-    Err(e) => panic(e)
-  }
-  if !pages.close("lg-1") || pages.screen_of("lg-1") is Some(_) {
-    panic("close must release tab")
-  }
-
-  // 2) LoginsManager: answer_for refused when not waiting for paste; allowed once paste is active; input_for refused at password prompt.
-  let mgr = LoginsManager::new(Some(pages))
+test "parity(logins): LoginsManager paste/secret guards and last_lines tail preservation" {
+  // 1) LoginsManager: answer_for refused when not waiting for paste; allowed once paste is active; input_for refused at password prompt.
+  let mgr = LoginsManager::new()
   let viewer = Some(InWorkspace::{ workspace: "ws1", home: true })
   let starter = LoginStarter::{
     by: LoginPerson::{ email: "dev@example.com", name: "Dev" },

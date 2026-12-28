@@ -1,0 +1,106 @@
+import "base_codec"
+import "station_sys"
+
+// bt_build compares counts and the full Task dump, including revisions, with the scan on the twin.
+fn td_build(x : Wc, rows : Array[(String, String, String)], refs : Array[base_codec::Json], batches : Int) -> Unit {
+  let c = bt_build(x, rows, Some([("st-W", None), ("st-R", Some(refs))]), [])
+  debug_assert(wc_n(c, "batch") == batches && wc_n(c, "point") == 0, "body reads: " + wc_said(c))
+}
+
+test "task-drop-cache T1: sparse refs, spent only, whole and unread interleave" (w : World) {
+  station_sys::set_world(w)
+  let x = bt_new("td-mixed")
+  wc_seed(x, [], bt_interleaved(["st-W", "st-S", "st-R", "st-U"], 32))
+  let gone : Array[(String, Option[Array[base_codec::Json]])] = [
+    ("st-W", None), ("st-S", Some([])), ("st-R", Some([base_codec::json_int(19), base_codec::json_int(1)])), ("st-U", None),
+  ]
+  let c = bt_build(x, [], Some(gone), ["st-U"])
+  debug_assert(wc_n(c, "batch") == 0 && wc_n(c, "point") == 0, "mixed: " + wc_said(c))
+  wc_done(x)
+}
+
+test "task-drop-cache T2: only mismatched tasks fetch, in order across a batch boundary" (w : World) {
+  station_sys::set_world(w)
+  for n in [3, 501] {
+    let x = bt_new("td-order")
+    let seed : Array[(String, String, String)] = []
+    for i in 0..<700 {
+      if i < n {
+        seed.push((bt_key("st-R", 1000 + i), "task", bt_body("st-R", 2000 + i, 0)))
+        seed.push((bt_key("st-W", i), "task", bt_body("st-W", i, 0)))
+      }
+      seed.push((bt_key("st-R", i), "task", bt_body("st-R", i, 0)))
+    }
+    wc_seed(x, [], seed)
+    let refs = [base_codec::json_int(2000), base_codec::json_int(0), base_codec::json_int(2499), base_codec::json_int(2500), base_codec::json_int(500)]
+    td_build(x, [], refs, if n == 3 { 1 } else { 2 })
+    wc_done(x)
+  }
+}
+
+fn td_check(x : Wc, ids : Array[Int], expected : Array[Bool]) -> Unit {
+  let s = match x.cache.tasks.scopes.get(INDEX_TASK_SCOPE) { Some(v) => v; None => panic("missing scope") }
+  match (s.row_stations, s.row_task_eq_key) {
+    (Some(rs), Some(eqs)) => {
+      let n = ids.length()
+      debug_assert(s.order.length() == n && s.rowids.length() == n && rs.length() == n && eqs.length() == n, "scope lengths")
+      for i in 0..<n {
+        debug_assert(x.cache.tasks.names.names[rs[i]] == "st-R" && eqs[i] == expected[i], "task metadata " + i.to_string())
+        debug_assert(s.order[i] == x.cache.tasks.row(x.cache.tasks.key_id(bt_key("st-R", ids[i]))), "scope key")
+        debug_assert(i == 0 || s.rowids[i] > s.rowids[i - 1], "rowid order")
+      }
+    }
+    _ => debug_assert(false, "missing task metadata")
+  }
+}
+
+test "task-drop-cache T3: rewrite, append and remove preserve task metadata" (w : World) {
+  station_sys::set_world(w)
+  let x = bt_new("td-writes")
+  wc_seed(x, [], bt_rows("st-R", 2, [], Map::new()))
+  let one = [base_codec::json_int(1)]
+  td_build(x, [], [], 0)
+  td_check(x, [0, 1], [true, true])
+  td_build(x, [(bt_key("st-R", 1), "task", bt_body("st-R", 8, 0))], [], 0)
+  td_build(x, [], one, 1)
+  td_check(x, [0, 1], [true, false])
+  td_build(x, [(bt_key("st-R", 1), "task", bt_body("st-R", 1, 0))], [], 0)
+  td_build(x, [], [base_codec::json_int(8)], 0)
+  td_check(x, [0, 1], [true, true])
+  td_build(x, [(bt_key("st-R", 2), "task", bt_body("st-R", 8, 0)), (bt_key("st-R", 3), "task", bt_body("st-R", 3, 0))], [], 0)
+  td_check(x, [0, 1, 2, 3], [true, true, false, true])
+  td_build(x, [], one, 1)
+  td_check(x, [0, 2, 3], [true, false, true])
+  td_build(x, [], [base_codec::json_int(8)], 1)
+  td_check(x, [0, 3], [true, true])
+  wc_done(x)
+}
+
+test "task-drop-cache T4: invalid JSON fails even without refs" (w : World) {
+  station_sys::set_world(w)
+  let x = bt_new("td-bad")
+  let bad = "{\"station\":\"st-R\","
+  wc_seed(x, [], [(bt_key("st-R", 0), "task", bad)])
+  let want = "malformed stored index row: " + (match base_codec::json_parse(bad) { Err(e) => e; Ok(_) => panic("expected invalid JSON") })
+  let cases : Array[Array[base_codec::Json]] = [[], [base_codec::json_int(0)]]
+  for refs in cases {
+    let (got, c) = bt_try(x, [], Some([("st-W", None), ("st-R", Some(refs))]), [])
+    debug_assert(got == Err(want) && wc_n(c, "batch") == 1, "malformed: " + wc_said(c))
+  }
+  wc_done(x)
+}
+
+test "task-drop-cache T5: local refs and missing or non-string tasks" (w : World) {
+  station_sys::set_world(w)
+  let x = bt_new("td-local")
+  wc_seed(x, [], [("42", "task", "{\"station\":\"\",\"task\":\"42\"}")])
+  let gone : Array[(String, Option[Array[base_codec::Json]])] = [("st-W", None), ("", Some([base_codec::json_int(42)]))]
+  let c = bt_build(x, [], Some(gone), [])
+  debug_assert(wc_n(c, "batch") == 0 && wc_n(c, "point") == 0, "local: " + wc_said(c))
+  wc_done(x)
+  let y = bt_new("td-fields")
+  wc_seed(y, [], [("40", "task", "{}"), ("41", "task", "{\"task\":null}"), ("42", "task", "{\"task\":42}"), ("43", "task", "{\"task\":\"42\"}")])
+  let d = bt_build(y, [], Some(gone), [])
+  debug_assert(wc_n(d, "batch") == 1 && wc_n(d, "point") == 0, "fields: " + wc_said(d))
+  wc_done(y)
+}

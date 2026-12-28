@@ -1,0 +1,160 @@
+pub fn ascii_lower(s : String) -> String {
+  let sb = StringBuilder()
+  let b = s.to_bytes()
+  let mut i = 0
+  while i < b.length() {
+    let v = b[i].to_int()
+    if v >= 65 && v <= 90 {
+      sb.write_byte((v + 32).to_byte())
+    } else {
+      sb.write_byte(b[i])
+    }
+    i = i + 1
+  }
+  sb.to_string()
+}
+
+fn quote_arg(s : String) -> String {
+  let b = s.to_bytes()
+  let mut needed = s == ""
+  for k in 0..<b.length() { let c = b[k]; if [32, 9, 10, 11, 34].contains(c.to_int()) { needed = true } }
+  if !needed { return s }
+  let sb = StringBuilder()
+  sb.write_byte(34.to_byte())
+  let mut slashes = 0
+  for k in 0..<b.length() { let c = b[k];
+    if c.to_int() == 92 { slashes = slashes + 1 } else {
+      let count = if c.to_int() == 34 { slashes * 2 + 1 } else { slashes }
+      for _ in 0..<count { sb.write_byte(92.to_byte()) }
+      slashes = 0
+      sb.write_byte(c)
+    }
+  }
+  for _ in 0..<(slashes * 2) { sb.write_byte(92.to_byte()) }
+  sb.write_byte(34.to_byte())
+  sb.to_string()
+}
+
+fn batch(s : String) -> Bool {
+  let l = ascii_lower(s)
+  l.ends_with(".cmd") || l.ends_with(".bat")
+}
+
+fn join_win(dir : String, s : String) -> String {
+  if dir == "" || dir.ends_with("\\") || dir.ends_with("/") { dir + s } else { dir + "\\" + s }
+}
+
+fn last_slash(s : String) -> Int {
+  let b = s.to_bytes()
+  let mut i = b.length()
+  while i > 0 { i = i - 1; if b[i].to_int() == 92 || b[i].to_int() == 47 { return i } }
+  -1
+}
+
+fn shim(text : String, dir : String) -> Option[(Bool, String)] {
+  let mut count = 0
+  let mut result : Option[(Bool, String)] = None
+  for raw in text.split("\n") {
+    let line = raw.trim()
+    if line == "" { continue }
+    let l = if line.starts_with("@") { line.slice(1, line.length()) } else { line }
+    let low = ascii_lower(l)
+    if !["echo off", "goto start", ":find_dp0", "set dp0=%~dp0", ":start", "setlocal", "endlocal", "call :find_dp0", "rem"].contains(low) && !low.starts_with("rem ") && !low.starts_with("rem\t") && !low.starts_with("::") && !low.starts_with("exit /b") { count = count + 1 }
+    if !l.ends_with("%*") { continue }
+    let r = l.slice(0, l.length() - 2).trim()
+    if !r.ends_with("\"") { continue }
+    let b = r.to_bytes()
+    let mut i = b.length() - 2
+    while i >= 0 && b[i].to_int() != 34 { i = i - 1 }
+    if i < 0 { continue }
+    let before = r.slice(0, i).trim()
+    let mut p = r.slice(i + 1, r.length() - 1)
+    let own = p.starts_with("%dp0%") || p.starts_with("%~dp0")
+    if own { p = p.slice(5, p.length()); if p.starts_with("\\") { p = p.slice(1, p.length()) } }
+    if p.contains("%") { continue }
+    if own { p = join_win(dir, p) }
+    if before.ends_with("\"%_prog%\"") || before.ends_with("node.exe\"") || before.ends_with(" node") || before == "node" { return Some((true, p)) }
+    if before == "" || ascii_lower(before) == "call" { result = Some((false, p)) }
+  }
+  if count == 1 { result } else { None }
+}
+
+fn resolve(s : String, path : String, ext : String, exists : (String) -> Bool) -> String {
+  if last_slash(s) >= 0 || s.contains(".") { return s }
+  let dirs : Array[String] = []
+  let mut entry = StringBuilder()
+  let mut quoted = false
+  let bytes = path.to_bytes()
+  for i in 0..<bytes.length() {
+    let c = bytes[i]
+    if c.to_int() == 34 { quoted = !quoted }
+    else if !quoted && c.to_int() == 59 { dirs.push(entry.to_string()); entry = StringBuilder() }
+    else { entry.write_byte(c) }
+  }
+  dirs.push(entry.to_string())
+  for d in dirs {
+    for e in ext.split(";") {
+      if e != "" {
+        let candidate = join_win(d, s + ascii_lower(e))
+        if exists(candidate) { return candidate }
+      }
+    }
+  }
+  s
+}
+
+fn peel(path : String, left : Int, read : (String) -> String, exists : (String) -> Bool, node : String) -> Array[String] {
+  if left <= 0 || !batch(path) { return [] }
+  let pos = last_slash(path)
+  let dir = if pos >= 0 { path.slice(0, pos) } else { "" }
+  let text = read(path)
+  if text.length() >= 16384 { return [] }
+  match shim(text, dir) {
+    None => []
+    Some((is_node, p)) => {
+      if is_node {
+        let beside = join_win(dir, "node.exe")
+        if exists(beside) { return [beside, p] }
+        let a = peel(node, left - 1, read, exists, node)
+        if a.length() == 0 { a.push(node) }
+        a.push(p)
+        a
+      } else if batch(p) { peel(p, left - 1, read, exists, node) } else if ascii_lower(p).ends_with(".exe") { [p] } else { [] }
+    }
+  }
+}
+
+test "four deep shims and argument quoting" {
+  let read = fn(p : String) -> String { match p { "a.cmd" => "@call \"b.cmd\" %*"; "b.cmd" => "\"c.cmd\" %*"; "c.cmd" => "\"d.cmd\" %*"; _ => "\"%dp0%\\real.exe\" %*" } }
+  let exists = fn(_p : String) -> Bool { false }
+  debug_assert(peel("a.cmd", 4, read, exists, "node") == ["real.exe"] && peel("a.cmd", 3, read, exists, "node").length() == 0, "depth")
+  debug_assert(quote_arg("a b\\") == "\"a b\\\\\"" && quote_arg("") == "\"\"", "quotes")
+  debug_assert(shim("node \"%~dp0test.js\" %*", "x") == Some((true, "x\\test.js")), "node")
+  debug_assert(resolve("run", "a;b", ".CMD", fn(p){ p == "b\\run.cmd" }) == "b\\run.cmd", "path")
+}
+
+// Batch files pass through cmd before the child parses argv. Protect shell
+// metacharacters outside double quotes (std/proc's append_cmd_arg).
+fn batch_arg(s : String) -> String {
+  let b = quote_arg(s).to_bytes()
+  let sb = StringBuilder()
+  let mut quoted = false
+  let mut backslashes = 0
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    if c == 34 && backslashes % 2 == 0 { quoted = !quoted }
+    if !quoted && [38, 124, 60, 62, 94, 40, 41].contains(c) { sb.write_byte(94.to_byte()) }
+    sb.write_byte(b[i])
+    backslashes = if c == 92 { backslashes + 1 } else { 0 }
+  }
+  sb.to_string()
+}
+
+test "batch command words" {
+  debug_assert(batch_arg("a b&c") == "\"a b&c\"" && batch_arg("a&b") == "a^&b", "shell")
+}
+
+test "quoted Windows path entries" {
+  let want = "C:\\my tools;bin\\run.cmd"
+  debug_assert(resolve("run", "a;\"C:\\my tools;bin\";b", ".EXE;.CMD", fn(p){ p == want }) == want, "quoted semicolon")
+}

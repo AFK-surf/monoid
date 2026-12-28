@@ -1,0 +1,12 @@
+import "sfbase"
+
+///|
+/// A row whose whole row took the swipe away (its station within a first dial's grace, an agent at work there) springs
+/// back as it is let go, never archived unasked; one asking is asked first; only one neither goes off.
+test "a row let go past its line: back where its whole row takes the swipe away, asked where it asks, else off" {
+  let made = sfbase::ChatItem::{ ..sample_chat(0), station: "ws1/st-a", session: "s-1" }
+  if swipe_release_of(sfbase::ChatItem::{ ..made, swipe_archive: false, swipe_ask: Option::None }) != SwipeRelease::Back { panic("no swipe: back") }
+  if swipe_release_of(sfbase::ChatItem::{ ..made, swipe_archive: false, swipe_ask: Some("ask") }) != SwipeRelease::Back { panic("no swipe, a question left: still back") }
+  if swipe_release_of(sfbase::ChatItem::{ ..made, swipe_archive: true, swipe_ask: Some("ask") }) != SwipeRelease::Ask { panic("asks: asked first") }
+  if swipe_release_of(sfbase::ChatItem::{ ..made, swipe_archive: true, swipe_ask: Option::None }) != SwipeRelease::Away { panic("neither: off") }
+}

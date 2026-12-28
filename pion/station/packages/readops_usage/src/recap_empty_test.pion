@@ -1,0 +1,11 @@
+// A year with nothing of the viewer's (station/test/scale-reads.test.ts reads one): every part there, and empty.
+
+import "base_codec"
+
+test "usage recap: a year with nothing says its bounds, zeroes and what is still read" {
+  let zero = "\"total\":{\"cost\":0,\"priced\":false,\"unpriced\":false,\"calls\":0,\"input\":0,\"cacheRead\":0,\"cacheWrite\":0,\"output\":0},\"days\":[],\"models\":[],\"chats\":[]}"
+  let bare = base_codec::json_stringify(recap_empty_response(2026, 1000L, 2000L, -480L, base_codec::json_null(), base_codec::json_null(), true))
+  debug_assert(bare == "{\"year\":2026,\"from\":1000,\"to\":2000,\"tz\":-480,\"since\":null,\"reading\":true," + zero, bare)
+  let kept = base_codec::json_stringify(recap_empty_response(2025, 1L, 2L, 0L, base_codec::json_int(5), base_codec::json_int(7), false))
+  debug_assert(kept == "{\"year\":2025,\"from\":1,\"to\":2,\"tz\":0,\"since\":5,\"detailSince\":7,\"reading\":false," + zero, kept)
+}

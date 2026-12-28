@@ -1,9 +1,14 @@
 // Thin C bridge registering the compiled Pion `core_runtime` driver callbacks
-// into `packages/core_abi/native/core_pion.c` (`apps/mbui/src/host/core_api.h`),
+// into `packages/core_abi/native/core_pion.c` (`host/core_api.h`),
 // wiring native event-driven wake (`mb_core_register_wake` / `mb_core_wake`),
 // and forwarding screen/media callbacks directly in pure C without touching the Pion heap.
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE // RUSAGE_THREAD
+#endif
 #include "core_former_file.h"
+#include "core_offcpu.h"
+#include "core_turn_watch.h"
 #include "core_worker_slot.h"
 
 #ifdef _MSC_VER
@@ -11,6 +16,7 @@
 #else
 #include <pthread.h>
 #endif
+#include <limits.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -28,6 +34,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -53,6 +60,15 @@ static uint8_t *g_accts_buf = NULL;
 static size_t g_accts_len = 0;
 static _Atomic uint64_t g_accts_write_seq = 0;
 static _Atomic int g_test_fail_dir_fsync = 0;
+
+extern void mb_core_wake(void);
+static void accounts_async_drain_inflight(void);
+static void accounts_async_stop_and_drain(void);
+
+static void accts_wipe(void *p, size_t n) {
+    volatile uint8_t *v = (volatile uint8_t *)p;
+    for (size_t i = 0; p != NULL && i < n; i++) v[i] = 0;
+}
 
 void pion_core_test_set_fail_dir_fsync(int32_t enable) {
     atomic_store_explicit(&g_test_fail_dir_fsync, enable != 0 ? 1 : 0, memory_order_release);
@@ -279,6 +295,7 @@ void pion_core_dir_owner_lock_release(int64_t handle) {
     if (!atomic_compare_exchange_strong(&g_owner_lock_active_id, &expected, -1)) {
         return;
     }
+    accounts_async_stop_and_drain();
 #ifdef _WIN32
     if (g_owner_lock_handle != INVALID_HANDLE_VALUE) {
         HANDLE h = g_owner_lock_handle;
@@ -297,6 +314,7 @@ void pion_core_dir_owner_lock_release(int64_t handle) {
     }
 #endif
     if (g_accts_buf != NULL) {
+        accts_wipe(g_accts_buf, g_accts_len);
         free(g_accts_buf);
         g_accts_buf = NULL;
     }
@@ -304,14 +322,11 @@ void pion_core_dir_owner_lock_release(int64_t handle) {
     atomic_store_explicit(&g_owner_lock_active_id, 0, memory_order_release);
 }
 
-// ── Synchronous atomic `<dir>/accounts` read / write / inplace-shrink / remove under exclusive `.core.lock` ──
-// Returns 1 = Found (use `data`/`len`), 0 = Absent (`ENOENT`), -1 = I/O, >16 MiB, or invalid path error.
-int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
-    if (g_accts_buf != NULL) {
-        free(g_accts_buf);
-        g_accts_buf = NULL;
-    }
-    g_accts_len = 0;
+// ── Atomic `<dir>/accounts` read / write / remove / dir-sync internals (safe on background thread) ──
+// Returns 1 = Found, 0 = Absent (`ENOENT`), -1 = I/O, >16 MiB, or invalid path error.
+static int32_t accounts_read_buf(const char *dir, int64_t dir_len, uint8_t **out_buf, size_t *out_len) {
+    *out_buf = NULL;
+    *out_len = 0;
     if (dir == NULL || dir_len <= 0 || dir_len >= 3840) {
         return -1;
     }
@@ -350,6 +365,7 @@ int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
                 uint8_t probe = 0;
                 DWORD got_extra = 0;
                 if (!ReadFile(h, &probe, 1, &got_extra, NULL) || got_extra > 0) {
+                    accts_wipe(buf, total);
                     free(buf);
                     CloseHandle(h);
                     return -1;
@@ -360,17 +376,22 @@ int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
             if (ncap > PION_ACCOUNTS_MAX_BYTES) {
                 ncap = PION_ACCOUNTS_MAX_BYTES;
             }
-            uint8_t *nbuf = (uint8_t *)realloc(buf, ncap);
+            uint8_t *nbuf = (uint8_t *)malloc(ncap);
             if (nbuf == NULL) {
+                accts_wipe(buf, total);
                 free(buf);
                 CloseHandle(h);
                 return -1;
             }
+            memcpy(nbuf, buf, total);
+            accts_wipe(buf, total);
+            free(buf);
             buf = nbuf;
             cap = ncap;
         }
         DWORD got = 0;
         if (!ReadFile(h, buf + total, (DWORD)(cap - total), &got, NULL)) {
+            accts_wipe(buf, total);
             free(buf);
             CloseHandle(h);
             return -1;
@@ -381,8 +402,8 @@ int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
         total += (size_t)got;
     }
     CloseHandle(h);
-    g_accts_buf = buf;
-    g_accts_len = total;
+    *out_buf = buf;
+    *out_len = total;
     return 1;
 #else
     int fd = open(accts_path, O_RDONLY | O_CLOEXEC);
@@ -405,6 +426,7 @@ int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
                     extra = read(fd, &probe, 1);
                 } while (extra < 0 && errno == EINTR);
                 if (extra != 0) {
+                    accts_wipe(buf, total);
                     free(buf);
                     close(fd);
                     return -1;
@@ -415,12 +437,16 @@ int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
             if (ncap > PION_ACCOUNTS_MAX_BYTES) {
                 ncap = PION_ACCOUNTS_MAX_BYTES;
             }
-            uint8_t *nbuf = (uint8_t *)realloc(buf, ncap);
+            uint8_t *nbuf = (uint8_t *)malloc(ncap);
             if (nbuf == NULL) {
+                accts_wipe(buf, total);
                 free(buf);
                 close(fd);
                 return -1;
             }
+            memcpy(nbuf, buf, total);
+            accts_wipe(buf, total);
+            free(buf);
             buf = nbuf;
             cap = ncap;
         }
@@ -429,6 +455,7 @@ int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
             if (errno == EINTR) {
                 continue;
             }
+            accts_wipe(buf, total);
             free(buf);
             close(fd);
             return -1;
@@ -439,21 +466,13 @@ int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
         total += (size_t)n;
     }
     close(fd);
-    g_accts_buf = buf;
-    g_accts_len = total;
+    *out_buf = buf;
+    *out_len = total;
     return 1;
 #endif
 }
 
-const uint8_t *pion_core_accounts_data(void) {
-    return g_accts_buf;
-}
-
-int64_t pion_core_accounts_len(void) {
-    return (int64_t)g_accts_len;
-}
-
-int32_t pion_core_accounts_write_atomic(
+static int32_t accounts_write_atomic_impl(
     const char *dir,
     int64_t dir_len,
     const uint8_t *bytes,
@@ -565,7 +584,7 @@ int32_t pion_core_accounts_write_atomic(
 
 // Zero-block atomic removal of `<dir>/accounts` (used as ENOSPC-safe fallback when clearing the last account).
 // Returns 0 = confirmed durable, -1 = unlink failed before removal, -2 = unlink succeeded but dir fsync failed.
-int32_t pion_core_accounts_remove_atomic(const char *dir, int64_t dir_len) {
+static int32_t accounts_remove_atomic_impl(const char *dir, int64_t dir_len) {
     if (dir == NULL || dir_len <= 0 || dir_len >= 3840) {
         return -1;
     }
@@ -599,7 +618,7 @@ int32_t pion_core_accounts_remove_atomic(const char *dir, int64_t dir_len) {
 }
 
 // Explicitly fsync `<dir>` to reconcile a post-replace `-2` (uncertain dir fsync) state.
-int32_t pion_core_accounts_sync_dir(const char *dir, int64_t dir_len) {
+static int32_t accounts_sync_dir_impl(const char *dir, int64_t dir_len) {
     if (dir == NULL || dir_len <= 0 || dir_len >= 3840) {
         return -1;
     }
@@ -621,9 +640,555 @@ int32_t pion_core_accounts_sync_dir(const char *dir, int64_t dir_len) {
 #endif
 }
 
+// ── Single-FIFO background thread for `<dir>/accounts` async I/O ──
+typedef struct accts_op {
+    int64_t id, dir_len;
+    uint64_t gen;
+    int32_t rc;
+    int is_read, flag;
+    char *dir;
+    uint8_t *buf;
+    size_t len;
+    struct accts_op *next;
+} accts_op_t;
+
+static pthread_mutex_t g_accts_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_accts_cv = PTHREAD_COND_INITIALIZER;
+static pthread_t g_accts_thread;
+static int g_accts_started = 0, g_accts_stopping = 0, g_accts_busy = 0;
+static uint64_t g_accts_async_gen = 1;
+static accts_op_t *g_accts_req_h = NULL, *g_accts_req_t = NULL, *g_accts_done_h = NULL, *g_accts_done_t = NULL;
+
+static void accts_free_op(accts_op_t *op) {
+    accts_wipe(op->buf, op->len); free(op->buf); free(op->dir); free(op);
+}
+
+static void accts_push(accts_op_t **h, accts_op_t **t, accts_op_t *op) {
+    op->next = NULL;
+    if (*t != NULL) (*t)->next = op; else *h = op;
+    *t = op;
+}
+
+static accts_op_t *accts_pop(accts_op_t **h, accts_op_t **t) {
+    accts_op_t *op = *h;
+    if (op != NULL && (*h = op->next) == NULL) *t = NULL;
+    return op;
+}
+
+static void *accounts_async_worker(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&g_accts_mu);
+    for (;;) {
+        while (g_accts_req_h == NULL && !g_accts_stopping) pthread_cond_wait(&g_accts_cv, &g_accts_mu);
+        accts_op_t *op = accts_pop(&g_accts_req_h, &g_accts_req_t);
+        if (op == NULL) break;
+        g_accts_busy = 1;
+        pthread_mutex_unlock(&g_accts_mu);
+
+        if (op->is_read) {
+            op->rc = (op->flag && accounts_sync_dir_impl(op->dir, op->dir_len) != 0)
+                ? -2 : accounts_read_buf(op->dir, op->dir_len, &op->buf, &op->len);
+        } else {
+            op->rc = accounts_write_atomic_impl(op->dir, op->dir_len, op->buf, (int64_t)op->len);
+            if (op->rc == -1 && op->flag) op->rc = accounts_remove_atomic_impl(op->dir, op->dir_len);
+            accts_wipe(op->buf, op->len); free(op->buf); op->buf = NULL; op->len = 0;
+        }
+        free(op->dir); op->dir = NULL;
+
+        pthread_mutex_lock(&g_accts_mu);
+        accts_push(&g_accts_done_h, &g_accts_done_t, op);
+        g_accts_busy = 0;
+        int notify = !g_accts_stopping;
+        pthread_cond_broadcast(&g_accts_cv);
+        pthread_mutex_unlock(&g_accts_mu);
+        if (notify) mb_core_wake();
+        pthread_mutex_lock(&g_accts_mu);
+    }
+    pthread_mutex_unlock(&g_accts_mu);
+    return NULL;
+}
+
+static void accounts_async_drain_inflight(void) {
+    pthread_mutex_lock(&g_accts_mu);
+    while (g_accts_req_h != NULL || g_accts_busy) pthread_cond_wait(&g_accts_cv, &g_accts_mu);
+    pthread_mutex_unlock(&g_accts_mu);
+}
+
+static void accounts_async_stop_and_drain(void) {
+    pthread_t th;
+    memset(&th, 0, sizeof(th));
+    pthread_mutex_lock(&g_accts_mu);
+    int join = g_accts_started;
+    if (join) { g_accts_stopping = 1; th = g_accts_thread; pthread_cond_broadcast(&g_accts_cv); }
+    pthread_mutex_unlock(&g_accts_mu);
+    if (join) (void)pthread_join(th, NULL);
+
+    pthread_mutex_lock(&g_accts_mu);
+    g_accts_started = g_accts_stopping = 0;
+    g_accts_async_gen++;
+    accts_op_t *cur = g_accts_done_h;
+    g_accts_done_h = g_accts_done_t = NULL;
+    pthread_mutex_unlock(&g_accts_mu);
+    while (cur != NULL) { accts_op_t *next = cur->next; accts_free_op(cur); cur = next; }
+}
+
+static int32_t accounts_async_enqueue(
+    int64_t id, int is_read, int flag,
+    const char *dir, int64_t dir_len, const uint8_t *bytes, int64_t len) {
+    if (id <= 0 || dir == NULL || dir_len <= 0 || dir_len >= 3840) return 0;
+    if (!is_read && (len < 0 || (uint64_t)len > (uint64_t)PION_ACCOUNTS_MAX_BYTES || (len > 0 && bytes == NULL))) return 0;
+    accts_op_t *op = (accts_op_t *)calloc(1, sizeof(*op));
+    if (op == NULL || (op->dir = (char *)malloc((size_t)dir_len + 1)) == NULL) { free(op); return 0; }
+    memcpy(op->dir, dir, (size_t)dir_len); op->dir[dir_len] = '\0'; op->dir_len = dir_len;
+    if (!is_read && len > 0) {
+        if ((op->buf = (uint8_t *)malloc((size_t)len)) == NULL) { accts_free_op(op); return 0; }
+        memcpy(op->buf, bytes, (size_t)len); op->len = (size_t)len;
+    }
+    op->id = id; op->is_read = is_read; op->flag = flag;
+    pthread_mutex_lock(&g_accts_mu);
+    if (g_accts_stopping || (!g_accts_started && pthread_create(&g_accts_thread, NULL, accounts_async_worker, NULL) != 0)) {
+        pthread_mutex_unlock(&g_accts_mu); accts_free_op(op); return 0;
+    }
+    g_accts_started = 1; op->gen = g_accts_async_gen;
+    accts_push(&g_accts_req_h, &g_accts_req_t, op);
+    pthread_cond_signal(&g_accts_cv);
+    pthread_mutex_unlock(&g_accts_mu);
+    return 1;
+}
+
+int32_t pion_core_accounts_async_write(int64_t id, const char *dir, int64_t dir_len, const uint8_t *bytes, int64_t len, int32_t remove_if_empty) {
+    return accounts_async_enqueue(id, 0, remove_if_empty != 0, dir, dir_len, bytes, len);
+}
+int32_t pion_core_accounts_async_read(int64_t id, const char *dir, int64_t dir_len, int32_t sync_dir_first) {
+    return accounts_async_enqueue(id, 1, sync_dir_first != 0, dir, dir_len, NULL, 0);
+}
+int32_t pion_core_accounts_async_take(int64_t *out_id, int32_t *out_rc) {
+    if (out_id == NULL || out_rc == NULL) return 0;
+    for (;;) {
+        pthread_mutex_lock(&g_accts_mu);
+        accts_op_t *op = accts_pop(&g_accts_done_h, &g_accts_done_t);
+        uint64_t cur_gen = g_accts_async_gen;
+        pthread_mutex_unlock(&g_accts_mu);
+        if (op == NULL) return 0;
+        if (op->gen != cur_gen) { accts_free_op(op); continue; }
+        if (op->is_read) {
+            accts_wipe(g_accts_buf, g_accts_len); free(g_accts_buf);
+            g_accts_buf = op->buf; g_accts_len = op->len; op->buf = NULL; op->len = 0;
+        }
+        *out_id = op->id; *out_rc = op->rc; accts_free_op(op);
+        return 1;
+    }
+}
+void pion_core_accounts_async_wait_idle(void) { accounts_async_drain_inflight(); }
+
+int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
+    accounts_async_drain_inflight();
+    accts_wipe(g_accts_buf, g_accts_len); free(g_accts_buf); g_accts_buf = NULL; g_accts_len = 0;
+    return accounts_read_buf(dir, dir_len, &g_accts_buf, &g_accts_len);
+}
+const uint8_t *pion_core_accounts_data(void) { return g_accts_buf; }
+int64_t pion_core_accounts_len(void) { return (int64_t)g_accts_len; }
+int32_t pion_core_accounts_write_atomic(const char *dir, int64_t dir_len, const uint8_t *bytes, int64_t len) {
+    accounts_async_drain_inflight(); return accounts_write_atomic_impl(dir, dir_len, bytes, len);
+}
+int32_t pion_core_accounts_remove_atomic(const char *dir, int64_t dir_len) {
+    accounts_async_drain_inflight(); return accounts_remove_atomic_impl(dir, dir_len);
+}
+int32_t pion_core_accounts_sync_dir(const char *dir, int64_t dir_len) {
+    accounts_async_drain_inflight(); return accounts_sync_dir_impl(dir, dir_len);
+}
+
+// ── Bounded rotating persistent diagnostic log (`<dir>/logs/core.log`, `core.1.log`) ──
+// Default limit is 1 MiB per file (2 MiB total with one rotated backup).
+// Opened only after `<dir>/.core.lock` succeeds so competing instances never race rotation.
+// Unopened (e.g. unit tests) or best-effort failures silently fall back to `stderr`.
+#define PION_CORE_LOG_MAX_BYTES (1048576u)
+
+static size_t g_log_max_bytes = PION_CORE_LOG_MAX_BYTES;
+static uint64_t g_log_bytes = 0;
+#ifdef _WIN32
+static SRWLOCK g_log_mu = SRWLOCK_INIT;
+static HANDLE g_log_handle = INVALID_HANDLE_VALUE;
+static wchar_t g_wlog_path[4096];
+static wchar_t g_wlog_1_path[4096];
+
+static void log_lock(void) { AcquireSRWLockExclusive(&g_log_mu); }
+static void log_unlock(void) { ReleaseSRWLockExclusive(&g_log_mu); }
+
+static void log_close_locked(void) {
+    if (g_log_handle != INVALID_HANDLE_VALUE) {
+        CloseHandle(g_log_handle);
+        g_log_handle = INVALID_HANDLE_VALUE;
+    }
+    g_log_bytes = 0;
+    g_log_max_bytes = PION_CORE_LOG_MAX_BYTES;
+    g_wlog_path[0] = L'\0';
+    g_wlog_1_path[0] = L'\0';
+}
+
+static HANDLE log_open_file_win(const wchar_t *wpath, int trunc, uint64_t *out_size) {
+    HANDLE h = CreateFileW(
+        wpath,
+        FILE_APPEND_DATA,
+        FILE_SHARE_READ,
+        NULL,
+        trunc ? CREATE_NEW : OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        return INVALID_HANDLE_VALUE;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    if (GetFileType(h) != FILE_TYPE_DISK ||
+        !GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+        CloseHandle(h);
+        return INVALID_HANDLE_VALUE;
+    }
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0) {
+        CloseHandle(h);
+        return INVALID_HANDLE_VALUE;
+    }
+    *out_size = (uint64_t)sz.QuadPart;
+    return h;
+}
+
+static int log_write_all_win(HANDLE h, const char *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        size_t rem = len - off;
+        DWORD chunk = rem > (size_t)0x40000000u ? (DWORD)0x40000000u : (DWORD)rem;
+        DWORD wrote = 0;
+        if (!WriteFile(h, buf + off, chunk, &wrote, NULL) || wrote == 0) {
+            return -1;
+        }
+        off += (size_t)wrote;
+    }
+    return 0;
+}
+#else
+static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_log_fd = -1;
+static char g_log_path[4096];
+static char g_log_1_path[4096];
+
+static void log_lock(void) { (void)pthread_mutex_lock(&g_log_mu); }
+static void log_unlock(void) { (void)pthread_mutex_unlock(&g_log_mu); }
+
+static void log_close_locked(void) {
+    if (g_log_fd >= 0) {
+        (void)close(g_log_fd);
+        g_log_fd = -1;
+    }
+    g_log_bytes = 0;
+    g_log_max_bytes = PION_CORE_LOG_MAX_BYTES;
+    g_log_path[0] = '\0';
+    g_log_1_path[0] = '\0';
+}
+
+static int log_open_file_posix(const char *path, int trunc, uint64_t *out_size) {
+    int flags = O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+    if (trunc) {
+        flags |= O_EXCL;
+    }
+    int fd = open(path, flags, 0600);
+    if (fd < 0) {
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        (void)close(fd);
+        return -1;
+    }
+    if ((st.st_mode & 0777) != 0600) {
+        (void)fchmod(fd, 0600);
+    }
+    *out_size = st.st_size > 0 ? (uint64_t)st.st_size : 0;
+    return fd;
+}
+
+static int log_write_all_posix(int fd, const char *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        if (n == 0) {
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    return 0;
+}
+#endif
+
+static size_t format_utc_iso8601(char out[64]) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+        memcpy(out, "1970-01-01T00:00:00.000Z", 25);
+        return 24;
+    }
+    time_t sec = ts.tv_sec;
+    long ms = ts.tv_nsec / 1000000L;
+    if (ms < 0) ms = 0;
+    if (ms > 999) ms = 999;
+    struct tm utc;
+#ifdef _WIN32
+    if (gmtime_s(&utc, &sec) != 0) {
+        memcpy(out, "1970-01-01T00:00:00.000Z", 25);
+        return 24;
+    }
+#else
+    if (gmtime_r(&sec, &utc) == NULL) {
+        memcpy(out, "1970-01-01T00:00:00.000Z", 25);
+        return 24;
+    }
+#endif
+    int year = utc.tm_year + 1900;
+    int mon = utc.tm_mon + 1;
+    int day = utc.tm_mday;
+    int hour = utc.tm_hour;
+    int min = utc.tm_min;
+    int s = utc.tm_sec;
+    if (year < 0 || year > 9999) year = 1970;
+    if (mon < 1 || mon > 12) mon = 1;
+    if (day < 1 || day > 31) day = 1;
+    if (hour < 0 || hour > 23) hour = 0;
+    if (min < 0 || min > 59) min = 0;
+    if (s < 0 || s > 60) s = 0;
+    int n = snprintf(out, 64, "%04d-%02d-%02dT%02d:%02d:%02d.%03ldZ",
+                     year, mon, day, hour, min, s, ms);
+    if (n <= 0 || n >= 64) {
+        memcpy(out, "1970-01-01T00:00:00.000Z", 25);
+        return 24;
+    }
+    return (size_t)n;
+}
+
+static int32_t pion_core_log_open_with_limit(const char *dir, int64_t len, size_t max_bytes) {
+    log_lock();
+    log_close_locked();
+    if (dir == NULL || len <= 0 || len >= 3840 || max_bytes == 0) {
+        log_unlock();
+        return 0;
+    }
+    char dir_copy[3840];
+    memcpy(dir_copy, dir, (size_t)len);
+    dir_copy[len] = '\0';
+
+    char logs_dir[4096];
+    char log_path[4096];
+    char log_1_path[4096];
+    join_dir_file(logs_dir, sizeof(logs_dir), dir_copy, (size_t)len, "logs");
+    if (logs_dir[0] == '\0') {
+        log_unlock();
+        return 0;
+    }
+    size_t ldlen = strlen(logs_dir);
+    join_dir_file(log_path, sizeof(log_path), logs_dir, ldlen, "core.log");
+    join_dir_file(log_1_path, sizeof(log_1_path), logs_dir, ldlen, "core.1.log");
+    if (log_path[0] == '\0' || log_1_path[0] == '\0') {
+        log_unlock();
+        return 0;
+    }
+
+#ifdef _WIN32
+    wchar_t wlogs[4096];
+    wchar_t wlog[4096];
+    wchar_t wlog1[4096];
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, logs_dir, -1, wlogs, 4096) <= 0 ||
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, log_path, -1, wlog, 4096) <= 0 ||
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, log_1_path, -1, wlog1, 4096) <= 0) {
+        log_unlock();
+        return 0;
+    }
+    if (ensure_dir_recursive_wide(wlogs) != 0) {
+        log_unlock();
+        return 0;
+    }
+    DWORD attrs = GetFileAttributesW(wlogs);
+    if (attrs == INVALID_FILE_ATTRIBUTES ||
+        (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        log_unlock();
+        return 0;
+    }
+    uint64_t sz = 0;
+    HANDLE h = log_open_file_win(wlog, 0, &sz);
+    if (h == INVALID_HANDLE_VALUE) {
+        log_unlock();
+        return 0;
+    }
+    g_log_handle = h;
+    g_log_bytes = sz;
+    g_log_max_bytes = max_bytes;
+    memcpy(g_wlog_path, wlog, (wcslen(wlog) + 1) * sizeof(wchar_t));
+    memcpy(g_wlog_1_path, wlog1, (wcslen(wlog1) + 1) * sizeof(wchar_t));
+#else
+    if (ensure_dir_recursive_posix(logs_dir) != 0) {
+        log_unlock();
+        return 0;
+    }
+    struct stat dst;
+    if (lstat(logs_dir, &dst) != 0 || !S_ISDIR(dst.st_mode)) {
+        log_unlock();
+        return 0;
+    }
+    if ((dst.st_mode & 0777) != 0700) {
+        (void)chmod(logs_dir, 0700);
+    }
+    uint64_t sz = 0;
+    int fd = log_open_file_posix(log_path, 0, &sz);
+    if (fd < 0) {
+        log_unlock();
+        return 0;
+    }
+    g_log_fd = fd;
+    g_log_bytes = sz;
+    g_log_max_bytes = max_bytes;
+    memcpy(g_log_path, log_path, strlen(log_path) + 1);
+    memcpy(g_log_1_path, log_1_path, strlen(log_1_path) + 1);
+#endif
+    log_unlock();
+    return 1;
+}
+
+int32_t pion_core_log_open(const char *dir, int64_t len) {
+    return pion_core_log_open_with_limit(dir, len, PION_CORE_LOG_MAX_BYTES);
+}
+
+void pion_core_log_close(void) {
+    log_lock();
+    log_close_locked();
+    log_unlock();
+}
+
 void pion_core_log_warn(const char *msg, int64_t len) {
-    if (msg != NULL && len > 0) {
-        fprintf(stderr, "[pion-core] %.*s\n", (int)len, msg);
+    if (msg == NULL || len <= 0) {
+        return;
+    }
+    size_t msg_len = (size_t)len;
+    if (msg_len <= (size_t)INT_MAX) {
+        fprintf(stderr, "[pion-core] %.*s\n", (int)msg_len, msg);
+    } else {
+        fputs("[pion-core] ", stderr);
+        (void)fwrite(msg, 1, msg_len, stderr);
+        fputc('\n', stderr);
+    }
+
+    log_lock();
+#ifdef _WIN32
+    if (g_log_handle == INVALID_HANDLE_VALUE) {
+        log_unlock();
+        return;
+    }
+#else
+    if (g_log_fd < 0) {
+        log_unlock();
+        return;
+    }
+#endif
+    char ts[64];
+    size_t ts_len = format_utc_iso8601(ts);
+    static const char k_tag[] = " [pion-core] ";
+    const size_t tag_len = sizeof(k_tag) - 1;
+    size_t prefix_len = ts_len + tag_len;
+    size_t max_bytes = g_log_max_bytes;
+    if (max_bytes <= prefix_len + 1) {
+        log_unlock();
+        return;
+    }
+    size_t body_cap = max_bytes - prefix_len - 1;
+    size_t body_len = msg_len;
+    if (body_len > body_cap) {
+        body_len = body_cap;
+        size_t back = 0;
+        while (body_len > 0 && back < 3 && (((unsigned char)msg[body_len]) & 0xC0u) == 0x80u) {
+            body_len--;
+            back++;
+        }
+    }
+    size_t line_len = prefix_len + body_len + 1;
+    char stack_buf[2048];
+    char *line_buf = stack_buf;
+    int heap_alloc = 0;
+    if (line_len > sizeof(stack_buf)) {
+        line_buf = (char *)malloc(line_len);
+        if (line_buf == NULL) {
+            log_unlock();
+            return;
+        }
+        heap_alloc = 1;
+    }
+    memcpy(line_buf, ts, ts_len);
+    memcpy(line_buf + ts_len, k_tag, tag_len);
+    for (size_t i = 0; i < body_len; i++) {
+        char c = msg[i];
+        line_buf[prefix_len + i] = (c == '\r' || c == '\n' || c == '\0') ? ' ' : c;
+    }
+    line_buf[prefix_len + body_len] = '\n';
+
+#ifdef _WIN32
+    if (g_log_bytes > 0 && g_log_bytes > (uint64_t)(max_bytes - line_len)) {
+        CloseHandle(g_log_handle);
+        g_log_handle = INVALID_HANDLE_VALUE;
+        if (!MoveFileExW(g_wlog_path, g_wlog_1_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            log_close_locked();
+            log_unlock();
+            if (heap_alloc) free(line_buf);
+            return;
+        }
+        uint64_t sz = 0;
+        HANDLE nh = log_open_file_win(g_wlog_path, 1, &sz);
+        if (nh == INVALID_HANDLE_VALUE) {
+            log_close_locked();
+            log_unlock();
+            if (heap_alloc) free(line_buf);
+            return;
+        }
+        g_log_handle = nh;
+        g_log_bytes = 0;
+    }
+    if (log_write_all_win(g_log_handle, line_buf, line_len) == 0) {
+        g_log_bytes += (uint64_t)line_len;
+    } else {
+        log_close_locked();
+    }
+#else
+    if (g_log_bytes > 0 && g_log_bytes > (uint64_t)(max_bytes - line_len)) {
+        (void)close(g_log_fd);
+        g_log_fd = -1;
+        if (rename(g_log_path, g_log_1_path) != 0) {
+            log_close_locked();
+            log_unlock();
+            if (heap_alloc) free(line_buf);
+            return;
+        }
+        uint64_t sz = 0;
+        int nfd = log_open_file_posix(g_log_path, 1, &sz);
+        if (nfd < 0) {
+            log_close_locked();
+            log_unlock();
+            if (heap_alloc) free(line_buf);
+            return;
+        }
+        g_log_fd = nfd;
+        g_log_bytes = 0;
+    }
+    if (log_write_all_posix(g_log_fd, line_buf, line_len) == 0) {
+        g_log_bytes += (uint64_t)line_len;
+    } else {
+        log_close_locked();
+    }
+#endif
+    log_unlock();
+    if (heap_alloc) {
+        free(line_buf);
     }
 }
 
@@ -673,6 +1238,94 @@ int64_t pion_core_mono_us(void) {
     return (int64_t)ts.tv_sec * 1000000LL + (int64_t)(ts.tv_nsec / 1000L);
 }
 
+// The CPU time the calling thread (the core's) has run, in microseconds: beside the monotonic clock, it tells the
+// core's own work from the time it was off the CPU (`chat.open`'s `cpu_ms` beside `work_ms`). -1 where none is known.
+int64_t pion_core_thread_cpu_us(void) {
+#ifdef _WIN32
+    FILETIME created, exited, kernel, user;
+    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) {
+        return -1;
+    }
+    uint64_t k = ((uint64_t)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime;
+    uint64_t u = ((uint64_t)user.dwHighDateTime << 32) | user.dwLowDateTime;
+    return (int64_t)((k + u) / 10ULL);
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) {
+        return -1;
+    }
+    return (int64_t)ts.tv_sec * 1000000LL + (int64_t)(ts.tv_nsec / 1000L);
+#endif
+}
+
+// The calling thread's voluntary and involuntary context switches, 31 bits each as `nv << 31 | niv`; -1 where unknown.
+int64_t pion_core_thread_csw(void) {
+#if defined(__linux__) && defined(RUSAGE_THREAD)
+    struct rusage ru;
+    return getrusage(RUSAGE_THREAD, &ru) != 0 ? -1
+        : (int64_t)((((uint64_t)ru.ru_nvcsw & 0x7FFFFFFFULL) << 31) | ((uint64_t)ru.ru_nivcsw & 0x7FFFFFFFULL));
+#else
+    return -1;
+#endif
+}
+
+// The calling thread's minor and major page faults, 31 bits each as `minflt << 31 | majflt`; -1 where unknown.
+int64_t pion_core_thread_faults(void) {
+    return pion_core_offcpu_faults_raw();
+}
+
+// The calling thread's cumulative run-queue wait time in microseconds from Linux schedstat; -1 where unknown or disabled.
+int64_t pion_core_thread_sched_wait_us(void) {
+    return pion_core_offcpu_sched_wait_us_raw();
+}
+
+// Return a trace-local thread token (never exported), or zero if unavailable.
+// out[0..4] holds run-queue wait (us), voluntary and involuntary switches,
+// major faults and input blocks (512 bytes), respectively. Each unknown counter is -1.
+int64_t pion_core_open_sample(int64_t *out) {
+#if defined(__linux__) && defined(RUSAGE_THREAD)
+    struct rusage ru;
+    int ok = getrusage(RUSAGE_THREAD, &ru) == 0;
+    out[0] = pion_core_offcpu_sched_wait_us_raw();
+    out[1] = ok ? ru.ru_nvcsw : -1;
+    out[2] = ok ? ru.ru_nivcsw : -1;
+    out[3] = ok ? ru.ru_majflt : -1;
+    out[4] = ok ? ru.ru_inblock : -1; // 512-byte blocks, always zero without CONFIG_TASK_IO_ACCOUNTING.
+    return (int64_t)(uintptr_t)pthread_self();
+#else
+    (void)out;
+    return 0;
+#endif
+}
+
+// The calling thread's POSIX nice value (-20..19); 1000 (`PION_CORE_NICE_UNKNOWN`) where unknown.
+int32_t pion_core_thread_nice(void) {
+    return pion_core_offcpu_nice_raw();
+}
+
+// The whole process's CPU time, and how long the machine was suspended, in microseconds; -1 where unknown.
+int64_t pion_core_process_cpu_us(void) {
+    return pion_core_offcpu_process_cpu_us_raw();
+}
+
+int64_t pion_core_asleep_us(void) {
+    return pion_core_offcpu_asleep_us_raw();
+}
+
+// A turn of the core's thread begins and ends (`core_turn_watch.h`), and what was seen of the one that ended last where
+// it was slow: at most `cap` bytes of JSON into `out`, its length, 0 where nothing was (every platform but Android).
+void pion_core_turn_begin(void) {
+    ctw_begin();
+}
+
+void pion_core_turn_end(void) {
+    ctw_end();
+}
+
+int64_t pion_core_turn_seen(char *out, int64_t cap) {
+    return out == NULL || cap <= 0 ? 0 : ctw_take(out, (size_t)cap);
+}
+
 int32_t pion_core_dscp_supported(void) {
 #if defined(__linux__) || defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX)
     return 1;
@@ -701,20 +1354,20 @@ int32_t pion_core_utc_offset_min(int64_t ms) {
 // Exported by `packages/core_runtime/src/core_runtime.pion` (`pub extern "C" fn`; Pion `Int` is `int32_t`).
 // When linked into a pure-Pion host executable (`-DPION_CORE_IN_PION_APP`), `pionc`'s generated
 // `main` has already initialized `core_runtime` and all transitive package constants before entry.
-// Otherwise the root package's `init_consts` (which runs every dependency's first) is called once here. `pionc` names
-// it `pion_<prefix>init_consts` (`qbe.pion` `qbe_pkg_prefix_for`): `pkg_<name>_` for a name of letters and digits
-// only, else `pkg_0L<len>_<escaped>_` with each `_` of the name escaped `_u` (`core_runtime` -> `0L13_core_uruntime`),
-// so `pion_pkg_core_runtime_init_consts` is no symbol of it; a link that fails on this name means that naming changed.
+// Standalone C hosts link core_runtime_direct. Initialize both packages before installing the driver.
 #ifndef PION_CORE_IN_PION_APP
-#define PION_CORE_RUNTIME_INIT_CONSTS pion_pkg_0L13_core_uruntime_init_consts
-extern void PION_CORE_RUNTIME_INIT_CONSTS(void);
+extern void pion_pkg_0L21_core_uruntime_udirect_init_consts(void);
+extern void pion_sql_native_install(void);
 #endif
+extern int mb_core_started_for_push(void);
 extern int32_t pion_core_runtime_start(
+    const char *data_dir, int64_t data_dir_len, const char *cloud_origin, int64_t cloud_origin_len, int32_t beta);
+extern int32_t pion_core_runtime_start_mode(
     const char *data_dir,
     int64_t data_dir_len,
     const char *cloud_origin,
     int64_t cloud_origin_len,
-    int32_t beta);
+    int32_t beta, int32_t push_only);
 extern void pion_core_runtime_send(
     const char *json,
     int64_t len,
@@ -767,6 +1420,11 @@ typedef struct mb_core_driver {
 
 extern void mb_core_register_driver(const mb_core_driver_t *driver);
 extern void mb_core_register_wake(mb_core_driver_wake_fn on_wake, void *user_ctx);
+extern void mb_core_register_trim(void (*on_trim_thread)(void), void (*on_trim_all)(void));
+// The Pion runtime's slab trims (its `pion_rt.c`, linked into every program this file is): `pion_rt_trim` gives back
+// every thread's cached memory it can reach, `pion_rt_trim_thread` the calling thread's, and only once a trim was asked.
+extern void pion_rt_trim(void);
+extern void pion_rt_trim_thread(void);
 extern void mb_core_register_screen_ack_wait(mb_core_driver_screen_ack_wait_fn on_screen_ack_wait, void *user_ctx);
 extern void mb_core_wake(void);
 extern int mb_core_emit(const char *json, size_t len, const uint8_t *bytes, size_t blen);
@@ -784,7 +1442,8 @@ static _Atomic int g_bridge_active = 0;
 
 static void init_pion_consts_once(void) {
 #ifndef PION_CORE_IN_PION_APP
-    PION_CORE_RUNTIME_INIT_CONSTS();
+    pion_pkg_0L21_core_uruntime_udirect_init_consts();
+    pion_sql_native_install();
 #endif
 }
 
@@ -839,7 +1498,9 @@ static void bridge_on_start(const char *data_dir, const char *cloud_origin, int 
     atomic_store(&g_bridge_active, 1);
     int64_t dlen = data_dir != NULL ? (int64_t)strlen(data_dir) : 0;
     int64_t clen = cloud_origin != NULL ? (int64_t)strlen(cloud_origin) : 0;
-    int32_t ok = pion_core_runtime_start(data_dir, dlen, cloud_origin, clen, (int32_t)beta);
+    int32_t ok = mb_core_started_for_push()
+        ? pion_core_runtime_start_mode(data_dir, dlen, cloud_origin, clen, (int32_t)beta, 1)
+        : pion_core_runtime_start(data_dir, dlen, cloud_origin, clen, (int32_t)beta);
     if (ok != 0) {
         bsh_on_wake(bridge_on_shell_wake, NULL);
         bsh_on_say(bridge_on_shell_say, NULL);
@@ -889,6 +1550,9 @@ void mb_core_attach_pion_runtime(void) {
     mb_core_register_driver(&drv);
     mb_core_register_screen_ack_wait(bridge_on_screen_ack_wait, NULL);
     mb_core_register_wake(bridge_on_wake, NULL);
+    // The core's thread keeps its freed memory until it trims itself: it does as it goes to sleep after work, wholly
+    // at most every 30 s (`core_pion.c` `mb_core_register_trim`).
+    mb_core_register_trim(pion_rt_trim_thread, pion_rt_trim);
 }
 
 // ── E2E driver host hooks ──
@@ -906,6 +1570,7 @@ int32_t pion_core_e2e_hub_timeout_ms(int32_t which) {
     (void)which;
     return 0;
 }
+int32_t pion_core_e2e_trace_export_ms(void) { return 0; }
 void pion_core_e2e_emit_trace_line(const char *line, int64_t len) {
     (void)line;
     (void)len;

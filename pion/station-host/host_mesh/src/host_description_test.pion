@@ -59,6 +59,8 @@ test "a sample read before PUT /scheduling/station never says the older over it;
   hd_must(base_codec::json_obj_get(unknown, "pressure").is_none(), "an unknown one is not")
   let row = described_station(hd_j("{\"id\":\"node-b\"}"), hd_j("{\"pressure\":\"critical\"}"))
   hd_must(hd_field(row, "pressure") == "critical", "a peer's row carries it")
+  let sel = described_station(hd_j("{\"id\":\"node-b\"}"), hd_j("{\"acceptAutoChats\":false,\"shareSelector\":true}"))
+  hd_must(base_codec::json_get(sel, "shareSelector") is Some(Bool(true)), "a peer's row carries that it reads share selectors")
 }
 
 fn hd_field(j : base_codec::Json, key : String) -> String { match base_codec::json_get(j, key) { Some(Str(s)) => s; _ => "" } }

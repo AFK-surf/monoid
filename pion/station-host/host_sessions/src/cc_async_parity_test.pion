@@ -125,8 +125,9 @@ test "parity(cc): spoken destination outranks 20 newer empty destinations inside
   st.close()
 }
 
-test "parity(feishu-quoted): cross-station connect.event forward carries quotedText and quotedFiles" {
-  let base = "/tmp/stillfail-test-fq-fwd-" + clock_monotonic_us().to_string()
+test "parity(feishu-quoted): cross-station connect.event forward carries quotedText and quotedFiles" (w : World) {
+  station_sys::set_world(w)
+  let base = station_sys::tmpdir() + "/stillfail-test-fq-fwd-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir base")
   let cfg = "{\"connects\":[{\"id\":\"fs\",\"kind\":\"feishu\",\"workspace\":\"ws1\",\"mode\":\"routed\",\"feishu\":{\"appId\":\"cli_f\",\"appSecret\":\"sec_f\",\"domain\":\"feishu\",\"botOpenId\":\"ou_bot\"},\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc\"}}]}"
   debug_assert(station_sys::write_file_atomic(base + "/config.json", cfg.to_bytes()), "write config")
@@ -156,6 +157,8 @@ test "parity(feishu-quoted): cross-station connect.event forward carries quotedT
       ack: None,
       quoted: "",
       from_bot: false,
+      open_thread_id: "",
+      message_position: "",
     },
     quoted="om_parent_rem",
     quoted_text="remote quoted body",
@@ -170,8 +173,9 @@ test "parity(feishu-quoted): cross-station connect.event forward carries quotedT
   }
 }
 
-test "parity(feishu): group_notify_live dispatches local Feishu connect to remote_live callback" {
-  let base = "/tmp/stillfail-test-local-feishu-live-" + clock_monotonic_us().to_string()
+test "parity(feishu): group_notify_live dispatches local Feishu connect to remote_live callback" (w : World) {
+  station_sys::set_world(w)
+  let base = station_sys::tmpdir() + "/stillfail-test-local-feishu-live-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir base")
   let cfg = "{\"lang\":\"zh\",\"connects\":[{\"id\":\"fs_loc\",\"kind\":\"feishu\",\"workspace\":\"ws1\",\"feishu\":{\"appId\":\"cli_l\",\"appSecret\":\"sec_l\",\"domain\":\"feishu\"},\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc\"}}]}"
   debug_assert(station_sys::write_file_atomic(base + "/config.json", cfg.to_bytes()), "write config")
@@ -199,9 +203,7 @@ test "parity(feishu): group_notify_live dispatches local Feishu connect to remot
   let wkey = "feishu-work:\nfs_loc\noc_loc\nom_root_loc"
   let _ = feishu_work_stage_pending(wkey, "pending", "")
   feishu_work_cancel_pending(wkey, drop_gen=true)
-  let gm = FEISHU_WORK_GEN.lock()
-  let leaked = gm.contains(wkey)
-  FEISHU_WORK_GEN.unlock()
+  let leaked = FEISHU_WORK_GEN.with_lock(fn(gm) { gm.contains(wkey) })
   debug_assert(!leaked, "FEISHU_WORK_GEN must be removed on drop_gen=true")
   st.close()
 }

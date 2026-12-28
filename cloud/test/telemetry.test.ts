@@ -103,6 +103,36 @@ test("a signed-in client's spans go on to Google Cloud as still.fail cloud's ser
   }
 });
 
+const otherError = { key: "error.type", value: { stringValue: "_OTHER" } };
+
+test("Cloud Trace gets an error type only for failed spans that lack one, across resources and scopes", async (t) => {
+  const google = fakeGoogle();
+  const h = await harness({ telemetry: google.answer });
+  t.after(() => h.close());
+  const tokens = await h.login("alice");
+  const expected = JSON.parse(batch("mesh.connect"));
+  const [first] = expected.resourceSpans;
+  const [root] = first.scopeSpans[0].spans;
+  root.status = { code: 2, message: "detail stays in status" };
+  const child = { ...root, parentSpanId: root.spanId, spanId: "00f067aa0ba902b8", status: { code: "2" }, attributes: [
+    { key: "stillfail.hedged", value: { boolValue: true } },
+  ] };
+  first.scopeSpans.push({ spans: [child, { status: { code: 1 } }, { status: { code: 0 } }, {}, { status: { code: "ERROR" } }] });
+  const named = { status: { code: "STATUS_CODE_ERROR" }, attributes: [null] as unknown[] };
+  const empty = { status: { code: 2 }, attributes: [{ key: "error.type", value: { stringValue: "" } }] };
+  expected.resourceSpans.push({ resource: { attributes: [] }, scopeSpans: [{ spans: [
+    { status: { code: 2 }, attributes: [{ key: "error.type", value: { stringValue: "timeout" } }] },
+    null, 42, { status: { code: 2 }, attributes: {} }, named, empty,
+  ] }] });
+  const response = await post(h, JSON.stringify(expected), { authorization: `Bearer ${tokens.access_token}` });
+  assert.equal(response.status, 202);
+  root.attributes = [otherError];
+  child.attributes.push(otherError);
+  named.attributes.push(otherError);
+  empty.attributes = [otherError];
+  assert.deepEqual(sent(google.got[0]!.body), expected);
+});
+
 // A device's ways through the relays are compared network by network (mesh.speed): its spans carry the carrier and the
 // province Cloudflare saw them come from, never the address; what the sender said of its network itself is not kept.
 test("a client's spans carry the network they came from", async () => {
@@ -163,9 +193,14 @@ test("a station's spans are signed with its key, over the body", async () => {
   const h = await harness({ telemetry: google.answer });
   try {
     const station = await enrolled(h);
-    const body = batch("GET /admin/api/threads");
+    const expected = JSON.parse(batch("station.task"));
+    const root = expected.resourceSpans[0].scopeSpans[0].spans[0];
+    root.status = { code: 2 };
+    const body = JSON.stringify(expected);
     assert.equal((await post(h, body, await signed(h, station, body))).status, 202);
     assert.equal(google.got.length, 1);
+    root.attributes = [otherError];
+    assert.deepEqual(sent(google.got[0]!.body), expected);
     // Another body under the same signature, an old signature, or a key that is not enrolled: refused.
     assert.equal((await post(h, batch("forged"), await signed(h, station, body))).status, 401);
     assert.equal((await post(h, body, await signed(h, station, body, h.now() - 600))).status, 401);
@@ -198,6 +233,50 @@ test("a station's log goes on to Cloud Logging, signed with its key; a member's 
   } finally {
     await h.close();
   }
+});
+
+test("malformed OTLP resourceLogs payloads return 400 without crashing or reaching Google", async (t) => {
+  const google = fakeGoogle();
+  const h = await harness({ telemetry: google.answer });
+  t.after(() => h.close());
+  const station = await enrolled(h);
+  const sendLogs = async (payload: unknown) => {
+    const body = JSON.stringify(payload);
+    return h.fetch("/v1/telemetry/logs", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(await signed(h, station, body)) },
+      body,
+      cf: { asn: 4134, asOrganization: "Chinanet", country: "CN" },
+    } as RequestInit);
+  };
+  const malformed: unknown[] = [
+    { resourceLogs: [123] },
+    { resourceLogs: [[]] },
+    { resourceLogs: [{ resource: "bad" }] },
+    { resourceLogs: [{ resource: [] }] },
+    { resourceLogs: [{ scopeLogs: "abc" }] },
+    { resourceLogs: [{ scopeLogs: [123] }] },
+    { resourceLogs: [{ scopeLogs: [[]] }] },
+    { resourceLogs: [{ scopeLogs: [{ logRecords: "x".repeat(3000) }] }] },
+  ];
+  for (const payload of malformed) {
+    const response = await sendLogs(payload);
+    assert.equal(response.status, 400, JSON.stringify(payload));
+    assert.deepEqual(await response.json(), { error: "invalid_request" });
+  }
+  const tooMany = await sendLogs({ resourceLogs: [{ scopeLogs: [{ logRecords: Array.from({ length: 1001 }, () => ({})) }] }] });
+  assert.equal(tooMany.status, 413);
+  assert.deepEqual(await tooMany.json(), { error: "too_large" });
+  assert.equal(google.got.length, 0);
+
+  // An unrelated resourceSpans field does not interfere with resourceLogs forwarding.
+  const mixed = await sendLogs({
+    resourceSpans: [123],
+    resourceLogs: [{ scopeLogs: [{ logRecords: [{ timeUnixNano: "1", severityText: "INFO", body: { stringValue: "ok" } }] }] }],
+  });
+  assert.equal(mixed.status, 202);
+  assert.equal(google.got.length, 1);
+  assert.deepEqual(google.got[0]!.body.resourceLogs[0].resource.attributes.filter((a: any) => a.key === "gcp.project_id"), [{ key: "gcp.project_id", value: { stringValue: "stillfail-test" } }]);
 });
 
 test("a signed-in client's spans use up none of its account's requests a minute, and a token not good is refused", async () => {
@@ -466,9 +545,11 @@ test("each scheduled task is a trace of its own: done, slow (a WARN line too) or
     await cron();
     const failed = (await ofModels(3))[2]!;
     assert.equal(failed.at["stillfail.cron.ok"], false);
+    assert.equal(failed.at["error.type"], "_OTHER");
     assert.deepEqual(failed.status, { code: 2 });
     const line = await google.until((got) => ownLines(got, "checkModels failed")[0]);
     assert.equal(line.severityText, "ERROR");
+    assert.equal(line.at["error.type"], undefined);
     assert.equal(line.at["log.target"], "cron");
     assert.equal(line.at["log.task"], "checkModels");
     assert.match(line.at["log.error"], /models\.dev/);
@@ -502,7 +583,7 @@ test("a call nobody traced is a trace of its own when slow, refused for its rate
     assert.equal(failed.kind, 2);
     assert.equal(failed.parentSpanId, undefined);
     assert.deepEqual(failed.status, { code: 2 });
-    assert.deepEqual(failed.at, { "http.request.method": "GET", "http.route": "/v1/models", "http.response.status_code": 502, "stillfail.sampled_reason": "5xx" });
+    assert.deepEqual(failed.at, { "http.request.method": "GET", "http.route": "/v1/models", "http.response.status_code": 502, "stillfail.sampled_reason": "5xx", "error.type": "_OTHER" });
 
     // Slow: 2 s of the cloud's clock waiting for models.dev.
     models = "slow";
@@ -884,6 +965,230 @@ test("an error thrown out of telemetry's own call is never a line through it; an
     await google.until((got) => ownLines(got, "unhandled worker error")[1]);
     assert.deepEqual(ownLines(google.got, "unhandled worker error").map((l: any) => l.at["log.path"]).sort(), ["/v1/me", "/v1/stations/connect"]);
   } finally {
+    await h.close();
+  }
+});
+
+test("a call that threw before it was answered is a failed span: of its recorded trace, else one of its own; never telemetry's own", async () => {
+  const google = fakeGoogle();
+  const h = await harness({ telemetry: google.answer });
+  try {
+    const tokens = await h.login("alice");
+    const account = await h.object("ACCOUNTS", tokens.subject);
+    const trace = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const unsampled = "5ce0e9a56015fec5aadfa328ae398115";
+    const headers = { authorization: `Bearer ${tokens.access_token}`, "x-stillfail-channel": "beta" };
+    // (the test channel's check, which throws on when the account's object stays lost past one retry)
+    const me = async (traceparent?: string) => {
+      await account.lose(2);
+      assert.equal((await h.fetch("/v1/me?secret=query-text", { headers: { ...headers, ...(traceparent ? { traceparent } : {}) } })).status, 500);
+    };
+    await me();
+    await me(`00-${trace}-00f067aa0ba902b7-01`);
+    await me(`00-${unsampled}-00f067aa0ba902b7-00`);
+    await account.lose(0);
+    // A device's socket: its account's object overloaded (not retried) as it opens.
+    await account.loseEvents(1, true);
+    assert.equal((await h.fetch("/v1/events", { headers: { upgrade: "websocket", "sec-websocket-protocol": `stillfail-events, stillfail-token.${tokens.access_token}` } })).status, 500);
+    await account.loseEvents(0);
+    // A station's socket: its object lost past one retry.
+    const station = await key();
+    const ts = h.now();
+    const sig = await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts}`);
+    const stationObj = await h.object("STATIONS", station.id);
+    await stationObj.loseConnect(2);
+    assert.equal((await h.fetch("/v1/stations/connect", { headers: { upgrade: "websocket", "x-stillfail-station": station.id, "x-stillfail-ts": String(ts), "x-stillfail-signature": sig } })).status, 500);
+    // Telemetry's own, though in a recorded trace: nothing through it.
+    await account.lose(2);
+    assert.equal((await post(h, batch(), { ...headers, traceparent: `00-${trace}-00f067aa0ba902b7-01` })).status, 500);
+    await account.lose(0);
+    await h.waited();
+
+    const spans = google.got.filter((g) => g.url.endsWith("/v1/traces")).flatMap((g) => g.body.resourceSpans[0].scopeSpans[0].spans).map((s: any) => ({ ...s, at: read(s.attributes) }));
+    assert.equal(spans.length, 5, "one span a thrown call, none of telemetry's own");
+    const child = spans.filter((s) => s.traceId === trace);
+    assert.equal(child.length, 1);
+    assert.equal(child[0]!.parentSpanId, "00f067aa0ba902b7");
+    assert.equal(child[0]!.name, "GET /v1/me");
+    assert.equal(child[0]!.kind, 2);
+    assert.deepEqual(child[0]!.status, { code: 2 });
+    assert.deepEqual(child[0]!.at, { "http.request.method": "GET", "url.path": "/v1/me", "error.type": "_OTHER" });
+    assert.ok(BigInt(child[0]!.endTimeUnixNano) >= BigInt(child[0]!.startTimeUnixNano));
+    // No parent and one not recorded alike: a trace of its own, told from a 5xx answered by its reason, with no status.
+    const http = ownSpans(google.got, "cloud.http");
+    assert.equal(http.length, 2);
+    for (const span of http) {
+      assert.notEqual(span.traceId, unsampled);
+      assert.equal(span.parentSpanId, undefined);
+      assert.equal(span.kind, 2);
+      assert.deepEqual(span.status, { code: 2 });
+      assert.deepEqual(span.at, { "http.request.method": "GET", "http.route": "/v1/me", "stillfail.sampled_reason": "exception", "error.type": "_OTHER" });
+    }
+    const upgrades = ownSpans(google.got, "cloud.ws.upgrade");
+    assert.deepEqual(upgrades.map((s) => s.at).sort((a, b) => a["http.route"].localeCompare(b["http.route"])), [
+      { "http.route": "/v1/events", "stillfail.ws.ok": false, "stillfail.sampled_reason": "exception", "error.type": "_OTHER" },
+      { "http.route": "/v1/stations/connect", "stillfail.ws.ok": false, "stillfail.sampled_reason": "exception", "error.type": "_OTHER" },
+    ]);
+    for (const span of upgrades) assert.deepEqual([span.kind, span.status, span.parentSpanId], [2, { code: 2 }, undefined]);
+    // The ERROR line stays one a thrown call, telemetry's none.
+    assert.deepEqual(ownLines(google.got, "unhandled worker error").map((l: any) => l.at["log.path"]).sort(), ["/v1/events", "/v1/me", "/v1/me", "/v1/me", "/v1/stations/connect"]);
+    // Nothing of the error, a query, a token, an account, a station or its signature in a span.
+    const all = JSON.stringify(spans);
+    for (const secret of ["query-text", "secret", "Network connection lost", "overloaded", tokens.access_token, tokens.subject, station.id, sig]) assert.ok(!all.includes(secret), secret);
+  } finally {
+    await h.close();
+  }
+});
+
+for (const where of ["objects", "primary"] as const) {
+  test(`${where}: client mesh.connect spans carry server-side stillfail.station_cloud within 60 s and strip forged values`, async () => {
+    const google = fakeGoogle();
+    const h = await harness({ telemetry: google.answer });
+    try {
+      if (where === "primary") {
+        assert.equal((await h.fetch("/__test/sockets", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ where: "primary" }) })).status, 200);
+      }
+      const tokens = await h.login("alice");
+      const station = await enrolled(h);
+      const makeBatch = (spans: unknown[], extraResAttrs: unknown[] = [], extraScopeAttrs: unknown[] = []) => JSON.stringify({
+        resourceSpans: [{
+          resource: { attributes: [{ key: "service.name", value: { stringValue: "ember-web" } }, ...extraResAttrs] },
+          scopeSpans: [{ scope: { name: "stillfail-core", ...(extraScopeAttrs.length ? { attributes: extraScopeAttrs } : {}) }, spans }],
+        }],
+      });
+      const mkSpan = (name: string, attrs: { key: string; value: { stringValue: string } }[], endSec = h.now()) => ({
+        traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+        spanId: "00f067aa0ba902b7",
+        name,
+        kind: 1,
+        startTimeUnixNano: String(BigInt(Math.max(1, endSec - 1)) * 1_000_000_000n),
+        endTimeUnixNano: String(BigInt(endSec) * 1_000_000_000n),
+        attributes: attrs,
+      });
+
+      // 1. Fresh span, station enrolled but presence socket not connected -> offline; forged values stripped on all spans.
+      const b1 = makeBatch([
+        mkSpan("mesh.connect", [
+          { key: "stillfail.station", value: { stringValue: station.id } },
+          { key: "stillfail.station_cloud", value: { stringValue: "online" } },
+        ]),
+        mkSpan("chat.open", [
+          { key: "stillfail.station", value: { stringValue: station.id } },
+          { key: "stillfail.station_cloud", value: { stringValue: "forged" } },
+        ]),
+      ]);
+      assert.equal((await post(h, b1, { authorization: `Bearer ${tokens.access_token}` })).status, 202);
+      const s1 = google.got[0]!.body.resourceSpans[0].scopeSpans[0].spans;
+      assert.equal(read(s1[0].attributes)["stillfail.station_cloud"], "offline");
+      assert.equal(read(s1[1].attributes)["stillfail.station_cloud"], undefined);
+
+      // 2. Station opens its cloud presence socket -> fresh span gets online; stale (>60s) and future (>60s) omit it.
+      const ts = h.now();
+      const sig = await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts}`);
+      const wsRes = await h.fetch("/v1/stations/connect", {
+        headers: { upgrade: "websocket", "x-stillfail-station": station.id, "x-stillfail-ts": String(ts), "x-stillfail-signature": sig },
+      });
+      assert.equal(wsRes.status, 101);
+      const ws = wsRes.webSocket!;
+      ws.accept();
+      const b2 = makeBatch([
+        mkSpan("mesh.connect", [{ key: "stillfail.station", value: { stringValue: station.id } }], ts),
+        mkSpan("mesh.connect", [
+          { key: "stillfail.station", value: { stringValue: station.id } },
+          { key: "stillfail.station_cloud", value: { stringValue: "forged" } },
+        ], ts - 61),
+        mkSpan("mesh.connect", [{ key: "stillfail.station", value: { stringValue: station.id } }], ts + 61),
+      ]);
+      assert.equal((await post(h, b2, { authorization: `Bearer ${tokens.access_token}` })).status, 202);
+      const s2 = google.got[1]!.body.resourceSpans[0].scopeSpans[0].spans;
+      assert.equal(read(s2[0].attributes)["stillfail.station_cloud"], "online");
+      assert.equal(read(s2[1].attributes)["stillfail.station_cloud"], undefined);
+      assert.equal(read(s2[2].attributes)["stillfail.station_cloud"], undefined);
+
+      // 3. Station-signed batch (account === null): forged stillfail.station_cloud is stripped at resource, scope, and span levels.
+      const bStation = makeBatch(
+        [
+          mkSpan("mesh.connect", [
+            { key: "stillfail.station", value: { stringValue: station.id } },
+            { key: "stillfail.station_cloud", value: { stringValue: "online" } },
+          ], ts),
+          mkSpan("station.task", [
+            { key: "stillfail.station_cloud", value: { stringValue: "forged" } },
+          ], ts),
+        ],
+        [{ key: "stillfail.station_cloud", value: { stringValue: "forged-res" } }],
+        [{ key: "stillfail.station_cloud", value: { stringValue: "forged-scope" } }],
+      );
+      assert.equal((await post(h, bStation, await signed(h, station, bStation))).status, 202);
+      const rSt = google.got[2]!.body.resourceSpans[0];
+      assert.equal(read(rSt.resource.attributes)["stillfail.station_cloud"], undefined);
+      assert.equal(read(rSt.scopeSpans[0].scope.attributes)["stillfail.station_cloud"], undefined);
+      const sSt = rSt.scopeSpans[0].spans;
+      assert.equal(read(sSt[0].attributes)["stillfail.station_cloud"], undefined);
+      assert.equal(read(sSt[1].attributes)["stillfail.station_cloud"], undefined);
+
+      // 4. Socket closes -> fresh span reports offline again.
+      ws.close(1000, "done");
+      await new Promise((r) => setTimeout(r, 50));
+      const b3 = makeBatch([
+        mkSpan("mesh.connect", [{ key: "stillfail.station", value: { stringValue: station.id } }], h.now()),
+      ]);
+      assert.equal((await post(h, b3, { authorization: `Bearer ${tokens.access_token}` })).status, 202);
+      assert.equal(read(google.got[3]!.body.resourceSpans[0].scopeSpans[0].spans[0].attributes)["stillfail.station_cloud"], "offline");
+    } finally {
+      await h.close();
+    }
+  });
+}
+
+test("stillfail.station_cloud caps the whole batch lookup at 1 s without failing or stalling telemetry ingest", async () => {
+  const google = fakeGoogle();
+  const h = await harness({ telemetry: google.answer });
+  const slowStation = await enrolled(h);
+  const fastStation = await enrolled(h);
+  const slowObj = await h.object("STATIONS", slowStation.id);
+  try {
+    const tokens = await h.login("alice");
+    await slowObj.holdOnline();
+    const nowSec = h.now();
+    const body = JSON.stringify({
+      resourceSpans: [{
+        resource: { attributes: [{ key: "service.name", value: { stringValue: "ember-web" } }] },
+        scopeSpans: [{
+          scope: { name: "stillfail-core" },
+          spans: [
+            {
+              traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+              spanId: "00f067aa0ba902b7",
+              name: "mesh.connect",
+              kind: 1,
+              startTimeUnixNano: String(BigInt(nowSec - 1) * 1_000_000_000n),
+              endTimeUnixNano: String(BigInt(nowSec) * 1_000_000_000n),
+              attributes: [{ key: "stillfail.station", value: { stringValue: slowStation.id } }],
+            },
+            {
+              traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+              spanId: "00f067aa0ba902b8",
+              name: "mesh.connect",
+              kind: 1,
+              startTimeUnixNano: String(BigInt(nowSec - 1) * 1_000_000_000n),
+              endTimeUnixNano: String(BigInt(nowSec) * 1_000_000_000n),
+              attributes: [{ key: "stillfail.station", value: { stringValue: fastStation.id } }],
+            },
+          ],
+        }],
+      }],
+    });
+    const t0 = Date.now();
+    const res = await post(h, body, { authorization: `Bearer ${tokens.access_token}` });
+    const elapsed = Date.now() - t0;
+    assert.equal(res.status, 202);
+    assert.ok(elapsed >= 900 && elapsed < 3000, `expected ~1s timeout cap, got ${elapsed}ms`);
+    const spans = google.got[0]!.body.resourceSpans[0].scopeSpans[0].spans;
+    assert.equal(read(spans[0].attributes)["stillfail.station_cloud"], undefined);
+    assert.equal(read(spans[1].attributes)["stillfail.station_cloud"], "offline");
+  } finally {
+    await slowObj.letOnline();
     await h.close();
   }
 });

@@ -1,0 +1,228 @@
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "sql_db"
+
+fn ServeRunner::start_fallback(self : ServeRunner, stream_id : Int) -> Unit {
+  let st = match self.streams.get(stream_id) {
+    Some(s) => s
+    None => return
+  }
+  self.next_req = self.next_req + 1
+  let n = self.next_req
+  st.req_id = n
+  st.phase = PHASE_WAIT_FALLBACK
+  self.req_to_stream.set(n, stream_id)
+  self.say(
+    base_codec::json_obj([
+      ("fallback", base_codec::json_int(n)),
+      ("conn", st.conn),
+      ("head", st.asked),
+      ("body", base_codec::json_str(host_shim::decode_utf8_lossy_bytes(st.rest))),
+    ]),
+  )
+}
+
+fn ServeRunner::finish_fallback(self : ServeRunner, stream_id : Int, said : base_codec::Json) -> Unit {
+  let st = match self.streams.get(stream_id) {
+    Some(s) => s
+    None => return
+  }
+  let status = match builders_core::json_get_last(said, "status") {
+    Some(v) => v
+    None => base_codec::json_int(500)
+  }
+  let mut headers = hdr_from_json(field_or_null(said, "headers"))
+  let text_bytes = match builders_core::json_get_last(said, "text") {
+    Some(base_codec::Json::Str(t)) => t.to_bytes()
+    _ => Bytes::new(0)
+  }
+  let req_headers = field_or_null(st.asked, "headers")
+  let zstd = accepts_zstd(req_headers)
+  let typed = match hdr_get(headers, "content-type") {
+    Some(base_codec::Json::Str(t)) => (t).starts_with("application/json") || (t).starts_with("text/")
+    _ => false
+  }
+  if zstd && typed && text_bytes.length() >= 512 && !hdr_contains(headers, "content-encoding") {
+    st.phase = PHASE_COMPRESS_WHOLE
+    st.pending_status = status
+    st.pending_headers = headers
+    let _ = self.mux.call_async(
+      builders_core::MuxToken::Zstd(stream_id, ZSTD_COMPRESS_FALLBACK),
+      "zstd.compress",
+      base_codec::json_obj([
+        ("level", base_codec::json_int(3)),
+        ("window", base_codec::json_int(20)),
+      ]),
+      Some(text_bytes),
+    )
+    return
+  }
+  if !hdr_contains(headers, "content-length") && !hdr_contains(headers, "content-encoding") {
+    headers = hdr_set(headers, "content-length", base_codec::json_str(text_bytes.length().to_string()))
+  }
+  let head = base_codec::json_obj([
+    ("status", status),
+    ("headers", base_codec::json_obj(headers)),
+  ])
+  self.send_framed_and_close(stream_id, head, text_bytes)
+}
+
+fn ServeRunner::start_relay(self : ServeRunner, stream_id : Int) -> Unit {
+  let st = match self.streams.get(stream_id) {
+    Some(s) => s
+    None => return
+  }
+  self.next_req = self.next_req + 1
+  let n = self.next_req
+  st.req_id = n
+  st.phase = PHASE_RELAY_WAIT_HEAD
+  self.req_to_stream.set(n, stream_id)
+  self.say(
+    base_codec::json_obj([
+      ("fallback", base_codec::json_int(n)),
+      ("conn", st.conn),
+      ("head", st.asked),
+      ("body", base_codec::json_str(host_shim::decode_utf8_lossy_bytes(st.rest))),
+      ("stream", base_codec::json_bool(true)),
+    ]),
+  )
+}
+
+fn ServeRunner::on_relay_head(self : ServeRunner, stream_id : Int, said : base_codec::Json) -> Unit {
+  let st = match self.streams.get(stream_id) {
+    Some(s) => s
+    None => return
+  }
+  let status = match builders_core::json_get_last(said, "status") {
+    Some(v) => v
+    None => base_codec::json_int(500)
+  }
+  let headers = hdr_from_json(field_or_null(said, "headers"))
+  let req_headers = field_or_null(st.asked, "headers")
+  let zstd = accepts_zstd(req_headers)
+  let typed = match hdr_get(headers, "content-type") {
+    Some(base_codec::Json::Str(t)) => (t).starts_with("application/json") || (t).starts_with("text/")
+    _ => false
+  }
+  if zstd && typed && !hdr_contains(headers, "content-encoding") {
+    st.phase = PHASE_RELAY_OPEN_ZSTD
+    st.pending_status = status
+    st.pending_headers = headers
+    let _ = self.mux.call_async(
+      builders_core::MuxToken::Zstd(stream_id, ZSTD_STREAM_OPEN),
+      "zstd.stream",
+      base_codec::json_obj([
+        ("level", base_codec::json_int(3)),
+        ("window", base_codec::json_int(20)),
+      ]),
+      None,
+    )
+    return
+  }
+  self.start_relay_stream(stream_id, status, headers)
+}
+
+fn ServeRunner::start_relay_stream(
+  self : ServeRunner,
+  stream_id : Int,
+  status : base_codec::Json,
+  headers : Array[(String, base_codec::Json)],
+) -> Unit {
+  let st = match self.streams.get(stream_id) {
+    Some(s) => s
+    None => return
+  }
+  st.phase = PHASE_RELAY_STREAMING
+  st.relay_busy = true
+  let head = base_codec::json_obj([
+    ("status", status),
+    ("headers", base_codec::json_obj(headers)),
+  ])
+  let head_bytes = (sql_db::stringify_json(head) + "\n").to_bytes()
+  let framed = frame_bytes(head_bytes)
+  let _ = self.outbox.send(
+    self.mux,
+    stream_id,
+    builders_core::MuxToken::Tagged(stream_id, TOK_RELAY_WRITE, 0.to_int64()),
+    "tcp.write",
+    base_codec::json_obj([("id", st.sock_id)]),
+    Some(framed),
+  )
+}
+
+fn ServeRunner::pump_relay(self : ServeRunner, stream_id : Int) -> Unit {
+  let st = match self.streams.get(stream_id) {
+    Some(s) => s
+    None => return
+  }
+  if st.phase != PHASE_RELAY_STREAMING || st.relay_busy {
+    return
+  }
+  while true {
+    match st.pop_relay() {
+      None => return
+      Some(None) => {
+        // Stream ended cleanly (`done`): close zstd if open, send PIPE_END, then close socket.
+        match st.relay_zstd_id {
+          Some(zid) => {
+            st.relay_zstd_id = None
+            let _ = self.mux.call_async(
+              builders_core::MuxToken::Tagged(0, TOK_IGNORE, 0.to_int64()),
+              "zstd.close",
+              base_codec::json_obj([("id", zid)]),
+              None,
+            )
+          }
+          None => ()
+        }
+        if st.req_id > 0 {
+          self.req_to_stream.remove(st.req_id)
+          st.req_id = 0
+        }
+        st.phase = PHASE_WRITING_CLOSE
+        let _ = self.outbox.send(
+          self.mux,
+          stream_id,
+          builders_core::MuxToken::Tagged(stream_id, TOK_WRITE_CLOSE, 0.to_int64()),
+          "tcp.write",
+          base_codec::json_obj([("id", st.sock_id)]),
+          Some(be32(PIPE_END)),
+        )
+        return
+      }
+      Some(Some(text)) => {
+        let raw = text.to_bytes()
+        match st.relay_zstd_id {
+          Some(zid) => {
+            st.relay_busy = true
+            let _ = self.mux.call_async(
+              builders_core::MuxToken::Zstd(stream_id, ZSTD_RELAY_PUSH),
+              "zstd.push",
+              base_codec::json_obj([("id", zid)]),
+              Some(raw),
+            )
+            return
+          }
+          None => {
+            if raw.length() > 0 {
+              st.relay_busy = true
+              let framed = frame_bytes(raw)
+              let _ = self.outbox.send(
+                self.mux,
+                stream_id,
+                builders_core::MuxToken::Tagged(stream_id, TOK_RELAY_WRITE, 0.to_int64()),
+                "tcp.write",
+                base_codec::json_obj([("id", st.sock_id)]),
+                Some(framed),
+              )
+              return
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// ── Visibility / Workspace Isolation (`serve.mbt:711-811`) ──

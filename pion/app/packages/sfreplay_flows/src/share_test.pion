@@ -6,11 +6,11 @@ import "sfbase"
 import "sfreplay"
 import "ui"
 
-// 48-share (e2e/traces/share.trace: a local still.fail, 82 messages): sharing in and out
+// 48-share (e2e/traces/share.trace: a local still.fail): sharing in and out
 // (a drive's file's 分享). A link shared in from another app's share sheet opens the
 // sheet of chats (发到, shareIn.open); the test chat tapped: the link a card in its composer, sent as its words (its
-// title, then the link). Then a file of the drive right clicked, 分享: read through the core (drive.read) and handed to the
-// system's share sheet (@ui.share).
+// title, then the link). Sharing a drive file starts a core download (download.start).
+// Each download.read chunk streams into the system share sheet via ui::share_begin.
 // (its folder lent first: e2e/flows/15-drive-lend)
 // before it: 15-drive-lend
 
@@ -19,13 +19,16 @@ test "48-share" {
   sfreplay::orders(fn(seed) {
     let f = sfreplay::Flow::start(sfreplay::trace("share"), seed=seed, loc="src/sfreplay/flows/share_test.mbt:12:13-12:67@stillfail")
     f.share_in("https://www.youtube.com/watch?v=e2e105609", title="列表视频105609")
-    // the sheet of chats raised (seen first: run to its rest once it rises, as share_new_chat's)
     f.see("发到", loc="src/sfreplay/flows/share_test.mbt:15:5-15:16@stillfail")
+    // Let the sheet rise fully without tying the wait to the old trace’s first visible frame.
+    f.run_for(ui::move_most_ms)
     f.run_to(sf::presented_rest, loc="src/sfreplay/flows/share_test.mbt:16:5-16:33@stillfail")
     f.see("列表视频105609", loc="src/sfreplay/flows/share_test.mbt:17:5-17:24@stillfail")
     f.see("新建对话", loc="src/sfreplay/flows/share_test.mbt:18:5-18:18@stillfail")
     f.tap("端到端测试", loc="src/sfreplay/flows/share_test.mbt:19:5-19:19@stillfail")
-    // the sheet going down as the chat comes up: the sheet's the later
+    f.answered("shareIn.open", 1, loc="src/sfreplay/flows/share_test.pion@stillfail")
+    // Wait for both the sheet to close and the chat page to slide into place.
+    f.run_for(ui::move_most_ms)
     f.run_to(sf::presented_rest, loc="src/sfreplay/flows/share_test.mbt:21:5-21:33@stillfail")
     f.see("youtube.com", loc="src/sfreplay/flows/share_test.mbt:22:5-22:25@stillfail")
     f.tap("icon:arrow-up", loc="src/sfreplay/flows/share_test.mbt:23:5-23:27@stillfail")
@@ -33,17 +36,24 @@ test "48-share" {
     f.gone("正在发送", loc="src/sfreplay/flows/share_test.mbt:25:5-25:19@stillfail")
     f.see("列表视频105609", loc="src/sfreplay/flows/share_test.mbt:26:5-26:24@stillfail")
     f.back()
+    f.run_for(ui::move_most_ms)
     f.run_to(ui::nav_rest, loc="src/sfreplay/flows/share_test.mbt:28:5-28:27@stillfail")
     f.see("端到端测试", loc="src/sfreplay/flows/share_test.mbt:29:5-29:19@stillfail")
     f.tap("icon:folder", loc="src/sfreplay/flows/share_test.mbt:30:5-30:25@stillfail")
-    f.see("=文件", loc="src/sfreplay/flows/share_test.mbt:31:5-31:17@stillfail")
+    f.run_for(ui::move_most_ms)
+    f.see("远程", loc="src/sfreplay/flows/share_test.pion@stillfail")
+    f.tap("=文件", loc="src/sfreplay/flows/share_test.mbt:31:5-31:17@stillfail")
+    f.see("个人收藏", loc="src/sfreplay/flows/share_test.pion@stillfail")
     // the notch's icon swapping to 文件's ＋
     f.run_for(sfapp::icon_swap_ms)
     f.tap("=e2e-105609", loc="src/sfreplay/flows/share_test.mbt:34:5-34:25@stillfail")
+    f.answered("drive.browse", 1, loc="src/sfreplay/flows/share_test.pion@stillfail")
+    f.run_for(ui::move_most_ms)
     f.run_to(ui::nav_rest, loc="src/sfreplay/flows/share_test.mbt:35:5-35:27@stillfail")
     f.right_click("说明.txt", loc="src/sfreplay/flows/share_test.mbt:36:5-36:28@stillfail")
     f.run_for(motion::presence_in_ms)
     f.tap("分享", loc="src/sfreplay/flows/share_test.mbt:38:5-38:16@stillfail")
+    f.answered("download.done", 1, loc="src/sfreplay/flows/share_test.pion@stillfail")
     f.run_for(motion::presence_out_ms)
     // the file, read through the core, handed to the system's share sheet as it is
     f.until(fn() { f.t.shared_out().length() > 0 }, loc="src/sfreplay/flows/share_test.mbt:41:5-41:52@stillfail")

@@ -1,0 +1,32 @@
+// A Node of the station's own whose download stands still (station/src/updates/index.ts `download`): ended after a minute
+// without a byte, and said so in the words of who asked.
+
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+test "own_node: a download that stands still for a minute is ended and said so" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(!download_stalled(1000L, 1000L + STALLED_AFTER_MS - 1L) && download_stalled(1000L, 1000L + STALLED_AFTER_MS), "a minute with nothing new")
+  let root = station_sys::tmpdir() + "/stillfail-ownnode-stall-" + station_sys::random_hex(4).unwrap_or("0000")
+  let data = root + "/data"
+  let os = station_sys::os_name()
+  let own = require_own_node(own_node_for(data, "24.22.1", os, station_sys::arch_name(), ""), "host own")
+  let got = install_own_node_with(
+    host_runtime::CancelToken::new(), Mutex::new(0), data, own, "https://nodejs.org/dist", os, fn(_p : host_upkeep::Said) -> Unit { () },
+    fn(_url : String) -> Result[String, String] { Ok("0000000000000000000000000000000000000000000000000000000000000000  " + own.build.archive + "\n") },
+    fn(_u : String, _d : String) -> Result[Unit, String] { Err(DOWNLOAD_STALLED) },
+    fn(_t : String, _f : String, _o : String) -> Result[Unit, host_upkeep::Said] { panic("nothing came to unpack") },
+    fn(r : String, p : String) -> Result[Unit, String] { host_upkeep::remove_tree_under_root(r, p) },
+  )
+  match got {
+    Err(why) => {
+      debug_assert(why.say(host_upkeep::words_for("en")) == "Download stalled for a minute", why.say(host_upkeep::words_for("en")))
+      debug_assert(why.say(host_upkeep::words_for("zh")) == host_upkeep::words_for("zh").tr("station.updates.downloadStalled", []), "in Chinese")
+    }
+    Ok(_) => panic("nothing was installed")
+  }
+  // (one that ends by itself is told as it ended, its watch let go of at once)
+  match fetch_unstalled(w, host_runtime::CancelToken::new(), root + "/none", fn(_c : host_runtime::CancelToken) -> Result[Unit, String] { Err("HTTP 503") }) { Err(e) => debug_assert(e == "HTTP 503", e); Ok(_) => panic("it failed") }
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+}

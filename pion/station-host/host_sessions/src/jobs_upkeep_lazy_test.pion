@@ -1,0 +1,140 @@
+// `JobUpkeepJob` opens its read-only reader only for a pass with something to look up: a pass over jobs the gate's
+// `known_terminal` already holds ended within their window opens no SQLite connection and still answers 200.
+
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+test "job upkeep: a steady pass over cached ended jobs opens no reader and still answers" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("jobs-upkeep-lazy")
+  let db_path = dir + "/stillfail.db"
+  let st = jpi_open_file(db_path)
+  jp_add_session(st.db, "s1", None)
+  let now_ms = host_shim::wall_ms()
+  let logs = dir + "/jobs/logs"
+  let _ = station_sys::mkdir_p(logs)
+  jno_must_run(
+    st.db,
+    "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,pgid,exit_code,started_at,ended_at,restarts,log,watch) VALUES('done','s1','done','true',?1,NULL,'done','exited',NULL,0,?2,?3,0,?4,0)",
+    [base_codec::json_str(dir), sql_db::int64_to_json(now_ms - 5000L), sql_db::int64_to_json(now_ms - 1000L), base_codec::json_str(logs + "/done.log")],
+  )
+  jl_must(station_sys::write_file_atomic(logs + "/done.log", "x".to_bytes()), "write done.log")
+
+  let gate = JobUpkeepGate::new()
+  let mut opens = 0
+  let open = fn() -> Result[sql_db::Db, String] {
+    opens = opens + 1
+    job_upkeep_reader(db_path)
+  }
+  let pass = fn() -> Int {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    JobUpkeepJob::{
+      db_path, jobs_dir: dir + "/jobs", now_ms, running_ids: ImmArray::from_array([]), running_logs: ImmArray::from_array([]),
+      waiters: ImmArray::from_array([host_http::Pending::waiting(ch)]), running: AtomicInt::new(1), on_done: None,
+      known_terminal: gate.known_terminal,
+    }.run_opening(open)
+    match ch.try_recv() { Ok(Some(r)) => r.status; _ => -1 }
+  }
+
+  // 1) First pass looks `done` up once and caches its end.
+  jl_must(pass() == 200 && opens == 1, "first pass opened the reader once, got " + opens.to_string())
+  let cached = gate.known_terminal.with_lock(fn(kt : Map[String, Int64]) -> Bool { kt.get("done") == Some(now_ms - 1000L) })
+  jl_must(cached, "done cached with its end")
+  // 2) Steady passes: zero readers opened, file kept, answered 200.
+  for _ in 0..<3 { jl_must(pass() == 200, "steady pass answered 200") }
+  jl_must(opens == 1, "steady passes opened no reader, got " + opens.to_string())
+  jl_must((station_jobs::sys_fs().lstat)(logs + "/done.log").is_some(), "done.log kept")
+  // 3) A new job's file needs a lookup again: one reader for that pass.
+  jl_must(station_sys::write_file_atomic(logs + "/fresh.log", "y".to_bytes()), "write fresh.log")
+  jl_must(pass() == 200 && opens == 2, "a new file opens the reader once more")
+  jl_must((station_jobs::sys_fs().lstat)(logs + "/fresh.log").is_some(), "a fresh orphan is kept")
+
+  st.close()
+  jno_rm_dir(dir)
+}
+
+test "job upkeep: a fresh ask reads ended jobs again, idle or joining a pass in flight" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("jobs-upkeep-fresh")
+  let st = jpi_open_file(dir + "/stillfail.db")
+  jp_add_session(st.db, "s1", None)
+  let now_ms = host_shim::wall_ms()
+  let logs = dir + "/jobs/logs"
+  let exits = dir + "/jobs/exit"
+  let _ = station_sys::mkdir_p(logs)
+  let _ = station_sys::mkdir_p(exits)
+  let fs = station_jobs::sys_fs()
+  let add = fn(id : String) -> Unit {
+    jno_must_run(
+      st.db,
+      "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,pgid,exit_code,started_at,ended_at,restarts,log,watch) VALUES(?1,'s1',?1,'true',?2,NULL,?1,'exited',NULL,0,?3,?4,0,?5,0)",
+      [base_codec::json_str(id), base_codec::json_str(dir), sql_db::int64_to_json(now_ms - 5000L), sql_db::int64_to_json(now_ms - 1000L), base_codec::json_str(logs + "/" + id + ".log")],
+    )
+    jl_must(station_sys::write_file_atomic(logs + "/" + id + ".log", "x".to_bytes()), "write " + id + ".log")
+    jl_must(station_sys::write_file_atomic(exits + "/" + id, "0".to_bytes()), "write " + id + " exit")
+  }
+  // (what the black-box test does: an end moved past the keep window behind the station's back)
+  let age = fn(id : String) -> Unit {
+    jno_must_run(st.db, "UPDATE jobs SET ended_at = ended_at - ?1 WHERE id = ?2", [sql_db::int64_to_json(station_jobs::JOB_LOGS_KEPT_MS + 60000L), base_codec::json_str(id)])
+  }
+  let kept = fn(id : String) -> Bool { (fs.lstat)(logs + "/" + id + ".log").is_some() && (fs.lstat)(exits + "/" + id).is_some() }
+  let gone = fn(id : String) -> Bool { (fs.lstat)(logs + "/" + id + ".log").is_none() && (fs.lstat)(exits + "/" + id).is_none() }
+  let jm = station_jobs::JobManager::new(dir, fs, station_jobs::real_proc_backend(), "", fn(_s : String, _t : String) -> Unit {}, fn(_j : station_jobs::JobRecord) -> Unit {})
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+  let gate = JobUpkeepGate::new()
+  let waits = WaitPool::new(4, 8)
+  let ask = fn(fresh : Bool) -> Channel[host_http::Reply] {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    jl_must(gate.request(waits, box, dir, jm, now_ms, host_http::Pending::waiting(ch), fresh=fresh).is_none(), "upkeep deferred off the actor")
+    ch
+  }
+  let run_next = fn() -> Unit {
+    match waits.queue.try_recv() {
+      Ok(Some(Job::JobUpkeepAsked(j))) => { let _ = waits.held.fetch_add(-1); j.run() }
+      _ => panic("expected a JobUpkeepAsked")
+    }
+    jl_must(match box.receive() { Some(Request::JobUpkeepDone) => true; _ => false }, "pass told it was done")
+    gate.finished(waits, box, dir, jm, now_ms)
+  }
+  let has = fn(id : String) -> Bool { gate.known_terminal.with_lock(fn(kt : Map[String, Int64]) -> Bool { kt.contains(id) }) }
+
+  // 1) Idle: a plain pass caches `one`; its end aged behind the cache is missed until a fresh ask.
+  add("one")
+  let _ = ask(false)
+  run_next()
+  jl_must(has("one") && kept("one"), "one cached and kept")
+  age("one")
+  let _ = ask(false)
+  run_next()
+  jl_must(kept("one") && has("one"), "a plain pass keeps to the cache")
+  let _ = ask(true)
+  jl_must(!has("one"), "an idle fresh ask empties the cache before its pass")
+  run_next()
+  jl_must(gone("one"), "the fresh pass read the aged end and collected one")
+
+  // 2) In flight: a fresh ask joining a pass under way empties the cache before the follow-up pass.
+  add("two")
+  let _ = ask(false)
+  run_next()
+  jl_must(has("two") && kept("two"), "two cached and kept")
+  age("two")
+  let first = ask(false)
+  let second = ask(true)
+  jl_must(gate.in_flight && gate.pending.length() == 1 && gate.pending_fresh, "fresh ask held for the follow-up pass")
+  run_next()
+  jl_must(match first.try_recv() { Ok(Some(r)) => r.status == 200; _ => false }, "first pass answered")
+  jl_must(kept("two") && !gate.pending_fresh && !has("two"), "the pass in flight kept to the cache, the follow-up's emptied it")
+  run_next()
+  jl_must(match second.try_recv() { Ok(Some(r)) => r.status == 200; _ => false }, "follow-up pass answered")
+  jl_must(gone("two") && !gate.in_flight, "the follow-up pass collected two")
+
+  waits.stop()
+  st.close()
+  jno_rm_dir(dir)
+}

@@ -1,0 +1,58 @@
+import "base_codec"
+
+/// When a listed chat was pinned (`build_listed_chat`'s, and `arc_key_live`'s as its Arc top is full): its row's
+/// `pinned` (a moment not 0, or true at its column's moment or its last activity), else its column's (not 0); the
+/// viewer's own mark (`mark`) over it; what is asked here (`overlay`) over both. None where it is not pinned.
+pub fn listed_pinned_at(raw : base_codec::Json, db_pinned_at : Option[Int64], db_last_active : Int64, mark : Option[Int64], overlay : ChatChangeOverlay) -> Option[Int64] {
+  // Pinned state: strictly aligned with `views.ts` (`typeof raw.pinned === "number"`).
+  // If `raw` explicitly has `"pinned"`, obey it; only fall back to `db_pinned_at` (> 0) when `raw.pinned` is absent.
+  let raw_pinned_opt = base_codec::json_get(raw, "pinned")
+  let mut pinned_at : Option[Int64] = None
+  match raw_pinned_opt {
+    Some(pv) => match pv {
+      base_codec::Json::Num(n, repr) => {
+        let v = if repr.length() > 0 {
+          match base_codec::parse_int64_str(repr) {
+            Some(iv) => iv
+            None => n.to_int64()
+          }
+        } else {
+          n.to_int64()
+        }
+        if v != 0L {
+          pinned_at = Some(v)
+        }
+      }
+      base_codec::Json::Bool(b) => if b {
+        match db_pinned_at {
+          Some(v) => if v != 0L { pinned_at = Some(v) } else { pinned_at = Some(db_last_active) }
+          None => { pinned_at = Some(db_last_active) }
+        }
+      }
+      _ => ()
+    }
+    None => match db_pinned_at {
+      Some(v) => if v != 0L { pinned_at = Some(v) }
+      None => ()
+    }
+  }
+  match mark {
+    Some(at) => {
+      pinned_at = Some(at)
+    }
+    None => ()
+  }
+  match overlay.pin_override {
+    Some(true) => {
+      pinned_at = match overlay.pinned_at_override {
+        Some(v) => Some(v)
+        None => Some(db_last_active)
+      }
+    }
+    Some(false) => {
+      pinned_at = None
+    }
+    None => ()
+  }
+  pinned_at
+}

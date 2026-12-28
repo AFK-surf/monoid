@@ -20,7 +20,8 @@ fn bt_open_db(dir : String) -> sql_db::Db {
   st.db
 }
 
-test "remote parity (remote.test.ts:111,153): hourly back-tidied.json cleanup remains due across station restarts and remembers first cleanup on disk" {
+test "remote parity (remote.test.ts:111,153): hourly back-tidied.json cleanup remains due across station restarts and remembers first cleanup on disk" (w : World) {
+  station_sys::set_world(w)
   let dir = bt_scratch("schedule")
   let db = bt_open_db(dir)
   let root = dir + "/remote"
@@ -100,7 +101,8 @@ test "remote parity (remote.test.ts:111,153): hourly back-tidied.json cleanup re
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "remote parity (remote.test.ts:174): station-back/<key> removed after 6h unchanged while newer files and dirs stay" {
+test "remote parity (remote.test.ts:174): station-back/<key> removed after 6h unchanged while newer files and dirs stay" (w : World) {
+  station_sys::set_world(w)
   let dir = bt_scratch("retention")
   let db = bt_open_db(dir)
   let root = dir + "/remote"

@@ -1,6 +1,7 @@
 import "collections"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 // The library's lines to type in as nodes of the window's tree (input_node, textarea_node) as their old ones do
@@ -115,6 +116,61 @@ test "textarea_node: Enter a new line in its words, nothing given up" {
 }
 
 ///|
+test "textarea_node: command_sends submits on Cmd+Enter while Enter stays a newline; field_sends_by switches submit keys reactively" {
+  let f1 = ui::Field::new()
+  let got1 : Array[String] = []
+  let t1 = field_node_case(platform=0, fn(b) {
+    textarea_node(b, f1, placeholder="说明", command_sends=true, submitted=fn(w) { got1.push(w) }) |> ignore
+  })
+  let (x1, y1) = field_middle(t1, "说明")
+  t1.tap(x1, y1)
+  t1.type_text("一")
+  t1.key(ui::key_code_enter)
+  t1.type_text("二")
+  if f1.text() != "一\n二" || got1.length() != 0 {
+    panic("command_sends=true: Enter must insert newline without submitting")
+  }
+  t1.key(ui::key_code_enter, mods=ui::mod_cmd)
+  if got1 != ["一\n二"] {
+    panic("command_sends=true: Cmd+Enter must submit current text")
+  }
+
+  let by_command = signals::signal(false)
+  let f2 = ui::Field::new()
+  let got2 : Array[String] = []
+  let t2 = field_node_case(platform=0, fn(b) {
+    let typed = textarea_node(b, f2, placeholder="回复", submitted=fn(w) { got2.push(w) })
+    ui::field_sends_by(typed, fn() {
+      let cmd = by_command.get()
+      (enter_sends(command=cmd), command_sends(cmd))
+    })
+  })
+  let (x2, y2) = field_middle(t2, "回复")
+  t2.tap(x2, y2)
+  t2.type_text("甲")
+  t2.key(ui::key_code_enter, mods=ui::mod_shift_key)
+  t2.type_text("乙")
+  if f2.text() != "甲\n乙" || got2.length() != 0 {
+    panic("field_sends_by enter mode: Shift+Enter must insert newline without submitting")
+  }
+  t2.key(ui::key_code_enter)
+  if got2 != ["甲\n乙"] {
+    panic("field_sends_by enter mode: Enter must submit")
+  }
+  by_command.set(true)
+  t2.draw()
+  t2.key(ui::key_code_enter)
+  t2.type_text("丙")
+  if f2.text() != "甲\n乙\n丙" || got2.length() != 1 {
+    panic("field_sends_by command mode: Enter must insert newline without submitting")
+  }
+  t2.key(ui::key_code_enter, mods=ui::mod_cmd)
+  if got2 != ["甲\n乙", "甲\n乙\n丙"] {
+    panic("field_sends_by command mode: Cmd+Enter must submit")
+  }
+}
+
+///|
 test "input_node in a layer that gives it the focus as it opens: opened, its; closed, back on what had it; opened again with the same Field, its again" {
   let open = signals::signal(false)
   let f = ui::Field::new()
@@ -171,4 +227,185 @@ test "field_node: its label tapped while what is typed in is disabled, the focus
   })
   t.tap_text("名字")
   if !(collections::opt_map(t.focused(), fn(s) { s.label }) == None) { panic("assert_eq failed at field_node_wbtest.mbt:176") }
+}
+
+///|
+test "input_node with room for more lines (`most`): empty and of one line it is a one-line field's height; two pasted, or Shift+Enter, are kept and it grows, up to `most`; Enter gives them up" {
+  for case in [(0, false), (2, false), (0, true)] {
+    let (platform, small) = case
+    let (one, many) = (ui::Field::new(), ui::Field::new())
+    let said : Array[String] = []
+    let t = field_node_case(platform=platform, fn(b) {
+      b.gap(.Is(12.0)) |> ignore
+      input_node(b, one, placeholder="名字", small=small) |> ignore
+      input_node(b, many, placeholder="备注", small=small, most=3, submitted=fn(w) { said.push(w) }) |> ignore
+    })
+    let frame_h = fn(label : String) {
+      // (its field and the room its frame has round it)
+      let (_, y, _, h) = t.get(.TextField, label=label).rect
+      (y, h)
+    }
+    let (_, h0) = frame_h("名字")
+    let (y1, h1) = frame_h("备注")
+    if h0 != h1 { panic("platform \{platform}: one line \{h1} tall, a one-line field \{h0}") }
+    many.focus()
+    t.draw()
+    t.paste("甲\n乙")
+    t.run_for(ui::move_most_ms)
+    if many.text() != "甲\n乙" { panic("platform \{platform}: pasted: " + many.text()) }
+    let (y2, h2) = frame_h("备注")
+    if (h2 - 2.0 * h1).abs() > 0.5 || (y2 - y1).abs() > 0.5 { panic("platform \{platform}: two lines at \{y2} \{h2} tall, one at \{y1} \{h1}") }
+    t.key(ui::key_enter, mods=ui::mod_shift_key)
+    t.type_text("丙")
+    t.key(ui::key_enter, mods=ui::mod_shift_key)
+    t.type_text("丁")
+    t.run_for(ui::move_most_ms)
+    let (_, h4) = frame_h("备注")
+    if (h4 - 3.0 * h1).abs() > 0.5 { panic("platform \{platform}: four lines \{h4} tall, one \{h1}") }
+    t.key(ui::key_enter)
+    if said != ["甲\n乙\n丙\n丁"] { panic("platform \{platform}: Enter: " + said.join("|")) }
+    if !(t.audit() == []) { panic("platform \{platform}: " + t.audit().join("; ")) }
+  }
+}
+
+///|
+/// A private key's lines, made up (no key: its body says what it is).
+let made_up_pem : String = "-----BEGIN PRIVATE KEY-----\nTUFERS1VUC1GT1ItVEVTVFM=\nTk9ULUEtS0VZ\n-----END PRIVATE KEY-----\n"
+
+///|
+test "input_node, secret: a PEM key pasted keeps its line breaks, told once, undone at once, put in at the caret" {
+  for platform in [0, 2] {
+    for pem in [made_up_pem, made_up_pem.split("\n").join("\r\n")] {
+      let f = ui::Field::new()
+      let told : Array[String] = []
+      let t = field_node_case(platform=platform, fn(b) {
+        input_node(b, f, label="密钥", secret=true, edited=fn(w) { told.push(w) }) |> ignore
+      })
+      let (x, y) = field_middle(t, "密钥")
+      let high = t.get(.TextField, label="密钥").rect.3
+      t.tap(x, y)
+      t.paste(pem)
+      t.draw()
+      if !(f.text() == pem) { panic("platform \{platform}: the key pasted is another") }
+      if !(told == [pem]) { panic("platform \{platform}: told \{told.length()} times") }
+      if !(t.get(.TextField, label="密钥").rect.3 == high) { panic("platform \{platform}: a field of one line grown") }
+      if !(t.find("BEGIN") is None) { panic("platform \{platform}: a secret drawn as written") }
+      // (typed on after it, its line breaks as they were)
+      t.type_text("x")
+      if !(f.text() == pem + "x") { panic("platform \{platform}: what was typed after it changed it") }
+      if platform == 0 {
+        t.key(ui::key_of_char('z'), mods=ui::mod_cmd)
+        t.key(ui::key_of_char('z'), mods=ui::mod_cmd)
+        if !(f.text() == "") { panic("the paste is not undone: \{utf16::len(f.text())} left") }
+      }
+    }
+  }
+}
+
+///|
+test "input_node, secret: several lines pasted over what is picked, in its place alone" {
+  let f = ui::Field::new(text="ab")
+  let t = field_node_case(fn(b) { input_node(b, f, label="密钥", secret=true) |> ignore })
+  let (x, y) = field_middle(t, "密钥")
+  t.tap(x, y)
+  f.pick(1, 2)
+  t.paste("1\n2")
+  if !(f.text() == "a1\n2" && f.selection() == (4, 4)) { panic("put elsewhere") }
+}
+
+///|
+test "input_node, secret: several lines pasted over what is picked leave what was typed before to undo, told once" {
+  for platform in [0, 1, 2, 3] {
+    for lines in ["1 2", "1\n2", "1\r\n2\n"] {
+      let f = ui::Field::new()
+      let told : Array[String] = []
+      let edits : Array[ui::FieldEdit] = []
+      let t = field_node_case(platform=platform, fn(b) {
+        input_node(b, f, label="密钥", secret=true, edited=fn(w) { told.push(w) }, edit=fn(e) { edits.push(e) }) |> ignore
+      })
+      let (x, y) = field_middle(t, "密钥")
+      let high = t.get(.TextField, label="密钥").rect.3
+      t.tap(x, y)
+      t.paste("Q😀好T")
+      // (picked from its end back to its start: undone, the caret stands at the start again)
+      f.pick(4, 1)
+      t.draw()
+      told.clear()
+      edits.clear()
+      t.paste(lines)
+      let whole = "Q" + lines + "T"
+      if !(f.text() == whole && told == [whole]) { panic("platform \{platform}: put in otherwise, or told \{told.length()} times") }
+      if !(edits.length() == 1 && edits[0].by == ui::FieldEditBy::Pasted && edits[0].was_selection == (4, 1)) {
+        panic("platform \{platform}: \{edits.length()} edits told, or not as a paste")
+      }
+      for _ in 0..<2 {
+        t.draw()
+        if !(t.get(.TextField, label="密钥").rect.3 == high) { panic("platform \{platform}: a field of one line grown") }
+      }
+      let held = if platform <= 1 { ui::mod_cmd } else { ui::mod_ctrl }
+      let z = ui::key_of_char('z')
+      t.key(z, mods=held)
+      if !(f.text() == "Q😀好T" && f.selection() == (4, 1)) { panic("platform \{platform}: the paste undone is not what was") }
+      t.key(z, mods=held)
+      if !(f.text() == "") { panic("platform \{platform}: what was before the paste is not undone") }
+      t.key(z, mods=held + ui::mod_shift_key)
+      t.key(z, mods=held + ui::mod_shift_key)
+      if !(f.text() == whole) { panic("platform \{platform}: the paste is not done again") }
+    }
+  }
+}
+
+///|
+test "input_node: one line pasted with a break after it goes in without it, a secret or not; several in a field shown are one line" {
+  for secret in [true, false] {
+    let f = ui::Field::new()
+    let t = field_node_case(fn(b) { input_node(b, f, label="令牌", secret=secret) |> ignore })
+    let (x, y) = field_middle(t, "令牌")
+    t.tap(x, y)
+    t.paste("made-up-token\n")
+    if !(f.text() == "made-up-token") { panic("secret \{secret}: the break after it kept") }
+  }
+  let f = ui::Field::new()
+  let t = field_node_case(fn(b) { input_node(b, f, label="名字") |> ignore })
+  let (x, y) = field_middle(t, "名字")
+  t.tap(x, y)
+  t.paste("a\nb")
+  if !(f.text() == "a b") { panic("a field shown on one line holds a break") }
+}
+
+///|
+/// Several lines put in a secret field by an Android keyboard itself (its clipboard's row, a voice): `way` 0 the edit
+/// told and what the field holds then, 1 what it holds then alone, 2 the words committed.
+fn keyboard_lines(way : Int) -> Unit {
+  let f = ui::Field::new(text="Q😀好T")
+  let told : Array[String] = []
+  let said : Array[String] = []
+  let t = field_node_case(platform=2, fn(b) {
+    input_node(b, f, label="密钥", secret=true, edited=fn(w) { told.push(w) }, submitted=fn(w) { said.push(w) }) |> ignore
+  })
+  f.focus()
+  t.draw()
+  f.pick(4, 1)
+  t.draw()
+  let lines = "上\r\n下😀\n尾\n"
+  let whole = "Q" + lines + "T"
+  let at = 1 + utf16::len(lines)
+  match way {
+    0 => t.ime_state_op(whole, at, at, 1, 4, lines)
+    1 => t.ime_state(whole, at, at)
+    _ => t.type_text(lines)
+  }
+  t.draw()
+  if !(f.text() == whole && f.selection() == (at, at)) { panic("way \{way}: put in as " + utf16::debug_quote(f.text())) }
+  if !(told == [whole]) { panic("way \{way}: told \{told.length()} times") }
+  t.key(ui::key_of_char('z'), mods=ui::mod_ctrl)
+  if !(f.text() == "Q😀好T" && f.selection() == (4, 1)) { panic("way \{way}: undone to " + utf16::debug_quote(f.text())) }
+  t.key(ui::key_of_char('z'), mods=ui::mod_ctrl + ui::mod_shift_key)
+  t.key(ui::key_enter)
+  if !(said == [whole]) { panic("way \{way}: Enter gave " + utf16::debug_quote(said.join("|"))) }
+}
+
+///|
+test "input_node, secret: several lines an Android keyboard puts in itself keep their line breaks, however it tells them" {
+  for way in [0, 1, 2] { keyboard_lines(way) }
 }

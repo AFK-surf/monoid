@@ -1,0 +1,91 @@
+import "comma_tokens"
+import "view"
+
+// A panel's stage in Comma's look (comma_look_now): Comma's Share as Image dialog (TextShareImageDialog.tsx, its Pion
+// port `share_image_dialog`) in place of the night stage_node draws. The stage is presented as the app's centred dialog
+// (panel_centred_node: its surface, its title and close key, its foot's buttons in its corner, as every dialog of
+// Comma's look has them), stage_comma_w wide; what it holds in a well (`rounded-lg`: the popup's ground, the window's
+// with a hairline in dark) drawn smaller where the well has not the room (stage_fit_node, `2xl` in), what is chosen of
+// it (`above`) under the well. Its words follow the theme (stage_ink, stage_dim) and its buttons are Comma's
+// (button_node leaves `on_night` to the night stage).
+
+///|
+/// How wide the Comma stage dialog is laid out (`w-[min(560px,…)]`).
+let stage_comma_w : Double = 560.0
+
+///|
+/// The share of the window the Comma stage dialog's body is at most (as tall as the card it holds up to that, the card
+/// drawn smaller where it is taller: `h-[min(820px,…)]`).
+let stage_comma_tall : Double = 0.92
+
+///|
+/// Stage `x` as Comma's Share as Image dialog: a centred panel of its title, what it holds in a well with what is
+/// chosen of it under that, and its foot.
+fn stage_comma_panel(x : PanelOf) -> PanelOf {
+  let held = x.nodes.body
+  let most = x.w
+  let scroll = x.stage_scroll
+  let bg = x.stage_bg
+  let above = x.above
+  let body = fn(v : view::View, close : () -> Unit) {
+    v.box(fn(col) {
+      col
+      .fills_across(.Is(true), loc="src/controls/stage_comma_node.pion@ui")
+      .shrink(.Is(1.0), loc="src/controls/stage_comma_node.pion@ui")
+      .min_height(.Is(Some(0.0)), loc="src/controls/stage_comma_node.pion@ui")
+      .gap(.Is(comma_tokens::space_lg), loc="src/controls/stage_comma_node.pion@ui")
+      |> ignore
+      col.box(fn(well) {
+        well
+        .fills_across(.Is(true), loc="src/controls/stage_comma_node.pion@ui")
+        .shrink(.Is(1.0), loc="src/controls/stage_comma_node.pion@ui")
+        .min_height(.Is(Some(0.0)), loc="src/controls/stage_comma_node.pion@ui")
+        .padding(.Is((comma_tokens::space_2xl, comma_tokens::space_2xl, comma_tokens::space_2xl, comma_tokens::space_2xl)), loc="src/controls/stage_comma_node.pion@ui")
+        .radius(.Is(comma_tokens::radius_lg), loc="src/controls/stage_comma_node.pion@ui")
+        .clips(.Is(true), loc="src/controls/stage_comma_node.pion@ui")
+        .ground(.By(fn() {
+          let t = theme()
+          if t.dark { t.p.sidebar } else { t.p.canvas }
+        }), loc="src/controls/stage_comma_node.pion@ui")
+        .edge(.By(fn() {
+          let t = theme()
+          if t.dark { (comma_surface_edge_w, t.p.line) } else { (0.0, 0L) }
+        }), loc="src/controls/stage_comma_node.pion@ui")
+        |> ignore
+        match scroll {
+          Some(sc) => stage_scroll_node(well, most, sc, bg, fn() { 1.0 }, fn(b) { held(b, close) })
+          Option::None => stage_fit_node(well, most, fn() { 1.0 }, fn(b) { held(b, close) })
+        }
+      }, loc="src/controls/stage_comma_node.pion@ui")
+      |> ignore
+      match above {
+        Some(f) =>
+        col.box(fn(u) {
+          u
+          .fills_across(.Is(true), loc="src/controls/stage_comma_node.pion@ui")
+          .lines_up(.Is(Some(.Middle)), loc="src/controls/stage_comma_node.pion@ui")
+          .gap(.Is(comma_tokens::space_md), loc="src/controls/stage_comma_node.pion@ui")
+          |> ignore
+          f(u)
+        }, loc="src/controls/stage_comma_node.pion@ui")
+        |> ignore
+        Option::None => ()
+      }
+    }, loc="src/controls/stage_comma_node.pion@ui")
+    |> ignore
+  }
+  PanelOf::{ ..x, w: stage_comma_w, tall: stage_comma_tall, stage: false, stage_scroll: None, stage_bg: None, above: None, nodes: PanelNodes::{ ..x.nodes, body: body, hugs: true } }
+}
+
+///|
+/// The ink of words over a stage, on what the stage draws them over: the night's white, or the theme's text in Comma's
+/// dialog (stage_comma_panel).
+pub fn stage_ink() -> Int64 {
+  if comma_look_now() { theme().p.text } else { share_ink }
+}
+
+///|
+/// The ink of what is said less over a stage (stage_ink's thinned): the night's dim white, or the theme's subtle.
+pub fn stage_dim() -> Int64 {
+  if comma_look_now() { theme().p.subtle } else { share_dim }
+}

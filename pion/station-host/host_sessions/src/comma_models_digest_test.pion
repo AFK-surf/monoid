@@ -1,0 +1,49 @@
+// The Comma Task models cache (comma_live.pion) keeps what it was built of as digests, never the config's or the
+// statuses' whole text, and is hit and missed as before.
+
+import "base_codec"
+import "station_jobs"
+import "station_sys"
+
+test "comma-models: the cache keeps digests of the config and statuses, hit and missed by them" (w : World) {
+  station_sys::set_world(w)
+  let root = scratch("comma-models-digest")
+  let cfg = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"models\":[\"claude-sonnet-4-5\"]}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "write profiles")
+  let statuses : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
+  let _ = comma_task_models_compute(root, "ws", "ws", statuses, "sig-a")
+  let kept = COMMA_MODELS_CACHE.with_lock(fn(mc) {
+    let kept = match mc.get(comma_models_cache_key(root, "ws")) { Some(e) => e.config_hash; None => "" }
+    kept
+  })
+  debug_assert(kept.length() == 64 && kept != cfg, "the config kept as its digest: " + kept)
+  let _ = comma_task_models_compute(root, "ws", "ws", statuses, "sig-a")
+  debug_assert(comma_models_build_count(root, "ws") == 1, "the same config and statuses: a hit")
+  let _ = comma_task_models_compute(root, "ws", "ws", statuses, "sig-b")
+  debug_assert(comma_models_build_count(root, "ws") == 2, "other statuses: built again")
+  let cfg2 = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\"]}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg2.to_bytes()), "write profiles again")
+  let (m, _) = comma_task_models_compute(root, "ws", "ws", statuses, "sig-b")
+  debug_assert(comma_models_build_count(root, "ws") == 3 && m["claude"].contains("claude-opus-5-5"), "another config: built again")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "comma-models: the statuses read from the store said as a digest, never their text" {
+  let db = acp_open_db()
+  let (none, sig0) = comma_read_profile_statuses_db(db)
+  debug_assert(none.length() == 0 && sig0 == "", "no row: no statuses and no digest")
+  let check = "{\"state\":\"ok\",\"account\":\"lin@example.com\",\"models\":[\"claude-sonnet-4-5\"]}"
+  debug_assert(db.run("INSERT INTO profile_status(profile, check_json) VALUES('p1', ?1)", [base_codec::json_str(check)]).is_ok(), "insert p1")
+  let (got, sig1) = comma_read_profile_statuses_db(db)
+  debug_assert(got.length() == 1 && got.contains("p1"), "its row read")
+  debug_assert(sig1.length() == 64, "a SHA-256 digest: " + sig1)
+  for i in 0..<sig1.length() {
+    let c = sig1.code_unit_at(i)
+    debug_assert((c >= 48 && c <= 57) || (c >= 97 && c <= 102), "lower-case hex: " + sig1)
+  }
+  debug_assert(!sig1.contains("p1") && !sig1.contains("lin@example.com") && !sig1.contains("claude"), "none of the text in it")
+  debug_assert(comma_read_profile_statuses_db(db).1 == sig1, "the same rows: the same digest")
+  debug_assert(db.run("UPDATE profile_status SET check_json='{\"state\":\"spent\"}' WHERE profile='p1'", []).is_ok(), "change p1")
+  debug_assert(comma_read_profile_statuses_db(db).1 != sig1, "other statuses: another digest")
+  db.close()
+}

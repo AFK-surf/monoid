@@ -15,6 +15,74 @@ import "view"
 // asked first (@sf.confirm).
 
 ///|
+test "the sidebar can rename a chat whose client key only the list knows" {
+  // The list keeps the local key after creation. The menu reads the station's row without it.
+  let title = "整理发布清单"
+  let row = sffixture::listed_row(sffixture::row("c1", title, "ws1/st1", "刚刚", collections::ordered_map_from_array([
+    ("clientKey", settings::str("new:local-1")), ("pinned", codec::Json::True),
+  ])))
+  let day = settings::obj([("label", settings::str("已固定")), ("items", codec::Json::Array([row]))])
+  let listed = wide_bar_edit("chats", fn(_) { Some(settings::obj([("days", codec::Json::Array([day]))])) })
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    let calls : Array[Made] = []
+    let t = wide_bar_at(calls, over=listed)
+    t.set_frame_period(1000.0 / fps)
+    let (_, x, y, w, h, _) = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(word) { word.0 == title && word.1 < 300.0 }))
+    t.right_click(x + w / 2.0, y + h / 2.0)
+    open_chat_group(t, sf::t("web-main.chat.title"))
+    t.tap_text(sf::t("web-main.chat.rename"))
+    t.run_for(ui::move_most_ms)
+    let (active, words, _, _) = t.ime()
+    if !active || words != title { panic("Rename must focus the title in the clicked row") }
+    t.type_text("发布清单已确认")
+    t.enter()
+    let sent = named(calls, "chat.rename")
+    if sent.length() != 1 || settings::text(Some(sent[0].params), "session") != "s-c1" || settings::text(Some(sent[0].params), "title") != "发布清单已确认" {
+      panic("Enter must rename the clicked chat once")
+    }
+  }
+}
+
+///|
+test "the chat page can rename a chat missing from the sidebar" {
+  let no_rows = wide_bar_edit("chats", fn(_) { Some(settings::obj([("days", codec::Json::Array([]))])) })
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    let calls : Array[Made] = []
+    let t = wide_bar_at(calls, over=no_rows)
+    t.set_frame_period(1000.0 / fps)
+    for action in ["cancel", "save", "clear"] {
+      wide_bar_tap(t, collections::opt_unwrap(wide_bar_button(t, sf::t("common.more"))))
+      open_chat_group(t, sf::t("web-main.chat.title"))
+      t.tap_text(sf::t("web-main.chat.rename"))
+      t.run_for(ui::move_most_ms)
+      let (active, title, _, _) = t.ime()
+      if t.find(sf::t("android-chat.rename.title")) is None || !active || title != "整理发布清单" {
+        panic("Rename must open a focused field with the current title")
+      }
+      if action == "clear" {
+        t.drive("clear\n") |> ignore
+      } else {
+        t.type_text(" v2")
+      }
+      t.draw()
+      t.tap_text(if action == "cancel" { sf::t("common.cancel") } else { sf::t("common.save") })
+      t.run_for(ui::move_most_ms)
+      let sent = named(calls, "chat.rename")
+      if action == "cancel" {
+        if !sent.is_empty() { panic("Cancel changed the title") }
+        continue
+      }
+      if sent.length() != (if action == "save" { 1 } else { 2 }) { panic("Each save must rename the chat once") }
+      let p = Some(sent[sent.length() - 1].params)
+      let expected = if action == "clear" { "" } else { "整理发布清单 v2" }
+      if settings::text(p, "station") != "ws1/st1" || settings::text(p, "session") != "s-c1" || settings::number(p, "thread") != 7.0 || settings::text(p, "title") != expected {
+        panic("Save must send the edited title to the open chat")
+      }
+    }
+  }
+}
+
+///|
 test "renaming the chat: asked for its name, an empty one said too (named anew, as its note says)" {
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-info")
@@ -82,15 +150,6 @@ test "a list's panel as tall as what it holds, its share of the window the most 
 // where its words stand.
 
 ///|
-/// The corner rule's faults known in the context's dialog in a wide window's middle (Tester::corners_known), kept till
-/// the panels' layout is decided (the coordinator of the migration, 2026-11-12): its last row's ground under the hand or
-/// with the focus (choice_row_node's, 14 round) stands 16 in from the dialog's sides and 24 over its foot, in its 38
-/// corners, as far from neither edge as from the other, so no corner of it is concentric there (38 − 24 = 14 by its
-/// foot, 38 − 16 = 22 by its side). What would mend it: the row 16 over the foot too, its corner 22.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order_test.pion: context_corners_known
-
-///|
 test "an agent's context: how often its runtime session compacted it said over what can be done to it, the tile as it was; never yet, nothing" {
   let said = "当前会话已压缩 3 次"
   for mode in ["chat-agent-compacted", "chat-agent-context"] {
@@ -127,6 +186,18 @@ test "an agent's context: how often its runtime session compacted it said over w
 }
 
 ///|
+test "an agent compacted often: no count on its capsule in the chat's bar, its card still saying how often and offering to start afresh" {
+  for wide in [false, true] {
+    let calls : Array[Made] = []
+    let t = decide_core(calls, "chat-agent-compacted-red", wide=wide)
+    let words = collections::arr_map(t.words(), fn(w) { w.0 })
+    if collections::arr_any(words, fn(w) { w.contains("×") }) { panic("wide=\{wide}: a count on the capsule: \{repr_array(collections::arr_map(words, fn(e) { utf16::debug_quote(e) }))}") }
+    if !(t.find("上下文已压缩 12 次（近 3 小时 6 次）") is Some(_)) { panic("wide=\{wide}: the card's note: \{repr_array(collections::arr_map(words, fn(e) { utf16::debug_quote(e) }))}") }
+    if !(t.find(sf::t("web-main.chat.afresh")) is Some(_)) { panic("wide=\{wide}: the note offers to start afresh") }
+  }
+}
+
+///|
 /// The fixture's agent card (decide_core's `chat-agent-unsaid`, its context compactable and clearable) on a window of
 /// `platform`, 390×844, or 1200×800 where `wide`; its context's tile pressed, the panel come to rest (with `rest`, else
 /// at the frame it opened in).
@@ -145,9 +216,6 @@ fn context_up(calls : Array[Made], platform? : Int, wide? : Bool, rest? : Bool) 
   open_fixture_over("chat-agent-unsaid", src)
   let (w, h) = if wide { (1200.0, 800.0) } else { (390.0, 844.0) }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_asks_wbtest.mbt:127:11-127:89@stillfail")
-  if wide {
-    t.corners_known(context_corners_known)
-  }
   t.run_for(ui::move_most_ms)
   let tile = if t.find("压缩上下文") is Some(_) { "压缩上下文" } else { "上下文" }
   t.tap_text(tile)
@@ -212,7 +280,7 @@ fn card_and_context(t : ui::Tester) -> (Bool, Bool) {
 ///|
 test "an agent's context a step further in from its card (the presenters' step, 2026-11-10): Escape and back are back to the card, nothing done" {
   // (it used to stand over the card, Escape closing it alone; the card closes for it now, a step further in: the
-  // presenters' rule, apps/mbui/AGENTS.md 弹层里往里走)
+  // presenters' rule, the MoonBit app's AGENTS.md 弹层里往里走)
   for screen in [(2, false), (0, false), (0, true)] {
     let about = "platform \{screen.0}, wide \{screen.1}"
     for how in ["escape", "back", "back key"] {
@@ -293,8 +361,8 @@ test "an agent's context: its title over its rows, each row's note under its nam
     if screen.1 {
       // in the middle of the window: neither at its foot nor at its side
       if !(title.0 > 200.0 && title.0 < 800.0 && title.1 > 100.0 && title.1 < 500.0) { panic("assertion failed at chat_asks_wbtest.mbt:275: \{about}: \{repr_tuple([dmath::format_double_shortest(title.0), dmath::format_double_shortest(title.1), dmath::format_double_shortest(title.2), dmath::format_double_shortest(title.3)])}") }
-      // (the corner rule's faults there, those known and no more: context_corners_known)
-      if !(collections::arr_map(t.corner_faults(), ui::corner_fault_unplaced) == collections::arr_map(context_corners_known, ui::corner_fault_unplaced)) { panic("assert_eq failed at chat_asks_wbtest.mbt:277: " + about) }
+      // (its last row concentric with its foot corners)
+      if !(t.corner_faults() == []) { panic("assert_eq failed at chat_asks_wbtest.mbt:277: " + about) }
     } else {
       // a sheet from the foot: its rows in the window's lower half
       if !(clear_note.1 > 422.0) { panic("assertion failed at chat_asks_wbtest.mbt:284: \{about}: \{repr_tuple([dmath::format_double_shortest(clear_note.0), dmath::format_double_shortest(clear_note.1), dmath::format_double_shortest(clear_note.2), dmath::format_double_shortest(clear_note.3)])}") }

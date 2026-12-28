@@ -86,7 +86,7 @@ pub fn open_cards_fixture(mode : String) -> Unit {
   }
 }
 
-// ── Markdown's tables and code (MBUI_FIXTURE=chat-md) ───────────────────
+// ── Markdown's tables and code (STILLFAIL_FIXTURE=chat-md) ───────────────────
 
 ///|
 /// What a fixture mode of this slice opens over Home (sffix's main, as the app starts).
@@ -105,25 +105,30 @@ pub fn open_fixture(mode : String) -> Unit {
     }
     // the wide frame's (wide_panel.mbt): the chat's "…" open, its services' popover, what is opened beside it
     // the wide frame's (wide_panel.mbt): the chat's "…" open, its services' popover, what is opened beside it
-    "chat-letters-pop" | "chat-opener-pop" | "chat-opened-pop" => sfdesk::open_info_pop()
-    "chat-subchats-pop" | "chat-subchats-many" | "chat-subchats-one" | "chat-subchats-one-note" | "chat-subchats-tall" | "chat-subchats-done-only" | "chat-subchats-done-many" | "chat-subchats-idle" =>
+    "chat-letters-pop" | "chat-opener-pop" | "chat-opened-pop" | "chat-colab-gpu-info-pop" | "chat-colab-gpu-multi-info-pop" => sfdesk::open_info_pop()
+    "chat-colab-gpu-pop" | "chat-colab-gpu-multi-pop" => sfdesk::open_gpus_pop()
+    "chat-subchats-pop" | "chat-subchats-many" | "chat-subchats-watch" | "chat-subchats-one" | "chat-subchats-one-note" | "chat-subchats-tall" | "chat-subchats-done-only" | "chat-subchats-done-many" | "chat-subchats-idle" =>
     sfdesk::open_subchats_pop()
     "chat-jobs-pop" => {
       sfdesk::open_jobs_pop()
       sfdesk::open_job_pop("j-ci")
     }
     "home-attention" | "home-attention-login" | "home-shared-bell" => sfdesk::open_attention()
+    // (the sidebar foot's 运行中 list open over its chip)
+    "chat-jobs-unified-side" => sfdesk::pick_job("j-pack")
+    "home-foot-unified" | "home-foot-dense" => sfdesk::wide.jobs_open.set(true)
     // (what is beside it: the made-up core keeps it so, fixture.mbt fixture_chat_tabs)
     // (what is beside it: the made-up core keeps it so, fixture.mbt fixture_chat_tabs)
     "chat-letters-side" => {
       sfdesk::letters_to_list(r)
-      dui.letters_held.set(r.station + "\u{1}" + r.session, 7.0)
+      dui.letters_held.set(r.station + "\u{1}" + r.session, (r.station, 7.0))
     }
-    "chat-model-pop" => sfpages::open_triple(r.station, "session:s-c1")
+    // (a schedule's 配置与日志 beside the chat)
+    "chat-jobs-schedule-config-side" => sfdesk::show_job_config()
+    "chat-model-pop" | "chat-model-pop-acp" => sfpages::open_triple(r.station, "session:s-c1")
     "chat-model-accounts" => sfpages::open_triple_accounts(r.station, "session:s-c1")
     // (what is typed is looked for as the bar is first drawn)
-    // (what is typed is looked for as the bar is first drawn)
-    "chat-find" => sfpages::find_preset(side_key(r), "截图")
+    "chat-find" => find_at_start.v = Some((side_key(r), "截图"))
     // the long chat of two people (outline_fixture.mbt), the list away from its end, at a message of 昨天's; its
     // outline opened from what shows (its rail on a wide page, else its round button), words typed in it
     // (chat-outline-long: one of 240 said by people, its list holding the last forty, its outline open)
@@ -146,7 +151,7 @@ pub fn open_fixture(mode : String) -> Unit {
     }
     // its station's card, from the agent's
     // its station's card, from the agent's
-    "chat-peek" => settings::open_station_peek(r.station, from=.Unanchored)
+    "chat-peek" | "chat-peek-console-only" | "chat-peek-console-machine" => settings::open_station_peek(r.station, from=.Unanchored)
     _ => ()
   }
 }
@@ -157,20 +162,21 @@ pub fn open_fixture(mode : String) -> Unit {
 fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   match mode {
-    "chat-info" | "chat-info-bare" | "chat-letters-info" | "chat-info-pulls" | "chat-opener-info" | "chat-opened-info" =>
+    "chat-info" | "chat-info-bare" | "chat-letters-info" | "chat-info-pulls" | "chat-opener-info" | "chat-opened-info" | "chat-colab-gpu-info" | "chat-colab-gpu-multi-info" =>
     open_info(src, r)
+    "chat-colab-gpu-sheet" | "chat-colab-gpu-multi-sheet" => open_colab_gpus(src, r)
     // what is done with it, from its "…": the menu a row of the list has, the page's own among it
     // what is done with it, from its "…": the menu a row of the list has, the page's own among it
     // its bar's "…" pressed on a phone (chat_bar_node's), its project and tags offered
     "projects-chat-more" => {
       sf::set_words(sfbase::fill)
-      let chat = src.topic("chat", sfbase::chat_params(r)).get().value
+      let chat = sfbase::chat_head_raw(src, r)
       sfpages::open_chat_menu(src, "ws1", r, sfpages::chat_extra_items(src, r, chat), from=sf::at_point(370.0, 60.0), along=.End, lead=chat_more_lead(r, chat))
     }
     "chat-actions" => {
       // (before the app says its words as it starts: the menu's are said here)
       sf::set_words(sfbase::fill)
-      sfpages::open_chat_menu(src, "ws1", r, sfpages::chat_extra_items(src, r, src.topic("chat", sfbase::chat_params(r)).get().value), from=sf::at_point(195.0, 800.0))
+      sfpages::open_chat_menu(src, "ws1", r, sfpages::chat_extra_items(src, r, sfbase::chat_head_raw(src, r)), from=sf::at_point(195.0, 800.0))
     }
     // its station away, gone on with on another (sfpages chat_handoff.mbt): its "…" with 在其他 station 接着做; the
     // stations picked among; what it means on Maple; that asked, at work (-busy) or refused (-refused)
@@ -178,7 +184,7 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
     // stations picked among; what it means on Maple; that asked, at work (-busy) or refused (-refused)
     "chat-handoff" => {
       sf::set_words(sfbase::fill)
-      sfpages::open_chat_menu(src, "ws1", r, sfpages::chat_extra_items(src, r, src.topic("chat", sfbase::chat_params(r)).get().value), from=sf::at_point(195.0, 800.0))
+      sfpages::open_chat_menu(src, "ws1", r, sfpages::chat_extra_items(src, r, sfbase::chat_head_raw(src, r)), from=sf::at_point(195.0, 800.0))
     }
     "chat-handoff-pick" => {
       sf::set_words(sfbase::fill)
@@ -197,20 +203,57 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
       open_letters(src, r, 7.0)
       sfdesk::letters_open_at(r, sfbase::made().letters_link)
     }
-    "chat-agent" | "chat-agent-working" | "chat-agent-unsaid" | "chat-agent-context" | "chat-agent-compacted" | "chat-agent-screens" => open_agent(src, r, "s-c1")
-    "chat-jobs" => open_chat_jobs(src, r)
-    "chat-subchats-pop" | "chat-subchats-many" | "chat-subchats-one" | "chat-subchats-one-note" | "chat-subchats-tall" | "chat-subchats-done-only" | "chat-subchats-done-many" | "chat-subchats-idle" =>
+    "chat-agent" | "chat-agent-move" | "chat-handoff-agent" | "chat-agent-working" | "chat-agent-unsaid" | "chat-agent-context" | "chat-agent-compacted" | "chat-agent-compacted-amber" | "chat-agent-compacted-red" | "chat-agent-screens" => open_agent(src, r, "s-c1")
+    "chat-job-remote" => open_job(src, r, "j-pack")
+    "chat-jobs-unified" | "chat-jobs" => open_chat_jobs(src, r)
+    // (侧边问 over a passage of its agent's: the workspace's new chat beside it, its draft led by a mark to the chat and
+    // the passage quoted; on a phone in a sheet over it)
+    "chat-side-new" | "chat-side-sheet" => {
+      sf::set_words(sfbase::fill)
+      let by = core_bus::TypedMessageBy::{ name: "Claude", agent: Some("claude"), maker: None, runtime: Some("claude"), picture: None, from: None }
+      let m = sfbase::Message::{ ..sfbase::message_of(codec::Json::Object(collections::ordered_map_new())), ts: "m-side", author_kind: "agent", text: fix_side_passage, by }
+      sfpages::side_ask(src, r, Option::None, "", Some((fix_side_passage, m)), if mode == "chat-side-sheet" { 390.0 } else { 1280.0 })
+    }
+    // (sent: the chat it made shown in the new one's place beside it)
+    "chat-side-sent" => {
+      sf::set_words(sfbase::fill)
+      sfdesk::side_tab_open(src, r, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow" }))
+    }
+    // (the same on a phone: in the sheet over it)
+    "chat-side-sheet-sent" => {
+      sf::set_words(sfbase::fill)
+      (sfbase::side_chat_open.v)(src, r, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow" }), 390.0)
+    }
+    // (a notification's chat in the drawer over it on a phone: the chat itself; -long: one whose title runs past a line)
+    "chat-notice-sheet" => {
+      sf::set_words(sfbase::fill)
+      open_notice_chat_sheet(src, r) |> ignore
+    }
+    "chat-notice-sheet-long" => {
+      sf::set_words(sfbase::fill)
+      open_notice_chat_sheet(src, sfbase::ChatRef::{ station: "ws1/st1", session: "s-notice", title: "完善 Monoid Comma 风格 UI 贯彻与跨端视觉核对清单", station_name: "Willow" })
+      |> ignore
+    }
+    "chat-subchats-pop" | "chat-subchats-many" | "chat-subchats-watch" | "chat-subchats-one" | "chat-subchats-one-note" | "chat-subchats-tall" | "chat-subchats-done-only" | "chat-subchats-done-many" | "chat-subchats-idle" =>
     open_subchats(src, r)
     "chat-job" => {
       dui.job_tab = 0
       open_job(src, r, "j-ci")
+    }
+    "chat-job-reflect" => {
+      dui.job_tab = 0
+      open_job(src, r, "j-reflect")
+    }
+    "chat-job-schedule" | "chat-job-schedule-paused" | "chat-job-schedule-config" => {
+      dui.job_tab = if mode == "chat-job-schedule-config" { 1 } else { 0 }
+      open_job(src, r, "j-sched")
     }
     _ => ()
   }
 }
 
 ///|
-/// The fixture's drive pages opened as MBUI_FIXTURE says (see the top of this file).
+/// The fixture's drive pages opened as STILLFAIL_FIXTURE says (see the top of this file).
 pub fn open_drive_fixture(mode : String) -> Unit {
   // (Willow's 文档, the made-up core's: asked only by the modes that open them)
   let docs = fn() -> sfbase::DriveAt { sfbase::DriveAt::{ station: "ws1/st1", root: Some(sfbase::made().docs), path: "" } }
@@ -310,10 +353,26 @@ pub fn open_drive_fixture(mode : String) -> Unit {
 }
 
 ///|
+/// The settings' page `page` that `mode` opens. A name that is no page fails here: sfbase::open_setting opens nothing
+/// for one, and the mode would show the page under it as its own.
+fn open_fixture_setting(mode : String, page : String) -> Unit {
+  if settings::route_of(page) is Option::None { panic("the fixture mode \{mode} opens no page: \{page}") }
+  sfbase::open_setting(page)
+}
+
+///|
 /// What a fixture mode opens over Home before the first frame, as src/sffix (the screenshots' app) opens it: the
 /// first row's chat (opened at a message from a notification for chat-flash…), its cards' states; the drive's pages;
 /// a history, a chat's sheets; a new chat, the bar's panel, a place; a page of the settings.
 pub fn open_fixture_mode(mode : String) -> Unit {
+  if mode == "place-stations-folders-40" {
+    sfbase::station_folder_fold("team", "sf0", true)
+    sfbase::station_folder_fold("team", "sf1", true)
+    sfbase::station_folder_fold("team", "sf2", true)
+  }
+  settings::register_fixture_reset()
+  sfdesk::register_settings_fixture()
+  sfpages::register_screen_fixture()
   let rich : sfbase::ChatRef = sfbase::ChatRef::{
     station: "ws1/st1",
     session: "s-c1",
@@ -329,6 +388,8 @@ pub fn open_fixture_mode(mode : String) -> Unit {
       _ => 1.0
     }
     open_chat_at(rich, seq, held=true)
+  } else if mode == "chat-cold-deep-offline" || mode == "chat-cold-deep-network" {
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-cold-deep", title: "", station_name: "Willow" })
   } else if mode.starts_with("chat") {
     sfbase::open_chat(rich)
     // the cards' states (chat_fixture.mbt): chat-cards, chat-answering
@@ -383,7 +444,7 @@ pub fn open_fixture_mode(mode : String) -> Unit {
   }
   if mode.starts_with("settings") {
     let page = settings::fixture_page(mode)
-    sfbase::open_setting(page)
+    open_fixture_setting(mode, page)
     // (a page of theirs pictured: on the tape the page in use, brought over; the shell says its own only as it is first
     // drawn, so asked of the frame itself. Their list alone, the gear's: the list)
     if page != "home" {
@@ -414,17 +475,6 @@ pub fn open_fixture_mode(mode : String) -> Unit {
     (sfbase::made().update_goes)("0.1.5283", "downloading", 40, true)
     sfbase::reporting_host.set(Some(sfbase::ReportingHost::{ get: fn() { true }, set: fn(_) { } }))
   }
-  // 实验性功能's 纯 Pion 核心 on an app carrying both cores (STILLFAIL_CORE=dual), as its host says it: on and running
-  // (-core), switched off this run (-saved: the next start's), this build fallen back to the classic core (-fallback)
-  let core_bits = match mode {
-    "settings-experimental-core" => 1 + 2 + 4
-    "settings-experimental-core-saved" => 1 + 2
-    "settings-experimental-core-fallback" => 1 + 8
-    _ => 0
-  }
-  if core_bits > 0 {
-    sfbase::core_mode_host.set(Some(sfbase::CoreModeHost::{ status: fn() { core_bits }, set: fn(_) { true } }))
-  }
   // the search open over Home, words typed (search_fixture.mbt)
   sfpages::open_search_mode(mode)
   // a device not yet confirmed in the workspace's safe mode: lock-waiting, lock-finding, lock-code and lock-wrong
@@ -434,17 +484,14 @@ pub fn open_fixture_mode(mode : String) -> Unit {
   // lock-needs-app-security (its security page); lock-out-security (its person taken out: its security page)
   // lock-restart-security, lock-rebound-security, lock-replaced-security (its person's own lock: its security page)
   if mode == "lock-security" || mode == "lock-upgrade" || mode == "lock-needs-app-security" || mode == "lock-out-security" || mode == "lock-restart-security" || mode == "lock-rebound-security" || mode == "lock-replaced-security" || mode == "lock-root-reset-security" || mode == "lock-root-reset-code-security" || mode == "lock-root-reset-rebound-security" || mode == "lock-adopt-stale-security" {
-    sfbase::open_setting(settings::fixture_page("settings-security"))
+    open_fixture_setting(mode, settings::fixture_page("settings-security"))
   }
   // the board with its first card's chat (整理发布清单) open beside it, at rest, its edge untouched (board-side:
   // 大屏's and 中屏's where there is the room, the chat's page over the board where there is none)
   if mode == "board-side" {
     sfbase::board_pick.set(Some(rich))
   }
-  // the board filtered by one project: its drafts said kept out (board_node's drafts_hidden)
-  if mode == "board-projects-filtered" {
-    sfbase::set_project_filter("ws1", .Named("monoid"))
-  }
+  if mode == "board-projects-filtered" { sfbase::set_tag_filter("ws1", Some("ui-review")) }
   // the board with its new draft composer open
   if mode == "board-add" {
     sfbase::board_lane.set("draft")
@@ -481,6 +528,9 @@ pub fn fixture_app(mode : String) -> sfbase::Source {
 /// what is put up reading through `src` (open_fixture_src). The one way a mode is opened: sffix's, the films', the
 /// screens' and the tests' alike.
 pub fn open_fixture_over(mode : String, src : sfbase::Source) -> Unit {
+  // (the app's words told first, as the app tells them once as it starts: a panel takes its title and lead as it opens,
+  // so a mode opened first in its process showed the words' keys)
+  sf::set_words(sfbase::fill)
   open_fixture_mode(mode)
   open_fixture_src(mode, src)
 }
@@ -492,14 +542,36 @@ pub fn open_fixture_over(mode : String, src : sfbase::Source) -> Unit {
 /// pointer, the last in the dialog's foot corners); the card to share of the agents at work (share-card); a new
 /// workspace, empty and with an invite code found wrong (new-workspace, new-workspace-code).
 pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
+  settings::register_fixture_reset()
+  sfdesk::register_settings_fixture()
+  sfpages::register_screen_fixture()
+  // (a desktop's 窗口 open over a terminal of 远程's kept going: screen-windows-kept)
+  if mode.starts_with("screen-windows-kept") {
+    sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
+  }
   // slice 8's panels over the chat (decide_fixture.mbt)
   open_decide_panels(mode, src)
+  // (Arc's folders: a folder's prompt edited in place, a folder made, the tidy-up asked)
+  match mode {
+    "projects-arc-prompt" => {
+      sf::set_words(sfbase::fill)
+      sfpages::open_folder_editor(src, "ws1", Some("design-review"), from=.Unanchored)
+    }
+    "projects-arc-new" => {
+      sf::set_words(sfbase::fill)
+      sfpages::open_folder_editor(src, "ws1", Option::None, from=.Unanchored)
+    }
+    "projects-arc-organize" | "projects-arc-zero-organize" | "projects-arc-unreached" => sfpages::organize_start(src, "ws1")
+    // (a closed folder, to drag a chat over and into)
+    "projects-arc-drag" => sfbase::set_group_collapsed(src, "ws1", "folder:design-review", true)
+    _ => ()
+  }
   if mode == "files-add-folder" {
     sfpages::add_favorite_folder(src, "ws1", sfpages::favorite_stations(src, "ws1"))
   }
-  // (the workspaces' panel on a wide frame, as the rail's workspace opens it: its foot's ways out, the invite link's
-  // with them)
-  if mode == "workspaces-wide" {
+  // (the workspaces' panel on a wide frame, as the rail's workspace opens it (home-workspaces-*-list: over a dozen
+  // of them): its foot's ways out, the invite link's with them)
+  if mode == "workspaces-wide" || mode.ends_with("-list") && mode.starts_with("home-workspaces") {
     sf::set_words(sfbase::fill)
     sfpages::open_workspaces(src, sf::Anchor::Unanchored)
   }
@@ -517,6 +589,77 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
     } else {
       sfpages::pool_share_open(sfbase::settings_core(src, ws), fn() { "ws1" })
     }
+  }
+  // (批量管理's 开启分享 for two accounts on this station: unshared, following the whitelist; -shared: both shared to
+  // a custom list of stations, nothing chosen yet and 在现有基础上增减 among the ways; -claude: a Claude subscription's
+  // first share, its risk said; profiles-batch-move: its 迁移到… for them and a machine login it skips;
+  // profile-share-one: one shared account's 可用的 station, to some stations, with 停止分享; -adjust: -shared with
+  // 在现有基础上增减 chosen, its stations open under it; profile-share-labels: one shared by its stations' labels, a
+  // condition among them (更多条件 open); -none: by a label no station carries; -old: one that followed the whitelist on
+  // a station lending by no selector)
+  let share_labels = mode == "profile-share-labels" || mode == "profile-share-labels-none" || mode == "profile-share-labels-old"
+  if mode == "profiles-batch-share" || mode == "profiles-batch-share-shared" || mode == "profiles-batch-share-adjust" || mode == "profiles-batch-share-claude" || mode == "profiles-batch-move" || mode == "profile-share-one" || share_labels {
+    sf::set_words(sfbase::fill)
+    settings::fixture_page("settings-profiles-sum-a") |> ignore
+    let ws : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }
+    let shared = mode == "profiles-batch-share-shared" || mode == "profiles-batch-share-adjust" || mode == "profile-share-one"
+    let claude = mode == "profiles-batch-share-claude"
+    let row = fn(id : String, name : String) {
+      sfpages::ProfileRow::{
+        ..sfpages::no_profile_row,
+        key: "ws1/st1/" + id,
+        station: "ws1/st1",
+        id,
+        name,
+        mark: if claude { ("claude", "subscription", "") } else { ("codex", "", "") },
+        can_share: true,
+        allow_auto: true,
+        sel_ok: true,
+        shared,
+        share_stations: if shared { Some(1) } else { None },
+      }
+    }
+    let rows = [row("p1", if claude { "Claude Max" } else { "ChatGPT 订阅" }), row("p2", if claude { "Claude Pro" } else { "备用 key" })]
+    // (each station's labels and egress group as its scheduling says them: the whitelist's label where it is on it)
+    let station = fn(id : String, name : String, listed : Bool, labels : Array[(String, String)], egress : String) {
+      let fs = [("id", settings::str(id)), ("station", settings::str("ws1/" + id)), ("name", settings::str(name)), ("online", codec::Json::True), ("acceptAutoChats", if listed { codec::Json::True } else { codec::Json::False })]
+      let ls = collections::arr_map(labels, fn(kv) { (kv.0, settings::str(kv.1)) })
+      if listed { ls.push(("工作区白名单", settings::str("true"))) }
+      if ls.length() > 0 { fs.push(("labels", settings::obj(ls))) }
+      if egress != "" { fs.push(("egressGroup", settings::str(egress))) }
+      settings::obj(fs)
+    }
+    let stations = [station("st1", "MacBookPro", true, [], ""), station("st2", "MacMini", true, [("gpu", "m4")], "tokyo")]
+    if mode != "profiles-batch-move" { stations.push(station("st3", "Office-Linux", false, [("gpu", "a100"), ("env", "lab")], "hk")) }
+    let core = sfbase::settings_core(src, ws)
+    if mode == "profiles-batch-move" {
+      let machine = sfpages::ProfileRow::{ ..row("p3", "本机登录"), machine: true, can_share: false }
+      sfpages::move_profiles_many(core, [rows[0], rows[1], machine], stations, signals::signal(false), fn(_) { })
+    } else if mode == "profile-share-one" {
+      sfpages::pick_stations(core, "ws1/st1", "p1", stations, "st1", Some(["st1", "st2"]), sel_ok=true, stop=true)
+    } else if share_labels {
+      let sel = if mode == "profile-share-labels-none" {
+        settings::obj([("matchLabels", settings::obj([("zone", settings::str("eu"))]))])
+      } else {
+        settings::obj([("matchLabels", settings::obj([("gpu", settings::str("a100"))])), ("matchExpressions", codec::Json::Array([settings::obj([("key", settings::str("env")), ("operator", settings::str("In")), ("values", codec::Json::Array([settings::str("lab"), settings::str("prod")]))])]))])
+      }
+      if mode == "profile-share-labels-old" {
+        sfpages::pick_stations(core, "ws1/st1", "p1", stations, "st1", Option::None, follow=true, sel_ok=false, stop=true)
+      } else {
+        sfpages::pick_stations(core, "ws1/st1", "p1", stations, "st1", Option::None, selector=sel, sel_ok=true, stop=true)
+      }
+    } else if shared {
+      sfpages::pick_stations_many_fixture(core, rows, stations, "ws1", mode == "profiles-batch-share-adjust")
+    } else {
+      sfpages::pick_stations_many(core, rows, stations, sfpages::ProfilesBatch::new(), fn(_) { })
+    }
+  }
+  // (a connect's 接管 dialog with no station to take it over: its note after the review card)
+  if mode == "connect-takeover-none" {
+    sf::set_words(sfbase::fill)
+    let ws : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }
+    let here : settings::Here = settings::Here::{ workspace: "ws1", name: "星火工作室", sub: "", email: "lin@example.com", person: "", picture: "" }
+    sfpages::takeover_dialog(sfbase::settings_core(src, ws), here, Option::None, fn() { })
   }
   if mode == "chat-share-excerpt" || mode == "chat-share-excerpt-long" {
     sf::set_words(sfbase::fill)
@@ -547,6 +690,14 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
       })
     }
   }
+  // (a message of rich Markdown picked and shared: fixture_excerpt_md; md-pages-2 its series' second card)
+  if mode.starts_with("chat-share-excerpt-md") {
+    sf::set_words(sfbase::fill)
+    let of = if mode == "chat-share-excerpt-md-pages-2" { "chat-share-excerpt-md-pages" } else { mode }
+    let (m, raw, before, whole) = fixture_excerpt_md(of)
+    let share = sfpages::build_excerpt_share(sfpages::message_excerpt_blocks(m), raw, before, whole, "整理：卡片预览实验复盘与灰度发布清单", "2026.12.10")
+    sfpages::open_excerpt_share(share, mode=if of == "chat-share-excerpt-md-pages" { .Pages } else { .Excerpt }, page=if mode == "chat-share-excerpt-md-pages-2" { 1 } else { 0 })
+  }
   if mode == "chat-station-files" {
     fixture_station_files(src)
   }
@@ -556,9 +707,9 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
   if mode.starts_with("chat-web-") {
     fixture_web(src, mode)
   }
-  // the sessions Willow's machine kept, their list open over the new chat
-  if mode == "newchat-machine" {
-    settings::fixture_machine_sessions(sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }))
+  // the sessions Willow's machine kept, their list open over the new chat; a hundred of them (newchat-machine-many)
+  if mode == "newchat-machine" || mode == "newchat-machine-many" {
+    settings::fixture_machine_sessions(sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }), many=mode == "newchat-machine-many")
   }
   if mode == "chat-station-sheet" {
     sf::set_words(sfbase::fill)
@@ -571,9 +722,9 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
   if mode == "station-updates" || mode == "station-updates-app" || mode == "station-updates-stale" {
     sfpages::station_updates_dialog(src, sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }), "ws1")
   }
-  if mode == "home-monoid-dialog" {
+  if mode == "station-chats-batch" {
     sf::set_words(sfbase::fill)
-    sfpages::monoid_hint_dialog()
+    sfpages::open_station_chats_batch_panel(sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }), "ws1/st1")
   }
   if mode == "new-workspace" {
     // (its words said as it opens: the panel's title and lead are taken then)
@@ -584,18 +735,51 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
     sfpages::new_workspace_put(src, name="产品团队", code="ABCD-1234-EFGH", error_code="invite_code_invalid")
   }
   if mode.starts_with("place-remote") {
-    settings::fixture_place_remote()
+    settings::fixture_place_remote(mode)
     // (远程 is the first of the second bar: reached by sliding up to it, so that bar is the one in view, its ball on 远程;
     // place-remote-home stays on Home, the first bar in view, for a finger to slide up to 远程 from there)
-    if mode != "place-remote-home" {
+    if mode != "place-remote-home" && !mode.starts_with("place-remote-pill") {
       let (sets, _) = sfbase::bars_in(src, "ws1")
       sfbase::bars_picked.set(Some((sets, 1)))
     }
   }
+  // 远程's workbench's tabs as it was (实验性功能's remoteWorkspace off, sfbase's remote_tabs): Willow's desktop, a tab of
+  // its browser and a terminal (place-remote-tabs)
   if mode == "place-remote-tabs" {
     sfbase::remote_tab_open(src, "ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })) |> ignore
     sfbase::remote_tab_open(src, "ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "发布清单 - localhost:5173", until_gone: false })) |> ignore
     sfbase::remote_tab_open(src, "ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
+  }
+  // 远程's workspace's tabs (sfbase's remote_space): a terminal, Willow's desktop and the person's own tab of its
+  // browser opened today, the terminal shown (place-remote-arc), the sidebar folded (place-remote-folded)
+  if mode == "place-remote-arc" || mode == "place-remote-folded" {
+    sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
+    sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })) |> ignore
+    sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:u_mail", title: "收件箱 - Proton Mail", until_gone: false })) |> ignore
+    let tabs = sfbase::remote_space_tabs("ws1")
+    sfbase::remote_space_select("ws1", tabs[0].id)
+    // (⌘\: its sidebar folded, the canvas the pane's whole)
+    if mode == "place-remote-folded" {
+      sfdesk::wide.folded.set(true)
+    }
+  }
+  // 远程's folders (sffixture's remote_folders_fixture: 发布值守 the team's, Willow's desktop and a terminal in it; 我的调试
+  // the person's own, Maple's desktop in it) beside today's tabs: a terminal and the person's own browser's tab in no
+  // folder, Willow's desktop its bookmark's, shown (place-remote-folders; place-remote-organize, for 一键整理)
+  if mode == "place-remote-folders" || mode == "place-remote-organize" || mode == "place-remote-20-folders" {
+    sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
+    sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:u_mail", title: "收件箱 - Proton Mail", until_gone: false })) |> ignore
+    sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st2", terminal: "term-5", watch: false, cwd: "~/proj/api" })) |> ignore
+    sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })) |> ignore
+  }
+  // 远程's tabs kept going as their pages were gone back from (sfbase's remote_space): a sign-in's screen and, but for
+  // place-remote-pill, a terminal: the chats' sidebar's foot on the wide frame saying the sign-in (place-remote-kept),
+  // the strip over a phone's Home (place-remote-pill, place-remote-pill2), 远程's page's 正在打开 (place-remote-live)
+  if mode == "place-remote-kept" || mode.starts_with("place-remote-pill") || mode == "place-remote-live" {
+    sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "登录 GitHub", until_gone: true })) |> ignore
+    if mode != "place-remote-pill" {
+      sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
+    }
   }
 }
 
@@ -621,7 +805,11 @@ fn fixture_web(src : sfbase::Source, mode : String) -> Unit {
     _ => {
       sfdesk::web_page_beside(src, r, fixture_web_url, owner, at.epoch) |> ignore
       if mode == "chat-web-full" {
-        sfbase::tab_full_open(r, sfdesk::side_now(src, r).1)
+        // (no tab in front, none over the whole window: never one of no key)
+        let front = sfdesk::side_now(src, r).1
+        if front != "" {
+          sfbase::tab_full_open(r, front)
+        }
       }
     }
   }
@@ -658,16 +846,36 @@ pub fn fixture_json(json : String) -> sfbase::Source {
   let calls = settings::items(Some(screen), "calls")
   let fallback = settings::flag(Some(screen), "fallback")
   let base = (sfbase::made().fixture)("")
-  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+  let value_of = fn(name : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
     let key : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("topic", codec::Json::String(name))])
     { let it = collections::ordered_map_iter_lazy(params); while true { match (it.next)() { Some((k, v)) => {
       key.set(k, v)
     }, None => break } } }
     let want = codec::Json::Object(key)
-    match collections::arr_iter(topics).find_first(fn(t) { t.0 == want }) {
-      Some((_, v)) => sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 }
+    collections::opt_map(collections::arr_iter(topics).find_first(fn(t) { t.0 == want }), fn(t) { t.1 })
+  }
+  // (a list of a topic's by key, as the core keeps it for the app: what is drawn of the file is what the app draws)
+  let lists : collections::OrderedMap[String, signals::KeyedList[String, codec::Json]] = collections::ordered_map_new()
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    match value_of(name, params) {
+      Some(v) => sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 }
       None => if fallback { (base.topic_read)(name, params) } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
     }
+  }, topic_keyed: fn(name, params, field, by) {
+    guard value_of(name, params) is Some(v) else { return if fallback { (base.topic_keyed)(name, params, field, by) } else { Option::None } }
+    let at = sfbase::exact_topic_key(name, params) + "\u{1}" + field
+    if collections::ordered_map_get_mapkey(lists, at) is Some(kept) { return Some(kept) }
+    let keys : Array[String] = []
+    let items : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    for item in settings::items(Some(v), field) {
+      let k = codec::Json::Array(collections::arr_map(by, fn(f) { settings::field(Some(item), f).unwrap_or(codec::Json::Null) })).stringify()
+      keys.push(k)
+      items.set(k, item)
+    }
+    let list : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+    list.reset(keys, items)
+    lists.set(at, list)
+    Some(list)
   }, call: fn(name, params, done) {
     let said = match
     collections::arr_iter(calls).find_first(fn(c) { settings::text(Some(c), "call") == name && settings::field(Some(c), "params") == Some(params) }) {
@@ -712,6 +920,8 @@ pub fn fixture_json(json : String) -> sfbase::Source {
       "chat" => sfbase::open_chat(r)
       "history" => sfbase::app.nav.push(sfbase::Page::History(r, settings::text(Some(p), "key"), Option::None))
       "settings" => sfbase::open_setting(match settings::text(Some(p), "key") { "" => "home"; k => k })
+      // Film tapes can open a second fixture over the same source to exercise split settings panes.
+      "fixture" => open_fixture_over(settings::text(Some(p), "key"), src)
       "mode" => open_mode(settings::text(Some(p), "key"))
       _ => ()
     }
@@ -739,8 +949,8 @@ pub fn open_mode(mode : String) -> Unit {
   }
   if mode.starts_with("newchat") {
     match mode {
-      "newchat-station" => sfpages::new_chat_ask("station")
-      "newchat-station-many" => sfpages::new_chat_ask("station")
+      "newchat-station" | "newchat-station-console-only" => sfpages::new_chat_ask("station")
+      "newchat-stations-folders" | "newchat-station-many" | "newchat-station-many-console-only" => sfpages::new_chat_ask("station")
       "newchat-preset" | "newchat-preset-many" => sfpages::new_chat_ask("preset")
       "newchat-preset-new" => sfpages::new_chat_ask("preset-new")
       "newchat-preset-edit" => sfpages::new_chat_ask("preset-edit")
@@ -764,7 +974,7 @@ pub fn open_mode(mode : String) -> Unit {
       // (its preset names a model Maple does not run: the stations offered; on Maple, said so)
       "newchat-preset-model-station" => sfpages::new_chat_ask("station")
       "newchat-borrow-model" => sfpages::new_chat_ask("model")
-      "newchat-station-models" | "newchat-station-empty" | "newchat-station-models-many" | "newchat-tui-model" | "newchat-ultrafast-model" | "newchat-model" | "newchat-crowded-model" | "newchat-tall-model" | "newchat-crowded-model-liked" | "newchat-providers-model" | "newchat-providers-model-liked" | "newchat-providers-model-many" | "newchat-providers-model-far" =>
+      "newchat-station-models" | "newchat-station-empty" | "newchat-station-models-many" | "newchat-tui-model" | "newchat-ultrafast-model" | "newchat-model" | "newchat-model-acp" | "newchat-crowded-model" | "newchat-tall-model" | "newchat-crowded-model-liked" | "newchat-crowded-runtimes-model" | "newchat-crowded-runtimes-model-many" | "newchat-providers-model" | "newchat-providers-model-liked" | "newchat-providers-model-many" | "newchat-providers-model-far" | "newchat-providers-model-full" | "newchat-providers-model-full-long" | "newchat-providers-model-full-plain" =>
       sfpages::new_chat_ask("model")
       _ => ()
     }
@@ -780,9 +990,19 @@ pub fn open_mode(mode : String) -> Unit {
     // Small its page
     sfbase::app.nav.push(.Archived)
   } else if mode.starts_with("plugin-view-side") {
-    // (a workspace plugin's sidebar applet as its rail's place: the counter's, 实验性功能's `plugins` on)
+    // (a workspace plugin's sidebar applet as its rail's place: the counter's, the workspace's plugins on)
     sfbase::app.nav.replace(.Place("plugin:monoid.example.view-counter/counter"))
-  } else if mode == "place-stations-overview" {
+  } else if mode.starts_with("plugin-view-signin") {
+    // (a workspace plugin's page of its own that signs its person in, as its rail's place)
+    sfbase::app.nav.replace(.Place("plugin:monoid.example.view-signin/who"))
+  } else if mode.starts_with("plugin-view-github") {
+    // (a workspace plugin's page of its own over its person's GitHub, github_fixture.pion, as its rail's place)
+    sfbase::app.nav.replace(.Place("plugin:monoid.github-pr/pulls"))
+  } else if mode.starts_with("plugin-view-list") {
+    // (a workspace plugin's page of its own whose rows open a second page, as its rail's place)
+    sfbase::app.nav.replace(.Place("plugin:monoid.example.view-list/drafts"))
+  } else if mode == "place-stations-overview" || mode.starts_with("place-stations-overview-fleet") {
+    // (-fleet: a workspace of real size, settings' fleet_fixture.pion)
     sfbase::app.nav.replace(.Place("stations"))
     sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), settings::Route::StationsOverview)
   } else if mode.starts_with("place-stations-scheduling") {
@@ -795,11 +1015,22 @@ pub fn open_mode(mode : String) -> Unit {
     // the stations' place with the workspace's Monoid Hub picked: its page beside the list
     sfbase::app.nav.replace(.Place("stations"))
     sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), settings::Route::Hub)
+  } else if mode.starts_with("place-stations-folders") {
+    sfbase::app.nav.replace(.Place("stations"))
+    sfdesk::place_pick_station("ws1", "ws1/st1")
   } else if mode == "place-stations-tasks" {
     // the stations' place with those that only run tasks in its list (the settings' rigs_fixture.mbt), the first of
     // them picked: its page beside the list
     sfbase::app.nav.replace(.Place("stations"))
     sfdesk::place_pick_station("ws1", "ws1/aa11")
+  } else if mode == "place-first-station-home" || mode == "place-first-station-profiles" || mode == "place-first-station-connects" || mode == "place-first-station-hub-profiles" {
+    // a workspace with no station yet (settings-first-station's; -hub-: its Monoid Hub there): Home, or the place
+    settings::fixture_page(if mode == "place-first-station-hub-profiles" { "settings-first-station-hub" } else { "settings-first-station" }) |> ignore
+    if mode.ends_with("-profiles") {
+      sfbase::app.nav.replace(.Place("profiles"))
+    } else if mode.ends_with("-connects") {
+      sfbase::app.nav.replace(.Place("connects"))
+    }
   } else if mode == "place-stations-devices" {
     // the stations' place with the workspace's devices under its stations (the settings' devices_fixture.mbt)
     sfbase::app.nav.replace(.Place("stations"))
@@ -823,10 +1054,10 @@ pub fn open_mode(mode : String) -> Unit {
     sfbase::place_pick.put(sfbase::place_key("ws1", "profiles"), settings::Route::ProfilesManage(""))
   } else if mode == "profiles-manage" || mode == "profiles-sharing" {
     settings::fixture_page("settings-profiles-manage") |> ignore
-    sfbase::open_setting("profiles-manage")
+    open_fixture_setting(mode, "profiles-manage")
   } else if mode == "profiles-manage-station" {
     settings::fixture_page("settings-profiles-manage") |> ignore
-    sfbase::open_setting("profiles-manage/ws1/st1")
+    open_fixture_setting(mode, "profiles-manage:ws1/st1")
   } else if mode == "terminal" || mode.starts_with("terminal-") {
     // one of its terminals: typed into here (terminal, terminal-kb, terminal-keys, terminal-center), by someone else
     // with 接管 over it (terminal-taken), or ended with 重新打开 (terminal-ended)
@@ -843,13 +1074,31 @@ pub fn open_mode(mode : String) -> Unit {
       "terminal-failed" => "term-failed"
       _ => "term-2"
     }
-    sfbase::open_setting("station:ws1/st1")
+    open_fixture_setting(mode, "station:ws1/st1")
     sfbase::app.nav.push(.Terminal({ station: "ws1/st1", terminal: tid, watch: false, cwd: "" }))
-  } else if mode == "place-remote-tabs" {
-    sfbase::app.nav.replace(.Place("remote"))
-  } else if mode == "place-remote-home" {
+  } else if mode == "triage-place" || mode == "triage-phase2" || mode == "triage-linear" {
+    // (待处理 as a phone's place, the bar's)
+    sfbase::app.nav.replace(.Place("attention"))
+  } else if mode == "triage-review" {
+    // (its card's chat opened from 待处理's place, the second of its four gone through)
+    sfbase::app.nav.replace(.Place("attention"))
+    let stop = fn(session : String, station : String, title : String, seq : Option[Double]) {
+      sfbase::ReviewStop::{ chat: sfbase::ChatRef::{ station, session, title, station_name: "" }, seq }
+    }
+    let stops = [stop("thread:21", "ws1/st2", "夜里的备份", Option::None), stop("s-c1", "ws1/st1", "整理发布清单", Some(8.0)), stop("s-c1", "ws1/st1", "整理发布清单", Some(12.0)), stop("s-c4", "ws1/st1", "给设置页加一个深色模式开关", Option::None)]
+    sfbase::app.nav.push(.Chat(stops[1].chat))
+    sfbase::review_begin(stops, 1)
+  } else if mode == "place-remote-home" || mode == "place-remote-kept" || mode.starts_with("place-remote-pill") {
     // (Home, as the app starts, over 远程's stations: Maple online beside Willow)
     ()
+  } else if mode == "place-remote-tabs" || mode == "place-remote-waiting" {
+    sfbase::app.nav.replace(.Place("remote"))
+  } else if mode.starts_with("place-remote-ws") || mode == "place-remote-20" || mode == "place-remote-20-many" || mode == "place-remote-20-peek" || mode == "place-remote-20-folders" || mode == "place-remote-live" || mode == "place-remote-arc" || mode == "place-remote-folded" || mode == "place-remote-folders" || mode == "place-remote-organize" {
+    sfbase::app.nav.replace(.Place("remote"))
+  } else if mode == "place-stations-console-only" || mode == "place-stations-overview-console-only" {
+    let _ = settings::fixture_page(mode)
+    sfbase::app.nav.replace(.Place("stations"))
+    sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), if mode == "place-stations-overview-console-only" { settings::Route::StationsOverview } else { settings::Route::Station("ws1/st3") })
   } else if mode.starts_with("place-") {
     // a place of the rail's in the wide frame: place-stations, place-profiles, place-connects,
     // place-usage
@@ -895,7 +1144,7 @@ pub fn open_mode(mode : String) -> Unit {
           dir: false,
           size: 2048.0,
           station: "Maple",
-          there: sfbase::dv_entry((sfbase::made().entry)("说明.txt", false, 320, "10/01")),
+          there: (sfbase::made().entry)("说明.txt", false, 320, "10/01"),
         }],
         answers: collections::ordered_map_new(),
         all: false,
@@ -935,20 +1184,15 @@ pub fn open_mode(mode : String) -> Unit {
   } else if mode == "home-sheet" || mode == "home-accounts" {
     // (home-accounts: two accounts signed in, what a new workspace asks which of)
     home_sheet_at_start.v = true
-  } else if mode == "projects-filtered" {
-    sfbase::set_project_filter("ws1", .Named("monoid"))
-    sfbase::set_tag_filter("ws1", Some("ui-review"))
   } else if mode == "search-empty" {
     // the search pressed open with nothing typed (a phone's Home's key: what is under its field then)
     sfpages::search_summon(fn() { [] }, false)
   } else if mode == "projects-chat" || mode == "projects-chat-more" {
     sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
-  } else if mode == "projects-settings" || mode == "projects-tags" {
-    sfbase::open_setting("projects")
-    // (its 标签's half: projects_page's tab)
-    sfpages::projects_tab.set(if mode == "projects-tags" { 1 } else { 0 })
-  } else if mode == "projects-detail" {
-    sfbase::open_setting("project:monoid")
+  } else if mode == "projects-tags" {
+    open_fixture_setting(mode, "tags")
+  } else if mode == "projects-filtered" {
+    sfbase::set_tag_filter("ws1", Some("ui-review"))
   } else if mode == "projects-preset" {
     sfpages::new_chat_ask("preset-edit")
     sfbase::app.nav.rise(sfbase::Page::NewChat)
@@ -956,7 +1200,7 @@ pub fn open_mode(mode : String) -> Unit {
 }
 
 ///|
-/// MBUI_FIXTURE=player-…: the made-up drive's film (the made-up core's: play_fixture) played over its folder's pages,
+/// STILLFAIL_FIXTURE=player-…: the made-up drive's film (the made-up core's: play_fixture) played over its folder's pages,
 /// where its player stands.
 fn open_play_fixture(mode : String) -> Unit {
   guard mode.starts_with("player-") && (sfbase::made().play)(mode) is Some((at, pin)) else { return }
@@ -972,10 +1216,15 @@ fn open_play_fixture(mode : String) -> Unit {
 }
 
 ///|
-/// MBUI_FIXTURE=service…: the first row's chat, its service's page over it.
+/// STILLFAIL_FIXTURE=service…: the first row's chat, its service's page over it.
 fn open_service_fixture(mode : String) -> Unit {
+  // (its page not come yet; asked for, nothing there to answer it: over the phone's page, and beside a chat)
+  sfbase::service_undrawn.v = mode.ends_with("service-loading") || mode == "chat-service-side-loading"
+  if mode == "service-unanswered" || mode == "chat-service-side-unanswered" {
+    sfbase::service_page_for("ws1/st1", "j-web").unanswered.set(Some(("/", "")))
+  }
   match mode {
-    "service" | "service-sized" | "service-restart" | "service-stopped" | "service-marks" | "service-marks-dark" => {
+    "service" | "service-sized" | "service-restart" | "service-stopped" | "service-loading" | "service-unanswered" | "service-marks" | "service-marks-dark" => {
       sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
       sfbase::app.nav.push(sfbase::Page::Service("ws1/st1", "j-web"))
       if mode == "service-sized" {
@@ -1002,7 +1251,7 @@ fn open_service_fixture(mode : String) -> Unit {
 }
 
 ///|
-/// MBUI_FIXTURE=share-in…: the sheet raised over Home.
+/// STILLFAIL_FIXTURE=share-in…: the sheet raised over Home.
 fn open_share_fixture(mode : String) -> Unit {
   match mode {
     // (`-over`: over another app, as the browser extension's window and Android's share sheet show it)
@@ -1051,8 +1300,11 @@ pub fn fixture_corner_modes() -> Array[String] {
     "history", "history-details", "drive", "drive-roots", "drive-download", "drive-empty", "drive-failed", "drive-loading", "drive-sub", "drive-upload",
     "files", "files-add-folder", "files-clash", "files-columns", "files-list", "files-preview", "files-split", "files-transfers",
     "files-tree", "place-stations", "place-profiles", "profiles-manage", "profiles-manage-station", "place-remote", "place-remote-tabs", "chat-remote", "chat-terminal-side", "reader", "reader-bars", "reader-contents", "reader-layout", "reader-md", "newchat", "newchat-files", "newchat-lend", "share-card", "share-card-dark",
+    "newchat-stations-folders", "place-stations-folders", "settings-stations-folders", "place-stations-folders-40",
     "newchat-model", "newchat-borrow-model", "newchat-profiles", "newchat-reading", "newchat-station", "newchat-station-many",
     "newchat-station-models", "newchat-station-empty",
+    // (继续会话: the sessions its station's machine kept, over the new chat that offers them)
+    "newchat-machine",
     // (a preset's dialog and its steps further in: 添加目录, the folder picker at a station's home and in a folder of
     // repositories, 从 Git 克隆, a clone under way and one failed among its folders)
     "newchat-preset-new", "newchat-preset-new-add", "newchat-preset-new-browse", "newchat-preset-new-browse-repos",
@@ -1072,10 +1324,9 @@ pub fn fixture_corner_modes() -> Array[String] {
     "screen-agent-paused", "screen-clipboard-driving", "screen-clipboard-old-station", "screen-connecting",
     "screen-denied", "screen-ended", "screen-failed", "screen-files-done", "screen-files-going", "screen-full",
     "screen-full-tools", "screen-gone", "screen-keys", "screen-live", "screen-login-fill", "screen-login-pick", "screen-not-drivable", "screen-outdated", "screen-pages", "screen-read-only",
-    "screen-reconnecting", "screen-trackpad", "screen-trackpad-command", "screen-user-pages", "screen-user-tabs", "screen-windows", "screen-window", "settings-home", "settings-general", "settings-appearance", "settings-experimental", "settings-experimental-core",
-    "settings-experimental-core-saved", "settings-experimental-core-fallback",
+    "screen-reconnecting", "screen-trackpad", "screen-trackpad-command", "screen-user-pages", "screen-user-tabs", "screen-windows", "screen-window", "settings-home", "settings-general", "settings-appearance", "settings-experimental", "settings-classic",
     "settings-me", "settings-me-reading", "settings-workspace", "settings-security", "settings-vault",
-    "settings-vault-items", "settings-vault-item", "settings-stations", "settings-stations-unprotected", "settings-station", "settings-station-unprotected", "settings-station-unprotected-blocked", "settings-station-terminals", "settings-station-offline", "settings-station-env", "settings-station-processes",
+    "settings-vault-items", "settings-vault-item", "settings-vault-grants", "settings-stations", "settings-stations-unprotected", "settings-station", "settings-station-unprotected", "settings-station-unprotected-blocked", "settings-station-terminals", "settings-station-offline", "settings-station-env", "settings-station-processes",
     "settings-station-mark", "settings-station-lower", "settings-station-versions", "settings-station-updated", "settings-station-network", "settings-station-copies", "settings-station-copies-alone",
     "settings-station-restore", "settings-station-restore-offer", "settings-station-restore-confirm", "settings-station-restore-confirm-long",
     "settings-station-restored",
@@ -1083,8 +1334,8 @@ pub fn fixture_corner_modes() -> Array[String] {
     // then 迁移's steps as it goes, sending, all sent waiting for the hand-over, back there after one failed, paused,
     // failed, its accounts moving, done, done with accounts left; and a
     // station taking retired ones' chats in)
-    "settings-station-retire-panel", "settings-station-retire-panel-pick", "settings-station-retire-panel-none", "settings-station-retire-panel-joined", "settings-station-retire-panel-long", "settings-station-retire-sending", "settings-station-retire-sent", "settings-station-retire-sent-failed", "settings-station-retire-quiet", "settings-station-retire-failed", "settings-station-retire-accounts", "settings-station-retire-done", "settings-station-retire-done-left", "settings-station-taking", "settings-station-move", "settings-station-move-chats", "settings-station-move-ended", "settings-station-move-empty", "settings-station-move-none", "settings-station-move-all", "settings-station-move-section", "settings-station-move-offered", "settings-profile-move", "settings-profile-move-key",
-    "settings-stations-add",
+    "settings-station-retire-panel", "settings-station-retire-panel-pick", "settings-station-retire-panel-none", "settings-station-retire-panel-joined", "settings-station-retire-panel-long", "settings-station-retire-sending", "settings-station-retire-sent", "settings-station-retire-sent-failed", "settings-station-retire-quiet", "settings-station-retire-failed", "settings-station-retire-accounts", "settings-station-retire-done", "settings-station-retire-done-left", "settings-station-taking", "settings-station-move", "settings-station-move-chats", "settings-station-move-held", "settings-station-move-paused", "settings-station-move-ended", "settings-station-move-empty", "settings-station-move-none", "settings-station-move-all", "settings-station-move-section", "settings-station-move-offered", "settings-profile-move", "settings-profile-move-key",
+    "settings-stations-add", "settings-stations-add-ways", "settings-stations-add-arrived", "settings-stations-add-asking", "settings-stations-add-joined", "settings-stations-add-linux", "settings-stations-add-over", "settings-stations-add-wrong", "settings-stations-add-install-early-failed", "settings-stations-add-install-coming", "settings-stations-add-install-waiting", "settings-stations-add-install-failed", "settings-stations-add-install-done", "settings-stations-add-install-quiet",
     "settings-stations-existing", "settings-stations-command", "settings-first-station", "settings-adb", "settings-adb-unpaired", "settings-adb-pairing", "settings-adb-connected", "settings-adb-failed", "settings-adb-chats", "settings-adb-chats-long", "settings-adb-lock-two", "settings-adb-idle", "settings-adb-desk",
     // (a request for the phone waiting on a phone that lacks something; granted, the card under it for each kind of step
     // left: the switch off, Developer options, Wi-Fi, Wireless debugging (refused the app), the pairing dialog, the code,
@@ -1100,7 +1351,7 @@ pub fn fixture_corner_modes() -> Array[String] {
     // (添加账号 with three stations up to choose from, #6030; a key's form with a region and a protocol to choose)
     "settings-new-profile-stations", "settings-new-profile-key",
     "settings-connects", "settings-connect", "settings-connect-menu", "settings-connect-mode", "settings-connect-run",
-    "settings-connects-hub", "settings-connect-hub-source", "settings-connect-hub-hosted",
+    "settings-connects-hub", "settings-connect-hub-source", "settings-connect-hub-hosted", "settings-connect-hub-codex",
     "settings-new-connect", "settings-new-connect-platform", "settings-new-connect-scan", "settings-new-connect-app",
     // (a Comma connect's model step, and the pages of a Comma and a Feishu connect, none of their sessions yet)
     "settings-new-connect-comma", "settings-connect-comma", "settings-connect-feishu", "settings-connect-auto", "settings-connect-auto-on", "settings-connect-comma-auto", "settings-connect-comma-auto-worker",
@@ -1109,13 +1360,14 @@ pub fn fixture_corner_modes() -> Array[String] {
     "settings-slack-app", "settings-memory", "settings-memory-doc", "settings-memory-copies", "settings-memory-doc-copies", "settings-usage", "settings-archive", "settings-kept",
     "settings-kept-many", "settings-vault-off", "settings-vault-plain", "settings-vault-waits", "settings-vault-confirm", "settings-vault-syncing", "settings-vault-words", "settings-vault-add",
     "settings-vault-editor", "settings-vault-recover", "settings-lock-prompt", "settings-lock-prompt-role", "settings-add-people",
-    "settings-workspace-mark", "settings-local-fonts", "settings-policy", "settings-policy-text",
-    "settings-policy-option", "settings-security-join", "settings-security-off", "settings-security-open", "settings-security-pending", "settings-security-confirm", "settings-security-root", "settings-security-root-off", "settings-security-again", "settings-security-upgrade-station", "settings-security-upgrade-station-not", "settings-security-upgrade-member", "settings-security-upgrade-device", "settings-security-upgrade-many", "settings-security-upgrade-other", "settings-security-upgrade-updating", "settings-stations-tasks", "place-stations-tasks", "settings-station-tasks", "settings-station-tasks-other", "settings-station-tasks-locked", "settings-stations-devices", "place-stations-devices", "settings-station-devices",
+    "settings-workspace-mark", "settings-local-fonts",
+    "settings-security-trusted", "settings-station-tasks-trusted", "settings-vault-trusted", "settings-security-join", "settings-security-off", "settings-security-open", "settings-security-pending", "settings-security-confirm", "settings-security-root", "settings-security-root-off", "settings-security-again", "settings-security-upgrade-station", "settings-security-upgrade-station-not", "settings-security-upgrade-member", "settings-security-upgrade-device", "settings-security-upgrade-many", "settings-security-upgrade-other", "settings-security-upgrade-updating", "settings-stations-tasks", "place-stations-tasks", "settings-station-tasks", "settings-station-tasks-other", "settings-station-tasks-locked", "settings-stations-devices", "place-stations-devices", "settings-station-devices",
     "settings-fonts", "settings-fonts-code",
-    "settings-decisions", "settings-progress", "settings-completion", "settings-bars", "settings-about", "settings-changelog", "settings-prices",
+    "settings-progress", "settings-bars", "settings-about", "settings-changelog", "settings-prices",
     "settings-notify-off", "settings-notify-denied",
     // (the stations' newer releases waiting: their key over Home, their dialog open: sfpages station_updates.mbt)
     "home-station-updates", "station-updates", "home-station-updates-app", "station-updates-app",
+    "chat-switch-station", "station-chats-batch",
     // (a terminal's page, typed into here and by someone else: terminal_wbtest.mbt; its station's list is settings-station-terminals, beside settings-station)
     "terminal", "terminal-taken",
     // (the board with a card's chat open beside it, its edge at rest: last, so the real size's sweep gives the shell's
@@ -1131,12 +1383,83 @@ pub fn fixture_corner_modes() -> Array[String] {
 }
 
 ///|
-/// MBUI_FIXTURE=webpage: the first row's chat, a page of the open web over it in the app's browser (its 在新窗口打开
-/// pressed by a film's drive, MBUI_FILM_WINDOWS=1: its place saying where it is, sfbase's window_held_node).
+/// STILLFAIL_FIXTURE=webpage: the first row's chat, a page of the open web over it in the app's browser (its 在新窗口打开
+/// pressed by a film's drive, STILLFAIL_FILM_WINDOWS=1: its place saying where it is, sfbase's window_held_node).
 fn open_web_fixture(mode : String) -> Unit {
   guard mode == "webpage" else { return }
   let at = sfbase::web_page_new_at("https://example.com/docs/getting-started", sfbase::account_principal_now())
   sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
   sfbase::web_session(at) |> ignore
   sfbase::app.nav.push(sfbase::Page::WebPage(at))
+}
+
+///|
+/// The passage of the chat's agent's asked aside in its fixture modes (chat-side-new, chat-side-sheet).
+let fix_side_passage : String = "先把 CI 里失败的两个用例修好，再打 beta 包。"
+
+///|
+/// A message of rich Markdown, as the core's tree says it, and what of it is picked (its words a line a paragraph, the
+/// words before them in their first), for the selected-text share card's fixtures: `md` a reply like a person shared
+/// (bold, code, a list), `md-all` every kind of block, `md-pages` a long one over several cards.
+fn fixture_excerpt_md(mode : String) -> (sfbase::Message, String, String, Bool) {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let obj = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
+  let el = fn(name : String, kids : Array[codec::Json]) { codec::Json::Array([s(name), codec::Json::Array(kids)]) }
+  let ela = fn(name : String, kids : Array[codec::Json], attrs : Array[(String, codec::Json)]) { codec::Json::Array([s(name), codec::Json::Array(kids), obj(attrs)]) }
+  let code = fn(c : String) { codec::Json::Array([s("code"), obj([("content", s(c))])]) }
+  let b = fn(x : String) { el("b", [s(x)]) }
+  let li = fn(kids : Array[codec::Json]) { ela("li", kids, []) }
+  let task = fn(done : Bool, x : String) { ela("li", [s(x)], [("checked", if done { codec::Json::True } else { codec::Json::False })]) }
+  let ul = fn(items : Array[codec::Json]) { ela("list", items, []) }
+  let ol = fn(items : Array[codec::Json]) { ela("list", items, [("ordered", codec::Json::True), ("start", codec::Json::Number(1.0, Option::None))]) }
+  // (a code block's ink as the core's highlight.ts writes it for its code)
+  let pre = fn(lang : String, c : String, ink : String) { ela("pre", [], [("code", s(c)), ("lang", s(lang)), ("ink", s(ink))]) }
+  let h = fn(depth : Int, x : String) { ela("h", [s(x)], [("depth", codec::Json::Number(depth.to_double(), Option::None))]) }
+  let cell = fn(name : String, kids : Array[codec::Json]) { el(name, kids) }
+  let (nodes, raw, before, whole) = if mode == "chat-share-excerpt-md" {
+    ([
+      el("p", [s("复盘一下 iOS 卡片预览的灰度实验。")]),
+      el("p", [b("结论："), s("开关 "), code("card_preview_v2"), s(" 在 iOS 上的转化率提升明显，建议保留。")]),
+      ul([
+        li([s("配置项 "), code("ios.card_preview_show_delay_ms"), s(" 从 "), code("3000"), s(" 调到 "), code("1500"), s("，"), b("展示率 +12.4%")]),
+        li([s("安装转化率持平，"), b("无负向"), s("；退出率下降 0.8 个百分点")]),
+        li([s("安卓端暂不跟进，等下周的分渠道数据")]),
+      ]),
+      el("p", [s("下一步我会把灰度比例从 5% 提到 20%，并补一张按机型拆分的看板。")]),
+    ], "在 iOS 上的转化率提升明显，建议保留。\n配置项 ios.card_preview_show_delay_ms 从 3000 调到 1500，展示率 +12.4%\n安装转化率持平，无负向；退出率下降 0.8 个百分点\n安卓端暂不跟进，等下周的分渠道数据", "结论：开关 card_preview_v2 ", false)
+  } else if mode == "chat-share-excerpt-md-all" {
+    ([
+      el("p", [s("按你说的整理成清单了：")]),
+      h(2, "灰度发布检查清单"),
+      el("p", [s("发布前按下面的顺序逐项确认，"), b("任何一项不通过就停"), s("。")]),
+      ol([
+        li([s("确认 "), code("release/2026.12"), s(" 分支 CI 全绿")]),
+        li([s("灰度比例按 "), b("5% → 20% → 100%"), s(" 三档推进"), ul([li([s("每档至少观察 "), code("30"), s(" 分钟")]), li([s("崩溃率超过 "), code("0.3%"), s(" 立即回滚")])])]),
+        li([s("通知 "), el("i", [s("客服与运营")]), s(" 同步话术")]),
+      ]),
+      ul([task(true, "数据看板已就绪"), task(false, "回滚预案已演练")]),
+      el("quote", [el("p", [b("注意："), s("周五晚上不发版，"), el("s", [s("节假日照常")]), s(" 遇到节假日顺延到下一个工作日。")])]),
+      pre("sh", "./scripts/release.sh --channel beta \\\n  --percent 5 \\\n  --notify \"#release\"", "i21k10d5a4k10f2a4k9ed8e"),
+      el("table", [
+        el("tr", [cell("th", [s("指标")]), cell("th", [s("阈值")]), cell("th", [s("动作")])]),
+        el("tr", [cell("td", [s("崩溃率")]), cell("td", [code("< 0.3%")]), cell("td", [s("继续")])]),
+        el("tr", [cell("td", [s("ANR")]), cell("td", [code("< 0.1%")]), cell("td", [b("回滚")])]),
+        el("tr", [cell("td", [s("启动耗时 P95")]), cell("td", [code("< 1.8s")]), cell("td", [s("观察，超过两天再议")])]),
+      ]),
+      el("hr", []),
+      el("p", [s("以上清单会同步到发布频道，有疑问在群里直接问。")]),
+    ], "灰度发布检查清单\n发布前按下面的顺序逐项确认，任何一项不通过就停。\n确认 release/2026.12 分支 CI 全绿\n灰度比例按 5% → 20% → 100% 三档推进\n每档至少观察 30 分钟\n崩溃率超过 0.3% 立即回滚\n通知 客服与运营 同步话术\n数据看板已就绪\n回滚预案已演练\n注意：周五晚上不发版，节假日照常 遇到节假日顺延到下一个工作日。\n./scripts/release.sh --channel beta \\\n  --percent 5 \\\n  --notify \"#release\"\n指标\t阈值\t动作\n崩溃率\t< 0.3%\t继续\nANR\t< 0.1%\t回滚\n启动耗时 P95\t< 1.8s\t观察，超过两天再议", "", false)
+  } else {
+    let nodes : Array[codec::Json] = []
+    let steps = ["准备构建环境", "生成签名证书", "上传测试包", "灰度放量", "全量发布"]
+    for i in 0..<steps.length() {
+      nodes.push(h(3, "第 " + (i + 1).to_string() + " 步：" + steps[i]))
+      nodes.push(el("p", [s("这一步的目标是"), b("把风险留在当前环节"), s("，执行前先确认 "), code("TOOLCHAIN"), s(" 与 "), code("pion.lock"), s(" 都是最新的，再按下面三项检查。")]))
+      nodes.push(ul([li([s("检查 "), code("check-hygiene.sh"), s(" 输出为空")]), li([b("确认"), s(" 依赖版本与主干一致")]), li([s("记录本步耗时，超过 "), code("5 分钟"), s(" 就在群里同步")])]))
+      nodes.push(pre("sh", "export PIONC=$HOME/.cache/pion-ui-toolchain/bin/pionc\nsh pion/app/scripts/check-hygiene.sh\n$PIONC test --release pion/app/packages/sfpages", "h7d6j5d36i3d34j7d5k10d25"))
+    }
+    (nodes, "x", "", true)
+  }
+  let m = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([("ts", s("m-excerpt")), ("text", s("")), ("md", codec::Json::Array(nodes))])))
+  (m, raw, before, whole)
 }

@@ -1,0 +1,72 @@
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+// An icon that acts when it is met: once, to its end, and never by being made; at rest it is icon_node's drawing.
+
+///|
+/// The icons of the sidebar's keys and the bottom bar's places that Invar gives an act.
+fn moving_test_names() -> Array[String] {
+  ["bell", "folder", "plug", "chart", "archive", "key", "settings", "sparks", "window-dock", "chats", "quota", "server", "laptop", "eye-off", "chevrons-up-down"]
+}
+
+///|
+/// What is drawn of `make` in a window of its own, its frames each told apart by the places and sizes of its shapes.
+fn moving_test_window(make : (view::View) -> Unit) -> ui::Tester {
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=60.0, h=60.0, platform=0)
+  ui::set_view_app(make)
+  t.run_for(100.0)
+  t
+}
+
+///|
+fn moving_test_seen(t : ui::Tester) -> String {
+  let out : Array[String] = []
+  for s in t.drawn_shapes() {
+    out.push("\{s.0} \{s.1} \{s.2} \{s.3}")
+  }
+  out.join("; ")
+}
+
+///|
+test "a moving icon rests as icon_node draws it, and acts once to its end as it is told to" {
+  for name in moving_test_names() {
+    for size in [20.0, 22.0] {
+      let still = moving_test_seen(moving_test_window(fn(c) { icon_node(c, name, size, .Is(0x000000FFL)) |> ignore }))
+      let on : signals::Signal[Bool] = signals::signal(false)
+      let t = moving_test_window(fn(c) { moving_icon_node(c, fn() { name }, size, fn() { 0x000000FFL }, fn() { on.get() }) |> ignore })
+      let rest = moving_test_seen(t)
+      if rest != still { panic("\{name} at \{size} rests as \{rest}, not \{still}") }
+      collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { on.set(true) })
+      let seen : Array[String] = []
+      for _ in 0..<20 {
+        t.run_for(50.0)
+        let now = moving_test_seen(t)
+        if !seen.contains(now) { seen.push(now) }
+      }
+      // (by the boxes of its shapes, which a gear that turns hardly changes)
+      if seen.length() < 2 { panic("\{name} does not act: \{seen.length()} looks") }
+      // (told still, it is home and stays)
+      t.run_for(3000.0)
+      if moving_test_seen(t) != rest { panic("\{name} does not come home") }
+      collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { on.set(false) })
+      t.run_for(300.0)
+      if moving_test_seen(t) != rest { panic("\{name} acts as it is let go of") }
+    }
+  }
+}
+
+///|
+test "a moving icon made with its call on, or turned to its solid drawing, does not act" {
+  let name : signals::Signal[String] = signals::signal("bell")
+  let t = moving_test_window(fn(c) { moving_icon_node(c, fn() { name.get() }, 20.0, fn() { 0x000000FFL }, fn() { true }) |> ignore })
+  let rest = moving_test_seen(t)
+  t.run_for(200.0)
+  if moving_test_seen(t) != rest { panic("it acts as it is made") }
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { name.set("bell-fill") })
+  t.run_for(50.0)
+  let solid = moving_test_seen(t)
+  t.run_for(200.0)
+  if solid == rest || moving_test_seen(t) != solid { panic("the solid bell is not there at once") }
+}

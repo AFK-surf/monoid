@@ -1,0 +1,126 @@
+import "base_codec"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+fn fanout_open(ev : MemberEvents, db : sql_db::Db, box : host_runtime::Mailbox[Request]) -> Unit {
+  let ask = host_mesh::MemberAsk::new(viewer_of("w1", true, "member"), "GET", "/events?noping=1", "{}", "", 1L, host_mesh::PlaneInbox::new())
+  ev.open(ask, fn(_) { None })
+  fanout_shared(ev, db, box)
+  tc_must(ev.clients.length() == 1, "member listening")
+  ev.overviews.due = -1L
+}
+
+fn fanout_shared(ev : MemberEvents, db : sql_db::Db, box : host_runtime::Mailbox[Request]) -> Unit {
+  pop_shared_job(ev).execute(ReadConn::of(db), events_now())
+  match box.try_recv() {
+    Ok(Some(Request::SharedOfRead(done))) => ev.shared_read_done(done, fn(_) { None }, fn(_) { () })
+    _ => panic("expected shared result")
+  }
+}
+
+test "session fanout tracks independent warm and active keys" {
+  let procs = OverviewProcTracker::{ active: [], warm: [], failed: [] }
+  let active : Map[String, Running] = Map::new()
+  let warm : Map[String, WarmRunner] = Map::new()
+  let made : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
+  let box = match made { Ok(m) => m; Err(e) => panic(e) }
+  let runner = WarmRunner::{
+    id: "r", stamp: "t", signature: "sig", box,
+    stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(),
+    joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None,
+  }
+  tc_must(!procs.sync(active, warm), "cold")
+  active.set("a", dpe_run(1L, []))
+  tc_must(procs.sync(active, warm), "running")
+  warm.set("a", runner)
+  tc_must(procs.sync(active, warm) && !procs.sync(active, warm), "overlap once")
+  active.clear()
+  tc_must(procs.sync(active, warm), "warm only")
+  warm.clear()
+  warm.set("b", runner)
+  tc_must(procs.sync(active, warm), "same size, different key")
+  warm.clear()
+  tc_must(procs.sync(active, warm) && !procs.sync(active, warm), "warm close")
+}
+
+test "session fanout schedules overviews for scope and running changes" (w : World) {
+  station_sys::set_world(w)
+  tc_must(host_native::acquire_shell(scratch("fanout-scope-shell")), "shell")
+  let (ev, _pool, box, db, _) = session_events("fanout-scope")
+  fanout_open(ev, db, box)
+  for edit in [("title='first'", true), ("title='next',last_active_at=2", false), ("running=1", true), ("model='m'", false), ("running=0", true), ("ws=''", true), ("ws='w1'", true), ("ws=NULL", true), ("connect='other'", true), ("archived_at=12", false)] {
+    tc_must(db.run("UPDATE sessions SET " + edit.0 + " WHERE key='home'", []).is_ok(), edit.0)
+    ev.changed(session_changed("home"))
+    tc_must(ev.overviews.due < 0L, "wait for read")
+    session_job(ev).execute(ReadConn::of(db), events_now())
+    session_done(ev, box)
+    tc_must((ev.overviews.due >= 0L) == edit.1, edit.0)
+    ev.overviews.due = -1L
+  }
+  ev.invalidate_all_session_ws()
+  tc_must(ev.overviews.due >= 0L && ev.shared.sessions.overview_sig.length() == 0, "bulk scope")
+  ev.overviews.due = -1L
+  ev.shared.sessions.overview_sig.set("home", "old")
+  ev.changed([to([("type", base_codec::json_str("sessionRemoved")), ("key", base_codec::json_str("home")), ("ws", base_codec::json_null())])])
+  tc_must(ev.overviews.due >= 0L && !ev.shared.sessions.overview_sig.contains("home"), "removed")
+  ev.overviews.due = -1L
+  let st = ev.shared.sessions
+  ev.sessions_read_done(SessionsOfDone::{ seq: st.seq, told: "[[\"home\",{\"key\":\"home\"}]]", ok: true })
+  tc_must(ev.overviews.due >= 0L, "legacy result without a signature")
+  st.overview_sig.set("home", "old")
+  ev.reset_sessions()
+  tc_must(st.overview_sig.length() == 0, "reset")
+  ev.overviews.due = -1L
+  ev.shared.pool = None
+  ev.changed(session_changed("home"))
+  tc_must(ev.overviews.due >= 0L, "no pool")
+  host_native::release_shell()
+  db.close()
+}
+
+test "session fanout running acknowledgements preserve earlier reads and same-batch changes" (w : World) {
+  station_sys::set_world(w)
+  tc_must(host_native::acquire_shell(scratch("fanout-pending-shell")), "shell")
+  let (ev, _pool, box, db, dir) = session_events("fanout-pending")
+  fanout_open(ev, db, box)
+  let rows : Array[base_codec::Json] = []
+  let owner = wt_test_owner(dir, told=Some(fn(changes) { rows.extend(changes) }))
+  told_session_pending(owner, "home", 0L, running=true)
+  let ack = rows[0]
+  let at = ev.log.at()
+  ev.changed([ack])
+  ev.flush_shared()
+  let frames = ev.log.after(at)
+  tc_must(frames.length() == 1 && frames[0].text.contains("event: session-pending\ndata: {\"key\":\"home\",\"pending\":0}\n\n"), "wire payload")
+  tc_must(lane_take(ev).is_none() && !ev.shared_has_pending() && ev.overviews.due < 0L, "only pending")
+  let change = session_changed("home")[0]
+  told_session_pending(owner, "home", 0L)
+  for batch in [[change, ack], [ack, change], [rows[1]]] {
+    ev.changed(batch)
+    ev.flush_shared()
+    session_job(ev).execute(ReadConn::of(db), events_now())
+    session_done(ev, box)
+    fanout_shared(ev, db, box)
+    tc_must(lane_take(ev).is_none(), "one read each")
+  }
+  ev.overviews.due = -1L
+  ev.shared.sessions.overview_sig.clear()
+  ev.changed([change])
+  session_job(ev).execute(ReadConn::of(db), events_now())
+  let before = ev.log.at()
+  ev.changed([ack])
+  tc_must(ev.shared.sessions.pending_at.contains("home"), "queued again")
+  ev.changed([ack])
+  session_done(ev, box)
+  tc_must(ev.overviews.due >= 0L && ev.shared.sessions.overview_sig.contains("home"), "stale payload still updates counts")
+  tc_must(ev.log.after(before).length() == 2, "only pending while stale")
+  session_job(ev).execute(ReadConn::of(db), events_now())
+  session_done(ev, box)
+  let after = ev.log.after(before)
+  tc_must(after.length() == 3 && after[2].text.contains("event: session\n"), "fresh summary once")
+  host_native::release_shell()
+  db.close()
+}

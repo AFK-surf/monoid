@@ -1,0 +1,357 @@
+import "base_codec"
+import "readops_chats"
+import "readops_core"
+import "readops_views"
+import "sql_db"
+import "station_store"
+
+// SESSION_STATS / SESSION_ACTIVITY and a summary's other batch reads, as readops reads them now (`g` probes read once,
+// the last turn by rowid, json_each driving each key's seek), against the statements they replaced: the same rows in
+// the same order whether deliveries or letters wait or not, whether any turn ended by `session_work_from` or none is
+// kept, with turns started at the same time, sessions with no turn and keys asked twice; and plans that seek.
+
+let SSA_LAST_FIELDS : String = "l.id AS turn_id, l.kind, l.outcome, l.declared, l.wait_seconds, l.wait_for, l.wait_watch, l.need, l.about_thread, l.about_n, l.about_ts, l.detail, l.started_at, l.ended_at"
+
+let SSA_OLD_PENDING : String = "((SELECT COUNT(*) FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) +\n         (SELECT COUNT(*) FROM letter_deliveries d WHERE d.session = s.key AND d.delivered_at IS NULL)) AS pending"
+
+let SSA_OLD_LAST : String = "\n     LEFT JOIN turns l ON l.id = (SELECT id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC LIMIT 1)"
+
+let SSA_OLD_ACTIVITY : String = "SELECT s.key, " + SSA_OLD_PENDING + ", " + SSA_LAST_FIELDS + " FROM sessions s" + SSA_OLD_LAST
+
+let SSA_OLD_STATS : String = "SELECT s.key,\n" +
+"       COALESCE((SELECT c.n FROM session_turns c WHERE c.session = s.key),\n" +
+"         (SELECT CASE WHEN COUNT(*) <= 64 THEN COUNT(*) END FROM\n" +
+"           (SELECT 1 FROM turns old INDEXED BY turns_by_session WHERE old.session_key = s.key LIMIT 65))) AS turns,\n" +
+"       CASE WHEN NOT EXISTS (SELECT 1 FROM turns o INDEXED BY turns_by_end WHERE o.session_key = s.key AND o.ended_at <= (SELECT f.at FROM session_work_from f WHERE f.id = 1))\n" +
+"         THEN COALESCE((SELECT w.ms FROM session_work w WHERE w.session = s.key), 0) END AS work_ms,\n" +
+"       " + SSA_OLD_PENDING + ",\n" +
+"       (SELECT substr(m.text, 1, 300) FROM session_first f JOIN merged m ON m.thread = f.thread AND m.n = f.n WHERE f.session = s.key) AS first_text,\n" +
+"       " + SSA_LAST_FIELDS + "\n     FROM sessions s" + SSA_OLD_LAST
+
+let SSA_IN : String = " WHERE s.key IN (SELECT value FROM json_each(?))"
+
+let SSA_OLD_THREADS : String = "SELECT ts.session, ts.connect, t.id, t.surface FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session IN (SELECT value FROM json_each(?))"
+
+let SSA_OLD_LENGTHS : String = "SELECT session, n FROM transcript_lengths WHERE session IN (SELECT value FROM json_each(?))"
+
+let SSA_OLD_USAGE : String = "SELECT u.session, u.usage FROM session_usage u WHERE u.session IN (SELECT value FROM json_each(?))"
+
+let SSA_OLD_USAGE_COUNTED : String = "SELECT u.session, u.usage FROM session_usage u JOIN usage_totals_source_sessions c ON c.session = u.session AND c.done = 1 WHERE u.session IN (SELECT value FROM json_each(?))"
+
+let SSA_OLD_COMPACTIONS : String = "SELECT session, times FROM session_compactions WHERE session IN (SELECT value FROM json_each(?1))"
+
+// usage_totals_source.pion's, where usage totals are kept as they come.
+let SSA_SOURCE_SESSIONS_DDL : String = "CREATE TABLE IF NOT EXISTS usage_totals_source_sessions (session TEXT PRIMARY KEY, after_at INTEGER, after_rowid INTEGER, end_at INTEGER, end_rowid INTEGER, done INTEGER NOT NULL) WITHOUT ROWID"
+
+let SSA_ACTIVITY_COLS : Array[String] = ["key", "pending", "turn_id", "kind", "outcome", "declared", "wait_seconds", "wait_for", "wait_watch", "need", "about_thread", "about_n", "about_ts", "detail", "started_at", "ended_at"]
+
+let SSA_STATS_COLS : Array[String] = ["key", "turns", "work_ms", "pending", "first_text", "turn_id", "kind", "outcome", "declared", "wait_seconds", "wait_for", "wait_watch", "need", "about_thread", "about_n", "about_ts", "detail", "started_at", "ended_at"]
+
+fn ssa_ok(r : Result[Int, sql_db::SqlError], what : String) -> Unit {
+  match r {
+    Ok(_) => ()
+    Err(e) => panic(what + ": " + e.message)
+  }
+}
+
+fn ssa_exec(db : sql_db::Db, sql : String) -> Unit {
+  match db.exec(sql) {
+    Ok(_) => ()
+    Err(e) => panic(sql + ": " + e.message)
+  }
+}
+
+fn ssa_s(x : String) -> base_codec::Json {
+  base_codec::json_str(x)
+}
+
+fn ssa_i(x : Int) -> base_codec::Json {
+  sql_db::int64_to_json(x.to_int64())
+}
+
+// Twelve sessions: k00 with no turn, k01 with two turns started at once, the rest a few turns each (some running),
+// threads, lengths, usages and compactions for some.
+fn ssa_open() -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("create: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  ssa_exec(db, station_store::SESSION_COMPACTIONS_DDL)
+  for i in 0..<12 {
+    let k = "k" + (if i < 10 { "0" } else { "" }) + i.to_string()
+    ssa_ok(
+      db.run(
+        "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES(?1, 'chat', 'thread', 'claude', 'cc', '/w', ?2, 1, ?3, 'w')",
+        [ssa_s(k), ssa_s("tok-" + k), ssa_i(100 + i)],
+      ),
+      "session " + k,
+    )
+    if i == 1 {
+      for id in ["t01-b", "t01-a"] {
+        ssa_ok(
+          db.run("INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome) VALUES(?1, 'k01', 'turn', 5000, 5100, 'completed')", [ssa_s(id)]),
+          "tie turn",
+        )
+      }
+    } else if i > 1 {
+      for t in 0..<(i % 4 + 1) {
+        let ended = if t == i % 4 && i % 3 == 0 { base_codec::json_null() } else { ssa_i(2000 + i * 100 + t * 10 + 5) }
+        ssa_ok(
+          db.run(
+            "INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, declared, detail) VALUES(?1, ?2, 'turn', ?3, ?4, 'completed', 'all_done', ?5)",
+            [ssa_s(k + "-t" + t.to_string()), ssa_s(k), ssa_i(2000 + i * 100 + t * 10), ended, ssa_s("d" + t.to_string())],
+          ),
+          "turn",
+        )
+      }
+    }
+    if i % 2 == 0 {
+      ssa_ok(db.run("INSERT INTO threads(surface, channel, thread_ts, created_at) VALUES('chat', 'c', ?1, 1)", [ssa_s(k)]), "thread")
+      ssa_ok(
+        db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(last_insert_rowid(), ?1, 'chat', 1)", [ssa_s(k)]),
+        "thread_sessions",
+      )
+      ssa_ok(db.run("INSERT INTO transcript_lengths(session, n) VALUES(?1, ?2)", [ssa_s(k), ssa_i(i * 7)]), "length")
+    }
+    if i % 3 != 2 {
+      ssa_ok(db.run("INSERT INTO session_usage(session, usage) VALUES(?1, ?2)", [ssa_s(k), ssa_s("{\"calls\":" + i.to_string() + "}")]), "usage")
+    }
+    if i % 4 == 1 {
+      ssa_ok(db.run("INSERT INTO session_compactions(session, times) VALUES(?1, '[1,2]')", [ssa_s(k)]), "compactions")
+    }
+  }
+  db
+}
+
+// Every turn ended after `session_work_from`, nothing waits (the case the probes skip).
+fn ssa_set_quiet(db : sql_db::Db) -> Unit {
+  ssa_exec(db, "DELETE FROM deliveries; DELETE FROM letter_deliveries; DELETE FROM session_work_from; INSERT INTO session_work_from VALUES (1, 10)")
+}
+
+// Deliveries and letters waiting (and some taken), and turns of k02 and k05 ended by `session_work_from`.
+fn ssa_set_busy(db : sql_db::Db) -> Unit {
+  ssa_exec(
+    db,
+    "DELETE FROM session_work_from; INSERT INTO session_work_from VALUES (1, 2560);" +
+    "INSERT INTO deliveries(thread, n, session, delivered_at) VALUES (1, 1, 'k03', NULL), (1, 2, 'k03', NULL), (1, 3, 'k04', 9), (2, 1, 'k07', NULL);" +
+    "INSERT INTO letter_deliveries(thread, n, session, delivered_at) VALUES (1, 1, 'k03', NULL), (1, 2, 'k09', NULL), (1, 3, 'k04', 9)",
+  )
+}
+
+fn ssa_rows(db : sql_db::Db, sql : String, args : Array[base_codec::Json], cols : Array[String]) -> Array[String] {
+  let rows = match db.all(sql, args) {
+    Ok(r) => r
+    Err(e) => panic(sql + ": " + e.message)
+  }
+  let out : Array[String] = []
+  for r in rows {
+    let sb = StringBuilder::new()
+    for c in cols {
+      sb.write_string(c + "=" + sql_db::stringify_json(sql_db::row_val(r, c)) + ";")
+    }
+    out.push(sb.to_string())
+  }
+  out
+}
+
+fn ssa_same(what : String, old : Array[String], new : Array[String]) -> Unit {
+  if old.length() != new.length() {
+    panic(what + ": " + old.length().to_string() + " rows before, " + new.length().to_string() + " now")
+  }
+  for i in 0..<old.length() {
+    if old[i] != new[i] {
+      panic(what + " row " + i.to_string() + ":\n before " + old[i] + "\n now    " + new[i])
+    }
+  }
+}
+
+fn ssa_keys() -> Array[String] {
+  ["k09", "k00", "k01", "k03", "k01", "k07", "zz-none", "k02", "k05", "k09", "k11", "k04"]
+}
+
+fn ssa_raw_list(keys : Array[String]) -> base_codec::Json {
+  let js : Array[base_codec::Json] = []
+  for k in keys {
+    js.push(ssa_s(k))
+  }
+  readops_core::ids_json(js)
+}
+
+fn ssa_compare_all(db : sql_db::Db, what : String) -> Unit {
+  let keys = ssa_keys()
+  let raw = [ssa_raw_list(keys)]
+  let set = [readops_core::key_set_json(keys)]
+  ssa_same(what + " activity", ssa_rows(db, SSA_OLD_ACTIVITY, [], SSA_ACTIVITY_COLS), ssa_rows(db, readops_core::SESSION_ACTIVITY_SQL, [], SSA_ACTIVITY_COLS))
+  ssa_same(
+    what + " activity of",
+    ssa_rows(db, SSA_OLD_ACTIVITY + SSA_IN, raw, SSA_ACTIVITY_COLS),
+    ssa_rows(db, readops_core::SESSION_ACTIVITY_OF_SQL, set, SSA_ACTIVITY_COLS),
+  )
+  ssa_same(what + " stats", ssa_rows(db, SSA_OLD_STATS, [], SSA_STATS_COLS), ssa_rows(db, readops_views::SESSION_STATS_SQL, [], SSA_STATS_COLS))
+  ssa_same(
+    what + " stats of",
+    ssa_rows(db, SSA_OLD_STATS + SSA_IN, raw, SSA_STATS_COLS),
+    ssa_rows(db, readops_views::SESSION_STATS_OF_SQL, set, SSA_STATS_COLS),
+  )
+  ssa_same(
+    what + " threads of",
+    ssa_rows(db, SSA_OLD_THREADS, raw, ["session", "connect", "id", "surface"]),
+    ssa_rows(db, readops_views::SESSION_THREADS_OF_SQL, set, ["session", "connect", "id", "surface"]),
+  )
+  ssa_same(
+    what + " lengths of",
+    ssa_rows(db, SSA_OLD_LENGTHS, raw, ["session", "n"]),
+    ssa_rows(db, readops_views::TRANSCRIPT_LENGTHS_OF_SQL, set, ["session", "n"]),
+  )
+  ssa_same(
+    what + " usage of",
+    ssa_rows(db, SSA_OLD_USAGE, raw, ["session", "usage"]),
+    ssa_rows(db, readops_views::SESSION_USAGE_OF_SQL, set, ["session", "usage"]),
+  )
+  ssa_same(
+    what + " compactions of",
+    ssa_rows(db, SSA_OLD_COMPACTIONS, raw, ["session", "times"]),
+    ssa_rows(db, readops_views::SESSION_COMPACTIONS_OF_SQL, set, ["session", "times"]),
+  )
+  let of = ssa_rows(db, readops_views::SESSION_STATS_OF_SQL, set, ["key"])
+  debug_assert(of.length() == 9, what + ": each of the 9 known keys once, got " + of.length().to_string())
+  for i in 1..<of.length() {
+    debug_assert(of[i - 1] < of[i], what + ": keys once in ascending order")
+  }
+}
+
+// A column of one session's row a statement gives, as JSON.
+fn ssa_field(db : sql_db::Db, sql : String, key : String, col : String) -> String {
+  let rows = match db.all(sql, []) {
+    Ok(r) => r
+    Err(e) => panic(sql + ": " + e.message)
+  }
+  for r in rows {
+    if sql_db::stringify_json(sql_db::row_val(r, "key")) == sql_db::stringify_json(ssa_s(key)) {
+      return sql_db::stringify_json(sql_db::row_val(r, col))
+    }
+  }
+  panic("no row of " + key)
+}
+
+fn ssa_cat(a : Array[String], b : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for x in a {
+    out.push(x)
+  }
+  for x in b {
+    out.push(x)
+  }
+  out
+}
+
+test "SESSION_STATS/SESSION_ACTIVITY and a summary's batch reads give the rows they gave, nothing waiting or no old turn" {
+  let db = ssa_open()
+  ssa_set_quiet(db)
+  ssa_compare_all(db, "quiet")
+  debug_assert(ssa_field(db, readops_views::SESSION_STATS_SQL, "k03", "pending") == "0", "nothing pending")
+  debug_assert(ssa_field(db, readops_views::SESSION_STATS_SQL, "k02", "work_ms") != "null", "work kept when every turn ended after work_from")
+  // The two turns of k01 started at once: the one turns_by_session gives last, as before.
+  debug_assert(ssa_field(db, readops_views::SESSION_STATS_SQL, "k01", "turn_id") == ssa_field(db, SSA_OLD_STATS, "k01", "turn_id"), "tie")
+  debug_assert(ssa_field(db, readops_views::SESSION_STATS_SQL, "k00", "turn_id") == "null", "no turn")
+  db.close()
+}
+
+test "SESSION_STATS/SESSION_ACTIVITY give the rows they gave with deliveries and letters waiting and turns ended by work_from" {
+  let db = ssa_open()
+  ssa_set_busy(db)
+  ssa_compare_all(db, "busy")
+  debug_assert(ssa_field(db, readops_views::SESSION_STATS_SQL, "k03", "pending") == "3", "k03 has 2 deliveries and a letter waiting")
+  debug_assert(ssa_field(db, readops_views::SESSION_STATS_SQL, "k04", "pending") == "0", "taken ones are not pending")
+  debug_assert(ssa_field(db, readops_views::SESSION_STATS_SQL, "k09", "pending") == "1", "a letter alone")
+  debug_assert(ssa_field(db, readops_views::SESSION_STATS_SQL, "k02", "work_ms") == "null", "k02's turn ended by work_from: no work")
+  debug_assert(ssa_field(db, readops_views::SESSION_STATS_SQL, "k07", "work_ms") != "null", "k07's turns all ended after it")
+  // No session_work_from kept: no turn ended by it, every session's work.
+  ssa_exec(db, "DELETE FROM session_work_from")
+  ssa_compare_all(db, "no work_from")
+  debug_assert(ssa_field(db, readops_views::SESSION_STATS_SQL, "k02", "work_ms") != "null", "none kept")
+  // Usage counted as it comes: only whole sessions'.
+  ssa_exec(db, SSA_SOURCE_SESSIONS_DDL)
+  ssa_exec(db, "INSERT OR REPLACE INTO usage_totals_source_sessions(session, done) VALUES ('k00', 1), ('k01', 0), ('k03', 1), ('k09', 1)")
+  let keys = ssa_keys()
+  ssa_same(
+    "usage counted of",
+    ssa_rows(db, SSA_OLD_USAGE_COUNTED, [ssa_raw_list(keys)], ["session", "usage"]),
+    ssa_rows(db, readops_views::SESSION_USAGE_COUNTED_OF_SQL, [readops_core::key_set_json(keys)], ["session", "usage"]),
+  )
+  // The activity of keys asked twice: each once.
+  match readops_chats::session_activity(db, keys) {
+    Ok(m) => debug_assert(m.length() == 9, "session_activity: 9 sessions, got " + m.length().to_string())
+    Err(_) => panic("session_activity")
+  }
+  db.close()
+}
+
+fn ssa_plan(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, args) {
+    Ok(r) => r
+    Err(e) => panic("explain: " + e.message)
+  }
+  let sb = StringBuilder::new()
+  for r in rows {
+    match sql_db::row_val(r, "detail") {
+      Str(s) => sb.write_string(s + "\n")
+      _ => ()
+    }
+  }
+  sb.to_string()
+}
+
+fn ssa_plan_has(what : String, plan : String, wants : Array[String]) -> Unit {
+  for bad in ["LIST SUBQUERY", "TEMP B-TREE", "AUTOMATIC", "SCAN s", "SCAN turns", "SCAN ts", "SCAN tl", "SCAN u", "SCAN sc"] {
+    if bad == "SCAN s" && !what.contains(" of") {
+      continue
+    }
+    if plan.contains(bad + "\n") || plan.contains(bad + " ") {
+      panic(what + " must not " + bad + ":\n" + plan)
+    }
+  }
+  for w in wants {
+    if !plan.contains(w) {
+      panic(what + " must " + w + ":\n" + plan)
+    }
+  }
+}
+
+test "SESSION_STATS/SESSION_ACTIVITY and a summary's batch reads seek, with or without ANALYZE" {
+  let db = ssa_open()
+  ssa_set_busy(db)
+  ssa_exec(db, SSA_SOURCE_SESSIONS_DDL)
+  // Letters and deliveries long taken, as a station keeps: the probes seek the few waiting, analyzed or not.
+  ssa_exec(
+    db,
+    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) INSERT INTO letter_deliveries(thread, n, session, delivered_at) SELECT 9, i, 'k05', i FROM n;" +
+    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) INSERT INTO deliveries(thread, n, session, delivered_at) SELECT 9, i, 'k05', i FROM n",
+  )
+  let set = [readops_core::key_set_json(ssa_keys())]
+  let last = [
+    "SCAN deliveries USING INDEX deliveries_pending",
+    "SCAN letter_deliveries USING INDEX letter_deliveries_pending","SEARCH t2 USING COVERING INDEX turns_by_session (session_key=?)", "SEARCH l USING INTEGER PRIMARY KEY (rowid=?)"]
+  let old_work = "SEARCH turns USING COVERING INDEX turns_ended (ended_at<?)"
+  for analyzed in [false, true] {
+    if analyzed {
+      ssa_exec(db, "ANALYZE")
+    }
+    let w = if analyzed { " (analyzed)" } else { "" }
+    ssa_plan_has("activity" + w, ssa_plan(db, readops_core::SESSION_ACTIVITY_SQL, []), last)
+    ssa_plan_has("activity of" + w, ssa_plan(db, readops_core::SESSION_ACTIVITY_OF_SQL, set), ssa_cat(last, ["SCAN j VIRTUAL TABLE"]))
+    ssa_plan_has("stats" + w, ssa_plan(db, readops_views::SESSION_STATS_SQL, []), ssa_cat(last, [old_work]))
+    ssa_plan_has(
+      "stats of" + w,
+      ssa_plan(db, readops_views::SESSION_STATS_OF_SQL, set),
+      ssa_cat(last, [old_work, "SCAN j VIRTUAL TABLE"]),
+    )
+    ssa_plan_has("threads of" + w, ssa_plan(db, readops_views::SESSION_THREADS_OF_SQL, set), ["SEARCH ts USING INDEX thread_sessions_session (session=?)"])
+    ssa_plan_has("lengths of" + w, ssa_plan(db, readops_views::TRANSCRIPT_LENGTHS_OF_SQL, set), ["SEARCH tl USING INDEX sqlite_autoindex_transcript_lengths_1 (session=?)"])
+    ssa_plan_has("usage of" + w, ssa_plan(db, readops_views::SESSION_USAGE_OF_SQL, set), ["SEARCH u USING INDEX sqlite_autoindex_session_usage_1 (session=?)"])
+    ssa_plan_has("usage counted of" + w, ssa_plan(db, readops_views::SESSION_USAGE_COUNTED_OF_SQL, set), ["SEARCH u USING INDEX sqlite_autoindex_session_usage_1 (session=?)", "SEARCH c USING PRIMARY KEY (session=?)"])
+    ssa_plan_has("compactions of" + w, ssa_plan(db, readops_views::SESSION_COMPACTIONS_OF_SQL, set), ["SEARCH sc USING PRIMARY KEY (session=?)"])
+  }
+  db.close()
+}

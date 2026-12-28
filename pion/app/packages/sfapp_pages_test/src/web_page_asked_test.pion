@@ -1,0 +1,194 @@
+// A page of the open web before its first page is there: its host says its address only once it came ("" before), and
+// every place that shows, copies, opens or looks for the address says the one it was sent to till then. Once a page is
+// there, its own address alone, whatever it is sent to next.
+
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+///|
+let wpa_new : String = "https://example.com/new"
+
+///|
+/// The names of the tabs drawn in window `wid`, those of the open web's site alone or an address whole.
+fn wpa_web_tabs(t : ui::Tester, wid : Int) -> Array[String] {
+  collections::arr_filter(wpb_tabs_in(t, wid).0, fn(n) { n.contains("example.") || n.contains("://") })
+}
+
+///|
+test "web page asked: a page's new window beside a chat, its tab named by its site from the first frame, never by its whole address (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_side_desk(fps)
+    sfbase::open_link_in_app(wpt_url)
+    wpt_settle(t)
+    wpt_tab_took() |> ignore
+    t.browser_follows(wpt_view_id(), wpa_new, new_window=true, user_gesture=true)
+    let seen : Array[String] = []
+    for i in 0..<40 {
+      t.frame()
+      let names = wpa_web_tabs(t, 0)
+      let line = names.join(",")
+      if seen.is_empty() || seen[seen.length() - 1] != line {
+        seen.push(line)
+      }
+      wpt_check(collections::arr_filter(names, fn(n) { n.contains("://") }).is_empty(), "\{fps}fps: frame \{i}: " + line)
+    }
+    wpt_check(seen[seen.length() - 1] == "example.com,example.com", "\{fps}fps: two tabs, each its site: " + seen.join(" | "))
+  }
+}
+
+///|
+test "web page asked: ⌘T and an address typed there: its tab and its window named by its site from the first frame its page is held (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_side_desk(fps)
+    sfbase::open_link_in_app(wpt_url)
+    wpt_settle(t)
+    wpt_tab_took() |> ignore
+    wpt_window(t)
+    wpt_settle(t)
+    let wid = t.windows_beside()[0].0
+    t.in_window(wid, fn() { t.key(ui::key_of_char('t'), mods=ui::mod_cmd) })
+    wpt_settle(t)
+    let new_tab = sf::t("web-pages.screen.newTab")
+    t.in_window(wid, fn() {
+      t.type_text("example.org/new")
+      t.enter()
+    })
+    for i in 0..<40 {
+      t.frame()
+      let names = wpb_tabs_in(t, wid).0
+      let title = t.window_title(wid=wid)
+      wpt_check(names.length() == 2 && (names[1] == new_tab || names[1] == "example.org"), "\{fps}fps: frame \{i}: its tab: " + names.join(","))
+      wpt_check(title == new_tab || title == "example.org", "\{fps}fps: frame \{i}: its window: " + title)
+    }
+    wpt_check(wpb_tabs_in(t, wid).0[1] == "example.org", "\{fps}fps: its site at last")
+  }
+}
+
+///|
+test "web page asked: its address at its place from the first frame, and an address typed over a page once that page is there, the old page's till then (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_desk(fps)
+    sfbase::open_link_in_app(wpt_url)
+    for i in 0..<40 {
+      t.frame()
+      match t.query(.TextField, label=sf::t("web-pages.webPage.address")) {
+        Some(f) => wpt_check(f.value == "example.com/docs", "\{fps}fps: frame \{i}: its address: " + f.value)
+        Option::None => ()
+      }
+    }
+    wpt_took()
+    sfbase::web_page_went(wpt_at(), "https://example.org/x")
+    // (its host has not said that page is there: the page there still, at its own address)
+    wpt_check(sfbase::web_held_url(wpt_at().id) == Some(wpt_url), "\{fps}fps: typed, not there yet")
+    for i in 0..<40 {
+      t.frame()
+      match t.query(.TextField, label=sf::t("web-pages.webPage.address")) {
+        Some(f) => wpt_check(f.value == "example.org/x", "\{fps}fps: frame \{i} after typed: its address: " + f.value)
+        Option::None => wpt_check(false, "\{fps}fps: no address")
+      }
+    }
+  }
+}
+
+///|
+test "web page asked: the page's own address once it is there: a link followed in it, back and forward, never the one typed before (60 fps)" {
+  let t = wpt_desk(60.0)
+  sfbase::open_link_in_app(wpt_url)
+  wpt_took()
+  let s = match sfbase::web_session_of(wpt_at()) { Some(s) => s; Option::None => panic("web page: no view held") }
+  // (nothing drawn yet: where it was sent)
+  wpt_check(sfbase::web_url_now(s) == wpt_url && sfbase::web_held_url(s.at.id) == Some(wpt_url), "before its page: " + sfbase::web_url_now(s))
+  wpt_check(sfbase::web_page_title(s.at) == "example.com", "its title: " + sfbase::web_page_title(s.at))
+  wpt_settle(t)
+  sfbase::web_page_went(s.at, "https://example.org/typed")
+  wpt_check(sfbase::web_url_now(s) == wpt_url, "typed, its page not there yet: " + sfbase::web_url_now(s))
+  wpt_settle(t)
+  wpt_check(sfbase::web_url_now(s) == "https://example.org/typed", "typed, its page there: " + sfbase::web_url_now(s))
+  t.browser_follows(s.view.id(), "https://example.net/moved")
+  wpt_settle(t)
+  wpt_check(sfbase::web_url_now(s) == "https://example.net/moved", "went on by itself: " + sfbase::web_url_now(s))
+  s.view.go_back()
+  wpt_settle(t)
+  wpt_check(sfbase::web_url_now(s) == "https://example.org/typed", "back: " + sfbase::web_url_now(s))
+  s.view.go_back()
+  wpt_settle(t)
+  wpt_check(sfbase::web_url_now(s) == wpt_url, "back to its first: " + sfbase::web_url_now(s))
+  s.view.go_forward()
+  wpt_settle(t)
+  wpt_check(sfbase::web_url_now(s) == "https://example.org/typed", "forward: " + sfbase::web_url_now(s))
+}
+
+///|
+test "web page asked: the same link tapped again before its page is there finds the page held, never a second one (60 fps)" {
+  let t = wpt_desk(60.0)
+  sfbase::open_link_in_app(wpt_url)
+  let first = sfbase::app.nav.top()
+  sfbase::open_link_in_app(wpt_url)
+  wpt_check(sfbase::web_sessions_held() == 1 && sfbase::app.nav.top() == first, "one page: \{sfbase::web_sessions_held()}")
+  wpt_settle(t)
+  wpt_check(wpt_opened(t) == 1, "one view: \{wpt_opened(t)}")
+}
+
+///|
+test "web page asked: an address typed over a page never speaks for it: its shield and who asks to leave are the page's there (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_desk(fps)
+    sfbase::open_link_in_app(wpt_url)
+    wpt_settle(t)
+    wpt_took()
+    let s = match sfbase::web_session_of(wpt_at()) { Some(s) => s; Option::None => panic("web page: no view held") }
+    wpt_check(signals::untracked(fn() { sfbase::web_secure(s) }), "\{fps}fps: a page over https: safe")
+    t.browser_follows(s.view.id(), "http://plain.example/page")
+    wpt_settle(t)
+    wpt_check(!signals::untracked(fn() { sfbase::web_secure(s) }), "\{fps}fps: a page over http: not safe")
+    // typed, and before that page is there the one there asks to leave
+    sfbase::web_page_went(s.at, "https://bank.example/login")
+    wpt_check(!signals::untracked(fn() { sfbase::web_secure(s) }), "\{fps}fps: not safe by the address typed")
+    t.browser_follows(s.view.id(), "zoommtg://zoom.us/join?confno=1", user_gesture=true)
+    wpt_settle(t)
+    wpt_check(sf::presenting() && t.find(sf::t("web-pages.webPage.leaveTitle")) is Some(_), "\{fps}fps: asked")
+    let from = t.find("plain.example") is Some(_)
+    // (the page typed is there by now, its site in the bar: its name in the ask alone is looked for)
+    wpt_check(from, "\{fps}fps: asked in the name of the page that was there")
+  }
+}
+
+///|
+test "web page asked: a page that did not load has no shield (60 fps)" {
+  let t = wpt_desk(60.0)
+  sfbase::open_link_in_app(wpt_url)
+  wpt_settle(t)
+  wpt_took()
+  let s = match sfbase::web_session_of(wpt_at()) { Some(s) => s; Option::None => panic("web page: no view held") }
+  t.browser_fails(s.view.id(), "certificate refused")
+  wpt_settle(t)
+  wpt_check(!signals::untracked(fn() { sfbase::web_secure(s) }), "a page that did not load: not safe")
+}
+
+///|
+test "web page asked: sent elsewhere and back at the same page at once, never left at the address it did not go to (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_desk(fps)
+    sfbase::open_link_in_app(wpt_url)
+    wpt_settle(t)
+    wpt_took()
+    let s = match sfbase::web_session_of(wpt_at()) { Some(s) => s; Option::None => panic("web page: no view held") }
+    // (between two frames its host says nothing changed: the same address, not loading, no error)
+    sfbase::web_page_went(s.at, "https://example.org/bounce")
+    t.browser_follows(s.view.id(), wpt_url)
+    wpt_settle(t)
+    wpt_check(sfbase::web_url_now(s) == wpt_url, "\{fps}fps: its address: " + sfbase::web_url_now(s))
+    wpt_check(sfbase::web_page_title(s.at) == "example.com", "\{fps}fps: its tab: " + sfbase::web_page_title(s.at))
+    match t.query(.TextField, label=sf::t("web-pages.webPage.address")) {
+      Some(f) => wpt_check(f.value == "example.com/docs", "\{fps}fps: in its bar: " + f.value)
+      Option::None => wpt_check(false, "\{fps}fps: no address")
+    }
+    // the link of the page there finds it, never a second page
+    sfbase::open_link_in_app(wpt_url)
+    wpt_settle(t)
+    wpt_check(sfbase::web_sessions_held() == 1, "\{fps}fps: one page: \{sfbase::web_sessions_held()}")
+  }
+}

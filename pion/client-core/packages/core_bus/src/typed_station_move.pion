@@ -1,0 +1,89 @@
+import "json"
+
+// What of a station moves to another (`stationMove`), whole, as `shared/shapes/station.ts` names its fields.
+
+/// A station the things may go to. Its `why` says what stands in the way, its `light` what does of a light move alone.
+#derive(Eq, Json)
+pub struct TypedMoveTarget {
+  pub station : String
+  pub name : String
+  pub free : String
+  pub why : String
+  #json(default = "")
+  pub light : String
+}
+
+#derive(Eq, Json)
+pub struct TypedMoveItemProgress {
+  pub done : Double
+  pub total : Double
+  pub text : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedMoveItem {
+  pub id : String
+  pub label : String
+  pub state : String
+  pub state_text : String
+  pub note : String
+  pub progress : Option[TypedMoveItemProgress]
+  pub action : String
+}
+
+#derive(Eq, Json)
+pub struct TypedMoveModule {
+  pub id : String
+  pub needs : Rows[String]
+  pub count : String
+  pub opens : Bool
+  pub action : String
+  pub items : Rows[TypedMoveItem]
+  pub more : Bool
+}
+
+/// What moves now.
+#derive(Eq, Json)
+pub struct TypedMoveNow {
+  pub module : String
+  pub line : String
+  #json(default = false)
+  pub paused : Bool
+  #json(default = false)
+  pub held : Bool
+  pub stopping : Bool
+}
+
+/// What moving the chat asked takes.
+#derive(Eq, Json)
+pub struct TypedMoveSize {
+  pub light : String
+  pub full : String
+  pub measuring : Bool
+}
+
+/// `all_move` and `all_back` are what their confirmations say, none where they are not offered.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedStationMoveView {
+  pub to : String
+  pub to_name : String
+  pub targets : Rows[TypedMoveTarget]
+  pub can_move : Bool
+  pub moving : Option[TypedMoveNow]
+  pub active : Bool
+  pub title : String
+  pub count : String
+  pub note : String
+  pub all_there : Bool
+  pub all_move : Option[String]
+  pub all_back : Option[String]
+  pub modules : Rows[TypedMoveModule]
+  pub nothing : String
+  #json(default = false)
+  pub full_only : Bool
+  #json(default = false)
+  pub can_skip_modules : Bool
+  pub size : Option[TypedMoveSize]
+}

@@ -291,10 +291,7 @@ test "r3 P1-4: keep_person_sign_keys enforces last-said on personal chain and ne
   })
   let keys_missing = core.keep_person_sign_keys(LW_WS, "u-alice", root, in_lock_no_signer, 100.0)
   match keys_missing.get(dev_id) {
-    Some((_, sk, from_personal)) => {
-      r3_must(sk == key_b, "must pick last-said sign_key B, got: " + sk)
-      r3_must(from_personal, "must be marked from_personal=true")
-    }
+    Some((_, sk)) => r3_must(sk == key_b, "must pick last-said sign_key B, got: " + sk)
     None => panic("expected last-said sign_key B for device without existing signer")
   }
 }
@@ -362,9 +359,9 @@ test "r4 P1-1: background keep_to_person device.remove interrupted by bound_ente
     if m == "POST" {
       let b = match body { Some(j) => base_codec::json_stringify(j); None => "" }
       cloud_posts.push(b)
-      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]), retry_after_ms: None }))
     } else {
-      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", lw_codec([pg, p1, p2]))]) }))
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", lw_codec([pg, p1, p2]))]), retry_after_ms: None }))
     }
   })
 
@@ -454,9 +451,9 @@ test "r4 P1-2: keep_to_person_put_k recomputes latest rotated personal sign_key 
     if m == "POST" {
       let b = match body { Some(j) => base_codec::json_stringify(j); None => "" }
       cloud_posts.push(b)
-      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]), retry_after_ms: None }))
     } else {
-      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", cloud_personal[0])]) }))
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", cloud_personal[0])]), retry_after_ms: None }))
     }
   })
 
@@ -660,9 +657,9 @@ test "r5 P1: extra_may_send aborts signed POST for stale key A when personal loc
         return
       }
       cloud_posts.push(b)
-      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]), retry_after_ms: None }))
     } else {
-      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", cloud_personal[0])]) }))
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", cloud_personal[0])]), retry_after_ms: None }))
     }
   })
 
@@ -809,9 +806,9 @@ test "r6 P1: extra_may_send aborts signed POST for stale key A when only source 
         return
       }
       cloud_posts.push(b)
-      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]), retry_after_ms: None }))
     } else {
-      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", lw_codec([pg, p1]))]) }))
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", lw_codec([pg, p1]))]), retry_after_ms: None }))
     }
   })
 
@@ -943,9 +940,9 @@ test "r7 P1: extra_may_send aborts queued device.remove when same-root personal 
         return
       }
       cloud_posts.push(b)
-      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]), retry_after_ms: None }))
     } else {
-      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", cloud_personal[0])]) }))
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", cloud_personal[0])]), retry_after_ms: None }))
     }
   })
 
@@ -1056,9 +1053,9 @@ test "r8 P1: keep_to_person removes genesis-only app device of bound person not 
       }
       let b = match body { Some(j) => base_codec::json_stringify(j); None => "" }
       cloud_posts.push(b)
-      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]), retry_after_ms: None }))
     } else {
-      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", lw_codec([pg]))]) }))
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", lw_codec([pg]))]), retry_after_ms: None }))
     }
   })
 

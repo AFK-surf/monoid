@@ -6,6 +6,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sfdesk"
+import "sfpages"
 import "ui"
 import "utf16"
 import "view"
@@ -375,4 +376,31 @@ test "大屏, 中屏: a popover of the bar's is the presenters' panel, modal: wh
       _ => { { panic("abort: fail at chat_pops_wbtest.mbt:319: \{win.0}: no services") } }
     }
   }
+}
+
+///|
+test "agent card opens the desktop jobs tab with only a monitor" {
+  let calls : Array[Made] = []
+  let monitor = "正在监控：定时 · 每小时"
+  let jobs = wide_bar_edit("chatJobs", fn(_) {
+    Some(codec::Json::Object(collections::ordered_map_from_array([("hasJobs", codec::Json::True), ("hasServices", codec::Json::False)])))
+  })
+  let agent = wide_bar_edit("agentCard", fn(card) {
+    match card {
+      Some(codec::Json::Object(o)) => {
+        let copy = o.copy()
+        copy.set("jobs", codec::Json::String(monitor))
+        Some(codec::Json::Object(copy))
+      }
+      _ => card
+    }
+  })
+  let t = wide_bar_at(calls, mode="chat-agent-card", over=wide_bar_both(jobs, agent))
+  let names = collections::arr_filter(t.words(), fn(w) { w.0 == "Claude" && w.5 > 0.5 && w.2 < 640.0 })
+  let last = names[names.length() - 1]
+  t.move_to(last.1 - 20.0, last.2 + last.4 / 2.0)
+  t.run_for(sfpages::hover_open_ms * 2.0)
+  t.tap_text(sf::t("web-pages.jobs.title"))
+  t.run_for(ui::move_most_ms)
+  if !collections::arr_iter(named(calls, "chat.tabs.open")).any(fn(c) { settings::text(Some(c.params), "tab") == "jobs" }) { panic("agent card did not open the jobs tab") }
 }

@@ -177,14 +177,6 @@ fn read_storage_json_state(sh : shell::Shell, key : String) -> StorageRead {
   }
 }
 
-/// Read one JSON document from host storage (`storage.get`) synchronously during startup.
-fn read_storage_json(sh : shell::Shell, key : String) -> Option[base_codec::Json] {
-  match read_storage_json_state(sh, key) {
-    StorageRead::Found(j) => Some(j)
-    _ => None
-  }
-}
-
 /// Write one JSON document to host storage (`storage.set`) synchronously, propagating errors.
 fn write_storage_json(sh : shell::Shell, key : String, doc : base_codec::Json) -> Result[Unit, String] {
   let done_flag : Array[Bool] = [false]
@@ -276,14 +268,21 @@ fn open_and_migrate_account_db(sh : shell::Shell, db_name : String, dir : String
 
 /// `open_and_migrate_account_db` with whether a newer core wrote it (`open_account_db`'s `read_only`): such a one is
 /// opened as it is, nothing migrated, made or indexed in it.
-fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::Sql, Bool), String] {
-  let acct = match store::open_account_db(sh, db_name, slack_read=Some(sync::slack_read_item)) {
+fn open_checked_account_db(sh : shell::Shell, db_name : String, rebuilding~ : Bool = false) -> Result[(sql::Sql, Bool), String] {
+  let acct = match store::open_account_db(sh, db_name, slack_read=Some(sync::slack_read_item), rebuilding~, on_create=Some(ensure_account_indexes)) {
     sql::SqlResult::Ok(a) => a
     sql::SqlResult::Err(e) => return Err("open_account_db failed: " + e.to_string())
   }
-  if acct.read_only {
-    return Ok((acct.db, true))
+  if !acct.read_only && !acct.created {
+    if ensure_account_indexes(acct) is sql::SqlResult::Err(e) {
+      acct.db.close()
+      return Err("ensure_md_kept failed: " + e.to_string())
+    }
   }
+  Ok((acct.db, acct.read_only))
+}
+
+fn ensure_account_indexes(acct : store::AccountDbHandle) -> sql::SqlResult[Unit] {
   let objects : Map[String, String] = Map::new()
   match acct.db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('md_kept','md_kept_used','md_kept_of','chat_recent','chat_marks','chat_client','chat_marked')") {
     sql::SqlResult::Err(_) => () // Fall back to checking and making the objects separately.
@@ -291,20 +290,16 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
       for row in rows { objects.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
     }
   }
-  if !objects.get("md_kept").is_some() || !objects.get("md_kept_used").is_some() || !objects.get("md_kept_of").is_some() {
-    match store::ensure_md_kept(acct.db) {
-      sql::SqlResult::Err(e) => {
-        acct.db.close()
-        return Err("ensure_md_kept failed: " + e.to_string())
-      }
-      sql::SqlResult::Ok(_) => ()
-    }
+  // Existing tables, including missing or short indexes, are upgraded after the first views.
+  if !objects.get("md_kept").is_some() && !acct.db.tasks_later.contains("md.swap") {
+    if store::ensure_md_kept_counted(acct.db) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
   let recent = objects.get("chat_recent").unwrap_or("")
   let marks_sql = objects.get("chat_marks").unwrap_or("")
   if recent.contains("WHERE archived = 0") && objects.get("chat_client").is_some() &&
   marks_sql.contains("coalesce(led, 0) = 0") && !objects.get("chat_marked").is_some() {
-    return Ok((acct.db, false))
+    acct.db.verified_tables.set("chat_marks", true)
+    return sql::SqlResult::Ok(())
   }
   // Ensure derived `chat` columns (`hidden`, `led`, `watched`) and covering `chat_recent` index exist.
   match acct.db.all("PRAGMA table_info(chat)") {
@@ -331,22 +326,30 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
       if !has_watched {
         let _ = acct.db.exec("ALTER TABLE chat ADD COLUMN watched INTEGER NOT NULL DEFAULT 0")
       }
-      if recent.length() > 0 && !recent.contains("WHERE archived = 0") {
-        let _ = acct.db.exec("DROP INDEX chat_recent")
+      // (made now where `chat` is empty, else after the first views with any outdated index kept on disk until
+      // atomic swap: `store::ensure_chat_indexes_later`, as schema.ts `ensureChatColumns` leaves them to `later`)
+      // (those of them already up-to-date were read with `objects`; outdated ones are omitted from `known` so
+      // `ensure_chat_indexes_later` replaces them immediately on empty tables or defers them on populated tables)
+      let known : Map[String, Bool] = Map::new()
+      if recent.contains("WHERE archived = 0") { known.set("chat_recent", true) }
+      if objects.get("chat_client").is_some() { known.set("chat_client", true) }
+      if marks_sql.contains("coalesce(led, 0) = 0") { known.set("chat_marks", true) }
+      let indexes = store::ensure_chat_indexes_later(acct.db, fn(name : String) -> Bool {
+        name == "chat_recent" || name == "chat_client" || name == "chat_marks"
+      }, known=Some(known))
+      if acct.created {
+        if indexes is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       }
-      if marks_sql.length() > 0 && !marks_sql.contains("coalesce(led, 0) = 0") {
-        let _ = acct.db.exec("DROP INDEX chat_marks")
+      // Retire legacy `chat_marked` synchronously only when `chat_marks` is already current and not deferred in
+      // `indexes_later` (`IF EXISTS` because on an empty `chat` table `ensure_chat_indexes_later` above may have
+      // already replaced `chat_marks` and retired `chat_marked` in the same open; this path does not go through `exec_index`).
+      if !acct.created && !acct.db.indexes_later.contains("chat_marks") && objects.get("chat_marked").is_some() {
+        let _ = acct.db.exec("DROP INDEX IF EXISTS chat_marked")
       }
-      let _ = acct.db.exec(
-        "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;\n" +
-        "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL;\n" +
-        "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1);\n" +
-        "DROP INDEX IF EXISTS chat_marked;"
-      )
     }
-    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Err(e) => if acct.created { return sql::SqlResult::Err(e) }
   }
-  Ok((acct.db, false))
+  sql::SqlResult::Ok(())
 }
 
 struct StagedAccountDb {
@@ -390,6 +393,22 @@ fn runtime_stage_account_db_k(
     }
     None => ()
   }
+  stage_account_db_k(sess, subject, fn(r : Result[StagedAccountDb, String]) -> Unit {
+    match r {
+      Ok(st) => k(Ok(Some(st)))
+      Err(e) => k(Err(e))
+    }
+  })
+}
+
+/// `subject`'s database staged whatever `sess` mounts (`runtime_stage_account_db_k` for its own, `open_account_slot_k`
+/// for a slot of its own beside it): the pool's handle held for this staging, and what the host keeps of its pending
+/// purges and person lock read beside it.
+fn stage_account_db_k(sess : RuntimeSession, subject : String, k : (Result[StagedAccountDb, String]) -> Unit) -> Unit {
+  if subject.length() == 0 {
+    k(Err("account_sub_mismatch: empty subject"))
+    return
+  }
   let (new_db, new_gen) = match pool_stage(sess, subject) {
     Ok(slot) => (slot.db, slot.gen)
     Err(e) => {
@@ -404,14 +423,14 @@ fn runtime_stage_account_db_k(
         sync::HostStorageRead::Found(pj) => Some(pj)
         _ => None
       }
-      k(Ok(Some(StagedAccountDb::{
+      k(Ok(StagedAccountDb::{
         sub: subject,
         gen: new_gen,
         new_db: new_db,
         host_purges_read: host_purges_read,
         host_purges_shared: is_shared,
         person_lock_opt: person_lock_opt,
-      })))
+      }))
     })
   }
   read_storage_json_state_k(sess.sh, sub_host_key, fn(rd : sync::HostStorageRead) -> Unit {
@@ -483,6 +502,7 @@ fn runtime_switch_to_unauth_memory_db(
     None => ()
   }
   sess.cloud = None
+  sess.core.handover_sync_blocked = false
   sess.live_sync_enabled = false
   sess.active_account_gen += 1L
   clear_runtime_ephemeral_caches(sess)
@@ -504,19 +524,11 @@ fn runtime_switch_to_unauth_memory_db(
       // Fail-closed even if `:memory:` open unexpectedly fails: keep session invalidated + unauthenticated!
       sess.core.clear_account_scoped_runtime_state()
       sess.core.db_account_sub = None
+      slot_dev(sess).core.auth.set_account_key(runtime_account_key(sess))
       sess.core.membership.set_unauthenticated(true)
       sess.core.membership.mark_session_invalidated()
       let _ = sess.core.auth.bump_all()
     }
-  }
-}
-
-/// Convert runtime `StorageRead` to `sync::HostStorageRead` preserving strict `Absent` vs `ReadError`.
-fn to_host_storage_read(sr : StorageRead) -> sync::HostStorageRead {
-  match sr {
-    StorageRead::Found(j) => sync::HostStorageRead::Found(j)
-    StorageRead::Absent => sync::HostStorageRead::Absent
-    StorageRead::ReadError(m) => sync::HostStorageRead::ReadError(m)
   }
 }
 
@@ -525,7 +537,8 @@ fn to_host_storage_read(sr : StorageRead) -> sync::HostStorageRead {
 /// could not be read.
 fn put_device_prefs_over(sess : RuntimeSession, db : sql::Sql) -> Unit {
   if !sess.prefs_unread[0] {
-    let _ = sync_device_prefs_into_account_db(db, sess.prefs, preserve_unmentioned_ws=true)
+    adopt_account_reports_off(sess, db)
+    let _ = sync_device_prefs_into_account_db_result(db, sess.prefs, preserve_unmentioned_ws=true, undecided=slot_dev(sess).core.reports_consent().undecided)
   }
 }
 
@@ -541,9 +554,12 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
     return Err("account_db_stale: " + sub + "'s database was signed out while it was staged")
   }
   let new_db = st.new_db
+  let staged_ep = db_auth_epoch(new_db)
   let _ = store::put_account_doc(new_db, "conn_seq", sess.device_conn_seq.to_string())
+  let _ = store::seed_experimental_sync_if_absent(new_db)
+  adopt_account_reports_off(sess, new_db)
   let (synced_prefs, synced_mirror_ok) : (Option[base_codec::Json], Bool) = if !sess.prefs_unread[0] {
-    let (target, ok) = sync_device_prefs_into_account_db_result(new_db, sess.prefs, core_opt=None, preserve_unmentioned_ws=true)
+    let (target, ok) = sync_device_prefs_into_account_db_result(new_db, sess.prefs, core_opt=None, preserve_unmentioned_ws=true, undecided=slot_dev(sess).core.reports_consent().undecided)
     (Some(target), ok)
   } else {
     (None, true)
@@ -563,6 +579,13 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
     Ok(_) => ()
   }
   sess.db = new_db
+  let dev = slot_dev(sess)
+  // (a sign-in taken over whose lock is not written down yet: nothing of it syncs before, `handover_take.pion`)
+  sess.core.handover_sync_blocked = handover_shut(dev, sub, session)
+  if staged_ep > dev.device_auth_epoch || staged_ep > g_last_device_auth_epoch[0] {
+    note_runtime_auth_epoch_tx_committed(dev, staged_ep)
+  }
+  dev.core.auth.set_account_key(runtime_account_key(sess))
   let _ = sess.core.replay_pending_me(sub, session)
   if new_db.is_read_only() || !synced_mirror_ok {
     sess.core.set_prefs_override(synced_prefs)
@@ -577,7 +600,7 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
     }
   }
   match base_codec::json_get(effective_prefs, "lang") {
-    Some(base_codec::Json::Str(s)) => { sess.core.set_row_language(i18n::normalize_lang(s)) }
+    Some(base_codec::Json::Str(s)) => { sess.core.set_row_language(i18n::normalize_lang(s), reword=false) }
     _ => ()
   }
   // (mounted: the staging's hold let go, the pool keeping it as the account's; the `:memory:` one before it closed)
@@ -607,4 +630,72 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
   sess.core.start_md_upgrade()
   sess.core.downloads_resume()
   Ok(())
+}
+
+/// Keep SQLite `account_doc("prefs")` aligned with host `device/prefs` (the device-wide source of truth,
+/// matching TS Core `data.ts`) and take the core's language from it.
+/// Distinguishes `StorageRead::Absent` (true legacy DB upgrade), `StorageRead::Found` (authoritative even when empty),
+/// and `StorageRead::ReadError` (fail-closed: never resurrect SQLite or overwrite host `device/prefs`).
+fn seed_core_prefs(
+  db : sql::Sql,
+  prefs_map : Map[String, base_codec::Json],
+  core : sync::ClientCore,
+  prefs_read : StorageRead = StorageRead::Absent,
+  prefs_unread : Bool = false,
+  ws_rows_opt : Option[Array[store::WorkspaceRow]] = None,
+  ws_unreadable : Bool = false,
+  keep_foreign_ws : Bool = false,
+) -> base_codec::Json {
+  if !db.is_read_only() {
+    let _ = store::seed_experimental_sync_if_absent(db)
+  }
+  let (existing, existing_err) = match store::get_device_prefs(db) {
+    sql::SqlResult::Ok(value) => (value, false)
+    sql::SqlResult::Err(_) => (base_codec::json_obj([]), true)
+  }
+  if prefs_unread {
+    if !existing_err {
+      match base_codec::json_get(existing, "lang") {
+        Some(base_codec::Json::Str(l)) => core.set_row_language(i18n::normalize_lang(l), reword=false)
+        _ => ()
+      }
+    }
+    return existing
+  }
+  match prefs_read {
+    StorageRead::Found(_) => {
+      sync_device_prefs_into_account_db(db, prefs_map, core_opt=Some(core), preserve_unmentioned_ws=prefs_map.get("workspace").is_none(), existing_opt=Some(existing), ws_rows_opt=ws_rows_opt, ws_unreadable=ws_unreadable, keep_foreign_ws=keep_foreign_ws, force_mirror_write=existing_err, prefer_dev_ws_on_err=true)
+    }
+    StorageRead::ReadError(_) => {
+      if !existing_err {
+        match base_codec::json_get(existing, "lang") {
+          Some(base_codec::Json::Str(l)) => core.set_row_language(i18n::normalize_lang(l), reword=false)
+          _ => ()
+        }
+      }
+      existing
+    }
+    StorageRead::Absent => {
+      if prefs_map.length() > 0 {
+        sync_device_prefs_into_account_db(db, prefs_map, core_opt=Some(core), preserve_unmentioned_ws=prefs_map.get("workspace").is_none(), existing_opt=Some(existing), ws_rows_opt=ws_rows_opt, ws_unreadable=ws_unreadable, keep_foreign_ws=keep_foreign_ws, force_mirror_write=existing_err, prefer_dev_ws_on_err=true)
+      } else if existing_err {
+        base_codec::json_obj([])
+      } else {
+        // Legacy DB upgrade: SQLite already holds prefs while host `device/prefs` is genuinely absent.
+        match existing {
+          base_codec::Json::Obj(fs) => {
+            for pair in fs {
+              prefs_map.set(pair.0, pair.1)
+            }
+          }
+          _ => ()
+        }
+        match base_codec::json_get(existing, "lang") {
+          Some(base_codec::Json::Str(l)) => core.set_row_language(i18n::normalize_lang(l), reword=false)
+          _ => ()
+        }
+        existing
+      }
+    }
+  }
 }

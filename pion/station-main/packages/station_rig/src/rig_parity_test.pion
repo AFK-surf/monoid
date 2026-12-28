@@ -36,26 +36,7 @@ fn mk_handover_grants(
   })
 }
 
-fn mk_handover_rig(grants : RigGrants, ws : String, now_box : Array[Int64]) -> Rig {
-  let log_fs = MemLogFs::new()
-  let cmds = CommandLog::new("/tmp/rig-handover-cmd.log", log_fs.backend())
-  Rig::new(grants, cmds, RigModuleDeps::{
-    boot: "boot-1",
-    now_ms: fn() -> Int64 { now_box[0] },
-    is_rig_workspace: fn(w : String) -> Bool { w == ws },
-    owner_meta: fn(_w : String) -> Option[RigOwnerMeta] { None },
-    on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
-    on_full_pending: fn(_w : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
-    on_join: fn(_w : String, _tok : String, _lk : Option[String], _name : String) -> Result[JoinResult, String] {
-      Err("unused")
-    },
-    reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Err("unused") },
-    stop_session: fn(_w : String, _s : String, _sess : String) -> Unit { () },
-    running: fn() -> Array[RunningChat] { [] },
-  })
-}
-
-test "parity(rig-handover): held next RigGrants reloads revoke/open from old process, refuses while held, close writes nothing, cold start answers immediately" {
+test "parity(rig-handover): held next RigGrants reloads revoke/open from old process, close writes nothing, cold start answers immediately" {
   let rc = default_rig_crypto()
   let ws = "01HANDOVER"
   let rig_id = hex_repeat("aa", 32)
@@ -80,17 +61,7 @@ test "parity(rig-handover): held next RigGrants reloads revoke/open from old pro
 
   // 2. Next process starts held (handover in progress): reads r1 from disk, refuses requests while held.
   let next_g = mk_handover_grants(rc, ws, rig_id, owner, now_box, stored_text, next_writes, true)
-  let next_rig = mk_handover_rig(next_g, ws, now_box)
   assert_true(next_g.held(), "next starts held")
-  assert_true(opt_eq(next_rig.station_refusal(station, ws), "the rig is starting"), "held rig reports starting")
-  let task_req = form::Json::Obj([
-    ("method", form::Json::Str("task.start")),
-    ("session", form::Json::Str("s1")),
-  ])
-  match next_rig.guard_request(ws, station, task_req) {
-    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::Held), "guard_request must return Held while held")
-    Ok(()) => panic("held rig must refuse task.start")
-  }
 
   // 3. While next is held, old revokes r1 and turns on open=true (免批准).
   let rev1 = sign_rig_stmt(Kind::Revoke, make_revoke_body("pat", ws, rig_id, "r1", t0 + 1L), owner.first)
@@ -110,13 +81,8 @@ test "parity(rig-handover): held next RigGrants reloads revoke/open from old pro
   // 5. A held next process closed before old exits writes nothing and refuses everything.
   let aborted_writes : Array[Int] = [0]
   let aborted_g = mk_handover_grants(rc, ws, rig_id, owner, now_box, stored_text, aborted_writes, true)
-  let aborted_rig = mk_handover_rig(aborted_g, ws, now_box)
   aborted_g.close()
   assert_int_eq(aborted_writes[0], 0, "aborted held next must write nothing")
-  match aborted_rig.guard_request(ws, station, task_req) {
-    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::Held), "closed held rig refuses requests")
-    Ok(()) => panic("closed held rig must refuse requests")
-  }
 
   // 6. P1-2 (rig-handover.test.ts:164 equivalent): owner-signed grant r2 arriving while next is held
   //    is rejected with Held (station carry retries after handover); after reload + retry, BOTH persisted r2 and new r3 stay active and written to grants.json.
@@ -130,22 +96,14 @@ test "parity(rig-handover): held next RigGrants reloads revoke/open from old pro
 
   let hand2_writes : Array[Int] = [0]
   let hand2_g = mk_handover_grants(rc, ws, rig_id, owner, now_box, stored_text, hand2_writes, true)
-  let hand2_rig = mk_handover_rig(hand2_g, ws, now_box)
   let g3 = sign_rig_stmt(
     Kind::Grant,
     make_grant_body("pat", ws, rig_id, station, "s3", "r3", t_fixed, t0 + 5L, latest(t0 + 5L, t_fixed), None),
     owner.first,
   )
-  let grant_rpc = form::Json::Obj([("method", form::Json::Str("rig.grant"))])
-  // Arriving while held: Rig::guard_request rejects `rig.grant` with Held (triggers station carry retry) and writes nothing.
-  match hand2_rig.guard_request(ws, station, grant_rpc) {
-    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::Held), "rig.grant arriving while held must be rejected with Held for carry retry")
-    Ok(()) => panic("held rig must reject rig.grant")
-  }
   assert_int_eq(hand2_writes[0], 0, "rejected grant while held writes nothing")
   // Old exits -> hand2 reloads -> station carry redelivers rig.grant -> guard admits and both r2 and r3 persist to grants.json.
   hand2_g.reload()
-  assert_true(hand2_rig.guard_request(ws, station, grant_rpc) is Ok(()), "rig.grant admitted after handover reload")
   assert_true(hand2_g.grant(ws, station, g3, Some(owner.chain)) is Ok(_), "carry retry after reload succeeds")
   assert_true(is_none(hand2_g.refusal(ws, station, "s2")), "r2 kept after handover reload + retry")
   assert_true(is_none(hand2_g.refusal(ws, station, "s3")), "r3 active after handover reload + retry")
@@ -182,7 +140,7 @@ test "parity(rig-requests): timeout validation (idle/fixed whole minutes 60s..30
     next_id: fn() -> String { "r1" },
     bring: fn(_r : RigRequest) -> Result[Int64, BringError] { Ok(now_box[0] / 1000L + 3600L) },
     unreached: fn(_r : RigRequest) -> Unit { () },
-    release_remote: fn(_r : RigRequest, _rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit { () },
+    release_remote: fn(_r : RigRequest, _rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool { true },
     notify: fn(_s : String, _m : String) -> Unit { () },
     told: fn(_r : RigRequest) -> Unit { () },
   })
@@ -226,8 +184,9 @@ test "parity(rig-requests): decide/revoke refusals, ended_there, agent release, 
     },
     bring: fn(_r : RigRequest) -> Result[Int64, BringError] { Ok(now_box[0] / 1000L + 7200L) },
     unreached: fn(_r : RigRequest) -> Unit { () },
-    release_remote: fn(r : RigRequest, rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit {
+    release_remote: fn(r : RigRequest, rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool {
       released.push((r.id, rev.is_some()))
+      true
     },
     notify: fn(_s : String, text : String) -> Unit { notified.push(text) },
     told: fn(_r : RigRequest) -> Unit { () },
@@ -404,12 +363,19 @@ test "parity(rig-requests): decide/revoke refusals, ended_there, agent release, 
     add_refusal(add_unbound_personal, ws, rig_target.id, "pat", lock0, fn(_g : String, _s : String, k : String) -> Bool { k == personal_k.id }, 3000L, rc).unwrap_or("").contains("does not know as that member's own"),
     "unbound personal lock key refused",
   )
+  // A key the lock knows as the member's own is never looked up in their person's chain; any other key is, once.
+  lock0.persons.set("pat", hex_repeat("dd", 32))
+  let asked : Array[Int] = [0]
+  let counting = fn(_g : String, _s : String, _k : String) -> Bool { asked[0] = asked[0] + 1; false }
+  assert_true(add_refusal(add_pat, ws, rig_target.id, "pat", lock0, counting, 3000L, rc) is None, "own key ok with a person bound")
+  assert_int_eq(asked[0], 0, "own key: the person's chain is not asked")
+  assert_true(add_refusal(add_stranger, ws, rig_target.id, "pat", lock0, counting, 3000L, rc).unwrap_or("").contains("does not know as that member's own"), "stranger refused with a person bound")
+  assert_int_eq(asked[0], 1, "another key: the person's chain is asked once")
 }
 
-test "parity(rig-transport): station->rig guard_request, grant/log/release, ungated read/stop methods, and mixed-mode ws-full vs ws-rig + rig.join" {
+test "parity(rig-transport): described, grant/log/release and rig.join" {
   let rc = default_rig_crypto()
   let ws_rig = "ws-rig"
-  let ws_full = "ws-full"
   let rig_id = hex_repeat("aa", 32)
   let station = hex_repeat("bb", 32)
   let owner = make_person("pat", 81, rc.lock_crypto)
@@ -434,6 +400,8 @@ test "parity(rig-transport): station->rig guard_request, grant/log/release, unga
       join_seen.push((expected_ws, tok, person))
       Ok(JoinResult::{ workspace: expected_ws, workspace_name: "New", name: "box" })
     },
+    on_software: default_on_software,
+    on_network: default_on_network,
     reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Err("unused") },
     stop_session: fn(_w : String, _s : String, _sess : String) -> Unit { () },
     running: fn() -> Array[RunningChat] { [] },
@@ -442,33 +410,8 @@ test "parity(rig-transport): station->rig guard_request, grant/log/release, unga
   // 1. Described in ws-rig has sessions=false, chats=false, rig.owner=pat, rig.open=false, rig.grants=[].
   let desc_rig = form::json_stringify(rig.described(ws_rig))
   assert_true(desc_rig.contains("\"sessions\":false") && desc_rig.contains("\"chats\":false") && desc_rig.contains("\"owner\":\"pat\""), "described in ws-rig")
-  // Mixed-mode ws-full allows session.create without grant.
-  let sess_create = form::Json::Obj([("method", form::Json::Str("session.create"))])
-  assert_true(rig.guard_request(ws_full, station, sess_create) is Ok(()), "ws-full allows session.create without grant")
 
-  // 2. Without grant in ws-rig: task.prepare/file.put/vault.run refused; session.create refused; missing session refused.
-  let prep_s1 = form::Json::Obj([
-    ("method", form::Json::Str("task.prepare")),
-    ("session", form::Json::Str("s1")),
-    ("key", form::Json::Str("k")),
-    ("spec", form::Json::Obj([("name", form::Json::Str("build")), ("command", form::Json::Str("make -j8"))])),
-  ])
-  match rig.guard_request(ws_rig, station, prep_s1) {
-    Err(r) => assert_true(r.message.contains("no grant of this station"), "no grant refusal: " + r.message)
-    Ok(()) => panic("task.prepare must be refused without grant")
-  }
-  assert_true(rig.guard_request(ws_rig, station, form::Json::Obj([("method", form::Json::Str("file.put")), ("session", form::Json::Str("s1"))])) is Err(_), "file.put refused")
-  assert_true(rig.guard_request(ws_rig, station, form::Json::Obj([("method", form::Json::Str("vault.run")), ("session", form::Json::Str("s1"))])) is Err(_), "vault.run refused")
-  match rig.guard_request(ws_rig, station, sess_create) {
-    Err(r) => assert_true(r.message == "a rig does not answer session.create", "rig refuses session.create")
-    Ok(()) => panic("rig must refuse session.create")
-  }
-  match rig.guard_request(ws_rig, station, form::Json::Obj([("method", form::Json::Str("task.prepare"))])) {
-    Err(r) => assert_true(r.message.contains("no session named"), "missing session refused: " + r.message)
-    Ok(()) => panic("task.prepare without session must fail")
-  }
-
-  // 3. Grant via rig.heard("rig.grant") -> task.prepare allowed for s1, refused for s2, logged in rig.log.
+  // 2. Grant via rig.heard("rig.grant"), and rig.log answers what ran.
   let t0 = now_box[0] / 1000L
   let t_fixed = Timeout::{ kind: TimeoutKind::Fixed, seconds: 3600L }
   let g1 = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws_rig, rig_id, station, "s1", "r1", t_fixed, t0, latest(t0, t_fixed), None), owner.first)
@@ -484,9 +427,16 @@ test "parity(rig-transport): station->rig guard_request, grant/log/release, unga
     }
     _ => panic("rig.grant failed")
   }
-  assert_true(rig.guard_request(ws_rig, station, prep_s1) is Ok(()), "task.prepare allowed for s1")
-  let prep_s2 = form::Json::Obj([("method", form::Json::Str("task.prepare")), ("session", form::Json::Str("s2")), ("key", form::Json::Str("k"))])
-  assert_true(rig.guard_request(ws_rig, station, prep_s2) is Err(_), "task.prepare refused for s2")
+  cmds.add(Command::{
+    at: now_box[0],
+    workspace: Some(ws_rig),
+    station: station,
+    session: "s1",
+    key: "k",
+    name: "build",
+    command: "make -j8",
+    kind: CommandKind::Task,
+  })
   match rig.heard(station, form::Json::Obj([("method", form::Json::Str("rig.log")), ("limit", form::Json::Num(10.0))]), ws_rig) {
     Ok(ans) => {
       let s = form::json_stringify(ans)
@@ -495,17 +445,13 @@ test "parity(rig-transport): station->rig guard_request, grant/log/release, unga
     _ => panic("rig.log failed")
   }
 
-  // 4. rig.release -> task.start refused while ungated read/stop methods still pass.
+  // 3. rig.release.
   match rig.heard(station, form::Json::Obj([("method", form::Json::Str("rig.release")), ("request", form::Json::Str("r1"))]), ws_rig) {
     Ok(ans) => assert_true(form::json_stringify(ans).contains("\"released\":true"), "rig.release returned released:true")
     _ => panic("rig.release failed")
   }
-  assert_true(rig.guard_request(ws_rig, station, form::Json::Obj([("method", form::Json::Str("task.start")), ("session", form::Json::Str("s1"))])) is Err(_), "task.start refused after release")
-  for m in ["task.get", "task.log", "task.stop", "task.files", "file.get", "sync.changes", "session.close"] {
-    assert_true(rig.guard_request(ws_rig, station, form::Json::Obj([("method", form::Json::Str(m)), ("session", form::Json::Str("s1"))])) is Ok(()), "ungated after release: " + m)
-  }
 
-  // 5. rig.join: same workspace refused, new workspace accepted.
+  // 4. rig.join: same workspace refused, new workspace accepted.
   let same_join = sign_rig_stmt(
     Kind::Join,
     form::Json::Obj([

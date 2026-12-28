@@ -101,15 +101,16 @@ fn ClientCore::board_stage_k(self : ClientCore, st : String, id : String, k : (R
     }
   }
   let body = base_codec::json_obj([("draft", base_codec::json_str(draft)), ("file", base_codec::json_str(id)), ("name", base_codec::json_str(name))])
-  let sent = self.station_send_k(st, "POST", "/board/stage", body, "board-stage", fn(got : StationGot) -> Unit {
+  let sent = self.station_send_reply_k(st, "POST", "/board/stage", body, "board-stage", fn(got : StationReply) -> Unit {
     match got {
-      StationGot::Answered(status, said) =>
+      StationReply::Answered(status, said) =>
       if status >= 200 && status < 300 && present_has_path(said) {
         k(Ok(said))
       } else {
         k(Err(if status >= 200 && status < 300 { missing } else { self.station_refusal(status, said) }))
       }
-      StationGot::NotAnswered(_) => k(Err(missing))
+      StationReply::Refused(ce) => k(Err(ce))
+      StationReply::NotAnswered(_) => k(Err(missing))
     }
   }, on_drop=fn() -> Unit { k(Err(missing)) })
   if !sent {

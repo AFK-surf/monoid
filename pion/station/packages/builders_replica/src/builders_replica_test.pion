@@ -99,6 +99,13 @@ test "cli_kept, one_segment, is_pruned_brain_rel" {
   expect_true(!is_pruned_brain_rel([".system_generated", "logs"]), "pruned 4")
 }
 
+test "W25 is_pruned_brain_rel leaves out undelivered messages alone, never the others" {
+  expect_true(is_pruned_brain_rel([".system_generated", "messages", "undelivered"]), "undelivered pruned")
+  expect_true(!is_pruned_brain_rel([".system_generated", "messages"]), "messages kept")
+  expect_true(!is_pruned_brain_rel([".system_generated", "messages", "m1.json"]), "a message kept")
+  expect_true(!is_pruned_brain_rel(["messages", "undelivered"]), "outside .system_generated kept")
+}
+
 test "moved and carried_to path remapping" {
   let client = builders_core::ShellClient::new()
   let files = Files::new(client, "/")
@@ -736,7 +743,7 @@ test "sort_strings_utf16 sorts as the stable merge sort, by bytes only where tha
   let ref : Array[String] = []
   let mut seed = 7
   for _ in 0..<2000 {
-    seed = (seed * 1103515245 + 12345) % 2147483648
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff
     let p = "/data/transcripts/claude/p" + (seed % 97).to_string() + "/s" + (seed % 1009).to_string() + ".jsonl"
     many.push(p)
     ref.push(p)
@@ -806,4 +813,16 @@ test "plain_transcript_path answers only what the whole way would" {
     let (data, path, want) = cases[i]
     expect_str(data + " " + path + ": " + opt_bool_text(plain_transcript_path(data, path)), data + " " + path + ": " + want)
   }
+}
+
+test "replica lstat reads whole milliseconds from new and old shells" {
+  let current = base_codec::json_obj([
+    ("mtimeMs", base_codec::json_num(1797952595111.0)),
+    ("mtimeFloorMs", base_codec::json_num(1797952595110.0)),
+  ])
+  let old = base_codec::json_obj([("mtimeMs", base_codec::json_num(123.75))])
+  expect_true(lstat_mtime(current, true) == Some(1797952595110.0), "whole milliseconds")
+  expect_true(lstat_mtime(current, false) == Some(1797952595111.0), "Node rounding")
+  expect_true(lstat_mtime(old, true) == Some(123.0), "old shell")
+  expect_true(lstat_mtime(old, false) == Some(123.75), "fractional milliseconds")
 }

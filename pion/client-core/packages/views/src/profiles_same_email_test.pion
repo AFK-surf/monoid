@@ -1,0 +1,112 @@
+// An address signed in to two subscriptions of one runtime (a ChatGPT Team workspace and a personal plan) is two
+// accounts in the list as its stations mark them (`account`), each with its own members, plan and allowance; the same
+// subscription on several stations (its own and a borrowed copy) stays one (FB-170).
+
+import "base_codec"
+import "sql"
+
+fn fb170_profile(id : String, account : String, plan : String, left : Int, share : String) -> String {
+  let mark = if account == "" { "" } else { "\"account\":\"" + account + "\"," }
+  "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"email\":\"Lin@Example.com\"," + mark +
+  "\"runtime\":\"codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6.2-sol\"],\"enabled\":true,\"serves\":true," +
+  "\"access\":{\"kind\":\"subscription\"},\"planText\":\"" + plan + "\"," +
+  "\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"left\":" + left.to_string() + ",\"mark\":\"5h\"}]}" +
+  share + "}"
+}
+
+fn fb170_station(fake : Batch3FakeDb, id : String, profiles : Array[String]) -> Unit {
+  let body = StringBuilder::new()
+  for i in 0..<profiles.length() {
+    if i > 0 { body.write_string(",") }
+    body.write_string(profiles[i])
+  }
+  fake.stations.push(("ws-1/" + id, "overview", "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"online\":true,\"profiles\":[" + body.to_string() + "]}"))
+}
+
+fn fb170_items(fake : Batch3FakeDb, name : String, whole : Bool) -> Array[base_codec::Json] {
+  let db = match sql::Sql::open(fake.shell, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  match project_profiles(db, "ws-1", fn(_id : String) -> Bool { false }, whole=whole) {
+    sql::SqlResult::Ok(v) => j_arr(v, "items")
+    sql::SqlResult::Err(_) => panic("project_profiles failed")
+  }
+}
+
+fn fb170_must(ok : Bool, what : String, items : Array[base_codec::Json]) -> Unit {
+  if !ok { panic(what + ": " + base_codec::json_stringify(base_codec::json_arr(items))) }
+}
+
+fn fb170_members(item : base_codec::Json) -> String {
+  let out : Array[String] = []
+  for m in j_arr(item, "members") { out.push(j_str(m, "station") + "/" + j_str(m, "profileId")) }
+  out.sort()
+  out.join(",")
+}
+
+fn fb170_key_of(items : Array[base_codec::Json], account : String) -> Option[base_codec::Json] {
+  for it in items {
+    if j_str(it, "key") == "sub:codex:lin@example.com:" + account { return Some(it) }
+  }
+  None
+}
+
+test "FB-170: one station's two subscriptions of one address are two accounts, each its own plan and allowance" {
+  let fake = Batch3FakeDb::new()
+  fb170_station(fake, "st-a", [
+    fb170_profile("team", "aaaa", "Business", 30, ""),
+    fb170_profile("team-2", "bbbb", "Pro Max", 90, ""),
+  ])
+  let items = fb170_items(fake, "fb170-1", false)
+  fb170_must(items.length() == 2, "two accounts", items)
+  let team = fb170_key_of(items, "aaaa").unwrap_or(base_codec::json_null())
+  let max = fb170_key_of(items, "bbbb").unwrap_or(base_codec::json_null())
+  fb170_must(j_str(base_codec::json_get(team, "profile").unwrap_or(base_codec::json_null()), "planText") == "Business", "the Team plan's row", items)
+  fb170_must(j_str(base_codec::json_get(max, "profile").unwrap_or(base_codec::json_null()), "planText") == "Pro Max", "the Pro Max plan's row", items)
+  fb170_must(!j_bool(team, "several") && !j_bool(max, "several"), "neither is one of several", items)
+  fb170_must(base_codec::json_stringify(team).contains("\"left\":30") && base_codec::json_stringify(max).contains("\"left\":90"), "each its own allowance", items)
+}
+
+test "FB-170: the same subscription on two stations (its own and a borrowed copy) stays one account" {
+  let fake = Batch3FakeDb::new()
+  fb170_station(fake, "st-a", [fb170_profile("team", "aaaa", "Business", 30, ",\"share\":{\"id\":\"s1\",\"role\":\"host\",\"host\":\"st-a\"}")])
+  fb170_station(fake, "st-b", [fb170_profile("copy", "aaaa", "Business", 30, ",\"borrowed\":true,\"share\":{\"id\":\"s1\",\"role\":\"user\",\"host\":\"st-a\"}")])
+  let items = fb170_items(fake, "fb170-2", true)
+  fb170_must(items.length() == 1, "one account", items)
+  fb170_must(fb170_members(items[0]) == "ws-1/st-a/team,ws-1/st-b/copy", "both copies its members", items)
+}
+
+test "FB-170: two subscriptions of one address each lent to another station are two accounts, each with its copy" {
+  let fake = Batch3FakeDb::new()
+  fb170_station(fake, "st-a", [
+    fb170_profile("team", "aaaa", "Business", 30, ",\"share\":{\"id\":\"s1\",\"role\":\"host\",\"host\":\"st-a\"}"),
+    fb170_profile("team-2", "bbbb", "Pro Max", 90, ",\"share\":{\"id\":\"s2\",\"role\":\"host\",\"host\":\"st-a\"}"),
+  ])
+  fb170_station(fake, "st-b", [
+    fb170_profile("copy", "aaaa", "Business", 30, ",\"share\":{\"id\":\"s1\",\"role\":\"user\",\"host\":\"st-a\"}"),
+    fb170_profile("copy-2", "bbbb", "Pro Max", 90, ",\"share\":{\"id\":\"s2\",\"role\":\"user\",\"host\":\"st-a\"}"),
+  ])
+  let items = fb170_items(fake, "fb170-3", true)
+  fb170_must(items.length() == 2, "two accounts", items)
+  let team = fb170_key_of(items, "aaaa").unwrap_or(base_codec::json_null())
+  let max = fb170_key_of(items, "bbbb").unwrap_or(base_codec::json_null())
+  fb170_must(fb170_members(team) == "ws-1/st-a/team,ws-1/st-b/copy", "the Team account's members", items)
+  fb170_must(fb170_members(max) == "ws-1/st-a/team-2,ws-1/st-b/copy-2", "the Pro Max account's members", items)
+}
+
+test "FB-170: one account signed in twice on a station, or a station saying no account, keeps its address's one row" {
+  let fake = Batch3FakeDb::new()
+  fb170_station(fake, "st-a", [
+    fb170_profile("twin", "aaaa", "Business", 30, ""),
+    fb170_profile("twin-2", "aaaa", "Business", 30, ""),
+  ])
+  fb170_station(fake, "st-old", [fb170_profile("old", "", "Business", 30, "")])
+  let items = fb170_items(fake, "fb170-4", false)
+  fb170_must(items.length() == 2, "the account and the old station's address", items)
+  let twin = fb170_key_of(items, "aaaa").unwrap_or(base_codec::json_null())
+  fb170_must(j_bool(twin, "several"), "the twin is one account of several profiles", items)
+  let mut old = false
+  for it in items { if j_str(it, "key") == "sub:codex:lin@example.com" { old = true } }
+  fb170_must(old, "a station from before keyed by its address", items)
+}

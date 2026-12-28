@@ -140,6 +140,12 @@ test "b6c1 event-burst [2]: overview + patches before a whole overview coalesce 
   ).to_bytes()
   on_chunk(burst)
   let _ = rt.run_ready()
+  // (the whole overview is told in a turn of its own: `sse_event_heavy`)
+  b6c1_eb_must(ov_writes[0] == 1, "the whole overview alone in the chunk's first turn, got " + ov_writes[0].to_string())
+  for _ in 0..<4 {
+    rt.advance(1)
+    let _ = rt.run_ready()
+  }
   b6c1_eb_must(ov_writes[0] == 2, "coalesced to 1 whole overview + 1 merged patch write, got " + ov_writes[0].to_string())
   b6c1_eb_must(ev.last_event_id == Some("o1.4"), "cursor advanced to o1.4")
   ev.stop()
@@ -566,9 +572,10 @@ test "profilesPatch: OverviewRead replay updates profiles in place and fails ope
     account: 0L,
     whole: None,
     edits: Map::new(),
-    profile_edits: [],
+    profile_edits: ProfileEdits::new(),
     profile_patch_failed: false,
     seq: 0,
+    fiber: None,
   }
   let patch_doc = match base_codec::json_parse("{\"profilesPatch\":{\"set\":[{\"id\":\"p2\",\"v\":99}]}}") {
     Ok(v) => v
@@ -576,7 +583,7 @@ test "profilesPatch: OverviewRead replay updates profiles in place and fails ope
   }
   read.heard("overview-patch", patch_doc)
   b6c1_eb_must(!read.profile_patch_failed && read.profile_edits.length() == 1, "OverviewRead records profilesPatch edit")
-  let replayed = match overview_with_profile_edits(base_fields, read.edits, read.profile_edits) {
+  let replayed = match overview_with_profile_edits(base_fields, read.edits, read.profile_edits.items) {
     Some(fs) => base_codec::json_obj(fs)
     None => panic("replay profilesPatch failed")
   }

@@ -135,7 +135,7 @@ fn test_check_profile_full_recheck_e2e(w : World, base : String) -> Result[Unit,
   if !fs_mkdir_p(w, home) || !fs_mkdir_p(w, bin) { return Err("mkdir recheck dirs") }
   let fake_claude = bin + "/claude"
   fs_write(w, fake_claude, "#!/bin/sh\nprintf '{\"loggedIn\":true,\"email\":\"a@x.com\",\"subscriptionType\":\"max\"}\\n'\n")?
-  let _ = chmod(fake_claude.as_cstr(), 493)
+  let _ = unsafe { chmod(fake_claude.as_cstr(), 493) }
   let now = clock_now_ms(w)
   fs_write(w, home + "/.credentials.json", creds("tok-live", "ref-live", now + 3600000L))?
 
@@ -143,12 +143,12 @@ fn test_check_profile_full_recheck_e2e(w : World, base : String) -> Result[Unit,
   if listener < 0 { return Err("tcp_listen recheck") }
   let port = tcp_local_port(w, listener)
   let origin = "http://127.0.0.1:" + port.to_string()
-  let asked : Channel[String] = Channel::new(8)
+  let asked : Channel[String] = Channel::new(16)
   let old_path = env_get(w, "PATH").unwrap_or("/usr/bin:/bin")
   let new_path = bin + ":" + old_path
-  let _ = setenv("PATH".as_cstr(), new_path.as_cstr(), 1)
-  let _ = setenv("STILLFAIL_ANTHROPIC_API".as_cstr(), origin.as_cstr(), 1)
-  let _ = setenv("STILLFAIL_CLAUDE_TOKEN_URL".as_cstr(), (origin + "/v1/oauth/token").as_cstr(), 1)
+  let _ = unsafe { setenv("PATH".as_cstr(), new_path.as_cstr(), 1) }
+  let _ = unsafe { setenv("STILLFAIL_ANTHROPIC_API".as_cstr(), origin.as_cstr(), 1) }
+  let _ = unsafe { setenv("STILLFAIL_CLAUDE_TOKEN_URL".as_cstr(), (origin + "/v1/oauth/token").as_cstr(), 1) }
 
   let stop = host_runtime::CancelToken::new()
   let prof = match base_codec::json_parse("{\"id\":\"c1\",\"runtime\":\"claude\",\"home\":\"homes/c1\",\"machine\":false,\"access\":{\"kind\":\"subscription\"}}") {
@@ -159,15 +159,17 @@ fn test_check_profile_full_recheck_e2e(w : World, base : String) -> Result[Unit,
   let srv_stop = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      // 1) recheck=false: GET /v1/models -> 200, GET /api/oauth/profile -> 200 (live Ultra tier)
-      // 2) recheck=true (400): GET /v1/models -> 200, POST /v1/oauth/token -> 400 (login, no profile call)
-      // 3) recheck=true (503): GET /v1/models -> 200, POST /v1/oauth/token -> 503, GET /api/oauth/profile -> 503
+      // 1) recheck=false: GET /v1/models -> 200, GET /api/oauth/profile -> 200 (live Ultra tier), GET /api/oauth/account/settings -> 200 (already false)
+      // 2) recheck=true (400): GET /v1/models -> 200, POST /v1/oauth/token -> 400 (login, no profile/settings call)
+      // 3) recheck=true (503): GET /v1/models -> 200, POST /v1/oauth/token -> 503, GET /api/oauth/profile -> 503, GET /api/oauth/account/settings -> 503
       let answers = [
         (200, "{\"data\":[{\"id\":\"claude-opus-5-5\"}]}"),
         (200, "{\"organization\":{\"organization_type\":\"claude_max\",\"rate_limit_tier\":\"default_claude_max_20x\",\"plan_display_name\":\"Ultra\"}}"),
+        (200, "{\"grove_enabled\":false}"),
         (200, "{\"data\":[{\"id\":\"claude-opus-5-5\"}]}"),
         (400, "{\"error\":\"invalid_grant\"}"),
         (200, "{\"data\":[{\"id\":\"claude-opus-5-5\"}]}"),
+        (503, "{\"error\":\"unavailable\"}"),
         (503, "{\"error\":\"unavailable\"}"),
         (503, "{\"error\":\"unavailable\"}"),
       ]
@@ -217,9 +219,9 @@ fn test_check_profile_full_recheck_e2e(w : World, base : String) -> Result[Unit,
     if wake_fd >= 0 { tcp_close(w, wake_fd) }
     let _ = outcome.send(res)
   })
-  let _ = setenv("PATH".as_cstr(), old_path.as_cstr(), 1)
-  let _ = unsetenv("STILLFAIL_ANTHROPIC_API".as_cstr())
-  let _ = unsetenv("STILLFAIL_CLAUDE_TOKEN_URL".as_cstr())
+  let _ = unsafe { setenv("PATH".as_cstr(), old_path.as_cstr(), 1) }
+  let _ = unsafe { unsetenv("STILLFAIL_ANTHROPIC_API".as_cstr()) }
+  let _ = unsafe { unsetenv("STILLFAIL_CLAUDE_TOKEN_URL".as_cstr()) }
   tcp_close(w, listener)
   outcome.recv().unwrap_or(Err("no recheck outcome"))
 }
@@ -332,8 +334,8 @@ fn test_parallel_oauth_lock_and_cli_quota_e2e(w : World, base : String) -> Resul
   let old_path = env_get(w, "PATH").unwrap_or("")
   let new_path = fake_bin + ":" + old_path
   let kiro_url = "http://127.0.0.1:" + kp.to_string()
-  let _ = setenv("PATH".as_cstr(), new_path.as_cstr(), 1)
-  let _ = setenv("STILLFAIL_KIRO_API".as_cstr(), kiro_url.as_cstr(), 1)
+  let _ = unsafe { setenv("PATH".as_cstr(), new_path.as_cstr(), 1) }
+  let _ = unsafe { setenv("STILLFAIL_KIRO_API".as_cstr(), kiro_url.as_cstr(), 1) }
 
   let kprof = base_codec::json_obj([("id", base_codec::json_str("k1")), ("runtime", base_codec::json_str("kiro")), ("home", base_codec::json_str("homes/k1")), ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))]))])
   let aprof = base_codec::json_obj([("id", base_codec::json_str("a1")), ("runtime", base_codec::json_str("agy")), ("home", base_codec::json_str("homes/agy1")), ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))]))])
@@ -364,8 +366,8 @@ fn test_parallel_oauth_lock_and_cli_quota_e2e(w : World, base : String) -> Resul
       let _ = cli_out.send(Ok(()))
     }
   })
-  let _ = setenv("PATH".as_cstr(), old_path.as_cstr(), 1)
-  let _ = unsetenv("STILLFAIL_KIRO_API".as_cstr())
+  let _ = unsafe { setenv("PATH".as_cstr(), old_path.as_cstr(), 1) }
+  let _ = unsafe { unsetenv("STILLFAIL_KIRO_API".as_cstr()) }
   tcp_close(w, kl)
   cli_out.recv().unwrap_or(Err("no cli_out"))?;
   if kreqs.load() != 2 { return Err("expected 2 kiro HTTP requests (401 + 200), got " + kreqs.load().to_string()) }
@@ -376,6 +378,7 @@ fn test_parallel_oauth_lock_and_cli_quota_e2e(w : World, base : String) -> Resul
 
 pub fn run_profile_reset(w : World, base : String) -> Result[Unit, String] {
   test_codex_reset_launch(w, base)?
+  test_codex_catalog_e2e(w, base)?
   test_claude_renewal(w, base)?
   test_check_profile_full_recheck_e2e(w, base)?
   test_parallel_oauth_lock_and_cli_quota_e2e(w, base)?

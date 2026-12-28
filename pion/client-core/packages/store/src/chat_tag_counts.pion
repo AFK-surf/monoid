@@ -1,0 +1,60 @@
+// Count visible tags by station. All writers delete the old key first or insert distinct tags:
+// SQLite REPLACE can skip the delete trigger. During a fill only the prefix through the cursor
+// contributes. Moving a key across that boundary can change either side independently.
+import "sql"
+
+let TAG_COUNT_TABLE : String = "CREATE TABLE IF NOT EXISTS chat_tag_counts (station TEXT NOT NULL, tag TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (station, tag)) WITHOUT ROWID"
+pub let TAG_FILL_TABLE : String = "CREATE TABLE IF NOT EXISTS chat_tag_counts_fill (k INTEGER PRIMARY KEY CHECK (k = 1), tag TEXT NOT NULL, archived INTEGER NOT NULL, station TEXT NOT NULL, id TEXT NOT NULL) WITHOUT ROWID"
+
+fn tag_counted(row : String, filling : Bool) -> String {
+  let visible = row + ".archived = 0 AND " + row + ".hidden = 0 AND " + row + ".led = 0"
+  if !filling { return visible }
+  visible + " AND (" + row + ".tag, " + row + ".archived, " + row + ".station, " + row + ".id) <= (SELECT tag, archived, station, id FROM chat_tag_counts_fill WHERE k = 1)"
+}
+
+fn tag_count_defs(filling : Bool) -> Array[(String, String)] {
+  let name = if filling { "chat_tag_counts_fill" } else { "chat_tag_counts" }
+  let old = tag_counted("old", filling)
+  let new_row = tag_counted("new", filling)
+  let key = "station = old.station AND tag = old.tag"
+  let take = "UPDATE chat_tag_counts SET n = n - 1 WHERE " + key + " AND " + old + "; DELETE FROM chat_tag_counts WHERE " + key + " AND n <= 0;"
+  let add = "INSERT INTO chat_tag_counts (station, tag, n) SELECT new.station, new.tag, 1 WHERE " + new_row + " ON CONFLICT(station, tag) DO UPDATE SET n = n + 1;"
+  let cols = if filling { ", id" } else { "" }
+  let moved = if filling { " OR old.id IS NOT new.id" } else { "" }
+  [
+    (name, if filling { TAG_FILL_TABLE } else { TAG_COUNT_TABLE }),
+    (name + "_put", "CREATE TRIGGER " + name + "_put AFTER INSERT ON chat_tag BEGIN " + add + " END"),
+    (name + "_set", "CREATE TRIGGER " + name + "_set AFTER UPDATE OF station, archived, hidden, led, tag" + cols + " ON chat_tag WHEN (old.station, old.archived, old.hidden, old.led, old.tag) IS NOT (new.station, new.archived, new.hidden, new.led, new.tag)" + moved + " BEGIN " + take + " " + add + " END"),
+    (name + "_drop", "CREATE TRIGGER " + name + "_drop AFTER DELETE ON chat_tag WHEN " + old + " BEGIN " + take + " END"),
+  ]
+}
+
+fn tag_counts_open(db : sql::Sql, defs : Map[String, String], writable : Bool) -> sql::SqlResult[Unit] {
+  counted_open(db, defs, writable, tag_count_defs(false), tag_count_defs(true), "SELECT 1 FROM chat_tag WHERE tag >= '' LIMIT 1")
+}
+
+pub fn maint_tag_counts(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  maint_counts(db, b, n, CountSource::Tags)
+}
+
+// A full remake runs in one transaction. Remove only the delete trigger so SQLite
+// can clear both trees without visiting each row. The insert trigger fills the
+// same prefix as before, even if the count migration has not finished.
+fn remake_all_tags(db : sql::Sql) -> Array[String] {
+  remake_counted(db, "chat_tag", "chat_tag_counts", tag_count_defs, sql_chat_tag_refill())
+}
+
+fn remake_counted(db : sql::Sql, source : String, counts : String, defs : (Bool) -> Array[(String, String)], refill : String) -> Array[String] {
+  let filling = db.verified_tables.contains(counts + "_fill")
+  let counted = filling || db.verified_tables.contains(counts)
+  let statements : Array[String] = []
+  let tables = [source]
+  if counted {
+    statements.push("DROP TRIGGER " + defs(filling)[3].0)
+    tables.push(counts)
+  }
+  for table in tables { statements.push("DELETE FROM " + table) }
+  if counted { statements.push(defs(filling)[3].1) }
+  statements.push(refill)
+  statements
+}

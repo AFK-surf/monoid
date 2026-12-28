@@ -35,7 +35,8 @@ fn jl_wait_exit(event_id : Int64, deadline_ms : Int64) -> Option[station_sys::Ex
   None
 }
 
-test "parity(jobs-logs): lasting_job_args writes exit code atomically via .tmp then mv" {
+test "parity(jobs-logs): lasting_job_args writes exit code atomically via .tmp then mv" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" {
     return ()
   }
@@ -98,7 +99,8 @@ test "parity(jobs-logs): lasting_job_args writes exit code atomically via .tmp t
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(jobs-logs): real Unix PGID SIGTERM-ignored child is killed via SIGKILL escalation" {
+test "parity(jobs-logs): real Unix PGID SIGTERM-ignored child is killed via SIGKILL escalation" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" {
     return ()
   }
@@ -174,8 +176,7 @@ test "parity(jobs-logs): real Unix PGID SIGTERM-ignored child is killed via SIGK
     next_restart_at: None,
     stop_deadline_at: None,
   }
-  jm.jobs.set(rec.id, rec)
-  jm.job_ids.push(rec.id)
+  let _ = jm.load_from_store(rec)
   jm.followed_jobs.set(rec.id, pgid)
   // Natural exit path (NOT jm.stop): poll_followed reads the real exit file written by lasting_job_args,
   // invokes finalize_job_exit (SIGTERM to PGID + schedules stop_deadline_at), then tick_stops escalates to SIGKILL.
@@ -203,7 +204,8 @@ test "parity(jobs-logs): real Unix PGID SIGTERM-ignored child is killed via SIGK
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(jobs-logs): JobManager::upkeep collect retains recent/unended/running/failed-stat files and collects expired/orphan" {
+test "parity(jobs-logs): JobManager::upkeep collect retains recent/unended/running/failed-stat files and collects expired/orphan" (w : World) {
+  station_sys::set_world(w)
   let files : Map[String, Bytes] = Map::new()
   let mtimes : Map[String, Int64] = Map::new()
   let mut failing_lstat = true
@@ -315,8 +317,7 @@ test "parity(jobs-logs): JobManager::upkeep collect retains recent/unended/runni
       next_restart_at: None,
       stop_deadline_at: None,
     }
-    jm.jobs.set(id, rec)
-    jm.job_ids.push(id)
+    let _ = jm.load_from_store(rec)
   }
   add_job("over", station_jobs::JobState::Exited, Some(now_ms - station_jobs::JOB_LOGS_KEPT_MS - 1000L))
   add_job("recent", station_jobs::JobState::Exited, Some(now_ms - 1000L))
@@ -342,7 +343,8 @@ test "parity(jobs-logs): JobManager::upkeep collect retains recent/unended/runni
   jl_must(files.contains("/data/jobs/logs/running.log"), "running job kept")
 }
 
-test "parity(jobs-logs): upkeep_with_ends delegates to readops_core::jobs_ends in batches and retains files on DB-locked/reader-closed errors" {
+test "parity(jobs-logs): upkeep_with_ends delegates to readops_core::jobs_ends in batches and retains files on DB-locked/reader-closed errors" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("jobs-logs-ends")
   let st = jno_open_mem()
   let db = st.db

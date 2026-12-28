@@ -2,6 +2,8 @@
 // (`usage-csv.ts` `usageCsv`), 1:1 with `client/core-ts/src/views/usage.ts` and `usage-csv.ts`.
 
 import "base_codec"
+import "core_bus"
+import "views"
 import "i18n"
 import "protocol"
 
@@ -23,7 +25,7 @@ pub fn usage_profile_billing(account : Option[base_codec::Json], station_profile
   if cj_is_obj(access) && (cj_string(access, "kind").is_some() || cj_true(access, "login")) {
     let kind = cj_string(access, "kind").unwrap_or("")
     let prov = cj_string(access, "provider").unwrap_or("")
-    if kind == "subscription" || kind == "opencode-go" || (kind == "api-provider" && prov == "kimi-code") || cj_true(access, "login") {
+    if kind == "subscription" || kind == "opencode-go" || (kind == "api-provider" && (prov == "kimi-code" || prov == "kimi-code-global")) || cj_true(access, "login") {
       return "subscription"
     }
     if kind == "service" {
@@ -65,12 +67,8 @@ pub fn usage_row_billing(row : base_codec::Json, fallback : String) -> String {
   }
 }
 
-fn uv_cost_split_bucket(s : UsageSum, lang : String) -> base_codec::Json {
-  base_codec::json_obj([
-    ("cost", pt_num(s.cost)),
-    ("costText", base_codec::json_str(uv_sum_cost_text(s, lang))),
-    ("calls", pt_num(s.calls)),
-  ])
+fn uv_cost_split_bucket(s : UsageSum, lang : String) -> core_bus::TypedUsageCostBucket {
+  core_bus::TypedUsageCostBucket::{ cost: s.cost(), cost_text: uv_sum_cost_text(s, lang), calls: Some(s.calls.to_int64()) }
 }
 
 /// Compute `(tile0_sub, basis)` for all 6 billing-bucket combinations,
@@ -134,24 +132,21 @@ fn uv_cost_split_texts(
   other_sum : UsageSum,
   total : UsageSum,
   lang : String,
-) -> (String, String, Option[base_codec::Json]) {
-  let has_api = api_sum.calls > 0.0 || api_sum.cost > 0.0
-  let has_sub = sub_sum.calls > 0.0 || sub_sum.cost > 0.0
-  let has_other = other_sum.calls > 0.0 || other_sum.cost > 0.0
+) -> (String, String, Option[core_bus::TypedUsageCostSplit]) {
+  let has_api = api_sum.calls > 0.0 || api_sum.cost() > 0.0
+  let has_sub = sub_sum.calls > 0.0 || sub_sum.cost() > 0.0
+  let has_other = other_sum.calls > 0.0 || other_sum.cost() > 0.0
   let (cost_sub, basis_text) = uv_cost_split_pair(has_api, has_sub, has_other, total.unpriced, lang)
-  let split_opt = if total.calls > 0.0 {
-    let fields : Array[(String, base_codec::Json)] = [
-      ("api", uv_cost_split_bucket(api_sum, lang)),
-      ("subscription", uv_cost_split_bucket(sub_sum, lang)),
-    ]
-    if has_other {
-      fields.push(("other", uv_cost_split_bucket(other_sum, lang)))
-    }
-    Some(base_codec::json_obj(fields))
+  let split = if total.calls > 0.0 {
+    Some(core_bus::TypedUsageCostSplit::{
+      api: uv_cost_split_bucket(api_sum, lang),
+      subscription: uv_cost_split_bucket(sub_sum, lang),
+      other: if has_other { Some(uv_cost_split_bucket(other_sum, lang)) } else { None },
+    })
   } else {
     None
   }
-  (cost_sub, basis_text, split_opt)
+  (cost_sub, basis_text, split)
 }
 
 fn ucsv_decode_utf8(s : String, i : Int) -> (Int, Int) {
@@ -298,6 +293,7 @@ struct CsvBucket {
   mut cache_read : Double
   mut cache_write : Double
   mut output : Double
+  mut unattributed : Double
   mut total_cost : Double
   mut api_cost : Double
   mut sub_cost : Double
@@ -315,6 +311,7 @@ fn ucsv_new_bucket() -> CsvBucket {
     cache_read: 0.0,
     cache_write: 0.0,
     output: 0.0,
+    unattributed: 0.0,
     total_cost: 0.0,
     api_cost: 0.0,
     sub_cost: 0.0,
@@ -334,6 +331,8 @@ fn ucsv_add(
   cache_write : Double,
   output : Double,
   billing : String,
+  unattributed~ : Double = 0.0,
+  unattributed_calls~ : Double = 0.0,
 ) -> Unit {
   match cost {
     Some(c) => {
@@ -344,6 +343,9 @@ fn ucsv_add(
         b.sub_cost += c
       } else {
         b.other_cost += c
+      }
+      if unattributed_calls > 0.0 {
+        b.unpriced += unattributed_calls
       }
     }
     None => b.unpriced += calls
@@ -360,6 +362,7 @@ fn ucsv_add(
   b.cache_read += cache_read
   b.cache_write += cache_write
   b.output += output
+  b.unattributed += unattributed
 }
 
 struct CsvRowItem {
@@ -397,7 +400,7 @@ fn ucsv_bucket_billing(b : CsvBucket) -> String {
 }
 
 fn ucsv_format_row(section : String, key : String, name : String, billing : String, b : CsvBucket) -> String {
-  let tokens = b.input + b.cache_read + b.cache_write + b.output
+  let tokens = b.input + b.cache_read + b.cache_write + b.output + b.unattributed
   [
     usage_csv_text(section),
     usage_csv_text(key),
@@ -583,12 +586,12 @@ pub fn usage_csv_result(
       None => ()
     }
   }
-  let person_of = fn(station_people : base_codec::Json, ref_opt : Option[String]) -> Option[base_codec::Json] {
+  let person_of = fn(station_people : Map[String, base_codec::Json], ref_opt : Option[String]) -> Option[base_codec::Json] {
     let ref_s = match ref_opt {
       Some(r) => r
       None => return None
     }
-    let here_opt = match cj_get(station_people, ref_s) {
+    let here_opt = match station_people.get(ref_s) {
       Some(h) => if cj_is_obj(h) { Some(h) } else { None }
       None => None
     }
@@ -710,10 +713,10 @@ pub fn usage_csv_result(
       }
       None => ()
     }
-    let threads = cj_at(v_doc, "threads")
-    let station_people = cj_at(v_doc, "people")
-    let station_profiles = cj_at(v_doc, "profiles")
-    let station_owners = cj_at(v_doc, "owners")
+    let threads = uv_json_obj_to_map(cj_at(v_doc, "threads"))
+    let station_people = uv_json_obj_to_map(cj_at(v_doc, "people"))
+    let station_profiles = uv_json_obj_to_map(cj_at(v_doc, "profiles"))
+    let station_owners = uv_json_obj_to_owners_map(cj_at(v_doc, "owners"))
     let first_detail_day : Option[String] = match cj_num(v_doc, "detailSince") {
       Some(dsn) => if (dsn - dsn) == 0.0 { Some(usage_local_day(dsn.floor().to_int64(), offset_min)) } else { None }
       None => None
@@ -727,6 +730,7 @@ pub fn usage_csv_result(
     }
     let people_cache : Map[String, (Bool, String, String)] = Map::new()
     let mut no_reference : Option[(Bool, String, String)] = None
+    let member_index = views::Members::of(members)
     let resolve_person = fn(reference : Option[String]) -> (Bool, String, String) {
       let known = person_of(station_people, reference)
       let raw = match known {
@@ -737,15 +741,9 @@ pub fn usage_csv_result(
           ("email", base_codec::Json::Null),
         ])
       }
-      let person = uv_person_shown(raw, me, members, lang)
-      let key = match cj_text(person, "email") {
-        Some(em) => em
-        None => match reference {
-          Some(r) => usage_person_ref(r)
-          None => cj_text(person, "id").unwrap_or("")
-        }
-      }
-      (known.is_some(), mn_lower(key), cj_string(cj_at(person, "shown"), "display").unwrap_or(""))
+      let person = uv_person_shown(raw, me, member_index, lang)
+      let key = uv_person_key(person, reference, me)
+      (known.is_some(), key, cj_string(cj_at(person, "shown"), "display").unwrap_or(""))
     }
     let thread_cache : Map[Int64, (base_codec::Json, String, Bool)] = Map::new()
     let profile_cache : Map[String, (Option[base_codec::Json], String, String)] = Map::new()
@@ -768,10 +766,7 @@ pub fn usage_csv_result(
       let session = match cj_get(row, "session") { Some(base_codec::Json::Str(ss)) => ss; _ => "" }
       let managed = session.starts_with(USAGE_CMFT_SESSION)
       let resolved_owner : Option[String] = if raw_ref == Some(USAGE_AUTOMATED) && !managed && session != "" {
-        match cj_get(station_owners, session) {
-          Some(base_codec::Json::Str(o)) if o != "" && o != USAGE_AUTOMATED => Some(o)
-          _ => None
-        }
+        station_owners.get(session)
       } else {
         None
       }
@@ -822,7 +817,7 @@ pub fn usage_csv_result(
           Some(hit) => hit
           None => {
             let id = th.to_string()
-            let doc = cj_at(threads, id)
+            let doc = threads.get(id).unwrap_or(base_codec::Json::Null)
             let found = (doc, station_prefix + id, cj_string(doc, "title").is_some())
             thread_cache.set(th, found)
             found
@@ -841,7 +836,7 @@ pub fn usage_csv_result(
             Some(acc) => cj_text(acc, "key").unwrap_or(local_key)
             None => local_key
           }
-          let bill = usage_profile_billing(account, cj_at(station_profiles, prof_id))
+          let bill = usage_profile_billing(account, station_profiles.get(prof_id).unwrap_or(base_codec::Json::Null))
           let found = (account, key, bill)
           profile_cache.set(prof_id, found)
           found
@@ -860,10 +855,10 @@ pub fn usage_csv_result(
       if skip_only {
         continue
       }
-      let (cost, _, calls, input, cache_read, cache_write, output) = uv_row_values(row)
+      let (cost, _, calls, input, cache_read, cache_write, output, unattributed, unattributed_calls) = uv_row_values(row)
       let billing = usage_row_billing(row, billing)
-      ucsv_add(summary, cost, calls, input, cache_read, cache_write, output, billing)
-      ucsv_add(day_bucket, cost, calls, input, cache_read, cache_write, output, billing)
+      ucsv_add(summary, cost, calls, input, cache_read, cache_write, output, billing, unattributed~, unattributed_calls~)
+      ucsv_add(day_bucket, cost, calls, input, cache_read, cache_write, output, billing, unattributed~, unattributed_calls~)
 
       let p_item = match people_map.get(person_key) {
         Some(pi) => pi
@@ -874,7 +869,7 @@ pub fn usage_csv_result(
           fresh
         }
       }
-      ucsv_add(p_item.bucket, cost, calls, input, cache_read, cache_write, output, billing)
+      ucsv_add(p_item.bucket, cost, calls, input, cache_read, cache_write, output, billing, unattributed~, unattributed_calls~)
 
       let c_item = match chats_map.get(chat_key) {
         Some(ci) => ci
@@ -884,8 +879,7 @@ pub fn usage_csv_result(
           } else if chat_key == USAGE_CMFT_MANAGED {
             CsvRowItem::{ key: chat_key, title: cmft_managed_name, billing: "", deleted: false, bucket: ucsv_new_bucket() }
           } else {
-            let kt = cj_string(known, "title").unwrap_or("")
-            let ctitle = if kt != "" { kt } else { i18n::tr(lang, "core-views.new_chat") }
+            let ctitle = views::chat_title_or_new(cj_string(known, "title"), lang)
             CsvRowItem::{ key: chat_key, title: ctitle, billing: "", deleted: false, bucket: ucsv_new_bucket() }
           }
           chats_map.set(chat_key, fresh_c)
@@ -893,12 +887,12 @@ pub fn usage_csv_result(
           fresh_c
         }
       }
-      ucsv_add(c_item.bucket, cost, calls, input, cache_read, cache_write, output, billing)
+      ucsv_add(c_item.bucket, cost, calls, input, cache_read, cache_write, output, billing, unattributed~, unattributed_calls~)
 
       let pr_item = match profiles_map.get(profile_key) {
         Some(pri) => pri
         None => {
-          let pname = cj_text(cj_at(station_profiles, prof_id), "name")
+          let pname = cj_text(station_profiles.get(prof_id).unwrap_or(base_codec::Json::Null), "name")
           let atitle = match account_opt { Some(acc) => cj_text(acc, "title"); None => None }
           let pr_title = match atitle {
             Some(at_s) => at_s
@@ -913,7 +907,7 @@ pub fn usage_csv_result(
           fresh_pr
         }
       }
-      ucsv_add(pr_item.bucket, cost, calls, input, cache_read, cache_write, output, billing)
+      ucsv_add(pr_item.bucket, cost, calls, input, cache_read, cache_write, output, billing, unattributed~, unattributed_calls~)
 
       let md_item = match models_map.get(m_key) {
         Some(mdi) => mdi
@@ -930,7 +924,7 @@ pub fn usage_csv_result(
           fresh_m
         }
       }
-      ucsv_add(md_item.bucket, cost, calls, input, cache_read, cache_write, output, billing)
+      ucsv_add(md_item.bucket, cost, calls, input, cache_read, cache_write, output, billing, unattributed~, unattributed_calls~)
     }
   }
 

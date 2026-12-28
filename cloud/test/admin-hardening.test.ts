@@ -97,6 +97,7 @@ test("pillar 1: admin_keys orthogonal scopes, fail-least-privilege defaults, val
       "/v1/admin/hub",
       "/v1/admin/hub/load",
       "/v1/admin/client-metrics",
+      "/v1/admin/locks",
       "/v1/admin/invite-codes",
       "/v1/admin/feedback",
       `/v1/admin/feedback/FB-${fb.number}`,
@@ -164,6 +165,7 @@ test("pillar 1: admin_keys orthogonal scopes, fail-least-privilege defaults, val
     await assertInsufficientScope(await provCall("POST", `/v1/admin/workspaces/${bobWs}/owners`, { emails: ["alice@example.test"] }), "workspaces:admin", "provision POST owners");
     await assertInsufficientScope(await provCall("POST", `/v1/admin/workspaces/${entWs}/delete`), "workspaces:admin", "provision POST delete");
     await assertInsufficientScope(await provCall("POST", `/v1/admin/workspaces/${entWs}/hub`, { enabled: true }), "workspaces:admin", "provision POST hub");
+    await assertInsufficientScope(await provCall("POST", `/v1/admin/workspaces/${entWs}/ui-config`, { chats_mine_only: true }), "workspaces:admin", "provision POST ui-config");
     await assertInsufficientScope(await provCall("POST", `/v1/admin/users/${bobTokens.subject}/block`, { on: true }), "users:block", "provision POST block");
     await assertInsufficientScope(await provCall("GET", "/v1/admin/workspaces"), "read", "provision GET workspaces");
 
@@ -173,6 +175,8 @@ test("pillar 1: admin_keys orthogonal scopes, fail-least-privilege defaults, val
     assert.equal((await wsAdminCall("POST", `/v1/admin/workspaces/${entWs}/limits`, { members: 12, stations: 16 })).status, 200);
     assert.equal((await wsAdminCall("POST", `/v1/admin/workspaces/${entWs}/owners`, { emails: ["bob@example.test"] })).status, 200);
     assert.equal((await wsAdminCall("POST", `/v1/admin/workspaces/${entWs}/hub`, { enabled: true })).status, 200);
+    assert.equal((await wsAdminCall("POST", `/v1/admin/workspaces/${entWs}/ui-config`, { chats_mine_only: true })).status, 200);
+    assert.equal(adminRouteTemplate(`/v1/admin/workspaces/${entWs}/ui-config`), "/v1/admin/workspaces/:id/ui-config");
     assert.equal((await wsAdminCall("POST", `/v1/admin/workspaces/${entWs}/delete`)).status, 200);
     await assertInsufficientScope(await wsAdminCall("POST", "/v1/admin/hub", { mode: "off" }), "infra", "wsAdmin POST hub");
     await assertInsufficientScope(await wsAdminCall("POST", `/v1/admin/users/${bobTokens.subject}/block`, { on: true }), "users:block", "wsAdmin POST block");
@@ -189,6 +193,7 @@ test("pillar 1: admin_keys orthogonal scopes, fail-least-privilege defaults, val
     assert.equal((await infraCall("POST", "/v1/admin/relays/remove", { url: "https://jp.relay.example" })).status, 200);
     await assertInsufficientScope(await infraCall("GET", "/v1/admin/users"), "read", "infra GET users");
     await assertInsufficientScope(await infraCall("POST", `/v1/admin/workspaces/${bobWs}/delete`), "workspaces:admin", "infra POST ws delete");
+    await assertInsufficientScope(await infraCall("POST", `/v1/admin/workspaces/${bobWs}/ui-config`, { chats_mine_only: true }), "workspaces:admin", "infra POST ws ui-config");
 
     // 1h. Wildcard `*` key: fails closed on unmapped routes AND still 403 on /v1/admin/keys*
     const starKey = await makeKey("Wildcard", ["*"]);

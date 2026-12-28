@@ -5,7 +5,7 @@ import "view"
 // Continuous flat-surface to iOS 27 liquid-glass elevation binding (`glass_lift_surface`).
 // At rest (`t <= 0.001`), emits zero glass and zero backdrop captures; for `0.001 < t <= 1.0`, fades out any
 // optional `flat_ground` while smoothly materialising liquid glass and an outside-only shadow. Under
-// `MBUI_GLASS=solid`, fades in `theme().p.raised` smoothly by `t`.
+// `INVAR_GLASS=solid`, fades in `theme().p.raised` smoothly by `t`.
 
 ///|
 /// Bind container shell `v` to transition continuously between an optional flat surface (`flat_ground`) and a lifted

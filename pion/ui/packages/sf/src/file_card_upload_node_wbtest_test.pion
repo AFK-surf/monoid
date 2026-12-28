@@ -187,3 +187,55 @@ test "file_name_node: versioned long file names middle-truncate distinctly prese
     }
   }
 }
+
+///|
+/// A Comma pill (file_card_node's `pill`) in a column 400 wide, going up as `pending` says (None: one never going up),
+/// `progress` as far; the Tester and the pill's node.
+fn upload_pill(pending : Option[signals::Signal[Bool]], progress : signals::Signal[Option[Double]]) -> (ui::Tester, view::View) {
+  let t = ui::Tester::new(fn(_c) { }, w=480.0, h=200.0, platform=0, loc="src/controls/file_card_upload_node_wbtest.pion:pill@ui")
+  t.check_looks(false)
+  let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    set_comma_look(true)
+    root.lines_up(.Is(Some(view::Along::Start)), loc="src/controls/file_card_upload_node_wbtest.pion:pill@ui") |> ignore
+    let tips = TipLayer::new(fn() { Option::None })
+    root.box(fn(col) {
+      col.width(.Is(Some(400.0)), loc="src/controls/file_card_upload_node_wbtest.pion:pill@ui").lines_up(.Is(Some(view::Along::End)), loc="src/controls/file_card_upload_node_wbtest.pion:pill@ui") |> ignore
+      made.v = Some(match pending {
+        Some(p) => file_card_node(col, tips, fn() { "季度报告.pdf" }, fn() { "" }, fn() { false }, fn() { false }, fn() { false }, fn() { "" }, fn() { "" }, fn(_) { }, pending=fn() { p.get() }, progress=fn() { progress.get() }, open=fn() { false }, pill=true, loc="src/controls/file_card_upload_node_wbtest.pion:pill@ui")
+        Option::None => file_card_node(col, tips, fn() { "季度报告.pdf" }, fn() { "" }, fn() { false }, fn() { false }, fn() { false }, fn() { "" }, fn() { "" }, fn(_) { }, pill=true, loc="src/controls/file_card_upload_node_wbtest.pion:pill@ui")
+      })
+    }, loc="src/controls/file_card_upload_node_wbtest.pion:pill@ui")
+    |> ignore
+  })
+  t.draw()
+  (t, collections::opt_unwrap(made.v))
+}
+
+///|
+test "comma pill going up: its ring in its mark's 20 square, the pill as tall and as wide as once it is up, its mark again as it lands" {
+  let pending = signals::signal(true)
+  let progress : signals::Signal[Option[Double]] = signals::signal(Some(0.4))
+  let (up_t, up_pill) = upload_pill(Option::None, signals::signal(Option::None))
+  let up_r = up_pill.rect()
+  let up_rings = upload_ring(up_t).0
+  set_comma_look(false)
+  let (t, pill) = upload_pill(Some(pending), progress)
+  let going = pill.rect()
+  let (n, turned) = upload_ring(t)
+  t.frame_at(t.time() + 300.0)
+  let held = upload_ring(t) == (n, turned)
+  pending.set(false)
+  t.draw()
+  t.run_for(upload_gone_ms)
+  let landed = pill.rect()
+  let after = upload_ring(t).0
+  set_comma_look(false)
+  if !(up_rings == 0) { panic("a pill never going up drew a ring") }
+  if !(n > 0 && held) { panic("going up: ring \{n}, held \{held}") }
+  if !((going.3 - up_r.3).abs() < 0.01 && (going.2 - up_r.2).abs() < 0.01) {
+    panic("going up \{going.2}x\{going.3}, up \{up_r.2}x\{up_r.3}")
+  }
+  if !(landed == going && after == 0) { panic("landed \{landed.2}x\{landed.3} ring \{after}") }
+}

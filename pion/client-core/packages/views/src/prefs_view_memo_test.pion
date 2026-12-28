@@ -1,0 +1,265 @@
+import "base_codec"
+import "sql"
+
+fn pvm_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad JSON: " + e)
+  }
+}
+
+fn pvm_db() -> sql::Sql {
+  let fake = Batch3FakeDb::new()
+  match sql::Sql::open(fake.shell, "prefs-memo") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+}
+
+/// What a view is asked with beside the prefs kept.
+struct PvmAsk {
+  stored : base_codec::Json
+  test_channel : Bool
+  product_name : String
+  traced : Bool
+  now_ms : Int64
+  locale : String
+  workspace : String
+  gen : Int
+}
+
+fn pvm_with(obj : base_codec::Json, k : String, v : base_codec::Json) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  let mut put = false
+  match obj {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        if f.0 == k {
+          out.push((k, v))
+          put = true
+        } else {
+          out.push(f)
+        }
+      }
+    }
+    _ => ()
+  }
+  if !put { out.push((k, v)) }
+  base_codec::json_obj(out)
+}
+
+fn pvm_view(db : sql::Sql, a : PvmAsk, memo : Option[PrefsViewMemo], calls : Array[Int]) -> base_codec::Json {
+  match project_prefs(
+    db,
+    default_workspace=a.workspace,
+    device_locale=a.locale,
+    font_origin_of="https://app.still.fail",
+    font_path=fn(h : String) -> Option[String] {
+      calls[0] = calls[0] + 1
+      Some("/kept/" + h)
+    },
+    test_channel=a.test_channel,
+    product_name=a.product_name,
+    now_ms=a.now_ms,
+    own_built_at=1000L,
+    traced=a.traced,
+    stored_override=Some(a.stored),
+    memo=memo,
+    font_storage_gen=a.gen,
+  ) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+}
+
+fn pvm_part(v : base_codec::Json, k : String) -> base_codec::Json {
+  match base_codec::json_get(v, k) {
+    Some(x) => x
+    None => panic("view lacks " + k)
+  }
+}
+
+fn pvm_base() -> base_codec::Json {
+  pvm_parse(
+    "{\"language\":\"en\",\"fonts\":{\"ui\":\"inter\",\"uiCjk\":\"lxgw-wenkai\",\"code\":\"geist-mono\"},\"keys\":{\"send\":[\"Mod+Enter\"]},\"sendKey\":\"mod-enter\",\"rail\":[\"chats\",\"files\"],\"rails\":{\"w1\":[\"usage\"]},\"experimental\":{\"inbox\":true,\"winTextPolish\":true},\"openChat\":{\"w1\":{\"station\":\"w1/s\",\"key\":\"k1\"}},\"lastChat\":{\"w1\":\"/w/w1/s/s/chats/k1\"},\"listFilter\":{},\"badge\":\"decisions\",\"badgeKinds\":{\"done\":true},\"failsGone\":{\"w1\":[\"w1/s/a\"]},\"device\":{\"app\":\"android\",\"phone\":true},\"n\":1.0}",
+  )
+}
+
+/// A step of the matrix: what it moves, and which dear parts it makes again (faces, keymap, railView, the features).
+struct PvmStep {
+  name : String
+  ask : (PvmAsk) -> PvmAsk
+  faces : Bool
+  keymap : Bool
+  rail : Bool
+  features : Bool
+}
+
+fn pvm_stored(a : PvmAsk, k : String, v : String) -> PvmAsk {
+  PvmAsk::{ ..a, stored: pvm_with(a.stored, k, pvm_parse(v)) }
+}
+
+fn pvm_steps() -> Array[PvmStep] {
+  [
+    PvmStep::{ name: "openChat", ask: fn(a : PvmAsk) -> PvmAsk { pvm_stored(a, "openChat", "{\"w1\":{\"station\":\"w1/s\",\"key\":\"k2\"}}") }, faces: false, keymap: false, rail: false, features: false },
+    PvmStep::{ name: "lastChat", ask: fn(a : PvmAsk) -> PvmAsk { pvm_stored(a, "lastChat", "{\"w1\":\"/w/w1/s/s/chats/k2\"}") }, faces: false, keymap: false, rail: false, features: false },
+    PvmStep::{ name: "listFilter", ask: fn(a : PvmAsk) -> PvmAsk { pvm_stored(a, "listFilter", "{\"w1\":\"mine\"}") }, faces: false, keymap: false, rail: false, features: false },
+    PvmStep::{ name: "badgeKinds", ask: fn(a : PvmAsk) -> PvmAsk { pvm_stored(a, "badgeKinds", "{\"done\":false}") }, faces: false, keymap: false, rail: false, features: false },
+    PvmStep::{ name: "number text", ask: fn(a : PvmAsk) -> PvmAsk { pvm_stored(a, "n", "1") }, faces: false, keymap: false, rail: false, features: false },
+    PvmStep::{ name: "fonts", ask: fn(a : PvmAsk) -> PvmAsk { pvm_stored(a, "fonts", "{\"ui\":\"inter\"}") }, faces: true, keymap: false, rail: false, features: false },
+    PvmStep::{ name: "language", ask: fn(a : PvmAsk) -> PvmAsk { pvm_stored(a, "language", "\"zh-CN\"") }, faces: true, keymap: true, rail: true, features: false },
+    PvmStep::{ name: "keys", ask: fn(a : PvmAsk) -> PvmAsk { pvm_stored(a, "keys", "{\"send\":[\"Enter\"]}") }, faces: false, keymap: true, rail: false, features: false },
+    PvmStep::{ name: "sendKey", ask: fn(a : PvmAsk) -> PvmAsk { pvm_stored(a, "sendKey", "\"enter\"") }, faces: false, keymap: true, rail: false, features: false },
+    PvmStep::{ name: "rail", ask: fn(a : PvmAsk) -> PvmAsk { pvm_stored(a, "rail", "[\"files\"]") }, faces: false, keymap: false, rail: true, features: false },
+    PvmStep::{ name: "rails", ask: fn(a : PvmAsk) -> PvmAsk { pvm_stored(a, "rails", "{}") }, faces: false, keymap: false, rail: true, features: false },
+    PvmStep::{ name: "experimental", ask: fn(a : PvmAsk) -> PvmAsk { pvm_stored(a, "experimental", "{\"inbox\":false,\"winTextPolish\":true}") }, faces: false, keymap: false, rail: false, features: true },
+    PvmStep::{ name: "winTextPolish", ask: fn(a : PvmAsk) -> PvmAsk { pvm_stored(a, "experimental", "{\"inbox\":false}") }, faces: true, keymap: false, rail: false, features: true },
+    PvmStep::{ name: "uiCjk none", ask: fn(a : PvmAsk) -> PvmAsk { pvm_stored(a, "fonts", "{\"ui\":\"inter\",\"uiCjk\":\"\"}") }, faces: true, keymap: false, rail: false, features: false },
+    PvmStep::{ name: "winTextPolish back", ask: fn(a : PvmAsk) -> PvmAsk { pvm_stored(a, "experimental", "{\"winTextPolish\":true}") }, faces: true, keymap: false, rail: false, features: true },
+    PvmStep::{ name: "device", ask: fn(a : PvmAsk) -> PvmAsk { pvm_stored(a, "device", "{\"app\":\"desktop\"}") }, faces: false, keymap: true, rail: false, features: false },
+    PvmStep::{ name: "testChannel", ask: fn(a : PvmAsk) -> PvmAsk { PvmAsk::{ ..a, test_channel: true } }, faces: false, keymap: false, rail: false, features: true },
+    PvmStep::{ name: "productName", ask: fn(a : PvmAsk) -> PvmAsk { PvmAsk::{ ..a, product_name: "still.fail beta" } }, faces: false, keymap: false, rail: false, features: false },
+    PvmStep::{ name: "traced", ask: fn(a : PvmAsk) -> PvmAsk { PvmAsk::{ ..a, traced: true } }, faces: false, keymap: false, rail: false, features: false },
+    PvmStep::{ name: "staleBuild", ask: fn(a : PvmAsk) -> PvmAsk { PvmAsk::{ ..a, now_ms: 1000L + 400L * 86400000L } }, faces: false, keymap: false, rail: false, features: false },
+    PvmStep::{ name: "device locale", ask: fn(a : PvmAsk) -> PvmAsk { PvmAsk::{ ..a, locale: "ja-JP" } }, faces: false, keymap: false, rail: false, features: false },
+    PvmStep::{ name: "workspace", ask: fn(a : PvmAsk) -> PvmAsk { PvmAsk::{ ..a, workspace: "w9" } }, faces: false, keymap: false, rail: false, features: false },
+    PvmStep::{ name: "font files moved", ask: fn(a : PvmAsk) -> PvmAsk { PvmAsk::{ ..a, gen: a.gen + 1 } }, faces: true, keymap: false, rail: false, features: false },
+    PvmStep::{ name: "language dropped", ask: fn(a : PvmAsk) -> PvmAsk { PvmAsk::{ ..a, stored: pvm_with(a.stored, "language", base_codec::Json::Null) } }, faces: true, keymap: true, rail: true, features: false },
+  ]
+}
+
+test "a memo answers what project_prefs makes, making again only the parts whose inputs moved" {
+  let db = pvm_db()
+  let memo = PrefsViewMemo::new()
+  let mut a = PvmAsk::{ stored: pvm_base(), test_channel: false, product_name: "still.fail", traced: false, now_ms: 1000L, locale: "en-US", workspace: "w1", gen: 0 }
+  let calls = [0]
+  let mut prev = pvm_view(db, a, Some(memo), calls)
+  if calls[0] == 0 { panic("the first view asks the storage of its fonts") }
+  for step in pvm_steps() {
+    // (asked again as it is: the whole view as it was, nothing asked of the storage)
+    calls[0] = 0
+    let again = pvm_view(db, a, Some(memo), calls)
+    if !physical_equal(again, prev) || calls[0] != 0 { panic("a view asked again as it was is made again before " + step.name) }
+    a = (step.ask)(a)
+    let made = [memo.faces.made, memo.keymap.made, memo.rail.made, memo.experimental.made, memo.features.made, memo.items.made]
+    calls[0] = 0
+    let v = pvm_view(db, a, Some(memo), calls)
+    let fresh_calls = [0]
+    let fresh = pvm_view(db, a, None, fresh_calls)
+    if base_codec::json_stringify(v) != base_codec::json_stringify(fresh) {
+      panic(step.name + ": the memo's view differs from one made whole:\n" + base_codec::json_stringify(v) + "\n" + base_codec::json_stringify(fresh))
+    }
+    let check = fn(part : String, count : Int, was : Int, moves : Bool) {
+      let same = physical_equal(pvm_part(v, part), pvm_part(prev, part))
+      if moves {
+        if count != was + 1 { panic(step.name + ": " + part + " is not made again") }
+      } else if count != was || !same {
+        panic(step.name + ": " + part + " is made again")
+      }
+    }
+    check("faces", memo.faces.made, made[0], step.faces)
+    check("keymap", memo.keymap.made, made[1], step.keymap)
+    check("railView", memo.rail.made, made[2], step.rail)
+    check("experimental", memo.experimental.made, made[3], step.features)
+    check("features", memo.features.made, made[4], step.features)
+    check("experimentalItems", memo.items.made, made[5], step.features)
+    if step.faces {
+      if calls[0] != fresh_calls[0] { panic(step.name + ": faces made again ask the storage as a view made whole does") }
+    } else if calls[0] != 0 {
+      panic(step.name + ": the storage is asked though the faces stand")
+    }
+    prev = v
+  }
+}
+
+test "a memo keeps no view across another account's prefs or a read-only handle" {
+  let memo = PrefsViewMemo::new()
+  let calls = [0]
+  let a = PvmAsk::{ stored: pvm_base(), test_channel: false, product_name: "still.fail", traced: false, now_ms: 1000L, locale: "en-US", workspace: "w1", gen: 0 }
+  let one = pvm_view(pvm_db(), a, Some(memo), calls)
+  let ro = pvm_db()
+  ro.set_read_only(true)
+  let b = PvmAsk::{ ..a, stored: pvm_with(a.stored, "fonts", pvm_parse("{\"ui\":\"geist\"}")) }
+  let two = pvm_view(ro, b, Some(memo), calls)
+  if base_codec::json_stringify(two) != base_codec::json_stringify(pvm_view(ro, b, None, [0])) { panic("another prefs' view") }
+  // (the first prefs again, on another handle: as made whole of them)
+  let three = pvm_view(pvm_db(), a, Some(memo), calls)
+  if base_codec::json_stringify(three) != base_codec::json_stringify(one) { panic("the first prefs' view again") }
+}
+
+test "marks_prefs_of reads as project_prefs says the prefs, whether held over SQLite or read of it" {
+  let db = pvm_db()
+  let cases = [
+    "{}",
+    "{\"badge\":false}",
+    "{\"badge\":true,\"badgeKinds\":{\"on\":false}}",
+    "{\"badge\":\"decisions\"}",
+    "{\"badge\":\"attention\",\"badgeKinds\":{\"failed\":true,\"wait\":false}}",
+    "{\"badgeKinds\":{\"done\":\"no\",\"services\":false}}",
+    "{\"experimental\":{\"inbox\":true}}",
+    "{\"experimental\":{\"inbox\":false,\"board\":true}}",
+    "{\"experimental\":{\"inbox\":1}}",
+    "{\"experimental\":{\"inbox\":false,\"inbox\":true}}",
+    "{\"experimental\":[\"inbox\"]}",
+    "{\"failsGone\":{\"w1\":[\"w1/s/a\",\"w1/s/b\",3]},\"failsGone\":{\"w1\":[\"w1/s/c\"]}}",
+    "{\"openChat\":{\"w1\":{\"station\":\"w1/s\",\"key\":\"k\"}},\"lastChat\":{\"w1\":\"/w/w1/s/s/chats/q\"}}",
+    "{\"lastChat\":{\"w1\":\"/w/w1/s/t/chats/new%3Ax\"}}",
+    "{\"lastChat\":{\"w1\":\"/w/w1/s/t/chats/abc?x=1\"},\"fonts\":{\"ui\":\"inter\"},\"keys\":{}}",
+  ]
+  for spec in cases {
+    let stored = pvm_parse(spec)
+    let whole = match project_prefs(db, stored_override=Some(stored)) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => panic(e.to_string())
+    }
+    let slim = marks_prefs_of(stored)
+    let (w, s) = (Some(whole), Some(slim))
+    let bk = fn(p : Option[base_codec::Json]) -> String {
+      let b = parse_badge_kinds(p)
+      let out : Array[String] = []
+      for x in [b.on, b.wait, b.failed, b.done, b.message, b.services] {
+        out.push(if x { "1" } else { "0" })
+      }
+      out.join(",")
+    }
+    let place = fn(p : Option[base_codec::Json]) -> String {
+      match marks_chat_place(p, "w1") {
+        Some((st, k)) => st + " " + k
+        None => "-"
+      }
+    }
+    if bk(w) != bk(s) { panic(spec + ": badge kinds " + bk(w) + " / " + bk(s)) }
+    if parse_fails_gone(w, "w1").keys().join(",") != parse_fails_gone(s, "w1").keys().join(",") { panic(spec + ": failsGone") }
+    if place(w) != place(s) { panic(spec + ": the chat in place") }
+    let inbox = fn(p : base_codec::Json) -> Bool {
+      match base_codec::json_get(p, "experimental") {
+        Some(f) => match base_codec::json_get(f, "inbox") {
+          Some(base_codec::Json::Bool(true)) => true
+          _ => false
+        }
+        None => false
+      }
+    }
+    if inbox(whole) != inbox(slim) { panic(spec + ": the inbox") }
+    if base_codec::json_stringify(pvm_part(whole, "experimental")) != base_codec::json_stringify(pvm_part(slim, "experimental")) { panic(spec + ": experimental") }
+  }
+}
+
+test "prefs view: an older app's listGroups (the list grouped by project, retired for the Arc sidebar) is let go of" {
+  let db = pvm_db()
+  let stored = pvm_parse("{\"listGroups\":{\"w1\":\"project\"},\"groupCollapsed\":{\"w1\":\"{\\\"d\\\":true,\\\"x\\\":[]}\"},\"badge\":false}")
+  let whole = match project_prefs(db, stored_override=Some(stored)) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  if base_codec::json_get(whole, "listGroups") is Some(_) { panic("listGroups said: " + base_codec::json_stringify(whole)) }
+  guard base_codec::json_get(whole, "groupCollapsed") is Some(base_codec::Json::Obj(g)) && g.length() == 1 else {
+    panic("groupCollapsed kept as it was: " + base_codec::json_stringify(whole))
+  }
+  guard base_codec::json_get(whole, "badge") is Some(base_codec::Json::Bool(false)) else { panic("the rest kept") }
+  let empty = match project_prefs(db, stored_override=Some(pvm_parse("{}"))) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  if base_codec::json_get(empty, "listGroups") is Some(_) { panic("no default listGroups") }
+}

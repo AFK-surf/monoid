@@ -1,0 +1,617 @@
+// Pure zero-IO account, quota, stuck-reason, and profile-fit rules shared between
+// Station (`station_drivers`, `host_sessions`) and Client Core (`present`, `sync`).
+import "base_codec"
+
+fn ar_at(v : base_codec::Json, k : String) -> base_codec::Json {
+  base_codec::json_get(v, k).unwrap_or(base_codec::Json::Null)
+}
+
+fn ar_str(v : base_codec::Json, k : String) -> Option[String] {
+  match base_codec::json_get(v, k) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn ar_arr(v : base_codec::Json, k : String) -> Array[base_codec::Json] {
+  match base_codec::json_get(v, k) {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => []
+  }
+}
+
+fn ar_num(v : base_codec::Json, k : String) -> Option[Double] {
+  match base_codec::json_get(v, k) {
+    Some(base_codec::Json::Num(n, _)) => Some(n)
+    _ => None
+  }
+}
+
+fn ar_true(v : base_codec::Json, k : String) -> Bool {
+  match base_codec::json_get(v, k) {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+}
+
+fn ar_is_obj(v : base_codec::Json) -> Bool {
+  match v {
+    base_codec::Json::Obj(_) => true
+    _ => false
+  }
+}
+
+fn ar_strings(xs : Array[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<xs.length() {
+    match xs[i] {
+      base_codec::Json::Str(s) => out.push(s)
+      _ => ()
+    }
+  }
+  out
+}
+
+fn ar_is_ascii_space(b : Int) -> Bool {
+  b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn ar_trim_ascii(s : String) -> String {
+  let raw = s.to_bytes()
+  let mut lo = 0
+  let mut hi = raw.length()
+  while lo < hi && ar_is_ascii_space(raw[lo].to_int() & 0xFF) { lo += 1 }
+  while hi > lo && ar_is_ascii_space(raw[hi - 1].to_int() & 0xFF) { hi -= 1 }
+  if lo == 0 && hi == raw.length() {
+    s
+  } else {
+    raw.slice(lo, hi).to_string()
+  }
+}
+
+/// Classify a session's last turn failure detail as a local account unavailability stuck reason.
+pub fn stuck_reason(outcome : String, detail : String) -> Option[String] {
+  if outcome != "failed" {
+    return None
+  }
+  let low = base_codec::mn_lower(detail.trim())
+  if low.starts_with("rate_limit:") {
+    return Some("rate_limit")
+  }
+  if low.starts_with("limit:") {
+    return Some("limit")
+  }
+  if low.starts_with("auth:") {
+    return Some("auth")
+  }
+  if low.starts_with("other: session profile disabled") {
+    return Some("profile_disabled")
+  }
+  if low.starts_with("other: unknown session profile") {
+    return Some("profile_unknown")
+  }
+  if low.starts_with("other: no usable profile") {
+    return Some("no_usable_profile")
+  }
+  None
+}
+
+/// Whether a connect name or thread surface represents a native chat.
+pub fn is_native_connect(connect : String) -> Bool {
+  connect == "chat" || connect == "stillfail" || connect == "ember"
+}
+
+/// Whether a raw credit balance string represents a strictly positive decimal amount
+/// (rejecting `/`, empty, non-decimal, multi-dot, and zero strings; stripping leading `$` and ASCII whitespace).
+pub fn parse_positive_credit_balance(raw : String) -> Bool {
+  if raw.contains("/") {
+    return false
+  }
+  let mut s = ar_trim_ascii(raw)
+  if s.starts_with("$") {
+    s = ar_trim_ascii(s.slice(1, s.length()))
+  }
+  if s == "" {
+    return false
+  }
+  let bs = s.to_bytes()
+  let mut seen_dot = false
+  let mut seen_digit = false
+  let mut seen_nonzero = false
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int() & 0xFF
+    if c == 46 {
+      if seen_dot {
+        return false
+      }
+      seen_dot = true
+    } else if c >= 48 && c <= 57 {
+      seen_digit = true
+      if c > 48 {
+        seen_nonzero = true
+      }
+    } else {
+      return false
+    }
+  }
+  seen_digit && seen_nonzero
+}
+
+/// Whether a numeric credit balance is strictly positive and finite
+/// (rejecting `0`, `-0`, negatives, `NaN`, and `+/-Infinity`).
+pub fn positive_credit_balance_num(n : Double) -> Bool {
+  n > 0.0 && (n - n) == 0.0
+}
+
+/// Whether a subscription quota's credits allow continuing past exhausted windows.
+/// Checks `state == "ok"`, `has_credits`, `unlimited || overage`, and strictly positive
+/// finite numeric (`balance_num`) or decimal-string (`balance_str`) balance.
+pub fn credits_usable(
+  state : String,
+  has_credits : Bool,
+  unlimited : Bool,
+  overage : Bool,
+  balance_str : Option[String],
+  balance_num : Option[Double],
+) -> Bool {
+  if state != "ok" || !has_credits {
+    return false
+  }
+  if unlimited || overage {
+    return true
+  }
+  match balance_num {
+    Some(n) => positive_credit_balance_num(n)
+    None => match balance_str {
+      Some(bal) => parse_positive_credit_balance(bal)
+      None => false
+    }
+  }
+}
+
+/// Whether a subscription's quota JSON reports usable credits past its windows.
+/// Accepts either a positive decimal string `balance` or a positive finite numeric `balance`.
+pub fn overage_credits_json(quota : base_codec::Json) -> Bool {
+  let state = ar_str(quota, "state").unwrap_or("")
+  let c = ar_at(quota, "credits")
+  if !ar_is_obj(c) {
+    return false
+  }
+  let (bal_str, bal_num) = match base_codec::json_get(c, "balance") {
+    Some(base_codec::Json::Str(bal)) => (Some(bal), None)
+    Some(base_codec::Json::Num(n, _)) => (None, Some(n))
+    _ => (None, None)
+  }
+  credits_usable(state, ar_true(c, "hasCredits"), ar_true(c, "unlimited"), ar_true(c, "overage"), bal_str, bal_num)
+}
+
+/// Whether a quota window with optional `resets_at` timestamp (ms) has already reset at `now_ms`.
+pub fn window_reset_ms(resets_at : Option[Int64], now_ms : Int64) -> Bool {
+  match resets_at {
+    Some(ra) => ra <= now_ms
+    None => false
+  }
+}
+
+fn ar_window_reset(resets_at : Option[Double], now_ms : Double) -> Bool {
+  match resets_at {
+    Some(ra) => ra <= now_ms
+    None => false
+  }
+}
+
+/// Effective used percent for a single window at `now_ms` (`0` once reset).
+pub fn window_effective_used_pct(used_percent : Int, resets_at : Option[Int64], now_ms : Int64) -> Int {
+  if window_reset_ms(resets_at, now_ms) { 0 } else { used_percent }
+}
+
+/// Maximum effective used percent across `(used_percent, resets_at)` windows at `now_ms`
+/// (`50` when `state != "ok"` or no windows are present).
+pub fn quota_windows_used_max(state : String, windows : Array[(Int, Option[Int64])], now_ms : Int64) -> Int {
+  if state != "ok" || windows.length() == 0 {
+    return 50
+  }
+  let mut m = window_effective_used_pct(windows[0].0, windows[0].1, now_ms)
+  for i in 1..<windows.length() {
+    let u = window_effective_used_pct(windows[i].0, windows[i].1, now_ms)
+    if u > m {
+      m = u
+    }
+  }
+  m
+}
+
+/// Whether `windows` stay within allowance limits (`max effective used < 100`) at `now_ms`.
+pub fn quota_windows_within_limit(state : String, windows : Array[(Int, Option[Int64])], now_ms : Int64) -> Bool {
+  quota_windows_used_max(state, windows, now_ms) < 100
+}
+
+fn ar_model_words(m : String) -> Array[String] {
+  let lower = base_codec::mn_lower(m)
+  let out : Array[String] = []
+  let mut start = -1
+  let n = lower.length()
+  for i in 0..<(n + 1) {
+    let is_alnum = if i < n {
+      let c = lower.code_unit_at(i)
+      (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+    } else {
+      false
+    }
+    if is_alnum {
+      if start < 0 { start = i }
+    } else if start >= 0 {
+      out.push(lower.slice(start, i))
+      start = -1
+    }
+  }
+  out
+}
+
+/// Whether a model-scoped quota window label `sc` is owned by `model`:
+/// strips provider/region/`@`/`[context]` via `base_codec::model_key` and requires
+/// every ASCII alphanumeric word in `sc` to appear in the normalized model's words.
+pub fn scope_owned_by_model(sc : String, model : String) -> Bool {
+  let sw = ar_model_words(sc)
+  if sw.length() == 0 {
+    return false
+  }
+  let mw = ar_model_words(base_codec::model_key(model.trim()))
+  for w in sw {
+    let mut found = false
+    for x in mw {
+      if x == w {
+        found = true
+        break
+      }
+    }
+    if !found {
+      return false
+    }
+  }
+  true
+}
+
+/// Whether a quota window with optional `win_scope` applies to `model`.
+pub fn window_applies_to_model(win_scope : Option[String], model : String, has_group_scope : Bool) -> Bool {
+  let sc = match win_scope {
+    Some(s) => s.trim()
+    None => return true
+  }
+  if sc == "" {
+    return true
+  }
+  let mkey = base_codec::mn_lower(model.trim())
+  if has_group_scope && (sc == "gemini" || sc == "3p") {
+    if mkey == "" {
+      return true
+    }
+    // (without its provider or region, as the station reads it)
+    let key = base_codec::model_key(mkey)
+    let want = if key.starts_with("gemini") || key.starts_with("gemma") { "gemini" } else { "3p" }
+    return sc == want
+  }
+  if mkey == "" {
+    return false
+  }
+  scope_owned_by_model(sc, model)
+}
+
+/// The windows of `quota` that `model` spends from, including matching entries in `scoped`.
+pub fn quota_windows_for_model(quota : base_codec::Json, model : String) -> Array[base_codec::Json] {
+  let wins = ar_arr(quota, "windows")
+  let mut has_group_scope = false
+  for w in wins {
+    let sc = ar_str(w, "scope")
+    if sc == Some("gemini") || sc == Some("3p") {
+      has_group_scope = true
+    }
+  }
+  let out : Array[base_codec::Json] = []
+  for w in wins {
+    if window_applies_to_model(ar_str(w, "scope"), model, has_group_scope) {
+      out.push(w)
+    }
+  }
+  if model.trim() != "" {
+    for w in ar_arr(quota, "scoped") {
+      match ar_str(w, "scope") {
+        Some(sc) if scope_owned_by_model(sc, model) => out.push(w)
+        _ => ()
+      }
+    }
+  }
+  out
+}
+
+/// Whether `quota` is blocked or exhausted for `model` at `now_ms`.
+pub fn quota_exhausted(quota : base_codec::Json, model : String, now_ms : Double) -> Bool {
+  if !ar_is_obj(quota) {
+    return false
+  }
+  if ar_str(quota, "state") == Some("blocked") {
+    return true
+  }
+  if overage_credits_json(quota) {
+    return false
+  }
+  for w in quota_windows_for_model(quota, model) {
+    match ar_num(w, "usedPercent") {
+      Some(u) if u >= 100.0 && !ar_window_reset(ar_num(w, "resetsAt"), now_ms) => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+/// When `quota`, used up for `model`, is given again: the latest of its used-up windows' resets.
+/// `None` when not used up, covered by overage credits, or any used-up window omits `resetsAt`.
+pub fn quota_refill_at(quota : base_codec::Json, model : String, now_ms : Double) -> Option[Double] {
+  if !ar_is_obj(quota) || overage_credits_json(quota) {
+    return None
+  }
+  let mut at = 0.0
+  for w in quota_windows_for_model(quota, model) {
+    match ar_num(w, "usedPercent") {
+      Some(u) if u >= 100.0 && !ar_window_reset(ar_num(w, "resetsAt"), now_ms) =>
+      match ar_num(w, "resetsAt") {
+        Some(ra) => if ra > at { at = ra }
+        None => return None
+      }
+      _ => ()
+    }
+  }
+  if at > 0.0 { Some(at) } else { None }
+}
+
+/// How much of `quota` is left for `model`, in whole percent (minimum 1 when positive).
+/// Returns the least across matching windows (reset windows count as 100%); `None` when unknown or zero.
+pub fn quota_left_percent(quota : base_codec::Json, model : String, now_ms : Double) -> Option[Double] {
+  if !ar_is_obj(quota) || ar_str(quota, "state") != Some("ok") {
+    return None
+  }
+  let mut left : Option[Double] = None
+  for w in quota_windows_for_model(quota, model) {
+    let used = match ar_num(w, "usedPercent") {
+      Some(u) => u
+      None => continue
+    }
+    let reset = ar_window_reset(ar_num(w, "resetsAt"), now_ms)
+    let here = if reset || used <= 0.0 { 100.0 } else { 100.0 - used }
+    left = match left {
+      Some(l) if l <= here => Some(l)
+      _ => Some(here)
+    }
+  }
+  match left {
+    Some(l) if l > 0.0 => {
+      let whole = l.floor()
+      Some(if whole < 1.0 { 1.0 } else { whole })
+    }
+    _ => None
+  }
+}
+
+/// Whether `p`'s check succeeded after `last_turn_at`.
+pub fn profile_check_fresh(p : base_codec::Json, last_turn_at : Double) -> Bool {
+  let chk = base_codec::json_get(p, "check").unwrap_or(base_codec::Json::Null)
+  ar_str(chk, "state") == Some("ok") && ar_num(chk, "checkedAt").unwrap_or(0.0) > last_turn_at
+}
+
+/// Whether `quota` was freshly polled (`state == "ok"`, `checkedAt > last_turn_at`)
+/// or an applicable window reset between `last_turn_at` and `now_ms`.
+pub fn quota_fresh_or_reset(quota : base_codec::Json, model : String, last_turn_at : Double, now_ms : Double) -> Bool {
+  if ar_str(quota, "state") == Some("ok") && ar_num(quota, "checkedAt").unwrap_or(0.0) > last_turn_at {
+    return true
+  }
+  for w in quota_windows_for_model(quota, model) {
+    match ar_num(w, "resetsAt") {
+      Some(ra) if ra > last_turn_at && ra <= now_ms => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+/// How well a station's account takes a stuck chat: `rank` (`fit` in words), the account, and how much of its quota is
+/// left where that is known.
+#derive(Eq)
+pub struct SwitchFit {
+  pub rank : Int
+  pub fit : String
+  pub profile : String
+  pub left : Option[Double]
+}
+
+/// How account `p` of workspace `ws` ("": any) takes a chat of `model` on `runtime`, its quota aside, as the station it
+/// goes to admits it: 0 as it is, 1 on another runtime that runs the model; none where that station would refuse it.
+pub fn profile_runs_rank(p : base_codec::Json, runtime : String, model : String, ws~ : String = "") -> Option[Int] {
+  if base_codec::json_get(p, "enabled") is Some(base_codec::Json::Bool(false)) {
+    return None
+  }
+  if base_codec::json_get(p, "serves") is Some(base_codec::Json::Bool(false)) {
+    return None
+  }
+  // (`serves` says whether it serves the workspace asked, its station's home too, which `workspaces` never names)
+  if ws != "" && !(base_codec::json_get(p, "serves") is Some(base_codec::Json::Bool(true))) {
+    let wss0 = ar_strings(ar_arr(p, "workspaces"))
+    let wss = if wss0.length() > 0 { wss0 } else { ar_strings(ar_arr(ar_at(p, "share"), "workspaces")) }
+    if wss.length() > 0 && !wss.contains(ws) {
+      return None
+    }
+  }
+  let chk = base_codec::json_get(p, "check").unwrap_or(base_codec::Json::Null)
+  let chk_state = ar_str(chk, "state").unwrap_or("")
+  if chk_state == "failed" || chk_state == "login" || chk_state == "error" || chk_state == "invalid" || chk_state == "disabled" {
+    return None
+  }
+  if ar_is_obj(ar_at(p, "trouble")) {
+    return None
+  }
+  if model != "" && ar_strings(ar_arr(p, "disabledModels")).contains(model) {
+    return None
+  }
+  let rts0 = ar_strings(ar_arr(p, "runtimes"))
+  let rts = if rts0.length() > 0 {
+    rts0
+  } else {
+    match ar_str(p, "runtime") {
+      Some(rt) if rt != "" => [rt]
+      _ => []
+    }
+  }
+  let models0 = ar_strings(ar_arr(p, "models"))
+  let known_models = if models0.length() > 0 { models0 } else { ar_strings(ar_arr(chk, "models")) }
+  if runtime == "" {
+    if model == "" || known_models.length() == 0 || known_models.contains(model) {
+      return Some(0)
+    }
+    return None
+  }
+  if rts.contains(runtime) {
+    if model == "" || known_models.length() == 0 || known_models.contains(model) {
+      return Some(0)
+    }
+    return None
+  }
+  // Cross-runtime handoff only admits a non-acp profile that explicitly supports the session's model.
+  if runtime == "acp" || model == "" || !known_models.contains(model) {
+    return None
+  }
+  if rts.length() == 0 {
+    return Some(1)
+  }
+  for r in rts {
+    if r != "" && r != "acp" { return Some(1) }
+  }
+  None
+}
+
+/// The account of `profiles` that takes the chat best: the best rank, then the most quota left (known before unknown).
+pub fn profile_list_fit(
+  profiles : Array[base_codec::Json],
+  runtime : String,
+  model : String,
+  now_ms : Double,
+  quota_of : (base_codec::Json) -> base_codec::Json,
+  team_refuses : (base_codec::Json, String) -> Bool,
+  ws~ : String = "",
+) -> Option[SwitchFit] {
+  let mut best : Option[SwitchFit] = None
+  for p in profiles {
+    let rank = match profile_runs_rank(p, runtime, model, ws~) {
+      Some(r) => r
+      None => continue
+    }
+    let quota = quota_of(p)
+    if quota_exhausted(quota, model, now_ms) {
+      continue
+    }
+    // (refused by provider till now: only a turn tells whether it is well again, never its quota)
+    let left = if team_refuses(p, model) { None } else { quota_left_percent(quota, model, now_ms) }
+    let better = match best {
+      Some(b) => rank < b.rank || (rank == b.rank && left.unwrap_or(-1.0) > b.left.unwrap_or(-1.0))
+      None => true
+    }
+    if better {
+      best = Some(SwitchFit::{ rank, fit: if rank == 0 { "ready" } else { "compatible" }, profile: ar_str(p, "id").unwrap_or(""), left })
+    }
+  }
+  best
+}
+
+/// When the first of `profiles`, all of them used up, is given its quota again.
+pub fn profile_list_refill(
+  profiles : Array[base_codec::Json],
+  runtime : String,
+  model : String,
+  now_ms : Double,
+  quota_of : (base_codec::Json) -> base_codec::Json,
+  ws~ : String = "",
+) -> Option[Double] {
+  let mut at : Option[Double] = None
+  for p in profiles {
+    if profile_runs_rank(p, runtime, model, ws~).is_none() {
+      continue
+    }
+    match (quota_refill_at(quota_of(p), model, now_ms), at) {
+      (Some(r), Some(a)) => if r < a { at = Some(r) }
+      (Some(r), None) => at = Some(r)
+      _ => ()
+    }
+  }
+  at
+}
+
+#derive(Eq)
+pub struct LocalUsable {
+  pub own_ok : Bool
+  pub other_ok : Bool
+}
+
+/// Whether `profiles` on the session's current station already contains a usable matching account
+/// verified after `last_turn_at`. Guards against stale overview readings hiding a stuck prompt:
+/// - `rate_limit` / `limit`: on the session's own account (or when `own_profile` is unknown),
+///   requires a fresh `quota` reading or an applicable window reset after `last_turn_at`; on
+///   another eligible account when unpinned, also accepts a fresh `check` when quota is non-`ok`
+///   (e.g. API keys).
+/// - `auth` (and profile errors): on the session's own account (or when `own_profile` is unknown),
+///   requires a fresh `check` (`state == "ok"`, `checkedAt > last_turn_at`) so a fresh quota poll
+///   never masks an expired login; on another eligible account when unpinned, accepts a fresh quota
+///   reading, window reset, or a fresh check when quota is non-`ok` (e.g. API keys).
+pub fn local_usable_accounts(
+  profiles : Array[base_codec::Json],
+  own_profile : String,
+  profile_pinned : Bool,
+  kept : Array[String],
+  runtime : String,
+  model : String,
+  ws : String,
+  reason : String,
+  last_turn_at : Double,
+  now_ms : Double,
+  quota_of : (base_codec::Json) -> base_codec::Json,
+  team_refuses : (base_codec::Json, String) -> Bool,
+) -> LocalUsable {
+  let mut own_ok = false
+  let mut other_ok = false
+  for p in profiles {
+    let id = ar_str(p, "id").unwrap_or("")
+    if profile_pinned && (own_profile == "" || id != own_profile) {
+      continue
+    }
+    if kept.length() > 0 && !kept.contains(id) {
+      continue
+    }
+    if profile_runs_rank(p, runtime, model, ws~) != Some(0) {
+      continue
+    }
+    let quota = quota_of(p)
+    if quota_exhausted(quota, model, now_ms) {
+      continue
+    }
+    if team_refuses(p, model) {
+      continue
+    }
+    let is_own = own_profile != "" && id == own_profile
+    let fresh = if own_profile == "" || is_own {
+      match reason {
+        "rate_limit" | "limit" => quota_fresh_or_reset(quota, model, last_turn_at, now_ms)
+        _ => profile_check_fresh(p, last_turn_at)
+      }
+    } else {
+      quota_fresh_or_reset(quota, model, last_turn_at, now_ms) || (ar_str(quota, "state") != Some("ok") && profile_check_fresh(p, last_turn_at))
+    }
+    if fresh {
+      if own_profile == "" || is_own {
+        own_ok = true
+      } else {
+        other_ok = true
+      }
+      if own_ok && other_ok {
+        break
+      }
+    }
+  }
+  LocalUsable::{ own_ok, other_ok }
+}

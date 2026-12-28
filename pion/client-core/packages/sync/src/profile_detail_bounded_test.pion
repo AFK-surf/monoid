@@ -2,7 +2,10 @@
 // page cut short goes on from the last member it keeps, and text is counted and cut by its UTF-8 bytes.
 
 import "base_codec"
+import "effect"
 import "present"
+import "protocol"
+import "sql"
 
 fn pdb_times(s : String, n : Int) -> String {
   let sb = StringBuilder::new()
@@ -101,6 +104,8 @@ test "what a page names things by and pages on is never cut, however far its wor
     ("key", base_codec::json_str(long_key)),
     ("station", base_codec::json_obj([("station", base_codec::json_str(long_station)), ("name", base_codec::json_str(pdb_times("n", 3000)))])),
     ("profile", base_codec::json_obj([("id", base_codec::json_str("p0")), ("name", base_codec::json_str(pdb_times("p", 6000)))])),
+    // (the page its API credits are claimed on: a link cut short opens nothing)
+    ("apiCredits", base_codec::json_obj([("title", base_codec::json_str("OpenAI API credits")), ("url", base_codec::json_str("https://chatgpt.com/settings/billing"))])),
     ("account", base_codec::json_obj([("key", base_codec::json_str(long_key)), ("items", base_codec::json_arr([base_codec::json_obj(fs)])), ("cursor", base_codec::json_str(long_cursor))])),
   ])
   let out = pd_bounded(detail, ["0\n" + long_station + "\np0"])
@@ -114,6 +119,9 @@ test "what a page names things by and pages on is never cut, however far its wor
   if present::cj_string(account, "cursor") != Some(long_cursor) {
     panic("its cursor kept whole: " + present::cj_string(account, "cursor").unwrap_or("none"))
   }
+  if present::cj_string(present::cj_at(out, "apiCredits"), "url") != Some("https://chatgpt.com/settings/billing") {
+    panic("its credits' page kept whole")
+  }
   if present::cj_string(present::cj_at(out, "station"), "station") != Some(long_station) {
     panic("its station's address kept whole")
   }
@@ -123,5 +131,119 @@ test "what a page names things by and pages on is never cut, however far its wor
   }
   if present::cj_string(m, "note0").unwrap_or("").length() > PD_TEXT_LEAST {
     panic("its words cut to their least")
+  }
+}
+
+test "a machine's chat keeps its session key whole where text is cut to fit: it is what the row opens" {
+  let session = "chat:c-" + pdb_times("9", 600)
+  let chat = base_codec::json_obj([("station", base_codec::json_str("ws/s0")), ("session", base_codec::json_str(session)), ("title", base_codec::json_str(pdb_times("训", 2000)))])
+  let machine = base_codec::json_obj([("id", base_codec::json_str("m-1")), ("title", base_codec::json_str("G4")), ("chat", chat)])
+  let detail = base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("state", base_codec::json_str("fresh")),
+    ("profile", base_codec::json_obj([("id", base_codec::json_str("p0")), ("name", base_codec::json_str(pdb_times("x", 4000))), ("quota", base_codec::json_obj([("machines", base_codec::json_arr([machine]))]))])),
+  ])
+  let out = pd_bounded(detail, [])
+  if pd_bytes(out) > PD_BYTES_MOST {
+    panic("over its bytes: " + pd_bytes(out).to_string())
+  }
+  let kept = present::cj_at(present::cj_arr(present::cj_at(present::cj_at(out, "profile"), "quota"), "machines")[0], "chat")
+  if present::cj_string(kept, "session") != Some(session) {
+    panic("its session key cut")
+  }
+}
+
+test "scheduling labels stay whole or are dropped before connects" {
+  for n in [600, 9000] {
+    let labels = base_codec::json_obj([("pool", base_codec::json_str(pdb_times("x", n)))])
+    let profile = base_codec::json_obj([("labels", labels), ("name", base_codec::json_str(pdb_times("x", 9000)))])
+    let connects = base_codec::json_arr([base_codec::json_str("one")])
+    let station = base_codec::json_obj([("overview", base_codec::json_obj([("connects", connects)]))])
+    let out = pd_bounded(base_codec::json_obj([("profile", profile), ("station", station)]), [])
+    let got = present::cj_get(present::cj_at(out, "profile"), "labels")
+    if n == 600 && !base_codec::json_eq(got.unwrap_or(base_codec::json_null()), labels) { panic("shortened labels") }
+    if n == 9000 && got.is_some() { panic("oversize labels") }
+    if pd_bytes(out) > PD_BYTES_MOST || !base_codec::json_eq(present::cj_at(present::cj_at(present::cj_at(out, "station"), "overview"), "connects"), connects) { panic("connects dropped") }
+  }
+}
+
+test "profileDetail keeps only the account's own runtime plugin and stays within PD_BYTES_MOST with 64 plugins" {
+  let rt = effect::Runtime::new()
+  let all_plugins : Array[base_codec::Json] = []
+  for i in 0..<64 {
+    let id = "dev.example.runtime-plugin-" + i.to_string()
+    all_plugins.push(base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("name", base_codec::json_str("Example Runtime Adapter " + i.to_string())),
+      ("label", base_codec::json_str("Example Runtime " + i.to_string())),
+      ("transports", base_codec::json_arr([base_codec::json_str("http_sse")])),
+      ("framing", base_codec::json_str("sse")),
+      ("capabilities", base_codec::json_arr([base_codec::json_str("cancel"), base_codec::json_str("usage"), base_codec::json_str("tools")])),
+    ]))
+  }
+  if pd_bytes(base_codec::json_arr(all_plugins)) <= PD_BYTES_MOST {
+    panic("expected 64 plugins JSON to exceed PD_BYTES_MOST")
+  }
+  let target_id = "dev.example.runtime-plugin-42"
+  let p_rt = base_codec::json_obj([
+    ("id", base_codec::json_str("p-rt")),
+    ("name", base_codec::json_str("Example Cloud")),
+    ("runtime", base_codec::json_str("acp")),
+    ("enabled", base_codec::json_bool(true)),
+    ("serves", base_codec::json_bool(true)),
+    ("runtimes", base_codec::json_arr([base_codec::json_str("acp")])),
+    ("env", base_codec::json_arr([])),
+    ("usedBy", base_codec::json_arr([])),
+    ("loginCommand", base_codec::json_str("")),
+    ("check", base_codec::json_obj([("state", base_codec::json_str("ok"))])),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("env")), ("key", base_codec::json_str(""))])),
+    ("acp", base_codec::json_obj([
+      ("plugin", base_codec::json_str(target_id)),
+      ("command", base_codec::json_str("")),
+      ("args", base_codec::json_arr([])),
+      ("config", base_codec::json_obj([("endpoint", base_codec::json_str("https://runtime.example.com/v1/stream"))])),
+    ])),
+  ])
+  let p_claude = ppa_sub_profile("p-claude", "Work Claude", "lin@example.com", None)
+  let core = ppa_open(rt, [p_rt, p_claude])
+  let ov_json = base_codec::json_stringify(base_codec::json_obj([
+    ("sharing", base_codec::json_bool(true)),
+    ("profiles", base_codec::json_arr([p_rt, p_claude])),
+    ("connects", base_codec::json_arr([])),
+    ("runtimePlugins", base_codec::json_arr(all_plugins)),
+  ]))
+  match core.db.run(
+    "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)",
+    params=[base_codec::json_str(DL_ST), base_codec::json_str(ov_json)],
+  ) {
+    sql::SqlResult::Err(e) => panic("overview write failed: " + e.message)
+    _ => ()
+  }
+  core.pc_station_written(OPS_WS)
+  ppa_settle(core, rt)
+
+  let rt_topic = protocol::Topic::{
+    name: "profileDetail",
+    params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(DL_ST)), ("id", base_codec::json_str("p-rt"))],
+  }
+  let rt_detail = ppa_value(core.evaluate_view_topic(1L, rt_topic), "runtime plugin profileDetail")
+  if ppa_text(rt_detail, "state") != "fresh" { panic("runtime profileDetail not fresh") }
+  if pd_bytes(rt_detail) > PD_BYTES_MOST { panic("runtime profileDetail over PD_BYTES_MOST: " + pd_bytes(rt_detail).to_string()) }
+  if present::cj_get(rt_detail, "cut").is_some() { panic("runtime profileDetail unexpectedly cut: " + base_codec::json_stringify(rt_detail)) }
+  let rps = present::cj_arr(present::cj_at(present::cj_at(rt_detail, "station"), "overview"), "runtimePlugins")
+  if rps.length() != 1 || present::cj_string(rps[0], "id") != Some(target_id) {
+    panic("expected only own plugin in runtime profileDetail, got " + base_codec::json_stringify(base_codec::json_arr(rps)))
+  }
+
+  let cl_topic = protocol::Topic::{
+    name: "profileDetail",
+    params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(DL_ST)), ("id", base_codec::json_str("p-claude"))],
+  }
+  let cl_detail = ppa_value(core.evaluate_view_topic(2L, cl_topic), "claude profileDetail")
+  if ppa_text(cl_detail, "state") != "fresh" { panic("claude profileDetail not fresh") }
+  if pd_bytes(cl_detail) > PD_BYTES_MOST { panic("claude profileDetail over PD_BYTES_MOST: " + pd_bytes(cl_detail).to_string()) }
+  if present::cj_get(cl_detail, "cut").is_some() { panic("claude profileDetail unexpectedly cut: " + base_codec::json_stringify(cl_detail)) }
+  if present::cj_get(present::cj_at(present::cj_at(cl_detail, "station"), "overview"), "runtimePlugins").is_some() {
+    panic("non-plugin claude profileDetail must omit runtimePlugins")
   }
 }

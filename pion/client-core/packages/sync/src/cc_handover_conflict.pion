@@ -1,0 +1,71 @@
+// Who of a person's devices a device handed over may stand beside (`cc_handover_give.pion`): the same id with the same
+// keys is there already, none of the three seen is free, and anything between is refused: nobody checked a code here,
+// so this way neither replaces a device's key nor takes over another's.
+
+import "form"
+import "lock"
+import "protocol"
+
+enum HandoverOnLock {
+  Free
+  There
+  Conflict
+}
+
+fn handover_conflict_err() -> protocol::CoreError {
+  protocol::CoreError::{ code: "handover_conflict", message: "another device of the lock has this device's id or key" }
+}
+
+/// Of the devices on the person's own lock (each key a device of its own there).
+fn handover_on_person(devs : Array[lock::PersonDevice], id : String, key : String, sign_key : String) -> HandoverOnLock {
+  let mut there = false
+  for d in devs {
+    if d.id == id && d.key == key && d.sign_key == Some(sign_key) {
+      there = true
+    } else if d.id == id || d.key == key || d.sign_key == Some(sign_key) || d.sign_keys.contains(sign_key) {
+      return HandoverOnLock::Conflict
+    }
+  }
+  if there { HandoverOnLock::There } else { HandoverOnLock::Free }
+}
+
+/// Of the devices in a workspace's lock, whose they are among what is compared: another member's with the same
+/// signing key is a conflict as any other.
+fn handover_on_workspace(st : lock::LockState, id : String, sub : String, sign_key : String, now : Double) -> HandoverOnLock {
+  let mut there = false
+  let all : Array[lock::Device] = []
+  for d in st.devices.values() {
+    all.push(d)
+  }
+  for x in st.extra_devices {
+    all.push(x.0)
+  }
+  for d in all {
+    if !pair_live(d, now) {
+      continue
+    }
+    if d.id == id && d.sub == sub && d.kind == "app" && d.sign_key == Some(sign_key) {
+      there = true
+    } else if d.id == id || d.sign_key == Some(sign_key) {
+      return HandoverOnLock::Conflict
+    }
+  }
+  if there { HandoverOnLock::There } else { HandoverOnLock::Free }
+}
+
+/// Whether the device may still be signed on the person's own lock as it is pinned now.
+fn ClientCore::handover_may_sign(self : ClientCore, fence : PersonalFence, id : String, key : String, sign_key : String, stands : Option[() -> Bool]) -> Bool {
+  personal_stands(stands) && !self.handover_conflicts(fence, id, key, sign_key)
+}
+
+/// Whether the person's own lock as it is pinned now holds another device under one of the three; one that does not
+/// hold here says nobody is on it, so it counts as one too.
+fn ClientCore::handover_conflicts(self : ClientCore, fence : PersonalFence, id : String, key : String, sign_key : String) -> Bool {
+  match personal_check(self.personal_pinned(), fence.sub, self.verified_person_crypto()) {
+    Some(devs) => match handover_on_person(devs.values(), id, key, sign_key) {
+      HandoverOnLock::Conflict => true
+      _ => false
+    }
+    None => true
+  }
+}

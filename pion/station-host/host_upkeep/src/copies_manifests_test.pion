@@ -1,0 +1,168 @@
+import "base_codec"
+import "crypto"
+import "host_mesh"
+import "station_replica"
+import "station_sys"
+
+// The manifests a keeper's older generations name, read there once (copies_manifests.pion): each levelling that asks the
+// keeper anew what it holds used to read every root and leaf again.
+
+let RMC_PEER : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+let RMC_NOW_GEN : String = "2-00000002"
+
+struct RmcRig {
+  base : String
+  root : String
+  data : String
+  copies : Copies
+  old : station_replica::EncodedManifest
+  parts : Array[String]
+  tag : String
+  // The names `replica.get` asked for, and the methods asked.
+  gets : Array[String]
+  asked : Array[String]
+  mut now : Int64
+}
+
+// This station's head of the generation it is on now, at `to`: another manifest than the older generation's.
+fn rmc_head(r : RmcRig, to : Int) -> station_replica::Head {
+  let (head, _) = rmw_own(r.data, rmw_chunks(r.tag + "-now", []), to)
+  let log = r.data + "/replica/own/" + RMW_WS + "/" + RMC_NOW_GEN + "/log"
+  debug_assert(station_sys::mkdir_p(log), "mkdir log")
+  for i in 1..<(to + 1) { debug_assert(station_sys::write_file_mode(log + "/" + rmw_batch(i), "batch".to_bytes()), "write batch") }
+  station_replica::Head::{ ..head, gen: RMC_NOW_GEN }
+}
+
+fn rmc_rig(tag : String) -> RmcRig {
+  let base = rmw_tmp(tag)
+  let data = base + "/data"
+  let root = base + "/keeper"
+  let salt = tag + "-" + clock_monotonic_us().to_string()
+  let (old_head, old) = rmw_own(data, rmw_chunks(salt, []), 1)
+  let _ = rmw_level(data, old_head, None, rmw_ask(root, ["manifest"], [], []), true)
+  RmcRig::{
+    base: base, root: root, data: data, copies: rsc_make_copies(data, RMW_ORIGIN, RMW_WS, [RMW_ORIGIN, RMC_PEER]),
+    old: old, parts: rmw_sorted_parts(old), tag: salt, gets: [], asked: [], now: 1000L,
+  }
+}
+
+// A levelling with head `to`, what the keeper holds asked of it anew: how many parts of the older generation's manifest
+// were asked for, and the error it ended with ("" none).
+fn rmc_level(r : RmcRig, to : Int) -> (Int, String) {
+  let c = r.copies
+  c.heads.set(RMW_WS, rmc_head(r, to))
+  r.gets.clear()
+  r.asked.clear()
+  r.now += 3600000L
+  let keeper = rmw_ask(r.root, ["manifest"], [], [])
+  c.level_on(
+    RMW_WS, RMC_PEER, true, true,
+    fn(_ws : String, _peer : String, request : base_codec::Json, body : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+      let method = jstr(request, "method")
+      r.asked.push(method)
+      if method == "replica.get" { r.gets.push(jstr(request, "name")) }
+      keeper(request, body)
+    },
+    fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
+    fn() -> Int64 { r.now },
+    fn(_msg : String) -> Unit { () },
+    fn(_ws : String, _peer : String) -> String { "keeper" },
+    fn() -> Option[Array[String]] { None },
+    fn(_peer : String, _ws : String, _f : Failed, _was_away : Bool) -> (String, Bool) { ("error", true) },
+  )
+  let mut n = 0
+  for g in r.gets { if r.parts.contains(g) { n += 1 } }
+  (n, c.keeping_of(RMW_WS + "\n" + RMC_PEER).error.unwrap_or(""))
+}
+
+fn rmc_file(r : RmcRig, hash : String) -> String { r.root + "/" + RMW_WS + "/" + RMW_ORIGIN + "/files/" + hash }
+
+fn rmc_leaf(r : RmcRig) -> (String, Bytes) {
+  let leaf = r.parts[0]
+  match r.old.leaves.get(leaf) { Some(l) => (leaf, l.bytes); None => panic("no leaf") }
+}
+
+// A file no head names, which the next levelling drops.
+fn rmc_stray(r : RmcRig, text : String) -> String {
+  let b = (r.tag + text).to_bytes()
+  let h = crypto::sha256_hex(b)
+  debug_assert(kept_put_file(r.root, RMW_WS, RMW_ORIGIN, h, b).is_ok(), "stray")
+  h
+}
+
+fn rmc_has(r : RmcRig, hash : String) -> Bool { kept_held(r.root, RMW_WS, RMW_ORIGIN).files.contains(hash) }
+
+test "replica manifests read: an older generation's manifest is read from its keeper once, not at every levelling" (w : World) {
+  station_sys::set_world(w)
+  let r = rmc_rig("rmc-once")
+  let (first, e1) = rmc_level(r, 1)
+  debug_assert(e1 == "", "levelled: " + e1)
+  debug_assert(first == 17, "its root and 16 leaves read, got " + first.to_string())
+  for to in 2..<5 {
+    let stray = rmc_stray(r, to.to_string())
+    let (again, e) = rmc_level(r, to)
+    debug_assert(e == "", "levelled: " + e)
+    debug_assert(r.asked.contains("replica.held"), "asked anew what it holds")
+    debug_assert(again == 0, "none of it read again, got " + again.to_string())
+    debug_assert(!rmc_has(r, stray), "a file no head names still goes")
+    for p in r.parts { debug_assert(rmc_has(r, p), "every part of the older generation's stays") }
+  }
+  let _ = remove_tree_under_root(r.base, r.base)
+}
+
+test "replica manifests read: one whose part the keeper no longer lists is read again, and nothing dropped while it cannot be" (w : World) {
+  station_sys::set_world(w)
+  let r = rmc_rig("rmc-gone")
+  let _ = rmc_level(r, 1)
+  let (leaf, bytes) = rmc_leaf(r)
+  gone_under(r.root, RMW_WS + "/" + RMW_ORIGIN + "/files/" + leaf)
+  let stray = rmc_stray(r, "stray")
+  let (n, e) = rmc_level(r, 2)
+  debug_assert(e == "" && n > 0 && r.gets.contains(leaf), "read again: " + n.to_string() + " " + e)
+  debug_assert(rmc_has(r, stray), "nothing dropped while a generation's manifest cannot be read")
+  let (failed, _) = rmc_level(r, 3)
+  debug_assert(failed > 0, "a failed read is not kept")
+  debug_assert(kept_put_file(r.root, RMW_WS, RMW_ORIGIN, leaf, bytes).is_ok(), "the leaf back")
+  let (whole, _) = rmc_level(r, 4)
+  debug_assert(whole == 17 && !rmc_has(r, stray), "read whole once it is back, and dropped again: " + whole.to_string())
+  let (after, _) = rmc_level(r, 5)
+  debug_assert(after == 0, "then kept, got " + after.to_string())
+  let _ = remove_tree_under_root(r.base, r.base)
+}
+
+test "replica manifests read: one damaged at its keeper fails one drop, then is read again and the levelling goes on without dropping" (w : World) {
+  station_sys::set_world(w)
+  let r = rmc_rig("rmc-damaged")
+  let _ = rmc_level(r, 1)
+  let (leaf, bytes) = rmc_leaf(r)
+  debug_assert(station_sys::write_file_mode(rmc_file(r, leaf), (bytes.to_string() + " ").to_bytes()), "damage the leaf")
+  let stray = rmc_stray(r, "stray")
+  let (n, e) = rmc_level(r, 2)
+  debug_assert(n == 0 && e.contains("corrupted transcript manifest"), "the keeper refuses the drop: " + e)
+  let (again, e2) = rmc_level(r, 3)
+  debug_assert(again > 0 && e2 == "", "read again, levelled: " + again.to_string() + " " + e2)
+  debug_assert(!r.asked.contains("replica.drop") && rmc_has(r, stray), "nothing dropped there")
+  let _ = remove_tree_under_root(r.base, r.base)
+}
+
+test "replica manifests read: kept only while named, and within the bound" {
+  let reads = [0]
+  let read = fn(root : String) -> Result[(Map[String, Int64], Array[String]), String] {
+    reads[0] = reads[0] + 1
+    if root == "bad" { return Err("hash mismatch") }
+    let chunks : Map[String, Int64] = Map::new()
+    for i in 0..<3 { chunks.set(root + "-c" + i.to_string(), 1L) }
+    Ok((chunks, [root]))
+  }
+  let there : Map[String, Bool] = Map::new()
+  for root in ["a", "b", "c"] { there.set(root, true) }
+  let m = ReadManifests::new(most=8)
+  for root in ["a", "b", "c"] { debug_assert(m.get(root, there, read).is_ok(), "read " + root) }
+  debug_assert(m.size() == 8 && !m.by_root.contains("c"), "one past the bound is not kept")
+  debug_assert(m.get("c", there, read).is_ok() && m.get("a", there, read).is_ok() && reads[0] == 4, "it alone is read again")
+  debug_assert(m.get("bad", there, read).is_err() && !m.by_root.contains("bad"), "a failed read keeps nothing")
+  let named : Map[String, Bool] = Map::new()
+  named.set("b", true)
+  m.keep_only(named)
+  debug_assert(m.by_root.keys() == ["b"], "one no generation names goes")
+}

@@ -128,7 +128,7 @@
   // Workers the page makes from its own code (a blob: URL: a dev server's check that it is back up, in a shared
   // worker) get the same WebSocket: WORKER_SOCKET goes first in their code, and each is given a port to open its
   // sockets here through. A worker from a script of the service's (not blob:) keeps the browser's own.
-  const shim = "(() => {\n  const Native = self.WebSocket;\n  let relay = null;\n  const queued = [];\n  const sockets = new Map();\n  let next = 0;\n  const post = (message) => (relay ? relay.postMessage(message) : queued.push(message));\n  const take = (event) => {\n    if (!(event.data && event.data.stillfailSockets instanceof MessagePort)) return;\n    event.stopImmediatePropagation();\n    relay = event.data.stillfailSockets;\n    relay.onmessage = ({ data }) => sockets.get(data.id)?._on(data);\n    for (const message of queued.splice(0)) relay.postMessage(message);\n  };\n  if (typeof SharedWorkerGlobalScope !== \"undefined\" && self instanceof SharedWorkerGlobalScope) {\n    self.addEventListener(\"connect\", (event) => {\n      const port = event.ports[0];\n      port.addEventListener(\"message\", take);\n      port.start();\n    });\n  } else {\n    self.addEventListener(\"message\", take);\n  }\n  class WorkerSocket extends EventTarget {\n    static CONNECTING = 0;\n    static OPEN = 1;\n    static CLOSING = 2;\n    static CLOSED = 3;\n    constructor(url, protocols) {\n      super();\n      // A blob: worker's own location has no host: the page's origin is its.\n      const here = new URL(location.origin);\n      const to = new URL(url, location.protocol === \"blob:\" ? here : location.href);\n      if (to.host !== here.host) return new Native(url, protocols);\n      this.url = to.href;\n      this.readyState = 0;\n      this.protocol = \"\";\n      this.extensions = \"\";\n      this.bufferedAmount = 0;\n      this.binaryType = \"blob\";\n      this.onopen = this.onmessage = this.onerror = this.onclose = null;\n      this._id = ++next;\n      sockets.set(this._id, this);\n      post({ open: this._id, url: to.href, protocols: protocols === undefined ? [] : [].concat(protocols).map(String) });\n    }\n    _on(data) {\n      if (data.opened && this.readyState === 0) {\n        this.readyState = 1;\n        this.protocol = data.protocol || \"\";\n        this._fire(new Event(\"open\"));\n      } else if (data.message !== undefined && this.readyState === 1) {\n        const got = typeof data.message === \"string\" || this.binaryType === \"arraybuffer\" ? data.message : new Blob([data.message]);\n        this._fire(new MessageEvent(\"message\", { data: got }));\n      } else if (data.close && this.readyState !== 3) {\n        this.readyState = 3;\n        sockets.delete(this._id);\n        if (data.failed) this._fire(new Event(\"error\"));\n        this._fire(new CloseEvent(\"close\", { code: data.code, reason: data.reason, wasClean: !data.failed }));\n      }\n    }\n    _fire(event) {\n      const handler = this[\"on\" + event.type];\n      if (typeof handler === \"function\") handler.call(this, event);\n      this.dispatchEvent(event);\n    }\n    send(data) {\n      if (this.readyState === 0) throw new DOMException(" + JSON.stringify(en ? "WebSocket is not connected yet" : "WebSocket 还没连上") + ", \"InvalidStateError\");\n      if (this.readyState === 1) post({ id: this._id, send: data });\n    }\n    close(code, reason) {\n      if (this.readyState >= 2) return;\n      this.readyState = 2;\n      post({ id: this._id, close: [code ?? 1000, reason ?? \"\"] });\n    }\n  }\n  Object.assign(WorkerSocket.prototype, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });\n  self.WebSocket = WorkerSocket;\n})();\n";
+  const shim = "(() => {\n  const Native = self.WebSocket;\n  let relay = null;\n  const queued = [];\n  const sockets = new Map();\n  let next = 0;\n  const post = (message) => (relay ? relay.postMessage(message) : queued.push(message));\n  const take = (event) => {\n    if (!(event.data && event.data.stillfailSockets instanceof MessagePort)) return;\n    event.stopImmediatePropagation();\n    relay = event.data.stillfailSockets;\n    relay.onmessage = ({ data }) => sockets.get(data.id)?._on(data);\n    for (const message of queued.splice(0)) relay.postMessage(message);\n  };\n  if (typeof SharedWorkerGlobalScope !== \"undefined\" && self instanceof SharedWorkerGlobalScope) {\n    self.addEventListener(\"connect\", (event) => {\n      const port = event.ports[0];\n      port.addEventListener(\"message\", take);\n      port.start();\n    });\n  } else {\n    self.addEventListener(\"message\", take);\n  }\n  class WorkerSocket extends EventTarget {\n    static CONNECTING = 0;\n    static OPEN = 1;\n    static CLOSING = 2;\n    static CLOSED = 3;\n    constructor(url, protocols) {\n      super();\n      // A blob: worker's own location has no host: the page's origin is its.\n      const here = new URL(location.origin);\n      const to = new URL(url, location.protocol === \"blob:\" ? here : location.href);\n      if (to.protocol === \"http:\" || to.protocol === \"https:\") to.protocol = to.protocol === \"http:\" ? \"ws:\" : \"wss:\";\n      if (to.protocol !== \"ws:\" && to.protocol !== \"wss:\") throw new DOMException(" + JSON.stringify(en ? "Not a WebSocket address: " : "不是 WebSocket 地址：") + " + url, \"SyntaxError\");\n      if (to.host !== here.host) return new Native(url, protocols);\n      this.url = to.href;\n      this.readyState = 0;\n      this.protocol = \"\";\n      this.extensions = \"\";\n      this.bufferedAmount = 0;\n      this.binaryType = \"blob\";\n      this.onopen = this.onmessage = this.onerror = this.onclose = null;\n      this._id = ++next;\n      sockets.set(this._id, this);\n      post({ open: this._id, url: to.href, protocols: protocols === undefined ? [] : [].concat(protocols).map(String) });\n    }\n    _on(data) {\n      if (data.opened && this.readyState === 0) {\n        this.readyState = 1;\n        this.protocol = data.protocol || \"\";\n        this._fire(new Event(\"open\"));\n      } else if (data.message !== undefined && this.readyState === 1) {\n        const got = typeof data.message === \"string\" || this.binaryType === \"arraybuffer\" ? data.message : new Blob([data.message]);\n        this._fire(new MessageEvent(\"message\", { data: got }));\n      } else if (data.close && this.readyState !== 3) {\n        this.readyState = 3;\n        sockets.delete(this._id);\n        if (data.failed) this._fire(new Event(\"error\"));\n        this._fire(new CloseEvent(\"close\", { code: data.code, reason: data.reason, wasClean: !data.failed }));\n      }\n    }\n    _fire(event) {\n      const handler = this[\"on\" + event.type];\n      if (typeof handler === \"function\") handler.call(this, event);\n      this.dispatchEvent(event);\n    }\n    send(data) {\n      if (this.readyState === 0) throw new DOMException(" + JSON.stringify(en ? "WebSocket is not connected yet" : "WebSocket 还没连上") + ", \"InvalidStateError\");\n      if (this.readyState === 1) post({ id: this._id, send: data });\n    }\n    close(code, reason) {\n      if (this.readyState >= 2) return;\n      this.readyState = 2;\n      post({ id: this._id, close: [code ?? 1000, reason ?? \"\"] });\n    }\n  }\n  Object.assign(WorkerSocket.prototype, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });\n  self.WebSocket = WorkerSocket;\n})();\n";
   const relay = (port) => {
     const open = new Map();
     port.onmessage = ({ data }) => {
@@ -148,6 +148,12 @@
       } else if (data.close) {
         open.get(data.id)?.close(data.close[0], data.close[1]);
       }
+    };
+    return () => {
+      port.onmessage = null;
+      for (const socket of [...open.values()]) socket.close(1001, "");
+      open.clear();
+      port.close();
     };
   };
   const withShim = (code) => {
@@ -170,7 +176,11 @@
       }
       const worker = new Native(URL.createObjectURL(new Blob([withShim(code)], { type: "text/javascript" })), options);
       const { port1, port2 } = new MessageChannel();
-      relay(port1);
+      const closeAll = relay(port1);
+      if (!shared && typeof worker.terminate === "function") {
+        const terminate = worker.terminate.bind(worker);
+        worker.terminate = () => { closeAll(); return terminate(); };
+      }
       (shared ? worker.port : worker).postMessage({ stillfailSockets: port2 }, [port2]);
       return worker;
     };
@@ -513,10 +523,49 @@
   let next = 1;
   const say = (data) => native.marked(JSON.stringify(data));
   const box = (r) => ({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) });
+  const inPage = (el) => el?.isConnected && el.getRootNode() === document;
+  // Keep a mark on a button the person picked, even through a rename.
+  // An automatic replacement holds the mark only under the selected ID.
+  const attached = (m) => {
+    if (inPage(m.picked) && m.picked.id === m.id) m.el = m.picked;
+    return inPage(m.el) && (m.el === m.picked || m.el.id === m.id) ? m.el : null;
+  };
+  const release = (el, picked) => {
+    for (const m of marks) {
+      // If the person marks both buttons separately, each keeps its own
+      // mark. An automatic handoff still has to follow the next redraw.
+      if (m.picked === el) m.picked = picked ? attached(m) : null;
+      if (m.el === el) m.el = null;
+    }
+  };
+  const current = (m, seen) => {
+    const live = attached(m);
+    // The same redraw can reuse the original and put a copy in its place.
+    if (!m.sample || live?.id === m.id || seen?.has(m)) return live;
+    const [copy, other] = document.querySelectorAll("#" + CSS.escape(m.id));
+    if (copy && !other && copy.isEqualNode(m.sample)) {
+      // If this was another marked button, let its mark move first.
+      // A cycle of renames leaves each mark on its own button.
+      const owner = marks.find((x) => attached(x) === copy);
+      if (owner) {
+        seen ??= new Set();
+        seen.add(m);
+      }
+      if (!owner || current(owner, seen) !== copy) {
+        release(copy, false);
+        m.el = copy;
+        return copy;
+      }
+    }
+    if (live) return live; // A rename alone keeps the mark on the original.
+    if (m.el !== m.picked) m.el = null;
+    m.sample = null; // Keep the saved box without searching again on every frame.
+    return null;
+  };
   let told = "";
   const draw = () => {
-    const at = marks.map((m) => ({ n: m.n, ...box(m.el.isConnected ? m.el.getBoundingClientRect() : m.rect) }));
-    const now = JSON.stringify([innerWidth, at]);
+    const at = marks.map((m) => ({ n: m.n, ...box(current(m)?.getBoundingClientRect() ?? m.rect) }));
+    const now = JSON.stringify([innerWidth, innerHeight, at]);
     if (now !== told) { told = now; say({ event: "at", at, width: innerWidth, height: innerHeight }); }
   };
   let frame = 0;
@@ -528,14 +577,20 @@
     return svg && svg !== el ? svg : el;
   };
   const pick = (el) => {
-    const had = marks.find((m) => m.el === el);
+    const had = marks.find((m) => current(m) === el);
     if (had) { say({ event: "focus", n: had.n }); return; }
+    release(el, true);
     const r = el.getBoundingClientRect();
     const n = next++;
-    marks.push({ n, el, rect: r });
+    const css = selector(el);
+    const id = el.id && css === "#" + CSS.escape(el.id) ? el.id : null;
+    // Both the original and its replacements can change. Keep the comparison
+    // in a document that does not run the page's custom element constructors.
+    const sample = id ? document.implementation.createHTMLDocument().importNode(el, true) : null;
+    marks.push({ n, el, rect: r, id, sample, picked: el });
     say({ event: "picked", mark: {
       n, path: location.pathname + location.search + location.hash, viewport: { width: innerWidth, height: innerHeight },
-      label: label(el), kind: kindOf(el), selector: selector(el), text: words(el), rect: box(r),
+      label: label(el), kind: kindOf(el), selector: css, text: words(el), rect: box(r),
       page: box(new DOMRect(r.left + scrollX, r.top + scrollY, r.width, r.height)), component: component(el),
     } });
     wake();
@@ -547,19 +602,50 @@
     if (event.type === "click") { const el = target(event.target); if (el) pick(el); }
   };
   for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "auxclick", "contextmenu", "submit"]) document.addEventListener(type, hold, true);
+  // Measure afresh for each screenshot. A scroll can change the visible part without changing its area.
+  const measure = (el) => new Promise((resolve) => {
+    const observer = new IntersectionObserver(([entry]) => {
+      observer.disconnect();
+      resolve(entry);
+    });
+    observer.observe(el);
+  });
   window.__stillfailMarks = {
     on(value) { on = value; wake(); },
     remove(n) { marks = marks.filter((m) => m.n !== n); told = ""; wake(); },
     clear() { marks = []; next = 1; told = ""; wake(); },
     /** Where a mark is now, in the viewport; `center`: the page scrolled first so that it is in the middle. */
-    place(n, center) {
+    async place(n, center) {
       const m = marks.find((x) => x.n === n);
       if (!m) return null;
+      let el = current(m);
+      const beforeY = scrollY;
+      const abort = () => {
+        if (center) scrollTo({ left: scrollX, top: beforeY, behavior: "instant" });
+        return null;
+      };
       if (center) {
-        const r = m.el.isConnected ? m.el.getBoundingClientRect() : m.rect;
+        const r = el?.getBoundingClientRect() ?? m.rect;
         scrollTo({ left: scrollX, top: Math.max(0, r.top + scrollY + r.height / 2 - innerHeight / 2), behavior: "instant" });
       }
-      return JSON.stringify({ ...box(m.el.isConnected ? m.el.getBoundingClientRect() : m.rect), width: innerWidth, scrollY });
+      // A redraw can replace even the replacement. Stop the capture if no
+      // measurement settles, so we never box a different button on a busy page.
+      let r = m.rect, clip = r;
+      for (let attempt = 0; el; attempt++) {
+        if (attempt === 3) return abort();
+        const entry = await measure(el);
+        if (!marks.includes(m)) return abort();
+        const now = current(m);
+        if (now === el) {
+          r = entry.boundingClientRect;
+          clip = entry.intersectionRect;
+          break;
+        }
+        el = now;
+      }
+      // The app needs the vertical bounds to decide whether to center the mark.
+      const rect = clip.width > 0 && clip.height > 0 ? { ...box(r), x: clip.left, width: clip.width } : undefined;
+      return JSON.stringify({ ...box(r), width: innerWidth, scrollY, rect });
     },
     back(y) { scrollTo({ left: scrollX, top: y, behavior: "instant" }); },
   };

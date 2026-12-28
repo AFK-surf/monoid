@@ -1,0 +1,78 @@
+// Unit tests for in-flight `locate` cancellation in `LiveHost`.
+
+import "base_codec"
+
+test "LiveHost: watching(false) aborts all in-flight locates and unfollow aborts only following locates" {
+  let mem_tr = InProcessMemTransport::new()
+  let actors = ActorsHost::new(mem_tr.as_transport(), fn() -> Int64 { 1000L })
+  let pending_cb : Array[(String, Bool, (Result[base_codec::Json, RpcError]) -> Unit)] = []
+  let ports = LiveHostPorts::{
+    locate: fn(k : String, fol : Bool, r : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      pending_cb.push((k, fol, r))
+    },
+    page: fn(_k, _b, _l, _br, _r) -> Unit { () },
+    state: fn(_k, _r) -> Unit { () },
+    tail_read: fn(_rt, _st, _r) -> Unit { () },
+    on_held_told: fn(_k, _m) -> Unit { () },
+    on_length: fn(_k, _n) -> Unit { () },
+    on_count: fn(_k) -> Unit { () },
+    on_log: fn(_k, _m, _d) -> Unit { () },
+    usage_of: fn(_k) -> Option[base_codec::Json] { None },
+    identity_of: fn(_k) -> Option[base_codec::Json] { None },
+  }
+  let fs_watch = FsWatchPort::{
+    exists: fn(_p) -> Bool { false },
+    open_watch: fn(_p, _cb) -> Option[Int64] { None },
+    close_watch: fn(_h) -> Bool { true },
+  }
+  let host = LiveHost::new(actors, ports, fs_watch)
+
+  // Start one initial locate (following=false) and one following locate (following=true) for "s1".
+  let init_results : Array[String] = []
+  let follow_results : Array[String] = []
+  host.handle_rpc("locate", [base_codec::json_str("s1"), base_codec::json_bool(false)], fn(res) -> Unit {
+    match res {
+      Ok(_) => init_results.push("ok")
+      Err(e) => init_results.push("err:" + e.message)
+    }
+  })
+  host.handle_rpc("locate", [base_codec::json_str("s1"), base_codec::json_bool(true)], fn(res) -> Unit {
+    match res {
+      Ok(_) => follow_results.push("ok")
+      Err(e) => follow_results.push("err:" + e.message)
+    }
+  })
+  debug_assert(pending_cb.length() == 2, "two locates started")
+
+  // unfollow("s1") aborts ONLY the following locate; initial locate stays pending.
+  host.handle_tell("unfollow", [base_codec::json_str("s1")])
+  debug_assert(host.unfollow_count == 1, "unfollow_count incremented")
+  debug_assert(follow_results.length() == 1 && follow_results[0] == "err:aborted", "following locate aborted on unfollow")
+  debug_assert(init_results.length() == 0, "initial locate not aborted by unfollow")
+
+  // Late completion of aborted following locate is ignored (no double reply).
+  (pending_cb[1].2)(Ok(base_codec::json_str("late")))
+  debug_assert(follow_results.length() == 1, "late callback after abort ignored")
+
+  // watching("s1", false) aborts the remaining initial locate too.
+  host.handle_tell("watching", [base_codec::json_str("s1"), base_codec::json_bool(true)])
+  debug_assert(host.watching.contains("s1"), "watching added")
+  host.handle_tell("watching", [base_codec::json_str("s1"), base_codec::json_bool(false)])
+  debug_assert(!host.watching.contains("s1"), "watching removed")
+  debug_assert(init_results.length() == 1 && init_results[0] == "err:aborted", "initial locate aborted on watching(false)")
+
+  // Late completion of aborted initial locate is ignored.
+  (pending_cb[0].2)(Ok(base_codec::json_str("late-init")))
+  debug_assert(init_results.length() == 1, "late initial callback ignored")
+
+  // LiveHost::close aborts any still-pending locates.
+  let close_results : Array[String] = []
+  host.handle_rpc("locate", [base_codec::json_str("s2"), base_codec::json_bool(false)], fn(res) -> Unit {
+    match res {
+      Ok(_) => close_results.push("ok")
+      Err(e) => close_results.push("err:" + e.message)
+    }
+  })
+  host.close()
+  debug_assert(close_results.length() == 1 && close_results[0] == "err:aborted", "close aborts pending locate")
+}

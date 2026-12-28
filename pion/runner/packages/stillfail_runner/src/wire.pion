@@ -1,0 +1,105 @@
+import "json"
+
+fn quote(s : String) -> String {
+  let b = StringBuilder()
+  json::write_json_string(b, s)
+  b.to_string()
+}
+
+fn unsigned(s : String) -> Option[UInt64] {
+  let b = s.to_bytes()
+  let first = if b.length() > 0 && b[0].to_int() == 43 { 1 } else { 0 }
+  if first == b.length() { return None }
+  let mut v = 0UL
+  for i in first..<b.length() {
+    let d = b[i].to_int() - 48
+    if d < 0 || d > 9 || v > 1844674407370955161UL || (v == 1844674407370955161UL && d > 5) { return None }
+    v = v * 10UL + d.to_int64().to_uint64()
+  }
+  Some(v)
+}
+
+struct Message {
+  value : json::JsonValue
+  numbers : Array[String]
+}
+
+// Replace integer tokens by their index. Only the original spelling is used
+// for byte offsets, including numbers above the signed range.
+fn parse(s : String) -> Result[Message, String] {
+  let a = s.to_bytes()
+  let sb = StringBuilder()
+  let numbers : Array[String] = []
+  let mut i = 0
+  let mut string = false
+  let mut escaped = false
+  while i < a.length() {
+    let c = a[i].to_int()
+    if !string && (c == 45 || (c >= 48 && c <= 57)) {
+      let start = i
+      if c == 45 { i = i + 1 }
+      let first = i
+      while i < a.length() && a[i].to_int() >= 48 && a[i].to_int() <= 57 { i = i + 1 }
+      if i == first || (i - first > 1 && a[first].to_int() == 48) { return Err("invalid number") }
+      if i < a.length() && (a[i].to_int() == 46 || a[i].to_int() == 69 || a[i].to_int() == 101) {
+        while i < a.length() && "0123456789Ee.+-".contains(s.slice(i, i + 1)) { i = i + 1 }
+        sb.write_string(s.slice(start, i))
+      } else {
+        sb.write_string(numbers.length().to_string())
+        numbers.push(s.slice(start, i))
+      }
+    } else {
+      if escaped { escaped = false } else if c == 34 { string = !string } else if string && c == 92 { escaped = true }
+      sb.write_byte(a[i])
+      i = i + 1
+    }
+  }
+  match json::parse(sb.to_string()) {
+    Ok(v) => Ok(Message::{value: v, numbers })
+    Err(e) => Err(e)
+  }
+}
+
+fn Message::field(self : Message, key : String) -> Option[json::JsonValue] {
+  match self.value {
+    JObj(fields) => {
+      let mut i = fields.length()
+      while i > 0 { i = i - 1; if fields[i].key == key { return Some(fields[i].value) } }
+      None
+    }
+    _ => None
+  }
+}
+
+fn Message::num(self : Message, key : String) -> Option[UInt64] {
+  match self.field(key) {
+    Some(JInt(i)) => unsigned(self.numbers[i.to_int()])
+    _ => None
+  }
+}
+
+fn Message::str(self : Message, key : String) -> Option[String] {
+  match self.field(key) { Some(JStr(s)) => Some(s); _ => None }
+}
+
+test "u64 offsets" {
+  match parse("{\"x\":18446744073709551615,\"y\":18446744073709551616,\"z\":1.0}") {
+    Ok(m) => debug_assert(m.num("x") == Some(18446744073709551615UL) && m.num("y").is_none() && m.num("z").is_none(), "bounds")
+    Err(_) => debug_assert(false, "parse")
+  }
+}
+
+test "UTF-8 fields and non-integer offsets" {
+  match parse("{\"note\":\"中文\",\"out\":42}") {
+    Ok(m) => debug_assert(m.str("note") == Some("中文") && m.num("out") == Some(42UL), "UTF-8")
+    Err(_) => debug_assert(false, "parse")
+  }
+  match parse("{\"out\":1e5}") {
+    Ok(m) => debug_assert(m.num("out").is_none(), "exponent")
+    Err(_) => debug_assert(false, "parse")
+  }
+  match parse("{\"note\":\"中文\",\"x\":1.5,\"out\":7}") {
+    Ok(m) => debug_assert(m.num("x").is_none() && m.num("out") == Some(7UL), "offset after float")
+    Err(_) => debug_assert(false, "parse")
+  }
+}

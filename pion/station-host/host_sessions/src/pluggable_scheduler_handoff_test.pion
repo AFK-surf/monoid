@@ -1,0 +1,110 @@
+import "base_codec"
+import "host_plugins"
+import "plugin_registry" as reg
+import "station_jobs"
+import "station_rules_bridge"
+import "station_sys"
+
+let HANDOFF_ROUTER_POLICY : String = "{\"version\":1,\"mode\":\"enforce\",\"defaultScheduler\":\"example.sched_model_router\",\"onSchedulerFault\":\"reject\"}"
+
+fn handoff_test_plugins(dir : String) -> host_plugins::SchedPlugins {
+  let wasm = pcx_file(["../sched/packages/sched_plugin/testdata/sched_model_router.wasm"])
+  let manifest = pcx_file(["../plugin_sdk/examples/sched_model_router/manifest.json"]).to_string()
+  let card = match reg::build_approval_request("ws1",manifest,wasm) { Ok(c) => c; Err(e) => panic(e) }
+  let entry = reg::entry_of_request(card,"sub_member",None)
+  debug_assert(host_plugins::write_blob(dir,"ws1",entry.wasm_sha256,wasm).is_ok(),"router blob")
+  let r = match host_plugins::load_registry(dir,"ws1") { Ok(r) => r; Err(e) => panic(e) }
+  let installed = match reg::install_entry(r,entry) { Ok(n) => n; Err(e) => panic(e) }
+  debug_assert(host_plugins::save_registry(dir,installed).is_ok(),"router installed")
+  host_plugins::sched_plugins_with(dir,"ws1",reg::SafeModePolicy::Open,fn(_id,_sha,why) { panic(why) })
+}
+
+fn handoff_test_peer() -> base_codec::Json {
+  let d = wire_described("{\"labels\":{\"pool\":\"claude-pool\"}}","normal",0,summary=Some([wire_subscription("",0)]))
+  with_key(with_key(d,"sessionHandoff",base_codec::json_bool(true)),"sessionChatHandoff",base_codec::json_bool(true))
+}
+
+test "actor ignores only scheduler bindings, still checks account policy, egress, taints and circuits" (w : World) {
+  station_sys::set_world(w)
+  let db = sched_db()
+  let dir = sched_scratch("actor-router")
+  for block in ["none","policy","egress","taint","circuit"] {
+    let billing = if block == "policy" { "metered" } else { "prepaid" }
+    let text = "{\"version\":1,\"mode\":\"enforce\",\"defaultScheduler\":\"test.missing\",\"onSchedulerFault\":\"reject\",\"accountPolicies\":[{\"profileId\":\"acct-1\",\"billing\":\"" + billing + "\"}],\"rules\":[{\"id\":\"chat\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"sub\",\"allowMeteredAccounts\":false}]},{\"id\":\"turn\",\"match\":{\"kind\":\"turn_account_route\"},\"scheduler\":\"test.other\",\"tiers\":[{\"name\":\"sub\",\"allowMeteredAccounts\":false}]}]}"
+    let p = station_rules_bridge::base_to_form(sched_kept(text).policy())
+    let extra = match block {
+      "egress" => ",\"egressGroup\":\"away\""
+      "taint" => ",\"taints\":[{\"key\":\"drain\",\"effect\":\"NoSchedule\"}]"
+      _ => ""
+    }
+    let cfg = wire_cfg(wire_profile("acct-1","subscription",extra),"{\"egressGroup\":\"home\"}")
+    let raw = values(prop(cfg,"profiles"))
+    let candidates = wire_candidates(cfg,dir,["acct-1"])
+    let signals = wire_signals(db,Map::new())
+    let circuits : Map[String,AccountCircuit] = Map::new()
+    if block == "circuit" { circuits.set("acct-1",AccountCircuit::{ word:"open",spent:false }) }
+    let here = "station-a"
+    let admit = SessionAdmit::{policy:p,request:sched_j("{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"explicitStation\":\"station-a\"}"),station:sched_route_station(cfg,here),soft:soft_on(["account:acct-1"])}
+    let admitted = admit.admitted(here,raw,candidates,"claude",None,false,signals,Map::new(),circuits~)
+    let pick = sched_pick_account(p,sched_route_request(here,"claude",None),cfg,here,raw,first_profile_positions(raw),candidates,"claude",None,false,signals,Map::new(),signals.now_ms,circuits~)
+    debug_assert(admitted.is_ok() == (block == "none"),"admission: " + block)
+    debug_assert(pick.is_ok() == (block == "none"),"turn: " + block)
+  }
+  db.close()
+}
+
+test "session handoff: local stay or queue, reject, exclude refused peer and stop on uncertain prepare" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("router-retry")
+  let sp = handoff_test_plugins(dir)
+  let policy = sched_j(HANDOFF_ROUTER_POLICY)
+  let req = handoff_request("k","a","turn_start","claude","opus","p","bot","slack","c","ts")
+  debug_assert(field(req,"event") == "turn_start" && field(prop(req,"session"),"threadTs") == "ts","session metadata")
+  for count in [0,1] {
+    let input = "{\"stations\":[{\"id\":\"a\",\"here\":true}],\"accounts\":[{\"id\":\"p\",\"hostStationId\":\"a\",\"runtime\":\"claude\",\"health\":{\"globalActiveSessions\":" + count.to_string() + ",\"maxConcurrentSessions\":1}}],\"fullAccountStations\":[\"a\"]}"
+    let choice = handoff_choose(policy,HandoffLocal::{input,account:"p"},[("b",handoff_test_peer())],req,[],1000L,Some(sp))
+    debug_assert(if count == 0 { choice is StayHere("p") } else { choice is QueueHere("p") },"local state " + count.to_string())
+  }
+  let empty = HandoffLocal::{ input:"",account:"" }
+  debug_assert(handoff_choose(policy,empty,[("b",handoff_test_peer())],req,["b"],1000L,Some(sp)) is Declined("no eligible account"),"excluded peer")
+  for uncertain in [false,true] {
+    let job = CrossStationHandoffJob::{ ..csh_make_job(dir,"retry","rate_limit",[("b","B"),("c","C")],1000L),connect_host:"station-a",policy_json:HANDOFF_ROUTER_POLICY }
+    let attempts : Array[String] = []
+    let out = execute_cross_station_handoff_with(job,fn(dest,ask) {
+      match field(ask,"method") {
+        "describe" => Ok(handoff_test_peer())
+        "session.handoff" => {
+          attempts.push(dest)
+          if attempts.length() == 1 { return Err(if uncertain { "timeout" } else { "no usable account on target station" }) }
+          Ok(sched_j("{\"session\":\"remote\",\"link\":\"link\"}"))
+        }
+        _ => Err("timeout")
+      }
+    },fn(_connect,_channel,_ts,_station,_expected) { Ok(()) },plugins=Some(sp))
+    if uncertain {
+      debug_assert(!out.ok && out.retain_in_flight && attempts.length() == 1,"uncertain: " + out.error)
+    } else {
+      debug_assert(out.ok && attempts.length() == 2 && attempts[0] != attempts[1],"retry: " + out.error)
+      let _ = station_sys::unlink(handoff_out_path(dir,"retry"))
+    }
+  }
+  debug_assert(sp.done().length() == 0,"router released")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "session handoff: the station counts pending starts, the account counts its queue too" (w : World) {
+  station_sys::set_world(w)
+  let (db,dir,owner) = cas_pending_station("handoff-load",2,3)
+  debug_assert(cas_handed(db,dir,owner,"731.1").is_ok(),"pending")
+  owner.active.set("running",nac_fake_running("acct-east","running",1L))
+  let waiting = CapPausedInfo::{ queued_auto: None,profile_id:"acct-east",profile_name:"acct-east",active:3,cap:3,protection:false,newest:"",turn:"",offered:false,choice:None,switch_wanted:None}
+  debug_assert(owner.failover.cap_queue.enqueue("queued",waiting),"queued")
+  let local = handoff_local(db,owner,"station-b","w1","w1",hs_row(db,cas_first_key(db)),1800000000000L,HANDOFF_ROUTER_POLICY)
+  let input = sched_j(local.input)
+  let station = prop(values(prop(input,"stations"))[0],"scheduling")
+  let health = prop(values(prop(input,"accounts"))[0],"health")
+  debug_assert(sched_num(prop(station,"maxSessions")) == 2.0 && sched_num(prop(station,"activeSessions")) == 2.0,local.input)
+  debug_assert(sched_num(prop(health,"globalActiveSessions")) == 3.0,local.input)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

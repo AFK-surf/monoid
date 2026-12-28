@@ -5,6 +5,7 @@ import "rig_use_proto"
 import "base_codec"
 import "sqlite_ffi"
 import "host_runtime"
+import "host_shim"
 
 fn read_text(w : World, path : String) -> String {
   match fs_read(w, path) {
@@ -18,6 +19,7 @@ fn read_text(w : World, path : String) -> String {
 }
 
 fn main(w : World) -> Unit {
+  host_shim::set_world(w)
   let dir = match env_get(w, "INTEROP_DIR") {
     Some(d) => d
     None => {
@@ -72,7 +74,7 @@ fn main(w : World) -> Unit {
   }
 
   // 1-4. Authoritative genesis-keyed store: chain2 -> grant_b ok -> chain3 removes B -> stale chain2 no-op -> fork rejected!
-  let store0 = match host_devices::DevicesStore::open(dir + "/auth0.db", ws) {
+  let store0 = match host_devices::DevicesStore::open(dir + "/auth0/station.db", ws) {
     Ok(s) => s
     Err(e) => { debug_assert(false, "open auth0: " + e); return }
   }
@@ -105,7 +107,7 @@ fn main(w : World) -> Unit {
   store0.close()
 
   // 5. Cold-start SQLite reload with Node-persisted `chain` + `signed` (grant_a signed by A)!
-  let db_path = dir + "/cold_reload.db"
+  let db_path = dir + "/cold_reload/station.db"
   let store = match host_devices::DevicesStore::open(db_path, ws) {
     Ok(s) => s
     Err(e) => { debug_assert(false, "open db: " + e); return }
@@ -147,7 +149,7 @@ fn main(w : World) -> Unit {
   //    - Rig-2 (same owner & genesis!) receives `DecideStationUse` with stale chain2 + matching-ID `grant_b_rig2`:
   //      MUST reject at lock-chain key check (NOT overwrite chain3 with chain2!).
   //    - Cold-start restart: neither Rig-1's old grant_b NOR a matching-ID retry `grant_b_retry` is accepted!
-  let db_p0 = dir + "/p0_two_rigs.db"
+  let db_p0 = dir + "/p0_two_rigs/station.db"
   let tok1 = host_runtime::CancelToken::new()
   scope(w, fn(s : Scope) -> Unit {
     let svc1 = match host_devices::DevicesService::start(
@@ -240,7 +242,7 @@ fn main(w : World) -> Unit {
   })
 
   // 7. P1 Cold-start Rig idle-expiry regression: persisted last_used_at = now - 7200s MUST NOT resurrect on restart!
-  let db_idle = dir + "/idle_reload.db"
+  let db_idle = dir + "/idle_reload/station.db"
   let st_idle = match host_devices::DevicesStore::open(db_idle, ws) {
     Ok(s) => s
     Err(e) => { debug_assert(false, e); return }
@@ -282,7 +284,7 @@ fn main(w : World) -> Unit {
   // 8. P0 Two-pass reload regression (legacy Node DB migration with NO initial `rig_person_chains` row):
   //    Row 1 = device B (`chain2`), Row 2 = device A (`chain3` removing B).
   //    Pass 1 must advance to `chain3` BEFORE Pass 2 verifies Row 1 -> Row 1 (B) excluded, Row 2 (A) active!
-  let db_mig = dir + "/legacy_mig.db"
+  let db_mig = dir + "/legacy_mig/station.db"
   let st_mig = match host_devices::DevicesStore::open(db_mig, ws) {
     Ok(s) => s
     Err(e) => { debug_assert(false, e); return }
@@ -324,7 +326,7 @@ fn main(w : World) -> Unit {
 
   // 9. P0 Expired-row chain scan regression: latest `chain3` (removing B) is stored ONLY on an EXPIRED row
   //    (exp = now - 100), while `grant_b` (`chain2`) is unexpired -> reload MUST still scan expired row & reject B!
-  let db_exp = dir + "/exp_chain.db"
+  let db_exp = dir + "/exp_chain/station.db"
   let st_exp = match host_devices::DevicesStore::open(db_exp, ws) {
     Ok(s) => s
     Err(e) => { debug_assert(false, e); return }
@@ -361,7 +363,7 @@ fn main(w : World) -> Unit {
 
   // 10. P0 Cross-rig reversed reload order + legacy `rig/grants.json` import:
   //     Rig-1 row has `chain3`, Rig-2 row has stale `chain2` + `grant_b_rig2`; load Rig-2 FIRST -> Rig-2 rejects B!
-  let db_cross = dir + "/cross_rev.db"
+  let db_cross = dir + "/cross_rev/station.db"
   let st_cross = match host_devices::DevicesStore::open(db_cross, ws) {
     Ok(s) => s
     Err(e) => { debug_assert(false, e); return }

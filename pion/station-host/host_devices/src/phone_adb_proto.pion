@@ -88,7 +88,7 @@ pub fn write_raw_bytes_nosig(
       for i in 0..<rem { tmp[i] = data[offset + i] }
       tmp
     }
-    let n = hd_tcp_write_nosig(fd, bytes_data_ptr(slice), slice.length())
+    let n = unsafe { hd_tcp_write_nosig(fd, bytes_data_ptr(slice), slice.length()) }
     let _ = slice.length()
     if n > 0 {
       offset = offset + n
@@ -142,14 +142,14 @@ pub fn read_exact_bytes(
   }
   let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
   let out = Bytes::new(want)
-  let tmp = ptr_alloc(4096L)
+  let tmp = unsafe { ptr_alloc(4096L) }
   let mut got = 0
   let mut err_msg = ""
   while got < want && !host_runtime::cancelled(token) {
     let ask = if want - got > 4096 { 4096 } else { want - got }
-    let n = hd_tcp_read_nb(fd, tmp, ask)
+    let n = unsafe { hd_tcp_read_nb(fd, tmp, ask) }
     if n > 0 {
-      let chunk = bytes_from_ptr(tmp, n)
+      let chunk = unsafe { bytes_from_ptr(tmp, n) }
       for i in 0..<n { out[got + i] = chunk[i] }
       got = got + n
       continue
@@ -181,7 +181,7 @@ pub fn read_exact_bytes(
       Err(e) => { err_msg = e; break }
     }
   }
-  sqlite_ffi::free_ptr(tmp)
+  unsafe { sqlite_ffi::free_ptr(tmp) }
   reactor.close(w)
   if got < want {
     return Err(if err_msg != "" { err_msg } else { "cancelled" })
@@ -300,22 +300,26 @@ pub fn adb_wire_shell_command(
   adb_wire_open_service_authed(w, fd, 1, "shell:" + shell_cmd, token, timeout_ms)
 }
 
-fn path_is_file(p : String) -> Bool {
+pub fn path_is_file(p : String) -> Bool {
   if p == "" { return false }
-  let sz = hd_file_size(p.as_cstr())
+  let sz = unsafe { hd_file_size(p.as_cstr()) }
   let _ = p.length()
   sz >= 0L
 }
 
 fn adb_windows(os : String) -> Bool { os == "win32" }
 
+fn adb_path_entry(entry : String, windows : Bool) -> String {
+  let raw = entry.trim()
+  if windows && raw.length() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
+    raw.slice(1, raw.length() - 1).trim()
+  } else { raw }
+}
+
 fn adb_path_binary(path : String, windows : Bool, exists : (String) -> Bool) -> Option[String] {
   let binary = if windows { "adb.exe" } else { "adb" }
   for dir in path.split(if windows { ";" } else { ":" }) {
-    let raw = dir.trim()
-    let folder = if windows && raw.length() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
-      raw.slice(1,raw.length()-1)
-    } else { raw }
+    let folder = adb_path_entry(dir, windows)
     if folder != "" {
       let file = folder+"/"+binary
       if exists(file) { return Some(file) }
@@ -329,16 +333,16 @@ fn adb_path_binary(path : String, windows : Bool, exists : (String) -> Bool) -> 
 pub fn find_adb_bin(w : World) -> Option[String] {
   let windows = adb_windows(station_sys::os_name())
   let name = if windows { "adb.exe" } else { "adb" }
-  match env_get(w, "STILLFAIL_ADB") {
+  match device_env_get(w, "STILLFAIL_ADB") {
     Some(p) if p.trim() != "" => {
       if path_is_file(p.trim()) { return Some(p.trim()) }
       return None
     }
     _ => ()
   }
-  if let Some(file) = adb_path_binary(env_get(w,"PATH").unwrap_or(""),windows,path_is_file) { return Some(file) }
+  if let Some(file) = adb_path_binary(device_env_get(w, "PATH").unwrap_or(""),windows,path_is_file) { return Some(file) }
   for env_key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
-    match env_get(w, env_key) {
+    match device_env_get(w, env_key) {
       Some(root) if root.trim() != "" => {
         let cand = root.trim() + "/platform-tools/" + name
         if path_is_file(cand) { return Some(cand) }
@@ -347,7 +351,7 @@ pub fn find_adb_bin(w : World) -> Option[String] {
     }
   }
   if windows {
-    if let Some(local) = env_get(w,"LOCALAPPDATA") {
+    if let Some(local) = device_env_get(w, "LOCALAPPDATA") {
       let candidate = local + "/Android/Sdk/platform-tools/" + name
       if path_is_file(candidate) { return Some(candidate) }
     }

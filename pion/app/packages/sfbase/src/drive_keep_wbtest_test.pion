@@ -1,0 +1,249 @@
+import "codec"
+import "collections"
+import "settings"
+import "signals"
+import "utf16"
+
+fn dk_total_json(total : Double) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("total", codec::Json::Number(total, Option::None))]))
+}
+
+fn dk_offset_of(params : codec::Json) -> Double {
+  settings::number(Some(params), "offset")
+}
+
+test "drive_fetch_next crosses the 2 GiB boundary with positive offsets and monotonic progress" {
+  let key = dv_fetch_key("ws1/st1", "/data", "archive.tar")
+  dv_fetches.put(key, 0)
+  let total = 3000000000.0
+  let offsets : Array[Double] = []
+  let pcts : Array[Int] = []
+  let done_calls : Array[Option[codec::Json]] = []
+  let step : signals::Ref[Int] = signals::ref_new(0)
+  let src = Source::{
+    ..made_source(),
+    read_bytes: fn(name, params, cb) {
+      if name != "drive.read" {
+        panic("unexpected call: " + name)
+      }
+      offsets.push(dk_offset_of(params))
+      step.v += 1
+      if step.v == 1 {
+        // Land exactly on INT32_MAX (2_147_483_647): must NOT terminate early when total is 3 GB.
+        cb(Ok((dk_total_json(total), utf16::encode_utf8("1234567"))))
+      } else if step.v == 2 {
+        // Cross 2_147_483_648 (2 GiB): next offset must stay exact and positive.
+        cb(Ok((dk_total_json(total), utf16::encode_utf8("8"))))
+      } else if step.v == 3 {
+        cb(Ok((dk_total_json(total), utf16::encode_utf8("abcdefgh"))))
+      } else {
+        cb(Ok((dk_total_json(total), Bytes::new(0))))
+      }
+    },
+  }
+  let got : signals::Ref[Int64] = signals::ref_new(2147483640L)
+  drive_fetch_next(
+    fn(err) { done_calls.push(err) },
+    got,
+    key,
+    Option::None,
+    fn(_) {
+      pcts.push(dv_fetches.get(key).unwrap_or(-1))
+      true
+    },
+    "archive.tar",
+    "/data",
+    src,
+    "ws1/st1",
+  )
+  if offsets.length() != 4 {
+    panic("expected 4 reads across 2 GiB boundary, got " + offsets.length().to_string())
+  }
+  if offsets[0] != 2147483640.0 || offsets[1] != 2147483647.0 || offsets[2] != 2147483648.0 || offsets[3] != 2147483656.0 {
+    panic("unexpected offsets across 2 GiB: " + offsets[0].to_string() + ", " + offsets[1].to_string() + ", " + offsets[2].to_string() + ", " + offsets[3].to_string())
+  }
+  if pcts.length() != 3 || pcts[0] != 71 || pcts[1] != 71 || pcts[2] != 71 {
+    panic("expected monotonic 71% progress across 2 GiB")
+  }
+  if done_calls.length() != 1 || !(done_calls[0] is Option::None) {
+    panic("expected clean completion")
+  }
+  if dv_fetches.get(key) is Some(_) {
+    panic("expected dv_fetches cleanup after completion")
+  }
+}
+
+test "drive_fetch_next finishes a 3 GB download only at got == total and clamps progress to 0..100" {
+  let key = dv_fetch_key("ws1/st1", "/data", "backup.zip")
+  dv_fetches.put(key, 0)
+  let total = 3000000000.0
+  let offsets : Array[Double] = []
+  let pcts : Array[Int] = []
+  let done_calls : Array[Option[codec::Json]] = []
+  let step : signals::Ref[Int] = signals::ref_new(0)
+  let src = Source::{
+    ..made_source(),
+    read_bytes: fn(name, params, cb) {
+      if name != "drive.read" {
+        panic("unexpected call: " + name)
+      }
+      offsets.push(dk_offset_of(params))
+      step.v += 1
+      if step.v == 1 {
+        cb(Ok((dk_total_json(total), utf16::encode_utf8("12345678"))))
+      } else {
+        cb(Ok((dk_total_json(total), utf16::encode_utf8("abcdefgh"))))
+      }
+    },
+  }
+  let got : signals::Ref[Int64] = signals::ref_new(2999999984L)
+  drive_fetch_next(
+    fn(err) { done_calls.push(err) },
+    got,
+    key,
+    Option::None,
+    fn(_) {
+      pcts.push(dv_fetches.get(key).unwrap_or(-1))
+      true
+    },
+    "backup.zip",
+    "/data",
+    src,
+    "ws1/st1",
+  )
+  if offsets.length() != 2 || offsets[0] != 2999999984.0 || offsets[1] != 2999999992.0 {
+    panic("expected completion strictly at 3000000000")
+  }
+  if got.v != 3000000000L {
+    panic("expected final got == 3000000000")
+  }
+  if pcts.length() != 2 || pcts[0] != 99 || pcts[1] != 100 {
+    panic("expected monotonic 99 -> 100 progress")
+  }
+  if done_calls.length() != 1 || !(done_calls[0] is Option::None) {
+    panic("expected clean completion at total")
+  }
+  if dv_fetches.get(key) is Some(_) {
+    panic("expected dv_fetches cleanup after completion")
+  }
+
+  // Progress stays clamped to 100 when a chunk exceeds the reported total, and negative total falls back safely.
+  let over_key = dv_fetch_key("ws1/st1", "/data", "grew.bin")
+  let over_pcts : Array[Int] = []
+  let over_src = Source::{
+    ..made_source(),
+    read_bytes: fn(_, _, cb) {
+      cb(Ok((dk_total_json(2.0), utf16::encode_utf8("12345678"))))
+    },
+  }
+  drive_fetch(
+    over_src,
+    "ws1/st1",
+    "/data",
+    "grew.bin",
+    fn(_) {
+      over_pcts.push(dv_fetches.get(over_key).unwrap_or(-1))
+      true
+    },
+    fn(_) { },
+  )
+  if over_pcts != [100] {
+    panic("expected progress clamped to 100 when chunk exceeds total")
+  }
+  if drive_total_bytes(dk_total_bytes_neg(), 42L) != 42L {
+    panic("expected negative total to fall back")
+  }
+}
+
+fn dk_total_bytes_neg() -> codec::Json {
+  dk_total_json(-5.0)
+}
+
+test "Viewer::read_whole preserves >= 2 GiB total without 32-bit truncation" {
+  let total = 3000000000.0
+  let file = DriveFile::{ station: "ws1/st1", root: "/data", path: "big.bin", name: "big.bin", size: total, mtime: 10.0, kind: "file", mime: "application/octet-stream" }
+  let a = Attachment::{ ..bounds_attachment("big.bin"), size: total }
+  let viewer = new_viewer("ws1/st1", "big.bin", a, Some(file), .NoSteps)
+  let seen_totals : Array[Double] = []
+  let step : signals::Ref[Int] = signals::ref_new(0)
+  let src = Source::{
+    ..made_source(),
+    read_going: fn(name, _, _, finish) {
+      if name != "drive.read" {
+        panic("unexpected call: " + name)
+      }
+      step.v += 1
+      if step.v == 1 {
+        finish(Ok((dk_total_json(total), utf16::encode_utf8("abcd"))))
+      } else {
+        match viewer.got.untracked() {
+          Some((_, Some(t))) => seen_totals.push(t)
+          _ => ()
+        }
+        finish(Ok((dk_total_json(total), Bytes::new(0))))
+      }
+    },
+  }
+  let finished : signals::Ref[Bool] = signals::ref_new(false)
+  viewer.read_whole(src, fn(r) {
+    match r {
+      Ok(b) => {
+        if b.length() != 4 {
+          panic("unexpected byte count")
+        }
+        finished.v = true
+      }
+      Err(_) => panic("unexpected error")
+    }
+  })
+  if !finished.v || step.v != 2 {
+    panic("Viewer::read_whole terminated early on >= 2 GiB total")
+  }
+  if seen_totals.length() != 1 || seen_totals[0] != total {
+    panic("Viewer::read_whole truncated total: " + (if seen_totals.is_empty() { "none" } else { seen_totals[0].to_string() }))
+  }
+  viewer.let_go()
+}
+
+test "drive_read_all preserves >= 2 GiB total without 32-bit truncation" {
+  let total = 3000000000.0
+  let seen_totals : Array[Double] = []
+  let step : signals::Ref[Int] = signals::ref_new(0)
+  let src = Source::{
+    ..made_source(),
+    read_going: fn(name, _, _, finish) {
+      if name != "drive.read" {
+        panic("unexpected call: " + name)
+      }
+      step.v += 1
+      if step.v == 1 {
+        finish(Ok((dk_total_json(total), utf16::encode_utf8("1234"))))
+      } else {
+        finish(Ok((dk_total_json(total), utf16::encode_utf8("5678"))))
+      }
+    },
+  }
+  let got_len : signals::Ref[Int] = signals::ref_new(-1)
+  drive_read_all(
+    src,
+    "ws1/st1",
+    "/data",
+    "huge.log",
+    8,
+    "file",
+    listed=Some((10.0, total)),
+    progress=fn(g) { seen_totals.push(g.total) },
+    fn(r) {
+      match r {
+        Ok(b) => got_len.v = b.length()
+        Err(_) => panic("unexpected error")
+      }
+    },
+  )
+  if got_len.v != 8 || step.v != 2 {
+    panic("drive_read_all terminated early before reaching limit")
+  }
+  if seen_totals.length() < 3 || seen_totals[1] != total || seen_totals[2] != total {
+    panic("drive_read_all truncated total")
+  }
+}

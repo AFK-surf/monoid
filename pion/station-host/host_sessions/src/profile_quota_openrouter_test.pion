@@ -1,0 +1,54 @@
+import "base_codec"
+import "host_upkeep"
+
+test "parity(accounts-quota): openrouter base normalization, key limit, credits fallback, and refusals" {
+  let words = parity_words()
+  let now = 1800000000000L
+
+  debug_assert(openrouter_api_base(None) == "https://openrouter.ai/api/v1", "default base")
+  debug_assert(openrouter_api_base(Some("http://127.0.0.1:9999/api/v1///")) == "http://127.0.0.1:9999/api/v1", "strips trailing slashes")
+
+  // 1) Unrestricted key (limit_remaining is null): falls back to /credits and returns balance.
+  let asked_unrestricted : Array[String] = []
+  let q_unrestricted = check_openrouter_quota_core(now, "or-key", "http://127.0.0.1:9999/api/v1", words, fn(_m : String, u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] {
+    asked_unrestricted.push(u)
+    if u == "http://127.0.0.1:9999/api/v1/key" {
+      Ok((200, "{\"data\":{\"label\":\"main\",\"limit\":null,\"limit_remaining\":null,\"usage\":12.5}}"))
+    } else if u == "http://127.0.0.1:9999/api/v1/credits" {
+      Ok((200, "{\"data\":{\"total_credits\":50.0,\"total_usage\":12.345}}"))
+    } else {
+      Ok((404, "{}"))
+    }
+  })
+  let s_unrestricted = base_codec::json_stringify(q_unrestricted)
+  debug_assert(asked_unrestricted.length() == 2, "unrestricted key queries /key and /credits")
+  debug_assert(s_unrestricted.contains("\"state\":\"ok\""), "unrestricted ok: " + s_unrestricted)
+  debug_assert(s_unrestricted.contains("\"windows\":[]"), "unrestricted empty windows: " + s_unrestricted)
+  debug_assert(s_unrestricted.contains("\"balance\":\"$37.66\""), "unrestricted balance $37.66: " + s_unrestricted)
+
+  // 2) Capped key (limit_remaining present): skips /credits, emits limit window and balance.
+  let asked_capped : Array[String] = []
+  let q_capped = check_openrouter_quota_core(now, "or-key", "http://127.0.0.1:9999/api/v1", words, fn(_m : String, u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] {
+    asked_capped.push(u)
+    Ok((200, "{\"data\":{\"label\":\"team\",\"limit\":20,\"limit_remaining\":5,\"limit_reset\":\"monthly\",\"usage\":15}}"))
+  })
+  let s_capped = base_codec::json_stringify(q_capped)
+  debug_assert(asked_capped.length() == 1, "capped key only queries /key")
+  debug_assert(s_capped.contains("\"state\":\"ok\""), "capped ok: " + s_capped)
+  debug_assert(s_capped.contains("\"kind\":\"monthly\",\"usedPercent\":75"), "capped monthly 75%: " + s_capped)
+  debug_assert(s_capped.contains("\"balance\":\"$5.00\""), "capped balance $5.00: " + s_capped)
+
+  // 3) Unrestricted key where /credits returns 403 -> unsupported (pay-as-you-go).
+  let q_no_credits = check_openrouter_quota_core(now, "or-key", "http://127.0.0.1:9999/api/v1", words, fn(_m : String, u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] {
+    if u.ends_with("/key") { Ok((200, "{\"data\":{\"limit\":null,\"limit_remaining\":null}}")) }
+    else { Ok((403, "{\"error\":\"forbidden\"}")) }
+  })
+  debug_assert(base_codec::json_stringify(q_no_credits).contains("\"state\":\"unsupported\""), "403 /credits -> unsupported")
+
+  // 4) Refusals on /key: 401 -> unavailable, 503 -> unavailable + unanswered.
+  let r401 = check_openrouter_quota_core(now, "bad", "http://127.0.0.1:9999/api/v1", words, fn(_m, _u, _h, _b, _t) { Ok((401, "{\"error\":\"unauthorized\"}")) })
+  debug_assert(base_codec::json_stringify(r401).contains("\"state\":\"unavailable\""), "401 unavailable")
+  let r503 = check_openrouter_quota_core(now, "k", "http://127.0.0.1:9999/api/v1", words, fn(_m, _u, _h, _b, _t) { Ok((503, "down")) })
+  let r503_s = base_codec::json_stringify(r503)
+  debug_assert(r503_s.contains("\"state\":\"unavailable\"") && r503_s.contains("\"unanswered\":true"), "503 unanswered: " + r503_s)
+}

@@ -1,0 +1,42 @@
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+test "sessions startup: a failed runner scan closes the peer queue registered before readiness" (w : World) {
+  station_sys::set_world(w)
+  let data = ds_tmp("startup-close")
+  debug_assert(station_sys::mkdir_p(data + "/run"), "create run directory")
+  debug_assert(station_sys::write_file_atomic(data + "/run/runners", "file".to_bytes(), 384), "block the runner scan")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "initialize station database")
+  db.close()
+  let plane = host_mesh::PlaneInbox::new()
+  let ready : Channel[Bool] = Channel::new(1)
+  let opened : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(64)
+  let admin = match opened { Ok(b) => b; Err(e) => panic(e) }
+  let result = run(w, data, "", 0, admin, admin, sd_open_box(64), ready, host_runtime::CancelToken::new(), plane=Some(plane))
+  ds_rm_rf(data)
+  match result {
+    Err(e) => debug_assert(e.contains("take_up_left failed"), e)
+    Ok(_) => panic("expected the runner scan to fail")
+  }
+  debug_assert(ready.try_recv() is Ok(Some(false)), "startup reported failure")
+  // The plane still holds the queue. Only Remoting.close makes it reject new requests.
+  let mut found = false
+  while true {
+    match plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Serve(_, _, queue, _, _, _, _))) => {
+        let req = host_mesh::PeerRequest::local("ws-test", "peer-test", "{}", plane)
+        debug_assert(queue.try_put(req) == Some(false), "peer queue closed")
+        found = true
+      }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  plane.stop(0L)
+  debug_assert(found, "peer queue registered")
+}

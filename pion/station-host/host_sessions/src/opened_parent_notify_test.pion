@@ -1,0 +1,269 @@
+// Regression tests verifying local parent `session` notifications across:
+// - local `chat_create` (`create_chat_in_db`)
+// - cross-station `chat_create` (`create_peer_chat_with`)
+// - child rename (`member_session_title`, untitled vs titled `opened_chats.title`)
+// - non-led child archive/unarchive (`station_store::archive_session`, `unarchive_session`,
+//   `host_upkeep::show_session`, `archive_chat_at`, `show_again_at`) keeping `leaders` led-only.
+
+import "base_codec"
+import "host_upkeep"
+import "readops_chats"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+
+fn opn_has_session(rows : Array[base_codec::Json], key : String) -> Bool {
+  for r in rows {
+    match (base_codec::json_get(r, "type"), base_codec::json_get(r, "key")) {
+      (Some(Str("session")), Some(Str(k))) if k == key => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn opn_seed_db(w : World, tag : String) -> (String, sql_db::Db) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("opn-" + tag)
+  let ok_dir = station_sys::mkdir_p(dir + "/ws")
+  debug_assert(ok_dir, "opn mkdir")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  for pair in [
+    ("opn-parent", "Parent"),
+    ("opn-child-u", "Child Untitled"),
+    ("opn-child-t", "Child Titled"),
+    ("opn-child-nl", "Child NonLed"),
+    ("opn-child-null", "Child NullLed"),
+  ] {
+    debug_assert(
+      db.run(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,created_by) VALUES(?1,'stillfail',?1,'claude','cc',?2,?1,1000,1000,'ws1',?3,'lin@example.com')",
+        [base_codec::json_str(pair.0), base_codec::json_str(dir + "/ws"), base_codec::json_str(pair.1)],
+      ).is_ok(),
+      "opn seed session",
+    )
+  }
+  debug_assert(
+    db.run(
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,led) VALUES('','opn-child-u','','opn-parent','ku',NULL,NULL,100,0),('','opn-child-t','','opn-parent','kt','Pinned',NULL,101,0),('','opn-child-nl','','opn-parent','knl',NULL,NULL,102,0),('','opn-child-null','','opn-parent','knu',NULL,NULL,103,NULL)",
+      [],
+    ).is_ok(),
+    "opn seed opened",
+  )
+  (dir, db)
+}
+
+test "opened parent notify: non-led archive, unarchive, show_session and title keep leaders led-only" (w : World) {
+  readops_chats::clear_opened_view_cache()
+  let (dir, db) = opn_seed_db(w, "arch-title")
+  let told : Array[base_codec::Json] = []
+  let owner = wt_test_owner(dir, told=Some(fn(rows : Array[base_codec::Json]) -> Unit { for r in rows { told.push(r) } }))
+  let events = MemberEvents::{
+    data: dir, db: db, log: host_http::EventLog::new("run-opn"),
+    clients: Map::new(), local_clients: Map::new(), next_local: 1L,
+    last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(),
+    listened: 0L, local_listened: true, next_ping: 0L, samples: EventSamples::new(),
+    told_overviews: Map::new(), overviews: OverviewsTold::new(), status_sink: None, status_procs: None, last_rows_made_with: None,
+    on_rows: Some(fn(rows : Array[base_codec::Json]) -> Unit { for r in rows { told.push(r) } }),
+    shared: SharedEventsState::new(),
+  }
+  let jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  // 1) Untitled child rename notifies parent; titled child rename does not.
+  let r1 = member_session_title(db, events, "opn-child-u", base_codec::json_obj([("title", base_codec::json_str("Renamed U"))]))
+  debug_assert(r1.status == 200, "rename untitled ok")
+  debug_assert(opn_has_session(told, "opn-parent"), "untitled child rename must notify parent")
+  told.clear()
+
+  let r2 = member_session_title(db, events, "opn-child-t", base_codec::json_obj([("title", base_codec::json_str("Ignored T"))]))
+  debug_assert(r2.status == 200, "rename titled ok")
+  debug_assert(!opn_has_session(told, "opn-parent"), "titled child rename must not notify parent")
+  told.clear()
+
+  // 2) Non-led archive_session / unarchive_session / show_session keep leaders empty and populate opened_parents.
+  let arch = match station_store::archive_session(db, "opn-child-null", 5000L) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(arch.leaders.length() == 0, "leaders stays led-only on archive")
+  debug_assert(arch.opened_parents.contains("opn-parent"), "opened_parents includes local parent on archive")
+
+  let unarch = match station_store::unarchive_session(db, "opn-child-null", shown_at=Some(5001L)) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(unarch.leaders.length() == 0, "leaders stays led-only on unarchive")
+  debug_assert(unarch.opened_parents.contains("opn-parent"), "opened_parents includes local parent on unarchive")
+
+  // 3) archive_chat_at and show_again_at notify local parent for non-led child.
+  debug_assert(archive_chat_at(db, jobs, owner, None, "opn-child-nl", 5002L).is_ok(), "archive_chat_at ok")
+  debug_assert(opn_has_session(told, "opn-parent"), "archive_chat_at notifies non-led local parent")
+  told.clear()
+
+  let shown = match host_upkeep::show_session(db, "opn-child-nl", 5003L) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(shown.leaders.length() == 0, "show_session leaders stays led-only")
+  debug_assert(shown.opened_parents.contains("opn-parent"), "show_session opened_parents includes local parent")
+
+  debug_assert(station_store::archive_session(db, "opn-child-nl", 5004L).is_ok(), "re-archive ok")
+  let _ = match show_again_at(db, owner, events, "opn-child-nl", 5005L) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(opn_has_session(told, "opn-parent"), "show_again_at notifies non-led local parent")
+  db.close()
+}
+
+test "opened parent notify: local and peer chat_create emit parent session change" (w : World) {
+  let (dir, db) = opn_seed_db(w, "create")
+  let told : Array[base_codec::Json] = []
+  let cloud = parity_cloud("ws1", "st-local")
+  let no_preset = fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None }
+  let pick_prof = fn(_ : String, _ : String, rt : String, _ : Option[String]) -> Result[station_drivers::Profile, sql_db::SqlError] {
+    Ok(station_drivers::Profile::default("cc", station_drivers::runtime_kind_from_str(rt), dir))
+  }
+  let mk = fn(wd : String) -> Bool { station_sys::mkdir_p(wd) }
+  let args = base_codec::json_obj([("for", base_codec::json_str("me")), ("text", base_codec::json_str("hello child"))])
+  let made : Array[String] = []
+  let r = create_chat_in_db(db, dir, "opn-parent", args, 6000L, parity_words(), cloud, no_preset, pick_prof, mk, told~, made~)
+  debug_assert(r.is_ok() && made.length() == 1, "local chat_create ok")
+  debug_assert(opn_has_session(told, "opn-parent"), "local chat_create notifies parent session")
+  debug_assert(opn_has_session(told, made[0]), "local chat_create notifies child session")
+  db.close()
+
+  let owner = wt_test_owner(dir)
+  let call = StationTool::{
+    stop: host_runtime::CancelToken::new(), data: dir, assets: "", name: "chat_create", session: "opn-parent", workspace: Some("ws1"),
+    args: "{}", id: "1", done: host_http::Pending::waiting(Channel::new(1)), box: Some(owner.box), plane: None, upkeep: None, xshare: None,
+  }
+  let pargs = base_codec::json_obj([("station", base_codec::json_str("st-remote")), ("for", base_codec::json_str("me")), ("key", base_codec::json_str("kp")), ("text", base_codec::json_str("hi")), ("title", base_codec::json_str("Remote"))])
+  let pr = create_peer_chat_with(call, cloud, "ws1", pargs,
+    fn(_n : String) -> Result[String, String] { Ok("st-remote") },
+    fn(_p : String) -> Option[base_codec::Json] { None },
+    fn(_st : String, _b : base_codec::Json) -> Result[base_codec::Json, String] { Ok(base_codec::json_obj([("session", base_codec::json_str("child-r")), ("link", base_codec::json_str("")), ("said", base_codec::json_bool(true))])) },
+    fn(_t : PeerChatTarget, _f : base_codec::Json, _w : String) -> Result[Unit, String] { Ok(()) },
+    7000L)
+  debug_assert(pr.is_ok(), "peer chat_create ok")
+  match owner.box.try_recv() {
+    Ok(Some(Request::SharesChanged(raw))) => {
+      let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => panic("expected array: " + raw) }
+      debug_assert(opn_has_session(arr, "opn-parent"), "peer chat_create notifies parent session: " + raw)
+    }
+    _ => panic("expected SharesChanged for peer chat_create")
+  }
+}
+
+fn opn_has_chat_mark(rows : Array[base_codec::Json], session : String) -> Bool {
+  for r in rows {
+    match (base_codec::json_get(r, "type"), base_codec::json_get(r, "session")) {
+      (Some(Str("chatMark")), Some(Str(s))) if s == session => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn opn_drain_box(box : host_runtime::Mailbox[Request]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  while true {
+    match box.try_recv() {
+      Ok(Some(Request::SharesChanged(raw))) | Ok(Some(Request::ToldRows(raw))) => {
+        match base_codec::json_parse(raw) {
+          Ok(Arr(xs)) => { for x in xs { out.push(x) } }
+          _ => ()
+        }
+      }
+      Ok(None) | Err(_) => break
+      _ => ()
+    }
+  }
+  out
+}
+
+test "opened parent notify: adopt, reparent, release, remember_peer_leader, leadMirror and remote lead" (w : World) {
+  let (dir, db) = opn_seed_db(w, "lead-paths")
+  for pair in [("opn-parent-2", "Parent 2"), ("opn-kid", "Kid")] {
+    debug_assert(
+      db.run(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,created_by) VALUES(?1,'stillfail',?1,'claude','cc',?2,?1,1000,1000,'ws1',?3,'lin@example.com')",
+        [base_codec::json_str(pair.0), base_codec::json_str(dir + "/ws"), base_codec::json_str(pair.1)],
+      ).is_ok(),
+      "seed lead sessions",
+    )
+    debug_assert(
+      db.run(
+        "INSERT INTO threads(surface,channel,thread_ts,created_at,home) VALUES('chat','CHAT',?1,1000,?1)",
+        [base_codec::json_str(pair.0)],
+      ).is_ok(),
+      "seed lead threads",
+    )
+  }
+  let told : Array[base_codec::Json] = []
+  let owner = wt_test_owner(dir, told=Some(fn(rows : Array[base_codec::Json]) -> Unit { for r in rows { told.push(r) } }))
+  let cloud = parity_cloud("ws1", "st-local")
+  let rem_root = ds_tmp("opn-rem")
+  let ds_st = ds_open_station("st-local", rem_root + "/data", [1700000000000L], 0L, 1L, world=Some(w))
+  let remoting = ds_st.remoting
+  let noop_lead = fn(_k : String, _m : String, _p : Option[LeadWas]) -> Unit {}
+  let picker = test_picker([])("ws1")
+
+  // 1) Local adopt (opn-parent -> opn-kid), reparent (opn-parent-2 -> opn-kid), release (person).
+  debug_assert(configure(w, db, owner, remoting, Some("ws1"), "opn-parent", base_codec::json_obj([("chat", base_codec::json_str("opn-kid")), ("for", base_codec::json_str("me"))])).is_ok(), "local adopt ok")
+  debug_assert(opn_has_session(told, "opn-parent") && opn_has_chat_mark(told, "opn-parent"), "local adopt notifies new parent")
+  told.clear()
+
+  debug_assert(configure(w, db, owner, remoting, Some("ws1"), "opn-parent-2", base_codec::json_obj([("chat", base_codec::json_str("opn-kid")), ("for", base_codec::json_str("me"))])).is_ok(), "local reparent ok")
+  debug_assert(opn_has_session(told, "opn-parent") && opn_has_chat_mark(told, "opn-parent"), "local reparent notifies old parent")
+  debug_assert(opn_has_session(told, "opn-parent-2") && opn_has_chat_mark(told, "opn-parent-2"), "local reparent notifies new parent")
+  told.clear()
+
+  debug_assert(configure(w, db, owner, remoting, Some("ws1"), "opn-parent-2", base_codec::json_obj([("chat", base_codec::json_str("opn-kid")), ("for", base_codec::json_str("person"))])).is_ok(), "local release ok")
+  debug_assert(opn_has_session(told, "opn-parent-2") && opn_has_chat_mark(told, "opn-parent-2"), "local release notifies old parent")
+  told.clear()
+
+  // 2) Cross-station remember_peer_leader adopt, reparent, release.
+  let ans = base_codec::json_obj([("target", base_codec::json_str("far-kid")), ("title", base_codec::json_str("Far Kid")), ("link", base_codec::json_str(""))])
+  debug_assert(remember_peer_leader_in_dir(dir, "opn-parent", "st-far", "me", ans, box=Some(owner.box)).is_ok(), "remember adopt")
+  let rows1 = opn_drain_box(owner.box)
+  debug_assert(opn_has_session(rows1, "opn-parent") && opn_has_chat_mark(rows1, "opn-parent"), "remember adopt notifies local parent")
+
+  debug_assert(remember_peer_leader_in_dir(dir, "opn-parent-2", "st-far", "me", ans, box=Some(owner.box)).is_ok(), "remember reparent")
+  let rows2 = opn_drain_box(owner.box)
+  debug_assert(opn_has_session(rows2, "opn-parent") && opn_has_session(rows2, "opn-parent-2"), "remember reparent notifies old and new local parents")
+
+  debug_assert(remember_peer_leader_in_dir(dir, "opn-parent-2", "st-far", "person", ans, box=Some(owner.box)).is_ok(), "remember release")
+  let rows3 = opn_drain_box(owner.box)
+  debug_assert(opn_has_session(rows3, "opn-parent-2") && opn_has_chat_mark(rows3, "opn-parent-2"), "remember release notifies old local parent")
+
+  // 3) leadMirror clears local mirror and notifies local parent.
+  debug_assert(db.run("UPDATE opened_chats SET led=1, parent_station='', parent='opn-parent-2' WHERE child_station='st-far' AND child='far-kid'", []).is_ok(), "re-arm mirror")
+  let lm_ask = base_codec::json_obj([("leadMirror", base_codec::json_obj([("child", base_codec::json_str("far-kid"))]))])
+  debug_assert(peer_configure_at(db, owner, cloud, "ws1", "st-far", lm_ask, 8000L, picker, noop_lead).is_ok(), "leadMirror ok")
+  debug_assert(opn_has_session(told, "opn-parent-2") && opn_has_chat_mark(told, "opn-parent-2"), "leadMirror notifies local parent")
+  told.clear()
+
+  // 4) Remote peer_configure_at taking over a local child notifies old local parent, never remote parent.
+  debug_assert(db.run("INSERT OR REPLACE INTO opened_chats(child_station,child,parent_station,parent,key,created_at,led) VALUES('','opn-kid','','opn-parent','adopt:opn-kid',100,0)", []).is_ok(), "seed local parent for kid")
+  let remote_take = base_codec::json_obj([
+    ("chat", base_codec::json_str("opn-kid")),
+    ("lead", base_codec::json_obj([
+      ("mode", base_codec::json_str("me")),
+      ("parent", base_codec::json_str("remote-boss")),
+      ("parentTitle", base_codec::json_str("")),
+      ("parentAncestors", base_codec::json_arr([])),
+    ])),
+  ])
+  debug_assert(peer_configure_at(db, owner, cloud, "ws1", "st-far", remote_take, 9000L, picker, noop_lead).is_ok(), "remote adopt local kid")
+  debug_assert(opn_has_session(told, "opn-parent") && opn_has_chat_mark(told, "opn-parent"), "remote adopt notifies old local parent")
+  debug_assert(!opn_has_session(told, "remote-boss") && !opn_has_chat_mark(told, "remote-boss"), "remote adopt never notifies remote parent")
+  told.clear()
+
+  // 5) Remote peer_configure_at releasing a child whose parent is remote does not notify remote parent.
+  let remote_rel = base_codec::json_obj([
+    ("chat", base_codec::json_str("opn-kid")),
+    ("lead", base_codec::json_obj([("mode", base_codec::json_str("person"))])),
+  ])
+  debug_assert(peer_configure_at(db, owner, cloud, "ws1", "st-far", remote_rel, 9500L, picker, noop_lead).is_ok(), "remote release")
+  debug_assert(!opn_has_session(told, "remote-boss") && !opn_has_chat_mark(told, "remote-boss"), "remote release never notifies remote parent")
+  ds_st.close()
+  ds_rm_rf(rem_root)
+  db.close()
+}

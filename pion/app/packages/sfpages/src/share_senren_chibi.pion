@@ -1,9 +1,8 @@
-import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "paint"
 import "pixels"
-import "settings"
 import "sf"
 import "sfbase"
 import "signals"
@@ -190,20 +189,6 @@ fn sb_name(who : String) -> String {
 /// The heroines, in the order the group pictures and the routes have them.
 // kept across runs: a table, never written
 // moved to 00_init_order.pion: sb_six
-
-///|
-/// Every model with its tokens (as a number, to rank by) and as said, its cost and its name: the most tokens first.
-fn sb_ranked(fleet : Option[codec::Json]) -> Array[(String, Double, String, String)] {
-  let out : Array[(String, Double, String, String)] = []
-  for q in settings::items(fleet, "spent") {
-    for m in settings::items(Some(q), "models") {
-      let m = Some(m)
-      out.push((settings::text(m, "name"), settings::number(m, "tokens"), settings::text(m, "tokensText"), settings::text(m, "costText")))
-    }
-  }
-  collections::arr_sort_by(out, fn(a, b) { b.1.compare(a.1) })
-  out
-}
 
 ///|
 /// The outlines of SVG path data `d`, every point `k` times as far out, then moved by (`dx`, `dy`): a shape's.
@@ -414,7 +399,7 @@ fn sb_dashed(pts : Array[Double], on : Double, off : Double) -> Array[(Array[Dou
 /// game says it, which she says she learned next door); her bubble, the week's tokens and cost; six stickers, the
 /// week's tokens, cost and chats archived, the chats at work, the tasks across devices, the devices; still.fail's line
 /// and when.
-fn sr_ciallo(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
+fn sr_ciallo(c : Pen, fleet : () -> core_bus::TypedFleetView, flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let key = "web-main.stations.shareSenren.ciallo."
   sr_box(c, flat, ciallo_ground, fn(c) {
@@ -623,10 +608,10 @@ fn sr_ciallo(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
 /// 犬耳: 芳乃's chibi, her dog ears out (a tatari is near, the game's sign of it), a red alarm over her: the tatari
 /// detected is the week's tokens, large, each kind's share a stretch of a meter; each day's chats archived a bar, today
 /// red; her line (有地さん, don't stare); a note in small print; still.fail's line and still.fail.
-fn sr_inumimi(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
+fn sr_inumimi(c : Pen, fleet : () -> core_bus::TypedFleetView, flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let key = "web-main.stations.shareSenren.inumimi."
-  let spent = fn() { placed(settings::items(fleet(), "spent")) }
+  let spent = fn() { placed(fleet().spent.items.to_array()) }
   sr_box(c, flat, inu_ground, fn(c) {
     c.box(style=inu_hero(), fn(c) {
       sr_art(c, "b2-chibi-yoshino-ears", sf::share_w_most, inu_art_h, at=inu_art_at) |> ignore
@@ -656,7 +641,7 @@ fn sr_inumimi(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
         // (a kind each, kept by its place: as wide as its share)
         c.each(spent, fn(q) { q.0 }, style_of=fn(q) {
           let ink = inu_kinds[q.0 % inu_kinds.length()]
-          let share = settings::number(Some(q.1), "share")
+          let share = q.1.share
           ui::style(w=.Grow(share), h=ui::Len::Full, bg=.Data(ink))
         }, fn(_, _) { })
       })
@@ -667,9 +652,9 @@ fn sr_inumimi(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
           c.box(style=ui::style(w=.Fixed(inu_key_dot), h=.Fixed(inu_key_dot), radius=ui::Radius::Full, bg=.Data(ink)), fn(_) { })
           |> ignore
           sr_rich(c, fn() {
-            let q = Some(q().1)
-            let share = dmath::round_half_up((settings::number(q, "share") * 100.0)).to_int().to_string() + "%"
-            let kargs = [("kind", settings::text(q, "name")), ("accounts", sfbase::count(q, "accounts").to_string()), ("share", share)]
+            let q = q().1
+            let share = dmath::round_half_up((q.share * 100.0)).to_int().to_string() + "%"
+            let kargs = [("kind", q.name), ("accounts", q.accounts.to_string()), ("share", share)]
             sb_said(key + "key", kargs, inu_key_ink, bold=false)
           }, inu_key_words)
         })
@@ -966,11 +951,11 @@ fn sr_inumimi(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
 /// account from its foot, as thick as its share of the tokens (matcha, strawberry, custard), cream, a wafer and a cherry
 /// on top; beside each layer its kind and its models' tokens, a dotted lead to it. Her line (all 3.1 亿 tokens of it
 /// hers!); the biggest spoon (the top model), today's chats archived and cost; still.fail, when, its line.
-fn sr_parfait(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
+fn sr_parfait(c : Pen, fleet : () -> core_bus::TypedFleetView, flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let key = "web-main.stations.shareSenren.parfait."
-  let spent = fn() { settings::items(fleet(), "spent") }
-  let bands = fn() { parfait_bands(collections::arr_map(spent(), fn(q) { settings::number(Some(q), "share") })) }
+  let spent = fn() { fleet().spent.items.to_array() }
+  let bands = fn() { parfait_bands(collections::arr_map(spent(), fn(q) { q.share })) }
   // where each kind's label stands (its middle down the card), pushed up where thin layers would have them overlap
   let spots = fn() {
     let bands = bands()
@@ -979,7 +964,7 @@ fn sr_parfait(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
     for i, q in spent() {
       let (foot, top) = bands[i]
       let at = parfait_glass_top + (foot + top) / 2.0 * parfait_k
-      let h = parfait_label_base + parfait_label_line * settings::items(Some(q), "models").length().to_double()
+      let h = parfait_label_base + parfait_label_line * q.models.items.length().to_double()
       let most = prev - h / 2.0 - parfait_label_apart
       let y = if at < most { at } else { most }
       prev = y - h / 2.0
@@ -1008,14 +993,13 @@ fn sr_parfait(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
         collections::arr_mapi(spent(), fn(i, q) { (i, q, spots[i]) })
       }
       c.each(labels, fn(l) { l.0 }, style_of=fn(_) { parfait_label() }, edges_of=fn(l) { (Some(parfait_label_left), Some(l.2 .1 - l.2 .2 / 2.0), Some(parfait_label_right), Option::None) }, fn(c, l) {
-        let q = fn() { Some(l().1) }
         let ink = parfait_sweets[signals::untracked(l).0 % parfait_sweets.length()].0
         c.box(style=parfait_label_bar().then(ui::style(bg=.Data(ink))), fn(_) { }) |> ignore
         c.box(style=parfait_label_words(), fn(c) {
-          sr_words(c, fn() { parfait_kind(settings::text(q(), "name"), key) }, parfait_kind_words)
-          c.each_rich(fn() { placed(settings::items(q(), "models")) }, fn(m) { m.0 }, fn(m) {
-            let m = Some(m().1)
-            [text::span(parfait_short(settings::text(m, "name")) + " "), text::span(settings::text(m, "tokensText"), weight=700, color=parfait_ink)]
+          sr_words(c, fn() { parfait_kind(l().1.name, key) }, parfait_kind_words)
+          c.each_rich(fn() { placed(l().1.models.items.to_array()) }, fn(m) { m.0 }, fn(m) {
+            let m = m().1
+            [text::span(parfait_short(m.name) + " "), text::span(m.tokens_text, weight=700, color=parfait_ink)]
           }, style=parfait_model_words, face=sfbase::share_face_given())
         })
         |> ignore
@@ -1567,10 +1551,10 @@ fn parfait_leads(spots : Array[(Double, Double, Double)]) -> Array[paint::Shape]
 /// the most tokens first, its rarity by them (SSR from 1 亿, gold and shining; SR from 1000 万; R the rest), its
 /// tokens and cost; her line (an SSR! the parfait's on her, but not her brother's); what the pulls cost (the week's),
 /// the chats still pulling; still.fail, its line and when.
-fn sr_gacha(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
+fn sr_gacha(c : Pen, fleet : () -> core_bus::TypedFleetView, flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let key = "web-main.stations.shareSenren.gacha."
-  let ranked = fn() { sb_ranked(fleet()) }
+  let ranked = fn() { sr_ranked(fleet()) }
   sr_box(c, flat, gacha_ground, fn(c) {
     sb_sparks(c, gacha_sparks, gacha_spark)
     c.box(style=gacha_hero(), fn(c) {
@@ -1631,17 +1615,17 @@ fn sr_gacha(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
 ///|
 /// What a model's capsule holds (`c`, its slot), the `i`th by tokens, `m` as it is now: its rarity's badge, the ball
 /// in its colour over white, its name, tokens and cost; an SSR's gold, shining, its ball ringed, sparkles round it.
-fn gacha_capsule(c : Pen, m : () -> (String, Double, String, String), i : Int, key : String) -> Unit {
-  let rare = fn() { if m().1 >= gacha_ssr_from { 2 } else if m().1 >= gacha_sr_from { 1 } else { 0 } }
+fn gacha_capsule(c : Pen, m : () -> core_bus::TypedFleetModel, i : Int, key : String) -> Unit {
+  let rare = fn() { if m().tokens.to_double() >= gacha_ssr_from { 2 } else if m().tokens.to_double() >= gacha_sr_from { 1 } else { 0 } }
   let ssr = fn() { rare() == 2 }
   // its shine: the gold thinned, twice, round it
   c.show(ssr, style=gacha_glow_far(), left=-gacha_glow_far_w, right=-gacha_glow_far_w, top=-gacha_glow_far_w, bottom=-gacha_glow_far_w, fn(_) { })
   c.show(ssr, style=gacha_glow_near(), left=-gacha_glow_near_w, right=-gacha_glow_near_w, top=-gacha_glow_near_w, bottom=-gacha_glow_near_w, fn(_) { })
   c.box(style_by=fn() { if ssr() { gacha_cap_ssr() } else { gacha_cap() } }, fn(c) {
     c.shapes_by(fn() { gacha_ball(gacha_tops[i % gacha_tops.length()], ssr()) }, gacha_ball_box, gacha_ball_box)
-    sr_rich(c, fn() { [text::span(m().0, scale=gacha_name_scale)] }, gacha_name)
-    sr_words(c, fn() { m().2 }, gacha_tokens, style_by=fn() { if ssr() { gacha_tokens_ssr } else { gacha_tokens } })
-    sr_words(c, fn() { m().3 }, gacha_cost)
+    sr_rich(c, fn() { [text::span(m().name, scale=gacha_name_scale)] }, gacha_name)
+    sr_words(c, fn() { m().tokens_text }, gacha_tokens, style_by=fn() { if ssr() { gacha_tokens_ssr } else { gacha_tokens } })
+    sr_words(c, fn() { m().cost_text }, gacha_cost)
     c.box(style_by=fn() { gacha_rare().then(ui::style(bg=.Data(gacha_rare_grounds[rare()]))) }, left=gacha_rare_in, top=gacha_rare_in, fn(c) { sr_words(c, fn() { sf::t(key + gacha_rare_keys[rare()]) }, gacha_rare_words) })
     |> ignore
     for s in gacha_sparkles {
@@ -1990,7 +1974,7 @@ fn gacha_ball(top : Int64, ssr : Bool) -> Array[paint::Shape] {
 /// here this week) over the week's tokens and the days of it worked; under it a card each, her name in her colours
 /// and one figure in her voice: 丛雨 the top model's tokens and cost, 芳乃 the chats archived, 茉子 the tasks across
 /// devices, 蕾娜 the devices, 小春 the chats at work, 芦花 the week's cost. still.fail's line and when.
-fn sr_chibi(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
+fn sr_chibi(c : Pen, fleet : () -> core_bus::TypedFleetView, flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let key = "web-main.stations.shareSenren.chibi."
   sr_box(c, flat, chibi_ground, fn(c) {
@@ -2213,7 +2197,7 @@ fn sr_chibi(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
 /// caption the day and the week's tokens; on its back each one's note in her colour and voice (丛雨 the top model's
 /// tokens, 芳乃 the chats archived, 茉子 the tasks across devices, 蕾娜 the devices, 小春 the chats at work, 芦花 the
 /// week's cost); still.fail and its line.
-fn sr_photo(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
+fn sr_photo(c : Pen, fleet : () -> core_bus::TypedFleetView, flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let key = "web-main.stations.shareSenren.photo."
   sr_box(c, flat, photo_ground, fn(c) {
@@ -2454,10 +2438,10 @@ fn photo_tape(turn : (Double, Double), ink : Int64) -> Array[paint::Shape] {
 /// by tokens each a heroine's order (丛雨 the matcha parfait …), its model and tokens under it, its cost at its end; the
 /// week's total large, a stamp asking who pays; 芦花's line (she treats today… wait, how much?!); still.fail's line and
 /// when.
-fn sr_party(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
+fn sr_party(c : Pen, fleet : () -> core_bus::TypedFleetView, flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let key = "web-main.stations.shareSenren.party."
-  let ranked = fn() { sb_ranked(fleet()) }
+  let ranked = fn() { sr_ranked(fleet()) }
   sr_box(c, flat, party_ground, fn(c) {
     // the wood's grain, a faint line every 46
     for i in 0..<party_grains {
@@ -2484,10 +2468,10 @@ fn sr_party(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
             c.box(style=party_who_box(), fn(c) { sr_words(c, fn() { sb_name(sb_six[i % sb_six.length()]) }, party_who) }) |> ignore
             c.box(style=sb_grow(), fn(c) {
               sr_words(c, fn() { sf::t(key + "sweet" + ((i % sb_six.length()) + 1).to_string()) }, party_what)
-              sr_words(c, fn() { sf::t(key + "order", args=[("model", m().0), ("tokens", m().2)]) }, party_order)
+              sr_words(c, fn() { sf::t(key + "order", args=[("model", m().name), ("tokens", m().tokens_text)]) }, party_order)
             })
             |> ignore
-            sr_words(c, fn() { m().3 }, party_price)
+            sr_words(c, fn() { m().cost_text }, party_price)
           })
           |> ignore
           c.box(style=party_dashes(), fn(c) {
@@ -2756,7 +2740,7 @@ fn sr_party(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
 /// class (the chats at work), the class fund (the week's cost, the top model's share of it), errands between rooms
 /// (the tasks across devices); 丛雨's doodle in its corner (only Master sees her); the chalk tray; 芳乃's line (fewer
 /// tokens next week, 有地さん); still.fail's line and when.
-fn sr_class(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
+fn sr_class(c : Pen, fleet : () -> core_bus::TypedFleetView, flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let key = "web-main.stations.shareSenren.class."
   let said = fn() {

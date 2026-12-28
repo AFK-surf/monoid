@@ -1,0 +1,138 @@
+struct BackupPair {
+  net : SimNet
+  client : Mesh
+  server : Mesh
+  place : Place
+  relay : SimWay
+  fast : SimWay
+  backup : Link
+  active : Link
+  events : Array[CoSpan]
+}
+
+fn backup_check(ok : Bool, message : String) -> Unit {
+  if !ok {
+    panic(message)
+  }
+}
+
+fn backup_pair() -> BackupPair {
+  let net = SimNet::new()
+  let relay = net.relay(sim_r1, 80)
+  let fast = net.relay(sim_r2, 15)
+  let events : Array[CoSpan] = []
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2], trace=co_trace(events))
+  let place = Place::{ link_scope: "", peer: server.device_id() }
+  let (backup, active) = dw_two_ways(net, client, place.peer)
+  BackupPair::{
+    net: net,
+    client: client,
+    server: server,
+    place: place,
+    relay: relay,
+    fast: fast,
+    backup: backup,
+    active: active,
+    events: events,
+  }
+}
+
+fn BackupPair::count(self : BackupPair, event : String, attr : String = "") -> Int {
+  let mut n = 0
+  for span in self.events {
+    if span.name == event && (attr == "" || str_array_contains(span.attrs, attr)) {
+      n += 1
+    }
+  }
+  n
+}
+
+test "backup ping retires a silent way after successive ticks" {
+  let p = backup_pair()
+  let paths = p.count("mesh.path")
+  p.relay.down = true
+  p.net.rt.advance(tick_ms)
+  backup_check(p.backup.pinging && p.backup.missed == 1, "first timeout")
+  backup_check(p.count("mesh.path") == paths + 1, "first miss reported")
+  p.net.rt.advance(tick_ms)
+  backup_check(p.backup.missed == 2, "second miss")
+  let _ = p.net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { p.client.sample_k(p.place, false, k) })
+  p.net.rt.advance(0)
+  backup_check(p.backup.missed == 2, "overlapping sample did not count another miss")
+  p.net.rt.advance(tick_ms)
+  backup_check(p.backup.missed == dead_pings, "reached the limit")
+  let ways = p.client.ways_at(p.place).all
+  for i in 0..<ways.length() {
+    backup_check(ways[i].link.uid != p.backup.uid, "pruned")
+  }
+  p.net.rt.advance(tick_ms)
+  backup_check(p.count("mesh.path") == paths + 1, "no repeated reports")
+  backup_check(p.client.is_current(p.active), "kept the working way")
+  dw_close(p.net, p.client, p.server)
+}
+
+test "backup ping misses prevent promotion after a failed opening" {
+  let p = backup_pair()
+  p.active.missed = dead_pings
+  p.relay.down = true
+  p.fast.down = true
+  p.backup.missed = 1
+  // A failed dial has its own opening. The old link's steering loop must stop.
+  let opening = Opening::new(p.place, p.active.credentials, false)
+  let err = timed_out_said(opening_timeout_err(false))
+  opening.result = Some(Opened::Failed(err, true))
+  let _ = opening.done.fail(err)
+  p.client.set_opening(opening)
+  let routes = p.count("mesh.route")
+  let dials = p.count("mesh.connect", attr="asker=again")
+  p.client.choose(p.place, None)
+  backup_check(p.client.current(p.place.peer).is_none(), "no replacement")
+  p.net.rt.advance(tick_ms * 2)
+  backup_check(p.count("mesh.route") == routes, "no promotion")
+  backup_check(p.count("mesh.connect", attr="asker=again") == dials, "no retry after a failed opening")
+  dw_close(p.net, p.client, p.server)
+}
+
+test "backup ping lets a healthy way take over at once" {
+  let p = backup_pair()
+  let lost = p.count("mesh.route", attr="why=lost")
+  p.active.missed = dead_pings
+  p.client.choose(p.place, None)
+  backup_check(p.client.is_current(p.backup), "healthy backup took over")
+  backup_check(p.count("mesh.route", attr="why=lost") == lost + 1, "reported the loss")
+  dw_close(p.net, p.client, p.server)
+}
+
+test "backup ping counts one timeout across consecutive measurement rounds" {
+  let p = backup_pair()
+  p.relay.down = true
+  let samples = p.active.samples
+  let done = [false]
+  let _ = p.net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    p.client.remeasure_peer_k(p.place.peer, fn(ex : effect::Exit[Unit]) -> Unit {
+      done[0] = effect::exit_is_succeeded(ex)
+      k(ex)
+    })
+  })
+  p.net.rt.advance(ping_timeout_ms + 500)
+  backup_check(done[0], "measurement finished")
+  backup_check(p.backup.pinging && p.backup.missed == 1, "counted only the timeout")
+  backup_check(p.active.samples >= samples + min_samples + 1, "sampled the active way each round")
+  backup_check(p.client.is_current(p.active), "kept the working way")
+  dw_close(p.net, p.client, p.server)
+}
+
+test "backup ping accepts a late reply and restores eligibility" {
+  let p = backup_pair()
+  p.net.retransmit = true
+  p.relay.down = true
+  p.net.rt.advance(tick_ms)
+  backup_check(p.backup.pinging && p.backup.missed == 1, "ping still pending")
+  p.relay.down = false
+  p.net.rt.advance(500)
+  backup_check(!p.backup.pinging && p.backup.missed == 0, "late reply cleared the miss")
+  p.active.missed = dead_pings
+  p.client.choose(p.place, None)
+  backup_check(p.client.is_current(p.backup), "recovered way took over")
+  dw_close(p.net, p.client, p.server)
+}

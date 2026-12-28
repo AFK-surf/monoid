@@ -21,7 +21,7 @@ fn stories_u17() -> Array[Story] {
       let row = fn(parent : view::View, name : String, emoji : String, sub : String) {
         sfbase::workspace_row_node(parent, fn() { name }, fn() { sub }, fn() { in_use.set(name) }, checked=fn() { in_use.get() == name }, lead=fn(l) { sfbase::workspace_mark_node(l, fn() { emoji }, fn() { "" }, fn() { name }, loc="src/sfstorybook/stories_u17.mbt:34:30-34:104@stillfail") }, loc="src/sfstorybook/stories_u17.mbt:28:15-35:16@stillfail")
       }
-      row(card, "Acme", "", "zuozijian@cue.surf")
+      row(card, "Acme", "", "zhouzy@example.com")
       row(card, "Globex", "🚀", "")
       row(card, "Initech Research Lab", "", "admin@initech.example")
       sfbase::workspace_row_node(card, fn() { "登录其他账号" }, fn() { "用另一个账号的工作区" }, icon="log-in", fn() { }, loc="src/sfstorybook/stories_u17.mbt:40:13-40:113@stillfail")
@@ -30,11 +30,11 @@ fn stories_u17() -> Array[Story] {
       let joining = kept(false)
       let answered = kept("")
       sfbase::workspace_label_node(card, fn() { "邀请" }, loc="src/sfstorybook/stories_u17.mbt:49:13-49:62@stillfail")
-      sfbase::invitation_line_node(card, fn() { "左子健 邀请你加入 Acme" }, fn() { "zuozijian@cue.surf" }, fn() { joining.set(!joining.get()) }, fn() { answered.set("已忽略") }, joining=fn() { joining.get() }, ignoring=fn() { false }, loc="src/sfstorybook/stories_u17.mbt:50:13-58:14@stillfail")
+      sfbase::invitation_line_node(card, fn() { "周知远 邀请你加入 Acme" }, fn() { "zhouzy@example.com" }, fn() { joining.set(!joining.get()) }, fn() { answered.set("已忽略") }, joining=fn() { joining.get() }, ignoring=fn() { false }, loc="src/sfstorybook/stories_u17.mbt:50:13-58:14@stillfail")
       sf::words_node(card, fn() { answered.get() }, fn() { story_fact_words }, loc="src/sfstorybook/stories_u17.mbt:59:13-59:85@stillfail") |> ignore
     }), ("邀请（文案多行：按钮对齐首行，放不下折到下面）", fn(card) {
       sfbase::workspace_label_node(card, fn() { "邀请" }, loc="src/sfstorybook/stories_u17.mbt:65:13-65:62@stillfail")
-      sfbase::invitation_line_node(card, fn() { "左子健 邀请你加入 Initech Research Lab 的工作区，一起处理还没合并的修复和本周的发布计划" }, fn() { "zuozijian@cue.surf" }, fn() { }, fn() { }, joining=fn() { false }, ignoring=fn() { false }, loc="src/sfstorybook/stories_u17.mbt:66:13-74:14@stillfail")
+      sfbase::invitation_line_node(card, fn() { "周知远 邀请你加入 Initech Research Lab 的工作区，一起处理还没合并的修复和本周的发布计划" }, fn() { "zhouzy@example.com" }, fn() { }, fn() { }, joining=fn() { false }, ignoring=fn() { false }, loc="src/sfstorybook/stories_u17.mbt:66:13-74:14@stillfail")
     })],
   }, Story::{
     key: "provider-mark",

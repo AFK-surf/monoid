@@ -66,7 +66,7 @@ test "a place's page: from under its frosted top bar, scrolled on under it, not 
   }
   if !(y0 > 24.0 + 50.0) { panic("assertion failed at place_top_wbtest.mbt:68: expected true") }
   // scrolled 60: the cards go on under the bar; pressed on its glass (beside the title, on none of the bar's buttons)
-  // it is the bar's, what is under it out of sight there (mbui's Node::covers: the page made once as nodes); pressed
+  // it is the bar's, what is under it out of sight there (Invar's Node::covers: the page made once as nodes); pressed
   // under the bar, the first card's (Willow's), which opens its station
   t.move_to(195.0, 300.0)
   t.wheel(195.0, 300.0, 60.0)
@@ -100,7 +100,7 @@ test "a page's name kept whole: 用量's share and days as wide as they are afte
         sfbase::app.nav.replace(.Place("usage"))
         s
       }
-      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=360.0, h=640.0, env=[("MBUI_LOCALE", "en-US")], platform=2, loc="src/sfapp/place_top_wbtest.mbt:104:15-104:136@stillfail")
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=360.0, h=640.0, env=[("STILLFAIL_LOCALE", "en-US")], platform=2, loc="src/sfapp/place_top_wbtest.mbt:104:15-104:136@stillfail")
       t.set_font_scale(fs)
       t.post(hostapi::system_channel, "{\"bars\":{\"top\":24,\"bottom\":48,\"left\":0,\"right\":0}}")
       t.run_for(ui::move_most_ms)
@@ -191,7 +191,7 @@ test "usage place top bar degrades Export CSV and Share card cleanly into card h
     new_run()
     let src = sffixture::fixture("home")
     sfbase::app.nav.replace(.Place("usage"))
-    let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=w, h=h, env=[("MBUI_LOCALE", locale)], platform=2, loc="src/sfapp/place_top_wbtest_test.pion@stillfail")
+    let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=w, h=h, env=[("STILLFAIL_LOCALE", locale)], platform=2, loc="src/sfapp/place_top_wbtest_test.pion@stillfail")
     t.post(hostapi::system_channel, "{\"bars\":{\"top\":24,\"bottom\":48,\"left\":0,\"right\":0}}")
     t.set_font_scale(fs)
     t.run_for(150.0)

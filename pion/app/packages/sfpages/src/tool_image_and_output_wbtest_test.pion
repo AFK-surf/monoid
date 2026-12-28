@@ -1,0 +1,195 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+test "step_hint_short strips session workspace prefixes and drops duplicate filenames" {
+  let p1 = "/Users/lin/.stillfail/sessions/chat/c-0a1b2c/workspace/win_screen.png"
+  if step_hint_short(p1, "win_screen.png") != "" { panic("duplicate filename should be dropped") }
+  if step_hint_short(p1, "other.png") != "win_screen.png" { panic("relative file should remain") }
+  let p2 = "/Users/lin/.monoid/sessions/chat/c-0a1b2c/workspace/shots/win_screen.png"
+  if step_hint_short(p2, "win_screen.png") != "shots/win_screen.png" { panic("subdir relative path should remain") }
+  let p3 = "C:\\Users\\lin\\.stillfail\\sessions\\chat\\c-0a1b2c\\workspace\\win_screen.png"
+  if step_hint_short(p3, "win_screen.png") != "" { panic("windows duplicate filename should be dropped") }
+  let p4 = "C:\\Users\\lin\\Documents\\win_screen.png"
+  if step_hint_short(p4, "win_screen.png") != p4 { panic("non-session path must stay intact") }
+  let p5 = "D:\\data\\station\\sessions\\chat\\c-0a1b2c\\workspace\\shots\\win_screen.png"
+  if step_hint_short(p5, "win_screen.png") != "shots\\win_screen.png" { panic("windows station prefix should strip cleanly: " + step_hint_short(p5, "win_screen.png")) }
+}
+
+test "tool_parts_copy_text includes image path" {
+  let part = codec::Json::Object(collections::ordered_map_from_array([
+    ("kind", codec::Json::String("image")),
+    ("path", codec::Json::String("/Users/lin/shots/win_screen.png")),
+    ("mime", codec::Json::String("image/png")),
+  ]))
+  if tool_parts_copy_text([part]) != "/Users/lin/shots/win_screen.png" {
+    panic("expected image path in copy text")
+  }
+}
+
+test "tool_part_node output keeps long Windows path on one line without hard wrapping" {
+  steps_reset()
+  let path_line = "SAVED=C:\\Users\\lin\\.stillfail\\sessions\\chat\\c-0a1b2c\\workspace\\shots\\win_screen_20261219.png"
+  let part = codec::Json::Object(collections::ordered_map_from_array([
+    ("kind", codec::Json::String("output")),
+    ("text", codec::Json::String(path_line)),
+    ("failed", codec::Json::False),
+  ]))
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=390.0, h=200.0, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.padding(.Is((12.0, 12.0, 12.0, 12.0))) |> ignore
+      tool_part_node(b, Some(part), in_card=true)
+    })
+    |> ignore
+  })
+  t.draw()
+  t.draw()
+  let rects = t.run_rects("SAVED=C:")
+  if rects.length() != 1 {
+    panic("expected long Windows path on a single horizontal line, got " + rects.length().to_string())
+  }
+  steps_reset()
+}
+
+test "tool_part_node image degrades cleanly without station or when file.peek fails" {
+  steps_reset()
+  let part = codec::Json::Object(collections::ordered_map_from_array([
+    ("kind", codec::Json::String("image")),
+    ("path", codec::Json::String("/Users/lin/.stillfail/sessions/chat/c-0a1b2c/workspace/win_screen.png")),
+    ("shown", codec::Json::String("win_screen.png")),
+    ("mime", codec::Json::String("image/png")),
+  ]))
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore; sf::set_words(sfbase::fill) }, w=480.0, h=200.0, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      tool_part_node(b, Some(part), in_card=true)
+    })
+    |> ignore
+  })
+  t.draw()
+  t.draw()
+  if t.rect_of("Showing binary file") is Some(_) {
+    panic("must not leak raw Showing binary file text")
+  }
+  if t.rect_of("win_screen.png") is None {
+    panic("expected filename in fallback")
+  }
+  steps_reset()
+}
+
+fn ti_mock_source(peek_val : Option[codec::Json], peek_err : Option[codec::Json], asked : Array[(String, codec::Json, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)]) -> sfbase::Source {
+  let made = sfbase::made_source()
+  sfbase::Source::{
+    ..made,
+    topic_read: fn(name, params) {
+      if name == "filePeek" {
+        sfbase::Topic::{ value: peek_val, error: peek_err, version: 1 }
+      } else {
+        made.topic(name, params).get().snapshot()
+      }
+    },
+    read_bytes: fn(method_, args, reply) {
+      asked.push((method_, args, reply))
+    },
+  }
+}
+
+test "tool_part_node image renders metadata and thumbnail when filePeek succeeds" {
+  steps_reset()
+  let path = "/Users/lin/.stillfail/sessions/chat/c-0a1b2c/workspace/win_screen.png"
+  let part = codec::Json::Object(collections::ordered_map_from_array([
+    ("kind", codec::Json::String("image")),
+    ("path", codec::Json::String(path)),
+    ("shown", codec::Json::String("win_screen.png")),
+    ("mime", codec::Json::String("image/png")),
+  ]))
+  let peek = codec::Json::Object(collections::ordered_map_from_array([
+    ("kind", codec::Json::String("image")),
+    ("path", codec::Json::String(path)),
+    ("name", codec::Json::String("win_screen.png")),
+    ("size", codec::Json::Number(24576.0, Option::None)),
+    ("type", codec::Json::String("image/png")),
+    ("image", codec::Json::Object(collections::ordered_map_from_array([
+      ("type", codec::Json::String("image/png")),
+      ("picture", codec::Json::String("tok-win-screen-1")),
+    ]))),
+  ]))
+  let asked : Array[(String, codec::Json, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)] = []
+  let src = ti_mock_source(Some(peek), Option::None, asked)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore; sf::set_words(sfbase::fill) }, w=480.0, h=320.0, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      tool_part_node(b, Some(part), src=src, station="ws1/st1", key="s-c1", in_card=true)
+    })
+    |> ignore
+  })
+  t.draw()
+  if !(asked.length() == 1 && asked[0].0 == "file.peek.picture") {
+    panic("expected file.peek.picture request, got " + asked.length().to_string())
+  }
+  (asked[0].2)(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png"))])), "PNG".to_bytes())))
+  t.draw()
+  t.draw()
+  if t.rect_of("image/png · 24 KB") is None {
+    panic("expected mime and size metadata without filename after file.peek.picture arrives")
+  }
+  if t.rect_of("win_screen.png") is Some(_) {
+    panic("image preview footer must not repeat filename")
+  }
+  steps_reset()
+}
+
+test "tool_part_node image degrades cleanly on filePeek error and non-image binary" {
+  steps_reset()
+  let path = "/Users/lin/.stillfail/sessions/chat/c-0a1b2c/workspace/win_screen.png"
+  let part = codec::Json::Object(collections::ordered_map_from_array([
+    ("kind", codec::Json::String("image")),
+    ("path", codec::Json::String(path)),
+    ("shown", codec::Json::String("win_screen.png")),
+    ("mime", codec::Json::String("image/png")),
+  ]))
+  let err_asked : Array[(String, codec::Json, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)] = []
+  let err_json = codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("文件不存在"))]))
+  let err_src = ti_mock_source(Option::None, Some(err_json), err_asked)
+  let t1 = ui::Tester::new(fn(c) { sf::begin(c) |> ignore; sf::set_words(sfbase::fill) }, w=480.0, h=200.0, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      tool_part_node(b, Some(part), src=err_src, station="ws1/st1", key="s-c1", in_card=true)
+    })
+    |> ignore
+  })
+  t1.draw()
+  t1.draw()
+  if t1.rect_of("文件不存在") is None {
+    panic("expected error message when filePeek fails")
+  }
+  if err_asked.length() != 0 {
+    panic("must not ask file.peek.picture when filePeek errored")
+  }
+  let bin_asked : Array[(String, codec::Json, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)] = []
+  let bin_peek = codec::Json::Object(collections::ordered_map_from_array([
+    ("kind", codec::Json::String("binary")),
+    ("path", codec::Json::String(path)),
+    ("name", codec::Json::String("win_screen.png")),
+    ("size", codec::Json::Number(1024.0, Option::None)),
+    ("type", codec::Json::String("application/octet-stream")),
+  ]))
+  let bin_src = ti_mock_source(Some(bin_peek), Option::None, bin_asked)
+  let t2 = ui::Tester::new(fn(c) { sf::begin(c) |> ignore; sf::set_words(sfbase::fill) }, w=480.0, h=200.0, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      tool_part_node(b, Some(part), src=bin_src, station="ws1/st1", key="s-c1", in_card=true)
+    })
+    |> ignore
+  })
+  t2.draw()
+  t2.draw()
+  if t2.rect_of("win_screen.png") is None {
+    panic("expected unreadable filename fallback when filePeek returns non-image")
+  }
+  steps_reset()
+}

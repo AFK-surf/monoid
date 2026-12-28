@@ -51,6 +51,7 @@ typedef struct {
     const char *(*auth_scheme)(void);
     int (*screen_input)(double call, const uint8_t *json, size_t len);
     char *(*web_auth_take_pending)(void);
+    int (*screen_ack_wait)(double call, double ts, uint32_t wait_us);
 } pion_mbc_engine;
 
 void pion_mbc_use(const pion_mbc_engine *engine);

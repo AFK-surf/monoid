@@ -1,0 +1,86 @@
+import "plugin_sdk" as sdk
+
+fn full(a : sdk::SchedRow) -> Bool {
+  let cap = a.health_num("maxConcurrentSessions")
+  cap > 0L && a.health_num("globalActiveSessions") >= cap
+}
+
+fn usable(r : sdk::SchedDecideRequest, a : sdk::SchedRow) -> Bool {
+  let runtime = r.want("runtime")
+  (runtime == "" || a.field("runtime") == runtime) && a.serves(r.want("model")) &&
+  a.health_field("circuit") != "open" && !a.health_flag("quotaExhausted") && !a.health_flag("quotaUnavailable")
+}
+
+fn online(t : sdk::SchedRow) -> Bool {
+  t.field("wakeState") != "offline" && t.field("kind") != "rig"
+}
+
+/// Keep the current account when possible. Otherwise choose a free local account before a full one.
+fn local_choice(r : sdk::SchedDecideRequest, current : String) -> Option[sdk::SchedDecision] {
+  let mut free = ""
+  let mut queued = ""
+  for a in r.accounts {
+    if !a.runs_on(current) || !usable(r, a) { continue }
+    let id = a.field("id")
+    let preferred = id == r.want("currentAccountId")
+    if full(a) {
+      if preferred || queued == "" { queued = id }
+    } else if preferred {
+      return Some(sdk::SchedDecision::stay(id, "current account"))
+    } else if free == "" {
+      free = id
+    }
+  }
+  if free != "" { return Some(sdk::SchedDecision::stay(free, "local account")) }
+  if queued != "" { return Some(sdk::SchedDecision::queue(queued, "at capacity")) }
+  None
+}
+
+pub fn decide(r : sdk::SchedDecideRequest) -> sdk::SchedDecision {
+  let moving = r.workload == "session_handoff"
+  if !moving && r.workload != "chat_placement" { return sdk::SchedDecision::pass("other workload") }
+  let current = r.want("stationId")
+  let explicit = if moving { "" } else { r.want("explicitStation") }
+  let pool = if r.want("runtime") == "claude" { "claude-pool" } else { "general" }
+  if moving {
+    for t in r.targets {
+      if t.field("id") == current && online(t) {
+        match local_choice(r, current) {
+          Some(d) => return d
+          None => ()
+        }
+      }
+    }
+  }
+  // A full destination can queue the session when no station can start it now.
+  for queued in [false, true] {
+    for t in r.targets {
+      let id = t.field("id")
+      let matches = if explicit != "" { id == explicit } else { t.label("pool") == pool }
+      if !matches || !online(t) || r.excluded(id) || (moving && id == current) { continue }
+      for a in r.accounts {
+        if a.runs_on(id) && usable(r, a) && full(a) == queued {
+          if moving { return sdk::SchedDecision::handoff(id, "model available") }
+          return sdk::SchedDecision::place(id, "model pool", account_id=a.field("id"))
+        }
+      }
+    }
+  }
+  sdk::SchedDecision::reject("no eligible account")
+}
+
+pub fn plugin() -> sdk::Plugin {
+  sdk::Plugin::new().with_sched(sdk::SchedPlugin::{ filter: None, score: None, decide: Some(decide) })
+}
+
+pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
+  sdk::ABI_VERSION
+}
+
+pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
+  sdk::serve_init(p, n, plugin())
+}
+
+pub extern "C" fn monoid_plugin_invoke(op : Int, p : Int, n : Int) -> Int64 = "monoid_plugin_invoke" {
+  sdk::serve(plugin(), op, p, n)
+}

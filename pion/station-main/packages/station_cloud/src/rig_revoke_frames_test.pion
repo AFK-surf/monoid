@@ -1,0 +1,42 @@
+// Unit tests for `rig_revoke.*` presence frames in `PresenceClient::on_text_frame` (`stillfail` vs `comma`).
+import "base_codec"
+
+test "PresenceClient::on_text_frame parses rig_revoke frames on stillfail and ignores them on comma" {
+  let seed = must_hex(test_station_seed)
+  let key = match StationKey::from_seed(seed) { Ok(k) => k; Err(e) => panic(e) }
+
+  let mem_sf = MemCloudFs::new()
+  let fs_sf = mem_sf.as_fs()
+  let _ = write_state("/d-sf", sample_cloud_state("ws_rr_1"), fs_sf)
+  let st_sf = CloudStore::open("/d-sf", fs_sf)
+  let c_sf = PresenceClient::new(st_sf, key)
+
+  let ack_raw = "{\"type\":\"rig_revoke.put.ack\",\"id\":\"p1\",\"workspace\":\"ws-1\",\"rig\":\"aa\",\"request\":\"rq-1\",\"ok\":true,\"seq\":1}"
+  let r_ack = c_sf.on_text_frame(ack_raw, 1000L)
+  assert_true(r_ack.rig_revoke_ack is Some(_))
+  assert_true(r_ack.rig_revoke_push is None)
+  assert_true(r_ack.rig_revoke_batch is None)
+
+  let push_raw = "{\"type\":\"rig_revoke\",\"seq\":2,\"head_seq\":2,\"workspace\":\"ws-1\",\"signed\":{}}"
+  let r_push = c_sf.on_text_frame(push_raw, 1000L)
+  assert_true(r_push.rig_revoke_push is Some(_))
+  assert_true(r_push.rig_revoke_ack is None)
+
+  let batch_raw = "{\"type\":\"rig_revoke.batch\",\"after\":0,\"head_seq\":2,\"entries\":[],\"more\":false}"
+  let r_batch = c_sf.on_text_frame(batch_raw, 1000L)
+  assert_true(r_batch.rig_revoke_batch is Some(_))
+
+  // Comma provider ignores still.fail-only rig_revoke frames.
+  let mem_cm = MemCloudFs::new()
+  let fs_cm = mem_cm.as_fs()
+  let _ = write_state("/d-cm", sample_cloud_state("ws_rr_2"), fs_cm)
+  let st_cm = CloudStore::open("/d-cm", fs_cm)
+  match st_cm.state {
+    Some(s) => s.provider = Some(Provider::Comma)
+    None => panic("expected cloud state")
+  }
+  let c_cm = PresenceClient::new(st_cm, key)
+  assert_true(c_cm.on_text_frame(ack_raw, 1000L).rig_revoke_ack is None)
+  assert_true(c_cm.on_text_frame(push_raw, 1000L).rig_revoke_push is None)
+  assert_true(c_cm.on_text_frame(batch_raw, 1000L).rig_revoke_batch is None)
+}

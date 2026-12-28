@@ -1,0 +1,140 @@
+// Deterministic regression tests for FB-232: when posting a rig request notice
+// to an external thread fails, `said_with_rig_notice` must preserve `asked.said`
+// (including its `rq_...` request id) while appending the notice failure and
+// returning `isError: true`.
+import "base_codec"
+import "host_devices"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn rns_result_text(res : base_codec::Json) -> String {
+  match prop(res, "content") {
+    Arr(items) if items.length() > 0 => field(items[0], "text")
+    _ => ""
+  }
+}
+
+fn rns_seed_db(dir : String) -> (station_store::Store, sql_db::Db, String) {
+  let db_path = dir + "/stillfail.db"
+  let store = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let key = "chat:rns-test"
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES('" + key + "','ember','" + key + "','claude','cc','" + dir + "','tok_rns',1,1000,1000,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','100.1','" + key + "',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'" + key + "','ember',1000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(2,'slack:A','C777','1700.1','" + key + "',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'" + key + "','slack:A',1000);",
+    ).is_ok(),
+    "seed rns db",
+  )
+  (store, db, key)
+}
+
+test "fb232: said_with_rig_notice returns asked.said without error when notice is None" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/fb232-none-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  let owner = wt_test_owner(dir)
+  let stop = host_runtime::CancelToken::new()
+  let said = "Asked build-box's owner lin@example.com for access (request rq_none_001). Wait for their reply."
+  let asked = host_devices::StationUseSaid::{ said: said, notice: None }
+
+  let res = said_with_rig_notice(w, stop, None, owner.poster(), None, None, "chat:rns-none", "ws1", asked)
+  debug_assert(!(prop(res, "isError") is Bool(true)), "notice=None must not set isError")
+  debug_assert(rns_result_text(res) == said, "notice=None must return asked.said verbatim")
+}
+
+test "fb232: said_with_rig_notice preserves asked.said on unreachable thread and sync post error" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/fb232-sync-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  let (store, db, key) = rns_seed_db(dir)
+  let owner = wt_test_owner(dir)
+  let stop = host_runtime::CancelToken::new()
+
+  // Branch A: try_post_connect_async returns None (target external thread does not exist).
+  let said_missing = "Asked build-box's owner lin@example.com for access (request rq_sync_missing). Wait for their reply."
+  let to_missing = "C_MISSING/999.1"
+  let res_missing = said_with_rig_notice(
+    w,
+    stop,
+    None,
+    owner.poster(),
+    Some(db),
+    None,
+    key,
+    "ws1",
+    host_devices::StationUseSaid::{ said: said_missing, notice: Some((to_missing, "Requesting build-box")) },
+  )
+  debug_assert(prop(res_missing, "isError") is Bool(true), "unreachable thread must return isError=true")
+  let text_missing = rns_result_text(res_missing)
+  debug_assert(text_missing.contains(said_missing), "missing thread must preserve asked.said: " + text_missing)
+  debug_assert(text_missing.contains("rq_sync_missing"), "missing thread must preserve request id: " + text_missing)
+  debug_assert(text_missing.contains("Notice could not be posted to " + to_missing + ":"), "missing thread must name target thread: " + text_missing)
+  debug_assert(text_missing.contains("is not one it can post to"), "missing thread must include failure reason: " + text_missing)
+
+  // Branch B: try_post_connect_async returns Some(Some(isError)) synchronously (empty notice text).
+  let said_sync_err = "Asked build-box's owner lin@example.com for access (request rq_sync_empty). Wait for their reply."
+  let to_existing = "C777/1700.1"
+  let res_sync_err = said_with_rig_notice(
+    w,
+    stop,
+    None,
+    owner.poster(),
+    Some(db),
+    None,
+    key,
+    "ws1",
+    host_devices::StationUseSaid::{ said: said_sync_err, notice: Some((to_existing, "")) },
+  )
+  debug_assert(prop(res_sync_err, "isError") is Bool(true), "sync post error must return isError=true")
+  let text_sync_err = rns_result_text(res_sync_err)
+  debug_assert(text_sync_err.contains(said_sync_err), "sync post error must preserve asked.said: " + text_sync_err)
+  debug_assert(text_sync_err.contains("rq_sync_empty"), "sync post error must preserve request id: " + text_sync_err)
+  debug_assert(text_sync_err.contains("Notice could not be posted to " + to_existing + ":"), "sync post error must name target thread: " + text_sync_err)
+  debug_assert(text_sync_err.contains("a post needs text"), "sync post error must include failure reason: " + text_sync_err)
+
+  db.close()
+  store.close()
+}
+
+test "fb232: said_with_rig_notice preserves asked.said on async connect post failure" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/fb232-async-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  let (store, db, key) = rns_seed_db(dir)
+  db.close()
+  let owner = wt_test_owner(dir)
+  let cancelled_stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(cancelled_stop)
+
+  let said = "Asked build-box's owner lin@example.com for access (request rq_async_stop). Wait for their reply."
+  let to = "C777/1700.1"
+  let res = said_with_rig_notice(
+    w,
+    cancelled_stop,
+    None,
+    owner.poster(),
+    None,
+    None,
+    key,
+    "ws1",
+    host_devices::StationUseSaid::{ said: said, notice: Some((to, "Requesting build-box for build")) },
+  )
+  debug_assert(prop(res, "isError") is Bool(true), "async connect post failure must return isError=true")
+  let text = rns_result_text(res)
+  debug_assert(text.contains(said), "async failure must preserve asked.said: " + text)
+  debug_assert(text.contains("rq_async_stop"), "async failure must preserve request id: " + text)
+  debug_assert(text.contains("Notice could not be posted to " + to + ":"), "async failure must name target thread: " + text)
+  debug_assert(text.contains("station stopping"), "async failure must include failure reason: " + text)
+
+  store.close()
+}

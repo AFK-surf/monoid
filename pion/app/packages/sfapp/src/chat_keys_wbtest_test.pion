@@ -15,9 +15,11 @@ import "ui"
 // passes the key on.
 
 ///|
-/// The fixture's chat on 大屏 with a Mac's keys, its calls kept in `calls` and answered; its agents' `status` as given.
-fn keyed_chat(calls : Array[Made], status? : String, mode? : String, watch? : String, newer? : Bool, focus_keys? : Array[(String, String)], h? : Double, archive_key? : (String, String)) -> ui::Tester {
+/// The fixture's chat on 大屏 with a Mac's keys, its calls kept in `calls` and answered; its agents' `status` as given,
+/// their session's lead `lead` (`watch`: keeping watch, 监控中) where given.
+fn keyed_chat(calls : Array[Made], status? : String, lead? : String, mode? : String, watch? : String, newer? : Bool, focus_keys? : Array[(String, String)], h? : Double, archive_key? : (String, String)) -> ui::Tester {
   let status = match status { Some(x) => x, None => "idle" }
+  let lead = match lead { Some(x) => x, None => "" }
   let mode = match mode { Some(x) => x, None => "chat" }
   let watch = match watch { Some(x) => x, None => "" }
   let newer = match newer { Some(x) => x, None => false }
@@ -76,13 +78,22 @@ fn keyed_chat(calls : Array[Made], status? : String, mode? : String, watch? : St
         o.set("watch", codec::Json::Object(collections::ordered_map_from_array([("ask", codec::Json::String(watch))])))
         sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(o)) }
       }
-      Some(codec::Json::Object(m)) if name == "chat" && status != "idle" => {
+      Some(codec::Json::Object(m)) if name == "chat" && (status != "idle" || lead != "") => {
         let o = m.copy()
         o.set("agents", codec::Json::Array(collections::arr_map(settings::items(Some(codec::Json::Object(m)), "agents"), fn(a) {
           match a {
             codec::Json::Object(am) => {
               let w = am.copy()
               w.set("status", codec::Json::String(status))
+              if lead != "" {
+                let sm = match collections::ordered_map_get_mapkey(am, "session") {
+                  Some(codec::Json::Object(x)) => x.copy()
+                  _ => collections::ordered_map_new()
+                }
+                sm.set("statusLead", codec::Json::String(lead))
+                sm.set("statusText", codec::Json::String("监控中"))
+                w.set("session", codec::Json::Object(sm))
+              }
               codec::Json::Object(w)
             }
             _ => a
@@ -151,6 +162,27 @@ test "the head of an agent's history beside the chat stops its turn while it wor
   t.frame()
   if !(in_panel(t, "停止").length() == 0) { panic("assert_eq failed at chat_keys_wbtest.mbt:141") }
   if !(in_panel(t, "只看收发").length() == 1) { panic("assert_eq failed at chat_keys_wbtest.mbt:142") }
+}
+
+///|
+test "an agent keeping watch (监控中, at rest): ⌘. stops it (session.stop by its key), and the head of its history beside the chat has its stop" {
+  let calls : Array[Made] = []
+  let t = keyed_chat(calls, lead="watch")
+  t.key(ui::key_of_char('.'), mods=ui::mod_cmd)
+  t.draw()
+  let made = named(calls, "session.stop")
+  if made.length() != 1 || settings::text(Some(made[0].params), "station") != "ws1/st1" || settings::text(Some(made[0].params), "key") != "s-c1" { panic("⌘.: session.stop for s-c1") }
+  let calls : Array[Made] = []
+  let t = keyed_chat(calls, lead="watch", mode="chat-history-side")
+  t.frame()
+  t.frame()
+  let stops = collections::arr_filter(t.all(.Button, label="停止"), fn(b) { b.rect.0 > 800.0 })
+  if stops.length() != 1 { panic("its history's head: one stop: " + t.semantics_dump()) }
+  let (x, y, w, h) = stops[0].rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.draw()
+  let made = named(calls, "session.stop")
+  if made.length() != 1 || settings::text(Some(made[0].params), "key") != "s-c1" { panic("its history's stop: session.stop for s-c1") }
 }
 
 ///|

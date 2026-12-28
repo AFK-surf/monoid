@@ -12,15 +12,27 @@
 use std::io::{self, ErrorKind, Read, Write};
 
 pub const SERVICE_NAME: &str = "StillfailScreenService";
-pub const SERVICE_DISPLAY_NAME: &str = "still.fail Screen Service";
-pub const SERVICE_DESCRIPTION: &str = "Allows still.fail remote screens to interact with UAC prompts, elevated windows, and the lock screen.";
+/// The product whose name Windows shows when whoever installs gives none (`--product`): stations from before.
+pub const DEFAULT_PRODUCT: &str = "still.fail"; // brand: the one the program was of before it was told
 pub const PIPE_NAME: &str = r"\\.\pipe\stillfail-screen-svc-v1";
-pub const INSTALL_DIR: &str = r"C:\Program Files\still.fail\screen-service";
+pub const INSTALL_DIR: &str = r"C:\Program Files\still.fail\screen-service"; // brand: a path kept
 pub const INSTALL_EXE: &str = "stillfail-screen-svc.exe";
-pub const REG_SUBKEY: &str = r"SOFTWARE\still.fail\ScreenService";
+pub const REG_SUBKEY: &str = r"SOFTWARE\still.fail\ScreenService"; // brand: a key kept
 pub const REG_USER_SID: &str = "AllowedUserSid";
 pub const REG_VERSION: &str = "Version";
 pub const PROTO_VERSION: u32 = 1;
+
+/// What Windows' own list of services says of it, by the product that installs it: the service itself is one a machine,
+/// under the names above whichever product's it is.
+pub fn shown(product: Option<&str>) -> (String, String) {
+    let product = product
+        .filter(|p| !p.is_empty() && p.len() <= 40 && p.chars().all(|c| c.is_ascii_alphanumeric() || " .-".contains(c)))
+        .unwrap_or(DEFAULT_PRODUCT);
+    (
+        format!("{product} Screen Service"),
+        format!("Allows {product} remote screens to interact with UAC prompts, elevated windows, and the lock screen."),
+    )
+}
 
 /// Upper bound on any framed pipe message (4K BGRA = 33.2 MiB; 64 MiB leaves headroom without unbounded allocation).
 pub const MAX_MSG_BYTES: usize = 64 * 1024 * 1024;
@@ -193,6 +205,16 @@ mod tests {
         let bad = [KIND_FRAME, 0x05, 0x00, 0x00, 0x00]; // 80 MiB
         let err = read_msg(&mut &bad[..], MAX_MSG_BYTES).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn shows_the_name_of_the_product_that_installs_it() {
+        let (name, what) = shown(Some("monoid"));
+        assert_eq!(name, "monoid Screen Service");
+        assert!(what.starts_with("Allows monoid remote screens "), "{what}");
+        for none in [None, Some(""), Some("a\nb"), Some("--dir=\"x\"")] {
+            assert_eq!(shown(none).0, "still.fail Screen Service", "{none:?}");
+        }
     }
 
     #[test]

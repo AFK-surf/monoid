@@ -133,7 +133,7 @@ fn cg_make_lock_two_members(
     ("kind", form::Json::Str("genesis")),
     ("body", body),
   ])
-  let h = match station_rules_bridge::entry_hash(unsigned) { Ok(v) => v; Err(e) => panic(e) }
+  let h = match station_rules_bridge::entry_hash(unsigned) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
   let sig_hex = cg_lock_sig_hex(alice_seed, h)
   let signed_entry = form::Json::Obj([
     ("v", form::Json::Num(1.0)),
@@ -145,7 +145,7 @@ fn cg_make_lock_two_members(
     ("body", body),
     ("sig", form::Json::Obj([("key", form::Json::Str(alice_pub)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(sig_hex))])),
   ])
-  let st = match station_rules_bridge::genesis(signed_entry) { Ok(s) => s; Err(e) => panic(e) }
+  let st = match station_rules_bridge::genesis(signed_entry) { Ok(s) => s; Err(e) => panic(lock::error_msg(e)) }
   (st, alice_pub, bob_pub)
 }
 
@@ -217,7 +217,7 @@ test "parity(vault-cross-workspace): browse -> ask -> adversarial POST /grants -
   let opened_box : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
   let reads = match opened_box { Ok(b) => b; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  let actor = VaultActor::{ reads: reads, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new() }
+  let actor = VaultActor::{ reads: reads, path: path, stop: stop, held: Mutex::new(HeldLeases::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0), handover: VaultHandover::new() }
   let door = VaultDoor::{ actor: actor, data: dir, stop: stop, station: "st1" }
   let lock_fn = fn(_w : String) -> Option[lock::LockState] { Some(lock_st) }
   let plain_no = fn() -> Bool { false }
@@ -291,9 +291,16 @@ test "parity(vault-cross-workspace): browse -> ask -> adversarial POST /grants -
   }
   debug_assert(st_after_spoof_deny == "pending", "request stays pending after spoofed denial so owner can still decide")
 
-  // P1-1b: Direct approve_locked with empty viewer_email MUST fail closed (never skip owner check)
+  // P1-1b: One from before says no account (`ownerSub`): approve_locked with empty viewer_email MUST fail closed (never
+  // skip owner check). One that says it goes by it alone.
+  let own_sub = fn(sql : String) -> Unit { let _ = fc_ok(db.run(sql, [text(ws_b), text(asked.request)]), "owner sub") }
+  own_sub("UPDATE vault_requests SET body=json_set(body,'$.ownerSub','bob') WHERE ws=? AND id=?")
+  let not_hers = actor.approve_locked(ws_b, ws_b, "alice", station_vault::lock_view_of(lock_st), make_grant(alice_seed, ws_a, "once", grant_now + 600L), grant_now, roster=Some(lock_st))
+  debug_assert(match not_hers { Err(Refused(403, msg)) => msg.contains("only the owner"); _ => false }, "another account's, whatever email")
+  own_sub("UPDATE vault_requests SET body=json_remove(body,'$.ownerSub') WHERE ws=? AND id=?")
   let direct_empty = actor.approve_locked(ws_b, ws_b, "alice", station_vault::lock_view_of(lock_st), make_grant(alice_seed, ws_a, "once", grant_now + 600L), grant_now)
   debug_assert(match direct_empty { Err(Refused(403, msg)) => msg.contains("only the owner"); _ => false }, "empty viewer_email fails closed")
+  own_sub("UPDATE vault_requests SET body=json_set(body,'$.ownerSub','alice') WHERE ws=? AND id=?")
 
   // P1-1c: Listing whose owner does not match request owner fails closed on approve_locked
   let saved_cl = match db.first("SELECT body FROM vault_cross_listings WHERE ws=? AND session='s1' AND item=?", [text(ws_b), text(item_a)]) { Ok(Some(r)) => row_text(r, "body"); _ => panic("saved_cl") }
@@ -445,21 +452,21 @@ test "parity(vault): ES256 p256 signing, multi-station ?copy=1 vault/item conver
     ("gateways", form::Json::Arr([])),
   ])
   let g0_u = form::Json::Obj([("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(0.0)), ("prev", form::Json::Null), ("at", form::Json::Num(1000.0)), ("kind", form::Json::Str("genesis")), ("body", body)])
-  let h0 = match station_rules_bridge::entry_hash(g0_u) { Ok(v) => v; Err(e) => panic(e) }
+  let h0 = match station_rules_bridge::entry_hash(g0_u) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
   let g0 = form::Json::Obj([
     ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(0.0)), ("prev", form::Json::Null), ("at", form::Json::Num(1000.0)), ("kind", form::Json::Str("genesis")), ("body", body),
     ("sig", form::Json::Obj([("key", form::Json::Str(alice_pub)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(cg_lock_sig_hex(alice_seed, h0)))])),
   ])
-  let st0 = match station_rules_bridge::genesis(g0) { Ok(s) => s; Err(e) => panic(e) }
+  let st0 = match station_rules_bridge::genesis(g0) { Ok(s) => s; Err(e) => panic(lock::error_msg(e)) }
   // Admin alice adds a device under bob's name (own=false)
   let fake_body = form::Json::Obj([("id", form::Json::Str(fake_dev)), ("sub", form::Json::Str("bob")), ("kind", form::Json::Str("app")), ("label", form::Json::Str("fake")), ("sign_key", form::Json::Str(fake_pub))])
   let e1_u = form::Json::Obj([("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(1.0)), ("prev", form::Json::Str(st0.head)), ("at", form::Json::Num(1100.0)), ("kind", form::Json::Str("device")), ("body", fake_body)])
-  let h1 = match station_rules_bridge::entry_hash(e1_u) { Ok(v) => v; Err(e) => panic(e) }
+  let h1 = match station_rules_bridge::entry_hash(e1_u) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
   let e1 = form::Json::Obj([
     ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(1.0)), ("prev", form::Json::Str(st0.head)), ("at", form::Json::Num(1100.0)), ("kind", form::Json::Str("device")), ("body", fake_body),
     ("sig", form::Json::Obj([("key", form::Json::Str(alice_pub)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(cg_lock_sig_hex(alice_seed, h1)))])),
   ])
-  let lock_st = match station_rules_bridge::apply(st0, e1, None) { Ok(s) => s; Err(e) => panic(e) }
+  let lock_st = match station_rules_bridge::apply(st0, e1, None) { Ok(s) => s; Err(e) => panic(lock::error_msg(e)) }
   debug_assert(match lock_st.devices.get(fake_dev) { Some(d) => !d.own; None => false }, "admin-added device has own=false")
 
   let mk_ctx = fn(db : sql_db::Db) -> station_vault::VaultRouteCtx {
@@ -608,7 +615,7 @@ test "parity(vault-cross-workspace): cross-workspace browser lease with collidin
   // Seed a colliding local vault/item in destination workspace ws_b shared with bob + bob's box cert!
   let bob_box = "x25519:" + crypto::bytes_to_hex(match crypto::x25519_public_key(test_seed32(93)) { Ok(b) => b; Err(_) => panic("x25519") })
   let bob_cert = test_sign_vault_record(form::Json::Obj([("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws_b)), ("device", form::Json::Str(bob_dev)), ("box", form::Json::Str(bob_box)), ("at", form::Json::Num(1000.0))]), station_vault::TAG_BOX, bob_seed)
-  let _ = fc_ok(db.run("INSERT INTO vault_boxes(ws,device,body) VALUES(?,?,?)", [text(ws_b), text(bob_dev), text(base_codec::json_stringify(bob_cert))]), "bob box")
+  let _ = fc_ok(db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES(?,?,json_extract(?3, '$.sig.key'),?3)", [text(ws_b), text(bob_dev), text(base_codec::json_stringify(bob_cert))]), "bob box")
   let _ = fc_ok(db.run("INSERT INTO vaults(ws,id,seq,body) VALUES(?,?,0,'{\"epoch\":0,\"members\":[\"alice\",\"bob\"]}')", [text(ws_b), text(same_vault)]), "colliding local vault")
   let _ = fc_ok(db.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES(?,?,?,0,'{\"epoch\":0,\"listing\":{\"name\":\"Local Browser\",\"kind\":\"browser\",\"modes\":[\"browser\"],\"hosts\":[\"example.com\"]}}')", [text(ws_b), text(same_vault), text(same_item)]), "colliding local item")
 
@@ -623,7 +630,7 @@ test "parity(vault-cross-workspace): cross-workspace browser lease with collidin
   let opened_box : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
   let reads = match opened_box { Ok(b) => b; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  let actor = VaultActor::{ reads: reads, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new() }
+  let actor = VaultActor::{ reads: reads, path: path, stop: stop, held: Mutex::new(HeldLeases::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0), handover: VaultHandover::new() }
   let caller = Caller::{ token: "tok1", workspace: ws_b }
   let now_sec = 1700002000L
   let q = UseRequest::{ id: "r_cb1", item: same_item, mode: "browser", hosts: ["example.com"], reason: "sign in", command: "", timeout: ("idle", 3600) }
@@ -641,7 +648,7 @@ test "parity(vault-cross-workspace): cross-workspace browser lease with collidin
     ("scope", form::Json::Str("hour")), ("timeout", form::Json::Obj([("kind", form::Json::Str("idle")), ("seconds", form::Json::Num(3600.0))])),
     ("exp", form::Json::Num((now_sec + 3600L).to_double())), ("secret", form::Json::Str(sealed)), ("at", form::Json::Num(now_sec.to_double())),
   ]), station_vault::TAG_GRANT, alice_seed)
-  match actor.approve_locked(ws_b, ws_b, "alice", station_vault::lock_view_of(lock_st), grant_json, now_sec, viewer_email="alice@x.com") {
+  match actor.approve_locked(ws_b, ws_b, "alice", station_vault::lock_view_of(lock_st), grant_json, now_sec, roster=Some(lock_st)) {
     Ok(_) => ()
     Err(e) => panic("approve cross browser: " + grant_error(e))
   }

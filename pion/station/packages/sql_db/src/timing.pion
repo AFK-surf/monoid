@@ -96,10 +96,10 @@ pub struct SqlWaitBucket {
 }
 
 pub struct SqlQueryWindow {
-  pub count : Int
-  pub total_ms : Int64
-  pub max_ms : Int64
-  pub slow_count : Int
+  pub mut count : Int
+  pub mut total_ms : Int64
+  pub mut max_ms : Int64
+  pub mut slow_count : Int
   pub slow_events : Array[SqlSlowEvent]
   pub by : Map[String, SqlWaitBucket]
 }
@@ -119,37 +119,28 @@ let g_sql_window : Mutex[SqlQueryWindow] = Mutex::new(empty_query_window())
 
 fn record_global_sql_timing(op : String, sql : String, elapsed_ms : Int64, rows : Int, failed : Option[String]) -> Unit {
   let ms = if elapsed_ms < 0L { 0L } else { elapsed_ms }
-  let w = g_sql_window.lock()
-  let next_by = w.by
-  if ms >= SQL_WAITED_MS {
-    let prev = next_by.get(op).unwrap_or(SqlWaitBucket::{ ms: 0L, calls: 0 })
-    next_by.set(op, SqlWaitBucket::{ ms: prev.ms + ms, calls: prev.calls + 1 })
-  }
-  let next_events = w.slow_events
-  let mut next_slow = w.slow_count
-  if ms >= SQL_SLOW_MS {
-    next_slow = next_slow + 1
-    if next_events.length() < SQL_WINDOW_MAX_EVENTS {
-      next_events.push(SqlSlowEvent::{ sql: short_sql_text(sql), ms: ms, rows: rows, by: op, failed: failed })
+  // (read and written under the lock in one step, never a `lock()` handing the window out)
+  g_sql_window.with_lock(fn(w : SqlQueryWindow) -> Unit {
+    if ms >= SQL_WAITED_MS {
+      let prev = w.by.get(op).unwrap_or(SqlWaitBucket::{ ms: 0L, calls: 0 })
+      w.by.set(op, SqlWaitBucket::{ ms: prev.ms + ms, calls: prev.calls + 1 })
     }
-  }
-  g_sql_window.set(SqlQueryWindow::{
-    count: w.count + 1,
-    total_ms: w.total_ms + ms,
-    max_ms: if ms > w.max_ms { ms } else { w.max_ms },
-    slow_count: next_slow,
-    slow_events: next_events,
-    by: next_by,
+    if ms >= SQL_SLOW_MS {
+      w.slow_count = w.slow_count + 1
+      if w.slow_events.length() < SQL_WINDOW_MAX_EVENTS {
+        w.slow_events.push(SqlSlowEvent::{ sql: short_sql_text(sql), ms: ms, rows: rows, by: op, failed: failed })
+      }
+    }
+    w.count = w.count + 1
+    w.total_ms = w.total_ms + ms
+    if ms > w.max_ms { w.max_ms = ms }
   })
-  g_sql_window.unlock()
 }
 
 /// Snapshot and reset the process-wide SQL timing window (matches `takeQueries()` in `timed.ts`).
 pub fn take_query_window() -> SqlQueryWindow {
-  let snap = g_sql_window.lock()
-  g_sql_window.set(empty_query_window())
-  g_sql_window.unlock()
-  snap
+  // (the window taken out and an empty one put in, under the lock in one step)
+  g_sql_window.replace(empty_query_window())
 }
 
 /// Format top `most` waited SQL ops as `<who> <ms>ms×<calls>; ...` (matches `longestWaits`).
@@ -206,19 +197,74 @@ pub fn Db::with_timing_label[T](self : Db, label : String, f : () -> T) -> T {
   res
 }
 
-fn Db::timing_now(self : Db) -> Int64 {
-  match self.timing_clock {
-    Some(f) => f()
-    None => clock_monotonic_us() / 1000L
+/// Once `from` says when (`clock_monotonic_us`, 0 not yet), this connection waits for others' locks `ms` in all from then
+/// on, a wait under way then too, whatever its busy timeout is for one: with nothing left, a statement that finds the
+/// store locked fails at once. For what many writes in a row may not hold up (a stop), where a lock may stay for as long
+/// as its holder likes. Told by the statements that begin a transaction and by those a lock refused: another that got
+/// its lock in the end is not counted.
+pub fn Db::lock_waits_most(self : Db, ms : Int64, from : () -> Int64) -> Unit {
+  self.lock_left = -1L
+  self.lock_from = Some((from, if ms < 0L { 0L } else { ms }))
+}
+
+fn Db::lock_bounded(self : Db) -> Bool { self.lock_left >= 0L || self.lock_from.is_some() }
+
+// Whether the bound began just now.
+fn Db::lock_bound_begun(self : Db) -> Bool {
+  match self.lock_from {
+    Some((from, ms)) => {
+      let at = from()
+      if at <= 0L { return false }
+      self.lock_from = None
+      self.lock_began_us = at
+      self.lock_left = ms
+      true
+    }
+    None => false
   }
 }
 
+fn busy_pragma(ms : Int) -> String { "PRAGMA busy_timeout = " + ms.to_string() }
+
+// `ms`, or what is left of the bound where that is less.
+fn Db::lock_most(self : Db, ms : Int) -> Int {
+  if self.lock_left >= 0L && ms.to_int64() > self.lock_left { self.lock_left.to_int() } else { ms }
+}
+
+// The busy timeout no longer than what is left. Only ever lowered: a step that waits for less, or for nothing, keeps what
+// it set. Straight on SQLite: no statement of this connection's to its observer, meter or clock, nor a setting it was
+// given. A stop word or a budget has a wait of its own, which setting this would end: lowered as it is let go of
+// (`busy_back`).
+fn Db::lock_timeout_within(self : Db) -> Unit {
+  let most = self.lock_most(self.busy_ms)
+  if most == self.busy_ms || self.armed || self.stop_word is Some(_) { return }
+  if self.raw.exec(busy_pragma(most)) is Ok(_) { self.busy_ms = most }
+}
+
+// A stop word or a budget let go of: SQLite's layer put back the busy timeout from before it, whatever was left by then.
+fn Db::busy_back(self : Db) -> Unit {
+  if self.busy_held >= 0 {
+    self.busy_ms = self.busy_held
+    self.busy_held = -1
+  }
+  self.lock_timeout_within()
+}
+
 fn Db::timing_finish(self : Db, op : String, sql : String, t0 : Int64, rows : Int, failed : Option[String]) -> Unit {
-  if !self.timing_global && self.timing.is_none() {
+  if !self.timing_global && self.timing.is_none() && !self.lock_bounded() {
     return
   }
-  let elapsed = self.timing_now() - t0
+  let elapsed = self.timing_end() - t0
   let ms = if elapsed < 0L { 0L } else { elapsed }
+  if self.lock_bounded() && ms > 0L && (takes_write_lock(sql) || (match failed { Some(m) => m.contains("is locked"); None => false })) {
+    let _ = self.lock_bound_begun()
+    if self.lock_left >= 0L {
+      let since = (clock_monotonic_us() - self.lock_began_us) / 1000L
+      let waited = if ms < since { ms } else { since }
+      self.lock_left = if waited < self.lock_left { self.lock_left - waited } else { 0L }
+      self.lock_timeout_within()
+    }
+  }
   let who = if self.timing_label != "" { self.timing_label } else { op }
   if self.timing_global {
     record_global_sql_timing(who, sql, ms, rows, failed)

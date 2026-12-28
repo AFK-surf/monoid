@@ -354,3 +354,145 @@ test "stops: held and dragged fast, its thumb drawn whole down a box that cuts w
   t.run_for(ui::move_most_ms * 2.0)
   if !(chosen.get() == 0) { panic("assert_eq failed at stops_wbtest.mbt:358") }
 }
+
+///|
+test "stops: Comma's at none of its levels says its unset name, muted, in the room its levels' names keep; its first stop tapped is picked" {
+  let labels = ["Low", "Medium", "High", "Maximum"]
+  let (chosen, state, picks) = (signals::signal(-1), Stops::new(), ({ let v : Array[Int] = []; v }))
+  let t = ui::Tester::new(fn(_c) { }, w=360.0, h=200.0, platform=2, loc="src/controls/stops_wbtest.mbt:150:11-150:69@ui")
+  set_comma_look(true)
+  ui::set_view_app(fn(root) {
+    root.padding(.Is((20.0, 20.0, 20.0, 20.0)), loc="src/controls/stops_wbtest.mbt:152:5-152:47@ui") |> ignore
+    root.box(fn(r) {
+      r.row(.Is(true), loc="src/controls/stops_wbtest.mbt:154:7-154:22@ui") |> ignore
+      stops_node(r, fn() { labels }, fn() { chosen.get() }, state, said="思考深度", on_pick=fn(i) { picks.push(i) }, unset=fn() { "默认" }, loc="src/controls/stops_wbtest.mbt:155:7-155:113@ui")
+      |> ignore
+    }, loc="src/controls/stops_wbtest.mbt:153:5-157:7@ui")
+    |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let s = t.get(view::Role::Slider, label="思考深度")
+  if !(s.value == "默认") { panic("unset readout said \{s.value}") }
+  if !(stops_named(t, labels) == []) { panic("a level named while at none") }
+  if !(collections::arr_iter(t.words()).any(fn(w) { w.0 == "默认" })) { panic("unset name not drawn") }
+  let ink_of = fn(w : String) { collections::arr_map(collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.words == w }), fn(d) { d.ink }) }
+  if ink_of("默认") != [ui::tree_theme().color(.Muted)] { panic("unset name not muted") }
+  let (x, y, w, h) = s.rect
+  // its first stop tapped: the thumb already rests there, picked all the same, the track where it was
+  t.tap(x + 3.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(picks == [0]) { panic("first stop not picked: \{picks.length()}") }
+  if !(stops_named(t, labels) == ["Low"]) { panic("first level not named") }
+  let after = t.get(view::Role::Slider, label="思考深度")
+  if !(after.value == "Low") { panic("picked readout said \{after.value}") }
+  if after.rect.0 != x || after.rect.2 != w { panic("track moved as its name changed") }
+  let named = ink_of("Low")
+  if named.length() != 1 || named[0] == ui::tree_theme().color(.Muted) { panic("a chosen level muted") }
+  t.dispose()
+  set_comma_look(false)
+}
+
+///|
+/// A desktop window with Comma's stops of `labels()` in it, at `chosen` as its caller says; what was picked in it.
+fn stops_comma_run(labels : signals::Signal[Array[String]], chosen : signals::Signal[Int], state : Stops, picks : Array[Int]) -> ui::Tester {
+  let t = ui::Tester::new(fn(_c) { }, w=360.0, h=200.0, platform=0, loc="src/controls/stops_wbtest_test.pion:1@ui")
+  set_comma_look(true)
+  ui::set_view_app(fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((20.0, 20.0, 20.0, 20.0)), loc="src/controls/stops_wbtest_test.pion@ui") |> ignore
+    root.box(fn(r) {
+      r.row(.Is(true), loc="src/controls/stops_wbtest_test.pion@ui") |> ignore
+      stops_node(r, fn() { labels.get() }, fn() { chosen.get() }, state, said="思考深度", on_pick=fn(i) { picks.push(i) }, unset=fn() { "默认" }, loc="src/controls/stops_wbtest_test.pion@ui")
+      |> ignore
+    }, loc="src/controls/stops_wbtest_test.pion@ui")
+    |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "stops: Comma's with one level at it: its track's far end pressed or End keyed, it stays at that level, named" {
+  let (labels, chosen, state, picks) = (signals::signal(["Low"]), signals::signal(0), Stops::new(), ({ let v : Array[Int] = []; v }))
+  let t = stops_comma_run(labels, chosen, state, picks)
+  let (x, y, w, h) = t.get(view::Role::Slider, label="思考深度").rect
+  t.tap(x + w - 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  let tapped = t.get(view::Role::Slider, label="思考深度").value
+  t.act(view::Role::Slider, .Focus, label="思考深度")
+  t.key(ui::key_code_end)
+  t.run_for(ui::move_most_ms)
+  let keyed = t.get(view::Role::Slider, label="思考深度").value
+  let named = stops_named(t, ["Low"])
+  t.dispose()
+  set_comma_look(false)
+  if tapped != "Low" || keyed != "Low" || named != ["Low"] || picks != [] {
+    panic("tapped \{tapped}, keyed \{keyed}, named \{named.length()}, picks \{picks.length()}")
+  }
+}
+
+///|
+test "stops: Comma's with one level at none: its track pressed picks that one level" {
+  let (labels, chosen, state, picks) = (signals::signal(["Low"]), signals::signal(-1), Stops::new(), ({ let v : Array[Int] = []; v }))
+  let t = stops_comma_run(labels, chosen, state, picks)
+  let before = t.get(view::Role::Slider, label="思考深度").value
+  let (x, y, w, h) = t.get(view::Role::Slider, label="思考深度").rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  let after = t.get(view::Role::Slider, label="思考深度").value
+  t.dispose()
+  set_comma_look(false)
+  if before != "默认" || after != "Low" || picks != [0] {
+    panic("before \{before}, after \{after}, picks \{picks.length()}")
+  }
+}
+
+///|
+test "stops: Comma's levels cut to one under a pick not yet said back, its caller saying the same: it shows what its caller says, never a level it has not" {
+  for said in [-1, 0] {
+    let seven = ["Minimal", "Low", "Medium", "High", "Very high", "Maximum", "Ultra"]
+    let (labels, chosen, state, picks) = (signals::signal(seven), signals::signal(said), Stops::new(), ({ let v : Array[Int] = []; v }))
+    let t = stops_comma_run(labels, chosen, state, picks)
+    let (x, y, w, h) = t.get(view::Role::Slider, label="思考深度").rect
+    // (the sixth stop of seven pressed: Maximum picked, its caller saying what it said yet)
+    t.tap(x + 10.0 + (w - 20.0) * 5.0 / 6.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    let picked = t.get(view::Role::Slider, label="思考深度").value
+    // another model, one level, its caller saying what it said before (none, or that one level): nothing of it news
+    stops_told(t, fn() { labels.set(["Low"]) })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let now = t.get(view::Role::Slider, label="思考深度").value
+    let want = if said < 0 { "默认" } else { "Low" }
+    let shown = state.shown
+    t.dispose()
+    set_comma_look(false)
+    if picks != [5] || picked != "Maximum" || now != want || shown != said {
+      panic("said \{said}: picks \{picks.length()}, picked \{picked}, now \{now}, shown \{shown}")
+    }
+  }
+}
+
+///|
+test "stops: Comma's made again on its state with one level, after a pick of the fifth of seven not yet said back: it says its unset name, at none" {
+  let (chosen, state, picks) = (signals::signal(-1), Stops::new(), ({ let v : Array[Int] = []; v }))
+  let t = stops_comma_run(signals::signal(["Minimal", "Low", "Medium", "High", "Very high", "Maximum", "Ultra"]), chosen, state, picks)
+  let (x, y, w, h) = t.get(view::Role::Slider, label="思考深度").rect
+  // (the fifth stop of seven pressed: Very high picked, its caller saying none yet)
+  t.tap(x + 10.0 + (w - 20.0) * 4.0 / 6.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  let picked = t.get(view::Role::Slider, label="思考深度").value
+  t.dispose()
+  // another model's stops, one level, on the state the first kept
+  let again = stops_comma_run(signals::signal(["Low"]), chosen, state, picks)
+  let now = again.get(view::Role::Slider, label="思考深度").value
+  let named = stops_named(again, ["Low"])
+  let shown = state.shown
+  again.dispose()
+  set_comma_look(false)
+  if picks != [4] || picked != "Very high" || now != "默认" || named != [] || shown != -1 {
+    panic("picks \{picks.length()}, picked \{picked}, now \{now}, named \{named.length()}, shown \{shown}")
+  }
+}

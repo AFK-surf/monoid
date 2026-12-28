@@ -1,0 +1,106 @@
+// Regression tests for `host_main` v13 fast-path `add_letters_table` warning surfacing and
+// `station_store::add_letters_table` legacy `letter_deliveries` reconciliation.
+
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn shc_recreate_legacy_ld(db : sql_db::Db) -> Unit {
+  debug_assert(
+    db.exec(
+      "DROP INDEX IF EXISTS letter_deliveries_pending;" +
+      "CREATE TABLE ld_legacy (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session));" +
+      "INSERT INTO ld_legacy(thread,n,session,delivered_at) SELECT thread,n,session,delivered_at FROM letter_deliveries;" +
+      "DROP TABLE letter_deliveries;" +
+      "ALTER TABLE ld_legacy RENAME TO letter_deliveries;" +
+      "CREATE INDEX letter_deliveries_pending ON letter_deliveries(session) WHERE delivered_at IS NULL;",
+    ).is_ok(),
+    "recreate legacy letter_deliveries without held_turn",
+  )
+}
+
+test "v13 fast path surfaces busy-lock warning for missing letter_deliveries.held_turn and stays write-free after recovery" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/v13-ld-held-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  v13g_cleanup_db(path)
+
+  let seed = match sql_db::Db::create(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("create seed db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(seed, wait_ms=5000, now_ms=1000L) is Ok(13), "init v13 schema")
+  shc_recreate_legacy_ld(seed)
+  debug_assert(seed.has_column("letter_deliveries", "held_turn") is Ok(false), "legacy ld lacks held_turn")
+  seed.close()
+
+  let lock = match sql_db::Db::attach(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("attach lock db: " + e.message)
+  }
+  debug_assert(lock.exec("BEGIN IMMEDIATE").is_ok(), "hold BEGIN IMMEDIATE")
+  match open_schema_db_detail(path, 2000L, nonfatal_busy_ms=20) {
+    Ok((Some(warn), false)) => {
+      debug_assert(warn.contains("add_letters_table"), "expected add_letters_table busy warning, got: " + warn)
+    }
+    Ok((warn, fresh)) =>
+    panic("expected Some(warn) and fresh=false under busy lock, got fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("open_schema_db_detail must not fail startup under busy lock: " + e)
+  }
+  let _ = lock.exec("ROLLBACK")
+  lock.close()
+
+  // Unlock -> reopen reconciles `letter_deliveries.held_turn` cleanly.
+  match open_schema_db_detail(path, 3000L) {
+    Ok((None, false)) => ()
+    Ok((warn, fresh)) =>
+    panic("expected clean recovery reopen, got fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("recovery reopen failed: " + e)
+  }
+  let check = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach check db: " + e.message)
+  }
+  debug_assert(check.has_column("letter_deliveries", "held_turn") is Ok(true), "held_turn added after unlock")
+  let dv_before = v13g_data_version(check)
+  let sv_before = v13g_schema_version(check)
+  check.close()
+
+  // Third reopen must be completely write-free (same data_version and schema_version).
+  match open_schema_db_detail(path, 3000L) {
+    Ok((None, false)) => ()
+    Ok((warn, fresh)) =>
+    panic("expected write-free reopen, got fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("third reopen failed: " + e)
+  }
+  let check2 = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach check2 db: " + e.message)
+  }
+  debug_assert(v13g_data_version(check2) == dv_before, "data_version unchanged on steady reopen")
+  debug_assert(v13g_schema_version(check2) == sv_before, "schema_version unchanged on steady reopen")
+  check2.close()
+  v13g_cleanup_db(path)
+}
+
+test "add_letters_table adds letter_deliveries.held_turn even when letters table is missing" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/v13-no-letters-ld-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  v13g_cleanup_db(path)
+
+  let db = match sql_db::Db::create(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, wait_ms=5000, now_ms=1000L) is Ok(13), "init v13 schema")
+  shc_recreate_legacy_ld(db)
+  debug_assert(db.exec("DROP TABLE letters").is_ok(), "drop letters table")
+  debug_assert(db.has_schema("table", "letters") is Ok(false), "letters missing")
+  debug_assert(db.has_column("letter_deliveries", "held_turn") is Ok(false), "ld.held_turn missing")
+
+  debug_assert(station_store::add_letters_table(db).is_ok(), "add_letters_table succeeds")
+  debug_assert(db.has_schema("table", "letters") is Ok(true), "letters restored")
+  debug_assert(db.has_column("letter_deliveries", "held_turn") is Ok(true), "ld.held_turn added despite missing letters")
+  db.close()
+  v13g_cleanup_db(path)
+}

@@ -10,7 +10,7 @@ fn take_back(w : World, data : String, program : String) -> Unit {
   let argv = [program, "--builder", "replica-restore", "--db", data + "/stillfail.db", "--data", data, "--now", now.to_string(), "--sep", "/"]
   let child = match proc::child_spawn(w, argv, proc::spawn_options()) {
     Ok(c) => c
-    Err(e) => { io_eprintln(w, "a lost station's chats not taken back: " + e); return }
+    Err(e) => { io_eprintln(w, "a lost station's chats not taken back: " + e.to_string()); return }
   }
   proc::child_close_stdin(w, child)
   let out = StringBuilder()

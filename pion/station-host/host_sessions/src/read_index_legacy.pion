@@ -54,8 +54,6 @@ fn pick_legacy_lookup_work(p : Map[String, Bool], turn_counter : AtomicInt) -> R
     (KEY_LEGACY_AGENT, ReadIndexWork::LegacyAgent),
     (KEY_LEGACY_LOGIN, ReadIndexWork::LegacyLogin),
     (KEY_LEGACY_EDITS, ReadIndexWork::LegacyEdits),
-    (KEY_DECISION_TIME, ReadIndexWork::DecisionTime),
-    (KEY_DECISION_SESSION, ReadIndexWork::DecisionSession),
   ]
   let start = turn_counter.fetch_add(1) % candidates.length()
   let base = if start < 0 { start + candidates.length() } else { start }

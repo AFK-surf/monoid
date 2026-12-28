@@ -1,0 +1,103 @@
+import "sql"
+
+test "keyed cache: settle, clear and reject incomplete generation spans" {
+  let db = rc_open(RowCacheMockDb::new())
+  let names = ["workspace", "account_doc"]
+  let g = DbGuard::new(names)
+  names.push("other")
+  rc_must(g.settle(db) is DbSettle::Reset && g.settle(db) is DbSettle::Kept, "settled")
+  let gens = [db.table_generation("workspace"), db.table_generation("account_doc")]
+  rc_must(!g.advance(db, [], gens) && !g.is_valid(), "short before")
+  let _ = g.settle(db)
+  rc_must(!g.advance(db, gens, [gens[0]]) && !g.is_current(db), "short after")
+  let cache : DbKeyedCache[Int] = DbKeyedCache::new(["workspace"], max_entries=2)
+  rc_must(cache.settle(db), "trusted")
+  cache.put("a", 1)
+  cache.put("b", 2)
+  cache.put("c", 3)
+  cache.clear()
+  rc_must(cache.entries.length() == 0 && cache.keys.length() == 0 && cache.next == 0 && !cache.is_current(db), "clear")
+  db.set_read_only(true)
+  rc_must(g.settle(db) is DbSettle::Unusable && !cache.settle(db), "read only")
+  db.close()
+}
+
+test "keyed cache: unbounded keys and negative hits" {
+  let db = rc_open(RowCacheMockDb::new())
+  let cache : DbKeyedCache[Option[String]] = DbKeyedCache::new(["workspace"])
+  let mut reads = 0
+  for _ in 0..<2 {
+    let value = unwrap_s(cache.get_or_try(db, "absent", fn() -> sql::SqlResult[Option[String]] {
+      reads += 1
+      sql::SqlResult::Ok(None)
+    }))
+    rc_must(value.is_none(), "negative")
+  }
+  cache.put("other", Some("v"))
+  cache.forget_prefix("abs")
+  rc_must(reads == 1 && cache.keys.length() == 0 && cache.entries.length() == 1, "no ring")
+  db.close()
+}
+
+test "keyed cache: step advances exact single-table delta and fails closed on divergence" {
+  let db = rc_open(RowCacheMockDb::new())
+  let db2 = rc_open(RowCacheMockDb::new())
+  let untrusted = rc_open(RowCacheMockDb::new(), trusted=false)
+  let cache : DbKeyedCache[Int] = DbKeyedCache::new(["workspace"], max_entries=4)
+  rc_must(cache.settle(db), "settle")
+  cache.put("keep", 7)
+  // Exact +1 self-write preserves other keys.
+  let _ = unwrap_s(db.run("UPDATE workspace SET id = id WHERE 0", []))
+  rc_must(cache.step(db, 1L) && cache.get("keep") == Some(7) && cache.is_current(db), "exact +1")
+  // Delta mismatch / external write clears guard and entries.
+  let _ = unwrap_s(db.run("UPDATE workspace SET id = id WHERE 0", []))
+  let _ = unwrap_s(db.run("UPDATE workspace SET id = id WHERE 0", []))
+  rc_must(!cache.step(db, 1L) && cache.length() == 0 && !cache.is_current(db), "delta mismatch")
+  // Negative delta fails closed and clears entries.
+  rc_must(cache.settle(db), "resettle")
+  cache.put("k", 1)
+  rc_must(!cache.step(db, -1L) && cache.length() == 0 && !cache.is_current(db), "negative delta")
+  // Different db handle fails closed.
+  rc_must(cache.settle(db), "resettle db2")
+  cache.put("k", 2)
+  rc_must(!cache.step(db2, 0L) && cache.length() == 0 && !cache.is_current(db), "other db")
+  // Rollback count divergence: rollback_soon bumps both any_table_gen (+1) and soon_rollback_count (+1).
+  // Passing delta=1L matches the new table generation, so only soon_rollback_count rejects both step calls.
+  let ws_gen_rb = db.table_generation("workspace")
+  let rb_before = db.soon_rollback_count()
+  rc_must(cache.settle(db), "resettle rollback")
+  cache.put("k", 3)
+  let _ = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE account_doc SET id = id WHERE 0", [])
+  })
+  db.rollback_soon()
+  rc_must(db.table_generation("workspace") == ws_gen_rb + 1L && db.soon_rollback_count() == rb_before + 1L, "rollback bumped gen and loss count")
+  rc_must(!cache.step(db, 1L) && cache.length() == 0 && !cache.is_current(db), "rollback-matching delta=1 rejected by cache")
+  // Also verify DbGuard::step(db, 1L) directly fails closed on rollback-only divergence.
+  let g_rb = DbGuard::new(["workspace"])
+  rc_must(g_rb.settle(db) is DbSettle::Reset, "g_rb settle")
+  let _ = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE account_doc SET id = id WHERE 0", [])
+  })
+  db.rollback_soon()
+  rc_must(db.table_generation("workspace") == ws_gen_rb + 2L && db.soon_rollback_count() == rb_before + 2L, "second rollback bumped gen and loss count")
+  rc_must(!g_rb.step(db, 1L) && !g_rb.is_valid(), "rollback-matching delta=1 rejected by guard")
+  // Read-only and untrusted handles fail closed.
+  rc_must(cache.settle(db), "resettle ro")
+  cache.put("k", 4)
+  db.set_read_only(true)
+  rc_must(!cache.step(db, 0L) && cache.length() == 0, "read only")
+  db.set_read_only(false)
+  let _ = cache.settle(db)
+  cache.put("k", 5)
+  rc_must(!cache.step(untrusted, 0L) && cache.length() == 0, "untrusted")
+  // Multi-table guard refuses step and clears.
+  let mg = DbGuard::new(["workspace", "account_doc"])
+  rc_must(mg.settle(db) is DbSettle::Reset && !mg.step(db, 0L) && !mg.is_valid(), "multi-table")
+  // Unsettled guard refuses step.
+  let g0 = DbGuard::new(["workspace"])
+  rc_must(!g0.step(db, 1L) && !g0.is_valid(), "unsettled")
+  db.close()
+  db2.close()
+  untrusted.close()
+}

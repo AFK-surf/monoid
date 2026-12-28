@@ -1,0 +1,31 @@
+import "codec"
+import "collections"
+import "core_bus"
+
+let hv_text : String = "{\"give\":{\"step\":\"signed\",\"going\":true,\"id\":\"r1\",\"account\":\"u1\",\"email\":\"lin@example.com\",\"exp\":1796000000,\"end\":\"signed\",\"intent\":\"nonce\"},\"take\":{\"step\":\"joined\",\"going\":true,\"id\":\"r2\",\"account\":\"u2\",\"email\":\"\",\"end\":null,\"standing\":\"outside\"},\"shut\":true,\"said\":\"join\"}"
+
+test "an account handed over told as a struct is read as its JSON is, each side none where there is none" {
+  guard wtw_read("handover", hv_text, handover_view_of) is Some(v) && v.give is Some(g) && v.take is Some(t) else { panic("its sides") }
+  if g.intent != Some("nonce") || g.exp != 1796000000L || t.end is Some(_) || t.standing != "outside" || !v.shut || v.said != "join" { panic("its fields") }
+  guard wtw_read("handover", "{\"give\":null,\"take\":null,\"shut\":false,\"said\":\"\"}", handover_view_of) is Some(n) else { panic("neither side") }
+  if n.give is Some(_) || n.take is Some(_) { panic("a side") }
+}
+
+test "what is said of an account handed over is never kept in last_said" {
+  let none : collections::OrderedMap[String, codec::Json] = ordered_none()
+  let params = codec::Json::Object(none)
+  for policy in [true, false] {
+    if !topic_policy_sensitive("handover", params) || topic_policy_lasting_by("handover", params, policy) || topic_policy_keep_by("handover", params, true, policy) != 0 || topic_policy_show_kept_by("handover", params, true, policy) { panic("kept") }
+  }
+  // (read by a page as it is told, a list that lasts beside it)
+  let mark = codec::Json::String("view 1")
+  guard core_bus::view_read("handover", hv_text) is Some(view) else { panic("no view") }
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  for x in [("profiles", 1), ("handover", 0)] {
+    last_said_set([])
+    dl_marked(mark, view, fn() { read_topic_state(src, x.0, none) |> ignore })
+    if last_said.v.length() != x.1 { panic(x.0 + ": kept in last_said " + last_said.v.length().to_string()) }
+  }
+  last_said_set([])
+  if handover_view_of(Some(mark)) is Some(_) { panic("said after it was let go of") }
+}

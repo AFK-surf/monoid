@@ -1,0 +1,90 @@
+import "base_codec"
+import "station_jobs"
+import "station_sys"
+
+test "slot broadcasts and renewals parse only changed login files" (w : World) {
+  station_sys::set_world(w)
+  let root = wqu_tmp_dir("slot-index")
+  let (original, h) = ss_make_sharing()
+  let s = Sharing::{ ..original, data: root }
+  let sb = StringBuilder::new()
+  for _ in 0..<153600 { sb.write_char('x') }
+  let padding = sb.to_string()
+  let login = fn(id : String, user : String) -> Unit {
+    let dir = root + "/homes/" + id
+    let doc = "{\"oauthAccount\":{\"emailAddress\":\"user-" + user + "@example.com\"},\"projects\":{\"test\":\"" + padding + "\"}}"
+    debug_assert(station_sys::mkdir_p(dir) && station_sys::write_file_atomic(dir + "/.claude.json", doc.to_bytes()), "write login")
+  }
+  let profiles : Array[String] = []
+  let active : Array[String] = []
+  let counts : Map[String, Int] = Map::new()
+  for i in 0..<52 {
+    let id = i.to_string()
+    login(id, id)
+    profiles.push("{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":" + (i + 3).to_string() + ",\"share\":{\"id\":\"sh-" + id + "\"}}")
+    active.push("{\"id\":\"sh-" + id + "\",\"session\":\"" + id + "\"}")
+    counts.set(id, i + 1)
+    s.state.hosted.set("sh-" + id, [("told", base_codec::json_obj([]))])
+  }
+  let config = "{\"profiles\":[" + profiles.join(",") + "]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", config.to_bytes()), "write profiles")
+  h.set_local_active(counts)
+  let request = share_json("{\"active\":[" + active.join(",") + "]}")
+  let run = fn(label : String, expected : Int64, first : String) -> Unit {
+    let before = s.slots.email_cache.parse_count
+    let start = clock_monotonic_us()
+    s.local_active_changed(1000L)
+    let mid = clock_monotonic_us()
+    let slots = jget(s.handle_slot_renew(1001L, "peer", request), "slots")
+    let end = clock_monotonic_us()
+    let parsed = s.slots.email_cache.parse_count - before
+    io_eprintln(w, "slot-index " + label + " parses=" + parsed.to_string() + " broadcast_us=" + (mid - start).to_string() + " renew_us=" + (end - mid).to_string())
+    debug_assert(parsed == expected, "parse count " + label)
+    for i in 0..<52 {
+      let id = i.to_string()
+      let key = if i == 0 { first } else { "account:user-" + id + "@example.com" }
+      debug_assert(s.slots.hosted["peer\x00" + id].account_key == key, "account " + id)
+      let slot = jget(slots, "sh-" + id)
+      debug_assert(jget(slot, "cap") is Num(n, _) && n.to_int() == i + 3, "cap " + id)
+      debug_assert(jget(slot, "otherActive") is Num(n, _) && n.to_int() == i + 1, "active " + id)
+      debug_assert(h.slot_of("sh-" + id) == "1:" + (i + 3).to_string(), "host view " + id)
+    }
+  }
+  run("cold", 52L, "account:user-0@example.com")
+  run("warm", 0L, "account:user-0@example.com")
+  login("0", "x")
+  run("replace", 1L, "account:user-x@example.com")
+  debug_assert(station_sys::unlink(root + "/homes/0/.claude.json"), "unlink")
+  run("delete", 0L, "profile:0")
+  h.stop()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "full share mailbox coalesces local counts and shuts down" (w : World) {
+  let (s, h) = ss_make_sharing()
+  debug_assert(h.input.send(ShareMsg::Changed), "fill mailbox")
+  scope(w, fn(sc : Scope) -> Unit {
+    let done : Channel[Bool] = Channel::new(1)
+    spawn(sc, fn() -> Unit {
+      for i in 0..<100 {
+        let m : Map[String, Int] = Map::new()
+        m.set("p", i)
+        h.set_local_active(m)
+      }
+      let _ = done.send(true)
+    })
+    let finished = done.recv_timeout(3000L) is Ok(Some(true))
+    if !finished { h.stop() }
+    debug_assert(finished, "publisher returns before any receiver starts")
+    h.forward_local_active(sc)
+    debug_assert(h.input.recv() is Some(Changed), "placeholder intact")
+    debug_assert(h.input.recv_timeout(3000L) is Ok(Some(LocalActiveChanged)), "one wake")
+    h.local_active_pending.store(0)
+    debug_assert(s.local_active.with_lock(fn(m) { m.get("p") }) == Some(99), "latest count")
+    h.set_local_active(Map::new())
+    debug_assert(h.input.recv_timeout(3000L) is Ok(Some(LocalActiveChanged)), "next change wakes again")
+    debug_assert(s.local_active.with_lock(fn(m) { m.length() }) == 0, "latest clear")
+    h.stop()
+    debug_assert(h.input.recv() is None, "closed without duplicate messages")
+  })
+}

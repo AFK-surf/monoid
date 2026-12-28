@@ -1,0 +1,36 @@
+// A resumed station can append an overview after replay-end before it computes its response head.
+// Only row overlays may use this hint. The resume cursor stays at the last frame actually received.
+fn StationEvents::commit_batch_watermark(self : StationEvents, missed : Bool, ended : Bool) -> Unit {
+  if missed {
+    self.woke.replay_ended_head = None
+    return
+  }
+  if ended { self.woke.replay_ended_head = valid_watermark(self.woke.told_head) }
+  self.notify_cursor_committed()
+}
+
+fn StationEvents::notify_cursor_committed(self : StationEvents) -> Unit {
+  if self.cursor.busy() || self.cursor.has_owed() || self.marks_pending ||
+  self.shared_refetch || self.shared_events.length() > 0 || self.heard_held() { return }
+  if let Some(box) = self.woke.archive_outbox {
+    if let Some(id) = self.cursor.since() { box.settle_event_cursor(self.station, id) }
+    if let Some(head) = self.woke.replay_ended_head {
+      box.settle_event_cursor(self.station, head)
+      self.woke.replay_ended_head = None
+    }
+  }
+}
+
+fn StationEvents::reconcile_read_epoch(self : StationEvents) -> Option[Int] {
+  match self.woke.archive_outbox {
+    Some(box) => Some(box.reconcile_epoch)
+    None => None
+  }
+}
+
+fn StationEvents::read_committed(self : StationEvents, domain : OverlayDomain, epoch : Option[Int]) -> Unit {
+  match (self.woke.archive_outbox, epoch) {
+    (Some(box), Some(start)) => box.settle_reconciled(self.station, domain, start)
+    _ => ()
+  }
+}

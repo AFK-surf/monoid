@@ -1,0 +1,77 @@
+import "base_codec"
+import "station_drivers"
+import "station_sys"
+
+fn warm_mcp_test_row() -> Map[String, base_codec::Json] {
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("profile", base_codec::json_str("p1"))
+  row.set("runtime", base_codec::json_str("claude"))
+  row.set("model", base_codec::json_str("claude-opus-5-5"))
+  row.set("effort", base_codec::json_str("high"))
+  row.set("speed", base_codec::json_str("standard"))
+  row.set("fast", base_codec::json_int(0))
+  row.set("cwd", base_codec::json_str("/w"))
+  row.set("token", base_codec::json_str("tok-1"))
+  row
+}
+
+test "normalize_mcp_mounts drops display prefixes, matches Node parity vector, and keeps warm_signature stable on display rename" {
+  let row = warm_mcp_test_row()
+  let kind = station_drivers::RuntimeKind::Claude
+
+  // Shared parity vector with Node `station/test/managed-mcp-removed-server.test.ts`.
+  let shared_input = [
+    "bbbb22_winnow=winnow@bbbb2222",
+    "garden=garden",
+    "aaaa11_winnow=winnow@aaaa1111",
+    "winnow=winnow@bbbb2222",
+    "solo",
+  ]
+  debug_assert(
+    normalize_mcp_mounts(shared_input).join(",") == "garden,solo,winnow@aaaa1111,winnow@bbbb2222",
+    "parity vector matches Node: " + normalize_mcp_mounts(shared_input).join(","),
+  )
+
+  // Both peers online -> disambiguated display prefixes `<tag>_winnow`.
+  let both_online = ["aaaa11_winnow=winnow@aaaa1111", "bbbb22_winnow=winnow@bbbb2222"]
+  // Peer A offline within 15m grace -> Peer B's display changes to bare `winnow`.
+  let peer_a_degraded = ["aaaa11_winnow=winnow@aaaa1111", "winnow=winnow@bbbb2222"]
+
+  debug_assert(
+    normalize_mcp_mounts(both_online) == normalize_mcp_mounts(peer_a_degraded),
+    "display prefix rename does not change normalized key set",
+  )
+  debug_assert(
+    warm_signature(kind, row, mcp_mounts=both_online) == warm_signature(kind, row, mcp_mounts=peer_a_degraded),
+    "peer online/offline display change keeps warm_signature unchanged",
+  )
+}
+
+test "warm_signature changes when mounted MCP server set changes (empty-to-loaded or add/remove) and invalidates warm runner adoption" (w : World) {
+  let row = warm_mcp_test_row()
+  let kind = station_drivers::RuntimeKind::Claude
+  debug_assert(warm_signature(kind, row, mcp_mounts=[]) == warm_signature(kind, row), "empty mcp_mounts preserves legacy signature")
+
+  let spec = warm_spec(kind)
+  let sig_before = warm_signature(kind, row, mcp_mounts=["MonoidGarden=MonoidGarden@668efec4"])
+  let sig_after_replace = warm_signature(kind, row, mcp_mounts=["garden=garden"])
+  let sig_after_loaded = warm_signature(kind, row, mcp_mounts=["MonoidGarden=MonoidGarden@668efec4", "alpha=alpha"])
+  let sig_after_remove = warm_signature(kind, row, mcp_mounts=[])
+
+  debug_assert(sig_before != sig_after_replace, "replacing MonoidGarden with garden changes warm_signature")
+  debug_assert(sig_before != sig_after_loaded, "newly loaded server appearing in mounts changes warm_signature")
+  debug_assert(sig_before != sig_after_remove, "removing a server changes warm_signature")
+
+  // Verify `.who` runner identity rejects adopting a runner started with the old MCP server set.
+  station_sys::set_world(w)
+  let runners = "/tmp/sf-warm-mcp-mounts-test-" + random_hex(6)
+  let _ = station_sys::mkdir_p(runners)
+  let id = "claude-test"
+  let _ = station_sys::write_atomic_under_nofollow(runners, id + ".json", "{\"runner\":4242,\"pid\":4243}".to_bytes(), 384)
+  debug_assert(write_who(runners, id, 4242, spec, sig_before).is_ok(), "write_who succeeds")
+  debug_assert(runs_as(runners, id, spec, sig_before), "unchanged server set keeps warm runner")
+  debug_assert(!runs_as(runners, id, spec, sig_after_replace), "changed server set rejects stale warm runner so next turn reopens with --resume")
+  let _ = station_sys::unlink_under_nofollow(runners, id + ".who")
+  let _ = station_sys::unlink_under_nofollow(runners, id + ".json")
+  let _ = station_sys::rmdir(runners)
+}

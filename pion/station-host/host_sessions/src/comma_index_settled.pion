@@ -1,0 +1,143 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+// The rows a build of the Comma indexes finds unchanged, settled as each station's answer comes and their bodies let go
+// there and then: a build of every station's month held every row's key and body until its one write, though nearly all
+// were as the index keeps them.
+//
+// What the index keeps is known before any station is read: its digests are loaded first (`comma_cache_warm`, into what
+// the builder keeps between its builds anyway), and each row made of an answer is compared with them at once
+// (`SettledRows::take`): one the same is kept as its key's and body's lanes alone, one changed or new whole. The write is
+// the one transaction it was. It looks at every settled row again against the index as that transaction reads it, before
+// it writes anything (`RevIndex::settled_stand`): one changed since by another connection fails the build, as its body is
+// gone, and the next build of that workspace settles none (`BuilderConns::keep_all`), so such a writer never holds the
+// index back for good. Whatever keeps the digests from being loaded, every row is held as before.
+
+// What a build is told whose settled rows are no longer as the index keeps them.
+let INDEX_SETTLED_MOVED : String = "the index was written while the stations were read"
+
+// One table's rows found as the index keeps them, by the lanes of one cache's seeds.
+struct SettledRows {
+  seeds : DigestSeeds
+  keys : Array[KeyId]
+  sums : Array[BodyDigest]
+  // (keys given changed: given again after it, a key is compared by the write, never settled)
+  changed : Map[KeyId, Bool]
+}
+
+fn SettledRows::new(seeds : DigestSeeds) -> SettledRows { SettledRows::{ seeds, keys: [], sums: [], changed: Map::new() } }
+
+// Whether the row `key` with body `json` is as `cache` says the index keeps it: settled, and not held by the build.
+fn SettledRows::take(self : SettledRows, cache : TableWriteCache, key : String, json : String) -> Bool {
+  let k = self.seeds.key(key)
+  if self.changed.contains(k) { return false }
+  match cache.digest(k) {
+    Some(kept) => {
+      let d = self.seeds.digest(json)
+      if kept.same(d) {
+        self.keys.push(k)
+        self.sums.push(d)
+        return true
+      }
+    }
+    None => ()
+  }
+  self.changed.set(k, true)
+  false
+}
+
+// Both tables' settled rows of one build, and the cache they were compared with.
+struct BuildSettled {
+  cache : IndexDbWriteCache
+  stats : SettledRows
+  tasks : SettledRows
+}
+
+fn BuildSettled::new(cache : IndexDbWriteCache) -> BuildSettled {
+  BuildSettled::{ cache, stats: SettledRows::new(cache.stats.seeds), tasks: SettledRows::new(cache.tasks.seeds) }
+}
+
+// Whether every row of `s` is still active with the body it was found with, inside the write's transaction: by the
+// digests kept, or, of rows they no longer hold (cleared as another connection wrote), by reading the active rows once.
+fn RevIndex::settled_stand(self : RevIndex, cache : Option[TableWriteCache], s : SettledRows) -> Result[Unit, String] {
+  if s.keys.length() == 0 { return Ok(()) }
+  let c = match cache { Some(c) if c.seeds.same(s.seeds) => c; _ => return Err(INDEX_SETTLED_MOVED) }
+  let unknown : Map[KeyId, Int] = Map::new()
+  for i in 0..<s.keys.length() {
+    match c.digest(s.keys[i]) {
+      Some(d) => if !d.same(s.sums[i]) { return Err(INDEX_SETTLED_MOVED) }
+      None => unknown.set(s.keys[i], i)
+    }
+  }
+  if unknown.length() == 0 { return Ok(()) }
+  ix(self.db.each_row("SELECT lower(hex(CAST(key AS BLOB))), json FROM " + self.name + " WHERE removed IS 0", [], fn(cur : sql_db::RowCursor) -> Unit {
+    let k = c.seeds.key_of_hex(cur.str(0))
+    match unknown.get(k) {
+      Some(i) => if c.digest_of(cur.str(1)).same(s.sums[i]) { let _ = unknown.remove(k) }
+      None => ()
+    }
+  }))?
+  if unknown.length() == 0 { Ok(()) } else { Err(INDEX_SETTLED_MOVED) }
+}
+
+// `cache` made to hold what a build of these days and stations compares its rows with, read in one snapshot: the Stats
+// rows its tombstones are looked for among (`usage`: of every station, else of `spent`), and with `tasks` every Task row.
+// What it keeps already stands as in the write (`IndexDbWriteCache::begin`), and what is read here is the write's too.
+fn comma_cache_warm(idb : sql_db::Db, cache : IndexDbWriteCache, from_day : String, usage : Bool, spent : Array[String], tasks : Bool) -> Result[Unit, String] {
+  let stats_index = RevIndex::open(idb, "stats_index")?
+  let task_index = RevIndex::open(idb, "task_index")?
+  idb.read_snapshot_err(index_db_err, fn() -> Result[Unit, String] {
+    let dv = ix(idb.data_version())?
+    let sv = stats_age_schema_version(idb)?
+    let (s_rev, t_rev) = (stats_index.rev(), task_index.rev())
+    cache.begin(dv, sv, idb.total_changes(), s_rev, t_rev)
+    if (usage || spent.length() > 0) && stats_age_ready(idb, max_dirty=None)? {
+      let _ = stats_scope_each(idb, stats_index, cache.stats, from_day, if usage { None } else { Some(spent) }, [])?
+    }
+    if tasks {
+      let _ = task_scope_each(idb, task_index, cache.tasks, fn(_at : String, _named : Option[Bool]) -> Option[Bool] { None }, [])?
+    }
+    cache.commit(dv, sv, idb.total_changes(), s_rev, t_rev)
+    Ok(())
+  })
+}
+
+// What a build settles its rows with (`comma_cache_warm`'s arguments), or None: every row is held, said in the log when
+// the digests could not be read (a stop's word aside). Never makes the file.
+fn comma_settle_with(w : World, stopping : AtomicInt, conns : Option[BuilderConns], data : String, ws : String, busy_ms : Int, from_day : String, usage : Bool, spent : Array[String], tasks : Bool) -> Option[BuildSettled] {
+  let c = match conns { Some(c) => c; None => return None }
+  let path = comma_index_path(data, ws)
+  if c.keep_all.contains(path) {
+    let _ = c.keep_all.remove(path)
+    return None
+  }
+  if station_sys::stat_raw(path).is_none() { return None }
+  let warm = comma_with_index_cached(conns, data, ws, busy_ms, fn(idb : sql_db::Db, cache : Option[IndexDbWriteCache]) -> Result[Option[IndexDbWriteCache], String] {
+    match cache { Some(k) => comma_cache_warm(idb, k, from_day, usage, spent, tasks)?; None => () }
+    Ok(cache)
+  })
+  match warm {
+    Ok(Some(k)) if k.stats.digests + k.tasks.digests > 0 => Some(BuildSettled::new(k))
+    Ok(_) => None
+    Err(e) => {
+      if stopping.load() == 0 { io_eprintln(w, "comma: the index's digests were not read, this build holds every row: " + e) }
+      None
+    }
+  }
+}
+
+// The write's answer, the next build of this workspace told to hold every row when settled ones had moved.
+fn comma_settled_res[T](conns : Option[BuilderConns], data : String, ws : String, res : Result[T, String]) -> Result[T, String] {
+  match (res, conns) {
+    (Err(e), Some(c)) if e == INDEX_SETTLED_MOVED => c.keep_all.set(comma_index_path(data, ws), true)
+    _ => ()
+  }
+  res
+}
+
+// `body`, one step of a build on the builder's thread, said by its name when a stop waits for it.
+fn comma_build_step[T](step : String, body : () -> T) -> T {
+  host_upkeep::sessions_threads().during("comma_builds", "comma_builds:" + step, body)
+}

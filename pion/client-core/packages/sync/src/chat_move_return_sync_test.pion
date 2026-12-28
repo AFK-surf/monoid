@@ -1,0 +1,76 @@
+// Regression tests for round-trip chat handoff sync recovery in client-core:
+// 1. Clearing a `moved` route triggers `shared_refetch` so the returned chat row is re-fetched.
+// 2. `chat_move_still_named` returns false once `dest` itself moved the session away (breaking `came` cycles).
+// 3. Resumed streams still reconcile `GET /moved` when the station has cached `moved` rows.
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+test "chat move return sets shared_refetch and breaks stale came cycle when dest moved away" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("move-return-sync")
+  let db = match store::open_account_db(s.sh, "move-return-sync") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let sim = SimStation::new(rt)
+  let core = ClientCore::new("ws", TS_ST, rt, db, sim.transport(), fn() -> Unit {})
+  let dest = "ws/b"
+  let third = "ws/c"
+  let sess = "c-rt"
+
+  // Seed a stale session_summary on `dest` that still names `from: "a"`.
+  let _ = store::sessions_put(db, dest, [
+    base_codec::json_obj([
+      ("key", base_codec::json_str(sess)),
+      ("from", base_codec::json_str("a")),
+    ]),
+  ])
+  // Before `dest` moves away, `chat_move_still_named` sees `dest` naming `from: "a"`.
+  ts_must(core.chat_move_still_named(TS_ST, dest, sess), "still named while dest holds session")
+
+  // Once `dest` itself moves the session to `third`, `chat_move_still_named` must return false
+  // so `reconcile_chat_moves(TS_ST)` can clear the stale `came=true` route on `TS_ST`.
+  ts_must(
+    store::put_moved(db, dest, sess, Some(store::MovedTo::{ station: third, thread: None, there: None, at: None, came: true })) is sql::SqlResult::Ok(true),
+    "record dest -> third move",
+  )
+  ts_must(!core.chat_move_still_named(TS_ST, dest, sess), "not named once dest moved away")
+
+  // Clearing `moved` on `TS_ST` must mark `shared_refetch = true` so `/shared` is re-fetched.
+  let sy = match core.station_sync(TS_ST) {
+    Some(s) => s
+    None => panic("expected station_sync for TS_ST")
+  }
+  sy.events.shared_refetch = false
+  core.chat_move_changed(TS_ST, sess, None, None)
+  ts_must(sy.events.shared_refetch, "chat_move_changed(None) must set shared_refetch=true")
+}
+
+test "resumed station stream reconciles /moved only when station has local moved rows" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("move-resume-read")
+  let db = match store::open_account_db(s.sh, "move-resume-read") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let sim = SimStation::new(rt)
+  let core = ClientCore::new("ws", TS_ST, rt, db, sim.transport(), fn() -> Unit {})
+
+  // With no local `moved` rows on TS_ST, a resumed stream does not start `read_chat_moves`.
+  core.station_stream_opened(TS_ST, resumed=true)
+  ts_must(!core.chat_move_reads.contains(TS_ST), "no /moved read on resumed stream when moved is empty")
+
+  // With a cached `moved` row on TS_ST, a resumed stream reconciles `GET /moved`.
+  ts_must(
+    store::put_moved(db, TS_ST, "c-stale", Some(store::MovedTo::{ station: "ws/b", thread: None, there: None, at: None, came: false })) is sql::SqlResult::Ok(true),
+    "seed stale moved row",
+  )
+  core.station_stream_opened(TS_ST, resumed=true)
+  ts_must(core.chat_move_reads.contains(TS_ST), "resumed stream must reconcile /moved when local moved rows exist")
+}

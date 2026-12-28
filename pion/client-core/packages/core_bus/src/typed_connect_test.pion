@@ -1,0 +1,72 @@
+fn tc_sample_connect_json() -> String {
+  "{\"id\":\"k1\",\"name\":\"Bot One\",\"team\":\"Team A\",\"botImage\":\"https://example.com/b.png\",\"enabled\":true,\"kind\":\"feishu\",\"mode\":\"multi-session\",\"requireMention\":false,\"bind\":{\"runtime\":\"claude\",\"model\":\"opus\",\"effort\":\"high\",\"profile\":\"p1\",\"profiles\":[\"p1\",\"p2\"]},\"workerBindOn\":false,\"slack\":{\"appToken\":\"xapp-***\",\"botToken\":\"xoxb-***\"},\"feishu\":{\"appId\":\"cli_1\",\"appSecret\":\"\",\"domain\":\"lark\",\"threads\":true,\"directThreads\":false,\"console\":\"https://open.larksuite.com/app/cli_1\"},\"weixin\":{\"botId\":\"wx1\",\"baseUrl\":\"https://wx.example\",\"botName\":\"WX\",\"userId\":\"u1\",\"hasToken\":true},\"telegram\":{\"botId\":\"tg1\",\"username\":\"my_bot\",\"botName\":\"My Bot\",\"hasToken\":true,\"link\":\"https://t.me/my_bot\",\"users\":[{\"id\":\"42\",\"name\":\"Alice\",\"by\":\"bob\"}]},\"group\":{\"server\":\"https://grp.example\",\"relays\":[\"r1\"],\"botName\":\"G\",\"memberId\":\"m1\",\"device\":\"d1\",\"joining\":true},\"connection\":{\"state\":\"connected\",\"botUserId\":\"U1\",\"lastError\":\"old\",\"workspace\":{\"team\":\"T\",\"teamId\":\"T1\",\"url\":\"https://t.slack.com\",\"botUserId\":\"U1\",\"botName\":\"B\",\"botImage\":\"img\"},\"error\":\"err\"},\"createdBy\":{\"id\":\"o1\",\"name\":\"Owner\",\"shown\":{\"name\":\"Owner\",\"display\":\"You\",\"picture\":\"pic\",\"mine\":true}},\"sessions\":3,\"session\":\"s1\",\"startsOn\":\"st2\",\"startsOnStations\":[\"st1\",\"st2\"],\"startsOnAuto\":true,\"moves\":false,\"hubTransferPending\":true,\"statusText\":\"Connected\",\"presence\":\"online\",\"modeText\":\"Multi\",\"modeShort\":\"Multi\",\"runtimeText\":\"Claude\",\"runText\":\"Claude · Opus\",\"modelName\":\"Opus\",\"modeWords\":{\"multi\":{\"label\":\"M\",\"description\":\"MD\"},\"threads\":{\"label\":\"T\",\"description\":\"TD\"},\"single\":{\"label\":\"S\",\"description\":\"SD\"},\"mentionOn\":\"On\",\"mentionOff\":\"Off\"},\"modeLabel\":\"T\",\"modeSentence\":\"TD\",\"placeText\":\"Lark\"}"
+}
+
+fn tc_sample_connects_json() -> String {
+  "{\"me\":{\"id\":\"a@example.com\",\"email\":\"a@example.com\"},\"items\":[{\"station\":\"ws1/st1\",\"stationName\":\"Mac\",\"connect\":" +
+  tc_sample_connect_json() +
+  ",\"hubHosted\":false,\"offline\":false}],\"hubConnectorsAvailable\":true,\"hubCanManage\":true,\"wait\":{\"reading\":false,\"text\":null,\"failing\":[{\"station\":\"st2\",\"text\":\"St2 down\",\"message\":\"timeout\"}],\"empty\":false},\"slackApps\":[{\"station\":\"ws1/st1\",\"stationName\":\"Mac\",\"app\":{\"appId\":\"A1\",\"name\":\"App\",\"teamId\":\"T1\",\"team\":\"Team\",\"created\":1700,\"links\":{\"settings\":\"s\",\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\"},\"install\":\"inst\",\"state\":\"wait\",\"installed\":false,\"installedTeam\":\"T2\"}}],\"noProfile\":false,\"offered\":[{\"station\":\"ws1/st1\",\"platforms\":[\"slack\",\"feishu\",\"telegram\"]},{\"station\":\"ws1/st2\",\"platforms\":[]}]}"
+}
+
+fn tc_sample_connect_view_json() -> String {
+  let sess = "{\"key\":\"s1\",\"conv\":\"c1\",\"connect\":\"k1\",\"scope\":\"ws1\",\"title\":\"Hi\",\"createdBy\":\"u1\",\"creator\":{\"id\":\"u1\",\"name\":\"Alice\",\"email\":\"a@example.com\",\"via\":\"slack\",\"picture\":\"p\",\"shown\":{\"name\":\"Alice\",\"display\":\"Alice\",\"picture\":\"p\",\"mine\":false}},\"runtime\":\"claude\",\"profile\":\"p1\",\"profilePinned\":true,\"profiles\":[\"p1\"],\"model\":\"opus\",\"effort\":\"high\",\"fast\":true,\"tui\":false,\"speed\":\"fast\",\"afresh\":false,\"context\":12000,\"workspace\":\"ws1\",\"running\":true,\"createdAt\":100,\"lastActiveAt\":200,\"process\":\"working\",\"pending\":2,\"lastTurn\":{\"id\":\"t1\",\"kind\":\"reply\",\"ending\":\"done\",\"need\":\"n\",\"about\":{\"thread\":5,\"seq\":9,\"ts\":\"123\"},\"detail\":\"d\"},\"statusText\":\"Working\",\"statusLead\":\"wait\",\"statusRest\":\"rest\",\"tone\":\"green\",\"mark\":\"run\",\"badgeText\":\"Run\",\"titleText\":\"Hi\",\"agentText\":\"Claude\",\"modelName\":\"Opus\",\"modelShort\":\"O\",\"maker\":{\"id\":\"anthropic\"},\"runtimeText\":\"Claude\",\"processText\":\"Run\",\"efforts\":[\"low\",\"high\"],\"canCompact\":true,\"canClear\":true,\"canAfresh\":false,\"compactions\":1,\"time\":{\"lastActiveAt\":{\"at\":123.5,\"ago\":\"1m\",\"full\":\"full\",\"until\":\"u\",\"past\":true}},\"chat\":7,\"description\":\"desc\",\"current\":true,\"watch\":{\"names\":[\"Alice\"],\"since\":10,\"at\":20}}"
+  "{\"station\":\"ws1/st1\",\"stationName\":\"Mac\",\"connect\":" +
+  tc_sample_connect_json() +
+  ",\"hubHosted\":false,\"leaseHeld\":true,\"revision\":5,\"fingerprint\":\"fp\",\"allowlist\":[\"st1\"],\"autoStation\":true,\"hubConnectorsAvailable\":true,\"hubCanManage\":true,\"hubCanResume\":false,\"offline\":false,\"origin\":\"st1\",\"directoryId\":\"dir1\",\"epoch\":9,\"canTakeover\":false,\"targets\":[{\"station\":\"st2\",\"stationName\":\"Box\"}],\"runtimeChanges\":true,\"telegramPairing\":{\"connect\":\"k1\",\"code\":\"ABCD\",\"link\":\"https://t.me/b?start=ABCD\",\"expiresAt\":999},\"telegramPairingQr\":{\"size\":2,\"rows\":[\"10\",\"01\"]},\"auto\":{\"models\":[{\"id\":\"m1\",\"name\":\"M1\"}],\"run\":{\"decisionModel\":\"m1\",\"decisionName\":\"M1\",\"tiers\":{\"high\":\"Claude · Opus\",\"low\":\"Claude · Haiku\"}},\"worker\":{\"decisionModel\":\"m1\",\"decisionName\":\"M1\"}},\"defaultVisibility\":\"show\",\"sessions\":[" +
+  sess +
+  "],\"bound\":" +
+  sess +
+  ",\"running\":1,\"changes\":[{\"mode\":\"single-session\",\"requireMention\":true,\"threads\":false,\"changed\":true,\"effects\":[\"e1\"],\"action\":\"Switch\"}]}"
+}
+
+fn tc_connects(text : String) -> TypedConnectsView {
+  match view_read("connects", text) { Some(TypedView::Connects(v)) => v; _ => panic("connects not read") }
+}
+
+fn tc_connect(text : String) -> TypedConnectView {
+  match view_read("connect", text) { Some(TypedView::Connect(v)) => v; _ => panic("connect not read") }
+}
+
+test "connects is read of its JSON, a row of what it draws alone, and written as it is read" {
+  let v = tc_connects(tc_sample_connects_json())
+  if v.hub_can_manage != Some(true) || v.no_profile || v.wait is None { panic("flags") }
+  if v.items.items.length() != 1 || v.slack_apps.items.length() != 1 { panic("lists") }
+  let row = v.items.items[0]
+  if row.hub_hosted != Some(false) || row.connect.place_text != "Lark" || row.connect.sessions != 3L { panic("row") }
+  guard row.connect.created_by is Some(by) && by.shown is Some(who) else { panic("its owner") }
+  if !who.mine || who.name != "Owner" { panic("its owner as the viewer knows them") }
+  let offered = v.offered.items
+  if offered.length() != 2 || offered[0].platforms.items.length() != 3 || offered[1].platforms.items.length() != 0 { panic("platforms") }
+  let (name, text) = view_text(TypedView::Connects(v))
+  if name != "connects" || tc_connects(text) != v { panic("written otherwise than read") }
+  if text.contains("cli_1") || text.contains("xoxb") || text.contains("modeWords") { panic("a row says what it does not draw") }
+}
+
+test "connect is read of its JSON and written as it is read" {
+  let v = tc_connect(tc_sample_connect_view_json())
+  if v.revision != Some(5L) || !v.runtime_changes || v.default_visibility != Some("show") { panic("scalar fields") }
+  guard v.auto is Some(a) && v.telegram_pairing is Some(p) && v.telegram_pairing_qr is Some(q) && v.bound is Some(b) else { panic("nested objects") }
+  if v.connect.id != "k1" || v.connect.worker_bind_on != Some(false) || a.worker is None || p.code != "ABCD" || p.expires_at != 999L || q.rows.items[1] != "01" { panic("nested values") }
+  guard a.run is Some(run) && run.tiers is Some(tiers) else { panic("automatic run") }
+  if tiers.high != Some("Claude · Opus") || tiers.medium is Some(_) || tiers.low != Some("Claude · Haiku") { panic("tiers") }
+  guard v.connect.feishu is Some(fe) else { panic("feishu") }
+  if fe.threads != Some(true) || fe.direct_threads != Some(false) { panic("feishu threads") }
+  if b.key != "s1" || v.sessions.items[0] != b || !(b.time.last_active_at is Some(at) && at.ago == "1m") || v.changes.items.length() != 1 { panic("sessions") }
+  let (name, text) = view_text(TypedView::Connect(v))
+  if name != "connect" || tc_connect(text) != v { panic("written otherwise than read") }
+}
+
+test "one field of a connect told otherwise is another view" {
+  let text = tc_sample_connect_view_json()
+  let a = TypedView::Connect(tc_connect(text))
+  if !typed_view_same(a, TypedView::Connect(tc_connect(text))) { panic("alike") }
+  if typed_view_same(a, TypedView::Connect(tc_connect(text.replace("\"workerBindOn\":false,", "")))) { panic("none is not false") }
+  if typed_view_same(a, TypedView::Connect(tc_connect(text.replace("\"ago\":\"1m\"", "\"ago\":\"2m\"")))) { panic("a session's time") }
+}
+
+test "a connect left out of its view is said by name, and none is read" {
+  let told : Array[String] = []
+  let got = view_read_or("connect", "{\"station\":\"ws1/st1\",\"stationName\":\"Mac\",\"sessions\":[],\"changes\":[]}", fn(f) { told.push(f) })
+  if got is Some(_) || told.length() != 1 || told[0] != "connect" { panic("told " + told.join(",")) }
+  if view_read("connect", "null") is Some(_) { panic("null is no page") }
+}

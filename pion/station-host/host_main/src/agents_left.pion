@@ -1,0 +1,21 @@
+import "base_codec"
+import "host_http"
+import "host_upkeep"
+
+// What the agents' door had waited its whole grace for as the station stopped: how many requests, by route or tool.
+fn agents_left_fields(door : String, left : ImmArray[host_http::DrainLeft]) -> Array[(String, base_codec::Json)] {
+  let mut n = 0
+  let of : Array[base_codec::Json] = []
+  for d in left {
+    n = n + d.count
+    of.push(base_codec::json_obj([
+      ("what", base_codec::json_str(d.what)), ("state", base_codec::json_str(d.state)),
+      ("count", base_codec::json_int(d.count)), ("oldestMs", base_codec::json_int(d.oldest_ms.to_int())),
+    ]))
+  }
+  [("door", base_codec::json_str(door)), ("requests", base_codec::json_int(n)), ("of", base_codec::json_arr(of))]
+}
+
+fn log_agents_left(w : World, door : String) -> (ImmArray[host_http::DrainLeft]) -> Unit {
+  fn(left : ImmArray[host_http::DrainLeft]) -> Unit { host_upkeep::station_log_info(w, "station", "stop: agents' requests left at the end of their grace", agents_left_fields(door, left)) }
+}

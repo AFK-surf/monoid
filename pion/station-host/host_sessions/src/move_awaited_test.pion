@@ -1,0 +1,41 @@
+// An old show can arrive while the same chat is on its way back, or after it has gone elsewhere.
+import "base_codec"
+import "host_connects"
+import "host_upkeep"
+import "station_sys"
+
+test "handover replay releases awaited messages only for chats visible here" (w : World) {
+  bpr_run(w, "move-await", ["here", "coming", "gone"], fn(s, engine, db, owner, _told) {
+    let dir = owner.data
+    let remote = rk_remote(w, engine, db, owner)
+    let configured = host_upkeep::update_config(w, dir, fn(fields) {
+      base_codec::json_obj_set(fields, "connects", base_codec::json_arr([sched_j(CAW_CONNECT)]))
+      Ok(true)
+    })
+    sched_must(configured.is_ok(), "configure the connect")
+    cmt_left(db, "here", "NULL", "")
+    cmt_left(db, "coming", "'coming:W1'", "")
+    cmt_left(db, "gone", "'W1'", "'st-c','W1',3,4")
+    let keys = ["here", "coming", "gone"]
+    sched_must(host_upkeep::awaiting_add_exact(dir, "connect-team", keys).unwrap_or([]) == keys, "wait for the three chats")
+    sched_must(keep_for_awaited(dir, caw_event("kept", "301.1", Channel::new(1))), "keep the message")
+    let taken : Array[String] = []
+    let replay = fn(s : Scope) -> Unit {
+      handle_moved_keys(w, s, engine, db, dir, owner, remote, None, None, keys.join("\n"), fn(ev : host_connects::ConnectInboundEvent) -> Bool {
+        taken.push(ev.text)
+        true
+      })
+      host_upkeep::awaiting_reread(dir)
+    }
+    replay(s)
+    sched_must(host_upkeep::awaiting_keys(dir) == ["coming", "gone"] && taken.length() == 0, "only the live chat arrived")
+    sched_must(station_sys::read_file_strict(host_upkeep::awaiting_file(dir, "connect-team")).is_ok(), "message still on disk")
+    cmt_left(db, "coming", "'W1'", "")
+    replay(s)
+    sched_must(host_upkeep::awaiting_keys(dir) == ["gone"] && taken.length() == 0, "still waiting for the chat at st-c")
+    cmt_left(db, "gone", "'W1'", "")
+    replay(s)
+    replay(s)
+    sched_must(taken == ["kept"] && !host_upkeep::awaiting_has(dir, "connect-team"), "released once after the last chat arrived")
+  })
+}

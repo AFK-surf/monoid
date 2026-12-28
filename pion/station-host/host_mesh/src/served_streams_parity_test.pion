@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "station_mesh"
 
@@ -15,7 +16,8 @@ fn sp_decode_out(out : HubOut) -> station_mesh::HubFrame {
   }
 }
 
-test "parity(served-programs): 4 concurrent Hub SSE streams coalesce A/B targets and preserve stream 10 C + done order" {
+test "parity(served-programs): 4 concurrent Hub SSE streams coalesce A/B targets and preserve stream 10 C + done order" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   let ids : Array[Int64] = [10L, 11L, 12L, 13L]
   for id in ids {
@@ -95,7 +97,8 @@ test "parity(served-programs): 4 concurrent Hub SSE streams coalesce A/B targets
   debug_assert(saw_a_for_12 && saw_b_for_11_13, "both multicast chunks preserved for surviving streams")
 }
 
-test "parity(served-programs): 4 concurrent direct MemberStreams isolate A/B fan-out and preserve stream 10 C + end order" {
+test "parity(served-programs): 4 concurrent direct MemberStreams isolate A/B fan-out and preserve stream 10 C + end order" (w : World) {
+  station_sys::set_world(w)
   let p = stream_test_plane("/direct-served-unit", "", false)
   let ids : Array[Int64] = [10L, 11L, 12L, 13L]
   for id in ids {
@@ -127,7 +130,7 @@ test "parity(served-programs): 4 concurrent direct MemberStreams isolate A/B fan
 test "parity(served-programs): OnceBook isolates concurrent keyed claims, settles waiters per slot, and releases abandoned claims" {
   let book = OnceBook::new()
   let inbox = PlaneInbox::new()
-  let viewer = Viewer::{
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u1",
     email: "ada@example.com",
     name: "Ada",

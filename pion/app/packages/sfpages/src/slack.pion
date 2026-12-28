@@ -37,6 +37,12 @@ struct SlackTokens {
 
 ///|
 fn slack_reset() -> Unit {
+  for tk in collections::ordered_map_values_iter(slack_token_forms).collect() {
+    tk.app.set("")
+    tk.bot.set("")
+    tk.app_sent = ""
+    tk.bot_sent = ""
+  }
   slack_token_forms.clear()
   slack_forms_made.v = 0
 }
@@ -107,14 +113,14 @@ fn tokens_drop(core : settings::Core, key : String) -> Unit {
 
 ///|
 /// The draft as the core has it.
-fn tokens_view(core : settings::Core, tk : SlackTokens) -> Option[codec::Json] {
-  (core.topic)("slackTokens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(tk.station)), ("form", settings::str(tk.form))]; collections::ordered_map_from_array(pairs) })).get().value
+fn tokens_view(core : settings::Core, tk : SlackTokens) -> core_bus::TypedTokenForm {
+  sfbase::slack_tokens_of((core.topic)("slackTokens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(tk.station)), ("form", settings::str(tk.form))]; collections::ordered_map_from_array(pairs) })).get().value)
 }
 
 ///|
 /// Whether there is something to check (the core's `ready`).
 fn tokens_ready(core : settings::Core, tk : SlackTokens) -> Bool {
-  settings::flag(tokens_view(core, tk), "ready")
+  tokens_view(core, tk).ready
 }
 
 ///|
@@ -196,15 +202,15 @@ fn token_fields_node(b : view::View, core : settings::Core, tk : SlackTokens, ma
     })
     let verified = fn() {
       let v = view()
-      match settings::field(v, "verified") {
-        w if (match w { Some(codec::Json::Object(_)) => (settings::text(v, "appToken") == utf16::trim(tk.app.text(), chars=" \t\n") && settings::text(v, "botToken") == utf16::trim(tk.bot.text(), chars=" \t\n")), _ => false }) => sf::t("web-main.slack.verified", args=[("team", settings::text(w, "team")), ("bot", settings::text(w, "botName"))])
+      match v.verified {
+        Some(w) if v.app_token == utf16::trim(tk.app.text(), chars=" \t\n") && v.bot_token == utf16::trim(tk.bot.text(), chars=" \t\n") => sf::t("web-main.slack.verified", args=[("team", w.team), ("bot", w.bot_name)])
         _ => ""
       }
     }
     f.show(fn() { verified() != "" }, fn(o) { sf::verify_ok_node(o, verified, loc="src/sfpages/slack.pion@stillfail") }, loc="src/sfpages/slack.pion@stillfail")
-    f.show(fn() { settings::strings(view(), "errors").length() > 0 }, fn(l) {
+    f.show(fn() { view().errors.items.length() > 0 }, fn(l) {
       sf::style_node(l, fn() { sk_errors() }, loc="src/sfpages/slack.pion@stillfail")
-      l.each(fn() { collections::arr_mapi(settings::strings(view(), "errors"), fn(i, w) { (i, w) }) }, fn(x) { x.0 }, fn(w, x) {
+      l.each(fn() { collections::arr_mapi(view().errors.items.to_array(), fn(i, w) { (i, w) }) }, fn(x) { x.0 }, fn(w, x) {
         sf::words_node(w, fn() { "• " + x.get().1 }, fn() { sk_error }, loc="src/sfpages/slack.pion@stillfail") |> ignore
       }, loc="src/sfpages/slack.pion@stillfail")
     }, loc="src/sfpages/slack.pion@stillfail")

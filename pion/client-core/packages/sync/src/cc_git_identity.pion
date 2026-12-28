@@ -99,11 +99,12 @@ fn ClientCore::gi_held(self : ClientCore, ws : String, sub : String) -> views::G
 }
 
 /// `#putIfChanged`.
-fn ClientCore::gi_put(self : ClientCore, ws : String, prev : views::GiHeld, next : views::GiHeld) -> Bool {
+fn ClientCore::gi_put(self : ClientCore, ws : String, prev : views::GiHeld, next : views::GiHeld, staged : Bool = false) -> Bool {
   if views::gi_same_held(prev, next) {
     return false
   }
-  let _ = store::put_workspace_pref(self.db, ws, views::GIT_IDENTITY_PREF, base_codec::json_stringify(views::gi_held_json(next)))
+  let raw = base_codec::json_stringify(views::gi_held_json(next))
+  let _ = if staged { self.put_workspace_pref_soon_staged(ws, views::GIT_IDENTITY_PREF, raw) } else { self.put_workspace_pref_soon(ws, views::GIT_IDENTITY_PREF, raw) }
   true
 }
 
@@ -133,13 +134,16 @@ pub fn ClientCore::gi_shown(self : ClientCore, ws : String) -> base_codec::Json 
     Some(sub) => Some(self.gi_held(ws, sub))
     None => None
   }
-  views::gi_shown_json(held, self.gi_stations(ws), fn(id : String) -> String { self.git_identity.errors.get(ws + "/" + id).unwrap_or("") }, self.git_identity.seq)
+  // (what the person uses everywhere, followed where the workspace has none of its own)
+  let personal = match held { Some(h) => self.gp_words(h.sub); None => None }
+  let old = match (held, personal) { (Some(h), Some(_)) => self.gp_held(ws, h.sub).old; _ => [] }
+  views::gi_shown_json(held, self.gi_stations(ws), fn(id : String) -> String { self.git_identity.errors.get(ws + "/" + id).unwrap_or("") }, self.git_identity.seq, personal~, old~)
 }
 
 /// What a step moved: what is kept written where it changed, the count moved as it says, the other stations of the
 /// workspace it names carried after where reached. Whether what is kept changed.
-fn ClientCore::gi_take(self : ClientCore, ws : String, prev : views::GiHeld, step : views::GiStep) -> Bool {
-  let changed = self.gi_put(ws, prev, step.next)
+fn ClientCore::gi_take(self : ClientCore, ws : String, prev : views::GiHeld, step : views::GiStep, staged : Bool = false) -> Bool {
+  let changed = self.gi_put(ws, prev, step.next, staged~)
   if views::gi_bumps(step.bump, prev, step.next) {
     self.git_identity.seq += 1
   }
@@ -204,7 +208,7 @@ fn ClientCore::gi_carry(self : ClientCore, address : String, token : Int64) -> U
     self.gi_carried(address, token)
     return
   }
-  let sent = self.station_get_k(address, "/git-identities", "git-identity", fn(got : StationGot) -> Unit {
+  let sent = self.station_get_reply_k(address, "/git-identities", "git-identity", fn(got : StationReply) -> Unit {
     self.gi_read(address, ws, id, sub, epoch, token, got)
   }, on_drop=fn() -> Unit { self.gi_carried(address, token) })
   if !sent {
@@ -213,35 +217,40 @@ fn ClientCore::gi_carry(self : ClientCore, address : String, token : Int64) -> U
 }
 
 /// What a station's refusal or silence says to the person, `#updateError`'s message.
-fn ClientCore::gi_failure(self : ClientCore, got : StationGot) -> String {
+fn ClientCore::gi_failure(self : ClientCore, got : StationReply) -> String {
   match got {
-    StationGot::Answered(status, said) => self.station_refusal(status, said).message
-    StationGot::NotAnswered(text) => host_failure(self.lang, text).message
+    StationReply::Answered(status, said) => self.station_refusal(status, said).message
+    StationReply::Refused(ce) => ce.message
+    StationReply::NotAnswered(text) => host_failure(self.lang, text).message
   }
 }
 
-fn ClientCore::gi_read(self : ClientCore, address : String, ws : String, id : String, sub : String, epoch : Int64, token : Int64, got : StationGot) -> Unit {
+fn ClientCore::gi_read(self : ClientCore, address : String, ws : String, id : String, sub : String, epoch : Int64, token : Int64, got : StationReply) -> Unit {
   if self.account_epoch != epoch || self.gi_who(ws) != Some(sub) {
     self.gi_carried(address, token)
     return
   }
-  let prev = self.gi_held(ws, sub)
   let answered = match got {
-    StationGot::Answered(status, said) => if status >= 200 && status < 300 { Some(said) } else { None }
-    StationGot::NotAnswered(_) => None
+    StationReply::Answered(status, said) => if status >= 200 && status < 300 { Some(said) } else { None }
+    StationReply::Refused(_) | StationReply::NotAnswered(_) => None
   }
+  // (what the person uses in every workspace, said by the same answer: `cc_git_personal.pion`)
+  if answered is Some(_) || got is StationReply::Answered(404, _) {
+    self.gp_heard(address, ws, id, sub, epoch, answered)
+  }
+  let prev = self.gi_held(ws, sub)
   let said = match answered {
     Some(s) => s
     None => {
       // (a station from before (404): from before only, never held nor met, so it is given what is kept once it is
       // brought up to date)
       let from_before = match got {
-        StationGot::Answered(status, _) => status == 404
-        StationGot::NotAnswered(_) => false
+        StationReply::Answered(status, _) => status == 404
+        StationReply::Refused(_) | StationReply::NotAnswered(_) => false
       }
       let dirty = if from_before {
         let cleared = self.gi_error(address, "")
-        self.gi_put(ws, prev, views::gi_from_before(prev, id)) || cleared
+        self.gi_put(ws, prev, views::gi_from_before(prev, id), staged=true) || cleared
       } else {
         self.gi_error(address, self.gi_failure(got))
       }
@@ -254,7 +263,7 @@ fn ClientCore::gi_read(self : ClientCore, address : String, ws : String, id : St
   }
   let cleared = self.gi_error(address, "")
   let step = views::gi_after_read(prev, id, views::gi_there_of(said), self.gi_station_ids(ws), self.choose_role(ws) == "viewer")
-  let dirty = self.gi_take(ws, prev, step) || cleared
+  let dirty = self.gi_take(ws, prev, step, staged=true) || cleared
   match step.push {
     views::GiPush::Nothing => {
       if dirty {
@@ -279,9 +288,9 @@ fn ClientCore::gi_read(self : ClientCore, address : String, ws : String, id : St
 
 /// How a station took a write, its error kept (`#updateError`): cleared for a station from before and one that took
 /// it, its words for another refusal or none.
-fn ClientCore::gi_wrote(self : ClientCore, address : String, got : StationGot) -> (views::GiWrote, Bool) {
+fn ClientCore::gi_wrote(self : ClientCore, address : String, got : StationReply) -> (views::GiWrote, Bool) {
   match got {
-    StationGot::Answered(status, said) =>
+    StationReply::Answered(status, said) =>
     if status >= 200 && status < 300 {
       (views::GiWrote::Took(said), self.gi_error(address, ""))
     } else if status == 404 {
@@ -289,7 +298,7 @@ fn ClientCore::gi_wrote(self : ClientCore, address : String, got : StationGot) -
     } else {
       (views::GiWrote::Refused(status), self.gi_error(address, self.gi_failure(got)))
     }
-    StationGot::NotAnswered(_) => (views::GiWrote::Unanswered, self.gi_error(address, self.gi_failure(got)))
+    StationReply::Refused(_) | StationReply::NotAnswered(_) => (views::GiWrote::Unanswered, self.gi_error(address, self.gi_failure(got)))
   }
 }
 
@@ -299,14 +308,14 @@ fn ClientCore::gi_write(self : ClientCore, address : String, ws : String, id : S
   let words = fn(s : String) -> base_codec::Json { if s.length() == 0 { base_codec::json_null() } else { base_codec::json_str(s) } }
   let clear = p.kind == "clear"
   let body = if clear { base_codec::json_null() } else { base_codec::json_obj([("gitName", words(p.name)), ("gitEmail", words(p.email))]) }
-  let sent = self.station_send_k(address, if clear { "DELETE" } else { "PUT" }, "/git-identities", body, "git-identity-write", fn(got : StationGot) -> Unit {
+  let sent = self.station_send_reply_k(address, if clear { "DELETE" } else { "PUT" }, "/git-identities", body, "git-identity-write", fn(got : StationReply) -> Unit {
     if self.account_epoch != epoch || self.gi_who(ws) != Some(sub) {
       self.gi_carried(address, token)
       return
     }
     let (wrote, cleared) = self.gi_wrote(address, got)
     let cur = self.gi_held(ws, sub)
-    if self.gi_take(ws, cur, views::gi_after_pending(cur, id, p, wrote)) || cleared {
+    if self.gi_take(ws, cur, views::gi_after_pending(cur, id, p, wrote), staged=true) || cleared {
       self.gi_touch()
     }
     self.gi_carried(address, token)
@@ -320,14 +329,14 @@ fn ClientCore::gi_write(self : ClientCore, address : String, ws : String, id : S
 fn ClientCore::gi_write_confirmed(self : ClientCore, address : String, ws : String, id : String, sub : String, epoch : Int64, token : Int64, value : views::GiConfirmed) -> Unit {
   let words = fn(s : String) -> base_codec::Json { if s.length() == 0 { base_codec::json_null() } else { base_codec::json_str(s) } }
   let body = base_codec::json_obj([("gitName", words(value.name)), ("gitEmail", words(value.email))])
-  let sent = self.station_send_k(address, "PUT", "/git-identities", body, "git-identity-write", fn(got : StationGot) -> Unit {
+  let sent = self.station_send_reply_k(address, "PUT", "/git-identities", body, "git-identity-write", fn(got : StationReply) -> Unit {
     if self.account_epoch != epoch || self.gi_who(ws) != Some(sub) {
       self.gi_carried(address, token)
       return
     }
     let (wrote, cleared) = self.gi_wrote(address, got)
     let cur = self.gi_held(ws, sub)
-    if self.gi_take(ws, cur, views::gi_after_confirmed(cur, id, value, wrote)) || cleared {
+    if self.gi_take(ws, cur, views::gi_after_confirmed(cur, id, value, wrote), staged=true) || cleared {
       self.gi_touch()
     }
     self.gi_carried(address, token)
@@ -359,7 +368,7 @@ fn ClientCore::gi_first_show(self : ClientCore, ws : String) -> Unit {
       continue
     }
     let before = self.git_identity.shown.get(address).is_some()
-    if views::gi_first_show_wants(held, id, before, self.git_identity.errors.get(address).is_some()) {
+    if views::gi_first_show_wants(held, id, before, self.git_identity.errors.get(address).is_some()) || self.gp_wants(ws, sub, id) {
       self.git_identity.shown.set(address, true)
       self.gi_enqueue(address)
     }
@@ -372,7 +381,7 @@ fn ClientCore::gi_refused(self : ClientCore, ws : String, writes : Bool) -> Resu
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || !self.can_read_workspace(ws) {
     return Err(self.gate_err())
   }
-  if self.membership.has_pending_auth_confirm(ws) {
+  if self.workspace_cloud_confirm_pending(ws) {
     return Err(ClientCore::pending_confirm_err())
   }
   let sub = match self.gi_who(ws) {
@@ -385,7 +394,7 @@ fn ClientCore::gi_refused(self : ClientCore, ws : String, writes : Bool) -> Resu
   Ok(sub)
 }
 
-/// `gitIdentity.setMine` / `clearMine` / `retry` (`handlers.gitIdentity`): answered at once `{ok: true, seq}`, what it
+/// `gitIdentity.setMine` / `clearMine` / `setPersonal` / `retry` (`handlers.gitIdentity`): answered at once `{ok: true, seq}`, what it
 /// asks of the stations carried after.
 fn ClientCore::call_git_identity(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let ws = match base_codec::json_get(params, "workspace") {
@@ -402,6 +411,7 @@ fn ClientCore::call_git_identity(self : ClientCore, id : Int64, call_name : Stri
       }
       Err(e) => Err(e)
     }
+    "gitIdentity.setPersonal" => self.gp_set(ws, params)
     "gitIdentity.clearMine" =>
     match self.gi_refused(ws, true) {
       Ok(sub) => Ok(self.gi_begin(ws, sub, "clear", "", ""))

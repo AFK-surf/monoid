@@ -1,7 +1,7 @@
 // First-time personal vault TOFU pre-registration canonical forms, domain-separated tags, and 80-bit verification codes.
 // Pure: zero Node/browser dependencies so station (`station/src/mesh/device-keys.ts`), Pion (`device_keys.pion`), and
 // client core (`client/core-ts/`) compute identical signed bytes, UTF-8 byte bounds, and verification codes.
-import { canonical } from "../client/core-ts/src/lock-form.ts";
+import { canonical } from "./lock-form.ts";
 import { isBoxKeyShape } from "./box-keys.ts";
 
 /// Ed25519 signature by the device's per-sub pre-registration personal key over immutable `{v: 1, sub, base, key}`.

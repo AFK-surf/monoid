@@ -1,0 +1,138 @@
+// What a handle's writes put in its WAL at least (`Sql::wal_dirty_bytes`), beside the writes counted
+// (`wal_dirty_writes`), on a shell that answers each write with the rows a test says it changed.
+
+import "effect"
+import "shell"
+import "base_codec"
+
+fn wb_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("wal bytes: " + what)
+  }
+}
+
+fn wb_ok[T](r : SqlResult[T]) -> T {
+  match r {
+    SqlResult::Ok(v) => v
+    SqlResult::Err(e) => panic("wal bytes: " + e.message)
+  }
+}
+
+/// A shell answering `sql.run` with `changed[0]` rows changed, every other statement as done.
+fn wb_shell(changed : Array[Int]) -> shell::Shell {
+  shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" || op == "sql.attach" {
+        shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(3))]))
+      } else if op == "sql.run" {
+        shell::AskResult::Ok(base_codec::json_int(changed[0]))
+      } else if op == "sql.inTransaction" {
+        shell::AskResult::Ok(base_codec::json_bool(false))
+      } else if op == "sql.all" {
+        shell::AskResult::Ok(base_codec::json_arr([]))
+      } else {
+        shell::AskResult::Ok(base_codec::json_null())
+      }
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+}
+
+fn wb_text(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_byte(120 as Byte)
+  }
+  sb.to_string()
+}
+
+fn wb_said(db : Sql, writes : Int64, bytes : Int64, what : String) -> Unit {
+  wb_must(db.wal_dirty_writes() == writes && db.wal_dirty_bytes() == bytes, what + ": writes " + db.wal_dirty_writes().to_string() + " bytes " + db.wal_dirty_bytes().to_string())
+}
+
+test "each write owes its text and blob bytes or a row's share of a page a row it changed, whichever is more" {
+  let changed = [1]
+  let db = wb_ok(Sql::open(wb_shell(changed), "acct"))
+  wb_said(db, 0L, 0L, "opened")
+  // (a small write: a row's share)
+  let _ = wb_ok(db.run("INSERT INTO t VALUES (?, ?)", params=[base_codec::json_int(1), base_codec::json_str("small")]))
+  wb_said(db, 1L, WAL_ROW_BYTES, "small")
+  // (a large text and a blob given as JSON: their bytes)
+  let blob : Array[base_codec::Json] = []
+  for _ in 0..<100 {
+    blob.push(base_codec::json_int(7))
+  }
+  let _ = wb_ok(db.run("INSERT INTO t VALUES (?, ?)", params=[base_codec::json_str(wb_text(3000)), base_codec::json_arr(blob)]))
+  wb_said(db, 2L, WAL_ROW_BYTES + 3100L, "large text and blob")
+  // (many rows, no parameters: a row's share each)
+  changed[0] = 40
+  let _ = wb_ok(db.run("INSERT INTO t SELECT k + 1, v FROM t"))
+  wb_said(db, 3L, WAL_ROW_BYTES * 41L + 3100L, "forty rows")
+  // (nothing changed: nothing owed, as no write is counted)
+  changed[0] = 0
+  let _ = wb_ok(db.run("UPDATE t SET v = ? WHERE k = -1", params=[base_codec::json_str(wb_text(5000))]))
+  match db.run_within(budget(), "DELETE FROM t WHERE k = -1") {
+    Within::Done(n) => wb_must(n == 0, "nothing deleted")
+    _ => wb_must(false, "a budgeted write")
+  }
+  wb_said(db, 3L, WAL_ROW_BYTES * 41L + 3100L, "zero changes")
+  // (under a budget: the same)
+  changed[0] = 1
+  match db.run_within(budget(), "UPDATE t SET v = ? WHERE k = 1", params=[base_codec::json_str(wb_text(2000))]) {
+    Within::Done(n) => wb_must(n == 1, "one updated")
+    _ => wb_must(false, "a budgeted write")
+  }
+  wb_said(db, 4L, WAL_ROW_BYTES * 41L + 5100L, "budgeted")
+  db.clear_wal_dirty_writes()
+  wb_said(db, 0L, 0L, "cleared")
+  // (an exec: its text, a row at least; a transaction's own boundaries none)
+  let _ = wb_ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = wb_ok(db.exec("CREATE TABLE u (x)"))
+  let _ = wb_ok(db.exec("COMMIT"))
+  wb_said(db, 1L, WAL_ROW_BYTES, "a short exec")
+  let long = "CREATE TABLE v (x TEXT DEFAULT '" + wb_text(1000) + "')"
+  let _ = wb_ok(db.exec(long))
+  wb_said(db, 2L, WAL_ROW_BYTES + long.length().to_int64(), "a long exec")
+  // (closed: nothing owed)
+  db.close()
+  wb_said(db, 0L, 0L, "closed")
+}
+
+test "typed parameters owe their text and blob bytes" {
+  let changed = [2]
+  let db = wb_ok(Sql::open(wb_shell(changed), "acct"))
+  let b = Bytes::new(4096)
+  let _ = wb_ok(db.run_typed("INSERT INTO t VALUES (?, ?, ?)", params=[SqlParam::Int64(1L), SqlParam::Text(wb_text(2000)), SqlParam::Blob(b)]))
+  wb_said(db, 1L, 6096L, "text and blob")
+  let _ = wb_ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[SqlParam::Int64(2L), SqlParam::Double(1.5)]))
+  wb_said(db, 2L, 6096L + 2L * WAL_ROW_BYTES, "two rows, no text")
+}
+
+test "a temporary or read-only handle owes nothing" {
+  let changed = [5]
+  let mem = wb_ok(Sql::open(wb_shell(changed), ":memory:"))
+  wb_must(mem.temporary, "temporary")
+  let _ = wb_ok(mem.run("INSERT INTO t VALUES (?)", params=[base_codec::json_str(wb_text(9000))]))
+  let _ = wb_ok(mem.exec("CREATE TABLE u (x)"))
+  wb_said(mem, 0L, 0L, "temporary")
+  let db = wb_ok(Sql::open(wb_shell(changed), "acct"))
+  db.set_read_only(true)
+  let _ = wb_ok(db.run("INSERT INTO t VALUES (?)", params=[base_codec::json_str(wb_text(9000))]))
+  let _ = wb_ok(db.exec("CREATE TABLE u (x)"))
+  wb_said(db, 0L, 0L, "read-only")
+  db.set_read_only(false)
+  let _ = wb_ok(db.run("INSERT INTO t VALUES (?)", params=[base_codec::json_str(wb_text(9000))]))
+  wb_said(db, 1L, 9000L, "writable again")
+}
+
+test "the trickle a desktop writes owes far less than a WAL's quarter" {
+  let changed = [1]
+  let db = wb_ok(Sql::open(wb_shell(changed), "acct"))
+  for i in 0..<1499 {
+    let _ = wb_ok(db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str("k-" + i.to_string()), base_codec::json_str(wb_text(50))]))
+  }
+  wb_said(db, 1499L, 1499L * WAL_ROW_BYTES, "1499 small writes")
+  wb_must(db.wal_dirty_bytes() < 1048576L, "under a megabyte")
+}

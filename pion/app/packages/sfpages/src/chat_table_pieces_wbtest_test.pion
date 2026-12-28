@@ -1,0 +1,183 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+
+// A chat whose agent answered with a table of 40 rows too wide for the phone (351×805, 120 Hz), cut in pieces of a few
+// rows each (sf's markdown_pieces), scrolled across and then up through it a wheel's step a frame: a block put by as
+// one piece leaves the view is taken for the next piece of the same table (chat_body_shape), its rows kept and told
+// which rows they are now (table_frame_node's), not made again; each row's cells show that row's words, in its order,
+// and every piece's cells stand as far across as the table was scrolled.
+
+///|
+fn ctp_cell(r : Int, k : Int) -> String {
+  "r\{r}c\{k}:pion/app/packages/sfpages/src/table_row_\{r}_col_\{k}.pion"
+}
+
+///|
+/// The chat: a few of chat_history_scroll_cost's messages, the table of `n` rows, then two more.
+fn ctp_chat(n : Int) -> codec::Json {
+  let s = hs_s
+  let tr = fn(cells : Array[String], th : Bool) {
+    codec::Json::Array([s("tr"), codec::Json::Array(collections::arr_map(cells, fn(c) { codec::Json::Array([s(if th { "th" } else { "td" }), codec::Json::Array([s(c)])]) }))])
+  }
+  let rows = [tr(["文件", "改动", "说明"], true)]
+  for r in 1..=n {
+    rows.push(tr([ctp_cell(r, 0), ctp_cell(r, 1), ctp_cell(r, 2)], false))
+  }
+  let table = codec::Json::Array([s("table"), codec::Json::Array(rows), hs_obj([("md", s("")), ("csv", s(""))])])
+  let msgs : Array[codec::Json] = []
+  for seq in 1..=4 {
+    msgs.push(hs_message(seq))
+  }
+  msgs.push(
+    hs_obj([
+      ("seq", codec::Json::Number(5.0, Option::None)),
+      ("ts", s("t5")),
+      ("authorKind", s("agent")),
+      ("author", s("Claude")),
+      ("text", s("table of \{n}")),
+      ("md", codec::Json::Array([table])),
+      ("mine", codec::Json::False),
+      ("by", hs_obj([("name", s("Claude"))])),
+    ]),
+  )
+  msgs.push(hs_message(6))
+  msgs.push(hs_message(7))
+  hs_obj([
+    ("title", s("很长的表格")),
+    ("me", hs_obj([("email", s("me@x.com"))])),
+    ("thread", hs_obj([("id", codec::Json::Number(9.0, Option::None))])),
+    ("agents", codec::Json::Array([])),
+    ("people", codec::Json::Array([])),
+    ("messages", codec::Json::Array(msgs)),
+  ])
+}
+
+///|
+/// The table's cells that show now, whole within the window: their row, column and where they are drawn (x, y).
+fn ctp_cells_shown(t : ui::Tester) -> Array[(Int, Int, Double, Double)] {
+  let out : Array[(Int, Int, Double, Double)] = []
+  for wd in t.words() {
+    guard wd.0.starts_with("r") && wd.0.contains("c") && wd.0.contains(":pion/") && wd.5 > 0.5 && wd.2 > 0.0 && wd.2 + wd.4 < 805.0 else { continue }
+    let head = match utf16::find(wd.0, ":") {
+      Some(i) => utf16::exact_view(wd.0, start=1, end=i)
+      None => continue
+    }
+    match utf16::find(head, "c") {
+      Some(j) =>
+      match (utf16::parse_int(utf16::exact_view(head, start=0, end=j)), utf16::parse_int(utf16::exact_view(head, start=j + 1, end=utf16::len(head)))) {
+        (Ok(r), Ok(k)) => out.push((r, k, wd.1, wd.2))
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+///|
+/// What is wrong with the cells shown: a cell's words not of its row's place (a row's cells not on one line, a row
+/// over one before it), or a cell not as far across as `x0` says its column is (none: as the others).
+fn ctp_wrong(cells : Array[(Int, Int, Double, Double)], x0 : collections::OrderedMap[Int, Double]) -> Array[String] {
+  let wrong : Array[String] = []
+  let row_y : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
+  for c in cells {
+    match row_y.get(c.0) {
+      Some(y) => if y > c.3 + 0.5 || y < c.3 - 0.5 { wrong.push("row \{c.0}'s cells at \{y} and \{c.3}") }
+      None => row_y.set(c.0, c.3)
+    }
+    match x0.get(c.1) {
+      Some(x) => if x > c.2 + 0.5 || x < c.2 - 0.5 { wrong.push("row \{c.0} column \{c.1} at x \{c.2}, its column at \{x}") }
+      None => x0.set(c.1, c.2)
+    }
+  }
+  let ks = row_y.keys()
+  collections::arr_sort_by(ks, fn(a, b) { a.compare(b) })
+  for i in 1..<ks.length() {
+    let a = row_y.get(ks[i - 1]).unwrap_or(0.0)
+    let b = row_y.get(ks[i]).unwrap_or(0.0)
+    if b <= a {
+      wrong.push("row \{ks[i]} at \{b}, over row \{ks[i - 1]} at \{a}")
+    }
+  }
+  wrong
+}
+
+///|
+test "a long table's pieces scrolled up through: a block put by taken for the next piece keeps its rows, each showing its own row's words as far across as the table is scrolled" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let chat = signals::signal(ctp_chat(40))
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) }), topic_read: fn(name, _) {
+    if name == "chat" {
+      sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 }
+    } else {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_table_pieces_wbtest.pion:1").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_table_pieces_wbtest.pion:1") |> ignore
+      chat_page_body_node(f, src, scale_ref, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+    }, loc="src/sfpages/chat_table_pieces_wbtest.pion:1")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_table_pieces_wbtest.pion:1")
+  }, w=351.0, h=805.0, platform=2, loc="src/sfpages/chat_table_pieces_wbtest.pion:1")
+  t.set_frame_period(1000.0 / 120.0)
+  t.run_for(ui::move_most_ms)
+  // (up to the table's last rows, then scrolled across on one of them)
+  let mut tries = 0
+  while ctp_cells_shown(t).is_empty() && tries < 40 {
+    t.wheel(175.0, 400.0, -60.0)
+    t.frame()
+    tries = tries + 1
+  }
+  let first = ctp_cells_shown(t)
+  if first.is_empty() { panic("the table's rows shown") }
+  t.wheel_with(150.0, first[0].3 + 4.0, 120.0, 0.0, 0)
+  t.run_for(ui::move_most_ms)
+  let x0 : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
+  let at_first = ctp_cells_shown(t)
+  let wrong = ctp_wrong(at_first, x0)
+  // (up through it a step a frame: what is made and let go, and what shows in each frame)
+  t.tree_frames_from_now()
+  let seen : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  for _ in 0..<100 {
+    t.wheel(175.0, 400.0, -40.0)
+    t.frame()
+    let cells = ctp_cells_shown(t)
+    for c in cells {
+      seen.set(c.0, true)
+    }
+    for w in ctp_wrong(cells, x0) {
+      if wrong.length() < 8 {
+        wrong.push(w)
+      }
+    }
+  }
+  let mut made = 0
+  let mut let_go = 0
+  for f in t.tree_frames() {
+    made += f.made
+    let_go += f.let_go
+  }
+  if seen.length() < 36 { wrong.push("rows shown scrolling up through it: \{seen.length()} of 40") }
+  // (each piece's block taken for the next piece of the same table keeps its rows: 468 made and 173 let go, a twentieth
+  // over that the bar; its rows made again for each piece taken (keyed by their row in the table) were 637 and 342)
+  let most = (490, 182)
+  if made > most.0 || let_go > most.1 {
+    wrong.push("made \{made}, let go \{let_go} scrolling up through it: over \{most.0}, \{most.1}")
+  }
+  if !wrong.is_empty() { panic(wrong.join(" | ")) }
+}

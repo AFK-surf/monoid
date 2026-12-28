@@ -1,0 +1,36 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "station_sys"
+
+// Whose way a direct request goes by, its helpers account_direct_proxy_test.pion's.
+
+test "direct requests: the account's own proxy over agentEnv's, a sign-in's by its home, a pool's way over both" (w : World) {
+  station_sys::set_world(w)
+  let own = fn(port : Int) -> String { "\"env\":{\"HTTPS_PROXY\":\"http://127.0.0.1:" + port.to_string() + "\"}" }
+  let closed = "\"agentEnv\":{\"HTTPS_PROXY\":\"http://127.0.0.1:1\"}"
+  let stop = host_runtime::CancelToken::new()
+  let root = ace_root("{}")
+  let asked = adp_asked(w, fn(port) {
+    let _ = station_sys::write_file_atomic(root + "/config.json", ("{" + closed + ",\"profiles\":[{\"id\":\"own\",\"home\":\"homes/own\"," + own(port) + "}]}").to_bytes())
+    let _ = profile_http_request(w, stop, root, "GET", "https://check.invalid/", [], "", 5000, profile_id="own")
+    let _ = (interactive_http_fn(w, stop, root, home_of_profile(root, profile_entry_json(w, root, "own"))))("GET", "https://signin.invalid/", [], "")
+    let _ = (kimi_renewal_http_fn(w, stop, root, "own"))("GET", "https://renewal.invalid/", [], "")
+    let _ = decision_post(w, stop, DecisionConfig::{ provider: "chat_logprobs", endpoint: "https://decision.invalid/v1/chat/completions", model: "m", api_key: "", session_header: false, threshold: 0.85 }, base_codec::json_obj([]), 5000, data=root, profile_id="own")
+    let title = Completion::{ endpoint: "https://title.invalid/v1/chat/completions", key: "", model: "m", headers: [], profile: "own" }
+    let _ = complete_text(w, root, title, "i", "t", 16, clock_monotonic_us() + 5000000L, stop)
+    let _ = profile_http_request(w, stop, root, "GET", "https://other.invalid/", [], "", 5000)
+  })
+  for host in ["check.invalid", "signin.invalid", "renewal.invalid", "decision.invalid", "title.invalid"] { debug_assert(adp_names(asked, host), host + ": " + asked.join("; ")) }
+  debug_assert(!adp_names(asked, "other.invalid"), "no other account's request goes by it")
+  let bound = adp_asked(w, fn(port) {
+    let _ = station_sys::write_file_atomic(root + "/config.json", ("{\"agentEnv\":{\"HTTPS_PROXY\":\"http://127.0.0.1:" + port.to_string() + "\"},\"profiles\":[{\"id\":\"prof-bound\"," + own(port) + "},{\"id\":\"prof-unbound\"," + own(port) + "}]}").to_bytes())
+    let _ = station_sys::write_file_atomic(root + "/share/pool.json", "{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"prof-bound\":{\"proxy_url\":\"http://slot1:pw1@127.0.0.1:1\"}}}\n".to_bytes())
+    for id in ["prof-bound", "prof-unbound"] {
+      let said = (kimi_renewal_http_fn(w, stop, root, id))("GET", "https://bound.invalid/", [], "")
+      debug_assert(match said { Err(e) => !e.contains("pw1"); Ok(_) => false }, id + " goes no other way")
+    }
+  })
+  debug_assert(!adp_names(bound, "bound.invalid"), "neither by its own proxy nor agentEnv's: " + bound.join("; "))
+  ace_gone(root)
+}

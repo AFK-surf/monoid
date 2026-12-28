@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import SwiftUI
 
 @available(macOS 13.0, *)
@@ -6,27 +7,64 @@ struct PermissionFlowPanelView: View {
     @ObservedObject var controller: PermissionFlowController
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            header
-            if let primaryApp = controller.preferredAppURL {
-                AppDragItemView(url: primaryApp) { isDragging in
-                    controller.setPanelDragging(isDragging)
-                }
-                .frame(maxWidth: .infinity)
+        if controller.pickerGuide != nil && !controller.isAwaitingSettingsWindow {
+            PickerGuideView(controller: controller, appName: appDisplayName, paneTitle: paneDisplayTitle)
+        } else {
+            content
+                .padding(.top, 8)
+                .padding([.bottom, .horizontal], 12)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                                .strokeBorder(.primary.opacity(0.14), lineWidth: 1)
+                        )
+                )
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if controller.isAwaitingSettingsWindow {
+            loadingContent
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                header
+                if let primaryApp = controller.preferredAppURL { dragCard(primaryApp) }
             }
         }
-        .padding(.top, 8)
-        .padding(.bottom, 12)
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
-                        .strokeBorder(.primary.opacity(0.14), lineWidth: 1)
-                )
+    }
+
+    private func dragCard(_ app: URL) -> some View {
+        AppDragItemView(url: app, localeIdentifier: controller.localeIdentifier) { isDragging in
+            controller.setPanelDragging(isDragging)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// Shown from the click until System Settings' window can be tracked.
+    /// The card stays at its real content size so this state is a finished
+    /// loading panel, not a clipped preview of the drag guide.
+    private var loadingContent: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+            Text(loadingTitle)
+                .font(.system(size: 14))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            closeButton
+        }
+        .frame(minHeight: 36)
+    }
+
+    private var loadingTitle: String {
+        PermissionFlowLocalizer.string(
+            "permission_flow.panel.opening_settings",
+            defaultValue: "Opening System Settings...",
+            localeIdentifier: controller.localeIdentifier
         )
     }
 
@@ -35,7 +73,7 @@ struct PermissionFlowPanelView: View {
         HStack(alignment: .top, spacing: 3) {
             VStack(alignment: .leading, spacing: 7) {
                 if controller.guidanceSteps.isEmpty {
-                    Text(headerTitle).font(.system(size: 14)).lineLimit(1)
+                    instructions(size: 14)
                 } else {
                     ForEach(controller.guidanceSteps.indices, id: \.self) { index in
                         let step = controller.guidanceSteps[index]
@@ -55,47 +93,44 @@ struct PermissionFlowPanelView: View {
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.secondary)
                                 .fixedSize()
-                            Text(step.pane.localizedTitle(localeIdentifier: controller.localeIdentifier))
+                            Text(step.pane.localizedTitle(
+                                localeIdentifier: controller.localeIdentifier,
+                                operatingSystemVersion: controller.operatingSystemVersion
+                            ))
                                 .font(.system(size: 13, weight: active ? .semibold : .regular))
                                 .foregroundStyle(step.granted ? .secondary : .primary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
                         }
                     }
-                    Text(headerTitle)
-                        .font(.system(size: 11))
+                    instructions(size: 11)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .help(String(headerTitle.characters))
                 }
             }
             .layoutPriority(1)
             Spacer(minLength: 0)
-            HStack(alignment: .top, spacing: 3) {
-                Button {
-                    controller.reopenCurrentSettingsPane()
-                } label: {
-                    Image(systemName: "gear")
-                        .font(.system(size: 15, weight: .semibold))
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.primary, .secondary.opacity(0.35))
-                }
-                .buttonStyle(.borderless)
+            panelButtons
+        }
+    }
+
+    private var panelButtons: some View {
+        HStack(alignment: .top, spacing: 3) {
+            // Changing focus doesn't move Settings or trigger a new panel measurement: its room is kept.
+            reopenButton
                 .opacity(controller.isSettingsFrontmost ? 0 : 1)
                 .allowsHitTesting(!controller.isSettingsFrontmost)
                 .accessibilityHidden(controller.isSettingsFrontmost)
-                Button {
-                    controller.closePanel(returnToPreviousApp: true)
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 18, weight: .semibold))
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.primary, .secondary.opacity(0.35))
-                }
-                .buttonStyle(.borderless)
-            }
+            closeButton
         }
+    }
+
+    private func instructions(size: CGFloat) -> some View {
+        let title = headerTitle
+        return Text(title)
+            .font(.system(size: size))
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .help(String(title.characters))
     }
 
     private func stepTitle(_ step: Int) -> String {
@@ -105,6 +140,30 @@ struct PermissionFlowPanelView: View {
             localeIdentifier: controller.localeIdentifier
         )
         return String(format: template, locale: localizationLocale, step)
+    }
+
+    private var reopenButton: some View {
+        Button {
+            controller.reopenCurrentSettingsPane()
+        } label: {
+            Image(systemName: "gear")
+                .font(.system(size: 15, weight: .semibold))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.primary, .secondary.opacity(0.35))
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private var closeButton: some View {
+        Button {
+            controller.closePanel(returnToPreviousApp: true)
+        } label: {
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.primary, .secondary.opacity(0.35))
+        }
+        .buttonStyle(.borderless)
     }
 
     /// Builds a markdown-backed localized title such as:
@@ -147,7 +206,7 @@ struct PermissionFlowPanelView: View {
     /// Uses the current pane's localized title so each permission can render a
     /// specific instruction in the shared panel title template.
     private var paneDisplayTitle: String {
-        controller.currentPane?.localizedTitle(localeIdentifier: controller.localeIdentifier)
+        controller.currentPane?.localizedTitle(localeIdentifier: controller.localeIdentifier, operatingSystemVersion: controller.operatingSystemVersion)
             ?? PermissionFlowLocalizer.string(
                 "permission_flow.pane.permission",
                 defaultValue: "Permission",

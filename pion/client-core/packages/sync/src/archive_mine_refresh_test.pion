@@ -1,0 +1,351 @@
+// The `archive` page of a workspace showing each viewer their own chats alone (`chats_mine_only`), on real SQLite: what
+// its counts and rows are read again for. A refresh whose cause moved no archived chat reads no count of the archive,
+// one station's archive moving reads that station's alone, and what the page does not show makes no page of it.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+let AMR_WS : String = "ws"
+let AMR_STATIONS : Int = 12
+let AMR_ARCHIVED : Int = 500
+
+fn amr_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("archive of one's own: " + msg) }
+}
+
+fn amr_station(i : Int) -> String {
+  AMR_WS + "/st-" + i.to_string()
+}
+
+fn amr_run(core : ClientCore, stmt : String, params : Array[base_codec::Json]) -> Unit {
+  match core.db.run(stmt, params~) {
+    sql::SqlResult::Err(e) => panic("archive of one's own: " + e.message + ": " + stmt)
+    _ => ()
+  }
+}
+
+/// A core of `AMR_STATIONS` stations up, each with `AMR_ARCHIVED` archived chats (every other one the viewer's own, of
+/// five projects and three tags) and one live chat, its `archive` page shown as subscription 1.
+fn amr_core(rt : effect::Runtime, name : String, mine_only : Bool) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell, name)
+  let db = match store::open_account_db(shell.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("archive of one's own: open: " + e.message)
+  }
+  db.verified_tables.set("station_fit", true)
+  let core = ClientCore::new(AMR_WS, amr_station(0), rt, db, ChStation::new().transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let named : Array[String] = []
+  for i in 0..<AMR_STATIONS {
+    let _ = core.membership.bind_station(AMR_WS, amr_station(i))
+    named.push("{\"id\":\"st-" + i.to_string() + "\",\"name\":\"Station " + i.to_string() + "\",\"online\":true}")
+  }
+  let extra = if mine_only { ",\"ui_config\":{\"chats_mine_only\":true}" } else { "" }
+  let row = "{\"id\":\"" + AMR_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[],\"stations\":[" + named.join(",") + "]" + extra + "}"
+  let _ = store::upsert_workspace(db, AMR_WS, row, confirmed=Some(1000L))
+  let _ = core.membership.note_ui_config(AMR_WS, uc_parse(row))
+  amr_must(core.membership.chats_mine_only(AMR_WS) == mine_only, "the switch held")
+  core.set_choose_host(fn(_st : String) -> Bool { true }, fn() -> Int64 { 1790000000000L })
+  for i in 0..<AMR_STATIONS {
+    amr_run(core,
+      "WITH RECURSIVE c(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM c WHERE n + 1 < ?2) " +
+      "INSERT INTO chat (station, id, archived, ord, thread, session, json, title, archived_at, archived_mark, project, mine, led) " +
+      "SELECT ?1, 'a' || n, 1, n, 1000 + n, 'a' || n, " +
+      "json_object('id', 'a' || n, 'session', 'a' || n, 'thread', 1000 + n, 'title', 'T' || n, 'project', 'p' || (n % 5), 'tags', json_array('t' || (n % 3)), " +
+      "'mine', json(CASE n % 2 WHEN 0 THEN 'true' ELSE 'false' END), 'archived', json_object('at', 1700000000000 - n * 1000, 'by', 'auto')), " +
+      "'T' || n, 1700000000000 - n * 1000, 1, 'p' || (n % 5), 1 - n % 2, 0 FROM c",
+      [base_codec::json_str(amr_station(i)), base_codec::json_int(AMR_ARCHIVED)])
+    amr_run(core, "INSERT INTO list (station, list, confirmed) VALUES (?, 'archived', 1000)", [base_codec::json_str(amr_station(i))])
+  }
+  let live = "{\"id\":\"live\",\"session\":\"live\",\"thread\":7,\"title\":\"Live\",\"mine\":true,\"lastActiveAt\":1789000000000,\"agents\":[{\"key\":\"live\",\"state\":\"idle\"}]}"
+  let _ = core.events.apply_snapshot(uc_parse("{\"chats\":[" + live + "]}"))
+  for i in 0..<AMR_STATIONS { core.note_station_link(amr_station(i), ConnectionState::Connected) }
+  // (its rows told by the frame's events, as the app's core tells them: `core_runtime`'s drain)
+  core.frame_driven = Some(fn() -> Bool { true })
+  let first = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"" + AMR_WS + "\"}}")
+  match first {
+    Some((text, _)) => {
+      let want = if mine_only { AMR_STATIONS * AMR_ARCHIVED / 2 } else { AMR_STATIONS * AMR_ARCHIVED }
+      amr_must(text.contains("\"total\":" + want.to_string()), "its first page: " + text.slice(0, 400))
+    }
+    None => panic("archive of one's own: no first page")
+  }
+  amr_settle(core, rt)
+  (core, shell)
+}
+
+/// What is staged made: the frame's events told as a driver tells them (`station_tally_refresh`), the heavy views' round.
+fn amr_settle(core : ClientCore, rt : effect::Runtime) -> Unit {
+  for _ in 0..<4 {
+    let _ = rt.run_ready()
+    let t = ChatTally::new()
+    let s = StationTally::new()
+    for ev in core.drain_frame() {
+      if !core.tally_chat_event(t, ev) { let _ = core.tally_station_event(s, t, ev) }
+    }
+    for told in core.station_tally_refresh(s, t, []) {
+      match told {
+        ChatRefresh::Topic(name, only) if name == "archive" => core.queue_view_refresh(fn(topic : protocol::Topic) -> Bool { topic.name == name && only(topic) })
+        _ => ()
+      }
+    }
+    rt.advance(100)
+    let _ = rt.run_ready()
+  }
+  let _ = core.drain_pending_wire_events()
+}
+
+struct AmrAsked {
+  projects : Int
+  tags : Int
+  rows : Int
+}
+
+fn AmrAsked::text(self : AmrAsked) -> String {
+  "projects " + self.projects.to_string() + ", tags " + self.tags.to_string() + ", rows " + self.rows.to_string()
+}
+
+/// The archive's statements `act` ran: its projects and tags counted, its stations' windows read.
+fn amr_asked(shell : sqlite_shell::SqliteShell, act : () -> Unit) -> AmrAsked {
+  let from = shell.ran.length()
+  act()
+  let mut projects = 0
+  let mut tags = 0
+  let mut rows = 0
+  for i in from..<shell.ran.length() {
+    let q = shell.ran[i]
+    if q.contains("GROUP BY coalesce(c.project, '')") && q.contains("c.archived = 1") { projects += 1 }
+    if q.contains("GROUP BY g.tag") && q.contains("g.archived = 1") { tags += 1 }
+    if q.contains("archived = 1 AND archived_mark = 1") && q.contains("ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT") { rows += 1 }
+  }
+  AmrAsked::{ projects, tags, rows }
+}
+
+fn amr_event(core : ClientCore, name : String, data : String) -> Unit {
+  match core.events.apply_sse_batch([wire::Event::{ id: None, name, data }]) {
+    sql::SqlResult::Err(e) => panic("archive of one's own: event " + name + ": " + e.to_string())
+    _ => ()
+  }
+}
+
+test "archive of one's own: a hundred refreshes no archived chat moved for count nothing again" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = amr_core(rt, "archive-mine-hundred", true)
+  let asked = amr_asked(shell, fn() -> Unit {
+    for _ in 0..<100 { let _ = core.router.refresh_topic_with_topics("archive") }
+  })
+  amr_must(asked.projects == 0 && asked.tags == 0, "a hundred refreshes with nothing moved: " + asked.text())
+}
+
+test "archive of every chat: a hundred refreshes no archived chat moved for count nothing again" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = amr_core(rt, "archive-all-hundred", false)
+  let asked = amr_asked(shell, fn() -> Unit {
+    for _ in 0..<100 { let _ = core.router.refresh_topic_with_topics("archive") }
+  })
+  amr_must(asked.projects == 0 && asked.tags == 0, "a hundred refreshes with nothing moved: " + asked.text())
+}
+
+test "archive of one's own: one station's archived chat coming counts that station alone again" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = amr_core(rt, "archive-mine-one", true)
+  let asked = amr_asked(shell, fn() -> Unit {
+    amr_event(core, "chat-shared", "{\"id\":\"new\",\"session\":\"new\",\"thread\":9000,\"title\":\"New\",\"project\":\"p1\",\"mine\":true,\"archived\":{\"at\":1700000001000,\"by\":\"auto\"}}")
+    amr_settle(core, rt)
+    let _ = core.router.refresh_topic_with_topics("archive")
+  })
+  amr_must(asked.projects == 1 && asked.tags <= 1, "one station alone: " + asked.text())
+}
+
+test "archive of one's own: what the page does not show makes no page of it" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = amr_core(rt, "archive-mine-causes", true)
+  let off = fn(why : String) -> ConnectionState { ConnectionState::Disconnected(why) }
+  let other = amr_station(3)
+  core.note_station_link(other, off("offline"))
+  amr_settle(core, rt)
+  let causes : Array[(String, () -> Unit)] = [
+    ("a machine's reading", fn() { amr_event(core, "overview-patch", "{\"set\":{\"machine\":{\"cpu\":42,\"memory\":61}}}") }),
+    ("a message's thread event alone", fn() {
+      amr_event(core, "thread", "{\"id\":7,\"entries\":[{\"n\":1,\"thread\":7,\"kind\":\"message\",\"at\":1789000001000,\"author\":\"lin@example.com\",\"text\":\"hello\"}]}")
+    }),
+    ("its chat's row alone", fn() {
+      amr_event(core, "chat-shared", "{\"id\":\"live\",\"session\":\"live\",\"thread\":7,\"title\":\"Live\",\"mine\":true,\"lastActiveAt\":1789000001000,\"last\":{\"text\":\"hello\",\"seq\":1},\"agents\":[{\"key\":\"live\",\"state\":\"idle\"}]}")
+    }),
+    ("a chat running", fn() {
+      amr_event(core, "session", "{\"key\":\"live\",\"rev\":2,\"running\":true}")
+    }),
+    ("a chat running, its row", fn() {
+      amr_event(core, "chat-shared", "{\"id\":\"live\",\"session\":\"live\",\"thread\":7,\"title\":\"Live\",\"mine\":true,\"lastActiveAt\":1789000001000,\"agents\":[{\"key\":\"live\",\"state\":\"running\",\"running\":true}]}")
+    }),
+    ("a down station tried again", fn() { core.note_station_link(other, ConnectionState::Connecting) }),
+    ("that try failing", fn() { core.note_station_link(other, off("offline")) }),
+    ("a live chat pinned", fn() { let _ = core.handle_wire("{\"id\":50,\"call\":\"chat.pin\",\"params\":{\"station\":\"" + amr_station(0) + "\",\"session\":\"live\",\"thread\":7,\"pinned\":true}}") }),
+    ("a live chat renamed", fn() { let _ = core.handle_wire("{\"id\":51,\"call\":\"chat.rename\",\"params\":{\"station\":\"" + amr_station(0) + "\",\"session\":\"live\",\"thread\":7,\"title\":\"Renamed\"}}") }),
+    ("a stream opened anew", fn() { core.station_stream_opened(amr_station(0)) }),
+    ("a stream resumed", fn() { core.station_stream_opened(amr_station(0), resumed=true) }),
+  ]
+  let all : Array[String] = []
+  let mut bad = 0
+  for cause in causes {
+    let asked = amr_asked(shell, fn() -> Unit { (cause.1)(); amr_settle(core, rt) })
+    all.push(cause.0 + ": " + asked.text())
+    if asked.projects + asked.tags + asked.rows > 0 { bad += 1 }
+  }
+  amr_must(bad == 0, bad.to_string() + " of them made it: " + all.join("; "))
+}
+
+/// The page's `total` and its projects' and tags' counts as shown now, read as another page of it opening.
+fn amr_shown(core : ClientCore, id : Int) -> String {
+  let text = match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"archive\",\"scope\":\"" + AMR_WS + "\",\"limit\":" + (100 + id).to_string() + "}}") {
+    Some((text, _)) => text
+    None => panic("archive of one's own: no page")
+  }
+  let value = match base_codec::json_get(uc_parse(text), "value") { Some(v) => v; None => panic("archive of one's own: no value: " + text) }
+  let out : Array[String] = []
+  for name in ["total", "projects", "tags"] {
+    out.push(name + "=" + (match base_codec::json_get(value, name) { Some(v) => base_codec::json_stringify(v); None => "-" }))
+  }
+  out.join(" ")
+}
+
+/// What is read of an archived row whose deferred commit is lost, then of the archive as it is kept.
+fn amr_lost(name : String, mine_only : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let (core, _) = amr_core(rt, name, mine_only)
+  let before = amr_shown(core, 60)
+  amr_event(core, "chat-shared", "{\"id\":\"new\",\"session\":\"new\",\"thread\":9000,\"title\":\"New\",\"project\":\"p-lost\",\"tags\":[\"t-lost\"],\"mine\":true,\"archived\":{\"at\":1700000001000,\"by\":\"auto\"}}")
+  amr_must(core.db.has_soon_open(), "its commit waits")
+  let shown = amr_shown(core, 61)
+  amr_must(shown != before, "the row is shown before its commit: " + shown)
+  core.db.rollback_soon()
+  let after = amr_shown(core, 62)
+  amr_must(after == before, "what a lost commit wrote is shown no more: " + after + ", for " + before)
+}
+
+test "archive of one's own: a deferred commit lost leaves nothing counted of its rows" {
+  amr_lost("archive-mine-lost", true)
+}
+
+test "archive of every chat: a deferred commit lost leaves nothing counted of its rows" {
+  amr_lost("archive-all-lost", false)
+}
+
+test "archive of one's own: a live chat's row leaves its counts and its rows as read" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = amr_core(rt, "archive-mine-live", true)
+  let asked = amr_asked(shell, fn() -> Unit {
+    for i in 0..<20 {
+      amr_event(core, "chat-shared", "{\"id\":\"live\",\"session\":\"live\",\"thread\":7,\"title\":\"Live " + i.to_string() + "\",\"mine\":true,\"lastActiveAt\":" + (1789000001000L + i.to_int64()).to_string() + ",\"agents\":[{\"key\":\"live\",\"state\":\"idle\"}]}")
+      amr_settle(core, rt)
+      let _ = core.router.refresh_topic_with_topics("archive")
+    }
+  })
+  amr_must(asked.projects + asked.tags + asked.rows == 0, "twenty rows of a live chat, the page made after each: " + asked.text())
+}
+
+test "archive of one's own: more of it loaded reads each station's larger window once, the page as if read whole" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = amr_core(rt, "archive-mine-more", true)
+  let page = fn(id : Int, limit : Int) -> String {
+    match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"archive\",\"scope\":\"" + AMR_WS + "\",\"limit\":" + limit.to_string() + "}}") {
+      Some((text, _)) => text
+      None => panic("archive of one's own: no page")
+    }
+  }
+  let mut text = ""
+  let asked = amr_asked(shell, fn() -> Unit { text = page(70, 100) })
+  amr_must(asked.rows == AMR_STATIONS && asked.projects == 0 && asked.tags == 0, "the larger window alone: " + asked.text())
+  let mut shown = 0
+  for part in text.split("\"session\":\"") { let _ = part; shown += 1 }
+  amr_must(shown == 101, "a hundred of them: " + (shown - 1).to_string())
+  let again = amr_asked(shell, fn() -> Unit { let _ = core.router.refresh_topic_with_topics("archive") })
+  amr_must(again.rows == 0, "both windows kept: " + again.text())
+}
+
+/// What page `id` shows now, as it was last told.
+fn amr_told(core : ClientCore, id : Int64) -> String {
+  match core.router.active_sub_view(id) { Some(v) => core_bus::view_text(v).1; None => "" }
+}
+
+/// Another subscription of the very page 1 is of.
+fn amr_twin(core : ClientCore, id : Int) -> Unit {
+  let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"archive\",\"scope\":\"" + AMR_WS + "\"}}")
+}
+
+/// Station 0's newest archived chat of the viewer's given a title no one tells.
+fn amr_untold(core : ClientCore, title : String) -> Unit {
+  amr_run(core, "UPDATE chat SET title = ?1 WHERE station = ?2 AND archived = 1 AND id = 'a0'", [base_codec::json_str(title), base_codec::json_str(amr_station(0))])
+}
+
+test "archive of one's own: a write no one told is shown with the next row of any chat" {
+  let rt = effect::Runtime::new()
+  let (core, _) = amr_core(rt, "archive-mine-untold", true)
+  amr_untold(core, "Unsaid")
+  amr_event(core, "chat-shared", "{\"id\":\"live\",\"session\":\"live\",\"thread\":7,\"title\":\"Live again\",\"mine\":true,\"lastActiveAt\":1789000001000,\"agents\":[{\"key\":\"live\",\"state\":\"idle\"}]}")
+  amr_settle(core, rt)
+  amr_must(amr_told(core, 1L).contains("Unsaid"), "the page made again: " + amr_told(core, 1L).slice(0, 400))
+}
+
+test "archive of one's own: a page read anew shows what no one told, and one of it shown before does too" {
+  let rt = effect::Runtime::new()
+  let (core, _) = amr_core(rt, "archive-mine-twin", true)
+  amr_untold(core, "Unsaid")
+  amr_twin(core, 2)
+  amr_must(amr_told(core, 2L).contains("Unsaid"), "the one read now")
+  amr_settle(core, rt)
+  amr_must(amr_told(core, 1L).contains("Unsaid"), "the one shown before")
+}
+
+test "archive of one's own: a tag named anew here is shown at once on every page of it" {
+  let rt = effect::Runtime::new()
+  let (core, _) = amr_core(rt, "archive-mine-tag", true)
+  amr_twin(core, 2)
+  amr_must(!amr_told(core, 1L).contains("t-new"), "before")
+  let _ = core.handle_wire("{\"id\":50,\"call\":\"tag.rename\",\"params\":{\"scope\":\"" + AMR_WS + "\",\"from\":\"t1\",\"to\":\"t-new\"}}")
+  for id in [1L, 2L] { amr_must(amr_told(core, id).contains("t-new"), "page " + id.to_string() + ": " + amr_told(core, id).slice(0, 600)) }
+}
+
+test "archive of one's own: a mark on an archived chat reads its station's rows again, one on a live chat none" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = amr_core(rt, "archive-mine-mark", true)
+  let marked = fn(thread : Int) -> AmrAsked {
+    amr_asked(shell, fn() -> Unit { amr_event(core, "muted", "{\"thread\":" + thread.to_string() + ",\"muted\":true}"); amr_settle(core, rt) })
+  }
+  let live = marked(7)
+  amr_must(live.projects + live.tags + live.rows == 0, "a live chat's: " + live.text())
+  let archived = marked(1000)
+  amr_must(archived.rows == 1, "an archived chat's: " + archived.text())
+}
+
+test "archive of every chat: a live chat's row leaves the page's window as read" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = amr_core(rt, "archive-all-live", false)
+  let windows = fn(act : () -> Unit) -> Int {
+    let from = shell.ran.length()
+    act()
+    let mut n = 0
+    for i in from..<shell.ran.length() {
+      if shell.ran[i].contains("archived = 1") && shell.ran[i].contains("ORDER BY coalesce(archived_at, 0) DESC") { n += 1 }
+    }
+    n
+  }
+  let again = fn() { let _ = core.router.refresh_topic_with_topics("archive") }
+  let live = windows(fn() -> Unit {
+    for i in 0..<20 {
+      amr_event(core, "chat-shared", "{\"id\":\"live\",\"session\":\"live\",\"thread\":7,\"title\":\"Live " + i.to_string() + "\",\"mine\":true,\"lastActiveAt\":" + (1789000001000L + i.to_int64()).to_string() + ",\"agents\":[{\"key\":\"live\",\"state\":\"idle\"}]}")
+      amr_settle(core, rt)
+      again()
+    }
+  })
+  amr_must(live == 0, "twenty rows of a live chat, the page made after each: " + live.to_string() + " reads")
+  amr_untold(core, "Unsaid")
+  amr_must(windows(again) > 0, "a write no one told reads it again")
+}

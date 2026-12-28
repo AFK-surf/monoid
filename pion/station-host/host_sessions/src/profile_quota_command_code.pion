@@ -1,0 +1,139 @@
+import "base_codec"
+import "host_upkeep"
+import "station_common"
+
+// Command Code usage probe and parser (`station/src/accounts/quota.ts` `commandCodeQuota`, `commandCodeQuotaOf`).
+
+pub fn command_code_api_origin(override : Option[String]) -> String {
+  let mut raw = override.unwrap_or("https://api.commandcode.ai").trim()
+  while raw.ends_with("/") { raw = raw.slice(0, raw.length() - 1) }
+  if raw.ends_with("/provider/v1") { return raw.slice(0, raw.length() - 12) }
+  if raw.ends_with("/provider") { return raw.slice(0, raw.length() - 9) }
+  raw
+}
+
+fn command_code_plan(plan_id : String) -> Option[(String, Double)] {
+  let norm = station_common::ascii_lower(plan_id).replace("_", "-")
+  let table : Array[(String, String, Double)] = [
+    ("individual-provider", "Provider", 15.0),
+    ("individual-pro-v1", "Pro", 80.0),
+    ("individual-go-v1", "Go", 10.0),
+    ("individual-ultra", "Ultra", 300.0),
+    ("individual-goat", "GOAT", 70.0),
+    ("individual-pro", "Pro", 30.0),
+    ("individual-max", "Max", 150.0),
+    ("individual-go", "Go", 10.0),
+    ("teams-pro", "Teams Pro", 40.0),
+  ]
+  for entry in table {
+    if norm.starts_with(entry.0) { return Some((entry.1, entry.2)) }
+  }
+  None
+}
+
+fn format_usd(amount : Double) -> String {
+  let cents = (amount * 100.0 + 0.5).to_int64()
+  let whole = cents / 100L
+  let frac = cents % 100L
+  let frac_s = if frac < 10L { "0" + frac.to_string() } else { frac.to_string() }
+  "$" + whole.to_string() + "." + frac_s
+}
+
+/// Parses Command Code `/v1/billing/credits` and `/v1/billing/subscriptions` JSON (`quota.ts` `commandCodeQuotaOf`).
+pub fn command_code_quota_of(credits_body : base_codec::Json, sub_body : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  let sub = prop(sub_body, "data")
+  let credits = prop(credits_body, "credits")
+  let sub_plan_id = field(sub, "planId").trim()
+  let raw_plan_id = if sub_plan_id != "" { sub_plan_id } else { field(credits, "planId").trim() }
+  let plan_info = if raw_plan_id != "" { command_code_plan(raw_plan_id) } else { None }
+  let plan_name = match plan_info { Some((name, _)) => name; None => raw_plan_id }
+
+  let windows : Array[base_codec::Json] = []
+  let wl = match prop(credits_body, "windowLimits") {
+    Obj(fs) => base_codec::json_obj(fs)
+    _ => prop(credits, "windowLimits")
+  }
+  let wl_ok = match wl {
+    Obj(_) => !(prop(wl, "limited") is Bool(false))
+    _ => false
+  }
+  if wl_ok {
+    let specs : Array[(String, String, String, Int)] = [
+      ("fiveHour", quota_window_label(Some(300), "5h"), "rolling", 300),
+      ("weekly", quota_window_label(Some(WEEK_MINUTES), "weekly"), "weekly", WEEK_MINUTES),
+    ]
+    for sp in specs {
+      let w = prop(wl, sp.0)
+      let cap = match prop(w, "cap") { Num(n, _) if n > 0.0 => n; _ => continue }
+      let used = match prop(w, "used") { Num(n, _) => if n > 0.0 { n } else { 0.0 }; _ => continue }
+      windows.push(make_window(sp.1, sp.2, "", quota_percent(base_codec::json_num(used / cap * 100.0)), quota_at(prop(w, "resetAt")), Some(sp.3), ""))
+    }
+  }
+
+  let sub_status = field(sub, "status")
+  match (sub_status == "active" || sub_status == "trialing", plan_info, prop(credits, "monthlyCredits")) {
+    (true, Some((_, plan_monthly)), Num(mc, _)) => {
+      let rem = if mc > 0.0 { mc } else { 0.0 }
+      let total = if plan_monthly > rem { plan_monthly } else { rem }
+      let used = if total > rem { total - rem } else { 0.0 }
+      let start = quota_at(prop(sub, "currentPeriodStart"))
+      let end = quota_at(prop(sub, "currentPeriodEnd"))
+      let mins = match (start, end) {
+        (Some(s), Some(e)) if e > s => ((e - s) / 60000L).to_int()
+        _ => MONTH_MINUTES
+      }
+      windows.push(make_window(quota_window_label(Some(MONTH_MINUTES), "monthly"), "monthly", "", quota_percent(base_codec::json_num(used / total * 100.0)), end, Some(mins), ""))
+    }
+    _ => ()
+  }
+
+  let purchased = match prop(credits, "purchasedCredits") { Num(n, _) if n > 0.0 => n; _ => 0.0 }
+  let free = match prop(credits, "freeCredits") { Num(n, _) if n > 0.0 => n; _ => 0.0 }
+  let extra = purchased + free
+
+  if windows.length() == 0 && extra <= 0.0 {
+    return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
+  }
+  let fs = make_quota("ok", windows, None, now)
+  if plan_name != "" { fs.push(("plan", base_codec::json_str(plan_name))) }
+  if extra > 0.0 {
+    fs.push(("credits", base_codec::json_obj([
+      ("hasCredits", base_codec::json_bool(true)),
+      ("unlimited", base_codec::json_bool(false)),
+      ("balance", base_codec::json_str(format_usd(extra))),
+    ])))
+  }
+  base_codec::json_obj(fs)
+}
+
+pub fn check_command_code_quota_core(
+  now : Int64,
+  key : String,
+  base : String,
+  words : host_upkeep::Words,
+  http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
+) -> base_codec::Json {
+  let hdrs = [("authorization", "Bearer " + key), ("accept", "application/json")]
+  let org_id = match http_fn("GET", base + "/v1/whoami?limits=1", hdrs, "", 15000) {
+    Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) => field(prop(j, "org"), "id").trim()
+      Err(_) => ""
+    }
+    Ok((st, text)) => return quota_refused_saying("Command Code ", st, text, words, now)
+    Err(_) => return quota_unreachable(words, now)
+  }
+  let qs = if org_id != "" { "?orgId=" + station_common::encode_uri_component(org_id) } else { "" }
+  let credits_body = match http_fn("GET", base + "/v1/billing/credits" + qs, hdrs, "", 15000) {
+    Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) => j
+      Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
+    }
+    Ok((st, text)) => return quota_refused_saying("Command Code ", st, text, words, now)
+    Err(_) => return quota_unreachable(words, now)
+  }
+  let sub_body = match http_fn("GET", base + "/v1/billing/subscriptions" + qs, hdrs, "", 15000) {
+    Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) { Ok(j) => j; Err(_) => base_codec::json_null() }
+    _ => base_codec::json_null()
+  }
+  command_code_quota_of(credits_body, sub_body, words, now)
+}

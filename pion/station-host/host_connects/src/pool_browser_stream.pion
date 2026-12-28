@@ -1,0 +1,160 @@
+// The local status socket owns framing and backpressure. Chrome owns the active tab and input.
+import "base_codec"
+import "host_runtime"
+import "net"
+
+enum PoolBrowserFd { Client; Browser }
+
+pub fn PoolBrowserHandle::serve(self : PoolBrowserHandle, w : World, fd : Int, initial : Bytes, stop : host_runtime::CancelToken, still_pool : () -> Bool, clipboard : Bool = false, h264 : Bool = false) -> Unit {
+  let opened : Result[host_runtime::Mailbox[String],String] = host_runtime::Mailbox::new(12)
+  let out = match opened {
+    Ok(box) => box
+    Err(_) => return
+  }
+  let view = PoolBrowserViewer::{id:self.seq.fetch_add(1),out,ended:Mutex::new(""),clipboard,h264}
+  let polling : Result[host_runtime::Reactor[PoolBrowserFd],String] = host_runtime::Reactor::open(w,stop)
+  let reactor = match polling {
+    Ok(r) => r
+    Err(_) => { out.stop(); out.release(w); return }
+  }
+  let connected = reactor.add(w,fd,PoolBrowserFd::Client,net::EV_READ) && reactor.add(w,out.fd,PoolBrowserFd::Browser,net::EV_READ)
+  if connected && self.is_open() && still_pool() && self.commands.try_send(PoolBrowserCommand::Join(view)) {
+    self.stream(w,fd,initial,reactor,view,still_pool)
+    let _ = self.commands.try_send(PoolBrowserCommand::Leave(view.id))
+  } else {
+    let _ = tcp_write(w,fd,"HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+  }
+  reactor.close(w)
+  out.stop()
+  out.release(w)
+}
+
+/// Returns the `buttons` bitmask (`0..7`) if a decoded pool browser wire frame is a non-relative pointer move (`kind == 16`), else `None`.
+fn pool_stream_pointer_move_buttons(kind : Int, raw : String) -> Option[Int] {
+  if kind != 16 { return None }
+  match base_codec::json_parse(raw) {
+    Ok(doc) =>
+    if tab_string(doc, "t") == "pointer" &&
+    tab_string(doc, "kind") == "move" &&
+    !(base_codec::json_get(doc, "relative") is Some(Bool(true))) {
+      Some(station_common::json_int_field(doc, "buttons").unwrap_or(0) & 7)
+    } else {
+      None
+    }
+    Err(_) => None
+  }
+}
+
+/// Returns true if a decoded pool browser wire frame is a pure hover pointer move (`kind == 16`, `buttons == 0`).
+fn pool_stream_is_hover_move(kind : Int, raw : String) -> Bool {
+  pool_stream_pointer_move_buttons(kind, raw) == Some(0)
+}
+
+/// Orders `Ack` frames (`kind == 17`) ahead of input frames and coalesces consecutive pointer moves
+/// with matching `buttons` state so rapid mouse movement never delays `Ack` delivery or clogs the command mailbox.
+fn pool_stream_coalesce_frames(frames : Array[(Int, String)]) -> Array[(Int, String)] {
+  let acks : Array[(Int, String)] = []
+  let rest : Array[(Int, String)] = []
+  for f in frames {
+    if f.0 == 17 {
+      acks.push(f)
+    } else if let Some(btns) = pool_stream_pointer_move_buttons(f.0, f.1) {
+      if rest.length() > 0 && pool_stream_pointer_move_buttons(rest[rest.length() - 1].0, rest[rest.length() - 1].1) == Some(btns) {
+        rest[rest.length() - 1] = f
+      } else {
+        rest.push(f)
+      }
+    } else {
+      rest.push(f)
+    }
+  }
+  for f in rest { acks.push(f) }
+  acks
+}
+
+fn PoolBrowserHandle::stream(self : PoolBrowserHandle, w : World, fd : Int, initial : Bytes, reactor : host_runtime::Reactor[PoolBrowserFd], view : PoolBrowserViewer, still_pool : () -> Bool) -> Unit {
+  let stream = host_runtime::Stream::new(fd)
+  let mut pending = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: "+POOL_BROWSER_UPGRADE+"\r\nConnection: Upgrade\r\n\r\n"
+  let mut offset = 0
+  let mut buffer = initial.to_string()
+  let mut reason = ""
+  let mut sent_end = false
+  let mut deadline = 0L
+  while true {
+    let closed = view.ended.lock()
+    view.ended.unlock()
+    if reason == "" {
+      reason = if closed != "" { closed } else if !still_pool() { "not_pool" } else { self.reason() }
+      if reason != "" { deadline = clock_monotonic_us()+2000000L }
+    }
+    let decoded : Array[(Int, String)] = []
+    while reason == "" {
+      match pool_browser_read(buffer) {
+        Ok(Some((kind, raw, rest))) => {
+          buffer = rest
+          if pool_browser_action(kind,raw).is_none() {
+            reason = "error"
+            deadline = clock_monotonic_us()+2000000L
+          } else {
+            decoded.push((kind, raw))
+          }
+        }
+        Ok(None) => break
+        Err(_) => {
+          reason = "error"
+          deadline = clock_monotonic_us()+2000000L
+          break
+        }
+      }
+    }
+    if reason == "" && decoded.length() > 0 {
+      for frame in pool_stream_coalesce_frames(decoded) {
+        let (kind, raw) = frame
+        if !self.commands.try_send(PoolBrowserCommand::Input(view.id,kind,raw)) {
+          if !pool_stream_is_hover_move(kind, raw) {
+            reason = "error"
+            deadline = clock_monotonic_us()+2000000L
+            break
+          }
+        }
+      }
+    }
+    if offset == pending.length() {
+      offset = 0
+      if reason == "" {
+        pending = view.out.receive().unwrap_or("")
+      } else if !sent_end {
+        let payload = base_codec::json_stringify(base_codec::json_obj([input_word("reason",reason)]))
+        pending = pool_browser_frame(5,payload).unwrap_or("")
+        sent_end = true
+      } else {
+        pending = ""
+      }
+    }
+    if offset < pending.length() { offset += stream.enqueue_from(pending,offset) }
+    if !stream.drain(w) { return }
+    if reason != "" && sent_end && offset == pending.length() && stream.pending() == 0 { return }
+    if offset == pending.length() && reason == "" && view.out.waiting() { continue }
+    let can_read = reason == ""
+    let can_write = offset < pending.length() || stream.pending() > 0
+    let _ = reactor.interest(w,fd,can_read,can_write)
+    let _ = reactor.interest(w,view.out.fd,can_read && offset == pending.length(),false)
+    if reason != "" && !sent_end && offset == pending.length() { continue }
+    let ms = if deadline == 0L { -1 } else { ((deadline-clock_monotonic_us()+999L)/1000L).to_int() }
+    if deadline != 0L && ms <= 0 { return }
+    let events = match reactor.wait(w,ms) { Ok(events) => events; Err(_) => return }
+    for event in events {
+      match event {
+        host_runtime::Ready::Cancelled => return
+        host_runtime::Ready::Timeout => if deadline != 0L { return }
+        host_runtime::Ready::Source(PoolBrowserFd::Client,mask) if can_read && (mask & (net::EV_READ | net::EV_ERR)) != 0 => {
+          let chunk = StringBuilder()
+          let got = tcp_read_nb(w,fd,chunk,16384)
+          if got == 0 { return }
+          if got > 0 { buffer = buffer+chunk.to_string() }
+        }
+        _ => ()
+      }
+    }
+  }
+}

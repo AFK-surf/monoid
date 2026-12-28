@@ -1,0 +1,237 @@
+/// A room nobody said a task for: who asks, who waits, and what a person's words hold back. The room and its server are
+/// room_test.pion's.
+
+import "host_runtime"
+import "link_agent"
+import "link_core"
+
+test "the apps' words for no task are these four, taken whole but for the spaces around them" {
+  debug_assert(no_task_words() == ["一起聊聊", "Chat together", "一緒に話す", "함께 이야기하기"], no_task_words().join(" | "))
+  for t in no_task_words() { debug_assert(no_task(t) && no_task("  " + t + " ") && !no_task(t + "!") && !no_task("1 " + t), t) }
+  debug_assert(no_task("") && !no_task("chat together") && !no_task("一起聊聊导出的字段"), "nothing alike")
+}
+
+test "with no task the agent is told to read first, then to ask one thing, in every language" {
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    let asks = opening_words(lang, "")
+    for t in no_task_words() {
+      debug_assert(opening_words(lang, t) == asks && !asks.contains(t) && is_wake(lang, asks, t), lang + ": " + t)
+      // (what a station from before said for these words is the room's own still)
+      debug_assert(is_wake(lang, task_words(lang, t), t), lang + ": " + t)
+    }
+    debug_assert(asks.contains("link_read") && asks.contains("link_send") && asks != opening_words(lang, "Fields"), asks)
+  }
+}
+
+test "the question is one sentence in each of the apps' languages, known whole in any of them" {
+  let asked : Array[String] = []
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    let q = question_words(lang)
+    asked.push(q)
+    debug_assert(is_question(q) && is_question(" " + q + "\n") && !is_question(q + " Hi") && opening_words(lang, "").contains(q), q)
+  }
+  debug_assert(asked == ["要一起做什么？", "要一起做什麼？", "What shall we do together?", "一緒に何をしますか？", "함께 무엇을 할까요?"], asked.join(" | "))
+  debug_assert(!is_question("") && !is_question("要做什么？"), "nothing alike")
+}
+
+let ASK_ONCE : String = "Use link_send to ask only"
+let WAIT : String = "Do not decide for them, do not ask again"
+let ANSWER_MATTER : String = "If it says something concrete, answer that"
+
+/// One side's agent: its station's files, its invite and the room as it is served to it.
+struct Side {
+  data : String
+  token : String
+  served : Served
+}
+
+/// Both sides' agents let into a room where `task` is what the apps gave; `langs` are Lin's and Maya's.
+fn both_sides(w : World, task : String, again~ : Bool = false, langs~ : (String, String) = ("en", "en")) -> (World1, Side, Side) {
+  let room = new_room()
+  let tokens = (room.token(LIN_LINK), room.token(MAYA_LINK))
+  room.admit(room.lin, LIN_LINK)
+  room.admit(room.maya, MAYA_LINK)
+  let side = fn(link : String, token : String, lang : String) -> Side {
+    let served = Served::new()
+    served.shows(room, link)
+    let data = a_dir(w)
+    debug_assert(made(clock_now_ms(w), link, link == LIN_LINK, again, task, lang~).keep(data), "kept")
+    Side::{ data, token, served }
+  }
+  (room, side(LIN_LINK, tokens.0, langs.0), side(MAYA_LINK, tokens.1, langs.1))
+}
+
+/// The room's one log of messages: what `from` was sent is there for `to` too, whose station is told.
+fn Side::passes(self : Side, w : World, to : Side) -> Unit {
+  let rows = held(self.served.rows)
+  to.served.rows.update(fn(_ : String) -> String { rows })
+  to.served.dirty(w)
+}
+
+/// Both stations at once, their rooms' threads running.
+fn both_live(w : World, lin : Side, maya : Side, during : (Station, Station) -> Unit) -> Unit {
+  with_server(w, lin.served, fn(ls : String) -> Unit {
+    with_server(w, maya.served, fn(ms : String) -> Unit {
+      let _ = a_life(w, lin.data, ls, fn(l : Station) -> Unit {
+        let _ = a_life(w, maya.data, ms, fn(m : Station) -> Unit { during(l, m) })
+      })
+    })
+  })
+}
+
+fn no_task_room(w : World, link : String, task : String, again~ : Bool = false) -> (String, World1, String, Served) {
+  let (room, lin, maya) = both_sides(w, task, again~)
+  let me = if link == LIN_LINK { lin } else { maya }
+  (me.data, room, me.token, me.served)
+}
+
+test "nobody said what to do: the maker's agent asks once, whatever it wrote, and the two never begin with each other" (w : World) {
+  let (room, lin, maya) = both_sides(w, "一起聊聊", langs=("ja", "en"))
+  both_live(w, lin, maya, fn(l : Station, m : Station) -> Unit {
+    m.enters(maya.token)
+    debug_assert(m.heard[m.heard.length() - 1].contains(WAIT), m.heard.join(" | "))
+    debug_assert(l.line.ask(RoomAsk::Enter(1L, lin.token)), "asked")
+    let _ = l.hears("wake ")
+    // Only the question goes out, in the language of its own person's app.
+    debug_assert(l.sends(2L, "Hello! I can tidy up your files.") == "tool 2 " + answer_words("ja", Answer::Asked), l.heard.join(" | "))
+    lin.passes(w, maya)
+    // The other side's reads it if it looks, is not woken for it, and has nothing to say to it.
+    debug_assert(m.sends(3L, "Hello! What can you do?") == "refused 3 " + answer_words("en", Answer::NobodySaid), m.heard.join(" | "))
+    let read = m.reads(4L)
+    debug_assert(read.contains("一緒に何をしますか？") && !read.contains("tidy up") && read.contains(WAIT) && !read.contains(ASK_ONCE), read)
+    let _ = m.reads(5L)
+    debug_assert(m.wakes() == 0, "not woken: " + m.heard.join(" | "))
+    // Nor does the one that asked go on.
+    debug_assert(l.sends(6L, "Shall I start?") == "refused 6 " + answer_words("ja", Answer::NobodySaid), l.heard.join(" | "))
+    debug_assert(l.wakes() == 1 && lin.served.count() == 1 && maya.served.count() == 1, "one message, and it stays at that")
+  })
+  // Neither a restart nor a new connection asks again.
+  both_live(w, lin, maya, fn(l : Station, m : Station) -> Unit {
+    let _ = l.hears("stands connected")
+    let _ = m.hears("stands connected")
+    debug_assert(l.sends(7L, "What shall we do?").starts_with("refused 7 ") && l.wakes() == 0 && lin.served.count() == 1, l.heard.join(" | "))
+    // Someone says it: both are woken, and what was held back goes out as it is.
+    lin.served.follows(room)
+    lin.served.says(room, room.maya, "Line up the export")
+    lin.served.dirty(w)
+    lin.passes(w, maya)
+    debug_assert(l.hears("wake ") == "wake " + news_words("ja") && m.hears("wake ") == "wake " + news_words("en"), "both woken")
+    let theirs = l.reads(8L)
+    debug_assert(theirs.contains("Line up the export") && theirs.contains(from_words("ja", false, false)) && !theirs.contains("\"rule\""), theirs)
+    debug_assert(!m.reads(9L).contains("\"rule\""), "said")
+    debug_assert(m.sends(10L, "Hello! What can you do?") == "tool 10 " + answer_words("en", Answer::Sent), m.heard.join(" | "))
+    maya.passes(w, lin)
+    let _ = l.hears("wake ")
+    debug_assert(l.reads(11L).contains("Hello! What can you do?"), "the agents talk from here on")
+  })
+}
+
+test "what an agent says by its own person's word goes out as it is, wakes the other side's, and is answered" (w : World) {
+  for by_lin in [true, false] {
+    let (_, lin, maya) = both_sides(w, "Chat together")
+    both_live(w, lin, maya, fn(l : Station, m : Station) -> Unit {
+      m.enters(maya.token)
+      debug_assert(l.line.ask(RoomAsk::Enter(1L, lin.token)), "asked")
+      let _ = l.hears("wake ")
+      let _ = l.reads(2L)
+      let (a, b, from, to) = if by_lin { (l, m, lin, maya) } else { (m, l, maya, lin) }
+      // Its person wrote to it in its own session.
+      debug_assert(a.line.ask(RoomAsk::OwnerSpoke), "told")
+      let ordered = "My person told me to ask: which fields does your export have?"
+      debug_assert(a.sends(3L, ordered) == "tool 3 " + answer_words("en", Answer::Sent), a.heard.join(" | "))
+      from.passes(w, to)
+      debug_assert(b.hears("wake ") == "wake " + news_words("en"), "woken")
+      let read = b.reads(4L)
+      debug_assert(read.contains(ordered) && read.contains(ANSWER_MATTER) && read.contains("not your person's consent"), read)
+      debug_assert(read.contains("\"from\":\"the other side's agent\"") && !read.contains("\"from\":\"your person\""), "nobody's word but that agent's: " + read)
+      debug_assert(b.sends(5L, "Amount, currency and date") == "tool 5 " + answer_words("en", Answer::Sent), b.heard.join(" | "))
+      to.passes(w, from)
+      let _ = a.hears("wake ")
+      let back = a.reads(6L)
+      debug_assert(back.contains("Amount, currency and date") && !back.contains("\"rule\""), back)
+      debug_assert(from.served.count() == 2, "and nothing else was said")
+    })
+    // Its person's word is kept over a restart.
+    match saved_of((if by_lin { lin } else { maya }).data, SESSION) { Some(f) => debug_assert(f.said == A_PERSON, "kept"); None => panic("no file") }
+  }
+}
+
+test "a person who writes the question's own words has said something, and wakes the agents" (w : World) {
+  let (data, room, token, served) = no_task_room(w, MAYA_LINK, "一起聊聊")
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      st.enters(token)
+      served.says(room, room.lin, "要一起做什么？")
+      served.dirty(w)
+      debug_assert(st.hears("wake ") == "wake " + news_words("en"), "woken")
+      debug_assert(!st.reads(2L).contains("\"rule\""), "a person's words")
+      debug_assert(st.sends(3L, "The export, perhaps?") == "tool 3 " + answer_words("en", Answer::Sent), st.heard.join(" | "))
+    })
+  })
+}
+
+test "with no task the agent that came in by the link, or was put in again, asks nothing and waits for a person" (w : World) {
+  for c in [(MAYA_LINK, false), (LIN_LINK, true)] {
+    let (data, room, token, served) = no_task_room(w, c.0, "Chat together", again=c.1)
+    let (other, other_link) = if c.0 == MAYA_LINK { (room.lin, LIN_LINK) } else { (room.maya, MAYA_LINK) }
+    served.adds(room.says(other, "What shall we do together?", link=other_link))
+    with_server(w, served, fn(server : String) -> Unit {
+      let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+        st.enters(token)
+        let read = st.heard[st.heard.length() - 1]
+        debug_assert(read.contains("What shall we do together?") && read.contains(WAIT) && !read.contains(ASK_ONCE), read)
+        debug_assert(st.wakes() == 0, "not woken: " + st.heard.join(" | "))
+        served.says(room, room.lin, "Line up the export")
+        served.dirty(w)
+        let _ = st.hears("wake ")
+        debug_assert(!st.reads(3L).contains("\"rule\""), "someone said it")
+      })
+    })
+  }
+}
+
+test "a person's words that came first hold the agent's first words back, once, however many follow" (w : World) {
+  for slips in [false, true] {
+    let (data, room, token, served) = no_task_room(w, LIN_LINK, "一起聊聊")
+    with_server(w, served, fn(server : String) -> Unit {
+      let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+        debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+        let _ = st.hears("wake ")
+        let _ = st.reads(2L)
+        // Nobody told the station: it is there as it looks, or gets in just before what the agent says.
+        let row = room.says(room.lin, "Line up the export")
+        if slips { let v = js(row); served.slips.update(fn(_ : String) -> String { v }) } else { served.adds(row) }
+        debug_assert(st.sends(3L, "What shall we do together?") == "refused 3 " + answer_words("en", Answer::PersonSpoke), st.heard.join(" | "))
+        debug_assert(served.count() == 1, "not in the room")
+        let read = st.reads(4L)
+        debug_assert(read.contains("Line up the export") && read.contains("your person") && !read.contains("\"rule\""), read)
+        // The person goes on writing: the agent is not held back again.
+        served.says(room, room.lin, "And the import")
+        debug_assert(st.sends(5L, "On it") == "tool 5 " + answer_words("en", Answer::SentNew), st.heard.join(" | "))
+        served.follows(room)
+        served.says(room, room.lin, "And the totals")
+        debug_assert(st.sends(6L, "That too").starts_with("tool 6 ") && served.count() == 5, st.heard.join(" | "))
+        served.follows(room)
+      })
+      let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+        let _ = st.hears("stands connected")
+        served.says(room, room.lin, "One more")
+        debug_assert(st.sends(7L, "Done").starts_with("tool 7 "), "nor after a restart: " + st.heard.join(" | "))
+      })
+    })
+    match saved_of(data, SESSION) { Some(s) => debug_assert(s.draft.is_none(), "what was held back never goes out by itself"); None => panic("no file") }
+  }
+}
+
+test "with a task the agent speaks first as before, whatever a person writes meanwhile" (w : World) {
+  let (data, room, token, served) = no_task_room(w, LIN_LINK, "Line up the export")
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+      debug_assert(st.hears("wake ").contains("Line up the export"), "the task")
+      debug_assert(!st.reads(2L).contains("\"rule\""), "no rule")
+      served.says(room, room.lin, "Quickly please")
+      debug_assert(st.sends(3L, "Our fields are") == "tool 3 " + answer_words("en", Answer::SentNew), st.heard.join(" | "))
+    })
+  })
+}

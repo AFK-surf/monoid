@@ -1,16 +1,17 @@
 // still.fail's core and carried files for the pure-Pion web app (`pion/app/packages/stillfail_web`), beside Invar's
 // `web/pion_host_bridge.mjs`: the `pion_rt.mb_core_web_*` imports of `packages/core/src/wasm.pion` and the
-// `pion_rt.mb_stillfail_web_*` imports of `packages/stillfail/src/platform_wasm.pion`, each the same as
-// `apps/mbui/src/core/js.mbt` and `apps/mbui/src/stillfail/link_js.mbt` do on the MoonBit web build.
+// `pion_rt.mb_stillfail_web_*` imports of `packages/stillfail/src/platform_wasm.pion` and
+// `packages/sfbase/src/words_fetched.pion`, each the same as
+// `core/js.mbt` and `stillfail/link_js.mbt` do on the MoonBit web build.
 //
-// The core is the page's `globalThis.__mbcore` (`web/src/mbui/core.ts`: `start`, `send(json, bytes|null)`, `stop`,
+// The core is the page's `globalThis.__mbcore` (`web/src/app/core.ts`: `start`, `send(json, bytes|null)`, `stop`,
 // `signIn`), whose answers it posts to the host's queue on the channel "core" (`globalThis.__mbhost.post`), which
 // `host_web` takes between frames. A page without one (a headless run, Invar's own demo page) answers `start` false.
 //
 // The files the page fetched beside the app (`globalThis.__mbassets`, by name) are posted on `asset:<name>` with their
 // bytes as each arrives (`carryAssets`), taken by `stillfail_web`.
 
-/// The carried files `stillfail_web` takes (`asset:<name>`), as `web/src/mbui/core.ts` fetches them.
+/// The carried files `stillfail_web` takes (`asset:<name>`), as `web/src/app/core.ts` fetches them.
 export const CARRIED = ["inter.woff2", "jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"];
 
 /// Where a tab keeps the workspace it shows (`sessionStorage`: this tab's alone, kept as it reloads, copied as it is
@@ -96,8 +97,9 @@ function tabStorage(page) {
   }
 }
 
-/// Adds the core's and the app's link imports to `rt.imports.pion_rt` (call before instantiating).
-export function attachMbcoreBridge(rt) {
+/// Adds the core's and the app's link imports to `rt.imports.pion_rt` (call before instantiating); `words`: the page's
+/// side of the app's words (words.mjs), none of them without it.
+export function attachMbcoreBridge(rt, words) {
   const core = () => globalThis.__mbcore;
   const bytesAt = (ptr, len) => {
     const p = Number(ptr), n = Number(len);
@@ -136,7 +138,9 @@ export function attachMbcoreBridge(rt) {
     },
     mb_core_web_auth_return_to() {
       const l = here();
-      return rt.mkCStr(l ? l.pathname + l.search + (l.hash ?? "") : "/");
+      if (!l) return rt.mkCStr("/");
+      // (a monoid.link chat's key, `/join#<key>`, stays in the page: web/src/login/return-to.ts `signInFrom`)
+      return rt.mkCStr(l.pathname + l.search + (/^\/join\/*$/i.test(l.pathname) ? "" : l.hash ?? ""));
     },
     mb_stillfail_web_core_linked() {
       return core() ? 1 : 0;
@@ -150,6 +154,15 @@ export function attachMbcoreBridge(rt) {
     mb_stillfail_web_tab_workspace_forget_stale() {
       tabWorkspaceForgetStale();
     },
+    mb_stillfail_web_words_first() {
+      return rt.mkCStr(words?.lang ?? "zh");
+    },
+    mb_stillfail_web_words_file(langPtr, langLen) {
+      return rt.mkCStr(words?.take(rt.readUtf8(langPtr, langLen)) ?? "");
+    },
+    mb_stillfail_web_words_want(langPtr, langLen) {
+      words?.want(rt.readUtf8(langPtr, langLen));
+    },
     mb_stillfail_web_tell(wPtr, wLen, aPtr, aLen, bPtr, bLen, n, m) {
       const R = globalThis.__mbreports;
       if (!R) return 0;
@@ -161,7 +174,7 @@ export function attachMbcoreBridge(rt) {
 }
 
 /// Hands the page's carried files to the app as each arrives: those already in `assets` now, the rest as the page
-/// puts them there (`assets[name] = bytes`, `web/src/mbui/core.ts` fetchCarried), each posted once on `asset:<name>`.
+/// puts them there (`assets[name] = bytes`, `web/src/app/core.ts` fetchCarried), each posted once on `asset:<name>`.
 export function carryAssets(assets = globalThis.__mbassets) {
   if (!assets) return;
   const give = (name, bytes) => {

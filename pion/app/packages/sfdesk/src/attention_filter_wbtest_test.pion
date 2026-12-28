@@ -1,0 +1,692 @@
+import "codec"
+import "collections"
+import "dmath"
+import "settings"
+import "sfbase"
+import "signals"
+import "sf"
+import "ui"
+import "view"
+
+// 收件箱 as one stream (the inbox on): no tabs, one filter panel (its state 全部 / 仅未读 / 仅需处理 as chips, its space,
+// 最近通知记录 a view of its own), the filters in effect as pills over the stream that clear it back, 已延后 under 全部 alone.
+
+///|
+/// `apv_item`'s row read and kept in the inbox.
+fn aft_read(i : Int, title : String) -> codec::Json {
+  match apv_item(i, title) {
+    codec::Json::Object(m) => {
+      let c = m.copy()
+      c.set("read", codec::Json::True)
+      codec::Json::Object(c)
+    }
+    j => j
+  }
+}
+
+///|
+/// aft_source's rows of workspace ws1.
+fn aft_rows() -> Array[codec::Json] {
+  [apv_item(0, "出错的"), apv_item(1, "等你的"), apv_item(2, "未读的"), aft_read(3, "读过的")]
+}
+
+///|
+/// The core's marks of the spaces `keep` names, of ws1 (家: aft_rows, one snoozed), ws2 (公司: 别处的) and ws3 (实验,
+/// turned off, nothing in it).
+fn aft_marks(keep : Array[String]) -> codec::Json {
+  let all = [
+    ("ws1", apv_obj([("workspaceName", apv_s("家")), ("items", codec::Json::Array(aft_rows())), ("snoozedItems", codec::Json::Array([apv_item(6, "延后的")]))])),
+    ("ws2", apv_obj([("workspaceName", apv_s("公司")), ("items", codec::Json::Array([apv_item(5, "别处的")])), ("snoozedItems", codec::Json::Array([]))])),
+    ("ws3", apv_obj([("workspaceName", apv_s("实验")), ("muted", codec::Json::True), ("items", codec::Json::Array([])), ("snoozedItems", codec::Json::Array([]))])),
+  ]
+  apv_obj([("workspaces", apv_obj(collections::arr_filter(all, fn(x) { collections::arr_iter(keep).any(fn(k) { k == x.0 }) })))])
+}
+
+///|
+/// A failure, a card, an unread chat and one read and kept, one snoozed, and a notice: of workspace ws1 alone, or of a
+/// second (`two`) too (its row 别处的), and a third turned off (`muted`, 实验).
+fn aft_source(two~ : Bool = false, muted~ : Bool = false) -> ApvSource {
+  let items = aft_rows()
+  let s = apv_source(items)
+  if two {
+    s.marks.set(aft_marks(if muted { ["ws1", "ws2", "ws3"] } else { ["ws1", "ws2"] }))
+  } else {
+    s.marks.set(apv_marks(items, snoozed=[apv_item(6, "延后的")]))
+  }
+  s.notices.set(apv_obj([("items", codec::Json::Array([
+    apv_notice([("id", apv_s("n1")), ("kind", apv_s("done")), ("title", apv_s("通知里的一条")), ("body", apv_s("说了什么")), ("station", apv_s("ws1/st1")), ("session", apv_s("s-n1")), ("seq", apv_n(3.0)), ("at", apv_n(-60000.0))]),
+  ]))]))
+  s
+}
+
+///|
+/// The filter panel's control said `label` (a state's chip, 最近通知记录's row, the space's), where it is.
+fn aft_item(t : ui::Tester, label : String) -> Option[(Double, Double, Double, Double)] {
+  // (the panel's, over what it stands on: the last said)
+  match collections::arr_iter(t.semantics()).filter(fn(s) { s.label == label && (s.role == .Radio || s.role == .Button) }).last() {
+    Some(s) => Some(s.rect)
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Whether the filter panel is open (a popover or a sheet).
+fn aft_panel_open(t : ui::Tester) -> Bool {
+  t.query(.Dialog, label=sf::t("web-main.attention.filter")) is Some(_)
+}
+
+///|
+/// The filter panel opened (its key pressed).
+fn aft_menu(t : ui::Tester) -> Unit {
+  let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.attention.filter"))).rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !aft_panel_open(t) { panic("the filter key opened no panel") }
+}
+
+///|
+/// The filter panel closed where it is open (Escape).
+fn aft_close(t : ui::Tester) -> Unit {
+  if aft_panel_open(t) {
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+  }
+  if aft_panel_open(t) { panic("the filter panel stays open") }
+}
+
+///|
+/// The space `pick` chosen where the spaces are offered (the select's list, or the sheet's rows a step further in).
+fn aft_choose(t : ui::Tester, pick : String) -> Unit {
+  match collections::arr_iter(t.semantics()).filter(fn(s) { s.label == pick && (s.role == .MenuItem || s.role == .MenuItemRadio || s.role == .Option || s.role == .Radio || s.role == .Button) }).last() {
+    Some(s) => t.tap(s.rect.0 + s.rect.2 / 2.0, s.rect.1 + s.rect.3 / 2.0)
+    Option::None => panic("no space " + pick + " offered")
+  }
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+/// The filter panel opened, `pick` chosen in it (a state's chip, 最近通知记录, or a space through the space's control),
+/// and closed.
+fn aft_pick(t : ui::Tester, pick : String) -> Unit {
+  aft_menu(t)
+  match aft_item(t, pick) {
+    Some((x, y, w, h)) => {
+      t.tap(x + w / 2.0, y + h / 2.0)
+      t.run_for(ui::move_most_ms)
+    }
+    Option::None => {
+      // (a space: through the space's select (desktop) or its row a step further in (a phone))
+      guard collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == .Button && s.label.starts_with(sf::t("web-main.attention.space.label")) }) is Some(sr) else {
+        panic("the filter panel offers no " + pick)
+      }
+      t.tap(sr.rect.0 + sr.rect.2 / 2.0, sr.rect.1 + sr.rect.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+      aft_choose(t, pick)
+    }
+  }
+  aft_close(t)
+}
+
+///|
+fn aft_shows(t : ui::Tester, words : String) -> Bool {
+  apv_at(t, words) is Some(_)
+}
+
+///|
+fn aft_faults(t : ui::Tester, at : String) -> Unit {
+  let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
+  if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
+}
+
+///|
+test "收件箱 on a phone: one stream titled 收件箱, its filter menu's 仅未读, 仅需处理 and 最近通知记录 each with its pill, cleared back" {
+  let s = aft_source()
+  let t = apv_open(s)
+  if !aft_shows(t, "收件箱") { panic("no title 收件箱") }
+  for gone in ["全部", "待处理", "已完成", "记录", "仅未读"] {
+    if aft_shows(t, gone) { panic("unfiltered, it shows " + gone) }
+  }
+  // (one stream, newest first, no headings)
+  if aft_shows(t, "需要处理") || aft_shows(t, "对话动态") || aft_shows(t, "已完成") { panic("a heading in the stream") }
+  let ys = collections::arr_map(["出错的", "等你的", "未读的", "读过的"], fn(x) { collections::opt_unwrap(apv_at(t, x)).1 })
+  if !(ys[0] < ys[1] && ys[1] < ys[2] && ys[2] < ys[3]) { panic("not newest first") }
+  if !aft_shows(t, "读过的") || !aft_shows(t, sf::t("web-main.attention.snoozedHeader", args=[("n", "1")])) { panic("全部 lists not the read one or 已延后") }
+  // (one workspace: no space in the panel)
+  aft_menu(t)
+  for item in ["全部", "仅未读", "仅需处理", "最近通知记录"] {
+    if aft_item(t, item) is Option::None { panic("the panel offers no " + item) }
+  }
+  if t.get(.Radio, label="全部").check != Some(view::Check::On) { panic("全部 not chosen") }
+  if aft_shows(t, sf::t("web-main.attention.space.label")) || aft_shows(t, "全部空间") { panic("a space offered with one workspace") }
+  if aft_shows(t, sf::t("web-main.projects.filter_clear")) { panic("清除筛选 while unfiltered") }
+  guard aft_item(t, "仅未读") is Some((ux, uy, uw, uh)) else { panic("no 仅未读") }
+  t.tap(ux + uw / 2.0, uy + uh / 2.0)
+  t.run_for(ui::move_most_ms)
+  if wide.attention_tab.get() != "unread" { panic("仅未读 chose " + wide.attention_tab.get()) }
+  // (a state chosen in place: the panel stays, 仅未读 chosen in it)
+  if !aft_panel_open(t) || t.get(.Radio, label="仅未读").check != Some(view::Check::On) { panic("仅未读 closed the panel or is not chosen in it") }
+  aft_faults(t, "panel 仅未读")
+  aft_close(t)
+  if aft_shows(t, "读过的") { panic("仅未读 lists the read one") }
+  if !aft_shows(t, "未读的") || !aft_shows(t, "出错的") || !aft_shows(t, "等你的") { panic("仅未读 lists not what lights the bell") }
+  if aft_shows(t, "需要处理") || aft_shows(t, "对话动态") { panic("a heading under 仅未读") }
+  if collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with("已延后") && w.5 > 0.5 }) { panic("已延后 under 仅未读") }
+  if !aft_shows(t, "仅未读") { panic("no pill 仅未读") }
+  aft_faults(t, "仅未读")
+  // (its pill pressed: the whole stream again, no pill)
+  t.tap_text("仅未读")
+  t.run_for(ui::move_most_ms)
+  if wide.attention_tab.get() != "all" || aft_shows(t, "仅未读") || !aft_shows(t, "读过的") { panic("仅未读's pill pressed left it filtered") }
+  aft_pick(t, "仅需处理")
+  if aft_shows(t, "未读的") || aft_shows(t, "读过的") { panic("仅需处理 lists a chat to read") }
+  if !aft_shows(t, "出错的") || !aft_shows(t, "等你的") || !aft_shows(t, "仅需处理") { panic("仅需处理 lists not its cards, or no pill") }
+  aft_pick(t, "最近通知记录")
+  if !aft_shows(t, "通知里的一条") || aft_shows(t, "出错的") || !aft_shows(t, "最近通知记录") { panic("最近通知记录 lists the inbox, or not its notices, or no pill") }
+  // (最近通知记录 chosen again: back to 全部)
+  aft_pick(t, "最近通知记录")
+  if wide.attention_tab.get() != "all" || aft_shows(t, "通知里的一条") || !aft_shows(t, "出错的") { panic("最近通知记录 again left " + wide.attention_tab.get()) }
+  aft_faults(t, "back to 全部")
+  apv_done()
+}
+
+///|
+test "收件箱 on a phone: nothing unread says 暂无未读, its pill over it, at 320, 390, 768 and 1280 without a fault" {
+  for size in [(320.0, 568.0), (390.0, 844.0), (768.0, 1024.0), (1280.0, 800.0)] {
+    let s = apv_source([aft_read(3, "读过的")])
+    let t = apv_open(s, w=size.0, h=size.1)
+    if !aft_shows(t, "读过的") { panic("全部 lists not the read one") }
+    wide.attention_tab.set("unread")
+    t.run_for(ui::move_most_ms)
+    if !aft_shows(t, sf::t("web-main.attention.emptyUnread")) || aft_shows(t, "读过的") { panic("仅未读 of nothing unread") }
+    if !aft_shows(t, "仅未读") { panic("no pill over 暂无未读") }
+    aft_faults(t, size.0.to_string())
+    apv_done()
+  }
+}
+
+///|
+test "收件箱's sidebar: titled 收件箱, no tabs; a space and a state each its pill, together, each cleared alone" {
+  let s = aft_source(two=true)
+  let t = apv_side_open(s)
+  if !aft_shows(t, "收件箱") { panic("no title 收件箱") }
+  if t.query(.Tab, label="全部") is Some(_) || aft_shows(t, "记录") { panic("a tab left") }
+  if !aft_shows(t, "别处的") { panic("全部空间 lists not the other space") }
+  let (_, title_y, _, title_h) = collections::opt_unwrap(apv_at(t, "收件箱"))
+  let (_, sec_y, _, _) = collections::opt_unwrap(apv_at(t, "出错的"))
+  // (unfiltered: the stream's first row right under the head, no heading nor row of pills between)
+  if aft_shows(t, "需要处理") || sec_y - (title_y + title_h) > 40.0 { panic("a gap under the head: " + (sec_y - (title_y + title_h)).to_string()) }
+  aft_pick(t, "公司")
+  if wide.attention_ws.get() != "ws2" || aft_shows(t, "出错的") || !aft_shows(t, "别处的") || !aft_shows(t, "公司") { panic("公司 picked: " + wide.attention_ws.get()) }
+  aft_pick(t, "仅需处理")
+  if !aft_shows(t, "仅需处理") || !aft_shows(t, "公司") { panic("not both pills") }
+  aft_faults(t, "two pills")
+  // (the state's pill pressed: the space kept)
+  t.tap_text("仅需处理")
+  t.run_for(ui::move_most_ms)
+  if wide.attention_tab.get() != "all" || wide.attention_ws.get() != "ws2" { panic("the state's pill cleared " + wide.attention_tab.get() + "/" + wide.attention_ws.get()) }
+  // (the space's pill cleared: every space, no pill)
+  t.click(.Button, label="全部空间")
+  t.run_for(ui::move_most_ms)
+  if wide.attention_ws.get() != "" || !aft_shows(t, "出错的") { panic("the space's pill left " + wide.attention_ws.get()) }
+  aft_faults(t, "cleared")
+  apv_done()
+}
+
+///|
+/// The filter panel's space control (desktop's select, a phone's row), where it is.
+fn aft_space_key(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
+  match collections::arr_iter(t.semantics()).filter(fn(s) { s.role == .Button && s.label.starts_with(sf::t("web-main.attention.space.label")) }).last() {
+    Some(s) => Some(s.rect)
+    Option::None => Option::None
+  }
+}
+
+///|
+/// How the filter panel's 最近通知记录 row is read out checked.
+fn aft_history_check(t : ui::Tester) -> Option[view::Check] {
+  match collections::arr_iter(t.semantics()).filter(fn(x) { x.label == "最近通知记录" && x.role == .Button }).last() {
+    Some(x) => x.check
+    Option::None => panic("no 最近通知记录 row")
+  }
+}
+
+///|
+/// The spaces offered once the space control is pressed: all of them, the one in view by its name as the current one,
+/// the one turned off as 已静音, none said 当前空间 alone.
+fn aft_spaces_offered(t : ui::Tester, at : String) -> Unit {
+  for name in ["全部空间", "家（当前）", "公司", "实验（已静音）"] {
+    if !aft_shows(t, name) { panic(at + ": no space " + name + " offered") }
+  }
+  if aft_shows(t, "当前空间") { panic(at + ": a space said 当前空间") }
+}
+
+///|
+/// The open filter panel says everything in two sizes (its rows' and what heads them) and two weights, as the chats'
+/// does, its space chosen no larger than the row's words.
+fn aft_two_sizes(t : ui::Tester, at : String) -> Unit {
+  let (x, y, w, h) = collections::opt_unwrap(t.query(.Dialog, label=sf::t("web-main.attention.filter"))).rect
+  let ty = sf::theme().t
+  let mut said = 0
+  for d in collections::opt_unwrap(ui::view_tree()).drawn() {
+    if d.words == "" || d.x < x || d.x >= x + w || d.y < y || d.y >= y + h { continue }
+    said += 1
+    let look = d.words_look
+    if (look.size != ty.ui && look.size != ty.meta) || (look.weight != 400 && look.weight != 500) {
+      panic(at + ": " + d.words + " at " + look.size.to_string() + ", weight " + look.weight.to_string())
+    }
+    if d.words == "全部空间" && look.size != ty.ui { panic(at + ": the space chosen is not its row's size") }
+  }
+  if said < 5 { panic(at + ": the panel says too little") }
+}
+
+///|
+test "收件箱's filter panel on desktop, both looks: state and space set in one opening, 清除筛选 only while filtered, 最近通知记录 checked with no state chosen" {
+  for comma in [false, true] {
+    sf::set_comma_look(comma)
+    let look = if comma { "comma" } else { "still.fail" }
+    let s = aft_source(two=true, muted=true)
+    let t = apv_side_open(s, win_w=1280.0)
+    // (the look set once the app's globals are reset)
+    sf::set_comma_look(comma)
+    t.run_for(ui::move_most_ms)
+    aft_menu(t)
+    if t.get(.Radio, label="全部").check != Some(view::Check::On) || t.get(.Radio, label="仅未读").check != Some(view::Check::Off) { panic(look + ": 全部 not the one chosen") }
+    if aft_shows(t, sf::t("web-main.projects.filter_clear")) { panic(look + ": 清除筛选 while unfiltered") }
+    // (one row of the space, beside its state; no 状态 head in Comma's look)
+    if collections::arr_iter(t.words()).any(fn(w) { w.0 == "状态" }) == comma { panic(look + ": 状态's head shown " + (!comma).to_string()) }
+    aft_faults(t, look + " opened")
+    if !(t.corner_faults() == []) { panic(look + ": corner faults " + t.corner_faults().join("; ")) }
+    aft_two_sizes(t, look)
+    // (its state chosen: the panel stays, its chips where they were as 清除筛选 comes)
+    let chip_y = t.get(.Radio, label="仅未读").rect.1
+    t.click(.Radio, label="仅未读")
+    t.run_for(ui::move_most_ms)
+    if !comma && t.get(.Radio, label="仅未读").rect.1 != chip_y { panic(look + ": the chips moved as 清除筛选 came: " + chip_y.to_string() + " -> " + t.get(.Radio, label="仅未读").rect.1.to_string()) }
+    if wide.attention_tab.get() != "unread" || !aft_panel_open(t) { panic(look + ": 仅未读 closed the panel or chose " + wide.attention_tab.get()) }
+    // (then its space, in the same opening)
+    guard aft_space_key(t) is Some((x, y, w, h)) else { panic(look + ": no space control") }
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    aft_spaces_offered(t, look)
+    aft_choose(t, "公司")
+    if wide.attention_ws.get() != "ws2" || wide.attention_tab.get() != "unread" || !aft_panel_open(t) { panic(look + ": 公司 picked: " + wide.attention_ws.get() + "/" + wide.attention_tab.get()) }
+    aft_faults(t, look + " filtered")
+    // (清除筛选: both cleared, and gone)
+    t.click(.Button, label=sf::t("web-main.projects.filter_clear"))
+    t.run_for(ui::move_most_ms)
+    if wide.attention_ws.get() != "" || wide.attention_tab.get() != "all" { panic(look + ": 清除筛选 left " + wide.attention_tab.get() + "/" + wide.attention_ws.get()) }
+    if aft_shows(t, sf::t("web-main.projects.filter_clear")) { panic(look + ": 清除筛选 left once cleared") }
+    aft_close(t)
+    // (最近通知记录 shown: none of the state's chips chosen; pressed again, back to 全部 and the panel closed)
+    wide.attention_tab.set("history")
+    t.run_for(ui::move_most_ms)
+    aft_menu(t)
+    for chip in ["全部", "仅未读", "仅需处理"] {
+      if t.get(.Radio, label=chip).check != Some(view::Check::Off) { panic(look + ": " + chip + " chosen under 最近通知记录") }
+    }
+    if aft_history_check(t) != Some(view::Check::On) { panic(look + ": 最近通知记录 not read out checked while shown") }
+    aft_faults(t, look + " history")
+    guard aft_item(t, "最近通知记录") is Some((hx, hy, hw, hh)) else { panic(look + ": no 最近通知记录 row") }
+    t.tap(hx + hw / 2.0, hy + hh / 2.0)
+    t.run_for(ui::move_most_ms)
+    if wide.attention_tab.get() != "all" || aft_panel_open(t) { panic(look + ": 最近通知记录 again left " + wide.attention_tab.get()) }
+    aft_menu(t)
+    if aft_history_check(t) != Some(view::Check::Off) { panic(look + ": 最近通知记录 read out checked while not shown") }
+    aft_close(t)
+    // (a state's chip under 最近通知记录: straight to it)
+    wide.attention_tab.set("history")
+    t.run_for(ui::move_most_ms)
+    aft_menu(t)
+    t.click(.Radio, label="仅需处理")
+    t.run_for(ui::move_most_ms)
+    if wide.attention_tab.get() != "action" { panic(look + ": 仅需处理 under 最近通知记录 chose " + wide.attention_tab.get()) }
+    aft_close(t)
+    // (a space no longer heard of: its select says 全部空间, never nothing)
+    wide.attention_ws.set("ws-gone")
+    t.run_for(ui::move_most_ms)
+    aft_menu(t)
+    guard aft_space_key(t) is Some(_) else { panic(look + ": no space control over a space gone") }
+    if !collections::arr_iter(t.semantics()).any(fn(x) { x.role == .Button && x.label.starts_with(sf::t("web-main.attention.space.label")) && x.label.contains("全部空间") }) { panic(look + ": a space gone says not 全部空间") }
+    aft_close(t)
+    apv_done()
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "收件箱's filter panel on a phone, both looks: its space a step further in, chosen and back; one workspace offers none" {
+  for comma in [false, true] {
+    sf::set_comma_look(comma)
+    let look = if comma { "comma" } else { "still.fail" }
+    let s = aft_source(two=true, muted=true)
+    let t = apv_open(s)
+    sf::set_comma_look(comma)
+    t.run_for(ui::move_most_ms)
+    aft_menu(t)
+    guard aft_space_key(t) is Some((x, y, w, h)) else { panic(look + ": no space row") }
+    if !aft_shows(t, "全部空间") { panic(look + ": the space row says not 全部空间") }
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    if sf::panel_depth() != 2 { panic(look + ": the space row opened no step (depth " + sf::panel_depth().to_string() + ")") }
+    aft_spaces_offered(t, look)
+    aft_faults(t, look + " spaces")
+    aft_choose(t, "实验（已静音）")
+    if wide.attention_ws.get() != "ws3" || sf::panel_depth() != 1 || !aft_panel_open(t) { panic(look + ": 实验 picked: " + wide.attention_ws.get() + " depth " + sf::panel_depth().to_string()) }
+    if !aft_shows(t, "实验（已静音）") || !aft_shows(t, sf::t("web-main.projects.filter_clear")) { panic(look + ": the row says not the space chosen, or no 清除筛选") }
+    aft_faults(t, look + " back")
+    aft_close(t)
+    // (its pill: the space by its name)
+    if !aft_shows(t, "实验（已静音）") { panic(look + ": no pill of 实验") }
+    apv_done()
+    // (one workspace: no space row)
+    let t1 = apv_open(aft_source())
+    sf::set_comma_look(comma)
+    t1.run_for(ui::move_most_ms)
+    aft_menu(t1)
+    if aft_space_key(t1) is Some(_) { panic(look + ": a space row with one workspace") }
+    aft_close(t1)
+    apv_done()
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "收件箱's filter panel in English at 1.3x, at 320, 390, 768 and 1280, both looks: no chip's words cut, no fault" {
+  sf::set_language(Some("en"))
+  for comma in [false, true] {
+    sf::set_comma_look(comma)
+    for size in [(320.0, 568.0), (390.0, 844.0), (768.0, 1024.0), (1280.0, 800.0)] {
+      let at = (if comma { "comma " } else { "still.fail " }) + size.0.to_string()
+      let t = apv_open(aft_source(two=true, muted=true), w=size.0, h=size.1)
+      sf::set_comma_look(comma)
+      sf::set_language(Some("en"))
+      t.set_font_scale(1.3)
+      wide.attention_tab.set("action")
+      wide.attention_ws.set("ws1")
+      t.run_for(ui::move_most_ms)
+      aft_menu(t)
+      for chip in ["All", "Unread only", "Needs attention"] {
+        if !collections::arr_iter(t.words()).any(fn(w) { w.0 == chip }) { panic(at + ": " + chip + " not said whole: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+      }
+      if t.get(.Radio, label="Needs attention").check != Some(view::Check::On) { panic(at + ": Needs attention not chosen") }
+      aft_faults(t, at)
+      if !(t.corner_faults() == []) { panic(at + ": corner faults " + t.corner_faults().join("; ")) }
+      if !(t.squeeze_faults() == []) { panic(at + ": squeeze faults " + t.squeeze_faults().join("; ")) }
+      aft_close(t)
+      t.set_font_scale(1.0)
+      apv_done()
+    }
+  }
+  sf::set_comma_look(false)
+  sf::set_language(Option::None)
+}
+
+///|
+/// aft_source's (two workspaces) with ws1's 长时间运行 (`jobs`, lit while `lit`): what the core says of it; each call kept.
+fn aft_jobs_source(lit : signals::Signal[Bool], calls : Array[(String, codec::Json)]) -> sfbase::Source {
+  let s = aft_source(two=true)
+  sfbase::Source::{
+    ..s.src,
+    topic_read: fn(name, params) {
+      if name == "longJobs" {
+        let v = apv_obj([
+          ("lit", if lit.get() { codec::Json::True } else { codec::Json::False }),
+          ("ids", codec::Json::Array([apv_s("ws1/st1/j1")])),
+          ("groups", codec::Json::Array([apv_obj([("key", apv_s("g1")), ("head", apv_s("家里的长任务")), ("jobs", codec::Json::Array([apv_obj([("station", apv_s("ws1/st1")), ("id", apv_s("j1")), ("title", apv_s("跑全量测试"))])]))])])),
+        ])
+        return sfbase::Topic::{ value: Some(v), error: Option::None, version: if lit.get() { 2 } else { 1 } }
+      }
+      (s.src.topic_read)(name, params)
+    },
+    call: fn(name, params, done) {
+      calls.push((name, params))
+      (s.src.call)(name, params, done)
+    },
+  }
+}
+
+///|
+/// A phone's 收件箱 over source `src` (apv_open's, of a source of its own), 390 by 844, settled.
+fn aft_open_src(src : sfbase::Source) -> ui::Tester {
+  sfbase::reset()
+  attention_reset()
+  sf::set_words(sfbase::fill)
+  wide.attention_tab.set("all")
+  wide.attention_ws.set("")
+  wide.attention_snoozed_open.set(false)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(p) {
+      p.grow(.Is(1.0), loc="src/sfdesk/attention_filter_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/attention_filter_wbtest_test.pion@stillfail") |> ignore
+      attention_page_node(p, src, apv_ws(), on_back=fn() { }, frame=fn() { sf::no_frame })
+    }, loc="src/sfdesk/attention_filter_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfdesk/attention_filter_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=2, loc="src/sfdesk/attention_filter_wbtest_test.pion:2@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+fn aft_jobs_seen(calls : Array[(String, codec::Json)]) -> Int {
+  collections::arr_filter(calls, fn(c) { c.0 == "prefs.set" && settings::field(Some(c.1), "jobsSeen") is Some(_) }).length()
+}
+
+///|
+test "收件箱 on a phone: 长时间运行 is the workspace in view's, gone and never seen over another space or a filter, back as 全部 shows it" {
+  let lit = signals::signal(true, same=fn(a, b) { a == b })
+  let calls : Array[(String, codec::Json)] = []
+  let src = aft_jobs_source(lit, calls)
+  let t = aft_open_src(src)
+  if !aft_shows(t, "家里的长任务") { panic("全部 of every space shows not ws1's 长时间运行") }
+  if aft_jobs_seen(calls) != 1 { panic("shown, its jobs not seen once: " + aft_jobs_seen(calls).to_string()) }
+  // (another space picked: ws1's jobs neither shown nor seen as they light again)
+  wide.attention_ws.set("ws2")
+  t.run_for(ui::move_most_ms)
+  if aft_shows(t, "家里的长任务") || aft_shows(t, "跑全量测试") { panic("ws1's jobs over 公司") }
+  calls.clear()
+  lit.set(false)
+  t.run_for(ui::move_most_ms)
+  lit.set(true)
+  t.run_for(ui::move_most_ms)
+  if aft_jobs_seen(calls) != 0 { panic("hidden, its jobs seen") }
+  // (a filter of ws1: hidden too)
+  wide.attention_tab.set("action")
+  wide.attention_ws.set("ws1")
+  t.run_for(ui::move_most_ms)
+  if aft_shows(t, "家里的长任务") || aft_jobs_seen(calls) != 0 { panic("jobs under 仅需处理") }
+  // (全部 of ws1: shown and seen)
+  wide.attention_tab.set("all")
+  t.run_for(ui::move_most_ms)
+  if !aft_shows(t, "家里的长任务") || aft_jobs_seen(calls) != 1 { panic("全部 of ws1: jobs not back or not seen") }
+  aft_faults(t, "jobs")
+  apv_done()
+}
+
+///|
+test "收件箱 beside a chat: under 最近通知记录 the pane asks to pick a notice, and ⌘⇧M and ⌥↓ are not its, the chat left open" {
+  let s = aft_source()
+  sfbase::reset()
+  attention_reset()
+  sf::set_words(sfbase::fill)
+  wide.attention_tab.set("history")
+  wide.attention_ws.set("")
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) { attention_main_node(b, s.src) }, loc="src/sfdesk/attention_filter_wbtest_test.pion@stillfail") |> ignore
+  }, w=400.0, h=400.0, platform=0, loc="src/sfdesk/attention_filter_wbtest_test.pion:3@stillfail")
+  t.run_for(ui::move_most_ms)
+  let shows = if aft_shows(t, sf::t("web-main.attention.pick")) { "pick" } else if aft_shows(t, sf::t("web-main.attention.clear")) { "clear" } else { "none" }
+  if shows != "pick" { panic("最近通知记录 with a notice listed, the pane beside says " + shows) }
+  // (a chat open beside it: ⌘⇧M and ⌥↓ taken by none, the chat left open)
+  let r = attention_chat(apv_item(2, "未读的"))
+  sfbase::app.nav.replace(.Place("attention"))
+  sfbase::app.nav.push(.Chat(r))
+  t.run_for(ui::move_most_ms)
+  if attention_read_open(s.src, apv_ws()) { panic("⌘⇧M taken under 最近通知记录") }
+  if attention_neighbour(s.src, apv_ws(), 1) { panic("⌥↓ taken under 最近通知记录") }
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == .Chat(r)) { panic("the chat open closed under 最近通知记录") }
+  if s.calls.length() != 0 { panic("a call made under 最近通知记录: " + s.calls[0].0) }
+  apv_done()
+}
+
+///|
+test "收件箱 one stream: an unread chat of a minute ago over a card of ten, no headings; read where it is it stays first; 仅需处理 the card alone" {
+  let unread = apv_item(2, "刚来的未读")
+  let card = apv_item(9, "十分钟前的审批")
+  let s = apv_source([card, unread])
+  let t = apv_open(s)
+  if aft_shows(t, "需要处理") || aft_shows(t, "对话动态") { panic("a heading in the stream") }
+  let (_, y_unread, _, _) = collections::opt_unwrap(apv_at(t, "刚来的未读"))
+  let (_, y_card, _, _) = collections::opt_unwrap(apv_at(t, "十分钟前的审批"))
+  if !(y_unread < y_card) { panic("the newer unread not over the older card") }
+  // (opened: kept there read first, read; the row where it was, not one point moved)
+  t.tap_text("刚来的未读")
+  t.run_for(ui::move_most_ms)
+  if !collections::arr_iter(s.calls).any(fn(c) { c.0 == "inbox.keep" }) { panic("opened, not kept read") }
+  // (gone through as the page lists them: the unread first of two, the card next)
+  if !(sfbase::review_shown_at() == Some((1, 2))) { panic("the unread not first of two gone through") }
+  sfbase::review_next()
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) => if r.session != "s-9" { panic("下一条 went to " + r.session + ", not the card") }
+    _ => panic("下一条 went to no chat")
+  }
+  if !(sfbase::review_shown_at() == Some((2, 2))) { panic("the card not second of two") }
+  sfbase::app.nav.pop()
+  s.marks.set(apv_marks([card, aft_read(2, "刚来的未读")]))
+  t.run_for(ui::move_most_ms)
+  let (_, y_read, _, _) = collections::opt_unwrap(apv_at(t, "刚来的未读"))
+  if y_read != y_unread { panic("read, it moved: " + y_unread.to_string() + " to " + y_read.to_string()) }
+  if !(y_read < collections::opt_unwrap(apv_at(t, "十分钟前的审批")).1) { panic("read, it went under the card") }
+  wide.attention_tab.set("action")
+  t.run_for(ui::move_most_ms)
+  if aft_shows(t, "刚来的未读") || !aft_shows(t, "十分钟前的审批") { panic("仅需处理 lists not the card alone") }
+  aft_faults(t, "one stream")
+  apv_done()
+}
+
+///|
+/// `apv_item`'s row come at `at`.
+fn aft_at(i : codec::Json, at : Double) -> codec::Json {
+  match i {
+    codec::Json::Object(m) => {
+      let c = m.copy()
+      c.set("at", apv_n(at))
+      codec::Json::Object(c)
+    }
+    j => j
+  }
+}
+
+///|
+test "收件箱 one stream: rows come at one moment ordered alike whatever order the core says them in: alert, wait, done, then by key" {
+  let same = -120000.0
+  let rows = [
+    aft_at(apv_item(2, "完成甲"), same),
+    aft_at(apv_item(5, "等你乙"), same),
+    aft_at(apv_item(0, "出错丙"), same),
+    aft_at(apv_item(6, "完成丁"), same),
+    aft_at(apv_item(1, "等你戊"), same),
+    aft_at(apv_item(9, "更早的等你"), same - 60000.0),
+    aft_at(apv_item(10, "更新的完成"), same + 60000.0),
+  ]
+  let order = fn(items : Array[codec::Json]) -> Array[String] {
+    let s = apv_source(items)
+    sfbase::reset()
+    attention_reset()
+    wide.attention_tab.set("all")
+    wide.attention_ws.set("")
+    collections::arr_map(attention_flat_items(s.src, apv_ws()).0, fn(x) { settings::text(Some(x.2), "title") })
+  }
+  let a = order(rows)
+  let b = order([rows[6], rows[3], rows[1], rows[5], rows[0], rows[4], rows[2]])
+  let c = order([rows[2], rows[4], rows[0], rows[6], rows[1], rows[5], rows[3]])
+  if !(a == b && b == c) { panic("the order follows the core's: " + a.join(",") + " / " + b.join(",") + " / " + c.join(",")) }
+  if !(a[0] == "更新的完成" && a[1] == "出错丙" && a[6] == "更早的等你") { panic("not newest first, then alert first: " + a.join(",")) }
+  if !(a[2].starts_with("等你") && a[3].starts_with("等你") && a[4].starts_with("完成") && a[5].starts_with("完成")) { panic("not wait before done at one moment: " + a.join(",")) }
+  // (of one kind at one moment: by key)
+  let key_of = fn(title : String) { attention_key(collections::opt_unwrap(collections::arr_iter(rows).find_first(fn(r) { settings::text(Some(r), "title") == title }))) }
+  if !(key_of(a[2]) < key_of(a[3]) && key_of(a[4]) < key_of(a[5])) { panic("not by key at one moment: " + a.join(",")) }
+  apv_done()
+}
+
+///|
+test "收件箱's filter panel at 60, 120, 24 and 7 FPS: opened, a state and a space chosen in one opening, closed, and opened again by its key" {
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    let at = dmath::format_double_shortest(fps) + " FPS"
+    let t = apv_side_open(aft_source(two=true, muted=true))
+    t.set_frame_period(1000.0 / fps)
+    t.run_for(ui::move_most_ms)
+    let (kx, ky, kw, kh) = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.attention.filter"))).rect
+    aft_menu(t)
+    t.click(.Radio, label="仅需处理")
+    t.run_for(ui::move_most_ms)
+    guard aft_space_key(t) is Some((x, y, w, h)) else { panic(at + ": no space control") }
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    aft_choose(t, "公司")
+    if wide.attention_tab.get() != "action" || wide.attention_ws.get() != "ws2" || !aft_panel_open(t) { panic(at + ": " + wide.attention_tab.get() + "/" + wide.attention_ws.get()) }
+    // (its key pressed while it is open: closed; pressed again: open)
+    t.tap(kx + kw / 2.0, ky + kh / 2.0)
+    t.run_for(ui::move_most_ms)
+    if aft_panel_open(t) { panic(at + ": its key left it open") }
+    aft_menu(t)
+    aft_faults(t, at)
+    aft_close(t)
+    apv_done()
+  }
+}
+
+///|
+test "收件箱: a space picked then gone from the core's spaces is let go of, its state kept; one left, or two; kept while none is known yet" {
+  for keep in [["ws1", "ws3"], ["ws1"]] {
+    let at = "keeping " + keep.join("+")
+    let s = aft_source(two=true, muted=true)
+    let t = apv_side_open(s, win_w=1280.0)
+    wide.attention_tab.set("action")
+    wide.attention_ws.set("ws2")
+    t.run_for(ui::move_most_ms)
+    if !aft_shows(t, "别处的") || aft_shows(t, "出错的") || !aft_shows(t, "公司") { panic(at + ": 公司 not the one shown") }
+    // (公司 gone from the core's spaces)
+    s.marks.set(aft_marks(keep))
+    t.run_for(ui::move_most_ms)
+    if wide.attention_ws.get() != "" || wide.attention_tab.get() != "action" { panic(at + ": left " + wide.attention_tab.get() + "/" + wide.attention_ws.get()) }
+    if !aft_shows(t, "出错的") || !aft_shows(t, "等你的") || aft_shows(t, "别处的") { panic(at + ": 家's rows not back") }
+    if aft_shows(t, "公司") { panic(at + ": 公司's pill left") }
+    if attention_history_items(s.src, apv_ws()).length() != 1 || attention_effective_ws(s.src, apv_ws()) != "" { panic(at + ": the history still asks for 公司") }
+    aft_menu(t)
+    if keep.length() > 1 {
+      if !collections::arr_iter(t.semantics()).any(fn(x) { x.role == .Button && x.label == sf::t("web-main.attention.space.label") + ": 全部空间" }) { panic(at + ": the select says not 全部空间") }
+    } else if aft_space_key(t) is Some(_) {
+      panic(at + ": a space control with one space left")
+    }
+    aft_faults(t, at)
+    aft_close(t)
+    apv_done()
+  }
+  // (on a phone: its space row says 全部空间 too, a step further in 全部空间 chosen)
+  let s = aft_source(two=true, muted=true)
+  let t = apv_open(s)
+  wide.attention_ws.set("ws2")
+  t.run_for(ui::move_most_ms)
+  s.marks.set(aft_marks(["ws1", "ws3"]))
+  t.run_for(ui::move_most_ms)
+  aft_menu(t)
+  guard aft_space_key(t) is Some((x, y, w, h)) else { panic("phone: no space row") }
+  if !collections::arr_iter(t.semantics()).any(fn(o) { o.label == sf::t("web-main.attention.space.label") + ", 全部空间" }) { panic("phone: the space row says not 全部空间") }
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !collections::arr_iter(t.semantics()).any(fn(o) { o.label == "全部空间" && o.selected == Some(true) }) { panic("phone: 全部空间 not the one chosen a step further in") }
+  aft_close(t)
+  apv_done()
+  // (no space known yet, as the core's marks come: the space asked for kept)
+  let s0 = aft_source(two=true)
+  let t0 = apv_side_open(s0, win_w=1280.0)
+  s0.marks.set(apv_obj([]))
+  wide.attention_ws.set("ws2")
+  t0.run_for(ui::move_most_ms)
+  if wide.attention_ws.get() != "ws2" { panic("no space known yet: let go of ws2") }
+  apv_done()
+}

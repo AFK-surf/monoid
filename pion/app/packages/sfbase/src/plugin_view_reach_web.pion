@@ -1,0 +1,18 @@
+import "plugin_proto" as proto
+import "view"
+
+// plugin_view_reach.pion's, in a browser: a plugin's view reaches nothing there and nobody signs in, so what asks the
+// core and shows a code is not in what a browser loads.
+
+///|
+fn pv_ask(v : PluginView, e : proto::Effect, k : (proto::AsyncResult) -> Unit) -> Unit {
+  pv_ask_nowhere(v, e, k)
+}
+
+///|
+fn pv_signin_cancel(_v : PluginView, _src : Source, _flow : String) -> Unit {
+}
+
+///|
+fn plugin_signin_code_node(_b : view::View, _v : PluginView, _site : String, _code : String, _uri : String) -> Unit {
+}

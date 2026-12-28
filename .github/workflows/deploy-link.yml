@@ -1,0 +1,208 @@
+# Manual production deployment for the standalone monoid.link Cloudflare Worker (`monoid-link-server`).
+#
+# Security boundaries:
+# - Job `build` NEVER enters `environment: production`, so it never receives `MONOID_CLOUDFLARE_API_TOKEN`.
+#   It verifies `inputs.commit_sha` is a 40-hex commit already reachable from `AFK-surf/monoid-link` `origin/main`,
+#   builds and checks `workers/server`, verifies allowlisted files, encrypts the tar with `MONOID_LINK_BUNDLE_KEY`,
+#   and uploads only the ciphertext file.
+# - Job `deploy` enters `environment: production`, installs the pinned `wrangler` from this repository (`cloud/`),
+#   downloads and decrypts the ciphertext into a fresh `$RUNNER_TEMP` directory, re-verifies the allowlist, and runs
+#   `cloud/monoid-link/deploy.py` (including for `dry_run`). It never executes any script from `monoid-link`.
+name: deploy-link
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: "40-char lowercase hex commit SHA already on AFK-surf/monoid-link origin/main"
+        required: true
+        type: string
+      dry_run:
+        description: "Validate bundle and render config with wrangler --dry-run without deploying"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Validate commit_sha format
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          LC_ALL=C
+          if [[ ! "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit_sha must be a 40-character lowercase hex SHA" >&2
+            exit 1
+          fi
+
+      - name: Checkout monoid (validator and pinned toolchain setup)
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          pnpm-save: 'false'
+
+      - name: Run monoid.link deploy guard unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --dir cloud install --frozen-lockfile --prefer-offline
+          python3 -m unittest -v cloud/monoid-link/deploy_test.py
+          python3 -m unittest -v cloud/monoid-link/bundle_crypto_test.py
+
+      - name: Checkout AFK-surf/monoid-link (read-only deploy key)
+        uses: actions/checkout@v7
+        with:
+          repository: AFK-surf/monoid-link
+          ref: refs/heads/main
+          # All of main and no other branch: with 0 this public log would list every branch of the private repository.
+          fetch-depth: 2147483647
+          ssh-key: ${{ secrets.MONOID_LINK_DEPLOY_KEY }}
+          persist-credentials: false
+          path: monoid-link
+
+      - name: Require commit_sha on origin/main and detach HEAD
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          if ! git -C monoid-link rev-parse --verify 'origin/main^{commit}' >/dev/null; then
+            echo "::error::origin/main not found in AFK-surf/monoid-link checkout" >&2
+            exit 1
+          fi
+          if ! git -C monoid-link cat-file -e "${COMMIT_SHA}^{commit}" 2>/dev/null; then
+            echo "::error::commit ${COMMIT_SHA} was not found in AFK-surf/monoid-link" >&2
+            exit 1
+          fi
+          if ! git -C monoid-link merge-base --is-ancestor "$COMMIT_SHA" origin/main; then
+            echo "::error::commit ${COMMIT_SHA} is not an ancestor of AFK-surf/monoid-link origin/main" >&2
+            exit 1
+          fi
+          git -C monoid-link checkout --detach "$COMMIT_SHA"
+          actual="$(git -C monoid-link rev-parse HEAD)"
+          if [ "$actual" != "$COMMIT_SHA" ]; then
+            echo "::error::checked out ${actual}, expected ${COMMIT_SHA}" >&2
+            exit 1
+          fi
+
+      - name: Require the bindings of the source in the deployed config
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 cloud/monoid-link/deploy.py \
+            --check-source-bindings "$GITHUB_WORKSPACE/monoid-link/workers/server/wrangler.toml"
+
+      - name: Check and build workers/server bundle
+        working-directory: monoid-link/workers/server
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm run check
+          pnpm run build:bundle
+
+      - name: Verify dist-bundle allowlist before upload
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 cloud/monoid-link/deploy.py \
+            --bundle-dir "$GITHUB_WORKSPACE/monoid-link/workers/server/dist-bundle" \
+            --verify-bundle-only
+
+      - name: Encrypt verified bundle artifact
+        shell: bash
+        env:
+          MONOID_LINK_BUNDLE_KEY: ${{ secrets.MONOID_LINK_BUNDLE_KEY }}
+        run: |
+          set -euo pipefail
+          python3 cloud/monoid-link/bundle_crypto.py encrypt \
+            --bundle-dir "$GITHUB_WORKSPACE/monoid-link/workers/server/dist-bundle" \
+            --out "$RUNNER_TEMP/monoid-link-bundle.tar.gpg"
+
+      - name: Upload encrypted bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: monoid-link-bundle-encrypted
+          path: ${{ runner.temp }}/monoid-link-bundle.tar.gpg
+          retention-days: 1
+          if-no-files-found: error
+          include-hidden-files: false
+
+  deploy:
+    needs: build
+    if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production
+    concurrency:
+      group: monoid-link-production
+      cancel-in-progress: false
+    # scripts/ci-timeouts.py LONGER: waits up to ~5m for Custom Domain DNS/SSL readiness after deploy.
+    timeout-minutes: 10
+    steps:
+      - name: Checkout monoid
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          pnpm-save: 'false'
+
+      - name: Install pinned wrangler from cloud/
+        shell: bash
+        run: pnpm --dir cloud install --frozen-lockfile --prefer-offline
+
+      - name: Download encrypted bundle artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: monoid-link-bundle-encrypted
+          path: ${{ runner.temp }}/monoid-link-bundle-encrypted
+
+      - name: Decrypt bundle artifact
+        id: decrypt
+        shell: bash
+        env:
+          MONOID_LINK_BUNDLE_KEY: ${{ secrets.MONOID_LINK_BUNDLE_KEY }}
+        run: |
+          set -euo pipefail
+          BUNDLE_DIR="$(mktemp -d "$RUNNER_TEMP/monoid-link-decrypted.XXXXXX")"
+          python3 cloud/monoid-link/bundle_crypto.py decrypt \
+            --in "$RUNNER_TEMP/monoid-link-bundle-encrypted/monoid-link-bundle.tar.gpg" \
+            --out-dir "$BUNDLE_DIR"
+          echo "bundle_dir=${BUNDLE_DIR}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify decrypted bundle allowlist
+        shell: bash
+        env:
+          BUNDLE_DIR: ${{ steps.decrypt.outputs.bundle_dir }}
+        run: |
+          set -euo pipefail
+          python3 cloud/monoid-link/deploy.py \
+            --bundle-dir "$BUNDLE_DIR" \
+            --verify-bundle-only
+
+      - name: Deploy monoid-link-server with guarded script
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ !inputs.dry_run && secrets.MONOID_CLOUDFLARE_API_TOKEN || '' }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          BUNDLE_DIR: ${{ steps.decrypt.outputs.bundle_dir }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = "true" ]; then
+            python3 cloud/monoid-link/deploy.py --bundle-dir "$BUNDLE_DIR" --dry-run
+          else
+            python3 cloud/monoid-link/deploy.py --bundle-dir "$BUNDLE_DIR"
+          fi

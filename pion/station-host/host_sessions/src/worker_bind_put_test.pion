@@ -1,0 +1,45 @@
+// A Comma connect's Workers' own run as PUT /connects/:id edits it (workspace-connects.test.ts "keeps, sets, checks and
+// clears a Comma connect's workerBind").
+import "base_codec"
+
+let WBP_CFG : String = "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\"},{\"id\":\"cx\",\"runtime\":\"codex\"}],\"connects\":[{\"id\":\"cm\",\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\",\"model\":\"opus\"}},{\"id\":\"sl\",\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\"}}]}"
+
+fn wbp_put(cfg : Array[(String, base_codec::Json)], id : String, input : String) -> Result[base_codec::Json, Int] {
+  match put_connect_entry(cfg, asker_as("owner", "w1", "w1"), id, jp(input)) { Err(r) => return Err(r.status); Ok(_) => () }
+  for c in connects_of(base_codec::json_obj(cfg)) { if field(c, "id") == id { return Ok(c) } }
+  Err(0)
+}
+
+// Connect `cm`'s `workerBind` after `input`, as config.json keeps it.
+fn wbp_worker(cfg : Array[(String, base_codec::Json)], input : String) -> String {
+  match wbp_put(cfg, "cm", input) { Ok(c) => base_codec::json_stringify(prop(c, "workerBind")); Err(s) => "refused " + s.to_string() }
+}
+
+test "worker bind: a Comma connect's Workers' own run is set from the connect's, kept through other edits, checked, and cleared" {
+  let cfg = match jp(WBP_CFG) { Obj(f) => f; _ => panic("config") }
+  let said = fn(input : String, want : String) -> Unit {
+    let got = wbp_worker(cfg, input)
+    debug_assert(got == want, input + ": " + got)
+  }
+  said("{\"workerBind\":{\"model\":\"sonnet\",\"effort\":\"high\"}}", "{\"runtime\":\"claude\",\"model\":\"sonnet\",\"effort\":\"high\"}")
+  // (what went with the old runtime is not kept on another)
+  said("{\"workerBind\":{\"runtime\":\"codex\"}}", "{\"runtime\":\"codex\"}")
+  said("{\"enabled\":false,\"bind\":{\"model\":\"haiku\"}}", "{\"runtime\":\"codex\"}")
+  said("{\"workerBind\":{\"cwd\":\"/etc\",\"model\":\"gpt-6.2-sol\"}}", "{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\"}")
+  for bad in ["{\"runtime\":\"nope\"}", "{\"profile\":\"cc\"}", "\"codex\""] { said("{\"workerBind\":" + bad + "}", "refused 400") }
+  debug_assert(wbp_put(cfg, "sl", "{\"workerBind\":{\"runtime\":\"claude\"}}") is Err(400), "a Slack connect has no Workers")
+  said("{\"workerBind\":null}", "null")
+  // (one that is no Comma connect any more keeps none)
+  said("{\"workerBind\":{\"model\":\"sonnet\"}}", "{\"runtime\":\"claude\",\"model\":\"sonnet\"}")
+  said("{\"kind\":\"slack\"}", "null")
+}
+
+test "worker bind: cleared though the connect's own account no longer runs its model: only a bind given is checked" {
+  let cfg = match jp(WBP_CFG) { Obj(f) => f; _ => panic("config") }
+  let account = "{\"id\":\"cc\",\"runtime\":\"claude\",\"models\":[\"opus\",\"sonnet\"]"
+  base_codec::json_obj_set(cfg, "profiles", jp("[" + account + "}]"))
+  debug_assert(wbp_put(cfg, "cm", "{\"bind\":{\"runtime\":\"claude\",\"model\":\"opus\",\"profile\":\"cc\"},\"workerBind\":{\"model\":\"sonnet\"}}").is_ok(), "set")
+  base_codec::json_obj_set(cfg, "profiles", jp("[" + account + ",\"disabledModels\":[\"opus\"]}]"))
+  debug_assert(wbp_worker(cfg, "{\"workerBind\":null}") == "null", "cleared")
+  debug_assert(wbp_put(cfg, "cm", "{\"bind\":{\"model\":\"opus\"}}") is Err(400), "a bind given is still checked")
+}

@@ -12,7 +12,7 @@ import "view"
 // wrong over them in red.
 //
 // What the page tells the core of the reader (the chat shown and its end seen: `client.focus`, which marks it read;
-// where it was left: `chat.place`) is not said with MBUI_READONLY=1 (Source.readonly): a run on a real account then
+// where it was left: `chat.place`) is not said with STILLFAIL_READONLY=1 (Source.readonly): a run on a real account then
 // changes nothing in it. The composer at its foot is composer.mbt's.
 
 ///|
@@ -29,7 +29,7 @@ import "view"
 /// Where the chat's bar ends, from the list's top (the list runs on under it), and what the list keeps over its first
 /// row: 14 under the bar.
 fn bar_foot_at(width : Double) -> Double {
-  status_top_now(width) + chat_bar_h
+  status_top_now(width) + bar_h_now()
 }
 
 ///|
@@ -67,7 +67,7 @@ pub fn open_chat_at(r : sfbase::ChatRef, seq : Double, held? : Bool) -> Unit {
     return
   }
   sfbase::history_push()
-  sfbase::go_to(r, seq, keep_place=false)
+  sfbase::go_to(r, seq, keep_place=false, ask=true)
   sfbase::app.nav.push(sfbase::Page::Chat(r))
 }
 
@@ -97,7 +97,7 @@ fn chat_left(src : sfbase::Source, r : sfbase::ChatRef, saved? : Option[sfbase::
     _ => ()
   }
   sfbase::pick_clear()
-  sfbase::readings.remove(k)
+  sfbase::leave_reading(k)
   // (its bar made as nodes keeps its state while the page's nodes are kept, put by on the stack's kept left: only
   // closed again, let go as that bar is, chat_bar_of)
   match collections::ordered_map_get_mapkey(chat_bar_states, k) {
@@ -107,23 +107,32 @@ fn chat_left(src : sfbase::Source, r : sfbase::ChatRef, saved? : Option[sfbase::
   // what holds the chat's thread at the core with it (its jobs in the bar and their sheets, the images beside one
   // opened from it): while any is held the core keeps the thread's window as first read, and the chat opened again
   // where it was first opened, not where it was left (views.ts: chatJobs and imageNear are of the chat's topic)
+  let th_st = match kept {
+    Some(v) => sfbase::chat_thread_station(r, v)
+    Option::None => r.station
+  }
   sfbase::chat_inputs_left_from(src, r)
   (src.leave)("chat", sfbase::chat_params(r), sfbase::TopicLeave::Legacy)
   (src.leave)("chatJobs", sfbase::chat_params(r), sfbase::TopicLeave::Legacy)
   (src.leave)("chatJobs", sfbase::chat_jobs_summary_params(r), sfbase::TopicLeave::Legacy)
+  (src.leave)("chatSubchats", sfbase::subchats_all_params(r), sfbase::TopicLeave::Legacy)
   (src.leave)("chatFeedback", sfbase::chat_params(r), sfbase::TopicLeave::Legacy)
+  (src.leave)("chatGpus", sfbase::chat_gpus_params(r), sfbase::TopicLeave::Legacy)
   // what its agents' lines and its jobs' sheets read: their work as it goes, their logs as they grow
   sfbase::let_go(src, sfbase::chat_scope(r.station, r.session))
   sfbase::let_go(src, sfbase::jobs_scope(r.station))
   // what its agents and other chats' wrote each other, read for its sheet: let go if it was (held only once opened)
   match collections::ordered_map_get_mapkey(dui.letters_held, k) {
-    Some(th) => {
-      (src.leave)("chatLetters", letters_params(r, th), sfbase::TopicLeave::Legacy)
+    Some((st, th)) => {
+      (src.leave)("chatLetters", letters_params(st, th), sfbase::TopicLeave::Legacy)
       dui.letters_held.remove(k)
     }
     Option::None => ()
   }
   sfbase::near_left(src, r.station)
+  if th_st != r.station {
+    sfbase::near_left(src, th_st)
+  }
 }
 
 ///|
@@ -134,7 +143,7 @@ fn chat_left(src : sfbase::Source, r : sfbase::ChatRef, saved? : Option[sfbase::
 // moved to 00_init_order.pion: bar_drop_people
 
 ///|
-/// MBUI_CHAT_BENCH=1: once the chat is in place, the pages before are brought in (held at its top) until it has 3000
+/// STILLFAIL_CHAT_BENCH=1: once the chat is in place, the pages before are brought in (held at its top) until it has 3000
 /// messages or no more (a minute at most); then from its end it is scrolled up 600 frames at 40 a frame, and the
 /// frames' times are said (CHATBENCH …) and the app ends.
 // moved to 00_init_order.pion: bench_on

@@ -1,0 +1,125 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_common"
+
+// The still.fail Helper a person's programs on this Mac share (station/src/helper/app.ts `Share`): their stations and
+// the still.fail app, whoever needs it first putting it in `~/Library/Application Support/<its name>/`: one a
+// product (still.fail Helper, monoid Helper), so what is there is always one's own. The
+// release's own copy does so itself, run with `install` (station/native/helper Install.swift): the newest version stays,
+// and one is never replaced under a running app. None of them owns it, so none ends it, or takes its socket or token
+// away. A copy no team signed (a checkout's) stays this station's alone, in `<data>/helper`.
+
+/// Where the shared app is: its directory (the socket and token in it) and the app itself. `stale` once it did not
+/// start: put there again the next time it is needed.
+struct SharedHelper {
+  dir : String
+  app : String
+  stale : Bool
+}
+
+/// Each release copy's place, known to every `DesktopHelper` of this process: put there once, not once a view.
+let SHARED_HELPERS : Mutex[ImmArray[(String, SharedHelper)]] = Mutex::new([])
+/// One `install` at a time here (held while it runs; `SHARED_HELPERS` never is).
+let HELPER_SHARING : Mutex[Bool] = Mutex::new(false)
+
+fn shared_helper(source : String) -> Option[SharedHelper] {
+  let known = SHARED_HELPERS.lock()
+  SHARED_HELPERS.unlock()
+  for one in known { if one.0 == source { return Some(one.1) } }
+  None
+}
+
+fn shared_helper_set(source : String, place : SharedHelper) -> Unit {
+  SHARED_HELPERS.update(fn(known : ImmArray[(String, SharedHelper)]) -> ImmArray[(String, SharedHelper)] {
+    let next : Array[(String, SharedHelper)] = [(source, place)]
+    for one in known { if one.0 != source { next.push(one) } }
+    next.to_imm()
+  })
+}
+
+/// What `install` said: the shared app's place, None for a copy that stays this station's alone.
+fn shared_helper_said(raw : String) -> Result[Option[SharedHelper], String] {
+  let refused = Err("the Helper was not put in its place")
+  match base_codec::json_parse(raw.trim()) {
+    Ok(said) => match (station_common::json_bool_field(said, "shared"), station_common::json_str_field(said, "dir"), station_common::json_str_field(said, "app")) {
+      (Some(false), _, _) => Ok(None)
+      (Some(true), Some(dir), Some(app)) if dir != "" && app != "" => Ok(Some(SharedHelper::{ dir, app, stale: false }))
+      _ => refused
+    }
+    Err(_) => refused
+  }
+}
+
+/// The directory the app's socket and token are in: the shared one once it was put there, else this station's own.
+fn DesktopHelper::dir(self : DesktopHelper) -> String {
+  match shared_helper(self.source) {
+    Some(place) => place.dir
+    None => self.data + "/helper"
+  }
+}
+
+fn DesktopHelper::socket(self : DesktopHelper) -> String { self.dir() + "/helper.sock" }
+
+fn DesktopHelper::token(self : DesktopHelper) -> Result[String, String] {
+  match shared_helper(self.source) {
+    Some(place) => helper_token_under(place.dir, "token")
+    None => helper_token(self.data)
+  }
+}
+
+/// The shared app put in its place as `install` does it (its one line), where it was not yet or did not start since;
+/// None where this copy stays the station's alone. `leave_own` ends and removes the copy a station from before it was
+/// shared had for itself.
+fn DesktopHelper::share_with(self : DesktopHelper, bundle : String, install : () -> Result[String, String], leave_own : () -> Unit) -> Result[Option[SharedHelper], String] {
+  HELPER_SHARING.with_lock(fn(_) {
+    match shared_helper(self.source) {
+      // (another name than the one there: the station is in another product's cloud since, whose own place it goes to)
+      Some(place) if !place.stale && drive_base_name(place.app) == drive_base_name(bundle) => Ok(Some(place))
+      before => match install() {
+        Err(e) => Err(e)
+        Ok(raw) => match shared_helper_said(raw) {
+          Ok(Some(place)) => {
+            if before is None { leave_own() }
+            shared_helper_set(self.source, place)
+            Ok(Some(place))
+          }
+          other => other
+        }
+      }
+    }
+  })
+}
+
+fn DesktopHelper::share(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, bundle : String) -> Result[Option[SharedHelper], String] {
+  // (asked on every system, though only a Mac has a Helper: what the tests run on Linux is what a Mac runs)
+  if self.test_launch_mode.load() != 0 { return Ok(None) }
+  self.share_with(
+    bundle,
+    fn() -> Result[String, String] { host_upkeep::command(w, stop, [bundle + "/Contents/MacOS/stillfail-helper", "install"], 15000) },
+    fn() -> Unit {
+      // (its token and socket stay, small, for a station from before come back)
+      let own = self.data + "/helper"
+      let mut there = false
+      for name in helper_products() {
+        let app = own + "/" + name
+        if app != bundle && stat_nofollow(app).is_ok() { there = true }
+      }
+      if !there { return }
+      let _ = self.endpoint_rich(w, stop, [("op", base_codec::json_str("quit"))], 1000)
+      helper_drop_others(w, own, bundle)
+    },
+  )
+}
+
+/// The app did not start: where it is shared it may be gone (its directory taken away), so it is put there again the
+/// next time it is needed.
+fn DesktopHelper::share_failed(self : DesktopHelper) -> Unit {
+  match shared_helper(self.source) {
+    Some(place) => {
+      shared_helper_set(self.source, SharedHelper::{ ..place, stale: true })
+      self.installed.with_lock(fn(inst) { inst[0] = "" })
+    }
+    None => ()
+  }
+}

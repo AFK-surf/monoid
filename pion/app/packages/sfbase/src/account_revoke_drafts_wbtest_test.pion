@@ -1,0 +1,50 @@
+import "collections"
+
+///|
+test "account revocation clears board_drafts_here, board_writing_failed, board_started, writing_went, and writing_pictures" {
+  account_principal_set("")
+  board_reset()
+  writings_reset()
+
+  account_principal_set("acct-a")
+  let draft = BoardDraft::{
+    id: "new:board-1",
+    title: "secret board task",
+    station: "wsA/st1",
+    station_name: "st1",
+    files: [],
+    encoding: 1,
+  }
+  board_drafts_here.set("wsA", BoardHere::{ drafts: [draft], seen: Option::None })
+  board_writing_failed.set("wsA", [("new:board-1", "secret board task")])
+  board_started.set([BoardStarted::{ ws: "wsA", draft: draft, key: "wsA/st1/c-1" }])
+  writing_went.set("wsA/st1:c-1", ("wsA/st1", "secret.png", Bytes::new(4)))
+  writing_pictures.set("wsA/st1:c-1", "pic-token-1")
+
+  if !collections::ordered_map_contains_mapkey(board_drafts_here, "wsA") {
+    panic("expected board_drafts_here populated before revocation")
+  }
+  if !collections::ordered_map_contains_mapkey(writing_went, "wsA/st1:c-1") {
+    panic("expected writing_went populated before revocation")
+  }
+
+  account_principal_set("acct-b")
+
+  if collections::ordered_map_contains_mapkey(board_drafts_here, "wsA") {
+    panic("account revocation must clear board_drafts_here")
+  }
+  if collections::ordered_map_contains_mapkey(board_writing_failed, "wsA") {
+    panic("account revocation must clear board_writing_failed")
+  }
+  if !board_started.untracked().is_empty() {
+    panic("account revocation must clear board_started")
+  }
+  if collections::ordered_map_contains_mapkey(writing_went, "wsA/st1:c-1") {
+    panic("account revocation must clear writing_went")
+  }
+  if collections::ordered_map_contains_mapkey(writing_pictures, "wsA/st1:c-1") {
+    panic("account revocation must clear writing_pictures")
+  }
+
+  account_principal_set("")
+}

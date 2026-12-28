@@ -1,0 +1,255 @@
+import "base_codec"
+import "views"
+
+let WP_WINDOW_FIELDS : Array[String] = ["label", "scope", "mark", "left", "level", "resetsAt", "minutes", "kind"]
+
+// pt_windows only visits the windows as a group when one reports usage.
+// Build the selected fields in row order, omitting the live refill strings.
+fn wp_used_windows(ws : Array[base_codec::Json], scoped : Array[base_codec::Json], lang : String) -> base_codec::Json {
+  let all = ws.copy()
+  for w in scoped { all.push(w) }
+  let marks = views::window_marks_for(all, lang)
+  let out : Array[base_codec::Json] = Array::with_capacity(all.length())
+  for i in views::window_order(marks) {
+    let w = all[i]
+    let (left, level) = pt_left_level(cj_num(w, "usedPercent").unwrap_or(0.0))
+    let fields : Array[(String, base_codec::Json)] = Array::with_capacity(8)
+    fields.push(("label", base_codec::json_str(views::window_name_for(w, lang))))
+    match cj_get(w, "scope") { Some(x) => fields.push(("scope", x)); None => () }
+    fields.push(("mark", base_codec::json_str(marks[i].0)))
+    fields.push(("left", base_codec::json_int64(left)))
+    fields.push(("level", base_codec::json_str(level)))
+    for key in ["resetsAt", "minutes", "kind"] {
+      match cj_get(w, key) { Some(x) => fields.push((key, x)); None => () }
+    }
+    out.push(base_codec::json_obj(fields))
+  }
+  base_codec::json_arr(out)
+}
+
+// With no usage the walk can still decorate nested values in a retained field.
+fn wp_plain_windows(v : base_codec::Json) -> base_codec::Json {
+  guard v is base_codec::Json::Arr(ws) else { return v }
+  let out : Array[base_codec::Json] = Array::with_capacity(ws.length())
+  for w in ws { out.push(base_codec::json_obj(wp_picked(w, WP_WINDOW_FIELDS))) }
+  base_codec::json_arr(out)
+}
+
+fn wp_present_leaf_or_walk(v : base_codec::Json, c : PresentClock) -> base_codec::Json {
+  match v {
+    base_codec::Json::Arr(xs) => { for x in xs {
+      match x { base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => return present_times(v, c); _ => () }
+    } }
+    base_codec::Json::Obj(fs) => { for f in fs {
+      match f.1 { base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => return present_times(v, c); _ => () }
+      if f.0 == "windows" || f.0 == "reauthAt" || pt_time_kind(f.0) != 0 { return present_times(v, c) }
+    } }
+    _ => ()
+  }
+  v
+}
+
+fn wp_shown_fields(v : base_codec::Json, keys : Array[String], c : PresentClock) -> Array[(String, base_codec::Json)] {
+  let fields = wp_picked(v, keys)
+  for i in 0..<fields.length() {
+    fields[i] = (fields[i].0, wp_present_leaf_or_walk(fields[i].1, c))
+  }
+  fields
+}
+
+fn wp_row_quota(q : base_codec::Json, c : PresentClock) -> base_codec::Json {
+  let windows = cj_at(q, "windows")
+  let scoped = cj_at(q, "scoped")
+  let mut seen = false
+  for f in cj_fields(q) {
+    if f.0 == "windows" {
+      // Duplicate windows keys are updated in place by the generic walk.
+      if seen {
+        let kept = wp_picked(present_times(q, c), ["state", "detail", "creditsText", "windows"])
+        for i in 0..<kept.length() {
+          if kept[i].0 == "windows" { kept[i] = ("windows", wp_plain_windows(kept[i].1)) }
+        }
+        return base_codec::json_obj(kept)
+      }
+      seen = true
+    }
+  }
+  let fields = wp_shown_fields(q, ["state", "detail"], c)
+  let credits = cj_at(q, "credits")
+  if seen && cj_get(q, "state").is_some() && cj_is_obj(credits) {
+    fields.push(("creditsText", base_codec::json_str(views::credits_text(wp_present_leaf_or_walk(credits, c), c.lang))))
+  } else {
+    match cj_get(q, "creditsText") {
+      Some(x) => fields.push(("creditsText", wp_present_leaf_or_walk(x, c)))
+      None => ()
+    }
+  }
+  if seen {
+    let value = match windows {
+      base_codec::Json::Arr(ws) if pt_any_used(windows) || pt_any_used(scoped) => wp_used_windows(ws, cj_arr_of(scoped), c.lang)
+      _ => wp_plain_windows(present_times(windows, c))
+    }
+    fields.push(("windows", value))
+  }
+  // (what was last read of one that cannot be read now: said of now as the row is read, `quota_row_last_said`)
+  let last = cj_at(q, "last")
+  if cj_is_obj(last) {
+    let kept = wp_picked(last, ["checkedAt"])
+    kept.push(("windows", wp_used_windows(cj_arr(last, "windows"), cj_arr(last, "scoped"), c.lang)))
+    fields.push(("last", base_codec::json_obj(kept)))
+  }
+  base_codec::json_obj(fields)
+}
+
+fn profile_listed_row_fast(shown : base_codec::Json, lang : String, index : Option[Map[String, Int]] = None) -> base_codec::Json {
+  let c = PresentClock::{ now: 0L, offset_min: 0, lang, origin: "" }
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(WP_ROW_FIELDS.length())
+  // No row key is a stamp. reauthAt produces no text at the zero clock.
+  let fields = cj_fields(shown)
+  for key in WP_ROW_FIELDS {
+    let x = match index {
+      Some(m) => match m.get(key) { Some(i) => fields[i].1; None => continue }
+      None => match cj_get(shown, key) { Some(v) => v; None => continue }
+    }
+    if key == "quota" && cj_is_obj(x) {
+      out.push((key, wp_row_quota(x, c)))
+      continue
+    }
+    match (key, x) {
+      ("labels", base_codec::Json::Obj(xs)) if xs.length() > 0 => out.push((key, x))
+      ("labels", _) => ()
+      ("workspaces", base_codec::Json::Arr(xs)) if xs.length() == 0 => ()
+      ("trouble", base_codec::Json::Obj(_)) => out.push((key, base_codec::json_obj(wp_shown_fields(x, ["title", "action"], c))))
+      ("access", base_codec::Json::Obj(_)) => out.push((key, base_codec::json_obj(wp_shown_fields(x, ["kind", "key", "provider", "service", "endpoint", "protocol", "login"], c))))
+      ("share", base_codec::Json::Obj(_)) => out.push((key, base_codec::json_obj(wp_shown_fields(x, ["id", "role", "host", "allow", "allowAuto", "selector", "reachable", "pausable", "hostOff", "users", "origin", "poolName"], c))))
+      _ => out.push((key, wp_present_leaf_or_walk(x, c)))
+    }
+  }
+  base_codec::json_obj(out)
+}
+
+// The overview never needs these indexes. Resolve protection boundaries only
+// for stations actually reached by a share. Duplicate ids use the first entry.
+fn WpCtx::visible_stations(self : WpCtx) -> Array[ProfilesStation] {
+  match self.visible { Some(xs) => return xs; None => () }
+  let xs : Array[ProfilesStation] = []
+  for st in self.stations {
+    if cj_string(st.overview, "profileMode") != Some("console_only") { xs.push(st) }
+  }
+  self.visible = Some(xs)
+  xs
+}
+
+fn WpCtx::cut_of(self : WpCtx, id : String) -> Bool {
+  let index = match self.cut_by_id {
+    Some(m) => m
+    None => {
+      let m : Map[String, Bool] = Map::new()
+      self.cut_by_id = Some(m)
+      m
+    }
+  }
+  match index.get(id) { Some(b) => return b; None => () }
+  let cut = match self.by_id(id) { Some(st) => cj_false(cj_at(st.overview, "mesh"), "reached"); None => false }
+  index.set(id, cut)
+  cut
+}
+
+fn WpCtx::auto_of(self : WpCtx, id : String) -> Bool {
+  let index = match self.auto_by_id {
+    Some(m) => m
+    None => {
+      let m : Map[String, Bool] = Map::new()
+      self.auto_by_id = Some(m)
+      m
+    }
+  }
+  match index.get(id) { Some(b) => return b; None => () }
+  let auto = wp_on_whitelist(self.by_id(id))
+  index.set(id, auto)
+  auto
+}
+
+struct WpSharePre {
+  host : String
+  unprotected : Bool
+  cut : Bool
+  auto : Bool
+  open : Bool
+  /// The stations it may be used on: those its own list names, its pool's members, or those its selector matches.
+  ids : Option[Map[String, Bool]]
+  pool : Bool
+}
+
+fn WpCtx::prepare_share(self : WpCtx, share : base_codec::Json, pool : Bool, list : Array[(ProfilesStation, base_codec::Json)]) -> WpSharePre {
+  let host = wp_str(cj_at(share, "host"))
+  let allow = cj_at(share, "allow")
+  let sel = share_selector_of(share)
+  let by_selector = !pool && sel is base_codec::Json::Obj(_)
+  let auto = !by_selector && cj_true(share, "allowAuto")
+  let ids = if pool {
+    let members : Map[String, Bool] = Map::new()
+    for x in list { members.set(x.0.id, true) }
+    Some(members)
+  } else if by_selector {
+    // (a selector is never read as a list: what it matches of the stations given, fail closed, share_selector.pion)
+    let matched : Map[String, Bool] = Map::new()
+    for x in self.stations {
+      if share_selector_lets(sel, host, x) { matched.set(x.id, true) }
+    }
+    Some(matched)
+  } else {
+    match allow {
+      base_codec::Json::Arr(xs) if xs.length() > 0 => Some(wp_set(ch_strings(xs, empty=true)))
+      _ => None
+    }
+  }
+  WpSharePre::{
+    host, pool, ids, auto,
+    open: !auto && !by_selector && allow is base_codec::Json::Null,
+    cut: self.cut_of(host),
+    unprotected: match self.by_id(host) { Some(h) => h.unprotected; None => false },
+  }
+}
+
+fn WpSharePre::allows(self : WpSharePre, cx : WpCtx, id : String) -> Bool {
+  let listed = match self.ids { Some(ids) => ids.contains(id); None => false }
+  listed || (!self.pool && (self.open || self.host == id || (self.auto && cx.auto_of(id))))
+}
+
+// The first serving share wins. Compare the first named, automatic and
+// unrestricted grants at lookup, without another pass over the stations.
+struct WpSources {
+  named : Map[String, Int]
+  auto : Int
+  open : Int
+}
+
+fn wp_sources(shares : Array[WpSharePre]) -> WpSources {
+  let named : Map[String, Int] = Map::new()
+  let mut auto = shares.length()
+  let mut open = shares.length()
+  for i in 0..<shares.length() {
+    let sh = shares[i]
+    if !sh.pool {
+      if sh.open {
+        open = i
+        break
+      }
+      if sh.auto && auto == shares.length() { auto = i }
+      if !named.contains(sh.host) { named.set(sh.host, i) }
+    }
+    match sh.ids {
+      Some(ids) => { for id in ids.keys() {
+        if !named.contains(id) { named.set(id, i) }
+      } }
+      None => ()
+    }
+  }
+  WpSources::{ named, auto, open }
+}
+
+fn WpSources::first(self : WpSources, cx : WpCtx, id : String) -> Int {
+  let i = self.named.get(id).unwrap_or(self.open)
+  if self.auto < i && cx.auto_of(id) { self.auto } else { i }
+}

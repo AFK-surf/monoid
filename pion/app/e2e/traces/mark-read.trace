@@ -1,4 +1,4 @@
-{"env":{"MBUI_CLOUD":"http://127.0.0.1:18787","MBUI_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1795198901}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-mark_read/downloads","MBUI_PLACES_BAR":"1","MBUI_DEVICES":"1","MBUI_STATION_ROWS":"1","MBUI_HAVE_SAME":"1","MBUI_OUTLINE":"1","MBUI_CONNECT_ROWS":"1","MBUI_KEEP_CHAT":"1","MBUI_CHAT_ROW":"1","MBUI_CHATS_WINDOW":"1","MBUI_MARKS_ONE":"1","MBUI_PROFILE_ROWS":"1","MBUI_HOME_SAME":"1","MBUI_SWITCH_AHEAD":"1","MBUI_STATION_UPDATES":"1","MBUI_STATION_MOVE":"1","MBUI_TERMINALS":"1","MBUI_AGENT_RATES":"1","MBUI_SWR_VIEWS":"1","MBUI_OPEN_WHOLE":"1","MBUI_PAGE_PICTURES":"1","MBUI_START_PAGE":"1"}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:18787","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1795198901}","INVAR_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-mark_read/downloads","STILLFAIL_PLACES_BAR":"1","STILLFAIL_DEVICES":"1","STILLFAIL_STATION_ROWS":"1","STILLFAIL_HAVE_SAME":"1","STILLFAIL_OUTLINE":"1","STILLFAIL_CONNECT_ROWS":"1","STILLFAIL_KEEP_CHAT":"1","STILLFAIL_CHAT_ROW":"1","STILLFAIL_CHATS_WINDOW":"1","STILLFAIL_MARKS_ONE":"1","STILLFAIL_PROFILE_ROWS":"1","STILLFAIL_HOME_SAME":"1","STILLFAIL_SWITCH_AHEAD":"1","STILLFAIL_STATION_UPDATES":"1","STILLFAIL_STATION_MOVE":"1","STILLFAIL_TERMINALS":"1","STILLFAIL_AGENT_RATES":"1","STILLFAIL_SWR_VIEWS":"1","STILLFAIL_OPEN_WHOLE":"1","STILLFAIL_PAGE_PICTURES":"1","STILLFAIL_START_PAGE":"1"}}
 {"host":{"localStation":null}}
 {"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":""}},"w":1795198605734.824}
 {"out":{"id":2,"subscribe":{"topic":"prefs"},"keyed":true},"w":1795198605735.114}
@@ -20,7 +20,6 @@
 {"frame":349464566.6649584,"w":1795198606170.291}
 {"out":{"id":10,"call":"chats.window","params":{"scope":"01M7X2SEFRN099TJZHSZ89X58E","mine":false,"rows":30}},"w":1795198606172.837}
 {"out":{"id":9,"subscribe":{"topic":"chats","scope":"01M7X2SEFRN099TJZHSZ89X58E","mine":false},"keyed":true},"w":1795198606172.866}
-{"out":{"id":11,"subscribe":{"topic":"changelog","news":true},"keyed":true},"w":1795198606172.878}
 {"out":{"id":12,"subscribe":{"topic":"longJobs","scope":"01M7X2SEFRN099TJZHSZ89X58E"},"keyed":true},"w":1795198606172.887}
 {"out":{"id":13,"subscribe":{"topic":"lock","workspace":"01M7X2SEFRN099TJZHSZ89X58E"},"keyed":true},"w":1795198606172.9}
 {"out":{"id":14,"subscribe":{"topic":"workspaceMarks"},"keyed":true},"w":1795198606172.907}
@@ -36,14 +35,13 @@
 {"in":{"id":8,"ok":null},"w":1795198606184.545}
 {"in":{"id":10,"ok":null},"w":1795198606184.562}
 {"in":{"id":9,"value":{"stations":[{"station":"01M7X2SEFRN099TJZHSZ89X58E/87bf95b8214215a48e85d6bc4db2d4a4335640b66b0b5787b135637ff7c150d4"}],"days":[{"daysAgo":0,"label":"今天","items":[{"id":"chat:c-5fb26c87f805604f4faec8c00230be20","session":"chat:c-5fb26c87f805604f4faec8c00230be20","thread":1,"title":"端到端测试的对话","agents":[{"runtime":"claude","agentText":"默认模型"}],"last":{"seq":2,"by":{"mine":false},"preview":"你好，我是测试用的 agent"},"unread":true,"station":"01M7X2SEFRN099TJZHSZ89X58E/87bf95b8214215a48e85d6bc4db2d4a4335640b66b0b5787b135637ff7c150d4","stationName":"willow","people":[{"id":"alice@example.test","email":"alice@example.test","shown":{"name":"Name of alice","picture":"https://example.test/p.png","mine":true}}],"creator":{"id":"alice@example.test"},"peopleText":"你 发起","pinned":false,"swipeArchive":true,"hidden":false,"tone":"done"}]}],"more":null,"trouble":null,"members":1,"leading":"agents","glyph":{"online":1,"dim":0,"connecting":0,"failing":0,"working":0,"asleep":false,"summary":"willow","label":"1 台 station，1 台在线","running":0,"now":"暂无 agent 在运行","unit":"个 agent 正在运行"},"note":{"reading":false,"text":null,"failing":[],"empty":false},"syncing":null}},"w":1795198606184.583}
-{"in":{"id":11,"value":{"app":"android","tabs":[],"loading":false}},"w":1795198606185.717}
 {"in":{"id":12,"value":{"groups":[],"lit":false,"ids":[]}},"w":1795198606185.77}
 {"in":{"id":13,"value":{"available":true,"locked":false,"notice":true,"role":"owner","manages":true,"owner":true,"canSign":true,"signs":false,"me":{"device":"91f472438a0ae27da580c27151575553fe8815f385d3f020812cdf8dda6bb38d","code":"RWM-GV9","kind":"app","confirmed":false,"waiting":false},"signers":0,"members":[],"stations":[{"id":"87bf95b8214215a48e85d6bc4db2d4a4335640b66b0b5787b135637ff7c150d4","name":"willow","version":"0.1.0","online":true,"protected":false}],"protected":0,"renew":[],"attention":0,"pending":[]}},"w":1795198606185.808}
 {"out":{"id":24,"call":"client.focus","params":{"visible":true,"focused":true,"workspace":"01M7X2SEFRN099TJZHSZ89X58E"}},"w":1795198606203.074}
 {"out":{"id":5,"unsubscribe":true},"w":1795198606203.899}
 {"step":"# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand","w":1795198606203.914}
 {"step":"timeout 90000","w":1795198606203.919}
-{"step":"#env MBUI_PLATFORM=android","w":1795198606203.921}
+{"step":"#env INVAR_PLATFORM=android","w":1795198606203.921}
 {"step":"until 端到端测试","w":1795198606203.927}
 {"step":"log do: peer send 再问一次 post:这一条应当显示为未读 082947","w":1795198606204.134}
 {"step":"peer send 再问一次 post:这一条应当显示为未读 082947"}

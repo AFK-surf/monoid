@@ -1,0 +1,80 @@
+// Host cryptography example: `crypto_verify` has the host judge a page of Ed25519 signatures (in the module each would
+// cost millions of fuel) and `crypto_random` takes bytes from the host's own source. Both are host calls, not effects,
+// so an answer comes in one step. The tools take the two calls as arguments (`Host`): native tests cannot link them.
+
+import "plugin_proto" as proto
+import "plugin_sdk" as sdk
+
+/// What the tools ask of the host.
+pub struct Host {
+  pub verify : (Bytes, Bytes, Bytes) -> Option[Bool]
+  pub random : (Int) -> Option[Bytes]
+}
+
+fn bytes_at(j : proto::Json, key : String) -> Option[Bytes] {
+  match proto::b64_decode(proto::jstr_or(j, key, "")) {
+    Some(s) => Some(s.to_bytes())
+    None => None
+  }
+}
+
+fn verify(h : Host, args : proto::Json) -> proto::InvokeResult {
+  let key = match bytes_at(args, "publicKey") {
+    Some(k) if k.length() == 32 => k
+    _ => return sdk::fail("bad_args", "`publicKey` is 32 bytes in base64")
+  }
+  let bad : Array[proto::Json] = []
+  let mut good = 0L
+  for i, item in proto::jarr(args, "items") {
+    let sig = match bytes_at(item, "signature") {
+      Some(s) => s
+      None => return sdk::fail("bad_args", "`signature` is 64 bytes in base64")
+    }
+    match (h.verify)(key, proto::jstr_or(item, "message", "").to_bytes(), sig) {
+      Some(true) => good = good + 1L
+      Some(false) => bad.push(proto::ji(i.to_int64()))
+      None => return sdk::fail("no_verify", "this host does not check signatures")
+    }
+  }
+  sdk::done(proto::obj([("good", proto::ji(good)), ("bad", proto::Json::Arr(bad))]))
+}
+
+pub fn answer(h : Host, tool : String, args : proto::Json) -> proto::InvokeResult {
+  if tool == "crypto_verify" {
+    return verify(h, args)
+  }
+  if tool == "crypto_random" {
+    return match (h.random)(proto::jint_or(args, "bytes", 0L).to_int()) {
+      Some(b) => sdk::done(proto::obj([("random", proto::js(proto::b64_encode(b.to_string())))]))
+      None => sdk::fail("no_random", "this host gave no random bytes")
+    }
+  }
+  sdk::fail("unknown_tool", "no tool `" + tool + "`")
+}
+
+fn call(ctx : sdk::Ctx, tool : String, args : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  answer(Host::{ verify: sdk::host_ed25519_verify, random: sdk::host_random_bytes }, tool, args)
+}
+
+fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(results)
+  sdk::fail("bad_state", state)
+}
+
+pub fn plugin() -> sdk::Plugin {
+  sdk::Plugin::new().with_tool(sdk::ToolPlugin::{ call, resume })
+}
+
+pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
+  sdk::ABI_VERSION
+}
+
+pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
+  sdk::serve_init(p, n, plugin())
+}
+
+pub extern "C" fn monoid_plugin_invoke(op : Int, p : Int, n : Int) -> Int64 = "monoid_plugin_invoke" {
+  sdk::serve(plugin(), op, p, n)
+}

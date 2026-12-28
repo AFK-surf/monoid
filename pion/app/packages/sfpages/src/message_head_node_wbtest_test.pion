@@ -74,7 +74,7 @@ fn head_new(e : sfbase::Elsewhere, w : Double, platform? : Int, made? : signals:
     }
     root.box(fn(f) {
       sf::style_node(f, fn() { head_frame }, loc="src/sfpages/message_head_node_wbtest.mbt:80:9-80:47@stillfail")
-      made.v = Some(sent_elsewhere_node(f, src, here, "s:" + e.key, fn() { row_side((here.width)()) }, fn() { 0.0 }, fn() { e }))
+      made.v = Some(sent_elsewhere_node(f, src, here, fn() { "s:" + e.key }, fn() { row_side((here.width)()) }, fn() { 0.0 }, fn() { e }))
     }, loc="src/sfpages/message_head_node_wbtest.mbt:79:7-82:9@stillfail")
     |> ignore
   }, w=w, h=240.0, platform=platform, loc="src/sfpages/message_head_node_wbtest.mbt:58:3-88:4@stillfail")

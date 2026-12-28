@@ -1,0 +1,22 @@
+test "disk resume is reachable below soft on every size" {
+  let g = 1073741824L
+  for total in [20L*g, 117L*g/2L, 100L*g, 590L*g, 4096L*g] {
+    let low = disk_low(total)
+    let resume = low + (if low / 2L < 5L*g { low / 2L } else { 5L*g })
+    let paused = fn(was : Bool, free : Int64) { next_disk_low_paused(was, DiskSpace::{ free, total }) }
+    debug_assert(paused(false, low - 1L) && !paused(false, low), "entry")
+    debug_assert(paused(true, low) && paused(true, resume - 1L), "hold")
+    debug_assert(!paused(true, resume) && resume < disk_soft(total), "resume below soft")
+  }
+}
+
+test "disk emergency floor is inclusive for small task admission and survives probe failure" {
+  let g = 1073741824L
+  let gate = DiskLowGate::new(fn() { None }, fn() { 0L }, cache_ms=0L)
+  for total in [20L*g, 117L*g/2L, 100L*g, 590L*g, 4096L*g] {
+    let floor = if total < 100L*g { total / 50L } else { 2L*g }
+    debug_assert(gate.update(DiskSpace::{ free: floor - 1L, total }) && gate.emergency, "below floor")
+    debug_assert(gate.is_paused() && gate.emergency, "failed probe keeps emergency")
+    debug_assert(gate.update(DiskSpace::{ free: floor, total }) && !gate.emergency, "at floor")
+  }
+}

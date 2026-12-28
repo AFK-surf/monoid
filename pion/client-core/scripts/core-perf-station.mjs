@@ -1,6 +1,6 @@
 // The loopback still.fail cloud and station both cores are measured against (`core-perf-bench.mjs`): one real HTTP
-// server on 127.0.0.1, its cloud the side-by-side harness's (`client/core-ts/harness/cloud.ts` `FakeCloud`: `/v1/me`,
-// `/v1/workspaces/*`, tokens, `/v1/events`), its station a workspace at a real size, made of a seed alone (the same
+// server on 127.0.0.1, its cloud the account API both cores read as they sign in and sync (`PerfCloud`: `/v1/me`,
+// `/v1/workspaces/<id>`, tokens, `/v1/events`), its station a workspace at a real size, made of a seed alone (the same
 // bytes every run). The TypeScript core reaches the station at the cloud's origin under `/admin/api` (`HostWire`), the
 // Pion core's `station.connect` at the origin itself (`shell_http_transport`): both are answered by one `handle`.
 //
@@ -9,9 +9,11 @@
 // sixth a long Markdown answer with a code block, a formula, a table and links; every eleventh an edit of the one
 // before), the first chat `big` messages long (`BIG`: the chat a cold open is measured on), and the first chat's
 // session a transcript of `transcript` items (`/sessions/<key>/timeline`). Nothing is random: `seed` picks words.
-import { FakeCloud, T0 } from "../../../client/core-ts/harness/cloud.ts";
-import { chatsOf } from "../../../client/core-ts/test/station-fixture.ts";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
 
+/// Every time the cloud says, at a fixed point (seconds): the same for both cores' runs.
+export const T0 = 1_790_000_000;
 export const WS = "ws1";
 export const ST = "st1";
 export const BIG = 1;
@@ -84,7 +86,7 @@ export function makeWorkspace({ chats = 400, per = 25, big = 3000, transcript = 
   return { threads, transcript: items, entriesTotal: threads.reduce((a, t) => a + t.entries.length, 0) };
 }
 
-/// A transcript item as a station's timeline gives it (`client/core-ts/src/history.ts` reads `kind`, `at`, `text`).
+/// A transcript item as a station's timeline gives it (a core's history reads `kind`, `at`, `text`).
 function transcriptItem(r, i) {
   const at = new Date((T0 - 3600 + i) * 1000).toISOString();
   if (i % 4 === 0) return { at, kind: "user", text: words(r, 10) };
@@ -98,6 +100,48 @@ const session = (key, id) => ({
   profilePinned: false, model: null, effort: null, runtimeSessionId: null, workspace: "/w", running: id === BIG, createdAt: T0 * 1000, lastActiveAt: T0 * 1000, archivedAt: null,
   process: id === BIG ? "warm" : "cold", turns: 0, pending: 0, firstText: null, lastTurn: null,
 });
+
+/// What a station keeps beside the shared chat list, none of it (GET /chats?marks=1).
+const MARKS = { card: {}, need: {}, answered: {}, suggested: [], verdicts: {}, reviews: false, kept: [], hidden: [], muted: [], pins: {}, openers: {}, opened: {}, shares: {}, clientKeys: {}, teams: {}, selves: [], dismissed: [], reads: {} };
+const listedSession = (key) => ({
+  key, connect: "ember", scope: "thread", title: null, createdBy: null, boundTo: [], creator: null, participants: [], runtime: "claude", profile: "p1",
+  profilePinned: false, model: null, effort: null, runtimeSessionId: null, workspace: "/w", running: false, createdAt: 1, lastActiveAt: 1, archivedAt: null,
+  process: "cold", turns: 0, pending: 0, firstText: null, lastTurn: null,
+});
+
+/// The lists a station since 0.1.7143 makes of the sidebar's rows (`rows`: each its `thread`, `title`, `agents`, `lastActiveAt`,
+/// `last`, `unread`, all `mine`): its sessions, its threads, its shared chat list (`GET /chats?shared=1`) and its viewer
+/// marks (`GET /chats?marks=1`), a row named by its first agent's session.
+function chatsOf(rows) {
+  const owner = { id: "a@x.com", name: "A", email: "a@x.com", via: "cloud" };
+  const sessions = new Map();
+  const threads = [];
+  const shared = [];
+  const reads = {};
+  for (const r of rows) {
+    const at = r.lastActiveAt;
+    const key0 = r.agents[0].key;
+    for (const { key, ...rest } of r.agents) if (!sessions.has(key)) sessions.set(key, { ...listedSession(key), lastActiveAt: at, creator: owner, ...rest });
+    const last = r.last.seq;
+    const agents = r.agents.map((a) => ({ key: a.key, runtime: "claude", model: null, effort: null, process: a.process, pending: 0, lastTurn: null }));
+    shared.push({
+      id: key0, session: key0, thread: r.thread, title: r.title, agents,
+      last: last > 0 ? { seq: last, authorKind: "agent", author: key0, authorName: null, text: r.last.text, createdAt: at } : null,
+      unread: false, mine: false, lastActiveAt: at, connect: null, origin: null, creator: null, people: [], ws: null, mineOf: [owner],
+      said: last > 0 ? { n: last, authorKind: "agent", author: key0, other: last } : r.unread ? { n: 1, authorKind: "agent", author: key0, other: 1 } : null,
+      pinned: null, named: { thread: { surface: "ember", title: r.title }, firstText: null, channelName: null },
+    });
+    const read = r.unread ? Math.max(0, last - 1) : last;
+    reads[String(r.thread)] = read;
+    threads.push({
+      id: r.thread, surface: "ember", channel: "EMBER", channelName: null, threadTs: `${r.thread}.0`, title: r.title, createdBy: null, creator: null, createdAt: r.thread,
+      sessions: r.agents.map((a) => ({ thread: r.thread, session: a.key, connect: "ember", joinedAt: 1 })), last,
+      lastMessage: last > 0 ? { seq: last, thread: r.thread, ts: `${last}.0`, authorKind: "agent", author: "k1", authorName: null, text: r.last.text, attachments: [], quotes: [], declared: null, createdAt: at, editedAt: null } : null,
+      read, unread: r.unread ? 1 : 0, people: [], firstText: null,
+    });
+  }
+  return { "GET /sessions": [...sessions.values()], "GET /threads": threads, "GET /chats?shared=1": shared, "GET /chats?marks=1": { ...MARKS, reads } };
+}
 
 const message = (e) => ({ seq: e.n, thread: e.thread, ts: e.ts, authorKind: e.authorKind, author: e.author, authorName: e.authorName, text: e.text, attachments: [], quotes: [], declared: null, createdAt: e.at, editedAt: null });
 
@@ -121,8 +165,8 @@ export class PerfStation {
     this.lists = null;
   }
 
-  /// The station's lists as a station makes them (`client/core-ts/test/station-fixture.ts` `chatsOf`: `/sessions`,
-  /// `/threads`, the shared chat list and the viewer's marks), made again only after a change.
+  /// The station's lists as a station makes them (`chatsOf`: `/sessions`, `/threads`, the shared chat list and the
+  /// viewer's marks), made again only after a change.
   listed() {
     if (this.lists) return this.lists;
     const rows = this.data.threads.map((t) => {
@@ -265,20 +309,168 @@ export class PerfStation {
   }
 }
 
+/// The account API both cores read of the cloud (`cloud/src`'s routes, answered for Alice alone): who she is and her
+/// one workspace (`ws1`, its one station `st1`), tokens issued and refreshed, and a `/v1/events` socket that answers its
+/// pings and pushes nothing. Every other path of the origin is the station's (`PerfStation.handle`).
+export class PerfCloud {
+  constructor(station) {
+    this.station = station;
+    this.user = { sub: "u-alice", email: "alice@x.test", name: "Alice", picture: "https://pic.test/alice", beta: false };
+    this.workspace = { id: WS, name: "研发", created_at: T0 - 86400 * 30 };
+    this.stations = [{ id: ST, name: "studio", online: true, last_seen: T0 - 30, version: "0.1.900", created_at: T0 - 86400 * 3 }];
+    /// Access and refresh tokens → sub.
+    this.tokens = new Map();
+    /// What was asked, `METHOD path`, in order.
+    this.log = [];
+    this.sockets = new Set();
+    this.next = 1;
+    this.server = null;
+  }
+
+  issue(sub) {
+    const n = this.next++;
+    const access = `acc-${sub}-${n}`;
+    const refresh = `ref-${sub}-${n}`;
+    this.tokens.set(access, sub);
+    this.tokens.set(refresh, sub);
+    return { access_token: access, refresh_token: refresh, subject: sub, email: this.user.email, name: this.user.name, expires_at: Math.floor(Date.now() / 1000) + 86400 };
+  }
+
+  me() {
+    const w = this.workspace;
+    return { user: this.user, workspaces: [{ id: w.id, name: w.name, role: "owner", created_at: w.created_at }], invitations: [], relay_url: null };
+  }
+
+  workspaceOf() {
+    const w = this.workspace;
+    const members = [
+      { sub: "u-alice", email: "alice@x.test", name: "Alice", role: "owner", joined_at: w.created_at },
+      { sub: "u-bob", email: "bob@x.test", name: "Bob", role: "member", joined_at: w.created_at + 60 },
+    ];
+    return { id: w.id, name: w.name, created_at: w.created_at, members, stations: this.stations, invitations: [] };
+  }
+
+  async handle(req, res) {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const raw = Buffer.concat(chunks).toString();
+    const body = raw ? JSON.parse(raw) : {};
+    const url = new URL(req.url ?? "/", "http://x");
+    const path = url.pathname;
+    const method = req.method ?? "GET";
+    this.log.push(`${method} ${path}`);
+    if (this.station.handle(req, res, url, body)) return;
+    const send = (status, value) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(value));
+    };
+    const sub = this.tokens.get((req.headers.authorization ?? "").replace(/^Bearer /, ""));
+    // (the TypeScript core signs in with Alice's code, `--mode=ts|both`; the Pion core starts with her tokens)
+    if (path === "/v1/auth/token" && method === "POST") return body.code === "code-alice" ? send(200, this.issue("u-alice")) : send(400, { error: "invalid_grant" });
+    if (path === "/v1/auth/refresh") return sub ? send(200, this.issue(sub)) : send(401, { error: "invalid_session" });
+    if (path === "/v1/auth/logout") return send(200, { ok: true });
+    if (path === "/v1/push/key") return send(200, { vapid: "BTestVapidKey" });
+    if (path === "/v1/telemetry/traces") return send(202, {});
+    if (!sub) return send(401, { error: "invalid_session" });
+    if (path === "/v1/me") return send(200, this.me());
+    if (path === "/v1/auth/sessions") return send(200, { sessions: [{ id: "d1", name: "still.fail 网页版", current: true, created_at: T0 - 600 }] });
+    const m = /^\/v1\/workspaces\/([^/]+)$/.exec(path);
+    if (m && method === "GET") return decodeURIComponent(m[1]) === WS ? send(200, this.workspaceOf()) : send(404, { error: "workspace_not_found" });
+    if (path === "/v1/admin/me") return send(403, { error: "forbidden" });
+    return send(404, { error: "not_found" });
+  }
+
+  /// `/v1/events` (`stillfail-events` beside `stillfail-token.<access>`): a WebSocket that answers a `ping` text with
+  /// `pong` and a ping frame with a pong, closes as asked, and says nothing else.
+  upgrade(req, socket, head) {
+    const offered = String(req.headers["sec-websocket-protocol"] ?? "").split(",").map((p) => p.trim());
+    const token = offered.find((p) => p.startsWith("stillfail-token."))?.slice("stillfail-token.".length) ?? "";
+    const sub = this.tokens.get(token);
+    this.log.push(`WS /v1/events${sub ? "" : " (refused)"}`);
+    if (!sub || !offered.includes("stillfail-events")) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    const accept = createHash("sha1").update(`${req.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: stillfail-events\r\n\r\n`);
+    this.sockets.add(socket);
+    socket.on("close", () => this.sockets.delete(socket));
+    socket.on("error", () => {});
+    const frame = (op, payload) => {
+      const len = payload.length;
+      const head = len < 126 ? Buffer.from([0x80 | op, len]) : Buffer.from([0x80 | op, 126, len >> 8, len & 255]);
+      return Buffer.concat([head, payload]);
+    };
+    // (`head`: what came with the upgrade's request past its headers, the first frame's bytes when the client sent
+    // it at once: read before any `data`)
+    let buf = Buffer.alloc(0);
+    const take = (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      for (;;) {
+        if (buf.length < 2) return;
+        const op = buf[0] & 15;
+        const masked = (buf[1] & 128) !== 0;
+        let len = buf[1] & 127;
+        let at = 2;
+        if (len === 126) {
+          if (buf.length < 4) return;
+          len = buf.readUInt16BE(2);
+          at = 4;
+        } else if (len === 127) {
+          if (buf.length < 10) return;
+          len = Number(buf.readBigUInt64BE(2));
+          at = 10;
+        }
+        const mask = masked ? buf.subarray(at, at + 4) : null;
+        if (masked) at += 4;
+        if (buf.length < at + len) return;
+        const payload = Buffer.from(buf.subarray(at, at + len));
+        if (mask) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
+        buf = buf.subarray(at + len);
+        if (op === 1 && payload.toString() === "ping") socket.write(frame(1, Buffer.from("pong")));
+        else if (op === 9) socket.write(frame(10, payload));
+        else if (op === 8) {
+          socket.end(frame(8, payload.subarray(0, 2)));
+          return;
+        }
+      }
+    };
+    if (head && head.length > 0) take(head);
+    socket.on("data", take);
+  }
+
+  listen(port) {
+    this.server = createServer((req, res) => {
+      this.handle(req, res).catch((e) => {
+        res.writeHead(500);
+        res.end(String(e));
+      });
+    });
+    this.server.on("upgrade", (req, socket, head) => this.upgrade(req, socket, head));
+    return new Promise((resolve) => this.server.listen(port, "127.0.0.1", () => resolve()));
+  }
+
+  port() {
+    return this.server.address().port;
+  }
+
+  close() {
+    this.station.close();
+    for (const s of this.sockets) s.destroy();
+    this.sockets.clear();
+    return new Promise((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
+  }
+}
+
 /// The cloud and the station on one loopback port: resolves to `{origin, cloud, station, close}`. `token` is an access
 /// token the cloud takes for Alice without a sign-in (the Pion core's seeded `accounts`).
 export async function startLoopback(data, { token = "acc-pion-bench" } = {}) {
   const station = new PerfStation(data);
-  const cloud = new FakeCloud(station);
-  // (one station up: the host wire answers every station of the workspace at this one origin, so a second would be the
-  // same station twice)
-  const ws = cloud.workspaces.get(WS);
-  ws.stations.splice(0, ws.stations.length, { ...ws.stations[0], id: ST });
+  const cloud = new PerfCloud(station);
   cloud.tokens.set(token, "u-alice");
   cloud.tokens.set(`ref-${token}`, "u-alice");
   await cloud.listen(0);
   const origin = `http://127.0.0.1:${cloud.port()}`;
   return { origin, cloud, station, close: () => cloud.close() };
 }
-
-export { T0 };

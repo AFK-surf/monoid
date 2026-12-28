@@ -1,0 +1,277 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// A scheduling policy an agent proposed (`scheduling_policy`, scheduling_tool.pion), waiting for a person to confirm it
+// on its card (`schedulingPolicy` {ask}). The agent never writes a policy: what the card confirms is this row, kept on
+// the station and bound to the workspace, the policy that stood (epoch and hash) and the card itself, and it is written
+// as the person who pressed, judged at that moment by the rule every write is held to (`sched_manager`). The card closes
+// and the policy is kept in one transaction (cards.pion `close_card_in_tx_db_matched`'s `within`): a write that fails
+// leaves the card as it was, to press again. One that cannot stand any more (another policy was kept meanwhile, a day
+// went by, its chat archived) is voided with its card, and its agent told. A chat moved to another station leaves its
+// row behind: the card there confirms nothing.
+
+let SCHED_PROPOSALS_DDL : String =
+"CREATE TABLE IF NOT EXISTS scheduling_proposals (" +
+" id TEXT PRIMARY KEY," +
+" ws TEXT NOT NULL," +
+" session TEXT NOT NULL," +
+" epoch INTEGER NOT NULL," +
+" standing_hash TEXT NOT NULL," +
+" policy_hash TEXT NOT NULL," +
+" json TEXT NOT NULL," +
+" status TEXT NOT NULL," +
+" by TEXT NOT NULL DEFAULT ''," +
+" thread INTEGER NOT NULL," +
+" card_ts TEXT NOT NULL," +
+" at INTEGER NOT NULL," +
+" decided_at INTEGER" +
+");" +
+"CREATE INDEX IF NOT EXISTS scheduling_proposals_by_session ON scheduling_proposals (session, status);"
+
+let SCHED_PROPOSAL_TTL_MS : Int64 = 86400000L
+
+// Made as the first proposal is kept: a station where none was made has no such table, and reads none.
+fn sched_proposals_ensure(db : sql_db::Db) -> Result[Unit,String] {
+  match db.exec(SCHED_PROPOSALS_DDL) { Ok(_) => Ok(()); Err(e) => Err("cannot make the scheduling proposals' table: " + e.message) }
+}
+
+struct SchedProposal {
+  id : String
+  ws : String
+  session : String
+  // The policy that stood as it was proposed: confirmed only while it still does.
+  epoch : Int64
+  standing : String
+  hash : String
+  text : String
+  status : String
+  thread : Int64
+  card_ts : String
+  at : Int64
+}
+
+fn sched_proposal_of(r : Map[String,base_codec::Json]) -> SchedProposal {
+  SchedProposal::{
+    id:text_column(r,"id"),ws:text_column(r,"ws"),session:text_column(r,"session"),epoch:int_column(r,"epoch"),standing:text_column(r,"standing_hash"),
+    hash:text_column(r,"policy_hash"),text:text_column(r,"json"),status:text_column(r,"status"),thread:int_column(r,"thread"),card_ts:text_column(r,"card_ts"),at:int_column(r,"at"),
+  }
+}
+
+fn sched_proposal_get(db : sql_db::Db, id : String) -> Result[Option[SchedProposal],sql_db::SqlError] {
+  if !db.has_schema("table","scheduling_proposals")? { return Ok(None) }
+  match db.first("SELECT * FROM scheduling_proposals WHERE id=?1",[base_codec::json_str(id)])? { Some(r) => Ok(Some(sched_proposal_of(r))); None => Ok(None) }
+}
+
+// The session's proposal still waiting, where it has one.
+fn sched_proposal_pending(db : sql_db::Db, session : String) -> Option[SchedProposal] {
+  if !(db.has_schema("table","scheduling_proposals") is Ok(true)) { return None }
+  match db.first("SELECT * FROM scheduling_proposals WHERE session=?1 AND status='pending' ORDER BY at DESC LIMIT 1",[base_codec::json_str(session)]) {
+    Ok(Some(r)) => Some(sched_proposal_of(r))
+    _ => None
+  }
+}
+
+fn SchedProposal::expired(self : SchedProposal, now_ms : Int64) -> Bool { now_ms >= self.at + SCHED_PROPOSAL_TTL_MS }
+
+// Whether another policy stands than the one it was proposed over.
+fn SchedProposal::stale(self : SchedProposal, stands : SchedPolicy) -> Bool { stands.epoch != self.epoch || stands.hash != self.standing }
+
+// The session's proposal a person can still confirm: pending, over the policy that stands, within its day, in a chat not
+// archived, its card neither closed nor answered by a later message.
+fn sched_proposal_waiting(db : sql_db::Db, session : String, stands : SchedPolicy, now_ms : Int64) -> Option[SchedProposal] {
+  let p = sched_proposal_pending(db,session)?
+  if p.expired(now_ms) || p.stale(stands) || fp_session_archived(db,session) { return None }
+  let thread = base_codec::json_int64(p.thread)
+  let open = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
+    let n = match t.first("SELECT n FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1",[thread,base_codec::json_str(p.card_ts)])? { Some(r) => base_codec::json_int64(int_column(r,"n")); None => return Ok(false) }
+    if t.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2",[thread,n])?.is_some() { return Ok(false) }
+    Ok(!card_ended_after_in_tx(t,thread,n)?)
+  })
+  match open { Ok(true) => Some(p); _ => None }
+}
+
+// A pending proposal ended without being confirmed (`status`: void, withdrawn), its card closed with it: Some with the
+// card's place where this ended it.
+fn sched_proposal_end(db : sql_db::Db, p : SchedProposal, status : String, now_ms : Int64) -> Option[(Int64,Int64)] {
+  let ended = db.tx(fn(t : sql_db::Db) -> Result[Option[(Int64,Int64)],sql_db::SqlError] {
+    let n = t.run("UPDATE scheduling_proposals SET status=?2, decided_at=?3 WHERE id=?1 AND status='pending'",[base_codec::json_str(p.id),base_codec::json_str(status),base_codec::json_int64(now_ms)])?
+    if n != 1 { return Ok(None) }
+    match t.first("SELECT n FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1",[base_codec::json_int64(p.thread),base_codec::json_str(p.card_ts)])? {
+      Some(r) => {
+        let at = int_column(r,"n")
+        let _ = t.run_thread_entry("INSERT OR IGNORE INTO closed_cards(thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",[base_codec::json_int64(p.thread),base_codec::json_int64(at),base_codec::json_str(p.session),base_codec::json_int64(now_ms)],p.thread)?
+        Ok(Some((p.thread,at)))
+      }
+      None => Ok(Some((0L,0L)))
+    }
+  })
+  match ended { Ok(done) => done; Err(_) => None }
+}
+
+// `sched_proposal_end` with the card's thread told it closed: whether this ended it.
+fn sched_proposal_ended(db : sql_db::Db, box : host_runtime::Mailbox[Request], p : SchedProposal, status : String, now_ms : Int64) -> Bool {
+  match sched_proposal_end(db,p,status,now_ms) {
+    Some((thread,n)) => { if n > 0L { thread_told(Some(box),thread,[],closed=Some(n)) }; true }
+    None => false
+  }
+}
+
+// Every proposal of `session` still waiting withdrawn with its card: its chat was archived, deleted or handed on, or it
+// proposes anew.
+fn sched_proposals_withdraw_session(db : sql_db::Db, box : host_runtime::Mailbox[Request], session : String, now_ms : Int64) -> Unit {
+  if !(db.has_schema("table","scheduling_proposals") is Ok(true)) { return }
+  let rows = match db.all("SELECT * FROM scheduling_proposals WHERE session=?1 AND status='pending'",[base_codec::json_str(session)]) { Ok(rs) => rs; Err(_) => return }
+  for r in rows { let _ = sched_proposal_ended(db,box,sched_proposal_of(r),"withdrawn",now_ms) }
+}
+
+// The proposal kept with its card posted, both or neither, the session's earlier ones withdrawn: its id. The card's
+// text is the station's (scheduling_compare.pion), `off`: it turns the workspace's own policy off.
+fn sched_proposal_post(db : sql_db::Db, words : host_upkeep::Words, box : host_runtime::Mailbox[Request], session : String, ws : String, stood : SchedPolicy, hash : String, policy : String, text : String, now_ms : Int64) -> Result[String,String] {
+  let thread = fp_resolve_card_thread(db,words,box,session,text,fp_session_starter(db,session),now_ms)?
+  sched_proposals_ensure(db)?
+  sched_proposals_withdraw_session(db,box,session,now_ms)
+  let id = "sp_" + station_sys::random_hex(12)?
+  let card = sched_proposal_card(words,id,sched_policy_mode(policy))
+  let (n,ts) = db.tx_err(fn(t : sql_db::Db) -> Result[(Int64,String),String] {
+    let msg = station_store::NewMessage::{
+      thread:thread,ts:None,author_kind:"agent",author:session,agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,
+      card:Some(base_codec::json_stringify(card)),options:None,proposal:None,at:now_ms,
+    }
+    let (n,_) = match station_store::insert_message_in_tx(t,msg) { Ok(v) => v; Err(e) => return Err(e.message) }
+    let ts = station_store::format_message_ts(now_ms,n)
+    match t.run("INSERT INTO scheduling_proposals (id, ws, session, epoch, standing_hash, policy_hash, json, status, thread, card_ts, at) VALUES (?1,?2,?3,?4,?5,?6,?7,'pending',?8,?9,?10)",[
+      base_codec::json_str(id),base_codec::json_str(ws),base_codec::json_str(session),base_codec::json_int64(stood.epoch),base_codec::json_str(stood.hash),
+      base_codec::json_str(hash),base_codec::json_str(policy),base_codec::json_int64(thread),base_codec::json_str(ts),base_codec::json_int64(now_ms),
+    ]) { Ok(_) => Ok((n,ts)); Err(e) => Err(e.message) }
+  },fn(e : sql_db::SqlError) -> String { e.message })?
+  thread_told(Some(box),thread,[card_thread_entry(thread,n,ts,session,text,card,now_ms)])
+  Ok(id)
+}
+
+fn sched_policy_mode(text : String) -> String { match base_codec::json_parse(text) { Ok(p) => field(p,"mode"); Err(_) => "" } }
+
+// An ordinary options card, so every app from before shows it; confirming is only ever this station's to do.
+fn sched_proposal_card(words : host_upkeep::Words, id : String, mode : String) -> base_codec::Json {
+  let confirm = match mode { "off" => "station.scheduling.card.confirmOff"; "shadow" => "station.scheduling.card.confirmShadow"; _ => "station.scheduling.card.confirm" }
+  let option = fn(oid : String, label : String) -> base_codec::Json {
+    base_codec::json_obj([("id",base_codec::json_str(oid)),("label",base_codec::json_str(label)),("action",base_codec::json_str("close"))])
+  }
+  base_codec::json_obj([
+    ("type",base_codec::json_str("options")),
+    ("options",base_codec::json_arr([option("confirm",words.tr(confirm,[])),option("decline",words.tr("station.scheduling.card.decline",[]))])),
+    ("schedulingPolicy",base_codec::json_obj([("ask",base_codec::json_str(id))])),
+  ])
+}
+
+// Who presses a card's option through the member door, and what a policy kept by it is told to (the hub, the
+// workspace's stations: `Remoting::sched_stands`, `sched_sync`). The local entrance has none, and confirms nothing.
+struct SchedPress {
+  viewer : host_mesh::Viewer
+  set : (String,SchedPolicy) -> Unit
+}
+
+// A `schedulingPolicy` card as it stands in the store.
+struct SchedCard {
+  ask : String
+  thread : Int64
+  ts : String
+  card : base_codec::Json
+}
+
+fn sched_card_ask(card : base_codec::Json) -> Option[String] {
+  match prop(card,"schedulingPolicy") { Null => None; s => Some(field(s,"ask")) }
+}
+
+fn sched_card_at(db : sql_db::Db, thread : Int64, n : Int64) -> Option[SchedCard] {
+  match db.first("SELECT card, ts FROM entries WHERE thread=?1 AND n=?2 AND kind='message'",[base_codec::json_int64(thread),base_codec::json_int64(n)]) {
+    Ok(Some(r)) => match base_codec::json_parse(text_column(r,"card")) {
+      Ok(card) => match sched_card_ask(card) { Some(ask) => Some(SchedCard::{ask:ask,thread:thread,ts:text_column(r,"ts"),card:card}); None => None }
+      Err(_) => None
+    }
+    _ => None
+  }
+}
+
+// What a press came to before the card closes: refused, or let through with the proposal it decides (none left for a
+// card declined after its chat moved here).
+enum SchedPressed {
+  PressRefused(host_http::Reply)
+  PressTaken(Option[SchedProposal])
+}
+
+// Whether this press may close the card, judged by who presses now. A confirmed one stands only as its row does: the
+// presser's workspace, this very card (a copy of one in another message confirms nothing), pending, within its day,
+// over the policy that still stands. One that no longer can is voided with its card and its agent told why.
+fn sched_card_press(db : sql_db::Db, owner : Option[TurnOwner], words : host_upkeep::Words, c : SchedCard, press : Option[SchedPress], label : String, option_id : Option[String], now_ms : Int64) -> SchedPressed {
+  let refused = fn(status : Int, key : String) -> SchedPressed { PressRefused(said_coded(words,status,key)) }
+  let v = match press { Some(p) => p.viewer; None => return refused(403,"station.refused.scheduling.managersOnly") }
+  if !sched_member(v) || v.read_only() { return refused(403,"station.refused.scheduling.managersOnly") }
+  let confirm = match match_close_card_option(c.card,label,option_id) {
+    Some((_,id)) => id == Some("confirm")
+    None => return refused(409,"station.admin.waitChanged")
+  }
+  if confirm && !sched_manager(v) { return refused(403,"station.refused.scheduling.managersOnly") }
+  let row = match sched_proposal_get(db,c.ask) { Ok(r) => r; Err(_) => return refused(500,"station.refused.scheduling.notSaved") }
+  let p = match row {
+    Some(p) if p.ws == v.workspace && p.thread == c.thread && p.card_ts == c.ts => p
+    Some(_) => return refused(409,"station.refused.scheduling.gone")
+    None => return if confirm { refused(409,"station.refused.scheduling.gone") } else { PressTaken(None) }
+  }
+  if !confirm { return PressTaken(Some(p)) }
+  if p.status != "pending" { return refused(409,"station.refused.scheduling.gone") }
+  let stands = match sched_policy_read(db,p.ws) { Ok(s) => s; Err(_) => return refused(500,"station.refused.scheduling.notSaved") }
+  let void = fn(key : String, why : String) -> SchedPressed {
+    match owner {
+      Some(o) => if sched_proposal_ended(db,o.box,p,"void",now_ms) { let _ = tell_agent(db,o,p.session,"The scheduling policy you proposed was not turned on: " + why) }
+      None => { let _ = sched_proposal_end(db,p,"void",now_ms) }
+    }
+    refused(409,key)
+  }
+  if fp_session_archived(db,p.session) { return void("station.refused.scheduling.gone","its chat is archived.") }
+  if p.expired(now_ms) { return void("station.refused.scheduling.expired","a day went by before anyone confirmed it. Read the policy again and propose anew if it is still wanted.") }
+  if p.stale(stands) { return void("station.refused.scheduling.changed","the workspace's policy was changed meanwhile, so its card is void. Read the policy again, make the change on it and propose anew if it is still wanted.") }
+  PressTaken(Some(p))
+}
+
+// The proposal decided within the transaction that closes its card: confirmed, its policy kept at the next epoch over
+// the one that must still stand; declined, only said so. What stands now goes to `kept`. Any failure undoes the card's
+// closing too.
+fn sched_card_decide(t : sql_db::Db, p : SchedProposal, matched : Option[String], who : String, now_ms : Int64, kept : Array[SchedPolicy]) -> Result[Unit,sql_db::SqlError] {
+  let confirm = matched == Some("confirm")
+  let n = t.run("UPDATE scheduling_proposals SET status=?2, by=?3, decided_at=?4 WHERE id=?1 AND status='pending'",[base_codec::json_str(p.id),base_codec::json_str(if confirm { "confirmed" } else { "declined" }),base_codec::json_str(who),base_codec::json_int64(now_ms)])?
+  if !confirm { return Ok(()) }
+  if n != 1 { return Err(reject("the proposal is not waiting any more")) }
+  let stale = fn(was : SchedPolicy) -> Bool { p.stale(was) }
+  match sched_policy_write_in_tx(t,p.ws,p.hash,p.text,stale) {
+    Err(e) => Err(reject(e))
+    Ok((was,now)) => {
+      if stale(was) || now.hash != p.hash { return Err(reject("another scheduling policy stands")) }
+      kept.clear()
+      kept.push(now)
+      Ok(())
+    }
+  }
+}
+
+// The card closed: what stands now told to this station, the hub and the workspace's stations, and its agent what was
+// chosen, by whom.
+fn sched_card_done(db : sql_db::Db, owner : Option[TurnOwner], events : Option[MemberEvents], press : Option[SchedPress], p : SchedProposal, matched : Option[String], who : String, kept : Array[SchedPolicy]) -> Unit {
+  for now in kept {
+    sched_policy_kept(p.ws,now)
+    match events { Some(ev) => sched_policy_told(ev,p.ws,now); None => () }
+    match press { Some(x) => (x.set)(p.ws,now); None => () }
+  }
+  let said = if matched == Some("confirm") {
+    let epoch = if kept.length() > 0 { " (epoch " + kept[0].epoch.to_string() + ")" } else { "" }
+    who + " confirmed the scheduling policy you proposed: it is kept for the workspace now" + epoch + "."
+  } else {
+    who + " declined the scheduling policy you proposed: nothing was changed. Do not propose the same again unless asked."
+  }
+  match owner { Some(o) => { let _ = tell_agent(db,o,p.session,said) }; None => () }
+}

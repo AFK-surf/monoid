@@ -1,0 +1,139 @@
+import "base_codec"
+import "host_mesh"
+import "host_shim"
+import "host_upkeep"
+import "station_ops"
+import "station_sys"
+
+test "account move and back confirmation cards persist metadata, enforce owner/admin, and dispatch confirm/decline" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/move-acct-card-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(dir + "/move"), "mkdir move")
+  let en = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let posted : Array[base_codec::Json] = []
+  let titles : Array[String] = []
+  let notes : Array[String] = []
+  let confirmed : Array[(String, String, String, String, Bool, String)] = []
+
+  let res = match ask_move_account_card(
+    dir, en, "chat:s1", "ws-1", "st-b", "Beta", "own:claude@st-a", "Claude Work", false, false, false, "",
+    fn(_s, title, card) { titles.push(title); posted.push(card); Ok(Some((7, "ts-1"))) },
+  ) {
+    Ok(v) => v
+    Err(e) => panic("ask_move_account_card failed: " + e)
+  }
+  debug_assert(field(res, "card") == "posted", "card posted")
+  debug_assert(titles[0].contains("Claude Work") && titles[0].contains("Beta"), "title names account and target")
+  debug_assert(move_card_may(dir, en, posted[0], "member", Some("ws-1"), 7L, "ts-1").is_some(), "member refused")
+  debug_assert(move_card_may(dir, en, posted[0], "owner", Some("ws-1"), 7L, "ts-1").is_none(), "owner allowed")
+
+  // Decline moves nothing.
+  let h1 = move_card_chosen(
+    dir, en, posted[0], "lin@example.com", "Not now", 7L, "ts-1", Some("decline"),
+    fn(_s, msg) { notes.push(msg) },
+    fn(_ws, _to, _tn, _s, _by, _wb, _skip) { panic("must not call whole confirm") },
+    on_confirm_item=fn(_ws, _tn, _s, _by, _back, _body) { panic("must not confirm on decline") },
+  )
+  debug_assert(h1 && confirmed.length() == 0 && notes[0].contains("nothing was moved"), "decline handled cleanly")
+
+  // Fresh account-item card ignores whole-move `confirm-no-accounts` option id.
+  let _ = match ask_move_account_card(
+    dir, en, "chat:s1", "ws-1", "st-b", "Beta", "own:claude@st-a", "Claude Work", false, false, false, "",
+    fn(_s, title, card) { titles.push(title); posted.push(card); Ok(Some((7, "ts-1b"))) },
+  ) {
+    Ok(v) => v
+    Err(e) => panic("ask_move_account_card h1b failed: " + e)
+  }
+  let h1b = move_card_chosen(
+    dir, en, posted[posted.length() - 1], "lin@example.com", "Move without accounts", 7L, "ts-1b", Some("confirm-no-accounts"),
+    fn(_s, msg) { notes.push(msg) },
+    fn(_ws, _to, _tn, _s, _by, _wb, _skip) { panic("must not call whole confirm") },
+    on_confirm_item=fn(_ws, _tn, _s, _by, _back, _body) { panic("must not confirm account card via confirm-no-accounts") },
+  )
+  debug_assert(h1b && confirmed.length() == 0, "confirm-no-accounts must not confirm account card")
+  // Blank option_id falls back to label; padded " confirm " confirms.
+  let _ = match ask_move_account_card(
+    dir, en, "chat:acct-1", "ws1", "st-b", "Beta", "acct-1", "Work", false, false, false, "",
+    fn(_s, title, card) { titles.push(title); posted.push(card); Ok(Some((7, "ts-1c"))) },
+  ) { Ok(v) => v; Err(e) => panic("ask_move_account_card h1c failed: " + e) }
+  let h1c = move_card_chosen(
+    dir, en, posted[posted.length() - 1], "lin@example.com", "Move account", 7L, "ts-1c", Some("   "),
+    fn(_s, msg) { notes.push(msg) },
+    fn(_ws, _to, _tn, _s, _by, _wb, _skip) { panic("must not call whole confirm") },
+    on_confirm_item=fn(ws, tn, s, by, back, body) { confirmed.push((ws, tn, s, by, back, body)); Ok(()) },
+  )
+  debug_assert(h1c && confirmed.length() == 1, "blank option_id should fall back to confirm label")
+  let _ = match ask_move_account_card(
+    dir, en, "chat:acct-1", "ws1", "st-b", "Beta", "acct-1", "Work", false, false, false, "",
+    fn(_s, title, card) { titles.push(title); posted.push(card); Ok(Some((7, "ts-1d"))) },
+  ) { Ok(v) => v; Err(e) => panic("ask_move_account_card h1d failed: " + e) }
+  let h1d = move_card_chosen(
+    dir, en, posted[posted.length() - 1], "lin@example.com", "other", 7L, "ts-1d", Some(" confirm "),
+    fn(_s, msg) { notes.push(msg) },
+    fn(_ws, _to, _tn, _s, _by, _wb, _skip) { panic("must not call whole confirm") },
+    on_confirm_item=fn(ws, tn, s, by, back, body) { confirmed.push((ws, tn, s, by, back, body)); Ok(()) },
+  )
+  debug_assert(h1d && confirmed.length() == 2, "padded confirm option_id should confirm")
+  confirmed.clear()
+
+  // Back card confirms and builds `{from, module: "accounts", item, ...}` body.
+  let _ = match ask_move_account_card(
+    dir, en, "chat:s1", "ws-1", "st-b", "Beta", "own:claude@st-a", "Claude Work", true, false, false, "",
+    fn(_s, title, card) { titles.push(title); posted.push(card); Ok(Some((7, "ts-2"))) },
+  ) {
+    Ok(v) => v
+    Err(e) => panic("ask_move_account_card back failed: " + e)
+  }
+  let h2 = move_card_chosen(
+    dir, en, posted[posted.length() - 1], "lin@example.com", "Move account back", 7L, "ts-2", Some("confirm"),
+    fn(_s, msg) { notes.push(msg) },
+    fn(_ws, _to, _tn, _s, _by, _wb, _skip) { panic("must not call whole confirm") },
+    on_confirm_item=fn(ws, to_name, sess, by, back, body) {
+      confirmed.push((ws, to_name, sess, by, back, body))
+      Ok(())
+    },
+  )
+  debug_assert(h2 && confirmed.length() == 1, "back card confirmed")
+  let (_, to_name, sess, by, back, body_raw) = confirmed[0]
+  debug_assert(to_name == "Beta" && sess == "chat:s1" && by == "lin@example.com" && back, "back metadata preserved")
+  let body = match base_codec::json_parse(body_raw) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(field(body, "from") == "st-b" && field(body, "module") == "accounts" && field(body, "item") == "own:claude@st-a", "back body matches Begin contract")
+
+  let _ = station_sys::unlink(dir + "/move/asks.json")
+  let _ = station_sys::rmdir(dir + "/move")
+  let _ = station_sys::rmdir(dir)
+}
+
+test "peer_tool_ask propagates bounded peer:caller audit identity into MoveToolAsk.caller_by" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/move-peer-by-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
+  let h = MoveHandle::new_inert(dir)
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let plane = host_mesh::PlaneInbox::new()
+  let req1 = host_mesh::PeerRequest::local(
+    "ws-1", peer,
+    "{\"method\":\"move.tool\",\"workspace\":\"ws-1\",\"by\":\"chat:remote-1\",\"args\":{\"action\":\"move\",\"to\":\"st-a\",\"module\":\"chats\",\"item\":\"chat:x\"}}",
+    plane,
+  )
+  match h.peer_tool_ask(req1) {
+    Some(a) => {
+      debug_assert(a.caller_by == "bbbbbbbbbbbb:chat:remote-1", "got " + a.caller_by)
+      a.hold.release()
+    }
+    None => panic("expected MoveToolAsk")
+  }
+  let req2 = host_mesh::PeerRequest::local(
+    "ws-1", peer,
+    "{\"method\":\"move.tool\",\"workspace\":\"ws-1\",\"args\":{\"action\":\"status\"}}",
+    plane,
+  )
+  match h.peer_tool_ask(req2) {
+    Some(a) => {
+      debug_assert(a.caller_by == "bbbbbbbbbbbb", "got " + a.caller_by)
+      a.hold.release()
+    }
+    None => panic("expected MoveToolAsk")
+  }
+  let _ = station_sys::rmdir(dir)
+}

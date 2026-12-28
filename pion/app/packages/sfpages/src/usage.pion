@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "paint"
 import "settings"
@@ -112,6 +113,30 @@ fn usage_workload_ask(here : settings::Here, days : Int, day? : String, station?
 }
 
 ///|
+/// The machines' load a page showed last, shown on while it is asked anew: the page's own hold of it, the struct itself.
+/// `key` names what it is of, the workspace's `sfbase::workspace_auth_epoch` in it, so none of it is shown or held past
+/// a boundary of the workspace's.
+struct LoadShown[K] {
+  held : signals::Ref[Option[(K, core_bus::TypedWorkloadView)]]
+}
+
+///|
+fn LoadShown::new[K]() -> LoadShown[K] {
+  LoadShown::{ held: signals::ref_new(Option::None) }
+}
+
+///|
+/// What is shown of `key`: `now`, or what it said last; one of another key is let go of.
+fn LoadShown::show[K : Eq](self : LoadShown[K], key : K, now : Option[core_bus::TypedWorkloadView]) -> Option[core_bus::TypedWorkloadView] {
+  match (now, self.held.v) {
+    (Some(cur), _) => self.held.v = Some((key, cur))
+    (Option::None, Some((of, _))) if of != key => self.held.v = Option::None
+    _ => ()
+  }
+  collections::opt_map(self.held.v, fn(h) { h.1 })
+}
+
+///|
 /// What the page reads as it is drawn with these picks (usage_ask's): what was spent, then the chart's, and the workload's.
 fn usage_reads(here : settings::Here, days : Int, split : String, only : (String, String), day : String, station : String, all? : Bool, auto_to_owner? : Bool) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
   let out = [usage_ask(here, days, split, only=only, day=day, all?=all, auto_to_owner?=auto_to_owner), usage_ask(here, days, split, auto_to_owner?=auto_to_owner)]
@@ -129,50 +154,92 @@ fn usage_reads(here : settings::Here, days : Int, split : String, only : (String
 
 ///|
 /// The part picked in this chart, if the pick belongs to its split.
-fn usage_chart_only(v : Option[codec::Json]) -> String {
+fn usage_chart_only(v : Option[core_bus::TypedUsageView]) -> String {
   let (list, key) = usage_pick.only.get()
-  if list != "" && list == settings::text(v, "split") { key } else { "" }
+  match v {
+    Some(uv) if list != "" && list == uv.split => key
+    _ => ""
+  }
 }
 
 ///|
 /// What was spent, made up, for what the page shows while it is read (usage_shown in its bones): the totals, a week's
 /// days, a few chats and the makeup.
-fn usage_sample() -> codec::Json {
-  let w = fn(n : Int) { codec::Json::String(sf::sample_words(n)) }
+fn usage_sample() -> core_bus::TypedUsageView {
+  let w = fn(n : Int) { sf::sample_words(n) }
   let costs = [3.0, 5.0, 2.0, 6.0, 4.0, 7.0, 5.0]
   let top = 8.0
-  let items = fn(n : Int) {
-    codec::Json::Array(collections::arr_mapi([0.5, 0.3, 0.15, 0.05], fn(i, share) {
-      codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String("sample\{n}/\{i}")), ("title", w(4)), ("sub", w(6)), ("costText", w(3)), ("shareText", w(2)), ("share", codec::Json::Number(share, Option::None))]; collections::ordered_map_from_array(pairs) }))
-    }))
+  let shares = [0.5, 0.3, 0.15, 0.05]
+  let tiles : Array[core_bus::TypedUsageTile] = []
+  for _ in 0..<4 {
+    tiles.push(core_bus::TypedUsageTile::{ label: w(2), value: w(4), change: Option::None, sub: Some(w(5)) })
   }
-  let list = fn(key : String, n : Int) {
-    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key)), ("title", w(2)), ("items", items(n)), ("parts", items(n))]; collections::ordered_map_from_array(pairs) }))
-  }
-  codec::Json::Object(collections::ordered_map_from_array([("tiles", codec::Json::Array(collections::arr_map([0, 1, 2, 3], fn(_) { codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("label", w(2)), ("value", w(4)), ("sub", w(5))]; collections::ordered_map_from_array(pairs) })) }))), ("daily", codec::Json::Array(collections::arr_mapi(costs, fn(i, cost) {
-    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("day", codec::Json::String("sample" + i.to_string())), ("name", w(3)), ("tick", w(3)), ("costText", w(4)), ("callsText", w(3)), ("cost", codec::Json::Number(cost, Option::None))]; collections::ordered_map_from_array(pairs) }))
-  }))), ("top", codec::Json::Number(top, Option::None)), ("ticks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::Number(top / 2.0, Option::None)), ("label", w(2))])), codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::Number(top, Option::None)), ("label", w(2))]))])), ("lists", codec::Json::Array([list("people", 0), list("chats", 1), list("profiles", 2), list("models", 3)])), ("basis", w(24))]))
-}
-
-///|
-/// A list of numbers of `v`'s at `key` (none where it is not one).
-fn numbers(v : Option[codec::Json], key : String) -> Array[Double] {
-  match settings::field(v, key) {
-    Some(codec::Json::Array(xs)) =>
-    collections::arr_map(xs, fn(x) {
-      match x {
-        codec::Json::Number(n, _) => n
-        _ => 0.0
-      }
+  let daily : Array[core_bus::TypedUsageDay] = []
+  for i, cost in costs {
+    daily.push(core_bus::TypedUsageDay::{
+      day: "sample" + i.to_string(),
+      label: "",
+      cost,
+      cost_text: w(4),
+      calls: Option::None,
+      calls_text: Some(w(3)),
+      name: w(3),
+      tick: w(3),
+      shares: core_bus::Rows::of([]),
+      parts_text: core_bus::Rows::of([]),
     })
-    _ => []
+  }
+  let mk_list = fn(key : String, n : Int) -> core_bus::TypedUsageList {
+    let items : Array[core_bus::TypedUsageItem] = []
+    let parts : Array[core_bus::TypedUsagePart] = []
+    for i, share in shares {
+      let k = "sample\{n}/\{i}"
+      items.push(core_bus::TypedUsageItem::{
+        key: k,
+        title: w(4),
+        sub: Some(w(6)),
+        cost_text: w(3),
+        share,
+        share_text: w(2),
+        tokens_text: "",
+        chat: Option::None,
+        top_model: Option::None,
+        billing: Option::None,
+        deleted: false,
+      })
+      parts.push(core_bus::TypedUsagePart::{ key: k })
+    }
+    core_bus::TypedUsageList::{ key, title: w(2), items: core_bus::Rows::of(items), total: Option::None, parts: core_bus::Rows::of(parts) }
+  }
+  core_bus::TypedUsageView::{
+    split: "",
+    only: Option::None,
+    wait: Option::None,
+    empty: false,
+    tiles: core_bus::Rows::of(tiles),
+    versus: "",
+    period: "",
+    series: core_bus::Rows::of([]),
+    daily: core_bus::Rows::of(daily),
+    many: false,
+    top,
+    lists: core_bus::Rows::of([mk_list("people", 0), mk_list("chats", 1), mk_list("profiles", 2), mk_list("models", 3)]),
+    notes: core_bus::Rows::of([]),
+    basis: w(24),
+    prices: Option::None,
+    summary: Option::None,
+    details_preparing: false,
+    history_reading: false,
+    partial: false,
+    has_auto_owner: false,
+    cost_split: Option::None,
   }
 }
 
 ///|
 /// A part's colour: the first four's own, the rest's (其他, no key) the theme's grey.
-fn usage_series_ink(series : Array[codec::Json], i : Int) -> Int64 {
-  if i < series.length() && settings::text(Some(series[i]), "key") == "" {
+fn usage_series_ink(series : ImmArray[core_bus::TypedUsageSeries], i : Int) -> Int64 {
+  if i < series.length() && series[i].key == "" {
     sf::theme().p.subtle
   } else {
     sf::usage_series(i)
@@ -450,20 +517,20 @@ fn wl_nth_csv(s : String, target : Int) -> String {
 
 ///|
 /// Formats `(peak_text, cpu_text, cpu_warn, mem_text, mem_warn)` for station `st_idx` while scrubbing `bucket`.
-fn wl_station_scrub_display(bucket : codec::Json, st_idx : Int, sv : Option[codec::Json], selected_single : Bool) -> (String, String, Bool, String, Bool) {
-  if !settings::flag(sv, "reported") {
+fn wl_station_scrub_display(bucket : core_bus::TypedWorkloadBucket, st_idx : Int, sv : core_bus::TypedWorkloadStation, selected_single : Bool) -> (String, String, Bool, String, Bool) {
+  if !sv.reported {
     return ("—", "—", false, "—", false)
   }
-  let cpus_opt = wl_opt_number(sv, "cpus")
-  let mem_tot_opt = wl_opt_number(sv, "memTotalKib")
+  let cpus_opt = wl_number(sv.cpus)
+  let mem_tot_opt = wl_number(sv.mem_total_kib)
   let avg_lbl = sf::t("core-views.usage.workload.avg")
   if selected_single {
-    let conc_m = collections::cmp_maximum(0.0, settings::number(Some(bucket), "agent")) +
-    collections::cmp_maximum(0.0, settings::number(Some(bucket), "job")) +
-    collections::cmp_maximum(0.0, settings::number(Some(bucket), "task"))
-    let peak_opt = wl_opt_number(Some(bucket), "peak")
-    let cpu_opt = wl_opt_number(Some(bucket), "cpu")
-    let mem_opt = wl_opt_number(Some(bucket), "mem")
+    let conc_m = collections::cmp_maximum(0.0, bucket.agent.to_double()) +
+    collections::cmp_maximum(0.0, bucket.job.to_double()) +
+    collections::cmp_maximum(0.0, bucket.task.to_double())
+    let peak_opt = bucket.peaks
+    let cpu_opt = wl_number(bucket.cpu)
+    let mem_opt = wl_number(bucket.mem)
     if conc_m == 0.0 && peak_opt is Option::None && cpu_opt is Option::None && mem_opt is Option::None {
       return ("—", "—", false, "—", false)
     }
@@ -491,7 +558,7 @@ fn wl_station_scrub_display(bucket : codec::Json, st_idx : Int, sv : Option[code
     }
     return (p_txt, c_txt, c_warn, m_txt, m_warn)
   }
-  let st_str = settings::text(Some(bucket), "st")
+  let st_str = bucket.st
   if st_str == "" {
     return ("—", "—", false, "—", false)
   }
@@ -560,10 +627,20 @@ fn wl_fmt_mem(kib : Double) -> String {
 }
 
 ///|
-fn wl_opt_number(v : Option[codec::Json], key : String) -> Option[Double] {
-  match settings::field(v, key) {
-    Some(codec::Json::Number(n, _)) => Some(n)
-    _ => Option::None
+fn wl_number(v : Option[Int64]) -> Option[Double] {
+  collections::opt_map(v, fn(n) { n.to_double() })
+}
+
+///|
+/// What the workload's card says while there is none to say (one on its way out).
+fn wl_blank() -> core_bus::TypedWorkloadView {
+  let none = core_bus::TypedWorkloadSummary::{
+    title: "", peak_label: "", peak_value: "", avg_label: "", avg_value: "", cap_value: Option::None,
+    top: 0.0, cap: Option::None, top_label: "", zero_label: "", empty: false,
+  }
+  core_bus::TypedWorkloadView::{
+    title: "", station: "", station_name: "", empty: true, concurrent: none, cpu: none, memory: none,
+    series: core_bus::Rows::of([]), buckets: core_bus::Rows::of([]), stations: core_bus::Rows::of([]), notes: core_bus::Rows::of([]),
   }
 }
 
@@ -607,7 +684,7 @@ fn wl_cursor_shapes(shapes : Array[paint::Shape], w : Double, h : Double, count 
 
 ///|
 /// Vector stacked bar geometry for Row 1 (`并行任务`: Agent + 后台任务 + 跨站任务 + optional single-station peak ticks).
-fn wl_conc_shapes(buckets : Array[codec::Json], top : Double, w : Double, h : Double, active : Int) -> Array[paint::Shape] {
+fn wl_conc_shapes(buckets : ImmArray[core_bus::TypedWorkloadBucket], top : Double, w : Double, h : Double, active : Int) -> Array[paint::Shape] {
   let n = buckets.length()
   if n == 0 || w <= 0.0 {
     return []
@@ -618,7 +695,7 @@ fn wl_conc_shapes(buckets : Array[codec::Json], top : Double, w : Double, h : Do
   let slot = w / n.to_double()
   let gap = if slot >= 6.0 { 1.5 } else if slot >= 3.0 { 0.75 } else { 0.0 }
   let bw = collections::cmp_maximum(1.0, slot - gap)
-  let keys = ["agent", "job", "task"]
+  let series = fn(b : core_bus::TypedWorkloadBucket, k : Int) { (match k { 0 => b.agent; 1 => b.job; _ => b.task }).to_double() }
   let has_active = active >= 0 && active < n
   for k in 0..<3 {
     let base_ink = sf::usage_series(k)
@@ -627,9 +704,9 @@ fn wl_conc_shapes(buckets : Array[codec::Json], top : Double, w : Double, h : Do
     for i, b in buckets {
       let mut below = 0.0
       for j in 0..<k {
-        below += collections::cmp_maximum(0.0, settings::number(Some(b), keys[j]))
+        below += collections::cmp_maximum(0.0, series(b, j))
       }
-      let cur = collections::cmp_maximum(0.0, settings::number(Some(b), keys[k]))
+      let cur = collections::cmp_maximum(0.0, series(b, k))
       if cur <= 0.0 {
         continue
       }
@@ -657,9 +734,9 @@ fn wl_conc_shapes(buckets : Array[codec::Json], top : Double, w : Double, h : Do
   // Single-station instantaneous peak concurrency ticks
   let peak_segs : Array[(Array[Double], Bool)] = []
   for i, b in buckets {
-    match wl_opt_number(Some(b), "peak") {
-      Some(pk) if pk > 0.0 => {
-        let y_pk = h - collections::cmp_minimum(1.0, pk * 1000.0 / top) * usable_h
+    match b.peaks {
+      Some(p) if p.work > 0L => {
+        let y_pk = h - collections::cmp_minimum(1.0, p.work.to_double() * 1000.0 / top) * usable_h
         let x0 = i.to_double() * slot + gap / 2.0
         let x1 = x0 + bw
         peak_segs.push(([x0, y_pk, x1, y_pk], false))
@@ -677,8 +754,8 @@ fn wl_conc_shapes(buckets : Array[codec::Json], top : Double, w : Double, h : Do
 
 ///|
 /// Vector step-area + stroke geometry for Row 2 (`整机 CPU`) and Row 3 (`整机内存`).
-/// Breaks cleanly across buckets where `val_key` is absent so incomplete/unrecorded ranges remain blank.
-fn wl_metric_shapes(buckets : Array[codec::Json], val_key : String, peak_key : String, top : Double, cap : Option[Double], w : Double, h : Double, ink : Int64, active : Int) -> Array[paint::Shape] {
+/// Breaks cleanly across buckets where the measurement is absent so incomplete/unrecorded ranges remain blank.
+fn wl_metric_shapes(buckets : ImmArray[core_bus::TypedWorkloadBucket], metric : (core_bus::TypedWorkloadBucket) -> (Option[Double], Option[Double]), top : Double, cap : Option[Double], w : Double, h : Double, ink : Int64, active : Int) -> Array[paint::Shape] {
   let n = buckets.length()
   if n == 0 || w <= 0.0 {
     return []
@@ -709,14 +786,14 @@ fn wl_metric_shapes(buckets : Array[codec::Json], val_key : String, peak_key : S
   let fill_ink = sf::alpha(ink, if t.dark { 0.20 } else { 0.14 })
   let mut i = 0
   while i < n {
-    if wl_opt_number(Some(buckets[i]), val_key) is Option::None {
+    if metric(buckets[i]).0 is Option::None {
       i += 1
       continue
     }
     let start_i = i
     let line : Array[Double] = []
     while i < n {
-      match wl_opt_number(Some(buckets[i]), val_key) {
+      match metric(buckets[i]).0 {
         Some(v) => {
           let y = h - collections::cmp_minimum(1.0, collections::cmp_maximum(0.0, v) / top) * usable_h
           let x0 = i.to_double() * slot
@@ -749,7 +826,7 @@ fn wl_metric_shapes(buckets : Array[codec::Json], val_key : String, peak_key : S
   // Single-station peak whiskers
   let whiskers : Array[(Array[Double], Bool)] = []
   for idx, b in buckets {
-    match (wl_opt_number(Some(b), val_key), wl_opt_number(Some(b), peak_key)) {
+    match metric(b) {
       (Some(v), Some(pk)) if pk > v => {
         let y_v = h - collections::cmp_minimum(1.0, collections::cmp_maximum(0.0, v) / top) * usable_h
         let y_pk = h - collections::cmp_minimum(1.0, collections::cmp_maximum(0.0, pk) / top) * usable_h
@@ -767,7 +844,7 @@ fn wl_metric_shapes(buckets : Array[codec::Json], val_key : String, peak_key : S
   wl_cursor_shapes(shapes, w, h, n, active)
   // Active scrub value marker dot
   if active >= 0 && active < n {
-    match wl_opt_number(Some(buckets[active]), val_key) {
+    match metric(buckets[active]).0 {
       Some(v) => {
         let cx = (active.to_double() + 0.5) * slot
         let cy = h - collections::cmp_minimum(1.0, collections::cmp_maximum(0.0, v) / top) * usable_h
@@ -795,7 +872,7 @@ fn wl_metric_shapes(buckets : Array[codec::Json], val_key : String, peak_key : S
 /// Computes proportional flex segments `(key, weight, label, align_mode)` (`0`=Start, `1`=Middle, `2`=End)
 /// for the non-empty X-axis ticks, adaptively thinning dense tick lists on narrow viewports so labels never
 /// collapse to all-empty or truncate with `…`.
-fn wl_tick_slots(buckets : Array[codec::Json], plot_w? : Double, words_scale? : Double) -> Array[(String, Double, String, Int)] {
+fn wl_tick_slots(buckets : ImmArray[core_bus::TypedWorkloadBucket], plot_w? : Double, words_scale? : Double) -> Array[(String, Double, String, Int)] {
   let plot_w = match plot_w { Some(v) => v, None => 0.0 }
   let words_scale = match words_scale { Some(v) => v, None => 1.0 }
 
@@ -805,7 +882,7 @@ fn wl_tick_slots(buckets : Array[codec::Json], plot_w? : Double, words_scale? : 
   }
   let raw_marks : Array[(Int, String)] = []
   for i, b in buckets {
-    let tk = settings::text(Some(b), "tick")
+    let tk = b.tick
     if tk != "" {
       raw_marks.push((i, tk))
     }

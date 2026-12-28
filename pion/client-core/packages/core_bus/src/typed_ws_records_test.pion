@@ -1,0 +1,17 @@
+let TWR_REMOTE : String = "{\"folders\":[{\"realm\":\"team\",\"id\":\"f\",\"rank\":\"a\",\"name\":\"Ops\",\"note\":\"n\"}],\"items\":[{\"realm\":\"team\",\"id\":\"i\",\"rank\":\"b\",\"folder\":\"f\",\"title\":\"T\",\"stationName\":\"Elm\",\"kind\":\"terminal\",\"station\":\"st\",\"screen\":\"\",\"cwd\":\"~\"}]}"
+
+let TWR_STATIONS : String = "{\"folders\":[{\"realm\":\"team\",\"id\":\"f\",\"rank\":\"a\",\"name\":\"GPU\",\"note\":\"n\",\"icon\":\"i\"}],\"items\":[{\"realm\":\"team\",\"id\":\"m\",\"rank\":\"b\",\"folder\":\"f\",\"station\":\"st\"}]}"
+
+test "a workspace's records are read of the text they are written as, whole, and not of one cut inside" {
+  for pair in [("wsRecords", TWR_REMOTE), ("stationRecords", TWR_STATIONS)] {
+    let (name, text) = pair
+    guard view_read(name, text) is Some(v) else { panic("unread: " + name) }
+    if view_text(v) != (name, text) { panic("written: " + view_text(v).1) }
+    for cut in [",\"name\":\"Ops\"", ",\"stationName\":\"Elm\"", ",\"icon\":\"i\"", ",\"station\":\"st\""] {
+      let short = text.replace(cut, "")
+      if short != text && view_read(name, short) is Some(_) { panic(name + " read without " + cut) }
+    }
+  }
+  guard view_read("wsRecords", TWR_REMOTE) is Some(TypedView::WsRecords(r)) && r.items.items[0].station_name == "Elm" else { panic("a bookmark's station") }
+  guard view_read("stationRecords", TWR_STATIONS) is Some(TypedView::StationRecords(s)) && s.folders.items[0].icon == "i" else { panic("a folder's icon") }
+}

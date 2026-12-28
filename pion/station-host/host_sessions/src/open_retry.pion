@@ -1,0 +1,27 @@
+import "sessions_actors"
+import "sql_db"
+
+// A turn whose agent did not start in time (`TurnFailKind::OpenTimeout`: Codex's loop says so of its own,
+// codex_patience.pion, the sessions actor of every other, open_deadline.pion), its prompt never given: started again by
+// the station itself, by the rule and as often as Node's actors do (sessions_actors `transient_step` "open_timeout", or
+// "unreached" while its runtime's model is waited on), then left for a person. Its messages stay held until then, as a
+// start's that failed for the network do, and its count is kept with theirs (`TurnOwner.retries`, `RetryCountKind::NetStarts`).
+
+fn open_timed_out(
+  w_opt : Option[World],
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  runtime : String,
+  run : Running,
+  error_msg : String,
+  now_ms : Int64,
+  now_mono_ms : Int64,
+) -> Bool {
+  let reason = if net_model_waited_on(owner, runtime) { "unreached" } else { "open_timeout" }
+  match sessions_actors::transient_step(reason, false, false, false, false, owner.retries.count_of(RetryCountKind::NetStarts, key)) {
+    sessions_actors::TransientStep::TryStartAgain(secs) => net_start_again(w_opt, engine, db, owner, key, runtime, run, error_msg, net_seconds(secs), now_ms, now_mono_ms, notice="station.notice.openTimedOutRetrying")
+    _ => { net_forget(owner, key); false }
+  }
+}

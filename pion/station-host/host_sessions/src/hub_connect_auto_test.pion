@@ -1,0 +1,120 @@
+import "base_codec"
+import "host_connects"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+test "hub_connect_auto: hub_normalize_bind strips top-level and tier profiles when auto is set and mirrors medium" {
+  let raw = match base_codec::json_parse("{\"runtime\":\"codex\",\"model\":\"stale\",\"profile\":\"p-top\",\"profiles\":[\"p-top\"],\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"codex\",\"model\":\"gpt-mini\",\"profile\":\"p1\"},\"medium\":{\"runtime\":\"claude\",\"model\":\"sonnet\",\"effort\":\"medium\",\"profiles\":[\"p2\"]},\"high\":{\"runtime\":\"claude\",\"model\":\"opus\",\"effort\":\"high\"}}}}") {
+    Ok(j) => j
+    Err(_) => panic("parse")
+  }
+  let norm = hub_normalize_bind(raw)
+  mt_check(field(norm, "runtime") == "claude", "medium runtime mirrored")
+  mt_check(field(norm, "model") == "sonnet", "medium model mirrored")
+  mt_check(field(norm, "effort") == "medium", "medium effort mirrored")
+  mt_check(field(norm, "profile") == "" && prop(norm, "profiles") is Null, "top-level profiles omitted when auto is set")
+  let auto = prop(norm, "auto")
+  mt_check(field(auto, "decisionModel") == "jev-latest", "decisionModel preserved")
+  let low = prop(prop(auto, "tiers"), "low")
+  mt_check(field(low, "runtime") == "codex" && field(low, "model") == "gpt-mini", "low tier preserved")
+  mt_check(field(low, "profile") == "" && prop(low, "profiles") is Null, "local profiles stripped from tier")
+  let bad = match base_codec::json_parse("{\"runtime\":\"claude\",\"auto\":{\"decisionModel\":\"\"}}") {
+    Ok(j) => j
+    Err(_) => panic("parse bad")
+  }
+  let bad_norm = hub_normalize_bind(bad)
+  mt_check(prop(bad_norm, "auto") is Null, "malformed auto omitted")
+}
+
+test "hub_connect_auto: build_connect_described strips top-level and auto.tiers local profiles" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-desc-strip-" + host_shim::pid().to_string()
+  mt_check(station_sys::mkdir_p(data + "/mesh"), "mkdir")
+  mt_check(station_sys::write_file_atomic(data + "/mesh/cloud.json", "{\"workspace\":\"ws1\",\"station\":\"st-a\"}".to_bytes()), "cloud")
+  let cfg_text = "{\"connects\":[{\"id\":\"sl-1\",\"kind\":\"slack\",\"workspace\":\"ws1\",\"enabled\":true,\"mode\":\"multi-session\",\"requireMention\":true,\"slack\":{\"appToken\":\"xapp-1\",\"botToken\":\"xoxb-1\",\"botName\":\"Bot\"},\"bind\":{\"runtime\":\"claude\",\"model\":\"sonnet\",\"profile\":\"p-top\",\"profiles\":[\"p-top\"],\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"codex\",\"model\":\"gpt-mini\",\"profile\":\"p-low\",\"profiles\":[\"p-low\"]},\"medium\":{\"runtime\":\"claude\",\"model\":\"sonnet\",\"profile\":\"p-med\"},\"high\":{\"runtime\":\"claude\",\"model\":\"opus\",\"effort\":\"high\",\"profiles\":[\"p-high\"]}}}}}]}"
+  mt_check(station_sys::write_file_atomic(data + "/config.json", cfg_text.to_bytes()), "config")
+  let entry = match local_connect_entry(data, "sl-1") { Some(c) => c; None => panic("missing connect entry") }
+  let desc = build_connect_described(entry, "ws1", "UBOT", "T1")
+  let b = prop(desc, "bind")
+  mt_check(field(b, "profile") == "" && prop(b, "profiles") is Null, "top-level profiles stripped in described")
+  let tiers = prop(prop(b, "auto"), "tiers")
+  for t in TIERS {
+    let tb = prop(tiers, t)
+    mt_check(field(tb, "profile") == "" && prop(tb, "profiles") is Null, "tier " + t + " profiles stripped in described")
+  }
+  mt_check(field(prop(tiers, "high"), "model") == "opus" && field(prop(tiers, "high"), "effort") == "high", "high tier kept")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "hub_connect_auto: Hub connect.event switches to high tier, remote ACP tier fails open without deleting session, and remote ask_new falls back to local first_decision_model" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-hub-auto-" + host_shim::pid().to_string()
+  mt_check(station_sys::mkdir_p(data + "/mesh"), "mkdir")
+  mt_check(station_sys::write_file_atomic(data + "/mesh/cloud.json", "{\"workspace\":\"ws1\",\"station\":\"st-a\"}".to_bytes()), "cloud")
+  let cfg_text = "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"},{\"id\":\"cx\",\"runtime\":\"codex\",\"home\":\"homes/cx\"},{\"id\":\"dec\",\"runtime\":\"codex\",\"home\":\"homes/dec\",\"access\":{\"kind\":\"env\"},\"env\":{\"OPENAI_API_KEY\":\"k\",\"OPENAI_BASE_URL\":\"http://127.0.0.1:1\"},\"models\":[\"qwen-flash\"]}],\"connects\":[]}"
+  mt_check(station_sys::write_file_atomic(data + "/config.json", cfg_text.to_bytes()), "config")
+  let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(_) => panic("cfg") }
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  mt_check(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+
+  // Seed a verified local decision profile ("qwen-flash") for remote fallback test.
+  let dec_prof = values(prop(cfg, "profiles"))[2]
+  let fp = decision_fingerprint_fs(data, dec_prof)
+  let dec_check = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("decision", base_codec::json_obj([
+      ("state", base_codec::json_str("ready")),
+      ("provider", base_codec::json_str("chat_logprobs")),
+      ("model", base_codec::json_str("qwen-flash")),
+      ("models", base_codec::json_arr([base_codec::json_str("qwen-flash")])),
+      ("fingerprint", base_codec::json_str(fp)),
+    ])),
+  ])
+  mt_check(db.run("INSERT INTO profile_status(profile, check_json, checked_at) VALUES('dec', ?1, 1000)", [base_codec::json_str(base_codec::json_stringify(dec_check))]).is_ok(), "seed dec status")
+
+  // 1. Hub event creates medium session, ask_new(remote=true) with missing decisionModel falls back to local qwen-flash and holds session, then tier_decided switches to high.
+  let req = match base_codec::json_parse("{\"connect\":\"bot1@hub\",\"described\":{\"kind\":\"slack\",\"workspace\":\"ws1\",\"mode\":\"multi-session\",\"requireMention\":true,\"team\":\"T1\",\"botUserId\":\"UBOT\",\"botName\":\"Bot\",\"has\":[],\"mention\":[\"<@\",\">\"],\"bind\":{\"runtime\":\"claude\",\"model\":\"sonnet\",\"auto\":{\"decisionModel\":\"other-station-model\",\"tiers\":{\"low\":{\"runtime\":\"codex\",\"model\":\"gpt-mini\"},\"medium\":{\"runtime\":\"claude\",\"model\":\"sonnet\"},\"high\":{\"runtime\":\"claude\",\"model\":\"opus\",\"effort\":\"high\"}}}}},\"event\":{\"type\":\"message\",\"message\":{\"channel\":\"C1\",\"threadTs\":\"1700.001\",\"ts\":\"1700.001\",\"user\":\"U1\",\"text\":\"architect this\",\"addressed\":true}}}") {
+    Ok(j) => j
+    Err(_) => panic("req")
+  }
+  let made : Array[String] = []
+  let res = handle_connect_event_db(db, data, "st-a", Some("ws1"), 1700001000000L, station_mesh::HUB_PEER, "ws1", req, made~)
+  mt_check(res == Ok(true), "hub event handled")
+  mt_check(made.length() == 1, "session made")
+  let key = made[0]
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("session") }
+  mt_check(text_column(row, "runtime") == "claude" && text_column(row, "model") == "sonnet", "started on medium")
+
+  let owner = wt_test_owner(data)
+  let pool = WaitPool::new(1, 16)
+  owner.tiers.pool = Some(pool)
+  let auto = auto_run_of(prop(prop(req, "described"), "bind"))
+  ask_new(w, db, owner, "connect", key, "architect this", auto, "show", Map::new(), Some("ws1"), 0L, remote=true)
+  mt_check(owner.tiers.holds(key), "ask_new(remote=true) fell back to local decision model and held session")
+  pool.stop()
+
+  tier_decided_connect(None, db, owner, cfg, row, Some("ws1"), Some("ws1"), TierDecided::{ kind: "connect", key, tier: "high", decided: true, why: "", targets: "", hidden: false, held: true, thread: 1L, due_mono_ms: 0L }, 1700001000500L)
+  let updated = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("updated") }
+  mt_check(text_column(updated, "runtime") == "claude" && text_column(updated, "model") == "opus" && text_column(updated, "effort") == "high", "tier_decided_connect updated Hub session to high")
+
+  // 2. Remote/Hub ACP tier fails open on medium and NEVER deletes the session.
+  let req_acp = match base_codec::json_parse("{\"connect\":\"bot2@hub\",\"described\":{\"kind\":\"slack\",\"workspace\":\"ws1\",\"mode\":\"multi-session\",\"requireMention\":true,\"team\":\"T1\",\"botUserId\":\"UBOT\",\"botName\":\"Bot2\",\"has\":[],\"mention\":[\"<@\",\">\"],\"bind\":{\"runtime\":\"claude\",\"model\":\"sonnet\",\"auto\":{\"decisionModel\":\"qwen-flash\",\"tiers\":{\"low\":{\"runtime\":\"codex\",\"model\":\"gpt-mini\"},\"medium\":{\"runtime\":\"claude\",\"model\":\"sonnet\"},\"high\":{\"runtime\":\"acp\",\"model\":\"acp-agent\"}}}}},\"event\":{\"type\":\"message\",\"message\":{\"channel\":\"C1\",\"threadTs\":\"1700.002\",\"ts\":\"1700.002\",\"user\":\"U1\",\"text\":\"hard task\",\"addressed\":true}}}") {
+    Ok(j) => j
+    Err(_) => panic("req_acp")
+  }
+  let made_acp : Array[String] = []
+  mt_check(handle_connect_event_db(db, data, "st-a", Some("ws1"), 1700001000000L, station_mesh::HUB_PEER, "ws1", req_acp, made=made_acp) == Ok(true), "acp hub event handled")
+  mt_check(made_acp.length() == 1, "acp session made")
+  let key_acp = made_acp[0]
+  let row_acp = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key_acp)]) { Ok(Some(r)) => r; _ => panic("acp session") }
+  tier_decided_connect(None, db, owner, cfg, row_acp, Some("ws1"), Some("ws1"), TierDecided::{ kind: "connect", key: key_acp, tier: "high", decided: true, why: "", targets: "", hidden: false, held: true, thread: 2L, due_mono_ms: 0L }, 1700001000600L)
+  let kept_acp = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key_acp)]) { Ok(Some(r)) => r; _ => panic("remote ACP tier must NOT delete session") }
+  mt_check(text_column(kept_acp, "runtime") == "claude" && text_column(kept_acp, "model") == "sonnet", "remote ACP tier stayed on medium")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

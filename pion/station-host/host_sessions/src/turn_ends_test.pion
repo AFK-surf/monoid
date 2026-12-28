@@ -1,0 +1,101 @@
+import "base_codec"
+import "host_runtime"
+import "locate"
+import "station_drivers"
+import "station_sys"
+
+// Turn ends that need a runtime's own process or files; the rest go through the real actor in
+// tests/hub_rig/src/turn_ends_suites.pion.
+
+test "a wait whose background work ended with its process: the agent is told it stopped, never that its time is up" (w : World) {
+  station_sys::set_world(w)
+  let cfg = rpf_cfg_with_fallback(scratch("lost-wait"))
+  let (dir, engine, db) = rpf_station("lost-wait", cfg)
+  for key in ["lost", "timed"] {
+    rpf_insert_session(db, dir, key, if key == "lost" { 1L } else { 2L }, "cc-ok", 0)
+    let k = base_codec::json_str(key)
+    debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,thread,profile) VALUES(?1,?1,'message',10,20,'completed','waiting',30,1,'cc-ok')", [k]).is_ok(), "waiting")
+  }
+  let launches : Channel[ActorRunnerRequest] = Channel::new(4)
+  let launched : Channel[String] = Channel::new(4)
+  let owner = TurnOwner::{ ..wt_test_owner(dir), port: 39999, hooks: Some(ActorHooks::{ clock: Some(ActorClock::new(1700000000000L, 200L)), runner_launches: Some(launches), suppress_host_daemons: false }) }
+  owner.waiting.set("lost", WaitingTimer::{ due_mono_ms: 30000L, seconds: 30L })
+  owner.waiting.set("timed", WaitingTimer::{ due_mono_ms: 30000L, seconds: 30L })
+  owner.warm_put("lost", WarmRunner::{ ..osr_make_warm("lost", "stamp-1"), idle_at: 100L, holding_background: true })
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+    debug_assert(background_said(owner, "lost", "stamp-1", "[{\"id\":\"b1\",\"kind\":\"command\",\"description\":\"watch CI\"}]") && background_ended(owner, "lost", Some("stamp-1")), "its work ended with it")
+    wake_lost_background(db, owner, "lost", "stamp-1", 200L)
+    fire_due_waiting(w, s, engine, db, owner, 200L)
+    let first = bpr_launched(launched)
+    debug_assert(first.length() == 1 && first[0].starts_with("lost:") && first[0].contains(station_drivers::BACKGROUND_STOPPED_WAITING), "told its work stopped: " + first.join("|"))
+    fire_due_waiting(w, s, engine, db, owner, 30000L)
+    let second = bpr_launched(launched)
+    debug_assert(second.length() == 1 && second[0].starts_with("timed:") && !second[0].contains(station_drivers::BACKGROUND_STOPPED_WAITING), "one whose time is up is told that: " + second.join("|"))
+    launches.close()
+  })
+  engine.close()
+}
+
+test "a conversation lost of a session begun in a terminal: the agent is told where its transcript there is" (w : World) {
+  station_sys::set_world(w)
+  let root = rsd_tmp("lost-terminal")
+  let (data, home, cwd, terminal) = (root + "/data", root + "/profile", root + "/ws", root + "/terminal")
+  let project = match locate::claude_project(station_sys::realpath(cwd).unwrap_or(cwd)) { Some(p) => p; None => panic("project") }
+  let transcript = terminal + "/projects/" + project + "/term-1.jsonl"
+  debug_assert(station_sys::mkdir_p(home) && station_sys::mkdir_p(cwd) && station_sys::mkdir_p(terminal + "/projects/" + project), "dirs")
+  f33_seed_chat_db(data, cwd, home, 1)
+  let input = RunnerInput::{ ..warm_input("sess-missing"), data: data, key: "s-f33", profile_home: home }
+  let prompt = user_line("go on")
+  let named = fn() -> Bool { claude_prompt_with_resume_lost(prompt, input, true, claude_home=terminal).contains("this session began in a terminal, and what was said there is in " + transcript) }
+  debug_assert(!named(), "one begun here names none")
+  let db = ucp_open(data + "/stillfail.db")
+  debug_assert(
+    db.run("UPDATE sessions SET cwd=?1 WHERE key='s-f33'", [base_codec::json_str(cwd)]).is_ok() &&
+    db.exec("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s-f33','term-1','cl-p',1,'claude'),('s-f33','sess-missing','cl-p',2,'claude')").is_ok(),
+    "begun in a terminal",
+  )
+  db.close()
+  debug_assert(!named(), "one whose transcript is gone names none")
+  rsd_write(transcript, "{\"type\":\"user\"}\n")
+  debug_assert(named(), "names it: " + claude_prompt_with_resume_lost(prompt, input, true, claude_home=terminal))
+}
+
+test "a failure that names no limit waits for its account's allowance, asked once, for a minute at most and not past a stop" (w : World) {
+  station_sys::set_world(w)
+  let cfg = rpf_cfg_with_fallback(scratch("limit-wait"))
+  let (dir, engine, db) = rpf_station("limit-wait", cfg)
+  let owner = wt_test_owner(dir)
+  let full = "{\"state\":\"ok\",\"checkedAt\":0,\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"minutes\":300}]}"
+  debug_assert(db.run("INSERT INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES('cc-ok','{\"state\":\"ok\"}',1,?1,1) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json", [base_codec::json_str(full)]).is_ok(), "allowance used up")
+  let now = 1700000000000L
+  let failed = Some("Something odd came back")
+  let begins = fn(key : String, tid : Int64) -> Unit {
+    rpf_insert_session(db, dir, key, tid, "cc-ok", 1)
+    owner.active.set(key, Running::{ ..nac_fake_running("cc-ok", key, tid), steerable: true })
+  }
+  let asks = fn(key : String, answered : Option[Bool]) -> Bool { limit_asked(owner, key, owner.active[key].turn, failed, TurnFailKind::Other, 1000L, fn(_id : String) -> Option[Bool] { answered }) }
+  let ends = fn(at : Int64) -> Array[String] {
+    let out : Array[String] = []
+    for d in limit_checks_due(Some(w), db, owner, at, now) { out.push(d.0 + "|" + d.2.unwrap_or("")) }
+    out
+  }
+
+  begins("shown", 1L)
+  debug_assert(!asks("shown", None), "an allowance that cannot be asked holds nothing back")
+  debug_assert(asks("shown", Some(false)) && !owner.active["shown"].steerable, "it waits, taking no more words")
+  debug_assert(limit_checks_delay(owner, 1000L) == LIMIT_CHECK_MOST_MS && ends(1000L).length() == 0, "till its answer")
+  debug_assert(!limit_answered(owner, ProfileDone::QuotaChecked(0L, "cc-other", full, 1L, 1L)) && ends(1000L).length() == 0, "another account's is not it")
+  debug_assert(limit_answered(owner, ProfileDone::QuotaChecked(0L, "cc-ok", full, 1L, 1L)) && limit_checks_delay(owner, 1000L) == 0L, "answered")
+  debug_assert(ends(1000L).join(",") == "shown|limit:: Something odd came back", "its limit is told")
+
+  begins("silent", 2L)
+  debug_assert(asks("silent", Some(false)) && ends(1000L + LIMIT_CHECK_MOST_MS - 1L).length() == 0, "still waits")
+  debug_assert(ends(1000L + LIMIT_CHECK_MOST_MS).join(",") == "silent|Something odd came back", "with no answer it fails as it did")
+
+  begins("stopped", 3L)
+  debug_assert(asks("stopped", Some(false)), "waits")
+  owner.stopping.set("stopped", owner.active["stopped"].turn)
+  debug_assert(ends(1000L).join(",") == "stopped|Something odd came back", "a stop waits for nothing")
+  engine.close()
+}

@@ -1,0 +1,168 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "ui"
+import "utf16"
+
+// A made-up microphone and dictation for films and tests (sffilm's `STILLFAIL_FILM_SPEECH`): the app's speech calls
+// (sfbase's speech_input.pion) answered as a host would, what it hears posted on the `speech` channel between frames
+// at moments of its own (`ui::later_between_frames`, a Tester's fake clock), so a film of it is the same every run.
+// `how`: `ok` hears `words` a piece at a time (a level each 50 ms, a partial guess each 300 ms, the whole as final as it
+// is stopped with a commit); `silent` hears no words, its level alone; `slow` takes 2.4 s for its last words after a
+// commit; `denied` refuses the microphone; `none` has no microphone nor dictation.
+
+///|
+/// The host `h`'s speech calls stood in for, `words` what is heard.
+pub fn speech_fixture(h : hostapi::Host, how : String, words : String) -> Unit {
+  let said = h.app_said
+  let tell = h.app_tell
+  let run = [0]
+  h.app_said = fn(name) {
+    if name == "speech.capabilities" {
+      if how == "none" { "{\"native\":false,\"pcm\":false}" } else { "{\"native\":true,\"pcm\":true,\"device\":true}" }
+    } else {
+      said(name)
+    }
+  }
+  h.app_tell = fn(name, arg) {
+    match name {
+      "speech.start" => {
+        run[0] = run[0] + 1
+        let mine = run[0]
+        if how == "denied" {
+          ui::later_between_frames(120.0, "speech refused", fn() {
+            ui::outside_post("speech", "{\"event\":\"error\",\"code\":\"denied\",\"message\":\"\"}")
+          })
+          return
+        }
+        ui::later_between_frames(80.0, "speech started", fn() { if run[0] == mine { ui::outside_post("speech", "{\"event\":\"started\"}") } })
+        speech_fixture_levels(run, mine, 0)
+        if how != "silent" {
+          speech_fixture_words(run, mine, words, 1)
+        }
+      }
+      "speech.stop" => {
+        let mine = run[0]
+        run[0] = run[0] + 1
+        let commit = match codec::parse_json(arg) {
+          Ok(v) => settings::text(Some(v), "reason") == "commit"
+          Err(_) => false
+        }
+        let _ = mine
+        if commit {
+          ui::later_between_frames(if how == "slow" { 2400.0 } else { 240.0 }, "speech final", fn() {
+            ui::outside_post("speech", settings::obj([("event", settings::str("final")), ("text", settings::str(words))]).stringify())
+            ui::outside_post("speech", "{\"event\":\"ended\"}")
+          })
+        } else {
+          ui::later_between_frames(40.0, "speech ended", fn() { ui::outside_post("speech", "{\"event\":\"ended\"}") })
+        }
+      }
+      _ => tell(name, arg)
+    }
+  }
+}
+
+///|
+/// How loud it hears, a step each 50 ms while run `mine` runs: a voice's rise and fall, the same every run.
+fn speech_fixture_levels(run : Array[Int], mine : Int, i : Int) -> Unit {
+  ui::later_between_frames(50.0, "speech level", fn() {
+    if run[0] != mine {
+      return
+    }
+    let shape = [0.18, 0.42, 0.66, 0.38, 0.82, 0.55, 0.3, 0.72, 0.9, 0.48, 0.26, 0.6, 0.34, 0.78, 0.5, 0.22]
+    let l = shape[i % shape.length()]
+    ui::outside_post("speech", "{\"event\":\"level\",\"level\":" + l.to_string() + "}")
+    speech_fixture_levels(run, mine, i + 1)
+  })
+}
+
+///|
+/// What it guesses it heard so far, a piece more each 300 ms while run `mine` runs.
+fn speech_fixture_words(run : Array[Int], mine : Int, words : String, n : Int) -> Unit {
+  ui::later_between_frames(300.0, "speech partial", fn() {
+    if run[0] != mine {
+      return
+    }
+    let len = utf16::len(words)
+    let step = if len <= 6 { 1 } else { len / 6 }
+    let upto = if n * step > len { len } else { n * step }
+    ui::outside_post("speech", settings::obj([("event", settings::str("partial")), ("text", settings::str(utf16::substr(words, start=0, end=upto)))]).stringify())
+    if upto < len {
+      speech_fixture_words(run, mine, words, n + 1)
+    }
+  })
+}
+
+///|
+/// The prefs' voice input of the made-up core (`speechMode`, `speechPlugin`, `speechStation`, `speechPorts`): none at
+/// first but as `STILLFAIL_FILM_SPEECH_PREFS` says (`key=value;…`, read as a fixture is first drawn), then as `prefs.set`
+/// says.
+// monoid-process-global: the made-up core's own prefs, one a process as a core's are
+let fix_speech_prefs : Map[String, String] = Map::new()
+
+///|
+// monoid-process-global: whether `fix_speech_prefs` was seeded of the environment yet
+let fix_speech_seeded : Array[Bool] = [false]
+
+///|
+fn fix_speech_seed() -> Unit {
+  if fix_speech_seeded[0] {
+    return
+  }
+  fix_speech_seeded[0] = true
+  for part in ui::env("STILLFAIL_FILM_SPEECH_PREFS").split(";") {
+    match utf16::find(part, "=") {
+      Some(k) if k > 0 => fix_speech_prefs.set(utf16::substr(part, start=0, end=k), utf16::substr(part, start=k + 1, end=utf16::len(part)))
+      _ => ()
+    }
+  }
+}
+
+///|
+/// The voice input's prefs into the prefs topic's `o`.
+pub fn fix_speech_prefs_into(o : collections::OrderedMap[String, codec::Json]) -> Unit {
+  fix_speech_seed()
+  for k in ["speechMode", "speechPlugin", "speechStation", "speechPorts"] {
+    match fix_speech_prefs.get(k) {
+      Some(v) if v != "" => o.set(k, codec::Json::String(v))
+      _ => ()
+    }
+  }
+}
+
+///|
+/// A `prefs.set`'s voice input kept (a null or none let go of).
+pub fn fix_speech_prefs_set(params : codec::Json) -> Unit {
+  fix_speech_seed()
+  for k in ["speechMode", "speechPlugin", "speechStation", "speechPorts"] {
+    match settings::field(Some(params), k) {
+      Some(codec::Json::String(v)) => fix_speech_prefs.set(k, v)
+      Some(codec::Json::Null) => fix_speech_prefs.remove(k)
+      _ => ()
+    }
+  }
+}
+
+///|
+/// `plugin.stt.device.secretStatus` of the made-up core: the keys `STILLFAIL_FILM_SPEECH_KEYS` names (comma-separated)
+/// kept, the others not; `.setSecret` and `.clearSecret` taken.
+pub fn fix_speech_secret_call(name : String, params : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) -> Bool {
+  match name {
+    "plugin.stt.device.secretStatus" => {
+      let saved = ui::env("STILLFAIL_FILM_SPEECH_KEYS").split(",")
+      let out : Array[(String, codec::Json)] = []
+      for k in settings::strings(Some(params), "keys") {
+        out.push((k, if saved.contains(k) { codec::Json::True } else { codec::Json::False }))
+      }
+      done(Ok(settings::obj([("configured", settings::obj(out))])))
+      true
+    }
+    "plugin.stt.device.setSecret" | "plugin.stt.device.clearSecret" => {
+      done(Ok(settings::obj([("ok", codec::Json::True)])))
+      true
+    }
+    _ => false
+  }
+}

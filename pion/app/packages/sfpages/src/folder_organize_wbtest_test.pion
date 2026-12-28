@@ -1,0 +1,145 @@
+///|
+/// A plan's new folder renamed as a folder the workspace has, or two named alike: none of them made again (a folder
+/// there keeps its prompt), its chats moved into the one there; each new folder sent once.
+test "folders: a new folder renamed as one there is, or as another new one, is never sent to be made" {
+  organize_reset()
+  og().existing.insert("board")
+  let mv = fn(t : Double, p : String) -> sfbase::OrganizeMove { { station: "ws1/st1", thread: t, name: p, title: "" } }
+  og().plan.set(sfbase::OrganizePlan::{
+    new_folders: [{ name: "界面打磨", note: "" }, { name: "发布与运维", note: "" }, { name: "测试", note: "" }],
+    moves: [mv(1.0, "界面打磨"), mv(2.0, "发布与运维"), mv(3.0, "测试")],
+  })
+  og().fields.set("界面打磨", ui::Field::new(text="board"))
+  og().fields.set("发布与运维", ui::Field::new(text="设计"))
+  og().fields.set("测试", ui::Field::new(text="设计"))
+  og().edit.set(og().edit.untracked() + 1)
+  let p = organize_chosen()
+  let names = collections::arr_map(p.new_folders, fn(f) { f.name })
+  if !(names == ["设计"]) { panic("only 设计 made, once: \{names.join(",")}") }
+  let into = collections::arr_map(p.moves, fn(m) { m.name })
+  if !(into == ["board", "设计", "设计"]) { panic("moved into the folders as named: \{into.join(",")}") }
+  organize_reset()
+}
+
+///|
+/// A chat of the plan past what the list holds is called as the plan asked of it, never by its station and thread
+/// while it has a title.
+test "folders: a chat past the list's window called by the plan's title" {
+  organize_reset()
+  og().rows.set("ws1/st1|7", ("首页的列表改成按天分组", "ws1/st1/c1"))
+  let at = fn(t : Double, title : String) -> sfbase::OrganizeMove { { station: "ws1/st1", thread: t, name: "x", title } }
+  if organize_move_title(at(7.0, "旧标题")) != "首页的列表改成按天分组" { panic("as the list has it") }
+  if organize_move_title(at(8.0, "窗口外的对话")) != "窗口外的对话" { panic("as the plan asked of it") }
+  if organize_move_title(at(9.0, "")) != "ws1/st1 #9" { panic("by station and thread only with no title") }
+  organize_reset()
+}
+
+///|
+/// Two windows' shells, the same workspace: each its own tidy-up card, an act and a drag; one's never the other's.
+test "folders: the tidy-up card, an act and a drag are each window's shell's own" {
+  sfbase::window_shells_reset()
+  organize_reset()
+  og().ws.set("ws1")
+  og().stage.set(.Plan)
+  fl().quiet.v = true
+  fd().ws = "ws1"
+  sfbase::window_shell_begin(1)
+  if fd().ws != "" { panic("another window's shell holds no drag of the first's") }
+  if organize_shown("ws1") { panic("another window's shell shows no card of the first's") }
+  if flip_armed() { panic("another window's shell waits on no act of the first's") }
+  og().ws.set("ws1")
+  og().stage.set(.Asking)
+  sfbase::in_shell(0, fn() {
+    if !(og().stage.untracked() is .Plan) { panic("the first window's card kept as it was") }
+    if !flip_armed() { panic("the first window's act kept") }
+    if fd().ws != "ws1" { panic("the first window's drag kept") }
+  })
+  if !(og().stage.untracked() is .Asking) { panic("the second window's card its own") }
+  sfbase::window_shells_reset()
+  fl().quiet.v = false
+  fdrag_reset()
+  organize_reset()
+}
+
+///|
+fn check_organize_preview(w : Double, h : Double, platform : Int, count : Int) -> Unit {
+  sf::set_words(sfbase::fill)
+  sf::presenters_reset()
+  organize_reset()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sf::presented_nodes(root, loc="src/sfpages/folder_organize_wbtest_test.pion:71@stillfail")
+  }, w=w, h=h, platform=platform, loc="src/sfpages/folder_organize_wbtest_test.pion:69@stillfail")
+  let moves : Array[sfbase::OrganizeMove] = []
+  for i in 0..<count {
+    moves.push({ station: "ws1/st1", thread: i.to_double() + 1.0, name: "Folder \{i / 4}", title: "Chat \{i}" })
+  }
+  og().ws.set("ws1")
+  organize_load(sfbase::OrganizePlan::{ new_folders: [], moves })
+  organize_preview(sfbase::made_source(), "ws1", .Unanchored)
+  t.run_for(ui::move_most_ms)
+  let apply = sf::t("web-main.folders.apply")
+  let footer = collections::opt_unwrap(t.rect_of(apply))
+  let (_, top, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.folders.preview_title")))
+  let last = "Chat \{count - 1}"
+  if footer.0 < 0.0 || footer.0 + footer.2 > w || footer.1 + footer.3 > h || footer.1 <= top { panic("Apply outside preview") }
+  let initial_faults = t.audit()
+  if count == 1 {
+    if footer.1 - top >= 360.0 { panic("one chat should fit without filling the panel") }
+  } else {
+    if t.rect_of(last) is Some((_, before, _, _)) && before < footer.1 { panic("last chat already visible") }
+    t.wheel(w / 2.0, (top + footer.1) / 2.0, 5000.0)
+    t.run_for(ui::move_most_ms)
+    if !(t.rect_of(apply) == Some(footer)) { panic("Apply moved while scrolling") }
+  }
+  guard t.rect_of(last) is Some((_, y, _, height)) else { panic("cannot reach " + last) }
+  if y <= top || y + height > footer.1 || footer.1 - y - height > 100.0 { panic("last chat must sit just above Apply") }
+  if !initial_faults.is_empty() { panic(initial_faults.join(" | ")) }
+  let faults = t.audit()
+  if !faults.is_empty() { panic(faults.join(" | ")) }
+  sf::presenters_reset()
+  organize_reset()
+}
+
+///|
+test "organize preview: one chat fits on phone and desktop" {
+  check_organize_preview(390.0, 844.0, 2, 1)
+  check_organize_preview(1280.0, 800.0, 0, 1)
+}
+
+///|
+test "organize preview: desktop scrolls to the last chat above Apply" {
+  check_organize_preview(1280.0, 800.0, 0, 40)
+}
+
+///|
+test "organize preview: phone scrolls to the last chat above Apply" {
+  check_organize_preview(390.0, 844.0, 2, 40)
+}
+
+///|
+/// Applied, the plan waits for the core: its foot's 关闭 leaves it, what is applied going on.
+test "organize preview: closed while it is applied, which goes on" {
+  sf::set_words(sfbase::fill)
+  sf::presenters_reset()
+  organize_reset()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sf::presented_nodes(root, loc="src/sfpages/folder_organize_wbtest_test.pion:150@stillfail")
+  }, w=1280.0, h=800.0, platform=0, loc="src/sfpages/folder_organize_wbtest_test.pion:148@stillfail")
+  og().ws.set("ws1")
+  organize_load(sfbase::OrganizePlan::{ new_folders: [], moves: [{ station: "ws1/st1", thread: 1.0, name: "Folder", title: "Chat" }] })
+  organize_preview(sfbase::made_source(), "ws1", .Unanchored)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-main.folders.cancel")) is None { panic("Cancel before it is applied") }
+  og().stage.set(.Applying)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-main.folders.cancel")) is Some(_) { panic("no Cancel once it is applied: closing takes nothing back") }
+  // (the words at its foot: its head's × is called the same)
+  t.tap_text(sf::t("common.close"))
+  t.run_for(ui::move_most_ms)
+  if sf::presenting() || og().panel.v != 0 { panic("closed while it is applied") }
+  if !(og().stage.untracked() is .Applying) { panic("what is applied goes on") }
+  sf::presenters_reset()
+  organize_reset()
+}

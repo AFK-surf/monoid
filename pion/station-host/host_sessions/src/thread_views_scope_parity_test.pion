@@ -9,6 +9,7 @@ import "readops_views"
 import "sql_db"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn tvs_viewer(ws : String, home : Bool) -> base_codec::Json {
   base_codec::json_obj([
@@ -107,8 +108,9 @@ fn tvs_ids(j : base_codec::Json) -> Array[Int64] {
   out
 }
 
-test "parity(thread-views-scope): workspace isolation under legacy edits, shared/home/missing semantics, missing sessions_ws, old schema, snapshot consistency, and archived led opener" {
-  let base = "/tmp/host-sessions-tvs-snap-" + clock_monotonic_us().to_string()
+test "parity(thread-views-scope): workspace isolation under legacy edits, shared/home/missing semantics, missing sessions_ws, old schema, snapshot consistency, and archived led opener" (w : World) {
+  host_shim::set_world(w)
+  let base = station_sys::tmpdir() + "/host-sessions-tvs-snap-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir")
   debug_assert(host_native::acquire_shell(base), "acquire_shell")
   // 1. Shared, home, missing-session, empty visibility + missing sessions_ws index fallback
@@ -244,8 +246,9 @@ test "parity(thread-views-scope): workspace isolation under legacy edits, shared
   let _ = station_sys::rmdir(base)
 }
 
-test "parity(tell-agent-upgrade-bounded): legacy_said_step and legacy_agent_maintenance converge in bounded batches under concurrent writes" {
-  let base = "/tmp/host-sessions-tell-agent-" + clock_monotonic_us().to_string()
+test "parity(tell-agent-upgrade-bounded): legacy_said_step and legacy_agent_maintenance converge in bounded batches under concurrent writes" (w : World) {
+  host_shim::set_world(w)
+  let base = station_sys::tmpdir() + "/host-sessions-tell-agent-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir")
   let path = base + "/stillfail.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -81,6 +81,35 @@ describe("wave_a4_p1_2_and_p1_3_installers_and_cli_wrappers", () => {
           `expected fake systemctl to disable rescue unit; got:\n${logged}`,
         );
       }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("bin/stillfail uninstall on a Mac finds the service of a data directory whose path needs escaping in XML", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sf-wa4-uninst-xml-"));
+    const fakeHome = join(dir, "home");
+    const fakeBin = join(dir, "fake-bin");
+    const agents = join(fakeHome, "Library", "LaunchAgents");
+    const data = join(dir, "R&D <lab>");
+    const calls = join(dir, "launchctl.log");
+    for (const at of [fakeBin, agents, data]) await mkdir(at, { recursive: true });
+    await writeFile(join(fakeBin, "uname"), "#!/bin/sh\necho Darwin\n", { mode: 0o755 });
+    // (`print` failing says the service is gone)
+    await writeFile(join(fakeBin, "launchctl"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${calls}"\n[ "$1" != print ]\n`, { mode: 0o755 });
+    const plist = (at: string) => `<dict><key>STILLFAIL_DATA</key><string>${at}</string></dict>\n`;
+    const escaped = data.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    await writeFile(join(agents, "build.monoid.station.plist"), plist(escaped));
+    await writeFile(join(agents, "build.monoid.rescue.plist"), plist(escaped));
+    await writeFile(join(agents, "fail.still.station.plist"), plist(join(fakeHome, ".stillfail")));
+    try {
+      await execFileAsync("sh", [join(REPO_ROOT, "bin/stillfail"), "uninstall"], {
+        env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}`, HOME: fakeHome, STILLFAIL_DATA: data },
+      });
+      assert.deepEqual(await readdir(agents), ["fail.still.station.plist"], "its own services go, the one beside it stays");
+      const said = await readFile(calls, "utf8");
+      assert.match(said, /^bootout gui\/\d+\/build\.monoid\.station$/m);
+      assert.match(said, /^bootout gui\/\d+\/build\.monoid\.rescue$/m);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

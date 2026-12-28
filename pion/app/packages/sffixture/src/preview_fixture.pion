@@ -8,7 +8,7 @@ import "sf"
 import "sfbase"
 import "utf16"
 
-// The file preview over made-up files (APP=sffix MBUI_FIXTURE=chat-preview-<what>: the first row's chat with a file
+// The file preview over made-up files (APP=sffix STILLFAIL_FIXTURE=chat-preview-<what>: the first row's chat with a file
 // of it open in the preview; scripts/shots.sh preview, web-preview): a picture, a PDF of two pages, a video (whose
 // reads are never answered: the player waits, as on a slow link, the same on every run), a song (its reads the same,
 // how its player stands pinned), a page of HTML, code,
@@ -22,31 +22,37 @@ pub fn preview_files() -> Array[(sfbase::Attachment, () -> Bytes)] {
   let at = fn(name : String, size : Double, w : Double, h : Double) -> sfbase::Attachment {
     sfbase::Attachment::{ name: name, path: "uploads/fx/" + name, size: size, width: w, height: h, thumbhash: "", owner: "s-c1", upload: "", duration: 0.0, frames: 0, held: false }
   }
-  [(at("界面草图.png", 18000.0, 600.0, 400.0), fn() { fixture_png(600, 400) }), (at("首页改版第三轮评审定稿前的对照截图（含深色与浅色两套）.png", 18000.0, 600.0, 400.0), fn() { fixture_png(600, 400) }), (at("第二版.png", 21000.0, 400.0, 560.0), fn() { fixture_png(400, 560) }), // 界面草图.png mirrored, before it (fixture_image_near): one stepped from as big as the one stepped to, another
+  let all : Array[(sfbase::Attachment, () -> Bytes)] = [(at("界面草图.png", 18000.0, 600.0, 400.0), fn() { fixture_png(600, 400) }), (at("首页改版第三轮评审定稿前的对照截图（含深色与浅色两套）.png", 18000.0, 600.0, 400.0), fn() { fixture_png(600, 400) }), (at("第二版.png", 21000.0, 400.0, 560.0), fn() { fixture_png(400, 560) }), // 界面草图.png mirrored, before it (fixture_image_near): one stepped from as big as the one stepped to, another
     // picture
     (at("对照草图.png", 18000.0, 600.0, 400.0), fn() { fixture_png(600, 400, mirrored=true) }), // the chat's own picture (chat_fixture.mbt rich_chat), opened from its thumbnail there: the same picture
     (at("compare.png", 402000.0, 1600.0, 900.0), fn() { fixture_file_png("compare.png") }), (at("设计说明.pdf", 2400.0, 0.0, 0.0), fn() { fixture_pdf() }), // what its message says of it, as the station read it from its header: 12.5 s, 375 frames
-    (sfbase::Attachment::{ ..at("演示录屏.mp4", 5242880.0, 1280.0, 720.0), duration: 12500.0, frames: 375 }, fn() { "".to_bytes() }), (sfbase::Attachment::{ ..at("演示录屏.webm", 5242880.0, 1280.0, 720.0), duration: 12500.0, frames: 375 }, fn() { "".to_bytes() }), (at("会议录音.m4a", 1489000.0, 0.0, 0.0), fn() { "".to_bytes() }), (at("报告.html", 900.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_html) }), // the chat's visualization (chat_fixture.mbt MBUI_FIXTURE=chat-viz / chat-mbui)
-    (at("release.html", 1200.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_viz_html) }), (at("release.mbui", 1600.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_viz_mbui) }), (at("memory-schemes.mbui", 2400.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_viz_memory_mbui) }), (at("list.ts", 600.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_code) }), (at("说明.md", 500.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_md) }), (at("长说明.md", 4200.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_md_long) }), (at("宽表格说明.md", 1600.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_md_wide) }), (at("数据.csv", 200.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_csv) }), (at("备份.bin", 4096.0, 0.0, 0.0), fn() { collections::bytes_makei(4096, fn(i) { (i % 7).to_byte() }) }), (at("测试版.apk", 8192.0, 0.0, 0.0), fn() { collections::bytes_makei(8192, fn(i) { (i % 5).to_byte() }) }), // the build its agent sent (MBUI_FIXTURE=chat-download, downloads_fixture.mbt): 50 MB as its message says
-    (at("发布包.zip", 52428800.0, 0.0, 0.0), fn() { collections::bytes_makei(4096, fn(i) { (i % 3).to_byte() }) }), // a picture past big_file (MBUI_FIXTURE=chat-preview-big): its station's preview shown, 查看原图 on it
+    (sfbase::Attachment::{ ..at("演示录屏.mp4", 5242880.0, 1280.0, 720.0), duration: 12500.0, frames: 375 }, fn() { "".to_bytes() }), (sfbase::Attachment::{ ..at("演示录屏.webm", 5242880.0, 1280.0, 720.0), duration: 12500.0, frames: 375 }, fn() { "".to_bytes() }), (at("会议录音.m4a", 1489000.0, 0.0, 0.0), fn() { "".to_bytes() }), (at("报告.html", 900.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_html) }), // the chat's visualization (chat_fixture.mbt STILLFAIL_FIXTURE=chat-viz / chat-widget)
+    (at("release.html", 1200.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_viz_html) }), (at("release.mbui", 1600.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_viz_widget) }), (at("memory-schemes.mbui", 2400.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_viz_memory_widget) }), (at("list.ts", 600.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_code) }), (at("说明.md", 500.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_md) }), (at("长说明.md", 4200.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_md_long) }), (at("宽表格说明.md", 1600.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_md_wide) }), (at("数据.csv", 200.0, 0.0, 0.0), fn() { utf16::encode_utf8(fixture_csv) }), (at("备份.bin", 4096.0, 0.0, 0.0), fn() { collections::bytes_makei(4096, fn(i) { (i % 7).to_byte() }) }), (at("测试版.apk", 8192.0, 0.0, 0.0), fn() { collections::bytes_makei(8192, fn(i) { (i % 5).to_byte() }) }), // the build its agent sent (STILLFAIL_FIXTURE=chat-download, downloads_fixture.mbt): 50 MB as its message says
+    (at("发布包.zip", 52428800.0, 0.0, 0.0), fn() { collections::bytes_makei(4096, fn(i) { (i % 3).to_byte() }) }), // a picture past big_file (STILLFAIL_FIXTURE=chat-preview-big): its station's preview shown, 查看原图 on it
     (at(preview_big, sfbase::big_file * 3.0, 1600.0, 900.0), fn() { fixture_file_png("compare.png") })]
+  // (STILLFAIL_FIXTURE=chat-viz-showcase's widgets: viz_showcase_fixture.pion)
+  for f in viz_showcase_files() {
+    let words = f.1
+    all.push((at(f.0, 2000.0, 0.0, 0.0), fn() { utf16::encode_utf8(words) }))
+  }
+  all
 }
 
 ///|
-/// A file coming, never whole (MBUI_FIXTURE=chat-preview-coming, -coming-part, -apk-reading): its name, and what the core says of
+/// A file coming, never whole (STILLFAIL_FIXTURE=chat-preview-coming, -coming-part, -apk-reading): its name, and what the core says of
 /// how much has come of it, once, as it is asked for (None: nothing); none coming (None): every file whole at once.
 // moved to 00_init_order.pion: preview_coming
 
 ///|
-/// A picture whose bytes are no picture (MBUI_FIXTURE=chat-preview-broken): its name; none (None), each file's own.
+/// A picture whose bytes are no picture (STILLFAIL_FIXTURE=chat-preview-broken): its name; none (None), each file's own.
 // moved to 00_init_order.pion: preview_broken
 
 ///|
-/// The picture past big_file (MBUI_FIXTURE=chat-preview-big), its station answering its preview where it is asked for one.
+/// The picture past big_file (STILLFAIL_FIXTURE=chat-preview-big), its station answering its preview where it is asked for one.
 // moved to 00_init_order.pion: preview_big
 
 ///|
-/// MBUI_FIXTURE=chat-preview-<what>: which file opens. (chat-view-side-audio: the song kept beside the chat stands as
+/// STILLFAIL_FIXTURE=chat-preview-<what>: which file opens. (chat-view-side-audio: the song kept beside the chat stands as
 /// chat-preview-audio's.)
 pub fn fixture_preview(mode : String) -> Unit {
   if mode == "chat-view-side-audio" {
@@ -63,8 +69,8 @@ pub fn fixture_preview(mode : String) -> Unit {
     "chat-preview-webm" | "chat-preview-webm-unsupported" => "演示录屏.webm"
     "chat-preview-audio" => "会议录音.m4a"
     "chat-preview-html" => "报告.html"
-    "chat-preview-mbui" => "release.mbui"
-    "chat-preview-memory-mbui" => "memory-schemes.mbui"
+    "chat-preview-widget" => "release.mbui"
+    "chat-preview-memory-widget" => "memory-schemes.mbui"
     "chat-preview-code" => "list.ts"
     "chat-preview-md" => "说明.md"
     "chat-preview-csv" => "数据.csv"
@@ -140,6 +146,20 @@ pub fn fixture_preview(mode : String) -> Unit {
 // moved to 00_init_order.pion: fix_fetches
 
 ///|
+fn fixture_media_type(name : String) -> Option[String] {
+  let file = sf::lower(name)
+  if file.ends_with(".mp4") {
+    Some("video/mp4")
+  } else if file.ends_with(".webm") {
+    Some("video/webm")
+  } else if file.ends_with(".m4a") {
+    Some("audio/mp4")
+  } else {
+    None
+  }
+}
+
+///|
 /// What the fixture answers with bytes: a made-up file whole (`station.file`) or a part of it (`station.file.part`;
 /// a video's reads never answered).
 pub fn fixture_fetch(name : String, params : codec::Json, done : (Result[(codec::Json, Bytes), codec::Json]) -> Unit) -> Unit {
@@ -195,7 +215,7 @@ pub fn fixture_fetch(name : String, params : codec::Json, done : (Result[(codec:
   match name {
     "station.file" => done(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String(""))])), bytes)))
     "station.file.part" => {
-      if sf::lower(file).ends_with(".mp4") || sf::lower(file).ends_with(".webm") || sf::lower(file).ends_with(".m4a") {
+      if fixture_media_type(file) is Some(_) {
         // the player waits on the network
         return
       }

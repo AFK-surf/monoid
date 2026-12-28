@@ -1,0 +1,458 @@
+// Run core.wire against the same SQLite file the host populated.
+import "base_codec"
+import "effect"
+import "sql"
+import "sync"
+import "wire"
+
+/// How many times one request may be asked of a fixture station before it is refused as a loop.
+let BUDGET_ASKED_MOST : Int = 40
+/// How often a station pings its open event streams (`station/src/api/events.ts` `PING_MS`).
+let BUDGET_PING_MS : Int = 25000
+
+fn budget_call(op : String, args : base_codec::Json, sess : ScaleSession) -> String {
+  if op == "budget.stationReply" {
+    let st = j_s(args, "station")
+    match sess.fixture_replies.get(st) {
+      Some(replies) => {
+        replies.set(j_s(args, "path"), base_codec::json_stringify(j_get(args, "body")).to_bytes())
+        return ok_resp(base_codec::json_bool(true))
+      }
+      None => return err_resp("fixture station not attached")
+    }
+  }
+  if op == "budget.stationReplies" {
+    let replies : Map[String, Bytes] = Map::new()
+    // (what a station answers with a status of its own: `{path, status, body}`, its body as said)
+    let statuses : Map[String, Int] = Map::new()
+    for response in get_arr(args, "replies") {
+      replies.set(j_s(response, "path"), base_codec::json_stringify(j_get(response, "body")).to_bytes())
+      match base_codec::json_get(response, "status") {
+        Some(base_codec::Json::Num(n, _)) => statuses.set(j_s(response, "path"), n.to_int())
+        _ => ()
+      }
+    }
+    // (a thread's entries as the station keeps them, any range of them read as it answers `GET
+    // /threads/:id/entries?from=&to=`: those numbered in it, and how far the thread goes)
+    let entries_of : Map[String, (Array[base_codec::Json], base_codec::Json)] = Map::new()
+    for t in get_arr(args, "threads") {
+      entries_of.set(j_s(t, "thread"), (get_arr(t, "entries"), j_get(t, "last")))
+    }
+    // (the paths it answers as a stream of events, and each one's event: `streams` `[{path, event}]`)
+    let events_of : Map[String, String] = Map::new()
+    for s in get_arr(args, "streams") {
+      events_of.set(j_s(s, "path"), j_s(s, "event"))
+    }
+    // (what was asked of it, by `<method> <path>`, and what it could not answer: `budget.unanswered`)
+    let asked : Map[String, Int] = Map::new()
+    let unanswered : Array[String] = []
+    let rt = sess.rt
+    let transport = sync::StationTransport::{
+      request_k: fn(method : String, path : String, _headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+        let key = method + " " + path
+        let n = asked.get(key).unwrap_or(0) + 1
+        asked.set(key, n)
+        // (the same request asked over and over in one turn of the clock: refused, and said, so a loop never hangs)
+        if n > BUDGET_ASKED_MOST {
+          if n == BUDGET_ASKED_MOST + 1 {
+            unanswered.push("loop " + key)
+          }
+          k(effect::Exit::Succeeded(sync::HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+          return
+        }
+        // (an answer said for its method too, `<method> <path>`; else a GET's by its path)
+        let body = match replies.get(method + " " + path) {
+          Some(b) => Some(b)
+          None => if method != "GET" {
+            None
+          } else {
+            match budget_entries_range(entries_of, path) {
+              Some(range) => Some(range)
+              None =>
+              match replies.get(path) {
+                Some(exact) => Some(exact)
+                None =>
+                match replies.get(path.split("&asOf=")[0]) {
+                  Some(workload) => Some(workload)
+                  None =>
+                  match replies.get(path.split("&compact=")[0]) {
+                    Some(pace) => Some(pace)
+                    None => replies.get(path.split("?")[0])
+                  }
+                }
+              }
+            }
+          }
+        }
+        if body.is_none() && n == 1 {
+          unanswered.push(key)
+        }
+        let status = match statuses.get(path) { Some(n) => n; None => 200 }
+        k(effect::Exit::Succeeded(match body {
+          Some(bytes) => sync::HttpReply::{ status: status, headers: [], body: bytes }
+          None => {
+            // (what was asked and not answered, for `budget.misses`)
+            replies.set("\u{1}miss " + method + " " + path, Bytes::new(0))
+            sync::HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }
+          }
+        }))
+      },
+      stream_k: fn(path : String, _headers : Array[(String, String)], chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        match (replies.get(path), events_of.get(path)) {
+          (Some(bytes), Some(name)) => {
+            chunk(("event: " + name + "\ndata: ").to_bytes())
+            chunk(bytes)
+            chunk("\n\n".to_bytes())
+          }
+          (Some(bytes), None) => chunk(bytes)
+          (None, _) => ()
+        }
+        // Event streams and drive watches stay open until the link closes.
+        if path.starts_with("/events") {
+          budget_keepalive(rt, chunk)
+        } else if !path.starts_with("/drive/watch") && !events_of.get(path).is_some() {
+          k(effect::Exit::Succeeded(()))
+        }
+      },
+    }
+    let st = j_s(args, "station")
+    sess.fixture_replies.set(st, replies)
+    sess.fixture_unanswered.set(st, unanswered)
+    // (its `/events` stream as the station opens it: the response headers it says, e.g. `stillfail-live-rates: 1`,
+    // then its first bytes, and kept open)
+    let event_stream = match base_codec::json_get(args, "stream") {
+      Some(stream) => {
+        let said : Array[(String, String)] = []
+        for h in get_arr(stream, "headers") {
+          said.push((j_s(h, "name"), j_s(h, "value")))
+        }
+        let first = j_s(stream, "first")
+        Some(sync::StationEventStream::{
+          open_live_k: None,
+          open_k: fn(_path : String, _headers : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit, on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+            on_headers(said)
+            if first.length() > 0 {
+              on_chunk(first.to_bytes())
+            }
+            budget_keepalive(rt, on_chunk)
+          },
+        })
+      }
+      None => None
+    }
+    sess.core.attach_station_transport(st, transport, workspace=j_s(args, "workspace"), event_stream=event_stream)
+    match base_codec::json_get(args, "net") {
+      Some(net) => sess.core.set_station_net_reader(st, fn() -> Option[base_codec::Json] { Some(net) })
+      None => ()
+    }
+    // (the link's figures as the mesh reads them over time, `mesh.ts` `net`: each reading from its `at` on)
+    match base_codec::json_get(args, "netReadings") {
+      Some(base_codec::Json::Arr(timed)) => {
+        let rt = sess.rt
+        sess.core.set_station_net_reader(st, fn() -> Option[base_codec::Json] {
+          let now = rt.now()
+          let mut got : Option[base_codec::Json] = None
+          for r in timed {
+            let at = match base_codec::json_get(r, "at") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+            if at <= now {
+              got = base_codec::json_get(r, "reading")
+            }
+          }
+          got
+        })
+      }
+      _ => ()
+    }
+    match base_codec::json_get(args, "way") {
+      Some(way) => sess.core.set_station_way_reader(st, fn() -> Option[(Option[String], Option[String])] {
+        Some((j_os(way, "path"), j_os(way, "relay")))
+      })
+      None => ()
+    }
+    sess.core.note_station_link(st, sync::ConnectionState::Connected)
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "budget.unanswered" {
+    let out : Array[(String, base_codec::Json)] = []
+    for st in sess.fixture_unanswered.keys() {
+      let said : Array[base_codec::Json] = []
+      for x in sess.fixture_unanswered.get(st).unwrap_or([]) {
+        said.push(base_codec::json_str(x))
+      }
+      out.push((st, base_codec::json_arr(said)))
+    }
+    return ok_resp(base_codec::json_obj(out))
+  }
+  if op == "budget.noticesChanged" {
+    let rows : Array[sync::RowTold] = []
+    for row in get_arr(args, "rows") {
+      rows.push(sync::RowTold::{ opened: None,
+        counts: None,
+        id: j_s(row, "id"),
+        before: base_codec::json_get(row, "before"),
+        after: base_codec::json_get(row, "after"),
+      })
+    }
+    sess.core.notices_rows_changed(j_s(args, "station"), rows, false)
+    return budget_pending_wire(sess)
+  }
+  if op == "budget.stationEvent" || op == "budget.stationJobs" {
+    let station = j_s(args, "station")
+    let events = if station == "" { sess.core.events } else {
+      match sess.core.station_events(station) {
+        Some(events) => events
+        None => return err_resp("fixture station not attached")
+      }
+    }
+    let body = j_get(args, "body")
+    let applied = if op == "budget.stationJobs" {
+      events.apply_jobs(body)
+    } else {
+      // (several events told in one batch, `events: [{event, body}]`, as a stream's chunk tells them)
+      let batch : Array[wire::Event] = []
+      let items = get_arr(args, "events")
+      if items.length() > 0 {
+        for item in items {
+          batch.push(wire::Event::{ id: None, name: j_s(item, "event"), data: base_codec::json_stringify(j_get(item, "body")) })
+        }
+      } else {
+        batch.push(wire::Event::{ id: None, name: j_s(args, "event"), data: base_codec::json_stringify(body) })
+      }
+      events.apply_sse_batch(batch)
+    }
+    return match applied {
+      sql::SqlResult::Ok(_) => budget_pending_wire(sess)
+      sql::SqlResult::Err(e) => err_resp(e.to_string())
+    }
+  }
+  if op == "budget.link" {
+    let state = match j_s(args, "state") {
+      "online" => sync::ConnectionState::Connected
+      "reconnecting" => sync::ConnectionState::Reconnecting(1000)
+      _ => sync::ConnectionState::Disconnected("offline")
+    }
+    sess.core.note_station_link(j_s(args, "station"), state)
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "budget.advance" {
+    // (time passing as the runtime's wakes take it, `core_runtime` `pion_core_runtime_on_wake`: what is due fires, and
+    // the drain tells what it changed then, wake by wake, not once for all of it at the end)
+    let until = sess.rt.now() + j_i(args, "ms").to_int64()
+    let frames : Array[base_codec::Json] = []
+    let mut same = 0
+    let mut was = sess.rt.now()
+    while same < BUDGET_WAKES_AT_ONCE_MOST {
+      match sess.rt.next_timer() {
+        Some(at) if at <= until => {
+          sess.rt.advance(if at > sess.rt.now() { (at - sess.rt.now()).to_int() } else { 0 })
+          match budget_drained(sess) {
+            Ok(fs) => {
+              for f in fs {
+                frames.push(f)
+              }
+            }
+            Err(e) => return err_resp(e)
+          }
+          same = if sess.rt.now() == was { same + 1 } else { 0 }
+          was = sess.rt.now()
+        }
+        _ => break
+      }
+    }
+    sess.rt.advance((until - sess.rt.now()).to_int())
+    match budget_drained(sess) {
+      Ok(fs) => {
+        for f in fs {
+          frames.push(f)
+        }
+      }
+      Err(e) => return err_resp(e)
+    }
+    return ok_resp(base_codec::json_arr(frames))
+  }
+  if op == "budget.cloudWorkspace" {
+    let view = j_get(args, "value")
+    let parsed = if j_b(args, "shortFixtureIds") {
+      // The real-size fixture calls its workspace "ws" and uses bare station names.
+      let id = j_s(view, "id")
+      // (another of the account's workspaces only where the rig says it has several, `stateful` rigs)
+      if id != sess.core.workspace && !j_b(args, "otherWorkspace") { return err_resp("fixture workspace mismatch") }
+      let stations : Array[sync::CloudStation] = []
+      for row in get_arr(view, "stations") {
+        stations.push(sync::CloudStation::{
+          id: j_s(row, "id"), name: j_s(row, "name"), online: sync::cloud_station_online(row), url: j_os(row, "url"),
+          endpoint_id: j_os(row, "endpoint_id"), relay: j_os(row, "relay_url"), ips: get_str_arr(row, "ips"),
+          mode: j_os(row, "mode"), emoji: j_os(row, "emoji"), icon: j_os(row, "icon"),
+          version: j_os(row, "version"), joined: j_b(row, "joined"),
+        })
+      }
+      let members : Array[sync::CloudMember] = []
+      for row in get_arr(view, "members") {
+        members.push(sync::CloudMember::{ sub: j_s(row, "sub"), email: j_s(row, "email"), role: j_s(row, "role") })
+      }
+      sync::CloudWorkspace::{ id, name: j_s(view, "name"), rev: j_i(view, "rev"), members, stations, raw: view }
+    } else {
+      match sync::parse_cloud_workspace_strict(view, sess.core.workspace) {
+        Ok(ws) => ws
+        Err(e) => return err_resp(e)
+      }
+    }
+    match sess.core.commit_cloud_workspace(parsed) {
+      Ok(true) => {
+        // (what the runtime reads again as a workspace's view is committed: `core_runtime` `cloud_wiring.pion`)
+        for told in sync::cloud_committed_refresh(parsed.id) {
+          let (name, only) = told
+          sess.core.refresh_topic_out(name, include=only)
+        }
+        return budget_pending_wire(sess)
+      }
+      Ok(false) => return err_resp("workspace commit skipped")
+      Err(e) => return err_resp(e)
+    }
+  }
+  if op == "budget.entries" {
+    let frames = j_b(args, "frames")
+    let station = j_s(args, "station")
+    let events = if !frames || station == "" { sess.core.events } else {
+      match sess.core.station_events(station) {
+        Some(events) => events
+        None => return err_resp("fixture station not attached")
+      }
+    }
+    return match events.apply_thread_entries(j_i(args, "thread"), args, quiet=!frames) {
+      sql::SqlResult::Ok(n) => if frames { budget_pending_wire(sess) } else { ok_resp(base_codec::json_int(n)) }
+      sql::SqlResult::Err(e) => err_resp(e.message)
+    }
+  }
+  if op == "budget.changelog" {
+    let record = base_codec::json_stringify(j_get(args, "record")).to_bytes()
+    let rt = sess.rt
+    let live_clock = j_b(args, "fixtureClock")
+    let feed = base_codec::json_get(args, "feed")
+    sess.core.set_asks_host(sync::AsksHost::{
+      kept: sync::KeptHost::{
+        get_k: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { k(Ok(if key == sync::CHANGELOG_KEY { Some(record) } else { None })) },
+        set_k: fn(_key : String, _bytes : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) },
+        delete_k: fn(_key : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) },
+        saved_read_k: None,
+        random: fn(n : Int) -> Bytes { Bytes::new(n) },
+      },
+      fetch_k: fn(_method : String, _url : String, _headers : Array[(String, String)], _body : Option[Bytes], k : (Result[sync::AskReply, String]) -> Unit) -> Unit {
+        match feed {
+          Some(value) => k(Ok(sync::AskReply::{ status: 200, headers: [], body: base_codec::json_stringify(value).to_bytes() }))
+          None => k(Ok(sync::AskReply::{ status: 304, headers: [], body: Bytes::new(0) }))
+        }
+      },
+      now_ms: fn() -> Int64 { if live_clock { rt.now() } else { 1795460000000L } },
+      beta: false,
+      picture_via: None,
+    })
+    sess.core.changelog_cloud_opened()
+    sess.rt.run_ready()
+    return if feed.is_some() { budget_pending_wire(sess) } else { ok_resp(base_codec::json_bool(true)) }
+  }
+  if op == "budget.close" {
+    sess.close()
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "budget.flushKept" {
+    // (what `core_runtime` writes as a wake ends, after the app's messages, `flush_session_md_stores`: the Markdown
+    // read and the listed rows made, kept in `md_kept` and `chat_row`)
+    sess.core.flush_all_md_stores()
+    sess.core.rows_memo.flush_listed(sess.core.db)
+    sess.core.router.flush_md_stores(allow_evict=false)
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "budget.written" {
+    // (each table named written as a write of its rows is: what is read of it, and kept of what was read, read again)
+    for t in get_arr(args, "tables") {
+      match t {
+        base_codec::Json::Str(table) =>
+        match sess.db.run("DELETE FROM " + table + " WHERE 0") {
+          sql::SqlResult::Err(e) => return err_resp(e.to_string())
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "budget.clearRowCaches" {
+    sess.db.invalidate_caches()
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "budget.sqlRun" {
+    return match sess.direct_sql {
+      Some(ds) =>
+      match ds.run(j_s(args, "sql"), get_arr(args, "params")) {
+        Ok(n) => {
+          sess.db.invalidate_caches()
+          ok_resp(base_codec::json_int(n))
+        }
+        Err(e) => err_resp(e)
+      }
+      None => err_resp("budget.sqlRun requires direct sqlite")
+    }
+  }
+  err_resp("unknown budget operation")
+}
+
+/// A fixture station's open event stream pinged as a station pings it (`station/src/api/events.ts` `PING_MS`), while it
+/// stays open: a stream silent past the core's `STREAM_IDLE_MS` would be let go as a link gone.
+fn budget_keepalive(rt : effect::Runtime, chunk : (Bytes) -> Unit) -> Unit {
+  rt.after_with(BUDGET_PING_MS, fn() -> Unit {
+    chunk(": ping\n\n".to_bytes())
+    budget_keepalive(rt, chunk)
+  }, true, "fixture:ping")
+}
+
+/// The most wakes one moment of `budget.advance` takes (a timer set again at the same moment for ever is let be).
+let BUDGET_WAKES_AT_ONCE_MOST : Int = 1000
+
+fn budget_pending_wire(sess : ScaleSession) -> String {
+  match budget_drained(sess) {
+    Ok(frames) => ok_resp(base_codec::json_arr(frames))
+    Err(e) => err_resp(e)
+  }
+}
+
+/// What the runtime's drain tells as it runs (`core_runtime` `drain.pion`, `frame_told`), the frames it sent.
+fn budget_drained(sess : ScaleSession) -> Result[Array[base_codec::Json], String] {
+  frame_told(sess.core, sess.live, false, false)
+  // (the wakes after it, the app sending nothing: the messages a search looks for walked to their end, its page said
+  // again, `core_runtime` `on_wake_now`)
+  while sess.core.search_said_turn() {}
+  let frames : Array[base_codec::Json] = []
+  for item in sess.core.drain_pending_wire_events() {
+    match scale_wire(item.0, item.1) {
+      base_codec::JsonParseResult::Ok(frame) => frames.push(frame)
+      _ => return Err("bad frame")
+    }
+  }
+  Ok(frames)
+}
+
+/// `GET /threads/<id>/entries?from=<a>&to=<b>` answered of `entries_of` as a station answers it (`{entries, last}`).
+fn budget_entries_range(entries_of : Map[String, (Array[base_codec::Json], base_codec::Json)], path : String) -> Option[Bytes] {
+  if !path.starts_with("/threads/") || !path.contains("/entries?from=") {
+    return None
+  }
+  let id = path.split("/")[2]
+  let (all, last) = match entries_of.get(id) { Some(x) => x; None => return None }
+  let query = path.split("?")[1]
+  let mut from = 0
+  let mut to = 0
+  for kv in query.split("&") {
+    let parts = kv.split("=")
+    if parts.length() == 2 && parts[0] == "from" { from = parts[1].to_int().unwrap_or(0) }
+    if parts.length() == 2 && parts[0] == "to" { to = parts[1].to_int().unwrap_or(0) }
+  }
+  let out : Array[base_codec::Json] = []
+  for e in all {
+    let n = match base_codec::json_get(e, "n") { Some(base_codec::Json::Num(x, _)) => x.to_int(); _ => -1 }
+    if n >= from && n <= to {
+      out.push(e)
+    }
+  }
+  Some(base_codec::json_stringify(base_codec::json_obj([("entries", base_codec::json_arr(out)), ("last", last)])).to_bytes())
+}

@@ -16,10 +16,53 @@
 #   PION_REPO_URL      Override upstream git URL (default: https://github.com/AFK-surf/pion.git).
 #   PION_DEPLOY_KEY    Optional SSH private key for private AFK-surf/pion.
 #   PION_TOKEN         Optional GitHub token for private AFK-surf/pion.
+#   PION_BUILD_FROM_SOURCE=1 Skip the release's prebuilt archive (a `v*` tag of the pinned commit on GitHub,
+#                      checked against its SHA256SUMS, else the `ci-toolchains-<first hex digit>` archive of the
+#                      commit, checked against its .sha256) and always bootstrap from source.
 #
 # Usage:
 #   sh pion/station/scripts/ensure-pionc.sh [--print-path | --print-env | --env]
+#   sh pion/station/scripts/ensure-pionc.sh --with-cc WRAPPER COMMAND [ARG...]
+#   sh pion/station/scripts/ensure-pionc.sh --verify-provenance BINARY TARGET
 set -eu
+
+# Check the final binary after strip and signing. Cross builds can otherwise record the host runtime.
+if [ "${1:-}" = --verify-provenance ]; then
+  manifest=$("$PIONC" provenance --json -- "$2") || exit 1
+  printf '%s' "$manifest" | python3 -c '
+import hashlib, json, sys
+m = json.load(sys.stdin)
+target, runtime = sys.argv[1:]
+kind = "ld64" if target == "arm64_apple" else "lld"
+if m["target"] != target or m["link"]["linker_kind"] != kind:
+    sys.exit("unexpected provenance target or linker")
+if m["link"]["rt_sha256"] != hashlib.sha256(open(runtime, "rb").read()).hexdigest():
+    sys.exit("provenance does not match the linked runtime")
+' "$3" "$PION_RT_LIB"
+  exit $?
+fi
+
+# pionc keys C objects by CC. Keep the wrapper private, but give the same
+# compiler command the same name on every build, including cross builds.
+if [ "${1:-}" = --with-cc ]; then
+  wrapper=$2
+  shift 2
+  if command -v sha256sum >/dev/null; then
+    digest=$(sha256sum < "$wrapper")
+  else
+    digest=$(shasum -a 256 < "$wrapper")
+  fi
+  driver="station-cc-${digest%% *}"
+  dir=${wrapper%/*}
+  # PATH cannot encode a colon in a directory name.
+  case "$dir" in
+    *:*) dir=$(mktemp -d /tmp/station-cc.XXXXXX); trap 'rm -rf "$dir"' EXIT ;;
+  esac
+  chmod +x "$wrapper"
+  mv "$wrapper" "$dir/$driver"
+  PATH="$dir:$PATH" CC="$driver" "$@"
+  exit 0
+fi
 
 MODE="summary"
 MODE_ARG=""
@@ -277,45 +320,137 @@ SRC_DIR="$WORK_DIR/pion-src"
 STAGE_DIR="$(mktemp -d "$(dirname "$TOOLCHAIN_DIR")/.stage-$PINNED_SHA.XXXXXX")"
 mkdir -p "$SRC_DIR"
 
-git -C "$SRC_DIR" init -q
-if [ -n "${PION_DEPLOY_KEY:-}" ]; then
-  umask 077
-  printf '%s\n' "$PION_DEPLOY_KEY" > "$WORK_DIR/pion_deploy_key"
-  export GIT_SSH_COMMAND="ssh -i '$WORK_DIR/pion_deploy_key' -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
-  FETCHED=0
-  for url in "git@github.com:AFK-surf/pion.git" "ssh://git@ssh.github.com:443/AFK-surf/pion.git"; do
-    git -C "$SRC_DIR" remote remove origin 2>/dev/null || true
-    git -C "$SRC_DIR" remote add origin "$url"
-    if git -C "$SRC_DIR" fetch --depth 1 origin "$PINNED_SHA" >&2; then
-      FETCHED=1
-      break
-    fi
+# The release's prebuilt archive for this machine, when a `v*` tag names the pinned commit (else the CI archive pion
+# publishes for each main commit under ci-toolchains-<first hex digit>): downloaded, checked against its sums and
+# unpacked into $STAGE_DIR. Any failure says so and leaves $STAGE_DIR empty for the source bootstrap below.
+prebuilt_plat() {
+  case "$(uname -s):$(uname -m)" in
+    Darwin:arm64) echo darwin-arm64 ;;
+    Linux:x86_64|Linux:amd64) echo linux-x86_64 ;;
+    Linux:aarch64|Linux:arm64) echo linux-arm64 ;;
+    *) return 1 ;;
+  esac
+}
+
+prebuilt_ls_remote() {
+  if GIT_TERMINAL_PROMPT=0 git ls-remote --tags "$REPO_URL" 2>/dev/null; then
+    return 0
+  fi
+  [ -n "${PION_TOKEN:-}" ] || return 1
+  pb_auth="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+  GIT_TERMINAL_PROMPT=0 git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $pb_auth" ls-remote --tags "$REPO_URL" 2>/dev/null
+}
+
+prebuilt_get() {
+  if curl -fsSL --connect-timeout 10 --max-time 60 -o "$2" "$1" 2>/dev/null; then
+    return 0
+  fi
+  [ -n "${PION_TOKEN:-}" ] || return 1
+  curl -fsSL --connect-timeout 10 --max-time 60 -H "Authorization: Bearer $PION_TOKEN" -o "$2" "$1" 2>/dev/null
+}
+
+try_prebuilt() {
+  [ "${PION_BUILD_FROM_SOURCE:-0}" != "1" ] || return 1
+  command -v curl >/dev/null 2>&1 || return 1
+  command -v tar >/dev/null 2>&1 || return 1
+  case "$REPO_URL" in
+    https://github.com/*/*) ;;
+    *) return 1 ;;
+  esac
+  gh_slug="${REPO_URL#https://github.com/}"
+  gh_slug="${gh_slug%.git}"
+  case "$gh_slug" in
+    */*/*|*/|/*) return 1 ;;
+  esac
+  plat="$(prebuilt_plat)" || return 1
+  pb_dir="$WORK_DIR/prebuilt"
+  mkdir -p "$pb_dir" || return 1
+  refs="$(prebuilt_ls_remote)" || refs=""
+  tag="$(printf '%s\n' "$refs" | awk -v sha="$PINNED_SHA" '
+    $1 == sha && $2 ~ /^refs\/tags\/v.*\^\{\}$/ { t = $2; sub(/^refs\/tags\//, "", t); sub(/\^\{\}$/, "", t); print t; found = 1; exit }
+    $1 == sha && $2 ~ /^refs\/tags\/v/ && $2 !~ /\^\{\}$/ && light == "" { light = $2; sub(/^refs\/tags\//, "", light) }
+    END { if (!found && light != "") print light }
+  ')"
+  if [ -n "$tag" ]; then
+    ver="${tag#v}"
+    asset="pion-${ver}-${plat}.tar.gz"
+    base="https://github.com/${gh_slug}/releases/download/${tag}"
+    echo "ensure-pionc.sh: fetching prebuilt $asset ($tag)" >&2
+    prebuilt_get "$base/SHA256SUMS" "$pb_dir/SHA256SUMS" || return 1
+    prebuilt_get "$base/$asset" "$pb_dir/$asset" || return 1
+    want="$(awk -v target="$asset" '{ f = $2; sub(/^\*/, "", f) } f == target { print $1; exit }' "$pb_dir/SHA256SUMS")"
+  else
+    # A commit on main with no release tag: pion's CI publishes its archive under ci-toolchains-<first hex digit>,
+    # each with its own .sha256.
+    tag="ci-toolchains-$(printf '%s' "$PINNED_SHA" | cut -c1)"
+    asset="pion-${PINNED_SHA}-${plat}.tar.gz"
+    base="https://github.com/${gh_slug}/releases/download/${tag}"
+    echo "ensure-pionc.sh: fetching prebuilt $asset ($tag)" >&2
+    prebuilt_get "$base/$asset.sha256" "$pb_dir/$asset.sha256" || return 1
+    prebuilt_get "$base/$asset" "$pb_dir/$asset" || return 1
+    want="$(awk -v target="$asset" '{ f = $2; sub(/^\*/, "", f) } f == target { print $1; exit }' "$pb_dir/$asset.sha256")"
+  fi
+  [ "${#want}" -eq 64 ] || return 1
+  [ "$(sha256_file "$pb_dir/$asset")" = "$want" ] || return 1
+  tar -xzf "$pb_dir/$asset" -C "$STAGE_DIR" --strip-components=1 || return 1
+  for req in $REQUIRED_FILES; do
+    [ -f "$STAGE_DIR/$req" ] || return 1
   done
-  if [ "$FETCHED" -ne 1 ]; then
-    echo "ensure-pionc.sh: failed to fetch $PINNED_SHA via PION_DEPLOY_KEY" >&2
+  [ -x "$STAGE_DIR/bin/pionc" ] && [ -x "$STAGE_DIR/bin/qbe" ] || return 1
+  "$STAGE_DIR/bin/pionc" --version >/dev/null 2>&1 || return 1
+  return 0
+}
+
+PREBUILT=0
+if try_prebuilt; then
+  PREBUILT=1
+  echo "ensure-pionc.sh: installed prebuilt $asset" >&2
+else
+  echo "ensure-pionc.sh: no usable prebuilt release for $PINNED_SHA here; bootstrapping from source" >&2
+  rm -rf "$STAGE_DIR" && mkdir -p "$STAGE_DIR"
+fi
+
+if [ "$PREBUILT" -ne 1 ]; then
+  git -C "$SRC_DIR" init -q
+  if [ -n "${PION_DEPLOY_KEY:-}" ]; then
+    umask 077
+    printf '%s\n' "$PION_DEPLOY_KEY" > "$WORK_DIR/pion_deploy_key"
+    export GIT_SSH_COMMAND="ssh -i '$WORK_DIR/pion_deploy_key' -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
+    FETCHED=0
+    for url in "git@github.com:AFK-surf/pion.git" "ssh://git@ssh.github.com:443/AFK-surf/pion.git"; do
+      git -C "$SRC_DIR" remote remove origin 2>/dev/null || true
+      git -C "$SRC_DIR" remote add origin "$url"
+      if git -C "$SRC_DIR" fetch --depth 1 origin "$PINNED_SHA" >&2; then
+        FETCHED=1
+        break
+      fi
+    done
+    if [ "$FETCHED" -ne 1 ]; then
+      echo "ensure-pionc.sh: failed to fetch $PINNED_SHA via PION_DEPLOY_KEY" >&2
+      exit 1
+    fi
+  elif [ -n "${PION_TOKEN:-}" ] && [ "${REPO_URL#https://}" != "$REPO_URL" ]; then
+    AUTH_B64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+    git -C "$SRC_DIR" remote add origin "$REPO_URL"
+    git -C "$SRC_DIR" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH_B64" \
+      fetch --depth 1 origin "$PINNED_SHA" >&2
+  else
+    git -C "$SRC_DIR" remote add origin "$REPO_URL"
+    git -C "$SRC_DIR" fetch --depth 1 origin "$PINNED_SHA" >&2
+  fi
+  git -C "$SRC_DIR" checkout -q FETCH_HEAD
+
+  GOT_SHA="$(git -C "$SRC_DIR" rev-parse HEAD)"
+  if [ "$GOT_SHA" != "$PINNED_SHA" ]; then
+    echo "ensure-pionc.sh: checked out SHA $GOT_SHA != pinned $PINNED_SHA" >&2
     exit 1
   fi
-elif [ -n "${PION_TOKEN:-}" ] && [ "${REPO_URL#https://}" != "$REPO_URL" ]; then
-  AUTH_B64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
-  git -C "$SRC_DIR" remote add origin "$REPO_URL"
-  git -C "$SRC_DIR" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH_B64" \
-    fetch --depth 1 origin "$PINNED_SHA" >&2
-else
-  git -C "$SRC_DIR" remote add origin "$REPO_URL"
-  git -C "$SRC_DIR" fetch --depth 1 origin "$PINNED_SHA" >&2
-fi
-git -C "$SRC_DIR" checkout -q FETCH_HEAD
 
-GOT_SHA="$(git -C "$SRC_DIR" rev-parse HEAD)"
-if [ "$GOT_SHA" != "$PINNED_SHA" ]; then
-  echo "ensure-pionc.sh: checked out SHA $GOT_SHA != pinned $PINNED_SHA" >&2
-  exit 1
+  (
+    cd "$SRC_DIR"
+    PION_EMBED_GIT_REV=1 sh scripts/install.sh --prefix "$STAGE_DIR" >&2
+  )
 fi
-
-(
-  cd "$SRC_DIR"
-  sh scripts/install.sh --prefix "$STAGE_DIR" >&2
-)
 
 printf '%s\n' "$PINNED_SHA" > "$STAGE_DIR/TOOLCHAIN_SHA"
 write_sums "$STAGE_DIR"

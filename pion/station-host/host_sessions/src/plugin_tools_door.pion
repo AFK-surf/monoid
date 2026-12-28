@@ -117,29 +117,36 @@ fn plugin_install_asked(tools : host_plugins::PluginTools, ws : String, session 
   tools.ask_install(ws, session, manifest, wasm, "", reason, policy, now_ms)
 }
 
-/// The plugins' tools for workspace `ws` not already among `seen`, as the chat is told them.
-fn plugin_decls(w : World, tools : host_plugins::PluginTools, ws : String, seen : Map[String, Bool]) -> Array[station_tools::ToolDecl] {
+/// The plugins' tools for chat `session` of workspace `ws` not already among `seen`, as it is told them.
+fn plugin_decls(w : World, tools : host_plugins::PluginTools, ws : String, seen : Map[String, Bool], session : String) -> Array[station_tools::ToolDecl] {
   let out : Array[station_tools::ToolDecl] = []
   let policy = match tools.policy(w, ws) {
     Some(p) => p
     None => return out
   }
-  for t in tools.list(ws, policy, fn(n) { seen.contains(n) || find_tool_decl(n).is_some() }) {
-    let schema = match base_codec::json_parse(t.input_schema) {
-      Ok(j) => j
-      Err(_) => base_codec::json_obj([])
-    }
-    out.push(station_tools::ToolDecl::{ name: t.name, description: t.description, input_schema: schema, outward: true })
+  for t in tools.list(ws, policy, fn(n) { seen.contains(n) || find_tool_decl(n).is_some() }, session=session) {
+    out.push(plugin_decl(t.name, t.description, t.input_schema))
   }
   out
+}
+
+/// A plugin's tool as the chat is told it: its schema normalized as a hosted server's tool's is, so every runtime's
+/// model API takes it (`station_tools::normalize_tool_schema`).
+fn plugin_decl(name : String, description : String, input_schema : String) -> station_tools::ToolDecl {
+  let schema = station_tools::normalize_tool_schema(match base_codec::json_parse(input_schema) {
+    Ok(j) => Some(j)
+    Err(_) => None
+  })
+  station_tools::ToolDecl::{ name, description, input_schema: schema, outward: true }
 }
 
 struct PluginCallJob {
   tools : host_plugins::PluginTools
   vault : Option[host_vault::VaultDoor]
   caller : host_vault::Caller
-  // The asking chat's session.
+  // The asking chat's session, and its seat as it asked (its plugins' stores for it: host_plugins `chat_kv.pion`).
   session : String
+  seat : host_plugins::ChatSeat
   // The sessions actor's mailbox: a card posted here told its chat's devices (`thread_told`), never waited on.
   box : host_runtime::Mailbox[Request]
   home : String
@@ -148,6 +155,15 @@ struct PluginCallJob {
   args : Option[String]
   rid : String
   done : host_http::Pending
+  // Reached through `station_tool`: a refusal says what the tool takes.
+  indirect : Bool
+}
+
+// The tool's own refusal `why`, with what it takes where it was reached through `station_tool`.
+fn PluginCallJob::refuse(self : PluginCallJob, w : World, ws : String, why : String) -> Unit {
+  let decls = if !self.indirect { [] } else if self.name == PLUGIN_INSTALL { [plugin_install_decl()] } else { plugin_decls(w, self.tools, ws, Map::new(), self.session) }
+  let said = match managed_tool_named(decls, self.name) { Some(d) => station_tools::parameters_said(d.name, d.input_schema); None => "" }
+  self.answer(text_result(why + said, true))
 }
 
 fn PluginCallJob::answer(self : PluginCallJob, result : base_codec::Json) -> Unit {
@@ -174,7 +190,7 @@ fn PluginCallJob::run(self : PluginCallJob, w : World, stop : host_runtime::Canc
             plugin_card_told(self.box, self.session, opened)
             self.answer(text_result(text, false))
           }
-          Err(why) => self.answer(text_result(why, true))
+          Err(why) => self.refuse(w, ws, why)
         }
       }
     }
@@ -182,7 +198,7 @@ fn PluginCallJob::run(self : PluginCallJob, w : World, stop : host_runtime::Canc
   let args = match self.args {
     Some(a) => a
     None => {
-      for d in plugin_decls(w, self.tools, ws, Map::new()) {
+      for d in plugin_decls(w, self.tools, ws, Map::new(), self.session) {
         if d.name == self.name {
           return self.answer(text_result(base_codec::json_stringify(station_tools::declared_json(d, None)), false))
         }
@@ -202,19 +218,19 @@ fn PluginCallJob::run(self : PluginCallJob, w : World, stop : host_runtime::Canc
   }
   // (no wake, no call: a socket the stop could not end would hold the pool past the station's stop)
   let wake = host_runtime::subscribe(stop)
-  let net = match host_plugins::system_net(wake) {
+  let net = match host_plugins::system_net(wake, plugin_way_out) {
     Ok(net) => net
     Err(why) => return self.answer(text_result("the plugin's tool did not run: " + why + "; ask again shortly", true))
   }
   let env = host_plugins::CallEnv::{ secret, net, stop, now_ms: clock_now_ms(w), clock: host_plugins::wall_clock }
-  let a = self.tools.call(ws, policy, self.name, args, env)
+  let a = self.tools.call(ws, policy, self.name, args, env, chat=Some(self.seat))
   host_runtime::unsubscribe(w, stop, wake)
-  self.answer(text_result(a.text, a.is_error))
+  if a.is_error { self.refuse(w, ws, a.text) } else { self.answer(text_result(a.text, false)) }
 }
 
 /// A plugin's tool called (or, `args` None, its schema asked) on the grants pool (None: `done` is answered), or the
 /// refusal said at once: the station out of the chat's workspace, or busy.
-fn McpServers::plugin_call(self : McpServers, w : World, grants : WaitPool, box : host_runtime::Mailbox[Request], vault : Option[host_vault::VaultDoor], token : String, session : String, workspace : Option[String], data : String, name : String, args : Option[base_codec::Json], id : base_codec::Json, done : host_http::Pending) -> Option[host_http::Reply] {
+fn McpServers::plugin_call(self : McpServers, w : World, grants : WaitPool, box : host_runtime::Mailbox[Request], vault : Option[host_vault::VaultDoor], token : String, session : String, workspace : Option[String], data : String, name : String, args : Option[base_codec::Json], id : base_codec::Json, done : host_http::Pending, indirect : Bool = false) -> Option[host_http::Reply] {
   let refuse = fn(why : String) { Some(reply(200, RpcResult::{ jsonrpc: "2.0", id, result: text_result(why, true) }.to_json())) }
   if !session_member(w, data, workspace) {
     return refuse(station_tools::UNBOUND_REFUSAL)
@@ -226,7 +242,7 @@ fn McpServers::plugin_call(self : McpServers, w : World, grants : WaitPool, box 
     None => None
   }
   match self.plugins {
-    Some(t) if grants.submit(Job::PluginCall(PluginCallJob::{ tools: t, vault, caller, session, box, home, name, args: a, rid: base_codec::json_stringify(id), done })) => None
+    Some(t) if grants.submit(Job::PluginCall(PluginCallJob::{ tools: t, vault, caller, session, seat: t.chat_seat(session), box, home, name, args: a, rid: base_codec::json_stringify(id), done, indirect })) => None
     _ => refuse("the station is busy; ask again shortly")
   }
 }

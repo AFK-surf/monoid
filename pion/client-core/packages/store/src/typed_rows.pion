@@ -1,0 +1,56 @@
+// Reads of the account's database taken where each row stands (`sql::Sql::query_each`): every row a statement reads
+// made into what its reader keeps of it, or its first alone, with no JSON row made of it on a host's own SQLite.
+
+import "base_codec"
+import "sql"
+
+/// Each row `stmt` reads as `of` makes it, in their order.
+pub fn rows_typed[T](db : sql::Sql, stmt : String, params : Array[sql::SqlParam], of : (sql::SqlRow) -> T) -> sql::SqlResult[Array[T]] {
+  let out : Array[T] = []
+  match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    out.push(of(r))
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
+/// The first row `stmt` reads as `of` makes it, none where it reads none: no row past it is read.
+pub fn row_typed[T](db : sql::Sql, stmt : String, params : Array[sql::SqlParam], of : (sql::SqlRow) -> T) -> sql::SqlResult[Option[T]] {
+  let found : Array[T] = []
+  match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    found.push(of(r))
+    false
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(if found.length() > 0 { Some(found[0]) } else { None })
+  }
+}
+
+/// Parameters given as JSON as the host's own SQLite binds them (`sql::param_of_json`): what `all` and `run` bind.
+pub fn typed_params(params : Array[base_codec::Json]) -> Array[sql::SqlParam] {
+  let out : Array[sql::SqlParam] = Array::with_capacity(params.length())
+  for p in params {
+    out.push(sql::param_of_json(p))
+  }
+  out
+}
+
+/// Column `i` bound back as the JSON row `all` answers would bind it (`sql::param_of_json` of `col`'s value): null,
+/// text, an integer by its exact digits, or a real. For a value read and written back unchanged (a cursor, a kept
+/// column) of a NULL, TEXT, INTEGER or finite REAL column alone: never a BLOB (bound as 0 here, as bytes from JSON), nor
+/// a JSON row's `true` (bound as 0 here, as 1 from JSON).
+pub fn param_as_read(r : sql::SqlRow, i : Int) -> sql::SqlParam {
+  if r.col_is_null(i) {
+    return sql::SqlParam::Null
+  }
+  match r.col_opt_text(i) {
+    Some(t) => sql::SqlParam::Text(t)
+    None => {
+      let d = r.col_double(i)
+      let n = r.col_int64(i)
+      if n.to_double() == d { sql::SqlParam::Int64(n) } else { sql::SqlParam::Double(d) }
+    }
+  }
+}

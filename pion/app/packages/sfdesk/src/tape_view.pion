@@ -1,9 +1,7 @@
 import "collections"
 import "dmath"
-import "hostapi"
 import "motion"
 import "paint"
-import "settings"
 import "sf"
 import "sfbase"
 import "sfpages"
@@ -13,7 +11,7 @@ import "utf16"
 import "view"
 
 // Laid out Medium with a sidebar to show (or beside the system's bars: rail_native.mbt), the wide frame's tape as nodes
-// of the window's tree (mbui's view package, the way there's 4: from the outside in), made once:
+// of the window's tree (Invar's view package, the way there's 4: from the outside in), made once:
 //
 //   - a row as wide as the tape, drawn moved as far as the tape has got (its offset, worked out as it is drawn from the
 //     tape's move, committed once at its cause: tape_goes), holding the panels side by side as the tree lays them out:
@@ -126,8 +124,9 @@ fn tape_off() -> Unit {
 /// (or beside the system's bars: an iPhone Duo's, rail_native.mbt), with a sidebar to show (not a device waiting to be
 /// confirmed in the workspace's safe mode, nor 连接 or 用量, a page across the pane).
 pub fn tape_holds(src : sfbase::Source, w : sfbase::Workspace, width : Double) -> Bool {
-  let gated = lit_place() != "settings" && settings::lock_waiting(sfbase::settings_core(src, w), w.id)
-  let bare = place_bare(lit_place())
+  let gated = pane_gate_kind(src, w) != .None
+  let lit = lit_place()
+  let bare = place_bare(lit)
   !gated && !bare && (sf::layout(width) is sf::Layout::Medium || sf::native_on() || sf::native_able())
 }
 
@@ -163,19 +162,14 @@ fn tape_room(ww : Double, wh : Double, ime : Double, open : Bool, shown : Bool) 
   let col = rail_left() + s + bar_in_now() + bar_gap_now() + rail_more()
   let bars = ui::system_bars()
   let top = bars.top
-  // (down the side, the cards to the column's own foot, the home indicator's line under their ground: cards_foot; the
-  // soft keyboard up, the window ends where it starts: the cards end on it from its first point on. A touch device's
-  // navigation bar over the app, edge to edge, the cards' ground under it to the window's foot, what is in them clear
-  // of it; not a window's on a computer, whose foot is its own; nor an iPhone Duo's upright, the system's tabs across
-  // its foot in that room: the user, 2026-10-28)
+  // (down the side, the cards to the column's own foot, the home indicator's line under their ground: cards_foot. A
+  // touch device's navigation bar over the app, edge to edge, the cards' ground under it to the window's foot too, what
+  // is in them clear of it; not a window's on a computer, whose foot is its own; nor an iPhone Duo's upright, the
+  // system's tabs across its foot in that room, kept clear of as far as the keyboard leaves it under the window
+  // (sf::bars_foot): the user, 2026-10-28. The soft keyboard up, the host measures it from the window's foot and the
+  // window ends where it starts: the cards end on it from its first point on, at its own pace)
   let edge = sf::native_side() || (sf::native_input() is .Finger && !sf::native_on())
-  let foot = if sf::native_side() {
-    cards_foot
-  } else if edge {
-    sf::dmin(bars.bottom, cards_foot + ime)
-  } else {
-    bars.bottom
-  }
+  let foot = if edge { cards_foot } else { sf::bars_foot(keyboard=ime) }
   let page_h = sf::dmax(0.0, wh - top - foot)
   let panel_top = top + bar_in_now()
   let panel_h = sf::dmax(0.0, page_h - 2.0 * bar_in_now())
@@ -427,7 +421,7 @@ fn tape_moves_from(at : Double, change : () -> Unit, velocity_px? : Double) -> U
     let dx = to.x - x
     let v_norm = if dx.abs() > 1.0 { sf::dmax(-6.0, sf::dmin(6.0, v_phys / dx)) } else { 0.0 }
     tape_goes.way.put(0.0, loc="src/sfdesk/tape_view.pion@stillfail")
-    tape_goes.way.go(1.0, motion::moved(over=far), velocity=v_norm, at=at, loc="src/sfdesk/tape_view.pion@stillfail")
+    tape_goes.way.go(1.0, sf::comma_move_unit(over=far), velocity=v_norm, at=at, loc="src/sfdesk/tape_view.pion@stillfail")
     tape_said()
     tape_rest_at(tape_goes.way.ends_at())
   })
@@ -772,7 +766,7 @@ fn wide_back_left(held : signals::Ref[Option[WideBack]], hint : BackHint, at : D
 ///|
 /// The tape as of `at`, one change at its moment (tape_view's reaction): what the shown chat's side panel and its chat
 /// ask of it (the panel opened beside the same chat as before, its view come: the panel comes over; closed while in use,
-/// the page; another chat shown while a panel was in use: its page, not the panel open in it: pengxiao, 2026-10-25, the
+/// the page; another chat shown while a panel was in use: its page, not the panel open in it: 2026-10-25, the
 /// chat in the middle is what one comes to; a panel shown as its view comes is not one opened), then what was asked
 /// taken (tape_take_ask); with no move set out, where things go changed by what is no cause of a move put there at once.
 fn tape_settle(chat : String, open : String, known : Bool, at : Double) -> Unit {
@@ -785,9 +779,7 @@ fn tape_settle(chat : String, open : String, known : Bool, at : Double) -> Unit 
       } else if open != "" &&
       open != wide.tape_panel.get() &&
       wide.tape_panel.get() != tape_unknown &&
-      known &&
-      side_under_chat.v != chat {
-        // (not a panel opened under the whole window only for what goes there: panel.mbt's side_under_chat)
+      known {
         wide.tape_ask.set(Some(TapePane::Panel))
       } else if open == "" && known && wide.tape_at.get() == Panel {
         wide.tape_ask.set(Some(TapePane::Page))
@@ -872,15 +864,14 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   tape_goes.node = Some(v)
   tape_goes.ready = ready
   tape_goes.most = most
-  let panel_raw = fn() {
+  let panel_c = signals::computed(fn(_) {
     match sfbase::workspace_in_view(src).0 {
       Some(w) => side_open_for(src, w, tape_top())
       Option::None => Option::None
     }
-  }
-  let panel_c = signals::computed(fn(_) { panel_raw() }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
-  let panel_of = fn() { if signals::active_sub() is Option::None { panel_raw() } else { panel_c.get() } }
-  let shown_raw = fn() {
+  }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
+  let panel_of = fn() { panel_c.get_detached() }
+  let shown_c = signals::computed(fn(_) {
     match panel_of() {
       Some(s) => Some(s)
       None =>
@@ -889,15 +880,13 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
         _ => Option::None
       }
     }
-  }
-  let shown_c = signals::computed(fn(_) { shown_raw() }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
-  let shown_of = fn() { if signals::active_sub() is Option::None { shown_raw() } else { shown_c.get() } }
-  let room_raw = fn() {
+  }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
+  let shown_of = fn() { shown_c.get_detached() }
+  let room_c = signals::computed(fn(_) {
     let (w, h) = v.window()
     tape_room(w, h, v.keyboard_inset(), panel_of() is Some(_), shown_of() is Some(_))
-  }
-  let room_c = signals::computed(fn(_) { room_raw() }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
-  let room_of = fn() { if signals::active_sub() is Option::None { room_raw() } else { room_c.get() } }
+  }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
+  let room_of = fn() { room_c.get_detached() }
   tape_goes.panel_of = panel_of
   tape_goes.shown_side_of = Some(shown_of)
   tape_goes.room_of = Some(room_of)
@@ -907,7 +896,10 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   // (the window's buttons, a Mac's, as far lower as its panels stand under the window's top: as far below the panel
   // showing at the window's left as they are in from the window's side, the side panel's edge out of the window there;
   // the user, 2026-11-09: 红绿灯位置不对. Back where they were as the tape goes; each way moved, not put there: 不要瞬移.)
-  hostapi::window_buttons_down(bar_in_now(), ui::move_ms(bar_in_now()))
+  // (said of the window this tape is made in by its id, taken as it is made: let go of as another window is in place,
+  // its own buttons put back, never that window's)
+  let wid = ui::reactive_window_id()
+  ui::window_buttons_down_for(wid, bar_in_now() + window_buttons_base_tape(), ui::move_ms(bar_in_now()))
   // (at rest where it is in use as it is made: no move from wherever another frame left it)
   tape_goes.way.put(1.0, loc="src/sfdesk/tape_view.pion@stillfail")
   tape_goes.rest.set(true)
@@ -934,11 +926,11 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     wide.tape_drag.set(0.0)
     wide.tape_backing = false
     wide.tape.set(false)
-    hostapi::window_buttons_down(0.0, ui::move_ms(bar_in_now()))
+    ui::window_buttons_down_for(wid, window_buttons_base(), ui::move_ms(bar_in_now()))
   })
   |> ignore
   // what the page's panel shows as the page on top changes, at its cause's moment (page_wait.mbt)
-  tape_page_wait.follow(v, fn(p) { (tape_goes.ready)(p) }, fn() { tape_goes.most })
+  tape_page_wait.follow(v, fn(p) { (tape_goes.ready)(p) }, fn() { tape_goes.most }, untold=fn(p) { sfbase::page_untold(src, p, true) })
   // the side panel last open, kept while it closes (tape_shown_side); let go once the tape rests at the page
   v.reacts(fn() { (tape_goes.panel_of)() }, fn(side) {
     match side {
@@ -947,12 +939,12 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     }
   })
   v.reacts(fn() { (panel_own.leaving.get(), (tape_goes.panel_of)() is None) }, fn(_) { tape_left() })
-  // another place's sidebar at its own width (side_take: as it was left): the tape moved to it from where it is then, as
-  // the sidebar is (brand.tsx moveSidebar, 380 ms); not the width the edge drags, which is followed at once
+  // the sidebar as it was left (side_take), once the prefs are read: the tape moved to it from where it is then, as the
+  // sidebar is (brand.tsx moveSidebar, 380 ms); not the width the edge drags, which is followed at once
   let side_took = signals::ref_new(false)
   v.reacts(fn() {
     match sfbase::workspace_in_view(src).0 {
-      Some(w) if src.topic("prefs", collections::ordered_map_new()).get().value is Some(_) => w.id + "\n" + side_group(src, w.id)
+      Some(w) if src.topic("prefs", collections::ordered_map_new()).get().value is Some(_) => w.id + side_kept_key()
       _ => ""
     }
   }, fn(key) {
@@ -991,7 +983,7 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     }
     // (the chat shown has its view: what its side panel shows is known)
     let known = match top {
-      .Chat(r) | .History(r, _, _) => sfbase::chat_head_json(src, r) is Some(_)
+      .Chat(r) | .History(r, _, _) => sfbase::chat_head_raw(src, r) is Some(_)
       _ => true
     }
     (chat, open, known, wide.tape_ask.get(), tape_page_ready(), tape_to_of(tape_room_now()))
@@ -1024,6 +1016,9 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     row
     .row(.Is(true), loc="src/sfdesk/tape_view.pion@stillfail")
     .grow(.Is(1.0), loc="src/sfdesk/tape_view.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfdesk/tape_view.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sfdesk/tape_view.pion@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_view.pion@stillfail")
     // (as wide as the tape: its panels side by side, the last on to the window's edge under the system's column)
     .width(.By(fn() {
       let r = tape_room_now()
@@ -1033,13 +1028,21 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
         r.under,)
     }), loc="src/sfdesk/tape_view.pion@stillfail")
     // moved as a whole, as far as the tape has got: nothing in it laid out again as it moves; snapped to whole device
-    // pixels so dragging or sliding the 3-pane tape keeps retained rows on the fast path without glyph re-phasing
-    .offset_snapped(.By(fn() {
-      let r = tape_room_now()
-      let x = tape_x_at(r, tape_drawn_at(row))
+    // pixels so dragging or sliding the 3-pane tape keeps retained rows on the fast path without glyph re-phasing. Its
+    // end is said (moved_by, never an offset that reads the clock): a panel opened beside a control on the way takes the
+    // side it has at rest from its first frame, and never goes over to the other as the tape comes in
+    .moved_by(fn(_, _, t) {
+      tape_goes.said.get() |> ignore
+      let x = tape_x_at(tape_room_now(), t)
       native_floating_schedule()
-      (x, 0.0)
-    }), loc="src/sfdesk/tape_view.pion@stillfail")
+      let g = row.pixel_scale()
+      (if g > 0.0 { (x * g + 0.5).floor() / g } else { x }, 0.0)
+    }, fn(_, _) {
+      tape_goes.said.get() |> ignore
+      tape_goes.way.said()
+      // (a move that takes a panel to another width alone leaves the tape where it is: at rest)
+      if tape_goes.x[0] == tape_goes.x[1] { -1.0 } else { tape_goes.way.ends_at() }
+    }, loc="src/sfdesk/tape_view.pion@stillfail")
     |> ignore
     // the rail and the sidebar's column (its panel 6 in from the window's edge and the bars, 8 from the page's)
     row.box(fn(side) {
@@ -1062,9 +1065,9 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
         rail_geom_c.dispose()
       })
       |> ignore
-      let side_geom = fn() { if signals::active_sub() is Option::None { tape_side_geom(side) } else { side_geom_c.get() } }
-      let side_ground = fn() { if signals::active_sub() is Option::None { tape_side_ground(side) } else { side_ground_c.get() } }
-      let rail_geom = fn() { if signals::active_sub() is Option::None { rail_at_tape(apart_ground()) } else { rail_geom_c.get() } }
+      let side_geom = fn() { side_geom_c.get_detached() }
+      let side_ground = fn() { side_ground_c.get_detached() }
+      let rail_geom = fn() { rail_geom_c.get_detached() }
       // (the block, the tree's: its ground, the rail and a place's sidebar not made once in it, dock_node)
       side.box(fn(b) {
         b.over(.Is(true), loc="src/sfdesk/tape_view.pion@stillfail") |> ignore
@@ -1241,7 +1244,7 @@ fn tape_panel_box(n : view::View, p : TapePane, before : Double, held : (view::V
     }), loc="src/sfdesk/tape_view.pion@stillfail")
     |> ignore
     room.box(fn(pane) {
-      pane.grow(.Is(1.0), loc="src/sfdesk/tape_view.pion@stillfail") |> ignore
+      pane.grow(.Is(1.0), loc="src/sfdesk/tape_view.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/tape_view.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/tape_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_view.pion@stillfail") |> ignore
       held(pane)
     }, loc="src/sfdesk/tape_view.pion@stillfail")
     |> ignore
@@ -1272,6 +1275,9 @@ fn tape_cover(n : view::View, p : TapePane, room : () -> (Double, Double, Double
         }, in_node=true, focusable=false, fn(cover) {
           cover
           .grow(.Is(1.0), loc="src/sfdesk/tape_view.pion@stillfail")
+          .shrink(.Is(1.0), loc="src/sfdesk/tape_view.pion@stillfail")
+          .basis(.Is(Some(0.0)), loc="src/sfdesk/tape_view.pion@stillfail")
+          .min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_view.pion@stillfail")
           .hides(.By(fn() { wide.tape_at.get() == p }), loc="src/sfdesk/tape_view.pion@stillfail")
           // (the page's, while the sidebar is in use: a stop of the keyboard's after the sidebar's own, Enter or Space
           // bringing the page over as a press does; the keyboard's one way to it, all of the page behind taking none:
@@ -1535,7 +1541,7 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
     q
     .clips(.Is(true), loc="src/sfdesk/tape_view.pion@stillfail")
     .ground(.By(fn() { tape_ground(tape_behind_in(TapePane::Panel, q)) }), loc="src/sfdesk/tape_view.pion@stillfail")
-    .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfdesk/tape_view.pion@stillfail")
+    .edge(.By(fn() { (sf::surface_edge_w(), sf::theme().p.line) }), loc="src/sfdesk/tape_view.pion@stillfail")
     .padding(.By(fn() { (0.0, 0.0, tape_room_now().under, 0.0) }), loc="src/sfdesk/tape_view.pion@stillfail")
     |> ignore
     ui::tree_corners_linked(q, fn() { Some(tape_pane_corners(TapePane::Panel, true)) })
@@ -1547,7 +1553,8 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
     }
     let src = q_src
     let shown = fn() { tape_side_shown(src, r) }
-    q.reacts(fn() { shown().0 }, fn(tabs) { tab_closing_prune(r, tabs) })
+    // (by the core's tabs whole, as the panel beside the page: side_prune_tabs)
+    q.reacts(fn() { side_prune_tabs(src, r) }, fn(tabs) { tab_closing_prune(r, tabs) })
     q.show(at_once=true, fn() {
       let (tabs, front) = shown()
       !side_own_bar_node(q, tabs, front, true)
@@ -1579,10 +1586,10 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
         // (alone on the tape: its bar the panel's, its × closing the panel, in the panel's corners)
         let round = Some(beside_column(tape_pane_corners(TapePane::Panel, true), tape_room_now().under))
         let alone = signals::untracked(fn() { shown().0.length() == 1 && !column_short.get() })
-        service_tab_node(s, src, r, job, if alone { Some(fn() { side_change(src, r, "clear", Option::None) }) } else { Option::None }, full_of(r, agent), round, tips)
+        service_tab_node(s, src, r, job, if alone { Some(fn() { side_change(src, r, "clear", Option::None) }) } else { Option::None }, full_of(r, agent, station=fn() { service_station_of(src, r, job) }), round, tips)
       } else if tab_file(agent) is Some((session, path, name)) {
         tab_held_beside(s, r, agent)
-        file_tab_node(s, src, r, session, path, name, full_of(r, agent), tips)
+        file_tab_node(s, src, r, session, path, name, full_of(r, agent, station=fn() { sfbase::chat_live_station(src, r) }), tips)
       } else if side_screen_tab(agent) is Some(_) {
         side_screen_node(s, src, r, agent, fn() { shown().0 }, true)
       } else if side_adb_tab(agent) is Some(station) {
@@ -1602,6 +1609,8 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
         side_terminal_node(s, src, r, agent)
       } else if web_tab(agent) is Some(_) {
         side_web_node(s, src, r, agent)
+      } else if sfpages::side_tab(agent) {
+        side_chat_node(s, src, r, agent, tips, fn(c) { side_chat_became(r, c) }, fn(c) { side_chat_failed(r, c) })
       } else if side_own_tab(agent) {
         side_own_node(s, src, r, agent, tips, fn() {
           sf::pane_round.v = Some(beside_column(tape_pane_corners(TapePane::Panel, true), tape_room_now().under))
@@ -1636,7 +1645,7 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
         (x, 0.0)
       }), loc="src/sfdesk/tape_view.pion@stillfail")
       .width(.By(fn() { Some(tape_room_now().tw) }), loc="src/sfdesk/tape_view.pion@stillfail")
-      .height(.By(fn() { Some(sf::wide_bar_h + sf::tape_bar_over()) }), loc="src/sfdesk/tape_view.pion@stillfail")
+      .height(.By(fn() { Some(sf::wide_bar_h() + sf::tape_bar_over()) }), loc="src/sfdesk/tape_view.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/tape_view.pion@stillfail")
   }, loc="src/sfdesk/tape_view.pion@stillfail")
@@ -1650,9 +1659,9 @@ fn tape_side_shown(src : sfbase::Source, r : sfbase::ChatRef) -> (Array[String],
   match sfbase::chat_view_now(src, r) {
     Some(view) =>
     if (tape_goes.panel_of)() is None {
-      side_leaving(sfpages::chat_key(r)).unwrap_or(side_of(view, r))
+      side_leaving(sfpages::chat_key(r)).unwrap_or(side_visible_of(r, side_of(view, r)))
     } else {
-      side_of(view, r)
+      side_visible_of(r, side_of(view, r))
     }
     Option::None => ([], "")
   }
@@ -1733,11 +1742,7 @@ fn tape_side_edge(n : view::View, holder : view::View, src : sfbase::Source, tip
     sf::edge_node(n, fn() { sf::t("web-pages.workspace.resizeSidebar") }, fn() { tape_side_w(tape_room_now().tw, wide.side_w.get()) }, fn() { side_min }, fn() { tape_side_most(tape_room_now().tw) }, .Right, fn(said, _) {
       match said {
         .Dragging(x) | sf::Resized::Dropped(x) => wide.side_w.set(x)
-        .Twice =>
-        match sfbase::workspace_in_view(src).0 {
-          Some(w) => wide.side_w.set(side_default(side_group(src, w.id)))
-          Option::None => ()
-        }
+        .Twice => wide.side_w.set(side_own)
         sf::Resized::Pressed | .Untouched => ()
       }
     }, fn(h) {

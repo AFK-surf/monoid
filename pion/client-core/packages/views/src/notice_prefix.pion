@@ -1,0 +1,8 @@
+import "unicode_segment"
+
+/// The caller supplies the first 140 code points of an overflowing notice.
+/// Drop the cluster containing the last one to leave room for the ellipsis.
+pub fn notice_prefix(head : String) -> String {
+  let cut = unicode_segment::prev_grapheme_boundary(head, head.length()).unwrap_or(0)
+  head.slice(0, cut)
+}

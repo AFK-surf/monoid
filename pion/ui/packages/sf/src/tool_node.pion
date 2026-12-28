@@ -49,17 +49,22 @@ pub struct ToolSaid {
 /// to this one), drawn over its chosen ground, under its icon, in place of its own; none given, the one what holds it
 /// lends (rove_lent), if any. `progress`: while what it does goes on and says how far (Some, 0 to 1, as viewer_download
 /// draws a download coming), a ring in the ink's own in its icon's place saying how far (ring_shapes), faint and taking
-/// no press as a tool that cannot be pressed, read out still as itself; None, the tool. The node.
+/// no press as a tool that cannot be pressed, read out still as itself; None, the tool. `busy`: while what it does is
+/// under way and says not how far, a spinner in its icon's place, not faint (icon_at_work_node), a press on it its own
+/// still. The node.
 
-pub fn tool_node(parent : view::View, said : () -> ToolSaid, ink : () -> ViewerInk, corner : view::Live[Double], press : () -> Unit, tip? : TipLayer, lights? : Bool, ripples? : Bool, roving? : RovingHover, progress? : () -> Option[Double], loc~ : String = "") -> view::View {
+pub fn tool_node(parent : view::View, said : () -> ToolSaid, ink : () -> ViewerInk, corner : view::Live[Double], press : () -> Unit, tip? : TipLayer, lights? : Bool, ripples? : Bool, roving? : RovingHover, progress? : () -> Option[Double], busy? : () -> Bool, loc~ : String = "") -> view::View {
   let lights = match lights { Some(x) => x, None => true }
   let ripples = match ripples { Some(x) => x, None => false }
   let progress = match progress { Some(x) => x, None => fn() { Option::None } }
 
+  let at_work = busy.unwrap_or(fn() { false })
+  let refuses = fn() { said().disabled || progress() is Some(_) }
+
   // (what it says while what it does goes on: unable to be pressed, as viewer_download's ring is)
   let said = fn() {
     let s = said()
-    if progress() is Some(_) {
+    if progress() is Some(_) || at_work() {
       ToolSaid::{ ..s, disabled: true }
     } else {
       s
@@ -72,6 +77,9 @@ pub fn tool_node(parent : view::View, said : () -> ToolSaid, ink : () -> ViewerI
   }
   let rippled : signals::Ref[Option[PressLook]] = signals::ref_new(Option::None)
   let hand : signals::Ref[Option[TipHand]] = signals::ref_new(Option::None)
+  // (its side: a viewer's bar's tools' in its pill, in Comma's look a bar's key's)
+  let side = viewer_tool_side_of(parent)
+  let icon_in = (side - viewer_tool_icon) / 2.0
   let down : Option[(view::Drag) -> Unit] = if ripples {
     Some(fn(d) { if rippled.v is Some(r) { (r.down)(d) } })
   } else {
@@ -82,12 +90,12 @@ pub fn tool_node(parent : view::View, said : () -> ToolSaid, ink : () -> ViewerI
   } else {
     Option::None
   }
-  headless::toggle(made_for=loc, parent, .Button, fn() { said().label }, fn() { said().on }, fn(_) { press() }, disabled=fn() { said().disabled }, hold=headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { ui::pointing() is .Finger }, on_hold=fn() { if hand.v is Some(h) { (h.hold)() } }, on_lift=fn() { if hand.v is Some(h) { (h.lift)() } }, on_cancel=fn() { if hand.v is Some(h) { (h.cancel)() } }, down?=down, tapped?=tapped), fn(v, t) {
+  let made = headless::toggle(made_for=loc, parent, .Button, fn() { said().label }, fn() { said().on }, fn(_) { press() }, disabled=fn() { said().disabled }, hold=headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { ui::pointing() is .Finger }, on_hold=fn() { if hand.v is Some(h) { (h.hold)() } }, on_lift=fn() { if hand.v is Some(h) { (h.lift)() } }, on_cancel=fn() { if hand.v is Some(h) { (h.cancel)() } }, down?=down, tapped?=tapped), fn(v, t) {
     // (where the hand is on it, as a box's hovered look has it: a mouse's pointer over it, a finger pressing it; and
     // where the keyboard's focus shows on it, drawn as the hand on it is: the user, 2026-10-31「焦点就按 hover 样式来」;
     // none where it does not light, `lights` false)
     let lit = fn() {
-      t.focus_shown() ||
+      t.open() || t.focus_shown() ||
       (
         lights &&
         (match ui::pointing() {
@@ -102,7 +110,7 @@ pub fn tool_node(parent : view::View, said : () -> ToolSaid, ink : () -> ViewerI
       let i = ink()
       let under = if s.on { i.chosen } else { 0L }
       // (the hover ground its row's tools share: drawn by that, over this)
-      if roving is Some(_) {
+      if roving is Some(_) && !t.open() {
         return under
       }
       if !s.disabled && lit() {
@@ -116,11 +124,11 @@ pub fn tool_node(parent : view::View, said : () -> ToolSaid, ink : () -> ViewerI
       }
     }
     v
-    .width(.Is(Some(tool_side)), loc="src/controls/tool_node.pion@ui")
-    .height(.Is(Some(tool_side)), loc="src/controls/tool_node.pion@ui")
-    .padding(.Is((tool_icon_in, tool_icon_in, tool_icon_in, tool_icon_in)), loc="src/controls/tool_node.pion@ui")
+    .width(.Is(Some(side)), loc="src/controls/tool_node.pion@ui")
+    .height(.Is(Some(side)), loc="src/controls/tool_node.pion@ui")
+    .padding(.Is((icon_in, icon_in, icon_in, icon_in)), loc="src/controls/tool_node.pion@ui")
     .radius(corner, loc="src/controls/tool_node.pion@ui")
-    .alpha(.By(fn() { if said().disabled { tool_faint } else { 1.0 } }), loc="src/controls/tool_node.pion@ui")
+    .alpha(.By(fn() { if said().disabled && !at_work() { tool_faint } else { 1.0 } }), loc="src/controls/tool_node.pion@ui")
     .ground(.By(ground), loc="src/controls/tool_node.pion@ui")
     |> ignore
     // (what it shows inked as the hand is on it, pressed or on; else the ink's muted)
@@ -136,13 +144,13 @@ pub fn tool_node(parent : view::View, said : () -> ToolSaid, ink : () -> ViewerI
     // (the hover ground its row shares, under its icon)
     match roving {
       Some(r) =>
-      roving_hover_node(r, v, fn() { !said().disabled && lit() }, fn() { ink().hover }, corner, fn() {
+      roving_hover_node(r, v, fn() { !said().disabled && !t.open() && lit() }, fn() { ink().hover }, corner, fn() {
         ui::pointing() is .Finger
       }, loc="src/controls/tool_node.pion@ui")
       |> ignore
       Option::None => ()
     }
-    v.box(fn(i) {
+    let mark = v.box(fn(i) {
       i
       .width(.Is(Some(viewer_tool_icon)), loc="src/controls/tool_node.pion@ui")
       .height(.Is(Some(viewer_tool_icon)), loc="src/controls/tool_node.pion@ui")
@@ -158,7 +166,7 @@ pub fn tool_node(parent : view::View, said : () -> ToolSaid, ink : () -> ViewerI
       .tint(.By(fn() { if progress() is Some(_) { 0L } else { shown_ink() } }), loc="src/controls/tool_node.pion@ui")
       |> ignore
     }, loc="src/controls/tool_node.pion@ui")
-    |> ignore
+    if busy is Some(b) { icon_at_work_node(v, mark, viewer_tool_icon, shown_ink, b, loc="src/controls/tool_node.pion@ui") }
     // (a press's ripple over it and, where its ground is one of its own as it goes down (@ui.stands_alone, as the old
     // view's box's own_ground), its sink: picture_button's, @motion.ripple)
     rippled.v = if ripples {
@@ -171,6 +179,7 @@ pub fn tool_node(parent : view::View, said : () -> ToolSaid, ink : () -> ViewerI
       Option::None => Option::None
     }
   }, loc="src/controls/tool_node.pion@ui")
+  if busy is Some(b) { press_kept_node(made, refuses, b) } else { made }
 }
 
 ///|
@@ -191,10 +200,7 @@ pub fn icon_node(parent : view::View, name : String, size : Double, tint : view:
     .width(.Is(Some(size)), loc="src/controls/tool_node.pion@ui")
     .height(.Is(Some(size)), loc="src/controls/tool_node.pion@ui")
     .shapes(.By(fn() {
-      match icon_numbers(name()) {
-        Some(d) => icon_shapes(if weighed { icon_weighed(name(), d) } else { d }, size / 24.0, 0x000000FFL)
-        Option::None => []
-      }
+      icon_drawn(name(), size, 0x000000FFL, weighed~)
     }), loc="src/controls/tool_node.pion@ui")
     .drawn_as(.By(fn() { "/icon/" + name() + "/" }), loc="src/controls/tool_node.pion@ui")
     .tint(tint, loc="src/controls/tool_node.pion@ui")
@@ -205,10 +211,7 @@ pub fn icon_node(parent : view::View, name : String, size : Double, tint : view:
 ///|
 /// Icon `name`'s shapes as a tool draws it (viewer_tool_icon across), in no colour of their own (the node's tint).
 fn tool_shapes(name : String) -> Array[paint::Shape] {
-  match icon_numbers(name) {
-    Some(d) => icon_shapes(d, viewer_tool_icon / 24.0, 0x000000FFL)
-    Option::None => []
-  }
+  icon_drawn(name, viewer_tool_icon, 0x000000FFL)
 }
 ///|
 /// 复制 as a tool of a bar in `parent` (a file tab's tools' row, the whole window's viewer's bar): `copy` done at its

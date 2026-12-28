@@ -241,7 +241,7 @@ fn case_ask_one(src : sfbase::Source, station : String, screen : String, panels 
     }
   }
   let params = ({ let pairs = [("station", codec::Json::String(station)), ("screen", codec::Json::String(screen)), ("panel", codec::Json::Number(panel.to_double(), Option::None)), ("turn", codec::Json::Number(turn.to_double(), Option::None))]; collections::ordered_map_from_array(pairs) })
-  (src.call)("screen.chrome", codec::Json::Object(params), fn(r) {
+  let answered = fn(r : Result[codec::Json, codec::Json]) {
     if sfbase::workspace_is_revoked(ws) || screen_principal_for(station) != expected_principal {
       release_asked(true)
       return
@@ -287,7 +287,22 @@ fn case_ask_one(src : sfbase::Source, station : String, screen : String, panels 
         }
       }
     }
-  })
+  }
+  device_asks(fn() { (src.call)("screen.chrome", codec::Json::Object(params), answered) })
+}
+
+///|
+/// The corners of a simulator's picture inside its device case at `r`, turned with the case.
+fn case_panel_corners(k : DeviceCase, r : SRect) -> (Double, Double, Double, Double) {
+  let unit = sf::dmin(r.w, r.h) * case_corner_share
+  let corner = fn(i : Int) {
+    if k.corners.length() == 4 {
+      k.corners[(i + 4 - k.turn) % 4] * unit
+    } else {
+      0.0
+    }
+  }
+  (corner(0), corner(1), corner(2), corner(3))
 }
 
 ///|
@@ -311,15 +326,7 @@ fn device_cased_node(o : view::View, pg : ScreenPage, size : () -> Option[(Int, 
       SRect::{ x: ox + r.x * scale, y: oy + r.y * scale, w: r.w * scale, h: r.h * scale }
     }
     let picture = fn(name : String) { case_picture(k.station, k.key, k.turn, name) }
-    let corner = fn(r : SRect, i : Int) {
-      let unit = sf::dmin(r.w, r.h) * case_corner_share
-      if k.corners.length() == 4 {
-        k.corners[(i + 4 - k.turn) % 4] * unit
-      } else {
-        0.0
-      }
-    }
-    device_corners_node(c, pg, fn(r) { (corner(r, 0), corner(r, 1), corner(r, 2), corner(r, 3)) })
+    device_corners_node(c, pg, fn(r) { case_panel_corners(k, r) })
     let held = u.logs.buttons_held
     let downs : collections::OrderedMap[String, signals::Signal[Bool]] = collections::ordered_map_new()
     for b in k.buttons {

@@ -1,0 +1,505 @@
+// What a chat's leader is owed (opener_owed.pion) as stations hand it on, answers are late or lost, or two ask at once:
+// told once, and never lost.
+import "base_codec"
+import "host_mesh"
+import "job_runs"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// Chat `c` on one station, its leader `p` on the second and shown on the third too; `c`'s turn t1 ended.
+fn on_three(w : World) -> (OoStation, OoStation, OoStation) {
+  let (c, a, g) = om_three(w)
+  jno_must_run(g.db, "UPDATE sessions SET running=0,ws=NULL WHERE key='p'", [])
+  g.opened("st-a", "c", "", "p")
+  c.ends("c", "t1")
+  (c, a, g)
+}
+
+fn OoStation::over(self : OoStation) -> String {
+  ot_said(self.db, "SELECT CAST(over AS TEXT) AS said FROM opener_owed WHERE stage='owed'")
+}
+
+fn OoStation::looks(self : OoStation) -> Unit {
+  self.owner.notices.look = true
+  self.remote.tell_owed()
+}
+
+// Leader `p`'s turn `turn` had all that waits for it, and is over.
+fn OoStation::turn_reads(self : OoStation, turn : String) -> Unit {
+  self.given(turn)
+  debug_assert(owed_turn_over(self.db, self.owner.notices, "p", turn).is_ok(), "over")
+}
+
+// `to` takes what `from` asks it to, and `from` has yet to hear the answer (`oo_answers`).
+fn on_held(from : OoStation, to : OoStation) -> Unit {
+  while from.plane.input.try_recv() is Ok(Some(msg)) {
+    if !(msg is host_mesh::PlaneMessage::Ask(_, _, _, _, _, _)) { continue }
+    if msg is host_mesh::PlaneMessage::Ask(_, _, raw, _, _, reply) {
+      let ask = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }
+      reply.tell(Ok(host_mesh::PeerAnswer::of(to.asked(ask), None)))
+      return
+    }
+  }
+  panic("nothing asked")
+}
+
+fn OoStation::asked(self : OoStation, ask : base_codec::Json) -> base_codec::Json {
+  match peer_owed_at(self.db, self.remote.cloud_state(), OO_WS, ask, fn(p : String, t : String, o : OwedToOpener) -> Unit { self.remote.notify_owed(p, t, o, false) }) {
+    Ok(j) => j
+    Err(e) => panic(e.message)
+  }
+}
+
+// `c`, which never heard that another took it, asks `to`: a station from before says where its leader went, and no more.
+fn on_follows(c : OoStation, to : OoStation) -> Unit {
+  debug_assert(field(to.asked(on_ask(0)), "movedTo") == "", "taken")
+  jno_must_run(c.db, "UPDATE opener_owed SET stage='passed'", [])
+}
+
+fn on_ask(over : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("session", base_codec::json_str("c")), ("to", base_codec::json_str("p")), ("id", base_codec::json_str("t1:all_done")),
+    ("state", base_codec::json_str("all_done")), ("words", base_codec::json_str("words of t1")), ("over", base_codec::json_int(over)),
+  ])
+}
+
+fn on_none(all : Array[OoStation], why : String) -> Unit {
+  for s in all {
+    s.looks()
+    debug_assert(s.owes() == "" && s.heard("p").length() == 0, why + ", " + s.name + ": " + s.owes() + s.heard("p").join("|"))
+    s.close()
+  }
+}
+
+test "opener_owed: an answer that comes after its leader is back costs nothing" (w : World) {
+  station_sys::set_world(w)
+  for restarts in [false, true] {
+    let (c, a, g) = on_three(w)
+    debug_assert(oo_carry(c, a) == 1, "taken")
+    om_moves(a, g)
+    on_held(a, g)
+    om_moves(g, a)
+    debug_assert(oo_carry(g, a) == 1 && g.owes() == "" && a.over() == "3", "back: " + g.owes() + a.over())
+    oo_answers(a)
+    let a = if restarts { a.again(w) } else { a }
+    debug_assert(a.owes() == "c:t1:all_done" && a.heard("p").length() == 1, "told where it is: " + a.owes() + a.heard("p").join("|"))
+    a.turn_reads("p1")
+    on_none([a, c, g], "once")
+  }
+}
+
+test "opener_owed: a refusal that comes after its leader is back costs nothing" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  debug_assert(oo_carry(c, a) == 1, "taken")
+  om_moves(a, g)
+  let mut token = 0L
+  while a.plane.input.try_recv() is Ok(Some(msg)) { if msg is host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply) { token = reply.token } }
+  debug_assert(token > 0L, "asked")
+  jno_must_run(a.db, "DELETE FROM handed_over WHERE session='p'", [])
+  jno_must_run(a.db, "UPDATE sessions SET ws=NULL,archived_at=NULL WHERE key='p'", [])
+  let _ = a.asked(on_ask(2))
+  debug_assert(a.over() == "3", "back: " + a.over())
+  oo_refused(a, token, "p opened no chat c")
+  oo_answers(a)
+  debug_assert(a.owes() == "c:t1:all_done" && a.heard("p").length() == 1, a.owes() + a.heard("p").join("|"))
+  c.close()
+  a.close()
+  g.close()
+}
+
+test "opener_owed: one whose taking over was never heard of goes back and on again" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  debug_assert(oo_carry(c, a) == 1, "taken")
+  om_moves(a, g)
+  debug_assert(oo_carry(a, g, lost=true) == 1 && a.over() == "1" && g.over() == "2", a.over() + g.over())
+  om_moves(g, a)
+  debug_assert(oo_carry(g, a) == 1 && g.owes() == "" && a.over() == "3", "back: " + a.over())
+  om_moves(a, g)
+  a.looks()
+  debug_assert(oo_carry(a, g) == 1 && a.owes() == "" && g.over() == "4" && g.heard("p").length() == 1, "on again: " + a.owes() + g.over() + g.heard("p").join("|"))
+  g.turn_reads("p1")
+  on_none([g, a, c], "once")
+}
+
+test "opener_owed: asked of by the chat's station and by the one before at once, a leader is told once" (w : World) {
+  station_sys::set_world(w)
+  // (`first`: the station before is heard first; `read`: the leader read it in between)
+  for first in [true, false] {
+    for read in [true, false] {
+      let why = first.to_string() + "," + read.to_string()
+      let (c, a, g) = on_three(w)
+      debug_assert(oo_carry(c, a, lost=true) == 1 && c.owes() != "" && a.owes() != "", why)
+      om_moves(a, g)
+      let direct = fn() -> Unit {
+        on_follows(c, g)
+      }
+      let before = fn() -> Unit { debug_assert(oo_carry(a, g) == 1 && a.owes() == "", why + ", handed on: " + a.owes()) }
+      if first { before() } else { direct() }
+      debug_assert(g.heard("p").length() == 1, why)
+      if read { g.turn_reads("p1") }
+      if first { direct() } else { before() }
+      debug_assert(g.heard("p").length() == (if read { 0 } else { 1 }), why + ", again: " + g.heard("p").join("|"))
+      if !read { g.turn_reads("p1") }
+      on_none([g, a, c], why)
+    }
+  }
+}
+
+test "opener_owed: one asked over by as many as had it already is still told as its leader goes back" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  debug_assert(oo_carry(c, a, lost=true) == 1 && a.over() == "1", "taken, unheard")
+  om_moves(a, g)
+  on_follows(c, g)
+  debug_assert(g.over() == "1", "direct: " + g.over())
+  debug_assert(oo_carry(a, g) == 1 && a.owes() == "" && g.over() == "2", "handed on: " + g.over())
+  om_moves(g, a)
+  debug_assert(oo_carry(g, a) == 1 && g.owes() == "" && a.heard("p").length() == 1, "back: " + a.owes() + a.heard("p").join("|"))
+  a.turn_reads("p1")
+  on_none([a, c, g], "once")
+}
+
+test "opener_owed: one read is never told again, however many had it before those who ask" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  debug_assert(oo_carry(c, a) == 1, "taken")
+  for step in 1..<4 {
+    let (from, to) = if step % 2 == 1 { (a, g) } else { (g, a) }
+    om_moves(from, to)
+    debug_assert(oo_carry(from, to) == 1 && from.owes() == "" && to.over() == (step + 1).to_string(), "step " + step.to_string() + ": " + to.over())
+  }
+  g.turn_reads("p1")
+  for over in [0, 1, 2, 3, 1, 3, 4, 9] {
+    let _ = g.asked(on_ask(over))
+    debug_assert(g.owes() == "" && g.heard("p").length() == 0, over.to_string() + ": " + g.owes())
+  }
+  on_none([g, a, c], "once")
+}
+
+test "opener_owed: an answer that comes after the leader is back and read it is no word of its going on" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  debug_assert(oo_carry(c, a) == 1, "taken")
+  om_moves(a, g)
+  on_held(a, g)
+  om_moves(g, a)
+  a.looks()
+  a.reads("p")
+  debug_assert(a.owes() != "", "asked still: " + a.owes())
+  jno_must_run(a.db, "UPDATE opener_owed SET stage='read'", [])
+  oo_answers(a)
+  debug_assert(oo_carry(g, a) == 1 && a.owes() == "" && a.heard("p").length() == 0, "read: " + a.owes() + a.heard("p").join("|"))
+  on_none([a, g, c], "once")
+}
+
+test "opener_owed: one a turn has goes on with it as the same comes back" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  debug_assert(oo_carry(c, a) == 1, "taken")
+  a.given("p1")
+  let _ = a.asked(with_key(with_key(on_ask(2), "tries", base_codec::json_int(2)), "again", base_codec::json_int(1)))
+  debug_assert(a.over() == "3" && a.heard("p").length() == 0, a.over() + a.heard("p").join("|"))
+  debug_assert(ot_said(a.db, "SELECT turn||','||tries||','||again AS said FROM opener_owed WHERE written=0") == "p1,2,1", "as it was there")
+  debug_assert(owed_turn_over(a.db, a.owner.notices, "p", "p1").is_ok(), "over")
+  on_none([a, c, g], "once")
+}
+
+// (the chat's own station owes it first, and never took it from another)
+test "opener_owed: one back at the chat's own station and read there is not told as it is asked again" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  debug_assert(oo_carry(c, a, lost=true) == 1 && c.owes() != "", "taken, and not heard of")
+  c.chat("p")
+  jno_must_run(c.db, "UPDATE sessions SET running=0 WHERE key='p'", [])
+  jno_must_run(c.db, "UPDATE opened_chats SET parent_station=''", [])
+  let _ = c.asked(on_ask(1))
+  debug_assert(c.over() == "2", "back: " + c.over())
+  c.looks()
+  debug_assert(c.heard("p").length() == 1, "told: " + c.heard("p").join("|"))
+  c.turn_reads("p1")
+  let _ = c.asked(on_ask(1))
+  debug_assert(c.owes() == "" && c.heard("p").length() == 0, "asked again: " + c.owes())
+  a.close()
+  g.close()
+  c.close()
+}
+
+test "opener_owed: one handed on and read there is not told as it is asked again" (w : World) {
+  station_sys::set_world(w)
+  // (`before`: a station from before took it)
+  for before in [false, true] {
+    let (c, a, g) = on_three(w)
+    debug_assert(oo_carry(c, a) == 1, "taken")
+    om_moves(a, g)
+    debug_assert(oo_carry(a, g, lost=true) == 1 && g.over() == "2", "on: " + g.over())
+    if before { g.before(); debug_assert(station_store::opener_owed_ready(g.db).is_ok() && g.over() == "2", "moved: " + g.over()) }
+    om_moves(g, a)
+    debug_assert(oo_carry(g, a) == 1 && g.owes() == "", "back: " + g.owes())
+    a.looks()
+    a.turn_reads("p1")
+    om_moves(a, g)
+    // (by those that had it before, and by one that says as many as had it as it went on from here)
+    for over in [1, 2] {
+      let _ = g.asked(on_ask(over))
+      debug_assert(g.owes() == "" && g.heard("p").length() == 0, before.to_string() + ", asked again by " + over.to_string() + ": " + g.owes())
+    }
+    on_none([g, a, c], "once")
+  }
+}
+
+// The store as a station from before `opener_owed` keeps it: what is owed in the row of the chat, and that it was told.
+fn OoStation::before(self : OoStation) -> Unit {
+  let on = job_runs::RunsDb::of(self.db)
+  debug_assert(station_store::hub_inbox_ensure(self.db).is_ok())
+  if !(self.db.has_column("opened_chats", "owed") is Ok(true)) { jno_must_run(self.db, "ALTER TABLE opened_chats ADD COLUMN owed TEXT", []) }
+  let waits = match job_runs::opener_owed_waiting(on) { Ok(l) => l; Err(e) => panic(e.message) }
+  for w in waits {
+    let owed = match job_runs::opener_owed_list(on, w.0, w.1) { Ok(l) => l; Err(e) => panic(e.message) }
+    jno_must_run(self.db, "UPDATE opened_chats SET owed=?3 WHERE parent=?1 AND child=?2", [base_codec::json_str(w.0), base_codec::json_str(w.1), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(owed)))])
+  }
+  jno_must_run(self.db, "INSERT OR IGNORE INTO hub_relay_dedup(source_peer,workspace_id,method,target,relay_key,at) SELECT '',?1,'session.notice',parent,child||char(10)||id,1 FROM opener_owed", [base_codec::json_str(OO_WS)])
+  jno_must_run(self.db, "DROP TRIGGER opener_owed_let_go", [])
+  jno_must_run(self.db, "DROP TABLE opener_owed", [])
+}
+
+// What a station from before wrote down: that it took one, and by how many others had it; never that it handed it on.
+test "opener_owed: one a station from before took and handed on is told as it comes back, not as it is asked again" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  debug_assert(oo_carry(c, a) == 1, "taken")
+  om_moves(a, g)
+  debug_assert(oo_carry(a, g) == 1 && a.owes() == "", "on")
+  a.before()
+  debug_assert(station_store::opener_owed_ready(a.db).is_ok())
+  om_moves(g, a)
+  let _ = a.asked(on_ask(0))
+  debug_assert(a.owes() == "", "asked again: " + a.owes())
+  debug_assert(oo_carry(g, a) == 1 && a.heard("p").length() == 1 && a.owes() != "", "back: " + a.owes())
+  a.turn_reads("p1")
+  let _ = a.asked(on_ask(2))
+  on_none([a, g, c], "once")
+}
+
+test "opener_owed: a chat's hand-over given up leaves what its leader read meanwhile read, and the rest owed" (w : World) {
+  station_sys::set_world(w)
+  for read in [true, false] {
+    let (c, a, g) = on_three(w)
+    debug_assert(oo_carry(c, a) == 1, "taken")
+    let mut state = station_store::HandoverImportState::new(c.name, c.data, a.data, "coming:" + OO_WS, here_station=Some(a.name), home_ws=OO_WS)
+    for table in ["sessions", "opened_chats"] {
+      let rows = match station_store::chat_page(c.db, table, base_codec::json_str("c"), keys=["c"]) { Ok(r) => r; Err(e) => panic(e.message) }
+      debug_assert(rows.length() == 1, table)
+      state = match station_store::import_rows_tx(a.db, state, table, rows) { Ok(r) => r.1; Err(e) => panic(e.message) }
+    }
+    debug_assert(a.owes() == "c:t1:all_done", "come: " + a.owes())
+    if read { a.turn_reads("p1") }
+    debug_assert(a.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::drop_import_in_tx(t, state) }).is_ok(), "given up")
+    debug_assert(a.owes() == (if read { "" } else { "c:t1:all_done" }), "as it is now: " + a.owes())
+    hand_ins_ended(a.owner)
+    a.remote.tell_owed()
+    debug_assert(a.heard("p").length() == (if read { 0 } else { 1 }), a.heard("p").join("|"))
+    c.close()
+    a.close()
+    g.close()
+  }
+}
+
+// (a station from before wrote down each time it took one, by how many had it)
+test "opener_owed: one a station from before took more than once is told again only as it comes back once more" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  debug_assert(station_store::hub_inbox_ensure(a.db).is_ok())
+  jno_must_run(a.db, "INSERT INTO hub_relay_dedup(source_peer,workspace_id,method,target,relay_key,at) VALUES('',?1,'session.notice','p',?2,1),('',?1,'session.notice.over','p',?2||char(10)||'000002',1)", [base_codec::json_str(OO_WS), base_codec::json_str("c\nt1:all_done")])
+  for over in [0, 1, 2] {
+    let _ = a.asked(on_ask(over))
+    debug_assert(a.owes() == "" && a.heard("p").length() == 0, over.to_string() + ": " + a.owes())
+  }
+  let _ = a.asked(on_ask(3))
+  debug_assert(a.owes() != "" && a.heard("p").length() == 1, "back: " + a.owes())
+  c.close()
+  a.close()
+  g.close()
+}
+
+// Chat `c` goes from `from` to `to`, the station of its leader.
+fn on_child_goes(from : OoStation, to : OoStation) -> Unit {
+  to.chat("c")
+  let row = match from.db.first("SELECT * FROM opened_chats WHERE child_station='' AND child='c'", []) { Ok(Some(r)) => handoff_row_to_json(r); _ => panic("no row") }
+  debug_assert(to.db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] { handoff_chat_put_opened(t, "c", row, from.name, to.name, "") }).is_ok(), "comes")
+  debug_assert(to.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::opened_chats_here(t, "c") }).is_ok(), "is here")
+}
+
+test "opener_owed: one asked over as its chat comes is owed here no more once that is answered" (w : World) {
+  station_sys::set_world(w)
+  for refused in [false, true] {
+    let (c, a, g) = on_three(w)
+    debug_assert(oo_carry(c, a) == 1 && a.owes() == "c:t1:all_done", "taken")
+    om_moves(a, g)
+    let mut token = 0L
+    if refused {
+      while a.plane.input.try_recv() is Ok(Some(msg)) { if msg is host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply) { token = reply.token } }
+      debug_assert(token > 0L, "asked")
+    } else { on_held(a, g) }
+    on_child_goes(c, a)
+    debug_assert(a.owes() == "c:t1:all_done", "in its row here: " + a.owes())
+    if refused { oo_refused(a, token, "p opened no chat c") }
+    oo_answers(a)
+    debug_assert(a.owes() == "", "answered: " + a.owes())
+    if !refused { g.turn_reads("p1") }
+    om_moves(g, a)
+    if refused {
+      // (read nowhere: one that had it too brings it back)
+      let _ = a.asked(on_ask(2))
+      debug_assert(a.owes() == "c:t1:all_done" && a.heard("p").length() == 1, "told after all: " + a.owes())
+      a.turn_reads("p2")
+    }
+    on_none([a, g, c], "once")
+  }
+}
+
+test "opener_owed: one asked over as its chat goes is told where its leader is, wherever either went since" (w : World) {
+  station_sys::set_world(w)
+  for since in ["", "chat", "leader"] {
+    let (c, a, g) = on_three(w)
+    on_child_goes(c, a)
+    if since == "chat" { jno_must_run(a.db, "INSERT INTO handed_over(session,station,ws,at) VALUES('c','st-d',?1,1)", [base_codec::json_str(OO_WS)]) }
+    let to = if since == "leader" {
+      om_moves(a, g)
+      jno_must_run(g.db, "UPDATE opened_chats SET child_station=?1 WHERE child='c'", [base_codec::json_str(a.name)])
+      g
+    } else { a }
+    debug_assert(oo_carry_any(c, [a, g]) == (if since == "leader" { 2 } else { 1 }), since + ": asked")
+    debug_assert(c.owes() == "" && to.owes() == "c:t1:all_done" && to.heard("p").length() == 1, since + ": told: " + c.owes() + to.owes())
+    to.turn_reads("p1")
+    on_none([a, c, g], since)
+  }
+}
+
+test "opener_owed: a compaction that failed is told as its chat goes only to who leads it" (w : World) {
+  station_sys::set_world(w)
+  for led in ["1", "0", "NULL"] {
+    let (c, a, g) = on_three(w)
+    on_child_goes(c, a)
+    jno_must_run(a.db, "UPDATE opened_chats SET led=" + led, [])
+    let ask = with_key(with_key(on_ask(0), "method", base_codec::json_str("session.notice")), "state", base_codec::json_str(OPENER_COMPACT_FAILED))
+    let said = match peer_notice(a.remote, a.remote.cloud_state(), OO_WS, c.name, ask) { Ok(j) => j; Err(e) => panic(e.message) }
+    debug_assert((prop(said, "told") is Bool(true)) == (led == "1") && a.heard("p").length() == (if led == "1" { 1 } else { 0 }), led + ": " + base_codec::json_stringify(said))
+    c.close()
+    a.close()
+    g.close()
+  }
+}
+
+test "opener_owed: one a leader has is read by it though the row that owes it names another station since" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  debug_assert(oo_carry(c, a) == 1, "taken")
+  om_moves(a, g)
+  on_held(a, g)
+  debug_assert(g.heard("p").length() == 1 && g.over() == "2", "on: " + g.over())
+  on_child_goes(c, a)
+  a.looks()
+  on_child_goes(a, g)
+  // (what the chat's station before asked meanwhile makes the row of the one before that its own)
+  let ask = with_key(with_key(on_ask(1), "method", base_codec::json_str("session.notice")), "cameFrom", base_codec::json_arr([base_codec::json_str(c.name)]))
+  debug_assert(peer_notice(g.remote, g.remote.cloud_state(), OO_WS, a.name, ask).is_ok() && g.owes() == "c:t1:all_done", "renamed: " + g.owes())
+  g.turn_reads("p1")
+  debug_assert(g.owes() == "", "read: " + g.owes())
+  oo_answers(a)
+  on_none([g, a, c], "once")
+}
+
+// `c` comes from `from` to `to` in a whole hand-over, given up before it is done unless `done`.
+fn on_comes(from : OoStation, to : OoStation, done : Bool) -> Unit {
+  let mut state = station_store::HandoverImportState::new(from.name, from.data, to.data, "coming:" + OO_WS, here_station=Some(to.name), home_ws=OO_WS)
+  for table in ["sessions", "opened_chats"] {
+    let rows = match station_store::chat_page(from.db, table, base_codec::json_str("c"), keys=["c"]) { Ok(r) => r; Err(e) => panic(e.message) }
+    state = match station_store::import_rows_tx(to.db, state, table, rows) { Ok(r) => r.1; Err(e) => panic(e.message) }
+  }
+  if !done { debug_assert(to.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::drop_import_in_tx(t, state) }).is_ok(), "given up") }
+}
+
+test "opener_owed: a chat that comes back to a station that has its row still leaves its leader owed what it was, given up or not" (w : World) {
+  station_sys::set_world(w)
+  // (`led`: whether the one left from before names the same leader)
+  for done in [true, false] {
+    for led in [true, false] {
+      let why = done.to_string() + "," + led.to_string()
+      let (c, a, g) = on_three(w)
+      debug_assert(oo_carry(c, a) == 1, "taken")
+      a.opened("", "c", if led { "" } else { "st-z" }, "p")
+      on_comes(c, a, done)
+      let rows = ot_said(a.db, "SELECT group_concat(child_station) AS said FROM (SELECT child_station FROM opened_chats ORDER BY child_station)")
+      debug_assert(rows == (if done { "" } else { ",st-a" }), why + ", rows " + rows)
+      debug_assert(a.owes() == "c:t1:all_done", why + ": " + a.owes())
+      a.turn_reads("p1")
+      on_none([a, c, g], why)
+    }
+  }
+}
+
+test "opener_owed: one taken where the leader was is not told where it went, but as it comes back" (w : World) {
+  station_sys::set_world(w)
+  for read in [true, false] {
+    let (c, a, g) = on_three(w)
+    debug_assert(oo_carry(c, a, lost=true) == 1 && c.owes() != "", "taken, unheard")
+    if read { a.turn_reads("p1") }
+    om_moves(a, g)
+    c.remote.opener_asks_tick(0L, peer=a.name)
+    debug_assert(oo_carry_any(c, [a, g]) == 1 && c.owes() == "" && g.heard("p").length() == 0, "it has it: " + c.owes())
+    if !read {
+      // (raised as where the leader is)
+      debug_assert(field(a.asked(on_ask(1)), "movedTo") == "" && a.over() == "2", "raised: " + a.over())
+      // (asked over before it was raised: once more after)
+      debug_assert(oo_carry(a, g) == 2 && a.owes() == "" && g.heard("p").length() == 1, "handed on: " + a.owes())
+      for over in [0, 1] { debug_assert(field(a.asked(on_ask(over)), "movedTo") == "", "handed on already") }
+      debug_assert(field(a.asked(on_ask(3)), "movedTo") == g.name && a.owes() == "", "back, and to be told where its leader is")
+      g.turn_reads("p1")
+    }
+    on_none([a, g, c], read.to_string())
+  }
+}
+
+test "opener_owed: a refusal of what the chat's own station asked costs nothing of one that is back there" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  let mut token = 0L
+  while c.plane.input.try_recv() is Ok(Some(msg)) { if msg is host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply) { token = reply.token } }
+  debug_assert(token > 0L, "asked")
+  c.chat("p")
+  jno_must_run(c.db, "UPDATE sessions SET running=0 WHERE key='p'", [])
+  jno_must_run(c.db, "UPDATE opened_chats SET parent_station=''", [])
+  let _ = c.asked(on_ask(1))
+  debug_assert(c.over() == "2", "back: " + c.over())
+  oo_refused(c, token, "p opened no chat c on that station")
+  oo_answers(c)
+  debug_assert(c.owes() == "c:t1:all_done", "owed still: " + c.owes())
+  c.close()
+  a.close()
+  g.close()
+}
+
+test "opener_owed: giving up on a leader that went on and on costs nothing of one that came back meanwhile" (w : World) {
+  station_sys::set_world(w)
+  for back in [false, true] {
+    let (c, a, g) = on_three(w)
+    if back { jno_must_run(c.db, "UPDATE opener_owed SET over=2", []) }
+    let mut asked = 0
+    while c.plane.input.try_recv() is Ok(Some(msg)) {
+      if msg is host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply) {
+        asked += 1
+        reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("told", base_codec::json_bool(false)), ("movedTo", base_codec::json_str("st-x" + asked.to_string()))]), None)))
+        oo_answers(c)
+        if asked == OPENER_MOVED_HOPS { break }
+      }
+    }
+    debug_assert(asked == OPENER_MOVED_HOPS, "asked " + asked.to_string())
+    debug_assert(c.owes() == (if back { "c:t1:all_done" } else { "" }), back.to_string() + ": " + c.owes())
+    c.close()
+    a.close()
+    g.close()
+  }
+}

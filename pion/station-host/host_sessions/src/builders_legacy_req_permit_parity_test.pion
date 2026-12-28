@@ -51,7 +51,8 @@ fn blr_err(e : builders_core::StepError) -> String {
   builders_core::format_step_response("blr", Err(e))
 }
 
-test "p3br: builders-legacy: legacy-edits Fallback->repair->retry, 20 backfill kinds, chat-share 1e400/share_step, and 3-conn login_card_meta.offset resume" {
+test "p3br: builders-legacy: legacy-edits Fallback->repair->retry, 20 backfill kinds, chat-share 1e400/share_step, and 3-conn login_card_meta.offset resume" (w : World) {
+  station_sys::set_world(w)
   // 1. legacy-edits Fallback -> repair -> retry succeeds; legacy-said & session-backfill never emit fallback
   {
     let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }

@@ -1,5 +1,10 @@
 import "base_codec"
 
+/// `copies_shown` as the overview's JSON holds it, before its shape.
+fn present_copies(v : base_codec::Json, c : PresentClock) -> Option[base_codec::Json] {
+  match copies_shown(v, c) { Some(cp) => copies_json_of(cp); None => None }
+}
+
 fn b6e2a_copies(json : String) -> base_codec::Json {
   let raw = match base_codec::json_parse(json) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -37,7 +42,7 @@ test "B6e-2a copies: backup rows use the last completed backup and report partia
   b6e2a_copies_field(rows[0], "line", "正在第一次备份")
   b6e2a_copies_field(rows[1], "line", "还没备份上：版本太旧")
   b6e2a_copies_field(rows[2], "line", "2 分钟前备份过，正在跟上")
-  b6e2a_copies_field(b6e2a_copies("{}"), "line", "再加一台 station 就会自动备份")
+  b6e2a_copies_field(b6e2a_copies("{}"), "line", "还没有其他 Station 能存备份")
   let stopped = b6e2a_copies("{\"stopped\":{\"error\":\"SQLITE_FULL\",\"tries\":3,\"reason\":\"full\"}," + keepers + "}")
   b6e2a_copies_field(stopped, "line", "备份停了：磁盘满了，会自己再试")
   b6e2a_copies_field(stopped, "level", "red")
@@ -70,6 +75,38 @@ test "B6e-2a copies: restore progress and failures replace the matching offer" {
   b6e2a_copies_field(b6e2a_copies(done + "},\"keepers\":[{\"name\":\"Cedar\",\"to\":7,\"at\":480000}]}"), "line", "已备份到 Cedar · 2 分钟前")
 }
 
+test "cloud backup cleanup capability survives a partial station overview" {
+  for raw in ["true", "false", "null", "\"true\""] {
+    let shown = b6e2a_copies("{\"manage\":true,\"backup\":{\"canCompact\":" + raw + ",\"s3\":[{\"id\":\"r2\"}]}}")
+    let got = cj_get(cj_at(shown, "backup"), "canCompact")
+    match (raw, got) {
+      ("true", Some(base_codec::Json::Bool(true))) => ()
+      ("true", _) => panic("cleanup capability of " + raw)
+      (_, None) => ()
+      _ => panic("cleanup capability of " + raw)
+    }
+  }
+}
+
+test "S3 snapshot version is kept only as a nonempty string" {
+  let current = cj_at(b6e2a_copies("{\"backup\":{\"s3Version\":\"snapshot-1\"}}"), "backup")
+  b6e2a_copies_field(current, "s3Version", "snapshot-1")
+  let legacy = cj_at(b6e2a_copies("{\"backup\":{}}"), "backup")
+  if cj_get(legacy, "s3Version") is Some(_) { panic("old station must omit the version") }
+  for raw in ["null", "42", "\"\"", "{}"] {
+    let backup = cj_at(b6e2a_copies("{\"backup\":{\"s3Version\":" + raw + "}}"), "backup")
+    if cj_get(backup, "s3Version") is Some(_) { panic("invalid version: " + raw) }
+  }
+}
+
+test "S3 target options keep explicit false and default missing fields to true" {
+  let view = b6e2a_copies("{\"backup\":{\"s3\":[{\"id\":\"legacy\"},{\"id\":\"updated\",\"forcePathStyle\":false,\"includeTranscripts\":false}]}}")
+  let targets = cj_arr(cj_at(view, "backup"), "s3")
+  for key in ["forcePathStyle", "includeTranscripts"] {
+    if !cj_true(targets[0], key) || !cj_false(targets[1], key) { panic("S3 view changed " + key) }
+  }
+}
+
 test "B6e-2a copies: S3-only, mixed, failed, unconfigured and restore offers" {
   let target = "{\"id\":\"r2\",\"name\":\"Cloudflare R2\",\"to\":7,\"at\":480000"
   let settings = "{\"to\":7,\"backup\":{\"mode\":\"manual\",\"stations\":[],\"s3\":["
@@ -95,10 +132,28 @@ test "B6e-2a copies: S3-only, mixed, failed, unconfigured and restore offers" {
       panic("evictArchivedAfterDays of " + raw)
     }
   }
+  // Whether the viewer may change the S3 targets, as the station said it: a station from before says nothing.
+  for row in [("true", "true"), ("false", "false"), ("null", ""), ("1", "")] {
+    let (raw, want) = row
+    let got = cj_get(cj_at(b6e2a_copies("{\"to\":7,\"backup\":{\"mode\":\"auto\",\"canEditS3\":" + raw + "}}"), "backup"), "canEditS3")
+    if (match got { Some(v) => base_codec::json_stringify(v); None => "" }) != want {
+      panic("canEditS3 of " + raw)
+    }
+  }
+  // What a workspace is told of the targets that are another's now, and their owner of what still lies in them.
+  let moved = cj_at(b6e2a_copies("{\"to\":7,\"backup\":{\"mode\":\"auto\",\"s3StoppedAt\":480000,\"s3Returning\":{\"left\":3,\"short\":4096},\"s3\":[" + target + ",\"othersHeld\":2}]}}"), "backup")
+  if cj_string(moved, "s3Stopped") != Some("1月1日 00:08") || cj_num(cj_at(moved, "s3Returning"), "left") != Some(3.0) || cj_num(cj_at(moved, "s3Returning"), "short") != Some(4096.0) || cj_num(cj_arr(moved, "s3")[0], "othersHeld") != Some(2.0) {
+    panic("a stopped backup: " + base_codec::json_stringify(moved))
+  }
+  let settled = cj_at(b6e2a_copies("{\"to\":7,\"backup\":{\"mode\":\"auto\",\"s3StoppedAt\":null,\"s3Returning\":{\"left\":0},\"s3\":[" + target + ",\"othersHeld\":0}]}}"), "backup")
+  if !cj_get(settled, "s3Stopped").is_none() || !cj_get(settled, "s3Returning").is_none() || !cj_get(cj_arr(settled, "s3")[0], "othersHeld").is_none() {
+    panic("nothing stopped: " + base_codec::json_stringify(settled))
+  }
+  if !cj_get(backup, "canEditS3").is_none() { panic("no canEditS3 from a station before it") }
   let failed = b6e2a_copies(settings + target + ",\"error\":\"AccessDenied\",\"reason\":\"error\"}]}}")
   b6e2a_copies_field(cj_arr(cj_at(failed, "backup"), "s3")[0], "statusLine", "同步失败")
   let none = b6e2a_copies(settings + "]}}")
-  b6e2a_copies_field(none, "line", "未配置备份目标")
+  b6e2a_copies_field(none, "line", "没有备份到其他 Station")
   let offer = b6e2a_copies("{\"empty\":true,\"manage\":true,\"restorable\":{\"copies\":[{\"station\":\"old\",\"name\":\"Old Mac\",\"gen\":\"1-abcdef01\",\"chats\":128,\"from\":[{\"s3\":\"r2\",\"name\":\"Cloudflare R2\"}]}]}}")
   let row = cj_arr(offer, "offers")[0]
   b6e2a_copies_field(row, "line", "Old Mac 的 128 个聊天 · 来自 Cloudflare R2")
@@ -139,5 +194,131 @@ test "B6e-2a copies: retirement and intake show each step and permissions" {
   }
   for i in 0..<words.length() {
     b6e2a_copies_field(rows[i], "line", words[i])
+  }
+}
+
+test "B6e-2a copies: tier and route describe only current replicas and old stations omit content settings" {
+  let peers = "\"keepers\":[{\"station\":\"d\",\"path\":\"direct\",\"tier\":\"chat\",\"at\":540000,\"to\":7},{\"station\":\"r\",\"path\":\"relay\",\"tier\":\"chat\",\"at\":540000,\"to\":7}]"
+  let light = b6e2a_copies("{\"to\":7," + peers + ",\"backup\":{\"includeAttachments\":false,\"includeTranscripts\":true,\"s3\":[{\"id\":\"r2\",\"includeAttachments\":false,\"includeTranscripts\":false}]}}")
+  if !cj_true(light, "lightOnly") { panic("missing light-only flag") }
+  for extra in [",\"stopped\":{}", ",\"backup\":{\"s3\":[{\"id\":\"r2\",\"name\":\"R2\",\"at\":540000,\"to\":7}]}"] {
+    if cj_true(b6e2a_copies("{\"to\":7," + peers + extra + "}"), "lightOnly") { panic("unexpected light-only warning") }
+  }
+  let rows = cj_arr(light, "keepers")
+  b6e2a_copies_field(rows[0], "path", "direct")
+  b6e2a_copies_field(rows[1], "tier", "chat")
+  b6e2a_copies_field(rows[0], "line", "跨网直连轻量聊天备份，1 分钟前已备份到最新")
+  b6e2a_copies_field(rows[1], "line", "中继保底轻量聊天备份，1 分钟前已备份到最新")
+  if !pcp_str(light, "line").starts_with("聊天已轻量备份到 另一台 station (d) 和 另一台 station (r)（1 分钟前）") { panic("light summary") }
+  let backup = cj_at(light, "backup")
+  let target = cj_arr(backup, "s3")[0]
+  if !cj_false(backup, "includeAttachments") || !cj_true(backup, "includeTranscripts") || !cj_false(target, "includeAttachments") || !cj_false(target, "includeTranscripts") { panic("backup content") }
+  let full = b6e2a_copies("{\"to\":7,\"keepers\":[{\"station\":\"a\",\"path\":\"lan\",\"tier\":\"full\",\"at\":540000,\"to\":7}]}")
+  b6e2a_copies_field(cj_arr(full, "keepers")[0], "line", "局域网完整备份，1 分钟前已备份到最新")
+  if cj_true(full, "lightOnly") { panic("LAN backup") }
+  for choice in [("true", "true", "局域网完整备份"), ("true", "false", "局域网备份（含原图，不含执行历史）"), ("false", "true", "局域网备份（含执行历史，不含原图）"), ("false", "false", "局域网轻量聊天备份")] {
+    let lan = b6e2a_copies("{\"to\":7,\"keepers\":[{\"station\":\"a\",\"path\":\"lan\",\"tier\":\"full\",\"at\":540000,\"to\":7}],\"backup\":{\"includeAttachments\":" + choice.0 + ",\"includeTranscripts\":" + choice.1 + "}}")
+    b6e2a_copies_field(cj_arr(lan, "keepers")[0], "line", choice.2 + "，1 分钟前已备份到最新")
+  }
+  b6e2a_copies_field(full, "line", "已备份到 另一台 station (a) · 1 分钟前")
+  let old = b6e2a_copies("{\"to\":7," + peers + ",\"backup\":{\"s3\":[{\"id\":\"s\",\"to\":7,\"at\":540000}]}}")
+  let b = cj_at(old, "backup")
+  if !pcp_str(old, "line").starts_with("已备份到") || cj_get(b, "includeAttachments").is_some() || cj_get(b, "includeTranscripts").is_some() || !cj_true(cj_arr(b, "s3")[0], "includeAttachments") { panic("old defaults") }
+}
+
+test "copies: a station with no name is another station, told from others by the start of its id, never the id alone" {
+  let got = b6e2a_copies("{\"to\":7,\"keepers\":[{\"station\":\"c0ffee1200aa\",\"to\":7,\"at\":540000}],\"backup\":{\"mode\":\"manual\",\"stations\":[\"c0ffee1200aa\",\"badcafe77001\"],\"peers\":[{\"station\":\"c0ffee1200aa\"},{\"station\":\"b1\",\"name\":\"Cedar\"}]}}")
+  let backup = cj_at(got, "backup")
+  let peers = cj_arr(backup, "peers")
+  b6e2a_copies_field(peers[0], "name", "另一台 station (c0ffee)")
+  b6e2a_copies_field(peers[1], "name", "Cedar")
+  b6e2a_copies_field(cj_arr(got, "keepers")[0], "name", "另一台 station (c0ffee)")
+  let text = base_codec::json_stringify(cj_at(backup, "settingsSummary"))
+  if !text.contains("另一台 station (c0ffee)") || !text.contains("另一台 station (badcaf)") { panic("each told apart: " + text) }
+}
+
+fn b6e2a_backup(settings : String, peers : String, s3 : String) -> base_codec::Json {
+  b6e2a_copies("{\"to\":7,\"backup\":{" + settings + ",\"peers\":[" + peers + "],\"s3\":[" + s3 + "]}}")
+}
+
+// What a station sends of its settings, whichever build it is: what is in force there, so an unset station from before
+// station backup was off by default says `auto` and one from after says `manual` with no station
+// (station_replica_test.pion, replica-s3.test.ts hold each side's bytes).
+test "copies: a station says whether its backups go to others, from builds with either default" {
+  let cedar = "{\"station\":\"a\",\"name\":\"Cedar\",\"acceptOthers\":true,\"online\":true}"
+  let r2 = "{\"id\":\"r2\",\"name\":\"Cloudflare R2\",\"to\":7,\"at\":480000}"
+  let off = "\"mode\":\"manual\",\"stations\":[],\"acceptOthers\":false"
+  let auto = "\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":true"
+  for row in [
+    ("new station, unset", off, "没有备份到其他 Station", "未开启互备 · 不接收他人备份"),
+    ("old station, unset", auto, "还没备份好", "自动互备（2 台） · 接收互备"),
+    ("auto chosen", "\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":false", "还没备份好", "自动互备（2 台） · 不接收他人备份"),
+    ("stations chosen", "\"mode\":\"manual\",\"stations\":[\"a\"],\"acceptOthers\":false", "还没备份好", "手动互备：Cedar · 不接收他人备份"),
+    ("turned off", "\"mode\":\"manual\",\"stations\":[],\"acceptOthers\":true", "没有备份到其他 Station", "未开启互备 · 接收互备"),
+  ] {
+    let (what, settings, line, summary) = row
+    let shown = b6e2a_backup(settings, cedar, "")
+    if cj_string(shown, "line") != Some(line) || cj_string(cj_at(shown, "backup"), "settingsSummary") != Some(summary) { panic(what + ": " + base_codec::json_stringify(shown)) }
+    b6e2a_copies_field(shown, "level", "amber")
+    // R2 goes on by itself, whatever goes to other stations.
+    let stored = b6e2a_backup(settings, cedar, r2)
+    b6e2a_copies_field(stored, "line", "已备份到 Cloudflare R2 · 2 分钟前")
+    b6e2a_copies_field(stored, "level", "ok")
+  }
+}
+
+test "copies: no station takes backups only where each said so" {
+  let auto = "\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":true"
+  let declines = "{\"station\":\"a\",\"name\":\"Cedar\",\"acceptOthers\":false,\"online\":true}"
+  let away = "{\"station\":\"b\",\"name\":\"Aspen\",\"acceptOthers\":false,\"online\":false}"
+  // (one not heard from: a station says `true` of it, and one that says nothing is no refusal either)
+  let unheard = "{\"station\":\"c\",\"name\":\"Birch\",\"acceptOthers\":true,\"online\":false}"
+  let unsaid = "{\"station\":\"d\",\"name\":\"Elm\",\"online\":true}"
+  let none_takes = "其他 Station 现在都不接收备份"
+  for row in [
+    (declines, none_takes, "自动互备（没有 Station 接收）"),
+    (declines + "," + away, none_takes, "自动互备（没有 Station 接收）"),
+    (declines + "," + unheard, "还没备份好", "自动互备（2 台）"),
+    (declines + "," + unsaid, "还没备份好", "自动互备（2 台）"),
+    ("", "还没有其他 Station 能存备份", "自动互备（2 台）"),
+  ] {
+    let shown = b6e2a_backup(auto, row.0, "")
+    b6e2a_copies_field(shown, "line", row.1)
+    b6e2a_copies_field(cj_at(shown, "backup"), "settingsSummary", row.2 + " · 接收互备")
+  }
+  b6e2a_copies_field(b6e2a_backup("\"mode\":\"manual\",\"stations\":[],\"acceptOthers\":false", declines, ""), "line", "没有备份到其他 Station")
+}
+
+test "copies: no station taking backups never speaks over R2, a stop, a restore or a station chosen by hand" {
+  let declines = "\"acceptOthers\":false,\"peers\":[{\"station\":\"a\",\"name\":\"Cedar\",\"acceptOthers\":false,\"online\":true},{\"station\":\"b\",\"name\":\"Aspen\",\"acceptOthers\":false,\"online\":false}]"
+  let auto = "\"mode\":\"auto\",\"stations\":[]," + declines
+  let off = "\"mode\":\"manual\",\"stations\":[]," + declines
+  let shown = fn(beside : String, settings : String, s3 : String) { b6e2a_copies("{\"to\":7," + beside + "\"backup\":{" + settings + ",\"s3\":[" + s3 + "]}}") }
+  let r2 = "{\"id\":\"r2\",\"name\":\"Cloudflare R2\",\"to\":7,\"at\":480000}"
+  let r2_failed = "{\"id\":\"r2\",\"name\":\"Cloudflare R2\",\"to\":0,\"error\":\"AccessDenied\",\"reason\":\"error\"}"
+  let stopped = "\"stopped\":{\"error\":\"SQLITE_FULL\",\"tries\":3,\"reason\":\"full\"},"
+  let restored = "\"restored\":{\"origin\":\"old\",\"name\":\"Old Mac\",\"at\":480000,\"rows\":{\"threads\":128}},"
+  for pair in [(auto, "自动互备（没有 Station 接收）"), (off, "未开启互备")] {
+    let (settings, summary) = pair
+    for row in [
+      ("", r2, "已备份到 Cloudflare R2 · 2 分钟前", "ok"),
+      ("", r2_failed, "还没备份好 · Cloudflare R2 出错了", "amber"),
+      (stopped, "", "备份停了：磁盘满了，会自己再试", "red"),
+      (restored, "", "已恢复 Old Mac 的 128 个聊天 · 2 分钟前", "amber"),
+      (stopped + restored, "", "备份停了：磁盘满了，会自己再试", "red"),
+    ] {
+      let v = shown(row.0, settings, row.1)
+      b6e2a_copies_field(v, "line", row.2)
+      b6e2a_copies_field(v, "level", row.3)
+      b6e2a_copies_field(cj_at(v, "backup"), "settingsSummary", summary + (if row.1 == "" { "" } else { " · Cloudflare R2" }) + " · 不接收他人备份")
+    }
+  }
+  // Cedar chosen by hand takes none: that station is the one not kept up with, whatever the others say.
+  let by_hand = "\"mode\":\"manual\",\"stations\":[\"a\"]," + declines
+  for row in [("", "还没备份好"), ("\"keepers\":[{\"station\":\"a\",\"name\":\"Cedar\",\"to\":0,\"error\":\"not accepting copies\",\"reason\":\"error\"}],", "还没备份好 · Cedar 出错了")] {
+    let v = shown(row.0, by_hand, "")
+    b6e2a_copies_field(v, "line", row.1)
+    b6e2a_copies_field(v, "level", "amber")
+    b6e2a_copies_field(cj_at(v, "backup"), "settingsSummary", "手动互备：Cedar · 不接收他人备份")
   }
 }

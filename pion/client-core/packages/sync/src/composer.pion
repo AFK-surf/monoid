@@ -60,6 +60,8 @@ struct TakenDraft {
   quotes : Array[ComposerQuote]
   files : Array[ComposerFile]
   id : String
+  /// Draft encoding version kept with what was taken, restored on send failure.
+  encoding : Int
   /// Taken with words of its own (#10051: a message said before, sent again from the composer's history), the draft's
   /// own words left where they were: put back, only its quotes and files come back.
   kept : Bool
@@ -70,6 +72,8 @@ struct ComposerState {
   mut joined : Option[String]
   mut text : String
   mut rev : Int
+  mut content_rev : Int
+  mut encoding : Int
   mut quotes : Array[ComposerQuote]
   mut focus : Option[String]
   mut files : Array[ComposerFile]
@@ -92,6 +96,12 @@ pub struct ComposerManager {
   draft_saves : Map[String, ComposerState]
   mut draft_save_scheduled : Bool
   mut draft_save_generation : Int
+  // (the drafts written in the deferred batch open as of these counts: `composer_draft_save.pion`)
+  draft_soon : Map[String, ComposerState]
+  mut draft_soon_losses : Int64
+  mut draft_soon_commits : Int64
+  // (the core's runtime: every edit saved in the account's deferred batch, `changed`; none, each a bare write)
+  mut soon : Option[effect::Runtime]
   state_order : Array[String]
   mut seq : Int
   mut edits : Int
@@ -102,16 +112,22 @@ pub struct ComposerManager {
   pub mut sizes_of : (String) -> Option[(Int, Int)]
   /// A failed file can be sent up again (`composer.ts` `#retryable`): the core's, which holds the uploads.
   pub mut retryable_of : (String) -> Bool
+  /// Read-only legacy `@[title]` expansion for drafts with `encoding == 0` (never writes to SQLite).
+  pub mut expand_legacy : (String, String) -> String
 }
 
-pub fn ComposerManager::new(db : sql::Sql) -> ComposerManager {
+pub fn ComposerManager::new(db : sql::Sql, soon : Option[effect::Runtime] = None) -> ComposerManager {
   ComposerManager::{
     db: db,
+    soon: soon,
     states: Map::new(),
     unseen_read_err: Map::new(),
     draft_saves: Map::new(),
     draft_save_scheduled: false,
     draft_save_generation: 0,
+    draft_soon: Map::new(),
+    draft_soon_losses: 0L,
+    draft_soon_commits: 0L,
     state_order: [],
     seq: 1,
     edits: 0,
@@ -121,12 +137,18 @@ pub fn ComposerManager::new(db : sql::Sql) -> ComposerManager {
     on_tell: fn(_keys : Array[String]) -> Unit {},
     sizes_of: fn(_id : String) -> Option[(Int, Int)] { None },
     retryable_of: fn(_id : String) -> Bool { false },
+    expand_legacy: fn(_key : String, text : String) -> String { text },
   }
 }
 
 /// Switch backing SQLite handle atomically, discarding cached composer states from the prior DB.
 pub fn ComposerManager::switch_db(self : ComposerManager, new_db : sql::Sql) -> Unit {
   self.flush_draft_saves()
+  self.draft_saves.clear()
+  self.draft_soon.clear()
+  self.draft_soon_losses = 0L
+  self.draft_soon_commits = 0L
+  self.unseen_read_err.clear()
   self.states.clear()
   self.state_order.clear()
   self.edits = 0
@@ -149,6 +171,7 @@ pub fn ComposerManager::clear_station(self : ComposerManager, station : String) 
     }
     if matches {
       self.draft_saves.remove(k)
+      self.draft_soon.remove(k)
       self.states.remove(k)
     } else {
       next_order.push(k)
@@ -172,6 +195,8 @@ fn empty_composer_state() -> ComposerState {
     joined: None,
     text: "",
     rev: 0,
+    content_rev: 0,
+    encoding: 0,
     quotes: [],
     focus: None,
     files: [],
@@ -185,16 +210,20 @@ fn empty_composer_state() -> ComposerState {
 }
 
 fn ComposerManager::resolve_at(self : ComposerManager, key : String) -> Option[(String, String)] {
+  self.draft_route(key).0
+}
+
+// Keep the original address on failure, but let a later draft read retry it.
+fn ComposerManager::draft_route(self : ComposerManager, key : String) -> (Option[(String, String)], Bool) {
   let at = match draft_at_key(key) {
     Some(pair) => pair
-    None => return None
+    None => return (None, false)
   }
-  if at.1 == "new" {
-    return Some(at)
-  }
+  if at.1 == "new" { return (Some(at), true) }
   match store::resolve_chat_now(self.db, at.0, at.1) {
-    sql::SqlResult::Ok(Some(loc)) => Some((loc.station, at.1))
-    _ => Some(at)
+    sql::SqlResult::Ok(Some(loc)) => (Some((loc.station, at.1)), true)
+    sql::SqlResult::Ok(None) => (Some(at), true)
+    sql::SqlResult::Err(_) => (Some(at), false)
   }
 }
 
@@ -413,11 +442,15 @@ fn ComposerManager::state_from_draft(self : ComposerManager, kept : base_codec::
     _ => ()
   }
   s.recall = recall_of(base_codec::json_get(kept, "recallEdits"))
+  s.encoding = composer_encoding_of(kept)
+  if s.id != "" && s.files.length() == 0 && s.quotes.length() == 0 {
+    s.content_rev = cm_opt_int(kept, "contentRev").unwrap_or(0)
+    s.version = cm_opt_int(kept, "version").unwrap_or(0)
+  }
   s
 }
 
-fn ComposerManager::draft_json(self : ComposerManager, s : ComposerState) -> base_codec::Json {
-  let _ = self.seq
+fn ComposerManager::draft_json(self : ComposerManager, s : ComposerState, storage : Bool = false) -> base_codec::Json {
   let quotes_j : Array[base_codec::Json] = []
   for i in 0..<s.quotes.length() {
     quotes_j.push(sent_quote_json(s.quotes[i], s.files, false))
@@ -473,7 +506,15 @@ fn ComposerManager::draft_json(self : ComposerManager, s : ComposerState) -> bas
   if waiting_j.length() > 0 { out.push(("waiting", base_codec::json_arr(waiting_j))) }
   if links_j.length() > 0 { out.push(("links", base_codec::json_arr(links_j))) }
   if paths_j.length() > 0 { out.push(("paths", base_codec::json_arr(paths_j))) }
+  // A page can outlive the core cache. Keep its send guard and snapshot version with
+  // the text. Files and quotes can lose transient data or get new IDs on reload.
+  if storage && s.files.length() == 0 && s.quotes.length() == 0 {
+    let _ = self.ensure_id(s)
+    out.push(("contentRev", base_codec::json_int(s.content_rev)))
+    out.push(("version", base_codec::json_int(s.version)))
+  }
   if s.id.length() > 0 { out.push(("id", base_codec::json_str(s.id))) }
+  if s.encoding >= DRAFT_ENCODING_SERIALIZED { out.push(("encoding", base_codec::json_int(s.encoding))) }
   if s.recall.length() > 0 { out.push(("recallEdits", recall_json(s.recall))) }
   base_codec::json_obj(out)
 }
@@ -497,7 +538,7 @@ fn ComposerManager::save_in_burst(self : ComposerManager, b : sql::Burst, key : 
           sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
         }
       } else {
-        let d = self.draft_json(s)
+        let d = self.draft_json(s, storage=true)
         match b.run(store::sql_draft_put(), params=[base_codec::json_str(st), base_codec::json_str(ch), base_codec::json_str(base_codec::json_stringify(d))]) {
           sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
@@ -526,11 +567,12 @@ fn ComposerManager::save(self : ComposerManager, key : String, s : ComposerState
         }
         store::delete_draft(self.db, st, ch)
       } else {
-        let d = self.draft_json(s)
+        let d = self.draft_json(s, storage=true)
         store::put_draft(self.db, st, ch, base_codec::json_stringify(d))
       }
       match written {
-        sql::SqlResult::Ok(_) => ()
+        // (what the deferred batch held of it is written over: a batch lost puts back nothing older)
+        sql::SqlResult::Ok(_) => { let _ = self.draft_soon.remove(key) }
         sql::SqlResult::Err(_) => if self.draft_saves.get(key).is_none() { self.draft_saves.set(key, s) }
       }
     }
@@ -558,11 +600,11 @@ pub fn ComposerManager::persist_draft(self : ComposerManager, key : String) -> R
       let written = if blank {
         store::delete_draft(self.db, st, ch)
       } else {
-        let d = self.draft_json(s)
+        let d = self.draft_json(s, storage=true)
         store::put_draft(self.db, st, ch, base_codec::json_stringify(d))
       }
       match written {
-        sql::SqlResult::Ok(_) => Ok(())
+        sql::SqlResult::Ok(_) => { let _ = self.draft_soon.remove(k); Ok(()) }
         sql::SqlResult::Err(e) => {
           if self.draft_saves.get(k).is_none() { self.draft_saves.set(k, s) }
           Err(protocol::CoreError::{ code: "storage", message: e.to_string() })
@@ -572,36 +614,9 @@ pub fn ComposerManager::persist_draft(self : ComposerManager, key : String) -> R
   }
 }
 
-fn ComposerManager::changed(
-  self : ComposerManager,
-  key : String,
-  s : ComposerState,
-  count : Bool = true,
-  edited : Bool = true,
-  defer : Option[effect::Runtime] = None,
-) -> Int {
-  if edited {
-    self.edits += 1
-    s.edited = self.edits
-  }
-  if count {
-    s.version += 1
-  }
-  let keys = self.alias_keys(key)
-  match defer {
-    Some(rt) => self.schedule_draft_save(keys[0], s, rt)
-    None => self.save(keys[0], s)
-  }
-  if !self.telling {
-    self.telling = true
-    (self.on_tell)(keys)
-    self.telling = false
-  }
-  s.version
-}
-
 /// Project `ComposerView` for the `composer` topic (`shapes/composer.ts`).
-fn ComposerManager::project_value(self : ComposerManager, s : ComposerState) -> base_codec::Json {
+fn ComposerManager::project_value(self : ComposerManager, key : String, s : ComposerState) -> base_codec::Json {
+  let shown_text = self.shown_text_of(key, s)
   let mut uploading = false
   let mut has_failed = false
   let shown_files : Array[base_codec::Json] = []
@@ -618,7 +633,7 @@ fn ComposerManager::project_value(self : ComposerManager, s : ComposerState) -> 
     }
   }
   // (not while a file of it failed: sent so, the message went without it and nothing said so)
-  let ready = (trim_ws_cm(s.text).length() > 0 || s.files.length() > 0 || s.quotes.length() > 0) && !s.starting && !has_failed
+  let ready = (trim_ws_cm(shown_text).length() > 0 || s.files.length() > 0 || s.quotes.length() > 0) && !s.starting && !has_failed
   let quotes_out : Array[base_codec::Json] = []
   for i in 0..<s.quotes.length() {
     let q = s.quotes[i]
@@ -643,7 +658,7 @@ fn ComposerManager::project_value(self : ComposerManager, s : ComposerState) -> 
     quotes_out.push(base_codec::json_obj(qf))
   }
   let out : Array[(String, base_codec::Json)] = [
-    ("text", base_codec::json_str(s.text)),
+    ("text", base_codec::json_str(shown_text)),
     ("rev", base_codec::json_int(s.rev)),
   ]
   match s.focus { Some(f) => out.push(("focus", base_codec::json_str(f))); None => () }
@@ -654,6 +669,9 @@ fn ComposerManager::project_value(self : ComposerManager, s : ComposerState) -> 
   out.push(("starting", base_codec::json_bool(s.starting)))
   match s.error { Some(e) => out.push(("error", base_codec::json_str(e))); None => () }
   out.push(("version", base_codec::json_int(s.version)))
+  out.push(("draftId", base_codec::json_str(self.ensure_id(s))))
+  out.push(("contentRev", base_codec::json_int(s.content_rev)))
+  out.push(("encoding", base_codec::json_int(s.encoding)))
   base_codec::json_obj(out)
 }
 
@@ -661,9 +679,9 @@ fn ComposerManager::project_value(self : ComposerManager, s : ComposerState) -> 
 /// readable draft state exists (SQLite SELECT failure on a cold key) so topic subscriptions wait instead of emitting
 /// a fabricated blank view.
 pub fn ComposerManager::try_value(self : ComposerManager, key : String) -> Option[base_codec::Json] {
-  let keys = self.alias_keys(key)
+  let (keys, resolved) = self.alias_keys_resolved(key)
   let canon = keys[0]
-  match self.try_state_for(key, allow_uncommitted=true) {
+  match self.try_state_for_keys(keys, resolved, allow_uncommitted=true) {
     Some(s) => {
       if self.unseen_read_err.contains(canon) {
         let _ = self.unseen_read_err.remove(canon)
@@ -673,7 +691,7 @@ pub fn ComposerManager::try_value(self : ComposerManager, key : String) -> Optio
           self.telling = false
         }
       }
-      Some(self.project_value(s))
+      Some(self.project_value(canon, s))
     }
     None => {
       self.unseen_read_err.set(canon, true)
@@ -684,16 +702,16 @@ pub fn ComposerManager::try_value(self : ComposerManager, key : String) -> Optio
 
 /// Project `ComposerView` for the `composer` topic (`shapes/composer.ts`).
 pub fn ComposerManager::value(self : ComposerManager, key : String) -> base_codec::Json {
-  self.project_value(self.state_for(key))
+  self.project_value(key, self.state_for(key))
 }
 
 /// `draft.get` (`composer.ts readDraft`): returns `None` when SQLite failed to read the draft so explicit callers
 /// surface `sql_error` instead of mistaking an unreadable draft for an empty one.
 pub fn ComposerManager::try_read_draft(self : ComposerManager, station : String, chat : String, allow_uncommitted : Bool = false) -> Option[base_codec::Json] {
   let key = draft_key_for(station, chat)
-  let keys = self.alias_keys(key)
+  let (keys, resolved) = self.alias_keys_resolved(key)
   let canon = keys[0]
-  let s = match self.try_state_for(key, allow_uncommitted=allow_uncommitted) {
+  let s = match self.try_state_for_keys(keys, resolved, allow_uncommitted=allow_uncommitted) {
     Some(s) => s
     None => {
       self.unseen_read_err.set(canon, true)
@@ -767,6 +785,7 @@ pub fn ComposerManager::put_draft(
   }
   let _ = self.ensure_id(s)
   s.rev = was.rev + 1
+  s.content_rev = was.content_rev
   s.version = was.version
   s.joined = was.joined
   // (what the history has changed is the page's, not the draft API's: kept as it was where it says none)
@@ -780,8 +799,8 @@ pub fn ComposerManager::put_draft(
   Some(base_codec::json_obj([("id", base_codec::json_str(s.id))]))
 }
 
-/// `composer.text`
-pub fn ComposerManager::text(self : ComposerManager, key : String, text : String) -> Option[Int] {
+/// `composer.text`: saved in the account's deferred batch (`save_soon`; `soon`, else the manager's).
+pub fn ComposerManager::text(self : ComposerManager, key : String, text : String, soon : Option[effect::Runtime] = None) -> Option[Int] {
   let keys = self.alias_keys(key)
   let canon = keys[0]
   let s = match self.try_state_for(key) {
@@ -804,7 +823,7 @@ pub fn ComposerManager::text(self : ComposerManager, key : String, text : String
     return Some(s.version)
   }
   s.text = text
-  Some(self.changed(key, s, count=false))
+  Some(self.changed(key, s, count=false, soon=soon))
 }
 
 /// `composer.append`
@@ -970,7 +989,7 @@ pub fn ComposerManager::focused(self : ComposerManager, key : String) -> Option[
     return Some(s.version)
   }
   s.focus = None
-  Some(self.changed(key, s, count=true, edited=false))
+  Some(self.changed(key, s, count=true, edited=false, persist=false))
 }
 
 /// `composer.error`
@@ -988,7 +1007,7 @@ pub fn ComposerManager::error(self : ComposerManager, key : String, err : Option
     return Some(s.version)
   }
   s.error = err
-  Some(self.changed(key, s, count=true, edited=false))
+  Some(self.changed(key, s, count=true, edited=false, persist=false))
 }
 
 /// `composer.starting`
@@ -1001,7 +1020,7 @@ pub fn ComposerManager::starting(self : ComposerManager, key : String, starting 
     return Some(s.version)
   }
   s.starting = starting
-  Some(self.changed(key, s, count=true, edited=false))
+  Some(self.changed(key, s, count=true, edited=false, persist=false))
 }
 
 /// `composer.add` (`ref` path references, `link` attachments, already-uploaded `done` attachments, and files whose
@@ -1326,6 +1345,7 @@ pub fn ComposerManager::take(
   lang : String = "zh",
   station_down : Bool = false,
   words : Option[String] = None,
+  soon : Option[effect::Runtime] = None,
 ) -> Option[base_codec::Json] {
   let keys = self.alias_keys(key)
   let canon = keys[0]
@@ -1372,30 +1392,32 @@ pub fn ComposerManager::take(
   }
   // (`words`: a message of the history sent as shown, the draft's own words staying as they are)
   let taken = TakenDraft::{
-    text: match words { Some(w) => w; None => s.text },
+    text: match words { Some(w) => w; None => self.shown_text_of(key, s) },
     quotes: s.quotes,
     files: taken_files,
     id: self.ensure_id(s),
+    encoding: if words.is_none() && s.encoding < DRAFT_ENCODING_SERIALIZED { DRAFT_ENCODING_SERIALIZED } else { s.encoding },
     kept: words.is_some(),
   }
   s.taken = Some(taken)
   s.id = ""
   if words.is_none() {
     s.text = ""
+    s.encoding = 0
     s.rev += 1
   }
   s.quotes = []
   s.files = []
   s.error = None
   s.focus = None
-  let version = self.changed(key, s, count=true)
-
+  let version = self.changed(key, s, count=true, soon=soon)
   let words : Array[String] = []
   let trimmed = trim_ws_cm(taken.text)
   if trimmed.length() > 0 {
     words.push(trimmed)
   }
   let sent : Array[ComposerFile] = []
+  let mut has_ready = false
   for i in 0..<taken.files.length() {
     let f = taken.files[i]
     match f.link {
@@ -1405,6 +1427,9 @@ pub fn ComposerManager::take(
       }
       None => ()
     }
+  }
+  // composer.ts appends every link before any path, regardless of insertion order.
+  for f in taken.files {
     match f.ref_ {
       Some(r) => if r.mode == "path" {
         let pw = if r.dir {
@@ -1418,6 +1443,7 @@ pub fn ComposerManager::take(
     }
     if !is_named_file(f) {
       sent.push(f)
+      if f.done.is_some() { has_ready = true }
     }
   }
   let sb = StringBuilder::new()
@@ -1429,10 +1455,13 @@ pub fn ComposerManager::take(
   for i in 0..<taken.quotes.length() {
     quotes_j.push(sent_quote_json(taken.quotes[i], sent, true))
   }
+  let attachments : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
   let uploads_j : Array[base_codec::Json] = []
-  for i in 0..<sent.length() {
-    let f = sent[i]
-    if f.done.is_none() && f.error.is_none() {
+  for f in sent {
+    if f.done is Some(d) {
+      up_push_once(attachments, seen, f.id, d)
+    } else if f.error.is_none() {
       let uf : Array[(String, base_codec::Json)] = [
         ("id", base_codec::json_str(f.id)),
         ("name", base_codec::json_str(f.name)),
@@ -1449,12 +1478,16 @@ pub fn ComposerManager::take(
         }
         None => ()
       }
+      // A pending file before the first ready attachment in a mixed draft needs an explicit zero.
+      if has_ready {
+        uf.push(("attachmentsBefore", base_codec::json_int(attachments.length())))
+      }
       uploads_j.push(base_codec::json_obj(uf))
     }
   }
   Some(base_codec::json_obj([
     ("text", base_codec::json_str(sb.to_string())),
-    ("attachments", base_codec::json_arr(up_once_files(sent))),
+    ("attachments", base_codec::json_arr(attachments)),
     ("quotes", base_codec::json_arr(quotes_j)),
     ("uploads", base_codec::json_arr(uploads_j)),
     ("version", base_codec::json_int(version)),

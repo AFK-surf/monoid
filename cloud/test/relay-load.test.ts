@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./harness.ts";
 import { LIMITS } from "../src/limits.ts";
-import { relayConns, relayLoad, type Load } from "../src/relay-metrics.ts";
+import { COUNTER_BITS, hasRelayCounterSample, relayConns, relayCounters, relayLoad, type Load } from "../src/relay-metrics.ts";
 import { relayLoadView, relayMinute, type Sample } from "../src/relay-load-view.ts";
 
 // A cron at a minute that is only the every-minute one's (not the hourly models' at :07, not a probe's): the real
@@ -22,10 +22,19 @@ const METRICS = [
 
 const load = (l: Partial<Load>): Load => ({ sent: 0, recv: 0, frames: 0, packets: 0, dropped: 0, accepts: 0, disconnects: 0, ...l });
 
+const METRICS_PRESENT =
+  COUNTER_BITS.bytes_sent
+  | COUNTER_BITS.bytes_recv
+  | COUNTER_BITS.send_packets_sent
+  | COUNTER_BITS.send_packets_recv
+  | COUNTER_BITS.send_packets_dropped
+  | COUNTER_BITS.accepts
+  | COUNTER_BITS.disconnects;
+
 test("a relay's load is read from iroh-relay's metrics and the lines relay-load.sh adds", () => {
-  assert.deepEqual(relayLoad(METRICS), { sent: 1000, recv: 2000, frames: 185, packets: 90, dropped: 10, accepts: 7, disconnects: 2 });
-  assert.deepEqual(relayLoad(`${METRICS}\nnode_rx 500\nnode_tx 600\nnode_load1 0.25\n`), { sent: 1000, recv: 2000, frames: 185, packets: 90, dropped: 10, accepts: 7, disconnects: 2, rx: 500, tx: 600, load1: 0.25 });
-  assert.deepEqual(relayLoad(""), load({}));
+  assert.deepEqual(relayLoad(METRICS), { sent: 1000, recv: 2000, frames: 185, packets: 90, dropped: 10, accepts: 7, disconnects: 2, present: METRICS_PRESENT });
+  assert.deepEqual(relayLoad(`${METRICS}\nnode_rx 500\nnode_tx 600\nnode_load1 0.25\n`), { sent: 1000, recv: 2000, frames: 185, packets: 90, dropped: 10, accepts: 7, disconnects: 2, present: METRICS_PRESENT, rx: 500, tx: 600, load1: 0.25 });
+  assert.deepEqual(relayLoad(""), load({ present: 0 }));
 });
 
 test("a relay that checks relay tokens says how they went, each minute", () => {
@@ -135,6 +144,56 @@ test("relays send their load from their own address; the console shows each rela
   }
 });
 
+const drops = (n: number) => [
+  `relayserver_send_packets_dropped_no_client_total ${n}`,
+  `relayserver_send_packets_dropped_queue_full_total ${2 * n}`,
+  `relayserver_send_packets_dropped_queue_expired_total ${3 * n}`,
+  `relayserver_send_packets_dropped_write_failed_total ${4 * n}`,
+  "relayserver_send_packets_dropped_udp_no_addr_total 0",
+  `relayserver_send_packets_dropped_udp_too_large_total ${5 * n}`,
+  `relayserver_send_packets_dropped_udp_send_failed_total ${6 * n}`,
+  `relayserver_send_queue_closed_total ${7 * n}`,
+  `relayserver_send_flush_failed_total ${8 * n}`,
+].join("\n");
+
+test("a relay minute needs both samples of each counter and the full set of drop reasons", () => {
+  const sample = (extra: string) => relayLoad(`${METRICS}\n${extra}`);
+  const minute = (a: string, b: string) => relayMinute({ at: 60, load: sample(a) }, { at: 120, load: sample(b) })!;
+  const old = minute("", "");
+  assert.deepEqual(minute("", drops(2)), old);
+  assert.deepEqual(minute(drops(1), ""), old);
+  const line = "relayserver_send_packets_dropped_queue_full_total 2";
+  for (const replacement of ["", line + "\n" + line, ...["NaN", "+Inf", "-1", "1.5", "9007199254740992", "0x10"].map((v) => line.replace(" 2", " " + v))]) {
+    const bad = drops(1).replace(line, replacement);
+    const expected = { ...old, send_queue_closed: 7, send_flush_failed: 8 };
+    assert.deepEqual(minute(bad, drops(2)), expected);
+    assert.deepEqual(minute(drops(0), bad), expected);
+  }
+  const queue = "relayserver_send_queue_closed_total 7";
+  const flush = "relayserver_send_flush_failed_total 8";
+  assert.deepEqual(minute(queue, drops(2)), { ...old, send_queue_closed: 7 });
+  assert.deepEqual(minute(drops(0), flush), { ...old, send_flush_failed: 8 });
+  assert.deepEqual(minute(drops(0), [queue, queue, flush + ".5"].join("\n")), old);
+  assert.deepEqual(minute(drops(1), [queue.replace(" 7", " 0"), flush.replace(" 8", " 9")].join("\n")), { ...old, send_queue_closed: 0, send_flush_failed: 1 });
+  assert.equal(relayMinute({ at: 60, load: sample(drops(1)) }, { at: 661, load: sample(drops(2)) }), null);
+  assert.equal(hasRelayCounterSample(drops(1)), false);
+  assert.deepEqual(relayCounters(drops(1)), relayCounters(""));
+  assert.deepEqual(relayCounters(`${METRICS}\n${drops(1)}`), relayCounters(METRICS));
+});
+
+test("a drop reason that falls resets all reasons and a relay restart resets each send counter", () => {
+  const a = relayLoad(`${METRICS}\n${drops(1)}`);
+  const b = relayLoad(`${METRICS}\n${drops(2)}`);
+  const minute = (load: Load) => relayMinute({ at: 60, load: a }, { at: 120, load })!;
+  const fell = minute(relayLoad(`${METRICS}\n${drops(2).replace("no_client_total 2", "no_client_total 0")}`));
+  assert.deepEqual([fell.drop_no_client, fell.drop_queue_full, fell.dropped, fell.send_queue_closed], [0, 4, 0, 7]);
+  for (const restarted of [minute({ ...b, disconnects: 1 }), minute({ ...b, dropped: 1 })]) {
+    assert.deepEqual([restarted.drop_queue_full, restarted.send_queue_closed, restarted.send_flush_failed], [4, 14, 16]);
+  }
+  const view = (first: Load, last: Load) => relayLoadView("https://r.example", [{ at: 60, load: first }, { at: 120, load: last }], 120);
+  assert.deepEqual(view(a, b), view(relayLoad(METRICS), relayLoad(METRICS)));
+});
+
 test("what a relay did between two of its samples goes to Cloud Logging as a log line", async () => {
   const relay = "https://203.0.113.7";
   const got: any[] = [];
@@ -142,10 +201,11 @@ test("what a relay did between two of its samples goes to Cloud Logging as a log
   try {
     const push = (body: string) => h.fetch("/v1/relays/load", { method: "POST", headers: { "x-stillfail-relay": relay, "cf-connecting-ip": "203.0.113.7" }, body });
     // The first sample has none before it: nothing said.
-    assert.equal((await push(`${METRICS}\nnode_time ${h.now() - 60}\n`)).status, 200);
+    const extra = "relayserver_send_packets_dropped_unknown_total 3";
+    assert.equal((await push(`${METRICS}\n${drops(1)}\n${extra}\nnode_time ${h.now() - 60}\n`)).status, 200);
     assert.equal(got.length, 0);
     const later = METRICS.replace("bytes_sent_total 1000", "bytes_sent_total 61000").replace("dropped_total 10", "dropped_total 40").replace("accepts_total 7", "accepts_total 9");
-    assert.equal((await push(`${later}\nnode_load1 0.5\nnode_time ${h.now()}\n`)).status, 200);
+    assert.equal((await push(`${later}\n${drops(2)}\n${extra}\nnode_load1 0.5\nnode_time ${h.now()}\n`)).status, 200);
     assert.equal(got.length, 1);
     assert.equal(got[0].url, "https://telemetry.googleapis.com/v1/logs");
     const [resource] = got[0].body.resourceLogs;
@@ -156,6 +216,10 @@ test("what a relay did between two of its samples goes to Cloud Logging as a log
     assert.deepEqual(attrs(line.attributes), {
       "log.target": "relay", "log.secs": "60", "log.open": "7", "log.accepts": "2", "log.disconnects": "0",
       "log.sent": "60000", "log.recv": "0", "log.packets": "0", "log.dropped": "30", "log.load1": 0.5,
+      // The relay reads the total and its reasons at different times. Keep both even when they differ.
+      "log.drop_no_client": "1", "log.drop_queue_full": "2", "log.drop_queue_expired": "3", "log.drop_write_failed": "4",
+      "log.drop_udp_no_addr": "0", "log.drop_udp_too_large": "5", "log.drop_udp_send_failed": "6",
+      "log.send_queue_closed": "7", "log.send_flush_failed": "8",
     });
   } finally {
     await h.close();
@@ -347,4 +411,69 @@ test("a relay that buckets its connections and datagrams says them each minute; 
   // Rates and the view never read them.
   const view = relayLoadView("https://r.example", [{ at: 1_800_000_000, load: before }, { at: 1_800_000_060, load: after }], 1_800_000_060);
   assert.deepEqual(view.now, { sent: 0, recv: 0, dropped: null, rx: null, tx: null });
+});
+
+test("relayMinute treats any core counter drop as a restart across all minute, token, send, and bucket counters", () => {
+  const closed = (n: number) => ({
+    lt1s_fwd: n, lt1s_idle: 2 * n, "1s_10s_fwd": n, "1s_10s_idle": n,
+    "10s_60s_fwd": n, "10s_60s_idle": n, ge60s_fwd: n, ge60s_idle: n,
+  });
+  const sizes = (n: number) => ({
+    frames_le128: n, bytes_le128: 100 * n, frames_le512: n, bytes_le512: 200 * n,
+    frames_le1200: n, bytes_le1200: 300 * n, frames_gt1200: n, bytes_gt1200: 400 * n,
+  });
+  const dropReasons = (n: number) => ({
+    no_client: n, queue_full: 0, queue_expired: 0, write_failed: 0,
+    udp_no_addr: 0, udp_too_large: 0, udp_send_failed: 0,
+  });
+
+  // 1. Restart where sent/accepts fall while disconnects rises (2 -> 3) and dropped stays 0.
+  const beforeTraffic = load({
+    accepts: 20, disconnects: 2, sent: 10_000, recv: 8_000, packets: 500, dropped: 0,
+    send_queue_closed: 2, send_flush_failed: 1,
+    tokens: { valid: 4, missing: 1, invalid: 1, denied: 0 },
+    closed: closed(1), sizes: sizes(1), drops: dropReasons(0),
+  });
+  const afterTraffic = load({
+    accepts: 5, disconnects: 3, sent: 1_200, recv: 9_000, packets: 600, dropped: 0,
+    send_queue_closed: 4, send_flush_failed: 3,
+    tokens: { valid: 6, missing: 2, invalid: 3, denied: 1 },
+    closed: closed(3), sizes: sizes(3), drops: dropReasons(0),
+  });
+  const mTraffic = relayMinute({ at: 60, load: beforeTraffic }, { at: 120, load: afterTraffic })!;
+  assert.deepEqual(
+    [mTraffic.accepts, mTraffic.disconnects, mTraffic.sent, mTraffic.recv, mTraffic.packets, mTraffic.dropped],
+    [5, 3, 1_200, 9_000, 600, 0],
+  );
+  assert.deepEqual([mTraffic.send_queue_closed, mTraffic.send_flush_failed], [4, 3]);
+  assert.deepEqual([mTraffic.token_valid, mTraffic.token_missing, mTraffic.token_invalid, mTraffic.token_denied], [6, 2, 3, 1]);
+  assert.deepEqual([mTraffic.closed_lt1s_idle, mTraffic.recv_bytes_gt1200], [6, 1200]);
+
+  // 2. Restart where disconnects falls (100 -> 5) while dropped (1 -> 3) and token_invalid (2 -> 5) rise past old counts.
+  const beforeDisc = load({
+    accepts: 120, disconnects: 100, sent: 50_000, recv: 50_000, packets: 2_000, dropped: 1,
+    tokens: { valid: 100, missing: 1, invalid: 2, denied: 1 },
+    drops: dropReasons(1),
+  });
+  const afterDisc = load({
+    accepts: 10, disconnects: 5, sent: 4_000, recv: 4_000, packets: 100, dropped: 3,
+    tokens: { valid: 8, missing: 2, invalid: 5, denied: 2 },
+    drops: dropReasons(3),
+  });
+  const mDisc = relayMinute({ at: 60, load: beforeDisc }, { at: 120, load: afterDisc })!;
+  assert.equal(mDisc.dropped, 3);
+  assert.equal(mDisc.drop_no_client, 3);
+  assert.deepEqual([mDisc.token_valid, mDisc.token_missing, mDisc.token_invalid, mDisc.token_denied], [8, 2, 5, 2]);
+
+  // 3. Restart where dropped falls (10 -> 1) while disconnects stays equal (2 -> 2): closed_* and recv_* report full post-restart counts.
+  const beforeDrop = load({
+    accepts: 5, disconnects: 2, sent: 1_000, recv: 1_000, packets: 50, dropped: 10,
+    closed: closed(2), sizes: sizes(2), drops: dropReasons(10),
+  });
+  const afterDrop = load({
+    accepts: 6, disconnects: 2, sent: 2_000, recv: 2_000, packets: 60, dropped: 1,
+    closed: closed(4), sizes: sizes(4), drops: dropReasons(1),
+  });
+  const mDrop = relayMinute({ at: 60, load: beforeDrop }, { at: 120, load: afterDrop })!;
+  assert.deepEqual([mDrop.disconnects, mDrop.dropped, mDrop.closed_lt1s_idle, mDrop.recv_bytes_gt1200], [2, 1, 8, 1600]);
 });

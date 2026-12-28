@@ -1,0 +1,153 @@
+// A job on its own schedule as people read it (`scheduleView`): how often (`cadenceText`), when next (`nextText`,
+// `nextInText`, `nextAt`), whether paused, its zone and how it runs (`modeText`), and its state in a word with its tone
+// (`statusText`, `statusTone`: scheduled, paused, its last run failed). Read of what the station says of it
+// (`schedule`: readops_local `shown`), never of its prompt, which only its own read carries.
+
+import "base_codec"
+import "i18n"
+
+/// Where a schedule stands: `paused`, `lastFailed` (its newest run failed), `scheduled` (running), else "" (over).
+pub fn schedule_status(job : base_codec::Json) -> String {
+  let st = jb_str(job, "state")
+  if st == "paused" { return "paused" }
+  if st != "running" { return "" }
+  match cj_arr(job, "runs") {
+    runs if runs.length() > 0 && jb_str(runs[0], "outcome") == "failed" => "lastFailed"
+    _ => "scheduled"
+  }
+}
+
+/// When a running schedule runs next (none: paused, over, or a station that said none).
+pub fn schedule_next_at(job : base_codec::Json) -> Option[Double] {
+  if jb_str(job, "state") != "running" { return None }
+  match cj_get(job, "schedule") {
+    Some(s) => match cj_num(s, "nextRunAt") { Some(n) if n > 0.0 => Some(n); _ => None }
+    None => None
+  }
+}
+
+/// How long until a countdown of `left` ms says another word (`job_span`'s steps, counted down).
+pub fn job_countdown_change(left : Double) -> Double {
+  let s = (left / 1000.0).floor()
+  let unit = if s < 60.0 { 1.0 } else if s < 3600.0 { 60.0 } else if s < 86400.0 { 3600.0 } else { 86400.0 }
+  let wait = (left - (s / unit).floor() * unit * 1000.0) + 1.0
+  if wait > 100.0 { wait } else { 100.0 }
+}
+
+pub fn job_schedule_view(job : base_codec::Json, c : PresentClock) -> Option[base_codec::Json] {
+  let sched = match cj_get(job, "schedule") { Some(s) if cj_is_obj(s) => s; _ => return None }
+  let lang = c.lang
+  let now = c.now.to_double()
+  let kind = jb_str(sched, "type")
+  let paused = cj_true(sched, "paused") || jb_str(job, "state") == "paused"
+  let mode = if jb_str(sched, "mode") == "command" { "command" } else { "wake" }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("cadenceText", base_codec::json_str(schedule_cadence(sched, lang, now, c.offset_min))),
+    ("paused", base_codec::json_bool(paused)),
+    ("tz", base_codec::json_str(match jb_str(sched, "tz") { "" => "UTC"; z => z })),
+    ("mode", base_codec::json_str(mode)),
+    ("modeText", base_codec::json_str(if mode == "command" { i18n::tr(lang, "core-logic.jobs.schedule.mode.command") } else { i18n::tr(lang, "core-logic.jobs.schedule.mode.wake") })),
+  ]
+  match schedule_next_at(job) {
+    Some(at) => {
+      fields.push(("nextAt", base_codec::json_num(at)))
+      fields.push(("nextText", base_codec::json_str(i18n::tr(lang, "core-logic.jobs.schedule.next", args=[("time", fmt_day_clock(at, now, c.offset_min))]))))
+      fields.push(("nextInText", base_codec::json_str(i18n::tr(lang, "core-logic.jobs.schedule.in", args=[("span", job_span(if at > now { at - now } else { 0.0 }, lang))]))))
+    }
+    None => ()
+  }
+  let status = schedule_status(job)
+  if status != "" {
+    fields.push(("status", base_codec::json_str(status)))
+    fields.push(("statusText", base_codec::json_str(jb_word(job, lang))))
+    fields.push(("statusTone", base_codec::json_str(match status { "paused" => "off"; "lastFailed" => "fail"; _ => "live" })))
+  }
+  match cj_num(job, "runCount") {
+    Some(n) if n > 0.0 => fields.push(("runsText", base_codec::json_str(i18n::tr(lang, "core-logic.jobs.schedule.runs", args=[("n", ch_num_text(n))]))))
+    _ => ()
+  }
+  Some(base_codec::json_obj(fields))
+}
+
+/// How often a schedule runs, in a person's words: an interval, a cron line read where it can be (each day, weekdays,
+/// a day of the week, each hour, each n minutes, each n hours on the hour; its time as the line says it, in its zone),
+/// else the line.
+fn schedule_cadence(sched : base_codec::Json, lang : String, now : Double, offset_min : Int) -> String {
+  match jb_str(sched, "type") {
+    "interval" => {
+      let s = cj_num(sched, "everySec").unwrap_or(0.0)
+      if s >= 86400.0 && (s / 86400.0).floor() * 86400.0 == s {
+        i18n::tr(lang, "core-logic.jobs.schedule.everyDays", args=[("n", ch_num_text(s / 86400.0))])
+      } else if s >= 3600.0 && (s / 3600.0).floor() * 3600.0 == s {
+        i18n::tr(lang, "core-logic.jobs.schedule.everyHours", args=[("n", ch_num_text(s / 3600.0))])
+      } else if s >= 60.0 && (s / 60.0).floor() * 60.0 == s {
+        i18n::tr(lang, "core-logic.jobs.schedule.everyMinutes", args=[("n", ch_num_text(s / 60.0))])
+      } else {
+        i18n::tr(lang, "core-logic.jobs.schedule.everySeconds", args=[("n", ch_num_text(s))])
+      }
+    }
+    "once" => i18n::tr(lang, "core-logic.jobs.schedule.once", args=[("time", fmt_day_clock(cj_num(sched, "atMs").unwrap_or(now), now, offset_min))])
+    _ => cron_words(jb_str(sched, "expr"), lang)
+  }
+}
+
+fn cron_words(expr : String, lang : String) -> String {
+  let parts : Array[String] = []
+  for p in expr.split(" ") { if p != "" { parts.push(p) } }
+  let plain = fn() -> String { i18n::tr(lang, "core-logic.jobs.schedule.cron", args=[("expr", expr)]) }
+  if parts.length() != 5 { return plain() }
+  let (mi, h, dom, mon, dow) = (parts[0], parts[1], parts[2], parts[3], parts[4])
+  let num = fn(t : String) -> Option[Int] {
+    let b = t.to_bytes()
+    if b.length() == 0 || b.length() > 2 { return None }
+    let mut v = 0
+    for i in 0..<b.length() {
+      let d = (b[i].to_int() & 0xFF) - 48
+      if d < 0 || d > 9 { return None }
+      v = v * 10 + d
+    }
+    Some(v)
+  }
+  let two = fn(n : Int) -> String { if n < 10 { "0" + n.to_string() } else { n.to_string() } }
+  if dom != "*" || mon != "*" { return plain() }
+  match (num(mi), num(h)) {
+    (Some(m), Some(hh)) => {
+      let time = two(hh) + ":" + two(m)
+      if dow == "*" { return i18n::tr(lang, "core-logic.jobs.schedule.daily", args=[("time", time)]) }
+      if dow == "1-5" { return i18n::tr(lang, "core-logic.jobs.schedule.weekdays", args=[("time", time)]) }
+      match num(dow) {
+        Some(d) if d <= 7 => return i18n::tr(lang, "core-logic.jobs.schedule.weekly", args=[("day", schedule_day(d % 7, lang)), ("time", time)])
+        _ => return plain()
+      }
+    }
+    (Some(m), None) if dow == "*" => {
+      if h == "*" { return i18n::tr(lang, "core-logic.jobs.schedule.hourly", args=[("m", two(m))]) }
+      // (every n hours only on the hour: another minute said as the line says it, never lost)
+      if h.starts_with("*/") && m == 0 {
+        match num(h.slice(2, h.length())) {
+          Some(n) if n > 0 && 24 % n == 0 => return i18n::tr(lang, "core-logic.jobs.schedule.everyHours", args=[("n", n.to_string())])
+          _ => ()
+        }
+      }
+      plain()
+    }
+    (None, None) if mi.starts_with("*/") && h == "*" && dow == "*" => match num(mi.slice(2, mi.length())) {
+      // (a step that divides the hour alone: another restarts each hour, never every n minutes)
+      Some(n) if n > 0 && 60 % n == 0 => i18n::tr(lang, "core-logic.jobs.schedule.everyMinutes", args=[("n", n.to_string())])
+      _ => plain()
+    }
+    _ => plain()
+  }
+}
+
+fn schedule_day(d : Int, lang : String) -> String {
+  match d {
+    0 => i18n::tr(lang, "core-logic.jobs.schedule.day0")
+    1 => i18n::tr(lang, "core-logic.jobs.schedule.day1")
+    2 => i18n::tr(lang, "core-logic.jobs.schedule.day2")
+    3 => i18n::tr(lang, "core-logic.jobs.schedule.day3")
+    4 => i18n::tr(lang, "core-logic.jobs.schedule.day4")
+    5 => i18n::tr(lang, "core-logic.jobs.schedule.day5")
+    _ => i18n::tr(lang, "core-logic.jobs.schedule.day6")
+  }
+}

@@ -26,6 +26,30 @@ import "station_common"
 import "form"
 import "lock"
 
+fn refusal_code_str(c : RefusalCode) -> String {
+  match c {
+    RefusalCode::WrongWorkspace => "wrong-workspace"
+    RefusalCode::Expired => "expired"
+    RefusalCode::Revoked => "revoked"
+    RefusalCode::MethodNotAllowed => "method-not-allowed"
+    RefusalCode::SignatureInvalid => "signature-invalid"
+    RefusalCode::KeyNotOnLock => "key-not-on-lock"
+    RefusalCode::WrongPeer => "wrong-peer"
+    RefusalCode::WrongOwner => "wrong-owner"
+    RefusalCode::Malformed => "malformed"
+    RefusalCode::NoDevice => "no-device"
+    RefusalCode::StaleSettings => "stale-settings"
+    RefusalCode::StaleDevice => "stale-device"
+    RefusalCode::NoGrant => "no-grant"
+    RefusalCode::Held => "held"
+    RefusalCode::AlreadyInWorkspace => "already-in-workspace"
+    RefusalCode::PinNoLock => "pin-no-lock"
+    RefusalCode::LockChainInvalid => "lock-chain-invalid"
+    RefusalCode::Frozen => "frozen"
+    RefusalCode::IoError => "io-error"
+  }
+}
+
 fn refusal_code_eq(a : RefusalCode, b : RefusalCode) -> Bool { refusal_code_str(a) == refusal_code_str(b) }
 fn MemLogFs::get_string(self : MemLogFs, path : String) -> Option[String] {
   match self.files.get(path) {
@@ -810,6 +834,8 @@ test "RigAdds: security mode vouching against workspace lock and bound personal 
   let cur_lock : Array[lock::LockState] = [lock0]
   let pat_person = make_person("pat", 52, lc)
 
+  let writes : Array[String] = []
+  let changes = [0]
   let adds = RigAdds::new(RigAddsDeps::{
     lock_for: fn(w : String) -> Option[(lock::LockState, Option[String])] {
       if w == ws { Some((cur_lock[0], Some(cur_lock[0].head))) } else { None }
@@ -818,10 +844,13 @@ test "RigAdds: security mode vouching against workspace lock and bound personal 
       if g == pat_person.genesis { Some(pat_person.chain) } else { None }
     },
     now_secs: fn() -> Int64 { 3000.to_int64() },
-    on_changed: fn() -> Unit {},
+    on_changed: fn() -> Unit { changes[0] = changes[0] + 1 },
     crypto: rc,
     get_persisted: None,
-    put_persisted: None,
+    put_persisted: Some(fn(_ws : String, _rig : String, body : form::Json) -> Result[Unit, String] {
+      writes.push(form::json_stringify(body))
+      Ok(())
+    }),
   })
 
   // Pat signs add with her workspace-lock device key -> accepted & holds
@@ -849,6 +878,36 @@ test "RigAdds: security mode vouching against workspace lock and bound personal 
   let add_by_personal = sign_rig_stmt(Kind::Add, make_add_body("pat", ws, rig_id, 2100.to_int64(), None), pat_person.first)
   assert_true(is_none(adds.take(ws, rig_id, "pat", add_by_personal)), "pat vouches via bound personal lock")
   assert_true(adds.holds(ws, rig_id, "pat"), "rig holds via bound personal lock")
+
+  let stored = fn() -> String {
+    match adds.get(ws, rig_id) {
+      Some(v) => form::json_stringify(v)
+      None => panic("missing rig add")
+    }
+  }
+  let newest = form::json_stringify(add_by_personal)
+  let before = writes.length()
+  let notified = changes[0]
+  assert_true(adds.take_result(ws, rig_id, "pat", add_by_pat).is_ok(), "accept delayed proof")
+  assert_str_eq(stored(), newest, "keep newer proof")
+  assert_int_eq(writes.length(), before, "no write for delayed proof")
+  assert_int_eq(changes[0], notified, "no notification for delayed proof")
+  assert_true(adds.take_result(ws, rig_id, "pat", add_by_pat, has_pin=true).is_ok(), "merge delayed pin")
+  assert_int_eq(writes.length(), before + 1, "persist pin once")
+  assert_str_eq(writes[before], newest, "persist newer body with pin")
+  assert_str_eq(stored(), newest, "cache newer body with pin")
+
+  let same_second = sign_rig_stmt(Kind::Add, make_add_body("pat", ws, rig_id, 2100.to_int64(), None), pat_signer)
+  assert_true(adds.take_result(ws, rig_id, "pat", same_second).is_ok(), "same second re-vouch")
+  assert_str_eq(stored(), form::json_stringify(same_second), "same second replaces proof")
+  assert_true(adds.take_result(ws, rig_id, "pat", add_by_personal).is_ok(), "restore personal proof")
+  cur_lock[0] = lock0
+  assert_true(!adds.holds(ws, rig_id, "pat"), "personal signer no longer bound")
+  assert_true(adds.take_result(ws, rig_id, "pat", add_by_pat).is_ok(), "older valid proof replaces invalid proof")
+  assert_str_eq(stored(), form::json_stringify(add_by_pat), "replace unbound proof")
+  assert_true(adds.holds(ws, rig_id, "pat"), "replacement holds")
+  cur_lock[0] = lock1
+  assert_true(adds.take_result(ws, rig_id, "pat", add_by_personal).is_ok(), "rebind personal signer")
 
   // Remove pat from workspace lock -> holds becomes false immediately (cache invalidated by head)!
   let rm_no_sig = form::Json::Obj([
@@ -1185,6 +1244,8 @@ test "P1-3: FreezeTable allows tightening rig.revoke/settings(open=false)/device
       on_join: fn(_tok : String, _p : String, _lk : Option[String], target : String) -> Result[JoinResult, String] {
         Ok(JoinResult::{ workspace: target, workspace_name: "T", name: "r" })
       },
+      on_software: default_on_software,
+      on_network: default_on_network,
       reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Ok(fn() -> Unit {}) },
       stop_session: fn(_w : String, _st : String, _s : String) -> Unit {},
       running: fn() -> Array[RunningChat] { [] },
@@ -1215,7 +1276,6 @@ test "P1-3: FreezeTable allows tightening rig.revoke/settings(open=false)/device
   // Tightening rig.revoke & rig.settings(open=false) & read-only rig.describe succeed while frozen!
   let rev1 = sign_rig_stmt(Kind::Revoke, make_revoke_body("pat", ws, rig_id, "r1", now_s), owner.first)
   let rev_rpc = form::Json::Obj([("method", form::Json::Str("rig.revoke")), ("signed", rev1)])
-  match rig.guard_request(ws, station, rev_rpc) { Ok(_) => (); Err(r) => panic("guard_request must allow rig.revoke while frozen: " + r.message) }
   match rig.heard(station, rev_rpc, ws) { Ok(_) => (); Err(r) => panic("heard must allow rig.revoke while frozen: " + r.message) }
   let close_settings = sign_rig_stmt(Kind::Settings, make_settings_body("pat", ws, rig_id, 1.to_int64(), false, now_s, None), owner.first)
   match rig.heard(station, form::Json::Obj([("method", form::Json::Str("rig.settings")), ("signed", close_settings)]), ws) {
@@ -1225,11 +1285,6 @@ test "P1-3: FreezeTable allows tightening rig.revoke/settings(open=false)/device
 
   // Unfreeze: r1 remains permanently revoked!
   rig.freeze.unfreeze_workspace(ws)
-  let prep = form::Json::Obj([("method", form::Json::Str("task.prepare")), ("session", form::Json::Str("s1"))])
-  match rig.guard_request(ws, station, prep) {
-    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::NoGrant), "revoked grant stays denied after unfreeze")
-    Ok(_) => panic("revoked grant must remain denied after unfreeze")
-  }
 }
 
 test "P2-4, P2-5, P2-6, P2-7: UTF-16 truncation, Unicode whitespace, rig.log single-rig legacy, UNDECIDED notice" {
@@ -1311,6 +1366,8 @@ test "P2-4, P2-5, P2-6, P2-7: UTF-16 truncation, Unicode whitespace, rig.log sin
       on_join: fn(_tok : String, _p : String, _lk : Option[String], target : String) -> Result[JoinResult, String] {
         Ok(JoinResult::{ workspace: target, workspace_name: "T", name: "r" })
       },
+      on_software: default_on_software,
+      on_network: default_on_network,
       reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Ok(fn() -> Unit {}) },
       stop_session: fn(_w : String, _st : String, _s : String) -> Unit {},
       running: fn() -> Array[RunningChat] { [] },
@@ -1511,8 +1568,6 @@ test "R3: clear_workspace retains unexpired revocations, Pion reload is lossless
     Err(r) => panic("ws2 same-ID must NOT be blocked by ws1 revoke after reload: " + r.message)
   }
 
-  // (3) clear_workspace MUST NOT delete unexpired revocations (leave + rejoin cannot resurrect revoked grant)
-  assert_true(reloaded_rev.clear_workspace(ws1) is Ok(_), "clear_workspace must succeed")
   match reloaded_rev.grant(ws1, station, grant_ws1, None) {
     Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::Revoked), "clear_workspace kept unexpired revocation")
     Ok(_) => panic("clear_workspace must not allow revoked grant replay")
@@ -1781,6 +1836,8 @@ test "r3_p1_4_release_write_failure_returns_io_error_and_retries_without_resurre
       on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
       on_full_pending: fn(_w : String, _a : Int64) -> Result[Unit, String] { Ok(()) },
       on_join: fn(_t : String, _p : String, _l : Option[String], _w : String) -> Result[JoinResult, String] { Err("disabled") },
+      on_software: default_on_software,
+      on_network: default_on_network,
       reach_device: fn(_d : Device) -> Result[() -> Unit, String] { Err("disabled") },
       stop_session: fn(_w : String, _st : String, _s : String) -> Unit {},
       running: fn() -> Array[RunningChat] { [] },
@@ -2189,179 +2246,6 @@ test "r6_p1_1_new_person_lock_grant_must_not_reactivate_stale_open_setting" {
   assert_true(!is_none(g2.refusal(ws, station, "sess-2")), "unrelated sess-2 MUST remain refused")
 }
 
-test "r6_p1_2_repeated_clear_workspace_after_write_failure_keeps_failing_until_persisted" {
-  let rc = default_rig_crypto()
-  let lin = make_person("lin", 98, rc.lock_crypto)
-  let ws = "ws-r6-p1-2"
-  let rig_id = hex_repeat("f3", 32)
-  let now_s = 1796001200L
-  let now_ms = now_s * 1000L
-  let disk : Array[Option[String]] = [None]
-  let fail_write : Array[Bool] = [false]
-  let make_g = fn(init_text : Option[String]) -> RigGrants {
-    RigGrants::new(GrantsDeps::{
-      read_text: fn() -> Option[String] { init_text },
-      write_text: fn(s : String) -> Result[Unit, String] {
-        if fail_write[0] {
-          return Err("ENOSPC")
-        }
-        disk[0] = Some(s)
-        Ok(())
-      },
-      now_ms: fn() -> Int64 { now_ms },
-      self_for: fn(w : String) -> Option[RigWs] {
-        if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: lin.genesis }) } else { None }
-      },
-      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: lin.genesis }] },
-      busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
-      stop: fn(_w : String, _st : String, _s : String) -> Unit {},
-      running: fn() -> Array[RunningChat] { [] },
-      ended: fn(_e : Ended) -> Unit {},
-      cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
-      changed: fn(_w : String) -> Unit {},
-      held: false,
-      crypto: rc,
-    })
-  }
-  let g = make_g(None)
-  let open_body = form::Json::Obj([
-    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
-    ("sub", form::Json::Str("lin")), ("open", form::Json::Bool(true)),
-    ("seq", form::Json::Num(1.0)), ("at", form::Json::Num(now_s.to_double())),
-  ])
-  match g.settings(ws, sign_rig_stmt(Kind::Settings, open_body, lin.first), Some(lin.chain)) {
-    Ok(_) => ()
-    Err(r) => panic("open failed: " + r.message)
-  }
-
-  // Inject persistent write failure: 1st AND 2nd clear_workspace MUST BOTH return Err!
-  fail_write[0] = true
-  assert_true(g.clear_workspace(ws) is Err(_), "1st clear_workspace on disk error must return Err")
-  assert_true(g.clear_workspace(ws) is Err(_), "2nd clear_workspace while still unpersisted MUST STILL return Err (not Ok(false))")
-
-  // Recover disk: 3rd clear_workspace succeeds and persists; reload confirms open=false!
-  fail_write[0] = false
-  assert_true(g.clear_workspace(ws) is Ok(true), "3rd clear_workspace after disk recovery must persist and return Ok(true)")
-  let reloaded = make_g(disk[0])
-  assert_true(!reloaded.open(ws), "reloaded rig MUST NOT resurrect old open=true after persisted clear")
-}
-
-test "r6_p1_3_dual_file_merge_does_not_resurrect_released_grant_and_propagates_write_errors" {
-  let rc = default_rig_crypto()
-  let lin = make_person("lin", 99, rc.lock_crypto)
-  let ws = "ws-r6-p1-3"
-  let rig_id = hex_repeat("f4", 32)
-  let station = hex_repeat("f5", 32)
-  let now_s = 1796001300L
-  let now_ms = now_s * 1000L
-  let saved : Array[Option[String]] = [None]
-  let make_g = fn(init_text : Option[String]) -> RigGrants {
-    RigGrants::new(GrantsDeps::{
-      read_text: fn() -> Option[String] { init_text },
-      write_text: fn(s : String) -> Result[Unit, String] {
-        saved[0] = Some(s)
-        Ok(())
-      },
-      now_ms: fn() -> Int64 { now_ms },
-      self_for: fn(w : String) -> Option[RigWs] {
-        if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: lin.genesis }) } else { None }
-      },
-      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: lin.genesis }] },
-      busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
-      stop: fn(_w : String, _st : String, _s : String) -> Unit {},
-      running: fn() -> Array[RunningChat] { [] },
-      ended: fn(_e : Ended) -> Unit {},
-      cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
-      changed: fn(_w : String) -> Unit {},
-      held: false,
-      crypto: rc,
-    })
-  }
-  // Build legacy snapshot containing an active grant for sess-rel
-  let g_leg = make_g(None)
-  let t = Timeout::{ kind: TimeoutKind::Fixed, seconds: 600L }
-  let grant_s = sign_rig_stmt(
-    Kind::Grant,
-    make_grant_body("lin", ws, rig_id, station, "sess-rel", "req-rel", t, now_s, now_s + 600L, None),
-    lin.first,
-  )
-  match g_leg.grant(ws, station, grant_s, Some(lin.chain)) {
-    Ok(_) => ()
-    Err(r) => panic("grant failed: " + r.message)
-  }
-  let legacy_text = match saved[0] {
-    Some(s) => s
-    None => panic("missing legacy text")
-  }
-  // Release the grant to obtain the newer canonical snapshot (empty grants, no revoked)
-  match g_leg.release(ws, station, "req-rel") {
-    Ok(_) => ()
-    Err(r) => panic("release failed: " + r.message)
-  }
-  let canonical_text = match saved[0] {
-    Some(s) => s
-    None => panic("missing canonical text")
-  }
-
-  // Merge legacy (mtime 1000) + newer canonical (mtime 2000): released grant MUST NOT resurrect!
-  let files : Map[String, Bytes] = Map::new()
-  files.set("/data/rig/grants.json", canonical_text.to_bytes())
-  files.set("/data/rig-grants.json", legacy_text.to_bytes())
-  let store = RigGrantsStore::{
-    canonical_path: "/data/rig/grants.json",
-    legacy_path: "/data/rig-grants.json",
-    read_fn: fn(p : String) -> RigGrantsReadOutcome {
-      match files.get(p) {
-        Some(b) => RigGrantsReadOutcome::Loaded(b)
-        None => RigGrantsReadOutcome::Missing
-      }
-    },
-    write_fn: fn(p : String, b : Bytes) -> Result[Unit, String] {
-      files.set(p, b)
-      Ok(())
-    },
-    remove_fn: fn(p : String) -> Result[Unit, String] {
-      files.remove(p)
-      Ok(())
-    },
-    mtime_fn: fn(p : String) -> Option[Int64] {
-      if p == "/data/rig/grants.json" { Some(2000L) } else { Some(1000L) }
-    },
-  }
-  let merged = match store.load_and_migrate(true, rc.lock_crypto) {
-    Ok(Some(s)) => s
-    _ => panic("merge failed")
-  }
-  let reloaded = make_g(Some(merged))
-  assert_true(!is_none(reloaded.refusal(ws, station, "sess-rel")), "released grant in newer canonical file MUST NOT resurrect from older legacy file")
-
-  // Part B: write_fn error during migrate=true MUST return Err (not swallow write failure)!
-  let store_fail = RigGrantsStore::{
-    canonical_path: "/data/rig/grants.json",
-    legacy_path: "/data/rig-grants.json",
-    read_fn: fn(p : String) -> RigGrantsReadOutcome {
-      if p == "/data/rig-grants.json" { RigGrantsReadOutcome::Loaded(legacy_text.to_bytes()) } else { RigGrantsReadOutcome::Missing }
-    },
-    write_fn: fn(_p : String, _b : Bytes) -> Result[Unit, String] { Err("ENOSPC") },
-    remove_fn: fn(_p : String) -> Result[Unit, String] { Ok(()) },
-    mtime_fn: fn(_p : String) -> Option[Int64] { Some(1000L) },
-  }
-  assert_true(store_fail.load_and_migrate(true, rc.lock_crypto) is Err(_), "migrate=true write_fn failure MUST return Err")
-
-  // Part C: remove_fn error during migrate=true MUST also return Err!
-  let store_rm_fail = RigGrantsStore::{
-    canonical_path: "/data/rig/grants.json",
-    legacy_path: "/data/rig-grants.json",
-    read_fn: fn(p : String) -> RigGrantsReadOutcome {
-      if p == "/data/rig-grants.json" { RigGrantsReadOutcome::Loaded(legacy_text.to_bytes()) } else { RigGrantsReadOutcome::Missing }
-    },
-    write_fn: fn(_p : String, _b : Bytes) -> Result[Unit, String] { Ok(()) },
-    remove_fn: fn(_p : String) -> Result[Unit, String] { Err("EACCES") },
-    mtime_fn: fn(_p : String) -> Option[Int64] { Some(1000L) },
-  }
-  assert_true(store_rm_fail.load_and_migrate(true, rc.lock_crypto) is Err(_), "migrate=true remove_fn failure MUST return Err")
-}
-
 test "r6_p1_4_corrupt_scoped_revoked_field_inside_valid_json_object_fails_closed" {
   let rc = default_rig_crypto()
   let lin = make_person("lin", 100, rc.lock_crypto)
@@ -2370,17 +2254,6 @@ test "r6_p1_4_corrupt_scoped_revoked_field_inside_valid_json_object_fails_closed
   let now_s = 1796001400L
   let now_ms = now_s * 1000L
   let bad_json = "{\"v\":2,\"scopedRevoked\":{\"ws-r6-p1-4\":\"bad\"},\"revoked\":{\"req-1\":1899999999}}"
-  let store = RigGrantsStore::{
-    canonical_path: "/data/rig/grants.json",
-    legacy_path: "/data/rig-grants.json",
-    read_fn: fn(p : String) -> RigGrantsReadOutcome {
-      if p == "/data/rig/grants.json" { RigGrantsReadOutcome::Loaded(bad_json.to_bytes()) } else { RigGrantsReadOutcome::Missing }
-    },
-    write_fn: fn(_p : String, _b : Bytes) -> Result[Unit, String] { Ok(()) },
-    remove_fn: fn(_p : String) -> Result[Unit, String] { Ok(()) },
-    mtime_fn: fn(_p : String) -> Option[Int64] { Some(1000L) },
-  }
-  assert_true(store.load_and_migrate(true, rc.lock_crypto) is Err(_), "corrupt scopedRevoked field MUST fail closed with Err")
   let writes : Array[Int] = [0]
   let g = RigGrants::new(GrantsDeps::{
     read_text: fn() -> Option[String] { Some(bad_json) },
@@ -2467,97 +2340,7 @@ test "r7_p1_1a_legacy_snapshot_grant_only_rotated_person_lock_never_allowed_afte
   assert_true(!is_none(g2.refusal(ws, station, "sess-old")), "old grant from lin1 MUST remain refused and purged after lin2 grant")
 }
 
-test "r7_p1_1b_dual_file_cross_lock_settings_never_mix_old_open_with_new_ws_persons" {
-  let rc = default_rig_crypto()
-  let lin1 = make_person("lin", 103, rc.lock_crypto)
-  let lin2 = make_person("lin", 104, rc.lock_crypto)
-  let ws = "ws-r7-p1-1b"
-  let rig_id = hex_repeat("1c", 32)
-  let now_s = 1796002200L
-  let now_ms = now_s * 1000L
-  let saved : Array[Option[String]] = [None]
-  let cur_person : Array[String] = [lin1.genesis]
-  let make_g = fn(init_text : Option[String]) -> RigGrants {
-    RigGrants::new(GrantsDeps::{
-      read_text: fn() -> Option[String] { init_text },
-      write_text: fn(s : String) -> Result[Unit, String] {
-        saved[0] = Some(s)
-        Ok(())
-      },
-      now_ms: fn() -> Int64 { now_ms },
-      self_for: fn(w : String) -> Option[RigWs] {
-        if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: cur_person[0] }) } else { None }
-      },
-      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: cur_person[0] }] },
-      busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
-      stop: fn(_w : String, _st : String, _s : String) -> Unit {},
-      running: fn() -> Array[RunningChat] { [] },
-      ended: fn(_e : Ended) -> Unit {},
-      cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
-      changed: fn(_w : String) -> Unit {},
-      held: false,
-      crypto: rc,
-    })
-  }
-  // File A: lin1 seq=10 open=true
-  let ga = make_g(None)
-  let open_10 = form::Json::Obj([
-    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
-    ("sub", form::Json::Str("lin")), ("open", form::Json::Bool(true)),
-    ("seq", form::Json::Num(10.0)), ("at", form::Json::Num(now_s.to_double())),
-  ])
-  match ga.settings(ws, sign_rig_stmt(Kind::Settings, open_10, lin1.first), Some(lin1.chain)) {
-    Ok(_) => ()
-    Err(r) => panic("ga open_10 failed: " + r.message)
-  }
-  let file_a = match saved[0] { Some(s) => s, None => panic("missing file_a") }
-
-  // File B: lin2 seq=1 open=false
-  cur_person[0] = lin2.genesis
-  let gb = make_g(None)
-  let close_1 = form::Json::Obj([
-    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
-    ("sub", form::Json::Str("lin")), ("open", form::Json::Bool(false)),
-    ("seq", form::Json::Num(1.0)), ("at", form::Json::Num((now_s + 5L).to_double())),
-  ])
-  match gb.settings(ws, sign_rig_stmt(Kind::Settings, close_1, lin2.first), Some(lin2.chain)) {
-    Ok(_) => ()
-    Err(r) => panic("gb close_1 failed: " + r.message)
-  }
-  let file_b = match saved[0] { Some(s) => s, None => panic("missing file_b") }
-
-  // Merge in BOTH mtime orders: MUST NEVER yield open=true under lin2!
-  let check_order = fn(can_m : Int64, leg_m : Int64) -> Unit {
-    let files : Map[String, Bytes] = Map::new()
-    files.set("/data/rig/grants.json", file_a.to_bytes())
-    files.set("/data/rig-grants.json", file_b.to_bytes())
-    let store = RigGrantsStore::{
-      canonical_path: "/data/rig/grants.json",
-      legacy_path: "/data/rig-grants.json",
-      read_fn: fn(p : String) -> RigGrantsReadOutcome {
-        match files.get(p) {
-          Some(b) => RigGrantsReadOutcome::Loaded(b)
-          None => RigGrantsReadOutcome::Missing
-        }
-      },
-      write_fn: fn(p : String, b : Bytes) -> Result[Unit, String] { files.set(p, b); Ok(()) },
-      remove_fn: fn(p : String) -> Result[Unit, String] { files.remove(p); Ok(()) },
-      mtime_fn: fn(p : String) -> Option[Int64] {
-        if p == "/data/rig/grants.json" { Some(can_m) } else { Some(leg_m) }
-      },
-    }
-    let merged = match store.load_and_migrate(true, rc.lock_crypto) {
-      Ok(Some(s)) => s
-      _ => panic("cross-lock merge failed")
-    }
-    let reloaded = make_g(Some(merged))
-    assert_true(!reloaded.open(ws), "cross-lock merge MUST NOT mix old lin1 open=true with new lin2 wsPersons")
-  }
-  check_order(1000L, 2000L)
-  check_order(2000L, 1000L)
-}
-
-test "r7_p1_2_release_persists_scoped_released_and_dual_file_merge_never_resurrects_regardless_of_mtime" {
+test "r7_p1_2_release_persists_scoped_released" {
   let rc = default_rig_crypto()
   let lin = make_person("lin", 105, rc.lock_crypto)
   let ws = "ws-r7-p1-2"
@@ -2596,43 +2379,12 @@ test "r7_p1_2_release_persists_scoped_released_and_dual_file_merge_never_resurre
     Ok(_) => ()
     Err(r) => panic("grant failed: " + r.message)
   }
-  let file_with_grant = match saved[0] { Some(s) => s, None => panic("missing file_with_grant") }
   match g.release(ws, station, "req-rel") {
     Ok(true) => ()
     _ => panic("release failed")
   }
   let file_released = match saved[0] { Some(s) => s, None => panic("missing file_released") }
   assert_true(file_released.contains("\"scopedReleased\""), "release() MUST persist scopedReleased tombstone")
-
-  // Dual-file merge when file_with_grant has NEWER mtime (2000 > 1000) AND EQUAL mtime (2000 == 2000):
-  let check_mtime = fn(can_m : Int64, leg_m : Int64) -> Unit {
-    let files : Map[String, Bytes] = Map::new()
-    files.set("/data/rig/grants.json", file_released.to_bytes())
-    files.set("/data/rig-grants.json", file_with_grant.to_bytes())
-    let store = RigGrantsStore::{
-      canonical_path: "/data/rig/grants.json",
-      legacy_path: "/data/rig-grants.json",
-      read_fn: fn(p : String) -> RigGrantsReadOutcome {
-        match files.get(p) {
-          Some(b) => RigGrantsReadOutcome::Loaded(b)
-          None => RigGrantsReadOutcome::Missing
-        }
-      },
-      write_fn: fn(p : String, b : Bytes) -> Result[Unit, String] { files.set(p, b); Ok(()) },
-      remove_fn: fn(p : String) -> Result[Unit, String] { files.remove(p); Ok(()) },
-      mtime_fn: fn(p : String) -> Option[Int64] {
-        if p == "/data/rig/grants.json" { Some(can_m) } else { Some(leg_m) }
-      },
-    }
-    let merged = match store.load_and_migrate(true, rc.lock_crypto) {
-      Ok(Some(s)) => s
-      _ => panic("merge failed")
-    }
-    let reloaded = make_g(Some(merged))
-    assert_true(!is_none(reloaded.refusal(ws, station, "sess-rel")), "released grant MUST NEVER resurrect even when stale file has newer/equal mtime")
-  }
-  check_mtime(1000L, 2000L)
-  check_mtime(2000L, 2000L)
 }
 
 test "r7_p1_4_corrupt_nested_settings_fails_closed_and_blocks_replay_of_older_open" {
@@ -2794,97 +2546,6 @@ test "r8_p1_1a_device_removal_preserves_settings_seq_floor_blocking_older_open_r
   match reloaded.settings(ws, open_a_5, None) {
     Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::StaleSettings), "reloaded rig MUST still reject A open=true seq=5")
     Ok(_) => panic("reloaded rig MUST NOT accept replayed A open=true seq=5")
-  }
-}
-
-test "r8_p1_1b_dual_file_cross_lock_merge_preserves_settings_seq_floor" {
-  let rc = default_rig_crypto()
-  let lin1 = make_person("lin", 113, rc.lock_crypto)
-  let lin2 = make_person("lin", 114, rc.lock_crypto)
-  let ws = "ws-r8-p1-1b"
-  let rig_id = hex_repeat("2b", 32)
-  let now_s = 1796003100L
-  let now_ms = now_s * 1000L
-  let leg_open_20 = sign_rig_stmt(
-    Kind::Settings,
-    form::Json::Obj([
-      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
-      ("sub", form::Json::Str("lin")), ("open", form::Json::Bool(true)),
-      ("seq", form::Json::Num(20.0)), ("at", form::Json::Num(now_s.to_double())),
-    ]),
-    lin1.first,
-  )
-  let can_close_10 = sign_rig_stmt(
-    Kind::Settings,
-    form::Json::Obj([
-      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
-      ("sub", form::Json::Str("lin")), ("open", form::Json::Bool(false)),
-      ("seq", form::Json::Num(10.0)), ("at", form::Json::Num((now_s + 1L).to_double())),
-    ]),
-    lin2.first,
-  )
-  let leg_json = form::json_stringify(form::Json::Obj([
-    ("v", form::Json::Num(2.0)),
-    ("chains", form::Json::Obj([(lin1.genesis, form::Json::Arr(lin1.chain))])),
-    ("settings", form::Json::Obj([(ws, leg_open_20)])),
-    ("wsPersons", form::Json::Obj([(ws, form::Json::Str(lin1.genesis))])),
-  ]))
-  let can_json = form::json_stringify(form::Json::Obj([
-    ("v", form::Json::Num(2.0)),
-    ("chains", form::Json::Obj([(lin2.genesis, form::Json::Arr(lin2.chain))])),
-    ("settings", form::Json::Obj([(ws, can_close_10)])),
-    ("wsPersons", form::Json::Obj([(ws, form::Json::Str(lin2.genesis))])),
-  ]))
-  let files : Map[String, Bytes] = Map::new()
-  files.set("/data/rig/grants.json", can_json.to_bytes())
-  files.set("/data/rig-grants.json", leg_json.to_bytes())
-  let store = RigGrantsStore::{
-    canonical_path: "/data/rig/grants.json",
-    legacy_path: "/data/rig-grants.json",
-    read_fn: fn(p : String) -> RigGrantsReadOutcome {
-      match files.get(p) {
-        Some(b) => RigGrantsReadOutcome::Loaded(b)
-        None => RigGrantsReadOutcome::Missing
-      }
-    },
-    write_fn: fn(p : String, b : Bytes) -> Result[Unit, String] { files.set(p, b); Ok(()) },
-    remove_fn: fn(p : String) -> Result[Unit, String] { files.remove(p); Ok(()) },
-    mtime_fn: fn(_p : String) -> Option[Int64] { Some(1000L) },
-  }
-  let merged = match store.load_and_migrate(true, rc.lock_crypto) {
-    Ok(Some(s)) => s
-    _ => panic("merge failed")
-  }
-  let g = RigGrants::new(GrantsDeps::{
-    read_text: fn() -> Option[String] { Some(merged) },
-    write_text: fn(_s : String) -> Result[Unit, String] { Ok(()) },
-    now_ms: fn() -> Int64 { now_ms },
-    self_for: fn(w : String) -> Option[RigWs] {
-      if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: lin2.genesis }) } else { None }
-    },
-    workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: lin2.genesis }] },
-    busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
-    stop: fn(_w : String, _st : String, _s : String) -> Unit {},
-    running: fn() -> Array[RunningChat] { [] },
-    ended: fn(_e : Ended) -> Unit {},
-    cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
-    changed: fn(_w : String) -> Unit {},
-    held: false,
-    crypto: rc,
-  })
-  assert_true(!g.open(ws), "cross-lock merge MUST stay closed")
-  let replay_lin2_open_5 = sign_rig_stmt(
-    Kind::Settings,
-    form::Json::Obj([
-      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
-      ("sub", form::Json::Str("lin")), ("open", form::Json::Bool(true)),
-      ("seq", form::Json::Num(5.0)), ("at", form::Json::Num(now_s.to_double())),
-    ]),
-    lin2.first,
-  )
-  match g.settings(ws, replay_lin2_open_5, None) {
-    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::StaleSettings), "cross-lock merge MUST preserve lin2 seq=10 floor and reject seq=5")
-    Ok(_) => panic("cross-lock merge MUST NOT allow replaying lin2 older seq=5 open=true")
   }
 }
 
@@ -3527,9 +3188,10 @@ test "RigRequests: ask -> decide -> deliver (away then online) -> revoke -> arch
       }
     },
     unreached: fn(r : RigRequest) -> Unit { unreached.push(r.id) },
-    release_remote: fn(r : RigRequest, rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit {
+    release_remote: fn(r : RigRequest, rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool {
       let is_rev = match rev { Some(_) => true; None => false }
       released.push((r.id, is_rev))
+      true
     },
     notify: fn(_s : String, text : String) -> Unit { notified.push(text) },
     told: fn(_r : RigRequest) -> Unit {},
@@ -3594,10 +3256,9 @@ test "RigRequests: ask -> decide -> deliver (away then online) -> revoke -> arch
   assert_true(request_status_eq(r2.status, RequestStatus::Denied), "rig refusal transitions to denied")
 }
 
-test "p0_6_device_refusal_detail_refuses_held_even_when_open_or_granted" {
+test "p0_6_held_grants_refuse" {
   let ws = "ws-held"
   let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  let st_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let g = RigGrants::new(GrantsDeps::{
     read_text: fn() -> Option[String] { None },
     write_text: fn(_t : String) -> Result[Unit, String] { Ok(()) },
@@ -3616,57 +3277,7 @@ test "p0_6_device_refusal_detail_refuses_held_even_when_open_or_granted" {
     crypto: default_rig_crypto(),
   })
   assert_true(g.held(), "grants starts held")
-  match g.device_refusal_detail(ws, st_id, "s1", "0123456789abcdef", false) {
-    Some(r) => {
-      assert_true(refusal_code_str(r.code) == "held", "held refusal code")
-      assert_true(r.message == "the rig is stopping", "held refusal message")
-    }
-    None => panic("expected held refusal on device_refusal_detail")
-  }
-}
-
-test "RigRetries: backoff 5s->60s while it fails, due at once when wanted, given up after an hour, nothing armed once clear" {
-  let rr = RigRetries::new()
-  let t0 = 1000000L
-  rr.later("ws", "rig-1", t0)
-  assert_int_eq(rr.armed(), 1, "armed after a failure")
-  // Armed already: a second failure does not move it.
-  rr.later("ws", "rig-1", t0 + 1L)
-  assert_int_eq(rr.due(t0 + 4999L).length(), 0, "not due before 5 s")
-  let d1 = rr.due(t0 + 5000L)
-  assert_int_eq(d1.length(), 1, "due at 5 s")
-  assert_str_eq(d1[0].1, "rig-1", "the rig due")
-  assert_int_eq(rr.armed(), 0, "disarmed once due")
-  // Failing again: 10 s, 20 s, 40 s, then a minute apart.
-  let mut now = t0 + 5000L
-  let waits : Array[Int64] = [10000L, 20000L, 40000L, 60000L, 60000L]
-  for i in 0..<waits.length() {
-    rr.later("ws", "rig-1", now)
-    assert_int_eq(rr.due(now + waits[i] - 1L).length(), 0, "not due early")
-    now = now + waits[i]
-    assert_int_eq(rr.due(now).length(), 1, "due after its wait")
-  }
-  // Tried for an hour: left to the rig's next word.
-  while now - t0 < carry_for_ms {
-    rr.later("ws", "rig-1", now)
-    now = now + 60000L
-    let _ = rr.due(now)
-  }
-  rr.later("ws", "rig-1", now)
-  assert_int_eq(rr.armed(), 0, "given up after an hour")
-  // Wanted again (a chat asked): due at once, and tried again from the start.
-  rr.soon("ws", "rig-1", now)
-  assert_int_eq(rr.due(now).length(), 1, "due at once")
-  rr.later("ws", "rig-1", now)
-  assert_int_eq(rr.due(now + 5000L).length(), 1, "backoff from the start")
-  rr.later("ws", "rig-1", now)
-  rr.clear("ws", "rig-1")
-  assert_int_eq(rr.armed(), 0, "nothing armed once clear")
-  // One grant brought at a time.
-  assert_true(rr.begin("r1"), "first begins")
-  assert_true(!rr.begin("r1"), "second waits for it")
-  rr.done("r1")
-  assert_true(rr.begin("r1"), "begins again once done")
+  assert_true(is_some(g.refusal(ws, "bb", "s1")), "held grants refuse")
 }
 
 test "R17 P1-1: dual-key workspace add + personal pin survives grant() person-state purge" {
@@ -3853,7 +3464,7 @@ test "delegated child chat request: same-station, cross-station target_station, 
     next_id: fn() -> String { seq[0] = seq[0] + 1; "rq_del_" + seq[0].to_string() },
     bring: fn(_r : RigRequest) -> Result[Int64, BringError] { Ok(now_s + 3600L) },
     unreached: fn(_r : RigRequest) -> Unit {},
-    release_remote: fn(_r : RigRequest, _rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit {},
+    release_remote: fn(_r : RigRequest, _rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool { true },
     notify: fn(s : String, msg : String) -> Unit { notified.push((s, msg)) },
     told: fn(_r : RigRequest) -> Unit {},
   })

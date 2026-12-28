@@ -3,18 +3,18 @@
 // made an .icns, macOS 26's Icon Composer document (OUT.icon: the face's layers, each appearance's colours, for actool;
 // scripts/mac-app.sh), the iPhone's square (the system rounds it) as the 1024-pixel PNG of an asset catalog's app icon
 // (scripts/ios.sh), Windows' .ico, or Linux's 512-pixel PNG (its desktop entry's icon, in Windows' shape). Which app's:
-// VARIANT, as mac-app.sh's MBUI_VARIANT (stable by default, still.fail's black face, as mbui's app is still.fail's now;
+// VARIANT, as mac-app.sh's STILLFAIL_VARIANT (stable by default, still.fail's black face, as the app is still.fail's now;
 // beta youdid.wtf's, the orange tape across its corner; stable-dark and beta-dark their white faces, for a dark system).
-//   swift apps/mbui/scripts/mac-icon.swift [VARIANT] OUT.icns
-//   swift apps/mbui/scripts/mac-icon.swift --icon [VARIANT] OUT.icon
-//   swift apps/mbui/scripts/mac-icon.swift --ios OUT.png
-//   swift apps/mbui/scripts/mac-icon.swift --ico OUT.ico
-//   swift apps/mbui/scripts/mac-icon.swift --png OUT.png
+//   swift pion/app/scripts/mac-icon.swift [VARIANT] OUT.icns
+//   swift pion/app/scripts/mac-icon.swift --icon [VARIANT] OUT.icon
+//   swift pion/app/scripts/mac-icon.swift --ios OUT.png
+//   swift pion/app/scripts/mac-icon.swift --ico OUT.ico
+//   swift pion/app/scripts/mac-icon.swift --png OUT.png
 // The face's 100-unit tile (design/brand/make.py's, the middle 72 of the Android drawable's 108) is laid on the icon's
 // 824-point rounded square (100 to 924 of 1024, Apple's grid), on the whole of the iPhone's, or on Windows' square
 // (32 to 992: its icons fill their cell, a sliver of it left for the rounded corners' edge to be seen).
 // Windows' and Linux's are not made where they are built (no AppKit there): kept in the repository, named by this
-// script's hash (apps/mbui/windows/AppIcon-<hash>.ico, which scripts/win.sh asks for; apps/mbui/linux/AppIcon-<hash>.png,
+// script's hash (pion/app/windows/AppIcon-<hash>.ico, which scripts/win.sh asks for; pion/app/linux/AppIcon-<hash>.png,
 // scripts/beta.sh linux's): this script changed, they are made again here (on a Mac) and the ones before removed.
 import AppKit
 import Foundation
@@ -23,7 +23,7 @@ let args = Array(CommandLine.arguments.dropFirst())
 let ios = args.contains("--ios"), png = args.contains("--png"), ico = args.contains("--ico") || png
 let rest = args.filter { !$0.hasPrefix("--") }
 let out = rest.last ?? "AppIcon.icns"
-let variant = rest.count > 1 ? (rest[0] == "mbui" ? "stable" : rest[0]) : "stable"
+let variant = rest.count > 1 ? rest[0] : "stable"
 // where the square is on the 1024 grid, and its corners' radius
 let (edge, side, radius): (CGFloat, CGFloat, CGFloat) = ios ? (0, 1024, 0) : ico ? (32, 960, 192) : (100, 824, 185)
 
@@ -39,7 +39,7 @@ let colours: [String: (NSColor, NSColor, NSColor, Bool)] = [
   "beta-dark": (rgb(0xF4F4F5), rgb(0x1C1D20), rgb(0xF6BC9F), true),
 ]
 guard let palette = colours[variant] else {
-  FileHandle.standardError.write("mac-icon.swift: VARIANT is stable, stable-dark, beta or beta-dark (mbui: stable), not \(variant)\n".data(using: .utf8)!)
+  FileHandle.standardError.write("mac-icon.swift: VARIANT is stable, stable-dark, beta or beta-dark, not \(variant)\n".data(using: .utf8)!)
   exit(1)
 }
 let (ground, ink, cheekColour, taped) = palette
@@ -197,7 +197,7 @@ if ico {
   try file.write(to: URL(fileURLWithPath: out))
   exit(0)
 }
-let set = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("mbui-\(getpid()).iconset")
+let set = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("app-icon-\(getpid()).iconset")
 try? FileManager.default.removeItem(at: set)
 try FileManager.default.createDirectory(at: set, withIntermediateDirectories: true)
 for s in [16, 32, 128, 256, 512] {

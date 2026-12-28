@@ -19,6 +19,7 @@ pub fn dialog_rows_node(v : view::View, row_h : Double) -> (ui::Style, ui::Style
   // (from its column: its padding, and the room its column stands in from that: panel_words less dialog_pad)
   let out = (paint::capsule_in(dialog_r, row_h) - dialog_pad) * k
   let side = out - (panel_words - dialog_pad) * k
-  let row_s = if k > 0.5 { ui::style(radius=.Full, px=room(-side)) } else { ui::style(px=room(-side)) }
+  // (each round as its height; in Comma's look a menu's row's corner, rounded-sm)
+  let row_s = if k > 0.5 { ui::style(radius=if comma_look_now() { .Exact(menu_item_corner()) } else { .Full }, px=room(-side)) } else { ui::style(px=room(-side)) }
   (ui::style(mx=room(side), mb=room(out)), row_s)
 }

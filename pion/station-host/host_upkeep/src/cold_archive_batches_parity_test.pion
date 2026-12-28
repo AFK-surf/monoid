@@ -9,6 +9,7 @@ import "locate"
 import "sql_db"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn cab_tmp(tag : String) -> String {
   let base = station_sys::tmpdir() + "/sf-cab-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1")
@@ -41,7 +42,8 @@ fn cab_seed_513(db : sql_db::Db, ws : String) -> Unit {
   })
 }
 
-test "parity(live-locate-bounded): real locate::Locator and history_sources walk 513 sources in bounded cooperative slices" {
+test "parity(live-locate-bounded): real locate::Locator and history_sources walk 513 sources in bounded cooperative slices" (w : World) {
+  host_shim::set_world(w)
   let dir = cab_tmp("live-locate")
   let ws = dir + "/w"
   let home = dir + "/home-cc"
@@ -101,7 +103,8 @@ test "parity(live-locate-bounded): real locate::Locator and history_sources walk
   cold_test_rm_rf(dir)
 }
 
-test "parity(live-follow-bounded): real locate::Locator follows a new transcript past 513 old ones in bounded slices" {
+test "parity(live-follow-bounded): real locate::Locator follows a new transcript past 513 old ones in bounded slices" (w : World) {
+  host_shim::set_world(w)
   let dir = cab_tmp("live-follow")
   let ws = dir + "/w"
   let home = dir + "/home-cc"
@@ -190,7 +193,8 @@ test "parity(cold-archive-batches): sessions_put_away EXPLAIN QUERY PLAN and Arc
   db.close()
 }
 
-test "parity(cold-archive-batches): segment_histories pages <=64 via sessions_put_away, segments single-frame zstd, enforces root confinement, and writes transcripts-segmented" {
+test "parity(cold-archive-batches): segment_histories pages <=64 via sessions_put_away, segments single-frame zstd, enforces root confinement, and writes transcripts-segmented" (w : World) {
+  host_shim::set_world(w)
   let root = cab_tmp("segment-histories")
   let shell_dir = root + "/shell"
   let tdir = root + "/transcripts/claude/-w"

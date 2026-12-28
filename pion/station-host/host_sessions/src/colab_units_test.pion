@@ -30,7 +30,8 @@ test "a pool's compute units count only balances read, and another station's wor
   }
 }
 
-test "a workspace is told the units of the accounts serving it alone, as the store keeps them" {
+test "a workspace is told the units of the accounts serving it alone, as the store keeps them" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-colab-units-" + station_sys::random_hex(6).unwrap_or("0")
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   cu_must(station_store::init_schema(db, 1).is_ok(), "init_schema")

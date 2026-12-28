@@ -1,0 +1,48 @@
+import "json"
+
+// A person's year of usage (`usageRecap`), whole, as `shared/shapes/usage.ts` names its fields.
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedRecapModel {
+  pub title : String
+  pub share : Double
+  pub cost_text : String
+  pub tokens_text : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedRecapChat {
+  pub title : String
+  pub value_text : String
+  pub tokens_text : String
+  pub cost_text : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedUsageRecapView {
+  pub year : Int
+  pub start_day : String
+  pub end_day : String
+  pub start_weekday : Int
+  pub year_days : Int
+  pub ends_today : Bool
+  pub cost_text : String
+  pub calls_text : String
+  pub tokens_text : String
+  pub active_days : Int
+  pub streak_days : Int
+  pub busiest_label : String
+  pub busiest_value : String
+  pub earliest_prompt : Option[String]
+  pub latest_prompt : Option[String]
+  pub daily_bars : Rows[Double]
+  pub monthly_bars : Rows[Double]
+  pub models : Rows[TypedRecapModel]
+  pub top_chats : Rows[TypedRecapChat]
+  pub reading : Bool
+  pub partial : Bool
+  pub empty : Bool
+}

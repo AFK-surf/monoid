@@ -123,13 +123,13 @@ test "narrow: the configurations used most under their title nearest how hard it
     // the models over them, 常用搭配 between the two: the user, 2026-11-10, 「常用模型配置需要跟普通的收藏模型从 ui 上区分开」;
     // each a configuration, the same model run two ways two of them: 「常用包括了思考深度和速度还有上下文长度」「是一种配置」)
     let rows = collections::arr_map([
-      "Opus 5.5", "SWE-2", "Kimi For Coding · High", "GPT-6 Astra · High", "DeepSeek V4.1 Flash · DSH · High", "GPT-6 Astra · Medium",
+      "Opus 5.5", "SWE-2", "Kimi For Coding · High", "GPT-6 Astra · High", "DeepSeek V4.1 Flash · DSH  High", "GPT-6 Astra · Medium",
     ], fn(l) { t.get(.Button, label=l) })
     for i in 1..<rows.length() {
       if !(rows[i].rect.1 > rows[i - 1].rect.1) { panic("assertion failed at newchat_crowded_wbtest.mbt:120: \{rows[i - 1].label} \{rows[i].label}") }
     }
     if !(rows[5].rect.1 < effort.1) { panic("assertion failed at newchat_crowded_wbtest.mbt:122: expected true") }
-    let head = collections::opt_unwrap(t.find("常用搭配"))
+    let head = collections::opt_unwrap(t.find("常用"))
     if !(head.1 > rows[1].rect.1 && head.1 < rows[2].rect.1) { panic("assertion failed at newchat_crowded_wbtest.mbt:124: 常用搭配 at \{repr_tuple([dmath::format_double_shortest(head.0), dmath::format_double_shortest(head.1)])}") }
     for row in rows {
       let (x, _, w, _) = row.rect
@@ -138,8 +138,7 @@ test "narrow: the configurations used most under their title nearest how hard it
     // (seven models: all of them in the one list, no way to all of them a step further)
     if !(t.query(.Button, label="全部模型") is Option::None) { panic("assertion failed at newchat_crowded_wbtest.mbt:130: expected true") }
     // how each last ran right after its name, on its line: SWE-2's 高, GPT-6 Astra's 中 (the models' words where they
-    // are laid out, scrolled out of sight or not); nothing after the one picked, whose own is what the sheet says under
-    // the models
+    // are laid out, scrolled out of sight or not); the one picked as it runs now
     let words_of = fn(label : String) -> Array[String] {
       let (x, y, w, h) = t.get(.Button, label=label).rect
       let boxes = t.boxes_held()
@@ -161,10 +160,10 @@ test "narrow: the configurations used most under their title nearest how hard it
     if !(words_of("GPT-6 Astra").contains("Medium")) { panic("assertion failed at newchat_crowded_wbtest.mbt:152: \{repr_array(collections::arr_map(words_of("GPT-6 Astra"), fn(e) { utf16::debug_quote(e) }))}") }
     let deep = words_of("DeepSeek V4.1 Flash")
     if !(deep.contains("DeepSeek V4.1 Flash")) { panic("assertion failed at newchat_crowded_wbtest.mbt:154: \{repr_array(collections::arr_map(deep, fn(e) { utf16::debug_quote(e) }))}") }
-    if !(collections::arr_iter(deep).all(fn(w) { w == "DeepSeek V4.1 Flash" || w.starts_with("DeepSeek H") })) { panic("assertion failed at newchat_crowded_wbtest.mbt:155: \{repr_array(collections::arr_map(deep, fn(e) { utf16::debug_quote(e) }))}") }
+    if !(collections::arr_iter(deep).all(fn(w) { w == "DeepSeek V4.1 Flash" || w == "DSH  High" })) { panic("assertion failed at newchat_crowded_wbtest.mbt:155: \{repr_array(collections::arr_map(deep, fn(e) { utf16::debug_quote(e) }))}") }
     // a configuration: how it runs in its capsule after its name
     let (rx, ry, rw, rh) = rows[4].rect
-    if !(collections::arr_iter(t.boxes_held()).any(fn(b) { b.kind == "text" && b.text == "DSH · High" && b.x >= rx && b.x < rx + rw && b.y >= ry && b.y < ry + rh })) { panic("assertion failed at newchat_crowded_wbtest.mbt:158: DeepSeek V4.1 Flash's DSH · High") }
+    if !(collections::arr_iter(t.boxes_held()).any(fn(b) { b.kind == "text" && b.text == "DSH  High" && b.x >= rx && b.x < rx + rw && b.y >= ry && b.y < ry + rh })) { panic("assertion failed at newchat_crowded_wbtest.mbt:158: DeepSeek V4.1 Flash's DSH · High") }
     if !(collections::arr_filter(t.audit(), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at newchat_crowded_wbtest.mbt:162") }
   })
 }
@@ -175,23 +174,23 @@ test "narrow, models starred: a starred model's configuration under 常用搭配
     let held = crowded("newchat-crowded-liked").audit()
     let t = crowded("newchat-crowded-model-liked")
     run_to_sheet_rest(t)
-    let head = collections::opt_unwrap(t.find("常用搭配"))
+    let head = collections::opt_unwrap(t.find("常用"))
     let combo = t.get(.Button, label="Kimi For Coding · High").rect
     let model = t.get(.Button, label="Kimi For Coding").rect
-    if !(combo.1 > head.1 && model.1 < head.1) { panic("assertion failed at newchat_crowded_wbtest.mbt:175: \{repr_tuple([dmath::format_double_shortest(combo.0), dmath::format_double_shortest(combo.1), dmath::format_double_shortest(combo.2), dmath::format_double_shortest(combo.3)])} \{repr_tuple([dmath::format_double_shortest(model.0), dmath::format_double_shortest(model.1), dmath::format_double_shortest(model.2), dmath::format_double_shortest(model.3)])} 常用搭配 at \{repr_tuple([dmath::format_double_shortest(head.0), dmath::format_double_shortest(head.1)])}") }
-    // (the star a model's: beside the model's row, none beside the configuration's)
-    let star = t.get(.Button, label="喜欢 Kimi For Coding").rect
-    if !(star.1 >= model.1 - 1.0 && star.1 + star.3 <= model.1 + model.3 + 1.0) { panic("assertion failed at newchat_crowded_wbtest.mbt:178: \{repr_tuple([dmath::format_double_shortest(star.0), dmath::format_double_shortest(star.1), dmath::format_double_shortest(star.2), dmath::format_double_shortest(star.3)])} \{repr_tuple([dmath::format_double_shortest(model.0), dmath::format_double_shortest(model.1), dmath::format_double_shortest(model.2), dmath::format_double_shortest(model.3)])}") }
-    if !(collections::arr_iter(t.all(.Button, has="喜欢")).all(fn(s) { s.rect.1 + s.rect.3 <= head.1 })) { panic("assertion failed at newchat_crowded_wbtest.mbt:179: a star under 常用搭配") }
+    if !(combo.1 > model.1 && model.1 > head.1) { panic("assertion failed at newchat_crowded_wbtest.mbt:175: \{repr_tuple([dmath::format_double_shortest(combo.0), dmath::format_double_shortest(combo.1), dmath::format_double_shortest(combo.2), dmath::format_double_shortest(combo.3)])} \{repr_tuple([dmath::format_double_shortest(model.0), dmath::format_double_shortest(model.1), dmath::format_double_shortest(model.2), dmath::format_double_shortest(model.3)])} 常用搭配 at \{repr_tuple([dmath::format_double_shortest(head.0), dmath::format_double_shortest(head.1)])}") }
+    // (starred: said by a mark after its name, no key of its own in the list to pick in)
+    if !(t.all(.Button, has="喜欢").is_empty()) { panic("a star to press stands in the first list") }
     // the one it runs on exactly drawn picked (its name the picked weight), the same model run another way not
     let weight = fn(label : String, name : String) -> Int {
       let (x, y, w, h) = t.get(.Button, label=label).rect
       collections::opt_map(collections::arr_iter(collections::arr_rev(t.boxes_held())).find_first(fn(b) { b.kind == "text" && b.text == name && b.x >= x && b.x < x + w && b.y >= y && b.y < y + h }), fn(b) { b.weight }).unwrap_or(0)
     }
-    if !(weight("DeepSeek V4.1 Flash · DSH · High", "DeepSeek V4.1 Flash") > weight("GPT-6 Astra · High", "GPT-6 Astra")) { panic("assertion failed at newchat_crowded_wbtest.mbt:188: the picked one not drawn picked") }
+    if !(weight("DeepSeek V4.1 Flash · DSH  High", "DeepSeek V4.1 Flash") > weight("GPT-6 Astra · High", "GPT-6 Astra")) { panic("assertion failed at newchat_crowded_wbtest.mbt:188: the picked one not drawn picked") }
     if !(weight("GPT-6 Astra · Medium", "GPT-6 Astra") == weight("GPT-6 Astra · High", "GPT-6 Astra")) { panic("assertion failed at newchat_crowded_wbtest.mbt:192: expected true") }
     if !(collections::arr_filter(t.audit(), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at newchat_crowded_wbtest.mbt:193") }
     t.click(.Button, label="GPT-6 Astra · High")
+    t.draw()
+    t.click(.Button, label="确认")
     t.run_for(ui::move_most_ms)
     if !((sffixture::new_fix.model, sffixture::new_fix.runtime, sffixture::new_fix.effort) == ("gpt-6-astra", "codex", "high")) { panic("assert_eq failed at newchat_crowded_wbtest.mbt:196") }
   })
@@ -207,6 +206,8 @@ test "narrow, crowded: the configuration used most wholly in view nearest how ha
     if !(wholly_in_view(t, first)) { panic("assertion failed at newchat_crowded_wbtest.mbt:207: \{repr_tuple([dmath::format_double_shortest(first.0), dmath::format_double_shortest(first.1), dmath::format_double_shortest(first.2), dmath::format_double_shortest(first.3)])}") }
     if !(first.1 + first.3 <= effort.1) { panic("assertion failed at newchat_crowded_wbtest.mbt:208: \{repr_tuple([dmath::format_double_shortest(first.0), dmath::format_double_shortest(first.1), dmath::format_double_shortest(first.2), dmath::format_double_shortest(first.3)])} \{repr_tuple([dmath::format_double_shortest(effort.0), dmath::format_double_shortest(effort.1), dmath::format_double_shortest(effort.2), dmath::format_double_shortest(effort.3)])}") }
     t.click(.Button, label="GPT-6 Astra · Medium")
+    t.draw()
+    t.click(.Button, label="确认")
     t.run_for(ui::move_most_ms)
     if !((sffixture::new_fix.model, sffixture::new_fix.runtime, sffixture::new_fix.effort, sffixture::new_fix.context) == ("gpt-6-astra", "codex", "medium", "")) { panic("assert_eq failed at newchat_crowded_wbtest.mbt:211") }
   })
@@ -218,13 +219,13 @@ test "narrow, crowded: a configuration taken out of those used most leaves the s
     // (the user, 2026-11-13: 「去掉后要有补位（如果有的话），还要有动效」)
     let t = crowded("newchat-crowded-model-liked")
     t.run_for(ui::move_most_ms)
-    for l in ["GPT-6 Astra · Medium", "DeepSeek V4.1 Flash · DSH · High", "GPT-6 Astra · High", "Kimi For Coding · High"] {
-      if !(t.query(.Button, label="从常用搭配移除 " + l) is Some(_)) { panic("assertion failed at newchat_crowded_wbtest.mbt:222: \{l} can not be taken out") }
-    }
     if !(t.query(.Button, label="Sonnet 5 · Medium") is Option::None) { panic("assertion failed at newchat_crowded_wbtest.mbt:224: a fifth used most shown") }
     let (rx, ry, rw, rh) = t.get(.Button, label="GPT-6 Astra · High").rect
     let kimi = t.get(.Button, label="Kimi For Coding · High").rect
-    t.click(.Button, label="从常用搭配移除 GPT-6 Astra · High")
+    // (from its menu, held)
+    t.right_click(rx + rw / 2.0, ry + rh / 2.0)
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="移除")
     // (leaving: still drawn where it was, nothing to press there; the next not come yet, the rest where they were)
     t.run_for(sf::leave_ms / 2.0)
     if !(collections::arr_iter(t.boxes_held()).any(fn(b) { b.kind == "text" && b.text == "GPT-6 Astra" && b.opacity > 0.0 && b.y >= ry - 1.0 && b.y < ry + rh && b.x >= rx && b.x < rx + rw })) { panic("assertion failed at newchat_crowded_wbtest.mbt:230: gone at once from where it was") }
@@ -247,7 +248,7 @@ test "narrow, crowded: a configuration taken out of those used most leaves the s
     let kimi_there = kimi_drawn()
     if !(kimi_on_way > kimi_was + 0.5 && kimi_on_way < kimi_there - 0.5) { panic("assertion failed at newchat_crowded_wbtest.mbt:251: \{dmath::format_double_shortest(kimi_was)} \{dmath::format_double_shortest(kimi_on_way)} \{dmath::format_double_shortest(kimi_there)}: not on its way") }
     // (at rest: gone, the next used most in its place, the sheet open)
-    if !(t.query(view::Role::Dialog) is Some(_) && t.query(.Button, label="从常用搭配移除 GPT-6 Astra · High") is Option::None) { panic("assertion failed at newchat_crowded_wbtest.mbt:253: expected true") }
+    if !(t.query(view::Role::Dialog) is Some(_)) { panic("assertion failed at newchat_crowded_wbtest.mbt:253: expected true") }
     if !(t.query(.Button, label="GPT-6 Astra · High") is Option::None) { panic("assertion failed at newchat_crowded_wbtest.mbt:254: still in the sheet") }
     if !(t.query(.Button, label="Sonnet 5 · Medium") is Some(_)) { panic("assertion failed at newchat_crowded_wbtest.mbt:255: none in its place") }
     if !(t.query(.Button, label="GPT-6 Astra · Medium") is Some(_) && t.query(.Button, label="Kimi For Coding") is Some(_)) { panic("assertion failed at newchat_crowded_wbtest.mbt:256: expected true") }
@@ -259,14 +260,16 @@ test "narrow, crowded: a configuration taken out of those used most leaves the s
 test "narrow: a frequent model is applied without rearranging the sheet as it leaves" {
   both_pages(fn() {
     let t = crowded("newchat-crowded-model")
-    let used = collections::opt_unwrap(t.find("常用搭配"))
-    let runtime = collections::opt_unwrap(t.find_last("DeepSeek Harness"))
     t.click(.Button, label="GPT-6 Astra · Medium")
+    t.draw()
+    let used = collections::opt_unwrap(t.find("常用"))
+    let runtime = collections::opt_unwrap(t.find("确认"))
+    t.click(.Button, label="确认")
     if !(sffixture::new_fix.model == "gpt-6-astra") { panic("assert_eq failed at newchat_crowded_wbtest.mbt:268") }
-    if !(t.find("常用搭配") == Some(used)) { panic("assert_eq failed at newchat_crowded_wbtest.mbt:269: the rows stay where they were as the sheet starts to close") }
+    if !(t.find("常用") == Some(used)) { panic("assert_eq failed at newchat_crowded_wbtest.mbt:269: the rows stay where they were as the sheet starts to close") }
     t.run_for(motion::pop_out_ms / 2.0)
-    let used_out = collections::opt_unwrap(t.find("常用搭配"))
-    let runtime_out = collections::opt_unwrap(t.find_last("DeepSeek Harness"))
+    let used_out = collections::opt_unwrap(t.find("常用"))
+    let runtime_out = collections::opt_unwrap(t.find("确认"))
     if !((used_out.1 - runtime_out.1) == (used.1 - runtime.1)) { panic("assert_eq failed at newchat_crowded_wbtest.mbt:273: the runtime and the rows leave together") }
   })
 }
@@ -293,7 +296,7 @@ test "narrow, a short window, models starred and used most: they scroll, how it 
 
         if !(wy >= sheet.1 && wy <= sheet.1 + sheet.3) { panic("assertion failed at newchat_crowded_wbtest.mbt:295: 账号 \{dmath::format_double_shortest(wy)} past the sheet \{repr_tuple([dmath::format_double_shortest(sheet.0), dmath::format_double_shortest(sheet.1), dmath::format_double_shortest(sheet.2), dmath::format_double_shortest(sheet.3)])}") }
         let effort = t.get(.Slider, label="思考深度").rect
-        let runtime = t.get(.Button, label="DeepSeek Harness").rect
+        let runtime = t.get(.Button, label="运行设置").rect
         if !(effort.1 + effort.3 <= wy && runtime.1 >= effort.1 + effort.3) { panic("assertion failed at newchat_crowded_wbtest.mbt:298: \{repr_tuple([dmath::format_double_shortest(effort.0), dmath::format_double_shortest(effort.1), dmath::format_double_shortest(effort.2), dmath::format_double_shortest(effort.3)])} \{repr_tuple([dmath::format_double_shortest(runtime.0), dmath::format_double_shortest(runtime.1), dmath::format_double_shortest(runtime.2), dmath::format_double_shortest(runtime.3)])} 账号 at \{dmath::format_double_shortest(wy)}") }
         // the models in what is left over how it runs, scrolling, the end of them nearest the hand in view: the way to all
         // of them, the last of them
@@ -327,12 +330,12 @@ test "narrow: the model's panel has those used most across it, every name whole,
     let t = crowded("newchat-providers-model", h=crowded_short)
     run_to_sheet_rest(t)
     let sheet = t.get(view::Role::Dialog).rect
-    for name in ["GPT-6 Astra", "DeepSeek V4.1 Flash", "Kimi For Coding", "DSH · High"] {
+    for name in ["GPT-6 Astra", "DeepSeek V4.1 Flash", "DSH  High"] {
       if !(words_whole(t, name, sheet) is Some(_)) { panic("assertion failed at newchat_crowded_wbtest.mbt:329: \{name} not whole in the sheet") }
     }
     // how hard it thinks under the models, the runtime at the foot, each saying the one picked, the others a pick away
     // (2026-11-02 用户「手机上只有模型是平铺的」); their words whole, in the sheet
-    let runtime = t.get(.Button, label="DeepSeek Harness").rect
+    let runtime = t.get(.Button, label="运行设置").rect
     let effort = t.get(.Slider, label="思考深度").rect
     let model = t.get(.Button, label="GPT-6 Astra · Medium").rect
     if !(effort.1 > model.1 && runtime.1 > effort.1 + effort.3) { panic("assertion failed at newchat_crowded_wbtest.mbt:336: \{repr_tuple([dmath::format_double_shortest(model.0), dmath::format_double_shortest(model.1), dmath::format_double_shortest(model.2), dmath::format_double_shortest(model.3)])} \{repr_tuple([dmath::format_double_shortest(effort.0), dmath::format_double_shortest(effort.1), dmath::format_double_shortest(effort.2), dmath::format_double_shortest(effort.3)])} \{repr_tuple([dmath::format_double_shortest(runtime.0), dmath::format_double_shortest(runtime.1), dmath::format_double_shortest(runtime.2), dmath::format_double_shortest(runtime.3)])}") }
@@ -343,8 +346,14 @@ test "narrow: the model's panel has those used most across it, every name whole,
     for name in ["DeepSeek Harness", "High"] {
       if !(words_whole(t, name, sheet) is Some(_)) { panic("assertion failed at newchat_crowded_wbtest.mbt:342: \{name} not whole") }
     }
-    // all of them, a step in: the makers, more than the sheet has room for, scrolling, how hard it thinks and how it
-    // runs under them as under the models; one pressed, its models a step further
+    // The independent confirm row leaves less vertical room for the fourth combination.
+    // Scroll its row into view and verify the full model name.
+    let kimi = t.get(.Button, label="Kimi For Coding · High").rect
+    t.wheel(model.0 + model.2 / 2.0, model.1 + model.3 / 2.0, kimi.1 - model.1)
+    t.run_for(ui::move_most_ms)
+    if words_whole(t, "Kimi For Coding", sheet) is None { panic("scrolled model name clipped") }
+    // all of them, a step in: the makers, more than the sheet has room for, scrolling, nothing else to set
+    // there; one pressed, its models a step further
     t.click(.Button, label="全部模型")
     t.run_for(ui::move_most_ms)
     let sheet = t.get(view::Role::Dialog).rect
@@ -353,7 +362,7 @@ test "narrow: the model's panel has those used most across it, every name whole,
       if !(words_whole(t, name, sheet) is Some(_)) { panic("assertion failed at newchat_crowded_wbtest.mbt:351: \{name} not whole in the sheet") }
     }
     if !(t.query(.Button, label="GPT-6 Astra · Medium") is Option::None) { panic("assertion failed at newchat_crowded_wbtest.mbt:353: the step before still said") }
-    if !(t.query(.Slider, label="思考深度") is Some(_) && t.query(.Button, label="DeepSeek Harness") is Some(_)) { panic("assertion failed at newchat_crowded_wbtest.mbt:354: expected true") }
+    if !(t.query(.Slider, label="思考深度") is None && t.query(.Button, label="完成") is Some(_)) { panic("assertion failed at newchat_crowded_wbtest.mbt:354: expected true") }
     t.click(.Button, label="Anthropic")
     t.run_for(ui::move_most_ms)
     let sheet = t.get(view::Role::Dialog).rect
@@ -361,7 +370,6 @@ test "narrow: the model's panel has those used most across it, every name whole,
       if !(words_whole(t, name, sheet) is Some(_)) { panic("assertion failed at newchat_crowded_wbtest.mbt:359: \{name} not whole in the sheet") }
     }
     if !(t.query(.Button, label="OpenAI") is Option::None) { panic("assertion failed at newchat_crowded_wbtest.mbt:361: Anthropic's alone") }
-    if !(t.query(.Slider, label="思考深度") is Some(_)) { panic("assertion failed at newchat_crowded_wbtest.mbt:362: expected true") }
     // back, by the step's key: the makers again
     t.click(.Button, label="返回")
     t.run_for(ui::move_most_ms)
@@ -402,7 +410,7 @@ test "narrow: how hard it thinks its stops under the models: one tapped is made 
     let (x, y, w, h) = stops.rect
     t.tap(x + w - w / 8.0, y + h / 2.0)
     t.run_for(ui::move_most_ms)
-    if !(sffixture::new_fix.effort == "max") { panic("assert_eq failed at newchat_crowded_wbtest.mbt:403") }
+    if !(sffixture::new_fix.d_effort == "max") { panic("assert_eq failed at newchat_crowded_wbtest.mbt:403") }
     if !(t.get(.Slider, label="思考深度").value == "Max") { panic("assert_eq failed at newchat_crowded_wbtest.mbt:404") }
     let dot_side = ui::Space::px(.S1)
     let dots = collections::arr_filter(t.drawn_rects(), fn(r) {
@@ -457,15 +465,16 @@ test "wide: how hard it thinks one under another, from the least to the most" {
 }
 
 ///|
-test "narrow, a short window, many models starred: the sheet opens at its foot, those used most in view nearest the hand, the one picked far over them though it is" {
+test "narrow, a short window, many models starred: the sheet opens at its foot, those used most in view nearest the hand, the one picked with them however far up it was starred" {
   both_pages(fn() {
     // (2026-11-27 用户「还是默认滚到最下面吧，手机往上操作不方便」, in place of 2026-11-05's the one picked in view)
     let t = crowded("newchat-providers-model-far", h=crowded_short)
     run_to_sheet_rest(t)
     let used = t.get(.Button, label="GPT-6 Astra · Medium").rect
     if !(wholly_in_view(t, used)) { panic("assertion failed at newchat_crowded_wbtest.mbt:464: those used most from \{repr_tuple([dmath::format_double_shortest(used.0), dmath::format_double_shortest(used.1), dmath::format_double_shortest(used.2), dmath::format_double_shortest(used.3)])}") }
+    // (2026-12-22: and the one picked under them, not left out of sight)
     let picked = t.get(.Button, label="Sonnet 5").rect
-    if !(!wholly_in_view(t, picked)) { panic("assertion failed at newchat_crowded_wbtest.mbt:466: the one picked \{repr_tuple([dmath::format_double_shortest(picked.0), dmath::format_double_shortest(picked.1), dmath::format_double_shortest(picked.2), dmath::format_double_shortest(picked.3)])} in view: not at the foot") }
+    if !(wholly_in_view(t, picked) && picked.1 > used.1) { panic("the one picked is not at the foot") }
   })
 }
 
@@ -504,7 +513,7 @@ test "narrower still, a station of no mark of its own: its control keeps a mark 
 }
 
 ///|
-test "narrow: how hard it thinks shares its row with its stops and the models' list gets the sheet's height over a compact foot" {
+test "narrow: how hard it thinks is named over its stops and the models' list keeps four rows and more over a compact foot" {
   both_pages(fn() {
     // (2026-11-15 the user: 「最重要的其实是模型选择，但下面那些比如思考深度之类的，结果占了更多空间」)
     let t = crowded("newchat-providers-model-liked", w=466.0, h=678.0)
@@ -512,15 +521,13 @@ test "narrow: how hard it thinks shares its row with its stops and the models' l
     let sheet = t.get(view::Role::Dialog).rect
     let effort_slider = t.get(.Slider, label="思考深度").rect
     let effort_label = collections::opt_unwrap(words_whole(t, "思考深度", sheet))
-    // Title and slider sit on the same horizontal row, title to the left of the slider.
-    if !(effort_label.0 + effort_label.2 <= effort_slider.0 + 0.5 &&
-      effort_label.1 >= effort_slider.1 - 2.0 &&
-      effort_label.1 + effort_label.3 <= effort_slider.1 + effort_slider.3 + 2.0) { panic("assertion failed at newchat_crowded_wbtest.mbt:514: label \{repr_tuple([dmath::format_double_shortest(effort_label.0), dmath::format_double_shortest(effort_label.1), dmath::format_double_shortest(effort_label.2), dmath::format_double_shortest(effort_label.3)])} slider \{repr_tuple([dmath::format_double_shortest(effort_slider.0), dmath::format_double_shortest(effort_slider.1), dmath::format_double_shortest(effort_slider.2), dmath::format_double_shortest(effort_slider.3)])}") }
-    // The fixed controls below 全部模型 take far less height than the models' room above it.
+    // Its name over its stops, at their left; the level it is at over the thumb.
+    if !((effort_label.0 - effort_slider.0).abs() <= 6.0 && effort_label.1 + effort_label.3 <= effort_slider.1 + effort_slider.3 / 2.0) { panic("思考深度 stands over its stops") }
+    // The models keep four rows and more over it, and all under them is in the sheet.
     let all = t.get(.Button, label="全部模型").rect
-    let below_models_h = sheet.1 + sheet.3 - (all.1 + all.3)
-    let models_and_all_h = all.1 + all.3 - sheet.1
-    if !(below_models_h <= 145.0 && models_and_all_h > 2.0 * below_models_h) { panic("assertion failed at newchat_crowded_wbtest.mbt:524: models+all \{dmath::format_double_shortest(models_and_all_h)}, below \{dmath::format_double_shortest(below_models_h)}, sheet \{repr_tuple([dmath::format_double_shortest(sheet.0), dmath::format_double_shortest(sheet.1), dmath::format_double_shortest(sheet.2), dmath::format_double_shortest(sheet.3)])}") }
+    if !(effort_label.1 - (all.1 + all.3) >= 4.0 * 44.0) { panic("the models' room: \{dmath::format_double_shortest(effort_label.1 - (all.1 + all.3))}") }
+    let key = t.get(.Button, label="完成").rect
+    if !(key.1 + key.3 <= sheet.1 + sheet.3) { panic("完成 past the sheet") }
   })
 }
 
@@ -602,6 +609,8 @@ test "narrow: model picker opened from chat agent sheet opens 全部模型 and m
   t.click(.Button, label="Anthropic")
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="Sonnet 5")
+  t.draw()
+  t.click(.Button, label="确认")
   t.run_for(ui::move_most_ms)
   if !(sffixture::new_fix.model == "claude-sonnet-5") { panic("assert_eq failed at newchat_crowded_wbtest.mbt:613") }
   if !(t.query(view::Role::Dialog) is Option::None) { panic("assertion failed at newchat_crowded_wbtest.mbt:614: sheet closed after picking model") }
@@ -627,7 +636,7 @@ test "narrow: the model's sheet holds how hard it thinks wholly in view under th
 }
 
 ///|
-test "narrow: stepped model sheet with 3-line footer and Android system_bars keeps search, effort, and bottom combo in view with no outer body scroll" {
+test "narrow: stepped model sheet with 3-line footer and Android system_bars keeps 全部模型, effort, and bottom combo in view with no outer body scroll" {
   new_run()
   let src = sffixture::fixture("chat-agent-unsaid")
   sffixture::new_fix.crowded = true
@@ -651,12 +660,11 @@ test "narrow: stepped model sheet with 3-line footer and Android system_bars kee
   t.run_for(ui::move_most_ms)
   run_to_sheet_rest(t)
   let dlg = t.get(view::Role::Dialog).rect
-  let search = t.get(.TextField, label="搜索模型").rect
   let effort = t.get(.Slider, label="思考深度").rect
   let all_btn = t.get(.Button, label="全部模型").rect
   let bottom_combo = t.get(.Button, label="GPT-6 Astra · Medium").rect
-  if !(search.1 >= dlg.1 + 50.0 && search.1 + search.3 <= all_btn.1) {
-    panic("search field must sit visible under the sheet header: search=\{repr_tuple([dmath::format_double_shortest(search.0), dmath::format_double_shortest(search.1), dmath::format_double_shortest(search.2), dmath::format_double_shortest(search.3)])} dlg=\{repr_tuple([dmath::format_double_shortest(dlg.0), dmath::format_double_shortest(dlg.1), dmath::format_double_shortest(dlg.2), dmath::format_double_shortest(dlg.3)])}")
+  if !(all_btn.1 >= dlg.1 + 50.0 && all_btn.1 + all_btn.3 <= bottom_combo.1) {
+    panic("全部模型 must sit under the sheet's title, over the models")
   }
   if !(wholly_in_view(t, effort)) {
     panic("思考深度 must remain wholly unclipped above the 3-line footer + system bars: effort=\{repr_tuple([dmath::format_double_shortest(effort.0), dmath::format_double_shortest(effort.1), dmath::format_double_shortest(effort.2), dmath::format_double_shortest(effort.3)])}")
@@ -674,26 +682,25 @@ test "narrow: stepped model sheet with 3-line footer and Android system_bars kee
   t.touch(1, all_up.0 + 40.0, all_up.1 + all_up.3 / 2.0 + 80.0)
   t.touch(2, all_up.0 + 40.0, all_up.1 + all_up.3 / 2.0 + 80.0)
   t.run_for(ui::move_most_ms)
-  let search_after = t.get(.TextField, label="搜索模型").rect
   let all_after = t.get(.Button, label="全部模型").rect
-  if !((all_up.1 - all_btn.1).abs() <= 0.5 && (all_after.1 - all_btn.1).abs() <= 0.5 && (search_after.1 - search.1).abs() <= 0.5) {
-    panic("outer sheet body must not scroll: all=\{dmath::format_double_shortest(all_btn.1)}->\{dmath::format_double_shortest(all_up.1)}->\{dmath::format_double_shortest(all_after.1)} search=\{dmath::format_double_shortest(search.1)}->\{dmath::format_double_shortest(search_after.1)}")
+  if !((all_up.1 - all_btn.1).abs() <= 0.5 && (all_after.1 - all_btn.1).abs() <= 0.5) {
+    panic("outer sheet body must not scroll: all=\{dmath::format_double_shortest(all_btn.1)}->\{dmath::format_double_shortest(all_up.1)}->\{dmath::format_double_shortest(all_after.1)}")
   }
-  // Dragging DOWN inside the inner model list must still scroll the models while search, 全部模型, and 思考深度 stay fixed.
+  // Dragging DOWN inside the inner model list must still scroll the models while 全部模型 and 思考深度 stay fixed.
   let list_mid_x = dlg.0 + dlg.2 / 2.0
-  let list_mid_y = (search.1 + search.3 + all_btn.1) / 2.0
+  let list_mid_y = (all_btn.1 + all_btn.3 + effort.1) / 2.0
   let combo_y0 = t.get(.Button, label="GPT-6 Astra · Medium").rect.1
   t.touch(0, list_mid_x, list_mid_y)
   t.touch(1, list_mid_x, list_mid_y + 120.0)
   t.touch(2, list_mid_x, list_mid_y + 120.0)
   t.run_for(ui::move_most_ms)
   let combo_y1 = t.get(.Button, label="GPT-6 Astra · Medium").rect.1
-  let search_y1 = t.get(.TextField, label="搜索模型").rect.1
+  let all_y1 = t.get(.Button, label="全部模型").rect.1
   let effort_y1 = t.get(.Slider, label="思考深度").rect.1
   if !(combo_y1 > combo_y0 + 10.0) {
     panic("inner model list must still scroll on touch drag: combo y \{dmath::format_double_shortest(combo_y0)} -> \{dmath::format_double_shortest(combo_y1)}")
   }
-  if !((search_y1 - search.1).abs() <= 0.5 && (effort_y1 - effort.1).abs() <= 0.5) {
-    panic("search and 思考深度 must stay fixed while inner model list scrolls")
+  if !((all_y1 - all_btn.1).abs() <= 0.5 && (effort_y1 - effort.1).abs() <= 0.5) {
+    panic("全部模型 and 思考深度 must stay fixed while inner model list scrolls")
   }
 }

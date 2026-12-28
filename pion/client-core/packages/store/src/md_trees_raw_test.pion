@@ -1,0 +1,92 @@
+// Kept Markdown JSON taken unread for the typed bus (`MdTrees::put_raw_with_units`): no tree made till one is asked,
+// the one `Json::Str` standing for it known by identity alone, its cost the tree's; `json_array_valid` takes no JSON
+// `base_codec::json_parse` would not read as an array.
+
+import "base_codec"
+
+fn mtr_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("md-trees-raw: " + msg) }
+}
+
+fn mtr_tree_of(t : MdTrees, text : String) -> Option[base_codec::Json] {
+  match t.kept.get(text) {
+    Some(k) => k.tree
+    None => None
+  }
+}
+
+test "md-trees-raw: JSON kept unread till a tree is asked; the marker known by identity; LRU and cost as a tree's" {
+  let t = MdTrees::new()
+  let raw = "[[\"p\",[\"a\"]],[\"list\",[[\"li\"],[\"li\"]]]]"
+  let m = t.put_raw_with_units("a", raw, 1, utf16_len(raw))
+  mtr_must(m is base_codec::Json::Str(s) && s == raw, "the marker is the JSON")
+  mtr_must(mtr_tree_of(t, "a") is None, "no tree made")
+  mtr_must(t.chars == 1 + utf16_len(raw), "costs as a tree")
+  match t.get_raw("a") { Some(x) => mtr_must(physical_equal(x, m), "the same marker"); None => mtr_must(false, "kept") }
+  mtr_must(t.raw_if_same("a", m) == Some(raw), "known by identity")
+  mtr_must(t.raw_if_same("a", base_codec::Json::Str(raw)) is None, "an equal string is not it")
+  mtr_must(t.raw_if_same("b", m) is None, "another text's")
+  mtr_must(mtr_tree_of(t, "a") is None, "still no tree")
+  // (peek reads the tree once, keeps it and moves nothing; get the same tree after)
+  let used = match t.kept.get("a") { Some(k) => k.used; None => 0L }
+  let p = match t.peek("a") { Some(j) => j; None => panic("peek") }
+  mtr_must(base_codec::json_stringify(p) == raw, "the tree of its JSON")
+  mtr_must(match t.kept.get("a") { Some(k) => k.used == used; None => false }, "peek moves nothing")
+  match t.get("a") { Some(g) => mtr_must(physical_equal(g, p), "read once"); None => mtr_must(false, "get") }
+  mtr_must(t.raw_if_same("a", p) == Some(raw) && t.raw_if_same("a", m) == Some(raw), "both its tree and its marker known")
+  // (a tree read afresh, no JSON kept: what a typed page takes is its tree)
+  t.put_sized("f", base_codec::json_arr([]), 1, 2)
+  match t.get_raw("f") { Some(x) => mtr_must(x is base_codec::Json::Arr(_), "its tree"); None => mtr_must(false, "kept") }
+  // (a marker drawn before and let go of: kept again standing for it; one standing already taken)
+  t.clear()
+  mtr_must(physical_equal(t.hold_raw("a", m, utf16_len(raw)), m), "kept again with its marker")
+  mtr_must(t.raw_if_same("a", m) == Some(raw), "known again")
+  let other = base_codec::Json::Str(raw)
+  mtr_must(physical_equal(t.hold_raw("a", other, utf16_len(raw)), m), "the one standing taken")
+  // (let go of least recently taken first, past the bound)
+  t.clear()
+  let big = MD_TREES_KEPT_CHARS / 2
+  let _ = t.put_raw_with_units("x", raw, big, 0)
+  let _ = t.put_raw_with_units("y", raw, big - 10, 0)
+  let _ = t.get_raw("x")
+  let _ = t.put_raw_with_units("z", raw, 100, 0)
+  mtr_must(t.has("x") && !t.has("y") && t.has("z"), "LRU as trees")
+  // (raw_of: a string standing for no kept JSON is taken only where it is a whole array)
+  t.clear()
+  mtr_must(t.raw_of("a", m) == Some(raw), "let go of: a whole array is JSON")
+  mtr_must(t.raw_of("a", base_codec::Json::Str("t")) is None, "a word is not")
+  mtr_must(t.raw_of("a", base_codec::json_arr([])) is None, "a tree not kept: none")
+}
+
+test "md-trees-raw: json_array_valid takes only what json_parse reads as an array" {
+  let yes = [
+    "[]", " [ ] ", "[[\"p\",[\"a\"]]]", "[1,-2,0,0.5,-0.25,true,false,null]", "[{\"a\":{\"b\":[[]]}},\"\\u4e2d\\ud83d\\ude00\"]",
+    "[\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"]", "[\"\\ud800 lone\"]", "\n\t[\r\n1\n]\n", "[\"中文 é\"]", "[{}]",
+  ]
+  let no = [
+    "", "   ", "{}", "\"x\"", "1", "null", "[", "]", "[1,]", "[,1]", "[1 2]", "[01]", "[1.]", "[.5]", "[-]", "[1e5]",
+    "[1E-2]", "[+1]", "[tru]", "[nul]", "[\"a]", "[\"\\x\"]", "[\"\\u12\"]", "[\"\\u12g4\"]", "[\"a\nb\"]", "[\"a\tb\"]",
+    "[{\"a\"}]", "[{\"a\":}]", "[{a:1}]", "[{\"a\":1,}]", "[] []", "[]x", "[[]", "[NaN]", "[Infinity]",
+  ]
+  for s in yes {
+    mtr_must(json_array_valid(s), "valid: " + s)
+    mtr_must(base_codec::json_parse(s) is base_codec::JsonParseResult::Ok(base_codec::Json::Arr(_)), "parsed: " + s)
+  }
+  for s in no {
+    mtr_must(!json_array_valid(s), "refused: " + s)
+  }
+  // (as deep as json_parse reads, no deeper)
+  let sb = StringBuilder::new()
+  for _ in 0..<base_codec::JSON_PARSE_MAX_DEPTH { sb.write_string("[") }
+  for _ in 0..<base_codec::JSON_PARSE_MAX_DEPTH { sb.write_string("]") }
+  let deep = sb.to_string()
+  mtr_must(json_array_valid(deep) && base_codec::json_parse(deep) is base_codec::JsonParseResult::Ok(_), "at the depth limit")
+  let deeper = "[" + deep + "]"
+  mtr_must(!json_array_valid(deeper) && base_codec::json_parse(deeper) is base_codec::JsonParseResult::Err(_), "past it")
+  // (a number too long for a double refused)
+  let long = StringBuilder::new()
+  long.write_string("[1")
+  for _ in 0..<400 { long.write_string("0") }
+  long.write_string("]")
+  mtr_must(!json_array_valid(long.to_string()), "400 digits")
+}

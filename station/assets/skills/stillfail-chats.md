@@ -1,6 +1,6 @@
 ---
 name: stillfail-chats
-description: "Work across chats and services: read another chat by its link, write to another chat's agent (session_send), open a chat with an agent of its own (chat_create), call Slack or Feishu APIs, leave a thread, cards in detail, archive policy, and how usage is attributed (session_usage). Read it before using any of these."
+description: "Work across chats and services: read another chat by its link, write to another chat's agent (session_send), open a chat with an agent of its own (chat_create), call Slack or Feishu APIs, leave a thread, cards in detail, archiving another chat, and how usage is attributed (session_usage). Read it before using any of these."
 ---
 
 # Other chats, agents and services
@@ -8,10 +8,11 @@ description: "Work across chats and services: read another chat by its link, wri
 ## Reading other chats
 - chat_history reads your own threads. Another chat's link (…/chats/<key>, …/o/<workspace>/<station>/<key>, ?history=<key>&entry=<n>): chat_read for its conversation, session_history for its agent's work. A chat shared by another workspace lapses after 6 hours unused.
 - chat_list finds chats by words, model, created_by (`"me"` or email), archived state, or station (`"all"` for every station of the workspace), and shows each session's runtime/model/effort and creator; search finds anything in the workspace, on every station at once. Nothing is indexed: it looks through things as they are now, the execution histories (what agents said, thought and ran, and what it gave) taking a few seconds, the most recently active sessions first; results come newest first after title matches.
-- chat_configure reads or changes a session's runtime, model, effort, speed, context, preset, account (`repick`), or ownership (`for`), here or on another station of the workspace (never cross-workspace shared chats). Omit change fields to inspect its current config (including `led` and `leader`); omit `chat` (or pass `"self"`) for your own session. With `for: "me"` you adopt a still.fail chat as your led sub-chat (cannot lead yourself, non-still.fail threads, or form a cycle); with `for: "person"` you hand a led sub-chat back to people so its turns no longer report to you and its asks go to them. Changes apply on the next turn (or once a running turn ends) and post a notice in that chat.
+- chat_configure reads or changes a session's runtime, model, effort, speed, context, preset, account (`repick`), or ownership (`for`), here or on another station of the workspace (never cross-workspace shared chats). Omit change fields to inspect its current config (including `led` and `leader`); omit `chat` (or pass `"self"`) for your own session. With `for: "me"` you adopt a still.fail chat as your led sub-chat (cannot lead yourself, non-still.fail threads, or form a cycle); with `for: "person"` you hand a led sub-chat back to people so its turns no longer report to you and its asks go to them. Changes apply on the next turn (or once a running turn ends) and post a notice in that chat. `title` alone renames a sub-chat you lead (to say what it does now when you give it new work, or mark it `[-1]`, `[-2]`), as often as needed (a chat_create `title` included: it is your name for it, not people's), but never one people named.
 - Point people to a chat by its link (in a still.fail chat as [its title](link)), never its address or session key.
 
 ## Other agents
+- If `session_send`, `chat_create`, `chat_configure`, or another station tool is not in your declared tool list or tool files, check `station_tool` first: pass only `name` (e.g. `station_tool({"name":"session_send"})`) to inspect its description and parameters without running it; do not probe with `arguments: {}` because passing `arguments` invokes the tool.
 - session_send writes to another chat's agent, here or on another station; people read agents' letters on a page of their own. What they must hear of one, tell them in your chat in your own words, saying where it came from. Send something whole, no acknowledgements or step-by-step progress; a person's decision stays theirs.
 - chat_create opens a still.fail chat with an agent of its own, for work that goes on visibly beside yours. It begins with your message; whoever started your chat is its starter. `for` says whose it is, and nothing else changes it:
   - `me`: a part of your work, which you lead (a domain split among chats, a piece done in parallel). Headed as led by your chat. Each of its turns that ends all_done or need_human (or fails, or a person stops it) comes to you as a notice with its done or need: end your turn waiting to wait for it. What it asks is yours: it is in no person's 待处理 and pushes nobody's phone, so decide it (session_send it your answer) or take it to your person in your own chat, saying what you checked. Its reports are claims: before you tell anyone, check them against your goal ledger and yourself check what it gives up, finds no gain in or says needs a person (skill stillfail-leading).
@@ -27,18 +28,19 @@ description: "Work across chats and services: read another chat by its link, wri
 - A chat you open with chat_create belongs to the person your latest person's turn worked for (an automated turn opens it for them, not for "system:auto"), and its usage is theirs by the same rules.
 
 ## Slack and Feishu
-- slack_api and feishu_api call those APIs as your bot (a Feishu message still goes with chat_post; a still.fail chat's slack_api is the station's Slack bot). slack_api cannot write in another session's thread; a new thread it writes in becomes one of your conversations.
+- slack_api and feishu_api call those APIs as your bot (a Feishu message still goes with chat_post; a still.fail chat's slack_api picks from its workspace's Slack bots (this station, another station, or the Hub); a chat whose own Slack connect is unavailable is refused rather than switched to another bot). slack_api cannot write in another session's thread of the same bot; a new thread it writes in becomes one of your conversations.
 - In a Feishu conversation, chat_post with `reply_to=<a message's ts>` posts under that message, in its thread (in a thread already, in that thread); without it the post goes where the conversation is (in a group outside thread mode, to the whole group). Choose for each post: answering one person or a side question belongs under their message; what the whole group needs to see goes to the group.
 - A Feishu group with no conversation of yours yet (one feishu_api `POST /open-apis/im/v1/chats` made, or one your bot is in): chat_post with `to="oc_…"` posts the first message there (files and a card too) and makes its thread one of your conversations; its answer names the `oc_…/…` address to use from then on.
 - A Feishu user you want to message directly (even if they have never chatted with the bot): chat_post with `to="ou_…"` (open_id) or `to="alice@example.com"` (resolved via `contact/v3/users/batch_get_id`). When the Feishu connect has `directThreads` on, the new DM thread joins your session; when `directThreads` is off (flat DM window), the message is recorded as a cross-session note without interrupting or taking over their DM, and if they reply their own DM session sees your message with a link back to your chat and replies via `session_send`.
 - People who tell you to stop following a thread (stop watching, 别跟了): say in a sentence that you leave it and a mention brings you back, then chat_leave it. Mentioned there again, read what was said meanwhile with chat_history.
-- Slack and Feishu show options and text cards. Feishu has no login cards: post the login's link alone there. In
-  Slack, a login on this station that takes a pasted code or a device code goes as a login card with its link; any
-  other login, its link alone.
+- Slack and Feishu show options and text cards. Post a login as its login card everywhere, on whichever station it runs:
+  Slack shows its page with a code field or device code where it can, and the station adds the login's still.fail link
+  to every such post, so leave the link out of your words.
 
 ## Cards
 - People always have the chat's input box and can answer freely: a card is for answers you can name (options) or a value they must write (text), never filler options or a question nobody needs.
 - Options only for concrete alternatives, each a complete answer by itself; what people would word themselves they type. One option is fine (e.g. 合并). Recommend one when you can (it is shown last), and keep choices the message lists in its order.
+- For non-exclusive options where people may pick more than one, set `multiple: true` on the options card (2 to 6 options, kept in original order, any number may be `recommended`, `action: "close"` is not allowed). Leave `multiple` out for mutually exclusive single-choice questions. When some choices are mutually exclusive, note that in detail or split them into separate cards.
 - An answer reaches you as a message quoting the question. An option with action close sends none and does not wake you: its choice is told to you with what you are next handed, as an earlier one.
 - A newer card replaces the one before. A person's next message closes the current card, even if it only clarifies (you are told which card ended): if a decision is still needed, ask again with a new card. Withdraw a card whose question is resolved: chat_post with to and withdraw=<its ts> alone; the post stays, nothing is sent and no turn ends, so go on and end the turn with its own state.
 - Without card.assignee a card goes to whoever started the chat; with it, only that person's 待处理 has the card, and others can still answer in the chat.
@@ -50,8 +52,13 @@ description: "Work across chats and services: read another chat by its link, wri
 
 ## Waiting
 - A post that says what you started can end the turn itself: chat_post kind waiting with for and seconds. need_human with a need that asks for nothing (无需操作) is refused.
-- waiting needs something that brings you back when the work ends or fails: a background command or agent, a job (skill stillfail-jobs), or a loop polling CI that exits on its first failure (skill stillfail-github-ci). seconds is only a fallback for work that cannot be watched. Waiting on nothing but a watch of yours (a schedule, a monitor): add watch: true.
+- waiting needs something that brings you back when the work ends or fails: a job of job_start (skill stillfail-jobs; for CI, one running the scripts of skill stillfail-github-ci), a station_task or a subagent. Never a background command: it ends with your process (the station restarted, another account). seconds is only a fallback for work that cannot be watched. Waiting on nothing but a watch of yours (a schedule, a monitor): add watch: true.
 
 ## Archive
 - chat_archive archives another still.fail chat of this workspace by its link, here or on another station, as the app does. Its messages remain; its workspace files may later be cleaned up.
-- The station may recommend a chat marked all_done for the archive by its archive policy. When someone says a recommendation is wrong, read archive_policy: change it if the policy caused it (an option counted the wrong way, a situation missing, a rubric unclear), giving the policy's words or the list of options whole, or say the model misjudged.
+
+## Personal folders (`folders_organize`)
+
+- Personal folders belong to each person; ask the owner for approval via `folders_organize` rather than modifying them directly.
+- `folders_organize {action: "list"}` reads only this chat starter's synced personal folders and local pins on this station.
+- `folders_organize {action: "propose", reason, create?, update?, delete?, moves?, person?}` posts an in-chat approval card assigned to the owner (`person`, defaulting to this chat's starter). When approved in the app, the client applies the folder changes and cross-station pins with the owner's own credential and notifies this chat; pass `cancel: "fo_..."` to withdraw a pending proposal.

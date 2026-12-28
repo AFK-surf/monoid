@@ -1,0 +1,39 @@
+// What an agent is told as a person presses 重试 on a failed turn (`GO_ON_AFTER_FAILED`): never the message again,
+// whatever became of it. The words are Node's (station/test/retry-words.test.ts holds the two alike).
+
+import "base_codec"
+import "station_drivers"
+
+let RTW_TASK : String = "publish the one release"
+
+// A turn that failed with `detail` after the agent posted `got`, tried again: what its next launch is told.
+fn rtw_retried(w : World, name : String, detail : String, got : Array[String]) -> String {
+  let out : Array[String] = []
+  bpr_run(w, "words-" + name, ["s1"], fn(s, engine, db, owner, told) {
+    debug_assert(db.run("UPDATE entries SET text=?1 WHERE thread=1 AND n=1", [base_codec::json_str(RTW_TASK)]).is_ok(), "the message")
+    for i in 0..<got.length() {
+      let n = base_codec::json_str((i + 2).to_string())
+      debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,CAST(?1 AS INTEGER),'message',?1,'agent','s1',?2,2)", [n, base_codec::json_str(got[i])]).is_ok(), "posted")
+    }
+    debug_assert(db.run("UPDATE turns SET detail=?1", [base_codec::json_str(detail)]).is_ok(), "how it failed")
+    match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Ok(_) => (); Err((c, why)) => panic("refused: " + c.to_string() + " " + why) }
+    bpr_answered(w, s, engine, db, owner, Ok(""))
+    let launched = bpr_launched(told)
+    debug_assert(launched.length() == 1, "tried again once: " + launched.join("|"))
+    out.push(launched[0])
+  })
+  out[0]
+}
+
+test "retry: told where to look, never given the message again, whatever became of it" (w : World) {
+  let cases = [
+    ("unreached", "other: Codex did not answer turn/start", [], "what people last said may never have reached you, so if it is not in front of you, read the chat first"),
+    ("half", "model: Internal server error", ["built it, publishing next"], "Check where you were, then continue the work"),
+    ("done", "model: Internal server error", ["built it", "published it"], "do not repeat completed actions"),
+  ]
+  for c in cases {
+    let said = rtw_retried(w, c.0, c.1, c.2)
+    debug_assert(said.contains(station_drivers::GO_ON_AFTER_FAILED) && said.contains(c.3), c.0 + ": " + said)
+    debug_assert(!said.contains(RTW_TASK), c.0 + ": the message given again: " + said)
+  }
+}

@@ -1,0 +1,77 @@
+// Multi-workspace `NoticesHeard::value(None, ...)` ordering: notices across workspaces are sorted stably by `at`
+// ascending before trimming to the latest `notices_keep()`, so older notices in a later workspace never crowd out
+// newer notices from an earlier workspace.
+
+import "views"
+
+fn nho_item(ws : String, id : String, at : Int64) -> views::NoticeItemInput {
+  views::NoticeItemInput::{
+    id,
+    kind: "done",
+    station: ws + "/st-1",
+    workspace: ws,
+    station_id: "st-1",
+    session: id,
+    thread: Some(1),
+    seq: Some(1),
+    title: id,
+    body: "done",
+    tag: ws + "/st-1/" + id + "/done",
+    url: "/o/" + ws + "/st-1/" + id,
+    at,
+    station_name: None,
+    target: None,
+  }
+}
+
+fn nho_eq_str(got : String, want : String, label : String) -> Unit {
+  if got != want {
+    panic("notices_heard_order: " + label + ": got " + got + ", want " + want)
+  }
+}
+
+fn nho_eq_int(got : Int, want : Int, label : String) -> Unit {
+  if got != want {
+    panic("notices_heard_order: " + label + ": got " + got.to_string() + ", want " + want.to_string())
+  }
+}
+
+test "notices: NoticesHeard::value(None) orders interleaved workspaces stably by at ascending" {
+  let heard = NoticesHeard::new()
+  // (ws-a and ws-b have interleaved timestamps, including a tie at 300)
+  heard.push_system("ws-a", nho_item("ws-a", "a1", 100L))
+  heard.push_system("ws-a", nho_item("ws-a", "a2", 300L))
+  heard.push_system("ws-a", nho_item("ws-a", "a3", 500L))
+  heard.push_system("ws-b", nho_item("ws-b", "b1", 200L))
+  heard.push_system("ws-b", nho_item("ws-b", "b2", 300L))
+  heard.push_system("ws-b", nho_item("ws-b", "b3", 400L))
+  let got = heard.value(None, fn(_ : String) -> Bool { true })
+  let ids : Array[String] = []
+  for n in got {
+    ids.push(n.id)
+  }
+  nho_eq_str(ids.join(","), "a1,b1,a2,b2,b3,a3", "interleaved order")
+}
+
+test "notices: NoticesHeard::value(None) keeps the latest KEEP across workspaces without dropping newer earlier-workspace notices" {
+  let heard = NoticesHeard::new()
+  // (ws-a has 30 newer notices at 1001..1030; ws-b has 40 older notices at 1..40)
+  for i in 1..<31 {
+    heard.push_system("ws-a", nho_item("ws-a", "a-" + i.to_string(), 1000L + i.to_int64()))
+  }
+  for i in 1..<41 {
+    heard.push_system("ws-b", nho_item("ws-b", "b-" + i.to_string(), i.to_int64()))
+  }
+  let got = heard.value(None, fn(_ : String) -> Bool { true })
+  nho_eq_int(got.length(), notices_keep(), "length")
+  // (oldest kept is b-21 at 21, newest kept is a-30 at 1030; all 30 of ws-a survive)
+  nho_eq_str(got[0].id, "b-21", "first kept")
+  nho_eq_str(got[19].id, "b-40", "20th kept")
+  nho_eq_str(got[20].id, "a-1", "21st kept")
+  nho_eq_str(got[49].id, "a-30", "last kept")
+  for i in 1..<got.length() {
+    if got[i].at < got[i - 1].at {
+      panic("notices_heard_order: out of order at " + i.to_string())
+    }
+  }
+}

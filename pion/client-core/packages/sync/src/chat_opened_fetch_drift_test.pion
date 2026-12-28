@@ -1,0 +1,388 @@
+// Regression tests for authoritative opened fetch convergence on digest drift,
+// transient transport error retries with bounded cooldown, reconnect/304 recheck,
+// and authoritative empty row cleanup.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn cfd_fail(remote : ChStation, method : String, path : String, msg : String) -> Unit {
+  for i in 0..<remote.asked.length() {
+    let (m, p, _, k) = remote.asked[i]
+    if !remote.answered[i] && m == method && p == path {
+      remote.answered[i] = true
+      k(effect::Exit::Failed(effect::EffectError::IoError(msg)))
+      return
+    }
+  }
+  ch_must(false, "nothing asked as " + method + " " + path)
+}
+
+fn cfd_sidecar_digest(db : sql::Sql, st : String, id : String) -> String {
+  match store::row_typed(db, "SELECT digest FROM shared_sidecar WHERE station = ? AND id = ?", [sql::SqlParam::Text(st), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Ok(Some(d)) => d
+    _ => ""
+  }
+}
+
+fn cfd_made(db : sql::Sql, st : String, id : String) -> Option[Int] {
+  match store::row_typed(db, "SELECT made FROM chat WHERE station = ? AND archived = 0 AND id = ?", [sql::SqlParam::Text(st), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> Option[Int] { r.col_opt_int(0) }) {
+    sql::SqlResult::Ok(Some(v)) => v
+    _ => None
+  }
+}
+
+fn cfd_opened_json(db : sql::Sql, st : String, id : String) -> String {
+  match store::row_typed(db, "SELECT json FROM chat_opened WHERE station = ? AND archived = 0 AND id = ?", [sql::SqlParam::Text(st), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Ok(Some(s)) => s
+    _ => ""
+  }
+}
+
+fn cfd_children_digest(child : String) -> String {
+  protocol::digest(nr_json("[{\"session\":\"" + child + "\",\"led\":true}]"))
+}
+
+test "opened fetch accepts drifted authoritative reply without rolling back last or sidecar" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let c = ac_core(rt, remote, db)
+  let st = ch_st("st1")
+  ac_put(c, slim_parent(9, "child-1", false))
+  ac_thread(c, "chat", 9, [oe_said(9, "claude", "ok")])
+  ikb_run(c, "INSERT INTO shared_sidecar (station, id, digest, said, named, quoted_only, local_admin) VALUES (?, 'k1', 'sidecar-v1', NULL, NULL, 0, 0)", [base_codec::json_str(st)])
+  let d1 = cfd_children_digest("child-1")
+  let d2 = cfd_children_digest("child-2")
+  ch_must(d1 != d2, "distinct digests")
+  ch_must(j_str(nr_json(card_mend_kept(c)), "~openedDigest") == d1, "initial D1")
+  let made_before = cfd_made(db, st, "k1")
+  ch_must(made_before == Some(8) || made_before == Some(-8), "initial made is 8 or -8")
+  let _ = slim_sub(c, 1, "true")
+  ac_settle(c)
+  ch_must(remote.count("GET", CARD_READ) == 1, "initial GET")
+  // Server DB has newer children (D2) while scoped row carries older last.seq=7.
+  card_mend_reply(remote, slim_parent(7, "child-2", true))
+  ac_settle(c)
+  let kept = nr_json(card_mend_kept(c))
+  ch_must(j_str(kept, "~openedDigest") == d2, "digest updated to D2")
+  ch_must(j_int(present::cj_at(kept, "last"), "seq") == 9, "last.seq preserved")
+  ch_must(cfd_sidecar_digest(db, st, "k1") == "sidecar-v1", "shared_sidecar untouched")
+  let made_after = cfd_made(db, st, "k1")
+  ch_must((made_after == Some(8) || made_after == Some(-8)) && made_after != made_before, "made flipped and not NULL on Updated")
+  ch_must(om_int(db, "SELECT count(*) FROM chat_opened") == 1, "chat_opened persisted")
+  ch_must(cfd_opened_json(db, st, "k1").contains("child-2"), "chat_opened holds child-2")
+  let sub_val = slim_sub(c, 2, "true")
+  ac_settle(c)
+  ch_must(j_int(present::cj_at(sub_val, "openedSummary"), "ledCount") == 1, "subscriber sees ledCount=1")
+  ch_must(j_int(present::cj_at(sub_val, "openedSummary"), "count") == 1, "subscriber sees count=1")
+  ch_must(remote.count("GET", CARD_READ) == 1, "second open does not refetch D2")
+  ch_must(!c.opened_kept.fetches.contains(opened_raw_key(st, "k1", 0)), "fetch cleared after convergence")
+  c.stop()
+  sh.dispose()
+}
+
+test "opened fetch handles in-flight SSE digest races for both matching and newer D3" {
+  // Case A: SSE advances row to D3 which matches GET reply (actual == D3).
+  let rt_a = effect::Runtime::new()
+  let remote_a = ChStation::new()
+  let (db_a, sh_a) = oe_db(rt_a)
+  let c_a = ac_core(rt_a, remote_a, db_a)
+  let st = ch_st("st1")
+  ac_put(c_a, slim_parent(9, "child-1", false))
+  ac_thread(c_a, "chat", 9, [oe_said(9, "claude", "ok")])
+  let _ = slim_sub(c_a, 1, "true")
+  ac_settle(c_a)
+  ch_must(remote_a.count("GET", CARD_READ) == 1, "case A GET")
+  ac_put(c_a, slim_parent(12, "child-3", false))
+  let before_a = card_mend_kept(c_a)
+  card_mend_reply(remote_a, slim_parent(8, "child-3", true))
+  ac_settle(c_a)
+  ch_must(card_mend_kept(c_a) == before_a, "case A leaves chat row untouched")
+  ch_must(om_int(db_a, "SELECT count(*) FROM chat_opened") == 1, "case A writes chat_opened")
+  ch_must(cfd_opened_json(db_a, st, "k1").contains("child-3"), "case A persisted child-3")
+  ch_must(j_str(nr_json(card_mend_kept(c_a)), "~openedDigest") == cfd_children_digest("child-3"), "case A keeps D3")
+  ch_must(remote_a.count("GET", CARD_READ) == 1, "case A does not refetch")
+  c_a.stop()
+  sh_a.dispose()
+
+  // Case B: SSE advances row to D3 while GET reply carries older D2 != D3.
+  let rt_b = effect::Runtime::new()
+  let remote_b = ChStation::new()
+  let (db_b, sh_b) = oe_db(rt_b)
+  let c_b = ac_core(rt_b, remote_b, db_b)
+  ac_put(c_b, slim_parent(9, "child-1", false))
+  ac_thread(c_b, "chat", 9, [oe_said(9, "claude", "ok")])
+  let _ = slim_sub(c_b, 1, "true")
+  ac_settle(c_b)
+  ch_must(remote_b.count("GET", CARD_READ) == 1, "case B initial GET")
+  ac_put(c_b, slim_parent(12, "child-3", false))
+  let _ = c_b.drain_pending_wire_events()
+  card_mend_reply(remote_b, slim_parent(8, "child-2", true))
+  ac_settle(c_b)
+  ch_must(j_str(nr_json(card_mend_kept(c_b)), "~openedDigest") == cfd_children_digest("child-3"), "case B does not overwrite D3 with D2")
+  ch_must(om_int(db_b, "SELECT count(*) FROM chat_opened") == 0, "case B does not persist stale D2 children")
+  ch_must(remote_b.count("GET", CARD_READ) == 2, "case B refetches D3")
+  card_mend_reply(remote_b, slim_parent(12, "child-3", true))
+  ac_settle(c_b)
+  ch_must(om_int(db_b, "SELECT count(*) FROM chat_opened") == 1, "case B persists D3 children")
+  ch_must(cfd_opened_json(db_b, st, "k1").contains("child-3"), "case B chat_opened holds child-3")
+  ch_must(!c_b.opened_kept.fetches.contains(opened_raw_key(st, "k1", 0)), "case B clears fetch after D3")
+  c_b.stop()
+  sh_b.dispose()
+}
+
+test "opened fetch retries transport failures twice and heals after 30s cooldown" {
+  // Sub-case 1: two NotAnswered failures succeed on third attempt with 250ms/500ms backoff.
+  let rt_ok = effect::Runtime::new()
+  let remote_ok = ChStation::new()
+  let (db_ok, sh_ok) = oe_db(rt_ok)
+  let c_ok = ac_core(rt_ok, remote_ok, db_ok)
+  ac_put(c_ok, slim_parent(9, "child-1", false))
+  ac_thread(c_ok, "chat", 9, [oe_said(9, "claude", "ok")])
+  let _ = slim_sub(c_ok, 1, "true")
+  ac_settle(c_ok)
+  for i in 0..<2 {
+    ch_must(remote_ok.count("GET", CARD_READ) == i + 1, "retry attempt")
+    cfd_fail(remote_ok, "GET", CARD_READ, "relay EOF")
+    ac_settle(c_ok)
+    rt_ok.advance(if i == 0 { 249 } else { 499 })
+    ac_settle(c_ok)
+    ch_must(remote_ok.count("GET", CARD_READ) == i + 1, "wait backoff")
+    rt_ok.advance(1)
+    ac_settle(c_ok)
+  }
+  ch_must(remote_ok.count("GET", CARD_READ) == 3, "third attempt issued")
+  card_mend_reply(remote_ok, slim_parent(9, "child-1", true))
+  ac_settle(c_ok)
+  ch_must(om_int(db_ok, "SELECT count(*) FROM chat_opened") == 1, "healed on third attempt")
+  c_ok.stop()
+  sh_ok.dispose()
+
+  // Sub-case 2a: 3 consecutive failures auto-heal once after 30s WITHOUT resubscribing.
+  let rt_cd = effect::Runtime::new()
+  let remote_cd = ChStation::new()
+  let (db_cd, sh_cd) = oe_db(rt_cd)
+  let c_cd = ac_core(rt_cd, remote_cd, db_cd)
+  let st = ch_st("st1")
+  ac_put(c_cd, slim_parent(9, "child-1", false))
+  ac_thread(c_cd, "chat", 9, [oe_said(9, "claude", "ok")])
+  let _ = slim_sub(c_cd, 1, "true")
+  ac_settle(c_cd)
+  for i in 0..<3 {
+    cfd_fail(remote_cd, "GET", CARD_READ, "relay reset")
+    ac_settle(c_cd)
+    if i < 2 {
+      rt_cd.advance(if i == 0 { 250 } else { 500 })
+      ac_settle(c_cd)
+    }
+  }
+  ch_must(remote_cd.count("GET", CARD_READ) == 3, "exhausted 3 attempts")
+  rt_cd.advance(3000)
+  ac_settle(c_cd)
+  ch_must(remote_cd.count("GET", CARD_READ) == 3, "cooldown prevents storm at 3s")
+  let _ = c_cd.drain_pending_wire_events()
+  // Advance past 30s cooldown with NO new subscription.
+  rt_cd.advance(27000)
+  ac_settle(c_cd)
+  ch_must(remote_cd.count("GET", CARD_READ) == 4, "bounded auto-heal fires 4th GET without resubscribe")
+  card_mend_reply(remote_cd, slim_parent(9, "child-1", true))
+  let _ = rt_cd.run_ready()
+  let pushed = ac_tell_ids(c_cd, [], [1])
+  match pushed.get(1) {
+    Some(msg) => ch_must(msg.contains("\"ledCount\":1"), "original subscriber receives openedSummary: " + msg)
+    None => ch_must(false, "original subscriber notified after auto-heal")
+  }
+  ch_must(om_int(db_cd, "SELECT count(*) FROM chat_opened") == 1 && cfd_opened_json(db_cd, st, "k1").contains("child-1"), "healed child-1 persisted")
+  c_cd.stop()
+  sh_cd.dispose()
+
+  // Sub-case 2b: auto-heal is bounded to one extra round (no infinite polling on idle failed chat).
+  let rt_bd = effect::Runtime::new()
+  let remote_bd = ChStation::new()
+  let (db_bd, sh_bd) = oe_db(rt_bd)
+  let c_bd = ac_core(rt_bd, remote_bd, db_bd)
+  ac_put(c_bd, slim_parent(9, "child-1", false))
+  ac_thread(c_bd, "chat", 9, [oe_said(9, "claude", "ok")])
+  let _ = slim_sub(c_bd, 1, "true")
+  ac_settle(c_bd)
+  for round in 0..<2 {
+    for i in 0..<3 {
+      cfd_fail(remote_bd, "GET", CARD_READ, "still down")
+      ac_settle(c_bd)
+      if i < 2 {
+        rt_bd.advance(if i == 0 { 250 } else { 500 })
+        ac_settle(c_bd)
+      }
+    }
+    if round == 0 {
+      rt_bd.advance(30000)
+      ac_settle(c_bd)
+      ch_must(remote_bd.count("GET", CARD_READ) == 4, "single auto-heal round starts")
+    }
+  }
+  ch_must(remote_bd.count("GET", CARD_READ) == 6, "two rounds total")
+  rt_bd.advance(60000)
+  ac_settle(c_bd)
+  ch_must(remote_bd.count("GET", CARD_READ) == 6, "no further auto-heal timer scheduled")
+  c_bd.stop()
+  sh_bd.dispose()
+
+  // Sub-case 2c: unsubscribing before 30s cancels post-cooldown GET completely.
+  let rt_un = effect::Runtime::new()
+  let remote_un = ChStation::new()
+  let (db_un, sh_un) = oe_db(rt_un)
+  let c_un = ac_core(rt_un, remote_un, db_un)
+  ac_put(c_un, slim_parent(9, "child-1", false))
+  ac_thread(c_un, "chat", 9, [oe_said(9, "claude", "ok")])
+  let _ = slim_sub(c_un, 1, "true")
+  ac_settle(c_un)
+  for i in 0..<3 {
+    cfd_fail(remote_un, "GET", CARD_READ, "relay reset")
+    ac_settle(c_un)
+    if i < 2 {
+      rt_un.advance(if i == 0 { 250 } else { 500 })
+      ac_settle(c_un)
+    }
+  }
+  let _ = ch_wire(c_un, "{\"id\":1,\"unsubscribe\":true}")
+  rt_un.advance(35000)
+  ac_settle(c_un)
+  ch_must(remote_un.count("GET", CARD_READ) == 3, "zero extra GET after unsubscribe")
+  c_un.stop()
+  sh_un.dispose()
+}
+
+test "opened fetch rechecks active chat when station reconnects with clean 304" {
+  // Order 1: marks ready first, then 304 empty delta arrives.
+  let rt1 = effect::Runtime::new()
+  let remote1 = ChStation::new()
+  let (db1, sh1) = oe_db(rt1)
+  let c1 = ac_core(rt1, remote1, db1)
+  let st = ch_st("st1")
+  ac_put(c1, slim_parent(9, "child-1", false))
+  ac_thread(c1, "chat", 9, [oe_said(9, "claude", "ok")])
+  ac_settle(c1)
+  c1.local_outbox.set_online(false)
+  let _ = slim_sub(c1, 1, "true")
+  let _ = slim_sub(c1, 2, "sub")
+  ac_settle(c1)
+  ch_must(remote1.count("GET", CARD_READ) == 0, "order 1 offline open sends no GET")
+  c1.local_outbox.set_online(true)
+  let sy1 = match c1.station_sync(st) { Some(s) => s; None => panic("missing sync") }
+  sy1.events.marks_pending = false
+  ch_must(sy1.events.apply_marks_to_db(wm_marks(), true, shared_fence=sy1.shared_read_fence()) is sql::SqlResult::Ok(_), "order 1 marks ready")
+  ch_must(remote1.count("GET", CARD_READ) == 0, "order 1 marks alone sends no GET")
+  ch_must(sy1.events.apply_shared_changed_delta([], [], shared_fence=Some(sy1.shared_read_fence())) is sql::SqlResult::Ok(_), "order 1 empty delta")
+  ac_settle(c1)
+  ch_must(remote1.count("GET", CARD_READ) == 1, "order 1 clean 304 delta triggers opened GET")
+  let _ = c1.drain_pending_wire_events()
+  card_mend_reply(remote1, slim_parent(9, "child-1", true))
+  let _ = rt1.run_ready()
+  let pushed1 = ac_tell_ids(c1, [], [1, 2])
+  ch_must(pushed1.get(1).unwrap_or("").contains("\"ledCount\":1"), "order 1 chat sub updated")
+  ch_must(pushed1.get(2).unwrap_or("").contains("child-1"), "order 1 subchats updated with child-1")
+  ch_must(cfd_opened_json(db1, st, "k1").contains("child-1"), "order 1 chat_opened persisted")
+  c1.stop()
+  sh1.dispose()
+
+  // Order 2: 304 empty delta arrives first and is staged while marks_pending=true, then marks release it.
+  let rt2 = effect::Runtime::new()
+  let remote2 = ChStation::new()
+  let (db2, sh2) = oe_db(rt2)
+  let c2 = ac_core(rt2, remote2, db2)
+  ac_put(c2, slim_parent(9, "child-1", false))
+  ac_thread(c2, "chat", 9, [oe_said(9, "claude", "ok")])
+  ac_settle(c2)
+  c2.local_outbox.set_online(false)
+  let _ = slim_sub(c2, 1, "true")
+  let _ = slim_sub(c2, 2, "sub")
+  ac_settle(c2)
+  ch_must(remote2.count("GET", CARD_READ) == 0, "order 2 offline open sends no GET")
+  c2.local_outbox.set_online(true)
+  let sy2 = match c2.station_sync(st) { Some(s) => s; None => panic("missing sync") }
+  sy2.events.marks_pending = true
+  ch_must(sy2.events.apply_shared_changed_delta([], [], shared_fence=Some(sy2.shared_read_fence())) is sql::SqlResult::Ok(_), "order 2 stage empty delta")
+  ac_settle(c2)
+  ch_must(sy2.events.has_staged_shared(), "order 2 empty delta is staged")
+  ch_must(remote2.count("GET", CARD_READ) == 0, "order 2 staged empty delta sends no GET before marks")
+  ch_must(sy2.events.apply_marks_to_db(wm_marks(), true, shared_fence=sy2.shared_read_fence()) is sql::SqlResult::Ok(_), "order 2 marks release staged delta")
+  ac_settle(c2)
+  ch_must(remote2.count("GET", CARD_READ) == 1, "order 2 released empty delta triggers opened GET")
+  let _ = c2.drain_pending_wire_events()
+  card_mend_reply(remote2, slim_parent(9, "child-1", true))
+  let _ = rt2.run_ready()
+  let pushed2 = ac_tell_ids(c2, [], [1, 2])
+  ch_must(pushed2.get(1).unwrap_or("").contains("\"ledCount\":1"), "order 2 chat sub updated")
+  ch_must(pushed2.get(2).unwrap_or("").contains("child-1"), "order 2 subchats updated with child-1")
+  ch_must(cfd_opened_json(db2, st, "k1").contains("child-1"), "order 2 chat_opened persisted")
+  c2.stop()
+  sh2.dispose()
+}
+
+test "opened fetch ignores non-authoritative 200 replies and clears stale metadata on authoritative empty row" {
+  // Part 1: non-array opened, slim openedCounts without opened, and empty rows never clear chat_opened and set cooldown.
+  for case_idx in 0..<3 {
+    let rt_na = effect::Runtime::new()
+    let remote_na = ChStation::new()
+    let (db_na, sh_na) = oe_db(rt_na)
+    let c_na = ac_core(rt_na, remote_na, db_na)
+    let st = ch_st("st1")
+    ac_put(c_na, slim_parent(9, "old-child", false))
+    ac_thread(c_na, "chat", 9, [oe_said(9, "claude", "ok")])
+    ikb_run(c_na, "DELETE FROM chat_opened", [])
+    ikb_run(c_na, "INSERT INTO chat_opened (station, id, archived, json) VALUES (?, 'k1', 0, '[{\"session\":\"stale\",\"led\":true}]')", [base_codec::json_str(st)])
+    let _ = slim_sub(c_na, 1, "true")
+    ac_settle(c_na)
+    ch_must(remote_na.count("GET", CARD_READ) == 1, "non-auth initial GET")
+    if case_idx == 0 {
+      card_mend_reply(remote_na, card_mend_old(9).replace("\"agents\":[]", "\"opened\":\"bad\""))
+    } else if case_idx == 1 {
+      card_mend_reply(remote_na, slim_parent(9, "old-child", false))
+    } else {
+      remote_na.answer("GET", CARD_READ, 200, "{\"rows\":[]}")
+    }
+    ac_settle(c_na)
+    ch_must(om_int(db_na, "SELECT count(*) FROM chat_opened") == 1, "non-auth never clears chat_opened")
+    ch_must(j_has(nr_json(card_mend_kept(c_na)), "~openedDigest"), "non-auth keeps ~openedDigest")
+    match c_na.opened_kept.fetches.get(opened_raw_key(st, "k1", 0)) {
+      Some(r) => ch_must(r.retry_after_ms > 0L, "non-auth sets cooldown instead of permanent 0L")
+      None => ch_must(false, "non-auth keeps cooldown entry")
+    }
+    c_na.stop()
+    sh_na.dispose()
+  }
+
+  // Part 2: authoritative non-slim parent with no opened or openedCounts clears stale metadata and flips made.
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let c = ac_core(rt, remote, db)
+  let st = ch_st("st1")
+  ac_put(c, slim_parent(8, "old-child", true))
+  ac_put(c, slim_parent(9, "old-child", false))
+  ac_thread(c, "chat", 9, [oe_said(9, "claude", "ok")])
+  ikb_run(c, "DELETE FROM chat_opened", [])
+  ikb_run(c, "INSERT INTO chat_opened (station, id, archived, json) VALUES (?, 'k1', 0, '[{\"session\":\"stale\",\"led\":true}]')", [base_codec::json_str(st)])
+  ikb_run(c, "INSERT INTO shared_sidecar (station, id, digest, said, named, quoted_only, local_admin) VALUES (?, 'k1', 'sidecar-empty', NULL, NULL, 0, 0)", [base_codec::json_str(st)])
+  let made_before = cfd_made(db, st, "k1")
+  ch_must(made_before == Some(8) || made_before == Some(-8), "initial made before clear")
+  let _ = slim_sub(c, 1, "true")
+  ac_settle(c)
+  ch_must(remote.count("GET", CARD_READ) == 1, "fetch stale children")
+  card_mend_reply(remote, card_mend_old(7))
+  ac_settle(c)
+  let kept = nr_json(card_mend_kept(c))
+  ch_must(om_int(db, "SELECT count(*) FROM chat_opened") == 0, "stale chat_opened cleared")
+  ch_must(!j_has(kept, "~opened") && !j_has(kept, "~openedDigest"), "stale opened fields removed")
+  ch_must(j_int(present::cj_at(kept, "last"), "seq") == 9, "last.seq preserved on clear")
+  ch_must(cfd_sidecar_digest(db, st, "k1") == "sidecar-empty", "shared_sidecar untouched on clear")
+  let made_after = cfd_made(db, st, "k1")
+  ch_must((made_after == Some(8) || made_after == Some(-8)) && made_after != made_before, "made flipped and not NULL on Cleared")
+  c.stop()
+  sh.dispose()
+}

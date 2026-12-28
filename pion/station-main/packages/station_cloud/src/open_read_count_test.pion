@@ -1,0 +1,102 @@
+fn counting_cloud_fs(inner : CloudFs, cloud_path : String, reads : AtomicInt) -> CloudFs {
+  CloudFs::{
+    ..inner,
+    read_text: fn(path : String) -> Result[Option[String], String] {
+      if path == cloud_path {
+        let _ = reads.fetch_add(1)
+      }
+      (inner.read_text)(path)
+    },
+  }
+}
+
+test "CloudStore::open reads cloud.json exactly once across normal, migrated, read-only, missing, and corrupt states" {
+  let data = "/tmp/open-read-count"
+  let sp = state_path(data)
+
+  // 1. Normal cloud.json: 1 read (was 3).
+  let mem1 = MemCloudFs::new()
+  mem1.files.set(
+    sp,
+    "{\"origin\":\"https://app.still.fail\",\"station\":\"st-1\",\"workspace\":\"w1\",\"name\":\"box\",\"key\":\"k\"}",
+  )
+  let reads1 = AtomicInt::new(0)
+  let s1 = CloudStore::open(data, counting_cloud_fs(mem1.as_fs(), sp, reads1))
+  debug_assert(reads1.load() == 1, "normal open reads cloud.json once")
+  debug_assert(s1.home() == Some("w1"), "normal open parses workspace")
+  debug_assert(!s1.reload_state_if_changed(), "unchanged raw snapshot does not trigger reload")
+
+  // 2. Former host migration: 1 read, writes migrated text, parses migrated origin, snapshot matches disk.
+  let mem2 = MemCloudFs::new()
+  mem2.files.set(
+    sp,
+    "{\"origin\":\"https://ember.3720.org\",\"station\":\"st-1\",\"workspace\":\"w1\",\"name\":\"box\",\"key\":\"k\"}",
+  )
+  let reads2 = AtomicInt::new(0)
+  let s2 = CloudStore::open(data, counting_cloud_fs(mem2.as_fs(), sp, reads2))
+  debug_assert(reads2.load() == 1, "migrated open reads cloud.json once")
+  match s2.state {
+    Some(st) => debug_assert(st.origin == "https://app.still.fail", "migrated origin active")
+    None => panic("expected migrated state")
+  }
+  debug_assert(!s2.reload_state_if_changed(), "migrated initial_cloud_raw matches disk")
+
+  // 3. Former host migration with read-only fs: 1 read, preserves original text when write fails.
+  let mem3 = MemCloudFs::new()
+  mem3.files.set(
+    sp,
+    "{\"origin\":\"https://ember.3720.org\",\"station\":\"st-1\",\"workspace\":\"w1\",\"name\":\"box\",\"key\":\"k\"}",
+  )
+  let reads3 = AtomicInt::new(0)
+  let ro_base = counting_cloud_fs(mem3.as_fs(), sp, reads3)
+  let ro_fs = CloudFs::{
+    ..ro_base,
+    write_private_text: fn(_p : String, _t : String) -> Result[Unit, String] { Err("read-only") },
+  }
+  let s3 = CloudStore::open(data, ro_fs)
+  debug_assert(reads3.load() == 1, "read-only open reads cloud.json once")
+  match s3.state {
+    Some(st) => debug_assert(st.origin == "https://ember.3720.org", "failed migration keeps original state")
+    None => panic("expected original state on read-only fs")
+  }
+  debug_assert(!s3.reload_state_if_changed(), "read-only initial_cloud_raw matches unchanged disk")
+
+  // 4. Missing cloud.json: 1 read, state is None.
+  let mem4 = MemCloudFs::new()
+  let reads4 = AtomicInt::new(0)
+  let s4 = CloudStore::open(data, counting_cloud_fs(mem4.as_fs(), sp, reads4))
+  debug_assert(reads4.load() == 1, "missing open reads cloud.json once")
+  debug_assert(s4.state.is_none(), "missing state is None")
+
+  // 5. Corrupt cloud.json: 1 read, state is None, later repair detected by reload_state_if_changed.
+  let mem5 = MemCloudFs::new()
+  mem5.files.set(sp, "{corrupt")
+  let reads5 = AtomicInt::new(0)
+  let s5 = CloudStore::open(data, counting_cloud_fs(mem5.as_fs(), sp, reads5))
+  debug_assert(reads5.load() == 1, "corrupt open reads cloud.json once")
+  debug_assert(s5.state.is_none(), "corrupt state is None")
+  mem5.files.set(
+    sp,
+    "{\"origin\":\"https://app.still.fail\",\"station\":\"st-1\",\"workspace\":\"w2\",\"name\":\"box\",\"key\":\"k\"}",
+  )
+  debug_assert(s5.reload_state_if_changed(), "repair detected after corrupt open")
+  debug_assert(s5.home() == Some("w2"), "repaired state loaded")
+}
+
+test "CloudStore::open reads person chains only when asked, and a store without them never writes them back" {
+  let data = "/tmp/open-person-chains"
+  let sp = state_path(data)
+  let pp = person_chains_path(data)
+  let mem = MemCloudFs::new()
+  mem.files.set(sp, "{\"origin\":\"https://app.still.fail\",\"station\":\"st-1\",\"workspace\":\"w1\",\"name\":\"box\",\"key\":\"k\"}")
+  mem.files.set(pp, "{\"chains\":{}}")
+  let full_reads = AtomicInt::new(0)
+  let _ = CloudStore::open(data, counting_cloud_fs(mem.as_fs(), pp, full_reads))
+  debug_assert(full_reads.load() == 1, "a store judging locks reads its person chains")
+  let lean_reads = AtomicInt::new(0)
+  let lean = CloudStore::open(data, counting_cloud_fs(mem.as_fs(), pp, lean_reads), load_person_chains=false)
+  debug_assert(lean_reads.load() == 0, "load_person_chains=false reads none")
+  debug_assert(lean.home() == Some("w1"), "its state is read as before")
+  debug_assert(lean.save_person_chains().is_err(), "it refuses to write its empty chains")
+  debug_assert(mem.files.get(pp) == Some("{\"chains\":{}}"), "the kept chains stay")
+}

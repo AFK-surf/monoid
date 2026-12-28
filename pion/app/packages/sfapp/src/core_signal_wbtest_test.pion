@@ -3,6 +3,7 @@ import "collections"
 import "core"
 import "halt"
 import "settings"
+import "sf"
 import "sfbase"
 import "sffixture"
 import "signals"
@@ -1906,8 +1907,8 @@ test "a chat after closing the switcher reads station changes made in the gap" {
       client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Cedar"))]))]))])))
       t.frame()
       t.key(ui::key_escape)
-      // The switcher closes immediately; inspect its first frame after Escape.
-      t.frame()
+      // The switcher reads the stations until it has closed: its closing is over before the chat is opened.
+      t.run_for(ui::move_most_ms)
       if !(client.peek_topic("stations", params=params) is Option::None) { panic("assertion failed at core_signal_wbtest.mbt:1928: the switcher's reader was not released before the chat's reader: \{repr_array(collections::arr_map(sent, fn(x) { utf16::debug_quote(x) }))}") }
       // The server changes after unsubscribe. A late message from the old wire id must not become the new value.
       client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Outdated"))]))]))])))
@@ -2031,4 +2032,68 @@ test "a chat let go of and asked again: nothing of it shown before the core answ
   client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number((again).to_double(), Option::None)), ("kept", codec::Json::True), ("delta", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("n")])), ("set", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))]))])))
   if !(collections::opt_unwrap(second[second.length() - 1]).stringify() == "{\"title\":\"A\",\"n\":2}") { panic("assert_eq failed at core_signal_wbtest.mbt:2041") }
   stop()
+}
+
+///|
+test "an agent's history opened on a chat a press read ahead shows it to the core, once" {
+  fresh_app()
+  let sent : Array[String] = []
+  let client = core::Client::new(fn(s) { sent.push(s) })
+  let src = sfbase::Source::{ ..signal_client_source(client), topic_ahead: fn(read) { client.reading_ahead(read) } }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "a", title: "", station_name: "" }
+  let shown = fn() { collections::arr_filter(sent, fn(s) { s.contains("\"shown\":true") }).length() }
+  let press = src.lease_ahead("chat", sfbase::chat_params(r))
+  if !(collections::arr_filter(sent, fn(s) { s.contains("\"ahead\":true") }).length() == 1 && shown() == 0) { panic("the press reads it ahead: " + sent.join(" ")) }
+  let tree = view::Tree::new(fn(root) { history_node(root, src, r, "a", Option::None, fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }, 0) })
+  tree.frame(390.0, 844.0) |> ignore
+  press.release()
+  ui::run_let_go()
+  if !(shown() == 1) { panic("told once: " + sent.join(" ")) }
+  tree.dispose()
+}
+
+///|
+/// Two presses of one chat, one let go of while the other holds, each of a source made `how`: what the core is told.
+fn two_presses_told(how : String) -> String {
+  fresh_app()
+  let sent : Array[String] = []
+  let client = core::Client::new(fn(s) { sent.push(s) })
+  let src = sfbase::Source::{ ..signal_client_source(client), topic_ahead: fn(read) { client.reading_ahead(read) } }
+  let p = sfbase::chat_params(sfbase::ChatRef::{ station: "ws1/st1", session: "a", title: "", station_name: "" })
+  let one : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let two : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let first = view::Tree::new(fn(root) { one.v = Some(if how == "one source" { src } else { src.owned_by(root) }) })
+  let second = view::Tree::new(fn(root) {
+    two.v = Some(match how {
+      "one source" => src
+      "a copied source" => sfbase::Source::{ ..src, read_only: false }.owned_by(root)
+      _ => src.owned_by(root)
+    })
+  })
+  first.frame(300.0, 300.0) |> ignore
+  second.frame(300.0, 300.0) |> ignore
+  let a = collections::opt_unwrap(one.v).lease_ahead("chat", p)
+  let b = collections::opt_unwrap(two.v).lease_ahead("chat", p)
+  let told = fn() {
+    let n = fn(part : String) { collections::arr_filter(sent, fn(s) { s.contains(part) }).length().to_string() }
+    "ahead " + n("\"ahead\":true") + " shown " + n("\"shown\":true") + " let go " + n("\"unsubscribe\"")
+  }
+  a.cancel()
+  ui::run_let_go()
+  first.frame(300.0, 300.0) |> ignore
+  let held = told()
+  b.cancel()
+  ui::run_let_go()
+  let end = told()
+  first.dispose()
+  second.dispose()
+  held + ", " + end
+}
+
+///|
+test "two presses of one chat, one let go of, show nothing" {
+  for how in ["one source", "two views", "a copied source"] {
+    let told = two_presses_told(how)
+    if !(told == "ahead 1 shown 0 let go 0, ahead 1 shown 0 let go 1") { panic(how + ": " + told) }
+  }
 }

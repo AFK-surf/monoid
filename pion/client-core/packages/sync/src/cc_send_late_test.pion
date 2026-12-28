@@ -1,0 +1,258 @@
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+
+fn late_core(rt : effect::Runtime, station : ChStation, on : Bool = true) -> ClientCore {
+  // (asked at 0 is a send whose time is not known)
+  rt.advance(1000)
+  sp_core(rt, station, consent=Some(on))
+}
+
+fn late_up(core : ClientCore, st : String) -> Unit {
+  core.note_station_link(st, ConnectionState::Connected)
+  let _ = core.rt.run_ready()
+}
+
+fn late_said(core : ClientCore) -> Array[base_codec::Json] {
+  let spans = core.take_client_spans()
+  sp_private(spans)
+  sp_named(spans, "chat.send.late")
+}
+
+fn late_num(span : base_codec::Json, name : String) -> Option[Double] {
+  present::hw_num(span_attrs(span), "stillfail." + name)
+}
+
+fn late_one(core : ClientCore, outcome : String, failure : String) -> base_codec::Json {
+  let said = late_said(core)
+  ch_must(said.length() == 1, "one late send, got " + said.length().to_string())
+  let a = span_attrs(said[0])
+  ch_must(j_str(a, "stillfail.outcome") == outcome && j_str(a, "stillfail.first_failure") == failure && j_str(a, "stillfail.station") == "st1", base_codec::json_stringify(said[0]))
+  said[0]
+}
+
+test "chat.send.late: a send asked with its station away is said once, from that failure to its delivery" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = late_core(rt, station)
+  let st = ch_st("st1")
+  send_trace_skewed(core, rt)
+  core.note_station_link(st, ConnectionState::Reconnecting(2000))
+  send_trace_call(core, st, 1, 7, "session-a")
+  let first = core.take_client_spans()
+  let sends = sp_named(first, "chat.send.e2e")
+  ch_must(sends.length() == 1 && sp_named(first, "chat.send.late").length() == 0, "the send fails at once, the wait not over")
+  let began = send_trace_at(rt)
+  rt.advance(42000)
+  ch_must(late_said(core).length() == 0, "still waiting")
+  late_up(core, st)
+  rt.advance(300)
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
+  let late = late_one(core, "delivered", "waiting_station")
+  let (t0, t1) = send_trace_times(late)
+  ch_must(t0 == began && t1 == began + 42300L, "from the failure to the answer: " + base_codec::json_stringify(late))
+  ch_must(late_num(late, "resend_ms") == Some(42000.0) && late_num(late, "tries") == Some(1.0) && late_num(late, "failed_after_ms") == Some(0.0), base_codec::json_stringify(late))
+  ch_must(!j_bool(span_attrs(late), "stillfail.station_up") && !j_bool(span_attrs(late), "stillfail.by_person"), "its station was away, nobody pressed")
+  ch_must(j_str(late, "parentSpanId") == j_str(sends[0], "spanId") && j_str(late, "traceId") == j_str(sends[0], "traceId"), "under its own send")
+  ch_must(core.client_reports.late_sends.length() == 0, "nothing kept")
+  core.stop()
+}
+
+test "chat.send.late: a POST that fails long after its send was given up on, its station up, waits for the next time the station is reached" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = late_core(rt, station)
+  let st = ch_st("st1")
+  late_up(core, st)
+  send_trace_call(core, st, 1, 7, "session-a")
+  // (its station's stream opened again meanwhile: the POST is still out, so nothing goes again)
+  rt.advance(40000)
+  core.local_outbox.flush_station_offline(rt, st)
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/threads/7/messages") == 1, "one POST out")
+  send_trace_drop(station, "POST", "/threads/7/messages", effect::EffectError::Custom("mesh"))
+  rt.advance(60000)
+  ch_must(station.count("POST", "/threads/7/messages") == 1, "nothing sends it again by itself while the link stays up")
+  core.local_outbox.flush_station_offline(rt, st)
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/threads/7/messages") == 2, "sent again as the station is reached again")
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
+  let late = late_one(core, "delivered", "post_failed")
+  ch_must(j_bool(span_attrs(late), "stillfail.station_up") && late_num(late, "failed_after_ms") == Some(40000.0) && late_num(late, "resend_ms") == Some(60000.0), base_codec::json_stringify(late))
+  core.stop()
+}
+
+test "chat.send.late: failing again adds a try, a refusal and a discard end it, and a send that went at once says none" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = late_core(rt, station)
+  let st = ch_st("st1")
+  send_trace_call(core, st, 1, 7, "session-a")
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
+  ch_must(late_said(core).length() == 0, "went at once")
+  send_trace_call(core, st, 2, 8, "session-b")
+  send_trace_drop(station, "POST", "/threads/8/messages", effect::EffectError::Custom("mesh"))
+  core.local_outbox.flush_station_offline(rt, st)
+  let _ = rt.run_ready()
+  send_trace_drop(station, "POST", "/threads/8/messages", effect::EffectError::Custom("mesh"))
+  ch_must(late_said(core).length() == 0, "failed twice, one wait")
+  core.local_outbox.flush_station_offline(rt, st)
+  let _ = rt.run_ready()
+  station.answer("POST", "/threads/8/messages", 503, "{\"error\":\"secret station words\"}")
+  let refused = late_one(core, "refused", "post_failed")
+  ch_must(late_num(refused, "tries") == Some(2.0) && !base_codec::json_stringify(refused).contains("secret"), base_codec::json_stringify(refused))
+  core.note_station_link(st, ConnectionState::Reconnecting(2000))
+  send_trace_call(core, st, 3, 9, "session-c")
+  ch_must(core.local_outbox.discard_message(rt, st, 9, "msg-3") is Ok(_), "taken back")
+  let gone = late_one(core, "discarded", "waiting_station")
+  ch_must(late_num(gone, "tries") == Some(0.0) && late_num(gone, "resend_ms").is_none(), base_codec::json_stringify(gone))
+  core.stop()
+}
+
+test "chat.send.late: one key waiting in several threads tells none of them; reporting off or turned off tells nothing" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = late_core(rt, station)
+  let st = ch_st("st1")
+  core.note_station_link(st, ConnectionState::Reconnecting(2000))
+  for th in [7, 8, 10] {
+    let _ = ch_ok(core, th, "chat.send", b6b_params(st, fields=",\"thread\":" + th.to_string() + ",\"text\":\"private words\",\"idem\":\"msg-same\""))
+  }
+  let _ = rt.run_ready()
+  late_up(core, st)
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":1}")
+  // (the two left fail again: neither is followed anew under a key they share)
+  for path in ["/threads/8/messages", "/threads/10/messages"] { send_trace_drop(station, "POST", path, effect::EffectError::Custom("mesh")) }
+  core.local_outbox.flush_station_offline(rt, st)
+  let _ = rt.run_ready()
+  for path in ["/threads/8/messages", "/threads/10/messages"] { station.answer("POST", path, 200, "{\"n\":1}") }
+  ch_must(late_said(core).length() == 0, "none told")
+  for th in [7, 8, 10] { let _ = core.local_outbox.remove_queued_message_in_thread(st, th, "msg-same") }
+  ch_must(core.client_reports.late_sends.length() == 0, "nothing kept once none has the key")
+  core.note_station_link(st, ConnectionState::Reconnecting(2000))
+  send_trace_call(core, st, 1, 9, "session-c")
+  let _ = ch_ok(core, 901, "client.reports", "{\"on\":false}")
+  late_up(core, st)
+  station.answer("POST", "/threads/9/messages", 200, "{\"n\":1}")
+  ch_must(late_said(core).length() == 0 && core.client_reports.late_sends.length() == 0, "turned off as it waited")
+  core.stop()
+  let other = ChStation::new()
+  let off = late_core(rt, other, on=false)
+  off.note_station_link(st, ConnectionState::Reconnecting(2000))
+  send_trace_call(off, st, 2, 7, "session-a")
+  ch_must(off.client_reports.late_sends.length() == 0, "off: not followed")
+  off.stop()
+}
+
+test "chat.send.late: a message waiting for its chat to be made ends with that chat: refused, given up, its station or database gone" {
+  // mode 0 to 2: the station refuses the chat; 3: the person takes the chat back; 4: the station leaves; 5: another database
+  for mode in 0..<6 {
+    let rt = effect::Runtime::new()
+    let station = ChStation::new()
+    let core = late_core(rt, station)
+    let st = ch_st("st1")
+    core.note_station_link(st, ConnectionState::Reconnecting(2000))
+    let created = ch_ok(core, 1, "chat.create", b6b_params(st, fields=",\"runtime\":\"codex\""))
+    let pending = j_str(created, "session", fallback=j_str(created, "key"))
+    for n in [2, 3] {
+      let _ = ch_ok(core, n, "chat.send", b6b_params(st, fields=",\"session\":\"" + pending + "\",\"text\":\"private words\",\"idem\":\"msg-" + n.to_string() + "\""))
+    }
+    let _ = rt.run_ready()
+    ch_must(core.client_reports.late_sends.length() == 2 && late_said(core).length() == 0, "two waiting in mode " + mode.to_string())
+    if mode < 3 {
+      late_up(core, st)
+      station.answer("POST", "/sessions", [403, 503, 200][mode], if mode == 2 { "{}" } else { "{\"error\":\"secret refusal\"}" })
+      let _ = rt.run_ready()
+    } else if mode == 3 {
+      let op = match core.local_outbox.pending_of(pending) { Some(p) => p; None => panic("no pending chat") }
+      ch_must(core.local_outbox.give_up_pending(op) is sql::SqlResult::Ok(_), "taken back")
+    } else if mode == 4 {
+      core.local_outbox.clear_station(st)
+    } else {
+      core.local_outbox.switch_db(core.db)
+    }
+    let said = late_said(core)
+    let want = if mode < 3 { "refused" } else { "discarded" }
+    ch_must(said.length() == (if mode < 4 { 2 } else { 0 }), "mode " + mode.to_string() + " told " + said.length().to_string())
+    for one in said { ch_must(j_str(span_attrs(one), "stillfail.outcome") == want, base_codec::json_stringify(one)) }
+    ch_must(core.client_reports.late_sends.length() == 0, "nothing kept in mode " + mode.to_string())
+    core.stop()
+  }
+}
+
+test "chat.send.late: a message this device could not write down as going is let go of, telling nothing" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let station = ChStation::new()
+  rt.advance(1000)
+  let core = ch_core(rt, station, backing=Some(sim_db))
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = ch_ok(core, 900, "client.reports", "{\"on\":true}")
+  let st = ch_st("st1")
+  core.attach_station_transport(st, station.transport())
+  core.note_station_link(st, ConnectionState::Reconnecting(2000))
+  send_trace_call(core, st, 1, 7, "session-a")
+  send_trace_call(core, st, 2, 7, "session-a")
+  ch_must(core.client_reports.late_sends.length() == 2, "two waiting")
+  late_up(core, st)
+  ch_must(station.count("POST", "/threads/7/messages") == 1, "one at a time")
+  sim_db.fail_sql_contains = "ORDER BY n DESC LIMIT 1"
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
+  let _ = rt.run_ready()
+  sim_db.fail_sql_contains = ""
+  ch_must(station.count("POST", "/threads/7/messages") == 1, "the next does not go unkept")
+  let _ = late_one(core, "delivered", "waiting_station")
+  ch_must(core.client_reports.late_sends.length() == 0, "nothing kept")
+  core.stop()
+}
+
+test "chat.send.late: a message told twice as gone (answered, then its entry come) lets go of no other's shared key" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = late_core(rt, station)
+  let st = ch_st("st1")
+  core.note_station_link(st, ConnectionState::Reconnecting(2000))
+  for th in [7, 8, 10] {
+    let _ = ch_ok(core, th, "chat.send", b6b_params(st, fields=",\"thread\":" + th.to_string() + ",\"text\":\"private words\",\"idem\":\"msg-dup\""))
+  }
+  let _ = rt.run_ready()
+  late_up(core, st)
+  let box = core.local_outbox
+  let gone = fn(th : Int) -> Unit { let _ = box.remove_queued_message_in_thread(st, th, "msg-dup") }
+  let shared = fn(step : String) -> Unit { ch_must(core.client_reports.late_sends.get("msg-dup") is Some(LateSends::Shared) && late_said(core).length() == 0, step) }
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":1}")
+  box.late_end("msg-dup", "settled")
+  gone(7)
+  shared("the first answered and settled")
+  station.answer("POST", "/threads/8/messages", 200, "{\"n\":1}")
+  send_trace_drop(station, "POST", "/threads/10/messages", effect::EffectError::Custom("mesh"))
+  shared("the last failed again")
+  box.late_end("msg-dup", "settled")
+  gone(8)
+  shared("the second settled as the last still waits")
+  gone(10)
+  ch_must(core.client_reports.late_sends.length() == 0 && late_said(core).length() == 0, "let go of with the last")
+  core.stop()
+}
+
+test "chat.send.late: a key several messages already have as one fails is followed for none of them" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = late_core(rt, station)
+  let st = ch_st("st1")
+  late_up(core, st)
+  // (both go at once: nothing waits as the second is asked)
+  for th in [7, 8] {
+    let _ = ch_ok(core, th, "chat.send", b6b_params(st, fields=",\"thread\":" + th.to_string() + ",\"text\":\"private words\",\"idem\":\"msg-dup\""))
+  }
+  let _ = rt.run_ready()
+  // (what is followed lost meanwhile, as reporting turned off and on again leaves it)
+  core.client_reports.late_sends.clear()
+  send_trace_drop(station, "POST", "/threads/7/messages", effect::EffectError::Custom("mesh"))
+  station.answer("POST", "/threads/8/messages", 200, "{\"n\":1}")
+  ch_must(late_said(core).length() == 0 && core.client_reports.late_sends.get("msg-dup") is Some(LateSends::Shared), "none told")
+  core.local_outbox.switch_db(core.db)
+  ch_must(core.client_reports.late_sends.length() == 0, "nothing kept")
+  core.stop()
+}

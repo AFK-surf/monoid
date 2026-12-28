@@ -1,10 +1,9 @@
-// Complete `logins` subdomain (`station/src/logins/{run,relay,pages,index,tool}.ts`):
+// Complete `logins` subdomain (`station/src/logins/{run,relay,index,tool}.ts`):
 // - `LoginRun` state machine backed by pure-Pion `VtTerminal` (1000x40, OSC 10/11 replies,
 //   DSR 6n replies, auto-Enter on `asks_enter`, secret-prompt echo guard, URL/device-code
 //   extraction, stall & timeout handling).
 // - Loopback callback relay validation (`check_callback`, `state_of_callback`, hop-header filter,
 //   address preference order `::1` vs `127.0.0.1`).
-// - `LoginPages` tab tracking with cross-workspace isolation guard.
 // - `LoginsManager` lifecycle (dedup by command, history cap 50, ended cap 20, `again`, `to_code`,
 //   read-only `limited` projection, `slack_page`).
 // - MCP `login` tool masking (`screen_for` hiding URLs -> `<link>` and code -> `<code>`),
@@ -15,6 +14,7 @@ import "station_common"
 
 pub let LOGIN_TIMEOUT_MS : Int64 = 900000.to_int64() // 15 * 60_000
 pub let LOGIN_SAID_KEPT : Int = 32000
+pub let LOGIN_KEPT_MOST : Int = 20
 pub let LOGIN_HISTORY_MOST : Int = 50
 
 pub enum LoginState {
@@ -521,7 +521,8 @@ pub fn LoginRun::answered_now(self : LoginRun) -> Unit {
   self.waiting = false
 }
 
-pub fn LoginRun::on_exit(self : LoginRun, code : Option[Int], signal : Option[String], now_ms : Int64) -> Unit {
+/// The command ended: failed with what it said last, else `exited` of its code or signal (the station's words).
+pub fn LoginRun::on_exit(self : LoginRun, code : Option[Int], signal : Option[String], now_ms : Int64, exited : (String) -> String) -> Unit {
   if !self.active() {
     return
   }
@@ -529,24 +530,24 @@ pub fn LoginRun::on_exit(self : LoginRun, code : Option[Int], signal : Option[St
     Some(0) => self.end_with(LoginState::Done, None, now_ms)
     Some(c) => {
       let s = last_lines(self.said)
-      let msg = if s != "" { s } else { "exited with code " + c.to_string() }
+      let msg = if s != "" { s } else { exited(c.to_string()) }
       self.end_with(LoginState::Failed, Some(msg), now_ms)
     }
     None => {
       let s = last_lines(self.said)
       let sig = signal.unwrap_or("signal")
-      let msg = if s != "" { s } else { "exited with " + sig }
+      let msg = if s != "" { s } else { exited(sig) }
       self.end_with(LoginState::Failed, Some(msg), now_ms)
     }
   }
 }
 
-pub fn LoginRun::on_timeout(self : LoginRun, now_ms : Int64) -> Unit {
+pub fn LoginRun::on_timeout(self : LoginRun, message : String, now_ms : Int64) -> Unit {
   if !self.active() {
     return
   }
   self.timed_out = true
-  self.end_with(LoginState::Failed, Some("login timed out"), now_ms)
+  self.end_with(LoginState::Failed, Some(message), now_ms)
 }
 
 pub fn LoginRun::cancel(self : LoginRun, now_ms : Int64) -> Unit {
@@ -594,87 +595,6 @@ pub fn last_lines(said : String) -> String {
 
 // ── Relay validation (`station/src/logins/relay.ts`) ──
 
-pub struct LoginCallback {
-  pub method : String
-  pub path : String
-  pub headers : Array[(String, String)]
-  pub body_base64 : Option[String]
-}
-
-// ── LoginPages (`station/src/logins/pages.ts`) ──
-
-struct LoginPageTab {
-  key : String
-  target_id : String
-  workspace : Option[String]
-  mut url : Option[String]
-}
-
-pub struct LoginPages {
-  mut available : Bool
-  mut tabs : Array[LoginPageTab]
-  mut next_tab_id : Int
-}
-
-pub fn LoginPages::new(available : Bool) -> LoginPages {
-  LoginPages::{ available, tabs: [], next_tab_id: 1 }
-}
-
-pub fn LoginPages::can(self : LoginPages) -> Bool {
-  self.available
-}
-
-pub fn tab_screen(target_id : String) -> String {
-  "browser:" + target_id
-}
-
-pub fn LoginPages::screen_of(self : LoginPages, key : String) -> Option[String] {
-  for i in 0..<self.tabs.length() {
-    if self.tabs[i].key == key {
-      return Some(tab_screen(self.tabs[i].target_id))
-    }
-  }
-  None
-}
-
-/// Open or reuse a login tab; refuses cross-workspace reuse.
-pub fn LoginPages::open(
-  self : LoginPages,
-  key : String,
-  url : String,
-  workspace : Option[String],
-) -> Result[String, String] {
-  if !self.available {
-    return Err("station browser is not available")
-  }
-  for i in 0..<self.tabs.length() {
-    if self.tabs[i].key == key {
-      if !station_common::opt_str_eq(self.tabs[i].workspace, workspace) {
-        return Err("this login page is already open in another workspace")
-      }
-      return Ok(tab_screen(self.tabs[i].target_id))
-    }
-  }
-  let tid = "tab-" + self.next_tab_id.to_string()
-  self.next_tab_id = self.next_tab_id + 1
-  self.tabs.push(LoginPageTab::{ key, target_id: tid, workspace, url: Some(url) })
-  Ok(tab_screen(tid))
-}
-
-pub fn LoginPages::close(self : LoginPages, key : String) -> Bool {
-  let next : Array[LoginPageTab] = []
-  let mut removed = false
-  for i in 0..<self.tabs.length() {
-    if self.tabs[i].key == key {
-      removed = true
-    } else {
-      next.push(self.tabs[i])
-    }
-  }
-  self.tabs = next
-  removed
-}
-
 // ── LoginsManager (`station/src/logins/index.ts`) ──
 
 struct LoginEntry {
@@ -691,11 +611,10 @@ pub struct LoginsManager {
   mut entries : Array[LoginEntry]
   mut history : Array[LoginView]
   mut next_id : Int
-  pages : Option[LoginPages]
 }
 
-pub fn LoginsManager::new(pages : Option[LoginPages]) -> LoginsManager {
-  LoginsManager::{ entries: [], history: [], next_id: 1, pages }
+pub fn LoginsManager::new() -> LoginsManager {
+  LoginsManager::{ entries: [], history: [], next_id: 1 }
 }
 
 fn validate_command_words(words : Array[String]) -> Result[Array[String], LoginRefused] {
@@ -790,50 +709,6 @@ pub fn LoginsManager::start(
   self.start_words(words, starter, by_code, paste_on_open, now_ms)
 }
 
-/// Start an isolated login run that NEVER deduplicates across profiles/workspaces by command words.
-/// Each call allocates a fresh unique `login_id` so concurrent logins for two profiles of the same
-/// runtime never collide or overwrite each other's process entry.
-pub fn LoginsManager::start_isolated(
-  self : LoginsManager,
-  command_line : String,
-  starter : LoginStarter,
-  by_code_line : Option[String],
-  paste_on_open : Bool,
-  now_ms : Int64,
-) -> Result[LoginView, LoginRefused] {
-  let words = match command_words(command_line) {
-    Some(w) => match validate_command_words(w) {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    None => return Err(LoginRefused::{ status: 400, message: "bad command" })
-  }
-  let by_code : Option[Array[String]] = match by_code_line {
-    Some(line) => match command_words(line) {
-      Some(w) => match validate_command_words(w) {
-        Ok(v) => Some(v)
-        Err(e) => return Err(e)
-      }
-      None => return Err(LoginRefused::{ status: 400, message: "bad byCode command" })
-    }
-    None => None
-  }
-  let id = "plogin-" + now_ms.to_string() + "-" + self.next_id.to_string()
-  self.next_id = self.next_id + 1
-  let run = LoginRun::new(id, words, now_ms)
-  let entry = LoginEntry::{
-    run,
-    starter,
-    done_by: None,
-    again: None,
-    from: None,
-    by_code,
-    paste_on_open,
-  }
-  self.entries.push(entry)
-  Ok(self.shown_entry(entry))
-}
-
 pub fn LoginsManager::get_run(self : LoginsManager, id : String) -> Option[LoginRun] {
   for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
@@ -875,11 +750,29 @@ pub fn LoginsManager::get(self : LoginsManager, id : String) -> Option[LoginView
 
 pub fn LoginsManager::list(self : LoginsManager) -> Array[LoginView] {
   let out : Array[LoginView] = []
+  let seen : Map[String, Bool] = Map::new()
   for i in 0..<self.entries.length() {
-    out.push(self.shown_entry(self.entries[i]))
+    if self.entries[i].run.active() {
+      let v = self.shown_entry(self.entries[i])
+      seen.set(v.id, true)
+      out.push(v)
+    }
+  }
+  let mut i = self.entries.length()
+  while i > 0 {
+    i = i - 1
+    if !self.entries[i].run.active() {
+      let v = self.shown_entry(self.entries[i])
+      seen.set(v.id, true)
+      out.push(v)
+    }
   }
   for j in 0..<self.history.length() {
-    out.push(self.history[j])
+    let h = self.history[j]
+    if seen.get(h.id).is_none() {
+      seen.set(h.id, true)
+      out.push(h)
+    }
   }
   out
 }
@@ -1118,47 +1011,160 @@ pub fn LoginsManager::finish_exit(
   code : Option[Int],
   signal : Option[String],
   now_ms : Int64,
+  exited : (String) -> String,
 ) -> Option[LoginView] {
   for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
-      self.entries[i].run.on_exit(code, signal, now_ms)
-      self.record_ended(self.entries[i])
-      return Some(self.shown_entry(self.entries[i]))
+      let e = self.entries[i]
+      e.run.on_exit(code, signal, now_ms, exited)
+      self.record_ended(e)
+      return Some(self.shown_entry(e))
     }
   }
   None
 }
 
-pub fn LoginsManager::finish_timeout(self : LoginsManager, id : String, now_ms : Int64) -> Option[LoginView] {
+pub fn LoginsManager::finish_timeout(self : LoginsManager, id : String, message : String, now_ms : Int64) -> Option[LoginView] {
   for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
-      self.entries[i].run.on_timeout(now_ms)
-      self.record_ended(self.entries[i])
-      return Some(self.shown_entry(self.entries[i]))
+      let e = self.entries[i]
+      e.run.on_timeout(message, now_ms)
+      self.record_ended(e)
+      return Some(self.shown_entry(e))
     }
   }
   None
 }
 
-pub fn LoginsManager::history_views(self : LoginsManager) -> Array[LoginView] { self.history }
+fn kept_history_view(v : LoginView) -> LoginView {
+  LoginView::{
+    ..v,
+    step: None,
+    url: None,
+    domain: None,
+    callback: None,
+    code: None,
+    code_url: None,
+    waiting: false,
+    paste: false,
+    error: None,
+    browser: false,
+    screen: None,
+    by_code: false,
+  }
+}
+
+/// Ended login IDs whose `again` chain leads to any currently active login in `self.entries`.
+/// `extra_edges` supplies additional `(id, again_id)` pairs from persisted `history.json` rows.
+pub fn LoginsManager::active_again_ancestors(
+  self : LoginsManager,
+  extra_edges : Array[(String, String)],
+) -> Map[String, Bool] {
+  let queue : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for i in 0..<self.entries.length() {
+    let e = self.entries[i]
+    if e.run.active() && seen.get(e.run.id).is_none() {
+      seen.set(e.run.id, true)
+      queue.push(e.run.id)
+    }
+  }
+  let keep : Map[String, Bool] = Map::new()
+  if queue.length() == 0 {
+    return keep
+  }
+  let parents : Map[String, Array[String]] = Map::new()
+  let add_edge = fn(from_id : String, next_id : String) -> Unit {
+    if from_id != "" && next_id != "" {
+      match parents.get(next_id) {
+        Some(xs) => if !xs.contains(from_id) { xs.push(from_id) }
+        None => parents.set(next_id, [from_id])
+      }
+    }
+  }
+  for i in 0..<self.entries.length() {
+    match self.entries[i].again {
+      Some(next_id) => add_edge(self.entries[i].run.id, next_id)
+      None => ()
+    }
+  }
+  for i in 0..<self.history.length() {
+    match self.history[i].again {
+      Some(next_id) => add_edge(self.history[i].id, next_id)
+      None => ()
+    }
+  }
+  for i in 0..<extra_edges.length() {
+    let (from_id, next_id) = extra_edges[i]
+    add_edge(from_id, next_id)
+  }
+  let mut qi = 0
+  while qi < queue.length() {
+    let cur = queue[qi]
+    qi = qi + 1
+    match parents.get(cur) {
+      Some(ps) => {
+        for j in 0..<ps.length() {
+          let pid = ps[j]
+          if seen.get(pid).is_none() {
+            seen.set(pid, true)
+            keep.set(pid, true)
+            queue.push(pid)
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  keep
+}
 
 fn LoginsManager::record_ended(self : LoginsManager, e : LoginEntry) -> Unit {
-  match self.pages {
-    Some(p) => {
-      let _ = p.close("machine:" + e.run.id)
-    }
-    None => ()
-  }
-  let view = self.shown_entry(e)
+  let view = kept_history_view(self.shown_entry(e))
+  let keep_again = self.active_again_ancestors([])
   let next_hist : Array[LoginView] = [view]
-  let mut i = 0
-  while i < self.history.length() && next_hist.length() < LOGIN_HISTORY_MOST {
-    if self.history[i].id != view.id {
-      next_hist.push(self.history[i])
+  let mut kept_regular = 1
+  for i in 0..<self.history.length() {
+    let h = self.history[i]
+    if h.id == view.id {
+      continue
     }
-    i = i + 1
+    if kept_regular < LOGIN_HISTORY_MOST {
+      next_hist.push(h)
+      kept_regular = kept_regular + 1
+    } else if keep_again.get(h.id).is_some() {
+      next_hist.push(h)
+    }
   }
   self.history = next_hist
+  let mut ended = 0
+  let reordered : Array[LoginEntry] = []
+  for j in 0..<self.entries.length() {
+    let cur = self.entries[j]
+    if cur.run.id != e.run.id {
+      if !cur.run.active() {
+        ended = ended + 1
+      }
+      reordered.push(cur)
+    }
+  }
+  reordered.push(e)
+  ended = ended + 1
+  let mut drop = if ended > LOGIN_KEPT_MOST { ended - LOGIN_KEPT_MOST } else { 0 }
+  if drop > 0 {
+    let kept : Array[LoginEntry] = []
+    for j in 0..<reordered.length() {
+      let cur = reordered[j]
+      if drop > 0 && !cur.run.active() {
+        drop = drop - 1
+      } else {
+        kept.push(cur)
+      }
+    }
+    self.entries = kept
+  } else {
+    self.entries = reordered
+  }
 }
 
 fn LoginsManager::shown_entry(self : LoginsManager, e : LoginEntry) -> LoginView {
@@ -1166,20 +1172,6 @@ fn LoginsManager::shown_entry(self : LoginsManager, e : LoginEntry) -> LoginView
   let domain = match r.url {
     Some(u) => domain_of(u)
     None => None
-  }
-  let mut screen_id : Option[String] = None
-  let mut can_browser = false
-  match self.pages {
-    Some(p) => {
-      if r.active() {
-        screen_id = p.screen_of("machine:" + r.id)
-        let sp = station_page(r)
-        if (screen_id is Some(_) || sp is Some(_)) && p.can() {
-          can_browser = true
-        }
-      }
-    }
-    None => ()
   }
   let is_loopback = match r.step {
     Some(LoginStep::Loopback) => true
@@ -1208,27 +1200,13 @@ fn LoginsManager::shown_entry(self : LoginsManager, e : LoginEntry) -> LoginView
     ended_at: r.ended_at,
     error: r.error,
     timed_out: r.timed_out,
-    browser: can_browser,
-    screen: screen_id,
+    // (the page in this machine's browser is the browser owner's: who shows the login fills these two in)
+    browser: false,
+    screen: None,
     again: e.again,
     from: e.from,
     by_code: e.by_code is Some(_) && r.active() && is_loopback && r.state != LoginState::Verifying && e.again is None,
   }
-}
-
-fn station_page(r : LoginRun) -> Option[String] {
-  if !r.active() || r.state == LoginState::Verifying {
-    return None
-  }
-  let url = match r.step {
-    Some(LoginStep::Device) => match r.code_url {
-      Some(cu) => Some(cu)
-      None => r.url
-    }
-    Some(LoginStep::Loopback) | Some(LoginStep::Open) => r.url
-    _ => None
-  }
-  if web_page(url) { url } else { None }
 }
 
 /// Read-only member projection (strips URLs, callbacks, codes, errors, browser/screen info).

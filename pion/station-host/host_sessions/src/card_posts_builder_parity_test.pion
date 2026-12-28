@@ -11,6 +11,7 @@ import "host_upkeep"
 import "sql_db"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn cpb_tmp(tag : String) -> String {
   let root = station_sys::tmpdir()
@@ -65,7 +66,8 @@ fn cpb_seed_old_threads(db : sql_db::Db) -> (Int64, Int64) {
   (1L, 2L)
 }
 
-test "parity(card-posts-builder): handover gating, short-before-long scheduling, per-waiter cancel, and busy recovery" {
+test "parity(card-posts-builder): handover gating, short-before-long scheduling, per-waiter cancel, and busy recovery" (w : World) {
+  host_shim::set_world(w)
   // 1. Handover gating + short-before-long scheduling + per-waiter cancel (station/test/card-posts-builder.test.ts:33-69).
   let dir1 = cpb_tmp("handover")
   let path1 = dir1 + "/stillfail.db"
@@ -161,7 +163,8 @@ test "parity(card-posts-builder): handover gating, short-before-long scheduling,
   cpb_cleanup(dir2)
 }
 
-test "parity(card-posts-builder): chatMarks prepares old card threads together and cardless chats/chatMarks do zero card_post lookups" {
+test "parity(card-posts-builder): chatMarks prepares old card threads together and cardless chats/chatMarks do zero card_post lookups" (w : World) {
+  host_shim::set_world(w)
   // 1. chatMarks batch preparation via production answer_read_at (station/test/card-posts-builder.test.ts:106-137).
   let dir = cpb_tmp("batch-chatMarks")
   let path = dir + "/stillfail.db"
@@ -195,7 +198,7 @@ test "parity(card-posts-builder): chatMarks prepares old card threads together a
       ]),
     ),
   ]
-  let rep = answer_read_at(db, dir, Map::new(), "en", "chatMarks", fields, 1000L)
+  let rep = answer_read_at(ReadConn::of(db), dir, Map::new(), "en", "chatMarks", fields, 1000L)
   debug_assert(rep.status == 200, "chatMarks expected 200, got " + rep.status.to_string() + ": " + rep.body)
   debug_assert(cpb_card_ready(db, t1) && cpb_card_ready(db, t2), "chatMarks prepared both threads (t1=" + cpb_card_ready(db, t1).to_string() + " t2=" + cpb_card_ready(db, t2).to_string() + ") body=" + rep.body)
   let j = match base_codec::json_parse(rep.body) { Ok(v) => v; Err(e) => panic("parse chatMarks: " + e) }
@@ -262,8 +265,8 @@ test "parity(card-posts-builder): chatMarks prepares old card threads together a
     ("sessions", base_codec::json_arr([base_codec::json_str("s0"), base_codec::json_str("s1"), base_codec::json_str("s2"), base_codec::json_str("s3"), base_codec::json_str("s4")])),
     ("threads", base_codec::json_arr([sql_db::int64_to_json(1L), sql_db::int64_to_json(2L), sql_db::int64_to_json(3L), sql_db::int64_to_json(4L), sql_db::int64_to_json(5L)])),
   ])
-  let rep_cl = answer_read_at(db_cl, dir_cl, Map::new(), "en", "chats", [("viewer", viewer_cl), ("archived", base_codec::json_bool(false))], 1000L)
-  let rep_cm = answer_read_at(db_cl, dir_cl, Map::new(), "en", "chatMarks", [("viewer", viewer_cl), ("scope", cl_scope)], 1000L)
+  let rep_cl = answer_read_at(ReadConn::of(db_cl), dir_cl, Map::new(), "en", "chats", [("viewer", viewer_cl), ("archived", base_codec::json_bool(false))], 1000L)
+  let rep_cm = answer_read_at(ReadConn::of(db_cl), dir_cl, Map::new(), "en", "chatMarks", [("viewer", viewer_cl), ("scope", cl_scope)], 1000L)
   db_cl.set_query_observer(None)
   debug_assert(rep_cl.status == 200 && rep_cm.status == 200, "cardless chats & chatMarks 200")
   let rows_cl = match base_codec::json_parse(rep_cl.body) { Ok(Arr(xs)) => xs.length(); _ => -1 }
@@ -285,7 +288,7 @@ test "parity(card-posts-builder): chatMarks prepares old card threads together a
       neg_lookups += 1
     }
   }))
-  let rep_neg = answer_read_at(db_cl, dir_cl, Map::new(), "en", "chatMarks", [("viewer", viewer_cl), ("scope", cl_scope)], 1000L)
+  let rep_neg = answer_read_at(ReadConn::of(db_cl), dir_cl, Map::new(), "en", "chatMarks", [("viewer", viewer_cl), ("scope", cl_scope)], 1000L)
   db_cl.set_query_observer(None)
   debug_assert(rep_neg.status == 200, "negative control chatMarks 200")
   debug_assert(neg_lookups > 0, "negative control must observe card_post_* lookups when legacy card exists")
@@ -320,12 +323,13 @@ test "parity(card-posts-builder): 64-bit thread IDs above 2^53 preserve exact pr
     ).is_ok(),
     "seed 64-bit card threads",
   )
-  debug_assert(bring_on(db, raw) == Ok(true), "bring_on prepares both 64-bit threads")
+  debug_assert(bring_on(ReadConn::of(db), raw, host_runtime::CancelToken::new(), None) == Ok(true), "bring_on prepares both 64-bit threads")
   debug_assert(cpb_card_ready(db, id_odd) && cpb_card_ready(db, id_even), "both 9007199254740993 and 9007199254740992 ready in card_post_scopes")
   db.close()
 }
 
-test "parity(card-posts-builder): chats and chatMarks batch old card threads in one request and route through ReadIndexBuilder" {
+test "parity(card-posts-builder): chats and chatMarks batch old card threads in one request and route through ReadIndexBuilder" (w : World) {
+  host_shim::set_world(w)
   for op in ["chats", "chatMarks"] {
     let dir = cpb_tmp("batch-" + op)
     let path = dir + "/stillfail.db"
@@ -371,7 +375,7 @@ test "parity(card-posts-builder): chats and chatMarks batch old card threads in 
     b.activate()
     let c_aborted = host_runtime::CancelToken::new()
     host_runtime::cancel(c_aborted)
-    let rep_cancel = answer_read_at_with_cancel(db, dir, Map::new(), "en", op, fields, 1000L, c_aborted)
+    let rep_cancel = answer_read_at_with_cancel(ReadConn::of(db), dir, Map::new(), "en", op, fields, 1000L, c_aborted)
     debug_assert(rep_cancel.status == 503 && rep_cancel.body.contains("read cancelled"), op + " routed through active ReadIndexBuilder on cancel: " + rep_cancel.body)
     debug_assert(!cpb_card_ready(db, t1) && !cpb_card_ready(db, t2), op + " did not run inline prep while active ReadIndexBuilder rejected cancelled read")
     // Register both threads on active ReadIndexBuilder, release handover, and step to completion while active.
@@ -383,7 +387,7 @@ test "parity(card-posts-builder): chats and chatMarks batch old card threads in 
       match b.step_one_with(db, cc) { Ok(true) => (); Ok(false) => break; Err(_) => panic("step_one_with") }
     }
     debug_assert(ch1.try_recv() is Ok(Some(Ok(_))) && ch2.try_recv() is Ok(Some(Ok(_))), op + " active ReadIndexBuilder prepared both threads")
-    let rep = answer_read_at_with_cancel(db, dir, Map::new(), "en", op, fields, 1000L, stop)
+    let rep = answer_read_at_with_cancel(ReadConn::of(db), dir, Map::new(), "en", op, fields, 1000L, stop)
     b.stop()
     debug_assert(rep.status == 200, op + " expected 200, got " + rep.status.to_string() + ": " + rep.body)
     debug_assert(cpb_card_ready(db, t1) && cpb_card_ready(db, t2), op + " prepared both threads in card_post_scopes")
@@ -415,7 +419,8 @@ test "parity(card-posts-builder): chats and chatMarks batch old card threads in 
   }
 }
 
-test "parity(card-posts-builder): stopped builder mid-flight resumes from persisted cursor on fresh builder" {
+test "parity(card-posts-builder): stopped builder mid-flight resumes from persisted cursor on fresh builder" (w : World) {
+  host_shim::set_world(w)
   // Mirrors station/test/card-posts-builder.test.ts:71-83 ("a stopped card post worker resumes the requested thread"):
   // One ReadIndexBuilder registers the original waiter `ch1`, completes 1 partial step on a 513-entry thread,
   // hits a mid-flight worker drop (`WorkerStepOutcome::RecoverableDrop` from SQLite write lock), and its own

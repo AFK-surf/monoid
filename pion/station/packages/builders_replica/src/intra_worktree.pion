@@ -1,0 +1,131 @@
+// Intra-room linked git worktree detection for `carry.pion`.
+// Keeps pure byte-hash carry intact: source-path pointer files are pre-marked
+// `seen`, the main repo/admin dirs are carried via `own_gits`, and receivers
+// recreate the 2 (or 3) pointer files in `rebuild_gits`.
+
+import "js_json"
+
+fn iw_strict_within(files : Files, path : String, dir : String) -> Bool {
+  if dir == "" || dir == "/" || path == dir {
+    return false
+  }
+  files.within(path, dir)
+}
+
+fn iw_is_bare_git_meta_dir(name : String) -> Bool {
+  name == "objects" || name == "refs" || name == "hooks" || name == "info" || name == "logs" || name == "worktrees" || name == "branches"
+}
+
+fn iw_is_bare_worktree_repo(entries : Array[(String, String)]) -> Bool {
+  let mut has_dotgit = false
+  let mut has_head = false
+  let mut has_objects = false
+  let mut has_worktrees = false
+  for i in 0..<entries.length() {
+    let name = entries[i].0
+    let kind = entries[i].1
+    if name == ".git" {
+      has_dotgit = true
+    } else if name == "HEAD" && kind == "file" {
+      has_head = true
+    } else if name == "objects" && kind == "dir" {
+      has_objects = true
+    } else if name == "worktrees" && kind == "dir" {
+      has_worktrees = true
+    }
+  }
+  !has_dotgit && has_head && has_objects && has_worktrees
+}
+
+fn iw_resolve_intra_room_worktree(self : Gathering, dir : String, gitdir_raw : String) -> Result[Option[js_json::JValue], CarryError] {
+  let (room_path, room_real) = match self.current_room {
+    Some(pair) => pair
+    None => return Ok(None)
+  }
+  if gitdir_raw == "" || has_nul(gitdir_raw) || !self.files.absolute(gitdir_raw) {
+    return Ok(None)
+  }
+  let real_admin = match self.files.real(gitdir_raw) {
+    Some(r) => r
+    None => return Ok(None)
+  }
+  match self.files.lstat(real_admin) {
+    Some(("dir", _, _, _)) => ()
+    _ => return Ok(None)
+  }
+  if !iw_strict_within(self.files, real_admin, room_real) {
+    return Ok(None)
+  }
+  match self.files.lstat(self.files.join([real_admin, "HEAD"])) {
+    Some(("file", _, _, _)) => ()
+    _ => return Ok(None)
+  }
+  let cd_path = self.files.join([real_admin, "commondir"])
+  let (has_common, commondir_is_abs, common_candidate) = match self.files.lstat(cd_path) {
+    Some(("file", _, _, _)) => {
+      let raw_cd = match self.files.read(cd_path) {
+        Ok(Some(t)) => js_json::trim_js(t)
+        _ => ""
+      }
+      if raw_cd == "" {
+        (false, false, "")
+      } else {
+        if has_nul(raw_cd) {
+          return Ok(None)
+        }
+        let is_abs = self.files.absolute(raw_cd)
+        (true, is_abs, if is_abs { raw_cd } else { self.files.resolve_in(real_admin, raw_cd) })
+      }
+    }
+    _ => (false, false, "")
+  }
+  let final_common = if has_common {
+    common_candidate
+  } else {
+    let is_wt_admin = self.files.base_of(self.files.dir_of(real_admin)) == "worktrees"
+    let has_gitdir_file = match self.files.lstat(self.files.join([real_admin, "gitdir"])) {
+      Some(("file", _, _, _)) => true
+      _ => false
+    }
+    if !is_wt_admin || !has_gitdir_file {
+      return Ok(None)
+    }
+    self.files.dir_of(self.files.dir_of(real_admin))
+  }
+  let real_common = match self.files.real(final_common) {
+    Some(r) => r
+    None => return Ok(None)
+  }
+  match self.files.lstat(real_common) {
+    Some(("dir", _, _, _)) => ()
+    _ => return Ok(None)
+  }
+  if !iw_strict_within(self.files, real_common, room_real) {
+    return Ok(None)
+  }
+  let rebased_admin = moved(self.files, real_admin, room_real, room_path)
+  let rebased_common = moved(self.files, real_common, room_real, room_path)
+  if !iw_strict_within(self.files, rebased_admin, room_path) || !iw_strict_within(self.files, rebased_common, room_path) {
+    return Ok(None)
+  }
+  self.seen.set(self.files.join([rebased_admin, "gitdir"]), true)
+  if commondir_is_abs {
+    self.seen.set(self.files.join([rebased_admin, "commondir"]), true)
+  }
+  arr_push_unique_str(self.own_gits, rebased_common)
+  if !self.files.inside(rebased_admin, rebased_common) {
+    arr_push_unique_str(self.own_gits, rebased_admin)
+  }
+  let fields : Array[(String, js_json::JValue)] = [
+    ("dir", jval_str(dir)),
+    ("remote", jval_str("")),
+    ("branch", js_json::JValue::Null),
+    ("head", jval_str("")),
+    ("bundle", js_json::JValue::Null),
+    ("localAdmin", jval_str(rebased_admin)),
+  ]
+  if commondir_is_abs {
+    fields.push(("localCommon", jval_str(rebased_common)))
+  }
+  Ok(Some(jval_obj(fields)))
+}

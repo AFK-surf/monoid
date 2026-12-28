@@ -1,0 +1,127 @@
+// Whose each S3 target is, written down in config.json as this station starts, joins or leaves a workspace, its config
+// changes, or the last of a workspace it left goes (station/src/replica/module.ts `settle`; station_replica
+// `settle_backups`).
+
+import "base_codec"
+import "host_native"
+import "sql_db"
+import "station_common"
+import "station_replica"
+import "station_store"
+
+/// The workspaces this station joined in full (state.ts `fullMemberships`, its home apart): none a rig of. None where
+/// cloud.json is not read.
+pub fn joined_workspaces(data : String) -> Option[Array[String]] {
+  match host_native::cloud_snapshot(data) {
+    Ok(s) => match base_codec::json_parse(s.raw) { Ok(cloud) => Some(joined_in(cloud)); Err(_) => None }
+    Err(_) => None
+  }
+}
+
+fn joined_in(cloud : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  if let Arr(members) = jget(cloud, "joined") {
+    for m in members {
+      let ws = jstr(m, "workspace")
+      if ws != "" && jget(m, "rig") is Null && !out.contains(ws) { out.push(ws) }
+    }
+  }
+  out
+}
+
+/// All the workspaces this station is in, its home first; none known: cloud.json is not read, or it was removed.
+fn station_workspaces(data : String) -> Option[Array[String]] {
+  match cloud_said(data) { Some(cloud) => workspaces_of(cloud); None => None }
+}
+
+// cloud.json as it is now; None where there is none, or it does not read.
+fn cloud_said(data : String) -> Option[base_codec::Json] {
+  match host_native::cloud_snapshot(data) {
+    Ok(s) => match base_codec::json_parse(s.raw) { Ok(j) => Some(j); Err(_) => None }
+    Err(_) => None
+  }
+}
+
+fn workspaces_of(cloud : base_codec::Json) -> Option[Array[String]] {
+  let home = jstr(cloud, "workspace")
+  if home == "" || !(jget(cloud, "removed_at") is Null) { return None }
+  let out = [home]
+  for ws in joined_in(cloud) { if !out.contains(ws) { out.push(ws) } }
+  Some(out)
+}
+
+/// Whose copies this station keeps: `takes`, those it takes members of now, and every other it is in still (one whose lock is
+/// not pinned here yet: copies.ts `within`). None: which it is in is not known (no cloud.json, one that does not read or
+/// names no workspace), and none is let go of. One it was removed from is left.
+fn kept_workspaces(data : String, takes : Array[String]) -> Option[Array[String]] {
+  // (read once: what it is in, and whether it was removed, are said by the same file)
+  let cloud = match cloud_said(data) { Some(j) => j; None => return None }
+  let out = match workspaces_of(cloud) {
+    Some(all) => all
+    None => if jget(cloud, "removed_at") is Null { return None } else { [] }
+  }
+  for ws in takes { if !out.contains(ws) { out.push(ws) } }
+  Some(out)
+}
+
+/// Nothing is written where nothing changed; what the settings say of other workspaces' conversations is counted again.
+pub fn settle_backup_owners(w : World, data : String) -> Unit {
+  let joined = match station_workspaces(data) { Some(all) => all; None => return }
+  let raw = match read_json(w, data + "/config.json") { Ok(j) => j; Err(_) => return }
+  let own : Array[(String,base_codec::Json)] = []
+  for key in ["backup", "workspaceBackups"] { if let Some(v) = base_codec::json_get(raw, key) { own.push((key, v)) } }
+  if own.length() == 0 { return }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", 5000) {
+    Ok(d) => d
+    Err(e) => { io_eprintln(w, "WARN: whose the backup targets are was not looked at: " + e.message); return }
+  }
+  let home = joined[0]
+  let targets = backup_config(w, data).s3
+  // (a store that cannot be read says nothing is gone)
+  let standing = station_replica::BackupStanding::{
+    home: home,
+    joined: joined,
+    now: clock_now_ms(w),
+    wrote: fn(t : station_replica::NormalizedS3Target) -> Array[String] { station_store::cloud_pinned_ws(db, delete_target_scope(t)).unwrap_or([]) },
+    holds: fn(ws : String) -> Bool { station_store::cloud_has_of(db, ws, ws == home).unwrap_or(true) },
+    owed: fn(t : station_replica::NormalizedS3Target) -> Bool {
+      let held = delete_target_scope(t)
+      station_store::cloud_left_there(db, t.id, held, t.ws, takers_at(targets, held)).unwrap_or(true)
+    },
+  }
+  if station_replica::settle_backups(own, standing) {
+    if let Err(e) = update_config(w, data, fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
+      Ok(station_replica::settle_backups(fields, standing))
+    }) { io_eprintln(w, "WARN: whose the backup targets are was not written down: " + e) }
+  }
+  let _ = recount_away(data, db, backup_config(w, data).s3)
+  db.close()
+}
+
+/// After something of a workspace went (a chat removed, a deletion carried out there, a round of clean-up): a target of one
+/// this station left goes once nothing of it is left here and nothing of others there, whose Live copies there the S3
+/// worker is asked to let go of (`S3Backup::clear_left`).
+pub fn settle_left_backups(w : World, data : String) -> Unit {
+  if left_targets(data, backup_config(w, data).s3).length() == 0 { return }
+  settle_backup_owners(w, data)
+  let worker = UPLOAD_SAMPLER.with_lock(fn(kept) { if kept.length() > 0 { Some(kept[0]) } else { None } })
+  if let Some(s3) = worker { s3.notify() }
+}
+
+/// The targets of workspaces this station left, it being in another still.
+fn left_targets(data : String, targets : Array[station_replica::NormalizedS3Target]) -> Array[station_replica::NormalizedS3Target] {
+  let out : Array[station_replica::NormalizedS3Target] = []
+  let mut owned = false
+  for t in targets { if t.ws != "" { owned = true } }
+  if !owned { return out }
+  let joined = match station_workspaces(data) { Some(all) => all; None => return out }
+  for t in targets { if t.ws != "" && !joined.contains(t.ws) { out.push(t) } }
+  out
+}
+
+/// The workspaces with a target of their own at `scope`.
+fn takers_at(targets : Array[station_replica::NormalizedS3Target], held : String) -> Array[String] {
+  let out : Array[String] = []
+  for t in targets { if t.ws != "" && delete_target_scope(t) == held { out.push(t.ws) } }
+  out
+}

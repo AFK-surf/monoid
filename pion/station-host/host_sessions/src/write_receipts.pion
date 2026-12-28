@@ -1,0 +1,100 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "http"
+import "sql_db"
+import "station_ops"
+
+// Members' keyed writes done once across processes (host_mesh member_writes_store.pion), as the sessions actor and its
+// pools keep them: the actor alone writes the store, so a pool's job asks it to keep the write as begun, waits for
+// that, and only then does what cannot be taken back.
+
+let WRITE_BEGIN_MS : Int64 = 15000L
+
+/// What a pool's job asks the actor of a keyed write's row (`Request::KeptWrite`).
+pub enum KeptWriteStep {
+  // Kept as begun: true once it is in the store.
+  Begin(Channel[Bool])
+  // Not done after all.
+  Drop
+  // Answered: kept, then given to its asker.
+  Answer(host_mesh::MemberAsk, host_http::Headed)
+}
+
+/// The write `receipt` names kept as begun: false where it is not to be done, as it could not be kept. True for one
+/// with no receipt (no key), which is done each time it is asked.
+fn write_begun(box : host_runtime::Mailbox[Request], receipt : Option[host_mesh::WriteReceipt]) -> Bool {
+  let r = match receipt { Some(r) => r; None => return true }
+  let ch : Channel[Bool] = Channel::new(1)
+  if !box.send(Request::KeptWrite(r, KeptWriteStep::Begin(ch))) { return false }
+  wake()
+  match ch.recv_timeout(WRITE_BEGIN_MS) {
+    Ok(Some(ok)) => ok
+    _ => {
+      // (kept late, it would say later of a write never done that it may have been)
+      if box.send(Request::KeptWrite(r, KeptWriteStep::Drop)) { wake() }
+      false
+    }
+  }
+}
+
+// (`w`: None only as the station stops, with nothing to say it in)
+fn kept_write_step(w : Option[World], db : sql_db::Db, receipt : host_mesh::WriteReceipt, step : KeptWriteStep) -> Unit {
+  let said = fn(r : Result[Unit, String]) -> Bool {
+    match (r, w) {
+      (Ok(_), _) => true
+      (Err(e), Some(ww)) => { io_eprintln(ww, "a member's keyed write is not kept: " + e); false }
+      (Err(_), None) => false
+    }
+  }
+  let now = remote_now()
+  match step {
+    Begin(ch) => { let _ = ch.send(said(receipt.begin(db, now))) }
+    Drop => { let _ = said(receipt.drop(db)) }
+    Answer(ask, h) => {
+      let _ = said(receipt.settle(db, now, h.status, h.body))
+      answer_headed(ask, h)
+    }
+  }
+}
+
+/// A route's answer with headers of its own given to its asker (JSON where it names no type).
+fn answer_headed(ask : host_mesh::MemberAsk, h : host_http::Headed) -> Unit {
+  let headers = h.headers.to_array()
+  let mut typed = false
+  for kv in headers { if http::ascii_lower(kv.0) == "content-type" { typed = true } }
+  if !typed { headers.push(("content-type", "application/json")) }
+  ask.answer_headers(h.status, headers, h.body)
+}
+
+/// The words a write of `kind` whose outcome is not known is told with, by their catalog key.
+fn outcome_unknown_key(kind : host_mesh::KeptWriteKind) -> String {
+  match kind {
+    Relay => "station.outcomeUnknown.relay"
+    SlackApp => "station.outcomeUnknown.slackApp"
+    SlackToken => "station.outcomeUnknown.slackToken"
+    DriveRemove => "station.outcomeUnknown.driveRemove"
+    // (kept with their answer in one step, never begun alone)
+    ScheduleRun | StationRestart => ""
+  }
+}
+
+/// What a write that may have been done or not is answered: what to look at before it is asked again.
+fn outcome_unknown_json(words : host_upkeep::Words, key : String) -> base_codec::Json {
+  let body = station_ops::refusal_json(words.tr(key, []), Some(station_ops::notice_code(key)))
+  with_key(body, "code", base_codec::json_str("outcome_unknown"))
+}
+
+/// A member's write begun before under the same key whose outcome is not known (`begun_before`): told so, never done
+/// again.
+/// None for one to serve (a removal is looked at first: `MemberDrive::removed_before`).
+fn outcome_unknown_before(w : World, data : String, ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
+  let key = match host_mesh::kept_write_kind(ask.method, path) {
+    Some(DriveRemove) | None => return None
+    Some(kind) => outcome_unknown_key(kind)
+  }
+  if key == "" || !ask.begun_before() { return None }
+  Some(reply(409, base_codec::json_stringify(outcome_unknown_json(member_words(w, data, ask.headers), key))))
+}

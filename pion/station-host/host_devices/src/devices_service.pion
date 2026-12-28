@@ -33,6 +33,8 @@ pub struct DevicesService {
   token : host_runtime::CancelToken
   whole_streams : Mutex[Map[Int64, WholeDeviceStream]]
   product : station_ops::Product
+  rig_unsent : host_runtime::RigUnsent
+  rig_outbox_peers : Mutex[Map[String, Bool]]
 }
 
 pub fn DevicesService::start(
@@ -41,6 +43,7 @@ pub fn DevicesService::start(
   cfg : DevicesConfig,
   token : host_runtime::CancelToken,
   clock : Option[DevicesClock] = None,
+  external_card_outbox : Bool = false,
 ) -> Result[DevicesService, String] {
   let opened : Result[host_runtime::Mailbox[DeviceCommand], String] = host_runtime::Mailbox::new(64)
   let mailbox = opened?
@@ -48,13 +51,15 @@ pub fn DevicesService::start(
   let db_path = own_str(cfg.db_path)
   let home_ws = own_str(cfg.home_workspace)
   let self_pid = cfg.self_pid
+  let rig_unsent = host_runtime::RigUnsent::new()
+  let rig_outbox_peers : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
   let product = host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)).product
   spawn(s, fn() -> Unit {
     let local_cfg = DevicesConfig::{ db_path: own_str(db_path), home_workspace: own_str(home_ws), self_pid: self_pid }
-    run_devices_actor(w, local_cfg, mailbox, token, ready, clock=clock)
+    run_devices_actor(w, local_cfg, mailbox, token, ready, clock=clock, external_card_outbox=external_card_outbox, rig_unsent=rig_unsent, rig_outbox_peers=rig_outbox_peers)
   })
   match ready.recv() {
-    Some(Ok(_)) => Ok(DevicesService::{ mailbox: mailbox, token: token, whole_streams: Mutex::new(Map::new()), product: product })
+    Some(Ok(_)) => Ok(DevicesService::{ mailbox: mailbox, token: token, whole_streams: Mutex::new(Map::new()), product: product, rig_unsent: rig_unsent, rig_outbox_peers: rig_outbox_peers })
     Some(Err(e)) => {
       mailbox.stop()
       Err(e)
@@ -67,12 +72,40 @@ pub fn DevicesService::start(
 }
 
 pub fn DevicesService::clone(self : DevicesService) -> DevicesService {
-  DevicesService::{ mailbox: self.mailbox, token: self.token, whole_streams: self.whole_streams, product: self.product }
+  DevicesService::{ mailbox: self.mailbox, token: self.token, whole_streams: self.whole_streams, product: self.product, rig_unsent: self.rig_unsent, rig_outbox_peers: self.rig_outbox_peers }
+}
+
+/// Immediately flush any queued `rig_outbox` items (such as `delegate.release`) for `(ws, peer)` when that peer is
+/// heard from or answers `station_list`. Zero actor or SQLite work when nothing is queued for `(ws, peer)`.
+pub fn DevicesService::kick_rig_outbox_peer(self : DevicesService, ws : String, peer : String) -> Unit {
+  if ws == "" || peer == "" { return }
+  let k = rig_pair_key(ws, peer)
+  let has = self.rig_outbox_peers.with_lock(fn(m) { m.contains(k) })
+  if has {
+    let _ = self.mailbox.send(DeviceCommand::RigHeard(ws, peer, ""))
+  }
+}
+
+/// Immediately trigger delivery for every peer currently tracked in `rig_outbox_peers` (e.g. on roster reconnect).
+pub fn DevicesService::kick_all_rig_outbox_peers(self : DevicesService) -> Unit {
+  let pairs : Array[(String, String)] = []
+  self.rig_outbox_peers.with_lock(fn(m) {
+    for k in m.keys() {
+      let idx = k.index_of("\u{0000}")
+      if idx > 0 && idx + 1 < k.length() {
+        pairs.push((own_str(k.slice(0, idx)), own_str(k.slice(idx + 1, k.length()))))
+      }
+    }
+  })
+  for pair in pairs {
+    let _ = self.mailbox.send(DeviceCommand::RigHeard(pair.0, pair.1, ""))
+  }
 }
 
 pub fn DevicesService::stop(self : DevicesService) -> Unit {
   host_runtime::cancel(self.token)
   self.mailbox.stop()
+  self.rig_unsent.close()
 }
 
 pub fn DevicesService::release(self : DevicesService, w : World) -> Unit {
@@ -86,22 +119,20 @@ struct WholeDeviceStream {
 }
 
 pub fn DevicesService::track_whole_stream(self : DevicesService, workspace : String, device : String, token : Int64, cancel : host_runtime::CancelToken) -> Unit {
-  self.whole_streams.lock().set(token, WholeDeviceStream::{workspace,device,cancel})
-  self.whole_streams.unlock()
+  self.whole_streams.with_lock(fn(streams) { streams.set(token, WholeDeviceStream::{workspace,device,cancel}) })
 }
 
 pub fn DevicesService::untrack_whole_stream(self : DevicesService, token : Int64) -> Unit {
-  let _ = self.whole_streams.lock().remove(token)
-  self.whole_streams.unlock()
+  self.whole_streams.with_lock(fn(streams) { let _ = streams.remove(token) })
 }
 
 pub fn DevicesService::cut_whole_streams(self : DevicesService, workspace : String, device : String) -> Unit {
   let stopped : Array[host_runtime::CancelToken] = []
-  let live = self.whole_streams.lock()
-  for token in live.keys() {
-    let stream = live[token]
-    if stream.workspace == workspace && stream.device == device { stopped.push(stream.cancel) }
-  }
-  self.whole_streams.unlock()
+  self.whole_streams.with_lock(fn(live) {
+    for token in live.keys() {
+      let stream = live[token]
+      if stream.workspace == workspace && stream.device == device { stopped.push(stream.cancel) }
+    }
+  })
   for cancel in stopped { host_runtime::cancel(cancel) }
 }

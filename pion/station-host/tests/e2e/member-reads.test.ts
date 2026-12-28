@@ -6,16 +6,16 @@
 // opened has its read indexes made once it can be. Under scripts/native.ts run (mesh runner), as
 // overview-workspaces.test.ts.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { join } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon, type Connection } from "../../../../station/test/support/mesh/endpoint.ts";
 import { LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
-import { conformTy } from "../../../../client/core-ts/src/conform.ts";
-import { host as shownHost } from "../../../../client/core-ts/src/present.ts";
+import { conformTy } from "../../../../shared/conform.ts";
+import { shownHost } from "./core-shown.ts";
 
 setupRetireHarness();
 
@@ -32,6 +32,8 @@ async function ask(conn: Connection, method: string, path: string, headers: Reco
   return { status: head.status as number, headers: (head.headers ?? {}) as Record<string, string>, text, json: (() => { try { return JSON.parse(text); } catch { return null; } })() };
 }
 
+// Each case owns its station, data, grant keys and loopback ports. Keep restarts within a case serial.
+describe("member reads", { concurrency: 2 }, () => {
 test("a member reads their own workspace's chats, jobs and status on a fresh store, none of the other's; a keyed write is answered once", { skip, timeout: 60000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
@@ -116,11 +118,16 @@ test("a member reads their own workspace's chats, jobs and status on a fresh sto
     const n = (rows.prepare("SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND text = 'once'").get(thread) as { c: number }).c;
     rows.close();
     assert.equal(n, 1, "written once");
-    const kept = readJson(join(a.data, "run", "kept-sends.json")).keptSends;
-    const homeSend = kept.find((send: { key: string }) => send.key === "k1");
-    assert.ok(homeSend);
-    assert.equal(homeSend.workspace, "w1", "the kept send preserves the home JWT workspace as Node does");
-    assert.equal(Buffer.from(homeSend.body, "base64").toString("utf8"), first.text);
+    // (its answer kept in the store with it, in its transaction: no file is written while the station runs, only as it
+    // hands over, in Node's shape: below)
+    const receipts = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const homeSend = receipts.prepare("SELECT viewer, workspace, thread, status, headers, body FROM kept_sends WHERE key = 'k1'").all() as { viewer: string; workspace: string; thread: number; status: number; headers: string; body: string }[];
+    receipts.close();
+    assert.equal(homeSend.length, 1, "one row");
+    assert.equal(homeSend[0]!.workspace, "w1", "the kept send preserves the home JWT workspace as Node does");
+    assert.deepEqual([homeSend[0]!.thread, homeSend[0]!.status, JSON.parse(homeSend[0]!.headers)["content-type"]], [thread, 200, "application/json"]);
+    assert.equal(homeSend[0]!.body, first.text, "the answer given");
+    assert.equal(readJson(join(a.data, "run", "kept-sends.json")), null, "no file written while running");
     // Two of a keyed write at once: the second waits for the first's answer, and is given it.
     const [x, y] = await Promise.all([1, 2].map(() => ask(home, "POST", `/threads/${thread}/messages`, { "idempotency-key": "k2" }, { text: "twice at once" })));
     assert.equal(x.status, 200, x.text);
@@ -165,6 +172,24 @@ test("a member reads their own workspace's chats, jobs and status on a fresh sto
       assert.deepEqual([ns[0], ns.at(-1), ns.length, r.json.last], [first, last, last - first + 1, 125], `${q}: ${r.text.slice(0, 300)}`);
       // (who wrote, by the name their credential says, admin.ts `names`: never their email)
       assert.equal((r.json.entries as { authorName?: string }[])[0]!.authorName, "Lin", `${q}: ${r.text.slice(0, 300)}`);
+    }
+
+    // One message as it reads now (`merged=1`, a link's card), its latest edit in it, as the Node station's
+    // (station/test/entry-merged.test.ts); without it, or over more than one number, the log as written.
+    const edb = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    const change = edb.prepare("INSERT INTO entries (thread, n, kind, target, author_kind, author, text, attachments, at) VALUES (?, ?, 'edit', ?, 'person', 'lin@example.com', ?, ?, ?)");
+    change.run(pt, 126, 5, "m5 again", null, Date.now());
+    change.run(pt, 127, 5, "m5 now", null, Date.now());
+    change.run(pt, 128, 6, "m6", JSON.stringify([{ name: "new.txt", path: "/files/new.txt", size: 1 }]), Date.now());
+    edb.close();
+    const entry = async (q: string) => (await ask(home, "GET", `/threads/${pt}/entries?${q}`)).json;
+    const first5 = await entry("from=5&to=5");
+    assert.equal(first5.entries[0].text, "m5");
+    assert.deepEqual(await entry("from=5&to=5&merged=1"), { ...first5, entries: [{ ...first5.entries[0], text: "m5 now" }] });
+    const now6 = (await entry("from=6&to=6&merged=1")).entries[0];
+    assert.deepEqual([now6.kind, now6.text, now6.attachments.map((f: { name: string }) => f.name)], ["message", "m6", ["new.txt"]]);
+    for (const [q, plain] of [["from=7&to=7", "never edited"], ["from=999&to=999", "no such message"], ["from=5&to=6", "two numbers"]] as const) {
+      assert.deepEqual(await entry(`${q}&merged=1`), await entry(q), plain);
     }
 
     // That chat handed to another station of the workspace and shown there (Store.handOff): a write to it is told where
@@ -239,7 +264,7 @@ test("a store another writer held as the station opened, its read indexes not ma
   }
 });
 
-test("a message kept with no workspace is answered again to a joined workspace's member, not another's; one of eleven minutes ago is not", { skip, timeout: 60000 }, async () => {
+test("a message kept with no workspace is answered again to a joined workspace's member, not another's; one of eleven minutes ago too", { skip, timeout: 60000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }] });
   const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], grant_keys: grantKeys, joined: [{ workspace: "w2", workspace_name: "Joined", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], revocations: [] }] };
@@ -266,7 +291,7 @@ test("a message kept with no workspace is answered again to a joined workspace's
   };
   try {
     // A chat of each workspace, then the process before's messages handed over as Node kept them before workspaces
-    // were (no `workspace`): one of the joined workspace's chat, one of the home's eleven minutes old.
+    // were (no `workspace`): one of the joined workspace's chat, two of the home's eleven minutes old.
     const first = await launch(a.data, a.app, env);
     let made: { home: number; joined: number };
     {
@@ -278,7 +303,7 @@ test("a message kept with no workspace is answered again to a joined workspace's
     await first.stop();
     const sent = (thread: number, key: string, at: number, n: number) => ({ viewer: "lin@example.com", thread, key, at, status: 200, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ n })).toString("base64") });
     mkdirSync(join(a.data, "run"), { recursive: true });
-    writeFileSync(join(a.data, "run", "kept-sends.json"), JSON.stringify({ keptSends: [sent(made.joined, "kj", Date.now(), 1), sent(made.home, "ko", Date.now() - 11 * 60 * 1000, 99)] }));
+    writeFileSync(join(a.data, "run", "kept-sends.json"), JSON.stringify({ keptSends: [sent(made.joined, "kj", Date.now(), 1), sent(made.home, "ko", Date.now() - 11 * 60 * 1000, 99), sent(made.home, "ku", Date.now() - 11 * 60 * 1000, 98)] }));
     const station = await launch(a.data, a.app, env);
     try {
       const d = await doors(station);
@@ -288,14 +313,95 @@ test("a message kept with no workspace is answered again to a joined workspace's
       assert.equal((await ask(d.home, "POST", `/threads/${made.joined}/messages`, { "idempotency-key": "kj" }, { text: "again" })).status, 404, "another workspace's member: none for them");
       const old = await ask(d.home, "POST", `/threads/${made.home}/messages`, { "idempotency-key": "ko" }, { text: "again" });
       assert.equal(old.status, 200, old.text);
-      assert.notEqual(old.text, JSON.stringify({ n: 99 }), "eleven minutes old: written anew");
-      assert.equal(rows(made.home), 1, "written");
+      assert.equal(old.text, JSON.stringify({ n: 99 }), "eleven minutes old: its answer as it was, kept as long as its chat");
+      assert.equal(rows(made.home), 0, "not written again");
+      assert.equal(readJson(join(a.data, "run", "kept-sends.json")), null, "the file taken up into the store, then removed");
     } finally {
       await station.stop();
     }
+    // Stopped (handed over): its kept messages written once for the next process in Node's shape, the one taken up with
+    // no workspace still with none.
+    const handed = readJson(join(a.data, "run", "kept-sends.json")).keptSends as { key: string; workspace?: string; thread: number; body: string; headers: Record<string, string> }[];
+    const kj = handed.find((x) => x.key === "kj");
+    assert.ok(kj, JSON.stringify(handed));
+    assert.equal(kj.workspace, undefined, "with no workspace, as it came");
+    assert.deepEqual([kj.thread, Buffer.from(kj.body, "base64").toString("utf8")], [made.joined, JSON.stringify({ n: 1 })]);
+    assert.deepEqual(handed.filter((x) => x.key === "ko").map((x) => Buffer.from(x.body, "base64").toString("utf8")), [JSON.stringify({ n: 99 })], "eleven minutes old, asked again just now: its first answer");
+    assert.ok(!handed.some((x) => x.key === "ku"), "as old and not asked again: in the store alone");
+    const store = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const kept = store.prepare("SELECT key, body FROM kept_sends WHERE thread = ? ORDER BY key").all(made.home) as { key: string; body: string }[];
+    store.close();
+    assert.deepEqual(kept.map((x) => [x.key, x.body]), [["ko", JSON.stringify({ n: 99 })], ["ku", JSON.stringify({ n: 98 })]], "both kept there as they were, once each");
   } finally {
     await homeEp.close();
     await joinedEp.close();
+  }
+});
+
+// A keyed message's answer kept in the store in its own transaction (host_mesh member_once_store.pion): one whose
+// answer fails to be kept is not written either, and once it is, the station killed (no handover, no file) and started
+// again answers the retry as it was, one row, nothing written again.
+test("a keyed message is kept with its answer: a failed keep writes nothing, a kill keeps it for the next process", { skip, timeout: 90000 }, async () => {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }] });
+  const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], grant_keys: grantKeys };
+  const p = await plane(() => ({ ...membership, workspaces: [] }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
+  const env = { PATH: binOf("r-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: "http://127.0.0.1:9" };
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const door = async (station: Awaited<ReturnType<typeof launch>>) => {
+    const port = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    return (await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", ep.id()))).conn;
+  };
+  const count = (sql: string, ...args: (string | number)[]) => {
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const n = (db.prepare(sql).get(...args) as { c: number }).c;
+    db.close();
+    return n;
+  };
+  try {
+    const first = await launch(a.data, a.app, env);
+    let thread = 0;
+    let sent = "";
+    try {
+      const conn = await door(first);
+      thread = (await ask(conn, "POST", "/sessions", {}, { runtime: "claude", profile: "p", title: "Kept chat" })).json.thread.id;
+      // (the store refusing the answer: the message rolled back with it, nothing kept, the key free)
+      const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+      db.exec("CREATE TRIGGER fail_kept BEFORE INSERT ON kept_sends BEGIN SELECT RAISE(ABORT, 'injected'); END");
+      db.close();
+      const failed = await ask(conn, "POST", `/threads/${thread}/messages`, { "idempotency-key": "kk" }, { text: "kept once" });
+      assert.ok(failed.status >= 500, failed.text);
+      assert.equal(count("SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND text = 'kept once'", thread), 0, "not written");
+      assert.equal(count("SELECT COUNT(*) AS c FROM kept_sends"), 0, "nothing kept");
+      const undo = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+      undo.exec("DROP TRIGGER fail_kept");
+      undo.close();
+      const ok = await ask(conn, "POST", `/threads/${thread}/messages`, { "idempotency-key": "kk" }, { text: "kept once" });
+      assert.equal(ok.status, 200, ok.text);
+      sent = ok.text;
+      assert.equal(count("SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND text = 'kept once'", thread), 1, "written once");
+    } finally {
+      // (killed: nothing handed over, no file written)
+      await first.kill();
+    }
+    assert.equal(readJson(join(a.data, "run", "kept-sends.json")), null, "no file");
+    const second = await launch(a.data, a.app, env);
+    try {
+      const conn = await door(second);
+      const again = await ask(conn, "POST", `/threads/${thread}/messages`, { "idempotency-key": "kk" }, { text: "kept once" });
+      assert.equal(again.status, 200, again.text);
+      assert.equal(again.text, sent, "the first answer, from the store");
+      assert.equal(count("SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND text = 'kept once'", thread), 1, "not written again");
+      assert.equal(count("SELECT COUNT(*) AS c FROM kept_sends WHERE key = 'kk'"), 1, "one row");
+    } finally {
+      await second.stop();
+    }
+  } finally {
+    await ep.close();
   }
 });
 
@@ -498,4 +604,5 @@ test("a new chat goes to the account running its model though its check failed, 
     db.close();
     await ep.close();
   }
+});
 });

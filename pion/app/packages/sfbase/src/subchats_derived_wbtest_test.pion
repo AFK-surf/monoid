@@ -1,0 +1,431 @@
+import "codec"
+import "collections"
+import "signals"
+import "ui"
+
+// Tests for `subchats_all_read` / `opened_list_now` caching, incremental reuse via `made_again`,
+// non-object / empty / fallback semantics, batch coalescing, and `Kept` / auth-scope lifecycle.
+
+fn sc_chat_ref(station : String, session : String) -> ChatRef {
+  ChatRef::{ station, session, title: "parent", station_name: "" }
+}
+
+fn sc_json_item(station : String, session : String, title : String, mark? : String, state_lead? : String, state_text? : String, archived? : Bool, led? : Bool, since? : Double) -> codec::Json {
+  let mark = match mark { Some(v) => v, None => "" }
+  let state_lead = match state_lead { Some(v) => v, None => "" }
+  let state_text = match state_text { Some(v) => v, None => "" }
+  let archived = match archived { Some(v) => v, None => false }
+  let led = match led { Some(v) => v, None => true }
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("station", codec::Json::String(station)),
+    ("session", codec::Json::String(session)),
+    ("title", codec::Json::String(title)),
+    ("stationName", codec::Json::String("Station " + station)),
+    ("mark", codec::Json::String(mark)),
+    ("stateLead", codec::Json::String(state_lead)),
+    ("stateText", codec::Json::String(state_text)),
+    ("stateLeadText", codec::Json::String(if state_lead != "" { "Lead" } else { "" })),
+    ("stateRest", codec::Json::String(state_text)),
+    ("tone", codec::Json::String(if mark == "run" { "busy" } else { "" })),
+    ("archived", if archived { codec::Json::True } else { codec::Json::False }),
+    ("note", codec::Json::String(if archived { "archived" } else { "" })),
+    ("led", if led { codec::Json::True } else { codec::Json::False }),
+    ("last", codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::String("last-" + session))]))),
+    ("stationEmoji", codec::Json::String("")),
+    ("stationIcon", codec::Json::String("glyph:laptop:teal")),
+    ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("a1")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("openai"))]))), ("runtime", codec::Json::String("codex")), ("agentText", codec::Json::String("Agent"))]))])),
+  ])
+  match since {
+    Some(s) => m.set("since", codec::Json::Number(s, Option::None))
+    Option::None => ()
+  }
+  codec::Json::Object(m)
+}
+
+fn sc_wrap(items : Array[codec::Json], reading? : Bool, words? : Array[String]) -> codec::Json {
+  let reading = match reading { Some(v) => v, None => false }
+  let words = match words { Some(v) => v, None => [] }
+  let ws = collections::arr_map(words, fn(w) { codec::Json::String(w) })
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("items", codec::Json::Array(items)),
+    ("reading", if reading { codec::Json::True } else { codec::Json::False }),
+    ("words", codec::Json::Array(ws)),
+  ]))
+}
+
+fn sc_source(value : signals::Ref[Option[codec::Json]], changes : signals::Signal[Int], reads? : signals::Ref[Int]) -> Source {
+  made_source(topic=fn(name, _) {
+    match reads {
+      Some(c) => if name == "chatSubchats" { c.v += 1 }
+      Option::None => ()
+    }
+    changes.get() |> ignore
+    value.v
+  })
+}
+
+///|
+test "subchats_all_read matches subchats_search_view and reuses cached array on same root and non-items changes" {
+  kept_reset()
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/subchats_derived_wbtest_test.pion:68:17@stillfail")
+  let a = sc_json_item("ws1/st1", "s1", "Alpha", mark="run", state_text="working", since=1234.0)
+  let b = sc_json_item("ws1/st2", "s2", "Beta", state_lead="done", state_text="done", archived=true, led=false)
+  let v1 = sc_wrap([a, b], reading=false, words=[])
+  let value : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(v1))
+  let changes = signals::signal(0)
+  let src = sc_source(value, changes)
+  let r = sc_chat_ref("ws1/st1", "lead")
+
+  let ref_expected = match subchats_search_view(Some(v1)) {
+    Some(sv) => collections::arr_map(sv.items, fn(h) { h.opened })
+    None => panic("expected SubchatsSearchView")
+  }
+  let w = signals::watch(fn() { })
+  let got1 = w.read(fn() { opened_list_now(src, r, []) })
+  if got1 != ref_expected {
+    panic("opened_list_now differs from subchats_search_view")
+  }
+  let again_same = w.read(fn() { opened_list_now(src, r, []) })
+  if !physical_equal(got1, again_same) {
+    panic("repeated read must return the same Array[OpenedChat] reference")
+  }
+
+  // Fast path 1: same root JSON pointer re-emitted.
+  changes.set(1)
+  if w.is_stale() {
+    panic("same root JSON must not notify watchers")
+  }
+  let got_fp1 = w.read(fn() { opened_list_now(src, r, []) })
+  if !physical_equal(got1, got_fp1) {
+    panic("fast path 1 must preserve opened reference")
+  }
+
+  // Fast path 2: non-`items` fields (`reading`, `words`) change while every item is physical_equal.
+  value.v = Some(sc_wrap([a, b], reading=true, words=["foo"]))
+  changes.set(2)
+  if w.is_stale() {
+    panic("non-items field change must not notify watchers")
+  }
+  let got_fp2 = w.read(fn() { opened_list_now(src, r, []) })
+  if !physical_equal(got1, got_fp2) {
+    panic("non-items field change must preserve opened array reference")
+  }
+  w.stop()
+  kept_reset()
+}
+
+///|
+test "subchats_all_read reuses unchanged OpenedChat items on replace, move, delete, and rotation" {
+  kept_reset()
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/subchats_derived_wbtest_test.pion:116:17@stillfail")
+  let items : Array[codec::Json] = []
+  for i in 0..<12 {
+    items.push(sc_json_item("ws1/st1", "s" + i.to_string(), "Chat " + i.to_string(), mark="run"))
+  }
+  let v1 = sc_wrap(items)
+  let r1 = subchats_all_read_work(v1, Option::None)
+  if r1.opened.length() != 12 {
+    panic("expected 12 items")
+  }
+
+  // Replace 1 item with a new object sharing the same (station, session) key.
+  let replaced = items.copy()
+  replaced[5] = sc_json_item("ws1/st1", "s5", "Chat 5 updated", mark="failed")
+  let r2 = subchats_all_read_work(sc_wrap(replaced), Some(r1))
+  if physical_equal(r2.opened, r1.opened) {
+    panic("replacing an item must return a new opened array")
+  }
+  if r2.opened[5].chat.title != "Chat 5 updated" || r2.opened[5].mark != "failed" {
+    panic("replaced item must reflect new JSON fields")
+  }
+  if physical_equal(r2.opened[5], r1.opened[5]) {
+    panic("replaced item must be reparsed")
+  }
+  for i in 0..<12 {
+    if i != 5 && !physical_equal(r2.opened[i], r1.opened[i]) {
+      panic("unchanged item rebuilt on replace at " + i.to_string())
+    }
+  }
+
+  // Swap / move items: new array ref, every element reused by physical_equal.
+  let moved = [replaced[11], replaced[0], replaced[5], replaced[3]]
+  let r3 = subchats_all_read_work(sc_wrap(moved), Some(r2))
+  if physical_equal(r3.opened, r2.opened) || r3.opened.length() != 4 {
+    panic("move/delete must return new array of length 4")
+  }
+  if !physical_equal(r3.opened[0], r2.opened[11]) ||
+  !physical_equal(r3.opened[1], r2.opened[0]) ||
+  !physical_equal(r3.opened[2], r2.opened[5]) ||
+  !physical_equal(r3.opened[3], r2.opened[3]) {
+    panic("moved/retained items must reuse existing OpenedChat references")
+  }
+
+  // Exhaust made_again's forward scan budget (`most = 2 * 12 + 16 = 40`) with 4 unmatched leading items
+  // so subsequent retained, rotated, and duplicate-key items exercise the OrderedMap key index branch.
+  let dup_a = sc_json_item("ws1/st1", "dup", "first")
+  let dup_b = sc_json_item("ws1/st1", "dup", "second")
+  let base_idx : Array[codec::Json] = []
+  for i in 0..<10 {
+    base_idx.push(items[i])
+  }
+  base_idx.push(dup_a)
+  base_idx.push(dup_b)
+  let r_idx1 = subchats_all_read_work(sc_wrap(base_idx), Option::None)
+  let next_idx : Array[codec::Json] = [
+    sc_json_item("ws1/st1", "fresh-0", "Fresh 0"),
+    sc_json_item("ws1/st1", "fresh-1", "Fresh 1"),
+    sc_json_item("ws1/st1", "fresh-2", "Fresh 2"),
+    sc_json_item("ws1/st1", "fresh-3", "Fresh 3"),
+    base_idx[9],
+    base_idx[0],
+    base_idx[5],
+    base_idx[2],
+    base_idx[7],
+    dup_b,
+    sc_json_item("ws1/st1", "dup", "first-edited"),
+  ]
+  let r_idx2 = subchats_all_read_work(sc_wrap(next_idx), Some(r_idx1))
+  if !physical_equal(r_idx2.opened[4], r_idx1.opened[9]) ||
+  !physical_equal(r_idx2.opened[5], r_idx1.opened[0]) ||
+  !physical_equal(r_idx2.opened[6], r_idx1.opened[5]) ||
+  !physical_equal(r_idx2.opened[7], r_idx1.opened[2]) ||
+  !physical_equal(r_idx2.opened[8], r_idx1.opened[7]) {
+    panic("key-index path failed to reuse rotated OpenedChat references")
+  }
+  if !physical_equal(r_idx2.opened[9], r_idx1.opened[11]) || r_idx2.opened[9].chat.title != "second" {
+    panic("key-index path failed to reuse unchanged duplicate-key entry")
+  }
+  if r_idx2.opened[10].chat.title != "first-edited" ||
+  physical_equal(r_idx2.opened[10], r_idx1.opened[10]) ||
+  physical_equal(r_idx2.opened[10], r_idx1.opened[11]) {
+    panic("key-index path failed to reparse modified duplicate-key entry")
+  }
+  kept_reset()
+}
+
+///|
+test "subchats_all_read handles non-Object, None, and empty transitions identically to subchats_search_view" {
+  kept_reset()
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/subchats_derived_wbtest_test.pion:184:17@stillfail")
+  let value : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  let changes = signals::signal(0)
+  let src = sc_source(value, changes)
+  let r = sc_chat_ref("ws1/st1", "lead")
+  let w = signals::watch(fn() { })
+
+  if w.read(fn() { opened_list_now(src, r, []) }) != [] {
+    panic("None topic value must yield []")
+  }
+  let null_v = codec::Json::Null
+  value.v = Some(null_v)
+  changes.set(1)
+  if w.read(fn() { opened_list_now(src, r, []) }) != [] {
+    panic("Null topic value must yield []")
+  }
+  let arr_v = codec::Json::Array([])
+  value.v = Some(arr_v)
+  changes.set(2)
+  if w.read(fn() { opened_list_now(src, r, []) }) != [] {
+    panic("Array topic value must yield []")
+  }
+  // Same non-Object ref re-emitted stays cached.
+  let empty_ref = w.read(fn() { opened_list_now(src, r, []) })
+  changes.set(3)
+  if w.is_stale() {
+    panic("same non-Object ref must not notify watchers")
+  }
+  let item = sc_json_item("ws1/st1", "x", "X")
+  value.v = Some(sc_wrap([item]))
+  changes.set(4)
+  if w.read(fn() { opened_list_now(src, r, []) }).length() != 1 {
+    panic("transition from non-Object to Object must parse item")
+  }
+  value.v = Some(codec::Json::String("bad"))
+  changes.set(5)
+  if w.read(fn() { opened_list_now(src, r, []) }) != [] {
+    panic("transition from Object to non-Object must yield []")
+  }
+  // Empty Object with non-items change preserves empty opened ref.
+  let empty_obj1 = sc_wrap([], reading=false)
+  let er1 = subchats_all_read_work(empty_obj1, Option::None)
+  let er2 = subchats_all_read_work(sc_wrap([], reading=true), Some(er1))
+  if !physical_equal(er1, er2) {
+    panic("empty Object non-items change must preserve prev ref")
+  }
+  let _ = empty_ref
+  w.stop()
+  kept_reset()
+}
+
+///|
+test "opened_list_now with non-empty fallback bypasses chatSubchats subscription" {
+  kept_reset()
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/subchats_derived_wbtest_test.pion:232:17@stillfail")
+  let reads = signals::ref_new(0)
+  let value : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(sc_wrap([sc_json_item("ws1/st1", "ignored", "Ignored")])))
+  let changes = signals::signal(0)
+  let src = sc_source(value, changes, reads=reads)
+  let r = sc_chat_ref("ws1/st1", "lead")
+  let fb = [opened_item_of(Some(sc_json_item("ws1/st1", "fb", "Fallback")))]
+
+  let got = opened_list_now(src, r, fb)
+  if reads.v != 0 {
+    panic("non-empty fallback must not read or subscribe chatSubchats, got reads=" + reads.v.to_string())
+  }
+  if !physical_equal(got, fb) {
+    panic("non-empty fallback must be returned directly")
+  }
+  kept_reset()
+}
+
+///|
+test "subchats_all_read coalesces updates inside a batch" {
+  kept_reset()
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/subchats_derived_wbtest_test.pion:252:17@stillfail")
+  let reads = signals::ref_new(0)
+  let a = sc_json_item("ws1/st1", "s1", "One")
+  let value : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(sc_wrap([a])))
+  let changes = signals::signal(0)
+  let src = sc_source(value, changes, reads=reads)
+  let r = sc_chat_ref("ws1/st1", "lead")
+  let seen = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    opened_list_now(src, r, []) |> ignore
+    seen.v += 1
+  }, loc="src/sfbase/subchats_derived_wbtest_test.pion@stillfail")
+  if seen.v != 1 {
+    panic("expected initial effect run = 1, got " + seen.v.to_string())
+  }
+  signals::start_batch()
+  value.v = Some(sc_wrap([sc_json_item("ws1/st1", "s1", "Two")]))
+  changes.set(1)
+  value.v = Some(sc_wrap([sc_json_item("ws1/st1", "s1", "Three")]))
+  changes.set(2)
+  signals::end_batch()
+  if seen.v != 2 {
+    panic("batch must coalesce downstream notification to 1 rerun, got seen=" + seen.v.to_string())
+  }
+  let final_list = opened_list_now(src, r, [])
+  if final_list.length() != 1 || final_list[0].chat.title != "Three" {
+    panic("unexpected final item after batch")
+  }
+  stop()
+  kept_reset()
+}
+
+///|
+test "subchats_all_read honors kept_reset, kept_forget_source, and invalidate_auth_scope" {
+  kept_reset()
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/subchats_derived_wbtest_test.pion:282:17@stillfail")
+  let item = sc_json_item("ws1/st1", "s1", "Alpha")
+  let v1 = sc_wrap([item])
+  let value1 : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(v1))
+  let value2 : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(v1))
+  let changes1 = signals::signal(0)
+  let changes2 = signals::signal(0)
+  let src1 = sc_source(value1, changes1)
+  let src2 = sc_source(value2, changes2)
+  let r1 = sc_chat_ref("ws1/st1", "lead1")
+  let r2 = sc_chat_ref("ws1/st1", "lead2")
+
+  // Unwatched read on src1 and watched read on src2.
+  let u1 = opened_list_now(src1, r1, [])
+  let w2 = signals::watch(fn() { })
+  let o2 = w2.read(fn() { opened_list_now(src2, r2, []) })
+  let params1 = subchats_all_params(r1)
+  let params2 = subchats_all_params(r2)
+  if subchats_all_read.kept_from(src1, params1) is Option::None {
+    panic("expected cached entry for src1")
+  }
+  // Forget src1 only: src1 cleared, src2 stays cached.
+  kept_forget_source(src1, kept=false)
+  if subchats_all_read.kept_from(src1, params1) is Some(_) {
+    panic("kept_forget_source must evict unwatched src1 entry")
+  }
+  if subchats_all_read.kept_from(src2, params2) is Option::None {
+    panic("kept_forget_source on src1 must keep src2 entry")
+  }
+
+  // Re-populate src1 watched, then invalidate auth scope for lead1 only.
+  let w1 = signals::watch(fn() { })
+  let o1 = w1.read(fn() { opened_list_now(src1, r1, []) })
+  invalidate_auth_scope(src1, fn(name, params) {
+    name == "chatSubchats" && collections::ordered_map_get_mapkey(params, "session") == Some(codec::Json::String("lead1"))
+  })
+  if !w1.is_stale() {
+    panic("invalidate_auth_scope must mark matching live watcher stale")
+  }
+  if w2.is_stale() {
+    panic("invalidate_auth_scope on src1/lead1 must not mark src2/lead2 stale")
+  }
+  let o1_after = w1.read(fn() { opened_list_now(src1, r1, []) })
+  // Auth invalidation sets stale=true so `was` is cleared and items are NOT reused from pre-boundary cache.
+  if physical_equal(o1_after[0], o1[0]) {
+    panic("invalidate_auth_scope must not reuse pre-boundary OpenedChat instance")
+  }
+  let o2_after = w2.read(fn() { opened_list_now(src2, r2, []) })
+  if !physical_equal(o2_after, o2) {
+    panic("src2 entry must remain untouched after src1 invalidation")
+  }
+
+  // kept_reset clears everything.
+  kept_reset()
+  if subchats_all_read.kept_from(src1, params1) is Some(_) || subchats_all_read.kept_from(src2, params2) is Some(_) {
+    panic("kept_reset must clear subchats_all_read entries")
+  }
+  let _ = u1
+  w1.stop()
+  w2.stop()
+}
+
+///|
+test "subchats_all_read stays registered after SourceKept sweep removes unwatched entry for same key" {
+  kept_reset()
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/subchats_derived_wbtest_test.pion:372:17@stillfail")
+  let v_a = sc_wrap([sc_json_item("ws1/st1", "s1", "Alpha-A")])
+  let v_b = sc_wrap([sc_json_item("ws1/st1", "s1", "Alpha-B")])
+  let value_a : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(v_a))
+  let value_b : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(v_b))
+  let changes_a = signals::signal(0)
+  let changes_b = signals::signal(0)
+  let src_a = sc_source(value_a, changes_a)
+  let src_b = sc_source(value_b, changes_b)
+  let r_k = sc_chat_ref("ws1/st1", "shared-k")
+  let params_k = subchats_all_params(r_k)
+
+  // Fill 64 unwatched entries (`kept_sweep_least = 64`): shared-k plus 63 distinct keys.
+  opened_list_now(src_a, r_k, []) |> ignore
+  for i in 0..<(kept_sweep_least - 1) {
+    opened_list_now(src_a, sc_chat_ref("ws1/st1", "other-" + i.to_string()), []) |> ignore
+  }
+  if kept_count.made < kept_sweep_least {
+    panic("expected kept_count.made >= kept_sweep_least before sweep, got " + kept_count.made.to_string())
+  }
+
+  // First watched read from src_b on shared-k triggers sweep, removing src_a's bucket for shared-k.
+  let w_b = signals::watch(fn() { })
+  let o_b = w_b.read(fn() { opened_list_now(src_b, r_k, []) })
+  if subchats_all_read.kept_from(src_a, params_k) is Some(_) {
+    panic("expected sweep to evict unwatched src_a entry for shared-k")
+  }
+  if subchats_all_read.kept_from(src_b, params_k) is Option::None {
+    panic("src_b entry must remain registered in self.kept after sweep")
+  }
+
+  invalidate_auth_scope(src_b, fn(name, params) {
+    name == "chatSubchats" && collections::ordered_map_get_mapkey(params, "session") == Some(codec::Json::String("shared-k"))
+  })
+  if !w_b.is_stale() {
+    panic("invalidate_auth_scope must mark src_b watcher stale after sweep")
+  }
+  let o_b_after = w_b.read(fn() { opened_list_now(src_b, r_k, []) })
+  if physical_equal(o_b_after[0], o_b[0]) {
+    panic("invalidate_auth_scope must not reuse pre-boundary OpenedChat instance after sweep")
+  }
+
+  kept_reset()
+  if subchats_all_read.kept_from(src_b, params_k) is Some(_) {
+    panic("kept_reset must clear src_b entry after sweep")
+  }
+  w_b.stop()
+}

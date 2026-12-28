@@ -104,6 +104,7 @@ fn Plane::mesh_rosters(self : Plane, secs : Int64) -> base_codec::Json {
     ("station", base_codec::json_str(self.client.key.id)),
     ("current", base_codec::json_bool((store.peers_current && store.state.is_some()) || removed)),
     ("removed", base_codec::json_bool(removed)),
+    ("endpointGen", base_codec::json_int64(self.net.endpoint_gen)),
     ("scopes", base_codec::json_arr(scopes)),
   ])
 }
@@ -114,9 +115,10 @@ struct MeshOps {
   held : Array[(String, base_codec::Json, Reply)]
   enroll : EnrollState
   tools_alpn : ToolsAlpnState
+  mut rig_revoke_sink : Option[RigRevokeSink]
 }
 
-fn MeshOps::new() -> MeshOps { MeshOps::{ calls: Map::new(), held: [], enroll: EnrollState::new(), tools_alpn: ToolsAlpnState::new() } }
+fn MeshOps::new() -> MeshOps { MeshOps::{ calls: Map::new(), held: [], enroll: EnrollState::new(), tools_alpn: ToolsAlpnState::new(), rig_revoke_sink: None } }
 
 fn Plane::mesh_op(self : Plane, op : String, args : base_codec::Json, to : Reply) -> Unit {
   if op != "iroh.meshConfigure" && op != "iroh.meshRemove" { to.tell(Err("not a mesh operation")); return }

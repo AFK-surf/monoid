@@ -1,0 +1,31 @@
+fn missing_seen(installed : Bool) -> Seen {
+  Seen::{ installed, version: None, latest: None, latest_unread: false, how: None, uninstall: None, unremovable: None, at: None, repairable: false, unusable: false, note: None }
+}
+
+test "runtime missing: only probe installed idle runtimes, reject stale probes, report install and replacement" (w : World) {
+  let u = follow_fixture(w, None, None)
+  for rt in ["claude", "cursor", "copilot", "mar", "acp", "station"] {
+    u.items.set(rt, item_of(missing_seen(rt != "cursor")))
+  }
+  u.items["copilot"].updating = Some(1L)
+  for kind in ["cursor", "copilot", "mar", "acp", "station"] {
+    debug_assert(u.missing_runtime_gen(kind).is_none(), kind)
+  }
+  let gen = match u.missing_runtime_gen("claude") { Some(g) => g; None => panic("expected probe") }
+  u.bump_runtime_gen("claude")
+  u.apply_runtime_read("claude", gen, empty_item())
+  debug_assert(u.items["claude"].installed, "late result ignored")
+  u.apply_runtime_read("claude", gen + 1, empty_item())
+  debug_assert(!u.items["claude"].installed, "fresh result")
+  u.items.set("station", empty_item())
+  scope(w, fn(s : Scope) -> Unit {
+    u.runtime_ended(w, s, "claude", gen + 1, None, Some(missing_seen(true)), false, false)
+    u.runtime_ended(w, s, "claude", gen + 2, None, Some(missing_seen(true)), false, false)
+    u.runtime_ended(w, s, "claude", gen + 3, None, Some(missing_seen(false)), false, false)
+  })
+  u.door.stop()
+  debug_assert(u.door.next_runtime_changed() == Some(("claude", true, false)), "install")
+  debug_assert(u.door.next_runtime_changed() == Some(("claude", true, true)), "replacement")
+  debug_assert(u.door.next_runtime_changed().is_none(), "failed install")
+  close_follow_fixture(u)
+}

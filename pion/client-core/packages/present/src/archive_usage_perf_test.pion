@@ -80,9 +80,9 @@ fn archive_usage_projections(sources : Array[UsageSource], members : Array[base_
   let pick_model = UsagePick::{ split: None, only: Some(model), day: None, all: false, prices: false, auto_to_owner: false }
   let pick_today = UsagePick::{ split: None, only: None, day: Some(usage_local_day(ARCHIVE_USAGE_NOW, 480)), all: false, prices: false, auto_to_owner: false }
   [
-    usage_view(sources, 7, ARCHIVE_USAGE_NOW, 480, viewer, members),
-    usage_view(sources, 7, ARCHIVE_USAGE_NOW, 480, viewer, members, pick=pick_model),
-    usage_view(sources, 7, ARCHIVE_USAGE_NOW, 480, viewer, members, pick=pick_today),
+    uv_said(usage_view(sources, 7, ARCHIVE_USAGE_NOW, 480, viewer, members)),
+    uv_said(usage_view(sources, 7, ARCHIVE_USAGE_NOW, 480, viewer, members, pick=pick_model)),
+    uv_said(usage_view(sources, 7, ARCHIVE_USAGE_NOW, 480, viewer, members, pick=pick_today)),
   ]
 }
 
@@ -90,7 +90,7 @@ test "archive usage: full, filtered and day views on 18,000 multi-station rows a
   let (sources, members) = archive_usage_fixture()
   let views = archive_usage_projections(sources, members)
   let checksum = crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr(views)).to_bytes())
-  if checksum != "0487f6bd851924ccf0e9719d04d310f4e70d2dfcda1e4ab288c74f0056450913" {
+  if checksum != "35a5295f0745758b5b5e078720a7d40b550df8c13cd9f4e53a68154e9a23d2a0" {
     panic("usage projection changed: " + checksum)
   }
 }

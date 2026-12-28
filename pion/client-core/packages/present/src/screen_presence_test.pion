@@ -1,0 +1,67 @@
+import "base_codec"
+import "views"
+
+test "screens preserve the viewer's local and remote presence through the topic shape" {
+  let env = views::ScreensEnv::{
+    control: true,
+    device: "local",
+    my_names: ["Lin"],
+    now_ms: 1000L,
+    utc_offset_min: 0,
+    lang: "en",
+    link_of: fn(id) { id },
+    chat_of: fn(_) { None },
+  }
+  let watch = fn(id : String, name : String, device : String, agent : Bool) {
+    base_codec::json_obj([
+      ("id", base_codec::json_str(id)), ("name", base_codec::json_str(name)),
+      ("device", base_codec::json_str(device)), ("agent", base_codec::json_bool(agent)),
+      ("at", base_codec::json_num(100.0)),
+    ])
+  }
+  let screen = base_codec::json_obj([
+    ("id", base_codec::json_str("android:pixel")), ("kind", base_codec::json_str("simulator")),
+    ("views", base_codec::json_arr([
+      watch("a", "Alias", "local", false),
+      watch("b", "lin", "remote", false),
+      watch("c", "Lin", "local", true),
+      watch("d", "Sam", "remote", false),
+    ])),
+  ])
+  let held = views::ScreensHeld::{ screens: [screen], outdated: false, browser: false, phones: [] }
+  let value = as_shaped("ScreensView", views::project_screens(env, Some(held), true, true, false))
+  let items = cj_arr(value, "screens")
+  if items.length() != 1 { panic("missing simulator") }
+  let watchers = cj_arr(items[0], "views")
+  if watchers.length() != 4 { panic("missing views") }
+  for i, w in watchers {
+    if cj_true(w, "mine") != (i < 2) || cj_true(w, "here") != (i == 0 || i == 2) {
+      panic(base_codec::json_stringify(w))
+    }
+  }
+}
+
+test "screens: a phone that waits is said beside them with what to do, never one of them; an older station's list has none" {
+  let env = views::ScreensEnv::{
+    control: true, device: "local", my_names: [], now_ms: 1000L, utc_offset_min: 0, lang: "en",
+    link_of: fn(_) { "" }, chat_of: fn(_) { None },
+  }
+  let phone = fn(state : String, model : String) {
+    let fields = [("state", base_codec::json_str(state))]
+    if model != "" { fields.push(("model", base_codec::json_str(model))) }
+    base_codec::json_obj(fields)
+  }
+  let shown = fn(phones : Array[base_codec::Json], online : Bool) {
+    as_shaped("ScreensView", views::project_screens(env, Some(views::ScreensHeld::{ screens: [], outdated: false, browser: false, phones }), online, true, false))
+  }
+  let v = shown([phone("unauthorized", ""), phone("offline", "Pixel 8"), phone("a state of a newer station", "")], true)
+  let said : Array[String] = []
+  for p in cj_arr(v, "phones") { said.push(base_codec::json_stringify(p)) }
+  let want = [
+    "{\"state\":\"unauthorized\",\"name\":\"Android phone\",\"line\":\"Unlock the phone and allow debugging\"}",
+    "{\"state\":\"offline\",\"name\":\"Pixel 8\",\"line\":\"Not responding. Reconnect the cable\"}",
+  ]
+  if said != want || cj_arr(v, "screens").length() != 0 { panic(base_codec::json_stringify(v)) }
+  if base_codec::json_get(shown([], true), "phones").is_some() { panic("none said: none") }
+  if base_codec::json_get(shown([phone("offline", "")], false), "phones").is_some() { panic("a station not reached says nothing of now") }
+}

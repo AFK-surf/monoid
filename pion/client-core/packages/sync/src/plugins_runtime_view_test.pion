@@ -1,0 +1,186 @@
+// Unit tests for `plugin_runtime_of` (delegating to `plugin_proto::parse_manifest`), `apiIssue` extraction,
+// real manifest regression (3 repo manifests), and `PluginsView`/`PluginView` shape conformance.
+
+import "base_codec"
+import "plugin_proto" as proto
+import "plugin_registry" as reg
+import "present"
+
+fn prv_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("plugins_runtime_view_test: " + msg)
+  }
+}
+
+fn prv_read_with(id : String, manifest : String, granted : String, state~ : String = "ready", api_issues~ : Map[String, String] = Map::new()) -> PluginsRead {
+  let e = reg::InstalledPlugin::{
+    id,
+    version: "0.1.0",
+    manifest_json: manifest,
+    manifest_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    wasm_sha256: "1111111111111111111111111111111111111111111111111111111111111111",
+    wasm_size: 128L,
+    tier: proto::Tier::Tier2Networked,
+    granted_caps: granted,
+    enabled: true,
+    installed_by: "sub-lin",
+    installed_epoch: 1L,
+    approval_sig: None,
+  }
+  let registry = reg::PluginRegistry::{
+    schema: 1L,
+    workspace: "ws-example",
+    epoch: 1L,
+    entries: [e],
+    head_sig: None,
+  }
+  let states : Map[String, (String, String)] = Map::new()
+  states.set(e.id, (state, ""))
+  PluginsRead::{ registry, head_ok: true, states, quarantines: Map::new(), api_issues }
+}
+
+fn prv_manifest(provider_fields : String, kind~ : String = "runtime") -> String {
+  let extra = if provider_fields == "" { "" } else { "," + provider_fields }
+  "{\"schema\":1,\"id\":\"dev.example.http-runtime\",\"version\":\"0.1.0\",\"name\":\"Example HTTP Runtime\",\"abi\":\"monoid-plugin-v1\"," +
+  "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\"}," +
+  "\"contributes\":{\"provider\":{\"kind\":\"" + kind + "\"" + extra + "}}}"
+}
+
+let PRV_GRANTED : String = "[{\"key\":\"provider\",\"params\":[\"runtime\"]}]"
+let PRV_VIEWER : PluginsViewer = PluginsViewer::{ locked: false, can_write: true, can_sign: false }
+
+let PRV_REAL_SSE_DEMO : String =
+"{\"schema\":1,\"id\":\"monoid.example.runtime-http-sse\",\"version\":\"0.1.0\",\"name\":\"HTTP+SSE runtime adapter\",\"summary\":\"Streams provider.runtime turns over outbound HTTP+SSE without spawning a subprocess.\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"provider.runtime\":\"v1alpha1\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"bbff70684545a1eb49bb9aead9670f6969ee68c3d983d55f8c955e40970bddfb\",\"profile\":\"core1+bulk+signext\"},\"contributes\":{\"provider\":{\"kind\":\"runtime\",\"label\":\"HTTP+SSE Demo\",\"transports\":[\"http_sse\"],\"framing\":\"sse\",\"capabilities\":[\"cancel\",\"usage\",\"tools\"]}},\"capabilities\":{\"http\":{\"outbound\":[\"https://runtime.example.com/*\"]},\"secrets\":[{\"key\":\"api_key\",\"label\":\"API Key\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"runtime.example.com\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \"}}]},\"limits\":{\"maxMemoryPages\":256,\"fuelPerCall\":20000000,\"maxAsyncSteps\":4,\"maxConcurrentOps\":2}}"
+
+let PRV_REAL_ACP_DEMO : String =
+"{\"schema\":1,\"id\":\"monoid.example.runtime-acp\",\"version\":\"0.1.0\",\"name\":\"ACP runtime adapter\",\"summary\":\"Maps ACP NDJSON sessions to normalized monoid-runtime-v1 events in a resident Wasm instance.\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"provider.runtime\":\"v1alpha1\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"bca5db104f4e078e7ab2a7cd09c39e69aba0c3eb5b2428d7ffa555b661208ea7\",\"profile\":\"core1+bulk+signext\"},\"contributes\":{\"provider\":{\"kind\":\"runtime\",\"label\":\"ACP Demo\",\"transports\":[\"stdio\"],\"framing\":\"ndjson\",\"capabilities\":[\"cancel\",\"usage\",\"tools\",\"mcp\"]}},\"limits\":{\"maxMemoryPages\":256,\"fuelPerCall\":20000000,\"maxAsyncSteps\":4,\"maxConcurrentOps\":2}}"
+
+let PRV_REAL_RUST_TEMPLATE : String =
+"{\"schema\":1,\"id\":\"monoid.template.runtime-rust\",\"version\":\"0.1.0\",\"name\":\"Rust runtime adapter template\",\"summary\":\"Zero-WASI #![no_std] Rust template implementing monoid-plugin-v1 for http_sse (sse and ndjson).\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"provider.runtime\":\"v1alpha1\"},\"wasm\":{\"file\":\"runtime_rust_demo.wasm\",\"sha256\":\"5b69938c46fc389b4bba6b27a66013df44a03a1e0706f43ff0afdff89cfca2cf\",\"profile\":\"core1+bulk+signext\"},\"contributes\":{\"provider\":{\"kind\":\"runtime\",\"label\":\"Rust Runtime Template\",\"transports\":[\"http_sse\"],\"framing\":\"sse\",\"capabilities\":[\"cancel\",\"usage\",\"tools\"]}},\"capabilities\":{\"http\":{\"outbound\":[\"https://runtime.example.com/*\"]},\"secrets\":[{\"key\":\"api_key\",\"label\":\"API Key\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"runtime.example.com\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \"}}]},\"limits\":{\"maxMemoryPages\":256,\"fuelPerCall\":20000000,\"maxAsyncSteps\":4,\"maxConcurrentOps\":2}}"
+
+test "plugin_runtime_of matches proto::parse_manifest for all 3 repo runtime manifests" {
+  for tc in [
+    ("runtime_http_sse_demo", PRV_REAL_SSE_DEMO),
+    ("runtime_acp_demo", PRV_REAL_ACP_DEMO),
+    ("templates/runtime_rust", PRV_REAL_RUST_TEMPLATE),
+  ] {
+    let parsed = match proto::parse_manifest(tc.1) {
+      Ok(m) => m
+      Err(errs) => panic(tc.0 + " parse_manifest failed: " + errs[0].path + " " + errs[0].message)
+    }
+    let want = match parsed.contributes.runtime {
+      Some(r) => r
+      None => panic(tc.0 + " missing contributes.runtime")
+    }
+    let got = match plugin_runtime_of(tc.1, PRV_GRANTED) {
+      Some(j) => j
+      None => panic(tc.0 + " plugin_runtime_of returned None")
+    }
+    let got_label = match base_codec::json_get(got, "label") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    prv_must(got_label == want.label, tc.0 + " label mismatch: " + got_label)
+    let got_framing = match base_codec::json_get(got, "framing") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    prv_must(got_framing == want.framing, tc.0 + " framing mismatch: " + got_framing)
+    let got_tr : Array[String] = []
+    for x in pv_arr(base_codec::json_get(got, "transports")) { got_tr.push(pv_str(Some(x))) }
+    prv_must(got_tr == want.transports, tc.0 + " transports mismatch")
+    let got_caps : Array[String] = []
+    for x in pv_arr(base_codec::json_get(got, "capabilities")) { got_caps.push(pv_str(Some(x))) }
+    prv_must(got_caps == want.capabilities, tc.0 + " capabilities mismatch")
+
+    let read = prv_read_with(parsed.id, tc.1, PRV_GRANTED)
+    prv_must(present::conforms_shape("PluginsView", plugins_value("st-example", read, PRV_VIEWER, 0L)), tc.0 + " PluginsView conforms")
+    prv_must(present::conforms_shape("PluginView", plugin_value("st-example", read, PRV_VIEWER, parsed.id)), tc.0 + " PluginView conforms")
+  }
+}
+
+test "plugin_runtime_of uses contributes.provider defaults and matches parse_manifest edge cases" {
+  let m = prv_manifest("\"label\":\"Example SSE\",\"transports\":[\"http_sse\"],\"framing\":\"sse\",\"capabilities\":[\"cancel\",\"usage\",\"tools\",\"mcp\"]")
+  let rt = match plugin_runtime_of(m, PRV_GRANTED) {
+    Some(j) => j
+    None => panic("expected Some(runtime)")
+  }
+  prv_must(match base_codec::json_get(rt, "label") { Some(base_codec::Json::Str(s)) => s == "Example SSE"; _ => false }, "label preserved")
+  prv_must(base_codec::json_stringify(base_codec::json_get(rt, "transports").unwrap_or(base_codec::json_null())) == "[\"http_sse\"]", "transports preserved")
+  prv_must(match base_codec::json_get(rt, "framing") { Some(base_codec::Json::Str(s)) => s == "sse"; _ => false }, "framing sse")
+  prv_must(base_codec::json_stringify(base_codec::json_get(rt, "capabilities").unwrap_or(base_codec::json_null())) == "[\"cancel\",\"usage\",\"tools\",\"mcp\"]", "capabilities preserved")
+
+  // Duplicate transports/capabilities are rejected identically to plugin_proto::parse_manifest.
+  let dup_tr = prv_manifest("\"transports\":[\"http_sse\",\"http_sse\"]")
+  prv_must(proto::parse_manifest(dup_tr).is_err() && plugin_runtime_of(dup_tr, PRV_GRANTED).is_none(), "duplicate transport rejected")
+  let dup_cap = prv_manifest("\"capabilities\":[\"cancel\",\"cancel\"]")
+  prv_must(proto::parse_manifest(dup_cap).is_err() && plugin_runtime_of(dup_cap, PRV_GRANTED).is_none(), "duplicate capability rejected")
+
+  // Omitted optional fields default to stdio + ndjson + [].
+  let dflt = match plugin_runtime_of(prv_manifest(""), PRV_GRANTED) {
+    Some(j) => j
+    None => panic("expected default runtime")
+  }
+  prv_must(base_codec::json_stringify(dflt) == "{\"transports\":[\"stdio\"],\"framing\":\"ndjson\",\"capabilities\":[]}", "default runtime: " + base_codec::json_stringify(dflt))
+
+  // Consistent with plugin_proto::parse_manifest: framing="sse" with stdio is accepted when parse_manifest accepts it.
+  let sse_stdio = prv_manifest("\"transports\":[\"stdio\"],\"framing\":\"sse\"")
+  prv_must(proto::parse_manifest(sse_stdio).is_ok() == plugin_runtime_of(sse_stdio, PRV_GRANTED).is_some(), "sse+stdio parity with parse_manifest")
+}
+
+test "plugin_runtime_of rejects ungranted, wrong kind, and invalid provider fields" {
+  let good = prv_manifest("\"transports\":[\"http_sse\"],\"framing\":\"sse\",\"capabilities\":[\"cancel\"]")
+  prv_must(plugin_runtime_of(good, "[]").is_none(), "ungranted rejected")
+  prv_must(plugin_runtime_of(good, "[{\"key\":\"provider\",\"params\":[\"stt\"]}]").is_none(), "wrong provider grant rejected")
+  prv_must(plugin_runtime_of(prv_manifest("\"mode\":\"stream\"", kind="stt"), PRV_GRANTED).is_none(), "wrong kind rejected")
+  prv_must(plugin_runtime_of(prv_manifest("\"transports\":[]"), PRV_GRANTED).is_none(), "empty transports rejected")
+  prv_must(plugin_runtime_of(prv_manifest("\"transports\":[\"grpc\"]"), PRV_GRANTED).is_none(), "unknown transport rejected")
+  prv_must(plugin_runtime_of(prv_manifest("\"transports\":[\"stdio\"],\"framing\":\"msgpack\""), PRV_GRANTED).is_none(), "unknown framing rejected")
+  prv_must(plugin_runtime_of(prv_manifest("\"transports\":[\"http_sse\"],\"framing\":\"sse\",\"capabilities\":[\"bogus\"]"), PRV_GRANTED).is_none(), "unknown capability rejected")
+  prv_must(plugin_runtime_of(prv_manifest("\"label\":\"bad\\u0001label\""), PRV_GRANTED).is_none(), "control char in label rejected")
+}
+
+test "plugins_read_of extracts first provider apiIssue code onto PluginRuntime" {
+  let e = reg::InstalledPlugin::{
+    id: "monoid.example.runtime-http-sse",
+    version: "0.1.0",
+    manifest_json: PRV_REAL_SSE_DEMO,
+    manifest_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    wasm_sha256: "bbff70684545a1eb49bb9aead9670f6969ee68c3d983d55f8c955e40970bddfb",
+    wasm_size: 128L,
+    tier: proto::Tier::Tier2Networked,
+    granted_caps: PRV_GRANTED,
+    enabled: true,
+    installed_by: "sub-lin",
+    installed_epoch: 1L,
+    approval_sig: None,
+  }
+  let registry = reg::PluginRegistry::{
+    schema: 1L,
+    workspace: "ws-example",
+    epoch: 1L,
+    entries: [e],
+    head_sig: None,
+  }
+  let answer = base_codec::json_obj([
+    ("registry", base_codec::json_str(reg::canonical_json(registry))),
+    ("headOk", base_codec::json_bool(true)),
+    ("plugins", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str(e.id)),
+        ("state", base_codec::json_str("ready")),
+        ("why", base_codec::json_str("")),
+        ("apiIssues", base_codec::json_arr([
+          base_codec::json_obj([("path", base_codec::json_str("apiVersions.tools")), ("code", base_codec::json_str("api_host_too_old")), ("message", base_codec::json_str("ignore"))]),
+          base_codec::json_obj([("path", base_codec::json_str("apiVersions.provider.runtime")), ("code", base_codec::json_str("api_alpha_disabled")), ("message", base_codec::json_str("off"))]),
+          base_codec::json_obj([("path", base_codec::json_str("apiVersions.provider.runtime")), ("code", base_codec::json_str("api_host_too_old")), ("message", base_codec::json_str("later"))]),
+        ])),
+      ]),
+    ])),
+  ])
+  let read = match plugins_read_of(answer, "ws-example") {
+    Some(r) => r
+    None => panic("expected PluginsRead")
+  }
+  prv_must(read.api_issues.get(e.id) == Some("api_alpha_disabled"), "first provider apiIssue picked")
+  let list_v = plugins_value("st-example", read, PRV_VIEWER, 0L)
+  let item_v = plugin_value("st-example", read, PRV_VIEWER, e.id)
+  prv_must(present::conforms_shape("PluginsView", list_v), "PluginsView conforms with apiIssue")
+  prv_must(present::conforms_shape("PluginView", item_v), "PluginView conforms with apiIssue")
+  let rt = base_codec::json_get(item_v, "runtime").unwrap_or(base_codec::json_null())
+  prv_must(pv_str(base_codec::json_get(rt, "apiIssue")) == "api_alpha_disabled", "PluginView runtime.apiIssue set")
+}

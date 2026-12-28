@@ -5,7 +5,11 @@ version = "0.1.0"
 [dependencies]
 vault_core = { workspace = true }
 base_codec = { workspace = true }
+person_match = { path = "../../../rules/packages/person_match" }
+session_state = { workspace = true }
+core_bus = { workspace = true }
 crypto = { workspace = true }
+ecma_string = { workspace = true }
 effect = { workspace = true }
 shell = { workspace = true }
 sql = { workspace = true }
@@ -21,4 +25,10 @@ protocol = { workspace = true }
 markdown = { workspace = true }
 texmath = { workspace = true }
 regex = { workspace = true }
+unicode_segment = { workspace = true }
 i18n = { workspace = true }
+json = { std = true }
+words = { workspace = true }
+
+[dev-dependencies]
+sqlite_shell = { workspace = true }

@@ -3,8 +3,8 @@
 import type { Answer, Asked } from "./previewBridge.ts";
 
 type Entry = Answer & { stored: number; lifetime: number; validate: boolean };
-const MAX_BODY = 4 * 1024 * 1024;
-const MAX_TOTAL = 32 * 1024 * 1024;
+const MAX_BODY = 16 * 1024 * 1024;
+const MAX_TOTAL = 64 * 1024 * 1024;
 const MAX_ENTRIES = 256;
 const directives = (value: string | null) => (value ?? "").toLowerCase().split(",").map((v) => v.trim());
 const has = (parts: string[], name: string) => parts.some((p) => p === name || p.startsWith(name + "="));
@@ -30,7 +30,8 @@ export class PreviewCache {
     const policy = directives(headers.get("cache-control"));
     // Do not combine range/explicit conditional requests, authenticated requests, or the caller's own cache policy.
     const eligible = asked.method === "GET" && asked.cache !== "no-store" && !has(policy, "no-store") &&
-      !["range", "if-range", "if-none-match", "if-modified-since", "authorization", "cookie"].some((h) => headers.has(h));
+      !["range", "if-range", "if-match", "if-none-match", "if-modified-since", "if-unmodified-since", "authorization", "cookie"]
+        .some((h) => headers.has(h));
     // All request headers are part of the key, a conservative superset of Vary. No cache is shared across frames.
     const key = JSON.stringify([asked.path, [...headers].sort(([a], [b]) => a.localeCompare(b))]);
     const entry = eligible ? this.entries.get(key) : undefined;
@@ -76,7 +77,12 @@ export class PreviewCache {
         this.size += answer.body.length;
       },
       collect: (head: Pick<Answer, "status" | "headers">) => eligible && staticResponse(head),
-      discard: () => { if (current()) this.remove(key); },
+      discard: (status: number) => {
+        // Reads started while a write was in flight may have seen the old files. Invalidate them
+        // before the page sees the successful response, even if it never reads the body.
+        if (!read && status >= 200 && status < 400) this.clear();
+        else if (current()) this.remove(key);
+      },
       finish: () => { if (current()) this.pending.delete(key); },
       maxBody: MAX_BODY,
     };

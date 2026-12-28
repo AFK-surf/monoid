@@ -26,10 +26,8 @@ fn box_sig_key(j : base_codec::Json) -> String {
   }
 }
 
-/// P1-3: Merge `vault_box_signers` and legacy `vault_boxes` by `(device, sig.key)` keeping the
-/// highest `at` (1:1 with `station/src/vault/store.ts:437` and `station_vault/src/store.pion:1118`).
 /// Fails closed (`Err`) on any SQLite read error other than a missing table on a fresh DB.
-fn load_vault_summaries(db : sql_db::Db, ws : String) -> Result[(Array[station_cloud::VaultRecordSummary], Array[station_cloud::BoxCertSummary]), String] {
+fn load_vault_summaries(db : sql_db::Db, ws : String) -> Result[(Array[station_cloud::VaultRecordSummary], Array[station_cloud::BoxCertSummary], Array[station_cloud::VaultResetSummary]), String] {
   let vaults : Array[station_cloud::VaultRecordSummary] = []
   match db.all("SELECT body FROM vaults WHERE ws = ?1 ORDER BY id", [base_codec::json_str(ws)]) {
     Ok(rows) => {
@@ -50,7 +48,7 @@ fn load_vault_summaries(db : sql_db::Db, ws : String) -> Result[(Array[station_c
     }
     Err(e) => if !is_no_such_table(e.message) { return Err(e.message) }
   }
-  let by_slot : Map[String, (String, String, Int64, station_cloud::BoxCertSummary)] = Map::new()
+  let boxes : Array[station_cloud::BoxCertSummary] = []
   match db.all("SELECT body FROM vault_box_signers WHERE ws = ?1 ORDER BY device, signer", [base_codec::json_str(ws)]) {
     Ok(rows) => {
       for row in rows {
@@ -58,68 +56,49 @@ fn load_vault_summaries(db : sql_db::Db, ws : String) -> Result[(Array[station_c
         let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => continue }
         let dev = jstr(j, "device")
         if dev == "" { continue }
-        let sk = box_sig_key(j)
         let at = ji64_opt(j, "at").unwrap_or(0L)
-        let summary = station_cloud::BoxCertSummary::{
+        boxes.push(station_cloud::BoxCertSummary::{
           device: dev,
           at: at,
           raw: station_rules_bridge::base_to_form(j),
-        }
-        by_slot.set(dev + "\x00" + sk, (dev, sk, at, summary))
+        })
       }
     }
     Err(e) => if !is_no_such_table(e.message) { return Err(e.message) }
   }
-  match db.all("SELECT device, body FROM vault_boxes WHERE ws = ?1 ORDER BY device", [base_codec::json_str(ws)]) {
+  let resets : Array[station_cloud::VaultResetSummary] = []
+  match db.all("SELECT ws, sub, gen, hash, prev, from_root, to_root, device, at, body FROM vault_resets WHERE ws = ?1 ORDER BY sub ASC, gen ASC, hash ASC", [base_codec::json_str(ws)]) {
     Ok(rows) => {
       for row in rows {
-        let dev_col = match sql_db::row_val(row, "device") { Str(s) => s; _ => "" }
-        let raw = match sql_db::row_val(row, "body") { Str(s) => s; _ => continue }
-        let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => continue }
-        let dev = {
-          let body_dev = jstr(j, "device")
-          if body_dev != "" { body_dev } else { dev_col }
+        let raw_body = match sql_db::row_val(row, "body") { Str(s) => s; _ => "" }
+        let col_hash = match sql_db::row_val(row, "hash") { Str(s) => s; _ => "" }
+        let (form_body, hash, sig_key) = match base_codec::json_parse(raw_body) {
+          Ok(jb) => {
+            let fb = station_rules_bridge::base_to_form(jb)
+            let h = if col_hash != "" { col_hash } else { station_rules_bridge::vault_reset_hash(fb).unwrap_or("") }
+            let sk = box_sig_key(jb)
+            (fb, h, sk)
+          }
+          Err(_) => (form::Json::Null, col_hash, "")
         }
-        if dev == "" { continue }
-        let sk = box_sig_key(j)
-        let at = ji64_opt(j, "at").unwrap_or(0L)
-        let summary = station_cloud::BoxCertSummary::{
-          device: dev,
-          at: at,
-          raw: station_rules_bridge::base_to_form(j),
-        }
-        let slot = dev + "\x00" + sk
-        match by_slot.get(slot) {
-          Some((_, _, cur_at, _)) => if at >= cur_at { by_slot.set(slot, (dev, sk, at, summary)) }
-          None => by_slot.set(slot, (dev, sk, at, summary))
-        }
+        resets.push(station_cloud::VaultResetSummary::{
+          ws: match sql_db::row_val(row, "ws") { Str(s) => s; _ => "" },
+          sub: match sql_db::row_val(row, "sub") { Str(s) => s; _ => "" },
+          gen: match sql_db::row_val(row, "gen") { Num(n, _) => n.to_int64(); _ => 0L },
+          prev: match sql_db::row_val(row, "prev") { Str(s) => s; _ => "" },
+          from_root: match sql_db::row_val(row, "from_root") { Str(s) => s; _ => "" },
+          to_root: match sql_db::row_val(row, "to_root") { Str(s) => s; _ => "" },
+          device: match sql_db::row_val(row, "device") { Str(s) => s; _ => "" },
+          at: match sql_db::row_val(row, "at") { Num(n, _) => n.to_int64(); _ => 0L },
+          hash,
+          sig_key,
+          body: form_body,
+        })
       }
     }
     Err(e) => if !is_no_such_table(e.message) { return Err(e.message) }
   }
-  let items : Array[(String, String, station_cloud::BoxCertSummary)] = []
-  for k in by_slot.keys() {
-    match by_slot.get(k) {
-      Some((d, sk, _, s)) => items.push((d, sk, s))
-      None => ()
-    }
-  }
-  let mut si = 1
-  while si < items.length() {
-    let cur = items[si]
-    let mut sj = si - 1
-    while sj >= 0 && (items[sj].0 > cur.0 || (items[sj].0 == cur.0 && items[sj].1 > cur.1)) {
-      items[sj + 1] = items[sj]
-      sj = sj - 1
-    }
-    items[sj + 1] = cur
-    si = si + 1
-  }
-  let boxes : Array[station_cloud::BoxCertSummary] = []
-  for item in items {
-    boxes.push(item.2)
-  }
-  Ok((vaults, boxes))
+  Ok((vaults, boxes, resets))
 }
 
 /// Resolve the authoritative lock for `ws` with explicit `CloudFs` and `now_ms` (unit-testable).
@@ -219,15 +198,17 @@ pub fn resolve_password_lock_with(
   }
   let mut vaults : Array[station_cloud::VaultRecordSummary] = []
   let mut boxes : Array[station_cloud::BoxCertSummary] = []
+  let mut resets : Array[station_cloud::VaultResetSummary] = []
   if db_path != "" {
     let db = match sql_db::Db::attach(db_path, wait_ms=2000) {
       Ok(d) => d
       Err(_) => return None
     }
     match load_vault_summaries(db, ws) {
-      Ok((vs, bs)) => {
+      Ok((vs, bs, rs)) => {
         vaults = vs
         boxes = bs
+        resets = rs
         db.close()
       }
       Err(_) => {
@@ -242,11 +223,17 @@ pub fn resolve_password_lock_with(
     member_roles: roles,
     vaults: vaults,
     boxes: boxes,
+    resets: resets,
     cert_ok: fn(l : lock::LockState, c : station_cloud::BoxCertSummary) -> Bool {
       station_vault::cert_ok_for_lock(l, c.raw)
     },
   }
-  let pl = station_cloud::personal_vault_lock(ws, sources)
+  let off = match store.lock_off_checked(ws=Some(ws)) {
+    Ok(v) => v
+    Err(_) => return None
+  }
+  let safe_roots = station_cloud::lock_off_safe_roots(off, ws)
+  let pl = station_cloud::personal_vault_lock(ws, sources, safe_roots=safe_roots)
   if pl.devices.entries().length() == 0 && pl.extra_devices.length() == 0 {
     return None
   }

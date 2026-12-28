@@ -69,25 +69,13 @@ pub fn bytes_of(
   exact : Bool = false,
   zstd : Bool = false,
 ) -> Result[Bytes, String] {
-  let fields : Array[(String, base_codec::Json)] = [
-    ("path", base_codec::json_str(path)),
-    ("from", base_codec::json_num(from.to_double())),
-    ("length", base_codec::json_num(length.to_double())),
-  ]
-  if exact {
-    fields.push(("exact", base_codec::json_bool(true)))
-  }
-  if zstd {
-    fields.push(("zstd", base_codec::json_bool(true)))
-  }
-  match client.shell_sync_json("fs.bytes", base_codec::json_obj(fields)) {
-    Ok(base_codec::Json::Str(hex)) => {
-      match base_codec::hex_decode(hex) {
-        Some(b) => Ok(b)
-        None => Err("invalid hex")
-      }
-    }
-    Ok(_) => Err("not there")
+  slice_result(client.read_bytes_slice(path, from, Some(length), zstd, exact))
+}
+
+fn slice_result(answer : Result[Option[Bytes], builders_core::ShellError]) -> Result[Bytes, String] {
+  match answer {
+    Ok(Some(b)) => Ok(b)
+    Ok(None) => Err("not there")
     Err(e) => Err(e.message)
   }
 }
@@ -649,7 +637,8 @@ pub fn claude_files(
   let own : Array[String] = match only {
     Some(id) => {
       let p = nodepath::join(sep, [dir, id + ".jsonl"])
-      if is_file(client, p) || (!exists(client, p) && is_file(client, packed(p))) {
+      let kind = stat(client, p)
+      if host_shim::opt_str_eq(kind, Some("file")) || (kind is None && is_file(client, packed(p))) {
         [p]
       } else {
         []

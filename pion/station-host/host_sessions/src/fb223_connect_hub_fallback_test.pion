@@ -1,0 +1,444 @@
+// Regression tests for FB-223: automatic fallback to active same-workspace Hub connector
+// when a formerly local (or stale peer) connect is removed from config.json.
+// Covers:
+// 1. Outbound Hub fallback by connectId and by directory fingerprint + remote-connects.json convergence
+//    (both on-demand `resolve_hub_fallback_connect` and `reconcile_remote_connects_from_claims`).
+// 2. Strict cross-workspace isolation (Workspace B's `my-bot@hub` never hijacks Workspace A).
+// 3. Active local connect protection (enabled connects in config.json are never hijacked).
+// 4. Inbound Hub `connect.event` (`my-bot@hub`) continuity to existing SQLite sessions bound to retired local `my-bot`
+//    (both Slack and Feishu, non-mention follow-up, plus cross-workspace and active-local guards).
+// 5. Clear actionable error formatting when neither local nor Hub/peer replacement exists.
+
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+fn fb223_dir(name : String) -> String {
+  let d = scratch("fb223-" + name)
+  debug_assert(station_sys::mkdir_p(d + "/mesh"), "mkdir mesh")
+  d
+}
+
+fn fb223_write_cloud(dir : String, station : String, ws : String) -> Unit {
+  let raw = "{\"station\":\"" + station + "\",\"workspace\":\"" + ws + "\"}"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", raw.to_bytes(), 384), "write cloud.json")
+}
+
+fn fb223_open_db(dir : String, cfg_json : String, station : String, ws : String) -> (SessionEngine, sql_db::Db) {
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes(), 384), "write config.json")
+  fb223_write_cloud(dir, station, ws)
+  match station_store::Store::open(dir + "/stillfail.db") { Ok(st) => st.close(); Err(e) => panic(e.message) }
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic(e) }
+  let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("db") }
+  (engine, db)
+}
+
+fn fb223_removed_claim(ws : String, id : String, origin : String, kind : String, fp : String, epoch : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])),
+    ("workspace", base_codec::json_str(ws)),
+    ("kind", base_codec::json_str(kind)),
+    ("fingerprint", base_codec::json_str(fp)),
+    ("name", base_codec::json_str(id)),
+    ("botImage", base_codec::json_null()),
+    ("team", base_codec::json_null()),
+    ("mode", base_codec::json_str("multi-session")),
+    ("allowlist", base_codec::json_arr([])),
+    ("holder", base_codec::json_str(origin)),
+    ("epoch", base_codec::json_int64(epoch)),
+    ("removed", base_codec::json_bool(true)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash(ws, id, origin, origin, epoch, fp, true))),
+  ])
+}
+
+// ── 1. Outbound Hub fallback (by connectId and by fingerprint) + claim convergence ─
+
+test "FB-223: removed local connect falls back to matching same-workspace Hub connector by connectId and fingerprint" (w : World) {
+  station_sys::set_world(w)
+
+  // 1a. Removed from config.json, absent from remote-connects.json, matched by connectId on Hub.
+  let dir1 = fb223_dir("outbound-id")
+  fb223_write_cloud(dir1, "station-a", "ws-a")
+  debug_assert(station_sys::write_file_atomic(dir1 + "/config.json", "{\"language\":\"en\",\"connects\":[]}".to_bytes(), 384), "write empty config")
+  let hub_rows_1 = [base_codec::json_obj([
+    ("connectId", base_codec::json_str("my-bot")),
+    ("workspace", base_codec::json_str("ws-a")),
+    ("kind", base_codec::json_str("feishu")),
+    ("enabled", base_codec::json_bool(true)),
+    ("leaseHeld", base_codec::json_bool(true)),
+  ])]
+  match resolve_hub_fallback_connect(dir1, "station-a", "ws-a", "ws-a", "feishu", "my-bot", hub_rows_1) {
+    Some((cid, desc)) => {
+      debug_assert(cid == "my-bot", "expected Hub connectId my-bot, got " + cid)
+      debug_assert(field(desc, "workspace") == "ws-a" && field(desc, "kind") == "feishu", "described preserves workspace and kind")
+    }
+    None => panic("expected Hub fallback to succeed by connectId")
+  }
+  match remote_connect_of(dir1, "my-bot") {
+    Some((st, d)) => {
+      debug_assert(st == station_mesh::HUB_PEER, "remote-connects.json must converge to hub, got " + st)
+      debug_assert(field(d, "workspace") == "ws-a", "converged workspace must be ws-a")
+      debug_assert(remote_hub_wire_id(dir1, "my-bot") == "my-bot", "wire connectId persisted")
+    }
+    None => panic("remote-connects.json must persist converged Hub binding")
+  }
+
+  // 1b. Removed local connect matched by directory fingerprint even when Hub connectId was renamed.
+  let dir2 = fb223_dir("outbound-fp")
+  fb223_write_cloud(dir2, "station-a", "ws-a")
+  debug_assert(station_sys::write_file_atomic(dir2 + "/config.json", "{\"language\":\"en\",\"connects\":[]}".to_bytes(), 384), "write empty config")
+  let fp = "fp-slack-demo-001"
+  let claim = fb223_removed_claim("ws-a", "legacy-slack", "station-a", "slack", fp, 2L)
+  debug_assert(host_upkeep::directory_merge(w, dir2, [claim]).is_ok(), "merge directory claim")
+  let hub_rows_2 = [base_codec::json_obj([
+    ("connectId", base_codec::json_str("renamed-slack-hub")),
+    ("workspace", base_codec::json_str("ws-a")),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str(fp)),
+    ("enabled", base_codec::json_bool(true)),
+  ])]
+  match resolve_hub_fallback_connect(dir2, "station-a", "ws-a", "ws-a", "slack", "legacy-slack", hub_rows_2) {
+    Some((cid, _)) => debug_assert(cid == "renamed-slack-hub", "fingerprint match must pick renamed-slack-hub, got " + cid)
+    None => panic("expected Hub fallback to succeed by directory fingerprint")
+  }
+  debug_assert(remote_hub_wire_id(dir2, "legacy-slack") == "renamed-slack-hub", "wire id persisted for fingerprint match")
+
+  // 1c. `reconcile_remote_connects_from_claims` converges a removed local connect not yet in remote-connects.json.
+  let dir3 = fb223_dir("claim-converge-absent")
+  fb223_write_cloud(dir3, "station-a", "ws-a")
+  debug_assert(station_sys::write_file_atomic(dir3 + "/config.json", "{\"language\":\"en\",\"connects\":[]}".to_bytes(), 384), "write empty config")
+  let updated = reconcile_remote_connects_from_claims(dir3, "station-a", [claim], hub_rows_2, home_ws="ws-a")
+  debug_assert(updated == 1, "reconcile_remote_connects_from_claims must converge absent removed local connect, got " + updated.to_string())
+  match remote_connect_of(dir3, "legacy-slack") {
+    Some((st, d)) => {
+      debug_assert(st == station_mesh::HUB_PEER && field(d, "workspace") == "ws-a", "converged to Hub in ws-a")
+      debug_assert(remote_hub_wire_id(dir3, "legacy-slack") == "renamed-slack-hub", "hub wire id recorded")
+    }
+    None => panic("remote-connects.json must contain converged entry")
+  }
+
+  // 1d. Stale peer entry (`allow_replace_peer=true`) converges to Hub when old host no longer runs it.
+  let dir4 = fb223_dir("stale-peer-fallback")
+  fb223_write_cloud(dir4, "station-b", "ws-a")
+  debug_assert(station_sys::write_file_atomic(dir4 + "/config.json", "{\"language\":\"en\",\"connects\":[]}".to_bytes(), 384), "write empty config")
+  let peer_desc = base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws-a"))])
+  debug_assert(remote_connect_learn(dir4, "my-bot@old-station", "old-station", peer_desc).is_ok(), "seed stale peer route")
+  // Without allow_replace_peer and without removed claim, live peer route is not preempted.
+  debug_assert(resolve_hub_fallback_connect(dir4, "station-b", "ws-a", "ws-a", "feishu", "my-bot@old-station", hub_rows_1, allow_replace_peer=false).is_none(), "live peer not preempted without error or removed claim")
+  // With allow_replace_peer=true (after peer returned missing-connect error), converges to Hub.
+  match resolve_hub_fallback_connect(dir4, "station-b", "ws-a", "ws-a", "feishu", "my-bot@old-station", hub_rows_1, allow_replace_peer=true) {
+    Some((cid, _)) => debug_assert(cid == "my-bot", "stale peer converged to my-bot on Hub")
+    None => panic("expected stale peer fallback to Hub")
+  }
+  match remote_connect_of(dir4, "my-bot@old-station") {
+    Some((st, _)) => debug_assert(st == station_mesh::HUB_PEER, "stale peer route rewritten to hub")
+    None => panic("missing rewritten route")
+  }
+}
+
+test "FB-223: a removed connect never becomes a Hub connector of its short id with another fingerprint" (w : World) {
+  station_sys::set_world(w)
+  let row = fn(cid : String, fp : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("connectId", base_codec::json_str(cid)),
+      ("workspace", base_codec::json_str("ws-a")),
+      ("kind", base_codec::json_str("slack")),
+      ("fingerprint", base_codec::json_str(fp)),
+      ("enabled", base_codec::json_bool(true)),
+    ])
+  }
+  let desc = base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws-a"))])
+  for c in [([("ops", "fp-2")], ""), ([("ops", "fp-1")], "ops"), ([("ops", "")], "ops"), ([("ops", "fp-2"), ("ops-new", "fp-1")], "ops-new")] {
+    let (rows, want) = c
+    let dir = fb223_dir("short-id")
+    fb223_write_cloud(dir, "station-a", "ws-a")
+    debug_assert(host_upkeep::directory_merge(w, dir, [fb223_removed_claim("ws-a", "ops", "station-old", "slack", "fp-1", 2L)]).is_ok(), "merge directory claim")
+    debug_assert(remote_connect_learn(dir, "ops@station-old", "station-old", desc).is_ok(), "the record from before")
+    let hub : Array[base_codec::Json] = []
+    for r in rows { hub.push(row(r.0, r.1)) }
+    let got = match resolve_hub_fallback_connect(dir, "station-a", "ws-a", "ws-a", "slack", "ops@station-old", hub, allow_replace_peer=true) { Some((cid, _)) => cid; None => "" }
+    debug_assert(got == want, "want " + want + ", got " + got)
+    // This station's own goes the same way.
+    debug_assert(host_upkeep::directory_merge(w, dir, [fb223_removed_claim("ws-a", "ops", "station-a", "slack", "fp-1", 2L)]).is_ok(), "merge this station's claim")
+    let mine = match resolve_hub_fallback_connect(dir, "station-a", "ws-a", "ws-a", "slack", "ops", hub) { Some((cid, _)) => cid; None => "" }
+    debug_assert(mine == want, "its own: want " + want + ", got " + mine)
+    // Nor by the Hub's own connector of that id being kept here, as the directory is taken in.
+    let sync = fb223_dir("short-id-sync")
+    debug_assert(remote_connect_learn(sync, "ops@station-old", "station-old", desc).is_ok(), "the record from before")
+    debug_assert(remote_connect_learn(sync, "ops@hub.ws-a", station_mesh::HUB_PEER, desc, wire_id="ops").is_ok(), "the Hub's own")
+    let _ = reconcile_remote_connects_from_claims(sync, "station-a", [fb223_removed_claim("ws-a", "ops", "station-old", "slack", "fp-1", 2L)], hub, home_ws="ws-a")
+    let at = match remote_connect_of(sync, "ops@station-old") { Some((st, _)) => st; None => "" }
+    debug_assert(at == (if want == "" { "station-old" } else { station_mesh::HUB_PEER }), "taken in: " + want + " at " + at)
+  }
+  // Another workspace's connector of that id says nothing of this one's.
+  let two = fb223_dir("short-id-two-ws")
+  debug_assert(remote_connect_learn(two, "ops@station-old", "station-old", desc).is_ok(), "the record from before")
+  let theirs = base_codec::json_obj([
+    ("connectId", base_codec::json_str("ops")),
+    ("workspace", base_codec::json_str("ws-b")),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-2")),
+    ("enabled", base_codec::json_bool(true)),
+  ])
+  let _ = reconcile_remote_connects_from_claims(two, "station-a", [fb223_removed_claim("ws-a", "ops", "station-old", "slack", "fp-1", 2L)], [row("ops", "fp-1"), theirs], home_ws="ws-a")
+  debug_assert(match remote_connect_of(two, "ops@station-old") { Some((st, _)) => st == station_mesh::HUB_PEER; None => false }, "its own workspace's is kept")
+}
+
+// ── 2. Cross-workspace isolation ─────────────────────────────────────────────
+
+test "FB-223: Workspace B Hub connector never hijacks Workspace A missing or local connect" (w : World) {
+  station_sys::set_world(w)
+  let dir = fb223_dir("ws-isolation")
+  fb223_write_cloud(dir, "station-a", "ws-a")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"language\":\"en\",\"connects\":[]}".to_bytes(), 384), "write empty config")
+  let hub_rows_ws_b = [base_codec::json_obj([
+    ("connectId", base_codec::json_str("my-bot")),
+    ("workspace", base_codec::json_str("ws-b")),
+    ("kind", base_codec::json_str("feishu")),
+    ("enabled", base_codec::json_bool(true)),
+    ("leaseHeld", base_codec::json_bool(true)),
+  ])]
+
+  // 2a. On-demand fallback in ws-a must refuse ws-b's Hub connector.
+  debug_assert(resolve_hub_fallback_connect(dir, "station-a", "ws-a", "ws-a", "feishu", "my-bot", hub_rows_ws_b).is_none(), "must not hijack ws-a connect with ws-b Hub row")
+  debug_assert(remote_connect_of(dir, "my-bot").is_none(), "remote-connects.json must remain untouched")
+
+  // 2b. Claim reconciliation in ws-a must refuse ws-b's Hub connector.
+  let claim_a = fb223_removed_claim("ws-a", "my-bot", "station-a", "feishu", "fp-a", 2L)
+  let updated = reconcile_remote_connects_from_claims(dir, "station-a", [claim_a], hub_rows_ws_b, home_ws="ws-a")
+  debug_assert(updated == 0, "claim reconciliation must not cross workspaces")
+  debug_assert(remote_connect_of(dir, "my-bot").is_none(), "remote-connects.json must stay empty")
+
+  // 2c. Live Hub local reconciliation in ws-a must refuse ws-b's Hub connector.
+  let cfg_local_a = "{\"language\":\"en\",\"connects\":[{\"id\":\"my-bot\",\"kind\":\"feishu\",\"enabled\":true,\"workspace\":\"ws-a\",\"feishu\":{\"appId\":\"cli_a\",\"appSecret\":\"sec_a\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_local_a.to_bytes(), 384), "write ws-a local config")
+  let matched = reconcile_local_connects_against_live_hub(dir, "ws-a", hub_rows_ws_b)
+  debug_assert(matched.length() == 0, "ws-b Hub row must not hijack ws-a local connect")
+  debug_assert(remote_connect_of(dir, "my-bot").is_none(), "ws-a local connect must not be overwritten")
+
+  // 2d. Platform-kind isolation: a Hub Slack connector named `my-bot` in ws-a must not hijack a missing Feishu `my-bot`.
+  let dir_kind = fb223_dir("kind-isolation")
+  fb223_write_cloud(dir_kind, "station-a", "ws-a")
+  debug_assert(station_sys::write_file_atomic(dir_kind + "/config.json", "{\"language\":\"en\",\"connects\":[]}".to_bytes(), 384), "write empty config")
+  let hub_slack_only = [base_codec::json_obj([
+    ("connectId", base_codec::json_str("my-bot")),
+    ("workspace", base_codec::json_str("ws-a")),
+    ("kind", base_codec::json_str("slack")),
+    ("enabled", base_codec::json_bool(true)),
+  ])]
+  debug_assert(resolve_hub_fallback_connect(dir_kind, "station-a", "ws-a", "ws-a", "feishu", "my-bot", hub_slack_only).is_none(), "Hub Slack connector must not hijack Feishu connect")
+}
+
+// ── 3. Active local connect protection ───────────────────────────────────────
+
+test "FB-223: active enabled local connect in config.json is never hijacked by Hub fallback" (w : World) {
+  station_sys::set_world(w)
+  let dir = fb223_dir("active-local-protect")
+  fb223_write_cloud(dir, "station-a", "ws-a")
+  let cfg = "{\"language\":\"en\",\"connects\":[{\"id\":\"my-bot\",\"kind\":\"feishu\",\"enabled\":true,\"workspace\":\"ws-a\",\"feishu\":{\"appId\":\"cli_local\",\"appSecret\":\"sec_local\"}},{\"id\":\"other-bot\",\"kind\":\"slack\",\"enabled\":true,\"workspace\":\"ws-a\",\"slack\":{\"botToken\":\"xoxb-demo\",\"appToken\":\"xapp-demo\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write active local config")
+  let hub_rows = [
+    base_codec::json_obj([
+      ("connectId", base_codec::json_str("my-bot")),
+      ("workspace", base_codec::json_str("ws-a")),
+      ("kind", base_codec::json_str("feishu")),
+      ("enabled", base_codec::json_bool(true)),
+    ]),
+    base_codec::json_obj([
+      ("connectId", base_codec::json_str("other-bot")),
+      ("workspace", base_codec::json_str("ws-a")),
+      ("kind", base_codec::json_str("slack")),
+      ("enabled", base_codec::json_bool(true)),
+    ]),
+  ]
+  debug_assert(resolve_hub_fallback_connect(dir, "station-a", "ws-a", "ws-a", "feishu", "my-bot", hub_rows).is_none(), "active enabled local my-bot must not be hijacked")
+  debug_assert(resolve_hub_fallback_connect(dir, "station-a", "ws-a", "ws-a", "slack", "other-bot", hub_rows).is_none(), "active enabled local other-bot must not be hijacked")
+  debug_assert(remote_connect_of(dir, "my-bot").is_none() && remote_connect_of(dir, "other-bot").is_none(), "remote-connects.json must not record active local connects")
+}
+
+// ── 4. Inbound Hub continuity to retired local connect thread ────────────────
+
+test "FB-223: Hub inbound event for my-bot@hub resumes existing SQLite session bound to retired local my-bot" (w : World) {
+  station_sys::set_world(w)
+
+  // 4a. Slack thread previously bound to local `my-bot` (now removed from config.json, absent from remote-connects.json).
+  let dir = fb223_dir("inbound-slack-resume")
+  let (engine, db) = fb223_open_db(dir, "{\"language\":\"en\",\"connects\":[]}", "station-a", "ws-a")
+  let workdir = dir + "/sessions/s-old-slack"
+  debug_assert(station_sys::mkdir_p(workdir), "mkdir workdir")
+  debug_assert(db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,created_at,last_active_at,ws) VALUES('my-bot:C_DEMO:100.1','my-bot','thread','claude','p1','claude-opus-5-5',?1,'tok-1',1,1,'ws-a')",
+    [base_codec::json_str(workdir)],
+  ).is_ok(), "insert existing slack session")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(10,'slack:T_DEMO','C_DEMO','100.1',1)", []).is_ok(), "insert existing slack thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'my-bot:C_DEMO:100.1','my-bot',1)", []).is_ok(), "insert existing thread_sessions")
+
+  // Non-mention follow-up arrives from Hub connector `my-bot@hub`.
+  let hub_req = base_codec::json_obj([
+    ("connect", base_codec::json_str("my-bot@hub")),
+    ("described", base_codec::json_obj([
+      ("kind", base_codec::json_str("slack")),
+      ("workspace", base_codec::json_str("ws-a")),
+      ("team", base_codec::json_str("T_DEMO")),
+      ("mode", base_codec::json_str("multi-session")),
+      ("requireMention", base_codec::json_bool(true)),
+    ])),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj([
+        ("channel", base_codec::json_str("C_DEMO")),
+        ("threadTs", base_codec::json_str("100.1")),
+        ("ts", base_codec::json_str("100.2")),
+        ("user", base_codec::json_str("U_LIN")),
+        ("text", base_codec::json_str("follow-up after hub migration")),
+        ("addressed", base_codec::json_bool(false)),
+      ])),
+    ])),
+  ])
+  let made : Array[String] = []
+  let delivered = match handle_connect_event_db(db, dir, "station-a", Some("ws-a"), 2000L, station_mesh::HUB_PEER, "ws-a", hub_req, made~) {
+    Ok(d) => d
+    Err(e) => panic("handle_connect_event_db failed: " + e)
+  }
+  debug_assert(delivered, "non-mention Hub follow-up must deliver to existing retired-local session")
+  debug_assert(made.length() == 0, "must resume existing session, not create an orphaned new session")
+  match remote_connect_of(dir, "my-bot") {
+    Some((st, _)) => {
+      debug_assert(st == station_mesh::HUB_PEER, "inbound alias adoption must converge my-bot to hub")
+      debug_assert(remote_hub_wire_id(dir, "my-bot") == "my-bot", "wire id recorded for my-bot")
+    }
+    None => panic("remote-connects.json must adopt retired local my-bot")
+  }
+  let msg_row = match db.first("SELECT text FROM entries WHERE thread=10 AND ts='100.2'", []) { Ok(Some(r)) => r; _ => panic("missing delivered entry on existing thread 10") }
+  debug_assert(text_column(msg_row, "text") == "follow-up after hub migration", "entry persisted on original thread")
+
+  // 4b. Cross-workspace inbound guard: ws-b `my-bot@hub` on the same channel/thread_ts MUST NOT adopt ws-a's `my-bot`.
+  let desc_ws_b = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws-b")),
+    ("team", base_codec::json_str("T_DEMO")),
+  ])
+  debug_assert(remote_hub_resolve_alias(db, dir, "station-a", "ws-a", "ws-b", "my-bot", desc_ws_b, "C_DEMO", "100.1").is_none(), "ws-b inbound must never adopt ws-a retired local connect")
+  engine.close()
+
+  // 4c. Active local inbound guard: if `my-bot` IS still enabled in config.json, Tier 3 must NOT adopt it.
+  let dir_act = fb223_dir("inbound-active-guard")
+  let cfg_act = "{\"language\":\"en\",\"connects\":[{\"id\":\"my-bot\",\"kind\":\"feishu\",\"enabled\":true,\"workspace\":\"ws-a\",\"feishu\":{\"appId\":\"cli_1\",\"appSecret\":\"sec_1\"}}]}"
+  let (eng_act, db_act) = fb223_open_db(dir_act, cfg_act, "station-a", "ws-a")
+  debug_assert(db_act.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,created_at,last_active_at,ws) VALUES('my-bot:oc_1:om_1','my-bot','thread','claude','p1','claude-opus-5-5',?1,'tok-2',1,1,'ws-a')",
+    [base_codec::json_str(dir_act)],
+  ).is_ok(), "insert active local session")
+  debug_assert(db_act.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(20,'feishu','oc_1','om_1',1)", []).is_ok(), "insert thread 20")
+  debug_assert(db_act.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(20,'my-bot:oc_1:om_1','my-bot',1)", []).is_ok(), "insert ts 20")
+  let desc_feishu = base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws-a"))])
+  debug_assert(remote_hub_resolve_alias(db_act, dir_act, "station-a", "ws-a", "ws-a", "my-bot", desc_feishu, "oc_1", "om_1").is_none(), "enabled local connect must not be adopted by Tier 3")
+  eng_act.close()
+
+  // 4d. Feishu inbound continuity: retired local `my-feishu` removed from config.json resumes seamlessly on `my-feishu@hub`.
+  let dir_fs = fb223_dir("inbound-feishu-resume")
+  let (eng_fs, db_fs) = fb223_open_db(dir_fs, "{\"language\":\"en\",\"connects\":[]}", "station-a", "ws-a")
+  debug_assert(db_fs.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,created_at,last_active_at,ws) VALUES('my-feishu:oc_demo:om_1','my-feishu','thread','claude','p1','claude-opus-5-5',?1,'tok-3',1,1,'ws-a')",
+    [base_codec::json_str(dir_fs)],
+  ).is_ok(), "insert existing feishu session")
+  debug_assert(db_fs.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(30,'feishu:tenant-1','oc_demo','om_1',1)", []).is_ok(), "insert feishu thread 30")
+  debug_assert(db_fs.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(30,'my-feishu:oc_demo:om_1','my-feishu',1)", []).is_ok(), "insert feishu ts 30")
+  let hub_fs_req = base_codec::json_obj([
+    ("connect", base_codec::json_str("my-feishu@hub")),
+    ("described", base_codec::json_obj([
+      ("kind", base_codec::json_str("feishu")),
+      ("workspace", base_codec::json_str("ws-a")),
+      ("team", base_codec::json_str("tenant-1")),
+      ("mode", base_codec::json_str("multi-session")),
+      ("requireMention", base_codec::json_bool(true)),
+    ])),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj([
+        ("channel", base_codec::json_str("oc_demo")),
+        ("threadTs", base_codec::json_str("om_1")),
+        ("ts", base_codec::json_str("om_2")),
+        ("user", base_codec::json_str("ou_lin")),
+        ("text", base_codec::json_str("feishu follow-up after hub migration")),
+        ("addressed", base_codec::json_bool(false)),
+      ])),
+    ])),
+  ])
+  let made_fs : Array[String] = []
+  let deliv_fs = match handle_connect_event_db(db_fs, dir_fs, "station-a", Some("ws-a"), 3000L, station_mesh::HUB_PEER, "ws-a", hub_fs_req, made=made_fs) {
+    Ok(d) => d
+    Err(e) => panic("feishu handle_connect_event_db failed: " + e)
+  }
+  debug_assert(deliv_fs && made_fs.length() == 0, "Feishu non-mention Hub follow-up must resume existing session")
+  match remote_connect_of(dir_fs, "my-feishu") {
+    Some((st, _)) => debug_assert(st == station_mesh::HUB_PEER && remote_hub_wire_id(dir_fs, "my-feishu") == "my-feishu", "Feishu alias converged to Hub")
+    None => panic("remote-connects.json must adopt retired local my-feishu")
+  }
+  eng_fs.close()
+}
+
+// ── 5. No replacement available returns clear actionable error ───────────────
+
+test "FB-223: missing connect with no Hub or peer replacement returns clear error without breaking peer contract" (w : World) {
+  station_sys::set_world(w)
+  let dir = fb223_dir("no-replacement")
+  fb223_write_cloud(dir, "station-a", "ws-a")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"language\":\"en\",\"connects\":[]}".to_bytes(), 384), "write empty config")
+
+  // Empty Hub list and disabled Hub row both yield None.
+  debug_assert(resolve_hub_fallback_connect(dir, "station-a", "ws-a", "ws-a", "feishu", "gone-bot", []).is_none(), "empty hub list yields None")
+  let disabled_hub = [base_codec::json_obj([
+    ("connectId", base_codec::json_str("gone-bot")),
+    ("workspace", base_codec::json_str("ws-a")),
+    ("kind", base_codec::json_str("feishu")),
+    ("enabled", base_codec::json_bool(false)),
+    ("leaseHeld", base_codec::json_bool(false)),
+  ])]
+  debug_assert(resolve_hub_fallback_connect(dir, "station-a", "ws-a", "ws-a", "feishu", "gone-bot", disabled_hub).is_none(), "disabled Hub connector yields None")
+
+  // Formatted user-facing errors are clear and preserve peer contract text when wrapping peer refusal.
+  let peer_err = format_missing_connect_user_error("gone-bot@old-st", "that connect does not run on this station")
+  debug_assert(peer_err.starts_with("that connect does not run on this station"), "peer contract prefix preserved: " + peer_err)
+  debug_assert(peer_err.contains("gone-bot@old-st") && peer_err.contains("Hub"), "peer error explains missing connect and Hub: " + peer_err)
+
+  let local_err = format_missing_connect_user_error("gone-bot", "no matching enabled feishu connect in this workspace")
+  debug_assert(local_err.contains("gone-bot") && local_err.contains("Hub"), "local error explains missing connect and Hub: " + local_err)
+}
+
+// ── 6. Hot-path precheck avoids Hub RPC for active local & non-Hub connects ─
+
+test "FB-223: can_try_hub_fallback_local short-circuits active local and non-Hub platforms before RPC" (w : World) {
+  station_sys::set_world(w)
+  let dir = fb223_dir("hotpath-precheck")
+  let cfg = "{\"language\":\"en\",\"connects\":[{\"id\":\"live-feishu\",\"kind\":\"feishu\",\"workspace\":\"ws-a\",\"enabled\":true},{\"id\":\"live-slack\",\"kind\":\"slack\",\"workspace\":\"ws-a\",\"enabled\":true},{\"id\":\"off-feishu\",\"kind\":\"feishu\",\"workspace\":\"ws-a\",\"enabled\":false}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config")
+
+  // Active local connects must short-circuit with zero Hub RPC.
+  debug_assert(!can_try_hub_fallback_local(dir, "ws-a", "ws-a", "feishu", "live-feishu"), "active local feishu short-circuits")
+  debug_assert(!can_try_hub_fallback_local(dir, "ws-a", "ws-a", "slack", "live-slack"), "active local slack short-circuits")
+
+  // Non-connect and plugin surfaces must short-circuit.
+  debug_assert(!can_try_hub_fallback_local(dir, "ws-a", "ws-a", "", "chat"), "chat short-circuits")
+  debug_assert(!can_try_hub_fallback_local(dir, "ws-a", "ws-a", "", "ember"), "ember short-circuits")
+  debug_assert(!can_try_hub_fallback_local(dir, "ws-a", "ws-a", "", "plugin:acme.echo"), "plugin short-circuits")
+  debug_assert(!can_try_hub_fallback_local(dir, "ws-a", "", "feishu", "gone-bot"), "empty want_ws short-circuits")
+  debug_assert(!can_try_hub_fallback_local(dir, "ws-a", "ws-a", "feishu", ""), "empty local short-circuits")
+
+  // Non-Hub platforms must short-circuit even when not present in config.json.
+  for kind in ["group", "telegram", "weixin", "comma", "plugin"] {
+    debug_assert(!can_try_hub_fallback_local(dir, "ws-a", "ws-a", kind, "some-" + kind), kind + " short-circuits")
+  }
+
+  // Removed or disabled local feishu/slack connects are eligible for live Hub lookup.
+  debug_assert(can_try_hub_fallback_local(dir, "ws-a", "ws-a", "feishu", "removed-bot"), "removed feishu is eligible")
+  debug_assert(can_try_hub_fallback_local(dir, "ws-a", "ws-a", "slack", "removed-slack"), "removed slack is eligible")
+  debug_assert(can_try_hub_fallback_local(dir, "ws-a", "ws-a", "feishu", "off-feishu"), "disabled feishu is eligible")
+}

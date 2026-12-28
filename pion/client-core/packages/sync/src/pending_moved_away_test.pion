@@ -1,0 +1,418 @@
+// A chat asked for here that its station made and then handed to another station before listing it
+// (`LocalOutbox::pending_moved_away`, `made_shown_elsewhere`), on real SQLite (`sqlite_shell`), through the wire as an
+// app asks and over stand-in stations that hold their replies. No row of the station that made it lets go of its local
+// row any more (one held while a list is read is let go of by the move, a later one is refused), so the move kept
+// does, however it is learned: the station's stream, the rows that came, a `409 moved`, or a start over what an
+// earlier run kept. The chat then shows once, at the station it is on, an archive takes it out of the list, and what
+// was sent to it before it was made still goes. The list is followed as an app's page has it: one subscription, told
+// each turn's frame as the runtime's drain tells it (`pma_frame`).
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn pma_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("pending_moved_away_test failed: " + msg)
+  }
+}
+
+fn pma_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("pending_moved_away_test: bad json: " + e)
+  }
+}
+
+/// An account's database of its own, on real SQLite.
+fn pma_db(rt : effect::Runtime, name : String) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account(name)
+  (s, css_real_db(s, name))
+}
+
+/// A core as `css_real_core` makes it over `db`: Maple (`st1`) is where chats are asked for, Elm (`st2`) where they
+/// are handed. The test holds what both are asked.
+fn pma_core(rt : effect::Runtime, db : sql::Sql, st1 : ChStation, st2 : ChStation) -> ClientCore {
+  let core = css_real_core(rt, db, st1)
+  core.attach_station_transport(ch_st("st1"), st1.transport())
+  core.attach_station_transport(ch_st("st2"), st2.transport())
+  let _ = rt.run_ready()
+  core
+}
+
+/// The stations the `chats` list `value` shows `session` at, each once.
+fn pma_shown_at(value : base_codec::Json, session : String, out : Array[String]) -> Unit {
+  match value {
+    base_codec::Json::Obj(fields) => {
+      let station = j_str(value, "station")
+      if j_str(value, "id") == session && station.length() > 0 && !out.contains(station) {
+        out.push(station)
+      }
+      for i in 0..<fields.length() {
+        pma_shown_at(fields[i].1, session, out)
+      }
+    }
+    base_codec::Json::Arr(items) => {
+      for i in 0..<items.length() {
+        pma_shown_at(items[i], session, out)
+      }
+    }
+    _ => ()
+  }
+}
+
+/// The `chats` list as a page that keeps one subscription has it: its first value, then every frame pushed, applied.
+struct PmaList {
+  id : Int
+  mut value : base_codec::Json
+}
+
+fn PmaList::open(core : ClientCore, id : Int) -> PmaList {
+  PmaList::{ id, value: ch_topic(core, id, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}") }
+}
+
+/// The chats' list told as the runtime's drain tells it (`core_gate`'s `chats_told`): its rows of `keys` (none: whole),
+/// or its head alone.
+fn pma_chats_told(core : ClientCore, keys : Option[Array[(String, String)]], head : Bool) -> Unit {
+  let own = core.own_topic_host()
+  for sub in core.router.active_subs_snapshot() {
+    let (sid, topic) = sub
+    if topic.name != "chats" {
+      continue
+    }
+    let read = fn() -> protocol::CoreEvent {
+      core.answer_chats_topic(sid, topic, own, changed_keys=keys, header_only=head, for_sub=true).unwrap_or(protocol::CoreEvent::Waiting(sid))
+    }
+    match core.router.refresh_sub(sid, read_value=Some(read)) {
+      Some(ev) => core.emit_sub_out(topic, ev)
+      None => ()
+    }
+  }
+}
+
+/// A turn's frame said as the runtime's drain says it (`core_runtime` `drain.pion`): its events tallied, then what
+/// they read again. A core alone drains no frame, and what is asked for here (a chat asked for, made, let go of) is
+/// told a page by its frame alone.
+fn pma_frame(core : ClientCore) -> Unit {
+  let chats = ChatTally::new()
+  let stations = StationTally::new()
+  for ev in core.drain_frame() {
+    let _ = core.tally_chat_event(chats, ev) || core.tally_station_event(stations, chats, ev)
+  }
+  for told in core.station_tally_refresh(stations, chats, []) {
+    match told {
+      ChatRefresh::All(name) => core.refresh_topic_out(name)
+      ChatRefresh::Topic(name, only) => core.refresh_topic_out(name, include=only)
+      ChatRefresh::Chats(keys) => pma_chats_told(core, keys, false)
+      ChatRefresh::ChatsHead => pma_chats_told(core, Some([]), true)
+      ChatRefresh::Made(sent) => {
+        for pair in sent {
+          core.emit_sub_out(pair.0, pair.1)
+        }
+      }
+      ChatRefresh::Chat(_, _) => ()
+    }
+  }
+}
+
+/// What the core told since, applied to the list; every frame it sent, for a call's answer among them.
+fn PmaList::follow(self : PmaList, core : ClientCore) -> Array[base_codec::Json] {
+  core.rt.advance(50)
+  let _ = core.rt.run_ready()
+  pma_frame(core)
+  let _ = core.rt.run_ready()
+  let frames = ops_frames(core)
+  self.value = b6a_follow(self.value, frames, self.id)
+  frames
+}
+
+/// The stations the list shows `session` at, in its order ("" where it shows no row of it).
+fn PmaList::at(self : PmaList, session : String) -> String {
+  let out : Array[String] = []
+  pma_shown_at(self.value, session, out)
+  out.join(" ")
+}
+
+/// A chat asked for on Maple by `key`, as the new chat page asks it: its `POST /sessions` is out, not answered.
+fn pma_ask(core : ClientCore, st1 : ChStation, key : String) -> Unit {
+  match core.local_outbox.ask_new_chat(core.rt, key, pma_json("{\"runtime\":\"claude\"}"), 1790000001500L, ch_st("st1")) {
+    Ok(_) => ()
+    Err(e) => panic("pending_moved_away_test: ask_new_chat: " + e)
+  }
+  let _ = core.rt.run_ready()
+  pma_must(st1.count("POST", "/sessions") == 1, "the chat is asked of its station")
+}
+
+/// Maple's answer: the chat made, its session and thread.
+fn pma_made(core : ClientCore, st1 : ChStation, session : String, thread : Int) -> Unit {
+  st1.answer("POST", "/sessions", 200, "{\"key\":\"" + session + "\",\"thread\":{\"id\":" + thread.to_string() + "}}")
+  let _ = core.rt.run_ready()
+}
+
+/// A message sent to the chat asked for by `key` before its station made it: its id.
+fn pma_send_first(core : ClientCore, id : Int, key : String) -> String {
+  let sent = pma_json(bp_call(core, id, "chat.send", "{\"station\":\"" + ch_st("st1") + "\",\"session\":\"" + key + "\",\"text\":\"Start here\"}"))
+  let message = j_str(ch_at(sent, ["ok"]), "id")
+  pma_must(message.length() > 0, "its first message waits with it: " + base_codec::json_stringify(sent))
+  message
+}
+
+/// A chat's row as a station's stream tells it (`chat-shared`), `more` its other fields.
+fn pma_row(session : String, thread : Int, more : String) -> String {
+  "{\"id\":\"" + session + "\",\"session\":\"" + session + "\",\"thread\":" + thread.to_string() +
+  ",\"title\":\"Made\",\"lastActiveAt\":1790000002000,\"agents\":[{\"key\":\"" + session + "\",\"runtime\":\"claude\"}]" + more + "}"
+}
+
+/// `name` told by `station`'s stream.
+fn pma_tell(core : ClientCore, station : String, name : String, data : String) -> Unit {
+  match b6b_required(core.station_events(station)).apply_sse_batch([wire::Event::{ id: None, name, data }]) {
+    sql::SqlResult::Err(e) => panic("pending_moved_away_test: " + name + ": " + e.to_string())
+    _ => ()
+  }
+  let _ = core.rt.run_ready()
+}
+
+/// What a station answers a write of a chat it handed on (`409 moved`).
+fn pma_moved_reply(session : String, from : Int, to : Int) -> String {
+  "{\"error\":\"moved\",\"moved\":" + b6b_moved_row(session, "st2", from, to) + "}"
+}
+
+/// A move kept as a run before kept it, with nothing of this run told.
+fn pma_keep_move(db : sql::Sql, session : String, from : Int, to : Int) -> Unit {
+  match store::put_moved(db, ch_st("st1"), session, Some(store::MovedTo::{ station: ch_st("st2"), thread: Some(from), there: Some(to), at: None, came: false })) {
+    sql::SqlResult::Ok(true) => ()
+    _ => panic("pending_moved_away_test: the move is not kept")
+  }
+}
+
+/// How many rows `station` keeps of `session`, active or archived.
+fn pma_chat_rows(db : sql::Sql, station : String, session : String) -> Int {
+  mt_rows_p(db, "SELECT 1 FROM chat WHERE station = ? AND session = ?", [base_codec::json_str(station), base_codec::json_str(session)]).length()
+}
+
+/// What is kept of the chat asked for by `key` (`pending.json`).
+fn pma_kept(db : sql::Sql, key : String) -> base_codec::Json {
+  let rows = mt_rows_p(db, "SELECT json FROM pending WHERE key = ?", [base_codec::json_str(key)])
+  pma_must(rows.length() == 1, "one row is kept of " + key)
+  pma_json(sql::col_text(rows[0], 0))
+}
+
+/// Whether the chat asked for by `key` is listed, here and where it is kept: no list shows its local row, and no start
+/// reads it again.
+fn pma_listed(core : ClientCore, db : sql::Sql, key : String) -> Bool {
+  let here = match core.local_outbox.pending_of(key) {
+    Some(op) => op.listed
+    None => false
+  }
+  here && j_bool(pma_kept(db, key), "listed")
+}
+
+test "pending moved away: a chat handed on while its row was held shows once, where it is, and an archive takes it away" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let (s, db) = pma_db(rt, "acct-pma-held")
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = pma_core(rt, db, st1, st2)
+  let from = ch_st("st1")
+  let there = ch_st("st2")
+  let key = "new:pma-held"
+  let list = PmaList::open(core, 900)
+  pma_ask(core, st1, key)
+  // (Maple's list is read as the chat is made: the rows its stream tells meanwhile are held, not written)
+  core.events.marks_pending = true
+  pma_made(core, st1, "c-made-77", 77)
+  let told = pma_row("c-made-77", 77, ",\"clientKey\":\"" + key + "\",\"digest\":\"d-77\"")
+  pma_tell(core, from, "chat-shared", told)
+  let _ = list.follow(core)
+  pma_must(pma_chat_rows(db, from, "c-made-77") == 0, "a row told while the list is read is held")
+  pma_must(list.at("c-made-77") == from, "made and not listed: its local row, at the station asked: " + list.at("c-made-77"))
+  // (Maple hands it to Elm before the held row is told: the move lets go of that row)
+  pma_tell(core, from, "chat-moved", b6b_moved_row("c-made-77", "st2", 77, 42))
+  let _ = list.follow(core)
+  pma_must(list.at("c-made-77") == "", "handed on: its local row goes with the move: " + list.at("c-made-77"))
+  pma_must(pma_listed(core, db, key), "listed here and where it is kept")
+  pma_tell(core, there, "chat-shared", pma_row("c-made-77", 42, ",\"from\":\"st1\""))
+  let _ = list.follow(core)
+  pma_must(list.at("c-made-77") == there, "shown once, at the station it is on: " + list.at("c-made-77"))
+  // (the list read over, a row of Maple's late: refused, as of any chat moved away)
+  core.events.marks_pending = false
+  pma_tell(core, from, "chat-shared", told)
+  let _ = list.follow(core)
+  pma_must(pma_chat_rows(db, from, "c-made-77") == 0 && list.at("c-made-77") == there, "no row of the station that handed it on comes back: " + list.at("c-made-77"))
+  pma_must(core.resolve_made_pending_session(from, key) == Some(("c-made-77", 77)), "its key still reads the chat made")
+  // (archived from the page opened as it was asked for, which names Maple: sent where the chat is)
+  ch_start(core, 31, "chat.archive", b6b_params(from, fields=",\"session\":\"c-made-77\",\"thread\":77,\"archived\":true"))
+  let _ = rt.run_ready()
+  pma_must(st1.count("POST", "/threads/77/archive") == 0 && st2.count("POST", "/threads/42/archive") == 1, "the archive goes where the chat is")
+  st2.answer("POST", "/threads/42/archive", 200, "{}")
+  pma_tell(core, there, "chat-shared-removed", "{\"id\":\"c-made-77\"}")
+  let frames = list.follow(core)
+  pma_must(ok_value(frame_of(frames, 31)).is_some(), "the archive is answered")
+  pma_must(list.at("c-made-77") == "", "archived: no row of it stays in the list: " + list.at("c-made-77"))
+  pma_must(PmaList::open(core, 901).at("c-made-77") == "", "nor in a list read anew")
+  core.stop()
+  s.dispose()
+}
+
+test "pending moved away: the rows that came tell the move first, and a late row of the station that made it is refused" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let (s, db) = pma_db(rt, "acct-pma-came")
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = pma_core(rt, db, st1, st2)
+  let from = ch_st("st1")
+  let there = ch_st("st2")
+  let key = "new:pma-came"
+  let list = PmaList::open(core, 900)
+  pma_ask(core, st1, key)
+  pma_made(core, st1, "c-made-77", 77)
+  let _ = list.follow(core)
+  pma_must(list.at("c-made-77") == from, "made and not listed: its local row, at the station asked: " + list.at("c-made-77"))
+  // (Elm lists it as come from Maple; Maple's own notice of the move was not heard here)
+  pma_tell(core, there, "chat-shared", pma_row("c-made-77", 42, ",\"from\":\"st1\""))
+  let _ = list.follow(core)
+  pma_must(list.at("c-made-77") == there, "shown once, at the station it is on: " + list.at("c-made-77"))
+  pma_must(pma_listed(core, db, key), "listed here and where it is kept")
+  pma_tell(core, from, "chat-shared", pma_row("c-made-77", 77, ",\"clientKey\":\"" + key + "\""))
+  let _ = list.follow(core)
+  pma_must(pma_chat_rows(db, from, "c-made-77") == 0 && list.at("c-made-77") == there, "no row of the station that handed it on comes back: " + list.at("c-made-77"))
+  pma_must(PmaList::open(core, 901).at("c-made-77") == there, "a list read anew shows it once too")
+  core.stop()
+  s.dispose()
+}
+
+test "pending moved away: a start over a move an earlier run kept lets go of the local row" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let (s, db) = pma_db(rt, "acct-pma-start")
+  let from = ch_st("st1")
+  let there = ch_st("st2")
+  let key = "new:pma-start"
+  // (a run from before: the chat made, its move kept, its local row never let go of)
+  let st1_before = ChStation::new()
+  let before = pma_core(rt, db, st1_before, ChStation::new())
+  pma_ask(before, st1_before, key)
+  pma_made(before, st1_before, "c-made-88", 88)
+  before.stop()
+  pma_keep_move(db, "c-made-88", 88, 42)
+  pma_must(!j_bool(pma_kept(db, key), "listed") && j_str(pma_kept(db, key), "station") == from, "kept as that run left it: made, not listed")
+  let core = pma_core(rt, db, ChStation::new(), ChStation::new())
+  pma_must(pma_listed(core, db, key), "listed as the core starts")
+  let list = PmaList::open(core, 900)
+  pma_must(list.at("c-made-88") == "", "no row at the station that handed it on: " + list.at("c-made-88"))
+  pma_tell(core, there, "chat-shared", pma_row("c-made-88", 42, ",\"from\":\"st1\""))
+  let _ = list.follow(core)
+  pma_must(list.at("c-made-88") == there, "shown once, at the station it is on: " + list.at("c-made-88"))
+  pma_must(core.resolve_made_pending_session(from, key) == Some(("c-made-88", 88)), "its key still reads the chat made")
+  core.stop()
+  s.dispose()
+}
+
+test "pending moved away: made after its move was heard, what was sent to it first follows the chat" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let (s, db) = pma_db(rt, "acct-pma-late")
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = pma_core(rt, db, st1, st2)
+  let from = ch_st("st1")
+  let key = "new:pma-late"
+  let list = PmaList::open(core, 900)
+  pma_ask(core, st1, key)
+  let message = pma_send_first(core, 41, key)
+  let _ = list.follow(core)
+  pma_must(list.at(key) == from, "asked for, a message waiting with it: its local row: " + list.at(key))
+  // (the move is heard before Maple's answer to the chat asked for)
+  pma_tell(core, from, "chat-moved", b6b_moved_row("c-made-77", "st2", 77, 42))
+  pma_made(core, st1, "c-made-77", 77)
+  let _ = list.follow(core)
+  pma_must(pma_listed(core, db, key), "made and handed on already: listed once its message is in the chat's outbox")
+  pma_must(list.at("c-made-77") == "" && list.at(key) == "", "no local row stays: " + list.at("c-made-77") + list.at(key))
+  // (its message went to the thread Maple made; Maple says where the chat is, and the same message goes there)
+  let body = st1.body_of("POST", "/threads/77/messages")
+  pma_must(body.contains("Start here") && body.contains(message), "the message that waited is sent: " + body)
+  st1.answer("POST", "/threads/77/messages", 409, pma_moved_reply("c-made-77", 77, 42))
+  let _ = rt.run_ready()
+  pma_must(st2.body_of("POST", "/threads/42/messages") == body, "sent where the chat is, by the same key")
+  st2.answer("POST", "/threads/42/messages", 200, "{\"n\":1,\"clientKey\":\"" + message + "\"}")
+  let _ = rt.run_ready()
+  pma_must(st1.count("POST", "/threads/77/messages") == 1 && st2.count("POST", "/threads/42/messages") == 1, "sent once at each address")
+  core.stop()
+  s.dispose()
+}
+
+test "pending moved away: an archive answered moved takes the chat out of the list" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let (s, db) = pma_db(rt, "acct-pma-archive")
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = pma_core(rt, db, st1, st2)
+  let from = ch_st("st1")
+  let key = "new:pma-archive"
+  let list = PmaList::open(core, 900)
+  pma_ask(core, st1, key)
+  pma_made(core, st1, "c-made-77", 77)
+  let _ = list.follow(core)
+  pma_must(list.at("c-made-77") == from, "made, its move not heard here: its local row: " + list.at("c-made-77"))
+  // (archived from that row, as the app asks it: Maple answers that it handed the chat on, and Elm archives it)
+  ch_start(core, 51, "chat.archive", b6b_params(from, fields=",\"session\":\"c-made-77\",\"thread\":77,\"archived\":true"))
+  let _ = rt.run_ready()
+  st1.answer("POST", "/threads/77/archive", 409, pma_moved_reply("c-made-77", 77, 42))
+  let _ = rt.run_ready()
+  st2.answer("POST", "/threads/42/archive", 200, "{}")
+  let frames = list.follow(core)
+  pma_must(ok_value(frame_of(frames, 51)).is_some(), "the archive is answered where the chat is")
+  pma_must(list.at("c-made-77") == "", "archived: no row of it stays in the list: " + list.at("c-made-77"))
+  pma_must(PmaList::open(core, 901).at("c-made-77") == "", "nor in a list read anew")
+  pma_must(pma_listed(core, db, key), "listed by the answer that told the move")
+  core.stop()
+  s.dispose()
+}
+
+test "pending moved away: a first message that still waits keeps the local row until it is in the chat's outbox" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let (s, db) = pma_db(rt, "acct-pma-waits")
+  let from = ch_st("st1")
+  let key = "new:pma-waits"
+  // (a run that ended between the chat made and its first message put in the chat's outbox; its move kept)
+  let st1_before = ChStation::new()
+  let before = pma_core(rt, db, st1_before, ChStation::new())
+  pma_ask(before, st1_before, key)
+  let message = pma_send_first(before, 61, key)
+  before.stop()
+  let made = j_set_field(
+    j_set_field(pma_kept(db, key), "made", base_codec::json_arr([base_codec::json_str("c-made-88"), base_codec::json_int(88)])),
+    "making",
+    base_codec::json_bool(false),
+  )
+  mt_run(db, sql_pending_put(), params=[base_codec::json_str(key), base_codec::json_str(from), base_codec::json_str(base_codec::json_stringify(made))])
+  pma_keep_move(db, "c-made-88", 88, 42)
+  // (started with no station reached: kept as asked for, or the start after would not read its message again)
+  let away = ClientCore::new(CH_WS, from, rt, db, ChStation::new().transport(), fn() -> Unit {})
+  pma_must(match away.local_outbox.pending_of(key) { Some(op) => !op.listed && op.queue.length() == 1; None => false }, "its message still waits with it")
+  pma_must(!j_bool(pma_kept(db, key), "listed"), "not listed while its message waits")
+  away.stop()
+  // (started with Maple reached: the message goes to the chat's outbox, and only then is the local row let go of)
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = pma_core(rt, db, st1, st2)
+  pma_must(pma_listed(core, db, key), "listed once nothing waits with it")
+  let list = PmaList::open(core, 900)
+  pma_must(list.at("c-made-88") == "" && list.at(key) == "", "no local row stays: " + list.at("c-made-88") + list.at(key))
+  let body = st1.body_of("POST", "/threads/88/messages")
+  pma_must(body.contains("Start here") && body.contains(message), "the message that waited is sent: " + body)
+  st1.answer("POST", "/threads/88/messages", 409, pma_moved_reply("c-made-88", 88, 42))
+  let _ = rt.run_ready()
+  pma_must(st2.body_of("POST", "/threads/42/messages") == body, "sent where the chat is, by the same key")
+  core.stop()
+  s.dispose()
+}

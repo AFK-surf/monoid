@@ -1,0 +1,167 @@
+// The sparse set of entries read for a chat's links and media. gen-maint shares the
+// table, triggers, predicate and ready query with client/core-ts/src/db/entry-things.ts.
+import "base_codec"
+import "sql"
+
+let ENTRY_THING_READY : String = "entry_thing"
+
+fn entry_thing_defs() -> Array[(String, String)] {
+  [("entry_thing", ENTRY_THING_TABLE), ("entry_thing_put", ENTRY_THING_PUT), ("entry_thing_set", ENTRY_THING_SET), ("entry_thing_drop", ENTRY_THING_DROP)]
+}
+
+fn entry_thing_open(db : sql::Sql, defs : Map[String, String], pending : Bool, writable : Bool) -> sql::SqlResult[Unit] {
+  db.verified_tables.remove(ENTRY_THING_READY)
+  db.verified_tables.remove(ENTRY_THING_FILL_KEY)
+  let changed : Array[(String, String)] = []
+  for pair in entry_thing_defs() {
+    if defs.get(pair.0) != Some(pair.1.replace(" IF NOT EXISTS", "")) { changed.push(pair) }
+  }
+  if changed.length() == 0 {
+    if !pending { db.verified_tables.set(ENTRY_THING_READY, true) }
+    if writable && (pending || db.verified_tables.contains(ENTRY_THINGS_SEEN)) { db.verified_tables.set(ENTRY_THING_FILL_KEY, true) }
+    return sql::SqlResult::Ok(())
+  }
+  if !writable { return sql::SqlResult::Ok(()) }
+  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    for pair in changed {
+      if defs.contains(pair.0) {
+        let drop = if pair.0 == "entry_thing" { "DROP TABLE " } else { "DROP TRIGGER " }
+        match b.exec(drop + pair.0) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+      match b.exec(pair.1) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    let any = [false]
+    let empty = match b.query_each("SELECT 1 FROM entry WHERE station >= '' LIMIT 1", [], fn(_r : sql::SqlRow) -> Bool {
+      any[0] = true
+      false
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => !any[0]
+    }
+    if empty {
+      if pending {
+        match b.run_typed("DELETE FROM meta WHERE key = ?", [sql::SqlParam::Text(ENTRY_THING_FILL_KEY)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+    } else {
+      match b.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", [sql::SqlParam::Text(ENTRY_THING_FILL_KEY)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    sql::SqlResult::Ok(empty)
+  })
+  match res {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(empty) => {
+      if empty {
+        db.verified_tables.set(ENTRY_THING_READY, true)
+      }
+      if !empty || db.verified_tables.contains(ENTRY_THINGS_SEEN) { db.verified_tables.set(ENTRY_THING_FILL_KEY, true) }
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+pub fn maint_entry_thing_pending(db : sql::Sql) -> Bool {
+  db.verified_tables.contains(ENTRY_THING_FILL_KEY)
+}
+
+fn entry_thing_step_in(db : sql::Sql, n : Int) -> sql::SqlResult[Bool] {
+  let key = sql::SqlParam::Text(ENTRY_THING_FILL_KEY)
+  let cursor = match row_typed(db, "SELECT value FROM meta WHERE key = ?", [key], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(v)) => parse_said_cursor(v)
+    _ => {
+      if db.verified_tables.contains(ENTRY_THINGS_SEEN) {
+        match db.exec("DROP INDEX IF EXISTS entry_things") {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+      return sql::SqlResult::Ok(false)
+    }
+  }
+  let after : Array[sql::SqlParam] = []
+  let lower = match cursor {
+    Some((st, th, seq)) => {
+      after.push(sql::SqlParam::Text(st))
+      after.push(sql::SqlParam::Int(th))
+      after.push(sql::SqlParam::Int(seq))
+      "(station, thread, n) > (?, ?, ?)"
+    }
+    None => "station >= ''"
+  }
+  let indexed = db.verified_tables.contains(ENTRY_THINGS_SEEN)
+  let source = if indexed { "entry INDEXED BY entry_things" } else { "entry" }
+  let filter = " AND (" + ENTRY_THING_PRED + ")"
+  let select = "SELECT station, thread, n FROM " + source + " WHERE "
+  let page_params = after.copy()
+  page_params.push(sql::SqlParam::Int(n))
+  // (only the page's count and its last row are kept)
+  let mut count = 0
+  let last : Array[(String, Int, Int)] = []
+  match db.query_each(select + lower + (if indexed { filter } else { "" }) + " ORDER BY station, thread, n LIMIT ?", page_params, fn(r : sql::SqlRow) -> Bool {
+    count += 1
+    last.clear()
+    last.push((r.col_text(0), r.col_int(1), r.col_int(2)))
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  if last.length() > 0 {
+    let (end_st, end_th, end_n) = last[0]
+    let bounds = after.copy()
+    bounds.push(sql::SqlParam::Text(end_st))
+    bounds.push(sql::SqlParam::Int(end_th))
+    bounds.push(sql::SqlParam::Int(end_n))
+    let range = lower + " AND (station, thread, n) <= (?, ?, ?)"
+    if !indexed {
+      match db.run_typed("DELETE FROM entry_thing WHERE " + range, params=bounds) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    match db.run_typed("INSERT OR IGNORE INTO entry_thing " + select + range + filter, params=bounds) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    if count == n {
+      let end = [base_codec::json_str(end_st), base_codec::json_int(end_th), base_codec::json_int(end_n)]
+      match db.run_typed("UPDATE meta SET value = ? WHERE key = ?", params=[sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(end))), key]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => return sql::SqlResult::Ok(true)
+      }
+    }
+  }
+  match db.run_typed("DELETE FROM meta WHERE key = ?", params=[key]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  match db.exec("DROP INDEX IF EXISTS entry_things") {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok(false)
+  }
+}
+
+pub fn maint_entry_things(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  let step = maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { entry_thing_step_in(d, n) }), fn(more : Bool) -> Bool { more })
+  match step {
+    MaintStepped::More(false) => {
+      db.verified_tables.remove(ENTRY_THINGS_SEEN)
+      db.verified_tables.remove(ENTRY_THING_FILL_KEY)
+      db.verified_tables.set(ENTRY_THING_READY, true)
+    }
+    _ => ()
+  }
+  step
+}

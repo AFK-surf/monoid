@@ -2,10 +2,13 @@
 // signing in without Google: with an email alone, and through an OpenID provider of the operator's.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { digest, randomSecret, type Tokens } from "../src/auth.ts";
 import { routes, workerdConfig } from "../selfhost/config.ts";
-import { routeOf } from "../selfhost/router.ts";
-import { parseHeaders, serveFiles, typeOf, type StaticEnv } from "../selfhost/static.ts";
+import router, { routeOf, type RouterEnv } from "../selfhost/router.ts";
+import selfhostStatic, { parseHeaders, serveFiles, typeOf, type StaticEnv } from "../selfhost/static.ts";
 import { harness, OIDC_ISSUER } from "./harness.ts";
 
 type H = Awaited<ReturnType<typeof harness>>;
@@ -13,14 +16,16 @@ type Answer = Awaited<ReturnType<H["fetch"]>>;
 
 test("the config names none of still.fail's hosts: every name and key is read from the environment", () => {
   const config = workerdConfig();
+  assert.ok(config.includes('(name = "api", worker = (modules = [(name = "api.js", esModule = embed "workers/api.js"), (name = "rules.wasm", wasm = embed "workers/rules.wasm")]'));
   assert.doesNotMatch(config, /still\.fail|monoid\.build|youdid\.wtf|3720\.org|39\.105|cloudflareaccess/);
-  for (const name of ["PUBLIC_ORIGIN", "ADMIN_ORIGIN", "RELAY_URL", "AUTH_SIGNING_KEY", "GRANT_SIGNING_JWK", "OIDC_ISSUER", "EMAIL_FROM", "GCP_TELEMETRY", "FCM_SERVICE_ACCOUNT", "FCM_SERVICE_ACCOUNT_MORE", "APNS_KEY", "APNS_KEY_MORE", "MOVING"]) {
+  for (const name of ["PUBLIC_ORIGIN", "ADMIN_ORIGIN", "ORG_ORIGIN", "RELAY_URL", "AUTH_SIGNING_KEY", "GRANT_SIGNING_JWK", "OIDC_ISSUER", "EMAIL_FROM", "GCP_TELEMETRY", "FCM_SERVICE_ACCOUNT", "FCM_SERVICE_ACCOUNT_MORE", "APNS_KEY", "APNS_KEY_MORE", "MOVING"]) {
     assert.match(config, new RegExp(`\\(name = "${name}", fromEnvironment = "${name}"\\)`), name);
   }
   // Each of the API's Durable Objects, SQLite where its migration says so; the relay's own is not there (it is iroh-relay).
   for (const cls of ["Account", "Directory", "Station", "LoginAttempt", "LoginLimiter", "TelemetryLimiter", "RelayLoad", "ServiceStatus"]) {
     assert.match(config, new RegExp(`className = "${cls}", uniqueKey = "stillfail-cloud-${cls}", enableSql = true`), cls);
   }
+  assert.doesNotMatch(config, /name = "org", worker|service = "org"/);
   assert.doesNotMatch(config, /className = "Relay"/);
   // What the API may reach and what TLS it trusts are the operator's (run writes /site.capnp): never fixed here.
   assert.match(config, /\(name = "internet", network = \(allow = Site\.allow, deny = Site\.deny, tlsOptions = \(trustBrowserCas = true, trustedCertificates = Site\.trusted\)\)\)/);
@@ -37,9 +42,18 @@ test("the routes are the wrangler files' on the cloud's own hosts: the API's pat
   assert.equal(to("https://cloud.example/install-tui.sh?channel=beta"), "api");
   assert.equal(to("https://cloud.example/releases/station.json"), "api");
   assert.equal(to("https://cloud.example/"), "web");
+  for (const at of ["i", "i/en", "ps", "ps/en"]) assert.equal(to(`https://cloud.example/${at}`), "api");
+  for (const at of ["privacy", "en/privacy", "privacy?a=1"]) assert.equal(to(`https://cloud.example/${at}`), "api");
+  assert.equal(to("https://cloud.example/terms"), "web");
   assert.equal(to("https://cloud.example/w/1/s/2"), "web");
+  assert.equal(to("https://cloud.example/invite"), "web");
   assert.equal(to("https://admin.cloud.example/v1/admin/users"), "api");
   assert.equal(to("https://admin.cloud.example/users"), "admin");
+  const org = { ...env, ORG_ORIGIN: "https://org.cloud.example" };
+  assert.equal(to(org.ORG_ORIGIN), null);
+  assert.equal(routeOf(org, new URL("/v1/orgs", org.ORG_ORIGIN)), "api");
+  assert.equal(routeOf(org, new URL("/v1/events", org.ORG_ORIGIN)), "api");
+  assert.equal(routeOf(org, new URL("/org_x/stations", org.ORG_ORIGIN)), null);
   assert.equal(to("https://preview.cloud.example/_stillfail/frame"), "preview");
   assert.equal(to("https://preview.cloud.example/v1/me"), "preview", "the preview host has no API");
   assert.equal(to("https://elsewhere.example/v1/me"), null);
@@ -83,7 +97,7 @@ function site(files: Record<string, string>, handling: StaticEnv["HANDLING"]): S
 }
 
 test("a site's files are served as Cloudflare's assets are: pages without .html, a directory's index, its _headers, what is missing as its wrangler file says", async () => {
-  const files = { "/index.html": "<p>app", "/terms.html": "<p>terms", "/docs/index.html": "<p>docs", "/a.js": "1", "/404.html": "gone", "/_headers": "/a.js\n  Cache-Control: no-cache\n/x/*\n  X-Test: yes\n" };
+  const files = { "/index.html": "<p>app", "/terms.html": "<p>terms", "/docs/index.html": "<p>docs", "/a.js": "1", "/404.html": "gone", "/_headers": "/a.js\n  Cache-Control: no-cache\n/x/*\n  X-Test: yes\n/*\n  Strict-Transport-Security: max-age=31536000\n  X-Content-Type-Options: nosniff\n" };
   const spa = site(files, { html: "auto-trailing-slash", notFound: "single-page-application" });
   const get = async (env: StaticEnv, path: string) => {
     const answer = await serveFiles(new Request(`https://cloud.example${path}`), env);
@@ -102,6 +116,157 @@ test("a site's files are served as Cloudflare's assets are: pages without .html,
   assert.deepEqual(parseHeaders("# a comment\n/a\n  A: 1\n  B: two: 2\n"), [{ path: "/a", headers: [["A", "1"], ["B", "two: 2"]] }]);
   assert.equal(typeOf("/x.wasm"), "application/wasm");
   assert.equal(typeOf("/x.unknown"), "application/octet-stream");
+  // HSTS from _headers over HTTPS only: a cloud served over plain HTTP pins nothing, its other headers kept.
+  const secure = await serveFiles(new Request("https://cloud.example/a.js"), spa);
+  assert.equal(secure.headers.get("strict-transport-security"), "max-age=31536000");
+  assert.equal(secure.headers.get("x-content-type-options"), "nosniff");
+  const plain = await serveFiles(new Request("http://cloud.example/a.js"), spa);
+  assert.equal(plain.headers.get("strict-transport-security"), null);
+  assert.equal(plain.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(plain.headers.get("cache-control"), "no-cache");
+});
+
+test("selfhost static worker returns 400 on malformed percent-encoding and keeps valid encoded paths working", async () => {
+  const files = { "/index.html": "<p>app", "/foo%20bar.txt": "hello", "/.env": "secret", "/secret.txt": "nope" };
+  const webEnv: StaticEnv = { ...site(files, { html: "auto-trailing-slash", notFound: "single-page-application" }), SITE: "web" };
+  const previewEnv: StaticEnv = { ...site(files, { html: "none", notFound: "none" }), SITE: "preview" };
+  const unused = { fetch: async () => new Response("unexpected", { status: 500 }) } as unknown as Fetcher;
+  const routerEnv: RouterEnv = {
+    PUBLIC_ORIGIN: "https://cloud.example",
+    ADMIN_ORIGIN: "https://admin.cloud.example",
+    PREVIEW_ORIGIN: "https://preview.cloud.example",
+    ROUTES: routes(),
+    API: unused,
+    WEB: { fetch: (r: Request) => selfhostStatic.fetch(r, webEnv) } as unknown as Fetcher,
+    ADMIN: unused,
+    PREVIEW: { fetch: (r: Request) => selfhostStatic.fetch(r, previewEnv) } as unknown as Fetcher,
+  };
+
+  for (const bad of ["/%ZZ", "/%E0%A4%A", "/a%2"]) {
+    const direct = await serveFiles(new Request(`https://cloud.example${bad}`), webEnv);
+    assert.equal(direct.status, 400, bad);
+    assert.equal(await direct.text(), "Bad request", bad);
+
+    const head = await serveFiles(new Request(`https://cloud.example${bad}`, { method: "HEAD" }), webEnv);
+    assert.equal(head.status, 400, `HEAD ${bad}`);
+    assert.equal(await head.text(), "", `HEAD ${bad}`);
+
+    const viaWeb = await router.fetch(new Request(`https://cloud.example${bad}`), routerEnv);
+    assert.equal(viaWeb.status, 400, `router web ${bad}`);
+
+    const viaPreview = await router.fetch(new Request(`https://preview.cloud.example${bad}`), routerEnv);
+    assert.equal(viaPreview.status, 400, `router preview ${bad}`);
+  }
+
+  const valid = await router.fetch(new Request("https://cloud.example/foo%20bar.txt"), routerEnv);
+  assert.equal(valid.status, 200);
+  assert.equal(valid.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(await valid.text(), "hello");
+
+  const encodedDot = await router.fetch(new Request("https://preview.cloud.example/%2eenv"), routerEnv);
+  assert.equal(encodedDot.status, 404);
+  const encodedTraversal = await router.fetch(new Request("https://preview.cloud.example/%2e%2e%2fsecret.txt"), routerEnv);
+  assert.equal(encodedTraversal.status, 404);
+});
+
+test("selfhost static serveFiles returns empty bodies on HEAD 404 and transient upstream errors", async () => {
+  const missingEnv: StaticEnv = {
+    FILES: {
+      fetch: async (r: Request) => new URL(r.url).pathname === "/err" ? new Response("down", { status: 503 }) : new Response("missing", { status: 404 }),
+    } as unknown as Fetcher,
+    SITE: "preview",
+    HANDLING: { html: "none", notFound: "none" },
+    PUBLIC_ORIGIN: "https://cloud.example",
+  };
+  const head404 = await serveFiles(new Request("https://preview.cloud.example/missing", { method: "HEAD" }), missingEnv);
+  assert.equal(head404.status, 404);
+  assert.equal(await head404.text(), "", "HEAD 404 must not carry a body");
+
+  const head503 = await serveFiles(new Request("https://preview.cloud.example/err", { method: "HEAD" }), missingEnv);
+  assert.equal(head503.status, 503);
+  assert.equal(await head503.text(), "", "HEAD transient upstream error must not carry a body");
+});
+
+test("selfhost static worker omits stale Content-Length and ETag on preview-rewritten HTML GET and HEAD", async (t) => {
+
+  const html = "<!doctype html><html><head><title>App</title></head><body>hi</body></html>";
+  const js = "console.log(1);";
+  const workerSource = [
+    'import staticWorker from "./selfhost/static.ts";',
+    `const html = ${JSON.stringify(html)};`,
+    `const js = ${JSON.stringify(js)};`,
+    "const files = {",
+    "  async fetch(req: Request) {",
+    "    const path = new URL(req.url).pathname;",
+    '    if (path === "/index.html") {',
+    '      return new Response(req.method === "HEAD" ? null : html, {',
+    '        status: 200, headers: { "content-type": "text/html", "content-length": String(html.length) },',
+    "      });",
+    "    }",
+    '    if (path === "/app.js") {',
+    '      return new Response(req.method === "HEAD" ? null : js, {',
+    '        status: 200, headers: { "content-type": "text/javascript", "content-length": String(js.length) },',
+    "      });",
+    "    }",
+    '    if (path === "/_headers") return new Response("/*\\n  ETag: \\"rule-v1\\"\\n", { status: 200 });',
+    '    return new Response("missing", { status: 404 });',
+    "  },",
+    "};",
+    "export default {",
+    "  fetch(request: Request) {",
+    "    return staticWorker.fetch(request, {",
+    "      FILES: files as unknown as Fetcher,",
+    '      SITE: "web",',
+    '      HANDLING: { html: "auto-trailing-slash", notFound: "single-page-application" },',
+    '      PUBLIC_ORIGIN: "https://cloud.example",',
+    '      PREVIEW_ORIGIN: "https://preview.cloud.example",',
+    "    });",
+    "  },",
+    "};",
+  ].join("\n");
+  const script = (await build({
+    stdin: { contents: workerSource, resolveDir: fileURLToPath(new URL("..", import.meta.url)), loader: "ts" },
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    external: ["node:*"],
+    conditions: ["workerd", "worker", "browser"],
+  })).outputFiles[0].text;
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    modules: true,
+    script,
+    compatibilityDate: "2026-09-08",
+    compatibilityFlags: ["nodejs_compat"],
+  }));
+  t.after(async () => {
+    await mf.dispose();
+  });
+
+  const getHtml = await mf.dispatchFetch("https://cloud.example/");
+  assert.equal(getHtml.status, 200);
+  assert.equal(getHtml.headers.get("content-length"), null);
+  assert.equal(getHtml.headers.get("etag"), null, "rewritten HTML must not keep pre-rewrite ETag");
+  const body = await getHtml.text();
+  assert.equal(body, '<!doctype html><html><head><meta name="stillfail-preview" content="https://preview.cloud.example"><title>App</title></head><body>hi</body></html>');
+  assert.ok(body.length > html.length);
+
+  const headHtml = await mf.dispatchFetch("https://cloud.example/", { method: "HEAD" });
+  assert.equal(headHtml.status, 200);
+  assert.equal(headHtml.headers.get("content-length"), null, "HEAD HTML must not report pre-injection Content-Length");
+  assert.equal(headHtml.headers.get("etag"), null, "HEAD HTML must not keep pre-rewrite ETag");
+  assert.equal(await headHtml.text(), "");
+
+  const getJs = await mf.dispatchFetch("https://cloud.example/app.js");
+  assert.equal(getJs.status, 200);
+  assert.equal(getJs.headers.get("etag"), '"rule-v1"');
+  assert.equal(await getJs.text(), js);
+
+  const headJs = await mf.dispatchFetch("https://cloud.example/app.js", { method: "HEAD" });
+  assert.equal(headJs.status, 200);
+  assert.equal(headJs.headers.get("content-length"), String(js.length));
+  assert.equal(headJs.headers.get("etag"), '"rule-v1"');
+  assert.equal(await headJs.text(), "");
 });
 
 /** The cloud's sign-in page for a browser, from its start. */
@@ -243,6 +408,19 @@ test("a workspace open to sign-in gives each the role the OpenID provider gives 
     assert.equal(await role(await signIn("dan", "admin")), "admin");
     assert.equal(await role(await signIn("owner", "admin")), "owner", "its last owner");
     assert.equal(await role(owner), "owner");
+  } finally {
+    await h.close();
+  }
+});
+
+test("the organization origin is rejected without the enterprise plugin", async () => {
+  const h = await harness();
+  try {
+    const account = await h.login("alice");
+    const get = (path: string) => h.fetchWorker("api", "https://org.relay.example" + path, { headers: { authorization: `Bearer ${account.access_token}` } });
+    const res = await get("/v1/orgs");
+    assert.equal(res.status, 421);
+    assert.deepEqual(await res.json(), { error: "invalid_origin" });
   } finally {
     await h.close();
   }

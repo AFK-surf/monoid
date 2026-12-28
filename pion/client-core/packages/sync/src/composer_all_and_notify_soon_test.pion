@@ -1,0 +1,329 @@
+// Every edit of a draft (`composer.add`, `quote`, `comment`, `unquote`, `remove`, `append`, `carry`, `restore`,
+// `draft.put` with its `value`) and `notify.set` write in the account's deferred batch (`in_soon_tx`), on real SQLite
+// (`sqlite_shell`): nothing committed in the call, read at once on the core's own handle, durable once the batch commits
+// (its deadline, `flush_soon`, the core stopping). What no draft keeps (`composer.focused`, `composer.error`,
+// `composer.starting`, a file's bytes sent so far, `went`) writes nothing at all, neither opening the batch nor
+// committing one open, its pages told as ever. `persist_draft` still commits at once, and a draft moved to another
+// station is never put back under the key it left by a batch lost after. With `COMPOSER_ALL_SOON_BENCH=1`, a draft's
+// round of edits on a WAL file on disk (`WciShell`) as it was (each a bare commit) and as it is, `synchronous` FULL and
+// NORMAL, one `CAS` line each.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn cas_call(core : ClientCore, id : Int, call : String, params : String, bytes : Option[Bytes] = None) -> String {
+  let line = "{\"id\":" + id.to_string() + ",\"call\":\"" + call + "\",\"params\":" + params + "}"
+  match core.handle_wire(line, bytes=bytes) {
+    Some((txt, _)) => txt
+    None => ""
+  }
+}
+
+fn cas_ok(core : ClientCore, id : Int, call : String, params : String, bytes : Option[Bytes] = None) -> Unit {
+  let said = cas_call(core, id, call, params, bytes=bytes)
+  fst_must(said.contains("\"ok\""), call + " answered: " + said)
+}
+
+/// The draft of `chat` as `db` reads it: its JSON, or "" where none.
+fn cas_draft(db : sql::Sql, station : String, chat : String) -> String {
+  match store::get_draft(db, station, chat) {
+    sql::SqlResult::Ok(Some(row)) => row.json
+    sql::SqlResult::Ok(None) => ""
+    sql::SqlResult::Err(e) => panic("composer all soon: get_draft: " + e.message)
+  }
+}
+
+/// The draft of `chat` another connection reads of the disk.
+fn cas_disk(r : FstRig, station : String, chat : String) -> String {
+  let other = prb_open(r.s, r.name)
+  let d = cas_draft(other, station, chat)
+  other.close()
+  d
+}
+
+fn cas_notify(db : sql::Sql) -> String {
+  match store::get_account_doc(db, "notify") {
+    sql::SqlResult::Ok(Some(raw)) => raw
+    sql::SqlResult::Ok(None) => ""
+    sql::SqlResult::Err(e) => panic("composer all soon: notify: " + e.message)
+  }
+}
+
+fn cas_disk_notify(r : FstRig) -> String {
+  let other = prb_open(r.s, r.name)
+  let n = cas_notify(other)
+  other.close()
+  n
+}
+
+/// Each statement since `from` that writes, or begins, keeps or ends a transaction.
+fn cas_writes(s : sqlite_shell::SqliteShell, from : Int) -> Array[String] {
+  let out : Array[String] = []
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    let mut tx = false
+    for head in ["BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "begin", "commit", "rollback", "savepoint", "release"] {
+      if q.starts_with(head) { tx = true }
+    }
+    if tx || fst_write_head(q) {
+      out.push(q)
+    }
+  }
+  out
+}
+
+fn cas_version(core : ClientCore, key : String) -> Int {
+  match core.composers.try_state_for(key) {
+    Some(s) => s.version
+    None => panic("composer all soon: no state of " + key)
+  }
+}
+
+fn cas_quote(key : String, qid : String, words : String) -> String {
+  "{\"key\":\"" + key + "\",\"quote\":{\"author\":\"Ann\",\"text\":\"" + words + "\"},\"id\":\"" + qid + "\",\"focus\":true}"
+}
+
+test "every edit of a draft and notify.set in the batch: no commit, read at once, durable as the batch commits" {
+  let r = fst_rig("cas-edits")
+  let core = r.core
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  let k8 = cts_key("k8")
+  let k7 = cts_key("k7")
+  fst_pending(core, "heard:cas")
+  let from = r.s.ran.length()
+  let commits_before = core.db.soon_commit_count()
+  // composer.add: one already up, one with its bytes beside the call, set going up at once (`went(0)`)
+  cas_ok(core, 10, "composer.add", "{\"key\":\"" + k8 + "\",\"station\":\"" + DL_ST + "\",\"files\":[{\"id\":\"d1\",\"name\":\"d1.txt\",\"size\":3,\"done\":{\"path\":\"uploads/d1.txt\",\"name\":\"d1.txt\",\"size\":3}},{\"id\":\"f1\",\"name\":\"f1.txt\",\"size\":5,\"blob\":{\"hostBytes\":[0,5]}}]}", bytes=Some("hello".to_bytes()))
+  match core.composers.file_of("f1") {
+    Some(f) => fst_must(f.sent == Some(0L), "f1 set going up (went(0))")
+    None => panic("composer all soon: f1 not added")
+  }
+  fst_must(cas_draft(core.db, DL_ST, "k8").contains("uploads/d1.txt"), "add read at once")
+  cas_ok(core, 11, "composer.quote", cas_quote(k8, "q1", "quoted words"))
+  fst_must(cas_draft(core.db, DL_ST, "k8").contains("quoted words"), "quote read at once")
+  cas_ok(core, 12, "composer.comment", "{\"key\":\"" + k8 + "\",\"id\":\"q1\",\"comment\":\"my note\"}")
+  fst_must(cas_draft(core.db, DL_ST, "k8").contains("my note"), "comment read at once")
+  cas_ok(core, 13, "composer.quote", cas_quote(k8, "q2", "second quote"))
+  cas_ok(core, 14, "composer.unquote", "{\"key\":\"" + k8 + "\",\"id\":\"q2\"}")
+  fst_must(!cas_draft(core.db, DL_ST, "k8").contains("second quote"), "unquote read at once")
+  cas_ok(core, 15, "composer.append", "{\"key\":\"" + k8 + "\",\"words\":\"appended words\"}")
+  fst_must(cas_draft(core.db, DL_ST, "k8").contains("appended words"), "append read at once")
+  cas_ok(core, 16, "composer.remove", "{\"key\":\"" + k8 + "\",\"id\":\"d1\"}")
+  fst_must(!cas_draft(core.db, DL_ST, "k8").contains("uploads/d1.txt"), "remove read at once")
+  // composer.carry: two drafts written in one call, neither committed
+  cas_ok(core, 17, "composer.carry", "{\"key\":\"" + k8 + "\",\"to\":\"" + k7 + "\"}")
+  fst_must(cas_draft(core.db, DL_ST, "k7").contains("appended words") && cas_draft(core.db, DL_ST, "k8") == "", "carry read at once")
+  // composer.take then composer.restore (a send that failed)
+  let taken = cas_call(core, 18, "composer.take", "{\"key\":\"" + k7 + "\"}")
+  fst_must(taken.contains("appended words") && cas_draft(core.db, DL_ST, "k7") == "", "taken: " + taken)
+  let back = cas_call(core, 19, "composer.restore", "{\"key\":\"" + k7 + "\"}")
+  fst_must(back.contains("\"back\":true") && cas_draft(core.db, DL_ST, "k7").contains("appended words"), "restored: " + back)
+  // draft.put with its value, and notify.set
+  cas_ok(core, 20, "draft.put", "{\"station\":\"" + DL_ST + "\",\"chat\":\"k8\",\"value\":{\"text\":\"put value\"}}")
+  fst_must(cas_draft(core.db, DL_ST, "k8").contains("put value"), "draft.put read at once")
+  cas_ok(core, 21, "notify.set", "{\"preview\":false}")
+  fst_must(cas_notify(core.db).contains("\"preview\":false"), "notify read at once: " + cas_notify(core.db))
+  // nothing committed of it all, the batch still open, nothing on the disk yet
+  let commits = fst_commits(r.s, from, true)
+  fst_must(commits == 0, "no commit in the calls, got " + commits.to_string())
+  fst_must(core.db.has_soon_open() && core.db.soon_commit_count() == commits_before, "the batch still open")
+  fst_must(core.composers.draft_saves.length() == 0, "nothing left pending")
+  // its deadline: committed on the owner's turn, everything durable
+  r.rt.advance(HISTORY_FLUSH_MS)
+  let _ = r.rt.run_ready()
+  fst_ok(core.db.flush_due_soon(), "due")
+  fst_must(!core.db.has_soon_open() && core.db.soon_commit_count() == commits_before + 1L, "one commit, by its deadline")
+  let d7 = cas_disk(r, DL_ST, "k7")
+  fst_must(d7.contains("appended words") && d7.contains("my note") && !d7.contains("second quote") && !d7.contains("uploads/d1.txt"), "k7 durable: " + d7)
+  fst_must(cas_disk(r, DL_ST, "k8").contains("put value"), "k8 durable: " + cas_disk(r, DL_ST, "k8"))
+  fst_must(cas_disk_notify(r).contains("\"preview\":false"), "notify durable: " + cas_disk_notify(r))
+  core.composers.draft_soon_settle()
+  fst_must(core.composers.draft_soon.length() == 0, "let go of as it commits")
+  // (an edit with no batch open opens one, committed as the core stops)
+  let from2 = r.s.ran.length()
+  cas_ok(core, 22, "composer.quote", cas_quote(k8, "q3", "stopping quote"))
+  cas_ok(core, 23, "notify.set", "{\"preview\":true}")
+  fst_must(fst_commits(r.s, from2, false) == 0 && core.db.has_soon_open(), "one opened, nothing committed")
+  core.stop()
+  fst_must(!core.db.has_soon_open(), "the core stopping commits it")
+  fst_must(cas_disk(r, DL_ST, "k8").contains("stopping quote") && cas_disk_notify(r).contains("\"preview\":true"), "durable as the core stops")
+  r.s.dispose()
+}
+
+test "what no draft keeps writes nothing: focused, error, starting and a file's bytes sent, the pages told as ever" {
+  let r = fst_rig("cas-ui")
+  let core = r.core
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  let k8 = cts_key("k8")
+  let key = core.composers.alias_keys(k8)[0]
+  cas_ok(core, 10, "composer.quote", cas_quote(k8, "q1", "quoted words"))
+  cas_ok(core, 11, "composer.add", "{\"key\":\"" + k8 + "\",\"station\":\"" + DL_ST + "\",\"files\":[{\"id\":\"f1\",\"name\":\"f1.bin\",\"size\":5,\"blob\":{\"hostBytes\":[0,5]}}]}", bytes=Some("hello".to_bytes()))
+  fst_ok(core.db.flush_soon(), "the draft durable")
+  let kept = cas_draft(core.db, DL_ST, "k8")
+  let told : Array[String] = []
+  let tell = core.composers.on_tell
+  core.composers.on_tell = fn(keys : Array[String]) -> Unit {
+    for k in keys { told.push(k) }
+    tell(keys)
+  }
+  // with no batch open: none opened
+  let from = r.s.ran.length()
+  let v0 = cas_version(core, key)
+  cas_ok(core, 12, "composer.focused", "{\"key\":\"" + k8 + "\"}")
+  cas_ok(core, 13, "composer.error", "{\"key\":\"" + k8 + "\",\"error\":\"it broke\"}")
+  cas_ok(core, 14, "composer.starting", "{\"key\":\"" + k8 + "\",\"starting\":true}")
+  let w1 = cas_writes(r.s, from)
+  fst_must(w1.length() == 0, "no batch open: nothing written: " + w1.join(" | "))
+  fst_must(!core.db.has_soon_open(), "no batch opened")
+  fst_must(cas_version(core, key) == v0 + 3 && told.length() >= 3, "counted and told: " + told.length().to_string())
+  match core.composers.try_state_for(key) {
+    Some(s) => fst_must(s.focus.is_none() && s.error == Some("it broke") && s.starting, "held in memory")
+    None => panic("composer all soon: no state")
+  }
+  // with a batch open: neither written in it nor committed
+  fst_pending(core, "heard:cas-ui")
+  let commits = core.db.soon_commit_count()
+  let from2 = r.s.ran.length()
+  let v1 = cas_version(core, key)
+  let told1 = told.length()
+  cas_ok(core, 15, "composer.error", "{\"key\":\"" + k8 + "\"}")
+  cas_ok(core, 16, "composer.starting", "{\"key\":\"" + k8 + "\",\"starting\":false}")
+  // (its bytes sent so far, as the upload's `went` says them: ten steps)
+  for i in 1..=10 {
+    let n = (i * 65536).to_int64()
+    core.composer_told(core.composers.patch_file("f1", fn(f : ComposerFile) -> ComposerFile { file_with(f, Some(n), f.done, f.error, f.waits) }, persist=false))
+  }
+  let w2 = cas_writes(r.s, from2)
+  fst_must(w2.length() == 0, "batch open: nothing written: " + w2.join(" | "))
+  fst_must(core.db.has_soon_open() && core.db.soon_commit_count() == commits, "the batch left as it was")
+  fst_must(cas_version(core, key) == v1 + 12 && told.length() >= told1 + 12, "each counted and told")
+  match core.composers.file_of("f1") {
+    Some(f) => fst_must(f.sent == Some(655360L), "its bytes sent held in memory")
+    None => panic("composer all soon: no f1")
+  }
+  fst_must(cas_draft(core.db, DL_ST, "k8") == kept, "the draft kept as it was")
+  fst_ok(core.db.flush_soon(), "flush")
+  fst_must(cas_disk(r, DL_ST, "k8") == kept, "the disk as it was")
+  r.s.dispose()
+}
+
+test "persist_draft commits at once; a draft moved away is never put back by a batch lost after" {
+  let r = fst_rig("cas-move")
+  let core = r.core
+  let k8 = cts_key("k8")
+  let key = core.composers.alias_keys(k8)[0]
+  fst_pending(core, "heard:cas-move")
+  cas_ok(core, 10, "composer.append", "{\"key\":\"" + k8 + "\",\"words\":\"to persist\"}")
+  fst_must(core.db.has_soon_open(), "in the batch")
+  match core.composers.persist_draft(key) {
+    Ok(_) => ()
+    Err(e) => panic("composer all soon: persist_draft: " + e.message)
+  }
+  fst_must(!core.db.has_soon_open() && cas_disk(r, DL_ST, "k8").contains("to persist"), "persist_draft: durable at once")
+  // an edit in the batch, then the chat moved to another station
+  fst_pending(core, "heard:cas-move2")
+  cas_ok(core, 11, "composer.append", "{\"key\":\"" + k8 + "\",\"words\":\"to move\"}")
+  fst_must(core.composers.draft_soon.length() == 1, "the edit held in the batch")
+  let dest = DL_ST + "-next"
+  fst_must(core.composers.move_draft(DL_ST, dest, "k8"), "moved")
+  fst_must(core.composers.draft_soon.get(key).is_none(), "the key it left let go of")
+  fst_must(cas_draft(core.db, DL_ST, "k8") == "" && cas_draft(core.db, dest, "k8").contains("to move"), "moved on the core's handle")
+  // a later batch lost, then what it held saved again
+  fst_pending(core, "heard:cas-move3")
+  let noop = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }
+  let lost = core.db.in_soon_tx(noop, fn(b : sql::Burst) -> sql::SqlResult[Int] { b.run("INSERT INTO no_such_table (k) VALUES (1)") })
+  fst_must(lost is sql::SqlResult::Err(_) && !core.db.has_soon_open(), "the batch rolled back")
+  core.composers.draft_soon_settle()
+  core.composers.flush_draft_saves()
+  fst_must(core.composers.draft_saves.length() == 0 && core.composers.draft_soon.length() == 0, "nothing left pending")
+  fst_ok(core.db.flush_soon(), "flush")
+  fst_must(cas_draft(core.db, DL_ST, "k8") == "" && cas_disk(r, DL_ST, "k8") == "", "the key it left stays empty: " + cas_disk(r, DL_ST, "k8"))
+  fst_must(cas_disk(r, dest, "k8").contains("to move"), "durable where it went: " + cas_disk(r, dest, "k8"))
+  r.s.dispose()
+}
+
+let CAS_ROUNDS : Int = 50
+let CAS_STEPS : Int = 10
+
+/// `CAS_ROUNDS` rounds on a WAL file on disk, at `sync`, a station's write left in the batch before each: `add` of a
+/// file already up, its bytes sent (`went`: 0 and `CAS_STEPS` steps), `quote`, `remove`, `carry` and `notify.set`. As it
+/// was (`soon` false): each a bare write, `went` too. The commits the calls made themselves, the median and p90 µs of a
+/// round, and the µs of the commits after them all.
+fn cas_run(soon : Bool, sync : String) -> (Int, Int64, Int64, Int64) {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let s = wci_shell(rt)
+  let core = fsb_core(rt, s, "acct-cas-" + (if soon { "soon" } else { "bare" }) + "-" + sync)
+  let _ = core.db.exec("PRAGMA synchronous = " + sync)
+  let _ = core.db.flush_soon()
+  if !soon {
+    core.composers.soon = None
+  }
+  let keys = [core.composers.alias_keys(cts_key("k8"))[0], core.composers.alias_keys(cts_key("k7"))[0]]
+  let noop = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }
+  let took : Array[Int64] = []
+  let mut commits = 0
+  let mut flush = 0L
+  for i in 0..<CAS_ROUNDS {
+    let _ = core.db.run_soon("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [base_codec::json_str("heard:cas"), base_codec::json_str(i.to_string())], noop)
+    let from_key = keys[i % 2]
+    let to_key = keys[(i + 1) % 2]
+    let fid = "f" + i.to_string()
+    let from = s.ran.length()
+    let batches = core.db.soon_commit_count()
+    let t0 = clock_monotonic_us()
+    let files = [base_codec::json_obj([
+      ("id", base_codec::json_str(fid)),
+      ("name", base_codec::json_str(fid + ".txt")),
+      ("size", base_codec::json_int(3)),
+      ("done", base_codec::json_obj([("path", base_codec::json_str("uploads/" + fid + ".txt")), ("name", base_codec::json_str(fid + ".txt"))])),
+    ])]
+    match core.composers.add(from_key, DL_ST, files) {
+      Ok(_) => ()
+      Err(e) => panic("composer all soon bench: add: " + e.message)
+    }
+    for step in 0..=CAS_STEPS {
+      let n = (step * 65536).to_int64()
+      let _ = core.composers.patch_file(fid, fn(f : ComposerFile) -> ComposerFile { file_with(f, Some(n), f.done, f.error, f.waits) }, persist=!soon)
+    }
+    let _ = core.composers.quote(from_key, base_codec::json_obj([("author", base_codec::json_str("Ann")), ("text", base_codec::json_str("round " + i.to_string()))]), "q" + i.to_string(), false)
+    let _ = core.composers.remove(from_key, fid)
+    let _ = core.composers.carry(from_key, to_key)
+    let raw = "{\"on\":true,\"preview\":" + (if i % 2 == 0 { "false" } else { "true" }) + "}"
+    if soon {
+      let _ = cas_call(core, 100 + i, "notify.set", raw)
+    } else {
+      let _ = store::put_account_doc(core.db, "notify", raw)
+    }
+    took.push(clock_monotonic_us() - t0)
+    // (the batch committed under a bare write is not in `ran`: counted by the handle)
+    commits += fsb_commits(s.ran, from, true) + (core.db.soon_commit_count() - batches).to_int()
+    let t1 = clock_monotonic_us()
+    let _ = core.db.flush_soon()
+    flush += clock_monotonic_us() - t1
+    let _ = rt.run_ready()
+  }
+  s.dispose()
+  let sorted = pts_sorted(took)
+  (commits, sorted[sorted.length() / 2], sorted[sorted.length() * 9 / 10], flush)
+}
+
+test "composer all soon bench: a draft's edits and notify.set on a WAL file, bare commits against the deferred batch" {
+  if !fsb_on("COMPOSER_ALL_SOON_BENCH") {
+    return
+  }
+  for sync in ["FULL", "NORMAL"] {
+    for soon in [false, true] {
+      let (commits, p50, p90, flush) = cas_run(soon, sync)
+      fsb_say("CAS mode=" + (if soon { "soon" } else { "bare" }) + " sync=" + sync + " rounds=" + CAS_ROUNDS.to_string() + " fg_commits=" + commits.to_string() + " p50_round_us=" + p50.to_string() + " p90_round_us=" + p90.to_string() + " flush_total_us=" + flush.to_string())
+      if soon {
+        fst_must(commits == 0, "deferred: no commit in the calls, got " + commits.to_string())
+      } else {
+        fst_must(commits >= CAS_ROUNDS * (CAS_STEPS + 6), "bare: a commit each, got " + commits.to_string())
+      }
+    }
+  }
+}

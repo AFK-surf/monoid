@@ -1,0 +1,72 @@
+import "codec"
+import "collections"
+import "sfbase"
+import "settings"
+import "sffixture"
+import "ui"
+import "utf16"
+
+// A message of two lines written in a window so short that the composer shows one (560 wide, Android, the system's words
+// twice their size, the messages' 130% and their lines apart: one line from 219 down, two from 220): kept, saved and sent
+// with its line break, however it comes in, and nothing sent before the key is pressed.
+
+///|
+fn short_window_message(h : Double, mode : String) -> Unit {
+  let (w,platform,scale) = (560.0,2,2.0)
+  new_run()
+  let raw = sffixture::fixture("chat")
+  let saves : Array[String] = []
+  let sent : Array[String] = []
+  let src = sfbase::Source::{ ..raw, call: fn(k,p,d) {
+    if k=="composer.text" { saves.push(settings::text(Some(p),"text")) }
+    if k=="chat.send" { sent.push(settings::text(Some(p),"text")) } else { (raw.call)(k,p,d) }
+  } }
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c,src) }, tree=app_tree(src), w=390.0,h=844.0,platform=platform,env=[("STILLFAIL_LOOK","comma")])
+  t.run_for(ui::move_most_ms)
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("typography",codec::Json::Object(collections::ordered_map_from_array([("textSize",codec::to_json(130)),("lineHeight",codec::Json::String("relaxed"))])))])),fn(_){})
+  t.run_for(ui::move_most_ms)
+  cr_open_field(t)
+  t.set_font_scale(scale)
+  t.resize(w,h)
+  t.run_for(ui::move_most_ms)
+  let d = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
+  if !d.field.focused() { panic("no active composer") }
+  let expected = "甲\n乙"
+  match mode {
+    "paste" => t.paste(expected)
+    "keyboard" => t.ime_state_op(expected,3,3,0,0,expected)
+    _ => {
+      t.type_text("甲")
+      t.key(ui::key_enter,mods=if mode=="shift" { 1 } else { 0 })
+      t.type_text("乙")
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  let value = d.field.text()
+  let keep = d.text.get()
+  let saved = if saves.length()>0 { saves[saves.length()-1] } else { "?" }
+  let premature = sent.length()
+  if mode=="paste" || mode=="keyboard" {
+    t.key(ui::key_of_char('z'),mods=ui::mod_ctrl)
+    t.draw()
+    if d.field.text()!="" || d.field.selection()!=(0,0) { panic("undo must return to empty") }
+    t.key(ui::key_of_char('z'),mods=ui::mod_ctrl | 1)
+    t.draw()
+    if d.field.text()!=value { panic("redo changed text") }
+  }
+  t.run_for(ui::move_most_ms)
+  tap_send(t)
+  let delivery = if sent.length()>0 { sent[0] } else { "?" }
+  t.dispose()
+  if value!=expected || keep!=expected || saved!=expected || delivery!=expected || premature!=0 || sent.length()!=1 {
+    panic("height=\{h} via=\{mode} field=\{utf16::debug_quote(value)} draft=\{utf16::debug_quote(keep)} saved=\{utf16::debug_quote(saved)} chat.send=\{utf16::debug_quote(delivery)} count=\{sent.length()} early=\{premature}")
+  }
+}
+
+///|
+test "a short window's composer of one line keeps a message's line breaks: pasted, told by the input method, Enter and Shift+Enter" {
+  for h in [210.0, 219.0, 220.0] {
+    for mode in ["paste", "keyboard", "enter", "shift"] { short_window_message(h, mode) }
+  }
+}

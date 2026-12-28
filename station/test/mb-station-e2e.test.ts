@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Server } from "node:net";
 import { createServer as httpServer, request } from "node:http";
 import os, { tmpdir } from "node:os";
@@ -15,11 +15,13 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { deflateSync } from "node:zlib";
+import { type ChildProcessRow, childProcesses } from "./child-processes.ts";
 import { NO_STATION, mbStationBinary, readerEnv } from "./mb-harness.ts";
-import { Store } from "../src/store/store.ts";
+import { insert } from "./support/store/fresh.ts";
+import { givenElsewhere } from "./prereq.ts";
 
 const binary = mbStationBinary();
-const skip = binary === null ? NO_STATION : process.platform === "win32" ? "the launcher's descriptors are Unix's" : false;
+const skip = process.platform === "win32" ? "the launcher's descriptors are Unix's" : givenElsewhere(binary, NO_STATION);
 
 const dirs: string[] = [];
 // (short: a Unix socket's path is at most 104 bytes on macOS)
@@ -284,23 +286,22 @@ test("run: ready, serving, its heartbeat, the loopback port, the status socket, 
   assert.equal(anonymous.status, 401);
   assert.deepEqual(JSON.parse(anonymous.body), { error: "unknown session token" });
   assert.equal((await get(mcp.port, "/health")).status, 200);
-  // the store it opened, the schema made: a session the TypeScript's store writes there is the status socket's
-  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
-  store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: data, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
-  store.setRunning("s1", true);
+  // the store it opened, the schema made: a session written there is the status socket's
+  const store = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5_000 });
+  const since = Date.now();
+  insert(store, "sessions", { key: "s1", connect: "ember", scope: "thread", runtime: "claude", profile: "cc", workspace: data, token: "t1", running: 1, created_at: since, last_active_at: since });
   // its token is the door's bearer: the endpoint's methods, and the agents' tools
   const init = JSON.parse((await get(mcp.port, "/mcp", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }), "t1")).body);
   assert.equal(init.result.serverInfo.name, "still.fail");
   const tools = JSON.parse((await get(mcp.port, "/mcp", JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }), "t1")).body).result.tools.map((t: { name: string }) => t.name);
   for (const core of ["chat_post", "chat_state", "chat_history", "chat_list", "chat_read", "session_send", "chat_create", "chat_archive", "chat_configure", "job_start", "job_list", "job_log", "job_stop", "station_list", "station_task", "station_file", "search", "skill_read", "workspace_limit", "secret_list", "feishu_api", "slack_api"]) assert.ok(tools.includes(core), `${core} listed: ${tools.join(",")}`);
   for (const hidden of ["station_retire", "adb_devices", "phone_use", "secret_reask"]) assert.ok(!tools.includes(hidden), `${hidden} hidden: ${tools.join(",")}`);
-  const running = store.runningSessions();
   const status = JSON.parse((await get({ socket: join(data, "run", "status.sock") }, "/v1/status")).body);
   assert.equal(status.version, "0.1.9400");
   assert.equal(status.enrolled, false);
   assert.deepEqual(status.agents, { busy: 1, warm: 0, total: 1 });
   assert.equal(status.tasks[0].session, "s1");
-  assert.deepEqual([status.tasks[0].title, status.tasks[0].since], [running[0]!.title, running[0]!.lastActiveAt]);
+  assert.deepEqual([status.tasks[0].title, status.tasks[0].since], [null, since]);
   assert.equal((await get({ socket: join(data, "run", "status.sock") }, "/healthz")).body, "ok\n");
   store.close();
   // `stillfail status` while it runs (the launcher's station.json, as the launcher writes it)
@@ -353,21 +354,23 @@ test("run: ready, serving, its heartbeat, the loopback port, the status socket, 
 test("run: a stop lets go of run/hub.json only once its sessions are let go, so a station started meanwhile waits for it", { skip: skip || (process.platform === "win32" ? "its children held by SIGSTOP" : false) }, async () => {
   const data = fresh("held");
   const app = fresh("app");
+  // seed on-disk export state so `Copies::has_replica_work()` triggers an initial pass and spawns `--builder replica-export`
+  mkdirSync(join(data, "replica", "own"), { recursive: true });
   const a = await launch(data, app);
   await a.next("ready", (m) => m.ready === true);
   await a.next("mcp", (m) => m.serving === "mcp");
   assert.equal(JSON.parse(readFileSync(join(data, "run", "hub.json"), "utf8")).pid, a.child.pid);
   // its winding down held: its processes (the sessions' program, the readers) stopped, so letting go of them waits
-  // (one that ended since `ps` looked, a short command of its own, is left out); `copies.start()` spawns
-  // `--builder replica-export` only after `door_ready`, and it is the one `wait_live_p5_5_closed()` awaits on stop: wait for it
-  let rows: string[][] = [];
+  // (one that ended since `ps` looked, a short command of its own, is left out); with `replica/own` present,
+  // `copies.start()` triggers `--builder replica-export` after `door_ready`, and it is the one `wait_live_p5_5_closed()` awaits on stop: wait for it
+  let rows: ChildProcessRow[] = [];
   for (let i = 0; i < 250; i++) {
-    rows = spawnSync("ps", ["-A", "-o", "pid=,ppid=,command="], { encoding: "utf8" }).stdout.split("\n").map((l) => l.trim().split(/\s+/)).filter((r) => r[1] === String(a.child.pid));
-    if (rows.some((r) => r.includes("replica-export"))) break;
+    rows = childProcesses(a.child.pid!);
+    if (rows.some((r) => r.command.includes("--builder replica-export"))) break;
     await new Promise((r) => setTimeout(r, 20));
   }
-  assert.ok(rows.some((r) => r.includes("replica-export")), `its processes (waiting for replica-export): ${JSON.stringify(rows)}`);
-  const kids = rows.map((r) => Number(r[0])).filter((k) => {
+  assert.ok(rows.some((r) => r.command.includes("--builder replica-export")), `its processes (waiting for replica-export): ${JSON.stringify(rows)}`);
+  const kids = rows.map((r) => r.pid).filter((k) => {
     try {
       process.kill(k, "SIGSTOP");
       return true;

@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "proc"
 import "station_cloud"
@@ -14,13 +15,29 @@ extern "C" fn usleep(us : Int) -> Int
 
 let PRESENCE_STDIN_MOST : Int = 67108864
 
+// A tool process's input waiting for its writer, changed in place only while `stdin_mu` is held: the queue never
+// leaves the lock, and a chunk taken from it leaves no slot behind.
 struct StdinBox {
-  chunks : ImmArray[String]
-  queued_bytes : Int
-  eof : Bool
-  stop : Bool
-  killed : Bool
-  closed : Bool
+  chunks : station_common::FifoQueue[String]
+  mut queued_bytes : Int
+  mut eof : Bool
+  mut stop : Bool
+  mut killed : Bool
+  mut closed : Bool
+}
+
+fn StdinBox::new() -> StdinBox {
+  StdinBox::{ chunks: station_common::FifoQueue::new(), queued_bytes: 0, eof: false, stop: false, killed: false, closed: false }
+}
+
+/// Closed: whatever was queued dropped.
+fn StdinBox::shut(self : StdinBox, stop : Bool, killed : Bool) -> Unit {
+  self.chunks.clear()
+  self.queued_bytes = 0
+  self.eof = false
+  self.stop = stop
+  self.killed = killed
+  self.closed = true
 }
 
 struct OutSnap {
@@ -74,7 +91,6 @@ fn pending_items_take(xs : ImmArray[(Int64, KeptPresenceProc)], k : Int64) -> (O
 
 pub struct PresenceTools {
   data_dir : String
-  proc_scope : Option[Scope]
   home_override : String
   env_override : Option[Map[String, String]]
   protect_extra : Array[String]
@@ -91,7 +107,6 @@ pub struct PresenceTools {
 
 pub fn PresenceTools::new(
   data_dir : String,
-  proc_scope : Option[Scope] = None,
   home : String = "",
   env : Option[Map[String, String]] = None,
   protect : Array[String] = [],
@@ -100,35 +115,19 @@ pub fn PresenceTools::new(
 ) -> PresenceTools {
   PresenceTools::{
     data_dir: data_dir,
-    proc_scope: proc_scope,
     home_override: home,
     env_override: env,
     protect_extra: protect,
     stopping: AtomicInt::new(0),
     inflight: AtomicInt::new(0),
     ws_gen: 0L,
-    pending_mu: Mutex::new(PendingProcsBox::{ shutting_down: false, reserved: 0, items: [].to_imm() }),
+    pending_mu: Mutex::new(PendingProcsBox::{ shutting_down: false, reserved: 0, items: ImmArray::new() }),
     pending_seq: AtomicInt::new(1),
     procs: Map::new(),
     next_id: 1L,
     exec_clock_ms: exec_clock_ms,
     exec_on_tick: exec_on_tick,
   }
-}
-
-fn imm_push(xs : ImmArray[String], v : String) -> ImmArray[String] {
-  let out : Array[String] = []
-  for i in 0..<xs.length() { out.push(xs[i]) }
-  out.push(v)
-  out.to_imm()
-}
-
-fn imm_pop(xs : ImmArray[String]) -> (Option[String], ImmArray[String]) {
-  if xs.length() == 0 { return (None, xs) }
-  let head = xs[0]
-  let rest : Array[String] = []
-  for i in 1..<xs.length() { rest.push(xs[i]) }
-  (Some(head), rest.to_imm())
 }
 
 fn out_snap_push(snap : OutSnap, chunk : String) -> OutSnap {
@@ -184,7 +183,7 @@ fn signal_proc_group_guarded(pid : Int, kill_mu : Mutex[Bool], sig : Int) -> Uni
 }
 
 fn read_tools_config_json(w : World, data_dir : String) -> base_codec::Json {
-  match fs_read(w, config_path(w, data_dir)) {
+  match host_native::station_text(w, config_path(w, data_dir), config_override=true) {
     Ok(text) => match base_codec::json_parse(text) {
       Ok(j) => j
       Err(_) => base_codec::json_obj([])
@@ -206,29 +205,23 @@ fn run_presence_stdin_writer(
     let mut chunk_opt : Option[String] = None
     let mut should_close = false
     {
-      let box = stdin_mu.lock()
-      if box.stop || box.closed {
-        should_close = true
-        if !box.closed {
-          stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: box.stop, killed: box.killed, closed: true })
-        }
-      } else {
-        let (head_opt, tail) = imm_pop(box.chunks)
-        match head_opt {
-          Some(c) => {
-            chunk_opt = Some(c)
-            stdin_mu.set(StdinBox::{ ..box, chunks: tail })
-          }
-          None => if box.eof {
-            should_close = true
-            stdin_mu.set(StdinBox::{ ..box, closed: true })
+      stdin_mu.with_lock(fn(box) {
+        if box.stop || box.closed {
+          should_close = true
+          if !box.closed { box.shut(box.stop, box.killed) }
+        } else {
+          match box.chunks.pop() {
+            Some(c) => chunk_opt = Some(c)
+            None => if box.eof {
+              should_close = true
+              box.closed = true
+            }
           }
         }
-      }
-      stdin_mu.unlock()
+      })
     }
     if should_close {
-      pt_proc_close_stdin(h)
+      unsafe { pt_proc_close_stdin(h) }
       break
     }
     match chunk_opt {
@@ -236,22 +229,22 @@ fn run_presence_stdin_writer(
         let raw = s.to_bytes()
         let n = raw.length()
         let ok = if fd < 0 && station_sys::os_name() == "win32" { pt_write_all_proc(h, raw, stdin_stop) } else { pt_write_all(fd, raw, stdin_stop) }
-        let box = stdin_mu.lock()
-        let next_q = if box.queued_bytes > n { box.queued_bytes - n } else { 0 }
+        stdin_mu.with_lock(fn(box) {
+          if ok {
+            box.queued_bytes = if box.queued_bytes > n { box.queued_bytes - n } else { 0 }
+          } else {
+            box.shut(box.stop, box.killed)
+          }
+        })
         if !ok {
-          stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: box.stop, killed: box.killed, closed: true })
-          stdin_mu.unlock()
-          pt_proc_close_stdin(h)
+          unsafe { pt_proc_close_stdin(h) }
           break
-        } else {
-          stdin_mu.set(StdinBox::{ ..box, queued_bytes: next_q })
-          stdin_mu.unlock()
         }
       }
       // (nothing to write: woken by the next write, its end, a stop or the child's exit, never on a clock)
       None => {
         if stdin_stop.load() != 0 {
-          pt_proc_close_stdin(h)
+          unsafe { pt_proc_close_stdin(h) }
           break
         }
         let _ = stdin_wake.wait()
@@ -296,8 +289,8 @@ fn run_presence_proc_worker(
       return
     }
   }
-  let pid = pt_proc_pid(h)
-  let stdin_fd = mesh_stdin_writer_of(pid)
+  let pid = unsafe { pt_proc_pid(h) }
+  let stdin_fd = unsafe { mesh_stdin_writer_of(pid) }
   let _ = started.send(Ok(pid))
   let stdin_stop = AtomicInt::new(0)
   // (the writer's thread, so a write under way can be called off on Windows, and whether it has left)
@@ -305,7 +298,7 @@ fn run_presence_proc_worker(
   let writer_done = AtomicInt::new(0)
   scope(w, fn(inner : Scope) -> Unit {
     spawn(inner, fn() -> Unit {
-      writer_thread.store(mesh_io_thread_self())
+      writer_thread.store(unsafe { mesh_io_thread_self() })
       run_presence_stdin_writer(h, stdin_fd, stdin_mu, stdin_wake, stdin_stop)
       writer_done.store(1)
     })
@@ -317,10 +310,10 @@ fn run_presence_proc_worker(
       let mut stop_now = false
       let mut killed_now = false
       {
-        let box = stdin_mu.lock()
-        stop_now = box.stop
-        killed_now = box.killed
-        stdin_mu.unlock()
+        stdin_mu.with_lock(fn(box) {
+          stop_now = box.stop
+          killed_now = box.killed
+        })
       }
       if stop_now {
         stdin_stop.store(1)
@@ -376,9 +369,9 @@ fn run_presence_proc_worker(
           let snap = out_mu.lock()
           out_mu.set(OutSnap::{ ..snap, exited: true, exit_code: Some(code) })
           out_mu.unlock()
-          let box = stdin_mu.lock()
-          stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: box.stop, killed: box.killed, closed: true })
-          stdin_mu.unlock()
+          stdin_mu.with_lock(fn(box) {
+            box.shut(box.stop, box.killed)
+          })
           stdin_stop.store(1)
           stdin_wake.notify()
           break
@@ -386,7 +379,7 @@ fn run_presence_proc_worker(
         Ok(None) => {
           kill_mu.unlock()
           if stdout_eof && stderr_eof {
-            let _ = usleep(15000)
+            let _ = unsafe { usleep(15000) }
           }
         }
         Err(_) => {
@@ -407,14 +400,14 @@ fn run_presence_proc_worker(
     stdin_stop.store(1)
     stdin_wake.notify()
     while writer_done.load() == 0 {
-      mesh_io_cancel(writer_thread.load())
+      unsafe { mesh_io_cancel(writer_thread.load()) }
       // timer: a cancelled write's leaving, looked at again (a writer that had not yet begun its write)
-      let _ = usleep(5000)
+      let _ = unsafe { usleep(5000) }
     }
   })
-  mesh_io_thread_close(writer_thread.load())
+  unsafe { mesh_io_thread_close(writer_thread.load()) }
   // Only close the proc handle AFTER `scope(inner)` has joined `run_presence_stdin_writer`.
-  pt_proc_close(h)
+  unsafe { pt_proc_close(h) }
 }
 
 fn proc_out_status(p : KeptPresenceProc) -> (Bool, Option[Int]) {
@@ -439,9 +432,7 @@ fn PresenceTools::evict_exited(self : PresenceTools) -> Unit {
 }
 
 fn stop_kept_proc(p : KeptPresenceProc) -> Unit {
-  let _ = p.stdin_mu.lock()
-  p.stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: true, killed: true, closed: true })
-  p.stdin_mu.unlock()
+  p.stdin_mu.with_lock(fn(box) { box.shut(true, true) })
   signal_proc_group_guarded(p.pid, p.kill_mu, station_sys::SIG_KILL)
   p.stdin_wake.notify()
 }
@@ -461,7 +452,7 @@ pub fn PresenceTools::stop_all(self : PresenceTools, _w : World) -> Unit {
     for i in 0..<box.items.length() {
       drained.push(box.items[i].1)
     }
-    self.pending_mu.set(PendingProcsBox::{ shutting_down: true, reserved: 0, items: [].to_imm() })
+    self.pending_mu.set(PendingProcsBox::{ shutting_down: true, reserved: 0, items: ImmArray::new() })
     self.pending_mu.unlock()
   }
   for p in drained { stop_kept_proc(p) }
@@ -504,6 +495,7 @@ pub fn PresenceTools::dispatch_process_op(
   w : World,
   op : String,
   args : base_codec::Json,
+  proc_scope : Option[Scope] = None,
 ) -> Option[base_codec::Json] {
   if op == "process.list" {
     let items : Array[base_codec::Json] = []
@@ -543,14 +535,14 @@ pub fn PresenceTools::dispatch_process_op(
       Err(err_j) => return Some(err_j)
     }
     let (env_keys, env_vals) = pt_merge_env(self.env_override, env_entries)
-    let sc = match self.proc_scope {
+    let sc = match proc_scope {
       Some(s) => s
       None => return Some(station_devices::dt_err("unavailable", "process scope unavailable"))
     }
     let started : Channel[Result[Int, String]] = Channel::new(1)
-    let stdin_mu = Mutex::new(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: false, killed: false, closed: false })
+    let stdin_mu = Mutex::new(StdinBox::new())
     let stdin_wake = RosterLatch::new()
-    let out_mu = Mutex::new(OutSnap::{ chunks: [].to_imm(), base: 0, total: 0, exited: false, exit_code: None })
+    let out_mu = Mutex::new(OutSnap::{ chunks: ImmArray::new(), base: 0, total: 0, exited: false, exit_code: None })
     let kill_mu = Mutex::new(false)
     spawn(sc, fn() -> Unit {
       run_presence_proc_worker(w, cmd, cwd, env_keys, env_vals, started, stdin_mu, stdin_wake, out_mu, kill_mu)
@@ -603,24 +595,18 @@ pub fn PresenceTools::dispatch_process_op(
     let mut overflow = false
     let mut already_closed = false
     {
-      let box = p.stdin_mu.lock()
-      if box.killed || box.closed || box.stop {
-        already_closed = true
-      } else if box.queued_bytes + data_len > PRESENCE_STDIN_MOST {
-        overflow = true
-        p.stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: true, killed: true, closed: true })
-      } else {
-        let next_chunks = if data_len > 0 { imm_push(box.chunks, data.to_string()) } else { box.chunks }
-        p.stdin_mu.set(StdinBox::{
-          chunks: next_chunks,
-          queued_bytes: box.queued_bytes + data_len,
-          eof: box.eof || close_after,
-          stop: false,
-          killed: false,
-          closed: false,
-        })
-      }
-      p.stdin_mu.unlock()
+      p.stdin_mu.with_lock(fn(box) {
+        if box.killed || box.closed || box.stop {
+          already_closed = true
+        } else if box.queued_bytes + data_len > PRESENCE_STDIN_MOST {
+          overflow = true
+          box.shut(true, true)
+        } else {
+          if data_len > 0 { box.chunks.push(data.to_string()) }
+          box.queued_bytes = box.queued_bytes + data_len
+          box.eof = box.eof || close_after
+        }
+      })
     }
     if already_closed {
       return Some(station_devices::dt_err("failed", "process input is closed"))
@@ -651,9 +637,7 @@ pub fn PresenceTools::dispatch_process_op(
       ])))
     }
     {
-      let _ = p.stdin_mu.lock()
-      p.stdin_mu.set(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: true, killed: false, closed: true })
-      p.stdin_mu.unlock()
+      p.stdin_mu.with_lock(fn(box) { box.shut(true, false) })
     }
     // Immediate SIGTERM to process group; worker escalates to SIGKILL after 200 ms.
     signal_proc_group_guarded(p.pid, p.kill_mu, station_sys::SIG_TERM)
@@ -762,7 +746,7 @@ pub fn PresenceTools::handle_async(
   ws_gen : Int64,
   inbox : PlaneInbox,
   has_sessions : Bool,
-  station_id : String, remote_id : Option[String] = None,
+  station_id : String, remote_id : Option[String] = None, proc_scope : Option[Scope] = None,
 ) -> Option[base_codec::Json] {
   let cfg_raw = read_tools_config_json(w, self.data_dir)
   let (has_cloud, home_ws, gws) = match cloud.state {
@@ -790,7 +774,7 @@ pub fn PresenceTools::handle_async(
       Ok(v) => v
       Err(err_j) => return Some(err_j)
     }
-    let sc = match self.proc_scope {
+    let sc = match proc_scope {
       Some(s) => s
       None => return Some(station_devices::dt_err("unavailable", "process scope unavailable"))
     }
@@ -857,9 +841,9 @@ pub fn PresenceTools::handle_async(
         }
       }
       let started : Channel[Result[Int, String]] = Channel::new(1)
-      let stdin_mu = Mutex::new(StdinBox::{ chunks: [].to_imm(), queued_bytes: 0, eof: false, stop: false, killed: false, closed: false })
+      let stdin_mu = Mutex::new(StdinBox::new())
       let stdin_wake = RosterLatch::new()
-      let out_mu = Mutex::new(OutSnap::{ chunks: [].to_imm(), base: 0, total: 0, exited: false, exit_code: None })
+      let out_mu = Mutex::new(OutSnap::{ chunks: ImmArray::new(), base: 0, total: 0, exited: false, exit_code: None })
       let kill_mu = Mutex::new(false)
       spawn(sc, fn() -> Unit {
         run_presence_proc_worker(w, cmd, cwd, env_keys, env_vals, started, stdin_mu, stdin_wake, out_mu, kill_mu)
@@ -934,7 +918,7 @@ pub fn PresenceTools::handle_async(
   }
   let context = base_codec::json_get(req_j, "context").unwrap_or(base_codec::json_obj([]))
   let home = pt_home_dir(self.home_override, self.env_override)
-  match self.proc_scope {
+  match proc_scope {
     Some(sc) => {
       if self.inflight.fetch_add(1) >= PRESENCE_MAX_INFLIGHT_TOOLS {
         let _ = self.inflight.fetch_add(-1)

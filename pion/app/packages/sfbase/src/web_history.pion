@@ -6,7 +6,7 @@ import "signals"
 import "ui"
 
 // A browser's tab has a history and an address of its own: the app's history (app_history.pion) kept the same as it,
-// both ways, with the page (web/src/mbui/page-history.ts).
+// both ways, with the page (web/src/app/page-history.ts).
 //
 // - The app says where it is as its entry now changes (history_note): `stillfail.page.place`, `{kind, path, by}`.
 //   `push`: a person's act added an entry (the page's pushState); `replace`: the entry now is somewhere else, or was
@@ -23,7 +23,7 @@ import "ui"
 // So neither drives the other round: the page moves only for `push` and `go`, which the app says only of its own
 // acts, and the app moves only for the page's `go`, which the page says only of the person's.
 //
-// The other thing the page says there is of the desktop app (web/src/mbui/link-handoff.ts): a link opened in the
+// The other thing the page says there is of the desktop app (web/src/app/link-handoff.ts): a link opened in the
 // browser can be opened in it (`{"handoff": "offer"}`), or was handed to it as the person chose before
 // (`{"handoff": "opened"}`); each a saying with one button, whose press is told back (`stillfail.page.handoff`).
 
@@ -213,24 +213,40 @@ fn web_handoff_due() -> Unit {
 /// own where it has the entry (the place it said moved first, so the note of it moves the page no further), else the
 /// address opened in the entry's place (`led`: a link of the app's as from outside, any other its Home).
 fn web_history_went(by : Int, link : String) -> Unit {
+  // Forward can also remove the folder under a picture when a breadcrumb led to its parent.
+  let picture = if display_in.v == 0 && viewer.untracked() is Some(v) &&
+  v.kind == Some(KImage) && v.drive_serial is Some(serial) && app.nav.has_active_serial(serial) {
+    Some((v, serial))
+  } else {
+    Option::None
+  }
   if by != 0 && link_src.v is Some(src) && history_can_step(by) {
     web_place_at.v += by
     history_step_by(src, by) |> ignore
-    return
-  }
-  // The tab crossed an entry the app did not keep. The remaining steps are relative to the old entry.
-  // Start the app's history at the tab's new entry and let the browser keep its own back and forward entries.
-  web_place_led.v = true
-  history_back.clear()
-  history_forward.clear()
-  history_dropped.v = 0
-  web_place_at.v = 0
-  web_place_path.v = ""
-  history_changed()
-  if link != "" {
-    link_opened_with(app_link(link))
   } else {
+    // The tab crossed an entry the app did not keep. The remaining steps are relative to the old entry.
+    // Start the app's history at the tab's new entry and let the browser keep its own back and forward entries.
+    web_place_led.v = true
+    history_back.clear()
+    history_forward.clear()
+    history_dropped.v = 0
+    web_place_at.v = 0
+    web_place_path.v = ""
+    history_changed()
+    if link != "" {
+      link_opened_with(app_link(link))
+      return
+    }
     history_act(fn() { history_apply_pages([Page::Home]) })
+  }
+  // The step may have brought another window forward, or the viewer may have changed during it.
+  if picture is Some((opened, serial)) && display_in.v == 0 && !app.nav.has_active_serial(serial) &&
+  viewer.untracked() is Some(now) && physical_equal(now, opened) && !now.closing &&
+  !marking.on && pv_under.untracked() is None && pv_leaving.untracked() is None {
+    let info = pv_info_open.untracked()
+    if info == 0 || info == now.serial {
+      close_now()
+    }
   }
 }
 

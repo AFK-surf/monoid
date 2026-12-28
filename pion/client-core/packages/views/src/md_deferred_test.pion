@@ -1,0 +1,37 @@
+import "effect"
+import "base_codec"
+import "sqlite_shell"
+import "store"
+import "sql"
+
+test "fresh and prepared Markdown write identical rows and a rolled back replacement is never read" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("md-deferred")
+  let db = cab_ok(store::open_account_db(s.sh, "md-deferred")).db
+  let md = store::MdStore::new(db, "ws/a")
+  let text = "# Test\n\n**星** 😀 [link](https://example.com)"
+  let (tree, _) = md_of_kept(md, text, 7, 2000L)
+  let (again, _) = md_of_kept(md, text, 7, 2000L)
+  cab_must(physical_equal(tree, again), "shared tree")
+  let json = base_codec::json_stringify(tree)
+  let key = store::md_key(text)
+  md.put_prepared("other", json, "t:7", 2000L)
+  let _ = cab_ok(md.flush_turn())
+  let rows = cab_ok(db.all("SELECT size,json FROM md_kept"))
+  cab_must(rows.length() == 2, "both rows")
+  for row in rows {
+    cab_must(base_codec::json_stringify(row[0]) == json.length().to_string() && base_codec::json_stringify(row[1]) == base_codec::json_stringify(base_codec::json_str(json)), "stored bytes")
+  }
+  let _ = cab_ok(db.run_typed("CREATE TRIGGER reject_put BEFORE INSERT ON md_kept BEGIN SELECT RAISE(ABORT,'reject'); END"))
+  md.put_prepared_tree(key, base_codec::json_arr([]), "t:7", 3000L, replaces=Some("other"))
+  match md.flush_turn() {
+    sql::SqlResult::Ok(_) => panic("expected rollback")
+    sql::SqlResult::Err(_) => ()
+  }
+  cab_must(md.get(key, 4000L) == Some(json) && md.get("other", 4000L) == Some(json), "committed rows")
+  let _ = cab_ok(db.run_typed("DROP TRIGGER reject_put"))
+  md.put_prepared_tree(key, base_codec::json_arr([]), "t:7", 5000L, replaces=Some("other"))
+  let _ = cab_ok(md.flush_turn())
+  md.clear()
+  cab_must(md.get(key, 6000L) == Some("[]") && md.get("other", 6000L).is_none(), "replacement")
+}

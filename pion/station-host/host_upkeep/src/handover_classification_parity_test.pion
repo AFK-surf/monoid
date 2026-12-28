@@ -1,0 +1,42 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+// A thread handed over onto one already here (`station/test/projects-classification.test.ts`): the project a person
+// chose stands over the one an agent guessed, whichever side it is on, and brings its tags and its lock.
+
+fn hc_thread(db : sql_db::Db, ts : String, project : String, locked : Bool, tags : String) -> Int64 {
+  match db.run(
+    "INSERT INTO threads(surface,channel,thread_ts,created_by,project,project_locked,tags,created_at) VALUES('slack:T1','C1',?1,'U1',?2,?3,?4,10)",
+    [base_codec::json_str(ts), base_codec::json_str(project), base_codec::json_int(if locked { 1 } else { 0 }), base_codec::json_str(tags)],
+  ) { Ok(_) => (); Err(e) => panic(e.message) }
+  match db.first("SELECT last_insert_rowid() AS id", []) { Ok(Some(r)) => h_i64(r, "id"); _ => panic("no id") }
+}
+
+// The thread `id` of `src` taken over by `dst`, as a hand-over's rows are.
+fn hc_import(src : sql_db::Db, dst : sql_db::Db, id : Int64) -> Unit {
+  let dir = "/tmp/sf-handover-class"
+  let state = station_store::HandoverImportState::new("st2", dir, dir, "ws-1", here_station=Some("st1"))
+  let rows = match src.all("SELECT * FROM threads WHERE id = ?1", [sql_db::int64_to_json(id)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  match station_store::import_rows_tx(dst, state, "threads", rows) { Ok(_) => (); Err(e) => panic(e.message) }
+}
+
+fn hc_check(db : sql_db::Db, id : Int64, project : String, tags : String, what : String) -> Unit {
+  let r = match db.first("SELECT project,project_locked,tags FROM threads WHERE id = ?1", [sql_db::int64_to_json(id)]) { Ok(Some(r)) => r; _ => panic("no thread") }
+  debug_assert(h_str(r, "project") == project && h_i64(r, "project_locked") == 1L && h_str(r, "tags") == tags, what + ": " + h_str(r, "project") + " " + h_str(r, "tags"))
+}
+
+test "parity(projects-classification): a handover keeps the project a person chose, with its tags and lock" {
+  let here = open_handover_test_db()
+  let from = open_handover_test_db()
+  let kept = hc_thread(here, "100.000100", "human-choice", true, "[\"keep\"]")
+  hc_import(from, here, hc_thread(from, "100.000100", "agent-guess", false, "[\"other\"]"))
+  hc_check(here, kept, "human-choice", "[\"keep\"]", "the one chosen here stands")
+  let guessed = hc_thread(here, "100.000200", "old-guess", false, "[]")
+  hc_import(from, here, hc_thread(from, "100.000200", "human-locked-incoming", true, "[\"inc\"]"))
+  hc_check(here, guessed, "human-locked-incoming", "[\"inc\"]", "the one chosen there replaces a guess")
+  let threads = match here.first("SELECT count(*) AS n FROM threads", []) { Ok(Some(r)) => h_i64(r, "n"); _ => -1L }
+  debug_assert(threads == 2L, "each is the same thread, not a second one")
+  here.close()
+  from.close()
+}

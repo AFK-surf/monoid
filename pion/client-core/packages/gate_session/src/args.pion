@@ -1,0 +1,78 @@
+// The fields of a JSON value read as the gates read their arguments: what is missing or of another kind is the kind's
+// none (`""`, `false`, `0`, `[]`).
+
+import "base_codec"
+
+pub fn j_get(j : base_codec::Json, k : String) -> base_codec::Json {
+  match base_codec::json_get(j, k) {
+    Some(v) => v
+    None => base_codec::json_null()
+  }
+}
+
+pub fn j_s(j : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+pub fn j_os(j : base_codec::Json, k : String) -> Option[String] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+pub fn j_b(j : base_codec::Json, k : String) -> Bool {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+}
+
+pub fn j_i(j : base_codec::Json, k : String) -> Int {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => 0
+  }
+}
+
+pub fn get_arr(j : base_codec::Json, k : String) -> Array[base_codec::Json] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => []
+  }
+}
+
+pub fn js(s : String) -> base_codec::Json {
+  base_codec::json_str(s)
+}
+
+pub fn ji(n : Int) -> base_codec::Json {
+  base_codec::json_int(n)
+}
+
+pub fn ji64(n : Int64) -> base_codec::Json {
+  base_codec::json_int64(n)
+}
+
+pub fn jb(b : Bool) -> base_codec::Json {
+  base_codec::json_bool(b)
+}
+
+pub fn jarr(xs : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_arr(xs)
+}
+
+pub fn jobj(fs : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  base_codec::json_obj(fs)
+}
+
+pub fn ok_resp(v : base_codec::Json) -> String {
+  base_codec::json_stringify(jobj([("ok", v)]))
+}
+
+pub fn err_resp(msg : String) -> String {
+  base_codec::json_stringify(jobj([("err", js(msg))]))
+}

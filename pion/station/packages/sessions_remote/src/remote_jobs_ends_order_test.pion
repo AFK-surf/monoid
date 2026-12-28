@@ -1,0 +1,136 @@
+///| The ids `#remote` asks `store.jobsEnds` for, in batches of `EXPIRE_BATCH_SIZE`, go in `job_ends`' key order across
+/// all the batches (`expire_k` over the incoming directories as they are listed, `jobs_ends_map_k` over any ids), so a
+/// read visits nearby pages together; what each answers is the same.
+
+import "base_codec"
+import "effect"
+import "sessions_core"
+
+// (`n` distinct numbers below 10000 + n, in an order far from sorted)
+fn rjo_scrambled(n : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<n { out.push(10000 + (i * 7919) % n) }
+  out
+}
+
+fn rjo_ids_of(args : Array[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  match args[0] {
+    base_codec::Json::Arr(a) => {
+      for v in a { out.push(sessions_core::str_of(Some(v)).unwrap_or("")) }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn rjo_ascending(asked : Array[String]) -> Bool {
+  for i in 1..<asked.length() {
+    if !(asked[i - 1] < asked[i]) { return false }
+  }
+  true
+}
+
+test "remote jobsEnds order: expire_k asks 1100 incoming dirs listed out of order in ascending key order across batches" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 1)
+  let state = RemoteState::new_with_fmt(test_fmt_num)
+  state.root = "/data/remote"
+  let fs = MemFs::new("/")
+  let cur = PumpCursor::new()
+  let dirsync = make_fake_dirsync(Map::new(), Map::new(), [])
+  let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), dirsync)
+  let now = 1_800_000_000_000.0
+  let expired_at = now - TASKS_KEPT_MS - 60_000.0
+  let kept_at = now - 60_000.0
+  let ends_map : Map[String, base_codec::Json] = Map::new()
+  for p in rjo_scrambled(1100) {
+    let name = "t" + p.to_string()
+    fs.add_file("/data/remote/incoming/" + name + "/task.json", "{}")
+    let ended = if p < 10010 { expired_at } else { kept_at }
+    ends_map.set("remote_" + name, base_codec::json_obj([("state", sessions_core::jstr("exited")), ("endedAt", sessions_core::jnum(ended))]))
+  }
+  let asked : Array[String] = []
+  let batches : Array[Int] = []
+  let rpc = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
+    if f == "store.jobsUp" {
+      base_codec::json_arr([])
+    } else if f == "store.jobsEnds" {
+      let ids = rjo_ids_of(args)
+      batches.push(ids.length())
+      let pairs : Array[(String, base_codec::Json)] = []
+      for id in ids {
+        asked.push(id)
+        match ends_map.get(id) { Some(v) => pairs.push((id, v)); None => () }
+      }
+      base_codec::json_obj(pairs)
+    } else {
+      base_codec::json_null()
+    }
+  }
+  let gone = rbp_run_expire(host, gen, mem, fs, cur, ctx, now, Map::new(), rpc)
+  rbp_must(gone == 10, "the 10 expired removed, got " + gone.to_string())
+  rbp_must(batches.length() == 3, "3 batches, got " + batches.length().to_string())
+  rbp_must(asked.length() == 1100, "every dir asked once, got " + asked.length().to_string())
+  rbp_must(rjo_ascending(asked), "asked in ascending key order across batches")
+  for i in 0..<1100 {
+    let name = "t" + (10000 + i).to_string()
+    rbp_must(fs.files.contains("/data/remote/incoming/" + name + "/task.json") == (i >= 10), name + " kept as its end says")
+  }
+}
+
+test "remote jobsEnds order: jobs_ends_map_k asks 1200 ids given out of order in ascending key order across batches" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 1)
+  let state = RemoteState::new_with_fmt(test_fmt_num)
+  state.root = "/data/remote"
+  let fs = MemFs::new("/")
+  let cur = PumpCursor::new()
+  let dirsync = make_fake_dirsync(Map::new(), Map::new(), [])
+  let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), dirsync)
+  let ids : Array[String] = []
+  for p in rjo_scrambled(1200) { ids.push("remote_t" + p.to_string()) }
+  // (a repeat and an empty id: asked once, never)
+  ids.push(ids[3])
+  ids.push("")
+  let asked : Array[String] = []
+  let batches : Array[Int] = []
+  let rpc = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
+    if f == "store.jobsEnds" {
+      let got = rjo_ids_of(args)
+      batches.push(got.length())
+      let pairs : Array[(String, base_codec::Json)] = []
+      for id in got {
+        asked.push(id)
+        pairs.push((id, base_codec::json_obj([("state", sessions_core::jstr("exited")), ("endedAt", sessions_core::jnum(1.0))])))
+      }
+      base_codec::json_obj(pairs)
+    } else {
+      base_codec::json_null()
+    }
+  }
+  let out : Array[Option[Map[String, base_codec::Json]]] = [None]
+  fork_test(host, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctx.jobs_ends_map_k(ids, false, fn(ex : effect::Exit[Map[String, base_codec::Json]]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(m) => out[0] = Some(m)
+        effect::Exit::Failed(e) => panic("jobs_ends_map_k failed: " + sessions_core::error_message(e))
+        effect::Exit::Interrupted => panic("jobs_ends_map_k interrupted")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let mut rounds = 0
+  while out[0] is None && rounds < 30 {
+    rounds = rounds + 1
+    rbp_pump_with_mtimes(host, gen, mem, fs, cur, Map::new(), rpc)
+  }
+  let m = match out[0] { Some(m) => m; None => panic("jobs_ends_map_k produced no result") }
+  rbp_must(batches.length() == 3, "3 batches, got " + batches.length().to_string())
+  rbp_must(asked.length() == 1200, "each id asked once, got " + asked.length().to_string())
+  rbp_must(rjo_ascending(asked), "asked in ascending key order across batches")
+  rbp_must(m.length() == 1200, "every id answered, got " + m.length().to_string())
+  for i in 0..<1200 { rbp_must(m.contains("remote_t" + (10000 + i).to_string()), "answered " + i.to_string()) }
+}

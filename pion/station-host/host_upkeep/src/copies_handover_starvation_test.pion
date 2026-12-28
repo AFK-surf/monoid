@@ -1,0 +1,682 @@
+// Tests for displaced-keeper handover anti-starvation:
+// 1. Per-pass deduplication of unreachable / timed-out peers without dropping local copies or breaking NOT_LAN handling.
+// 2. Cooperative time-slice cursor yielding, resuming from the next origin, resetting on full sweep, and preserving
+//    hand_backoff / hand_backoff_sets on yield.
+// 3. Deferring handover out of places_changed and heard_on(..., defer_handover=true).
+
+import "base_codec"
+import "crypto"
+import "host_mesh"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn hst_sorted_origins(xs : Array[String]) -> Array[String] {
+  station_replica::sort_strings(xs)
+}
+
+fn hst_make_copies(data : String, here : String, ws : String, roster : Array[String], clock : AtomicInt) -> Copies {
+  let c = rsc_make_copies(data, here, ws, roster)
+  hrt_no_accept_others(c)
+  Copies::{ ..c, clock_ms: Some(clock) }
+}
+
+test "handover starvation: unreachable and timed-out peers are dialed once per pass across multiple legacy origins" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(0)
+  let offline = hlt_id(1)
+  let timed_out = hlt_id(2)
+  let o1 = hlt_id(10)
+  let o2 = hlt_id(11)
+  let o3 = hlt_id(12)
+  let (parent, base) = hlt_dir("dedup")
+  debug_assert(station_sys::mkdir_p(base + "/c"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  for o in [o1, o2, o3] { hlt_keep(c_root, ws, o) }
+  let clock = AtomicInt::new(100000)
+  let cp = hst_make_copies(base + "/c", here, ws, [here, offline, timed_out], clock)
+  let calls : Map[String, Int] = Map::new()
+  let ask = fn(_w2 : String, p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    calls.set(p2, calls.get(p2).unwrap_or(0) + 1)
+    if p2 == offline {
+      return Err(Failed::{ refused: false, why: "peer unavailable: offline", unreached: true })
+    }
+    if p2 == timed_out {
+      return Err(Failed::{ refused: false, why: "peer request timed out", unreached: false })
+    }
+    Err(Failed::{ refused: false, why: "unexpected peer", unreached: false })
+  }
+  let left = cp.run_hand_over_on(ask, fn() -> Int64 { clock.load().to_int64() })
+  debug_assert(left, "still left to hand over")
+  debug_assert(calls.get(offline).unwrap_or(0) == 1, "offline dialed once: " + calls.get(offline).unwrap_or(0).to_string())
+  debug_assert(calls.get(timed_out).unwrap_or(0) == 1, "timed_out dialed once: " + calls.get(timed_out).unwrap_or(0).to_string())
+  for o in [o1, o2, o3] {
+    debug_assert(hlt_kept(c_root, ws, o), "origin kept on disk: " + o)
+    debug_assert(cp.hand_backoff.contains(ws + "\n" + o), "origin entered hand_backoff: " + o)
+  }
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover starvation: unreachable peer alongside NOT_LAN still marks NOT_LAN without redialing unreachable" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(0)
+  let o1 = hlt_id(10)
+  let o2 = hlt_id(11)
+  // Pick offline and not_lan so o1 ranks offline first and not_lan second.
+  let ids = hlt_pick(2, fn(xs : Array[String]) -> Bool {
+    keepers_for_origin(ws, o1, [here, xs[0], xs[1]]).join(",") == xs[0] + "," + xs[1]
+  })
+  let offline = ids[0]
+  let not_lan = ids[1]
+  let (parent, base) = hlt_dir("dedup-notlan")
+  debug_assert(station_sys::mkdir_p(base + "/c"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  hlt_keep(c_root, ws, o1)
+  hlt_keep(c_root, ws, o2)
+  let clock = AtomicInt::new(100000)
+  let cp = hst_make_copies(base + "/c", here, ws, [here, offline, not_lan], clock)
+  let calls : Map[String, Int] = Map::new()
+  let ask = fn(_w2 : String, p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    calls.set(p2, calls.get(p2).unwrap_or(0) + 1)
+    if p2 == offline {
+      return Err(Failed::{ refused: false, why: "peer unavailable: offline", unreached: true })
+    }
+    if p2 == not_lan {
+      return Err(Failed::{ refused: false, why: host_mesh::NOT_LAN_WHY, unreached: true })
+    }
+    Err(Failed::{ refused: false, why: "unexpected peer", unreached: false })
+  }
+  let left = cp.run_hand_over_on(ask, fn() -> Int64 { clock.load().to_int64() })
+  debug_assert(left, "still left to hand over")
+  debug_assert(calls.get(offline).unwrap_or(0) == 1, "offline dialed once: " + calls.get(offline).unwrap_or(0).to_string())
+  debug_assert(calls.get(not_lan).unwrap_or(0) == 1, "not_lan dialed once: " + calls.get(not_lan).unwrap_or(0).to_string())
+  debug_assert(cp.not_lan.contains(not_lan), "not_lan peer marked in cp.not_lan")
+  debug_assert(!cp.not_lan.contains(offline), "offline peer not marked in cp.not_lan")
+  debug_assert(hlt_kept(c_root, ws, o1) && hlt_kept(c_root, ws, o2), "all origins kept on disk")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover starvation: cooperative time-slice yields with cursor and preserves backoff until full sweep" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(0)
+  let peer = hlt_id(1)
+  let sorted = hst_sorted_origins([hlt_id(10), hlt_id(11), hlt_id(12)])
+  let o1 = sorted[0]
+  let o2 = sorted[1]
+  let o3 = sorted[2]
+  let k1 = ws + "\n" + o1
+  let k2 = ws + "\n" + o2
+  let k3 = ws + "\n" + o3
+  let stale_key = ws + "\n" + hlt_id(99)
+  let (parent, base) = hlt_dir("slice")
+  debug_assert(station_sys::mkdir_p(base + "/c"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  for o in sorted { hlt_keep(c_root, ws, o) }
+  let t0 = 100000
+  let clock = AtomicInt::new(t0)
+  let cp = hst_make_copies(base + "/c", here, ws, [here, peer], clock)
+  // Pre-populate unvisited o3's backoff (due shortly after t0 so pass 2 executes it) and a stale entry absent from disk.
+  cp.hand_backoff.set(k3, (2, t0.to_int64() + 1L, peer))
+  cp.note_hand_backoff_set(k3, peer, 2, t0.to_int64() + 1L)
+  cp.hand_backoff.set(stale_key, (1, t0.to_int64() + 99999L, peer))
+  cp.note_hand_backoff_set(stale_key, peer, 1, t0.to_int64() + 99999L)
+  let dialed : Array[String] = []
+  let ask = fn(_w2 : String, _p2 : String, r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    dialed.push(jstr(r, "origin"))
+    let _ = clock.fetch_add(6000)
+    // Use unreached: false so every origin in this test actually dials and consumes 6000ms.
+    Err(Failed::{ refused: false, why: "stream reset", unreached: false })
+  }
+  let now_fn = fn() -> Int64 { clock.load().to_int64() }
+
+  // Pass 1: o1 (6000ms) + o2 (12000ms >= 10000ms) -> yields before o3 with cursor at k2.
+  let left1 = cp.run_hand_over_on(ask, now_fn, budget_ms=10000L)
+  debug_assert(left1, "pass 1 leaves more work")
+  debug_assert(dialed.join(",") == o1 + "," + o2, "pass 1 dialed o1 then o2: " + dialed.join(","))
+  debug_assert(cp.hand_slice.cursor == k2, "pass 1 cursor at k2: " + cp.hand_slice.cursor)
+  debug_assert(cp.hand_at == 112001L, "pass 1 schedules immediate resume: " + cp.hand_at.to_string())
+  debug_assert(match cp.hand_backoff.get(k3) { Some((t, at, _)) => t == 2 && at == t0.to_int64() + 1L; None => false }, "unvisited k3 backoff preserved")
+  debug_assert(cp.hand_backoff.contains(stale_key) && cp.hand_backoff_sets.contains(stale_key), "stale/gone not cleaned on yield")
+
+  // Pass 2: resumes at k3, finishes sweep, resets cursor to empty, cleans gone stale_key while keeping k1/k2/k3.
+  clock.store(112001)
+  let left2 = cp.run_hand_over_on(ask, now_fn, budget_ms=10000L)
+  debug_assert(left2, "pass 2 keeps retry scheduled")
+  debug_assert(dialed.join(",") == o1 + "," + o2 + "," + o3, "pass 2 resumed at o3: " + dialed.join(","))
+  debug_assert(cp.hand_slice.cursor == "", "pass 2 reset cursor: " + cp.hand_slice.cursor)
+  debug_assert(cp.hand_backoff.contains(k1) && cp.hand_backoff.contains(k2) && cp.hand_backoff.contains(k3), "all active backoffs preserved")
+  debug_assert(!cp.hand_backoff.contains(stale_key) && !cp.hand_backoff_sets.contains(stale_key), "stale/gone cleaned after full sweep")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover starvation: skipped future backoff does not count as an attempt toward budget yield" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(0)
+  let peer = hlt_id(1)
+  let sorted = hst_sorted_origins([hlt_id(10), hlt_id(11), hlt_id(12)])
+  let o1 = sorted[0]
+  let o2 = sorted[1]
+  let o3 = sorted[2]
+  let k1 = ws + "\n" + o1
+  let k2 = ws + "\n" + o2
+  let (parent, base) = hlt_dir("slice-skip")
+  debug_assert(station_sys::mkdir_p(base + "/c"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  for o in sorted { hlt_keep(c_root, ws, o) }
+  let t0 = 100000
+  let clock = AtomicInt::new(t0)
+  let cp = hst_make_copies(base + "/c", here, ws, [here, peer], clock)
+  cp.hand_backoff.set(k1, (1, t0.to_int64() + 50000L, peer))
+  cp.note_hand_backoff_set(k1, peer, 1, t0.to_int64() + 50000L)
+  let calls : Array[Int] = [0]
+  let now_calls : Array[Int] = [0]
+  let now_fn = fn() -> Int64 {
+    now_calls[0] = now_calls[0] + 1
+    // First call is `started` (t0); jump clock past budget before k1 is skipped so only `attempted_any` keeps k2 running.
+    if now_calls[0] == 1 { t0.to_int64() } else { t0.to_int64() + 20000L }
+  }
+  let dialed : Array[String] = []
+  let ask = fn(_w2 : String, _p2 : String, r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    calls[0] = calls[0] + 1
+    dialed.push(jstr(r, "origin"))
+    Err(Failed::{ refused: false, why: "stream reset", unreached: false })
+  }
+  let left = cp.run_hand_over_on(ask, now_fn, budget_ms=10000L)
+  debug_assert(left, "still left to hand over")
+  debug_assert(dialed.join(",") == o2, "skipped k1 did not yield before k2 ran: " + dialed.join(","))
+  debug_assert(cp.hand_slice.cursor == k2, "yielded after k2 once an attempt actually ran: " + cp.hand_slice.cursor)
+  let _ = o3
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover starvation: places_changed and heard_on(defer_handover=true) schedule hand_at without dialing" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(0)
+  let peer = hlt_id(1)
+  let origin = hlt_id(10)
+  let (parent, data) = hlt_dir("defer")
+  debug_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir")
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{\"backup\":{\"acceptOthers\":false}}".to_bytes()), "config")
+  let c_root = kept_root(data)
+  hlt_keep(c_root, ws, origin)
+  let clock = AtomicInt::new(100000)
+  let handle = rw3_make_handle(data)
+  let plane = host_mesh::PlaneInbox::new()
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let base_c = cof_make_copies(data, plane, handle, exports)
+  let c = Copies::{ ..base_c, clock_ms: Some(clock) }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { while let Some(ask) = exports.recv() { let _ = ask.reply.send(Ok("{}")) } })
+    cof_told(w, c, plane, here, ws, [ws], peer)
+    exports.close()
+  })
+  // places_changed scheduled hand_at at now_ms without running handover synchronously.
+  debug_assert(c.hand_at == 100000L, "places_changed sets hand_at to now: " + c.hand_at.to_string())
+  debug_assert(hlt_kept(c_root, ws, origin), "origin still kept after places_changed")
+  debug_assert(c.hand_backoff.get(ws + "\n" + origin) is None, "places_changed did not run handover synchronously")
+
+  // Reset hand_at and verify heard_on(..., defer_handover=true) schedules hand_at without calling hand_ask.
+  c.hand_at = -1L
+  clock.store(105000)
+  let hand_calls : Array[Int] = [0]
+  let sync_ask = fn(_w2 : String, _p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    Err(Failed::{ refused: false, why: "unused", unreached: true })
+  }
+  let hand_ask = fn(_w2 : String, _p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    hand_calls[0] = hand_calls[0] + 1
+    Err(Failed::{ refused: false, why: "should not run", unreached: true })
+  }
+  c.heard_on(
+    peer, ws, true, sync_ask,
+    fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
+    fn() -> Int64 { clock.load().to_int64() },
+    fn(_m : String) -> Unit { () },
+    fn(_w2 : String, p2 : String) -> String { p2 },
+    fn() -> Option[Array[String]] { None },
+    rsc_probe_peer(c),
+    hand_ask=Some(hand_ask),
+    defer_handover=true,
+  )
+  debug_assert(hand_calls[0] == 0, "heard_on(defer_handover=true) did not dial hand_ask")
+  debug_assert(c.hand_at == 105000L, "heard_on(defer_handover=true) set hand_at: " + c.hand_at.to_string())
+  debug_assert(c.accepts.get(peer) == Some(true) && c.online.contains(peer), "heard_on updated peer state")
+  handle.stop()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "handover starvation r2: 15 origins with 150s timeout peer dial once across slices and recover on heard_on" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(0)
+  let peer = hlt_id(1)
+  let (parent, base) = hlt_dir("r2-15")
+  debug_assert(station_sys::mkdir_p(base + "/c") && station_sys::mkdir_p(base + "/p"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  let origins : Array[String] = []
+  for i in 0..<15 { let o = hlt_id(10 + i); origins.push(o); hlt_keep(c_root, ws, o) }
+  let t0 = 100000
+  let clock = AtomicInt::new(t0)
+  let cp = hst_make_copies(base + "/c", here, ws, [here, peer], clock)
+  let calls : Array[Int] = [0]
+  let timeout_ask = fn(_w2 : String, _p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    calls[0] = calls[0] + 1
+    let _ = clock.fetch_add(150000)
+    Err(Failed::{ refused: false, why: "peer request timed out", unreached: false })
+  }
+  let now_fn = fn() -> Int64 { clock.load().to_int64() }
+  let mut slices = 0
+  while slices < 20 {
+    slices += 1
+    let _ = cp.run_hand_over_on(timeout_ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+    if cp.hand_slice.cursor == "" { break }
+    let _ = clock.fetch_add(1)
+  }
+  debug_assert(calls[0] == 1, "expected 1 dial across all slices, got " + calls[0].to_string())
+  debug_assert(clock.load() - t0 <= 150010, "expected ~150s total elapsed, got " + (clock.load() - t0).to_string())
+  debug_assert(cp.hand_slice.cursor == "" && cp.hand_slice.unreached.length() == 0, "slice state reset at sweep end")
+  for o in origins {
+    debug_assert(hlt_kept(c_root, ws, o), "origin kept on disk: " + o)
+    debug_assert(cp.hand_backoff.contains(ws + "\n" + o), "origin entered hand_backoff: " + o)
+  }
+  // Simulate peer recovery via heard_on: clears backoff and allows immediate handover.
+  let roots : Map[String, String] = Map::new()
+  roots.set(peer, kept_root(base + "/p"))
+  let online : Map[String, Bool] = Map::new()
+  online.set(peer, true)
+  let recovery_ask = rsc_mesh_ask(roots, online, [0])
+  cp.heard_on(
+    peer, ws, true, recovery_ask,
+    fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
+    now_fn, fn(_m : String) -> Unit { () }, fn(_w2 : String, p2 : String) -> String { p2 },
+    fn() -> Option[Array[String]] { None }, rsc_probe_peer(cp),
+    defer_handover=true,
+  )
+  let mut done = false
+  for _ in 0..<4 {
+    if !cp.run_hand_over_on(recovery_ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS) { done = true; break }
+  }
+  debug_assert(done, "all 15 origins handed over after peer recovery")
+  for o in origins { debug_assert(!hlt_kept(c_root, ws, o), "origin handed over: " + o) }
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover starvation r2: heard_on clearing pre-cursor backoff preserves wakeup and hands over A" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(0)
+  let peer = hlt_id(1)
+  let sorted = hst_sorted_origins([hlt_id(10), hlt_id(11)])
+  let a = sorted[0]
+  let b = sorted[1]
+  let (parent, base) = hlt_dir("r2-heard")
+  debug_assert(station_sys::mkdir_p(base + "/c") && station_sys::mkdir_p(base + "/p"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  hlt_keep(c_root, ws, a)
+  hlt_keep(c_root, ws, b)
+  let clock = AtomicInt::new(100000)
+  let cp = hst_make_copies(base + "/c", here, ws, [here, peer], clock)
+  let roots : Map[String, String] = Map::new()
+  roots.set(peer, kept_root(base + "/p"))
+  let online : Map[String, Bool] = Map::new()
+  let base_ask = rsc_mesh_ask(roots, online, [0])
+  let ask = fn(w2 : String, p2 : String, r : base_codec::Json, by : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    if jstr(r, "origin") == a && !online.contains(peer) {
+      let _ = clock.fetch_add(150000)
+      return Err(Failed::{ refused: false, why: "peer request timed out", unreached: false })
+    }
+    base_ask(w2, p2, r, by)
+  }
+  let now_fn = fn() -> Int64 { clock.load().to_int64() }
+  debug_assert(cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS), "slice 1 yields after A timeout")
+  debug_assert(cp.hand_slice.cursor == ws + "\n" + a && cp.hand_slice.unreached.contains(peer), "cursor at A, peer unreached")
+  online.set(peer, true)
+  cp.heard_on(
+    peer, ws, true, ask,
+    fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
+    now_fn, fn(_m : String) -> Unit { () }, fn(_w2 : String, p2 : String) -> String { p2 },
+    fn() -> Option[Array[String]] { None }, rsc_probe_peer(cp),
+    defer_handover=true,
+  )
+  debug_assert(cp.hand_slice.rescan && !cp.hand_slice.unreached.contains(peer), "heard_on cleared unreached and flagged rescan")
+  let left2 = cp.run_hand_over_on(base_ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  debug_assert(left2 && cp.hand_at == now_fn() + 1L, "slice 2 keeps wakeup for A")
+  debug_assert(!cp.run_hand_over_on(base_ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS), "slice 3 hands over A and finishes")
+  debug_assert(!hlt_kept(c_root, ws, a) && !hlt_kept(c_root, ws, b), "both A and B handed over")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover starvation r2: new origin inserted before cursor preserves wakeup and hands over A" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(0)
+  let peer = hlt_id(1)
+  let sorted = hst_sorted_origins([hlt_id(10), hlt_id(11), hlt_id(12)])
+  let a = sorted[0]
+  let b = sorted[1]
+  let c = sorted[2]
+  let (parent, base) = hlt_dir("r2-new")
+  debug_assert(station_sys::mkdir_p(base + "/c") && station_sys::mkdir_p(base + "/p"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  hlt_keep(c_root, ws, b)
+  hlt_keep(c_root, ws, c)
+  let clock = AtomicInt::new(100000)
+  let cp = hst_make_copies(base + "/c", here, ws, [here, peer], clock)
+  let roots : Map[String, String] = Map::new()
+  roots.set(peer, kept_root(base + "/p"))
+  let online : Map[String, Bool] = Map::new()
+  online.set(peer, true)
+  let base_ask = rsc_mesh_ask(roots, online, [0])
+  let ask = fn(w2 : String, p2 : String, r : base_codec::Json, by : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    if jstr(r, "origin") == b && jstr(r, "method") == "replica.held" { let _ = clock.fetch_add(15000) }
+    base_ask(w2, p2, r, by)
+  }
+  let now_fn = fn() -> Int64 { clock.load().to_int64() }
+  debug_assert(cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS), "slice 1 yields after slow B")
+  hlt_keep(c_root, ws, a)
+  let left2 = cp.run_hand_over_on(base_ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  debug_assert(left2 && cp.hand_at == now_fn() + 1L, "slice 2 keeps wakeup for new pre-cursor A")
+  debug_assert(!cp.run_hand_over_on(base_ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS), "slice 3 hands over new A and finishes")
+  debug_assert(!hlt_kept(c_root, ws, a) && !hlt_kept(c_root, ws, b) && !hlt_kept(c_root, ws, c), "all handed over")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover starvation r2: hand_backoff_sets shorter deadline survives yield" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(0)
+  let p = hlt_id(1)
+  let q = hlt_id(2)
+  let sorted = hst_sorted_origins([hlt_id(10), hlt_id(11), hlt_id(12)])
+  let a = sorted[0]
+  let b = sorted[1]
+  let (parent, base) = hlt_dir("r2-sets")
+  debug_assert(station_sys::mkdir_p(base + "/c") && station_sys::mkdir_p(base + "/p"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  for o in sorted { hlt_keep(c_root, ws, o) }
+  let t0 = 100000L
+  let clock = AtomicInt::new(t0.to_int())
+  let cp = hst_make_copies(base + "/c", here, ws, [here, p], clock)
+  let ka = ws + "\n" + a
+  // Old set X has 540s backoff; active set Y (just [p]) expires at t0 + 15002ms.
+  cp.hand_backoff.set(ka, (8, t0 + 540000L, q))
+  cp.note_hand_backoff_set(ka, p, 1, t0 + 15002L)
+  let roots : Map[String, String] = Map::new()
+  roots.set(p, kept_root(base + "/p"))
+  let online : Map[String, Bool] = Map::new()
+  online.set(p, true)
+  let base_ask = rsc_mesh_ask(roots, online, [0])
+  let bumped : Array[Bool] = [false]
+  let ask = fn(w2 : String, p2 : String, r : base_codec::Json, by : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    if !bumped[0] && jstr(r, "origin") == b && jstr(r, "method") == "replica.held" {
+      bumped[0] = true
+      let _ = clock.fetch_add(10000)
+    }
+    base_ask(w2, p2, r, by)
+  }
+  let now_fn = fn() -> Int64 { clock.load().to_int64() }
+  debug_assert(cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS), "slice 1 yields after slow B")
+  let _ = clock.fetch_add(1)
+  let left2 = cp.run_hand_over_on(base_ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  let wait2 = cp.hand_at - now_fn()
+  debug_assert(left2 && wait2 == 5001L, "expected set Y wait 5001ms (not set X ~530s), got " + wait2.to_string())
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover starvation r2: manifest replica.get timeout deduplicates subsequent origin" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(0)
+  let peer = hlt_id(1)
+  let sorted = hst_sorted_origins([hlt_id(10), hlt_id(11)])
+  let o1 = sorted[0]
+  let o2 = sorted[1]
+  let gen = "1000-11223344"
+  let batch = "0000000001-0000000020-aabbccdd.ndjson.zst"
+  let mhash = "2222222222222222222222222222222222222222222222222222222222222222"
+  let (parent, base) = hlt_dir("r2-manifest")
+  debug_assert(station_sys::mkdir_p(base + "/c"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  hlt_keep(c_root, ws, o1)
+  hlt_keep(c_root, ws, o2)
+  let cp = hst_make_copies(base + "/c", here, ws, [here, peer], AtomicInt::new(100000))
+  let o2_calls : Array[Int] = [0]
+  let get_calls : Array[Int] = [0]
+  let ask = fn(_w2 : String, _p2 : String, r : base_codec::Json, _by : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    let m = jstr(r, "method")
+    let orig = jstr(r, "origin")
+    if orig == o2 { o2_calls[0] = o2_calls[0] + 1 }
+    if m == "replica.deleted" {
+      return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("due", base_codec::json_bool(false))]), Some("[]".to_bytes())))
+    }
+    if m == "replica.held" {
+      let th = station_replica::Head::{
+        light_files: None,
+        v: 1, origin: orig, workspace: ws, gen: gen, name: "a", data_dir: "/d",
+        made: 20L, to: 20L, batches: [batch], files: Map::new(), transcript_files: None,
+        transcript_manifest: Some(mhash), partial: false, chats: 1, messages: 20, bytes: 200L, runs: [],
+      }
+      let held = station_replica::Held::{
+        gens: [station_replica::Holding::{ gen: gen, head: Some(th), batches: [batch] }],
+        files: [], has_unverified_head: false, unverified_gens: [],
+      }
+      return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), Some(base_codec::json_stringify(held_json(held)).to_bytes())))
+    }
+    if m == "replica.get" {
+      get_calls[0] = get_calls[0] + 1
+      return Err(Failed::{ refused: false, why: "peer request timed out", unreached: false })
+    }
+    Err(Failed::{ refused: false, why: "unexpected method " + m, unreached: false })
+  }
+  let left = cp.run_hand_over_on(ask, fn() -> Int64 { 100000L })
+  debug_assert(left, "still left to hand over")
+  debug_assert(get_calls[0] == 1, "manifest replica.get invoked once, got " + get_calls[0].to_string())
+  debug_assert(o2_calls[0] == 0, "o2 skipped after o1 manifest get timed out, got " + o2_calls[0].to_string())
+  debug_assert(hlt_kept(c_root, ws, o1) && hlt_kept(c_root, ws, o2), "both origins kept on disk")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+fn hst_keep_manifest_gens(root : String, ws : String, origin : String, count : Int) -> Array[station_replica::Holding] {
+  let out : Array[station_replica::Holding] = []
+  let batch = "0000000001-0000000020-aabbccdd.ndjson.zst"
+  for i in 0..<count {
+    let gen = (1000 + i).to_string() + "-11223344"
+    let mhash = crypto::sha256_hex(("m-" + i.to_string()).to_bytes())
+    let head = station_replica::Head::{
+      light_files: None,
+      v: 1, origin: origin, workspace: ws, gen: gen, name: "a", data_dir: "/d",
+      made: 20L, to: 20L, batches: [batch], files: Map::new(), transcript_files: None,
+      transcript_manifest: Some(mhash), partial: false, chats: 1, messages: 20, bytes: 200L, runs: [],
+    }
+    let plain_head = station_replica::Head::{ ..head, transcript_manifest: None }
+    debug_assert(kept_put(root, ws, origin, gen, "batch", batch, "batch-bytes".to_bytes()).is_ok(), "put batch")
+    debug_assert(kept_put(root, ws, origin, gen, "head", "head.json", station_replica::head_to_bytes(plain_head)).is_ok(), "put head")
+    out.push(station_replica::Holding::{ gen: gen, head: Some(head), batches: [batch] })
+  }
+  out
+}
+
+test "handover starvation r3: legitimately kept pre-cursor copy does not loop rescan" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(0)
+  let old_p = hlt_id(1)
+  let q = hlt_id(2)
+  let sorted = hst_sorted_origins([hlt_id(10), hlt_id(11)])
+  let a = sorted[0]
+  let b = sorted[1]
+  let (parent, base) = hlt_dir("r3-keep")
+  debug_assert(station_sys::mkdir_p(base + "/c") && station_sys::mkdir_p(base + "/q"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  let q_root = kept_root(base + "/q")
+  for o in sorted { hlt_keep(c_root, ws, o); hlt_keep(q_root, ws, o) }
+  let clock = AtomicInt::new(100000)
+  let cp = hst_make_copies(base + "/c", here, ws, [here, old_p, q], clock)
+  cp.old.set(old_p, true)
+  let roots : Map[String, String] = Map::new()
+  roots.set(q, q_root)
+  let online : Map[String, Bool] = Map::new()
+  online.set(q, true)
+  let base_ask = rsc_mesh_ask(roots, online, [0])
+  let held_calls : Map[String, Int] = Map::new()
+  let ask = fn(w2 : String, p2 : String, r : base_codec::Json, by : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    if jstr(r, "method") == "replica.held" {
+      let o = jstr(r, "origin")
+      held_calls.set(o, held_calls.get(o).unwrap_or(0) + 1)
+      if o == a { let _ = clock.fetch_add(10001) }
+    }
+    base_ask(w2, p2, r, by)
+  }
+  let now_fn = fn() -> Int64 { clock.load().to_int64() }
+  debug_assert(cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS), "slice 1 yields after slow A")
+  let left2 = cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  debug_assert(!left2 && cp.hand_slice.cursor == "" && cp.hand_at == -1L, "finished sweep without rescan")
+  debug_assert(held_calls.get(a).unwrap_or(0) == 1 && held_calls.get(b).unwrap_or(0) == 1, "each origin queried once")
+  debug_assert(hlt_kept(c_root, ws, a) && hlt_kept(c_root, ws, b), "legitimately kept copies remain")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover starvation r3: 15 manifest generations in one origin call replica.get once" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(0)
+  let peer = hlt_id(1)
+  let sorted = hst_sorted_origins([hlt_id(10), hlt_id(11)])
+  let o1 = sorted[0]
+  let o2 = sorted[1]
+  let (parent, base) = hlt_dir("r3-15gen")
+  debug_assert(station_sys::mkdir_p(base + "/c"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  let holdings = hst_keep_manifest_gens(c_root, ws, o1, 15)
+  hlt_keep(c_root, ws, o2)
+  let clock = AtomicInt::new(100000)
+  let cp = hst_make_copies(base + "/c", here, ws, [here, peer], clock)
+  let get_calls : Array[Int] = [0]
+  let o2_calls : Array[Int] = [0]
+  let ask = fn(_w2 : String, _p2 : String, r : base_codec::Json, _by : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    let m = jstr(r, "method")
+    if jstr(r, "origin") == o2 { o2_calls[0] = o2_calls[0] + 1 }
+    if m == "replica.deleted" {
+      return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("due", base_codec::json_bool(false))]), Some("[]".to_bytes())))
+    }
+    if m == "replica.held" {
+      let held = station_replica::Held::{ gens: holdings, files: [], has_unverified_head: false, unverified_gens: [] }
+      return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), Some(base_codec::json_stringify(held_json(held)).to_bytes())))
+    }
+    if m == "replica.get" {
+      get_calls[0] = get_calls[0] + 1
+      let _ = clock.fetch_add(150000)
+      return Err(Failed::{ refused: false, why: "peer request timed out", unreached: false })
+    }
+    Err(Failed::{ refused: false, why: "unexpected " + m, unreached: false })
+  }
+  let now_fn = fn() -> Int64 { clock.load().to_int64() }
+  let mut rounds = 0
+  while rounds < 5 {
+    rounds += 1
+    let _ = cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+    if cp.hand_slice.cursor == "" { break }
+    let _ = clock.fetch_add(1)
+  }
+  debug_assert(get_calls[0] == 1, "replica.get called once across 15 gens, got " + get_calls[0].to_string())
+  debug_assert(o2_calls[0] == 0, "o2 skipped across slices, got " + o2_calls[0].to_string())
+  debug_assert(hlt_kept(c_root, ws, o1) && hlt_kept(c_root, ws, o2), "both origins kept on disk")
+  debug_assert(cp.hand_backoff.contains(ws + "\n" + o1) && cp.hand_backoff.contains(ws + "\n" + o2), "both origins backed off")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover starvation r3: un-sliced slow sweep preserves absolute short deadline" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(0)
+  let peer = hlt_id(1)
+  let sorted = hst_sorted_origins([hlt_id(10), hlt_id(11)])
+  let a = sorted[0]
+  let b = sorted[1]
+  let (parent, base) = hlt_dir("r3-unsliced")
+  debug_assert(station_sys::mkdir_p(base + "/c"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  hlt_keep(c_root, ws, a)
+  hlt_keep(c_root, ws, b)
+  let t0 = 100000L
+  let clock = AtomicInt::new(t0.to_int())
+  let cp = hst_make_copies(base + "/c", here, ws, [here, peer], clock)
+  let ka = ws + "\n" + a
+  cp.hand_backoff.set(ka, (1, t0 + 5000L, peer))
+  cp.note_hand_backoff_set(ka, peer, 1, t0 + 5000L)
+  let ask = fn(_w2 : String, _p2 : String, r : base_codec::Json, _by : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    if jstr(r, "origin") == b { let _ = clock.fetch_add(10001) }
+    Err(Failed::{ refused: false, why: "stream reset", unreached: false })
+  }
+  let now_fn = fn() -> Int64 { clock.load().to_int64() }
+  let left = cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  debug_assert(left && cp.hand_slice.cursor == "", "un-sliced sweep finished")
+  debug_assert(cp.hand_at == 110002L, "expected hand_at=110002, got " + cp.hand_at.to_string())
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover starvation r3: unreadable ws_dir keeps backoff and retries until restored" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let here = hlt_id(0)
+  let peer = hlt_id(1)
+  let sorted = hst_sorted_origins([hlt_id(10), hlt_id(11)])
+  let a = sorted[0]
+  let b = sorted[1]
+  let ka = ws + "\n" + a
+  let (parent, base) = hlt_dir("r3-unreadable")
+  debug_assert(station_sys::mkdir_p(base + "/c") && station_sys::mkdir_p(base + "/p"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  hlt_keep(c_root, ws, a)
+  hlt_keep(c_root, ws, b)
+  let ws_dir = c_root + "/" + ws
+  let aside = base + "/ws-aside"
+  let clock = AtomicInt::new(100000)
+  let cp = hst_make_copies(base + "/c", here, ws, [here, peer], clock)
+  let roots : Map[String, String] = Map::new()
+  roots.set(peer, kept_root(base + "/p"))
+  let online : Map[String, Bool] = Map::new()
+  let base_ask = rsc_mesh_ask(roots, online, [0])
+  let ask = fn(w2 : String, p2 : String, r : base_codec::Json, by : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    if jstr(r, "origin") == a && !online.contains(peer) {
+      let _ = clock.fetch_add(150000)
+      return Err(Failed::{ refused: false, why: "peer request timed out", unreached: false })
+    }
+    base_ask(w2, p2, r, by)
+  }
+  let now_fn = fn() -> Int64 { clock.load().to_int64() }
+  debug_assert(cp.run_hand_over_on(ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS), "slice 1 yields after A timeout")
+  debug_assert(cp.hand_backoff.contains(ka) && cp.hand_backoff_sets.contains(ka), "A entered backoff and backoff_sets")
+  // Replace ws_dir with a regular file so read_dir_strict returns Err(ENOTDIR) even when running as root.
+  debug_assert(station_sys::rename(ws_dir, aside), "move ws_dir aside")
+  debug_assert(station_sys::write_file_atomic(ws_dir, "not-a-dir".to_bytes()), "replace ws_dir with file")
+  let left2 = cp.run_hand_over_on(base_ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  debug_assert(left2 && cp.hand_at > 0L, "unreadable ws_dir stays scheduled: hand_at=" + cp.hand_at.to_string())
+  debug_assert(cp.hand_backoff.contains(ka) && cp.hand_backoff_sets.contains(ka), "unreadable ws_dir preserves backoff")
+  // Also verify empty backoff still schedules conservative retry instead of sleeping forever.
+  let saved_b = cp.hand_backoff.get(ka)
+  let saved_bs = cp.hand_backoff_sets.get(ka)
+  cp.hand_backoff.clear()
+  cp.hand_backoff_sets.clear()
+  let left_empty = cp.run_hand_over_on(base_ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  debug_assert(left_empty && cp.hand_at == now_fn() + HAND_STEP_BUDGET_MS, "unreadable ws_dir with empty backoff retries in budget window")
+  if let Some(v) = saved_b { cp.hand_backoff.set(ka, v) }
+  if let Some(vs) = saved_bs { cp.hand_backoff_sets.set(ka, vs) }
+  // Restore ws_dir, bring peer online, and confirm handover completes cleanly.
+  debug_assert(station_sys::unlink(ws_dir) && station_sys::rename(aside, ws_dir), "restore ws_dir")
+  online.set(peer, true)
+  cp.heard_on(
+    peer, ws, true, base_ask,
+    fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
+    now_fn, fn(_m : String) -> Unit { () }, fn(_w2 : String, p2 : String) -> String { p2 },
+    fn() -> Option[Array[String]] { None }, rsc_probe_peer(cp),
+    defer_handover=true,
+  )
+  let _ = cp.run_hand_over_on(base_ask, now_fn, budget_ms=HAND_STEP_BUDGET_MS)
+  debug_assert(!hlt_kept(c_root, ws, a) && !hlt_kept(c_root, ws, b), "restored ws_dir completes handover")
+  let _ = remove_tree_under_root(parent, base)
+}

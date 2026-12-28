@@ -255,3 +255,82 @@ fn outline_seqs_of(days : Array[codec::Json]) -> Double {
   }
   last
 }
+
+///|
+test "Comma desktop chat float pill aligns with subchats capsule, uses 32pt full-pill with 28pt circular hover, hairlines fade on hover, and has zero corner_faults" {
+  let win : (String, Double, Double, Int, String) = ("大屏", 1280.0, 800.0, 0, "")
+  for dark in [false, true] {
+    let at = "dark=\{dark}"
+    let t = screen_in("chat-subchats-jobs", win, "zh", dark=dark, comma=true, loc="src/sfapp/chat_floats_wbtest.mbt:270:11-270:60@stillfail")
+    t.move_to(640.0, 260.0)
+    t.wheel(640.0, 260.0, -600.0)
+    t.run_for(ui::move_most_ms)
+    t.wheel(640.0, 260.0, -600.0)
+    t.run_for(ui::move_most_ms)
+
+    let find_key = fn(label : String) -> Option[ui::SemNode] {
+      collections::arr_get(collections::arr_filter(t.all(.Button), fn(b) {
+        b.label == label && (b.rect.2 - sf::comma_bar_key_side).abs() < 1.0 && (b.rect.3 - sf::comma_bar_key_side).abs() < 1.0
+      }), 0)
+    }
+    let ask = collections::opt_unwrap(find_key(sf::t("web-main.chat.asks.go")))
+    let outline = collections::opt_unwrap(find_key(sf::t("web-main.outline.title")))
+    let latest = collections::opt_unwrap(find_key(sf::t("web-main.chat.toLatest")))
+    let subchats = collections::opt_unwrap(t.query(.Button, label="子会话"))
+
+    let tree = collections::opt_unwrap(ui::view_tree())
+    // Find the 32x92 full-pill capsule enclosing the 3 keys
+    let pills = collections::arr_filter(tree.drawn(), fn(d) {
+      (d.w - 32.0).abs() < 0.5 && (d.h - 92.0).abs() < 0.5 && (d.radius - 16.0).abs() < 0.2 &&
+      d.x <= ask.rect.0 && d.x + d.w >= latest.rect.0 + latest.rect.2 &&
+      d.y <= ask.rect.1 && d.y + d.h >= latest.rect.1 + latest.rect.3
+    })
+    if !(pills.length() >= 1) { panic("missing Comma 32x92 r=16 float pill capsule (\{at})") }
+    let pill = pills[0]
+
+    // Find the 30pt full-pill subchats capsule below it and verify right-edge alignment
+    let sub_pills = collections::arr_filter(tree.drawn(), fn(d) {
+      (d.h - 30.0).abs() < 0.5 && d.radius >= 15.0 &&
+      d.x <= subchats.rect.0 + 0.5 && d.x + d.w >= subchats.rect.0 + subchats.rect.2 - 0.5 &&
+      (d.y - subchats.rect.1).abs() < 1.0
+    })
+    if !(sub_pills.length() >= 1) { panic("missing 30pt full-pill subchats capsule (\{at})") }
+    let sub_pill = sub_pills[0]
+    let pill_right = pill.x + pill.w
+    let sub_right = sub_pill.x + sub_pill.w
+    if !((pill_right - sub_right).abs() <= 0.5) {
+      panic("Comma float pill right edge \{pill_right} not aligned with subchats capsule right edge \{sub_right} (\{at})")
+    }
+
+    // 2 centered 14x0.5pt hairlines at rest inside the pill
+    let pill_seps = fn() {
+      collections::arr_filter(t.drawn_rects(), fn(r) {
+        (r.2 - 14.0).abs() < 0.2 && (r.3 - sf::rule_w).abs() < 0.1 && (r.4 & 0xFFL) > 0L &&
+        r.0 >= pill.x && r.0 + r.2 <= pill.x + pill.w && r.1 >= pill.y && r.1 + r.3 <= pill.y + pill.h
+      })
+    }
+    if !(pill_seps().length() == 2) { panic("expected 2 hairlines in Comma chat float pill, got \{pill_seps().length()} (\{at})") }
+    let bad_corners = collections::arr_filter(t.corner_faults(), fn(f) { !comma_corner_kept(f) })
+    if !(bad_corners == []) { panic("Comma chat float pill corner_faults: " + bad_corners.join("; ")) }
+
+    // Hover bottom key (`跳到最新`): paints 28x28 r=14 circular hover ground and hides adjacent hairline (leaving 1)
+    let lr = latest.rect
+    t.move_to(lr.0 + lr.2 / 2.0, lr.1 + lr.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    let hovered_disc = collections::arr_iter(t.drawn_instances()).any(fn(a) {
+      a[5] == 0.0 && a[11] > 0.0 &&
+      (a[0] - lr.0).abs() < 0.5 && (a[1] - lr.1).abs() < 0.5 &&
+      (a[2] - 28.0).abs() < 0.5 && (a[3] - 28.0).abs() < 0.5 &&
+      (a[4] - 14.0).abs() < 0.1
+    })
+    if !hovered_disc { panic("missing 28x28 r=14 circular hover ground on 跳到最新 (\{at})") }
+    if !(pill_seps().length() == 1) { panic("expected 1 hairline when hovering bottom key, got \{pill_seps().length()} (\{at})") }
+    let hover_bad_corners = collections::arr_filter(t.corner_faults(), fn(f) { !comma_corner_kept(f) })
+    if !(hover_bad_corners == []) { panic("Comma chat float pill hover corner_faults: " + hover_bad_corners.join("; ")) }
+    // Verify outline button is above latest button
+    if !(ask.rect.1 < outline.rect.1 && outline.rect.1 < latest.rect.1) { panic("unexpected vertical key order (\{at})") }
+
+    t.dispose()
+    sf::set_comma_look(false)
+  }
+}

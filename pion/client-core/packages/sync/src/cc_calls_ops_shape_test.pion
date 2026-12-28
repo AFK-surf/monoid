@@ -28,6 +28,8 @@ test "machine sessions in a line, as machineMeta (zh)" {
   shape_same(machine_meta(shape_parse("{\"key\":\"c\",\"cwd\":\"/srv/x/.stillfail/y\",\"updatedAt\":1767279598000}"), SHAPE_NOW, SHAPE_OFFSET, "zh"), "{\"key\":\"c\",\"cwd\":\"/srv/x/.stillfail/y\",\"updatedAt\":1767279598000,\"meta\":\"Claude Code · /srv/x/.stillfail/y · 刚刚\",\"where\":\"/srv/x/.stillfail/y\",\"folder\":\"y\",\"day\":\"今天\",\"when\":\"刚刚\",\"own\":true}", "m3")
   shape_same(machine_meta(shape_parse("{\"key\":\"d\",\"runtime\":\"claude\",\"cwd\":\"C:\\\\Users\\\\lin\\\\.stillfail\\\\w\"}"), SHAPE_NOW, SHAPE_OFFSET, "zh"), "{\"key\":\"d\",\"runtime\":\"claude\",\"cwd\":\"C:\\\\Users\\\\lin\\\\.stillfail\\\\w\",\"meta\":\"Claude Code · C:\\\\Users\\\\lin\\\\.stillfail\\\\w\",\"where\":\"C:\\\\Users\\\\lin\\\\.stillfail\\\\w\",\"folder\":\"w\",\"day\":\"\",\"when\":\"\",\"own\":true}", "m4")
   shape_same(machine_meta(shape_parse("\"x\""), SHAPE_NOW, SHAPE_OFFSET, "zh"), "\"x\"", "m5")
+  // (one that says no folder, as Antigravity CLI's: when is said all the same)
+  shape_same(machine_meta(shape_parse("{\"key\":\"e\",\"runtime\":\"agy\",\"cwd\":\"\",\"title\":null,\"updatedAt\":1767279475000}"), SHAPE_NOW, SHAPE_OFFSET, "zh"), "{\"key\":\"e\",\"runtime\":\"agy\",\"cwd\":\"\",\"title\":null,\"updatedAt\":1767279475000,\"meta\":\"Antigravity CLI · 2 分钟前\",\"where\":\"\",\"folder\":\"\",\"day\":\"今天\",\"when\":\"2 分钟前\",\"own\":false}", "m6")
 }
 
 test "the agents' memory as looks.answer shows it (zh)" {
@@ -60,6 +62,8 @@ test "machine sessions in a line, as machineMeta (en)" {
   shape_same(machine_meta(shape_parse("{\"key\":\"c\",\"cwd\":\"/srv/x/.stillfail/y\",\"updatedAt\":1767279598000}"), SHAPE_NOW, SHAPE_OFFSET, "en"), "{\"key\":\"c\",\"cwd\":\"/srv/x/.stillfail/y\",\"updatedAt\":1767279598000,\"meta\":\"Claude Code · /srv/x/.stillfail/y · just now\",\"where\":\"/srv/x/.stillfail/y\",\"folder\":\"y\",\"day\":\"Today\",\"when\":\"just now\",\"own\":true}", "m3")
   shape_same(machine_meta(shape_parse("{\"key\":\"d\",\"runtime\":\"claude\",\"cwd\":\"C:\\\\Users\\\\lin\\\\.stillfail\\\\w\"}"), SHAPE_NOW, SHAPE_OFFSET, "en"), "{\"key\":\"d\",\"runtime\":\"claude\",\"cwd\":\"C:\\\\Users\\\\lin\\\\.stillfail\\\\w\",\"meta\":\"Claude Code · C:\\\\Users\\\\lin\\\\.stillfail\\\\w\",\"where\":\"C:\\\\Users\\\\lin\\\\.stillfail\\\\w\",\"folder\":\"w\",\"day\":\"\",\"when\":\"\",\"own\":true}", "m4")
   shape_same(machine_meta(shape_parse("\"x\""), SHAPE_NOW, SHAPE_OFFSET, "en"), "\"x\"", "m5")
+  // (one that says no folder, as Antigravity CLI's: when is said all the same)
+  shape_same(machine_meta(shape_parse("{\"key\":\"e\",\"runtime\":\"agy\",\"cwd\":\"\",\"title\":null,\"updatedAt\":1767279475000}"), SHAPE_NOW, SHAPE_OFFSET, "en"), "{\"key\":\"e\",\"runtime\":\"agy\",\"cwd\":\"\",\"title\":null,\"updatedAt\":1767279475000,\"meta\":\"Antigravity CLI · 2 min ago\",\"where\":\"\",\"folder\":\"\",\"day\":\"Today\",\"when\":\"2 min ago\",\"own\":false}", "m6")
 }
 
 test "the agents' memory as looks.answer shows it (en)" {
@@ -137,6 +141,22 @@ test "shape_station_answer: only GETs, and paths as station/calls.ts matches the
   cc_calls_ops_shape_must(base_codec::json_eq(shape_station_answer("zh", "GET", "/profiles/p/fusion", base_codec::json_str("x"), SHAPE_NOW, 0), base_codec::json_str("x")), "a non-object fusion answer as it came")
   cc_calls_ops_shape_must(base_codec::json_eq(shape_station_answer("zh", "GET", "/memory", base_codec::json_null(), SHAPE_NOW, 0), base_codec::json_null()), "a null memory as it came")
   cc_calls_ops_shape_must(base_codec::json_eq(shape_station_answer("zh", "GET", "/machine-sessions", base_codec::json_arr([]), SHAPE_NOW, 0), base_codec::json_arr([])), "sessions not an object: as they came")
+}
+
+test "a Telegram pairing code's answer gets its link as a QR code, as station/calls.ts does; nothing else does" {
+  let link = "https://t.me/my_bot?start=K7Q2M9XA"
+  let ans = shape_parse("{\"connect\":\"k1\",\"code\":\"K7Q2M9XA\",\"link\":\"" + link + "\",\"expiresAt\":9}")
+  let code = match present::qr_code(link) {
+    Some(c) => c
+    None => panic("a link has a QR code")
+  }
+  let want = base_codec::json_obj([("connect", base_codec::json_str("k1")), ("code", base_codec::json_str("K7Q2M9XA")), ("link", base_codec::json_str(link)), ("expiresAt", base_codec::json_int(9)), ("qr", code)])
+  cc_calls_ops_shape_must(base_codec::json_eq(shape_station_answer("zh", "POST", "/telegram/connects/k1/pairings", ans, SHAPE_NOW, 0), want), "the code's answer has its QR code")
+  cc_calls_ops_shape_must(base_codec::json_eq(shape_station_answer("zh", "GET", "/telegram/connects/k1/pairings", ans, SHAPE_NOW, 0), ans), "a GET is as it came")
+  cc_calls_ops_shape_must(base_codec::json_eq(shape_station_answer("zh", "POST", "/telegram/connects", ans, SHAPE_NOW, 0), ans), "another POST path is as it came")
+  cc_calls_ops_shape_must(base_codec::json_eq(shape_station_answer("zh", "POST", "/telegram/connects/a/b/pairings", ans, SHAPE_NOW, 0), ans), "an id with a slash is no pairing")
+  let bare = shape_parse("{\"connect\":\"k1\",\"link\":\"\"}")
+  cc_calls_ops_shape_must(base_codec::json_eq(shape_station_answer("zh", "POST", "/telegram/connects/k1/pairings", bare, SHAPE_NOW, 0), bare), "no link, no QR code")
 }
 
 /// A check kept in `--release` builds too.

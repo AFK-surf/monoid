@@ -1,0 +1,116 @@
+// What GET /usage and GET /usage/recap say in `reading`: whether the counter still reads every session for the first
+// time since the process started (Node's `UsageCounter.readingAll`), and that a page is told once it has.
+
+import "base_codec"
+import "builders_core"
+import "builders_usage"
+import "host_http"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "readops_core"
+
+/// `reading` as the read dispatched for `path` is asked with it, or the status answered at once.
+fn ufc_ask(env : UekEnv, path : String, inm~ : Option[String] = None) -> String {
+  env.token += 1L
+  let ask = host_mesh::MemberAsk::new(uek_viewer("w1", true), "GET", path, uek_heads(inm, false), "", env.token, env.inbox)
+  let r = if path == "/usage" { get_usage(env.db, env.owner, ask, UEK_WINDOW) } else { get_usage_recap(env.db, env.owner, ask, [("year", "2026"), ("tz", "0")]) }
+  debug_assert(r.is_some(), "answered: " + path)
+  match env.told() { Some(t) => return t.0.to_string(); None => () }
+  let reads = take_kept_reads(env.dir)
+  debug_assert(reads.length() == 1, "one read dispatched: " + path)
+  match reads[0].what {
+    Op(_, text, _) => match base_codec::json_parse(text) {
+      Ok(j) => match base_codec::json_get(j, "reading") { Some(Bool(b)) => b.to_string(); _ => "none" }
+      Err(e) => panic(e)
+    }
+    _ => panic("an op read")
+  }
+}
+
+/// The tag kept of `path` as of now under what the station says of its counter.
+fn ufc_keep(env : UekEnv, path : String) -> String {
+  env.token += 1L
+  let ask = host_mesh::MemberAsk::new(uek_viewer("w1", true), "GET", path, uek_heads(None, false), "", env.token, env.inbox)
+  let _ = if path == "/usage" { get_usage(env.db, env.owner, ask, UEK_WINDOW) } else { get_usage_recap(env.db, env.owner, ask, [("year", "2026"), ("tz", "0")]) }
+  let reads = take_kept_reads(env.dir)
+  debug_assert(reads.length() == 1, "one read dispatched: " + path)
+  match reads[0].to {
+    Member(_, LaneAfter::Usage(_, _, key, db_sig, aux_sig)) => usage_etag_kept_put(key, db_sig, aux_sig, "\"kept\"")
+    _ => panic("a usage read")
+  }
+  "\"kept\""
+}
+
+test "usage first count: the usage reads say `reading` until every session was read once, and a page is told then" (w : World) {
+  host_shim::set_world(w)
+  let env = uek_env("first-count")
+  debug_assert(host_native::acquire_shell(env.dir), "acquire shell")
+  let uc = UsageCounter::new()
+  env.owner.cmft.counter = Some(uc)
+  let client = builders_core::ShellClient::new()
+  let counter = builders_usage::Counter::new(client, env.db, "/")
+  let state = readops_core::ReaderState::new(client, "/")
+  let sweep = fn(keys : Array[String]) -> Unit {
+    match uc.sweep_once(env.db, counter, state, env.dir, 1L, 2000L, [], keys, true, [], fn(m : String) -> Unit { panic(m) }) { Ok(_) => (); Err(e) => panic(e) }
+  }
+  // (the schema the counter makes is made before any tag is kept: only what `reading` says may move one)
+  sweep(["one"])
+  debug_assert(uc.take_usage_event() is None, "one session read alone: nothing told")
+  for path in ["/usage", "/usage/recap"] {
+    debug_assert(ufc_ask(env, path) == "true", "before the first count: " + path)
+    let tag = ufc_keep(env, path)
+    debug_assert(ufc_ask(env, path, inm=Some(tag)) == "304", "nothing changed while it reads: " + path)
+  }
+  sweep([""])
+  debug_assert(uc.take_usage_event() == Some(None), "nothing new was counted: the pages are told to read again")
+  for path in ["/usage", "/usage/recap"] {
+    debug_assert(ufc_ask(env, path, inm=Some("\"kept\"")) == "false", "after it, a tag from before is read again: " + path)
+  }
+  sweep([""])
+  debug_assert(uc.take_usage_event() is None, "a later count with nothing new tells nobody")
+  env.db.close()
+  host_native::release_shell()
+}
+
+test "usage first count: one that failed is made again with the next session counted" (w : World) {
+  host_shim::set_world(w)
+  let env = uek_env("first-count-failed")
+  debug_assert(host_native::acquire_shell(env.dir), "acquire shell")
+  let uc = UsageCounter::new()
+  let stop = host_runtime::CancelToken::new()
+  let exited : Channel[Bool] = Channel::new(1)
+  let dir = own_str(env.dir)
+  // (the counter's table under a name it cannot be made or read as: its pass fails)
+  bc_exec(env.db, "DROP TABLE IF EXISTS usage_counter; CREATE VIEW usage_counter AS SELECT 1 AS id", "in the way")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { uc.serve(w, dir, 1L, stop); let _ = exited.send(true) })
+    let gen = uc.changed_seq("")
+    ufc_until(uc, "the first count failed", fn() -> Bool { uc.failed_at("") >= gen })
+    debug_assert(uc.reading_all(), "failed: still reading")
+    bc_exec(env.db, "DROP VIEW usage_counter", "out of the way")
+    ucr_flush(uc, "s1")
+    debug_assert(!uc.reading_all(), "every session was read with it")
+    host_runtime::cancel(stop)
+    uc.wake.close()
+    debug_assert(exited.recv_timeout(2000L) == Ok(Some(true)), "ended")
+  })
+  env.db.close()
+  host_native::release_shell()
+}
+
+/// Waits on the shell's answers, handed to the counter, until `done`.
+fn ufc_until(uc : UsageCounter, what : String, done : () -> Bool) -> Unit {
+  let deadline = host_shim::now_ms() + 5000L
+  while !done() {
+    let left = deadline - host_shim::now_ms()
+    debug_assert(left > 0L && !uc.is_dead(), what)
+    match host_shim::wait(left) {
+      Some(host_shim::HostEvent::ShellDone(d)) if d.id == usage_shell_id => {
+        let _ = uc.done.send(UsageCompletion::{ error: d.error, json: d.json, bytes: match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None } })
+      }
+      _ => ()
+    }
+  }
+}

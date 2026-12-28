@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, get as httpGet, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, sep } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 // `stillfail admin` (bin/stillfail, bin/stillfail.cmd, bin/stillfail.ps1, all through stillfail-cli: pion/cli, STILLFAIL_CLI
-// as `node scripts/native.ts run cli --` gives it) runs Node's admin CLI, a release's or a clone's: there is no other
-// engine. A release without Node or the admin CLI says to update or reinstall, and never runs the `stillfail-reader` an
-// older release left beside it.
+// as `node scripts/native.ts run cli --` gives it) runs the Pion station's admin CLI, and in a clone, which has none,
+// Node's, which says the same (station/test/mb-admin-cli.test.ts holds the one to the other). With neither it
+// says to update or reinstall, and never runs the `stillfail-reader` an older release left beside it.
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const unix = process.platform !== "win32";
@@ -69,6 +69,13 @@ echo "reader ran" >&2
 exit "\${FAKE_EXIT:-0}"
 `;
 
+const pionSh = `#!/bin/sh
+printf '%s\\n' "pion" "cmd=\${STILLFAIL_CMD:-}" "data=\${STILLFAIL_DATA:-}"
+for a in "$@"; do printf 'arg=%s\\n' "$a"; done
+echo "to stderr from pion" >&2
+exit "\${FAKE_EXIT:-0}"
+`;
+
 interface Layout {
   app: string;
   data: string;
@@ -77,9 +84,9 @@ interface Layout {
   tools: string;
 }
 
-// An app directory laid out as a release (station/admin-cli.js, station/stillfail-reader, node/bin/node) or as a clone
-// (bin/admin-cli.ts), each part only when asked for.
-function layout(t: TestContext, parts: { js?: boolean; ts?: boolean; reader?: boolean; node?: boolean }): Layout {
+// An app directory laid out as a release (station/stillfail-station-pion, node/bin/node) or as a clone (bin/admin-cli.ts),
+// each part only when asked for; `js` and `reader` are what an older release left there, which nothing runs.
+function layout(t: TestContext, parts: { pion?: boolean; js?: boolean; ts?: boolean; reader?: boolean; node?: boolean }): Layout {
   const base = mkdtempSync(join(tmpdir(), "sf-admin-wrapper-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const app = join(base, "app");
@@ -92,6 +99,10 @@ function layout(t: TestContext, parts: { js?: boolean; ts?: boolean; reader?: bo
   if (parts.js) writeFileSync(join(app, "station", "admin-cli.js"), reportJs("admin-cli.js"));
   // Type annotations: Node runs the clone's TypeScript as it is.
   if (parts.ts) writeFileSync(join(app, "bin", "admin-cli.ts"), `const typed: string = "ts";\nvoid typed;\n${reportJs("admin-cli.ts")}`);
+  if (parts.pion) {
+    writeFileSync(join(app, "station", "stillfail-station-pion"), pionSh);
+    chmodSync(join(app, "station", "stillfail-station-pion"), 0o755);
+  }
   if (parts.reader) {
     writeFileSync(join(app, "station", "stillfail-reader"), readerSh);
     chmodSync(join(app, "station", "stillfail-reader"), 0o755);
@@ -122,60 +133,58 @@ function parseReport(stdout: string): { who: string; args: string[]; cmd: string
   return JSON.parse(line);
 }
 
-test("a release with Node, admin-cli.js and the reader runs admin-cli.js, never the reader", { skip: skipUnix }, async (t) => {
-  const l = layout(t, { js: true, reader: true, node: true });
+test("a release with the Pion station runs its admin CLI, whichever engine is named, with no Node there too", { skip: skipUnix }, async (t) => {
+  for (const node of [true, false]) {
+    const l = layout(t, { pion: true, js: true, node });
+    for (const more of [{}, { STILLFAIL_STATION_ENGINE: "node" }]) {
+      const r = await run(join(l.app, "bin", "stillfail"), ["admin", ...args], envFor(l, { FAKE_EXIT: "3", ...more }));
+      assert.deepEqual(r, {
+        code: 3,
+        stdout: ["pion", "cmd=stillfail", `data=${l.data}`, "arg=admin", ...args.map((a) => `arg=${a}`), ""].join("\n"),
+        stderr: "to stderr from pion\n",
+      });
+    }
+  }
+});
+
+test("a clone runs admin-cli.ts by its Node, never an admin-cli.js or a reader left there", { skip: skipUnix }, async (t) => {
+  const l = layout(t, { ts: true, js: true, reader: true, node: true });
   const r = await run(join(l.app, "bin", "stillfail"), ["admin", ...args], envFor(l, { FAKE_EXIT: "3" }));
   assert.equal(r.code, 3, r.stderr);
-  assert.deepEqual(parseReport(r.stdout), { who: "admin-cli.js", args, cmd: "stillfail", data: l.data });
-  assert.equal(r.stderr, "to stderr from admin-cli.js\n");
-  assert.equal(existsSync(l.readerLog), false, "the reader did not run");
-});
-
-test("Node is taken from STILLFAIL_NODE or the PATH where the release has none of its own", { skip: skipUnix }, async (t) => {
-  const l = layout(t, { js: true, reader: true });
-  const byEnv = await run(join(l.app, "bin", "stillfail"), ["admin", ...args], envFor(l, { STILLFAIL_NODE: process.execPath }));
-  assert.equal(byEnv.code, 0, byEnv.stderr);
-  assert.equal(parseReport(byEnv.stdout).who, "admin-cli.js");
-  symlinkSync(process.execPath, join(l.tools, "node"));
-  const byPath = await run(join(l.app, "bin", "stillfail"), ["admin", ...args], envFor(l));
-  assert.equal(byPath.code, 0, byPath.stderr);
-  assert.deepEqual(parseReport(byPath.stdout), { who: "admin-cli.js", args, cmd: "stillfail", data: l.data });
-  assert.equal(existsSync(l.readerLog), false, "the reader did not run");
-});
-
-test("called as another product's command, admin-cli is told that command's name", { skip: skipUnix }, async (t) => {
-  const l = layout(t, { js: true, reader: true, node: true });
-  const link = join(l.base, "links", "monoid");
-  mkdirSync(dirname(link));
-  symlinkSync(join(l.app, "bin", "stillfail"), link);
-  const r = await run(link, ["admin", ...args], envFor(l));
-  assert.equal(r.code, 0, r.stderr);
-  assert.deepEqual(parseReport(r.stdout), { who: "admin-cli.js", args, cmd: "monoid", data: l.data });
-});
-
-test("a clone (bin/admin-cli.ts, no station/admin-cli.js) runs admin-cli.ts", { skip: skipUnix }, async (t) => {
-  const l = layout(t, { ts: true, reader: true, node: true });
-  const r = await run(join(l.app, "bin", "stillfail"), ["admin", ...args], envFor(l, { FAKE_EXIT: "2" }));
-  assert.equal(r.code, 2, r.stderr);
   assert.deepEqual(parseReport(r.stdout), { who: "admin-cli.ts", args, cmd: "stillfail", data: l.data });
   assert.equal(r.stderr, "to stderr from admin-cli.ts\n");
   assert.equal(existsSync(l.readerLog), false, "the reader did not run");
 });
 
-test("station/admin-cli.js is taken before bin/admin-cli.ts where both are there", { skip: skipUnix }, async (t) => {
-  const l = layout(t, { js: true, ts: true, node: true });
-  const r = await run(join(l.app, "bin", "stillfail"), ["admin", "whoami"], envFor(l));
-  assert.equal(r.code, 0, r.stderr);
-  assert.equal(parseReport(r.stdout).who, "admin-cli.js");
+test("Node is taken from STILLFAIL_NODE or the PATH where the clone has none of its own", { skip: skipUnix }, async (t) => {
+  const l = layout(t, { ts: true, reader: true });
+  const byEnv = await run(join(l.app, "bin", "stillfail"), ["admin", ...args], envFor(l, { STILLFAIL_NODE: process.execPath }));
+  assert.equal(byEnv.code, 0, byEnv.stderr);
+  assert.equal(parseReport(byEnv.stdout).who, "admin-cli.ts");
+  symlinkSync(process.execPath, join(l.tools, "node"));
+  const byPath = await run(join(l.app, "bin", "stillfail"), ["admin", ...args], envFor(l));
+  assert.equal(byPath.code, 0, byPath.stderr);
+  assert.deepEqual(parseReport(byPath.stdout), { who: "admin-cli.ts", args, cmd: "stillfail", data: l.data });
+  assert.equal(existsSync(l.readerLog), false, "the reader did not run");
 });
 
-test("a release without Node or the admin CLI says to update or reinstall, exit 1, and never runs a reader left there", { skip: skipUnix }, async (t) => {
-  for (const parts of [{ reader: true, node: true }, { js: true, reader: true }, { node: true }]) {
+test("called as another product's command, admin-cli is told that command's name", { skip: skipUnix }, async (t) => {
+  const l = layout(t, { ts: true, reader: true, node: true });
+  const link = join(l.base, "links", "monoid");
+  mkdirSync(dirname(link));
+  symlinkSync(join(l.app, "bin", "stillfail"), link);
+  const r = await run(link, ["admin", ...args], envFor(l));
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(parseReport(r.stdout), { who: "admin-cli.ts", args, cmd: "monoid", data: l.data });
+});
+
+test("one with neither the Pion station nor a clone's Node and source says to update or reinstall, exit 1, and never runs a reader left there", { skip: skipUnix }, async (t) => {
+  for (const parts of [{ reader: true, node: true }, { js: true, reader: true, node: true }, { ts: true }, { node: true }]) {
     const l = layout(t, parts);
     const r = await run(join(l.app, "bin", "stillfail"), ["admin", "whoami"], envFor(l));
     assert.equal(r.code, 1, JSON.stringify(parts));
     assert.equal(r.stdout, "");
-    assert.match(r.stderr, /^stillfail admin: no Node with admin-cli in .*\/station or .*\/bin; update \(stillfail update\) or reinstall still\.fail\n$/);
+    assert.match(r.stderr, /^stillfail admin: .*\/station\/stillfail-station-pion cannot be run; update \(stillfail update\) or reinstall still\.fail\n$/);
     assert.equal(existsSync(l.readerLog), false, "the reader did not run");
   }
 });
@@ -245,24 +254,24 @@ test("bin/stillfail admin is bin/admin-cli.ts run directly, against a local clou
 });
 
 test("STILLFAIL_CMD the caller gave is kept, to admin-cli", { skip: skipUnix }, async (t) => {
-  const l = layout(t, { js: true, node: true });
+  const l = layout(t, { ts: true, node: true });
   const byNode = await run(join(l.app, "bin", "stillfail"), ["admin", "whoami"], envFor(l, { STILLFAIL_CMD: "monoid" }));
   assert.equal(byNode.code, 0, byNode.stderr);
   assert.equal(parseReport(byNode.stdout).cmd, "monoid");
 });
 
-test("a STILLFAIL_NODE that is not there gives way to the release's Node before the PATH's", { skip: skipUnix }, async (t) => {
-  const l = layout(t, { js: true, reader: true, node: true });
+test("a STILLFAIL_NODE that is not there gives way to the clone's Node before the PATH's", { skip: skipUnix }, async (t) => {
+  const l = layout(t, { ts: true, reader: true, node: true });
   // A node on the PATH that must not run.
   writeFileSync(join(l.tools, "node"), "#!/bin/sh\necho path-node\nexit 9\n");
   chmodSync(join(l.tools, "node"), 0o755);
   const r = await run(join(l.app, "bin", "stillfail"), ["admin", "whoami"], envFor(l, { STILLFAIL_NODE: join(l.base, "no-node") }));
   assert.equal(r.code, 0, r.stderr);
-  assert.equal(parseReport(r.stdout).who, "admin-cli.js");
+  assert.equal(parseReport(r.stdout).who, "admin-cli.ts");
   // STILLFAIL_NODE a directory: not a Node either.
   const dir = await run(join(l.app, "bin", "stillfail"), ["admin", "whoami"], envFor(l, { STILLFAIL_NODE: l.base }));
   assert.equal(dir.code, 0, dir.stderr);
-  assert.equal(parseReport(dir.stdout).who, "admin-cli.js");
+  assert.equal(parseReport(dir.stdout).who, "admin-cli.ts");
   assert.equal(existsSync(l.readerLog), false, "the reader did not run");
 });
 
@@ -369,17 +378,18 @@ test("bin/stillfail.ps1 and bin/stillfail.cmd have no command of stillfail-cli's
 // A PowerShell literal: single-quoted, its quotes doubled.
 const psLiteral = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
-test("bin/stillfail.ps1 admin under Windows PowerShell 5.1 and PowerShell 7", { skip: onWindows ? false : "PowerShell's paths (station\\admin-cli.js) are Windows'" }, async (t) => {
+test("bin/stillfail.ps1 admin under Windows PowerShell 5.1 and PowerShell 7", { skip: onWindows ? false : "bin/stillfail.ps1 is Windows'" }, async (t) => {
   const base = mkdtempSync(join(tmpdir(), "sf-admin-wrapper-ps-"));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeTempDir(base));
   const app = join(base, "app");
   mkdirSync(join(app, "bin"), { recursive: true });
   mkdirSync(join(app, "station"), { recursive: true });
   const script = join(app, "bin", "stillfail.ps1");
   copyFileSync(join(root, "bin", "stillfail.ps1"), script);
   copyFileSync(stillfailCli, join(app, "station", "stillfail-cli.exe"));
-  const adminJs = join(app, "station", "admin-cli.js");
-  writeFileSync(adminJs, reportJs("admin-cli.js"));
+  // (a clone's: what stillfail-cli runs of it is a script, which says what it was given)
+  const adminTs = join(app, "bin", "admin-cli.ts");
+  writeFileSync(adminTs, reportJs("admin-cli.ts"));
   const data = join(base, "data dir");
   mkdirSync(data);
   // (Windows' own variables kept, cmd.exe's among them; none of the station's)
@@ -408,7 +418,7 @@ test("bin/stillfail.ps1 admin under Windows PowerShell 5.1 and PowerShell 7", { 
       for (const argv of [[], ["whoami"], ["--help"], ["whoami", "--json", "a b"]]) {
         const r = await byFile(argv);
         assert.equal(r.code, 0, `${argv.join(" ")}: ${r.stderr}`);
-        assert.deepEqual(parseReport(r.stdout), { who: "admin-cli.js", args: argv, cmd: "stillfail", data }, argv.join(" "));
+        assert.deepEqual(parseReport(r.stdout), { who: "admin-cli.ts", args: argv, cmd: "stillfail", data }, argv.join(" "));
       }
       const exact = ["pre", "", "post", 'a"b', 'say "hi there"', "C:\\dir with space\\", "back\\\\\"slash", "tab\there", "a\\\n", "--json"];
       for (const argv of [[], ["whoami"], exact]) {
@@ -432,14 +442,14 @@ test("bin/stillfail.ps1 admin under Windows PowerShell 5.1 and PowerShell 7", { 
       assert.equal(parseReport(kept.stdout).cmd, "monoid");
       const failed = await byFile(["whoami"], { FAKE_EXIT: "3" });
       assert.equal(failed.code, 3, failed.stderr);
-      assert.equal(failed.stderr.trim(), "to stderr from admin-cli.js");
-      rmSync(adminJs);
+      assert.equal(failed.stderr.trim(), "to stderr from admin-cli.ts");
+      rmSync(adminTs);
       try {
         const missing = await byFile(["whoami"]);
         assert.equal(missing.code, 1);
-        assert.match(missing.stderr.trim(), /^stillfail admin: no Node with admin-cli in .*; update \(stillfail update\) or reinstall still\.fail$/);
+        assert.match(missing.stderr.trim(), /^stillfail admin: .*\\station\\stillfail-station-pion\.exe cannot be run; update \(stillfail update\) or reinstall still\.fail$/);
       } finally {
-        writeFileSync(adminJs, reportJs("admin-cli.js"));
+        writeFileSync(adminTs, reportJs("admin-cli.ts"));
       }
     });
   }
@@ -462,29 +472,155 @@ test("a line for cmd.exe quotes each argument", () => {
   assert.equal(cmdLine("C:\\a b\\x.cmd", ["admin", ""]), '/d /s /c ""C:\\a b\\x.cmd" "admin" """');
 });
 
+interface LeftInfo {
+  port: number;
+  pid: number;
+  cwd: string;
+}
+
+const removeTempDir = (dir: string): void => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+
+function readLeftInfo(portFile: string): LeftInfo | null {
+  if (!existsSync(portFile)) return null;
+  const raw = readFileSync(portFile, "utf8").trim();
+  if (!raw) return null;
+  return JSON.parse(raw) as LeftInfo;
+}
+
+// Detached child scripts for the `start` subtest: `left` runs with cwd outside `home`, publishes its port/pid/cwd
+// atomically, and closes the HTTP connection before exiting so `home` holds no open directory handle on Windows.
+function writeDetachedLeftFixture(cwd: string, portFile: string): void {
+  const leftFile = join(cwd, "left");
+  writeFileSync(leftFile, `const fs = require("node:fs");
+const http = require("node:http");
+const tmp = ${JSON.stringify(`${portFile}.tmp`)};
+const server = http.createServer((_q, r) => {
+  r.setHeader("connection", "close");
+  r.end("still here");
+  server.close();
+});
+server.listen(0, "127.0.0.1", () => {
+  const addr = server.address();
+  fs.writeFileSync(tmp, JSON.stringify({ port: addr.port, pid: process.pid, cwd: process.cwd() }));
+  fs.renameSync(tmp, ${JSON.stringify(portFile)});
+});
+`);
+  writeFileSync(join(cwd, "run"), `${reportJs("run")}
+const fs = require("node:fs");
+const os = require("node:os");
+require("node:child_process").spawn(process.execPath, [${JSON.stringify(leftFile)}], { cwd: os.tmpdir(), detached: true, stdio: "ignore" }).unref();
+(function poll() { if (!fs.existsSync(${JSON.stringify(portFile)})) setImmediate(poll); })();
+`);
+}
+
+// Reads `left`'s HTTP reply and waits for the TCP socket close driven by `left`'s graceful shutdown.
+function contactLeft(port: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let body = "";
+    let ended = false;
+    let closed = false;
+    let settled = false;
+    const finish = () => {
+      if (!settled && ended && closed) {
+        settled = true;
+        resolve(body);
+      }
+    };
+    const fail = (err: Error) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    };
+    const req = httpGet({ host: "127.0.0.1", port, path: "/", agent: false, headers: { connection: "close" } }, (res) => {
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => { body += chunk; });
+      res.on("end", () => { ended = true; finish(); });
+      res.on("error", fail);
+      if (res.socket.destroyed) {
+        closed = true;
+        finish();
+      } else {
+        res.socket.once("close", () => { closed = true; finish(); });
+      }
+    });
+    req.on("error", fail);
+  });
+}
+
+function stopDetachedLeft(portFile: string): void {
+  let info: LeftInfo | null = null;
+  try { info = readLeftInfo(portFile); } catch { return; }
+  if (!info) return;
+  try { process.kill(info.pid); } catch { /* Already exited. */ }
+}
+
+test("detached left fixture runs outside temp home, exits cleanly on HTTP close, and cleans up if uncontacted", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "sf-left-fixture-"));
+  const port = join(home, "port");
+  const cwd = join(home, "at");
+  mkdirSync(cwd);
+  let contacted = false;
+  t.after(() => {
+    if (!contacted) stopDetachedLeft(port);
+    removeTempDir(home);
+  });
+  writeDetachedLeftFixture(cwd, port);
+
+  const started = await run(process.execPath, [join(cwd, "run")], { PATH: process.env.PATH ?? "" }, cwd);
+  assert.equal(started.code, 0, started.stderr);
+  const info = readLeftInfo(port);
+  assert.ok(info, "detached left process wrote port info");
+  const realHome = realpathSync(home);
+  const realLeftCwd = realpathSync(info.cwd);
+  assert.notEqual(realLeftCwd, realHome, "detached child must not hold home as cwd");
+  assert.equal(realLeftCwd.startsWith(realHome + sep), false, `detached child cwd ${realLeftCwd} must stay outside ${realHome}`);
+  assert.equal(await contactLeft(info.port), "still here");
+  contacted = true;
+
+  // Failure path: if an assertion fails before HTTP contact, cleanup terminates the detached child before rmSync.
+  const orphanHome = mkdtempSync(join(tmpdir(), "sf-left-orphan-"));
+  const orphanPort = join(orphanHome, "port");
+  const orphanCwd = join(orphanHome, "at");
+  mkdirSync(orphanCwd);
+  t.after(() => {
+    stopDetachedLeft(orphanPort);
+    removeTempDir(orphanHome);
+  });
+  writeDetachedLeftFixture(orphanCwd, orphanPort);
+  const orphanRun = await run(process.execPath, [join(orphanCwd, "run")], { PATH: process.env.PATH ?? "" }, orphanCwd);
+  assert.equal(orphanRun.code, 0, orphanRun.stderr);
+  const orphanInfo = readLeftInfo(orphanPort);
+  assert.ok(orphanInfo, "orphan left process wrote port info");
+  stopDetachedLeft(orphanPort);
+  removeTempDir(orphanHome);
+  assert.equal(existsSync(orphanHome), false);
+});
+
 test("bin/stillfail.cmd runs stillfail-cli.exe itself, with no PowerShell", { skip: onWindows ? false : "bin/stillfail.cmd is Windows'" }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "sf-cmd-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const port = join(home, "port");
+  let leftContacted = false;
+  t.after(() => {
+    if (!leftContacted) stopDetachedLeft(port);
+    removeTempDir(home);
+  });
   const app = join(home, ".monoid", "app");
   for (const d of ["bin", "station", "node"]) mkdirSync(join(app, d), { recursive: true });
   const script = join(app, "bin", "stillfail.cmd");
   copyFileSync(join(root, "bin", "stillfail.cmd"), script);
   copyFileSync(stillfailCli, join(app, "station", "stillfail-cli.exe"));
-  for (const file of ["admin-cli.js", "main.js"]) writeFileSync(join(app, "station", file), reportJs(file));
-  // The launcher is Node, which takes its first argument (the launcher's command) for a script here to run.
+  // (a clone's admin CLI: a script, which says what it was given)
+  writeFileSync(join(app, "bin", "admin-cli.ts"), reportJs("admin-cli.ts"));
+  // The launcher and the Pion station are Node, which takes its first argument (the command) for a script here to run.
   const cwd = join(home, "at");
   mkdirSync(cwd);
-  for (const file of ["status", "id", "enroll", "lock", "heap"]) writeFileSync(join(cwd, file), reportJs(file));
+  for (const file of ["status", "id", "enroll", "lock", "heap", "worktree", "admin"]) writeFileSync(join(cwd, file), reportJs(file));
   // What a station leaves running as it ends: a process of its own, answering on a port it says.
-  const port = join(home, "port");
-  writeFileSync(join(cwd, "left"), `require("node:http").createServer((q, r) => { r.end("still here", () => process.exit(0)); }).listen(0, "127.0.0.1", function () { require("node:fs").writeFileSync(${JSON.stringify(port)}, String(this.address().port)); });`);
-  writeFileSync(join(cwd, "run"), `${reportJs("run")}
-const fs = require("node:fs");
-require("node:child_process").spawn(process.execPath, ["left"], { detached: true, stdio: "ignore" }).unref();
-(function until() { if (!fs.existsSync(${JSON.stringify(port)}) || fs.readFileSync(${JSON.stringify(port)}, "utf8") === "") setImmediate(until); })();`);
+  writeDetachedLeftFixture(cwd, port);
   // (no PowerShell on the PATH, nor anything else)
   const env: Record<string, string> = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined && !/^STILLFAIL_|^FAKE_|^path$/i.test(e[0])));
-  Object.assign(env, { PATH: "", USERPROFILE: home, STILLFAIL_STATION_BIN: process.execPath, STILLFAIL_NODE: process.execPath, STILLFAIL_STATION_ENGINE: "node" });
+  Object.assign(env, { PATH: "", USERPROFILE: home, STILLFAIL_STATION_BIN: process.execPath, STILLFAIL_NODE: process.execPath });
   const call = (argv: string[], more: Record<string, string> = {}): Promise<Run> => new Promise((resolve, reject) => {
     const child = spawn(env.ComSpec ?? env.COMSPEC ?? "C:\\Windows\\System32\\cmd.exe", [cmdLine(script, argv)], { env: { ...env, ...more }, cwd, windowsVerbatimArguments: true, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
@@ -496,24 +632,35 @@ require("node:child_process").spawn(process.execPath, ["left"], { detached: true
   });
   const own = join(home, ".monoid");
   const told = ["--data", own];
-  const cases: { argv: string[]; who: string; args: string[]; cmd?: string; data?: string }[] = [
+  const held = async (cases: { argv: string[]; who: string; args: string[]; cmd?: string; data?: string }[]): Promise<void> => {
+    for (const c of cases) {
+      const r = await call(c.argv, { FAKE_EXIT: "7" });
+      assert.equal(r.code, 7, `${c.argv.join(" ")}: ${r.stderr}`);
+      assert.deepEqual(parseReport(r.stdout), { who: c.who, args: c.args, cmd: c.cmd ?? null, data: c.data ?? null }, c.argv.join(" "));
+      assert.equal(r.stderr, `to stderr from ${c.who}\n`, c.argv.join(" "));
+    }
+  };
+  const words = ["pre", "", "post", 'say "hi there"', "C:\\dir with space\\", "中 文", "x & y", "(p)"];
+  await held([
     { argv: ["status", "--json"], who: "status", args: ["--json", ...told] },
     { argv: ["STATION", "status"], who: "status", args: told },
     { argv: ["station", "id"], who: "id", args: told },
     { argv: ["station", "enroll", "https://cloud.example.test", "tok", "--rig", "a;b,c=d"], who: "enroll", args: ["https://cloud.example.test", "tok", "--rig", "a;b,c=d", ...told] },
     { argv: ["lock", "reset", "--workspace", "w 1"], who: "lock", args: ["reset", "--workspace", "w 1", ...told] },
     { argv: ["heap"], who: "heap", args: told },
-    { argv: ["worktree", "add", "a path"], who: "main.js", args: ["worktree", "add", "a path"] },
-    { argv: ["-C", "r r", "worktree", "add"], who: "main.js", args: ["worktree", "-C", "r r", "add"] },
-    { argv: ["-Cr", "worktree", "add"], who: "main.js", args: ["worktree", "-C", "r", "add"] },
-    { argv: ["admin", "pre", "", "post", 'say "hi there"', "C:\\dir with space\\", "中 文", "x & y", "(p)"], who: "admin-cli.js", args: ["pre", "", "post", 'say "hi there"', "C:\\dir with space\\", "中 文", "x & y", "(p)"], cmd: "monoid", data: own },
-  ];
-  for (const c of cases) {
-    const r = await call(c.argv, { FAKE_EXIT: "7" });
-    assert.equal(r.code, 7, `${c.argv.join(" ")}: ${r.stderr}`);
-    assert.deepEqual(parseReport(r.stdout), { who: c.who, args: c.args, cmd: c.cmd ?? null, data: c.data ?? null }, c.argv.join(" "));
-    assert.equal(r.stderr, `to stderr from ${c.who}\n`, c.argv.join(" "));
-  }
+    { argv: ["admin", ...words], who: "admin-cli.ts", args: words, cmd: "monoid", data: own },
+  ]);
+  // Only the Pion station has a `worktree`, and its own admin CLI comes before the clone's.
+  const pion = join(app, "station", "stillfail-station-pion.exe");
+  const without = await call(["worktree", "add"]);
+  assert.equal(without.code === 1 ? without.stderr.trim() : "", `stillfail worktree: ${pion} cannot be run; reinstall still.fail`);
+  copyFileSync(process.execPath, pion);
+  await held([
+    { argv: ["worktree", "add", "a path"], who: "worktree", args: ["add", "a path"] },
+    { argv: ["-C", "r r", "worktree", "add"], who: "worktree", args: ["-C", "r r", "add"] },
+    { argv: ["-Cr", "worktree", "add"], who: "worktree", args: ["-C", "r", "add"] },
+    { argv: ["admin", ...words], who: "admin", args: words, cmd: "monoid", data: own },
+  ]);
   const usage = await call([]);
   assert.equal(usage.code, 2);
   assert.match(usage.stderr, /^usage: stillfail start .* \| stillfail screen-service install\|uninstall\|status \| /);
@@ -557,6 +704,8 @@ if (process.argv.includes("--replace-status")) { console.log("replace status"); 
   const started = await call(["start", "--port", "1"], { STILLFAIL_CLI: stillfailCli, STILLFAIL_DATA: "D:\\mine" });
   assert.equal(started.code, 0, started.stderr);
   assert.deepEqual(parseReport(started.stdout).args, ["--app", app, "--data", "D:\\mine", "--port", "1"]);
-  const left = await fetch(`http://127.0.0.1:${readFileSync(port, "utf8")}/`);
-  assert.equal(await left.text(), "still here");
+  const info = readLeftInfo(port);
+  assert.ok(info, "detached left process wrote port info");
+  assert.equal(await contactLeft(info.port), "still here");
+  leftContacted = true;
 });

@@ -5,7 +5,8 @@
 // remembers).
 //
 //   CURSOR_E2E_AUTH=<a Cursor profile's cursor/auth.json> CURSOR_E2E_SDK=<a directory with node_modules/@cursor/sdk>
-//   node station/side/cursor-e2e.ts      (from a worktree with `pnpm run build` done in station/, the iroh dev relay
+//   node scripts/native.ts run station-pion -- node station/side/cursor-e2e.ts
+//                                        (from a worktree with `pnpm run build` done in station/, the iroh dev relay
 //                                         on :3340; PORT, default 8897, and PORT+1..+4 free)
 //
 // It spends the Cursor account's requests (a few turns on composer-2.5). It prints a line per check and a table at the
@@ -15,8 +16,10 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-// The core, as the desktop app runs it: imported by its path at run time (see lock-e2e.ts).
-const CORE = "../../client/core-ts/src/hosts/node.ts";
+import { stationProgram } from "../test/node-engine.ts";
+// The core, as the desktop app runs it (still.fail's Pion core in a process of its own, e2e/pion-core-driver.ts):
+// imported by its path at run time (see lock-e2e.ts).
+const CORE = "../../e2e/pion-core-driver.ts";
 type CoreAuth = { needsAuth(name: string): boolean; whenReady(): Promise<void>; takeMessage(m: unknown): boolean; callAuth(name: string, params: unknown): unknown };
 const { start, ClientAuthTracker } = (await import(CORE)) as {
   start: (dir: string, origin: string, listener: (client: number, json: string) => void) => { connect(): number; receive(client: number, json: string): void; close(): Promise<void> };
@@ -84,7 +87,7 @@ async function api(who: Account, method: string, path: string, body?: unknown): 
 
 // ── the station: a Cursor profile signed in (its auth.json), the SDK in the station's prefix (agents/cursor.ts) ──
 
-const env = () => ({ ...process.env, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner") });
+const env = () => ({ ...process.env, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_STATION_PION: stationProgram(), STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner") });
 type Station = { name: string; data: string; id: string };
 function makeStation(name: string, enroll: string[]): Station {
   const dir = join(WORK, name);

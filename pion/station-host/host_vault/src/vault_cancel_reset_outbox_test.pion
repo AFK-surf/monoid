@@ -1,0 +1,184 @@
+import "base_codec"
+import "sql_db"
+import "station_rules_bridge"
+import "station_store"
+import "station_vault"
+
+// Regression tests for #15600:
+// - `secret_cancel` (`cancel_request` / `cancel_request_in_db`) atomically closes `closed_cards` and
+//   enqueues `{ status: "withdrawn" }` in `card_outbox` inside its write transaction.
+// - `PUT /vault/reset` (`handle_put_reset`) atomically closes `closed_cards`, enqueues `{ status: "withdrawn" }`
+//   in `card_outbox`, rolls back the entire reset on outbox failure, and marks `card_outbox_dirty` post-commit.
+
+fn outbox_test_seed_store_tables(db : sql_db::Db) -> Unit {
+  let _ = fc_ok(
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, ts TEXT, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, card TEXT, PRIMARY KEY (thread, n))",
+    ),
+    "entries table",
+  )
+  let _ = fc_ok(
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS closed_cards (thread INTEGER NOT NULL, n INTEGER NOT NULL, viewer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, n))",
+    ),
+    "closed_cards table",
+  )
+  match station_store::install_card_outbox(db) {
+    Ok(_) => ()
+    Err(e) => panic("install_card_outbox: " + e.message)
+  }
+}
+
+test "secret_cancel atomically closes card, enqueues card_outbox withdrawn outcome, and rolls back on outbox failure" (w : World) {
+  let path = told_path("cancel_outbox")
+  let db = told_db(path)
+  outbox_test_seed_store_tables(db)
+  let door = told_door(path)
+  let caller = Caller::{ token: "t1", workspace: "w" }
+
+  let _ = fc_ok(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,7,'message','7.0','agent','s1','Use GitHub',7,'{\"type\":\"options\",\"vault\":{\"request\":\"r_c1\"}}')",
+      [],
+    ),
+    "seed card entry",
+  )
+  let _ = fc_ok(
+    db.run(
+      "INSERT INTO vault_requests(ws,id,session,status,body,thread,card_ts) VALUES('w','r_c1','s1','pending','{\"id\":\"r_c1\",\"ws\":\"w\",\"vault\":\"v1\",\"session\":\"s1\",\"status\":\"pending\"}',1,'7.0')",
+      [],
+    ),
+    "seed pending request",
+  )
+
+  // Atomic rollback: failing card_outbox insert keeps vault_requests pending and closed_cards empty.
+  let _ = fc_ok(
+    db.exec("CREATE TRIGGER fail_cancel_outbox BEFORE INSERT ON card_outbox BEGIN SELECT RAISE(ABORT, 'cancel_outbox_fail'); END"),
+    "create abort trigger",
+  )
+  debug_assert(door.cancel_request(w, caller, "w", "r_c1").is_err(), "cancel must fail when card_outbox insert fails")
+  let st_after_fail = match fc_ok(db.first("SELECT status FROM vault_requests WHERE ws='w' AND id='r_c1'", []), "read status") {
+    Some(r) => row_text(r, "status")
+    None => panic("missing request row")
+  }
+  debug_assert(st_after_fail == "pending", "failed outbox insert must roll back vault_requests status, got " + st_after_fail)
+  let closed_after_fail = fc_ok(db.all("SELECT thread, n FROM closed_cards WHERE thread=1 AND n=7", []), "closed after fail")
+  debug_assert(closed_after_fail.length() == 0, "failed outbox insert must roll back closed_cards")
+  let heads_after_fail = match station_store::card_outcome_heads(db, "0", 10) { Ok(h) => h; Err(e) => panic(e.message) }
+  debug_assert(heads_after_fail.length() == 0, "failed outbox insert must leave card_outbox empty")
+  debug_assert(!door.actor.take_card_outbox_dirty(), "failed cancel must not mark card_outbox_dirty")
+
+  // Happy path: drops trigger, withdraws request, closes card, enqueues withdrawn outcome, marks dirty.
+  let _ = fc_ok(db.exec("DROP TRIGGER fail_cancel_outbox"), "drop abort trigger")
+  match door.cancel_request(w, caller, "w", "r_c1") {
+    Ok(msg) => debug_assert(msg.starts_with("Withdrew request r_c1"), "cancel ok: " + msg)
+    Err(e) => panic("cancel failed: " + e)
+  }
+  let st_ok = match fc_ok(db.first("SELECT status, json_extract(body,'$.status') AS bstatus FROM vault_requests WHERE ws='w' AND id='r_c1'", []), "read ok status") {
+    Some(r) => (row_text(r, "status"), row_text(r, "bstatus"))
+    None => panic("missing request row")
+  }
+  debug_assert(st_ok.0 == "withdrawn" && st_ok.1 == "withdrawn", "request must be withdrawn")
+  let closed_ok = fc_ok(db.all("SELECT thread, n FROM closed_cards WHERE thread=1 AND n=7", []), "closed ok")
+  debug_assert(closed_ok.length() == 1, "cancel must insert closed_cards row")
+  let heads_ok = match station_store::card_outcome_heads(db, "0", 10) { Ok(h) => h; Err(e) => panic(e.message) }
+  debug_assert(heads_ok.length() == 1, "cancel must enqueue 1 card_outbox row, got " + heads_ok.length().to_string())
+  let h = heads_ok[0]
+  debug_assert(h.thread == 1L && h.ts == "7.0" && h.agent == "s1" && h.field == "vault" && h.close, "outbox row fields match")
+  debug_assert(h.outcome_json.contains("\"status\":\"withdrawn\""), "outbox outcome must be withdrawn, got " + h.outcome_json)
+  debug_assert(door.actor.take_card_outbox_dirty(), "cancel must mark card_outbox_dirty")
+  db.close()
+}
+
+test "PUT /vault/reset atomically closes cards, enqueues card_outbox withdrawn outcomes, rolls back on failure, and wakes worker" {
+  let ws = "ws_reset_outbox"
+  let sub = "u_alice"
+  let email = "alice@example.com"
+  let data = "/mem/reset-outbox"
+  let st_id = "st-reset-outbox"
+  let db = fc_ok(sql_db::Db::create(""), "reset_outbox_db")
+  let _ = match station_vault::VaultStore::new(db) { Ok(s) => s; Err(e) => panic(e) }
+  let _ = ensure_vault_use_index_schema(db)
+  outbox_test_seed_store_tables(db)
+
+  let old_log = e2e_seed(71)
+  let old_sign = e2e_seed(171)
+  let new_log = e2e_seed(72)
+  let new_sign = e2e_seed(172)
+  let old_dev = cg_ed_pub_hex(old_log)
+  let new_dev = cg_ed_pub_hex(new_log)
+  let (old_root, old_e) = pr_make_person_genesis(sub, old_dev, old_log, old_sign, 1000.0)
+  let (new_root, new_e) = pr_make_person_genesis(sub, new_dev, new_log, new_sign, 1100.0)
+
+  let files : Map[String, String] = Map::new()
+  files.set(data + "/mesh/cloud.json", e2e_cloud_json(ws, st_id, sub, email, false))
+  files.set(
+    data + "/mesh/person-chains.json",
+    base_codec::json_stringify(base_codec::json_obj([
+      ("chains", base_codec::json_obj([
+        (old_root, base_codec::json_arr([station_rules_bridge::form_to_base(old_e)])),
+      ])),
+    ])),
+  )
+  let fs = e2e_mem_fs(files)
+  let actor = e2e_actor("")
+
+  let _ = fc_ok(db.run("INSERT INTO vaults (ws, id, seq, body) VALUES (?, 'v_old', 1, ?)", [text(ws), text("{\"id\":\"v_old\",\"owner\":\"" + sub + "\",\"name\":\"Personal\",\"scope\":\"personal\"}")]), "seed vault")
+  let _ = fc_ok(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(2,12,'message','12.0','agent','s1','Use API key',12,'{\"type\":\"options\",\"vault\":{\"request\":\"req_card\"}}')",
+      [],
+    ),
+    "seed card entry",
+  )
+  let _ = fc_ok(
+    db.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body, thread, card_ts) VALUES (?, 'req_card', 's1', 'pending', ?, 2, '12.0')",
+      [text(ws), text("{\"id\":\"req_card\",\"ws\":\"" + ws + "\",\"vault\":\"v_old\",\"owner\":\"" + email + "\",\"session\":\"s1\",\"status\":\"pending\"}")],
+    ),
+    "seed pending request with card",
+  )
+
+  let viewer = Member::{ sub, email, workspace: ws, role: "owner", device: new_dev, lock_base: None, lock_proof: None }
+  let (r1_h, r1_json) = e2e_sign_reset(ws, sub, 1L, "", old_root, new_root, new_dev, 2000L, new_sign)
+  let put_body = base_codec::json_obj([
+    ("reset", r1_json),
+    ("toChain", base_codec::json_arr([station_rules_bridge::form_to_base(new_e)])),
+  ])
+
+  // Atomic rollback: failing card_outbox insert rolls back vault_resets, vault_requests, and closed_cards.
+  let _ = fc_ok(
+    db.exec("CREATE TRIGGER fail_reset_outbox BEFORE INSERT ON card_outbox BEGIN SELECT RAISE(ABORT, 'reset_outbox_fail'); END"),
+    "create reset abort trigger",
+  )
+  let (st_fail, _) = actor.handle_put_reset(db, data, st_id, fs, viewer, put_body, 2000000L)
+  debug_assert(st_fail == 500, "reset must fail with 500 when card_outbox insert fails, got " + st_fail.to_string())
+  debug_assert(fc_ok(db.all("SELECT * FROM vault_resets WHERE ws=?", [text(ws)]), "resets after fail").length() == 0, "failed outbox must roll back vault_resets")
+  let req_after_fail = match fc_ok(db.first("SELECT status FROM vault_requests WHERE ws=? AND id='req_card'", [text(ws)]), "req after fail") {
+    Some(r) => row_text(r, "status")
+    None => panic("missing req_card")
+  }
+  debug_assert(req_after_fail == "pending", "failed outbox must roll back vault_requests status")
+  debug_assert(fc_ok(db.all("SELECT * FROM closed_cards WHERE thread=2 AND n=12", []), "closed after fail").length() == 0, "failed outbox must roll back closed_cards")
+  let heads_fail = match station_store::card_outcome_heads(db, "0", 10) { Ok(h) => h; Err(e) => panic(e.message) }
+  debug_assert(heads_fail.length() == 0, "failed outbox must leave card_outbox empty")
+  debug_assert(!actor.take_card_outbox_dirty(), "failed reset must not mark card_outbox_dirty")
+
+  // Happy path: drops trigger, commits reset, withdraws request, closes card, enqueues outbox, marks dirty.
+  let _ = fc_ok(db.exec("DROP TRIGGER fail_reset_outbox"), "drop reset abort trigger")
+  let (st_ok, body_ok) = actor.handle_put_reset(db, data, st_id, fs, viewer, put_body, 2000000L)
+  debug_assert(st_ok == 200 && body_ok.contains(r1_h) && body_ok.contains("req_card"), "reset ok: " + st_ok.to_string() + " " + body_ok)
+  let req_after_ok = match fc_ok(db.first("SELECT status, body FROM vault_requests WHERE ws=? AND id='req_card'", [text(ws)]), "req after ok") {
+    Some(r) => (row_text(r, "status"), row_text(r, "body"))
+    None => panic("missing req_card")
+  }
+  debug_assert(req_after_ok.0 == "withdrawn" && req_after_ok.1.contains("vault_reset"), "req_card withdrawn")
+  debug_assert(fc_ok(db.all("SELECT * FROM closed_cards WHERE thread=2 AND n=12", []), "closed ok").length() == 1, "reset must close card in closed_cards")
+  let heads_ok = match station_store::card_outcome_heads(db, "0", 10) { Ok(h) => h; Err(e) => panic(e.message) }
+  debug_assert(heads_ok.length() == 1, "reset must enqueue 1 card_outbox row, got " + heads_ok.length().to_string())
+  let h = heads_ok[0]
+  debug_assert(h.thread == 2L && h.ts == "12.0" && h.agent == "s1" && h.field == "vault" && h.close, "reset outbox fields match")
+  debug_assert(h.outcome_json.contains("\"status\":\"withdrawn\""), "reset outbox outcome must be withdrawn, got " + h.outcome_json)
+  debug_assert(actor.take_card_outbox_dirty(), "reset must mark card_outbox_dirty")
+  db.close()
+}

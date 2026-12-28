@@ -1,0 +1,43 @@
+import "base_codec"
+import "host_mesh"
+
+// The member overviews told as whole texts, as a test writes them.
+fn MemberEvents::tell_member_texts(self : MemberEvents, of : (host_mesh::Viewer) -> Option[String], now~ : Option[Int64] = None) -> Unit {
+  self.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[OverviewDoc] {
+    match of(v) { Some(text) => Some(OverviewDoc::read(text)); None => None }
+  }, now=now)
+}
+
+test "overview doc: a text read is written again byte for byte, its length known" {
+  for text in [
+    "{}", "{\"a\":1}", "{\"a\":[1,{\"b\":\"}\\\",\"}],\"\u{8D26}\u{53F7}\":\"\u{1F600}\"}",
+    // (left to a parse: an escaped name, a name twice, space between tokens)
+    "{\"\\u0061\":1}", "{\"a\":1,\"a\":2}", "{ \"a\" : 1 }",
+    // (no object, no JSON)
+    "[1]", "12", "null", "", "{\"a\":1]", "{\"a\":1,}",
+  ] {
+    let doc = OverviewDoc::read(text)
+    debug_assert(doc.text() == text && doc.length() == text.length(), text)
+    debug_assert(doc.same(OverviewDoc::read(text)), "the same as itself: " + text)
+  }
+  debug_assert(OverviewDoc::read("[1]").fields.is_none() && OverviewDoc::read("{\"a\":1,}").fields.is_none(), "no object has no fields")
+  debug_assert(OverviewDoc::read("{ \"a\" : 1 }").fields == Some([("a", "1")]), "a parse tells its fields")
+}
+
+test "overview doc: the same is the same text" {
+  let doc = OverviewDoc::read("{\"a\":1,\"b\":2}")
+  debug_assert(doc.same(OverviewDoc::of([("a", "1"), ("b", "2")])), "made of its fields")
+  for other in ["{\"a\":1,\"b\":3}", "{\"b\":2,\"a\":1}", "{\"a\":1,\"c\":2}", "{\"a\":1}", "{\"a\":1,\"b\":2 }"] {
+    debug_assert(!doc.same(OverviewDoc::read(other)) && !OverviewDoc::read(other).same(doc), other)
+  }
+}
+
+test "overview doc: only what is given as written stands for a field" {
+  let ov = base_codec::json_obj([("viewer", base_codec::json_str("lin")), ("profiles", base_codec::json_arr([base_codec::json_int(1)]))])
+  let written : Map[String, String] = Map::new()
+  debug_assert(overview_doc(ov, written).text() == base_codec::json_stringify(ov), "each field written")
+  written.set("profiles", "[1]")
+  written.set("another", "2")
+  debug_assert(overview_doc(ov, written).text() == base_codec::json_stringify(ov), "no field it has not")
+  debug_assert(overview_doc(base_codec::json_null(), written).text() == "null", "no object")
+}

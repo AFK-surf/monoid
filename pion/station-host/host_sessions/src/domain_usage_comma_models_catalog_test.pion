@@ -8,7 +8,8 @@ import "station_drivers"
 import "station_store"
 import "station_sys"
 
-test "domain2(model-catalog): seesImages, facts context/broken, modelMakers overview projection, and historical session_usage repricing" {
+test "domain2(model-catalog): seesImages, facts context/broken, modelMakers overview projection, and historical session_usage repricing" (w : World) {
+  station_sys::set_world(w)
   let root = lrm_tmp_dir("d2-model-cat")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")
 
@@ -25,6 +26,8 @@ test "domain2(model-catalog): seesImages, facts context/broken, modelMakers over
     None => panic("missing glm-5.3 facts")
   }
   debug_assert(station_drivers::model_sees_images("kimi-k3"), "hand-checked kimi-k3 sees images")
+  debug_assert(station_drivers::model_sees_images("k3.2-flash"), "hand-checked k3.2-flash sees images")
+  debug_assert(station_drivers::model_sees_images("kimi-k3.2-flash"), "hand-checked kimi-k3.2-flash sees images")
   debug_assert(station_sys::write_file_atomic(root + "/model-catalog.json", ("{\"etag\":\"\\\"one\\\"\",\"models\":" + base_codec::json_stringify(models_doc) + "}\n").to_bytes()), "write catalog")
   debug_assert(catalog_sees_images_for(root, "zai/glm-5.3") == Some(true), "zai/glm-5.3 sees images")
   debug_assert(catalog_sees_images_for(root, "deepseek-v4-pro") == Some(false), "deepseek-v4-pro text-only")
@@ -59,7 +62,7 @@ test "domain2(model-catalog): seesImages, facts context/broken, modelMakers over
   let seed_r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('s-gem', 'ember', 'all', 'agy', 'agy', '/w', 's-gem', 0, 0, 'W')", [])?
     let _ = t.run("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('s-cc', 'ember', 'all', 'claude', 'cc', '/w', 's-cc', 0, 0, 'W')", [])?
-    let _ = t.run("INSERT INTO usage(id, session, turn, thread, person, profile, runtime, model, subagent, fast, at, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('c1', 's-gem', NULL, NULL, 'p', 'agy', 'agy', 'gemini-4-carbon', 0, 0, 60000, 1000000, 0, 0, 0, 0, 1)", [])?
+    let _ = t.run("INSERT INTO usage(id, session, turn, thread, person, profile, runtime, model, subagent, fast, at, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('c1', 's-gem', NULL, NULL, 'p', 'agy', 'agy', 'unpriced-test-model', 0, 0, 60000, 1000000, 0, 0, 0, 0, 1)", [])?
     let _ = t.run("INSERT INTO usage(id, session, turn, thread, person, profile, runtime, model, subagent, fast, at, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('c2', 's-cc', NULL, NULL, 'p', 'cc', 'claude', 'claude-opus-5-5', 0, 0, 60000, 1000000, 0, 0, 0, 0, 1)", [])?
     save_count(t, state, "s-gem", data=root)?
     save_count(t, state, "s-cc", data=root)?
@@ -73,9 +76,11 @@ test "domain2(model-catalog): seesImages, facts context/broken, modelMakers over
   debug_assert(count_number(match before_gem { Obj(fs) => { let m : Map[String, base_codec::Json] = Map::new(); for p in fs { m.set(p.0, p.1) }; m }; _ => Map::new() }, "cost") == 0.0, "s-gem cost 0 before catalog")
   debug_assert(count_number(match before_gem { Obj(fs) => { let m : Map[String, base_codec::Json] = Map::new(); for p in fs { m.set(p.0, p.1) }; m }; _ => Map::new() }, "unpricedCalls") == 1.0, "s-gem 1 unpricedCall before catalog")
 
-  // Write catalog naming gemini-4-carbon -> reprice_unpriced_sessions updates s-gem to cost 2, unpricedCalls 0; s-cc stays 4.
-  debug_assert(station_sys::write_file_atomic(root + "/model-catalog.json", "{\"etag\":\"\\\"g-1\\\"\",\"models\":{\"gemini-4-carbon\":{\"name\":\"Gemini 4 Carbon\",\"cost\":{\"input\":2,\"output\":10,\"cacheRead\":0.1}}}}\n".to_bytes()), "write g-1 catalog")
-  let _ = reprice_unpriced_sessions(root)
+  // Write catalog naming unpriced-test-model -> reprice_unpriced_sessions updates s-gem to cost 2, unpricedCalls 0; s-cc stays 4.
+  debug_assert(station_sys::write_file_atomic(root + "/model-catalog.json", "{\"etag\":\"\\\"g-1\\\"\",\"models\":{\"unpriced-test-model\":{\"name\":\"Unpriced Test Model\",\"cost\":{\"input\":2,\"output\":10,\"cacheRead\":0.1}}}}\n".to_bytes()), "write g-1 catalog")
+  let repriced = reprice_unpriced_sessions(root)
+  debug_assert(repriced.length() == 1 && repriced[0] == "s-gem", "only s-gem repriced")
+  debug_assert(reprice_unpriced_sessions(root).length() == 0, "no more calls to price")
   let after_gem = match db.first("SELECT usage FROM session_usage WHERE session = 's-gem'", []) {
     Ok(Some(r)) => match base_codec::json_parse(text_column(r, "usage")) { Ok(j) => j; Err(e) => panic(e) }
     _ => panic("missing s-gem after")
@@ -94,27 +99,59 @@ test "domain2(model-catalog): seesImages, facts context/broken, modelMakers over
   lrm_rm_dir(root)
 }
 
-test "domain2(model-tiers): dec_profile_usable_with enforces workspace withheld isolation and failed check health" {
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
-  let prof_a = station_drivers::Profile::{ ..station_drivers::Profile::default("dec-a", Some(station_drivers::RuntimeKind::Codex), "/tmp/dec-a"), withheld: ["ws-b"] }
-  let prof_b = station_drivers::Profile::{ ..station_drivers::Profile::default("dec-b", Some(station_drivers::RuntimeKind::Codex), "/tmp/dec-b"), withheld: ["ws-a"] }
-  let seed_r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = t.run("INSERT INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES ('dec-a', '{\"state\":\"ok\"}', 1000, '{\"state\":\"unsupported\",\"windows\":[]}', 1000)", [])?
-    let _ = t.run("INSERT INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES ('dec-b', '{\"state\":\"ok\"}', 1000, '{\"state\":\"unsupported\",\"windows\":[]}', 1000)", [])?
-    Ok(())
-  })
-  debug_assert(seed_r.is_ok(), "seed profile_status")
+fn catalog_lookup_steps(db : sql_db::Db, root : String, hit : Bool) -> Int {
+  let mut steps = 0
+  let mut lookup = ""
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    if sql.starts_with("SELECT session FROM session_usage") {
+      lookup = sql
+      steps += vm
+    }
+  }))
+  let keys = reprice_unpriced_sessions_in(db, root)
+  db.set_query_observer(None)
+  if hit {
+    debug_assert(keys.length() == 1 && keys[0] == "target", "only the unpriced session")
+  } else {
+    debug_assert(keys.length() == 0, "no unpriced sessions")
+  }
+  debug_assert(steps > 0, "missing usage lookup")
+  let plan = sch_plan(db, lookup, [])
+  debug_assert(plan == "SCAN session_usage USING INDEX session_usage_unpriced", plan)
+  steps
+}
 
-  // ws-b can only use dec-b, never dec-a (withheld from ws-b).
-  debug_assert(!dec_profile_usable_with(db, prof_a, Some("ws-b"), Some("ws-a"), 2000L), "dec-a withheld from ws-b")
-  debug_assert(dec_profile_usable_with(db, prof_b, Some("ws-b"), Some("ws-a"), 2000L), "dec-b usable in ws-b")
-  debug_assert(dec_profile_usable_with(db, prof_a, Some("ws-a"), Some("ws-a"), 2000L), "dec-a usable in ws-a")
-  debug_assert(!dec_profile_usable_with(db, prof_b, Some("ws-a"), Some("ws-a"), 2000L), "dec-b withheld from ws-a")
-
-  // When dec-b check fails, ws-b has no usable decision profile (falls back to medium).
-  let fail_r = db.run("UPDATE profile_status SET check_json = '{\"state\":\"failed\"}' WHERE profile = 'dec-b'", [])
-  debug_assert(fail_r.is_ok(), "mark dec-b failed")
-  debug_assert(!dec_profile_usable_with(db, prof_b, Some("ws-b"), Some("ws-a"), 2000L), "failed dec-b no longer usable in ws-b")
-  db.close()
+test "model-catalog: repricing skips malformed usage and costs the same as priced sessions grow" (w : World) {
+  station_sys::set_world(w)
+  let root = lrm_tmp_dir("catalog-index")
+  let path = root + "/stillfail.db"
+  let fresh = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
+  debug_assert(fresh.db.exec("DROP INDEX session_usage_unpriced; INSERT INTO session_usage VALUES('bad','nope')").is_ok(), "old store")
+  fresh.close()
+  let store = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  debug_assert(db.exec("DELETE FROM session_usage WHERE session='bad'; INSERT INTO session_usage VALUES('bad','nope'),('target','{}')").is_ok(), "insert malformed usage")
+  let mut first = 1
+  let mut hit = 0
+  let mut miss = 0
+  for last in [1000, 3000, 10000] {
+    let sql = "WITH RECURSIVE seq(n) AS (VALUES(" + first.to_string() +
+    ") UNION ALL SELECT n+1 FROM seq WHERE n<" + last.to_string() + ") " +
+    "INSERT INTO session_usage SELECT 'paid-'||n,json_object('unpricedCalls',0) FROM seq"
+    match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) }
+    debug_assert(db.exec("UPDATE session_usage SET usage=json_object('unpricedCalls',2) WHERE session='target'").is_ok(), "add unpriced calls")
+    let one = catalog_lookup_steps(db, root, true)
+    debug_assert(db.exec("UPDATE session_usage SET usage=json_object('unpricedCalls',0) WHERE session='target'").is_ok(), "price calls")
+    let none = catalog_lookup_steps(db, root, false)
+    if first == 1 {
+      hit = one
+      miss = none
+    }
+    debug_assert(one == hit && none == miss, "lookup cost at " + last.to_string())
+    first = last + 1
+  }
+  debug_assert(db.exec("UPDATE session_usage SET usage='nope' WHERE session='target'").is_ok(), "write malformed usage")
+  debug_assert(reprice_unpriced_sessions(root).length() == 0, "no calls to reprice")
+  store.close()
+  lrm_rm_dir(root)
 }

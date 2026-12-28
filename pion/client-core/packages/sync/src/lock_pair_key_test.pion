@@ -1,0 +1,255 @@
+// The signing key a pairing says (`cc_lock_pair_key.pion`) against its replacement (`cc_lock_self_heal.pion`), which
+// waits for no pairing: approved with the key let go of since, the device signs with that one until its lock is put on
+// the present one. And the next key put on the person's own lock where the one it names is lost.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "form"
+import "lock"
+import "protocol"
+import "store"
+
+let PK_WS2 : String = "01ARZ3NDEKTSV4RRFFQ69G5FB2"
+
+fn pk_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("lock_pair_key_test: " + msg)
+  }
+}
+
+/// A new device waiting to be let in to `PT_WS` that shares its key with another of its person's in `PK_WS2`.
+struct PkWorld {
+  w : PtWorld
+  k1 : String
+  k2 : String
+  active : Array[String]
+  sign_ok : Array[Bool]
+}
+
+fn pk_world(name : String) -> PkWorld {
+  let k = pt_keys()
+  let w = pt_world(name, "u-alice", "alice@example.com", "owner", [pt_genesis(k, PT_WS, [])], k)
+  let sign_ok = [true]
+  w.trusted.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
+    if !sign_ok[0] { return None }
+    (sh_sign_with(k.a1_sign))(b)
+  }))
+  let core = w.fresh
+  let k1 = ed25519_key_id(k.n_sign)
+  let next_seed = lw_seed(201)
+  let k2 = ed25519_key_id(next_seed)
+  // (`lw_seed` keeps a byte of its number alone)
+  pk_must(k1 != k2, "two keys")
+  let active = [k1]
+  let staged : Array[Option[String]] = [None]
+  sh_wire_dual_key(core, [k.n_sign], [None], active, staged, [0], [false], next_seed, k2, fn() { [core] })
+  core.device_kind = "app"
+  for ws in [PT_WS, PK_WS2] {
+    let _ = store::upsert_workspace(core.db, ws, "{\"id\":\"" + ws + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[]}", confirmed=Some(1000L))
+    core.membership.set_role(ws, "owner")
+  }
+  PkWorld::{ w, k1, k2, active, sign_ok }
+}
+
+/// The other workspace's lock read: this device and its person's phone there with one key, which begins its replacement.
+fn pk_shared_lock(p : PkWorld) -> Unit {
+  let k = p.w.k
+  let shared = pt_genesis(PtKeys::{ ..k, a1_base: k.n_base, a1_sign: k.n_sign, a2_sign: k.n_sign }, PK_WS2, [], named_station=false)
+  match p.w.fresh.apply_lock_chain([shared], lw_hash(shared), now=Some(1.0), workspace=PK_WS2) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  p.w.fresh.self_heal_check_soon()
+  pt_settle(p.w.rt)
+}
+
+/// Every request of the new device answered: its station's, a write to the cloud taken, a read of `PT_WS`'s lock there
+/// by the trusted device's.
+fn pk_cloud(p : PkWorld) -> Array[String] {
+  let wrote : Array[String] = []
+  for _ in 0..<40 {
+    pt_settle(p.w.rt)
+    let st = p.w.fresh_station
+    if st.next < st.seen.length() {
+      st.reply_any(200, "{}")
+      continue
+    }
+    if p.w.n_cloud.waiting() == 0 {
+      break
+    }
+    let (_, m, path, body) = p.w.n_cloud.asked[p.w.n_cloud.next]
+    if m == "POST" {
+      wrote.push(path + " " + body)
+      p.w.n_cloud.reply(200, base_codec::json_obj([]))
+    } else if path.contains(PT_WS) {
+      p.w.n_cloud.reply(200, lw_chain_json(p.w.trusted.lock_kept_entries()))
+    } else {
+      p.w.n_cloud.reply(200, lw_chain_json(p.w.fresh.lock_kept_entries_for(PK_WS2)))
+    }
+  }
+  wrote
+}
+
+fn pk_ask(p : PkWorld) -> String {
+  pt_call(p.w.fresh, 1, "lock.pair", pt_ws_param(PT_WS))
+  pt_settle(p.w.rt)
+  pt_code(p.w.trusted)
+}
+
+fn pk_names(p : PkWorld, ws : String, key : String) -> Bool {
+  match p.w.fresh.held_effective_lock(ws) {
+    Some(ef) => eff_uses_key(ef, p.w.fresh.device_id, "u-alice", key, 1.0)
+    None => false
+  }
+}
+
+test "pair key: replaced while the approval may still come: approved late with the old one, the device signs, then this lock goes over too" {
+  let p = pk_world("pk-late")
+  let core = p.w.fresh
+  p.sign_ok[0] = false
+  let code = pk_ask(p)
+  pt_call(core, 2, "lock.pairCode", pt_code_param(PT_WS, code))
+  pt_settle(p.w.rt)
+  // The try ends here; the trusted device keeps the request it proved.
+  pt_call(core, 3, "lock.pairCancel", pt_ws_param(PT_WS))
+  pt_settle(p.w.rt)
+  let kept = pt_pending_approvals(p.w.trusted)
+  pk_must(kept.length() == 1, "the request kept there")
+  pk_shared_lock(p)
+  pk_must(pk_cloud(p).join("").contains(p.k2) && pk_names(p, PK_WS2, p.k2), "the other lock says the new key")
+  pk_must(p.active[0] == p.k2 && core.device_sign_key == Some(p.k2) && core.device_prev_sign_key == Some(p.k1), "replaced at once, the old one retired")
+  p.sign_ok[0] = true
+  let id = match pair_jstr(kept[0], "id") { Some(s) => s; None => panic("no id") }
+  pt_call(p.w.trusted, 10, "lockPrompt.approvePending", "{\"id\":\"" + id + "\"}")
+  pt_commit(p.w)
+  pk_must(match pt_signed_in(p.w) { Some(d) => d.sign_key == Some(p.k1); None => false }, "approved with K1")
+  let chain = p.w.trusted.lock_kept_entries()
+  match core.apply_lock_chain(chain, lw_hash(chain[0]), now=Some(1.0), workspace=PT_WS) { Ok(_) => (); Err(e) => panic(e) }
+  pk_must(core.safe_mode_view_for(PT_WS).signs, "it signs there with K1")
+  core.self_heal_check_soon()
+  pk_must(pk_cloud(p).join("").contains(p.k2) && pk_names(p, PT_WS, p.k2), "this lock goes over")
+  pk_must(p.active[0] == p.k2 && core.device_next_sign_key.is_none(), "K2 in use all along")
+  pk_must(core.safe_mode_view_for(PT_WS).signs && core.safe_mode_view_for(PK_WS2).signs, "both sign")
+}
+
+test "pair key: replaced as its try runs, the pairing is still confirmed and ends on the present key" {
+  let p = pk_world("pk-live")
+  let core = p.w.fresh
+  let code = pk_ask(p)
+  pk_shared_lock(p)
+  pk_must(pk_cloud(p).join("").contains(p.k2), "the other lock says the new key")
+  pk_must(p.active[0] == p.k2 && core.device_prev_sign_key == Some(p.k1), "replaced as the try runs")
+  pt_call(core, 2, "lock.pairCode", pt_code_param(PT_WS, code))
+  pt_commit(p.w)
+  pk_must(pt_any_sent(p.w.ends[0].0, "\"t\":\"confirm\""), "confirmed")
+  pk_must(match pt_signed_in(p.w) { Some(d) => d.sign_key == Some(p.k1); None => false }, "let in with the key it asked with")
+  pk_must(pk_cloud(p).join("").contains(p.k2) && pk_names(p, PT_WS, p.k2), "then its lock is put on K2")
+  pk_must(core.safe_mode_view_for(PT_WS).signs, "it signs")
+}
+
+test "pair key: a lock names the next key already: a new pairing says that one, in its hello and its certificates" {
+  for named in [true, false] {
+    let k = pt_keys()
+    let w = pt_world("pk-hello-" + named.to_string(), "u-alice", "alice@example.com", "owner", [pt_genesis(k, PT_WS, [])], k)
+    let core = w.fresh
+    core.device_kind = "app"
+    let next = lw_seed(203)
+    let (k1, k2) = (ed25519_key_id(k.n_sign), ed25519_key_id(next))
+    core.set_lock_signer_with(Some(fn(key : String, bytes : Bytes) -> Option[Bytes] {
+      (sh_sign_with(if key == k2 { next } else { k.n_sign }))(bytes)
+    }))
+    let _ = store::upsert_workspace(core.db, PK_WS2, "{\"id\":\"" + PK_WS2 + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[]}", confirmed=Some(1000L))
+    core.membership.set_role(PK_WS2, "owner")
+    let other = pt_genesis(PtKeys::{ ..k, a1_base: k.n_base, a1_sign: if named { next } else { k.n_sign } }, PK_WS2, [], named_station=false)
+    match core.apply_lock_chain([other], lw_hash(other), now=Some(1.0), workspace=PK_WS2) { Ok(_) => (); Err(e) => panic(e) }
+    let host = VtHost::new()
+    host.secure.set("vault-box", lw_seed(64))
+    host.storage.set("vault-box-pub", vs_box_of(64).to_bytes())
+    core.set_vault_host(host.host())
+    // (staged, the present one not yet replaced)
+    let _ = core.set_device_identity(core.device_id, Some(k1), next_sign_key=Some(Some(k2)), heal=false)
+    pt_call(core, 1, "lock.pair", pt_ws_param(PT_WS))
+    pt_settle(w.rt)
+    let mut hello = base_codec::json_null()
+    for line in w.ends[0].0.sent {
+      if line.contains("\"t\":\"hello\"") { hello = b6b1_json_line(line) }
+    }
+    let want = if named { k2 } else { k1 }
+    pk_must(pair_jstr(hello, "sign_key") == Some(want), "the hello: " + base_codec::json_stringify(hello))
+    let certs = base_codec::json_stringify(base_codec::json_get(hello, "boxCerts").unwrap_or(base_codec::json_null()))
+    pk_must(certs.contains(want) && !certs.contains(if named { k1 } else { k2 }), "its certificates: " + certs)
+  }
+}
+
+test "pair key: refused twice as another device's, the one next key is made once and asked with again, the present one kept" {
+  let p = pk_world("pk-twice")
+  let core = p.w.fresh
+  let said : Array[String] = []
+  for _ in 0..<2 {
+    core.pair.runs += 1
+    let y = sh_try(core, PT_WS)
+    y.dup_key_retry_fn = Some(fn(sk : String) -> Unit { said.push(sk) })
+    core.pair.trying = Some(y)
+    pk_must(core.pair_maybe_retry_dup_key(y), "asked again")
+  }
+  pk_must(said == [p.k2, p.k2], "the same key: " + said.join(" "))
+  pk_must(core.device_sign_key == Some(p.k1) && p.active[0] == p.k1 && core.device_next_sign_key == Some(p.k2), "the present one kept")
+}
+
+test "pair key: replaced as a try waited, its old key is never confirmed" {
+  let p = pk_world("pk-gone")
+  let code = pk_ask(p)
+  let fresh_id = p.w.fresh.device_id
+  let _ = p.w.fresh.set_device_identity(fresh_id, Some(ed25519_key_id(lw_seed(202))), next_sign_key=Some(None), heal=false)
+  pt_call(p.w.fresh, 2, "lock.pairCode", pt_code_param(PT_WS, code))
+  pt_settle(p.w.rt)
+  pk_must(!pt_any_sent(p.w.ends[0].0, "\"t\":\"confirm\""), "no confirmation sent")
+  pk_must(p.w.t_cloud.waiting() == 0 && pt_signed_in(p.w).is_none(), "nothing signed with it")
+}
+
+test "next key: the person's own lock names one lost: never back to a first key another device has, to a third one kept; unshared, back as before" {
+  for case in ["shared", "own", "unread", "unkept"] {
+    let rt = effect::Runtime::new()
+    let pseed = lw_seed(211)
+    let h = PlHost::new(pseed)
+    h.id = Some(ed25519_key_id(pseed))
+    let core = pl_core(rt, "pk-lost-" + case, h, LwStation::new(rt), [])
+    let cloud = LwCloud::new(rt)
+    cloud.wire(core)
+    let first = lw_keys().a1_sign
+    let k1 = ed25519_key_id(first)
+    let lost = ed25519_key_id(lw_seed(212))
+    let third_seed = lw_seed(213)
+    let third = ed25519_key_id(third_seed)
+    let staged : Array[Option[String]] = [None]
+    sh_wire_dual_key(core, [first], [None], [k1], staged, [0], [false], third_seed, third, fn() { [core] })
+    if case == "unkept" {
+      core.set_self_heal_hooks(
+        fn(cb : (Result[String, String]) -> Unit) -> Unit { cb(Err("not read back")) },
+        fn(_ : String, cb : (Result[String, String]) -> Unit) -> Unit { cb(Err("never")) },
+      )
+    }
+    let g = pl_genesis(pseed, Some(lost))
+    let phone = lw_entry(pseed, "person:u-alice", 1, Some(lock_entry_hash(g, native_lock_crypto())), 1.0, "device", form::Json::Obj([
+      ("key", lw_s(ed25519_key_id(lw_seed(214)))),
+      ("id", lw_s(lw_pub_hex(lw_seed(215)))),
+      ("label", lw_s("Alice Phone")),
+      ("sign_key", lw_s(if case == "own" { ed25519_key_id(lw_seed(216)) } else { k1 })),
+    ]))
+    pl_pin(core, [g, phone])
+    core.lock_writes.personal.loaded = true
+    core.set_next_signer_status(if case == "unread" { "failed" } else { "absent" })
+    let _ = lw_call(core, 1, "lock.confirmSigner", "{\"workspace\":\"" + LW_WS + "\"}")
+    let _ = rt.run_ready()
+    let mut wrote = ""
+    for a in cloud.asked {
+      if a.1 == "POST" && a.2 == PERSONAL_LOCK_PATH { wrote += a.3 }
+    }
+    match case {
+      "shared" => pk_must(wrote.contains(third) && !wrote.contains(k1), "the third key, not the shared one: " + wrote)
+      "own" => pk_must(wrote.contains(k1) && !wrote.contains(third), "its own first key back: " + wrote)
+      _ => pk_must(wrote == "", case + ": nothing written: " + wrote)
+    }
+  }
+}

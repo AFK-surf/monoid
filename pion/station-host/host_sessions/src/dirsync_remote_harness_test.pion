@@ -32,7 +32,16 @@ struct DsHeldReq {
   reply : host_mesh::Reply
 }
 
+/// A request station A made of its peer: its fields but `data`, and how much came with it, after it or base64 in it.
+struct DsAsked {
+  method : String
+  req : base_codec::Json
+  after : Option[Int]
+  inside : Option[Int]
+}
+
 struct DsFaults {
+  mut task_gets : Option[base_codec::Json]
   mut no_bytes : Bool
   mut legacy_no_dirsync : Bool
   mut before_safe : Bool
@@ -49,13 +58,17 @@ struct DsFaults {
   mut session_close_calls : Int
   mut bulk_active : Int
   mut bulk_max_concurrent : Int
+  // The peer methods not given to their station until `release_held`.
+  hold : Array[String]
   held : Array[DsHeldReq]
   held_no_bytes : Array[host_mesh::Reply]
   methods_seen : Array[String]
+  asked : Array[DsAsked]
 }
 
 fn DsFaults::new() -> DsFaults {
   DsFaults::{
+    task_gets: None,
     no_bytes: false,
     legacy_no_dirsync: false,
     before_safe: false,
@@ -72,9 +85,11 @@ fn DsFaults::new() -> DsFaults {
     session_close_calls: 0,
     bulk_active: 0,
     bulk_max_concurrent: 0,
+    hold: [],
     held: [],
     held_no_bytes: [],
     methods_seen: [],
+    asked: [],
   }
 }
 
@@ -91,6 +106,9 @@ struct DsStation {
   disk_fn : Array[() -> Option[station_ops::DiskSpace]]
   last_op : Array[String]
   pending_shell : Map[Int64, String]
+  // The patches of synced directories' changes, kept here and not made while `hold_patch`.
+  mut hold_patch : Bool
+  patches : Array[SyncPatchJob]
 }
 
 struct DsHarness {
@@ -99,6 +117,27 @@ struct DsHarness {
   b : DsStation
   clock : Array[Int64]
   faults : DsFaults
+  // When all waiting ends (`ds_mono_ms`), whatever still comes in.
+  mut until : Option[Int64]
+}
+
+/// How long a task has, from its start to its end told to the station that asked it.
+let DS_TASK_MS : Int64 = 60_000L
+
+fn ds_mono_ms() -> Int64 { clock_monotonic_us() / 1000L }
+
+fn DsHarness::left_ms(self : DsHarness, most : Int64) -> Int64 {
+  match self.until {
+    Some(at) => {
+      let left = at - ds_mono_ms()
+      if left <= 0L { 0L } else if left < most { left } else { most }
+    }
+    None => most
+  }
+}
+
+fn DsHarness::late(self : DsHarness) -> Bool {
+  match self.until { Some(at) => ds_mono_ms() >= at; None => false }
 }
 
 fn ds_must(ok : Bool, msg : String) -> Unit {
@@ -118,13 +157,13 @@ fn ds_rm_rf(path : String) -> Unit {
 fn ds_write(path : String, text : String) -> Unit {
   let dir = nodepath::dirname("/", path)
   if dir != "" && dir != "." { let _ = station_sys::mkdir_p(dir) }
-  ds_must(station_sys::write_file_atomic(path, text.to_bytes()), "ds_write: " + path)
+  ds_must(station_sys::write_file_mode(path, text.to_bytes(), 420, false), "ds_write: " + path)
 }
 
 fn ds_write_bytes(path : String, data : Bytes) -> Unit {
   let dir = nodepath::dirname("/", path)
   if dir != "" && dir != "." { let _ = station_sys::mkdir_p(dir) }
-  ds_must(station_sys::write_file_atomic(path, data), "ds_write_bytes: " + path)
+  ds_must(station_sys::write_file_mode(path, data, 420, false), "ds_write_bytes: " + path)
 }
 
 fn ds_read(path : String) -> Option[String] {
@@ -167,12 +206,13 @@ fn ds_open_station(
   clock : Array[Int64],
   shell_id_offset : Int64,
   proc_offset : Int64,
+  world~ : Option[World] = None,
 ) -> DsStation {
   let _ = station_sys::mkdir_p(data + "/mesh")
   let _ = station_sys::mkdir_p(data + "/remote")
   let init_db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
-  let _ = init_db.exec("PRAGMA synchronous=OFF")
   ds_must(station_store::init_schema(init_db).is_ok(), "init_schema")
+  let _ = init_db.exec("PRAGMA synchronous=OFF")
   init_db.close()
   let cloud_json = base_codec::json_obj([
     ("station", base_codec::json_str(id)),
@@ -208,13 +248,13 @@ fn ds_open_station(
   let app = tr.app
   app.heard_json(base_codec::json_obj([("db", base_codec::json_str(data + "/stillfail.db"))]))
   tr.drain()
-  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new(), owns_shell: false }
+  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new(), owed: OwedEnds::new(), owns_shell: false }
   let db = match engine.app.gen().resources.db {
     Some(d) => d
     None => panic("db missing for " + id)
   }
   let _ = db.exec("PRAGMA synchronous=OFF")
-  let schedule = JobSchedule::{ adopted: Map::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks: None }
+  let schedule = JobSchedule::new()
   let notices = InboxNotices::new()
   let jobs = station_jobs::JobManager::new(
     data,
@@ -235,14 +275,13 @@ fn ds_open_station(
     ])),
   ])
   plane.set_host_description(healthy_load, false, false, base_codec::json_arr([]), "normal")
-  let comma = host_connects::CommaBridge::new()
   let disk : Array[Option[station_ops::DiskSpace]] = [Some(station_ops::DiskSpace::{ free: 200L * 1073741824L, total: 500L * 1073741824L })]
   let clock_ref = clock
   let disk_ref = disk
   let disk_fn : Array[() -> Option[station_ops::DiskSpace]] = [fn() -> Option[station_ops::DiskSpace] { disk_ref[0] }]
   let disk_fn_ref = disk_fn
   let remoting = open_remoting_opt(
-    None, engine, data, "", 0, db, jobs, notices, Some(plane), requests, admin, None, comma,
+    world, engine, data, "", 0, db, jobs, notices, Some(plane), requests, admin, None,
     rig_only=true,
     now_fn=fn() -> Int64 { clock_ref[0] },
     disk_fn=Some(fn() -> Option[station_ops::DiskSpace] { (disk_fn_ref[0])() }),
@@ -259,13 +298,13 @@ fn ds_open_station(
   match remoting.hosts {
     Some(h) => {
       let _ = h.remote.start(remoting.root, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
-      let _ = h.actors.call_raw("#remote", "attached", [], None, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
+      let _ = h.actors.call_raw("#remote", "attached", [], fn(_ : Result[base_codec::Json, String]) -> Unit { () })
       let _ = h.jobs.memory_seen(remoting.host_pressure(), fn(_ : Result[base_codec::Json, String]) -> Unit { () })
       remoting.resume_jobs_queue()
     }
     None => panic("hosts missing")
   }
-  DsStation::{ id, data, db, engine, plane, remoting, admin, requests, disk, disk_fn, last_op, pending_shell }
+  DsStation::{ id, data, db, engine, plane, remoting, admin, requests, disk, disk_fn, last_op, pending_shell, hold_patch: false, patches: [] }
 }
 
 fn DsStation::register_session(self : DsStation, key : String, workspace : String, now : Int64) -> Unit {
@@ -290,7 +329,7 @@ fn DsHarness::open(tag : String) -> DsHarness {
   let clock : Array[Int64] = [host_shim::wall_ms()]
   let a = ds_open_station("station-A", root + "/a", clock, 0L, 1L)
   let b = ds_open_station("station-B", root + "/b", clock, 1_000_000L, 10000L)
-  let h = DsHarness::{ root, a, b, clock, faults: DsFaults::new() }
+  let h = DsHarness::{ root, a, b, clock, faults: DsFaults::new(), until: None }
   h.drain()
   h
 }
@@ -329,6 +368,12 @@ fn DsHarness::dispatch_to_target(
   reply : host_mesh::Reply,
 ) -> Unit {
   let method = match base_codec::json_get(req, "method") { Some(Str(m)) => m; _ => "" }
+  if method == "task.gets" {
+    match self.faults.task_gets {
+      Some(answer) => { reply.tell(Ok(host_mesh::PeerAnswer::of(answer, None))); return }
+      None => ()
+    }
+  }
   if method == "describe" {
     let include_sync = !(target.id == "station-B" && self.faults.legacy_no_dirsync)
     let desc = match ds_describe_row(target.id, include_sync) {
@@ -401,6 +446,23 @@ fn DsHarness::dispatch_to_target(
   })
 }
 
+fn ds_asked(method : String, req : base_codec::Json, raw : Option[Bytes]) -> DsAsked {
+  let fields : Array[(String, base_codec::Json)] = []
+  let mut inside : Option[Int] = None
+  match req {
+    Obj(fs) => {
+      for kv in fs {
+        match kv {
+          ("data", Str(d)) => inside = Some(d.length())
+          _ => fields.push(kv)
+        }
+      }
+    }
+    _ => ()
+  }
+  DsAsked::{ method, req: base_codec::json_obj(fields), after: match raw { Some(b) => Some(b.length()); None => None }, inside }
+}
+
 fn DsHarness::pump_plane(self : DsHarness, src : DsStation) -> Bool {
   let mut did = false
   while true {
@@ -464,6 +526,7 @@ fn DsHarness::pump_plane(self : DsHarness, src : DsStation) -> Bool {
               self.faults.session_close_calls += 1
             }
             let raw_bytes : Option[Bytes] = match raw_opt { Some(s) => Some(s.to_bytes()); None => None }
+            if src.id == "station-A" { self.faults.asked.push(ds_asked(method, req, raw_bytes)) }
             let ws = ws_opt.unwrap_or("ws1")
             // Typed NoBytes injection at the mesh ask layer (matching `host_mesh::Plane::end_no_bytes`).
             if self.faults.no_bytes && raw_bytes.is_some() {
@@ -486,6 +549,10 @@ fn DsHarness::pump_plane(self : DsHarness, src : DsStation) -> Bool {
               self.faults.held.push(DsHeldReq::{ ws, from_peer: src.id, to_station: peer, req, raw_bytes, reply })
               continue
             }
+            if self.faults.hold.contains(method) {
+              self.faults.held.push(DsHeldReq::{ ws, from_peer: src.id, to_station: peer, req, raw_bytes, reply })
+              continue
+            }
             let target = if peer == "station-B" { self.b } else { self.a }
             self.dispatch_to_target(src.id, target, ws, req, raw_bytes, reply)
           }
@@ -495,6 +562,7 @@ fn DsHarness::pump_plane(self : DsHarness, src : DsStation) -> Bool {
             let method = match base_codec::json_get(req, "method") { Some(Str(m)) => m; _ => "" }
             self.faults.methods_seen.push(src.id + "->" + peer + ":" + method)
             if method == "file.put" { self.faults.file_put_calls += 1 }
+            if src.id == "station-A" { self.faults.asked.push(DsAsked::{ ..ds_asked(method, req, None), after: Some(size.to_int()) }) }
             let ws = ws_opt.unwrap_or("ws1")
             if self.faults.no_bytes {
               if !keep_nb { let _ = ro.close() }
@@ -509,7 +577,7 @@ fn DsHarness::pump_plane(self : DsHarness, src : DsStation) -> Bool {
               Ok(b) => { let _ = ro.close(); Some(b) }
               Err(e) => { let _ = ro.close(); reply.tell(Err(e)); continue }
             }
-            if method == "file.put" && self.faults.hold_file_put {
+            if (method == "file.put" && self.faults.hold_file_put) || self.faults.hold.contains(method) {
               self.faults.held.push(DsHeldReq::{ ws, from_peer: src.id, to_station: peer, req, raw_bytes, reply })
               continue
             }
@@ -566,6 +634,31 @@ fn DsHarness::take_local_upload_job(st : DsStation) -> Option[LocalUploadCopyJob
 
 fn DsHarness::pump_waits(st : DsStation) -> Bool {
   let mut did = false
+  let trees = st.remoting.trees.pool
+  while true {
+    match trees.queue.try_recv() {
+      Ok(Some(Job::WorkspaceWalk(job))) => {
+        let _ = trees.held.fetch_add(-1)
+        did = true
+        job.run(trees.stop_tok)
+      }
+      Ok(Some(Job::RemoteTree(job))) => {
+        let _ = trees.held.fetch_add(-1)
+        did = true
+        job.run(trees.stop_tok)
+        st.remoting.drain_place_checks()
+      }
+      Ok(Some(Job::SyncPatch(job))) => {
+        let _ = trees.held.fetch_add(-1)
+        did = true
+        if st.hold_patch { st.patches.push(job) } else {
+          match host_shim::world() { Some(w) => job.run(w, trees.stop_tok); None => panic("no world for git") }
+        }
+      }
+      Ok(Some(_)) => panic("unexpected job in tree pool")
+      _ => break
+    }
+  }
   match st.remoting.jobs_ends.waits {
     Some(waits) => {
       while true {
@@ -583,7 +676,7 @@ fn DsHarness::pump_waits(st : DsStation) -> Bool {
           Ok(Some(Job::PlaceCheck(job))) => {
             let _ = waits.held.fetch_add(-1)
             did = true
-            let places = host_connects::Places::new(job.is_mac, job.home, own=job.data, mounts=job.mounts, flight=Some(job.flight))
+            let places = host_connects::Places::new(job.is_mac, job.home, own=job.data, mounts=job.mounts.to_array(), flight=Some(job.flight))
             let (reason, msg) = match places.directory(job.path, host_connects::PlaceAsker::agent(self_read=true)) {
               Ok(_) => ("", "")
               Err(r) => (r.reason, r.message)
@@ -631,8 +724,8 @@ fn DsHarness::pump_waits(st : DsStation) -> Bool {
 
 fn DsHarness::pump_shell_events(self : DsHarness, wait_ms : Int64) -> Bool {
   let mut did = false
-  let mut timeout = wait_ms
-  while true {
+  let mut timeout = self.left_ms(wait_ms)
+  while !did || !self.late() {
     match host_shim::wait(timeout) {
       None => break
       Some(ev) => {
@@ -665,6 +758,7 @@ fn DsHarness::pump_shell_events(self : DsHarness, wait_ms : Int64) -> Bool {
 
 fn DsHarness::drain(self : DsHarness) -> Unit {
   for _ in 0..<2000 {
+    if self.late() { break }
     let mut progress = false
     self.a.engine.tr.drain()
     self.b.engine.tr.drain()
@@ -678,13 +772,20 @@ fn DsHarness::drain(self : DsHarness) -> Unit {
     self.b.remoting.fire(self.clock[0])
     self.a.engine.tr.drain()
     self.b.engine.tr.drain()
+    if self.pump_plane(self.a) { progress = true }
+    if self.pump_plane(self.b) { progress = true }
+    if DsHarness::pump_waits(self.a) { progress = true }
+    if DsHarness::pump_waits(self.b) { progress = true }
+    if DsHarness::pump_replies(self.a) { progress = true }
+    if DsHarness::pump_replies(self.b) { progress = true }
     let has_shell = self.a.pending_shell.length() > 0 || self.b.pending_shell.length() > 0
+    let has_procs = self.a.remoting.procs.length() > 0 || self.b.remoting.procs.length() > 0
     if progress {
       if self.pump_shell_events(0L) { progress = true }
     } else if has_shell {
       if self.pump_shell_events(30_000L) {
         progress = true
-      } else {
+      } else if !self.late() {
         panic(
           "DsHarness::drain timed out waiting for in-flight shell call (a_shell=" +
           self.a.pending_shell.length().to_string() +
@@ -697,7 +798,9 @@ fn DsHarness::drain(self : DsHarness) -> Unit {
           ")",
         )
       }
-    } else if self.pump_shell_events(2L) {
+    } else if has_procs {
+      if self.pump_shell_events(2L) { progress = true }
+    } else if self.pump_shell_events(0L) {
       progress = true
     }
     if !progress { break }
@@ -709,7 +812,7 @@ fn DsHarness::advance(self : DsHarness, delta_ms : Int64) -> Unit {
   self.drain()
 }
 
-fn DsHarness::release_held(self : DsHarness) -> Int {
+fn DsHarness::release_held(self : DsHarness, drain~ : Bool = true) -> Int {
   let snapshot : Array[DsHeldReq] = []
   for item in self.faults.held { snapshot.push(item) }
   self.faults.held.clear()
@@ -718,7 +821,7 @@ fn DsHarness::release_held(self : DsHarness) -> Int {
     let target = if item.to_station == "station-B" { self.b } else { self.a }
     self.dispatch_to_target(item.from_peer, target, item.ws, item.req, item.raw_bytes, item.reply)
   }
-  self.drain()
+  if drain { self.drain() }
   n
 }
 
@@ -764,7 +867,10 @@ fn DsHarness::peer_to_b(
 fn DsHarness::wait_task_done(self : DsHarness, session : String, key : String) -> base_codec::Json {
   let mut last_st = ""
   let mut last_json = ""
-  for _ in 0..<200 {
+  let mut job = ""
+  let mut idle = 0
+  self.until = Some(ds_mono_ms() + DS_TASK_MS)
+  while idle < 200 && !self.late() {
     self.drain()
     match self.tool_a("station_task", session, base_codec::json_obj([
       ("station", base_codec::json_str("station-B")),
@@ -774,12 +880,14 @@ fn DsHarness::wait_task_done(self : DsHarness, session : String, key : String) -
       Ok(v) => {
         let job_obj = base_codec::json_get(v, "job").unwrap_or(v)
         let st = match base_codec::json_get(job_obj, "state") { Some(Str(s)) => s; _ => "" }
+        job = match base_codec::json_get(job_obj, "id") { Some(Str(x)) => x; _ => "" }
         last_st = st
         last_json = base_codec::json_stringify(v)
         if st == "exited" || st == "failed" || st == "stopped" {
           let outgoing_path = ds_outgoing_path(self.a, session, key)
           let mut settled = false
           for _ in 0..<200 {
+            if self.late() { break }
             self.drain()
             let done_delivered = ds_dir_exists(outgoing_path) && match base_codec::json_get(ds_read_json(outgoing_path), "delivered") {
               Some(Bool(true)) => true
@@ -798,20 +906,43 @@ fn DsHarness::wait_task_done(self : DsHarness, session : String, key : String) -
             } else {
               "missing"
             }
-            panic("wait_task_done settle timed out for " + key + " delivered=" + deliv_s + " a_shell=" + self.a.pending_shell.length().to_string() + " b_shell=" + self.b.pending_shell.length().to_string() + " a_asks=" + self.a.remoting.asks.keys().length().to_string() + " a_last=" + self.a.last_op[0] + " b_last=" + self.b.last_op[0])
+            panic("wait_task_done settle timed out for " + key + self.where_left() + " delivered=" + deliv_s + " a_shell=" + self.a.pending_shell.length().to_string() + " b_shell=" + self.b.pending_shell.length().to_string() + " a_asks=" + self.a.remoting.asks.keys().length().to_string() + " a_last=" + self.a.last_op[0] + " b_last=" + self.b.last_op[0])
           }
+          self.until = None
           return v
         }
       }
+      Err(_) if self.late() => break
       Err(e) => panic("wait_task_done get error: " + e)
     }
     self.clock[0] = self.clock[0] + 100L
-    let _ = self.pump_shell_events(25L)
+    // (its command under way is waited for by its end, however slow the machine: no count of looks at it)
+    let mut under_way = false
+    for id in self.b.remoting.procs.keys() {
+      if let Some(p) = self.b.remoting.procs.get(id) { if p.id == job { under_way = true } }
+    }
+    if under_way {
+      if !self.pump_shell_events(30_000L) { break }
+    } else {
+      idle = idle + 1
+      let _ = self.pump_shell_events(25L)
+    }
   }
-  let rows = self.b.db.all("SELECT id,state,queued FROM jobs", []).unwrap_or([])
-  let mut summary = ""
-  for r in rows { summary = summary + "[" + base_codec::json_stringify(sql_db::row_val(r, "state")) + "," + base_codec::json_stringify(sql_db::row_val(r, "queued")) + "]" }
-  panic("wait_task_done timed out for " + key + " last_st=" + last_st + " b_procs=" + self.b.remoting.procs.keys().length().to_string() + " db=" + summary)
+  panic("wait_task_done timed out for " + key + " job=" + job + " last_st=" + last_st + self.where_left())
+}
+
+/// Station B's jobs, and the processes of theirs still there.
+fn DsHarness::where_left(self : DsHarness) -> String {
+  let out = StringBuilder::new()
+  out.write_string(" jobs=")
+  for r in self.b.db.all("SELECT id,state,queued FROM jobs", []).unwrap_or([]) {
+    out.write_string("[" + base_codec::json_stringify(sql_db::row_val(r, "id")) + "," + base_codec::json_stringify(sql_db::row_val(r, "state")) + "," + base_codec::json_stringify(sql_db::row_val(r, "queued")) + "]")
+  }
+  out.write_string(" procs=")
+  for id in self.b.remoting.procs.keys() {
+    if let Some(p) = self.b.remoting.procs.get(id) { out.write_string("[" + p.id + ",pgid " + p.pgid.to_string() + "]") }
+  }
+  out.to_string()
 }
 
 fn ds_dir_exists(path : String) -> Bool {

@@ -1,0 +1,125 @@
+// Exercise the stream hooks with no open conversation and no thread-list watch.
+import "base_codec"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+fn mep_row(core : ClientCore, st : String, th : Int, surface : String) -> Unit {
+  let view = base_codec::json_obj([("id", base_codec::json_int(th)), ("surface", base_codec::json_str(surface)), ("last", base_codec::json_int(4))])
+  let put = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) { put_thread_in_burst(b, st, view, Some(1)) })
+  msc_must(put is sql::SqlResult::Ok(_), "put thread")
+}
+
+fn mep_sse(core : ClientCore, st : String, th : Int, n : Int, author : String) -> Unit {
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("missing stream") }
+  let entry = base_codec::json_obj([("n", base_codec::json_int(n)), ("thread", base_codec::json_int(th)),
+    ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str(author)), ("text", base_codec::json_str("hello"))])
+  let data = base_codec::json_obj([("id", base_codec::json_int(th)), ("last", base_codec::json_int(n)), ("entries", base_codec::json_arr([entry]))])
+  let before = core.db.table_generation("entry")
+  let event = wire::Event::{ id: Some("abcdef." + n.to_string()), name: "thread", data: base_codec::json_stringify(data) }
+  msc_must(ev.apply_sse_batch([event]) is sql::SqlResult::Ok(_) && core.db.table_generation("entry") > before, "entry committed")
+}
+
+fn mep_warm(core : ClientCore, s : sqlite_shell::SqliteShell, want : String, check_answer : Bool = true) -> Unit {
+  let at = s.ran.length()
+  let got = cms_project(core.db, core.workspace_marks)
+  if check_answer { msc_must(!views::answered_after(core.db, core.workspace_marks, DL_ST, 1001, 4, false), "still waiting") }
+  let end = s.ran.length()
+  for prefix in ["SELECT m.station,m.ver,m.base", views::MARKS_POINTS, "SELECT j.key FROM json_each(?1) j CROSS JOIN entry_span", "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j WHERE EXISTS"] {
+    msc_must(pcs_asked(s, at, end, prefix) == 0, "reread " + prefix)
+  }
+  msc_must(got == want && got == cv2_project(core.db, views::MarksMemo::new(), None), "warm/cold parity: " + got)
+}
+
+test "marks entry: unrelated streams, water and rows keep counts, a reply and surface change settle only their thread" {
+  let (core, s) = msc_open("mep-stream", 3)
+  let db = core.db
+  let m = core.workspace_marks
+  let other = msc_st(2)
+  core.attach_station_transport(other, SimStation::new(core.rt).transport(), workspace=OPS_WS)
+  mep_row(core, DL_ST, 1001, "chat")
+  let was = cms_project(db, m)
+  for st in [other, DL_ST] {
+    mep_row(core, st, 20, "chat")
+    mep_sse(core, st, 20, 5, "agent")
+    mep_sse(core, st, 20, 6, "person")
+    let before = db.table_generation("thread")
+    let raised = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      core.history_raise_last_in_burst(b, st, 20, 9)
+    })
+    msc_must(raised is sql::SqlResult::Ok(_) && db.table_generation("thread") > before, "water")
+    mep_warm(core, s, was)
+  }
+  // A poisoned count makes a reread of the third station fall back to the full list.
+  mt_run(db, "UPDATE chat_marks_sum SET base=base||'x' WHERE station=?", params=[base_codec::json_str(msc_st(3))])
+  mep_sse(core, DL_ST, 1001, 7, "person")
+  let at = s.ran.length()
+  let now = cms_project(db, m)
+  msc_must(pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS) == 1 && pcs_asked(s, at, s.ran.length(), views::MARKS_ONE) == 0, "only the first station")
+  msc_must(now != was && now == cv2_project(db, views::MarksMemo::new(), None) && views::answered_after(db, m, DL_ST, 1001, 4, false), "reply settles: " + now)
+  mep_row(core, DL_ST, 1001, "slack")
+  msc_must(cms_project(db, m) == was && !views::answered_after(db, m, DL_ST, 1001, 4, false), "surface changed")
+  mep_row(core, DL_ST, 1001, "chat")
+  msc_must(cms_project(db, m) == now, "surface restored")
+  let removed = sql::Burst::new(db).in_tx(fn(b : sql::Burst) {
+    store::thread_run(b, DL_ST, 1001, "removed", "DELETE FROM thread WHERE station=? AND id=1001", params=[base_codec::json_str(DL_ST)])
+  })
+  msc_must(removed is sql::SqlResult::Ok(1) && cms_project(db, m) == was, "thread gone")
+  s.dispose()
+}
+
+test "marks entry: raw writes, explicit and deferred rollback, read-only and untrusted reads" {
+  let (core, s) = msc_open("mep-loss", 1)
+  let db = core.db
+  let m = core.workspace_marks
+  mep_row(core, DL_ST, 1001, "chat")
+  let was = cms_project(db, m)
+  let put = "INSERT INTO entry(station,thread,n,json) VALUES (?,1001,6,json_object('kind','message','authorKind','person'))"
+  let args = [base_codec::json_str(DL_ST)]
+  for soon in [false, true] {
+    let losses = db.soon_rollback_count()
+    if soon {
+      let schedule = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+      msc_must(db.run_soon(put, args, schedule) is sql::SqlResult::Ok(_), "deferred write")
+    } else {
+      mt_exec(db, "BEGIN IMMEDIATE")
+      mt_run(db, put, params=args)
+    }
+    msc_must(cms_project(db, m) != was && views::answered_after(db, m, DL_ST, 1001, 4, false), "visible in transaction")
+    if soon {
+      msc_must(db.run("INSERT INTO no_such_table_here VALUES (1)") is sql::SqlResult::Err(_), "failed burst")
+    } else { mt_exec(db, "ROLLBACK") }
+    msc_must(db.soon_rollback_count() > losses && !views::answered_after(db, m, DL_ST, 1001, 4, false) && cms_project(db, m) == was, "lost reply")
+  }
+  mt_run(db, put, params=args)
+  msc_must(cms_project(db, m) != was, "bare entry")
+  mt_run(db, "UPDATE thread SET surface='slack' WHERE station=?", params=args)
+  msc_must(cms_project(db, m) == was, "bare thread")
+  for ro in [true, false] {
+    db.set_read_only(ro)
+    if !ro { db.verified_tables.remove("station_fit") }
+    let at = s.ran.length()
+    for _i in 0..<2 { msc_must(!views::answered_after(db, m, DL_ST, 1001, 4, false), "fallback") }
+    msc_must(s.ran.length() >= at + 2 && cms_project(db, m) == was, "untrusted answers read again")
+  }
+  s.dispose()
+}
+
+test "marks entry: system card has no answer dependency and another station's archive keeps the summary" {
+  let (core, s) = msc_open("mep-system", 1, install=false)
+  mt_run(core.db, "UPDATE chat SET json=json_set(json,'$.card.card.type','login','$.card.card.login','id') WHERE id='k1001'")
+  let _ = cms_fill(core.db)
+  msc_must(cv2_sum(core.db, DL_ST).starts_with("2|"), "system card named")
+  let other = msc_st(2)
+  core.attach_station_transport(other, SimStation::new(core.rt).transport(), workspace=OPS_WS)
+  let was = cms_project(core.db, core.workspace_marks)
+  mep_sse(core, DL_ST, 1001, 6, "person")
+  mep_warm(core, s, was, check_answer=false)
+  let before = core.db.table_generation("chat")
+  onc_archive_deliver(core, other, [bmp_json("{\"id\":\"arch\",\"session\":\"arch\",\"thread\":901,\"title\":\"Archived\",\"archived\":true,\"lastActiveAt\":1790000000000}")])
+  msc_must(core.db.table_generation("chat") > before && mt_rows(core.db, "SELECT 1 FROM chat WHERE id='arch' AND archived=1").length() == 1, "archive delivered")
+  mep_warm(core, s, was, check_answer=false)
+  s.dispose()
+}

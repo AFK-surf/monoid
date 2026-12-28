@@ -70,11 +70,11 @@ test "core-flows: the changelog pages only the requested tab and reports the rem
   let defaults = ak_changelog(core, 2, "")
   ak_must(flow_changelog_versions(defaults, "android") == first_30 && ak_s(defaults, "more") == "10", "default page answers 30 and ten more")
   let custom = ak_changelog(core, 3, ",\"part\":\"station\"")
-  ak_must(flow_changelog_versions(custom, "station") == station && ak_s(custom, "more") == "", "the station tab has five entries and no more")
+  ak_must(flow_changelog_versions(custom, "station") == station && ak_s(custom, "more") == "0", "the station tab has five entries and no more")
   let invalid = ak_changelog(core, 4, ",\"part\":\"nowhere\",\"limit\":12")
   ak_must(flow_changelog_versions(invalid, "android") == first_12 && ak_s(invalid, "more") == "28", "unknown part falls back to this app with the requested limit")
   let all = ak_changelog(core, 5, ",\"limit\":60")
-  ak_must(flow_changelog_versions(all, "android") == android && ak_s(all, "more") == "", "all entries fit on the larger page")
+  ak_must(flow_changelog_versions(all, "android") == android && ak_s(all, "more") == "0", "all entries fit on the larger page")
 }
 
 test "core-flows: iPhone and browser sends include the device marker unless the UI overrides it" {

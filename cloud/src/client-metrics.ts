@@ -5,10 +5,13 @@ const SPEED = [50e3, 100e3, 250e3, 500e3, 1e6, 2e6, 5e6, 10e6, 25e6, 50e6, 100e6
 export const MAX_VALID_FRAME_MS = 60_000;
 const MAX_CLOCK_JUMP_MS = 3_600_000;
 const MAX_BACK_MS = 30_500;
+// Preserve stored bucket indices. Wake samples in the 30–45s bucket can only reach MAX_BACK_MS.
+const BACK_LATENCY = [...SYNC_LATENCY.filter((ms) => ms < MAX_BACK_MS), MAX_BACK_MS, Infinity];
 export const HISTOGRAMS = {
-  first_page: LATENCY, chat_open: LATENCY, chat_send: LATENCY, mesh_connect: LATENCY, mesh_speed: SPEED,
-  first_page_ready: SYNC_LATENCY, back_contact: SYNC_LATENCY, station_open: SYNC_LATENCY,
+  first_page: LATENCY, chat_open: LATENCY, chat_send: LATENCY, interaction: LATENCY, mesh_connect: LATENCY, mesh_speed: SPEED,
+  first_page_ready: SYNC_LATENCY, back_contact: BACK_LATENCY, station_open: SYNC_LATENCY,
   look_warm: SYNC_LATENCY, look_cold: SYNC_LATENCY, link_connect: SYNC_LATENCY, link_catch: SYNC_LATENCY,
+  push_delivery: SYNC_LATENCY, push_bring: SYNC_LATENCY,
 };
 export type Histogram = keyof typeof HISTOGRAMS;
 
@@ -20,7 +23,7 @@ export const COUNTS = [
   "looks", "looks_held", "looks_fresh", "looks_left", "looks_brief", "looks_timeout", "looks_frozen",
   "looks_over_3s", "looks_over_10s", "looks_over_30s",
   "link_seldom", "link_presumed_off_recovered", "link_tries", "link_backoff_ms",
-  "bar_slow", "bar_failed", "bar_cut", "client_errors",
+  "bar_slow", "bar_failed", "bar_cut", "client_errors", "interaction_cut", "interaction_cancelled",
   "send_live", "send_failed", "send_timeout", "send_superseded",
   "connect_attempts", "connect_failures", "hedged", "rebound", "route_samples", "station_samples", "station_reconnects",
   "station_open_ok", "station_open_failures", "station_resumed", "station_afresh",
@@ -29,6 +32,7 @@ export const COUNTS = [
   "direct_samples", "direct_bytes", "direct_ms", "relay_samples", "relay_bytes", "relay_ms",
   "round_samples", "round_resumed", "round_cut", "round_cut_bytes", "round_requests", "round_unchanged", "round_bytes",
   "round_sent_bytes", "round_resumed_bytes", "round_events_bytes",
+  "push_received", "push_shown", "push_suppressed", "push_bring_ok", "push_bring_timeout", "push_bring_cancelled", "push_bring_stale", "push_bring_skipped",
 ] as const;
 type Counter = (typeof COUNTS)[number];
 type Maximum = (typeof MAXIMA)[number];
@@ -38,7 +42,9 @@ export type Metrics = {
   histograms: Partial<Record<Histogram, number[]>>;
 };
 
-export const DIM_LIMITS = { platform: 7, version: 10, via: 12, network: 12, error_source: 8 };
+/** What the apps name an error's source as. The console has a word for each (`core-views.admin.metrics.*`). */
+export const ERRORS = new Set(["native_crash", "watchdog_hang", "memory_runaway", "metric_hang", "ui_hang", "ui_fault", "core_failed", "core_pion_fallback", "update_open"]);
+export const DIM_LIMITS = { platform: 7, version: 10, via: 12, network: 12, error_source: ERRORS.size };
 export type Dimension = keyof typeof DIM_LIMITS;
 export type DimMetrics = {
   samples: number; bytes: number; ms: number; speed?: number[];
@@ -121,11 +127,11 @@ const PLATFORMS = new Map([
   ["browser", "web"], ["win32", "windows"], ["windows", "windows"], ["darwin", "macos"], ["macos", "macos"],
   ["ios", "ios"], ["android", "android"], ["linux", "linux"],
 ]);
-const ERRORS = new Set(["native_crash", "watchdog_hang", "memory_runaway", "metric_hang", "ui_hang", "ui_fault", "core_failed"]);
 const KINDS = new Set([
-  "app.first_page", "app.first_page_ready", "app.fresh", "ui.chat_open", "ui.hang_summary", "bar.switch", "chat.send.e2e",
+  "app.first_page", "app.first_page_ready", "app.fresh", "ui.chat_open", "ui.interaction", "ui.hang_summary", "bar.switch", "chat.send.e2e",
   "client.error", "mesh.connect", "mesh.route", "mesh.race", "mesh.speed",
   "station.connect", "station.reconnect", "station.back", "station.fresh", "station.first_round",
+  "push.received", "push.bring",
 ]);
 
 /** The network label comes from the Worker's metadata. The sender's OTLP resource is untrusted. */
@@ -134,7 +140,7 @@ function networkOf(cf: unknown): string {
   return /^[A-Z]{2}$/.test(country) && org ? Array.from(`${country} · ${org}`).slice(0, 64).join("") : "unknown";
 }
 
-function isErrorStatus(span: RecordValue): boolean {
+export function isErrorStatus(span: RecordValue): boolean {
   const code = object(span.status)?.code;
   return code === 2 || code === "2" || code === "STATUS_CODE_ERROR";
 }
@@ -179,11 +185,11 @@ export function extractClientMetrics(
         switch (span.name) {
           case "app.first_page": {
             const ms = n("duration_ms") ?? duration(span);
-            if (ms === undefined) continue;
+            if (ms === undefined || ms > MAX_CLOCK_JUMP_MS) continue;
             histogram("first_page", ms);
             if (get("expired") === true) {
               count("first_page_expired");
-            } else if (ms <= MAX_CLOCK_JUMP_MS) {
+            } else {
               // Fast starts (< first_page_ms) emit only app.first_page(expired!=true); merge them with
               // app.first_page_ready for an unbiased full distribution of first-page data readiness.
               count("first_page_ready_count");
@@ -204,12 +210,26 @@ export function extractClientMetrics(
               count("chat_open_cancelled");
               break;
             }
+            const ms = n("duration_ms") ?? duration(span);
+            if (ms === undefined || ms > MAX_CLOCK_JUMP_MS) continue;
             const freshAtOpen = get("fresh_at_open");
             if (freshAtOpen === true) count("chat_open_fresh");
             else if (freshAtOpen === false) count("chat_open_stale");
-            const ms = n("duration_ms") ?? duration(span);
-            if (ms === undefined) continue;
             histogram("chat_open", ms);
+            break;
+          }
+          case "ui.interaction": {
+            // (an interaction that waited for the core, till every wait it began was over: each one, so its spread is
+            // the whole of theirs; one given up is counted, not timed; warm opens did not wait for the core)
+            if (get("warm") === true) break;
+            if (get("cancelled") === true) {
+              count("interaction_cancelled");
+              break;
+            }
+            const ms = n("duration_ms") ?? duration(span);
+            if (ms === undefined || ms > MAX_CLOCK_JUMP_MS) continue;
+            if (get("cut") === true) count("interaction_cut");
+            histogram("interaction", ms);
             break;
           }
           case "app.fresh": {
@@ -262,6 +282,20 @@ export function extractClientMetrics(
             break;
           }
           case "ui.hang_summary":
+            // (a window a finger moved in that the app sends whatever it holds, an even fifth of them: counted here only
+            // where it crossed a bad window's threshold, as the cores' gates would have sent it unsampled)
+            if (get("sampled") === true) {
+              const bad =
+                (n("stalls") ?? 0) > 0 ||
+                (n("hangs") ?? 0) >= 3 ||
+                (n("gpu_dropped") ?? 0) >= 3 ||
+                (n("gpu_over_8") ?? 0) >= 5 ||
+                (n("present_jank") ?? 0) >= 3 ||
+                (n("true_gpu_over_8") ?? 0) >= 5 ||
+                (n("late_vsync") ?? 0) >= 3 ||
+                (n("moved_over_8") ?? 0) + (n("moved_laid_over_8") ?? 0) >= 5;
+              if (!bad) continue;
+            }
             count("hang_windows");
             for (const key of ["stalls", "hangs", "moved_over_8", "gpu_dropped"] as const) count(key, Math.floor(n(key) ?? 0));
             for (const key of MAXIMA) {
@@ -293,13 +327,19 @@ export function extractClientMetrics(
             const outcome = get("outcome");
             if (outcome !== "live" && outcome !== "failed" && outcome !== "timeout" && outcome !== "superseded") continue;
             count(`send_${outcome}`);
-            if (outcome === "live") histogram("chat_send", n("first_live_ms"));
+            const firstLiveMs = n("first_live_ms");
+            if (outcome === "live" && firstLiveMs !== undefined && firstLiveMs <= MAX_CLOCK_JUMP_MS) {
+              histogram("chat_send", firstLiveMs);
+            }
             break;
           }
           case "mesh.connect": {
             count("connect_attempts");
             if (isErrorStatus(span)) count("connect_failures");
-            else histogram("mesh_connect", duration(span));
+            else {
+              const ms = duration(span);
+              if (ms !== undefined && ms <= MAX_CLOCK_JUMP_MS) histogram("mesh_connect", ms);
+            }
             if (get("hedged") === true) count("hedged");
             if (get("rebound") === true) count("rebound");
             break;
@@ -316,8 +356,9 @@ export function extractClientMetrics(
           case "station.connect":
           case "station.reconnect": {
             count(span.name === "station.connect" ? "station_samples" : "station_reconnects");
+            if (get("cancelled") === true) break;
             if (isErrorStatus(span)) {
-              if (get("cancelled") !== true) count("station_open_failures");
+              count("station_open_failures");
             } else {
               count("station_open_ok");
               const ms = duration(span);
@@ -367,7 +408,7 @@ export function extractClientMetrics(
             for (const row of [dimension("network", network, false), dimension("platform", platform, false), dimension("version", version, false)]) {
               row.sync_n = sum(row.sync_n ?? 0, 1);
               if (unreached) row.sync_fail = sum(row.sync_fail ?? 0, 1);
-              if (validOpened !== undefined) observe(row.sync ??= [], SYNC_LATENCY, validOpened);
+              if (validOpened !== undefined) observe(row.sync ??= [], HISTOGRAMS.back_contact, validOpened);
             }
             break;
           }
@@ -392,6 +433,26 @@ export function extractClientMetrics(
               row.bytes = sum(row.bytes, Math.round(bytes ?? 0));
               row.ms = sum(row.ms, Math.round(ms ?? 0));
             }
+            break;
+          }
+          case "push.received": {
+            count("push_received");
+            const show = get("push.show");
+            if (show === true) count("push_shown");
+            else if (show === false) count("push_suppressed");
+            const deliveryMs = n("push.delivery_ms");
+            if (deliveryMs !== undefined && deliveryMs <= MAX_CLOCK_JUMP_MS) histogram("push_delivery", deliveryMs);
+            break;
+          }
+          case "push.bring": {
+            const outcome = text(get("push.outcome"));
+            if (outcome === "ok") count("push_bring_ok");
+            else if (outcome === "timeout") count("push_bring_timeout");
+            else if (outcome === "cancelled") count("push_bring_cancelled");
+            else if (outcome === "stale") count("push_bring_stale");
+            else if (outcome === "skipped") count("push_bring_skipped");
+            const bringMs = n("push.bring_ms") ?? duration(span);
+            if (outcome === "ok" && bringMs !== undefined && bringMs <= MAX_CLOCK_JUMP_MS) histogram("push_bring", bringMs);
             break;
           }
         }

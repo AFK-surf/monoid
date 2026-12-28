@@ -189,7 +189,7 @@ test "a switch waiting in rounds: each round asked as the one before is answered
     let w = rounds_pressed(t, src, three, switched, let_go)
     t.run_for(rounds_late * 4.0 + 100.0)
     let rounds = if three { 3.0 } else { 2.0 }
-    halt::println(("ROUNDS \{at}: switched at +\{dmath::format_double_shortest(dmath::round_half_up((switched.v - from)))} ms, waiting \{w.waiting()}").to_string())
+    ui::log(("ROUNDS \{at}: switched at +\{dmath::format_double_shortest(dmath::round_half_up((switched.v - from)))} ms, waiting \{w.waiting()}").to_string())
     // (each round as late as the core answers it, on the display's frames: within a frame of its sum)
     let late = switched.v - from - rounds * rounds_late
     if !(late.abs() < ui::frame_period_default) { panic("assertion failed at account_open_test.mbt:189: \{at}: switched at +\{dmath::format_double_shortest(switched.v - from)}") }

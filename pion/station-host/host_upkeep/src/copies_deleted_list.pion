@@ -1,0 +1,181 @@
+// The list of the chats a station deleted, as kept beside the copy of it (`<ws>/<origin>/deleted.json`), said in requests
+// and handed on with the copy (`copies_deleted.pion`). Every station of a workspace may hand a copy on, but only the one
+// it is of deletes its chats: it signs each deletion with its mesh key, whose public half is its id, and nothing is taken
+// on a list, or left out of a restore, that it did not sign.
+
+import "base_codec"
+import "crypto"
+import "station_replica"
+
+// The bytes of a list in one request, whose head the plane caps at 64 KiB (host_mesh's `peer_door.pion`).
+let DELETED_SAID_MOST : Int = 32768
+let DELETED_MOST : Int = 268435456
+let DELETION_DOMAIN : String = "stillfail-copy-deletion/1"
+
+// One session incarnation deleted, and its station's Ed25519 signature of that, in hex.
+struct DeletedChat {
+  key : String
+  created : Int64
+  sig : String
+}
+
+struct DeletedChats {
+  // Whether a chat of the list may still be in the copy.
+  mut due : Bool
+  sessions : Array[DeletedChat]
+}
+
+// What is signed: a workspace's and a station's names and a number hold no line break, and the key comes last.
+fn deletion_bytes(ws : String, origin : String, key : String, created : Int64) -> Bytes {
+  [DELETION_DOMAIN, ws, origin, created.to_string(), key].join("\n").to_bytes()
+}
+
+fn deletion_signed(seed : Bytes, ws : String, origin : String, key : String, created : Int64) -> Result[DeletedChat, String] {
+  match crypto::ed25519_sign(seed, deletion_bytes(ws, origin, key, created)) {
+    Ok(sig) => Ok(DeletedChat::{ key: key, created: created, sig: crypto::bytes_to_hex(sig) })
+    Err(_) => Err("a deletion could not be signed")
+  }
+}
+
+// Those of `list` that `origin` signed, each once, and whether all of it was; one of `known`, signature and all, was
+// looked at before.
+fn deletions_signed_by(origin : String, ws : String, list : Array[DeletedChat], known : Array[DeletedChat]) -> (Array[DeletedChat], Bool) {
+  let id = match crypto::hex_to_bytes(origin) { Some(b) if b.length() == 32 => b; _ => return ([], list.length() == 0) }
+  let before : Map[String, String] = Map::new()
+  for d in known { before.set(d.named(), d.sig) }
+  let out : Array[DeletedChat] = []
+  let taken : Map[String, Bool] = Map::new()
+  let mut all = true
+  for d in list {
+    let by_it = before.get(d.named()) == Some(d.sig) || match crypto::hex_to_bytes(d.sig) {
+      Some(sig) if sig.length() == 64 => crypto::ed25519_verify(id, deletion_bytes(ws, origin, d.key, d.created), sig)
+      _ => false
+    }
+    if !by_it { all = false }
+    if by_it && !taken.contains(d.named()) {
+      taken.set(d.named(), true)
+      out.push(d)
+    }
+  }
+  (out, all)
+}
+
+fn deleted_chats_of(j : base_codec::Json) -> Result[Array[DeletedChat], String] {
+  let out : Array[DeletedChat] = []
+  let items = match j { Arr(xs) => xs; _ => return Err("not a list of deleted chats") }
+  for item in items {
+    match item {
+      Arr(d) if d.length() == 3 => match (d[0], d[1], d[2]) {
+        (Str(key), Num(at, _), Str(sig)) if key != "" && at >= 0.0 && at <= 9007199254740991.0 && at.to_int64().to_double() == at => out.push(DeletedChat::{ key: key, created: at.to_int64(), sig: sig })
+        _ => return Err("not a list of deleted chats")
+      }
+      _ => return Err("not a list of deleted chats")
+    }
+  }
+  Ok(out)
+}
+
+fn deleted_json(list : Array[DeletedChat]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for d in list { out.push(base_codec::json_arr([base_codec::json_str(d.key), base_codec::json_int64(d.created), base_codec::json_str(d.sig)])) }
+  base_codec::json_arr(out)
+}
+
+// As the builders are told (`replica-prune`, `replica-restore`): which, their signatures looked at here.
+fn deleted_pairs_json(list : Array[DeletedChat]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for d in list { out.push(base_codec::json_arr([base_codec::json_str(d.key), base_codec::json_int64(d.created)])) }
+  base_codec::json_arr(out)
+}
+
+fn DeletedChat::named(self : DeletedChat) -> String { self.created.to_string() + "\n" + self.key }
+
+// The list kept with a copy, empty where none is; one that cannot be read is an error, never none.
+fn deleted_kept(root : String, ws : String, origin : String) -> Result[DeletedChats, String] {
+  copy_named(ws, origin)?
+  let raw = match read_under(root, ws + "/" + origin + "/deleted.json", DELETED_MOST)? {
+    Some(b) => b
+    None => return Ok(DeletedChats::{ due: false, sessions: [] })
+  }
+  match base_codec::json_parse(raw.to_string()) {
+    Ok(j) => Ok(DeletedChats::{ due: jtrue(j, "due"), sessions: deleted_chats_of(jget(j, "sessions"))? })
+    Err(_) => Err("the list of deleted chats does not read")
+  }
+}
+
+fn deleted_write(root : String, ws : String, origin : String, list : DeletedChats) -> Result[Unit, String] {
+  let j = base_codec::json_obj([("v", base_codec::json_int(1)), ("due", base_codec::json_bool(list.due)), ("sessions", deleted_json(list.sessions))])
+  whole_sys(root, ws + "/" + origin + "/deleted.json", base_codec::json_stringify(j).to_bytes())
+}
+
+// Whether anything of a copy is kept here (what is none of one, a list alone or an empty directory, is no copy).
+fn copy_kept(root : String, ws : String, origin : String) -> Result[Bool, String] {
+  let base = ws + "/" + origin
+  for name in names_strict(root, base)? { if station_replica::is_gen(name) { return Ok(true) } }
+  Ok(names_strict(root, base + "/files")?.length() > 0)
+}
+
+// `more` as asked by a station to go on a copy's list, refused whole where one is not signed by the station the copy is
+// of. How many were new; None where no copy is kept, which has nothing to remember them by.
+fn deleted_asked(gate : Mutex[Map[String, (Int, Int64, Int64)]], root : String, ws : String, origin : String, more : Array[DeletedChat]) -> Result[Option[Int], String] {
+  if !copy_kept(root, ws, origin)? { return Ok(None) }
+  if !deletions_signed_by(origin, ws, more, deleted_kept(root, ws, origin)?.sessions).1 { return Err("a deletion its station did not sign") }
+  deleted_add(gate, root, ws, origin, more)
+}
+
+// `more`, looked at already, put on a copy's list under the writers' gate: a writing anew under way sees it and begins
+// again.
+fn deleted_add(gate : Mutex[Map[String, (Int, Int64, Int64)]], root : String, ws : String, origin : String, more : Array[DeletedChat]) -> Result[Option[Int], String] {
+  gate.with_lock(fn(st) -> Result[Option[Int], String] {
+    if !copy_kept(root, ws, origin)? { return Ok(None) }
+    let list = deleted_kept(root, ws, origin)?
+    let known : Map[String, Bool] = Map::new()
+    for d in list.sessions { known.set(d.named(), true) }
+    let mut added = 0
+    for d in more {
+      if known.contains(d.named()) { continue }
+      known.set(d.named(), true)
+      list.sessions.push(d)
+      added += 1
+    }
+    if added == 0 { return Ok(Some(0)) }
+    list.due = true
+    deleted_write(root, ws, origin, list)?
+    kept_write_noted(st, ws + "\n" + origin)
+    Ok(Some(added))
+  })
+}
+
+// Something of a copy came from a station other than the one it is of: from before its chats were deleted, it may be.
+// Said on disk before it is put. Whether there is a list to hold it to.
+fn deleted_suspect(gate : Mutex[Map[String, (Int, Int64, Int64)]], root : String, ws : String, origin : String) -> Result[Bool, String] {
+  gate.with_lock(fn(st) -> Result[Bool, String] {
+    let list = deleted_kept(root, ws, origin)?
+    if list.sessions.length() == 0 { return Ok(false) }
+    if !list.due {
+      list.due = true
+      deleted_write(root, ws, origin, list)?
+      kept_write_noted(st, ws + "\n" + origin)
+    }
+    Ok(true)
+  })
+}
+
+// A list as said in requests, no more than one's head holds at a time.
+fn said_in_parts(list : Array[DeletedChat]) -> Array[Array[DeletedChat]] {
+  let out : Array[Array[DeletedChat]] = []
+  let mut part : Array[DeletedChat] = []
+  let mut size = 0
+  for d in list {
+    let n = base_codec::json_stringify(base_codec::json_str(d.key)).length() + d.sig.length() + 28
+    if part.length() > 0 && size + n > DELETED_SAID_MOST {
+      out.push(part)
+      part = []
+      size = 0
+    }
+    part.push(d)
+    size += n
+  }
+  out.push(part)
+  out
+}

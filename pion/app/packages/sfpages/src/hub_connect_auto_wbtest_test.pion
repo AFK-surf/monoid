@@ -1,0 +1,89 @@
+import "codec"
+import "settings"
+import "sf"
+import "sfbase"
+import "ui"
+
+test "hub connect auto: switch toggles bind.auto and auto-on shows decision model and three tiers" {
+  let writes : Array[codec::Json] = []
+  let t = setting_tester(.Connect("hub", "k1"), 1280.0, platform=0, mode="settings-connect-hub-auto", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "connect.put" { panic("Hub sent a station write") }
+      if name == "connect.hubUpsert" {
+        writes.push(params)
+        done(Ok(settings::obj([])))
+        return
+      }
+      (s.call)(name, params, done)
+    } }
+  })
+  hcc_geometry(t, "hub auto off 1280")
+  if t.find(sf::t("web-pages.connect.auto")).is_none() { panic("auto switch missing") }
+  if t.find(sf::t("web-pages.profiles.models")).is_none() { panic("normal model row missing when auto off") }
+  t.click(.Switch, label=sf::t("web-pages.connect.auto"))
+  t.frame()
+  if writes.length() != 1 { panic("expected 1 hubUpsert on toggle on, got " + writes.length().to_string()) }
+  let bind1 = settings::field(settings::field(Some(writes[0]), "config"), "bind")
+  if settings::text(settings::field(bind1, "auto"), "decisionModel") != "jev-latest" {
+    panic("expected decisionModel jev-latest: " + writes[0].stringify())
+  }
+
+  let writes_on : Array[codec::Json] = []
+  let ton = setting_tester(.Connect("hub", "k1"), 1280.0, platform=0, mode="settings-connect-hub-auto-on", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "connect.put" { panic("Hub sent a station write") }
+      if name == "connect.hubUpsert" {
+        writes_on.push(params)
+        done(Ok(settings::obj([])))
+        return
+      }
+      (s.call)(name, params, done)
+    } }
+  })
+  hcc_geometry(ton, "hub auto on 1280")
+  if ton.find(sf::t("web-pages.connect.autoDecision")).is_none() { panic("decision model row missing") }
+  if ton.find("Jev").is_none() { panic("decision model name missing") }
+  if ton.find(sf::t("web-pages.connect.autoTier.high")).is_none() { panic("high tier missing") }
+  if ton.find(sf::t("web-pages.connect.autoTier.medium")).is_none() { panic("medium tier missing") }
+  if ton.find(sf::t("web-pages.connect.autoTier.low")).is_none() { panic("low tier missing") }
+  if ton.find("Opus 5.5").is_none() { panic("tier model control did not render loaded model value") }
+  if ton.find(sf::t("web-pages.connect.hub.modelsUnavailable")).is_some() { panic("tier model control fell back to modelsUnavailable") }
+  if ton.find(sf::t("web-pages.connect.autoRunNote.multi")).is_none() { panic("auto run note missing when auto on") }
+  ton.click(.Switch, label=sf::t("web-pages.connect.auto"))
+  ton.frame()
+  if writes_on.length() != 1 { panic("expected 1 hubUpsert on toggle off") }
+  let bind_off = settings::field(settings::field(Some(writes_on[0]), "config"), "bind")
+  if settings::field(bind_off, "auto") != Some(codec::Json::Null) {
+    panic("expected bind.auto null: " + writes_on[0].stringify())
+  }
+
+  // Non-admin viewer sees read-only auto summary (decision model + tier summaries + autoRunNote.multi) instead of plain models row.
+  let tro = setting_tester(.Connect("hub", "k1"), 1280.0, platform=0, mode="settings-connect-hub-auto-on", over=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let v = s.topic(name, params).get().snapshot()
+      if name == "connect" {
+        match v.value {
+          Some(codec::Json::Object(o)) => {
+            let m = o.copy()
+            m.set("hubCanManage", codec::Json::False)
+            return sfbase::Topic::{ ..v, value: Some(codec::Json::Object(m)) }
+          }
+          _ => ()
+        }
+      }
+      v
+    } }
+  })
+  hcc_geometry(tro, "hub auto readonly 1280")
+  if tro.find(sf::t("web-pages.connect.auto")).is_none() { panic("readonly auto row missing") }
+  if tro.find("Jev").is_none() { panic("readonly decision model name missing") }
+  if tro.find("Claude · Opus 5.5 · high").is_none() { panic("readonly high tier summary missing") }
+  if tro.find(sf::t("web-pages.connect.autoRunNote.multi")).is_none() { panic("readonly auto run note missing") }
+  if tro.find("Claude · Sonnet 5.5").is_none() { panic("readonly medium tier summary missing") }
+  if tro.find("Claude · Haiku 4.5").is_none() { panic("readonly low tier summary missing") }
+  if tro.find(sf::t("web-pages.connect.runtimeChanges.multi", args=[("runtime", "Claude")])).is_some() { panic("readonly auto view should not show non-auto runtimeChanges note") }
+
+  // Phone layout geometry audit
+  let tp = setting_tester(.Connect("hub", "k1"), 390.0, platform=2, mode="settings-connect-hub-auto-on")
+  hcc_geometry(tp, "hub auto on 390")
+}

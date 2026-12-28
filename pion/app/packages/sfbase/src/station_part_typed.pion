@@ -1,0 +1,119 @@
+import "codec"
+import "core_bus"
+import "settings"
+
+pub fn opt_archiving_same(a : Option[core_bus::TypedArchivingView], b : Option[core_bus::TypedArchivingView]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y) || x == y
+    (Option::None, Option::None) => true
+    _ => false
+  }
+}
+
+pub fn opt_copies_same(a : Option[core_bus::TypedStationCopies], b : Option[core_bus::TypedStationCopies]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y) || x == y
+    (Option::None, Option::None) => true
+    _ => false
+  }
+}
+
+pub fn opt_software_same(a : Option[core_bus::TypedSoftwareVersion], b : Option[core_bus::TypedSoftwareVersion]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y) || x == y
+    (Option::None, Option::None) => true
+    _ => false
+  }
+}
+
+pub fn opt_profiles_same(a : Option[ImmArray[core_bus::TypedProfile]], b : Option[ImmArray[core_bus::TypedProfile]]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y) || x == y
+    (Option::None, Option::None) => true
+    _ => false
+  }
+}
+
+pub fn opt_machine_logins_same(a : Option[ImmArray[core_bus::TypedMachineLogin]], b : Option[ImmArray[core_bus::TypedMachineLogin]]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y) || x == y
+    (Option::None, Option::None) => true
+    _ => false
+  }
+}
+
+pub fn opt_host_same(a : Option[core_bus::TypedHost], b : Option[core_bus::TypedHost]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y) || x == y
+    (Option::None, Option::None) => true
+    _ => false
+  }
+}
+
+pub fn opt_safe_mode_block_same(a : Option[core_bus::TypedSafeModeBlock], b : Option[core_bus::TypedSafeModeBlock]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y) || x == y
+    (Option::None, Option::None) => true
+    _ => false
+  }
+}
+
+pub fn station_part_view_of(part : String, v : Option[codec::Json]) -> Option[core_bus::TypedStationPart] {
+  match view_said("stationPart " + part, v) {
+    Some(core_bus::TypedView::StationPart(sp)) =>
+    match (part, sp) {
+      ("archiving", core_bus::TypedStationPart::Archiving(_)) |
+      ("profiles", core_bus::TypedStationPart::Profiles(_)) |
+      ("machineLogins", core_bus::TypedStationPart::MachineLogins(_)) |
+      ("logins", core_bus::TypedStationPart::Logins(_)) |
+      ("updates", core_bus::TypedStationPart::Updates(_)) |
+      ("copies", core_bus::TypedStationPart::Copies(_)) => Some(sp)
+      _ => Option::None
+    }
+    _ => Option::None
+  }
+}
+
+pub fn station_part_archiving_of(v : Option[codec::Json]) -> Option[core_bus::TypedArchivingView] {
+  match station_part_view_of("archiving", v) {
+    Some(core_bus::TypedStationPart::Archiving(a)) => Some(a)
+    _ => Option::None
+  }
+}
+
+pub fn station_part_profiles_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedProfile]] {
+  match station_part_view_of("profiles", v) {
+    Some(core_bus::TypedStationPart::Profiles(ps)) => Some(ps.items)
+    _ => Option::None
+  }
+}
+
+pub fn station_part_machine_logins_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedMachineLogin]] {
+  match station_part_view_of("machineLogins", v) {
+    Some(core_bus::TypedStationPart::MachineLogins(ls)) => Some(ls.items)
+    _ => Option::None
+  }
+}
+
+pub fn station_part_logins_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedPendingLogin]] {
+  match station_part_view_of("logins", v) {
+    Some(core_bus::TypedStationPart::Logins(ls)) => Some(ls.items)
+    _ => Option::None
+  }
+}
+
+pub fn station_part_updates_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedSoftwareVersion]] {
+  match station_part_view_of("updates", v) {
+    Some(core_bus::TypedStationPart::Updates(us)) => Some(us.items)
+    _ => Option::None
+  }
+}
+
+pub fn station_part_copies_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationCopies] {
+  match station_part_view_of("copies", v) {
+    Some(core_bus::TypedStationPart::Copies(c)) => Some(c)
+    _ => Option::None
+  }
+}
+
+pub fn software_version_from_json(row : codec::Json) -> Option[core_bus::TypedSoftwareVersion] { core_bus::software_version_read(row.stringify()) }

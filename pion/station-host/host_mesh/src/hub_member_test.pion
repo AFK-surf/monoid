@@ -1,6 +1,8 @@
 import "base_codec"
 import "host_runtime"
+import "host_native"
 import "host_shim"
+import "station_common"
 import "station_mesh"
 import "station_sys"
 
@@ -13,14 +15,15 @@ fn hub_test_plane() -> Plane {
 }
 
 fn hub_test_member(p : Plane, id : Int64, expires : Int64, method : String, priority : Int = 0, ws : String = "w1") -> HubMember {
-  let viewer = Viewer::{ sub: "lin", email: "lin@example.com", role: "owner", device: "device-lin", workspace: ws, home: true, name: "Lin", lock_base: None, lock_proof: None }
-  let meta = station_mesh::HubOpenMeta::{ method, path: "/ways", headers: [], credential: None, sse: priority != 0 }
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "", sub: "lin", email: "lin@example.com", role: "owner", device: "device-lin", workspace: ws, home: true, name: "Lin", lock_base: None, lock_proof: None }
+  let meta = station_mesh::HubOpenMeta::{ method, path: "/ways", headers: [], credential: None, sse: priority != 0, duplex: false, raw: base_codec::json_obj([]) }
   let st = HubMember::{
     id, token: -id, viewer, expires, issued: 1L, sid: "test", priority, meta, credit: station_mesh::HubCredit::new(),
-    chunks: [], size: 0, unpack_call: 0L, fin_seen: false, arrived: false, inbound_size: 0, inbound: [],
-    res: false, ending: false, sent_fin: false, want: false, parts: [], part_at: 0, pending_bytes: 0,
+    chunks: [], size: 0, unpack_call: 0L, fin_seen: false, arrived: false, inbound_size: 0, inbound: station_common::FifoQueue::new(),
+    continuous: false, encoder: -1L, res: false, ending: false, sent_fin: false, want: false, parts: station_common::FifoQueue::new(), part_at: 0, pending_bytes: 0, pump_queued: false,
     cancel: host_runtime::CancelToken::new(),
     gone: AtomicInt::new(0),
+    duplex: None,
   }
   p.hub.streams.set(id, st)
   p.hub.members.set(st.token, id)
@@ -34,7 +37,41 @@ fn hub_test_last(p : Plane) -> station_mesh::HubFrame {
   }
 }
 
-test "Hub token response must name the active Hub" {
+test "Hub keeps the home agent stream and revokes all other management changes" (w : World) {
+  station_sys::set_world(w)
+  for target in ["release", "compute", "", "unknown", "joined"] {
+    let p = hub_test_plane()
+    let s = match p.client.store.state { Some(st) => st; None => panic("state") }
+    let st = hub_test_member(p, 1L, 1000L, "GET")
+    let q = MemberQueue::new()
+    p.install_members(q, 0L)
+    st.arrived = true
+    s.org = Some(org_test_policy("agent"))
+    if target == "joined" {
+      st.viewer = Viewer::{ ..st.viewer, home: false }
+    } else {
+      p.hub_recheck(10L)
+      let v = p.hub.streams[1L].viewer
+      debug_assert(v.managed_by_org && v.org_mode == "agent" && v.manages() && !v.manages_station(), "stored authority")
+      p.hub_recheck(11L)
+      debug_assert(p.hub.streams.contains(1L) && p.hub.outbox.length() == 0, "no reset")
+      debug_assert(match q.try_take() { Some(AgentPromoted(t)) => t == st.token; _ => false }, "update the Hub subscriber")
+      debug_assert(q.try_take() is None, "notify once")
+      s.org = if target == "release" { None } else { Some(org_test_policy(target)) }
+    }
+    p.hub_recheck(12L)
+    debug_assert(!p.hub.streams.contains(1L), "revoked")
+    debug_assert(match hub_test_last(p).payload { Reset(code, _) => code == station_mesh::HUB_AUTH_REVOKED; _ => false }, "auth reset")
+    if target != "release" && target != "joined" {
+      let _ = hub_test_member(p, 2L, 1000L, "GET")
+      p.hub_recheck(13L)
+      debug_assert(!p.hub.streams.contains(2L), "cannot promote to this mode")
+    }
+  }
+}
+
+test "Hub token response must name the active Hub" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   p.hub.handle = None
   p.hub.cloud_managed = true
@@ -50,7 +87,8 @@ test "Hub token response must name the active Hub" {
   }
 }
 
-test "Hub mailbox sends the workspace and its own message ID" {
+test "Hub mailbox sends the workspace and its own message ID" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   let request = base_codec::json_obj([("method", base_codec::json_str("ways.put"))])
   p.hub_peer_tell(HubAsk::{
@@ -63,7 +101,8 @@ test "Hub mailbox sends the workspace and its own message ID" {
   debug_assert(hub_text(frame, "msgId").length() == 32, "the mailbox ID is an independent generated ID")
 }
 
-test "Hub and direct door replay the same keyed write" {
+test "Hub and direct door replay the same keyed write" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   let headers = "{\"idempotency-key\":\"hub-first\"}"
   let st = hub_test_member(p, 1L, 200L, "POST")
@@ -83,7 +122,8 @@ test "Hub and direct door replay the same keyed write" {
   debug_assert(match hub_test_last(p).payload { Res(meta, b) => meta.status == 400 && b.to_string() == "{\"error\":\"direct answer\"}"; _ => false }, "the Hub replays the direct answer")
 }
 
-test "an idle Pion Hub event stream expires without a cloud change" {
+test "an idle Pion Hub event stream expires without a cloud change" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   let st = hub_test_member(p, 1L, 200L, "GET", priority=station_mesh::HUB_SSE)
   p.hub_result(st, 200, "text/event-stream", "", false, true)
@@ -95,7 +135,8 @@ test "an idle Pion Hub event stream expires without a cloud change" {
   debug_assert(!p.hub.streams.contains(1L) && !p.hub.members.contains(st.token), "the deadline removes the stream")
 }
 
-test "Hub requests share the direct door budget and release it on cancel" {
+test "Hub requests share the direct door budget and release it on cancel" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   let direct = MEMBERS_BUFFERED - 8
   p.members.buffered = direct
@@ -112,7 +153,8 @@ test "Hub requests share the direct door budget and release it on cancel" {
   debug_assert(p.members.buffered == direct, "cancelling returns both reservations without touching the direct door")
 }
 
-test "Hub checks queued body data against credit issued before its arrival" {
+test "Hub checks queued body data against credit issued before its arrival" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   let st = hub_test_member(p, 1L, 200L, "POST")
   st.unpack_call = -100L
@@ -125,14 +167,16 @@ test "Hub checks queued body data against credit issued before its arrival" {
   debug_assert(p.members.buffered == 0, "the refused stream returns all credit on its body budget")
 }
 
-test "a Hub refusal before registering the member sends its HTTP status" {
+test "a Hub refusal before registering the member sends its HTTP status" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   p.hub_res(1L, 0, 403, "application/json", "{\"error\":\"floor\"}".to_bytes(), true, early=true)
   let frame = hub_test_last(p)
   debug_assert(frame.flags == station_mesh::HUB_FIN && match frame.payload { Res(meta, _) => meta.status == 403; _ => false }, "a pre-registration denial reaches its caller")
 }
 
-test "Hub cancellation holds the decoder's memory until the shell answers" {
+test "Hub cancellation holds the decoder's memory until the shell answers" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   let st = hub_test_member(p, 1L, 200L, "POST")
   let call = -200L
@@ -150,9 +194,13 @@ test "Hub cancellation holds the decoder's memory until the shell answers" {
   debug_assert(again.size == 0 && again.inbound_size == 0, "a reused stream ID never receives the old result")
 }
 
-test "Hub ws.open carries STILLFAIL_MESH_DSCP and refuses invalid DSCP values" {
+test "Hub ws.open carries STILLFAIL_MESH_DSCP and refuses invalid DSCP values" (w : World) {
+  station_sys::set_world(w)
   let plain = base_codec::json_stringify(base_codec::json_obj(hub_ws_open_args("wss://hub.example/v1/hub/ws", None)))
   debug_assert(!plain.contains("\"dscp\""), plain)
+  debug_assert(plain.contains("\"maxFrames\":2048") && HUB_OUTBOX_FRAMES == 2048, plain)
+  if HUB_MAX_PAYLOAD_BYTES != 33554432 { panic("expected HUB_MAX_PAYLOAD_BYTES == 33554432") }
+  if !plain.contains("\"maxBytes\":33554432") { panic("expected maxBytes=33554432 in hub ws.open args: " + plain) }
   let marked = base_codec::json_stringify(base_codec::json_obj(hub_ws_open_args("wss://hub.example/v1/hub/ws", Some(43))))
   debug_assert(marked.contains("\"dscp\":43"), marked)
   let ok = HubRuntime::new("/hub-unit", "", "", stream_test_plane("/hub-unit", "", false).hub.fs, 0L, dscp_env=Some("43"))
@@ -167,7 +215,163 @@ test "Hub ws.open carries STILLFAIL_MESH_DSCP and refuses invalid DSCP values" {
   debug_assert(p.hub.opening == 0L, "invalid DSCP must refuse to open an unmarked Hub socket")
 }
 
-test "a connector mailbox delivery retries twice then advances the cursor without closing the Hub" {
+test "Hub connect ws.open shell call carries 32 MiB maxBytes" (w : World) {
+  station_sys::set_world(w)
+  if !host_shim::shell_active() {
+    let _ = host_shim::start(station_sys::tmpdir(), false)
+  }
+  let mut seq = 725001L
+  let next_id = fn() -> Int64 { let v = seq; seq += 1L; v }
+
+  let listen_id = next_id()
+  host_shim::shell_call(listen_id, "tcp.listen", "{\"host\":\"127.0.0.1\",\"port\":0}", None)
+  let mut lid = -1L
+  let mut port = 0
+  let listen_deadline = host_shim::now_ms() + 20000L
+  while host_shim::now_ms() < listen_deadline {
+    let left = listen_deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 100L { left } else { 100L }) {
+      Some(ShellDone(d)) if d.id == listen_id => {
+        if d.error != "" { panic("tcp.listen failed: " + d.error) }
+        let j = match base_codec::json_parse(d.json) { Ok(v) => v; Err(e) => panic(e) }
+        lid = station_common::json_int64_field(j, "id").unwrap_or(-1L)
+        port = station_common::json_int64_field(j, "port").unwrap_or(0L).to_int()
+        break
+      }
+      _ => ()
+    }
+  }
+  if lid < 0L || port <= 0 { panic("tcp.listen did not bind a local port") }
+
+  let url = "ws://127.0.0.1:" + port.to_string() + "/v1/hub/ws"
+  let args_json = base_codec::json_stringify(base_codec::json_obj(hub_ws_open_args(url, None)))
+  if !args_json.contains("\"maxFrames\":2048") || !args_json.contains("\"maxBytes\":33554432") {
+    panic("hub_ws_open_args missing maxFrames/maxBytes: " + args_json)
+  }
+
+  let acc_id = next_id()
+  host_shim::shell_call(acc_id, "tcp.accept", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(lid))])), None)
+
+  // Trigger a real Hub ws.open shell call through Plane::hub_tick and verify the opened
+  // WebSocket accepts a >16 MiB frame (16 MiB + 1 KiB), which the 16 MiB default would reject.
+  let p = stream_test_plane("/hub-max-bytes", "", false)
+  p.hub.settings = Some(station_mesh::HubSettings::{ url, mode: "resident", token: None, fallback: true })
+  p.hub.workspaces = ["w1"]
+  p.hub.key = Some(HubIdentity::{ seed: "00", public_key: "pk", fingerprint: "fp" })
+  p.hub_tick(100L, 1L)
+  let open_id = p.hub.opening
+  if open_id == 0L { panic("Plane::hub_tick did not issue ws.open") }
+
+  let payload_len = 16778240 // 16 MiB + 1024 B (> 16 MiB default, <= 32 MiB HUB_MAX_PAYLOAD_BYTES)
+  let chunk_len = 1048576
+  let full_chunks = payload_len / chunk_len
+  let rem_len = payload_len - full_chunks * chunk_len
+  let chunk = Bytes::new(chunk_len)
+  let rem_chunk = Bytes::new(rem_len)
+  let hdr = Bytes::new(10)
+  hdr[0] = 0x82 as Byte // FIN + binary opcode
+  hdr[1] = 0x7F as Byte // unmasked + 64-bit extended length
+  hdr[6] = 0x01 as Byte
+  hdr[7] = 0x00 as Byte
+  hdr[8] = 0x04 as Byte
+  hdr[9] = 0x00 as Byte
+
+  let mut srv_conn = -1L
+  let mut srv_read_id = -1L
+  let mut ws_id = -1L
+  let mut ws_read_id = -1L
+  let mut write_id = -1L
+  let mut write_step = 0
+  let mut handshake_done = false
+  let mut req_buf = ""
+  let mut got_len = -1
+  let mut got_err = ""
+
+  let handshake_deadline = host_shim::now_ms() + 20000L
+  while host_shim::now_ms() < handshake_deadline {
+    if got_len >= 0 || got_err != "" { break }
+    let left = handshake_deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 50L { left } else { 50L }) {
+      Some(ShellDone(d)) => {
+        if d.id == acc_id {
+          if d.error != "" { panic("tcp.accept failed: " + d.error) }
+          let j = match base_codec::json_parse(d.json) { Ok(v) => v; Err(e) => panic(e) }
+          srv_conn = station_common::json_int64_field(j, "id").unwrap_or(-1L)
+          srv_read_id = next_id()
+          host_shim::shell_call(srv_read_id, "tcp.read", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(srv_conn))])), None)
+        } else if d.id == open_id {
+          if d.error != "" { panic("Plane::hub_tick ws.open failed: " + d.error) }
+          let j = match base_codec::json_parse(d.json) { Ok(v) => v; Err(e) => panic(e) }
+          ws_id = station_common::json_int64_field(j, "id").unwrap_or(-1L)
+          if ws_id < 0L { panic("ws.open returned invalid handle") }
+          ws_read_id = next_id()
+          host_shim::shell_call(ws_read_id, "ws.next", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(ws_id))])), None)
+        } else if d.id == srv_read_id {
+          match d.bytes {
+            Some(b) if b.length() > 0 => {
+              if !handshake_done {
+                req_buf = req_buf + b.to_string()
+                if req_buf.contains("\r\n\r\n") {
+                  handshake_done = true
+                  let mut ws_key = ""
+                  for line in req_buf.split("\r\n") {
+                    if station_common::ascii_lower(line).starts_with("sec-websocket-key:") {
+                      ws_key = line.slice(18, line.length()).trim()
+                    }
+                  }
+                  if ws_key.length() == 0 { panic("missing Sec-WebSocket-Key") }
+                  let accept_val = dscp_ws_accept_key(ws_key)
+                  let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept_val + "\r\n\r\n"
+                  write_id = next_id()
+                  write_step = 0
+                  host_shim::shell_call(write_id, "tcp.write", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(srv_conn))])), Some(resp.to_bytes()))
+                } else {
+                  srv_read_id = next_id()
+                  host_shim::shell_call(srv_read_id, "tcp.read", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(srv_conn))])), None)
+                }
+              }
+            }
+            _ => ()
+          }
+        } else if d.id == write_id {
+          if d.error != "" { panic("tcp.write failed at step " + write_step.to_string() + ": " + d.error) }
+          if write_step == 0 {
+            write_step = 1
+            write_id = next_id()
+            host_shim::shell_call(write_id, "tcp.write", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(srv_conn))])), Some(hdr))
+          } else if write_step <= full_chunks {
+            write_step += 1
+            write_id = next_id()
+            host_shim::shell_call(write_id, "tcp.write", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(srv_conn))])), Some(chunk))
+          } else if write_step == full_chunks + 1 {
+            write_step += 1
+            write_id = next_id()
+            host_shim::shell_call(write_id, "tcp.write", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(srv_conn))])), Some(rem_chunk))
+          }
+        } else if d.id == ws_read_id {
+          if d.error != "" {
+            got_err = d.error
+          } else {
+            got_len = match d.bytes { Some(b) => b.length(); None => 0 }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+
+  if ws_id >= 0L { host_shim::shell_call(next_id(), "ws.close", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(ws_id))])), None) }
+  if srv_conn >= 0L { host_shim::shell_call(next_id(), "tcp.close", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(srv_conn))])), None) }
+  if lid >= 0L { host_shim::shell_call(next_id(), "tcp.unlisten", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(lid))])), None) }
+
+  if got_err != "" { panic("Hub ws.open rejected >16 MiB frame: " + got_err) }
+  if got_len != payload_len { panic("expected >16 MiB frame len " + payload_len.to_string() + ", got " + got_len.to_string()) }
+}
+
+test "a connector mailbox delivery retries twice without blindly ACKing or closing the Hub" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   p.hub.announced = ["w1"]
   p.hub.machine.welcomed = true
@@ -188,12 +392,21 @@ test "a connector mailbox delivery retries twice then advances the cursor withou
   p.hub_peer_tick(351L, 1L)
   let third = match queue.try_take() { Some(q) => q; _ => panic("no third delivery") }
   p.hub_connector_retry(third.token, "busy", 351L, 1L)
-  debug_assert(p.hub.machine.inbox.acked == 2L && p.hub.handle == Some(1), "the cursor advances on the same socket")
+  // Retries exhausted on a transient failure must NEVER blindly ACK or mark the msgId seen;
+  // cursor stays blocked at 0 even though seq 2 finished, on the same socket.
+  debug_assert(p.hub.machine.inbox.acked == 0L && p.hub.handle == Some(1), "retry exhaustion does not blindly ACK or close the socket")
+  debug_assert(!p.hub.machine.inbox.seen().contains("event"), "retry exhaustion must not pollute dedup seen()")
   p.hub_peer_tick(601L, 1L)
-  debug_assert(queue.try_take().is_none(), "the delivery is finished")
+  debug_assert(queue.try_take().is_none(), "no extra local retry after exhaustion")
+  // When Hub replays seq 1 and it succeeds, cumulative ACK advances cleanly past seq 2.
+  p.hub_peer_in(frame, true, 700L, 2L)
+  let replayed = match queue.try_take() { Some(q) => q; _ => panic("no replayed delivery") }
+  p.answered(replayed.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  debug_assert(p.hub.machine.inbox.acked == 2L && p.hub.machine.inbox.seen().contains("event"), "replay success advances cumulative ACK to 2")
 }
 
-test "a connector upload owns its file until the Plane handles cancellation" {
+test "a connector upload owns its file until the Plane handles cancellation" (w : World) {
+  station_sys::set_world(w)
   let path = spool_scratch("connector-cancel") + "/upload"
   debug_assert(station_sys::write_file_atomic(path, Bytes::new(station_mesh::HUB_WINDOW.to_int() + 1)), "made upload")
   let p = hub_test_plane()
@@ -206,7 +419,7 @@ test "a connector upload owns its file until the Plane handles cancellation" {
   let reply = Reply::{ queue, token: 0L, wake: 0L }
   let file = match station_sys::file_open_ro(path) { Ok(f) => f; Err(_) => panic("no upload file") }
   let id = p.hub.connector_next
-  p.hub_connector_open("w1", "support", base_codec::json_obj([]), Some(file), stop, reply, 0L, 1L)
+  p.hub_connector_open("w1", "support", base_codec::json_obj([]), HubConnectorBody::File(file), stop, reply, 0L, 1L)
   debug_assert(p.hub.connector_streams[id].sent.to_int64() == station_mesh::HUB_WINDOW, "waiting for more credit")
   host_runtime::cancel(stop)
   debug_assert(wait_peer_reply(stop, queue, 300000L).is_err(), "the caller stopped waiting")
@@ -218,12 +431,13 @@ test "a connector upload owns its file until the Plane handles cancellation" {
   debug_assert(p.inbox.connector_stream(stop, "w1", "support", "upload", base_codec::json_null(), Some(unused)).is_err(), "cancelled before sending")
   debug_assert(unused.pread(0L, 1L).is_err(), "the unopened stream closed its file")
   let queued = match station_sys::file_open_ro(path) { Ok(f) => f; Err(_) => panic("no upload file") }
-  refuse_left(PlaneMessage::ConnectorStream("w1", "support", "{}", Some(queued), stop, reply))
+  refuse_left(PlaneMessage::ConnectorStream("w1", "support", "{}", HubConnectorBody::File(queued), stop, reply))
   debug_assert(queued.pread(0L, 1L).is_err(), "shutdown closed a queued file")
   let _ = station_sys::unlink(path)
 }
 
-test "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and disconnects Busy connector events for mailbox replay" {
+test "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and disconnects Busy connector events for mailbox replay" (w : World) {
+  station_sys::set_world(w)
   let p = stream_test_plane("/hub-unit", "st-peer", true)
   p.hub.handle = Some(1)
   p.hub.sending = 1L
@@ -234,17 +448,17 @@ test "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and di
   p.serve(["task."], base_codec::json_null(), queue, 0L, [], "", None)
   // Fill task. queue to capacity so the next dispatch hits DispatchPeer::Busy.
   for i in 0..<PEER_QUEUED_MOST {
-    let req = PeerRequest::{ workspace: "w1", peer: "st-peer", request: "{\"method\":\"task.run\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, token: (i + 1).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
+    let req = PeerRequest::{ workspace: "w1", peer: "st-peer", request: "{\"method\":\"task.run\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: (i + 1).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
     debug_assert(dispatch_peer_request(p.net.sinks, "task.run", move req) is DispatchPeer::Queued, "fill queue")
   }
-  let busy_work = HubPeerWork::{ id: "ask-busy", ws: "w1", from: "st-peer", seq: 0L, msg_id: "", event: None, retries: 0, retry_at: 0L, deadline: 30000L }
+  let busy_work = HubPeerWork::{ id: "ask-busy", hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 30000L, coalesced: [] }
   p.hub_peer_dispatch(busy_work, "task.run", decoded("{\"method\":\"task.run\"}"), 1L, 1L)
   let busy_reply = match p.hub.outbox[p.hub.outbox.length() - 1] { HubText(t) => decoded(t); _ => panic("expected busy reply") }
   debug_assert(hub_text(busy_reply, "id") == "ask-busy", "busy reply id")
   debug_assert(hub_text(busy_reply, "error") == "the station is busy; try again shortly", "busy must not be reported as unsupported: " + hub_text(busy_reply, "error"))
 
   // Unregistered method returns Unsupported.
-  let unsup_work = HubPeerWork::{ id: "ask-unsup", ws: "w1", from: "st-peer", seq: 0L, msg_id: "", event: None, retries: 0, retry_at: 0L, deadline: 30000L }
+  let unsup_work = HubPeerWork::{ id: "ask-unsup", hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 30000L, coalesced: [] }
   p.hub_peer_dispatch(unsup_work, "no.such.method", decoded("{\"method\":\"no.such.method\"}"), 1L, 1L)
   let unsup_reply = match p.hub.outbox[p.hub.outbox.length() - 1] { HubText(t) => decoded(t); _ => panic("expected unsupported reply") }
   debug_assert(hub_text(unsup_reply, "id") == "ask-unsup" && hub_text(unsup_reply, "error") == "unsupported peer request", "unsupported reply: " + hub_text(unsup_reply, "error"))
@@ -252,7 +466,7 @@ test "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and di
   // Closed queue returns station stopping.
   while queue.try_take().is_some() {}
   queue.close()
-  let closed_work = HubPeerWork::{ id: "ask-closed", ws: "w1", from: "st-peer", seq: 0L, msg_id: "", event: None, retries: 0, retry_at: 0L, deadline: 30000L }
+  let closed_work = HubPeerWork::{ id: "ask-closed", hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 30000L, coalesced: [] }
   p.hub_peer_dispatch(closed_work, "task.run", decoded("{\"method\":\"task.run\"}"), 1L, 1L)
   let closed_reply = match p.hub.outbox[p.hub.outbox.length() - 1] { HubText(t) => decoded(t); _ => panic("expected closed reply") }
   debug_assert(hub_text(closed_reply, "id") == "ask-closed" && hub_text(closed_reply, "error") == "station stopping", "closed reply: " + hub_text(closed_reply, "error"))
@@ -262,7 +476,7 @@ test "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and di
   let ev_queue = PeerQueue::new()
   p.serve(["connect.event"], base_codec::json_null(), ev_queue, 0L, [], "", None)
   for i in 0..<PEER_QUEUED_MOST {
-    let req = PeerRequest::{ workspace: "w1", peer: "hub", request: "{\"method\":\"connect.event\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, token: (1000 + i).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
+    let req = PeerRequest::{ workspace: "w1", peer: "hub", request: "{\"method\":\"connect.event\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: (1000 + i).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
     debug_assert(dispatch_peer_request(p.net.sinks, "connect.event", move req) is DispatchPeer::Queued, "fill ev queue")
   }
   let frame = decoded("{\"workspace\":\"w1\",\"from\":\"hub\",\"seq\":1,\"msgId\":\"ev-busy\",\"request\":{\"type\":\"connect.event\"}}")
@@ -292,7 +506,8 @@ test "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and di
   debug_assert(p.hub.machine.inbox.acked == 1L && p.hub.machine.inbox.seen().contains("ev-busy"), "ACKed only after handler delivery")
 }
 
-test "global 64-slot inbound saturation disconnects Hub without ACK/seen, and full seq 1..65 replay preserves ordering and ack_top" {
+test "global 64-slot inbound saturation disconnects Hub without ACK/seen, and full seq 1..65 replay preserves ordering and ack_top" (w : World) {
+  station_sys::set_world(w)
   let p = stream_test_plane("/hub-unit", "st-peer", true)
   p.hub.handle = Some(1)
   p.hub.sending = 1L
@@ -304,7 +519,7 @@ test "global 64-slot inbound saturation disconnects Hub without ACK/seen, and fu
   // Fill all MAX_EXCHANGES (64) global inbound slots with ordinary asks.
   for i in 0..<MAX_EXCHANGES {
     let tok = (-500 - i).to_int64()
-    p.hub.inbound.set(tok, HubPeerWork::{ id: "busy-" + i.to_string(), ws: "w1", from: "st-peer", seq: 0L, msg_id: "", event: None, retries: 0, retry_at: 0L, deadline: 100000L })
+    p.hub.inbound.set(tok, HubPeerWork::{ id: "busy-" + i.to_string(), hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 100000L, coalesced: [] })
   }
   debug_assert(p.hub.inbound.length() == MAX_EXCHANGES, "global 64 slots full")
 
@@ -363,7 +578,8 @@ test "global 64-slot inbound saturation disconnects Hub without ACK/seen, and fu
   debug_assert(ev_queue.try_take().is_none(), "completed duplicate seq 65 not delivered twice")
 }
 
-test "ConnectorRetry and hub_disconnect commute cleanly (no offline ACK/seen in either order), and concurrent hub_peer_tick timeouts do not panic" {
+test "ConnectorRetry and hub_disconnect commute cleanly (no offline ACK/seen in either order), and concurrent hub_peer_tick timeouts do not panic" (w : World) {
+  station_sys::set_world(w)
   // Part A-1: Handler receives event -> ConnectorRetry -> hub_disconnect -> offline ticks -> reconnect replay.
   let p = stream_test_plane("/hub-unit-retry-then-lost", "st-peer", true)
   p.hub.handle = Some(1)
@@ -428,15 +644,16 @@ test "ConnectorRetry and hub_disconnect commute cleanly (no offline ACK/seen in 
   p2.hub.machine.connectors = true
   let q2 = PeerQueue::new()
   p2.serve(["connect.event"], base_codec::json_null(), q2, 0L, [], "", None)
-  p2.hub.inbound.set(-10L, HubPeerWork::{ id: "t1", ws: "w1", from: "st-peer", seq: 0L, msg_id: "", event: None, retries: 0, retry_at: 0L, deadline: 100L })
-  p2.hub.inbound.set(-11L, HubPeerWork::{ id: "t2", ws: "w1", from: "st-peer", seq: 0L, msg_id: "", event: None, retries: 0, retry_at: 0L, deadline: 100L })
-  p2.hub.inbound.set(-12L, HubPeerWork::{ id: "t3", ws: "w1", from: "hub", seq: 1L, msg_id: "m-retry", event: Some(decoded("{\"method\":\"connect.event\"}")), retries: 1, retry_at: 100L, deadline: 5000L })
+  p2.hub.inbound.set(-10L, HubPeerWork::{ id: "t1", hub_id: p2.hub.hub_effective_id(), station_id: p2.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p2.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 100L, coalesced: [] })
+  p2.hub.inbound.set(-11L, HubPeerWork::{ id: "t2", hub_id: p2.hub.hub_effective_id(), station_id: p2.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p2.hub.machine.conn_gen, event: None, retries: 0, retry_at: 0L, deadline: 100L, coalesced: [] })
+  p2.hub.inbound.set(-12L, HubPeerWork::{ id: "t3", hub_id: p2.hub.hub_effective_id(), station_id: p2.client.key.id, ws: "w1", from: "hub", seq: 1L, msg_id: "m-retry", conn_gen: p2.hub.machine.conn_gen, event: Some(decoded("{\"method\":\"connect.event\"}")), retries: 1, retry_at: 100L, deadline: 5000L, coalesced: [] })
   p2.hub_peer_tick(100L, 1L)
   debug_assert(p2.hub.inbound.length() == 1, "two expired asks removed and one retry re-dispatched cleanly without panic")
   debug_assert(q2.try_take().is_some(), "retry work delivered during same tick")
 }
 
-test "hub_on_change drains all workspace-lock RSTs past 250ms, pauses new output/RPCs, and enforces the fail-open drain cap" {
+test "hub_on_change drains all workspace-lock RSTs past 250ms, pauses new output/RPCs, and enforces the fail-open drain cap" (w : World) {
+  station_sys::set_world(w)
   // Part 1: two SSE streams reset on workspace lock drain both RSTs in order before closing.
   let p0 = stream_test_plane("/hub-reconf-drain", "st-peer", true)
   let p = Plane::{ ..p0, hub: HubRuntime::new("/hub-reconf-drain", "/hub-reconf-drain/config.json", "wss://hub.example/v1/hub/ws", p0.client.store.fs, 0L) }
@@ -549,7 +766,8 @@ test "hub_on_change drains all workspace-lock RSTs past 250ms, pauses new output
   debug_assert(slow.hub.handle.is_none() && slow.hub.reconfigure_by == 0L, "fail-open fires once full post-reload drain window elapses")
 }
 
-test "parity(hub-connector): positional connect.call/connect.route CAS, bidirectional connector stream high-ID credit windowing, and Feishu binary resource metadata" {
+test "parity(hub-connector): positional connect.call/connect.route CAS, bidirectional connector stream high-ID credit windowing, and Feishu binary resource metadata" (w : World) {
+  station_sys::set_world(w)
   // 1. Positional begin/api connect.call and connect.route CAS (station/test/hub-connector.test.ts:97-114).
   let p = hub_test_plane()
   p.hub.machine.welcomed = true
@@ -609,7 +827,7 @@ test "parity(hub-connector): positional connect.call/connect.route CAS, bidirect
   let q_stream = ReplyQueue::new(1)
   let out_before = p.hub.outbox.length()
   let up_req = base_codec::json_obj([("method", base_codec::json_str("upload")), ("params", base_codec::json_arr([base_codec::json_str("a.bin")]))])
-  p.hub_connector_open("w1", "sl", up_req, Some(ro), host_runtime::CancelToken::new(), Reply::{ queue: q_stream, token: 3L, wake: 0L }, 1000L, 100L)
+  p.hub_connector_open("w1", "sl", up_req, HubConnectorBody::File(ro), host_runtime::CancelToken::new(), Reply::{ queue: q_stream, token: 3L, wake: 0L }, 1000L, 100L)
   // First binary frame is ConnectorOpen with high ID >= HUB_CONNECTOR_STREAM_START, followed by DATA frames bounded by HUB_WINDOW.
   let open_frame = match p.hub.outbox[out_before] {
     HubBinary(b) => match station_mesh::hub_frame_decode(b) { Ok(f) => f; Err(e) => panic(e) }
@@ -703,7 +921,7 @@ test "parity(hub-connector): positional connect.call/connect.route CAS, bidirect
     ])),
   ])
   let fs_out_idx = p.hub.outbox.length()
-  p.hub_connector_open("w1", "fs", fs_req, None, host_runtime::CancelToken::new(), Reply::{ queue: q_fs, token: 4L, wake: 0L }, 1100L, 100L)
+  p.hub_connector_open("w1", "fs", fs_req, HubConnectorBody::Empty, host_runtime::CancelToken::new(), Reply::{ queue: q_fs, token: 4L, wake: 0L }, 1100L, 100L)
   let fs_open = match p.hub.outbox[fs_out_idx] {
     HubBinary(b) => match station_mesh::hub_frame_decode(b) { Ok(f) => f; Err(e) => panic(e) }
     _ => panic("expected Feishu binary OPEN")
@@ -745,7 +963,8 @@ fn hub_meta_header(meta : station_mesh::HubResMeta, name : String) -> Option[Str
   None
 }
 
-test "Plane::hub_result sets content-length on uncompressed whole responses, preserves explicit, and omits when content-encoding is set" {
+test "Plane::hub_result sets content-length on uncompressed whole responses, preserves explicit, and omits when content-encoding is set" (w : World) {
+  station_sys::set_world(w)
   // 1) Small whole response (<= HUB_CHUNK_MAX)
   let p1 = hub_test_plane()
   let st1 = hub_test_member(p1, 10L, 200L, "GET")
@@ -800,4 +1019,117 @@ test "Plane::hub_result sets content-length on uncompressed whole responses, pre
     Res(meta, _) => debug_assert(hub_meta_header(meta, "content-length").is_none(), "content-encoding response must omit auto content-length")
     _ => panic("expected encoded RES frame")
   }
+}
+
+test "Hub refuses device-proved vault writes as direct-iroh-only and carries their reads (hub-stream-bridge.ts)" (w : World) {
+  station_sys::set_world(w)
+  for path in ["/admin/api/vault/boxes", "/admin/api/vault/asks", "/admin/api/vault/joins?x=1", "/admin/api/vault/joins/dismiss"] {
+    let p = hub_test_plane()
+    p.hub.announced = ["w1"]
+    let meta = station_mesh::HubOpenMeta::{ method: "PUT", path, headers: [], credential: None, sse: false, duplex: false, raw: base_codec::json_obj([]) }
+    p.hub_member_open(1L, station_mesh::HUB_FIN, "w1", p.client.key.id, meta, "".to_bytes(), 0L, 100L)
+    debug_assert(match hub_test_last(p).payload { Reset(code, _) => code == station_mesh::HUB_UNSUPPORTED; _ => false }, "PUT " + path + " asks for direct iroh")
+  }
+  for path in ["/admin/api/vault/boxes", "/admin/api/vault/asks", "/admin/api/vault/joins", "/admin/api/vault/vaults"] {
+    let p = hub_test_plane()
+    p.hub.announced = ["w1"]
+    let method = if path == "/admin/api/vault/vaults" { "PUT" } else { "GET" }
+    let meta = station_mesh::HubOpenMeta::{ method, path, headers: [], credential: None, sse: false, duplex: false, raw: base_codec::json_obj([]) }
+    p.hub_member_open(1L, station_mesh::HUB_FIN, "w1", p.client.key.id, meta, "".to_bytes(), 0L, 100L)
+    // (past the route check: no credential is answered 401, never the direct-iroh refusal)
+    debug_assert(match hub_test_last(p).payload { Res(m, _) => m.status == 401; _ => false }, method + " " + path + " is carried by the Hub")
+  }
+}
+
+test "Hub SSE keeps private encoders out of multicast and finishes before FIN" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-hub-zstd-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(root) && host_native::acquire_shell(root), "shell")
+  let p = hub_test_plane()
+  let old = hub_test_member(p, 11L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  let st = hub_test_member(p, 12L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  st.meta.headers.push(("stillfail-hub-sse", "zstd"))
+  p.hub_result(old, 200, "text/event-stream", "", false, true)
+  debug_assert(!old.continuous, "no opt-in")
+  p.hub_result(st, 200, "text/event-stream", "", false, true)
+  debug_assert(match hub_test_last(p).payload { Res(m, _) => hub_meta_header(m, "stillfail-hub-sse") == Some("zstd"); _ => false }, "negotiated")
+  p.hub_many("-12,-11", "data: one\n\n")
+  let complete = fn() -> Unit {
+    let call = p.hub.packing
+    debug_assert(call != 0L, "pending codec call")
+    let _ = p.hub_codec_done(mzs_wait_shell(call), 10L, 10L)
+  }
+  complete()
+  debug_assert(st.encoder >= 0L, "opened once")
+  complete()
+  let last = hub_test_last(p)
+  debug_assert(last.id == old.id && match last.payload { Data(b) => b.to_string() == "data: one\n\n"; _ => false }, "legacy stays plain")
+  let first = match p.hub.outbox[2] {
+    HubBinary(bytes) => match station_mesh::hub_frame_decode(bytes) {
+      Ok(f) => match f.payload { Data(b) => b; _ => panic("expected data") }
+      _ => panic("expected frame")
+    }
+    _ => panic("expected binary")
+  }
+  let opened = mzs_call_shell(9601L, "zstd.open", base_codec::json_obj([]), None)
+  let id = base_codec::json_get(decoded(opened.json), "id").unwrap_or(base_codec::Json::Null)
+  let args = base_codec::json_obj([("id", id), ("most", base_codec::json_int(2097152))])
+  let decoded_first = mzs_call_shell(9602L, "zstd.push", args, Some(first))
+  debug_assert(decoded_first.bytes == Some("data: one\n\n".to_bytes()), "first flush before FIN")
+  p.hub_many("-12", "data: two\n\n")
+  complete()
+  let second = match hub_test_last(p).payload { Data(b) => b; _ => panic("second flush") }
+  let decoded_second = mzs_call_shell(9603L, "zstd.push", args, Some(second))
+  debug_assert(decoded_second.bytes == Some("data: two\n\n".to_bytes()), "second flush")
+  debug_assert(match base_codec::json_get(decoded(decoded_second.json), "whole") { Some(Bool(false)) => true; _ => false }, "missing tail")
+  p.hub_result(st, 0, "", "", true, false)
+  complete()
+  let tail = hub_test_last(p)
+  debug_assert(tail.id == st.id && tail.flags == (station_mesh::HUB_SSE | station_mesh::HUB_FIN) && !p.hub.streams.contains(st.id), "finished")
+  let trailer = match tail.payload { Data(b) => b; _ => panic("trailer") }
+  let ended = mzs_call_shell(9604L, "zstd.push", args, Some(trailer))
+  debug_assert(match base_codec::json_get(decoded(ended.json), "whole") { Some(Bool(true)) => true; _ => false }, "complete frame")
+  let _ = mzs_call_shell(9605L, "zstd.close", args, None)
+  host_native::release_shell()
+  let _ = station_sys::unlink(root)
+}
+
+test "Hub disconnected sends warn once per minute and reset on open" (w : World) {
+  station_sys::set_world(w)
+  let clock : Array[Int64] = [0L]
+  let base = stream_test_plane("/hub-drop", "", false)
+  let h = HubRuntime::{ ..base.hub, clock_ms: Some(fn() -> Int64 { clock[0] }) }
+  let p = Plane::{ ..base, hub: h }
+  let send = fn() -> Unit {
+    debug_assert(!p.hub_enqueue(HubText("abc"), 3), "disconnected send fails")
+  }
+  send()
+  h.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example/v1/hub/ws", mode: "resident", token: None, fallback: true })
+  h.sleep_committed = true
+  send()
+  h.sleep_committed = false
+  p.inbox.dark_wake.store(1)
+  send()
+  p.inbox.dark_wake.store(0)
+  debug_assert(p.said.length() == 0, "inactive hub stays quiet")
+  let prefix = "hub send dropped while disconnected size=3 suppressed="
+  send()
+  send()
+  clock[0] = 59999L
+  send()
+  debug_assert(p.said == [prefix + "0"] && h.drop_suppressed == 2, "only the first drop warns")
+  clock[0] = 60000L
+  send()
+  debug_assert(p.said == [prefix + "0", prefix + "2"] && h.drop_suppressed == 0, "report the previous minute")
+  send()
+  h.opening = 17L
+  let done = host_shim::ShellDone::{ id: 17L, error: "", json: "{\"id\":42}", bytes: None }
+  debug_assert(p.hub_completed(done, clock[0], 1L) && h.handle == Some(42), "socket opened")
+  h.handle = None
+  send()
+  debug_assert(p.said.length() == 3 && p.said[2] == prefix + "0", "new disconnect warns immediately")
+  p.inbox.stopping.store(1)
+  clock[0] = 120000L
+  send()
+  debug_assert(p.said.length() == 3 && h.drop_suppressed == 0, "stopping stays quiet")
 }

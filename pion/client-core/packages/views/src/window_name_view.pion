@@ -263,6 +263,21 @@ fn fv_window_length_mark(w : base_codec::Json, lang : String) -> (String, Int) {
   }
 }
 
+/// The windows `marks` (`window_marks_for`) are of, by their index, in the order they are drawn: a stable sort by it.
+pub fn window_order(marks : Array[(String, Int)]) -> Array[Int] {
+  let order : Array[Int] = []
+  for i in 0..<marks.length() {
+    order.push(i)
+    let mut j = i
+    while j > 0 && marks[order[j - 1]].1 > marks[i].1 {
+      order[j] = order[j - 1]
+      j -= 1
+    }
+    order[j] = i
+  }
+  order
+}
+
 /// The marks of an allowance's windows (`format.ts` `windowMarksFor`): two of one group told apart by their length,
 /// and on an allowance whose every window is a group's, each group's windows together in the order the groups appear.
 pub fn window_marks_for(windows : Array[base_codec::Json], lang : String) -> Array[(String, Int)] {

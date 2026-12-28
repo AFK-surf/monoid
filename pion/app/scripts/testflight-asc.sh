@@ -17,8 +17,9 @@ asc_token() {
   ASC_TOKEN=$data.$sig
 }
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+# A second argument bounds the request in seconds (60 unless given).
 asc_get() {
-  curl --fail --silent --show-error --globoff --max-time 60 \
+  curl --fail --silent --show-error --globoff --max-time "${2:-60}" \
     -H "Authorization: Bearer $ASC_TOKEN" "https://api.appstoreconnect.apple.com/v1/$1"
 }
 # Its JSON body on stdin; what Apple says of a refusal printed, with no secret in it.

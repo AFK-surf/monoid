@@ -2,10 +2,12 @@
 // Reads a vector file (`<key_id>\t<sig_hex>\t<msg_hex>\t<der 0|1>` per line) and
 // prints `1` or `0` per line from production `station_rules_bridge::signature_ok`.
 
+import "station_sys"
 import "crypto"
 import "station_rules_bridge"
 
 fn main(w : World) -> Unit {
+  station_sys::set_world(w)
   let args = world_args(w)
   if args.length() < 2 {
     panic("usage: verify_native_diff <vectors-file>")

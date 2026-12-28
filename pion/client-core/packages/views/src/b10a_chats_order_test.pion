@@ -6,7 +6,7 @@ import "base_codec"
 import "sql"
 
 fn b10a_co_brief(address : String) -> StationBrief {
-  StationBrief::{ address, id: address, name: address, emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 }
+  StationBrief::{ address, id: address, name: address, emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 }
 }
 
 fn b10a_co_add(fake : ViewsFakeDb, station : String, id : String, thread : Int, at : Int64, ord : Double, pinned : Option[Int64] = None) -> Unit {
@@ -41,7 +41,7 @@ test "chats: rows alike in time go by the workspace's station order and their pl
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let days = j_arr(view, "days")
+  let days = j_arr(tv_chats_json(view), "days")
   assert_eq(days.length(), 3)
   assert_opt_eq(j_opt_int64(days[0], "daysAgo"), Some(-1L))
   assert_eq(b10a_co_ids(days[0]), "pin")

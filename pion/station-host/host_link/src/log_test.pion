@@ -1,0 +1,328 @@
+/// A room whose records do not check out stands still, alone and only until they do; an answer that is not all there
+/// is no such thing. The room and its server are room_test.pion's.
+
+import "host_runtime"
+import "json"
+import "link_core"
+
+/// `b` with the first `from` in it made `to`, of the same length.
+fn swapped(b : Bytes, from : String, to : String) -> Bytes {
+  let (f, t) = (from.to_bytes(), to.to_bytes())
+  debug_assert(f.length() == t.length(), "of one length")
+  let out = b.slice(0, b.length())
+  for i in 0..=(b.length() - f.length()) {
+    if link_core::ct_bytes_eq(b.slice(i, i + f.length()), f) { t.blit_to(out, 0, i, t.length()); return out }
+  }
+  panic("not in it: " + from)
+}
+
+let ROSTER_PATH : String = "/api/v1/channels/55555555-5555-4555-8555-555555555555/roster"
+fn key_log_path(user : String) -> String { good(link_agent::person_target(user)) }
+
+fn rows_of(raw : Array[Bytes], number : String) -> json::Json {
+  let rows : Array[json::Json] = []
+  for i in 0..<raw.length() { rows.push(json::Json::obj([(number, json::Json::int(i.to_int64())), ("entry_b64", jb(raw[i]))])) }
+  json::Json::arr(rows)
+}
+
+fn roster_of(room : World1) -> Array[Bytes] {
+  let out : Array[Bytes] = []
+  for e in room.entries { out.push(must(link_core::roster_entry_to_cbor_bytes(e, true))) }
+  out
+}
+
+fn roster_answer(rows : json::Json) -> json::Json { json::Json::obj([("channel_id", json::Json::str(ROOM_ID)), ("roster_entries", rows)]) }
+
+/// The one record of a person's key log.
+fn key_record(p : Person) -> Bytes {
+  match json::parse(p.log) {
+    Ok(j) => match j.get_array("entries") { Some(a) => match link_core::b64url_decode(a[0].get_str("entry_b64").unwrap_or("")) { Ok(b) => b; Err(m) => panic(m) }; None => panic("entries") }
+    Err(_) => panic("log")
+  }
+}
+
+/// `path` is answered with `answer` from now on, all else as before.
+fn Served::answers_at(self : Served, path : String, answer : json::Json) -> Unit {
+  let given = js(json::Json::str(path)) + ":" + js(answer) + ","
+  self.answers.update(fn(old : String) -> String { "{" + given + old.slice(1, old.length()).replace("\"" + path + "\"", "\"/was" + path + "\"") })
+}
+
+fn Station::sends(self : Station, id : Int64, text : String, status~ : String = "") -> String {
+  debug_assert(self.line.ask(RoomAsk::Send(id, text, status)), "asked")
+  self.hears_either("tool " + id.to_string() + " ", "refused " + id.to_string() + " ")
+}
+
+fn Station::hears_either(self : Station, a : String, b : String) -> String {
+  while true {
+    let said = self.hears("")
+    if said.starts_with(a) || said.starts_with(b) { return said }
+  }
+  ""
+}
+
+/// In with `token`, and everything there was is read: what is said from now on is new to it.
+fn Station::enters(self : Station, token : String) -> Unit {
+  debug_assert(self.line.ask(RoomAsk::Enter(1L, token)), "asked")
+  let _ = self.hears("stands connected")
+  let _ = self.reads(90L)
+}
+
+fn Station::stops(self : Station) -> Int {
+  let mut n = 0
+  for h in self.heard { if h.starts_with("stopped ") { n += 1 } }
+  n
+}
+
+/// Maya's agent and Lin's in one room, served to Maya's.
+fn both_in() -> (World1, String, Served) {
+  let room = new_room()
+  let served = Served::new()
+  let token = room.token(MAYA_LINK)
+  room.admit(room.maya, MAYA_LINK)
+  room.admit(room.lin, LIN_LINK)
+  served.shows(room, MAYA_LINK)
+  (room, token, served)
+}
+
+test "false records stop their own room alone, and it goes on with what it missed once they check out" (w : World) {
+  for spoiled in ["roster", "key log", "roster kind", "key log kind"] {
+    let data = a_dir(w)
+    let (room, token, served) = both_in()
+    let (other, other_token, other_served) = both_in()
+    let there = "chat:bbbbbbbbbbbb"
+    debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data) && made(clock_now_ms(w), MAYA_LINK, false, false, "Fields", session=there).keep(data), "kept")
+    let (reason, why) = if spoiled.ends_with("kind") { ("newer", StopWhy::Newer) } else { ("untrusted", StopWhy::Untrusted) }
+    let spoil = fn() -> Unit {
+      let log = roster_of(room)
+      let last = log.length() - 1
+      match spoiled {
+        // (its last byte is its signature's or a number's: either way it is not what was signed)
+        "roster" => { log[last] = must(link_core::roster_entry_to_cbor_bytes(link_core::RosterEntry::{ ..room.entries[last], sig: Bytes::new(64) }, true)); served.answers_at(ROSTER_PATH, roster_answer(rows_of(log, "roster_seq"))) }
+        "roster kind" => { log[last] = swapped(log[last], "agent.admit", "agent.adopt"); served.answers_at(ROSTER_PATH, roster_answer(rows_of(log, "roster_seq"))) }
+        "key log" => served.answers_at(key_log_path(LIN_ID), json::Json::obj([("entries", rows_of([swapped(key_record(room.lin), "Laptop", "Lapdog")], "seq"))]))
+        _ => served.answers_at(key_log_path(LIN_ID), json::Json::obj([("entries", rows_of([swapped(key_record(room.lin), "genesis", "renewal")], "seq"))]))
+      }
+    }
+    with_server(w, served, fn(server : String) -> Unit {
+      with_server(w, other_served, fn(other_server : String) -> Unit {
+        let _ = a_life(w, data, other_server, session=there, fn(fine : Station) -> Unit {
+          fine.enters(other_token)
+          let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+            st.enters(token)
+            spoil()
+            served.dirty(w)
+            debug_assert(st.hears("stopped ") == "stopped " + reason, spoiled)
+            // Nothing is asked of the server by itself: only what the room says makes it look, once each time.
+            let looks = held(served.looks).length()
+            debug_assert(st.sends(2L, "Hello?") == "refused 2 " + stopped_words("en", why), st.heard.join(" | "))
+            debug_assert(st.line.ask(RoomAsk::Read(3L)), "asked")
+            debug_assert(st.hears("refused 3 ") == "refused 3 " + stopped_words("en", why), "nothing is read")
+            debug_assert(st.line.ask(RoomAsk::TurnOver), "over")
+            debug_assert(held(served.looks).length() == looks, "not asked for again by itself: " + spoiled)
+            debug_assert(served.count() == 0 && st.wakes() == 0, "nothing goes out and nobody is woken")
+            match saved_of(data, SESSION) { Some(s) => debug_assert(s.out == "" && s.sign_seed.length() == 32 && s.token != "", "its keys are kept"); None => panic("the file") }
+
+            other_served.says(other, other.lin, "Elsewhere")
+            other_served.dirty(w)
+            let _ = fine.hears("wake ")
+            debug_assert(fine.reads(2L).contains("Elsewhere") && fine.stops() == 0, "the other room goes on")
+          })
+          // Started anew it stands still again, and what was said meanwhile is there as it goes on.
+          let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+            debug_assert(st.hears("stopped ") == "stopped " + reason && st.wakes() == 0, "still")
+            served.shows(room, MAYA_LINK)
+            served.says(room, room.lin, "Said meanwhile")
+            served.dirty(w)
+            let _ = st.hears("stands connected")
+            debug_assert(st.hears("wake ") == "wake " + news_words("en"), "woken")
+            debug_assert(st.reads(4L).contains("Said meanwhile"), "nothing is missed")
+            debug_assert(st.sends(5L, "Here again").starts_with("tool 5 " + answer_words("en", Answer::Sent)) && st.wakes() == 1, st.heard.join(" | "))
+          })
+        })
+      })
+    })
+  }
+}
+
+test "a station updated for a record it did not know reads on from where it stood still, and misses nothing" (w : World) {
+  for alone in [false, true] {
+    let data = a_dir(w)
+    let room = new_room()
+    let served = Served::new()
+    let token = room.token(MAYA_LINK)
+    room.admit(room.maya, MAYA_LINK)
+    served.shows(room, MAYA_LINK)
+    let before = if alone { "waiting" } else { "connected" }
+    if !alone { room.admit(room.lin, LIN_LINK); served.shows(room, MAYA_LINK) }
+    debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
+    with_server(w, served, fn(server : String) -> Unit {
+      let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+        debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+        let _ = st.hears("stands " + before)
+        served.says(room, room.lin, "Before")
+        served.dirty(w)
+        let _ = st.hears("wake ")
+        debug_assert(st.reads(2L).contains("Before"), "read")
+        // An entry of a kind the station does not know, and messages written after it.
+        room.rotate(room.lin)
+        let log = roster_of(room)
+        let last = log.length() - 1
+        log[last] = swapped(log[last], "epoch.rotate", "epoch.revolt")
+        // (all at once: the look for "Before" may still be under way, and would find the entry as a known one)
+        let next = Served::new()
+        next.shows(room, MAYA_LINK)
+        next.answers_at(ROSTER_PATH, roster_answer(rows_of(log, "roster_seq")))
+        let shown = held(next.answers)
+        served.answers.update(fn(_ : String) -> String { shown })
+        served.says(room, room.lin, "Mid one")
+        served.dirty(w)
+        let _ = st.hears("stopped newer")
+        served.says(room, room.lin, "Mid two")
+        served.dirty(w)
+        debug_assert(st.sends(3L, "Hello?") == "refused 3 " + stopped_words("en", StopWhy::Newer) && st.wakes() == 1, st.heard.join(" | "))
+      })
+      served.says(room, room.lin, "While it was updated")
+      // The updated station knows the entry. Nobody has to say anything first.
+      served.shows(room, MAYA_LINK)
+      let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+        let _ = st.hears("stands " + before)
+        debug_assert(st.stops() == 0 && st.hears("wake ") == "wake " + news_words("en"), st.heard.join(" | "))
+        let read = st.reads(4L)
+        let at = fn(text : String) -> Int { read.index_of(text) }
+        debug_assert(at("Mid one") > 0 && at("Mid one") < at("Mid two") && at("Mid two") < at("While it was updated"), read)
+        debug_assert(!read.contains("Before") && !read.contains("unreadable"), read)
+        debug_assert(st.sends(5L, "Here again") == "tool 5 " + answer_words("en", Answer::Sent) && st.wakes() == 1, st.heard.join(" | "))
+      })
+    })
+  }
+}
+
+test "an agent told that its room stands still is woken as it goes on, with nothing new in it too" (w : World) {
+  let data = a_dir(w)
+  let (_, token, served) = both_in()
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
+  let right = held(served.answers)
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      st.enters(token)
+      served.answers_at(key_log_path(MAYA_ID), json::Json::obj([("entries", rows_of([Bytes::new(3)], "seq"))]))
+      served.dirty(w)
+      let _ = st.hears("stopped untrusted")
+      debug_assert(st.sends(2L, "Done").starts_with("refused 2 "), "not sent")
+    })
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      let _ = st.hears("stopped untrusted")
+      served.answers.update(fn(_ : String) -> String { right })
+      served.dirty(w)
+      let _ = st.hears("stands connected")
+      debug_assert(st.hears("wake ") == "wake " + news_words("en"), "woken")
+      let _ = st.reads(3L)
+      served.dirty(w)
+      let _ = st.reads(4L)
+      debug_assert(st.wakes() == 1, "once")
+    })
+  })
+}
+
+test "an agent woken as its room goes on, who speaks without reading, is woken for the answer" (w : World) {
+  let data = a_dir(w)
+  let (room, token, served) = both_in()
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
+  let right = held(served.answers)
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      st.enters(token)
+      served.answers_at(key_log_path(MAYA_ID), json::Json::obj([("entries", rows_of([Bytes::new(3)], "seq"))]))
+      served.dirty(w)
+      let _ = st.hears("stopped untrusted")
+      debug_assert(st.sends(2L, "Done").starts_with("refused 2 "), "not sent")
+      served.answers.update(fn(_ : String) -> String { right })
+      served.dirty(w)
+      debug_assert(st.hears("wake ") == "wake " + news_words("en"), "it can speak again")
+      debug_assert(st.sends(3L, "Done") == "tool 3 " + answer_words("en", Answer::Sent), st.heard.join(" | "))
+      served.follows(room)
+      served.says(room, room.lin, "Thanks, one more thing")
+      served.dirty(w)
+      debug_assert(st.hears("wake ") == "wake " + news_words("en") && st.wakes() == 2, st.heard.join(" | "))
+      debug_assert(st.reads(4L).contains("one more thing"), "there to read")
+    })
+  })
+}
+
+test "a first word let go of as the room stopped is said again as it goes on" (w : World) {
+  let data = a_dir(w)
+  let task = "Line up the fields"
+  let room = new_room()
+  let served = Served::new()
+  let token = room.token(LIN_LINK)
+  room.admit(room.lin, LIN_LINK)
+  room.admit(room.maya, MAYA_LINK)
+  served.shows(room, LIN_LINK)
+  debug_assert(made(clock_now_ms(w), LIN_LINK, true, false, task).keep(data), "kept")
+  let opening = opening_words("en", task)
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
+      debug_assert(st.hears("wake ") == "wake " + opening, "its first word")
+      let right = held(served.answers)
+      served.answers_at(key_log_path(LIN_ID), json::Json::obj([("entries", rows_of([Bytes::new(3)], "seq"))]))
+      served.dirty(w)
+      let _ = st.hears("stopped untrusted")
+      debug_assert(st.line.ask(RoomAsk::NotTaken(opening)), "asked")
+      let _ = st.sends(2L, "Too early")
+      debug_assert(st.wakes() == 1, "not while it stands still")
+      served.answers.update(fn(_ : String) -> String { right })
+      served.dirty(w)
+      debug_assert(st.hears("wake ") == "wake " + opening, "again")
+      let _ = st.reads(3L)
+      served.dirty(w)
+      let _ = st.reads(4L)
+      debug_assert(st.wakes() == 2, "and that was all")
+    })
+  })
+}
+
+test "an answer that is not all there stops nothing: it is asked for again" (w : World) {
+  let data = a_dir(w)
+  let (room, token, served) = both_in()
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
+  let right = held(served.answers)
+  let log = roster_of(room)
+  let lin = key_record(room.lin)
+  let early : Array[Bytes] = []
+  for i in 0..<(log.length() - 1) { early.push(log[i]) }
+  let gap = json::Json::arr([json::Json::obj([("roster_seq", json::Json::int(1L)), ("entry_b64", jb(log[1]))])])
+  let bare = json::Json::arr([json::Json::obj([("seq", json::Json::int(0L))])])
+  let ahead = json::Json::obj([("head_seq", json::Json::int(1L))])
+  let cut : Array[(String, String, json::Json)] = [
+    ("no log", ROSTER_PATH, json::Json::obj([("channel_id", json::Json::str(ROOM_ID))])),
+    ("an empty log", ROSTER_PATH, roster_answer(json::Json::arr([]))),
+    ("a log that ends early", ROSTER_PATH, roster_answer(rows_of(early, "roster_seq"))),
+    ("a log without its beginning", ROSTER_PATH, roster_answer(gap)),
+    ("another room's", ROSTER_PATH, json::Json::obj([("channel_id", json::Json::str(LIN_ID)), ("roster_entries", rows_of(log, "roster_seq"))])),
+    ("no key log", key_log_path(LIN_ID), json::Json::obj([])),
+    ("an empty key log", key_log_path(LIN_ID), json::Json::obj([("entries", json::Json::arr([]))])),
+    ("a key without its bytes", key_log_path(LIN_ID), json::Json::obj([("entries", bare)])),
+    ("a key log short of its head", key_log_path(LIN_ID), json::Json::obj([("entries", rows_of([lin], "seq")), ("head", ahead)])),
+    ("no answer at all", "", json::Json::null()),
+  ]
+  with_server(w, served, fn(server : String) -> Unit {
+    let _ = a_life(w, data, server, fn(st : Station) -> Unit {
+      st.enters(token)
+      // (someone was quicker: a message goes out only after the room is read on)
+      served.says(room, room.lin, "First")
+      let mut n = 2L
+      for c in cut {
+        if c.1 == "" { served.fails_with("503") } else { served.answers_at(c.1, c.2) }
+        debug_assert(st.sends(n, "Mine").contains(answer_words("en", Answer::Unsettled)), c.0 + ": " + st.heard.join(" | "))
+        served.fails_with("")
+        served.answers.update(fn(_ : String) -> String { right })
+        n += 1L
+      }
+      let said = st.sends(n, "Mine")
+      debug_assert(said.starts_with("tool ") && !said.contains(answer_words("en", Answer::Unsettled)), said)
+      let rows = served.count()
+      debug_assert(st.stops() == 0 && rows == 2, "sent once, never stopped: " + st.heard.join(" | "))
+    })
+  })
+}

@@ -1,0 +1,5 @@
+import "host_runtime"
+
+// The runtime's `io_eprintln` writes where it is called and waits on the disk. In this package the name is this one: the
+// line goes to the thread that writes the log (host_runtime log_out.pion), never waited for.
+fn io_eprintln(_w : World, line : String) -> Unit { host_runtime::log_out(line + "\n") }

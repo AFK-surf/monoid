@@ -1,0 +1,418 @@
+// A station's overview put through its page's shape of what `overview_shown` made (`station_overview_from_overview`,
+// `project_shaped`), and its times said of accounts beside the one before (`present_times_siblings`, `pt_sib_kept`):
+// what each says byte for byte what the walk whole says, the shared part made once.
+
+import "base_codec"
+
+/// A station's overview of `n` accounts on four runtimes (a fifth of them each, in turn, as a station lists them), each
+/// runtime's accounts of the same models (so their catalogs are shared once presented), checked, refilling and some
+/// lent, beside its connects, processes and machine logins.
+fn spm_overview(n : Int, now : Int64) -> base_codec::Json {
+  let checked = (now - 263000L).to_string()
+  let resets = (now + 1850000L).to_string()
+  let runtimes = ["claude", "codex", "agy", "cursor"]
+  let models = [
+    "[\"claude-opus-5-5\",\"claude-sonnet-5-5\",\"claude-haiku-5-5\",\"claude-fable-5-2\",\"claude-opus-4-7\",\"claude-sonnet-4-6\"]",
+    "[\"gpt-6.2-sol\",\"gpt-6.2\",\"gpt-6.1-codex\",\"gpt-6.1-codex-mini\",\"gpt-5.5\",\"o5-pro\",\"o5-mini\"]",
+    "[\"gemini-4-neon\",\"gemini-4-pro\",\"gemini-4-flash\",\"gemini-3.5-pro\",\"claude-opus-5-5\"]",
+    "[\"cursor-auto\",\"claude-opus-5-5\",\"gpt-6.2\",\"gemini-4-pro\",\"composer-2\",\"grok-5\"]",
+  ]
+  let ps : Array[String] = []
+  for i in 0..<n {
+    let r = (i * runtimes.length()) / (if n > 0 { n } else { 1 })
+    let rt = runtimes[r]
+    let id = "p" + i.to_string()
+    let quota = "{\"state\":\"ok\",\"checkedAt\":" + checked + ",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":" + (i % 100).to_string() + ",\"resetsAt\":" + resets + "},{\"label\":\"7d\",\"minutes\":10080,\"usedPercent\":12,\"resetsAt\":" + resets + "}]}"
+    let share = if i % 10 == 3 { ",\"share\":{\"id\":\"sh" + id + "\",\"role\":\"user\",\"host\":\"st2\",\"reachable\":true}" } else { "" }
+    ps.push(
+      "{\"id\":\"" + id + "\",\"name\":\"Account " + i.to_string() + "\",\"email\":\"" + id + "@example.com\",\"runtime\":\"" + rt + "\",\"runtimes\":[\"" + rt + "\"],\"models\":" + models[r] +
+      ",\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/h/" + id + "\",\"homeExists\":true,\"env\":[{\"key\":\"A\",\"secret\":false,\"value\":\"1\"}],\"usedBy\":[],\"loginCommand\":\"" + rt + "\"," +
+      "\"enabled\":" + (if i % 7 == 5 { "false" } else { "true" }) + ",\"check\":{\"state\":\"" + (if i % 9 == 4 { "failed" } else { "ok" }) + "\",\"detail\":\"\",\"checkedAt\":" + checked + "},\"quota\":" + quota + share + "}",
+    )
+  }
+  let procs : Array[String] = []
+  for i in 0..<12 {
+    procs.push("{\"pgid\":" + (1000 + i).to_string() + ",\"startedAt\":" + checked + ",\"runtime\":\"claude\",\"label\":\"s" + i.to_string() + "\",\"rssMb\":12.5}")
+  }
+  let raw = "{\"viewer\":{\"via\":\"local\"},\"processes\":[" + procs.join(",") + "],\"counts\":{\"sessions\":40,\"running\":3,\"warm\":2},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[]," +
+  "\"sharing\":true,\"profiles\":[" + ps.join(",") + "]," +
+  "\"machineLogins\":[{\"id\":\"ml\",\"loggedIn\":true,\"runtime\":\"codex\",\"email\":\"lin@example.com\",\"plan\":\"pro\"}]," +
+  "\"connects\":[{\"id\":\"c1\",\"name\":\"Bot\",\"kind\":\"slack\",\"enabled\":true,\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\"},\"slack\":{\"appToken\":\"\",\"botToken\":\"\"},\"connection\":{\"state\":\"connected\"},\"sessions\":0,\"session\":null,\"createdBy\":{\"id\":\"lin@example.com\",\"name\":\"Lin\"}}]}"
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => panic("fixture: not JSON")
+  }
+}
+
+fn spm_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("shape_project_and_times_test: " + msg)
+  }
+}
+
+fn spm_json(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => panic("spm_json: " + s)
+  }
+}
+
+fn spm_text(v : Option[base_codec::Json]) -> String {
+  match v {
+    Some(x) => base_codec::json_stringify(x)
+    None => "<none>"
+  }
+}
+
+let SPM_NOW : Int64 = 1800000000000L
+
+fn spm_clock() -> PresentClock {
+  PresentClock::{ now: SPM_NOW, offset_min: 480, lang: "en", origin: "" }
+}
+
+/// What the page's shape makes of `shown` (what `overview_shown` answered) both ways: the same, byte for byte.
+fn spm_same_page(shown : base_codec::Json, what : String) -> Option[base_codec::Json] {
+  let whole = station_overview_shaped(shown)
+  let kept = station_overview_from_overview(shown)
+  spm_must(spm_text(kept) == spm_text(whole), what + ": " + spm_text(kept) + " / " + spm_text(whole))
+  kept
+}
+
+/// `overview` decorated and put through `Overview`, then through the page's shape both ways.
+fn spm_same_raw(raw : base_codec::Json, what : String) -> Option[base_codec::Json] {
+  spm_same_page(overview_shown(raw, spm_clock(), "st1"), what)
+}
+
+test "an overview's page shape of what overview_shown made: the walk's, byte for byte, of every kind of overview" {
+  let c = spm_clock()
+  for n in [0, 1, 2, 5, 80] {
+    let made = spm_same_raw(spm_overview(n, SPM_NOW), n.to_string() + " accounts")
+    spm_must(match made { Some(base_codec::Json::Obj(_)) => true; _ => false }, n.to_string() + " accounts: a page")
+  }
+  // (none, and what does not fit `Overview`: none and not an object either way)
+  spm_must(spm_text(spm_same_page(base_codec::Json::Null, "null")) == "null", "null is none")
+  spm_must(spm_text(spm_same_page(base_codec::json_str("x"), "a string")) == "<none>", "a string does not fit")
+  // (what only `Overview` has left out, what neither has left out, optional fields absent, an empty list, an unknown
+  // word of an open set, a connect's own fields, a lent account, a quota's machines)
+  let base = base_codec::json_stringify(spm_overview(3, SPM_NOW))
+  let variants = [
+    base.replace("\"sharing\":true,", "\"sharing\":true,\"mesh\":{\"peers\":[]},\"extraField\":{\"a\":[1,2,3,4,5]},\"builtAt\":12,"),
+    base.replace("\"processes\":[", "\"processes\":[],\"processesOld\":["),
+    base.replace("\"connects\":[{", "\"connects\":[],\"connectsOld\":[{"),
+    base.replace("\"check\":{\"state\":\"ok\"", "\"check\":{\"state\":\"wobbly\""),
+    base.replace("\"runtime\":\"claude\"", "\"runtime\":\"martian\""),
+    base.replace("\"kind\":\"subscription\"", "\"kind\":\"martian\""),
+    base.replace("\"quota\":{\"state\":\"ok\",", "\"quota\":{\"state\":\"ok\",\"machines\":[{\"id\":\"m1\",\"gpu\":\"T4\",\"startedAt\":1799999000000}],\"resetCount\":2,"),
+    base.replace("\"enabled\":true,", ""),
+    base.replace("\"homeExists\":true", "\"homeExists\":\"yes\""),
+    base.replace("\"counts\":{", "\"counts\":{\"martian\":1,"),
+  ]
+  for i in 0..<variants.length() {
+    let raw = spm_json(variants[i])
+    let _ = spm_same_raw(raw, "variant " + i.to_string())
+    // (and as `as_shaped` takes it where it is told to leave out what does not fit)
+    let _ = spm_same_page(as_shaped("Overview", decorate_overview(raw, c, Some("st1")), tolerant=true), "tolerant variant " + i.to_string())
+  }
+}
+
+/// `sh_project` of `v` (which fits `from`) as `to` and `sh_walk` of it as `to`: the same status, and the same value
+/// where it fits.
+fn spm_both(v : base_codec::Json, from : SchTy, to : SchTy, tolerant : Bool, what : String) -> Int {
+  let a = ShCtx::{ tolerant, status: 0 }
+  let x = sh_project(v, from, to, a)
+  let b = ShCtx::{ tolerant, status: 0 }
+  let y = sh_walk(v, to, b)
+  spm_must(a.status == b.status, what + ": status " + a.status.to_string() + " / " + b.status.to_string())
+  if a.status == 0 {
+    spm_must(base_codec::json_stringify(x) == base_codec::json_stringify(y), what + ": " + base_codec::json_stringify(x) + " / " + base_codec::json_stringify(y))
+  }
+  a.status
+}
+
+/// A struct of `fields` as `sh_project_struct` makes it of `fs` (as the struct of `from`) and as the walk makes it.
+fn spm_struct(fs : Array[(String, base_codec::Json)], from : Array[SchField], fields : Array[SchField], tolerant : Bool, what : String) -> Int {
+  let a = ShCtx::{ tolerant, status: 0 }
+  let x = sh_project_struct(fs, from, fields, false, a)
+  let b = ShCtx::{ tolerant, status: 0 }
+  let y = sh_walk_struct_of(base_codec::Json::Obj(fs), fs, fields, false, b)
+  spm_must(a.status == b.status, what + ": status " + a.status.to_string() + " / " + b.status.to_string())
+  if a.status == 0 {
+    spm_must(base_codec::json_stringify(x) == base_codec::json_stringify(y), what + ": " + base_codec::json_stringify(x) + " / " + base_codec::json_stringify(y))
+  }
+  a.status
+}
+
+test "project_shaped of fields of another type: the walk's answer, its refusal or what it leaves out" {
+  let stamp = SchTy::Ref(sh_name_id("Stamp"))
+  let ago = SchTy::Ref(sh_name_id("Ago"))
+  let presence = SchTy::Ref(sh_name_id("Presence"))
+  let runtime = SchTy::Ref(sh_name_id("RuntimeKind"))
+  let one = spm_json("{\"at\":1,\"ago\":\"now\",\"full\":\"f\",\"until\":\"\",\"past\":true}")
+  let stamps = base_codec::json_arr([one, one, one, one, one])
+  for t in [false, true] {
+    let w = if t { "tolerant " } else { "" }
+    spm_must(spm_both(stamps, SchTy::Vec(stamp), SchTy::Vec(ago), t, w + "stamps as agos") == 0, "stamps as agos fit")
+    spm_must(spm_both(one, SchTy::Opt(stamp), SchTy::Opt(ago), t, w + "an optional stamp as an ago") == 0, "fits")
+    let _ = spm_both(one, SchTy::Opt(stamp), SchTy::Opt(presence), t, w + "a stamp as a closed word")
+    let _ = spm_both(one, SchTy::Opt(stamp), SchTy::Opt(runtime), t, w + "a stamp as an open word")
+    let _ = spm_both(stamps, SchTy::Vec(stamp), SchTy::Vec(presence), t, w + "stamps as closed words")
+    let _ = spm_both(stamps, SchTy::Vec(stamp), SchTy::Vec(SchTy::Opt(presence)), t, w + "stamps as optional words")
+    let _ = spm_both(base_codec::json_arr([]), SchTy::Vec(stamp), SchTy::Vec(presence), t, w + "no stamps")
+    let _ = spm_both(base_codec::Json::Null, SchTy::Opt(stamp), SchTy::Opt(presence), t, w + "no stamp")
+    let _ = spm_both(one, stamp, ago, t, w + "a stamp as an ago")
+    // (a struct: its fields in another order, one of another type, one missing with a default, one optional, one
+    // required and missing, fields of the source the target has not)
+    let from = [
+      sh_field("x", stamp, false, false),
+      sh_field("y", SchTy::Vec(SchTy::Kind(1)), false, false),
+      sh_field("q", SchTy::Opt(SchTy::Kind(1)), false, true),
+    ]
+    let fs = [("x", one), ("y", spm_json("[\"a\",\"b\",\"c\",\"d\"]")), ("q", base_codec::json_str("q"))]
+    let fits = [
+      sh_field("y", SchTy::Vec(SchTy::Kind(1)), false, false),
+      sh_field("x", ago, false, false),
+      sh_field("z", SchTy::Opt(SchTy::Kind(1)), false, true),
+      sh_field("n", SchTy::Opt(SchTy::Kind(1)), false, false),
+      sh_field("w", SchTy::Kind(1), true, false),
+    ]
+    spm_must(spm_struct(fs, from, fits, t, w + "a struct as another") == 0, "a struct fits")
+    let _ = spm_struct(fs, from, [sh_field("x", ago, false, false), sh_field("must", SchTy::Kind(1), false, false)], t, w + "a field required")
+    let _ = spm_struct(fs, from, [sh_field("x", presence, false, false), sh_field("y", SchTy::Vec(SchTy::Kind(1)), false, false)], t, w + "a field of a closed word")
+    let _ = spm_struct(fs, from, [sh_field("y", SchTy::Kind(1), false, false), sh_field("x", runtime, false, false)], t, w + "two fields that do not fit")
+    let _ = spm_struct(fs, from, [sh_field("x", SchTy::Opt(runtime), false, false), sh_field("q", SchTy::Opt(SchTy::Kind(1)), false, false)], t, w + "an optional open word")
+    let _ = spm_struct(fs, from, [sh_field("x", SchTy::Opt(runtime), false, true), sh_field("q", SchTy::Opt(SchTy::Kind(1)), false, true)], t, w + "an optional open word left out")
+  }
+  // (types told apart only by their shape: the same as written is the same)
+  spm_must(sh_ty_same(SchTy::Opt(SchTy::Map(SchTy::Kind(1))), SchTy::Opt(SchTy::Map(SchTy::Kind(1)))), "same of parts")
+  spm_must(!sh_ty_same(SchTy::Ref(1), SchTy::Ref(2)), "refs of two shapes")
+  spm_must(!sh_ty_same(SchTy::Vec(SchTy::Kind(1)), SchTy::Map(SchTy::Kind(1))), "a list is not a map")
+  spm_must(sh_ty_same(SchTy::Tuple([SchTy::Kind(1), SchTy::Kind(2)]), SchTy::Tuple([SchTy::Kind(1), SchTy::Kind(2)])), "tuples")
+  spm_must(!sh_ty_same(SchTy::Tuple([SchTy::Kind(1)]), SchTy::Tuple([SchTy::Kind(1), SchTy::Kind(2)])), "tuples of two lengths")
+}
+
+/// Every struct's field an `Overview` or `StationOverview` leads to (`out`, with whether its struct's fields all have
+/// a default), each shape once (`seen`, by its id).
+fn spm_reach(ty : SchTy, seen : Map[Int, Bool], out : Array[(SchField, Bool)]) -> Unit {
+  match ty {
+    SchTy::Opt(x) => spm_reach(x, seen, out)
+    SchTy::Vec(x) => spm_reach(x, seen, out)
+    SchTy::Map(x) => spm_reach(x, seen, out)
+    SchTy::Tuple(xs) => {
+      for x in xs {
+        spm_reach(x, seen, out)
+      }
+    }
+    SchTy::Ref(id) => {
+      if seen.contains(id) { return }
+      seen.set(id, true)
+      match sh_by_id(id) {
+        Some(Shape::Struct(fields, all_default)) => {
+          for f in fields {
+            out.push((f, all_default))
+            spm_reach(f.ty, seen, out)
+          }
+        }
+        Some(Shape::Tagged(_, _, vs)) => {
+          for v in vs {
+            spm_reach(v.1, seen, out)
+          }
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+}
+
+test "a walk of what fits makes it again: each type an overview holds, its default too" {
+  // (`project_shaped` keeps a field of one type as it is: so where a walk put a default in, the default walks to itself)
+  let seen : Map[Int, Bool] = Map::new()
+  let fields : Array[(SchField, Bool)] = []
+  spm_reach(SchTy::Ref(sh_name_id("Overview")), seen, fields)
+  spm_reach(SchTy::Ref(sh_name_id("StationOverview")), seen, fields)
+  spm_must(seen.length() > 20, "shapes reached: " + seen.length().to_string())
+  let mut defaults = 0
+  for fa in fields {
+    let (f, all_default) = fa
+    if !(f.dflt || all_default) {
+      continue
+    }
+    let d = sch_default(f.ty)
+    // (a none left out is not put in)
+    if f.skip_none && d is base_codec::Json::Null {
+      continue
+    }
+    defaults += 1
+    let ctx = ShCtx::{ tolerant: false, status: 0 }
+    let again = sh_walk(d, f.ty, ctx)
+    spm_must(ctx.status == 0 && base_codec::json_stringify(again) == base_codec::json_stringify(d), "default of " + f.name + ": " + base_codec::json_stringify(d))
+  }
+  spm_must(defaults > 10, "defaults: " + defaults.to_string())
+  // (and what as_shaped made walks to itself again)
+  let shown = overview_shown(spm_overview(8, SPM_NOW), spm_clock(), "st1")
+  let again = as_shaped("Overview", shown)
+  spm_must(base_codec::json_stringify(again) == base_codec::json_stringify(shown), "Overview again")
+}
+
+test "present_times makes a part shared by several places once, as each made alone" {
+  let c = spm_clock()
+  let shared = spm_json("{\"a\":{\"x\":1},\"b\":{\"y\":2},\"c\":[{\"z\":3}],\"d\":\"e\"}")
+  let timed = spm_json("{\"checkedAt\":1799999000000,\"x\":1,\"y\":2,\"z\":3}")
+  let flat = spm_json("[\"a\",\"b\",\"c\",\"d\",\"e\"]")
+  let value = base_codec::json_arr([
+    base_codec::json_obj([("one", shared), ("t", timed), ("f", flat)]),
+    base_codec::json_obj([("two", shared), ("t", timed), ("f", flat)]),
+    shared,
+    timed,
+  ])
+  let made = present_times_siblings(value, c)
+  let xs = cj_arr_of(made)
+  spm_must(physical_equal(cj_at(xs[0], "one"), shared) && physical_equal(cj_at(xs[1], "two"), shared) && physical_equal(xs[2], shared), "a shared part kept as it was")
+  // (each part made in a call of its own: the same, byte for byte)
+  let alone = base_codec::json_arr([
+    present_times(base_codec::json_obj([("one", shared), ("t", timed), ("f", flat)]), c),
+    present_times(base_codec::json_obj([("two", shared), ("t", timed), ("f", flat)]), c),
+    present_times(shared, c),
+    present_times(timed, c),
+  ])
+  spm_must(base_codec::json_stringify(made) == base_codec::json_stringify(alone), "times: " + base_codec::json_stringify(made))
+  spm_must(cj_is_obj(cj_at(xs[3], "time")), "a part with a moment said")
+  // (the overview of 80 accounts: as made whole before)
+  let raw = spm_overview(80, SPM_NOW)
+  let pre = present_overview(raw, c, Some("st1"))
+  let profiles = cj_arr(pre, "profiles")
+  let one_by_one : Array[base_codec::Json] = []
+  for p in profiles {
+    one_by_one.push(present_times(p, c))
+  }
+  let whole = cj_arr(present_times_siblings(pre, c), "profiles")
+  spm_must(base_codec::json_stringify(base_codec::json_arr(whole)) == base_codec::json_stringify(base_codec::json_arr(one_by_one)), "accounts each made alone")
+  spm_must(physical_equal(cj_at(whole[0], "makers"), cj_at(whole[1], "makers")), "a catalog kept shared")
+}
+
+/// `v` with `key`'s value (each place it is) `x`.
+fn spm_with(v : base_codec::Json, key : String, x : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fs) => {
+      let o = fs.copy()
+      for i in 0..<o.length() {
+        if o[i].0 == key {
+          o[i] = (key, x)
+        }
+      }
+      base_codec::json_obj(o)
+    }
+    _ => v
+  }
+}
+
+test "what was made of the object before is looked at in two places, by the value first" {
+  let big = spm_json("[1,2,3,4]")
+  let other = spm_json("[1,2,3,4]")
+  let prev = [("a", base_codec::json_str("x")), ("k", big), ("z", base_codec::json_str("y"))]
+  // (present_times: kept where what was made of the item before holds it, at either place, under its key)
+  let po = base_codec::json_obj(prev)
+  spm_must(pt_sib_kept(big, "k", 1, 3, po), "kept where it was")
+  spm_must(pt_sib_kept(big, "k", 1, 3, base_codec::json_obj([("a", base_codec::json_str("x")), ("k", big), ("z", base_codec::json_str("y")), ("zText", base_codec::json_str("t"))])), "kept with a field put in after it")
+  spm_must(pt_sib_kept(big, "k", 2, 4, po), "kept as far from the end, a field more before it")
+  spm_must(pt_sib_kept(big, "k", 1, 3, base_codec::json_obj([("k", big), ("z", base_codec::json_str("y"))])), "kept as far from the end of what was made")
+  spm_must(!pt_sib_kept(big, "k", 1, 3, base_codec::json_obj([("a", base_codec::json_str("x")), ("k", other), ("z", base_codec::json_str("y"))])), "made anew there")
+  spm_must(!pt_sib_kept(big, "k", 1, 3, base_codec::json_obj([("a", base_codec::json_str("x")), ("j", big), ("z", base_codec::json_str("y"))])), "under another key")
+  spm_must(!pt_sib_kept(big, "k", 0, 1, po), "neither place")
+  spm_must(!pt_sib_kept(big, "k", 1, 3, base_codec::Json::Null), "no item before")
+}
+
+test "present_times of accounts sharing their catalogs, a lent one among them: as each made alone" {
+  let c = spm_clock()
+  let pre = present_overview(spm_overview(30, SPM_NOW), c, Some("st1"))
+  let profiles = cj_arr(pre, "profiles")
+  // (a catalog made anew where it holds a moment: each account's own)
+  let timed = spm_json("{\"a\":{\"checkedAt\":1799999000000},\"b\":1,\"c\":2,\"d\":3}")
+  let list : Array[base_codec::Json] = []
+  for i in 0..<profiles.length() {
+    list.push(if i % 4 == 1 { spm_with(profiles[i], "makers", timed) } else { profiles[i] })
+  }
+  let one_by_one : Array[base_codec::Json] = []
+  for p in list {
+    one_by_one.push(present_times(p, c))
+  }
+  let whole = cj_arr_of(present_times_siblings(base_codec::json_arr(list), c))
+  spm_must(base_codec::json_stringify(base_codec::json_arr(whole)) == base_codec::json_stringify(base_codec::json_arr(one_by_one)), "accounts each made alone")
+  spm_must(!physical_equal(cj_at(whole[1], "makers"), timed), "a moment said")
+}
+
+test "a list of accounts as the page's: where each field goes found once, as each projected alone" {
+  let from = match shape_of("Profile") { Some(Shape::Struct(f, _)) => f; _ => panic("Profile") }
+  let to = match shape_of("StationProfile") { Some(Shape::Struct(f, _)) => f; _ => panic("StationProfile") }
+  let plan = sh_project_plan(from, to)
+  spm_must(plan.length() == from.length(), "a place for each field")
+  let mut kept = 0
+  let mut dropped = 0
+  let mut other = 0
+  for fi in 0..<from.length() {
+    let j = sh_field_at(to, from[fi].name, 0)
+    if j < 0 {
+      spm_must(plan[fi] == -1, from[fi].name + " left out")
+      dropped += 1
+    } else {
+      spm_must(plan[fi] / 2 == j, from[fi].name + " where it goes")
+      let same = sh_ty_same(from[fi].ty, to[j].ty)
+      spm_must((plan[fi] % 2 == 1) == same, from[fi].name + " of the same type")
+      if same { kept += 1 } else { other += 1 }
+    }
+  }
+  spm_must(kept > 40 && dropped > 0 && other > 0, "kept " + kept.to_string() + ", dropped " + dropped.to_string() + ", other " + other.to_string())
+  let ty_from = SchTy::Vec(SchTy::Ref(sh_name_id("Profile")))
+  let ty_to = SchTy::Vec(SchTy::Ref(sh_name_id("StationProfile")))
+  let c = spm_clock()
+  let profiles = cj_arr(overview_shown(spm_overview(10, SPM_NOW), c, "st1"), "profiles")
+  for t in [false, true] {
+    let _ = spm_both(base_codec::json_arr(profiles), ty_from, ty_to, t, "accounts")
+    // (one not an object, one with its keys out of order, one with a key again, one with a key of neither)
+    let odd : Array[base_codec::Json] = []
+    for i in 0..<profiles.length() {
+      odd.push(profiles[i])
+    }
+    odd[2] = base_codec::json_str("x")
+    match odd[3] {
+      base_codec::Json::Obj(fs) => {
+        let o = fs.copy()
+        let first = o[0]
+        o[0] = o[o.length() - 1]
+        o[o.length() - 1] = first
+        o.push(("id", base_codec::json_str("again")))
+        o.push(("martian", base_codec::json_str("m")))
+        odd[3] = base_codec::json_obj(o)
+      }
+      _ => ()
+    }
+    let _ = spm_both(base_codec::json_arr(odd), ty_from, ty_to, t, "odd accounts")
+  }
+}
+
+test "a station's overview of several accounts said beside each other, of one as ever: the same, byte for byte" {
+  let c = spm_clock()
+  for n in [0, 1, 2, 3, 80] {
+    let raw = spm_overview(n, SPM_NOW)
+    let pre = present_overview(raw, c, Some("st1"))
+    let whole = decorate_overview(raw, c, Some("st1"))
+    spm_must(base_codec::json_stringify(whole) == base_codec::json_stringify(present_times(pre, c)), n.to_string() + " accounts")
+    // (80 accounts: the first two are of one runtime)
+    if n == 80 {
+      let profiles = cj_arr(whole, "profiles")
+      spm_must(physical_equal(cj_at(profiles[0], "makers"), cj_at(profiles[1], "makers")), "80 accounts: a catalog kept shared")
+    }
+  }
+}
+
+test "a legacy station overview with the retired Google setting presents the same profiles" {
+  let raw = spm_overview(4, SPM_NOW)
+  let profiles = cj_arr(raw, "profiles").copy()
+  let fields = match profiles[2] { base_codec::Json::Obj(fs) => fs.copy(); _ => panic("Google profile") }
+  fields.push(("agyFastReset", base_codec::json_bool(true)))
+  profiles[2] = base_codec::json_obj(fields)
+  let legacy = spm_with(raw, "profiles", base_codec::json_arr(profiles))
+  let current = spm_same_raw(raw, "current station")
+  let older = spm_same_raw(legacy, "older station")
+  spm_must(current.is_some() && spm_text(current) == spm_text(older), "ignore retired field")
+}

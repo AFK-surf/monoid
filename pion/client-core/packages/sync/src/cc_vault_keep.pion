@@ -103,6 +103,7 @@ fn ClientCore::vault_keep_saved_chosen(
   let box_key = match box_key {
     Some(b) => b
     None => {
+      self.vault_touched(ws)
       k(Err(if given.is_some() { vault_err("vault_not_set_up", i18n::tr(self.lang, "core-misc.vault.notSetUp", [])) } else { vault_err("vault_no_key", i18n::tr(self.lang, "core-misc.vault.notSealedHere", [])) }))
       return
     }
@@ -205,11 +206,13 @@ fn ClientCore::vault_keep_saved_chosen(
     // (their own personal vault this device has no key to yet: given it by a device that has, never a second one made)
     for f in h.map("vaults") {
       if !vj_true(f.1, "deleted") && !vault_is_ws(f.1) && (self.vault_trusted(lock, f.1) || self.vault_waiting_as(ws, lock, f.1).is_some()) && vj_text(f.1, "owner") == sub {
+        self.vault_touched(ws)
         k(Err(no_key))
         return
       }
     }
     if rv.length() > 0 && rv != VAULT_PLAIN && !(match h.get_in("vaults", rv) { Some(v) => vj_true(v, "deleted"); None => false }) {
+      self.vault_touched(ws)
       k(Err(no_key))
       return
     }

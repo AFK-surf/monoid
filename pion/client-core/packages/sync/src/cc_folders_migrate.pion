@@ -1,0 +1,112 @@
+import "base_codec" as b
+import "crypto"
+import "present"
+import "sql"
+import "views"
+import "ws_records"
+
+fn legacy_folder_id(name : String) -> String {
+  "p_" + crypto::sha256_hex(name.to_bytes()).slice(0,12)
+}
+
+fn legacy_folder_key(k : String) -> String {
+  if k.starts_with("project:") && k.length() > 8 { "folder:" + legacy_folder_id(k.slice(8,k.length())) } else { k }
+}
+
+fn ClientCore::migrate_collapsed(self : ClientCore,ws : String) -> Unit {
+  guard self.current_prefs_doc() is sql::SqlResult::Ok(prefs) else { return }
+  guard b::json_get(prefs,"groupCollapsed") is Some(groups) && present::cj_text(groups,ws) is Some(text) && text.contains("project:") else { return }
+  guard b::json_parse(text) is Ok(v) && b::json_get(v,"x") is Some(Arr(keys)) else { return }
+  let next : Array[b::Json] = []
+  for k in keys {
+    guard k is Str(s) else { return }
+    next.push(b::json_str(legacy_folder_key(s)))
+  }
+  let value = b::json_str(b::json_stringify(present::cj_with(v,"x",b::json_arr(next))))
+  let _ = self.patch_prefs_doc(b::json_obj([("groupCollapsed",b::json_obj([(ws,value)]))]),false)
+}
+
+fn legacy_folder(name : String,info : b::Json,now : Int64) -> b::Json {
+  let fields = [("id",b::json_str(legacy_folder_id(name))),("name",b::json_str(name)),("rev",b::json_int64(1L)),("updatedAt",b::json_int64(now))]
+  for k in ["note","refs","icon"] {
+    if let Some(x) = b::json_get(info,k) { fields.push((if k == "note" { "prompt" } else { k },x)) }
+  }
+  b::json_obj(fields)
+}
+
+fn ClientCore::migrate_presets(self : ClientCore,ws : String,folders : b::Json) -> Unit {
+  let updates : Array[(String,b::Json)] = []
+  for pair in self.pp_held(ws).unwrap_or([]) {
+    guard present::cj_text(pair.1,"project") is Some(name) && name != "" && !j_has(pair.1,"folder") else { continue }
+    let fid = legacy_folder_id(name)
+    guard b::json_get(folders,fid) is Some(f) && !j_has(f,"gone") else { continue }
+    let rev = j_opt_int64(pair.1,"rev").unwrap_or(0L) + 1L
+    let linked = present::cj_with(pair.1,"folder",b::json_str(fid))
+    updates.push((pair.0,present::cj_with(present::cj_with(linked,"rev",b::json_int64(rev)),"at",b::json_int64(self.choose_now()))))
+  }
+  if updates.length() > 0 && self.pp_keep(ws,updates) { self.carry_all_preset_projects(ws,None) }
+}
+
+fn ClientCore::folder_upgrade(self : ClientCore,ws : String,doc : b::Json) -> Option[b::Json] {
+  guard self.folder_orders_for_write(ws) is Ok(orders) && self.arc_top_for_write(ws) is Ok(keys) else { return None }
+  let now = self.choose_now()
+  let folders = shared_field(doc,"folders")
+  let added : Array[(String,b::Json)] = []
+  if self.projects_pref(ws,"choice:projectsInfo") is Some(Obj(items)) {
+    for pair in items {
+      if !ws_records::folder_name(pair.0) { continue }
+      let id = legacy_folder_id(pair.0)
+      if !j_has(folders,id) && !j_opt_bool(pair.1,"deleted").unwrap_or(false) {
+        added.push((id,legacy_folder(pair.0,pair.1,now)))
+      }
+    }
+  }
+  let top : Array[b::Json] = []
+  for k in keys {
+    top.push(b::json_str(if k.starts_with("pin:") { k.slice(4,k.length()) } else { legacy_folder_key(k) }))
+  }
+  let by : Array[(String,b::Json)] = []
+  for pair in orders.pairs {
+    if pair.0 == "" { continue }
+    by.push((legacy_folder_id(pair.0),present::ch_str_arr(pair.1)))
+  }
+  let fields = [("folders",b::json_obj(added))]
+  if !j_has(doc,"migratedFromProjects") {
+    fields.push(("migratedFromProjects",b::json_obj([("rev",b::json_int64(1L)),("at",b::json_int64(now))])))
+  }
+  if !j_has(doc,"order") {
+    fields.push(("order",b::json_obj([("top",b::json_arr(top)),("byFolder",b::json_obj(by)),("rev",b::json_int64(1L)),("updatedAt",b::json_int64(now))])))
+  }
+  self.folder_take(ws,b::json_obj(fields), defer_commit=true)
+}
+
+fn ClientCore::migrate_station_folders(self : ClientCore,ws : String,st : String,stands : () -> Bool,finish : () -> Unit) -> Unit {
+  let sid = st.slice(ws.length()+1,st.length())
+  guard self.choose_workspace(ws) is Some(workspace) && b::json_get(workspace,"members") is Some(Arr(members)) else { finish(); return }
+  guard self.folder_orders_for_write(ws) is Ok(orders) else { finish(); return }
+  let manual : Array[String] = []
+  for pair in orders.pairs {
+    for k in pair.1 { if k.starts_with(st + "/") { manual.push(k.slice(st.length()+1,k.length())) } }
+  }
+  let body = b::json_obj([("singleMember",b::json_bool(members.length() <= 1)),("extraSessions",present::ch_str_arr(manual))])
+  let sent = self.station_send_k(st,"POST","/folders/migrate-from-projects",body,"folders-migrate",fn(got) {
+    guard stands() && got is StationGot::Answered(200,result) && b::json_get(result,"discoveredFolders") is Some(Arr(discovered)) else { finish(); return }
+    let current = shared_field(self.folder_doc(ws),"folders")
+    let add : Array[(String,b::Json)] = []
+    let now = self.choose_now()
+    for f in discovered {
+      let name = j_str(f,"name")
+      if !ws_records::folder_name(name) { continue }
+      let id = legacy_folder_id(name)
+      if id != j_str(f,"id") { finish(); return }
+      if !j_has(current,id) { add.push((id,legacy_folder(name,b::json_obj([]),now))) }
+    }
+    let patch = b::json_obj([("folders",b::json_obj(add)),("migratedStations",b::json_obj([(sid,b::json_int64(now))]))])
+    if let Some(next) = self.folder_take(ws,patch, defer_commit=true) {
+      self.migrate_presets(ws,shared_field(next,"folders"))
+      self.folders_carry_all(ws,None)
+    }
+    finish()
+  },may=stands,on_drop=finish,reads=true,require_json=true)
+  if !sent { finish() }
+}

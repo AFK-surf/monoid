@@ -1,0 +1,99 @@
+// An inbox request a station never answers (cc_inbox_carry.pion): given up at its deadline, its carry and its place let
+// go of, and a write so left read back before anything more is sent. The stations are inbox_carry_delta_test.pion's.
+
+import "effect"
+
+/// What `s` was asked and has not answered, never to be answered in time.
+fn late_silent(s : DeltaStation) -> Array[() -> Unit] {
+  let late = s.held.copy()
+  s.held.clear()
+  late
+}
+
+fn late_answer(rt : effect::Runtime, late : Array[() -> Unit]) -> Unit {
+  for k in late { k() }
+  let _ = rt.run_ready()
+}
+
+test "inbox deadline: a station that never answers lets go of its carry and its place, and the others go on" {
+  // (one of them silent, then as many as may be out at once)
+  for silent in [1, 3] {
+    let why = silent.to_string() + " silent: "
+    let rt = effect::Runtime::new()
+    let all : Array[DeltaStation] = []
+    for i in 0..<6 { all.push(DeltaStation::new("st" + (i + 1).to_string(), old=true)) }
+    let core = dc_core(rt, all)
+    dc_dismiss(core, "fail:x@1")
+    let _ = rt.run_ready()
+    let late : Array[() -> Unit] = []
+    let others : Array[DeltaStation] = []
+    for i, s in all {
+      if i < silent {
+        bp_must(s.asked() == "GET", why + s.id + " is out: " + s.asked())
+        for k in late_silent(s) { late.push(k) }
+      } else {
+        others.push(s)
+      }
+    }
+    dc_settle(rt, core, others)
+    rt.advance(JSON_IDLE_MS - 1)
+    dc_settle(rt, core, others)
+    bp_must(core.inbox_carries.slots.out_count() == silent, why + "places held till the deadline: " + core.inbox_carries.slots.out_count().to_string())
+    for s in others { bp_must((s.asked() == "") == (silent == 3), why + s.id + " before it: " + s.asked()) }
+    rt.advance(1)
+    dc_settle(rt, core, others)
+    dc_same(core, others)
+    for i in 0..<silent {
+      let at = OPS_WS + "/" + all[i].id
+      bp_must(core.inbox_owed_to(at) && all[i].asked() == "GET", why + "owed, not asked again by itself: " + all[i].asked())
+      bp_must(core.inbox_carries.peers.get(at) is Some(p) && p.run is None, why + "its carry let go of")
+    }
+    // (answered after all: it says nothing any more)
+    late_answer(rt, late)
+    bp_must(core.inbox_owed_to(OPS_WS + "/st1") && all[0].asked() == "GET", why + "the late answer is dropped")
+    dc_dismiss(core, "fail:x@2")
+    dc_settle(rt, core, all)
+    dc_same(core, all)
+  }
+}
+
+test "inbox deadline: a write never answered is not known taken: the next carry reads first, then sends only what is lacking" {
+  for old in [false, true] {
+    for taken in [false, true] {
+      for edited in [false, true] {
+        let why = (if old { "whole" } else { "patch" }) + (if taken { ", taken" } else { ", lost" }) + (if edited { ", edited meanwhile: " } else { ": " })
+        let rt = effect::Runtime::new()
+        let st = DeltaStation::new("st1", old~, state=Some(dc_dismissed("a", 1L)))
+        let at = OPS_WS + "/st1"
+        let core = dc_core(rt, [st])
+        core.inbox_carry(at)
+        dc_settle(rt, core, [st])
+        dc_clear([st])
+        let before = st.state
+        dc_dismiss(core, "fail:x@1")
+        let _ = rt.run_ready()
+        if old { late_answer(rt, late_silent(st)) }
+        let write = if old { "GET PUT" } else { "PATCH" }
+        bp_must(st.asked() == write, why + "the write is out: " + st.asked())
+        let late = late_silent(st)
+        st.told.clear()
+        if !taken { st.state = before }
+        if edited { dc_dismiss(core, "fail:x@2") }
+        rt.advance(JSON_IDLE_MS - 1)
+        let _ = rt.run_ready()
+        bp_must(st.asked() == write, why + "waited for till the deadline: " + st.asked())
+        rt.advance(1)
+        let _ = rt.run_ready()
+        bp_must(core.inbox_owed_to(at), why + "never taken for settled")
+        bp_must(st.asked() == (if edited { write + " GET" } else { write }), why + "asked again only for the edit, by a read: " + st.asked())
+        late_answer(rt, late)
+        bp_must(core.inbox_owed_to(at), why + "the late answer is dropped")
+        if !edited { core.inbox_carry(at) }
+        dc_settle(rt, core, [st])
+        dc_same(core, [st])
+        let again = if taken && !edited { "" } else if old { " PUT" } else { " PATCH" }
+        bp_must(st.asked().starts_with(write + " GET" + again) && (edited || again != "" || st.asked() == write + " GET"), why + "read, then what it lacks: " + st.asked())
+      }
+    }
+  }
+}

@@ -1,0 +1,118 @@
+// Pointer clicks (`browse_press`) leave the row stationary under the cursor (`show == None`), while keeping selection
+// and columns' folder navigation (`go`). Keyboard navigation (`browse_key`, `browse_typed`, `db_open_spot`) keeps
+// `show == Some(...)` so off-screen rows are scrolled into view.
+
+fn dbp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("drive_browse_press_test: " + msg)
+  }
+}
+
+fn dbp_place(view : String, path : String, open? : Array[String]) -> Place {
+  let open = match open { Some(o) => o; None => [] }
+  Place::{
+    view,
+    path,
+    entries: fn(folder : String) -> Array[BrowseEntry] {
+      if folder == "" {
+        [
+          BrowseEntry::{ name: "sub", dir: true, size: 0.0, mtime: 1.0, kind: "folder" },
+          BrowseEntry::{ name: "a.txt", dir: false, size: 10.0, mtime: 2.0, kind: "text" },
+          BrowseEntry::{ name: "b.txt", dir: false, size: 20.0, mtime: 3.0, kind: "text" },
+          BrowseEntry::{ name: "c.txt", dir: false, size: 30.0, mtime: 4.0, kind: "text" },
+        ]
+      } else if folder == "sub" {
+        [
+          BrowseEntry::{ name: "inner.txt", dir: false, size: 5.0, mtime: 5.0, kind: "text" },
+        ]
+      } else {
+        []
+      }
+    },
+    open,
+    write: true,
+  }
+}
+
+fn dbp_chosen_is(d : Done, folder : String, names : Array[String], lead : String) -> Bool {
+  match d.chosen {
+    Some(c) => c.folder == folder && c.names == names && c.lead == Some(lead)
+    None => false
+  }
+}
+
+test "browse_press never sets show in list, tree, or columns while keeping chosen and columns go" {
+  // List view: clicking file and folder selects without show or go.
+  let list_p = dbp_place("list", "")
+  let list_file = browse_press(list_p, db_none(""), "", "b.txt", false, false)
+  dbp_must(dbp_chosen_is(list_file, "", ["b.txt"], "b.txt"), "list file chosen")
+  dbp_must(list_file.show.is_none(), "list file show must be None")
+  dbp_must(list_file.go.is_none(), "list file go must be None")
+
+  let list_dir = browse_press(list_p, db_none(""), "", "sub", false, false)
+  dbp_must(dbp_chosen_is(list_dir, "", ["sub"], "sub"), "list dir chosen")
+  dbp_must(list_dir.show.is_none(), "list dir show must be None")
+  dbp_must(list_dir.go.is_none(), "list dir go must be None")
+
+  // Tree view: clicking file and expanded child selects without show or go.
+  let tree_p = dbp_place("tree", "", open=["sub"])
+  let tree_file = browse_press(tree_p, db_none(""), "", "a.txt", false, false)
+  dbp_must(dbp_chosen_is(tree_file, "", ["a.txt"], "a.txt"), "tree file chosen")
+  dbp_must(tree_file.show.is_none(), "tree file show must be None")
+  dbp_must(tree_file.go.is_none(), "tree file go must be None")
+
+  let tree_child = browse_press(tree_p, db_none(""), "sub", "inner.txt", false, false)
+  dbp_must(dbp_chosen_is(tree_child, "sub", ["inner.txt"], "inner.txt"), "tree child chosen")
+  dbp_must(tree_child.show.is_none(), "tree child show must be None")
+  dbp_must(tree_child.go.is_none(), "tree child go must be None")
+
+  // Columns view: clicking file selects without show; clicking folder still sets go and keeps show None.
+  let cols_p = dbp_place("columns", "")
+  let cols_file = browse_press(cols_p, db_none(""), "", "b.txt", false, false)
+  dbp_must(dbp_chosen_is(cols_file, "", ["b.txt"], "b.txt"), "columns file chosen")
+  dbp_must(cols_file.show.is_none(), "columns file show must be None")
+  dbp_must(cols_file.go.is_none(), "columns file go must be None")
+
+  let cols_dir = browse_press(cols_p, db_none(""), "", "sub", false, false)
+  dbp_must(dbp_chosen_is(cols_dir, "", ["sub"], "sub"), "columns dir chosen")
+  dbp_must(cols_dir.go == Some(("sub", false)), "columns dir must still navigate go")
+  dbp_must(cols_dir.show.is_none(), "columns dir show must be None")
+
+  // Mod+click and Shift+click also keep show None.
+  let mod_click = browse_press(list_p, db_only("", "a.txt"), "", "c.txt", true, false)
+  dbp_must(dbp_chosen_is(mod_click, "", ["a.txt", "c.txt"], "c.txt"), "mod click chosen")
+  dbp_must(mod_click.show.is_none(), "mod click show must be None")
+
+  let shift_click = browse_press(list_p, db_only("", "a.txt"), "", "c.txt", false, true)
+  dbp_must(dbp_chosen_is(shift_click, "", ["a.txt", "b.txt", "c.txt"], "c.txt"), "shift click chosen")
+  dbp_must(shift_click.show.is_none(), "shift click show must be None")
+}
+
+test "browse_key and browse_typed keep returning show for keyboard navigation" {
+  let list_p = dbp_place("list", "")
+  let rows = browse_rows(list_p, db_none(""))
+
+  match browse_key(list_p, db_only("", "a.txt"), rows, "ArrowDown", false, false) {
+    Some(d) => dbp_must(d.show == Some(("", "b.txt")), "ArrowDown show b.txt")
+    None => panic("ArrowDown returned None")
+  }
+  match browse_key(list_p, db_only("", "b.txt"), rows, "ArrowUp", false, false) {
+    Some(d) => dbp_must(d.show == Some(("", "a.txt")), "ArrowUp show a.txt")
+    None => panic("ArrowUp returned None")
+  }
+  let (_, typed) = browse_typed(list_p, db_only("", "a.txt"), rows, "", None, "c", 100.0)
+  match typed {
+    Some(d) => dbp_must(d.show == Some(("", "c.txt")), "browse_typed show c.txt")
+    None => panic("browse_typed returned None")
+  }
+
+  let cols_p = dbp_place("columns", "")
+  let cols_rows = browse_rows(cols_p, db_none(""))
+  match browse_key(cols_p, db_only("", "sub"), cols_rows, "mod+o", false, false) {
+    Some(d) => {
+      dbp_must(d.go == Some(("sub", true)), "columns mod+o go sub")
+      dbp_must(d.show == Some(("sub", "inner.txt")), "columns mod+o show inner.txt")
+    }
+    None => panic("columns mod+o returned None")
+  }
+}

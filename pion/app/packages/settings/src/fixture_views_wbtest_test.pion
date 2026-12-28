@@ -1,0 +1,33 @@
+import "codec"
+import "collections"
+import "core_bus"
+
+// The made-up core's values of a topic the core makes as a struct are whole ones, or its pages would draw nothing.
+
+test "fixture: every made-up connect wizard is one the pages read" {
+  let whole = fn(mode : String) {
+    match fixture_topic(mode, "connectFlow", collections::ordered_map_new()) {
+      Some(v) => if core_bus::view_read("connectFlow", v.stringify()) is Option::None { panic(mode + ": " + v.stringify()) }
+      None => panic(mode + ": none")
+    }
+  }
+  let was = fx_connect_step.v
+  for step in ["team", "app", "platform", "commaBind", "platformTelegram", "telegramToken", "telegramPair", "telegramPairExpired", "platformGroup", "groupBind", "groupForm", "groupDone", "feishuScan", "feishuDone"] {
+    fx_connect_step.v = step
+    whole("settings-new-connect-" + step)
+  }
+  fx_connect_step.v = was
+}
+
+test "fixture: every made-up add-profile page, variables' editor and token form is one the pages read" {
+  let whole = fn(topic : String, mode : String) {
+    match fixture_topic(mode, topic, collections::ordered_map_new()) {
+      Some(v) => if core_bus::view_read(topic, v.stringify()) is Option::None { panic(mode + ": " + v.stringify()) }
+      None => panic(topic + " " + mode + ": none")
+    }
+  }
+  for mode in ["", "-acp", "-acp-pick", "-hermes", "-colab", "-google-colab-ways", "-google-vertex-ways", "-google-vertex-key", "-anthropic-ways", "-mistral", "-mistral-ways", "-mistral-login"] {
+    whole("profileFlow", "settings-new-profile" + mode)
+  }
+  whole("agentEnvForm", "settings-station")
+}

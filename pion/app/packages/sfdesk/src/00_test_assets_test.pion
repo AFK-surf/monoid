@@ -1,11 +1,14 @@
 // Test-only native asset registration for `sfdesk` whitebox tests.
 
+import "settings"
 import "sf_assets_native"
 import "sfapp_assets_native"
 
 fn register_sfdesk_test_assets() -> Int {
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
+  settings::register_fixture_reset()
+  register_settings_fixture()
   1
 }
 

@@ -1,0 +1,6 @@
+test "readops_core: identities_ascii_lower folds ASCII only and preserves UTF-8" {
+  assert(identities_ascii_lower("Alice@Example.COM") == "alice@example.com")
+  assert(identities_ascii_lower("ÄLICE@EXAMPLE.COM") == "Älice@example.com")
+  assert(identities_ascii_lower("用户-ABC_123") == "用户-abc_123")
+  assert(identities_ascii_lower("") == "")
+}

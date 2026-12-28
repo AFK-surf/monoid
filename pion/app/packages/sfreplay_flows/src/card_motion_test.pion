@@ -25,7 +25,7 @@ test "70-card-motion" {
     f.see("=灰色 083209", loc="src/sfreplay/flows/card_motion_test.mbt:18:5-18:24@stillfail")
     f.tap_now("=橙色 083209", loc="src/sfreplay/flows/card_motion_test.mbt:19:5-19:28@stillfail") |> ignore
     f.answered("decision.answer", 1, loc="src/sfreplay/flows/card_motion_test.mbt:20:5-20:37@stillfail")
-    // answered on screen (decision.answer): its options close as the answer comes in, one move (mbui's view/list_motion.mbt)
+    // answered on screen (decision.answer): its options close as the answer comes in, one move (Invar's view/list_motion.pion)
     f.gone("=灰色 083209", loc="src/sfreplay/flows/card_motion_test.mbt:22:5-22:25@stillfail")
     f.tap("发消息", loc="src/sfreplay/flows/card_motion_test.mbt:23:5-23:17@stillfail")
     f.type_text("再选一个 083209 card:先做哪一页 083209|首页 083209|设置页 083209")
@@ -52,7 +52,7 @@ test "70-card-motion" {
     }
     f.tap_now("=忽略", loc="src/sfreplay/flows/card_motion_test.mbt:46:5-46:21@stillfail") |> ignore
     f.answered("decision.dismiss", 1, loc="src/sfreplay/flows/card_motion_test.mbt:47:5-47:38@stillfail")
-    // let go on screen (decision.dismiss): 忽略 and the card's options close (mbui's view/list_motion.mbt)
+    // let go on screen (decision.dismiss): 忽略 and the card's options close (Invar's view/list_motion.pion)
     f.run_for(sfbase::archive_ms)
     f.gone("=忽略", loc="src/sfreplay/flows/card_motion_test.mbt:50:5-50:18@stillfail")
     f.gone("=设置页 083209", loc="src/sfreplay/flows/card_motion_test.mbt:51:5-51:26@stillfail")

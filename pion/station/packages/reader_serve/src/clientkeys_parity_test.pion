@@ -1,0 +1,82 @@
+// Pure-Pion regression tests for F-01 & P2-3: reader_serve clientKeys snapshot/delta ingestion & unique order (`serve.pion`, `serve_requests.pion`).
+
+import "base_codec"
+
+test "F-01 reader_serve: ServeRunner told JSON ingestion, unique order on delete+re-add, and bounded churn" {
+  let keys : Map[String, String] = Map::new()
+  let order : Array[String] = []
+
+  // 1) Full `clientKeys` snapshot via the exact JSON dispatch helper used by `ServeRunner::told`.
+  let snap_msg = match base_codec::json_parse("{\"clientKeys\":[[\"chat:c-a\",\"ck-a\"],[\"chat:c-b\",\"ck-b\"]]}") {
+    Ok(j) => j
+    Err(_) => panic("parse snap")
+  }
+  debug_assert(apply_told_client_keys_json(keys, order, snap_msg), "handled clientKeys snapshot")
+  let snap_json = base_codec::json_stringify(base_codec::json_arr(client_keys_map_to_json(keys, order)))
+  debug_assert(snap_json == "[[\"chat:c-a\",\"ck-a\"],[\"chat:c-b\",\"ck-b\"]]", "initial snapshot: " + snap_json)
+
+  // 2) Delete A then re-add A -> [B, A] with zero duplicate entries (P2-3).
+  let del_a = match base_codec::json_parse("{\"clientKeysDelta\":[[\"chat:c-a\",null]]}") {
+    Ok(j) => j
+    Err(_) => panic("parse del")
+  }
+  debug_assert(apply_told_client_keys_json(keys, order, del_a), "handled delete delta")
+  let readd_a = match base_codec::json_parse("{\"clientKeysDelta\":[[\"chat:c-a\",\"ck-a2\"]]}") {
+    Ok(j) => j
+    Err(_) => panic("parse readd")
+  }
+  debug_assert(apply_told_client_keys_json(keys, order, readd_a), "handled re-add delta")
+  let after_readd = base_codec::json_stringify(base_codec::json_arr(client_keys_map_to_json(keys, order)))
+  debug_assert(after_readd == "[[\"chat:c-b\",\"ck-b\"],[\"chat:c-a\",\"ck-a2\"]]", "no duplicate on delete+re-add: " + after_readd)
+  debug_assert(order.length() == 2 && keys.length() == 2, "order matches active key count")
+
+  // 3) 200 add/delete churn cycles keep `order` strictly bounded with zero tombstones.
+  for i in 0..<200 {
+    let k = "chat:c-churn-" + i.to_string()
+    let add_j = base_codec::json_obj([("clientKeysDelta", base_codec::json_arr([base_codec::json_arr([base_codec::json_str(k), base_codec::json_str("ck-" + i.to_string())])]))])
+    let rm_j = base_codec::json_obj([("clientKeysDelta", base_codec::json_arr([base_codec::json_arr([base_codec::json_str(k), base_codec::json_null()])]))])
+    debug_assert(apply_told_client_keys_json(keys, order, add_j), "add churn")
+    debug_assert(apply_told_client_keys_json(keys, order, rm_j), "rm churn")
+  }
+  debug_assert(order.length() == keys.length() && order.length() == 2, "zero tombstones after 200 churn cycles: " + order.length().to_string())
+
+  // 4) Removing all remaining keys empties `order` completely.
+  let clear_j = match base_codec::json_parse("{\"clientKeysDelta\":[[\"chat:c-a\",null],[\"chat:c-b\",null]]}") {
+    Ok(j) => j
+    Err(_) => panic("parse clear")
+  }
+  debug_assert(apply_told_client_keys_json(keys, order, clear_j), "handled clear delta")
+  debug_assert(keys.length() == 0 && order.length() == 0, "order empty when all keys removed: " + order.length().to_string())
+
+  // 5) `set.clientKeys` initial payload (parsed via `parse_json_strict` as in `ServeRunner::told`) replaces the map.
+  let set_line = "{\"set\":{\"home\":\"w1\",\"clientKeys\":[[\"chat:c-set\",\"ck-set\"]]}}"
+  let set_msg = match parse_json_strict(set_line) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("parse set line")
+  }
+  match builders_core::json_get_last(set_msg, "set") {
+    Some(set_val) => match builders_core::json_get_last(set_val, "clientKeys") {
+      Some(base_codec::Json::Arr(pairs)) => replace_client_keys_map(keys, order, pairs)
+      _ => panic("missing set.clientKeys")
+    }
+    None => panic("missing set")
+  }
+  let after_set = base_codec::json_stringify(base_codec::json_arr(client_keys_map_to_json(keys, order)))
+  debug_assert(after_set == "[[\"chat:c-set\",\"ck-set\"]]", "set.clientKeys ingested: " + after_set)
+
+  // 6) End-to-end `told` -> `read_path` ask payload wiring (`build_read_path_ask`): `ask.clientKeys` carries ingested keys.
+  let delta_line = "{\"clientKeysDelta\":[[\"chat:c-read\",\"ck-read-1\"]]}"
+  let delta_msg = match parse_json_strict(delta_line) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("parse delta line")
+  }
+  debug_assert(apply_told_client_keys_json(keys, order, delta_msg), "handled delta line")
+  let names : Map[String, String] = Map::new()
+  names.set("lin@example.com", "Lin")
+  let ask = build_read_path_ask("chats", base_codec::json_obj([]), "zh", names, ["lin@example.com"], keys, order)
+  let ask_ck = match builders_core::json_get_last(ask, "clientKeys") {
+    Some(v) => base_codec::json_stringify(v)
+    None => ""
+  }
+  debug_assert(ask_ck == "[[\"chat:c-set\",\"ck-set\"],[\"chat:c-read\",\"ck-read-1\"]]", "read_path ask carries clientKeys: " + ask_ck)
+}

@@ -141,7 +141,7 @@ test "fb44 recheck parity: 403 renewal, recheck forced refresh, 503 transient to
     fn(_ : String) -> (Int, Array[String]) { (0, []) },
     no_meta,
   )
-  debug_assert(field(r9, "state") == "failed" && field(r9, "detail") == "no Claude Code login could be read", "empty stored token + RenewFailed must fail: " + base_codec::json_stringify(r9))
+  debug_assert(field(r9, "state") == "failed" && field(r9, "detail") == words.tr("station.claudeAuth.noCredentials", []), "empty stored token + RenewFailed must fail: " + base_codec::json_stringify(r9))
 
   // 10. P2-5: Machine path + RenewFailed wraps error with station.profile.checkError.
   let r10 = claude_subscription_check_core(
@@ -157,7 +157,8 @@ test "fb44 recheck parity: 403 renewal, recheck forced refresh, 503 transient to
   )
 }
 
-test "member_report failed_turn_of parity: turns_by_end index plan, query observer, tie-break, cross-session order, non-integer notice, and error propagation" {
+test "member_report failed_turn_of parity: turns_by_end index plan, query observer, tie-break, cross-session order, non-integer notice, and error propagation" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-member-report-parity-" + station_sys::random_hex(6).unwrap_or("test")
   debug_assert(station_sys::mkdir_p(dir), "mkdir tmpdir")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -218,7 +219,7 @@ test "member_report failed_turn_of parity: turns_by_end index plan, query observ
   debug_assert(!f5.has_turn && f5.session_key == "a", "out-of-window returns first session without turn")
 
   // 6b. P1-1 wiring: NoticeReportJob::build_report uses failed_turn_of() to populate title, turn, and session context.
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u1", name: "Ada", email: "ada@example.com", role: "owner", workspace: "ws-1", home: true, device: "d1", lock_base: None, lock_proof: None,
   }
   let ask = host_mesh::MemberAsk::new(viewer, "POST", "/threads/1/report", "{}", "{\"n\":1}", 1L, host_mesh::PlaneInbox::new())
@@ -304,7 +305,8 @@ test "feedback fixed_notice and tell_fixed parity with station/test/feedback-fix
   debug_assert(err_res == Err("cloud 502"), "tell_fixed propagates cloud error")
 }
 
-test "ProfileLoginCooldown and plan_profile_login_notices parity with station/test/fb44-profile-login-notice.test.ts" {
+test "ProfileLoginCooldown and plan_profile_login_notices parity with station/test/fb44-profile-login-notice.test.ts" (w : World) {
+  station_sys::set_world(w)
   let cloud = match base_codec::json_parse("{\"origin\":\"https://app.still.fail\",\"station\":\"s\",\"workspace\":\"ws-home\",\"name\":\"willow\",\"removed_at\":null,\"joined\":[{\"workspace\":\"ws-joined\",\"name\":\"willow-joined\"}]}") { Ok(v) => v; Err(e) => panic(e) }
   let words_zh = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::product_of("") }
   let words_en = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::product_of("") }
@@ -337,6 +339,19 @@ test "ProfileLoginCooldown and plan_profile_login_notices parity with station/te
     field(n0, "text") == "账号 Claude A（Claude Code · Host A）登录已失效，请重新登录" &&
     matches_null(prop(n0, "seq")),
     "notice wire shape mismatch: " + base_codec::json_stringify(n0),
+  )
+
+  // The same words as a code, for each device to say in its language: beside `text`, before `at`.
+  let wire0 = base_codec::json_stringify(n0)
+  debug_assert(
+    wire0.contains("\"text\":\"账号 Claude A（Claude Code · Host A）登录已失效，请重新登录\",\"noticeCode\":{\"key\":\"station.notice.profileLogin\",\"args\":{\"profile\":\"Claude A\",\"runtime\":\"Claude Code\",\"station\":\"Host A\"}},\"at\":"),
+    "profileLogin code: " + wire0,
+  )
+  let (b_restricted, _) = plan_profile_login_notices_with_rollback(cloud, mk(t0, ["ws-home"], true), words_zh, ProfileLoginCooldown::new())
+  debug_assert(b_restricted.length() == 1, "restricted notified")
+  debug_assert(
+    base_codec::json_stringify(prop(b_restricted[0].1, "noticeCode")) == "{\"key\":\"station.notice.profileRestricted\",\"args\":{\"profile\":\"Claude A\",\"runtime\":\"Claude Code\",\"station\":\"Host A\"}}",
+    "profileRestricted code: " + base_codec::json_stringify(b_restricted[0].1),
   )
 
   // 2. Cooled down within 4 hours.

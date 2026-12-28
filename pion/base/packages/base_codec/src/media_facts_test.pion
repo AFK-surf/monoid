@@ -306,3 +306,69 @@ test "media_facts parses AVIF ispe, irot, and pitm/ipma primary item selection" 
   ]))])
   debug_assert(media_facts_bytes(capped).is_none(), "primary item past 256 ipma cap must return None")
 }
+
+test "JPEG SOF cannot borrow the width from the next marker" {
+  let jpg = mf_test_concat([
+    mf_test_u16_be(0xffd8), mf_test_u16_be(0xffc0), mf_test_u16_be(6),
+    mf_test_u16_be(0x0800), mf_test_u16_be(0x1001), mf_test_u16_be(0xffd9),
+  ])
+  if media_facts_bytes(jpg) is Some(_) { panic("short SOF supplied a width") }
+}
+
+test "HEIF fallback applies all quarter turns including those before ispe" {
+  let ftyp = mf_test_box("ftyp", mf_test_concat(["avif".to_bytes(), Bytes::new(4)]))
+  let ispe = mf_test_box("ispe", mf_test_concat([Bytes::new(4), mf_test_u32_be(160L), mf_test_u32_be(240L)]))
+  let angle = Bytes::new(1)
+  angle[0] = 1 as Byte
+  let turn = mf_test_box("irot", angle)
+  for item in [(mf_test_concat([turn, ispe]), 240, 160), (mf_test_concat([turn, ispe, turn]), 160, 240)] {
+    let (props, width, height) = item
+    let meta = mf_test_box("meta", mf_test_concat([Bytes::new(4), mf_test_box("iprp", mf_test_box("ipco", props))]))
+    match media_facts_bytes(mf_test_concat([ftyp, meta])) {
+      Some(f) if f.width == width && f.height == height => ()
+      _ => panic("wrong fallback rotation")
+    }
+  }
+}
+
+fn mf_test_movie(tkhd : Bytes, mvhd : Bytes, fields : Bytes) -> Option[MediaFacts] {
+  let mdia = mf_test_box("mdia", mf_test_concat([mf_test_hdlr("vide"), fields]))
+  let trak = mf_test_box("trak", mf_test_concat([tkhd, mdia]))
+  media_facts_bytes(mf_test_concat([
+    mf_test_box("ftyp", "isom".to_bytes()), mf_test_box("moov", mf_test_concat([mvhd, trak])),
+  ]))
+}
+
+test "MP4 rejects unknown track header versions" {
+  let bad = mf_test_tkhd(320, 240, 2, 65536L, 0L, 0L, 65536L)
+  if mf_test_movie(bad, Bytes::new(0), Bytes::new(0)) is Some(_) { panic("used version 2 tkhd") }
+}
+
+test "MP4 rejects invalid time headers and falls back to movie time" {
+  let track = mf_test_tkhd(320, 240, 0, 65536L, 0L, 0L, 65536L)
+  let movie = mf_test_time_box("mvhd", 1000L, 2500L, 0)
+  let short = mf_test_box("mdhd", mf_test_concat([Bytes::new(12), mf_test_u32_be(1000L)]))
+  let truncated = mf_test_concat([short, mf_test_box("free", Bytes::new(0))])
+  for media in [mf_test_box("mdhd", Bytes::new(0)), truncated, mf_test_time_box("mdhd", 1000L, 500L, 2)] {
+    match mf_test_movie(track, movie, media) {
+      Some(f) if f.duration == Some(2500L) => ()
+      _ => panic("expected movie time")
+    }
+  }
+  match mf_test_movie(track, mf_test_time_box("mvhd", 1000L, 500L, 2), Bytes::new(0)) {
+    Some(f) if f.duration is None => ()
+    _ => panic("used version 2 mvhd")
+  }
+}
+
+test "MP4 sample count cannot come from a sibling box" {
+  let track = mf_test_tkhd(320, 240, 0, 65536L, 0L, 0L, 65536L)
+  for kind in ["stsz", "stz2"] {
+    let sizes = mf_test_box(kind, Bytes::new(8))
+    let table = mf_test_box("stbl", mf_test_concat([sizes, mf_test_box("free", Bytes::new(0))]))
+    match mf_test_movie(track, Bytes::new(0), mf_test_box("minf", table)) {
+      Some(f) if f.frames is None => ()
+      _ => panic("used sibling size as frame count")
+    }
+  }
+}

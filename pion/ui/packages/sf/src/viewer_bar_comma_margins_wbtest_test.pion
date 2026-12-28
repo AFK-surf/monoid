@@ -1,0 +1,163 @@
+import "collections"
+import "ui"
+
+// The viewer's bar in Comma's look stands its way back and its tools' pill as far in from the window's sides as they
+// stand under its top (bar_keys_top less viewer_tools_pad: 4.5), as the window's keys stand from its other corner,
+// where the window's corner is less round than half of them (Windows 11's 8, square, full screen); past a Mac's 16
+// (window_corner_past: 28) as before. At rest and with the way back under the hand, every corner and the audit clean.
+
+///|
+/// A Comma-look Tester of the viewer's bar (a way back and a tools' pill of one tool) on `platform`, its window
+/// `corner` round, `inset` as said.
+fn comma_margins_tester(platform : Int, corner : Double, inset : Bool, full : Bool) -> ui::Tester {
+  let ink : ViewerInk = ViewerInk::{
+    ground: 0xF7F7FAFFL,
+    ink: 0x111111FFL,
+    muted: 0x666666FFL,
+    line: 0xE0E0E4FFL,
+    hover: 0x2427E70FL,
+    chosen: 0x2427E71FL,
+  }
+  presenters_reset()
+  let t = ui::Tester::new(fn(_c) { }, w=1280.0, h=800.0, window_corner=corner, platform=platform, corners_held=false, loc="src/controls/viewer_bar_comma_margins_wbtest.pion:tester@ui")
+  t.set_window_inset(inset)
+  t.ctx().set_full_screen(full)
+  set_comma_look(true)
+  ui::set_view_app(fn(root) {
+    // (the look set as the tree is made: a Tester puts it back as it starts. The root square and the theme the app's, so
+    // the window's corner rule holds the bar's corners to the window's, its ladder said, as in the app)
+    set_comma_look(true)
+    root.ground(.By(fn() { theme().p.bg }), loc="src/controls/viewer_bar_comma_margins_wbtest.pion:tester@ui") |> ignore
+    let tips = TipLayer::new(fn() { Some(root) })
+    viewer_bar_node(root, fn() { "整理发布清单" }, fn() { "a.png" }, fn() { "18 KB" }, fn() { "" }, fn() { false }, fn(_) { 1.0 }, fn() { 0.0 }, fn() { 1280.0 }, fn() { ink }, fn(row, tool_corner) {
+      tool_node(row, fn() { ToolSaid::{ icon: "download", label: "Download", on: false, disabled: false } }, fn() { ink }, tool_corner, fn() { }, tip=tips, loc="src/controls/viewer_bar_comma_margins_wbtest.pion:tester@ui")
+      |> ignore
+    }, fn() { }, tips, loc="src/controls/viewer_bar_comma_margins_wbtest.pion:tester@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t.draw()
+  t
+}
+
+///|
+/// What is wrong with the tester's corners and audit now, said in `at`'s words; none where all is clean.
+fn comma_margins_faults(t : ui::Tester, at : String) -> Array[String] {
+  let fails : Array[String] = []
+  if t.corner_faults().length() > 0 { fails.push("\{at}: corner faults: \{t.corner_faults().join("; ")}") }
+  if t.lit_all_faults().length() > 0 { fails.push("\{at}: \{t.lit_all_faults().length()} lit corner faults") }
+  if t.audit().length() > 0 { fails.push("\{at}: \{t.audit().length()} audit faults") }
+  fails
+}
+
+///|
+test "in Comma's look the viewer's bar stands its way back and its tools' pill as far in from the window's sides as under its top where the window's corner is less round than half of them, past a Mac's 16, every corner clean" {
+  let fails : Array[String] = []
+  // Platform, corner, inset, full screen, back inset, tools inset. A negative one for back puts close
+  // after the tools. A negative one for tools leaves room for the app's window controls on the right.
+  let top = -2.0
+  for c in [
+    (3, 8.0, true, false, top, -1.0),
+    (3, 8.0, false, false, top, -1.0),
+    (3, 0.0, true, false, top, -1.0),
+    (2, 0.0, false, false, top, -1.0),
+    (0, 0.0, false, false, top, top),
+    (0, 0.0, false, true, -1.0, top),
+    (0, 16.0, true, false, -1.0, 28.0),
+    (0, 16.0, false, false, 28.0, 28.0),
+  ] {
+    let (platform, corner, inset, full, want_back, want_tools) = c
+    let at = "platform=\{platform} corner=\{corner} inset=\{inset} full=\{full}"
+    let t = comma_margins_tester(platform, corner, inset, full)
+    let edge = bar_keys_top() - viewer_tools_pad
+    if (edge - 4.5).abs() > 0.01 { fails.push("\{at}: the bar's top edge \{edge}, want 4.5") }
+    let (bx, by, bw, bh) = t.get(.Button, label="整理发布清单").rect
+    if !(bw == 28.0 && bh == 28.0) { fails.push("\{at}: way back's key \{bw}x\{bh}") }
+    // (the key stands viewer_tools_pad in its group: the group at the bar's top edge)
+    let (bx, by) = (bx - viewer_tools_pad, by - viewer_tools_pad)
+    if (by - edge).abs() > 0.01 { fails.push("\{at}: way back's top \{by}, want \{edge}") }
+    if want_back == -1.0 {
+      let right = 1280.0 - bx - bw - 2.0 * viewer_tools_pad
+      let want = if want_tools == top { edge } else { want_tools }
+      if (right - want).abs() > 0.01 { fails.push("\{at}: close right \{right}, want \{want}") }
+    } else {
+      let want = if want_back == top { edge } else { want_back }
+      if (bx - want).abs() > 0.01 { fails.push("\{at}: way back's left \{bx}, want \{want} (its top \{by})") }
+    }
+    if want_tools != -1.0 {
+      let outer = if want_tools == top { edge } else { want_tools }
+      let want = if want_back == -1.0 { outer + bw + 2.0 * viewer_tools_pad + ui::Space::px(.S2) } else { outer }
+      let pills = collections::arr_filter(t.drawn_glass_corners(), fn(g) { g.3 >= 30.0 && g.3 <= 40.0 && g.0 > 640.0 && (g.0 - bx).abs() > 0.01 })
+      if pills.length() != 1 {
+        fails.push("\{at}: \{pills.length()} tools' pills at the right")
+      } else {
+        let p = pills[0]
+        let right = 1280.0 - (p.0 + p.2)
+        if (right - want).abs() > 0.01 || (p.1 - edge).abs() > 0.01 { fails.push("\{at}: tools' pill right \{right}, top \{p.1}, want \{want} and \{edge}") }
+      }
+    }
+    for f in comma_margins_faults(t, "\{at} at rest") { fails.push(f) }
+    t.move_to(bx + viewer_tools_pad + bw / 2.0, by + viewer_tools_pad + bh / 2.0)
+    t.frame()
+    t.frame()
+    for f in comma_margins_faults(t, "\{at} the way back under the hand") { fails.push(f) }
+    set_comma_look(false)
+  }
+  if fails.length() > 0 { panic("comma viewer bar margins: " + fails.join("\n")) }
+}
+
+///|
+/// A desktop window 1280 wide with a viewer's bar whose tools are whole buttons (viewer_frame_act_node's wide bar:
+/// 全选 and 复制图片 before the doing), in Comma's look where `comma`. The Tester, drawn.
+fn bare_tools_tester(comma : Bool) -> ui::Tester {
+  presenters_reset()
+  set_viewer_host(viewer_host_default())
+  let t = ui::Tester::new(fn(_c) { }, w=1280.0, h=800.0, platform=0, corners_held=false, loc="src/controls/viewer_bar_comma_margins_wbtest.pion:bare@ui")
+  set_comma_look(comma)
+  ui::set_view_app(fn(root) {
+    set_comma_look(comma)
+    root.ground(.By(fn() { theme().p.bg }), loc="src/controls/viewer_bar_comma_margins_wbtest.pion:bare@ui") |> ignore
+    let tips = TipLayer::new(fn() { Some(root) })
+    viewer_frame_act_node(root, fn() { "Close" }, fn() { "分享图片" }, fn() { "" }, fn() { page_viewer_ink() }, fn() { "保存" }, fn() { 1280.0 }, tips, copy?=Some(fn() { "复制图片" }), on_close=fn() { }, on_act=fn() { }, wide_tools?=Some(fn(row) {
+      button_node(row, fn() { "全选" }, fn() { }, loc="src/controls/viewer_bar_comma_margins_wbtest.pion:bare@ui") |> ignore
+    }), loc="src/controls/viewer_bar_comma_margins_wbtest.pion:bare@ui")
+  }, theme=ui_theme_now)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// The drawn nodes that hold both `a`'s and `b`'s words and draw something of their own (a ground, a line, a shadow or
+/// glass), narrower than the window.
+fn frames_round(t : ui::Tester, a : String, b : String) -> Array[view::Drawn] {
+  let (ax, ay, aw, ah) = collections::opt_unwrap(t.rect_of(a))
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.rect_of(b))
+  collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
+    let holds = fn(x : Double, y : Double, w : Double, h : Double) { d.x <= x && d.y <= y && d.x + d.w >= x + w && d.y + d.h >= y + h }
+    d.w < 1000.0 && holds(ax, ay, aw, ah) && holds(bx, by, bw, bh) && (d.ground != 0L || d.edge.0 > 0.0 || d.shadow.2 != 0L || d.glass is Some(_))
+  })
+}
+
+///|
+test "viewer's wide bar in Comma's look: whole buttons as its tools stand bare in a row 8 apart, no frame round them; still.fail's own keeps its capsule" {
+  let t = bare_tools_tester(true)
+  let buttons = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
+    d.edge.0 > 0.0 && (collections::opt_unwrap(t.rect_of("全选")).0 >= d.x && collections::opt_unwrap(t.rect_of("全选")).0 <= d.x + d.w && d.w < 200.0 || collections::opt_unwrap(t.rect_of("复制图片")).0 >= d.x && collections::opt_unwrap(t.rect_of("复制图片")).0 <= d.x + d.w && d.w < 200.0)
+  })
+  let (ax, ay, _, _) = collections::opt_unwrap(t.rect_of("全选"))
+  let (cx, cy, _, _) = collections::opt_unwrap(t.rect_of("复制图片"))
+  let of = fn(x : Double, y : Double) { collections::arr_filter(buttons, fn(d) { d.x <= x && x <= d.x + d.w && d.y <= y && y <= d.y + d.h }) }
+  let all = of(ax, ay)
+  let copy = of(cx, cy)
+  if all.length() != 1 || copy.length() != 1 { panic("buttons not found: \{all.length()} \{copy.length()}") }
+  if all[0].h != 32.0 || copy[0].h != 32.0 { panic("buttons not 32 high: \{all[0].h} \{copy[0].h}") }
+  let apart = copy[0].x - (all[0].x + all[0].w)
+  if (apart - 8.0).abs() > 0.01 { panic("buttons \{apart} apart") }
+  if frames_round(t, "全选", "复制图片").length() != 0 { panic("a frame round the buttons in Comma's look") }
+  if !(t.audit() == []) { panic("audit: \{t.audit().length()}") }
+  t.dispose()
+  let own = bare_tools_tester(false)
+  if frames_round(own, "全选", "复制图片").length() == 0 { panic("still.fail's own capsule gone") }
+  own.dispose()
+  set_comma_look(false)
+}

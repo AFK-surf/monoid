@@ -1,6 +1,7 @@
-// Streaming secret output scrubber, 1:1 aligned with `station/src/vault/scrub.ts`.
+// Best-effort streaming secret output hygiene, 1:1 aligned with `station/src/secret-run/scrub.ts`.
 // Replaces exact secret values and their common encodings (base64, base64url,
 // URL-encoded, JSON-escaped, and 3-offset base64 substrings) with `HIDDEN`.
+// Prevents accidental log leakage only — NOT a containment boundary (real containment is `proxy` mode).
 
 import "base64"
 
@@ -265,12 +266,4 @@ pub fn Scrubber::end(self : Scrubber) -> Bytes {
   let (out, _) = self.scan(self.held, true)
   self.held = Bytes::new(0)
   out
-}
-
-/// Scrub `text` of all `values` and their encoded forms.
-pub fn scrub(text : String, values : Array[String]) -> String {
-  let s = Scrubber::new(values)
-  let a = s.push(text.to_bytes())
-  let b = s.end()
-  bytes_to_string_lossless(bytes_concat(a, b))
 }

@@ -94,10 +94,6 @@ pub fn comma_thread_ts_of(task : String) -> String {
   hi.to_string() + "." + pad6(lo)
 }
 
-pub fn comma_session_key(connect_id : String, task : String) -> String {
-  connect_id + ":TASK:" + comma_thread_ts_of(task)
-}
-
 pub fn comma_seq_ts(seq : Int64) -> String {
   seq.to_string() + ".000000"
 }
@@ -164,8 +160,8 @@ fn truncate_utf8(s : String, max_bytes : Int) -> String {
   out.to_string()
 }
 
-fn clip_str(s : String, max_len : Int) -> String {
-  if s.length() <= max_len { s } else { s.slice(0, max_len) }
+fn clip_str(s : String, max_len : Int, max_bytes : Int) -> String {
+  truncate_utf8(group_cut_chars(s, max_len), max_bytes)
 }
 
 // Validates `start.memory`: `{ mode: "comma", content?: string }` (tasks.ts:24-31).
@@ -273,11 +269,11 @@ pub fn comma_question_of(card : base_codec::Json, message : String) -> Option[ba
     let idx = labels.length()
     let cfields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str("o" + idx.to_string())),
-      ("label", base_codec::json_str(clip_str(label, 100))),
+      ("label", base_codec::json_str(clip_str(label, 100, 300))),
     ]
     let detail = j_str(item, "detail").trim()
     if detail != "" {
-      cfields.push(("description", base_codec::json_str(clip_str(detail, 300))))
+      cfields.push(("description", base_codec::json_str(clip_str(detail, 300, 1000))))
     }
     if j_bool(item, "recommended", false) {
       cfields.push(("recommended", base_codec::json_bool(true)))
@@ -289,9 +285,9 @@ pub fn comma_question_of(card : base_codec::Json, message : String) -> Option[ba
   let eff_prompt = if line != "" { line } else { labels.join(" / ") }
   Some(base_codec::json_obj([
     ("type", base_codec::json_str("question")),
-    ("prompt", base_codec::json_str(clip_str(eff_prompt, 600))),
+    ("prompt", base_codec::json_str(clip_str(eff_prompt, 600, 2000))),
     ("choices", base_codec::json_arr(choices)),
-    ("multi_select", base_codec::json_bool(false)),
+    ("multi_select", base_codec::json_bool(j_bool(card, "multiple", false))),
     ("allow_other", base_codec::json_bool(true)),
   ]))
 }
@@ -409,16 +405,16 @@ fn task_record_from_json(task_key : String, j : base_codec::Json) -> Result[Comm
   })
 }
 
-fn load_strict_unlocked(path : String) -> Result[CommaTasksStore, String] {
-  let empty = CommaTasksStore::{ path: path, by_connect: Map::new() }
-  let sp = ptr_alloc(8L)
-  let mp = ptr_alloc(8L)
-  let st = hc_path_stat(path.as_cstr(), 1, sp, mp)
-  ptr_free(sp)
-  ptr_free(mp)
+// The file's connects, each with its Tasks as they stand in it; none where there is no file.
+fn read_tasks_fields(path : String) -> Result[Array[(String, base_codec::Json)], String] {
+  let sp = unsafe { ptr_alloc(8L) }
+  let mp = unsafe { ptr_alloc(8L) }
+  let st = unsafe { hc_path_stat(path.as_cstr(), 1, sp, mp) }
+  unsafe { ptr_free(sp) }
+  unsafe { ptr_free(mp) }
   // Only ENOENT (-2 on Linux and macOS) maps to an empty store; all other -errno fail closed.
   if st == -2 {
-    return Ok(empty)
+    return Ok([])
   }
   if st < 0 {
     return Err("failed to stat " + path + " (errno " + (-st).to_string() + ")")
@@ -431,23 +427,28 @@ fn load_strict_unlocked(path : String) -> Result[CommaTasksStore, String] {
     Ok(j) => j
     Err(e) => return Err("corrupt " + path + ": " + e)
   }
-  let top_fields = match root {
-    Obj(fs) => fs
-    _ => return Err("corrupt " + path + ": root must be a JSON object")
+  match root {
+    Obj(fs) => Ok(fs)
+    _ => Err("corrupt " + path + ": root must be a JSON object")
   }
+}
+
+fn connect_tasks_fields(path : String, connect : (String, base_codec::Json)) -> Result[Array[(String, base_codec::Json)], String] {
+  match connect.1 {
+    Obj(fs) => Ok(fs)
+    _ => Err("corrupt " + path + ": connect entry " + connect.0 + " must be an object")
+  }
+}
+
+fn load_strict_unlocked(path : String) -> Result[CommaTasksStore, String] {
   let by_connect : Map[String, Map[String, CommaTaskRecord]] = Map::new()
-  for pair in top_fields {
-    let cid = pair.0
-    let cfields = match pair.1 {
-      Obj(fs) => fs
-      _ => return Err("corrupt " + path + ": connect entry " + cid + " must be an object")
-    }
+  for pair in read_tasks_fields(path)? {
     let cmap : Map[String, CommaTaskRecord] = Map::new()
-    for tpair in cfields {
+    for tpair in connect_tasks_fields(path, pair)? {
       let rec = task_record_from_json(tpair.0, tpair.1)?
       cmap.set(tpair.0, rec)
     }
-    by_connect.set(cid, cmap)
+    by_connect.set(pair.0, cmap)
   }
   Ok(CommaTasksStore::{ path: path, by_connect: by_connect })
 }
@@ -483,19 +484,6 @@ pub fn CommaTasksStore::load_strict(_w : World, path : String) -> Result[CommaTa
 pub fn CommaTasksStore::get(self : CommaTasksStore, connect_id : String, task : String) -> Option[CommaTaskRecord] {
   match self.by_connect.get(connect_id) {
     Some(cmap) => cmap.get(task)
-    None => None
-  }
-}
-
-pub fn CommaTasksStore::by_thread(self : CommaTasksStore, connect_id : String, thread_ts : String) -> Option[CommaTaskRecord] {
-  match self.by_connect.get(connect_id) {
-    Some(cmap) => {
-      for tid in cmap.keys() {
-        let rec = cmap[tid]
-        if rec.thread_ts == thread_ts { return Some(rec) }
-      }
-      None
-    }
     None => None
   }
 }
@@ -568,15 +556,12 @@ pub fn comma_memory_by_session(path : String, key : String) -> Option[CommaTaskM
   let connect_id = key.slice(0, idx)
   let thread_ts = key.slice(idx + marker.length(), key.length())
   if thread_ts == "" { return None }
-  match CommaTasksStore::load_strict_path(path) {
-    Ok(st) => match st.by_thread(connect_id, thread_ts) {
-      Some(rec) => match rec.start.memory {
-        Some(m) => Some(m)
-        None => Some(CommaTaskMemory::{ mode: "comma", content: "" })
-      }
+  match comma_task_by_thread(path, connect_id, thread_ts) {
+    Ok(Some(rec)) => match rec.start.memory {
+      Some(m) => Some(m)
       None => Some(CommaTaskMemory::{ mode: "comma", content: "" })
     }
-    Err(_) => Some(CommaTaskMemory::{ mode: "comma", content: "" })
+    _ => Some(CommaTaskMemory::{ mode: "comma", content: "" })
   }
 }
 
@@ -751,23 +736,6 @@ pub fn comma_tasks_mark_left(
             Err(e) => Err(e)
           }
         }
-      }
-    }
-  }
-  COMMA_TASKS_LOCK.unlock()
-  res
-}
-
-pub fn comma_tasks_forget(path : String, connect_id : String) -> Result[Unit, String] {
-  let _ = COMMA_TASKS_LOCK.lock()
-  let res = match load_strict_unlocked(path) {
-    Err(e) => Err(e)
-    Ok(st) => {
-      if st.by_connect.get(connect_id).is_some() {
-        let _ = st.by_connect.remove(connect_id)
-        save_atomic_unlocked(st)
-      } else {
-        Ok(())
       }
     }
   }

@@ -1,0 +1,15 @@
+// The notice of a start whose message is held (`startFailed` beside `pending`), as its chat offers it: the station's own
+// retry to stop while it waits for that, 重试 once it is left for a person, by that retry spent or cancelled.
+
+test "a held start's notice offers to stop its station's own retry, and 重试 only once that is given up on or cancelled" {
+  let held = ",\"process\":\"cold\",\"startFailed\":true,\"pending\":1"
+  for detail in ["network: reset", "overloaded: 529", "borrow_not_lent: its station did not answer"] {
+    let waiting = nc_turn("failed", detail).replace("\"endedAt\"", "\"declared\":\"waiting\",\"waitSeconds\":30,\"endedAt\"")
+    let (again, retry, _, _, _) = nc_mark_of(nc_agent(waiting, more=held))
+    nc_must(again == None && retry == Some("k"), detail + ": waits for its station, never left for a person")
+  }
+  let (again, retry, _, _, _) = nc_mark_of(nc_agent(nc_turn("failed", "network: reset"), more=held))
+  nc_must(again == Some("k") && retry == None, "its tries spent: 重试")
+  let (again, retry, _, _, _) = nc_mark_of(nc_agent(nc_turn("failed", "other: stopped while waiting"), more=held))
+  nc_must(again == Some("k") && retry == None, "its own retry cancelled: 重试")
+}

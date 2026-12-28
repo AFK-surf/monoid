@@ -1,0 +1,140 @@
+// The preference row cache (`store`'s `CACHE_WORKSPACE_PREF`) and the vault's and usual choices' logical generations
+// kept across a write of one preference, on real SQLite (`sqlite_shell`): one written beside an open deferred batch
+// holding stations' positions (`heard_stage_in_soon`), which commits first; one written in a burst's transaction
+// (`put_workspace_pref_in_burst`, a lock's state), whose rollback leaves nothing of it read back.
+
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let WPK_KEYS : Int = 25
+let WPK_READ : String = "SELECT json FROM workspace_pref"
+
+fn wpk_must(ok : Bool, why : String) -> Unit {
+  if !ok { panic("workspace_pref keep: " + why) }
+}
+
+fn wpk_ok[T](r : sql::SqlResult[T], why : String) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("workspace_pref keep: " + why + ": " + e.message)
+  }
+}
+
+fn wpk_count(sh : sqlite_shell::SqliteShell, start : Int, head : String) -> Int {
+  let mut n = 0
+  for i in start..<sh.ran.length() {
+    if sh.ran[i].starts_with(head) { n += 1 }
+  }
+  n
+}
+
+fn wpk_key(i : Int) -> String {
+  "place:" + i.to_string()
+}
+
+/// A core whose 25 preferences are written and read once (kept in the row cache).
+fn wpk_core(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  let core = or_core(rt, sh, name)
+  let _ = core.db.flush_soon()
+  wpk_must(store::row_cache_trusted(core.db), "a verified account handle")
+  for i in 0..<WPK_KEYS {
+    wpk_ok(store::put_workspace_pref(core.db, "ws", wpk_key(i), "\"v" + i.to_string() + "\""), "put")
+  }
+  wpk_ok(store::put_workspace_pref(core.db, "ws", "lock", "{\"head\":\"h0\"}"), "put lock")
+  wpk_ok(store::put_workspace_pref(core.db, "ws", "lockSafe", "true"), "put lockSafe")
+  core.db.invalidate_caches()
+  for i in 0..<WPK_KEYS {
+    wpk_must(wpk_ok(store::get_workspace_pref(core.db, "ws", wpk_key(i)), "get") == Some("\"v" + i.to_string() + "\""), "read " + i.to_string())
+  }
+  let _ = wpk_ok(store::get_workspace_pref(core.db, "ws", "lock"), "get lock")
+  core
+}
+
+/// The 25 read again: how many statements read the table.
+fn wpk_read_all(core : ClientCore, sh : sqlite_shell::SqliteShell) -> Int {
+  let start = sh.ran.length()
+  for i in 0..<WPK_KEYS {
+    wpk_must(wpk_ok(store::get_workspace_pref(core.db, "ws", wpk_key(i)), "get") == Some("\"v" + i.to_string() + "\""), "read again " + i.to_string())
+  }
+  wpk_count(sh, start, WPK_READ)
+}
+
+/// A deferred batch open with a station's position held for its commit.
+fn wpk_hold(core : ClientCore, rt : effect::Runtime, id : String) -> Unit {
+  wpk_ok(store::heard_put_soon(core.db, "ws", "ws/a", id, heard_commit_timer(rt)), "heard")
+  wpk_must(core.db.has_soon_open() && store::heard_pending_count(core.db) == 1, "a position held for an open batch")
+}
+
+test "workspace_pref keep: a preference written or deleted beside a batch holding positions keeps the others read, no statement" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = wpk_core(rt, sh, "pref-keep-soon")
+  wpk_must(wpk_read_all(core, sh) == 0, "kept")
+  let vault = store::vault_pref_gen(core.db)
+  let usual = store::choice_usual_pref_gen(core.db)
+  wpk_hold(core, rt, "af.1")
+  wpk_ok(store::put_workspace_pref(core.db, "ws", "choice:last", "\"x\""), "put")
+  wpk_must(!core.db.has_soon_open() && store::heard_pending_count(core.db) == 0, "the batch committed with its position")
+  wpk_must(wpk_read_all(core, sh) == 0, "put: the others still kept")
+  wpk_must(store::vault_pref_gen(core.db) == vault && store::choice_usual_pref_gen(core.db) == usual, "put: vault and usual choices stand")
+  wpk_must(store::heard_read(core.db, "ws", "ws/a") == Some("af.1"), "the position written")
+  wpk_hold(core, rt, "af.2")
+  wpk_ok(store::delete_workspace_pref(core.db, "ws", "choice:last"), "delete")
+  wpk_must(wpk_read_all(core, sh) == 0, "delete: the others still kept")
+  wpk_must(store::vault_pref_gen(core.db) == vault && store::choice_usual_pref_gen(core.db) == usual, "delete: vault and usual choices stand")
+  wpk_must(wpk_ok(store::get_workspace_pref(core.db, "ws", "choice:last"), "get") == None, "deleted")
+  core.db.invalidate_caches()
+  wpk_must(store::heard_read(core.db, "ws", "ws/a") == Some("af.2"), "the position durable")
+  sh.dispose()
+}
+
+test "workspace_pref keep: a lock's preferences written in a burst keep the others read; rolled back, the old read back" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = wpk_core(rt, sh, "pref-keep-burst")
+  let vault = store::vault_pref_gen(core.db)
+  let usual = store::choice_usual_pref_gen(core.db)
+  wpk_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match store::put_workspace_pref_in_burst(b, "ws", "lock", "{\"head\":\"h1\"}") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    store::delete_workspace_pref_in_burst(b, "ws", "lockSafe")
+  }), "burst")
+  wpk_must(wpk_read_all(core, sh) == 0, "the others still kept")
+  wpk_must(store::vault_pref_gen(core.db) != vault && store::choice_usual_pref_gen(core.db) == usual, "a lock's key moves the vault's alone")
+  let start = sh.ran.length()
+  wpk_must(wpk_ok(store::get_workspace_pref(core.db, "ws", "lock"), "get") == Some("{\"head\":\"h1\"}"), "the lock as written")
+  wpk_must(wpk_ok(store::get_workspace_pref(core.db, "ws", "lockSafe"), "get") == None, "lockSafe gone")
+  wpk_must(wpk_count(sh, start, WPK_READ) == 0, "read of what is kept")
+  // (beside an open batch: a savepoint of it, kept the same)
+  wpk_hold(core, rt, "af.3")
+  wpk_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::put_workspace_pref_in_burst(b, "ws", "lockPending", "[]")
+  }), "burst beside a batch")
+  wpk_must(wpk_read_all(core, sh) == 0, "beside a batch: the others still kept")
+  // (rolled back: what it wrote never read back)
+  let failed = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match store::put_workspace_pref_in_burst(b, "ws", "lock", "{\"head\":\"h2\"}") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    match store::delete_workspace_pref_in_burst(b, "ws", wpk_key(0)) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    match b.run("INSERT INTO no_such_table (x) VALUES (1)") {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  })
+  wpk_must(failed is sql::SqlResult::Err(_), "the burst failed")
+  wpk_must(wpk_ok(store::get_workspace_pref(core.db, "ws", "lock"), "get") == Some("{\"head\":\"h1\"}"), "the lock as before")
+  wpk_must(wpk_ok(store::get_workspace_pref(core.db, "ws", wpk_key(0)), "get") == Some("\"v0\""), "the deleted one back")
+  wpk_must(wpk_ok(store::get_workspace_pref(core.db, "ws", "lockPending"), "get") == Some("[]"), "the burst before it kept")
+  core.db.invalidate_caches()
+  wpk_must(wpk_ok(store::get_workspace_pref(core.db, "ws", "lock"), "get") == Some("{\"head\":\"h1\"}"), "durable as before")
+  sh.dispose()
+}

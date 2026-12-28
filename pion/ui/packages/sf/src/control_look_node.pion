@@ -53,6 +53,14 @@ pub fn ControlLook::new(ground? : headless::StateStyle[Int64], ground_over? : he
 // moved to 00_init_order.pion: control_off_alpha
 
 ///|
+/// What words that cannot be pressed now are drawn in, whatever they are in while they can (a button's, an action's in a
+/// line): the text's ink as clear as any control is then, so they are read still, on any ground. Theirs alone goes to
+/// it: a solid ground faded together with its words turns a muddy grey they are lost in.
+pub fn off_ink() -> Int64 {
+  alpha(theme().p.text, control_off_alpha)
+}
+
+///|
 /// States `s` as the theme answers the hand now: a finger rests on nothing, so nothing is hovered under one.
 pub fn control_state_seen(s : headless::ControlState) -> headless::ControlState {
   match ui::pointing() {

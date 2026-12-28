@@ -194,3 +194,81 @@ test "P1-15 + P2-12: concurrent new terminals have distinct session keys and tak
   }
   terminal_sessions.clear()
 }
+
+///|
+/// How wide the ground under the words an input method composes is drawn in the terminal (0: none composed shown).
+fn terminal_composed_w(t : ui::Tester) -> Double {
+  let near = fn(a : Double, b : Int) { (a - b.to_double() / 255.0).abs() < 0.002 }
+  for d in t.drawn_instances() {
+    if d[5] == 0.0 && near(d[8], 0x25) && near(d[9], 0x28) && near(d[10], 0x30) && near(d[11], 0xF8) {
+      return d[2]
+    }
+  }
+  0.0
+}
+
+///|
+/// The words composed let go of by the input method, and the frames the app then asks for drawn.
+fn terminal_composed_gone(t : ui::Tester) -> Unit {
+  t.text_told("", t.time())
+  t.run_as_host(100.0, skip_unasked=true)
+}
+
+///|
+// (what is drawn alone: a terminal reads the words composed each time it is drawn, so this says nothing of what follows
+// them by a subscription)
+test "a terminal made as the app runs draws the words an input method composes right: shown, as wide as they are, gone" {
+  sf::presenters_reset()
+  sfbase::reset()
+  terminal_sessions.clear()
+  let streams : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let base = sfbase::made_source()
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(_, _, done) { done(Ok(codec::Json::Object(collections::ordered_map_new()))) },
+    stream: fn(_, _, _, on_val, _) {
+      streams.push(on_val)
+      streams.length()
+    },
+  }
+  let shown = signals::signal(false)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.show(at_once=true, fn() { shown.get() }, fn(p) {
+      p.width(.Is(Some(1000.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(800.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-a", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, in_tab=true)
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=1000.0, h=800.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion:1@stillfail")
+  t.frame()
+  // (twice: the terminal's nodes made anew each time, long after the window's first frame)
+  for round in 0..<2 {
+    let before = streams.length()
+    shown.set(true)
+    t.frame()
+    if streams.length() <= before { panic("showing \{round}: the terminal asked for no stream") }
+    let on_val = streams[streams.length() - 1]
+    on_val(codec::Json::Object(collections::ordered_map_from_array([
+      ("terminal", codec::Json::String("term-a")),
+      ("state", codec::Json::Object(collections::ordered_map_from_array([
+        ("phase", codec::Json::String("live")),
+        ("cols", codec::Json::Number(40.0, Option::None)),
+        ("rows", codec::Json::Number(12.0, Option::None)),
+        ("may", codec::Json::True),
+        ("types", codec::Json::True),
+      ]))),
+    ])), Option::None)
+    t.run_for(ui::move_most_ms)
+    if !t.key_catching() { panic("showing \{round}: the terminal has not the keyboard's focus") }
+    if terminal_composed_w(t) != 0.0 { panic("showing \{round}: words shown as composed before any are") }
+    t.compose("n")
+    let one = terminal_composed_w(t)
+    if one <= 0.0 { panic("showing \{round}: the first word composed is not shown") }
+    t.compose("nih")
+    let three = terminal_composed_w(t)
+    if (three - 3.0 * one).abs() > 0.5 { panic("showing \{round}: three letters composed are shown \{three} wide, one \{one}") }
+    terminal_composed_gone(t)
+    if terminal_composed_w(t) != 0.0 { panic("showing \{round}: the words composed stay once they are gone") }
+    shown.set(false)
+    t.frame()
+  }
+  terminal_sessions.clear()
+}

@@ -16,10 +16,7 @@ from pathlib import Path
 REPO = Path(os.environ.get('STILLFAIL_REPO_ROOT') or Path(__file__).resolve().parents[1])
 # Another cloud's (STILLFAIL_CLOUD, cloud/deploy.py CLOUDS) is a build of its own, its artifact named after it.
 CLOUD = os.environ.get('STILLFAIL_CLOUD', '')
-ARTIFACT = f'{CLOUD}-cloud-web' if CLOUD else 'cloud-web'
-# A pure-Pion web's (STILLFAIL_UI=pion: pipeline.yml's WEB_UI, stable.yml's plan's ui) is named apart, cloud-web-pion-<sha>.
-if os.environ.get('STILLFAIL_UI') == 'pion':
-    ARTIFACT += '-pion'
+ARTIFACT = f'{CLOUD}-cloud-web-pion' if CLOUD else 'cloud-web-pion'
 
 def gh(*args):
     return json.loads(subprocess.check_output(['gh', *args], text=True))
@@ -37,15 +34,18 @@ else:
     sha = deployed.get('revision', '')
 if not re.fullmatch(r'[0-9a-f]{40}', sha):
     raise SystemExit('The beta site does not name a full revision; refusing to guess its build.')
-runs = gh('run', 'list', '-R', 'AFK-surf/monoid', '-w', 'pipeline', '--branch', 'main', '--commit', sha, '--limit', '20', '--json', 'databaseId,conclusion')
-for run in runs:
-    if args.revision and run['conclusion'] != 'success':
+# By the artifact's name, not through the commit's runs: main's half-hourly runs that had nothing to release outnumber
+# the one that built it.
+for artifact in gh('api', f'repos/AFK-surf/monoid/actions/artifacts?name={ARTIFACT}-{sha}&per_page=100')['artifacts']:
+    if artifact['expired']:
         continue
-    artifacts = gh('api', f"repos/AFK-surf/monoid/actions/runs/{run['databaseId']}/artifacts")['artifacts']
-    if not any(a['name'] == f'{ARTIFACT}-{sha}' and not a['expired'] for a in artifacts):
+    run = gh('api', f"repos/AFK-surf/monoid/actions/runs/{artifact['workflow_run']['id']}")
+    if (run['path'] != '.github/workflows/pipeline.yml' or run['head_branch'] != 'main' or run['head_sha'] != sha
+            or run['head_repository']['full_name'] != 'AFK-surf/monoid'
+            or (args.revision and run['conclusion'] != 'success')):
         continue
     with tempfile.TemporaryDirectory(prefix='stillfail-promote-') as directory:
-        subprocess.run(['gh', 'run', 'download', str(run['databaseId']), '-R', 'AFK-surf/monoid', '-n', f'{ARTIFACT}-{sha}', '-D', directory], check=True)
+        subprocess.run(['gh', 'run', 'download', str(run['id']), '-R', 'AFK-surf/monoid', '-n', f'{ARTIFACT}-{sha}', '-D', directory], check=True)
         metadata = json.loads((Path(directory) / 'build.json').read_text())
         if metadata.get('revision') != sha or (deployed is not None and metadata != deployed):
             raise SystemExit('Artifact metadata differs from the deployed beta build.')

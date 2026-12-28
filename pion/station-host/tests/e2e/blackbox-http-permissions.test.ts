@@ -11,7 +11,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
@@ -100,7 +100,7 @@ test("blackbox HTTP: POST /permissions/request enforces viewer 403, validates gr
       for (const args of [{}, { request: "capture" }, { request: "nonexistent-grant" }]) {
         const r = await call("tools/call", { name: "permissions", arguments: args });
         assert.ok(!r.error, JSON.stringify(r));
-        assert.equal(r.result.content[0].text, "This station is not a Mac with still.fail Helper: there is nothing to grant here.", JSON.stringify(args));
+        assert.equal(r.result.content[0].text, "This station is not a Mac with the Helper app: there is nothing to grant here.", JSON.stringify(args));
       }
     }
   } finally {

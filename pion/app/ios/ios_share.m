@@ -1,6 +1,6 @@
 // The iOS app's share extension (the system's share sheet: "Share.appex" in the app's PlugIns, built by scripts/ios.sh
-// when the app names one: MBUI_IOS_SHARE_PLIST). What another app shares (words, a link, pictures and files) is kept
-// for the app in the inbox the two share (their app group's container, its Info.plist's MBUIAppGroup:
+// when the app names one: INVAR_IOS_SHARE_PLIST). What another app shares (words, a link, pictures and files) is kept
+// for the app in the inbox the two share (their app group's container, its Info.plist's InvarAppGroup:
 // share-inbox/<when>/, share.json written last), and the person is told to open the app, which takes it the next
 // time it comes to the front (ios_app.m's shared_in) and shows it as Android's app shows what is shared to it. A share
 // extension cannot open its app itself; it says so in the app's own words, in the person's language (its
@@ -34,10 +34,10 @@ static NSString *words(NSString *key, NSString *otherwise) {
   return [s stringByReplacingOccurrencesOfString:@"still.fail" withString:name];
 }
 
-// the app's page ground, light and dark (its Info.plist's MBUIGround, "#RRGGBB,#RRGGBB", as the app's own), else the
+// the app's page ground, light and dark (its Info.plist's InvarGround, "#RRGGBB,#RRGGBB", as the app's own), else the
 // system's
 static UIColor *ground(void) {
-  NSString *g = setting(@"MBUIGround", @"");
+  NSString *g = setting(@"InvarGround", @"");
   NSArray<NSString *> *two = [g componentsSeparatedByString:@","];
   if (two.count != 2) return UIColor.systemBackgroundColor;
   unsigned light = 0, dark = 0;
@@ -60,12 +60,13 @@ static NSString *safe_name(NSString *n, NSString *otherwise) {
 }
 
 // A HEIC picture as JPEG (as the other apps read the library's: the photo picker's Compatible), written to `to`; NO when
-// it is no HEIC or could not be.
-static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
+// it is no HEIC or could not be. Report the source format even when the file needs no conversion.
+static BOOL heic_as_jpeg(NSURL *from, NSURL *to, UTType **encoded) {
   CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)from, NULL);
   if (!src) return NO;
   NSString *type = (__bridge NSString *)CGImageSourceGetType(src);
   UTType *t = type ? [UTType typeWithIdentifier:type] : nil;
+  *encoded = t;
   BOOL ok = NO;
   if (t && ([t conformsToType:UTTypeHEIC] || [t conformsToType:UTTypeHEIF])) {
     CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)to, (__bridge CFStringRef)UTTypeJPEG.identifier, 1, NULL);
@@ -141,7 +142,7 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
 // What is shared, into the inbox: its words (an item's text, a link's address after them, a title), its files (each
 // attachment that is neither, by its own name); share.json last, so the app never takes half of one.
 - (void)take {
-  NSString *group = setting(@"MBUIAppGroup", @"");
+  NSString *group = setting(@"InvarAppGroup", @"");
   NSURL *box = group.length ? [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group] : nil;
   if (!box) {
     NSLog(@"share: no container for the app group %@", group);
@@ -151,7 +152,7 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
   NSString *stamp = [NSString stringWithFormat:@"%.0f-%u", NSDate.date.timeIntervalSince1970 * 1000, arc4random()];
   NSURL *dir = [[box URLByAppendingPathComponent:@"share-inbox" isDirectory:YES] URLByAppendingPathComponent:stamp isDirectory:YES];
   [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
-  NSMutableArray<NSString *> *texts = [NSMutableArray new];
+  NSMutableDictionary<NSNumber *, id> *textParts = [NSMutableDictionary new];
   NSMutableArray<NSDictionary *> *files = [NSMutableArray new];
   // what could not be kept, each `{n, name}` (named in the order shared)
   NSMutableArray<NSDictionary *> *lost = [NSMutableArray new];
@@ -162,7 +163,7 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
   for (NSExtensionItem *item in self.extensionContext.inputItems) {
     if (item.attributedContentText.string.length) {
       @synchronized(lock) {
-        [texts addObject:item.attributedContentText.string];
+        textParts[@(order++)] = item.attributedContentText.string;
       }
     }
     if (item.attributedTitle.string.length) title = item.attributedTitle.string;
@@ -181,9 +182,7 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
         [p loadObjectOfClass:NSURL.class completionHandler:^(NSURL *u, NSError *e) {
           if (!u.absoluteString.length) missed(UTTypeURL.localizedDescription ?: @"URL");
           @synchronized(lock) {
-            // (a link the words already say whole, once)
-            if (u.absoluteString.length && !mb_share_link_said([texts componentsJoinedByString:@"\n"], u.absoluteString))
-              [texts addObject:u.absoluteString];
+            if (u.absoluteString.length) textParts[@(n)] = u;
           }
           dispatch_group_leave(g);
         }];
@@ -192,17 +191,13 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
         [p loadObjectOfClass:NSString.class completionHandler:^(NSString *s, NSError *e) {
           if (!s && e) missed(UTTypePlainText.localizedDescription ?: @"Text");
           @synchronized(lock) {
-            if (s.length) [texts addObject:s];
+            if (s.length) textParts[@(n)] = s;
           }
           dispatch_group_leave(g);
         }];
       } else {
-        // a file: the provider's own copy of it, by the type it says first (a picture as the library keeps it, a
-        // PDF, any document)
-        NSString *type = p.registeredTypeIdentifiers.firstObject ?: UTTypeData.identifier;
-        UTType *t = [UTType typeWithIdentifier:type];
-        NSString *otherwise = [@"file" stringByAppendingPathExtension:t.preferredFilenameExtension ?: @"bin"];
-        [p loadFileRepresentationForTypeIdentifier:type completionHandler:^(NSURL *url, NSError *e) {
+        mb_share_load_file(p, ^(NSURL *url, UTType *t, NSError *e) {
+          NSString *otherwise = [@"file" stringByAppendingPathExtension:t.preferredFilenameExtension ?: @"bin"];
           if (!url) {
             NSLog(@"share: a file not given: %@", e);
             missed(otherwise);
@@ -212,12 +207,14 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
             NSString *mime = t.preferredMIMEType ?: @"";
             NSURL *to = [dir URLByAppendingPathComponent:[NSString stringWithFormat:@"%d-%@", n, name]];
             NSError *ce = nil;
-            BOOL ok;
+            UTType *encoded = nil;
             NSString *jpeg = [name.stringByDeletingPathExtension stringByAppendingPathExtension:@"jpg"];
             NSURL *as = [dir URLByAppendingPathComponent:[NSString stringWithFormat:@"%d-%@", n, jpeg]];
-            if (heic_as_jpeg(url, as)) {
-              ok = YES, name = jpeg, mime = @"image/jpeg", to = as;
-            } else {
+            BOOL ok = heic_as_jpeg(url, as, &encoded);
+            if (ok || mb_share_needs_jpeg_name(name, encoded)) {
+              name = jpeg, mime = @"image/jpeg", to = as;
+            }
+            if (!ok) {
               ok = [NSFileManager.defaultManager copyItemAtURL:url toURL:to error:&ce];
             }
             // (its size said beside it: an empty file is one, which the app keeps, not one it could not read)
@@ -232,12 +229,12 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
             }
           }
           dispatch_group_leave(g);
-        }];
+        });
       }
     }
   }
   dispatch_group_notify(g, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    NSString *text = [texts componentsJoinedByString:@"\n"];
+    NSString *text = mb_share_text(textParts);
     if (!text.length && !files.count) {
       [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
       [self told:NO];

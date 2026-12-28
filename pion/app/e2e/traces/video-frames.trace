@@ -1,4 +1,4 @@
-{"env":{"MBUI_CLOUD":"http://127.0.0.1:18787","MBUI_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1795189333}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-video_frames/downloads","MBUI_PLACES_BAR":"1","MBUI_DEVICES":"1","MBUI_STATION_ROWS":"1","MBUI_HAVE_SAME":"1","MBUI_OUTLINE":"1","MBUI_CONNECT_ROWS":"1","MBUI_KEEP_CHAT":"1","MBUI_CHAT_ROW":"1","MBUI_CHATS_WINDOW":"1","MBUI_MARKS_ONE":"1","MBUI_PROFILE_ROWS":"1","MBUI_HOME_SAME":"1","MBUI_SWITCH_AHEAD":"1","MBUI_STATION_UPDATES":"1","MBUI_STATION_MOVE":"1","MBUI_TERMINALS":"1","MBUI_AGENT_RATES":"1","MBUI_SWR_VIEWS":"1","MBUI_OPEN_WHOLE":"1","MBUI_PAGE_PICTURES":"1","MBUI_START_PAGE":"1"}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:18787","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1795189333}","INVAR_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-video_frames/downloads","STILLFAIL_PLACES_BAR":"1","STILLFAIL_DEVICES":"1","STILLFAIL_STATION_ROWS":"1","STILLFAIL_HAVE_SAME":"1","STILLFAIL_OUTLINE":"1","STILLFAIL_CONNECT_ROWS":"1","STILLFAIL_KEEP_CHAT":"1","STILLFAIL_CHAT_ROW":"1","STILLFAIL_CHATS_WINDOW":"1","STILLFAIL_MARKS_ONE":"1","STILLFAIL_PROFILE_ROWS":"1","STILLFAIL_HOME_SAME":"1","STILLFAIL_SWITCH_AHEAD":"1","STILLFAIL_STATION_UPDATES":"1","STILLFAIL_STATION_MOVE":"1","STILLFAIL_TERMINALS":"1","STILLFAIL_AGENT_RATES":"1","STILLFAIL_SWR_VIEWS":"1","STILLFAIL_OPEN_WHOLE":"1","STILLFAIL_PAGE_PICTURES":"1","STILLFAIL_START_PAGE":"1"}}
 {"host":{"localStation":null}}
 {"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":""}},"w":1795189034915.766}
 {"out":{"id":2,"subscribe":{"topic":"prefs"},"keyed":true},"w":1795189034918.201}
@@ -20,7 +20,6 @@
 {"frame":339893451.5452918,"w":1795189035027.405}
 {"out":{"id":10,"call":"chats.window","params":{"scope":"01M7WSNFKBR8Q00C4FJ2VPXYCV","mine":false,"rows":30}},"w":1795189035029.622}
 {"out":{"id":9,"subscribe":{"topic":"chats","scope":"01M7WSNFKBR8Q00C4FJ2VPXYCV","mine":false},"keyed":true},"w":1795189035029.643}
-{"out":{"id":11,"subscribe":{"topic":"changelog","news":true},"keyed":true},"w":1795189035029.659}
 {"out":{"id":12,"subscribe":{"topic":"longJobs","scope":"01M7WSNFKBR8Q00C4FJ2VPXYCV"},"keyed":true},"w":1795189035029.668}
 {"out":{"id":13,"subscribe":{"topic":"lock","workspace":"01M7WSNFKBR8Q00C4FJ2VPXYCV"},"keyed":true},"w":1795189035029.676}
 {"out":{"id":14,"subscribe":{"topic":"workspaceMarks"},"keyed":true},"w":1795189035029.682}
@@ -36,14 +35,13 @@
 {"in":{"id":8,"ok":null},"w":1795189035038.504}
 {"in":{"id":10,"ok":null},"w":1795189035038.515}
 {"in":{"id":9,"value":{"stations":[{"station":"01M7WSNFKBR8Q00C4FJ2VPXYCV/413bc5f2ad1c6905c431ae6267f3595cdec07b29ad303c95b1842252329fce47"}],"days":[{"daysAgo":0,"label":"今天","items":[{"id":"chat:c-76424f9ed3d59708d8ba35f97d7018f3","session":"chat:c-76424f9ed3d59708d8ba35f97d7018f3","thread":1,"title":"端到端测试的对话","agents":[{"runtime":"claude","agentText":"默认模型"}],"last":{"seq":2,"by":{"mine":false},"preview":"你好，我是测试用的 agent"},"unread":true,"station":"01M7WSNFKBR8Q00C4FJ2VPXYCV/413bc5f2ad1c6905c431ae6267f3595cdec07b29ad303c95b1842252329fce47","stationName":"willow","people":[{"id":"alice@example.test","email":"alice@example.test","shown":{"name":"Name of alice","picture":"https://example.test/p.png","mine":true}}],"creator":{"id":"alice@example.test"},"peopleText":"你 发起","pinned":false,"swipeArchive":true,"hidden":false,"tone":"done"}]}],"more":null,"trouble":null,"members":1,"leading":"agents","glyph":{"online":1,"dim":0,"connecting":0,"failing":0,"working":0,"asleep":false,"summary":"willow","label":"1 台 station，1 台在线","running":0,"now":"暂无 agent 在运行","unit":"个 agent 正在运行"},"note":{"reading":false,"text":null,"failing":[],"empty":false},"syncing":"正在同步 · 还剩 1 个对话"}},"w":1795189035038.531}
-{"in":{"id":11,"value":{"app":"android","tabs":[],"loading":false}},"w":1795189035039.255}
 {"in":{"id":12,"value":{"groups":[],"lit":false,"ids":[]}},"w":1795189035039.286}
 {"out":{"id":24,"call":"client.focus","params":{"visible":true,"focused":true,"workspace":"01M7WSNFKBR8Q00C4FJ2VPXYCV"}},"w":1795189035052.586}
 {"out":{"id":5,"unsubscribe":true},"w":1795189035053.442}
 {"step":"# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand","w":1795189035053.452}
 {"step":"timeout 90000","w":1795189035053.456}
-{"step":"#env MBUI_VIEWER_AWAKE=1","w":1795189035053.458}
-{"step":"#env MBUI_PLATFORM=android","w":1795189035053.459}
+{"step":"#env STILLFAIL_VIEWER_AWAKE=1","w":1795189035053.458}
+{"step":"#env INVAR_PLATFORM=android","w":1795189035053.459}
 {"step":"until 端到端测试","w":1795189035053.461}
 {"step":"log do: peer createfiles 一段视频 201493 post:收到视频 201493 -- e2e-clip.mp4","w":1795189035053.554}
 {"step":"peer createfiles 一段视频 201493 post:收到视频 201493 -- e2e-clip.mp4"}

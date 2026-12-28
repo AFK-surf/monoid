@@ -1,0 +1,156 @@
+// A tunnel whose connection the other station closed is told the reason it closed it with (forward_plane.pion
+// `tunnel_ask_why`), which the endpoint's `conn.closed` says and the error of what failed here mostly does not. A mesh
+// front says it once, as the connection closes, so its link keeps it for who asks later (front_link.pion
+// `closed_whys`).
+
+import "base_codec"
+import "host_shim"
+import "mesh_door"
+
+let FCW_CLOSED : String = "{\"kind\":\"application\",\"reason\":\"peer unavailable\",\"text\":\"closed by peer: peer unavailable (code 1)\"}"
+
+// A forwarded port's tunnel to Studio, its first `through` calls answered: its plane, the port, and what leaves the
+// plane for it. (Greeted as one of the door's gateway, so what it is told is seen as the gateway words it.)
+fn fcw_tunnel(through : Int) -> (Plane, Forward, Array[String]) {
+  let p = wr_plane(wr_cloud(""))
+  p.net.endpoint = 1L
+  let f = Forward::{ session: "s1", workspace: "w1", station: "st-b", name: "Studio", port: 8080, job: "", local: 18090, listener: -1L, connections: 1, served: 0, quiet_since: 1000L, failed: "", down_until: 0L, cancelled: false, controlled: false }
+  p.forwards.insert_forward(f)
+  let ops : Array[String] = []
+  p.gate.shell_tap = Some(fn(op : String, args : String, bytes : Option[Bytes]) -> Unit {
+    if op == "tcp.write" { ops.push(match bytes { Some(b) => b.to_string().trim(); None => "" }) }
+    if op == "conn.closed" { ops.push(op + args) }
+  })
+  p.tunnel("w1", "st-b", 8080, 18090, 501L, None, 1000L, WR_SECS, greet=true, name="Studio")
+  for _ in 0..<through { fcw_answer(p, "", "{\"id\":601}", 1000L) }
+  (p, f, ops)
+}
+
+fn fcw_call(p : Plane) -> Int64 {
+  for id in p.forwards.calls.keys() { if p.forwards.calls[id] is Tunneling(_) { return id } }
+  0L
+}
+
+fn fcw_answer(p : Plane, error : String, json : String, now : Int64) -> Unit {
+  debug_assert(p.forward_completed(host_shim::ShellDone::{ id: fcw_call(p), error: error, json: json, bytes: None }, now, WR_SECS), "a call of the tunnel's")
+}
+
+fn fcw_ask(p : Plane, serial : Int64, conn : Int64) -> Unit {
+  p.front_issue(serial, mesh_door::ShellEnvelope::{ op: "conn.closed", args: base_codec::json_obj([("id", base_codec::json_int64(conn))]), bytes: None })
+}
+
+fn fcw_said(front : FrontLink, serial : Int64) -> String {
+  match fip_ready_for(front, serial) { Some(d) => if d.error != "" { "error " + d.error } else { closed_why(d, "") }; None => "no answer" }
+}
+
+test "a tunnel lost at any step says the reason the other station closed its connection with, asked of the endpoint first" {
+  // The stream opened, its head written, the answer read.
+  for through in 1..<4 {
+    let (p, f, ops) = fcw_tunnel(through)
+    fcw_answer(p, "connection lost", "{}", 1000L)
+    debug_assert(ops == ["conn.closed{\"id\":601}"] && f.failed == "", "nothing told before it is known why: " + ops.join("; "))
+    fcw_answer(p, "", FCW_CLOSED, 1100L)
+    debug_assert(ops.length() == 2 && ops[1] == "no station Studio cannot be reached: peer unavailable", "after " + through.to_string() + " calls: " + ops.join("; "))
+    debug_assert(f.failed == "station Studio cannot be reached: peer unavailable" && f.down_until == 1100L + DOWN_MS && f.connections == 0, "and its port is down a while")
+    debug_assert(fcw_call(p) == 0L, "nothing of it left")
+  }
+  let (p, _f, ops) = fcw_tunnel(0)
+  fcw_answer(p, "refused", "{}", 1000L)
+  debug_assert(ops == ["no station Studio cannot be reached: refused"], "with no connection there is nothing to ask: " + ops.join("; "))
+}
+
+test "a tunnel lost says what failed it here where the endpoint knows no reason, or does not answer by its deadline" {
+  // What a tunnel reading its answer is told, and whether its port is down: `lost`, its read failed, else the stream
+  // ended with no answer; `closed`: the endpoint's answer, None where it gives none in time.
+  let told = fn(lost : Bool, closed : Option[(String, String)]) -> (String, Bool) {
+    let (p, f, ops) = fcw_tunnel(3)
+    fcw_answer(p, if lost { "connection lost" } else { "" }, "{}", 1000L)
+    let ask = fcw_call(p)
+    debug_assert(ops.length() == 1 && ask != 0L, "asked first: " + ops.join("; "))
+    match closed {
+      Some((error, json)) => fcw_answer(p, error, json, 1100L)
+      None => {
+        p.forwards_tick(1000L + CLOSED_WHY_MS - 1L)
+        debug_assert(ops.length() == 1, "waits up to its deadline")
+        p.forwards_tick(1000L + CLOSED_WHY_MS)
+        debug_assert(!p.forward_completed(host_shim::ShellDone::{ id: ask, error: "", json: FCW_CLOSED, bytes: None }, 9000L, WR_SECS), "an answer after it is nobody's")
+      }
+    }
+    debug_assert(ops.length() == 2 && ops[1] == "no " + f.failed && f.connections == 0, "told once: " + ops.join("; "))
+    (f.failed, f.down_until > 0L)
+  }
+  let gone = Some(("no handle 601", "{}"))
+  let unsaid = Some(("", "{\"kind\":\"application\",\"reason\":\"\",\"text\":\"closed by peer: 0\"}"))
+  debug_assert(told(true, gone) == ("station Studio cannot be reached: connection lost", true), "lost, no reason known")
+  debug_assert(told(true, unsaid) == ("station Studio cannot be reached: connection lost", true), "lost, closed for no reason")
+  debug_assert(told(true, None) == ("station Studio cannot be reached: connection lost", true), "lost, no answer in time")
+  // (the station was reached and gave no answer: its port stays up)
+  let ended = "the other station ended the connection without an answer"
+  debug_assert(told(false, gone) == (ended, false), "ended, no reason known")
+  debug_assert(told(false, unsaid) == (ended, false), "ended, closed for no reason")
+  debug_assert(told(false, None) == (ended, false), "ended, no answer in time")
+  debug_assert(told(false, Some(("", FCW_CLOSED))) == ("station Studio cannot be reached: peer unavailable", true), "ended as its connection closed")
+}
+
+test "a tunnel cut while it asks why is told what cut it, once" {
+  let (p, _f, ops) = fcw_tunnel(3)
+  fcw_answer(p, "connection lost", "{}", 1000L)
+  let ask = fcw_call(p)
+  p.shut(18090)
+  debug_assert(ops.length() == 2 && ops[1] == "no forward closed", "its port closed: " + ops.join("; "))
+  debug_assert(!p.forward_completed(host_shim::ShellDone::{ id: ask, error: "", json: FCW_CLOSED, bytes: None }, 1100L, WR_SECS) && ops.length() == 2, "and no more")
+}
+
+test "a mesh front's word of why a connection closed is kept for who asks later, and for who asked as it let go of it" {
+  let (p, front) = fip_plane("fcw-kept")
+  p.front_watch_closed(7L)
+  let watch = front.next
+  fcw_ask(p, 300L, 7L)
+  let asked = front.next
+  debug_assert(asked == watch + 1L, "asked of the front while it said nothing yet")
+  p.front_line("{\"id\":" + watch.to_string() + ",\"ok\":" + FCW_CLOSED + "}")
+  p.front_line("{\"id\":" + asked.to_string() + ",\"error\":\"no handle 7\"}")
+  debug_assert(fcw_said(front, 300L) == "peer unavailable", "asked as it let go: " + fcw_said(front, 300L))
+  fcw_ask(p, 301L, 7L)
+  debug_assert(fcw_said(front, 301L) == "peer unavailable" && front.next == asked, "asked later, and not of the front again")
+
+  // One it said no reason of is asked of it, and its own words are given.
+  p.front_watch_closed(8L)
+  p.front_line("{\"id\":" + front.next.to_string() + ",\"error\":\"no such connection\"}")
+  fcw_ask(p, 302L, 8L)
+  p.front_line("{\"id\":" + front.next.to_string() + ",\"error\":\"no handle 8\"}")
+  debug_assert(fcw_said(front, 302L) == "error no handle 8", "nothing kept of it: " + fcw_said(front, 302L))
+
+  // The next front counts its connections anew: its 7 is another.
+  p.front_lost("the mesh front is gone")
+  front.control = 2L
+  front.writing = true
+  fcw_ask(p, 303L, 7L)
+  debug_assert(fcw_said(front, 303L) == "no answer" && front.queue.length() == 1, "asked of the front that is there now: " + fcw_said(front, 303L))
+}
+
+test "as many reasons of closed connections are kept as closed connections are" {
+  let (p, front) = fip_plane("fcw-most")
+  for conn in 1..<(FRONT_KEPT_MOST + 2) {
+    p.front_watch_closed(conn.to_int64())
+    p.front_line("{\"id\":" + front.next.to_string() + ",\"ok\":" + FCW_CLOSED + "}")
+  }
+  debug_assert(front.closed_whys.length() == FRONT_KEPT_MOST && !front.closed_whys.contains(1L), "the oldest let go: " + front.closed_whys.length().to_string())
+}
+
+test "through a mesh front a connection closed before its tunnel opened a stream still says why" {
+  let (p, front) = fip_plane("fcw-tunnel")
+  p.net.endpoint = 1L
+  let said : Array[String] = []
+  p.probe("w1", "st-b", 8080, fn(_ok : Bool, why : String) -> Unit { said.push(why) }, 1000L, WR_SECS)
+  let given = fn(line : String) -> Unit {
+    p.front_line("{\"id\":" + front.next.to_string() + "," + line + "}")
+    p.front_drain_with(fn(d, _now, _secs) -> Unit { let _ = p.forward_completed(d, 1000L, WR_SECS) })
+  }
+  // The dial's answer and the connection's end come together; the tunnel, told of the first, then opens its stream.
+  let dial = front.next
+  p.front_line("{\"id\":" + dial.to_string() + ",\"ok\":{\"conn\":601,\"remote\":\"st-b\"}}")
+  given("\"ok\":" + FCW_CLOSED)
+  given("\"error\":\"the connection is closed\"")
+  debug_assert(said == ["station st-b cannot be reached: peer unavailable"], said.join("; "))
+}

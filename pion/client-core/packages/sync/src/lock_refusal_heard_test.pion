@@ -1,0 +1,319 @@
+// A station's lock refusal and its `/events` stream. Safe mode turned off is known here before the station hears it:
+// the device it refuses meanwhile dials again until it is let in, with nothing more of the lock to move. A refusal
+// another request's dial met, the stream only having ended, is what the station's link and state say while it is
+// waited out, never up, and said once.
+
+import "base_codec"
+import "effect"
+import "form"
+import "mesh"
+import "views"
+
+fn lrh_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic(msg)
+  }
+}
+
+fn lrh_link(events : StationEvents) -> String {
+  match events.link_said() {
+    Some(l) => l.state + (if l.lock { " lock: " } else { ": " }) + l.message("en").unwrap_or("")
+    None => "nothing"
+  }
+}
+
+fn lrh_stop(h : R4MeshHarness, core : ClientCore, transport : MeshStationTransport) -> Unit {
+  core.stop()
+  let _ = h.rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    transport.close_k(fn(_ : effect::Exit[Unit]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = h.rt.run_ready()
+}
+
+/// The links told since they were last asked, in order, as the runtime drains them.
+fn lrh_told(core : ClientCore) -> String {
+  let out : Array[String] = []
+  for ev in core.drain_frame() {
+    match ev {
+      CoreEvent::ConnectionChanged(_, state) => out.push(lrh_state(state))
+      _ => ()
+    }
+  }
+  out.join(" ")
+}
+
+fn lrh_state(state : ConnectionState) -> String {
+  match state {
+    ConnectionState::Connected => "connected"
+    ConnectionState::Connecting => "connecting"
+    ConnectionState::Reconnecting(ms) => "reconnecting:" + ms.to_string()
+    ConnectionState::Disconnected(why) => "disconnected:" + why
+  }
+}
+
+/// A link to `lrh_link`'s words: down for the lock, naming the workspace and this device's approval code.
+fn lrh_says_code(said : String) -> Bool {
+  said.starts_with("offline lock: ") && said.contains("Workshop") && said.contains(lock_short_code(lw_pub_hex(lw_seed(99))))
+}
+
+/// The page's own word on the station: down for its lock.
+fn lrh_shown_down(core : ClientCore) -> Bool {
+  match core.station_links.get(DA_ST1) {
+    Some(l) => l.state == "offline" && l.cause == Some("lock") && core.profile_station_link(DA_ST1) == Some(false)
+    None => false
+  }
+}
+
+fn lrh_events(core : ClientCore) -> StationEvents {
+  match core.station_events(DA_ST1) {
+    Some(ev) => ev
+    None => panic("missing station stream")
+  }
+}
+
+fn lrh_hold(core : ClientCore, chain : Array[form::Json]) -> Unit {
+  match core.apply_lock_chain(chain, lw_hash(chain[0])) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+}
+
+fn lrh_off(root : form::Json) -> form::Json {
+  lw_entry(lw_keys().a1_sign, DA_WS1, 1, Some(lw_hash(root)), 1.0, "disable", form::Json::Obj([]))
+}
+
+/// A station refusing this device, which the lock held here (`root`, and turned off with `off`) does not name.
+fn lrh_refused(name : String, off : Bool) -> (R4MeshHarness, ClientCore, MeshStationTransport, form::Json) {
+  let (h, core) = b6b1b2_fixture_mesh(name)
+  let _ = core.set_device_identity(lw_pub_hex(lw_seed(99)), None)
+  let root = b6b1b2_mesh_genesis(lw_keys())
+  lrh_hold(core, if off { [root, lrh_off(root)] } else { [root] })
+  let transport = b6b1b2_attach_mesh(h, core)
+  core.start()
+  let _ = h.rt.run_ready()
+  (h, core, transport, root)
+}
+
+/// Another request's dial, met with the station's refusal.
+fn lrh_request(h : R4MeshHarness, transport : MeshStationTransport) -> Unit {
+  let _ = h.rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    transport.connect_k(fn(_ : effect::Exit[mesh::Link]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = h.rt.run_ready()
+}
+
+test "lock refusal: safe mode turned off here is dialled again in three seconds, let in once the station hears it" {
+  let (h, core, transport, _) = lrh_refused("lrh-off-soon", true)
+  lrh_must(h.dial_count[0] == 1 && transport.active_link.is_none(), "refused once: " + h.dial_count[0].to_string())
+  h.reject_code[0] = ""
+  h.rt.advance(2999)
+  lrh_must(h.dial_count[0] == 1, "the first retry waits its three seconds: " + h.dial_count[0].to_string())
+  h.rt.advance(1)
+  let _ = h.rt.run_ready()
+  lrh_must(h.dial_count[0] == 2 && transport.active_link.is_some(), "let in by its next dial: " + h.dial_count[0].to_string())
+  lrh_must(lrh_events(core).connection_state() is ConnectionState::Connected, "up: " + lrh_link(lrh_events(core)))
+  lrh_stop(h, core, transport)
+}
+
+test "lock refusal: safe mode turned off here is dialled five times fast, then as any station is, never parked" {
+  let (h, core, transport, _) = lrh_refused("lrh-off-late", true)
+  let at : Array[String] = []
+  let mut seen = 0
+  for s in 0..<181 {
+    if s > 0 { h.rt.advance(1000) }
+    while seen < h.dial_count[0] {
+      seen += 1
+      at.push(s.to_string())
+    }
+  }
+  let said = at.join(" ")
+  lrh_must(said == "0 3 9 18 30 45 105 165", "the seconds it dialled at: " + said)
+  lrh_must(!transport.is_admission_blocked_by_lock() && lrh_says_code(lrh_link(lrh_events(core))), "down, saying why: " + lrh_link(lrh_events(core)))
+  h.reject_code[0] = ""
+  h.rt.advance(45000)
+  let _ = h.rt.run_ready()
+  lrh_must(transport.active_link.is_some() && h.dial_count[0] == 9, "let in by its next dial: " + h.dial_count[0].to_string())
+  lrh_stop(h, core, transport)
+}
+
+test "lock refusal: a station of another lock stays parked though safe mode is off here" {
+  let (h, core) = b6b1b2_fixture_mesh("lrh-off-other")
+  let keys = lw_keys()
+  let _ = core.set_device_identity(lw_pub_hex(lw_seed(99)), None)
+  let root = b6b1b2_mesh_genesis(keys)
+  lrh_hold(core, [root, lrh_off(root)])
+  h.reject_extra_json[0] = lrh_other_lock("Fixture studio")
+  let transport = b6b1b2_attach_mesh(h, core)
+  core.start()
+  let _ = h.rt.run_ready()
+  h.rt.advance(180000)
+  lrh_must(h.dial_count[0] == 1 && transport.is_admission_blocked_by_lock(), "dialled once: " + h.dial_count[0].to_string())
+  let said = lrh_link(lrh_events(core))
+  lrh_must(said.starts_with("offline lock: ") && said.contains("Fixture studio") && said.contains("lock reset"), "says the other lock: " + said)
+  lrh_must(lrh_state(lrh_events(core).connection_state()) == "disconnected:awaiting_admission", "held, no retry said: " + lrh_told(core))
+  lrh_stop(h, core, transport)
+}
+
+fn lrh_other_lock(station : String) -> String {
+  let keys = lw_keys()
+  let other = lw_hash(b6b1b2_mesh_genesis(LwKeys::{ a1_base: keys.a1_base, a1_sign: lw_seed(298), a2_sign: keys.a2_sign, b_sign: keys.b_sign, web_id: keys.web_id }))
+  "\"lock\":" + base_codec::json_stringify(lock_head_json(0, other, other)) + ",\"station\":{\"name\":\"" + station + "\"}"
+}
+
+test "lock refusal: parked for safe mode, turning it off dials a station behind till it hears" {
+  let (h, core, transport, root) = lrh_refused("lrh-on-then-off", false)
+  h.rt.advance(60000)
+  lrh_must(h.dial_count[0] == 1 && transport.is_admission_blocked_by_lock(), "parked while safe mode is on: " + h.dial_count[0].to_string())
+  lrh_hold(core, [root, lrh_off(root)])
+  let _ = h.rt.run_ready()
+  lrh_must(h.dial_count[0] == 2 && transport.active_link.is_none(), "turned off: dialled at once, the station behind: " + h.dial_count[0].to_string())
+  h.reject_code[0] = ""
+  h.rt.advance(3000)
+  let _ = h.rt.run_ready()
+  lrh_must(h.dial_count[0] == 3 && transport.active_link.is_some(), "let in once it heard: " + h.dial_count[0].to_string())
+  lrh_must(lrh_events(core).connection_state() is ConnectionState::Connected, "up: " + lrh_link(lrh_events(core)))
+  lrh_stop(h, core, transport)
+}
+
+test "lock refusal: a moved lock is off by the state in force alone" {
+  let (h, core, transport, _) = b6b1b2_moved_mesh(false)
+  let state = match core.held_effective_lock(DA_WS1) {
+    Some(e) => e
+    None => panic("missing lock state")
+  }
+  lrh_must(state.moved && !b6b1b2_mesh_retry(core).off, "moved, not off: " + state.on)
+  for on in ["on", "waiting", "off"] {
+    core.lock_effective = Some(views::EffectiveLockState::{ ..state, on })
+    lrh_must(b6b1b2_mesh_retry(core).off == (on == "off"), "a moved lock " + on)
+  }
+  lrh_stop(h, core, transport)
+}
+
+/// A station up, then refusing this device: its link gone, another request's dial refused and parked. Its stream is
+/// ended by that dial taking the link's place where it is `watched`, else not ended yet.
+fn lrh_up_then_refused(name : String, watched : Bool) -> (R4MeshHarness, ClientCore, MeshStationTransport, StationEvents) {
+  let (h, core) = b6b1b2_fixture_mesh(name)
+  // (a device its lock does not hold, let in at first: the station has not heard of the lock)
+  let _ = core.set_device_identity(lw_pub_hex(lw_seed(99)), None)
+  lrh_hold(core, [b6b1b2_mesh_genesis(lw_keys())])
+  h.reject_code[0] = ""
+  let transport = b6b1b2_attach_mesh(h, core)
+  let events = lrh_events(core)
+  if !watched { events.woke.mesh_replaced_k = None }
+  core.start()
+  let _ = h.rt.run_ready()
+  lrh_must(h.dial_count[0] == 1 && h.sse_end_cbs.length() == 1 && events.connection_state() is ConnectionState::Connected,
+    "the stream is open: " + lrh_link(events))
+  let _ = lrh_told(core)
+  h.reject_code[0] = "lock_unconfirmed"
+  match transport.link() {
+    Some(l) => l.close(reason="network_switch")
+    None => panic("no link")
+  }
+  lrh_request(h, transport)
+  lrh_must(h.dial_count[0] == 2 && transport.is_admission_blocked_by_lock(), "the request's dial is refused and parks: " + h.dial_count[0].to_string())
+  (h, core, transport, events)
+}
+
+fn lrh_held(h : R4MeshHarness, core : ClientCore, events : StationEvents, told : String, what : String) -> Unit {
+  lrh_must(told == "disconnected:awaiting_admission", what + ": told once, never up: " + told)
+  h.rt.advance(60000)
+  let _ = h.rt.run_ready()
+  let after = lrh_told(core)
+  lrh_must(h.dial_count[0] == 2 && after == "", what + ": nothing dialled nor told while it is parked: " + h.dial_count[0].to_string() + " " + after)
+  lrh_must(lrh_state(events.connection_state()) == "disconnected:awaiting_admission", what + ": its state: " + lrh_state(events.connection_state()))
+  lrh_must(lrh_says_code(lrh_link(events)) && lrh_shown_down(core), what + ": its link: " + lrh_link(events))
+}
+
+/// Its stream not ended yet: nothing told, still up.
+fn lrh_up_still(core : ClientCore, events : StationEvents) -> Unit {
+  let told = lrh_told(core)
+  lrh_must(told == "" && events.connection_state() is ConnectionState::Connected, "the stream has not ended: " + told)
+}
+
+test "lock refusal: one another request's dial met is told once, that dial ending the stream" {
+  let (h, core, transport, events) = lrh_up_then_refused("lrh-replaced", true)
+  let told = lrh_told(core)
+  // (opened again at once, on the dial still under way: neither up nor down until that is answered)
+  lrh_must(told.starts_with("connecting "), "opened again at once: " + told)
+  lrh_held(h, core, events, told.replace("connecting ", ""), "replaced")
+  lrh_stop(h, core, transport)
+}
+
+test "lock refusal: one another request's dial met is told once as the stream ends" {
+  let (h, core, transport, events) = lrh_up_then_refused("lrh-other-dial", false)
+  lrh_up_still(core, events)
+  (h.sse_end_cbs[0])(0L)
+  let _ = h.rt.run_ready()
+  lrh_held(h, core, events, lrh_told(core), "ended")
+  lrh_stop(h, core, transport)
+}
+
+test "lock refusal: one another request's dial met takes a stream opened again at once down" {
+  let (h, core, transport, events) = lrh_up_then_refused("lrh-other-dial-again", false)
+  lrh_up_still(core, events)
+  // (ended within a wake's hurry: opened again now, its state left as it was, up)
+  events.note_wake(h.rt, 1, true)
+  (h.sse_end_cbs[0])(0L)
+  let _ = h.rt.run_ready()
+  lrh_must(events.woke.hurried == events.woke.gen, "opened again at once")
+  lrh_held(h, core, events, lrh_told(core), "opened again")
+  lrh_stop(h, core, transport)
+}
+
+test "lock refusal: a stream held for admission says the refusal it finds as it goes on" {
+  let (h, core, transport, events) = lrh_up_then_refused("lrh-after-pause", false)
+  lrh_up_still(core, events)
+  events.pause_for_admission()
+  let _ = h.rt.run_ready()
+  lrh_must(lrh_link(events) == "offline lock: ", "held with no words yet: " + lrh_link(events))
+  let _ = lrh_told(core)
+  events.resume_after_admission(h.rt)
+  let _ = h.rt.run_ready()
+  lrh_held(h, core, events, lrh_told(core), "gone on")
+  lrh_stop(h, core, transport)
+}
+
+test "lock refusal: a wake out of the backoff finds the newer refusal another request met" {
+  let (h, core, transport, _) = lrh_refused("lrh-woken", true)
+  let events = lrh_events(core)
+  h.rt.advance(50000)
+  lrh_must(h.dial_count[0] == 6 && !transport.is_admission_blocked_by_lock() && lrh_says_code(lrh_link(events)), "in its backoff: " + lrh_link(events))
+  h.reject_extra_json[0] = lrh_other_lock("Fixture studio")
+  lrh_request(h, transport)
+  lrh_must(h.dial_count[0] == 7 && transport.is_admission_blocked_by_lock(), "the request met another lock: " + h.dial_count[0].to_string())
+  let _ = lrh_told(core)
+  events.note_wake(h.rt, 1, true)
+  let _ = h.rt.run_ready()
+  let told = lrh_told(core)
+  let said = lrh_link(events)
+  lrh_must(told == "disconnected:awaiting_admission" && h.dial_count[0] == 7, "told once, down: " + told)
+  lrh_must(said.starts_with("offline lock: ") && said.contains("Fixture studio") && !events.link.retrying && lrh_shown_down(core), "says the newer refusal: " + said)
+  lrh_stop(h, core, transport)
+}
+
+test "lock refusal: another refusal while it is waited out is said, the same one is not said again" {
+  let (h, core, transport, events) = lrh_up_then_refused("lrh-changed", false)
+  lrh_up_still(core, events)
+  let tell : Array[(effect::EffectError, Option[Int]) -> Unit] = []
+  events.woke.mesh_lock_wait_k = Some(fn(refused : (effect::EffectError, Option[Int]) -> Unit, _ : (effect::Exit[Unit]) -> Unit) -> Unit { tell.push(refused) })
+  (h.sse_end_cbs[0])(0L)
+  let _ = h.rt.run_ready()
+  let first = lock_link_unconfirmed("Workshop", "ABC-DEF", false)
+  (tell[0])(first, None)
+  lrh_must(lrh_told(core) == "disconnected:awaiting_admission" && lrh_link(events).contains("ABC-DEF"), "the first: " + lrh_link(events))
+  (tell[0])(first, None)
+  let again = lrh_told(core)
+  lrh_must(again == "", "the same: " + again)
+  (tell[0])(lock_link_other("Fixture studio", ""), None)
+  lrh_must(lrh_told(core) == "disconnected:awaiting_admission" && lrh_link(events).contains("Fixture studio"), "another: " + lrh_link(events))
+  (tell[0])(lock_link_other("Fixture studio", ""), Some(3000))
+  let due = lrh_told(core)
+  lrh_must(due == "reconnecting:3000" && lrh_shown_down(core), "a retry now due: " + due)
+  events.stop()
+  let _ = lrh_told(core)
+  (tell[0])(first, None)
+  let late = lrh_told(core)
+  lrh_must(late == "", "nothing of a stream stopped: " + late)
+  lrh_stop(h, core, transport)
+}

@@ -1,3 +1,4 @@
+import "station_sys"
 // Real-SQLite parity tests for:
 // `legacy-edits-upgrade`, `legacy-edits-startup`, `legacy-edits-build`,
 // `legacy-decision-time-startup`, and `legacy-decision-time-query`.
@@ -126,7 +127,8 @@ test "parity(legacy-edits-upgrade): switch back to native entries_edits and reje
   }
 }
 
-test "parity(legacy-edits-startup): bounded installation across 40/400 (oldIndex false/true) and writer-lock native-index race" {
+test "parity(legacy-edits-startup): bounded installation across 40/400 (oldIndex false/true) and writer-lock native-index race" (w : World) {
+  station_sys::set_world(w)
   // 1) Bounded edit-index installation across 40 vs 400 entries for oldIndex=false and oldIndex=true
   for old_idx in [false, true] {
     let mut steps_40 = -1
@@ -315,164 +317,5 @@ test "parity(legacy-edits-build): nested replacements across recursive_triggers 
     Ok(Some(r)) => debug_assert(readops_core::js_text(readops_core::field(r, "text")) == "e139", "completes cleanly after dropping fault trigger")
     _ => panic("merged query failed")
   }
-  st2.close()
-}
-
-test "parity(legacy-decision-time-startup): reuse existing time index over >64 checks, bounded 40/400 install, and writer-lock recheck" {
-  // 1) Existing decision_checks_lately reused over >64 checks without full-table rebuild
-  let dir = scratch("legacy-dec-time-reuse")
-  let path = dir + "/stillfail.db"
-  let st = match station_store::Store::open(path) {
-    Ok(s) => s
-    Err(e) => panic("Store::open failed: " + e.message)
-  }
-  led_must_tx(st.db, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 1..<201 {
-      let _ = t.run(
-        "INSERT INTO decision_checks(session,created_at,result) VALUES('s1',?1,'{}')",
-        [sql_db::int64_to_json(i.to_int64())],
-      )?
-    }
-    Ok(())
-  })
-  st.close()
-  let reopened = match station_store::Store::open(path) {
-    Ok(s) => s
-    Err(e) => panic("reopen failed: " + e.message)
-  }
-  let mut create_idx_calls = 0
-  reopened.db.set_query_observer(
-    Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
-      if sql.contains("CREATE INDEX") && sql.contains("decision_checks_lately") {
-        create_idx_calls = create_idx_calls + 1
-      }
-    }),
-  )
-  match station_store::install_decision_check_indexes(reopened.db) {
-    Ok(_) => ()
-    Err(e) => panic("install_decision_check_indexes failed: " + e.message)
-  }
-  reopened.db.set_query_observer(None)
-  debug_assert(create_idx_calls == 0, "existing decision_checks_lately reused without rebuild")
-  debug_assert(led_has(reopened.db, "index", "decision_checks_lately"), "decision_checks_lately still present")
-  reopened.close()
-  jno_rm_dir(dir)
-
-  // 2) Bounded 40 vs 400 install: <=64 creates native index, >64 skips full-table scan
-  for size in [40, 400] {
-    let st2 = jno_open_mem()
-    let db2 = st2.db
-    led_must_exec(db2, "DROP INDEX IF EXISTS decision_checks_lately; DROP INDEX IF EXISTS decision_checks_session;")
-    led_must_tx(db2, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for i in 1..<(size + 1) {
-        let _ = t.run(
-          "INSERT INTO decision_checks(session,created_at,result) VALUES('s1',?1,'{}')",
-          [sql_db::int64_to_json(i.to_int64())],
-        )?
-      }
-      Ok(())
-    })
-    let mut create_calls = 0
-    db2.set_query_observer(
-      Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
-        if sql.contains("CREATE INDEX") && sql.contains("decision_checks_lately") {
-          create_calls = create_calls + 1
-        }
-      }),
-    )
-    match station_store::install_decision_check_indexes(db2) {
-      Ok(_) => ()
-      Err(e) => panic("install_decision_check_indexes failed: " + e.message)
-    }
-    db2.set_query_observer(None)
-    debug_assert(led_has(db2, "index", "decision_checks_lately") == (size < 64), "native index iff size < 64")
-    debug_assert(create_calls == (if size < 64 { 1 } else { 0 }), "no full-table CREATE INDEX on 400 rows")
-    st2.close()
-  }
-
-  // 3) Writer-lock recheck when concurrent writer pushes rows from 63 -> 64 before BEGIN IMMEDIATE
-  let dir3 = scratch("legacy-dec-time-race")
-  let path3 = dir3 + "/stillfail.db"
-  let st3 = match station_store::Store::open(path3) {
-    Ok(s) => s
-    Err(e) => panic("Store::open failed: " + e.message)
-  }
-  let other3 = match sql_db::Db::attach(path3) {
-    Ok(d) => d
-    Err(e) => panic("Db::attach failed: " + e.message)
-  }
-  led_must_exec(st3.db, "DROP INDEX IF EXISTS decision_checks_lately; DROP INDEX IF EXISTS decision_checks_session;")
-  led_must_tx(st3.db, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 1..<64 {
-      let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('s1',?1,'{}')", [sql_db::int64_to_json(i.to_int64())])?
-    }
-    Ok(())
-  })
-  let mut raced3 = false
-  st3.db.set_query_observer(
-    Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
-      if !raced3 && sql == "BEGIN IMMEDIATE" {
-        raced3 = true
-        led_must_run(other3, "INSERT INTO decision_checks(session,created_at,result) VALUES('s1',64,'{}')", [])
-      }
-    }),
-  )
-  match station_store::install_decision_check_indexes(st3.db) {
-    Ok(_) => ()
-    Err(e) => panic("install_decision_check_indexes race failed: " + e.message)
-  }
-  st3.db.set_query_observer(None)
-  debug_assert(raced3, "concurrent write fired before BEGIN IMMEDIATE")
-  debug_assert(!led_has(st3.db, "index", "decision_checks_lately"), "writer-lock recheck aborted native index creation at 64 rows")
-  other3.close()
-  st3.close()
-  jno_rm_dir(dir3)
-}
-
-test "parity(legacy-decision-time-query): readops_core::policy_checks_json_str on native index and dropped source time index" {
-  let viewer_home = jp_viewer("A", true)
-  let viewer_ws = jp_viewer("B", false)
-  let make_args = fn(viewer : base_codec::Json, since : Int64) -> base_codec::Json {
-    base_codec::json_obj([("viewer", viewer), ("since", sql_db::int64_to_json(since))])
-  }
-  let setup_db = fn() -> station_store::Store {
-    let st = jno_open_mem()
-    let db = st.db
-    jp_add_session(db, "s-home", None)
-    jp_add_session(db, "s-b", Some("B"))
-    led_must_tx(db, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('s-home',100,'{\"accepted\":true,\"result\":{\"selected\":\"opt-old\"}}')", [])?
-      let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('s-home',500,'{\"accepted\":true,\"result\":{\"selected\":\"opt-a\"}}')", [])?
-      let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('s-b',600,'{\"accepted\":false,\"result\":{\"selected\":\"opt-b\"}}')", [])?
-      for i in 0..<70 {
-        let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('s-home',?1,'{\"result\":{\"selected\":\"ancient\"}}')", [sql_db::int64_to_json((i + 1).to_int64())])?
-      }
-      Ok(())
-    })
-    st
-  }
-
-  // 1) Native index baseline across home and workspace viewers
-  let st1 = setup_db()
-  let native_home = match readops_core::policy_checks_json_str(st1.db, make_args(viewer_home, 400L)) {
-    Ok(s) => s
-    Err(e) => panic("native home failed: " + readops_core::read_error_message(e))
-  }
-  let native_ws = match readops_core::policy_checks_json_str(st1.db, make_args(viewer_ws, 400L)) {
-    Ok(s) => s
-    Err(e) => panic("native ws failed: " + readops_core::read_error_message(e))
-  }
-  debug_assert(native_home.contains("\"opt-a\"") && !native_home.contains("\"opt-b\""), "native home selects opt-a only")
-  debug_assert(native_ws.contains("\"opt-b\"") && !native_ws.contains("\"opt-a\""), "native ws B selects opt-b only")
-  st1.close()
-
-  // 2) Dropped source time index returns "null" fallback signal cleanly without crashing
-  let st2 = setup_db()
-  led_must_exec(st2.db, "DROP INDEX decision_checks_lately;")
-  let dropped_out = match readops_core::policy_checks_json_str(st2.db, make_args(viewer_home, 400L)) {
-    Ok(s) => s
-    Err(e) => panic("dropped-index query failed: " + readops_core::read_error_message(e))
-  }
-  debug_assert(dropped_out == "null", "removed decision_checks_lately returns null cleanly")
   st2.close()
 }

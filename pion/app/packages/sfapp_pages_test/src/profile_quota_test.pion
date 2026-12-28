@@ -480,17 +480,17 @@ test "profiles list and sidebar show non-window quota explanations and uninspect
   let run_of = fn(prefix : String) {
     collections::opt_unwrap(collections::arr_iter(runs).find_first(fn(r) { r.text.starts_with(prefix) }))
   }
-  // Line 2 shows the row's station (with inline abnormal/status text like `尚未检查`), while Line 3 holds non-window
-  // quota explanations flush left under the mark (matching the wide sidebar).
+  // No station is named on a workspace's row (as the sidebar names none): Line 2 is the row's abnormal/status text
+  // (`尚未检查`) alone, and Line 3 holds non-window quota explanations, each flush left under the mark under its name.
   let mark_x = run_of("Devin 团队").x0 - 20.0 - 8.0
   let devin_q = run_of("Devin 不向 station 提供套餐用量")
   let cursor_q = run_of("尚未查询额度")
   let grok_s = run_of("尚未检查")
-  if !(devin_q.x0 == mark_x) { panic("assert_eq failed at profile_quota_test.mbt:616: Devin quota explanation sits flush left on its own line: \{dmath::format_double_shortest(devin_q.x0)} vs \{dmath::format_double_shortest(mark_x)}") }
-  if !(cursor_q.x0 == mark_x) { panic("assert_eq failed at profile_quota_test.mbt:617: Cursor quota explanation sits flush left on its own line: \{dmath::format_double_shortest(cursor_q.x0)} vs \{dmath::format_double_shortest(mark_x)}") }
+  for q in [("Devin", devin_q, "Devin 团队"), ("Cursor", cursor_q, "Cursor Pro"), ("Grok", grok_s, "SuperGrok")] {
+    let (what, r, name) = q
+    if !(r.x0 == mark_x) { panic("\{what}'s line sits flush left under the mark: \{dmath::format_double_shortest(r.x0)} vs \{dmath::format_double_shortest(mark_x)}") }
+    if !(r.top > run_of(name).top) { panic("\{what}'s line under its name: \{invar_dbg_text_run(r)} vs \{invar_dbg_text_run(run_of(name))}") }
+  }
   let willows = collections::arr_filter(runs, fn(r) { r.text == "Willow" })
-  if !(willows.length() >= 3 && collections::arr_iter(willows).all(fn(r) { r.x0 > mark_x })) { panic("assertion failed at profile_quota_test.mbt:619: \{repr_array(collections::arr_map(willows, fn(x) { invar_dbg_text_run(x) }))}") }
-  if !(devin_q.top > willows[0].top) { panic("assertion failed at profile_quota_test.mbt:620: Devin explanation below station line") }
-  if !(cursor_q.top > willows[1].top) { panic("assertion failed at profile_quota_test.mbt:621: Cursor explanation below station line") }
-  if !(grok_s.x0 > willows[2].x0 && (grok_s.top - willows[2].top).abs() <= 2.0) { panic("assertion failed at profile_quota_test.mbt:622: Grok state inline after station: \{invar_dbg_text_run(grok_s)} vs \{invar_dbg_text_run(willows[2])}") }
+  if !(willows.length() == 0) { panic("no station named on a workspace's row: \{repr_array(collections::arr_map(willows, fn(x) { invar_dbg_text_run(x) }))}") }
 }

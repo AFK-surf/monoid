@@ -1,0 +1,141 @@
+// A page on a station's own machine, as a chat's words name it (`http://localhost:5173/x`): the address is that of the
+// machine the agent runs on, never of the device the link is tapped on. `link.parse` told the chat it was tapped in
+// (`station`, `session`) answers it as that station's service: the job that has the port, else the port itself
+// (`port:<n>@<session>`, a job in no list, which the `job` topic answers from its name: the chat it shows beside is
+// the one it was tapped in). Either is reached as any service is
+// (`station.preview`), under the same read permission; nothing new is opened on the station.
+
+import "base_codec"
+import "present"
+import "protocol"
+import "sql"
+
+let LOCAL_PORT_JOB : String = "port:"
+
+/// The open jobs of a station looked at for one that has the port: far more than a station has up at once.
+let LOCAL_JOBS_MOST : Int = 200
+
+/// The port and the path (with its query and fragment) of a plain-http address of the machine itself; none of any other.
+/// `https` is left out: a station's services are asked over plain http.
+pub fn local_page_of(url : String) -> Option[(Int, String)] {
+  let s = url.trim()
+  if s.length() < 8 || ascii_lower(s.slice(0, 7)) != "http://" {
+    return None
+  }
+  let rest = s.slice(7, s.length())
+  let mut end = rest.length()
+  for i in 0..<rest.length() {
+    let c = rest.code_unit_at(i)
+    if c == 47 || c == 63 || c == 35 {
+      end = i
+      break
+    }
+  }
+  let authority = ascii_lower(rest.slice(0, end))
+  let mut port = 80
+  let mut named = false
+  for host in ["localhost", "127.0.0.1", "0.0.0.0", "[::1]"] {
+    if authority == host {
+      named = true
+    } else if authority.starts_with(host + ":") {
+      match port_number(authority.slice(host.length() + 1, authority.length())) {
+        Some(p) => {
+          port = p
+          named = true
+        }
+        None => return None
+      }
+    }
+  }
+  if !named {
+    return None
+  }
+  let tail = rest.slice(end, rest.length())
+  Some((port, if tail.starts_with("/") { tail } else { "/" + tail }))
+}
+
+fn port_number(s : String) -> Option[Int] {
+  if s.length() == 0 || s.length() > 5 {
+    return None
+  }
+  let mut n = 0
+  for i in 0..<s.length() {
+    let d = s.code_unit_at(i) - 48
+    if d < 0 || d > 9 {
+      return None
+    }
+    n = n * 10 + d
+  }
+  if n >= 1 && n <= 65535 { Some(n) } else { None }
+}
+
+/// The port and the chat's session job `id` names (`port:<n>@<session>`, "" none); none of a job the station keeps.
+pub fn local_port_of(id : String) -> Option[(Int, String)] {
+  if !id.starts_with(LOCAL_PORT_JOB) {
+    return None
+  }
+  let rest = id.slice(LOCAL_PORT_JOB.length(), id.length())
+  let at = rest.index_of("@")
+  let (digits, session) = if at < 0 { (rest, "") } else { (rest.slice(0, at), rest.slice(at + 1, rest.length())) }
+  match port_number(digits) {
+    Some(port) => Some((port, session))
+    None => None
+  }
+}
+
+/// The open job of station `st` that has `port`.
+fn ClientCore::job_on_port(self : ClientCore, st : String, port : Int) -> Option[String] {
+  match self.db.all(
+    "SELECT id, json FROM job WHERE station = ? AND open = 1 ORDER BY ord DESC LIMIT ?",
+    params=[base_codec::json_str(st), base_codec::json_int(LOCAL_JOBS_MOST)],
+  ) {
+    sql::SqlResult::Ok(rows) => {
+      for row in rows {
+        let j = match base_codec::json_parse(match row[1] { base_codec::Json::Str(t) => t; _ => "" }) {
+          base_codec::JsonParseResult::Ok(v) => v
+          _ => continue
+        }
+        match base_codec::json_get(j, "port") {
+          Some(base_codec::Json::Num(n, _)) if n == port.to_double() => return match row[0] { base_codec::Json::Str(jid) => Some(jid); _ => None }
+          _ => ()
+        }
+      }
+      None
+    }
+    sql::SqlResult::Err(_) => None
+  }
+}
+
+/// What `url`, tapped in chat `session` of `station`, opens there: none where it is no address of the machine itself, or
+/// that station may not be read.
+fn ClientCore::local_page_target(self : ClientCore, url : String, station : String, session : String) -> Option[base_codec::Json] {
+  guard local_page_of(url) is Some((port, path)) else { return None }
+  let st = self.job_canon_station(station)
+  let ws = present::choose_scope_of(st)
+  guard ws.length() > 0 && self.can_read_workspace(ws) && self.can_read_station(st) else { return None }
+  let service = self.job_on_port(st, port).unwrap_or(LOCAL_PORT_JOB + port.to_string() + "@" + session)
+  let out : Array[(String, base_codec::Json)] = [
+    ("opens", base_codec::json_str(if session.length() > 0 { "item" } else { "service" })),
+    ("workspace", base_codec::json_str(ws)),
+    ("station", base_codec::json_str(st.slice(ws.length() + 1, st.length()))),
+    ("service", base_codec::json_str(service)),
+    ("path", base_codec::json_str(path)),
+  ]
+  if session.length() > 0 {
+    out.push(("session", base_codec::json_str(session)))
+  }
+  Some(base_codec::json_obj(out))
+}
+
+/// The `job` topic of a port no job has: a service that is up as far as anyone here knows, called by its address.
+fn local_port_job(id : String, port : Int, session : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(session)),
+    ("name", base_codec::json_str("localhost:" + port.to_string())),
+    ("state", base_codec::json_str("running")),
+    ("port", base_codec::json_int(port)),
+    ("service", base_codec::json_bool(true)),
+    ("open", base_codec::json_bool(true)),
+  ])
+}

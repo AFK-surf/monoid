@@ -1,0 +1,130 @@
+// The grouped windows read of their covering indexes alone (`windowGroups*` but a tagged folder's): one row a group, its
+// key and a JSON array of its rows (`json_group_array` over the group's `LIMIT`), so no record of `chat` is read for
+// a row the index already says, and the statement stays one for every group.
+//
+// A row's `ord` is a JSON number where it is a safe integer (a chat's is minus its last activity, in milliseconds),
+// else text: SQLite before 3.54 writes a JSON real in 15 digits, which loses a fraction's last ones, so it is written
+// in 17 (`printf('%!.17g')`) where those read back as exactly it, else NULL, and that row's `ord` read apart by its
+// key (`sql_chat_window_group_ord`). Text far from 1 is read apart too (`group_ord_said`).
+import "base_codec"
+import "shell"
+import "sql"
+
+/// A folder's rows in creation order (`folder_groups_sql`, its index's order: the array says them in it).
+fn groups_json_folder(from : String) -> String {
+  "SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL THEN json_array(station, id, last_active, CASE WHEN e THEN json_array() ELSE o END, pinned_at) WHEN e THEN json_array(station, id, last_active) ELSE json_array(station, id, last_active, o) END ORDER BY ca DESC, th DESC, id DESC, station ASC) FROM (" +
+  "SELECT k.station, k.id, k.pinned_at, k.last_active, " +
+  "CASE WHEN k.ord = CAST(k.ord AS INTEGER) AND abs(k.ord) <= 9007199254740991 THEN CAST(k.ord AS INTEGER) " +
+  "WHEN k.ord = CAST(printf('%!.17g', k.ord) AS REAL) THEN printf('%!.17g', k.ord) END AS o, " +
+  "k.ord = -k.last_active AND k.last_active <> 0 AS e, " +
+  "coalesce(k.created_at, 0) AS ca, coalesce(k.thread, -1) AS th " + from + ")) FROM json_each(?1) AS g ORDER BY g.key"
+}
+
+/// A window row's `ord` its group's JSON could not say exactly.
+pub fn sql_chat_window_group_ord() -> String {
+  "SELECT ord FROM chat WHERE station = ?1 AND archived = ?2 AND id = ?3"
+}
+
+fn group_int64(j : base_codec::Json) -> Option[Int64] {
+  match j {
+    base_codec::Json::Num(d, repr) => if repr.length() > 0 {
+      match base_codec::parse_int64_str(repr) {
+        Some(n) => Some(n)
+        None => Some(d.to_int64())
+      }
+    } else {
+      Some(d.to_int64())
+    }
+    _ => None
+  }
+}
+
+/// Whether an `ord` said in 17 digits is what its row holds. Far from 1 it may not be: there SQLite 3.51 can write the
+/// next double's digits and read them back as the first, so its own check that they are exact passes. (No chat's `ord`,
+/// milliseconds, is of such a size.)
+fn group_ord_said(d : Double) -> Bool {
+  let size = if d < 0.0 { 0.0 - d } else { d }
+  size >= 1.0e-9 && size <= 1.0e21
+}
+
+/// One row of a group's array, and whether its `ord` must be read apart: `[station, id, last_active]`, its `ord` minus
+/// `last_active` (as a chat's is) and pinned never; `[station, id, last_active, ord]`, pinned never; `[station, id,
+/// last_active, ord, pinned_at]`, `ord` `[]` where it is minus `last_active`. (Every grouped window reads unarchived
+/// chats alone.)
+fn group_row(j : base_codec::Json) -> Option[(ChatWindowRow, Bool)] {
+  let c = match j {
+    base_codec::Json::Arr(c) if c.length() >= 3 && c.length() <= 5 => c
+    _ => return None
+  }
+  let station = match c[0] { base_codec::Json::Str(s) => s; _ => return None }
+  let id = match c[1] { base_codec::Json::Str(s) => s; _ => return None }
+  let last_active = match group_int64(c[2]) { Some(n) => n; None => return None }
+  let pinned_at = if c.length() == 5 {
+    match group_int64(c[4]) { Some(n) => Some(n); None => return None }
+  } else {
+    None
+  }
+  // (a safe integer as a JSON number, any other `ord` as its 17 digits, NULL where none reads back exactly)
+  let (ord, apart) = if c.length() == 3 { (0.0 - last_active.to_double(), false) } else {
+    match c[3] {
+      base_codec::Json::Arr(xs) if xs.length() == 0 => (0.0 - last_active.to_double(), false)
+      base_codec::Json::Num(d, repr) if repr.length() == 0 => (d, false)
+      base_codec::Json::Str(s) => match s.to_double() { Some(d) if group_ord_said(d) => (d, false); _ => (0.0, true) }
+      _ => (0.0, true)
+    }
+  }
+  Some((ChatWindowRow::{ station, archived: 0, id, pinned_at, last_active, ord }, apart))
+}
+
+/// A grouped window's rows, each with the index of its group (the first column), in the order the arrays say them; a
+/// row whose `ord` its array could not say (NULL) read of its record.
+pub fn read_window_groups_json(db : sql::Sql, stmt : String, params : Array[sql::SqlParam], out : Array[(ChatWindowRow, Int)]) -> sql::SqlResult[Unit] {
+  let apart : Array[Int] = []
+  let bad : Array[Bool] = [false]
+  match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    let key = r.col_int(0)
+    match base_codec::json_parse(r.col_text(1)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(rows)) => {
+        for j in rows {
+          match group_row(j) {
+            Some((row, later)) => {
+              if later { apart.push(out.length()) }
+              out.push((row, key))
+            }
+            None => {
+              bad[0] = true
+              return false
+            }
+          }
+        }
+      }
+      _ => {
+        bad[0] = true
+        return false
+      }
+    }
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  if bad[0] {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "grouped window: a group's rows are not as written" })
+  }
+  for at in apart {
+    let (row, key) = out[at]
+    let ord : Array[Option[Double]] = [None]
+    match db.query_each(sql_chat_window_group_ord(), [sql::SqlParam::Text(row.station), sql::SqlParam::Int(row.archived), sql::SqlParam::Text(row.id)], fn(r : sql::SqlRow) -> Bool {
+      ord[0] = Some(r.col_double(0))
+      false
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    match ord[0] {
+      Some(d) => out[at] = (ChatWindowRow::{ ..row, ord: d }, key)
+      None => return sql::SqlResult::Err(shell::ShellError::{ message: "grouped window: a row's record is gone" })
+    }
+  }
+  sql::SqlResult::Ok(())
+}

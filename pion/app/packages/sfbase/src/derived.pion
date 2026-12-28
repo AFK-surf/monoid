@@ -3,7 +3,7 @@ import "collections"
 import "sf"
 import "signals"
 
-// What the pages work out of the core's topics, worked out once: alien-signals' computed (mbui/signals, its
+// What the pages work out of the core's topics, worked out once: alien-signals' computed (Invar's signals, its
 //), following the core's changes from the core on. Each subscription's changes are a signal the core
 // client sets as the core's message for it comes, and as it ends (src/core client.mbt Sub.changes); a topic read
 // (Source.topic) reads it, so what a computed reads of a topic it follows, wherever it reads it (in a computed it reads
@@ -115,25 +115,25 @@ struct SourceKeptOne[T] {
 
 ///|
 fn SourceKept::read[T](self : SourceKept[T], source : Source, key : String, getter : (Option[T]) -> T, same~ : (T, T) -> Bool) -> T {
-  let entries = match collections::ordered_map_get_mapkey(self.kept, key) {
-    Some(entries) => entries
-    Option::None => {
-      let entries = []
-      self.kept.set(key, entries)
-      entries
-    }
-  }
-  let one = match collections::arr_search_by(entries, fn(entry) { physical_equal(entry.source, source) }) {
-    Some(i) => {
-      let found = entries[i]
-      if i != entries.length() - 1 {
-        collections::arr_remove(entries, i) |> ignore
+  let existing = match collections::ordered_map_get_mapkey(self.kept, key) {
+    Some(entries) =>
+    match collections::arr_search_by(entries, fn(entry) { physical_equal(entry.source, source) }) {
+      Some(i) => {
+        let found = entries[i]
+        if i != entries.length() - 1 {
+          collections::arr_remove(entries, i) |> ignore
 
-        entries.push(found)
+          entries.push(found)
+        }
+        Some(found)
       }
-      found
+      None => Option::None
     }
-    None => {
+    Option::None => Option::None
+  }
+  let one = match existing {
+    Some(found) => found
+    Option::None => {
       // (those nothing follows let go once there are twice as many as were left the last time, so making n costs O(n) in
       // all; where no getter is working one out, whose own is not followed yet)
       if kept_working.v == 0 && kept_count.made >= 2 * kept_count.left &&
@@ -157,7 +157,16 @@ fn SourceKept::read[T](self : SourceKept[T], source : Source, key : String, gett
         epoch: epoch,
         stale: stale,
       }
-      entries.push(made)
+      // Look up or recreate the bucket after sweep, since sweeping an unwatched entry removes `key` from `self.kept`.
+      let target = match collections::ordered_map_get_mapkey(self.kept, key) {
+        Some(entries) => entries
+        Option::None => {
+          let entries = []
+          self.kept.set(key, entries)
+          entries
+        }
+      }
+      target.push(made)
       kept_count.made += 1
       if !self.listed {
         self.listed = true
@@ -377,8 +386,8 @@ fn SourceKept::forget[T](self : SourceKept[T], key : String) -> Unit {
 
 ///|
 /// Those nothing follows let go: what the frames' watch read as the window was last built, or as this one is, is
-/// followed by it till it reads anew without it (mbui/signals' Watch::read); a part kept as it was drawn, which reads it
-/// no more each frame, holds it (mbui's Ctx::kept_part); a computed that read it, as long as it is itself kept.
+/// followed by it till it reads anew without it (Invar's signals' Watch::read); a part kept as it was drawn, which reads it
+/// no more each frame, holds it (Invar's Ctx::kept_part); a computed that read it, as long as it is itself kept.
 fn SourceKept::sweep[T](self : SourceKept[T]) -> Unit {
   let gone : Array[(String, SourceKeptOne[T])] = []
   { let it = collections::ordered_map_iter_lazy(self.kept); while true { match (it.next)() { Some((key, entries)) => {
@@ -423,6 +432,7 @@ pub struct Derived[T] {
   priv work : (codec::Json, Option[T]) -> T
   priv kept : SourceKept[Option[T]]
   priv same : (Option[T], Option[T]) -> Bool
+  priv seed : (collections::OrderedMap[String, codec::Json], codec::Json) -> Option[T]
 }
 
 ///|
@@ -453,7 +463,16 @@ pub fn Derived::new_by[T](name : String, work : (codec::Json, Option[T]) -> T, s
         _ => false
       }
     },
+    seed: fn(_, _) { Option::None },
   }
+}
+
+///|
+/// This, what `work` makes from nothing (a source's first of the topic with these params, or one that had no value)
+/// made from what `seed` finds for its params and value instead: what was made of the same topic's value before and
+/// kept apart from any source (a chat's read as its page was left: chat_seeds_put), as from the one made before.
+fn Derived::seeded[T](self : Derived[T], seed : (collections::OrderedMap[String, codec::Json], codec::Json) -> Option[T]) -> Derived[T] {
+  Derived::{ ..self, kept: SourceKept::{ kept: collections::ordered_map_new(), listed: false }, seed: seed }
 }
 
 ///|
@@ -492,8 +511,8 @@ fn Derived::made[T](self : Derived[T], src : Source, params : collections::Order
     match src.topic_said(self.name, params, said).get().value {
       Some(v) =>
       Some((self.work)(v, match was {
-        Some(w) => w
-        None => Option::None
+        Some(Some(w)) => Some(w)
+        _ => (self.seed)(params, v)
       }),)
       Option::None => Option::None
     }

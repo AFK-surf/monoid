@@ -110,7 +110,10 @@ test "model accounts: 全不选 + 点一个, subset toggling, single-line quota 
     if !(sffixture::new_fix.d_none == true) { panic("assert_eq failed at model_accounts_wbtest.mbt:105: wide: entered 全不选 before dismiss") }
     wide.key(ui::key_escape)
     wide.run_for(ui::move_most_ms)
-    if !(sffixture::new_fix.d_none == false) { panic("assert_eq failed at model_accounts_wbtest.mbt:108: wide: Escape from 账号 reverts 全不选") }
+    if !sffixture::new_fix.d_none { panic("closing the account subpanel preserves the picker draft") }
+    wide.key(ui::key_escape)
+    wide.run_for(ui::move_most_ms)
+    if sffixture::new_fix.d_none { panic("closing the picker discards the empty account selection") }
     if !(wide.find("未选择") is Option::None) { panic("assertion failed at model_accounts_wbtest.mbt:109: wide: chip reverted from 未选择") }
 
     // Widening the parent model panel (全部模型 in newchat-providers-model) aligns 账号 left & gap while keeping its own width.

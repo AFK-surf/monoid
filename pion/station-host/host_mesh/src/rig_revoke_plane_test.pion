@@ -1,0 +1,62 @@
+// Unit tests for non-blocking, non-dropping `RigRevokeSink` state-bit coalescing and overflow handling.
+
+test "rig_revoke_sink preserves CloudOpened/CloudClosed state bits and signals Overflow without blocking past capacity" {
+  let sink = RigRevokeSink::new()
+
+  // Push > RIG_REVOKE_SINK_CAP frames without a consumer -> never blocks, caps queue and sets Overflow.
+  sink.push(RigRevokePlaneEvent::CloudOpened)
+  for i in 0..<(RIG_REVOKE_SINK_CAP + 8) {
+    sink.push(RigRevokePlaneEvent::Ack(i.to_string()))
+  }
+
+  match sink.next() {
+    Some(RigRevokePlaneEvent::CloudOpened) => ()
+    _ => panic("expected CloudOpened first")
+  }
+  let mut ack_count = 0
+  for i in 0..<RIG_REVOKE_SINK_CAP {
+    match sink.next() {
+      Some(RigRevokePlaneEvent::Ack(s)) if s == i.to_string() => { ack_count = ack_count + 1 }
+      _ => panic("expected FIFO Ack frame " + i.to_string())
+    }
+  }
+  debug_assert(ack_count == RIG_REVOKE_SINK_CAP, "delivered full FIFO capacity before overflow")
+  match sink.next() {
+    Some(RigRevokePlaneEvent::Overflow) => ()
+    _ => panic("expected Overflow marker after bounded FIFO drained")
+  }
+
+  // Push frames then CloudClosed -> CloudClosed supersedes stale frames and is never dropped.
+  sink.push(RigRevokePlaneEvent::Push("stale"))
+  sink.push(RigRevokePlaneEvent::CloudClosed)
+  sink.close()
+  sink.close() // idempotent
+
+  match sink.next() {
+    Some(RigRevokePlaneEvent::CloudClosed) => ()
+    _ => panic("expected CloudClosed state bit")
+  }
+  debug_assert(sink.next() is None, "closed sink returns None after draining")
+}
+
+test "PlaneInbox::stop closes queued watch latches and rig revoke sink on an unopened plane" {
+  let plane = PlaneInbox::new_unopened()
+  let rosters = RosterLatch::new()
+  let auth = RosterLatch::new()
+  let slots = RosterLatch::new()
+  let said = PlaneSaidLatch::new()
+  let sink = RigRevokeSink::new()
+  debug_assert(plane.watch_rosters_latch(rosters), "watch_rosters_latch queued")
+  debug_assert(plane.watch_member_authority(auth), "watch_member_authority queued")
+  debug_assert(plane.watch_slots(slots), "watch_slots queued")
+  debug_assert(plane.watch_said(said), "watch_said queued")
+  debug_assert(plane.set_rig_revoke_sink(sink), "set_rig_revoke_sink queued")
+
+  plane.stop(0L)
+
+  debug_assert(!rosters.wait(), "rosters latch closed by PlaneInbox::stop")
+  debug_assert(!auth.wait(), "member authority latch closed by PlaneInbox::stop")
+  debug_assert(!slots.wait(), "slots latch closed by PlaneInbox::stop")
+  debug_assert(said.next() is None, "said latch closed by PlaneInbox::stop")
+  debug_assert(sink.next() is None, "rig revoke sink closed by PlaneInbox::stop")
+}

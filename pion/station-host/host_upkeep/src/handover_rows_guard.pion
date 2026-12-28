@@ -1,0 +1,311 @@
+import "base_codec"
+import "sql_db"
+import "station_common"
+import "station_store"
+import "station_sys"
+
+// Admission guards for `handover.rows` (`handover_in.pion`): verifies every incoming row belongs to
+// the sessions or threads of this hand-over, and admits platform threads (`home IS NULL`) only when
+// authorized by `described` platform kinds, `connects`, or a `stoppedFor` connects hold.
+
+fn platform_kinds_of_described(described : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match described {
+    Arr(xs) => {
+      for entry in xs {
+        let kind = jstr(jget(entry, "described"), "kind")
+        if kind != "" && !out.contains(kind) {
+          out.push(kind)
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn described_identities_of(described : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match described {
+    Arr(xs) => {
+      for entry in xs {
+        let station = jstr(entry, "station")
+        let known = jget(entry, "known")
+        let origin = jstr(known, "origin")
+        let id = jstr(known, "id")
+        let hub_id = jstr(entry, "hubConnectId")
+        let kind = jstr(jget(entry, "described"), "kind")
+        let ident = station + "|" + origin + "|" + id + "|" + hub_id + "|" + kind
+        if !out.contains(ident) {
+          out.push(ident)
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn is_native_surface(surface : String) -> Bool {
+  surface == station_store::STILLFAIL_SURFACE || surface == "stillfail" || surface == "ember"
+}
+
+fn surface_kind(surface : String) -> String {
+  let b = surface.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    if c == 58 || c == 64 {
+      return station_common::slice_bytes_str(b, 0, i)
+    }
+  }
+  surface
+}
+
+// Why a page names what is not this hand-over's (none: all of it is): a session of another chat, or a thread none
+// of its sessions takes part in (`threads`: those its `thread_sessions` brought, by the sender's ids, grown here).
+fn rows_ours(
+  table : String,
+  rows : Array[Map[String, base_codec::Json]],
+  keys : Array[String],
+  threads : Map[String, Bool],
+  platform_kinds~ : Array[String] = [],
+  allow_platform_connects~ : Bool = false,
+) -> Option[String] {
+  let by_session = match table {
+    "letter_deliveries" | "sessions" | "turns" | "cut_off_let_be" | "runtime_sessions" | "pins" | "deliveries" | "usage" | "usage_files" | "session_usage" => true
+    _ => false
+  }
+  let key_set : Map[String, Bool] = Map::new()
+  for k in keys {
+    key_set.set(k, true)
+  }
+  for r in rows {
+    if table == "threads" {
+      // (a thread of its own chats: their home thread, or an admitted platform thread whose connect moves with it)
+      let surface = match sql_db::row_val(r, "surface") { Str(x) => x; _ => "" }
+      if surface == "" {
+        return Some("a thread that is not this hand-over's (" + surface + ")")
+      }
+      if is_native_surface(surface) {
+        match sql_db::row_val(r, "home") {
+          Str(h) if key_set.contains(h) => ()
+          _ => return Some("a thread that is not this hand-over's (" + surface + ")")
+        }
+        continue
+      }
+      match sql_db::row_val(r, "home") {
+        Null | Str("") => ()
+        Str(h) if key_set.contains(h) => ()
+        _ => return Some("a thread that is not this hand-over's (" + surface + ")")
+      }
+      let kind = surface_kind(surface)
+      if kind == "" || is_native_surface(kind) {
+        return Some("a thread that is not this hand-over's (" + surface + ")")
+      }
+      let admitted = if platform_kinds.length() > 0 {
+        platform_kinds.contains(kind) || allow_platform_connects
+      } else {
+        allow_platform_connects
+      }
+      if !admitted {
+        return Some("a platform thread, whose connect does not move with it")
+      }
+      continue
+    }
+    if table == "thread_sessions" {
+      match sql_db::row_val(r, "session") {
+        Str(k) if key_set.contains(k) => threads.set(base_codec::json_stringify(sql_db::row_val(r, "thread")), true)
+        _ => return Some("a session that is not this hand-over's")
+      }
+      continue
+    }
+    if table == "opened_chats" {
+      let child = sql_db::row_val(r, "child_station") is Str("") && (sql_db::row_val(r, "child") is Str(k) && key_set.contains(k))
+      let parent = sql_db::row_val(r, "parent_station") is Str("") && (sql_db::row_val(r, "parent") is Str(k) && key_set.contains(k))
+      if !child && !parent {
+        return Some("a chat that is not this hand-over's")
+      }
+      continue
+    }
+    if by_session {
+      let col = if table == "sessions" {
+        "key"
+      } else if table == "turns" || table == "runtime_sessions" {
+        "session_key"
+      } else {
+        "session"
+      }
+      match sql_db::row_val(r, col) {
+        Str(k) if key_set.contains(k) => ()
+        _ => return Some("a session that is not this hand-over's")
+      }
+      continue
+    }
+    if !threads.contains(base_codec::json_stringify(sql_db::row_val(r, "thread"))) {
+      return Some("a thread that is not this hand-over's")
+    }
+  }
+  None
+}
+
+fn json_obj_map_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  match (a, b) {
+    (Obj(fa), Obj(fb)) => {
+      let ma : Map[String, String] = Map::new()
+      for kv in fa { let (k, v) = kv; ma.set(k, base_codec::json_stringify(v)) }
+      let mb : Map[String, String] = Map::new()
+      for kv in fb { let (k, v) = kv; mb.set(k, base_codec::json_stringify(v)) }
+      if ma.length() != mb.length() { return false }
+      for k in ma.keys() {
+        match mb.get(k) {
+          Some(vb) if vb == ma[k] => ()
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => base_codec::json_stringify(a) == base_codec::json_stringify(b)
+  }
+}
+
+fn str_set_eq(a : Array[String], b : Array[String]) -> Bool {
+  let sa : Map[String, Bool] = Map::new()
+  for x in a { sa.set(x, true) }
+  let sb : Map[String, Bool] = Map::new()
+  for x in b { sb.set(x, true) }
+  if sa.length() != sb.length() { return false }
+  for k in sa.keys() {
+    if !sb.contains(k) { return false }
+  }
+  true
+}
+
+fn ensure_letter_held_column_in_tx(t : sql_db::Db, rows : Array[Map[String, base_codec::Json]]) -> Result[Bool, sql_db::SqlError] {
+  if t.has_column("letter_deliveries", "held_turn")? { return Ok(true) }
+  let mut any_held = false
+  for r in rows {
+    if r.get("held_turn") is Some(Str(s)) && s != "" { any_held = true; break }
+  }
+  if !any_held { return Ok(false) }
+  match t.exec("ALTER TABLE letter_deliveries ADD COLUMN held_turn TEXT") {
+    Ok(_) => Ok(true)
+    Err(e) if e.message.contains("duplicate column name") => Ok(true)
+    Err(e) => Err(e)
+  }
+}
+
+struct OutboundPendingHeld {
+  turn : String
+  deliveries : Map[String, Bool]
+  letters : Map[String, Bool]
+}
+
+fn outbound_json_id_str(j : base_codec::Json) -> String {
+  match j {
+    Num(d, _) => d.to_int64().to_string()
+    Str(s) => "s:" + s
+    _ => base_codec::json_stringify(j)
+  }
+}
+
+fn outbound_mark_key(thread : base_codec::Json, n : base_codec::Json) -> String {
+  outbound_json_id_str(thread) + "\u{1f}" + outbound_json_id_str(n)
+}
+
+fn load_outbound_pending_held(db : sql_db::Db, data : String, keys : Array[String]) -> Result[Map[String, OutboundPendingHeld], String] {
+  let out : Map[String, OutboundPendingHeld] = Map::new()
+  if data == "" || keys.length() == 0 { return Ok(out) }
+  let run_dir = data + "/run"
+  if station_sys::lstat_raw(run_dir + "/pending_held_stamps.json").is_none() {
+    return Ok(out)
+  }
+  let raw = match station_sys::read_file_under_nofollow_capped(run_dir, "pending_held_stamps.json", 16L * 1024L * 1024L) {
+    Ok(bytes) => bytes.to_string()
+    Err(code) => return Err("cannot read pending_held_stamps.json: " + code.to_string())
+  }
+  let parsed = match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(e) => return Err("invalid pending_held_stamps.json: " + e.to_string())
+  }
+  let sessions = match base_codec::json_get(parsed, "sessions") {
+    Some(Arr(xs)) => xs
+    _ => return Err("invalid pending_held_stamps.json: missing sessions array")
+  }
+  let key_set : Map[String, Bool] = Map::new()
+  for k in keys { key_set.set(k, true) }
+  let standing_sql = "SELECT id, COALESCE(outcome,'') AS outcome, COALESCE(detail,'') AS detail, COALESCE(declared,'') AS declared" +
+  " FROM turns WHERE session_key=?1" +
+  " AND (kind!='title' OR COALESCE(outcome,'')!='completed' OR declared='waiting')" +
+  " AND COALESCE(detail,'') NOT IN ('other: session_cap','other: rate_cap','other: rate_cap_unavailable')" +
+  " ORDER BY started_at DESC, rowid DESC LIMIT 1"
+  for snap in sessions {
+    let key = jstr(snap, "key")
+    let turn = jstr(snap, "turn")
+    if !key_set.contains(key) || turn == "" { continue }
+    let last = match db.first(standing_sql, [base_codec::json_str(key)]) {
+      Ok(Some(r)) => r
+      Ok(None) => continue
+      Err(e) => return Err(e.message)
+    }
+    let id = jstr_row(last, "id")
+    let outcome = jstr_row(last, "outcome")
+    let detail = jstr_row(last, "detail")
+    let declared = jstr_row(last, "declared")
+    if id != turn || outcome != "failed" || !(detail.starts_with("rate_limit:") || (declared == "waiting" && detail.starts_with("borrow_not_lent:"))) {
+      continue
+    }
+    let deliveries : Map[String, Bool] = Map::new()
+    let letters : Map[String, Bool] = Map::new()
+    match base_codec::json_get(snap, "marks") {
+      Some(Arr(xs)) => {
+        for entry in xs {
+          match entry {
+            Arr(parts) if parts.length() == 3 => {
+              let mk = outbound_mark_key(parts[1], parts[2])
+              if parts[0] is Bool(true) { letters.set(mk, true) } else { deliveries.set(mk, true) }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    out.set(key, OutboundPendingHeld::{ turn, deliveries, letters })
+  }
+  Ok(out)
+}
+
+fn clone_row_with(r : Map[String, base_codec::Json], field : String, value : base_codec::Json) -> Map[String, base_codec::Json] {
+  let c : Map[String, base_codec::Json] = Map::new()
+  for k in r.keys() { c.set(k, r[k]) }
+  c.set(field, value)
+  c
+}
+
+fn project_pending_held_row(table : String, r : Map[String, base_codec::Json], pending_held : Map[String, OutboundPendingHeld]) -> Map[String, base_codec::Json] {
+  if pending_held.is_empty() { return r }
+  if table == "turns" {
+    let key = jstr_row(r, "session_key")
+    match pending_held.get(key) {
+      Some(ph) if jstr_row(r, "id") == ph.turn => {
+        let already = match sql_db::row_val(r, "held_stamped") { Num(d, _) => d.to_int64() == 1L; _ => false }
+        if !already { return clone_row_with(r, "held_stamped", base_codec::json_int(1)) }
+      }
+      _ => ()
+    }
+    return r
+  }
+  if table == "deliveries" || table == "letter_deliveries" {
+    let key = jstr_row(r, "session")
+    match pending_held.get(key) {
+      Some(ph) if sql_db::is_json_null(sql_db::row_val(r, "delivered_at")) && jstr_row(r, "held_turn") != ph.turn => {
+        let mk = outbound_mark_key(sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"))
+        let owned = if table == "deliveries" { ph.deliveries.contains(mk) } else { ph.letters.contains(mk) }
+        if owned { return clone_row_with(r, "held_turn", base_codec::json_str(ph.turn)) }
+      }
+      _ => ()
+    }
+    return r
+  }
+  r
+}

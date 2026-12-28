@@ -1,0 +1,74 @@
+import "station_sys"
+import "base_codec"
+import "host_connects"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+
+test "failure_notice_dedup: shared thread retries reuse the first failure notice" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, _, engine) = nr_setup("failure-dedup")
+  let key = "cl:C1:100.1"
+  let inbound = fn(ts : String, words : String, addressed : Bool, bot : Bool) -> Bool {
+    let ev = mam_ev("cl", "100.1", ts, words, addressed)
+    match handle_connect_inbound_in_db(db, dir, Some("ws1"), 1000L, host_connects::ConnectInboundEvent::{ ..ev, from_bot: bot }) {
+      Ok(delivered) => delivered
+      Err(err) => panic(err)
+    }
+  }
+  debug_assert(inbound("100.1", "<@UBOT> hello", true, false), "session created")
+  let fail = fn(id : String, kind : String, at : Int64, msg : String, reason : TurnFailKind) -> Int64 {
+    r2_seed_turn(db, key, id, "cc1", kind, at)
+    match finish_turn_core(engine, db, key, id, Some(msg), at + 1L, fail_kind=reason) {
+      Err(e) => panic(e)
+      Ok(_) => ()
+    }
+    let r = ma_row(db, "SELECT about_n FROM turns WHERE id='" + id + "' AND outcome='failed'")
+    station_store::json_i64(sql_db::row_val(r,"about_n")).unwrap_or(0L)
+  }
+  let first = fail("a", "message", 2000L, "429", TurnFailKind::RateLimit)
+  debug_assert(first > 0L, "first notice bound")
+  debug_assert(!inbound("100.2", ":吃瓜:", false, false), "chatter")
+  debug_assert(!inbound("100.3", "<@Other> 你来", false, false), "another mention")
+  debug_assert(!inbound("100.4", "bot reply", false, true), "bot reply")
+  debug_assert(!inbound("100.5", "view session\u{2063}", false, true), "marked notice")
+  let entries = ma_row(db, "SELECT COUNT(*) AS n FROM entries WHERE ts IN ('100.2','100.3','100.4','100.5')")
+  debug_assert(station_store::json_i64(sql_db::row_val(entries,"n")) == Some(3L), "only three context messages")
+  debug_assert(mam_deliveries_count(db,key) == 1L, "no wake")
+  debug_assert(fail("b","resume",3000L,"429 again",TurnFailKind::RateLimit) == first, "notice reused after chatter")
+  debug_assert(fail("c","resume",4000L,"429",TurnFailKind::RateLimit) == first, "second retry")
+  let auth = fail("d","resume",5000L,"the host's login has expired",TurnFailKind::Auth)
+  debug_assert(auth > first, "changed failure posted")
+  debug_assert(!inbound("100.6","bot reply again",false,true), "any failed idle session ignores bot chatter")
+  debug_assert(fail("e","resume",6000L,"the host's login has expired",TurnFailKind::Auth) == auth, "auth notice reused")
+  let notices = ma_row(db,"SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'")
+  debug_assert(station_store::json_i64(sql_db::row_val(notices,"n")) == Some(2L), "two sends")
+  let bound = ma_row(db,"SELECT about_thread,about_n,about_ts FROM turns WHERE id='e'")
+  let tid = station_store::json_i64(sql_db::row_val(bound,"about_thread")).unwrap_or(0L)
+  let reason = ma_row(db,"SELECT text,ts FROM entries WHERE n=(SELECT about_n FROM turns WHERE id='e') AND thread=(SELECT about_thread FROM turns WHERE id='e')")
+  debug_assert(text_column(bound,"about_ts") == text_column(reason,"ts"), "the retry binds the first notice timestamp")
+  let preflight = text_column(reason,"text")
+  post_retry_failure_notice_at(db,key,tid,preflight,6100L)
+  post_retry_failure_notice_at(db,key,tid,preflight,6200L)
+  let same = ma_row(db,"SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'")
+  debug_assert(station_store::json_i64(sql_db::row_val(same,"n")) == Some(3L), "a planning error is told once after a person or bot spoke")
+  debug_assert(inbound("100.7","try again",false,false), "human retry after auth")
+  let _ = fail("f","message",7000L,"429",TurnFailKind::RateLimit)
+  debug_assert(inbound("100.8","-stop",false,false), "thread command")
+  debug_assert(inbound("100.9","<@UBOT> retry",true,false), "explicit mention")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "failure_notice_dedup: a relayed bot keeps its identity and its marked notice is dropped" {
+  let remote = fn(words : String) -> Option[host_connects::ConnectInboundEvent] {
+    let m = base_codec::json_obj([("text",base_codec::json_str(words)),("fromBot",base_codec::json_bool(true))])
+    let event = base_codec::json_obj([("type",base_codec::json_str("message")),("message",m)])
+    match remote_inbound("cl","ws1","slack:T1","slack",false,"claude","cc1",event) {
+      Ok(ev) => ev
+      Err(e) => panic(e)
+    }
+  }
+  match remote("reply") { Some(ev) => debug_assert(ev.from_bot && !ev.is_mention,"an unaddressed bot reply stays unaddressed"); None => panic("missing reply") }
+  debug_assert(remote("view session\u{2063} ").is_none(),"marked bot notice ignored")
+}

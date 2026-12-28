@@ -1,0 +1,31 @@
+import "station_sys"
+
+extern "C" fn hu_test_hwmon(fixture : Ptr) -> Int
+
+test "Linux hwmon sensors prefer package and composite readings and keep a stopped fan" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() != "linux" { return }
+  let tmp = station_sys::tmpdir()
+  let root = tmp + "/host-sensors-test-" + clock_monotonic_us().to_string()
+  for fixture in [
+    ("coretemp", [("temp1_input", "71500"), ("temp1_label", "Package id 0"), ("temp2_input", "99000")]),
+    ("amdgpu", [("temp1_input", "85600"), ("temp1_label", "edge"), ("temp2_input", "126000")]),
+    ("spd5118", [("temp1_input", "51100")]),
+    ("nvme", [("temp1_input", "58500"), ("temp1_label", "Composite"), ("temp2_input", "97000")]),
+    ("acpitz", [("temp1_input", "99000"), ("fan1_input", "0")]),
+    ("thinkpad", [("fan1_input", "0"), ("fan2_input", "20001")]),
+  ] {
+    let (name, entries) = fixture
+    let device = root + "/hwmon-" + name
+    if !station_sys::mkdir_p(device) { panic("failed to create hwmon fixture") }
+    entries.push(("name", name))
+    for field in entries {
+      if !station_sys::write_file_atomic(device + "/" + field.0, (field.1 + "\n").to_bytes()) {
+        panic("failed to write hwmon fixture " + field.0)
+      }
+    }
+  }
+  let matches = unsafe { hu_test_hwmon(root.as_cstr()) } == 1
+  if !remove_tree_under_root(tmp, root).is_ok() { panic("failed to clean hwmon fixture") }
+  if !matches { panic("hwmon sampler reported unexpected readings") }
+}

@@ -111,10 +111,14 @@ test "b3b1 r3: a station's models made once of one overview read, however often 
   // the same words read again: kept still
   let _ = core.choose_models_of(addr, b3_json(ch_ov1()), CH_WS, Some(false))
   r3b_must(core.choose.models_runs == runs + 1, "the same overview read again")
-  // the pick's own reads of a station's models go through it too
+  // the pick's own reads of a station's models share the normalized entry when all profiles serve the workspace
   let _ = core.choose_models_of(addr, raw, choose_scope_of(addr), None)
   let _ = core.choose_models_of(addr, raw, choose_scope_of(addr), None)
-  r3b_must(core.choose.models_runs == runs + 2, "the station's whole list kept too")
+  r3b_must(core.choose.models_runs == runs + 1, "all-serving shares normalized whole list")
+  // when a profile does not serve (e.g. joined=true without shares), it keeps its own entry
+  let _ = core.choose_models_of(addr, raw, CH_WS, Some(true))
+  let _ = core.choose_models_of(addr, raw, CH_WS, Some(true))
+  r3b_must(core.choose.models_runs == runs + 2, "unserved joined list kept separately")
 }
 
 test "b3b1 r3: a station's lock read stands no more once the draft found it behind" {

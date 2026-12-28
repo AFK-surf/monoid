@@ -13,6 +13,16 @@
 //   the IPv4 inside; Teredo is refused outright.
 // - A secret is injected only over TLS to a host its `inject.hosts` names exactly, and a redirect
 //   carrying a secret may not leave that host.
+// - One exception, a host's own: an app running a speech-to-text provider for its own person may
+//   let it reach a local service that person named (`NetOpts::loopback_ports`), at the literal
+//   address `127.0.0.1` or `[::1]` and one of those ports alone, over `http`/`ws` too. A station
+//   passes none (`NetOpts::station()`): loopback stays out of every plugin's reach there, whatever
+//   its manifest says, so no plugin can reach the station's own doors.
+// - Another, on a person's own device alone (`NetOpts::fake_ip`): a proxy that answers DNS itself gives every name a
+//   made-up address in 198.18.0.0/15 and carries what is sent there to the real one. A name reached over TLS may
+//   resolve there; the certificate is still checked against the name, so nothing else can answer for it. A literal
+//   address, plain `http`/`ws` and every other private range stay refused, and a made-up IPv6 beside it (`fc00::/18`,
+//   which a real private network may use as well) is passed over, never connected to.
 
 pub enum NetKind {
   Http
@@ -665,7 +675,7 @@ pub fn parse_template(t : String) -> Result[UrlTemplate, String] {
 
 /// Multi-label suffixes under which unrelated parties register names (country second levels and
 /// shared hosting), which a wildcard may never cover whole.
-pub let SHARED_SUFFIXES : Array[String] = [
+pub let SHARED_SUFFIXES : ImmArray[String] = [
   "co.uk", "org.uk", "ac.uk", "gov.uk", "com.cn", "net.cn", "org.cn", "gov.cn", "com.au", "net.au", "org.au", "co.jp",
   "ne.jp", "or.jp", "co.kr", "com.br", "com.tw", "com.hk", "com.sg", "co.in", "co.nz", "github.io", "gitlab.io",
   "pages.dev", "workers.dev", "vercel.app", "netlify.app", "herokuapp.com", "appspot.com", "web.app", "firebaseapp.com",
@@ -701,6 +711,84 @@ pub fn template_matches(tp : UrlTemplate, u : ParsedUrl) -> Bool {
   }
 }
 
+/// Whether everything the templates `now` let through, some one of `before` let through already: a plugin that reaches
+/// no further than it did. A template that cannot be read reaches further.
+pub fn outbound_within(now : Array[String], before : Array[String]) -> Bool {
+  for n in now {
+    let covered = match parse_template(n) {
+      Ok(t) => {
+        let mut found = false
+        for b in before {
+          match parse_template(b) {
+            Ok(w) => if template_covers(w, t) { found = true }
+            Err(_) => ()
+          }
+        }
+        found
+      }
+      Err(_) => false
+    }
+    if !covered {
+      return false
+    }
+  }
+  true
+}
+
+fn template_covers(w : UrlTemplate, t : UrlTemplate) -> Bool {
+  if w.scheme != t.scheme || w.port != t.port {
+    return false
+  }
+  let host = if w.wildcard {
+    t.host.ends_with("." + w.host) || (t.wildcard && t.host == w.host)
+  } else {
+    !t.wildcard && t.host == w.host
+  }
+  host && (if w.prefix { t.path.starts_with(w.path) } else { !t.prefix && t.path == w.path })
+}
+
+/// What a host lets a plugin reach beyond its manifest: the local ports a person named for this plugin on their own
+/// device (`127.0.0.1:<port>` or `[::1]:<port>`, each 1..65535), and whether a name may resolve to the address a proxy
+/// on that device made up for it (`check_resolved_for`). A station's is `station()`: neither.
+pub struct NetOpts {
+  pub loopback_ports : Array[Int]
+  pub fake_ip : Bool
+}
+
+/// What a station lets every plugin reach beyond its manifest: nothing.
+pub fn NetOpts::station() -> NetOpts {
+  NetOpts::{ loopback_ports: [], fake_ip: false }
+}
+
+/// An app's options on its person's own device, for a plugin they allowed to reach local services on `ports` (none for
+/// most; out-of-range ports are dropped).
+pub fn NetOpts::local(ports : Array[Int]) -> NetOpts {
+  let out : Array[Int] = []
+  for p in ports {
+    if p >= 1 && p <= 65535 && !out.contains(p) {
+      out.push(p)
+    }
+  }
+  NetOpts::{ loopback_ports: out, fake_ip: true }
+}
+
+/// Whether `ip` is exactly this device's loopback address `127.0.0.1` or `::1` (no other spelling of the range, no
+/// IPv6 form carrying an IPv4).
+pub fn is_exact_loopback(ip : IpAddr) -> Bool {
+  match ip {
+    IpAddr::V4(v) => v == v4_of(127, 0, 0, 1)
+    IpAddr::V6(g) => g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 && g[6] == 0 && g[7] == 1
+  }
+}
+
+// (a URL a person's own options let through: their loopback address at a port they named)
+fn loopback_named(u : ParsedUrl, opts : NetOpts) -> Bool {
+  match u.ip {
+    Some(ip) => is_exact_loopback(ip) && opts.loopback_ports.contains(u.port)
+    None => false
+  }
+}
+
 fn net_of(m : Manifest, kind : NetKind) -> NetCap {
   match kind {
     NetKind::Http => m.capabilities.http
@@ -708,8 +796,73 @@ fn net_of(m : Manifest, kind : NetKind) -> NetCap {
   }
 }
 
+/// Whether `host` is `site` or a subdomain of it.
+pub fn is_site_host(site : String, host : String) -> Bool {
+  site.length() > 0 && (host == site || host.ends_with("." + site))
+}
+
+/// The path as a server may read it: percent-decoded, lowercase, its slashes run together and none at its end.
+fn plain_path(path : String) -> String {
+  let low = ascii_lower(path)
+  let sb = StringBuilder::new()
+  let mut i = 0
+  let mut slash = false
+  while i < low.length() {
+    let mut c = low.code_unit_at(i) & 0xFF
+    if c == 37 && i + 2 < low.length() {
+      let (h, l) = (hex_val(low.code_unit_at(i + 1) & 0xFF), hex_val(low.code_unit_at(i + 2) & 0xFF))
+      if h >= 0 && l >= 0 {
+        c = h * 16 + l
+        i = i + 2
+      }
+    }
+    i = i + 1
+    if c == 47 {
+      slash = true
+    } else {
+      if slash {
+        sb.write_string("/")
+        slash = false
+      }
+      sb.write_byte((if c >= 65 && c <= 90 { c + 32 } else { c }) as Byte)
+    }
+  }
+  sb.to_string()
+}
+
+/// Refuses a plugin's own request to an address its manifest signs people in by: the host alone runs a sign-in, so
+/// the plugin is never answered with a token itself, however it spells the path and whichever of the site's hosts it
+/// names.
+fn check_signin_address(m : Manifest, u : ParsedUrl) -> Result[Unit, PolicyError] {
+  for s in m.capabilities.secrets {
+    match s.signin {
+      Some(sp) =>
+      if is_site_host(sp.site, u.host) {
+        for a in [sp.code_url, sp.token_url] {
+          match parse_url(a) {
+            Ok(x) =>
+            if plain_path(u.path) == plain_path(x.path) {
+              return Err(policy_err("signin_address", "only the host asks " + sp.site + " to sign a person in"))
+            }
+            Err(_) => return Err(policy_err("signin_address", "the sign-in's address is unreadable"))
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  Ok(())
+}
+
 /// Decides whether the plugin may open `url`; on success the parsed URL to connect to.
 pub fn check_outbound(m : Manifest, kind : NetKind, url : String) -> Result[ParsedUrl, PolicyError] {
+  check_outbound_with(m, kind, url, NetOpts::station())
+}
+
+/// `check_outbound` on a host whose options are `opts`: a URL at the loopback address and a port `opts` names is the
+/// person's own local service, reachable over TLS or not and outside the manifest's list; every other URL is judged
+/// as `check_outbound` judges it.
+pub fn check_outbound_with(m : Manifest, kind : NetKind, url : String, opts : NetOpts) -> Result[ParsedUrl, PolicyError] {
   let u = match parse_url(url) {
     Ok(u) => u
     Err(e) => return Err(policy_err("bad_url", e))
@@ -718,9 +871,20 @@ pub fn check_outbound(m : Manifest, kind : NetKind, url : String) -> Result[Pars
     NetKind::Http => "https"
     NetKind::Ws => "wss"
   }
+  if loopback_named(u, opts) {
+    let plain = match kind {
+      NetKind::Http => "http"
+      NetKind::Ws => "ws"
+    }
+    if u.scheme == want || u.scheme == plain {
+      return Ok(u)
+    }
+    return Err(policy_err("scheme", "only " + want + ":// or " + plain + ":// is allowed"))
+  }
   if u.scheme != want {
     return Err(policy_err("scheme", "only " + want + ":// is allowed"))
   }
+  check_signin_address(m, u)?
   let net = net_of(m, kind)
   match u.ip {
     Some(ip) => if ip_blocked(ip, net.allow_private_ip) {
@@ -747,6 +911,73 @@ pub fn check_resolved(m : Manifest, kind : NetKind, ip_text : String) -> Result[
       Ok(())
     }
     None => Err(policy_err("ssrf_blocked", "unreadable resolved address"))
+  }
+}
+
+/// Every address the host resolved for `u` (as `check_outbound_with` gave it; a literal's own) under `opts`, and the one
+/// to connect to: one refused among them refuses them all (a rebinding attempt). The loopback address passes only where
+/// `u` named it literally at a port `opts` names; a name resolving to it is refused as on every host.
+pub fn check_resolved_for(m : Manifest, kind : NetKind, u : ParsedUrl, ips : Array[String], opts : NetOpts) -> Result[String, PolicyError] {
+  pick_resolved(net_of(m, kind).allow_private_ip, u, ips, opts)
+}
+
+/// `check_resolved_for` for an address the host itself reaches for a plugin (a sign-in's), never a private one.
+pub fn check_public_resolved(u : ParsedUrl, ips : Array[String], opts : NetOpts) -> Result[String, PolicyError] {
+  pick_resolved(false, u, ips, opts)
+}
+
+fn pick_resolved(allow_private : Bool, u : ParsedUrl, ips : Array[String], opts : NetOpts) -> Result[String, PolicyError] {
+  if ips.length() == 0 {
+    return Err(policy_err("dns", "no address for " + u.host))
+  }
+  let all : Array[IpAddr] = []
+  for t in ips {
+    match parse_ip(t) {
+      Some(ip) => all.push(ip)
+      None => return Err(policy_err("ssrf_blocked", "unreadable resolved address"))
+    }
+  }
+  if loopback_named(u, opts) {
+    for i, ip in all {
+      if ip_text(ip) != u.host {
+        return Err(policy_err("ssrf_blocked", "resolved address " + ips[i] + " is not the one the URL names"))
+      }
+    }
+    return Ok(ips[0])
+  }
+  let mut fake = -1
+  if opts.fake_ip && u.ip.is_none() && (u.scheme == "https" || u.scheme == "wss") {
+    for i, ip in all {
+      if fake < 0 && is_fake_v4(ip) {
+        fake = i
+      }
+    }
+  }
+  for i, ip in all {
+    if fake >= 0 && (is_fake_v4(ip) || is_fake_v6(ip)) {
+      continue
+    }
+    if ip_blocked(ip, allow_private) {
+      return Err(policy_err("ssrf_blocked", "resolved address " + ips[i] + " is not reachable by plugins"))
+    }
+  }
+  Ok(ips[if fake >= 0 { fake } else { 0 }])
+}
+
+// (198.18.0.0/15, set aside for benchmarks and on no real network: where proxies make up a name's address. An IPv6 form
+// carrying one is none.)
+fn is_fake_v4(ip : IpAddr) -> Bool {
+  match ip {
+    IpAddr::V4(v) => in4(v, v4_of(198, 18, 0, 0), 15)
+    IpAddr::V6(_) => false
+  }
+}
+
+// (fc00::/18, the IPv6 the same proxies make up: no different from a real private network's, so never enough alone)
+fn is_fake_v6(ip : IpAddr) -> Bool {
+  match ip {
+    IpAddr::V4(_) => false
+    IpAddr::V6(g) => g[0] == 0xFC00 && (g[1] & 0xC000) == 0
   }
 }
 

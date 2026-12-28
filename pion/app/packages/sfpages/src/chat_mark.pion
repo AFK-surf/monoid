@@ -29,13 +29,9 @@ fn marks_reset() -> Unit {
 // moved to 00_init_order.pion: state_icon_out
 
 ///|
-/// The loop's length (3.1 s) and each part's delay in it: waiting's dots 0, .3 s, .6 s; watching's arcs .18 s, .42 s
+/// The loop's length (3.1 s) and each part's delay in it: watching's arcs .18 s, .42 s
 /// (its dot at once).
 // moved to 00_init_order.pion: lead_loop_ms
-
-///|
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: wait_delays
 
 ///|
 // kept across runs: a table, never written
@@ -56,7 +52,7 @@ fn keyframes(f : Double, stops : Array[(Double, Double)], ease : ui::Ease) -> Do
 }
 
 ///|
-/// Waiting's dots (keyframes.css.ts leadBreathe, ease-in-out): .35, 1 at 23%, .35 from 52% on.
+/// Waiting's sand (keyframes.css.ts leadBreathe, ease-in-out): .35, 1 at 23%, .35 from 52% on.
 fn lead_breathe(f : Double) -> Double {
   keyframes(f, breathe_stops, .InOut)
 }

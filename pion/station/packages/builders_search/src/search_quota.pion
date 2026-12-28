@@ -7,7 +7,7 @@ import "base_codec"
 import "js_json"
 import "sql_db"
 
-let QUOTA_STATES : Array[String] = ["ok", "blocked", "unavailable"]
+let QUOTA_STATES : ImmArray[String] = ["ok", "blocked", "unavailable"]
 let QUOTA_WINDOW_MOST : Int = 16
 let QUOTA_TEXT_MOST : Int = 64
 
@@ -68,7 +68,7 @@ pub fn quota_summary(text : String) -> Option[base_codec::Json] {
     Err(_) => return None
   }
   let state = match base_codec::json_get(quota, "state") {
-    Some(base_codec::Json::Str(s)) if QUOTA_STATES.contains(s) => s
+    Some(base_codec::Json::Str(s)) if base_codec::string_in(QUOTA_STATES, s) => s
     _ => return None
   }
   let fields : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(state))]

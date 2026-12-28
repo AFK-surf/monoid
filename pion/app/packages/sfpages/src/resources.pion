@@ -274,6 +274,12 @@ fn rs_column(lay : RsLayout, k : Int, under? : Bool, shared? : Bool) -> ui::Styl
 }
 
 ///|
+/// Whether process `pid` of group `gv`'s chat is being ended (`process.end`, its `pid` said as its words on `doing`).
+fn rs_end_doing(core : settings::Core, gv : Option[codec::Json], pid : Double) -> Bool {
+  settings::is_doing(core, ["process.end"], [("station", settings::text(gv, "station")), ("session", settings::text(gv, "session")), ("pid", pid.to_int64().to_string())])
+}
+
+///|
 /// Process `pid` (called `name`) of group `gv`'s chat ended (`process.end`), as its end is confirmed; said how it went.
 fn rs_end_now(core : settings::Core, gv : Option[codec::Json], pid : Double, name : String) -> Unit {
   let session = settings::text(gv, "session")

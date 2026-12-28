@@ -1,0 +1,149 @@
+// On Comma a workspace's member credential is kept on the device: one that names the email or the role before is given
+// no more, however its deletion went.
+
+import "base_codec"
+
+let ECK_PATH : String = "/v1/comma/workspaces/ws1/station-credential"
+let ECK_KEY : String = "credential/usr_1/ws1"
+
+fn eck_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("email change comma: " + msg) }
+}
+
+fn eck_reply(name : String) -> String {
+  "{\"credential\":\"" + name + "\",\"issued_at\":0,\"expires_at\":2592000,\"relay_urls\":[\"https://relay.comma.test\"]}"
+}
+
+fn eck_kept(r : CommaRig) -> String {
+  match r.disk.get(ECK_KEY) { Some(b) => bytes_to_str(b); None => "" }
+}
+
+/// Which credential is given at once ("": none, one is asked).
+fn eck_given(r : CommaRig) -> String {
+  let got = r.credential()
+  if got.length() == 0 { return "" }
+  match got[0] { effect::Exit::Succeeded(c) => c.credential; _ => "(failed)" }
+}
+
+/// A device with the credential `before` kept.
+fn eck_rig() -> CommaRig {
+  let r = CommaRig::new(setup=fn(r : CommaRig) -> Unit { r.sess.core.set_device_choice(comma_test_json("{}")) })
+  r.start()
+  let _ = r.credential()
+  let _ = r.answer(ECK_PATH, eck_reply("before"))
+  eck_must(eck_given(r) == "before", "kept: " + eck_kept(r))
+  r
+}
+
+/// The app started again on what `disk` keeps, its account by now `email`, `role` in its workspace; `choice`: with what
+/// the device noted; `drains`: a deletion goes through by now.
+fn eck_again(was : CommaRig, email : String, role : String, choice : Bool, drains : Bool = true) -> CommaRig {
+  let again = CommaRig::new(kept=true, setup=fn(r : CommaRig) -> Unit {
+    for key in was.disk.keys() {
+      match was.disk.get(key) {
+        Some(b) if key == COMMA_ACCOUNT_KEY => r.disk.set(key, bytes_to_str(b).replace("ada@example.com", email).to_bytes())
+        Some(b) if key != "device/choice" || choice => r.disk.set(key, b)
+        _ => ()
+      }
+    }
+    if !drains { r.faults.push(("storage.delete", ECK_KEY)) }
+    match was.disk.get("device/choice") {
+      Some(b) if choice => r.sess.core.set_device_choice(comma_test_json(bytes_to_str(b)))
+      _ => r.sess.core.set_device_choice(comma_test_json("{}"))
+    }
+  })
+  let _ = again.answer("/v1/comma/stations/me", TEST_COMMA_ME.replace("ada@example.com", email).replace("\"owner\"", "\"" + role + "\""))
+  let _ = again.answer("/v1/comma/workspaces/ws1/stations", TEST_COMMA_STATIONS)
+  again
+}
+
+/// Asked again as the cloud says it changed, the deletion of the one before failing, and the app stopped.
+fn eck_fails_to_delete(r : CommaRig) -> Unit {
+  r.faults.push(("storage.delete", ECK_KEY))
+  refresh_workspace_mesh_credentials(r.sess, "ws1")
+  r.storage()
+  eck_must(eck_given(r) == "", "given on in the same run")
+  stop_runtime_session(r.sess)
+  eck_must(eck_kept(r).contains("before"), "its deletion failed")
+}
+
+test "email change comma: a credential of another email or role that could not be deleted is not given after a restart" {
+  // (what was noted to delete lost too: the credential itself says whose it is, and as what)
+  let r = eck_rig()
+  eck_fails_to_delete(r)
+  for asked in [("ada.new@example.com", "owner", ""), ("ada@example.com", "member", ""), ("Ada@Example.com", "owner", "before")] {
+    let (email, role, due) = asked
+    let again = eck_again(r, email, role, false)
+    let given = eck_given(again)
+    stop_runtime_session(again.sess)
+    eck_must(given == due, email + ", " + role + ": given " + (if given == "" { "none" } else { given }))
+  }
+}
+
+test "email change comma: a credential kept by an app from before, saying no email, is deleted after a restart where it could not be before" {
+  let r = eck_rig()
+  r.disk.set(ECK_KEY, "{\"device\":\"dev\",\"credential\":\"before\",\"issued_at\":0,\"expires_at\":2592000,\"relay_url\":\"https://relay.comma.test\"}".to_bytes())
+  eck_must(eck_given(r) == "before", "given till it is let go of")
+  eck_fails_to_delete(r)
+  for drains in [true, false] {
+    let again = eck_again(r, "ada@example.com", "owner", true, drains~)
+    let given = eck_given(again)
+    let left = eck_kept(again)
+    stop_runtime_session(again.sess)
+    eck_must(given == "", "given after a restart, its deletion " + (if drains { "done" } else { "failed again" }))
+    eck_must(!drains || left == "", "still kept: " + left)
+  }
+}
+
+test "email change comma: a deletion slower than the new credential takes nothing of it away" {
+  let r = eck_rig()
+  refresh_workspace_mesh_credentials(r.sess, "ws1")
+  // (the deletion on its way, unanswered, as the new one is asked and given)
+  let _ = r.h.rt.run_ready()
+  let deletes : Array[HeldCall] = []
+  for c in r.h.held {
+    if !c.taken && c.op == "storage.delete" && opt_str_param(c.args, "key") == Some(ECK_KEY) {
+      c.taken = true
+      deletes.push(c)
+    }
+  }
+  eck_must(deletes.length() == 1, "one deletion on its way: " + deletes.length().to_string())
+  let _ = r.credential()
+  let _ = r.answer(ECK_PATH, eck_reply("after"))
+  r.disk.remove(ECK_KEY)
+  r.h.sh.answer(deletes[0].id, base_codec::json_obj([]))
+  let _ = r.h.rt.run_ready()
+  wake_receipts(r)
+  let kept = eck_kept(r)
+  let given = eck_given(r)
+  stop_runtime_session(r.sess)
+  eck_must(kept.contains("after"), "the new one is not kept: " + kept)
+  eck_must(given == "after", "given " + given)
+}
+
+test "email change comma: a new credential whose predecessor's deletion failed is kept once it is deleted, unless let go of too" {
+  for again in [false, true] {
+    let r = eck_rig()
+    r.faults.push(("storage.delete", ECK_KEY))
+    refresh_workspace_mesh_credentials(r.sess, "ws1")
+    r.storage()
+    // (the storage deletes again by the time the new one is given)
+    r.faults.clear()
+    let _ = r.credential()
+    let req = r.fetch(ECK_PATH)
+    r.h.reply(req, 200, eck_reply("after"))
+    let _ = r.h.rt.run_ready()
+    if again { refresh_workspace_mesh_credentials(r.sess, "ws1") }
+    r.storage()
+    wake_receipts(r)
+    let given = eck_given(r)
+    stop_runtime_session(r.sess)
+    eck_must(given == (if again { "" } else { "after" }), (if again { "let go of too" } else { "kept" }) + ": given " + given)
+  }
+}
+
+/// A turn of the host's: what was deleted is noted, and what waited on it goes on.
+fn wake_receipts(r : CommaRig) -> Unit {
+  flush_credential_receipts(r.sess)
+  r.storage()
+}

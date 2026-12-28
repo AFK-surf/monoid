@@ -1,0 +1,596 @@
+// The chats a page's links name that no `chat` row holds (`store`'s `chat_linked_meta`): an archived sub-chat the
+// station's list let go of, or one this device never read. What a station's list lets go of is kept as it leaves
+// (`keep_linked_gone`); what was never read is asked of its station as a page shows its link, many in one request a
+// station (`fetch_linked_meta_k`), and the pages naming it drawn again. A chat deleted takes what is kept of it.
+// `chat` comes first: a link it finds reads none of this.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "views"
+
+/// How long a station's read that could not be taken (a status, a link or credential changed) keeps its chats from
+/// being asked again by a page drawn meanwhile.
+pub let LINKED_META_RETRY_MS : Int64 = 60000L
+
+/// The most bytes of a path one read asks (its chats' keys as the link carries them): past it, another read.
+pub let LINKED_META_PATH_MOST : Int = 1500
+
+/// The links no `chat` row names asked of their stations now (`inflight`), and when a read of them could not be taken
+/// last (`failed`), by `station \u{1} id`, let go of with the account; how many times each station told chats of it
+/// deleted (`dropped`, only ever growing): an answer read across one is never kept.
+struct LinkedMetaAsks {
+  inflight : Map[String, Bool]
+  failed : Map[String, Int64]
+  dropped : Map[String, Int64]
+  /// What `chat_linked_meta` keeps, held for every page (`LinkedMetaKept`).
+  kept : LinkedMetaKept
+}
+
+fn LinkedMetaAsks::new() -> LinkedMetaAsks {
+  LinkedMetaAsks::{ inflight: Map::new(), failed: Map::new(), dropped: Map::new(), kept: LinkedMetaKept::new() }
+}
+
+/// The most stations `LinkedMetaKept` holds whole, and the most targets it holds by key of those keeping more.
+let LINKED_META_STATIONS_HELD : Int = 32
+let LINKED_META_KEYS_HELD : Int = 1024
+
+/// What `chat_linked_meta` keeps, held in memory for every page while it stands as read (one database, its
+/// generation, no deferred commit lost, a handle whose rows are kept: `row_cache_trusted`), let go of with the account
+/// and as the core stops: each station keeping at most `store::LINKED_META_STATION_MOST` targets whole (one keeping
+/// none too, so a link of it no `chat` row names asks nothing), at most `LINKED_META_STATIONS_HELD`; of a station
+/// keeping more, each target asked by key (`None`: kept nothing), at most `LINKED_META_KEYS_HELD`, the first held let
+/// go of first. Stations and targets not held are read together in one statement (`read_linked_meta_bounded`).
+struct LinkedMetaKept {
+  mut db_id : Int
+  mut gen : Int64
+  mut losses : Int64
+  mut stations : Map[String, Option[Map[String, store::ChatLinkedMeta]]]
+  mut keys : Map[String, Option[store::ChatLinkedMeta]]
+  mut order : Array[String]
+  mut head : Int
+}
+
+fn LinkedMetaKept::new() -> LinkedMetaKept {
+  LinkedMetaKept::{ db_id: -1, gen: -1L, losses: -1L, stations: Map::new(), keys: Map::new(), order: [], head: 0 }
+}
+
+fn LinkedMetaKept::clear(self : LinkedMetaKept) -> Unit {
+  self.db_id = -1
+  self.gen = -1L
+  self.losses = -1L
+  self.stations = Map::new()
+  self.keys = Map::new()
+  self.order = []
+  self.head = 0
+}
+
+/// What is held let go of where it no longer stands on `db`; false where nothing may be held of it.
+fn LinkedMetaKept::settle(self : LinkedMetaKept, db : sql::Sql) -> Bool {
+  if db.is_closed() || !store::row_cache_trusted(db) {
+    self.clear()
+    return false
+  }
+  let gen = db.table_generation(store::CHAT_LINKED_META)
+  let losses = db.soon_rollback_count()
+  if self.db_id != db.id || self.gen != gen || self.losses != losses {
+    self.stations = Map::new()
+    self.keys = Map::new()
+    self.order = []
+    self.head = 0
+    self.db_id = db.id
+    self.gen = gen
+    self.losses = losses
+  }
+  true
+}
+
+/// What is held of target `k` (`station \u{1} req_id`) of `station`: `Some(kept)` where its station is held whole or
+/// it is held by key, `None` where it must be read.
+fn LinkedMetaKept::get(self : LinkedMetaKept, station : String, req_id : String) -> Option[Option[store::ChatLinkedMeta]] {
+  match self.stations.get(station) {
+    Some(Some(of)) => Some(of.get(req_id))
+    _ => self.keys.get(station + "\u{1}" + req_id)
+  }
+}
+
+fn LinkedMetaKept::put_key(self : LinkedMetaKept, k : String, v : Option[store::ChatLinkedMeta]) -> Unit {
+  if !self.keys.contains(k) {
+    // (the first held let go of first)
+    while self.keys.length() >= LINKED_META_KEYS_HELD && self.head < self.order.length() {
+      let _ = self.keys.remove(self.order[self.head])
+      self.head += 1
+    }
+    self.order.push(k)
+    if self.head >= LINKED_META_KEYS_HELD {
+      let live : Array[String] = []
+      for i in self.head..<self.order.length() { live.push(self.order[i]) }
+      self.order = live
+      self.head = 0
+    }
+  }
+  self.keys.set(k, v)
+}
+
+/// Carries what is held over targets `written` of station `st` put by this core alone between `gen_before` and
+/// `gen_after` (nothing let go of, no deferred commit lost): a station held whole takes them (held by key from then on
+/// where they take it past `store::LINKED_META_STATION_MOST`), one held by key or not held whole takes those held of
+/// it; every other station and target stays held. Nothing carried where what is held is not of that span.
+fn LinkedMetaKept::advance_over_put(
+  self : LinkedMetaKept,
+  db : sql::Sql,
+  st : String,
+  written : Array[(String, store::ChatLinkedMeta)],
+  gen_before : Int64,
+  gen_after : Int64,
+  losses : Int64,
+) -> Unit {
+  if self.db_id != db.id || self.gen != gen_before || self.losses != losses || gen_after <= gen_before {
+    return
+  }
+  match self.stations.get(st) {
+    Some(Some(of)) => {
+      for w in written { of.set(w.0, w.1) }
+      if of.length() > store::LINKED_META_STATION_MOST {
+        self.stations.set(st, None)
+        // (none held by key of it from before it was held whole may stand beside what was just written)
+        let prefix = st + "\u{1}"
+        let stale : Array[String] = []
+        for k in self.keys.keys() { if k.starts_with(prefix) { stale.push(k) } }
+        for k in stale { let _ = self.keys.remove(k) }
+        for w in written { self.put_key(prefix + w.0, Some(w.1)) }
+      }
+    }
+    Some(None) => { for w in written { self.put_key(st + "\u{1}" + w.0, Some(w.1)) } }
+    None => {
+      for w in written {
+        let k = st + "\u{1}" + w.0
+        if self.keys.contains(k) { self.put_key(k, Some(w.1)) }
+      }
+    }
+  }
+  self.gen = gen_after
+}
+
+/// Of `ask`, what `chat_linked_meta` keeps (by `station \u{1} req_id`, none where it keeps nothing), of what is held
+/// and the rest read in one statement (stations not held whole read so, where they keep few); none where it could not
+/// be read.
+fn ClientCore::linked_meta_kept_read(self : ClientCore, ask : Array[(String, String)]) -> Option[Map[String, Option[store::ChatLinkedMeta]]] {
+  let db = self.db
+  let kept = self.linked_meta_asks.kept
+  let out : Map[String, Option[store::ChatLinkedMeta]] = Map::new()
+  if !kept.settle(db) {
+    return match store::read_linked_meta_many(db, ask) {
+      sql::SqlResult::Ok(m) => {
+        for p in ask { out.set(p.0 + "\u{1}" + p.1, m.get(p.0 + "\u{1}" + p.1)) }
+        Some(out)
+      }
+      sql::SqlResult::Err(_) => None
+    }
+  }
+  let whole : Array[String] = []
+  let by_key : Array[(String, String)] = []
+  let seen : Map[String, Bool] = Map::new()
+  for p in ask {
+    let k = p.0 + "\u{1}" + p.1
+    match kept.get(p.0, p.1) {
+      Some(v) => out.set(k, v)
+      None => {
+        // (a station not read yet read whole; its target asked by key too, in case it keeps more)
+        if !kept.stations.contains(p.0) && !seen.contains(p.0) {
+          seen.set(p.0, true)
+          whole.push(p.0)
+        }
+        by_key.push(p)
+      }
+    }
+  }
+  if by_key.length() == 0 {
+    return Some(out)
+  }
+  let gen = db.table_generation(store::CHAT_LINKED_META)
+  let losses = db.soon_rollback_count()
+  let read = if whole.length() == 0 {
+    match store::read_linked_meta_many(db, by_key) {
+      sql::SqlResult::Ok(m) => store::LinkedMetaBounded::{ stations: Map::new(), targets: m }
+      sql::SqlResult::Err(_) => return None
+    }
+  } else {
+    match store::read_linked_meta_bounded(db, whole, by_key) {
+      sql::SqlResult::Ok(r) => r
+      sql::SqlResult::Err(_) => return None
+    }
+  }
+  let stands = gen == db.table_generation(store::CHAT_LINKED_META) && losses == db.soon_rollback_count()
+  if stands && whole.length() > 0 {
+    if kept.stations.length() + whole.length() > LINKED_META_STATIONS_HELD {
+      kept.stations = Map::new()
+    }
+    for st in whole {
+      if kept.stations.length() < LINKED_META_STATIONS_HELD {
+        kept.stations.set(st, read.stations.get(st).unwrap_or(None))
+      }
+    }
+  }
+  for p in by_key {
+    let k = p.0 + "\u{1}" + p.1
+    let v = match read.stations.get(p.0) {
+      Some(Some(of)) => of.get(p.1)
+      _ => read.targets.get(k)
+    }
+    out.set(k, v)
+    // (held by key only of a station keeping more than is held whole)
+    if stands {
+      match kept.stations.get(p.0) {
+        Some(Some(_)) => ()
+        _ => kept.put_key(k, v)
+      }
+    }
+  }
+  Some(out)
+}
+
+fn LinkedMetaAsks::dropped_of(self : LinkedMetaAsks, st : String) -> Int64 {
+  self.dropped.get(st).unwrap_or(0L)
+}
+
+/// Station `st` told chats of it deleted (`session-removed`, `thread-removed`).
+fn LinkedMetaAsks::note_dropped(self : LinkedMetaAsks, st : String) -> Unit {
+  self.dropped.set(st, self.dropped_of(st) + 1L)
+}
+
+/// What `chat_linked_meta` keeps of chat `id` of this station as its list lets it go (`chat-shared-removed`, a
+/// snapshot's `gone`), read of its row before it is deleted: an archived chat as its links read it.
+fn StationEvents::keep_linked_gone(self : StationEvents, b : sql::Burst, id : String) -> sql::SqlResult[Unit] {
+  if !b.db.verified_tables.contains(store::CHAT_LINKED_META) {
+    return sql::SqlResult::Ok(())
+  }
+  match store::row_typed(
+    b.db,
+    "SELECT session, title, thread, json FROM chat WHERE station = ? AND archived = 0 AND id = ?",
+    [sql::SqlParam::Text(self.station), sql::SqlParam::Text(id)],
+    fn(r : sql::SqlRow) -> (Option[String], Option[String], Option[Int64], String) { (r.col_opt_text(0), r.col_opt_text(1), r.col_opt_int64(2), r.col_text(3)) },
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(Some((session, title, thread, json))) => {
+      let th = match thread { Some(n) if n >= 0L && n <= 2147483647L => Some(n.to_int()); _ => None }
+      store::keep_archived_linked_in_burst(b, self.station, id, session, title, th, json, b.db.shell.rt.now())
+    }
+  }
+}
+
+/// What `chat_linked_meta` keeps of this station's chats `keys` (ids or sessions) or thread `thread` let go of: they
+/// were deleted.
+fn StationEvents::drop_linked_deleted(self : StationEvents, b : sql::Burst, keys : Array[String], thread~ : Option[Int] = None) -> sql::SqlResult[Unit] {
+  match store::drop_linked_meta_in_burst(b, self.station, keys) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  match thread {
+    Some(t) => match store::drop_linked_thread_in_burst(b, self.station, t) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+    None => sql::SqlResult::Ok(())
+  }
+}
+
+/// A chat as a link draws it of what `chat_linked_meta` keeps of it.
+fn linked_meta_named(m : store::ChatLinkedMeta) -> store::ChatNamed {
+  store::ChatNamed::{ id: m.id, marked: m.marked, json: m.json, title: m.title, thread: m.thread, archived: m.archived, mine: false, creator: None }
+}
+
+/// What a station's row of chat `id` says as `chat_linked_meta` keeps it, as of `at`.
+fn linked_meta_of_row(r : base_codec::Json, id : String, at : Int64) -> store::ChatLinkedMeta {
+  let archived = match base_codec::json_get(r, "archived") { Some(base_codec::Json::Obj(_)) => true; _ => false }
+  let rid = j_str(r, "id")
+  let thread = match j_opt_int64(r, "thread") { Some(n) if n >= 0L && n <= 2147483647L => Some(n.to_int()); _ => None }
+  store::ChatLinkedMeta::{
+    found: true,
+    archived,
+    id: if rid.length() > 0 { rid } else { id },
+    title: views::title_text(r, "title"),
+    thread,
+    marked: archived,
+    json: Some(store::chat_archived_slim_from_json(r)),
+    fetched_at: at,
+    provisional: false,
+  }
+}
+
+/// Of the links a page draws that no `chat` row names (`unresolved`, by station and id), those `chat_linked_meta`
+/// keeps put in `found` (by `station \u{1} id`) as a link draws them, read once as what it keeps stands
+/// (`memo.linked_meta`); the rest asked of their stations, but those it named none for a while ago, and with them
+/// those shown as a list let them go or as read long ago (`checks_at`), the station's word put over them as it comes.
+fn ClientCore::linked_meta_draw(self : ClientCore, memo : DrawReads, unresolved : Array[(String, String)], found : Map[String, store::ChatNamed]) -> Unit {
+  let db = self.db
+  if unresolved.length() == 0 || !db.verified_tables.contains(store::CHAT_LINKED_META) {
+    return
+  }
+  let gen = db.table_generation(store::CHAT_LINKED_META)
+  if memo.linked_meta_gen != gen || memo.linked_meta_db != db.id {
+    memo.linked_meta.clear()
+    memo.linked_meta_gen = gen
+    memo.linked_meta_db = db.id
+  }
+  let ask : Array[(String, String)] = []
+  for p in unresolved {
+    if !memo.linked_meta.contains(p.0 + "\u{1}" + p.1) { ask.push(p) }
+  }
+  if ask.length() > 0 {
+    match self.linked_meta_kept_read(ask) {
+      Some(kept) => { for p in ask {
+        let k = p.0 + "\u{1}" + p.1
+        memo.linked_meta.set(k, kept.get(k).unwrap_or(None))
+      } }
+      // (nothing said of them, nor asked: read again as the page is drawn again)
+      None => return
+    }
+  }
+  let now = self.rt.now()
+  let fetch : Array[(String, String)] = []
+  for p in unresolved {
+    let k = p.0 + "\u{1}" + p.1
+    match memo.linked_meta.get(k) {
+      Some(Some(m)) if m.found => {
+        found.set(k, linked_meta_named(m))
+        if m.checks_at(now) { fetch.push(p) }
+      }
+      Some(Some(m)) if m.known_at(now) => ()
+      Some(_) => fetch.push(p)
+      None => ()
+    }
+  }
+  self.schedule_linked_meta_fetch(fetch)
+}
+
+/// Asks each station of `targets` for the chats they name, `LINKED_META_BATCH` a request, but those already asked or
+/// whose last read could not be taken less than `LINKED_META_RETRY_MS` ago, and of a station this account may not
+/// read the chats of; a read's path kept within `LINKED_META_PATH_MOST` bytes (one key longer alone). `again`: how many
+/// times a read cut short (its link, authorization or a chat deleted moved while it was out) is asked again at once.
+fn ClientCore::schedule_linked_meta_fetch(self : ClientCore, targets : Array[(String, String)], again~ : Int = 1) -> Unit {
+  if targets.length() == 0 || self.db.is_read_only() {
+    return
+  }
+  let readable : Map[String, Bool] = Map::new()
+  let now = self.rt.now()
+  let by_st : Map[String, Array[String]] = Map::new()
+  let order : Array[String] = []
+  for p in targets {
+    let (st, id) = p
+    let k = st + "\u{1}" + id
+    let may = match readable.get(st) {
+      Some(b) => b
+      None => {
+        let b = self.can_read_workspace(choose_scope_of(st)) && self.can_read_station(st) && self.can_read_station_key(st, "chats:" + st)
+        readable.set(st, b)
+        b
+      }
+    }
+    if !may || self.linked_meta_asks.inflight.contains(k) {
+      continue
+    }
+    match self.linked_meta_asks.failed.get(k) {
+      Some(at) if now >= at && now - at < LINKED_META_RETRY_MS => continue
+      _ => ()
+    }
+    match by_st.get(st) {
+      Some(ids) => if !ids.contains(id) { ids.push(id) }
+      None => {
+        by_st.set(st, [id])
+        order.push(st)
+      }
+    }
+  }
+  for st in order {
+    for chunk in linked_meta_chunks(by_st.get(st).unwrap_or([])) { self.linked_meta_fetch_chunk(st, chunk, again) }
+  }
+}
+
+/// `ids` cut into reads of at most `LINKED_META_BATCH` chats and `LINKED_META_PATH_MOST` bytes of path each (one key
+/// longer read alone), in their order.
+pub fn linked_meta_chunks(ids : Array[String]) -> Array[Array[String]] {
+  let out : Array[Array[String]] = []
+  let chunk : Array[String] = []
+  for id in ids {
+    chunk.push(id)
+    if chunk.length() > 1 && (chunk.length() > LINKED_META_BATCH || linked_meta_path(chunk).length() > LINKED_META_PATH_MOST) {
+      let _ = chunk.pop()
+      out.push(chunk.copy())
+      chunk.clear()
+      chunk.push(id)
+    }
+  }
+  if chunk.length() > 0 { out.push(chunk) }
+  out
+}
+
+fn ClientCore::linked_meta_fetch_chunk(self : ClientCore, st : String, ids : Array[String], again : Int) -> Unit {
+  let sy = match self.station_sync(st) { Some(s) => s; None => return }
+  let ws = choose_scope_of(st)
+  let acct = self.account_epoch
+  let dropped = self.linked_meta_asks.dropped_of(st)
+  let t_ep = sy.transport_epoch()
+  let auth_gen = self.auth.workspace_auth_gen(ws).to_int64()
+  for id in ids { self.linked_meta_asks.inflight.set(st + "\u{1}" + id, true) }
+  let _ = self.rt.fork_quiet_named("linked-meta:" + st, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sy.fetch_linked_meta_k(ids, effect::priority_shown(), fn(ex : effect::Exit[Option[Array[base_codec::Json]]]) -> Unit {
+      let same_account = self.account_epoch == acct
+      let still = same_account && sy.transport_epoch() == t_ep && self.auth.workspace_auth_gen(ws).to_int64() == auth_gen &&
+      self.linked_meta_asks.dropped_of(st) == dropped
+      self.linked_meta_fetched(st, ids, still, ex, same_account~, again~)
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+/// A station's answer for the chats `ids` name: each written as it names one or none, and the pages naming them drawn
+/// again; nothing written where the account, its link or its workspace's authorization changed meanwhile, or where
+/// the answer could not be taken (only held back a while, never taken as none).
+fn ClientCore::linked_meta_fetched(
+  self : ClientCore,
+  st : String,
+  ids : Array[String],
+  still : Bool,
+  ex : effect::Exit[Option[Array[base_codec::Json]]],
+  same_account~ : Bool = true,
+  again~ : Int = 0,
+) -> Unit {
+  if !same_account {
+    // (another account's: what it held let go of with it)
+    return
+  }
+  for id in ids { self.linked_meta_asks.inflight.remove(st + "\u{1}" + id) }
+  if !still {
+    // (its link, its authorization or the chats it may name changed while it was out: asked again on what stands now,
+    // once; past that, as a page shows them or the station comes back)
+    if again > 0 {
+      let targets : Array[(String, String)] = []
+      for id in ids { targets.push((st, id)) }
+      self.schedule_linked_meta_fetch(targets, again=again - 1)
+    }
+    return
+  }
+  let now = self.rt.now()
+  let rows = match ex {
+    effect::Exit::Succeeded(Some(rows)) => rows
+    _ => {
+      for id in ids { self.linked_meta_asks.failed.set(st + "\u{1}" + id, now) }
+      return
+    }
+  }
+  if !(self.can_read_workspace(choose_scope_of(st)) && self.can_read_station(st) && self.can_read_station_key(st, "chats:" + st)) {
+    return
+  }
+  let db = self.db
+  if db.is_read_only() || db.is_closed() || !db.verified_tables.contains(store::CHAT_LINKED_META) {
+    return
+  }
+  // (what is held carried over this write alone, where it let nothing go and no deferred commit was lost meanwhile)
+  let gen_before = db.table_generation(store::CHAT_LINKED_META)
+  let losses_before = db.soon_rollback_count()
+  let written : Array[(String, store::ChatLinkedMeta)] = []
+  let res = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    for id in ids {
+      let m = match linked_meta_row_of(rows, id) {
+        Some(r) => linked_meta_of_row(r, id, now)
+        None => store::ChatLinkedMeta::none_at(now)
+      }
+      match store::put_linked_meta_in_burst(b, st, id, m) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => written.push((id, m))
+      }
+    }
+    store::trim_linked_meta_in_burst(b, now)
+  })
+  match res {
+    sql::SqlResult::Ok(trimmed) => {
+      if trimmed == 0 && !db.is_read_only() && store::row_cache_trusted(db) && losses_before == db.soon_rollback_count() {
+        self.linked_meta_asks.kept.advance_over_put(db, st, written, gen_before, db.table_generation(store::CHAT_LINKED_META), losses_before)
+      }
+      for id in ids { self.linked_meta_asks.failed.remove(st + "\u{1}" + id) }
+      self.linked_meta_redraw(st, ids)
+    }
+    sql::SqlResult::Err(_) => { for id in ids { self.linked_meta_asks.failed.set(st + "\u{1}" + id, now) } }
+  }
+}
+
+/// Draws again the chat pages whose links name one of station `st`'s chats `ids` (a page is kept by its thread: a chat
+/// not made yet draws no links).
+fn ClientCore::linked_meta_redraw(self : ClientCore, st : String, ids : Array[String]) -> Unit {
+  let touched : Map[String, Bool] = Map::new()
+  for pk in self.chat_pages.keys() {
+    let page = match self.chat_pages.get(pk) { Some(p) => p; None => continue }
+    for id in ids {
+      if page.draw.linked.holds(st + "\u{1}" + id) {
+        touched.set(pk, true)
+        break
+      }
+    }
+  }
+  if touched.length() == 0 {
+    return
+  }
+  for sub in self.router.active_subs_snapshot() {
+    let (sid, t) = sub
+    if t.name != "chat" {
+      continue
+    }
+    let hit = match self.chat_sub_resolved_target(sid) {
+      Some((rs, Some(th))) => touched.contains(chat_page_key(rs, th))
+      _ => false
+    }
+    if !hit {
+      continue
+    }
+    self.router.invalidate_sub_cache_by_id(sid)
+    match self.router.refresh_sub_force(sid) {
+      Some((topic, ev)) => self.emit_sub_out(topic, ev)
+      None => ()
+    }
+  }
+}
+
+/// Station `st`'s link came up again: what was held back of its chats' reads let go of, and the links shown pages
+/// name of it that nothing kept answers asked again at once (a read failed or cut short while it was down).
+fn ClientCore::retry_failed_linked_meta_for_station(self : ClientCore, st : String) -> Unit {
+  let prefix = st + "\u{1}"
+  for k in self.linked_meta_asks.failed.keys() {
+    if k.starts_with(prefix) { self.linked_meta_asks.failed.remove(k) }
+  }
+  let now = self.rt.now()
+  let again : Array[(String, String)] = []
+  let seen : Map[String, Bool] = Map::new()
+  for pk in self.chat_pages.keys() {
+    let page = match self.chat_pages.get(pk) { Some(p) => p; None => continue }
+    for k in page.draw.linked.keys() {
+      if !k.starts_with(prefix) || seen.contains(k) {
+        continue
+      }
+      let unnamed = match page.draw.linked.get(k) { Some(None) => true; _ => false }
+      let known = match page.draw.linked_meta.get(k) { Some(Some(m)) => m.known_at(now) && !m.checks_at(now); _ => false }
+      if unnamed && !known {
+        seen.set(k, true)
+        again.push((st, k.slice(prefix.length(), k.length())))
+      }
+    }
+  }
+  self.schedule_linked_meta_fetch(again)
+}
+
+/// Where the chats links name by their thread (`t:<n>` or a number) are now, by `station \u{1} asked`: the station its
+/// session went to and the key it is asked by there (`t:<n>` of its thread there, else its session); none for one that
+/// never moved, or where what moved could not be read. One of a station `moved_cache` holds whole whose moves name no
+/// such thread never moved: nothing asked of it.
+fn ClientCore::linked_threads_now(self : ClientCore, links : Array[(String, String, String)]) -> Map[String, (String, String)] {
+  let out : Map[String, (String, String)] = Map::new()
+  let asks : Array[store::ChatLocation] = []
+  let keys : Array[String] = []
+  let held = self.moved_cache_usable() && store::row_cache_trusted(self.db)
+  if held { self.moved_cache.settle(self.db) }
+  for l in links {
+    match parse_chat_peek_thread_id_sync(l.2) {
+      Some(n) => {
+        if held && self.moved_cache.thread_never_moved(l.1, n) {
+          continue
+        }
+        asks.push(store::ChatLocation::{ station: l.1, session: "", thread: Some(n) })
+        keys.push(l.1 + "\u{1}" + l.2)
+      }
+      None => ()
+    }
+  }
+  if asks.length() == 0 {
+    return out
+  }
+  let now = match store::resolve_chats_now(self.db, asks) { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(_) => return out }
+  for i, at in now {
+    match at {
+      Some(loc) => out.set(keys[i], (loc.station, match loc.thread { Some(t) => "t:" + t.to_string(); None => loc.session }))
+      None => ()
+    }
+  }
+  out
+}

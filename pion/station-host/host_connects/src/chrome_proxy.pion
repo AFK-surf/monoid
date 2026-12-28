@@ -34,12 +34,12 @@ fn chrome_proxy(w : World, link : SocketStream, connects : ConnectsHandle, sessi
     Err(e) => return browser_upgrade_failure(w,link,"503 Service Unavailable","the station's browser could not be started: "+e)
   }
   let url = opened.ws
-  let con = hc_ws_connect(url.as_cstr(),5000)
+  let con = unsafe { hc_ws_connect(url.as_cstr(),5000) }
   let _ = url.length()
   if con == 0L { return browser_upgrade_failure(w,link,"502 Bad Gateway","the browser's DevTools did not answer") }
   let wake = host_runtime::subscribe(link.stop)
   if wake < 0 {
-    hc_ws_close(con)
+    unsafe { hc_ws_close(con) }
     return Err("station stopping")
   }
   let result = match link.write(w,head) {
@@ -47,7 +47,7 @@ fn chrome_proxy(w : World, link : SocketStream, connects : ConnectsHandle, sessi
     Err(e) => Err(e)
   }
   host_runtime::unsubscribe(w,link.stop,wake)
-  hc_ws_close(con)
+  unsafe { hc_ws_close(con) }
   result
 }
 
@@ -103,7 +103,7 @@ fn chrome_pass(w : World, link : SocketStream, upstream : ChromeProxyInfo, conn 
         chrome_wire(w,link,conn,checked)?
       }
       2 => link.write(w,websocket::encode_message(websocket::Message::Binary(data),None).to_string())?
-      8 | -2 => break
+      8 | -2 | -3 => break
       _ => ()
     }
     // timer: the shell's WebSocket already waits for inbound DevTools traffic.
@@ -143,12 +143,16 @@ pub fn register_browser_door(routes : host_http::Routes, data : String, connects
       Err(e) => return host_http::HijackDecision::Reject(host_http::Reply::{status:400,body:e})
     }
     let handle = connects.clone()
-    host_http::HijackDecision::Accept(fn(w : World, fd : Int, initial : Bytes, stop : host_runtime::CancelToken) -> Unit {
-      if browser_live_session(data,session) {
-        serve_chrome_websocket(w,fd,move initial,stop,move handle,session,reply)
-      } else {
-        reject_browser_websocket(w,fd,stop,404,"no such chat session")
-      }
+    host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
+      spawn(workers, fn() -> Unit {
+        conn.serve(fn(w : World, fd : Int, initial : Bytes, stop : host_runtime::CancelToken) -> Unit {
+          if browser_live_session(data,session) {
+            serve_chrome_websocket(w,fd,move initial,stop,move handle,session,reply)
+          } else {
+            reject_browser_websocket(w,fd,stop,404,"no such chat session")
+          }
+        })
+      })
     })
   }))
 }

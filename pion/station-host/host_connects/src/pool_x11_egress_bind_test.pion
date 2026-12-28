@@ -1,0 +1,100 @@
+// Tests for transparent `pool-netns` launch args (`--egress-source-ip` / `--egress-dns` without `--proxy-server`).
+
+test "x11_pool_launch_args transparent egress mode omits --proxy-server and passes --egress-source-ip/--egress-dns" {
+  let profile = "/tmp/home/.stillfail-browser-profile"
+  let initial_url = "https://claude.ai/oauth/authorize"
+  let (prog, argv) = x11_pool_launch_args(
+    "/usr/lib/monoid/pool-netns",
+    1000L,
+    1000L,
+    "/tmp/run/egress.sock",
+    "/usr/bin/chromium",
+    profile,
+    initial_url,
+    ":100",
+    "/tmp/run/xauth",
+    home="/home/monoid",
+    lang="en_US.UTF-8",
+    egress_source_ip="203.0.113.10",
+    egress_dns="1.1.1.1",
+    callback_port=1455,
+  )
+  debug_assert(prog == "sudo", "program must be sudo")
+  let mut sep = -1
+  for i in 0..<argv.length() {
+    if argv[i] == "--" { sep = i; break }
+  }
+  debug_assert(sep > 0, "must contain -- separator")
+  let mut saw_src = false
+  let mut saw_dns = false
+  let mut saw_cb = false
+  let mut saw_sock = false
+  for i in 0..<sep {
+    if argv[i] == "--egress-source-ip" && i + 1 < sep && argv[i + 1] == "203.0.113.10" { saw_src = true }
+    if argv[i] == "--egress-dns" && i + 1 < sep && argv[i + 1] == "1.1.1.1" { saw_dns = true }
+    if argv[i] == "--callback-port" && i + 1 < sep && argv[i + 1] == "1455" { saw_cb = true }
+    if argv[i] == "--proxy-sock" && i + 1 < sep && argv[i + 1] == "/tmp/run/egress.sock" { saw_sock = true }
+  }
+  debug_assert(saw_src, "expected --egress-source-ip")
+  debug_assert(saw_dns, "expected --egress-dns")
+  debug_assert(saw_cb, "expected --callback-port 1455")
+  debug_assert(saw_sock, "expected --proxy-sock retained for callback capture")
+  for i in (sep + 1)..<argv.length() {
+    debug_assert(!argv[i].starts_with("--proxy-server"), "Chromium argv must not contain --proxy-server in transparent mode")
+    debug_assert(!argv[i].starts_with("--proxy-bypass-list"), "Chromium argv must not contain --proxy-bypass-list in transparent mode")
+    debug_assert(!argv[i].contains("--remote-debugging-port"), "Chromium argv must not contain --remote-debugging-port")
+    debug_assert(!argv[i].contains("--remote-debugging-pipe"), "Chromium argv must not contain --remote-debugging-pipe")
+    debug_assert(!argv[i].contains("--enable-automation"), "Chromium argv must not contain --enable-automation")
+  }
+  for arg in ACCOUNT_CHROME_ARGS {
+    debug_assert(argv.contains(arg), "missing ACCOUNT_CHROME_ARGS entry: " + arg)
+  }
+
+  // Without callback_port, --callback-port is omitted in transparent mode.
+  let (_, no_cb) = x11_pool_launch_args(
+    "/usr/lib/monoid/pool-netns",
+    1000L,
+    1000L,
+    "/tmp/run/egress.sock",
+    "/usr/bin/chromium",
+    profile,
+    initial_url,
+    ":100",
+    "/tmp/run/xauth",
+    egress_source_ip="203.0.113.10",
+  )
+  for arg in no_cb {
+    debug_assert(arg != "--callback-port", "must omit --callback-port when unset")
+  }
+
+  // Without egress_source_ip: 100% original behavior (even if callback_port is set).
+  let (_, legacy) = x11_pool_launch_args(
+    "/usr/lib/monoid/pool-netns",
+    1000L,
+    1000L,
+    "/tmp/run/egress.sock",
+    "/usr/bin/chromium",
+    profile,
+    initial_url,
+    ":100",
+    "/tmp/run/xauth",
+    callback_port=1455,
+  )
+  let mut saw_proxy_server = false
+  for arg in legacy {
+    debug_assert(arg != "--egress-source-ip", "legacy must not include --egress-source-ip")
+    debug_assert(arg != "--egress-dns", "legacy must not include --egress-dns")
+    debug_assert(arg != "--callback-port", "legacy must not include --callback-port")
+    if arg == "--proxy-server=@POOL_PROXY_URL@" { saw_proxy_server = true }
+  }
+  debug_assert(saw_proxy_server, "legacy must include --proxy-server=@POOL_PROXY_URL@")
+}
+
+test "pool_browser_egress_refusal fails closed when egress_source_ip is set without X11 backend" {
+  match pool_browser_egress_refusal(false, Some("203.0.113.10")) {
+    Some(msg) => debug_assert(msg.contains("egress_source_ip"), "expected fail-closed refusal: " + msg)
+    None => panic("must refuse unbound browser fallback when egress_source_ip is set")
+  }
+  debug_assert(pool_browser_egress_refusal(true, Some("203.0.113.10")).is_none(), "allowed when X11 backend is active")
+  debug_assert(pool_browser_egress_refusal(false, None).is_none(), "allowed when no egress_source_ip is requested")
+}

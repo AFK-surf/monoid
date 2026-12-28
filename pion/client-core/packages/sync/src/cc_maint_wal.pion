@@ -1,0 +1,145 @@
+// A checkpoint holds the same core as foreground requests. While shown, always wait for 30 quiet seconds.
+// Only a hidden app uses bound bytes to drain a few large writes or a WAL left from the previous run.
+
+import "sql"
+import "store"
+
+pub let WAL_CKPT_HIDDEN_MIN_WRITES : Int64 = 128L
+pub let WAL_CKPT_SHOWN_MIN_WRITES : Int64 = 512L
+pub let WAL_CKPT_URGENT_WRITES : Int64 = 1500L
+pub let WAL_CKPT_GAP_MS : Int64 = 180000L
+pub let WAL_CKPT_URGENT_GAP_MS : Int64 = 30000L
+pub let WAL_CKPT_TRICKLE_IDLE_MS : Int64 = 300000L
+pub let WAL_CKPT_BUSY_BACKOFF_MS : Int64 = 30000L
+pub let WAL_CKPT_SLOW_THRESHOLD_MS : Int64 = 250L
+pub let WAL_CKPT_SLOW_BACKOFF_MULT : Int64 = 120L
+pub let WAL_CKPT_SLOW_BACKOFF_MAX_MS : Int64 = 600000L
+pub let WAL_CKPT_HIDDEN_MIN_BYTES : Int64 = 2097152L
+pub let WAL_CKPT_HIDDEN_URGENT_BYTES : Int64 = 8388608L
+
+fn wal_has_work(writes : Int64, bytes : Int64) -> Bool {
+  writes > 0L || bytes > 0L
+}
+
+fn wal_hidden_ready_work(writes : Int64, bytes : Int64) -> Bool {
+  writes >= WAL_CKPT_HIDDEN_MIN_WRITES || bytes >= WAL_CKPT_HIDDEN_MIN_BYTES
+}
+
+fn wal_shown_ready_work(writes : Int64) -> Bool {
+  writes >= WAL_CKPT_SHOWN_MIN_WRITES
+}
+
+fn wal_urgent_work(writes : Int64, bytes : Int64, hidden : Bool) -> Bool {
+  writes >= WAL_CKPT_URGENT_WRITES || (hidden && bytes >= WAL_CKPT_HIDDEN_URGENT_BYTES)
+}
+
+/// A slow sync also delays large bursts, which otherwise get a shorter wait.
+fn wal_ckpt_cooldown_ms(elapsed_ms : Int64) -> (Int64, Int64) {
+  if elapsed_ms >= WAL_CKPT_SLOW_THRESHOLD_MS {
+    let scaled = elapsed_ms * WAL_CKPT_SLOW_BACKOFF_MULT
+    let capped = if scaled > WAL_CKPT_SLOW_BACKOFF_MAX_MS { WAL_CKPT_SLOW_BACKOFF_MAX_MS } else { scaled }
+    let slow = if capped > WAL_CKPT_GAP_MS { capped } else { WAL_CKPT_GAP_MS }
+    return (slow, slow)
+  }
+  (WAL_CKPT_GAP_MS, WAL_CKPT_URGENT_GAP_MS)
+}
+
+fn ClientCore::wal_ckpt_held_until(self : ClientCore, writes : Int64, bytes : Int64, hidden : Bool) -> Int64 {
+  if wal_urgent_work(writes, bytes, hidden) { self.maint.wal_ckpt_urgent_not_before } else { self.maint.wal_ckpt_not_before }
+}
+
+pub fn ClientCore::wal_checkpoint_hidden_ready(self : ClientCore, now : Int64, web : Bool) -> Bool {
+  let db = self.db
+  if web || db.temporary || db.is_read_only() || db.is_closed() || self.membership.is_unauthenticated() || !db.confirmed_autocommit() {
+    return false
+  }
+  let writes = db.wal_dirty_writes()
+  let bytes = db.wal_dirty_bytes()
+  wal_hidden_ready_work(writes, bytes) && now >= self.wal_ckpt_held_until(writes, bytes, true)
+}
+
+/// One quiet checkpoint of the account's WAL where it is due (see the file's head): `None` nothing owed now (or one just
+/// made, or one failed, nothing to wake for), `Some(ms)` the next due then. `wal_checkpoint_ran` says whether this one
+/// ran a statement.
+pub fn ClientCore::wal_checkpoint_turn(self : ClientCore, now : Int64, hidden : Bool, web : Bool, clock_ms : Option[() -> Int64] = None) -> Option[Int64] {
+  self.maint.wal_ckpt_ran = false
+  let db = self.db
+  if web || db.temporary || db.is_read_only() || db.is_closed() || self.membership.is_unauthenticated() || !self.maint.begun {
+    return None
+  }
+  let writes = db.wal_dirty_writes()
+  let bytes = db.wal_dirty_bytes()
+  if !wal_has_work(writes, bytes) {
+    return None
+  }
+  if !hidden && !wal_shown_ready_work(writes) {
+    return None
+  }
+  let idle_need = if hidden {
+    if wal_hidden_ready_work(writes, bytes) { store::MAINT_IDLE_HIDDEN_MS } else { WAL_CKPT_TRICKLE_IDLE_MS }
+  } else {
+    store::MAINT_IDLE_MS
+  }
+  let quiet_at = self.maint.asked + idle_need
+  let held = self.wal_ckpt_held_until(writes, bytes, hidden)
+  let due = if held > quiet_at { held } else { quiet_at }
+  if now < due {
+    // (a failed one's wait is no reason to wake: the next wake after it tries again)
+    if self.maint.wal_ckpt_failed && due == held {
+      return None
+    }
+    return Some(due - now)
+  }
+  self.maint.wal_ckpt_ran = true
+  // (the burst's deferred commit settled first: a checkpoint gives back only what is committed)
+  match db.flush_soon() {
+    sql::SqlResult::Err(_) => {
+      return self.wal_ckpt_backoff(now, false)
+    }
+    sql::SqlResult::Ok(_) => ()
+  }
+  self.wal_ckpt_passive(now, clock_ms)
+}
+
+fn ClientCore::wal_ckpt_backoff(self : ClientCore, now : Int64, failed : Bool) -> Option[Int64] {
+  self.maint.wal_ckpt_not_before = now + WAL_CKPT_BUSY_BACKOFF_MS
+  self.maint.wal_ckpt_urgent_not_before = now + WAL_CKPT_BUSY_BACKOFF_MS
+  self.maint.wal_ckpt_failed = failed
+  if failed { None } else { Some(WAL_CKPT_BUSY_BACKOFF_MS) }
+}
+
+/// Only a complete checkpoint clears the counters. A failed or unavailable one arms no timer.
+fn ClientCore::wal_ckpt_passive(self : ClientCore, now : Int64, clock_ms : Option[() -> Int64]) -> Option[Int64] {
+  let db = self.db
+  let start = match clock_ms { Some(clock) => clock(); None => 0L }
+  let result = db.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)")
+  let elapsed = match clock_ms { Some(clock) => clock() - start; None => 0L }
+  match result {
+    sql::WalCheckpoint::Complete(_) => {
+      db.clear_wal_dirty_writes()
+      let (steady, urgent) = wal_ckpt_cooldown_ms(if elapsed > 0L { elapsed } else { 0L })
+      self.maint.wal_ckpt_not_before = now + steady
+      self.maint.wal_ckpt_urgent_not_before = now + urgent
+      self.maint.wal_ckpt_failed = false
+      None
+    }
+    sql::WalCheckpoint::Partial(_, _) => self.wal_ckpt_backoff(now, false)
+    sql::WalCheckpoint::Busy(_, _) => self.wal_ckpt_backoff(now, false)
+    sql::WalCheckpoint::NonWal => self.wal_ckpt_backoff(now, true)
+    sql::WalCheckpoint::Invalid => self.wal_ckpt_backoff(now, true)
+  }
+}
+
+/// Whether the last `wal_checkpoint_turn` ran a checkpoint (or tried to).
+pub fn ClientCore::wal_checkpoint_ran(self : ClientCore) -> Bool {
+  self.maint.wal_ckpt_ran
+}
+
+/// Check again after the hide delay. An idle wake may have run in the meantime.
+pub fn ClientCore::wal_checkpoint_hidden_now(self : ClientCore, now : Int64, web : Bool, clock_ms : Option[() -> Int64] = None) -> Bool {
+  if !self.wal_checkpoint_hidden_ready(now, web) {
+    return false
+  }
+  let _ = self.wal_ckpt_passive(now, clock_ms)
+  true
+}

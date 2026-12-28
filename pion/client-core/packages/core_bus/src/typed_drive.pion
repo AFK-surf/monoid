@@ -1,0 +1,25 @@
+// A folder of a station's drive (`drive`), as the core makes it and the app reads it, whole (`view_pipe.pion`). The names
+// are `shared/shapes/drive.ts`' own, and so is what each field says. Every number is finite (JSON says no other).
+
+import "json"
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedDriveEntry {
+  pub name : String
+  pub dir : Bool
+  pub size : Double
+  pub mtime : Double
+  #json(rename = "type")
+  pub mime : String
+  pub kind : String
+  pub size_text : String
+  pub time_text : String
+}
+
+#derive(Eq, Json)
+pub struct TypedDriveView {
+  pub entries : Rows[TypedDriveEntry]
+  #json(default = false)
+  pub truncated : Bool
+}

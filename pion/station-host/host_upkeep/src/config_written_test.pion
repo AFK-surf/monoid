@@ -1,0 +1,41 @@
+// config.json written through `update_config` tells its listeners (Node's `ConfigFile.listen`), so the updates'
+// thread wakes for a wait a tool set instead of at its next deadline hours later.
+import "base_codec"
+import "station_sys"
+
+fn cw_dir() -> String {
+  let dir = station_sys::tmpdir() + "/stillfail-config-written-" + host_shim::pid().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let _ = station_sys::unlink(dir + "/config.json")
+  dir
+}
+
+fn cw_set(data : String, key : String, value : Bool, write : Bool) -> Result[Unit, String] {
+  update_config_with(data, bootstrap_read_disk_opt, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    if write { base_codec::json_obj_set(fs, key, base_codec::json_bool(value)) }
+    Ok(write)
+  })
+}
+
+test "config written: listeners told after a write, not after a change that writes nothing, and no longer once off" (w : World) {
+  station_sys::set_world(w)
+  let data = cw_dir()
+  let wake = host_runtime::WakeBell::new()
+  let id = on_config_written(wake)
+  debug_assert(cw_set(data, "autoUpdate", false, true) is Ok(_) && wake.take_pending(), "told once written")
+  debug_assert(!wake.take_pending(), "told once")
+  debug_assert(cw_set(data, "autoUpdate", false, false) is Ok(_) && !wake.take_pending(), "nothing written, nothing told")
+  off_config_written(id)
+  debug_assert(cw_set(data, "autoUpdate", true, true) is Ok(_) && !wake.take_pending(), "off: not told")
+}
+
+test "config written: the updates' door is woken by a write from anywhere in the process" (w : World) {
+  station_sys::set_world(w)
+  let data = cw_dir()
+  let door = UpdatesDoor::new()
+  debug_assert(door.recv(0L) is Err(_), "nothing yet")
+  debug_assert(cw_set(data, "autoUpdate", false, true) is Ok(_), "written")
+  debug_assert(door.recv(0L) is Ok(Some(UpdatesAsk::Woken)), "woken")
+  door.stop()
+  debug_assert(cw_set(data, "autoUpdate", true, true) is Ok(_), "written after stop")
+}

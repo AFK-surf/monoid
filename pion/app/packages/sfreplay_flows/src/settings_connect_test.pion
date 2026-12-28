@@ -23,6 +23,8 @@ fn flow_84_connect(seed : UInt) -> String {
   f.before("peer connect-put e2e-080726")
   f.tap("icon:settings", loc="src/sfreplay/flows/settings_connect_test.mbt:18:3-18:25@stillfail")
   f.run_to(ui::nav_rest, loc="src/sfreplay/flows/settings_connect_test.mbt:19:3-19:25@stillfail")
+  // (the settings open on the person's own: the workspace's are the segment beside it)
+  f.tap("=Workspace")
   f.tap("=连接", loc="src/sfreplay/flows/settings_connect_test.mbt:20:3-20:15@stillfail")
   f.run_to(ui::nav_rest, loc="src/sfreplay/flows/settings_connect_test.mbt:21:3-21:25@stillfail")
   f.tap("=e2e-080726", loc="src/sfreplay/flows/settings_connect_test.mbt:22:3-22:23@stillfail")

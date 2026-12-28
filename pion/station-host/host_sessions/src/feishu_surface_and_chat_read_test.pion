@@ -1,0 +1,510 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn fb220_open_db(w : World, tag : String) -> (String, sql_db::Db) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1")
+  let _ = station_sys::mkdir_p(dir)
+  let _ = station_sys::write_file_atomic(
+    dir + "/config.json",
+    "{\"profiles\":[{\"id\":\"cc\",\"name\":\"CC\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(),
+    384,
+  )
+  let db = match sql_db::Db::create(dir + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  (dir, db)
+}
+
+test "FB-220: inbound feishu:<tenant_key> and outbound chat_post land on the same canonical thread row" (w : World) {
+  let (dir, db) = fb220_open_db(w, "fb220-canon")
+  // Record live tenant for local connect "fs-canon", and test canonical_feishu_surface_in_db.
+  host_connects::feishu_tenant_heard("fs-canon", "tk_live_999")
+  debug_assert(canonical_feishu_surface_in_db(db, dir, "fs-canon", "") == "feishu:tk_live_999", "uses live feishu tenant")
+
+  // 1. Inbound message arrives with surface = feishu:tk_live_999.
+  let ev = host_connects::ConnectInboundEvent::{
+    kind: "feishu",
+    connect_id: "fs-canon",
+    workspace: "ws1",
+    surface: "feishu:tk_live_999",
+    channel: "oc_c1",
+    thread_ts: "om_root_c1",
+    message_ts: "om_user_1",
+    author: "ou_alice",
+    text: "hello from feishu",
+    attachments: None,
+    is_mention: true,
+    bind_runtime: "claude",
+    bind_profile: "cc",
+    explicit_runtime: "",
+    explicit_model: "",
+    ack: None,
+    files_json: "",
+    quoted: "",
+    from_bot: false,
+    open_thread_id: "",
+    message_position: "",
+  }
+  match handle_connect_inbound_in_db(db, dir, Some("ws1"), 1000L, ev) {
+    Ok(true) => ()
+    Ok(false) => panic("expected inbound deliverable")
+    Err(e) => panic("inbound failed: " + e)
+  }
+
+  // 2. Outbound chat_post lookup & reply_to validation must hit that exact same thread row.
+  let sess_key = "fs-canon:oc_c1:om_root_c1"
+  let existing = match db.first(
+    "SELECT t.id, t.surface, t.channel, t.thread_ts, m.connect FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND t.surface!='chat' AND COALESCE(t.hidden_by,'')!='manual' ORDER BY t.id DESC LIMIT 1",
+    [base_codec::json_str(sess_key), base_codec::json_str("oc_c1/om_root_c1")],
+  ) {
+    Ok(r) => r
+    Err(e) => panic(e.message)
+  }
+  debug_assert(existing.is_some(), "existing feishu thread found")
+  let reply_args = base_codec::json_obj([("reply_to", base_codec::json_str("om_user_1"))])
+  match validate_feishu_reply_to(db, existing, reply_args, want_ws="ws1") {
+    Ok(Some("om_user_1")) => ()
+    Ok(other) => panic("unexpected reply_to result: " + other.unwrap_or("None"))
+    Err(e) => panic("validate_feishu_reply_to failed: " + e)
+  }
+
+  // 3. Also verify local_connect_surface resolves canonical feishu:<tenant> from DB when team_hint is empty.
+  debug_assert(local_connect_surface(db, "fs-canon", "feishu", "") == "feishu:tk_live_999", "local_connect_surface resolves tenant")
+  db.close()
+}
+
+test "FB-220: split DB (feishu:<connect> + feishu:<tenant_key> and bare feishu + feishu:<tenant_key>) heals so reply_to and chat_history see full conversation, while distinct tenants stay isolated" (w : World) {
+  let (dir, db) = fb220_open_db(w, "fb220-split-heal")
+  let sess1 = "my-bot@st1:oc_g1:om_r1"
+  let sess2 = "bare-bot:oc_g2:om_r2"
+  let sess_a = "bot-a:oc_multi:om_m1"
+  let sess_b = "bot-b:oc_multi:om_m1"
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('" + sess1 + "','my-bot@st1','thread','claude','cc','" + dir + "','tok1',100,500,'ws1')," +
+      "('" + sess2 + "','bare-bot','thread','claude','cc','" + dir + "','tok2',100,500,'ws1')," +
+      "('" + sess_a + "','bot-a','thread','claude','cc','" + dir + "','tokA',100,500,'ws1')," +
+      "('" + sess_b + "','bot-b','thread','claude','cc','" + dir + "','tokB',100,500,'ws1');" +
+      // Split 1: old feishu:<connect> (agent replies) + new feishu:<tenant_key> (user messages).
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES" +
+      "(10,'feishu:my-bot@st1','oc_g1','om_r1',100,NULL)," +
+      "(20,'feishu:113cb8b3b8cad75d','oc_g1','om_r1',200,NULL)," +
+      // Split 2: bare feishu (empty connect) + feishu:<tenant_key>.
+      "(30,'feishu','oc_g2','om_r2',100,NULL)," +
+      "(40,'feishu:224dc9c4c9dbe86e','oc_g2','om_r2',200,NULL)," +
+      // Multi-tenant: two independent tenants on same station & same (channel, thread_ts).
+      "(50,'feishu:tk_tenant_one','oc_multi','om_m1',100,NULL)," +
+      "(60,'feishu:tk_tenant_two','oc_multi','om_m1',200,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(10,'" + sess1 + "','my-bot@st1',100)," +
+      "(20,'" + sess1 + "','my-bot@st1',200)," +
+      "(30,'" + sess2 + "','',100)," +
+      "(40,'" + sess2 + "','bare-bot',200)," +
+      "(50,'" + sess_a + "','bot-a',100)," +
+      "(60,'" + sess_b + "','bot-b',200);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES" +
+      "(10,1,'message','om_agent_1','agent','" + sess1 + "','agent answer 1',200)," +
+      "(20,1,'message','om_user_1','person','ou_lin','user question 1',100)," +
+      "(20,2,'message','om_user_2','person','ou_lin','user followup 2',300)," +
+      "(30,1,'message','om_bare_agent','agent','" + sess2 + "','bare agent reply',250)," +
+      "(40,1,'message','om_bare_user','person','ou_lin','bare user ask',150)," +
+      "(50,1,'message','om_t1_msg','person','ou_a','tenant one only',100)," +
+      "(60,1,'message','om_t2_msg','person','ou_b','tenant two only',200);",
+    ).is_ok(),
+    "seed split db",
+  )
+
+  // Run idempotent merge migration (as station startup does).
+  let merged = match station_store::merge_split_feishu_threads(db, home_ws="ws1") {
+    Ok(n) => n
+    Err(e) => panic("merge failed: " + e.message)
+  }
+  debug_assert(merged == 2, "expected 2 split donors merged, got " + merged.to_string())
+
+  // Split 1: validate_feishu_reply_to succeeds on newly received user message om_user_2!
+  let row1 = match db.first(
+    "SELECT t.id, t.surface, t.channel, t.thread_ts, m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND t.channel='oc_g1' AND t.thread_ts='om_r1' ORDER BY t.id DESC LIMIT 1",
+    [base_codec::json_str(sess1)],
+  ) {
+    Ok(r) => r
+    Err(e) => panic(e.message)
+  }
+  match validate_feishu_reply_to(db, row1, base_codec::json_obj([("reply_to", base_codec::json_str("om_user_2"))]), want_ws="ws1") {
+    Ok(Some("om_user_2")) => ()
+    Ok(_) => panic("expected Some(om_user_2)")
+    Err(e) => panic("reply_to on merged split 1 failed: " + e)
+  }
+
+  // Split 1: chat_history returns ALL 3 messages (user + agent) in order with no loss/duplication.
+  let hist1 = match chat_query(db, sess1, "chat_history", base_codec::json_obj([("to", base_codec::json_str("oc_g1/om_r1"))]), caller_ws="ws1", home_ws="ws1", own_station="st1") {
+    Ok(s) => s
+    Err(e) => panic("chat_history split 1 failed: " + e.message)
+  }
+  let p1 = hist1.index_of("user question 1")
+  let p2 = hist1.index_of("agent answer 1")
+  let p3 = hist1.index_of("user followup 2")
+  debug_assert(p1 >= 0 && p2 > p1 && p3 > p2, "split 1 history must contain all 3 messages in chronological order: " + hist1)
+
+  // Split 2: bare feishu + tenant merged -> reply_to & chat_history see both messages.
+  let hist2 = match chat_query(db, sess2, "chat_history", base_codec::json_obj([("to", base_codec::json_str("oc_g2/om_r2"))]), caller_ws="ws1", home_ws="ws1", own_station="st1") {
+    Ok(s) => s
+    Err(e) => panic("chat_history split 2 failed: " + e.message)
+  }
+  debug_assert(hist2.contains("bare user ask") && hist2.contains("bare agent reply"), "split 2 history complete: " + hist2)
+
+  // Multi-tenant: bot-a and bot-b MUST remain completely isolated!
+  let hist_a = match chat_query(db, sess_a, "chat_history", base_codec::json_obj([("to", base_codec::json_str("oc_multi/om_m1"))]), caller_ws="ws1", home_ws="ws1", own_station="st1") {
+    Ok(s) => s
+    Err(e) => panic("chat_history tenant a failed: " + e.message)
+  }
+  let hist_b = match chat_query(db, sess_b, "chat_history", base_codec::json_obj([("to", base_codec::json_str("oc_multi/om_m1"))]), caller_ws="ws1", home_ws="ws1", own_station="st1") {
+    Ok(s) => s
+    Err(e) => panic("chat_history tenant b failed: " + e.message)
+  }
+  debug_assert(hist_a.contains("tenant one only") && !hist_a.contains("tenant two only"), "tenant A isolated: " + hist_a)
+  debug_assert(hist_b.contains("tenant two only") && !hist_b.contains("tenant one only"), "tenant B isolated: " + hist_b)
+
+  // Verify idempotent second run returns 0.
+  let merged2 = match station_store::merge_split_feishu_threads(db, home_ws="ws1") {
+    Ok(n) => n
+    Err(e) => panic("second merge failed: " + e.message)
+  }
+  debug_assert(merged2 == 0, "idempotent second merge must return 0")
+  db.close()
+}
+
+test "FB-220: merge_split_feishu_threads preserves deliveries, deferred_files, turns, and title/created_by metadata" (w : World) {
+  let (dir, db) = fb220_open_db(w, "fb220-merge-refs")
+  let sess = "my-bot@st1:oc_ref:om_ref"
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('" + sess + "','my-bot@st1','thread','claude','cc','" + dir + "','tok-r',100,500,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES" +
+      "(10,'feishu:my-bot@st1','oc_ref','om_ref','Order Sync','ou_alice',100,NULL)," +
+      "(20,'feishu:113cb8b3b8cad75d','oc_ref','om_ref',NULL,NULL,150,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(10,'" + sess + "','my-bot@st1',100)," +
+      "(20,'" + sess + "','my-bot@st1',150);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES" +
+      "(10,1,'message','om_a1','agent','" + sess + "','agent reply 1',200)," +
+      "(10,2,'message','om_a2','agent','" + sess + "','agent reply 2',400)," +
+      "(20,1,'message','om_u1','person','ou_alice','user msg 1',100)," +
+      "(20,2,'message','om_u2','person','ou_alice','user msg 2',300)," +
+      "(20,3,'message','om_u3','person','ou_alice','user msg 3',500);" +
+      "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES" +
+      "(20,1,'" + sess + "',105)," +
+      "(20,2,'" + sess + "',305)," +
+      "(20,3,'" + sess + "',NULL);" +
+      "INSERT INTO deferred_files(thread,n,file_id,name,size,url,ord) VALUES" +
+      "(20,2,'f-img1','shot.png',1234,'feishu:image:om_u2:img1',0);" +
+      "INSERT INTO turns(id,session_key,kind,started_at,thread,about_thread,about_n,about_ts) VALUES" +
+      "('turn-1','" + sess + "','message',200,10,10,2,'om_a2');",
+    ).is_ok(),
+    "seed merge refs",
+  )
+  let merged = match station_store::merge_split_feishu_threads(db, home_ws="ws1") {
+    Ok(n) => n
+    Err(e) => panic("merge failed: " + e.message)
+  }
+  debug_assert(merged == 1, "expected 1 donor merged")
+  let trow = match db.first("SELECT id, surface, title, created_by FROM threads WHERE channel='oc_ref' AND thread_ts='om_ref'", []) {
+    Ok(Some(r)) => r
+    _ => panic("merged thread missing")
+  }
+  let keep_id = station_store::json_i64(sql_db::row_val(trow, "id")).unwrap_or(0L)
+  debug_assert(text_column(trow, "surface") == "feishu:113cb8b3b8cad75d", "canonical surface")
+  debug_assert(text_column(trow, "title") == "Order Sync" && text_column(trow, "created_by") == "ou_alice", "metadata preserved")
+
+  let df = match db.first("SELECT thread, n FROM deferred_files WHERE file_id='f-img1'", []) {
+    Ok(Some(r)) => r
+    _ => panic("deferred_files missing")
+  }
+  debug_assert(station_store::json_i64(sql_db::row_val(df, "thread")) == Some(keep_id) && station_store::json_i64(sql_db::row_val(df, "n")) == Some(3L), "deferred_files remapped to n=3")
+
+  let tr = match db.first("SELECT thread, about_thread, about_n FROM turns WHERE id='turn-1'", []) {
+    Ok(Some(r)) => r
+    _ => panic("turn missing")
+  }
+  debug_assert(station_store::json_i64(sql_db::row_val(tr, "thread")) == Some(keep_id) && station_store::json_i64(sql_db::row_val(tr, "about_thread")) == Some(keep_id) && station_store::json_i64(sql_db::row_val(tr, "about_n")) == Some(4L), "turn remapped to n=4")
+
+  let pd = match db.first("SELECT n FROM deliveries WHERE thread=?1 AND delivered_at IS NULL", [sql_db::int64_to_json(keep_id)]) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "n"))
+    _ => panic("pending delivery missing")
+  }
+  debug_assert(pd == Some(5L), "pending delivery remapped to n=5")
+  db.close()
+}
+
+test "FB-220: merge_split_feishu_threads rebuilds pending_cards, pending_system_cards, card_outcomes, and session_first without data loss" (w : World) {
+  let (dir, db) = fb220_open_db(w, "fb220-derived-cards")
+  debug_assert(station_store::install_card_outcomes(db).is_ok(), "install_card_outcomes")
+  let sess = "bot-c:oc_card:om_card"
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('" + sess + "','bot-c','thread','claude','cc','" + dir + "','tok-card',100,500,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES" +
+      "(10,'feishu:bot-c','oc_card','om_card',100,NULL)," +
+      "(20,'feishu:tk_card_1','oc_card','om_card',150,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(10,'" + sess + "','bot-c',100)," +
+      "(20,'" + sess + "','bot-c',150);" +
+      // Entry order after chronological merge:
+      //   n=1: (20,1) at=100 om_u1 person
+      //   n=2: (10,1) at=200 om_sys system login card (pending_system_cards)
+      //   n=3: (10,2) at=300 om_opt agent options card (pending_cards + card_outcomes)
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES" +
+      "(20,1,'message','om_u1','person','ou_alice','start',NULL,100)," +
+      "(10,1,'message','om_sys','agent','" + sess + "','login please','{\"type\":\"login\",\"login\":\"l1\"}',200)," +
+      "(10,2,'message','om_opt','agent','" + sess + "','pick one','{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}',300);" +
+      "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES" +
+      "(20,1,'" + sess + "',105);",
+    ).is_ok(),
+    "seed card fixtures",
+  )
+
+  let merged = match station_store::merge_split_feishu_threads(db, home_ws="ws1") {
+    Ok(n) => n
+    Err(e) => panic("merge failed: " + e.message)
+  }
+  debug_assert(merged == 1, "expected 1 donor merged")
+  let trow = match db.first("SELECT id FROM threads WHERE channel='oc_card' AND thread_ts='om_card'", []) {
+    Ok(Some(r)) => r
+    _ => panic("merged thread missing")
+  }
+  let keep_id = station_store::json_i64(sql_db::row_val(trow, "id")).unwrap_or(0L)
+  let keep_j = sql_db::int64_to_json(keep_id)
+
+  // pending_cards must survive and point to (keep_id, 3) (where om_opt now lives).
+  let pc = match db.first("SELECT n FROM pending_cards WHERE thread=?1", [keep_j]) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "n"))
+    _ => panic("pending_cards missing after merge")
+  }
+  debug_assert(pc == Some(3L), "pending_cards remapped to n=3")
+
+  // pending_system_cards must survive and point to (keep_id, 2) (where om_sys now lives).
+  let psc = match db.first("SELECT n FROM pending_system_cards WHERE thread=?1", [keep_j]) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "n"))
+    _ => panic("pending_system_cards missing after merge")
+  }
+  debug_assert(psc == Some(2L), "pending_system_cards remapped to n=2")
+
+  // card_outcomes must be remapped to (keep_id, 3) with zero orphan rows under donor thread 10.
+  let co = match db.first("SELECT thread, n, answered FROM card_outcomes WHERE thread=?1 AND n=3", [keep_j]) {
+    Ok(Some(r)) => r
+    _ => panic("card_outcomes missing at (keep_id, 3)")
+  }
+  debug_assert(station_store::json_i64(sql_db::row_val(co, "answered")) == Some(0L), "card_outcomes preserved")
+  let co_orphan = match db.first("SELECT COUNT(*) AS c FROM card_outcomes WHERE thread<>?1", [keep_j]) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "c"))
+    _ => None
+  }
+  debug_assert(co_orphan == Some(0L), "no orphan card_outcomes")
+
+  // session_first must be rebuilt to (keep_id, 1).
+  let sf = match db.first("SELECT thread, n FROM session_first WHERE session=?1", [base_codec::json_str(sess)]) {
+    Ok(Some(r)) => (station_store::json_i64(sql_db::row_val(r, "thread")), station_store::json_i64(sql_db::row_val(r, "n")))
+    _ => panic("session_first missing after merge")
+  }
+  debug_assert(sf.0 == Some(keep_id) && sf.1 == Some(1L), "session_first rebuilt to (keep_id, 1)")
+  db.close()
+}
+
+test "FB-220: Hub migration connect alias (bot@old_station vs bot@hub.ws1) merges split rows, hits same thread on live inbound, and caches tenant_key for outbound" (w : World) {
+  let (dir, db) = fb220_open_db(w, "fb220-hub-alias")
+  let old_sess = "mybot@st_old:oc_hub1:om_hub1"
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('" + old_sess + "','mybot@st_old','thread','claude','cc','" + dir + "','tok-old',100,300,'ws1')," +
+      "('mybot@hub.ws1:oc_hub1:om_hub1','mybot@hub.ws1','thread','claude','cc','" + dir + "','tok-hub',200,300,'ws1');" +
+      // Split across connect alias after Hub migration: (10) -> mybot@st_old, (20) -> mybot@hub.ws1 with tenant key.
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES" +
+      "(10,'feishu:mybot@st_old','oc_hub1','om_hub1',100,NULL)," +
+      "(20,'feishu:tk_hub_99','oc_hub1','om_hub1',200,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(10,'" + old_sess + "','mybot@st_old',100)," +
+      "(20,'mybot@hub.ws1:oc_hub1:om_hub1','mybot@hub.ws1',200);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES" +
+      "(10,1,'message','om_old_a','agent','" + old_sess + "','old station reply',150)," +
+      "(20,1,'message','om_hub_u','person','ou_lin','hub inbound msg',200);",
+    ).is_ok(),
+    "seed hub alias split",
+  )
+
+  // 1. Merge migration unifies bot@st_old and bot@hub.ws1 within ws1.
+  let merged = match station_store::merge_split_feishu_threads(db, home_ws="ws1") {
+    Ok(n) => n
+    Err(e) => panic("hub alias merge failed: " + e.message)
+  }
+  debug_assert(merged == 1, "hub alias split must merge")
+  let tcount = match db.first("SELECT COUNT(*) AS c FROM threads WHERE channel='oc_hub1' AND thread_ts='om_hub1'", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "c"))
+    _ => None
+  }
+  debug_assert(tcount == Some(1L), "single canonical thread after hub alias merge")
+
+  // 2. Live Hub inbound on a fresh bot@hub.ws1 connect caches tenant_key via feishu_tenant_heard
+  //    AND matches a pre-existing bot@st_old thread via connect-head alias without creating a split row.
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('hubbot@st_old:oc_hub2:om_hub2','hubbot@st_old','thread','claude','cc','" + dir + "','tok-h2',100,100,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES" +
+      "(30,'feishu:hubbot@st_old','oc_hub2','om_hub2',100,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(30,'hubbot@st_old:oc_hub2:om_hub2','hubbot@st_old',100);",
+    ).is_ok(),
+    "seed pre-hub thread",
+  )
+  let ev = host_connects::ConnectInboundEvent::{
+    kind: "feishu",
+    connect_id: "hubbot@hub.ws1",
+    workspace: "ws1",
+    surface: "feishu:tk_hub_live_77",
+    channel: "oc_hub2",
+    thread_ts: "om_hub2",
+    message_ts: "om_hub2_u1",
+    author: "ou_lin",
+    text: "arrived via hub",
+    attachments: None,
+    is_mention: false,
+    bind_runtime: "claude",
+    bind_profile: "cc",
+    explicit_runtime: "",
+    explicit_model: "",
+    ack: None,
+    files_json: "",
+    quoted: "",
+    from_bot: false,
+    open_thread_id: "",
+    message_position: "",
+  }
+  match handle_connect_inbound_in_db(db, dir, Some("ws1"), 500L, ev) {
+    Ok(true) => ()
+    Ok(false) => panic("expected hub inbound deliverable on alias thread")
+    Err(e) => panic("hub inbound failed: " + e)
+  }
+  // Must reuse thread 30 (zero new split thread rows created).
+  let tcount2 = match db.first("SELECT COUNT(*) AS c FROM threads WHERE channel='oc_hub2' AND thread_ts='om_hub2'", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "c"))
+    _ => None
+  }
+  debug_assert(tcount2 == Some(1L), "hub inbound must reuse existing bot@st_old thread")
+  // Subsequent outbound canonical_feishu_surface_in_db resolves tk_hub_live_77 from feishu_tenant_heard!
+  debug_assert(canonical_feishu_surface_in_db(db, dir, "hubbot@hub.ws1", "") == "feishu:tk_hub_live_77", "hub outbound resolves cached tenant_key")
+  db.close()
+}
+
+test "FB-221: chat_read handles Hub-migrated session connect change and chat@<ws> auxiliary thread" (w : World) {
+  let (dir, db) = fb220_open_db(w, "fb221-hub-chat-ws")
+  let migrated_key = "bot-fs@st_old:oc_main:om_main"
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('chat:caller','chat','all','claude','cc','" + dir + "','tok-c',100,100,'ws1')," +
+      "('" + migrated_key + "','bot-fs@hub.ws1','thread','claude','cc','" + dir + "','tok-m',100,300,'ws1');" +
+      // Main Feishu birth thread (id=10), a side Feishu thread (id=15, higher id!), and a ws-scoped chat@ws1 auxiliary thread (id=20).
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES" +
+      "(10,'feishu:tk_hub','oc_main','om_main','Main Feishu',100,NULL)," +
+      "(15,'feishu:tk_hub','oc_side','om_side','Side Feishu',150,NULL)," +
+      "(20,'chat@ws1','CHAT','1700000099.000001','Aux Scoped Card',200,'" + migrated_key + "');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(10,'" + migrated_key + "','bot-fs@hub.ws1',100)," +
+      "(15,'" + migrated_key + "','bot-fs@hub.ws1',150)," +
+      "(20,'" + migrated_key + "','chat',200);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES" +
+      "(10,1,'message','om_m1','person','ou_lin','main migrated feishu body',101)," +
+      "(15,1,'message','om_s1','agent','" + migrated_key + "','side group note',151)," +
+      "(20,1,'message','1700000099.000001','agent','" + migrated_key + "','scoped chat@ws1 card',201);",
+    ).is_ok(),
+    "seed fb221 hub+chat@ws",
+  )
+  let out = match chat_query(db, "chat:caller", "chat_read", base_codec::json_obj([("chat", base_codec::json_str(migrated_key))]), caller_ws="ws1", home_ws="ws1", own_station="st1") {
+    Ok(s) => s
+    Err(e) => panic("chat_read failed: " + e.message)
+  }
+  debug_assert(out.contains("main migrated feishu body"), "must pick birth Feishu thread even after connect changed: " + out)
+  debug_assert(!out.contains("side group note") && !out.contains("scoped chat@ws1 card"), "must ignore side thread and chat@ws1 card: " + out)
+  db.close()
+}
+
+test "FB-221: chat_read by Feishu session key/URL reads main Feishu thread instead of auxiliary CHAT home card, while chat: sessions keep home" (w : World) {
+  let (dir, db) = fb220_open_db(w, "fb221-chat-read")
+  // Seed caller session + Feishu session + native chat: session in workspace ws1.
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('chat:caller','chat','all','claude','cc','" + dir + "','tok-c',100,100,'ws1')," +
+      "('bot-fs:oc_room1:om_root1','bot-fs','thread','claude','cc','" + dir + "','tok-f',100,200,'ws1')," +
+      "('chat:native1','chat','all','claude','cc','" + dir + "','tok-n',100,200,'ws1');" +
+      // Feishu main thread (id=10, home=NULL) with 3 messages.
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES" +
+      "(10,'feishu:tk_demo1','oc_room1','om_root1','Feishu Main',100,NULL)," +
+      // Auxiliary CHAT vault-card thread (id=20, home='bot-fs:oc_room1:om_root1') with 1 card message.
+      "(20,'chat','CHAT','1700000001.000001','Vault Card',200,'bot-fs:oc_room1:om_root1')," +
+      // Native chat: session home thread (id=30) + a Feishu thread it also joined (id=40).
+      "(30,'chat','CHAT','1700000002.000001','Native Home',100,'chat:native1')," +
+      "(40,'feishu:tk_demo1','oc_other','om_other',NULL,150,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(10,'bot-fs:oc_room1:om_root1','bot-fs',100)," +
+      "(20,'bot-fs:oc_room1:om_root1','chat',200)," +
+      "(30,'chat:native1','chat',100)," +
+      "(40,'chat:native1','bot-fs',150);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES" +
+      "(10,1,'message','om_u1','person','ou_alice','feishu msg one',101)," +
+      "(10,2,'message','om_a1','agent','bot-fs:oc_room1:om_root1','feishu reply one',102)," +
+      "(10,3,'message','om_u2','person','ou_alice','feishu msg two',103)," +
+      "(20,1,'message','1700000001.000001','agent','bot-fs:oc_room1:om_root1','secret_save card only',201)," +
+      "(30,1,'message','1700000002.000001','person','lin@example.com','native home msg',105)," +
+      "(40,1,'message','om_side1','agent','chat:native1','side feishu note',155);",
+    ).is_ok(),
+    "seed fb221 fixtures",
+  )
+
+  // 1. chat_read by Feishu session key must return the Feishu main thread (all 3 messages), NOT the 1-message CHAT card.
+  let by_key_args = base_codec::json_obj([("chat", base_codec::json_str("bot-fs:oc_room1:om_root1"))])
+  let by_key = match chat_query(db, "chat:caller", "chat_read", by_key_args, caller_ws="ws1", home_ws="ws1", own_station="st1") {
+    Ok(s) => s
+    Err(e) => panic("chat_read by key failed: " + e.message)
+  }
+  debug_assert(by_key.contains("feishu msg one") && by_key.contains("feishu reply one") && by_key.contains("feishu msg two"), "expected main feishu messages, got: " + by_key)
+  debug_assert(!by_key.contains("secret_save card only"), "auxiliary CHAT card must not shadow main feishu thread: " + by_key)
+
+  // 2. chat_read by Feishu session URL must also return the main Feishu thread.
+  let url = "https://app.still.fail/o/ws1/st1/bot-fs%3Aoc_room1%3Aom_root1"
+  let by_url_args = base_codec::json_obj([("chat", base_codec::json_str(url))])
+  let by_url = match chat_query(db, "chat:caller", "chat_read", by_url_args, caller_ws="ws1", home_ws="ws1", own_station="st1") {
+    Ok(s) => s
+    Err(e) => panic("chat_read by URL failed: " + e.message)
+  }
+  debug_assert(by_url.contains("feishu msg one") && by_url.contains("feishu msg two"), "URL chat_read must return main feishu messages: " + by_url)
+  debug_assert(!by_url.contains("secret_save card only"), "URL chat_read must not return CHAT card: " + by_url)
+
+  // 3. Explicit CHAT/<ts> address still reads the auxiliary CHAT thread.
+  let by_aux_args = base_codec::json_obj([("chat", base_codec::json_str("CHAT/1700000001.000001"))])
+  let by_aux = match chat_query(db, "chat:caller", "chat_read", by_aux_args, caller_ws="ws1", home_ws="ws1", own_station="st1") {
+    Ok(s) => s
+    Err(e) => panic("chat_read by CHAT/<ts> failed: " + e.message)
+  }
+  debug_assert(by_aux.contains("secret_save card only"), "explicit CHAT/<ts> should still read auxiliary thread: " + by_aux)
+
+  // 4. Native chat: session still prefers its home CHAT thread even when it also joined a Feishu thread.
+  let native_args = base_codec::json_obj([("chat", base_codec::json_str("chat:native1"))])
+  let native_out = match chat_query(db, "chat:caller", "chat_read", native_args, caller_ws="ws1", home_ws="ws1", own_station="st1") {
+    Ok(s) => s
+    Err(e) => panic("chat_read native failed: " + e.message)
+  }
+  debug_assert(native_out.contains("native home msg") && !native_out.contains("side feishu note"), "native chat: session must keep home CHAT thread: " + native_out)
+
+  db.close()
+}

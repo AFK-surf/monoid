@@ -1,0 +1,52 @@
+// A pool account that serves a joined workspace: its managers keep the settings here too (accounts/index.ts
+// `putPoolLocalSettings`, `allowedIn(profile, joined, home)`), and the page and the edit agree on who may. A model turned
+// off so is in no scheduling policy's world.
+
+import "base_codec"
+import "host_mesh"
+
+// A pool account `p1` lent to workspaces `to`.
+fn plj_profile(id : String, more : String, local : String, to : String) -> String {
+  plt_profile(id, more, local).replace("\"workspaces\":[\"ws-1\"]", "\"workspaces\":" + to)
+}
+
+test "a manager of a joined workspace a pool account serves edits its settings here, and only they and the home's" (w : World) {
+  let both = plt_open(w, "plj-both", [plj_profile("p1", "\"maxConcurrentSessions\":4,", "", "[\"ws-1\",\"ws-2\"]")])
+  let joined = plt_open(w, "plj-joined", [plj_profile("p1", "\"maxConcurrentSessions\":4,", "", "[\"ws-2\"]")])
+  let of = fn(ws : String, role : String) -> host_mesh::Viewer { host_mesh::Viewer::{ ..ar_ask("GET", "/overview", "", role).viewer, workspace: ws, home: ws == "ws-1" } }
+  for c in [
+    (both, "ws-1", "admin", true), (both, "ws-2", "admin", true), (both, "ws-2", "owner", true),
+    (both, "ws-2", "member", false), (both, "ws-3", "admin", false),
+    (joined, "ws-2", "admin", true), (joined, "ws-1", "admin", false),
+  ] {
+    let (d, ws, role, may) = c
+    let who = ws + " " + role + ": "
+    let viewer = of(ws, role)
+    let shown = profiles_view(w, d.db, d.dir, None, Some(viewer))
+    let offered = shown.length() > 0 && prop(prop(shown[0], "share"), "poolSettings") is Bool(true)
+    debug_assert(offered == may, who + "the page offers them: " + offered.to_string())
+    let ask = host_mesh::MemberAsk::new(viewer, "PUT", "/profiles/p1", "{}", "{\"maxConcurrentSessions\":2}", 1L, host_mesh::PlaneInbox::new())
+    let said = match d.door.edit_profile(w, d.db, d.owner, "p1", ask, b5_overview_stub()) { None => ""; Some(r) => r.status.to_string() + " " + r.body.to_string() }
+    let kept = plt_num(prop(prop(d.entry(w, "p1"), "share"), "poolLocal"), "maxConcurrentSessions")
+    if may {
+      debug_assert(said == "" && kept == 2, who + "kept: " + said)
+      let undo = host_mesh::MemberAsk::new(viewer, "PUT", "/profiles/p1", "{}", "{\"maxConcurrentSessions\":null}", 1L, host_mesh::PlaneInbox::new())
+      debug_assert(d.door.edit_profile(w, d.db, d.owner, "p1", undo, b5_overview_stub()).is_none(), who + "given back")
+    } else {
+      debug_assert(said.starts_with("403") && said.contains("station.refused.profile.poolManagersOnly") && kept == -1, who + "refused: " + said)
+    }
+  }
+  both.db.close()
+  joined.db.close()
+}
+
+test "a model turned off here is in no world a policy decides over, nor an account with none left" {
+  let entry = fn(id : String, off : String) -> base_codec::Json {
+    match base_codec::json_parse(plt_profile(id, "\"egressGroup\":\"\",\"modelPolicy\":\"allowlist\",\"allowedModels\":[\"claude-opus-5-6\",\"claude-sonnet-5-6\"],", "{\"disabledModels\":" + off + "}")) { Ok(j) => j; Err(e) => panic(e) }
+  }
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([entry("p1", "[\"claude-opus-5-6\"]"), entry("p2", "[\"claude-opus-5-6\",\"claude-sonnet-5-6\"]")]))])
+  let accounts = values(prop(sched_world_input([], cfg, "st-local", "ws-1", Some("ws-1")), "accounts"))
+  let said = base_codec::json_stringify(base_codec::json_arr(accounts))
+  debug_assert(accounts.length() == 1, "the one with a model left: " + said)
+  debug_assert(string_items(prop(accounts[0], "models")) == ["claude-sonnet-5-6"], "and that model alone: " + said)
+}

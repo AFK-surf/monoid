@@ -1,0 +1,99 @@
+import "base_codec"
+import "host_http"
+import "station_jobs"
+import "station_sys"
+
+fn plbe_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(v) => v; Err(_) => panic("not JSON: " + text) }
+}
+
+test "pool login browser_engine validation, cancel rejection, serialization, and pool_state reporting" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(pool_is_browser_engine("chrome"), "chrome accepted")
+  debug_assert(pool_is_browser_engine("firefox"), "firefox accepted")
+  for bad in ["", "Chrome", "Firefox", "firefox-esr", "chromium", "safari", "edge"] {
+    debug_assert(!pool_is_browser_engine(bad), "rejected: " + bad)
+  }
+
+  // parse_pool_login_start accepts chrome, firefox, omitted, and null.
+  match parse_pool_login_start(plbe_json("{\"id\":\"plg_1\",\"runtime\":\"claude\"}")) {
+    Ok(a) => debug_assert(a.browser_engine.is_none(), "omitted browser_engine")
+    Err(e) => panic(e)
+  }
+  match parse_pool_login_start(plbe_json("{\"id\":\"plg_1\",\"runtime\":\"claude\",\"browser_engine\":null}")) {
+    Ok(a) => debug_assert(a.browser_engine.is_none(), "null browser_engine")
+    Err(e) => panic(e)
+  }
+  match parse_pool_login_start(plbe_json("{\"id\":\"plg_1\",\"runtime\":\"claude\",\"browser_engine\":\"chrome\"}")) {
+    Ok(a) => debug_assert(a.browser_engine == Some("chrome"), "chrome browser_engine")
+    Err(e) => panic(e)
+  }
+  match parse_pool_login_start(plbe_json("{\"id\":\"plg_1\",\"runtime\":\"claude\",\"browser_engine\":\"firefox\"}")) {
+    Ok(a) => {
+      debug_assert(a.browser_engine == Some("firefox"), "firefox browser_engine")
+      let serialized = base_codec::json_stringify(pool_login_ask_json(a))
+      debug_assert(serialized.contains("\"browser_engine\":\"firefox\""), "serialized browser_engine: " + serialized)
+    }
+    Err(e) => panic(e)
+  }
+
+  // Unknown or mistyped browser_engine values fail closed.
+  for bad in [
+    "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"browser_engine\":\"\"}",
+    "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"browser_engine\":\"safari\"}",
+    "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"browser_engine\":\"Firefox\"}",
+    "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"browser_engine\":1}",
+    "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"browser_engine\":true}",
+  ] {
+    debug_assert(parse_pool_login_start(plbe_json(bad)).is_err(), "start refused: " + bad)
+  }
+
+  // parse_pool_login_directive: run accepts chrome/firefox; cancel strictly rejects browser_engine and start fields.
+  match parse_pool_login_directive(plbe_json("{\"id\":\"plg_2\",\"action\":\"run\",\"runtime\":\"codex\",\"browser_engine\":\"firefox\"}")) {
+    Ok(a) => {
+      debug_assert(a.browser_engine == Some("firefox"), "directive firefox")
+      let s = base_codec::json_stringify(pool_login_ask_json(a))
+      debug_assert(s == "{\"id\":\"plg_2\",\"action\":\"run\",\"runtime\":\"codex\",\"browser_engine\":\"firefox\"}", "ask json: " + s)
+    }
+    Err(e) => panic(e)
+  }
+  match parse_pool_login_directive(plbe_json("{\"id\":\"plg_2\",\"action\":\"run\",\"runtime\":\"codex\"}")) {
+    Ok(a) => {
+      let s = base_codec::json_stringify(pool_login_ask_json(a))
+      debug_assert(!s.contains("browser_engine"), "None browser_engine omitted: " + s)
+    }
+    Err(e) => panic(e)
+  }
+  for bad in [
+    "{\"id\":\"plg_2\",\"action\":\"cancel\",\"browser_engine\":\"firefox\"}",
+    "{\"id\":\"plg_2\",\"action\":\"cancel\",\"browser_engine\":\"chrome\"}",
+    "{\"id\":\"plg_2\",\"action\":\"cancel\",\"browser_engine\":null}",
+    "{\"id\":\"plg_2\",\"action\":\"cancel\",\"runtime\":\"claude\"}",
+    "{\"id\":\"plg_2\",\"action\":\"run\",\"runtime\":\"codex\",\"browser_engine\":\"webkit\"}",
+  ] {
+    debug_assert(parse_pool_login_directive(plbe_json(bad)).is_err(), "directive refused: " + bad)
+  }
+
+  // pool_with_browser attaches engine/version only when provided.
+  let waiting = base_codec::json_obj([("state", base_codec::json_str("needs_code"))])
+  let plain = pool_with_browser(waiting, true, true)
+  debug_assert(base_codec::json_get(plain, "browser_engine").is_none(), "omits engine when None")
+  debug_assert(base_codec::json_get(plain, "browser_version").is_none(), "omits version when None")
+  let with_ff = pool_with_browser(waiting, true, true, engine=Some("firefox"), version=Some("136.0.1"))
+  debug_assert(jstr(with_ff, "browser_engine") == "firefox", "sets browser_engine")
+  debug_assert(jstr(with_ff, "browser_version") == "136.0.1", "sets browser_version")
+
+  // pool_state reports pool_browser_engines from registered capabilities.
+  let root = station_sys::tmpdir() + "/stillfail-pool-engines-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir root")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "write config")
+  let sharing = sp_sharing(root)
+  pool_browser_engines_set(["chrome", "firefox"])
+  let st = sharing.pool_state(None)
+  let engines = pool_array(st, "pool_browser_engines")
+  debug_assert(engines.length() == 2 && (engines[0] is Str("chrome")) && (engines[1] is Str("firefox")), "pool_browser_engines reported")
+  pool_browser_engines_set([])
+  let st_empty = sharing.pool_state(None)
+  debug_assert(pool_array(st_empty, "pool_browser_engines").length() == 0, "pool_browser_engines cleared")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

@@ -1,5 +1,8 @@
 import "base_codec"
 import "crypto"
+import "station_common"
+import "station_drivers"
+import "station_sys"
 
 // What a profile of config.json is known by across the workspace (move/station.ts `accountOf`, `accountHere`,
 // `machineHere`; accounts.ts `accountItemId`), one rule for the plan, the lending and the hand-over: the share it is or
@@ -77,6 +80,22 @@ fn primary(c : Int) -> Int {
   3000 + c
 }
 
+// Formats an account label for stop notices / `waitsFor.label` with its runtime display name
+// (e.g. `Cursor · lin@example.com`) when the label does not already name the runtime.
+pub fn account_wait_label(label : String, runtime : String) -> String {
+  if runtime == "" { return label }
+  let title = match station_drivers::runtime_kind_from_str(runtime) {
+    Some(rk) => station_drivers::runtime_label(rk)
+    None => ""
+  }
+  if title == "" { return label }
+  let lower = station_common::ascii_lower(label)
+  if lower.contains(station_common::ascii_lower(title)) || lower.contains(station_common::ascii_lower(runtime)) {
+    return label
+  }
+  title + " · " + label
+}
+
 // The item id of profile `pid` given its resolved `AccountOf` (accounts.ts `accountItemId`):
 // `share:<id>`, `key:<hash>`, `own:<own>`, or `machine:<pid>` when unmovable/unknown.
 pub fn account_item_id_of(pid : String, a : Option[base_codec::Json]) -> String {
@@ -93,23 +112,88 @@ pub fn account_item_of(p : base_codec::Json, pid : String, here : String) -> Str
 
 // Reads `move/accounts-known.json` (station.ts `#known`): map of profile id -> prior `AccountOf`.
 fn load_accounts_known(data : String) -> Map[String,base_codec::Json] {
+  read_accounts_known(data).unwrap_or(Map::new())
+}
+
+// A missing file starts empty. Do not replace a file we could not read.
+fn read_accounts_known(data : String) -> Option[Map[String,base_codec::Json]] {
   let out : Map[String,base_codec::Json] = Map::new()
-  if data == "" { return out }
-  match read_json_disk(data + "/move/accounts-known.json") {
-    Some(Obj(fs)) => { for kv in fs { let (k,v) = kv; if k != "" && v is Obj(_) { out.set(k,v) } } }
-    _ => ()
+  if data == "" { return Some(out) }
+  match station_sys::read_file_strict(data + "/move/accounts-known.json") {
+    Err(station_sys::StrictReadErr::NotFound) => Some(out)
+    Err(_) => None
+    Ok(bytes) => match base_codec::json_parse(bytes.to_string()) {
+      Ok(Obj(fs)) => {
+        for kv in fs { let (k,v) = kv; if k != "" && v is Obj(_) { out.set(k,v) } }
+        Some(out)
+      }
+      _ => None
+    }
   }
-  out
+}
+
+let ACCOUNTS_KNOWN_LOCK : Mutex[Unit] = Mutex::new(())
+
+fn set_known_account(known : Map[String,base_codec::Json], pid : String, a : base_codec::Json) -> Bool {
+  match known.get(pid) {
+    Some(prev) if base_codec::json_stringify(prev) == base_codec::json_stringify(a) => false
+    _ => { known.set(pid,a); true }
+  }
+}
+
+// A stopped chat can be checked before the station knows its own id.
+fn remember_account(known : Map[String,base_codec::Json], updates : Map[String,base_codec::Json], here : String, pid : String, a : base_codec::Json) -> Unit {
+  if here == "" && jstr(a,"own") != "" { return }
+  if set_known_account(known,pid,a) { updates.set(pid,a) }
+}
+
+fn resolve_account_of_remember(profiles : Array[base_codec::Json], known : Map[String,base_codec::Json], updates : Map[String,base_codec::Json], here : String, pid : String) -> Option[base_codec::Json] {
+  match profile_in(profiles,pid) {
+    Some(p) => {
+      let account = account_of(p,here)
+      match account { Some(a) => remember_account(known,updates,here,pid,a); None => () }
+      account
+    }
+    None => prior_account(known,pid)
+  }
+}
+
+// Merge only this batch's changes. Another worker can have saved other profiles since our first read.
+fn persist_accounts_known(data : String, updates : Map[String,base_codec::Json]) -> Unit {
+  if data == "" || updates.length() == 0 { return }
+  let _ = ACCOUNTS_KNOWN_LOCK.lock()
+  match read_accounts_known(data) {
+    Some(known) => {
+      let mut changed = false
+      for pid in updates.keys() {
+        if set_known_account(known,pid,updates[pid]) { changed = true }
+      }
+      if changed {
+        let keys = known.keys()
+        keys.sort()
+        let fields : Array[(String,base_codec::Json)] = []
+        for pid in keys { fields.push((pid,known[pid])) }
+        let _ = station_sys::mkdir_p(data + "/move")
+        let _ = station_sys::write_file_atomic(data + "/move/accounts-known.json",base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())
+      }
+    }
+    None => ()
+  }
+  ACCOUNTS_KNOWN_LOCK.unlock()
 }
 
 // Resolves `pid` to its `AccountOf` (station.ts `accounts.of`): config profile first, then `move/accounts-known.json`.
 fn resolve_account_of(profiles : Array[base_codec::Json], known : Map[String,base_codec::Json], here : String, pid : String) -> Option[base_codec::Json] {
   match profile_in(profiles,pid) {
     Some(p) => account_of(p,here)
-    None => match known.get(pid) {
-      Some(v) if jstr(v,"share") != "" || jstr(v,"key") != "" || jstr(v,"own") != "" => Some(v)
-      _ => None
-    }
+    None => prior_account(known,pid)
+  }
+}
+
+fn prior_account(known : Map[String,base_codec::Json], pid : String) -> Option[base_codec::Json] {
+  match known.get(pid) {
+    Some(v) if jstr(v,"share") != "" || jstr(v,"key") != "" || jstr(v,"own") != "" => Some(v)
+    _ => None
   }
 }
 
@@ -138,4 +222,211 @@ fn machine_here(profiles : Array[base_codec::Json], runtime : String, known : Ma
     if jtrue(p,"machine") && jstr(p,"runtime") == runtime && jstr(p,"id") != "" { return if known.get(runtime).unwrap_or(true) { Some(jstr(p,"id")) } else { None } }
   }
   None
+}
+
+// Whether profile `p` is borrowed from a Monoid Console account pool (`share.borrowed == true && share.origin == "pool"`).
+pub fn is_pool_borrowed_profile(p : base_codec::Json) -> Bool {
+  let sh = jget(p, "share")
+  jtrue(sh, "borrowed") && jstr(sh, "origin") == "pool"
+}
+
+// Whether pool profile `p` is enabled and allowed in workspace `ws` (defaulting to `home` when `ws` is empty).
+pub fn pool_profile_serves_ws(p : base_codec::Json, ws : String, home : String) -> Bool {
+  if jtrue(p, "disabled") || jget(p, "enabled") is Bool(false) { return false }
+  let eff_ws = if ws != "" { ws } else { home }
+  match jget(jget(p, "share"), "workspaces") {
+    Arr(xs) => {
+      if eff_ws == "" { return false }
+      for x in xs { match x { Str(s) if s == eff_ws => return true; _ => () } }
+      false
+    }
+    _ => true
+  }
+}
+
+// Deduplicated non-empty runtimes supported by profile `p` (`p.runtimes` array if non-empty, else `[p.runtime]`).
+pub fn profile_runtimes_of(p : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match jget(p, "runtimes") {
+    Arr(xs) => {
+      for x in xs {
+        match x {
+          Str(r) if r != "" && !out.contains(r) => out.push(r)
+          _ => ()
+        }
+      }
+      if out.length() > 0 { return out }
+    }
+    _ => ()
+  }
+  let rt = jstr(p, "runtime")
+  if rt != "" { out.push(rt) }
+  out
+}
+
+// Build canonical `station_drivers::Profile` from config.json object (1:1 with `profiles_pace.pion` `driver_profile_of_json`).
+fn upkeep_driver_profile_of_json(p : base_codec::Json) -> station_drivers::Profile {
+  let id = jstr(p, "id")
+  let raw_rt = jstr(p, "runtime").trim()
+  let access = jget(p, "access")
+  let kind = jstr(access, "kind").trim()
+  let eff_rt = if raw_rt != "" {
+    station_drivers::runtime_kind_from_str(raw_rt)
+  } else if kind == "openai-api" {
+    Some(station_drivers::RuntimeKind::Codex)
+  } else {
+    None
+  }
+  let base = station_drivers::Profile::default(id, eff_rt, jstr(p, "home"))
+  let opt_field = fn(k : String) -> Option[String] {
+    let v = jstr(access, k).trim()
+    if v == "" { None } else { Some(v) }
+  }
+  let svc = jstr(p, "service").trim()
+  station_drivers::Profile::{
+    ..base,
+    acp: station_drivers::acp_spec(jget(p, "acp")),
+    models: json_strings(jget(p, "models")),
+    allowed_models: station_drivers::profile_allowed_models(p),
+    borrowed: jtrue(jget(p, "share"), "borrowed"),
+    access_kind: station_drivers::access_kind_from_str(kind),
+    access_key: jstr(access, "key"),
+    access_provider: opt_field("provider"),
+    access_endpoint: opt_field("endpoint"),
+    access_protocol: opt_field("protocol"),
+    access_service: if svc == "" { opt_field("service") } else { Some(svc) },
+    access_login: jget(access, "login") is Bool(true),
+    access_plan: opt_field("plan"),
+  }
+}
+
+// Canonical chat runtimes supported by a console pool profile (1:1 with Node `poolProfileRuntimes`).
+pub fn pool_profile_runtimes(p : base_codec::Json) -> Array[String] {
+  let raw_rt = jstr(p, "runtime").trim()
+  let kind = jstr(jget(p, "access"), "kind").trim()
+  if raw_rt == "mar" || kind == "service" { return [] }
+  let out : Array[String] = []
+  for rk in station_drivers::profile_runtimes(upkeep_driver_profile_of_json(p)) {
+    let s = station_drivers::runtime_kind_to_str(rk)
+    if s != "" && s != "acp" && !out.contains(s) { out.push(s) }
+  }
+  match jget(p, "runtimes") {
+    Arr(xs) => {
+      for x in xs {
+        match x {
+          Str(r) if r != "" && r != "acp" && r != "mar" && !out.contains(r) => out.push(r)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+// Pool-borrowed profiles eligible to serve workspace `ws` on a `console_only` station.
+pub fn console_pool_profiles(profiles : Array[base_codec::Json], ws : String, home : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for p in profiles {
+    if is_pool_borrowed_profile(p) && pool_profile_serves_ws(p, ws, home) {
+      out.push(p)
+    }
+  }
+  out
+}
+
+// Deduplicated union of chat runtimes covered by eligible pool profiles on a `console_only` station.
+pub fn console_pool_runtimes(profiles : Array[base_codec::Json], ws : String, home : String) -> Array[String] {
+  let out : Array[String] = []
+  for p in profiles {
+    if is_pool_borrowed_profile(p) && pool_profile_serves_ws(p, ws, home) {
+      for rt in pool_profile_runtimes(p) {
+        if !out.contains(rt) { out.push(rt) }
+      }
+    }
+  }
+  out
+}
+
+// First eligible console pool profile id serving `(ws, home)` and supporting `runtime` (empty or `"acp"` returns None).
+pub fn console_pool_profile_for_runtime(profiles : Array[base_codec::Json], ws : String, home : String, runtime : String) -> Option[String] {
+  if runtime == "" || runtime == "acp" { return None }
+  for p in profiles {
+    let pid = jstr(p, "id")
+    if pid != "" && is_pool_borrowed_profile(p) && pool_profile_serves_ws(p, ws, home) && pool_profile_runtimes(p).contains(runtime) {
+      return Some(pid)
+    }
+  }
+  None
+}
+
+// Exact match for `console_only` targets: requires all requested `rts` to be supported (never `"acp"`),
+// and only matches `a.own` when it explicitly belongs to `here` (`<id>@<here>`), preventing cross-station ID collisions.
+pub fn console_pool_exact_match(
+  eff_profiles : Array[base_codec::Json],
+  here : String,
+  a : base_codec::Json,
+  rts : Array[String],
+) -> Option[String] {
+  if rts.contains("acp") { return None }
+  let share = jstr(a, "share")
+  let key = jstr(a, "key")
+  let own = jstr(a, "own")
+  for p in eff_profiles {
+    let id = jstr(p, "id")
+    if id == "" || jtrue(p, "machine") { continue }
+    if rts.length() > 0 {
+      let supported = pool_profile_runtimes(p)
+      let mut all_ok = true
+      for rt in rts {
+        if !supported.contains(rt) { all_ok = false; break }
+      }
+      if !all_ok { continue }
+    }
+    let it = match account_of(p, here) { Some(x) => x; None => continue }
+    if share != "" && (jstr(it, "share") == share || id == share) { return Some(id) }
+    if key != "" && jstr(it, "key") == key { return Some(id) }
+    if own != "" && here != "" && own == id + "@" + here { return Some(id) }
+  }
+  None
+}
+
+// Parses a `runtimes` JSON field (`Str(r)` -> `[r]`, `Arr(xs)` -> deduplicated non-empty strings).
+pub fn parse_runtimes_json(v : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match v {
+    Str(r) if r != "" => out.push(r)
+    Arr(xs) => {
+      for x in xs {
+        match x {
+          Str(r) if r != "" && !out.contains(r) => out.push(r)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+// Display name for a runtime id, falling back to the raw runtime name.
+pub fn format_runtime_label(rt : String) -> String {
+  match station_drivers::runtime_kind_from_str(rt) {
+    Some(rk) => {
+      let label = station_drivers::runtime_label(rk)
+      if label != "" { label } else { rt }
+    }
+    None => rt
+  }
+}
+
+// Formats a deduplicated runtime list for user-facing error messages.
+pub fn format_runtimes_list(rts : Array[String]) -> String {
+  let labels : Array[String] = []
+  for rt in rts {
+    if rt == "" { continue }
+    let label = format_runtime_label(rt)
+    if !labels.contains(label) { labels.push(label) }
+  }
+  labels.join(", ")
 }

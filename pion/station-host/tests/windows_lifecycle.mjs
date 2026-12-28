@@ -1,57 +1,23 @@
-// The station host as Windows' launcher runs it (run_windows.rs `spawn`): its channel a named pipe the launcher serves
-// (`--launcher-pipe`), the launcher's own ports told as its (`--launcher-ports`), its run directory held by host.lock and
-// answered on an AF_UNIX status.sock. Usage: node pion/station-host/tests/windows_lifecycle.mjs <stillfail-station-pion.exe>
+// The station host as Windows' launcher runs it (windows_station.mjs), its run directory held by host.lock and answered
+// on an AF_UNIX status.sock. Usage: node pion/station-host/tests/windows_lifecycle.mjs <stillfail-station-pion.exe>
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createPrivateKey, createPublicKey } from "node:crypto";
-import { once } from "node:events";
 import { access, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { promisify } from "node:util";
+import { launcher } from "./windows_station.mjs";
 
 const run = promisify(execFile);
 const binary = process.argv[2];
 assert.ok(binary, "usage: windows_lifecycle.mjs <stillfail-station-pion.exe>");
 const data = await mkdtemp(join(tmpdir(), "host-win-"));
-const active = new Set();
-const servers = [];
+const stations = launcher(binary);
 const cli = async (...args) => (await run(binary, [...args, "--data", data], { timeout: 20000 })).stdout.trim();
+// The version its `--version` says (the release's BUILD, as Node's `appDir`: 0.1.<n>), which `status` says too.
+const releaseVersion = async () => (await run(binary, ["--version"], { timeout: 20000 })).stdout.trim().split(/\s+/)[1];
 const step = (what) => console.log(`windows_lifecycle: ${what}`);
-
-// A launcher's end of the channel: the pipe it serves, the one connection the station opens, its lines.
-async function start(n, ports) {
-  const name = `\\\\.\\pipe\\stillfail-host-test-${process.pid}-${n}`;
-  const server = createServer();
-  servers.push(server);
-  server.listen(name);
-  await once(server, "listening");
-  const connected = once(server, "connection");
-  const child = spawn(binary, ["run", "--app", data, "--data", data, "--launcher-pipe", name, "--launcher-ports", ports.join(","), "--launcher-carries"], {
-    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_SCREEN_SVC: join(data, "missing-screen-service.exe") },
-    stdio: ["ignore", "ignore", "inherit"],
-  });
-  const ended = once(child, "exit");
-  active.add({ child, ended });
-  const [socket] = await Promise.race([connected, ended.then(([code]) => { throw new Error(`station ${n} ended (${code}) before opening its pipe`); })]);
-  const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
-  return {
-    child,
-    ended,
-    send(message) { socket.write(JSON.stringify(message) + "\n"); },
-    async next(key) {
-      for (;;) {
-        const { value, done } = await lines.next();
-        if (done) break;
-        const message = JSON.parse(value);
-        if (Object.hasOwn(message, key)) return message;
-      }
-      throw new Error(`station ${n}'s channel ended before ${key}`);
-    },
-  };
-}
 
 try {
   // --version: one line of four tokens (pion/station-main/AGENTS.md), what the launcher's probe takes.
@@ -75,7 +41,7 @@ try {
   await writeFile(join(data, "BUILD"), "");
   const runDir = join(data, "run");
   const ports = [47713, 47714];
-  const a = await start(1, ports);
+  const a = await stations.start(data, ports);
   assert.equal((await a.next("ready")).ready, true);
   const served = [await a.next("serving"), await a.next("serving")];
   assert.deepEqual(served.map((s) => s.serving).sort(), ["admin", "mcp"]);
@@ -86,7 +52,7 @@ try {
   const told = JSON.parse(await readFile(join(runDir, "ports.json"), "utf8"));
   assert.equal(told.admin, ports[1], JSON.stringify(told));
   assert.equal(JSON.parse(await readFile(join(runDir, "mcp.json"), "utf8")).port, ports[0]);
-  assert.match(await cli("status"), /0\.1\.0/);
+  assert.ok((await cli("status")).includes(await releaseVersion()), "status says the release's version");
   step("status answered on status.sock");
 
   // The agents door serves these local administration routes. The fake launcher does not forward its public port.
@@ -123,16 +89,18 @@ try {
       rawSecretJunk: "must-be-stripped",
     },
   };
+  // (where the transcripts' readings stood as it took over is no word of where they stand now: handed none, the next
+  // station asks its readers)
   const expectedCarry = {
-    "live.plans": [["a", 3]],
-    "live.tails": [1],
+    "live.plans": [],
+    "live.tails": [],
     vault: {
-      keeper: { boxes: [carriedBox], held: [] },
+      keeper: { boxes: [carriedBox], held: [], pool: [] },
       unsaved: [],
     },
   };
   a.send({ op: "carried", carried: carry });
-  const b = await start(2, ports);
+  const b = await stations.start(data, ports);
   assert.equal((await b.next("taking")).taking, true);
   a.send({ op: "handover" });
   const carried = (await a.next("carry")).carry;
@@ -143,8 +111,8 @@ try {
   // (its ready said before it waited, as it took the channel: lifecycle.pion `acquire`)
   await b.next("serving");
   step("handed over: the first ended 0, the next serving");
-  assert.match(await cli("status"), /0\.1\.0/);
-  const c = await start(3, ports);
+  assert.ok((await cli("status")).includes(await releaseVersion()), "status says the release's version");
+  const c = await stations.start(data, ports);
   assert.equal((await c.next("taking")).taking, true);
   b.send({ op: "handover" });
   assert.deepEqual((await b.next("carry")).carry, expectedCarry);
@@ -152,19 +120,17 @@ try {
   await c.next("serving");
   step("handed over again: what it was given handed on as it came");
 
-  // Stopped by its launcher: exit 0, nothing of its own left in run/ but the launcher's ports.json.
+  // Stopped by its launcher: exit 0, nothing of its own left in run/ but the launcher's ports.json and mcp.json (the
+  // port the agents left running know, which the next launcher takes again).
   c.send({ op: "stop" });
   assert.deepEqual(await c.ended, [0, null]);
-  for (const name of ["status.sock", "mcp.json", "hub.json", "health.json"]) {
+  for (const name of ["status.sock", "hub.json", "health.json"]) {
     await assert.rejects(access(join(runDir, name)), `${name} left behind`);
   }
   assert.ok((await stat(join(runDir, "ports.json"))).isFile(), "the launcher's ports.json taken away");
+  assert.ok((await stat(join(runDir, "mcp.json"))).isFile(), "the launcher's mcp.json taken away");
   step("stopped: exit 0, run/ left clean");
 } finally {
-  for (const { child, ended } of active) {
-    if (child.exitCode === null && child.signalCode === null) child.kill();
-    await ended;
-  }
-  for (const s of servers) s.close();
+  await stations.close();
   await rm(data, { recursive: true, force: true, maxRetries: 5 });
 }

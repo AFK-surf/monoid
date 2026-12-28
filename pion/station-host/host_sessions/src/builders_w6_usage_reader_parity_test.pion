@@ -1,6 +1,6 @@
 // Wave 6 parity tests in host_sessions covering:
 // - builders-usage.test.ts (Counter partial commit WRITE_BATCH=64 on INSERT/UPDATE failure + recovery, file replacement re-read, state handover A->B, wire protocol edge cases)
-// - reader-data.test.ts (all 55 moved ops via Reader::answer_in_result with args.viewer, raw policyChecks, numeric/separator frame ids)
+// - reader-data.test.ts (all 54 moved ops via Reader::answer_in_result with args.viewer, numeric/separator frame ids)
 // - reader-contract-stdio.test.ts (LineReader >128 KiB JSON, pipelined multi-line, mid-UTF-8 chunk reassembly, structured errors, U+2028/U+2029 header escaping)
 // - reader-serve.test.ts (route_read, changed_read, frame_bytes, frame_whole_answer, batched, sse_event_name, enqueue_relay_coalesce + Reader::read_text_for_serve)
 
@@ -33,7 +33,8 @@ fn w6_usage_ask(dir : String, only : Array[String], started : Int64) -> base_cod
   ])
 }
 
-test "w6 builders-usage: partial commit WRITE_BATCH=64 recovery, file replacement, state handover, and wire edge cases" {
+test "w6 builders-usage: partial commit WRITE_BATCH=64 recovery, file replacement, state handover, and wire edge cases" (w : World) {
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir() + "/w6-usage-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_p(tmp), "mkdir tmp")
   debug_assert(host_native::acquire_shell(tmp), "acquire_shell")
@@ -68,9 +69,6 @@ test "w6 builders-usage: partial commit WRITE_BATCH=64 recovery, file replacemen
     db,
     "CREATE TABLE IF NOT EXISTS usage_counter(id INTEGER PRIMARY KEY CHECK(id=1), since INTEGER NOT NULL, through INTEGER NOT NULL);" +
     "INSERT OR IGNORE INTO usage_counter(id,since,through) VALUES(1,0,0);" +
-    "ALTER TABLE usage_files ADD COLUMN counter_cutoff INTEGER;" +
-    "ALTER TABLE usage_files ADD COLUMN counter_anchor TEXT;" +
-    "ALTER TABLE usage_files ADD COLUMN speed TEXT;" +
     "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:c-flush','ember','chat:c-flush','claude','cc','" + ws + "','tok',1763979000000,1763979000000,'mine');" +
     "INSERT INTO turns(id,session_key,kind,profile,person,started_at) VALUES('t1','chat:c-flush','input','cc','a@x',1763979000000);" +
     "CREATE TRIGGER fail_f099 BEFORE INSERT ON usage WHEN NEW.id = 'f099' BEGIN SELECT RAISE(ABORT, 'boom flush'); END;",
@@ -123,7 +121,8 @@ test "w6 builders-usage: partial commit WRITE_BATCH=64 recovery, file replacemen
   let _ = station_sys::unlink(db_path + "-shm")
 }
 
-test "w6 reader-data: all 55 moved ops classification, core ops with viewer, raw policyChecks, and Reader::read_text_for_serve" {
+test "w6 reader-data: all 54 moved ops classification, core ops with viewer, and Reader::read_text_for_serve" (w : World) {
+  host_shim::set_world(w)
   let db = mb_views_db()
   rd_tx(db, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     match t.run(
@@ -142,15 +141,15 @@ test "w6 reader-data: all 55 moved ops classification, core ops with viewer, raw
   let reader = reader_data::Reader::new(mb_core_client(), station_sys::tmpdir(), "/")
   let viewer = base_codec::json_obj([("email", base_codec::json_str("p@x")), ("workspace", base_codec::json_str("W1")), ("home", base_codec::json_bool(false))])
 
-  // Verify moved() covers all 55 moved ops + changed, and excludes checkpoint/unknown
+  // Verify moved() covers all 54 moved ops + changed, and excludes checkpoint/unknown
   let all_ops : Array[String] = [
     "job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard",
     "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid",
     "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork",
-    "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook",
+    "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook",
     "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries",
     "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices",
-    "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload",
+    "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageRecap", "usageWorkload",
     "outflowUsage", "timeline", "transcriptState", "tailRead", "sessionPlace", "internalCardEditPage",
     "internalCardMessagePage", "internalMeshControl", "internalJobsEnds", "internalProfileHours", "changed",
   ]
@@ -173,7 +172,6 @@ test "w6 reader-data: all 55 moved ops classification, core ops with viewer, raw
     ("entries", base_codec::json_obj([("thread", base_codec::json_int(1)), ("viewer", viewer)])),
     ("summary", base_codec::json_obj([("key", base_codec::json_str("s1")), ("viewer", viewer)])),
     ("openJobs", base_codec::json_obj([("viewer", viewer)])),
-    ("policyChecks", base_codec::json_obj([("viewer", viewer)])),
     ("sessionsAtWork", base_codec::json_obj([("viewer", viewer)])),
     ("chatMarks", base_codec::json_obj([("viewer", viewer)])),
     ("internalJobsEnds", base_codec::json_obj([("ids", base_codec::json_arr([base_codec::json_str("j1")]))])),

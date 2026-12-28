@@ -1,5 +1,6 @@
 import "codec"
 import "surfaces"
+import "tui_words"
 
 pub fn App::topic(self : App, owner : Int, name : String, params : codec::Json, value : codec::Json) -> Array[HostEffect] {
   if owner != 0 {
@@ -28,7 +29,10 @@ pub fn App::topic(self : App, owner : Int, name : String, params : codec::Json, 
     append(out, self.close_pages())
   }
   append(out, self.work(actions))
-  if name == "prefs" { self.apply_theme() }
+  if name == "prefs" {
+    self.apply_theme()
+    append(out, self.set_language(effective_language(value, self.env_lang)))
+  }
   append(out, self.refresh_side())
   append(out, self.advance_startup(name))
   out
@@ -47,7 +51,7 @@ fn App::advance_startup(self : App, source : String) -> Array[HostEffect] {
       let station = self.station(self.options.station)
       self.startup = false
       if station == "" {
-        self.workbench.status("找不到唯一的 Station。请使用完整地址或在命令面板选择。")
+        self.workbench.status(tui_words::tr("tui.ui.status.stationNotFound"))
         return []
       }
       let params = obj([("station", str(station)), ("terminal", str("new"))])
@@ -71,6 +75,8 @@ fn App::advance_startup(self : App, source : String) -> Array[HostEffect] {
 pub fn App::answered(self : App, owner : Int, name : String, ticket : String, params : codec::Json, result : Result[(codec::Json, Option[Bytes]), codec::Json]) -> Array[HostEffect] {
   if owner == 0 {
     let wire = match result { Ok((answer, _)) => Ok(answer); Err(error) => Err(error) }
+    // (what the core was told of this device: nothing here waits on it, and a refusal is no word to show)
+    if name == "client.device" { return [] }
     if name == "link.parse" && ticket == "startup" {
       self.startup = false
       match wire {
@@ -87,7 +93,7 @@ pub fn App::answered(self : App, owner : Int, name : String, ticket : String, pa
         }
         Err(_) => ()
       }
-      self.workbench.status("无法打开链接。请检查链接和登录账号，或从对话列表打开。")
+      self.workbench.status(tui_words::tr("tui.ui.status.linkFailed"))
       return []
     }
     let out = self.work(self.workbench.answer(name, params, wire))
@@ -100,7 +106,7 @@ pub fn App::answered(self : App, owner : Int, name : String, ticket : String, pa
       Ok((value, bytes)) => (value, bytes, "")
       Err(error) => {
         let message = words(error, "message")
-        (codec::Json::Null, None, if message == "" { "Core request failed. Check station connectivity and try again." } else { message })
+        (codec::Json::Null, None, if message == "" { tui_words::tr("tui.ui.error.coreRequestFailed") } else { message })
       }
     }
     return self.surface_effects(page, page.surface.answered(name, ticket, value, bytes, failure))

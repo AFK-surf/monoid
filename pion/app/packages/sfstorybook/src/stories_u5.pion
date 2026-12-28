@@ -25,7 +25,7 @@ fn stories_u5(tips : sf::TipLayer) -> Array[Story] {
           sf::words_node(v, fn() { "Slack · #release" }, fn() { story_fact_words }, loc="src/sfstorybook/stories_u5.mbt:25:17-25:90@stillfail") |> ignore
         }, loc="src/sfstorybook/stories_u5.mbt:24:15-26:17@stillfail")
         sf::fact_row_node(list, labels[1], fn(v) {
-          sf::text_action_node(v, fn() { "左子健" }, fn() { shown.set(!shown.get()) }, loc="src/sfstorybook/stories_u5.mbt:28:17-28:90@stillfail") |> ignore
+          sf::text_action_node(v, fn() { "周知远" }, fn() { shown.set(!shown.get()) }, loc="src/sfstorybook/stories_u5.mbt:28:17-28:90@stillfail") |> ignore
         }, loc="src/sfstorybook/stories_u5.mbt:27:15-29:17@stillfail")
         sf::fact_row_node(list, labels[2], show=fn() { shown.get() }, fn(v) {
           sf::words_node(v, fn() { "3 分钟前" }, fn() { story_fact_words }, loc="src/sfstorybook/stories_u5.mbt:31:17-31:79@stillfail") |> ignore

@@ -1,0 +1,197 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "signals"
+
+// A job on its own schedule (the station's, no process between its runs) as the core says it: every 2 hours a
+// first-principles review its agent is woken for, its runs a day of them, its prompt read by its own read (`job.get`).
+// "chat-jobs-schedule-side" is it alone in the 任务 tab beside the chat on 大屏 ("…-paused-side" paused, "…-config-side"
+// its 配置与日志); "chat-job-schedule" its sheet on a phone (and "-paused", "-config"). Its keys work here as a station
+// would answer them: paused, resumed, run by hand (a run under way at the head of its runs), where it stands as its
+// mode says till one is pressed (`fix_schedule_paused` -1). Every word is made up.
+
+///|
+/// Its words in the language the app is drawn in: English where it is, else Chinese.
+fn js_w(zh : String, en : String) -> String {
+  if sf::language().starts_with("en") { en } else { zh }
+}
+
+///|
+fn js_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+///|
+fn js_str(s : String) -> codec::Json {
+  codec::Json::String(s)
+}
+
+///|
+fn js_num(n : Double) -> codec::Json {
+  codec::Json::Number(n, Option::None)
+}
+
+///|
+/// What it wakes its agent with.
+fn fix_schedule_prompt() -> String {
+  if sf::language().starts_with("en") { return "Scheduled review: read workspace/ledger.md and first-principles-reflect sections 2–3; check direction, architecture, speed, process and tools against measured data, act and update ledger.md; brief the chat only on real progress or a correction." }
+  "定时反思：读 workspace/ledger.md 与 first-principles-reflect 第 2–3 节；用实测数据审方向、架构、速度、流程与工具，落地动作并更新 ledger.md；仅在有真进展或纠偏时简报到对话。"
+}
+
+///|
+/// Its runs, newest first: what the station said came of each (its time of day, how long), a person's runs at the head.
+fn js_runs(manual : Int) -> Array[codec::Json] {
+  let said : Array[(String, String, String, String, String)] = [
+    ("14:05", "schedule", "changed", js_w("更新 ledger.md 3 项，合入构建提速 PR，CI 快 18%。", "Updated 3 ledger.md items, merged the build speed-up PR: CI 18% faster."), js_w("3\u{a0}分\u{a0}12\u{a0}秒", "3m\u{a0}12s")),
+    ("12:05", "schedule", "noop", "", js_w("38\u{a0}秒", "38s")),
+    ("10:05", "schedule", "noop", "", js_w("41\u{a0}秒", "41s")),
+    ("08:05", "schedule", "changed", js_w("发现 Windows 构建比 Linux 慢 2 倍，已开子会话排查。", "Windows builds are 2x slower than Linux: a sub-chat is on it."), js_w("4\u{a0}分\u{a0}5\u{a0}秒", "4m\u{a0}5s")),
+    ("06:05", "schedule", "noop", "", js_w("35\u{a0}秒", "35s")),
+    ("04:05", "schedule", "noop", "", js_w("40\u{a0}秒", "40s")),
+    ("02:05", "schedule", "noop", "", js_w("37\u{a0}秒", "37s")),
+    ("00:05", "schedule", "failed", js_w("rate_limit：账号额度用尽，下一轮换用备用账号", "rate_limit: the account is spent; the next run uses the spare"), js_w("8\u{a0}秒", "8s")),
+    ("12/16 22:05", "schedule", "changed", js_w("12h 三方复盘：定调纯 Pion 路线，更新 ledger 3 项。", "12h review: pure Pion settled, 3 ledger items updated."), js_w("6\u{a0}分\u{a0}40\u{a0}秒", "6m\u{a0}40s")),
+    ("12/16 20:05", "schedule", "noop", "", js_w("36\u{a0}秒", "36s")),
+    ("12/16 18:05", "schedule", "noop", "", js_w("42\u{a0}秒", "42s")),
+    ("12/16 16:05", "schedule", "ok", js_w("首轮巡检完成，ledger 已建立。", "First pass done, ledger set up."), js_w("1\u{a0}分\u{a0}30\u{a0}秒", "1m\u{a0}30s")),
+  ]
+  let out : Array[codec::Json] = []
+  for i in 0..<manual {
+    out.push(js_obj([("id", js_str("run-m" + i.to_string())), ("triggerKind", js_str("manual")), ("at", js_num(100.0 + i.to_double())), ("outcome", js_str("running")), ("summary", js_str("")), ("clock", js_str("14:58")), ("ago", js_str(js_w("刚刚", "just now")))]))
+  }
+  for i in 0..<said.length() {
+    let r = said[i]
+    out.push(js_obj([("id", js_str("run-" + i.to_string())), ("triggerKind", js_str(r.1)), ("at", js_num((said.length() - i).to_double())), ("outcome", js_str(r.2)), ("summary", js_str(r.3)), ("clock", js_str(r.0)), ("ago", js_str("")), ("durationText", js_str(r.4))]))
+  }
+  out
+}
+
+///|
+fn js_pulse(manual : Int) -> String {
+  let base = "onnncnnnfcnnc"
+  let s = StringBuilder()
+  s.write_string(base)
+  for _ in 0..<manual { s.write_string("r") }
+  let all = s.to_string()
+  if all.length() > 20 { all.slice(all.length() - 20, all.length()) } else { all }
+}
+
+///|
+/// The schedule itself, as `chatJobs` says it now.
+pub fn fix_schedule_job(paused_at_first~ : Bool = false, sync~ : Bool = false) -> codec::Json {
+  let manual = if sync { fix_sync_manual.v } else { fix_schedule_manual.v }
+  let paused = if sync { fix_sync_paused.v == 1 } else if fix_schedule_paused.v < 0 { paused_at_first } else { fix_schedule_paused.v == 1 }
+  let word = if paused { js_w("已暂停", "Paused") } else { js_w("定时运行", "Scheduled") }
+  let runs = 12 + manual
+  let view : Array[(String, codec::Json)] = [
+    ("cadenceText", js_str(js_w("每 2 小时", "Every 2 h"))),
+    ("paused", if paused { codec::Json::True } else { codec::Json::False }),
+    ("tz", js_str("Asia/Shanghai")),
+    ("mode", js_str("wake")),
+    ("modeText", js_str(js_w("直接唤醒", "Wakes the agent"))),
+  ]
+  if !paused {
+    view.push(("nextAt", js_num(1000.0)))
+    view.push(("nextText", js_str(js_w("下次 16:05", "Next 16:05"))))
+    view.push(("nextInText", js_str(js_w("58 分钟后", "in 58 min"))))
+  }
+  view.push(("status", js_str(if paused { "paused" } else { "scheduled" })))
+  view.push(("statusText", js_str(word)))
+  view.push(("statusTone", js_str(if paused { "off" } else { "live" })))
+  view.push(("runsText", js_str(runs.to_string() + js_w(" 次运行", " runs"))))
+  let meta : Array[codec::Json] = [js_obj([("text", js_str(word)), ("kind", js_str("word"))]), js_obj([("text", js_str(js_w(" · 每 2 小时", " · Every 2 h")))])]
+  if !paused { meta.push(js_obj([("text", js_str(js_w(" · 58 分钟后", " · in 58 min")))])) }
+  js_obj([
+    ("id", js_str(if sync { "j-sync" } else { "j-sched" })),
+    ("session", js_str("s-c1")),
+    ("name", js_str("first-principles-reflect")),
+    ("state", js_str(if paused { "paused" } else { "running" })),
+    ("startedAt", js_num(0.0)),
+    ("command", js_str("")),
+    ("tone", js_str(if paused { "off" } else { "live" })),
+    ("watch", if paused { codec::Json::False } else { codec::Json::True }),
+    ("word", js_str(word)),
+    ("age", js_str(js_w("1 天", "1 day"))),
+    ("detail", js_str(word + js_w(" · 1 天", " · 1 day"))),
+    ("meta", codec::Json::Array(meta)),
+    ("notices", codec::Json::Array([])),
+    ("kind", js_str("schedule")),
+    ("summary", js_str(js_w("每 2 小时对照 ledger 做一次第一性原理反思；有真进展或纠偏才汇报。", "Every 2 hours a first-principles review against the ledger; reports only real progress or a correction."))),
+    ("schedule", js_obj([("type", js_str("interval")), ("everySec", js_num(7200.0)), ("atMs", js_num(0.0)), ("tz", js_str("Asia/Shanghai")), ("mode", js_str("wake")), ("paused", if paused { codec::Json::True } else { codec::Json::False })])),
+    ("scheduleView", js_obj(view)),
+    ("runs", codec::Json::Array(js_runs(manual))),
+    ("pulse", js_str(js_pulse(manual))),
+    ("runCount", js_num(runs.to_double())),
+  ])
+}
+
+///|
+/// The chat's 任务 with the schedule alone.
+pub fn fix_chat_jobs_schedule(mode : String) -> codec::Json {
+  js_obj([("jobs", codec::Json::Array([fix_schedule_job(paused_at_first=mode.contains("-paused"))])), ("servicesNote", js_str("")), ("jobsNote", js_str(js_w("1 个定时任务", "1 scheduled"))), ("allText", js_str(js_w("全部 1 个", "All 1")))])
+}
+
+///|
+/// The schedule's own read (`job.get`): with its prompt.
+pub fn fix_schedule_read() -> codec::Json {
+  match fix_schedule_job() {
+    codec::Json::Object(m) => {
+      let o = m.copy()
+      o.set("prompt", js_str(fix_schedule_prompt()))
+      codec::Json::Object(o)
+    }
+    j => j
+  }
+}
+
+///|
+/// Its keys answered as a station would: paused, resumed, run by hand; none for another call.
+pub fn fix_schedule_call(name : String, id : String) -> Option[Result[codec::Json, codec::Json]] {
+  let state = if id == "j-sync" { fix_sync_paused } else { fix_schedule_paused }
+  let manual = if id == "j-sync" { fix_sync_manual } else { fix_schedule_manual }
+  match name {
+    "job.pause" => fix_now(fn() { state.v = 1 })
+    "job.resume" => fix_now(fn() { state.v = 0 })
+    "job.trigger" => fix_now(fn() { manual.v = manual.v + 1 })
+    "job.get" => return Some(Ok(fix_schedule_read()))
+    _ => return Option::None
+  }
+  Some(Ok(fix_schedule_job(sync=id == "j-sync")))
+}
+
+/// The same chat on the task tab, its sheet and the workspace's two job lists.
+pub fn unified_jobs(every : Bool) -> codec::Json {
+  let chat = js_obj([("id", js_str("s-c1")), ("station", js_str("ws1/st1")), ("working", codec::Json::True), ("title", js_str(js_w("整理发布清单", "Release checklist")))])
+  let owned = fn(job : codec::Json, name : String, remote : Bool) {
+    wf_with(job, [("chat", chat), ("name", js_str(name)), ("station", js_str(if remote { "ws1/st2" } else { "ws1/st1" })), ("stationName", js_str(if remote { "Cedar" } else { "Maple" }))])
+  }
+  let web = wf_with(owned(fix_job("j-web"), js_w("预览服务", "Preview"), false), [("age", js_str(js_w("3 小时", "3 h")))])
+  let first = owned(fix_schedule_job(), js_w("检查构建", "Check builds"), false)
+  let running = js_w("运行中", "Running")
+  let age = js_w("2 分钟", "2 min")
+  let task = wf_with(owned(fix_build_task(), js_w("编译安装包", "Build package"), true), [
+    ("session", js_str("remote:ws1:st1:s-c1")), ("age", js_str(age)), ("word", js_str(running)),
+    ("meta", codec::Json::Array([js_obj([("text", js_str(running)), ("kind", js_str("word"))]), js_obj([("text", js_str("  " + age))])])),
+  ])
+  if !every {
+    return js_obj([("jobs", codec::Json::Array([web, first, task])), ("hasJobs", codec::Json::True), ("hasServices", codec::Json::True), ("backgroundCount", js_num(2.0))])
+  }
+  let first = if fix_schedule_manual.v > 0 {
+    wf_with(first, [("notices", codec::Json::Array([js_obj([("text", js_str(js_w("构建通过", "Build passed"))), ("ago", js_str(js_w("刚刚", "now")))])]))])
+  } else { first }
+  let archived = js_obj([("id", js_str("s-usage")), ("station", js_str("ws1/st1")), ("title", js_str(js_w("用量日报", "Daily usage"))), ("archived", codec::Json::True)])
+  let second = wf_with(owned(fix_schedule_job(sync=true), js_w("同步报告", "Sync reports"), false), [("chat", archived)])
+  let export_job = wf_with(owned(fix_build_task(), js_w("导出明细", "Export data"), false), [
+    ("chat", archived), ("id", js_str("j-export")), ("age", js_str(js_w("6 分钟", "6 min"))), ("outputAgo", js_str(js_w("刚刚", "now"))),
+  ])
+  let sim = wf_with(long_screen("screen:simulator:A", "Demo iPhone", js_w("iOS 模拟器", "iOS simulator"), js_w("1 小时", "1 h"), "screen.close", "simulator:A", "", js_w("关闭", "Close")), [("stationName", js_str("Maple"))])
+  let other = wf_with(owned(fix_build_task(), js_w("索引重建", "Rebuild index"), false), [
+    ("chat", js_obj([("id", js_str("s-search")), ("title", js_str(js_w("搜索优化", "Search improvements")))])),
+    ("id", js_str("j-index")), ("age", js_str(js_w("15 分钟", "15 min"))),
+  ])
+  let group = fn(key : String, jobs : Array[codec::Json]) { js_obj([("key", js_str(key)), ("jobs", codec::Json::Array(jobs))]) }
+  let own = [group("services", [web]), group("watches", [first, second]), group("jobs", [task, export_job]), group("simulators", [sim])]
+  let ids = collections::arr_map([web, first, task, second, export_job, sim], fn(j) { js_str(settings::text(Some(j), "station") + "/" + settings::text(Some(j), "id")) })
+  js_obj([("groups", codec::Json::Array(own)), ("lit", codec::Json::True), ("ids", codec::Json::Array(ids)), ("otherGroups", codec::Json::Array([group("jobs", [other])])), ("otherCount", js_num(1.0))])
+}

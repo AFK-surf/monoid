@@ -6,24 +6,23 @@ import "station_sys"
 
 fn w7_make_temp_dir(w : World, prefix : String) -> String {
   let _ = w
-  let path = "/tmp/" + prefix + "_" + clock_monotonic_us().to_string()
+  let path = station_sys::tmpdir() + "/" + prefix + "_" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(path), "mkdir " + path)
   path
 }
 
 fn w7_rm_temp_dir(w : World, path : String) -> Unit {
   let stop = host_runtime::CancelToken::new()
-  let _ = host_vault::capture_command(w, "rm -rf '" + path + "'", "/tmp", [("PATH", "/usr/bin:/bin")], 5000L, stop)
+  let _ = host_vault::capture_command(w, "rm -rf -- '" + path.replace("'", "'\\''") + "'", station_sys::tmpdir(), [("PATH", "/usr/bin:/bin")], 5000L, stop)
 }
 
 fn w7_ed25519_openssh_pem(w : World, dir : String) -> String {
   // Generate a real Ed25519 OpenSSH private key using ssh-keygen when available,
   // or fall back to skipping only the ssh-add sub-check if ssh-add/ssh-keygen is absent.
-  let key_path = dir + "/id_ed25519"
   let stop = host_runtime::CancelToken::new()
   let got = host_vault::capture_command(
     w,
-    "command -v ssh-keygen >/dev/null 2>&1 && command -v ssh-add >/dev/null 2>&1 && ssh-keygen -q -t ed25519 -N '' -C 'test@ed' -f '" + key_path + "' >/dev/null 2>&1 && cat '" + key_path + "'",
+    "command -v ssh-keygen >/dev/null 2>&1 && command -v ssh-add >/dev/null 2>&1 && ssh-keygen -q -t ed25519 -N '' -C 'test@ed' -f id_ed25519 >/dev/null 2>&1 && cat id_ed25519",
     dir,
     [("PATH", "/usr/bin:/bin:/usr/local/bin")],
     10000L,
@@ -135,10 +134,9 @@ fn keeper_exec_contract(w : World) -> Unit {
     debug_assert(!cap_overflow.err.contains(token) && !cap_overflow.err.contains("leak") && !cap_overflow.err.contains("tail-secret"), "overflow discards all child stderr")
 
     // 3c. P1-2 regression: revoked capture prevents queued start AND aborts running child without delivering output
-    let marker = dir + "/should_not_exist"
     let revoked_before = host_vault::capture_command(
       w,
-      "touch '" + marker + "'; printf 'leaked'",
+      "touch should_not_exist; printf 'leaked'",
       dir,
       [("PATH", "/usr/bin:/bin:/usr/local/bin")],
       120000L,
@@ -146,7 +144,7 @@ fn keeper_exec_contract(w : World) -> Unit {
       active=fn() -> Bool { false },
     )
     debug_assert(revoked_before.code.is_none() && revoked_before.out == "" && revoked_before.raw == "", "pre-revoked capture never runs")
-    let check_marker = host_vault::capture_command(w, "test ! -e '" + marker + "'", dir, [("PATH", "/usr/bin:/bin")], 5000L, stop)
+    let check_marker = host_vault::capture_command(w, "test ! -e should_not_exist", dir, [("PATH", "/usr/bin:/bin")], 5000L, stop)
     debug_assert(check_marker.code == Some(0), "pre-revoked capture did not touch marker file")
 
     let held_until = Mutex::new(clock_now_ms(w) / 1000L + 600L)
@@ -203,7 +201,7 @@ fn keeper_exec_contract(w : World) -> Unit {
     // 5. vault-elsewhere.test.ts:92-104: remote cwd + subdir execution with output scrubbing
     let room_dir = dir + "/room"
     let logs_dir = room_dir + "/logs"
-    let mk = host_vault::capture_command(w, "mkdir -p '" + logs_dir + "'", dir, [("PATH", "/usr/bin:/bin")], 5000L, stop)
+    let mk = host_vault::capture_command(w, "mkdir -p room/logs", dir, [("PATH", "/usr/bin:/bin")], 5000L, stop)
     debug_assert(mk.code == Some(0), "mkdir room/logs")
     let ran_room = need(
       door.execute(

@@ -73,9 +73,15 @@ function socketMode(server) {
   return { send, heard, until, connected: () => client !== null };
 }
 
+/// The station's own words in the thread (marked as the station's, sessions/chat.ts `markNotice`: where a new chat is
+/// followed, said first, or why its agent could not start): kept apart from the calls the test reads.
+const isStationNotice = (form) => typeof form.text === "string" && form.text.endsWith("\u2063");
+const isSessionLink = (form) => form.text.startsWith("<http") && form.text.endsWith(">\u2063");
+
 /// The Web API of the test's: every call recorded with its form fields.
 function webApi() {
   const calls = [];
+  const notices = [];
   let n = 0;
   let port = 0;
   const server = createServer(async (req, res) => {
@@ -83,15 +89,16 @@ function webApi() {
     for await (const c of req) raw += c;
     const method = req.url.replace(/^\/api\//, "").split("?")[0];
     const form = Object.fromEntries(new URLSearchParams(raw));
-    calls.push({ method, form });
     const ok = (o) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: true, ...o })); };
+    if (method === "chat.postMessage" && isStationNotice(form)) { notices.push(form); return ok({ ts: `199.${String(notices.length).padStart(6, "0")}`, channel: form.channel }); }
+    calls.push({ method, form });
     if (method === "auth.test") return ok({ team_id: "T1", user_id: "UBOT", bot_id: "B1", team: "Team", user: "bot" });
     if (method === "apps.connections.open") return ok({ url: `ws://127.0.0.1:${port}/socket` });
     if (method === "chat.postMessage") return ok({ ts: `200.${String(++n).padStart(6, "0")}`, channel: form.channel });
     if (method === "users.info") return ok({ user: { id: form.user, real_name: "Lin Real", profile: { display_name: "Lin" } } });
     return ok({});
   });
-  return { server, calls, setPort: (p) => { port = p; } };
+  return { server, calls, links: () => notices.filter(isSessionLink), setPort: (p) => { port = p; } };
 }
 
 test("a Slack card goes out as Block Kit and a press answers it, acknowledged, said, and closed", async (t) => {
@@ -131,7 +138,8 @@ test("a Slack card goes out as Block Kit and a press answers it, acknowledged, s
   await slack.until("the mention acknowledged", () => slack.heard.find((m) => m.envelope_id === "e-mention"));
   const port = await slack.until("the agents' door", () => { try { return JSON.parse(readFileSync(join(root, "run/mcp.json"), "utf8")).port; } catch { return null; } });
   db = new DatabaseSync(join(root, "stillfail.db"), { timeout: 5000 });
-  const bound = await slack.until("the thread's chat", () => db.prepare("SELECT s.key, s.token, t.id AS thread FROM threads t JOIN thread_sessions ts ON ts.thread=t.id JOIN sessions s ON s.key=ts.session WHERE t.channel='C1' AND t.thread_ts='100.000001'").get());
+  // (the mention's own turn over first, no agent being installed: a turn that starts closes any other of its session)
+  const bound = await slack.until("the thread's chat, its turn over", () => db.prepare("SELECT s.key, s.token, t.id AS thread FROM threads t JOIN thread_sessions ts ON ts.thread=t.id JOIN sessions s ON s.key=ts.session WHERE t.channel='C1' AND t.thread_ts='100.000001' AND EXISTS (SELECT 1 FROM turns WHERE session_key=s.key AND ended_at IS NOT NULL)").get());
   db.prepare("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('test',?,?,'message',?)").run(bound.key, bound.thread, Date.now());
   const posted = await (await fetch(`http://127.0.0.1:${port}/mcp`, {
     method: "POST", signal: AbortSignal.timeout(10000),
@@ -146,6 +154,8 @@ test("a Slack card goes out as Block Kit and a press answers it, acknowledged, s
   // Out as Block Kit: the words, the options (the recommended last and chosen), the send button.
   const post = api.calls.find((c) => c.method === "chat.postMessage");
   assert.ok(post, JSON.stringify(api.calls.map((c) => c.method)));
+  const link = await slack.until("the new chat's link said in its thread", () => api.links()[0]);
+  assert.equal(link.thread_ts, "100.000001");
   assert.equal(post.form.thread_ts, "100.000001");
   assert.equal(post.form.text, "Ship **now**?");
   const blocks = JSON.parse(post.form.blocks);
@@ -256,4 +266,5 @@ test("a Slack card goes out as Block Kit and a press answers it, acknowledged, s
   assert.equal(db.prepare("SELECT ts FROM entries WHERE thread=? AND text=? ORDER BY n DESC").get(bound.thread, long).ts, "200.000010");
   assert.ok(!(await tool({ withdraw: "200.000010" })).isError);
   await closedSaying("200.000010", "Withdrawn");
+  assert.equal(api.links().length, 1, "the new chat's link said once");
 });

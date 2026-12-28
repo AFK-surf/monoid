@@ -3,9 +3,19 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { MOVE_SKIPPED } from "../src/directory/types";
-import { HUB_JWT_TYPE, generateHubSigningSeed, hubPublicKeyFromSeed, normalizeHubUrl, signHubJwtWithSeed } from "../src/grants.ts";
+import {
+  HUB_JWT_TTL_SEC,
+  HUB_JWT_TYPE,
+  HUB_ORG_JWT_TTL_SEC,
+  generateHubSigningSeed,
+  hubPublicKeyFromSeed,
+  normalizeHubUrl,
+  signHubJwtWithSeed,
+} from "../src/grants.ts";
+import { HUB_KEY_ROTATION_GRACE_SEC } from "../src/directory/hub.ts";
 import { harness } from "./harness.ts";
 import { hubIdentityPayload, makeHubIdentityKey, signHubServiceJwt } from "./hub-identity-fixture.ts";
+import { json, later } from "./fixture.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
 const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
@@ -305,218 +315,86 @@ test("admin-managed Hub config, workspace allowlist, dynamic ML-DSA-87 key rotat
   }
 });
 
-test("Cloud trusts only the default L4ES origin without an explicit allowlist", async (t) => {
-  const first = "https://sandbox.l4es.dev";
-  const wakeToken = "sbx_wake_default_example";
-  const calls: string[] = [];
-  const h = await harness({ l4es: {
-    respond: (request) => {
-      calls.push(request.url);
-      return {
-        status: 200,
-        headers: { "content-type": "application/json" },
-        body: '{"workspace_id":21,"workspace_name":"Example Compute"}',
-      };
-    },
-  } });
-  t.after(() => h.close());
-  const owner = h.as(await h.login("alice"));
-  const ws = (await (await owner("POST", "/v1/workspaces", { name: "Example" })).json() as { id: string }).id;
-  const path = `/v1/workspaces/${ws}/l4es`;
+test("Contract B: enterprise Hub JWT TTL (1800s), mixed personal continuity (43200s + org_exp), IAM cap, rotation grace", async () => {
+  assert.equal(HUB_JWT_TTL_SEC, 43200);
+  assert.equal(HUB_ORG_JWT_TTL_SEC, 1800);
+  assert.equal(HUB_KEY_ROTATION_GRACE_SEC, 86400);
 
-  const blocked = await owner("PUT", path, { url: "https://other.example.com", wake_token: wakeToken });
-  assert.equal(blocked.status, 400);
-  assert.equal((await blocked.json() as { error: string }).error, "l4es_invalid_url");
-  assert.deepEqual(calls, []);
+  // Pure unit checks for signHubJwtWithSeed with explicit snapshot `iat`.
+  const seed = generateHubSigningSeed();
+  const pubB64 = hubPublicKeyFromSeed(seed);
+  const pk = "e".repeat(64);
+  const iat = 1700001000;
 
-  const bound = await owner("PUT", path, { wake_token: wakeToken });
-  assert.equal(bound.status, 200);
-  assert.equal((await bound.json() as { l4es: { url: string } }).l4es.url, first);
-  assert.deepEqual(calls, [first + "/v1/wake/whoami"]);
-});
+  // 1. Pure personal omits org_workspaces/org_exp and keeps 43200s TTL.
+  const personal = signHubJwtWithSeed(seed, { role: "client", sub: "cli-p", account: "acc_p", workspaces: ["ws_p"], iat, pk_sha256: pk }, "k1");
+  const pVer = verifyHubJwt(personal.token, [{ kid: "k1", public_key: pubB64 }]);
+  assert.equal(pVer.payload.iat, iat);
+  assert.equal(pVer.payload.exp, iat + 43200);
+  assert.equal(personal.expires_at, iat + 43200);
+  assert.equal("org_workspaces" in pVer.payload, false);
+  assert.equal("org_exp" in pVer.payload, false);
 
-test("Workspace L4ES bindings verify the token and gate Hub wakes by workspace, station and organization", async (t) => {
-  const first = "https://sandbox.l4es.dev";
-  const custom = "https://l4es.example.test";
-  const token = "sbx_wake_first_example";
-  const replacement = "sbx_wake_second_example";
-  const hubKey1 = makeHubIdentityKey();
-  const hubKey2 = makeHubIdentityKey();
-  let publishedHubKeys = [hubKey1];
-  let hubIdentityUnavailable = false;
-  const calls: { url: string; method: string; token: string | undefined; body: string }[] = [];
-  let wakeAnswer = { status: 202, body: '{"status":"retry","code":"starting","retry_after_ms":1000}' };
-  const h = await harness({
-    hubIdentity: (request) => {
-      if (request.url === "https://hub.example.test/.well-known/monoid-hub-identity") {
-        if (hubIdentityUnavailable) return { status: 503, body: '{"error":"unavailable"}' };
-        return { status: 200, body: hubIdentityPayload(publishedHubKeys) };
-      }
-      return { status: 404, body: '{"error":"not_found"}' };
-    },
-    l4es: {
-      origins: first + "," + custom,
-      respond: (request) => {
-        const sent = request.headers.authorization;
-        calls.push({ url: request.url, method: request.method, token: sent, body: new TextDecoder().decode(request.body) });
-        const result = request.url.endsWith("/whoami")
-          ? request.url.startsWith(custom) && sent === `Bearer ${token}`
-            ? { status: 302, headers: { location: first + "/v1/wake/whoami" } }
-            : sent === `Bearer ${request.url.startsWith(custom) ? replacement : token}`
-              ? { status: 200, body: JSON.stringify({ workspace_id: request.url.startsWith(custom) ? 22 : 21, workspace_name: "Example Compute" }) }
-              : { status: 401 }
-          : wakeAnswer;
-        return { ...result, headers: { "content-type": "application/json", ...("headers" in result ? result.headers : {}) } };
-      },
-    },
-  });
-  t.after(() => h.close());
-  const aliceTokens = await h.login("alice");
-  const owner = h.as(aliceTokens);
-  const admin = h.as(aliceTokens, "admin");
-  const bobTokens = await h.login("bob");
-  const member = h.as(bobTokens);
-  const ws = (await (await owner("POST", "/v1/workspaces", { name: "Example" })).json() as { id: string }).id;
-  const root = `/v1/workspaces/${ws}`;
-  const path = root + "/l4es";
-  const enrollment = await (await owner("POST", root + "/enrollments", { name: "Station" })).json() as { token: string };
-  const station = await enrollStation(h, enrollment.token);
-  assert.equal((await owner("POST", root + "/members", { emails: ["bob@example.test"], role: "member" })).status, 200);
-  assert.equal((await admin("POST", "/v1/admin/hub/rotate-wake-token")).status, 404);
-  assert.equal((await admin("POST", "/v1/admin/hub/rotate-report-token")).status, 404);
-  const config = await (await admin("GET", "/v1/admin/hub")).json() as import("../src/types.ts").AdminHubConfig;
-  assert.equal(config.cloud_url, h.origin);
-  assert.ok(!("wake_token" in config));
-  assert.ok(!("wake_url" in config));
-  assert.equal((await admin("POST", "/v1/admin/hub", { mode: "all", url: "wss://hub.example.test/" })).status, 200);
+  // 2. Pure enterprise: exp = org_exp = iat + 1800.
+  const pureOrg = signHubJwtWithSeed(seed, { role: "client", sub: "cli-o", account: "acc_o", workspaces: ["ws_o"], org_workspaces: ["ws_o"], iat, pk_sha256: pk }, "k1");
+  const oVer = verifyHubJwt(pureOrg.token, [{ kid: "k1", public_key: pubB64 }]);
+  assert.equal(oVer.payload.exp, iat + 1800);
+  assert.equal(oVer.payload.org_exp, iat + 1800);
+  assert.deepEqual(oVer.payload.org_workspaces, ["ws_o"]);
+  assert.equal(pureOrg.org_exp, iat + 1800);
 
-  const wake = (
-    target?: string,
-    options: { key?: ReturnType<typeof makeHubIdentityKey>; credential?: string; stationId?: string; overrides?: Partial<Parameters<typeof signHubServiceJwt>[1]> } = {},
-  ) => {
-    const body = JSON.stringify({ workspace: ws, station: options.stationId ?? station.id, target });
-    const credential = options.credential ?? signHubServiceJwt(options.key ?? hubKey1, {
-      aud: h.origin,
-      htm: "POST",
-      htu: "/v1/hub/wake",
-      body,
-      now: h.now(),
-      ...options.overrides,
-    });
-    return h.fetch("/v1/hub/wake", {
-      method: "POST",
-      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
-      body,
-    });
-  };
-  const failure = async (r: Awaited<ReturnType<typeof wake>>, status: number, code: string) => {
-    assert.equal(r.status, status);
-    assert.equal((await r.json() as { code: string }).code, code);
-  };
-  // Token scoped for /v1/hub/load, wrong aud, unknown key, or oversized body are rejected.
-  await failure(await wake("21:34", { overrides: { htu: "/v1/hub/load" } }), 401, "unauthorized");
-  await failure(await wake("21:34", { overrides: { aud: "https://wrong.example.test" } }), 401, "unauthorized");
-  await failure(await wake("21:34", { key: hubKey2 }), 401, "unauthorized");
-  const oversized = "x".repeat(5000);
-  await failure(
-    await h.fetch("/v1/hub/wake", {
-      method: "POST",
-      headers: { authorization: `Bearer ${signHubServiceJwt(hubKey1, { aud: h.origin, htm: "POST", htu: "/v1/hub/wake", body: oversized, now: h.now() })}`, "content-type": "application/json" },
-      body: oversized,
-    }),
-    413,
-    "body_too_large",
-  );
-  // Atomic jti replay protection: identical jti is rejected on second wake attempt.
-  const replayJti = "wake-replay-jti-1";
-  await failure(await wake("21:34", { overrides: { jti: replayJti } }), 404, "l4es_not_bound");
-  await failure(await wake("21:34", { overrides: { jti: replayJti } }), 401, "unauthorized");
+  // 3. Pure enterprise with earlier IAM expiresAt: exp = org_exp = min(iat + 1800, iamExpiresAt).
+  const iamCap = iat + 900;
+  const pureOrgCapped = signHubJwtWithSeed(seed, { role: "client", sub: "cli-oc", account: "acc_o", workspaces: ["ws_o"], org_workspaces: ["ws_o"], iat, pk_sha256: pk }, "k1", iamCap);
+  const ocVer = verifyHubJwt(pureOrgCapped.token, [{ kid: "k1", public_key: pubB64 }]);
+  assert.equal(ocVer.payload.exp, iamCap);
+  assert.equal(ocVer.payload.org_exp, iamCap);
+  assert.equal(pureOrgCapped.expires_at, iamCap);
 
-  await failure(await wake("21:34", { stationId: "a".repeat(64) }), 403, "station_not_member");
-  await failure(await wake("21:34"), 404, "l4es_not_bound");
-  assert.deepEqual(await (await owner("GET", path)).json(), { l4es: null });
-  assert.equal((await member("GET", path)).status, 403);
-  assert.equal((await member("DELETE", path)).status, 403);
-  assert.equal((await member("PUT", path, { wake_token: token })).status, 403);
-  assert.equal((await owner("PUT", path, { url: "https://127.0.0.1", wake_token: token })).status, 400);
-  assert.equal((await owner("PUT", path, { url: "https://wrong.example.test", wake_token: token })).status, 400);
-  assert.equal(calls.length, 0);
+  // 4. Mixed personal + enterprise: exp stays 43200s (personal stream continuity), org_exp = min(iat + 1800, iamExpiresAt).
+  const mixed = signHubJwtWithSeed(seed, {
+    role: "client",
+    sub: "cli-m",
+    account: "acc_m",
+    workspaces: ["ws_p", "ws_o"],
+    org_workspaces: ["ws_o"],
+    iat,
+    pk_sha256: pk,
+  }, "k1", iamCap);
+  const mVer = verifyHubJwt(mixed.token, [{ kid: "k1", public_key: pubB64 }]);
+  assert.equal(mVer.payload.exp, iat + 43200, "mixed ticket keeps 43200s exp for personal stream continuity");
+  assert.equal(mVer.payload.org_exp, iamCap, "mixed ticket caps org_exp to min(iat+1800, iamExpiresAt)");
+  assert.deepEqual(mVer.payload.org_workspaces, ["ws_o"]);
 
-  assert.equal((await owner("PUT", path, { wake_token: "invalid" })).status, 403);
-  assert.deepEqual(await (await owner("GET", path)).json(), { l4es: null });
-  const bound = await owner("PUT", path, { url: first + "/some/path?ignored=1", wake_token: token });
-  assert.equal(bound.status, 200);
-  const summary = { url: first, org_id: 21, org_name: "Example Compute", token_prefix: token.slice(0, 14), updated_at: h.now() };
-  assert.deepEqual(await bound.json(), { l4es: summary });
-  assert.deepEqual(await (await owner("GET", root)).json().then((j) => (j as { l4es: unknown }).l4es), summary);
-  assert.ok(!("l4es" in (await (await member("GET", root)).json() as object)));
+  // End-to-end Miniflare DO check with personal workspace + key rotation grace.
+  const h = await harness();
+  try {
+    const operator = h.as(await h.login("alice"), "admin");
+    const mia = h.as(await h.login("mia"));
+    const wsPersonal = (await json(mia("POST", "/v1/workspaces", { name: "Mia Personal" }))).id as string;
 
-  const checked = calls.length;
-  assert.equal((await owner("PUT", path, { url: custom })).status, 400);
-  await failure(await wake("22:34"), 403, "l4es_org_mismatch");
-  await failure(await wake(), 400, "no_wake_handle");
-  await failure(await wake("21:0"), 400, "bad_wake_handle");
-  await failure(await wake("34"), 400, "bad_wake_handle");
-  assert.equal(calls.length, checked);
-  assert.equal((await owner("PUT", path, { url: custom, wake_token: token })).status, 502);
-  assert.equal(calls.length, checked + 1, "the whoami redirect was not followed");
-  assert.deepEqual(await (await owner("GET", path)).json(), { l4es: summary });
-  assert.equal((await owner("PUT", path, { url: custom, wake_token: replacement })).status, 200);
-  assert.equal(calls.at(-1)?.token, `Bearer ${replacement}`);
-  const rebound = calls.length;
-  await failure(await wake("21:34"), 403, "l4es_org_mismatch");
-  await failure(await wake("34"), 400, "bad_wake_handle");
-  assert.equal(calls.length, rebound);
+    await json(operator("POST", "/v1/admin/hub", { url: "https://hub.example.test/v1/hub/ws", mode: "allowlist" }));
+    await json(operator("POST", `/v1/admin/workspaces/${wsPersonal}/hub`, { enabled: true }));
 
-  for (const [status, target, body] of [
-    [202, "22:34", { status: "retry", code: "starting", retry_after_ms: 1000 }],
-    [402, "22:34", { status: "failed", code: "billing_required" }],
-    [404, "22:34", { status: "failed", code: "sandbox_not_found" }],
-  ] as const) {
-    wakeAnswer = { status, body: JSON.stringify(body) };
-    const response = await wake(target);
-    assert.equal(response.status, status);
-    assert.deepEqual(await response.json(), body);
-    assert.deepEqual(calls.at(-1), { url: custom + "/v1/wake", method: "POST", token: `Bearer ${replacement}`, body: '{"sandbox_id":34,"wait_ms":5000}' });
+    const keys1 = (await (await h.fetch("/.well-known/monoid-hub-keys")).json()) as { keys: Array<{ kid: string; public_key: string }> };
+
+    const pRes = await json(mia("POST", "/v1/hub/token", { pk_sha256: pk, workspace: wsPersonal }));
+    const pJwt = verifyHubJwt(pRes.token, keys1.keys);
+    assert.equal(pJwt.payload.exp, pJwt.payload.iat + 43200);
+    assert.equal("org_workspaces" in pJwt.payload, false);
+    assert.equal("org_exp" in pJwt.payload, false);
+
+    // Rotate signing key: previous key stays valid during 24h (86400s) grace window, dropped after.
+    await json(operator("POST", "/v1/admin/hub/rotate-key", {}));
+    await later(h, 86400 - 10);
+    const keysGrace = (await (await h.fetch("/.well-known/monoid-hub-keys")).json()) as { keys: Array<{ kid: string; public_key: string }> };
+    assert.equal(keysGrace.keys.length, 2, "previous key remains published inside 86400s grace window");
+    verifyHubJwt(pRes.token, keysGrace.keys);
+
+    await later(h, 20);
+    const keysAfter = (await (await h.fetch("/.well-known/monoid-hub-keys")).json()) as { keys: Array<{ kid: string; public_key: string }> };
+    assert.equal(keysAfter.keys.length, 1, "previous key retires after 86400s grace window");
+  } finally {
+    await h.close();
   }
-  wakeAnswer = { status: 200, body: JSON.stringify({ status: "started", padding: "x".repeat(16384) }) };
-  await failure(await wake("22:34"), 502, "upstream_error");
-  wakeAnswer = { status: 302, body: "{}" };
-  await failure(await wake("22:34"), 502, "upstream_error");
-
-  // Hub key rotation: discovery outage returns retryable 503 (never terminal 401), including
-  // subsequent wakes within the 10 s refresh cooldown; once healthy, new key succeeds.
-  publishedHubKeys = [hubKey2];
-  hubIdentityUnavailable = true;
-  const nowRot1 = (await (await h.fetch("/__test/later", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ seconds: 11 }),
-  })).json() as { now: number }).now;
-  await failure(await wake("22:34", { key: hubKey2, overrides: { now: nowRot1 } }), 503, "hub_identity_unavailable");
-  // Second wake 2 s later (still inside 10 s cooldown while old key cache is fresh) MUST still return 503, not 401!
-  const nowCooldown = (await (await h.fetch("/__test/later", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ seconds: 2 }),
-  })).json() as { now: number }).now;
-  await failure(await wake("22:34", { key: hubKey2, overrides: { now: nowCooldown } }), 503, "hub_identity_unavailable");
-  hubIdentityUnavailable = false;
-  const nowRot2 = (await (await h.fetch("/__test/later", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ seconds: 11 }),
-  })).json() as { now: number }).now;
-  wakeAnswer = { status: 202, body: JSON.stringify({ status: "retry", code: "starting", retry_after_ms: 1000 }) };
-  assert.equal((await wake("22:34", { key: hubKey2, overrides: { now: nowRot2 } })).status, 202);
-  await failure(await wake("22:34", { key: hubKey1, overrides: { now: nowRot2 } }), 401, "unauthorized");
-
-  // Mode "off" disables station wakes while keeping Hub identity verification intact.
-  assert.equal((await admin("POST", "/v1/admin/hub", { mode: "off" })).status, 200);
-  await failure(await wake("22:34", { key: hubKey2, overrides: { now: nowRot2 } }), 403, "station_not_member");
-  assert.equal((await admin("POST", "/v1/admin/hub", { mode: "all" })).status, 200);
-
-  assert.deepEqual(await (await owner("DELETE", path)).json(), { l4es: null });
-  await failure(await wake("22:34", { key: hubKey2, overrides: { now: nowRot2 } }), 404, "l4es_not_bound");
-  assert.ok(!("l4es" in (await (await owner("GET", root)).json() as object)));
 });

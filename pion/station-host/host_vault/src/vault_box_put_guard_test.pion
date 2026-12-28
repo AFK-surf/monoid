@@ -1,0 +1,50 @@
+import "base_codec"
+import "crypto"
+import "form"
+import "lock"
+import "station_vault"
+
+// Which box certificate PUT /vault/boxes takes (station/test/vault-personal-lock.test.ts): a secret waiting for a
+// member's device is sealed to the box it says, so none is taken of a device that is not on their lock, nor one said of
+// a time to come, which would stand against every later one.
+
+struct BpgCase {
+  put : (String, form::Json) -> Int
+  boxed : Array[String]
+  device : String
+  seed : Bytes
+}
+
+fn bpg(ws : String, body : (BpgCase) -> Unit) -> Unit {
+  let seed = test_seed32(61)
+  let (st, _, dev, _) = test_make_signed_genesis(ws, "alice", "alice@example.test", p_rep("11", 32), seed)
+  let (db, store) = p_db()
+  let boxed : Array[String] = []
+  let ctx = p_ctx(store, fn(_ : String) -> Option[lock::LockState] { Some(st) }, boxed=Some(fn(_ : lock::LockState, c : form::Json) -> Bool { boxed.push(form::json_stringify(c)); true }))
+  let put = fn(device : String, cert : form::Json) -> Int { station_vault::handle_put_box(ctx, p_viewer(ws, "alice", "member", device), cert, now_ms=1_700_000_000_000L).status }
+  body(BpgCase::{ put: put, boxed: boxed, device: dev, seed: seed })
+  db.close()
+}
+
+test "parity(vault-personal-lock): a box said of more than five minutes to come is refused, one within them taken" {
+  bpg("w-box-ahead", fn(c) {
+    let at = fn(t : Double) -> form::Json { p_make_box_cert("w-box-ahead", c.device, p_box_pub(4), t, c.seed) }
+    debug_assert((c.put)(c.device, at(1700000301.0)) == 400, "five minutes and a second ahead")
+    debug_assert(c.boxed.length() == 0, "nothing sealed to it")
+    debug_assert((c.put)(c.device, at(1700000120.0)) == 200, "two minutes ahead: a clock's drift")
+    debug_assert(c.boxed.length() == 1, "taken")
+  })
+}
+
+test "parity(vault-personal-lock): a box of a device not on the member's lock is refused, and no waiting secret is sealed to it" {
+  bpg("w-box-foreign", fn(c) {
+    let theirs = test_seed32(62)
+    let foreign = match crypto::ed25519_public_key(theirs) { Ok(k) => base_codec::hex_encode(k); Err(_) => panic("a key") }
+    // (its bearer says it is alice, on a root of their own)
+    debug_assert((c.put)(foreign, p_make_box_cert("w-box-foreign", foreign, p_box_pub(5), 1700000000.0, theirs)) == 400, "not on her lock")
+    debug_assert((c.put)(c.device, p_make_box_cert("w-box-foreign", c.device, p_box_pub(5), 1700000000.0, theirs)) == 400, "her device's name, another's signature")
+    debug_assert(c.boxed.length() == 0, "nothing sealed to either")
+    debug_assert((c.put)(c.device, p_make_box_cert("w-box-foreign", c.device, p_box_pub(4), 1700000000.0, c.seed)) == 200, "her own")
+    debug_assert(c.boxed.length() == 1 && c.boxed[0].contains(p_box_pub(4)) && !c.boxed[0].contains(p_box_pub(5)), "sealed to hers alone")
+  })
+}

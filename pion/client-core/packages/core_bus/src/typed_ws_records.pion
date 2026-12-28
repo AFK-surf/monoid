@@ -1,0 +1,32 @@
+// A workspace's records as its pages read them (`wsRecords`), made so by the core and crossing whole (`view_pipe`): 远程's
+// folders and bookmarks, or the stations' folders and what is in them. Each list is in order by rank, then id, and holds
+// nothing whose folder is not here. `realm` is whose a row is, `team` or `personal`.
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedRemoteFolder { pub realm : String, pub id : String, pub rank : String, pub name : String, pub note : String }
+
+/// A bookmark: `kind` is `screen` or `terminal`, `folder` "" for one in none.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedRemoteItem {
+  pub realm : String, pub id : String, pub rank : String, pub folder : String, pub title : String, pub station_name : String
+  pub kind : String, pub station : String, pub screen : String, pub cwd : String
+}
+
+#derive(Eq, Json)
+pub struct TypedWsRecordsView { pub folders : Rows[TypedRemoteFolder], pub items : Rows[TypedRemoteItem] }
+
+#derive(Eq, Json)
+pub struct TypedStationFolder {
+  pub realm : String, pub id : String, pub rank : String, pub name : String, pub note : String, pub icon : String
+}
+
+#derive(Eq, Json)
+pub struct TypedStationItem {
+  pub realm : String, pub id : String, pub rank : String, pub folder : String, pub station : String
+}
+
+#derive(Eq, Json)
+pub struct TypedStationRecordsView { pub folders : Rows[TypedStationFolder], pub items : Rows[TypedStationItem] }

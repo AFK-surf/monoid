@@ -74,8 +74,18 @@ pub fn Gate::from_chrome(self : Gate, text : String) -> GatePassed {
     if self.is_our_target(tid, tctx) {
       match (psid, tid) {
         (Some(s), Some(t)) => {
+          let parent_owner = match sid {
+            Some(ps) => match self.page_targets.get(ps) { Some(pt) => Some(pt); None => self.targets.get(ps) }
+            None => None
+          }
+          let owner_page = match parent_owner {
+            Some(p) => p
+            None => self.target_owners.get(t).unwrap_or(t)
+          }
           self.sessions.set(s, true)
           self.targets.set(s, t)
+          self.page_targets.set(s, owner_page)
+          if owner_page != t { self.target_owners.set(t, owner_page) }
         }
         _ => ()
       }
@@ -122,6 +132,7 @@ pub fn Gate::from_chrome(self : Gate, text : String) -> GatePassed {
         if method == "Target.detachedFromTarget" {
           self.sessions.remove(s)
           self.targets.remove(s)
+          self.page_targets.remove(s)
           let prefix = s + "\u{0}"
           let to_remove : Array[String] = []
           let akeys = self.asked.keys()
@@ -153,6 +164,7 @@ pub fn Gate::from_chrome(self : Gate, text : String) -> GatePassed {
     }
     if method == "Target.targetDestroyed" {
       self.mine.remove(tid)
+      self.target_owners.remove(tid)
     }
     return GatePassed::{ up: [], down: [text] }
   }
@@ -191,13 +203,15 @@ fn Gate::handle_asked_answer(self : Gate, kind : AskedKind, m : base_codec::Json
       }
       None
     }
-    AskedKind::AttachToTarget(tid) => {
+    AskedKind::AttachToTarget(tid, owner_page) => {
       match result {
         Some(res) => {
           match station_common::json_str_field(res, "sessionId") {
             Some(sid) => {
               self.sessions.set(sid, true)
               self.targets.set(sid, tid)
+              self.page_targets.set(sid, owner_page)
+              if owner_page != tid { self.target_owners.set(tid, owner_page) }
             }
             None => ()
           }

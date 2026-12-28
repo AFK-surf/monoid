@@ -1,0 +1,200 @@
+// The speech-to-text providers this app carries built in (builtin_stt.pion) on their real modules: each the example's
+// as its manifest names it, run by `SttHost` on a simulated network (plugin_stt_host_test.pion's `SthNet`) with the
+// person's choices (`config`), the key added by the host where the manifest says alone and never handed back, and by
+// the device's runner (plugin_stt_device.pion) as `plugin.stt.device.start` with `station: "builtin"` asks: no station
+// read, its keys this person's whatever the workspace.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "plugin_proto" as proto
+import "sync"
+
+fn bst_host(id : String, net : SthNet, s : SthSaid, config~ : proto::Json = proto::obj([])) -> SttHost {
+  let b = match builtin_stt_resolve(id) {
+    Ok(b) => b
+    Err((c, w)) => panic(c + " " + w)
+  }
+  let eff = match plugin_stt_check(b.sha256, b.manifest, b.granted, b.module, true) {
+    Ok(e) => e
+    Err(e) => panic("check: " + e)
+  }
+  match SttHost::open("stt-0123456789abcdef01234567", eff, b.module, net.net(), proto::NetOpts::local([]), fn(_k, _h) { Some(STH_KEY) }, sth_events(s), fn() { 1_790_000_000_000L }, config~) {
+    Ok(h) => h
+    Err(e) => panic("open: " + e)
+  }
+}
+
+test "builtin stt: each provider is the example's module as its manifest names it, an unknown one is none" {
+  for id in builtin_stt_ids {
+    match builtin_stt_resolve(id) {
+      Ok(b) => {
+        sth_must(b.sha256 == crypto::sha256_hex(b.module) && b.manifest.contains("\"sha256\": \"" + b.sha256 + "\""), "stamp the examples and write the built-in copies again: " + id)
+        sth_must(b.manifest.contains("\"id\": \"" + id + "\"") && b.module.length() < 81920, "its own, within the examples' budget: " + id)
+      }
+      Err((c, w)) => panic(id + ": " + c + " " + w)
+    }
+  }
+  sth_must(builtin_stt_resolve("monoid.stt.whisper") is Err(("plugin_not_found", _)), "none other")
+}
+
+test "builtin stt: DashScope dials the region chosen with the bearer key, runs its task and sends early audio once started" {
+  let net = SthNet::new()
+  let said = SthSaid::{ heard: [], ends: [] }
+  let h = bst_host("monoid.stt.dashscope", net, said, config=proto::obj([("region", proto::js("intl")), ("model", proto::js("paraformer-realtime-v2"))]))
+  h.begin("pcm_s16le", 16000L, 1L, "zh-CN", [])
+  sth_must(net.opened.length() == 1, "one socket asked")
+  let (url, hs) = net.opened[0]
+  sth_must(url == "wss://dashscope-intl.aliyuncs.com/api-ws/v1/inference", "the international socket: " + url)
+  sth_must(hs.length() == 1 && hs[0].name == "Authorization" && hs[0].value == "Bearer " + STH_KEY, "the key added by the host")
+  let early = sth_pcm(640, 1)
+  h.audio(early, 20L)
+  (net.opens[0])(Ok(9L))
+  sth_must(net.sent.length() == 1 && !net.sent[0].2, "run-task as text")
+  let task = net.sent[0].1
+  sth_must(task.contains("\"action\":\"run-task\"") && task.contains("\"model\":\"paraformer-realtime-v2\"") && task.contains("\"language_hints\":[\"zh\"]"), "run-task: " + task)
+  // (audio before `task-started` held in the module's memory, between ops, then sent in order)
+  let more = sth_pcm(640, 2)
+  h.audio(more, 20L)
+  sth_must(net.sent.length() == 1, "held until the task started")
+  h.ws_frame(9L, "{\"header\":{\"event\":\"task-started\"},\"payload\":{}}", false)
+  sth_must(net.sent.length() == 3 && net.sent[1] == (9L, early, true) && net.sent[2] == (9L, more, true), "the held audio, in order")
+  h.ws_frame(9L, "{\"header\":{\"event\":\"result-generated\"},\"payload\":{\"output\":{\"sentence\":{\"text\":\"你好\",\"sentence_end\":false}}}}", false)
+  h.ws_frame(9L, "{\"header\":{\"event\":\"result-generated\"},\"payload\":{\"output\":{\"sentence\":{\"text\":\"你好。\",\"sentence_end\":true}}}}", false)
+  // (a frame echoing the key is never handed to the plugin)
+  h.ws_frame(9L, "{\"header\":{\"event\":\"result-generated\"},\"payload\":{\"output\":{\"sentence\":{\"text\":\"" + STH_KEY + "\",\"sentence_end\":true}}}}", false)
+  sth_must(said.heard == ["0p:你好", "0F:你好。"], "heard: " + said.heard.length().to_string())
+  h.end("commit", "")
+  sth_must(net.sent[net.sent.length() - 1].1.contains("\"action\":\"finish-task\""), "finish-task")
+  h.ws_frame(9L, "{\"header\":{\"event\":\"task-finished\"},\"payload\":{}}", false)
+  sth_must(net.closed == [9L] && said.ends == ["commit"] && h.ended(), "closed once finished: " + said.ends.length().to_string())
+}
+
+test "builtin stt: Gemini's key in x-goog-api-key, its binary JSON read, a model its config names" {
+  let net = SthNet::new()
+  let said = SthSaid::{ heard: [], ends: [] }
+  let h = bst_host("monoid.stt.gemini", net, said, config=proto::obj([("model", proto::js("gemini-2.5-flash"))]))
+  h.begin("pcm_s16le", 16000L, 1L, "en-US", ["Monoid"])
+  let (url, hs) = net.opened[0]
+  sth_must(url.starts_with("wss://generativelanguage.googleapis.com/ws/"), "the Live socket: " + url)
+  sth_must(hs.length() == 1 && hs[0].name == "x-goog-api-key" && hs[0].value == STH_KEY, "the key as it is, no prefix")
+  (net.opens[0])(Ok(4L))
+  let setup = net.sent[0].1
+  sth_must(setup.contains("\"model\":\"models/gemini-2.5-flash\"") && setup.contains("\"inputAudioTranscription\":{}"), "setup, its transcription config empty: " + setup)
+  let a = sth_pcm(320, 5)
+  h.audio(a, 10L)
+  h.ws_frame(4L, "{\"setupComplete\":{}}", true)
+  sth_must(net.sent.length() == 2 && net.sent[1].1.contains(proto::b64_encode(a)) && net.sent[1].1.contains("audio/pcm;rate=16000"), "the held audio as realtimeInput")
+  h.ws_frame(4L, "{\"serverContent\":{\"inputTranscription\":{\"text\":\"hello\"}}}", true)
+  sth_must(said.heard == ["0F:hello"], "binary JSON read: " + said.heard.length().to_string())
+  h.end("commit", "")
+  sth_must(net.sent[net.sent.length() - 1].1 == "{\"realtimeInput\":{\"audioStreamEnd\":true}}", "the audio's end")
+  h.ws_frame(4L, "{\"serverContent\":{\"turnComplete\":true}}", false)
+  sth_must(net.closed == [4L] && said.ends == ["commit"], "closed as the turn completed")
+}
+
+test "builtin stt: Grok's parameters in its URL, a name resolving to the loopback refused" {
+  let net = SthNet::new()
+  let said = SthSaid::{ heard: [], ends: [] }
+  let h = bst_host("monoid.stt.grok", net, said)
+  h.begin("pcm_s16le", 16000L, 1L, "ja", [])
+  let (url, hs) = net.opened[0]
+  sth_must(url == "wss://api.x.ai/v1/stt?model=grok-voice-transcribe-2.0&encoding=pcm&sample_rate=16000&interim_results=true&language=ja", "url: " + url)
+  sth_must(hs[0].value == "Bearer " + STH_KEY, "bearer")
+  (net.opens[0])(Ok(2L))
+  let a = sth_pcm(640, 7)
+  h.audio(a, 20L)
+  sth_must(net.sent == [(2L, a, true)], "binary audio")
+  h.ws_frame(2L, "{\"type\":\"transcript.partial\",\"text\":\"こん\",\"is_final\":false}", true)
+  h.end("commit", "")
+  h.ws_frame(2L, "{\"type\":\"transcript.done\",\"text\":\"こんにちは\"}", false)
+  sth_must(said.heard == ["0p:こん", "0F:こんにちは"] && net.closed == [2L] && said.ends == ["commit"], "done says the last words")
+  let net2 = SthNet::new()
+  net2.dns.set("api.x.ai", ["127.0.0.1"])
+  let said2 = SthSaid::{ heard: [], ends: [] }
+  let h2 = bst_host("monoid.stt.grok", net2, said2)
+  h2.begin("pcm_s16le", 16000L, 1L, "", [])
+  sth_must(net2.opened.length() == 0 && said2.ends == ["error:stt_unavailable"], "refused")
+}
+
+fn bst_ask(id : String, ws : String) -> sync::SttDeviceAsk {
+  sync::SttDeviceAsk::{
+    account: "u-alice",
+    ws,
+    plugin: id,
+    sha256: "",
+    manifest: "",
+    granted: "",
+    module: Bytes::new(0),
+    encoding: "pcm_s16le",
+    sample_rate: 16000L,
+    channels: 1L,
+    locale: "",
+    hints: [],
+    ports: [],
+    alpha: false,
+    builtin: true,
+    config: base_codec::json_obj([("region", base_codec::json_str("intl"))]),
+  }
+}
+
+test "builtin stt: the device's runner opens a built-in provider with its key kept under `builtin`, whatever the workspace" {
+  let rt = effect::Runtime::new()
+  let s = sd_shell(rt)
+  let kept : Map[String, Bytes] = Map::new()
+  let host = stt_device_host_with(s.sh, sd_store(kept))
+  let id = "monoid.stt.dashscope"
+  let key = "sk-dash-abcdefghijklmnop"
+  let said = SdSaid::{ heard: [], ended: [] }
+  // (no key kept yet: its socket refused as `secret_unset`, the session never begun)
+  sth_must(sd_open(host, bst_ask(id, "ws-a"), sd_told(said)) is Err(("secret_unset", _)), "no key yet: said as such")
+  (host.secret_set)("u-alice", sync::stt_builtin_station, id, "api_key", key.to_bytes(), fn(_) { () })
+  sth_must(sd_secret_status(host, "u-alice", sync::stt_builtin_station, id, ["api_key"]) == [true], "kept under builtin")
+  // (begun from another workspace than any: the same key; experiments off take its alpha all the same)
+  let session = match sd_open(host, bst_ask(id, "ws-b"), sd_told(said)) {
+    Ok((sid, mode)) => {
+      sth_must(mode == "stream", "a stream")
+      sid
+    }
+    Err((c, w)) => panic("begun: " + c + " " + w)
+  }
+  let _ = rt.run_ready()
+  let at = sd_ops(s).length() - 1
+  sth_must(s.asked[at].0 == "dns.resolve" && base_codec::json_stringify(s.asked[at].1).contains("dashscope-intl.aliyuncs.com"), "the region its config chose: " + sd_ops(s).join(","))
+  s.sh.answer(s.ids[at], base_codec::json_obj([("addrs", base_codec::json_arr([base_codec::json_str("47.88.1.1")]))]))
+  let _ = rt.run_ready()
+  let ws_at = sd_ops(s).length() - 1
+  let args = base_codec::json_stringify(s.asked[ws_at].1)
+  sth_must(s.asked[ws_at].0 == "ws.open" && args.contains("Bearer " + key), "the key in its header: " + sd_ops(s).join(","))
+  sth_must((host.end)(session, "cancel", ""), "ended")
+  // (a hash asked that is not the built-in one, or a provider not built in: none begun)
+  let wrong = sync::SttDeviceAsk::{ ..bst_ask(id, "ws-a"), sha256: "3b5c07cf5e9fed3a49660ab37e591f482fe75583f2910eed8e0e22b4e9233b25" }
+  sth_must(sd_open(host, wrong, sd_told(said)) is Err(("plugin_refused", _)), "another module asked")
+  sth_must(sd_open(host, bst_ask("monoid.stt.whisper", "ws-a"), sd_told(said)) is Err(("plugin_not_found", _)), "none such")
+}
+
+test "builtin stt: a commit's own deadline (Grok's 5 s) ends the flush before the host's 10 s" {
+  let net = SthNet::new()
+  let said = SthSaid::{ heard: [], ends: [] }
+  let now : Array[Int64] = [1_790_000_000_000L]
+  let b = match builtin_stt_resolve("monoid.stt.grok") {
+    Ok(b) => b
+    Err((c, w)) => panic(c + " " + w)
+  }
+  let eff = match plugin_stt_check(b.sha256, b.manifest, b.granted, b.module, true) {
+    Ok(e) => e
+    Err(e) => panic("check: " + e)
+  }
+  let h = match SttHost::open("stt-0123456789abcdef01234567", eff, b.module, net.net(), proto::NetOpts::local([]), fn(_k, _h) { Some(STH_KEY) }, sth_events(said), fn() { now[0] }) {
+    Ok(h) => h
+    Err(e) => panic("open: " + e)
+  }
+  h.begin("pcm_s16le", 16000L, 1L, "", [])
+  (net.opens[0])(Ok(6L))
+  h.end("commit", "")
+  sth_must(net.sent == [(6L, "{\"type\":\"audio.done\"}", false)] && !h.ended(), "flushing")
+  sth_must(h.next_due() == now[0] + 5000L, "its 5 s first: " + (h.next_due() - now[0]).to_string())
+  now[0] = now[0] + 5000L
+  h.fire_due()
+  sth_must(net.closed == [6L] && said.ends == ["commit"] && h.ended(), "closed by its own deadline: " + said.ends.length().to_string())
+}

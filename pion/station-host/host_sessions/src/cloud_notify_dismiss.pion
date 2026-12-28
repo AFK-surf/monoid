@@ -1,0 +1,232 @@
+// A chat read, archived or put aside on one device: its notifications taken off the person's other devices
+// (1:1 with `station/src/cloud/notify.ts` `PushedRecently`, `Notifier.seen` / `threadSeen`, and
+// `station/src/api/routes/inbox-state.ts` `newlyAside`). Only a chat pushed to them lately (in memory alone, bounded)
+// asks the cloud anything; the dismissals go with the next gathered batch, `dismiss` beside `notices`, on still.fail's
+// plane alone.
+
+import "base_codec"
+import "jscase"
+import "sql_db"
+
+let PUSHED_KEPT : Int = 500
+let PUSHED_TTL_MS : Int64 = 86400000L
+
+struct PushedEntry {
+  to : Array[String]
+  at : Int64
+  order : Int64
+}
+
+/// The chats pushed to people lately, `(workspace, session)` to whom: at most PUSHED_KEPT, the least recently pushed
+/// let go first, each forgotten PUSHED_TTL_MS after its last push.
+struct PushedRecently {
+  kept : Map[String, PushedEntry]
+  mut next : Int64
+}
+
+fn PushedRecently::new() -> PushedRecently {
+  PushedRecently::{ kept: Map::new(), next: 0L }
+}
+
+fn pushed_key(ws : String, session : String) -> String {
+  ws + "\u{0000}" + session
+}
+
+fn PushedRecently::size(self : PushedRecently) -> Int {
+  self.kept.length()
+}
+
+fn PushedRecently::pushed(self : PushedRecently, ws : String, session : String, to : Array[String], at : Int64) -> Unit {
+  let key = pushed_key(ws, session)
+  let all : Array[String] = []
+  match self.kept.get(key) {
+    Some(was) if at - was.at < PUSHED_TTL_MS => { for e in was.to { all.push(e) } }
+    _ => ()
+  }
+  for e in to {
+    let lower = jscase::lower(e)
+    if !all.contains(lower) { all.push(lower) }
+  }
+  self.next = self.next + 1L
+  self.kept.set(key, PushedEntry::{ to: all, at: at, order: self.next })
+  if self.kept.length() > PUSHED_KEPT {
+    let mut oldest = ""
+    let mut least = 0L
+    let mut first = true
+    for k in self.kept.keys() {
+      let o = self.kept[k].order
+      if first || o < least {
+        oldest = k
+        least = o
+        first = false
+      }
+    }
+    self.kept.remove(oldest)
+  }
+}
+
+/// Whether `email` was pushed `(ws, session)` within PUSHED_TTL_MS: taken off as it is asked (one dismissal a push).
+fn PushedRecently::take(self : PushedRecently, ws : String, session : String, email : String, at : Int64) -> Bool {
+  let key = pushed_key(ws, session)
+  let was = match self.kept.get(key) { Some(e) => e; None => return false }
+  if at - was.at >= PUSHED_TTL_MS {
+    self.kept.remove(key)
+    return false
+  }
+  let lower = jscase::lower(email)
+  let rest : Array[String] = []
+  let mut found = false
+  for e in was.to {
+    if e == lower { found = true } else { rest.push(e) }
+  }
+  if !found { return false }
+  if rest.length() == 0 {
+    self.kept.remove(key)
+  } else {
+    self.kept.set(key, PushedEntry::{ to: rest, at: was.at, order: was.order })
+  }
+  true
+}
+
+/// Whether a notice sent is of a chat whose notification a person's phone may show (not a manager's alert).
+fn cloud_notify_pushes_chat(notice : base_codec::Json) -> Bool {
+  if field(notice, "audience") == "managers" { return false }
+  let session = field(notice, "session")
+  if session == "" || session.starts_with("billed:") || session.starts_with("profile:") { return false }
+  match prop(notice, "to") { Arr(xs) => xs.length() > 0; _ => false }
+}
+
+/// A batch's chat notices reached the plane (`ws` the workspace it was of): kept as pushed to whom they name.
+fn PushedRecently::sent(self : PushedRecently, ws : String, notices : Array[base_codec::Json], at : Int64) -> Unit {
+  if ws == "" { return }
+  for n in notices {
+    if !cloud_notify_pushes_chat(n) { continue }
+    let to : Array[String] = []
+    match prop(n, "to") {
+      Arr(xs) => { for x in xs { match x { Str(s) => to.push(s); _ => () } } }
+      _ => ()
+    }
+    self.pushed(ws, field(n, "session"), to, at)
+  }
+}
+
+/// A person saw `session`'s chat on one device: queued to be dismissed on their others where it was pushed to them
+/// lately (the session's workspace, else `home`); nothing else asks the cloud anything.
+fn CloudNotifier::seen(self : CloudNotifier, db : sql_db::Db, home : String, session : String, email : String, now_ms : Int64) -> Unit {
+  if self.pushed.size() == 0 || email == "" || session == "" { return }
+  let db_ws = match db.first("SELECT ws FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => text_column(r, "ws")
+    _ => ""
+  }
+  let ws = if db_ws != "" { db_ws } else { home }
+  if ws == "" { return }
+  if !self.pushed.take(ws, session, email, now_ms) { return }
+  self.waiting_dismiss.push((ws, base_codec::json_obj([
+    ("to", base_codec::json_arr([base_codec::json_str(email)])),
+    ("session", base_codec::json_str(session)),
+    ("at", sql_db::int64_to_json(now_ms)),
+  ])))
+  if self.gather_due_at is None {
+    self.gather_due_at = Some(now_ms + NOTIFY_GATHER_MS)
+  }
+}
+
+/// A person saw a chat's thread (read, archived): each of its sessions pushed to them lately is dismissed.
+fn CloudNotifier::thread_seen(self : CloudNotifier, db : sql_db::Db, home : String, thread : Int64, email : String, now_ms : Int64) -> Unit {
+  if self.pushed.size() == 0 || email == "" { return }
+  let rows = match db.all("SELECT session FROM thread_sessions WHERE thread=?1 LIMIT 64", [sql_db::int64_to_json(thread)]) {
+    Ok(rs) => rs
+    Err(_) => return
+  }
+  for r in rows { self.seen(db, home, text_column(r, "session"), email, now_ms) }
+}
+
+/// Takes the dismissals waiting (at most NOTIFY_MAX_BATCH), each with its workspace.
+fn CloudNotifier::take_dismiss(self : CloudNotifier) -> Array[(String, base_codec::Json)] {
+  let n = if self.waiting_dismiss.length() < NOTIFY_MAX_BATCH { self.waiting_dismiss.length() } else { NOTIFY_MAX_BATCH }
+  let out : Array[(String, base_codec::Json)] = []
+  let rest : Array[(String, base_codec::Json)] = []
+  for i in 0..<self.waiting_dismiss.length() {
+    if i < n { out.push(self.waiting_dismiss[i]) } else { rest.push(self.waiting_dismiss[i]) }
+  }
+  self.waiting_dismiss = rest
+  out
+}
+
+/// The sessions of this station's chats a merged inbox state newly put aside (`chat:<station>/<session>` keys dismissed
+/// or snoozed now that were not before), for their notifications to go from the person's other devices.
+/// `chat:<ws>/<self>/<session>` (the core's `chatDismissKey`, `self` this station's id): the session, a session's own
+/// slashes kept; another station's chat none (its own to take off), and none where this station's id is not known.
+fn inbox_aside_session(ws : String, self_station : String, key : String) -> String {
+  if self_station == "" { return "" }
+  let head = "chat:" + ws + "/" + self_station + "/"
+  if !key.starts_with(head) { return "" }
+  let session = key.slice(head.length(), key.length())
+  if session.starts_with("thread:") { "" } else { session }
+}
+
+fn inbox_newly_aside(ws : String, self_station : String, was : Option[InboxState], merged : InboxState, now_ms : Int64) -> Array[String] {
+  let out : Array[String] = []
+  for kv in merged.dismissed {
+    if kv.1.deleted { continue }
+    let mut before = false
+    match was {
+      Some(w) => { for b in w.dismissed { if b.0 == kv.0 && !b.1.deleted { before = true } } }
+      None => ()
+    }
+    let session = inbox_aside_session(ws, self_station, kv.0)
+    if !before && session != "" && !out.contains(session) { out.push(session) }
+  }
+  for kv in merged.snoozed {
+    if kv.1.until <= now_ms { continue }
+    let mut before = false
+    match was {
+      Some(w) => { for b in w.snoozed { if b.0 == kv.0 && b.1.until > now_ms { before = true } } }
+      None => ()
+    }
+    let session = inbox_aside_session(ws, self_station, kv.0)
+    if !before && session != "" && !out.contains(session) { out.push(session) }
+  }
+  out
+}
+
+/// What a person seeing a chat on one device (`email`) dismisses on their others: `session`'s chat, or a thread's.
+fn cloud_notify_chat_seen(w : World, db : sql_db::Db, owner : TurnOwner, session : String, thread : Int64, email : String) -> Unit {
+  let notifier = owner.failover.cloud_notifier
+  if notifier.pushed.size() == 0 { return }
+  let home = home_workspace(w, owner.data).unwrap_or("")
+  let now = clock_now_ms(w)
+  if session != "" { notifier.seen(db, home, session, email, now) } else { notifier.thread_seen(db, home, thread, email, now) }
+}
+
+/// After a member's `PUT /threads/:id/read` was answered 200: the thread's chats pushed to them dismissed elsewhere
+/// (notify.ts hears the store's `read` change).
+fn cloud_notify_read_mark(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, path : String, status : Int) -> Unit {
+  if status != 200 || ask.method != "PUT" { return }
+  let parts = path.split("/")
+  if parts.length() < 4 || parts[1] != "threads" || parts[3] != "read" { return }
+  match sql_db::parse_int64_strict(parts[2]) {
+    Some(id) if id > 0L => cloud_notify_chat_seen(w, db, owner, "", id, ask.viewer.email)
+    _ => ()
+  }
+}
+
+/// A read is not an answer or a retry. A new turn clears the old request or failure even
+/// if a desktop has already cleared the ordinary alert. Never transfer this recipient list
+/// to another workspace. A blank workspace means the Station's home at flush time.
+fn CloudNotifier::resumed(self : CloudNotifier, ws : String, session : String, now_ms : Int64) -> Unit {
+  if self.requests.size() == 0 { return }
+  let key = pushed_key(ws, session)
+  let request = match self.requests.kept.get(key) { Some(v) => v; None => return }
+  self.requests.kept.remove(key)
+  if now_ms - request.at >= PUSHED_TTL_MS { return }
+  let to : Array[base_codec::Json] = []
+  for email in request.to { to.push(base_codec::json_str(email)) }
+  self.waiting_dismiss.push((ws, base_codec::json_obj([
+    ("to", base_codec::json_arr(to)),
+    ("session", base_codec::json_str(session)),
+    ("at", sql_db::int64_to_json(now_ms)),
+    ("resumed", base_codec::json_bool(true)),
+  ])))
+  if self.gather_due_at is None { self.gather_due_at = Some(now_ms + NOTIFY_GATHER_MS) }
+}

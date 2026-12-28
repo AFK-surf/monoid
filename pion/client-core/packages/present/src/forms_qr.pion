@@ -4,11 +4,12 @@
 // after Project Nayuki's QR Code generator, as `qr.ts` is).
 
 import "base_codec"
+import "core_bus"
 import "qrcode"
 
-/// `qr`: a text's QR code, `{ size, rows }`, each row a string of `1` (dark) and `0`, without the quiet zone; none for
-/// a text longer than a QR code holds.
-pub fn qr_code(text : String) -> Option[base_codec::Json] {
+/// `qr`: a text's QR code, each row a string of `1` (dark) and `0`, without the quiet zone; none for a text longer than
+/// a QR code holds.
+pub fn qr_code_of(text : String) -> Option[core_bus::TypedQrCode] {
   // Version 40 at level M holds 2,331 bytes: a longer text is refused before its bytes are copied.
   if text.length() > 2331 {
     return None
@@ -18,13 +19,21 @@ pub fn qr_code(text : String) -> Option[base_codec::Json] {
     Ok(q) => q
     Err(_) => return None
   }
-  let rows : Array[base_codec::Json] = []
+  let rows : Array[String] = []
   for y in 0..<qr.size {
     let sb = StringBuilder::new()
     for x in 0..<qr.size {
       sb.write_string(if qr.get(x, y) { "1" } else { "0" })
     }
-    rows.push(base_codec::json_str(sb.to_string()))
+    rows.push(sb.to_string())
   }
-  Some(base_codec::json_obj([("size", base_codec::json_int(qr.size)), ("rows", base_codec::json_arr(rows))]))
+  Some(core_bus::TypedQrCode::{ size: qr.size, rows: core_bus::Rows::of(rows) })
+}
+
+/// `qr_code_of` as the views told as JSON say it, `{ size, rows }`.
+pub fn qr_code(text : String) -> Option[base_codec::Json] {
+  guard qr_code_of(text) is Some(code) else { return None }
+  let rows : Array[base_codec::Json] = []
+  for r in code.rows.items { rows.push(base_codec::json_str(r)) }
+  Some(base_codec::json_obj([("size", base_codec::json_int(code.size)), ("rows", base_codec::json_arr(rows))]))
 }

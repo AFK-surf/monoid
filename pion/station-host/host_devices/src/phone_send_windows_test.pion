@@ -1,0 +1,7 @@
+test "phone_send preserves absolute sources and existing directory separators" {
+  debug_assert(resolve_send_source_path_for(true, "C:/work", "D:\\照片") == "D:\\照片", "drive")
+  debug_assert(resolve_send_source_path_for(true, "C:\\work\\", "photo") == "C:\\work\\photo", "backslash")
+  debug_assert(resolve_send_source_path_for(true, "C:/work", "\\\\host\\share") == "\\\\host\\share", "UNC")
+  debug_assert(resolve_send_source_path_for(false, "/work/", "photo") == "/work/photo", "slash")
+  debug_assert(resolve_send_source_path_for(false, "/work", "D:/photo") == "/work/D:/photo", "POSIX")
+}

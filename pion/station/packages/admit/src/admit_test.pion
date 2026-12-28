@@ -1,11 +1,5 @@
 // 1:1 port of `station/mb/src/admit/admit_test.mbt`.
 
-fn assert(cond : Bool) -> Unit {
-  if !cond {
-    panic("assertion failed")
-  }
-}
-
 fn opt_int_eq(a : Option[Int], b : Option[Int]) -> Bool {
   match (a, b) {
     (None, None) => true
@@ -19,7 +13,7 @@ fn w(id : String, session : String, queued_at : Double, screen : Bool = false, s
 }
 
 fn r(id : String, screen : Bool = false, small : Bool = false, cpus : Int = 1, ran_at : Double = 0.0) -> Started {
-  Started::{ id: id, screen: screen, small: small, cpus: cpus, ran_at: ran_at }
+  Started::{ id: id, screen: screen, small: small, outstayed: false, cpus: cpus, ran_at: ran_at }
 }
 
 fn never(_s : String) -> Option[Double] {
@@ -210,10 +204,48 @@ test "admit: a small task holds the small slot only for SMALL_SLOT_MS (FB-108 #2
   assert(!holds_small_slot(true, now - SMALL_SLOT_MS, now))
   assert(!holds_small_slot(false, now - 1000.0, now))
   let next = w("next", "b", now - 500.0, small=true)
-  let brief = r("brief", small=holds_small_slot(true, now - 60000.0, now))
-  let hung = r("hung", small=holds_small_slot(true, now - 29.0 * 3600000.0, now))
-  assert(picked_eq(normal([next], [brief]), Some(Picked::Wait("small"))))
-  assert(picked_eq(normal([next], [hung]), Some(Picked::Start(next))))
+  let ran = fn(ago : Double) -> Started { Started::of("ran", false, true, 1, now - ago, now) }
+  assert(picked_eq(normal([next], [ran(5000.0)]), Some(Picked::Wait("small"))))
+  assert(picked_eq(normal([next], [ran(5.0 * 60000.0)]), Some(Picked::Start(next))))
+  assert(picked_eq(normal([next], [ran(29.0 * 3600000.0)]), Some(Picked::Start(next))))
+}
+
+test "admit: under high memory pressure at most MAX_SMALL_UNDER_PRESSURE small tasks run at once" {
+  let now = 50000000.0
+  let next = w("next", "b", now - 500.0, small=true)
+  let high = fn(running : Array[Started]) -> Option[Picked] { pick([next], running, Some("high"), false, never, free_claims(), now~) }
+  let long : Array[Started] = []
+  for i in 0..<MAX_SMALL_UNDER_PRESSURE - 1 { long.push(Started::of("l" + i.to_string(), false, true, 1, now - 300000.0, now)) }
+  assert(picked_eq(high(long), Some(Picked::Start(next))))
+  // (plain tasks and small ones of a sandbox are not among them)
+  let beside = [r("build", cpus=4), r("tests"), Started::of("elsewhere", false, true, 0, now - 300000.0, now)]
+  for s in long { beside.push(s) }
+  assert(picked_eq(high(beside), Some(Picked::Start(next))))
+  long.push(Started::of("last", false, true, 1, now - 300000.0, now))
+  assert(picked_eq(high(long), Some(Picked::Wait("memory"))))
+  assert(picked_eq(normal([next], long), Some(Picked::Start(next))))
+  assert(picked_eq(pick([next], [], Some("critical"), false, never, free_claims(), now~), Some(Picked::Wait("memory"))))
+}
+
+test "small tasks past their slot take task CPU slots, but a task held for never waits for them" {
+  let now = 50000000.0
+  let long = fn(id : String, ran_at : Double) -> Started { Started::of(id, false, true, 1, ran_at, now) }
+  let two = [long("a", now - 60000.0), long("b", now - 90000.0)]
+  let plain = w("plain", "s1", now - 1000.0)
+  let small = w("small", "s2", now - 500.0, small=true)
+  assert(picked_eq(slotted([plain], two, 3, now), Some(Picked::Start(plain))))
+  assert(picked_eq(slotted([plain], two, 2, now), Some(Picked::Wait("cpu_slots"))))
+  // (the next small task is not held back by them)
+  assert(picked_eq(slotted([plain, small], two, 2, now), Some(Picked::Start(small))))
+  // (one that waited its time starts though they run on, and only the plain tasks are waited for)
+  let due = w("due", "s3", now - BACKFILL_HOLD_MS, cpus=2)
+  assert(picked_eq(slotted([plain, due], two, 2, now), Some(Picked::Start(due))))
+  assert(picked_eq(slotted([plain, due], [two[0], r("build", ran_at=1.0)], 2, now), Some(Picked::Wait("cpu_slots"))))
+  // (as many as MAX_BACKFILL_AHEAD of them since it was queued: held for at once, not after BACKFILL_HOLD_MS)
+  let early = w("early", "s3", now - 200000.0, cpus=2)
+  let four = [long("a", now - 150000.0), long("b", now - 120000.0), long("c", now - 90000.0), long("d", now - 60000.0)]
+  assert(picked_eq(slotted([early], four, 2, now), Some(Picked::Start(early))))
+  assert(picked_eq(slotted([w("early", "s3", now - 130000.0, cpus=2)], four, 2, now), Some(Picked::Wait("cpu_slots"))))
 }
 
 test "admit: MemoryGate holds ordinary tasks through transient normal or unread readings after pressure" {
@@ -401,4 +433,102 @@ test "small tasks start however far what runs is over the slots" {
   // (and a task that takes slots waits until what runs is under them again)
   assert(picked_eq(slotted([plain], [r("x", cpus=16, ran_at=10.0)], 8, 2000.0), Some(Picked::Wait("cpu_slots"))))
   assert(picked_eq(slotted([plain], [r("x", cpus=4, ran_at=10.0)], 2, 2000.0), Some(Picked::Wait("cpu_slots"))))
+}
+
+test "admit: 2500 reverse-ordered items keep exact stable order and O(N) last_of calls" {
+  let n = 2500
+  let waiting : Array[Waiting] = []
+  let last_map : Map[String, Double] = Map::new()
+  // Reverse order: items with bucket 0 have None (earliest), buckets 1..9 have increasing last_of.
+  // Within each bucket, queued_at decreases as i increases so reverse order exercises full reordering.
+  for i in 0..<n {
+    let bucket = (n - 1 - i) % 10
+    let sess = "s-" + bucket.to_string()
+    if bucket > 0 && !last_map.contains(sess) {
+      last_map.set(sess, bucket.to_double() * 100.0)
+    }
+    let queued = (n - i).to_double()
+    waiting.push(w("j-" + i.to_string(), sess, queued))
+  }
+  let mut calls = 0
+  let counted_last = fn(s : String) -> Option[Double] {
+    calls = calls + 1
+    last_map.get(s)
+  }
+  let line = in_line(waiting, counted_last)
+  assert(line.length() == n)
+  assert(calls == n)
+  // Verify sorted order: non-decreasing (last_of, queued_at) and exact expected head/tail.
+  for i in 1..<n {
+    let prev = line[i - 1]
+    let cur = line[i]
+    let cmp = compare_waiting_key(last_map.get(prev.session), prev.queued_at, last_map.get(cur.session), cur.queued_at)
+    assert(cmp <= 0)
+  }
+  // Head must be the item in bucket 0 with smallest queued_at (largest i where (n-1-i)%10 == 0 -> i = n-1).
+  assert(line[0].id == "j-" + (n - 1).to_string())
+  // pick(slots=-1) must return exact head with exactly N last_of calls.
+  calls = 0
+  let picked = pick(waiting, [], Some("normal"), false, counted_last, free_claims(), slots=-1)
+  assert(picked_eq(picked, Some(Picked::Start(line[0]))))
+  assert(calls == n)
+  // place() on head, middle, tail, and missing must match in_line positions with exactly N calls each.
+  let check_indices = [0, 1, 500, 1249, 2499]
+  for idx in check_indices {
+    let target_id = line[idx].id
+    calls = 0
+    let pos = place(waiting, target_id, counted_last)
+    assert(opt_int_eq(pos, Some(idx + 1)))
+    assert(calls == n)
+  }
+  calls = 0
+  assert(opt_int_eq(place(waiting, "absent", counted_last), None))
+  assert(calls == n)
+}
+
+test "admit: duplicate ids and equal keys preserve stable order and exact call count" {
+  // Equal last_of and equal queued_at: original index order must be preserved.
+  let tied = [
+    w("a", "s1", 10.0),
+    w("b", "s1", 10.0),
+    w("c", "s1", 10.0),
+    w("b", "s1", 10.0),
+  ]
+  let same_last = fn(_s : String) -> Option[Double] { Some(50.0) }
+  let line_tied = in_line(tied, same_last)
+  assert(line_tied[0].id == "a" && line_tied[1].id == "b" && line_tied[2].id == "c" && line_tied[3].id == "b")
+  assert(opt_int_eq(place(tied, "a", same_last), Some(1)))
+  assert(opt_int_eq(place(tied, "b", same_last), Some(2)))
+  assert(opt_int_eq(place(tied, "c", same_last), Some(3)))
+  assert(picked_eq(pick(tied, [], Some("normal"), false, same_last, free_claims(), slots=-1), Some(Picked::Start(tied[0]))))
+
+  // Duplicate id where the second occurrence ranks earlier than the first: place() must report the earlier rank.
+  let dup = [
+    w("dup", "late", 20.0),
+    w("mid", "mid", 15.0),
+    w("dup", "early", 5.0),
+    w("first", "none", 100.0),
+  ]
+  let mut calls = 0
+  let lookup = fn(s : String) -> Option[Double] {
+    calls = calls + 1
+    if s == "none" {
+      None
+    } else if s == "early" {
+      Some(1.0)
+    } else if s == "mid" {
+      Some(2.0)
+    } else {
+      Some(3.0)
+    }
+  }
+  let sorted_dup = in_line(dup, lookup)
+  assert(calls == 4)
+  assert(sorted_dup[0].id == "first" && sorted_dup[1].id == "dup" && sorted_dup[2].id == "mid" && sorted_dup[3].id == "dup")
+  calls = 0
+  assert(opt_int_eq(place(dup, "dup", lookup), Some(2)))
+  assert(calls == 4)
+  calls = 0
+  assert(opt_int_eq(place(dup, "mid", lookup), Some(3)))
+  assert(calls == 4)
 }

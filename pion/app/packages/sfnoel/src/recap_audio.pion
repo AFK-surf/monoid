@@ -1,0 +1,257 @@
+import "codec"
+import "collections"
+import "mp3"
+import "sfbase"
+import "ui"
+
+// The recap's sound (the page's `Yu`): its two tracks (`film`, `year`) are files of the site's share looks fetched
+// through the core (`fonts.share`, checked by size and hash), decoded by `mp3` a few frames at a time as the frames
+// are drawn (never the whole file at once on the UI thread), and fed to a `ui::Stream` as 20 ms PCM16 packets kept a
+// little ahead of where the film is. Where the files have not come, cannot be decoded or the host plays no sound, the
+// film plays on silent.
+
+///| The tracks as files of the site's share looks (`web/public/share-looks/2026/`).
+let recap_audio_files : Array[(String, String)] = [
+  ("film", "2026/christmas-recap-film.mp3"),
+  ("year", "2026/christmas-recap-year.mp3"),
+]
+
+///| 48 kHz stereo: one packet is 960 samples (20 ms) of interleaved s16le.
+let ra_rate : Double = 48000.0
+
+let ra_packet : Int = 960
+
+///| How far the queued sound runs ahead of the picture, in seconds (at least what the host wants queued).
+let ra_ahead : Double = 0.12
+
+///| How far the picture may move between two frames and still be the same run of sound (a stalled frame included):
+///| more, or any step back, is a seek or a replay, and what was queued is dropped.
+let ra_step_max : Double = 0.25
+
+let ra_step_back : Double = 0.02
+
+///| MP3 frames decoded per drawn frame (1152 samples each: about 0.5 s of sound in a few milliseconds).
+let ra_frames_per_tick : Int = 20
+
+///| One track: its file, its decoder, and the PCM decoded so far (trimmed of the encoder's delay and padding).
+struct RecapTrack {
+  data : Bytes
+  dec : mp3::Decoder
+  scratch : Bytes
+  pcm : Bytes
+  total : Int
+  skip : Int
+  mut off : Int
+  mut seen : Int
+  mut ready : Int
+  mut ended : Bool
+}
+
+fn recap_track_new(data : Bytes) -> Option[RecapTrack] {
+  let info = match mp3::probe(data) {
+    Ok(i) => i
+    Err(_) => return None
+  }
+  let total = info.total_samples.to_int()
+  if info.sample_rate != 48000 || info.channels != 2 || total <= 0 {
+    return None
+  }
+  Some(RecapTrack::{
+    data,
+    dec: mp3::Decoder::new(),
+    scratch: Bytes::new(mp3::max_frame_pcm16_bytes),
+    pcm: Bytes::new(total * 4),
+    total,
+    skip: if info.has_gapless_info { info.encoder_delay + 529 } else { 0 },
+    off: 0,
+    seen: 0,
+    ready: 0,
+    ended: false,
+  })
+}
+
+///| Decodes up to `n` more frames into the track's PCM.
+fn RecapTrack::decode_some(self : RecapTrack, n : Int) -> Unit {
+  let mut left = n
+  while left > 0 && !self.ended && self.ready < self.total {
+    left = left - 1
+    match self.dec.decode_frame_pcm16_le(self.data, self.off, self.scratch) {
+      Ok(Some(f)) => {
+        self.off = f.next_offset
+        let count = f.samples_per_channel
+        // (this frame's samples `[seen, seen + count)`, of which those past the delay go to `ready`)
+        let from = (self.skip - self.seen).max(0)
+        if from < count {
+          let room = self.total - self.ready
+          let take = (count - from).min(room)
+          if take > 0 {
+            self.scratch.blit_to(self.pcm, from * 4, self.ready * 4, take * 4)
+            self.ready = self.ready + take
+          }
+        }
+        self.seen = self.seen + count
+      }
+      _ => self.ended = true
+    }
+  }
+}
+
+///| The recap's sound: what is fetched, and where the queued sound has got to.
+struct RecapAudio {
+  stream : ui::Stream
+  tracks : Map[String, RecapTrack]
+  ///| The track queued (`""`: none), the time in it of the next packet, and the picture's time at the last frame.
+  mut track : String
+  mut next : Double
+  mut last_at : Double
+  ///| Where the sound heard now is: the track's time `base_at` was queued as the host had played `base_played`
+  ///| samples (`Stream::audio_played`).
+  mut base_at : Double
+  mut base_played : Double
+  ///| The host's count at the last time it said more was heard: a count that stops (a device stalled, unplugged)
+  ///| says nothing more, so the picture keeps its clock rather than being held to where the sound stopped.
+  mut last_played : Double
+  mut volume : Double
+  mut closed : Bool
+}
+
+fn recap_audio_new() -> RecapAudio {
+  RecapAudio::{
+    stream: ui::Stream::new(shown=fn(_) { }, broken=fn() { }),
+    tracks: Map::new(),
+    track: "",
+    next: 0.0,
+    last_at: 0.0,
+    base_at: 0.0,
+    base_played: 0.0,
+    last_played: 0.0,
+    volume: -1.0,
+    closed: false,
+  }
+}
+
+///| Fetches both tracks through the core (each once; one that fails leaves the film silent).
+fn RecapAudio::fetch(self : RecapAudio, src : sfbase::Source) -> Unit {
+  if !ui::stream_audio_here() {
+    return
+  }
+  for f in recap_audio_files {
+    let (name, file) = f
+    let params = codec::Json::Object(collections::ordered_map_from_array([("file", codec::Json::String(file))]))
+    (src.read_bytes)("fonts.share", params, fn(r) {
+      match r {
+        Ok((_, bytes)) if !self.closed && bytes.length() > 0 =>
+        match recap_track_new(bytes) {
+          Some(t) => self.tracks.set(name, t)
+          None => ()
+        }
+        _ => ()
+      }
+    })
+  }
+}
+
+///| Stops what is queued.
+fn RecapAudio::stop(self : RecapAudio) -> Unit {
+  if self.track != "" {
+    self.stream.audio(Bytes::new(0))
+    self.track = ""
+  }
+}
+
+///| Drops what is queued and queues `track` again from `at`.
+fn RecapAudio::restart(self : RecapAudio, track : String, at : Double) -> Unit {
+  self.stop()
+  self.track = track
+  self.next = at
+  self.base_at = at
+  self.base_played = self.stream.audio_played()
+  self.last_played = self.base_played
+}
+
+///| The time in the track heard now by the host's count of what it played, or `None` where it counts none, has not
+///| begun playing what was queued last, or has played nothing more since it last said.
+fn RecapAudio::heard(self : RecapAudio) -> Option[Double] {
+  if self.closed || self.track == "" {
+    return None
+  }
+  let played = self.stream.audio_played()
+  if played <= self.base_played || played <= self.last_played {
+    return None
+  }
+  self.last_played = played
+  Some(self.base_at + (played - self.base_played) / ra_rate)
+}
+
+///| One drawn frame: `track` should be heard at `at` seconds into it (`""`: silence), `muted` or not. Decodes a
+///| little more, and queues packets up to what the host wants queued past `at`. What was queued is dropped only where
+///| the picture jumped (a seek, a replay, back) or the track changed, never because the host asks a deeper queue.
+fn RecapAudio::pump(self : RecapAudio, track : String, at : Double, muted : Bool) -> Unit {
+  if self.closed {
+    return
+  }
+  // (the track heard is decoded first; the other a little each frame too, so the year's is there when asked)
+  for f in recap_audio_files {
+    if f.0 != track {
+      match self.tracks.get(f.0) {
+        Some(t) => t.decode_some(ra_frames_per_tick / 4)
+        None => ()
+      }
+    }
+  }
+  let v = if muted { 0.0 } else { 1.0 }
+  if v != self.volume {
+    self.volume = v
+    self.stream.audio_volume(v)
+  }
+  let step = at - self.last_at
+  self.last_at = at
+  let tr = match self.tracks.get(track) {
+    Some(t) if track != "" => t
+    _ => {
+      self.stop()
+      return
+    }
+  }
+  tr.decode_some(ra_frames_per_tick)
+  // Keep decoding for an immediate unmute, but never start the host's audio queue while muted.
+  if muted {
+    self.stop()
+    return
+  }
+  if self.track != track || step < -ra_step_back || step > ra_step_max {
+    self.restart(track, at)
+  } else if self.next < at {
+    // (the queue ran dry behind the picture: what comes is queued from where the picture is, the count kept true)
+    self.base_at = self.base_at + (at - self.next)
+    self.next = at
+  }
+  let ahead = ra_ahead.max(self.stream.audio_wanted() / 1000.0)
+  while self.next < at + ahead {
+    let first = (self.next * ra_rate).round().to_int()
+    if first >= tr.total {
+      return
+    }
+    let s = first.max(0)
+    let e = (first + ra_packet).min(tr.total)
+    if e > tr.ready {
+      // (not decoded that far yet: what comes is queued from where the picture is then)
+      return
+    }
+    // (the track's last packet, shorter than 20 ms, goes out padded with silence)
+    let pkt = Bytes::new(ra_packet * 4)
+    if e > s {
+      tr.pcm.blit_to(pkt, s * 4, (s - first) * 4, (e - s) * 4)
+    }
+    self.stream.audio(pkt)
+    self.next = self.next + ra_packet.to_double() / ra_rate
+  }
+}
+
+fn RecapAudio::close(self : RecapAudio) -> Unit {
+  if !self.closed {
+    self.stop()
+    self.closed = true
+    self.stream.close()
+  }
+}

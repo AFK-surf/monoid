@@ -1,0 +1,52 @@
+import "host_shim"
+
+test "thread steps: a stop waits for the step under way by name, and for the outer one once it ends" {
+  let t = ShutdownTracker::new()
+  let steps = ThreadSteps::new("worker", tracker=Some(t))
+  t.enter("worker")
+  let seen : Array[String] = []
+  let look = fn() -> Unit { seen.push(t.still_running().join(",")) }
+  look()
+  steps.during("sync", fn() {
+    look()
+    let got = steps.during("request", fn() { look(); 7 })
+    debug_assert(got == 7, "what the step gave")
+    look()
+  })
+  look()
+  debug_assert(seen.join(" ") == "worker worker:sync worker:request worker:sync worker", seen.join(" "))
+}
+
+test "thread steps: a long stretch is told as it ends, many short ones together, and nothing from before the stop" {
+  let t = ShutdownTracker::new()
+  let steps = ThreadSteps::new("worker", tracker=Some(t))
+  let now = clock_monotonic_us()
+  let told : Array[String] = []
+  // (each stretch's time given, never waited for)
+  let ran = fn(step : String, from_ms : Int64, to_ms : Int64) -> Unit {
+    let one = steps.at.with_lock(fn(at) {
+      at.step = step
+      at.since_us = now + from_ms * 1000L
+      at.count(t.shutdown_at(), now + to_ms * 1000L)
+    })
+    match one { Some(s) => told.push(s.name + "/" + s.ms.to_string() + "/" + s.took.to_string()); None => () }
+  }
+  ran("before", -9000L, -6000L)
+  t.mark_shutdown(now)
+  // (begun long before the stop: counted from the stop on)
+  ran("sync", -5000L, 100L)
+  for i in 0..<20 { ran("request", 100L + i.to_int64() * 40L, 140L + i.to_int64() * 40L) }
+  ran("store", 900L, 1300L)
+  ran("sync", 1300L, 2000L)
+  debug_assert(told.join(" ") == "sync/2000/700", "told as it ended: " + told.join(" "))
+  let said = steps.slow()
+  debug_assert(said.length() == 1, "the slow alone: " + said.length().to_string())
+  debug_assert(said[0].name == "request" && said[0].ms == 900L && said[0].took == 800L && said[0].times == 20, "many short ones as one")
+}
+
+test "thread steps: nothing is told with no stop" {
+  let t = ShutdownTracker::new()
+  let steps = ThreadSteps::new("worker", tracker=Some(t))
+  steps.during("sync", fn() { () })
+  debug_assert(steps.slow().length() == 0, "none")
+}

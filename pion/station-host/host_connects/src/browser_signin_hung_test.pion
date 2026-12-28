@@ -1,0 +1,147 @@
+// Deterministic unit tests for FB-222: sign_in on a tab whose navigation never commits (an address the station cannot
+// reach), where Chrome holds the page's commands and answers only the browser's own. Each DevTools answer is scripted,
+// so no test waits on the wall.
+
+import "base_codec"
+import "host_runtime"
+
+fn bsh_assert(ok : Bool, why : String) -> Unit {
+  if !ok { panic("browser_signin_hung_test: " + why) }
+}
+
+fn bsh_err(out : Result[base_codec::Json, String]) -> String {
+  match out {
+    Ok(_) => ""
+    Err(e) => e
+  }
+}
+
+fn bsh_value(out : Result[base_codec::Json, String]) -> String {
+  match out {
+    Ok(Str(s)) => s
+    _ => ""
+  }
+}
+
+fn bsh_tab() -> SigninTab {
+  SigninTab::{
+    id: "T1",
+    url: "http://10.0.0.7:18000/",
+    ws: "",
+    context: "ctx-1",
+    agent: 0,
+    stop: host_runtime::CancelToken::new(),
+    keys: None,
+  }
+}
+
+/// A page whose answers come from `script`, logging every method asked of it into `log`.
+fn bsh_page(
+  log : Array[String],
+  script : (String) -> Result[base_codec::Json, ChromeCdpFail],
+) -> (String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, ChromeCdpFail] {
+  fn(method : String, _args : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, ChromeCdpFail] {
+    log.push(method)
+    script(method)
+  }
+}
+
+fn bsh_ready(method : String) -> Result[base_codec::Json, ChromeCdpFail] {
+  match method {
+    "Page.getFrameTree" =>
+    Ok(base_codec::json_obj([("frameTree", base_codec::json_obj([("frame", base_codec::json_obj([("id", base_codec::json_str("F1"))]))]))]))
+    "Page.createIsolatedWorld" => Ok(base_codec::json_obj([("executionContextId", base_codec::json_int(11))]))
+    "Runtime.evaluate" =>
+    Ok(base_codec::json_obj([("result", base_codec::json_obj([("value", base_codec::json_str("form"))]))]))
+    _ => Ok(base_codec::json_obj([]))
+  }
+}
+
+fn bsh_target(url : String) -> (String) -> Result[base_codec::Json, ChromeCdpFail] {
+  fn(method : String) -> Result[base_codec::Json, ChromeCdpFail] {
+    if method != "Target.getTargetInfo" { return Err(ChromeCdpFail::Refused("unexpected " + method)) }
+    Ok(base_codec::json_obj([("targetInfo", base_codec::json_obj([("targetId", base_codec::json_str("T1")), ("url", base_codec::json_str(url))]))]))
+  }
+}
+
+fn bsh_eval(
+  page : (String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, ChromeCdpFail],
+  browser : (String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, ChromeCdpFail],
+) -> Result[base_codec::Json, String] {
+  signin_evaluate_on(bsh_tab(), page, browser, fn(eval : (String) -> Result[base_codec::Json, String]) -> Result[base_codec::Json, String] {
+    eval("inspect()")
+  })
+}
+
+test "FB-222: a reachable page is read as before and the browser is never asked" {
+  let pages : Array[String] = []
+  let browsers : Array[String] = []
+  let out = bsh_eval(bsh_page(pages, bsh_ready), bsh_page(browsers, bsh_target("unused")))
+  bsh_assert(bsh_value(out) == "form", "the form's value comes back")
+  bsh_assert(pages == ["Page.getFrameTree", "Page.createIsolatedWorld", "Runtime.evaluate"], "page calls in order: " + pages.length().to_string())
+  bsh_assert(browsers.length() == 0, "no browser call on the normal path")
+}
+
+test "FB-222: Page.getFrameTree unanswered on a hung tab says it is loading and what to do, not the bare DevTools words" {
+  let pages : Array[String] = []
+  let browsers : Array[String] = []
+  let hung = fn(method : String) -> Result[base_codec::Json, ChromeCdpFail] {
+    if method == "Page.getFrameTree" { Err(ChromeCdpFail::Unanswered) } else { bsh_ready(method) }
+  }
+  let out = bsh_eval(bsh_page(pages, hung), bsh_page(browsers, bsh_target("http://10.0.0.7:18000/login")))
+  match out {
+    Ok(_) => bsh_assert(false, "a hung tab must not read as a form")
+    Err(e) => {
+      bsh_assert(!e.contains("did not answer Page.getFrameTree"), "no bare CDP words: " + e)
+      bsh_assert(e.contains("Tab T1 (http://10.0.0.7:18000/login) is still loading"), "names the tab and its current address: " + e)
+      bsh_assert(e.contains("unreachable from this station"), "says the address may be unreachable: " + e)
+      bsh_assert(e.contains("`browser` tool") && e.contains("then call sign_in again"), "says what to do next: " + e)
+    }
+  }
+  bsh_assert(pages == ["Page.getFrameTree"], "nothing more is asked of a hung page")
+  bsh_assert(browsers == ["Target.getTargetInfo"], "the browser is asked about the tab once")
+}
+
+test "FB-222: the tab's address falls back to the listed one when the browser gives none" {
+  let hung = fn(_ : String) -> Result[base_codec::Json, ChromeCdpFail] { Err(ChromeCdpFail::Unanswered) }
+  let out = bsh_eval(bsh_page([], hung), bsh_page([], bsh_target("")))
+  bsh_assert(bsh_err(out).contains("Tab T1 (http://10.0.0.7:18000/) is still loading"), "listed address used")
+}
+
+test "FB-222: a tab closed meanwhile is told apart from a hung one" {
+  let hung = fn(_ : String) -> Result[base_codec::Json, ChromeCdpFail] { Err(ChromeCdpFail::Unanswered) }
+  let gone = fn(_ : String) -> Result[base_codec::Json, ChromeCdpFail] { Err(ChromeCdpFail::Refused("No target with given id found")) }
+  let out = bsh_eval(bsh_page([], hung), bsh_page([], gone))
+  match out {
+    Ok(_) => bsh_assert(false, "closed tab must fail")
+    Err(e) => {
+      bsh_assert(e.contains("Tab T1 was closed"), "closed tab named: " + e)
+      bsh_assert(!e.contains("still loading"), "not called loading: " + e)
+    }
+  }
+}
+
+test "FB-222: a closed DevTools connection and Chrome's refusals keep their own words" {
+  let browsers : Array[String] = []
+  let closed = fn(_ : String) -> Result[base_codec::Json, ChromeCdpFail] { Err(ChromeCdpFail::Closed) }
+  let out = bsh_eval(bsh_page([], closed), bsh_page(browsers, bsh_target("unused")))
+  bsh_assert(bsh_err(out) == ("the browser's DevTools connection closed before it answered Page.getFrameTree"), "closed connection words")
+  let refused = fn(_ : String) -> Result[base_codec::Json, ChromeCdpFail] { Err(ChromeCdpFail::Refused("No frame for given id found")) }
+  let out2 = bsh_eval(bsh_page([], refused), bsh_page(browsers, bsh_target("unused")))
+  bsh_assert(bsh_err(out2) == ("No frame for given id found"), "Chrome's refusal passes through")
+  bsh_assert(browsers.length() == 0, "the browser is asked only when the page did not answer")
+}
+
+test "FB-222: the browser itself not answering keeps the DevTools words" {
+  let hung = fn(_ : String) -> Result[base_codec::Json, ChromeCdpFail] { Err(ChromeCdpFail::Unanswered) }
+  let out = bsh_eval(bsh_page([], hung), bsh_page([], hung))
+  bsh_assert(bsh_err(out) == ("the browser's DevTools did not answer Page.getFrameTree"), "whole browser silent")
+}
+
+test "FB-222: a page that stops answering while the form is read is told the same way" {
+  let late = fn(method : String) -> Result[base_codec::Json, ChromeCdpFail] {
+    if method == "Runtime.evaluate" { Err(ChromeCdpFail::Unanswered) } else { bsh_ready(method) }
+  }
+  let out = bsh_eval(bsh_page([], late), bsh_page([], bsh_target("http://10.0.0.7:18000/")))
+  bsh_assert(bsh_err(out).contains("is still loading"), "evaluate unanswered explained")
+}

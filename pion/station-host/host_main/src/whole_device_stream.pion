@@ -57,14 +57,11 @@ fn serve_device_http_stream(w : World, open : host_mesh::MemberDuplexOpen, route
   let (prefix,fin) = opening.unwrap_or((open.carry,open.client_fin))
   let head = if opening.is_some() { "" } else { "{\"status\":200}\n" }
   let stop = open.cancel
-  let app_done : Channel[Bool] = Channel::new(1)
   scope(w,fn(s : Scope) -> Unit {
     spawn(s,fn() -> Unit {
-      let _ = host_http::serve_connected(w,app_fd,stop,move routes,900000)
-      let _ = app_done.send(true)
+      let _ = open.pump_socket(w,mesh_fd,prefix_to_app=prefix,prefix_to_client=head,close_on_app_eof=true,initial_peer_fin=fin)
+      host_runtime::cancel(stop)
     })
-    let _ = open.pump_socket(w,mesh_fd,prefix_to_app=prefix,prefix_to_client=head,close_on_app_eof=true,initial_peer_fin=fin)
-    host_runtime::cancel(stop)
-    let _ = app_done.recv()
+    let _ = host_http::serve_connected(w,app_fd,stop,routes,900000)
   })
 }

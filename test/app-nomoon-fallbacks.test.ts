@@ -14,18 +14,18 @@ function envWithoutMoon(): NodeJS.ProcessEnv {
     .split(":")
     .filter((d) => d && !existsSync(join(d, "moon")) && !existsSync(join(d, "moon.exe")));
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: pathDirs.join(":") };
-  delete env.MBUI_REAL_MOON;
+  delete env.STILLFAIL_REAL_MOON;
   delete env.MOON_HOME;
   return env;
 }
 
-test("win.sh variant() without MoonBit matches mac-app.sh python fallback across all mbui.json variants and rejects bogus", () => {
-  const manifest = JSON.parse(readFileSync(join(appDir, "mbui.json"), "utf8")) as {
+test("win.sh variant() without MoonBit matches mac-app.sh python fallback across all variants.json variants and rejects bogus", () => {
+  const manifest = JSON.parse(readFileSync(join(appDir, "variants.json"), "utf8")) as {
     windows?: { company?: string };
     variants: Record<string, { windows?: { company?: string } }>;
   };
   const variantNames = Object.keys(manifest.variants);
-  assert.ok(variantNames.length >= 5, `expected release variants in mbui.json, got ${variantNames.length}`);
+  assert.ok(variantNames.length >= 5, `expected release variants in variants.json, got ${variantNames.length}`);
 
   for (const variantName of variantNames) {
     const macOut = execFileSync(
@@ -33,9 +33,9 @@ test("win.sh variant() without MoonBit matches mac-app.sh python fallback across
       [
         "-c",
         `set -euo pipefail
-export MBUI_IN_MAC_APP_SH=1 MBUI_VARIANT="$1"
+export STILLFAIL_IN_MAC_APP_SH=1 STILLFAIL_VARIANT="$1"
 . "$2/scripts/mac-app.sh"
-[ -z "\${MBUI_REAL_MOON:-}" ] || { echo "unexpected MBUI_REAL_MOON=\$MBUI_REAL_MOON" >&2; exit 2; }
+[ -z "\${STILLFAIL_REAL_MOON:-}" ] || { echo "unexpected STILLFAIL_REAL_MOON=\$STILLFAIL_REAL_MOON" >&2; exit 2; }
 load_variant
 node -e 'process.stdout.write(JSON.stringify({id:process.argv[1],name:process.argv[2],exe:process.argv[3],feed:process.argv[4],zipName:process.argv[5],envKv:process.argv[6],schemes:process.argv[7]}))' "$ID" "$NAME" "$EXE" "$FEED" "$ZIP_NAME" "$ENV_KV" "\${SCHEMES[*]:-}"`,
         "_",
@@ -59,11 +59,11 @@ node -e 'process.stdout.write(JSON.stringify({id:process.argv[1],name:process.ar
       [
         "-c",
         `set -euo pipefail
-export MBUI_IN_WIN_SH=1 MBUI_BUILD=9999 MBUI_VARIANT="$1"
+export STILLFAIL_IN_WIN_SH=1 INVAR_BUILD=9999 STILLFAIL_VARIANT="$1"
 . "$2/scripts/win.sh"
-[ -z "\${MBUI_REAL_MOON:-}" ] || { echo "unexpected MBUI_REAL_MOON=\$MBUI_REAL_MOON" >&2; exit 2; }
+[ -z "\${STILLFAIL_REAL_MOON:-}" ] || { echo "unexpected STILLFAIL_REAL_MOON=\$STILLFAIL_REAL_MOON" >&2; exit 2; }
 variant
-node -e 'process.stdout.write(JSON.stringify({id:process.argv[1],name:process.argv[2],exe:process.argv[3],dir:process.argv[4],company:process.argv[5],schemes:process.argv[6],extra:process.argv[7]}))' "$id" "$name" "$exe" "$dir" "$company" "$schemes" "$extra"`,
+node -e 'process.stdout.write(JSON.stringify({id:process.argv[1],name:process.argv[2],exe:process.argv[3],dir:process.argv[4],company:process.argv[5],schemes:process.argv[6],extra:process.argv[7],appEnv:process.argv[8],stubEnv:process.argv[9]}))' "$id" "$name" "$exe" "$dir" "$company" "$schemes" "$extra" "$(app_env_lines 9999)" "$(stub_env_lines 9999)"`,
         "_",
         variantName,
         appDir,
@@ -78,12 +78,14 @@ node -e 'process.stdout.write(JSON.stringify({id:process.argv[1],name:process.ar
       company: string;
       schemes: string;
       extra: string;
+      appEnv: string;
+      stubEnv: string;
     };
 
     const expectedExtraLines = [
-      `MBUI_UPDATE_FEED=${mac.feed.replace(/^mac/, "win")}`,
+      `STILLFAIL_UPDATE_FEED=${mac.feed.replace(/^mac/, "win")}`,
       ...(mac.envKv
-        ? mac.envKv.split(";").filter((kv) => kv.includes("=") && !kv.startsWith("MBUI_STATION_LABEL="))
+        ? mac.envKv.split(";").filter((kv) => kv.includes("=") && !kv.startsWith("STILLFAIL_STATION_LABEL="))
         : []),
     ];
     const expectedCompany = manifest.variants[variantName]?.windows?.company ?? manifest.windows?.company ?? "";
@@ -95,6 +97,16 @@ node -e 'process.stdout.write(JSON.stringify({id:process.argv[1],name:process.ar
     assert.equal(win.company, expectedCompany, `${variantName}.company`);
     assert.equal(win.schemes, mac.schemes.split(" ").filter(Boolean).join(","), `${variantName}.schemes`);
     assert.equal(win.extra, expectedExtraLines.join("\n"), `${variantName}.extra`);
+    // the program's and the stub's RCDATA "INVAR_ENV" read back as the pinned Invar's host reads it (KEY=VALUE lines,
+    // win_app.c's INVAR_APP_VERSION the version people read)
+    for (const [what, text] of [["app", win.appEnv], ["stub", win.stubEnv]] as const) {
+      const env = new Map(text.split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+      assert.equal(env.get("INVAR_APP_VERSION"), "0.1.9999", `${variantName} ${what}: INVAR_APP_VERSION`);
+      assert.equal(env.get("INVAR_BUILD"), "9999", `${variantName} ${what}: INVAR_BUILD`);
+      assert.equal(env.get("INVAR_APP_ID"), mac.id, `${variantName} ${what}: INVAR_APP_ID`);
+      assert.equal(env.get("INVAR_APP_NAME"), mac.name, `${variantName} ${what}: INVAR_APP_NAME`);
+      assert.ok(![...env.keys()].some((k) => k.endsWith("_APP_VERSION") && k !== "INVAR_APP_VERSION"), `${variantName} ${what}: ${text}`);
+    }
   }
 
   assert.throws(
@@ -104,7 +116,7 @@ node -e 'process.stdout.write(JSON.stringify({id:process.argv[1],name:process.ar
         [
           "-c",
           `set -euo pipefail
-export MBUI_IN_WIN_SH=1 MBUI_VARIANT=bogus
+export STILLFAIL_IN_WIN_SH=1 STILLFAIL_VARIANT=bogus
 . "$1/scripts/win.sh"
 variant`,
           "_",
@@ -117,7 +129,7 @@ variant`,
 });
 
 test("pion/app/scripts/assets without MoonBit extracts every carried file valid", () => {
-  const outDir = mkdtempSync(join(tmpdir(), "mbui-assets-nomoon-"));
+  const outDir = mkdtempSync(join(tmpdir(), "app-assets-nomoon-"));
   try {
     const stdout = execFileSync("bash", [join(appDir, "scripts", "assets"), outDir], {
       env: envWithoutMoon(),

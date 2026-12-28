@@ -1,0 +1,148 @@
+// The refusal code tables of host_vault and host_passwords take main's own words word for word; this parses both
+// literal lists straight from `refusal_codes.pion` and finds each in the sources that say them, so a word changed
+// there loses its code here, loudly. Parsing the source keeps host_static_guards test-only with zero production deps.
+
+fn vrs_root(w : World) -> String {
+  let cwd = match guard_getcwd(w) { Some(c) => c; None => panic("no working directory") }
+  for cand in [cwd, cwd + "/..", cwd + "/../..", cwd + "/../../.."] {
+    if guard_exists(w, cand + "/pion/station-host/host_vault/src") { return cand }
+  }
+  panic("could not locate the monoid repo root")
+}
+
+fn vrs_sources(w : World, root : String, dirs : Array[String], skip : String) -> String {
+  let mut all = ""
+  for d in dirs {
+    let dir = root + "/" + d
+    let names = match guard_read_dir(w, dir) { Some(n) => n; None => panic("read_dir failed for " + dir) }
+    for name in names {
+      if !name.ends_with(".pion") || name.ends_with("_test.pion") || name == skip { continue }
+      match guard_read_text(w, dir + "/" + name) {
+        Ok(s) => { all = all + s }
+        Err(_) => panic("read failed for " + dir + "/" + name)
+      }
+    }
+  }
+  all
+}
+
+fn vrs_skip_ws_and_comments(src : String, start : Int) -> Int {
+  let b = src.to_bytes()
+  let n = b.length()
+  let mut i = start
+  while i < n {
+    let c = b[i].to_int() & 0xFF
+    if c == 32 || c == 9 || c == 10 || c == 13 || c == 44 {
+      i += 1
+      continue
+    }
+    if c == 47 && i + 1 < n && (b[i + 1].to_int() & 0xFF) == 47 {
+      i += 2
+      while i < n && (b[i].to_int() & 0xFF) != 10 { i += 1 }
+      continue
+    }
+    break
+  }
+  i
+}
+
+// Extracts the literal string elements of `fn_head { [ "...", ... ] }`. Fails loudly on missing/duplicate function
+// definitions or any non-literal element inside the array.
+fn vrs_fn_strings(src : String, fn_head : String) -> Array[String] {
+  let parts = src.split(fn_head)
+  debug_assert(parts.length() == 2, "expected exactly one " + fn_head + ", saw " + (parts.length() - 1).to_string())
+  let after = parts[1]
+  let brace = after.index_of("{")
+  debug_assert(brace >= 0, fn_head + ": missing opening brace")
+  let body_start = brace + 1
+  let open_br = after.slice(body_start, after.length()).index_of("[")
+  debug_assert(open_br >= 0, fn_head + ": missing literal array '['")
+  let b = after.to_bytes()
+  let n = b.length()
+  let mut i = body_start + open_br + 1
+  let out : Array[String] = []
+  let mut closed = false
+  while i < n {
+    i = vrs_skip_ws_and_comments(after, i)
+    if i >= n { break }
+    let c = b[i].to_int() & 0xFF
+    if c == 93 {
+      closed = true
+      i += 1
+      break
+    }
+    debug_assert(c == 34, fn_head + ": expected string literal or ']' in array")
+    i += 1
+    let mut item : Array[Int] = []
+    let mut str_done = false
+    while i < n {
+      let sc = b[i].to_int() & 0xFF
+      if sc == 92 {
+        i += 1
+        debug_assert(i < n, fn_head + ": trailing backslash in string literal")
+        let esc = b[i].to_int() & 0xFF
+        if esc == 34 || esc == 92 {
+          item.push(esc)
+        } else if esc == 110 {
+          item.push(10)
+        } else if esc == 114 {
+          item.push(13)
+        } else if esc == 116 {
+          item.push(9)
+        } else {
+          panic(fn_head + ": unsupported escape in refusal string literal")
+        }
+        i += 1
+        continue
+      }
+      if sc == 34 {
+        str_done = true
+        i += 1
+        break
+      }
+      item.push(sc)
+      i += 1
+    }
+    debug_assert(str_done, fn_head + ": unterminated string literal")
+    let raw = Bytes::new(item.length())
+    for k in 0..<item.length() { raw[k] = item[k] as Byte }
+    out.push(raw.to_string())
+  }
+  debug_assert(closed, fn_head + ": unterminated array literal")
+  let tail = vrs_skip_ws_and_comments(after, i)
+  debug_assert(tail < n && (b[tail].to_int() & 0xFF) == 125, fn_head + ": expected '}' right after literal array")
+  out
+}
+
+test "vault refusal extractor reads string literals, handles escapes and comments" {
+  let sample = "pub fn demo() -> Array[String] {\n  // note\n  [\n    \"alpha\", \"a \\\"quoted\\\" line\", // inline\n    \"path\\\\end\",\n  ]\n}\n"
+  let got = vrs_fn_strings(sample, "pub fn demo() -> Array[String]")
+  debug_assert(got == ["alpha", "a \"quoted\" line", "path\\end"], "extracted literal strings")
+}
+
+test "every sentence the vault table takes as main's own is in this host's sources word for word" (w : World) {
+  let root = vrs_root(w)
+  let table = match guard_read_text(w, root + "/pion/station-host/host_vault/src/refusal_codes.pion") {
+    Ok(s) => s
+    Err(_) => panic("read host_vault/src/refusal_codes.pion")
+  }
+  let texts = vrs_fn_strings(table, "pub fn classified_texts() -> Array[String]")
+  debug_assert(texts.length() >= 48, "expected >= 48 classified vault texts, saw " + texts.length().to_string())
+  let src = vrs_sources(w, root, [
+    "pion/station-host/host_vault/src", "pion/station-host/host_passwords/src", "pion/station-main/packages/station_vault/src", "pion/rules/packages/vault/src",
+  ], "refusal_codes.pion")
+  for t in texts { debug_assert(src.contains("\"" + t + "\""), "not in the sources: " + t) }
+  debug_assert(src.contains(" is not in the lock"), "the member words")
+}
+
+test "the password sentence the table takes as main's own is in this host's sources word for word" (w : World) {
+  let root = vrs_root(w)
+  let table = match guard_read_text(w, root + "/pion/station-host/host_passwords/src/refusal_codes.pion") {
+    Ok(s) => s
+    Err(_) => panic("read host_passwords/src/refusal_codes.pion")
+  }
+  let texts = vrs_fn_strings(table, "pub fn classified_password_texts() -> Array[String]")
+  debug_assert(texts.length() >= 1, "expected >= 1 classified password text, saw " + texts.length().to_string())
+  let src = vrs_sources(w, root, ["pion/station-host/host_passwords/src"], "refusal_codes.pion")
+  for t in texts { debug_assert(src.contains("\"" + t + "\""), "not in the sources: " + t) }
+}

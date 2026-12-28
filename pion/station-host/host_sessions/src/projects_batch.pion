@@ -1,0 +1,165 @@
+import "base_codec"
+import "js_json"
+import "sql_db"
+import "station_store"
+
+// Many chats classified by a person at once (`POST /threads/batch-classify`, api/routes/projects.ts `batchItems`,
+// store.ts `setThreadsClassification`): each as `classify_thread` sets one, all in one transaction, a chat not here
+// answered on its own; the folders named registered in PROJECTS.jsonl once each.
+
+let BATCH_CLASSIFY_MOST : Int = 500
+
+// One item checked (`batchItems`): its project and tags (None: left as they are; Some(None) / Some([]): cleared),
+// whether agents may move it after (`locked`: as given, else locked unless put back in no folder, `project` ""), or
+// why it alone is refused.
+struct BatchItem {
+  thread : Int64
+  project : Option[Option[String]]
+  tags : Option[Array[String]]
+  locked : Bool
+  // (written only where it is still in this project, "" none: moved since by another, it is left as it is)
+  expect : Option[String]
+  refused : String
+}
+
+// A thread number of a body: a JSON number that is a safe positive integer.
+fn batch_thread(v : base_codec::Json) -> Option[Int64] {
+  match v {
+    Num(d, _) if js_json::is_safe_integer(d) && d > 0.0 => Some(d.to_int64())
+    _ => None
+  }
+}
+
+fn batch_items(raw : base_codec::Json) -> Result[Array[BatchItem], String] {
+  let xs = match raw { Arr(xs) => xs; _ => return Err("items must be an array") }
+  if xs.length() > BATCH_CLASSIFY_MOST { return Err("at most " + BATCH_CLASSIFY_MOST.to_string() + " items are allowed") }
+  let out : Array[BatchItem] = []
+  for x in xs {
+    match x { Obj(_) => (); _ => return Err("each item must be an object") }
+    let thread = match batch_thread(prop(x, "thread")) { Some(t) => t; None => return Err("each item's thread must be a positive integer") }
+    let refuse = fn(e : String) -> BatchItem { BatchItem::{ thread, project: None, tags: None, locked: true, expect: None, refused: e } }
+    let locked_given = match base_codec::json_get(x, "locked") {
+      None => None
+      Some(Bool(b)) => Some(b)
+      Some(_) => { out.push(refuse("locked must be a boolean")); continue }
+    }
+    let expect = match base_codec::json_get(x, "expectProject") {
+      None => None
+      Some(Str(s)) => Some(s)
+      Some(_) => { out.push(refuse("expectProject must be a string")); continue }
+    }
+    let project = match base_codec::json_get(x, "project") {
+      None => None
+      Some(Null) => Some(None)
+      Some(Str(s)) => match station_store::normalize_project(s) { Ok(p) => Some(Some(p)); Err(e) => { out.push(refuse(e)); continue } }
+      Some(_) => { out.push(refuse("project must be a string or null")); continue }
+    }
+    let tags = match base_codec::json_get(x, "tags") {
+      None => None
+      Some(Null) => Some([])
+      Some(Arr(ts)) => {
+        let given : Array[String] = []
+        let mut bad = false
+        for t in ts { match t { Str(s) => given.push(s); _ => bad = true } }
+        if bad { out.push(refuse("tags must be strings")); continue }
+        match station_store::normalize_tags(given, strict=true) { Ok(t) => Some(t); Err(e) => { out.push(refuse(e)); continue } }
+      }
+      Some(_) => { out.push(refuse("tags must be an array of strings or null")); continue }
+    }
+    let locked = match locked_given { Some(b) => b; None => !(project is Some(Some(""))) }
+    out.push(BatchItem::{ thread, project, tags, locked, expect, refused: "" })
+  }
+  Ok(out)
+}
+
+fn batch_tags_text(xs : Array[String]) -> Option[String] { if xs.length() == 0 { None } else { Some(base_codec::json_stringify(strs(xs))) } }
+
+// `viewer`: whose request it is (None: the station's own), each chat checked theirs as PUT /threads/:id/classification
+// is (`unseen_path`): one of another workspace, or handed to another station, is none here and never written.
+fn batch_classify_route(db : sql_db::Db, events : MemberEvents, home : String, ws : String, body : String, now : Int64, viewer : Option[host_mesh::Viewer] = None) -> host_http::Reply {
+  let b = match projects_body(body) { Ok(b) => b; Err(r) => return r }
+  let given = match batch_items(prop(b, "items")) { Ok(i) => i; Err(e) => return said(400, e) }
+  let items : Array[BatchItem] = []
+  for item in given {
+    let hidden = match viewer {
+      Some(v) if item.refused == "" => unseen_path(db, v, "PUT", "/threads/" + item.thread.to_string() + "/classification", fn() -> String { "" }).is_some()
+      _ => false
+    }
+    items.push(if hidden { BatchItem::{ thread: item.thread, project: item.project, tags: item.tags, locked: item.locked, expect: item.expect, refused: "unknown thread " + item.thread.to_string() } } else { item })
+  }
+  let applied : Array[base_codec::Json] = []
+  let done = db.tx(fn(t : sql_db::Db) -> Result[Array[base_codec::Json], sql_db::SqlError] {
+    let results : Array[base_codec::Json] = []
+    for item in items {
+      let tid = sql_db::int64_to_json(item.thread)
+      if item.refused != "" {
+        results.push(base_codec::json_obj([("thread", tid), ("ok", base_codec::json_bool(false)), ("error", base_codec::json_str(item.refused))]))
+        continue
+      }
+      let row = match t.first("SELECT project, project_locked, tags, project_rev FROM threads WHERE id = ?1", [tid])? {
+        Some(r) => r
+        None => {
+          results.push(base_codec::json_obj([("thread", tid), ("ok", base_codec::json_bool(false)), ("error", base_codec::json_str("unknown thread " + item.thread.to_string()))]))
+          continue
+        }
+      }
+      let cur_project = match sql_db::row_val(row, "project") { Str(p) => Some(p); _ => None }
+      match item.expect {
+        Some(e) if cur_project.unwrap_or("") != e => {
+          results.push(base_codec::json_obj([("thread", tid), ("ok", base_codec::json_bool(false)), ("error", base_codec::json_str("thread " + item.thread.to_string() + " is in another project now")), ("skipped", base_codec::json_bool(true))]))
+          continue
+        }
+        _ => ()
+      }
+      let cur_locked = match sql_db::row_val(row, "project_locked") { Num(n, _) => n == 1.0; _ => false }
+      let cur_tags = match base_codec::json_parse(text_column(row, "tags")) { Ok(Arr(xs)) => { let o : Array[String] = []; for x in xs { match x { Str(s) => o.push(s); _ => () } }; o }; _ => [] }
+      let next_project = match item.project { Some(p) => p; None => cur_project }
+      let next_tags = match item.tags { Some(x) => x; None => cur_tags }
+      let changed = next_project != cur_project || cur_locked != item.locked || batch_tags_text(next_tags) != batch_tags_text(cur_tags)
+      if changed {
+        let _ = t.run_projects_live_thread_json("UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4", [
+          match next_project { Some(p) => base_codec::json_str(p); None => base_codec::json_null() },
+          base_codec::json_int(if item.locked { 1 } else { 0 }),
+          match batch_tags_text(next_tags) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }, tid,
+        ], tid)?
+      }
+      applied.push(base_codec::json_obj([("thread", tid), ("project", base_codec::json_str(next_project.unwrap_or(""))), ("locked", base_codec::json_bool(item.locked)), ("prevProject", base_codec::json_str(cur_project.unwrap_or(""))), ("prevLocked", base_codec::json_bool(cur_locked))]))
+      // (its projectRev as it stands now: one more where it was written)
+      let rev = (match sql_db::row_val(row, "project_rev") { Num(n, _) => n.to_int(); _ => 0 }) + (if changed { 1 } else { 0 })
+      let res : Array[(String, base_codec::Json)] = [("thread", tid), ("ok", base_codec::json_bool(true)), ("changed", base_codec::json_bool(changed))]
+      if rev > 0 { res.push(("projectRev", base_codec::json_int(rev))) }
+      results.push(base_codec::json_obj(res))
+    }
+    Ok(results)
+  })
+  let results = match done { Ok(r) => r; Err(e) => return said(500, e.message) }
+  let changed_rows : Array[base_codec::Json] = []
+  let named : Array[String] = []
+  for i in 0..<items.length() {
+    let r = results[i]
+    if !(prop(r, "ok") is Bool(true)) { continue }
+    let tid = prop(r, "thread")
+    if prop(r, "changed") is Bool(true) {
+      events.tell("thread", base_codec::json_obj([("id", tid), ("entries", base_codec::json_arr([]))]), base_codec::json_obj([("sees", base_codec::json_obj([("thread", tid)]))]), None)
+      changed_rows.push(base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", tid)]))
+    }
+    match items[i].project { Some(Some(p)) if p != "" && !named.contains(p) => named.push(p); _ => () }
+  }
+  if changed_rows.length() > 0 { events.changed(changed_rows) }
+  let fs : Array[(String, base_codec::Json)] = [("results", base_codec::json_arr(results)), ("appliedItems", base_codec::json_arr(applied))]
+  if named.length() > 0 && home != "" {
+    let keep = match pending_rename_op_ids(db, ws) { Ok(k) => Some(k); Err(_) => None }
+    let mut told = false
+    let mut info_error = ""
+    for p in named {
+      match ensure_project_registered(home, p, now.to_double(), keep) {
+        Ok((_, true)) => told = true
+        Ok(_) => ()
+        Err(e) => if info_error == "" { info_error = e }
+      }
+    }
+    if told { tell_projects(Some(events), ws) }
+    if info_error != "" { fs.push(("infoError", base_codec::json_str(info_error))) }
+  }
+  reply(200, js_stringify(base_codec::json_obj(fs)))
+}

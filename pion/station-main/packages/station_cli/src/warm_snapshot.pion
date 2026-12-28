@@ -1,0 +1,139 @@
+import "station_sys"
+import "base_codec"
+import "station_common"
+import "js_json"
+
+fn warm_rev(ports : CliPorts, root : String, args : Array[String]) -> String {
+  match wt_exec_git(ports, root, args) {
+    Ok(r) if r.exit_code == 0 => station_common::trim_ascii(r.stdout.to_string())
+    _ => ""
+  }
+}
+
+fn warm_canonical(path : String) -> String {
+  if path == "" { return "" }
+  station_sys::realpath(path).unwrap_or(path)
+}
+
+fn warm_tracked(ports : CliPorts, root : String) -> Map[String, Bool] {
+  let paths : Map[String, Bool] = Map::new()
+  match wt_exec_git(ports, root, ["ls-files", "-z"]) {
+    Ok(r) if r.exit_code == 0 => {
+      for path in station_sys::decode_nul_list(r.stdout) {
+        if station_common::is_valid_utf8(path.to_bytes()) { paths.set(path, true) }
+      }
+    }
+    _ => ()
+  }
+  paths
+}
+
+fn warm_ignored(ports : CliPorts, root : String, entries : Array[WarmEntry], apply : Bool) -> Map[String, Bool] {
+  let ignored : Map[String, Bool] = Map::new()
+  let mut i = 0
+  while i < entries.length() {
+    // Bound each request below pipe capacity even if check-ignore echoes every path.
+    let buf = StringBuilder::new()
+    let mut size = 0
+    while i < entries.length() {
+      let e = entries[i]
+      if size > 0 && size + e.path.length() + 2 > 4096 { break }
+      buf.write_string(e.path)
+      if apply && e.dir { buf.write_string("/") }
+      buf.write_string("\x00")
+      size = size + e.path.length() + 2
+      i = i + 1
+    }
+    match wt_exec_git(ports, root, ["check-ignore", "-z", "--stdin"], stdin_bytes=Some(buf.to_string().to_bytes())) {
+      Ok(r) if r.exit_code == 0 || r.exit_code == 1 => {
+        for path in station_sys::decode_nul_list(r.stdout) {
+          let rel = station_common::trim_trailing_slashes(path)
+          if warm_safe(rel) { ignored.set(rel, true) }
+        }
+      }
+      _ => return Map::new()
+    }
+  }
+  ignored
+}
+
+fn warm_read_rules(root : String, depth : Int) -> Result[WarmRules, String] {
+  let path = root + "/.worktreeinclude"
+  if station_sys::entry_info(path).kind != 1 { return Err("missing regular .worktreeinclude file in " + root) }
+  let text = match station_sys::read_file_strict(path) {
+    Ok(b) if station_common::is_valid_utf8(b) => b.to_string()
+    _ => return Err("cannot read .worktreeinclude in " + root)
+  }
+  let rules = warm_rules(text, depth)
+  if rules.list.length() == 0 { return Err(".worktreeinclude has no active rules") }
+  Ok(rules)
+}
+
+fn warm_build(ports : CliPorts, tree : WarmTree, tmp : String, gen : String, common : String, commit : String) -> Result[String, String] {
+  let data = tmp + "/data"
+  if !station_sys::mkdir_p(data) { return Err("mkdir data") }
+  if !station_sys::write_file_mode(tmp + "/lock", Bytes::new(0), 438) { return Err("create lock") }
+  let candidates : Array[WarmEntry] = []
+  tree.discover("", 0, candidates)
+  let ignored = warm_ignored(ports, tree.root, candidates, false)
+  let paths : Array[String] = []
+  for e in candidates { if ignored.get(e.path).is_some() { paths.push(e.path) } }
+  paths.sort()
+  let entries : Array[base_codec::Json] = []
+  let mut count = 0L
+  for path in paths {
+    if warm_parents(data, path, tree.dev, true).is_none() { return Err("mkdir parent: " + path) }
+    let (files, bytes) = tree.clone_entry(path, data + "/" + path, 0)?
+    count = count + files
+    let kind = if station_sys::entry_info(data + "/" + path).kind == 2 { "dir" } else { "file" }
+    entries.push(base_codec::json_obj([
+      ("bytes", base_codec::json_int64(bytes)), ("files", base_codec::json_int64(files)),
+      ("kind", base_codec::json_str(kind)), ("path", base_codec::json_str(path)),
+    ]))
+  }
+  let meta = base_codec::json_obj([
+    (WT_COMMIT_KEY, base_codec::json_str(commit)), ("createdAt", base_codec::json_int64((ports.now_ms)())),
+    ("entries", base_codec::json_arr(entries)), ("gen", base_codec::json_str(gen)),
+    ("lockfileDigests", warm_digests(tree.root)), ("repoCommonDir", base_codec::json_str(common)),
+    ("version", base_codec::json_int(1)),
+  ])
+  let text = js_json::stringify_pretty(js_json::jval_from_json(meta)) + "\n"
+  let written = if station_sys::os_name() == "darwin" { station_sys::write_file_atomic(tmp + "/meta.json", text.to_bytes(), -1) } else { station_sys::write_file_mode(tmp + "/meta.json", text.to_bytes(), 438) }
+  if !written { return Err("write meta") }
+  if !station_sys::sync_dir(tmp, true) { return Err("sync snapshot") }
+  let root = common + "/cow/warm"
+  if !station_sys::rename_excl(tmp, root + "/" + gen) { return Err("publish gen") }
+  if !station_sys::sync_dir(root, false) { return Err("published generation but failed to sync parent") }
+  let _ = warm_clean(ports, root, gen)
+  Ok("warm snapshot " + gen + ": " + paths.length().to_string() + " entry/entries (" + count.to_string() + " files)\n")
+}
+
+fn warm_run(ports : CliPorts, repo : String, from : String, clear : Bool) -> Result[String, String] {
+  let common_args = ["rev-parse", "--path-format=absolute", "--git-common-dir"]
+  let common = warm_canonical(warm_rev(ports, repo, common_args))
+  if common == "" { return Err("not a git repository: " + repo) }
+  let root = common + "/cow/warm"
+  if clear { return Ok(warm_clean(ports, root, "")) }
+  let donor = if from == "" { repo } else { from }
+  let top = warm_canonical(warm_rev(ports, donor, ["rev-parse", "--show-toplevel"]))
+  if top == "" { return Err("donor must be an explicit non-bare git worktree: " + donor) }
+  if donor != repo && warm_canonical(warm_rev(ports, top, common_args)) != common {
+    return Err("donor '" + top + "' does not belong to repository '" + common + "'")
+  }
+  if !station_sys::same_cloneable_volume(top, common) {
+    return Err("requires a copy-on-write filesystem (APFS, Btrfs, or XFS reflink) on the same volume as " + common)
+  }
+  let rules = warm_read_rules(top, 4)?
+  let commit = warm_rev(ports, top, ["rev-parse", "--verify", "HEAD^{commit}"])
+  if !station_common::is_lower_hex_len(commit, 40) { return Err("cannot resolve donor HEAD commit") }
+  let st = station_sys::entry_info(top)
+  if st.kind != 2 { return Err("cannot stat donor root") }
+  let tree = WarmTree::{ root: top, dev: st.dev, rules, tracked: warm_tracked(ports, top) }
+  let gen = (ports.now_ms)().to_string() + "-" + (ports.random_hex)(4)
+  let tmp = root + "/.tmp-" + ports.self_pid.to_string() + "-" + (ports.random_hex)(4)
+  if !station_sys::mkdir_p(root) || station_sys::mkdir_mode(tmp, 511) != station_sys::MkdirModeResult::Ok { return Err("failed: mkdir snapshot") }
+  match warm_build(ports, tree, tmp, gen, common, commit) {
+    Ok(msg) => Ok(msg)
+    Err(e) => { wt_remove_path(ports, tmp); Err("failed: " + e) }
+  }
+}

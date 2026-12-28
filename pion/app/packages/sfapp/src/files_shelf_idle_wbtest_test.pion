@@ -1,0 +1,211 @@
+import "codec"
+import "collections"
+import "core"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "utf16"
+
+// The files' page left at rest (put on the root's shelf as another place is gone to, or under a page pushed over it)
+// asks nothing of the core and wakes no frame: its tabs' segmented indicator (comma_ui's segmented_indicator_node,
+// under Comma's look) sleeps with it. Over the app's own client of its core (sffixture's round_trip_again, wired as
+// the shipped app wires it: wire_core_client), with the prefs' features a device on the test channel has on and two
+// of the files' tabs kept (filesTabs): what the client sends the core once the app is at rest is counted, frame by
+// frame. An indicator that ran its frame hook while asleep (reading what it shows each frame, and asking for the next
+// one where it found no rect) subscribed to and let go of `filesTabs` and `stations` again on every frame.
+
+///|
+/// What the client sent the made-up core (round_trip_again's `heard`) from `from` on: its subscriptions to `filesTabs`,
+/// to `stations`, all its subscriptions and all its unsubscriptions.
+fn fsi_sent(heard : Array[String], from : Int) -> (Int, Int, Int, Int) {
+  let mut files_tabs = 0
+  let mut stations = 0
+  let mut subs = 0
+  let mut unsubs = 0
+  for i in from..<heard.length() {
+    let h = heard[i]
+    guard h.starts_with("out ") else { continue }
+    let j = match codec::parse_json(utf16::exact_view(h, start=4)) { Ok(v) => v, Err(_) => continue }
+    guard j is codec::Json::Object(m) else { continue }
+    match (m.get("subscribe"), m.get("unsubscribe")) {
+      (Some(codec::Json::Object(t)), _) => {
+        subs = subs + 1
+        match t.get("topic") {
+          Some(codec::Json::String("filesTabs")) => files_tabs = files_tabs + 1
+          Some(codec::Json::String("stations")) => stations = stations + 1
+          _ => ()
+        }
+      }
+      (_, Some(_)) => unsubs = unsubs + 1
+      _ => ()
+    }
+  }
+  (files_tabs, stations, subs, unsubs)
+}
+
+///|
+/// The app opened over the made-up core of `home` with the features of a device on the test channel on (Comma's look
+/// among them), two files' tabs kept, answered through the app's own client as the shipped app wires it.
+fn fsi_open(w : Double, h : Double, platform : Int, heard : Array[String]) -> (ui::Tester, sfbase::Source, () -> Unit) {
+  new_run()
+  let base = sffixture::fixture("home")
+  // (two tabs, the one shown split: what files-split keeps, so the files' page shows its tabs)
+  (sfbase::made().browse_prefs)(codec::Json::Object(collections::ordered_map_from_array([("filesTabs", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::String((sfbase::made().split_tabs)().stringify()))])))])))
+  let patched : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    if name != "prefs" { return got }
+    let m : collections::OrderedMap[String, codec::Json] = match got.value {
+      Some(codec::Json::Object(o)) => o.copy()
+      _ => collections::ordered_map_new()
+    }
+    let feats : collections::OrderedMap[String, codec::Json] = match m.get("features") {
+      Some(codec::Json::Object(f)) => f.copy()
+      _ => collections::ordered_map_new()
+    }
+    for k in ["commaLook", "inbox", "remote", "board", "barTiming", "track"] {
+      feats.set(k, codec::Json::True)
+    }
+    m.set("features", codec::Json::Object(feats))
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)) }
+  } }
+  let src : sfbase::Source = sfbase::Source::{
+    ..sffixture::round_trip_again(patched, 1.0, heard=fn(x) { heard.push(x) }),
+    reads_ahead: fn() { true },
+    swr_views: fn() { true },
+    gates_opens: fn() { true },
+  }
+  let unwire = wire_core_client(core::client, src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, window_inset=platform == 0, corners_held=false, loc="src/sfapp/files_shelf_idle_wbtest_test.pion:1@stillfail")
+  t.motion_unjudged(true)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !sf::comma_look_now() { panic("Comma's look not on: the gate would pass over the other look") }
+  (t, src, unwire)
+}
+
+///|
+fn fsi_go(t : ui::Tester, place : String) -> Unit {
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::go_place(place, kept=true) |> ignore })
+  t.run_for(ui::move_most_ms * 3.0)
+}
+
+///|
+fn fsi_top() -> sfbase::Page {
+  signals::untracked(fn() { sfbase::app.nav.top() })
+}
+
+///|
+/// 对话 at the stack's root (the wide frame may show a chat of it over it).
+fn fsi_on_home() -> Unit {
+  let pages = signals::untracked(fn() { sfbase::app.nav.pages() })
+  if pages.is_empty() || pages[0] != .Home {
+    panic("对话 not opened: " + collections::arr_map(pages, sfbase::page_kind).join(", "))
+  }
+}
+
+///|
+/// At rest: how many of `woken_frames` frames an idle host draws (something asked for them), then what the client
+/// sends the core over 60 frames drawn. (对话's own page may still ask for frames of its own: there only what is sent
+/// is held to none.)
+fn fsi_rest(t : ui::Tester, heard : Array[String], woken_frames : Int) -> (Int, (Int, Int, Int, Int)) {
+  let mut woken = 0
+  for _ in 0..<woken_frames {
+    if t.frame_as_host() { woken = woken + 1 }
+  }
+  let from = heard.length()
+  for _ in 0..<60 {
+    t.frame()
+  }
+  (woken, fsi_sent(heard, from))
+}
+
+///|
+fn fsi_held(tag : String, woken : Int, sent : (Int, Int, Int, Int), wakes : Bool) -> Unit {
+  let (files_tabs, stations, subs, unsubs) = sent
+  let said = "\{tag}: \{woken} frames woken, over 60 frames filesTabs \{files_tabs}, stations \{stations}, subscribe \{subs}, unsubscribe \{unsubs}"
+  ui::log("files shelf idle " + said)
+  if (wakes && woken != 0) || files_tabs != 0 || stations != 0 || subs != 0 || unsubs != 0 {
+    panic(said)
+  }
+}
+
+///|
+fn fsi_files(t : ui::Tester, tag : String) -> Unit {
+  fsi_go(t, "files")
+  if fsi_top() != .Files { panic("\{tag}: 文件 not opened") }
+}
+
+///|
+test "files_shelf_idle: 1280×811 文件 → 工作站, 文件 on the shelf asks nothing and wakes no frame" {
+  let heard : Array[String] = []
+  let (t, _src, unwire) = fsi_open(1280.0, 811.0, 0, heard)
+  fsi_files(t, "文件 → 工作站")
+  fsi_go(t, "stations")
+  if fsi_top() != .Place("stations") { panic("工作站 not opened") }
+  if signals::untracked(fn() { sfbase::app.nav.shelved(.Files) }) is Option::None { panic("文件 not on the root's shelf") }
+  let (woken, sent) = fsi_rest(t, heard, 20)
+  fsi_held("1280×811 文件 → 工作站", woken, sent, true)
+  unwire()
+  ui::run_let_go()
+}
+
+///|
+test "files_shelf_idle: 1280×811 文件 → 对话, 文件 on the shelf asks nothing" {
+  let heard : Array[String] = []
+  let (t, _src, unwire) = fsi_open(1280.0, 811.0, 0, heard)
+  fsi_files(t, "文件 → 对话")
+  fsi_go(t, "chats")
+  fsi_on_home()
+  if signals::untracked(fn() { sfbase::app.nav.shelved(.Files) }) is Option::None { panic("文件 not on the root's shelf") }
+  let (woken, sent) = fsi_rest(t, heard, 20)
+  fsi_held("1280×811 文件 → 对话", woken, sent, false)
+  unwire()
+  ui::run_let_go()
+}
+
+///|
+test "files_shelf_idle: 692×763 Android 文件 → 对话, 文件 on the shelf asks nothing" {
+  let heard : Array[String] = []
+  let (t, _src, unwire) = fsi_open(692.0, 763.0, 2, heard)
+  fsi_files(t, "Android 文件 → 对话")
+  fsi_go(t, "chats")
+  fsi_on_home()
+  if signals::untracked(fn() { sfbase::app.nav.shelved(.Files) }) is Option::None { panic("文件 not on the root's shelf") }
+  let (woken, sent) = fsi_rest(t, heard, 20)
+  fsi_held("692×763 Android 文件 → 对话", woken, sent, false)
+  unwire()
+  ui::run_let_go()
+}
+
+///|
+test "files_shelf_idle: 1280×811 文件 under 设置 pushed over it asks nothing and wakes no frame" {
+  let heard : Array[String] = []
+  let (t, _src, unwire) = fsi_open(1280.0, 811.0, 0, heard)
+  fsi_files(t, "文件 → 设置")
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::app.nav.push(.Setting(.Appearance)) })
+  t.run_for(ui::move_most_ms * 3.0)
+  if fsi_top() != .Setting(.Appearance) { panic("设置 not pushed") }
+  if signals::untracked(fn() { sfbase::app.nav.pages() })[0] != .Files { panic("文件 not under 设置") }
+  let (woken, sent) = fsi_rest(t, heard, 20)
+  fsi_held("1280×811 文件 under 设置", woken, sent, true)
+  unwire()
+  ui::run_let_go()
+}
+
+///|
+test "files_shelf_idle: 1280×811 文件 → 对话 → 文件 → 工作站, woken from the shelf and left again, asks nothing and wakes no frame" {
+  let heard : Array[String] = []
+  let (t, _src, unwire) = fsi_open(1280.0, 811.0, 0, heard)
+  fsi_files(t, "文件 → 对话 → 文件 → 工作站")
+  fsi_go(t, "chats")
+  fsi_on_home()
+  fsi_files(t, "文件 taken back")
+  fsi_go(t, "stations")
+  if fsi_top() != .Place("stations") { panic("工作站 not opened") }
+  if signals::untracked(fn() { sfbase::app.nav.shelved(.Files) }) is Option::None { panic("文件 not on the root's shelf") }
+  let (woken, sent) = fsi_rest(t, heard, 20)
+  fsi_held("1280×811 文件 → 对话 → 文件 → 工作站", woken, sent, true)
+  unwire()
+  ui::run_let_go()
+}

@@ -10,16 +10,67 @@ import "view"
 // Generic meter atoms as nodes of a page made once (fill_chip_node, dials_node, and their JSON/box helpers).
 
 ///|
+/// The tone a compact allowance chip is drawn in by what is left of its window: green from 40, amber from 15, red under
+/// it (`tone-green`, `tone-amber`, `tone-red`, what `fill_chip_node`'s `level` takes for the account pool's colours).
+pub fn chip_tone_level(left : Int) -> String {
+  if left >= 40 {
+    "tone-green"
+  } else if left >= 15 {
+    "tone-amber"
+  } else {
+    "tone-red"
+  }
+}
+
+///|
+/// The fill of a chip of tone `level` (chip_tone_level's) in the light palette or the dark, the chip's words 4.5 to 1 on
+/// it at least; none where it is no tone.
+fn chip_tone_fill(t : Theme, level : String) -> Option[Int64] {
+  match level {
+    "tone-green" => Some(if t.dark { 0x297D4AFFL } else { 0x74CF93FFL })
+    "tone-amber" => Some(if t.dark { 0x976417FFL } else { 0xF2B661FFL })
+    "tone-red" => Some(if t.dark { 0xB04848FFL } else { 0xEF9090FFL })
+    _ => Option::None
+  }
+}
+
+///|
+/// What a chip that waits to fill again is written in: the theme's red, a deeper one in Comma's light look, whose red is
+/// 3.8 to 1 on the chip's own red ground.
+fn chip_refill_ink(t : Theme) -> Int64 {
+  if comma_look_set.untracked() && !t.dark { 0xB42318FFL } else { t.p.red }
+}
+
+///|
+/// The ground of a chip of tone `level` where it is not filled: its fill's own faint, never a grey but for one of a while ago.
+fn chip_tone_slot(t : Theme, level : String) -> Option[Int64] {
+  match level {
+    "tone-green" => Some(if t.dark { 0x16291DFFL } else { 0xDCF1E3FFL })
+    "tone-amber" => Some(if t.dark { 0x2C2214FFL } else { 0xFBEBD3FFL })
+    "tone-red" => Some(if t.dark { 0x2E1A1AFFL } else { 0xFBE0E0FFL })
+    "old" => Some(t.p.neutral_bg)
+    _ => Option::None
+  }
+}
+
+///|
+/// `look`, a chip's words or a dial's figure, in the muted ink where what it says is of a while ago (`level` old).
+fn chip_aged(look : ui::TextStyle, level : String) -> ui::TextStyle {
+  if level == "old" { look.then(ui::text_style(color=.Muted)) } else { look }
+}
+
+///|
 /// A fill chip (fill_chip's, as a node) in `parent`: on the neutral ground, filled from the left as far as `fill` (0–100)
-/// says now, grey while `level` is ok, faintly the level's colour once it is not; `mark` and `words` in the text's
+/// says now, grey while `level` is ok (its words muted too where it is old), faintly the level's colour once it is not; `mark` and `words` in the text's
 /// colour; `small` a lower one. `said` (what is left and when it fills again) over it while it is pointed at, in `tips`.
 /// In a page's bones, one piece. Never squeezed, but `squeezes`: given way to its row where that has not the room for it
 /// left, its figure cut short with an ellipsis (meter_chips_brief_node's, the old line's `keep`). When `in_place` is
 /// true, configures `parent` itself as the chip box instead of allocating a nested wrapper box (for keyed `each` slots
 /// that already own a dedicated `View`).
 
-pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> String, mark : () -> String, words : () -> String, small? : Bool, label_muted? : Bool, refill? : () -> Bool, said? : () -> String, tips? : TipLayer, tips_within? : Bool, squeezes? : Bool, in_place? : Bool, loc~ : String = "") -> view::View {
+pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> String, mark : () -> String, words : () -> String, small? : Bool, toned? : Bool, label_muted? : Bool, refill? : () -> Bool, said? : () -> String, tips? : TipLayer, tips_within? : Bool, squeezes? : Bool, in_place? : Bool, loc~ : String = "") -> view::View {
   let small = match small { Some(v) => v, None => false }
+  let toned = match toned { Some(v) => v, None => false }
   let label_muted = match label_muted { Some(v) => v, None => false }
   let tips_within = match tips_within { Some(v) => v, None => false }
   let squeezes = match squeezes { Some(v) => v, None => false }
@@ -80,6 +131,10 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
     }
     // (its fill a plain rectangle cut along the chip's corners, its end square where it stops)
     b.clips(.Is(true), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
+    // (a toned chip's ground the faint of its tone, its fill the tone's own)
+    if toned {
+      b.ground(.By(fn() { if is_refill() { 0L } else { chip_tone_slot(theme(), level()).unwrap_or(0L) } }), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
+    }
     b.box(fn(x) {
       x
       .over_at(.Is((Some(0.0), Some(0.0), Option::None, Some(0.0))), loc="src/controls/meter_atoms_node.pion@ui")
@@ -89,6 +144,8 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
         let t = theme()
         if is_refill() {
           over(t.p.card, t.p.red_bg)
+        } else if chip_tone_fill(t, level()) is Some(c) {
+          c
         } else {
           let lv = level()
           let tint = if lv == "amber" || lv == "red" {
@@ -109,12 +166,12 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
     // (a mark run on into its words, 磁盘剩 420 G, one line of words, never two touching)
     let joined = fn() { !is_refill() && !label_muted && chip_joined(mark(), words()) }
     let k = words_node(b, fn() { if joined() { "" } else { mark() } }, fn() {
-      if is_refill() { chip_refill_label_text } else if label_muted { chip_label_text } else { chip_text }
+      if is_refill() { chip_refill_label_text.then(ui::text_style(color=.Data(chip_refill_ink(theme())))) } else { chip_aged(if label_muted { chip_label_text } else { chip_text }, level()) }
     }, loc="src/controls/meter_atoms_node.pion@ui")
     match refill {
       Some(_) =>
       b.each(at_once=true, fn() { if is_refill() { [0] } else { [] } }, fn(i) { i }, fn(x, _) {
-        let ic = icon_node(x, "refresh", icon_sz, view::Live::By(fn() { theme().p.red }), loc="src/controls/meter_atoms_node.pion@ui")
+        let ic = icon_node(x, "refresh", icon_sz, view::Live::By(fn() { chip_refill_ink(theme()) }), loc="src/controls/meter_atoms_node.pion@ui")
         if squeezes {
           ic.shrink(view::Live::Is(0.0), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
         }
@@ -122,7 +179,7 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
       Option::None => ()
     }
     let f = words_node(b, fn() { if joined() { mark() + words() } else { words() } }, fn() {
-      if is_refill() { chip_refill_text } else { chip_text }
+      if is_refill() { chip_refill_text.then(ui::text_style(color=.Data(chip_refill_ink(theme())))) } else { chip_aged(chip_text, level()) }
     }, loc="src/controls/meter_atoms_node.pion@ui")
     // (squeezed where it may be: its figure cut short with an ellipsis, as the old line's chips kept to the last are;
     // else whole, its mark and figure never squeezed over each other, so a line short of the room for it gives it
@@ -257,6 +314,7 @@ fn dial_node(d : view::View, dial : () -> Option[Dial], detail : () -> Option[St
     match now().level {
       "amber" | "warn" => t.p.warn_ink
       "red" => t.p.red
+      "old" => alpha(t.p.muted, chip_fill_share)
       _ => t.p.green
     }
   }, loc="src/controls/meter_atoms_node.pion@ui")
@@ -282,7 +340,8 @@ fn dial_node(d : view::View, dial : () -> Option[Dial], detail : () -> Option[St
     |> ignore
   }
   // (the figure and its unit one line's runs: the unit on the figure's baseline)
-  let number = fn() { if low() { dl_number.then(ui::text_style(color=.Data(ink()))) } else { dl_number } }
+  let old_now = signals::computed(fn(_) { now().level == "old" }, loc="src/controls/meter_atoms_node.pion@ui")
+  let number = fn() { if low() { dl_number.then(ui::text_style(color=.Data(ink()))) } else { chip_aged(dl_number, if old_now.get() { "old" } else { "" }) } }
   d.box(made_for=loc, fn(w) {
     w
     .words_runs(.By(fn() {
@@ -374,10 +433,15 @@ pub fn chip_str(v : Option[codec::Json], key : String) -> String {
 ///|
 /// What is left (0–100) of a window or a meter (`left`).
 pub fn chip_left(v : Option[codec::Json]) -> Int {
-  let n = match chip_field(v, "left") {
+  chip_left_in(match chip_field(v, "left") {
     Some(codec::Json::Number(x, _)) => x.to_int()
     _ => 0
-  }
+  })
+}
+
+///|
+/// What is left as a chip shows it: 0–100.
+pub fn chip_left_in(n : Int) -> Int {
   if n < 0 {
     0
   } else if n > 100 {

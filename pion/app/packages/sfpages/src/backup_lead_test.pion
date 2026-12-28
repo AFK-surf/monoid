@@ -1,0 +1,13 @@
+///|
+/// The backup page's words of what it is for stand clear of its first section, as every page's lead does, wide and narrow.
+test "the backup page's lead stands clear of the section under it" {
+  for item in [(390.0, 2), (1280.0, 0)] {
+    let (width, platform) = item
+    let t = setting_tester(.Backup, width, platform=platform, mode="settings-backup", h=2600.0)
+    t.run_for(ui::move_most_ms)
+    let (_, ly, _, lh) = collections::opt_unwrap(t.rect_of(sf::t("web-pages.backup.description")))
+    let (_, sy, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-pages.backup.stations.title")))
+    let room = sy - (ly + lh)
+    if room < 12.0 { panic("\{width.to_int()}: the section is \{room.to_int()} under the lead") }
+  }
+}

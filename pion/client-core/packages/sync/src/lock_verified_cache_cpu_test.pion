@@ -1,0 +1,283 @@
+// A workspace's lock read again on the paths a lock's heads or chain told wake (`own_locks_now`,
+// `personal_vouchers`, `verified_workspace_chain`, a kept lock loaded, `hand_over_may`, `statement_listed`,
+// `personal_aside_holds`) checks each signature once a core: through the core's one strict cache
+// (`ClientCore::verified_lock_crypto`), never again as the same chain is folded, and a tampered entry is refused all
+// the same. Every check is a `panic` of its own.
+
+import "base_codec"
+import "crypto"
+import "form"
+import "lock"
+
+fn lvc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("lock_verified_cache_cpu: " + msg)
+  }
+}
+
+/// `e` with its `at` written over after it was signed (a field the hash covers: its signature no longer holds).
+fn lvc_tampered(e : form::Json) -> form::Json {
+  match e {
+    form::Json::Obj(fs) => {
+      let out : Array[(String, form::Json)] = []
+      for f in fs {
+        out.push(if f.0 == "at" { ("at", form::Json::Num(7.0)) } else { f })
+      }
+      form::Json::Obj(out)
+    }
+    other => other
+  }
+}
+
+/// A P-256 secret of the test's own (`n` in its last bytes) and its `p256:` key id.
+fn lvc_p256(n : Int) -> (Bytes, String) {
+  let secret = Bytes::new(32)
+  secret[0] = 0x11 as Byte
+  secret[30] = ((n >> 8) & 0xFF) as Byte
+  secret[31] = (n & 0xFF) as Byte
+  match crypto::p256_public_key(secret) {
+    Ok(point) => (secret, "p256:" + base_codec::base64url_encode(point))
+    Err(_) => panic("p256 key")
+  }
+}
+
+/// An entry of `ws` after `prev`, signed ES256 (raw r‖s) by the P-256 `secret` of `key`.
+fn lvc_p256_entry(secret : Bytes, key : String, ws : String, seq : Int, prev : String, kind : String, body : form::Json) -> form::Json {
+  let fs : Array[(String, form::Json)] = [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(seq.to_double())), ("prev", form::Json::Str(prev)),
+    ("at", form::Json::Num(1.0)), ("kind", form::Json::Str(kind)), ("body", body),
+  ]
+  let h = match lock::entry_hash(form::Json::Obj(fs), native_lock_crypto()) {
+    Ok(x) => x
+    Err(_) => panic("p256 entry hash")
+  }
+  let msg = match lock_signed_bytes(h) {
+    Some(m) => m
+    None => panic("p256 signed bytes")
+  }
+  let raw = match crypto::p256_sign_es256(secret, msg) {
+    Ok(r) => r
+    Err(_) => panic("p256 sign")
+  }
+  fs.push(("sig", form::Json::Obj([("key", lw_s(key)), ("alg", lw_s("ES256")), ("sig", lw_s(base_codec::base64url_encode(raw)))])))
+  form::Json::Obj(fs)
+}
+
+/// A workspace chain of `ws`: its genesis, `n` more app devices of alice's each put in by her Mac (Ed25519), and `p`
+/// devices with P-256 keys, each put in by her Mac and saying its label again by its own key (ES256).
+fn lvc_chain(n : Int, ws : String = LW_WS, p : Int = 0, from : Int = 0) -> Array[form::Json] {
+  let k = lw_keys()
+  let chain = [lw_genesis(k, ws)]
+  let dev = fn(id : String, label : String, key : String) -> form::Json {
+    form::Json::Obj([("id", lw_s(id)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s(label)), ("sign_key", lw_s(key))])
+  }
+  for i in 0..<n {
+    let tail = chain[chain.length() - 1]
+    let id = lw_pub_hex(lw_seed(1200 + from + i))
+    chain.push(lw_entry(k.a1_sign, ws, chain.length(), Some(lw_hash(tail)), 1.0, "device", dev(id, "Device " + i.to_string(), ed25519_key_id(lw_seed(1300 + from + i)))))
+  }
+  for i in 0..<p {
+    let (secret, key) = lvc_p256(from + i + 1)
+    let id = lw_pub_hex(lw_seed(1500 + from + i))
+    let tail = chain[chain.length() - 1]
+    chain.push(lw_entry(k.a1_sign, ws, chain.length(), Some(lw_hash(tail)), 1.0, "device", dev(id, "Key " + i.to_string(), key)))
+    let put = chain[chain.length() - 1]
+    chain.push(lvc_p256_entry(secret, key, ws, chain.length(), lw_hash(put), "device", dev(id, "Key " + i.to_string() + " again", key)))
+  }
+  chain
+}
+
+test "lock verified cache cpu: a workspace's lock read again on every path a head told wakes checks no signature twice" {
+  let w = pr_world("lvc-once", lw_seed(1101), true)
+  let chain = lvc_chain(30, p=2)
+  let root = lw_hash(chain[0])
+  match w.core.apply_lock_chain(chain, root) {
+    Ok(_) => ()
+    Err(e) => panic("apply: " + e)
+  }
+  let held = w.core.lock_kept_entries_for(LW_WS)
+  lvc_must(held.length() == chain.length(), "the chain is kept: " + held.length().to_string())
+  let v = w.core.lock_writes.verified
+  // (forgotten here, the next read checks each signature once more, through the core's cache)
+  v.forget_here()
+  let before = v.count
+  let first = match w.core.own_locks_now() {
+    Some(ls) => ls
+    None => panic("own locks")
+  }
+  lvc_must(first.length() == 1 && first[0].ws == LW_WS, "the workspace's lock is the person's own")
+  lvc_must(first[0].own.device_ids.length() >= 32, "every device of hers stands: " + first[0].own.device_ids.length().to_string())
+  let checked = v.count - before
+  lvc_must(checked >= chain.length(), "each signature checked once through the cache: " + checked.to_string())
+  // (read again, and by the vouchers, the chain verified, the kept lock loaded, the hand-over: none checked again)
+  let warm = v.count
+  for _ in 0..<3 {
+    lvc_must(w.core.own_locks_now().is_some(), "own locks again")
+    let _ = w.core.personal_own_locks()
+    let _ = w.core.personal_vouchers()
+  }
+  lvc_must(v.count == warm, "own locks and vouchers read again check nothing: " + (v.count - warm).to_string())
+  let now = w.rt.now().to_double() / 1000.0
+  lvc_must(verified_workspace_chain(LW_WS, held, now, c=w.core.verified_lock_crypto()) == Some(root), "the chain holds")
+  lvc_must(v.count == warm, "the chain verified again checks nothing")
+  match w.core.load_lock_slot_from_db(LW_WS) {
+    Ok(slot) => lvc_must(slot.lock_state.is_some() && !slot.lock_corrupt, "the kept lock loads")
+    Err(e) => panic("load: " + e)
+  }
+  lvc_must(v.count == warm, "the kept lock loaded checks nothing again")
+  lvc_must(hand_over_may(held, "u-alice", 0.0, now, c=w.core.verified_lock_crypto()) == hand_over_may(held, "u-alice", 0.0, now), "the hand-over as the uncached rules say")
+  lvc_must(v.count == warm, "the hand-over checks nothing again")
+  // (each answer the same as the uncached rules give)
+  let own = own_standings_of(held, "u-alice", now.floor(), c=w.core.verified_lock_crypto())
+  let plain = own_standings_of(held, "u-alice", now.floor())
+  lvc_must(own.device_ids == plain.device_ids, "standings as the uncached rules say")
+  // (a tampered entry is refused all the same, its signature found wanting once)
+  let bad = held.copy()
+  bad[5] = lvc_tampered(bad[5])
+  lvc_must(verified_workspace_chain(LW_WS, bad, now, c=w.core.verified_lock_crypto()).is_none(), "a tampered chain is refused")
+  lvc_must(verified_workspace_chain(LW_WS, bad, now, c=w.core.verified_lock_crypto()).is_none(), "and refused again")
+  lvc_must(own_standings_of(bad, "u-alice", now.floor(), c=w.core.verified_lock_crypto()).device_ids.length() == 0, "a tampered chain stands nobody")
+  lvc_must(!hand_over_may(bad, "u-alice", 0.0, now, c=w.core.verified_lock_crypto()), "a tampered chain is handed over by nobody")
+  let es256 = held.copy()
+  es256[es256.length() - 1] = lvc_tampered(es256[es256.length() - 1])
+  lvc_must(verified_workspace_chain(LW_WS, es256, now, c=w.core.verified_lock_crypto()).is_none(), "a tampered ES256 entry is refused")
+  let forged = held.copy()
+  forged[0] = lvc_tampered(forged[0])
+  lvc_must(verified_workspace_chain(LW_WS, forged, now, c=w.core.verified_lock_crypto()).is_none(), "a tampered genesis is refused")
+}
+
+test "lock verified cache cpu: an entry kept aside of the person's lock is checked once under a person's lock's rules" {
+  let pseed = lw_seed(1111)
+  let w = pr_world("lvc-aside", pseed, true)
+  let g = pl_genesis(pseed, None)
+  let e1 = pr_device(pseed, "u-alice", 1, lw_hash(g), lw_seed(1112), 1113)
+  let below : Map[String, Bool] = Map::new()
+  below.set(lw_hash(g), true)
+  let pc = w.core.verified_person_crypto()
+  let v = w.core.lock_writes.verified
+  v.forget_here()
+  let before = v.count
+  lvc_must(personal_aside_holds(e1, "u-alice", below, pc), "the entry holds")
+  lvc_must(v.count == before + 1, "its signature checked once: " + (v.count - before).to_string())
+  lvc_must(personal_aside_holds(e1, "u-alice", below, pc), "and again")
+  lvc_must(v.count == before + 1, "not checked again")
+  lvc_must(!personal_aside_holds(lvc_tampered(e1), "u-alice", below, pc), "a tampered one is refused")
+  lvc_must(!personal_aside_holds(lvc_tampered(e1), "u-alice", below, pc), "and refused again")
+  lvc_must(!personal_aside_holds(e1, "u-bob", below, pc), "another person's is not taken")
+  // (an ES256 signature a workspace lock takes is not a person's lock's: never taken aside)
+  let (secret, key) = lvc_p256(77)
+  let es = lvc_p256_entry(secret, key, lock::person_ws("u-alice"), 1, lw_hash(g), "device", form::Json::Obj([
+    ("key", lw_s(key)), ("id", lw_s(lw_pub_hex(lw_seed(1114)))), ("label", lw_s("Alice Key")),
+  ]))
+  lvc_must(personal_aside_holds(es, "u-alice", below, w.core.verified_lock_crypto()), "the ES256 entry is well signed")
+  lvc_must(!personal_aside_holds(es, "u-alice", below, pc), "but an ES256 entry of a person's lock is refused")
+}
+
+test "lock verified cache cpu: a moved workspace's chain read for its statements is checked once" {
+  let w = mw_world("lvc-statements", [mv_st()], [mv_st()])
+  let logs = match w.core.moved_logs_of(LW_WS, false) {
+    Ok(l) => l
+    Err(e) => panic(e)
+  }
+  let bodies = match w.core.moved_bodies_held(LW_WS) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+  let all : Array[Array[form::Json]] = []
+  for l in logs {
+    all.push(l.1)
+  }
+  let v = w.core.lock_writes.verified
+  v.forget_here()
+  let before = v.count
+  // (the roster read uncached, so what the cache counts is the moved chain's fold alone)
+  let first = statement_listed(LW_WS, w.fx.root, all, bodies, native_person_crypto(), Some(w.fx.chain), lc=w.core.verified_lock_crypto())
+  lvc_must(first.is_some(), "listed")
+  let checked = v.count - before
+  lvc_must(checked > 0, "the moved chain checked through the cache")
+  let again = statement_listed(LW_WS, w.fx.root, all, bodies, native_person_crypto(), Some(w.fx.chain), lc=w.core.verified_lock_crypto())
+  lvc_must(v.count == before + checked, "read again it checks nothing: " + (v.count - before - checked).to_string())
+  let plain = statement_listed(LW_WS, w.fx.root, all, bodies, native_person_crypto(), Some(w.fx.chain))
+  match (first, again, plain) {
+    (Some(a), Some(b), Some(c)) => lvc_must(a.member_order == b.member_order && a.member_order == c.member_order && a.stations == c.stations && a.newest == c.newest, "listed as the uncached rules list")
+    _ => panic("listed each time")
+  }
+}
+
+test "lock verified cache cpu: the live devices of the person's own lock are the pin's, made again as the pin moves" {
+  let pseed = lw_seed(1121)
+  let w = pr_world("lvc-live", pseed, true)
+  let g = pl_genesis(pseed, None)
+  let e1 = pr_device(pseed, "u-alice", 1, lw_hash(g), lw_seed(1122), 1123)
+  pl_pin(w.core, [g, e1])
+  let folded = fn(es : Array[form::Json]) -> Array[String] {
+    let out : Array[String] = []
+    match lock::fold_person(es, "u-alice", native_person_crypto()) {
+      Ok(p) => {
+        let ks = p.devices.keys()
+        for i in 0..<ks.length() {
+          match p.devices.get(ks[i]) {
+            Some(d) => out.push(d.id)
+            None => ()
+          }
+        }
+      }
+      Err(_) => ()
+    }
+    out
+  }
+  let ids_of = fn(m : Map[String, Bool]) -> Array[String] {
+    let out : Array[String] = []
+    for k in m.keys() {
+      out.push(k)
+    }
+    out.sort()
+    out
+  }
+  let want1 = folded([g, e1])
+  want1.sort()
+  lvc_must(want1.length() == 2, "two devices pinned")
+  lvc_must(ids_of(w.core.personal_live_base_ids("u-alice")) == want1, "the pin's devices")
+  let v = w.core.lock_writes.verified
+  let warm = v.count
+  for _ in 0..<3 {
+    let _ = w.core.personal_live_base_ids("u-alice")
+  }
+  lvc_must(v.count == warm, "read again from the pin, nothing checked")
+  // (the pin moves: a third device is live at once)
+  let e2 = pr_device(pseed, "u-alice", 2, lw_hash(e1), lw_seed(1124), 1125)
+  pl_pin(w.core, [g, e1, e2])
+  let want2 = folded([g, e1, e2])
+  want2.sort()
+  lvc_must(want2.length() == 3 && ids_of(w.core.personal_live_base_ids("u-alice")) == want2, "the moved pin's devices")
+  // (another person's: folded as ever, of what is pinned, none)
+  lvc_must(w.core.personal_live_base_ids("u-bob").length() == 0, "another person has none here")
+}
+
+test "lock verified cache cpu: a pairing timer says its name as it fires, each once, let go of as it is taken" {
+  let w = pr_world("lvc-timer-who", lw_seed(1131), true)
+  let _ = w.core.take_timer_who()
+  let ran : Array[Int] = [0]
+  w.core.pair_after(0, "own lock", fn() -> Unit { ran[0] += 1 })
+  w.core.pair_after(0, "own lock", fn() -> Unit { ran[0] += 1 })
+  w.core.pair_after(5, "pair deadline", fn() -> Unit { ran[0] += 1 })
+  lvc_must(w.core.take_timer_who() == "", "nothing said before it fires")
+  w.rt.advance(0)
+  lvc_must(ran[0] == 2 && w.core.take_timer_who() == "own lock", "the name once for both")
+  lvc_must(w.core.take_timer_who() == "", "let go of as taken")
+  w.rt.advance(5)
+  lvc_must(ran[0] == 3 && w.core.take_timer_who() == "pair deadline", "the next timer's alone")
+  w.core.note_timer_who("a")
+  w.core.note_timer_who("own lock")
+  w.core.note_timer_who("a")
+  lvc_must(w.core.take_timer_who() == "a+own lock", "joined, each once")
+  let sb = StringBuilder::new()
+  for _ in 0..<200 {
+    sb.write_string("x")
+  }
+  let long = sb.to_string()
+  w.core.note_timer_who(long)
+  w.core.note_timer_who("b")
+  let said = w.core.take_timer_who()
+  lvc_must(said.length() == 96, "bounded: " + said.length().to_string())
+}

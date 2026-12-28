@@ -1,0 +1,23 @@
+import "codec"
+import "core_bus"
+
+test "a chat's things told as a struct are read as their JSON is: each kind's list, how many there are, a file as an attachment" {
+  let row = fn(key : String, file : String) -> String {
+    "{\"key\":\"" + key + "\",\"seq\":1,\"by\":\"B\",\"url\":\"\",\"site\":\"\",\"title\":\"\",\"repository\":\"\",\"number\":5,\"count\":2,\"state\":\"open\",\"checksFailed\":2,\"createdAgo\":\"C\",\"updatedAgo\":\"E\",\"file\":" + file + "}"
+  }
+  let file = "{\"name\":\"M\",\"path\":\"P\",\"size\":8,\"width\":9,\"height\":10,\"thumbhash\":\"H\",\"owner\":\"O\",\"upload\":\"U\",\"duration\":7,\"frames\":6,\"held\":true}"
+  let text = "{\"whole\":true,\"counts\":{\"media\":1,\"files\":2,\"links\":3,\"pulls\":4},\"files\":[" + row("f", file) + "],\"links\":[" + row("l", "null") + "],\"pulls\":[" + row("p", "null") + "]," +
+  "\"mediaDays\":[{\"day\":\"D\",\"groups\":[{\"clock\":\"12\",\"by\":\"B\",\"words\":\"w\",\"items\":[" + row("m", file) + "]}]}]}"
+  let v = wtw_read("chatThings", text, chat_things_of)
+  let kinds = ["files", "links", "pulls", "media", "other"]
+  let said : Array[String] = []
+  for k in kinds {
+    let xs = chat_things_list_of(v, k)
+    said.push(k + chat_things_count(v, k).to_string() + (if xs.length() > 0 { xs[0].key } else { "" }))
+  }
+  if said.join(" ") != "files2f links3l pulls4p media1 other0" { panic("its kinds: " + said.join(" ")) }
+  let f = chat_thing_file(chat_things_list_of(v, "files")[0])
+  if f.name != "M" || f.path != "P" || f.size != 8.0 || f.width != 9.0 || f.height != 10.0 || f.thumbhash != "H" || f.owner != "O" || f.upload != "U" || f.duration != 7.0 || f.frames != 6 || !f.held { panic("its file") }
+  if chat_thing_file(chat_things_list_of(v, "links")[0]) != attachment_of(codec::Json::Null) { panic("no file") }
+  if chat_things_list_of(Option::None, "files").length() != 0 || chat_things_count(Option::None, "files") != 0 { panic("not read") }
+}

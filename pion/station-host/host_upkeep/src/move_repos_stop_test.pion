@@ -1,0 +1,196 @@
+import "base_codec"
+import "host_runtime"
+import "proc"
+import "station_common"
+import "station_sys"
+
+// A stop as a move's git runs in the repository cache: git ends with all it started, the repository is as it was, and
+// what was begun is done from its start when asked again.
+
+fn rst_git(w : World, dir : String, args : Array[String]) -> String {
+  let all = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
+  for a in args { all.push(a) }
+  match repo_git(w, dir, all) { Ok(o) => o.trim(); Err(e) => panic(args[0] + ": " + e) }
+}
+
+// A program holding `fifo` open for whoever reads it, `first` written there: `up` said once it was read (more than a
+// pipe holds, or nothing: once a reader came), then, told to, it writes on until no reader is left, and says `gone`.
+fn rst_feeder(w : World, fifo : String, first : String) -> proc::Child {
+  let script = "trap '' PIPE\nmkfifo \"$1\"\necho made\nexec 3>\"$1\"\n[ -z \"$2\" ] || cat \"$2\" >&3\necho up\nread x\nwhile printf x >&3; do :; done 2>/dev/null\necho gone\n"
+  match proc::child_spawn(w, ["sh", "-c", script, "_", fifo, first], proc::spawn_options()) { Ok(c) => c; Err(e) => panic(e.to_string()) }
+}
+
+fn rst_said(w : World, c : proc::Child, word : String) -> Unit {
+  let mut got = ""
+  while !got.contains(word) {
+    match proc::child_read_stdout(w, c, 64) { Ok(Data(b)) => got = got + b.to_string(); _ => panic("it ended before it said " + word + ": " + got) }
+  }
+}
+
+fn rst_let_go(w : World, c : proc::Child) -> Unit {
+  proc::child_close_stdin(w, c)
+  let _ = proc::child_wait(w, c)
+  proc::child_close(w, c)
+}
+
+test "move repos stop: a bundle cut short leaves no lock and no ref changed, and is taken whole when it comes again" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let (parent, dir) = cp3_tmp_dir("rst-fetch")
+  let _ = station_sys::mkdir_p(dir)
+  let (from, to) = (dir + "/from", dir + "/to")
+  let _ = rst_git(w, dir, ["init", "-q", "-b", "main", from])
+  let _ = fs_write(w, from + "/a.txt", "one\n")
+  let _ = rst_git(w, from, ["add", "-A"])
+  let _ = rst_git(w, from, ["commit", "-q", "-m", "one"])
+  let _ = rst_git(w, dir, ["clone", "-q", from, to])
+  let _ = rst_git(w, to, ["branch", "feature"])
+  // What the other station has and no remote: bytes that do not pack small, so the pack is more than a pipe holds.
+  let sb = StringBuilder::new()
+  for _ in 0..<16000 { sb.write_string(random_hex(16)) }
+  let _ = fs_write(w, from + "/big.txt", sb.to_string())
+  let _ = rst_git(w, from, ["switch", "-q", "-c", "feature"])
+  let _ = rst_git(w, from, ["add", "-A"])
+  let _ = rst_git(w, from, ["commit", "-q", "-m", "big"])
+  let _ = rst_git(w, from, ["tag", "v1"])
+  let whole = dir + "/whole.bundle"
+  let _ = rst_git(w, from, ["bundle", "create", "-q", whole, "--branches", "--tags"])
+  let bytes = match station_sys::read_file_strict(whole) { Ok(b) => b; Err(_) => panic("no bundle") }
+  debug_assert(bytes.length() > 200000, "more than a pipe holds: " + bytes.length().to_string())
+  let half = dir + "/half"
+  debug_assert(station_sys::write_file_atomic(half, bytes.slice(0, bytes.length() - 40000)), "half of it")
+  let refs = rst_git(w, to, ["for-each-ref"])
+  let head = rst_git(w, from, ["rev-parse", "feature"])
+
+  let fifo = dir + "/fifo"
+  let feeder = rst_feeder(w, fifo, half)
+  rst_said(w, feeder, "made")
+  let stop = host_runtime::CancelToken::new()
+  let said : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { let _ = said.send(match move_repo_fetch(w, to, fifo, stop=stop) { Ok(_) => "taken"; Err(e) => e }) })
+    rst_said(w, feeder, "up")
+    host_runtime::cancel(stop)
+    debug_assert(said.recv() == Some(REPO_GIT_STOPPED), "ended by the stop")
+  })
+  let _ = proc::child_write_stdin_str(w, feeder, "\n")
+  rst_said(w, feeder, "gone")
+  rst_let_go(w, feeder)
+
+  debug_assert(rst_git(w, to, ["for-each-ref"]) == refs, "no ref changed")
+  debug_assert(rst_git(w, dir, ["-C", to, "status", "--porcelain"]) == "", "its files as they were")
+  let locks : Array[String] = []
+  rst_locks(to + "/.git", locks)
+  debug_assert(locks.length() == 0, "no lock left: " + locks.join(" "))
+  // (the next process, the same bundle)
+  let taken = move_repo_fetch(w, to, whole)
+  debug_assert(taken.is_ok(), "taken when it comes again: " + match taken { Err(e) => e; Ok(_) => "" })
+  debug_assert(rst_git(w, to, ["rev-parse", "refs/heads/feature"]) == head && rst_git(w, to, ["rev-parse", "refs/tags/v1"]) == head, "its branch and tag there")
+  debug_assert(rst_git(w, to, ["rev-parse", "refs/heads/main"]) == rst_git(w, from, ["rev-parse", "main"]), "the other branch as it is there")
+  let _ = rst_git(w, to, ["fsck", "--connectivity-only"])
+  debug_assert(!rst_there(whole), "the bundle let go of")
+  let _ = remove_tree_under_root(parent, dir)
+}
+
+fn rst_there(path : String) -> Bool { station_sys::lstat_raw(path).is_some() }
+
+fn rst_locks(dir : String, out : Array[String]) -> Unit {
+  for name in station_sys::read_dir(dir).unwrap_or([]) {
+    if name.ends_with(".lock") { out.push(dir + "/" + name) }
+    if station_sys::lstat_raw(dir + "/" + name).unwrap_or("").starts_with("dir|") { rst_locks(dir + "/" + name, out) }
+  }
+}
+
+test "move repos stop: a clone cut short is out of the cache at once, deleted by the next process, and made when asked again" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let (parent, dir) = cp3_tmp_dir("rst-clone")
+  let data = dir + "/data"
+  let _ = station_sys::mkdir_p(data)
+  let from = dir + "/from.git"
+  let work = dir + "/work"
+  let _ = rst_git(w, dir, ["init", "-q", "--bare", "-b", "main", from])
+  let _ = rst_git(w, dir, ["clone", "-q", from, work])
+  let _ = rst_git(w, work, ["commit", "-q", "--allow-empty", "-m", "one"])
+  let _ = rst_git(w, work, ["push", "-q", "origin", "HEAD:main"])
+  // The remote's side blocks as it lists its branches: the clone is under way and gets nothing.
+  let _ = station_sys::unlink(from + "/packed-refs")
+  let feeder = rst_feeder(w, from + "/packed-refs", "")
+  rst_said(w, feeder, "made")
+  let url = "file://" + from
+  let stop = host_runtime::CancelToken::new()
+  let said : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { let _ = said.send(match move_repo_clone(w, data, url, "proj", stop=stop) { Ok(_) => "made"; Err(e) => e }) })
+    rst_said(w, feeder, "up")
+    debug_assert(station_sys::read_dir(data + "/repos").unwrap_or([]).length() == 1, "what git writes")
+    host_runtime::cancel(stop)
+    debug_assert(said.recv() == Some(REPO_GIT_STOPPED), "ended by the stop")
+  })
+  let _ = proc::child_write_stdin_str(w, feeder, "\n")
+  rst_said(w, feeder, "gone")
+  rst_let_go(w, feeder)
+  let _ = station_sys::unlink(from + "/packed-refs")
+
+  debug_assert(station_sys::read_dir(data + "/repos").unwrap_or(["?"]).length() == 0, "nothing of it in the cache")
+  debug_assert(station_sys::read_dir(data + "/.retiring").unwrap_or([]).length() == 1, "it was only set aside: a stop deletes nothing")
+  debug_assert(!repo_made_here(w, data, url), "not kept as made")
+  debug_assert(clean_retiring_dir(data) == 1 && station_sys::read_dir(data + "/.retiring").unwrap_or(["?"]).length() == 0, "the next process deletes it")
+  debug_assert(move_repo_clone(w, data, url, "proj").is_ok() && repo_made_here(w, data, url), "made when asked again")
+  debug_assert(repo_clone_of(w, data, url) is Ok(Some(_)), "and it is there")
+  let _ = remove_tree_under_root(parent, dir)
+}
+
+test "move repos stop: what a process ended by force was cloning is deleted once no clone can still be making it" (w : World) {
+  station_sys::set_world(w)
+  let (parent, dir) = cp3_tmp_dir("rst-left")
+  let left = dir + "/repos/.cloning-0a1b2c3d"
+  let _ = station_sys::mkdir_p(left + "/.git/objects")
+  let now = clock_now_ms(w)
+  let sweep = fn(at : Int64) -> Unit { match upkeep_files(w, host_runtime::CancelToken::new(), dir, at, Mutex::new(0), AtomicInt::new(0)) { Ok(_) => (); Err(e) => panic(e) } }
+  sweep(now + REPO_GIT_MS.to_int64())
+  debug_assert(rst_there(left), "one that may still go on is left")
+  sweep(now + 2L * REPO_GIT_MS.to_int64() + 60000L)
+  debug_assert(!rst_there(left), "one of a process long gone is deleted")
+  let _ = remove_tree_under_root(parent, dir)
+}
+
+test "move repos stop: a clone taken back leaves its place whole, and a stop or a crash after that leaves no half of it there" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let (parent, dir) = cp3_tmp_dir("rst-drop")
+  let data = dir + "/data"
+  let _ = station_sys::mkdir_p(data)
+  let from = dir + "/from.git"
+  let _ = rst_git(w, dir, ["init", "-q", "--bare", "-b", "main", from])
+  debug_assert(move_repo_clone(w, data, from, "proj").is_ok(), "made by a move")
+
+  let kept = match fs_read(w, data + "/move/repos.json") { Ok(t) => t; Err(e) => panic(e) }
+  let stopped = host_runtime::CancelToken::new()
+  host_runtime::cancel(stopped)
+  debug_assert(move_repo_drop(w, data, from, stop=stopped) is Err(_), "none begun once the station stops")
+  debug_assert(repo_clone_of(w, data, from) is Ok(Some(_)) && repo_made_here(w, data, from), "and it is as it was")
+  // What a stop part way leaves: out of its place, half deleted, still kept as made.
+  let aside = match set_repo_aside(w, data, data + "/repos/proj") { Some(p) => p; None => panic("not set aside") }
+  let _ = station_sys::unlink(aside + "/.git/HEAD")
+  debug_assert(repo_clone_of(w, data, from) is Ok(None), "no repository there")
+  debug_assert(fs_read(w, data + "/move/repos.json") == Ok(kept), "kept as made until the drop is done")
+  debug_assert(move_repo_drop(w, data, from).is_ok() && !repo_made_here(w, data, from), "asked again, the next process ends it")
+  debug_assert(clean_retiring_dir(data) == 1, "and deletes the rest")
+  debug_assert(move_repo_clone(w, data, from, "proj").is_ok() && repo_clone_of(w, data, from) is Ok(Some(_)), "a new clone takes its place")
+  let _ = remove_tree_under_root(parent, dir)
+}
+
+test "move repos stop: the clones here are not said missing by a station that stops" (w : World) {
+  station_sys::set_world(w)
+  let (parent, dir) = cp3_tmp_dir("rst-have")
+  let _ = station_sys::mkdir_p(dir + "/repos")
+  let _ = rst_git(w, dir, ["init", "-q", dir + "/repos/one"])
+  let _ = rst_git(w, dir + "/repos/one", ["remote", "add", "origin", "https://example.com/one.git"])
+  let asked = base_codec::json_obj([("urls", station_common::json_str_arr(["https://example.com/one.git", "https://example.com/two.git"]))])
+  debug_assert(match move_repo_have(w, dir, asked) { Ok(j) => base_codec::json_stringify(j); Err(e) => e } == "{\"have\":{\"https://example.com/one.git\":true,\"https://example.com/two.git\":false}}", "one is here")
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  debug_assert(move_repo_have(w, dir, asked, stop=stop) is Err(_) && repo_clone_of(w, dir, "https://example.com/one.git", stop=stop) is Err(_), "not known")
+  let _ = remove_tree_under_root(parent, dir)
+}

@@ -2,6 +2,7 @@
 // `session-pending` waiting state clearing in `chat`, and Hermes->Pion `pending` table compatibility.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "sql"
@@ -34,7 +35,10 @@ fn lsp_chats_topic(ws : String) -> protocol::Topic {
 
 fn lsp_eval_value(core : ClientCore, id : Int64, topic : protocol::Topic) -> base_codec::Json {
   match core.evaluate_view_topic(id, topic) {
+    Some(protocol::CoreEvent::View(_, v)) => protocol::view_as_json(v)
     Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => st_json(v)
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatLetters(v))) => st_json(v)
     Some(protocol::CoreEvent::Err(_, e)) => panic("topic err: " + e.code + " " + e.message)
     Some(protocol::CoreEvent::Waiting(_)) => panic("topic waiting")
     _ => panic("topic returned none")
@@ -283,7 +287,7 @@ test "Hermes listed:true pending rows preserve listed flag and never resurrect i
     Some(protocol::CoreEvent::Err(_, e)) => panic("follow-up chat.send on new: key returned err: " + e.code + " " + e.message)
     _ => panic("follow-up chat.send on new: key returned unexpected event")
   }
-  lsp_must(core.local_outbox.queued_messages.length() == 1 && core.local_outbox.queued_messages[0].thread == 42, "follow-up chat.send must enqueue on thread 42")
+  lsp_must(core.local_outbox.queued_messages.length() == 1 && core.local_outbox.queued_messages.values()[0].thread == 42, "follow-up chat.send must enqueue on thread 42")
 
   // 5. Race case: chat-shared WITHOUT clientKey arrives BEFORE POST /sessions answers (pending_answered).
   // Must mark listed:true (NOT delete) and still allow follow-up chat.send on the "new:" key!
@@ -326,7 +330,7 @@ test "Hermes listed:true pending rows preserve listed flag and never resurrect i
     Some(protocol::CoreEvent::Err(_, e)) => panic("follow-up chat.send on new:race-55 returned err: " + e.code + " " + e.message)
     _ => panic("follow-up chat.send on new:race-55 returned unexpected event")
   }
-  lsp_must(core.local_outbox.queued_messages.length() == 2 && core.local_outbox.queued_messages[1].thread == 55, "follow-up chat.send on new:race-55 must enqueue on thread 55")
+  lsp_must(core.local_outbox.queued_messages.length() == 2 && core.local_outbox.queued_messages.values()[1].thread == 55, "follow-up chat.send on new:race-55 must enqueue on thread 55")
 
   // 6. Now archive/remove chat:c-restarted and chat:c-race -> must NEVER resurrect as ghost pending rows!
   let removed_chunk = core.events.prepare_sse_chunk([

@@ -300,50 +300,6 @@ int upkeep_lock_marker(const char *path, const char *marker) {
     return ok ? 1 : -1;
 }
 
-int upkeep_login_home(const char *parent, char id[15]) {
-    if (!parent || !parent[0] || !id) return 0;
-    wchar_t *wparent = wf_utf8_to_wide(parent);
-    if (!wparent) return 0;
-    HANDLE hdir = CreateFileW(
-        wparent,
-        FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        NULL,
-        OPEN_EXISTING,
-        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        NULL);
-    free(wparent);
-    if (hdir == INVALID_HANDLE_VALUE) return 0;
-    BY_HANDLE_FILE_INFORMATION bhfi;
-    DWORD rtag = 0;
-    int valid_dir = GetFileInformationByHandle(hdir, &bhfi) &&
-                    (bhfi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
-                    !(wf_reparse_tag(hdir, &rtag) && wf_is_name_surrogate(rtag));
-    CloseHandle(hdir);
-    if (!valid_dir) return 0;
-
-    size_t plen = strlen(parent);
-    while (plen > 0 && (parent[plen - 1] == '/' || parent[plen - 1] == '\\')) plen--;
-    char *full = (char *)malloc(plen + 1 + 16);
-    if (!full) return 0;
-    int ok = 0;
-    for (int attempt = 0; attempt < 8; ++attempt) {
-        unsigned char bytes[4];
-        if (!hn_random(bytes, sizeof(bytes))) break;
-        snprintf(id, 15, "login-%02x%02x%02x%02x", bytes[0], bytes[1], bytes[2], bytes[3]);
-        snprintf(full, plen + 1 + 16, "%.*s\\%s", (int)plen, parent, id);
-        wchar_t *wfull = wf_utf8_to_wide(full);
-        if (!wfull) break;
-        BOOL made = CreateDirectoryW(wfull, NULL);
-        DWORD err = made ? 0 : GetLastError();
-        free(wfull);
-        if (made) { ok = 1; break; }
-        if (err != ERROR_ALREADY_EXISTS) break;
-    }
-    free(full);
-    return ok;
-}
-
 int upkeep_pool_lock(const char *path) {
     if (!path || !path[0]) return -1;
     wchar_t *wp = wf_utf8_to_wide(path);
@@ -381,18 +337,6 @@ int upkeep_pool_lock(const char *path) {
     free(wpid);
     free(wp);
     return ok ? 1 : -1;
-}
-
-int upkeep_pid_gone(int pid) {
-    if (pid <= 0) return 0;
-    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
-    if (!h) {
-        return GetLastError() == ERROR_INVALID_PARAMETER ? 1 : 0;
-    }
-    DWORD code = 0;
-    BOOL ok = GetExitCodeProcess(h, &code);
-    CloseHandle(h);
-    return (ok && code != STILL_ACTIVE) ? 1 : 0;
 }
 
 int upkeep_disk_space(const char *path, int64_t *free_out, int64_t *total_out) {
@@ -1172,49 +1116,6 @@ int upkeep_rename_status(const char *from, const char *to) {
     return -1;
 }
 
-// Nanosecond-resolution regular-file fingerprint (dev:ino:size:mtimeNs:ctimeNs).
-// Returns: >0 (written length) for a regular file, 0 ONLY for ENOENT/ERROR_FILE_NOT_FOUND, -2 for non-regular file, -1 on other errors.
-int upkeep_file_fingerprint(const char *path, char *buf, int cap) {
-    if (!path || !buf || cap < 64) return -1;
-    wchar_t *wp = wf_utf8_to_wide(path);
-    if (!wp) return -1;
-    DWORD attrs = GetFileAttributesW(wp);
-    if (attrs == INVALID_FILE_ATTRIBUTES) {
-        DWORD err = GetLastError();
-        free(wp);
-        return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ? 0 : -1;
-    }
-    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
-        free(wp);
-        return -2;
-    }
-    HANDLE h = CreateFileW(wp, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    free(wp);
-    if (h == INVALID_HANDLE_VALUE) {
-        DWORD err = GetLastError();
-        return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ? 0 : -1;
-    }
-    BY_HANDLE_FILE_INFORMATION info;
-    if (!GetFileInformationByHandle(h, &info)) {
-        CloseHandle(h);
-        return -1;
-    }
-    FILE_BASIC_INFO basic;
-    if (!GetFileInformationByHandleEx(h, FileBasicInfo, &basic, (DWORD)sizeof(basic))) {
-        CloseHandle(h);
-        return -1;
-    }
-    CloseHandle(h);
-    if (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return -2;
-    uint64_t ino = ((uint64_t)info.nFileIndexHigh << 32) | (uint64_t)info.nFileIndexLow;
-    uint64_t sz = ((uint64_t)info.nFileSizeHigh << 32) | (uint64_t)info.nFileSizeLow;
-    uint64_t mtime = ((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32) | (uint64_t)info.ftLastWriteTime.dwLowDateTime;
-    uint64_t ctime = (uint64_t)basic.ChangeTime.QuadPart;
-    int n = snprintf(buf, (size_t)cap, "%lu:%llu:%llu:%llu:%llu",
-        (unsigned long)info.dwVolumeSerialNumber, (unsigned long long)ino,
-        (unsigned long long)sz, (unsigned long long)mtime, (unsigned long long)ctime);
-    return (n > 0 && n < cap) ? n : -1;
-}
 #else
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
@@ -1299,20 +1200,6 @@ int upkeep_lock_marker(const char *path, const char *marker) {
 
 #include "../../host_native/native/net.h"
 #include <stdio.h>
-int upkeep_login_home(const char *parent, char id[15]) {
-    int dir = open(parent, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (dir < 0) return 0;
-    int ok = 0;
-    for (int attempt = 0; attempt < 8; ++attempt) {
-        unsigned char bytes[4];
-        if (!hn_random(bytes, sizeof bytes)) break;
-        snprintf(id,15,"login-%02x%02x%02x%02x",bytes[0],bytes[1],bytes[2],bytes[3]);
-        if (mkdirat(dir,id,0700) == 0) { ok = 1; break; }
-        if (errno != EEXIST) break;
-    }
-    close(dir);
-    return ok;
-}
 
 // The Node task runner uses this same mkdir lock. Its reaper recognizes a
 // dead holder from pid. Only release a lock that this call acquired.
@@ -1330,12 +1217,7 @@ int upkeep_pool_lock(const char *path) {
     return ok ? 1 : -1;
 }
 
-#include <signal.h>
 #include <sys/statvfs.h>
-int upkeep_pid_gone(int pid) {
-    return pid > 0 && kill(pid,0) < 0 && errno == ESRCH;
-}
-
 int upkeep_disk_space(const char *path, int64_t *free_out, int64_t *total_out) {
     struct statvfs st;
     if (statvfs(path, &st) != 0) return -1;
@@ -2032,23 +1914,42 @@ int upkeep_rename_status(const char *from, const char *to) {
     return -1;
 }
 
-// Nanosecond-resolution regular-file fingerprint (dev:ino:size:mtimeSec.mtimeNsec:ctimeSec.ctimeNsec).
-// Returns: >0 (written length) for a regular file, 0 ONLY for ENOENT, -2 for non-regular file (e.g. symlink/dir), -1 on other errors.
-int upkeep_file_fingerprint(const char *path, char *buf, int cap) {
-    if (!path || !buf || cap < 64) return -1;
-    struct stat st;
-    if (lstat(path, &st) != 0) return errno == ENOENT ? 0 : -1;
-    if (!S_ISREG(st.st_mode)) return -2;
-#ifdef __APPLE__
-    long long m_sec = (long long)st.st_mtimespec.tv_sec, m_ns = (long long)st.st_mtimespec.tv_nsec;
-    long long c_sec = (long long)st.st_ctimespec.tv_sec, c_ns = (long long)st.st_ctimespec.tv_nsec;
-#else
-    long long m_sec = (long long)st.st_mtim.tv_sec, m_ns = (long long)st.st_mtim.tv_nsec;
-    long long c_sec = (long long)st.st_ctim.tv_sec, c_ns = (long long)st.st_ctim.tv_nsec;
 #endif
-    int n = snprintf(buf, (size_t)cap, "%llu:%llu:%lld:%lld.%09lld:%lld.%09lld",
-        (unsigned long long)st.st_dev, (unsigned long long)st.st_ino, (long long)st.st_size,
-        m_sec, m_ns, c_sec, c_ns);
-    return (n > 0 && n < cap) ? n : -1;
+
+int upkeep_ascii_folded_contains(
+    const unsigned char *hay,
+    int64_t hay_len,
+    const unsigned char *needle,
+    int64_t needle_len
+) {
+    if (needle_len <= 0) return 1;
+    if (!hay || !needle || hay_len < needle_len) return 0;
+    for (int64_t i = 0; i < needle_len; i++) {
+        if (needle[i] >= 'A' && needle[i] <= 'Z') return 0;
+    }
+    unsigned char a = needle[0];
+    unsigned char A = (a >= 'a' && a <= 'z') ? (unsigned char)(a - 32) : a;
+    const unsigned char *e = hay + hay_len;
+    const unsigned char *x = (const unsigned char *)memchr(hay, a, (size_t)hay_len);
+    const unsigned char *y = (A != a) ? (const unsigned char *)memchr(hay, A, (size_t)hay_len) : NULL;
+    while (x || y) {
+        const unsigned char *q;
+        if (x && (!y || x < y)) {
+            q = x;
+            x = (q + 1 < e) ? (const unsigned char *)memchr(q + 1, a, (size_t)(e - q - 1)) : NULL;
+        } else {
+            q = y;
+            y = (q + 1 < e) ? (const unsigned char *)memchr(q + 1, A, (size_t)(e - q - 1)) : NULL;
+        }
+        if (e - q < needle_len) return 0;
+        int64_t i = 1;
+        while (i < needle_len) {
+            unsigned char c = q[i];
+            if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+            if (c != needle[i]) break;
+            i++;
+        }
+        if (i == needle_len) return 1;
+    }
+    return 0;
 }
-#endif

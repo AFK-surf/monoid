@@ -10,8 +10,8 @@ import { request } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
 import { zstdDecompressSync } from "node:zlib";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
-import { Store } from "../../../../station/src/store/store.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
+import { TestStore } from "./test-store.ts";
 import { makeGrantKeysAndSigner } from "./member-door.ts";
 import { binOf, fresh, given, launch, plane, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 
@@ -60,7 +60,7 @@ test("dirsync live QUIC mesh: real /1-only legacy endpoint ALPN fallback, EOF JS
   const sa = await launch(a.data, a.app, { PATH: binOf("alpha-v1"), FAKE_OUT: fresh("out-v1"), FAKE_STATION: "alpha", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
   const seenMethods: string[] = [];
   const detail = () => `seen=${seenMethods.join(",")} fg=${fileGetBase64} A: ${sa.err()}`;
-  const store = Store.open(join(a.data, "stillfail.db"), join(a.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const store = new TestStore(a.data);
 
   const files = new Map<string, Buffer>();
   const syncBlobs = new Map<string, Buffer>();
@@ -150,7 +150,7 @@ test("dirsync live QUIC mesh: real /1-only legacy endpoint ALPN fallback, EOF JS
     peers[0]!.ips = [`127.0.0.1:${portA}`];
     p.push();
     await given("peer ips", () => readJson(join(a.data, "mesh", "cloud.json"))?.peers?.every((x: any) => x.ips.length === 1), detail);
-    store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: work, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
+    store.insertSession({ key: "s1", workspace: work, token: "t1" });
     const use = async (tool: string, args: Record<string, unknown>) => {
       const r = await mcpCall(sa.door, "t1", tool, tool === "station_list" ? args : { station: "legacy", ...args });
       if (r.error) throw new Error(r.text);
@@ -289,7 +289,7 @@ test("dirsync live QUIC mesh: Pion A <-> Node /2 protocol fixture 20 MiB station
   mkdirSync(join(a.data, "mesh"), { recursive: true });
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ origin: p.origin, station: a.id, relay_url: "", relay_urls: [], revocations: [], ...placeOf(a.id) }));
   const sa = await launch(a.data, a.app, { PATH: binOf("alpha-mix20"), FAKE_OUT: fresh("out-mix20"), FAKE_STATION: "alpha", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-  const store = Store.open(join(a.data, "stillfail.db"), join(a.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const store = new TestStore(a.data);
 
   const big20 = randomBytes(20 * 1024 * 1024 + 37);
   const big20Sha = createHash("sha256").update(big20).digest("hex");
@@ -356,7 +356,7 @@ test("dirsync live QUIC mesh: Pion A <-> Node /2 protocol fixture 20 MiB station
     await given("peer ips", () => readJson(join(a.data, "mesh", "cloud.json"))?.peers?.every((x: any) => x.ips.length === 1), () => `A: ${sa.err()}`, 15_000);
     mkdirSync(work, { recursive: true });
     const tok = "tok-mix20";
-    store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: work, token: tok, createdAt: Date.now(), lastActiveAt: Date.now() });
+    store.insertSession({ key: "s1", workspace: work, token: tok });
     const mcpPort = sa.door;
     await given("node-b reachable over /2", async () => {
       const r = await mcpCall(mcpPort, tok, "station_list", {});

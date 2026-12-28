@@ -1,0 +1,7 @@
+import "shell"
+import "sync"
+
+/// Hands the core its device runner (startup.pion).
+fn wire_stt_device(core : sync::ClientCore, sh : shell::Shell) -> Unit {
+  core.set_stt_device_host(stt_device_host_of(sh))
+}

@@ -1,0 +1,309 @@
+// Verifies that `usable_profiles`, `enabled_runtimes_in`, `account_summaries_text`,
+// `mcp_allowed_runtimes`, `peer_connect_missing_runtime_refusal`, and `handoff_local`
+// filter out runtimes not installed on this station (respecting `agentEnv.PATH`,
+// per-profile `env.PATH`, built-in `mar`, and zero-subprocess HTTP/SSE ACP plugins),
+// and that `notify_runtime_missing` marks the account summary due.
+
+import "base_codec"
+import "host_connects"
+import "host_upkeep"
+import "station_drivers"
+import "station_sys"
+
+fn test_install_fake_runtime_in(bin : String, name : String) -> Unit {
+  let os = station_sys::os_name()
+  sched_must(station_sys::mkdir_p(bin), "mkdir fake runtime bin: " + bin)
+  let path = if os == "win32" { bin + "\\" + name + ".cmd" } else { bin + "/" + name }
+  let body = if os == "win32" { "@echo off\r\n" } else { "#!/bin/sh\nexit 0\n" }
+  sched_must(station_sys::write_file_mode(path, body.to_bytes(), 493), "write fake runtime: " + path)
+}
+
+fn test_install_fake_runtime(data : String, name : String) -> Unit {
+  let os = station_sys::os_name()
+  test_install_fake_runtime_in(host_upkeep::own_node_global_bin_for(data, os), name)
+}
+
+test "usable_profiles, enabled_runtimes_in, and account_summaries_text omit uninstalled dsh while keeping mar and installed runtimes" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("asi-filter")
+  let db = sched_db()
+  sched_must(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  sched_must(
+    station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\"}".to_bytes(), 384),
+    "cloud.json",
+  )
+  let cfg_str = "{\"profiles\":[" +
+  "{\"id\":\"p-claude\",\"runtime\":\"claude\",\"home\":\"homes/p-claude\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":4}," +
+  "{\"id\":\"p-dsh\",\"runtime\":\"dsh\",\"runtimes\":[\"dsh\",\"mar\"],\"home\":\"homes/p-dsh\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-test\"},\"models\":[\"claude-sonnet-5\"]}" +
+  "]}"
+  let cfg = sched_j(cfg_str)
+  sched_must(station_sys::write_file_mode(dir + "/config.json", cfg_str.to_bytes(), 384), "config.json")
+  let owner = wt_test_owner(dir)
+  let now = 1800000000000L
+
+  // Case 1: claude and mar are available, dsh is NOT installed.
+  let no_dsh = Some(fn(rt : String, _acp : Option[station_drivers::AcpSpec], _path : Option[String]) -> Bool { rt != "dsh" })
+  let usable_no_dsh = usable_profiles(db, owner, cfg, Map::new(), Map::new(), now, runtime_installed=no_dsh)
+  let rts_usable_no_dsh : Array[String] = []
+  for u in usable_no_dsh {
+    if !rts_usable_no_dsh.contains(u.runtime) { rts_usable_no_dsh.push(u.runtime) }
+  }
+  sched_must(!rts_usable_no_dsh.contains("dsh"), "usable_profiles omits uninstalled dsh")
+  sched_must(rts_usable_no_dsh.contains("claude") && rts_usable_no_dsh.contains("mar"), "usable_profiles keeps claude and built-in mar")
+
+  let enabled_no_dsh = enabled_runtimes_in(cfg, Some("w1"), "w1", runtime_installed=no_dsh)
+  sched_must(enabled_no_dsh == ["claude", "mar"], "enabled_runtimes_in omits dsh: " + enabled_no_dsh.join(","))
+
+  let raw_no_dsh = match account_summaries_text(Some(w), db, owner, now, runtime_installed=no_dsh) {
+    Some(s) => sched_j(s)
+    None => panic("expected account_summaries_text Some")
+  }
+  let sum_no_dsh = base_codec::json_stringify(prop(prop(raw_no_dsh, "summaries"), "w1"))
+  let desc_rts_no_dsh = base_codec::json_stringify(prop(prop(raw_no_dsh, "runtimes"), "w1"))
+  sched_must(!sum_no_dsh.contains("\"runtime\":\"dsh\""), "accountSummary omits uninstalled dsh: " + sum_no_dsh)
+  sched_must(sum_no_dsh.contains("\"runtime\":\"claude\"") && sum_no_dsh.contains("\"runtime\":\"mar\""), "accountSummary keeps claude and mar: " + sum_no_dsh)
+  sched_must(desc_rts_no_dsh == "[\"claude\",\"mar\"]", "describe.runtimes omits dsh: " + desc_rts_no_dsh)
+
+  // Case 2: dsh IS installed -> included in usable_profiles, enabled_runtimes_in, and account_summaries_text.
+  let all_on = Some(fn(_rt : String, _acp : Option[station_drivers::AcpSpec], _path : Option[String]) -> Bool { true })
+  let usable_all = usable_profiles(db, owner, cfg, Map::new(), Map::new(), now, runtime_installed=all_on)
+  let rts_usable_all : Array[String] = []
+  for u in usable_all {
+    if !rts_usable_all.contains(u.runtime) { rts_usable_all.push(u.runtime) }
+  }
+  sched_must(rts_usable_all.contains("dsh") && rts_usable_all.contains("claude") && rts_usable_all.contains("mar"), "usable_profiles includes installed dsh")
+
+  let enabled_all = enabled_runtimes_in(cfg, Some("w1"), "w1", runtime_installed=all_on)
+  sched_must(enabled_all == ["claude", "dsh", "mar"], "enabled_runtimes_in includes installed dsh: " + enabled_all.join(","))
+
+  let raw_all = match account_summaries_text(Some(w), db, owner, now, runtime_installed=all_on) {
+    Some(s) => sched_j(s)
+    None => panic("expected account_summaries_text Some")
+  }
+  let sum_all = base_codec::json_stringify(prop(prop(raw_all, "summaries"), "w1"))
+  let desc_rts_all = base_codec::json_stringify(prop(prop(raw_all, "runtimes"), "w1"))
+  sched_must(sum_all.contains("\"runtime\":\"dsh\""), "accountSummary includes installed dsh: " + sum_all)
+  sched_must(desc_rts_all == "[\"claude\",\"dsh\",\"mar\"]", "describe.runtimes includes installed dsh: " + desc_rts_all)
+  db.close()
+}
+
+test "runtime_installed_checker respects agentEnv.PATH, per-profile env.PATH, custom acp, and HTTP/SSE ACP plugins" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("asi-acp-env")
+  let db = sched_db()
+  sched_must(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  sched_must(
+    station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\"}".to_bytes(), 384),
+    "cloud.json",
+  )
+  let missing_cmd = "definitely-not-installed-acp-bin-9f8e7d6c"
+  let installed_cmd = "fake-custom-acp-bin-9f8e7d6c"
+  let agent_bin = dir + "/agent-bin"
+  let prof_bin = dir + "/prof-bin"
+  let empty_bin = dir + "/empty-bin"
+  sched_must(station_sys::mkdir_p(empty_bin), "mkdir empty-bin")
+  test_install_fake_runtime_in(agent_bin, "dsh")
+  test_install_fake_runtime_in(prof_bin, installed_cmd)
+  let owner = wt_test_owner(dir)
+  let now = 1800000000000L
+
+  // 1. Uninstalled stdio ACP command is omitted, while zero-subprocess HTTP/SSE ACP plugin is preserved.
+  let cfg_sse_str = "{\"profiles\":[" +
+  "{\"id\":\"p-acp-miss\",\"runtime\":\"acp\",\"home\":\"homes/p-acp-miss\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"" + missing_cmd + "\",\"args\":[\"--acp\"]}}," +
+  "{\"id\":\"p-acp-sse\",\"runtime\":\"acp\",\"home\":\"homes/p-acp-sse\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"\",\"args\":[],\"plugin\":\"demo.http_sse\"}}" +
+  "]}"
+  let cfg_sse = sched_j(cfg_sse_str)
+  sched_must(station_sys::write_file_mode(dir + "/config.json", cfg_sse_str.to_bytes(), 384), "write sse config")
+  let usable_sse = usable_profiles(db, owner, cfg_sse, Map::new(), Map::new(), now, runtime_installed=Some(runtime_installed_checker(w, dir, cfg_sse)))
+  sched_must(usable_sse.length() == 1 && usable_sse[0].prof.id == "p-acp-sse", "HTTP/SSE ACP plugin preserved while missing stdio ACP omitted")
+  let raw_sse = match account_summaries_text(Some(w), db, owner, now) {
+    Some(s) => sched_j(s)
+    None => panic("expected summary")
+  }
+  sched_must(base_codec::json_stringify(prop(prop(raw_sse, "summaries"), "w1")).contains("\"usableCount\":1"), "HTTP/SSE ACP plugin counted in accountSummary")
+  sched_must(base_codec::json_stringify(prop(prop(raw_sse, "runtimes"), "w1")) == "[\"acp\"]", "HTTP/SSE ACP plugin kept in describe.runtimes")
+
+  // 2. agentEnv.PATH exposes dsh; per-profile env.PATH exposes installed_cmd for one profile while empty_bin hides it for another.
+  let cfg_env_str = base_codec::json_stringify(base_codec::json_obj([
+    ("agentEnv", base_codec::json_obj([("PATH", base_codec::json_str(agent_bin))])),
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("p-dsh-agent")),
+          ("runtime", base_codec::json_str("dsh")),
+          ("runtimes", base_codec::json_arr([base_codec::json_str("dsh")])),
+          ("home", base_codec::json_str("homes/p-dsh-agent")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api")), ("key", base_codec::json_str("sk-1"))])),
+          ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-5")])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("p-acp-prof-ok")),
+          ("runtime", base_codec::json_str("acp")),
+          ("home", base_codec::json_str("homes/p-acp-prof-ok")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))])),
+          ("env", base_codec::json_obj([("PATH", base_codec::json_str(prof_bin))])),
+          ("acp", base_codec::json_obj([("command", base_codec::json_str(installed_cmd)), ("args", base_codec::json_arr([base_codec::json_str("--acp")]))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("p-acp-prof-miss")),
+          ("runtime", base_codec::json_str("acp")),
+          ("home", base_codec::json_str("homes/p-acp-prof-miss")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))])),
+          ("env", base_codec::json_obj([("PATH", base_codec::json_str(empty_bin))])),
+          ("acp", base_codec::json_obj([("command", base_codec::json_str(installed_cmd)), ("args", base_codec::json_arr([base_codec::json_str("--acp")]))])),
+        ]),
+      ]),
+    ),
+  ]))
+  let cfg_env = sched_j(cfg_env_str)
+  sched_must(station_sys::write_file_mode(dir + "/config.json", cfg_env_str.to_bytes(), 384), "write env config")
+  let usable_env = usable_profiles(db, owner, cfg_env, Map::new(), Map::new(), now, runtime_installed=Some(runtime_installed_checker(w, dir, cfg_env)))
+  let ids_env : Array[String] = []
+  for u in usable_env { ids_env.push(u.prof.id) }
+  sched_must(ids_env.contains("p-dsh-agent"), "agentEnv.PATH makes dsh usable")
+  sched_must(ids_env.contains("p-acp-prof-ok"), "profile env.PATH makes custom ACP usable")
+  sched_must(!ids_env.contains("p-acp-prof-miss"), "other profile with empty env.PATH does not reuse positive cache")
+
+  // 3. Cache key distinguishes prof_path=None (inherits agentEnv.PATH) vs Some("") (explicit empty PATH) in both orders.
+  let c1 = runtime_installed_checker(w, dir, cfg_env)
+  sched_must(c1("dsh", None, None), "order A->B: inherited agentEnv.PATH finds dsh")
+  sched_must(!c1("dsh", None, Some("")), "order A->B: explicit empty env.PATH does not reuse inherited cache")
+  let c2 = runtime_installed_checker(w, dir, cfg_env)
+  sched_must(!c2("dsh", None, Some("")), "order B->A: explicit empty env.PATH misses dsh")
+  sched_must(c2("dsh", None, None), "order B->A: inherited agentEnv.PATH does not reuse empty-PATH cache")
+
+  // 4. link_program_here aligns with agentEnv.PATH when profile env does not override PATH.
+  let dsh_prof = match parse_profile_config(cfg_env, dir, "p-dsh-agent", "dsh") {
+    Ok(p) => p
+    Err(e) => panic("parse p-dsh-agent: " + e)
+  }
+  sched_must(link_program_here(w, dir, "dsh", dsh_prof, cfg=cfg_env), "link_program_here finds dsh via agentEnv.PATH")
+
+  // 5. Tilde-prefixed ACP command keeps link_program_here's allow behavior.
+  let cfg_tilde = sched_j("{\"profiles\":[{\"id\":\"p-acp-tilde\",\"runtime\":\"acp\",\"home\":\"homes/p-acp-tilde\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"~/bin/my-acp\",\"args\":[\"--acp\"]}}]}")
+  let rts_tilde = enabled_runtimes_in(cfg_tilde, Some("w1"), "w1", runtime_installed=Some(runtime_installed_checker(w, dir, cfg_tilde)))
+  sched_must(rts_tilde == ["acp"], "tilde-prefixed acp command remains allowed")
+  db.close()
+}
+
+test "mcp_allowed_runtimes filters local uninstalled dsh but keeps dsh when remote peer reports it" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("asi-mcp")
+  let ws = "ws-asi-mcp-union"
+  sched_must(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let empty_bin = dir + "/empty-bin"
+  sched_must(station_sys::mkdir_p(empty_bin), "mkdir empty-bin")
+  let cfg_str = base_codec::json_stringify(base_codec::json_obj([
+    ("agentEnv", base_codec::json_obj([("PATH", base_codec::json_str(empty_bin))])),
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("p-claude")),
+          ("runtime", base_codec::json_str("claude")),
+          ("home", base_codec::json_str("homes/p-claude")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("p-dsh")),
+          ("runtime", base_codec::json_str("dsh")),
+          ("runtimes", base_codec::json_arr([base_codec::json_str("dsh"), base_codec::json_str("mar")])),
+          ("home", base_codec::json_str("homes/p-dsh")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api")), ("key", base_codec::json_str("sk-test"))])),
+          ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-5")])),
+        ]),
+      ]),
+    ),
+  ]))
+  sched_must(station_sys::write_file_mode(dir + "/config.json", cfg_str.to_bytes(), 384), "write config.json")
+  test_install_fake_runtime(dir, "claude")
+
+  // Single-station workspace: dsh is not installed locally -> filtered out, claude & mar kept.
+  sched_must(
+    station_sys::write_file_mode(dir + "/mesh/cloud.json", ("{\"station\":\"station-a\",\"workspace\":\"" + ws + "\"}").to_bytes(), 384),
+    "write single-station cloud.json",
+  )
+  let single = match mcp_allowed_runtimes(w, dir, Some(ws)) {
+    Some(rts) => rts
+    None => panic("expected Some for single-station mcp_allowed_runtimes")
+  }
+  sched_must(!single.contains("dsh"), "single-station mcp_allowed_runtimes omits uninstalled dsh: " + single.join(","))
+  sched_must(single.contains("claude") && single.contains("mar"), "single-station keeps claude and mar: " + single.join(","))
+
+  // Two-station workspace: local still lacks dsh, remote peer station-b reports dsh -> union preserves dsh.
+  sched_must(
+    station_sys::write_file_mode(
+      dir + "/mesh/cloud.json",
+      ("{\"station\":\"station-a\",\"workspace\":\"" + ws + "\",\"peers\":[{\"id\":\"station-b\"}]}").to_bytes(),
+      384,
+    ),
+    "write two-station cloud.json",
+  )
+  let peer_key = ws + "\nstation-b"
+  MCP_PEER_RUNTIMES.with_lock(fn(m : Map[String, (Int64, String)]) -> Unit {
+    m.set(peer_key, (host_shim::wall_ms(), "[\"dsh\"]"))
+  })
+  let multi = match mcp_allowed_runtimes(w, dir, Some(ws)) {
+    Some(rts) => rts
+    None => panic("expected Some for two-station mcp_allowed_runtimes")
+  }
+  MCP_PEER_RUNTIMES.with_lock(fn(m : Map[String, (Int64, String)]) -> Unit { let _ = m.remove(peer_key) })
+  sched_must(multi.contains("dsh") && multi.contains("claude") && multi.contains("mar"), "two-station union preserves remote dsh: " + multi.join(","))
+}
+
+test "peer_connect_missing_runtime_refusal and handoff_local respect installed runtime detection" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("asi-admit-handoff")
+  let db = sched_db()
+  sched_must(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  sched_must(
+    station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\"}".to_bytes(), 384),
+    "cloud.json",
+  )
+  let empty_bin = dir + "/empty-bin"
+  sched_must(station_sys::mkdir_p(empty_bin), "mkdir empty-bin")
+  let cfg_str = base_codec::json_stringify(base_codec::json_obj([
+    ("agentEnv", base_codec::json_obj([("PATH", base_codec::json_str(empty_bin))])),
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("p-dsh")),
+          ("runtime", base_codec::json_str("dsh")),
+          ("runtimes", base_codec::json_arr([base_codec::json_str("dsh"), base_codec::json_str("mar")])),
+          ("home", base_codec::json_str("homes/p-dsh")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api")), ("key", base_codec::json_str("sk-test"))])),
+          ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-5")])),
+        ]),
+      ]),
+    ),
+  ]))
+  let cfg = sched_j(cfg_str)
+  sched_must(station_sys::write_file_mode(dir + "/config.json", cfg_str.to_bytes(), 384), "config.json")
+  let owner = wt_test_owner(dir)
+  let now = 1800000000000L
+  let ev = host_connects::ConnectInboundEvent::{ ..crr_event("1.1", "dsh"), workspace: "w1" }
+
+  // Before installing dsh: peer_connect_missing_runtime_refusal refuses dsh, and handoff_local omits dsh.
+  let why_before = peer_connect_missing_runtime_refusal(db, owner, cfg, Some("w1"), "w1", ev, now, runtime_installed=Some(runtime_installed_checker(w, dir, cfg)))
+  sched_must(why_before == "no profile to run on", "uninstalled dsh refused on peer connect admit: " + why_before)
+  let local_before = handoff_local(db, owner, "station-a", "w1", "w1", Map::new(), now, "{\"mode\":\"enforce\"}", w_opt=Some(w))
+  sched_must(!local_before.input.contains("\"runtime\":\"dsh\"") && local_before.input.contains("\"runtime\":\"mar\""), "handoff_local omits uninstalled dsh and keeps mar")
+
+  // After installing dsh: peer_connect_missing_runtime_refusal admits dsh, and handoff_local includes dsh.
+  test_install_fake_runtime(dir, "dsh")
+  let why_after = peer_connect_missing_runtime_refusal(db, owner, cfg, Some("w1"), "w1", ev, now, runtime_installed=Some(runtime_installed_checker(w, dir, cfg)))
+  sched_must(why_after == "", "installed dsh admitted on peer connect admit: " + why_after)
+  let local_after = handoff_local(db, owner, "station-a", "w1", "w1", Map::new(), now, "{\"mode\":\"enforce\"}", w_opt=Some(w))
+  sched_must(local_after.input.contains("\"runtime\":\"dsh\""), "handoff_local includes installed dsh")
+  db.close()
+}
+
+test "notify_runtime_missing raises account_summary_due" (w : World) {
+  station_sys::set_world(w)
+  let _ = account_summary_take(false)
+  sched_must(!account_summary_take(true), "cleared before notify_runtime_missing")
+  notify_runtime_missing("/nonexistent/station/dir", "dsh")
+  sched_must(account_summary_take(true), "notify_runtime_missing marks account summary due")
+}

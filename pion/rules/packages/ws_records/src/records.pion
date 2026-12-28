@@ -1,0 +1,389 @@
+// A workspace's structured records, the rules every station and core keep them by: shared/ws-records.ts, 1:1 (the
+// Pion station's host_mesh `ws_records_*.pion` and the Pion core's `cc_ws_records.pion` both call this). A row is keyed
+// by `(kind, realm, owner, id)`, a team's `owner` "", a person's their lowercased email (else sub); the later
+// `updatedAt`, then the greater `updatedBy`, wins; a deletion is a row of its own. Lengths are UTF-16 units as
+// JavaScript counts them, letters folded in ASCII alone.
+import "base_codec"
+
+pub let WS_RECORDS_BATCH_MOST : Int = 1000
+pub let WS_RECORDS_BATCH_BYTES : Int = 262144
+pub let WS_RECORDS_ORGANIZE_BYTES : Int = 131072
+pub let WS_RECORDS_ORGANIZE_MOST : Int = 100
+pub let WS_RECORDS_BODY_BYTES : Int = 4096
+pub let WS_RECORDS_READ_MOST : Int = 5000
+
+/// The kinds a member may write.
+pub fn records_kinds_known() -> Array[String] { ["remote_folder", "remote_item", "station_folder", "station_item"] }
+
+/// A row as one station gives it another, its body as the JSON text kept.
+pub struct WireRow {
+  pub kind : String
+  pub realm : String
+  pub owner : String
+  pub id : String
+  pub rank : String
+  pub body_json : String
+  pub updated_at : Int64
+  pub updated_by : String
+  pub deleted_at : Option[Int64]
+}
+
+/// Why a write is refused: its words and its code (`station.refused.records.*`).
+pub struct Refusal {
+  pub message : String
+  pub code : String
+}
+
+fn refusal(message : String, code : String) -> Refusal { Refusal::{ message, code: "station.refused.records." + code } }
+
+/// A member's op, checked: what is kept for it (`body_json` None for a deletion).
+pub struct RecordOp {
+  pub kind : String
+  pub realm : String
+  pub owner : String
+  pub id : String
+  pub rank : String
+  pub body_json : Option[String]
+}
+
+// ── text as JavaScript reads it ──
+
+fn lead_units(b : Int) -> Int { if b >= 0xF0 { 2 } else { 1 } }
+
+fn is_lead(b : Int) -> Bool { b < 0x80 || b >= 0xC0 }
+
+/// UTF-16 units of `s` (`s.length`).
+pub fn units(s : String) -> Int {
+  let mut n = 0
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i).to_int() & 0xFF
+    if is_lead(b) { n += lead_units(b) }
+  }
+  n
+}
+
+/// The longest start of `s` of at most `most` UTF-16 units (`s.slice(0, most)`, a pair never split).
+pub fn cut_units(s : String, most : Int) -> String {
+  let mut n = 0
+  let mut i = 0
+  while i < s.length() {
+    let b = s.code_unit_at(i).to_int() & 0xFF
+    if is_lead(b) {
+      let w = lead_units(b)
+      if n + w > most { return s.slice(0, i) }
+      n += w
+    }
+    i += 1
+  }
+  s
+}
+
+fn point_at(s : String, i : Int) -> (Int, Int) {
+  let b0 = s.code_unit_at(i).to_int() & 0xFF
+  if b0 < 0x80 { return (b0, 1) }
+  let more = if b0 >= 0xF0 { 3 } else if b0 >= 0xE0 { 2 } else { 1 }
+  let mut cp = if more == 3 { b0 & 0x07 } else if more == 2 { b0 & 0x0F } else { b0 & 0x1F }
+  for k in 1..<(more + 1) {
+    if i + k >= s.length() { return (0xFFFD, 1) }
+    cp = (cp << 6) | (s.code_unit_at(i + k).to_int() & 0x3F)
+  }
+  (cp, more + 1)
+}
+
+fn js_space(cp : Int) -> Bool {
+  (cp >= 9 && cp <= 13) || cp == 32 || cp == 0xA0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 ||
+  cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000 || cp == 0xFEFF
+}
+
+/// `s.trim()`.
+pub fn js_trim(s : String) -> String {
+  let mut a = 0
+  while a < s.length() {
+    let (cp, w) = point_at(s, a)
+    if !js_space(cp) { break }
+    a += w
+  }
+  let mut b = s.length()
+  while b > a {
+    let mut start = b - 1
+    while start > a && !is_lead(s.code_unit_at(start).to_int() & 0xFF) { start -= 1 }
+    let (cp, _) = point_at(s, start)
+    if !js_space(cp) { break }
+    b = start
+  }
+  if a == 0 && b == s.length() { s } else { s.slice(a, b) }
+}
+
+/// Letters A-Z made a-z, nothing else.
+pub fn ascii_lower(s : String) -> String {
+  let mut any = false
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i).to_int()
+    if c >= 65 && c <= 90 { any = true; break }
+  }
+  if !any { return s }
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i).to_int()
+    sb.write_byte((if c >= 65 && c <= 90 { c + 32 } else { c }).to_byte())
+  }
+  sb.to_string()
+}
+
+fn all_of(s : String, most : Int, ok : (Int) -> Bool) -> Bool {
+  if s.length() > most { return false }
+  for i in 0..<s.length() {
+    if !ok(s.code_unit_at(i).to_int()) { return false }
+  }
+  true
+}
+
+fn alnum(c : Int) -> Bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+/// `/^[a-z0-9_]{1,64}$/`
+pub fn is_kind(s : String) -> Bool { s.length() >= 1 && all_of(s, 64, fn(c : Int) -> Bool { (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || c == 95 }) }
+
+/// `/^[A-Za-z0-9_.:-]{1,128}$/`
+pub fn is_id(s : String) -> Bool { s.length() >= 1 && all_of(s, 128, fn(c : Int) -> Bool { alnum(c) || c == 95 || c == 46 || c == 58 || c == 45 }) }
+
+/// `/^[0-9A-Za-z]{0,64}$/`
+pub fn is_rank(s : String) -> Bool { all_of(s, 64, alnum) }
+
+// ── rows ──
+
+/// The key of a row in a workspace (the hub's `records` key): its four parts joined by U+001F.
+pub fn record_key(kind : String, realm : String, owner : String, id : String) -> String {
+  kind + "\u{1f}" + realm + "\u{1f}" + owner + "\u{1f}" + id
+}
+
+/// Who a person is for their own rows: their email lowercased, else their sub.
+pub fn record_owner_of(email : String, sub : String) -> String { ascii_lower(if email != "" { email } else { sub }) }
+
+/// Whether a row heard (`a`) takes the place of the one kept (`b`).
+pub fn record_wins(a_at : Int64, a_by : String, b : Option[(Int64, String)]) -> Bool {
+  match b {
+    None => true
+    Some((b_at, b_by)) => a_at > b_at || (a_at == b_at && a_by > b_by)
+  }
+}
+
+/// Whether a person sees a row.
+pub fn record_seen(realm : String, owner : String, viewer : String) -> Bool { realm == "team" || (realm == "personal" && owner == viewer) }
+
+fn text_of(j : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(j, key) { Some(Str(s)) => Some(s); _ => None }
+}
+
+fn is_true(j : base_codec::Json, key : String) -> Bool {
+  match base_codec::json_get(j, key) { Some(Bool(true)) => true; _ => false }
+}
+
+fn until_gone(j : base_codec::Json) -> Bool { is_true(j, "until_gone") || is_true(j, "untilGone") }
+
+fn trimmed(v : Option[base_codec::Json], most : Int, what : String, code : String) -> Result[String, Refusal] {
+  match v {
+    Some(Str(s)) => {
+      let t = js_trim(s)
+      let n = units(t)
+      if n < 1 || n > most { Err(refusal(what + ": 1 to " + most.to_string() + " characters", code)) } else { Ok(t) }
+    }
+    _ => Err(refusal(what + ": text", code))
+  }
+}
+
+fn is_obj(j : base_codec::Json) -> Bool { match j { Obj(_) => true; _ => false } }
+
+/// A body as it is kept: only its kind's fields, in their order, each checked (shared/ws-records.ts `recordBody`).
+pub fn record_body(kind : String, raw : base_codec::Json) -> Result[base_codec::Json, Refusal] {
+  if !is_obj(raw) { return Err(refusal("body: an object", "badBody")) }
+  let target_raw = base_codec::json_get(raw, "target").unwrap_or(base_codec::json_null())
+  if until_gone(raw) || (is_obj(target_raw) && until_gone(target_raw)) {
+    return Err(refusal("a sign-in waiting to end is not kept as a bookmark", "untilGone"))
+  }
+  if kind == "station_folder" {
+    let name = match trimmed(base_codec::json_get(raw, "name"), 80, "name", "badBody") { Ok(n) => n; Err(e) => return Err(e) }
+    let out : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name))]
+    for key in ["note", "icon"] {
+      match base_codec::json_get(raw, key) {
+        None => ()
+        Some(Str(value)) => {
+          let text = js_trim(value)
+          let most = if key == "note" { 200 } else { 32 }
+          if units(text) > most { return Err(refusal(key + ": at most " + most.to_string() + " characters", "badBody")) }
+          if text != "" { out.push((key, base_codec::json_str(text))) }
+        }
+        _ => return Err(refusal(key + ": text", "badBody"))
+      }
+    }
+    return Ok(base_codec::json_obj(out))
+  }
+  if kind == "station_item" {
+    let out : Array[(String, base_codec::Json)] = []
+    for key in ["folderId", "station"] {
+      match text_of(raw, key) {
+        Some(s) if is_id(s) => out.push((key, base_codec::json_str(s)))
+        _ => return Err(refusal(key + ": an id", "badBody"))
+      }
+    }
+    return Ok(base_codec::json_obj(out))
+  }
+  if kind == "remote_folder" {
+    let name = match trimmed(base_codec::json_get(raw, "name"), 80, "name", "badName") { Ok(n) => n; Err(e) => return Err(e) }
+    let out : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name))]
+    match base_codec::json_get(raw, "note") {
+      None | Some(Null) => ()
+      Some(Str("")) => ()
+      Some(Str(n)) => {
+        if units(n) > 1000 { return Err(refusal("note: at most 1000 characters", "badNote")) }
+        out.push(("note", base_codec::json_str(n)))
+      }
+      Some(_) => return Err(refusal("note: at most 1000 characters", "badNote"))
+    }
+    return Ok(base_codec::json_obj(out))
+  }
+  if kind == "remote_item" {
+    let folder = match base_codec::json_get(raw, "folderId") {
+      None | Some(Null) | Some(Str("")) => ""
+      Some(Str(f)) if is_id(f) => f
+      _ => return Err(refusal("folderId: a folder's id", "badFolder"))
+    }
+    let title = match trimmed(base_codec::json_get(raw, "title"), 160, "title", "badTitle") { Ok(t) => t; Err(e) => return Err(e) }
+    if !is_obj(target_raw) { return Err(refusal("target: a screen or a terminal", "badTarget")) }
+    let station = match text_of(target_raw, "station") { Some(s) if is_id(s) => s; _ => return Err(refusal("target.station: a station's id", "badTarget")) }
+    let target = match text_of(target_raw, "kind") {
+      Some("screen") => {
+        let screen = match text_of(target_raw, "screen") { Some(s) if units(s) >= 1 && units(s) <= 128 => s; _ => return Err(refusal("target.screen: a screen's id", "badTarget")) }
+        base_codec::json_obj([("kind", base_codec::json_str("screen")), ("station", base_codec::json_str(station)), ("screen", base_codec::json_str(screen))])
+      }
+      Some("terminal") => {
+        match target_raw {
+          Obj(fields) => {
+            for f in fields {
+              match f.1 { Str(v) if v.starts_with("term-") => return Err(refusal("a terminal is kept by its station and working directory, not its id", "termId")); _ => () }
+            }
+          }
+          _ => ()
+        }
+        let cwd = match text_of(target_raw, "cwd") { Some(c) if units(c) >= 1 && units(c) <= 1024 => c; _ => return Err(refusal("target.cwd: a working directory", "badTarget")) }
+        base_codec::json_obj([("kind", base_codec::json_str("terminal")), ("station", base_codec::json_str(station)), ("cwd", base_codec::json_str(cwd))])
+      }
+      _ => return Err(refusal("target: a screen or a terminal", "badTarget"))
+    }
+    let out : Array[(String, base_codec::Json)] = [("folderId", base_codec::json_str(folder)), ("title", base_codec::json_str(title)), ("target", target)]
+    match text_of(raw, "stationName") {
+      Some(n) if js_trim(n) != "" && units(n) <= 80 => out.push(("stationName", base_codec::json_str(js_trim(n))))
+      _ => ()
+    }
+    return Ok(base_codec::json_obj(out))
+  }
+  Ok(raw)
+}
+
+/// A rank as kept.
+pub fn record_rank(raw : Option[base_codec::Json]) -> Result[String, Refusal] {
+  match raw {
+    None | Some(Null) => Ok("")
+    Some(Str(r)) if is_rank(r) => Ok(r)
+    _ => Err(refusal("rank: up to 64 of 0-9 A-Z a-z", "badRank"))
+  }
+}
+
+/// A member's write ops (`{ops}`), each checked, the whole batch refused when one is wrong (`recordOps`).
+pub fn record_ops(raw : base_codec::Json, owner : String) -> Result[Array[RecordOp], Refusal] {
+  let ops = match base_codec::json_get(raw, "ops") { Some(Arr(a)) if is_obj(raw) => a; _ => return Err(refusal("ops: a list", "badOps")) }
+  if ops.length() > WS_RECORDS_BATCH_MOST { return Err(refusal("ops: at most " + WS_RECORDS_BATCH_MOST.to_string(), "tooMany")) }
+  let out : Array[RecordOp] = []
+  for op in ops {
+    let what = match text_of(op, "op") { Some("upsert") if is_obj(op) => "upsert"; Some("delete") if is_obj(op) => "delete"; _ => return Err(refusal("op: upsert or delete", "badOps")) }
+    match base_codec::json_get(op, "owner") {
+      None | Some(Null) | Some(Str("")) => ()
+      Some(Str(o)) if o == owner => ()
+      _ => return Err(refusal("a row of another person is not written", "notYours"))
+    }
+    let kind = match text_of(op, "kind") { Some(k) if records_kinds_known().contains(k) => k; _ => return Err(refusal("kind: remote_folder, remote_item, station_folder or station_item", "badKind")) }
+    let realm = match text_of(op, "scope") { Some("team") => "team"; Some("personal") => "personal"; _ => return Err(refusal("scope: team or personal", "badScope")) }
+    let id = match text_of(op, "id") { Some(i) if is_id(i) => i; _ => return Err(refusal("id: 1 to 128 of A-Z a-z 0-9 _ . : -", "badId")) }
+    if realm == "personal" && owner == "" { return Err(refusal("a personal row needs a person", "badScope")) }
+    let o = if realm == "team" { "" } else { owner }
+    if what == "delete" {
+      out.push(RecordOp::{ kind, realm, owner: o, id, rank: "", body_json: None })
+      continue
+    }
+    let body = match record_body(kind, base_codec::json_get(op, "body").unwrap_or(base_codec::json_null())) { Ok(b) => b; Err(e) => return Err(e) }
+    let body_json = base_codec::json_stringify(body)
+    if body_json.length() > WS_RECORDS_BODY_BYTES { return Err(refusal("body: at most " + WS_RECORDS_BODY_BYTES.to_string() + " bytes", "bodyTooLarge")) }
+    let rank = match record_rank(base_codec::json_get(op, "rank")) { Ok(r) => r; Err(e) => return Err(e) }
+    out.push(RecordOp::{ kind, realm, owner: o, id, rank, body_json: Some(body_json) })
+  }
+  Ok(out)
+}
+
+fn safe_int(j : Option[base_codec::Json]) -> Option[Int64] {
+  match j {
+    Some(Num(d, _)) => {
+      if d != d.floor() || d < -9007199254740991.0 || d > 9007199254740991.0 { None } else { Some(d.to_int64()) }
+    }
+    _ => None
+  }
+}
+
+/// A row another station gave, checked as it is kept (`recordFromWire`); None when malformed.
+pub fn record_from_wire(raw : base_codec::Json) -> Option[WireRow] {
+  if !is_obj(raw) { return None }
+  let kind = match text_of(raw, "kind") { Some(k) if is_kind(k) => k; _ => return None }
+  let realm = match text_of(raw, "scope") { Some("team") => "team"; Some("personal") => "personal"; _ => return None }
+  let owner = match text_of(raw, "owner") { Some(o) => o; None => return None }
+  if realm == "team" && owner != "" { return None }
+  if realm == "personal" && (owner == "" || units(owner) > 320) { return None }
+  let id = match text_of(raw, "id") { Some(i) if is_id(i) => i; _ => return None }
+  let rank = match text_of(raw, "rank") { Some(r) if is_rank(r) => r; _ => return None }
+  let body_json = match text_of(raw, "bodyJson") { Some(b) if b.length() <= WS_RECORDS_BODY_BYTES => b; _ => return None }
+  let updated_at = match safe_int(base_codec::json_get(raw, "updatedAt")) { Some(n) if n > 0L => n; _ => return None }
+  let updated_by = match text_of(raw, "updatedBy") { Some(b) if units(b) >= 1 && units(b) <= 128 => b; _ => return None }
+  let deleted_at = match base_codec::json_get(raw, "deletedAt") {
+    None | Some(Null) => None
+    other => match safe_int(other) { Some(n) if n > 0L => Some(n); _ => return None }
+  }
+  if deleted_at.is_none() {
+    let body = match base_codec::json_parse(body_json) { Ok(b) if is_obj(b) => b; _ => return None }
+    if records_kinds_known().contains(kind) {
+      match record_body(kind, body) {
+        Ok(norm) if base_codec::json_stringify(norm) == body_json => ()
+        _ => return None
+      }
+    }
+  }
+  Some(WireRow::{ kind, realm, owner, id, rank, body_json: if deleted_at.is_some() { "{}" } else { body_json }, updated_at, updated_by, deleted_at })
+}
+
+/// A row as another station is given it.
+pub fn wire_json(r : WireRow) -> base_codec::Json {
+  base_codec::json_obj([
+    ("kind", base_codec::json_str(r.kind)), ("scope", base_codec::json_str(r.realm)), ("owner", base_codec::json_str(r.owner)),
+    ("id", base_codec::json_str(r.id)), ("rank", base_codec::json_str(r.rank)), ("bodyJson", base_codec::json_str(r.body_json)),
+    ("updatedAt", base_codec::json_int64(r.updated_at)), ("updatedBy", base_codec::json_str(r.updated_by)),
+    ("deletedAt", match r.deleted_at { Some(d) => base_codec::json_int64(d); None => base_codec::json_null() }),
+  ])
+}
+
+/// A row as a device is given it (station/src/mesh/ws-records.ts `rowOf`): its body an object.
+pub fn row_json(r : WireRow) -> base_codec::Json {
+  let body = match base_codec::json_parse(r.body_json) { Ok(b) if is_obj(b) => b; _ => base_codec::json_obj([]) }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("kind", base_codec::json_str(r.kind)), ("scope", base_codec::json_str(r.realm)), ("owner", base_codec::json_str(r.owner)),
+    ("id", base_codec::json_str(r.id)), ("rank", base_codec::json_str(r.rank)), ("body", body),
+    ("updatedAt", base_codec::json_int64(r.updated_at)), ("updatedBy", base_codec::json_str(r.updated_by)),
+  ]
+  match r.deleted_at { Some(d) => fields.push(("deletedAt", base_codec::json_int64(d))); None => () }
+  base_codec::json_obj(fields)
+}
+
+/// The kinds a read asks for (`kinds=a,b`); every known one when none is said.
+pub fn record_kinds(raw : String) -> Array[String] {
+  if raw == "" { return records_kinds_known() }
+  let out : Array[String] = []
+  for k in raw.split(",") {
+    if is_kind(k) && !out.contains(k) { out.push(k) }
+  }
+  out
+}

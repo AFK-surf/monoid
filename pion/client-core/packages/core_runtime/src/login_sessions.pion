@@ -1,7 +1,7 @@
 // The sign-ins of each account signed in here (the `loginSessions` topic of any of them), 1:1 with
 // `client/core-ts/src/sync/cloud.ts` `#loginSessions` and `client/core-ts/src/core/routing.ts`' answer of it:
 // `GET /v1/auth/sessions` as a page first shows it in the account's sign-in (and again where the last read failed),
-// as still.fail cloud's events socket opens and as `cloud.sync` reads the account (`#account`, `refreshAccount`),
+// as still.fail cloud's events socket opens, as it says they changed (`login_sessions`) and as `cloud.sync` reads the account (`#account`, `refreshAccount`),
 // never of the console's account nor before the account's `/v1/me` says it is not one (`#isConsole`), and after a
 // write of the account's sign-ins (`loginSession.revoke`: `afterWrite`'s `/v1/auth/`, `sync::cloud_op_rereads`'
 // `sessions`), kept as the TypeScript core keeps it (`account_doc("login_sessions")` of that account's own database,
@@ -240,7 +240,7 @@ fn login_sessions_me_first(sess : RuntimeSession, sub : String, sign_in : String
           None => if sub == sess.core.membership.effective_sub() {
             me
           } else {
-            match login_sessions_keep(sess, sub, "me", base_codec::json_stringify(me), Some(pion_core_wall_now_ms())) {
+            match login_sessions_keep(sess, sub, "me", base_codec::json_stringify(me), Some(unsafe { pion_core_wall_now_ms() })) {
               sql::SqlResult::Ok(_) => ()
               sql::SqlResult::Err(e) => {
                 ls.out = false
@@ -302,7 +302,7 @@ fn login_sessions_ask(sess : RuntimeSession, sub : String, sign_in : String, ls 
             }
             _ => base_codec::json_arr([])
           }
-          match login_sessions_keep(sess, sub, "login_sessions", base_codec::json_stringify(sessions), Some(pion_core_wall_now_ms())) {
+          match login_sessions_keep(sess, sub, "login_sessions", base_codec::json_stringify(sessions), Some(unsafe { pion_core_wall_now_ms() })) {
             sql::SqlResult::Ok(_) => ls.refused = None
             // (what was read could not be kept: said in place of an older refusal, and read again as it is shown)
             sql::SqlResult::Err(e) => {
@@ -363,7 +363,7 @@ fn login_sessions_topic(sess : RuntimeSession, id : Int64, topic : protocol::Top
     read_login_sessions_k(sess, account, fn() -> Unit { () })
   }
   match login_sessions_doc(sess, account, "login_sessions") {
-    Some(v) => protocol::CoreEvent::Value(id, v, None)
+    Some(v) => protocol::CoreEvent::Value(id, sess.core.present_times_for_host(v, runtime_topic_host(sess)), None)
     None =>
     match ls.refused {
       Some(err) => protocol::CoreEvent::Err(id, err)
@@ -388,30 +388,12 @@ fn account_me_kept(sess : RuntimeSession, sub : String) -> Result[Option[base_co
     Ok(slot) => slot.db
     Err(e) => return Err(e)
   }
-  match store::get_account_doc(db, "me") {
-    sql::SqlResult::Ok(Some(t)) =>
-    match base_codec::json_parse(t) {
-      base_codec::JsonParseResult::Ok(v) => Ok(Some(v))
-      base_codec::JsonParseResult::Err(_) => Err("/v1/me kept does not read")
-    }
+  match store::get_account_doc_json(db, "me") {
+    sql::SqlResult::Ok(Some(Ok(v))) => Ok(Some(v))
+    sql::SqlResult::Ok(Some(Err(_))) => Err("/v1/me kept does not read")
     sql::SqlResult::Ok(None) if db.temporary => Err("account database unavailable")
     sql::SqlResult::Ok(None) => Ok(None)
     sql::SqlResult::Err(e) => Err(e.to_string())
-  }
-}
-
-fn me_names_workspace(me : base_codec::Json, ws : String) -> Bool {
-  match base_codec::json_get(me, "workspaces") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for x in xs {
-        match base_codec::json_get(x, "id") {
-          Some(base_codec::Json::Str(id)) => if id == ws { return true }
-          _ => ()
-        }
-      }
-      false
-    }
-    _ => false
   }
 }
 
@@ -448,9 +430,10 @@ fn compute_runtime_workspace_owners(sess : RuntimeSession, wanted : Option[Strin
     if a.sub.length() == 0 {
       continue
     }
-    // Background reconciliation cannot verify a deferred account before its database opens.
-    // A foreground request verifies accounts in sign-in order until it finds its owner.
-    if sess.pool.first_chats.is_some() && sess.pool.slot(a.sub).is_none() && wanted.is_none() {
+    // An account whose database is not open yet (deferred to after the first chats, or its slot opening in a turn of
+    // its own) is never opened here, by a foreground request neither: it is unverified, the request going to the owner
+    // `device/choice` keeps or waiting for its slot (`route_workspace`), so no message of the app's opens a database.
+    if (sess.core.push_only || sess.pool.first_chats.is_some() || slot_dev(sess).slots.opening.contains(a.sub)) && sess.pool.slot(a.sub).is_none() {
       saw_earlier_unverified = true
       has_unverified = true
       continue
@@ -508,31 +491,87 @@ fn keep_runtime_workspace_owners(sess : RuntimeSession) -> Map[String, String] {
 /// `device/choice` read again where it could not be read at start (`#choiceHydrated`): taken as the host reads it
 /// now, the owners written back once it is; one still unread left so, nothing written over it.
 fn try_hydrate_device_choice(sess : RuntimeSession) -> Unit {
-  if sess.core.device_choice_read() || sess.choice_hydrating || sess.stopped {
+  let slots = sess.slots
+  let dev = slot_dev(sess)
+  if dev.stopped || slots.choice_hydrating {
     return
   }
-  sess.choice_hydrating = true
-  let _ = sess.sh.rt.fork_quiet_named("choice:storage.get", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    read_storage_json_state_k(sess.sh, "device/choice", fn(r : sync::HostStorageRead) -> Unit {
-      sess.choice_hydrating = false
-      if !sess.stopped && !sess.core.device_choice_read() {
-        let read = match r {
-          sync::HostStorageRead::Found(doc) => {
-            sess.core.set_device_choice(doc)
-            true
+  let mut any_unread = false
+  for s in all_slots(dev) {
+    if !s.stopped && !s.core.device_choice_read() {
+      any_unread = true
+      break
+    }
+  }
+  if !any_unread {
+    return
+  }
+  slots.choice_hydrating = true
+  let _ = dev.sh.rt.fork_quiet_named("choice:storage.get", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    read_storage_json_state_k(dev.sh, "device/choice", fn(r : sync::HostStorageRead) -> Unit {
+      let live_dev = match slots.primary {
+        Some(p) if !p.stopped => Some(p)
+        _ => {
+          let mut found : Option[RuntimeSession] = None
+          for s in slots.others {
+            if !s.stopped {
+              found = Some(s)
+              break
+            }
           }
-          sync::HostStorageRead::Absent => {
-            sess.core.set_device_choice(base_codec::json_obj([]))
-            true
+          match found {
+            Some(s) => Some(s)
+            None => if !dev.stopped { Some(dev) } else { None }
           }
-          _ => false
         }
-        if read {
-          recover_account_credentials(sess)
-          let sub = sess.core.membership.effective_sub()
-          let _ = sess.core.replay_pending_me(sub, session_now(sess, sub).unwrap_or(""))
-          let _ = keep_runtime_workspace_owners(sess)
+      }
+      let mut hydrated_any = false
+      match live_dev {
+        Some(cur_dev) => {
+          let loaded = match r {
+            sync::HostStorageRead::Found(doc) => Some(doc)
+            sync::HostStorageRead::Absent => Some(base_codec::json_obj([]))
+            _ => None
+          }
+          match loaded {
+            Some(doc) => {
+              let hydrated : Array[RuntimeSession] = []
+              let mut current = cur_dev.core.device_choice_doc().unwrap_or(doc)
+              for s in all_slots(cur_dev) {
+                if !s.stopped && !s.core.device_choice_read() {
+                  s.core.set_device_choice(current)
+                  match s.core.device_choice_doc() {
+                    Some(merged) => current = merged
+                    None => ()
+                  }
+                  hydrated.push(s)
+                }
+              }
+              if hydrated.length() > 0 {
+                hydrated_any = true
+                for s in all_slots(cur_dev) {
+                  if !s.stopped {
+                    s.core.adopt_device_choice(current)
+                  }
+                }
+                recover_account_credentials(cur_dev)
+                for s in hydrated {
+                  if !s.stopped {
+                    let sub = s.core.membership.effective_sub()
+                    let _ = s.core.replay_pending_me(sub, session_now(s, sub).unwrap_or(""))
+                  }
+                }
+                let _ = keep_runtime_workspace_owners(cur_dev)
+              }
+            }
+            None => ()
+          }
+          slots.choice_hydrating = false
+          if hydrated_any {
+            slots_changed(cur_dev)
+          }
         }
+        None => slots.choice_hydrating = false
       }
       fk(effect::Exit::Succeeded(()))
     })

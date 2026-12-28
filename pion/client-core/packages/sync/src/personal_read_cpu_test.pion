@@ -1,0 +1,692 @@
+// Lock entries told the same without writing their canonical text (`cc_lock_form_eq.pion`), and a read of the person's
+// own lock deciding with them (`personal_best`, `personal_kept_chains`, `personal_carry`, `personal_others_in`,
+// `personal_heard_of`) exactly as the texts and hashes decide: every answer checked against the text it stands for,
+// over entries whose keys come in another order, numbers canonical refuses or writes alike (`-0`), strings not ASCII or
+// not even UTF-8, and against the choice as it was made of every chain's whole key. Every check is a `panic` of its own.
+
+import "base_codec"
+import "form"
+import "lock"
+
+fn prc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn prc_raw(bs : Array[Int]) -> String {
+  let b = Bytes::new(bs.length())
+  for i in 0..<bs.length() {
+    b[i] = bs[i].to_byte()
+  }
+  bytes_to_str(b)
+}
+
+/// Whether two texts both made are the same (None: one was refused).
+fn prc_ok_same(a : Result[String, String], b : Result[String, String]) -> Option[Bool] {
+  match (a, b) {
+    (Ok(x), Ok(y)) => Some(x == y)
+    _ => None
+  }
+}
+
+fn prc_canon(v : form::Json) -> Result[String, String] {
+  form::canonical(v)
+}
+
+/// Values made to meet: the same in other key orders, numbers alike and not, strings alike in text and not.
+fn prc_values() -> Array[form::Json] {
+  let s = fn(x : String) -> form::Json { form::Json::Str(x) }
+  let n = fn(x : Double) -> form::Json { form::Json::Num(x) }
+  let o = fn(xs : Array[(String, form::Json)]) -> form::Json { form::Json::Obj(xs) }
+  let a = fn(xs : Array[form::Json]) -> form::Json { form::Json::Arr(xs) }
+  [
+    form::Json::Null, form::Json::Bool(true), form::Json::Bool(false), n(0.0), n(-0.0), n(1.0), n(1.5), n(0.0 / 0.0), n(1.0 / 0.0),
+    n(9007199254740991.0), n(9007199254740992.0), s(""), s("a"), s("b"), s("\n"), s("\"\\"), s("日本"), s(prc_raw([0x61, 0xF0])),
+    s(prc_raw([0x61, 0xF0, 0x22, 0x0A, 0x22, 0x62])), s(prc_raw([0xED, 0xA0, 0x80])), s(prc_raw([0xED, 0x20, 0x80])), s(prc_raw([0xC3])),
+    a([]), a([n(1.0)]), a([n(1.0), n(2.0)]), a([n(2.0), n(1.0)]), a([n(-0.0)]), a([n(0.0)]), a([n(1.5)]), a([s("a"), s("b")]),
+    o([]), o([("a", n(1.0))]), o([("b", n(1.0))]), o([("a", n(1.0)), ("b", n(2.0))]), o([("b", n(2.0)), ("a", n(1.0))]),
+    o([("a", n(1.0)), ("b", n(3.0))]), o([("a", n(1.0)), ("a", n(2.0))]), o([("a", n(2.0)), ("a", n(1.0))]),
+    o([("a", n(1.0)), ("b", n(1.5))]), o([("b", n(1.5)), ("a", n(1.0))]), o([("a", n(-0.0)), ("b", n(1.5))]),
+    o([("a", n(0.0)), ("b", n(1.5))]), o([("a", n(-0.0))]), o([("a", n(0.0))]), o([("日", n(1.0)), ("a", n(1.0))]),
+    o([("a", n(1.0)), ("日", n(1.0))]), o([("x", o([("b", s("q")), ("a", a([n(1.0), s("日本")]))]))]),
+    o([("x", o([("a", a([n(1.0), s("日本")])), ("b", s("q"))]))]), o([("x", o([("a", a([n(1.0), s("日本")])), ("b", s("r"))]))]),
+  ]
+}
+
+/// Entries of one body with their signatures as kept, in another key order, signed again, or with a field changed.
+fn prc_entries() -> Array[form::Json] {
+  let pseed = lw_seed(611)
+  let g = pl_genesis(pseed, None)
+  let e1 = pr_device(pseed, "u-alice", 1, lw_hash(g), lw_seed(612), 41)
+  let other_sig = match g {
+    form::Json::Obj(fs) => {
+      let out : Array[(String, form::Json)] = []
+      for i in 0..<fs.length() {
+        if fs[i].0 == "sig" {
+          out.push(("sig", form::Json::Obj([("key", lw_s("ed25519:00")), ("alg", lw_s("Ed25519")), ("sig", lw_s("00"))])))
+        } else {
+          out.push(fs[i])
+        }
+      }
+      form::Json::Obj(out)
+    }
+    _ => g
+  }
+  let extra = match g {
+    form::Json::Obj(fs) => {
+      let out : Array[(String, form::Json)] = [("note", lw_s("not hashed"))]
+      for i in 0..<fs.length() {
+        out.push(fs[i])
+      }
+      form::Json::Obj(out)
+    }
+    _ => g
+  }
+  let at_half = match g {
+    form::Json::Obj(fs) => {
+      let out : Array[(String, form::Json)] = []
+      for i in 0..<fs.length() {
+        out.push(if fs[i].0 == "at" { ("at", form::Json::Num(0.5)) } else { fs[i] })
+      }
+      form::Json::Obj(out)
+    }
+    _ => g
+  }
+  let at_neg_zero = match g {
+    form::Json::Obj(fs) => {
+      let out : Array[(String, form::Json)] = []
+      for i in 0..<fs.length() {
+        out.push(if fs[i].0 == "at" { ("at", form::Json::Num(-0.0)) } else { fs[i] })
+      }
+      form::Json::Obj(out)
+    }
+    _ => g
+  }
+  [g, prc_reordered(g), other_sig, extra, at_half, prc_reordered(at_half), at_neg_zero, e1, prc_reordered(e1), form::Json::Str("not an entry"), form::Json::Null]
+}
+
+fn prc_reordered(e : form::Json) -> form::Json {
+  match e {
+    form::Json::Obj(fs) => {
+      let out : Array[(String, form::Json)] = []
+      let mut i = fs.length() - 1
+      while i >= 0 {
+        out.push((fs[i].0, prc_reordered(fs[i].1)))
+        i = i - 1
+      }
+      form::Json::Obj(out)
+    }
+    _ => e
+  }
+}
+
+fn prc_copy(v : form::Json) -> form::Json {
+  codec_to_form(form_to_codec(v))
+}
+
+test "personal read cpu: entries told the same, or apart, exactly as their canonical text tells them" {
+  let vs = prc_values()
+  let es = prc_entries()
+  let all : Array[form::Json] = []
+  for v in vs {
+    all.push(v)
+    all.push(prc_copy(v))
+  }
+  for e in es {
+    all.push(e)
+    all.push(prc_copy(e))
+  }
+  let mut told = 0
+  for i in 0..<all.length() {
+    for j in 0..<all.length() {
+      let a = all[i]
+      let b = all[j]
+      let ka = person_signed_entry_key(a)
+      let kb = person_signed_entry_key(b)
+      prc_must(form_signed_entry_eq(a, b) == (ka == kb), "signed entries " + i.to_string() + "," + j.to_string() + ": " + ka + " | " + kb)
+      match form_json_fast_cmp(a, b) {
+        1 => {
+          told += 1
+          prc_must(prc_ok_same(prc_canon(a), prc_canon(b)) == Some(true), "told the same text " + i.to_string() + "," + j.to_string())
+        }
+        -1 => {
+          told += 1
+          prc_must(prc_ok_same(prc_canon(a), prc_canon(b)) == Some(false), "told different texts " + i.to_string() + "," + j.to_string())
+        }
+        _ => ()
+      }
+      let c = native_lock_crypto()
+      if form_entry_hash_fields_eq(a, b) {
+        prc_must(physical_equal(a, b) || prc_ok_same(form::entry_text(a), form::entry_text(b)) == Some(true), "told one hash " + i.to_string() + "," + j.to_string())
+        prc_must(lock_entry_hash(a, c) == lock_entry_hash(b, c), "one hash " + i.to_string() + "," + j.to_string())
+      }
+    }
+  }
+  prc_must(told * 3 > all.length() * all.length(), "a third of the pairs told without the text: " + told.to_string())
+  // (an entry in another key order, or signed again, is one hash and not one signed entry)
+  prc_must(form_entry_hash_fields_eq(es[0], es[1]) == false && lock_entry_hash(es[0], native_lock_crypto()) == lock_entry_hash(es[1], native_lock_crypto()), "keys in another order: the text decides")
+  prc_must(form_entry_hash_fields_eq(es[0], es[2]) && !form_signed_entry_eq(es[0], es[2]), "signed again: one hash, two signed entries")
+  prc_must(form_entry_hash_fields_eq(es[0], es[3]) && !form_signed_entry_eq(es[0], es[3]), "a field not hashed: one hash, two signed entries")
+  prc_must(form_signed_entry_eq(es[0], es[1]), "keys in another order: one signed entry")
+  prc_must(!form_entry_hash_fields_eq(es[4], prc_copy(es[4])) && lock_entry_hash(es[4], native_lock_crypto()) == "", "a number canonical refuses: never told one hash")
+}
+
+test "personal read cpu: chains told one exactly as their whole keys are, a line break inside an entry's key too" {
+  let x1 = form::Json::Str(prc_raw([0x61, 0xF0]))
+  let x2 = form::Json::Str("b")
+  let y = form::Json::Str(prc_raw([0x61, 0xF0, 0x22, 0x0A, 0x22, 0x62]))
+  // (`"a\xF0"` then a line break then `"b"`: one entry's key is two entries' keys joined)
+  prc_must(personal_chain_key([x1, x2]) == personal_chain_key([y]), "the keys meet")
+  prc_must(personal_chain_key_eq([x1, x2], [y]) && personal_chain_key_eq([y], [x1, x2]), "told one, as the keys are")
+  let es = prc_entries()
+  let vs = prc_values()
+  let chains : Array[Array[form::Json]] = [[], [x1, x2], [y], [x1], [x2], [y, x2], [x1, x2, x2]]
+  for i in 0..<es.length() {
+    chains.push([es[i]])
+    chains.push([prc_copy(es[i]), es[(i + 1) % es.length()]])
+    chains.push([es[0], es[i]])
+  }
+  for i in 0..<vs.length() {
+    chains.push([vs[i], vs[(i * 7) % vs.length()]])
+  }
+  for i in 0..<chains.length() {
+    for j in 0..<chains.length() {
+      let want = personal_chain_key(chains[i]) == personal_chain_key(chains[j])
+      prc_must(personal_chain_key_eq(chains[i], chains[j]) == want, "chains " + i.to_string() + "," + j.to_string())
+      if chains[i].length() == chains[j].length() {
+        let mut same = true
+        for k in 0..<chains[i].length() {
+          if person_signed_entry_key(chains[i][k]) != person_signed_entry_key(chains[j][k]) {
+            same = false
+          }
+        }
+        prc_must(personal_same_signed_chain(chains[i], chains[j]) == same, "signed chains " + i.to_string() + "," + j.to_string())
+      }
+      let n = if chains[i].length() < chains[j].length() { chains[i].length() } else { chains[j].length() }
+      let mut prefix = true
+      for k in 0..<n {
+        if lock_entry_hash(chains[i][k], native_lock_crypto()) != lock_entry_hash(chains[j][k], native_lock_crypto()) {
+          prefix = false
+        }
+      }
+      prc_must(personal_same_prefix(chains[i], chains[j], n) == prefix, "same prefix " + i.to_string() + "," + j.to_string())
+    }
+  }
+}
+
+/// `personal_best` as it was made before, every chain keyed whole (`personal_chain_key`), kept to check it against.
+fn ClientCore::prc_best_before(self : ClientCore, chains : Array[Array[form::Json]], c : lock::Crypto) -> (Array[form::Json], Array[form::Json]) {
+  let sub = self.membership.effective_sub()
+  let pinned = self.personal_pinned()
+  let root = if pinned.length() > 0 { Some(lock_entry_hash(pinned[0], c)) } else { None }
+  // (`mine` each chain once, as first heard; `picks` each station's that is not the pinned one, as its place in `mine`)
+  let mine : Array[Array[form::Json]] = []
+  let picks : Array[Int] = []
+  let at : Map[String, Int] = Map::new()
+  let pinned_key : Array[String] = []
+  let mut has_pin = false
+  match root {
+    Some(r) => {
+      for i in 0..<chains.length() {
+        let ch = chains[i]
+        if ch.length() == 0 || lock_entry_hash(ch[0], c) != r || self.personal_is_left(ch) {
+          continue
+        }
+        let key = personal_chain_key(ch)
+        if ch.length() == pinned.length() {
+          if pinned_key.length() == 0 {
+            pinned_key.push(personal_chain_key(pinned))
+          }
+          if key == pinned_key[0] {
+            if !has_pin {
+              mine.push(pinned)
+              has_pin = true
+            }
+            continue
+          }
+        }
+        match at.get(key) {
+          Some(m) => picks.push(m)
+          None => {
+            at.set(key, mine.length())
+            picks.push(mine.length())
+            mine.push(ch)
+          }
+        }
+      } }
+    None => ()
+  }
+  let mut best : Option[Int] = None
+  for i in 0..<mine.length() {
+    let holds = physical_equal(mine[i], pinned) || personal_check(mine[i], sub, c).is_some()
+    let longer = match best {
+      Some(b) => mine[i].length() > mine[b].length()
+      None => true
+    }
+    if holds && longer {
+      best = Some(i)
+    }
+  }
+  if mine.length() > 0 {
+    // (every copy but the best's first, as heard: a copy told again adds no entry not told already)
+    let more : Array[form::Json] = []
+    let told : Map[Int, Bool] = Map::new()
+    let mut best_first = true
+    for i in 0..<picks.length() {
+      let m = picks[i]
+      if Some(m) == best && best_first {
+        best_first = false
+        continue
+      }
+      if told.contains(m) {
+        continue
+      }
+      told.set(m, true)
+      for j in 0..<mine[m].length() {
+        more.push(mine[m][j])
+      }
+    }
+    return (match best { Some(b) => mine[b]; None => [] }, more)
+  }
+  let by_root : form::OrderedMap[Array[form::Json]] = form::OrderedMap::new()
+  let keys : Map[String, String] = Map::new()
+  let holds : Map[String, Bool] = Map::new()
+  let pc = self.verified_person_crypto()
+  let order : Array[String] = []
+  for i in 0..<chains.length() {
+    let ch = chains[i]
+    if ch.length() == 0 || self.personal_is_left(ch) {
+      continue
+    }
+    let key = personal_chain_key(ch)
+    if !personal_holds_once(holds, key, ch, sub, c) {
+      continue
+    }
+    let g = lock_entry_hash(ch[0], c)
+    personal_merge_into(by_root, keys, sub, g, ch, key, pc)
+    order.push(g)
+  }
+  // (the last that holds: of the genesis heard last whose chain, as kept together, is not retired)
+  let tried : Map[String, Bool] = Map::new()
+  let mut i = order.length() - 1
+  while i >= 0 {
+    let g = order[i]
+    i = i - 1
+    if tried.contains(g) {
+      continue
+    }
+    tried.set(g, true)
+    match by_root.get(g) {
+      Some(merged) => if personal_check_active(merged, sub, c).is_some() { return (merged, []) }
+      None => ()
+    }
+  }
+  ([], [])
+}
+
+fn prc_text(x : (Array[form::Json], Array[form::Json])) -> String {
+  base_codec::json_stringify(lw_codec(x.0)) + " | " + base_codec::json_stringify(lw_codec(x.1))
+}
+
+fn prc_chain(seed : Bytes, n : Int, at : Int) -> Array[form::Json] {
+  let g = pl_genesis(seed, None)
+  let out = [g]
+  for i in 1..<n {
+    out.push(pr_device(seed, "u-alice", i, lw_hash(out[i - 1]), lw_seed(at + i), at + i))
+  }
+  out
+}
+
+fn prc_copies(ch : Array[form::Json], reorder : Bool) -> Array[form::Json] {
+  let out : Array[form::Json] = []
+  for e in ch {
+    out.push(if reorder { prc_reordered(e) } else { prc_copy(e) })
+  }
+  out
+}
+
+test "personal read cpu: the chains of the lock pinned chosen as when every chain was keyed whole" {
+  let pseed = lw_seed(621)
+  let w = pr_world("rc-best", pseed, true)
+  let p = prc_chain(pseed, 6, 630)
+  pl_pin(w.core, p)
+  let prefix = [p[0], p[1], p[2]]
+  let longer = prc_chain(pseed, 8, 630)
+  // (forks of the pinned genesis: each its own device added after the third entry)
+  let forks : Array[Array[form::Json]] = []
+  for f in 0..<7 {
+    let ch = [p[0], p[1], p[2]]
+    ch.push(pr_device(pseed, "u-alice", 3, lw_hash(p[2]), lw_seed(700 + f), 700 + f))
+    forks.push(ch)
+  }
+  let tampered = prc_copies(p, false)
+  tampered.push(pr_device(lw_seed(9), "u-alice", 6, lw_hash(p[5]), lw_seed(799), 799))
+  let other = prc_chain(lw_seed(641), 4, 650)
+  let cases : Array[Array[Array[form::Json]]] = [
+    [p, p, p], [prc_copies(p, false), prc_copies(p, true), p], [prefix, p, prc_copies(prefix, true)], [p, longer, prc_copies(longer, false), prefix],
+    [forks[0], p, forks[1], prc_copies(forks[0], true), forks[2]], forks, [forks[6], forks[5], forks[4], forks[3], forks[2], forks[1], forks[0], forks[1], forks[6]],
+    [tampered, p, other, [], prc_copies(tampered, true)], [other, other], [], [[], prefix],
+    [forks[0], forks[1], forks[2], forks[3], forks[4], prc_copies(forks[0], true), forks[5], prc_copies(forks[4], false), p, longer],
+  ]
+  let c = w.core.verified_person_crypto()
+  for i in 0..<cases.length() {
+    let want = prc_text(w.core.prc_best_before(cases[i], c))
+    w.core.lock_writes.personal_pin_view = None
+    prc_must(prc_text(w.core.personal_best(cases[i], c)) == want, "case " + i.to_string() + " without a view")
+    let _ = w.core.personal_pin_view()
+    prc_must(prc_text(w.core.personal_best(cases[i], c)) == want, "case " + i.to_string() + " with a view")
+  }
+  // (a genesis this device left behind is none of them)
+  w.core.lock_writes.personal.left.push(lw_hash(p[0]))
+  for i in 0..<cases.length() {
+    prc_must(prc_text(w.core.personal_best(cases[i], c)) == prc_text(w.core.prc_best_before(cases[i], c)), "left: case " + i.to_string())
+  }
+}
+
+test "personal read cpu: the pin's view stands only while it is of what is pinned, however that was changed" {
+  let pseed = lw_seed(661)
+  let w = pr_world("rc-view", pseed, true)
+  let p = prc_chain(pseed, 4, 670)
+  pl_pin(w.core, p)
+  let same = fn(what : String) -> Unit {
+    let v = w.core.personal_pin_view()
+    let want = w.core.personal_pinned()
+    prc_must(base_codec::json_stringify(lw_codec(v.entries)) == base_codec::json_stringify(lw_codec(want)), what + ": the view is of what is pinned")
+    prc_must(base_codec::json_stringify(lw_codec(w.core.personal_pinned_read())) == base_codec::json_stringify(lw_codec(want)), what + ": read as pinned")
+    let hs = v.entry_hashes()
+    prc_must(hs.length() == want.length(), what + ": a hash an entry")
+    for i in 0..<want.length() {
+      prc_must(hs[i] == lw_hash(want[i]), what + ": hash " + i.to_string())
+    }
+    prc_must(w.core.personal_pinned_root(w.core.personal_pin_kept()) == personal_root_of(want), what + ": its root")
+    prc_must(w.core.personal_pinned_root(None) == personal_root_of(want), what + ": its root, no view")
+  }
+  same("pinned")
+  let v0 = w.core.personal_pin_view()
+  prc_must(physical_equal(w.core.personal_pin_view(), v0), "kept while nothing moved")
+  // a longer pin put
+  w.core.person_lock_entries = prc_codec_arr(prc_chain(pseed, 6, 670))
+  same("grown")
+  // one pushed in place
+  w.core.person_lock_entries.push(form_to_codec(pr_device(pseed, "u-alice", 6, lw_hash(prc_chain(pseed, 6, 670)[5]), lw_seed(690), 690)))
+  same("pushed in place")
+  // put back shorter, as a rollback does
+  w.core.person_lock_entries = prc_codec_arr(p)
+  same("rolled back")
+  // its tail changed in place, the same length
+  let other = pr_device(pseed, "u-alice", 3, lw_hash(p[2]), lw_seed(691), 691)
+  w.core.person_lock_entries[3] = form_to_codec(other)
+  same("tail changed in place")
+  // a new array whose tail is the same entry: made again all the same
+  w.core.person_lock_entries = prc_codec_arr([p[0], p[1], p[2], other])
+  let v1 = w.core.personal_pin_view()
+  w.core.person_lock_entries = prc_codec_arr([p[0], p[1], p[2], other])
+  prc_must(!physical_equal(w.core.personal_pin_view(), v1), "another array: made again")
+  same("same tail, another array")
+  // an entry before the tail changed in place: made again
+  let v2 = w.core.personal_pin_view()
+  w.core.person_lock_entries[0] = form_to_codec(prc_noted(p[0]))
+  prc_must(!physical_equal(w.core.personal_pin_view(), v2), "an entry before the tail changed: made again")
+  same("first changed in place")
+  // cleared in place, then put empty
+  w.core.person_lock_entries.clear()
+  same("cleared in place")
+  w.core.person_lock_entries = []
+  same("cleared")
+  prc_must(w.core.personal_pinned_root(w.core.personal_pin_kept()) == "", "no root for none pinned")
+}
+
+/// The same entry with a field the hash leaves out: one hash, another signed entry.
+fn prc_noted(e : form::Json) -> form::Json {
+  match e {
+    form::Json::Obj(fs) => {
+      let out : Array[(String, form::Json)] = [("note", lw_s("not hashed"))]
+      for f in fs {
+        out.push(f)
+      }
+      form::Json::Obj(out)
+    }
+    _ => e
+  }
+}
+
+test "personal read cpu: a pin put whole with the same tail is read as it is now, never as the view made of the one before" {
+  let pseed = lw_seed(741)
+  let w = pr_world("rc-same-tail", pseed, true)
+  let p = prc_chain(pseed, 2, 750)
+  pl_pin(w.core, p)
+  let _ = w.core.personal_pin_view()
+  let _ = w.core.personal_pinned_read()
+  // (its genesis with a field the hash leaves out: the tail's prev the same, the chain not)
+  let now = [prc_noted(p[0]), p[1]]
+  w.core.person_lock_entries = prc_codec_arr(now)
+  let text = fn(xs : Array[form::Json]) -> String { base_codec::json_stringify(lw_codec(xs)) }
+  prc_must(text(w.core.personal_pinned_read()) == text(now), "read as pinned now")
+  prc_must(w.core.personal_pinned_root(w.core.personal_pin_kept()) == personal_root_of(now), "its root")
+  // (a station going on from it: the entries of the others are the pinned chain as it is now)
+  let longer = [p[0], p[1], pr_device(pseed, "u-alice", 2, lw_hash(p[1]), lw_seed(760), 760)]
+  let c = w.core.verified_person_crypto()
+  let cs = [p, longer]
+  let (best, more) = w.core.personal_best(cs, c)
+  prc_must(prc_text((best, more)) == prc_text(w.core.prc_best_before(cs, c)), "best as before")
+  prc_must(more.length() == 2, "the chain pinned before is another's now, its entries told: " + more.length().to_string())
+  // (carried as it is now)
+  w.s1.routes.set("POST /lock/person", (200, "{}"))
+  w.s2.routes.set("POST /lock/person", (200, "{}"))
+  w.core.lock_writes.personal.read.shown_last.clear()
+  w.core.lock_writes.personal.read.shown_last.set(LW_WS + "/" + LW_ST, Map::new())
+  w.core.lock_writes.personal.read.carried.clear()
+  w.core.personal_carry(w.core.personal_pinned_read())
+  let _ = w.rt.run_ready()
+  let mut posted = ""
+  for x in w.s1.seen {
+    if x.starts_with("POST /lock/person") {
+      posted = x
+    }
+  }
+  prc_must(posted.contains("not hashed"), "carried as pinned now: " + posted)
+}
+
+fn prc_codec_arr(entries : Array[form::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for e in entries {
+    out.push(form_to_codec(e))
+  }
+  out
+}
+
+test "personal read cpu: what a station kept, carried, and the roots heard come out as each entry's own hash says" {
+  let pseed = lw_seed(681)
+  let w = pr_world("rc-kept", pseed, true)
+  let p = prc_chain(pseed, 5, 690)
+  pl_pin(w.core, p)
+  let other = prc_chain(lw_seed(683), 3, 700)
+  let grown = prc_chain(pseed, 7, 690)
+  let lag = [p[0], p[1]]
+  let sets : Array[Array[Array[form::Json]]] = [[p], [prc_copies(p, true)], [lag, other], [grown], [prc_copies(grown, false), p], [], [[]]]
+  let c = native_lock_crypto()
+  for round in 0..<2 {
+    if round == 1 {
+      let _ = w.core.personal_pin_view()
+    }
+    for i in 0..<sets.length() {
+      let addr = LW_WS + "/s" + i.to_string()
+      w.core.personal_kept_chains(addr, sets[i], 100 * round + i)
+      let want : Map[String, Bool] = Map::new()
+      for ch in sets[i] {
+        for e in ch {
+          match lock::entry_hash(e, c) {
+            Ok(h) => want.set(h, true)
+            Err(_) => ()
+          }
+        }
+      }
+      let got = match w.core.lock_writes.personal.read.shown_last.get(addr) { Some(m) => m; None => panic("kept " + addr) }
+      prc_must(got.length() == want.length(), "kept " + addr + ": " + got.length().to_string() + " of " + want.length().to_string())
+      for h in want.keys() {
+        prc_must(got.contains(h), "kept " + addr + ": " + h)
+      }
+    }
+    // (the roots heard: the pinned genesis told without its hash, another's hashed)
+    let heard : Array[Array[form::Json]] = [prc_copies(p, true), other, lag, p, prc_copies(other, false)]
+    let r = w.core.personal_heard_of(0, heard, true, true, [])
+    prc_must(r.roots.length() == 2 && r.roots[0] == personal_root_of(p) && r.roots[1] == personal_root_of(other), "roots heard " + round.to_string() + ": " + r.roots.join(","))
+    // (with the station read last lacking some of it, the chain pinned is carried to it once; a station read last
+    // keeping all of it is carried nothing)
+    w.core.lock_writes.personal.read.shown_last.clear()
+    w.core.lock_writes.personal.read.carried.clear()
+    w.core.personal_carry(w.core.personal_pinned_read())
+    prc_must(w.core.lock_writes.personal.read.carried.length() == 0, "none read last: nothing carried")
+    w.core.lock_writes.personal.read.shown_last.set(LW_WS + "/" + LW_ST, Map::new())
+    let all : Map[String, Bool] = Map::new()
+    for e in p {
+      all.set(lw_hash(e), true)
+    }
+    w.core.lock_writes.personal.read.shown_last.set(LW_WS + "/" + LW_ST2, all)
+    w.core.lock_writes.personal.read.carried.clear()
+    w.core.personal_carry(if round == 0 { prc_copies(p, true) } else { w.core.personal_pinned_read() })
+    let carried = w.core.lock_writes.personal.read.carried.keys()
+    prc_must(carried.length() == 1 && carried[0] == "u-alice/" + LW_WS + "/" + LW_ST + "/" + lw_hash(p[4]), "carried to the station lacking it alone: " + carried.join(","))
+    let _ = w.rt.run_ready()
+  }
+}
+
+test "personal read cpu: the locks of other geneses kept beside the pin are the same with the pin's view or without it" {
+  let pseed = lw_seed(721)
+  let w = pr_world("rc-others", pseed, true)
+  let p = prc_chain(pseed, 4, 730)
+  pl_pin(w.core, p)
+  let other = prc_chain(lw_seed(723), 3, 740)
+  let other2 = prc_chain(lw_seed(724), 2, 750)
+  let retired_left = prc_chain(lw_seed(725), 2, 760)
+  w.core.personal_kept_chains(LW_WS + "/" + LW_ST, [prc_copies(p, true), other, retired_left], 1)
+  w.core.personal_kept_chains(LW_WS + "/" + LW_ST2, [p, other2, prc_copies(other, true)], 2)
+  w.core.lock_writes.personal.left.push(personal_root_of(retired_left))
+  let heads = fn(xs : Array[Array[form::Json]]) -> String {
+    let out : Array[String] = []
+    for x in xs {
+      out.push(personal_head_of(x))
+    }
+    out.join("|")
+  }
+  w.core.lock_writes.personal_pin_view = None
+  let without = heads(w.core.personal_others_in([]))
+  let _ = w.core.personal_pin_view()
+  let with_view = heads(w.core.personal_others_in([]))
+  prc_must(without == with_view, "others: " + without + " / " + with_view)
+  prc_must(with_view.contains(personal_head_of(other)) && with_view.contains(personal_head_of(other2)) && !with_view.contains(personal_head_of(p)) && !with_view.contains(personal_head_of(retired_left)), "others kept: " + with_view)
+}
+
+/// What is kept of a pin, changed in place by whoever was handed it: a field of its own and one of its body.
+fn prc_change(j : base_codec::Json) -> Unit {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      base_codec::json_obj_set(fs, "note", base_codec::json_str("changed"))
+      for f in fs {
+        match f {
+          ("body", base_codec::Json::Obj(bs)) => base_codec::json_obj_set(bs, "label", base_codec::json_str("changed"))
+          _ => ()
+        }
+      }
+    }
+    _ => panic("an entry is an object")
+  }
+}
+
+/// Everything read of the pin is still `want`: as pinned, as read, its root, and what is carried of it.
+fn prc_still(w : PrWorld, want : Array[form::Json], what : String) -> Unit {
+  let text = fn(xs : Array[form::Json]) -> String { base_codec::json_stringify(lw_codec(xs)) }
+  prc_must(text(w.core.personal_pinned()) == text(want), what + ": pinned " + text(w.core.personal_pinned()))
+  prc_must(text(w.core.personal_pinned_read()) == text(want), what + ": read")
+  prc_must(w.core.personal_root() == Some(personal_root_of(want)), what + ": root")
+  prc_must(w.core.personal_pinned_root(w.core.personal_pin_kept()) == personal_root_of(want), what + ": root by the view")
+  w.s1.routes.set("POST /lock/person", (200, "{}"))
+  w.s1.seen.clear()
+  w.core.lock_writes.personal.read.shown_last.clear()
+  w.core.lock_writes.personal.read.shown_last.set(LW_WS + "/" + LW_ST, Map::new())
+  w.core.lock_writes.personal.read.carried.clear()
+  w.core.personal_carry(w.core.personal_pinned_read())
+  let _ = w.rt.run_ready()
+  let mut posted = ""
+  for x in w.s1.seen {
+    if x.starts_with("POST /lock/person") {
+      posted = x
+    }
+  }
+  prc_must(posted.length() > 0 && !posted.contains("changed"), what + ": carried as pinned: " + posted)
+}
+
+test "personal read cpu: clone_codec_json keeps key order, repeated keys and each number's text, and shares nothing" {
+  let num = fn(n : Double, r : String) -> base_codec::Json { base_codec::Json::Num(n, r) }
+  let v = base_codec::Json::Obj([
+    ("b", num(1.0, "1")), ("a", base_codec::Json::Arr([num(1.5, "1.50"), base_codec::Json::Obj([("x", num(2000.0, "2e3"))])])),
+    ("b", num(-0.0, "-0")), ("n", num(12345678901234567890.0, "12345678901234567890")), ("s", base_codec::json_str("日")),
+  ])
+  let c = clone_codec_json(v)
+  prc_must(base_codec::json_stringify(c) == base_codec::json_stringify(v), "the same text: " + base_codec::json_stringify(c))
+  match (v, c) {
+    (base_codec::Json::Obj(a), base_codec::Json::Obj(b)) => {
+      prc_must(a.length() == 5 && b.length() == 5 && b[0].0 == "b" && b[2].0 == "b" && b[1].0 == "a", "keys in order, repeated kept")
+      prc_must(!physical_equal(a, b) && !physical_equal(a[1].1, b[1].1), "nothing shared")
+      match (a[3].1, b[3].1) {
+        (base_codec::Json::Num(_, ra), base_codec::Json::Num(_, rb)) => prc_must(ra == rb, "a number's text kept: " + rb)
+        _ => panic("a number")
+      }
+      match b[1].1 {
+        base_codec::Json::Arr(xs) => match xs[0] {
+          base_codec::Json::Num(_, r) => prc_must(r == "1.50", "1.50 kept: " + r)
+          _ => panic("a number")
+        }
+        _ => panic("an array")
+      }
+      base_codec::json_obj_set(b, "a", base_codec::json_null())
+      prc_must(base_codec::json_stringify(v) != base_codec::json_stringify(c), "the clone changed alone")
+    }
+    _ => panic("objects")
+  }
+}
+
+test "personal read cpu: a pin changed in place by whoever handed it in or was handed it out changes nothing read of it" {
+  let pseed = lw_seed(771)
+  let w = pr_world("rc-alias", pseed, true)
+  let p = prc_chain(pseed, 3, 780)
+  // (handed in: the array a caller loaded, changed after)
+  let given = lw_codec(p)
+  prc_must(w.core.load_person_lock_json(given, "u-alice"), "pinned")
+  let _ = w.core.personal_pin_view()
+  match given {
+    base_codec::Json::Arr(xs) => {
+      prc_change(xs[0])
+      prc_change(xs[2])
+    }
+    _ => panic("an array")
+  }
+  prc_still(w, p, "handed in")
+  // (handed out: what is kept for `hello.lock.person`, and the rig's chain)
+  let _ = w.core.personal_pin_view()
+  let kept = w.core.person_lock_kept_entries()
+  prc_change(kept[0])
+  prc_change(kept[2])
+  match w.core.rig_chain() {
+    base_codec::Json::Arr(xs) => prc_change(xs[1])
+    _ => panic("an array")
+  }
+  prc_still(w, p, "handed out")
+  // (handed to the disk's write: the pin a read grew, changed in the write's own hands)
+  let wrote : Array[Int] = []
+  w.core.set_on_person_lock_pinned(fn(_s : String, es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+    wrote.push(es.length())
+    for e in es {
+      prc_change(e)
+    }
+    done(true)
+  })
+  let longer = prc_chain(pseed, 4, 780)
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([longer])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([longer])))
+  w.s2.routes.set("POST /lock/person", (200, "{}"))
+  let _ = w.read()
+  prc_must(wrote.length() > 0, "written to the disk")
+  prc_still(w, longer, "handed to the disk")
+}

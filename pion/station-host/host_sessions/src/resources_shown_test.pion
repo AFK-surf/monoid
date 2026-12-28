@@ -1,0 +1,36 @@
+import "base_codec"
+import "station_store"
+import "station_sys"
+
+// `GET /resources` as one member sees it (`station/test/resources-watch.test.ts`): a chat they do not see is counted
+// as the agents', its processes not theirs to end.
+test "parity(resources-watch): the chats are named, one the asker does not see is counted as the agents'" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("resources-shown")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  for row in [("mine", "ws-1", "7"), ("theirs", "ws-2", "8")] {
+    let (key, ws, thread) = row
+    debug_assert(store.db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat',?1,'claude','cc','/w',?1,1,1,?2)", [base_codec::json_str(key), base_codec::json_str(ws)]).is_ok(), "session " + key)
+    debug_assert(store.db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home,title) VALUES(?1,'chat','CHAT',?1,1,?2,?3)", [base_codec::json_str(thread), base_codec::json_str(ws), base_codec::json_str("title of " + key)]).is_ok(), "thread " + key)
+    debug_assert(store.db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'chat',1)", [base_codec::json_str(thread), base_codec::json_str(key)]).is_ok(), "its session " + key)
+  }
+  let shot = match base_codec::json_parse(
+    "{\"at\":1,\"everyMs\":5000,\"counted\":true,\"total\":{\"cpu\":3,\"memory\":1},\"history\":[],\"groups\":[" +
+    "{\"key\":\"chat:mine\",\"kind\":\"chat\",\"session\":\"mine\",\"cpu\":2,\"memory\":1,\"processes\":[{\"pid\":5,\"name\":\"node\",\"cpu\":2,\"endable\":true}]}," +
+    "{\"key\":\"chat:theirs\",\"kind\":\"chat\",\"session\":\"theirs\",\"cpu\":1,\"memory\":1,\"processes\":[{\"pid\":6,\"name\":\"cargo\",\"cpu\":1,\"endable\":true}]}]}",
+  ) { Ok(j) => j; Err(_) => panic("shot") }
+  let ask = ar_ask("GET", "/resources", "", "member")
+  let said = format_resources_snapshot(w, dir, Map::new(), shot, ask)
+  debug_assert(said.status == 200, said.body)
+  let body = match base_codec::json_parse(said.body) { Ok(j) => j; Err(_) => panic("body") }
+  let groups = match base_codec::json_get(body, "groups") { Some(Arr(gs)) => gs; _ => [] }
+  debug_assert(groups.length() == 2 && field(groups[0], "key") == "chat:mine" && field(groups[1], "key") == "agents", said.body)
+  debug_assert(res_num_field(groups[0], "cpu") == 2.0 && res_num_field(groups[1], "cpu") == 1.0, "what each used")
+  let hidden = match base_codec::json_get(groups[1], "processes") { Some(Arr(ps)) => ps; _ => [] }
+  debug_assert(hidden.length() == 1 && field(hidden[0], "name") == "cargo", "its process is counted")
+  debug_assert(match base_codec::json_get(hidden[0], "endable") { Some(Bool(b)) => !b; _ => false }, "and not theirs to end")
+  let chats = match base_codec::json_get(body, "chats") { Some(Obj(fs)) => fs; _ => [] }
+  debug_assert(chats.length() == 1 && chats[0].0 == "mine" && field(chats[0].1, "title") == "title of mine", "the other chat is not named: " + said.body)
+  debug_assert(!said.body.contains("theirs"), "nor told of")
+  store.db.close()
+}

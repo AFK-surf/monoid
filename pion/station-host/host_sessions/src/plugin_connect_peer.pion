@@ -20,6 +20,7 @@ import "host_runtime"
 import "host_upkeep"
 import "plugin_proto" as proto
 import "sql_db"
+import "station_store"
 
 let PLUGIN_ORIGIN : String = "plugin"
 
@@ -62,18 +63,24 @@ fn plugin_card_out(raw : String) -> Option[String] {
 }
 
 // A chat's post in a connect plugin's thread, sent out by the station holding the connect.
-fn plugin_post_out(job : ConnectPostJob) -> Result[String, String] {
-  let id = match plugin_of_connect(job.connect_id) { Some(id) => id; None => return Err("not a plugin's connect") }
+fn plugin_post_open(job : ConnectPostJob) -> RemotePostStep {
+  let refused = fn(e : String) -> RemotePostStep { RemotePosted(Err(e)) }
+  let id = match plugin_of_connect(job.connect_id) { Some(id) => id; None => return refused("not a plugin's connect") }
   let card = match job.card_raw {
-    Some(raw) => match plugin_card_out(raw) { Some(c) => Some(c); None => return Err("a plugin's connect takes an options or text card alone") }
+    Some(raw) => match plugin_card_out(raw) { Some(c) => Some(c); None => return refused("a plugin's connect takes an options or text card alone") }
     None => None
   }
   let holder = host_upkeep::plugin_connect_holder(job.data, job.want_ws, id)
-  if holder == "" { return Err("no station holds the plugin " + id + "'s connect now") }
-  if holder == field(remote_connects_here(job.data), "station") { return plugin_connect_post(job.want_ws, job.connect_id, job.channel, job.text, card) }
-  match remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.channel, job.text, card, [], held_by=holder) {
-    Some(r) => r
-    None => Err("the plugin " + id + "'s connect is not reached")
+  if holder == "" { return refused("no station holds the plugin " + id + "'s connect now") }
+  // Recheck after the wait in the post pool. Carry the scope to the holder for its own check.
+  let shared = job.reply_ts_opt == Some(station_store::WORKSPACE_THREAD)
+  if shared && !station_store::plugin_workspace_open(job.want_ws, id) { return refused("workspace channel not approved here") }
+  if holder == field(remote_connects_here(job.data), "station") {
+    return match plugin_connect_post(job.want_ws, job.connect_id, job.channel, job.text, card) { Ok(ts) => RemotePosted(Ok(remote_post_out_plain(ts))); Err(e) => refused(e) }
+  }
+  match remote_connect_post_open(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, if shared { station_store::WORKSPACE_THREAD } else { job.channel }, job.text, card, [], held_by=holder) {
+    Some(step) => step
+    None => refused("the plugin " + id + "'s connect is not reached")
   }
 }
 
@@ -84,6 +91,7 @@ fn plugin_connect_call(data : String, here : String, ws : String, id : String, r
   let args = values(prop(request, "args"))
   let arg = fn(i : Int) -> base_codec::Json { if i < args.length() { args[i] } else { base_codec::json_null() } }
   let channel = field(arg(0), "channel")
+  if field(arg(0), "threadTs") == station_store::WORKSPACE_THREAD && !station_store::plugin_workspace_open(ws, id) { return Err("workspace channel not approved here") }
   match proto::connect_thread(id, channel) { Ok(_) => (); Err(e) => return Err(e.message) }
   let card = match arg(3) {
     Obj(_) => match plugin_card_out(base_codec::json_stringify(arg(3))) { Some(c) => Some(c); None => return Err("a plugin's connect takes an options or text card alone") }
@@ -127,10 +135,11 @@ fn plugin_card_answered(db : sql_db::Db, home : String, tid : Int64, n : Int64, 
   ) { Ok(Some(r)) => r; _ => return }
   match (plugin_of_connect(text_column(row, "connect")), plugin_card_out(text_column(row, "card"))) {
     (Some(id), Some(card)) => {
-      let q = PLUGIN_CARDS.lock()
-      let kept = q.length() < PLUGIN_CARDS_MOST
-      if kept { q.push(PluginCardAnswer::{ ws: text_column(row, "ws"), id, channel: text_column(row, "channel"), card, choice }) }
-      PLUGIN_CARDS.unlock()
+      let kept = PLUGIN_CARDS.with_lock(fn(q) {
+        let kept = q.length() < PLUGIN_CARDS_MOST
+        if kept { q.push(PluginCardAnswer::{ ws: text_column(row, "ws"), id, channel: text_column(row, "channel"), card, choice }) }
+        kept
+      })
       if kept { host_plugins::connects_changed() }
     }
     _ => ()
@@ -155,10 +164,11 @@ fn plugin_card_replied(db : sql_db::Db, home : String, tid : Int64) -> Unit {
 /// The cards answered since told to the stations holding their connects (`tell`: another station, never waited on), on
 /// the connects' own thread.
 fn tell_plugin_cards(data : String, here : String, tell : (String, base_codec::Json) -> Unit) -> Unit {
-  let q = PLUGIN_CARDS.lock()
-  let all = q.copy()
-  q.clear()
-  PLUGIN_CARDS.unlock()
+  let all : Array[PluginCardAnswer] = []
+  PLUGIN_CARDS.with_lock(fn(q) {
+    for item in q { all.push(item) }
+    q.clear()
+  })
   for a in all {
     let holder = host_upkeep::plugin_connect_holder(data, a.ws, a.id)
     if holder == here {
@@ -193,6 +203,14 @@ fn plugin_thread_station(db : sql_db::Db, ws : String, id : String, ev : host_co
   let none = ("", ev.thread_ts)
   let prefix = "plugin:" + id + ":"
   let uid = if ev.author.starts_with(prefix) { ev.author.slice(prefix.length(), ev.author.length()) } else { return none }
+  if ev.thread_ts == station_store::WORKSPACE_THREAD {
+    // A queued event may have lost its grant. Keep it here for the inbound gate to refuse.
+    if !station_store::plugin_workspace_open(ws, id) { return none }
+    return match db.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3", [base_codec::json_str(host_upkeep::plugin_route_id(ws, id)), base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts)]) {
+      Ok(Some(r)) => (text_column(r, "station"), ev.thread_ts)
+      _ => none
+    }
+  }
   let claim = "@" + uid + "/"
   let own = station_store::claimed_member(db, ws, id, uid) != ""
   match db.first(
@@ -210,7 +228,9 @@ fn plugin_remote_event(ws : String, id : String, request : base_codec::Json) -> 
   let uid = if author.starts_with(prefix) { author.slice(prefix.length(), author.length()) } else { return Err("not an external user of that plugin") }
   if !proto::is_valid_external_uid(uid) || field(prop(request, "event"), "type") != "message" || field(m, "ts") == "" { return Err("not a plugin's message") }
   match proto::connect_thread(id, field(m, "channel")) { Ok(_) => (); Err(e) => return Err(e.message) }
-  Ok(plugin_inbound_event(host_plugins::ConnectMessage::{ plugin: id, ws, author, channel: field(m, "channel"), text: field(m, "text"), ts: field(m, "ts") }))
+  let trusted = field(m, "threadTs") == station_store::WORKSPACE_THREAD
+  if trusted && !station_store::plugin_workspace_open(ws, id) { return Err("workspace channel not approved here") }
+  Ok(plugin_inbound_event(host_plugins::ConnectMessage::{ plugin: id, ws, author, channel: field(m, "channel"), text: field(m, "text"), ts: field(m, "ts") }, trusted~))
 }
 
 /// The threads the station holding plugin `id`'s connect of `ws` hands on with it, kept before its claim comes (`peer` is
@@ -278,11 +298,12 @@ fn hand_plugin_connect(data : String, here : String, home : String, ws : String,
 
 /// The plugins' connects of `ws` this station holds handed to `to`: which went and which did not (one no station can run
 /// any more, its plugin gone, is passed over).
-fn MoveHandle::move_plugin_connects(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String, to : String) -> (Array[String], Array[(String, String)]) {
+fn MoveHandle::move_plugin_connects(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String, to : String, only~ : String = "") -> (Array[String], Array[(String, String)]) {
   let (here, home) = here_of(plane)
   let went : Array[String] = []
   let stayed : Array[(String, String)] = []
   for id in host_upkeep::plugin_connects_held(w, data, here, ws) {
+    if only != "" && id != only { continue }
     if !host_plugins::connect_runs(w, data, ws, id) { continue }
     let hand = PluginHand::{
       ask: fn(rq) { ask_within(plane, ws, to, rq, PROBE_MS) },

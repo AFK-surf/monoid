@@ -1,0 +1,19 @@
+// A station's stop says what still holds rooms by the word each hold was given (host_sessions room_holds.pion). One
+// given none is said as "other", which tells nobody what to look at.
+
+test "every hold host_sessions takes on a room says what for" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let src = root + "/pion/station-host/host_sessions/src"
+  let found : Array[String] = []
+  let mut named = 0
+  for name in match guard_read_dir(w, src) { Some(ns) => ns; None => panic("read_dir") } {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+    let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+    for line in text.split("\n") {
+      if !line.contains("rooms.start(") { continue }
+      if line.contains("what=") { named += 1 } else { found.push(name + ": " + line.trim()) }
+    }
+  }
+  debug_assert(named > 6, "the package's sources read: " + named.to_string())
+  debug_assert(found.length() == 0, "say what it is for (`what=`): " + found.join("; "))
+}

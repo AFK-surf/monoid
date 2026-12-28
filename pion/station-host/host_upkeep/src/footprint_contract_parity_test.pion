@@ -26,9 +26,11 @@ fn fc_run_sh(cmd : String) -> Bool {
   }
   match station_sys::proc_spawn(771001L, opts) {
     Ok(cp) => {
-      let mut waited = 0
-      while waited < 100 {
-        match host_shim::wait(20L) {
+      let deadline = host_shim::now_ms() + 2000L
+      while host_shim::now_ms() < deadline {
+        let left = deadline - host_shim::now_ms()
+        if left <= 0L { break }
+        match host_shim::wait(if left < 20L { left } else { 20L }) {
           Some(host_shim::HostEvent::Sys(eid, payload)) if eid == 771001L => {
             match station_sys::decode_sys_event(payload) {
               Some(station_sys::SysEvent::ProcExit(_)) => break
@@ -37,7 +39,6 @@ fn fc_run_sh(cmd : String) -> Bool {
           }
           _ => ()
         }
-        waited += 1
       }
       let _ = cp.close()
       true
@@ -87,7 +88,8 @@ fn fc_int_field(ans : base_codec::Json, key : String) -> Int64 {
   }
 }
 
-test "parity(reader-contract-footprint): POSIX mkfifo CACHEDIR.TAG and pyvenv.cfg (direct & symlink) refused without blocking vs regular" {
+test "parity(reader-contract-footprint): POSIX mkfifo CACHEDIR.TAG and pyvenv.cfg (direct & symlink) refused without blocking vs regular" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" {
     return
   }

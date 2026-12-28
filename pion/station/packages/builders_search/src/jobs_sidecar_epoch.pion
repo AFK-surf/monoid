@@ -1,0 +1,188 @@
+// Persistent zero-hot-path-cost epoch tracking and pure path/generation helpers
+// for the independent jobs sidecar 3-gram search index (`<data>/search-index/jobs-v1-<gen>.db`).
+//
+// Hot-path invariant: NEVER installs an `INSERT` trigger on `jobs`, fires `DELETE` only on
+// tail deletions (`OLD.rowid >= COALESCE(MAX(rowid), 0)`), and fires `UPDATE` only when
+// `rowid`, `name`, `command`, `cwd`, or `port` actually changes. Normal job inserts,
+// non-tail `job_ttl_prune` deletes, and state/ended_at/pgid/run_count/next_run_at/summary
+// updates execute 0 trigger writes.
+
+import "sql_db"
+
+pub let JOBS_SIDECAR_CURRENT_FILE : String = "jobs-current"
+pub let JOBS_SIDECAR_EPOCH_TABLE : String = "search_jobs_sidecar_epoch"
+pub let JOBS_SIDECAR_EPOCH_DELETE_TRIGGER : String = "search_jobs_sidecar_epoch_jobs_delete"
+pub let JOBS_SIDECAR_EPOCH_UPDATE_TRIGGER : String = "search_jobs_sidecar_epoch_jobs_update"
+
+/// Atomically installs `search_jobs_sidecar_epoch` and its tail-only `DELETE` / searchable-column
+/// `UPDATE` triggers on `jobs` without altering `station_store::init_schema` or bumping
+/// `schema_version` on already-upgraded databases. Seeds newly created tables from a monotonic
+/// millisecond timestamp (`>= 2`) so a dropped-and-recreated table never resets to `1`.
+/// Fast path performs zero writes.
+pub fn ensure_jobs_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, String] {
+  match main_db.has_schemas([
+    ("table", JOBS_SIDECAR_EPOCH_TABLE),
+    ("trigger", JOBS_SIDECAR_EPOCH_DELETE_TRIGGER),
+    ("trigger", JOBS_SIDECAR_EPOCH_UPDATE_TRIGGER),
+  ]) {
+    Ok(xs) if xs.length() == 3 && xs[0] && xs[1] && xs[2] => {
+      match read_jobs_sidecar_epoch_row(main_db) {
+        Ok(_) => return Ok(())
+        Err(_) => ()
+      }
+    }
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  match main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let pre = tx.has_schemas([
+      ("table", JOBS_SIDECAR_EPOCH_TABLE),
+      ("trigger", JOBS_SIDECAR_EPOCH_DELETE_TRIGGER),
+      ("trigger", JOBS_SIDECAR_EPOCH_UPDATE_TRIGGER),
+    ])?
+    let has_table = pre.length() == 3 && pre[0]
+    let has_del = pre.length() == 3 && pre[1]
+    let has_upd = pre.length() == 3 && pre[2]
+    tx.exec(
+      "CREATE TABLE IF NOT EXISTS search_jobs_sidecar_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch INTEGER NOT NULL)",
+    )?;
+    tx.exec(
+      "INSERT OR IGNORE INTO search_jobs_sidecar_epoch(id, epoch) VALUES(1, MAX(2, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)))",
+    )?;
+    tx.exec(
+      "CREATE TRIGGER IF NOT EXISTS search_jobs_sidecar_epoch_jobs_delete AFTER DELETE ON jobs WHEN OLD.rowid >= (SELECT COALESCE(MAX(rowid), 0) FROM jobs) BEGIN UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
+    )?;
+    tx.exec(
+      "CREATE TRIGGER IF NOT EXISTS search_jobs_sidecar_epoch_jobs_update AFTER UPDATE OF rowid, _rowid_, oid, name, command, cwd, port ON jobs WHEN OLD.rowid IS NOT NEW.rowid OR OLD.name IS NOT NEW.name OR OLD.command IS NOT NEW.command OR OLD.cwd IS NOT NEW.cwd OR OLD.port IS NOT NEW.port BEGIN UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
+    )?;
+    if has_table && (!has_del || !has_upd) {
+      tx.exec("UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1")?;
+    }
+    Ok(())
+  }) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+fn read_jobs_sidecar_epoch_row(main_db : sql_db::Db) -> Result[Int64, String] {
+  let mut found : Option[Int64] = None
+  let mut bad = false
+  match main_db.each_row_args(
+    "SELECT epoch FROM search_jobs_sidecar_epoch WHERE id = 1",
+    [],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      match cur.strict_i64(0) {
+        Some(v) if v >= 1L => found = Some(v)
+        _ => bad = true
+      }
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  if bad {
+    return Err("epoch_not_installed")
+  }
+  match found {
+    Some(v) => Ok(v)
+    None => Err("epoch_not_installed")
+  }
+}
+
+/// Reads `search_jobs_sidecar_epoch.epoch` inside the caller's held `main_db` read snapshot.
+/// Fails closed with `Err("epoch_not_installed")` if the table, either trigger, or row `id=1`
+/// is missing (never returns `0L`).
+pub fn read_jobs_sidecar_epoch(main_db : sql_db::Db) -> Result[Int64, String] {
+  match main_db.has_schemas([
+    ("table", JOBS_SIDECAR_EPOCH_TABLE),
+    ("trigger", JOBS_SIDECAR_EPOCH_DELETE_TRIGGER),
+    ("trigger", JOBS_SIDECAR_EPOCH_UPDATE_TRIGGER),
+  ]) {
+    Ok(xs) if xs.length() == 3 && xs[0] && xs[1] && xs[2] => read_jobs_sidecar_epoch_row(main_db)
+    Ok(_) => Err("epoch_not_installed")
+    Err(e) => Err(e.message)
+  }
+}
+
+// ── Pure generationed directory & pointer validation helpers (isolated from entries `v1-*`) ──
+
+/// Active jobs generation pointer file path inside `dir`: `<dir>/jobs-current`.
+pub fn jobs_sidecar_current_path(dir : String) -> String {
+  dir + "/" + JOBS_SIDECAR_CURRENT_FILE
+}
+
+/// Generation database filename for `gen` (`>= 1`): `jobs-v1-<gen>.db`.
+pub fn jobs_sidecar_gen_filename(gen : Int64) -> String {
+  "jobs-v1-" + gen.to_string() + ".db"
+}
+
+/// Full path to a jobs generation database inside `dir`.
+pub fn jobs_sidecar_gen_path(dir : String, gen : Int64) -> String {
+  dir + "/" + jobs_sidecar_gen_filename(gen)
+}
+
+/// Generation clean-shutdown seal filename for `gen` (`>= 1`): `jobs-v1-<gen>.seal`.
+pub fn jobs_sidecar_seal_filename(gen : Int64) -> String {
+  "jobs-v1-" + gen.to_string() + ".seal"
+}
+
+/// Full path to a jobs generation clean-shutdown seal inside `dir`.
+pub fn jobs_sidecar_seal_path(dir : String, gen : Int64) -> String {
+  dir + "/" + jobs_sidecar_seal_filename(gen)
+}
+
+/// Strictly parses `^jobs-v1-[0-9]+\.db$` with positive `Int64` generation (rejects `/`, `\`, `..`, NUL, `v1-*`).
+pub fn parse_jobs_sidecar_gen_filename(name : String) -> Option[Int64] {
+  if !name.starts_with("jobs-v1-") || !name.ends_with(".db") || name.length() <= 11 {
+    return None
+  }
+  let digits = name.slice(8, name.length() - 3)
+  if digits.length() == 0 || digits.length() > 19 {
+    return None
+  }
+  let mut acc = 0L
+  let max_i64 = 9223372036854775807L
+  for i in 0..<digits.length() {
+    let cu = digits.code_unit_at(i)
+    if cu < 48 || cu > 57 {
+      return None
+    }
+    let d = (cu - 48).to_int64()
+    if acc > (max_i64 - d) / 10L {
+      return None
+    }
+    acc = acc * 10L + d
+  }
+  if acc <= 0L { None } else { Some(acc) }
+}
+
+pub fn is_valid_jobs_sidecar_gen_filename(name : String) -> Bool {
+  parse_jobs_sidecar_gen_filename(name).is_some()
+}
+
+/// Parses `jobs-v1-<gen>.db`, `jobs-v1-<gen>.db-wal`, `jobs-v1-<gen>.db-shm`,
+/// `jobs-v1-<gen>.seal`, or `jobs-v1-<gen>.seal.tmp.<suffix>` strictly and returns `<gen>`.
+/// Never matches entries sidecar artifacts (`v1-*`, `current`, `history-bloom-v1.db`).
+pub fn parse_jobs_sidecar_gen_artifact(name : String) -> Option[Int64] {
+  if name.ends_with(".db-wal") || name.ends_with(".db-shm") {
+    return parse_jobs_sidecar_gen_filename(name.slice(0, name.length() - 4))
+  }
+  if name.ends_with(".seal") && name.length() > 13 {
+    return parse_jobs_sidecar_gen_filename(name.slice(0, name.length() - 5) + ".db")
+  }
+  if name.starts_with("jobs-v1-") && name.contains(".seal.tmp.") {
+    let mut dot = -1
+    for i in 8..<name.length() {
+      if i + 10 <= name.length() && name.slice(i, i + 10) == ".seal.tmp." {
+        dot = i
+        break
+      }
+    }
+    if dot > 8 && dot + 10 < name.length() {
+      return parse_jobs_sidecar_gen_filename(name.slice(0, dot) + ".db")
+    }
+    return None
+  }
+  parse_jobs_sidecar_gen_filename(name)
+}

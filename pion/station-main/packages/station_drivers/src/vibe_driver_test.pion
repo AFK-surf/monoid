@@ -1,0 +1,32 @@
+// Mistral Vibe driver (`vibe_driver.pion`) unit tests, 1:1 with `station/test/vibe.test.ts`.
+
+import "base_codec"
+
+test "vibe: launch env, VIBE_HOME, scrubbed vars, Mistral API key provider, version, usage, and catalog" {
+  let sub = Profile::{ ..Profile::default("v1", Some(RuntimeKind::Vibe), "/data/homes/v1"), access_kind: AccessKind::Subscription, env: [("MISTRAL_API_KEY", "should-be-dropped")] }
+  let api = Profile::{ ..Profile::default("v2", None, "/data/homes/v2"), access_kind: AccessKind::ApiProvider, access_provider: Some("mistral"), access_key: "mk-123" }
+  let make = fn(p : Profile) -> DriverLaunchSpec {
+    let base = OpenOptions::new("chat:v", p, "/ws", "http://127.0.0.1:9999/mcp", "tok", "/home/alice", fn(_p) { false }, fn() { "u" })
+    match build_driver_launch(RuntimeKind::Vibe, OpenOptions::{ ..base, station_env: [("HOME", "/home/alice"), ("MISTRAL_API_KEY", "station-key"), ("VIBE_HOME", "/home/alice/.vibe"), ("VIBE_ACTIVE_MODEL", "old")] }) {
+      Ok(spec) => spec
+      Err(e) => { expect(false, "launch: " + e); panic("launch") }
+    }
+  }
+  let s = make(sub)
+  expect(s.program == "vibe-acp" && s.args.length() == 0, "vibe-acp program")
+  expect(s.env_var("VIBE_HOME") == Some("/data/homes/v1/vibe/home"), "VIBE_HOME")
+  expect(s.env_var("VIBE_TOKEN_STORE") == Some("file") && s.env_var("VIBE_ENABLE_TELEMETRY") == Some("false") && s.env_var("VIBE_ENABLE_UPDATE_CHECKS") == Some("false") && s.env_var("VIBE_ENABLE_AUTO_APPROVE") == Some("true"), "vibe switches")
+  expect(s.env_var("MISTRAL_API_KEY") is None && s.env_var("VIBE_ACTIVE_MODEL") is None, "scrubbed on subscription")
+  expect(profile_supports_runtime(api, RuntimeKind::Vibe), "mistral api-provider supports vibe")
+  let a = make(api)
+  expect(a.env_var("MISTRAL_API_KEY") == Some("mk-123"), "mistral api key injected")
+
+  expect(vibe_version_ok(base_codec::json_obj([("agentInfo", base_codec::json_obj([("version", base_codec::json_str("3.2.4"))]))])), "3.2.4 ok")
+  expect(!vibe_version_ok(base_codec::json_obj([("agentInfo", base_codec::json_obj([("version", base_codec::json_str("3.2.3"))]))])), "3.2.3 too old")
+
+  let ans = base_codec::json_obj([("result", base_codec::json_obj([("usage", base_codec::json_obj([("inputTokens", base_codec::json_int(3500)), ("outputTokens", base_codec::json_int(420)), ("cachedReadTokens", base_codec::json_int(1200))]))]))])
+  match vibe_turn_usage(ans) {
+    Some(u) => expect(base_codec::json_stringify(u).contains("\"inputTokens\":2300") && base_codec::json_stringify(u).contains("\"cacheReadTokens\":1200"), "usage split: " + base_codec::json_stringify(u))
+    None => expect(false, "usage parsed")
+  }
+}

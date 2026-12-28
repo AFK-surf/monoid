@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Cross-engine byte-for-byte interop test between real Node `station/src/replica/crypto.ts`
+// Cross-engine byte-for-byte interop test between real Node `station/test/support/replica/crypto.ts`
 // and Pion `pion/station-main/packages/station_replica/src/crypto.pion`.
 //
 // Verifies:
@@ -12,7 +12,7 @@ import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseEncryptionKey, sfb1Open, sfb1Seal } from "../../../../../station/src/replica/crypto.ts";
+import { parseEncryptionKey, sfb1Open, sfb1Seal } from "../../../../../station/test/support/replica/crypto.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../../../../..");
@@ -53,7 +53,7 @@ const cases = [
   },
 ];
 
-// 1. Seal every case with REAL Node `station/src/replica/crypto.ts`.
+// 1. Seal every case with REAL Node `station/test/support/replica/crypto.ts`.
 const nodeVectors = cases.map((c) => {
   const salt = Buffer.from(c.saltHex, "hex");
   const sealed = sfb1Seal(key, ctx, c.plain, { salt, frameMax: c.frameMax });
@@ -82,7 +82,7 @@ members = ["app"]
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.0", subdir = "packages/crypto" }
 effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.0", subdir = "packages/effect" }
-flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.0", subdir = "packages/flate" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.17", subdir = "packages/flate" }
 base_codec = { path = "${join(repoRoot, "pion/base/packages/base_codec")}" }
 host_shim = { path = "${join(repoRoot, "pion/station/packages/host_shim")}" }
 sqlite_ffi = { path = "${join(repoRoot, "pion/station/packages/sqlite_ffi")}" }

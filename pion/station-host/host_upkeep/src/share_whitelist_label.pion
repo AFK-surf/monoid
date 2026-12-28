@@ -1,0 +1,95 @@
+import "base_codec"
+
+// The workspace's whitelist made a label, once (`migrate_whitelist_label`): a station that took automatically
+// assigned chats (config.json's `acceptAutoChats`, not a task-only one) is given the label `WHITELIST_LABEL` "true" in
+// its `scheduling.labels`, and each profile of its own that followed the whitelist (`share.allowAuto`) is shared by
+// that label's selector (`whitelist_selector`) instead. From then on `acceptAutoChats` says only whether new chats are
+// assigned here; who borrows an account is the selector's alone, and the label is what a person or an agent changes.
+//
+// Done once a station: the mark (`WHITELIST_MIGRATED`, a file of its own beside the share's, which the Node station
+// never writes over) is written once config.json is, so a label taken off by hand, or `acceptAutoChats` turned on
+// since, is never given again by a restart or an update. Labels and every other part of `scheduling` are kept as they
+// were; a station at its most labels keeps them, is warned of in the log and left unmarked, so the label is given at
+// a start once there is room; one whose workspaces cannot be read (a task-only one is never labelled) waits too. A profile that
+// followed the whitelist and named stations besides (`allow`) is left following it: its stations are never dropped
+// unasked (a person shares it again by a selector).
+
+let WHITELIST_MIGRATED : String = "/share/whitelist-label-migrated"
+
+// What one migration of config.json did: the label given, the profiles moved to the selector, those left as they were.
+struct WhitelistMigrated {
+  mut labelled : Bool
+  mut full : Bool
+  moved : Array[String]
+  left : Array[String]
+}
+
+// config.json's fields migrated in place (true: something changed): the label for a station that took automatic
+// chats, the selector for each own profile that followed the whitelist.
+fn migrate_whitelist_fields(fields : Array[(String,base_codec::Json)], rig : Bool, done : WhitelistMigrated) -> Bool {
+  let cfg = base_codec::json_obj(fields)
+  let mut changed = false
+  if jtrue(cfg,"acceptAutoChats") && !rig && jstr(cfg,"mode") != "tasks" {
+    let scheduling : Array[(String,base_codec::Json)] = match jget(cfg,"scheduling") { Obj(f) => f.copy(); _ => [] }
+    let labels : Array[(String,base_codec::Json)] = match base_codec::json_obj_get(scheduling,"labels") { Some(Obj(f)) => f.copy(); _ => [] }
+    if base_codec::json_obj_get(labels,WHITELIST_LABEL).is_none() {
+      if labels.length() >= STATION_LABELS_MOST { done.full = true } else {
+        labels.push((WHITELIST_LABEL,base_codec::json_str("true")))
+        base_codec::json_obj_set(scheduling,"labels",base_codec::json_obj(labels))
+        base_codec::json_obj_set(fields,"scheduling",base_codec::json_obj(scheduling))
+        done.labelled = true
+        changed = true
+      }
+    }
+  }
+  match base_codec::json_obj_get(fields,"profiles") {
+    Some(Arr(ps)) => { for p in ps {
+      let share = match jget(p,"share") { Obj(s) => s; _ => continue }
+      if !jtrue(base_codec::json_obj(share),"allowAuto") || jtrue(base_codec::json_obj(share),"borrowed") || borrowed_profile(p) { continue }
+      if has_selector(p) { remove_key(share,"allowAuto"); done.moved.push(jstr(p,"id")); changed = true; continue }
+      match jget(base_codec::json_obj(share),"allow") {
+        Arr(a) if a.length() > 0 => { done.left.push(jstr(p,"id")); continue }
+        _ => ()
+      }
+      remove_key(share,"allowAuto")
+      base_codec::json_obj_set(share,"allow",base_codec::json_null())
+      base_codec::json_obj_set(share,"selector",whitelist_selector())
+      done.moved.push(jstr(p,"id"))
+      changed = true
+    } }
+    _ => ()
+  }
+  changed
+}
+
+// The migration, once this station (above): run as the share starts, before its first pass tells anyone anything.
+fn Sharing::migrate_whitelist_label(self : Sharing, w : Option[World]) -> Unit {
+  if self.data == "" || sh_exists(w,self.data + WHITELIST_MIGRATED) { return }
+  // (whether it is a task-only station is not known: nothing done, nothing marked, tried again at the next start)
+  if self.rosters_unreadable { sh_log(w,"share: the workspace whitelist not made a label yet: the station's workspaces could not be read"); return }
+  // (a station with no config.json yet has nothing to migrate: marked all the same, so what it is given later is its own)
+  let done = WhitelistMigrated::{labelled:false,full:false,moved:[],left:[]}
+  if sh_exists(w,self.data + "/config.json") {
+    let rig = self.rosters.rig
+    match sh_update_config(w,self.data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] { Ok(migrate_whitelist_fields(fields,rig,done)) }) {
+      Err(e) => { sh_log(w,"share: the workspace whitelist not made a label yet: " + e); return }
+      Ok(_) => ()
+    }
+  }
+  // (the description says the label at once, as `PUT /scheduling/station` does, before the mark)
+  if done.labelled {
+    match sh_read_json(w,self.data + "/config.json") { Ok(cfg) => self.plane.set_host_scheduling(station_scheduling_of(cfg)); Err(_) => () }
+  }
+  if done.left.length() > 0 { sh_log(w,"share: profiles that follow the workspace whitelist and name stations besides were left as they were: " + done.left.join(",")) }
+  if done.labelled || done.moved.length() > 0 {
+    sh_log(w,"share: the workspace whitelist is the label " + WHITELIST_LABEL + " now (labelled=" + done.labelled.to_string() + ", profiles=" + done.moved.join(",") + ")")
+  }
+  // (a station at its most labels is not marked: given the label at a start after a person makes room for it; the
+  // profiles moved to the selector are not moved again, having no `allowAuto` left)
+  if done.full {
+    sh_log(w,"share: warning: this station took automatic chats but has " + STATION_LABELS_MOST.to_string() + " labels already: the label " + WHITELIST_LABEL + " was not added; take a label off and it is added at the next start")
+    return
+  }
+  if !sh_mkdir_p(w,self.data + "/share") { sh_log(w,"share: the whitelist label's mark not written: no share directory"); return }
+  match write_private(self.data + WHITELIST_MIGRATED,"1\n") { Ok(_) => (); Err(e) => sh_log(w,"share: the whitelist label's mark not written: " + e) }
+}

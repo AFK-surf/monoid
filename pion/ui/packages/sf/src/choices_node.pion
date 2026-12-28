@@ -13,7 +13,7 @@ import "view"
 /// option (`options()`: each value, title and description), each its `icon` (by its value) on its title's line, its
 /// title (13, 600) and description (12, muted; `note_made` makes one of its own, by its value) and a radio mark at its
 /// end on its title's line (never across the middle of its lines: the user, 2026-11-14); the chosen one (`value()`)
-/// edged in the ink, what it holds more (`extra`, by its value: a switch of it; none, nor its room, where it has none)
+/// lightly tinted and edged, what it holds more (`extra`, by its value: a switch of it; none, nor its room, where it has none)
 /// under its words, aligned with the card's words (`card_pad` in a panel, `S3_5` on a page; set `extra_capsule=true`
 /// when `extra` holds a full-width capsule field that must sit concentric with the card's bottom corners); those
 /// `disabled` faded and taking no press. A radio group named `label` (each card a radio), one
@@ -71,8 +71,16 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
       }
     }, loc="src/controls/choices_node.pion@ui")
     card
+    .ground(.By(fn() {
+      let t = theme()
+      let o = dclamp(on_w.shown(card), 0.0, 1.0)
+      let surface = ui::tree_theme().color(.Surface)
+      let ink = ui::tree_theme().color(.Fg)
+      over(surface, alpha(ink, (if t.dark { 0.055 } else { 0.03 }) * o))
+    }), loc="src/controls/choices_node.pion@ui")
     .edge(.By(fn() {
-      let p = theme().p
+      let t = theme()
+      let p = t.p
       let ink = ui::tree_theme().color(.Fg)
       let h = dclamp(hot_w.shown(card), 0.0, 1.0)
       let o = dclamp(on_w.shown(card), 0.0, 1.0)
@@ -83,14 +91,15 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
       } else {
         mix(p.line_strong, h, p.line)
       }
+      let selected_border = mix(ink, if t.dark { 0.32 } else if comma_look_now() { 0.36 } else { 0.45 }, p.line)
       let border_c = if o <= 0.0 {
         rest_c
       } else if o >= 1.0 {
-        ink
+        selected_border
       } else {
-        mix(ink, o, rest_c)
+        mix(selected_border, o, rest_c)
       }
-      (0.5 + 1.5 * o, border_c)
+      (0.5 + 0.5 * o, border_c)
     }), loc="src/controls/choices_node.pion@ui")
     .alpha(.By(fn() { off_w.shown(card) }), loc="src/controls/choices_node.pion@ui")
     |> ignore
@@ -256,7 +265,7 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
 /// choice_hit's 14 elsewhere.
 fn choice_mark_clear(in_panel : Bool) -> Double {
   if in_panel {
-    dmax(0.0, card_corner - card_pad)
+    dmax(0.0, look_corner(card_corner) - card_pad_now())
   } else {
     dmax(0.0, row_corner - ui::Space::px(.S3_5))
   }

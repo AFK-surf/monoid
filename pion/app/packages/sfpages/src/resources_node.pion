@@ -588,7 +588,7 @@ fn rs_row_body(row : view::View, lay : () -> RsLayout, names : (view::View) -> U
       r.box(fn(s) {
         sf::style_node(s, fn() { rs_stack() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
         // (its end on its names' line, centred on that line and not on both: what stands beside a block of lines
-        // sits on its first, apps/mbui/AGENTS.md)
+        // sits on its first, the MoonBit app's AGENTS.md)
         s.box(fn(n) {
           sf::style_node(n, fn() { rs_row() }, loc="src/sfpages/resources_node.pion@stillfail")
           names(n)
@@ -716,7 +716,7 @@ fn rs_title_node(p : view::View, core : settings::Core, g : () -> Option[codec::
         x.box(fn(w) {
           w
           .words_runs(.By(fn() { [text::span(settings::text(g(), "title"), underline=sf::lit_node(x))] }), loc="src/sfpages/resources_node.pion@stillfail")
-          .words_look(.Is(ui::style_words(style)), loc="src/sfpages/resources_node.pion@stillfail")
+          .words_look(.By(fn() { ui::style_words(style) }), loc="src/sfpages/resources_node.pion@stillfail")
           .ink(.By(fn() { ui::style_ink(style) }), loc="src/sfpages/resources_node.pion@stillfail")
           .cuts(.Is(true), loc="src/sfpages/resources_node.pion@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfpages/resources_node.pion@stillfail")
@@ -740,14 +740,25 @@ fn rs_title_node(p : view::View, core : settings::Core, g : () -> Option[codec::
 /// keyboard (Tab reaches it, no row taking the focus), said by what it ends (结束 …); seen as its row is pointed at or
 /// it has the focus (clear till then), always where the hand is a finger (more_held: no pointer hovers).
 fn rs_end_node(e : view::View, core : settings::Core, p : () -> Option[codec::Json], g : () -> Option[codec::Json], row : view::View) -> Unit {
-  e.show(fn() { settings::flag(p(), "endable") }, fn(x) {
+  // (its end on its way: a ring in its place, seen whether or not the row is pointed at, till the station answers)
+  let ending_doing = fn() { rs_end_doing(core, g(), settings::number(p(), "pid")) }
+  let ring = 14.0
+  let ring_in = (rs_end_size - ring) / 2.0
+  e.show(ending_doing, fn(s) {
+    s.padding(.Is((ring_in, ring_in, ring_in, ring_in)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+    sf::spinner_node(s, size=ring, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/resources_node.pion@stillfail")
+  e.show(fn() { settings::flag(p(), "endable") && !ending_doing() }, fn(x) {
     let name = fn() { settings::text(p(), "name") }
     let b = sf::icon_button_node(x, "stop", fn() { sf::t("web-main.resources.endLabel", args=[("name", name())]) }, fn() {
+      if signals::untracked(ending_doing) {
+        return
+      }
       let name = name()
       let pid = settings::number(p(), "pid")
       let gv = g()
       sf::confirm(sf::t("web-main.resources.endTitle"), sf::t("web-main.resources.endBody"), sf::t("web-main.resources.end"), danger=true, facts=[(sf::t("common.confirmFact.process"), name), (sf::t("common.confirmFact.pid"), pid.to_int().to_string()), (sf::t("common.confirmFact.chat"), settings::text(gv, "title"))], fn() { rs_end_now(core, gv, pid, name) })
-    }, size=rs_end_size, loc="src/sfpages/resources_node.pion@stillfail")
+    }, size=rs_end_size, disabled=ending_doing, loc="src/sfpages/resources_node.pion@stillfail")
     x.alpha(.By(fn() { if sf::more_held() || sf::lit_in_node(row) || sf::lit_node(b) { 1.0 } else { 0.0 } }), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/resources_node.pion@stillfail")
 }

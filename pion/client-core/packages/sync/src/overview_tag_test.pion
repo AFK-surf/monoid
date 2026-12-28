@@ -1,0 +1,574 @@
+// An overview read whole under its tag (`overview_tag.pion`), on real SQLite: its readings are held in memory as a patch's
+// are, whatever account they are of; the tag kept says the row and the one held says both; an app opened again shows the
+// row and reads its station once. A made-up station (`OtgStation`) answers `304` by what it is, as a station does.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "wire"
+
+fn otg_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("overview tag: " + msg)
+  }
+}
+
+let OTG_AT : Int64 = 1797225000000L
+
+/// What Maple says of itself now: its accounts, its counts, its machine and its disk; and the tags it was asked by.
+struct OtgStation {
+  mut ps : Array[base_codec::Json]
+  mut running : Int
+  mut cpu : Int
+  mut disk : Int
+  mut name : String
+  asked : Array[String]
+  answered : Array[Int]
+}
+
+fn OtgStation::new(ps : Array[base_codec::Json]) -> OtgStation {
+  OtgStation::{ ps: ps.copy(), running: 1, cpu: 1, disk: 500, name: "Maple", asked: [], answered: [] }
+}
+
+fn OtgStation::fields(self : OtgStation) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  for f in och_fields(self.ps, och_counts(3, self.running, 0), cpu=self.cpu) {
+    out.push(if f.0 == "disk" { ("disk", or_disk(self.disk)) } else if f.0 == "name" { ("name", base_codec::json_str(self.name)) } else { f })
+  }
+  out
+}
+
+/// Its tag: of all it says but its machine and when its accounts were read.
+fn OtgStation::etag(self : OtgStation) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(self.name + "," + self.running.to_string() + "," + self.disk.to_string())
+  for p in self.ps {
+    let q = present::cj_at(p, "quota")
+    sb.write_string("," + base_codec::json_stringify(present::cj_at(q, "windows")) + base_codec::json_stringify(present::cj_at(q, "machines")))
+    let c = present::cj_at(p, "check")
+    sb.write_string(present::cj_text(c, "state").unwrap_or("") + present::cj_text(c, "detail").unwrap_or(""))
+  }
+  "\"" + sb.to_string() + "\""
+}
+
+fn OtgStation::transport(self : OtgStation) -> StationTransport {
+  StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m != "GET" || p != "/overview" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+        return
+      }
+      let by = header_said(h, "if-none-match").unwrap_or("")
+      let now = self.etag()
+      self.asked.push(by)
+      if by == now {
+        self.answered.push(304)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 304, headers: [("etag", now)], body: Bytes::new(0) }))
+      } else {
+        self.answered.push(200)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", now)], body: base_codec::json_stringify(base_codec::json_obj(self.fields())).to_bytes() }))
+      }
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+}
+
+/// `o` reads its overview again; answered the status `want`, asked by the tag `by`.
+fn otg_read(o : OchCore, s : OtgStation, want : Int, by : String, why : String) -> Unit {
+  let n = s.asked.length()
+  o.core.events.read_overview_again()
+  let _ = o.rt.run_ready()
+  otg_must(s.asked.length() == n + 1, why + ": read once, got " + (s.asked.length() - n).to_string())
+  otg_must(s.answered[n] == want, why + ": answered " + s.answered[n].to_string())
+  otg_must(s.asked[n] == by, why + ": asked by " + s.asked[n] + ", not " + by)
+}
+
+fn otg_kept(o : OchCore) -> String {
+  match o.core.events.overview_tag_kept() { Some(t) => t; None => "" }
+}
+
+fn otg_held(o : OchCore) -> String {
+  match o.core.events.overview_tag_now() { Some(t) => t; None => "" }
+}
+
+/// Maple with `n` accounts, its overview read whole under its tag, which its row keeps.
+fn otg_open(name : String, n : Int) -> (OchCore, OtgStation) {
+  let (o, _) = opr_open(name, n)
+  let s = OtgStation::new(o.ps)
+  o.core.events.set_transport(s.transport())
+  otg_read(o, s, 200, "", "first read")
+  otg_must(otg_kept(o) == s.etag(), "first read: its row keeps its tag")
+  (o, s)
+}
+
+fn otg_reopen(name : String, o : OchCore, s : OtgStation) -> OchCore {
+  let again = ops_reopen_cold(name, o)
+  again.core.events.set_transport(s.transport())
+  for _ in 0..<16 { again.core.pc_settle(CH_WS) }
+  again
+}
+
+/// Nothing is written in `f`: no statement, no page.
+fn otg_quiet(o : OchCore, why : String, f : () -> Unit) -> Unit {
+  let at = o.sh.ran.length()
+  o.core.db.clear_wal_dirty_writes()
+  f()
+  otg_must(opr_sql_writes(o.sh, at) == 0 && och_writes(o.sh, at) == 0, why + ": statements written")
+  otg_must(o.core.db.wal_dirty_bytes() == 0L, why + ": " + o.core.db.wal_dirty_bytes().to_string() + " bytes written")
+}
+
+test "overview tag: quotas read whole write nothing, their tag held in memory, the row's kept" {
+  let (o, s) = otg_open("acct-otg-quota", 12)
+  let first = s.etag()
+  s.ps[3] = opr_profile(3, 64, OTG_AT + 60000L, OTG_AT + 60000L, borrowed=true)
+  s.ps[5] = opr_profile(5, 71, OTG_AT + 60000L, OTG_AT + 60000L)
+  otg_quiet(o, "quotas", fn() -> Unit { otg_read(o, s, 200, first, "quotas") })
+  let second = s.etag()
+  otg_must(otg_kept(o) == first && otg_held(o) == second, "the row's tag kept, the one read held")
+  otg_must(o.core.events.overview_tag_standing() == Some(second), "a stream opens by the one held")
+  opr_check_all_views(o, "p-3", 64, OTG_AT + 60000L, "read whole")
+  // Unchanged by the one held: all of it stands.
+  otg_quiet(o, "unchanged", fn() -> Unit { otg_read(o, s, 304, second, "unchanged") })
+  opr_check_all_views(o, "p-5", 71, OTG_AT + 60000L, "unchanged")
+  // A patch moves what is held: the tag held says it no more, nor does the row's.
+  s.ps[3] = opr_profile(3, 66, OTG_AT + 90000L, OTG_AT + 90000L, borrowed=true)
+  otg_quiet(o, "patch", fn() -> Unit { owf_event(o.core, "overview-patch", sab_profiles_patch(s.ps[3])) })
+  otg_must(otg_held(o) == "" && o.core.events.overview_tag_standing().is_none(), "no tag says what a patch moved")
+  otg_must(otg_kept(o) == first, "the row's stays")
+  // Back at what the row says: unchanged by its tag, nothing stays held.
+  s.ps = o.ps.copy()
+  otg_quiet(o, "back", fn() -> Unit { otg_read(o, s, 304, first, "back at the row") })
+  otg_must(!o.core.overview_readings.has_station_profiles(o.core.db.id, och_st()), "nothing held over the row")
+  opr_check_all_views(o, "p-3", 4, OTG_AT, "back at the row")
+  opr_check_all_views(o, "p-5", 6, OTG_AT, "back at the row")
+  o.sh.dispose()
+}
+
+test "overview tag: the machine's readings, in no tag, are held beside the tag kept" {
+  let (o, s) = otg_open("acct-otg-machine", 4)
+  s.cpu = 9
+  s.running = 2
+  otg_read(o, s, 200, otg_kept(o), "counts and machine")
+  otg_must(otg_held(o) == s.etag(), "held")
+  // Back at the row but for the machine: the tag is the row's again, the machine held beside it.
+  s.running = 1
+  s.cpu = 7
+  let second = otg_held(o)
+  otg_read(o, s, 200, second, "back but for the machine")
+  otg_must(otg_kept(o) == s.etag() && otg_held(o) == s.etag(), "both say it")
+  otg_must(oph_text(Some(o.shown("machine"))) == "{\"cpu\":7,\"memory\":21}", "the machine shown")
+  otg_read(o, s, 304, s.etag(), "unchanged")
+  otg_must(oph_text(Some(o.shown("machine"))) == "{\"cpu\":7,\"memory\":21}", "the machine still shown")
+  o.all_running(1, "back")
+  o.sh.dispose()
+}
+
+test "overview tag: an account moved for good is written alone, no tag kept beside it, the quotas read with it held" {
+  let name = "acct-otg-mixed"
+  let (o, s) = otg_open(name, 12)
+  for i in 2..<11 { s.ps[i] = opr_profile(i, 60 + i, OTG_AT + 60000L, OTG_AT + 60000L, borrowed=(i % 3 == 0)) }
+  s.ps[7] = opr_profile(7, 80, OTG_AT + 60000L, OTG_AT + 60000L, detail="signed in anew")
+  let at = o.sh.ran.length()
+  otg_read(o, s, 200, otg_kept(o), "mixed")
+  otg_must(pcs_asked(o.sh, at, o.sh.ran.length(), "UPDATE station_profile ") == 1, "one account written")
+  otg_must(ops_station_writes(o.sh, at) == 0, "no station row")
+  otg_must(otg_kept(o) == "" && otg_held(o) == s.etag(), "the row keeps no tag, the one read held")
+  opr_check_all_views(o, "p-7", 80, OTG_AT + 60000L, "written")
+  opr_check_all_views(o, "p-4", 64, OTG_AT + 60000L, "held")
+  otg_quiet(o, "unchanged", fn() -> Unit { otg_read(o, s, 304, s.etag(), "unchanged") })
+  // Opened again: the row, what was written for good in it, read whole once.
+  let again = otg_reopen(name, o, s)
+  opr_check_all_views(again, "p-7", 80, OTG_AT + 60000L, "opened again: written")
+  opr_check_all_views(again, "p-4", 5, OTG_AT, "opened again: the row's")
+  otg_quiet(again, "read again", fn() -> Unit { otg_read(again, s, 200, "", "opened again") })
+  opr_check_all_views(again, "p-4", 64, OTG_AT + 60000L, "read again")
+  again.sh.dispose()
+}
+
+test "overview tag: an app opened again asks by the row's tag and shows what its station says since" {
+  let name = "acct-otg-again"
+  let (o, s) = otg_open(name, 6)
+  let first = s.etag()
+  s.ps[2] = opr_profile(2, 55, OTG_AT + 60000L, OTG_AT + 60000L)
+  s.running = 7
+  otg_read(o, s, 200, first, "held")
+  o.all_running(7, "read whole")
+  let again = otg_reopen(name, o, s)
+  otg_must(otg_kept(again) == first && otg_held(again) == "", "the row's tag alone")
+  opr_check_all_views(again, "p-2", 3, OTG_AT, "opened again: the row")
+  again.all_running(1, "opened again: the row's counts")
+  otg_quiet(again, "read again", fn() -> Unit { otg_read(again, s, 200, first, "opened again") })
+  opr_check_all_views(again, "p-2", 55, OTG_AT + 60000L, "read again")
+  again.all_running(7, "read again")
+  again.sh.dispose()
+}
+
+test "overview tag: a first read under a tag, its pages' baselines let go of, tells the pages open of counts and quotas held" {
+  let name = "acct-otg-cold"
+  let (o, s) = otg_open(name, 6)
+  let warm = otg_reopen(name, o, s)
+  let sent : Array[String] = []
+  warm.core.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { sent.push(j) })
+  let again = OchCore::{ core: warm.core, sh: warm.sh, rt: warm.rt, ps: warm.ps, sent }
+  again.subscribe_pages()
+  again.sent.clear()
+  otg_must(again.core.events.last_page_fields.is_none(), "no baselines yet")
+  s.running = 9
+  s.ps[2] = opr_profile(2, 58, OTG_AT + 60000L, OTG_AT + 60000L)
+  otg_quiet(again, "cold", fn() -> Unit { otg_read(again, s, 200, otg_kept(again), "cold") })
+  again.turns()
+  for id in [1, 5, 8] { otg_must(again.frames(id) > 0, "page " + id.to_string() + " told") }
+  again.all_running(9, "cold")
+  opr_check_all_views(again, "p-2", 58, OTG_AT + 60000L, "cold")
+  again.sh.dispose()
+}
+
+test "overview tag: accounts signed out, with machines, or lent and reached are held however they are told" {
+  let gpu = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("vm-1")), ("gpu", base_codec::json_str("L4"))])])
+  let of = fn(i : Int, used : Int, at : Int64) -> base_codec::Json {
+    if i == 1 { opr_profile(1, used, at, at, state="login", detail="signed out") }
+    else if i == 2 { opr_profile(2, used, at, at, machines=Some(gpu)) }
+    else { ops_borrowed_reachable_profile(4, used, at, at, true) }
+  }
+  let (o, s) = otg_open("acct-otg-kinds", 6)
+  for i in [1, 2, 4] { s.ps[i] = of(i, 20, OTG_AT) }
+  otg_read(o, s, 200, otg_kept(o), "as they are")
+  let mut at = OTG_AT
+  for i in [1, 2, 4] {
+    at += 60000L
+    s.ps[i] = of(i, 30 + i, at)
+    otg_quiet(o, "read whole " + i.to_string(), fn() -> Unit { otg_read(o, s, 200, if otg_held(o) != "" { otg_held(o) } else { otg_kept(o) }, "read") })
+    opr_check_all_views(o, "p-" + i.to_string(), 30 + i, at, "read whole")
+    at += 60000L
+    s.ps[i] = of(i, 40 + i, at)
+    otg_quiet(o, "patch " + i.to_string(), fn() -> Unit { owf_event(o.core, "overview-patch", sab_profiles_patch(s.ps[i])) })
+    opr_check_all_views(o, "p-" + i.to_string(), 40 + i, at, "patch")
+    at += 60000L
+    s.ps[i] = of(i, 50 + i, at)
+    otg_quiet(o, "told whole " + i.to_string(), fn() -> Unit { owf_whole(o.core, s.fields()) })
+    opr_check_all_views(o, "p-" + i.to_string(), 50 + i, at, "told whole")
+  }
+  // Signed in again: written.
+  s.ps[1] = opr_profile(1, 51, at, at)
+  let w = o.sh.ran.length()
+  otg_read(o, s, 200, otg_kept(o), "signed in")
+  otg_must(pcs_asked(o.sh, w, o.sh.ran.length(), "UPDATE station_profile ") == 1, "signed in is written")
+  otg_must(opr_slot(o.core, 1).contains("\"state\":\"ok\""), "signed in: " + opr_slot(o.core, 1))
+  o.sh.dispose()
+}
+
+test "overview tag: a chat's machines say when their account was last read, held in memory alone" {
+  let raw = fn(at : String) -> base_codec::Json {
+    match base_codec::json_parse(cgk_overview(1, 1, at)) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("overview tag: colab overview") }
+  }
+  let fields = fn(at : String) -> Array[(String, base_codec::Json)] {
+    match raw(at) { base_codec::Json::Obj(fs) => fs; _ => panic("overview tag: colab fields") }
+  }
+  let later = "1797110000000"
+  let want = {
+    let r = cgk_rig(1, 1)
+    cgk_put(r.core.db, r.addrs[0], cgk_overview(1, 1, later))
+    cgk_said(r.core.evaluate_chat_gpus_topic(1L, cgk_topic(r.addrs[0], "s-0")))
+  }
+  let r = cgk_rig(1, 1)
+  otg_must(r.core.events.station == r.addrs[0], "its events: " + r.core.events.station)
+  owf_whole(r.core, fields("1797107500000"))
+  let topic = cgk_topic(r.addrs[0], "s-0")
+  let before = cgk_said(r.core.evaluate_chat_gpus_topic(1L, topic))
+  let at = r.sh.ran.length()
+  owf_whole(r.core, fields(later))
+  otg_must(och_writes(r.sh, at) == 0, "nothing written")
+  let after = cgk_said(r.core.evaluate_chat_gpus_topic(1L, topic))
+  otg_must(before.contains("vm-1-0-0") && before != after, "said anew: " + after)
+  otg_must(after == want, "as a row of it says\n got: " + after + "\nwant: " + want)
+}
+
+test "overview tag: a chat's machines are told anew by their chat's workspace, whichever is in view" {
+  let fields = fn(at : String) -> Array[(String, base_codec::Json)] {
+    match base_codec::json_parse(cgk_overview(1, 1, at)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+      _ => panic("overview tag: colab fields")
+    }
+  }
+  for viewed in [CGK_WS2, OPS_WS] {
+    let r = cgk_rig(1, 1)
+    let core = r.core
+    core.events.rd.on_profiles_changed = fn(st : String) -> Unit { core.overview_profile_readings_changed(st) }
+    let sent : Array[String] = []
+    core.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { sent.push(j) })
+    owf_whole(core, fields("1797107500000"))
+    core.workspace = viewed
+    for page in [(61, r.addrs[0], "vm-1-0-0"), (62, r.addrs2[0], "vm-21-0-0")] {
+      let (id, st, machine) = page
+      let first = core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"chatGpus\",\"station\":\"" + st + "\",\"session\":\"s-0\"}}")
+      otg_must(match first { Some((v, _)) => v.contains(machine); None => false }, viewed + ": " + st + "'s chat shows its machines")
+    }
+    let turns = fn() -> Unit {
+      for _ in 0..<8 {
+        core.rt.advance(60)
+        let _ = core.rt.run_ready()
+      }
+    }
+    turns()
+    sent.clear()
+    let at = r.sh.ran.length()
+    core.db.clear_wal_dirty_writes()
+    owf_whole(core, fields("1797110000000"))
+    otg_must(och_writes(r.sh, at) == 0 && core.db.wal_dirty_bytes() == 0L, viewed + ": nothing written")
+    turns()
+    let mut told = 0
+    for j in sent {
+      otg_must(!j.starts_with("{\"id\":62,"), viewed + ": the other workspace's told: " + j)
+      if j.starts_with("{\"id\":61,") { told += 1 }
+    }
+    otg_must(told == 1, viewed + ": its own told once, got " + told.to_string())
+    core.stop()
+  }
+}
+
+test "overview tag: an account moved and moved back in one batch is told, and shown as it came back" {
+  let (o, s) = otg_open("acct-otg-aba", 6)
+  s.ps[2] = opr_profile(2, 40, OTG_AT + 60000L, OTG_AT + 60000L)
+  otg_read(o, s, 200, otg_kept(o), "held")
+  let a = s.ps[2]
+  let b = opr_profile(2, 90, OTG_AT + 90000L, OTG_AT + 90000L)
+  let gone = opr_profile(2, 90, OTG_AT + 90000L, OTG_AT + 90000L, state="login", detail="signed out")
+  let ev = fn(p : base_codec::Json) -> wire::Event { { id: None, name: "overview-patch", data: sab_profiles_patch(p) } }
+  otg_quiet(o, "quota there and back", fn() -> Unit { let _ = o.core.events.apply_sse_batch([ev(b), ev(a)]) })
+  opr_check_all_views(o, "p-2", 40, OTG_AT + 60000L, "quota there and back")
+  otg_must(otg_held(o) == s.etag(), "as it was read: its tag says it")
+  // Signed out and in again within a batch: its row's own, its quota told.
+  let _ = o.core.events.apply_sse_batch([ev(gone), ev(a)])
+  opr_check_all_views(o, "p-2", 40, OTG_AT + 60000L, "signed out and in")
+  otg_must(!opr_slot(o.core, 2).contains("\"state\":\"login\""), "its row says it signed in: " + opr_slot(o.core, 2))
+  // And what comes next is told.
+  owf_event(o.core, "overview-patch", sab_profiles_patch(b))
+  opr_check_all_views(o, "p-2", 90, OTG_AT + 90000L, "the next")
+  o.sh.dispose()
+}
+
+test "overview tag: a read whose write fails holds nothing of it, its tag neither" {
+  let (o, s) = otg_open("acct-otg-fails", 6)
+  let first = s.etag()
+  s.ps[2] = opr_profile(2, 40, OTG_AT + 60000L, OTG_AT + 60000L)
+  otg_read(o, s, 200, first, "held")
+  match o.core.db.exec("CREATE TEMP TRIGGER otg_boom BEFORE UPDATE ON station_profile BEGIN SELECT RAISE(ABORT, 'boom'); END") {
+    sql::SqlResult::Err(e) => panic("overview tag: trigger: " + e.message)
+    _ => ()
+  }
+  s.ps[2] = opr_profile(2, 77, OTG_AT + 90000L, OTG_AT + 90000L)
+  s.ps[3] = opr_profile(3, 12, OTG_AT + 90000L, OTG_AT + 90000L, borrowed=true, detail="moved")
+  let third = s.etag()
+  let by = if otg_held(o) != "" { otg_held(o) } else { otg_kept(o) }
+  o.core.events.read_overview_again()
+  let _ = o.rt.run_ready()
+  otg_must(otg_held(o) != third && otg_kept(o) != third, "its tag is taken nowhere")
+  opr_check_all_views(o, "p-2", 40, OTG_AT + 60000L, "as before it")
+  match o.core.db.exec("DROP TRIGGER otg_boom") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  otg_must(by != "" && s.asked[s.asked.length() - 1] == by, "asked by " + s.asked[s.asked.length() - 1])
+  o.core.events.read_overview_again()
+  let _ = o.rt.run_ready()
+  opr_check_all_views(o, "p-2", 77, OTG_AT + 90000L, "read again")
+  opr_check_all_views(o, "p-3", 12, OTG_AT + 90000L, "read again")
+  o.sh.dispose()
+}
+
+test "overview tag: a read after one refused, writing nothing, tells the pages and keeps what is held" {
+  let (o, s) = otg_open("acct-otg-refused", 6)
+  s.ps[2] = opr_profile(2, 40, OTG_AT + 60000L, OTG_AT + 60000L)
+  s.running = 5
+  otg_read(o, s, 200, otg_kept(o), "held")
+  let written = [0]
+  o.core.events.on_overview_written = fn(_st : String, _cols : Array[String], _u : Array[base_codec::Json]) -> Unit { written[0] += 1 }
+  for k in 0..<2 {
+    // (a read that says more, then one that says the same)
+    o.core.events.overview_refused = Some((503, "".to_bytes()))
+    if k == 0 { s.ps[2] = opr_profile(2, 44, OTG_AT + 90000L, OTG_AT + 90000L) }
+    otg_quiet(o, "after a refusal", fn() -> Unit {
+      o.core.events.finish_overview_read(s.fields(), overview_tag=Some((s.etag(), o.core.events.overview_sync_scope())))
+    })
+    otg_must(written[0] == k + 1 && o.core.events.overview_refused.is_none(), "told once, the refusal over")
+    opr_check_all_views(o, "p-2", 44, OTG_AT + 90000L, "after a refusal")
+    o.all_running(5, "after a refusal")
+    otg_must(otg_held(o) == s.etag(), "its tag held")
+  }
+  o.sh.dispose()
+}
+
+test "overview tag: an account signed out is noticed once, however often it is checked again" {
+  let (o, s) = otg_open("acct-otg-notice", 6)
+  let told = fn() -> Int {
+    let _ = och_refreshes(o.core)
+    let mut n = 0
+    for k in o.core.notices.seen_system.keys() { if k.starts_with("profile:") { n += 1 } }
+    n
+  }
+  o.core.prefs_override = Some(base_codec::json_obj([("experimental", base_codec::json_obj([("inbox", base_codec::json_bool(true))]))]))
+  otg_must(o.core.inbox_feature_enabled(), "notices kept")
+  let _ = told()
+  for i in 0..<4 {
+    let at = OTG_AT + (i + 1).to_int64() * 60000L
+    s.ps[2] = opr_profile(2, 3, at, OTG_AT, state="login", detail="signed out")
+    owf_event(o.core, "overview-patch", sab_profiles_patch(s.ps[2]))
+    otg_must(told() == 1, "check " + i.to_string() + ": " + told().to_string() + " noticed")
+  }
+  // In and out again: noticed again.
+  owf_event(o.core, "overview-patch", sab_profiles_patch(opr_profile(2, 3, OTG_AT + 600000L, OTG_AT)))
+  owf_event(o.core, "overview-patch", sab_profiles_patch(opr_profile(2, 3, OTG_AT + 660000L, OTG_AT, state="login", detail="signed out")))
+  otg_must(told() == 2, "out again: " + told().to_string())
+  o.sh.dispose()
+}
+
+test "overview tag: what a write came of is counted apart: read, told whole, or a patch" {
+  let (o, s) = otg_open("acct-otg-labels", 6)
+  let modes = fn() -> Array[String] {
+    let out : Array[String] = []
+    for k in o.core.overview_readings.writes.keys() { out.push(k) }
+    out
+  }
+  let has = fn(head : String) -> Bool {
+    for k in modes() { if k.starts_with(head) { return true } }
+    false
+  }
+  o.core.overview_readings.writes.clear()
+  s.ps[2] = opr_profile(2, 3, OTG_AT, OTG_AT, detail="one")
+  otg_read(o, s, 200, otg_kept(o), "read")
+  otg_must(has("ST") && modes().length() == 1, "read: " + modes().join(","))
+  o.core.overview_readings.writes.clear()
+  s.ps[2] = opr_profile(2, 3, OTG_AT, OTG_AT, detail="two")
+  owf_whole(o.core, s.fields())
+  otg_must(has("SW") && modes().length() == 1, "told whole: " + modes().join(","))
+  o.core.overview_readings.writes.clear()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(opr_profile(2, 3, OTG_AT, OTG_AT, detail="three")))
+  otg_must(has("SP") && modes().length() == 1, "patch: " + modes().join(","))
+  o.sh.dispose()
+}
+
+test "overview tag: a run whose stream first goes on where another left off reads the overview once" {
+  let rt = effect::Runtime::new()
+  let db = rs_open_db(rt, "acct-otg-resumed")
+  let resume = fn(st : ResumedStation, i : Int, seq : Int) -> Unit {
+    let s = st.streams[i]
+    (s.on_headers)([("stillfail-resumed", "1")])
+    (s.on_chunk)(("id: abcdef." + seq.to_string() + "\nevent: ping\ndata: {}\n\n").to_bytes())
+    let _ = rt.run_ready()
+  }
+  let drop = fn(st : ResumedStation, i : Int) -> Unit {
+    (st.streams[i].k)(effect::Exit::Succeeded(()))
+    let _ = rt.run_ready()
+    rt.advance(40000)
+    let _ = rt.run_ready()
+    otg_must(st.streams.length() == i + 2, "opened again")
+  }
+  // A run told its overview whole: its streams that go on read nothing.
+  let st = ResumedStation::new()
+  let core = rs_core(rt, db, st)
+  core.start()
+  let _ = rt.run_ready()
+  (st.streams[0].on_headers)([("content-type", "text/event-stream")])
+  (st.streams[0].on_chunk)("id: abcdef.1\nevent: overview\ndata: {\"name\":\"Oak\"}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  let whole = rs_count(st, "GET /overview")
+  drop(st, 0)
+  resume(st, 1, 2)
+  otg_must(rs_count(st, "GET /overview") == whole, "told whole this run: read no more, " + rs_count(st, "GET /overview").to_string())
+  core.stop()
+  // The next run goes on from there: read once, and not as its stream goes on again.
+  let st2 = ResumedStation::new()
+  let core2 = rs_core(rt, db, st2)
+  core2.start()
+  let _ = rt.run_ready()
+  otg_must(st2.streams[0].path.contains("since=abcdef."), "goes on: " + st2.streams[0].path)
+  resume(st2, 0, 3)
+  otg_must(rs_count(st2, "GET /overview") == 1, "read once: " + rs_count(st2, "GET /overview").to_string())
+  drop(st2, 0)
+  resume(st2, 1, 4)
+  otg_must(rs_count(st2, "GET /overview") == 1, "once a run: " + rs_count(st2, "GET /overview").to_string())
+  core2.stop()
+}
+
+/// What Maple's pages show of what it says: each account's quota and state, its counts, its disk and its name.
+fn otg_shown(o : OchCore) -> String {
+  let sb = StringBuilder::new()
+  let ov = match o.core.overview_raw_cached(och_st()) { Some(v) => v; None => panic("overview tag: none shown") }
+  sb.write_string(present::cj_text(ov, "name").unwrap_or("") + " " + base_codec::json_stringify(present::cj_at(ov, "counts")) + " " + base_codec::json_stringify(present::cj_at(ov, "disk")))
+  for p in present::cj_arr(ov, "profiles") {
+    sb.write_string(" " + opr_profile_used(p).to_string() + ":" + present::cj_text(present::cj_at(p, "check"), "detail").unwrap_or("") + ":" + present::cj_text(present::cj_at(p, "check"), "state").unwrap_or(""))
+  }
+  sb.to_string()
+}
+
+fn otg_said(s : OtgStation) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(s.name + " " + base_codec::json_stringify(och_counts(3, s.running, 0)) + " " + base_codec::json_stringify(or_disk(s.disk)))
+  for p in s.ps {
+    sb.write_string(" " + opr_profile_used(p).to_string() + ":" + present::cj_text(present::cj_at(p, "check"), "detail").unwrap_or("") + ":" + present::cj_text(present::cj_at(p, "check"), "state").unwrap_or(""))
+  }
+  sb.to_string()
+}
+
+test "overview tag: whatever a station says, however it is told, missed, refused or read after a stop, its last read shows it" {
+  let kinds : Array[Int] = [0, 0, 0, 0, 0, 0]
+  for seed in 0..<24 {
+    let name = "acct-otg-any-" + seed.to_string()
+    let (o0, s) = otg_open(name, 4)
+    let mut o = o0
+    let x = [seed * 7919 + 17]
+    let next = fn(n : Int) -> Int {
+      x[0] = (x[0] * 1103 + 12345) % 1000003
+      (x[0] / 7) % n
+    }
+    let mut at = OTG_AT
+    let trail : Array[String] = []
+    for _ in 0..<30 {
+      // (few values, so that it comes back to what it said before)
+      let i = next(4)
+      at += 60000L
+      let what = next(6)
+      if what <= 2 { s.ps[i] = opr_profile(i, 10 + next(2) * 20, at, at, borrowed=(i % 3 == 0)) }
+      else if what == 3 { s.ps[i] = opr_profile(i, 10, at, at, state=if next(2) == 0 { "login" } else { "ok" }, borrowed=(i % 3 == 0)) }
+      else if what == 4 { s.running = 1 + next(2) }
+      else { s.disk = 500 + next(2) }
+      let how = next(6)
+      kinds[how] += 1
+      trail.push(what.to_string() + "/" + how.to_string())
+      if how == 0 {
+        // told as a patch
+        owf_event(o.core, "overview-patch", base_codec::json_stringify(base_codec::json_obj([
+          ("set", base_codec::json_obj([("counts", och_counts(3, s.running, 0)), ("disk", or_disk(s.disk))])),
+          ("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr(s.ps))])),
+        ])))
+      } else if how == 1 {
+        owf_whole(o.core, s.fields())
+      } else if how == 2 {
+        // stopped before it is told
+        o = otg_reopen(name, o, s)
+        o.core.events.read_overview_again()
+      } else if how == 3 {
+        // a batch lost, then read
+        let boom = wire::Event::{ id: None, name: "overview-patch", data: "{\"set\":{\"name\":\"boom\"}}" }
+        let _ = o.core.db.exec("CREATE TEMP TRIGGER otg_any BEFORE UPDATE OF json ON station WHEN new.json LIKE '%boom%' BEGIN SELECT RAISE(ABORT, 'boom'); END")
+        let r = o.core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: sab_profiles_patch(s.ps[i]) }, boom])
+        otg_must(r is sql::SqlResult::Err(_), "the batch is lost")
+        let _ = o.core.db.exec("DROP TRIGGER otg_any")
+        o.core.events.read_overview_again()
+      } else {
+        o.core.events.read_overview_again()
+      }
+      let _ = o.rt.run_ready()
+      let shown = otg_shown(o)
+      otg_must(shown == otg_said(s), "seed " + seed.to_string() + " " + trail.join(" ") + "\n shown " + shown + "\n said  " + otg_said(s))
+      // A tag asked by is only ever that of what is shown, or of the row.
+      match o.core.events.overview_tag_standing() {
+        Some(t) => otg_must(t == s.etag(), "seed " + seed.to_string() + " " + trail.join(" ") + ": the tag standing is of something else")
+        None => ()
+      }
+    }
+    o.sh.dispose()
+  }
+  for k in kinds { otg_must(k > 20, "each way taken") }
+}

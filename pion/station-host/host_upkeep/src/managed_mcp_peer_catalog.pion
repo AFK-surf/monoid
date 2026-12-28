@@ -1,0 +1,182 @@
+import "base_codec"
+import "station_common"
+import "station_tools"
+
+// The peers' shared catalogs as `ManagedMcp::peer_catalog` keeps them (`ws -> peer id -> PeerEntry`): taken in once,
+// each tool's schema normalized as it came (`mcp_tool_of`) and kept as its JSON text, so what reads them (a peer
+// answered, a digest compared, the merged view, a call resolved) parses and normalizes nothing; only a list of
+// declarations parses the schemas it gives. Every value is immutable, so it crosses threads as it is; a change puts a
+// new entry. `peer_catalog_text` writes a workspace's part of `<data>/mcp-catalog.json` (v1) as it always was.
+
+// (`pub`, fields private: a package that moves a `ManagedMcp` into a thread judges it `Send` only by types it sees.)
+
+// One tool of a peer's server: `schema` is its input schema, normalized, as JSON text.
+pub struct PeerTool {
+  name : String
+  description : String
+  schema : String
+}
+
+pub struct PeerServer {
+  name : String
+  hash : String
+  truncated : Bool
+  tools : ImmArray[PeerTool]
+}
+
+// A peer of a workspace and the servers it shares, by name (never none: a peer whose last server went is removed).
+pub struct PeerEntry {
+  id : String
+  name : String
+  unreach : Int64
+  servers : ImmArray[PeerServer]
+}
+
+// A server's tools as cached (`tools` already normalized): its hash as given, else the catalog's own.
+fn peer_server_of(name : String, hash : String, tools : Array[McpTool], truncated : Bool) -> PeerServer {
+  let kept : Array[PeerTool] = []
+  for t in tools { kept.push(PeerTool::{ name: t.name, description: t.description, schema: base_codec::json_stringify(t.input_schema) }) }
+  PeerServer::{ name: name, hash: if hash != "" { hash } else { tools_catalog_hash(tools) }, truncated: truncated, tools: kept.to_imm() }
+}
+
+fn peer_entry_of(id : String, name : String, unreach : Int64, servers : Map[String, PeerServer]) -> PeerEntry {
+  let names : Array[String] = []
+  for k in servers.keys() { names.push(k) }
+  names.sort()
+  let out : Array[PeerServer] = []
+  for n in names { match servers.get(n) { Some(s) => out.push(s); None => () } }
+  PeerEntry::{ id: id, name: name, unreach: unreach, servers: out.to_imm() }
+}
+
+fn PeerEntry::server_map(self : PeerEntry) -> Map[String, PeerServer] {
+  let out : Map[String, PeerServer] = Map::new()
+  for s in self.servers { out.set(s.name, s) }
+  out
+}
+
+fn PeerEntry::server(self : PeerEntry, name : String) -> Option[PeerServer] {
+  for s in self.servers { if s.name == name { return Some(s) } }
+  None
+}
+
+// The tools as declared, each schema read from its kept text (normalized already).
+fn PeerServer::mcp_tools(self : PeerServer) -> Array[McpTool] {
+  let out : Array[McpTool] = []
+  for t in self.tools {
+    let schema = match base_codec::json_parse(t.schema) { Ok(v) => v; Err(_) => station_tools::normalize_tool_schema(None) }
+    out.push(McpTool::{ name: t.name, description: t.description, input_schema: schema })
+  }
+  out
+}
+
+fn PeerServer::tool_names(self : PeerServer) -> Array[String] {
+  let out : Array[String] = []
+  for t in self.tools { out.push(t.name) }
+  out
+}
+
+// A workspace's peers read from `mcp-catalog.json`'s `peers.<ws>` (`{ peerId: { peerName, unreachableSince?, servers:
+// { srvName: { hash, tools, toolsTruncated? } } } }`): each tool normalized here once, at most
+// `MAX_CATALOG_TOOLS_PER_SERVER` a server; a server with no tool and a peer with no server left out.
+fn peer_entries_of_json(peers_j : base_codec::Json) -> Map[String, PeerEntry] {
+  let out : Map[String, PeerEntry] = Map::new()
+  match peers_j {
+    Obj(pfs) => {
+      for pkv in pfs {
+        let (peer_id, pentry) = pkv
+        if peer_id == "" { continue }
+        let peer_name = match station_common::json_str_field(pentry, "peerName") { Some(n) if n != "" => n; _ => peer_id }
+        let srvs : Map[String, PeerServer] = Map::new()
+        match base_codec::json_get(pentry, "servers") {
+          Some(Obj(sfs)) => {
+            for skv in sfs {
+              let (srv_name, sentry) = skv
+              if srv_name == "" { continue }
+              let tools : Array[McpTool] = []
+              let mut over = false
+              match base_codec::json_get(sentry, "tools") {
+                Some(Arr(xs)) => {
+                  for x in xs {
+                    match mcp_tool_of(x) {
+                      Some(t) => {
+                        if tools.length() >= MAX_CATALOG_TOOLS_PER_SERVER { over = true; break }
+                        tools.push(t)
+                      }
+                      None => ()
+                    }
+                  }
+                }
+                _ => ()
+              }
+              if tools.length() == 0 { continue }
+              let truncated = over || (base_codec::json_get(sentry, "toolsTruncated") is Some(Bool(true)))
+              let h = station_common::json_str_field(sentry, "hash").unwrap_or("")
+              srvs.set(srv_name, peer_server_of(srv_name, h, tools, truncated))
+            }
+          }
+          _ => ()
+        }
+        let unreach = match base_codec::json_get(pentry, "unreachableSince") {
+          Some(Num(v, _)) if v > 0.0 => v.to_int64()
+          _ => 0L
+        }
+        if srvs.length() > 0 { out.set(peer_id, peer_entry_of(peer_id, peer_name, unreach, srvs)) }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn json_text(s : String) -> String { base_codec::json_stringify(base_codec::json_str(s)) }
+
+// A workspace's peers as `mcp-catalog.json` keeps them, by peer id and server name, each schema written as kept: the
+// bytes `json_stringify` gives the same object.
+fn peer_catalog_text(peers : Map[String, PeerEntry]) -> String {
+  let ids : Array[String] = []
+  for k in peers.keys() { ids.push(k) }
+  ids.sort()
+  let sb = StringBuilder::new()
+  sb.write_string("{")
+  let mut first_peer = true
+  for id in ids {
+    let e = match peers.get(id) { Some(e) if e.servers.length() > 0 => e; _ => continue }
+    if !first_peer { sb.write_string(",") }
+    first_peer = false
+    sb.write_string(json_text(id))
+    sb.write_string(":{\"peerName\":")
+    sb.write_string(json_text(e.name))
+    if e.unreach > 0L {
+      sb.write_string(",\"unreachableSince\":")
+      sb.write_string(base_codec::json_stringify(base_codec::json_int64(e.unreach)))
+    }
+    sb.write_string(",\"servers\":{")
+    let mut first_srv = true
+    for s in e.servers {
+      if !first_srv { sb.write_string(",") }
+      first_srv = false
+      sb.write_string(json_text(s.name))
+      sb.write_string(":{\"hash\":")
+      sb.write_string(json_text(s.hash))
+      sb.write_string(",\"tools\":[")
+      let mut first_tool = true
+      for t in s.tools {
+        if !first_tool { sb.write_string(",") }
+        first_tool = false
+        sb.write_string("{\"name\":")
+        sb.write_string(json_text(t.name))
+        sb.write_string(",\"description\":")
+        sb.write_string(json_text(t.description))
+        sb.write_string(",\"inputSchema\":")
+        sb.write_string(t.schema)
+        sb.write_string("}")
+      }
+      sb.write_string("]")
+      if s.truncated { sb.write_string(",\"toolsTruncated\":true") }
+      sb.write_string("}")
+    }
+    sb.write_string("}}")
+  }
+  sb.write_string("}")
+  sb.to_string()
+}

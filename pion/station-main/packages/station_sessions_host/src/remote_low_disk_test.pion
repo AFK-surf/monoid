@@ -31,9 +31,9 @@ test "RemoteHost::handle_peer_request refuses disk-write RPCs under low disk and
   actors.attach_transport()
 
   let now_ms : Array[Int64] = [1000L]
-  let cur_tier : Array[Option[station_ops::DiskTier]] = [Some(station_ops::DiskTier::Low)]
+  let cur_tier : Array[Option[station_ops::DiskSpace]] = [Some(station_ops::DiskSpace::{ free: 1L * 1073741824L, total: 100L * 1073741824L })]
   let gate = station_ops::DiskLowGate::new(
-    fn() -> Option[station_ops::DiskTier] { cur_tier[0] },
+    fn() -> Option[station_ops::DiskSpace] { cur_tier[0] },
     fn() -> Int64 { now_ms[0] },
     cache_ms=10000L,
   )
@@ -83,8 +83,18 @@ test "RemoteHost::handle_peer_request refuses disk-write RPCs under low disk and
   rld_expect(landed_calls[0] == 0, "gated sync.put must not land bytes to disk")
   rld_expect(sandbox_calls[0] == 0, "gated writes must fail before sandbox lookup")
 
+  let prepare = fn(extra : String, bytes : Option[Bytes], allowed : Bool) {
+    let req = match base_codec::json_parse("{\"method\":\"task.prepare\",\"spec\":{\"small\":true" + extra + "}}") { Ok(v) => v; Err(_) => panic("invalid fixture") }
+    let before = posted.length()
+    remote.handle_peer_request("ws1", "peer-a", req, bytes, fn(r) {
+      if !allowed { if let Err(e) = r { rld_expect(e.message == station_jobs::REMOTE_DISK_LOW_REFUSAL, "refusal") } }
+    })
+    rld_expect((posted.length() > before) == allowed, "small task admission")
+  }
+  prepare("", None, false)
+
   // 2. Hysteresis (Soft) and probe failure (None) keep write RPCs refused.
-  cur_tier[0] = Some(station_ops::DiskTier::Soft)
+  cur_tier[0] = Some(station_ops::DiskSpace::{ free: 12L * 1073741824L, total: 100L * 1073741824L })
   now_ms[0] = 12000L
   let soft_err : Array[String] = [""]
   remote.handle_peer_request("ws1", "peer-a", base_codec::json_obj([("method", base_codec::json_str("task.prepare"))]), None, fn(r) {
@@ -100,6 +110,14 @@ test "RemoteHost::handle_peer_request refuses disk-write RPCs under low disk and
   })
   rld_expect(none_err[0] == station_jobs::REMOTE_DISK_LOW_REFUSAL, "probe None must preserve paused and keep refusing file.put")
   rld_expect(posted.length() == 0, "still zero #remote dispatches for refused writes")
+
+  let _ = gate.update(station_ops::DiskSpace::{ free: 15L * 1073741824L, total: 590L * 1073741824L })
+  prepare(",\"dir\":\"src\"", None, false)
+  prepare(",\"screen\":true", None, false)
+  prepare("", Some("input".to_bytes()), false)
+  prepare("", None, true)
+  remote.handle_peer_request("ws1", "peer-a", base_codec::json_obj([("method", base_codec::json_str("task.start"))]), None, fn(_) { () })
+  rld_expect(posted[posted.length()-1].contains("diskLowRefusal"), "start requires metadata check")
 
   // 3. Read, status, stop, download, and cleanup methods remain allowed while disk is paused.
   let allowed = [
@@ -142,7 +160,7 @@ test "RemoteHost::handle_peer_request refuses disk-write RPCs under low disk and
   }
 
   // 4. Recovery to DiskTier::Ok unpauses and allows write RPCs through to #remote.
-  cur_tier[0] = Some(station_ops::DiskTier::Ok)
+  cur_tier[0] = Some(station_ops::DiskSpace::{ free: 40L * 1073741824L, total: 100L * 1073741824L })
   now_ms[0] = 36000L
   let before_ok = posted.length()
   let ok_refused : Array[Bool] = [false]

@@ -1,11 +1,13 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
 import "signals"
 import "utf16"
 import "view"
+import "words"
 
 // A chat's message on the desktop (still.fail web/src/Chat.tsx MessageRow, MineMessage, OthersMessage, SystemNotice,
 // BlockedLine, AgentAvatar, MessageAvatar, Quotes, PersonWords, MineBubble, ProseWithFiles, SentElsewhere; Chat.css.ts,
@@ -82,29 +84,45 @@ fn chat_title_of(m : sfbase::Message) -> (String) -> Option[String] {
 }
 
 ///|
-/// Whether a file is drawn as a visualization where its message places it: an HTML one (PlacedFile, kindOf).
-fn is_viz(name : String) -> Bool {
-  let n = utf16::to_lower(name)
-  n.ends_with(".mbui") || n.ends_with(".wasm") || n.ends_with(".html") || n.ends_with(".htm")
+/// The title a chat link `href` is shown with in `text`: its `[title](href)` mention's words; "" where it is not one.
+fn chat_link_title_in(text : String, href : String) -> String {
+  let shown = words::parse_mentions(text, origin=sfbase::cloud_origin())
+  for sp in shown.mentions {
+    if sp.link == href {
+      let title = utf16::exact_view(shown.text, start=sp.start, end=sp.end)
+      return if title.starts_with("@") { utf16::exact_view(title, start=1) } else { title }
+    }
+  }
+  ""
 }
 
 ///|
-/// What a notice's action after its pill does: 取消 the capacity retry it announced while that waits (`session.cancelRetry`),
-/// or 重试 the failed turn it is about while that is where its agent stands (`session.retry`, as a reply would), or 继续
-/// on a known external limit/refusal (`session.retry`), or 重新分配账号 where that turn's allowance showed a limit
-/// (`session.reassign`: on to another account); as (the agent's session, the action's words, the call), None for none.
-fn notice_after(m : sfbase::Message) -> Option[(String, String, String)] {
-  if m.notice_retry_session != "" {
-    Some((m.notice_retry_session, sf::t("common.cancel"), "session.cancelRetry"))
-  } else if m.notice_again_session != "" {
-    Some((m.notice_again_session, sf::t("common.retry"), "session.retry"))
-  } else if m.notice_continue_session != "" {
-    Some((m.notice_continue_session, sf::t("common.continue"), "session.retry"))
-  } else if m.notice_reassign_session != "" {
-    Some((m.notice_reassign_session, sf::t("common.reassignAccount"), "session.reassign"))
-  } else {
-    Option::None
+/// The title a chat link `href` of message `m` is copied with: the core's for a bare one, else its mention's words.
+fn chat_link_title_of(m : sfbase::Message, href : String) -> String {
+  match chat_title_of(m)(href) {
+    Some(title) => title
+    Option::None => chat_link_title_in(m.text, href)
   }
+}
+
+///|
+/// The agents of the chat `href` names, one of each maker (maker, runtime), as `m` says them; one sent from here the
+/// core says no chats of yet (`outgoing`), as they are known here (picked from the `@` menu, a draft's references'
+/// rows: sfbase::refs_known_agents), so its mention leads with their marks from its first frame, never the still.fail
+/// mark first.
+fn linked_agents_of(m : sfbase::Message) -> (String) -> Array[(String, String)] {
+  fn(href) {
+    match m.linked(href) {
+      Some(l) => sfbase::linked_chat_agents(l)
+      Option::None => if m.outgoing != "" { sfbase::refs_known_agents(href) } else { [] }
+    }
+  }
+}
+
+///|
+/// Whether a file is drawn as a visualization where its message places it: an HTML one (PlacedFile, kindOf).
+fn is_viz(name : String) -> Bool {
+  sfbase::is_viz(name)
 }
 
 ///|
@@ -115,24 +133,20 @@ fn notice_after(m : sfbase::Message) -> Option[(String, String, String)] {
 
 ///|
 /// Whether a runtime is being installed on `station` (`software.update` by its id).
-fn install_busy(src : sfbase::Source, station : String, i : sfbase::Install) -> Bool {
+fn install_busy(src : sfbase::Source, station : String, i : core_bus::TypedRuntimeInstall) -> Bool {
   sfbase::core_doing(src, ["software.update"], [("station", station), ("id", i.runtime)])
 }
 
 ///|
 /// Installs on `station` the runtime a notice or a waiting message says it lacks (`software.update`).
-fn install_runtime(src : sfbase::Source, station : String, i : sfbase::Install) -> Unit {
-  sfbase::act(src, i.action, "", "software.update", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(i.runtime))])))
+fn install_runtime(src : sfbase::Source, station : String, i : core_bus::TypedRuntimeInstall) -> Unit {
+  sfbase::act(src, i.action.unwrap_or(""), "", "software.update", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(i.runtime))])))
 }
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: no_notice_software
 
 ///|
 /// Whether a harness failure notice's shortcut cannot be pressed now: the station is updating/repairing it, the RPC is
 /// in flight, the chat is read only, or the station is offline for a repair/update.
-fn software_notice_busy(src : sfbase::Source, offline : Bool, station : String, sw : sfbase::NoticeSoftware) -> Bool {
+fn software_notice_busy(src : sfbase::Source, offline : Bool, station : String, sw : core_bus::TypedNoticeSoftware) -> Bool {
   if src.read_only || sw.kind == "updating" {
     return true
   }
@@ -146,7 +160,7 @@ fn software_notice_busy(src : sfbase::Source, offline : Bool, station : String, 
 ///|
 /// Runs the shortcut at the end of a harness failure notice: repairs or updates the runtime on `station`, or opens the
 /// station's software settings page.
-fn software_notice_act(src : sfbase::Source, offline : Bool, station : String, sw : sfbase::NoticeSoftware) -> Unit {
+fn software_notice_act(src : sfbase::Source, offline : Bool, station : String, sw : core_bus::TypedNoticeSoftware) -> Unit {
   if software_notice_busy(src, offline, station, sw) {
     return
   }
@@ -161,12 +175,13 @@ fn software_notice_act(src : sfbase::Source, offline : Bool, station : String, s
 
 ///|
 /// The file of a message's `files` that is a quote's own (fileOf): the one it names.
-fn quote_file(q : sfbase::Quote, files : Array[sfbase::Attachment]) -> Option[sfbase::Attachment] {
-  if q.file == "" {
+fn quote_file(q : core_bus::TypedQuote, files : Array[sfbase::Attachment]) -> Option[sfbase::Attachment] {
+  let file = q.file.unwrap_or("")
+  if file == "" {
     return Option::None
   }
   for let mut i = 0; i < files.length(); i = i + 1 {
-    if files[i].name == q.file {
+    if files[i].name == file {
       return Some(files[i])
     }
   }
@@ -175,13 +190,8 @@ fn quote_file(q : sfbase::Quote, files : Array[sfbase::Attachment]) -> Option[sf
 
 ///|
 /// A message's files but those shown in its quotes' cards (besideQuotes).
-fn beside_quotes(quotes : Array[sfbase::Quote], files : Array[sfbase::Attachment]) -> Array[sfbase::Attachment] {
-  let own = collections::arr_filter_map(quotes, fn(q) { if q.file == "" { None } else { Some(q.file) } })
-  if own.length() == 0 {
-    files
-  } else {
-    collections::arr_filter(files, fn(a) { !own.contains(a.name) })
-  }
+fn beside_quotes(quotes : Array[core_bus::TypedQuote], files : Array[sfbase::Attachment]) -> Array[sfbase::Attachment] {
+  sfbase::files_beside_quotes(quotes, files)
 }
 
 ///|

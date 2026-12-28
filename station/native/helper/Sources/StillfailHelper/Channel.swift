@@ -5,6 +5,9 @@ final class Channel {
   let fd: Int32
   private let lock = NSLock()
   private(set) var broken = false
+  /// Held only for a moment, never while bytes are written: whether `fd` is still this connection's.
+  private let ending = NSLock()
+  private var closed = false
 
   init(fd: Int32) {
     self.fd = fd
@@ -27,6 +30,26 @@ final class Channel {
         at += n
       }
     }
+  }
+
+  /// The connection over both ways: whoever reads it here or there is at its end, and a write waiting for room fails.
+  func end() {
+    ending.lock()
+    defer { ending.unlock() }
+    if !closed { shutdown(fd, SHUT_RDWR) }
+  }
+
+  /// Over and closed. Another thread may still hold this channel (an event on its way to a watch, a capture macOS stops
+  /// late), and the number of its descriptor is soon another connection's: what comes after this goes nowhere.
+  func close() {
+    end()
+    lock.lock()
+    broken = true
+    lock.unlock()
+    ending.lock()
+    defer { ending.unlock() }
+    if !closed { Darwin.close(fd) }
+    closed = true
   }
 
   func send(_ kind: UInt8, _ payload: Data) {

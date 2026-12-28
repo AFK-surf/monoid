@@ -7,10 +7,13 @@
 
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
+import "hostapi"
 import "paint"
 import "settings"
 import "sf"
+import "sfbase"
 import "signals"
 import "ui"
 import "view"
@@ -129,28 +132,11 @@ fn ov_cache_drops(s : String) -> Array[OvCacheDrop] {
 }
 
 ///|
-fn ov_cache_row_of(j : codec::Json) -> OvCacheRow {
-  let v = Some(j)
-  let n = collections::arr_map(settings::items(v, "n"), fn(x) {
-    match x {
-      codec::Json::Number(d, _) => d
-      _ => -1.0
-    }
-  })
-  let at = fn(i : Int) -> Double { collections::arr_get(n, i).unwrap_or(-1.0) }
+fn ov_cache_row_of(r : core_bus::TypedModelCacheRow) -> OvCacheRow {
+  let at = fn(i : Int) -> Double { if i < r.n.items.length() { r.n.items[i] } else { -1.0 } }
   OvCacheRow::{
-    key: settings::text(v, "key"),
-    model: settings::text(v, "model"),
-    runtime_text: settings::text(v, "runtimeText"),
-    hit: at(0),
-    drop: at(1),
-    lost_k: at(3),
-    hot: at(5).to_int(),
-    ttl: at(6).to_int(),
-    switched: at(7).to_int(),
-    penalty: at(8),
-    trend: ov_cache_trend(settings::text(v, "trend")),
-    drops: ov_cache_drops(settings::text(v, "drops")),
+    key: r.key, model: r.model, runtime_text: r.runtime_text, hit: at(0), drop: at(1), lost_k: at(3), hot: at(5).to_int(),
+    ttl: at(6).to_int(), switched: at(7).to_int(), penalty: at(8), trend: ov_cache_trend(r.trend), drops: ov_cache_drops(r.drops),
   }
 }
 
@@ -365,10 +351,10 @@ fn ov_cache_row_node(r : view::View, row : () -> OvCacheRow, plot_w : () -> Doub
   r.box(fn(figs) {
     figs.row(.Is(true)).gap(.Is(12.0)).lines_up(.Is(Some(.Start))) |> ignore
     let t = fn() { sf::theme() }
-    ov_cache_figure_node(figs, fn() { ov_pick("缓存率", "快取命中率", "Cache hit", "キャッシュ率", "캐시 적중률") }, fn() { ov_cache_pct(row().hit) }, fn() { t().p.text })
-    ov_cache_figure_node(figs, fn() { ov_pick("丢弃率", "丟棄率", "Prefix lost", "破棄率", "폐기율") }, fn() { ov_cache_pct(row().drop) }, fn() { ov_cache_drop_ink(row().drop) })
-    ov_cache_figure_node(figs, fn() { ov_pick("重算", "重算", "Re-sent", "再計算", "재계산") }, fn() { ov_cache_tokens(row().lost_k) }, fn() { t().p.text })
-    ov_cache_figure_node(figs, fn() { ov_pick("多花", "多花", "Extra cost", "追加コスト", "추가 비용") }, fn() { ov_cache_money(row().penalty) }, fn() {
+    ov_cache_figure_node(figs, fn() { sf::t("web-pages.profiles.overview.cacheHit") }, fn() { ov_cache_pct(row().hit) }, fn() { t().p.text })
+    ov_cache_figure_node(figs, fn() { sf::t("web-pages.profiles.overview.prefixLost") }, fn() { ov_cache_pct(row().drop) }, fn() { ov_cache_drop_ink(row().drop) })
+    ov_cache_figure_node(figs, fn() { sf::t("web-pages.profiles.overview.resent") }, fn() { ov_cache_tokens(row().lost_k) }, fn() { t().p.text })
+    ov_cache_figure_node(figs, fn() { sf::t("web-pages.profiles.overview.extraCost") }, fn() { ov_cache_money(row().penalty) }, fn() {
       if row().penalty > 0.0 { t().p.warn_ink } else { t().p.text }
     })
   })
@@ -377,13 +363,13 @@ fn ov_cache_row_node(r : view::View, row : () -> OvCacheRow, plot_w : () -> Doub
   r.show(fn() { row().hot + row().ttl + row().switched > 0 }, at_once=true, fn(why) {
     why.row(.Is(true)).gap(.Is(6.0)).lines_up(.Is(Some(.Middle))).wraps(.Is(Some(6.0))) |> ignore
     why.show(fn() { row().hot > 0 }, at_once=true, fn(b) {
-      sf::badge_node(b, fn() { ov_pick("热驱逐 ", "熱驅逐 ", "Evicted ", "退避 ", "축출 ") + row().hot.to_string() }, tone=.Red) |> ignore
+      sf::badge_node(b, fn() { sf::t("web-pages.profiles.overview.evicted", args=[("count", row().hot.to_string())]) }, tone=.Red) |> ignore
     })
     why.show(fn() { row().ttl > 0 }, at_once=true, fn(b) {
-      sf::badge_node(b, fn() { ov_pick("超时 ", "逾時 ", "Expired ", "期限切れ ", "만료 ") + row().ttl.to_string() }, tone=.Amber) |> ignore
+      sf::badge_node(b, fn() { sf::t("web-pages.profiles.overview.expired", args=[("count", row().ttl.to_string())]) }, tone=.Amber) |> ignore
     })
     why.show(fn() { row().switched > 0 }, at_once=true, fn(b) {
-      sf::badge_node(b, fn() { ov_pick("切号 ", "切換帳號 ", "Switched ", "切替 ", "계정 전환 ") + row().switched.to_string() }, tone=.Blue) |> ignore
+      sf::badge_node(b, fn() { sf::t("web-pages.profiles.overview.switched", args=[("count", row().switched.to_string())]) }, tone=.Blue) |> ignore
     })
   })
   r.show(fn() { row().trend.length() > 1 }, at_once=true, fn(tr) {
@@ -391,7 +377,7 @@ fn ov_cache_row_node(r : view::View, row : () -> OvCacheRow, plot_w : () -> Doub
     tr.box(fn(cv) {
       cv
       .height(.Is(Some(40.0)))
-      .says(.Is(Some(view::said(.Image, label=ov_pick("缓存率走势", "快取命中率走勢", "Cache hit trend", "キャッシュ率の推移", "캐시 적중률 추이")))))
+      .says(.By(fn() { Some(view::said(.Image, label=sf::t("web-pages.profiles.overview.cacheTrend"))) }))
       .rects(.By(fn() { plot.get().0 }))
       .shapes(.By(fn() { plot.get().1 }))
       .lines(.By(fn() { plot.get().2 }))
@@ -404,7 +390,7 @@ fn ov_cache_row_node(r : view::View, row : () -> OvCacheRow, plot_w : () -> Doub
 ///|
 /// `模型缓存`'s heading.
 pub fn ov_cache_heading_node(parent : view::View) -> Unit {
-  sf::section_heading_node(parent, fn() { ov_pick("模型缓存", "模型快取", "Model cache", "モデルキャッシュ", "모델 캐시") })
+  sf::section_heading_node(parent, fn() { sf::t("web-pages.profiles.overview.modelCache") })
 }
 
 ///|
@@ -439,7 +425,7 @@ pub fn ov_cache_piece_node(b : view::View, rows : () -> Array[OvCacheRow], key :
       ov_cache_row_node(inner, fn() {
         match now.get() {
           Some((r, _)) => r
-          None => ov_cache_row_of(codec::Json::Null)
+          None => OvCacheRow::{ key: "", model: "", runtime_text: "", hit: -1.0, drop: -1.0, lost_k: -1.0, hot: -1, ttl: -1, switched: -1, penalty: -1.0, trend: [], drops: [] }
         }
       }, fn() { collections::cmp_maximum(0.0, room.width() - (if sf::look_node(inner) is .Narrow { 24.0 } else { 0.0 })) })
     })
@@ -451,7 +437,7 @@ pub fn ov_cache_piece_node(b : view::View, rows : () -> Array[OvCacheRow], key :
 pub fn ov_cache_none_node(b : view::View) -> Unit {
   sf::card_piece_node(b, fn() { sf::CardPiece::CardWhole }, wide_card=true, fn(card) {
     sf::words_node(card, fn() {
-      ov_pick("这段时间里没有缓存数据", "這段時間內沒有快取資料", "No cache data in this span", "この期間のキャッシュデータはありません", "이 기간의 캐시 데이터가 없습니다")
+      sf::t("web-pages.profiles.overview.cacheNone")
     }, fn() { ui::text_style(size=.Meta, leading=.L5, wrap=true, w=ui::Len::Full, color=.Data(sf::theme().p.subtle)) })
     |> ignore
   })
@@ -462,34 +448,261 @@ pub fn ov_cache_none_node(b : view::View) -> Unit {
 pub fn ov_cache_more_node(b : view::View, hidden : () -> Int) -> Unit {
   b.padding(.By(fn() { if sf::look_node(b) is .Narrow { (12.0, 0.0, 12.0, 12.0) } else { (16.0, 0.0, 0.0, 12.0) } })) |> ignore
   sf::words_node(b, fn() {
-    let n = hidden().to_string()
-    ov_pick("另有 " + n + " 个模型", "另有 " + n + " 個模型", "+" + n + " more", "ほか " + n + " モデル", "외 " + n + "개 모델")
+    sf::t("web-pages.profiles.overview.cacheMore", args=[("count", hidden().to_string())])
   }, fn() { ui::text_style(size=.Meta, leading=.L5, wrap=true, w=ui::Len::Full, color=.Data(sf::theme().p.subtle), tabular=true) })
   |> ignore
 }
 
 ///|
-/// How many more models `modelCache` had of `workspace` over `span` than its rows show.
-pub fn ov_cache_hidden(core : settings::Core, workspace : () -> String, span : () -> String) -> () -> Int {
-  let topic = fn() {
-    (core.topic)("modelCache", collections::ordered_map_from_array([
+/// What `modelCache` says of `workspace` over `span`, told only as it comes out otherwise.
+pub fn ov_cache_view(core : settings::Core, workspace : () -> String, span : () -> String) -> () -> Option[core_bus::TypedModelCacheView] {
+  let made = signals::computed(fn(_) {
+    sfbase::model_cache_of((core.topic)("modelCache", collections::ordered_map_from_array([
       ("scope", codec::Json::String(workspace())),
       ("span", codec::Json::String(span())),
-    ])).get()
-  }
-  let made = signals::computed(fn(_) { settings::number(topic().value, "hidden").to_int() }, same=fn(a, b) { a == b })
+    ])).get().value)
+  }, same=fn(a, b) { a == b })
   fn() { made.get() }
 }
 
 ///|
-/// The rows `modelCache` says of `workspace` over `span`, made again only where a row's JSON changed.
-pub fn ov_cache_rows(core : settings::Core, workspace : () -> String, span : () -> String) -> () -> Array[OvCacheRow] {
-  let topic = fn() {
-    (core.topic)("modelCache", collections::ordered_map_from_array([
-      ("scope", codec::Json::String(workspace())),
-      ("span", codec::Json::String(span())),
-    ])).get()
+/// The view's rows as they are drawn, none while not answered.
+pub fn ov_cache_rows(v : Option[core_bus::TypedModelCacheView]) -> Array[OvCacheRow] {
+  match v { Some(view) => collections::arr_map(view.rows.items.to_array(), ov_cache_row_of); Option::None => [] }
+}
+
+///|
+struct ProfilesCacheObs {
+  gen : Int
+  reset_gen : Int
+  via : String
+  warm : Bool
+  from_ms : Double
+  from_cause : Double
+  stay : (Int, Int)
+  mut ws : String
+  mut sp : String
+  mut answered_at : Double
+  mut due : () -> Unit
+  mut draw_seq : Int
+  mut done : Bool
+}
+
+///|
+/// Observes `modelCache` readiness (`"d7"` first, matching `profiles_overview.pion` so empty `"d7"` triggers no extra
+/// span read; otherwise both `ov_cache_span()` and `"d7"`) through the first presented frame, reporting
+/// `ui.profiles_cache` via `sfbase::profiles_cache_timing`. Stops its subscription once an observation finishes and
+/// no-ops when unset or disabled.
+fn profiles_cache_observe(v : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
+  match sfbase::profiles_cache_timing.v {
+    Some(t) if (t.enabled)() => ()
+    _ => return
   }
-  let made = signals::computed(fn(_) { collections::arr_map(settings::items(topic().value, "rows"), ov_cache_row_of) }, same=fn(a, b) { a == b })
-  fn() { made.get() }
+  let watching : signals::Signal[Bool] = signals::signal(true, same=fn(a, b) { a == b })
+  let cache_state = signals::computed(fn(_) {
+    if !watching.get() {
+      return ("", "", false)
+    }
+    let ws = here().workspace
+    let sp = ov_cache_span()
+    let read_span = fn(span : String) {
+      (core.topic)("modelCache", collections::ordered_map_from_array([
+        ("scope", codec::Json::String(ws)),
+        ("span", codec::Json::String(span)),
+      ])).get()
+    }
+    let d7 = read_span("d7")
+    let d7_answered = d7.value is Some(_) || d7.error is Some(_)
+    if !d7_answered {
+      return (ws, sp, false)
+    }
+    let d7_has_rows = match sfbase::model_cache_of(d7.value) {
+      Some(mv) => mv.rows.items.length() > 0
+      Option::None => false
+    }
+    if !d7_has_rows || sp == "d7" {
+      return (ws, sp, true)
+    }
+    let cur = read_span(sp)
+    (ws, sp, cur.value is Some(_) || cur.error is Some(_))
+  }, same=fn(a, b) { a.0 == b.0 && a.1 == b.1 && a.2 == b.2 })
+  let active : signals::Ref[Option[ProfilesCacheObs]] = signals::ref_new(Option::None)
+  let next_gen : signals::Ref[Int] = signals::ref_new(0)
+  let finish = fn(obs : ProfilesCacheObs, cut : Bool, cancelled : Bool) {
+    if obs.done {
+      return
+    }
+    obs.done = true
+    (obs.due)()
+    obs.due = fn() { }
+    match active.v {
+      Some(cur) if cur.gen == obs.gen => {
+        active.v = Option::None
+        watching.set(false)
+      }
+      _ => ()
+    }
+    if obs.reset_gen != sfbase::interaction_reset_gen() {
+      return
+    }
+    match sfbase::profiles_cache_timing.v {
+      Some(timing) if (timing.enabled)() => {
+        let now = (timing.now_ms)()
+        let cache_ready_ms = if obs.answered_at >= 0.0 {
+          if obs.answered_at > obs.from_ms { obs.answered_at - obs.from_ms } else { 0.0 }
+        } else {
+          -1.0
+        }
+        let first_frame_ms = if !cancelled && !cut && obs.answered_at >= 0.0 {
+          if now > obs.answered_at { now - obs.answered_at } else { 0.0 }
+        } else {
+          -1.0
+        }
+        let duration_ms = if now > obs.from_ms { now - obs.from_ms } else { 0.0 }
+        (timing.tell)(sfbase::ProfilesCacheReport::{
+          page: "Setting ProfilesOverview",
+          via: obs.via,
+          warm: obs.warm,
+          cache_ready_ms,
+          first_frame_ms,
+          duration_ms,
+          cut,
+          cancelled,
+        })
+      }
+      _ => ()
+    }
+  }
+  let cancel_active = fn() {
+    match active.v {
+      Some(obs) => finish(obs, false, true)
+      Option::None => ()
+    }
+  }
+  let still_active = fn(obs : ProfilesCacheObs) -> Bool {
+    signals::untracked(fn() { sfbase::app.nav.top_stay() == obs.stay })
+  }
+  let schedule_draw = fn(obs : ProfilesCacheObs) {
+    let seq = obs.draw_seq
+    let cb_ws = obs.ws
+    let cb_sp = obs.sp
+    ui::after_drawn_frame(fn() {
+      if obs.reset_gen != sfbase::interaction_reset_gen() || obs.done {
+        return
+      }
+      if seq != obs.draw_seq || obs.ws != cb_ws || obs.sp != cb_sp || obs.answered_at < 0.0 {
+        return
+      }
+      if hostapi::frame_unpresented() || !still_active(obs) {
+        finish(obs, false, true)
+        return
+      }
+      match active.v {
+        Some(cur) if cur.gen == obs.gen => finish(obs, false, false)
+        _ => ()
+      }
+    })
+  }
+  let begin = fn(via : String, initial : Option[(String, String, Bool)]) {
+    let timing = match sfbase::profiles_cache_timing.v {
+      Some(t) if (t.enabled)() => t
+      _ => {
+        cancel_active()
+        watching.set(false)
+        return
+      }
+    }
+    cancel_active()
+    watching.set(true)
+    let (ws, sp, warm) = match initial {
+      Some(s) => s
+      Option::None => signals::untracked(fn() { cache_state.get() })
+    }
+    let cause = v.cause_at()
+    let from_ms = (timing.now_ms)()
+    next_gen.v += 1
+    let obs = ProfilesCacheObs::{
+      gen: next_gen.v,
+      reset_gen: sfbase::interaction_reset_gen(),
+      via,
+      warm,
+      from_ms,
+      from_cause: cause,
+      stay: signals::untracked(fn() { sfbase::app.nav.top_stay() }),
+      ws,
+      sp,
+      answered_at: -1.0,
+      due: fn() { },
+      draw_seq: 0,
+      done: false,
+    }
+    active.v = Some(obs)
+    obs.due = v.at_moment(cause + 3000.0, fn() {
+      if !obs.done {
+        // (its page left meanwhile, by another put over it too: left, never a wait that ran out)
+        let left = !still_active(obs)
+        finish(obs, !left, left)
+      }
+    }, loc="src/sfpages/profiles_cache.pion@stillfail")
+    if warm {
+      obs.answered_at = from_ms
+      schedule_draw(obs)
+    }
+  }
+  let started : signals::Ref[Bool] = signals::ref_new(false)
+  v.reacts(fn() { cache_state.get() }, fn(state) {
+    if !started.v {
+      started.v = true
+      begin("mount", Some(state))
+      return
+    }
+    let (ws, sp, ok) = state
+    match active.v {
+      Some(obs) if !obs.done => {
+        if !still_active(obs) {
+          cancel_active()
+          return
+        }
+        if ws == "" {
+          return
+        }
+        if obs.ws != ws || obs.sp != sp {
+          obs.ws = ws
+          obs.sp = sp
+          obs.draw_seq += 1
+          if ok {
+            match sfbase::profiles_cache_timing.v {
+              Some(timing) if (timing.enabled)() => {
+                obs.answered_at = (timing.now_ms)()
+                schedule_draw(obs)
+              }
+              _ => cancel_active()
+            }
+          } else {
+            obs.answered_at = -1.0
+          }
+        } else if !ok {
+          if obs.answered_at >= 0.0 {
+            obs.answered_at = -1.0
+            obs.draw_seq += 1
+          }
+        } else if obs.answered_at < 0.0 {
+          match sfbase::profiles_cache_timing.v {
+            Some(timing) if (timing.enabled)() => {
+              obs.answered_at = (timing.now_ms)()
+              schedule_draw(obs)
+            }
+            _ => cancel_active()
+          }
+        }
+      }
+      _ => ()
+    }
+  })
+  v.on_leaving(cancel_active) |> ignore
+  v.on_rest(cancel_active, wake=fn() {
+    begin("wake", Option::None)
+  })
+  |> ignore
+  v.owns(cancel_active) |> ignore
 }

@@ -1,0 +1,204 @@
+// Regression tests for two devices sharing one signing key (for example, after deleting the app data directory while
+// OS Keychain retains `lock-signer`). `vault_me_as` and `vault_put_in_by_other` must match `self.device_id` as well as
+// `sign_key`, matching `SafeModeView` and station `handle_put_box` / `handle_put_ask` (`caller_dev == cert.device`).
+
+import "base_codec"
+import "effect"
+import "form"
+import "mesh"
+import "sql"
+import "vault"
+import "vault_core"
+
+fn shared_sk_new_core(
+  rt : effect::Runtime,
+  name : String,
+  st : VtStation,
+  h : VtHost,
+  chain : Array[form::Json],
+  dev_id : String,
+  sign_seed : Bytes,
+) -> ClientCore {
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open: " + e.to_string())
+  }
+  let core = ClientCore::new(LW_WS, vt_addr(), rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.membership.set_role(LW_WS, "owner")
+  match core.apply_lock_chain(chain, lw_hash(chain[0])) {
+    Ok(_) => ()
+    Err(e) => panic("chain: " + e)
+  }
+  let _ = core.set_device_identity(dev_id, Some(ed25519_key_id(sign_seed)))
+  core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
+    let (_, sig) = mesh::ed25519_sign(sign_seed, b)
+    Some(sig)
+  }))
+  let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"},{\"sub\":\"u-bob\",\"email\":\"bob@example.com\",\"name\":\"Bob\",\"role\":\"member\"}],\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  core.set_vault_host(h.host())
+  core
+}
+
+fn shared_sk_count_device(items : Array[base_codec::Json], dev : String) -> Int {
+  let mut n = 0
+  for x in items {
+    if vj_text(x, "device") == dev {
+      n += 1
+    }
+  }
+  n
+}
+
+test "vault shared sign_key: client identifies itself by device_id for certs, asks, topic code, and backfill" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let old_dev = lw_pub_hex(k.a1_base)
+  let new_dev = lw_pub_hex(lw_seed(19))
+  let shared_key = ed25519_key_id(k.a1_sign)
+  vt_must(old_dev != new_dev, "distinct device ids")
+
+  let genesis = lw_genesis(k, LW_WS)
+  let add_new = lw_entry(
+    k.a1_sign,
+    LW_WS,
+    1,
+    Some(lw_hash(genesis)),
+    10.0,
+    "device",
+    form::Json::Obj([
+      ("id", lw_s(new_dev)),
+      ("sub", lw_s("u-alice")),
+      ("kind", lw_s("app")),
+      ("label", lw_s("Alice Mac Reinstalled")),
+      ("sign_key", lw_s(shared_key)),
+    ]),
+  )
+  let chain = [genesis, add_new]
+
+  let st = VtStation::new()
+  let phone_host = VtHost::new()
+  let phone = vt_core(rt, "shared-sk-phone", st, phone_host, phone=true)
+  match phone.apply_lock_chain(chain, lw_hash(genesis)) {
+    Ok(_) => ()
+    Err(e) => panic("phone chain: " + e)
+  }
+  let _ = vt_topic(phone, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let setup = vt_ok(vt_call(phone, 2, "vault.setup", "{" + vt_ws() + "}"))
+  let vid = vj_text(setup, "made")
+  vt_must(vid.length() > 0, "phone created vault")
+
+  // Old device already holds a box cert on the station, sharing the same sign_key.
+  st.boxes.push(vt_cert(k, 100))
+  let old_boxes_before = shared_sk_count_device(st.boxes, old_dev)
+  vt_must(old_boxes_before == 1, "old device cert seeded")
+
+  let new_host = VtHost::new()
+  let core = shared_sk_new_core(rt, "shared-sk-new", st, new_host, chain, new_dev, k.a1_sign)
+  let lock = match core.vault_lock_of(LW_WS) {
+    Ok(l) => l
+    Err(e) => panic("lock: " + e.code)
+  }
+  vt_must(core.vault_me(LW_WS, lock) == Some((new_dev, "u-alice")), "vault_me selects self.device_id instead of older device")
+  match core.vault_ready(LW_WS) {
+    Ok((_, dev, sub)) => vt_must(dev == new_dev && sub == "u-alice", "vault_ready selects self.device_id")
+    Err(e) => panic("vault_ready failed: " + e.code)
+  }
+
+  let view_txt = vt_topic(core, 10, "vaults", "")
+  let _ = rt.run_ready()
+  let new_code = pair_device_code(new_dev)
+  let old_code = pair_device_code(old_dev)
+  vt_must(new_code != old_code, "distinct device codes")
+  vt_must(
+    view_txt.contains("\"thisDeviceCode\":\"" + new_code + "\""),
+    "vaults topic reports new device code: " + view_txt,
+  )
+
+  // Auto-box publishes cert for new_dev, never old_dev.
+  vt_must(
+    shared_sk_count_device(st.boxes, old_dev) == old_boxes_before,
+    "auto-box must not publish a certificate for the old device",
+  )
+  vt_must(
+    shared_sk_count_device(st.boxes, new_dev) >= 1,
+    "auto-box publishes a certificate for the new device",
+  )
+
+  // vault.ask publishes an ask for new_dev, never old_dev.
+  let _ = vt_ok(vt_call(core, 11, "vault.ask", "{" + vt_ws() + ",\"vault\":\"" + vid + "\"}"))
+  vt_must(shared_sk_count_device(st.asks, old_dev) == 0, "vault.ask must not publish for the old device")
+  vt_must(shared_sk_count_device(st.asks, new_dev) >= 1, "vault.ask publishes for the new device")
+
+  // Station read backfills new_dev's cert even when old_dev's cert is already on the station.
+  let kept_boxes : Array[base_codec::Json] = []
+  for b in st.boxes {
+    if vj_text(b, "device") != new_dev {
+      kept_boxes.push(b)
+    }
+  }
+  st.boxes.clear()
+  for b in kept_boxes {
+    st.boxes.push(b)
+  }
+  core.vault_read_station(vt_addr(), true)
+  let _ = rt.run_ready()
+  vt_must(
+    shared_sk_count_device(st.boxes, new_dev) == 1,
+    "station read backfills missing new_dev cert even when old_dev cert exists",
+  )
+  vt_must(
+    shared_sk_count_device(st.boxes, old_dev) == old_boxes_before,
+    "station read backfill does not republish old_dev cert",
+  )
+}
+
+test "vault shared sign_key: unlisted device or empty device_id does not match another device" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let old_dev = lw_pub_hex(k.a1_base)
+  let new_dev = lw_pub_hex(lw_seed(21))
+  let shared_key = ed25519_key_id(k.a1_sign)
+  vt_must(old_dev != new_dev, "distinct device ids")
+
+  let genesis = lw_genesis(k, LW_WS)
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let core = shared_sk_new_core(rt, "shared-sk-unlisted", st, h, [genesis], new_dev, k.a1_sign)
+  let lock = match core.vault_lock_of(LW_WS) {
+    Ok(l) => l
+    Err(e) => panic("lock: " + e.code)
+  }
+  vt_must(core.vault_me(LW_WS, lock).is_none(), "unlisted device_id does not match old device")
+  vt_must(!core.vault_put_in_by_other(lock), "old device with shared sign_key is not flagged as vault_not_own")
+  match core.vault_ready(LW_WS) {
+    Err(e) => vt_must(e.code == "vault_not_signer", "expected vault_not_signer, got " + e.code)
+    Ok(_) => panic("unlisted device must not be vault_ready")
+  }
+  let _ = vt_topic(core, 20, "vaults", "")
+  core.vault_identity_ready()
+  let _ = rt.run_ready()
+  vt_must(st.count("PUT /vault/boxes") == 0, "unlisted device must not publish a box cert")
+  vt_must(!h.secure.contains(VAULT_BOX_KEY) && !h.storage.contains(VAULT_BOX_PUB), "unlisted device must not make a box key")
+
+  // Empty device_id before mesh binds never matches another device.
+  let _ = core.set_device_identity("", Some(shared_key))
+  vt_must(core.vault_me(LW_WS, lock).is_none(), "empty device_id does not match")
+  vt_must(!core.vault_put_in_by_other(lock), "empty device_id is not flagged as vault_not_own")
+
+  // Same device_id put in with own=false still triggers vault_not_own.
+  let _ = core.set_device_identity(new_dev, Some(shared_key))
+  let members : form::OrderedMap[Bool] = form::OrderedMap::new()
+  members.set("u-alice", true)
+  let roles : form::OrderedMap[String] = form::OrderedMap::new()
+  roles.set("u-alice", "owner")
+  let devices : form::OrderedMap[vault::Device] = form::OrderedMap::new()
+  devices.set(new_dev, vault::Device::{ sub: "u-alice", kind: "app", sign_key: Some(shared_key), own: false })
+  let not_own_lock = vault::LockView::{ ws: LW_WS, members, roles, devices, sign_keys: form::OrderedMap::new(), extra_devices: [] }
+  vt_must(core.vault_me(LW_WS, not_own_lock).is_none(), "own=false device does not satisfy vault_me")
+  vt_must(core.vault_put_in_by_other(not_own_lock), "own=false matching device_id still reports vault_put_in_by_other")
+}

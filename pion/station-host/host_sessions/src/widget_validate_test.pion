@@ -1,0 +1,179 @@
+fn widget_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("widget_validate_test failed: " + msg)
+  }
+}
+
+test "widget validate: accepts valid generative UI primitives and rejects malformed payloads" {
+  widget_must(widget_is_safe_https_url("https://example.com/a?b=1"), "valid https")
+  widget_must(widget_is_safe_https_url("  HTTPS://EXAMPLE.COM/path  "), "case-insensitive https")
+  widget_must(!widget_is_safe_https_url("http://example.com"), "reject http")
+  widget_must(!widget_is_safe_https_url("javascript:alert(1)"), "reject js")
+  widget_must(!widget_is_safe_https_url("https:///no-host"), "reject empty host")
+  widget_must(!widget_is_safe_https_url("https://user@example.com"), "reject userinfo")
+  widget_must(!widget_is_safe_https_url("https://example.com/a b"), "reject whitespace")
+
+  let valid = "{\"title\":\"Calc\",\"state\":{\"n\":2},\"root\":{\"type\":\"col\",\"children\":[" +
+  "{\"type\":\"slider\",\"key\":\"n\",\"min\":0,\"max\":10,\"step\":1}," +
+  "{\"type\":\"stepper\",\"key\":\"n\",\"min\":0,\"max\":10}," +
+  "{\"type\":\"segmented\",\"key\":\"m\",\"options\":[\"a\",\"b\"]}," +
+  "{\"type\":\"diff\",\"before\":\"a\",\"after\":\"b\"}," +
+  "{\"type\":\"range_bar\",\"lanes\":[{\"label\":\"L\",\"start\":1,\"end\":5}]}," +
+  "{\"type\":\"link\",\"url\":\"https://still.fail\",\"label\":\"Docs\"}," +
+  "{\"type\":\"button\",\"label\":\"Go\",\"openUrl\":\"https://still.fail\"}," +
+  "{\"type\":\"svg\",\"shapes\":[{\"kind\":\"rect\",\"x\":0,\"y\":0,\"width\":10,\"height\":10}]}" +
+  "]}}"
+  widget_must(validate_widget_json("ok.mbui", valid) is Ok(_), "valid widget")
+
+  widget_must(validate_widget_json("bad.mbui", "{broken") is Err(_), "invalid json")
+  widget_must(validate_widget_json("bad.mbui", "{\"title\":\"only\"}") is Err(_), "missing root")
+  widget_must(validate_widget_json("bad.mbui", "{\"root\":{\"type\":\"unknown_xyz\"}}") is Err(_), "unknown type")
+  widget_must(validate_widget_json("fb.mbui", "{\"root\":{\"type\":\"unknown_xyz\",\"fallback\":{\"type\":\"text\",\"text\":\"ok\"}}}") is Ok(_), "unknown with fallback")
+  widget_must(validate_widget_json("bad.mbui", "{\"root\":{\"type\":\"link\",\"url\":\"http://insecure.test\"}}") is Err(_), "non-https link")
+  widget_must(validate_widget_json("bad.mbui", "{\"root\":{\"type\":\"button\",\"openUrl\":\"javascript:void(0)\"}}") is Err(_), "non-https openUrl")
+  widget_must(validate_widget_json("bad.mbui", "{\"root\":{\"type\":\"slider\",\"min\":10,\"max\":5}}") is Err(_), "slider min>=max")
+  widget_must(validate_widget_json("bad.mbui", "{\"root\":{\"type\":\"slider\",\"min\":0,\"max\":10,\"step\":0}}") is Err(_), "slider step<=0")
+
+  let sb = StringBuilder::new()
+  sb.write_string("{\"root\":{\"type\":\"svg\",\"shapes\":[")
+  for i in 0..<65 {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("{\"kind\":\"rect\"}")
+  }
+  sb.write_string("]}}")
+  widget_must(validate_widget_json("shapes.mbui", sb.to_string()) is Err(_), "shapes > 64")
+
+  let nb = StringBuilder::new()
+  nb.write_string("{\"root\":{\"type\":\"col\",\"children\":[")
+  for i in 0..<505 {
+    if i > 0 { nb.write_string(",") }
+    nb.write_string("{\"type\":\"text\",\"text\":\"x\"}")
+  }
+  nb.write_string("]}}")
+  widget_must(validate_widget_json("nodes.mbui", nb.to_string()) is Err(_), "nodes > 500")
+
+  let kb = StringBuilder::new()
+  kb.write_string("{\"state\":{")
+  for i in 0..<129 {
+    if i > 0 { kb.write_string(",") }
+    kb.write_string("\"k" + i.to_string() + "\":" + i.to_string())
+  }
+  kb.write_string("},\"root\":{\"type\":\"text\",\"text\":\"ok\"}}")
+  widget_must(validate_widget_json("keys.mbui", kb.to_string()) is Err(_), "state keys > 128")
+
+  // Legacy compat: implicit col (children without type) & unknown container with children
+  widget_must(validate_widget_json("legacy.mbui", "{\"children\":[{\"type\":\"text\",\"text\":\"ok\"}]}") is Ok(_), "implicit col root")
+  widget_must(validate_widget_json("legacy2.mbui", "{\"root\":{\"type\":\"legacy_panel\",\"children\":[{\"type\":\"text\",\"text\":\"ok\"}]}}") is Ok(_), "unknown container with children")
+
+  // URL template protocol bypass rejected; valid https template accepted
+  widget_must(!widget_is_safe_https_or_template_url("javascript:alert('{x}')"), "reject js template")
+  widget_must(!widget_is_safe_https_or_template_url("http://example.com/{x}"), "reject http template")
+  widget_must(widget_is_safe_https_or_template_url("https://example.com/{id}"), "accept https template")
+  widget_must(widget_is_safe_https_or_template_url("{target_url}"), "accept pure template")
+  widget_must(validate_widget_json("bypass.mbui", "{\"root\":{\"type\":\"link\",\"url\":\"javascript:alert('{x}')\"}}") is Err(_), "link js template rejected")
+  widget_must(validate_widget_json("bypass2.mbui", "{\"root\":{\"type\":\"button\",\"openUrl\":\"javascript:alert('{x}')\"}}") is Err(_), "button js template rejected")
+
+  // 16 KiB state boundary (exact 16384 ok, 16385 rejected)
+  let ok16k = "{\"state\":{\"blob\":\"" + mb_core_repeat("x", 16384 - 11) + "\"},\"root\":{\"type\":\"text\",\"text\":\"ok\"}}"
+  widget_must(validate_widget_json("ok16k.mbui", ok16k) is Ok(_), "exact 16384 state accepted")
+  let over16k = "{\"state\":{\"blob\":\"" + mb_core_repeat("x", 16385 - 11) + "\"},\"root\":{\"type\":\"text\",\"text\":\"ok\"}}"
+  widget_must(validate_widget_json("over16k.mbui", over16k) is Err(_), "16385 state rejected")
+
+  // >512 KiB embedded wasm .mbui accepted (under 8 MiB)
+  let big_wasm = "{\"wasm\":\"" + mb_core_repeat("A", 600 * 1024) + "\",\"root\":{\"type\":\"text\",\"text\":\"ok\"}}"
+  widget_must(validate_widget_json("wasm.mbui", big_wasm) is Ok(_), ">512 KiB wasm mbui accepted")
+
+  // What the client draws is walked: a container's items/options and a tab's, never a segmented's or a table's data
+  let texts = fn(n : Int) -> String {
+    let parts : Array[String] = []
+    for i in 0..<n {
+      parts.push("{\"type\":\"text\",\"text\":\"t" + i.to_string() + "\"}")
+    }
+    "[" + parts.join(",") + "]"
+  }
+  widget_must(validate_widget_json("items.mbui", "{\"root\":{\"type\":\"col\",\"items\":" + texts(501) + "}}") is Err(_), "col.items over 500 nodes")
+  widget_must(validate_widget_json("tabitems.mbui", "{\"root\":{\"type\":\"tabs\",\"items\":[{\"id\":\"a\",\"items\":" + texts(501) + "}]}}") is Err(_), "a tab's items over 500 nodes")
+  match validate_widget_json("opts.mbui", "{\"root\":{\"type\":\"card\",\"options\":[{\"type\":\"slider\",\"key\":\"x\",\"min\":10,\"max\":5}]}}") {
+    Err(e) => widget_must(e.contains("[field: root.options[0].min]"), "card.options slider checked: " + e)
+    Ok(_) => widget_must(false, "card.options slider checked")
+  }
+  let opts : Array[String] = []
+  for i in 0..<600 {
+    opts.push("\"o" + i.to_string() + "\"")
+  }
+  widget_must(validate_widget_json("seg.mbui", "{\"root\":{\"type\":\"segmented\",\"key\":\"m\",\"options\":[" + opts.join(",") + "]}}") is Ok(_), "a segmented's options are data")
+  let t65 = StringBuilder::new()
+  t65.write_string("{\"root\":{\"type\":\"svg\",\"texts\":[")
+  for i in 0..<65 {
+    if i > 0 { t65.write_string(",") }
+    t65.write_string("{\"x\":0,\"y\":0,\"text\":\"a\"}")
+  }
+  t65.write_string("]}}")
+  widget_must(validate_widget_json("texts.mbui", t65.to_string()) is Err(_), "svg.texts over 64")
+  let l65 = StringBuilder::new()
+  l65.write_string("{\"root\":{\"type\":\"range_bar\",\"lanes\":[")
+  for i in 0..<65 {
+    if i > 0 { l65.write_string(",") }
+    l65.write_string("{\"label\":\"L\",\"start\":1,\"end\":2}")
+  }
+  l65.write_string("]}}")
+  widget_must(validate_widget_json("lanes.mbui", l65.to_string()) is Err(_), "range lanes over 64")
+
+  // As the client reads it: a node root, a slider's default bounds, a stepper's own, legacy items, wasm:base64
+  widget_must(validate_widget_json("rootnull.mbui", "{\"root\":null}") is Err(_), "root null")
+  widget_must(validate_widget_json("rootnum.mbui", "{\"root\":20}") is Err(_), "root number")
+  widget_must(validate_widget_json("rootarr.mbui", "{\"root\":[{\"type\":\"text\",\"text\":\"ok\"}]}") is Ok(_), "root array")
+  widget_must(validate_widget_json("smin.mbui", "{\"root\":{\"type\":\"slider\",\"key\":\"x\",\"min\":150}}") is Err(_), "slider min past the default max")
+  widget_must(validate_widget_json("smin2.mbui", "{\"root\":{\"type\":\"slider\",\"key\":\"x\",\"min\":20}}") is Ok(_), "slider min under the default max")
+  widget_must(validate_widget_json("st.mbui", "{\"root\":{\"type\":\"stepper\",\"key\":\"x\",\"min\":9,\"max\":3}}") is Err(_), "stepper min > max")
+  widget_must(validate_widget_json("st2.mbui", "{\"root\":{\"type\":\"stepper\",\"key\":\"x\",\"min\":500}}") is Ok(_), "stepper one bound")
+  widget_must(validate_widget_json("items.mbui", "{\"items\":[{\"type\":\"text\",\"text\":\"legacy\"}]}") is Ok(_), "legacy top-level items")
+  widget_must(validate_widget_json("w.mbui", "wasm:base64:AGFzbQEAAAA=") is Ok(_), "wasm:base64: module")
+
+  // Errors never repeat what was written
+  match validate_widget_json("leak.mbui", "{\"root\":{\"type\":\"link\",\"url\":\"https://user@evil.test/cb?token=SECRET123\"}}") {
+    Err(e) => widget_must(!e.contains("SECRET123") && !e.contains("evil.test"), "no URL echoed: " + e)
+    Ok(_) => widget_must(false, "bad link refused")
+  }
+  match validate_widget_json("leak2.mbui", "{\"root\":{\"type\":\"SECRET123_type\"}}") {
+    Err(e) => widget_must(!e.contains("SECRET123"), "no type echoed: " + e)
+    Ok(_) => widget_must(false, "unknown type refused")
+  }
+
+  // Only the list the client draws is counted: a callout's words are no node, a node's first filled list is drawn
+  let cb = StringBuilder::new()
+  cb.write_string("{\"root\":{\"type\":\"col\",\"children\":[")
+  for i in 0..<499 {
+    if i > 0 { cb.write_string(",") }
+    cb.write_string("{\"type\":\"callout\",\"body\":\"w\"}")
+  }
+  cb.write_string("]}}")
+  widget_must(validate_widget_json("callouts.mbui", cb.to_string()) is Ok(_), "499 callouts with words in their body")
+  match validate_widget_json("tabopts.mbui", "{\"root\":{\"type\":\"tabs\",\"items\":[],\"options\":[{\"id\":\"a\",\"children\":[{\"type\":\"slider\",\"key\":\"x\",\"min\":10,\"max\":5}]}]}}") {
+    Err(e) => widget_must(e.contains("[field: root.options[0].children[0].min]"), "tabs: options drawn where items is empty: " + e)
+    Ok(_) => widget_must(false, "tabs: options drawn where items is empty")
+  }
+  let li = StringBuilder::new()
+  li.write_string("{\"root\":{\"type\":\"timeline\",\"lanes\":[],\"items\":[")
+  for i in 0..<65 {
+    if i > 0 { li.write_string(",") }
+    li.write_string("{\"label\":\"L\",\"start\":1,\"end\":2}")
+  }
+  li.write_string("]}}")
+  widget_must(validate_widget_json("tl.mbui", li.to_string()) is Err(_), "timeline: items drawn where lanes is empty")
+
+  // What the client takes as a root, and numbers written as words
+  widget_must(validate_widget_json("sroot.mbui", "{\"root\":\"just words\"}") is Ok(_), "a root of words")
+  widget_must(validate_widget_json("topts.mbui", "{\"options\":[{\"type\":\"text\",\"text\":\"legacy\"}]}") is Ok(_), "top-level options")
+  widget_must(validate_widget_json("bnull.mbui", "{\"body\":null}") is Err(_), "body null")
+  widget_must(validate_widget_json("bnum.mbui", "{\"body\":20}") is Err(_), "body number")
+  widget_must(validate_widget_json("smin3.mbui", "{\"root\":{\"type\":\"slider\",\"key\":\"x\",\"min\":\"120\"}}") is Err(_), "slider min written as words past 100")
+  widget_must(validate_widget_json("sstep.mbui", "{\"root\":{\"type\":\"slider\",\"key\":\"x\",\"step\":\".5\"}}") is Err(_), "a step of \".5\" is no JSON number")
+  widget_must(validate_widget_json("sstep2.mbui", "{\"root\":{\"type\":\"slider\",\"key\":\"x\",\"step\":\"5e-1\"}}") is Ok(_), "a step of \"5e-1\" is one")
+  // An `items` that is no list holds no nodes; a tabs' `tabs` is none of its lists
+  match validate_widget_json("iobj.mbui", "{\"root\":{\"type\":\"col\",\"items\":{},\"options\":[{\"type\":\"slider\",\"key\":\"x\",\"min\":9,\"max\":1}]}}") {
+    Err(e) => widget_must(e.contains("[field: root.options[0].min]"), "the options after an items of no list: " + e)
+    Ok(_) => widget_must(false, "the options after an items of no list")
+  }
+  widget_must(validate_widget_json("ttabs.mbui", "{\"root\":{\"type\":\"tabs\",\"tabs\":[{\"id\":\"t\",\"children\":[{\"type\":\"slider\",\"key\":\"x\",\"min\":9,\"max\":1}]}],\"items\":[{\"id\":\"a\",\"children\":[{\"type\":\"text\",\"text\":\"ok\"}]}]}}") is Ok(_), "a tabs' items drawn, never its tabs")
+}

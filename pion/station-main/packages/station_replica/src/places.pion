@@ -51,6 +51,7 @@ pub fn partial_head(head : Head, held_files : Map[String, Bool], resolved_tf : O
     None => ()
   }
   Head::{
+    light_files: head.light_files,
     v: head.v,
     origin: head.origin,
     workspace: head.workspace,
@@ -105,20 +106,6 @@ pub fn is_subset_file_map(sub : Map[String, Int64], sup : Map[String, Int64]) ->
     let k = ks[i]
     match (sub.get(k), sup.get(k)) {
       (Some(va), Some(vb)) => if va != vb { return false }
-      _ => return false
-    }
-  }
-  true
-}
-
-fn has_all_batches(present : Array[String], needed : Array[String]) -> Bool {
-  let set : Map[String, Bool] = Map::new()
-  for i in 0..<present.length() {
-    set.set(present[i], true)
-  }
-  for i in 0..<needed.length() {
-    match set.get(needed[i]) {
-      Some(true) => ()
       _ => return false
     }
   }

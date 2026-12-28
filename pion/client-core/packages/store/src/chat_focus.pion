@@ -1,0 +1,23 @@
+// Probe both direct selectors of active_bound_thread for a focus transition.
+// One row can be reached by both selectors. A third row proves ambiguity.
+import "sql"
+
+pub fn focus_threads(db : sql::Sql, station : String, a : String, b : String) -> Array[(String, String, Int)] {
+  let rows : Array[(String, String, Int)] = []
+  // With id IN, SQLite can walk every listed chat of the station in an index.
+  // Give each distinct id its own primary key lookup.
+  let stmt = "SELECT thread, id, session FROM chat WHERE station=?1 AND archived=0 AND id=?2" +
+  " UNION ALL SELECT thread, id, session FROM chat WHERE station=?1 AND archived=0 AND id=?3 AND ?3<>?2" +
+  " UNION ALL SELECT thread, id, session FROM chat WHERE station=?1 AND +archived=0 AND session IN (?2,?3) AND id NOT IN (?2,?3) LIMIT 3"
+  let mut count = 0
+  match db.query_each(stmt, [sql::SqlParam::Text(station), sql::SqlParam::Text(a), sql::SqlParam::Text(b)], fn(row) {
+    count += 1
+    if chat_read_thread(row) is Some(th) {
+      rows.push((row.col_text(1), row.col_opt_text(2).unwrap_or(""), th))
+    }
+    true
+  }) {
+    sql::SqlResult::Ok(_) if count == rows.length() && count < 3 => rows
+    _ => []
+  }
+}

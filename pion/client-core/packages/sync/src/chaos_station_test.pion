@@ -67,7 +67,7 @@ fn chaos_fates_show(fs : Array[ChaosFate]) -> String {
 
 /// `n` tries' fates drawn as the station once drew them for each try (`drop`, `refuse`, `lost` in percent), for a
 /// generator: a step carries them.
-fn chaos_fates_drawn(rng : effect::Rng, n : Int, drop : Int, refuse : Int, lost : Int) -> Array[ChaosFate] {
+fn chaos_fates_drawn(rng : prop::Rng, n : Int, drop : Int, refuse : Int, lost : Int) -> Array[ChaosFate] {
   let out : Array[ChaosFate] = []
   for _ in 0..<n {
     let roll = rng.below(100)

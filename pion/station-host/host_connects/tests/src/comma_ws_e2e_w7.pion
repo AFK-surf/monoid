@@ -79,7 +79,7 @@ fn test_w7_comma_ws_restart_blocked_build(w : World, base : String) -> Result[Un
   let mut err : Option[String] = None
   let wc = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     let bridge = host_connects::CommaBridge::new()
-    let on_change : Channel[Bool] = Channel::new(16)
+    let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     let cfg = match host_connects::find_connect_cfg(w, dir, "comma", "new-home", "new-home", "new-home") { Ok(c) => c; Err(e) => { err = Some(e); return } }
     let _ = bridge.index_kept.fetch_add(1)
     scope(w, fn(s : Scope) -> Unit {
@@ -191,13 +191,17 @@ fn test_w7_comma_ws_stats_surface_full(w : World, base : String) -> Result[Unit,
   let refuse_stats = AtomicInt::new(0)
   let refused_sent = AtomicInt::new(0)
   let post_refusal = AtomicInt::new(0)
+  let heartbeat_acked = AtomicInt::new(0)
+  // When the latest task.index page reached the peer, in ms since t0.
+  let t0 = clock_now_ms(w)
+  let task_last_ms = AtomicInt::new(-1)
   let rpc_ok = AtomicInt::new(0)
   let send_rpcs = AtomicInt::new(0)
   let stop = host_runtime::CancelToken::new()
   let mut err : Option[String] = None
   let wc = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     let bridge = host_connects::CommaBridge::new()
-    let on_change : Channel[Bool] = Channel::new(16)
+    let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     let cfg = match host_connects::find_connect_cfg(w, dir, "comma", "cm", "ws-stats", "ws-stats") { Ok(c) => c; Err(e) => { err = Some(e); return } }
     let _ = bridge.index_kept.fetch_add(1)
     scope(w, fn(s : Scope) -> Unit {
@@ -234,7 +238,9 @@ fn test_w7_comma_ws_stats_surface_full(w : World, base : String) -> Result[Unit,
           let raw = match e2e_ws_recv(w, conn) { Some(t) => t; None => break }
           let msg = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => continue }
           let mt = e2e_jstr(msg, "type")
-          if mt == "metadata" {
+          if mt == "heartbeat" {
+            if refused_once { heartbeat_acked.store(1) }
+          } else if mt == "metadata" {
             if raw.contains("\"stats_index\":1") && raw.contains("\"task_index\":1") && raw.contains("\"task_say_cas\":1") && raw.contains("\"task_read_file\":1") {
               meta_ok.store(1)
             }
@@ -265,11 +271,14 @@ fn test_w7_comma_ws_stats_surface_full(w : World, base : String) -> Result[Unit,
                 refused_once = true
                 let _ = e2e_ws_send(w, cfd, "{\"id\":\"" + id + "\",\"type\":\"error\",\"error\":\"unknown method\"}")
                 refused_sent.store(1)
+                // The worker reads its socket in order: its answer to this heartbeat says the refusal was taken.
+                let _ = e2e_ws_send(w, cfd, "{\"type\":\"heartbeat\"}")
               } else {
                 if p_reset || p_ep == s_ep { s_ep = p_ep; s_th = p_th }
                 let _ = e2e_ws_send(w, cfd, "{\"id\":\"" + id + "\",\"type\":\"response\",\"result\":{\"epoch\":\"" + s_ep + "\",\"through\":" + s_th.to_string() + "}}")
               }
             } else if m == "task.index" {
+              task_last_ms.store((clock_now_ms(w) - t0).to_int())
               let rows = match base_codec::json_get(p, "rows") { Some(Arr(xs)) => xs; _ => [] }
               if rows.length() > 0 { let _ = task_pages.fetch_add(1) }
               if p_reset || p_ep == t_ep { t_ep = p_ep; t_th = p_th }
@@ -302,16 +311,24 @@ fn test_w7_comma_ws_stats_surface_full(w : World, base : String) -> Result[Unit,
         err = Some("w7-stats: timed out meta=" + meta_ok.load().to_string() + " task_pages=" + task_pages.load().to_string() + " rpc=" + rpc_ok.load().to_string())
       } else {
         // Trigger non-rate_limited refusal on stats.index -> worker must receive refusal frame and stop sending further stats.index pages.
+        // A change of the index version asks both indexes again within INDEX_SETTLE_MS whatever step they are on,
+        // so the next stats.index page reaches the peer after refuse_stats is set.
         refuse_stats.store(1)
-        let _ = bridge.index_in.send(host_connects::CommaIndexAsk::Changed("ws-stats", false))
+        let _ = bridge.index_ver.fetch_add(1)
         let mut wr = 0
-        while refused_sent.load() == 0 && wr < 300 { sleep_ms(w, 10); wr = wr + 1 }
+        while (refused_sent.load() == 0 || heartbeat_acked.load() == 0) && wr < 300 { sleep_ms(w, 10); wr = wr + 1 }
         if refused_sent.load() != 1 {
           err = Some("w7-stats: peer never sent stats.index refusal frame")
+        } else if heartbeat_acked.load() != 1 {
+          err = Some("w7-stats: worker never answered the heartbeat after the refusal")
         } else {
-          sleep_ms(w, 100)
-          let _ = bridge.index_in.send(host_connects::CommaIndexAsk::Changed("ws-stats", false))
-          sleep_ms(w, 250)
+          // Change the index again: task.index (after stats.index in the follows) is asked once its settle passes,
+          // so a stats.index the refusal did not end would reach the peer first.
+          let settled = (clock_now_ms(w) - t0).to_int() + 1000
+          let _ = bridge.index_ver.fetch_add(1)
+          let mut wp = 0
+          while task_last_ms.load() < settled && wp < 300 { sleep_ms(w, 10); wp = wp + 1 }
+          if task_last_ms.load() < settled { err = Some("w7-stats: task.index stopped advancing after stats.index refusal") }
         }
       }
       host_runtime::cancel(stop)
@@ -331,30 +348,32 @@ fn test_w7_comma_ws_stats_surface_full(w : World, base : String) -> Result[Unit,
   Ok(())
 }
 
-// 3. comma.test.ts:419-495: real production Capabilities handler caches (config.json, model-catalog.json),
+// 3. comma.test.ts:419-495: real production Capabilities handler caches config.json and profile_status,
 //    skips rebuilding models on unchanged events, and pushes updated task_models on profile/background refresh.
 fn test_w7_comma_ws_models_refresh(w : World, base : String) -> Result[Unit, String] {
   let dir = base + "/w7-models-refresh"
-  let _ = station_sys::mkdir_p(dir + "/mesh")
-  let _ = station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"ws-mod\",\"station\":\"st-1\"}".to_bytes())
+  if !station_sys::mkdir_p(dir + "/mesh") { return Err("w7-models: mkdir mesh") }
+  if !station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"ws-mod\",\"station\":\"st-1\"}".to_bytes()) { return Err("w7-models: cloud.json") }
   let sdb_m = w6_init_store(dir)?
   sdb_m.close()
   let lfd = tcp_listen(w, "127.0.0.1", 0)
   if lfd < 0 { return Err("tcp_listen w7-models") }
   let port = tcp_local_port(w, lfd)
-  let write_cfg = fn(profiles_json : String) -> Unit {
+  let write_cfg = fn(profiles_json : String) -> Bool {
     let cfg_json = "{\"connects\":[{\"id\":\"cm-models\",\"kind\":\"comma\",\"enabled\":true,\"comma\":{\"server\":\"http://127.0.0.1:" + port.to_string() + "\",\"token\":\"tok_models_123\"}}],\"profiles\":" + profiles_json + "}"
-    let _ = station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes())
+    station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes())
   }
-  write_cfg("[{\"id\":\"p1\",\"runtime\":\"claude\",\"models\":[\"claude-sonnet-4-5\"]}]")
+  if !write_cfg("[{\"id\":\"p1\",\"runtime\":\"claude\",\"models\":[\"claude-sonnet-4-5\"]}]") { tcp_close(w, lfd); return Err("w7-models: initial config") }
 
   let metas : Mutex[Array[String]] = Mutex::new([])
-  let meta_cnt = AtomicInt::new(0)
+  let frames : Channel[String] = Channel::new(16)
+  let peer : Mutex[Int] = Mutex::new(-1)
+  let barrier = AtomicInt::new(0)
   let stop = host_runtime::CancelToken::new()
   let mut err : Option[String] = None
   let wc = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     let bridge = host_connects::CommaBridge::new()
-    let on_change : Channel[Bool] = Channel::new(16)
+    let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     let cfg = match host_connects::find_connect_cfg(w, dir, "comma", "cm-models", "ws-mod", "ws-mod") { Ok(c) => c; Err(e) => { err = Some(e); return } }
     scope(w, fn(s : Scope) -> Unit {
       let br = bridge.clone()
@@ -363,7 +382,15 @@ fn test_w7_comma_ws_models_refresh(w : World, base : String) -> Result[Unit, Str
           match br.rpc_in.recv() {
             Some(rpc) => match rpc.kind {
               Capabilities(_, cws, _) => {
-                let _ = rpc.reply.send(Ok(host_sessions::comma_capabilities_reply(w, dir, cws, false, None)))
+                let caps = host_sessions::comma_capabilities_reply(w, dir, cws, false, None)
+                // This worker cannot read the heartbeat until it handles this RPC result.
+                if barrier.load() == 1 {
+                  barrier.store(0)
+                  if !peer.with_lock(fn(fd) { fd >= 0 && e2e_ws_send(w, fd, "{\"type\":\"heartbeat\"}") }) {
+                    let _ = frames.send("heartbeat send failed")
+                  }
+                }
+                let _ = rpc.reply.send(Ok(caps))
               }
               _ => { let _ = rpc.reply.send(Ok("{}")) }
             }
@@ -376,61 +403,84 @@ fn test_w7_comma_ws_models_refresh(w : World, base : String) -> Result[Unit, Str
         if cfd < 0 { return }
         let conn = E2eWsBuf::new(cfd)
         if !e2e_ws_handshake(w, conn) { tcp_close(w, cfd); return }
+        let _ = peer.lock()
+        peer.set(cfd)
+        peer.unlock()
         let _ = e2e_ws_send(w, cfd, "{\"type\":\"connected\",\"connector_run_id\":\"cm-models\",\"device_id\":\"cm-models\"}")
         while !host_runtime::cancelled(stop) {
           let raw = match e2e_ws_recv(w, conn) { Some(t) => t; None => break }
           let msg = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => continue }
           let mt = e2e_jstr(msg, "type")
           if mt == "metadata" {
-            let ms = metas.lock(); ms.push(raw); metas.unlock()
-            let _ = meta_cnt.fetch_add(1)
+            metas.with_lock(fn(ms) { ms.push(raw) })
+            let _ = frames.send("metadata")
+          } else if mt == "heartbeat" {
+            let _ = frames.send("heartbeat")
           } else if mt == "request" {
-            let _ = e2e_ws_send(w, cfd, "{\"id\":\"" + e2e_jstr(msg, "id") + "\",\"type\":\"response\",\"result\":{}}")
+            let _ = peer.with_lock(fn(fd) { e2e_ws_send(w, fd, "{\"id\":\"" + e2e_jstr(msg, "id") + "\",\"type\":\"response\",\"result\":{}}") })
           }
         }
+        let _ = peer.lock()
+        peer.set(-1)
+        peer.unlock()
         tcp_close(w, cfd)
+        frames.close()
       })
       let h = connects.clone()
       let bw = bridge.clone()
       spawn(s, fn() -> Unit {
         host_connects::run_comma_worker(w, dir, move cfg, host_connects::CommaHostInfo::default(), move h, move bw, on_change, stop)
       })
-      let mut w1 = 0
-      while meta_cnt.load() < 1 && w1 < 300 { sleep_ms(w, 10); w1 = w1 + 1 }
-      // Unchanged events skip pushing duplicate metadata completely.
-      bridge.push_metadata_all()
-      bridge.push_metadata_all()
-      sleep_ms(w, 120)
-      if meta_cnt.load() != 1 {
-        err = Some("w7-models: unchanged events pushed duplicate metadata")
-      }
-      // Profile config change -> pushes updated task_models.
-      write_cfg("[{\"id\":\"p1\",\"runtime\":\"claude\",\"models\":[\"claude-sonnet-4-5\"]},{\"id\":\"p2\",\"runtime\":\"codex\",\"models\":[\"gpt-6-astra\"]}]")
-      bridge.push_metadata_all()
-      let mut w2 = 0
-      while meta_cnt.load() < 2 && w2 < 300 { sleep_ms(w, 10); w2 = w2 + 1 }
-      // Background model refresh: catalog update triggers account check updating profile_status -> pushes updated task_models.
-      let cat_json = "{\"etag\":\"\\\"v2\\\"\",\"models\":{\"claude-opus-5-5\":{\"maker\":\"anthropic\",\"name\":\"Claude Opus 5.5\"}}}\n"
-      let _ = station_sys::write_file_atomic(dir + "/model-catalog.json", cat_json.to_bytes())
-      match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=2000) {
-        Ok(d) => {
-          let _ = d.run(
-            "INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at) VALUES('p1', '{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-5\",\"claude-opus-5-5\"]}', 1000)",
-            [],
-          )
-          d.close()
+      let expect = fn(stage : String, count : Int, model : String) -> Result[Unit, String] {
+        let unchanged = model == ""
+        let want = if unchanged { "heartbeat" } else { "metadata" }
+        let got = match frames.recv_timeout(3000L) {
+          Ok(Some(kind)) => kind
+          Ok(None) => "closed"
+          Err(_) => "timeout"
         }
-        Err(e) => { err = Some("w7-models: open db failed: " + e.message) }
+        metas.with_lock(fn(ms) {
+          if got == want && ms.length() == count && (unchanged || ms[count - 1].contains(model)) { return Ok(()) }
+          let summary = StringBuilder::new()
+          for raw in ms {
+            summary.write_string(" [")
+            summary.write_string(raw.slice(0, if raw.length() > 384 { 384 } else { raw.length() }))
+            summary.write_string("]")
+          }
+          Err("w7-models: " + stage + " expected " + want + " " + model + " got " + got + " meta_cnt=" + ms.length().to_string() + summary.to_string())
+        })
       }
-      bridge.push_metadata_all()
-      let mut w3 = 0
-      while meta_cnt.load() < 3 && w3 < 300 { sleep_ms(w, 10); w3 = w3 + 1 }
-      // Subsequent unchanged activity event once again skips pushing duplicate metadata.
-      bridge.push_metadata_all()
-      sleep_ms(w, 120)
-      if meta_cnt.load() != 3 {
-        err = Some("w7-models: expected meta_cnt==3 after unchanged post-refresh event")
+      let unchanged = fn(stage : String, count : Int) -> Result[Unit, String] {
+        barrier.store(1)
+        bridge.push_metadata_all()
+        expect(stage, count, "")
       }
+      let exercise = fn() -> Result[Unit, String] {
+        expect("w1", 1, "claude-sonnet-4-5")?
+        unchanged("unchanged", 1)?
+        unchanged("unchanged again", 1)?
+        if !write_cfg("[{\"id\":\"p1\",\"runtime\":\"claude\",\"models\":[\"claude-sonnet-4-5\"]},{\"id\":\"p2\",\"runtime\":\"codex\",\"models\":[\"gpt-6-astra\"]}]") { return Err("w7-models: profile config") }
+        bridge.push_metadata_all()
+        expect("w2", 2, "gpt-6-astra")?
+        // A background account check publishes the catalog change through profile_status.
+        let cat_json = "{\"etag\":\"\\\"v2\\\"\",\"models\":{\"claude-opus-5-5\":{\"maker\":\"anthropic\",\"name\":\"Claude Opus 5.5\"}}}\n"
+        if !station_sys::write_file_atomic(dir + "/model-catalog.json", cat_json.to_bytes()) { return Err("w7-models: catalog") }
+        let d = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=2000) {
+          Ok(db) => db
+          Err(e) => return Err("w7-models: open db: " + e.message)
+        }
+        let saved = d.run(
+          "INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at) VALUES('p1', '{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-5\",\"claude-opus-5-5\"]}', 1000)",
+          [],
+        )
+        d.close()
+        if let Err(e) = saved { return Err("w7-models: profile_status: " + e.message) }
+        bridge.push_metadata_all()
+        expect("w3", 3, "claude-opus-5-5")?
+        unchanged("post-refresh", 3)
+      }
+      if let Err(e) = exercise() { err = Some(e) }
+      frames.close()
       host_runtime::cancel(stop)
       bridge.rpc_in.close()
       let wake_fd = tcp_connect(w, "127.0.0.1", port)
@@ -440,12 +490,13 @@ fn test_w7_comma_ws_models_refresh(w : World, base : String) -> Result[Unit, Str
   })
   match wc { Err(e) => return Err(e); Ok(_) => () }
   match err { Some(e) => return Err(e); None => () }
-  let ms = metas.lock()
-  let ok = ms.length() == 3 &&
-  ms[0].contains("claude-sonnet-4-5") &&
-  ms[1].contains("gpt-6-astra") &&
-  ms[2].contains("claude-opus-5-5")
-  metas.unlock()
+  let ok = metas.with_lock(fn(ms) {
+    let ok = ms.length() == 3 &&
+    ms[0].contains("claude-sonnet-4-5") &&
+    ms[1].contains("gpt-6-astra") &&
+    ms[2].contains("claude-opus-5-5")
+    ok
+  })
   if !ok { return Err("w7-models: unexpected metadata sequence") }
   Ok(())
 }
@@ -487,8 +538,8 @@ fn test_w7_comma_ws_workspace_guard(w : World, base : String) -> Result[Unit, St
   let mut err : Option[String] = None
   let wc = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     let bridge = host_connects::CommaBridge::new()
-    let on_change1 : Channel[Bool] = Channel::new(16)
-    let on_change2 : Channel[Bool] = Channel::new(16)
+    let on_change1 : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
+    let on_change2 : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     let cfg_home = match host_connects::find_connect_cfg(w, dir, "comma", "home", "home-workspace", "home-workspace") { Ok(c) => c; Err(e) => { err = Some(e); return } }
     let cfg_joined = match host_connects::find_connect_cfg(w, dir, "comma", "joined", "joined-workspace", "home-workspace") { Ok(c) => c; Err(e) => { err = Some(e); return } }
     let _ = bridge.index_kept.fetch_add(1)

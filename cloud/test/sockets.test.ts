@@ -210,6 +210,171 @@ test("a change told while a socket opens, the Directory's answer still on its wa
   }
 });
 
+test("a change told while a station signs its opening relay token reaches that socket and keeps it live", async () => {
+  const h = await harness();
+  try {
+    const { alice, w, station } = await setUp(h);
+    const carol = await h.login("carol");
+    await alice("POST", `/v1/workspaces/${w}/members`, { role: "member", emails: ["carol@example.test"] });
+
+    const object = await h.object("STATIONS", station.id);
+    await object.holdRelayToken();
+    const connecting = connect(h, station);
+    await object.relayTokenHeld();
+
+    assert.equal((await alice("DELETE", `/v1/workspaces/${w}/members/${carol.subject}`)).status, 200);
+    await h.settled();
+    await object.letRelayToken();
+
+    const presence = await connecting;
+    const frames = await presence.take();
+    assert.ok(frames.some((f) => f.type === "revoke" && f.id === carol.subject), "the revocation");
+    assert.ok(frames.at(-1).type === "state" && frames.at(-1).revocations.some((r: any) => r.id === carol.subject), "its state as it is now");
+    assert.equal((await load(h)).live.stations, 1, "station stays in Directory live table");
+
+    await alice("PATCH", `/v1/workspaces/${w}`, { name: "House" });
+    assert.equal((await presence.take()).at(-1)?.workspace_name, "House", "subsequent updates still reach the socket");
+  } finally {
+    await h.close();
+  }
+});
+
+test("a failed opening relay token clears pending opening state and stops counting the station as live", async () => {
+  const h = await harness();
+  try {
+    const { alice, w, station } = await setUp(h);
+    const dir = await directory(h);
+    const object = await h.object("STATIONS", station.id);
+
+    await object.holdRelayToken();
+    const ts = h.now();
+    const connecting = h.fetch("/v1/stations/connect", {
+      headers: {
+        upgrade: "websocket",
+        "x-stillfail-station": station.id,
+        "x-stillfail-ts": String(ts),
+        "x-stillfail-signature": await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts}`),
+        "x-stillfail-version": "0.2.0",
+      },
+    });
+    await object.relayTokenHeld();
+
+    await dir.modelsMade("etag-failed-open");
+    await alice("PATCH", `/v1/workspaces/${w}`, { name: "House" });
+    await h.settled();
+    assert.equal((await load(h)).live.stations, 1, "station stays live while opening is in flight");
+
+    await object.letRelayToken(true);
+    assert.equal((await connecting).status, 500);
+    assert.equal((await load(h)).live.stations, 0, "failed opening immediately clears Directory live entry without waiting for a delivery");
+
+    await alice("PATCH", `/v1/workspaces/${w}`, { name: "Hut" });
+    await h.settled();
+    assert.equal((await load(h)).live.stations, 0, "failed opening stops reporting station as live");
+
+    const presence = await connect(h, station, "0.2.0", ts + 1);
+    const frames = await presence.take();
+    assert.deepEqual(frames.map((f) => f.type), ["state", "relay_token", "membership"]);
+    assert.equal(frames[0].workspace_name, "Hut");
+  } finally {
+    await h.close();
+  }
+});
+
+test("a failed reconnect that bumped Directory gen keeps the existing socket able to clear live on close", async (t) => {
+  const h = await harness();
+  t.after(async () => {
+    await h.close();
+  });
+  const { station } = await setUp(h);
+  const dir = await directory(h);
+  const object = await h.object("STATIONS", station.id);
+
+  const first = await connect(h, station, "0.2.0");
+  await first.take();
+  assert.equal((await load(h)).live.stations, 1);
+  const openingsBefore = await dir.openings();
+
+  // Reconnect with a new version bumps Directory live.gen via stationConnected, then fails in relayToken.
+  await object.holdRelayToken();
+  const ts = h.now() + 1;
+  const failing = h.fetch("/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": station.id,
+      "x-stillfail-ts": String(ts),
+      "x-stillfail-signature": await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts}`),
+      "x-stillfail-version": "0.3.0",
+    },
+  });
+  await object.relayTokenHeld();
+  assert.equal(await dir.openings(), openingsBefore + 1, "reconnect bumped Directory gen");
+
+  await object.letRelayToken(true);
+  assert.equal((await failing).status, 500);
+  assert.equal((await load(h)).live.stations, 1, "original socket is still open so station stays live");
+
+  // When the original socket closes cleanly, it must release the bumped Directory gen rather than stranding live=1.
+  first.close();
+  assert.equal(await first.closed, 1000);
+  await object.left();
+  assert.equal((await load(h)).live.stations, 0, "closing the original socket clears the bumped Directory live entry");
+});
+
+test("interleaved A/B/C reconnects re-register C after A adopts B's gen and closes cleanly", async (t) => {
+  const h = await harness();
+  t.after(async () => {
+    await h.close();
+  });
+  const { alice, w, station } = await setUp(h);
+  const dir = await directory(h);
+  const object = await h.object("STATIONS", station.id);
+  const openingsBefore = await dir.openings();
+
+  // 1. A reads state (gen = 1) and pauses in relayToken(station).
+  const holdA = await object.holdOneRelayToken();
+  const connA = connect(h, station, "0.2.0", h.now());
+  await object.relayTokenOneHeld(holdA);
+  assert.equal(await dir.openings(), openingsBefore + 1, "A registered gen 1");
+
+  // 2. B reads state (gen = 2), finishes signing, and opens.
+  const wsB = await connect(h, station, "0.2.0", h.now() + 1);
+  await wsB.take();
+  assert.equal(await dir.openings(), openingsBefore + 2, "B registered gen 2");
+  assert.equal((await load(h)).live.stations, 1);
+
+  // 3. C reads state while B is open (same version/caps reuses gen = 2) and pauses in relayToken(station).
+  const holdC = await object.holdOneRelayToken();
+  const connC = connect(h, station, "0.2.0", h.now() + 2);
+  await object.relayTokenOneHeld(holdC);
+  assert.equal(await dir.openings(), openingsBefore + 2, "C reused B's gen 2");
+
+  // 4. A resumes, adopts gen 2 from B, replaces B, and closes cleanly (deleting Directory live row for gen 2).
+  await object.letRelayTokenOne(holdA);
+  const wsA = await connA;
+  assert.equal(await wsB.closed, 4000, "A replaced B");
+  await wsA.take();
+  wsA.close();
+  assert.equal(await wsA.closed, 1000);
+  await object.left();
+  assert.equal((await load(h)).live.stations, 0, "A closing cleanly released gen 2");
+
+  // 5. C resumes signing: its reused gen 2 was already released, so it must re-register with Directory before returning 101.
+  await object.letRelayTokenOne(holdC);
+  const wsC = await connC;
+  assert.equal((await wsC.take())[0].type, "state");
+  assert.equal(await dir.openings(), openingsBefore + 3, "C re-registered a fresh Directory gen");
+  assert.equal((await load(h)).live.stations, 1, "Directory has a live row for C");
+
+  // Subsequent workspace updates must reach C, and closing C cleanly must empty Directory live.
+  await alice("PATCH", `/v1/workspaces/${w}`, { name: "C-Live" });
+  assert.equal((await wsC.take()).at(-1).workspace_name, "C-Live");
+  wsC.close();
+  assert.equal(await wsC.closed, 1000);
+  await object.left();
+  assert.equal((await load(h)).live.stations, 0, "closing C clears its re-registered Directory live row");
+});
+
 test("what an object keeps is told whether or not it holds a socket: a station let go stops being one, a test channel let in", async () => {
   const h = await harness();
   try {
@@ -623,13 +788,13 @@ test("a frame-only delivery while a station socket opens sends the frame without
     await object.letOpen();
     const presence = await connecting;
     const frames = await presence.take();
-    assert.deepEqual(frames.map((f) => f.type), ["state", "relay_token", "models"]);
-    assert.equal(frames[2].etag, "etag-meanwhile");
+    assert.deepEqual(frames.map((f) => f.type), ["state", "relay_token", "membership", "models"]);
+    assert.equal(frames[3].etag, "etag-meanwhile");
 
     // A follow-up reconnect must not replay the drained frame.
     const next = await connect(h, station, "0.2.0", h.now() + 1);
     assert.equal(await presence.closed, 4000);
-    assert.deepEqual((await next.take()).map((f) => f.type), ["state", "relay_token"]);
+    assert.deepEqual((await next.take()).map((f) => f.type), ["state", "relay_token", "membership"]);
   } finally {
     await h.close();
   }
@@ -706,4 +871,129 @@ test("ephemeral tellAll batches stale live cleanup across waves and keeps accoun
   } finally {
     await h.close();
   }
+});
+
+test("post-accept #sendState failure drops the unreturned socket and clears Directory live", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const { alice, w, station } = await setUp(h);
+  const dir = await directory(h);
+  const object = await h.object("STATIONS", station.id);
+
+  // Hold opening in relayToken while a workspace rename marks toldMeanwhile=true.
+  await object.holdRelayToken();
+  const ts = h.now();
+  const failing = h.fetch("/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": station.id,
+      "x-stillfail-ts": String(ts),
+      "x-stillfail-signature": await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts}`),
+      "x-stillfail-version": "0.2.0",
+    },
+  });
+  await object.relayTokenHeld();
+  await alice("PATCH", `/v1/workspaces/${w}`, { name: "Renamed" });
+  await h.settled();
+
+  // Fail Directory.stationState called by post-accept #sendState(station).
+  await dir.failStationState(1);
+  await object.letRelayToken(false);
+  assert.equal((await failing).status, 500);
+  assert.equal(await object.isOnline(), false, "unreturned socket must be dropped on post-accept #sendState error");
+  assert.equal((await load(h)).live.stations, 0, "Directory live row must be cleared after post-accept #sendState error");
+
+  // A subsequent reconnect works cleanly and receives workspace updates.
+  const recovered = await connect(h, station, "0.2.0", h.now() + 1);
+  assert.equal((await recovered.take())[0].type, "state");
+  assert.equal((await load(h)).live.stations, 1);
+  await alice("PATCH", `/v1/workspaces/${w}`, { name: "Recovered" });
+  assert.equal((await recovered.take()).at(-1).workspace_name, "Recovered");
+  recovered.close();
+  assert.equal(await recovered.closed, 1000);
+  await object.left();
+  assert.equal((await load(h)).live.stations, 0);
+});
+
+test("post-accept setAlarm failure drops the unreturned socket and clears Directory live, while concurrent replacement stays online", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const { alice, w, station } = await setUp(h);
+  const object = await h.object("STATIONS", station.id);
+
+  // 1. Solo opening failing in setAlarm must drop the accepted socket and clear Directory live.
+  await object.holdNextAlarm();
+  const ts1 = h.now();
+  const failingSolo = h.fetch("/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": station.id,
+      "x-stillfail-ts": String(ts1),
+      "x-stillfail-signature": await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts1}`),
+      "x-stillfail-version": "0.2.0",
+    },
+  });
+  await object.alarmHeld();
+  await object.letAlarm(true);
+  assert.equal((await failingSolo).status, 500);
+  assert.equal(await object.isOnline(), false, "unreturned socket must be dropped on setAlarm error");
+  assert.equal((await load(h)).live.stations, 0, "Directory live row must be cleared on setAlarm error");
+  assert.equal(await object.getAlarm(), null);
+
+  // 2. Concurrent replacement B arrives while A is paused in setAlarm; A failing must not disrupt B.
+  await object.holdNextAlarm();
+  const ts2 = h.now() + 1;
+  const failingA = h.fetch("/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": station.id,
+      "x-stillfail-ts": String(ts2),
+      "x-stillfail-signature": await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts2}`),
+      "x-stillfail-version": "0.2.0",
+    },
+  });
+  await object.alarmHeld();
+
+  const wsB = await connect(h, station, "0.3.0", h.now() + 2);
+  assert.equal((await wsB.take())[0].type, "state");
+  assert.equal(await object.isOnline(), true);
+  assert.equal((await load(h)).live.stations, 1);
+
+  await object.letAlarm(true);
+  assert.equal((await failingA).status, 500);
+  assert.equal(await object.isOnline(), true, "replacement socket B must stay online when A fails in setAlarm");
+  assert.equal((await load(h)).live.stations, 1, "Directory live row must stay active for B");
+
+  await alice("PATCH", `/v1/workspaces/${w}`, { name: "Still-B" });
+  assert.equal((await wsB.take()).at(-1).workspace_name, "Still-B");
+  wsB.close();
+  assert.equal(await wsB.closed, 1000);
+  await object.left();
+  assert.equal((await load(h)).live.stations, 0);
+
+  // 3. Concurrent replacement C arrives while A2 is paused in setAlarm; A2 succeeding in setAlarm returns 503 instead of 101 for a closed socket.
+  await object.deleteAlarm();
+  await object.holdNextAlarm();
+  const ts3 = h.now() + 3;
+  const supersededA2 = h.fetch("/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": station.id,
+      "x-stillfail-ts": String(ts3),
+      "x-stillfail-signature": await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts3}`),
+      "x-stillfail-version": "0.3.0",
+    },
+  });
+  await object.alarmHeld();
+
+  const wsC = await connect(h, station, "0.4.0", h.now() + 4);
+  assert.equal((await wsC.take())[0].type, "state");
+  await object.letAlarm(false);
+  assert.equal((await supersededA2).status, 503, "superseded opening must return 503 after setAlarm, not 101");
+  assert.equal(await object.isOnline(), true);
+  assert.equal((await load(h)).live.stations, 1);
+  wsC.close();
+  assert.equal(await wsC.closed, 1000);
+  await object.left();
+  assert.equal((await load(h)).live.stations, 0);
 });

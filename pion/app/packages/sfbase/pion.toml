@@ -4,15 +4,18 @@ version = "0.1.0"
 
 [dependencies]
 collections = { workspace = true }
+core_bus = { workspace = true }
 crypto = { workspace = true }
 codec = { workspace = true }
 dmath = { workspace = true }
+effect = { workspace = true }
+flate = { workspace = true }
+folio_text = { workspace = true }
 gallery = { path = "../gallery" }
 halt = { workspace = true }
 hostapi = { workspace = true }
 kit = { workspace = true }
 motion = { workspace = true }
-pdftext = { workspace = true }
 pixels = { workspace = true }
 plugin_proto = { workspace = true }
 player = { workspace = true }
@@ -23,11 +26,24 @@ ui = { workspace = true }
 utf16 = { workspace = true }
 view = { workspace = true }
 wasm_vm = { workspace = true }
-zip = { workspace = true }
+words = { workspace = true }
+ws_records = { workspace = true }
 
 [dev-dependencies]
 sfplugin_fixture = { path = "../sfplugin_fixture" }
+base_codec = { workspace = true }
 
 [targets]
 "src/adb_texts_android.pion" = ["android"]
 "src/adb_texts_other.pion" = ["macos", "linux", "windows", "ios", "wasm"]
+"src/plugin_view_reach.pion" = ["native"]
+"src/plugin_view_reach_web.pion" = ["wasm32", "wasm"]
+"src/preview_built_in.pion" = ["native"]
+"src/preview_fetched.pion" = ["wasm32", "wasm"]
+"src/push_lang_ios.pion" = ["ios"]
+"src/push_lang_other.pion" = ["android", "macos", "linux", "windows", "wasm"]
+"src/push_texts_android.pion" = ["android"]
+"src/push_texts_other.pion" = ["macos", "linux", "windows", "ios", "wasm"]
+"src/words_built_in.pion" = ["native"]
+"src/words_tables.pion" = ["native"]
+"src/words_fetched.pion" = ["wasm32", "wasm"]

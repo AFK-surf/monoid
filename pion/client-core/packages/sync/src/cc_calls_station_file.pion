@@ -19,12 +19,20 @@ import "views"
 /// An image this small or smaller is read whole in the viewer at once: its station makes no preview of it
 /// (`drive-kept.ts` `PREVIEW_SMALL`).
 let PREVIEW_SMALL : Int64 = 307200L
+/// A chat thumbnail exceeding `FILE_KEPT_MOST` is kept as raw bytes in `drive_kept` (`kind = "file"`,
+/// bounded by `FILES_MAX`) up to this size so oversized thumbnails are not re-fetched on every switch.
+let THUMB_DRIVE_KEPT_MOST : Int64 = 33554432L
 /// As much as anything kept is asked for whole.
 let FILE_ALL : Int64 = 9007199254740991L
 
 /// A chat's image's preview among those kept (`drive-kept.ts` `previewKeptId`).
 pub fn preview_kept_id(station : String, key : String, name : String) -> String {
   "preview\n" + station + "\n" + key + "\n" + name
+}
+
+/// A chat's image's thumbnail kept in `drive_kept` when it exceeds `FILE_KEPT_MOST`.
+pub fn thumb_kept_id(station : String, key : String, name : String) -> String {
+  "thumb\n" + station + "\n" + key + "\n" + name
 }
 
 /// `previewOnly`'s refusal: its station makes no preview of it, and the image itself is not read in its place.
@@ -63,6 +71,7 @@ fn file_whole_answer(id : Int64, w : FileWhole) -> protocol::CoreEvent {
   if w.preview {
     fields.push(("preview", base_codec::json_bool(true)))
   }
+  if w.thumb_only { fields.push(("thumbOnly", base_codec::json_bool(true))) }
   if w.held {
     fields.push(("held", base_codec::json_bool(true)))
   }
@@ -219,9 +228,29 @@ fn ClientCore::station_file_read(
     match sent {
       Some((g, size)) => {
         progress(size, Some(size))
-        k(Ok(FileWhole::{ type_: g.type_, preview: false, held: false, bytes: g.bytes }))
+        k(Ok(FileWhole::{ thumb_only: false, type_: g.type_, preview: false, held: false, bytes: g.bytes }))
       }
-      None => self.station_file_of(c, c.preview, progress, k)
+      None =>
+      if c.thumb {
+        self.drive_kept.held_k(thumb_kept_id(c.st, c.key, c.name), 0L, FILE_ALL, fn(held : Option[(KeptBytes, Int64)]) -> Unit {
+          match self.file_gone(c) {
+            Some(f) => {
+              k(Err(f))
+              return
+            }
+            None => ()
+          }
+          match held {
+            Some((g, size)) => {
+              progress(size, Some(size))
+              k(Ok(FileWhole::{ thumb_only: false, type_: g.type_, preview: false, held: true, bytes: g.bytes }))
+            }
+            None => self.station_file_of(c, c.preview, progress, k)
+          }
+        })
+      } else {
+        self.station_file_of(c, c.preview, progress, k)
+      }
     }
   })
 }
@@ -233,11 +262,13 @@ fn ClientCore::station_file_whole(
   c : FileCall,
   mode : String,
   progress : (Int64, Option[Int64]) -> Unit,
-  k : (Result[(String, Bytes), FileFail]) -> Unit,
+  k : (Result[FileWhole, FileFail]) -> Unit,
 ) -> Unit {
-  self.whole_file_as_k(c.st, c.key, c.name, mode, Some(progress), fn(r : Result[(String, Bytes), FileFail]) -> Unit {
+  self.whole_file_as_k(c.st, c.key, c.name, mode, Some(progress), fn(r : Result[FileWhole, FileFail]) -> Unit {
     match r {
-      Ok((type_, bytes)) => {
+      Ok(w) => {
+        let type_ = w.type_
+        let bytes = w.bytes
         match self.file_gone(c) {
           Some(f) => {
             k(Err(f))
@@ -246,9 +277,22 @@ fn ClientCore::station_file_whole(
           None => ()
         }
         if c.thumb {
-          self.keep_file(c.st, c.key, c.name, "thumb", type_, file_base64(bytes))
+          if file_kept_fits(bytes.length()) {
+            self.keep_file(c.st, c.key, c.name, "thumb", type_, file_base64(bytes))
+          } else if bytes.length() > 0 && bytes.length().to_int64() <= THUMB_DRIVE_KEPT_MOST {
+            self.drive_kept.keep_k(
+              thumb_kept_id(c.st, c.key, c.name),
+              "file",
+              0L,
+              bytes.length().to_int64(),
+              type_,
+              0L,
+              bytes,
+              fn() -> Unit { () },
+            )
+          }
         }
-        k(Ok((type_, bytes)))
+        k(Ok(w))
       }
       Err(f) => k(Err(f))
     }
@@ -268,31 +312,32 @@ fn ClientCore::station_file_of(
 ) -> Unit {
   let listed = match c.keep {
     None => {
-      self.station_file_whole(c, if c.thumb { "1" } else { "" }, progress, fn(r : Result[(String, Bytes), FileFail]) -> Unit {
-        match r {
-          Ok((type_, bytes)) => k(Ok(FileWhole::{ type_, preview: false, held: false, bytes }))
-          Err(f) => k(Err(f))
-        }
-      })
+      self.station_file_whole(c, if c.thumb { "1" } else { "" }, progress, k)
       return
     }
     Some(n) => n
   }
-  if as_preview && listed > PREVIEW_SMALL {
+  if as_preview && (c.preview_only || listed > PREVIEW_SMALL) {
     self.station_file_preview(c, listed, progress, k)
     return
   }
   let id = chat_kept_id(c.st, c.key, c.name)
   let size : Array[Int64] = [listed]
   let whole = fn() -> Unit {
-    self.station_file_whole(c, "", progress, fn(r : Result[(String, Bytes), FileFail]) -> Unit {
+    self.station_file_whole(c, "", progress, fn(r : Result[FileWhole, FileFail]) -> Unit {
       match r {
-        Err(f) => k(Err(f))
-        Ok((type_, bytes)) => {
-          if listed == 0L || bytes.length().to_int64() == size[0] {
+        Err(f) => {
+          self.fill_poke()
+          k(Err(f))
+        }
+        Ok(w) => {
+          let type_ = w.type_
+          let bytes = w.bytes
+          if !w.thumb_only && (listed == 0L || bytes.length().to_int64() == size[0]) {
             self.drive_kept.keep_k(id, "chat", 0L, bytes.length().to_int64(), type_, 0L, bytes, fn() -> Unit { () })
           }
-          k(Ok(FileWhole::{ type_, preview: false, held: false, bytes }))
+          self.fill_poke()
+          k(Ok(w))
         }
       }
     })
@@ -318,7 +363,7 @@ fn ClientCore::station_file_of(
     match held {
       Some(g) => {
         progress(s, Some(s))
-        k(Ok(FileWhole::{ type_: g.type_, preview: false, held: false, bytes: g.bytes }))
+        k(Ok(FileWhole::{ thumb_only: false, type_: g.type_, preview: false, held: false, bytes: g.bytes }))
       }
       None => self.station_file_parts(c, size, pieces, type_, whole, progress, k, 0L)
     }
@@ -339,7 +384,9 @@ fn ClientCore::station_file_parts(
   at : Int64,
 ) -> Unit {
   if size[0] > 0L && at >= size[0] {
-    k(Ok(FileWhole::{ type_: type_[0], preview: false, held: false, bytes: join_pieces(pieces) }))
+    // Only the last part releases the file to background fill.
+    self.fill_poke()
+    k(Ok(FileWhole::{ thumb_only: false, type_: type_[0], preview: false, held: false, bytes: join_pieces(pieces) }))
     return
   }
   let from = at
@@ -357,16 +404,18 @@ fn ClientCore::station_file_parts(
       }
       None => ()
     }
-    // (a viewer's read of what is kept ended: what it let go may be brought whole after everything else)
-    self.fill_poke()
     match r {
-      Err(f) => if from == 0L && f.error.code == "unsupported" { whole() } else { k(Err(f)) }
+      Err(f) => if from == 0L && f.error.code == "unsupported" { whole() } else {
+        self.fill_poke()
+        k(Err(f))
+      }
       Ok((head, bytes)) => {
         if size[0] == 0L {
           size[0] = head.total
         }
         if size[0] == 0L && bytes.length() == 0 {
-          k(Ok(FileWhole::{ type_: head.type_, preview: false, held: false, bytes }))
+          self.fill_poke()
+          k(Ok(FileWhole::{ thumb_only: false, type_: head.type_, preview: false, held: false, bytes }))
           return
         }
         if head.total != size[0] {
@@ -374,6 +423,7 @@ fn ClientCore::station_file_parts(
           return
         }
         if bytes.length() == 0 {
+          self.fill_poke()
           k(Err(file_fail(self.file_unreadable(), 0)))
           return
         }
@@ -423,7 +473,7 @@ fn ClientCore::station_file_preview(
     match whole {
       Some(g) => {
         progress(size, Some(size))
-        k(Ok(FileWhole::{ type_: g.type_, preview: false, held: false, bytes: g.bytes }))
+        k(Ok(FileWhole::{ thumb_only: false, type_: g.type_, preview: false, held: false, bytes: g.bytes }))
         return
       }
       None => ()
@@ -439,7 +489,7 @@ fn ClientCore::station_file_preview(
       match held {
         Some((g, n)) => {
           progress(n, Some(n))
-          k(Ok(FileWhole::{ type_: g.type_, preview: true, held: false, bytes: g.bytes }))
+          k(Ok(FileWhole::{ thumb_only: false, type_: g.type_, preview: true, held: false, bytes: g.bytes }))
           return
         }
         None => ()
@@ -500,11 +550,12 @@ fn ClientCore::station_file_preview_parts(
     progress(at[0], Some(total[0]))
   }
   let retries : Array[Int] = [0]
-  self.station_file_preview_step(PreviewRead::{ c, id, pid, size, version, total, type_, pieces, at, retries, progress, k })
+  self.station_file_preview_step(PreviewRead::{ thumb_only: false, c, id, pid, size, version, total, type_, pieces, at, retries, progress, k })
 }
 
 /// What `station_file_preview_parts` carries from one part to the next.
 struct PreviewRead {
+  mut thumb_only : Bool
   c : FileCall
   id : String
   pid : String
@@ -537,7 +588,7 @@ fn ClientCore::station_file_preview_step(self : ClientCore, pr : PreviewRead) ->
   let again = fn(f : FileFail) -> Bool { (f.error.code == "mesh" || f.error.code == "timeout") && retries[0] < 2 }
   if total[0] != 0L && at[0] >= total[0] {
     progress(total[0], Some(total[0]))
-    k(Ok(FileWhole::{ type_: type_[0], preview: true, held: false, bytes: join_pieces(pieces) }))
+    k(Ok(FileWhole::{ thumb_only: pr.thumb_only, type_: type_[0], preview: true, held: false, bytes: join_pieces(pieces) }))
     return
   }
   let from = at[0]
@@ -630,7 +681,7 @@ fn ClientCore::station_file_preview_step(self : ClientCore, pr : PreviewRead) ->
               match all {
                 Some(g) => {
                   progress(size, Some(size))
-                  k(Ok(FileWhole::{ type_: g.type_, preview: false, held: false, bytes: g.bytes }))
+                  k(Ok(FileWhole::{ thumb_only: false, type_: g.type_, preview: false, held: false, bytes: g.bytes }))
                 }
                 None => self.station_file_preview_whole(c, size, progress, k)
               }
@@ -665,6 +716,7 @@ fn ClientCore::station_file_preview_step(self : ClientCore, pr : PreviewRead) ->
         return
       }
     }
+    pr.thumb_only = s.thumb_only
     type_[0] = s.type_
     let went_on = fn() -> Unit {
       match self.file_gone(c) {
@@ -694,7 +746,8 @@ fn ClientCore::station_file_preview_step(self : ClientCore, pr : PreviewRead) ->
       }
       self.station_file_preview_step(pr)
     }
-    if bytes.length() > 0 {
+    // A cached preview has no provenance flag. Never replay a restored thumbnail as an ordinary preview.
+    if !s.thumb_only && bytes.length() > 0 {
       self.drive_kept.keep_k(pid, "file", version[0], total[0], type_[0], from, bytes, went_on)
     } else {
       went_on()
@@ -716,10 +769,12 @@ fn ClientCore::station_file_preview_whole(
 ) -> Unit {
   let id = chat_kept_id(c.st, c.key, c.name)
   let pid = preview_kept_id(c.st, c.key, c.name)
-  self.station_file_whole(c, "2", progress, fn(r : Result[(String, Bytes), FileFail]) -> Unit {
+  self.station_file_whole(c, "2", progress, fn(r : Result[FileWhole, FileFail]) -> Unit {
     match r {
       Err(f) => k(Err(f))
-      Ok((type_, bytes)) => {
+      Ok(w) => {
+        let type_ = w.type_
+        let bytes = w.bytes
         match self.file_gone(c) {
           Some(f) => {
             k(Err(f))
@@ -728,12 +783,14 @@ fn ClientCore::station_file_preview_whole(
           None => ()
         }
         let n = bytes.length().to_int64()
-        if n == size {
+        if w.thumb_only {
+          k(Ok(FileWhole::{ thumb_only: true, type_, preview: true, held: false, bytes }))
+        } else if n == size {
           self.drive_kept.keep_k(id, "chat", 0L, size, type_, 0L, bytes, fn() -> Unit { () })
-          k(Ok(FileWhole::{ type_, preview: false, held: false, bytes }))
+          k(Ok(w))
         } else {
           self.drive_kept.keep_k(pid, "file", 0L, n, type_, 0L, bytes, fn() -> Unit { () })
-          k(Ok(FileWhole::{ type_, preview: true, held: false, bytes }))
+          k(Ok(FileWhole::{ thumb_only: false, type_, preview: true, held: false, bytes }))
         }
       }
     }

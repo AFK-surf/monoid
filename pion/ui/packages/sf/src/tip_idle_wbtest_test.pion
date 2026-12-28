@@ -34,3 +34,180 @@ test "twenty tips no finger holds: none follows the window's presses or taps, so
   t.run_for(tip_settled_ms)
   if !(follows() == (false, false)) { panic("assert_eq failed at tip_idle_wbtest.mbt:30: after a tap on nothing") }
 }
+
+///|
+test "Idle tips never follow a recycled label" {
+  for platform in [0, 2] {
+    let anchors : Array[view::View] = []
+    let t = ui::Tester::tree(fn(root) {
+      for _ in 0..<50 { anchors.push(root.box(fn(_) { })) }
+    }, platform=platform)
+    t.draw()
+    let tips = TipLayer::new(fn() { None })
+    let reads = signals::ref_new(0)
+    let name = signals::signal("first")
+    let before = signals::live_link_count()
+    for k in anchors {
+      let h = tip_node(tips, k, fn() { reads.v = reads.v + 1; name.get() })
+      (h.lift)()
+      (h.cancel)()
+      if (h.opened)() { panic("idle hand opened") }
+    }
+    let links = signals::live_link_count() - before
+    let limit = if platform == 0 { 200 } else { 150 }
+    if anchors.length() != 50 || links > limit { panic("idle links: \{links}") }
+    if reads.v != 0 { panic("mount read labels") }
+    name.set("second")
+    t.frame()
+    if reads.v != 0 { panic("label update woke idle tips") }
+    t.dispose()
+  }
+}
+
+///|
+test "First hover waits 400 ms and the next anchor opens while warm" {
+  let t = roving_tips_tester()
+  let (x, y) = roving_tool_at(t, 0)
+  t.move_to(x, y)
+  t.run_for_exact(399.0)
+  if !roving_shown(t).is_empty() { panic("cold tip opened early") }
+  t.run_for_exact(1.0)
+  if roving_shown(t) != [roving_labels[0]] { panic("cold tip did not open") }
+  t.move_to(10.0, 200.0)
+  t.run_for_exact(200.0)
+  let (a, b) = roving_tool_at(t, 1)
+  t.move_to(a, b)
+  if roving_shown(t) != [roving_labels[1]] { panic("warm tip did not open immediately") }
+  t.dispose()
+}
+
+///|
+test "Tips attach before and after visible keyboard focus" {
+  for late in [false, true] {
+    let anchors : Array[view::View] = []
+    let t = ui::Tester::tree(fn(root) {
+      anchors.push(root.box(fn(k) {
+        k.width(.Is(Some(60.0))).height(.Is(Some(40.0))).focusable(.Is(true)).says(.Is(Some(view::said(.Button, label="key")))) |> ignore
+      }))
+    }, platform=0)
+    t.draw()
+    let k = anchors[0]
+    let tips = TipLayer::new(fn() { None })
+    let attach = fn() { tip_node(tips, k, fn() { "focus" }) |> ignore }
+    if !late { attach() }
+    t.key(ui::key_tab)
+    t.frame()
+    if late { attach() }
+    if !k.focus_shown() || tips.active.untracked() is None { panic("focus did not open tip") }
+    t.dispose()
+  }
+}
+
+///|
+test "First Tab respects visible words, repeat truncation and press suppression" {
+  for mode in ["same", "repeat", "pressed"] {
+    let tips = TipLayer::new(fn() { None })
+    let anchors : Array[view::View] = []
+    let t = ui::Tester::tree(fn(root) {
+      anchors.push(root.box(fn(k) {
+        k.width(.Is(Some(160.0))).height(.Is(Some(40.0))).focusable(.Is(true)).says(.Is(Some(view::said(.Button, label="Save")))) |> ignore
+        k.box(fn(n) { n.words(.Is("Save")) |> ignore }) |> ignore
+        tip_node(tips, k, fn() { if mode == "same" { "Save" } else { "details" } }, repeats=mode == "repeat", pressed=fn() { mode == "pressed" }) |> ignore
+      }))
+    }, platform=0)
+    t.draw()
+    t.key(ui::key_tab)
+    t.frame()
+    let k = anchors[0]
+    if !k.focus_shown() || !k.shows_words_now("Save") || k.words_cut_now() { panic("expected a focused button with complete text") }
+    if tips.active.untracked() is Some(_) { panic("first Tab claimed the tooltip slot: " + mode) }
+    t.dispose()
+  }
+}
+
+///|
+test "Press before first entry suppresses hover until exit" {
+  let down = signals::signal(true)
+  let tips = TipLayer::new(fn() { None })
+  let t = ui::Tester::tree(fn(root) {
+    root.box(fn(k) {
+      k.width(.Is(Some(80.0))).height(.Is(Some(40.0))).says(.Is(Some(view::said(.Text, label="mark")))) |> ignore
+      tip_node(tips, k, fn() { "details" }, within=true, pressed=fn() { down.get() }) |> ignore
+    }) |> ignore
+  }, platform=0)
+  t.draw()
+  let r = t.get(.Text, label="mark").rect
+  t.move_to(r.0 + 10.0, r.1 + 10.0)
+  down.set(false)
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  if tips.active.untracked() is Some(_) { panic("pressed tip opened") }
+  t.leave()
+  t.move_to(r.0 + 10.0, r.1 + 10.0)
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  if tips.active.untracked() is None { panic("re-entry did not open") }
+  t.dispose()
+}
+
+///|
+test "Tip hand opens from idle on hold or tap and cancels" {
+  for first in [0, 1, 2] {
+    let hands : Array[TipHand] = []
+    let t = ui::Tester::tree(fn(root) {
+      let layer = root.box(fn(l) { l.over(.Is(true)) |> ignore })
+      let tips = TipLayer::new(fn() { Some(layer) })
+      root.box(fn(k) {
+        k.width(.Is(Some(80.0))).height(.Is(Some(40.0))) |> ignore
+        hands.push(tip_node(tips, k, fn() { "details" }))
+      }) |> ignore
+    }, platform=2)
+    t.draw()
+    let h = hands[0]
+    if first == 0 {
+      (h.hold)()
+      t.frame()
+      (h.lift)()
+    } else {
+      (h.open)(first == 1)
+    }
+    t.frame()
+    if (h.opened)() != (first != 0) || roving_shown(t) != ["details"] { panic("hand did not show tip") }
+    (h.cancel)()
+    t.run_for(tip_settled_ms)
+    if (h.opened)() || !roving_shown(t).is_empty() { panic("cancel left tip open") }
+    t.dispose()
+    (h.hold)()
+    (h.open)(true)
+    if (h.opened)() { panic("a disposed anchor reopened") }
+  }
+}
+
+///|
+test "A tip stops reading recycled labels after the pointer leaves" {
+  let name = signals::signal("first")
+  let reads = signals::ref_new(0)
+  let tips = TipLayer::new(fn() { None })
+  let t = ui::Tester::tree(fn(root) {
+    root.box(fn(k) {
+      k.width(.Is(Some(80.0))).height(.Is(Some(40.0))).says(.Is(Some(view::said(.Text, label="mark")))) |> ignore
+      tip_node(tips, k, fn() { reads.v = reads.v + 1; name.get() }, within=true) |> ignore
+    }) |> ignore
+  }, platform=0)
+  t.draw()
+  let r = t.get(.Text, label="mark").rect
+  t.move_to(r.0 + 10.0, r.1 + 10.0)
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  if tips.active.untracked() is None { panic("missing first tip") }
+  name.set("")
+  t.frame()
+  if tips.active.untracked() is Some(_) { panic("empty label did not close the tip") }
+  t.leave()
+  t.run_for(tip_settled_ms)
+  reads.v = 0
+  name.set("second")
+  t.frame()
+  if reads.v != 0 { panic("tip still read a recycled label") }
+  t.move_to(r.0 + 10.0, r.1 + 10.0)
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  if tips.active.untracked() is None { panic("missing recycled tip") }
+  t.dispose()
+}

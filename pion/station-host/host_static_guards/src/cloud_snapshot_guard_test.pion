@@ -1,0 +1,107 @@
+// Production sources in host_connects and host_sessions must read mesh/cloud.json via host_native's
+// cached snapshot helpers (cloud_snapshot / station_snapshot / station_text / station_disk_text /
+// optional_mesh_text), never by calling read_file_strict / read_text_strict directly on cloud.json.
+
+fn csg_line_has_cloud_path(line : String) -> Bool {
+  line.contains("mesh/cloud.json") || line.contains("station_cloud::state_path")
+}
+
+fn csg_line_uses_strict_read(line : String) -> Bool {
+  line.contains("read_file_strict(") ||
+  line.contains("read_file_strict_capped(") ||
+  line.contains("read_text_strict(")
+}
+
+fn csg_line_uses_ident(line : String, ident : String) -> Bool {
+  line.contains("(" + ident + ")") ||
+  line.contains("(" + ident + ",") ||
+  line.contains(", " + ident + ")") ||
+  line.contains(", " + ident + ",")
+}
+
+fn csg_direct_cloud_reads(text : String) -> Array[Int] {
+  let hits : Array[Int] = []
+  let bound : Array[String] = []
+  let mut in_test = false
+  let lines = text.split("\n")
+  for i in 0..<lines.length() {
+    let line = lines[i]
+    let code = line.trim()
+    if line.starts_with("test \"") {
+      in_test = true
+      bound.clear()
+      continue
+    }
+    if line.starts_with("fn ") || line.starts_with("pub fn ") || line.starts_with("let ") || line.starts_with("pub let ") || line.starts_with("struct ") || line.starts_with("pub struct ") || line.starts_with("enum ") || line.starts_with("pub enum ") {
+      in_test = false
+      if line.starts_with("fn ") || line.starts_with("pub fn ") {
+        bound.clear()
+      }
+    }
+    if in_test || code.starts_with("//") {
+      continue
+    }
+    let mut names_cloud = csg_line_has_cloud_path(code)
+    for b in bound {
+      if csg_line_uses_ident(code, b) {
+        names_cloud = true
+      }
+    }
+    if names_cloud &&
+    code.starts_with("let ") &&
+    !code.contains("disk_json(") &&
+    !code.contains("cloud_snapshot(") &&
+    !code.contains("station_snapshot(") &&
+    !code.contains("station_text(") &&
+    !code.contains("station_disk_text(") &&
+    !code.contains("failover_disk_json(") &&
+    !code.contains("read_inbound_json_opt(") {
+      let rest = code.slice(4, code.length())
+      let parts = rest.split(" ")
+      let ident = if parts[0].trim() == "mut" && parts.length() > 1 { parts[1].trim() } else { parts[0].trim() }
+      if ident != "" && !bound.contains(ident) {
+        bound.push(ident)
+      }
+    }
+    if names_cloud && csg_line_uses_strict_read(code) {
+      hits.push(i + 1)
+    }
+  }
+  hits
+}
+
+test "no host_connects or host_sessions production source bypasses cloud_snapshot with strict reads" (w : World) {
+  let sample =
+  "fn bad1(data : String) {\n" +
+  "  // station_sys::read_file_strict(data + \"/mesh/cloud.json\")\n" +
+  "  let _ = station_sys::read_file_strict(data + \"/mesh/cloud.json\")\n" +
+  "  let _ = station_ops::read_text_strict(station_cloud::state_path(data))\n" +
+  "  let p = data + \"/mesh/cloud.json\"\n" +
+  "  let _ = station_sys::read_file_strict(p)\n" +
+  "  let _ = host_native::cloud_snapshot(data)\n" +
+  "}\n" +
+  "test \"ignored\" {\n" +
+  "  let _ = station_sys::read_file_strict(data + \"/mesh/cloud.json\")\n" +
+  "}\n"
+  debug_assert(csg_direct_cloud_reads(sample) == [3, 4, 6], "guard detects direct and bound strict cloud.json reads")
+
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let found : Array[String] = []
+  let mut read = 0
+  for pkg in ["host_connects", "host_sessions"] {
+    let src = root + "/pion/station-host/" + pkg + "/src"
+    let names = match guard_read_dir(w, src) { Some(ns) => ns; None => panic("read_dir " + src) }
+    for name in names {
+      if !name.ends_with(".pion") || name.ends_with("_test.pion") {
+        continue
+      }
+      read += 1
+      let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+      for ln in csg_direct_cloud_reads(text) {
+        found.push(pkg + "/src/" + name + ":" + ln.to_string())
+      }
+    }
+  }
+  debug_assert(read > 100, "production sources scanned: " + read.to_string())
+  debug_assert(found.length() == 0, "direct strict read of cloud.json bypassing cloud_snapshot: " + found.join(", "))
+}

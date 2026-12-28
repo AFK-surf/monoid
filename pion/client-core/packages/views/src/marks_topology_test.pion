@@ -1,0 +1,32 @@
+import "store"
+
+test "workspaceMarks reuses topology across inbox writes and rebuilds on workspace and station changes" {
+  let (fake, db) = make_marked_chats_db(6)
+  let memo = MarksMemo::new()
+  let first = lw_marks(db, memo, false)
+  let original = match memo.topology { Some(t) => t; None => panic("no topology") }
+  let _ = store::put_workspace_pref(db, "ws-main", "inboxState", "{}")
+  db.row_caches.clear()
+  let start = fake.ran.length()
+  if lw_marks(db, memo, false) != first { panic("inbox write changed marks") }
+  assert_eq(count_ran_stmt(fake.ran, start, store::sql_workspace_all()), 0)
+  assert_eq(count_ran_stmt(fake.ran, start, store::sql_station_doc_by_kind()), 0)
+  match memo.topology { Some(t) if physical_equal(t, original) => (); _ => panic("topology rebuilt") }
+  fake.workspaces[0] = ("ws-main", "{\"name\":\"Renamed workspace\",\"icon\":\"new\"}")
+  let _ = db.run("UPDATE workspace SET json=json")
+  let renamed = lw_marks(db, memo, false)
+  if !renamed.contains("Renamed workspace") || renamed != lw_marks(db, MarksMemo::new(), false) { panic("workspace change") }
+  fake.stations[0] = ("ws-main/st-1", "overview", "{\"id\":\"st-1\",\"name\":\"Renamed station\"}")
+  let _ = db.run("UPDATE station SET json=json")
+  let changed = lw_marks(db, memo, false)
+  if !changed.contains("Renamed station") || changed != lw_marks(db, MarksMemo::new(), false) { panic("station change") }
+  memo.clear()
+  if memo.topology.is_some() { panic("clear kept topology") }
+  db.set_read_only(true)
+  for _ in 0..<2 {
+    let before = fake.ran.length()
+    if lw_marks(db, memo, false) != changed || memo.topology.is_some() { panic("read-only topology") }
+    assert_eq(count_ran_stmt(fake.ran, before, store::sql_workspace_all()), 1)
+    assert_eq(count_ran_stmt(fake.ran, before, store::sql_station_doc_by_kind()), 1)
+  }
+}

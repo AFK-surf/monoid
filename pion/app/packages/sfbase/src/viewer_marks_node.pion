@@ -89,7 +89,7 @@ fn marks_foot_node(h : view::View, foot : () -> Double) -> Unit {
 // moved to 00_init_order.pion: marks_foot_taken
 
 ///|
-/// Marking's foot floats over the full-bleed stage (zuozijian, 2026-11-25) without shrinking the fitted picture
+/// Marking's foot floats over the full-bleed stage (2026-11-25) without shrinking the fitted picture
 /// height, so entering and leaving marking never shifts the image or pin coordinates.
 pub fn marks_foot_over() -> Double {
   0.0
@@ -208,13 +208,13 @@ fn marks_actions_node_of(row : view::View, vw : Viewer, ink : () -> sf::ViewerIn
     marks_said()
     sf::MarksActionsSaid::{
       error: marking.error,
-      ready: !marking.busy && marks_any(),
-      busy: marking.busy,
+      ready: marks_any(),
+      keeping: marking.busy && !marking.to_draft,
+      putting: marking.busy && marking.to_draft,
       can_put: vw.draft_key() != "",
       cancel: pv("common.cancel"),
       download: pv("android-chat.marks.downloadMarked"),
       put: pv("android-chat.preview.put"),
-      making: pv("android-chat.marks.making"),
     }
   }, ink, // (round as marking's own actions are, picture_key: not as the bar's tools at the window's corner)
   .Is(picture_key), fn() { marks_leave() }, fn() { vw.finish_marks(false) }, fn() { vw.finish_marks(true) }, tip=tips, loc="src/sfbase/viewer_marks_node.pion@stillfail")
@@ -283,7 +283,7 @@ fn note_box_node(w : view::View) -> Unit {
         }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
         .words_look(.By(fn() {
           let (size, _) = ui::tree_theme().text_size(.Meta)
-          view::WordsLook::{ size: size, weight: 400, line: 18.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+          view::WordsLook::{ size: size, weight: 400, line: 18.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
         }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
         .ink(.Is(note_muted), loc="src/sfbase/viewer_marks_node.pion@stillfail")
         |> ignore
@@ -294,7 +294,7 @@ fn note_box_node(w : view::View) -> Unit {
     b.box(fn(row) {
       row.row(.Is(true), loc="src/sfbase/viewer_marks_node.pion@stillfail").lines_up(.Is(Some(view::Along::End)), loc="src/sfbase/viewer_marks_node.pion@stillfail").gap(.Is(ui::Space::px(.S0_5)), loc="src/sfbase/viewer_marks_node.pion@stillfail") |> ignore
       // 删除批注
-      note_key_node(row, "trash", 17.0, 0L, note_muted, pv("android-chat.annotate.remove"), fn() {
+      note_key_node(row, "trash", 17.0, fn() { 0L }, fn() { note_muted }, fn() { pv("android-chat.annotate.remove") }, fn() {
         let id = marking.note
         if id >= 0 {
           marking.note = -1
@@ -317,13 +317,13 @@ fn note_box_node(w : view::View) -> Unit {
         |> ignore
         // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
         ui::field_backdrop(f, marking.note_field)
-        ui::field(f, marking.note_field, placeholder=pv("android-chat.annotate.write"), font_size=16.0, line=21.0, max_lines=8, color=note_ink, placeholder_color=note_subtle, caret_color=note_accent, enter_sends=false)
+        ui::field(f, marking.note_field, placeholder=signals::untracked(fn() { pv("android-chat.annotate.write") }), font_size=16.0, line=21.0, max_lines=8, color=note_ink, placeholder_color=note_subtle, caret_color=note_accent, enter_sends=false)
         .grow(.Is(1.0), loc="src/sfbase/viewer_marks_node.pion@stillfail")
         |> ignore
       }, loc="src/sfbase/viewer_marks_node.pion@stillfail")
       |> ignore
       // 完成
-      note_key_node(row, "check", 18.0, note_ink, note_bg, pv("android-chat.annotate.done"), fn() {
+      note_key_node(row, "check", 18.0, fn() { note_ink }, fn() { note_bg }, fn() { pv("android-chat.annotate.done") }, fn() {
         marks_note_done()
       })
     }, loc="src/sfbase/viewer_marks_node.pion@stillfail")
@@ -335,17 +335,17 @@ fn note_box_node(w : view::View) -> Unit {
 ///|
 /// One of a note's round keys in `row`: 36 across and round, on `ground` (0: none), icon `icon` `size`
 /// across in `ink` in its middle, read out as a button `label`; pressed (its press let go on it), `press`.
-fn note_key_node(row : view::View, icon : String, size : Double, ground : Int64, ink : Int64, label : String, press : () -> Unit) -> Unit {
+fn note_key_node(row : view::View, icon : String, size : Double, ground : () -> Int64, ink : () -> Int64, label : () -> String, press : () -> Unit) -> Unit {
   let inset = (36.0 - size) / 2.0
-  sf::action_box_node(row, fn() { label }, fn(_) { press() }, fn(k) {
+  sf::action_box_node(row, label, fn(_) { press() }, fn(k) {
     k
     .width(.Is(Some(36.0)), loc="src/sfbase/viewer_marks_node.pion@stillfail")
     .height(.Is(Some(36.0)), loc="src/sfbase/viewer_marks_node.pion@stillfail")
     .radius(.Is(18.0), loc="src/sfbase/viewer_marks_node.pion@stillfail")
-    .ground(.Is(ground), loc="src/sfbase/viewer_marks_node.pion@stillfail")
+    .ground(.By(ground), loc="src/sfbase/viewer_marks_node.pion@stillfail")
     .padding(.Is((inset, inset, inset, inset)), loc="src/sfbase/viewer_marks_node.pion@stillfail")
     |> ignore
-    sf::icon_node(k, icon, size, .Is(ink), loc="src/sfbase/viewer_marks_node.pion@stillfail") |> ignore
+    sf::icon_node(k, icon, size, .By(ink), loc="src/sfbase/viewer_marks_node.pion@stillfail") |> ignore
   }, loc="src/sfbase/viewer_marks_node.pion@stillfail")
   |> ignore
 }
@@ -376,7 +376,7 @@ fn note_pin_node(parent : view::View, pin : () -> (Int, Int64)) -> Unit {
           marks_said()
           "\{pin().0}"
         }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
-        .words_look(.By(fn() { view::WordsLook::{ size: 10.0, weight: 650, line: ui::tree_theme().text_line * 10.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
+        .words_look(.By(fn() { view::WordsLook::{ size: 10.0, weight: 650, line: ui::tree_theme().text_line * 10.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None } }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
         .ink(.Is(0xFFFFFFFFL), loc="src/sfbase/viewer_marks_node.pion@stillfail")
         |> ignore
       }, loc="src/sfbase/viewer_marks_node.pion@stillfail")
@@ -441,7 +441,7 @@ fn note_cards_node(r : view::View) -> Unit {
           .words(.By(fn() { note.get().2 }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
           .words_look(.By(fn() {
             let (size, _) = ui::tree_theme().text_size(.Caption)
-            view::WordsLook::{ size: size, weight: 400, line: 17.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+            view::WordsLook::{ size: size, weight: 400, line: 17.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
           }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
           .ink(.Is(note_muted), loc="src/sfbase/viewer_marks_node.pion@stillfail")
           |> ignore
@@ -521,7 +521,7 @@ fn note_first_node(head : view::View, words : () -> String, quiet : () -> Bool) 
       .words(.By(words), loc="src/sfbase/viewer_marks_node.pion@stillfail")
       .words_look(.By(fn() {
         let (size, _) = ui::tree_theme().text_size(.Meta)
-        view::WordsLook::{ size: size, weight: 400, line: 20.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        view::WordsLook::{ size: size, weight: 400, line: 20.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
       }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
       .ink(.By(fn() { if quiet() { note_muted } else { note_ink } }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
       |> ignore
@@ -629,7 +629,7 @@ fn marks_pins_node(h : view::View, vw : Viewer) -> Unit {
         m.box(fn(t) {
           t
           .words(.By(fn() { "\{pin.get().1}" }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
-          .words_look(.By(fn() { view::WordsLook::{ size: 11.0, weight: 700, line: ui::tree_theme().text_line * 11.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
+          .words_look(.By(fn() { view::WordsLook::{ size: 11.0, weight: 700, line: ui::tree_theme().text_line * 11.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None } }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
           .ink(.By(halo), loc="src/sfbase/viewer_marks_node.pion@stillfail")
           |> ignore
         }, loc="src/sfbase/viewer_marks_node.pion@stillfail")
@@ -692,7 +692,7 @@ fn marks_shapes_node(h : view::View, vw : Viewer) -> Unit {
           Some((_, _, rw, _)) => words.get().3 * rw / sf::dmax(1.0, vw.zoom.nw)
           Option::None => 0.0
         }
-        view::WordsLook::{ size: size, weight: 600, line: size * 1.3, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        view::WordsLook::{ size: size, weight: 600, line: size * 1.3, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
       }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
       .ink(.By(fn() { words.get().2 }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
       .words_edge(.By(fn() {
@@ -785,7 +785,7 @@ fn marks_writing_node(h : view::View, vw : Viewer) -> Unit {
     |> ignore
     // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
     ui::field_backdrop(b, marking.write_field)
-    ui::field(b, marking.write_field, placeholder=pv("android-chat.marks.write"), max_lines=1, size_by=size, colors_by=fn() {
+    ui::field(b, marking.write_field, placeholder=signals::untracked(fn() { pv("android-chat.marks.write") }), max_lines=1, size_by=size, colors_by=fn() {
       let color = match at() {
         Some((_, _, _, c)) => c
         None => marking.color

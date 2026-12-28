@@ -11,10 +11,46 @@ test "lasting_job_args appends directly to log file and passes exit file and com
   if args[1] != "exec >>\"$3\" 2>&1; " + JOB_WRAPPER {
     panic("unexpected wrapper script: " + args[1])
   }
+  if !station_common::str_has_prefix(JOB_WRAPPER, "trap 'exit 143' TERM; ") {
+    panic("JOB_WRAPPER must trap SIGTERM to avoid writing exit file on reboot")
+  }
   if args[2] != JOB_COMMAND_NAME || args[3] != "echo hi" {
     panic("unexpected $0 or command")
   }
   if args[4] != "/jobs/exit/remote_g5" || args[5] != "/jobs/logs/remote_g5.log" {
     panic("unexpected exit file or log path")
+  }
+}
+
+test "lasting_job_args and with_windows_utf8_env enable UTF-8 only on Windows and keep caller overrides" {
+  let win_args = lasting_job_args("echo hi", "/jobs/exit/w1", "/jobs/logs/w1.log", windows=true)
+  if win_args[1] != "exec >>\"$3\" 2>&1; " + WINDOWS_UTF8_JOB_WRAPPER {
+    panic("expected Windows UTF-8 wrapper: " + win_args[1])
+  }
+  if !station_common::str_has_prefix(WINDOWS_UTF8_JOB_WRAPPER, "trap 'exit 143' TERM; ") {
+    panic("WINDOWS_UTF8_JOB_WRAPPER must keep SIGTERM trap first")
+  }
+  if WINDOWS_UTF8_JOB_WRAPPER.index_of("chcp.com 65001") < 0 {
+    panic("WINDOWS_UTF8_JOB_WRAPPER must switch console code page to 65001")
+  }
+  let unix_env = with_windows_utf8_env(["PATH=/usr/bin"], false)
+  if unix_env.length() != 1 {
+    panic("POSIX env must stay unchanged")
+  }
+  let win_env = with_windows_utf8_env(["PATH=C:\\Windows"], true)
+  if win_env.length() != 3 || win_env[1] != "PYTHONUTF8=1" || win_env[2] != "PYTHONIOENCODING=utf-8" {
+    panic("expected PYTHONUTF8 and PYTHONIOENCODING injected on Windows")
+  }
+  let override_env = with_windows_utf8_env(["pythonutf8=0", "PythonIOEncoding=cp936"], true)
+  if override_env.length() != 2 || override_env[0] != "pythonutf8=0" || override_env[1] != "PythonIOEncoding=cp936" {
+    panic("existing case-insensitive caller overrides must be preserved")
+  }
+  let under_unix = lasting_job_args_under(None, "echo hi", "/jobs/exit/u1", "/jobs/logs/u1.log")
+  if under_unix[1] != "exec >>\"$3\" 2>&1; " + JOB_WRAPPER {
+    panic("lasting_job_args_under must use POSIX wrapper by default")
+  }
+  let under_win = lasting_job_args_under(None, "echo hi", "/jobs/exit/w2", "/jobs/logs/w2.log", windows=true)
+  if under_win[1] != "exec >>\"$3\" 2>&1; " + WINDOWS_UTF8_JOB_WRAPPER {
+    panic("lasting_job_args_under must forward windows=true to Windows UTF-8 wrapper")
   }
 }

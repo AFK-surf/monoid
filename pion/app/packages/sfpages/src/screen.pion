@@ -108,6 +108,8 @@ struct ScreenSess {
   mut cursor_apart : Bool
   mut cursor_drawn : Bool
   custom_cursors : collections::OrderedMap[String, CustomCursor]
+  mut preview_serial : Int
+  mut previews : Option[DesktopPreviews]
   copied_told : signals::Signal[Int]
   drops_told : signals::Signal[Int]
   streams_told : signals::Signal[Int]
@@ -115,6 +117,9 @@ struct ScreenSess {
   mut part_was : Option[Part]
   mut size_was : Option[(Int, Int)]
   failure : signals::Signal[Option[String]]
+  /// What its station's `stationNet` first said as the picture came (center_button_node): what the page shows until it
+  /// reads it again.
+  net_told : signals::Signal[Option[core_bus::TypedStationNet]]
   finished : signals::Signal[Bool]
   audio_ready : signals::Signal[Bool]
   audio_muted : signals::Signal[Bool]
@@ -123,6 +128,8 @@ struct ScreenSess {
   mut size : Option[(Int, Int)]
   mut shown_any : Bool
   mut wants_control : Option[Bool]
+  /// 控制 or 只看 as its person chose (`control`), unlike what was done to the view.
+  mut chose_control : Option[Bool]
   pad_set : signals::Signal[Option[Bool]]
   gamepad_mouse_set : signals::Signal[Option[Bool]]
   hold_menu_set : signals::Signal[Option[Bool]]
@@ -153,6 +160,14 @@ struct ScreenSess {
   mut asked_fps : Int
   mut asked_bitrate : Int
   mut asked_chroma444 : Bool
+  mut chroma444_fallback : Bool
+  mut decoded_for_config : Bool
+  mut config_shown_at : Option[Double]
+  mut part_config_shown_at : Option[Double]
+  mut waiting_fallback_config : Bool
+  mut undecoded_drops : Int
+  mut h265_broken : Int
+  mut h265_fallback : Bool
   mut asked_bounds : (Int, Int)
   mut stage_px : (Int, Int)
   fill_step : signals::Signal[String]
@@ -163,6 +178,8 @@ struct ScreenSess {
   mut fill_host : String
   mut fill_owed : Option[(String, String)]
   mut heard : Bool
+  /// How often it came live: told so where it was not, or first by its view opened again.
+  mut came : Int
   passkey_step : signals::Signal[String]
   passkey_dismissed : signals::Signal[Option[String]]
   mut passkey_run : Option[hostapi::PasskeyRun]
@@ -182,7 +199,7 @@ struct ScreenSess {
 // moved to 00_init_order.pion: screens_open
 
 ///|
-/// How many views this app has opened: each one's name (`mbui-<n>`) its own, the same in every run of the same steps.
+/// How many views this app has opened: each one's name (`screen-view-<n>`) its own, the same in every run of the same steps.
 // moved to 00_init_order.pion: screens_made
 
 ///|
@@ -277,6 +294,8 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         cursor_apart: false,
         cursor_drawn: true,
         custom_cursors: collections::ordered_map_new(),
+        preview_serial: 0,
+        previews: Option::None,
         copied_told: signals::signal(0),
         drops_told: signals::signal(0),
         streams_told: signals::signal(0),
@@ -284,6 +303,7 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         part_was: Option::None,
         size_was: Option::None,
         failure: signals::signal(Option::None),
+        net_told: signals::signal(Option::None, same=fn(a, b) { a == b }),
         finished: signals::signal(false),
         audio_ready: signals::signal(false, same=fn(a, b) { a == b }),
         audio_muted: signals::signal(false, same=fn(a, b) { a == b }),
@@ -292,6 +312,7 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         size: Option::None,
         shown_any: false,
         wants_control: Option::None,
+        chose_control: Option::None,
         pad_set: signals::signal(Option::None),
         gamepad_mouse_set: signals::signal(Option::None),
         hold_menu_set: signals::signal(Option::None),
@@ -322,6 +343,14 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         asked_fps: 0,
         asked_bitrate: 0,
         asked_chroma444: false,
+        chroma444_fallback: false,
+        decoded_for_config: false,
+        config_shown_at: Option::None,
+        part_config_shown_at: Option::None,
+        waiting_fallback_config: false,
+        undecoded_drops: 0,
+        h265_broken: 0,
+        h265_fallback: false,
         asked_bounds: (0, 0),
         stage_px: (0, 0),
         fill_step: signals::signal(""),
@@ -332,6 +361,7 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         fill_host: "",
         fill_owed: Option::None,
         heard: false,
+        came: 0,
         passkey_step: signals::signal(""),
         passkey_dismissed: signals::signal(Option::None),
         passkey_run: Option::None,
@@ -358,19 +388,27 @@ fn ScreenSess::part_stream(self : ScreenSess) -> ui::Stream {
     Some(st) => st
     Option::None => {
       let st = ui::Stream::new(shown=fn(ts) {
+        let st_at = collections::opt_bind(self.part, fn(s) { s.shown_at() })
+        let decoded = (self.decoded_for_config && self.parting) || (st_at == Some(ts) && st_at != self.part_config_shown_at)
         let wait_us = collections::opt_map(self.part, fn(s) { s.wait_us() }).unwrap_or(0.0)
         screen_ack(self.src, self, ts, wait_us=wait_us)
+        if decoded {
+          self.mark_decoded(true)
+        } else {
+          self.on_stream_drop(true)
+        }
         self.shown_told()
       }, broken=fn() {
-        if self.is_active_principal() && self.call != 0 {
-          screen_tell(self.src, "screen.keyframe", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view))]; collections::ordered_map_from_array(pairs) }))
-        }
+        self.on_stream_broken(true)
       }, layer=true, quiet=Some(fn(ts) {
         match self.part_shown() {
           Some(now) => self.part_at(ts) == Some(now)
           Option::None => false
         }
-      }), latched=Some(fn(_) { self.shown_told() }))
+      }), latched=Some(fn(_) {
+        self.mark_decoded(true)
+        self.shown_told()
+      }))
       self.part = Some(st)
       self.streams_told.set(self.streams_told.untracked() + 1)
       st
@@ -458,20 +496,149 @@ fn ScreenSess::own_stream(self : ScreenSess) -> Unit {
     return
   }
   self.stream = Some(ui::Stream::new(shown=fn(ts) {
-    let first = !self.shown_any
-    self.shown_any = true
+    let st_at = collections::opt_bind(self.stream, fn(s) { s.shown_at() })
+    let decoded = (self.decoded_for_config && !self.parting) || (st_at == Some(ts) && st_at != self.config_shown_at)
     let wait_us = collections::opt_map(self.stream, fn(s) { s.wait_us() }).unwrap_or(0.0)
     screen_ack(self.src, self, ts, wait_us=wait_us)
-    if first {
-      self.part_told.set(self.part_told.untracked() + 1)
+    if decoded {
+      self.mark_decoded(false)
+    } else {
+      self.on_stream_drop(false)
     }
     self.shown_told()
   }, broken=fn() {
-    if self.is_active_principal() && self.call != 0 {
-      screen_tell(self.src, "screen.keyframe", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view))]; collections::ordered_map_from_array(pairs) }))
-    }
-  }, layer=true, quiet=Some(fn(_) { self.part_shown() is Option::None }), latched=Some(fn(_) { self.shown_told() })),)
+    self.on_stream_broken(false)
+  }, layer=true, quiet=Some(fn(_) { self.part_shown() is Option::None }), latched=Some(fn(_) {
+    self.mark_decoded(false)
+    self.shown_told()
+  })),)
   self.streams_told.set(self.streams_told.untracked() + 1)
+}
+
+///|
+/// Consecutive decoder `broken` callbacks with 0 decoded frames for the active H.265 config before excluding H.265.
+let screen_h265_broken_limit : Int = 2
+
+///|
+/// Combined undecoded drops + `broken` callbacks for the active H.265 config before triggering session-only fallback
+/// (covers Apple VideoToolbox rejecting 4:4:4 by dropping frames without emitting `b`, as well as WebCodecs failures).
+let screen_undecoded_drop_limit : Int = 3
+
+///|
+/// Resets per-config decode tracking when opening a view, toggling 4:4:4, or taking a new stream config.
+fn ScreenSess::reset_decode_watch(self : ScreenSess) -> Unit {
+  self.decoded_for_config = false
+  self.config_shown_at = collections::opt_bind(self.stream, fn(st) { st.shown_at() })
+  self.part_config_shown_at = collections::opt_bind(self.part, fn(st) { st.shown_at() })
+  self.waiting_fallback_config = false
+  self.h265_broken = 0
+  self.undecoded_drops = 0
+  if self.call != 0 && self.is_active_hevc() {
+    self.route(self.route_seq)
+  }
+}
+
+///|
+/// Records that a stream actually decoded and displayed a frame (as opposed to an ACK-only drop).
+/// Only updates per-config decode state and restores direct routing when `for_part == self.parting`
+/// and no fallback config is pending, so late callbacks from an inactive stream cannot mask failures.
+fn ScreenSess::mark_decoded(self : ScreenSess, for_part : Bool) -> Unit {
+  if !for_part {
+    let first = !self.shown_any
+    self.shown_any = true
+    if first {
+      self.part_told.set(self.part_told.untracked() + 1)
+    }
+  }
+  if for_part != self.parting || self.waiting_fallback_config {
+    return
+  }
+  let newly_decoded = !self.decoded_for_config
+  self.decoded_for_config = true
+  self.h265_broken = 0
+  self.undecoded_drops = 0
+  if newly_decoded && self.call != 0 && self.is_active_hevc() {
+    self.route(self.route_seq)
+  }
+}
+
+///|
+/// Whether the active negotiated stream config is H.265 (selected by `self.parting`, matching frame dispatch).
+fn ScreenSess::is_active_hevc(self : ScreenSess) -> Bool {
+  if self.parting {
+    self.part_codec == Some("h265")
+  } else {
+    self.codec == Some("h265")
+  }
+}
+
+///|
+/// Executes one step of two-level session-only HEVC fallback (never mutating persisted user prefs):
+/// 1. If 4:4:4 was requested, latch `chroma444_fallback` and renegotiate 4:2:0 via `screen.bounds` (keeping H.265).
+/// 2. If 4:4:4 is already off, latch `h265_fallback` and reopen `screen.view` excluding `h265` (H.264/JPEG).
+fn ScreenSess::trigger_hevc_fallback(self : ScreenSess) -> Bool {
+  if self.asked_chroma444 && !self.chroma444_fallback {
+    self.chroma444_fallback = true
+    self.reset_decode_watch()
+    match self.stream { Some(st) => st.flush(drain=false); Option::None => () }
+    match self.part { Some(st) => st.flush(drain=false); Option::None => () }
+    self.asked_again(self.src)
+    self.waiting_fallback_config = true
+    return true
+  }
+  if !self.asked_chroma444 && !self.h265_fallback {
+    self.h265_fallback = true
+    self.pause(self.src)
+    self.open(self.src)
+    return true
+  }
+  false
+}
+
+///|
+/// Handles an undecoded frame drop (`d`) reported via `shown(ts)` before the active stream config has displayed any frame.
+fn ScreenSess::on_stream_drop(self : ScreenSess, for_part : Bool) -> Unit {
+  if !self.is_active_principal() || self.call == 0 || self.waiting_fallback_config || for_part != self.parting {
+    return
+  }
+  if !self.decoded_for_config && self.is_active_hevc() {
+    self.undecoded_drops += 1
+    if self.h265_broken + self.undecoded_drops >= screen_undecoded_drop_limit {
+      let _ = self.trigger_hevc_fallback()
+      return
+    }
+    // On a static desktop, only a single frame arrives after a new config; request another keyframe
+    // (bounded by screen_undecoded_drop_limit) so an unrecoverable decoder still reaches fallback.
+    screen_tell(self.src, "screen.keyframe", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view))]; collections::ordered_map_from_array(pairs) }))
+  }
+}
+
+///|
+/// Handles a host video decoder failure (`broken`) with two-level session-only fallback (never mutating prefs):
+/// 1. If the active config is H.265 with 4:4:4 and no frame has displayed for it yet, fall back immediately to 4:2:0.
+/// 2. If 4:4:4 is already off and the active config is H.265 with 0 decoded frames, fall back to H.264/JPEG once
+///    `h265_broken >= screen_h265_broken_limit` or `h265_broken + undecoded_drops >= screen_undecoded_drop_limit`.
+/// Otherwise request a normal keyframe.
+fn ScreenSess::on_stream_broken(self : ScreenSess, for_part : Bool) -> Unit {
+  if !self.is_active_principal() || self.call == 0 {
+    return
+  }
+  if for_part == self.parting && !self.waiting_fallback_config && !self.decoded_for_config && self.is_active_hevc() {
+    if self.asked_chroma444 && !self.chroma444_fallback {
+      if self.trigger_hevc_fallback() {
+        return
+      }
+    } else if !self.asked_chroma444 && !self.h265_fallback {
+      self.h265_broken += 1
+      if self.h265_broken >= screen_h265_broken_limit ||
+      self.h265_broken + self.undecoded_drops >= screen_undecoded_drop_limit {
+        if self.trigger_hevc_fallback() {
+          return
+        }
+      }
+    }
+  }
+  screen_tell(self.src, "screen.keyframe", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -495,6 +662,18 @@ fn screen_ack(src : sfbase::Source, s : ScreenSess, ts : Double, wait_us? : Doub
     params.set("waitUs", codec::Json::Number(wait_us, Option::None))
   }
   screen_tell(src, "screen.ack", params)
+}
+
+///|
+/// What `ask` asks of a device, asked for the device, not for the window it is asked from: what is kept of a device is
+/// its page's, whichever windows have one, so its answers are taken after that window closed too (its page taken back to
+/// the first window, a movie on its way), when any other answer is let be (sfbase's shell_answers).
+fn device_asks[T](ask : () -> T) -> T {
+  let was = settings::answer_process.v
+  settings::answer_process.v = true
+  let asked = ask()
+  settings::answer_process.v = was
+  asked
 }
 
 ///|
@@ -648,6 +827,11 @@ fn ScreenSess::undriven(self : ScreenSess) -> Option[String] {
 /// it takes (landscape, the largest first); None elsewhere, or while only looking.
 fn ScreenSess::resolution(self : ScreenSess) -> Option[((Int, Int), Array[(Int, Int)])] {
   if !self.driving() {
+    return Option::None
+  }
+  // The station's resolution command changes the main display, even while another one is shown.
+  let displays = settings::items(self.state, "displays")
+  if displays.length() > 1 && settings::number(self.state, "displayId") != settings::number(Some(displays[0]), "id") {
     return Option::None
   }
   match settings::field(self.state, "resolution") {
@@ -899,9 +1083,59 @@ fn screen_bitrate(src : sfbase::Source) -> Int {
 // moved to 00_init_order.pion: screen_bitrate_choices
 
 ///|
+/// Minimum explicit bitrate (Mbps) for automatic 4:4:4 chroma when `screenChroma444` is unset.
+let screen_chroma444_auto_min_mbps : Int = 6
+
+///|
+/// Raw `screenChroma444` preference: `"on"`, `"off"`, or `""` (unset / automatic).
+fn screen_chroma444_pref(src : sfbase::Source) -> String {
+  match settings::text(src.topic("prefs", collections::ordered_map_new()).get().value, "screenChroma444") {
+    "on" => "on"
+    "off" => "off"
+    _ => ""
+  }
+}
+
+///|
+/// Pure decision for whether 4:4:4 chroma should be requested:
+/// - Requires `decodes_444` (Apple VideoToolbox H.265).
+/// - Explicit `"on"` always enables; explicit `"off"` always disables (never overridden by auto).
+/// - When unset (`""`): enables on high-bandwidth settings (`bitrate >= 6` Mbps, or auto bitrate `0`
+///   with non-`"smooth"` quality), and stays off on low-bitrate (`1..5` Mbps) or `"smooth"` quality
+///   so weak links are not choked.
+fn screen_chroma444_effective(decodes_444 : Bool, pref : String, quality : String, bitrate : Int) -> Bool {
+  if !decodes_444 {
+    return false
+  }
+  match pref {
+    "on" => true
+    "off" => false
+    _ =>
+    if bitrate > 0 {
+      bitrate >= screen_chroma444_auto_min_mbps
+    } else {
+      quality != "smooth"
+    }
+  }
+}
+
+///|
+/// Whether the remote host OS can encode H.265 4:4:4 (macOS / Darwin, or unknown until stations topic loads).
+fn screen_host_supports_444(src : sfbase::Source, station : String) -> Bool {
+  let low = utf16::to_lower(screen_os(src, station))
+  low == "" || low.starts_with("mac") || low.starts_with("darwin")
+}
+
+///|
+/// Whether this session should currently request 4:4:4 chroma (respects session-level fallbacks and host OS filter).
+fn ScreenSess::wants_chroma444(self : ScreenSess, src : sfbase::Source) -> Bool {
+  !self.chroma444_fallback && !self.h265_fallback && screen_host_supports_444(src, self.station) && screen_chroma444(src)
+}
+
+///|
 /// Whether 4:4:4 chroma is enabled on this device (prefs `screenChroma444`, 控制中心's 4:4:4 色彩).
 fn screen_chroma444(src : sfbase::Source) -> Bool {
-  settings::flag(src.topic("prefs", collections::ordered_map_new()).get().value, "screenChroma444")
+  screen_chroma444_effective(screen_decodes_444(), screen_chroma444_pref(src), screen_quality(src), screen_bitrate(src))
 }
 
 ///|
@@ -913,7 +1147,7 @@ fn screen_decodes_444() -> Bool {
 ///|
 /// Whether gamepad mouse/keyboard emulation is enabled on this device (prefs `screenGamepadMouse`, default false).
 fn screen_gamepad_mouse(src : sfbase::Source) -> Bool {
-  settings::flag(src.topic("prefs", collections::ordered_map_new()).get().value, "screenGamepadMouse")
+  settings::text(src.topic("prefs", collections::ordered_map_new()).get().value, "screenGamepadMouse") == "on"
 }
 
 ///|
@@ -1001,15 +1235,20 @@ fn ScreenSess::open(self : ScreenSess, src : sfbase::Source) -> Unit {
   }
   signals::start_batch()
   // again after it ended (重新打开): on its way, not still saying how the last one ended
-  if self.finished.get() || self.failure.get() is Some(_) {
+  let away = settings::text(self.state, "phase") == "away"
+  if away {
+    self.forget_device()
+  }
+  if self.finished.get() || self.failure.get() is Some(_) || away {
     self.state = Option::None
     self.auth_stale_retries = 0
+    self.said.set(self.said.untracked() + 1)
   }
   self.failure.set(Option::None)
   self.finished.set(false)
   // (a call of its own: fresh view name so pause/reopen never collides with an unwinding view in core)
   screens_made.v += 1
-  let view = "mbui-\{screens_made.v}"
+  let view = "screen-view-\{screens_made.v}"
   self.view = view
   self.looked = ""
   // (input waits for the view opened again to say it is live: the state before is the last one's)
@@ -1018,6 +1257,7 @@ fn ScreenSess::open(self : ScreenSess, src : sfbase::Source) -> Unit {
   // before it was first fitted kept, the display still at what was asked till the station puts it back)
   self.fit_held = false
   self.fit_asked = Option::None
+  self.gamepad_mouse_set.set(Option::None)
   // Flush any prior H.264 decoder state on reopen so a transient failure breaker resets cleanly
   // while preserving the last displayed picture.
   match self.stream { Some(st) => st.flush(drain=false); Option::None => () }
@@ -1025,19 +1265,21 @@ fn ScreenSess::open(self : ScreenSess, src : sfbase::Source) -> Unit {
   let quality = screen_quality(src)
   let fps = screen_fps(src)
   let bitrate = screen_bitrate(src)
-  let chroma444 = screen_decodes_444() && screen_chroma444(src)
+  let chroma444 = self.wants_chroma444(src)
   self.asked = quality
   self.asked_fps = fps
   self.asked_bitrate = bitrate
   self.asked_chroma444 = chroma444
   let (mw, mh) = self.bounds(quality)
   self.asked_bounds = (mw, mh)
+  let use_h265 = ui::h265_here() && !self.h265_fallback
+  self.reset_decode_watch()
   let codecs = if ui::h264_here() {
     [codec::Json::String("h264"), codec::Json::String("jpeg")]
   } else {
     [codec::Json::String("jpeg")]
   }
-  if ui::h265_here() {
+  if use_h265 {
     collections::arr_insert(codecs, 0, codec::Json::String("h265"))
   }
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(self.station)), ("screen", codec::Json::String(self.screen)), ("view", codec::Json::String(view)), ("codecs", codec::Json::Array(codecs)), ("maxWidth", codec::Json::Number(mw.to_double(), Option::None)), ("maxHeight", codec::Json::Number(mh.to_double(), Option::None)), ("passkeys", (if hostapi::passkeys() { codec::Json::True } else { codec::Json::False })), (// (its pointer may be said on its own, `cursor`, rather than in a whole state each time it moves)
@@ -1069,38 +1311,40 @@ fn ScreenSess::open(self : ScreenSess, src : sfbase::Source) -> Unit {
   let me = self
   let in_open = signals::ref_new(true)
   let done = signals::ref_new(false)
-  let id = (src.stream)(
-    "screen.view",
-    codec::Json::Object(params),
-    Option::None,
-    fn(value, bytes) {
-      if me.view == view && (in_open.v || me.call != 0) {
-        me.take(value, bytes)
-      }
-    },
-    fn(r) {
-      if me.view != view || (!in_open.v && me.call == 0) {
-        return
-      }
-      done.v = true
-      me.call = 0
-      me.audio_ready.set(false)
-      match me.stream { Some(st) => st.audio(collections::bytes_make(0, 0.to_byte())); Option::None => () }
-      match r {
-        Ok(_) => me.finished.set(true)
-        Err(e) =>
-        if settings::text(Some(e), "code") == "auth_stale" &&
-        !in_open.v &&
-        me.is_active_principal() &&
-        me.auth_stale_retries < 2 {
-          me.auth_stale_retries += 1
-          me.open(src)
-        } else {
-          me.failure.set(Some(settings::text(Some(e), "message")))
+  let id = device_asks(fn() {
+    (src.stream)(
+      "screen.view",
+      codec::Json::Object(params),
+      Option::None,
+      fn(value, bytes) {
+        if me.view == view && (in_open.v || me.call != 0) {
+          me.take(value, bytes)
         }
-      }
-    },
-  )
+      },
+      fn(r) {
+        if me.view != view || (!in_open.v && me.call == 0) {
+          return
+        }
+        done.v = true
+        me.call = 0
+        me.audio_ready.set(false)
+        match me.stream { Some(st) => st.audio(collections::bytes_make(0, 0.to_byte())); Option::None => () }
+        match r {
+          Ok(_) => me.finished.set(true)
+          Err(e) =>
+          if settings::text(Some(e), "code") == "auth_stale" &&
+          !in_open.v &&
+          me.is_active_principal() &&
+          me.auth_stale_retries < 2 {
+            me.auth_stale_retries += 1
+            me.open(src)
+          } else {
+            me.failure.set(Some(settings::text(Some(e), "message")))
+          }
+        }
+      },
+    )
+  })
   in_open.v = false
   if !done.v && self.view == view {
     self.call = id
@@ -1119,7 +1363,7 @@ fn ScreenSess::asked_again(self : ScreenSess, src : sfbase::Source) -> Unit {
   let quality = screen_quality(src)
   let fps = screen_fps(src)
   let bitrate = screen_bitrate(src)
-  let chroma444 = screen_decodes_444() && screen_chroma444(src)
+  let chroma444 = self.wants_chroma444(src)
   let (mw, mh) = self.bounds(quality)
   let fit_now = fit_rounded(self.fit)
   let fit_changed = self.is_browser() && fit_now != self.asked_fit
@@ -1132,11 +1376,15 @@ fn ScreenSess::asked_again(self : ScreenSess, src : sfbase::Source) -> Unit {
     !fit_changed) {
     return
   }
+  let chroma_changed = self.asked_chroma444 != chroma444
   self.asked = quality
   self.asked_fps = fps
   self.asked_bitrate = bitrate
   self.asked_chroma444 = chroma444
   self.asked_bounds = (mw, mh)
+  if chroma_changed {
+    self.reset_decode_watch()
+  }
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("view", codec::Json::String(self.view)), ("maxWidth", codec::Json::Number(mw.to_double(), Option::None)), ("maxHeight", codec::Json::Number(mh.to_double(), Option::None))])
   asks_into(params, quality, fps, bitrate, chroma444)
   if fit_changed {
@@ -1148,6 +1396,52 @@ fn ScreenSess::asked_again(self : ScreenSess, src : sfbase::Source) -> Unit {
     }
   }
   screen_tell(src, "screen.bounds", params)
+}
+
+///|
+/// The device viewed was gone and is looked for again: its picture, size, pointer and what was done to its view let go of
+/// (its person's 控制 or 只看 kept). Its pictures' decoders are made anew: a flushed one still shows its last.
+fn ScreenSess::forget_device(self : ScreenSess) -> Unit {
+  self.wants_control = self.chose_control
+  self.size = Option::None
+  self.codec = Option::None
+  self.part_codec = Option::None
+  self.parting = false
+  self.part_next = Option::None
+  self.parts.clear()
+  self.shown_any = false
+  self.reset_decode_watch()
+  self.acked = -1.0
+  self.looked = ""
+  self.fit_held = false
+  self.fit_asked = Option::None
+  self.fit_was = Option::None
+  self.child_screen = Option::None
+  self.fill_dismissed.set(Option::None)
+  self.passkey_dismissed.set(Option::None)
+  self.gamepad_mouse_set.set(Option::None)
+  self.custom_cursors.clear()
+  self.cursor_apart = false
+  self.cursor_is(Option::None)
+  if self.part is Some(st) {
+    st.close()
+    self.part = Option::None
+    self.streams_told.set(self.streams_told.untracked() + 1)
+  }
+  if self.stream is Some(st) {
+    st.close()
+    self.stream = Option::None
+    self.own_stream()
+  }
+  self.part_told.set(self.part_told.untracked() + 1)
+  self.shown_told()
+  let (ws, st) = screen_workspace_and_station(self.station)
+  let key = self.principal + "\u{2}" + ws + "\u{2}" + st + "\u{2}" + self.screen
+  match collections::ordered_map_get_mapkey(screen_uis, key) {
+    // (how it is set is asked as it is live again: its page's, screen_view.pion)
+    Some(u) => u.logs.reset_device()
+    Option::None => ()
+  }
 }
 
 ///|
@@ -1164,6 +1458,7 @@ fn ScreenSess::pause(self : ScreenSess, src : sfbase::Source) -> Unit {
 ///|
 /// Ends it for good: the view, the decoder, the files still going up.
 fn ScreenSess::close(self : ScreenSess, src : sfbase::Source) -> Unit {
+  if let Some(batch) = self.previews { batch.clear(); self.previews = Option::None }
   self.pause(src)
   self.passkey_stop()
   self.drops.clear()
@@ -1184,6 +1479,7 @@ fn ScreenSess::control(self : ScreenSess, src : sfbase::Source, on : Bool) -> Un
     return
   }
   self.wants_control = Some(on)
+  self.chose_control = Some(on)
   screen_tell(src, "screen.control", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("control", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }))
 }
 
@@ -1193,9 +1489,9 @@ fn ScreenSess::input_with(self : ScreenSess, src : sfbase::Source, input : codec
   if !self.is_active_principal() {
     return
   }
-  // (which of a desktop's windows it shows goes looking too: the view's own)
-  let window = settings::text(Some(input), "t") == "window"
-  if !(self.input_goes() || (window && self.call != 0 && self.heard)) {
+  // A viewer can choose what to see without driving the desktop.
+  let kind = settings::text(Some(input), "t")
+  if !(self.input_goes() || ((kind == "window" || kind == "display" || kind == "previews") && self.call != 0 && self.heard)) {
     return
   }
   // (its call: where the engine's shell drives the view itself, the input goes from there, as screen_ack's)
@@ -1240,7 +1536,7 @@ fn ScreenSess::paste(self : ScreenSess, src : sfbase::Source, words : String, do
     return
   }
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("view", codec::Json::String(self.view)), ("text", codec::Json::String(words)), ("paste", codec::Json::True)])
-  (src.call)("screen.clipboard", codec::Json::Object(p), done)
+  device_asks(fn() { (src.call)("screen.clipboard", codec::Json::Object(p), done) })
 }
 
 ///|
@@ -1250,7 +1546,7 @@ fn ScreenSess::paste_png(self : ScreenSess, src : sfbase::Source, png : Bytes, d
     return
   }
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("view", codec::Json::String(self.view)), ("png", codec::Json::True), ("paste", codec::Json::True)])
-  (src.call_bytes)("screen.clipboard", codec::Json::Object(p), png, done)
+  device_asks(fn() { (src.call_bytes)("screen.clipboard", codec::Json::Object(p), png, done) })
 }
 
 ///|
@@ -1400,6 +1696,12 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
     return
   }
   guard value is codec::Json::Object(o) else { return }
+  if let Some(preview) = collections::ordered_map_get_mapkey(o, "preview") {
+    if let Some(batch) = self.previews {
+      if let Some(jpeg) = bytes { batch.receive(preview, jpeg) }
+    }
+    return
+  }
   // the station's pointer said alone (no state rebuilt, nothing compared): on a picture's layer the host told; drawn
   // here, what draws it told; not drawn from it (the mouse's, the trackpad's, hidden) and its shape the same, nothing
   match collections::ordered_map_get_mapkey(o, "cursor") {
@@ -1423,6 +1725,11 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
   }
   match collections::ordered_map_get_mapkey(o, "state") {
     Option::Some(s) if (match s { .Object(_) => true, _ => false }) => {
+      // back after its device was gone: nothing of the one before kept (another may have its id)
+      if settings::text(self.state, "phase") == "away" && settings::text(Some(s), "phase") != "away" {
+        self.forget_device()
+        self.state = Option::None
+      }
       // the station's pointer alone moved: on a picture's layer, the host told, nothing drawn (screen_value_quiet); else
       // what draws it here told, nothing else
       let alone = self.state != Some(s) && cursor_moved_only(self.state, s)
@@ -1436,7 +1743,7 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
       let names = fn(key : String) { settings::strings(Some(s), key).join(sf::t("web-main.list.separator")) }
       if settings::number(Some(s), "taken") > settings::number(self.state, "taken") {
         let by = names("takenBy")
-        sfbase::toast_later(if by == "" {
+        sfbase::toast_here(if by == "" {
           sf::t("android-misc.screen.taken")
         } else {
           sf::t("android-misc.screen.takenBy", args=[("names", by)])
@@ -1444,14 +1751,14 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
       }
       // the Mac's own person ended its curtain (Esc twice: this view only looks): said once
       if settings::number(Some(s), "curtainEnded") > settings::number(self.state, "curtainEnded") {
-        sfbase::toast_later(sf::t("web-pages.screen.curtainEscaped"))
+        sfbase::toast_here(sf::t("web-pages.screen.curtainEscaped"))
       }
       // its helper would not put it up (an app taking secure input…): said once, what to do with it
       if settings::number(Some(s), "curtainRefused") > settings::number(self.state, "curtainRefused") {
-        sfbase::toast_later(sf::t("web-pages.screen.curtainRefused"))
+        sfbase::toast_here(sf::t("web-pages.screen.curtainRefused"))
       }
       if settings::number(Some(s), "took") > settings::number(self.state, "took") {
-        sfbase::toast_later(sf::t("android-misc.screen.took", args=[("names", names("tookFrom"))]))
+        sfbase::toast_here(sf::t("android-misc.screen.took", args=[("names", names("tookFrom"))]))
       }
       if settings::number(Some(s), "childOpened") > settings::number(self.state, "childOpened") {
         let next = settings::text(Some(s), "childScreen")
@@ -1463,6 +1770,14 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
       let was_live = self.heard && settings::text(self.state, "phase") == "live"
       let was_mic = self.mic_active()
       self.state = Some(s)
+      // (gone while a tab of 远程's held it unseen, a sign-in's tab closed as it ended: its tab gone, what it held let
+      // go of once this answer is done with: sfbase's remote_space)
+      if settings::text(Some(s), "phase") == "gone" {
+        let (station, screen) = (self.station, self.screen)
+        ui::after_frame(fn() {
+          sfbase::remote_space_evict_screen(station, screen)
+        })
+      }
       // (shared before the view was let go of, out of sight: said again to the view opened again, once it says it is
       // there, the core's view of it made by then)
       if !self.heard && self.mic_on.untracked() && self.call != 0 {
@@ -1471,6 +1786,7 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
       self.heard = true
       if settings::text(Some(s), "phase") == "live" {
         self.auth_stale_retries = 0
+        if !was_live { self.came += 1 }
       }
       // (where it says its pointer, or none; one said on its own kept where a state says nothing of it)
       match settings::field(self.state, "cursor") {
@@ -1488,6 +1804,11 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
           _ => ()
         }
         Option::None => ()
+      }
+      match (self.gamepad_mouse_set.untracked(), self.gamepad()) {
+        (Some(want), Some((_, _, host_mouse))) if host_mouse == want => self.gamepad_mouse_set.set(Option::None)
+        (Some(_), Option::None) => self.gamepad_mouse_set.set(Option::None)
+        _ => ()
       }
       if layered {
         self.pointer_moved()
@@ -1550,8 +1871,10 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
         }
         if part is Some(_) {
           self.part_codec = Some(kind)
+          self.reset_decode_watch()
         } else {
           self.codec = Some(kind)
+          self.reset_decode_watch()
           if w > 0 && h > 0 {
             self.size = Some((w, h))
           }
@@ -1668,12 +1991,14 @@ fn ScreenSess::route(self : ScreenSess, after : Double) -> Unit {
   if self.call == 0 {
     return
   }
+  let awaiting_hevc = !self.decoded_for_config && self.is_active_hevc()
   let shown = self.part_shown()
-  let to_part = self.parting &&
+  let to_part = !awaiting_hevc &&
+  self.parting &&
   self.part_next is Option::None &&
   shown is Some(_) &&
   collections::opt_map(collections::arr_last(self.parts), fn(p) { p.1 }) == shown
-  let to_whole = !self.parting && shown is Option::None
+  let to_whole = !awaiting_hevc && !self.parting && shown is Option::None
   let audio = !self.passkey_muted && signals::untracked(fn() { self.audio_ready.get() && !self.audio_muted.get() })
   match self.stream {
     Some(st) => st.route(self.call, after, video=to_whole, audio=audio)
@@ -1734,7 +2059,7 @@ fn ScreenSess::mic_info(self : ScreenSess) -> (Bool, Bool) {
 
 ///|
 /// Whether this device's microphone is taken where a view shares it: on a Mac (the core's engine,
-/// src/host/apple_core.mm) and in a browser (web/src/mbui/screen-peripherals.ts); elsewhere nothing would go, so
+/// src/host/apple_core.mm) and in a browser (web/src/app/screen-peripherals.ts); elsewhere nothing would go, so
 /// nothing offers it.
 fn mic_capture_here() -> Bool {
   let p = ui::platform()

@@ -1,0 +1,286 @@
+import "collections"
+import "sf"
+import "ui"
+
+///|
+fn fold_test_room(bar : Bool, peek : Bool, s : Double) -> PaneRoom {
+  PaneRoom::{
+    gated: false,
+    bare: false,
+    crowded: false,
+    on_fold: Option::None,
+    bar: bar,
+    peek: peek,
+    s: s,
+    top: 0.0,
+    foot: 0.0,
+  }
+}
+
+///|
+fn fold_test_tester() -> ui::Tester {
+  ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=1280.0, h=800.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfdesk/fold_mix_nonneg_wbtest_test.pion:21@stillfail")
+}
+
+///|
+fn fold_test_nonneg(name : String, v : Double) -> Unit {
+  if !(v >= 0.0) {
+    panic("fold_mix field \{name} expected >= 0.0, got \{v.to_string()}")
+  }
+}
+
+///|
+fn fold_test_unit(name : String, v : Double) -> Unit {
+  if !(v >= 0.0 && v <= 1.0) {
+    panic("fold_mix field \{name} expected in [0.0, 1.0], got \{v.to_string()}")
+  }
+}
+
+///|
+fn fold_test_close(name : String, got : Double, want : Double) -> Unit {
+  if !((got - want).abs() < 1.0e-9) {
+    panic("fold_mix field \{name} expected \{want.to_string()}, got \{got.to_string()}")
+  }
+}
+
+///|
+test "fold_mix clamps non-negative and unit fields across k<0, k>1, and NaN while preserving spring continuity" {
+  wide_reset()
+  let _t = fold_test_tester()
+  let open = fold_look_of(fold_test_room(false, false, 240.0), 0.0)
+  let closed = fold_look_of(fold_test_room(true, false, 240.0), 0.0)
+  if !(open.corner == 0.0 && closed.corner > 0.0) {
+    panic("expected open.corner == 0 and closed.corner > 0, got \{open.corner.to_string()} and \{closed.corner.to_string()}")
+  }
+  let k_neg = -0.05
+  let under = fold_mix(open, closed, k_neg)
+  let d = dock_side_at(true, false, 240.0, under.col, 0.0, 0.0, 0.0, 800.0, Some((under, true)))
+  fold_test_nonneg("under.corner", under.corner)
+  if !(d.round == 0.0) {
+    panic("expected clamped dock radius 0.0, got \{d.round.to_string()}")
+  }
+  // Signed / spring-continuous fields keep exact linear extrapolation when k < 0.
+  fold_test_close("under.x", under.x, open.x + (closed.x - open.x) * k_neg)
+  fold_test_close("under.col", under.col, open.col + (closed.col - open.col) * k_neg)
+  fold_test_close("under.aside", under.aside, open.aside + (closed.aside - open.aside) * k_neg)
+  fold_test_close("under.ml", under.ml, open.ml + (closed.ml - open.ml) * k_neg)
+  fold_test_close("under.mt", under.mt, open.mt + (closed.mt - open.mt) * k_neg)
+  fold_test_close("under.mr", under.mr, open.mr + (closed.mr - open.mr) * k_neg)
+  fold_test_close("under.mb", under.mb, open.mb + (closed.mb - open.mb) * k_neg)
+  fold_test_close("under.edge", under.edge, open.edge + (closed.edge - open.edge) * k_neg)
+  // Check synthetic endpoints covering every non-negative and unit field in both overshoot directions.
+  let zero = FoldLook::{
+    x: 0.0,
+    col: 296.0,
+    aside: 0.0,
+    bar_pl: 0.0,
+    bar_ml: -20.0,
+    bar_mr: 10.0,
+    brand: 0.0,
+    band: 0.0,
+    mark: 0.0,
+    ml: -4.0,
+    mt: -2.0,
+    mr: -200.0,
+    mb: -2.0,
+    line: 0.0,
+    showing: 0.0,
+    blur: 0.0,
+    fall: 0.0,
+    shade: 0.0,
+    corner: 0.0,
+    glass: 0.0,
+    ground: 0x112233FFL,
+    side_w: 0.0,
+    rail_w: 0.0,
+    rail_pl: 0.0,
+    rail_pt: 0.0,
+    rail_pb: 0.0,
+    rail_top: 0.0,
+    edge: -10.0,
+  }
+  let full = FoldLook::{
+    x: 100.0,
+    col: 56.0,
+    aside: 40.0,
+    bar_pl: 28.0,
+    bar_ml: 30.0,
+    bar_mr: 60.0,
+    brand: 44.0,
+    band: 1.0,
+    mark: 1.0,
+    ml: 6.0,
+    mt: 6.0,
+    mr: 8.0,
+    mb: 6.0,
+    line: 1.0,
+    showing: 1.0,
+    blur: 24.0,
+    fall: 8.0,
+    shade: 1.0,
+    corner: 18.0,
+    glass: 1.0,
+    ground: 0x445566FFL,
+    side_w: 240.0,
+    rail_w: 48.0,
+    rail_pl: 8.0,
+    rail_pt: 2.0,
+    rail_pb: 8.0,
+    rail_top: 38.0,
+    edge: 290.0,
+  }
+  for k in [-0.25, 1.25] {
+    let f = fold_mix(zero, full, k)
+    fold_test_nonneg("bar_pl", f.bar_pl)
+    fold_test_nonneg("brand", f.brand)
+    fold_test_unit("band", f.band)
+    fold_test_unit("mark", f.mark)
+    fold_test_unit("line", f.line)
+    fold_test_unit("showing", f.showing)
+    fold_test_nonneg("blur", f.blur)
+    fold_test_nonneg("fall", f.fall)
+    fold_test_unit("shade", f.shade)
+    fold_test_nonneg("corner", f.corner)
+    fold_test_unit("glass", f.glass)
+    fold_test_nonneg("side_w", f.side_w)
+    fold_test_nonneg("rail_w", f.rail_w)
+    fold_test_nonneg("rail_pl", f.rail_pl)
+    fold_test_nonneg("rail_pt", f.rail_pt)
+    fold_test_nonneg("rail_pb", f.rail_pb)
+    fold_test_nonneg("rail_top", f.rail_top)
+    fold_test_close("x", f.x, zero.x + (full.x - zero.x) * k)
+    fold_test_close("col", f.col, zero.col + (full.col - zero.col) * k)
+    fold_test_close("aside", f.aside, zero.aside + (full.aside - zero.aside) * k)
+    fold_test_close("bar_ml", f.bar_ml, zero.bar_ml + (full.bar_ml - zero.bar_ml) * k)
+    fold_test_close("bar_mr", f.bar_mr, zero.bar_mr + (full.bar_mr - zero.bar_mr) * k)
+    fold_test_close("ml", f.ml, zero.ml + (full.ml - zero.ml) * k)
+    fold_test_close("mt", f.mt, zero.mt + (full.mt - zero.mt) * k)
+    fold_test_close("mr", f.mr, zero.mr + (full.mr - zero.mr) * k)
+    fold_test_close("mb", f.mb, zero.mb + (full.mb - zero.mb) * k)
+    fold_test_close("edge", f.edge, zero.edge + (full.edge - zero.edge) * k)
+    let _ = dock_side_at(true, false, 240.0, f.col, 0.0, 0.0, 0.0, 800.0, Some((f, true)))
+    let base_line = sf::theme().p.line
+    let mixed_line = sf::alpha(base_line, f.line)
+    if (mixed_line & 0xFFFFFF00L) != (base_line & 0xFFFFFF00L) {
+      panic("sf::alpha corrupted RGB bits with clamped line")
+    }
+    let base_shadow = sf::theme().p.shadow
+    let mixed_shadow = sf::alpha(base_shadow, f.shade)
+    if (mixed_shadow & 0xFFFFFF00L) != (base_shadow & 0xFFFFFF00L) {
+      panic("sf::alpha corrupted RGB bits with clamped shade")
+    }
+  }
+  let mid = fold_mix(zero, full, 0.5)
+  fold_test_close("mid.bar_pl", mid.bar_pl, (zero.bar_pl + full.bar_pl) * 0.5)
+  fold_test_close("mid.brand", mid.brand, (zero.brand + full.brand) * 0.5)
+  fold_test_close("mid.band", mid.band, (zero.band + full.band) * 0.5)
+  fold_test_close("mid.mark", mid.mark, (zero.mark + full.mark) * 0.5)
+  fold_test_close("mid.line", mid.line, (zero.line + full.line) * 0.5)
+  fold_test_close("mid.showing", mid.showing, (zero.showing + full.showing) * 0.5)
+  fold_test_close("mid.blur", mid.blur, (zero.blur + full.blur) * 0.5)
+  fold_test_close("mid.fall", mid.fall, (zero.fall + full.fall) * 0.5)
+  fold_test_close("mid.shade", mid.shade, (zero.shade + full.shade) * 0.5)
+  fold_test_close("mid.corner", mid.corner, (zero.corner + full.corner) * 0.5)
+  fold_test_close("mid.glass", mid.glass, (zero.glass + full.glass) * 0.5)
+  fold_test_close("mid.side_w", mid.side_w, (zero.side_w + full.side_w) * 0.5)
+  fold_test_close("mid.rail_w", mid.rail_w, (zero.rail_w + full.rail_w) * 0.5)
+  fold_test_close("mid.rail_pl", mid.rail_pl, (zero.rail_pl + full.rail_pl) * 0.5)
+  fold_test_close("mid.rail_pt", mid.rail_pt, (zero.rail_pt + full.rail_pt) * 0.5)
+  fold_test_close("mid.rail_pb", mid.rail_pb, (zero.rail_pb + full.rail_pb) * 0.5)
+  fold_test_close("mid.rail_top", mid.rail_top, (zero.rail_top + full.rail_top) * 0.5)
+  let nan_mix = fold_mix(full, zero, 0.0 / 0.0)
+  if !(nan_mix.x == full.x &&
+    nan_mix.col == full.col &&
+    nan_mix.aside == full.aside &&
+    nan_mix.bar_pl == full.bar_pl &&
+    nan_mix.bar_ml == full.bar_ml &&
+    nan_mix.bar_mr == full.bar_mr &&
+    nan_mix.brand == full.brand &&
+    nan_mix.band == full.band &&
+    nan_mix.mark == full.mark &&
+    nan_mix.ml == full.ml &&
+    nan_mix.mt == full.mt &&
+    nan_mix.mr == full.mr &&
+    nan_mix.mb == full.mb &&
+    nan_mix.line == full.line &&
+    nan_mix.showing == full.showing &&
+    nan_mix.blur == full.blur &&
+    nan_mix.fall == full.fall &&
+    nan_mix.shade == full.shade &&
+    nan_mix.corner == full.corner &&
+    nan_mix.glass == full.glass &&
+    nan_mix.ground == full.ground &&
+    nan_mix.side_w == full.side_w &&
+    nan_mix.rail_w == full.rail_w &&
+    nan_mix.rail_pl == full.rail_pl &&
+    nan_mix.rail_pt == full.rail_pt &&
+    nan_mix.rail_pb == full.rail_pb &&
+    nan_mix.rail_top == full.rail_top &&
+    nan_mix.edge == full.edge) {
+    panic("expected NaN k to return non-zero starting FoldLook full unchanged")
+  }
+  wide_reset()
+}
+
+///|
+test "fold_moves_from mid-flight reversal with negative v_norm undershoots k<0 without panicking in dock_side_at" {
+  wide_reset()
+  let _t = fold_test_tester()
+  sf::set_comma_look(true)
+  let r_narrow = fold_test_room(false, false, 200.0)
+  let r_wide = fold_test_room(false, false, 360.0)
+  let r_closed = fold_test_room(true, false, 360.0)
+  let narrow = fold_look_of(r_narrow, 0.0)
+  let wide_open = fold_look_of(r_wide, 0.0)
+  let closed = fold_look_of(r_closed, 0.0)
+  fold_put(narrow, r_narrow, 0.0)
+  // Start expanding open sidebar (old_d = +160, vk > 0, corner stays 0.0).
+  fold_moves_from(0.0, wide_open, r_wide)
+  // Reverse immediately into collapsing to the rounded closed bar (new_d < 0 => v_norm < 0, from.corner == 0.0, to.corner > 0.0).
+  fold_moves_from(30.0, closed, r_closed)
+  let from_look = collections::opt_unwrap(fold_goes.from)
+  if !(from_look.corner == 0.0 && closed.corner > 0.0) {
+    sf::set_comma_look(false)
+    wide_reset()
+    panic("expected reversal from open corner 0.0 to closed corner > 0.0")
+  }
+  let mut min_k = 1.0
+  let mut saw_overshoot_col = false
+  let mut saw_pos_corner = false
+  let mut at = 30.0
+  while at <= 150.0 {
+    if fold_going(at) {
+      let k = fold_goes.way.value_at(at)
+      if k < min_k {
+        min_k = k
+      }
+      let f = fold_along(at, closed)
+      if k < 0.0 && f.col > from_look.col {
+        saw_overshoot_col = true
+      }
+      let d = dock_side_at(true, false, 360.0, f.col, 0.0, 0.0, 0.0, 800.0, Some((f, true)))
+      if k > 0.0 && f.corner > 0.0 && d.round > 0.0 {
+        saw_pos_corner = true
+      }
+      fold_test_nonneg("reversal.corner", f.corner)
+      fold_test_nonneg("reversal.round", d.round)
+      if k < 0.0 && d.round != 0.0 {
+        sf::set_comma_look(false)
+        wide_reset()
+        panic("expected round clamped to 0.0 during k<0 undershoot, got \{d.round.to_string()}")
+      }
+    }
+    at = at + 1.0
+  }
+  sf::set_comma_look(false)
+  wide_reset()
+  if !(min_k < 0.0) {
+    panic("expected real spring undershoot k < 0.0, got min_k=\{min_k.to_string()}")
+  }
+  if !saw_overshoot_col {
+    panic("expected col to preserve natural spring undershoot past from.col")
+  }
+  if !saw_pos_corner {
+    panic("expected f.corner > 0.0 and d.round > 0.0 after spring rebounds past k > 0.0")
+  }
+}

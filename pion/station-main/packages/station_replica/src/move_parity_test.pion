@@ -70,7 +70,7 @@ test "move-kept parity: KeptLog set/remove/replay/truncation/compaction and Lent
   debug_assert(match reloaded.get("new-7") { Some(v) => v == "107"; None => false }, "reloaded value")
 }
 
-test "move-scheduler parity: dependency refusal, with_needs ordering, cannot propagation, and move_back reverse order" {
+test "move-scheduler parity: dependency refusal, with_needs ordering and cannot propagation" {
   let where_map : Map[String, String] = Map::new()
   where_map.set("accounts acc-ok", "here")
   where_map.set("accounts acc-no", "here")
@@ -178,22 +178,6 @@ test "move-scheduler parity: dependency refusal, with_needs ordering, cannot pro
   debug_assert(events[0] == "move:accounts:acc-ok", "account moved first")
   debug_assert(events[1] == "move:chats:c-1", "chat moved second")
 
-  // 4. Moving acc-ok back alone while c-1 is still there is refused.
-  let b1 = match sched.move_back("ws1", "B", mk_sel(module_id=Some("accounts"), item=Some("acc-ok"))) {
-    Ok(o) => o
-    Err(e) => panic(e)
-  }
-  debug_assert(b1.done.length() == 0, "acc-ok not moved back while dependent there")
-  debug_assert(b1.refused.length() == 1, "acc-ok refused")
-
-  // 5. Moving all back brings dependent c-1 back before acc-ok.
-  let b2 = match sched.move_back("ws1", "B", mk_sel(all=true)) {
-    Ok(o) => o
-    Err(e) => panic(e)
-  }
-  debug_assert(b2.done.length() == 2, "both moved back")
-  debug_assert(events[2] == "back:chats:c-1", "chat back first")
-  debug_assert(events[3] == "back:accounts:acc-ok", "account back second")
 }
 
 test "move-scheduler parity: arrive_stopped waits for missing need, rollback returns moved need on dependent failure" {

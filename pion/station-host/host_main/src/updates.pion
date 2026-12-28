@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_runtime"
 import "host_upkeep"
@@ -16,14 +17,31 @@ import "station_sys"
 // (`UpdatesDoor::wake`). Pages see the lines through host_upkeep's `UpdatesDoor`.
 
 let EVERY_MS : Int64 = 21600000L
+// How long the first reading waits to be tried again after it failed, and a reading in which a runtime's latest
+// version was not read (doubled each time it is not again, at most EVERY_MS).
 let FIRST_RETRY_MS : Int64 = 60000L
 let RUNTIME_LIMIT_MS : Int64 = 600000L
+// How long nothing is heard of the station's installer before it is given up on, and the most one is followed however
+// slow its download goes on. It is never ended for either: one given up on may still install.
 let STATION_LIMIT_MS : Int64 = 1200000L
+let STATION_MOST_MS : Int64 = 21600000L
 let DONE_SHOWN_MS : Int64 = 600000L
 // How often an update under way is looked at: its installer is another program writing run/update.* (Node watches
-// run/ and looks every 5 s besides; here the look is the watch).
-let FOLLOW_LOOK_MS : Int64 = 1000L
+// run/ and looks every 5 s besides; here the look is the watch). 100 ms keeps post-handoff detection fast while
+// idle stations pay nothing (only scheduled while `self.following is Some(_)`).
+let FOLLOW_LOOK_MS : Int64 = 100L
 let STATION_RETRY_MS : Int64 = 60000L
+let UPDATE_BACKOFF_FILE : String = "/run/update-backoff.json"
+let UPDATE_BACKOFF_1_MS : Int64 = 300000L
+let UPDATE_BACKOFF_2_MS : Int64 = 900000L
+let UPDATE_BACKOFF_MAX_MS : Int64 = 3600000L
+
+/// Persisted cross-restart backoff for a station target release that failed to install/handoff.
+struct UpdateBackoff {
+  version : String
+  failures : Int
+  next_retry_at : Int64
+}
 
 /// How something is installed, updated or removed (runtimes.ts `How`): a program and its arguments; `node`, the station's
 /// own Node unpacked for npm where the machine has none (installed first, its `bin` put first on PATH); `no_update`, the
@@ -46,6 +64,7 @@ struct Item {
   mut unremovable : Option[host_upkeep::Said]
   mut at : Option[String]
   mut repairable : Bool
+  mut unusable : Bool
   mut note : Option[host_upkeep::Said]
   mut updating : Option[Int64]
   mut progress : Option[host_upkeep::Said]
@@ -58,26 +77,35 @@ struct Item {
 }
 
 fn empty_item() -> Item {
-  Item::{installed:false,version:None,latest:None,how:None,uninstall:None,unremovable:None,at:None,repairable:false,note:None,updating:None,progress:None,step:None,percent:None,done:None,failed:None,channel:None,earlier:[]}
+  Item::{installed:false,version:None,latest:None,how:None,uninstall:None,unremovable:None,at:None,repairable:false,unusable:false,note:None,updating:None,progress:None,step:None,percent:None,done:None,failed:None,channel:None,earlier:[]}
 }
 
 /// What the included manifest of a release says (override.ts `ReleaseIncluded`): the PRs, fixes and commits in it.
 struct Included { prs : ImmArray[Int64]; fixes : ImmArray[Int64]; commits : ImmArray[String] }
 
+enum StationFeed {
+  Unjoined
+  Failed
+  Text(String)
+}
+
 /// What a worker read of the station's release: what runs, why it is not updated from here, the channel and the feed
 /// as it came (verified by the actor), the included manifest where wait conditions need it.
-struct StationSeen { version : Option[String]; note : Option[host_upkeep::Said]; channel : String; feed : Option[String]; included : Option[Included] }
+struct StationSeen { version : Option[String]; note : Option[host_upkeep::Said]; channel : String; feed : StationFeed; included : Option[Included] }
 
 /// What a worker read of a runtime (updates.ts `readRuntime`'s item).
 struct Seen {
   installed : Bool
   version : Option[String]
   latest : Option[String]
+  // Its latest version not read (the registry not reached): the one read before is kept (`seen_item`).
+  latest_unread : Bool
   how : Option[How]
   uninstall : Option[How]
   unremovable : Option[host_upkeep::Said]
   at : Option[String]
   repairable : Bool
+  unusable : Bool
   note : Option[host_upkeep::Said]
 }
 
@@ -91,6 +119,7 @@ fn item_of(seen : Seen) -> Item {
   i.unremovable = seen.unremovable
   i.at = seen.at
   i.repairable = seen.repairable
+  i.unusable = seen.unusable
   i.note = seen.note
   i
 }
@@ -99,43 +128,97 @@ fn item_of(seen : Seen) -> Item {
 enum Work {
   StationRead(StationSeen)
   RuntimeRead(String, Int, Seen)
+  MarRead(Option[String])
   // A check ended (`read`'s end).
   Checked
   // The station's update was planned and is now downloading its delta/starting the installer.
   Planned(Int64)
   // The station's installer started, or why not (its words), for the update begun at `Int64`.
-  Started(Int64, Result[StartedUpdate, host_upkeep::Said])
-  // A runtime's install or removal says where it is.
-  Progress(String, host_upkeep::Said, Option[Int])
-  // A runtime's install or removal ended: why it failed, what is read of it after, whether it was a removal.
-  RuntimeEnded(String, Option[host_upkeep::Said], Option[Seen], Bool)
+  // Carries an optional one-shot native->legacy fallback descriptor.
+  Started(Int64, Result[StartedUpdate, host_upkeep::Said], Option[PendingFallback])
+  // A runtime's install or removal says where it is (kind, task generation, words, percent).
+  Progress(String, Int, host_upkeep::Said, Option[Int])
+  // A runtime's install or removal ended: kind, task generation, why it failed, what is read of it after,
+  // whether it was a removal, and whether it was cancelled by POST /updates/cancel.
+  RuntimeEnded(String, Int, Option[host_upkeep::Said], Option[Seen], Bool, Bool)
+  // A runtime an install stopped half way left without its command (kind, task generation), and how to install it again.
+  HalfInstalled(String, Int, How)
+  // Codex was put in place of an incomplete one by the repair of this generation, the one before kept there.
+  Repaired(Int, String)
+  // Codex read again for turns refused as too old (`old_codex_read`), under this generation.
+  OldCodexRead(Int, Seen)
 }
 
 struct StartedUpdate { version : String; from : Option[String]; at : Int64 }
+
+/// One-shot fallback plan kept while following native `stillfail-apply` in case it exits 75 or 76.
+pub struct PendingFallback {
+  script : String
+  given : ImmArray[(String, String)]
+  version : String
+  at : Int64
+  run : String
+}
 
 /// What workers came to, kept until the actor takes it.
 struct Works { done : Mutex[Array[Work]] }
 
 fn Works::put(self : Works, door : host_upkeep::UpdatesDoor, work : Work) -> Unit {
-  let d = self.done.lock()
-  d.push(work)
-  self.done.unlock()
+  self.done.with_lock(fn(d) {
+    d.push(work)
+  })
   door.wake()
 }
 
 fn Works::take(self : Works) -> Array[Work] {
-  let d = self.done.lock()
   let out : Array[Work] = []
-  for x in d { out.push(x) }
-  d.clear()
-  self.done.unlock()
+  self.done.with_lock(fn(d) {
+    for x in d { out.push(x) }
+    d.clear()
+  })
   out
+}
+
+struct RuntimeRunJob {
+  kind : String
+  gen : Int
+  task_stop : host_runtime::CancelToken
+  prev_done : Option[host_runtime::CancelToken]
+  done : host_runtime::CancelToken
+  plan : How
+  removal : Bool
+  heal : Bool
+}
+
+struct CodexRepairJob {
+  gen : Int
+  task_stop : host_runtime::CancelToken
+  prev_done : Option[host_runtime::CancelToken]
+  done : host_runtime::CancelToken
+  found : Found
+  plan : How
+  prefix : String
+}
+
+/// Leavable background jobs dispatched onto the `updates_reads` thread (loose.pion).
+enum UpdatesReadJob {
+  Check(Bool, Bool, String, Bool, ImmArray[(String, Int)], Bool)
+  StationRead(String, Bool)
+  RuntimeRead(String, Int)
+  OldCodexRead(Int)
+  DropCodexRepairsLeft(ImmArray[String])
+  RuntimeRun(RuntimeRunJob)
+  CodexRepair(CodexRepairJob)
 }
 
 /// The actor's state.
 struct Updates {
+  // Channel to the leavable `updates_reads` dispatcher (loose.pion); none in unit tests, which join in `s`.
+  reads_ch : Option[Channel[UpdatesReadJob]]
+  logins : host_upkeep::MachineLogins
   data : String
   app : String
+  station_only : Bool
   door : host_upkeep::UpdatesDoor
   stop : host_runtime::CancelToken
   works : Works
@@ -146,19 +229,38 @@ struct Updates {
   installed : String
   mut override_meta : Option[station_cli::OverrideMeta]
   items : Map[String, Item]
+  // What the process before read, shown until this one has read it (updates_known.pion).
+  known : UpdatesKnown
+  // What was asked of a runtime not read yet, until it is (`held_until_read`).
+  held_asks : Array[host_upkeep::UpdatesAsk]
   kinds : Array[String]
   mut checked_at : Option[Int64]
   mut last_check : Option[Int64]
+  // The station's feed or a runtime's latest version not read in the reading under way, and how long after the last
+  // reading the next is due for that (0: all were read, the next EVERY_MS after).
+  mut unread : Bool
+  mut read_retry : Int64
   mut checking : Bool
+  // Whether the check under way reads the runtimes too (a release out, a setting changed, an update's end: the
+  // station's feed alone).
+  mut checking_runtimes : Bool
+  // Skip `logins.forget_shell_paths()` once on the first automatic startup runtime check so it does not wipe
+  // shell paths `MachineLogins::start` is warming concurrently; manual and later periodic checks clear them.
+  mut startup_shell_keep : Bool
   mut again : Bool
+  // Whether the check after the one under way reads the runtimes too (any ask meanwhile wanted them).
+  mut again_runtimes : Bool
+  // An update ended: the station's feed is read as soon as no check goes on (`on_follow_finished`).
+  mut station_check_due : Bool
   // Those waiting for the check under way, and for the one after it.
-  waiters : Array[Channel[Result[Unit, (Int, String)]]]
-  waiters_again : Array[Channel[Result[Unit, (Int, String)]]]
+  waiters : Array[host_runtime::WaitChan[Result[Unit, (Int, String, Option[String])]]]
+  waiters_again : Array[host_runtime::WaitChan[Result[Unit, (Int, String, Option[String])]]]
   // An update of the station being planned: who asked, to be answered once it started or was refused.
-  mut planning : Option[Channel[Result[Unit, (Int, String)]]]
+  mut planning : Option[host_runtime::WaitChan[Result[Unit, (Int, String, Option[String])]]]
   mut latest_release : Option[station_cli::SignedRelease]
   mut latest_included : Option[Included]
   mut tried : Option[String]
+  mut backoff : Option[UpdateBackoff]
   mut retry_due : Option[String]
   mut retried : Option[String]
   mut retry_at : Int64
@@ -166,20 +268,40 @@ struct Updates {
   mut next_look : Int64
   // An update followed (`follow`): when it started and from what, and when it is next looked at.
   mut following : Option[StartedUpdate]
+  // The name update.started gives the update followed (none by a station from before).
+  mut following_run : Option[String]
+  mut native_fallback : Option[PendingFallback]
   mut follow_at : Int64
+  // Whether the update under way is the one begun again for the rights it lacked (`rights_again`), and one to begin so
+  // now: the release it goes to.
+  mut rights_tried : Bool
+  mut rights_due : Option[StartedUpdate]
   mut done_until : Int64
+  // The nearest end of an observation window (`until`) still ahead, looked at as it comes (-1: none).
+  mut until_at : Int64
   mut last_setting : String
   // How many turns run now (the store's), what a drain waits on.
   mut running : Int
   // Serializes station-owned Node downloads/unpacks when two runtimes install concurrently.
   node_install_lock : Mutex[Int]
-  // Monotonic per-runtime generation bumped on install/uninstall/repair start and end so a
-  // `RuntimeRead` started before an operation finishes cannot overwrite its fresher result.
+  // Monotonic per-runtime generation bumped on install/uninstall/repair start, end, and cancel so a
+  // `RuntimeRead`, `Progress`, or `RuntimeEnded` from an older task cannot overwrite fresher state.
   runtime_gen : Map[String, Int]
+  // Per-runtime child cancel token (under `self.stop`) for the active install/update/repair/uninstall task.
+  runtime_cancels : Map[String, host_runtime::CancelToken]
+  // Expected post-cancel generation per runtime while a cancelled worker finishes its read_runtime refresh.
+  runtime_cancel_gen : Map[String, Int]
+  // Per-runtime exit barrier signalled only after the worker's child tree has exited and cleanup finished.
+  runtime_done : Map[String, host_runtime::CancelToken]
+  // A repair of Codex that came through, until its end is taken: its generation, and where the command before is kept.
+  mut repaired : Option[(Int, String)]
+  old_codex : OldCodexWaits
 }
 
 fn kind_name(kind : String) -> String {
   if kind == "station" { return "Station" }
+  if kind == "qoder" { return "Qoder" }
+  if kind == "qodercn" { return "Qoder CN" }
   match station_drivers::runtime_kind_from_str(kind) { Some(k) => station_drivers::runtime_label(k); None => kind }
 }
 
@@ -187,7 +309,7 @@ fn said(key : String, args : Array[(String, String)]) -> host_upkeep::Said { hos
 
 // The config as it is now (host_upkeep's one writer keeps it).
 fn config_now(w : World, data : String) -> base_codec::Json {
-  match fs_read(w, data + "/config.json") { Ok(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }; Err(_) => base_codec::json_obj([]) }
+  match host_native::station_text(w, data + "/config.json") { Ok(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }; Err(_) => base_codec::json_obj([]) }
 }
 
 fn Updates::channel(self : Updates, w : World) -> String {
@@ -254,15 +376,24 @@ fn offer(version : Option[String], latest : Option[String], channel : String, in
   (false, channel == "stable" && installed == "beta" && to < from)
 }
 
+/// Settings can restore the official release. Other clients must not offer to replace a local build.
+fn Updates::station_offer(self : Updates, version : Option[String], latest : Option[String], channel : String) -> (Bool, Bool) {
+  if self.override_meta is Some(_) { return (false, false) }
+  offer(version, latest, channel, self.installed)
+}
+
 /// What the pages show (`get`), the station's line first.
 fn Updates::lines(self : Updates, w : World) -> Array[host_upkeep::SoftwareLine] {
   let channel = self.channel(w)
   let out : Array[host_upkeep::SoftwareLine] = []
-  for kind in self.kinds {
+  let visible : Array[String] = []
+  for k in self.kinds { visible.push(k) }
+  if self.items.get("mar") is Some(mar) && mar.installed { visible.push("mar") }
+  for kind in visible {
     let item = self.items.get(kind).unwrap_or(empty_item())
     let station = kind == "station"
     let latest = if station && item.channel != Some(channel) { None } else { item.latest }
-    let (is_newer, downgrade) = if station { offer(item.version, latest, channel, self.installed) } else {
+    let (is_newer, downgrade) = if station { self.station_offer(item.version, latest, channel) } else {
       match (item.version, latest) { (Some(v), Some(l)) => (version_newer(v, l), false); _ => (false, false) }
     }
     let here = station && item.note is None && (item.version is Some(_) || self.override_meta is Some(_))
@@ -280,7 +411,7 @@ fn Updates::lines(self : Updates, w : World) -> Array[host_upkeep::SoftwareLine]
       override_kind: if station { match self.override_meta { Some(o) => Some(o.kind); None => None } } else { None },
       override_note: if station { match self.override_meta { Some(o) => o.note; None => None } } else { None },
       auto_when: auto_when.to_imm(), auto_held: held, updatable: item.how is Some(_) || here,
-      uninstallable: !station && item.installed && item.uninstall is Some(_), repairable: item.repairable, note: item.note,
+      uninstallable: !station && item.installed && item.uninstall is Some(_), repairable: item.repairable, unusable: item.unusable, note: item.note,
       state: if item.updating is Some(_) { "updating" } else if item.failed is Some(_) { "failed" } else { "idle" },
       progress: progress, percent: if item.updating is Some(_) { item.percent } else { None }, done: item.done, message: item.failed,
       checked_at: self.checked_at,
@@ -315,14 +446,19 @@ fn Updates::progress_of(self : Updates, step : Option[String]) -> Option[host_up
 }
 
 /// What changed shown (the overview told once, `UpdatesDoor::show`).
-fn Updates::changed(self : Updates, w : World) -> Unit { self.door.show(self.lines(w)) }
+fn Updates::changed(self : Updates, w : World) -> Unit {
+  let read = self.lines(w)
+  let shown = self.shown_lines(w, read)
+  self.keep_known(shown)
+  self.door.show(read, shown=Some(shown))
+}
 
 fn Updates::set(self : Updates, w : World, kind : String, f : (Item) -> Unit) -> Unit {
   match self.items.get(kind) { Some(i) => f(i); None => () }
   self.changed(w)
 }
 
-fn refused(words : host_upkeep::Words, status : Int, key : String, args : Array[(String, String)]) -> (Int, String) { (status, words.tr(key, args)) }
+fn refused(words : host_upkeep::Words, status : Int, key : String, args : Array[(String, String)]) -> (Int, String, Option[String]) { (status, words.tr(key, args), None) }
 
 /// This machine as the station's release builds name it (`darwin-arm64`, `linux-x64`, `win32-x64`).
 fn station_sys_platform() -> String { station_sys::os_name() + "-" + station_sys::arch_name() }

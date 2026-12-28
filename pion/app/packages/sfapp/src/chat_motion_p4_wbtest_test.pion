@@ -42,7 +42,29 @@ fn p4_step_dt(samples : Array[(Double, Double)]) -> Double {
 }
 
 ///|
-test "Phase 4 Anti-Silent-Snap: failed message retry keeps bubble stationary (equal 18pt height) and crossfades in place" {
+/// What is wrong with how a bubble went from `from` to `to`, seen at each frame (`samples`: when, and its words' top): it
+/// goes there and stays, never back, and at 60 frames a second or more never by a third of its way in one frame.
+fn p4_way_fault(samples : Array[(Double, Double)], from : Double, to : Double) -> Option[String] {
+  let said = dmath::format_double_shortest
+  guard samples.length() >= 2 else { return Some("seen in \{samples.length()} frames") }
+  let toward = if to < from { -1.0 } else { 1.0 }
+  let quick = p4_step_dt(samples) <= 20.0
+  let mut was = from
+  for s in samples {
+    let step = (s.1 - was) * toward
+    if step < -0.5 {
+      return Some("went back to \{said(s.1)} from \{said(was)} at t=\{said(s.0)}")
+    }
+    if quick && step > (to - from).abs() / 3.0 {
+      return Some("went \{said(step)} in one frame, to \{said(s.1)} at t=\{said(s.0)}")
+    }
+    was = s.1
+  }
+  if (was - to).abs() > 0.5 { Some("came to rest at \{said(was)}, not \{said(to)}") } else { Option::None }
+}
+
+///|
+test "Phase 4 Anti-Silent-Snap: a failed message's bubble goes up by its buttons' row and down again on retry, one way and in steps, and what is under it crossfades in place" {
   new_run()
   let clock : signals::Ref[Double] = signals::ref_new(0.0)
   sffixture::fix_clock.v = Some(fn() { clock.v })
@@ -62,7 +84,8 @@ test "Phase 4 Anti-Silent-Snap: failed message retry keeps bubble stationary (eq
     Some(y) => y
     Option::None => { panic("abort: fail at chat_motion_p4_wbtest.mbt:55: sent message bubble not visible before failure") }
   }
-  // 1) MineTime -> MineUnsent (async failure): zero vertical jump and right-aligned x anchor.
+  // 1) MineTime -> MineUnsent (async failure): under it now why it failed, and a row of buttons (重试) under that: the
+  // bubble goes up by that row, with no jump; right-aligned x anchor.
   let fail_ys : Array[(Double, Double)] = []
   let fail_unsent_xs : Array[(Double, Double, Double)] = []
   t.each_frame(Some(fn() {
@@ -84,13 +107,16 @@ test "Phase 4 Anti-Silent-Snap: failed message retry keeps bubble stationary (eq
     Some((x, _)) => x
     Option::None => { panic("abort: fail at chat_motion_p4_wbtest.mbt:77: 未发送 not visible after failure settled") }
   }
-  for s in fail_ys {
-    if !((s.1 - base_y).abs() <= 0.5) { panic("assertion failed at chat_motion_p4_wbtest.mbt:80: MineTime->MineUnsent: bubble shifted vertically to y=\{dmath::format_double_shortest(s.1)} at t=\{dmath::format_double_shortest(s.0)}, expected base_y=\{dmath::format_double_shortest(base_y)}") }
+  let unsent_y = match (p4_word_y(t, "未发送"), p4_word_y(t, "重试")) {
+    (Some(why), Some(buttons)) => base_y - (buttons - why)
+    _ => { panic("未发送 or its 重试 not visible after failure settled") }
   }
+  if unsent_y > base_y - 10.0 { panic("重试 is not in a row of its own under 未发送") }
+  if p4_way_fault(fail_ys, base_y, unsent_y) is Some(said) { panic("MineTime->MineUnsent: bubble \{said}") }
   for s in fail_unsent_xs {
     if !((s.1 - unsent_x).abs() <= 1.0) { panic("assertion failed at chat_motion_p4_wbtest.mbt:86: MineTime->MineUnsent: 未发送 drifted to x=\{dmath::format_double_shortest(s.1)} (a=\{dmath::format_double_shortest(s.2)}) at t=\{dmath::format_double_shortest(s.0)}, expected resting x=\{dmath::format_double_shortest(unsent_x)}") }
   }
-  // 2) MineUnsent -> MineSending (retry tap): zero vertical jump, right-aligned x anchor, sequential crossfade.
+  // 2) MineUnsent -> MineSending (retry tap): the bubble back down by the buttons' row, with no jump, right-aligned x anchor, sequential crossfade.
   let retry_ys : Array[(Double, Double)] = []
   let retry_unsent_xs : Array[(Double, Double, Double)] = []
   let retry_unsent_fades : Array[(Double, Double)] = []
@@ -127,10 +153,7 @@ test "Phase 4 Anti-Silent-Snap: failed message retry keeps bubble stationary (eq
   t.each_frame(Option::None)
   let first_overlap = collections::arr_get(retry_overlaps, 0).unwrap_or("")
   if !(retry_overlaps.is_empty()) { panic("assertion failed at chat_motion_p4_wbtest.mbt:127: MineUnsent->MineSending: 未发送 and 正在发送 both visible on same frame (count=\{retry_overlaps.length()}, first=\{first_overlap})") }
-  if !(retry_ys.length() >= 2) { panic("assertion failed at chat_motion_p4_wbtest.mbt:131: expected >= 2 retry samples, got \{retry_ys.length()}") }
-  for s in retry_ys {
-    if !((s.1 - base_y).abs() <= 0.5) { panic("assertion failed at chat_motion_p4_wbtest.mbt:133: MineUnsent->MineSending: bubble shifted vertically to y=\{dmath::format_double_shortest(s.1)} at t=\{dmath::format_double_shortest(s.0)}, expected base_y=\{dmath::format_double_shortest(base_y)}") }
-  }
+  if p4_way_fault(retry_ys, unsent_y, base_y) is Some(said) { panic("MineUnsent->MineSending: bubble \{said}") }
   for s in retry_unsent_xs {
     if !((s.1 - unsent_x).abs() <= 1.0) { panic("assertion failed at chat_motion_p4_wbtest.mbt:139: MineUnsent->MineSending: leaving 未发送 drifted to x=\{dmath::format_double_shortest(s.1)} (a=\{dmath::format_double_shortest(s.2)}) at t=\{dmath::format_double_shortest(s.0)}, expected x=\{dmath::format_double_shortest(unsent_x)}") }
   }
@@ -163,6 +186,139 @@ test "Phase 4 Anti-Silent-Snap: failed message retry keeps bubble stationary (eq
     _ => { panic("abort: fail at chat_motion_p4_wbtest.mbt:179: 刚刚 or 这条会失败 missing after delivery") }
   }
   sffixture::fix_clock.v = Option::None
+}
+
+///|
+test "Phase 4 Anti-Silent-Snap: in Comma's look a message that did not go, and its retry, move its bubble one way and in steps, on a phone and a desk" {
+  for size in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = size
+    new_run()
+    let clock : signals::Ref[Double] = signals::ref_new(0.0)
+    sffixture::fix_clock.v = Some(fn() { clock.v })
+    let src = csm_source()
+    let t = ui::Tester::new(fn(c) { view(c, src()) }, tree=fn(root) { app_tree(src())(root) }, w=w, h=h, platform=platform, env=[("STILLFAIL_LOOK", "comma")], words_over_held=true, loc="src/sfapp/chat_motion_p4_wbtest.mbt:1@stillfail")
+    csm_look_is(true)
+    t.set_rows_on_pixels(true)
+    if !ui::test_at_a_rate() {
+      t.set_frame_period(1000.0 / 60.0)
+    }
+    t.run_for(ui::move_most_ms)
+    t.tap_text("发消息")
+    t.type_text("这条会失败")
+    tap_send(t)
+    // (till its flight is over and it is at rest)
+    t.run_for(2.0 * ui::move_most_ms)
+    let at = fn(when : String) -> Double {
+      match p4_word_y(t, "这条会失败") {
+        Some(y) => y
+        Option::None => { panic("\{w} wide: the message not seen \{when}") }
+      }
+    }
+    let ys : Array[(Double, Double)] = []
+    let both : Array[Double] = []
+    let watch = fn() {
+      ys.clear()
+      t.each_frame(Some(fn() {
+        match p4_word_y(t, "这条会失败") {
+          Some(y) => ys.push((t.time(), y))
+          Option::None => ()
+        }
+        if p4_word_x(t, "未发送") is Some(_) && p4_word_x(t, "正在发送") is Some(_) { both.push(t.time()) }
+      }))
+    }
+    let sent = at("as it is sent")
+    watch()
+    sffixture::fix_clock_set(clock, clock.v + sffixture::fix_deliver_ms)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let failed = at("once it did not go")
+    if sent - failed < 10.0 { panic("\{w} wide: no room made for why it did not go: \{sent} to \{failed}") }
+    if p4_word_x(t, "未发送") is Option::None { panic("\{w} wide: 未发送 not seen") }
+    if p4_way_fault(ys, sent, failed) is Some(said) { panic("\{w} wide, not gone: bubble \{said}") }
+    watch()
+    t.tap_text("重试")
+    t.run_for(ui::move_most_ms)
+    t.each_frame(Option::None)
+    if p4_way_fault(ys, failed, sent) is Some(said) { panic("\{w} wide, sent again: bubble \{said}") }
+    if !both.is_empty() { panic("\{w} wide: 未发送 and 正在发送 both seen in \{both.length()} frames from \{both[0]}") }
+    if p4_word_x(t, "正在发送") is Option::None { panic("\{w} wide: 正在发送 not seen once sent again") }
+    sf::set_comma_look(false)
+    sffixture::fix_clock.v = Option::None
+  }
+}
+
+///|
+/// Pressed over and over, 重试, 编辑 or 删除 of a message that did not go is done once: at the same place in every frame
+/// after, and where the button is by then while its row still fades out (the default look's 重试; else the row is gone
+/// with the press).
+test "Phase 4 Anti-Silent-Snap: 重试, 编辑 and 删除 pressed again and again are done once, as their row goes too, in both looks" {
+  for size in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    for comma in [true, false] {
+      for button in [("重试", "chat.retry"), ("编辑", "chat.discard"), ("删除", "chat.discard")] {
+        let (w, h, platform) = size
+        let (label, call) = button
+        let which = "\{w} wide, Comma's look \{comma}, \{label}"
+        new_run()
+        let clock : signals::Ref[Double] = signals::ref_new(0.0)
+        sffixture::fix_clock.v = Some(fn() { clock.v })
+        let calls : Array[Made] = []
+        // (made as the window is, by when the look it is drawn in is known)
+        let made = csm_source()
+        let src = fn() {
+          let base = made()
+          sfbase::Source::{
+            ..base,
+            call: fn(name, params, done) {
+              calls.push(Made::{ name, params, bytes: Option::None, done })
+              (base.call)(name, params, done)
+            },
+          }
+        }
+        let env = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+        let t = ui::Tester::new(fn(c) { view(c, src()) }, tree=fn(root) { app_tree(src())(root) }, w=w, h=h, platform=platform, env=env, words_over_held=true, loc="src/sfapp/chat_motion_p4_wbtest.mbt:1@stillfail")
+        csm_look_is(comma)
+        if !ui::test_at_a_rate() {
+          t.set_frame_period(1000.0 / 60.0)
+        }
+        t.run_for(ui::move_most_ms)
+        t.tap_text("发消息")
+        t.type_text("这条会失败")
+        tap_send(t)
+        t.run_for(2.0 * ui::move_most_ms)
+        sffixture::fix_clock_set(clock, clock.v + sffixture::fix_deliver_ms)
+        t.draw()
+        t.run_for(ui::move_most_ms)
+        let at = fn() {
+          match csm_words_at(t, label) {
+            Some(b) => Some((b.0 + b.2 / 2.0, b.1 + b.3 / 2.0))
+            Option::None => Option::None
+          }
+        }
+        guard at() is Some((x, y)) else { panic("\{which}: not seen under what did not go") }
+        t.tap_once(x, y)
+        let done = fn() { named(calls, call).length() }
+        if done() != 1 { panic("\{which}: pressed once, \{call} asked \{done()} times") }
+        // (every frame of its fade, and well past it)
+        let mut fading = 0
+        for _ in 0..<20 {
+          t.tap_once(x, y)
+          if at() is Some((now_x, now_y)) {
+            fading += 1
+            t.tap_once(now_x, now_y)
+          }
+        }
+        if !comma && label == "重试" && fading == 0 { panic("\{which}: gone in one frame, never pressed as it fades") }
+        t.run_for(ui::move_most_ms)
+        if done() != 1 { panic("\{which}: pressed again in \{fading} frames of its fade, \{call} asked \{done()} times") }
+        if label == "编辑" {
+          let written = signals::untracked(fn() { sfbase::writing(src(), "ws1/st1:s-c1").text.get() })
+          if written != "这条会失败" { panic("\{which}: written again as \{written}") }
+        }
+        sf::set_comma_look(false)
+        sffixture::fix_clock.v = Option::None
+      }
+    }
+  }
 }
 
 ///|

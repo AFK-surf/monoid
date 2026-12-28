@@ -99,10 +99,20 @@ fn p256_check(cache : Option[VerifiedCache], sig : Bytes, msg : Bytes, point : B
   }
 }
 
-fn mldsa87_check(cache : Option[VerifiedCache], sig : Bytes, msg : Bytes, pub_key : Bytes) -> Bool {
+/// An ML-DSA-87 signature by its texts (`ml-dsa-87:` key id, strict base64url): refused with no cache, as there is no
+/// host to check it.
+fn mldsa87_text_check(cache : Option[VerifiedCache], key_id : String, sig_b64 : String, msg : Bytes) -> Bool {
   match cache {
-    Some(c) => c.mldsa87_ok(sig, msg, pub_key)
+    Some(c) => c.mldsa87_text_ok(key_id, sig_b64, msg)
     None => false
+  }
+}
+
+/// `valid_key_id`, an `ml-dsa-87:` key id found decoded before where a cache holds it.
+fn valid_key_id_in(cache : Option[VerifiedCache], id : String) -> Bool {
+  match cache {
+    Some(c) => if id.starts_with("ml-dsa-87:") { c.mldsa87_key_ok(id) } else { valid_key_id(id) }
+    None => valid_key_id(id)
   }
 }
 
@@ -124,11 +134,7 @@ pub fn sig_over(sig : form::Json, bytes : Bytes, cache : Option[VerifiedCache] =
     } else {
       false
     }
-    Some("ML-DSA-87") =>
-    match (mldsa87_pubkey(key), mldsa87_sig_bytes(s)) {
-      (Some(pub_key), Some(raw)) => mldsa87_check(cache, raw, bytes, pub_key)
-      _ => false
-    }
+    Some("ML-DSA-87") => mldsa87_text_check(cache, key, s, bytes)
     Some("ES256") => {
       if !key.starts_with("p256:") {
         return false
@@ -270,10 +276,7 @@ pub fn entry_sig_valid(
     }
   }
   if alg == Some("ML-DSA-87") {
-    return match (mldsa87_pubkey(key), mldsa87_sig_bytes(s)) {
-      (Some(pub_key), Some(raw)) => mldsa87_check(cache, raw, bytes, pub_key)
-      _ => false
-    }
+    return mldsa87_text_check(cache, key, s, bytes)
   }
   if alg != Some("ES256") {
     return false
@@ -341,7 +344,7 @@ pub fn lock_crypto(cache : Option[VerifiedCache] = None) -> lock::Crypto {
     sig_valid: fn(sig : form::Json, hash : String, origins : Array[String], rp_id : String, passkey : Bool) -> Bool {
       entry_sig_valid(sig, hash, origins, rp_id, passkey, cache=cache)
     },
-    valid_key_id: valid_key_id,
+    valid_key_id: fn(id : String) -> Bool { valid_key_id_in(cache, id) },
     endpoint_proof: fn(ws : String, base : String, endpoint : String, proof : String) -> Bool {
       is_lower_hex(base, 64) && ed25519_key_ok("ed25519:" + base, endpoint_signed_bytes(ws, endpoint), proof, cache=cache)
     },
@@ -375,10 +378,7 @@ fn person_verifies(key_id : String, sig_hex : String, msg : Bytes, cache : Optio
 }
 
 fn person_verifies_mldsa87(key_id : String, sig_b64 : String, msg : Bytes, cache : Option[VerifiedCache]) -> Bool {
-  match (mldsa87_pubkey(key_id), mldsa87_sig_bytes(sig_b64)) {
-    (Some(pub_key), Some(raw)) => mldsa87_check(cache, raw, msg, pub_key)
-    _ => false
-  }
+  mldsa87_text_check(cache, key_id, sig_b64, msg)
 }
 
 /// The rules' cryptography for a person's own lock, a moved workspace's state, its statements and its hand-over
@@ -396,7 +396,8 @@ pub fn person_lock_crypto(cache : Option[VerifiedCache] = None) -> lock::Crypto 
       }
     },
     valid_key_id: fn(id : String) -> Bool {
-      (id.starts_with("ed25519:") && is_lower_hex(id.slice(8, id.length()), 64)) || mldsa87_pubkey(id) is Some(_)
+      (id.starts_with("ed25519:") && is_lower_hex(id.slice(8, id.length()), 64)) ||
+      (id.starts_with("ml-dsa-87:") && valid_key_id_in(cache, id))
     },
     endpoint_proof: fn(_ws : String, _base : String, _endpoint : String, _proof : String) -> Bool { false },
     tagged_sig_valid: fn(key : String, sig_hex : String, tag : String, digest_hex : String) -> Bool {

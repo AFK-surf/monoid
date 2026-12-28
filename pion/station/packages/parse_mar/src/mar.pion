@@ -1,0 +1,394 @@
+// monoid-rpc/1. Runner offsets, durable input receipts and model consumption
+// have separate acknowledgements. Never infer any of them from live text.
+import "js_json" as j
+import "live_wire" as w
+
+pub struct Session {
+  pub mut id : String
+  pub mut host : String
+  pub mut seq : Double
+  pub mut busy : Bool
+  pub mut prompted_by_host : Bool
+  pub mut aborting : Bool
+  pub mut closed : Bool
+  mut ended : String
+  mut consumed : String
+}
+
+fn yes(v : j::JValue, name : String) -> Bool {
+  match v.get(name) {
+    Some(j::JValue::Bool(true)) => true
+    _ => false
+  }
+}
+
+fn word(v : j::JValue, name : String) -> String {
+  w::str(v.get(name)).unwrap_or("")
+}
+
+pub fn Session::new(turn : Option[j::JValue], live : Option[j::JValue]) -> Session {
+  let t = turn.unwrap_or(j::JValue::Null)
+  let l = live.unwrap_or(j::JValue::Null)
+  Session::{
+    id: word(l, "session_id"),
+    host: word(t, "host_turn_id"),
+    seq: j::jval_num_of(l.get("seq")).unwrap_or(0.0),
+    busy: yes(t, "busy"),
+    prompted_by_host: yes(t, "prompted"),
+    aborting: yes(t, "aborting"),
+    closed: false,
+    ended: word(l, "ended"),
+    consumed: word(l, "consumed"),
+  }
+}
+
+pub fn Session::turn(self : Session) -> j::JValue {
+  w::obj([
+    ("busy", j::JValue::Bool(self.busy)),
+    ("prompted", j::JValue::Bool(self.prompted_by_host)),
+    ("aborting", j::JValue::Bool(self.aborting)),
+    ("host_turn_id", w::jstr(self.host)),
+  ])
+}
+
+// Only non-secret identity and replay watermarks cross a handover.
+pub fn Session::state(self : Session) -> j::JValue {
+  w::obj([
+    ("session_id", w::jstr(self.id)),
+    ("seq", j::JValue::Num(self.seq)),
+    ("ended", w::jstr(self.ended)),
+    ("consumed", w::jstr(self.consumed)),
+  ])
+}
+
+pub fn Session::prompted(self : Session) -> Array[j::JValue] {
+  self.busy = true
+  self.prompted_by_host = true
+  self.aborting = false
+  []
+}
+
+fn Session::end(self : Session, outcome : j::JValue) -> Array[j::JValue] {
+  if !self.busy { return [] }
+  self.busy = false
+  self.prompted_by_host = false
+  self.aborting = false
+  self.ended = self.host
+  self.host = ""
+  [w::turn_ended(outcome)]
+}
+
+pub fn Session::cut_short(self : Session) -> Array[j::JValue] {
+  self.end(if self.aborting { w::aborted() } else { w::failed("exited", "Monoid Agent Runtime stopped") })
+}
+
+fn Session::fault(self : Session) -> (Array[j::JValue], Bool) {
+  let events = self.end(w::failed("other", "Monoid Agent Runtime protocol error"))
+  if !self.closed {
+    self.closed = true
+    events.push(w::obj([("type", w::jstr("closed")), ("why", w::jstr("Monoid Agent Runtime protocol error"))]))
+  }
+  (events, false)
+}
+
+// status carries the stored TurnFinished spelling, notifications use wire
+// spelling. Interrupted work has unknown effects and must never be retried.
+pub fn outcome(v : j::JValue) -> j::JValue {
+  match word(v, "outcome") {
+    "completed" | "Finished" => w::completed()
+    "aborted" | "Aborted" | "Cancelled" => w::aborted()
+    "Interrupted" => w::obj([
+      ("kind", w::jstr("failed")), ("reason", w::jstr("exited")),
+      ("message", w::jstr("Interrupted. Tool results may be unknown.")), ("silent", j::JValue::Bool(true)),
+    ])
+    "failed" | "Failed" => {
+      let reason = word(v, "failure_reason")
+      let safe = match reason {
+        "auth" | "refused" | "blocked" | "denied" | "rate_limit" | "overloaded" | "network" | "context" | "model" => reason
+        _ => "other"
+      }
+      w::failed(safe, "Monoid Agent Runtime failed (" + safe + ")" + safe_detail(v,safe))
+    }
+    _ => w::failed("other", "Invalid Monoid Agent Runtime outcome")
+  }
+}
+
+fn valid_live(e : j::JValue) -> Bool {
+  match word(e, "kind") {
+    "start" => word(e, "id") != "" && match word(e, "step") {
+      "text" | "thinking" | "tool" => true
+      _ => false
+    }
+    "delta" => word(e, "id") != "" && w::str_u16(e.get("text")).is_some() && match word(e, "field") {
+      "text" | "input" | "output" => true
+      _ => false
+    }
+    "end" => word(e, "id") != ""
+    "phase" => match word(e, "phase") {
+      "starting" | "requesting" | "responding" | "working" => true
+      _ => false
+    }
+    "tasks" | "plan" => match e.get(word(e, "kind")) {
+      Some(j::JValue::Arr(_)) => true
+      _ => false
+    }
+    _ => false
+  }
+}
+
+// The boolean routes the original frame to the RPC waiter. The same phase
+// that announces a new model request wakes the host to check its read mark.
+// Hosts that acknowledge inputs separately can forward the phase in wire order.
+pub fn Session::line(self : Session, v : j::JValue, separate_receipts~ : Bool = false) -> (Array[j::JValue], Bool) {
+  if self.closed { return ([], false) }
+  if v.get("id").is_some() {
+    let has_err = match v.get("error") {
+      None | Some(j::JValue::Null) => false
+      Some(_) => true
+    }
+    let has_res = match v.get("result") {
+      None => false
+      Some(j::JValue::Null) => !has_err && v.get("error").is_none()
+      Some(_) => true
+    }
+    if has_res == has_err { return self.fault() }
+    let result = v.get("result").unwrap_or(j::JValue::Null)
+    if result.get("protocol_version").is_some() {
+      let id = word(result, "session_id")
+      if j::jval_num_of(result.get("protocol_version")).unwrap_or(0.0) != 1.0 ||
+      id == "" || (self.id != "" && self.id != id) { return self.fault() }
+      self.id = id
+      let mark = j::jval_num_of(result.get("last_event_seq")).unwrap_or(-1.0)
+      if !j::is_safe_integer(mark) || mark < 0.0 { return self.fault() }
+      if mark >= self.seq {
+        self.seq = mark
+        let receipt = result.get("last_input_receipt").unwrap_or(j::JValue::Null)
+        let read = word(result, "last_consumed_input_id")
+        let advanced = read != "" && read == word(receipt, "input_id") && read != self.consumed
+        if advanced { self.consumed = read }
+        match result.get("active_turn") {
+          None | Some(j::JValue::Null) => {
+            match result.get("last_turn_outcome") {
+              None | Some(j::JValue::Null) => ()
+              Some(last) => {
+                if self.busy && self.host != "" && self.host == word(last, "host_turn_id") {
+                  return (self.end(outcome(last)), true)
+                }
+              }
+            }
+          }
+          Some(active) => {
+            self.host = word(active, "host_turn_id")
+            if self.host == "" { return self.fault() }
+            self.busy = true
+            self.aborting = word(active, "phase") == "cancelling"
+            // The legacy actor uses requesting as a read receipt. A steer
+            // accepted after StepStarted belongs to a later request.
+            if advanced && !separate_receipts {
+              return ([w::live(w::obj([("kind", w::jstr("phase")), ("phase", w::jstr("requesting"))]))], true)
+            }
+          }
+        }
+      }
+    }
+    return ([], true)
+  }
+  let id = word(v, "session_id")
+  let seq = j::jval_num_of(v.get("seq")).unwrap_or(-1.0)
+  if id == "" || (self.id != "" && self.id != id) || !j::is_safe_integer(seq) || seq < 1.0 {
+    return self.fault()
+  }
+  if seq <= self.seq { return ([], false) }
+  self.seq = seq
+  self.id = id
+  let host = word(v, "host_turn_id")
+  if host != "" && host == self.ended { return ([], false) }
+  if self.host != "" && host != "" && host != self.host { return self.fault() }
+  match word(v, "event") {
+    "turn_started" => {
+      if host == "" { return self.fault() }
+      let report = yes(v, "unprompted") && !self.busy
+      self.host = host
+      self.busy = true
+      (if report { [w::turn_started()] } else { [] }, false)
+    }
+    "turn_ended" => {
+      if host == "" { return self.fault() }
+      if !self.busy {
+        self.ended = host
+        self.host = ""
+        return ([], false)
+      }
+      self.host = host
+      (self.end(outcome(v)), false)
+    }
+    "live" => {
+      let e = v.get("live").unwrap_or(j::JValue::Null)
+      if !valid_live(e) { return self.fault() }
+      let requesting = word(e, "kind") == "phase" && word(e, "phase") == "requesting"
+      if requesting && !separate_receipts { return ([], true) }
+      ([w::live(e)], requesting)
+    }
+    "usage" => ([], false)
+    "compacted" => ([w::obj([("type", w::jstr("compacted"))])], false)
+    "tools_lost" => ([w::tools_lost_event("Monoid Agent Runtime lost the station tools")], false)
+    "fault" => if yes(v, "fatal") { self.fault() } else { ([], false) }
+    _ => self.fault()
+  }
+}
+
+fn is_ws(cu : Int) -> Bool {
+  cu == 32 || cu == 9 || cu == 10 || cu == 13
+}
+
+fn is_tok_delim(cu : Int) -> Bool {
+  is_ws(cu) || cu == 34 || cu == 39 || cu == 44 || cu == 59 || cu == 41 || cu == 93 || cu == 125
+}
+
+fn ascii_lower(s : String) -> String {
+  let lo = "abcdefghijklmnopqrstuvwxyz"
+  let mut out = ""
+  for i in 0..<s.length() {
+    let cu = s.code_unit_at(i)
+    if cu >= 65 && cu <= 90 {
+      out = out + lo.slice(cu - 65, cu - 64)
+    } else {
+      out = out + s.slice(i, i + 1)
+    }
+  }
+  out
+}
+
+fn collapse_ws(s : String) -> String {
+  let mut out = ""
+  let mut prev_ws = true
+  for i in 0..<s.length() {
+    let cu = s.code_unit_at(i)
+    if is_ws(cu) {
+      if !prev_ws {
+        out = out + " "
+        prev_ws = true
+      }
+    } else {
+      out = out + s.slice(i, i + 1)
+      prev_ws = false
+    }
+  }
+  if out.length() > 0 && out.code_unit_at(out.length() - 1) == 32 {
+    out.slice(0, out.length() - 1)
+  } else {
+    out
+  }
+}
+
+fn redact_token_after(s : String, prefix_lower : String) -> String {
+  let mut cur = s
+  let mut search_from = 0
+  let plen = prefix_lower.length()
+  while search_from < cur.length() {
+    let lower = ascii_lower(cur.slice(search_from, cur.length()))
+    let rel = lower.index_of(prefix_lower)
+    if rel < 0 { break }
+    let start = search_from + rel + plen
+    let mut val_start = start
+    while val_start < cur.length() && (cur.code_unit_at(val_start) == 32 || cur.code_unit_at(val_start) == 34 || cur.code_unit_at(val_start) == 39) {
+      val_start += 1
+    }
+    let mut val_end = val_start
+    while val_end < cur.length() && !is_tok_delim(cur.code_unit_at(val_end)) {
+      val_end += 1
+    }
+    if val_end > val_start {
+      cur = cur.slice(0, val_start) + "[REDACTED]" + cur.slice(val_end, cur.length())
+      search_from = val_start + 10
+    } else {
+      search_from = start
+    }
+  }
+  cur
+}
+
+fn redact_prefixed_tokens(s : String, token_prefix : String) -> String {
+  let mut cur = s
+  let mut search_from = 0
+  while search_from < cur.length() {
+    let rest = cur.slice(search_from, cur.length())
+    let rel = rest.index_of(token_prefix)
+    if rel < 0 { break }
+    let start = search_from + rel
+    let mut end = start + token_prefix.length()
+    while end < cur.length() && !is_tok_delim(cur.code_unit_at(end)) {
+      end += 1
+    }
+    cur = cur.slice(0, start) + "[REDACTED]" + cur.slice(end, cur.length())
+    search_from = start + 10
+  }
+  cur
+}
+
+fn sanitize_error_detail(raw : String) -> String {
+  if raw == "" { return "" }
+  let bounded = if raw.length() > 1024 { raw.slice(0, 1024) } else { raw }
+  let mut clean = collapse_ws(bounded)
+  for prefix in ["bearer ", "api_key=", "api-key=", "api_key:", "x-api-key:", "authorization:"] {
+    clean = redact_token_after(clean, prefix)
+  }
+  for tok in ["sk-", "xoxb-", "xoxp-", "xoxe-", "ghp_", "gho_", "AIza"] {
+    clean = redact_prefixed_tokens(clean, tok)
+  }
+  if clean.length() > 200 { clean.slice(0, 200) + "..." } else { clean }
+}
+
+// For rate limits, reconstruct only a recognized limit and clock value (used for
+// model-specific cooldowns). For other failures, include HTTP status_code and a
+// bounded, single-line, credential-redacted excerpt of detail so errors are actionable.
+fn safe_detail(v : j::JValue, reason : String) -> String {
+  if reason != "rate_limit" {
+    let code = j::jval_num_of(v.get("status_code")).unwrap_or(0.0)
+    let status = if j::is_safe_integer(code) && code >= 100.0 && code <= 999.0 {
+      "HTTP " + code.to_int().to_string()
+    } else {
+      ""
+    }
+    let raw = word(v, "detail")
+    let snippet = sanitize_error_detail(if raw != "" { raw } else { word(v, "message") })
+    if status != "" && snippet != "" { return ": " + status + " — " + snippet }
+    if status != "" { return ": " + status }
+    if snippet != "" { return ": " + snippet }
+    return ""
+  }
+  let detail = word(v,"detail")
+  let text = if detail.length() > 512 { detail.slice(0,512) } else { detail }
+  let mut out = ""
+  for prefix in ["hit your ","reached your "] {
+    let pos = text.index_of(prefix)
+    if pos < 0 { continue }
+    let rest = text.slice(pos+prefix.length(),text.length())
+    let end = rest.index_of(" limit")
+    if end <= 0 || end > 48 { continue }
+    let model = rest.slice(0,end)
+    let mut ok = false
+    for name in ["Opus","Sonnet","Haiku","GPT","gpt","Claude","Codex","Gemini","Grok"] {
+      if model.starts_with(name) {
+        ok = true
+        for i in name.length()..<model.length() {
+          if !"0123456789.- ".contains(model.slice(i,i+1)) { ok = false }
+        }
+      }
+    }
+    if ok { out = " — hit your "+model+" limit"; break }
+  }
+  for prefix in ["Resets at ","resets at ","resets "] {
+    let pos = text.index_of(prefix)
+    if pos < 0 { continue }
+    let i = pos+prefix.length()
+    if i+5 > text.length() { continue }
+    let clock = text.slice(i,i+5)
+    let mut ok = clock.code_unit_at(2) == 58
+    for k in [0,1,3,4] {
+      if clock.code_unit_at(k) < 48 || clock.code_unit_at(k) > 57 { ok = false }
+    }
+    if ok { out = out + " (resets at "+clock+if text.slice(i+5,text.length()).starts_with(" UTC") { " UTC)" } else { ")" }; break }
+  }
+  out
+}

@@ -45,7 +45,7 @@ fn MadeImages::ask(self : MadeImages, key : String, make : () -> Unit) -> Unit {
 }
 
 ///|
-/// As at the start: none kept (a run's own: mbui's on_reset, which lets go of the images too).
+/// As at the start: none kept (a run's own: Invar's on_reset, which lets go of the images too).
 fn MadeImages::clear(self : MadeImages) -> Unit {
   self.at.clear()
   self.tick = 0

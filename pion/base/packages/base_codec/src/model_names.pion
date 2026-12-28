@@ -3,11 +3,11 @@
 // Single source of truth reused by both `pion/client-core/packages/present` and
 // `pion/station-main/packages/station_ops` with caller-supplied localized effort labels.
 
-let MN_CLAUDE_FAMILIES : Array[String] = ["fable", "opus", "sonnet", "haiku"]
+let MN_CLAUDE_FAMILIES : ImmArray[String] = ["fable", "opus", "sonnet", "haiku"]
 let MN_LOWER : String = "abcdefghijklmnopqrstuvwxyz"
 let MN_UPPER : String = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-let MN_SIDE_EFFORTS : Array[String] = ["low", "medium", "high", "xhigh", "max"]
-let MN_KNOWN_FAMILIES : Array[String] = [
+let MN_SIDE_EFFORTS : ImmArray[String] = ["low", "medium", "high", "xhigh", "max"]
+let MN_KNOWN_FAMILIES : ImmArray[String] = [
   "gpt", "glm", "codex", "deepseek", "qwen", "qwq", "gemini", "gemma", "kimi", "moonshot", "minimax", "grok", "mistral",
   "devstral", "codestral", "llama", "doubao", "hunyuan", "ernie", "nemotron", "muse", "adaptive",
 ]
@@ -216,7 +216,7 @@ pub fn split_devin_fusion(id : String) -> Option[(String, String, String)] {
 /// `devinFusionLead`: a lead without its trailing thinking level (`gpt-6-sol-max` -> `gpt-6-sol`).
 pub fn devin_fusion_lead(lead : String) -> String {
   let trimmed = lead.trim()
-  match mn_trailing_level(trimmed, MN_SIDE_EFFORTS) {
+  match mn_trailing_level(trimmed, MN_SIDE_EFFORTS.to_array()) {
     Some(eff) => trimmed.slice(0, trimmed.length() - eff.length() - 1)
     None => trimmed
   }
@@ -364,10 +364,10 @@ pub fn named_model_with(
     return None
   }
   let first = words[0]
-  if first == "claude" || mn_has(MN_CLAUDE_FAMILIES, first) {
+  if first == "claude" || string_in(MN_CLAUDE_FAMILIES, first) {
     let mut fam = ""
     for i in 0..<words.length() {
-      if mn_has(MN_CLAUDE_FAMILIES, words[i]) {
+      if string_in(MN_CLAUDE_FAMILIES, words[i]) {
         fam = words[i]
         break
       }
@@ -408,7 +408,7 @@ pub fn named_model_with(
     return Some(mn_join(out, " "))
   }
   let o = mn_o_series(first)
-  if !o && !mn_has(MN_KNOWN_FAMILIES, mn_strip_version_tail(first)) {
+  if !o && !string_in(MN_KNOWN_FAMILIES, mn_strip_version_tail(first)) {
     return None
   }
   let out : Array[String] = []

@@ -8,7 +8,8 @@ import "base_codec"
 import "host_shim"
 import "station_sys"
 
-test "workspace-connects parity: connect identity, secret fingerprint, connect.holds verification, and Feishu threads merge/drop" {
+test "workspace-connects parity: connect identity, secret fingerprint, connect.holds verification, and Feishu threads merge/drop" (w : World) {
+  station_sys::set_world(w)
   let st_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let st_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 

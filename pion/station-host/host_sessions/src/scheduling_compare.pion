@@ -1,0 +1,508 @@
+import "base_codec"
+import "form"
+import "host_http"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "sched_core"
+import "station_rules_bridge"
+
+// A proposed scheduling policy tried beside what places chats and tasks now, over the workspace's stations as they are
+// (POST /scheduling/simulate's own way of deciding, on the wait pool): the text of the card a person confirms it on,
+// or why it is not proposed at all. Compared: a new chat of each runtime the workspace has an account of, a compute
+// task, and every other way a new chat, a task or a station's pick of an account can meet other rules, pools or
+// settings than it does now (scheduling_cover.pion), whichever of them the change was made to.
+// Refused: a policy under which a new chat, a task everyone asks for or a station's chats have nowhere to go though
+// they have somewhere now, so no confirmed policy locks people out; "now" being the word, what has no place already
+// holds nothing back. Refused too: one that reaches more than can be tried here, for what was not tried is not known to
+// be safe. Each station a chat or task goes to is tried offline too: only said, since a policy may mean it. So is a
+// station's chat that could go to another as its account runs out (handoff_scheduler.pion) and no longer can: a policy
+// may keep chats where they are.
+
+// The most decided for one proposal, and the most rules looked at to find what to decide.
+let SCHED_COMPARE_DECISIONS_MOST : Int = 10000
+let SCHED_COMPARE_STEPS_MOST : Int = 2000000
+// The lines of what one rule or another takes, beside those of what everyone asks for.
+let SCHED_COMPARE_LINES_MOST : Int = 30
+let SCHED_COMPARE_LOST_MOST : Int = 20
+// (keys tried where a rule splits by weight: one alone would show one branch)
+let SCHED_COMPARE_KEYS : Int = 8
+
+// One thing asked of both policies.
+struct SchedCase {
+  kind : String
+  runtime : String
+  // The station whose pick it is, for a route; the one it leaves, for a handoff.
+  station : String
+  named : Array[(String,String)]
+  minute : Option[Int]
+}
+
+// Where a case goes: the stations (an account for a route) it is given, none where it has no place, the rules that
+// decided it, and what was left out and why where it has none.
+struct SchedGoes {
+  places : Array[String]
+  rules : Array[String]
+  out : base_codec::Json
+}
+
+fn SchedGoes::none(self : SchedGoes) -> Bool { self.places.length() == 0 }
+
+// A policy as it is asked, read once, with the rules that split by weight.
+struct SchedSide {
+  policy : base_codec::Json
+  read : sched_core::ReadPolicy
+  splits : Array[String]
+}
+
+fn SchedSide::of(policy : base_codec::Json) -> SchedSide {
+  let splits : Array[String] = []
+  for r in values(prop(policy,"rules")) { for t in values(prop(r,"tiers")) { if values(prop(t,"split")).length() > 0 { splits.push(field(r,"id")); break } } }
+  SchedSide::{policy:policy,read:sched_core::read_policy(station_rules_bridge::base_to_form(policy)),splits:splits}
+}
+
+// A world as it is asked, read once, with the input it was projected of.
+struct SchedOver {
+  world : base_codec::Json
+  read : sched_core::ReadWorld
+  input : base_codec::Json
+}
+
+// One line of the comparison: a case, or those of several runtimes that go the same way.
+struct SchedLine {
+  case : SchedCase
+  runtimes : Array[String]
+  before : SchedGoes
+  after : SchedGoes
+  // Where it goes with each of its stations offline, and the stations without which it would have nowhere to go though
+  // it has now.
+  away : Array[String]
+  alone : Array[String]
+}
+
+fn SchedLine::same(self : SchedLine) -> Bool { self.before.places == self.after.places }
+
+fn SchedLine::lost(self : SchedLine) -> Bool { self.after.none() && !self.before.none() }
+
+struct SchedCompare {
+  words : host_upkeep::Words
+  plugins : Option[host_plugins::SchedPlugins]
+  ws : String
+  now_ms : Int64
+  // The live world's input (`sched_live_input`) and its stations' names.
+  input : base_codec::Json
+  names : Map[String,String]
+  // Whether a station says no accounts of its own: it is taken to have one of the runtime asked for, so each runtime
+  // is asked over a world of its own.
+  unsaid : Bool
+  // What decides now and what would: chats, then tasks and account picks (with no policy in force the two differ:
+  // chats go as the compiled default says, the rest by pion/sched's own rule).
+  before : (SchedSide,SchedSide)
+  after : (SchedSide,SchedSide)
+  // (each world projected and read once: by kind, runtime and station taken offline)
+  worlds : Map[String,SchedOver]
+  mut decided : Int
+}
+
+fn SchedCompare::name(self : SchedCompare, id : String) -> String { sched_plain(self.names.get(id).unwrap_or(id),60) }
+
+// The world `kind` is decided over with `offline` taken away ("": as they are).
+fn SchedCompare::world(self : SchedCompare, kind : String, runtime : String, offline : String) -> SchedOver {
+  let task = kind == "compute_task"
+  let asked = if self.unsaid { runtime } else { "" }
+  let key = (if task { "task" } else { "" }) + "\u{0}" + asked + "\u{0}" + offline
+  match self.worlds.get(key) { Some(w) => return w; None => () }
+  let fields : Array[(String,base_codec::Json)] = match self.input { Obj(fs) => fs.copy(); _ => [] }
+  if offline != "" {
+    let rows : Array[base_codec::Json] = []
+    for row in values(prop(self.input,"stations")) {
+      match row {
+        Obj(fs) if field(row,"id") == offline => { let gone = fs.copy(); base_codec::json_obj_set(gone,"offline",base_codec::json_bool(true)); rows.push(base_codec::json_obj(gone)) }
+        _ => rows.push(row)
+      }
+    }
+    base_codec::json_obj_set(fields,"stations",base_codec::json_arr(rows))
+  }
+  let given = base_codec::json_obj(fields)
+  let input = if task { sched_task_explained(given) } else { given }
+  let world = sched_projected(input,runtime=asked)
+  let made = SchedOver::{world:world,read:sched_read_world(self.plugins,world),input:input}
+  self.worlds.set(key,made)
+  made
+}
+
+// The time a case is asked at: now, or the next time it is `minute` of the UTC day.
+fn SchedCompare::at_ms(self : SchedCompare, minute : Option[Int]) -> Int64 {
+  match minute {
+    Some(m) => { let t = self.now_ms - self.now_ms % SCHED_DAY_MS + m.to_int64() * 60000L; if t < self.now_ms { t + SCHED_DAY_MS } else { t } }
+    None => self.now_ms
+  }
+}
+
+fn SchedCase::requester(self : SchedCase) -> String { for kv in self.named { if kv.0 == "requester" { return kv.1 } }; "" }
+
+// The request asked for it: a chat leaving its station as its account runs out asks as that station does.
+fn SchedCase::asked(self : SchedCase, key : String) -> base_codec::Json {
+  if self.kind == "session_handoff" {
+    let of = fn(name : String) -> String { for kv in self.named { if kv.0 == name { return kv.1 } }; "" }
+    return handoff_request(key,self.station,"rate_limit",self.runtime,of("model"),"",of("connectId"),if of("source") == "chat" { "chat" } else { "slack" },of("channel"),"",speed=of("speed"))
+  }
+  let request : Array[(String,base_codec::Json)] = [("kind",base_codec::json_str(self.kind)),("key",base_codec::json_str(key))]
+  if self.kind == "chat_placement" { request.push(("event",base_codec::json_str("place"))) }
+  if self.station != "" { request.push(("stationId",base_codec::json_str(self.station))) }
+  if self.runtime != "" { request.push(("runtime",base_codec::json_str(self.runtime))) }
+  for kv in self.named { request.push((kv.0,base_codec::json_str(kv.1))) }
+  base_codec::json_obj(request)
+}
+
+fn SchedCompare::goes(self : SchedCompare, sides : (SchedSide,SchedSide), c : SchedCase, offline~ : String = "") -> SchedGoes {
+  let side = if c.kind == "chat_placement" { sides.0 } else { sides.1 }
+  let over = self.world(c.kind,c.runtime,offline)
+  let now = self.at_ms(c.minute)
+  let places : Array[String] = []
+  let rules : Array[String] = []
+  // (only what a person asks for is held to their share, by this side's policy: the world itself is not read again)
+  let mut world = over.read
+  if c.requester() != "" {
+    let held = sched_fair_world(over.world,side.policy,over.input,self.ws,base_codec::json_obj([("requester",base_codec::json_str(c.requester()))]))
+    world = over.read.with_fair_usage(station_rules_bridge::base_to_form(prop(held,"fairShareUsage")))
+  }
+  let mut last = form::Json::Null
+  let mut keys = 1
+  let mut i = 0
+  while i < keys {
+    let asked = c.asked("compare:" + i.to_string())
+    let out = sched_decide_read(self.plugins,side.read,world,asked,now)
+    self.decided += 1
+    let decision = sched_core::jfield(out,"decision")
+    let to = sched_core::jstr(sched_core::jfield(decision,"selected"),if c.kind == "turn_account_route" { "accountId" } else { "targetId" },"")
+    let trace = sched_core::jfield(out,"trace")
+    let rule = sched_core::jstr(trace,"matchedRuleId","")
+    if rule != "" && !rules.contains(rule) { rules.push(rule) }
+    if to != "" && sched_core::jstr(decision,"action","") != "reject" { if !places.contains(to) { places.push(to) } } else { last = sched_core::jfield(trace,"filteredOut") }
+    // (a split alone reads the key, and offline is taken from each of its branches alike; so is whether a chat can leave
+    // its station at all)
+    if i == 0 && offline == "" && (c.kind == "chat_placement" || c.kind == "compute_task") && side.splits.contains(rule) { keys = SCHED_COMPARE_KEYS }
+    i += 1
+  }
+  places.sort()
+  SchedGoes::{places:places,rules:rules,out:station_rules_bridge::form_to_base(last)}
+}
+
+fn SchedCompare::where_to(self : SchedCompare, g : SchedGoes) -> String {
+  if g.none() { return self.words.tr("station.scheduling.card.nowhere",[]) }
+  let names : Array[String] = []
+  for id in g.places { names.push(self.name(id)) }
+  names.join(" / ")
+}
+
+fn sched_runtime_said(runtime : String) -> String { let t = runtime_title_of(runtime); if t == "" { runtime } else { t } }
+
+fn sched_up(row : base_codec::Json) -> Bool { prop(row,"offline") is Null && prop(row,"unanswered") is Null && !(prop(row,"online") is Bool(false)) }
+
+// The runtimes the workspace has an account of now, or a station that says no accounts runs.
+fn SchedCompare::runtimes(self : SchedCompare) -> Array[String] {
+  let out : Array[String] = []
+  let add = fn(r : String) -> Unit { if r != "" && !out.contains(r) { out.push(r) } }
+  let world = self.world("chat_placement","","").world
+  for a in values(prop(world,"accounts")) { add(field(a,"runtime")) }
+  for t in values(prop(world,"targets")) { for r in string_items(prop(t,"runtimes")) { add(r) } }
+  out.sort()
+  out
+}
+
+// The stations whose chats pick an account there.
+fn SchedCompare::hosts(self : SchedCompare) -> Array[String] {
+  let out : Array[String] = []
+  for row in values(prop(self.input,"stations")) {
+    let id = field(row,"id")
+    if id == "" || id.starts_with("sandbox:") || field(row,"mode") == "tasks" || !(prop(row,"rig") is Null) || !sched_up(row) { continue }
+    out.push(id)
+  }
+  out
+}
+
+// What a case is, in words: `stations` whose chats they are (a route's), `runtimes` it is alike for.
+fn SchedCompare::said(self : SchedCompare, c : SchedCase, runtimes : Array[String], stations : Array[String]) -> String {
+  let w = self.words
+  let conds : Array[String] = []
+  for kv in c.named { conds.push(sched_cond_said(w,kv.0,sched_code(kv.1))) }
+  match c.minute { Some(m) => conds.push(w.tr("station.scheduling.card.condTime",[("v",sched_clock(m))])); None => () }
+  let titles : Array[String] = []
+  for r in runtimes { if r != "" { titles.push(sched_runtime_said(r)) } }
+  if titles.length() > 0 { conds.insert(0,titles.join(" / ")) }
+  let what = conds.join(w.tr("station.scheduling.card.comma",[]))
+  if c.kind == "chat_placement" { return w.tr("station.scheduling.card.chat",[("what",what)]) }
+  if c.kind == "compute_task" { return if what == "" { w.tr("station.scheduling.card.task",[]) } else { w.tr("station.scheduling.card.taskOf",[("what",what)]) } }
+  let names : Array[String] = []
+  for id in stations { if names.length() < 5 { names.push(self.name(id)) } }
+  let more = stations.length() - names.length()
+  w.tr("station.scheduling.card.route",[("station",names.join(" / ") + (if more > 0 { " +" + more.to_string() } else { "" })),("what",what)])
+}
+
+fn SchedCompare::line_said(self : SchedCompare, l : SchedLine) -> String { self.said(l.case,l.runtimes,[l.case.station]) }
+
+// What the comparison came to: the card's lines (`effects`, `changes`, `watch`), what lost its place (`lost`), each in
+// words with the stations left out and why, and whether all of it was tried.
+struct SchedReport {
+  lost : Array[(String,base_codec::Json)]
+  effects : Array[String]
+  changes : Array[String]
+  watch : Array[String]
+  whole : Bool
+}
+
+// The cases of `kind` beside what everyone asks for, or None where they could not all be found.
+fn SchedCompare::cover(self : SchedCompare, kind : String, fields : ImmArray[String], runtimes : Array[String], room : SchedRoom, always~ : ImmArray[(String,ImmArray[String])] = []) -> Option[Array[SchedAsk]] {
+  let chat = kind == "chat_placement"
+  let (was,now) = if chat { (self.before.0,self.after.0) } else { (self.before.1,self.after.1) }
+  sched_cover(was.policy,now.policy,kind,fields,runtimes,(self.now_ms % SCHED_DAY_MS / 60000L).to_int(),room,always=always)
+}
+
+fn SchedCompare::line(self : SchedCompare, c : SchedCase, changed : Bool) -> SchedLine {
+  let before = self.goes(self.before,c)
+  // (met by the same rule, pools and settings: decided alike, whichever station is away)
+  let line = SchedLine::{case:c,runtimes:[c.runtime],before:before,after:if changed { self.goes(self.after,c) } else { before },away:[],alone:[]}
+  if !changed { return line }
+  for id in line.after.places {
+    let then = self.goes(self.after,c,offline=id)
+    if then.none() {
+      if !self.goes(self.before,c,offline=id).none() { line.alone.push(id) }
+    } else if !line.same() { line.away.push(self.words.tr("station.scheduling.card.offlineGoes",[("station",self.name(id)),("place",self.where_to(then))])) }
+  }
+  line
+}
+
+// The fewest decisions that asking `asks` of both policies takes.
+fn SchedCompare::least(_self : SchedCompare, was : SchedSide, now : SchedSide, asks : Array[SchedAsk]) -> Int {
+  let mut n = 0
+  for a in asks { n += (if was.splits.contains(a.before) { SCHED_COMPARE_KEYS } else { 1 }) + (if now.splits.contains(a.after) { SCHED_COMPARE_KEYS } else { 1 }) }
+  n
+}
+
+// `was` and `now`: the policies the changes are read between, both normalized.
+fn SchedCompare::report(self : SchedCompare, was : base_codec::Json, now : base_codec::Json) -> SchedReport {
+  let w = self.words
+  let runtimes = self.runtimes()
+  let changes = sched_changes(was,now)
+  let room = SchedRoom::{left:SCHED_COMPARE_STEPS_MOST}
+  let mut whole = true
+  let found = fn(asks : Option[Array[SchedAsk]]) -> Array[SchedAsk] { match asks { Some(a) => a; None => { whole = false; [] } } }
+  let chats = found(self.cover("chat_placement",SCHED_CHAT_FIELDS,runtimes,room))
+  let tasks = found(self.cover("compute_task",SCHED_TASK_FIELDS,[""],room))
+  let routes = found(self.cover("turn_account_route",SCHED_ROUTE_FIELDS,runtimes,room))
+  let leaves = found(self.cover("session_handoff",SCHED_HANDOFF_FIELDS,runtimes,room,always=SCHED_HANDOFF_ALWAYS))
+  // Whether what everyone asks for of `runtime` is decided otherwise than now.
+  let moves = fn(asks : Array[SchedAsk], runtime : String) -> Bool {
+    for a in asks { if a.runtime == runtime && a.named.length() == 0 && a.minute is None { return true } }
+    false
+  }
+  let hosts = self.hosts()
+  // (known beforehand to be too many: not begun)
+  let of_hosts = (routes.length() + leaves.length()) * hosts.length()
+  if 2 * (chats.length() + tasks.length()) + of_hosts > SCHED_COMPARE_DECISIONS_MOST { whole = false }
+  // (nor one that is refused if not all of it is tried, counted by the keys each rule it meets is asked with; the stations
+  // taken offline come on top)
+  if field(now,"mode") == "enforce" && self.least(self.before.0,self.after.0,chats) + self.least(self.before.1,self.after.1,tasks) + of_hosts > SCHED_COMPARE_DECISIONS_MOST { whole = false }
+  let fits = fn() -> Bool { if self.decided > SCHED_COMPARE_DECISIONS_MOST { whole = false }; whole }
+  let common : Array[SchedLine] = []
+  for r in runtimes { common.push(self.line(SchedCase::{kind:"chat_placement",runtime:r,station:"",named:[],minute:None},moves(chats,r))) }
+  common.push(self.line(SchedCase::{kind:"compute_task",runtime:"",station:"",named:[],minute:None},moves(tasks,"")))
+  // (what a rule of its own takes: alike for several runtimes, one line)
+  let ruled : Array[SchedLine] = []
+  for part in [("chat_placement",chats),("compute_task",tasks)] {
+    for a in part.1 {
+      if (a.named.length() == 0 && a.minute is None) || !fits() { continue }
+      let l = self.line(SchedCase::{kind:part.0,runtime:a.runtime,station:"",named:a.named,minute:a.minute},true)
+      let mut joined = false
+      for o in ruled {
+        if o.case.kind == part.0 && o.case.named == a.named && o.case.minute == a.minute && o.before.places == l.before.places && o.after.places == l.after.places && o.away == l.away && o.alone == l.alone && o.before.rules == l.before.rules && o.after.rules == l.after.rules {
+          o.runtimes.push(a.runtime)
+          joined = true
+          break
+        }
+      }
+      if !joined { ruled.push(l) }
+    }
+  }
+  // (each station's pick of an account for the chats it has: only those that lose it are named, by what they are)
+  let closed = fn(kind : String, a : SchedAsk) -> Option[(SchedCase,Array[String],SchedGoes)] {
+    let gone : Array[String] = []
+    let mut first : Option[SchedGoes] = None
+    for id in hosts {
+      if !fits() { break }
+      let c = SchedCase::{kind:kind,runtime:a.runtime,station:id,named:a.named,minute:a.minute}
+      let after = self.goes(self.after,c)
+      if !after.none() || self.goes(self.before,c).none() { continue }
+      gone.push(id)
+      if first is None { first = Some(after) }
+    }
+    Some((SchedCase::{kind:kind,runtime:a.runtime,station:"",named:a.named,minute:a.minute},gone,first?))
+  }
+  let unrouted : Array[(SchedCase,Array[String],SchedGoes)] = []
+  for a in routes { match closed("turn_account_route",a) { Some(u) => unrouted.push(u); None => () } }
+  // (those that can no longer leave their station: alike for several runtimes, one line; of a station with no account
+  // of the runtime, nothing is said)
+  let runs : Map[String,Bool] = Map::new()
+  let has = fn(id : String, runtime : String) -> Bool {
+    let key = runtime + "\u{0}" + id
+    match runs.get(key) { Some(b) => return b; None => () }
+    let mut b = !self.goes(self.before,SchedCase::{kind:"turn_account_route",runtime:runtime,station:id,named:[],minute:None}).none()
+    if !b { for a in values(prop(self.world("session_handoff",runtime,"").world,"accounts")) { if field(a,"runtime") == runtime && field(a,"hostStationId") == id { b = true; break } } }
+    runs.set(key,b)
+    b
+  }
+  let held : Array[(SchedCase,Array[String],Array[String])] = []
+  for a in leaves {
+    match closed("session_handoff",a) {
+      Some((c,gone,_)) => {
+        let at : Array[String] = []
+        for id in gone { if has(id,c.runtime) { at.push(id) } }
+        if at.length() == 0 { continue }
+        let mut joined = false
+        for h in held { if h.0.named == c.named && h.0.minute == c.minute && h.1 == at { if !h.2.contains(c.runtime) { h.2.push(c.runtime) }; joined = true; break } }
+        if !joined { held.push((c,at,[c.runtime])) }
+      }
+      None => ()
+    }
+  }
+  let _ = fits()
+  // What lost its place. (a task only one person's rule or another takes holds nothing back)
+  let lost : Array[(String,base_codec::Json)] = []
+  let effects : Array[String] = []
+  let watch : Array[String] = []
+  let gone = fn(what : String) -> Unit { watch.push(w.tr("station.scheduling.card.lost",[("what",what)])) }
+  for l in common { if l.lost() { lost.push((self.line_said(l),l.after.out)) } }
+  for l in ruled { if l.lost() { if l.case.kind == "chat_placement" { lost.push((self.line_said(l),l.after.out)) } else { gone(self.line_said(l)) } } }
+  for u in unrouted { lost.push((self.said(u.0,[u.0.runtime],u.1),u.2.out)) }
+  // (listed: those that go elsewhere, then those a changed rule takes, as many as a person reads)
+  let touched = fn(l : SchedLine) -> Bool {
+    for c in changes { if c.what == "rule" && (l.before.rules.contains(c.name) || l.after.rules.contains(c.name)) { return true } }
+    false
+  }
+  let listed = common.copy()
+  for moved in [true,false] { for l in ruled { if l.same() != moved && (moved || touched(l)) && listed.length() < common.length() + SCHED_COMPARE_LINES_MOST { listed.push(l) } } }
+  let decided : Array[String] = []
+  for l in listed {
+    for g in [l.before,l.after] { for r in g.rules { if !decided.contains(r) { decided.push(r) } } }
+    let what = self.line_said(l)
+    let mut line = if l.same() { w.tr("station.scheduling.card.same",[("what",what),("place",self.where_to(l.after))]) } else { w.tr("station.scheduling.card.goes",[("what",what),("before",self.where_to(l.before)),("after",self.where_to(l.after))]) }
+    if l.away.length() > 0 { line = line + w.tr("station.scheduling.card.aside",[("text",l.away.join("; "))]) }
+    effects.push("- " + line)
+  }
+  let rest = common.length() + ruled.length() - listed.length()
+  if rest > 0 { effects.push("- " + w.tr("station.scheduling.card.moreCases",[("n",rest.to_string())])) }
+  if hosts.length() > 0 && unrouted.length() == 0 && whole { effects.push("- " + w.tr("station.scheduling.card.routesSame",[])) }
+  let unheld = watch.length()
+  for part in [common,ruled] { for l in part { for id in l.alone {
+    if watch.length() - unheld < SCHED_COMPARE_LINES_MOST { watch.push(w.tr("station.scheduling.card.offlineLost",[("station",self.name(id)),("what",self.line_said(l))])) }
+  } } }
+  for i in 0..<held.length() {
+    if i >= SCHED_COMPARE_LINES_MOST { watch.push(w.tr("station.scheduling.card.moreCases",[("n",(held.length() - i).to_string())])); break }
+    watch.push(w.tr("station.scheduling.card.handoffLost",[("what",self.said(held[i].0,held[i].2,held[i].1))]))
+  }
+  let said : Array[String] = []
+  for c in changes {
+    if said.length() >= SCHED_SAID_CHANGES_MOST { break }
+    said.push("- " + c.line(w,c.shown([was,now],decided),fn(id : String) -> String { self.name(id) }))
+  }
+  if changes.length() > said.length() { said.push("- " + w.tr("station.scheduling.card.more",[("n",(changes.length() - said.length()).to_string())])) }
+  SchedReport::{lost:lost,effects:effects,changes:said,watch:watch,whole:whole}
+}
+
+// A comparison on the wait pool, everything it needs as text.
+struct SchedCompareJob {
+  box : host_runtime::Mailbox[Request]
+  plugins : Option[host_plugins::PluginTools]
+  words : host_upkeep::Words
+  ws : String
+  session : String
+  rid : String
+  done : host_http::Pending
+  now_ms : Int64
+  input : String
+  // What stood as it was proposed, and the policy proposed (canonical) with its hash.
+  stood : SchedPolicy
+  hash : String
+  policy : String
+  // The default the workspace's stations compile to now (scheduling_default.pion).
+  default : String
+  revert : Bool
+  note : String
+  // Stations that hear no scheduling policy (from before it).
+  old : ImmArray[String]
+}
+
+pub struct SchedCompared {
+  session : String
+  ws : String
+  rid : String
+  done : host_http::Pending
+  stood : SchedPolicy
+  hash : String
+  policy : String
+  // The card's text, or why it is not proposed.
+  made : Result[String,String]
+}
+
+fn SchedCompareJob::run(self : SchedCompareJob, w : World, cache : host_plugins::CompiledSchedCache) -> Unit {
+  let plugins = sched_plugins_load(w,self.plugins,self.ws,cache)
+  let made = self.made(plugins)
+  sched_plugins_done(w,plugins)
+  let said = SchedCompared::{session:self.session,ws:self.ws,rid:self.rid,done:self.done,stood:self.stood,hash:self.hash,policy:self.policy,made:made}
+  if self.box.send(Request::SchedCompared(said)) { wake() } else { answer(self.rid,Err("station stopping"),self.done) }
+}
+
+fn SchedCompareJob::made(self : SchedCompareJob, plugins : Option[host_plugins::SchedPlugins]) -> Result[String,String] {
+  let j = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() } }
+  let now = j(self.policy)
+  let default = match canonical_policy(j(self.default)) { Ok((text,_)) => j(text); Err(_) => default_policy() }
+  let mode = field(now,"mode")
+  let sides = fn(chats : base_codec::Json, rest : base_codec::Json) -> (SchedSide,SchedSide) { (SchedSide::of(chats),SchedSide::of(rest)) }
+  let input = j(self.input)
+  let names : Map[String,String] = Map::new()
+  let full = string_items(prop(input,"fullAccountStations"))
+  let mut unsaid = false
+  for row in values(prop(input,"stations")) {
+    if field(row,"name") != "" { names.set(field(row,"id"),field(row,"name")) }
+    if prop(prop(row,"scheduling"),"accountSummary") is Null && !full.contains(field(row,"id")) { unsaid = true }
+  }
+  let compare = SchedCompare::{
+    words:self.words,plugins:plugins,ws:self.ws,now_ms:self.now_ms,input:input,names:names,unsaid:unsaid,
+    before:match self.stood.enforced() { Some(p) => sides(p,p); None => sides(default,default_policy()) },
+    after:if mode == "off" { sides(default,default_policy()) } else { sides(now,now) },
+    worlds:Map::new(),decided:0,
+  }
+  let was = if self.stood.by_default() { default } else { self.stood.policy() }
+  let report = compare.report(was,now)
+  if report.lost.length() > 0 && mode == "enforce" {
+    let lines : Array[String] = []
+    for l in report.lost { if lines.length() < SCHED_COMPARE_LOST_MOST { lines.push("- " + l.0 + ": " + sched_plain(sched_text(l.1),1200)) } }
+    if report.lost.length() > lines.length() { lines.push("- and " + (report.lost.length() - lines.length()).to_string() + " more") }
+    return Err("not proposed, no card was posted: under this policy these would have nowhere to go, though they have a place now (each with the stations left out and why):\n" + lines.join("\n") + "\nAdd a tier or a rule that takes them, and propose again.")
+  }
+  if !report.whole && mode == "enforce" { return Err("not proposed, no card was posted: this changes too much at once to try everything it reaches, and what was not tried may have nowhere to go. Make the change in several smaller steps, each proposed and confirmed on its own.") }
+  let w = self.words
+  let out : Array[String] = []
+  let title = if self.revert { "station.scheduling.card.titleRevert" } else if mode == "off" { "station.scheduling.card.titleOff" } else if mode == "shadow" { "station.scheduling.card.titleShadow" } else { "station.scheduling.card.title" }
+  out.push("**" + w.tr(title,[]) + "**")
+  out.push(w.tr(if mode == "shadow" { "station.scheduling.card.aboutShadow" } else { "station.scheduling.card.about" },[]))
+  let part = fn(key : String, lines : Array[String]) -> Unit { if lines.length() > 0 { out.push("**" + w.tr(key,[]) + "**\n" + lines.join("\n")) } }
+  part(if mode == "shadow" { "station.scheduling.card.wouldBe" } else { "station.scheduling.card.effects" },report.effects)
+  part("station.scheduling.card.changes",report.changes)
+  let watch : Array[String] = []
+  // (a policy only tried out, or turned off, is not held back: what would lose its place is said)
+  for l in report.lost { if watch.length() < SCHED_COMPARE_LOST_MOST { watch.push("- " + w.tr("station.scheduling.card.lost",[("what",l.0)])) } }
+  if report.lost.length() > watch.length() { watch.push("- " + w.tr("station.scheduling.card.moreCases",[("n",(report.lost.length() - watch.length()).to_string())])) }
+  if !report.whole { watch.push("- " + w.tr("station.scheduling.card.cut",[])) }
+  for l in report.watch { watch.push("- " + l) }
+  if self.old.length() > 0 {
+    let old : Array[String] = []
+    for id in self.old { old.push(compare.name(id)) }
+    watch.push("- " + w.tr("station.scheduling.card.old",[("stations",old.join(", "))]))
+  }
+  part("station.scheduling.card.watch",watch)
+  let note = sched_plain(self.note,SCHED_SAID_VALUE_MOST)
+  if note != "" { part("station.scheduling.card.note",["> " + note]) }
+  Ok(out.join("\n\n"))
+}

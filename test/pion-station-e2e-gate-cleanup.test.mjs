@@ -152,3 +152,32 @@ test("runSubprocess waits for killed same-group grandchildren before returning",
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("runSubprocess supports buffered output when streamOutput is false and CLI rejects invalid --concurrency", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pe2e-buf-test-"));
+  const activePids = new Set();
+  try {
+    const res = await runSubprocess({
+      cmd: process.execPath,
+      args: ["-e", 'console.log("buffered-line");'],
+      cwd: dir,
+      env: process.env,
+      timeoutSec: 10,
+      activePids,
+      streamOutput: false,
+    });
+    assert.equal(res.code, 0);
+    assert.match(res.output, /buffered-line/);
+    assert.equal(activePids.size, 0);
+
+    const badConc = spawnSync(
+      process.execPath,
+      [join(ROOT, "scripts/pion-station-e2e-gate.mjs"), "--concurrency", "0", "--list"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(badConc.status, 0);
+    assert.match(badConc.stderr, /Invalid --concurrency/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

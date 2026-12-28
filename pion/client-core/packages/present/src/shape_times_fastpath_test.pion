@@ -1,0 +1,1351 @@
+// The walks that make nothing they need not (`shape_conform.pion`'s `ShCtx` and shapes found by id, `present_times.pion`'s
+// fields put in one copy and stamps made once a call, `format_view.pion`'s clocks written into one string) held to the
+// walks they replaced, kept below as they were written (`rs_*`, `rt_*`, `rf_*`): the same answer for every value, every
+// tolerance, every clock, word for word; and a value that walks to itself answered as that very value.
+
+import "base_codec"
+import "i18n"
+import "views"
+
+fn sf_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic(what)
+  }
+}
+
+fn sf_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(e) => panic("sf_parse: " + e + ": " + s)
+  }
+}
+
+fn sf_show(o : Option[base_codec::Json]) -> String {
+  match o {
+    Some(x) => base_codec::json_stringify(x)
+    None => "<none>"
+  }
+}
+
+/// A primitive kind's name (`sh_kind_of`), for the walk as it was.
+fn rs_kind_name(k : Int) -> String {
+  match k {
+    0 => "Value"
+    1 => "String"
+    2 => "bool"
+    3 => "f64"
+    4 => "i64"
+    5 => "i32"
+    6 => "u64"
+    7 => "u32"
+    8 => "u16"
+    9 => "u8"
+    10 => "usize"
+    _ => "no such kind"
+  }
+}
+
+/// The shapes the tests walk values of: every page's (`core-alloc-gate.test.mjs` `TOPIC_SHAPE`), the generator's
+/// roots, and a few of an open word, a map, a tag or every field with a default.
+fn sf_names() -> Array[String] {
+  [
+    "StationView", "ChatsView", "ProjectsView", "ProjectDetailView", "TagsView", "ChatItem", "ProfilesView", "WorkspaceProfile",
+    "ProfileModels", "ProfilesOverviewView", "ModelCacheView", "ConnectsView", "ConnectView", "ConnectCandidates", "NewChatView",
+    "PickView", "SettingsView", "ChatView", "ChatJobsView", "HistoryView", "AgentCardView", "UsageView", "UsageRecapView", "UsageWorkloadView",
+    "AgentRatesView", "FleetView", "StationUpdates", "WorkspaceMarksView", "LongJobsView", "ArchiveView", "SearchView",
+    "ChatSearchView", "ChangelogView", "DevicesView", "ChatOutlineView", "Live", "JobLogView", "DriveFolder", "DriveBrowseView",
+    "NoticesView", "LockView", "VaultsView", "VaultItemsView", "VaultUsesView", "JoinableView", "MembershipsView", "ScreensView",
+    "TerminalsView", "StationNet", "WorkspaceWaysView", "ChatLettersView", "ChatThingsView", "StationPresets", "OtherPresetsView",
+    "MoveView", "LinkPreview", "FilePeek", "MessagePeek", "Job", "BoardDraftsView", "ChatSubchatsView", "UsagePricesView",
+    "Overview", "DraftView", "ChatAgent", "HostRow", "Session", "SessionDetail", "OpenedChat", "VaultKeyAsk", "RigsView",
+    "MachineLoginsView", "MachineLoginShown", "MachineLoginScreen", "AppRelease", "Buddy", "ChatFeedbackView", "ImageNear",
+    "ScreenCard", "TerminalCard", "ConnectsView", "AdbShareView", "AdbGrant", "Bind", "HistoryBody", "HistoryRow", "BarPrefs",
+    "Attachment", "AgentProcess", "RuntimeKind", "Appearance",
+  ]
+}
+
+/// A deterministic draw (a test carries its choices: no clock, no runtime rng).
+struct SfRng {
+  mut x : Int64
+}
+
+fn sf_rnd(r : SfRng, n : Int) -> Int {
+  r.x = r.x * 6364136223846793005L + 1442695040888963407L
+  (((r.x >> 33) & 2147483647L) % n.to_int64()).to_int()
+}
+
+/// A value of the wrong kind, an unknown word, an integer out of bounds, or one changed a little.
+fn sf_wrong(v : base_codec::Json, r : SfRng) -> base_codec::Json {
+  match sf_rnd(r, 11) {
+    0 => base_codec::Json::Null
+    1 => base_codec::json_str("zzUnknown")
+    2 => base_codec::json_num(1.5)
+    3 => base_codec::json_num(-1.0)
+    4 => base_codec::json_num(4294967296.0)
+    5 => base_codec::json_num(18446744073709551616.0 * 2.0)
+    6 => base_codec::json_bool(true)
+    7 => base_codec::json_arr([v])
+    8 => base_codec::json_obj([("k", v)])
+    9 => base_codec::json_num(65536.0)
+    _ =>
+    match v {
+      base_codec::Json::Str(s) => base_codec::json_str(s + "z")
+      base_codec::Json::Num(n, _) => base_codec::json_num(n + 256.0)
+      _ => base_codec::json_str("")
+    }
+  }
+}
+
+/// `v` with one change somewhere in it: keys swapped, a key again (first or last), a key gone, a key more, a value of
+/// the wrong type, a list's item gone, again or wrong.
+fn sf_mutate(v : base_codec::Json, r : SfRng, depth : Int) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fs) => {
+      let n = fs.length()
+      if n > 0 && sf_rnd(r, 4) != 0 && depth <= 12 {
+        let i = sf_rnd(r, n)
+        let o = fs.copy()
+        o[i] = (fs[i].0, sf_mutate(fs[i].1, r, depth + 1))
+        return base_codec::json_obj(o)
+      }
+      let o = fs.copy()
+      let k = sf_rnd(r, 8)
+      if n == 0 || k == 0 {
+        o.push(("zzExtra", base_codec::json_str("x")))
+      } else if k == 1 && n > 1 {
+        let i = sf_rnd(r, n)
+        let j = sf_rnd(r, n)
+        let t = o[i]
+        o[i] = o[j]
+        o[j] = t
+      } else if k == 2 {
+        let i = sf_rnd(r, n)
+        o.push((fs[i].0, sf_wrong(fs[i].1, r)))
+      } else if k == 3 {
+        let i = sf_rnd(r, n)
+        o.insert(0, (fs[i].0, sf_wrong(fs[i].1, r)))
+      } else if k == 4 {
+        o.remove(sf_rnd(r, n)) |> ignore
+      } else {
+        let i = sf_rnd(r, n)
+        o[i] = (fs[i].0, sf_wrong(fs[i].1, r))
+      }
+      base_codec::json_obj(o)
+    }
+    base_codec::Json::Arr(xs) => {
+      let n = xs.length()
+      if n > 0 && sf_rnd(r, 4) != 0 && depth <= 12 {
+        let i = sf_rnd(r, n)
+        let o = xs.copy()
+        o[i] = sf_mutate(xs[i], r, depth + 1)
+        return base_codec::json_arr(o)
+      }
+      let o = xs.copy()
+      if n == 0 {
+        o.push(base_codec::json_str("zzUnknown"))
+      } else if sf_rnd(r, 3) == 0 {
+        o.remove(sf_rnd(r, n)) |> ignore
+      } else if sf_rnd(r, 2) == 0 {
+        o.push(xs[sf_rnd(r, n)])
+      } else {
+        let i = sf_rnd(r, n)
+        o[i] = sf_wrong(xs[i], r)
+      }
+      base_codec::json_arr(o)
+    }
+    _ => sf_wrong(v, r)
+  }
+}
+
+/// Every walk of `v` through shape `name`, each tolerance, as the walk that was says it.
+fn sf_same_shape(name : String, v : base_codec::Json) -> Unit {
+  for tol in [false, true] {
+    let what = name + " (tolerant " + tol.to_string() + ") " + base_codec::json_stringify(v)
+    let want = rs_as_shaped(name, v, tolerant=tol)
+    let got = as_shaped(name, v, tolerant=tol)
+    sf_must(base_codec::json_stringify(got) == base_codec::json_stringify(want), "as_shaped " + what + ": " + base_codec::json_stringify(got) + " != " + base_codec::json_stringify(want))
+    let named = sf_show(rs_conform_ty(SchTy::Named(name), v, tolerant=tol))
+    sf_must(sf_show(conform_ty(SchTy::Named(name), v, tolerant=tol)) == named, "conform_ty Named " + what)
+    sf_must(sf_show(conform_ty(SchTy::Ref(sh_name_id(name)), v, tolerant=tol)) == named, "conform_ty Ref " + what)
+    let two = base_codec::json_arr([v, base_codec::json_str("zz"), v])
+    for ty in [SchTy::Opt(SchTy::Named(name)), SchTy::Vec(SchTy::Named(name)), SchTy::Map(SchTy::Named(name)), SchTy::Tuple([SchTy::Named(name), SchTy::Prim("String"), SchTy::Named(name)])] {
+      for x in [v, two, base_codec::json_obj([("a", v), ("b", v), ("a", two)])] {
+        sf_must(sf_show(conform_ty(ty, x, tolerant=tol)) == sf_show(rs_conform_ty(ty, x, tolerant=tol)), "conform_ty of a holder " + what)
+      }
+    }
+    sf_must(conforms_shape(name, v, tolerant=tol) == rs_conforms_shape(name, v, tolerant=tol), "conforms_shape " + what)
+    sf_must(conforms_shape(name, v, tolerant=tol) == (got is base_codec::Json::Obj(_)), "conforms_shape is as_shaped " + what)
+  }
+}
+
+test "every shape's default and a thousand changes of them walk as the walk that was says" {
+  let r = SfRng::{ x: 7L }
+  for name in sf_names() {
+    let d = sch_default(SchTy::Named(name))
+    sf_same_shape(name, d)
+    let shaped = as_shaped(name, d, tolerant=true)
+    sf_same_shape(name, shaped)
+    for _ in 0..<12 {
+      let mut m = shaped
+      for _ in 0..<(1 + sf_rnd(r, 3)) {
+        m = sf_mutate(m, r, 0)
+      }
+      sf_same_shape(name, m)
+    }
+  }
+}
+
+test "a value already in its shape is answered as that very value, nothing made of it" {
+  let mut same = 0
+  for name in sf_names() {
+    let once = as_shaped(name, sch_default(SchTy::Named(name)))
+    match once {
+      base_codec::Json::Obj(_) => {
+        sf_must(physical_equal(as_shaped(name, once), once), name + ": walked again it is made again")
+        sf_must(physical_equal(as_shaped(name, once, tolerant=true), once), name + ": walked again (tolerant) it is made again")
+        match conform_ty(SchTy::Vec(SchTy::Named(name)), base_codec::json_arr([once, once])) {
+          Some(base_codec::Json::Arr(xs)) => sf_must(physical_equal(xs[0], once) && physical_equal(xs[1], once), name + " in a list")
+          _ => panic(name + " in a list does not fit")
+        }
+        same += 1
+      }
+      _ => ()
+    }
+  }
+  sf_must(same > 60, "too few shapes of a default: " + same.to_string())
+  let list = sf_parse("[\"a\",\"b\"]")
+  let map = sf_parse("{\"a\":1,\"b\":2}")
+  let tuple = sf_parse("[\"a\",255]")
+  match conform_ty(SchTy::Vec(SchTy::Prim("String")), list) {
+    Some(x) => sf_must(physical_equal(x, list), "a list of strings")
+    None => panic("a list of strings")
+  }
+  match conform_ty(SchTy::Map(SchTy::Prim("i64")), map) {
+    Some(x) => sf_must(physical_equal(x, map), "a map of unique keys")
+    None => panic("a map")
+  }
+  match conform_ty(SchTy::Tuple([SchTy::Prim("String"), SchTy::Prim("u8")]), tuple) {
+    Some(x) => sf_must(physical_equal(x, tuple), "a tuple")
+    None => panic("a tuple")
+  }
+}
+
+test "struct keys out of order, again, unknown or missing; options, defaults and the first failure's precedence" {
+  for s in [
+    "{\"key\":\"k\",\"text\":\"t\",\"now\":true}", "{\"now\":true,\"text\":\"t\",\"key\":\"k\"}", "{\"key\":\"k\",\"key\":\"k2\",\"text\":\"t\"}",
+    "{\"key\":\"k\",\"text\":\"t\",\"zz\":1}", "{\"zz\":1,\"key\":\"k\",\"text\":\"t\"}", "{\"key\":\"k\"}", "{\"text\":\"t\",\"now\":null}",
+    "{\"key\":\"k\",\"text\":\"t\",\"now\":null}", "{\"key\":\"k\",\"text\":\"t\",\"now\":\"x\"}", "{\"key\":1,\"text\":2}", "{\"text\":2,\"key\":1}",
+    "{}", "[]", "null", "\"k\"",
+  ] {
+    sf_same_shape("AgentCardLine", sf_parse(s))
+  }
+  // (an open word: left out of an option or a list, the struct holding it otherwise not fitting)
+  for s in [
+    "{\"runtime\":\"claude\"}", "{\"runtime\":\"nova\"}", "{\"runtime\":\"nova\",\"model\":5}", "{\"model\":\"m\",\"runtime\":\"nova\"}",
+    "{\"runtime\":3}", "{\"runtime\":\"claude\",\"profiles\":[\"a\",2]}", "{\"profiles\":[\"a\"],\"runtime\":\"codex\",\"profiles\":[1]}",
+  ] {
+    sf_same_shape("Bind", sf_parse(s))
+  }
+  // (every field with a default: `BarPrefs`)
+  for s in ["{}", "{\"current\":2}", "{\"current\":2,\"sets\":[[\"a\"]]}", "{\"sets\":5}", "{\"current\":1.5}"] {
+    sf_same_shape("BarPrefs", sf_parse(s))
+  }
+}
+
+test "maps, tuples, tagged unions and the integers' bounds walk as they did" {
+  let runtimes = SchTy::Named("RuntimeKind")
+  for ty in [SchTy::Map(SchTy::Prim("i64")), SchTy::Map(runtimes), SchTy::Map(SchTy::Opt(runtimes)), SchTy::Vec(runtimes), SchTy::Opt(runtimes)] {
+    for s in [
+      "{}", "{\"a\":1,\"b\":2}", "{\"a\":1,\"a\":2}", "{\"a\":1,\"b\":\"x\",\"a\":3}", "{\"a\":\"claude\",\"b\":\"nova\",\"a\":\"codex\"}",
+      "{\"a\":\"nova\",\"a\":\"claude\"}", "{\"a\":\"claude\",\"a\":\"nova\"}", "[\"claude\",\"nova\",3]", "\"nova\"", "\"claude\"", "null", "7",
+    ] {
+      for tol in [false, true] {
+        let v = sf_parse(s)
+        sf_must(sf_show(conform_ty(ty, v, tolerant=tol)) == sf_show(rs_conform_ty(ty, v, tolerant=tol)), "a holder of " + s)
+      }
+    }
+  }
+  let tuple = SchTy::Tuple([SchTy::Prim("String"), SchTy::Prim("u8"), SchTy::Opt(runtimes)])
+  for s in ["[\"a\",255,null]", "[\"a\",256,null]", "[\"a\",1,\"nova\"]", "[\"a\",1]", "[1,1,null]", "{}", "[\"a\",1,\"claude\",4]"] {
+    for tol in [false, true] {
+      let v = sf_parse(s)
+      sf_must(sf_show(conform_ty(tuple, v, tolerant=tol)) == sf_show(rs_conform_ty(tuple, v, tolerant=tol)), "a tuple " + s)
+    }
+  }
+  // (a tagged union: each variant, its keys in either order, more keys, none, a word it does not have)
+  let variants = match shape_of("HistoryBody") {
+    Some(Shape::Tagged(_, _, vs)) => vs
+    _ => panic("HistoryBody is no tagged union")
+  }
+  for vt in variants {
+    let content = sch_default(vt.1)
+    let word = base_codec::json_str(vt.0)
+    for v in [
+      base_codec::json_obj([("kind", word), ("content", content)]), base_codec::json_obj([("content", content), ("kind", word)]),
+      base_codec::json_obj([("kind", word), ("content", content), ("more", word)]), base_codec::json_obj([("kind", word)]),
+      base_codec::json_obj([("kind", base_codec::json_str("zz")), ("content", content)]), base_codec::json_obj([("kind", word), ("content", word)]),
+      base_codec::json_obj([("kind", word), ("kind", word), ("content", content)]),
+    ] {
+      sf_same_shape("HistoryBody", v)
+    }
+    let fits = base_codec::json_obj([("kind", word), ("content", as_shaped(vt.0, content))])
+    let x = as_shaped("HistoryBody", fits)
+    if x is base_codec::Json::Obj(_) {
+      sf_must(physical_equal(as_shaped("HistoryBody", x), x), "a tagged value in its shape made again")
+    }
+  }
+  let ints : Array[(String, Array[Double])] = [
+    ("i64", [9223372036854775808.0, -9223372036854775808.0, 18446744073709551616.0, 1.5, -1.0]),
+    ("i32", [2147483647.0, 2147483648.0, -2147483648.0, -2147483649.0]),
+    ("u64", [0.0, -1.0, 18446744073709551616.0, 36893488147419103232.0]),
+    ("u32", [4294967295.0, 4294967296.0, -1.0, 0.5]),
+    ("u16", [65535.0, 65536.0, -1.0]),
+    ("u8", [255.0, 256.0, 0.0, -0.0]),
+    ("usize", [18446744073709551616.0, 36893488147419103232.0, 3.0]),
+    ("f64", [1.5, -1.0]),
+    ("f32", [1.5]),
+    ("Value", [1.0]),
+    ("bool", [1.0]),
+    ("nothing", [1.0]),
+  ]
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  for item in ints {
+    let (name, ns) = item
+    let vs : Array[base_codec::Json] = [base_codec::json_num(nan), base_codec::json_num(inf), base_codec::json_num(-inf), base_codec::json_str("1"), base_codec::json_bool(true), base_codec::Json::Null]
+    for n in ns {
+      vs.push(base_codec::json_num(n))
+    }
+    for v in vs {
+      for ty in [SchTy::Prim(name), sh_prim(name), SchTy::Vec(SchTy::Prim(name)), SchTy::Opt(sh_prim(name))] {
+        for tol in [false, true] {
+          sf_must(sf_show(conform_ty(ty, v, tolerant=tol)) == sf_show(rs_conform_ty(ty, v, tolerant=tol)), name + " of " + base_codec::json_stringify(v))
+          sf_must(base_codec::json_stringify(sch_default(ty)) == base_codec::json_stringify(sch_default(SchTy::Prim(name))) || !(ty is SchTy::Prim(_)), name + "'s default")
+        }
+      }
+    }
+  }
+}
+
+test "a shape is found by its id as by its name, each id the generator's, and no other name finds one" {
+  sf_must(sh_name_id("Overview") == 1783189434, "sh_name_id is not the generator's FNV-1a")
+  sf_must(sh_name_id("") == 18652613, "the empty name's id")
+  sf_must(shape_of("") is None && shape_of("String") is None && shape_of("overview") is None && shape_of("i64") is None, "a name of no shape")
+  // ("x1k9gs" has the id of `HistoryThought`, and is not its name)
+  sf_must(sh_name_id("x1k9gs") == sh_name_id("HistoryThought") && shape_of("HistoryThought") is Some(_), "the colliding names")
+  sf_must(shape_of("x1k9gs") is None && sh_find(sh_name_id("x1k9gs"), "x1k9gs") is None, "a name of another shape's id finds it")
+  // (every shape reached from the names, by id: as by its name where it has one here)
+  let seen : Array[Int] = []
+  let todo : Array[SchTy] = []
+  for name in sf_names() {
+    let id = sh_name_id(name)
+    match (shape_of(name), sh_by_id(id)) {
+      (Some(a), Some(b)) => sf_must(physical_equal(a, b), name + ": by id another shape")
+      _ => panic(name + " is not found")
+    }
+    todo.push(SchTy::Ref(id))
+  }
+  while todo.length() > 0 {
+    match todo.pop() {
+      Some(SchTy::Ref(id)) => {
+        if seen.contains(id) {
+          continue
+        }
+        seen.push(id)
+        match sh_by_id(id) {
+          Some(Shape::Struct(fields, _)) => {
+            for f in fields {
+              todo.push(f.ty)
+            }
+          }
+          Some(Shape::Tagged(_, _, vs)) => {
+            for v in vs {
+              todo.push(v.1)
+            }
+          }
+          Some(Shape::Words(_, _, _)) => ()
+          None => panic("an id no shape has: " + id.to_string())
+        }
+      }
+      Some(SchTy::Opt(t)) | Some(SchTy::Vec(t)) | Some(SchTy::Map(t)) => todo.push(t)
+      Some(SchTy::Tuple(ts)) => {
+        for t in ts {
+          todo.push(t)
+        }
+      }
+      Some(SchTy::Named(n)) => panic("a generated shape names " + n)
+      Some(SchTy::Prim(n)) => panic("a generated shape's primitive by name " + n)
+      _ => ()
+    }
+  }
+  sf_must(seen.length() > 300 && seen.length() <= SH_IDS.length(), "shapes reached: " + seen.length().to_string())
+}
+
+/// A clock of each language, offset and moment the tests say times at.
+fn sf_clocks() -> Array[PresentClock] {
+  let out : Array[PresentClock] = []
+  for lang in ["zh", "en"] {
+    for off in [480, 0, -300, 330] {
+      out.push(PresentClock::{ now: 1790000000000L, offset_min: off, lang, origin: "https://example.invalid" })
+    }
+  }
+  out.push(PresentClock::{ now: 0L, offset_min: 0, lang: "en", origin: "https://example.invalid" })
+  out
+}
+
+fn sf_same_times(v : base_codec::Json) -> Unit {
+  for c in sf_clocks() {
+    let got = base_codec::json_stringify(present_times(v, c))
+    let want = base_codec::json_stringify(rt_present_times(v, c))
+    sf_must(got == want, "present_times " + base_codec::json_stringify(v) + " (" + c.lang + ", " + c.offset_min.to_string() + "): " + got + " != " + want)
+  }
+}
+
+test "present_times says every time, window, credit, reset and machine as `times` did" {
+  for s in [
+    "{\"createdAt\":1789999990000,\"updated_at\":1789999000,\"x\":{\"lastSeen\":1700000000,\"seenAt\":1789999990000},\"list\":[{\"checkedAt\":1790000000000},{\"checkedAt\":1790000000000},{\"checkedAt\":1790000000000,\"createdAt\":1790000000000}]}",
+    "{\"createdAt\":1789999990000,\"time\":{\"old\":{\"ago\":\"x\"},\"createdAt\":\"stale\"}}",
+    "{\"time\":{\"a\":1},\"createdAt\":1789999990000,\"time\":{\"b\":2}}",
+    "{\"createdAt\":0,\"expires_at\":-5,\"used_at\":1.5,\"last_used_at\":1789999,\"revoked_at\":\"x\",\"delivered_at\":1789999990,\"added_at\":1789999990,\"lastActiveAt\":1789990000000,\"lastUsedAt\":1700000000000,\"resetsAt\":1790500000000}",
+    "{\"reauthAt\":1790100000000,\"x\":1}",
+    "{\"reauthAt\":1789000000000,\"state\":\"ok\"}",
+    "{\"windows\":[{\"kind\":\"5h\",\"usedPercent\":40,\"resetsAt\":1790010000000,\"left\":0},{\"kind\":\"week\",\"usedPercent\":90.5,\"resetsAt\":1790500000000}],\"scoped\":[{\"kind\":\"opus\",\"usedPercent\":10,\"resetsAt\":1790200000000}],\"state\":\"ok\",\"credits\":{\"amount\":12.5,\"currency\":\"USD\"},\"resetCount\":2,\"resetExpiries\":[1790600000000,1790100000000],\"checkedAt\":1789999000000,\"machines\":[{\"gpu\":\"A100\",\"since\":1789990000000},\"x\",{\"gpu\":\"v5e-1\"}],\"reauthAt\":1790100000000}",
+    "{\"scoped\":[{\"usedPercent\":10}],\"windows\":[{\"kind\":\"5h\"}],\"state\":\"low\",\"resetCount\":3,\"resets\":[{\"kind\":\"credit\",\"left\":1},5]}",
+    "{\"windows\":{\"kind\":\"5h\"},\"scoped\":[{\"createdAt\":1789999990000}],\"state\":\"ok\",\"resetCount\":0}",
+    "{\"windows\":[],\"state\":\"ok\",\"resetCount\":1,\"resetExpiries\":[1790600000000],\"machines\":[]}",
+    "{\"windows\":[{\"usedPercent\":1}],\"scoped\":[{\"usedPercent\":2}],\"scoped\":[{\"usedPercent\":3}],\"state\":\"ok\"}",
+    "{\"windows\":[{\"usedPercent\":50}],\"scoped\":[{\"usedPercent\":10}]}",
+    "{\"scoped\":[{\"usedPercent\":10}],\"windows\":[{\"kind\":\"5h\"}],\"x\":1}",
+    "{\"windows\":[{\"usedPercent\":50}],\"scoped\":[],\"scoped\":[{\"createdAt\":1789999990000}]}",
+    "[{\"createdAt\":1789999990000},[{\"seenAt\":1789999990000}],1,\"x\",null]",
+    "{\"a\":{\"b\":{\"c\":[{\"d\":1}]}},\"e\":\"f\"}",
+  ] {
+    sf_same_times(sf_parse(s))
+  }
+  // (a value with no time in it is that very value)
+  let none = sf_parse("{\"a\":{\"b\":[1,2,{\"c\":\"d\"}]},\"windows\":[{\"kind\":\"5h\"}]}")
+  sf_must(physical_equal(present_times(none, sf_clocks()[0]), none), "a value with no time made again")
+  // (each page shape's default, and changes of them)
+  let r = SfRng::{ x: 11L }
+  for name in sf_names() {
+    let d = sch_default(SchTy::Named(name))
+    sf_same_times(d)
+    for _ in 0..<4 {
+      sf_same_times(sf_mutate(d, r, 0))
+    }
+  }
+}
+
+test "the clocks written into one string say what pad2 and + said, every moment, offset and language" {
+  let moments : Array[Int64] = [
+    0L, -1L, -999L, -1000L, -1001L, -86400000L, -86400001L, 951782400000L, 951868799000L, 951868799999L, 1709164800000L,
+    1709251199000L, 1790000000000L, 1789999999999L, 1789948799000L, 1789862400000L, 1735689599000L, 1735689600000L,
+    -62135596800000L, 253402300799000L, 1600000000123L, 32503680000000L,
+  ]
+  for i in 0..<400 {
+    moments.push(1790000000000L - i.to_int64() * 2718281L * 37L)
+  }
+  for ms in moments {
+    for off in [-720, -300, 0, 330, 480, 840] {
+      sf_must(views::format_absolute_time(ms, off) == rf_absolute(ms, off), "format_absolute_time " + ms.to_string())
+      sf_must(views::format_clock(ms, off) == rf_clock(ms, off), "format_clock " + ms.to_string())
+      for lang in ["zh", "en", "ja"] {
+        sf_must(views::format_date_clock(ms, off, lang) == rf_date_clock(ms, off, lang), "format_date_clock " + ms.to_string())
+        for now in [1790000000000L, ms + 44000L, ms + 3599000L, ms + 86399000L, ms + 86400000L * 2L, ms - 5000L] {
+          sf_must(views::format_relative_time(ms, now, off, lang) == rf_relative(ms, now, off, lang), "format_relative_time " + ms.to_string())
+        }
+      }
+    }
+  }
+  sf_must(views::format_absolute_time(0L, 0) == "1/1 00:00:00", "the epoch")
+  sf_must(views::format_absolute_time(-1000L, 0) == "12/31 23:59:59", "a second before the epoch")
+  sf_must(views::format_absolute_time(951868799000L, 0) == "2/29 23:59:59", "a leap day's last second")
+  sf_must(views::format_absolute_time(1735689600000L, 480) == "1/1 08:00:00", "a new year east")
+  sf_must(views::format_clock(1735689599000L, -300) == "18:59", "a clock west")
+}
+
+// ---- shape_conform.pion as it was (`Walked`, names compared): the walk the fast one is held to
+
+/// What walking a value made: the value, a word of an open set not known (`Unknown`: what holds it is left out), or a
+/// value of the wrong type (`Wrong`).
+enum RsWalked {
+  Fits(base_codec::Json)
+  Unknown
+  Wrong
+}
+
+/// The integers' bounds, as `conform.ts` `INTS` has them.
+fn rs_ints(name : String) -> Option[(Double, Double)] {
+  let two63 = 9223372036854775808.0
+  let two64 = 18446744073709551616.0
+  match name {
+    "i64" => Some((-two63, two63))
+    "i32" => Some((-2147483648.0, 2147483647.0))
+    "u64" => Some((0.0, two64))
+    "u32" => Some((0.0, 4294967295.0))
+    "u16" => Some((0.0, 65535.0))
+    "u8" => Some((0.0, 255.0))
+    "usize" => Some((0.0, two64))
+    _ => None
+  }
+}
+
+/// `walk`: `v` as type `ty` sends it.
+fn rs_walk(v : base_codec::Json, ty : SchTy, tolerant : Bool) -> RsWalked {
+  match ty {
+    SchTy::Opt(inner) => {
+      if v is base_codec::Json::Null {
+        return RsWalked::Fits(base_codec::Json::Null)
+      }
+      match rs_walk(v, inner, tolerant) {
+        RsWalked::Wrong if tolerant => return RsWalked::Fits(base_codec::Json::Null)
+        RsWalked::Unknown => return RsWalked::Fits(base_codec::Json::Null)
+        other => return other
+      }
+    }
+    SchTy::Vec(inner) =>
+    match v {
+      base_codec::Json::Arr(xs) => {
+        let n = xs.length()
+        if n == 0 {
+          return RsWalked::Fits(v)
+        }
+        match inner {
+          SchTy::Prim("String") | SchTy::Kind(1) => {
+            let mut all_ok = true
+            for i in 0..<n {
+              if !(xs[i] is base_codec::Json::Str(_)) {
+                all_ok = false
+                break
+              }
+            }
+            if all_ok {
+              return RsWalked::Fits(v)
+            }
+          }
+          SchTy::Prim("f64") | SchTy::Prim("f32") | SchTy::Kind(3) => {
+            let mut all_ok = true
+            for i in 0..<n {
+              if !(xs[i] is base_codec::Json::Num(_, _)) {
+                all_ok = false
+                break
+              }
+            }
+            if all_ok {
+              return RsWalked::Fits(v)
+            }
+          }
+          _ => ()
+        }
+        // (made only from the first item that walks to other than itself: a list each of whose items does is itself)
+        let mut out : Option[Array[base_codec::Json]] = None
+        for i in 0..<n {
+          match rs_walk(xs[i], inner, tolerant) {
+            RsWalked::Fits(x) =>
+            match out {
+              Some(o) => o.push(x)
+              None =>
+              if !physical_equal(x, xs[i]) {
+                let o : Array[base_codec::Json] = Array::with_capacity(n)
+                for k in 0..<i {
+                  o.push(xs[k])
+                }
+                o.push(x)
+                out = Some(o)
+              }
+            }
+            RsWalked::Wrong if !tolerant => return RsWalked::Wrong
+            _ =>
+            if out is None {
+              let o : Array[base_codec::Json] = Array::with_capacity(n)
+              for k in 0..<i {
+                o.push(xs[k])
+              }
+              out = Some(o)
+            }
+          }
+        }
+        return match out {
+          Some(o) => RsWalked::Fits(base_codec::json_arr(o))
+          None => RsWalked::Fits(v)
+        }
+      }
+      _ => return RsWalked::Wrong
+    }
+    SchTy::Tuple(ts) =>
+    match v {
+      base_codec::Json::Arr(xs) => {
+        if xs.length() != ts.length() {
+          return RsWalked::Wrong
+        }
+        let out : Array[base_codec::Json] = Array::with_capacity(ts.length())
+        for i in 0..<ts.length() {
+          match rs_walk(xs[i], ts[i], tolerant) {
+            RsWalked::Fits(x) => out.push(x)
+            other => return other
+          }
+        }
+        return RsWalked::Fits(base_codec::json_arr(out))
+      }
+      _ => return RsWalked::Wrong
+    }
+    SchTy::Map(inner) =>
+    match v {
+      base_codec::Json::Obj(fs) => {
+        if fs.length() == 0 {
+          return RsWalked::Fits(v)
+        }
+        let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length())
+        for i in 0..<fs.length() {
+          let (k, x) = fs[i]
+          match rs_walk(x, inner, tolerant) {
+            RsWalked::Fits(y) => base_codec::json_obj_set(out, k, y)
+            RsWalked::Unknown => ()
+            RsWalked::Wrong if tolerant => ()
+            RsWalked::Wrong => return RsWalked::Wrong
+          }
+        }
+        return RsWalked::Fits(base_codec::json_obj(out))
+      }
+      _ => return RsWalked::Wrong
+    }
+    SchTy::Prim(name) => rs_walk_prim(v, name)
+    SchTy::Named(name) => rs_walk_named(v, name, tolerant)
+    SchTy::Kind(k) => rs_walk_prim(v, rs_kind_name(k))
+    SchTy::Ref(id) => rs_walk_of(v, sh_by_id(id), tolerant)
+  }
+}
+
+fn rs_walk_prim(v : base_codec::Json, name : String) -> RsWalked {
+  match name {
+    "Value" => RsWalked::Fits(v)
+    "String" => match v { base_codec::Json::Str(_) => RsWalked::Fits(v); _ => RsWalked::Wrong }
+    "bool" => match v { base_codec::Json::Bool(_) => RsWalked::Fits(v); _ => RsWalked::Wrong }
+    "f64" | "f32" => match v { base_codec::Json::Num(_, _) => RsWalked::Fits(v); _ => RsWalked::Wrong }
+    "i64" => match v { base_codec::Json::Num(n, _) if n == n.floor() && n >= -9223372036854775808.0 && n <= 9223372036854775808.0 => RsWalked::Fits(v); _ => RsWalked::Wrong }
+    "u32" => match v { base_codec::Json::Num(n, _) if n == n.floor() && n >= 0.0 && n <= 4294967295.0 => RsWalked::Fits(v); _ => RsWalked::Wrong }
+    _ =>
+    match rs_ints(name) {
+      Some((lo, hi)) =>
+      match v {
+        base_codec::Json::Num(n, _) if n == n.floor() && n >= lo && n <= hi => RsWalked::Fits(v)
+        _ => RsWalked::Wrong
+      }
+      None => RsWalked::Wrong
+    }
+  }
+}
+
+fn rs_walk_named(v : base_codec::Json, name : String, tolerant : Bool) -> RsWalked {
+  rs_walk_of(v, shape_of(name), tolerant)
+}
+
+fn rs_walk_of(v : base_codec::Json, shape : Option[Shape], tolerant : Bool) -> RsWalked {
+  match shape {
+    None => RsWalked::Wrong
+    Some(Shape::Words(values, _, open)) =>
+    match v {
+      base_codec::Json::Str(s) => {
+        for i in 0..<values.length() {
+          if values[i] == s {
+            return RsWalked::Fits(v)
+          }
+        }
+        if open { RsWalked::Unknown } else { RsWalked::Wrong }
+      }
+      _ => RsWalked::Wrong
+    }
+    Some(Shape::Tagged(tag, content, variants)) =>
+    match v {
+      base_codec::Json::Obj(_) => {
+        let word = match base_codec::json_get(v, tag) {
+          Some(base_codec::Json::Str(s)) => s
+          _ => return RsWalked::Wrong
+        }
+        let mut found : Option[SchTy] = None
+        for i in 0..<variants.length() {
+          if variants[i].0 == word {
+            found = Some(variants[i].1)
+          }
+        }
+        let vty = match found {
+          Some(t) => t
+          None => return RsWalked::Wrong
+        }
+        let inner = match base_codec::json_get(v, content) {
+          Some(x) => x
+          None => return RsWalked::Wrong
+        }
+        match rs_walk(inner, vty, tolerant) {
+          RsWalked::Fits(x) => RsWalked::Fits(base_codec::json_obj([(tag, base_codec::json_str(word)), (content, x)]))
+          other => other
+        }
+      }
+      _ => RsWalked::Wrong
+    }
+    Some(Shape::Struct(fields, all_default)) =>
+    match v {
+      base_codec::Json::Obj(fs) => rs_walk_struct_of(v, fs, fields, all_default, tolerant)
+      _ => RsWalked::Wrong
+    }
+  }
+}
+
+/// `sh_walk_struct` of `v`, the object `fs` is: `v` itself where the walk would make it again (its keys the struct's,
+/// once each, in its order, each value walked to itself, none left out or put in), nothing made of it.
+fn rs_walk_struct_of(v : base_codec::Json, fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> RsWalked {
+  // A key below the next free slot is out of order, repeated or unknown (-1). Keep looking
+  // for the highest field present so missing trailing fields need no space in the general walk.
+  let mut limit = 0
+  let mut ordered = true
+  for i in 0..<fs.length() {
+    let j = sh_field_at(fields, fs[i].0, limit)
+    if j < limit {
+      ordered = false
+    } else {
+      limit = j + 1
+    }
+  }
+  if ordered {
+    return rs_walk_struct_ordered(v, fs, fields, all_default, tolerant)
+  }
+  let nf = fields.length()
+  let found : Array[Option[base_codec::Json]] = Array::with_capacity(limit)
+  for _ in 0..<limit {
+    found.push(None)
+  }
+  let mut guess = 0
+  for i in 0..<fs.length() {
+    let (k, x) = fs[i]
+    let j = sh_field_at(fields, k, guess)
+    if j < 0 { continue }
+    guess = j + 1
+    if found[j].is_none() {
+      found[j] = Some(x)
+    }
+  }
+  // (every field there walked, in place; of those that do not fit, the one whose name sorts first is what the struct
+  // says)
+  let mut failed : Option[(String, RsWalked)] = None
+  for j in 0..<limit {
+    match found[j] {
+      None => ()
+      Some(x) =>
+      match rs_walk(x, fields[j].ty, tolerant) {
+        RsWalked::Fits(y) => {
+          if !physical_equal(y, x) {
+            found[j] = Some(y)
+          }
+        }
+        other => {
+          found[j] = None
+          let name = fields[j].name
+          match failed {
+            Some((first, _)) if first < name => ()
+            _ => failed = Some((name, other))
+          }
+        }
+      }
+    }
+  }
+  match failed {
+    Some((_, other)) => return other
+    None => ()
+  }
+  // Even past the last input field, a default, a null or a required field can change the result.
+  let mut out_cap = 0
+  for j in 0..<nf {
+    if !fields[j].skip_none {
+      out_cap += 1
+    } else if j < limit {
+      match found[j] {
+        Some(base_codec::Json::Null) | None => ()
+        Some(_) => out_cap += 1
+      }
+    }
+  }
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(out_cap)
+  for j in 0..<nf {
+    match if j < limit { found[j] } else { None } {
+      Some(base_codec::Json::Null) => if fields[j].skip_none { continue } else { out.push((fields[j].name, base_codec::Json::Null)) }
+      Some(y) => out.push((fields[j].name, y))
+      None => {
+        if fields[j].skip_none && !fields[j].dflt && !all_default {
+          match fields[j].ty {
+            SchTy::Opt(_) => continue
+            _ => return RsWalked::Wrong
+          }
+        }
+        let value = if fields[j].dflt || all_default {
+          sch_default(fields[j].ty)
+        } else {
+          match fields[j].ty {
+            SchTy::Opt(_) => base_codec::Json::Null
+            _ => return RsWalked::Wrong
+          }
+        }
+        match value {
+          base_codec::Json::Null => if fields[j].skip_none { continue }
+          _ => ()
+        }
+        out.push((fields[j].name, value))
+      }
+    }
+  }
+  RsWalked::Fits(base_codec::json_obj(out))
+}
+
+/// `rs_walk_struct_of` where the object's keys are each a field of the struct, in the struct's order, once (what the
+/// core sends, as each shape lays it out): the same answer, of one pass over the fields beside the object's, nothing
+/// kept of each field found (the general walk's `found`) and nothing made while each walks to itself.
+fn rs_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> RsWalked {
+  let nf = fields.length()
+  // (what is made once one field does not walk to itself, the fields before it as they were; `p` the next of the
+  // object's keys)
+  let mut out : Option[Array[(String, base_codec::Json)]] = None
+  let mut failed : Option[(String, RsWalked)] = None
+  let mut missing = false
+  let mut p = 0
+  for j in 0..<nf {
+    if p < fs.length() && fs[p].0 == fields[j].name {
+      let x = fs[p].1
+      match rs_walk(x, fields[j].ty, tolerant) {
+        RsWalked::Fits(y) => {
+          let left_out = fields[j].skip_none && y is base_codec::Json::Null
+          if out is None && (left_out || !physical_equal(y, x)) {
+            out = Some(sh_out_upto(fs, p, fields, j, all_default))
+          }
+          match out {
+            Some(o) => if !left_out { o.push((fields[j].name, y)) }
+            None => ()
+          }
+        }
+        other =>
+        match failed {
+          Some((first, _)) if first < fields[j].name => ()
+          _ => failed = Some((fields[j].name, other))
+        }
+      }
+      p += 1
+    } else {
+      // (left out as it is: an option of no default; anything else absent puts a value in or refuses)
+      if !fields[j].dflt && !all_default && fields[j].skip_none && fields[j].ty is SchTy::Opt(_) {
+        continue
+      }
+      if out is None {
+        out = Some(sh_out_upto(fs, p, fields, j, all_default))
+      }
+      match out {
+        Some(o) =>
+        if fields[j].dflt || all_default {
+          let value = sch_default(fields[j].ty)
+          if !(fields[j].skip_none && value is base_codec::Json::Null) {
+            o.push((fields[j].name, value))
+          }
+        } else {
+          match fields[j].ty {
+            SchTy::Opt(_) => if !fields[j].skip_none { o.push((fields[j].name, base_codec::Json::Null)) }
+            _ => missing = true
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  match failed {
+    Some((_, other)) => return other
+    None => ()
+  }
+  if missing {
+    return RsWalked::Wrong
+  }
+  match out {
+    Some(o) => RsWalked::Fits(base_codec::json_obj(o))
+    None => RsWalked::Fits(v)
+  }
+}
+
+/// `conformTy`: `value` through shape `ty`, or none where it does not fit (an unknown word with nothing to leave out
+/// does not fit either). Wire output can omit malformed optional values and collection items, like `onDrop`.
+fn rs_conform_ty(ty : SchTy, value : base_codec::Json, tolerant : Bool = false) -> Option[base_codec::Json] {
+  match rs_walk(value, ty, tolerant) {
+    RsWalked::Fits(x) => Some(x)
+    _ => None
+  }
+}
+
+/// `asShaped`: `value` through struct `name`, an object, or none.
+fn rs_as_shaped(name : String, value : base_codec::Json, tolerant : Bool = false) -> base_codec::Json {
+  match rs_conform_ty(SchTy::Named(name), value, tolerant=tolerant) {
+    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => base_codec::Json::Null
+  }
+}
+
+/// Does not allocate conformed JSON tree; equivalent to `cj_is_obj(rs_as_shaped(name, value, tolerant=tolerant))`.
+/// Returns: 0 = Fits, 1 = Unknown (open word omitted by enclosing Opt/Vec/Map), 2 = Wrong.
+fn rs_check(v : base_codec::Json, ty : SchTy, tolerant : Bool) -> Int {
+  match ty {
+    SchTy::Opt(inner) => {
+      if v is base_codec::Json::Null { return 0 }
+      let r = rs_check(v, inner, tolerant)
+      if r == 1 || (r == 2 && tolerant) { 0 } else { r }
+    }
+    SchTy::Vec(inner) =>
+    match v {
+      base_codec::Json::Arr(xs) => {
+        for i in 0..<xs.length() {
+          if rs_check(xs[i], inner, tolerant) == 2 && !tolerant { return 2 }
+        }
+        0
+      }
+      _ => 2
+    }
+    SchTy::Tuple(ts) =>
+    match v {
+      base_codec::Json::Arr(xs) => {
+        if xs.length() != ts.length() { return 2 }
+        for i in 0..<ts.length() {
+          let r = rs_check(xs[i], ts[i], tolerant)
+          if r != 0 { return r }
+        }
+        0
+      }
+      _ => 2
+    }
+    SchTy::Map(inner) =>
+    match v {
+      base_codec::Json::Obj(fs) => {
+        for i in 0..<fs.length() {
+          if rs_check(fs[i].1, inner, tolerant) == 2 && !tolerant { return 2 }
+        }
+        0
+      }
+      _ => 2
+    }
+    SchTy::Prim(name) =>
+    match rs_walk_prim(v, name) {
+      RsWalked::Fits(_) => 0
+      _ => 2
+    }
+    SchTy::Named(name) => rs_check_named(v, name, tolerant)
+    SchTy::Kind(k) =>
+    match rs_walk_prim(v, rs_kind_name(k)) {
+      RsWalked::Fits(_) => 0
+      _ => 2
+    }
+    SchTy::Ref(id) => rs_check_of(v, sh_by_id(id), tolerant)
+  }
+}
+
+fn rs_check_named(v : base_codec::Json, name : String, tolerant : Bool) -> Int {
+  rs_check_of(v, shape_of(name), tolerant)
+}
+
+fn rs_check_of(v : base_codec::Json, shape : Option[Shape], tolerant : Bool) -> Int {
+  match shape {
+    None => 2
+    Some(Shape::Words(values, _, open)) =>
+    match v {
+      base_codec::Json::Str(s) => {
+        for i in 0..<values.length() {
+          if values[i] == s { return 0 }
+        }
+        if open { 1 } else { 2 }
+      }
+      _ => 2
+    }
+    Some(Shape::Tagged(tag, content, variants)) =>
+    match v {
+      base_codec::Json::Obj(_) => {
+        let word = match base_codec::json_get(v, tag) {
+          Some(base_codec::Json::Str(s)) => s
+          _ => return 2
+        }
+        let mut found : Option[SchTy] = None
+        for i in 0..<variants.length() {
+          if variants[i].0 == word { found = Some(variants[i].1) }
+        }
+        let vty = match found {
+          Some(t) => t
+          None => return 2
+        }
+        match base_codec::json_get(v, content) {
+          Some(inner) => rs_check(inner, vty, tolerant)
+          None => 2
+        }
+      }
+      _ => 2
+    }
+    Some(Shape::Struct(fields, all_default)) =>
+    match v {
+      base_codec::Json::Obj(fs) => rs_check_struct(fs, fields, all_default, tolerant)
+      _ => 2
+    }
+  }
+}
+
+fn rs_check_struct(fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Int {
+  let nf = fields.length()
+  let seen : Array[Bool] = Array::with_capacity(nf)
+  for _ in 0..<nf { seen.push(false) }
+  let mut guess = 0
+  let mut failed_code = 0
+  let mut failed_name = ""
+  for i in 0..<fs.length() {
+    let (k, x) = fs[i]
+    let j = sh_field_at(fields, k, guess)
+    if j < 0 { continue }
+    guess = j + 1
+    if seen[j] { continue }
+    seen[j] = true
+    let r = rs_check(x, fields[j].ty, tolerant)
+    if r != 0 {
+      let fname = fields[j].name
+      if failed_code == 0 || fname < failed_name {
+        failed_code = r
+        failed_name = fname
+      }
+    }
+  }
+  if failed_code != 0 { return failed_code }
+  if !all_default {
+    for j in 0..<nf {
+      if !seen[j] && !fields[j].dflt && !(fields[j].ty is SchTy::Opt(_)) {
+        return 2
+      }
+    }
+  }
+  0
+}
+
+/// Whether `value` conforms to object shape `name` (exact same boolean as `cj_is_obj(rs_as_shaped(name, value, tolerant))`,
+/// without allocating the conformed JSON tree).
+fn rs_conforms_shape(name : String, value : base_codec::Json, tolerant : Bool = false) -> Bool {
+  match shape_of(name) {
+    Some(Shape::Struct(fields, all_default)) =>
+    match value {
+      base_codec::Json::Obj(fs) => rs_check_struct(fs, fields, all_default, tolerant) == 0
+      _ => false
+    }
+    Some(Shape::Tagged(_, _, _)) => rs_check_named(value, name, tolerant) == 0
+    _ => false
+  }
+}
+
+// ---- present_times.pion's `times` as it was (`cj_with` a field at a time)
+
+/// The fields `times` says in words: kept in seconds (still.fail cloud's) and in milliseconds (the station's).
+fn rt_time_kind(k : String) -> Int {
+  if k == "created_at" || k == "expires_at" || k == "used_at" || k == "last_used_at" || k == "revoked_at" || k == "last_seen" ||
+  k == "lastSeen" || k == "updated_at" || k == "delivered_at" || k == "added_at" {
+    1
+  } else if k == "createdAt" || k == "lastActiveAt" || k == "lastUsedAt" || k == "checkedAt" || k == "resetsAt" || k == "seenAt" || k == "nextTryAt" {
+    2
+  } else {
+    0
+  }
+}
+
+/// `times`: every time in a value in words beside it (copy-on-write: unchanged subtrees return by reference).
+fn rt_present_times(value : base_codec::Json, c : PresentClock) -> base_codec::Json {
+  match value {
+    base_codec::Json::Arr(xs) => {
+      let mut out : Option[Array[base_codec::Json]] = None
+      for i in 0..<xs.length() {
+        let orig = xs[i]
+        let next = match orig {
+          base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => rt_present_times(orig, c)
+          _ => orig
+        }
+        if !physical_equal(next, orig) {
+          let arr = match out {
+            Some(a) => a
+            None => {
+              let a = xs.copy()
+              out = Some(a)
+              a
+            }
+          }
+          arr[i] = next
+        }
+      }
+      match out {
+        Some(arr) => base_codec::json_arr(arr)
+        None => value
+      }
+    }
+    base_codec::Json::Obj(from) => rt_times_obj(value, from, c)
+    _ => value
+  }
+}
+
+fn rt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)], c : PresentClock) -> base_codec::Json {
+  let n = from.length()
+  let mut has_windows = false
+  let mut has_state = false
+  let mut has_machines = false
+  let mut reauth_at : Double = 0.0
+  let mut out : Option[Array[(String, base_codec::Json)]] = None
+  let mut stamps : Option[Array[(String, base_codec::Json)]] = None
+  let mut drop_scoped = false
+  let mut windows_arr_checked = false
+  let mut windows_is_arr = false
+  for i in 0..<n {
+    if from[i].0 == "windows" {
+      has_windows = true
+    } else if from[i].0 == "state" {
+      has_state = true
+    } else if from[i].0 == "machines" {
+      has_machines = true
+    }
+    if drop_scoped && from[i].0 == "scoped" {
+      continue
+    }
+    match from[i].1 {
+      base_codec::Json::Num(num, _) => {
+        if num > 0.0 {
+          if from[i].0 == "reauthAt" {
+            reauth_at = num
+          }
+          let kind = rt_time_kind(from[i].0)
+          if kind != 0 {
+            let st = match stamps {
+              Some(s) => s
+              None => {
+                let s : Array[(String, base_codec::Json)] = []
+                stamps = Some(s)
+                s
+              }
+            }
+            base_codec::json_obj_set(st, from[i].0, present_stamp(if kind == 1 { num * 1000.0 } else { num }, c))
+          }
+        }
+        continue
+      }
+      base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => ()
+      _ => continue
+    }
+    let key = from[i].0
+    let v = from[i].1
+    if key == "windows" {
+      if !windows_arr_checked {
+        windows_arr_checked = true
+        windows_is_arr = pt_is_arr(base_codec::json_obj_get(from, "windows"))
+      }
+      if windows_is_arr && (pt_any_used(v) || pt_any_used(cj_at(obj, "scoped"))) {
+        let all = cj_arr_of(v)
+        let list : Array[base_codec::Json] = []
+        for j in 0..<all.length() {
+          list.push(all[j])
+        }
+        let scoped = cj_arr(obj, "scoped")
+        for j in 0..<scoped.length() {
+          list.push(scoped[j])
+        }
+        let arr = match out {
+          Some(a) => a
+          None => {
+            let a = from.copy()
+            out = Some(a)
+            a
+          }
+        }
+        base_codec::json_obj_set(arr, key, base_codec::json_arr(pt_windows(list, c)))
+        drop_scoped = true
+      } else {
+        let next = rt_present_times(v, c)
+        if !physical_equal(next, v) {
+          let arr = match out {
+            Some(a) => a
+            None => {
+              let a = from.copy()
+              out = Some(a)
+              a
+            }
+          }
+          arr[i] = (key, next)
+        }
+      }
+    } else if key == "scoped" {
+      if !windows_arr_checked {
+        windows_arr_checked = true
+        windows_is_arr = pt_is_arr(base_codec::json_obj_get(from, "windows"))
+      }
+      if !windows_is_arr {
+        let next = rt_present_times(v, c)
+        if !physical_equal(next, v) {
+          let arr = match out {
+            Some(a) => a
+            None => {
+              let a = from.copy()
+              out = Some(a)
+              a
+            }
+          }
+          arr[i] = (key, next)
+        }
+      }
+    } else if key != "time" {
+      let next = rt_present_times(v, c)
+      if !physical_equal(next, v) {
+        let arr = match out {
+          Some(a) => a
+          None => {
+            let a = from.copy()
+            out = Some(a)
+            a
+          }
+        }
+        arr[i] = (key, next)
+      }
+    }
+  }
+  let mut map = match out {
+    Some(arr) =>
+    if drop_scoped {
+      let kept : Array[(String, base_codec::Json)] = []
+      for i in 0..<arr.length() {
+        if arr[i].0 != "scoped" {
+          kept.push(arr[i])
+        }
+      }
+      base_codec::json_obj(kept)
+    } else {
+      base_codec::json_obj(arr)
+    }
+    None => obj
+  }
+  if reauth_at > 0.0 && !has_state && c.now > 0L {
+    map = cj_with(map, "reauthText", base_codec::json_str(reauth_text(reauth_at, c)))
+    map = cj_with(map, "reauthShort", base_codec::json_str(reauth_short(reauth_at, c)))
+  }
+  if has_windows && has_state {
+    match cj_get(map, "credits") {
+      Some(base_codec::Json::Obj(cf)) => map = cj_with(map, "creditsText", base_codec::json_str(views::credits_text(base_codec::Json::Obj(cf), c.lang)))
+      _ => ()
+    }
+    match pt_u64(cj_get(map, "resetCount")) {
+      Some(count) => {
+        let expiries = cj_at(map, "resetExpiries")
+        map = cj_with(map, "resetText", base_codec::json_str(pt_resets_text(count, expiries, c)))
+        let kinds : Array[base_codec::Json] = []
+        match cj_get(map, "resets") {
+          Some(base_codec::Json::Arr(rs)) => {
+            for j in 0..<rs.length() {
+              if cj_is_obj(rs[j]) {
+                kinds.push(rs[j])
+              }
+            }
+          }
+          _ =>
+          if count > 0.0 {
+            let one : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str("credit")), ("left", pt_num(count))]
+            match cj_get(map, "resetExpiries") {
+              Some(e) => one.push(("expiries", e))
+              None => ()
+            }
+            one.push(("usable", base_codec::json_bool(true)))
+            kinds.push(base_codec::json_obj(one))
+          }
+        }
+        let shown : Array[base_codec::Json] = []
+        for j in 0..<kinds.length() {
+          shown.push(pt_present_reset(kinds[j], c))
+        }
+        map = cj_with(map, "resets", base_codec::json_arr(shown))
+      }
+      None => ()
+    }
+    // (a Colab account's machines running now; none told by a station from before, or of another provider: found in
+    // the walk of its keys above, so a quota without them looks for nothing)
+    if has_machines {
+      match cj_get(map, "machines") {
+        Some(base_codec::Json::Arr(ms)) => {
+          let checked_at = cj_num(map, "checkedAt")
+          let shown : Array[base_codec::Json] = []
+          for j in 0..<ms.length() {
+            if cj_is_obj(ms[j]) {
+              shown.push(pt_present_machine(ms[j], checked_at, c.lang))
+            }
+          }
+          map = cj_with(map, "machines", base_codec::json_arr(shown))
+        }
+        _ => ()
+      }
+    }
+  }
+  match stamps {
+    Some(st) => {
+      let merged = match cj_get(map, "time") {
+        Some(base_codec::Json::Obj(had)) => {
+          let merged_fields = had.copy()
+          for j in 0..<st.length() {
+            base_codec::json_obj_set(merged_fields, st[j].0, st[j].1)
+          }
+          base_codec::json_obj(merged_fields)
+        }
+        _ => base_codec::json_obj(st)
+      }
+      map = cj_with(map, "time", merged)
+    }
+    None => ()
+  }
+  map
+}
+
+// ---- format_view.pion's clocks as they were
+
+/// `format_view.pion`'s clocks as they were written (`pad2` and `+`): what the one-string writers are held to.
+fn rf_pad2(n : Int) -> String {
+  if n < 10 {
+    "0" + n.to_string()
+  } else {
+    n.to_string()
+  }
+}
+
+fn rf_clock(ms : Int64, off : Int) -> String {
+  let (_, _, _, _, h, m) = views::local_parts(ms, off)
+  rf_pad2(h) + ":" + rf_pad2(m)
+}
+
+fn rf_date_clock(ms : Int64, off : Int, lang : String) -> String {
+  let (_, month, day, _, h, m) = views::local_parts(ms, off)
+  i18n::tr(lang, "core-logic.format.date_time", args=[("date", views::format_month_day(month, day, lang)), ("time", rf_pad2(h) + ":" + rf_pad2(m))])
+}
+
+fn rf_absolute(ms : Int64, off : Int) -> String {
+  let (_, month, day, _, h, m) = views::local_parts(ms, off)
+  let s = views::rem_euclid(views::floor_div(ms, 1000L), 60L).to_int()
+  month.to_string() + "/" + day.to_string() + " " + rf_pad2(h) + ":" + rf_pad2(m) + ":" + rf_pad2(s)
+}
+
+fn rf_round_half_away(v : Double) -> Int64 {
+  if v < 0.0 {
+    -((-v + 0.5).floor().to_int64())
+  } else {
+    (v + 0.5).floor().to_int64()
+  }
+}
+
+fn rf_relative(ms : Int64, now_ms : Int64, off : Int, lang : String) -> String {
+  let seconds = rf_round_half_away((now_ms - ms).to_double() / 1000.0)
+  if seconds < 45L {
+    return i18n::tr(lang, "core-logic.format.ago.now")
+  }
+  let minutes = rf_round_half_away(seconds.to_double() / 60.0)
+  if minutes < 60L {
+    return i18n::tr(lang, "core-logic.format.ago.minutes", args=[("n", minutes.to_string())])
+  }
+  let hours = rf_round_half_away(minutes.to_double() / 60.0)
+  if hours < 24L {
+    return i18n::tr(lang, "core-logic.format.ago.hours", args=[("n", hours.to_string())])
+  }
+  let (_, month, day, _, _, _) = views::local_parts(ms, off)
+  let time_s = rf_clock(ms, off)
+  if views::local_day(now_ms, off) - views::local_day(ms, off) == 1L {
+    return i18n::tr(lang, "core-logic.format.ago.yesterday", args=[("time", time_s)])
+  }
+  i18n::tr(lang, "core-logic.format.date_time", args=[("date", views::format_month_day(month, day, lang)), ("time", time_s)])
+}

@@ -6,6 +6,7 @@ import "readops_core"
 import "sql_db"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn rbp_cc_mark_ready(db : sql_db::Db, session : String) -> Unit {
   debug_assert(
@@ -17,7 +18,7 @@ fn rbp_cc_mark_ready(db : sql_db::Db, session : String) -> Unit {
   )
 }
 
-test "reader-batch-perf: snapshot schema cache deduplicates sqlite_master and invalidates on DDL or snapshot exit" {
+test "reader-batch-perf: kept schema reads sqlite_master once per cookie, across snapshots, and never past own DDL" {
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
 
@@ -60,8 +61,20 @@ test "reader-batch-perf: snapshot schema cache deduplicates sqlite_master and in
     },
   )
   debug_assert(snap_res.is_ok(), "read_snapshot_err ok")
-  // 3 distinct keys queried 10 times each -> exactly 3 sqlite_master queries.
-  debug_assert(master_hits == 3, "expected 3 sqlite_master hits in snapshot, got " + master_hits.to_string())
+  // 3 distinct keys queried 10 times each -> sqlite_master's names read whole once, the view's SQL once.
+  debug_assert(master_hits == 2, "expected 2 sqlite_master hits in snapshot, got " + master_hits.to_string())
+  // The next snapshot, the cookie as it was: none.
+  master_hits = 0
+  let again = db.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> String { e.message },
+    fn() -> Result[Unit, String] {
+      match (db.has_schema("index", "entries_edits"), db.sqlite_master_sql("view", "merged")) {
+        (Ok(true), Ok(Some(_))) => Ok(())
+        _ => Err("kept schema answered otherwise")
+      }
+    },
+  )
+  debug_assert(again.is_ok() && master_hits == 0, "expected no sqlite_master hit in the next snapshot, got " + master_hits.to_string())
 
   // Outside snapshot, creating a new table must be visible immediately (no stale cross-snapshot cache).
   debug_assert(db.exec("CREATE TABLE does_not_exist_yet(id INTEGER PRIMARY KEY)").is_ok(), "create table")
@@ -79,8 +92,9 @@ test "reader-batch-perf: snapshot schema cache deduplicates sqlite_master and in
       if db.has_schema("table", "in_tx_table").unwrap_or(true) {
         return Err("expected cached absent before CREATE")
       }
-      if master_hits != 1 {
-        return Err("expected 1 hit before DDL, got " + master_hits.to_string())
+      // (kept since the DDL above moved the cookie and was read under it)
+      if master_hits != 0 {
+        return Err("expected no hit before DDL, got " + master_hits.to_string())
       }
       match db.exec("CREATE TABLE in_tx_table(x INTEGER)") {
         Ok(_) => ()
@@ -166,9 +180,7 @@ test "reader-batch-perf: snapshot schema cache deduplicates sqlite_master and in
 }
 
 test "reader-batch-perf: cc_missing_sessions matches cc_ready on bulk (>8) and overflow (>64 dispatch) paths" {
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
-  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  let db = mb_c_db()
 
   // 12 sessions: 0..5 complete & clean, 6 incomplete, 7 missing row, 8 dirty, 9 affected by dispatch, 10..11 complete & clean.
   let wanted : Array[base_codec::Json] = []
@@ -255,13 +267,12 @@ test "reader-batch-perf: cc_missing_sessions matches cc_ready on bulk (>8) and o
   db.close()
 }
 
-test "reader-batch-perf: bulk threads (>32) matches single thread_of byte-for-byte with O(1) queries" {
-  let base = "/tmp/host-sessions-rbp-threads-" + clock_monotonic_us().to_string()
+test "reader-batch-perf: bulk threads (>32) matches single thread_of byte-for-byte with O(1) queries" (w : World) {
+  host_shim::set_world(w)
+  let base = station_sys::tmpdir() + "/host-sessions-rbp-threads-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir")
   debug_assert(host_native::acquire_shell(base), "acquire_shell")
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
-  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  let db = mb_c_db()
 
   // Seed 40 threads (>32 threshold): mix of chat & slack, unread & read, edited messages, CC threads, letters.
   let tids : Array[Int64] = []
@@ -454,13 +465,12 @@ test "reader-batch-perf: bulk threads (>32) matches single thread_of byte-for-by
   let _ = station_sys::rmdir(base)
 }
 
-test "reader-batch-perf: bulk outflowChats (>16) uses O(1) queries for threads/sessions/turns/first_text" {
-  let base = "/tmp/host-sessions-rbp-outflow-" + clock_monotonic_us().to_string()
+test "reader-batch-perf: bulk outflowChats (>16) uses O(1) queries for threads/sessions/turns/first_text" (w : World) {
+  host_shim::set_world(w)
+  let base = station_sys::tmpdir() + "/host-sessions-rbp-outflow-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir")
   debug_assert(host_native::acquire_shell(base), "acquire_shell")
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
-  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  let db = mb_c_db()
   debug_assert(builders_index::outflow_install(db).is_ok(), "outflow_install")
   debug_assert(
     db.exec("INSERT OR REPLACE INTO outflow_chat_progress(id, cursor, last, done) VALUES(1, NULL, NULL, 1)").is_ok(),
@@ -603,13 +613,12 @@ test "reader-batch-perf: bulk outflowChats (>16) uses O(1) queries for threads/s
   let _ = station_sys::rmdir(base)
 }
 
-test "reader-batch-perf: long read history keeps VM steps bounded (no full-index unread or MAX(n) scan)" {
-  let base = "/tmp/host-sessions-rbp-longhist-" + clock_monotonic_us().to_string()
+test "reader-batch-perf: long read history keeps VM steps bounded (no full-index unread or MAX(n) scan)" (w : World) {
+  host_shim::set_world(w)
+  let base = station_sys::tmpdir() + "/host-sessions-rbp-longhist-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir")
   debug_assert(host_native::acquire_shell(base), "acquire_shell")
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
-  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  let db = mb_c_db()
 
   // Seed 40 visible threads x 300 already-read messages (12,000 read rows) + 1 unread message on thread 1.
   debug_assert(db.exec("BEGIN").is_ok(), "begin")
@@ -652,21 +661,15 @@ test "reader-batch-perf: long read history keeps VM steps bounded (no full-index
       "seed lh ts",
     )
     let count = if tid == 1 { 301 } else { 300 }
-    for n in 1..<(count + 1) {
-      debug_assert(
-        db.run(
-          "INSERT INTO entries(thread,n,kind,author_kind,author,text,at,ts) VALUES(?1,?2,'message','person','bob@example.com',?3,?4,?5)",
-          [
-            base_codec::json_int(tid),
-            base_codec::json_int(n),
-            base_codec::json_str("msg " + n.to_string()),
-            base_codec::json_int(2000 + n),
-            base_codec::json_str("lm-" + tid.to_string() + "-" + n.to_string()),
-          ],
-        ).is_ok(),
-        "seed lh entry",
-      )
-    }
+    debug_assert(
+      db.run(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?2) " +
+        "INSERT INTO entries(thread,n,kind,author_kind,author,text,at,ts) " +
+        "SELECT ?1, n, 'message', 'person', 'bob@example.com', 'msg ' || n, 2000 + n, 'lm-' || ?1 || '-' || n FROM seq",
+        [base_codec::json_int(tid), base_codec::json_int(count)],
+      ).is_ok(),
+      "seed lh entry",
+    )
     debug_assert(
       db.run(
         "INSERT OR REPLACE INTO thread_state(thread,last_n,said_n,person_n,letters) VALUES(?1,?2,?2,1,0)",
@@ -721,13 +724,12 @@ test "reader-batch-perf: long read history keeps VM steps bounded (no full-index
   let _ = station_sys::rmdir(base)
 }
 
-test "reader-batch-perf: adjacent Int64 (>2^53) thread IDs stay distinct in bulk threads parity" {
-  let base = "/tmp/host-sessions-rbp-i64-" + clock_monotonic_us().to_string()
+test "reader-batch-perf: adjacent Int64 (>2^53) thread IDs stay distinct in bulk threads parity" (w : World) {
+  host_shim::set_world(w)
+  let base = station_sys::tmpdir() + "/host-sessions-rbp-i64-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir")
   debug_assert(host_native::acquire_shell(base), "acquire_shell")
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
-  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  let db = mb_c_db()
 
   let id_a : Int64 = 9007199254740992L
   let id_b : Int64 = 9007199254740993L
@@ -827,13 +829,12 @@ test "reader-batch-perf: adjacent Int64 (>2^53) thread IDs stay distinct in bulk
   let _ = station_sys::rmdir(base)
 }
 
-test "reader-batch-perf: out-of-scope workspace rows and >20 CC rows are not materialized" {
-  let base = "/tmp/host-sessions-rbp-scope-" + clock_monotonic_us().to_string()
+test "reader-batch-perf: out-of-scope workspace rows and >20 CC rows are not materialized" (w : World) {
+  host_shim::set_world(w)
+  let base = station_sys::tmpdir() + "/host-sessions-rbp-scope-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir")
   debug_assert(host_native::acquire_shell(base), "acquire_shell")
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
-  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  let db = mb_c_db()
 
   // Seed 35 visible threads in WS1 + 20 CC slack threads attached to ws1-s-0.
   for i in 0..<35 {
@@ -869,6 +870,8 @@ test "reader-batch-perf: out-of-scope workspace rows and >20 CC rows are not mat
   }
   debug_assert(db.exec("DELETE FROM cc_session_dirty; DELETE FROM cc_order_dispatch;").is_ok(), "clean scope 1")
 
+  // (what sqlite_master holds read once before, as the connection keeps it after: sql_db schema.pion)
+  let _ = mb_c_read_ok(db, base, "threads", tvs_threads_args("WS1", false, None), "en")
   let mut base_rows = 0
   db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit { base_rows = base_rows + rows }))
   let raw_before = mb_c_read_ok(db, base, "threads", tvs_threads_args("WS1", false, None), "en")
@@ -907,9 +910,7 @@ test "reader-batch-perf: out-of-scope workspace rows and >20 CC rows are not mat
 }
 
 test "reader-batch-perf: first_text_batch and last_said_batch wrap readiness + read in a savepoint outside outer tx" {
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
-  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  let db = mb_c_db()
   debug_assert(
     db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at) VALUES(1,'slack:c1','C1','sp-1','ann@example.com',1000)", []).is_ok(),
     "seed sp thread",

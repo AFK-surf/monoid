@@ -1,0 +1,175 @@
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn batch_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn batch_stations(core : ClientCore, count : Int) -> Unit {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<count {
+    let id = i.to_string()
+    rows.push(base_codec::json_obj([("id", base_codec::json_str(id))]))
+    if i != 2 {
+      batch_ok(store::upsert_station_doc(core.db, CO_WS + "/" + id, "memory\nlastSeen", if i == 1 { "{" } else { (100 + i).to_string() }))
+    }
+  }
+  batch_ok(store::upsert_workspace(core.db, CO_WS, base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(CO_WS)), ("stations", base_codec::json_arr(rows))])), confirmed=Some(1000L)))
+}
+
+test "offline stations read last contact together and retry a failed list by key" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let fail = [false]
+  let calls : Array[String] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, op : String, _args : base_codec::Json, _body : Option[Bytes]) -> Unit { panic(op) },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let stmt = j_str(args, "sql")
+      if (stmt == store::sql_station_doc_one() || stmt == store::sql_station_doc_by_ws_kind()) && base_codec::json_stringify(args).contains("lastSeen") {
+        calls.push(stmt)
+        if fail[0] && stmt == store::sql_station_doc_by_ws_kind() { return shell::AskResult::Err(shell::ShellError::{ message: "injected read failure" }) }
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  seed_empty_account(s, "offline")
+  let db = batch_ok(store::open_account_db(sh, "offline")).db
+  let core = ClientCore::new(CO_WS, CO_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  batch_stations(core, 25)
+  let expected : Array[Option[Double]] = []
+  for i in 0..<25 { expected.push(core.station_last_seen("ws/" + i.to_string())) }
+  let memo = core.overview_cache.station_rows
+  memo.last_seen_kept.clear()
+  calls.clear()
+  let rows = core.station_infos(CO_WS, is_online=Some(fn(_ : String) -> Bool { false })).unwrap_or([])
+  co_must(rows.length() == 25 && calls == [store::sql_station_doc_by_ws_kind()], "one workspace query")
+  for i in 0..<25 {
+    co_must(rows[i].address == "ws/" + i.to_string() && rows[i].last_seen == expected[i], "values and order")
+  }
+  calls.clear()
+  batch_ok(store::upsert_station_doc(db, "ws/0", "memory\nlastSeen", "500"))
+  core.preload_station_last_seen(CO_WS, ["ws/0", "ws/0"])
+  co_must(core.station_last_seen("ws/0") == Some(500.0) && calls == [store::sql_station_doc_one()], "one missing key")
+  calls.clear()
+  fail[0] = true
+  core.preload_station_last_seen(CO_WS, ["ws/3", "ws/4"])
+  co_must(memo.last_seen_kept.get("ws/3").is_none() && core.station_last_seen("ws/3") == Some(103.0), "failure does not cache absence")
+  co_must(calls == [store::sql_station_doc_by_ws_kind(), store::sql_station_doc_one()], "retry by key")
+  s.dispose()
+}
+
+test "unread chat open reads the highest entry once while its generation holds" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  cosb_made(rt, s, "unread")
+  let core = cosb_core(rt, s, "unread")
+  let query = "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1"
+  let start = s.ran.length()
+  let page = co_chat(core, 19)
+  co_must(co_messages(page).length() > 0 && co_ran(s, start, query) == 0 && co_ran(s, start, store::SQL_CHAT_OPEN_HEAD_3) + co_ran(s, start, store::SQL_CHAT_OPEN_HEAD_4) == 1, "cold open maximum")
+  let h = ChatOpenHeld::new()
+  let db = core.db
+  let read = fn() -> Int { batch_ok(held_entry_max_read(db, Some(h), CO_ST, 19)) }
+  let before = s.ran.length()
+  co_must(read() == 30 && read() == 30 && co_ran(s, before, query) == 1, "held maximum")
+  co_must(h.last_entry_max(db, CO_ST, 18).is_none() && h.last_entry_max(db, "ws/b", 19).is_none(), "key")
+  let _ = batch_ok(db.run("DELETE FROM entry WHERE station = 'ws/a' AND thread = 19 AND n = 30"))
+  co_must(read() == 29 && co_ran(s, before, query) == 2, "write invalidates")
+  db.verified_tables.remove("station_fit")
+  co_must(read() == 29 && read() == 29 && co_ran(s, before, query) == 4, "untrusted")
+  s.dispose()
+}
+
+fn batch_rows(rows : Array[Array[base_codec::Json]]) -> String {
+  let values : Array[base_codec::Json] = []
+  for row in rows { values.push(base_codec::json_arr(row)) }
+  base_codec::json_stringify(base_codec::json_arr(values))
+}
+
+fn batch_md_state(batch : Bool) -> String {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, "trees")
+  let db = batch_ok(store::open_account_db(s.sh, "trees")).db
+  batch_ok(store::ensure_md_kept_counted(db))
+  let _ = batch_ok(db.run("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES ('md_kept', '')"))
+  if !batch { db.verified_tables.remove("md_kept") }
+  let md = store::MdStore::new(db, CO_ST)
+  for i in 0..<42 { md.put_prepared(i.to_string(), "[]", "7", 1L) }
+  let _ = batch_ok(md.flush_turn())
+  let start = s.ran.length()
+  for i in 0..<42 {
+    let time = if i % 2 == 0 { 90000000L } else { 91000000L }
+    for _j in 0..<2 { co_must(md.get(i.to_string(), time) == Some("[]"), "touch") }
+  }
+  let _ = batch_ok(md.flush_turn())
+  co_must(co_ran(s, start, "UPDATE md_kept SET used") == (if batch { 2 } else { 42 }), "one touch per time")
+  for i in 0..<36 { md.put_prepared("n" + i.to_string(), "[1]", "8", 2L, replaces=Some(i.to_string())) }
+  let before = s.ran.length()
+  let _ = batch_ok(md.flush_turn())
+  co_must(co_ran(s, before, "INSERT OR REPLACE INTO md_kept") == (if batch { 2 } else { 36 }), "32 and 4 rows")
+  co_must(co_ran(s, before, "DELETE FROM md_kept") == (if batch { 1 } else { 36 }), "replace")
+  md.put_prepared("x", "[]", "7", 2L)
+  md.put_prepared("y", "[3]", "9", 3L, replaces=Some("x"))
+  md.put_prepared("x", "[45]", "8", 4L, replaces=Some("n0"))
+  let _ = batch_ok(md.flush_turn())
+  let one = s.ran.length()
+  let _ = md.get("41", 200000000L)
+  md.put_prepared("z", "[123]", "9", 5L, replaces=Some("n1"))
+  let _ = batch_ok(md.flush_turn())
+  co_must(co_ran(s, one, store::sql_md_touch()) == 1 && co_ran(s, one, store::sql_md_drop()) == 1 && co_ran(s, one, store::sql_md_put()) == 1, "single writes")
+  let counts = batch_ok(db.all("SELECT id,bytes FROM log_bytes WHERE tbl='md_kept' ORDER BY id"))
+  let totals = batch_ok(db.all("SELECT of,sum(size) FROM md_kept GROUP BY of ORDER BY of"))
+  let rows = batch_ok(db.all("SELECT * FROM md_kept ORDER BY station,key"))
+  co_must(rows.length() == 43 && counts.length() == 3 && batch_rows(counts) == batch_rows(totals), "trigger bytes")
+  s.dispose()
+  batch_rows(rows)
+}
+
+test "Markdown batches preserve replacements, timestamps and trigger totals" {
+  co_must(batch_md_state(true) == batch_md_state(false), "all tree columns")
+}
+
+test "gap and tail repairs reuse the open's entry maximum through request scheduling" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  cosb_made(rt, s, "repairs")
+  let query = "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1"
+  for gap in [true, false] {
+    let core = cosb_core(rt, s, "repairs")
+    let slot = core.chat_open_slot_for(CO_ST, 19)
+    core.chat_open_sync.mark_slot_opened(slot)
+    let h = ChatOpenHeld::new()
+    let start = s.ran.length()
+    co_must(batch_ok(held_entry_max_read(core.db, Some(h), CO_ST, 19)) == 30, "read maximum")
+    let page = ChatPage::new(false)
+    let last = if gap { 28 } else { 30 }
+    page.entries = Some([(last, co_entry(last, 0, thread=19))])
+    page.has_gap = gap
+    if gap {
+      core.chat_gap_mend(CO_ST, 19, page, true, held=Some(h))
+      match slot.range_in_flight {
+        Some((lo, hi, _)) => co_must(lo == 29 && hi == 30, "missing range")
+        None => panic("gap not requested")
+      }
+    } else {
+      core.chat_tail_mend(CO_ST, 19, page, 31, true, held=Some(h))
+      match slot.after_in_flight {
+        Some((after, _)) => co_must(after == 30 && slot.pending_after_target == 31, "missing tail")
+        None => panic("tail not requested")
+      }
+    }
+    co_must(co_ran(s, start, query) == 1, "one maximum through repair")
+  }
+  s.dispose()
+}

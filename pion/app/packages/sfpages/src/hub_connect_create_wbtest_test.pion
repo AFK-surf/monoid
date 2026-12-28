@@ -1,0 +1,621 @@
+// A new connect Monoid Hub runs (hub_connect_create.pion), its steps gone through on the settings' made-up core with
+// the Hub alone to run it: how it runs (its route checked by hand, a station offline said so), Slack's workspace, its
+// app made and installed, its App-Level Token, added with all it was given; Feishu's own app checked before it is
+// added, on Lark's domain.
+
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+///|
+/// The Hub's answers: Slack's workspaces and apps (星火's app installed once `installed` says), an app made, an app
+/// checked, a connect added.
+fn hcc_answers(installed : Array[Bool]) -> (String, codec::Json) -> Option[Result[codec::Json, codec::Json]] {
+  fn(name, params) {
+    let p = Some(params)
+    if name == "connect.hubUpsert" { return Some(Ok(settings::obj([("id", settings::str("hub-new"))]))) }
+    if name != "connect.hubAdmin" { return None }
+    match settings::text(p, "action") {
+      "overview" => Some(Ok(settings::obj([
+        ("slackTeams", codec::Json::Array([settings::obj([("teamId", settings::str("T01")), ("name", settings::str("Willow Lab"))])])),
+        ("slackApps", codec::Json::Array(if installed[0] { [settings::obj([
+          ("appId", settings::str("A01")), ("name", settings::str("Maple Bot")), ("teamId", settings::str("T01")), ("installed", codec::Json::True),
+          ("links", settings::obj([("appToken", settings::str("https://api.slack.com/apps/A01/general"))])),
+        ])] } else { [] })),
+      ])))
+      "createApp" => Some(Ok(settings::obj([("app", settings::obj([("appId", settings::str("A01"))]))])))
+      "verify" => Some(Ok(settings::obj([("botName", settings::str("Maple Bot")), ("tenant", settings::obj([("name", settings::str("Willow Lab"))]))])))
+      _ => Some(Ok(settings::obj([])))
+    }
+  }
+}
+
+fn hcc_calls(calls : Array[(String, codec::Json)], name : String, action : String) -> Array[codec::Json] {
+  collections::arr_filter(cw_calls(calls, name), fn(c) { action == "" || settings::text(Some(c), "action") == action })
+}
+
+fn hcc_geometry(t : ui::Tester, at : String) -> Unit {
+  let faults = t.words_over_faults()
+  faults.extend(t.corner_faults())
+  faults.extend(t.gap_faults())
+  if faults != [] { panic(at + ": " + faults.join(" | ")) }
+}
+
+test "hub new connect: how it runs, routed by hand; Slack's workspace, app made, installed, its token; added with all of it" {
+  for w in [390.0, 1280.0] {
+    let calls : Array[(String, codec::Json)] = []
+    let installed = [false]
+    let t = cw_tester(w, [], true, [], calls, answers=hcc_answers(installed))
+    cw_add(t)
+    cw_next(t)
+    // (how it runs: its lead said once, its step's count, the allowlist on)
+    if t.find(sf::t("web-pages.connect.hub.runLead")).is_none() || t.find("1 / 4").is_none() { panic("how it runs first: " + cw_words(t)) }
+    if t.find(sf::t("web-pages.connects.wizard.hubNote")).is_some() { panic("the Hub's note said again") }
+    hcc_geometry(t, "how it runs")
+    // (stations checked by hand: each, one offline said so)
+    t.click(.Switch, label=sf::t("web-pages.connect.startsOnAuto"))
+    t.run_for(ui::move_most_ms)
+    if t.find("Willow").is_none() || t.find("Maple").is_none() || t.find(sf::t("core-views.station.offline_short")).is_none() { panic("the stations to check: " + cw_words(t)) }
+    hcc_geometry(t, "routed by hand")
+    // (Willow's row in the dialog: the list under it names Willow too)
+    guard t.find_last("Willow") is Some((wx, wy)) else { panic("Willow's row") }
+    t.tap(wx, wy)
+    t.frame()
+    cw_next(t)
+    // (Slack's workspace, read of the Hub as it opens)
+    if hcc_calls(calls, "connect.hubAdmin", "overview").length() != 1 { panic("its workspaces read") }
+    t.tap_text("Willow Lab")
+    t.frame()
+    cw_next(t)
+    t.tap_text(sf::t("web-pages.connect.createApp"))
+    t.run_for(ui::move_most_ms)
+    let made = hcc_calls(calls, "connect.hubAdmin", "createApp")
+    if made.length() != 1 { panic("its app made") }
+    let mp = settings::field(Some(made[0]), "params")
+    if settings::text(mp, "teamId") != "T01" || !settings::flag(mp, "socketMode") || !settings::text(mp, "redirectUri").ends_with("/slack/installed") { panic("made as asked") }
+    // (installed: its token filled in, added)
+    installed[0] = true
+    t.tap_text(sf::t("web-pages.connect.hub.checkInstall"))
+    t.run_for(ui::move_most_ms)
+    if t.find(sf::t("web-pages.connect.made.oauth")).is_some() { panic("installed: " + cw_words(t)) }
+    hcc_geometry(t, "installed")
+    t.tap_text("xapp-…")
+    t.type_text("xapp-1-A01")
+    t.frame()
+    t.tap_text(sf::t("web-pages.connect.addConnect"))
+    t.run_for(ui::move_most_ms)
+    let added = cw_calls(calls, "connect.hubUpsert")
+    if added.length() != 1 { panic("added once") }
+    let config = settings::field(Some(added[0]), "config")
+    if settings::flag(config, "autoStation") || settings::strings(config, "allowlist") != ["st1"] || settings::text(config, "kind") != "slack" ||
+    settings::text(settings::field(config, "bind"), "runtime") != "claude" || settings::text(config, "mode") != "multi-session" ||
+    settings::text(config, "installedAppId") != "A01" || settings::text(settings::field(config, "credentials"), "appToken") != "xapp-1-A01" ||
+    !settings::flag(config, "enabled") || settings::text(settings::field(config, "settings"), "botName") != "Maple Bot" {
+      panic("added with all it was given: " + added[0].stringify())
+    }
+    if sf::presenting() { panic("added: its page") }
+  }
+}
+
+test "hub new connect: Feishu's own app on Lark checked before it is added" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = cw_tester(1280.0, [], true, [], calls, answers=hcc_answers([false]))
+  cw_add(t)
+  t.tap_text(sf::t("web-pages.connect.feishu.name"))
+  t.run_for(ui::move_most_ms)
+  cw_next(t)
+  // (Feishu's ways of a session, its threads among them)
+  if t.find(sf::t("web-main.mode.feishu.multi.label")).is_none() || t.find("1 / 3").is_none() { panic("Feishu's: " + cw_words(t)) }
+  cw_next(t)
+  t.tap_text(sf::t("web-pages.connect.feishu.app"))
+  t.frame()
+  cw_next(t)
+  hcc_geometry(t, "its own app")
+  t.tap_text("cli_…")
+  t.type_text("cli_a1")
+  t.frame()
+  guard t.find_last("App Secret") is Some((x, y)) else { panic("its secret's field") }
+  t.tap(x, y + 40.0)
+  t.type_text("s3cret")
+  t.frame()
+  t.click(.Switch, label=sf::t("web-pages.connect.feishu.lark"))
+  t.frame()
+  t.tap_text(sf::t("web-pages.connect.feishu.verify"))
+  t.run_for(ui::move_most_ms)
+  let checked = hcc_calls(calls, "connect.hubAdmin", "verify")
+  if checked.length() != 1 || settings::text(Some(checked[0]), "kind") != "lark" { panic("checked on Lark") }
+  if t.find(sf::t("web-pages.connect.feishu.verified", args=[("bot", "Maple Bot"), ("tenant", "Willow Lab")])).is_none() { panic("who it is: " + cw_words(t)) }
+  if cw_calls(calls, "connect.hubUpsert").length() != 0 { panic("added before it was checked") }
+  t.tap_text(sf::t("web-pages.connect.addConnect"))
+  t.run_for(ui::move_most_ms)
+  let added = cw_calls(calls, "connect.hubUpsert")
+  if added.length() != 1 { panic("added once") }
+  let config = settings::field(Some(added[0]), "config")
+  if settings::text(config, "kind") != "lark" || !settings::flag(config, "autoStation") ||
+  settings::text(settings::field(config, "credentials"), "appId") != "cli_a1" || settings::text(settings::field(config, "credentials"), "appSecret") != "s3cret" ||
+  settings::text(settings::field(config, "settings"), "domain") != "lark" {
+    panic("added as checked: " + added[0].stringify())
+  }
+}
+
+test "hub connect page: its way of a session and its name changed at its revision, the rest of its settings kept" {
+  let writes : Array[codec::Json] = []
+  let t = setting_tester(.Connect("hub", "k1"), 1280.0, platform=0, mode="settings-connect-hub-hosted", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "connect.put" { panic("Hub sent a station write") }
+      if name == "connect.hubUpsert" {
+        writes.push(params)
+        done(Ok(settings::obj([])))
+        return
+      }
+      (s.call)(name, params, done)
+    } }
+  })
+  hcc_geometry(t, "its page")
+  guard t.find(sf::t("web-pages.connect.session")) is Some((x, y)) else { panic("its session's row") }
+  t.tap(x, y)
+  t.run_for(ui::move_most_ms)
+  t.tap_text(sf::t("web-main.mode.single.label"))
+  t.frame()
+  t.tap_text("改为单会话")
+  t.run_for(ui::move_most_ms)
+  if writes.length() != 1 { panic("its way written once") }
+  let p = Some(writes[0])
+  let config = settings::field(p, "config")
+  if settings::field(p, "revision") != Some(codec::Json::Number(3.0, None)) || settings::text(config, "mode") != "single-session" ||
+  !settings::flag(config, "requireMention") || settings::has(config, "bind") || settings::has(config, "settings") {
+    panic("its way alone: " + writes[0].stringify())
+  }
+  // (renamed from its ⋯)
+  t.click(.Button, label=sf::t("common.more"))
+  t.run_for(ui::move_most_ms)
+  t.tap_text(sf::t("web-pages.connect.hub.rename"))
+  t.run_for(ui::move_most_ms)
+  hcc_geometry(t, "its name")
+  t.tap_text(sf::t("common.save"))
+  t.frame()
+  if writes.length() != 1 { panic("its name unchanged is not written") }
+  guard t.find_last(sf::t("web-pages.connect.hub.name")) is Some((nx, ny)) else { panic("its name's field") }
+  t.tap(nx + 120.0, ny + 40.0)
+  t.type_text(" 2")
+  t.frame()
+  t.tap_text(sf::t("common.save"))
+  t.run_for(ui::move_most_ms)
+  if writes.length() != 2 { panic("its name written") }
+  let named = settings::field(Some(writes[1]), "config")
+  if settings::text(settings::field(named, "settings"), "botName") != "星火助手 2" || settings::has(named, "mode") || settings::has(named, "bind") {
+    panic("its name alone: " + writes[1].stringify())
+  }
+}
+
+test "hub connect page: where it starts and its credentials, each dialog laid out" {
+  for item in ["web-pages.connect.startsOn", "web-pages.connect.replaceToken"] {
+    let t = setting_tester(.Connect("hub", "k1"), 390.0, platform=2, mode="settings-connect-hub-hosted")
+    if item == "web-pages.connect.startsOn" {
+      t.tap_text(sf::t(item))
+    } else {
+      t.click(.Button, label=sf::t("common.more"))
+      t.run_for(ui::move_most_ms)
+      t.tap_text(sf::t(item))
+    }
+    t.run_for(ui::move_most_ms)
+    if !sf::presenting() { panic(item + " not open") }
+    hcc_geometry(t, item)
+  }
+}
+
+///|
+/// The station's row checked or not in the dialog (the list under it names the stations too).
+fn hcc_tap_last(t : ui::Tester, words : String) -> Unit {
+  guard t.find_last(words) is Some((x, y)) else { panic("missing " + words + ": " + cw_words(t)) }
+  t.tap(x, y)
+  t.run_for(ui::move_most_ms)
+}
+
+test "hub new connect: a check answered for tokens typed since, or answered empty, passes nothing" {
+  let calls : Array[(String, codec::Json)] = []
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = cw_tester(1280.0, [], true, [], calls, answers=hcc_answers([false]), holds=fn(name, params, done) {
+    if name == "connect.hubAdmin" && settings::text(Some(params), "action") == "verifySlackTokens" {
+      held.push(done)
+      return true
+    }
+    false
+  })
+  cw_add(t)
+  cw_next(t)
+  cw_next(t)
+  t.tap_text(sf::t("web-pages.connect.manualShort"))
+  t.run_for(ui::move_most_ms)
+  t.tap_text("xapp-…")
+  t.type_text("xapp-1")
+  t.tap_text("xoxb-…")
+  t.type_text("xoxb-1")
+  t.frame()
+  t.tap_text(sf::t("web-pages.connect.feishu.verify"))
+  t.frame()
+  // (typed again while it was checked: its answer let go of)
+  t.type_text("2")
+  t.frame()
+  held[0](Ok(settings::obj([("identity", settings::obj([("botName", settings::str("Maple Bot"))])), ("errors", codec::Json::Array([]))])))
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.connect.feishu.verifiedBot", args=[("bot", "Maple Bot")])).is_some() { panic("an old check passed what is typed now") }
+  // (checked again, answered empty: nothing passed, said so)
+  t.tap_text(sf::t("web-pages.connect.feishu.verify"))
+  t.frame()
+  held[1](Ok(settings::obj([])))
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.connect.addConnect")).is_some() || t.find(sf::t("web-pages.connect.hub.checkEmpty")).is_none() { panic("an empty answer passed: " + cw_words(t)) }
+  if cw_calls(calls, "connect.hubUpsert").length() != 0 { panic("added unchecked") }
+}
+
+test "hub new connect: answers come after its dialog closed do nothing, a scan begun then cancelled" {
+  let calls : Array[(String, codec::Json)] = []
+  let held : Array[(String, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let t = cw_tester(1280.0, [], true, [], calls, answers=hcc_answers([false]), holds=fn(name, params, done) {
+    let action = settings::text(Some(params), "action")
+    if name == "connect.hubAdmin" && (action == "register.start" || action == "createApp") {
+      held.push((action, done))
+      return true
+    }
+    false
+  })
+  // (Feishu's scan begun, the dialog closed before the Hub answered: what it began cancelled)
+  cw_add(t)
+  t.tap_text(sf::t("web-pages.connect.feishu.name"))
+  t.run_for(ui::move_most_ms)
+  cw_next(t)
+  cw_next(t)
+  cw_next(t)
+  t.tap_text(sf::t("common.cancel"))
+  t.run_for(3000.0)
+  t.frame()
+  if sf::presenting() { panic("closed") }
+  (held[0].1)(Ok(settings::obj([("id", settings::str("reg-late")), ("state", settings::str("waiting"))])))
+  t.run_for(ui::move_most_ms)
+  let cancelled = collections::arr_filter(hcc_calls(calls, "connect.hubAdmin", "register.cancel"), fn(c) {
+    settings::text(settings::field(Some(c), "params"), "id") == "reg-late"
+  })
+  if cancelled.length() != 1 { panic("the late scan cancelled: " + held.length().to_string() + " " + collections::arr_map(calls, fn(c) { c.0 + ":" + settings::text(Some(c.1), "action") }).join(",")) }
+  // (Slack's app made, the dialog closed before the Hub answered: nothing goes on, another dialog left standing)
+  cw_add(t)
+  cw_next(t)
+  cw_next(t)
+  t.tap_text("Willow Lab")
+  t.frame()
+  cw_next(t)
+  t.tap_text(sf::t("web-pages.connect.createApp"))
+  t.frame()
+  t.tap_text(sf::t("common.cancel"))
+  t.run_for(ui::move_most_ms)
+  cw_add(t)
+  let reads = hcc_calls(calls, "connect.hubAdmin", "overview").length()
+  (held[1].1)(Ok(settings::obj([("app", settings::obj([("appId", settings::str("A01"))]))])))
+  t.run_for(ui::move_most_ms)
+  if !sf::presenting() || t.find(sf::t("web-pages.connects.wizard.platformLead")).is_none() { panic("the new dialog closed or moved: " + cw_words(t)) }
+  if hcc_calls(calls, "connect.hubAdmin", "overview").length() != reads || t.find(sf::t("web-pages.connect.hub.installTitle")).is_some() { panic("went on after it closed") }
+}
+
+test "hub new connect: an app installed and left before its token, taken up again with its token alone" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = cw_tester(1280.0, [], true, [], calls, answers=hcc_answers([true]))
+  cw_add(t)
+  cw_next(t)
+  cw_next(t)
+  t.tap_text("Willow Lab")
+  t.frame()
+  cw_next(t)
+  // (offered, said installed)
+  let installed = sf::t("web-pages.cloud.slackInstalled.done", args=[("team", sf::t("web-pages.cloud.slackInstalled.workspace"))])
+  if t.find("Maple Bot").is_none() || t.find(installed).is_none() { panic("the installed app offered: " + cw_words(t)) }
+  t.tap_text("Maple Bot")
+  t.frame()
+  cw_next(t)
+  if t.find(sf::t("web-pages.connect.hub.madeOauth")).is_some() || t.find(installed).is_none() { panic("installed: " + cw_words(t)) }
+  t.tap_text("xapp-…")
+  t.type_text("xapp-1-A01")
+  t.frame()
+  t.tap_text(sf::t("web-pages.connect.addConnect"))
+  t.run_for(ui::move_most_ms)
+  let added = cw_calls(calls, "connect.hubUpsert")
+  if added.length() != 1 { panic("added once") }
+  let config = settings::field(Some(added[0]), "config")
+  if settings::text(config, "installedAppId") != "A01" || settings::text(settings::field(config, "credentials"), "appToken") != "xapp-1-A01" {
+    panic("taken up: " + added[0].stringify())
+  }
+  if hcc_calls(calls, "connect.hubAdmin", "createApp").length() != 0 { panic("made again") }
+}
+
+test "hub new connect: how it runs and an app made by hand laid out at 320 points in English at 1.3" {
+  let t = cw_tester(320.0, [], true, [], [], answers=hcc_answers([false]))
+  sf::set_language(Some("en"))
+  t.set_font_scale(1.3)
+  t.draw()
+  cw_add(t)
+  cw_next(t)
+  let faults = t.words_over_faults()
+  faults.extend(t.corner_faults())
+  faults.extend(t.gap_faults())
+  cw_next(t)
+  t.tap_text(sf::t("web-pages.connect.manualShort"))
+  t.run_for(ui::move_most_ms)
+  let manual = t.find(sf::t("web-pages.connect.hub.manualTitle")).is_some()
+  faults.extend(t.words_over_faults())
+  faults.extend(t.corner_faults())
+  faults.extend(t.gap_faults())
+  sf::set_language(None)
+  if !manual { panic("the app made by hand: " + cw_words(t)) }
+  if faults != [] { panic(faults.join(" | ")) }
+}
+
+test "hub new connect: an App-Level Token typed for an app made by hand never goes with an app made after" {
+  let calls : Array[(String, codec::Json)] = []
+  let installed = [false]
+  let t = cw_tester(1280.0, [], true, [], calls, answers=hcc_answers(installed))
+  cw_add(t)
+  cw_next(t)
+  cw_next(t)
+  t.tap_text(sf::t("web-pages.connect.manualShort"))
+  t.run_for(ui::move_most_ms)
+  t.tap_text("xapp-…")
+  t.type_text("xapp-old")
+  t.frame()
+  // (back to the workspace, an app made there and installed: its token asked anew)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  t.tap_text("Willow Lab")
+  t.frame()
+  cw_next(t)
+  t.tap_text(sf::t("web-pages.connect.createApp"))
+  t.run_for(ui::move_most_ms)
+  installed[0] = true
+  t.tap_text(sf::t("web-pages.connect.hub.checkInstall"))
+  t.run_for(ui::move_most_ms)
+  if t.find("xapp-…").is_none() { panic("its token asked anew: " + cw_words(t)) }
+  t.tap_text(sf::t("web-pages.connect.addConnect"))
+  t.run_for(ui::move_most_ms)
+  if cw_calls(calls, "connect.hubUpsert").length() != 0 { panic("added with the token of the app made by hand") }
+  t.tap_text("xapp-…")
+  t.type_text("xapp-new")
+  t.frame()
+  t.tap_text(sf::t("web-pages.connect.addConnect"))
+  t.run_for(ui::move_most_ms)
+  let added = cw_calls(calls, "connect.hubUpsert")
+  if added.length() != 1 || settings::text(settings::field(settings::field(Some(added[0]), "config"), "credentials"), "appToken") != "xapp-new" {
+    panic("added with its own token")
+  }
+}
+
+test "hub new connect: a bot made by scanning is Feishu's, Lark's switch of an own app left on before not carried" {
+  let calls : Array[(String, codec::Json)] = []
+  let base = hcc_answers([false])
+  let t = cw_tester(1280.0, [], true, [], calls, answers=fn(name, params) {
+    if name == "connect.hubAdmin" && settings::text(Some(params), "action") == "register.start" {
+      return Some(Ok(settings::obj([("id", settings::str("reg-1")), ("state", settings::str("done"))])))
+    }
+    if name == "connect.hubAdmin" && settings::text(Some(params), "action") == "register.complete" {
+      return Some(Ok(settings::obj([("connectId", settings::str("hub-new"))])))
+    }
+    base(name, params)
+  })
+  cw_add(t)
+  t.tap_text(sf::t("web-pages.connect.feishu.name"))
+  t.run_for(ui::move_most_ms)
+  cw_next(t)
+  cw_next(t)
+  t.tap_text(sf::t("web-pages.connect.feishu.app"))
+  t.frame()
+  cw_next(t)
+  t.click(.Switch, label=sf::t("web-pages.connect.feishu.lark"))
+  t.frame()
+  t.back()
+  t.run_for(ui::move_most_ms)
+  t.tap_text(sf::t("web-pages.connect.feishu.scan"))
+  t.frame()
+  cw_next(t)
+  let started = hcc_calls(calls, "connect.hubAdmin", "register.start")
+  let completed = hcc_calls(calls, "connect.hubAdmin", "register.complete")
+  if started.length() != 1 || settings::text(Some(started[0]), "kind") != "feishu" { panic("begun as Feishu's") }
+  if completed.length() != 1 { panic("completed once") }
+  let config = settings::field(Some(completed[0]), "params")
+  if settings::text(Some(completed[0]), "kind") != "feishu" || settings::text(config, "kind") != "feishu" || settings::text(settings::field(config, "settings"), "domain") != "feishu" {
+    panic("completed as Feishu's: " + completed[0].stringify())
+  }
+}
+
+test "hub new connect: its model one control of its route's, said reading or why not, none online its runtime alone" {
+  let said = signals::signal("waiting")
+  let calls : Array[(String, codec::Json)] = []
+  let t = cw_tester(1280.0, [], true, [], calls, answers=hcc_answers([false]), topics=fn(name, params, got) {
+    if name != "pick" { return got }
+    match said.get() {
+      "waiting" => sfbase::Topic::{ ..got, value: None }
+      "fault" => sfbase::Topic::{ ..got, value: None, error: Some(settings::obj([("message", settings::str("Willow could not be read"))])) }
+      // (none of its route online: no model to pick)
+      "none" =>
+      match got.value {
+        Some(codec::Json::Object(o)) => {
+          let v = o.copy()
+          v.set("options", codec::Json::Array([]))
+          sfbase::Topic::{ ..got, value: Some(codec::Json::Object(v)) }
+        }
+        _ => got
+      }
+      _ => got
+    }
+  })
+  let next_held = fn() {
+    cw_next(t)
+    t.find(sf::t("web-pages.connect.hub.runLead")).is_some()
+  }
+  cw_add(t)
+  cw_next(t)
+  // (not said yet: said so, no going on)
+  if t.find(sf::t("common.reading")).is_none() || !next_held() { panic("reading: " + cw_words(t)) }
+  // (a fault: said, no going on)
+  said.set("fault")
+  t.run_for(ui::move_most_ms)
+  if t.find("Willow could not be read").is_none() || !next_held() { panic("the fault: " + cw_words(t)) }
+  // (none online: its runtime alone, said why, going on with it)
+  said.set("none")
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.connect.hub.runtimesNone")).is_none() || t.query(.Button, label=sf::t("web-pages.connect.hub.runtime") + ": Claude Code").is_none() { panic("its runtime alone: " + cw_words(t)) }
+  hcc_geometry(t, "none online")
+  // (said: its route's models in one control, the panel's own)
+  said.set("said")
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.connect.hub.runtimesNone")).is_some() || t.query(.Button, label=sf::t("web-pages.connect.hub.runtime") + ": Claude Code").is_some() { panic("one control: " + cw_words(t)) }
+  hcc_geometry(t, "its control")
+  if next_held() { panic("going on once said") }
+}
+
+///|
+/// A Hub connect's model control as said in `mode`: as made up ("said"), none of its route online ("none"), or its
+/// route's stations moved on to another runtime and model ("moved"); each `of` asked of it noted in `asked`.
+fn hcc_pick_said(mode : signals::Signal[String], asked : Array[String]) -> (String, collections::OrderedMap[String, codec::Json], sfbase::Topic) -> sfbase::Topic {
+  fn(name, params, got) {
+    if name != "pick" { return got }
+    match params.get("of") {
+      Some(codec::Json::String(of)) => if !asked.contains(of) { asked.push(of) }
+      _ => ()
+    }
+    match (mode.get(), got.value) {
+      ("none", Some(codec::Json::Object(o))) => {
+        let v = o.copy()
+        v.set("options", codec::Json::Array([]))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(v)) }
+      }
+      ("moved", Some(codec::Json::Object(o))) => {
+        let v = o.copy()
+        v.set("value", settings::obj([("runtime", settings::str("codex")), ("model", settings::str("gpt-6.2-sol")), ("effort", settings::str("high"))]))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(v)) }
+      }
+      _ => got
+    }
+  }
+}
+
+///|
+/// Its first step gone on from as `first` says its model control, then the control said as `after` says while its app
+/// is taken up and it is added: the binding it was added with.
+fn hcc_bound_after(first : String, after : String) -> (codec::Json, String) {
+  let mode = signals::signal(first)
+  let asked : Array[String] = []
+  let calls : Array[(String, codec::Json)] = []
+  let t = cw_tester(1280.0, [], true, [], calls, answers=hcc_answers([true]), topics=hcc_pick_said(mode, asked))
+  cw_add(t)
+  cw_next(t)
+  t.run_for(ui::move_most_ms)
+  cw_next(t)
+  mode.set(after)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("Willow Lab")
+  t.frame()
+  cw_next(t)
+  t.tap_text("Maple Bot")
+  t.frame()
+  cw_next(t)
+  t.tap_text("xapp-…")
+  t.type_text("xapp-1-A01")
+  t.frame()
+  t.tap_text(sf::t("web-pages.connect.addConnect"))
+  t.run_for(ui::move_most_ms)
+  let added = cw_calls(calls, "connect.hubUpsert")
+  if added.length() != 1 { panic("added once: " + cw_words(t)) }
+  // (added: its model control's draft let go of)
+  let cleared = collections::arr_filter_map(cw_calls(calls, "pick.set"), fn(c) {
+    if settings::flag(Some(c), "clear") { Some(settings::text(Some(c), "of")) } else { None }
+  })
+  if !cleared.contains(asked[asked.length() - 1]) { panic("its draft let go of as it was added: " + cleared.join(",") + " of " + asked.join(",")) }
+  match settings::field(settings::field(Some(added[0]), "config"), "bind") {
+    Some(b) => (b, asked.join(","))
+    None => panic("added with no binding: " + added[0].stringify())
+  }
+}
+
+test "hub new connect: added with what its first step took, whatever its route's stations do after" {
+  // (its route's stations moved on after it: what was picked kept)
+  let (kept, _) = hcc_bound_after("said", "moved")
+  let (taken, _) = hcc_bound_after("said", "said")
+  if kept.stringify() != taken.stringify() || settings::text(Some(kept), "runtime") != "claude" { panic("what it took kept: " + kept.stringify() + " vs " + taken.stringify()) }
+  // (none online as it went on, its runtime alone chosen; its stations online after: that runtime alone, no model)
+  let (alone, _) = hcc_bound_after("none", "moved")
+  if alone.stringify() != settings::obj([("runtime", settings::str("claude"))]).stringify() { panic("its runtime alone: " + alone.stringify()) }
+}
+
+test "hub new connect: each wizard its own model control's draft, let go of as it closes or its route moves" {
+  let mode = signals::signal("said")
+  let asked : Array[String] = []
+  let calls : Array[(String, codec::Json)] = []
+  let t = cw_tester(1280.0, [], true, [], calls, answers=hcc_answers([false]), topics=hcc_pick_said(mode, asked))
+  let cleared = fn() {
+    collections::arr_filter_map(cw_calls(calls, "pick.set"), fn(c) {
+      if settings::flag(Some(c), "clear") { Some(settings::text(Some(c), "of")) } else { None }
+    })
+  }
+  cw_add(t)
+  cw_next(t)
+  let first = asked.copy()
+  if first.length() != 1 || !first[0].starts_with("connect-new:auto#h") { panic("its own draft: " + first.join(",")) }
+  // (its route moved: the draft of the one before let go of)
+  t.click(.Switch, label=sf::t("web-pages.connect.startsOnAuto"))
+  t.run_for(ui::move_most_ms)
+  guard t.find_last("Willow") is Some((wx, wy)) else { panic("Willow's row") }
+  t.tap(wx, wy)
+  t.run_for(ui::move_most_ms)
+  if !cleared().contains(first[0]) { panic("the route before let go of: " + cleared().join(",")) }
+  let routed = asked[asked.length() - 1]
+  if !routed.starts_with("connect-new:st1#") || routed.slice(routed.index_of("#"), routed.length()) != first[0].slice(first[0].index_of("#"), first[0].length()) { panic("the same draft's: " + asked.join(",")) }
+  // (closed: its draft let go of; another wizard of the same route its own)
+  t.tap_text(sf::t("common.cancel"))
+  t.run_for(ui::move_most_ms)
+  if !cleared().contains(routed) { panic("let go of as it closed: " + cleared().join(",")) }
+  let before = asked.length()
+  cw_add(t)
+  cw_next(t)
+  let again : Array[String] = []
+  for i in before..<asked.length() { again.push(asked[i]) }
+  if again.length() != 1 || again[0] == first[0] || !again[0].starts_with("connect-new:auto#h") { panic("another wizard its own: " + asked.join(",")) }
+}
+
+test "hub connect page: its model row says where the model runs on some stations alone, and why none can be picked now" {
+  let mode = signals::signal("said")
+  let t = setting_tester(.Connect("hub", "k1"), 1280.0, platform=0, mode="settings-connect-hub-hosted", over=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let got = (s.topic_read)(name, params)
+      if name != "pick" { return got }
+      match (mode.get(), got.value) {
+        ("partial", Some(codec::Json::Object(o))) => {
+          let v = o.copy()
+          v.set("partial", codec::Json::True)
+          sfbase::Topic::{ ..got, value: Some(codec::Json::Object(v)) }
+        }
+        ("none", Some(codec::Json::Object(o))) => {
+          let v = o.copy()
+          v.set("options", codec::Json::Array([]))
+          sfbase::Topic::{ ..got, value: Some(codec::Json::Object(v)) }
+        }
+        ("fault", _) => sfbase::Topic::{ ..got, value: None, error: Some(settings::obj([("message", settings::str("Willow could not be read"))])) }
+        _ => got
+      }
+    } }
+  })
+  let partial = sf::t("web-pages.connect.hub.modelPartial")
+  let none = sf::t("web-pages.connect.hub.modelsUnavailable")
+  if t.find(partial).is_some() || t.find(none).is_some() { panic("said of all its stations: " + cw_words(t)) }
+  mode.set("partial")
+  t.run_for(ui::move_most_ms)
+  if t.find(partial).is_none() { panic("on some alone: " + cw_words(t)) }
+  hcc_geometry(t, "partial")
+  mode.set("none")
+  t.run_for(ui::move_most_ms)
+  if t.find(none).is_none() || t.find(partial).is_some() { panic("none online: " + cw_words(t)) }
+  hcc_geometry(t, "none online")
+  mode.set("fault")
+  t.run_for(ui::move_most_ms)
+  if t.find("Willow could not be read").is_none() { panic("the fault: " + cw_words(t)) }
+}

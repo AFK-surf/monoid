@@ -2,10 +2,10 @@ import "codec"
 import "collections"
 
 // A subscription's deltas applied as the core applies them (client/core-ts/src/collections.ts `applyKeyed`, which the
-// web's and Android's appliers match): `set`, `append` and `remove` at a path; keyed `put`, `patch`, `drop` and
-// `move` on a list's item found by its key. Nothing is changed in place on the input: only the arrays and objects
-// along touched paths are copied (at most once per `apply_delta` call via Copy-on-Write), so a value a view still
-// holds stays as it was, and the parts that did not change are shared.
+// web's and Android's appliers match): `set`, `append` (an array's items to an array, a string's end to a string) and
+// `remove` at a path; keyed `put`, `patch`, `drop` and `move` on a list's item found by its key. Nothing is changed in
+// place on the input: only the arrays and objects along touched paths are copied (at most once per `apply_delta` call
+// via Copy-on-Write), so a value a view still holds stays as it was, and the parts that did not change are shared.
 // An op that does not fit its value (a path through what is not there) is skipped, as the core skips it.
 
 ///|
@@ -36,15 +36,44 @@ fn json_same(a : codec::Json, b : codec::Json) -> Bool {
       if physical_equal(a, b) || physical_equal(x, y) {
         return true
       }
-      if x.length() != y.length() {
+      if collections::ordered_map_size(x) != collections::ordered_map_size(y) {
         return false
       }
-      { let it = collections::ordered_map_iter_lazy(x); while true { match (it.next)() { Some((k, v)) => {
-        match collections::ordered_map_get_mapkey(y, k) {
-          Some(w) => if !json_same(v, w) { return false }
-          Option::None => return false
+      // (their live slots side by side while their keys are in the same order, as the core writes an object again;
+      // from the first key apart on, each of the rest of `x` found in `y` by its key: nothing made to walk them)
+      let n = x.slot_len()
+      let m = y.slot_len()
+      let mut i = 0
+      let mut j = 0
+      while true {
+        while i < n && !x.slot_live(i) {
+          i += 1
         }
-      }, None => break } } }
+        while j < m && !y.slot_live(j) {
+          j += 1
+        }
+        if i >= n || j >= m {
+          return true
+        }
+        let k = x.slot_key(i)
+        if k != y.slot_key(j) {
+          break
+        }
+        if !json_same(x.slot_val(i), y.slot_val(j)) {
+          return false
+        }
+        i += 1
+        j += 1
+      }
+      while i < n {
+        if x.slot_live(i) {
+          match collections::ordered_map_get_mapkey(y, x.slot_key(i)) {
+            Some(w) => if !json_same(x.slot_val(i), w) { return false }
+            Option::None => return false
+          }
+        }
+        i += 1
+      }
       true
     }
     _ => false
@@ -76,7 +105,7 @@ fn cow_arr_new(items : Array[codec::Json], key_fields? : Option[Array[codec::Jso
   let key_index = match key_index { Some(v) => v, None => Option::None }
   let index_owned = match index_owned { Some(v) => v, None => false }
 
-  CowArr::{ items: items, children: collections::ordered_map_new(), key_fields: key_fields, key_index: key_index, index_owned: index_owned }
+  CowArr::{ items: items, children: collections::ordered_map_with_capacity(0), key_fields: key_fields, key_index: key_index, index_owned: index_owned }
 }
 
 ///|
@@ -260,7 +289,7 @@ fn cow_drop_run(node : Cow, path : Array[codec::Json], depth : Int, run : Array[
       .Shared(codec::Json::Array(list)) => list
       _ => return (node, false)
     }
-    let counts : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+    let counts : collections::OrderedMap[String, Int] = collections::ordered_map_with_capacity_str(run.length())
     for op in run {
       guard op is codec::Json::Object(o) && collections::ordered_map_get_mapkey(o, "drop") is Some(k) else { continue }
       let ks = json_key_text(k)
@@ -340,7 +369,7 @@ fn cow_drop_run(node : Cow, path : Array[codec::Json], depth : Int, run : Array[
             return (node, false)
           }
           let c = m.copy()
-          let children : collections::OrderedMap[String, Cow] = collections::ordered_map_new()
+          let children : collections::OrderedMap[String, Cow] = collections::ordered_map_new_str()
           match child {
             .Shared(j) => c.set(k, j)
             _ => children.set(k, child)
@@ -475,6 +504,11 @@ fn cow_apply_op(node : Cow, op : collections::OrderedMap[String, codec::Json], p
         }
         _ => (node, false)
       }
+      Some(codec::Json::String(more)) =>
+      match node {
+        .Shared(codec::Json::String(s)) => (.Shared(codec::Json::String(s + more)), true)
+        _ => (node, false)
+      }
       _ => (node, false)
     }
   }
@@ -546,13 +580,13 @@ fn cow_apply_op(node : Cow, op : collections::OrderedMap[String, codec::Json], p
         }
         let c = m.copy()
         c.remove(k)
-        (.Obj(c, collections::ordered_map_new()), true)
+        (.Obj(c, collections::ordered_map_new_str()), true)
       } else if !collections::ordered_map_contains_mapkey(m, k) && !(collections::ordered_map_contains_mapkey(op, "set") && last) {
         (node, false)
       } else if last && !collections::ordered_map_contains_mapkey(op, "key") && collections::ordered_map_get_mapkey(op, "set") is Some(v) {
         let c = m.copy()
         c.set(k, v)
-        (.Obj(c, collections::ordered_map_new()), true)
+        (.Obj(c, collections::ordered_map_new_str()), true)
       } else {
         let existed = collections::ordered_map_contains_mapkey(m, k)
         let inner = collections::ordered_map_get_mapkey(m, k).unwrap_or(codec::Json::Null)
@@ -561,7 +595,7 @@ fn cow_apply_op(node : Cow, op : collections::OrderedMap[String, codec::Json], p
           return (node, false)
         }
         let c = m.copy()
-        let children : collections::OrderedMap[String, Cow] = collections::ordered_map_new()
+        let children : collections::OrderedMap[String, Cow] = collections::ordered_map_new_str()
         match child {
           .Shared(j) => c.set(k, j)
           _ => {
@@ -754,6 +788,7 @@ fn apply_op(node : codec::Json, op : collections::OrderedMap[String, codec::Json
         }
         codec::Json::Array(c)
       }
+      (String(s), Some(String(more))) => codec::Json::String(s + more)
       _ => node
     }
   }
@@ -1147,7 +1182,8 @@ fn keyed_at_lookup(list : Array[codec::Json], fields : Array[codec::Json]) -> Op
 ///|
 /// Build a fresh canonical-wire-key-to-first-index map for `list`.
 fn build_key_index(list : Array[codec::Json], fields : Array[codec::Json]) -> collections::OrderedMap[String, Int] {
-  let at : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  // (sized for every item at once: a chat's messages never rehashed as it fills)
+  let at : collections::OrderedMap[String, Int] = collections::ordered_map_with_capacity_str(list.length())
   for i, item in list {
     let k = key_text(item, fields)
     if !collections::ordered_map_contains_mapkey(at, k) {

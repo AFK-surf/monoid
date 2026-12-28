@@ -1,0 +1,113 @@
+// 1:1 parity of `client/core-ts/test/speech-prefs.test.ts`: the prefs' `speechMode`, `speechPlugin`,
+// `speechStation` and `speechPorts` kept as said, refused with `invalid_params` where wrong, cleared by null.
+
+import "effect"
+import "sql"
+
+fn spk_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("speech_prefs_test failed: " + msg)
+  }
+}
+
+fn spk_wire(core : ClientCore, msg : String) -> String {
+  match core.handle_wire(msg) {
+    Some((txt, _)) => txt
+    None => ""
+  }
+}
+
+test "speech input is kept on this device, refused where wrong, and none goes back to dictation" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-speech-prefs") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let station = SimStation::new(rt)
+  let core = ClientCore::new("ws-sp", "ws-sp/st1", rt, db, station.transport(), fn() -> Unit {})
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  let sub0 = spk_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"prefs\"}}")
+  spk_must(!sub0.contains("\"speechMode\""), "speechMode default omitted")
+  let ok = spk_wire(core, "{\"id\":2,\"call\":\"prefs.set\",\"params\":{\"speechMode\":\"device\",\"speechPlugin\":\"whisper-local\",\"speechStation\":\"ws-1/st-1\",\"speechPorts\":\"8080,65535\"}}")
+  spk_must(ok.contains("\"ok\""), "good speech prefs ok: " + ok)
+  let got = spk_wire(core, "{\"id\":3,\"call\":\"prefs.get\",\"params\":{}}")
+  spk_must(got.contains("\"speechMode\":\"device\""), "speechMode kept")
+  spk_must(got.contains("\"speechPlugin\":\"whisper-local\""), "speechPlugin kept")
+  spk_must(got.contains("\"speechStation\":\"ws-1/st-1\""), "speechStation kept")
+  spk_must(got.contains("\"speechPorts\":\"8080,65535\""), "speechPorts kept")
+  let mut long = ""
+  for _ in 0..<301 {
+    long = long + "x"
+  }
+  let bad = [
+    "{\"speechMode\":\"native\"}", "{\"speechMode\":true}", "{\"speechPlugin\":\"\"}", "{\"speechPlugin\":\"" + long + "\"}",
+    "{\"speechStation\":7}", "{\"speechPorts\":\"0\"}", "{\"speechPorts\":\"080\"}", "{\"speechPorts\":\"65536\"}",
+    "{\"speechPorts\":\"1,2,3,4,5,6,7,8,9\"}", "{\"speechPorts\":\"8080,\"}", "{\"speechPorts\":8080}",
+  ]
+  let mut id = 4
+  for b in bad {
+    let err = spk_wire(core, "{\"id\":" + id.to_string() + ",\"call\":\"prefs.set\",\"params\":" + b + "}")
+    spk_must(err.contains("\"code\":\"invalid_params\""), b + " refused: " + err)
+    id += 1
+  }
+  let still = spk_wire(core, "{\"id\":40,\"call\":\"prefs.get\",\"params\":{}}")
+  spk_must(still.contains("\"speechPorts\":\"8080,65535\""), "speechPorts kept after refused writes")
+  // (the system's own dictation, turned on in 设置 › 插件)
+  let sys = spk_wire(core, "{\"id\":39,\"call\":\"prefs.set\",\"params\":{\"speechMode\":\"system\"}}")
+  spk_must(sys.contains("\"ok\""), "system taken: " + sys)
+  spk_must(spk_wire(core, "{\"id\":38,\"call\":\"prefs.get\",\"params\":{}}").contains("\"speechMode\":\"system\""), "system kept")
+  let _ = spk_wire(core, "{\"id\":41,\"call\":\"prefs.set\",\"params\":{\"speechMode\":null,\"speechPorts\":null}}")
+  let cleared = spk_wire(core, "{\"id\":42,\"call\":\"prefs.get\",\"params\":{}}")
+  spk_must(!cleared.contains("\"speechMode\"") && !cleared.contains("\"speechPorts\""), "speechMode and speechPorts cleared")
+  spk_must(cleared.contains("\"speechPlugin\":\"whisper-local\""), "speechPlugin left")
+}
+
+test "a speech plugin's choices are kept by plugin and name, merged as said, refused where wrong" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-speech-config") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let station = SimStation::new(rt)
+  let core = ClientCore::new("ws-sp", "ws-sp/st1", rt, db, station.transport(), fn() -> Unit {})
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  let first = spk_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"prefs\"}}")
+  spk_must(first.contains("\"speechConfig\":{}"), "none chosen: an empty map in the topic: " + first)
+  spk_must(spk_wire(core, "{\"id\":50,\"call\":\"prefs.get\",\"params\":{}}").contains("\"speechConfig\":{}"), "and in prefs.get")
+  spk_must(spk_wire(core, "{\"id\":2,\"call\":\"prefs.set\",\"params\":{\"speechConfig\":{\"monoid.stt.dashscope.region\":\"intl\"}}}").contains("\"ok\""), "region kept")
+  spk_must(spk_wire(core, "{\"id\":3,\"call\":\"prefs.set\",\"params\":{\"speechConfig\":{\"monoid.stt.dashscope.model\":\"paraformer-realtime-v2\"}}}").contains("\"ok\""), "model kept")
+  let got = spk_wire(core, "{\"id\":4,\"call\":\"prefs.get\",\"params\":{}}")
+  spk_must(got.contains("\"speechConfig\":{\"monoid.stt.dashscope.model\":\"paraformer-realtime-v2\",\"monoid.stt.dashscope.region\":\"intl\"}"), "merged: " + got)
+  let mut long = ""
+  for _ in 0..<81 {
+    long = long + "x"
+  }
+  let mut han43 = ""
+  for _ in 0..<43 {
+    han43 = han43 + "\u{5bc6}"
+  }
+  let mut full = ""
+  for i in 0..<31 {
+    full = full + ",\"p.k" + i.to_string() + "\":\"v\""
+  }
+  let bad = [
+    "{\"Monoid.x\":\"v\"}", "{\"a b\":\"v\"}", "{\"" + long + "\":\"v\"}", "{\"p.k\":1}", "{\"p.k\":true}",
+    "{\"p.k\":\"" + han43 + "\"}", "{" + full.slice(1, full.length()) + "}", "\"intl\"",
+  ]
+  let mut id = 5
+  for b in bad {
+    let err = spk_wire(core, "{\"id\":" + id.to_string() + ",\"call\":\"prefs.set\",\"params\":{\"speechConfig\":" + b + "}}")
+    spk_must(err.contains("\"code\":\"invalid_params\""), "refused: " + err)
+    id += 1
+  }
+  let mut han42 = ""
+  for _ in 0..<42 {
+    han42 = han42 + "\u{5bc6}"
+  }
+  spk_must(spk_wire(core, "{\"id\":30,\"call\":\"prefs.set\",\"params\":{\"speechConfig\":{\"p.k\":\"" + han42 + "\"}}}").contains("\"ok\""), "126 bytes fit")
+  let _ = spk_wire(core, "{\"id\":31,\"call\":\"prefs.set\",\"params\":{\"speechConfig\":{\"monoid.stt.dashscope.region\":null,\"p.k\":null}}}")
+  let left = spk_wire(core, "{\"id\":32,\"call\":\"prefs.get\",\"params\":{}}")
+  spk_must(left.contains("\"speechConfig\":{\"monoid.stt.dashscope.model\":\"paraformer-realtime-v2\"}"), "cleared by null: " + left)
+}

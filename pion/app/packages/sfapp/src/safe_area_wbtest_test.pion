@@ -1,0 +1,375 @@
+import "collections"
+import "dmath"
+import "folio_text"
+import "hostapi"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "sfpages"
+import "ui"
+import "view"
+
+// The system's bars at a window's sides and foot kept clear of by what is over the whole window (a picture, a
+// document, a visualization, a chat shared as a picture), whichever shell is under it: the room is the layer's own,
+// root's `sides` being only the padding of what is under it.
+
+///|
+/// A phone on its side (an iPhone's 852 × 393, its cutout 59 each side, its home bar 21 under).
+fn safe_land_bars() -> String {
+  "{\"bars\":{\"top\":0,\"bottom\":21,\"left\":59,\"right\":59}}"
+}
+
+///|
+/// A phone upright (390 × 844).
+fn safe_port_bars() -> String {
+  "{\"bars\":{\"top\":47,\"bottom\":34,\"left\":0,\"right\":0}}"
+}
+
+///|
+/// The made-up chat with its file `what` open over the whole window (preview_tester's), a window `w` by `h` of a phone
+/// (iOS's), the system's bars `bars` put in at rest.
+fn safe_tester(what : String, w : Double, h : Double, bars : String) -> ui::Tester {
+  let t = preview_tester(what, w=w, h=h, platform=1)
+  t.post(hostapi::system_channel, bars)
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// Every button of the window now, as (label, x, right edge).
+fn safe_buttons(t : ui::Tester) -> Array[(String, Double, Double)] {
+  let out = []
+  for s in t.semantics() {
+    if s.hidden || !(s.role is view::Role::Button) { continue }
+    let (x, _, w, _) = s.rect
+    out.push((s.label, x, x + w))
+  }
+  out
+}
+
+///|
+/// The buttons that are not in `[lo, hi]`, told as words (none: they all are).
+fn safe_buttons_out(t : ui::Tester, lo : Double, hi : Double) -> String {
+  let bad = collections::arr_filter(safe_buttons(t), fn(b) { b.1 < lo - 0.5 || b.2 > hi + 0.5 })
+  collections::arr_map(bad, fn(b) { "\{b.0} [\{dmath::format_double_shortest(b.1)}, \{dmath::format_double_shortest(b.2)}]" }).join("; ")
+}
+
+///|
+/// Whether a plain rectangle the size of the window is drawn (the layer's own ground, to the screen's edges).
+fn safe_ground(t : ui::Tester, w : Double, h : Double) -> Bool {
+  collections::arr_iter(t.drawn_rects()).any(fn(r) { r.0 == 0.0 && r.1 == 0.0 && r.2 == w && r.3 == h && r.4 % 256L == 255L })
+}
+
+///|
+/// The last native page placed (x, y, w, h).
+fn safe_last_place(t : ui::Tester) -> (Double, Double, Double, Double) {
+  let placed = collections::arr_filter(t.views(), fn(l) { l.starts_with("place ") })
+  match collections::arr_last(placed) {
+    Some(l) => {
+      let p = l.split(" ")
+      (test_num(p[2]), test_num(p[3]), test_num(p[4]), test_num(p[5]))
+    }
+    Option::None => { panic("abort: no page placed") }
+  }
+}
+
+///|
+/// The lowest edge of the words `pick` takes (drawn, not faded out).
+fn safe_words_foot(t : ui::Tester, pick : (String) -> Bool) -> Double {
+  let mut foot = -1.0
+  for w in t.words() {
+    if pick(w.0) && w.5 > 0.0 && w.2 + w.4 > foot { foot = w.2 + w.4 }
+  }
+  foot
+}
+
+///|
+/// The viewer's list or text scrolled down to its end, a move's time run.
+fn safe_to_end(t : ui::Tester, x : Double, y : Double) -> Unit {
+  for _ in 0..<30 { t.wheel(x, y, 400.0) }
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "safe area: a picture over a phone on its side keeps its stage and its controls between the system's sides, its ground to the edges" {
+  let t = safe_tester("image", 852.0, 393.0, safe_land_bars())
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  if !(v.zoom.bw == 734.0) { panic("assert_eq failed: the stage's width \{dmath::format_double_shortest(v.zoom.bw)}, 852 less 59 each side is 734") }
+  let out = safe_buttons_out(t, 59.0, 793.0)
+  if !(out == "") { panic("assertion failed: buttons past the sides: " + out) }
+  if !(safe_ground(t, 852.0, 393.0)) { panic("assertion failed: no ground to the window's edges") }
+}
+
+///|
+test "safe area: a PDF, a code file and a table over a phone on its side keep clear of the system's sides" {
+  for what in ["pdf", "code", "csv"] {
+    let t = safe_tester(what, 852.0, 393.0, safe_land_bars())
+    let out = safe_buttons_out(t, 59.0, 793.0)
+    if !(out == "") { panic("assertion failed: \{what}: buttons past the sides: " + out) }
+    // its content: the pages' pictures, the first line's words, the head of the table
+    if what == "pdf" {
+      let imgs = t.drawn_images()
+      if !(imgs.length() > 0 && collections::arr_iter(imgs).all(fn(i) { i[0] >= 58.5 && i[0] + i[2] <= 793.5 })) { panic("assertion failed: pdf: its pages between the sides") }
+    } else {
+      let key = if what == "code" { "export function" } else { "名字" }
+      let seen = collections::arr_filter(t.words(), fn(w) { w.0.contains(key) })
+      if !(seen.length() > 0 && collections::arr_iter(seen).all(fn(w) { w.1 >= 58.5 })) { panic("assertion failed: \{what}: its words from the left side") }
+    }
+  }
+}
+
+///|
+test "safe area: a visualization over a phone on its side (Small) keeps its page and its controls between the system's sides, its ground to the edges" {
+  new_run()
+  let src = sffixture::fixture("chat-viz")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=568.0, h=320.0, platform=1, loc="src/sfapp/safe_area_wbtest_test.pion:126")
+  t.post(hostapi::system_channel, safe_land_bars())
+  t.run_for(ui::move_most_ms)
+  sfbase::viz_open_full("release.html", "ws1/st1", "s-c1", "work/s-c1/release.html", "s-c1")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::viz_full.get() is Some(_)) { panic("assertion failed: it is its own layer, over the whole window") }
+  let out = safe_buttons_out(t, 59.0, 568.0 - 59.0)
+  if !(out == "") { panic("assertion failed: buttons past the sides: " + out) }
+  let (x, _, w, _) = safe_last_place(t)
+  if !(x >= 59.0 + 12.0 - 0.5 && x + w <= 568.0 - 59.0 - 12.0 + 0.5) { panic("assertion failed: its page at \{dmath::format_double_shortest(x)}, \{dmath::format_double_shortest(w)} wide") }
+  if !(safe_ground(t, 568.0, 320.0)) { panic("assertion failed: no ground to the window's edges") }
+}
+
+///|
+test "safe area: a chat shared as a picture over a phone on its side keeps its bar, its column and its buttons between the system's sides, its ground to the edges" {
+  let t = publish_core([], width=852.0, height=393.0, platform=1)
+  t.post(hostapi::system_channel, safe_land_bars())
+  t.run_for(ui::move_most_ms)
+  open_publish_page()
+  t.frame()
+  t.run_for(sfpages::publish_in_ms)
+  t.run_for(ui::move_most_ms)
+  let out = safe_buttons_out(t, 59.0, 793.0)
+  if !(out == "") { panic("assertion failed: buttons past the sides: " + out) }
+  if !(safe_ground(t, 852.0, 393.0)) { panic("assertion failed: no ground to the window's edges") }
+  // (what is in the column, its boxes to tick and its times too: none over the sides)
+  let past = collections::arr_filter(t.semantics(), fn(s) { let (x, _, w, _) = s.rect; !s.hidden && w < 700.0 && (x < 58.5 || x + w > 793.5) })
+  if !(past.length() == 0) { panic("assertion failed: \{past.length()} nodes past the sides, the first \{past[0].label}") }
+}
+
+///|
+test "safe area: upright (no sides) a picture's stage is the window's whole width" {
+  let t = safe_tester("image", 390.0, 844.0, safe_port_bars())
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  if !(v.zoom.bw == 390.0) { panic("assert_eq failed: the stage's width \{dmath::format_double_shortest(v.zoom.bw)}") }
+  if !(safe_buttons_out(t, 0.0, 390.0) == "") { panic("assertion failed: buttons past the window") }
+}
+
+///|
+test "safe area: an iPhone Duo's column is taken off the picture's stage once, not twice" {
+  let t = native_chat(951.0, 669.0, true, side=84.0, mode="chat-preview-image")
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  if !(v.zoom.bw == 867.0) { panic("assert_eq failed: the stage's width \{dmath::format_double_shortest(v.zoom.bw)}, 951 less the column's 84") }
+  let out = safe_buttons_out(t, 0.0, 867.0)
+  if !(out == "") { panic("assertion failed: buttons in the column: " + out) }
+}
+
+///|
+test "safe area: a film turned sideways has the whole window, its controls past the cutout once" {
+  let t = preview_tester("video", w=390.0, h=844.0, platform=1)
+  let m = collections::opt_unwrap(collections::opt_unwrap(sfbase::viewer.get()).media)
+  m.toggle_sideways()
+  t.resize(844.0, 390.0)
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":0,\"left\":47,\"right\":0}}")
+  t.run_for(ui::move_most_ms)
+  let (x, _, _, h) = safe_last_place(t)
+  if !(h == 390.0) { panic("assertion failed: the film as tall as the window: \{dmath::format_double_shortest(x)}, \{dmath::format_double_shortest(h)} high") }
+  let black = sf::media_ink(true).stage
+  if !(collections::arr_iter(t.drawn_rects()).any(fn(r) { r.0 == 0.0 && r.1 == 0.0 && r.2 == 844.0 && r.3 == 390.0 && r.4 == black })) { panic("assertion failed: its black under the whole window") }
+  let mut least = 10000.0
+  for b in safe_buttons(t) { if b.1 < least { least = b.1 } }
+  if !(least >= 47.0 && least <= 47.0 + 16.0) { panic("assertion failed: its first control at \{dmath::format_double_shortest(least)}, past the cutout once (not twice: 94 and more)") }
+  m.upright()
+}
+
+///|
+test "safe area: sides_room: none on a desktop, none upright, both sides on a phone on its side, the one an Android has, none on a Duo's column nor turned sideways" {
+  let at = fn(w : Double, h : Double, platform : Int, bars : String) -> (Double, Double) {
+    let t = preview_tester("image", w=w, h=h, platform=platform)
+    t.post(hostapi::system_channel, bars)
+    t.run_for(ui::move_most_ms)
+    sides_room()
+  }
+  if !(at(1280.0, 800.0, 0, "{\"bars\":{\"top\":0,\"bottom\":0,\"left\":0,\"right\":0}}") == (0.0, 0.0)) { panic("assertion failed: desktop") }
+  if !(at(390.0, 844.0, 1, safe_port_bars()) == (0.0, 0.0)) { panic("assertion failed: upright") }
+  if !(at(852.0, 393.0, 1, safe_land_bars()) == (59.0, 59.0)) { panic("assertion failed: on its side") }
+  if !(at(852.0, 393.0, 2, "{\"bars\":{\"top\":0,\"bottom\":0,\"left\":0,\"right\":48}}") == (0.0, 48.0)) { panic("assertion failed: one side") }
+  let duo = native_chat(951.0, 669.0, true, side=84.0, mode="chat-preview-image")
+  ignore(duo)
+  if !(sides_room() == (0.0, 0.0)) { panic("assertion failed: a Duo's column") }
+  let t = preview_tester("video", w=844.0, h=390.0, platform=1)
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":0,\"left\":47,\"right\":0}}")
+  hostapi::set_sideways(true)
+  t.run_for(ui::move_most_ms)
+  let turned = sides_room()
+  hostapi::set_sideways(false)
+  if !(turned == (0.0, 0.0)) { panic("assertion failed: turned sideways") }
+}
+
+///|
+test "safe area: a PDF's last page clears the home bar upright" {
+  let t = safe_tester("pdf", 390.0, 844.0, safe_port_bars())
+  t.scroll_to_end()
+  t.run_for(ui::move_most_ms)
+  let imgs = t.drawn_images()
+  if !(imgs.length() > 0) { panic("abort: no page drawn") }
+  let last = imgs[imgs.length() - 1]
+  let foot = last[1] + last[3]
+  if !(foot <= 844.0 - 34.0 - 12.0 + 0.5) { panic("assertion failed: its last page ends at \{dmath::format_double_shortest(foot)}, past the home bar and the gap") }
+}
+
+///|
+test "safe area: a code file's last line clears the home bar upright" {
+  let t = safe_tester("code", 390.0, 300.0, safe_port_bars())
+  safe_to_end(t, 195.0, 200.0)
+  let foot = safe_words_foot(t, fn(s) { s.contains("export const estimate") })
+  if !(foot > 0.0 && foot <= 300.0 - 34.0 - 64.0 + 0.5) { panic("assertion failed: its last line ends at \{dmath::format_double_shortest(foot)}") }
+}
+
+///|
+test "safe area: a table's last row clears the home bar upright" {
+  let t = safe_tester("csv", 390.0, 300.0, safe_port_bars())
+  safe_to_end(t, 195.0, 200.0)
+  let foot = safe_words_foot(t, fn(s) { s == "否" })
+  if !(foot > 0.0 && foot <= 300.0 - 34.0 - 48.0 + 0.5) { panic("assertion failed: its last row ends at \{dmath::format_double_shortest(foot)}") }
+}
+
+///|
+test "safe area: a web page's native page ends over the home bar upright" {
+  let t = safe_tester("html", 390.0, 844.0, safe_port_bars())
+  let (_, y, _, h) = safe_last_place(t)
+  if !(y + h <= 844.0 - 34.0 + 0.5) { panic("assertion failed: its page ends at \{dmath::format_double_shortest(y + h)}") }
+}
+
+///|
+test "safe area: a PDF's note button clears the home bar upright" {
+  let t = preview_tester("pdf", w=390.0, h=844.0, platform=0)
+  t.post(hostapi::system_channel, safe_port_bars())
+  t.run_for(ui::move_most_ms)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  v.pdf_marks.doc = folio_text::Doc::open(pdf_marks_file())
+  v.pdf_marks.read = true
+  t.draw()
+  let img = t.drawn_images()[0]
+  let (x, y, w, h) = (img[0], img[1], img[2], img[3])
+  t.drag(x + 100.5 / 600.0 * w, y + 100.0 / 800.0 * h, x + 199.5 / 600.0 * w, y + 100.0 / 800.0 * h)
+  t.tap_text("批注")
+  t.type_text("这里改一下")
+  let (kx, ky, kw, kh) = t.get(.Button, label="完成").rect
+  t.tap(kx + kw / 2.0, ky + kh / 2.0)
+  t.run_for(ui::move_most_ms)
+  let notes = collections::arr_filter(t.semantics(), fn(s) { !s.hidden && (s.role is view::Role::Button) && s.label.contains("条标注") })
+  if !(notes.length() == 1) { panic("assertion failed: the notes' button: \{notes.length()}") }
+  let (_, ny, _, nh) = notes[0].rect
+  if !(ny + nh <= 844.0 - 34.0 - 16.0 + 0.5) { panic("assertion failed: it ends at \{dmath::format_double_shortest(ny + nh)}") }
+}
+
+///|
+test "safe area: beside the chat, a table's tab over the whole window adds the home bar's room once" {
+  let rows = fn(bottom : Double) -> Double {
+    let t = beside_tester(w=1280.0, h=200.0, platform=1)
+    t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":\{dmath::format_double_shortest(bottom)},\"left\":0,\"right\":0}}")
+    sfbase::open_preview("ws1/st1", "s-c1", made_file("数据.csv"))
+    t.run_for(ui::move_most_ms)
+    if !(full_now("数据.csv")) { panic("assertion failed: its tab over the whole window") }
+    safe_to_end(t, 640.0, 100.0)
+    safe_words_foot(t, fn(s) { s == "否" })
+  }
+  let none = rows(0.0)
+  let bar = rows(34.0)
+  if !(none > 0.0 && bar > 0.0) { panic("abort: no row: \{dmath::format_double_shortest(none)}, \{dmath::format_double_shortest(bar)}") }
+  if !((none - bar - 34.0).abs() <= 0.5) { panic("assertion failed: the home bar's room at the foot: \{dmath::format_double_shortest(none)}, \{dmath::format_double_shortest(bar)}") }
+}
+
+///|
+test "safe area: a film played on a phone on its side keeps its picture and its controls between the system's sides" {
+  let t = safe_tester("video", 852.0, 393.0, safe_land_bars())
+  let out = safe_buttons_out(t, 59.0, 793.0)
+  if !(out == "") { panic("assertion failed: buttons past the sides: " + out) }
+  let (x, _, w, _) = safe_last_place(t)
+  if !(x >= 58.5 && x + w <= 793.5) { panic("assertion failed: its picture at \{dmath::format_double_shortest(x)}, \{dmath::format_double_shortest(w)} wide") }
+  // (in the middle of what is between the sides, not the window's)
+  if !((x + w / 2.0 - 426.0).abs() <= 1.0) { panic("assertion failed: its picture's middle at \{dmath::format_double_shortest(x + w / 2.0)}, between the sides is 426") }
+}
+
+///|
+test "safe area: a picture stepped to over a phone on its side keeps its ways between the system's sides" {
+  let t = safe_tester("step", 852.0, 393.0, safe_land_bars())
+  let out = safe_buttons_out(t, 59.0, 793.0)
+  if !(out == "") { panic("assertion failed: buttons past the sides: " + out) }
+}
+
+///|
+test "safe area: fullscreen DrivePlay on notched landscape phones keeps video and controls inside cutouts with edge-to-edge black ground" {
+  let cases : Array[(String, Double, Double, Int, String, Double, Double)] = [
+    ("iPhone 812x375", 812.0, 375.0, 1, "{\"bars\":{\"top\":0,\"bottom\":21,\"left\":59,\"right\":59}}", 59.0, 753.0),
+    ("Android 780x360", 780.0, 360.0, 2, "{\"bars\":{\"top\":0,\"bottom\":24,\"left\":48,\"right\":0}}", 48.0, 780.0),
+  ]
+  let black = sf::media_ink(true).stage
+  for c in cases {
+    let (name, w, h, plat, bars, lo, hi) = c
+    new_run()
+    let src = fixture_app("player-video")
+    let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=w, h=h, platform=plat, loc="src/sfapp/safe_area_wbtest_test.pion:320")
+    t.post(hostapi::system_channel, bars)
+    t.run_for(ui::move_most_ms)
+    let out = safe_buttons_out(t, lo, hi)
+    if !(out == "") {
+      panic("assertion failed: \{name}: DrivePlay buttons past [\{dmath::format_double_shortest(lo)}, \{dmath::format_double_shortest(hi)}]: " + out)
+    }
+    let (px, _, pw, _) = safe_last_place(t)
+    if !(px >= lo - 0.5 && px + pw <= hi + 0.5) {
+      panic("assertion failed: \{name}: DrivePlay video [\{dmath::format_double_shortest(px)}, \{dmath::format_double_shortest(px + pw)}] outside [\{dmath::format_double_shortest(lo)}, \{dmath::format_double_shortest(hi)}]")
+    }
+    let mid = (lo + hi) / 2.0
+    if !((px + pw / 2.0 - mid).abs() <= 1.0) {
+      panic("assertion failed: \{name}: DrivePlay video center \{dmath::format_double_shortest(px + pw / 2.0)}, expected \{dmath::format_double_shortest(mid)}")
+    }
+    if !(collections::arr_iter(t.drawn_rects()).any(fn(r) { r.0 <= 0.5 && r.1 <= 0.5 && r.0 + r.2 >= w - 0.5 && r.1 + r.3 >= h - 0.5 && r.4 == black })) {
+      panic("assertion failed: \{name}: DrivePlay black stage ground does not span full window [0, \{dmath::format_double_shortest(w)}]")
+    }
+    if !(t.scroll_faults() == []) {
+      panic("assertion failed: \{name}: DrivePlay scroll_faults: " + t.scroll_faults().join("; "))
+    }
+    if !(t.corner_faults() == []) {
+      panic("assertion failed: \{name}: DrivePlay corner_faults: " + t.corner_faults().join("; "))
+    }
+  }
+}
+
+///|
+test "safe area: fullscreen DriveRead and its docked layout panel stay inside landscape cutouts with edge-to-edge paper ground" {
+  let cases : Array[(String, Double, Double, Int, String, Double, Double)] = [
+    ("iPhone 812x375", 812.0, 375.0, 1, "{\"bars\":{\"top\":0,\"bottom\":21,\"left\":59,\"right\":59}}", 59.0, 753.0),
+    ("Android 780x360", 780.0, 360.0, 2, "{\"bars\":{\"top\":0,\"bottom\":24,\"left\":48,\"right\":0}}", 48.0, 780.0),
+  ]
+  for c in cases {
+    let (name, w, h, plat, bars, lo, hi) = c
+    new_run()
+    let src = fixture_app("reader-layout")
+    let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=w, h=h, platform=plat, loc="src/sfapp/safe_area_wbtest_test.pion:365")
+    t.post(hostapi::system_channel, bars)
+    t.run_for(ui::move_most_ms)
+    let out = safe_buttons_out(t, lo, hi)
+    if !(out == "") {
+      panic("assertion failed: \{name}: DriveRead buttons past [\{dmath::format_double_shortest(lo)}, \{dmath::format_double_shortest(hi)}]: " + out)
+    }
+    let paper_ground = sf::reader_paper((sf::viewer_host().reader_style)().paper).ground
+    if !(collections::arr_iter(t.drawn_rects()).any(fn(r) { r.0 <= 0.5 && r.1 <= 0.5 && r.0 + r.2 >= w - 0.5 && r.1 + r.3 >= h - 0.5 && r.4 == paper_ground })) {
+      panic("assertion failed: \{name}: DriveRead paper ground does not span full window [0, \{dmath::format_double_shortest(w)}]")
+    }
+    if !(t.scroll_faults() == []) {
+      panic("assertion failed: \{name}: DriveRead scroll_faults: " + t.scroll_faults().join("; "))
+    }
+    if !(t.corner_faults() == []) {
+      panic("assertion failed: \{name}: DriveRead corner_faults: " + t.corner_faults().join("; "))
+    }
+  }
+}

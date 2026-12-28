@@ -90,7 +90,7 @@ fn catchup_mapped_thread_classification(
   if !opt_str_eq(in_proj, cur_proj) || in_locked != cur_locked || !opt_str_eq(in_tags, cur_tags) {
     if !tm.fresh { record_before_row(next, "threads", "id", tm.local_id.to_string(), cur) }
     let _ = db.run(
-      "UPDATE threads SET project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
+      "UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
       [opt_str_to_json(in_proj), sql_db::int64_to_json(in_locked), opt_str_to_json(in_tags), sql_db::int64_to_json(tm.local_id)],
     )?
   }

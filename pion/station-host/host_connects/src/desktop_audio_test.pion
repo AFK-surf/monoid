@@ -44,3 +44,48 @@ test "desktop audio checks the offered codec and packet dimensions" {
   encoded.receive(9,Bytes::new(1284))
   debug_assert(!encoded.enabled && encoded.take() == "", "rejects oversized Opus")
 }
+
+/// A Windows view's messages in the order given, read as the station reads them: what goes to the client for its sound.
+fn windows_sound_sent(before_picture : Array[String], sound : String) -> String {
+  let opts = desktop_video_options(base_codec::json_obj([
+    ("codecs", base_codec::json_arr([base_codec::json_str("h264")])),
+    ("audio", base_codec::json_str("pcm_s16le")),
+    ("opus", base_codec::json_bool(true)),
+  ]))
+  if !opts.audio || !opts.opus { panic("the view asks for Opus sound") }
+  let packets = before_picture
+  packets.push(screen_packet(2,"\x00\x00\x00\x20\x00\x00\x00\x10cfg"))
+  packets.push(screen_packet(3,"\x01\x00\x00\x00\x00\x00\x00\x00\x01frame1"))
+  let mut at = 0
+  let read = fn(_ : Int) -> Result[Option[Bytes],String] {
+    if at >= packets.length() { return Ok(None) }
+    at += 1
+    Ok(Some(packets[at-1].to_bytes()))
+  }
+  let write = fn(raw : String) -> Result[Unit,String] {
+    if raw == screen_packet(9,"") { packets.push(screen_packet(9,sound)) }
+    Ok(())
+  }
+  let frames = desktop_pipe(host_runtime::CancelToken::new(),WinNative(WinInputState::new()),opts,"h264",read,write)
+  let first = match frames.video(true,false) { Ok(Some(v)) => v; _ => panic("the first picture comes") }
+  let audio = match frames.audio { Some(a) => a; None => panic("a Windows view has sound") }
+  audio.note_video(first.payload)
+  audio.client(17,first.payload.slice(1,9))
+  let _ = frames.video(false,false)
+  audio.take()
+}
+
+test "a Windows view's sound is sent whether its config comes before or after the view's info" {
+  let info = screen_packet(1,"{\"width\":32,\"height\":16,\"codec\":\"h264\",\"regions\":true,\"audio\":true}")
+  let config = screen_packet(8,"{\"codec\":\"opus\",\"sampleRate\":48000,\"channels\":2}")
+  let sound = "\x00\x00\x00\x00\x00\x00\x00\x02opus"
+  for order in [[info,config],[config,info]] {
+    let sent = windows_sound_sent(order,sound)
+    if !sent.contains("\"opus\"") || !sent.ends_with(screen_packet(6,sound)) { panic("the Opus config and packet are sent") }
+  }
+  // no sound device: the refusal said before the info keeps the sound off
+  let refused = screen_packet(8,"{\"error\":\"Element not found.\"}")
+  for order in [[info,refused],[refused,info]] {
+    if windows_sound_sent(order,sound) != "" { panic("a refused capture stays off") }
+  }
+}

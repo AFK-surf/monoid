@@ -1,7 +1,6 @@
 import "collections"
 import "dmath"
 import "signals"
-import "ui"
 import "view"
 
 // The library's lines of a chat's list, its notice's pill, the words pressed to say them the other way, marking's
@@ -55,35 +54,6 @@ test "words pressed to say them the other way: a button by them, pressed once; n
 }
 
 ///|
-test "a notice's pill: a disclosure by its words, open as it is pressed, ×n after them, its action pressed apart" {
-  let open = signals::signal(false)
-  let acted = signals::ref_new(0)
-  let t = u5_case(fn(root) {
-    root.box(fn(b) {
-      b.width(.Is(Some(500.0)), loc="src/controls/chat_notice_pill_node_wbtest.mbt:57:7-57:31@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/chat_notice_pill_node_wbtest.mbt:57:7-57:58@ui") |> ignore
-      notice_pill_node(b, fn() { "智能体出错了 ×3" }, fn() { open.get() }, fn() { true }, fn() { 3 }, fn() { open.set(!open.get()) }, fn(room) { words_node(room, fn() { "智能体出错了" }, fn() { u5_words }, loc="src/controls/chat_notice_pill_node_wbtest.mbt:65:20-65:74@ui") |> ignore }, end=fn(line, strut) {
-        notice_end_action_node(line, fn() { "重试" }, fn() { true }, fn() { false }, fn() { acted.v += 1 }, strut=strut, loc="src/controls/chat_notice_pill_node_wbtest.mbt:67:11-67:118@ui")
-        |> ignore
-      }, detailed=fn() { true }, detail=fn(d) { words_node(d, fn() { "rate limited" }, fn() { u5_words }, loc="src/controls/chat_notice_pill_node_wbtest.mbt:71:24-71:81@ui") |> ignore }, loc="src/controls/chat_notice_pill_node_wbtest.mbt:58:7-72:8@ui")
-      |> ignore
-    }, loc="src/controls/chat_notice_pill_node_wbtest.mbt:56:5-74:7@ui")
-    |> ignore
-  })
-  if !(t.find("×3") is Some(_)) { panic("assertion failed at chat_notice_pill_node_wbtest.mbt:77: expected true") }
-  if !(t.find("rate limited") is Option::None) { panic("assertion failed at chat_notice_pill_node_wbtest.mbt:78: expected true") }
-  if !(collections::arr_map(t.all(.Button, expanded=false), fn(s) { s.label }) == ["智能体出错了 ×3"]) { panic("assert_eq failed at chat_notice_pill_node_wbtest.mbt:79") }
-  t.click(.Button, label="智能体出错了 ×3")
-  t.run_for(ui::move_most_ms)
-  if !(t.find("rate limited") is Some(_)) { panic("assertion failed at chat_notice_pill_node_wbtest.mbt:82: expected true") }
-  if !(t.all(.Button, expanded=true).length() == 1) { panic("assert_eq failed at chat_notice_pill_node_wbtest.mbt:83") }
-  t.click(.Button, label="重试")
-  t.draw()
-  if !(acted.v == 1) { panic("assert_eq failed at chat_notice_pill_node_wbtest.mbt:86") }
-  if !(open.get() == true) { panic("assert_eq failed at chat_notice_pill_node_wbtest.mbt:87") }
-  if !(t.audit() == []) { panic("assert_eq failed at chat_notice_pill_node_wbtest.mbt:88") }
-}
-
-///|
 test "marking's colours: one radio group, the one chosen checked, another picked by a press" {
   let chosen = signals::signal(0xE5704AFFL)
   let t = u5_case(fn(root) {
@@ -124,4 +94,32 @@ test "a card over a chats' list: pressed whole, its × apart" {
   t.draw()
   if !((opened.v, gone.v) == (1, 1)) { panic("assert_eq failed at chat_notice_pill_node_wbtest.mbt:138") }
   if !(t.audit() == []) { panic("assert_eq failed at chat_notice_pill_node_wbtest.mbt:139") }
+}
+
+///|
+test "list_coming_node spins only while active and keeps identical row height when idle" {
+  let active = signals::signal(false)
+  let t = u5_case(fn(root) {
+    root.box(fn(b) {
+      b.width(.Is(Some(400.0)), loc="src/controls/chat_notice_pill_node_wbtest_test.pion@ui") |> ignore
+      list_coming_node(b, fn() { true }, active=fn() { active.get() }, loc="src/controls/chat_notice_pill_node_wbtest_test.pion@ui") |> ignore
+      words_node(b, fn() { "anchor" }, fn() { u5_words }, loc="src/controls/chat_notice_pill_node_wbtest_test.pion@ui") |> ignore
+    }, loc="src/controls/chat_notice_pill_node_wbtest_test.pion@ui")
+    |> ignore
+  })
+  t.run_for(2000.0)
+  let (_, y_idle, _, _) = collections::opt_unwrap(t.rect_of("anchor"))
+  if !t.drawn_lines().is_empty() { panic("idle list_coming_node should draw no spinner lines") }
+  if !(t.audit() == []) { panic("idle list_coming_node audit failed") }
+  active.set(true)
+  t.draw()
+  let (_, y_active, _, _) = collections::opt_unwrap(t.rect_of("anchor"))
+  if (y_active - y_idle).abs() > 0.5 { panic("layout jump toggling active: idle=\{y_idle} active=\{y_active}") }
+  if t.drawn_lines().is_empty() { panic("active list_coming_node should draw spinner lines") }
+  if !(t.audit() == []) { panic("active list_coming_node audit failed") }
+  active.set(false)
+  t.draw()
+  let (_, y_back, _, _) = collections::opt_unwrap(t.rect_of("anchor"))
+  if (y_back - y_idle).abs() > 0.5 { panic("layout jump toggling back to idle: idle=\{y_idle} back=\{y_back}") }
+  if !t.drawn_lines().is_empty() { panic("returning to idle should remove spinner lines") }
 }

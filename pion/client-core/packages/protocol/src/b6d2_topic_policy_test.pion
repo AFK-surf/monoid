@@ -21,7 +21,7 @@ test "the replay switch downgrades eight topics and the station move overview" {
   for row in [
     ("chatFeedback", 8, true), ("jobLog", 8, true), ("profilesOverview", 4, false),
     ("fonts", 4, false), ("otherPresets", 8, false), ("presets", 8, false),
-    ("releases", 4, false), ("usageWorkload", 8, false), ("stationMove", 8, false),
+    ("releases", 4, false), ("usageRecap", 8, false), ("usageWorkload", 8, false), ("stationMove", 8, false),
   ] {
     let (name, keep, delta) = row
     let t = Topic::{ name: name, params: [("to", base_codec::json_str(""))] }
@@ -29,7 +29,7 @@ test "the replay switch downgrades eight topics and the station move overview" {
     let on = evaluate_topic_policy(t)
     let expected = if delta { "delta" } else { "swr" }
     if on.retention != expected || on.keep != keep || on.lasting || on.show_kept == delta ||
-    on.lazy_when_idle != (name == "profilesOverview" || name == "usageWorkload") || evaluate_topic_policy(t, topic_policy=false).lazy_when_idle != on.lazy_when_idle {
+    on.lazy_when_idle != (name == "profilesOverview" || name == "usageRecap" || name == "usageWorkload") || evaluate_topic_policy(t, topic_policy=false).lazy_when_idle != on.lazy_when_idle {
       panic("incorrect policy for " + name)
     }
   }

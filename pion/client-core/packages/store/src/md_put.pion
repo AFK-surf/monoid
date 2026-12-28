@@ -1,0 +1,61 @@
+import "base_codec"
+
+pub fn MdStore::put_prepared(
+  self : MdStore,
+  key : String,
+  json : String,
+  of_ : String,
+  at : Int64,
+  replaces : Option[String] = None,
+) -> Unit {
+  self.queue_md(MdPut::{ of_, key, json: Some(json), tree: None, at, replaces })
+}
+
+/// A shared tree is immutable until the last reader, including the pending write, lets it go.
+pub fn MdStore::put_prepared_tree(self : MdStore, key : String, tree : base_codec::Json, of_ : String, at : Int64, replaces : Option[String] = None) -> Unit {
+  self.queue_md(MdPut::{ of_, key, json: None, tree: Some(tree), at, replaces })
+}
+
+fn MdPut::resolve_json(self : MdPut) -> String {
+  match self.json {
+    Some(s) => s
+    None => {
+      let s = match self.tree {
+        Some(tree) => base_codec::json_stringify(tree)
+        None => panic("missing Markdown tree")
+      }
+      self.json = Some(s)
+      s
+    }
+  }
+}
+
+fn MdStore::queue_md(self : MdStore, p : MdPut) -> Unit {
+  let key = p.key
+  if self.puts.get(key).is_none() {
+    self.put_order.push(key)
+  }
+  self.puts.set(key, p)
+  match self.older_readings {
+    Some(rs) => if !key.starts_with(MD_READING_DOT) {
+      match parse_md_reading_prefix(key) {
+        Some(v) => md_reading_noted(rs, v)
+        None => ()
+      }
+    }
+    None => ()
+  }
+  self.touches.remove(key)
+  match p.replaces {
+    Some(r) => {
+      self.puts.remove(r)
+      self.read.set(r, None)
+    }
+    None => ()
+  }
+  match p.json {
+    Some(json) => self.read.set(key, Some(Kept::{ used: p.at, json }))
+    None => self.read.remove(key)
+  }
+  self.pending_now()
+}

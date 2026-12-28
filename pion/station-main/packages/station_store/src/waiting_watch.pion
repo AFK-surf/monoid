@@ -1,0 +1,16 @@
+import "base_codec"
+import "sql_db"
+
+// Start with this session's active watches. Ordinary jobs can have a NULL kind.
+pub let HAS_SESSION_NON_SCHEDULE_WATCH_SQL : String =
+"SELECT 1 FROM active_watch_jobs w INDEXED BY active_watch_jobs_session CROSS JOIN jobs j ON j.id = w.job WHERE w.session = ?1 AND j.kind IS NOT 'schedule' LIMIT 1"
+
+pub fn has_session_non_schedule_watch(db : sql_db::Db, session_key : String) -> Result[Bool, sql_db::SqlError] {
+  let sql = if db.has_schema("table", "active_watch_jobs")? {
+    HAS_SESSION_NON_SCHEDULE_WATCH_SQL
+  } else {
+    "SELECT 1 FROM jobs INDEXED BY jobs_by_session WHERE session_key = ?1 AND state = 'running' AND watch <> 0 AND kind IS NOT 'schedule' LIMIT 1"
+  }
+  let row = db.first(sql, [base_codec::json_str(session_key)])?
+  Ok(row.is_some())
+}

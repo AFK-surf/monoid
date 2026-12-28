@@ -1,0 +1,153 @@
+// The cloud's `StationView` carries no `online` (`cloud/src/types.ts`): a station listed without it is not said
+// offline (`link.ts` `#cloudSaysOffline`), so a first failed dial backs off as any miss does, never the long
+// `OFFLINE_RETRY_MS`, and is told unreached; only an explicit `"online": false` from an older cloud says offline,
+// and a view without it again lets go of that.
+
+import "base_codec"
+import "effect"
+
+fn cso_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("check failed: " + what)
+  }
+}
+
+/// The cloud's workspace view with `LW_ST` listed as `online` says (`None`: as the cloud lists it now, without it).
+fn cso_view(online : Option[Bool], rev : Int) -> base_codec::Json {
+  let st : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(LW_ST)),
+    ("name", base_codec::json_str("Willow")),
+    ("last_seen", base_codec::json_int64(1795160700L)),
+  ]
+  match online {
+    Some(b) => st.push(("online", base_codec::json_bool(b)))
+    None => ()
+  }
+  base_codec::json_obj([
+    ("id", base_codec::json_str(LW_WS)),
+    ("name", base_codec::json_str("Workshop")),
+    ("role", base_codec::json_str("owner")),
+    ("rev", base_codec::json_int(rev)),
+    ("members", base_codec::json_arr([base_codec::json_obj([
+      ("sub", base_codec::json_str("u-alice")),
+      ("email", base_codec::json_str("alice@example.com")),
+      ("role", base_codec::json_str("owner")),
+    ])])),
+    ("stations", base_codec::json_arr([base_codec::json_obj(st)])),
+  ])
+}
+
+fn cso_parse(j : base_codec::Json) -> CloudWorkspace {
+  match parse_cloud_workspace_strict(j, LW_WS) {
+    Ok(ws) => ws
+    Err(e) => panic("strict parse: " + e)
+  }
+}
+
+fn cso_commit(core : ClientCore, j : base_codec::Json, seq : Int64) -> Unit {
+  match core.commit_cloud_workspace(cso_parse(j), req_seq=seq) {
+    Ok(true) => ()
+    Ok(false) => panic("the view was not committed")
+    Err(e) => panic(e)
+  }
+}
+
+/// A core holding `LW_WS` as the cloud viewed it (`first`), its station's stream attached and never opened.
+fn cso_core(rt : effect::Runtime, name : String, first : base_codec::Json) -> (ClientCore, StationEvents) {
+  let station = ResumedStation::new()
+  let address = LW_WS + "/" + LW_ST
+  let core = ClientCore::new(LW_WS, address, rt, rs_open_db(rt, name), station.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  match core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(LW_WS, "Workshop", "owner")]), req_seq=1L) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  cso_commit(core, first, 2L)
+  core.attach_station_transport(address, station.transport(), workspace=LW_WS, event_stream=Some(station.event_stream()))
+  match core.station_events(address) {
+    Some(ev) => (core, ev)
+    None => panic("no stream for the station attached")
+  }
+}
+
+/// The wait after the first dial of a station never reached failed (`reached == false`, one attempt, nothing answered).
+fn cso_first_miss_wait(ev : StationEvents) -> Int {
+  ev.link.reached = false
+  ev.attempts = 1
+  ev.woke.answered_at = None
+  ev.compute_reconnect_delay_ms(0L)
+}
+
+fn cso_fresh(core : ClientCore, st : String) -> FreshLinkSnap {
+  core.fresh_link(st)
+  match core.client_reports.fresh.links.get(st) {
+    Some(s) => s
+    None => panic("fresh_link kept nothing of " + st)
+  }
+}
+
+test "cloud station online: a view without online (as the cloud lists every station) is online, both parses" {
+  let j = cso_view(None, 1)
+  let strict = cso_parse(j)
+  cso_must(strict.stations.length() == 1 && strict.stations[0].online, "strict: listed without online is online")
+  let fallback = parse_cloud_workspace(LW_WS, j)
+  cso_must(fallback.stations.length() == 1 && fallback.stations[0].online, "fallback: listed without online is online")
+  // (the fallback path alone: a view the strict parse refuses)
+  let refused = base_codec::json_obj([
+    ("id", base_codec::json_str(LW_WS)),
+    ("name", base_codec::json_int(7)),
+    ("stations", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(LW_ST))])])),
+  ])
+  cso_must(parse_cloud_workspace_strict(refused, LW_WS).is_err(), "strict refuses a name not a string")
+  let fb = parse_cloud_workspace(LW_WS, refused)
+  cso_must(fb.stations.length() == 1 && fb.stations[0].online, "fallback of a refused view: without online is online")
+  // (only an explicit false says offline; true, null or anything else does not)
+  cso_must(!cso_parse(cso_view(Some(false), 1)).stations[0].online, "strict: online false is offline")
+  cso_must(cso_parse(cso_view(Some(true), 1)).stations[0].online, "strict: online true is online")
+  cso_must(!cloud_station_online(base_codec::json_obj([("online", base_codec::json_bool(false))])), "helper: false")
+  cso_must(cloud_station_online(base_codec::json_obj([("online", base_codec::json_null())])), "helper: null")
+  cso_must(cloud_station_online(base_codec::json_obj([])), "helper: missing")
+}
+
+test "cloud station online: listed without online, a first failed dial backs off 2 s, unreached, not presumed off" {
+  let rt = effect::Runtime::new()
+  let (core, ev) = cso_core(rt, "cso-missing", cso_view(None, 1))
+  let st = LW_WS + "/" + LW_ST
+  cso_must(!ev.is_cloud_offline(), "committed without online: the stream is not told the cloud says offline")
+  cso_must(!core.station_cloud_says_offline(st), "the kept view without online does not say offline")
+  let wait = cso_first_miss_wait(ev)
+  cso_must(wait == 2000, "first miss backs off 2000 ms, not OFFLINE_RETRY_MS: " + wait.to_string())
+  cso_must(wait != OFFLINE_RETRY_MS, "never the long offline wait")
+  cso_must(core.station_down_cause(st, None, 1795161000000L) == "unreached", "down, its cause unreached")
+  let snap = cso_fresh(core, st)
+  cso_must(!snap.presumed_off && snap.cause.is_none(), "not presumed off, no station cause")
+}
+
+test "cloud station online: an older cloud's explicit online false waits long, says station, and a view without it lets go" {
+  let rt = effect::Runtime::new()
+  let (core, ev) = cso_core(rt, "cso-false", cso_view(Some(false), 1))
+  let st = LW_WS + "/" + LW_ST
+  cso_must(ev.is_cloud_offline(), "committed online false: the cloud says offline")
+  cso_must(core.station_cloud_says_offline(st), "the kept view says offline")
+  cso_must(cso_first_miss_wait(ev) == OFFLINE_RETRY_MS, "first miss of a station said offline waits OFFLINE_RETRY_MS")
+  cso_must(core.station_down_cause(st, None, 1795161000000L) == "station", "down, its cause the station")
+  let snap = cso_fresh(core, st)
+  cso_must(snap.presumed_off && snap.cause == Some("station"), "presumed off, cause station")
+  // (the next view lists it without online: let go of, the long wait woken)
+  let back : effect::Deferred[Unit] = effect::Deferred::new()
+  ev.woke.back_waiting = Some(back)
+  cso_commit(core, cso_view(None, 2), 3L)
+  cso_must(!ev.is_cloud_offline(), "a view without online clears cloud_offline")
+  cso_must(ev.woke.back_waiting.is_none() && back.is_done(), "the long wait is woken")
+  cso_must(!core.station_cloud_says_offline(st), "the kept view no longer says offline")
+  cso_must(cso_first_miss_wait(ev) == 2000, "back to the ordinary backoff")
+  cso_must(core.station_down_cause(st, None, 1795161000000L) == "unreached", "cause unreached again")
+  // (and once more said offline, then online true)
+  cso_commit(core, cso_view(Some(false), 3), 4L)
+  cso_must(ev.is_cloud_offline(), "said offline again")
+  let back2 : effect::Deferred[Unit] = effect::Deferred::new()
+  ev.woke.back_waiting = Some(back2)
+  cso_commit(core, cso_view(Some(true), 4), 5L)
+  cso_must(!ev.is_cloud_offline() && ev.woke.back_waiting.is_none() && back2.is_done(), "online true clears it and wakes the wait")
+}

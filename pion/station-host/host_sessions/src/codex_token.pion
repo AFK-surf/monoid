@@ -1,0 +1,274 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_common"
+import "station_sys"
+
+// Short-lived Codex access token minting for `POST /profiles/:id/codex-token`.
+// SECURITY: `refresh_token` and `id_token` MUST NEVER leave the station; responses carry only the
+// explicit whitelist `{ "access_token", "account_id", "email", "sub", "expires_at_ms" }`.
+
+let CODEX_TOKEN_MIN_LEFT_MS : Int64 = 300000L
+let CODEX_TOKEN_RENEW_WAIT_MS : Int64 = 10000L
+let CODEX_TOKEN_POLL_MS : Int = 100
+
+/// Fail-closed admission check for `POST /profiles/:id/codex-token`.
+/// Allows console-managed and pool Codex subscriptions (read/use is permitted even when edits are blocked).
+/// Returns `Some((http_status, message))` on refusal, `None` when allowed.
+fn codex_token_admit(
+  profile : base_codec::Json,
+  read_only : Bool,
+  viewer_ws : String,
+  home_ws : String,
+) -> Option[(Int, String)] {
+  if read_only {
+    return Some((403, "read-only members cannot mint Codex access tokens"))
+  }
+  if field(profile, "runtime") != "codex" || field(prop(profile, "access"), "kind") != "subscription" {
+    return Some((400, "codex-token requires a Codex subscription profile"))
+  }
+  if prop(profile, "enabled") is Bool(false) {
+    let pid = field(profile, "id")
+    let name = { let n = field(profile, "name"); if n != "" { n } else { pid } }
+    return Some((409, "profile " + name + " is disabled"))
+  }
+  if !profile_allowed_in_workspace(profile, viewer_ws, home_ws) {
+    return Some((403, "profile is not allowed in this workspace"))
+  }
+  None
+}
+
+fn codex_claim_email(claims : base_codec::Json) -> String {
+  let direct = field(claims, "email")
+  if direct != "" { return direct }
+  field(prop(claims, "https://api.openai.com/profile"), "email")
+}
+
+/// Extracted metadata from a Codex `auth.json` file (strictly excludes `refresh_token` and `id_token`).
+struct CodexTokenView {
+  access_token : String
+  account_id : String
+  email : String
+  sub : String
+  expires_at_ms : Int64
+  has_refresh : Bool
+}
+
+fn codex_token_view_of(auth : base_codec::Json) -> CodexTokenView {
+  let toks = prop(auth, "tokens")
+  let access_token = field(toks, "access_token")
+  let account_id = field(toks, "account_id")
+  let id_token = field(toks, "id_token")
+  let refresh_token = field(toks, "refresh_token")
+  let expires_at_ms = if access_token != "" { host_upkeep::jwt_expiry_ms(access_token) } else { 0L }
+  let id_claims = if id_token != "" { host_upkeep::jwt_claims_json(id_token) } else { base_codec::json_null() }
+  let acc_claims = if access_token != "" { host_upkeep::jwt_claims_json(access_token) } else { base_codec::json_null() }
+  let email = {
+    let e = codex_claim_email(id_claims)
+    if e != "" { e } else { codex_claim_email(acc_claims) }
+  }
+  let sub = {
+    let s = field(acc_claims, "sub")
+    if s != "" { s } else { field(id_claims, "sub") }
+  }
+  CodexTokenView::{
+    access_token: access_token,
+    account_id: account_id,
+    email: email,
+    sub: sub,
+    expires_at_ms: expires_at_ms,
+    has_refresh: refresh_token != "",
+  }
+}
+
+fn codex_token_is_fresh(v : CodexTokenView, now_ms : Int64) -> Bool {
+  v.access_token != "" && (v.expires_at_ms == 0L || v.expires_at_ms - now_ms >= CODEX_TOKEN_MIN_LEFT_MS)
+}
+
+fn codex_token_is_unexpired(v : CodexTokenView, now_ms : Int64) -> Bool {
+  v.access_token != "" && (v.expires_at_ms == 0L || v.expires_at_ms > now_ms)
+}
+
+/// Strictly whitelisted response JSON: NEVER includes `refresh_token`, `id_token`, or raw `auth.json`.
+fn codex_token_payload_json(v : CodexTokenView) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("access_token", base_codec::json_str(v.access_token)),
+    ("account_id", base_codec::json_str(v.account_id)),
+    ("email", base_codec::json_str(v.email)),
+    ("sub", base_codec::json_str(v.sub)),
+    ("expires_at_ms", sql_db::int64_to_json(v.expires_at_ms)),
+  ]))
+}
+
+fn codex_token_err_json(msg : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(msg))]))
+}
+
+fn codex_token_error_is_auth_over(msg : String) -> Bool {
+  let low = station_common::ascii_lower(msg)
+  for pat in [
+    "401",
+    "invalid_grant",
+    "refresh_token_reused",
+    "refresh_token_expired",
+    "refresh_token_invalidated",
+    "token_revoked",
+    "invalidated oauth token",
+    "expired",
+    "not signed in",
+    "no refresh token",
+    "login has expired",
+    "has expired",
+    "revoked",
+  ] {
+    if low.contains(pat) { return true }
+  }
+  false
+}
+
+fn codex_token_read_view(w : World, auth_file : String) -> Option[CodexTokenView] {
+  match disk_json(w, auth_file) {
+    Ok(j) => Some(codex_token_view_of(j))
+    Err(_) => None
+  }
+}
+
+fn codex_token_answer_view(v : CodexTokenView, now_ms : Int64) -> (Int, String) {
+  if codex_token_is_unexpired(v, now_ms) {
+    (200, codex_token_payload_json(v))
+  } else {
+    (401, codex_token_err_json("Codex access token is missing or expired; sign in again"))
+  }
+}
+
+/// WaitPool worker implementation for `POST /profiles/:id/codex-token`.
+/// Never starts a second Codex app-server when `codex_serving(data, id)` is true.
+fn codex_token_fetch(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  share : Option[host_upkeep::ShareHandle],
+  id : String,
+  profile : base_codec::Json,
+  ws : String,
+  force_refresh : Bool,
+  now_ms : Int64,
+) -> (Int, String) {
+  let home = home_of_profile(data, profile)
+  let auth_file = home + "/auth.json"
+  let machine = prop(profile, "machine") is Bool(true)
+  let borrowed = is_borrowed(profile)
+
+  if borrowed {
+    if !force_refresh {
+      match codex_token_read_view(w, auth_file) {
+        Some(v) if codex_token_is_fresh(v, now_ms) => return (200, codex_token_payload_json(v))
+        _ => ()
+      }
+    }
+    let sh = match share {
+      Some(s) => s
+      None => return (503, codex_token_err_json("sharing is unavailable; cannot refresh borrowed Codex login"))
+    }
+    let rq = host_mesh::ReplyQueue::new(1)
+    let reply = host_mesh::Reply::{ queue: rq, token: 1L, wake: 0L }
+    let rejected = if force_refresh { "force-refresh" } else { "" }
+    if !sh.send(host_upkeep::ShareMsg::Lend(id, ws, rejected, reply)) {
+      return (503, codex_token_err_json("station is stopping"))
+    }
+    match rq.recv_until(stop, 25000L) {
+      Got(ans) => match ans.result {
+        Ok(_) => match codex_token_read_view(w, auth_file) {
+          Some(v) => return codex_token_answer_view(v, clock_now_ms(w))
+          None => return (401, codex_token_err_json("Codex login was not received from host"))
+        }
+        Err(e) => {
+          let st = if codex_token_error_is_auth_over(e) { 401 } else { 503 }
+          let msg = if e != "" { e } else { "host could not lend Codex token" }
+          return (st, codex_token_err_json(msg))
+        }
+      }
+      Closed | Stopped => return (503, codex_token_err_json("station is stopping"))
+      Late => return (503, codex_token_err_json("borrowed Codex token request timed out"))
+    }
+  }
+
+  // Local / machine profile
+  if machine {
+    let _ = codex_machine_login_kept(w, home)
+  }
+  let initial = codex_token_read_view(w, auth_file)
+  match initial {
+    Some(v) if !force_refresh && codex_token_is_fresh(v, now_ms) => return (200, codex_token_payload_json(v))
+    None if !machine => return (401, codex_token_err_json("Codex account is not signed in"))
+    Some(v) if !v.has_refresh && !machine => {
+      return codex_token_answer_view(v, now_ms)
+    }
+    _ => ()
+  }
+  let prev_token = match initial { Some(v) => v.access_token; None => "" }
+
+  if codex_serving(data, id) {
+    // Single-writer discipline: never spawn a second Codex app-server alongside a running one.
+    if codex_request_running_renew(data, id) {
+      let deadline_us = clock_monotonic_us() + CODEX_TOKEN_RENEW_WAIT_MS * 1000L
+      while !host_runtime::cancelled(stop) && clock_monotonic_us() < deadline_us {
+        sleep_ms(w, CODEX_TOKEN_POLL_MS)
+        match codex_token_read_view(w, auth_file) {
+          Some(v) if v.access_token != "" && (v.access_token != prev_token || (!force_refresh && codex_token_is_fresh(v, clock_now_ms(w)))) => {
+            if codex_token_is_unexpired(v, clock_now_ms(w)) {
+              return (200, codex_token_payload_json(v))
+            }
+          }
+          _ => ()
+        }
+      }
+      return match codex_token_read_view(w, auth_file) {
+        Some(v) => codex_token_answer_view(v, clock_now_ms(w))
+        None => (401, codex_token_err_json("Codex account is not signed in"))
+      }
+    }
+    if codex_serving(data, id) {
+      return (503, codex_token_err_json("Codex app-server is draining; retry token refresh shortly"))
+    }
+    // Serving slot finished exiting before we could notify it; fall through to the non-serving path.
+  }
+
+  let launch = match codex_reset_launch(w, data, profile, station_environment()) {
+    Ok(l) => l
+    Err(e) => return (503, codex_token_err_json("cannot launch Codex for token refresh: " + e))
+  }
+  let (argv, env_set, codex_home) = launch
+  let renewed = codex_app_server_call(
+    w,
+    stop,
+    argv,
+    env_set,
+    codex_home,
+    "account/read",
+    base_codec::json_obj([("refreshToken", base_codec::json_bool(true))]),
+  )
+  if machine {
+    let _ = codex_machine_login_kept(w, codex_home)
+  }
+  match renewed {
+    Ok(result) => {
+      if matches_null(prop(result, "account")) && prop(result, "requiresOpenaiAuth") is Bool(true) {
+        return (401, codex_token_err_json("Codex login has expired; sign in again"))
+      }
+      match codex_token_read_view(w, codex_home + "/auth.json") {
+        Some(v) => codex_token_answer_view(v, clock_now_ms(w))
+        None => (401, codex_token_err_json("Codex account is not signed in"))
+      }
+    }
+    Err(Refused(said)) => {
+      let st = if codex_token_error_is_auth_over(said) { 401 } else { 503 }
+      let msg = if said != "" { said } else { "Codex token renewal was refused" }
+      (st, codex_token_err_json(msg))
+    }
+    Err(TimedOut) => (503, codex_token_err_json("Codex app-server timed out while refreshing token"))
+    Err(NotStarted(e)) | Err(Gone(e)) => (503, codex_token_err_json(if e != "" { e } else { "Codex app-server failed while refreshing token" }))
+  }
+}

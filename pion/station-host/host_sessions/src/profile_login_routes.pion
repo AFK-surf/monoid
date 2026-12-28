@@ -5,10 +5,7 @@ import "host_upkeep"
 import "http"
 
 fn profile_login_words(words : host_upkeep::Words, ask : host_mesh::MemberAsk) -> host_upkeep::Words {
-  match base_codec::json_parse(ask.headers) {
-    Ok(doc) => words.in_lang(field(doc,"stillfail-lang"))
-    Err(_) => words
-  }
+  words.in_lang(station_ops::core_lang_of(ask.headers))
 }
 
 // P1-3: Member routes NEVER match empty-workspace (local-admin) logins.
@@ -18,9 +15,10 @@ fn profile_login_same_workspace(p : ProfileLogin, ws : String) -> Bool {
 
 fn ProfileDoor::pending_login_route(self : ProfileDoor, w : World, ask : host_mesh::MemberAsk, path : String, publish : () -> Unit) -> Option[Option[host_http::Reply]] {
   if ask.viewer.read_only() { return Some(Some(said_json(403,"read-only members cannot change this station"))) }
+  let words = profile_login_words(host_upkeep::config_lang(w,self.data),ask)
+  if self.is_console_only() { return Some(Some(console_managed_refusal(words))) }
   let ws = ask.viewer.workspace
   if ask.method == "POST" && path == "/logins" {
-    let words = profile_login_words(host_upkeep::config_lang(w,self.data),ask)
     let r = self.logins.start_login(ask.body,workspace=ws,words=Some(words))
     if r.status == 200 { publish() }
     return Some(Some(r))
@@ -62,7 +60,7 @@ fn config_profile_local(data : String, id : String) -> Option[base_codec::Json] 
   }
 }
 
-fn ProfileDoor::login_profile(self : ProfileDoor, id : String, words : host_upkeep::Words, workspace : String = "") -> host_http::Reply {
+fn ProfileDoor::login_profile(self : ProfileDoor, id : String, words : host_upkeep::Words, workspace : String = "", egress_proxy_url~ : Option[String] = None, egress_timezone~ : Option[String] = None) -> host_http::Reply {
   let p = match config_profile_local(self.data, id) { Some(p) => p; None => return said(404,"unknown profile "+id) }
   let curls = cursor_urls_env()
   let c_urls = colab_urls_env()
@@ -77,31 +75,48 @@ fn ProfileDoor::login_profile(self : ProfileDoor, id : String, words : host_upke
   if is_borrowed(p) { return said(409,words.tr("station.share.borrowedEdit",[])) }
   let home = home_of_profile(self.data,p)
   let runtime = field(p,"runtime")
+  let share_id = field(prop(p, "share"), "id")
+  let effective_tz = match egress_timezone {
+    Some(raw) if host_upkeep::pool_is_timezone(raw.trim()) => Some(raw.trim())
+    _ => host_upkeep::pool_egress_timezone_for(None, self.data, id, share_id=share_id)
+  }
   let started = if is_colab {
-    self.logins.launch_interactive_login_with(id,"",COLAB_SERVICE_ID,home,false,curls,workspace=workspace,words=Some(words),colab_urls=Some(c_urls))
+    self.logins.launch_interactive_login_with(id,"",COLAB_SERVICE_ID,home,false,curls,workspace=workspace,words=Some(words),colab_urls=Some(c_urls),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
   } else if kind == "opencode-go" {
-    self.logins.launch_interactive_login_with(id,"","opencode",home,false,curls,workspace=workspace,words=Some(words))
+    self.logins.launch_interactive_login_with(id,"","opencode",home,false,curls,workspace=workspace,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
   } else if is_kimi {
-    self.logins.launch_interactive_login_with(id,"","kimi",home,false,curls,workspace=workspace,words=Some(words))
+    let kimi_prov = if field(access, "provider") == "kimi-code-global" { "kimi-global" } else { "kimi" }
+    self.logins.launch_interactive_login_with(id,"",kimi_prov,home,false,curls,workspace=workspace,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
   } else if runtime == "cursor" {
-    self.logins.launch_interactive_login_with(id,"cursor","",home,false,curls,workspace=workspace,words=Some(words))
+    self.logins.launch_interactive_login_with(id,"cursor","",home,false,curls,workspace=workspace,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
   } else if runtime == "copilot" {
-    self.logins.launch_interactive_login_with(id,"copilot","copilot",home,false,curls,workspace=workspace,words=Some(words))
+    self.logins.launch_interactive_login_with(id,"copilot","copilot",home,false,curls,workspace=workspace,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
   } else if runtime == "claude" {
     let email = claude_email_for_profile(home, field(p, "name"))
-    self.logins.launch_login(id,runtime,home,false,workspace=workspace,email=email,words=Some(words))
+    self.logins.launch_login(id,runtime,home,false,workspace=workspace,email=email,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
   } else if runtime == "kiro" {
     let kmethod = kiro_method_noted(home)
-    self.logins.launch_login(id,runtime,home,false,workspace=workspace,kiro_method=kmethod,words=Some(words))
+    self.logins.launch_login(id,runtime,home,false,workspace=workspace,kiro_method=kmethod,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
   } else if runtime == "agy" {
-    let ent = prop(access, "enterprise") is Bool(true)
-    self.logins.launch_login(id,runtime,home,false,workspace=workspace,agy_enterprise=ent,words=Some(words))
+    // (a company's Google account signs in again the way it did: as it was made, or as its sign-in's file says, agy.ts
+    // `agyCompany`)
+    let ent = prop(access, "enterprise") is Bool(true) || agy_company_signed_in(home)
+    self.logins.launch_login(id,runtime,home,false,workspace=workspace,agy_enterprise=ent,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
   } else {
-    self.logins.launch_login(id,runtime,home,false,workspace=workspace,words=Some(words))
+    self.logins.launch_login(id,runtime,home,false,workspace=workspace,words=Some(words),plan=field(access,"plan"),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
   }
   if started.status != 200 { return started }
   let job = self.logins.job_json_of(id)
   reply(200,base_codec::json_stringify(base_codec::json_obj([("job",job)])))
+}
+
+// Whether `visible_profile_logins` may show `viewer` a sign-in under way.
+fn shows_profile_login(logins : Option[ProfileLogins], viewer : Option[host_mesh::Viewer]) -> Bool {
+  if viewer is Some(v) && v.read_only() { return false }
+  match logins {
+    Some(desk) => { for id in desk.pending.keys() { if !desk.pending[id].fresh { return true } }; false }
+    None => false
+  }
 }
 
 fn visible_profile_logins(profiles : Array[base_codec::Json], logins : Option[ProfileLogins], viewer : Option[host_mesh::Viewer]) -> Array[base_codec::Json] {
@@ -124,4 +139,17 @@ fn visible_profile_logins(profiles : Array[base_codec::Json], logins : Option[Pr
     } else { list.push(profile) }
   }
   list
+}
+
+// Whether the Antigravity CLI's sign-in in `home` is a company's (agy.ts `agyCompany`): its `auth_method` named and
+// neither `consumer` nor `oauth`.
+fn agy_company_signed_in(home : String) -> Bool {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  match station_sys::read_file_strict_capped(station_drivers::agy_token_path(home, sep), 65536L) {
+    Ok(bytes) => match base_codec::json_parse(bytes.to_string()) {
+      Ok(j) => match prop(j, "auth_method") { Str(m) => m != "" && m != "consumer" && m != "oauth"; _ => false }
+      Err(_) => false
+    }
+    Err(_) => false
+  }
 }

@@ -1,0 +1,40 @@
+import "sql_db"
+import "host_runtime"
+import "station_store"
+import "station_sys"
+import "proc"
+
+test "archive-strays: what was left running in an archived session's workspace is stopped as it is packed, one elsewhere runs on" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let data = real(cold_test_tmp("archive-strays")).unwrap_or("")
+  let ws = data + "/sessions/cl/s1/workspace"
+  debug_assert(station_sys::mkdir_p(ws + "/sub"), "mkdir")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "schema")
+  debug_assert(db.exec("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, archived_at, ws) VALUES ('s1','chat','chat','claude','p1','" + ws + "','t1',100,200,300,'w1')").is_ok(), "session")
+  // as adb's server its `adb` started: on its own, in the workspace
+  let start = fn(dir : String) -> proc::Child {
+    match proc::child_spawn(w, ["/bin/sleep", "60"], proc::SpawnOptions::{ ..proc::spawn_options(), cwd: dir }) { Ok(c) => c; Err(e) => panic(e.to_string()) }
+  }
+  let left = start(ws + "/sub")
+  let elsewhere = start(data + "/sessions/cl/s1")
+  let owner = SessionMaintenance::{
+    with_idle: fn(_db : sql_db::Db, _k : String, _t : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+    with_archived: fn(_db : sql_db::Db, _k : String, _t : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
+    pack_history: fn(_k : String, _c : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
+  }
+  let packed = ArchiveCadence::new(0L).pack_unfinished_archived(w, host_runtime::CancelToken::new(), db, data, 0L, owner, now_ms=1000L, pack_fn=Some(fn(_ws : String) -> Result[Unit, String] { Ok(()) }))
+  debug_assert(packed == Ok(1), "packed")
+  let runs_on = match proc::child_try_wait(w, elsewhere) { Ok(s) => s.is_none(); Err(_) => false }
+  let _ = proc::child_kill_tree(w, elsewhere)
+  let _ = proc::child_wait(w, elsewhere)
+  proc::child_close(w, elsewhere)
+  debug_assert(runs_on, "one elsewhere runs on")
+  // it ends by the signal, not by its minute
+  let by = match proc::child_wait(w, left) { Ok(proc::ExitStatus::Signaled(s)) => s; _ => 0 }
+  proc::child_close(w, left)
+  debug_assert(by == SIGTERM_NUM, "stopped by SIGTERM: " + by.to_string())
+  db.close()
+  cold_test_rm_rf(data)
+}

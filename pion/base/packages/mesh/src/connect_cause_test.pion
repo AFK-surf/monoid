@@ -1,0 +1,251 @@
+// A failed dial's `mesh.connect` span says where it failed as a bounded `cause`: an opening timeout as the stage it
+// timed out in (`timeout_frozen` before all, then `timeout_onto`, `timeout_hello`, `timeout_dial`), the mesh's own
+// words as their key (`all_off`, `no_answer`, `closed`, `unreached`, `cut`), a peer's refusal as `refused`, and a cause
+// that is a code (a leaf admission's) as it is; never the free text a cause may hold (`connection closed: …`) where a
+// key says it.
+
+fn cc_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("connect_cause: " + what)
+  }
+}
+
+fn cc_is(got : Option[String], want : String) -> Bool {
+  match got {
+    Some(c) => c == want
+    None => false
+  }
+}
+
+fn cc_show(got : Option[String]) -> String {
+  match got {
+    Some(c) => c
+    None => "<none>"
+  }
+}
+
+/// An opening timeout's encoding as written: its marker byte, then `rest`.
+fn cc_raw(rest : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_byte(1 as Byte)
+  sb.write_string(rest)
+  sb.to_string()
+}
+
+test "connect_cause: an opening timeout keeps its (connected, frozen) and says its stage, frozen before onto" {
+  // (connected, frozen, onto, the cause it says)
+  let cases : Array[(Bool, Bool, Bool, String)] = [
+    (false, false, false, "timeout_dial"),
+    (true, false, false, "timeout_hello"),
+    (false, false, true, "timeout_onto"),
+    (false, true, false, "timeout_frozen"),
+    (true, true, false, "timeout_frozen"),
+    (false, true, true, "timeout_frozen"),
+  ]
+  for one in cases {
+    let (connected, frozen, onto, want) = one
+    let e = opening_timeout_err(connected, frozen=frozen, onto=onto)
+    let shown = connected.to_string() + "/" + frozen.to_string() + "/" + onto.to_string()
+    match opening_timeout_info(e) {
+      Some((c, f)) => cc_must(c == connected && f == frozen, "info of " + shown)
+      None => cc_must(false, "info read " + shown)
+    }
+    match opening_timeout_of(e) {
+      Some(c) => cc_must(c == connected, "of " + shown)
+      None => cc_must(false, "of read " + shown)
+    }
+    cc_must(cc_is(opening_timeout_cause(e), want), shown + " says " + want + ": " + cc_show(opening_timeout_cause(e)))
+    cc_must(cc_is(connect_cause_of(e), want), shown + " spanned as " + want)
+    cc_must(mesh_error_of(e).is_none(), "an opening timeout is no MeshError: " + shown)
+  }
+  // (as the encoding before `onto` wrote it)
+  let old = effect::EffectError::Custom(cc_raw("timeout:1:f"))
+  cc_must(cc_is(opening_timeout_cause(old), "timeout_frozen"), "the encoding before onto still read")
+  // (anything else is no opening timeout)
+  let bad = [
+    cc_raw("timeout:0:x"),
+    cc_raw("timeout:0:f:o"),
+    cc_raw("timeout:2"),
+    "timeout:0",
+  ]
+  for raw in bad {
+    let e = effect::EffectError::Custom(raw)
+    cc_must(opening_timeout_info(e).is_none() && opening_timeout_cause(e).is_none(), "not a timeout: " + raw)
+  }
+}
+
+test "connect_cause: the mesh's own words say their key, in either language, never their free text" {
+  for lang in ["zh", "en"] {
+    set_language(lang)
+    let said : Array[(effect::EffectError, String)] = [
+      (failed("all_off"), "all_off"), (failed("no_answer"), "no_answer"), (failed("closed"), "closed"),
+      (failed("unreached"), "unreached"), (failed("cut"), "cut"),
+    ]
+    for one in said {
+      cc_must(cc_is(connect_cause_of(one.0), one.1), lang + " " + one.1)
+    }
+    // (said under the mesh, its underlying text kept as cause: the key, never that text)
+    let under_e = under("unreached", effect::EffectError::Custom("dial to alice@example.com refused"))
+    cc_must(cc_is(connect_cause_of(under_e), "unreached"), lang + " under: " + cc_show(connect_cause_of(under_e)))
+    cc_must(cc_is(connect_cause_of(under_str("unreached", "dial cancelled")), "unreached"), lang + " cancelled")
+    let cut = MeshError::new("mesh", say("cut"), "connection closed: alice@example.com").to_effect_error()
+    cc_must(cc_is(connect_cause_of(cut), "cut"), lang + " cut: " + cc_show(connect_cause_of(cut)))
+  }
+  set_language("zh")
+  // (a cause that is a code is said as it is; a peer's refusal as refused)
+  let leaf = MeshError::new("mesh", "leaf admission refused (403)", "leaf_refused").to_effect_error()
+  cc_must(cc_is(connect_cause_of(leaf), "leaf_refused"), "a leaf cause kept")
+  let refusal = MeshError::new("forbidden", "not yours", "", refused=true).to_effect_error()
+  cc_must(cc_is(connect_cause_of(refusal), "refused"), "a refusal: " + cc_show(connect_cause_of(refusal)))
+  // (words of no known key: no cause, or the free text as before, for a tracer to drop)
+  cc_must(connect_cause_of(failed("bind_failed")).is_none(), "an unlisted key says no cause")
+  let host = MeshError::new("host", "boom", "socket reset by 10.0.0.1").to_effect_error()
+  cc_must(cc_is(connect_cause_of(host), "socket reset by 10.0.0.1"), "other free text left as it was")
+  cc_must(connect_cause_of(effect::EffectError::Custom("x")).is_none(), "no MeshError: none")
+}
+
+/// The `cause=` a dial's one failed `mesh.connect` span said ("" where it said none).
+fn cc_span_cause(spans : Array[CoSpan]) -> String {
+  let connects = co_connects(spans)
+  cc_must(connects.length() >= 1, "a dial spanned")
+  let s = connects[connects.length() - 1]
+  cc_must(s.failed && s.ended == 1, "failed and ended: " + s.attrs.join(" | "))
+  cc_must(str_array_contains(s.attrs, "error.type=mesh"), "a mesh error: " + s.attrs.join(" | "))
+  let mut out = ""
+  for a in s.attrs {
+    if a.starts_with("cause=") {
+      out = a.slice(6, a.length())
+    }
+  }
+  out
+}
+
+/// What a failed dial handed back to whoever waited on it: still the mesh's `no_answer` words under code `mesh`, the
+/// stage it timed out in kept as its cause (`connect_cause_of`), so a caller's own span can say it too.
+fn cc_handed(box : Array[Option[effect::Exit[Link]]], want : String) -> Unit {
+  match box[0] {
+    Some(effect::Exit::Failed(e)) => {
+      match mesh_error_of(e) {
+        Some(me) => {
+          cc_must(me.code == "mesh", "handed code mesh: " + me.code)
+          cc_must(me.message == say("no_answer"), "handed the no_answer words: " + me.message)
+        }
+        None => cc_must(false, "handed a MeshError")
+      }
+      cc_must(cc_is(connect_cause_of(e), want), "handed " + want + ": " + cc_show(connect_cause_of(e)))
+    }
+    _ => cc_must(false, "handed a failure")
+  }
+}
+
+// A traced client on `relays` whose wall clock is the runtime's plus `wall`.
+fn cc_client(net : SimNet, relays : Array[String], wall : Array[Int64], trace : Trace) -> Mesh {
+  let (store, _) = make_mem_store()
+  let rt = net.rt
+  let clock = WallClock::{ now_ms: fn() -> Int64 { rt.now() + wall[0] }, utc_offset_min: fn(_ : Int64) -> Int { 0 } }
+  let client = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(net.shells[0], store, Options::new(sim_alpn, relays), k, clock=Some(clock), trace=trace)
+  }) {
+    effect::Exit::Succeeded(m) => m
+    _ => panic()
+  }
+  let _ = net.rt.run_ready()
+  client
+}
+
+test "connect_cause: a dial never come onto its relay says timeout_onto, one frozen meanwhile timeout_frozen" {
+  let net = SimNet::new()
+  let dead = net.relay(dro_dead, 20)
+  dead.down = true
+  let spans : Array[CoSpan] = []
+  let wall : Array[Int64] = [0L]
+  let client = cc_client(net, [dro_dead], wall, co_trace(spans))
+  let started = net.rt.now()
+  let box = dro_link(net, client, [dro_dead])
+  let took = dro_wait(net, box, started, dro_watchdog_ms)
+  cc_must(dro_failed(box), "the dial failed: " + took.to_string() + " ms")
+  cc_must(cc_span_cause(spans) == "timeout_onto", "onto: " + cc_span_cause(spans))
+  cc_handed(box, "timeout_onto")
+  dro_close(net, client)
+  // (the device slept a minute while it waited onto the relay)
+  let net2 = SimNet::new()
+  let dead2 = net2.relay(dro_dead, 20)
+  dead2.down = true
+  let spans2 : Array[CoSpan] = []
+  let wall2 : Array[Int64] = [0L]
+  let client2 = cc_client(net2, [dro_dead], wall2, co_trace(spans2))
+  let started2 = net2.rt.now()
+  let box2 = dro_link(net2, client2, [dro_dead])
+  net2.rt.advance(1000)
+  wall2[0] = 60000L
+  let took2 = dro_wait(net2, box2, started2, dro_watchdog_ms)
+  cc_must(dro_failed(box2), "the frozen dial failed: " + took2.to_string() + " ms")
+  cc_must(cc_span_cause(spans2) == "timeout_frozen", "frozen: " + cc_span_cause(spans2))
+  cc_handed(box2, "timeout_frozen")
+  dro_close(net2, client2)
+}
+
+test "connect_cause: a dial on its relay to a station that never answers says timeout_dial" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 20)
+  let spans : Array[CoSpan] = []
+  let wall : Array[Int64] = [0L]
+  let client = cc_client(net, [sim_r1], wall, co_trace(spans))
+  let started = net.rt.now()
+  let box = dro_link(net, client, [sim_r1])
+  let took = dro_wait(net, box, started, dro_watchdog_ms)
+  cc_must(dro_failed(box), "the dial failed: " + took.to_string() + " ms")
+  cc_must(cc_span_cause(spans) == "timeout_dial", "dial: " + cc_span_cause(spans))
+  cc_handed(box, "timeout_dial")
+  dro_close(net, client)
+}
+
+test "connect_cause: a connection up whose handshake never goes says timeout_hello" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 20)
+  let spans : Array[CoSpan] = []
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1], trace=co_trace(spans))
+  // (its credential presented only long after the wait: the connection is up, the handshake on it not yet sent)
+  let held = fn(_dev : String, _fresh : Bool, k : (effect::Exit[Presented]) -> Unit) -> Unit {
+    effect::sleep_k(600000, fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(Presented::new("late")))
+        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      }
+    })
+  }
+  let box : Array[Option[effect::Exit[Link]]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(server.device_id(), held, fn(ex : effect::Exit[Link]) -> Unit {
+      box[0] = Some(ex)
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let took = dro_wait(net, box, net.rt.now(), dro_watchdog_ms)
+  cc_must(dro_failed(box), "the dial failed: " + took.to_string() + " ms")
+  cc_must(cc_span_cause(spans) == "timeout_hello", "hello: " + cc_span_cause(spans))
+  cc_handed(box, "timeout_hello")
+  co_close(net, client, server)
+}
+
+test "connect_cause: a dial with every way turned off says all_off" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 20)
+  let spans : Array[CoSpan] = []
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1], trace=co_trace(spans))
+  let peer = server.device_id()
+  client.set_ways(peer, off=Some([direct_name, sim_r1]))
+  net.rt.advance(100)
+  let box : Array[Option[effect::Exit[Link]]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(peer, sim_creds("w"), fn(ex : effect::Exit[Link]) -> Unit {
+      box[0] = Some(ex)
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.advance(100)
+  cc_must(dro_failed(box), "the dial failed")
+  cc_must(cc_span_cause(spans) == "all_off", "all off: " + cc_span_cause(spans))
+  co_close(net, client, server)
+}

@@ -370,7 +370,7 @@ pub fn open_builder_db(db_path : String, wait_ms : Int, set_normal : Bool) -> Op
     }
   }
   if set_normal {
-    match db.exec("PRAGMA synchronous = NORMAL") {
+    match db.set_synchronous_normal() {
       Ok(_) => ()
       Err(e) => {
         db.close()

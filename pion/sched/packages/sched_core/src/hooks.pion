@@ -14,6 +14,7 @@ pub let hook_batch_most : Int = 100
 ///| One batch of candidates for the hooks: `context` is `{workload, tier, req, nowMs}`, and pair `i` is
 ///| `(targets[pairs[i].0], accounts[pairs[i].1])` (`-1`: no account).
 pub struct HookBatch {
+  pub allowed_plugins : Option[Array[String]]
   context : form::Json
   targets : Array[form::Json]
   accounts : Array[form::Json]
@@ -21,8 +22,9 @@ pub struct HookBatch {
 }
 
 ///| Hooks run inside the decision, synchronously and in its order; a host that runs untrusted plugins bounds their
-///| time and treats a plugin's failure as no opinion (fail-open) before handing an answer back.
+///| time. Filter and score failures give no opinion. A scheduler reports faults to the policy.
 pub struct PluginHooks {
+  custom_decide : Option[(DecideAsk) -> DecideVerdict]
   ///| One verdict per pair: `Some(why)` refuses it (`PLUGIN_FILTER`).
   custom_filter : Option[(HookBatch) -> Array[Option[String]]]
   ///| One list per pair of extra `(name, points)`, added to its score as `plugin:<name>` (non-finite ones dropped).
@@ -31,11 +33,15 @@ pub struct PluginHooks {
 
 ///| Hooks from a host's filter and scorer (`None` for a hook it does not plug in).
 pub fn plugin_hooks(filter : Option[(HookBatch) -> Array[Option[String]]], scorer : Option[(HookBatch) -> Array[Array[(String, Double)]]]) -> PluginHooks {
-  PluginHooks::{ custom_filter: filter, custom_scorer: scorer }
+  plugin_hooks_v2(filter, scorer, None)
+}
+
+pub fn plugin_hooks_v2(filter : Option[(HookBatch) -> Array[Option[String]]], scorer : Option[(HookBatch) -> Array[Array[(String, Double)]]], decide : Option[(DecideAsk) -> DecideVerdict]) -> PluginHooks {
+  PluginHooks::{ custom_filter: filter, custom_scorer: scorer, custom_decide: decide }
 }
 
 pub fn no_hooks() -> PluginHooks {
-  PluginHooks::{ custom_filter: None, custom_scorer: None }
+  plugin_hooks(None, None)
 }
 
 pub fn HookBatch::context(self : HookBatch) -> form::Json {
@@ -56,7 +62,7 @@ pub fn HookBatch::pairs(self : HookBatch) -> Array[(Int, Int)] {
 
 ///| A batch built by hand (a host's tests and benchmarks).
 pub fn hook_batch(context : form::Json, targets : Array[form::Json], accounts : Array[form::Json], pairs : Array[(Int, Int)]) -> HookBatch {
-  HookBatch::{ context, targets, accounts, pairs }
+  HookBatch::{ allowed_plugins: None, context, targets, accounts, pairs }
 }
 
 fn index_of(slots : Array[Int], slot : Int) -> Int {
@@ -103,6 +109,7 @@ fn Ctx::batch_of(self : Ctx, tier : Tier, pairs : Array[(Target, Option[Account]
     i = i + 1
   }
   HookBatch::{
+    allowed_plugins: self.allowed_plugins,
     context: form::Json::Obj([
       ("workload", form::Json::Str(self.req.kind)),
       ("tier", form::Json::Str(tier.name)),

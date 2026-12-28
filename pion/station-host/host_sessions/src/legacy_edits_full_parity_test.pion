@@ -36,7 +36,8 @@ fn lefp_bidir_edits_equal(db : sql_db::Db, label : String) -> Unit {
   debug_assert(a_minus_b == 0L && b_minus_a == 0L, label + ": edits mismatch a-b=" + a_minus_b.to_string() + " b-a=" + b_minus_a.to_string())
 }
 
-test "parity(legacy-edits-startup): init_schema rechecks 63->64 threshold under BEGIN IMMEDIATE writer lock" {
+test "parity(legacy-edits-startup): init_schema rechecks 63->64 threshold under BEGIN IMMEDIATE writer lock" (w : World) {
+  station_sys::set_world(w)
   // 1. Small store (63 entries) creates native entries_edits; large store (64 entries) installs legacy_edit_meta instead.
   for n_rows in [63, 64] {
     let dir = lefp_tmp("startup-" + n_rows.to_string())
@@ -72,7 +73,8 @@ test "parity(legacy-edits-startup): init_schema rechecks 63->64 threshold under 
   }
 }
 
-test "parity(legacy-edits-upgrade): widget_source_before_gate cleanup on native switchback and old-connection merged view readability" {
+test "parity(legacy-edits-upgrade): widget_source_before_gate cleanup on native switchback and old-connection merged view readability" (w : World) {
+  station_sys::set_world(w)
   let dir = lefp_tmp("upgrade")
   let path = dir + "/station.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -168,7 +170,8 @@ test "parity(legacy-edits-build): nested_edit trigger matrix across recursive_tr
   db2.close()
 }
 
-test "parity(legacy-edits-query-scope & live-repair): read-scope step bounds and concurrent writer-lock repair retry" {
+test "parity(legacy-edits-query-scope & live-repair): read-scope step bounds and concurrent writer-lock repair retry" (w : World) {
+  station_sys::set_world(w)
   // 1. Read-scope step counters stay bounded across 40 vs 400 edits on other threads
   let steps_arr : Array[Int] = []
   for other_edits in [40, 400] {

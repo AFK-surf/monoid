@@ -1,0 +1,445 @@
+import "collections"
+import "settings"
+import "sf"
+import "sfapp"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+// 待处理 on the field's phone (351×805, Android at 3×, 120 Hz) gone into and out of a chat: Home → 待处理 → a chat of
+// it → back to 待处理, in Comma's look (edge blurs on) and in Liquid Glass; 收件箱 off (its page of before, over the
+// workspace of real size: sd_source) and on (its page of now, triage-place). Each step what the window's tree made and
+// laid out, what its frames drew off the window and painted whole, at rest what it paints and its glass: each under the
+// bar it was measured at (bars only: none of them a least). An owner's phone (0.1.16223, OPPO Find N6) dropped frames
+// going into and back out of a chat from 待处理. Each step is checked as done (where the app stands, what it shows), so
+// a tap that missed fails here rather than passing every bar at nothing.
+//
+// Bars to bring down as upstream lands (Invar's Seat Q and the layered navigation): the frames painted whole and the
+// rest drawn off the window as a page slides in and out over Home or a chat (both pages are drawn through the slide).
+
+///|
+struct AnStep {
+  made : Int
+  laid : Int
+  laid_most : Int
+  tree_frames : Int
+  frames : Int
+  whole : Int
+  max_off : Int
+  max_insts : Int
+}
+
+///|
+struct AnRun {
+  look : Bool
+  to_att : AnStep
+  to_chat : AnStep
+  back : AnStep
+  rest_mpx_other : Double
+  rest_k5 : Int
+  rest_off : Int
+}
+
+///|
+fn an_step_said(s : AnStep) -> String {
+  "made=\{s.made} laid=\{s.laid} laid_most=\{s.laid_most} tree_frames=\{s.tree_frames} frames=\{s.frames} whole=\{s.whole} max_off=\{s.max_off} max_insts=\{s.max_insts}"
+}
+
+///|
+fn an_said(tag : String, r : AnRun) -> String {
+  "\{tag}: comma=\{r.look} HOME→ATT[\{an_step_said(r.to_att)}] ATT→CHAT[\{an_step_said(r.to_chat)}] CHAT→ATT[\{an_step_said(r.back)}] rest(att) mpx_other=\{fp_r2(r.rest_mpx_other)} k5=\{r.rest_k5} off=\{r.rest_off}"
+}
+
+///|
+/// What 待处理 lists, as the core says it: each chat's title and the chat a row of it opens (its station, its session or
+/// its thread: sfdesk's attention_chat), the workspace in view's first, then the others as the core orders them (the
+/// order the page lists them in, 收件箱 off).
+fn an_items(src : sfbase::Source) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  let marks = signals::untracked(fn() { src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value })
+  let here = signals::untracked(fn() { collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }).unwrap_or("") })
+  match settings::field(marks, "workspaces") {
+    Some(Object(by)) => {
+      let order = collections::ordered_map_keys_iter(by).to_array()
+      collections::arr_sort_by(order, fn(a, b) { if a == here { -1 } else if b == here { 1 } else { 0 } })
+      for ws in order {
+        for i in settings::items(collections::ordered_map_get_mapkey(by, ws), "items") {
+          let v = Some(i)
+          let session = settings::text(v, "session")
+          let chat = if session != "" { session } else { "thread:" + settings::number(v, "thread").to_int64().to_string() }
+          out.push((settings::text(v, "title"), settings::text(v, "station"), chat))
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+///|
+/// Where `title` is drawn whole highest in the window's height `h` (clear of its bars).
+fn an_top(t : ui::Tester, title : String, h : Double) -> Option[(Double, Double)] {
+  let mut best : Option[(Double, Double)] = Option::None
+  for wd in t.words() {
+    if wd.0 == title && wd.5 > 0.5 && wd.2 >= 120.0 && wd.2 + wd.4 < h - 120.0 {
+      match best {
+        Some((_, y)) if y <= wd.2 => ()
+        _ => best = Some((wd.1, wd.2))
+      }
+    }
+  }
+  best
+}
+
+///|
+/// The row of 待处理 to press and the chat it must open: 收件箱 off (`inbox` false), the first row clear of the bars
+/// whose title no row before it has (titles repeat across chats: that title drawn highest is that chat's); on, a row
+/// shown whose title no other chat has (its order the inbox's own).
+fn an_target(t : ui::Tester, items : Array[(String, String, String)], inbox : Bool, h : Double) -> ((String, String, String), Double, Double) {
+  if !inbox {
+    // (the page at its top lists them in this order: a title drawn highest is the first chat of it in the order)
+    for k, it in items {
+      if collections::arr_iter(collections::arr_makei(k, fn(j) { j })).any(fn(j) { items[j].0 == it.0 }) {
+        continue
+      }
+      match an_top(t, it.0, h) {
+        Some((x, y)) => return (it, x, y)
+        Option::None => ()
+      }
+    }
+    panic("待处理 shows none of its rows")
+  }
+  for it in items {
+    let same = collections::arr_filter(items, fn(o) { o.0 == it.0 })
+    if same.length() == 1 {
+      match an_top(t, it.0, h) {
+        Some((x, y)) => return (it, x, y)
+        Option::None => ()
+      }
+    }
+  }
+  panic("待处理 shows no row of a title of its own")
+}
+
+///|
+/// `act` done, then the frames of 120 Hz to its end and settled after: what the tree and the frames did.
+fn an_step(t : ui::Tester, w : Double, h : Double, act : () -> Unit) -> AnStep {
+  let mut frames = 0
+  let mut whole = 0
+  let mut max_insts = 0
+  let hook_id = ui::on_frame_stats(fn(fs) {
+    frames += 1
+    if fs.dirty_share >= 0.99 {
+      whole += 1
+    }
+    if fs.perf.insts > max_insts {
+      max_insts = fs.perf.insts
+    }
+  })
+  t.tree_frames_from_now()
+  act()
+  let period = 1000.0 / 120.0
+  let mut at = t.time()
+  let mut max_off = 0
+  let n = ((ui::move_most_ms * 2.0 + 400.0) / period).to_int()
+  for _ in 0..<n {
+    at = at + period
+    t.frame_at(at)
+    let o = fp_offscreen(t.drawn_instances(), w, h)
+    if o > max_off {
+      max_off = o
+    }
+  }
+  ui::remove_frame_stats(hook_id)
+  let mut made = 0
+  let mut laid = 0
+  let mut laid_most = 0
+  let tf = t.tree_frames()
+  for f in tf {
+    made += f.made
+    laid += f.laid
+    if f.laid > laid_most {
+      laid_most = f.laid
+    }
+  }
+  AnStep::{ made, laid, laid_most, tree_frames: tf.length(), frames, whole, max_off, max_insts }
+}
+
+///|
+/// Home → 待处理 → its chat → back, on a phone of 351×805 at 3× (`comma`: Comma's look, edge blurs on; else Liquid
+/// Glass), 收件箱 on where `inbox` (triage-place) and off else (the workspace of real size).
+fn an_run(comma : Bool, inbox : Bool) -> AnRun {
+  sfapp::new_run()
+  let w = 351.0
+  let h = 805.0
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.is_empty() {
+      kept.push(if inbox { sffixture::fixture("triage-place") } else { sd_source(25.0) })
+    }
+    kept[0]
+  }
+  let env : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=2, scale=3.0, corners_held=false, env=env, loc="src/sfapp_realsize/attention_chat_nav_gate_test.pion:1@stillfail")
+  t.frames_unjudged(true)
+  t.set_groups(true)
+  ui::set_glass_edge_blurs(comma)
+  t.draw()
+  t.run_for(sd_opening_ms)
+  let src = made()
+  if sfbase::inbox_on(src) != inbox { panic("收件箱 \{sfbase::inbox_on(src)}, not \{inbox}") }
+  if signals::untracked(fn() { sfbase::app.nav.pages() }) != [.Home] { panic("not opened on Home") }
+  let look = sf::comma_look_now()
+  // (Home → 待处理: with 收件箱 on, Home's bar's 收件箱 pressed; off, the phone's bar's 待处理 (the bell's key there
+  // opens its panel), as it goes to its place)
+  let to_att = an_step(t, w, h, fn() {
+    if inbox {
+      match t.query(.Button, label="收件箱") {
+        Some(b) => {
+          let (bx, by, bw, bh) = b.rect
+          t.tap(bx + bw / 2.0, by + bh / 2.0)
+        }
+        Option::None => panic("no 收件箱 on Home's bar")
+      }
+    } else {
+      sfbase::go_place("attention", kept=true) |> ignore
+    }
+  })
+  if signals::untracked(fn() { sfbase::app.nav.top() }) != .Place("attention") { panic("待处理 not opened") }
+  // (what it lists, read as it shows it: the core's marks, followed by the page)
+  let items = an_items(src)
+  if items.length() < 3 { panic("待处理 lists \{items.length()} chats") }
+  let (target, tx, ty) = an_target(t, items, inbox, h)
+  let (title, station, chat) = target
+  // (at rest on 待处理)
+  let mut mpx_o = 0.0
+  let mut k5 = 0
+  let insts = t.drawn_instances()
+  for a in insts {
+    let (_, o) = fp_mpx(a, w, h)
+    mpx_o = mpx_o + o
+    if a[5].to_int() == 5 {
+      k5 += 1
+    }
+  }
+  let rest_off = fp_offscreen(insts, w, h)
+  // (待处理 → its chat: a row of it pressed)
+  let to_chat = an_step(t, w, h, fn() { t.tap(tx + 4.0, ty + 4.0) })
+  match signals::untracked(fn() { sfbase::app.nav.top() }) {
+    // (the chat of the row pressed: a press that missed it opening another is no step done)
+    .Chat(r) => if r.station != station || r.session != chat { panic(title + " (" + station + " " + chat + ") pressed opened " + r.station + " " + r.session) }
+    _ => panic(title + " pressed opened no chat")
+  }
+  // (the chat → back: 待处理 again, its row there)
+  let back = an_step(t, w, h, fn() { t.back() })
+  if signals::untracked(fn() { sfbase::app.nav.top() }) != .Place("attention") { panic("back from the chat not on 待处理") }
+  if !(collections::arr_iter(t.words()).any(fn(x) { x.0 == title && x.5 > 0.5 })) { panic("back on 待处理 without " + title) }
+  sf::set_comma_look(false)
+  ui::set_glass_material(.Liquid)
+  ui::set_glass_edge_blurs(false)
+  sfbase::review_reset()
+  AnRun::{ look, to_att, to_chat, back, rest_mpx_other: mpx_o, rest_k5: k5, rest_off }
+}
+
+///|
+fn an_bar(over : Array[String], what : String, v : Int, bar : Int) -> Unit {
+  fp_at_most(over, what, v, bar)
+}
+
+///|
+/// Each step under its bars: laid out in all, at most in a frame, made, frames painted whole, most drawn off the window.
+fn an_step_held(over : Array[String], tag : String, s : AnStep, laid : Int, laid_most : Int, made : Int, whole : Int, off : Int) -> Unit {
+  // (a hook that told nothing would pass every bar at 0)
+  if s.frames < 60 {
+    over.push("\{tag}: frame stats told for \{s.frames} frames")
+  }
+  if s.tree_frames < 60 {
+    over.push("\{tag}: the tree's work told for \{s.tree_frames} frames")
+  }
+  an_bar(over, tag + " laid out", s.laid, laid)
+  an_bar(over, tag + " laid out in a frame", s.laid_most, laid_most)
+  an_bar(over, tag + " made", s.made, made)
+  an_bar(over, tag + " frames painted whole", s.whole, whole)
+  an_bar(over, tag + " most drawn off the window", s.max_off, off)
+}
+
+///|
+fn an_held(tag : String, r : AnRun, over : Array[String]) -> Unit {
+  if !over.is_empty() {
+    panic("\n" + over.join("\n") + "\n" + an_said(tag, r))
+  }
+}
+
+///|
+// (measured 2026-12-18 at invar 8be56038: Home → 待处理 made 350, laid 339 (179 in a frame), 2 frames whole, 43 off
+// the window. → chat made 429, laid 373 (239), 24 whole, 271 off; back laid 20, 42 whole, 250 off; at rest 3.6 MP, a blur)
+test "attention chat nav gate: 351×805 待处理 (收件箱 off) in Comma's look, edge blurs on" {
+  let r = an_run(true, false)
+  let over : Array[String] = []
+  if !r.look {
+    over.push("not drawn in Comma's look")
+  }
+  an_step_held(over, "HOME→ATT", r.to_att, 370, 200, 361, 4, 50)
+  an_step_held(over, "ATT→CHAT", r.to_chat, 410, 265, 470, 30, 295)
+  // (whole and off the window as the chat slides back off 待处理: to come down with layered navigation)
+  an_step_held(over, "CHAT→ATT", r.back, 24, 24, 4, 47, 275)
+  an_bar(over, "rest glass blurs (k5)", r.rest_k5, 1)
+  an_bar(over, "rest drawn off the window", r.rest_off, 50)
+  fp_at_most_d(over, "rest MP painted (not glass)", r.rest_mpx_other, 3.8)
+  an_held("351×805 Comma 待处理 (收件箱 off)", r, over)
+}
+
+///|
+// (measured 2026-12-18: Home → 待处理 as in Comma's look; → chat made 412, laid 343 (229), 43 whole, 532 off; back laid
+// 20, 44 whole, 535 off; at rest 3.3 MP)
+test "attention chat nav gate: 351×805 待处理 (收件箱 off) in Liquid Glass" {
+  let r = an_run(false, false)
+  let over : Array[String] = []
+  if r.look {
+    over.push("drawn in Comma's look")
+  }
+  an_step_held(over, "HOME→ATT", r.to_att, 370, 200, 361, 4, 50)
+  an_step_held(over, "ATT→CHAT", r.to_chat, 380, 255, 455, 47, 555)
+  an_step_held(over, "CHAT→ATT", r.back, 24, 24, 4, 47, 555)
+  an_bar(over, "rest drawn off the window", r.rest_off, 50)
+  fp_at_most_d(over, "rest MP painted (not glass)", r.rest_mpx_other, 3.5)
+  an_held("351×805 Liquid Glass 待处理 (收件箱 off)", r, over)
+}
+
+///|
+// (measured 2026-12-18 at invar 8be56038: Home → 收件箱 made 204, laid 190 (183), 38 whole, 113 off; → chat made 193,
+// laid 135 (135), 40 whole, 60 off; back laid 24 (15), 42 whole, 50 off; at rest 2.86 MP, a blur)
+test "attention chat nav gate: 351×805 收件箱 in Comma's look, edge blurs on" {
+  let r = an_run(true, true)
+  let over : Array[String] = []
+  if !r.look {
+    over.push("not drawn in Comma's look")
+  }
+  // (whole as 收件箱's page slides in over Home: to come down with Seat Q)
+  an_step_held(over, "HOME→ATT", r.to_att, 210, 205, 225, 43, 130)
+  an_step_held(over, "ATT→CHAT", r.to_chat, 150, 150, 215, 40, 70)
+  an_step_held(over, "CHAT→ATT", r.back, 28, 18, 4, 47, 60)
+  an_bar(over, "rest glass blurs (k5)", r.rest_k5, 1)
+  an_bar(over, "rest drawn off the window", r.rest_off, 0)
+  fp_at_most_d(over, "rest MP painted (not glass)", r.rest_mpx_other, 3.0)
+  an_held("351×805 Comma 收件箱", r, over)
+}
+
+///|
+// (measured 2026-12-18 at invar 8be56038: Home → 收件箱 129 off; → chat made 185, laid 130 (130), 40 whole, 60 off;
+// back laid 24 (15), 43 whole, 50 off; at rest 2.71 MP)
+test "attention chat nav gate: 351×805 收件箱 in Liquid Glass" {
+  let r = an_run(false, true)
+  let over : Array[String] = []
+  if r.look {
+    over.push("drawn in Comma's look")
+  }
+  an_step_held(over, "HOME→ATT", r.to_att, 210, 205, 225, 43, 145)
+  an_step_held(over, "ATT→CHAT", r.to_chat, 145, 145, 205, 44, 70)
+  an_step_held(over, "CHAT→ATT", r.back, 28, 18, 4, 47, 60)
+  an_bar(over, "rest drawn off the window", r.rest_off, 0)
+  fp_at_most_d(over, "rest MP painted (not glass)", r.rest_mpx_other, 2.9)
+  an_held("351×805 Liquid Glass 收件箱", r, over)
+}
+
+///|
+// (measured 2026-12-18 at invar 8be56038 with Tester::set_layer_host(true) production layer baking:
+// ATT→CHAT renders=2 why=[] avg=76 max=102 off=0; CHAT→ATT renders=2 why=[] avg=120 max=160 off=2)
+test "attention chat nav gate: 351×805 收件箱 in Comma's look bakes and replays both sliding pages under layer host" {
+  sfapp::new_run()
+  let w = 351.0
+  let h = 805.0
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.is_empty() {
+      kept.push(sffixture::fixture("triage-place"))
+    }
+    kept[0]
+  }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=2, scale=3.0, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp_realsize/attention_chat_nav_gate_test.pion:1@stillfail")
+  t.frames_unjudged(true)
+  t.set_groups(true)
+  ui::set_glass_edge_blurs(true)
+  t.draw()
+  t.run_for(sd_opening_ms)
+  let src = made()
+  if !sfbase::inbox_on(src) { panic("收件箱 not on") }
+  let _ = an_step(t, w, h, fn() {
+    match t.query(.Button, label="收件箱") {
+      Some(b) => {
+        let (bx, by, bw, bh) = b.rect
+        t.tap(bx + bw / 2.0, by + bh / 2.0)
+      }
+      Option::None => panic("no 收件箱 on Home's bar")
+    }
+  })
+  if signals::untracked(fn() { sfbase::app.nav.top() }) != .Place("attention") { panic("待处理 not opened") }
+  let items = an_items(src)
+  let (target, tx, ty) = an_target(t, items, true, h)
+  let (title, station, chat) = target
+
+  t.set_layer_host(true)
+  let over : Array[String] = []
+  let run_layered = fn(tag : String, act : () -> Unit, max_avg : Int, max_peak : Int, max_off_bar : Int) -> Unit {
+    let r0 = t.nav_page_renders()
+    let mut frames = 0
+    let mut sum_insts = 0
+    let mut max_insts = 0
+    let mut max_off = 0
+    let why = t.nav_page_why(fn() {
+      let hook = ui::on_frame_stats(fn(fs) {
+        frames += 1
+        sum_insts += fs.perf.insts
+        if fs.perf.insts > max_insts {
+          max_insts = fs.perf.insts
+        }
+      })
+      act()
+      let period = 1000.0 / 120.0
+      let mut at = t.time()
+      let n = ((ui::move_most_ms * 2.0 + 400.0) / period).to_int()
+      for _ in 0..<n {
+        at = at + period
+        t.frame_at(at)
+        let o = fp_offscreen(t.drawn_instances(), w, h)
+        if o > max_off {
+          max_off = o
+        }
+      }
+      ui::remove_frame_stats(hook)
+    })
+    let renders = t.nav_page_renders() - r0
+    let avg_insts = if frames > 0 { sum_insts / frames } else { 0 }
+    if frames < 60 {
+      over.push("\{tag}: frame stats told for \{frames} frames")
+    }
+    if renders < 1 {
+      over.push("\{tag}: nav_page_renders=\{renders} (no page baked)")
+    }
+    an_bar(over, tag + " nav_page_renders", renders, 2)
+    if !why.is_empty() {
+      over.push("\{tag}: nav_page_why not empty: [\{why.join(" | ")}]")
+    }
+    an_bar(over, tag + " avg insts", avg_insts, max_avg)
+    an_bar(over, tag + " max insts", max_insts, max_peak)
+    an_bar(over, tag + " max offscreen", max_off, max_off_bar)
+  }
+
+  run_layered("ATT→CHAT(layered)", fn() { t.tap(tx + 4.0, ty + 4.0) }, 95, 130, 4)
+  match signals::untracked(fn() { sfbase::app.nav.top() }) {
+    .Chat(r) => if r.station != station || r.session != chat { panic(title + " pressed opened " + r.station + " " + r.session) }
+    _ => panic(title + " pressed opened no chat")
+  }
+  run_layered("CHAT→ATT(layered)", fn() { t.back() }, 145, 190, 6)
+  if signals::untracked(fn() { sfbase::app.nav.top() }) != .Place("attention") { panic("back from the chat not on 待处理") }
+
+  t.set_layer_host(false)
+  sf::set_comma_look(false)
+  ui::set_glass_material(.Liquid)
+  ui::set_glass_edge_blurs(false)
+  sfbase::review_reset()
+  if !over.is_empty() {
+    panic("\n" + over.join("\n"))
+  }
+}
